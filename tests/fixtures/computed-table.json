@@ -1,0 +1,270 @@
+{
+  "about": "A table that names a labeling's categories, as a session carries it and as each writer writes it (scripts/generate-history-golden.mjs).",
+  "obs_names": [
+    "cell-0",
+    "cell-1",
+    "cell-2",
+    "cell-3",
+    "cell-4",
+    "cell-5",
+    "cell-6",
+    "cell-7"
+  ],
+  "obs": {
+    "cell_type": {
+      "categories": [
+        "B cell",
+        "T cell",
+        "NK cell"
+      ],
+      "codes": [
+        2,
+        0,
+        1,
+        2,
+        2,
+        1,
+        0,
+        -1
+      ]
+    }
+  },
+  "element": {
+    "slot": "uns",
+    "key": "liana_res",
+    "modality": null,
+    "structure": "uns.table",
+    "role": "final",
+    "about": {
+      "encoding": "dataframe",
+      "shape": [
+        5,
+        6
+      ],
+      "columns": [
+        "source",
+        "target",
+        "ligand_complex",
+        "receptor_complex",
+        "lr_means",
+        "magnitude_rank"
+      ],
+      "dtypes": [
+        null,
+        null,
+        null,
+        null,
+        "<f4",
+        "<f8"
+      ],
+      "labels": [
+        "source",
+        "target"
+      ],
+      "groups": "cell_type",
+      "categories": [
+        "B cell",
+        "T cell",
+        "NK cell"
+      ]
+    },
+    "literals": {
+      "form": "table",
+      "columns": [
+        {
+          "name": "source",
+          "kind": "labels"
+        },
+        {
+          "name": "target",
+          "kind": "labels"
+        },
+        {
+          "name": "ligand_complex",
+          "kind": "text",
+          "texts": [
+            "CCL5",
+            "HLA-E",
+            "LGALS9"
+          ]
+        },
+        {
+          "name": "receptor_complex",
+          "kind": "text",
+          "texts": [
+            "",
+            "CD94:NKG2A",
+            "CCR5",
+            "Müller's"
+          ]
+        },
+        {
+          "name": "lr_means",
+          "kind": "numbers"
+        },
+        {
+          "name": "magnitude_rank",
+          "kind": "numbers"
+        }
+      ],
+      "labeling": {
+        "key": "cell_type",
+        "categories": [
+          "B cell",
+          "T cell",
+          "NK cell"
+        ]
+      }
+    },
+    "parts": {
+      "source": {
+        "type": "Int8Array",
+        "values": [
+          2,
+          0,
+          1,
+          2,
+          0
+        ]
+      },
+      "target": {
+        "type": "Int8Array",
+        "values": [
+          1,
+          1,
+          2,
+          2,
+          0
+        ]
+      },
+      "ligand_complex": {
+        "type": "Int8Array",
+        "values": [
+          1,
+          0,
+          2,
+          1,
+          0
+        ]
+      },
+      "receptor_complex": {
+        "type": "Int8Array",
+        "values": [
+          1,
+          2,
+          3,
+          0,
+          2
+        ]
+      },
+      "lr_means": {
+        "type": "Float32Array",
+        "values": [
+          2.5,
+          1.25,
+          0.5,
+          0,
+          3
+        ]
+      },
+      "magnitude_rank": {
+        "type": "Float64Array",
+        "values": [
+          1e-12,
+          0.004,
+          0.75,
+          null,
+          1
+        ]
+      }
+    }
+  },
+  "written": [
+    {
+      "name": "source",
+      "values": [
+        "NK cell",
+        "B cell",
+        "T cell",
+        "NK cell",
+        "B cell"
+      ]
+    },
+    {
+      "name": "target",
+      "values": [
+        "T cell",
+        "T cell",
+        "NK cell",
+        "NK cell",
+        "B cell"
+      ]
+    },
+    {
+      "name": "ligand_complex",
+      "values": [
+        "HLA-E",
+        "CCL5",
+        "LGALS9",
+        "HLA-E",
+        "CCL5"
+      ]
+    },
+    {
+      "name": "receptor_complex",
+      "values": [
+        "CD94:NKG2A",
+        "CCR5",
+        "Müller's",
+        "",
+        "CCR5"
+      ]
+    },
+    {
+      "name": "lr_means",
+      "values": [
+        2.5,
+        1.25,
+        0.5,
+        0,
+        3
+      ]
+    },
+    {
+      "name": "magnitude_rank",
+      "values": [
+        1e-12,
+        0.004,
+        0.75,
+        null,
+        1
+      ]
+    }
+  ],
+  "renames": {
+    "T cell": "T",
+    "NK cell": "T cell"
+  },
+  "renamed": [
+    {
+      "name": "source",
+      "values": [
+        "T cell",
+        "B cell",
+        "T",
+        "T cell",
+        "B cell"
+      ]
+    },
+    {
+      "name": "target",
+      "values": [
+        "T",
+        "T",
+        "T cell",
+        "T cell",
+        "B cell"
+      ]
+    }
+  ]
+}

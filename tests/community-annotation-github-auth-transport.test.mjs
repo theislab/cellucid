@@ -2,9 +2,13 @@
  * The GitHub sign-in client's requests to the Worker (contract 3):
  *
  * - a Worker of another contract version is named for what it is: an older
- *   one must be redeployed by its owner (`GITHUB_WORKER_OUTDATED`), a newer
- *   one needs a reload; a Worker not reached is unreachable, never
- *   "incompatible";
+ *   one must be redeployed by its owner (`github-worker-outdated`), a newer
+ *   one needs a reload (`github-worker-newer`), anything else is not this
+ *   Cellucid's Worker (`github-worker-foreign`), all of one kind; a Worker
+ *   not reached is unreachable and one that fails is failing, never
+ *   "incompatible"; a web page in its place (a network that asks to sign in,
+ *   a proxy that blocks it) is said as that, whatever its status;
+ * - a request that waits (a rate limit GitHub names) says so while it waits;
  * - collections are read one GitHub page per request until `nextPage` is
  *   null (Cloudflare Free allows 50 subrequests per request), with no count
  *   cap of their own;
@@ -52,35 +56,67 @@ function signedInSession(route) {
         calls.push({ url: String(url), method: init.method, body: init.body ?? null });
         return route(new URL(String(url)), init);
       },
-      hosts: createHostBook({ now: time.now, after: time.after }),
+      hosts: createHostBook({ now: time.now, after: time.after, epoch: () => 1_800_000_000_000 + time.now() }),
       clock: new ResponseClock({ clock: time.now, after: time.after }),
     },
   });
   session._token = 'ghu_test';
-  return { session, calls };
+  return { session, calls, time };
 }
 
 test('an older Worker is named as one its owner must redeploy; nothing else is asked', async () => {
   const { session, calls } = signedInSession(() => json(rootDocument({ contractVersion: 2, endpoints: ['/auth/login'] })));
-  await assert.rejects(session.listInstallations(), (error) => {
-    assert.equal(error.code, 'GITHUB_WORKER_OUTDATED');
-    assert.equal(error.workerContractVersion, 2);
-    assert.match(error.message, /older version \(contract 2\) than this Cellucid \(contract 3\); its owner must redeploy the Worker/);
-    return true;
-  });
+  await assert.rejects(session.listInstallations(), { code: 'github-worker-outdated', kind: 'github-worker-incompatible', workerContractVersion: 2 });
   assert.deepEqual(calls.map((call) => new URL(call.url).pathname), ['/']);
 });
 
-test('a newer Worker asks for a reload; a foreign service or a wrong inventory is incompatible', async () => {
-  for (const [answer, code, words] of [
-    [() => json(rootDocument({ contractVersion: 4 })), 'GITHUB_WORKER_INCOMPATIBLE', /Reload Cellucid/],
-    [() => json(rootDocument({ endpoints: ['/auth/login'] })), 'GITHUB_WORKER_INCOMPATIBLE', /not compatible/],
-    [() => new Response('<!doctype html><title>Not found</title>', { status: 404 }), 'GITHUB_WORKER_INCOMPATIBLE', /not compatible/],
-    [() => json({ hello: 'world' }), 'GITHUB_WORKER_INCOMPATIBLE', /not compatible/],
+test('a newer Worker asks for a reload; a foreign service or a wrong inventory is no Worker of this Cellucid', async () => {
+  for (const [answer, code, words, inner] of [
+    [() => json(rootDocument({ contractVersion: 4 })), 'github-worker-newer', /Reload Cellucid/],
+    [() => json(rootDocument({ endpoints: ['/auth/login'] })), 'github-worker-foreign', /not compatible/, 'github-worker-endpoints'],
+    ...[200, 403, 404].map((status) =>
+      [() => new Response('<!doctype html><title>Sign in</title>', { status }), 'github-worker-foreign', /is a web page, not the community-annotation service/]),
+    [() => json({ hello: 'world' }), 'github-worker-foreign', /not compatible/, 'github-worker-identity'],
   ]) {
     const { session } = signedInSession(answer);
-    await assert.rejects(session.listInstallations(), (error) => error.code === code && words.test(error.message));
+    await assert.rejects(session.listInstallations(), (error) => {
+      assert.deepEqual([error.code, error.kind, error.cause?.code], [code, 'github-worker-incompatible', inner]);
+      assert.match(error.message, words);
+      return true;
+    });
   }
+});
+
+test('a Worker that fails is failing on its side, with its status and its own words when it has some', async () => {
+  for (const [status, body, words] of [
+    [521, '<html>Web server is down</html>', /^The community-annotation service \([^)]+\) is not answering \(HTTP 521, a server error\) for GET \/: .*try again later\.$/],
+    [500, '{"error":"Internal worker error"}', /HTTP 500, a server error.* It said: Internal worker error$/],
+  ]) {
+    const { session, time } = signedInSession(() => new Response(body, { status }));
+    await assert.rejects(session.listInstallations(), (error) => {
+      assert.deepEqual([error.code, error.kind, error.status], ['github-http-error', undefined, status]);
+      assert.match(error.message, words);
+      return true;
+    });
+  }
+});
+
+test('repositories that wait for GitHub\'s hourly limit say so, and are listed once it is over', async () => {
+  let spent = true;
+  const { session, time } = signedInSession((url) => {
+    if (url.pathname === '/') return json(rootDocument());
+    if (!spent) return json({ items: [], nextPage: null });
+    spent = false;
+    return new Response('{"error":"API rate limit exceeded for user ID 42."}', { status: 403, headers: {
+      'X-RateLimit-Limit': '5000', 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '1800001500',
+    } });
+  });
+  const waits = [];
+  const { installations } = await session.listInstallations({ onWait: (wait) => waits.push(wait?.text ?? null) });
+  assert.deepEqual(installations, []);
+  assert.match(waits[0], /limits how many requests it answers|trying again/);
+  assert.equal(waits.at(-1), null);
+  assert.ok(time.now() >= 1_499_000, `asked again after ${time.now()} ms`);
 });
 
 test('a Worker never reached is unreachable, not incompatible', async () => {
@@ -88,7 +124,7 @@ test('a Worker never reached is unreachable, not incompatible', async () => {
     throw new TypeError('Failed to fetch');
   });
   await assert.rejects(session.listInstallations(), (error) => {
-    assert.equal(error.code, 'GITHUB_WORKER_UNREACHABLE');
+    assert.equal(error.code, 'github-worker-unreachable');
     assert.equal(error.answeredBefore, false);
     assert.match(error.message, /ALLOWED_ORIGINS/);
     return true;
@@ -140,5 +176,5 @@ test('a page that names any page but the next is refused', async () => {
     if (url.pathname === '/') return json(rootDocument());
     return json({ items: [], nextPage: 1 });
   });
-  await assert.rejects(session.listInstallations(), /nextPage must be 2 or null/);
+  await assert.rejects(session.listInstallations(), { code: 'github-list-next-page' });
 });

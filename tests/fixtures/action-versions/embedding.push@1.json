@@ -1,18 +1,4 @@
 {
-  "examples": [
-    {
-      "cells": [
-        0
-      ],
-      "dimensions": 2,
-      "key": "X_tsne",
-      "n_obs": 0,
-      "show": false,
-      "values": [
-        0
-      ]
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

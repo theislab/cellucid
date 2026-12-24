@@ -15,15 +15,19 @@
  * | --- | --- |
  * | `/matrix` (genes × cells) | `X`, cells × genes: a transposed view |
  * | `/layers/<k>` | `layers/<k>` |
- * | `/col_attrs/<k>`, one value per cell | `obs` columns |
+ * | `/col_attrs/<k>`, one value per cell (M, or M × 1) | `obs` columns |
  * | `/col_attrs/<k>`, one row per cell (M × k) | `obsm/<k>` |
  * | `<b>_X`/`<b>_Y`[/`<b>_Z`], `<b>_1`/`<b>_2`[/`<b>_3`], `<b>1`/`<b>2`[/`<b>3`] | `obsm/X_<b>` (`X_embedding` when `<b>` is empty) |
- * | compound `Embedding` {`_X`, `_Y`} | `obsm/X_embedding` |
- * | compounds `Embeddings_X` / `Embeddings_Y` (SCope), member `<id>` of each | `obsm/X_embedding_<id>` |
+ * | compound `Embedding` {`_X`, `_Y`} (SCope's embedding `-1`) | `obsm/X_<its name>`, else `obsm/X_embedding` |
+ * | compounds `Embeddings_X` / `Embeddings_Y` (SCope), member `<id>` of each | `obsm/X_<its name>`, else `obsm/X_embedding_<id>` |
+ * | any other compound `/col_attrs/<k>` of numbers (SCENIC's `RegulonsAUC`) | `obsm/<k>`, a data frame of its members |
  * | `CellID` (else `obs_names`, `cell_names`) | the obs index |
  * | `Gene` (else `var_names`, `gene_names`, `Accession`) | the var index; the rest are `var` columns |
  * | `/col_graphs/<g>` | `obsp/<g>`, a CSR matrix built from the coordinates on first read |
  * | global attributes | `uns` (`title` names the dataset) |
+ *
+ * SCope names its embeddings in the global attribute `MetaData`, by the ids
+ * `Embeddings_X` has as members (`scopeEmbeddingNames`).
  *
  * Which axis holds the cells is decided by the attribute lengths, never
  * assumed: a file whose column attributes have as many rows as the matrix
@@ -41,9 +45,12 @@ import { AnnDataFormatError, attributeValue, elementBytes } from '../elements.js
 import { SLAB_BYTES, axisPositionWriter, readConvertedRange, readNumbers } from '../values.js';
 import { LayoutRefusal } from './refusal.js';
 import { basisKey } from '../../data-mapping.js';
+import { inflate } from '../../../formats/io/inflate.js';
 import { isClusteringColumn } from '../transcode/tables.js';
 import {
+  columnOf,
   computedArray,
+  dataFrameView,
   encodingAttrs,
   joinPath,
   memberArray,
@@ -53,6 +60,7 @@ import {
   viewGroup,
 } from './view-nodes.js';
 import { sharedOnce } from '../../../utils/abort.js';
+import { bytesOfBase64 } from '../../../utils/byte-text.js';
 import { allocateTypedArray, copyTypedArray } from '../../../utils/large-arrays.js';
 
 /** How the AnnData reader names a Loom file in messages. */
@@ -361,15 +369,58 @@ function sortRowsByColumn(starts, indices, data) {
   }
 }
 
-/** The arrays of one attribute group, by key. */
+/**
+ * The arrays of one attribute group, by key. One value a row stored as a
+ * column vector (M × 1, as loompy stores an array sliced out of a matrix) is
+ * that column.
+ */
 function arraysOf(group) {
   const arrays = new Map();
   if (!isGroup(group)) return arrays;
   for (const key of group.keys()) {
     const node = group.get(key);
-    if (isArrayNode(node)) arrays.set(key, node);
+    if (!isArrayNode(node)) continue;
+    const vector = node.shape.length === 2 && node.shape[1] === 1 && node.dtype.kind !== 'compound';
+    arrays.set(key, vector ? columnOf(node, 0, { path: node.path, attrs: node.attrs }) : node);
   }
   return arrays;
+}
+
+/** The id SCope gives the embedding it shows first: the compound `Embedding`. */
+const SCOPE_FIRST_EMBEDDING = '-1';
+
+/**
+ * The names SCope gives a file's embeddings, by id: the global attribute
+ * `MetaData`, JSON as text or, from SCopeLoomR and pySCENIC, zlib-compressed
+ * in base64. A file without it, or whose text is neither, names none, and
+ * its embeddings are listed by their ids.
+ *
+ * @param {Object} root - The Loom file's root group, loaded
+ * @param {Object} readOptions
+ * @returns {Promise<Map<string, string>>}
+ */
+async function scopeEmbeddingNames(root, readOptions) {
+  const names = new Map();
+  const stored = root.get('attrs/MetaData');
+  const value = isArrayNode(stored) && stored.dtype.kind === 'string' && stored.shape.every(extent => extent === 1)
+    ? await stored.read(undefined, readOptions)
+    : root.attrs.MetaData;
+  const text = Array.isArray(value) ? value[0] : value;
+  if (typeof text !== 'string') return names;
+  let described = null;
+  try {
+    described = JSON.parse(text.trimStart().startsWith('{')
+      ? text
+      : new TextDecoder().decode(await inflate(bytesOfBase64(text), { label: 'The Loom file\'s MetaData' })));
+  } catch (error) {
+    console.warn(`[Loom] MetaData could not be read; the embeddings are listed by their ids (${error?.message ?? error})`);
+  }
+  for (const embedding of Array.isArray(described?.embeddings) ? described.embeddings : []) {
+    // A slash would divide the element's key, and a colon name a modality in it.
+    const name = typeof embedding?.name === 'string' ? embedding.name.replaceAll('/', '-').replace(/[:\s]+/g, ' ').trim() : '';
+    if (name !== '' && embedding.id !== undefined) names.set(String(embedding.id), name);
+  }
+  return names;
 }
 
 /**
@@ -377,12 +428,13 @@ function arraysOf(group) {
  *
  * @param {Object} root - The Loom file's root group
  * @param {{name: string}} context
+ * @param {Map<string, string>} embeddingNames - By SCope's id (`scopeEmbeddingNames`)
  * @returns {Object}
  */
-export function loomView(root, { name }) {
+function loomView(root, { name }, embeddingNames) {
   const matrix = root.get('matrix');
   if (!isArrayNode(matrix) || matrix.shape.length !== 2) {
-    throw new AnnDataFormatError(
+    throw new AnnDataFormatError('anndata-loom-matrix',
       `a Loom file holds its genes × cells matrix at /matrix, a two-dimensional array; this one ${
         matrix === null || matrix === undefined ? 'has none'
           : isGroup(matrix) ? 'holds a group there'
@@ -430,14 +482,10 @@ export function loomView(root, { name }) {
     obsColumns.set(key, () => asElement(array, joinPath('/obs', key)));
   }
   const indexKey = obsIndexKey ?? '_index';
-  const obs = () => dataFrame(
-    '/obs',
-    indexKey,
-    () => (obsIndexKey === null
-      ? positionIndex(joinPath('/obs', indexKey), nCells)
-      : asElement(colAttrs.get(obsIndexKey), joinPath('/obs', indexKey))),
-    obsColumns
-  );
+  const obsIndex = () => (obsIndexKey === null
+    ? positionIndex(joinPath('/obs', indexKey), nCells)
+    : asElement(colAttrs.get(obsIndexKey), joinPath('/obs', indexKey)));
+  const obs = () => dataFrame('/obs', indexKey, obsIndex, obsColumns);
 
   const obsm = new Map();
   for (const [key, array] of colAttrs) {
@@ -448,24 +496,45 @@ export function loomView(root, { name }) {
   for (const { key, keys } of stacks) {
     if (!obsm.has(key)) obsm.set(key, () => stackedArray(joinPath('/obsm', key), keys.map(item => colAttrs.get(item))));
   }
-  const compoundCoordinates = (array, xName, yName, key) => {
-    const fields = array.dtype.fields;
-    const x = fields.find(field => field.name === xName && field.shape.length === 0);
-    const y = fields.find(field => field.name === yName && field.shape.length === 0);
-    if (x === undefined || y === undefined || obsm.has(key)) return;
-    obsm.set(key, () => stackedArray(joinPath('/obsm', key), [memberArray(array, x), memberArray(array, y)]));
+  // Compound attributes: SCope's embeddings, then every other one as a table of its members.
+  const compounds = new Map([...colAttrs].filter(([, array]) => array.dtype.kind === 'compound' && array.shape.length === 1));
+  const member = (array, item) => array?.dtype.fields.find(field => field.name === item && field.shape.length === 0 && NUMERIC_KINDS.has(field.dtype.kind));
+  /** One embedding of two members, under its name where the file gives it one no other element has. */
+  const addEmbedding = (id, otherwise, [xArray, x], [yArray, y]) => {
+    const named = embeddingNames.has(id) ? basisKey(embeddingNames.get(id)) : otherwise;
+    const key = obsm.has(named) ? otherwise : named;
+    if (obsm.has(key)) return;
+    obsm.set(key, () => stackedArray(joinPath('/obsm', key), [memberArray(xArray, x), memberArray(yArray, y)]));
   };
-  const embedding = colAttrs.get('Embedding');
-  if (embedding?.dtype.kind === 'compound' && embedding.shape.length === 1) compoundCoordinates(embedding, '_X', '_Y', 'X_embedding');
-  const embeddingsX = colAttrs.get('Embeddings_X');
-  const embeddingsY = colAttrs.get('Embeddings_Y');
-  if (embeddingsX?.dtype.kind === 'compound' && embeddingsY?.dtype.kind === 'compound') {
-    for (const field of embeddingsX.dtype.fields) {
-      const other = embeddingsY.dtype.fields.find(item => item.name === field.name);
-      const key = `X_embedding_${field.name}`;
-      if (other === undefined || field.shape.length !== 0 || other.shape.length !== 0 || obsm.has(key)) continue;
-      obsm.set(key, () => stackedArray(joinPath('/obsm', key), [memberArray(embeddingsX, field), memberArray(embeddingsY, other)]));
+  const embedding = compounds.get('Embedding');
+  const embeddingX = member(embedding, '_X');
+  const embeddingY = member(embedding, '_Y');
+  const hasFirst = embeddingX !== undefined && embeddingY !== undefined;
+  if (hasFirst) {
+    compounds.delete('Embedding');
+    addEmbedding(SCOPE_FIRST_EMBEDDING, 'X_embedding', [embedding, embeddingX], [embedding, embeddingY]);
+  }
+  const embeddingsX = compounds.get('Embeddings_X');
+  const embeddingsY = compounds.get('Embeddings_Y');
+  if (embeddingsX !== undefined && embeddingsY !== undefined) {
+    compounds.delete('Embeddings_X');
+    compounds.delete('Embeddings_Y');
+    for (const { name: id } of embeddingsX.dtype.fields) {
+      // SCopeLoomR stores the first embedding in both places.
+      if (hasFirst && id === SCOPE_FIRST_EMBEDDING) continue;
+      const x = member(embeddingsX, id);
+      const y = member(embeddingsY, id);
+      if (x !== undefined && y !== undefined) addEmbedding(id, `X_embedding_${id}`, [embeddingsX, x], [embeddingsY, y]);
     }
+  }
+  for (const [key, array] of compounds) {
+    const fields = array.dtype.fields.filter(field => member(array, field.name) === field);
+    if (fields.length === 0 || obsm.has(key)) continue;
+    obsm.set(key, () => dataFrameView({
+      path: joinPath('/obsm', key),
+      index: obsIndex(),
+      columns: fields.map(field => [field.name, () => viewArray(memberArray(array, field), { path: joinPath(joinPath('/obsm', key), field.name), attrs: encodingAttrs('array') })]),
+    }));
   }
   // var: the index and every other one-value-per-gene attribute.
   const varIndexKey = VAR_INDEX_KEYS.find(key => rowAttrs.get(key)?.shape.length === 1 && rowAttrs.get(key).dtype.kind === 'string') ?? null;
@@ -535,8 +604,9 @@ export const LOOM_VIEW = Object.freeze({
   recognize: async root => isLoomRoot(root),
   openingPaths: LOOM_OPENING_PATHS,
   view: async (root, context) => {
-    await root.load(LOOM_OPENING_PATHS, { signal: context.signal ?? null, activity: context.activity ?? null });
-    return loomView(root, context);
+    const readOptions = { signal: context.signal ?? null, activity: context.activity ?? null };
+    await root.load(LOOM_OPENING_PATHS, readOptions);
+    return loomView(root, context, await scopeEmbeddingNames(root, readOptions));
   },
   readerFormat: LOOM_FORMAT,
 });

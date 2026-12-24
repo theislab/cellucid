@@ -9,6 +9,7 @@
  * @module utils/event-emitter
  */
 
+import { ContractError } from '../../utils/errors.js';
 import { createListenerSet } from '../../utils/listener-set.js';
 
 function assertEventName(event) {
@@ -17,7 +18,7 @@ function assertEventName(event) {
     || event.length === 0
     || event.trim() !== event
   ) {
-    throw new TypeError(
+    throw new ContractError('event-name',
       'Event name must be one non-empty, exactly trimmed string.'
     );
   }
@@ -26,7 +27,7 @@ function assertEventName(event) {
 
 function assertCallback(callback) {
   if (typeof callback !== 'function') {
-    throw new TypeError('Event callback must be a function.');
+    throw new ContractError('event-callback', 'Event callback must be a function.');
   }
   return callback;
 }

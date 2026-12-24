@@ -17,8 +17,9 @@ every member stays an own member of `AnnDataReader.prototype`.
 | `stored-outliers.js` | `AnnDataReaderStoredOutlierMethods` | A field's stored outlier quantiles (`uns['cellucid']['outlierQuantiles']`), read when its filter is used. |
 | `names.js` | `AnnDataReaderNameMethods` | Obs names of the open cells, the cell-order digest over them (the names basis), the open cells each of several names names, by original position (`findObsNames`: one scan of the kept obs index, which answers several names at once), gene names by var axis, a var column's flags, and a var column of numbers or flags whole in a computed column's form (`readVarColumn`: what a stored gene selection's plot draws). |
 | `obsm.js` | `AnnDataReaderObsmMethods` | `obsm` arrays (and data frames of numbers, as the array of their columns): slabs, cost, columns, embeddings, the cell-order digest, vector fields. |
-| `fields.js` | `AnnDataReaderFieldMethods` | Obs fields: kind, information, values, codes, present categories, 64-bit identifiers, a subsample's representation of a field; a column of `obsm` offered as a field is read by the same calls (`_obsFrame`). |
-| `obsm-fields.js` | `AnnDataReaderObsmFieldMethods` | Columns of `obsm` as fields of the cells (`../../obsm-column-fields.js`, the name rule: `X_pca[3]`, `fates[Beta]`): which are offered, from metadata alone (a dense array's, a data frame's, a sparse matrix's read dense; a computed one's from its record), and each element that offers none with why; the person's own fields' keys, which win; the frame an obs call reads such a field through. |
+| `fields.js` | `AnnDataReaderFieldMethods` | Obs fields: kind, information, values, codes, present categories, 64-bit identifiers, a subsample's representation of a field, what a part of a column adds to its digest (`../../field-digest.js`); a column of `obsm` offered as a field is read by the same calls (`_obsFrame`). |
+| `obsm-fields.js` | `AnnDataReaderObsmFieldMethods` | Columns of `obsm` as fields of the cells (`../../obsm-column-fields.js`, the name rule: `X_pca[3]`, `fates[Beta]`): which are offered, from metadata alone but for the names a file keeps in `uns` for an array's columns (`readObsmNames`: `protein_expression[CD3]`) (a dense array's, a data frame's, a sparse matrix's read dense; a computed one's from its record), and each element that offers none with why; the person's own fields' keys, which win; the frame an obs call reads such a field through. |
+| `tissue.js` | `AnnDataReaderTissueMethods` | What the file says of its tissue in `uns['spatial']`: the micrometers of one unit of the coordinates, the width of a spot and the images of its sections (`readTissue`; the rules are `../../tissue.js`), and the pixels of a window of an image, as stored or made smaller (`readTissueImage`). |
 | `graphs.js` | `AnnDataReaderGraphMethods` | Neighbor graphs (`obsp`): edges, rows, the whole graph, what a subsample keeps of it. |
 | `mapping-probe.js` | `AnnDataReaderMappingProbeMethods` | The data-mapping probe of every element, and the dataset metadata; `matrixValueFacts`: whether a matrix holds counts, the one home the data-mapping catalog and the matrix pass both ask. |
 | `matrix-rows.js` | `AnnDataReaderMatrixRowMethods` | Rows of cells as an export reads them, and their price. |
@@ -30,6 +31,18 @@ every member stays an own member of `AnnDataReader.prototype`.
 | `matrices.js` | `AnnDataReaderMatrixMethods` | Expression matrices: an element resolved, its column and row access, its index's options, what stays and its release. |
 | `gene-segments.js` | `AnnDataReaderGeneSegmentMethods` | The gene index of a cell-major matrix in segments: carried, built in doubling segments or in store order, restricted, grown. |
 | `mounted.js` | `AnnDataReaderMountedMethods` | Mounted elements: what a computation made, presented as part of the dataset (`mount`, the mount table, the two roots built from their bases, the cells and placements of the scopes of mounted elements (held while one is of them, counted in the working set), a result standing in while its values are not here, the mount carried to an opening read again; every slot of `../element-slots.js` at its path, a modality's own per-cell element on its rows (`_modalityRows`, read with the mount and counted under `computed maps`) and presented on the cells as `<m>:<key>`, reserved names and gene-axis row counts refused at the mount); each element presented as the form its request says (`../element-slots.js` `formOf`), held to the form its record lists. |
+| `corrected.js` | `AnnDataReaderCorrectedMethods` | Counts without their ambient RNA: a mounted matrix that holds no value of its own, read as the matrix it is made of (its gene index, its row pointers, its cost) and corrected as it is read, by each row's share and cluster and each gene's ratios (`numerics/corrected-counts.js`). |
+| `normalized.js` | `AnnDataReaderNormalizedMethods` | Proteins normalized by dsb: a mounted matrix that holds no value of its own, read as the counts it is made of and normalized as it is read, by each protein's background and slope and each row's noise (`numerics/dsb-values.js`). A count of 0 has a value, so its columns are dense. |
+
+`stored-cell-order.js` is no group: one function, which digests cells of the
+file that need not be open (the cell-order digest, over an embedding's
+columns or the obs names), for comparing a session's cells with the file's
+(`app/session/same-cells.js`).
+
+`named-totals.js` is no group: one function, which asks the file whether an
+obs column named like the cells' total counts is their total in one matrix
+(`namedTotalsAgree`), from the column and some megabytes of the matrix, once a
+column and a matrix.
 
 `compute-reads.js` is no group: it is a module of functions that take the
 reader, which the reader worker calls from one line of its method table
@@ -83,24 +96,39 @@ what a run is planned and priced by, carrying the reader's pricing link
 (`passLinkOf`, at the link's background concurrency, which a pass's
 requests run at, and at no less than the host's time a request of a pass,
 `passRequestMs`, measured in this visit or kept from an earlier one; null
-where none is known), its decoders' rate and what its last traversal of the
-matrix took an entry (`cost.readNs`), and the selected genes that hold an
+where none is known), its decoders' rate, whether the
+page's memory holds what a traversal reads for the next (`cost.repeats`) and what
+its last traversal of the
+matrix took an entry (`cost.readNs`), what each of its majors holds or the most
+they can (`majors`, by the one rule the run's cut is made by, `passSizeOf`), and the selected genes that hold an
 entry as far as it knows without a read (`genesWithEntries`: a CSC's stored
 columns, a CSR's as the last traversal of every gene or the matrix's gene index
 counted them, `knownGeneEntries`; null before either); a pass by cells over every
-gene counts each gene's entries (`geneEntries`); `matrixPassMajors` the entries its cut
-is made from, `fillPassOrder` the scope row of each pass row, `streamMatrix`
+gene counts each gene's entries (`geneEntries`: of every row, and of the last
+scope), and a CSR's row pointers give each grain's (`grainEntries`, kept when the
+pointers are let go); `matrixPassMajors` the entries its cut
+is made from, and by cells the most the selected genes hold (`geneMost`), `fillPassOrder` the scope row of each pass row, `streamMatrix`
 the blocks into the run's stream, with the reader's time making them (`readerMs`)
 and, apart, on the bytes they were made from (`intakeMs`: the pass's activity's
 `spent`, counted by the decode pool, the stores' placing and the conversions, and
-the posting here, timed from when the block's slot is free), `streamFree` the
-gang's release). It reads
+the posting here, timed from when the block may go), `streamFree` the
+gang's release and `streamKept` its word of the blocks it keeps, which no later
+traversal reads). It reads
 in scope space as `compute-reads.js` does (its `scopeRows`), by cells through
 the row access (`matrix-access.js` `passBlock`) and by genes through runs of
 genes kept on the decode workers (`passGenes`), every entry canonical
 (`numerics/pass/entries.js`); never through the gene sample or the open
 view's gene index. A MatrixMarket folder read after its map is read from a
 store held for the call (`transcode/matrix-market.js` `hold`).
+
+`held-passes.js` is what the reader holds of a pass a run reads more than
+once: its blocks packed (`numerics/pass/packed.js`), which `streamMatrix`
+hands over again bit for bit without reading them a second time. The run says
+which pass, by a name of its own, and in how many bytes (`hold`), as its plan
+decided (`app/worker-pool/kernel-run.js`); nothing here judges room. The
+first blocks that fit are held and the others read on every traversal. It is
+counted in the working set (`compute held matrix <n>`) and let go when the run
+says so (`heldPassWithin`) or the reader's caches are cleared.
 
 Each module's header names the fields it writes; every other field it only
 reads. The gene-index groups (`matrices.js`, `row-pointers.js`,

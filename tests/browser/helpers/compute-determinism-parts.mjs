@@ -119,7 +119,7 @@ export function declaredParts(files, sections = SECTIONS, capacity = PART_CAPACI
   }
   const stray = named.filter(file => !declared.has(file) && !wrong.some(line => line.includes(file)));
   if (stray.length > 0) wrong.push(`${stray.join(', ')} name${stray.length === 1 ? 's' : ''} no configuration of ${CONFIGURATIONS.map(each => each.name).join(', ')}.`);
-  if (wrong.length > 0) throw new Error(wrong.join('\n'));
+  if (wrong.length > 0) throw Object.assign(new Error(wrong.join('\n')), { code: 'determinism-parts' });
   return declared;
 }
 

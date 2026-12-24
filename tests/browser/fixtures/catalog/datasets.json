@@ -4,7 +4,12 @@
   "datasets": [
     {
       "id": "current-ui",
-      "path": "current-ui.h5ad"
+      "name": "Current UI fixture",
+      "path": "current-ui.h5ad",
+      "cells": 120,
+      "dimensions": [
+        2
+      ]
     }
   ]
 }

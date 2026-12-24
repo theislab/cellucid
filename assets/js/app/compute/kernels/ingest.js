@@ -20,9 +20,11 @@
  *   query's to the basis's by id or by name, whichever shares more of the
  *   basis's genes, and the reference matrix's to the basis's alike. Each
  *   side's loadings are the basis's rows in that side's gene order, a gene
- *   the basis holds no row of a row of 0 (`rows-gather`).
- * - **The centring** (`center`): the query's own means (scanpy's), or the
- *   reference's, the moments of its projection. A basis of no centring
+ *   the basis holds no row of a row of 0 (`rows-gather`). Both sides are
+ *   projected on the same genes, the basis's that both matrices hold
+ *   (`genesOf`), and the plan says how many they are (`geneOverlap`).
+ * - **The centring** (`center`): the reference's means, the moments of its
+ *   projection, or the query's own (scanpy's). A basis of no centring
  *   centres neither side.
  * - **The values** each side is projected from: PCA's rule on each side's
  *   matrix (log1p of counts at the target, else as stored); the reference's
@@ -34,9 +36,11 @@
  * - **The chain**: the loadings gathered, the reference projected, its
  *   means and divisors gathered, the query projected
  *   (`pca-krylov`'s `project` mode), both stacked as one latent
- *   (`latent-stack`), the query's rows searched among the reference's
- *   (`neighborProgramFor` with queries: exact under `EXACT_BELOW_QUERIES`,
- *   else the walk of `querySearchParams`), umap-learn's transform weights
+ *   (`latent-stack`), each query row's nearest among the reference's
+ *   (`set-search`, the reference its one set: compared whole, or in
+ *   partitions where the cells are many), how far a sample of the query and
+ *   one of the reference's own cells lie from the reference (`set-search`
+ *   again, those rows alone, compared whole: `shareOutside`), umap-learn's transform weights
  *   (`query-weights`), each query cell's vote of its neighbours' labels
  *   (`label-vote`, one step a labeling carried, each over the same lists
  *   and weights), and the transform of the query onto the reference's
@@ -55,13 +59,18 @@ import { shapeOf } from '../../../numerics/program.js';
 import { LABEL_VOTE } from '../../../numerics/programs/label-vote.js';
 import { LATENT_STACK, ROWS_GATHER } from '../../../numerics/programs/latent-columns.js';
 import { MATRIX_TOTALS } from '../../../numerics/programs/matrix-totals.js';
-import { NEIGHBOR_EXACT, exampleLatent } from '../../../numerics/programs/neighbor-exact.js';
-import { NEIGHBOR_SEARCH, RECALL_BAR, neighborProgramFor, querySearchParams } from '../../../numerics/programs/neighbor-search.js';
+import { exampleLatent } from '../../../numerics/programs/neighbor-exact.js';
 import { PCA_KRYLOV } from '../../../numerics/programs/pca-krylov.js';
 import { QUERY_WEIGHTS } from '../../../numerics/programs/query-weights.js';
-import { TRANSFORM_ALPHA, TRANSFORM_EPOCHS, UMAP_LAYOUT, umapCurve } from '../../../numerics/programs/umap-layout.js';
+import { SET_SEARCH, searchesWhole } from '../../../numerics/programs/set-search.js';
+import { TRANSFORM_ALPHA, UMAP_LAYOUT, curveComputed, umapCurve } from '../../../numerics/programs/umap-layout.js';
 import { KernelRefusal } from '../../../numerics/refusal.js';
-import { notCountsOf } from './counts.js';
+import { totalsMade, totalsRecipe, totalsStep } from './cell-totals.js';
+import { targetSumOf } from './facts/cell-totals.js';
+import { estimatedOf, notCountsOf } from './counts.js';
+import { RECALL_BAR } from '../../../numerics/facts/neighbor-search.js';
+import { TRANSFORM_EPOCHS } from '../../../numerics/facts/umap-layout.js';
+import { INGEST_NEIGHBORS } from './facts/ingest.js';
 
 /**
  * The labelings of the reference a run carries, in the order carried, each
@@ -87,8 +96,8 @@ const NORM = 'norm';
 const STORED = 'stored';
 const PEARSON = 'pearson_residuals';
 
-/** The centrings a run offers: the query's own means (scanpy's), or the reference's. */
-const INGEST_CENTRES = Object.freeze(['query', 'reference']);
+/** The centrings a run offers: the reference's means, or the query's own (scanpy's). */
+const INGEST_CENTRES = Object.freeze(['reference', 'query']);
 
 /** The cells of a side of each grid of the record's density: its cells on the embedding's first two axes, binned. */
 const DENSITY_GRID = 64;
@@ -98,10 +107,13 @@ const TRANSFORM_GAMMA = 1;
 const TRANSFORM_NEGATIVES = 5;
 
 /**
- * How many neighbours a query cell is mapped by where neither the options nor the reference's graph says: scanpy's
- * ingest takes the `n_neighbors` of the reference's graph, whose own default is 15.
+ * The cells of each side whose distances to the reference say whether the query lies outside it: every one of theirs
+ * is compared with the whole reference, so a run spends little on them beside its search.
  */
-export const INGEST_NEIGHBORS = 15;
+const OUTSIDE_SAMPLE = 300;
+
+/** The share of the reference's own cells that lie nearer the rest of it than a cell called outside does. */
+const OUTSIDE_QUANTILE = 0.99;
 
 /** The curve of a reference embedding whose own the plan read none of: umap-learn's defaults (spread 1, min_dist 0.5). */
 const DEFAULT_CURVE = Object.freeze({ spread: 1, min_dist: 0.5 });
@@ -152,8 +164,9 @@ function keyed(genes, key) {
 /**
  * One matching of the two datasets' genes by their keys (`keyed`), over the
  * reference's candidate rows: the position of each query gene's row among
- * the reference's (−1 for none), and the candidates shared, and those
- * dropped for a key held twice on either side (never the first kept).
+ * the reference's (−1 for none), how many candidates are shared, and the
+ * rows of those dropped for a key held twice on either side (never the
+ * first kept).
  * @param {KeyedAxis} reference
  * @param {KeyedAxis} query
  * @param {ArrayLike<number>|null} rows - null: every gene of the reference
@@ -161,7 +174,8 @@ function keyed(genes, key) {
 function matchBy(reference, query, rows) {
   const at = new Int32Array(query.keys.length).fill(-1);
   let shared = 0;
-  let duplicated = 0;
+  /** @type {number[]} */
+  const twice = [];
   const count = rows === null ? reference.keys.length : rows.length;
   for (let i = 0; i < count; i++) {
     const row = rows === null ? i : rows[i];
@@ -169,14 +183,14 @@ function matchBy(reference, query, rows) {
     if (made === null) continue;
     const there = query.at.get(made);
     if (reference.at.get(made) === -1 || there === -1) {
-      duplicated++;
+      twice.push(row);
       continue;
     }
     if (there === undefined) continue;
     at[there] = row;
     shared++;
   }
-  return { at, shared, duplicated };
+  return { at, shared, twice };
 }
 
 /** A matching made, by each of its five arrays in turn (`sharedGenes`); `NONE` stands for an array not given. */
@@ -190,15 +204,18 @@ const NONE = Object.freeze({});
  * Matched by id (`var_names`, an Ensembl id's version left out) and by name
  * (the column of gene names, else the ids), each upper-cased; the matching
  * that shares more of the basis's genes is taken, a tie the ids'. A key
- * held by two genes of either side drops every gene under it. Each axis is
+ * held by two genes of either side drops every gene under it: the axes are
+ * the names as their files give them (`resolve.js` `matrixGenes`), so
+ * which of the two the other dataset's gene is is not known. Each axis is
  * keyed once and each pair of axes matched once: a plan, its price and its
  * chain match the same arrays again, and each takes its own copy of `at`.
  *
  * @param {{reference: {ids: ArrayLike<string>, names: ArrayLike<string>|null}, query: {ids: ArrayLike<string>,
  *   names: ArrayLike<string>|null}, rows?: ArrayLike<number>|null}} of - `rows`: the positions of the basis's genes
  *   among `reference`'s (null: every gene of it)
- * @returns {{match: 'ids'|'names', at: Int32Array, basis: number, shared: number, duplicated: number}} `at`: by
- *   query gene, the row of the basis it takes (its position among `reference`'s genes), or −1
+ * @returns {{match: 'ids'|'names', at: Int32Array, basis: number, shared: number, twice: ReadonlyArray<number>}} `at`: by
+ *   query gene, the row of the basis it takes (its position among `reference`'s genes), or −1; `twice`: the rows of the
+ *   basis dropped for a key held twice
  */
 export function sharedGenes({ reference, query, rows = null }) {
   let level = matchings;
@@ -213,7 +230,7 @@ export function sharedGenes({ reference, query, rows = null }) {
     const names = matchBy(keyed(reference.names ?? reference.ids, nameKey), keyed(query.names ?? query.ids, nameKey), rows);
     const byNames = names.shared > ids.shared;
     const taken = byNames ? names : ids;
-    made = { match: byNames ? 'names' : 'ids', at: taken.at, basis: rows === null ? reference.ids.length : rows.length, shared: taken.shared, duplicated: taken.duplicated };
+    made = { match: byNames ? 'names' : 'ids', at: taken.at, basis: rows === null ? reference.ids.length : rows.length, shared: taken.shared, twice: taken.twice };
     level.set(rows ?? NONE, made);
   }
   return { ...made, at: made.at.slice() };
@@ -222,17 +239,51 @@ export function sharedGenes({ reference, query, rows = null }) {
 /** The genes `genes` (of a matrix projected on the basis) matched to the basis's own (`sharedGenes`). */
 const onBasis = (basis, genes) => sharedGenes({ reference: basis.genes, query: genes, rows: basis.rows ?? null });
 
+/**
+ * The query's genes and those of the reference's matrix, each matched to
+ * the basis's. The loadings, the query's matrix and the reference's may
+ * each be on an axis of its own, so what the reference's projection says
+ * of a gene (its mean, its divisor) is found by where that gene lies in
+ * the reference's matrix, never by the row of its loadings.
+ *
+ * A gene of the basis that either matrix lacks has no part in either
+ * projection. Left out of one side alone, it would move every cell of the
+ * other by what the gene adds there: the query's cells, whatever they are,
+ * would lie together by the reference's cells that add least, and agree on
+ * their label.
+ *
+ * @param {Object} basis
+ * @param {Object} queryGenes
+ * @param {Object} referenceGenes
+ * @returns {{match: 'ids'|'names', basis: number, twice: number, shared: number, asked: number, own: number,
+ *   loadings: Int32Array, moments: Int32Array, ownLoadings: Int32Array}} `shared`: the basis's genes in both
+ *   matrices; `asked`: in the query's; `own`: in the reference's; `twice`: those left out for a key two genes of the
+ *   query, of the reference's matrix or of the basis hold; by query gene, the row of its loadings
+ *   (`loadings`) and its position in the reference's matrix (`moments`), and by gene of the reference's matrix the
+ *   row of its loadings (`ownLoadings`), each −1 where the gene is not in all three
+ */
+function genesOf(basis, queryGenes, referenceGenes) {
+  const query = onBasis(basis, queryGenes);
+  const own = onBasis(basis, referenceGenes);
+  const placed = new Int32Array(basis.genes.ids.length).fill(-1);
+  own.at.forEach((row, gene) => { if (row >= 0) placed[row] = gene; });
+  const moments = query.at.map(row => (row < 0 ? -1 : placed[row]));
+  const loadings = query.at.map((row, gene) => (moments[gene] < 0 ? -1 : row));
+  const ownLoadings = new Int32Array(own.at.length).fill(-1);
+  let shared = 0;
+  moments.forEach((there, gene) => {
+    if (there < 0) return;
+    ownLoadings[there] = loadings[gene];
+    shared++;
+  });
+  return { match: query.match, basis: query.basis, twice: new Set([...query.twice, ...own.twice]).size, shared, asked: query.shared, own: own.shared, loadings, moments, ownLoadings };
+}
+
 /** The values a side is projected from: counts as log1p (or as the reference's `norm`), anything else as stored. */
 function queryValuesOf(holdsCounts, referenceValues) {
   if (holdsCounts !== true) return STORED;
   return referenceValues === NORM ? NORM : LOG1P;
 }
-
-/** The totals source of a side's normalised values: its stored cells' totals, or summed over every gene. */
-const totalsOf = totals => (totals?.source === 'stored' ? { source: 'stored', key: totals.key } : { source: 'summed' });
-
-/** Whether a side's values are normalised by each cell's total, and that total summed in a step of its own. */
-const summedOf = (values, totals) => values !== STORED && totals?.source !== 'stored';
 
 /**
  * The steps of a run by what its recipe says, each at its index: what
@@ -244,15 +295,16 @@ function stepsOf(params) {
   const at = {};
   let next = 0;
   at.gather = next++;
-  if (summedOf(params.reference_values, params.reference_totals)) at.referenceTotals = next++;
+  if (totalsMade(params.reference_totals)) at.referenceTotals = next++;
   at.referenceBasis = next++;
   at.referenceProject = next++;
   if (params.means === 'reference') at.means = next++;
   if (params.stds === 'reference') at.stds = next++;
-  if (summedOf(params.values, params.totals)) at.totals = next++;
+  if (totalsMade(params.totals)) at.totals = next++;
   at.project = next++;
   at.stack = next++;
   at.search = next++;
+  at.outside = next++;
   if (params.embedding !== false || params.weigh === 'membership') at.weights = next++;
   // One vote a labeling carried, over the same lists and weights.
   at.votes = params.labels.map(() => next++);
@@ -260,10 +312,54 @@ function stepsOf(params) {
   return at;
 }
 
-/** The search's program and parameters: exact under `EXACT_BELOW_QUERIES` queries, else the walk. */
-function searchOf(params, seed, references, queries) {
-  if (params.exact) return { program: NEIGHBOR_EXACT, params: { d: params.n_pcs, k: params.n_neighbors, queries } };
-  return { program: NEIGHBOR_SEARCH, params: { ...querySearchParams({ cells: references, queries, dimensions: params.n_pcs, k: params.n_neighbors }), seed } };
+/** The search's parameters: the query's rows in the reference, one set. */
+const searchOf = (params, references, queries) => ({ d: params.n_pcs, k: params.n_neighbors, sizes: [references], queries });
+
+/** `count` rows evenly spaced through `rows`, the first of them `from`. */
+const evenly = (rows, count, from) => Int32Array.from({ length: count }, (_, at) => from + Math.floor(((at + 0.5) * rows) / count));
+
+/**
+ * The second search: a sample of the reference's own cells, then one of the
+ * query's, in the whole reference. One neighbour more than the run asks for,
+ * since each of the reference's cells finds itself.
+ */
+function outsideSearch(params, references, queries) {
+  const own = Math.min(OUTSIDE_SAMPLE, references);
+  const asked = Math.min(OUTSIDE_SAMPLE, queries);
+  return {
+    own, asked,
+    params: { d: params.n_pcs, k: Math.min(params.n_neighbors + 1, references), sizes: [references], queries: own + asked },
+    order: () => {
+      const order = new Int32Array(references + own + asked);
+      for (let row = 0; row < references; row++) order[row] = row;
+      order.set(evenly(references, own, 0), references);
+      order.set(evenly(queries, asked, references), references + own);
+      return order;
+    },
+  };
+}
+
+/**
+ * The share of the query's sampled cells that lie outside the reference:
+ * farther from their k-th nearest reference cell than `OUTSIDE_QUANTILE` of
+ * the reference's own sampled cells lie from their k-th nearest other one.
+ * 0 where nothing can be told: a reference of one cell has no other, or no
+ * sampled cell of a side has a projection. It says how unlike the reference
+ * the cells were measured, not whether their labels are right.
+ *
+ * @param {Float32Array} distances - The second search's, squared, a row of `k` a sampled cell
+ * @param {{own: number, asked: number, params: {k: number}}} search - `outsideSearch`
+ * @returns {number}
+ */
+function shareOutside(distances, { own, asked, params: { k } }) {
+  if (k < 2) return 0;
+  const kth = (row, rank) => distances[row * k + rank - 1];
+  // A reference cell's own row is at no distance, its first: its k-th other row is the one after.
+  const within = Array.from({ length: own }, (_, row) => kth(row, k)).filter(Number.isFinite).sort((a, b) => a - b);
+  const across = Array.from({ length: asked }, (_, row) => kth(own + row, k - 1)).filter(Number.isFinite);
+  if (within.length === 0 || across.length === 0) return 0;
+  const bound = within[Math.min(within.length - 1, Math.floor(OUTSIDE_QUANTILE * within.length))];
+  return across.filter(distance => distance > bound).length / across.length;
 }
 
 /** The layout's own parameters of a transform onto `references` fixed vertices. */
@@ -321,7 +417,7 @@ function referenceOf(shape) {
 }
 
 export const INGEST_KERNEL = Object.freeze({
-  programs: Object.freeze([ROWS_GATHER, MATRIX_TOTALS, PCA_KRYLOV, LATENT_STACK, NEIGHBOR_EXACT, NEIGHBOR_SEARCH, QUERY_WEIGHTS, LABEL_VOTE, UMAP_LAYOUT]),
+  programs: Object.freeze([ROWS_GATHER, MATRIX_TOTALS, PCA_KRYLOV, LATENT_STACK, SET_SEARCH, QUERY_WEIGHTS, LABEL_VOTE, UMAP_LAYOUT]),
 
   /**
    * @param {{reference: string|null, reference_kind: string, reference_cells: number|null, reference_modality: string|null,
@@ -333,13 +429,15 @@ export const INGEST_KERNEL = Object.freeze({
    *   expression: {genes: number, holdsCounts: boolean|null}|null, genes: {ids: ArrayLike<string>, names: ArrayLike<string>|null},
    *   labelings: {[instance: string]: {key: string, categories: number|null}}, embeddings: {embedding: {key: string, dims: number}|null},
    *   decompositions: {basis: {key: string, origin: 'stored'|'computed', components: number, zeroCenter: boolean, scale: boolean,
-   *   values: string|null, genes: {ids: ArrayLike<string>, names: ArrayLike<string>|null}, rows: ArrayLike<number>|null}|null},
+   *   values: string|null, genes: {ids: ArrayLike<string>, names: ArrayLike<string>|null}, rows: ArrayLike<number>|null,
+   *   selection: {rows: ArrayLike<number>|null}|null}|null},
    *   curve?: {a: number, b: number}|null, graphNeighbors?: number|null}}} shape - The query's cells, matrix and
    *   genes; the reference's matrix and the genes of the axis it is read on, its labelings (`labels.<i>`, in the
    *   order carried) and embedding read, and
    *   what its plan read of the basis: its loadings' key and columns, its record's centring, scale and values (null:
    *   not recorded), the genes of the axis its loadings are stored on (a row a gene) and the positions there of the
-   *   genes it is of (null: every gene); the curve of the UMAP its embedding is and the `n_neighbors` its graph
+   *   genes its record names (`rows`, null: none) and of those it is of as far as the plan knows them (`selection`,
+   *   `resolve.js` `DecompositionFacts`); the curve of the UMAP its embedding is and the `n_neighbors` its graph
    *   records (null: none recorded)
    * @returns {{params: Object, seed: number|null, columns: {}}}
    */
@@ -352,15 +450,15 @@ export const INGEST_KERNEL = Object.freeze({
     if (labelings.length === 0 && embedding === null) throw new KernelRefusal('no-labels-no-embedding');
     // A transform places cells in two or three dimensions: the embedding's own.
     if (embedding !== null && embedding.dims !== 2 && embedding.dims !== 3) throw new KernelRefusal('embedding-dims', { key: embedding.key, dims: embedding.dims });
-    if (!INGEST_CENTRES.includes(params.center)) throw new TypeError(`Ingest centres by the query's means or the reference's, not ${String(params.center)}.`);
+    if (!INGEST_CENTRES.includes(params.center)) throw new TypeError(`Ingest centres by the reference's means or the query's, not ${String(params.center)}.`);
     const n = shape.cells;
     const references = reference.cells;
     if (references < 1 || n < 1) throw new KernelRefusal('no-cells', { cells: n, references });
-    const genes = onBasis(basis, shape.genes);
-    if (genes.shared === 0) throw new KernelRefusal('no-shared-genes', { basis: genes.basis, duplicated: genes.duplicated });
+    const genes = genesOf(basis, shape.genes, reference.genes);
     // The reference's own matrix is projected on the basis too: read on a gene axis that holds none of its genes, it
     // has no coordinates.
-    if (onBasis(basis, reference.genes).shared === 0) throw new KernelRefusal('no-own-genes', { basis: genes.basis });
+    if (genes.asked > 0 && genes.own === 0) throw new KernelRefusal('no-own-genes', { basis: genes.basis });
+    if (genes.shared === 0) throw new KernelRefusal('no-shared-genes', { basis: genes.basis, twice: genes.twice });
 
     // The reference's values: as its record says, else inferred from its matrix.
     const assumed = basis.values === null || basis.values === undefined;
@@ -380,9 +478,8 @@ export const INGEST_KERNEL = Object.freeze({
     const components = Math.min(params.n_pcs ?? basis.components, basis.components);
     // Left to Automatic, as many as the reference's graph was made with (scanpy's ingest reads its record so).
     const k = Math.min(params.n_neighbors ?? reference.graphNeighbors ?? INGEST_NEIGHBORS, references);
-    const exact = neighborProgramFor(references, n) === NEIGHBOR_EXACT;
     const curve = reference.curve ?? umapCurve(DEFAULT_CURVE.spread, DEFAULT_CURVE.min_dist);
-    const targetSum = shape.target_sum;
+    if (embedding !== null && !curveComputed(curve)) throw new KernelRefusal('embedding-curve', { key: embedding.key });
     const said = {
       // The reference as it was named and read: two results of two references are two recipes.
       reference: params.reference,
@@ -402,26 +499,30 @@ export const INGEST_KERNEL = Object.freeze({
       weigh: params.weigh,
       n_epochs: embedding === null ? null : params.n_epochs ?? TRANSFORM_EPOCHS,
       match: genes.match,
+      named_twice: genes.twice,
       values,
       reference_values: referenceValues,
       assumed,
       scale,
       means,
       stds,
-      exact,
+      exact: searchesWhole([references], n),
       a: embedding === null ? null : curve.a,
       b: embedding === null ? null : curve.b,
     };
-    // One total both sides are normalized to: in the recipe whenever either side is normalized.
-    if (values !== STORED || referenceValues !== STORED) said.target_sum = targetSum;
-    if (values !== STORED) said.totals = totalsOf(shape.totals);
-    if (referenceValues !== STORED) said.reference_totals = totalsOf(reference.totals);
-    // A run draws where it walks or places: an exact search with no placement draws nothing, and is one result.
-    const draws = !exact || embedding !== null;
-    const resolved = { params: said, seed: draws ? params.random_state : null, columns: {} };
+    // One total both sides are normalized to, which a side of proteins has none of.
+    if (values !== STORED) Object.assign(said, totalsRecipe(shape), estimatedOf(shape.expression));
+    if (referenceValues !== STORED) {
+      const { totals: reference_totals, ...target } = totalsRecipe({ target_sum: shape.target_sum, totals: reference.totals });
+      Object.assign(said, { ...target, reference_totals });
+      if (estimatedOf(reference.expression).estimated) said.reference_estimated = true;
+    }
+    // Only the placement draws: a run without one is one result, whatever the seed.
+    const resolved = { params: said, seed: embedding === null ? null : params.random_state, columns: {} };
     // The programs' own checks of their parameters and of a run of this size, before anything is read.
-    const search = searchOf(said, resolved.seed ?? 0, references, n);
-    shapeOf(search.program, search.params, { latent: (references + n) * components });
+    shapeOf(SET_SEARCH, searchOf(said, references, n), { latent: (references + n) * components, order: 0 });
+    const outside = outsideSearch(said, references, n);
+    shapeOf(SET_SEARCH, outside.params, { latent: (references + n) * components, order: references + outside.params.queries });
     for (const labeling of labelings) {
       shapeOf(LABEL_VOTE, { k, classes: labeling.categories ?? 0, weigh: params.weigh }, { knnIndices: n * k, weights: params.weigh === 'membership' ? n * k : 0, codes: references });
     }
@@ -445,7 +546,7 @@ export const INGEST_KERNEL = Object.freeze({
     const width = basis.components;
     const K = params.n_pcs;
     const k = params.n_neighbors;
-    const genes = onBasis(basis, shape.genes);
+    const genes = genesOf(basis, shape.genes, reference.genes);
     if (genes.match !== params.match) throw new TypeError(`Ingest's genes match by ${genes.match} now, and its recipe by ${params.match}.`);
     // The basis's rows: the genes of the axis its loadings are stored on.
     const Gr = basis.genes.ids.length;
@@ -455,21 +556,21 @@ export const INGEST_KERNEL = Object.freeze({
     const takes = {};
     const take = (role, step, parts) => (takes[role] ??= []).push({ step, parts, optional: {} });
 
-    // The loadings of the query's genes, in its gene order: a gene the basis has no row of is a row of 0.
+    // The loadings of the genes both sides hold, in the query's gene order: any other gene is a row of 0.
     steps.push({ program: ROWS_GATHER, params: { width, columns: K }, inputLengths: { from: Gr * width }, links: {} });
-    given.push({ step: at.gather, input: 'at', values: genes.at });
+    given.push({ step: at.gather, input: 'at', values: genes.loadings });
     take('basis', at.gather, { loadings: 'from' });
 
     // The reference projected by the same program as the query, so a query that is the reference lands on it to the bit.
     {
       const stream = { X: { matrix: 'reference_matrix', order: 'scopeRow' } };
-      if (at.referenceTotals !== undefined) steps.push({ program: MATRIX_TOTALS, params: {}, inputLengths: { genes: 0 }, links: {}, streams: stream });
-      // The reference's loadings in its matrix's gene order, the components read.
+      if (at.referenceTotals !== undefined) steps.push({ ...totalsStep(params.reference_totals), streams: stream });
+      // The loadings of the same genes in the reference matrix's order, the components read.
       steps.push({ program: ROWS_GATHER, params: { width, columns: K }, inputLengths: { from: Gr * width }, links: {} });
-      given.push({ step: at.referenceBasis, input: 'at', values: onBasis(basis, reference.genes).at });
+      given.push({ step: at.referenceBasis, input: 'at', values: genes.ownLoadings });
       take('basis', at.referenceBasis, { loadings: 'from' });
       const project = { mode: 'project', values: params.reference_values, k: K, center: params.center === 'none' ? 'none' : 'own', scale: params.scale };
-      if (params.reference_values !== STORED) project.targetSum = params.target_sum;
+      if (params.reference_values !== STORED) Object.assign(project, { targetSum: targetSumOf({ ...params, totals: params.reference_totals }), estimated: params.reference_estimated === true });
       const links = { basis: { step: at.referenceBasis, output: 'rows' } };
       const inputLengths = { givenMeans: 0, givenStds: 0 };
       if (at.referenceTotals !== undefined) links.totals = { step: at.referenceTotals, output: 'total' };
@@ -481,14 +582,14 @@ export const INGEST_KERNEL = Object.freeze({
     for (const [name, output] of [['means', 'means'], ['stds', 'stds']]) {
       if (at[name] === undefined) continue;
       steps.push({ program: ROWS_GATHER, params: { width: 1 }, inputLengths: {}, links: { from: { step: at.referenceProject, output } } });
-      given.push({ step: at[name], input: 'at', values: genes.at });
+      given.push({ step: at[name], input: 'at', values: genes.moments });
     }
 
     const stream = { X: { matrix: 'matrix', order: 'scopeRow' } };
-    if (at.totals !== undefined) steps.push({ program: MATRIX_TOTALS, params: {}, inputLengths: { genes: 0 }, links: {}, streams: stream });
+    if (at.totals !== undefined) steps.push(totalsStep(params.totals));
     const centre = params.center === 'none' ? 'none' : params.center === 'query' ? 'own' : 'given';
     const project = { mode: 'project', values: params.values, k: K, center: centre, scale: params.scale };
-    if (params.values !== STORED) project.targetSum = params.target_sum;
+    if (params.values !== STORED) Object.assign(project, { targetSum: targetSumOf(params), estimated: params.estimated === true });
     const links = { basis: { step: at.gather, output: 'rows' } };
     const inputLengths = {};
     if (at.totals !== undefined) links.totals = { step: at.totals, output: 'total' };
@@ -505,8 +606,10 @@ export const INGEST_KERNEL = Object.freeze({
       program: LATENT_STACK, params: { width: K, columns: K }, inputLengths: {},
       links: { first: { step: at.referenceProject, output: 'scores' }, second: { step: at.project, output: 'scores' } },
     });
-    const search = searchOf(params, seed, references, n);
-    steps.push({ program: search.program, params: search.params, inputLengths: {}, links: { latent: { step: at.stack, output: 'latent' } } });
+    steps.push({ program: SET_SEARCH, params: searchOf(params, references, n), inputLengths: { order: 0 }, links: { latent: { step: at.stack, output: 'latent' } } });
+    const outside = outsideSearch(params, references, n);
+    steps.push({ program: SET_SEARCH, params: outside.params, inputLengths: {}, links: { latent: { step: at.stack, output: 'latent' } } });
+    given.push({ step: at.outside, input: 'order', values: outside.order() });
     const lists = { step: at.search, output: 'knnIndices' };
     if (at.weights !== undefined) {
       steps.push({ program: QUERY_WEIGHTS, params: { k, references }, inputLengths: {}, links: { knnIndices: lists, knnDistances: { step: at.search, output: 'knnDistances' } } });
@@ -535,10 +638,27 @@ export const INGEST_KERNEL = Object.freeze({
       takes,
       gives: { projection: { step: at.project, parts: { values: 'scores' } } },
       reads: {
+        outside: { step: at.outside, output: 'knnDistances' },
         ...Object.fromEntries(at.votes.flatMap((step, i) => [[`code_${i}`, { step, output: 'code' }], [`confidence_${i}`, { step, output: 'confidence' }]])),
         ...(at.layout === undefined ? {} : { positions: { step: at.layout, output: 'positions' } }),
       },
     };
+  },
+
+  /**
+   * How many of the genes of the reference's components both matrices hold: the genes the cells are compared on. Null
+   * where the plan does not know which genes the components are of.
+   *
+   * @param {Object} shape - As `resolve` reads it
+   * @returns {{held: number, of: number}|null}
+   */
+  geneOverlap(shape) {
+    const { basis, genes } = referenceOf(shape);
+    if (basis.selection === null) return null;
+    const { loadings } = genesOf(basis, shape.genes, genes);
+    const { rows } = basis.selection;
+    const marked = rows === null ? null : new Set(rows);
+    return { held: loadings.filter(row => row >= 0 && (marked === null || marked.has(row))).length, of: rows === null ? basis.genes.ids.length : rows.length };
   },
 
   /**
@@ -585,10 +705,11 @@ export const INGEST_KERNEL = Object.freeze({
       reference: { ...(reference.identity ?? {}), cells: references },
       basis: {
         origin: params.origin, key: params.basis, components: params.n_pcs, genes: gathered.fromHeld, shared: gathered.held,
-        left_out: gathered.fromHeld - gathered.held, means: params.means,
+        left_out: gathered.fromHeld - gathered.held, named_twice: params.named_twice, means: params.means,
         transform: { values: params.values, reference_values: params.reference_values, target_sum: params.target_sum ?? null, scale: params.scale, assumed: params.assumed },
       },
       search: { exact: params.exact, k: params.n_neighbors, recall_mean: search.recallMean, recall_p01: search.recallP1 },
+      share_outside: shareOutside(read.outside, outsideSearch(params, references, n)),
     };
     // Each labeling carried: the key it is written under, and the reference's key it carries.
     if (params.labels.length > 0) record.labels = Object.fromEntries(params.labels.map((key, i) => [keys[`labels.${i}`], key]));
@@ -612,11 +733,12 @@ export const INGEST_KERNEL = Object.freeze({
     const search = summaries[at.search];
     const answer = {
       cells: summaries[at.project].cells,
-      references: search.references + search.referencesNonFinite,
+      references: summaries[at.referenceProject].cells,
       components: params.n_pcs,
       basis_genes: gathered.fromHeld,
       shared: gathered.held,
       left_out: gathered.fromHeld - gathered.held,
+      named_twice: params.named_twice,
       assumed: params.assumed,
       exact: params.exact,
       k: params.n_neighbors,
@@ -624,6 +746,7 @@ export const INGEST_KERNEL = Object.freeze({
       recall_p01: search.recallP1,
       recall_under_bar: search.recallMean < RECALL_BAR.mean || search.recallP1 < RECALL_BAR.firstPercentile,
       unplaced: search.nonFinite,
+      share_outside: shareOutside(read.outside, outsideSearch(params, summaries[at.referenceProject].cells, summaries[at.project].cells)),
     };
     // One number a labeling carried, in its order. A labeling no cell was given a label of has no confidence to
     // average: its mean and share are 0 beside its 0 cells labelled.
@@ -664,24 +787,19 @@ export const INGEST_KERNEL = Object.freeze({
   ended({ resolved, summaries, filled }) {
     const { params } = resolved;
     const at = stepsOf(params);
-    const counted = step => {
-      const { nonFinite, negative, nonInteger } = summaries[step];
-      return { nonFinite, negative, nonInteger };
-    };
-    const query = notCountsOf(counted(at.project), filled.matrix?.matrix, params.values !== STORED);
-    if (query !== null || at.referenceProject === undefined) return query;
-    return notCountsOf(counted(at.referenceProject), filled.reference_matrix?.matrix, params.reference_values !== STORED);
+    return notCountsOf(summaries[at.project], filled.matrix?.matrix, params.values !== STORED, params.estimated)
+      ?? (at.referenceProject === undefined ? null : notCountsOf(summaries[at.referenceProject], filled.reference_matrix?.matrix, params.reference_values !== STORED, params.reference_estimated));
   },
 
   examples: Object.freeze([
     {
       name: 'a stored basis and stored scores, the query centred by its own means, labels and a placement in two dimensions',
-      params: { n_neighbors: 6 },
+      params: { center: 'query', n_neighbors: 6 },
       run: rng => exampleRun(rng, { references: 160, queries: 70, genes: 40, components: 5, classes: 4 }),
     },
     {
       name: 'the reference\'s means, a vote weighed by membership, labels alone, some genes named apart',
-      params: { center: 'reference', weigh: 'membership', n_neighbors: 5, n_pcs: 4 },
+      params: { weigh: 'membership', n_neighbors: 5, n_pcs: 4 },
       run: rng => exampleRun(rng, { references: 140, queries: 60, genes: 36, components: 6, classes: 3, embedding: 0, renamed: 5 }),
     },
     {
@@ -736,7 +854,7 @@ function exampleRun(rng, { references, queries, genes, components, classes, embe
         ...(coarse === 0 ? {} : { 'labels.1': { key: 'cell_type_coarse', categories: coarse } }),
       },
       embeddings: { embedding: embedding === 0 ? null : { key: 'X_umap', dims: embedding } },
-      decompositions: { basis: { key: 'PCs', origin: 'stored', components, zeroCenter: true, scale: false, values: null, genes: { ids, names }, rows } },
+      decompositions: { basis: { key: 'PCs', origin: 'stored', components, zeroCenter: true, scale: false, values: null, genes: { ids, names }, rows, selection: { rows } } },
       identity: { title: 'example reference', id: 'example', version: null, modality: null },
     },
   };

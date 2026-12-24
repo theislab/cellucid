@@ -14,51 +14,61 @@
  * Extends BaseAnalysisUI for consistent lifecycle and shared utilities.
  */
 
-import { BaseAnalysisUI } from '../base-analysis-ui.js';
+import { FollowingAnalysisUI } from './base/following-analysis.js';
+import { pageGroupsOf } from '../../data/page-groups.js';
 
 // Import statistical functions from centralized module
 // Import debug utilities for production-safe logging
 import { debug, debugWarn } from '../../shared/debug-utils.js';
 
-import { createMultiSelectDropdown } from '../components/multi-select-dropdown.js';
+import { createGroupPicker } from '../components/group-picker.js';
 import {
   MAX_CATEGORICAL_CATEGORIES,
   isCategoricalCodes,
   missingCategoryCode
 } from '../../../../data/categorical-storage-contract.js';
-import { selectSorted } from '../../operations/math-utils.js';
+import { selectSortedSteps } from '../../operations/math-utils.js';
 import { getComputeManager } from '../../operations/compute-manager.js';
 import { OperationType } from '../../operations/operations.js';
-import { createSlicedYield } from '../../shared/concurrency-utils.js';
+import { createSlicedYield, finishStepsInSlices } from '../../shared/concurrency-utils.js';
 import { CancellableJob } from '../../../jobs/cancellable-job.js';
 import { isCancellation, throwIfAborted } from '../../../../utils/abort.js';
 import { analysisCostKind, runProgressively } from '../../shared/progressive-cells.js';
+import { cellsOfOpen } from '../../shared/cells-taken.js';
+import {
+  createVisibilityGatedRender,
+  isPanelShown
+} from '../../../ui/core/visibility-gate.js';
+import {
+  ICONS,
+  createDisclosure,
+  createEmptyState,
+  createIconButton,
+  createStatusLine
+} from '../../../ui/components/controls.js';
+import { createResultTable } from '../../../ui/components/result-table.js';
+import { formatCells, formatCountOf, formatPercent, countNoun } from '../../../../utils/format-units.js';
+import { PageSelectorComponent } from '../shared/page-selector.js';
+import { createDomId } from '../../../utils/dom-id.js';
+import { sameValue } from '../../../state/domains/same-value.js';
+import { debounce } from '../../../../utils/debounce.js';
+import { sameKind } from '../../../../utils/large-arrays.js';
+import { lowerFirst } from '../../../../utils/text-case.js';
+import { PAGES } from '../../../../words/data-names.js';
+import { PLACES } from '../../../../words/place-names.js';
+import { ContractError } from '../../../../utils/errors.js';
 
 /**
  * Finite values from which Quick's quartiles and median are selected by an
  * analysis worker instead of on this thread.
  */
 const ORDER_STATISTICS_WORKER_MIN = 500_000;
-import {
-  createVisibilityGatedRender,
-  isPanelShown
-} from '../../../ui/core/visibility-gate.js';
-import {
-  createEmptyState,
-  createDisclosure,
-  createStatusLine
-} from '../../../ui/components/controls.js';
-import { formatCells, formatCountOf, formatPercent, formatSignificant, countNoun } from '../../../../utils/format-units.js';
-import { PageSelectorComponent, PAGE_MODE } from '../shared/page-selector.js';
-import { createDomId } from '../../../utils/dom-id.js';
-import { isHexColor } from '../../../../utils/hex-color.js';
-import { debounce } from '../../../../utils/debounce.js';
 
 /**
  * Quick Insights Panel
  * Automatically shows useful insights for the active highlight page
  */
-export class QuickInsights extends BaseAnalysisUI {
+export class QuickInsights extends FollowingAnalysisUI {
   /**
    * Get page requirements for quick insights
    * @static
@@ -108,13 +118,6 @@ export class QuickInsights extends BaseAnalysisUI {
     /** @type {{ categorical: { destroy: Function } | null, continuous: { destroy: Function } | null }} */
     this._fieldPickers = { categorical: null, continuous: null };
 
-    // Page selection mode: 'dynamic' (follow active) or 'manual' (user-selected)
-    this._pageMode = PAGE_MODE.DYNAMIC;
-
-    // Manually selected pages (used when _pageMode === 'manual')
-    /** @type {string[]} */
-    this._manuallySelectedPages = [];
-
     // Page selector component
     /** @type {PageSelectorComponent|null} */
     this._pageSelector = null;
@@ -133,13 +136,12 @@ export class QuickInsights extends BaseAnalysisUI {
     // Content container (for insights, separate from page selector)
     this._contentContainer = null;
 
-    // Bind page change handlers
-    this._handlePageChange = this._handlePageChange.bind(this);
+    // Bind the page color handler
     this._handlePageColorChange = this._handlePageColorChange.bind(this);
   }
 
   /**
-   * Cleanup any mounted field picker UI components (prevents leaked document listeners).
+   * Take down the pickers of the fields: each listens to the window.
    * @private
    */
   _destroyFieldPickers() {
@@ -169,46 +171,57 @@ export class QuickInsights extends BaseAnalysisUI {
   // Page Selection Handlers
   // ===========================================================================
 
-  /**
-   * Handle page selection change from PageSelectorComponent
-   * @param {string[]} pageIds - Selected page IDs (effective pages based on mode)
-   */
-  _handlePageChange(pageIds) {
-    if (!this._pageSelector) {
-      throw new Error(
-        'Quick Insights page changes require the current page selector'
-      );
-    }
-    this._pageMode = this._pageSelector.isDynamicMode()
-      ? PAGE_MODE.DYNAMIC
-      : PAGE_MODE.MANUAL;
-    this._manuallySelectedPages = this._pageSelector.getSelectedPages();
+  /** Its pages are its own, never those the others share. @override */
+  _sharedChoice() {
+    return null;
+  }
 
-    // Update collapsible header mode indicator
+  /** It summarizes the active highlight page while no page is chosen in it. @override */
+  _pagesByDefault() {
+    const active = this.dataLayer?.getActiveHighlightPageId?.();
+    return active ? [active] : [];
+  }
+
+  /** It summarizes highlight pages, not the rest of one. @override */
+  pagesOffered() {
+    return this.dataLayer.getPages();
+  }
+
+  /** None chosen is no choice of comparing none: it follows the active page. @override */
+  _choosePages(pageIds) {
+    super._choosePages(pageIds?.length === 0 ? null : pageIds);
+  }
+
+  /** @override */
+  _showsOtherPages() {
+    return this._pageSelector !== null && !sameValue(this._pageSelector.getChoice(), this.chosenPages());
+  }
+
+  /** The pages the person chose, or null where they chose Dynamic. @override */
+  _takePersonsPages(pageIds) {
+    super._takePersonsPages(pageIds ?? []);
+    this._pagesMoved();
+  }
+
+  /** Its form and what it summarizes, of other pages than before. @private */
+  _pagesMoved() {
     this._updateModeIndicator();
-
     this._cache.clear();
     this._triggerUpdate();
   }
 
   /**
-   * Handle page mode change from PageSelectorComponent
-   * @param {'dynamic'|'manual'} mode - New mode
-   * @param {string[]} pageIds - Effective page IDs
+   * The form shows its choice and the pages there are; the insights are
+   * those of the pages shown unless the pages, or the active one it follows,
+   * are others.
+   * @override
    */
-  _handleModeChange(mode, pageIds) {
-    this._pageMode = mode;
-    if (mode === PAGE_MODE.MANUAL && this._pageSelector) {
-      this._manuallySelectedPages = this._pageSelector.getSelectedPages();
-    } else {
-      this._manuallySelectedPages = [];
-    }
-
-    // Update collapsible header mode indicator
-    this._updateModeIndicator();
-
-    this._cache.clear();
-    this._triggerUpdate();
+  showPages() {
+    const others = this._showsOtherPages();
+    if (others) this._pageSelector.showChoice(this.chosenPages());
+    else this._pageSelector?.refresh();
+    if (others || this._chosenPages === null) this._pagesMoved();
+    else this._updateModeIndicator();
   }
 
   /**
@@ -224,19 +237,14 @@ export class QuickInsights extends BaseAnalysisUI {
   }
 
   /**
-   * The page-selection summary shown beside the "Page selection" title.
+   * The page-selection summary shown beside the "Pages" title.
    * @private
    * @returns {string}
    */
   _describePageMode() {
-    if (this._pageMode === PAGE_MODE.DYNAMIC) {
-      const activePageId = this.dataLayer?.getActiveHighlightPageId?.();
-      return activePageId ? this._getPageName(activePageId) : 'Dynamic';
-    }
-    const selectedCount = this._manuallySelectedPages.length;
-    if (selectedCount === 0) return 'None';
-    if (selectedCount === 1) return this._getPageName(this._manuallySelectedPages[0]);
-    return `${formatCountOf(selectedCount, 'page')}`;
+    const pages = this.getSelectedPages();
+    if (pages.length === 0) return 'Dynamic';
+    return pages.length === 1 ? this._getPageName(pages[0]) : `${formatCountOf(pages.length, 'page')}`;
   }
 
   /**
@@ -246,22 +254,33 @@ export class QuickInsights extends BaseAnalysisUI {
    */
   _handlePageColorChange(pageId, color) {
     this.dataLayer?.setPageColor?.(pageId, color);
-    this._triggerUpdate();
+    this._triggerUpdate({ sameCells: true });
   }
 
-  /**
-   * Get the effective page IDs to analyze based on current mode
-   * @returns {string[]}
-   * @private
-   */
-  _getEffectivePageIds() {
-    if (this._pageMode === PAGE_MODE.DYNAMIC) {
-      // Get the active highlight page
-      const activePageId = this.dataLayer?.getActiveHighlightPageId?.();
-      return activePageId ? [activePageId] : [];
-    } else {
-      return this._manuallySelectedPages;
-    }
+  /** @override */
+  _analysisName() {
+    return 'quick';
+  }
+
+  /** The pages it summarizes that there still are. @override */
+  _pagesDrawn() {
+    const there = new Set(this.dataLayer.getPages().map(page => page.id));
+    return this.getSelectedPages().filter(id => there.has(id));
+  }
+
+  /** @override */
+  _drawNow() {
+    return this.updateForSelectedPages();
+  }
+
+  /** @override */
+  _getJobTitle() {
+    return 'Quick insights';
+  }
+
+  /** What a caller who needs its numbers does first. @override */
+  resultNeeded() {
+    return this._noCells ?? 'Quick shows nothing yet: it summarizes the active highlight page, or the pages chosen for it (analysis_pages_set).';
   }
 
   /**
@@ -291,6 +310,7 @@ export class QuickInsights extends BaseAnalysisUI {
     // A newer request supersedes the job under way: its reads stop.
     this._job?.cancel();
     this._job = null;
+    this._stopRefining();
 
     this._updateSoon.cancel();
 
@@ -325,9 +345,11 @@ export class QuickInsights extends BaseAnalysisUI {
 
   /**
    * Trigger debounced update
+   * @param {{sameCells?: boolean}} [how] - As `FollowingAnalysisUI._scheduleUpdate`
    * @private
    */
-  _triggerUpdate() {
+  _triggerUpdate({ sameCells = false } = {}) {
+    if (!sameCells) this._takesAnew = true;
     this._beginUpdateIntent();
 
     // Skip fetch if not visible - will refresh when accordion opens
@@ -344,7 +366,7 @@ export class QuickInsights extends BaseAnalysisUI {
     }
     this._pendingUpdateWhenVisible = false;
 
-    const pageIds = this._getEffectivePageIds();
+    const pageIds = this.getSelectedPages();
     if (pageIds.length === 0) {
       this._renderEmpty();
       return;
@@ -369,10 +391,10 @@ export class QuickInsights extends BaseAnalysisUI {
    */
   _requireSelectedKeys(selectedKeys, availableKeys, label) {
     if (!Array.isArray(selectedKeys)) {
-      throw new TypeError(`${label} selection must be an array`);
+      throw new ContractError('insights-selection-list', `${label} selection must be an array`);
     }
     if (availableKeys !== null && !Array.isArray(availableKeys)) {
-      throw new TypeError(`${label} variable inventory must be an array`);
+      throw new ContractError('insights-inventory-list', `${label} variable inventory must be an array`);
     }
 
     const available = availableKeys === null ? null : new Set(availableKeys);
@@ -381,30 +403,19 @@ export class QuickInsights extends BaseAnalysisUI {
 
     for (const key of selectedKeys) {
       if (typeof key !== 'string' || key.length === 0) {
-        throw new TypeError(`${label} field keys must be non-empty strings`);
+        throw new ContractError('insights-field-key', `${label} field keys must be non-empty strings`);
       }
       if (available !== null && !available.has(key)) {
-        throw new Error(`${label} field "${key}" is not available`);
+        throw Object.assign(new Error(`${label} field "${key}" is not available`), { code: 'insights-field-missing' });
       }
       if (seen.has(key)) {
-        throw new Error(`${label} field "${key}" is selected more than once`);
+        throw Object.assign(new Error(`${label} field "${key}" is selected more than once`), { code: 'insights-field-twice' });
       }
       seen.add(key);
       out.push(key);
     }
 
     return out;
-  }
-
-  /**
-   * Build picker items from available variables.
-   * @param {'categorical_obs'|'continuous_obs'} type
-   * @returns {{ key: string, label: string }[]}
-   * @private
-   */
-  _getObsVariableItems(type) {
-    const vars = this.dataLayer.getAvailableVariables(type) || [];
-    return vars.map(v => ({ key: v.key, label: v.name || v.key }));
   }
 
   /**
@@ -425,7 +436,7 @@ export class QuickInsights extends BaseAnalysisUI {
     if (choseAny || chosen.length > 0) return [...chosen];
     const variables = this.dataLayer.getAvailableVariables(categorical ? 'categorical_obs' : 'continuous_obs');
     if (!Array.isArray(variables)) {
-      throw new TypeError(`${categorical ? 'Categorical' : 'Continuous'} observation variable inventory must be an array`);
+      throw new ContractError('insights-inventory-list', `${categorical ? 'Categorical' : 'Continuous'} observation variable inventory must be an array`);
     }
     return variables.filter(variable => variable.obsm === null).slice(0, 2).map(variable => variable.key);
   }
@@ -444,12 +455,6 @@ export class QuickInsights extends BaseAnalysisUI {
     ];
   }
 
-  /** Its page selector keeps the pages chosen by hand: it lets go of them too. @override */
-  dropPages(kept) {
-    super.dropPages(kept);
-    this._pageSelector?.refresh();
-  }
-
   /** Say which chosen fields the dataset no longer holds, or nothing; the line is there once the panel is drawn. @private */
   _syncGoneLine() {
     if (this._goneLine == null) return;
@@ -465,9 +470,14 @@ export class QuickInsights extends BaseAnalysisUI {
    */
   onFieldsChanged() {
     if (this._isDestroyed) return;
+    const renamed = this._renamedSince();
+    if (renamed !== null) {
+      this._selectedCategoricalObsKeys = this._selectedCategoricalObsKeys.map(key => renamed.field('obs', key));
+      this._selectedContinuousObsKeys = this._selectedContinuousObsKeys.map(key => renamed.field('obs', key));
+    }
     this._syncGoneLine();
     this._cache.clear();
-    this._triggerUpdate();
+    this._triggerUpdate({ sameCells: true });
   }
 
   /**
@@ -492,7 +502,7 @@ export class QuickInsights extends BaseAnalysisUI {
       this._hasUserSelectedCategoricalObsFields, this._hasUserSelectedContinuousObsFields]) !== before;
     if (changed) {
       this._cache.clear();
-      void this._trackInteractiveTask(Promise.resolve(this.updateForSelectedPages()), 'Quick fields');
+      void this.drawAgain();
     }
     return changed;
   }
@@ -505,7 +515,7 @@ export class QuickInsights extends BaseAnalysisUI {
   _applyCategoricalSelection(nextKeys) {
     const variables = this.dataLayer.getAvailableVariables('categorical_obs');
     if (!Array.isArray(variables)) {
-      throw new TypeError('Categorical observation variable inventory must be an array');
+      throw new ContractError('insights-inventory-list', 'Categorical observation variable inventory must be an array');
     }
     const availableKeys = variables.map(v => v.key);
     this._selectedCategoricalObsKeys = this._requireSelectedKeys(
@@ -525,7 +535,7 @@ export class QuickInsights extends BaseAnalysisUI {
   _applyContinuousSelection(nextKeys) {
     const variables = this.dataLayer.getAvailableVariables('continuous_obs');
     if (!Array.isArray(variables)) {
-      throw new TypeError('Continuous observation variable inventory must be an array');
+      throw new ContractError('insights-inventory-list', 'Continuous observation variable inventory must be an array');
     }
     const availableKeys = variables.map(v => v.key);
     this._selectedContinuousObsKeys = this._requireSelectedKeys(
@@ -542,9 +552,7 @@ export class QuickInsights extends BaseAnalysisUI {
    * @param {HTMLElement} [container] - Optional container override
    */
   init(container) {
-    if (container) {
-      this._container = container;
-    }
+    this._standIn(container ?? this._container);
     this._render();
     // An update deferred while the panel was collapsed runs when it is shown.
     this._visibilityGate?.destroy();
@@ -571,20 +579,6 @@ export class QuickInsights extends BaseAnalysisUI {
   }
 
   /**
-   * Handle page selection change - update when active page changes
-   * @override
-   */
-  onPageSelectionChange() {
-    // If in dynamic mode, update when active page changes
-    if (this._pageMode === PAGE_MODE.DYNAMIC) {
-      this._cache.clear();
-      this._triggerUpdate();
-    }
-    // Refresh page selector to update available pages
-    this._pageSelector?.refresh?.();
-  }
-
-  /**
    * Handle highlight changes (cells added/removed from pages)
    * Override base class to trigger update for QuickInsights
    * @override
@@ -597,7 +591,7 @@ export class QuickInsights extends BaseAnalysisUI {
     this._cache.clear();
 
     // Trigger update
-    this._triggerUpdate();
+    this._triggerUpdate({ sameCells: this._pagesAsDrawn() });
   }
 
   /**
@@ -636,7 +630,7 @@ export class QuickInsights extends BaseAnalysisUI {
     }
 
     // Get effective page IDs based on mode
-    const pageIds = this._getEffectivePageIds();
+    const pageIds = this.getSelectedPages();
 
     // Validate selected pages against current pages
     let allPages;
@@ -655,8 +649,17 @@ export class QuickInsights extends BaseAnalysisUI {
       return;
     }
 
-    // The request runs as a cancellable job: Cancel (in the panel or its
-    // notification) stops its reads and leaves a calm Canceled with Run
+    const taken = await this._takeCells();
+    if (requestId !== this._currentRequestId) return;
+    // Of pages that hold no cell, `_renderInsights` says where cells come from.
+    const noCells = this._noCellReason(taken);
+    if (noCells !== null) {
+      this._renderEmpty(noCells);
+      return;
+    }
+
+    // The request runs as a cancellable job: Cancel (on its line or in its
+    // notification) stops its reads and leaves a calm Canceled with Draw
     // again; a newer request supersedes it.
     const job = new CancellableJob({
       title: 'Quick insights',
@@ -665,6 +668,7 @@ export class QuickInsights extends BaseAnalysisUI {
         if (requestId !== this._currentRequestId) return;
         this._currentRequestId++;
         this._job = null;
+        this._stopRefining();
         this._renderJobOutcome(job);
       }
     });
@@ -683,15 +687,16 @@ export class QuickInsights extends BaseAnalysisUI {
       // every analysis takes one (`shared/progressive-cells.js`).
       const insights = await runProgressively({
         kind: analysisCostKind('Quick insights'),
+        units: Math.max(1, this._shownObsKeys('categorical').length + this._shownObsKeys('continuous').length),
         dataLayer: this.dataLayer,
         job,
         isCurrent,
         progress,
-        pass: sample => this._computeInsights(filteredPageIds, signal, sample),
+        pass: sample => this._computeInsights(filteredPageIds, signal, taken.held.inPass(sample)),
         onFirstPass: async (first, sample) => {
           await this._afterPress();
           if (!isCurrent()) return false;
-          if (!this._showInsights(first, filteredPageIds)) return false;
+          if (!this._showInsights(first, filteredPageIds, taken)) return false;
           this._showCellsUsed(sample, openCells, 'refining');
           return true;
         },
@@ -707,7 +712,7 @@ export class QuickInsights extends BaseAnalysisUI {
       if (!isCurrent()) return;
       job.succeed();
       if (this._job === job) this._job = null;
-      if (this._showInsights(insights, filteredPageIds) && progress.shown !== null) {
+      if (this._showInsights(insights, filteredPageIds, taken) && progress.shown !== null) {
         this._showCellsUsed(null, openCells, null, true);
       }
     } catch (err) {
@@ -728,11 +733,15 @@ export class QuickInsights extends BaseAnalysisUI {
 
   /**
    * Draw `insights` for the pages still there (a page removed while they
-   * were computed leaves them), with the line saying which cells they used.
+   * were computed leaves them), with the line saying which cells they are of
+   * under the pages they are of.
+   * @param {Object} insights - `_computeInsights`
+   * @param {string[]} requestedPageIds
+   * @param {import('./base/following-analysis.js').DrawnCells} taken
    * @returns {boolean} Whether insights were drawn
    * @private
    */
-  _showInsights(insights, requestedPageIds) {
+  _showInsights(insights, requestedPageIds, taken) {
     const currentPageIds = new Set(this.dataLayer.getPages().map(p => p.id));
     const stillValidPages = insights.pages?.filter(p => currentPageIds.has(p.id)) || [];
     if (stillValidPages.length === 0 && requestedPageIds.length > 0) {
@@ -743,75 +752,85 @@ export class QuickInsights extends BaseAnalysisUI {
     }
     insights.pages = stillValidPages;
     insights.totalCells = stillValidPages.reduce((sum, p) => sum + (p.cellCount || 0), 0);
-    this._renderInsights(insights);
     this._showCellsUsed(null);
-    this._contentContainer?.append(this._getResultLine().root);
-    this._showCellChoice(this.dataLayer.state?.cellIdentity ?? null);
+    if (!this._renderInsights(insights)) {
+      this._drewNothing();
+      return false;
+    }
+    this._contentContainer.querySelector('.insights-header').after(this._getResultLine().root);
+    this._showCellChoice(this.dataLayer.state.cellIdentity);
+    this._drew(taken);
+    // How many of its pages' cells they are stands in the header above the line.
+    this._showResultSummary(this.resultCells() === null ? null : { text: 'Of the visible cells' });
     return true;
   }
 
   /**
-   * Show how a job ended without insights: canceled or failed, with Run
-   * again.
+   * A job ended without insights: canceled, with what it found shown as it
+   * is, or failed, when nothing shown answers the settings. The line says
+   * which, with Draw again.
    * @param {CancellableJob} job
    * @private
    */
   _renderJobOutcome(job) {
     this._setBusy(false);
-    if (!this._contentContainer) return;
-    this._destroyFieldPickers();
-    const view = this._getJobStatusView();
-    view.show(job);
-    this._contentContainer.replaceChildren(view.root);
+    if (job.state !== 'failed' && this._drawn !== null) return;
+    this._drewNothing();
+    this._showLineAlone();
   }
 
-  /**
-   * Run again after a cancel or a failure.
-   * @override
-   */
-  _runAgain() {
-    if (this._isDestroyed) return;
-    this._trackInteractiveTask(this.updateForSelectedPages(), 'Quick insights');
+  /** Nothing drawn: the panel holds the line of its run alone. @private */
+  _showLineAlone() {
+    if (!this._contentContainer) return;
+    this._destroyFieldPickers();
+    this._showCellsUsed(null);
+    this._showCellChoice(null);
+    this._showResultSummary(null);
+    this._contentContainer.replaceChildren(this._getResultLine().root);
   }
 
   /**
    * Render empty state
+   * @param {string|null} [noCells] - Where that is for want of a cell of its pages that is shown: why, and what to do
    */
-  _renderEmpty() {
+  _renderEmpty(noCells = null) {
     this._setBusy(false);
+    this._forgetRun();
+    this._drewNothing(noCells);
     if (!this._contentContainer) return;
     this._destroyFieldPickers();
     this._contentContainer.replaceChildren(
-      createEmptyState(
-        'Quick Insights shows statistics for the active highlight page. '
+      createEmptyState(noCells
+        ?? 'Quick Insights shows statistics for the active highlight page. '
         + 'Switch highlight pages or highlight cells to see insights.'
       )
     );
   }
 
   /**
-   * Render loading state: the job's running state, with Cancel.
+   * A drawing starts: its line says how it goes, with Cancel. The insights
+   * drawn before stand until the new ones are whole.
    * @param {CancellableJob} job
    */
   _renderLoading(job) {
     this._setBusy(true);
-    if (!this._contentContainer) return;
-    this._destroyFieldPickers();
-    const view = this._getJobStatusView();
-    view.show(job);
-    this._contentContainer.replaceChildren(view.root);
+    if (this._drawn === null) this._showLineAlone();
+    this._followJob(job);
   }
 
 
   /**
    * Compute insights for selected pages (supports multiple pages)
    * @param {string[]} pageIds - Page IDs to analyze
-   * @param {AbortSignal} [signal] - Abort signal for cancellation
+   * @param {AbortSignal|null} signal - Abort signal for cancellation
+   * @param {import('../../shared/held-cells.js').HeldCells} held - The cells it draws, those of a pass
    */
-  async _computeInsights(pageIds, signal, sample = null) {
+  async _computeInsights(pageIds, signal, held) {
     const insights = {
       pages: [],
       totalCells: 0,
+      // How many cells the pages hold, where the insights are of some of them.
+      pageCells: null,
       categoricalSummaries: [],
       continuousSummaries: [],
       fieldSelectionMethod: 'default'
@@ -825,27 +844,20 @@ export class QuickInsights extends BaseAnalysisUI {
     // Get every requested page without silently dropping stale identities.
     const allPages = this.dataLayer.getPages();
     if (!Array.isArray(allPages)) {
-      throw new TypeError('Quick Insights pages must be an array');
+      throw new ContractError('insights-pages-list', 'Quick Insights pages must be an array');
     }
     const pageMap = new Map(allPages.map(p => [p.id, p]));
-    const validPageIds = [];
+    const gone = pageIds.find(id => !pageMap.has(id));
+    if (gone !== undefined) {
+      throw Object.assign(new Error(`Quick Insights page not found: ${gone}`), { code: 'insights-page-missing' });
+    }
+    const { groups } = pageGroupsOf(held, pageIds);
+    const cellsOf = new Map(groups.map(({ id, cellIndices }) => [id, cellIndices]));
 
     for (const pageId of pageIds) {
       const page = pageMap.get(pageId);
-      if (!page) {
-        throw new Error(`Quick Insights page not found: ${pageId}`);
-      }
-
-      // A first pass reads each page's cells in the sample
-      // (`createCellSample`), under the page's sample id.
-      const cellCount = this.dataLayer.getCellCountForPageId(sample === null ? pageId : sample.pageId(pageId));
-      if (!Number.isSafeInteger(cellCount) || cellCount < 0) {
-        throw new TypeError(
-          `Quick Insights page "${pageId}" cell count must be a non-negative safe integer`
-        );
-      }
-
-      validPageIds.push(pageId);
+      // A page none of whose cells is shown has none here.
+      const cellCount = cellsOf.get(pageId)?.length ?? 0;
       insights.pages.push({
         id: pageId,
         name: page.name,
@@ -856,12 +868,13 @@ export class QuickInsights extends BaseAnalysisUI {
       });
       insights.totalCells += cellCount;
     }
+    if (held.visible !== null && held.sample === null) insights.pageCells = pageIds.reduce((sum, id) => sum + held.getCellIndicesForPage(id).length, 0);
 
     // Resolve available variables
     const allCatFields = this.dataLayer.getAvailableVariables('categorical_obs');
     const allContFields = this.dataLayer.getAvailableVariables('continuous_obs');
     if (!Array.isArray(allCatFields) || !Array.isArray(allContFields)) {
-      throw new TypeError(
+      throw new ContractError('insights-inventory-list',
         'Quick Insights observation variable inventories must be arrays'
       );
     }
@@ -879,9 +892,9 @@ export class QuickInsights extends BaseAnalysisUI {
     const selectedContKeys = this._shownObsKeys('continuous').filter(key => availableContKeys.includes(key));
     const obsFields = [...selectedCatKeys, ...selectedContKeys];
     if (new Set(obsFields).size !== obsFields.length) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Quick Insights observation fields must have one exact declared kind'
-      );
+      ), { code: 'insights-field-kind' });
     }
 
     if (obsFields.length === 0) {
@@ -892,13 +905,7 @@ export class QuickInsights extends BaseAnalysisUI {
     throwIfAborted(signal);
 
     this._job?.step(`Reading ${obsFields.length} observation ${countNoun(obsFields.length, 'field')}`);
-    const queryPageIds = sample === null ? validPageIds : sample.pageIds(validPageIds);
-    const bulkData = await this.dataLayer.fetchBulkObsFields({
-      pageIds: queryPageIds,
-      obsFields,
-      subsetPages: false,
-      signal
-    });
+    const bulkData = await this.dataLayer.fetchBulkObsFields({ obsFields, signal });
     this._job?.step('Summarizing');
 
     // Check abort after bulk load
@@ -910,35 +917,32 @@ export class QuickInsights extends BaseAnalysisUI {
       Array.isArray(bulkData) ||
       bulkData.fields === null ||
       typeof bulkData.fields !== 'object' ||
-      Array.isArray(bulkData.fields) ||
-      bulkData.pageData === null ||
-      typeof bulkData.pageData !== 'object' ||
-      Array.isArray(bulkData.pageData)
+      Array.isArray(bulkData.fields)
     ) {
-      throw new TypeError(
-        'Quick Insights bulk observation result must contain exact fields and pageData objects'
+      throw new ContractError('insights-bulk-result',
+        'Quick Insights bulk observation result must contain an exact fields object'
       );
     }
 
     for (const fieldKey of selectedCatKeys) {
       if (!Object.hasOwn(bulkData.fields, fieldKey)) {
-        throw new Error(
+        throw Object.assign(new Error(
           `Requested observation field "${fieldKey}" is missing from the bulk result`
-        );
+        ), { code: 'insights-bulk-field-missing' });
       }
       const fieldData = bulkData.fields[fieldKey];
-      const summary = await this._summarizeCategoricalAcrossPages(fieldKey, fieldData, queryPageIds, bulkData.pageData, signal);
+      const summary = await this._summarizeCategoricalAcrossPages(fieldKey, fieldData, groups, signal);
       if (summary) insights.categoricalSummaries.push(summary);
     }
 
     for (const fieldKey of selectedContKeys) {
       if (!Object.hasOwn(bulkData.fields, fieldKey)) {
-        throw new Error(
+        throw Object.assign(new Error(
           `Requested observation field "${fieldKey}" is missing from the bulk result`
-        );
+        ), { code: 'insights-bulk-field-missing' });
       }
       const fieldData = bulkData.fields[fieldKey];
-      const summary = await this._summarizeContinuousAcrossPages(fieldKey, fieldData, queryPageIds, bulkData.pageData, signal);
+      const summary = await this._summarizeContinuousAcrossPages(fieldKey, fieldData, groups, signal);
       if (summary) insights.continuousSummaries.push(summary);
     }
 
@@ -974,60 +978,29 @@ export class QuickInsights extends BaseAnalysisUI {
   }
 
   /**
-   * Return the exact cell-index sequence for one requested page.
-   * @private
-   * @param {Record<string, { cellIndices: ArrayLike<number> }>} pageData
-   * @param {string} pageId
-   * @returns {ArrayLike<number>}
-   */
-  _requirePageCellIndices(pageData, pageId) {
-    if (
-      pageData === null ||
-      typeof pageData !== 'object' ||
-      Array.isArray(pageData) ||
-      !Object.hasOwn(pageData, pageId)
-    ) {
-      throw new Error(
-        `Quick Insights page data is missing requested page "${pageId}"`
-      );
-    }
-    const cellIndices = pageData[pageId]?.cellIndices;
-    if (
-      !Array.isArray(cellIndices) &&
-      !(ArrayBuffer.isView(cellIndices) && !(cellIndices instanceof DataView))
-    ) {
-      throw new TypeError(
-        `Quick Insights page "${pageId}" cellIndices must be an array or typed array`
-      );
-    }
-    return cellIndices;
-  }
-
-  /**
    * Summarize categorical data aggregated across all pages.
    * Prefers counting codes to avoid allocating per-cell strings.
    * @private
    * @param {string} fieldName
    * @param {any} fieldData
-   * @param {string[]} pageIds
-   * @param {Record<string, { cellIndices: number[] }>} pageData
+   * @param {ReadonlyArray<{cellIndices: Uint32Array}>} pages - The cells taken of each page
    * @param {AbortSignal} [signal]
    * @returns {Promise<{ field: string, total: number, topCategories: { name: string, count: number, percent: number }[] } | null>}
    */
-  async _summarizeCategoricalAcrossPages(fieldName, fieldData, pageIds, pageData, signal) {
+  async _summarizeCategoricalAcrossPages(fieldName, fieldData, pages, signal) {
     const categories = fieldData?.categories;
     const codes = fieldData?.codes;
     if (!isCategoricalCodes(codes) || !Array.isArray(categories)) {
-      throw new TypeError(
+      throw new ContractError('insights-categorical-payload',
         `Quick Insights categorical field "${fieldName}" requires ` +
         'categorical codes and categories'
       );
     }
     if (categories.length > MAX_CATEGORICAL_CATEGORIES) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `Quick Insights categorical field "${fieldName}" exceeds ` +
         `${formatCountOf(MAX_CATEGORICAL_CATEGORIES, 'category', 'categories')}`
-      );
+      ), { code: 'insights-too-many-categories' });
     }
 
     // Missing cells are excluded: they are neither a category nor part of the
@@ -1039,8 +1012,7 @@ export class QuickInsights extends BaseAnalysisUI {
     const counts = new Float64Array(categories.length);
     let total = 0;
     let iter = 0;
-    for (const pageId of pageIds) {
-      const cellIndices = this._requirePageCellIndices(pageData, pageId);
+    for (const { cellIndices } of pages) {
       for (let i = 0; i < cellIndices.length; i++) {
         const cellIdx = cellIndices[i];
         if (
@@ -1048,18 +1020,18 @@ export class QuickInsights extends BaseAnalysisUI {
           cellIdx < 0 ||
           cellIdx >= codes.length
         ) {
-          throw new RangeError(
+          throw Object.assign(new RangeError(
             `Cell index ${String(cellIdx)} is outside categorical field ` +
             `"${fieldName}" length ${codes.length}`
-          );
+          ), { code: 'insights-cell-outside' });
         }
         const code = codes[cellIdx];
         if (code !== missingCode) {
           if (code >= categories.length) {
-            throw new RangeError(
+            throw Object.assign(new RangeError(
               `Category code ${code} for "${fieldName}" is outside ` +
               `${formatCountOf(categories.length, 'category', 'categories')}`
-            );
+            ), { code: 'analysis-code-outside-categories' });
           }
           counts[code]++;
           total++;
@@ -1095,12 +1067,11 @@ export class QuickInsights extends BaseAnalysisUI {
    * @private
    * @param {string} fieldName
    * @param {{ values: Float32Array|Float64Array }} fieldData
-   * @param {string[]} pageIds
-   * @param {Record<string, { cellIndices: ArrayLike<number> }>} pageData
+   * @param {ReadonlyArray<{cellIndices: Uint32Array}>} pages - The cells taken of each page
    * @param {AbortSignal} [signal]
    * @returns {Promise<{ field: string, count: number, missingCount: number, mean: number|null, median: number|null, min: number|null, max: number|null, std: number|null, q1: number|null, q3: number|null, approximate: false } | null>}
    */
-  async _summarizeContinuousAcrossPages(fieldName, fieldData, pageIds, pageData, signal) {
+  async _summarizeContinuousAcrossPages(fieldName, fieldData, pages, signal) {
     const rawValues = fieldData?.values;
     // Both passes walk every selected cell on this thread, so they hand the
     // event loop back between slices of a large selection.
@@ -1108,7 +1079,7 @@ export class QuickInsights extends BaseAnalysisUI {
     // As the reader gives a continuous field (`BaseAnnDataAdapter`): float32 or float64:
     // a check for float32 alone would refuse a float64 field.
     if (!(rawValues instanceof Float32Array) && !(rawValues instanceof Float64Array)) {
-      throw new TypeError(
+      throw new ContractError('insights-continuous-payload',
         `Continuous field "${fieldName}" requires a Float32Array or Float64Array values payload`
       );
     }
@@ -1121,8 +1092,7 @@ export class QuickInsights extends BaseAnalysisUI {
     let max = -Infinity;
     let iter = 0;
 
-    for (const pageId of pageIds) {
-      const cellIndices = this._requirePageCellIndices(pageData, pageId);
+    for (const { cellIndices } of pages) {
       for (let i = 0; i < cellIndices.length; i++) {
         const cellIdx = cellIndices[i];
         if (
@@ -1130,23 +1100,17 @@ export class QuickInsights extends BaseAnalysisUI {
           cellIdx < 0 ||
           cellIdx >= rawValues.length
         ) {
-          throw new RangeError(
+          throw Object.assign(new RangeError(
             `Cell index ${String(cellIdx)} is outside continuous field ` +
             `"${fieldName}" length ${rawValues.length}`
-          );
+          ), { code: 'insights-cell-outside' });
         }
 
         const value = rawValues[cellIdx];
-        if (Number.isNaN(value)) {
+        // An infinite value (the log of 0) has no place in a mean: left out, as the plots leave it out.
+        if (!Number.isFinite(value)) {
           missingCount++;
         } else {
-          if (!Number.isFinite(value)) {
-            throw new TypeError(
-              `Continuous field "${fieldName}" contains non-finite value ` +
-              `${String(value)} at cell ${cellIdx}`
-            );
-          }
-
           count++;
           const delta = value - mean;
           mean += delta / count;
@@ -1181,14 +1145,14 @@ export class QuickInsights extends BaseAnalysisUI {
       };
     }
 
-    const finite = new Float32Array(count);
+    // In the field's own type: a 32-bit copy rounds a count past 2^24, and its median and quartiles are then no values of the field.
+    const finite = sameKind(rawValues, count);
     let finiteIndex = 0;
     iter = 0;
-    for (const pageId of pageIds) {
-      const cellIndices = this._requirePageCellIndices(pageData, pageId);
+    for (const { cellIndices } of pages) {
       for (let i = 0; i < cellIndices.length; i++) {
         const value = rawValues[cellIndices[i]];
-        if (!Number.isNaN(value)) {
+        if (Number.isFinite(value)) {
           finite[finiteIndex++] = value;
         }
         if ((++iter & 0x3fff) === 0) {
@@ -1221,7 +1185,7 @@ export class QuickInsights extends BaseAnalysisUI {
         { transfer: true, signal: signal ?? null }
       ));
     } else {
-      selected = selectSorted(finite, positions);
+      selected = await finishStepsInSlices(selectSortedSteps(finite, positions), { yieldIfSliceSpent, signal });
     }
     const [lowerMiddle, upperMiddle, q1, q3] = selected;
     const median = count % 2 === 0
@@ -1270,28 +1234,39 @@ export class QuickInsights extends BaseAnalysisUI {
 
   /**
    * Render computed insights
+   * @returns {boolean} Whether any are shown
    */
   _renderInsights(insights) {
     this._setBusy(false);
-    if (!this._contentContainer) return;
+    if (!this._contentContainer) return false;
 
     // Validate insights object
     if (!insights || !Array.isArray(insights.pages)) {
       debugWarn('QuickInsights', 'Invalid insights object');
       this._renderEmpty();
-      return;
+      return false;
     }
 
     // Handle empty pages gracefully
     if (insights.pages.length === 0) {
       this._renderEmpty();
-      return;
+      return false;
+    }
+
+    // Pages with no highlighted cell have nothing to summarize: one line on
+    // how to get cells, not a header of 0 cells over empty sections.
+    if (insights.totalCells === 0 && insights.pages.every(page => page.groupCount === 0)) {
+      this._destroyFieldPickers();
+      this._contentContainer.replaceChildren(
+        createEmptyState(`Highlight cells first (${PLACES.highlighting.name}).`)
+      );
+      return false;
     }
 
     // Final safety check - verify container still exists (could be destroyed during async)
     if (!this._contentContainer || !this._contentContainer.parentNode) {
       debug('QuickInsights', 'Container no longer in DOM, skipping render');
-      return;
+      return false;
     }
 
     this._destroyFieldPickers();
@@ -1300,6 +1275,8 @@ export class QuickInsights extends BaseAnalysisUI {
     // Page summary header
     const header = document.createElement('div');
     header.className = 'insights-header';
+    // Of some of the pages' cells: how many of how many.
+    const cells = insights.pageCells === null ? formatCells(insights.totalCells || 0) : cellsOfOpen(insights.totalCells, insights.pageCells);
 
     try {
       const summary = document.createElement('div');
@@ -1310,12 +1287,12 @@ export class QuickInsights extends BaseAnalysisUI {
         const strong = document.createElement('strong');
         strong.textContent = page?.name || 'Page';
         summary.appendChild(strong);
-        summary.appendChild(document.createTextNode(`: ${formatCells(insights.totalCells || 0)}`));
+        summary.appendChild(document.createTextNode(`: ${cells}`));
       } else {
         const strong = document.createElement('strong');
         strong.textContent = `${formatCountOf(insights.pages.length, 'page')}`;
         summary.appendChild(strong);
-        summary.appendChild(document.createTextNode(`: ${formatCells(insights.totalCells || 0)} total`));
+        summary.appendChild(document.createTextNode(`: ${cells} total`));
 
         const pageNames = insights.pages.map(p => p?.name || '').join(', ');
         const pageList = document.createElement('div');
@@ -1336,6 +1313,43 @@ export class QuickInsights extends BaseAnalysisUI {
     } catch (err) {
       console.error('[QuickInsights] Error rendering insights content:', err);
     }
+    return true;
+  }
+
+  /**
+   * The button beside a section's title that opens the list of the fields it
+   * may show. The choice is taken as the list closes: each one reads its
+   * fields and draws the insights, this button among them, again.
+   * @param {'categorical'|'continuous'} kind
+   * @param {string} label
+   * @returns {HTMLElement}
+   * @private
+   */
+  _fieldPicker(kind, label) {
+    const source = `${kind}_obs`;
+    const fields = this.dataLayer.getAvailableVariables(source) || [];
+    const picker = createGroupPicker({
+      label,
+      noun: 'fields',
+      toggle: createIconButton({ label: `Choose ${lowerFirst(label)}`, icon: ICONS.more }),
+      groups: fields.map(field => ({ id: field.key, name: field.name || field.key })),
+      value: { mode: 'subset', ids: this._shownObsKeys(kind).filter(key => this._hasField(source, key)) },
+      onClose: value => {
+        const keys = value.mode === 'all' ? fields.map(field => field.key) : value.ids;
+        const held = document.activeElement === picker.toggle;
+        if (kind === 'categorical') this._applyCategoricalSelection(keys);
+        else this._applyContinuousSelection(keys);
+        this._cache.clear();
+        void this.drawAgain().then(() => {
+          // The button the keyboard was on has been drawn again: it stays there.
+          if (held && document.activeElement === document.body) this._fieldPickers[kind]?.toggle.focus({ preventScroll: true });
+        });
+        // A person's choice of fields: a step (`analysis.quick.set`).
+        this._recordPersonChange('fields', { [kind]: [...keys] });
+      },
+    });
+    this._fieldPickers[kind] = picker;
+    return picker.root;
   }
 
   /**
@@ -1350,9 +1364,6 @@ export class QuickInsights extends BaseAnalysisUI {
       return;
     }
 
-    const catItems = this._getObsVariableItems('categorical_obs');
-    const contItems = this._getObsVariableItems('continuous_obs');
-
     // =========================================================================
     // COMPOSITION (categorical obs)
     // =========================================================================
@@ -1362,28 +1373,11 @@ export class QuickInsights extends BaseAnalysisUI {
     const catTitle = document.createElement('div');
     catTitle.className = 'insights-section-title';
 
-    const catPicker = createMultiSelectDropdown({
-      id: `${this._uiId}-composition-fields`,
-      buttonLabel: 'Choose composition fields',
-      title: 'Composition fields',
-      items: catItems,
-      selectedKeys: this._shownObsKeys('categorical').filter(key => this._hasField('categorical_obs', key)),
-      maxListHeight: 240,
-      onApply: (keys) => {
-        this._applyCategoricalSelection(keys);
-        this._cache.clear();
-        this.updateForSelectedPages();
-        // A person's choice of fields: a step (`analysis.quick.set`).
-        this._recordPersonChange('fields', { categorical: [...this._selectedCategoricalObsKeys] });
-      }
-    });
-    this._fieldPickers.categorical = catPicker;
-    catTitle.appendChild(catPicker.element);
-
     const catTitleText = document.createElement('span');
     catTitleText.className = 'insights-section-title-text';
     catTitleText.textContent = 'Composition';
     catTitle.appendChild(catTitleText);
+    catTitle.appendChild(this._fieldPicker('categorical', 'Composition fields'));
 
     catSection.appendChild(catTitle);
 
@@ -1450,27 +1444,11 @@ export class QuickInsights extends BaseAnalysisUI {
     const contTitle = document.createElement('div');
     contTitle.className = 'insights-section-title';
 
-    const contPicker = createMultiSelectDropdown({
-      id: `${this._uiId}-statistics-fields`,
-      buttonLabel: 'Choose statistics fields',
-      title: 'Statistics fields',
-      items: contItems,
-      selectedKeys: this._shownObsKeys('continuous').filter(key => this._hasField('continuous_obs', key)),
-      maxListHeight: 240,
-      onApply: (keys) => {
-        this._applyContinuousSelection(keys);
-        this._cache.clear();
-        this.updateForSelectedPages();
-        this._recordPersonChange('fields', { continuous: [...this._selectedContinuousObsKeys] });
-      }
-    });
-    this._fieldPickers.continuous = contPicker;
-    contTitle.appendChild(contPicker.element);
-
     const contTitleText = document.createElement('span');
     contTitleText.className = 'insights-section-title-text';
     contTitleText.textContent = 'Statistics';
     contTitle.appendChild(contTitleText);
+    contTitle.appendChild(this._fieldPicker('continuous', 'Statistics fields'));
 
     contSection.appendChild(contTitle);
 
@@ -1481,45 +1459,17 @@ export class QuickInsights extends BaseAnalysisUI {
           : 'No statistics data available.'
       ));
     } else {
-      const table = document.createElement('table');
-      table.className = 'insights-stats-table';
-
-      const thead = document.createElement('thead');
-      thead.innerHTML = `
-        <tr>
-          <th>Field</th>
-          <th>Mean</th>
-          <th>Median</th>
-          <th title="Population standard deviation: divided by n, as numpy.std">Pop. SD</th>
-        </tr>
-      `;
-      table.appendChild(thead);
-
-      const tbody = document.createElement('tbody');
-      for (const summary of insights.continuousSummaries) {
-        const row = document.createElement('tr');
-
-        const fieldCell = document.createElement('td');
-        fieldCell.textContent = String(summary?.field ?? '');
-        row.appendChild(fieldCell);
-
-        const meanCell = document.createElement('td');
-        meanCell.textContent = Number.isFinite(summary?.mean) ? formatSignificant(summary.mean) : 'N/A';
-        row.appendChild(meanCell);
-
-        const medianCell = document.createElement('td');
-        medianCell.textContent = Number.isFinite(summary?.median) ? formatSignificant(summary.median) : 'N/A';
-        row.appendChild(medianCell);
-
-        const stdCell = document.createElement('td');
-        stdCell.textContent = Number.isFinite(summary?.std) ? formatSignificant(summary.std) : 'N/A';
-        row.appendChild(stdCell);
-
-        tbody.appendChild(row);
-      }
-      table.appendChild(tbody);
-
-      contSection.appendChild(table);
+      const ofField = key => summary => summary?.[key] ?? NaN;
+      contSection.appendChild(createResultTable({
+        label: 'Statistics',
+        columns: [
+          { key: 'field', title: 'Field', words: summary => String(summary?.field ?? '') },
+          { key: 'mean', title: 'Mean', number: ofField('mean') },
+          { key: 'median', title: 'Median', number: ofField('median') },
+          { key: 'sd', title: 'Pop. SD', hint: 'Population standard deviation: divided by n, as numpy.std', number: ofField('std') },
+        ],
+        rows: insights.continuousSummaries,
+      }).element);
     }
 
     this._contentContainer.appendChild(contSection);
@@ -1539,7 +1489,7 @@ export class QuickInsights extends BaseAnalysisUI {
     // because the Dynamic tab should always be available and pages may be added later.
 
     const { root: section, content } = createDisclosure({
-      title: 'Page selection',
+      title: PAGES,
       description: this._describePageMode(),
       expanded: this._pageSelectorExpanded,
       onToggle: expanded => {
@@ -1580,14 +1530,13 @@ export class QuickInsights extends BaseAnalysisUI {
 
       // Enable Dynamic mode (unique to Quick Insights)
       supportsDynamicMode: true,
-      initialDynamicMode: this._pageMode === PAGE_MODE.DYNAMIC,
       dynamicLabel: 'Dynamic',
 
       // Multi-select support
       allowMultiSelect: true,
 
-      // Initial selection (for manual mode)
-      initialSelection: this._manuallySelectedPages,
+      // The pages chosen, or none: it follows the active page
+      initialSelection: this.chosenPages(),
 
       // UI options
       showColorPicker: true,
@@ -1600,12 +1549,7 @@ export class QuickInsights extends BaseAnalysisUI {
       getCellCountForPageId: (pageId) => this.dataLayer.getCellCountForPageId?.(pageId) || 0,
 
       // Callbacks
-      onSelectionChange: (pageIds, { byPerson }) => {
-        this._handlePageChange(pageIds);
-        // A page the selector let go as the pages changed is part of that change, not a step.
-        if (byPerson) this._recordPersonChange('pages', { pageIds: [...(pageIds || [])] });
-      },
-      onModeChange: this._handleModeChange.bind(this),
+      onSelectionChange: pageIds => this._takePersonsPages(pageIds),
       onColorChange: this._handlePageColorChange
     });
   }
@@ -1619,14 +1563,14 @@ export class QuickInsights extends BaseAnalysisUI {
   _getPageName(pageId) {
     const pages = this.dataLayer.getPages();
     if (!Array.isArray(pages)) {
-      throw new TypeError('Quick Insights pages must be an array');
+      throw new ContractError('insights-pages-list', 'Quick Insights pages must be an array');
     }
     const page = pages.find(candidate => candidate.id === pageId);
     if (!page) {
-      throw new Error(`Quick Insights page not found: ${pageId}`);
+      throw Object.assign(new Error(`Quick Insights page not found: ${pageId}`), { code: 'insights-page-missing' });
     }
     if (typeof page.name !== 'string' || page.name.length === 0) {
-      throw new TypeError(`Quick Insights page "${pageId}" requires a name`);
+      throw new ContractError('insights-page-name', `Quick Insights page "${pageId}" requires a name`);
     }
     return page.name;
   }
@@ -1638,32 +1582,30 @@ export class QuickInsights extends BaseAnalysisUI {
     this._cache.clear();
   }
 
+  /** @override */
+  _heldSettings() {
+    return {
+      ...super._heldSettings(),
+      selectedCategoricalObsKeys: this._selectedCategoricalObsKeys,
+      selectedContinuousObsKeys: this._selectedContinuousObsKeys,
+      hasUserSelectedCategoricalObsFields:
+        this._hasUserSelectedCategoricalObsFields,
+      hasUserSelectedContinuousObsFields:
+        this._hasUserSelectedContinuousObsFields
+    };
+  }
+
   exportSettings() {
-    const base = super.exportSettings();
-    if (!this._pageSelector) {
-      throw new Error('Quick Insights settings require an initialized page selector');
-    }
-    const pageSelectorState = this._pageSelector.exportState();
     if (
       typeof this._hasUserSelectedCategoricalObsFields !== 'boolean' ||
       typeof this._hasUserSelectedContinuousObsFields !== 'boolean'
     ) {
-      throw new TypeError(
+      throw new ContractError('insights-field-flags',
         'Quick Insights field selection flags must be booleans'
       );
     }
 
-    return {
-      ...base,
-      selectedCategoricalObsKeys: [...this._selectedCategoricalObsKeys],
-      selectedContinuousObsKeys: [...this._selectedContinuousObsKeys],
-      hasUserSelectedCategoricalObsFields:
-        this._hasUserSelectedCategoricalObsFields,
-      hasUserSelectedContinuousObsFields:
-        this._hasUserSelectedContinuousObsFields,
-      // Page selection persistence (using component state format)
-      pageSelectorState
-    };
+    return super.exportSettings();
   }
 
   importSettings(settings) {
@@ -1673,10 +1615,9 @@ export class QuickInsights extends BaseAnalysisUI {
         'config',
         'hasUserSelectedCategoricalObsFields',
         'hasUserSelectedContinuousObsFields',
-        'pageSelectorState',
         'selectedCategoricalObsKeys',
         'selectedContinuousObsKeys',
-        'selectedPages'
+        ...this._heldPageKeys()
       ],
       'Quick Insights settings'
     );
@@ -1685,103 +1626,12 @@ export class QuickInsights extends BaseAnalysisUI {
       typeof settings.hasUserSelectedCategoricalObsFields !== 'boolean' ||
       typeof settings.hasUserSelectedContinuousObsFields !== 'boolean'
     ) {
-      throw new TypeError('Quick Insights field selection flags must be booleans');
+      throw new ContractError('insights-field-flags', 'Quick Insights field selection flags must be booleans');
     }
 
     // The fields a state holds are put back as they are, whatever the dataset holds now.
     const categoricalKeys = this._requireSelectedKeys(settings.selectedCategoricalObsKeys, null, 'Categorical observation');
     const continuousKeys = this._requireSelectedKeys(settings.selectedContinuousObsKeys, null, 'Continuous observation');
-
-    const state = settings.pageSelectorState;
-    if (state === null || typeof state !== 'object' || Array.isArray(state)) {
-      throw new TypeError('Quick Insights pageSelectorState must be an object');
-    }
-    const stateKeys = Object.keys(state).sort();
-    const expectedStateKeys = ['customColors', 'mode', 'selectedPages'];
-    if (
-      stateKeys.length !== expectedStateKeys.length ||
-      stateKeys.some((key, index) => key !== expectedStateKeys[index])
-    ) {
-      throw new TypeError(
-        'Quick Insights pageSelectorState must contain exactly: ' +
-        expectedStateKeys.join(', ')
-      );
-    }
-    if (state.mode !== PAGE_MODE.DYNAMIC && state.mode !== PAGE_MODE.MANUAL) {
-      throw new TypeError('Quick Insights page selector mode must be dynamic or manual');
-    }
-    if (!Array.isArray(state.selectedPages)) {
-      throw new TypeError('Quick Insights selected pages must be an array');
-    }
-    if (!Array.isArray(state.customColors)) {
-      throw new TypeError('Quick Insights custom colors must be an array');
-    }
-
-    const pages = this.dataLayer.getPages();
-    if (!Array.isArray(pages)) {
-      throw new TypeError('Quick Insights pages must be an array');
-    }
-    const availablePageIds = new Set(pages.map(page => page.id));
-    const selectedPages = [];
-    const seenPageIds = new Set();
-    for (const pageId of state.selectedPages) {
-      if (typeof pageId !== 'string' || pageId.length === 0) {
-        throw new TypeError('Quick Insights page IDs must be non-empty strings');
-      }
-      if (!availablePageIds.has(pageId)) {
-        throw new Error(`Quick Insights page not found: ${pageId}`);
-      }
-      if (this.dataLayer.getCellCountForPageId(pageId) === 0) {
-        throw new RangeError(
-          `Quick Insights page "${pageId}" has zero cells and cannot be selected`
-        );
-      }
-      if (seenPageIds.has(pageId)) {
-        throw new Error(`Quick Insights page "${pageId}" is selected more than once`);
-      }
-      seenPageIds.add(pageId);
-      selectedPages.push(pageId);
-    }
-
-    const customColors = [];
-    const seenColorPageIds = new Set();
-    for (const entry of state.customColors) {
-      if (
-        !Array.isArray(entry) ||
-        entry.length !== 2 ||
-        typeof entry[0] !== 'string' ||
-        entry[0].length === 0 ||
-        typeof entry[1] !== 'string' ||
-        !isHexColor(entry[1])
-      ) {
-        throw new TypeError(
-          'Quick Insights custom colors must contain [pageId, color] string pairs'
-        );
-      }
-      const [pageId, color] = entry;
-      if (!availablePageIds.has(pageId)) {
-        throw new Error(`Quick Insights color page not found: ${pageId}`);
-      }
-      if (seenColorPageIds.has(pageId)) {
-        throw new Error(`Quick Insights page "${pageId}" has more than one custom color`);
-      }
-      seenColorPageIds.add(pageId);
-      customColors.push([pageId, color]);
-    }
-    if (state.mode === PAGE_MODE.DYNAMIC && selectedPages.length !== 0) {
-      throw new TypeError(
-        'Quick Insights dynamic mode must not contain manually selected pages'
-      );
-    }
-    if (state.mode === PAGE_MODE.MANUAL && selectedPages.length === 0) {
-      throw new TypeError(
-        'Quick Insights manual mode requires at least one selected page'
-      );
-    }
-
-    if (!this._pageSelector) {
-      throw new Error('Quick Insights settings require an initialized page selector');
-    }
 
     this._applyBaseSettings(base);
     this._selectedCategoricalObsKeys = categoricalKeys;
@@ -1790,13 +1640,8 @@ export class QuickInsights extends BaseAnalysisUI {
       settings.hasUserSelectedCategoricalObsFields;
     this._hasUserSelectedContinuousObsFields =
       settings.hasUserSelectedContinuousObsFields;
-    this._pageMode = state.mode;
-    this._manuallySelectedPages = [...selectedPages];
-    this._pageSelector.importState({
-      mode: state.mode,
-      selectedPages,
-      customColors
-    });
+    this._pageSelector?.showChoice(this.chosenPages());
+    this._pagesMoved();
     this._syncGoneLine();
   }
 

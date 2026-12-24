@@ -11,7 +11,7 @@ Kinds, each the way its producer lays it out:
 - ``priority-h5ad``, ``priority-zarr``: as ``cellucid.prepare()`` writes (cells
   in priority order under seed 0, ``obs['cellucid_original_position']``,
   gene-major X with ``varm['cellucid_prefix_counts']``, per-cell arrays in
-  chunks of 2^16, X's entries in chunks of 2^14, DEFLATE);
+  chunks of 2^16, X's entries too, DEFLATE);
 - ``csr-h5ad``, ``csc-h5ad``, ``dense-h5ad``: as anndata writes with
   ``compression='gzip'`` (h5py's own chunk shapes), X cell-major, gene-major or
   dense (``--dense-genes`` columns);
@@ -130,7 +130,7 @@ def write(path: Path, kind: str, n: int, genes: int, per_cell: int, dense_genes:
     store = ZarrStore(path, zarr_format=2 if priority else 3, priority=priority, codec=codec) if is_zarr else Hdf5Store(path, chunked_by_h5py=not priority)
     rng = np.random.default_rng(1)
     cell_chunk = 1 << 16
-    entry_chunk = 1 << 14
+    entry_chunk = 1 << 16
 
     store.group("/", {"encoding-type": "anndata", "encoding-version": "0.1.0"})
     columns = ["cluster", "score"] + (["cellucid_original_position"] if priority else [])

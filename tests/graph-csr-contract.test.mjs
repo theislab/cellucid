@@ -146,14 +146,14 @@ test('a graph is refused by name, and an array that cannot hold it by size', asy
   const { call } = await openFixture(t, 'own-order.h5ad');
   const readAhead = 0;
   const shape = await call('graphShape', 'connectivities', { readAhead });
-  await assert.rejects(call('graphShape', 'absent', { readAhead }), /obsp\['absent'\] does not exist/);
-  await assert.rejects(call('fillGraph', 'distances', { targets: graphTargets(shape.n, 5 * shape.n).targets, readAhead }), /exactly symmetric/, 'a matrix that is not symmetric does not pass the check');
-  await assert.rejects(call('fillGraph', 'connectivities', { targets: graphTargets(shape.n, shape.nnzBound - 2).targets, readAhead }), /has room for/);
+  await assert.rejects(call('graphShape', 'absent', { readAhead }), { code: 'obsp-missing' });
+  await assert.rejects(call('fillGraph', 'distances', { targets: graphTargets(shape.n, 5 * shape.n).targets, readAhead }), { code: 'connectivity-not-symmetric' }, 'a matrix that is not symmetric does not pass the check');
+  await assert.rejects(call('fillGraph', 'connectivities', { targets: graphTargets(shape.n, shape.nnzBound - 2).targets, readAhead }), { code: 'graph-entries-room' });
   const wrong = graphTargets(shape.n + 1, shape.nnzBound);
-  await assert.rejects(call('fillGraph', 'connectivities', { targets: wrong.targets, readAhead }), /row pointers of this graph are/);
-  await assert.rejects(call('fillGraph', 'connectivities', { scope: 'feedfacefeedface', targets: wrong.targets, readAhead }), /scope feedfacefeedface are not known here/);
+  await assert.rejects(call('fillGraph', 'connectivities', { targets: wrong.targets, readAhead }), { code: 'handoff-length' });
+  await assert.rejects(call('fillGraph', 'connectivities', { scope: 'feedfacefeedface', targets: wrong.targets, readAhead }), { code: 'scope-cells-unknown' });
   // A read is handed how far ahead its plan reads: none judged, none read.
-  await assert.rejects(call('fillGraph', 'connectivities', { targets: graphTargets(shape.n, shape.nnzBound).targets }), { name: 'TypeError' });
+  await assert.rejects(call('fillGraph', 'connectivities', { targets: graphTargets(shape.n, shape.nnzBound).targets }), { code: 'graph-read-ahead' });
 });
 
 // ---------------------------------------------------------------------------
@@ -321,7 +321,7 @@ test('a weight too small for a float32 stays an edge, and one too large is refus
   const tiny = await rowsOf(linesOf(csrOf(n, [[0, 1, 1e-60], [1, 2, 0.5]])), n);
   assert.deepEqual(Array.from(tiny.indices), [1, 0, 2, 1]);
   assert.deepEqual(Array.from(tiny.data), [2 ** -149, 2 ** -149, 0.5, 0.5], 'the smallest float32 above zero, never 0');
-  await assert.rejects(rowsOf(linesOf(csrOf(n, [[0, 1, 1e300], [1, 2, 0.5]])), n), /more than a float32 holds/);
+  await assert.rejects(rowsOf(linesOf(csrOf(n, [[0, 1, 1e300], [1, 2, 0.5]])), n), { code: 'graph-weight-float32' });
 });
 
 /** Graphs the check refuses, each with the words of its refusal. */
@@ -345,7 +345,7 @@ test('whatever the edge layer refuses of a graph, the rows refuse with the same 
   }
   // Lines that never arrive, or arrive twice, are refused alike.
   const short = { ...linesOf(csrOf(4, [[0, 1, 1]])), slabs: (async function* none() {})() };
-  await assert.rejects(rowsOf(short, 4), /square and cell-aligned/);
+  await assert.rejects(rowsOf(short, 4), { code: 'connectivity-sparse-shape' });
 });
 
 // ---------------------------------------------------------------------------
@@ -419,8 +419,8 @@ test('a directed graph is handed over as stored, by rows or by columns, lines in
     }
   }
   // Each entry is checked as a symmetric graph's is; symmetry is not asked.
-  await assert.rejects(directedRowsOf({ ...linesOf(directedOf(3, [[0, 1, -1]])), format: 'csr' }, 3), /non-negative/);
-  await assert.rejects(directedRowsOf({ ...linesOf(directedOf(3, [[0, 1, NaN]])), format: 'csr' }, 3), /finite/);
-  await assert.rejects(directedRowsOf({ ...linesOf(directedOf(3, [[0, 1, 1], [0, 1, 2]])), format: 'csr' }, 3), /duplicate coordinate/);
-  await assert.rejects(directedRowsOf({ ...linesOf(directedOf(3, [[0, 1, 1]])), format: 'csr' }, 3, { entriesMost: 0 }), /room for 0 entries/);
+  await assert.rejects(directedRowsOf({ ...linesOf(directedOf(3, [[0, 1, -1]])), format: 'csr' }, 3), { code: 'connectivity-weights-negative' });
+  await assert.rejects(directedRowsOf({ ...linesOf(directedOf(3, [[0, 1, NaN]])), format: 'csr' }, 3), { code: 'connectivity-weights-finite' });
+  await assert.rejects(directedRowsOf({ ...linesOf(directedOf(3, [[0, 1, 1], [0, 1, 2]])), format: 'csr' }, 3), { code: 'connectivity-duplicate' });
+  await assert.rejects(directedRowsOf({ ...linesOf(directedOf(3, [[0, 1, 1]])), format: 'csr' }, 3, { entriesMost: 0 }), { code: 'graph-entries-room' });
 });

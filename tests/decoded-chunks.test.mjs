@@ -115,7 +115,7 @@ test('a decode shared by two reads goes on when one is cancelled: the other gets
   const second = chunks.get('x|0', decode, { signal: new AbortController().signal });
   const third = chunks.get('x|0', decode, {});
   cancelled.abort(new DOMException('first canceled', 'AbortError'));
-  await assert.rejects(first, error => error.message === 'first canceled');
+  await assert.rejects(first, error => error === cancelled.signal.reason);
   assert.equal(decodeSignal.aborted, false, 'the others still wait: the decode goes on');
   finish(block(4));
   assert.equal((await second).length, 4);
@@ -151,7 +151,7 @@ test('chunks held by several openings go only when the last lets go', async () =
   assert.equal(chunks.held, false);
   assert.equal(chunks.bytes, 0);
   chunks.release();
-  assert.throws(() => chunks.retain(), /not held again/);
+  assert.throws(() => chunks.retain(), { code: 'decoded-chunks-let-go' });
 });
 
 test('a subsample\'s view: a read cancelled never fails another read of the same rows through the store\'s chunks', async () => {

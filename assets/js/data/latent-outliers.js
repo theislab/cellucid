@@ -45,6 +45,7 @@
 import { radixSort64, sortedAscending } from '../numerics/numeric-order.js';
 import { formatCountOf } from '../utils/format-units.js';
 import { allocateTypedArray } from '../utils/large-arrays.js';
+import { ContractError } from '../utils/errors.js';
 
 /** Whether the latent row of `width` values at `start` is finite in every column: a placed cell. */
 export function placedRow(rows, start, width) {
@@ -57,13 +58,13 @@ export function placedRow(rows, start, width) {
 
 function requireCodesTask({ codes, nCategories, minPoints }, nCells) {
   if (typeof codes?.length !== 'number' || codes instanceof DataView || codes.length !== nCells) {
-    throw new TypeError(`Category codes must be one integer per cell (${nCells}).`);
+    throw new ContractError('latent-category-codes', `Category codes must be one integer per cell (${nCells}).`);
   }
   if (!Number.isSafeInteger(nCategories) || nCategories < 0) {
-    throw new TypeError('A category count must be a non-negative integer.');
+    throw new ContractError('latent-category-count', 'A category count must be a non-negative integer.');
   }
   if (!Number.isSafeInteger(minPoints) || minPoints < 1) {
-    throw new TypeError('The fewest cells a category needs must be a positive integer.');
+    throw new ContractError('latent-fewest-cells', 'The fewest cells a category needs must be a positive integer.');
   }
 }
 
@@ -164,10 +165,10 @@ export class LatentOutlierQuantiles {
    */
   constructor({ nCells, width, codes, nCategories, minPoints }) {
     if (!Number.isSafeInteger(nCells) || nCells < 0) {
-      throw new TypeError('A latent space must have a non-negative whole number of cells.');
+      throw new ContractError('latent-cells', 'A latent space must have a non-negative whole number of cells.');
     }
     if (!Number.isSafeInteger(width) || width < 1) {
-      throw new TypeError('A latent space must be at least one column wide.');
+      throw new ContractError('latent-columns', 'A latent space must be at least one column wide.');
     }
     requireCodesTask({ codes, nCategories, minPoints }, nCells);
     this.nCells = nCells;
@@ -214,14 +215,14 @@ export class LatentOutlierQuantiles {
 
   _requireSlab(rows, rowStart, phase) {
     if (this._phase !== phase) {
-      throw new Error(`Latent rows for the ${phase} pass arrived during the ${this._phase} pass.`);
+      throw Object.assign(new Error(`Latent rows for the ${phase} pass arrived during the ${this._phase} pass.`), { code: 'latent-pass-phase' });
     }
     if (rowStart !== this._row) {
-      throw new RangeError(`Latent rows must arrive in order: expected row ${this._row}, got ${rowStart}.`);
+      throw Object.assign(new RangeError(`Latent rows must arrive in order: expected row ${this._row}, got ${rowStart}.`), { code: 'latent-row-order' });
     }
     const nRows = rows.length / this.width;
     if (!Number.isInteger(nRows) || rowStart + nRows > this.nCells) {
-      throw new RangeError('A latent slab must hold whole cells within the latent space.');
+      throw Object.assign(new RangeError('A latent slab must hold whole cells within the latent space.'), { code: 'latent-slab' });
     }
     this._row = rowStart + nRows;
     return nRows;
@@ -252,7 +253,7 @@ export class LatentOutlierQuantiles {
   /** End pass 1: divide the column sums by the placed cell counts. */
   finishCentroids() {
     if (this._phase !== 'centroids' || this._row !== this.nCells) {
-      throw new Error('The centroid pass must read every cell once before it ends.');
+      throw Object.assign(new Error('The centroid pass must read every cell once before it ends.'), { code: 'latent-centroids-incomplete' });
     }
     const { width, _counts: counts, _scored: scored, _centroids: centroids, _unplaced: unplaced } = this;
     for (let code = 0; code < this._nCategories; code++) {
@@ -314,7 +315,7 @@ export class LatentOutlierQuantiles {
     const quantiles = allocateTypedArray(Float32Array, this.nCells, 'Outlier quantiles').fill(Number.NaN);
     if (this._phase === 'done') return quantiles;
     if (this._phase !== 'distances' || this._row !== this.nCells) {
-      throw new Error('The distance pass must read every cell once before the quantiles.');
+      throw Object.assign(new Error('The distance pass must read every cell once before the quantiles.'), { code: 'latent-distances-incomplete' });
     }
     const { _counts: counts, _members: members, _scored: scored, _distances: distances, _unplaced: unplaced } = this;
     for (let code = 0; code < this._nCategories; code++) {
@@ -404,7 +405,7 @@ export function storedQuantilesDefect(quantiles, codes, nCategories, minPoints, 
     return `they hold ${formatCountOf(quantiles.length, 'value')} for ${formatCountOf(codes.length, 'cell')}`;
   }
   if (!Number.isSafeInteger(nOriginal) || nOriginal < codes.length) {
-    throw new RangeError(`A file's cell count must be a whole number of at least the open ${formatCountOf(codes.length, 'cell')}.`);
+    throw Object.assign(new RangeError(`A file's cell count must be a whole number of at least the open ${formatCountOf(codes.length, 'cell')}.`), { code: 'latent-file-cells' });
   }
   if (nOriginal > codes.length) return subsampleQuantilesDefect(quantiles, codes, nCategories, minPoints, nOriginal);
   const { counts } = categorySizes(codes, nCategories, minPoints);

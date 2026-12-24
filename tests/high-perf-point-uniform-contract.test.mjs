@@ -39,7 +39,7 @@ async function gridOfPanes(t, quality = 'full') {
 
 const POINT_UNIFORMS = [
   'u_mvpMatrix', 'u_modelViewMatrix', 'u_projectionMatrix',
-  'u_pointSize', 'u_sizeAttenuation', 'u_pointScale', 'u_pointSizeMax',
+  'u_pointSize', 'u_sizeAttenuation', 'u_pointScale', 'u_pointSizeMax', 'u_pointPixelRatio',
   'u_fogNear', 'u_fogScale', 'u_fogColor', 'u_lightDir', 'u_halfDir', 'u_invCenterShade',
 ];
 
@@ -71,7 +71,7 @@ test('every point pass publishes each point uniform its program declares before 
       // uniforms it declares is written (the camera's products and the
       // sprite in every program, the fog and the light where it shades).
       const declared = POINT_UNIFORMS.filter(name => context.programUniforms(pass.program).includes(name));
-      assert.ok(declared.includes('u_modelViewMatrix') && declared.includes('u_pointSizeMax'), `${quality}: the program declares the point uniforms`);
+      assert.ok(declared.includes('u_modelViewMatrix') && declared.includes('u_pointSizeMax') && declared.includes('u_pointPixelRatio'), `${quality}: the program declares the point uniforms`);
       const missing = declared.filter(name => !pass.written.has(name));
       assert.deepEqual(missing, [], `${quality}: every point uniform its program declares is published for its pass`);
     }
@@ -91,7 +91,7 @@ test('the point uniforms are the camera\'s products, the sprite cap, the fog mod
   });
   const names = [
     'u_mvpMatrix', 'u_modelViewMatrix', 'u_projectionMatrix',
-    'u_pointSize', 'u_sizeAttenuation', 'u_pointScale', 'u_pointSizeMax',
+    'u_pointSize', 'u_sizeAttenuation', 'u_pointScale', 'u_pointSizeMax', 'u_pointPixelRatio',
     'u_lightingStrength', 'u_fogNear', 'u_fogScale',
     'u_fogColor', 'u_lightDir', 'u_halfDir', 'u_invCenterShade',
   ];
@@ -104,7 +104,7 @@ test('the point uniforms are the camera\'s products, the sprite cap, the fog mod
   const fov = 1.2;
   renderer._applyPointUniforms(
     gl, uniforms, [16], view, model, [17], 7, 0.5, 600, fov,
-    0.8, 0.3, [0.1, 0.2, 0.3], [0, 0, 1], 160,
+    0.8, 0.3, [0.1, 0.2, 0.3], [0, 0, 1], 160, 2,
   );
   const pointScale = (600 / (2 * Math.tan(fov / 2))) * 0.01;
   assert.deepEqual(published, [
@@ -116,6 +116,7 @@ test('the point uniforms are the camera\'s products, the sprite cap, the fog mod
     ['u_pointScale', pointScale],
     // The sprite cap (rendering/point-sprite.js).
     ['u_pointSizeMax', 160],
+    ['u_pointPixelRatio', 2],
     // The shared fog model's two uniforms (fog-shaders.js).
     ['u_fogNear', 2],
     ['u_fogScale', fogScale(0.3, 2, 9)],

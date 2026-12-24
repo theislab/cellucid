@@ -102,7 +102,7 @@ const BLANK = new RegExp(`^${ANNOTATION_WHITESPACE_CLASS}*$`);
 /**
  * Exact nonblank text: a string whose first and last characters are both
  * outside `ANNOTATION_WHITESPACE_CLASS` (so it is not empty either). Every
- * text a contributor writes into a file has this form; it is never trimmed.
+ * text a contributor writes into a file has this form; a file's is never trimmed.
  *
  * @param {unknown} value
  * @returns {boolean}
@@ -114,6 +114,13 @@ export function isAnnotationExactNonblank(value) {
     !WHITESPACE.test(value[0]) &&
     !WHITESPACE.test(value[value.length - 1])
   );
+}
+
+const EDGE_WHITESPACE = new RegExp(`^${ANNOTATION_WHITESPACE_CLASS}+|${ANNOTATION_WHITESPACE_CLASS}+$`, 'g');
+
+/** Text as a person typed or pasted it, without the whitespace at its ends: what a form hands on to be written. */
+export function trimAnnotationText(text) {
+  return text.replace(EDGE_WHITESPACE, '');
 }
 
 const ORCID_ID = /^[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]$/;
@@ -175,13 +182,6 @@ export function hasAnnotationSuggestionIdDelimiter(value) {
 }
 
 /**
- * The owner a suggestion id names: `'ghid_<n>'` for an id of the form
- * `ghid_<n>_<rest>` (`<rest>` exact nonblank text without `:`), else null.
- *
- * @param {unknown} id
- * @returns {string|null}
- */
-/**
  * The text two suggestion labels (or two agreed consensus labels) are
  * compared by: the exact label in Unicode Normalization Form C, so the same
  * text typed or pasted in composed and decomposed form ("é" as one or two
@@ -197,6 +197,13 @@ export function exactLabelForCompare(value) {
   return typeof value === 'string' ? value.normalize('NFC') : '';
 }
 
+/**
+ * The owner a suggestion id names: `'ghid_<n>'` for an id of the form
+ * `ghid_<n>_<rest>` (`<rest>` exact nonblank text without `:`), else null.
+ *
+ * @param {unknown} id
+ * @returns {string|null}
+ */
 export function annotationSuggestionIdOwner(id) {
   if (typeof id !== 'string') return null;
   const owner = SUGGESTION_ID_OWNER.exec(id)?.[0];
@@ -205,11 +212,22 @@ export function annotationSuggestionIdOwner(id) {
   return !rest.includes(':') && isAnnotationExactNonblank(rest) ? owner : null;
 }
 
+/** What every refusal of the annotation contract is (`AnnotationContractError`'s `kind`). */
+export const ANNOTATION_CONTRACT_INVALID = 'annotation-contract-invalid';
+
+/**
+ * A file or value that breaks the annotation contract: `code` names the rule
+ * (`annotation-unknown-field`, `annotation-file-version`, …), the same
+ * whatever the words; `kind` says it is a contract refusal
+ * (`ANNOTATION_CONTRACT_INVALID`), what a caller tells it apart by; `path`
+ * is where in the file.
+ */
 class AnnotationContractError extends Error {
-  constructor(path, message) {
+  constructor(code, path, message) {
     super(`${path}: ${message}`);
     this.name = 'AnnotationContractError';
-    this.code = 'COMMUNITY_ANNOTATION_CONTRACT_INVALID';
+    this.code = code;
+    this.kind = ANNOTATION_CONTRACT_INVALID;
     this.path = path;
   }
 }
@@ -225,7 +243,7 @@ export class AnnotationFileTooLargeError extends Error {
       `most ${ANNOTATION_FILE_MAX_UTF8_BYTES} bytes`
     );
     this.name = 'AnnotationFileTooLargeError';
-    this.code = 'COMMUNITY_ANNOTATION_FILE_TOO_LARGE';
+    this.code = 'annotation-file-too-large';
     this.path = path;
     this.phase = phase;
     this.maxBytes = ANNOTATION_FILE_MAX_UTF8_BYTES;
@@ -235,14 +253,14 @@ export class AnnotationFileTooLargeError extends Error {
 
 export function toAnnotationPublicationBytes(value, { path } = {}) {
   if (!isAnnotationExactNonblank(path)) {
-    throw new Error('Annotation publication path must be an exact nonblank string');
+    throw Object.assign(new Error('Annotation publication path must be an exact nonblank string'), { code: 'annotation-publication-path' });
   }
   if (typeof TextEncoder === 'undefined') {
-    throw new Error('TextEncoder is required for annotation publication');
+    throw Object.assign(new Error('TextEncoder is required for annotation publication'), { code: 'text-encoder-unavailable' });
   }
   const serialized = JSON.stringify(value, null, 2);
   if (typeof serialized !== 'string') {
-    throw new Error(`${path} must be a JSON document`);
+    throw Object.assign(new Error(`${path} must be a JSON document`), { code: 'annotation-publication-document' });
   }
   const bytes = new TextEncoder().encode(`${serialized}\n`);
   if (bytes.byteLength > ANNOTATION_FILE_MAX_UTF8_BYTES) {
@@ -251,8 +269,9 @@ export function toAnnotationPublicationBytes(value, { path } = {}) {
   return bytes;
 }
 
-function reject(path, message) {
-  throw new AnnotationContractError(path, message);
+/** Refuse `path` for breaking the rule `code` (`AnnotationContractError`). */
+function reject(code, path, message) {
+  throw new AnnotationContractError(code, path, message);
 }
 
 function isRecord(value) {
@@ -260,7 +279,7 @@ function isRecord(value) {
 }
 
 function assertRecord(value, path) {
-  if (!isRecord(value)) reject(path, 'must be a JSON object');
+  if (!isRecord(value)) reject('annotation-object', path, 'must be a JSON object');
   return value;
 }
 
@@ -268,11 +287,11 @@ function assertExactFields(value, path, required, optional = []) {
   const object = assertRecord(value, path);
   const allowed = new Set([...required, ...optional]);
   for (const key of Object.keys(object)) {
-    if (!allowed.has(key)) reject(path, `unknown field ${JSON.stringify(key)}`);
+    if (!allowed.has(key)) reject('annotation-unknown-field', path, `unknown field ${JSON.stringify(key)}`);
   }
   for (const key of required) {
     if (!Object.hasOwn(object, key)) {
-      reject(path, `missing required field ${JSON.stringify(key)}`);
+      reject('annotation-missing-field', path, `missing required field ${JSON.stringify(key)}`);
     }
   }
   return object;
@@ -283,7 +302,7 @@ function child(path, key) {
 }
 
 function assertString(value, path) {
-  if (typeof value !== 'string') reject(path, 'must be a JSON string');
+  if (typeof value !== 'string') reject('annotation-string', path, 'must be a JSON string');
   return value;
 }
 
@@ -291,6 +310,7 @@ function assertExactNonblank(value, path) {
   const string = assertString(value, path);
   if (!isAnnotationExactNonblank(string)) {
     reject(
+      'annotation-exact-text',
       path,
       BLANK.test(string)
         ? 'must be nonblank'
@@ -305,6 +325,7 @@ function assertNullableExactNonblank(value, path) {
   const string = assertString(value, path);
   if (!isAnnotationExactNonblank(string)) {
     reject(
+      'annotation-exact-text',
       path,
       BLANK.test(string)
         ? 'must be nonblank or null'
@@ -318,6 +339,7 @@ function assertFieldKey(value, path) {
   const field = assertExactNonblank(value, path);
   if (isReservedAnnotationFieldKey(field)) {
     reject(
+      'annotation-reserved-field-key',
       path,
       'uses the reserved fk~...%3A field-key encoding form'
     );
@@ -329,12 +351,13 @@ function assertFieldKey(value, path) {
 function assertSuggestionId(value, path) {
   const id = assertString(value, path);
   if (hasAnnotationSuggestionIdDelimiter(id)) {
-    reject(path, 'suggestion identifiers must not contain the ":" delimiter');
+    reject('annotation-suggestion-id-delimiter', path, 'suggestion identifiers must not contain the ":" delimiter');
   }
   assertExactNonblank(id, path);
   const owner = annotationSuggestionIdOwner(id);
   if (owner === null) {
     reject(
+      'annotation-suggestion-id-form',
       path,
       'suggestion identifiers must have the form ghid_<n>_<id>: ' +
       'the proposer\'s identity, "_", then the rest of the id'
@@ -344,31 +367,31 @@ function assertSuggestionId(value, path) {
 }
 
 function assertInteger(value, path, { min, max } = {}) {
-  if (!Number.isSafeInteger(value)) reject(path, 'must be a JSON safe integer');
-  if (min !== undefined && value < min) reject(path, `must be at least ${min}`);
-  if (max !== undefined && value > max) reject(path, `must be at most ${max}`);
+  if (!Number.isSafeInteger(value)) reject('annotation-integer', path, 'must be a JSON safe integer');
+  if (min !== undefined && value < min) reject('annotation-number-range', path, `must be at least ${min}`);
+  if (max !== undefined && value > max) reject('annotation-number-range', path, `must be at most ${max}`);
   return value;
 }
 
 function assertNumber(value, path, { min, max } = {}) {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
-    reject(path, 'must be a finite JSON number');
+    reject('annotation-number', path, 'must be a finite JSON number');
   }
-  if (min !== undefined && value < min) reject(path, `must be at least ${min}`);
-  if (max !== undefined && value > max) reject(path, `must be at most ${max}`);
+  if (min !== undefined && value < min) reject('annotation-number-range', path, `must be at least ${min}`);
+  if (max !== undefined && value > max) reject('annotation-number-range', path, `must be at most ${max}`);
   return value;
 }
 
 function assertArray(value, path, { min = 0 } = {}) {
-  if (!Array.isArray(value)) reject(path, 'must be a JSON array');
-  if (value.length < min) reject(path, `must contain at least ${min} item(s)`);
+  if (!Array.isArray(value)) reject('annotation-array', path, 'must be a JSON array');
+  if (value.length < min) reject('annotation-array-length', path, `must contain at least ${min} item(s)`);
   return value;
 }
 
 function assertUniqueStrings(values, path) {
   const seen = new Set();
   values.forEach((value, index) => {
-    if (seen.has(value)) reject(`${path}[${index}]`, 'duplicates an earlier item');
+    if (seen.has(value)) reject('annotation-unique-items', `${path}[${index}]`, 'duplicates an earlier item');
     seen.add(value);
   });
 }
@@ -421,12 +444,12 @@ function describeInvalidString(text, start) {
  * scan; a megabyte that never closes its string is refused in one pass.
  */
 export function parseExactJson(text, { path = '$' } = {}) {
-  if (typeof text !== 'string') reject(path, 'JSON input must be a string');
+  if (typeof text !== 'string') reject('annotation-json-text', path, 'JSON input must be a string');
 
   let index = 0;
   const length = text.length;
-  const syntax = (message, at = index) =>
-    reject(`${path} at character ${at}`, message);
+  const syntax = (code, message, at = index) =>
+    reject(code, `${path} at character ${at}`, message);
   const skipWhitespace = () => {
     while (index < length) {
       const code = text.charCodeAt(index);
@@ -439,7 +462,7 @@ export function parseExactJson(text, { path = '$' } = {}) {
     const match = JSON_STRING_TOKEN.exec(text);
     if (match === null) {
       const [at, message] = describeInvalidString(text, index);
-      syntax(message, at);
+      syntax('annotation-json-syntax', message, at);
     }
     index = JSON_STRING_TOKEN.lastIndex;
     const token = match[0];
@@ -448,13 +471,13 @@ export function parseExactJson(text, { path = '$' } = {}) {
 
   const parseValue = (depth) => {
     skipWhitespace();
-    if (index >= length) syntax('expected a JSON value');
+    if (index >= length) syntax('annotation-json-syntax', 'expected a JSON value');
     const code = text.charCodeAt(index);
 
     if (code === 0x22) return parseString();
     if (code === 0x7b || code === 0x5b) {
       if (depth >= ANNOTATION_JSON_MAX_DEPTH) {
-        syntax(`JSON nesting exceeds ${ANNOTATION_JSON_MAX_DEPTH} levels`);
+        syntax('annotation-json-depth', `JSON nesting exceeds ${ANNOTATION_JSON_MAX_DEPTH} levels`);
       }
       index += 1;
       skipWhitespace();
@@ -472,7 +495,7 @@ export function parseExactJson(text, { path = '$' } = {}) {
             index += 1;
             return array;
           }
-          if (next !== 0x2c) syntax('expected "," or "]" in JSON array');
+          if (next !== 0x2c) syntax('annotation-json-syntax', 'expected "," or "]" in JSON array');
           index += 1;
         }
       }
@@ -486,10 +509,10 @@ export function parseExactJson(text, { path = '$' } = {}) {
         const keyAt = index;
         const key = parseString();
         if (Object.hasOwn(object, key)) {
-          syntax(`duplicate JSON object key ${JSON.stringify(key)}`, keyAt);
+          syntax('annotation-json-duplicate-key', `duplicate JSON object key ${JSON.stringify(key)}`, keyAt);
         }
         skipWhitespace();
-        if (text.charCodeAt(index) !== 0x3a) syntax('expected ":" after JSON object key');
+        if (text.charCodeAt(index) !== 0x3a) syntax('annotation-json-syntax', 'expected ":" after JSON object key');
         index += 1;
         const value = parseValue(depth + 1);
         if (key === '__proto__') {
@@ -510,7 +533,7 @@ export function parseExactJson(text, { path = '$' } = {}) {
           index += 1;
           return object;
         }
-        if (next !== 0x2c) syntax('expected "," or "}" in JSON object');
+        if (next !== 0x2c) syntax('annotation-json-syntax', 'expected "," or "}" in JSON object');
         index += 1;
       }
     }
@@ -528,14 +551,14 @@ export function parseExactJson(text, { path = '$' } = {}) {
     }
     JSON_NUMBER_TOKEN.lastIndex = index;
     const number = JSON_NUMBER_TOKEN.exec(text);
-    if (number === null) syntax('invalid JSON value');
+    if (number === null) syntax('annotation-json-syntax', 'invalid JSON value');
     index = JSON_NUMBER_TOKEN.lastIndex;
     return Number(number[0]);
   };
 
   const value = parseValue(0);
   skipWhitespace();
-  if (index !== length) syntax('unexpected content after the JSON value');
+  if (index !== length) syntax('annotation-json-syntax', 'unexpected content after the JSON value');
   return value;
 }
 
@@ -544,6 +567,7 @@ export function assertUtcDateTime(value, path = '$') {
   const match = UTC_DATE_TIME.exec(string);
   if (!match?.groups) {
     reject(
+      'annotation-utc-form',
       path,
       'must use YYYY-MM-DDTHH:MM:SSZ or YYYY-MM-DDTHH:MM:SS.sssZ UTC form'
     );
@@ -568,14 +592,14 @@ export function assertUtcDateTime(value, path = '$') {
     date.getUTCSeconds() !== second ||
     date.getUTCMilliseconds() !== millisecond
   ) {
-    reject(path, 'must be a real UTC calendar date and clock time');
+    reject('annotation-utc-calendar', path, 'must be a real UTC calendar date and clock time');
   }
   return string;
 }
 
 function assertGhid(value, path) {
   const string = assertString(value, path);
-  if (!GHID.test(string)) reject(path, 'must have the exact form ghid_<GitHub user id>');
+  if (!GHID.test(string)) reject('annotation-ghid-form', path, 'must have the exact form ghid_<GitHub user id>');
   return string;
 }
 
@@ -583,13 +607,13 @@ function assertBucket(value, path) {
   const bucket = assertExactNonblank(value, path);
   const delimiter = bucket.indexOf(':');
   if (delimiter <= 0 || delimiter === bucket.length - 1) {
-    reject(path, 'must have <fieldKey>:<categoryLabel> form');
+    reject('annotation-bucket-form', path, 'must have <fieldKey>:<categoryLabel> form');
   }
   if (
     !isAnnotationExactNonblank(bucket.slice(0, delimiter)) ||
     !isAnnotationExactNonblank(bucket.slice(delimiter + 1))
   ) {
-    reject(path, 'fieldKey and categoryLabel must both be nonblank without edge whitespace');
+    reject('annotation-bucket-parts', path, 'fieldKey and categoryLabel must both be nonblank without edge whitespace');
   }
   return bucket;
 }
@@ -607,7 +631,7 @@ function assertSuggestion(value, path, fileUser, suggestionIds) {
   );
   const idPath = child(path, 'id');
   const owner = assertSuggestionId(suggestion.id, idPath);
-  if (suggestionIds.has(suggestion.id)) reject(idPath, 'must be globally unique');
+  if (suggestionIds.has(suggestion.id)) reject('annotation-suggestion-id-unique', idPath, 'must be globally unique');
   suggestionIds.add(suggestion.id);
   assertExactNonblank(suggestion.label, child(path, 'label'));
   if (Object.hasOwn(suggestion, 'ontologyId')) {
@@ -636,10 +660,11 @@ function assertSuggestion(value, path, fileUser, suggestionIds) {
   }
   const proposedBy = assertGhid(suggestion.proposedBy, child(path, 'proposedBy'));
   if (proposedBy !== fileUser) {
-    reject(child(path, 'proposedBy'), `must equal file identity ${JSON.stringify(fileUser)}`);
+    reject('annotation-proposer-identity', child(path, 'proposedBy'), `must equal file identity ${JSON.stringify(fileUser)}`);
   }
   if (owner !== proposedBy) {
     reject(
+      'annotation-suggestion-id-proposer',
       idPath,
       `must start with ${JSON.stringify(`${proposedBy}_`)}, its proposer's identity`
     );
@@ -701,7 +726,7 @@ export function assertUserDocument(value, { path = '$', filename = null } = {}) 
     ]
   );
   if (document.version !== DATASET_VIEW_VERSION) {
-    reject(child(path, 'version'), `must equal ${DATASET_VIEW_VERSION}`);
+    reject('annotation-file-version', child(path, 'version'), `must equal ${DATASET_VIEW_VERSION}`);
   }
   const githubUserId = assertInteger(document.githubUserId, child(path, 'githubUserId'), {
     min: 1,
@@ -709,20 +734,20 @@ export function assertUserDocument(value, { path = '$', filename = null } = {}) 
   const expectedUser = `ghid_${githubUserId}`;
   const username = assertGhid(document.username, child(path, 'username'));
   if (username !== expectedUser) {
-    reject(child(path, 'username'), `must equal ${JSON.stringify(expectedUser)}`);
+    reject('annotation-username-identity', child(path, 'username'), `must equal ${JSON.stringify(expectedUser)}`);
   }
   if (filename !== null && filename !== `${expectedUser}.json`) {
-    reject(path, `filename must be exactly ${JSON.stringify(`${expectedUser}.json`)}`);
+    reject('annotation-filename', path, `filename must be exactly ${JSON.stringify(`${expectedUser}.json`)}`);
   }
   for (const field of ['login', 'displayName', 'title', 'orcid', 'linkedin']) {
     if (!Object.hasOwn(document, field)) continue;
     assertExactNonblank(document[field], child(path, field));
   }
   if (Object.hasOwn(document, 'orcid') && !isExactOrcidId(document.orcid)) {
-    reject(child(path, 'orcid'), 'must be an exact checksum-valid ORCID iD');
+    reject('annotation-orcid', child(path, 'orcid'), 'must be an exact checksum-valid ORCID iD');
   }
   if (Object.hasOwn(document, 'linkedin') && !isExactLinkedInHandle(document.linkedin)) {
-    reject(child(path, 'linkedin'), 'has an invalid format');
+    reject('annotation-linkedin', child(path, 'linkedin'), 'has an invalid format');
   }
   assertUtcDateTime(document.updatedAt, child(path, 'updatedAt'));
   if (Object.hasOwn(document, 'datasets')) {
@@ -746,7 +771,7 @@ export function assertUserDocument(value, { path = '$', filename = null } = {}) 
   for (const [suggestionId, direction] of Object.entries(votes)) {
     assertSuggestionId(suggestionId, `${votesPath} key`);
     if (direction !== 'up' && direction !== 'down') {
-      reject(child(votesPath, suggestionId), 'must equal "up" or "down"');
+      reject('annotation-vote', child(votesPath, suggestionId), 'must equal "up" or "down"');
     }
   }
 
@@ -767,7 +792,7 @@ export function assertUserDocument(value, { path = '$', filename = null } = {}) 
           ['editedAt']
         );
         const id = assertExactNonblank(comment.id, child(commentPath, 'id'));
-        if (commentIds.has(id)) reject(child(commentPath, 'id'), 'must be unique');
+        if (commentIds.has(id)) reject('annotation-comment-id-unique', child(commentPath, 'id'), 'must be unique');
         commentIds.add(id);
         assertExactNonblank(comment.text, child(commentPath, 'text'));
         const author = assertGhid(
@@ -776,6 +801,7 @@ export function assertUserDocument(value, { path = '$', filename = null } = {}) 
         );
         if (author !== username) {
           reject(
+            'annotation-comment-author',
             child(commentPath, 'authorUsername'),
             `must equal file identity ${JSON.stringify(username)}`
           );
@@ -799,6 +825,7 @@ export function assertUserDocument(value, { path = '$', filename = null } = {}) 
         const idPath = `${idsPath}[${index}]`;
         if (assertSuggestionId(id, idPath) !== username) {
           reject(
+            'annotation-deleted-suggestion-owner',
             idPath,
             `must name a suggestion of the file owner (start with ${JSON.stringify(`${username}_`)})`
           );
@@ -813,7 +840,7 @@ export function assertUserDocument(value, { path = '$', filename = null } = {}) 
 export function assertConfigDocument(value, { path = '$' } = {}) {
   const document = assertExactFields(value, path, ['version', 'supportedDatasets']);
   if (document.version !== ANNOTATION_CONFIG_FILE_VERSION) {
-    reject(child(path, 'version'), `must equal ${ANNOTATION_CONFIG_FILE_VERSION}`);
+    reject('annotation-file-version', child(path, 'version'), `must equal ${ANNOTATION_CONFIG_FILE_VERSION}`);
   }
   const entries = assertArray(
     document.supportedDatasets,
@@ -832,7 +859,7 @@ export function assertConfigDocument(value, { path = '$' } = {}) {
     ]);
     const datasetId = assertExactNonblank(entry.datasetId, child(entryPath, 'datasetId'));
     if (datasetIds.has(datasetId)) {
-      reject(child(entryPath, 'datasetId'), 'must be unique');
+      reject('annotation-dataset-id-unique', child(entryPath, 'datasetId'), 'must be unique');
     }
     datasetIds.add(datasetId);
     assertExactNonblank(entry.name, child(entryPath, 'name'));
@@ -851,13 +878,13 @@ export function assertConfigDocument(value, { path = '$' } = {}) {
     );
     for (const field of fields) {
       if (!Object.hasOwn(settings, field)) {
-        reject(settingsPath, `missing settings for field ${JSON.stringify(field)}`);
+        reject('annotation-field-settings-missing', settingsPath, `missing settings for field ${JSON.stringify(field)}`);
       }
     }
     for (const [field, raw] of Object.entries(settings)) {
       assertFieldKey(field, `${settingsPath} key`);
       if (!fieldSet.has(field)) {
-        reject(settingsPath, `contains unknown field ${JSON.stringify(field)}`);
+        reject('annotation-field-settings-unknown', settingsPath, `contains unknown field ${JSON.stringify(field)}`);
       }
       const settingPath = child(settingsPath, field);
       const setting = assertExactFields(raw, settingPath, [
@@ -878,7 +905,7 @@ export function assertConfigDocument(value, { path = '$' } = {}) {
     closed.forEach((field, fieldIndex) => {
       assertFieldKey(field, `${closedPath}[${fieldIndex}]`);
       if (!fieldSet.has(field)) {
-        reject(`${closedPath}[${fieldIndex}]`, 'must also appear in fieldsToAnnotate');
+        reject('annotation-closed-field', `${closedPath}[${fieldIndex}]`, 'must also appear in fieldsToAnnotate');
       }
     });
     assertUniqueStrings(closed, closedPath);
@@ -897,7 +924,7 @@ export function assertConfigDocument(value, { path = '$' } = {}) {
 export function assertMergesDocument(value, { path = '$' } = {}) {
   const document = assertExactFields(value, path, ['version', 'updatedAt', 'merges']);
   if (document.version !== DATASET_VIEW_VERSION) {
-    reject(child(path, 'version'), `must equal ${DATASET_VIEW_VERSION}`);
+    reject('annotation-file-version', child(path, 'version'), `must equal ${DATASET_VIEW_VERSION}`);
   }
   assertUtcDateTime(document.updatedAt, child(path, 'updatedAt'));
   const merges = assertArray(document.merges, child(path, 'merges'));
@@ -917,11 +944,11 @@ export function assertMergesDocument(value, { path = '$' } = {}) {
     const from = merge.fromSuggestionId;
     const into = merge.intoSuggestionId;
     if (from === into) {
-      reject(mergePath, 'fromSuggestionId and intoSuggestionId must differ');
+      reject('annotation-merge-self', mergePath, 'fromSuggestionId and intoSuggestionId must differ');
     }
     const key = `${bucket}\u0000${from}`;
     if (byBucketFrom.has(key)) {
-      reject(mergePath, 'duplicates an existing bucket/fromSuggestionId mapping');
+      reject('annotation-merge-duplicate', mergePath, 'duplicates an existing bucket/fromSuggestionId mapping');
     }
     byBucketFrom.add(key);
     if (!edgesByBucket.has(bucket)) edgesByBucket.set(bucket, new Map());
@@ -942,7 +969,7 @@ export function assertMergesDocument(value, { path = '$' } = {}) {
       while (edges.has(current)) {
         current = edges.get(current);
         if (seen.has(current)) {
-          reject(child(path, 'merges'), `contains a cycle in bucket ${JSON.stringify(bucket)}`);
+          reject('annotation-merge-cycle', child(path, 'merges'), `contains a cycle in bucket ${JSON.stringify(bucket)}`);
         }
         seen.add(current);
       }
@@ -1028,7 +1055,7 @@ function assertUserFileProfile(value, path, filename) {
     USER_FILE_PROFILE_FIELDS
   );
   if (file.version !== ANNOTATION_USER_FILE_VERSION) {
-    reject(child(path, 'version'), `must equal ${ANNOTATION_USER_FILE_VERSION}`);
+    reject('annotation-file-version', child(path, 'version'), `must equal ${ANNOTATION_USER_FILE_VERSION}`);
   }
   assertRecord(file.datasets, child(path, 'datasets'));
   // The profile alone is a dataset view without a section.
@@ -1108,7 +1135,7 @@ export function composeUserFile(previous, datasetId, view, { path = '$', filenam
   const current = assertUserDocument(view, { path, filename });
   assertExactNonblank(datasetId, `${path} dataset`);
   if (prior !== null && prior.githubUserId !== current.githubUserId) {
-    reject(path, 'must belong to the same contributor as the published file');
+    reject('annotation-contributor', path, 'must belong to the same contributor as the published file');
   }
   const access = current.datasets && Object.hasOwn(current.datasets, datasetId)
     ? current.datasets[datasetId]
@@ -1144,7 +1171,7 @@ export function composeUserFile(previous, datasetId, view, { path = '$', filenam
 function assertMergesFileTop(value, path) {
   const file = assertExactFields(value, path, ['version', 'updatedAt', 'merges']);
   if (file.version !== ANNOTATION_MERGES_FILE_VERSION) {
-    reject(child(path, 'version'), `must equal ${ANNOTATION_MERGES_FILE_VERSION}`);
+    reject('annotation-file-version', child(path, 'version'), `must equal ${ANNOTATION_MERGES_FILE_VERSION}`);
   }
   assertUtcDateTime(file.updatedAt, child(path, 'updatedAt'));
   assertArray(file.merges, child(path, 'merges'));

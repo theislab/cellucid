@@ -67,7 +67,7 @@ export function requestCellPick({ viewer, state, label, accept, onPicked, onEnde
     throw new TypeError('A cell pick needs the viewer.');
   }
   if (state === null || typeof state !== 'object') throw new TypeError('A cell pick needs the data state.');
-  if (typeof label !== 'string' || label.length === 0) throw new TypeError('A cell pick is labelled by what the cell is for.');
+  if (typeof label !== 'string' || label.length === 0) throw new TypeError('A cell pick is labeled by what the cell is for.');
   for (const [name, value] of Object.entries({ accept, onPicked, onEnded, announce })) {
     if (typeof value !== 'function') throw new TypeError(`A cell pick's ${name} must be a function.`);
   }

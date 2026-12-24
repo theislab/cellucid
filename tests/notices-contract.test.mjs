@@ -9,58 +9,26 @@ import test from 'node:test';
 import { NOTICE_AFTER_MS, notices } from '../assets/js/utils/notices.js';
 import { CancellableJob } from '../assets/js/app/jobs/cancellable-job.js';
 import { NotificationCenter, getNotificationCenter } from '../assets/js/app/notification-center.js';
+import { cardDocument } from './helpers/card-dom.mjs';
 
-class FakeElement {
-  constructor() {
-    this.hidden = false;
-    this.id = '';
-    this.classList = { add() {}, remove() {} };
-    this.dataset = {};
-    this.className = '';
-    this.parentNode = null;
-  }
-  // Every part a card has (its content, message, title), one stand-in each.
-  querySelector(selector) {
-    this.parts ??= new Map();
-    if (selector === '.notification-dismiss' || selector.includes('progress') || selector.includes('speed')) return null;
-    if (!this.parts.has(selector)) this.parts.set(selector, new FakeElement());
-    return this.parts.get(selector);
-  }
-  prepend() {}
-  append() {}
-  after() {}
-  removeAttribute() {}
-  remove() {}
-  appendChild(child) { child.parentNode = this; return child; }
-  setAttribute() {}
-  addEventListener() {}
-}
-
-/** The page's one center, its cards and their document stood in for, its dismissal timers and frames unrun. */
+/** The page's one center on a document of its own, its dismissal timers and frames unrun. */
 function standInCards(t) {
   const center = getNotificationCenter();
   const saved = {
     initialized: center.initialized,
     container: center.container,
-    create: center._createNotificationElement,
     schedule: center._scheduleDismiss,
   };
-  const hadRaf = Object.hasOwn(globalThis, 'requestAnimationFrame');
-  const hadDocument = Object.hasOwn(globalThis, 'document');
-  globalThis.requestAnimationFrame = () => 0;
-  globalThis.document = { createElement: () => new FakeElement() };
+  const dom = cardDocument(t);
   center.initialized = true;
-  center.container = new FakeElement();
-  center._createNotificationElement = id => Object.assign(new FakeElement(), { id });
+  center.container = dom.createElement('div');
+  dom.body.append(center.container);
   center._scheduleDismiss = () => {};
   t.after(() => {
     for (const id of [...center.notifications.keys()]) center.notifications.delete(id);
     center.initialized = saved.initialized;
     center.container = saved.container;
-    center._createNotificationElement = saved.create;
     center._scheduleDismiss = saved.schedule;
-    if (!hadRaf) delete globalThis.requestAnimationFrame;
-    if (!hadDocument) delete globalThis.document;
   });
   return center;
 }
@@ -78,13 +46,13 @@ test('a notice published through the page\'s notices is the cards\' own: the sam
   assert.equal(notices.dismiss(id), true);
   assert.equal(center.hasNotification(id), false);
   // An option the cards do not know is refused in the publisher's own call.
-  assert.throws(() => notices.show({ message: 'x', colour: 'red' }), /colour/);
+  assert.throws(() => notices.show({ message: 'x', colour: 'red' }), { code: 'record-keys' });
 });
 
 test('a realm whose notice cards are not loaded refuses a notice and says why', async () => {
   const { notices: unreceived } = await import('../assets/js/utils/notices.js?realm-without-cards');
-  assert.throws(() => unreceived.error('The file could not be read.'), /No notice cards are loaded in this realm/);
-  assert.throws(() => unreceived.dismiss('notif-1'), /No notice cards are loaded in this realm/);
+  assert.throws(() => unreceived.error('The file could not be read.'), { code: 'notice-cards-missing' });
+  assert.throws(() => unreceived.dismiss('notif-1'), { code: 'notice-cards-missing' });
 });
 
 test('one center shows a realm\'s notices; a second is refused', async () => {
@@ -95,7 +63,7 @@ test('one center shows a realm\'s notices; a second is refused', async () => {
   receiveNotices(cards);
   assert.equal(channel.info('Opened.'), 'notif-1');
   assert.deepEqual(shown, ['Opened.']);
-  assert.throws(() => receiveNotices(() => ({})), /already have their cards/);
+  assert.throws(() => receiveNotices(() => ({})), { code: 'notice-cards-twice' });
   assert.throws(() => receiveNotices(null), TypeError);
 });
 

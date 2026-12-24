@@ -1,15 +1,21 @@
 /**
- * The expanded view (`analysis/ui/components/modal.js`) resizes from every
- * edge and corner by mouse, finger and keyboard, moves by its header with any
- * pointer, maximizes on a header double-click, keeps a content-derived least
- * size, remembers its size and splits per analysis, and fills a phone screen
- * with a touch grip on its split.
+ * The expanded view (`analysis/ui/components/modal.js`) has the window's room
+ * until it is given a size, its statistics beside the plot in a wide view and
+ * under it in another. It resizes from every edge and corner by mouse, finger
+ * and keyboard, moves by its header with any pointer, maximizes on a header
+ * double-click, keeps a content-derived least size, remembers what was given
+ * of its size and splits per analysis, and fills a phone screen with a touch
+ * grip on its split. A message that comes while the view fills
+ * the window never changes its size: it is a line in the view's header
+ * (`ui/components/beside-dialog.js`).
  */
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
+import { whenStartupCodeLoaded } from './helpers/dataset-ready.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
+import { selectAllText } from './helpers/select-all.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`
@@ -30,6 +36,7 @@ async function openDataset(page) {
   await dismissWelcome(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+  await whenStartupCodeLoaded(page);
 }
 
 /**
@@ -81,19 +88,155 @@ function layout(content) {
   }));
 }
 
+/** What is remembered of the size of Detailed's expanded view: null until a person gave it one. */
+const rememberedSize = page => page.evaluate(async () => {
+  const { analysisViewSizes } = await import('/assets/js/app/analysis/shared/analysis-view-sizes.js');
+  return analysisViewSizes.expandedViewSize('detailed');
+});
+
+/** Where the view stands in the window, and on which side of the plot its statistics do. */
+function standing(content) {
+  return content.evaluate(element => {
+    const plot = element.querySelector('.analysis-modal-plot-section').getBoundingClientRect();
+    const statistics = element.querySelector('.analysis-modal-footer-area').getBoundingClientRect();
+    return {
+      margins: [element.offsetLeft, element.offsetTop, window.innerWidth - element.offsetLeft - element.offsetWidth, window.innerHeight - element.offsetTop - element.offsetHeight],
+      statistics: statistics.left >= plot.right ? 'beside' : statistics.top >= plot.bottom ? 'under' : 'over the plot',
+      plotIsLarger: plot.width * plot.height > statistics.width * statistics.height,
+      splitter: element.querySelector('.analysis-modal-resizer-statistics').getAttribute('aria-orientation'),
+    };
+  });
+}
+
+/**
+ * A message comes while the view fills the window: its line stands in the header, over neither the title nor the
+ * close button, opens inside the window, and the view keeps the one size it had throughout.
+ */
+async function messageOverFullView(page, content) {
+  const before = await content.boundingBox();
+  await content.evaluate(element => {
+    window.__viewSizes = new Set();
+    window.__viewSizeObserver = new ResizeObserver(() => window.__viewSizes.add(`${element.offsetWidth} by ${element.offsetHeight}`));
+    window.__viewSizeObserver.observe(element);
+  });
+  const id = await page.evaluate(async () => {
+    const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
+    return getNotificationCenter().error('Export failed: the disk is full.');
+  });
+  const line = page.locator('.notification-overflow');
+  await expect(line).toBeVisible();
+  await expect.poll(() => page.evaluate(() => {
+    const boxOf = selector => document.querySelector(selector).getBoundingClientRect();
+    const [stands, header, title, close] = ['.notification-overflow', '.analysis-modal-header', '.analysis-modal-title', '.analysis-modal-close'].map(boxOf);
+    return {
+      inHeader: stands.top >= header.top && stands.bottom <= header.bottom,
+      clearOfTitle: stands.left >= title.right,
+      clearOfClose: stands.right <= close.left,
+    };
+  })).toEqual({ inHeader: true, clearOfTitle: true, clearOfClose: true });
+  await expect(line).toContainText('1 failed');
+
+  await line.locator('.notification-overflow-toggle').click();
+  const card = page.locator('#notification-center .notification', { hasText: 'Export failed' });
+  await expect(card).toBeVisible();
+  const { width, height } = page.viewportSize();
+  await expect.poll(async () => {
+    const box = await card.boundingBox();
+    return box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height;
+  }, { message: 'opened, the message is inside the window' }).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(card).toBeHidden();
+  await expect(content).toBeVisible();
+
+  await page.mouse.move(5, height - 5);
+  await page.evaluate(async cardId => {
+    const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
+    getNotificationCenter().dismiss(cardId);
+  }, id);
+  await expect(line).toBeHidden();
+  expect(await content.boundingBox()).toEqual(before);
+  expect(await page.evaluate(() => {
+    window.__viewSizeObserver.disconnect();
+    return window.__viewSizes.size;
+  }), 'the view had one size from before the message until after it').toBe(1);
+}
+
 // One opening. Each step opens the view, reads the size it starts from (the view opens at the
 // size last given) and closes it again.
 test('the expanded view is resized by mouse, finger and keyboard, opens again at the size given, and stays inside a smaller window', async ({ page }) => {
   const errors = observeProductErrors(page);
   await openDataset(page);
 
-  await test.step("every edge and corner resizes by mouse; the header moves it; the least size is the content's", async () => {
+  await test.step("given no size, it has the window's room and follows it: the statistics beside the plot where the view is wide, else under it", async () => {
+    const own = page.viewportSize();
+    const content = await openView(page);
+    const margins = [24, 24, 24, 24];
+    const under = { margins, statistics: 'under', plotIsLarger: true, splitter: 'horizontal' };
+    const beside = { margins, statistics: 'beside', plotIsLarger: true, splitter: 'vertical' };
+    for (const [width, height, stands] of [[1280, 720, under], [2560, 1440, beside], [1920, 1080, beside], [1080, 1920, under]]) {
+      await page.setViewportSize({ width, height });
+      await expect.poll(() => standing(content), { message: `${width} × ${height}` }).toEqual(stands);
+    }
+    expect(await rememberedSize(page), 'nobody gave it a size').toBeNull();
+
+    // Each side of the plot has a width of its own; one given is all that is kept, and the rest still follows the window.
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await expect.poll(() => standing(content)).toEqual(beside);
+    const column = () => content.locator('.analysis-modal-footer-area').evaluate(element => element.offsetWidth);
+    const width = await column();
+    await content.locator('> .analysis-modal-resizer-statistics').focus();
+    await page.keyboard.press('ArrowLeft');
+    expect(await column()).toBe(width + 16);
+    expect(await rememberedSize(page)).toEqual({ columnWidth: width + 16 });
+    await page.setViewportSize({ width: 2560, height: 1440 });
+    await expect.poll(() => standing(content)).toEqual(beside);
+    expect(await column()).toBe(width + 16);
+
+    // Filling the window and back is no size given either.
+    await content.locator('.analysis-modal-header').dblclick();
+    expect((await standing(content)).margins).toEqual([8, 8, 8, 8]);
+    await content.locator('.analysis-modal-header').dblclick();
+    expect(await standing(content)).toEqual(beside);
+    expect(await rememberedSize(page)).toEqual({ columnWidth: width + 16 });
+    await closeView(page);
+    await page.setViewportSize(own);
+    expect(errors).toEqual([]);
+  });
+
+  await test.step('Cancel comes onto the line of the result and goes: the line and the plot under it keep their size, and the whole button takes a press', async () => {
+    const content = await openView(page);
+    await page.evaluate(async () => {
+      const { createResultLine } = await import('/assets/js/app/analysis/ui/components/result-line.js');
+      window.__specLine = createResultLine({ tip: 'analysis-result' });
+      window.__specModal._status.replaceChildren(window.__specLine.root);
+    });
+    const say = label => page.evaluate(words => {
+      window.__specLine.set({ text: 'Every open cell', facts: [], actions: [], press: words === null ? null : { label: words, onClick: () => {} } });
+    }, label);
+    const sizes = () => content.evaluate(element => ['.analysis-modal-status', '.analysis-modal-plot'].map(selector => element.querySelector(selector).getBoundingClientRect().toJSON()));
+    await say(null);
+    const without = await sizes();
+    await say('Cancel');
+    const cancel = content.getByRole('button', { name: 'Cancel', exact: true });
+    await expect(cancel).toBeVisible();
+    expect(await sizes()).toEqual(without);
+    expect(await cancel.evaluate(button => {
+      const { left, right, top, bottom } = button.getBoundingClientRect();
+      return [top + 1, bottom - 1].map(y => document.elementFromPoint((left + right) / 2, y) === button);
+    })).toEqual([true, true]);
+    await say(null);
+    await expect(cancel).toBeHidden();
+    expect(await sizes()).toEqual(without);
+    await closeView(page);
+    expect(errors).toEqual([]);
+  });
+
+  await test.step("every edge, corner and splitter moves by mouse, with the page's text selected too; the header moves it; the least size is the content's", async () => {
     const content = await openView(page);
     await expect(content.locator('> .analysis-modal-edge-resize')).toHaveCount(8);
-    const start = await layout(content);
 
-    const drag = async (edge, dx, dy) => {
-      const handle = await content.locator(`> .analysis-modal-edge-resize-${edge}`).boundingBox();
+    const drag = async (part, dx, dy) => {
+      const handle = await content.locator(part).boundingBox();
       const x = handle.x + handle.width / 2;
       const y = handle.y + handle.height / 2;
       await page.mouse.move(x, y);
@@ -101,15 +244,22 @@ test('the expanded view is resized by mouse, finger and keyboard, opens again at
       await page.mouse.move(x + dx, y + dy, { steps: 6 });
       await page.mouse.up();
     };
-    await drag('nw', -40, -30);
+    await drag('> .analysis-modal-edge-resize-nw', 100, 80);
+    const start = await layout(content);
+    await selectAllText(page);
+    await drag('> .analysis-modal-edge-resize-nw', -40, -30);
     const grown = await layout(content);
     expect(grown.left).toBe(start.left - 40);
     expect(grown.top).toBe(start.top - 30);
     expect(grown.width).toBe(start.width + 40);
     expect(grown.height).toBe(start.height + 30);
 
+    await selectAllText(page);
+    await drag('.analysis-modal-resizer-options', -30, 0);
+    expect((await layout(content)).options).toBe(grown.options + 30);
+
     // Shrinking stops at the content's least size, not at a fixed 600 × 500.
-    await drag('se', -2000, -2000);
+    await drag('> .analysis-modal-edge-resize-se', -2000, -2000);
     const least = await layout(content);
     expect(least.width).toBeLessThan(600);
     expect(least.width).toBeGreaterThanOrEqual(450);
@@ -117,6 +267,7 @@ test('the expanded view is resized by mouse, finger and keyboard, opens again at
 
     // The header moves it.
     const header = await content.locator('.analysis-modal-header').boundingBox();
+    await selectAllText(page);
     await page.mouse.move(header.x + 40, header.y + header.height / 2);
     await page.mouse.down();
     await page.mouse.move(header.x + 140, header.y + header.height / 2 + 60, { steps: 6 });
@@ -130,6 +281,7 @@ test('the expanded view is resized by mouse, finger and keyboard, opens again at
     const viewport = page.viewportSize();
     const full = await layout(content);
     expect([full.left, full.top, full.width, full.height]).toEqual([8, 8, viewport.width - 16, viewport.height - 16]);
+    await messageOverFullView(page, content);
     await content.locator('.analysis-modal-header').dblclick();
     expect(await layout(content)).toEqual(moved);
     await closeView(page);
@@ -169,13 +321,13 @@ test('the expanded view is resized by mouse, finger and keyboard, opens again at
     expect(keyed.height).toBe(start.height + 64);
     await expect(corner).toHaveAttribute('aria-valuetext', `${keyed.width} × ${keyed.height} pixels`);
 
-    const splitter = content.locator('.analysis-modal-body > .analysis-modal-resizer-vertical');
+    const splitter = content.locator('.analysis-modal-resizer-options');
     await expect(splitter).toHaveAttribute('aria-orientation', 'vertical');
     await splitter.focus();
     await page.keyboard.press('ArrowLeft');
     expect((await layout(content)).options).toBe(keyed.options + 16);
     await expect(splitter).toHaveAttribute('aria-valuenow', String(keyed.options + 16));
-    const footer = content.locator('> .analysis-modal-resizer-horizontal');
+    const footer = content.locator('> .analysis-modal-resizer-statistics');
     await footer.focus();
     await page.keyboard.press('ArrowUp');
     expect((await layout(content)).footer).toBe(keyed.footer + 16);
@@ -189,14 +341,10 @@ test('the expanded view is resized by mouse, finger and keyboard, opens again at
     await corner.focus();
     await page.keyboard.press('Shift+ArrowRight');
     await page.keyboard.press('Shift+ArrowDown');
-    await content.locator('.analysis-modal-body > .analysis-modal-resizer-vertical').focus();
+    await content.locator('.analysis-modal-resizer-options').focus();
     await page.keyboard.press('Shift+ArrowLeft');
     const given = await layout(content);
-    const remembered = await page.evaluate(async () => {
-      const { analysisViewSizes } = await import('/assets/js/app/analysis/shared/analysis-view-sizes.js');
-      return analysisViewSizes.expandedViewSize('detailed');
-    });
-    expect(remembered).toMatchObject({ width: given.width, height: given.height, optionsWidth: given.options });
+    expect(await rememberedSize(page)).toMatchObject({ width: given.width, height: given.height, optionsWidth: given.options });
     await closeView(page);
     content = await openView(page);
     const reopened = await layout(content);
@@ -245,9 +393,10 @@ test.describe('on a phone', () => {
     const box = await content.boundingBox();
     expect([box.x, box.y, box.width, box.height]).toEqual([0, 0, 390, 844]);
     await expect(content.locator('> .analysis-modal-edge-resize-se')).toBeHidden();
-    const grip = content.locator('> .analysis-modal-resizer-horizontal');
+    const grip = content.locator('> .analysis-modal-resizer-statistics');
     await expect(grip).toBeVisible();
     expect(Math.round((await grip.boundingBox()).height)).toBe(24);
+    await messageOverFullView(page, content);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     expect(errors).toEqual([]);
   });

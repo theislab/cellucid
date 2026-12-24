@@ -1,6 +1,6 @@
 /**
  * @fileoverview The branch picker, opened from the status line's "Main ▾":
- * the tracker in use (its menu switches tracker, starts
+ * the history in use (its menu switches history, starts
  * another, renames or removes it), every branch that is not archived with
  * where it starts, its steps and its last change, main ★ and locked 🔒
  * marked, the one shown current; a ⋯ menu per branch; "N archived" to list
@@ -14,7 +14,7 @@
  * @module ui/modules/state/branch-picker
  */
 
-import { idNumber } from '../../../history/model.js';
+import { ROOT_STEP_ID, stepInWords } from '../../../history/model.js';
 import { formatCountOf, formatAgo } from '../../../../utils/format-units.js';
 import { ICONS, createIconButton } from '../../components/controls.js';
 import { createShape, shapedText, writeShapedText } from '../../components/shape.js';
@@ -34,7 +34,7 @@ export function createBranchPicker({ box, button, ops, now = () => Date.now() })
   const controller = new AbortController();
   const { signal } = controller;
   let view = null;
-  let trackers = [];
+  let histories = [];
   let showArchived = false;
   let query = '';
 
@@ -43,17 +43,17 @@ export function createBranchPicker({ box, button, ops, now = () => Date.now() })
   const title = doc.createElement('span');
   title.className = 'history-branches-title';
   title.textContent = 'Branches';
-  const tracker = doc.createElement('button');
-  tracker.type = 'button';
-  tracker.className = 'btn btn-compact history-tracker-btn';
-  tracker.setAttribute('aria-haspopup', 'menu');
-  tracker.setAttribute('aria-expanded', 'false');
+  const history = doc.createElement('button');
+  history.type = 'button';
+  history.className = 'btn btn-compact history-choose-btn';
+  history.setAttribute('aria-haspopup', 'menu');
+  history.setAttribute('aria-expanded', 'false');
   const map = doc.createElement('button');
   map.type = 'button';
   map.className = 'btn btn-compact';
   map.append(...shapedText('expand', 'Map', { at: 'end', doc }));
   map.title = 'Every branch as a graph and a table';
-  head.append(title, tracker, map);
+  head.append(title, history, map);
   const search = doc.createElement('input');
   search.type = 'search';
   search.className = 'obs-select history-branches-search';
@@ -81,9 +81,9 @@ export function createBranchPicker({ box, button, ops, now = () => Date.now() })
     const focused = list.contains(doc.activeElement)
       ? { branch: doc.activeElement.closest('[data-branch]')?.dataset.branch, more: doc.activeElement.classList.contains('history-branch-more') }
       : null;
-    const active = trackers.filter(each => each.removed === null || each.removed === undefined);
-    writeShapedText(tracker, 'caret-down', view.name, { at: 'end', doc });
-    tracker.setAttribute('aria-label', `Tracker ${view.name}: ${formatCountOf(active.length, 'tracker')} on this dataset`);
+    const active = histories.filter(each => each.removed === null || each.removed === undefined);
+    writeShapedText(history, 'caret-down', view.name, { at: 'end', doc });
+    history.setAttribute('aria-label', `History ${view.name}: ${formatCountOf(active.length, 'history', 'histories')} on this dataset`);
     const all = view.branches();
     const hidden = all.filter(branch => branch.archived);
     const words = query.trim().toLowerCase();
@@ -111,12 +111,14 @@ export function createBranchPicker({ box, button, ops, now = () => Date.now() })
       const meta = doc.createElement('span');
       meta.className = 'history-branch-meta';
       const ago = formatAgo(tip?.until ?? tip?.at ?? null, nowAt);
-      const from = branch.base === null ? '' : `from step ${idNumber(branch.base)} · `;
-      meta.textContent = `${from}${formatCountOf(view.branchStepCount(branch.id), 'step')} · ${ago.short}`;
+      const base = view.step(branch.base);
+      // Where it starts, by the words of that step's row in the graph.
+      const from = base === undefined ? '' : ` · from ${base.id === ROOT_STEP_ID ? 'the opening' : `“${base.label}”`}`;
+      meta.textContent = `${formatCountOf(view.branchStepCount(branch.id), 'step')} · ${ago.short}${from}`;
       pick.append(dot, name, meta);
       const current = branch.id === activeId;
       if (current) pick.setAttribute('aria-current', 'true');
-      pick.setAttribute('aria-label', `${branch.name}${branch.id === view.mainBranch ? ', main' : ''}${branch.locked ? ', locked' : ''}${branch.archived ? ', archived' : ''}, ${from}${formatCountOf(view.branchStepCount(branch.id), 'step')}, last change ${ago.long}${current ? ', shown' : ''}`);
+      pick.setAttribute('aria-label', `${branch.name}${branch.id === view.mainBranch ? ', main' : ''}${branch.locked ? ', locked' : ''}${branch.archived ? ', archived' : ''}, ${formatCountOf(view.branchStepCount(branch.id), 'step')}, last change ${ago.long}${base === undefined ? '' : `, from ${stepInWords(base)}`}${current ? ', shown' : ''}`);
       pick.addEventListener('click', () => {
         setOpen(false);
         button.focus({ preventScroll: true });
@@ -169,7 +171,7 @@ export function createBranchPicker({ box, button, ops, now = () => Date.now() })
     ops.branchHere(at);
   }, { signal });
   // A press outside the picker closes it, as any popup; the menus it opens
-  // (a branch's ⋯, the tracker's) and the dialogs over the page do not.
+  // (a branch's ⋯, the history's) and the dialogs over the page do not.
   doc.addEventListener('pointerdown', event => {
     if (box.hidden || !(event.target instanceof Node)) return;
     if (box.contains(event.target) || button.contains(event.target)) return;
@@ -177,16 +179,16 @@ export function createBranchPicker({ box, button, ops, now = () => Date.now() })
     setOpen(false);
   }, { signal, capture: true });
   map.addEventListener('click', () => ops.openMap(map), { signal });
-  tracker.addEventListener('click', () => ops.trackerMenu(tracker), { signal });
+  history.addEventListener('click', () => ops.historyMenu(history), { signal });
 
   return {
     /**
-     * @param {import('./history-source.js').TrackerView|null} next
-     * @param {object[]} trackerList - the history's trackers
+     * @param {import('./history-source.js').HistoryView|null} next
+     * @param {object[]} historyList - the dataset's histories
      */
-    render(next, trackerList) {
+    render(next, historyList) {
       view = next;
-      trackers = trackerList;
+      histories = historyList;
       button.disabled = view === null;
       if (view === null) {
         setOpen(false);
@@ -194,7 +196,7 @@ export function createBranchPicker({ box, button, ops, now = () => Date.now() })
       }
       const branch = view.branch(view.activeBranch);
       const name = button.querySelector('.history-branch-name');
-      const several = trackers.filter(each => each.removed === null || each.removed === undefined).length > 1;
+      const several = histories.filter(each => each.removed === null || each.removed === undefined).length > 1;
       name.textContent = several ? `${view.name} · ${branch?.name ?? ''}` : branch?.name ?? '';
       button.setAttribute('aria-label', `Branch ${branch?.name ?? ''}${several ? ` of ${view.name}` : ''}: choose a branch`);
       draw();

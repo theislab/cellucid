@@ -60,8 +60,8 @@ test('plans are exactly as wide as one row of items or power-of-two wide, layere
     // Padding is at most one row a layer beyond the rows the items need.
     assert.ok(plan.texels - Math.max(1, items) < plan.width * (plan.layers + 1));
   }
-  assert.throws(() => planLinearTexture(17, 4, 1), /17 items need 2 texture layers; this GPU allows 1/);
-  assert.throws(() => planLinearTexture(2 ** 31, 16384, 256), /integer index range/);
+  assert.throws(() => planLinearTexture(17, 4, 1), { code: 'linear-texture-layers-exceeded' });
+  assert.throws(() => planLinearTexture(2 ** 31, 16384, 256), { code: 'linear-texture-index-range' });
 });
 
 test('every item has its own texel, and the GLSL addressing agrees with the plan', () => {

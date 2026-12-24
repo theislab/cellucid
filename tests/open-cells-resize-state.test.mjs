@@ -6,11 +6,13 @@
  * positions of every resident layout and their bounds, loaded obs fields and
  * genes and their caches, continuous statistics and ranges, colors,
  * visibility, the cell mask, category counts, centroids, highlights (a
- * category or range group takes the visible cells added in it; a group made
- * by hand keeps its cells), user-defined categories (one made from a file's
- * column by edits labels the cells added as opening them would; one labeled
- * by hand leaves them missing) and value fields, scores, the filtered count,
- * the identity and priority. Each structure is asserted on its own.
+ * group keeps its cells, the closed ones not shown; a category or range
+ * group takes the visible cells added in it too), user-defined categories
+ * (one made from a file's column by edits, of what a table says of its
+ * categories, or of several columns together, labels the cells added as
+ * opening them would; one labeled by hand leaves cells it never labeled
+ * missing) and value fields, scores, the filtered count, the identity and
+ * priority. Each structure is asserted on its own.
  *
  * The dataset's cells are in priority order (a priority-ordered file, or a
  * subsample opening in it): opening `k` cells reads rows `[0, k)`, so the
@@ -19,15 +21,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { noteCellsRead } from '../assets/js/data/column-forms.js';
 import { createDataState } from '../assets/js/app/state/core/data-state.js';
 import { createDimensionManager } from '../assets/js/data/dimension-manager.js';
 import { createCellIdentity } from '../assets/js/data/cell-identity.js';
 import { OPEN_ORDER_PRIORITY } from '../assets/js/data/cell-priority.js';
 import { readPositionBounds } from '../assets/js/data/position-layout.js';
+import { createHighlightsDomain } from '../assets/js/app/state/domains/highlights.js';
 import { resizedCellArray } from '../assets/js/app/state/managers/open-cells.js';
 import { hasCategoryFilter } from '../assets/js/app/state/managers/filter-manager.js';
+import { combineSteps } from '../assets/js/app/state/managers/field/combined-categories.js';
+import { finishSteps } from '../assets/js/app/analysis/shared/concurrency-utils.js';
 import { describeOutcome } from '../assets/js/app/open-cells-resize.js';
 import { createMulberry32 } from '../assets/js/app/utils/random-utils.js';
+import { receiveNotices } from '../assets/js/utils/notices.js';
 import { colorsOf, visibleListOf, visibleOf } from './helpers/category-state.mjs';
 import { sceneOf } from './helpers/scene.mjs';
 
@@ -41,6 +48,7 @@ const DATA = Object.freeze({
   cluster: Uint8Array.from({ length: N }, () => Math.floor(random() * 4)),
   score: Float32Array.from({ length: N }, () => Math.fround(random() * 10)),
   gene: Float32Array.from({ length: N }, () => (random() < 0.4 ? 0 : Math.fround(random() * 5))),
+  protein: Float32Array.from({ length: N }, () => Math.floor(random() * 300)),
 });
 const CATEGORIES = ['a', 'b', 'c', 'd'];
 
@@ -75,6 +83,17 @@ function recordingViewer() {
 }
 
 /** A DataState showing the first `k` cells of the dataset, both layouts resident, every field loaded. */
+/** Show `values` as a protein of a modality the mapping does not map (`prot:CD3`), read, with a copy of it. */
+async function addProtein(state, values) {
+  // The scene has no catalog of a file: its modality's matrix is said here.
+  state.featureMapping = () => ({ modality: 'prot', expression: 'X', log1p: {} });
+  state._userDefinedFields.createModalityFeature({ key: 'prot:CD3', modality: 'prot', feature: 'CD3', index: 0 });
+  state._injectUserDefinedFieldsForSource('var', state);
+  const at = state.varData.fields.findIndex(field => field.key === 'prot:CD3');
+  Object.assign(state.varData.fields[at], { values, loaded: true });
+  await state.duplicateField('var', at, { newKey: 'CD3 kept' });
+}
+
 async function sceneAt(k) {
   const manager = createDimensionManager({
     embeddingsMetadata: {
@@ -115,14 +134,24 @@ async function sceneAt(k) {
   await state.ensureFieldLoaded(0);
   await state.ensureFieldLoaded(1);
   await state.ensureVarFieldLoaded(0);
+  await addProtein(state, DATA.protein.slice(0, k));
   return { state, manager, published, k };
+}
+
+/** What a table says of the clusters: a number, and a label of its own; 'c' has neither. */
+function tableOfClusters(state) {
+  state.tableToNewFields(state.obsData.fields.findIndex(field => field.key === 'cluster'), {
+    columns: [{ name: 'dose', kind: 'continuous', values: [0.5, 10, null, 2] }, { name: 'arm', kind: 'categorical', values: ['drug', 'control', null, 'drug'] }],
+    from: 'doses.csv, cluster',
+  });
 }
 
 /** What a person did, the same at any size `k0` it was done at (on cells below `k0`). */
 function act(state, k0) {
-  // Edits of a file's column, chained: two clusters merged into a new
-  // field, then one of its categories deleted to unassigned in place.
   const clusterAt = () => state.obsData.fields.findIndex(field => field.key === 'cluster');
+  tableOfClusters(state);
+  // Edits of a file's column, chained: two clusters merged into a new
+  // field in its place, then one of its categories deleted to unassigned.
   const merged = state.mergeCategoriesToNewField(clusterAt(), 0, 1, { editInPlace: false });
   state.deleteCategoryToUnassigned(merged.newFieldIndex, 2, { editInPlace: true, unassignedLabel: 'none' });
   // A user-defined category and a pushed value column on the cells open then.
@@ -172,7 +201,7 @@ function resize(scene, k) {
     priority: OPEN_ORDER_PRIORITY,
     positions: layouts.get('X_umap_2d'),
     obs: k > from ? new Map([['cluster', { codes: DATA.cluster.slice(from, k) }], ['score', { values: DATA.score.slice(from, k) }]]) : new Map(),
-    var: k > from ? new Map([['GENE1', { values: DATA.gene.slice(from, k) }]]) : new Map(),
+    var: k > from ? new Map([['GENE1', { values: DATA.gene.slice(from, k) }], ['prot:CD3', { values: DATA.protein.slice(from, k) }]]) : new Map(),
   });
   state.publishResizedCells({ layoutKey: 'X_umap_2d', from });
   return outcome;
@@ -197,6 +226,10 @@ function assertSameState(subject, reference, label) {
   sameBits(fieldOf(s, 'score').values, fieldOf(r, 'score').values, `${label}: score values`);
   sameBits(s._fieldDataCache.get('cluster').codes, r._fieldDataCache.get('cluster').codes, `${label}: cluster cache`);
   sameBits(s.varData.fields[0].values, r.varData.fields[0].values, `${label}: gene values`);
+  for (const key of ['prot:CD3', 'CD3 kept']) {
+    const [mine, theirs] = [s, r].map(state => state.varData.fields.find(field => field.key === key));
+    sameBits(mine.values, theirs.values, `${label}: ${key}`);
+  }
   for (const name of ['_continuousStats', '_continuousFilter', '_continuousColorRange', '_positiveStats']) {
     assert.deepEqual(fieldOf(s, 'score')[name], fieldOf(r, 'score')[name], `${label}: score ${name}`);
   }
@@ -208,7 +241,8 @@ function assertSameState(subject, reference, label) {
   sameBits(s.centroidPositions, r.centroidPositions, `${label}: centroid positions`);
   sameBits(s.centroidColors, r.centroidColors, `${label}: centroid colors`);
   assert.deepEqual(fieldOf(s, 'cluster').centroidsByLayout.get('X_umap_2d'), fieldOf(r, 'cluster').centroidsByLayout.get('X_umap_2d'), `${label}: centroid table`);
-  const groups = state => state.getHighlightPages().map(page => page.highlightedGroups.map(group => ({ type: group.type, label: group.label, cells: Array.from(group.cellIndices), count: group.cellCount })));
+  // One with no cell open is there where it was made only.
+  const groups = state => state.getHighlightPages().map(page => page.highlightedGroups.filter(group => group.cellCount > 0).map(group => ({ type: group.type, label: group.label, cells: Array.from(group.cellIndices), count: group.cellCount })));
   assert.deepEqual(groups(s), groups(r), `${label}: highlight groups`);
   sameBits(s.highlightArray, r.highlightArray, `${label}: highlight array`);
   sameBits(s._highlightedCellIndices, r._highlightedCellIndices, `${label}: highlighted cells`);
@@ -218,6 +252,8 @@ function assertSameState(subject, reference, label) {
   assert.deepEqual(fieldOf(s, 'cluster (merged)').centroidsByLayout.get('X_umap_2d'), fieldOf(r, 'cluster (merged)').centroidsByLayout.get('X_umap_2d'), `${label}: edited column's centroids`);
   assert.deepEqual(fieldOf(s, 'regions').centroidsByLayout.get('X_umap_2d'), fieldOf(r, 'regions').centroidsByLayout.get('X_umap_2d'), `${label}: user-defined centroids`);
   sameBits(fieldOf(s, 'pushed').values, fieldOf(r, 'pushed').values, `${label}: pushed values`);
+  sameBits(fieldOf(s, 'dose').values, fieldOf(r, 'dose').values, `${label}: a table's numbers`);
+  sameBits(fieldOf(s, 'arm').codes, fieldOf(r, 'arm').codes, `${label}: a table's labels`);
 }
 
 for (const [k0, k] of [[120, 400], [400, 150], [60, 61], [250, 90]]) {
@@ -231,8 +267,6 @@ for (const [k0, k] of [[120, 400], [400, 150], [60, 61], [250, 90]]) {
     // The viewer was given the new points in place (the camera stays), not a new dataset.
     assert.equal(subject.published.at(-1).kind, 'resize');
     assert.equal(subject.published.at(-1).payload.positions.length, 2 * k);
-    // A cut says which group lost every cell.
-    assert.deepEqual(outcome.droppedGroups, k < k0 ? ['late'] : []);
     assert.deepEqual(outcome.resetRanges, []);
   });
 }
@@ -244,6 +278,149 @@ test('a chain of steps (a progressive opening, then Apply down and up) lands whe
   const reference = await sceneAt(300);
   act(reference.state, 25);
   assertSameState(subject, reference, 'chain');
+});
+
+test('a combined column labels the cells opened later by what they have in both fields, a combination no open cell had as a category more', async () => {
+  const scene = await sceneAt(400);
+  const { state } = scene;
+  const codes = DATA.cluster.map((code, cell) => (cell < 60 && code === 3 ? 0 : code));
+  resize(scene, 60);
+  const at = key => state.obsData.fields.findIndex(field => field.key === key);
+  Object.assign(state.obsData.fields[at('cluster')], { codes: codes.slice(0, 60) });
+  // The other field is the person's own: what a table says of the clusters.
+  state.tableToNewFields(at('cluster'), { columns: [{ name: 'arm', kind: 'categorical', values: ['drug', 'control', null, 'drug'] }], from: null });
+  const source = key => {
+    const field = state.obsData.fields[at(key)];
+    return { codes: field.codes, names: field.categories.map(String), labels: field.categories.map(String), places: field.categories.map((_, index) => index) };
+  };
+  const { categories, parts, codes: pairs } = finishSteps(combineSteps([source('cluster'), source('arm')]));
+  assert.deepEqual(categories, ['a · drug', 'b · control'], 'c has no arm, and no open cell is of d');
+  state.combineToNewField([at('cluster'), at('arm')], { categories, parts, codes: pairs, newKey: 'both' });
+  const both = () => state.obsData.fields[at('both')];
+  state.setColorForCategory(both(), 1, [0, 1, 0]);
+  resize(scene, 400);
+  assert.deepEqual(both().categories, ['a · drug', 'b · control', 'd · drug']);
+  for (let cell = 60; cell < 400; cell++) {
+    assert.equal(both().categories[both().codes[cell]], ['a · drug', 'b · control', undefined, 'd · drug'][DATA.cluster[cell]]);
+  }
+  assert.deepEqual([...both()._categoryColors.slice(3, 6)], [0, 255, 0], 'a color chosen stays');
+  // Fewer cells, then all again: nothing is named twice.
+  resize(scene, 60);
+  resize(scene, 400);
+  assert.deepEqual(both().categories, ['a · drug', 'b · control', 'd · drug']);
+});
+
+test('a donor none of whose cells was open has its value from the table once its cells open, a table on a field of the person\'s own too', async () => {
+  const scene = await sceneAt(400);
+  const { state } = scene;
+  // The first 60 cells hold no 'd' (3): theirs is known from the table alone.
+  const codes = DATA.cluster.map((code, cell) => (cell < 60 && code === 3 ? 0 : code));
+  const cluster = () => state.obsData.fields.find(field => field.key === 'cluster');
+  resize(scene, 60);
+  Object.assign(cluster(), { codes: codes.slice(0, 60) });
+  const at = key => state.obsData.fields.findIndex(field => field.key === key);
+  state.tableToNewFields(at('cluster'), { columns: [{ name: 'age', kind: 'continuous', values: [40, 50, null, 82] }], from: null });
+  state.groupCategoriesToNewField(at('cluster'), { groups: [{ label: 'ab', members: [0, 1] }], restLabel: null, newKey: 'pairs' });
+  const pairs = state.obsData.fields[at('pairs')];
+  state.tableToNewFields(at('pairs'), { columns: [{ name: 'site', kind: 'categorical', values: pairs.categories.map(name => ({ ab: 'Munich', c: 'Bonn' })[name] ?? null) }], from: null });
+  // Its field renamed, and another made since under the name that had: it stays of the field it was made of.
+  state.renameField('obs', at('pairs'), 'pairs of clusters');
+  state.upsertUserDefinedCategoricalField({ key: 'pairs', categories: ['c', 'ab'], codes: new Uint8Array(60) });
+  resize(scene, 400);
+  const { values } = state.obsData.fields[at('age')];
+  const site = state.obsData.fields[at('site')];
+  for (let cell = 60; cell < 400; cell++) {
+    assert.equal(values[cell], [40, 50, NaN, 82][DATA.cluster[cell]]);
+    assert.equal(site.categories[site.codes[cell]], ['Munich', 'Munich', 'Bonn', undefined][DATA.cluster[cell]]);
+  }
+});
+
+test('a highlight keeps its cells and a label set by hand its labels while some are closed: the open ones are shown, and all once all are open', async () => {
+  const scene = await sceneAt(400);
+  const { state } = scene;
+  const domain = createHighlightsDomain({ state, refreshUi: () => {} });
+  const labels = Uint8Array.from({ length: 400 }, (_, i) => [0, 1, 255][i % 3]);
+  const pushed = Float32Array.from({ length: 400 }, (_, i) => (i % 5 === 0 ? Number.NaN : i));
+  state.upsertUserDefinedCategoricalField({ key: 'regions', categories: ['left', 'right'], codes: labels.slice() });
+  state.upsertUserDefinedContinuousField({ key: 'pushed', values: pushed.slice(), operation: { type: 'notebook-push' } });
+  const fieldOf = key => state.obsData.fields.find(field => field.key === key);
+  const recorded = () => domain.capture().pages[0].groups.map(group => Array.from(group.cells));
+  const shown = () => state.getHighlightPages()[0].highlightedGroups.map(group => Array.from(state.cellIdentity.toOriginal(group.cellIndices)));
+  const clusterIndex = state.obsData.fields.findIndex(field => field.key === 'cluster');
+  state.setActiveField(clusterIndex);
+  state.ensureHighlightPage();
+  state.addHighlightDirect({ type: 'lasso', label: 'picked', cellIndices: Uint32Array.of(3, 90, 180, 260, 399) });
+  // One of a category, without cells hidden by hand then; the category is hidden since: no rule gives it its cells back.
+  const handHidden = Uint32Array.from({ length: 100 }, (_, i) => 200 + i);
+  state.setCellVisibility(handHidden, false);
+  state.addHighlightFromCategory(clusterIndex, 2, 'obs');
+  const made = shown();
+  state.setVisibilityForCategory(state.obsData.fields[clusterIndex], 2, false);
+  // Of 3 open cells none is a highlight's: each stays, empty.
+  for (const k of [200, 60, 3, 150, 400]) {
+    resize(scene, k);
+    assert.deepEqual(shown(), made.map(cells => cells.filter(cell => cell < k)), `the cells shown of ${k} open`);
+    assert.deepEqual(state.getHighlightPages()[0].highlightedGroups.map(group => group.cellCount), shown().map(cells => cells.length), `their counts of ${k} open`);
+    assert.equal(state.getHighlightedCellCountForPage(state.getActivePageId()), new Set(shown().flat()).size, `the page's cells of ${k} open`);
+    assert.deepEqual(recorded(), made, `the cells recorded of ${k} open`);
+    sameBits(fieldOf('regions').codes, labels.slice(0, k), `the labels of ${k} open`);
+    sameBits(fieldOf('pushed').values, pushed.slice(0, k), `the values of ${k} open`);
+  }
+
+  // A category's group takes the visible cells opened in it beside those it names, closed ones among them.
+  state.setVisibilityForCategory(state.obsData.fields[clusterIndex], 2, true);
+  resize(scene, 100);
+  assert.deepEqual(recorded(), made);
+  resize(scene, 300);
+  made[1] = [...made[1], ...Array.from(handHidden).filter(cell => DATA.cluster[cell] === 2)].sort((a, b) => a - b);
+  assert.deepEqual(recorded(), made);
+
+  // Put in another order in place, it is the same cells still.
+  const order = Uint32Array.from({ length: 300 }, (_, i) => 299 - i);
+  const identity = createCellIdentity({ nObs: N, kept: Uint32Array.from({ length: 300 }, (_, i) => i), openOrder: order });
+  const positions = scene.manager.reorderCells(order).get('X_umap_2d');
+  state.reorderOpenCells({ identity, priority: OPEN_ORDER_PRIORITY, positions, order });
+  state.publishResizedCells({ layoutKey: 'X_umap_2d', from: 300 });
+  assert.deepEqual(shown().map(cells => cells.sort((a, b) => a - b)), made.map(cells => cells.filter(cell => cell < 300)));
+  assert.deepEqual(recorded(), made);
+  sameBits(fieldOf('regions').codes, labels.slice(0, 300).reverse(), 'the labels in the other order');
+  resize(scene, 400);
+  sameBits(fieldOf('regions').codes.slice(300), labels.slice(300), 'the labels of the cells closed until then');
+  sameBits(fieldOf('pushed').values.slice(300), pushed.slice(300), 'their values');
+  assert.deepEqual(recorded(), made);
+});
+
+test('for how many cells a gene was known is told of the cells open: of fewer once some are closed, up to the first unknown in another order', async () => {
+  const scene = await sceneAt(400);
+  const { state } = scene;
+  const gene = state.varData.fields[0];
+  const all = gene.values.slice();
+  noteCellsRead(gene.values.fill(Number.NaN, 150), 150);
+  const edge = 0;
+  const codes = Uint8Array.from(gene.values, value => (Number.isNaN(value) ? 255 : value > edge ? 1 : 0));
+  state.cutToNewField('var', 0, { edges: [edge], categories: ['low', 'high'], codes, newKey: 'the cut' });
+  state.ensureHighlightPage();
+  state.addHighlightFromRange(0, edge + 1e-6, 1e6, 'var');
+  const cut = state.obsData.fields.find(field => field.key === 'the cut');
+  const [group] = state.getHighlightPages()[0].highlightedGroups;
+  const known = () => [cut._operation.known, state.getHighlightPages()[0].highlightedGroups[0].known];
+  assert.deepEqual(known(), [150, 150]);
+  resize(scene, 300);
+  assert.deepEqual(known(), [150, 150], 'cells closed that were not known');
+  resize(scene, 100);
+  assert.deepEqual(known(), [100, 100]);
+  resize(scene, 300);
+  assert.deepEqual(known(), [300, 300], 'the cells opened again are read');
+  assert.deepEqual(Array.from(cut.codes), Array.from(all.slice(0, 300), value => (value > edge ? 1 : 0)));
+  assert.deepEqual(Array.from(state.getHighlightPages()[0].highlightedGroups[0].cellIndices), [...all.slice(0, 300).keys()].filter(cell => all[cell] > edge));
+  assert.equal(group.type, 'range');
+
+  // Known are the first 200; the 40th cell of the other order is the first that was not.
+  state._renumberKnown(() => 200);
+  const order = Uint32Array.from({ length: 300 }, (_, i) => (i < 40 ? i : i === 40 ? 250 : i <= 250 ? i - 1 : i));
+  const identity = createCellIdentity({ nObs: N, kept: Uint32Array.from({ length: 300 }, (_, i) => i), openOrder: order });
+  state.reorderOpenCells({ identity, priority: OPEN_ORDER_PRIORITY, positions: scene.manager.reorderCells(order).get('X_umap_2d'), order });
+  assert.deepEqual(known(), [40, 40]);
 });
 
 test('every field encoding keeps its whole cache entry through a chain of resizes', async () => {
@@ -343,7 +520,7 @@ test('a range of which no cell is left is reset and said; a text column with new
       // The added rows coded under the grown categories: 'y' and 'A' are new.
       ['label', { codes: Uint8Array.from({ length: 30 }, (_, i) => [0, 2, 3][i % 3]), categories: grownLabels, palette: grownPalette }],
     ]),
-    var: new Map([['GENE1', { values: DATA.gene.slice(30, 60) }]]),
+    var: new Map([['GENE1', { values: DATA.gene.slice(30, 60) }], ['prot:CD3', { values: DATA.protein.slice(30, 60) }]]),
   });
   const label = grown.state.obsData.fields.find(field => field.key === 'label');
   assert.equal(label.loaded, true, 'nothing is read again');
@@ -378,7 +555,7 @@ test('a field whose added rows were not read is released: every later pass goes 
     priority: OPEN_ORDER_PRIORITY,
     positions: layouts.get('X_umap_2d'),
     obs: new Map([['score', { values: DATA.score.slice(30, 60) }]]),
-    var: new Map([['GENE1', { values: DATA.gene.slice(30, 60) }]]),
+    var: new Map([['GENE1', { values: DATA.gene.slice(30, 60) }], ['prot:CD3', { values: DATA.protein.slice(30, 60) }]]),
   });
   assert.deepEqual(outcome.released, ['field cluster']);
   assert.deepEqual(outcome.resetFilters, ['cluster']);
@@ -390,13 +567,73 @@ test('a field whose added rows were not read is released: every later pass goes 
   assert.deepEqual(state.filteredCount, { shown: 60, total: 60 });
 });
 
+test('a field let go of and picked again after the cells changed is measured again, its color range carried', async () => {
+  const scene = await sceneAt(150);
+  const { state } = scene;
+  // Values whose range grows with the cells.
+  const values = Float32Array.from({ length: N }, (_, cell) => cell % 200);
+  let open = 150;
+  let readFor = N;
+  state.setVarFieldLoader(async () => ({ values: values.map((value, cell) => (cell < readFor ? value : Number.NaN)).slice(0, open) }));
+  const gene = state.varData.fields[0];
+  state._varFieldDescriptors = Object.freeze([Object.freeze({ key: 'GENE1', kind: 'continuous', path: 'var/0' })]);
+  const letGo = () => { state.setActiveField(0); assert.equal(state.unloadVarField(0), true); };
+  const pick = async () => { await state.ensureVarFieldLoaded(0, { silent: true }); state.setActiveVarField(0); return [gene._continuousStats, gene._continuousColorRange]; };
+  letGo();
+  assert.deepEqual((await pick())[0], { min: 0, max: 149 });
+  state.setContinuousColorRange(0, 0, 40);
+  letGo();
+  // Grown, then cut: a bound at the values' own follows them, one a person set stays while a value lies in it.
+  open = 300;
+  resize(scene, 300);
+  assert.deepEqual(await pick(), [{ min: 0, max: 199 }, { min: 0, max: 40 }]);
+  letGo();
+  open = 30;
+  resize(scene, 30);
+  assert.deepEqual(await pick(), [{ min: 0, max: 29 }, { min: 0, max: 29 }]);
+  letGo();
+  // Genes read for more of the cells open.
+  open = 300;
+  resize(scene, 300);
+  readFor = 20;
+  assert.deepEqual((await pick())[0], { min: 0, max: 19 });
+  letGo();
+  state._varFieldDataCache.clear();
+  readFor = N;
+  assert.deepEqual((await pick())[0], { min: 0, max: 199 });
+  // A range no cell read now lies in is not kept, and that is said.
+  state.setContinuousColorRange(0, 150, 180);
+  letGo();
+  state._varFieldDataCache.clear();
+  readFor = 100;
+  const said = [];
+  receiveNotices(() => ({ info: text => said.push(text) }));
+  assert.deepEqual(await pick(), [{ min: 0, max: 99 }, { min: 0, max: 99 }]);
+  assert.deepEqual(said, [describeOutcome({ extended: [], resetRanges: ['the color range of GENE1'] })]);
+  letGo();
+  // No value among the cells read: it loads, and picking it says why nothing can be drawn.
+  state._varFieldDataCache.clear();
+  readFor = 0;
+  await state.ensureVarFieldLoaded(0, { silent: true });
+  assert.throws(() => state.setActiveVarField(0), { name: 'UndrawableContinuousPayloadError' });
+  // A column of the cells, let go of to make room (`field/residency.js`), the same.
+  const score = state.obsData.fields.findIndex(field => field.key === 'score');
+  state._obsFieldDescriptors = Object.freeze(state.obsData.fields.map((field, index) => (index === score ? Object.freeze({ key: 'score', kind: 'continuous' }) : null)));
+  state.setFieldLoader(async () => ({ values: DATA.score.slice(0, state.pointCount) }));
+  Object.assign(state.obsData.fields[score], { loaded: false, values: undefined, _continuousStats: { min: 3, max: 4 } });
+  state._fieldDataCache.clear();
+  await state.ensureFieldLoaded(score, { silent: true });
+  state.setActiveField(score);
+  assert.equal(state.obsData.fields[score]._continuousStats.max, DATA.score.slice(0, 300).reduce((max, value) => Math.max(max, value)));
+});
+
 test('a load under way when the cells change is superseded, and a resize keeps the live view alone', async () => {
   const scene = await sceneAt(80);
   const before = scene.state.getDatasetGeneration();
   resize(scene, 160);
   assert.notEqual(scene.state.getDatasetGeneration(), before, 'loads of the earlier cells cannot publish');
   scene.state.createViewFromSource('live', 'snap_1');
-  assert.throws(() => resize(scene, 200), /live view alone/);
+  assert.throws(() => resize(scene, 200), { code: 'open-cells-views-kept' });
 });
 
 test('a field picked while the cells change is loaded on the cells after it, not lost', async () => {
@@ -475,6 +712,7 @@ async function sceneInOrder(order) {
   await state.ensureFieldLoaded(0);
   await state.ensureFieldLoaded(1);
   await state.ensureVarFieldLoaded(0);
+  await addProtein(state, pick(DATA.protein));
   return { state, manager, published, k };
 }
 
@@ -483,6 +721,7 @@ function actOnCells(state) {
   const at = original => state.cellIdentity.fromOriginal(Uint32Array.of(original)).positions[0];
   const cells = originals => Uint32Array.from(originals.map(at)).sort();
   const originals = Array.from(state.cellIdentity.toOriginal(Uint32Array.from({ length: state.pointCount }, (_, j) => j)));
+  tableOfClusters(state);
   const merged = state.mergeCategoriesToNewField(0, 0, 1, { editInPlace: false });
   state.deleteCategoryToUnassigned(merged.newFieldIndex, 1, { editInPlace: true, unassignedLabel: 'none' });
   const regionCodes = new Uint8Array(state.pointCount).fill(255);
@@ -555,8 +794,8 @@ test('cells that are not the cells shown are refused before anything moves', asy
   const all = createCellIdentity({ nObs: N });
   const most = createCellIdentity({ nObs: N, kept: Uint32Array.from({ length: N - 1 }, (_, i) => i) });
   const others = createCellIdentity({ nObs: N, kept: Uint32Array.from({ length: N - 1 }, (_, i) => i + 1) });
-  assert.throws(() => reorderOf(all, most), /not the cells shown/);
-  assert.throws(() => reorderOf(most, others), /not the cells shown/);
+  assert.throws(() => reorderOf(all, most), { code: 'resize-other-cells' });
+  assert.throws(() => reorderOf(most, others), { code: 'resize-other-cells' });
 });
 
 test('cells no layout places grow and shrink in place with no positions, every field following them', async () => {
@@ -604,5 +843,5 @@ test('cells no layout places grow and shrink in place with no positions, every f
     identity: createCellIdentity({ nObs: N, kept: Uint32Array.from({ length: 100 }, (_, i) => i) }),
     priority: OPEN_ORDER_PRIORITY,
     positions: new Float32Array(200),
-  }), /shows no layout/);
+  }), { code: 'live-view-no-layout' });
 });

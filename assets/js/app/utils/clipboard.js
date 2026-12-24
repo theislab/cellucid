@@ -14,19 +14,36 @@ import { upperFirst } from '../../utils/text-case.js';
 const BUTTON_FEEDBACK_MS = 1400;
 
 /**
- * Why the browser did not copy, in the person's words.
+ * Put `text` on the clipboard: by the Clipboard API, or, where the page has
+ * none (an http:// address) or may not use it (a frame whose page does not
+ * pass `clipboard-write` on, as an embed's does not), by the browser's own
+ * Copy, which a press allows in both.
  *
- * @param {unknown} error
- * @returns {string}
+ * @param {string} text
+ * @returns {Promise<boolean>} Whether the clipboard holds it
  */
-function whyNotCopied(error) {
-  if (error === null) {
-    return 'this page has no clipboard to write to (an http:// page other than localhost has none)';
+async function writeClipboard(text) {
+  try {
+    await globalThis.navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // Not there, or not allowed: the browser's Copy, below.
   }
-  if (error?.name === 'NotAllowedError') {
-    return 'the browser did not allow it (the page must be in front and focused)';
+  let put = false;
+  const answerCopy = event => {
+    event.clipboardData.setData('text/plain', text);
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    put = true;
+  };
+  document.addEventListener('copy', answerCopy, { capture: true });
+  try {
+    // Its answer is not read: WebKit says false of a copy it made.
+    document.execCommand('copy');
+  } finally {
+    document.removeEventListener('copy', answerCopy, { capture: true });
   }
-  return 'the browser refused it';
+  return put;
 }
 
 /**
@@ -54,30 +71,23 @@ export async function copyText(text, {
 } = {}) {
   if (typeof text !== 'string') throw new TypeError('Copying takes text.');
   if (typeof what !== 'string' || what.trim() === '') throw new TypeError('Copying names what is copied.');
-  let refusal = null;
-  const clipboard = globalThis.navigator?.clipboard ?? null;
-  if (clipboard === null || typeof clipboard.writeText !== 'function') {
-    refusal = { error: null };
-  } else {
-    try {
-      await clipboard.writeText(text);
-    } catch (error) {
-      refusal = { error };
-    }
-  }
+  const copied = await writeClipboard(text);
   if (button !== null) {
     const label = button.dataset.label ?? button.textContent;
     button.dataset.label = label;
-    button.textContent = refusal === null ? 'Copied' : 'Copy failed';
+    // As wide as its own label: what stands after it keeps its place.
+    button.style.minWidth = `${button.offsetWidth}px`;
+    button.textContent = copied ? 'Copied' : 'Copy failed';
     globalThis.setTimeout(() => {
       button.textContent = button.dataset.label;
+      button.style.minWidth = '';
     }, BUTTON_FEEDBACK_MS);
   }
-  if (refusal === null) {
+  if (copied) {
     if (button === null && success !== null) notifications.success(success, { category });
     return true;
   }
-  const said = `${upperFirst(what)} could not be copied: ${whyNotCopied(refusal.error)}.`;
+  const said = `${upperFirst(what)} could not be copied: the browser allows that only right after a press, with this page in front.`;
   notifications.error(failure === null ? said : `${said} ${failure}`, { category });
   return false;
 }

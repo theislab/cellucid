@@ -6,7 +6,10 @@
  * helper declares for a spec file is that file's).
  */
 import { spawn } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
@@ -19,11 +22,25 @@ const PLAYWRIGHT = createRequire(import.meta.url).resolve('@playwright/test/cli'
  * declare them (with their `@`). `env` adds to the listing's environment
  * (`CELLUCID_LIVE_AGENTS=1` lists the live agent specs as well).
  *
+ * Each listing has a folder of its own for the specs Playwright compiles:
+ * listings made at once in one folder write the same files, which Windows
+ * refuses (`EPERM`).
+ *
  * @param {string} set
  * @param {Record<string, string>} [env]
  * @returns {Promise<Array<{project: string, file: string, title: string, tags: string[]}>>}
  */
-export function listedBrowserTests(set, env = {}) {
+export async function listedBrowserTests(set, env = {}) {
+  const compiled = await mkdtemp(path.join(os.tmpdir(), 'cellucid-listing-'));
+  try {
+    return await listing(set, { PWTEST_CACHE_DIR: compiled, ...env });
+  } finally {
+    await rm(compiled, { recursive: true, force: true });
+  }
+}
+
+/** One listing (`listedBrowserTests`). */
+function listing(set, env) {
   const { CELLUCID_BROWSER_SET: _set, CELLUCID_CONTROL_WALK: _walk, CELLUCID_LIVE_AGENTS: _live, NODE_TEST_CONTEXT: _part, ...inherited } = process.env;
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [PLAYWRIGHT, 'test', '--list', '--reporter=json'], {

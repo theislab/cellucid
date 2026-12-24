@@ -1,6 +1,7 @@
 /**
- * Marker genes constants: the heatmap's display defaults, the messages a run
- * can end with, the progress phases, and the shapes of a result.
+ * Marker genes constants: the heatmap's display defaults, the progress
+ * phases, and the shapes of a result. Why a run has no result:
+ * `shared/run-refusals.js`.
  *
  * The analysis options (groups, test, filters, ranking) are declared in
  * `options/marker-options.js`; nothing here duplicates them. A run sizes
@@ -15,70 +16,16 @@
 // =============================================================================
 
 export const DEFAULTS = Object.freeze({
-  /** Heatmap value transform. */
-  transform: 'zscore',
-  colorscale: 'RdBu',
+  /** Heatmap value transform and colors: by what is drawn (`expression-matrix-builder.js`). */
+  transform: 'auto',
+  colorscale: 'auto',
   showValues: false,
   /** Heatmap clustering (the expanded view's plot options). */
   distance: 'correlation',
   linkage: 'average',
-  clusterRows: true,
-  clusterCols: true,
+  clusterGenes: true,
+  clusterGroups: true,
 });
-
-// =============================================================================
-// MESSAGES
-// =============================================================================
-
-/**
- * Messages a run can end with. An entry that contains a `{placeholder}` is a
- * template, and it reaches a user only through `formatError`, which refuses
- * to leave a placeholder unfilled
- * (`tests/genes-panel-error-message-substitution.test.mjs`).
- *
- * A small group is never an error (it is skipped, pooled or flagged:
- * `options/marker-options.js`), and neither is a filter that leaves no gene
- * (the result says so and offers to relax the filters).
- */
-export const ERROR_MESSAGES = {
-  NO_CATEGORICAL_OBS:
-    'No categorical observation fields found. Upload data with cell type or cluster annotations.',
-
-  TOO_FEW_GROUPS:
-    'At least 2 groups with cells are needed to compare. Found: {n}.',
-
-  NO_GENES_AVAILABLE:
-    'This dataset publishes no gene expression fields, so no gene panel can be built. Open a dataset that includes gene expression.',
-
-  NO_GENES_TO_TEST:
-    'The gene filters leave no gene to test. Clear Exclude genes or Only genes in.'
-};
-
-/**
- * Format an error message with variable substitution.
- *
- * @param {string} template - Message template from ERROR_MESSAGES
- * @param {Object} vars - Variables to substitute
- * @returns {string} Formatted message
- */
-export function formatError(template, vars = {}) {
-  if (typeof template !== 'string' || template.length === 0) {
-    throw new TypeError('Error template must be a non-empty string');
-  }
-  if (!vars || typeof vars !== 'object' || Array.isArray(vars)) {
-    throw new TypeError('Error template variables must be an object');
-  }
-  return template.replace(/\{(\w+)\}/g, (match, key) => {
-    if (!Object.hasOwn(vars, key)) {
-      throw new TypeError(`Missing error template variable: ${key}`);
-    }
-    const value = vars[key];
-    if (!['string', 'number', 'boolean'].includes(typeof value)) {
-      throw new TypeError(`Error template variable ${key} must be scalar`);
-    }
-    return `${value}`;
-  });
-}
 
 // =============================================================================
 // PHASE NAMES (job steps)
@@ -98,7 +45,7 @@ export const ANALYSIS_PHASES = {
 
 /**
  * @typedef {Object} MarkerGroup
- * @property {string} groupId - `category:<JSON of its label>` (`markerGroupId`), or `pooled:small`
+ * @property {string} groupId - `category:<JSON of its label>` (`marker-groups.js`), or `pooled:small`
  * @property {string|number|boolean} groupName - The category's label when the run read the column
  * @property {number} cellCount - Cells in scope
  * @property {string} color
@@ -137,7 +84,7 @@ export const ANALYSIS_PHASES = {
  * @property {Float32Array|null} rawValues - The means before the transform
  * @property {number} nRows - Number of rows
  * @property {number} nCols - Number of columns
- * @property {'none'|'zscore'|'log1p'} transform - Applied transform
+ * @property {'none'|'zscore'|'log1p'} transform - The transform the values have, whatever was chosen (`auto` is none of these)
  */
 
 /**

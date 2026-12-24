@@ -1,21 +1,28 @@
 // What the person has published, what is not published yet, and an agent's
 // votes and suggestions published alone: they write the file as published plus
 // them, never the person's drafts; votes that change nothing write nothing.
-// One call is one composed file, so one commit.
+// One call is one composed file, so one commit. What refuses such a call, and
+// the vote it leaves in this browser.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  clearPublishedBaseline,
   differingMerges,
   ownUserFilePath,
   pendingChangesOf,
   pendingDetail,
   pendingLine,
   publishedBaseline,
+  refusedTogether,
+  repositoryBaseline,
   sameJson,
+  setMyVote,
   setPublishedBaseline,
+  setRepositoryBaseline,
   withChanges,
 } from '../assets/js/app/ui/modules/community-annotation/published-baseline.js';
+import { ActionRefused } from '../assets/js/app/actions/dispatcher.js';
 import { assertUserDocument, composeUserFile } from '../assets/js/app/community-annotations/wire-contract.js';
 
 const AT = '2026-07-29T00:00:00.000Z';
@@ -159,6 +166,37 @@ test('the published view counts only while its SHA is the one the session knows'
   }
 });
 
+test('the repository\'s settings and merges are kept beside the published view, each under its own SHA', () => {
+  const previous = globalThis.localStorage;
+  globalThis.localStorage = memoryStorage();
+  try {
+    const [own, config, merges] = [ownUserFilePath(42), 'annotations/config.json', 'annotations/moderation/merges.json'];
+    const [a, b, c, d] = ['a', 'b', 'c', 'd'].map(letter => letter.repeat(40));
+    const document = { version: 1, supportedDatasets: [] };
+    const list = [{ bucket: 'cell_type:alpha', fromSuggestionId: 'x', intoSuggestionId: 'y', by: 'ghid_1', at: AT, note: null }];
+    assert.deepEqual(repositoryBaseline(SCOPE, {}), { config: undefined, merges: undefined }, 'nothing kept: not known');
+    setPublishedBaseline(SCOPE, { sha: a, view: view() });
+    setRepositoryBaseline(SCOPE, { config: { sha: b, document }, merges: { sha: c, list } });
+    assert.deepEqual(repositoryBaseline(SCOPE, { [config]: b, [merges]: c }), { config: document, merges: list });
+    assert.deepEqual(repositoryBaseline(SCOPE, { [config]: d, [merges]: c }), { config: undefined, merges: list }, 'published since: that one is not known');
+    assert.deepEqual(publishedBaseline(SCOPE, { [own]: a }), view(), 'the own file is not touched');
+    // The person's own file could not be read: that alone is forgotten.
+    clearPublishedBaseline(SCOPE);
+    assert.equal(publishedBaseline(SCOPE, { [own]: a }), undefined);
+    assert.deepEqual(repositoryBaseline(SCOPE, { [config]: b, [merges]: c }).merges, list);
+    // A Publish writes one after the other: the one not given stays as kept.
+    setRepositoryBaseline(SCOPE, { merges: { sha: d, list: [] } });
+    assert.deepEqual(repositoryBaseline(SCOPE, { [config]: b, [merges]: d }), { config: document, merges: [] });
+    // No merges file is known too; one that could not be read is not.
+    setRepositoryBaseline(SCOPE, { config: { sha: b, document }, merges: { sha: null, list: [] } });
+    assert.deepEqual(repositoryBaseline(SCOPE, { [config]: b }).merges, []);
+    setRepositoryBaseline(SCOPE, { config: { sha: b, document }, merges: null });
+    assert.equal(repositoryBaseline(SCOPE, { [config]: b }).merges, undefined);
+  } finally {
+    globalThis.localStorage = previous;
+  }
+});
+
 test('a suggestion alone is the published view plus that suggestion and its upvote', () => {
   const published = view();
   const added = { id: 'ghid_42_new', label: 'Gamma cell', proposedBy: 'ghid_42', proposedAt: NOW, ontologyId: null, evidence: null, editedAt: null, markers: null };
@@ -170,4 +208,39 @@ test('a suggestion alone is the published view plus that suggestion and its upvo
   assert.equal(withChanges(next, { githubUserId: 42, login: 'tester', suggestions: [{ bucket: 'cell_type:gamma', suggestion: added }], now: '2027-01-01T00:00:00.000Z' }), next, 'already there: unchanged');
   const first = withChanges(null, { githubUserId: 42, login: 'tester', suggestions: [{ bucket: 'cell_type:gamma', suggestion: added }], now: NOW });
   assert.deepEqual(Object.keys(first.suggestions), ['cell_type:gamma']);
+});
+
+test('changes refused for one kind of reason are refused by that kind, every one said', () => {
+  const type = 'annotation.publish';
+  const of = (what, code) => ({ what, error: new ActionRefused(`${code} here.`, { code, type }) });
+  const exists = of('suggestion 1', 'community-suggestion-exists');
+  const twice = of('suggestion 2', 'community-suggested-twice');
+  const closed = of(null, 'community-voting-closed');
+  assert.equal(exists.error.kind, twice.error.kind);
+  assert.notEqual(exists.error.kind, closed.error.kind);
+
+  const alike = refusedTogether([exists, twice], { type, changes: 2 });
+  assert.deepEqual([alike.code, alike.kind, alike.type], [exists.error.code, exists.error.kind, type]);
+  assert.equal(alike.message, 'suggestion 1: community-suggestion-exists here. suggestion 2: community-suggested-twice here. Nothing of this call was published.');
+
+  const mixed = refusedTogether([closed, exists], { type, changes: 2 });
+  assert.equal(mixed.code, 'community-several-refusals');
+  assert.match(mixed.message, /^community-voting-closed here\. suggestion 1: /);
+
+  assert.equal(refusedTogether([closed], { type, changes: 1 }).message, 'community-voting-closed here.');
+});
+
+test('a vote is set to what was asked whatever it is by then', () => {
+  for (const standing of ['up', 'down', null]) {
+    for (const direction of ['up', 'down', null]) {
+      let mine = standing;
+      // As the session's: the same direction again takes the vote back.
+      const session = {
+        getMyVoteDirect: () => mine,
+        vote: (_field, _category, _id, given) => { mine = mine === given ? null : given; },
+      };
+      setMyVote(session, { fieldKey: 'cell_type', category: 'alpha', suggestionId: 'ghid_7_other', direction });
+      assert.equal(mine, direction, `${standing} to ${direction}`);
+    }
+  }
 });

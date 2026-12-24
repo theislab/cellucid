@@ -13,6 +13,8 @@
  */
 
 import { crc32 } from '../../../formats/zip/crc32.js';
+import { wholeBytes } from '../../../formats/io/whole-bytes.js';
+import { ContractError } from '../../../utils/errors.js';
 
 const PNG_SIGNATURE = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
 
@@ -57,7 +59,7 @@ function writeU32BE(bytes, offset, value) {
 
 function asciiBytes(value, context) {
   if (typeof value !== 'string' || !/^[\x20-\x7e]+$/.test(value)) {
-    throw new TypeError(`${context} must be a non-empty printable ASCII string.`);
+    throw new ContractError('png-metadata-text-ascii', `${context} must be a non-empty printable ASCII string.`);
   }
   const out = new Uint8Array(value.length);
   for (let i = 0; i < value.length; i++) out[i] = value.charCodeAt(i);
@@ -86,10 +88,10 @@ function makeTextChunk(keyword, text) {
     keyword.length < 1 ||
     keyword.length > 79
   ) {
-    throw new TypeError('PNG metadata keyword must contain 1 through 79 characters.');
+    throw new ContractError('png-metadata-keyword-length', 'PNG metadata keyword must contain 1 through 79 characters.');
   }
   if (typeof text !== 'string' || text.length === 0) {
-    throw new TypeError('PNG metadata text must be a non-empty string.');
+    throw new ContractError('png-metadata-text-empty', 'PNG metadata text must be a non-empty string.');
   }
   const keyBytes = asciiBytes(keyword, 'PNG metadata keyword');
   const textBytes = new TextEncoder().encode(text);
@@ -134,7 +136,7 @@ function makeResolutionChunk(dpi) {
  */
 export async function embedPngMetadata(blob, { text, dpi }) {
   if (!(blob instanceof Blob) || blob.type !== 'image/png') {
-    throw new TypeError('PNG metadata input must be an image/png Blob.');
+    throw new ContractError('png-metadata-blob', 'PNG metadata input must be an image/png Blob.');
   }
   if (
     text === null ||
@@ -142,20 +144,19 @@ export async function embedPngMetadata(blob, { text, dpi }) {
     Array.isArray(text) ||
     Object.getPrototypeOf(text) !== Object.prototype
   ) {
-    throw new TypeError('PNG metadata must be a plain object.');
+    throw new ContractError('png-metadata-record', 'PNG metadata must be a plain object.');
   }
   const entries = Object.entries(text);
   if (entries.length === 0) {
-    throw new TypeError('PNG metadata must contain at least one entry.');
+    throw new ContractError('png-metadata-empty', 'PNG metadata must contain at least one entry.');
   }
   if (!Number.isFinite(dpi) || dpi <= 0) {
-    throw new RangeError('PNG metadata needs the resolution in dots per inch.');
+    throw Object.assign(new RangeError('PNG metadata needs the resolution in dots per inch.'), { code: 'png-metadata-dpi' });
   }
 
-  const buffer = await blob.arrayBuffer();
-  const bytes = new Uint8Array(buffer);
+  const bytes = await wholeBytes(blob);
   if (!isPng(bytes)) {
-    throw new Error('PNG metadata input has an invalid PNG signature.');
+    throw Object.assign(new Error('PNG metadata input has an invalid PNG signature.'), { code: 'png-signature' });
   }
 
   // Walk the chunks: IHDR first, any pHYs (replaced), IEND last.
@@ -166,21 +167,21 @@ export async function embedPngMetadata(blob, { text, dpi }) {
   while (offset + 8 <= bytes.length) {
     const len = readU32BE(bytes, offset);
     if (len > bytes.length - offset - 12) {
-      throw new Error('PNG metadata input contains a truncated chunk.');
+      throw Object.assign(new Error('PNG metadata input contains a truncated chunk.'), { code: 'png-chunk-truncated' });
     }
     const type = String.fromCharCode(bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7]);
     const chunkSize = 12 + len;
     const expectedCrc = readU32BE(bytes, offset + 8 + len);
     const actualCrc = crc32(bytes.subarray(offset + 4, offset + 8 + len));
     if (expectedCrc !== actualCrc) {
-      throw new Error(`PNG metadata input contains an invalid ${type} chunk CRC.`);
+      throw Object.assign(new Error(`PNG metadata input contains an invalid ${type} chunk CRC.`), { code: 'png-chunk-crc' });
     }
     if (offset === 8) {
-      if (type !== 'IHDR') throw new Error('PNG metadata input does not start with IHDR.');
+      if (type !== 'IHDR') throw Object.assign(new Error('PNG metadata input does not start with IHDR.'), { code: 'png-first-chunk' });
       headerEnd = offset + chunkSize;
     } else if (type === 'IEND') {
       if (len !== 0 || offset + chunkSize !== bytes.length) {
-        throw new Error('PNG metadata input contains an invalid IEND chunk.');
+        throw Object.assign(new Error('PNG metadata input contains an invalid IEND chunk.'), { code: 'png-end-chunk' });
       }
       iendOffset = offset;
       break;
@@ -190,7 +191,7 @@ export async function embedPngMetadata(blob, { text, dpi }) {
     offset += chunkSize;
   }
   if (iendOffset < 0) {
-    throw new Error('PNG metadata input has no IEND chunk.');
+    throw Object.assign(new Error('PNG metadata input has no IEND chunk.'), { code: 'png-end-chunk-missing' });
   }
 
   return new Blob(

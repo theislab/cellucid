@@ -16,7 +16,7 @@ import { createValuePool } from '../assets/js/app/history/value-pool.js';
 function loose(history) {
   const head = history.active === null ? {} : valuesAt(history.active, history.active.headId);
   const referenced = new Set([...Object.values(history.shownHashes()), ...Object.values(head)]);
-  for (const tracker of history.allTrackers()) referencedHashes(tracker, referenced);
+  for (const tree of history.allHistories()) referencedHashes(tree, referenced);
   return history.pool.hashes().filter(hash => !referenced.has(hash));
 }
 
@@ -26,6 +26,19 @@ test('a camera gesture of 200 changes merged into one step keeps one value', asy
   for (let v = 1; v <= 200; v++) await step('cam.set', { v });
   assert.equal(history.active.steps.size, 2);
   assert.equal(history.pool.size - before, 1);
+  assert.deepEqual(loose(history), []);
+});
+
+test('emptying Recently deleted ends a gesture: a value its step shared with a deleted step is never left behind', async () => {
+  const { history, act, step } = await makePage();
+  const first = await step('cam.set', { v: 4 });
+  await step('a.set', { v: 1 });
+  await act('history.step.delete', { step: first.id });
+  // The camera at 4 again: a value Recently deleted holds too, until it is emptied.
+  const again = await step('cam.set', { v: 4 });
+  await act('history.journal.empty', {});
+  await step('cam.set', { v: 0 });
+  assert.equal(history.active.steps.get(again.id)?.after.camera !== undefined, true, 'the step at 4 stays');
   assert.deepEqual(loose(history), []);
 });
 
@@ -62,7 +75,7 @@ test('a value released while a reader holds the pool stays readable until the ho
   assert.deepEqual(pool.get(hash), { v: 1 });
   end();
   assert.equal(pool.has(hash), false);
-  assert.throws(() => pool.get(hash), /no value/);
+  assert.throws(() => pool.get(hash), { code: 'value-pool-no-value' });
   // A value released and captured again before the hold ends counts as new again.
   const again = await pool.putNew({ v: 2 });
   const end2 = pool.hold();

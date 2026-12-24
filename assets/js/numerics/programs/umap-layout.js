@@ -63,6 +63,7 @@
 import { formatCountOf } from '../../utils/format-units.js';
 import { POW_TABLE, exp, highWord, log } from '../det-math.js';
 import { defineProgram } from '../program.js';
+import { KernelRefusal } from '../refusal.js';
 import { key3 } from '../rng.js';
 import { exampleGraph, graphBuffers, graphShapeOf } from './graph-input.js';
 import { exampleLatent, rowUnitOf, unitRowEnd, unitRowFirst } from './neighbor-exact.js';
@@ -91,6 +92,9 @@ const D2_LEAST = 2 ** -298;
  * powers of two down to 2^-1022.
  */
 const B_MOST = 3.4;
+
+/** Whether the epochs compute the forces of the curve `a`, `b`. @param {{a: number, b: number}} curve */
+export const curveComputed = ({ a, b }) => a > 0 && Number.isFinite(a) && b > 0 && b <= B_MOST;
 /** 2^-32: a 32-bit draw times it is a number of [0, 1). */
 const TWO_M32 = 2 ** -32;
 
@@ -104,17 +108,9 @@ const MODES = Object.freeze(['layout', 'transform']);
  */
 export const TRANSFORM_ALPHA = 0.25;
 
-/**
- * The epochs a transform runs, at every size: umap-learn's transform runs
- * 100 up to 10,000 new vertices and 30 above, and 100 placed new cells as
- * well as 30 or better wherever both were measured, at a cost the rest of a
- * mapping dwarfs (developer doc 40, reference mapping).
- */
-export const TRANSFORM_EPOCHS = 100;
-
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'umap-layout': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'umap-layout': ${words}`), { code });
 }
 
 /**
@@ -162,7 +158,7 @@ const CURVE_STEPS_MOST = 200;
  */
 export function umapCurve(spread, minDist) {
   if (!(spread > 0) || !Number.isFinite(spread) || !(minDist >= 0) || !(minDist < 3 * spread)) {
-    throw new RangeError(`A layout's curve needs a spread above 0 and a min_dist from 0 to under three times it, not ${String(spread)} and ${String(minDist)}.`);
+    throw Object.assign(new RangeError(`A layout's curve needs a spread above 0 and a min_dist from 0 to under three times it, not ${String(spread)} and ${String(minDist)}.`), { code: 'umap-layout-curve-spread' });
   }
   const x = new Float64Array(CURVE_POINTS);
   const lnX = new Float64Array(CURVE_POINTS);
@@ -282,26 +278,26 @@ export const UMAP_LAYOUT = defineProgram({
   shape(params, lengths) {
     const { dim, epochs, a, b, alpha, gamma, negatives, seed, mode = 'layout', fixed = 0 } = params;
     for (const [name, value, least] of /** @type {const} */ ([['epochs', epochs, 1], ['negatives', negatives, 0], ['seed', seed, 0]])) {
-      if (!Number.isSafeInteger(value) || value < least) refuse(`${name} is ${String(value)}, not a whole number of ${least} or more.`);
+      if (!Number.isSafeInteger(value) || value < least) refuse('umap-layout-count', `${name} is ${String(value)}, not a whole number of ${least} or more.`);
     }
-    if (dim !== 2 && dim !== 3) refuse(`a layout has 2 or 3 dimensions, not ${String(dim)}.`);
-    if (!(a > 0) || !Number.isFinite(a) || !(b > 0) || !(b <= B_MOST)) refuse(`the curve's a is ${String(a)} and b ${String(b)}: a is above 0, b above 0 and at most ${B_MOST}.`);
-    if (!(alpha > 0) || !Number.isFinite(alpha)) refuse(`alpha is ${String(alpha)}, not a learning rate above 0.`);
-    if (!(gamma >= 0) || !Number.isFinite(gamma)) refuse(`gamma is ${String(gamma)}, not a number of 0 or more.`);
-    if (!MODES.includes(mode)) refuse(`mode is ${String(mode)}, not one of ${MODES.join(' and ')}.`);
+    if (dim !== 2 && dim !== 3) refuse('umap-layout-dimensions', `a layout has 2 or 3 dimensions, not ${String(dim)}.`);
+    if (!curveComputed({ a, b })) refuse('umap-layout-curve', `the curve's a is ${String(a)} and b ${String(b)}: a is above 0, b above 0 and at most ${B_MOST}.`);
+    if (!(alpha > 0) || !Number.isFinite(alpha)) refuse('umap-layout-alpha', `alpha is ${String(alpha)}, not a learning rate above 0.`);
+    if (!(gamma >= 0) || !Number.isFinite(gamma)) refuse('umap-layout-gamma', `gamma is ${String(gamma)}, not a number of 0 or more.`);
+    if (!MODES.includes(mode)) refuse('umap-layout-mode', `mode is ${String(mode)}, not one of ${MODES.join(' and ')}.`);
     const { n, entriesMost } = graphShapeOf('umap-layout', lengths);
     const transform = mode === 'transform';
     if (transform) {
       if (!Number.isSafeInteger(fixed) || fixed < 1 || fixed > n) {
-        refuse(`a transform places vertices onto fixed ones: fixed is ${String(fixed)}, not a whole number from 1 to the graph's ${formatCountOf(n, 'vertex', 'vertices')}.`);
+        refuse('umap-layout-transform-fixed', `a transform places vertices onto fixed ones: fixed is ${String(fixed)}, not a whole number from 1 to the graph's ${formatCountOf(n, 'vertex', 'vertices')}.`);
       }
     } else if (fixed !== 0) {
-      refuse(`a layout moves every vertex: fixed is ${String(fixed)}, and only a transform holds vertices fixed.`);
+      refuse('umap-layout-layout-fixed', `a layout moves every vertex: fixed is ${String(fixed)}, and only a transform holds vertices fixed.`);
     }
     // A layout's start places every vertex; a transform's, the fixed ones alone.
     const started = transform ? fixed : n;
     if (lengths.start !== started * dim) {
-      refuse(`the start holds ${formatCountOf(lengths.start ?? 0, 'value')}, not ${dim} for each of the ${transform ? 'fixed' : 'graph\'s'} ${formatCountOf(started, 'vertex', 'vertices')}.`);
+      refuse('umap-layout-start-length', `the start holds ${formatCountOf(lengths.start ?? 0, 'value')}, not ${dim} for each of the ${transform ? 'fixed' : 'graph\'s'} ${formatCountOf(started, 'vertex', 'vertices')}.`);
     }
     const rowUnit = rowUnitOf(n);
     // The epochs' units cover the vertices that move: a transform's after its fixed ones.
@@ -604,18 +600,26 @@ export const UMAP_LAYOUT = defineProgram({
     } else {
       const extremes = yield ['extent'];
       placed = extremes[0];
-      // A dimension every placed cell has one value in (or no placed cell) is put at 0.
+      if (placed < 2) throw new KernelRefusal('too-few-placed', { cells: S.n });
+      // A dimension every placed cell has one value in is put at 0.
       const stretch = [];
       for (let axis = 0; axis < 3; axis++) {
         const low = extremes[1 + 2 * axis];
         const high = extremes[2 + 2 * axis];
         stretch.push(high > low ? low : 0, high > low ? START_SPAN / (high - low) : 0);
       }
+      // Two vertices at one place have no direction to move apart in: they would stay there.
+      if (stretch.every(value => value === 0)) throw new KernelRefusal('start-at-one-place', { cells: placed });
       yield ['stretch', ...stretch];
     }
     const weightMost = (yield ['weightMost'])[0];
+    if (weightMost === 0 && !S.transform) throw new KernelRefusal('no-neighbors', { cells: S.n });
     let firings = 0;
-    for (let epoch = 1; epoch < S.epochs; epoch++) firings += (yield ['epoch', epoch, weightMost])[0];
+    // Epoch 0 moves nothing (no edge is due before 1), so the first call is the second epoch a person set.
+    for (let epoch = 1; epoch < S.epochs; epoch++) {
+      yield ['round', epoch + 1];
+      firings += (yield ['epoch', epoch, weightMost])[0];
+    }
     if (!S.transform) return { summary: { vertices: S.n, placed, nonFinite: S.n - placed, epochs: S.epochs, firings, weightMost } };
     // A transform's counts are of the vertices it places; the fixed ones are counted apart.
     const moved = S.n - S.fixed;
@@ -637,13 +641,18 @@ export const UMAP_LAYOUT = defineProgram({
   // it (the gang's time a count, times its workers), for a price before this machine has run the program: the
   // geometric mean of what Suo and the PBMC, the datasets of workflow 1 at either end of its sizes, measured in
   // Chromium, so the first price of either is off by the same factor at most; a phase only one of them reaches, its
-  // own; the extent, one more read of what the stretch reads, the stretch's (developer doc 40, the numeric library). The first run's own
-  // rates take their place. Handed over, an epoch also costs what its positions take to reach the other workers. A
-  // transform's start: its own run at Suo's size (developer doc 40, reference mapping).
+  // own; the extent, one more read of what the stretch reads, the stretch's; an epoch, the middle between a laptop and
+  // a server whose workers share their cores, which differ by more than two datasets on one machine do (developer doc
+  // 40, the numeric library). The first run's own rates take their place. Handed over, an epoch also costs what its
+  // positions take to reach the other workers. A transform's start: its own run at Suo's size (developer doc 40,
+  // reference mapping).
   rates: {
-    shared: { extent: 87, stretch: 87, transformStart: 33, weightMost: 7.4, epoch: 76 },
-    handed: { extent: 110, stretch: 110, transformStart: 61, weightMost: 10, epoch: 110 },
+    shared: { extent: 87, stretch: 87, transformStart: 33, weightMost: 9.7, epoch: 120 },
+    handed: { extent: 110, stretch: 110, transformStart: 61, weightMost: 13, epoch: 200 },
   },
+
+  // The first call is the second epoch, and every one goes over every edge.
+  rounds: { word: 'epoch', most: S => S.epochs, behind: (S, params, epoch) => (epoch - 2) / (S.epochs - 1) },
 
   examples: [
     {
@@ -679,21 +688,6 @@ export const UMAP_LAYOUT = defineProgram({
       name: 'fewer vertices than a unit, one epoch: the start itself',
       params: { dim: 2, epochs: 1, a: 0.5830300205483709, b: 1.334166992455648, alpha: 1, gamma: 1, negatives: 5, seed: 0 },
       inputs: rng => ({ start: exampleLatent(rng, 5, 2), ...exampleGraph(rng, { n: 5, groups: 1, degree: 2 }) }),
-    },
-    {
-      name: 'every cell at one place',
-      params: { dim: 2, epochs: 4, a: 0.5830300205483709, b: 1.334166992455648, alpha: 1, gamma: 1, negatives: 5, seed: 0 },
-      inputs: rng => ({ start: new Float32Array(12 * 2).fill(2.5), ...exampleGraph(rng, { n: 12, groups: 2, degree: 3 }) }),
-    },
-    {
-      name: 'one vertex',
-      params: { dim: 2, epochs: 5, a: 0.5830300205483709, b: 1.334166992455648, alpha: 1, gamma: 1, negatives: 5, seed: 0 },
-      inputs: rng => ({ start: exampleLatent(rng, 1, 2), indptr: new Int32Array(2), indices: new Int32Array(0), data: new Float32Array(0) }),
-    },
-    {
-      name: 'no vertex',
-      params: { dim: 2, epochs: 5, a: 0.5830300205483709, b: 1.334166992455648, alpha: 1, gamma: 1, negatives: 5, seed: 0 },
-      inputs: () => ({ start: new Float32Array(0), indptr: new Int32Array(1), indices: new Int32Array(0), data: new Float32Array(0) }),
     },
     {
       name: 'a transform in two dimensions: new vertices onto fixed ones, one at a fixed vertex, one joined to none, spare room after the entries',

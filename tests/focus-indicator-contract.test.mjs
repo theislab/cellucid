@@ -28,6 +28,18 @@ const APPROVED_OUTLINE_SUPPRESSIONS = Object.freeze([
       + 'input is removed on blur (highlight-pages-ui.js), so it can never be '
       + 'rendered in an unfocused state.',
   },
+  {
+    file: 'components/_sidebar.css',
+    selector: '.find-input',
+    replacement: 'The ring round the whole field, its key beside the box included (`.find-field:focus-within`).',
+  },
+  {
+    file: 'components/_start.css',
+    selector: '.start-window[data-quiet-focus] .welcome-btn-primary:focus-visible',
+    replacement:
+      'The fill: it is the window\'s one filled button, and what Enter presses as the window opens. '
+      + 'The first key takes the attribute away (start-window.js), so the ring shows wherever the keyboard goes.',
+  },
 ]);
 
 async function collectCssFiles(directory) {
@@ -122,7 +134,7 @@ test('an invisible input hands its focus ring to the control it is laid over', a
   }
   const hidden = new Set();
   for (const { selector, body } of rules) {
-    if (!/(?:^|;)\s*opacity:\s*(?:0|var\(--opacity-0\))\s*(?:;|$)/.test(body)) continue;
+    if (!/(?:^|;)\s*opacity:\s*0\s*(?:;|$)/.test(body)) continue;
     for (const part of selector.split(',')) {
       const last = part.trim().split(/[\s>+~]+/).pop();
       const input = last.match(/\.([\w-]*(?:input|scrubber)[\w-]*)$/);

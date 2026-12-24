@@ -12,8 +12,10 @@ import {
   claimWebGLErrorForDeferredChecks,
   deferWebGLErrorCheck,
   requireCleanWebGLState,
+  settleEarlierWebGLErrors,
 } from '../assets/js/rendering/gl-errors.js';
 import { FENCE_POLLS_BEFORE_REPLACEMENT } from '../assets/js/rendering/gl-utils.js';
+import { HighPerfRenderer } from '../assets/js/rendering/high-perf-renderer.js';
 import { UNREAD_ALPHA_BYTE } from '../assets/js/rendering/alpha-visibility.js';
 import { settle } from './helpers/virtual-time.mjs';
 import { recordNotices } from './helpers/recorded-notices.mjs';
@@ -198,10 +200,37 @@ test('a synchronous reader hands an error its own calls did not raise to the out
   });
   // A check that reads it before then names the outstanding batches.
   gl.raise(INVALID_OPERATION);
-  assert.throws(() => requireCleanWebGLState(gl, 'An allocation'), /Checks deferred after batch A were still outstanding/);
+  assert.throws(() => requireCleanWebGLState(gl, 'An allocation'), { code: 'webgl-error' });
   assert.equal(claimWebGLErrorForDeferredChecks(gl, INVALID_OPERATION), true);
   assert.deepEqual(reported, ['batch A: drawArrays raised WebGL error 0x502 (INVALID_OPERATION). (found by a deferred check after batch A, which read WebGL error 0x502 (INVALID_OPERATION)).']);
   assert.equal(gl.fences[0].deleted, true);
+});
+
+test('work begins whatever an earlier call left: the outstanding checks name the call, or it is said; only a lost context stops it', t => {
+  const errors = [];
+  t.mock.method(console, 'error', (...args) => errors.push(args.join(' ')));
+  const gl = createGl();
+  settleEarlierWebGLErrors(gl, 'a build');
+  assert.deepEqual([gl.reads, errors.length], [1, 0], 'a clean queue takes one read and says nothing');
+
+  const reported = [];
+  deferWebGLErrorCheck(gl, {
+    label: 'batch A',
+    onError: error => reported.push(error.message),
+    diagnose: () => { throw new Error('batch A: drawArrays raised WebGL error 0x502 (INVALID_OPERATION).'); },
+  });
+  gl.raise(INVALID_OPERATION);
+  settleEarlierWebGLErrors(gl, 'a build');
+  assert.match(reported.join(), /^batch A: drawArrays raised WebGL error 0x502/);
+  assert.equal(errors.length, 0, 'the check says it');
+
+  gl.raise(INVALID_OPERATION);
+  settleEarlierWebGLErrors(gl, 'a build');
+  assert.match(errors.join(), /WebGL error 0x502 \(INVALID_OPERATION\) was pending when a build began: a call made before it did\./);
+  assert.equal(gl.getError(), gl.NO_ERROR, 'the work starts with an empty queue');
+
+  gl.isContextLost = () => true;
+  assert.throws(() => settleEarlierWebGLErrors(gl, 'a build'), { name: 'WebGLContextLostError' });
 });
 
 test('a disposed owner\'s checks are dropped, with their fences', async t => {
@@ -341,14 +370,14 @@ test('a canvas that changes size under a pulse makes its layers again with no ca
     harness.frame();
     await harness.tasks();
   }
-  const bases = viewer.getPulseLayerStats().basesDrawn;
+  const bases = viewer.getBaseLayerStats().basesDrawn;
   assert.ok(bases > 0, 'the pulse keeps its base layer');
   context.setGpuBusy(true);
   const from = harness.calls.length;
   harness.resize(300, 400);
   // The pulse never ends, and the GPU is behind: its frames are run one by one.
   for (let frame = 0; frame < 6; frame++) harness.frame();
-  assert.ok(viewer.getPulseLayerStats().basesDrawn > bases, 'and keeps it at the new size');
+  assert.ok(viewer.getBaseLayerStats().basesDrawn > bases, 'and keeps it at the new size');
   assert.deepEqual(waitingCalls(harness.calls.slice(from)), [], 'no frame waited for the GPU');
   assert.deepEqual(harness.reported, []);
 });
@@ -446,15 +475,19 @@ for (const [look, turnOn] of Object.entries(SIZED_LOOKS)) {
 
 /**
  * What each look does once the targets it made for a new size turn out
- * refused, found in a later frame: the density ink fails the frames at that
- * size in the words a refusal at once has; the trails are made at the next
- * quality; the smoke gives way to points and says why.
+ * refused, found in a later frame: the density ink gives way to the look it
+ * was entered from and says why once, in the words a refusal at once has;
+ * the trails are made at the next quality; the smoke gives way to points and
+ * says why.
  */
 const REFUSALS = {
-  'the density ink': ({ errors }) => assert.ok(
-    errors.some(error => error instanceof RangeError && /density ink's targets for 310×400 pixels .* could not be allocated/.test(error.message)),
-    errors.map(String).join('\n') || 'no frame failed'
-  ),
+  'the density ink': ({ errors, inkFailures, drawnAfterLeaving }) => {
+    assert.deepEqual(errors, [], 'no frame failed');
+    assert.equal(inkFailures.length, 1, 'said once');
+    assert.match(inkFailures[0].message, /density ink's targets for 310×400 pixels .* could not be allocated/);
+    assert.equal(inkFailures[0].quality, 'full', 'the look before the ink');
+    assert.ok(drawnAfterLeaving > 0, 'the view is drawn again, in that look');
+  },
   'the velocity overlay': ({ harness, madeAfter, warned }) => {
     assert.match(warned, /Trail targets refused; the next quality is drawn: .*trail targets .* is incomplete/);
     assert.ok(madeAfter > 0, 'the next quality was made');
@@ -472,6 +505,10 @@ for (const [look, outcome] of Object.entries(REFUSALS)) {
     SIZED_LOOKS[look](harness, cells, published);
     const smokeFailures = [];
     viewer.setSmokeRenderFailureHandler(error => smokeFailures.push(error.message));
+    const inkFailures = [];
+    viewer.setInkRenderFailureHandler((error, quality) => inkFailures.push({ message: error.message, quality }));
+    // The look's own targets alone, without the base kept under a flow.
+    viewer.setBaseLayerCaching(false);
     viewer.start();
     for (let frame = 0; frame < 40; frame++) {
       harness.frame();
@@ -492,13 +529,17 @@ for (const [look, outcome] of Object.entries(REFUSALS)) {
     context.setGpuBusy(false);
     const errors = [];
     let madeAfter = 0;
+    let drawnAfterLeaving = 0;
     for (let frame = 0; frame < 8; frame++) {
       const from = harness.calls.length;
+      const drawn = viewer.getDrawnFrameWork().drawn;
+      const left = inkFailures.length > 0;
       try {
         harness.frame();
       } catch (error) {
         errors.push(error);
       }
+      if (left) drawnAfterLeaving += viewer.getDrawnFrameWork().drawn - drawn;
       await harness.tasks();
       if (refusals.length === 0) {
         gl.checkFramebufferStatus = checkFramebufferStatus;
@@ -507,9 +548,144 @@ for (const [look, outcome] of Object.entries(REFUSALS)) {
       }
     }
     assert.equal(refusals.length, 0, 'the refusal was read');
-    outcome({ harness, errors, madeAfter, warned: warnings.join('\n'), smokeFailures });
+    outcome({ harness, errors, madeAfter, warned: warnings.join('\n'), smokeFailures, inkFailures, drawnAfterLeaving });
   });
 }
+
+/**
+ * From here the GPU has no room for a target `tooWide(width, format)` names:
+ * one made raises the context's OUT_OF_MEMORY, which `getError` answers once.
+ * Answers how to give it room again.
+ */
+function refuseTargets(gl, tooWide, refused = () => {}) {
+  const makers = ['texImage2D', 'texStorage2D', 'renderbufferStorage', 'renderbufferStorageMultisample'];
+  const own = Object.fromEntries([...makers, 'getError'].map(name => [name, gl[name]]));
+  let raised = false;
+  for (const name of makers) {
+    gl[name] = function (...args) {
+      // After the target, the level or the samples: the format, then the width.
+      const format = name === 'renderbufferStorage' ? 1 : 2;
+      if (tooWide(args[format + 1], args[format])) {
+        raised = true;
+        refused();
+      }
+      return Reflect.apply(own[name], this, args);
+    };
+  }
+  gl.getError = () => {
+    const code = raised ? gl.OUT_OF_MEMORY : gl.NO_ERROR;
+    raised = false;
+    return code;
+  };
+  return () => Object.assign(gl, own);
+}
+
+/** A viewer drawn in the density ink, listening to its graphics and to the ink given up. */
+async function inkViewer(t) {
+  const harness = await viewerInNode(t, { extensions: FLOAT_TARGETS });
+  const { viewer } = harness;
+  harness.publishCells(500, 3);
+  viewer.start();
+  viewer.setShaderQuality('ink');
+  await settleScene(harness);
+  const phases = [];
+  viewer.onGraphicsReset(phase => phases.push(phase));
+  const givenUp = [];
+  viewer.setInkRenderFailureHandler((error, quality) => givenUp.push([error.code, quality]));
+  return { harness, phases, givenUp };
+}
+
+test('a restored context with no room for the density ink\'s targets keeps the view, in the look before the ink', async t => {
+  const { harness, phases, givenUp } = await inkViewer(t);
+  const { viewer, canvas, gl } = harness;
+  canvas.dispatchEvent({ type: 'webglcontextlost', preventDefault() {} });
+  const giveRoom = refuseTargets(gl, (width, format) => width === canvas.width && format === gl.RGBA32F);
+  canvas.dispatchEvent({ type: 'webglcontextrestored' });
+  await harness.tasks();
+  giveRoom();
+  assert.deepEqual(phases, ['lost', 'restored'], 'the view is back');
+  assert.deepEqual(givenUp, [['ink-targets-refused', 'full']], 'said once');
+  const drawn = viewer.getDrawnFrameWork().drawn;
+  await settleScene(harness);
+  assert.ok(viewer.getDrawnFrameWork().drawn > drawn, 'and drawn again');
+  viewer.setShaderQuality('ink');
+  await settleScene(harness);
+  assert.equal(givenUp.length, 1, 'the look can be chosen again once there is room');
+  assert.deepEqual(harness.reported, []);
+});
+
+test('a context lost in the frame that found the ink\'s targets refused is restored with the view as it was', async t => {
+  const { harness, phases, givenUp } = await inkViewer(t);
+  const { viewer, canvas, gl } = harness;
+  const uncaught = [];
+  const listen = error => uncaught.push(error);
+  process.on('uncaughtException', listen);
+  t.after(() => process.off('uncaughtException', listen));
+  // The frame that finds them refused, and in it (before what it left for
+  // later) the loss, which the page hears of in a later task.
+  let found = false;
+  const { render } = HighPerfRenderer.prototype;
+  t.mock.method(HighPerfRenderer.prototype, 'render', function (...args) {
+    try {
+      return Reflect.apply(render, this, args);
+    } catch (error) {
+      found ||= error.code === 'ink-targets-refused';
+      throw error;
+    }
+  });
+  const giveRoom = refuseTargets(gl, (width, format) => width === 410 && format === gl.RGBA32F);
+  const { checkFramebufferStatus } = gl;
+  gl.checkFramebufferStatus = () => gl.FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
+  harness.resize(410, 300);
+  for (let frame = 0; frame < 20; frame++) {
+    harness.frame();
+    if (found) break;
+    await harness.tasks();
+  }
+  assert.equal(found, true, 'a frame found the targets refused');
+  const { isContextLost, createProgram, createTexture, createBuffer, createFramebuffer } = gl;
+  gl.isContextLost = () => true;
+  for (const name of ['createProgram', 'createTexture', 'createBuffer', 'createFramebuffer']) gl[name] = () => null;
+  await Promise.resolve();
+  canvas.dispatchEvent({ type: 'webglcontextlost', preventDefault() {} });
+  await harness.tasks();
+  Object.assign(gl, { isContextLost, createProgram, createTexture, createBuffer, createFramebuffer, checkFramebufferStatus });
+  giveRoom();
+  canvas.dispatchEvent({ type: 'webglcontextrestored' });
+  await settleScene(harness);
+  assert.deepEqual(phases, ['lost', 'restored']);
+  assert.deepEqual(givenUp, [], 'the restored context has room for the look');
+  assert.equal(viewer.getPresentedViewState('live').renderState.shaderQuality, 'ink');
+  assert.deepEqual([...uncaught, ...harness.reported], []);
+});
+
+test('a still of the smoke whose targets the GPU refuses is refused in words, never handed over blank', async t => {
+  const harness = await viewerInNode(t, { extensions: FLOAT_TARGETS });
+  const { viewer, gl } = harness;
+  const cells = 500;
+  SIZED_LOOKS['the smoke look'](harness, cells, harness.publishCells(cells, 3));
+  viewer.setSmokeParams({ animationSpeed: 0 });
+  viewer.start();
+  for (let frame = 0; frame < 400 && !viewer.hasSmokeNoiseTextures(); frame++) {
+    harness.frame();
+    await harness.tasks();
+  }
+  await settleScene(harness);
+  const still = { smoke: viewer.getPresentedSmoke(), width: 1000, height: 800, ndcTransform: [1, 1, 0, 0], paper: [1, 1, 1] };
+  assert.equal(viewer.drawSmokeStill(still).length, 1000 * 800 * 4);
+  // No status says so (an engine may call such a target complete): only the
+  // error queue does, once the still has been read back.
+  const giveRoom = refuseTargets(gl, width => width >= 1000);
+  assert.throws(() => viewer.drawSmokeStill(still), { code: 'smoke-still-target' });
+  assert.equal(gl.getError(), gl.NO_ERROR, 'no error is left to the next frame');
+  giveRoom();
+  const failures = [];
+  viewer.setSmokeRenderFailureHandler(error => failures.push(error.message));
+  harness.resize(410, 300);
+  await settleScene(harness);
+  assert.deepEqual([...failures, ...harness.reported], [], 'the cloud on screen is drawn on');
+  assert.equal(viewer.drawSmokeStill(still).length, 1000 * 800 * 4, 'a still with room is drawn again');
+});
 
 /** Positions of `cells` cells in `dimension` dimensions, on a fixed pattern of `seed`. */
 function layout(cells, dimension, seed) {
@@ -546,6 +722,13 @@ const PERSON_ACTIONS = {
       viewer.updateColors(new Uint8Array(cells * 4).fill(120));
       viewer.setCentroids({ positions: layout(40, 3, 7.3), colors: new Uint8Array(40 * 4).fill(200) });
     },
+  },
+  'coloring cells the GPU stores in their tree\'s order, more than one gather of them': {
+    ready: ({ viewer }) => {
+      viewer.getHPRenderer().setStoreSegmentPoints(150);
+      viewer.setFrustumCulling(true);
+    },
+    act: ({ viewer }, cells) => viewer.updateColors(new Uint8Array(cells * 4).fill(120)),
   },
   'a filter': {
     // Rows written into storage WebGL accepted allocate nothing: there is
@@ -616,53 +799,70 @@ for (const [action, { ready = () => {}, act, allocates = true }] of Object.entri
   });
 }
 
-test('a kept view\'s store the GPU refused, found in a later frame, lets the views not shown go and is made again', async t => {
+test('the frame that puts a new map in its draw order asks no program whether it linked: they are ready before its cells are sent', async t => {
   const harness = await viewerInNode(t);
-  const { viewer, gl } = harness;
-  harness.publishCells(400, 3);
+  const { viewer } = harness;
+  viewer.beginDrawOrder(400);
+  await viewer.prepareDrawOrder(new Float32Array(800), 2);
+  const from = harness.calls.length;
+  harness.publishCells(400, 2);
   viewer.start();
   await settleScene(harness);
-  const shown = harness.keepView('A');
-  harness.keepView('B');
-  harness.keepView('C');
-  viewer.setViewLayout('grid', 'live');
-  await settleScene(harness);
-  // One view alone: the other two are dormant, their stores kept for speed.
-  viewer.setViewLayout('single', shown);
-  await settleScene(harness);
-  const renderer = viewer.getHPRenderer();
-  const released = () => [...renderer.snapshotBuffers.values()].filter(snapshot => snapshot.storesReleased === true).length;
-  assert.equal(released(), 0);
-  // The next store sized is refused: it holds nothing, and the queue holds the refusal.
-  const { bufferData, getError } = gl;
-  let pending = false;
-  gl.bufferData = function (target, data, usage) {
-    gl.bufferData = bufferData;
-    pending = true;
-    return bufferData.call(this, target, 0, usage);
-  };
-  gl.getError = function () {
-    if (!pending) return getError.call(this);
-    pending = false;
-    gl.getError = getError;
-    return gl.OUT_OF_MEMORY;
-  };
-  t.mock.method(console, 'warn', () => {});
-  const from = harness.calls.length;
-  viewer.updateSnapshotAttributes(shown, {
-    colors: Uint8Array.from(viewer.getViewColors(shown)),
-    transparency: Uint8Array.from(viewer.getViewTransparency(shown)),
-  });
-  assert.deepEqual(waitingCalls(harness.calls.slice(from)), [], 'the republication read nothing back');
-  await settleScene(harness);
-  assert.equal(pending, false, 'the refusal was read');
-  assert.equal(released(), 2, 'the views not shown let their stores go; the one shown is made again');
-  viewer.setViewLayout('grid', 'live');
-  await settleScene(harness);
-  assert.equal(released(), 0, 'shown again, each is rebuilt');
-  assert.deepEqual(harness.reported, []);
-  assert.deepEqual(harness.notices.filter(([method]) => method === 'error'), []);
+  const made = harness.calls.slice(from).map(([name]) => name);
+  assert.ok(made.includes('beginTransformFeedback'), 'the cells were put in their order');
+  assert.equal(made.includes('getProgramParameter'), false);
 });
+
+for (const dimension of [3, 2]) {
+  // A flat map's stores are in its draw order: the colors are gathered on the GPU into the store refused.
+  test(`${dimension}D: a kept view's store the GPU refused, found in a later frame, lets the views not shown go and is made again`, async t => {
+    const harness = await viewerInNode(t);
+    const { viewer, gl } = harness;
+    harness.publishCells(400, dimension);
+    viewer.start();
+    await settleScene(harness);
+    const shown = harness.keepView('A');
+    harness.keepView('B');
+    harness.keepView('C');
+    viewer.setViewLayout('grid', 'live');
+    await settleScene(harness);
+    // One view alone: the other two are dormant, their stores kept for speed.
+    viewer.setViewLayout('single', shown);
+    await settleScene(harness);
+    const renderer = viewer.getHPRenderer();
+    const released = () => [...renderer.snapshotBuffers.values()].filter(snapshot => snapshot.storesReleased === true).length;
+    assert.equal(released(), 0);
+    // The next store sized is refused: it holds nothing, and the queue holds the refusal.
+    const { bufferData, getError } = gl;
+    let pending = false;
+    gl.bufferData = function (target, data, usage) {
+      gl.bufferData = bufferData;
+      pending = true;
+      return bufferData.call(this, target, 0, usage);
+    };
+    gl.getError = function () {
+      if (!pending) return getError.call(this);
+      pending = false;
+      gl.getError = getError;
+      return gl.OUT_OF_MEMORY;
+    };
+    t.mock.method(console, 'warn', () => {});
+    const from = harness.calls.length;
+    viewer.updateSnapshotAttributes(shown, {
+      colors: Uint8Array.from(viewer.getViewColors(shown)),
+      transparency: Uint8Array.from(viewer.getViewTransparency(shown)),
+    });
+    assert.deepEqual(waitingCalls(harness.calls.slice(from)), [], 'the republication read nothing back');
+    await settleScene(harness);
+    assert.equal(pending, false, 'the refusal was read');
+    assert.equal(released(), 2, 'the views not shown let their stores go; the one shown is made again');
+    viewer.setViewLayout('grid', 'live');
+    await settleScene(harness);
+    assert.equal(released(), 0, 'shown again, each is rebuilt');
+    assert.deepEqual(harness.reported, []);
+    assert.deepEqual(harness.notices.filter(([method]) => method === 'error'), []);
+  });
+}
 
 test('a read-cell list the GPU refused, found in a later frame, is not made at that size again, and is said in words', async t => {
   const harness = await viewerInNode(t);
@@ -694,7 +894,7 @@ test('a read-cell list the GPU refused, found in a later frame, is not made at t
   };
   const before = harness.notices.length;
   const colors = new Uint8Array(cells * 4).fill(120);
-  for (let cell = 0; cell < cells; cell++) if (cell % 4 !== 0) colors[cell * 4 + 3] = UNREAD_ALPHA_BYTE;
+  for (let cell = 0; cell < cells; cell++) colors[cell * 4 + 3] = cell % 4 === 0 ? 255 : UNREAD_ALPHA_BYTE;
   viewer.updateColors(colors);
   const from = harness.calls.length;
   for (let frame = 0; frame < 3; frame++) harness.frame();

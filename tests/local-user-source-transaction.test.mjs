@@ -72,13 +72,6 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-function isExplicitSupersession(error) {
-  return (
-    error?.name === 'AbortError' ||
-    /supersed|replac|newer selection|cancel|abort/i.test(error?.message || '')
-  );
-}
-
 test('a chosen .h5ad is adopted under the id it states', async t => {
   quiet(t);
   const source = new LocalUserDirDataSource();
@@ -93,7 +86,7 @@ test('a chosen .h5ad is adopted under the id it states', async t => {
   assert.equal(await source.isAvailable(), true);
   assert.deepEqual(await source.listDatasets(), [metadata]);
   assert.ok(source.getAdoptionIdentity() > initialAdoption);
-  assert.throws(() => source.getBaseUrl('other'), /not found/);
+  assert.throws(() => source.getBaseUrl('other'), { code: 'local-no-such-dataset' });
 });
 
 test('a chosen Zarr store folder is read in the browser, hidden metadata files included', async t => {
@@ -119,13 +112,19 @@ test('a folder that is no Zarr store is refused, and the working dataset stays',
   Object.defineProperty(notAStore[0], 'webkitRelativePath', { value: 'folder/notes.txt' });
   await assert.rejects(
     source.loadFromFolder(notAStore),
-    error => {
-      assert.match(error.message, /not a folder Cellucid opens: it holds none of the files that make a \.zarr folder, a Cell Ranger outs\/ folder.*\. Choose that folder itself\./);
-      assert.equal(error.details.explained, true);
-      return true;
-    }
+    error => error.code === 'local-folder-not-openable' && error.details.explained === true
   );
-  await assert.rejects(source.loadFromFile(fixtureFile('unknown-key.h5ad')), /uns\['cellucid'\] may contain only: .*\(unexpected: colour\)/);
+  // A folder of files of two formats, no samples of one study, is sent to open one of them.
+  const mixed = ['a.loom', 'b.loom', 'c.h5ad', '._a.loom'].map(name => {
+    const file = new File(['x'], name);
+    Object.defineProperty(file, 'webkitRelativePath', { value: `mixed/${name}` });
+    return file;
+  });
+  await assert.rejects(
+    source.loadFromFolder(mixed),
+    { code: 'local-folder-not-openable' }
+  );
+  await assert.rejects(source.loadFromFile(fixtureFile('unknown-key.h5ad')), { code: 'uns-cellucid-keys' });
   assert.equal(source.getAdoptionIdentity(), adoption, 'a refused candidate changes nothing');
   assert.equal(source.datasetId, 'tiny-ready');
   assert.equal(source.getBaseUrl('tiny-ready'), 'anndata://tiny-ready/');
@@ -140,7 +139,7 @@ test('local selections expose a monotonic identity before asynchronous work', as
   assert.ok(loadingIdentity > initialIdentity);
   source.clear();
   assert.ok(source.getSelectionIdentity() > loadingIdentity);
-  await assert.rejects(loading, isExplicitSupersession);
+  await assert.rejects(loading, { name: 'AbortError', kind: 'superseded' });
   assert.equal(source.datasetId, null);
 });
 
@@ -191,7 +190,7 @@ test('a chosen file is read as what its content is, whatever its name says', asy
   assert.match(metadata.id, /^h5ad_misnamed_[0-9a-f]{8}$/);
   assert.equal(source.getAnnDataSource().format, 'h5ad');
   assert.equal(source.getAnnDataSource().describeStorage().layout, 'file');
-  await assert.rejects(source.loadFromFile(new File([bytes], 'notes.txt')), /Not a file Cellucid opens/);
+  await assert.rejects(source.loadFromFile(new File([bytes], 'notes.txt')), { code: 'local-file-not-openable' });
 });
 
 /** The structure the fake candidates below hold: two cells, one gene. */
@@ -314,11 +313,10 @@ for (const flow of [
       'the older selection must not fulfill through the newer mutable candidate'
     );
     assert.equal(
-      isExplicitSupersession(olderOutcome.reason),
-      true,
+      cancellationKind(olderOutcome.reason),
+      'superseded',
       `older ${flow.name} load must report that a newer selection superseded it`
     );
-    assert.equal(cancellationKind(olderOutcome.reason), 'superseded');
   });
 }
 

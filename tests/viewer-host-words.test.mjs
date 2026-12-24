@@ -21,16 +21,17 @@ import {
   viewerChannelMessages,
   viewerStoppedMessage,
 } from '../assets/js/data/viewer-channel.js';
+import { describeStartupFailure } from '../assets/js/app/startup-failure.js';
 
 const RUNTIMES = [...Object.keys(VIEWER_HOST_RUNTIMES), null];
 
 test('every runtime has its words, label and language, and the protocol publishes each one', () => {
   // What opened the viewer, told apart: a notebook kernel, a Python script or
-  // session, `cellucid serve`, `cellucid mcp --open`, an R session, R's
-  // `cellucid_mcp(open = …)`.
-  assert.deepEqual(Object.keys(VIEWER_HOST_RUNTIMES), ['jupyter', 'python', 'cellucid-serve', 'cellucid-mcp', 'r', 'r-mcp']);
+  // session, `cellucid serve`, a replay, `cellucid mcp --open`, an R session,
+  // R's `cellucid_mcp(open = …)`.
+  assert.deepEqual(Object.keys(VIEWER_HOST_RUNTIMES), ['jupyter', 'python', 'cellucid-serve', 'cellucid-replay', 'cellucid-mcp', 'r', 'r-mcp']);
   for (const [runtime, words] of Object.entries(VIEWER_HOST_RUNTIMES)) {
-    assert.deepEqual(Object.keys(words).sort(), ['label', 'language', 'name', 'reopen'], runtime);
+    assert.deepEqual(Object.keys(words).sort(), ['label', 'language', 'name', 'newestAtStart', 'reopen', 'restart'], runtime);
     assert.match(words.name, /^the \S/, `${runtime}: a name reads in a sentence`);
     assert.ok(words.label.length > 0, runtime);
     assert.ok(['python', 'r'].includes(words.language), runtime);
@@ -41,12 +42,12 @@ test('every runtime has its words, label and language, and the protocol publishe
   // History steps stay labeled with the host's language.
   assert.deepEqual(
     Object.fromEntries(Object.entries(VIEWER_HOST_RUNTIMES).map(([runtime, { language }]) => [runtime, language])),
-    { jupyter: 'python', python: 'python', 'cellucid-serve': 'python', 'cellucid-mcp': 'python', r: 'r', 'r-mcp': 'r' },
+    { jupyter: 'python', python: 'python', 'cellucid-serve': 'python', 'cellucid-replay': 'python', 'cellucid-mcp': 'python', r: 'r', 'r-mcp': 'r' },
   );
   assert.equal(viewerHostWords(null), VIEWER_HOST_UNKNOWN);
   assert.equal(VIEWER_HOST_UNKNOWN.name, 'the program serving this viewer');
-  assert.throws(() => viewerHostWords('perl'), /runtime is one of/);
-  assert.throws(() => viewerHostWords(undefined), /runtime is one of/);
+  assert.throws(() => viewerHostWords('perl'), { code: 'protocol-host-runtime' });
+  assert.throws(() => viewerHostWords(undefined), { code: 'protocol-host-runtime' });
   // The packages read which runtimes exist, and each one's label and language.
   assert.deepEqual(
     viewerProtocolDocumentFixture().runtimes,
@@ -60,7 +61,7 @@ test('every sentence a viewer channel says names its host by the runtime\'s word
     const messages = viewerChannelMessages(runtime);
     assert.deepEqual(
       Object.keys(messages).sort(),
-      ['closed', 'forgotten', 'gone', 'replaced', 'stopped', 'unreachable', 'unreadable'],
+      ['closed', 'forgotten', 'gone', 'olderPackage', 'olderPage', 'replaced', 'stopped', 'unreachable', 'unreadable'],
     );
     for (const [kind, message] of Object.entries(messages)) {
       const text = typeof message === 'function' ? message('DETAIL') : message;
@@ -76,10 +77,43 @@ test('every sentence a viewer channel says names its host by the runtime\'s word
   }
   assert.equal(
     viewerChannelMessages('cellucid-mcp').gone,
-    'The agent app\'s cellucid mcp server, which opened this viewer, stopped (its server no longer answers). '
-      + 'The last complete view stays as it is. Restart the cellucid mcp server in the agent app.',
+    'The AI app\'s Cellucid, which opened this viewer, stopped (its server no longer answers). '
+      + 'The last complete view stays as it is. Ask the AI app to open the dataset again.',
   );
   assert.equal(viewerStoppedMessage('cellucid-serve'), 'The cellucid serve command stopped this viewer. The last complete view stays as it is.');
+});
+
+test('an older package is updated the way its host is: by hand, or by starting the AI app again', () => {
+  for (const runtime of RUNTIMES) {
+    const { olderPackage, olderPage } = viewerChannelMessages(runtime);
+    const { newestAtStart, reopen } = viewerHostWords(runtime);
+    assert.equal(newestAtStart, runtime === 'cellucid-mcp');
+    assert.equal(olderPackage.includes('Update the package ('), !newestAtStart, runtime);
+    // What an employer's network may block, and what the person does.
+    assert.equal(/Quit the app and open it again .*pypi\.org/.test(olderPackage), newestAtStart, runtime);
+    assert.ok(olderPackage.includes('/installation.html') || runtime === null, runtime);
+    assert.ok(olderPage.includes('www.cellucid.com') && olderPage.endsWith(reopen), runtime);
+  }
+});
+
+test('a viewer tab opened again after its session stopped says so on the startup page, in its host\'s words', async () => {
+  for (const runtime of RUNTIMES) {
+    // A new session on the same port knows nothing of this tab's viewer.
+    const channel = new ViewerChannel({
+      serverUrl: 'http://127.0.0.1:8765',
+      viewerId: host.viewerId,
+      viewerToken: 'the earlier session\'s token',
+      runtime,
+      onCommand: () => {},
+      onEnd: () => {},
+      isHostAlive: async () => true,
+      WebSocketImpl: FakeHostSocket,
+    });
+    const failure = await channel.open().then(() => null, error => error);
+    assert.equal(failure?.kind, 'stopped');
+    const screen = describeStartupFailure(failure, { webgl2Available: true, hasLaunchSettings: true });
+    assert.deepEqual([screen.kind, screen.sentence], ['data', viewerChannelMessages(runtime).forgotten]);
+  }
 });
 
 test('a channel ends with its host named as the runtime it was given', async () => {
@@ -101,5 +135,5 @@ test('a channel ends with its host named as the runtime it was given', async () 
   }
   assert.throws(() => new ViewerChannel({
     serverUrl: 'http://127.0.0.1:8765', viewerId: 'v', viewerToken: 't', onCommand() {}, onEnd() {}, isHostAlive: async () => true,
-  }), /runtime is one of/);
+  }), { code: 'protocol-host-runtime' });
 });

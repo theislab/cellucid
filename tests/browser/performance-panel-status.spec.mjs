@@ -93,9 +93,8 @@ function revealResults() {
   document.getElementById('bn-fps').textContent = '42';
 }
 
-test('the performance verdict panel is legible and emoji-free in light and in dark', async ({
-  page
-}) => {
+/** The app opened on the fixture, with its panels open; returned is what it reports as errors. */
+async function openPanels(page) {
   const productErrors = [];
   page.on('console', message => {
     if (message.type() === 'error') productErrors.push(`console: ${message.text()}`);
@@ -110,76 +109,117 @@ test('the performance verdict panel is legible and emoji-free in light and in da
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture'
   );
-  for (const theme of ['light', 'dark']) {
-    await test.step(`the performance verdict panel is legible and emoji-free in ${theme}`, async () => {
-      await page.locator('#theme-select').selectOption(theme);
-      await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
-      // themes/_base.css transitions every element during a theme change, so
-      // computed colors are in flight until that class is gone.
-      await expect(page.locator('html')).not.toHaveClass(/theme-transition/);
-      await settleStyleTransitions(page);
+  return productErrors;
+}
 
-      await page.evaluate(installProbe);
-      await page.evaluate(revealResults);
+/** No emoji anywhere in the panel: a screen reader announces them by name and they ignore the theme's color. */
+async function expectNoEmoji(page) {
+  const emoji = await page.locator('#bottleneck-results').evaluate(
+    root => (root.textContent || '').match(
+      /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/gu
+    ) || []
+  );
+  expect(emoji).toEqual([]);
+}
 
-      const failures = [];
-      for (const status of STATUSES) {
-        await page.evaluate((value) => {
-          document.getElementById('bn-verdict-box').dataset.status = value;
-          document.getElementById('bn-fps').dataset.status = value;
-        }, status);
-        await settleStyleTransitions(page);
+test('Analyze performance tells what it measured: the frames, the problems and what to do agree', async ({ page }) => {
+  const productErrors = await openPanels(page);
 
-        // Exactly one status glyph is shown, and it strokes with the verdict
-        // color rather than an emoji's fixed rendering.
-        const shown = await page.locator('.bn-verdict-glyph:visible').evaluateAll(
-          glyphs => glyphs.map(glyph => glyph.dataset.status)
-        );
-        expect(shown, `${theme}/${status} glyph`).toEqual([status]);
-        const stroke = await page
-          .locator(`.bn-verdict-glyph[data-status="${status}"]`)
-          .evaluate(glyph => getComputedStyle(glyph).stroke);
-        const verdictColor = await page
-          .locator('#bn-verdict-box')
-          .evaluate(box => getComputedStyle(box).color);
-        expect(stroke, `${theme}/${status} stroke tracks currentColor`).toBe(
-          verdictColor
-        );
-
-        for (const selector of [
-          '#bn-verdict-title',
-          '#bn-verdict-detail',
-          '#bn-fps',
-          '.bn-fps-label',
-          '.bn-fps-suffix',
-          '#bn-problems > .section-title',
-          '#bn-fixes > .section-title'
-        ]) {
-          const cell = await page.evaluate(
-            target => window.__measureContrast(target),
-            selector
-          );
-          const minimum = requiredRatio(cell.fontSize, cell.fontWeight);
-          if (cell.ratio < minimum) {
-            failures.push(
-              `${theme}/${status} ${selector}: ${cell.ratio}:1 < ${minimum}:1`
-              + ` (${cell.foreground} on ${cell.background}, ${cell.fontSize}/${cell.fontWeight})`
-            );
-          }
-        }
-      }
-      expect(failures, failures.join('\n')).toEqual([]);
-
-      // No emoji anywhere in the panel: a screen reader announces them by name
-      // and they ignore the theme's color.
-      const emoji = await page.locator('#bottleneck-results').evaluate(
-        root => (root.textContent || '').match(
-          /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/gu
-        ) || []
-      );
-      expect(emoji).toEqual([]);
-    });
+  // Pressed for real, on however fast this browser draws: what the panel says of the frames, of the problems and of
+  // what to do agree, and nothing is told twice.
+  const analyze = page.locator('#bottleneck-analyze-btn');
+  await page.locator('#benchmark-section > summary').click();
+  await analyze.click();
+  await expect(page.locator('#bottleneck-results')).toBeVisible({ timeout: 60_000 });
+  const told = await page.evaluate(() => {
+    const texts = selector => [...document.querySelectorAll(selector)].map(each => each.textContent.trim());
+    return {
+      status: document.getElementById('bn-verdict-box').dataset.status,
+      detail: document.getElementById('bn-verdict-detail').textContent,
+      problems: texts('#bn-problem-list .bn-list-item'),
+      titles: texts('#bn-fix-list .bn-fix-title'),
+      actions: texts('#bn-fix-list .bn-fix-action'),
+      lodLevel: document.getElementById('bn-lod-level').textContent,
+    };
+  });
+  const FOR_SLOW_FRAMES = ['Give the GPU less to draw', 'Give a small device less to do', 'Draw less in each frame'];
+  if (told.status === 'good') {
+    expect(told.detail).toMatch(/^Running smoothly at \d+ FPS\.$/);
+    expect(told.titles.filter(title => FOR_SLOW_FRAMES.includes(title))).toEqual([]);
+  } else {
+    expect(told.detail).toMatch(/is the main bottleneck|is severely limiting performance|could not be measured here/);
+    expect(told.titles.length, 'slow frames get something to try').toBeGreaterThan(0);
   }
-
+  expect(told.problems.length).toBeGreaterThan(0);
+  expect(told.lodLevel, 'every cell is drawn: said as the tile above says it').toBe('Full');
+  expect(JSON.stringify(told)).not.toMatch(/Unknown|NaN|undefined/);
+  const named = told.problems.map(problem => problem.replace(/^• /, '').split(/[:(]/)[0].trim().toLowerCase());
+  expect(new Set(named).size, `each problem once: ${told.problems.join(' | ')}`).toBe(named.length);
+  expect(told.actions.every(action => action !== '')).toBe(true);
+  await expectNoEmoji(page);
+  await expect(analyze).toBeEnabled();
   expect(productErrors).toEqual([]);
 });
+
+for (const theme of ['light', 'dark']) {
+  test(`the performance verdict panel is legible and emoji-free in ${theme}`, async ({ page }) => {
+    const productErrors = await openPanels(page);
+    await page.locator('#theme-select').selectOption(theme);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    await settleStyleTransitions(page);
+
+    await page.evaluate(installProbe);
+    await page.evaluate(revealResults);
+
+    const failures = [];
+    for (const status of STATUSES) {
+      await page.evaluate((value) => {
+        document.getElementById('bn-verdict-box').dataset.status = value;
+        document.getElementById('bn-fps').dataset.status = value;
+      }, status);
+      await settleStyleTransitions(page);
+
+      // Exactly one status glyph is shown, and it strokes with the verdict
+      // color rather than an emoji's fixed rendering.
+      const shown = await page.locator('.bn-verdict-glyph:visible').evaluateAll(
+        glyphs => glyphs.map(glyph => glyph.dataset.status)
+      );
+      expect(shown, `${theme}/${status} glyph`).toEqual([status]);
+      const stroke = await page
+        .locator(`.bn-verdict-glyph[data-status="${status}"]`)
+        .evaluate(glyph => getComputedStyle(glyph).stroke);
+      const verdictColor = await page
+        .locator('#bn-verdict-box')
+        .evaluate(box => getComputedStyle(box).color);
+      expect(stroke, `${theme}/${status} stroke tracks currentColor`).toBe(
+        verdictColor
+      );
+
+      for (const selector of [
+        '#bn-verdict-title',
+        '#bn-verdict-detail',
+        '#bn-fps',
+        '.bn-fps-label',
+        '.bn-fps-suffix',
+        '#bn-problems > .section-title',
+        '#bn-fixes > .section-title'
+      ]) {
+        const cell = await page.evaluate(
+          target => window.__measureContrast(target),
+          selector
+        );
+        const minimum = requiredRatio(cell.fontSize, cell.fontWeight);
+        if (cell.ratio < minimum) {
+          failures.push(
+            `${theme}/${status} ${selector}: ${cell.ratio}:1 < ${minimum}:1`
+            + ` (${cell.foreground} on ${cell.background}, ${cell.fontSize}/${cell.fontWeight})`
+          );
+        }
+      }
+    }
+    expect(failures, failures.join('\n')).toEqual([]);
+
+    await expectNoEmoji(page);
+    expect(productErrors).toEqual([]);
+  });
+}

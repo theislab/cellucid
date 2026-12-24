@@ -73,17 +73,17 @@ const rowEnd = (S, u) => Math.min(S.n, (u + 1) * ROOT_UNIT);
  * @returns {{n: number, width: number, category: number, cell: number, rowUnits: number}}
  */
 export function rootShapeOf(id, params, lengths) {
-  const refuse = words => {
-    throw new RangeError(`Program '${id}': ${words}`);
+  const refuse = (code, words) => {
+    throw Object.assign(new RangeError(`Program '${id}': ${words}`), { code });
   };
   const { category, cell, width } = params;
-  if (!Number.isSafeInteger(width) || width < 1) refuse(`width is the components a row of the map holds, 1 or more, not ${String(width)}.`);
+  if (!Number.isSafeInteger(width) || width < 1) refuse('root-of-category-width', `width is the components a row of the map holds, 1 or more, not ${String(width)}.`);
   const n = lengths.label;
-  if (lengths.codes !== n) refuse(`the labeling holds ${formatCountOf(lengths.codes, 'code')}, and the graph's parts are of ${formatCountOf(n, 'cell')}.`);
-  if (lengths.diffmap !== n * width) refuse(`the diffusion map holds ${formatCountOf(lengths.diffmap, 'value')}: ${formatCountOf(n, 'row')} of ${width} were expected.`);
-  if (lengths.evals !== width) refuse(`the eigenvalues are ${lengths.evals}, one a component of the map's ${width}.`);
-  if (!Number.isSafeInteger(category) || category < -1) refuse(`category is a code of the labeling, or −1 where none is placed yet, not ${String(category)}.`);
-  if (!Number.isSafeInteger(cell) || cell < -1 || cell >= Math.max(n, 1)) refuse(`cell is a scope row below ${n}, or −1 for the earliest cell of the category, not ${String(cell)}.`);
+  if (lengths.codes !== n) refuse('root-of-category-codes-length', `the labeling holds ${formatCountOf(lengths.codes, 'code')}, and the graph's parts are of ${formatCountOf(n, 'cell')}.`);
+  if (lengths.diffmap !== n * width) refuse('root-of-category-diffmap-length', `the diffusion map holds ${formatCountOf(lengths.diffmap, 'value')}: ${formatCountOf(n, 'row')} of ${width} were expected.`);
+  if (lengths.evals !== width) refuse('root-of-category-evals-length', `the eigenvalues are ${lengths.evals}, one a component of the map's ${width}.`);
+  if (!Number.isSafeInteger(category) || category < -1) refuse('root-of-category-category', `category is a code of the labeling, or −1 where none is placed yet, not ${String(category)}.`);
+  if (!Number.isSafeInteger(cell) || cell < -1 || cell >= Math.max(n, 1)) refuse('root-of-category-cell', `cell is a scope row below ${n}, or −1 for the earliest cell of the category, not ${String(cell)}.`);
   return { n, width, category, cell, rowUnits: Math.max(1, Math.ceil(n / ROOT_UNIT)) };
 }
 
@@ -282,7 +282,7 @@ export function* chooseRoot(S) {
   const column = found[1];
   const candidates = found[2];
   const first = found[3];
-  if (candidates === 0) throw new RangeError(`No cell of the category (code ${S.category}) is among the ${formatCountOf(S.n, 'cell')} the root is found on.`);
+  if (candidates === 0) throw Object.assign(new RangeError(`No cell of the category (code ${S.category}) is among the ${formatCountOf(S.n, 'cell')} the root is found on.`), { code: 'root-of-category-no-cell' });
   if (segment < 0 || column < 0) return { root: first, rule: ROOT_RULES.first, column, candidates };
   const extremes = yield ['rootExtremes', segment, column];
   const smallest = extremes[0];

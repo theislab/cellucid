@@ -10,8 +10,19 @@
 // Orders of magnitude faster than CPU/Web Worker generation
 
 import { glStateOf } from '../gl-state-shadow.js';
-import { contextLostError, requireCleanWebGLState } from '../gl-errors.js';
-import { deleteFence, deleteGlObject, deleteProgramReleasingUse, fenceHasPassed, placeFence, restorableTexture } from '../gl-utils.js';
+import { contextLostError, requireCleanWebGLState, settleEarlierWebGLErrors } from '../gl-errors.js';
+import {
+  deleteFence,
+  deleteGlObject,
+  deleteProgramReleasingUse,
+  enableParallelCompile,
+  fenceHasPassed,
+  linkIsSettled,
+  placeFence,
+  readLinkStatus,
+  restorableTexture,
+  startLink,
+} from '../gl-utils.js';
 import {
   MAX_SMOKE_NOISE_RESOLUTION,
   MIN_SMOKE_NOISE_RESOLUTION,
@@ -25,9 +36,10 @@ import {
 import { requireKeys } from '../../utils/exact-record.js';
 import { cancelled } from '../../utils/abort.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
+import { ContractError } from '../../utils/errors.js';
 
 function asError(value, defaultMessage) {
-  return value instanceof Error ? value : new Error(defaultMessage);
+  return value instanceof Error ? value : Object.assign(new Error(defaultMessage), { code: 'noise-step-failed' });
 }
 
 function attempt(failures, operation, defaultMessage) {
@@ -38,9 +50,10 @@ function attempt(failures, operation, defaultMessage) {
   }
 }
 
-function throwFailures(failures, message) {
+/** The one failure met, or all of them under `code`. */
+function throwFailures(code, failures, message) {
   if (failures.length === 1) throw failures[0];
-  throw new AggregateError(failures, message);
+  throw Object.assign(new AggregateError(failures, message), { code });
 }
 
 function noiseCapabilities(gl) {
@@ -204,7 +217,7 @@ export class GPUNoiseGenerator {
       vertexArray = gl.createVertexArray();
       vertexBuffer = gl.createBuffer();
       if (!vertexArray || !vertexBuffer) {
-        throw new Error('GPU noise quad allocation failed.');
+        throw Object.assign(new Error('GPU noise quad allocation failed.'), { code: 'gpu-vertex-array-creation' });
       }
 
       gl.bindVertexArray(vertexArray);
@@ -215,7 +228,7 @@ export class GPUNoiseGenerator {
       for (const prog of Object.values(this.programs)) {
         const loc = gl.getAttribLocation(prog, 'a_position');
         if (loc < 0) {
-          throw new Error('GPU noise shader is missing required a_position input.');
+          throw Object.assign(new Error('GPU noise shader is missing required a_position input.'), { code: 'gpu-attribute-missing' });
         }
         gl.enableVertexAttribArray(loc);
         gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
@@ -252,6 +265,7 @@ export class GPUNoiseGenerator {
         );
       }
       throwFailures(
+        'noise-quad-rollback-failed',
         failures,
         'GPU noise quad initialization and rollback failed.'
       );
@@ -323,7 +337,7 @@ export class GPUNoiseGenerator {
       }
     }
     if (failures.length > 0) {
-      throwFailures(failures, 'GPU noise disposal failed.');
+      throwFailures('noise-disposal-failed', failures, 'GPU noise disposal failed.');
     }
     this._disposed = true;
     return true;
@@ -436,7 +450,9 @@ function requireGenerationOptions(options) {
     [],
     ['batchBudgetMs', 'maxSlicesPerBatch', 'now', 'schedule'],
     'GPU cloud-noise generation options',
-    (message, { reason }) => (reason === 'type' ? new TypeError(message) : new RangeError(message))
+    (message, { reason }) => (reason === 'type'
+      ? new ContractError('noise-options', message)
+      : Object.assign(new RangeError(message), { code: 'noise-options-keys' }))
   );
 }
 
@@ -446,14 +462,14 @@ function requirePositiveFiniteNumber(value, owner) {
     || !Number.isFinite(value)
     || value <= 0
   ) {
-    throw new RangeError(`${owner} must be a finite positive number.`);
+    throw Object.assign(new RangeError(`${owner} must be a finite positive number.`), { code: 'noise-positive-number' });
   }
   return value;
 }
 
 function requirePositiveInteger(value, owner) {
   if (!Number.isInteger(value) || value <= 0) {
-    throw new RangeError(`${owner} must be a positive integer.`);
+    throw Object.assign(new RangeError(`${owner} must be a positive integer.`), { code: 'noise-positive-integer' });
   }
   return value;
 }
@@ -464,9 +480,9 @@ function requireNoiseSize(value, owner) {
     || value < MIN_SMOKE_NOISE_RESOLUTION
     || value > MAX_SMOKE_NOISE_RESOLUTION
   ) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `${owner} must be an integer between ${MIN_SMOKE_NOISE_RESOLUTION} and ${MAX_SMOKE_NOISE_RESOLUTION}.`
-    );
+    ), { code: 'noise-size' });
   }
   return value;
 }
@@ -488,7 +504,7 @@ function retireNoiseResource(
           return;
         }
       } catch (inspectionError) {
-        throw new AggregateError(
+        throw Object.assign(new AggregateError(
           [
             asError(error, `${owner} cleanup failed.`),
             asError(
@@ -497,7 +513,7 @@ function retireNoiseResource(
             ),
           ],
           `${owner} cleanup state could not be determined.`
-        );
+        ), { code: 'noise-resource-not-retired' });
       }
     }
     throw asError(
@@ -516,9 +532,7 @@ const ASYNC_NOISE_PROGRAM_SOURCES = Object.freeze({
 class AsyncNoiseGeneratorBuilder {
   constructor(gl) {
     this.gl = gl;
-    this.parallelCompile = typeof gl.getExtension === 'function'
-      ? gl.getExtension('KHR_parallel_shader_compile')
-      : null;
+    enableParallelCompile(gl);
     this.programs = {};
     this.pendingProgram = null;
     this.generator = null;
@@ -546,9 +560,9 @@ class AsyncNoiseGeneratorBuilder {
       || this.generator !== null
       || this._disposeStarted
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `GPU cloud-noise ${kind} program construction is out of order.`
-      );
+      ), { code: 'noise-program-order' });
     }
     const gl = this.gl;
     const candidate = {
@@ -561,18 +575,18 @@ class AsyncNoiseGeneratorBuilder {
 
     candidate.vertexShader = gl.createShader(gl.VERTEX_SHADER);
     if (!candidate.vertexShader) {
-      throw new Error(
+      throw Object.assign(new Error(
         `GPU cloud-noise ${kind} vertex-shader allocation failed.`
-      );
+      ), { code: 'gpu-shader-creation' });
     }
     gl.shaderSource(candidate.vertexShader, NOISE_VS);
     gl.compileShader(candidate.vertexShader);
 
     candidate.fragmentShader = gl.createShader(gl.FRAGMENT_SHADER);
     if (!candidate.fragmentShader) {
-      throw new Error(
+      throw Object.assign(new Error(
         `GPU cloud-noise ${kind} fragment-shader allocation failed.`
-      );
+      ), { code: 'gpu-shader-creation' });
     }
     gl.shaderSource(
       candidate.fragmentShader,
@@ -582,13 +596,13 @@ class AsyncNoiseGeneratorBuilder {
 
     candidate.program = gl.createProgram();
     if (!candidate.program) {
-      throw new Error(
+      throw Object.assign(new Error(
         `GPU cloud-noise ${kind} program allocation failed.`
-      );
+      ), { code: 'gpu-program-creation' });
     }
     gl.attachShader(candidate.program, candidate.vertexShader);
     gl.attachShader(candidate.program, candidate.fragmentShader);
-    gl.linkProgram(candidate.program);
+    startLink(gl, candidate.program);
   }
 
   pollProgram(kind) {
@@ -599,25 +613,12 @@ class AsyncNoiseGeneratorBuilder {
       || !candidate.program
       || this._disposeStarted
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `GPU cloud-noise ${kind} program polling is out of order.`
-      );
+      ), { code: 'noise-program-order' });
     }
-    if (
-      this.parallelCompile !== null
-      && !this.gl.getProgramParameter(
-        candidate.program,
-        this.parallelCompile.COMPLETION_STATUS_KHR
-      )
-    ) {
-      return false;
-    }
-    if (
-      !this.gl.getProgramParameter(
-        candidate.program,
-        this.gl.LINK_STATUS
-      )
-    ) {
+    if (!linkIsSettled(this.gl, candidate.program)) return false;
+    if (!readLinkStatus(this.gl, candidate.program)) {
       const programLog = this.gl.getProgramInfoLog(candidate.program);
       const vertexLog = candidate.vertexShader
         ? this.gl.getShaderInfoLog(candidate.vertexShader)
@@ -625,10 +626,10 @@ class AsyncNoiseGeneratorBuilder {
       const fragmentLog = candidate.fragmentShader
         ? this.gl.getShaderInfoLog(candidate.fragmentShader)
         : '';
-      throw new Error(
+      throw Object.assign(new Error(
         `GPU cloud-noise ${kind} program linking failed: `
         + [programLog, vertexLog, fragmentLog].filter(Boolean).join(' | ')
-      );
+      ), { code: 'gpu-program-link' });
     }
 
     const failures = [];
@@ -656,6 +657,7 @@ class AsyncNoiseGeneratorBuilder {
     }
     if (failures.length > 0) {
       throwFailures(
+        'noise-shader-cleanup-failed',
         failures,
         `GPU cloud-noise ${kind} linked-shader cleanup failed.`
       );
@@ -675,9 +677,9 @@ class AsyncNoiseGeneratorBuilder {
       || !this.programs.detail
       || !this.programs.blueNoise
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         'GPU cloud-noise generator shell initialization is out of order.'
-      );
+      ), { code: 'noise-shell-order' });
     }
     const uniforms = {
       shape: {
@@ -696,10 +698,10 @@ class AsyncNoiseGeneratorBuilder {
     for (const [kind, ownedUniforms] of Object.entries(uniforms)) {
       for (const [name, location] of Object.entries(ownedUniforms)) {
         if (location === null) {
-          throw new Error(
+          throw Object.assign(new Error(
             `GPU cloud-noise ${kind} shader is missing required `
             + `${name} uniform.`
-          );
+          ), { code: 'gpu-uniform-missing' });
         }
       }
     }
@@ -711,9 +713,9 @@ class AsyncNoiseGeneratorBuilder {
 
   initializeQuad() {
     if (this.generator === null || this._disposeStarted) {
-      throw new Error(
+      throw Object.assign(new Error(
         'GPU cloud-noise quad initialization is out of order.'
-      );
+      ), { code: 'noise-quad-order' });
     }
     this.generator._initQuad();
   }
@@ -725,9 +727,9 @@ class AsyncNoiseGeneratorBuilder {
       || !this.generator.quadVBO
       || this._disposeStarted
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         'GPU cloud-noise generator is not complete for ownership transfer.'
-      );
+      ), { code: 'noise-shell-incomplete' });
     }
     const generator = this.generator;
     this.generator = null;
@@ -807,6 +809,7 @@ class AsyncNoiseGeneratorBuilder {
     }
     if (failures.length > 0) {
       throwFailures(
+        'noise-builder-cleanup-failed',
         failures,
         'GPU cloud-noise builder cleanup failed.'
       );
@@ -827,7 +830,7 @@ class AsyncNoiseGeneratorBuilder {
 class GPUCloudNoiseGenerationTransaction {
   constructor(gl, shapeSize, detailSize, options = undefined) {
     if (!gl || typeof gl !== 'object') {
-      throw new TypeError(
+      throw new ContractError('noise-context',
         'GPU cloud-noise generation requires a WebGL2 rendering context.'
       );
     }
@@ -853,10 +856,10 @@ class GPUCloudNoiseGenerationTransaction {
     this._now = exactOptions.now ?? (() => performance.now());
     this._schedule = exactOptions.schedule ?? defaultNoiseBatchScheduler;
     if (typeof this._now !== 'function') {
-      throw new TypeError('GPU cloud-noise now must be an exact function.');
+      throw new ContractError('noise-clock', 'GPU cloud-noise now must be an exact function.');
     }
     if (typeof this._schedule !== 'function') {
-      throw new TypeError(
+      throw new ContractError('noise-scheduler',
         'GPU cloud-noise schedule must be an exact function.'
       );
     }
@@ -869,6 +872,8 @@ class GPUCloudNoiseGenerationTransaction {
     this.framebuffer = null;
     this._phase = 'initialize';
     this._slice = 0;
+    // Texels of the shape and detail volumes drawn so far (`progress`).
+    this._texelsDrawn = 0;
     this._uncheckedSliceBatches = false;
     // GPU pacing. A slice batch is bounded on the CPU by `batchBudgetMs`, but
     // the noise shaders' cost lands on the GPU, after the batch returns. A
@@ -925,15 +930,27 @@ class GPUCloudNoiseGenerationTransaction {
     return this._settled;
   }
 
+  /**
+   * How much of the noise is made, from 0 to 1: the texels of the shape and
+   * detail volumes drawn over all of them. Their slices are the generation's
+   * cost (a slice costs its texels); the phases around them are a few GL
+   * calls each. A count kept as the slices are drawn: reading it costs
+   * nothing.
+   */
+  get progress() {
+    if (this._state === 'completed') return 1;
+    return this._texelsDrawn / (this.shapeSize ** 3 + this.detailSize ** 3);
+  }
+
   getTaskTimings() {
     return this._taskTimings.map(timing => ({ ...timing }));
   }
 
   start() {
     if (this._state !== 'pending') {
-      throw new Error(
+      throw Object.assign(new Error(
         'GPU cloud-noise generation can only be started once.'
-      );
+      ), { code: 'noise-started-twice' });
     }
     this._state = 'running';
     try {
@@ -947,9 +964,9 @@ class GPUCloudNoiseGenerationTransaction {
   _scheduleNextBatch() {
     if (this._state !== 'running') return;
     if (this._scheduledCancellation !== null) {
-      throw new Error(
+      throw Object.assign(new Error(
         'GPU cloud-noise generation already owns a scheduled batch.'
-      );
+      ), { code: 'noise-batch-pending' });
     }
     let callbackRan = false;
     const cancellation = this._schedule(() => {
@@ -958,12 +975,12 @@ class GPUCloudNoiseGenerationTransaction {
       this._runScheduledBatch();
     });
     if (callbackRan) {
-      throw new TypeError(
+      throw new ContractError('noise-scheduler-not-deferred',
         'GPU cloud-noise schedule must defer its callback.'
       );
     }
     if (typeof cancellation !== 'function') {
-      throw new TypeError(
+      throw new ContractError('noise-scheduler-cancel',
         'GPU cloud-noise schedule must return a cancellation function.'
       );
     }
@@ -1080,7 +1097,9 @@ class GPUCloudNoiseGenerationTransaction {
   /**
    * Run one step under the generator's own GL state and restore the caller's.
    *
-   * `verifyWebGLErrors` brackets the step with `getError()`. Each call drains
+   * `verifyWebGLErrors` brackets the step with `getError()`: what an earlier
+   * call left is settled first (`settleEarlierWebGLErrors`), so an error read
+   * after the step is the step's. Each call drains
    * the command stream to the GPU process and waits for the answer, which is
    * the cost `batchBudgetMs` exists to bound, so slice batches pass false and
    * their errors are read once, by the finalization that follows them.
@@ -1088,7 +1107,7 @@ class GPUCloudNoiseGenerationTransaction {
   _withExactCallerState(owner, operation, verifyWebGLErrors = true) {
     assertContextAvailable(this.gl, `${owner} preflight`);
     if (verifyWebGLErrors) {
-      requireCleanWebGLState(this.gl, `${owner} preflight`);
+      settleEarlierWebGLErrors(this.gl, owner);
     }
     const previousState = captureGenerationState(this.gl);
     const failures = [];
@@ -1116,7 +1135,7 @@ class GPUCloudNoiseGenerationTransaction {
       }
     }
     if (failures.length > 0) {
-      throwFailures(failures, `${owner} or state restoration failed.`);
+      throwFailures('noise-state-not-restored', failures, `${owner} or state restoration failed.`);
     }
     return result;
   }
@@ -1219,9 +1238,9 @@ class GPUCloudNoiseGenerationTransaction {
         this._complete();
         return;
       default:
-        throw new Error(
+        throw Object.assign(new Error(
           `GPU cloud-noise generation has invalid phase "${this._phase}".`
-        );
+        ), { code: 'noise-phase-unknown' });
     }
   }
 
@@ -1250,9 +1269,9 @@ class GPUCloudNoiseGenerationTransaction {
       () => {
         const texture = gl.createTexture();
         if (!texture) {
-          throw new Error(
+          throw Object.assign(new Error(
             `GPU cloud-noise ${kind} texture allocation failed.`
-          );
+          ), { code: 'gpu-texture-creation' });
         }
         this[kind] = texture;
         gl.bindTexture(gl.TEXTURE_3D, texture);
@@ -1271,9 +1290,9 @@ class GPUCloudNoiseGenerationTransaction {
 
         const framebuffer = gl.createFramebuffer();
         if (!framebuffer) {
-          throw new Error(
+          throw Object.assign(new Error(
             `GPU cloud-noise ${kind} framebuffer allocation failed.`
-          );
+          ), { code: 'gpu-framebuffer-creation' });
         }
         this.framebuffer = framebuffer;
         gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
@@ -1288,9 +1307,9 @@ class GPUCloudNoiseGenerationTransaction {
           gl.checkFramebufferStatus(gl.FRAMEBUFFER)
           !== gl.FRAMEBUFFER_COMPLETE
         ) {
-          throw new Error(
+          throw Object.assign(new Error(
             `GPU cloud-noise ${kind} framebuffer is incomplete.`
-          );
+          ), { code: 'gpu-framebuffer-incomplete' });
         }
       }
     );
@@ -1304,9 +1323,9 @@ class GPUCloudNoiseGenerationTransaction {
     const texture = this[kind];
     const framebuffer = this.framebuffer;
     if (!program || !uniforms || !texture || !framebuffer) {
-      throw new Error(
+      throw Object.assign(new Error(
         `GPU cloud-noise ${kind} slice batch has incomplete ownership.`
-      );
+      ), { code: 'noise-batch-unowned' });
     }
     this._withExactCallerState(
       `GPU cloud-noise ${kind} slice batch`,
@@ -1338,6 +1357,7 @@ class GPUCloudNoiseGenerationTransaction {
           gl.uniform1f(uniforms.slice, (z + 0.5) / size);
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
           this._slice++;
+          this._texelsDrawn += size * size;
           batchSlices++;
         } while (
           this._slice < size
@@ -1358,9 +1378,9 @@ class GPUCloudNoiseGenerationTransaction {
     const gl = this.gl;
     const texture = this[kind];
     if (!texture) {
-      throw new Error(
+      throw Object.assign(new Error(
         `GPU cloud-noise ${kind} finalization has no owned texture.`
-      );
+      ), { code: 'noise-texture-unowned' });
     }
     // The single error check every unverified slice batch of this texture
     // defers to: any batch failure surfaces here, before the texture is
@@ -1398,9 +1418,9 @@ class GPUCloudNoiseGenerationTransaction {
       () => {
         const texture = gl.createTexture();
         if (!texture) {
-          throw new Error(
+          throw Object.assign(new Error(
             'GPU cloud-noise blue-noise texture allocation failed.'
-          );
+          ), { code: 'gpu-texture-creation' });
         }
         this.blueNoise = texture;
         gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -1418,9 +1438,9 @@ class GPUCloudNoiseGenerationTransaction {
 
         const framebuffer = gl.createFramebuffer();
         if (!framebuffer) {
-          throw new Error(
+          throw Object.assign(new Error(
             'GPU cloud-noise blue-noise framebuffer allocation failed.'
-          );
+          ), { code: 'gpu-framebuffer-creation' });
         }
         this.framebuffer = framebuffer;
         gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
@@ -1435,9 +1455,9 @@ class GPUCloudNoiseGenerationTransaction {
           gl.checkFramebufferStatus(gl.FRAMEBUFFER)
           !== gl.FRAMEBUFFER_COMPLETE
         ) {
-          throw new Error(
+          throw Object.assign(new Error(
             'GPU cloud-noise blue-noise framebuffer is incomplete.'
-          );
+          ), { code: 'gpu-framebuffer-incomplete' });
         }
 
         gl.viewport(0, 0, size, size);
@@ -1464,9 +1484,9 @@ class GPUCloudNoiseGenerationTransaction {
   _retireFramebuffer() {
     const framebuffer = this.framebuffer;
     if (!framebuffer) {
-      throw new Error(
+      throw Object.assign(new Error(
         'GPU cloud-noise framebuffer retirement has no owned framebuffer.'
-      );
+      ), { code: 'noise-framebuffer-unowned' });
     }
     try {
       this._withExactCallerState(
@@ -1490,9 +1510,9 @@ class GPUCloudNoiseGenerationTransaction {
   _retireGenerator() {
     const generator = this.generator;
     if (!generator) {
-      throw new Error(
+      throw Object.assign(new Error(
         'GPU cloud-noise generator retirement has no owned generator.'
-      );
+      ), { code: 'noise-shell-unowned' });
     }
     try {
       generator.dispose();
@@ -1666,10 +1686,10 @@ class GPUCloudNoiseGenerationTransaction {
       this._rejectCompletion(exactError);
       return;
     }
-    this._rejectCompletion(new AggregateError(
+    this._rejectCompletion(Object.assign(new AggregateError(
       [exactError, ...cleanupFailures],
       'GPU cloud-noise generation and cleanup failed.'
-    ));
+    ), { code: 'noise-generation-cleanup-failed' }));
   }
 
   cancel(message = undefined) {
@@ -1684,6 +1704,7 @@ class GPUCloudNoiseGenerationTransaction {
     const failures = this._cleanup();
     if (failures.length > 0) {
       throwFailures(
+        'noise-cancel-cleanup-failed',
         failures,
         'GPU cloud-noise cancellation cleanup failed.'
       );
@@ -1699,6 +1720,7 @@ class GPUCloudNoiseGenerationTransaction {
     const failures = this._cleanup();
     if (failures.length > 0) {
       throwFailures(
+        'noise-disposal-failed',
         failures,
         'GPU cloud-noise transaction disposal failed.'
       );
@@ -1723,14 +1745,14 @@ class GPUCloudNoiseGenerationTransaction {
 
   takeTextures() {
     if (this._state !== 'completed') {
-      throw new Error(
+      throw Object.assign(new Error(
         'GPU cloud-noise textures are available only after exact completion.'
-      );
+      ), { code: 'noise-not-complete' });
     }
     if (!this.shape || !this.detail || !this.blueNoise) {
-      throw new Error(
+      throw Object.assign(new Error(
         'GPU cloud-noise completion has incomplete texture ownership.'
-      );
+      ), { code: 'noise-textures-incomplete' });
     }
     const textures = {
       shape: this.shape,

@@ -23,6 +23,19 @@
    The panel
    --------------------------------------------------------------------- */
 
+/* What gives the app Cellucid, under the app. */
+.agent-app-give {
+  display: flex;
+  gap: var(--space-1-5);
+  margin-top: var(--control-row-gap);
+  white-space: nowrap;
+}
+
+/* The question's Copy ends its label's row: the sentence has the whole width. */
+.field-label-row > #agent-app-question-copy {
+  margin-left: auto;
+}
+
 /* One line: the short words fit the sidebar; the whole sentence is its title. */
 .agent-connect-status {
   white-space: nowrap;
@@ -82,8 +95,9 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  margin: 0 0 var(--space-3);
-  padding: 0;
+  margin-block: 0 var(--space-3);
+  padding-block: 0;
+  padding-inline-start: 0;
   list-style: none;
   max-height: min(50dvh, 420px);
   overflow-y: auto;
@@ -169,14 +183,18 @@
    no pointer; only its cards do. */
 .agent-dock {
   --agent-dock-gutter: var(--space-4);
+  --agent-dock-bottom: max(
+    calc(var(--space-4) + var(--phone-bar-space, 0px) + env(safe-area-inset-bottom, 0px)),
+    calc(var(--select-bar-block-size, 0px) + var(--space-2))
+  );
+  --agent-dock-top: var(--space-4);
+  /* Between the two: what the bar's cards share. */
+  --agent-dock-room: calc(100dvh - var(--agent-dock-bottom) - var(--agent-dock-top));
   position: fixed;
   left: var(--agent-dock-left, 0px);
   width: var(--agent-dock-width, 100%);
   box-sizing: border-box;
-  bottom: max(
-    calc(var(--space-4) + var(--phone-bar-space, 0px) + env(safe-area-inset-bottom, 0px)),
-    calc(var(--select-bar-block-size, 0px) + var(--space-2))
-  );
+  bottom: var(--agent-dock-bottom);
   z-index: var(--z-overlay);
   display: flex;
   flex-direction: column;
@@ -186,6 +204,14 @@
   pointer-events: none;
   font-family: var(--font-sans);
   color: var(--color-text-primary);
+}
+
+/* Hidden until app/agent/dock.js has placed it in the presented area, with
+   its chat button named by the provider: never seen first across the whole
+   window under the page's placeholder name. Hidden, not removed, so its
+   height is still measured for the block it reserves. */
+.agent-dock[data-placed="false"] {
+  visibility: hidden;
 }
 
 .agent-dock > * {
@@ -198,6 +224,61 @@
   :root:not([data-sidebar="hidden"]) .agent-dock {
     display: none;
   }
+
+  /* The open chat fills a phone's screen as a dialog does, and leaves the
+     line that stands for the notices the same room, above it. */
+  .agent-dock {
+    --agent-dock-room: calc(100dvh - var(--agent-dock-bottom) - var(--dialog-foot-room));
+  }
+}
+
+/* Below the button that opens and closes the sidebar, which stands at the
+   window's top and would lie on the chat's title. A phone held upright has none
+   there. */
+@media (min-width: 721px) {
+  .agent-dock {
+    --agent-dock-top: calc(var(--space-2-5) + var(--sidebar-toggle-height) + var(--space-2));
+  }
+}
+
+/* The bar's cards never reach past the window's top: a notice of what is sent
+   is read before it is answered, and each control of the chat is in reach. The
+   chat gives up its height first, its log before its settings, and each part
+   that is cut scrolls. */
+.agent-dock[data-layout="bar"] {
+  max-height: var(--agent-dock-room);
+}
+
+/* The box that scrolls clips what is drawn past its cards: it reaches over the
+   dock's gutter, where their shadows are, and down to the chat, and takes no
+   pointer there. */
+.agent-dock[data-layout="bar"] > .agent-presence {
+  flex: 0 1 auto;
+  min-height: 0;
+  box-sizing: content-box;
+  overflow-y: auto;
+  padding: var(--agent-dock-gutter) var(--agent-dock-gutter) var(--space-1-5);
+  margin: calc(-1 * var(--agent-dock-gutter)) calc(-1 * var(--agent-dock-gutter)) calc(-1 * var(--space-1-5));
+  pointer-events: none;
+}
+
+.agent-dock[data-layout="bar"] > .agent-presence > * > * {
+  pointer-events: auto;
+}
+
+.agent-dock[data-layout="bar"][data-chat-open="true"] > .agent-presence {
+  flex: none;
+  max-height: calc(0.45 * var(--agent-dock-room));
+}
+
+.agent-dock[data-layout="bar"] .agent-chat-log {
+  flex-shrink: 1000;
+}
+
+.agent-dock[data-layout="bar"] .agent-chat-settings {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 /* One width for every card of the dock. */
@@ -208,6 +289,107 @@
 }
 
 /* ------------------------------------------------------------- Presence */
+
+/* An agent's question asked over an open dialog: the agents' cards are kept
+   in the dialog (app/agent/presence/index.js) and stand in the room beside
+   its card (components/_modals.css, `--beside-dialog-*`), at the room's foot
+   or at the window's top above the card, and across it, never over the card.
+   A question the room is too small for is folded into a line that says so
+   (ui/components/beside-dialog.js). The chat stays under the dialog. */
+dialog > .agent-presence {
+  position: fixed;
+  z-index: var(--z-overlay);
+  /* The least room a question takes beside the dialog
+     (ui/components/beside-dialog.js `roomsBeside`): as narrow as the agents'
+     cards are on a phone. */
+  min-width: min(20rem, calc(100vw - 2 * var(--space-4)));
+  overflow-y: auto;
+  font-family: var(--font-sans);
+  color: var(--color-text-primary);
+}
+
+/* Centered across its room, as across the plot. */
+dialog > .agent-presence[data-beside-dialog] {
+  left: var(--beside-dialog-left);
+  right: var(--beside-dialog-right);
+  bottom: var(--beside-dialog-bottom);
+  width: min(40rem, var(--beside-dialog-width));
+  max-height: var(--beside-dialog-height);
+  margin-inline: auto;
+}
+
+dialog > .agent-presence[data-beside-dialog="above"] {
+  top: var(--beside-dialog-top);
+  bottom: auto;
+  /* The line at the window's edge, as at its foot. */
+  flex-direction: column-reverse;
+}
+
+/* One stack: each card is folded or shown on its own. */
+dialog > .agent-presence > :is(.agent-notices, .agent-confirms, .agent-activities) {
+  display: contents;
+}
+
+/* Out of the flow at the stack's width: how high it is stays known. */
+dialog > .agent-presence [data-folded] {
+  position: absolute;
+  inset-inline: 0;
+  visibility: hidden;
+}
+
+/* The stack scrolls here, and a box that scrolls clips what is drawn past
+   its cards: a question's focus ring is drawn inside it. */
+dialog > .agent-presence .agent-confirm:focus-visible {
+  outline-offset: -2px;
+}
+
+/* The line alone, where no question fits: at the window's left, where the
+   notification cards' line stands beside it. */
+dialog > .agent-presence[data-line-alone]:not([data-opened]) {
+  width: var(--beside-dialog-width);
+  min-width: 0;
+  overflow: clip;
+  pointer-events: none;
+}
+
+/* Opened by the person: over the dialog, as a menu is. */
+dialog > .agent-presence[data-opened] {
+  max-height: calc(100dvh - var(--beside-dialog-bottom) - var(--space-4));
+}
+
+dialog > .agent-presence[data-opened][data-beside-dialog="above"] {
+  max-height: calc(100dvh - var(--beside-dialog-top) - var(--space-4));
+}
+
+dialog > .agent-presence[data-opened][data-line-alone] {
+  /* Wider than a room in a header, it still stays in the window. */
+  left: min(var(--beside-dialog-left), max(var(--space-1), calc(100vw - 40rem - var(--space-1))));
+  width: min(40rem, calc(100vw - 2 * var(--space-1)));
+  margin-inline: 0;
+}
+
+/* A flex box, so it is its button high: a button on a line of text adds the
+   line's own height, and the room under a dialog (`--dialog-foot-room`) holds
+   a button and its frame. */
+.agent-questions-line {
+  display: flex;
+  align-self: flex-start;
+  flex: none;
+  max-width: 100%;
+  padding: var(--space-0-5);
+  border: var(--border-default);
+  background: var(--color-surface-elevated);
+  box-shadow: var(--shadow-md);
+  font-size: var(--type-label);
+  pointer-events: auto;
+}
+
+.agent-questions-line .btn {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .agent-presence {
   display: flex;
@@ -245,6 +427,9 @@
   margin: 0;
   font-size: var(--type-heading);
   font-weight: var(--font-weight-semibold);
+  /* A question names an address whole, which is longer than a phone's
+     card is wide. */
+  overflow-wrap: anywhere;
 }
 
 .agent-confirm-why {
@@ -356,7 +541,7 @@ textarea.obs-select.agent-chat-instructions {
   to { opacity: var(--opacity-35); }
 }
 
-/* One line whatever it says (the select bar's rule): cut, its whole text is its title. */
+/* One line whatever it says (the select bar's rule): cut, it shows whole where it is pointed at. */
 .agent-activity-text {
   flex: 1 1 auto;
   min-width: 0;
@@ -408,9 +593,8 @@ textarea.obs-select.agent-chat-instructions {
 .agent-chat-panel {
   display: flex;
   flex-direction: column;
-  /* Never taller than the screen above the selection bar (a phone on its
-     side): the log gives up its height first. */
-  max-height: calc(100dvh - var(--select-bar-block-size, 0px) - var(--phone-bar-space, 0px) - var(--space-8));
+  flex: 0 1 auto;
+  min-height: 0;
   overflow: hidden;
   border: var(--border-default);
   border-radius: var(--radius-none);
@@ -437,7 +621,7 @@ textarea.obs-select.agent-chat-instructions {
   font-weight: var(--font-weight-semibold);
 }
 
-/* The chat's one status line: cut, the whole text is its title. */
+/* The chat's one status line: cut, it shows whole where it is pointed at. */
 .agent-chat-status {
   flex: 1 1 auto;
   min-width: 0;
@@ -462,10 +646,26 @@ textarea.obs-select.agent-chat-instructions {
 }
 
 .agent-chat-key-actions {
+  margin-top: var(--control-row-gap);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
+}
+
+.agent-chat-key-actions > .checkbox-inline {
+  margin: 0;
+}
+
+/* What the chat used, and the (i) of its cost. */
+.agent-chat-usage {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.agent-chat-usage > .status-line {
+  min-width: 0;
 }
 
 .agent-chat-log {
@@ -832,6 +1032,30 @@ textarea.obs-select.agent-chat-input {
   white-space: nowrap;
 }
 
+/* The message that waits for the step under way: one line, its whole text the title. */
+.agent-chat-waiting .agent-chat-chip-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The earlier chats: each its first message, cut to the menu's width (whole in its title), and when it was last written in. */
+.agent-chat-earlier-menu.open-menu-list.popup-menu {
+  min-width: 0;
+  max-width: min(360px, calc(100vw - var(--space-4)));
+}
+
+.agent-chat-earlier-menu .open-menu-item-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-chat-earlier-menu .open-menu-item-hint {
+  flex: none;
+}
+
 .icon-btn.agent-chat-chip-remove {
   flex: none;
   border-radius: var(--radius-full);
@@ -980,7 +1204,9 @@ textarea.obs-select.agent-chat-input {
   gap: var(--space-3);
 }
 
+/* The log gives up its height for them, never they theirs: a long conversation would leave one row of them. */
 .agent-dock[data-layout="side"] .agent-chat-settings {
+  flex: none;
   max-height: 55%;
   overflow-y: auto;
   margin: 0;
@@ -1054,7 +1280,9 @@ textarea.obs-select.agent-chat-input {
 
 /* Calls an agent makes one after another read as one message: its name is
    said once (chat/transcript-view.js marks the rest data-continued), and
-   their rows follow each other closely. Copy stays on its message, on hover. */
+   their rows follow each other closely. Copy stays on its message, on hover,
+   over the end of its first line: on the chat's own ground, so that no word
+   is read through it. */
 .agent-msg[data-continued="true"] {
   position: relative;
   margin-top: calc(-1 * var(--space-2));
@@ -1068,6 +1296,10 @@ textarea.obs-select.agent-chat-input {
   position: absolute;
   top: 0;
   right: 0;
+}
+
+.agent-msg[data-continued="true"] > .agent-msg-head .btn {
+  background: var(--color-surface-elevated);
 }
 
 /* A figure in a reply (`chat/figure-card.js`): the picture as a button that

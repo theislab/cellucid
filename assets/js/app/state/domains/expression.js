@@ -3,10 +3,11 @@
  * genes are shown and analyzed in (Session › Data mapping › Expression
  * values, `data/expression-transform.js`).
  *
- * Value: `{normalize, log1p, target}`, the transform asked (both switches
- * false: the values as stored, the default) and the total normalizing
+ * Value: `{normalize, log1p, target, proteins}`, the genes' transform (both
+ * switches false: the values as stored, the default), the total normalizing
  * scales to (`{rule: 'fixed', sum: 10000, cells: null}`, the default, or a
- * median `{rule: 'median', sum, cells}` taken once and frozen). A matrix
+ * median `{rule: 'median', sum, cells}` taken once and frozen) and the values
+ * of the proteins (`'raw'`, the default, `'clr'` or `'dsb'`). A matrix
  * that does not take it (not counts, or `log1p` already) shows its values
  * as stored while the value is kept (`DataState.expressionTransformOffer`).
  * A session or history without it holds the values as stored.
@@ -31,18 +32,30 @@
  * focus shows while a gene's range filter hides cells reads the values that
  * gene is shown in as well, the whole value: a switch turned moves the
  * cells the range keeps (`app/compute/resolve.js` records the domain as read
- * only in these two cases). A highlight of the visible cells reads it only
+ * only in these two cases). An analysis reads the part its options read genes
+ * in (`analysis.js` `genesValuesRead`): the target for one that tests counts
+ * normalized and log1p whatever is shown (Marker genes, Dot plot), nothing
+ * for one that reads them as stored or reads no gene (replicates,
+ * Composition), the genes' part or the proteins' for one that reads them as
+ * shown (Correlation), by the modality of each gene it chose (the mapped
+ * one's, or a feature of another: `prot:CD3`), the whole value for one of
+ * each, and the whole value for any on
+ * visible cells that a gene's range decides. A computation or a test on
+ * proteins reads none of it: their counts are read as their centered log
+ * ratio whatever is shown. A
+ * highlight of the visible cells reads it only
  * where a gene's values decide what it took (`expressionPartRead`). Every
  * other step that reads the domain reads it whole.
  *
  * @module app/state/domains/expression
  */
 
-import {
-  EXPRESSION_TARGET_SUM, FIXED_TARGET, RAW_VALUES, isRawValues, requireExpressionTransform, sameTransform, targetSumWords, transformWords,
-} from '../../../data/expression-transform.js';
+import { EXPRESSION_TARGET_SUM, FIXED_TARGET, PROTEIN_VALUES, STORED_SETTING, isStoredSetting, requireExpressionSetting, sameSetting } from '../../../data/expression-transform.js';
+import { PROTEIN_WORDS, targetSumWords, transformWords } from '../../../data/expression-words.js';
+import { countsAntibodies, roleOfFeature } from '../../../data/modality-roles.js';
 import { formatCountOf } from '../../../utils/format-units.js';
-import { tookVisibleCells, visibleCellsByGene } from '../../actions/definitions/params.js';
+import { followsVisibleCells, visibleCellsByGene } from '../../actions/definitions/params.js';
+import { genesChosen, genesValuesRead } from './analysis.js';
 
 /**
  * The action types of the Compute methods begin with this
@@ -62,36 +75,64 @@ export function isComputationStep(type) {
 
 /**
  * Which part of the expression value a step read:
- * - a computation's step: the target, unless it took the visible cells while
- *   a gene's range filter hid cells (`params.js` `visibleCellsByGene`): then
- *   the whole value, which the gene's values are shown in;
- * - a step that says nothing it followed of the data mapping and took the
+ * - a computation's step: the target;
+ * - an analysis's step, by the values its options read genes in
+ *   (`genesValuesRead`): the target for a test's, none of it for values as
+ *   stored, no gene or a test of proteins, and for values as shown the
+ *   part of the modality of the genes it chose (`genesChosen`: `genes`,
+ *   `proteins`), the whole value for both;
+ * - a step that says nothing it followed of the data mapping and follows the
  *   visible cells (a highlight of them): the whole value when a gene's values
  *   decide what it took (a gene its parameters name, or a gene's range
- *   filter), else none of it (`{part: 'none'}`);
+ *   filter, `params.js` `visibleCellsByGene`), else none of it
+ *   (`{part: 'none'}`);
  * - any other: undefined, the whole value.
- * @param {{type: string|null, outcome?: {followed?: unknown}|null, found: (domain: string) => any, genes?: string[]}} of
+ * @param {{type: string|null, params?: any, outcome?: {followed?: unknown}|null, found: (domain: string) => any, left?: (domain: string) => any, genes?: string[], captures: readonly string[]}} of
  */
 export function expressionPartRead(of) {
-  if (isComputationStep(of.type)) return visibleCellsByGene(of.found) ? undefined : { part: 'target' };
-  if (typeof of.outcome?.followed === 'string' || !tookVisibleCells(of.found)) return undefined;
-  return (of.genes ?? []).length > 0 || visibleCellsByGene(of.found) ? undefined : { part: 'none' };
+  if (isComputationStep(of.type)) return { part: 'target' };
+  const values = genesValuesRead(of);
+  if (values !== undefined) {
+    const proteins = countsAntibodies(of.found('mapping')?.modality ?? null);
+    if (values === 'shown') {
+      const kinds = new Set(genesChosen(of).map(name => (roleOfFeature(name) === null ? proteins : roleOfFeature(name) !== 'genes')));
+      return kinds.size > 1 ? undefined : { part: kinds.has(true) ? 'proteins' : 'genes' };
+    }
+    return { part: values === 'test' && !proteins ? 'target' : 'none' };
+  }
+  if (typeof of.outcome?.followed === 'string' || !followsVisibleCells(of)) return undefined;
+  return (of.genes ?? []).length > 0 || visibleCellsByGene(of) ? undefined : { part: 'none' };
 }
 
 /**
- * That part of an expression value: the target's total (undefined for no
- * value), or nothing (`none`: null, whatever the value).
- * @param {{target?: {sum: number}}|null|undefined} value
- * @param {{part: 'target'|'none'}} which
+ * That part of an expression value: the target's total, the genes'
+ * transform or the proteins' values (each undefined for no value), or
+ * nothing (`none`: null, whatever the value).
+ * @param {{normalize?: boolean, log1p?: boolean, target?: {sum: number}, proteins?: string}|null|undefined} value
+ * @param {{part: 'target'|'genes'|'proteins'|'none'}} which
  */
 export function expressionPart(value, which) {
   if (which.part === 'none') return null;
+  if (which.part === 'proteins') return value == null ? undefined : value.proteins ?? STORED_SETTING.proteins;
+  if (which.part === 'genes') return value == null ? undefined : { normalize: value.normalize, log1p: value.log1p, target: value.target };
   if (which.part !== 'target') throw new RangeError(`The expression values have no part '${String(which.part)}'.`);
   return value?.target?.sum;
 }
 
 /**
- * A transform in the words of the history, its line of the expression
+ * A setting in the words of the history: the genes' transform
+ * (`genesLineWords`), and the proteins' values where they are not as stored:
+ * "raw values; proteins CLR".
+ *
+ * @param {{normalize: boolean, log1p: boolean, target: {rule: string, sum: number|null, cells: number|null}, proteins: string}} setting
+ */
+export function transformLineWords(setting) {
+  const words = genesLineWords(setting);
+  return setting.proteins === STORED_SETTING.proteins ? words : `${words}; proteins ${PROTEIN_WORDS[setting.proteins]}`;
+}
+
+/**
+ * A transform in words, for the line of the expression
  * domain (a step's details) and a step's sentence: "normalized to the median (2,471.5, of
  * 40,000 cells) · log1p", "normalized to 10,000 · log1p", "log1p", "raw
  * values", and a median kept while the values are not normalized "raw
@@ -102,7 +143,7 @@ export function expressionPart(value, which) {
  *
  * @param {{normalize: boolean, log1p: boolean, target: {rule: string, sum: number|null, cells: number|null}}} transform
  */
-export function transformLineWords(transform) {
+function genesLineWords(transform) {
   const { normalize, log1p, target } = transform;
   const known = [typeof target.sum === 'number' ? targetSumWords(target.sum) : null, typeof target.cells === 'number' ? `of ${formatCountOf(target.cells, 'cell')}` : null]
     .filter(part => part !== null);
@@ -113,7 +154,7 @@ export function transformLineWords(transform) {
   return target.rule === 'median' ? `${switches}, to be normalized to ${total}` : switches;
 }
 
-/** `transform` with a median's sum withheld (null), as `transformLineWords` says it without the number. */
+/** `transform` with a median's sum withheld (null), as `genesLineWords` says it without the number. */
 function withoutMedianSum(transform) {
   return transform.target.rule === 'median' ? { ...transform, target: { ...transform.target, sum: null } } : transform;
 }
@@ -121,18 +162,18 @@ function withoutMedianSum(transform) {
 /**
  * What `expression.transform.set` answers of the value it set: the
  * switches, the target's rule, and for a median its sum and cells
- * (`target_sum`, `target_cells`: the number every value is scaled to); and
- * what the matrix shows of it (`shown`, in words). The data guard withholds
+ * (`target_sum`, `target_cells`: the number every value is scaled to), the
+ * proteins' values; and what the matrix shows of it (`shown`, in words). The data guard withholds
  * a median's sum and the words that say it from an agent under names and
  * summaries only (`app/agent/bridge/data-guard.js`).
  *
- * @param {import('../../../data/expression-transform.js').ExpressionTransform} value - The value set
+ * @param {import('../../../data/expression-transform.js').ExpressionSetting} value - The value set
  * @param {import('../../../data/expression-transform.js').ExpressionTransform} shown - What the mapped matrix shows of it
  */
 export function transformOutcome(value, shown) {
-  const { normalize, log1p, target } = value;
+  const { normalize, log1p, target, proteins } = value;
   return {
-    normalize, log1p, target: target.rule,
+    normalize, log1p, target: target.rule, proteins,
     ...(target.rule === 'median' ? { target_sum: target.sum, target_cells: target.cells } : {}),
     shown: transformWords(shown).toLowerCase(),
   };
@@ -141,17 +182,22 @@ export function transformOutcome(value, shown) {
 /**
  * The value an outcome of `expression.transform.set` names
  * (`transformOutcome`), its median's sum null where it is withheld; null
- * for an outcome that names none (a step of an older version, nothing
- * changed).
+ * for an outcome that names none (nothing changed).
  *
  * @param {Record<string, unknown>|null|undefined} outcome
  */
 export function transformOfOutcome(outcome) {
-  if (typeof outcome?.normalize !== 'boolean' || typeof outcome.log1p !== 'boolean' || !['fixed', 'median'].includes(/** @type {string} */ (outcome.target))) return null;
+  if (typeof outcome?.normalize !== 'boolean' || typeof outcome.log1p !== 'boolean' || !['fixed', 'median'].includes(/** @type {string} */ (outcome.target))
+    || !PROTEIN_VALUES.includes(/** @type {any} */ (outcome.proteins))) return null;
   const target = outcome.target === 'median'
     ? { rule: 'median', sum: typeof outcome.target_sum === 'number' ? outcome.target_sum : null, cells: typeof outcome.target_cells === 'number' ? outcome.target_cells : null }
     : FIXED_TARGET;
-  return { normalize: outcome.normalize, log1p: outcome.log1p, target };
+  return { normalize: outcome.normalize, log1p: outcome.log1p, target, proteins: /** @type {string} */ (outcome.proteins) };
+}
+
+/** A setting as the domain's value, an object of its own. */
+function valueOf({ normalize, log1p, target: { rule, sum, cells }, proteins }) {
+  return { normalize, log1p, target: { rule, sum, cells }, proteins };
 }
 
 /**
@@ -162,31 +208,28 @@ export function createExpressionDomain({ state, refreshUi }) {
     partRead: expressionPartRead,
     part: expressionPart,
     capture() {
-      const asked = state.getExpressionTransform?.() ?? RAW_VALUES;
-      const { rule, sum, cells } = asked.target;
-      return { normalize: asked.normalize, log1p: asked.log1p, target: { rule, sum, cells } };
+      return valueOf(state.getExpressionTransform?.() ?? STORED_SETTING);
     },
     // A saved state without the field means the values as stored:
     // restored onto an open dataset, it puts them back (`history.js` `readSaved`).
     absent() {
-      const { rule, sum, cells } = RAW_VALUES.target;
-      return { normalize: false, log1p: false, target: { rule, sum, cells } };
+      return valueOf(STORED_SETTING);
     },
     // `heavy`: the running action's `ctx.heavy` (an agent's history move or
     // saved state opened): asked before the cells' totals are summed.
     async restore(value, { signal = null, heavy = null } = {}) {
-      const asked = requireExpressionTransform(value, 'The expression values to restore');
-      if (sameTransform(asked, state.getExpressionTransform())) return;
-      await state.setExpressionTransform(asked, { signal, heavy });
+      const asked = requireExpressionSetting(value, 'The expression values to restore');
+      if (sameSetting(asked, state.getExpressionTransform())) return;
+      await state.setExpressionTransform(asked, { signal, heavy, origin: 'session' });
       refreshUi();
     },
     // `withheld`: said for an agent while the dataset is set to names and summaries only, a median without its sum
     // (one cell's total, `app/agent/bridge/data-guard.js`); its cells stay.
     describe(a, b, { withheld = false } = {}) {
       const said = value => transformLineWords(withheld ? withoutMedianSum(value) : value);
-      const before = requireExpressionTransform(a);
-      const after = requireExpressionTransform(b);
-      return [`Expression values: ${said(after)}${isRawValues(before) ? '' : ` (was ${said(before)})`}`];
+      const before = requireExpressionSetting(a);
+      const after = requireExpressionSetting(b);
+      return [`Expression values: ${said(after)}${isStoredSetting(before) ? '' : ` (was ${said(before)})`}`];
     },
   };
 }

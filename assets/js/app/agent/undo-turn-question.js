@@ -28,6 +28,7 @@ export function askHowToUndoTurn(plan) {
   return new Promise(resolve => {
     showConfirmDialog({
       title: `Undo ${agent}'s turn?`,
+      ofDataset: true,
       message,
       confirmText: `Only ${agent}'s ${formatCountOf(own.length, 'step')}`,
       alternativeText: `All ${formatCountOf(total, 'step')} since`,

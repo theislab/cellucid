@@ -1,5 +1,6 @@
 import { defineConfig, devices } from '@playwright/test';
 
+import { browserGl, browserLaunchOptions } from './scripts/lib/browser-launch.mjs';
 import { resolveBrowserTestPorts } from './scripts/browser-test-ports.mjs';
 import { BROWSER_ALONE_TAG, smokeSpecs } from './scripts/test-suites.mjs';
 import { runOutputDir, webkitEnvironment } from './tests/browser/helpers/run-results.mjs';
@@ -57,6 +58,16 @@ const firefoxFilePickerPreferences = Object.freeze({
   'widget.disable_file_pickers': true,
 });
 
+// Firefox's protection against bounce trackers is off in a run. It can take
+// the test server for one, on a timer of its own
+// (`privacy.bounceTrackingProtection.clientBounceDetectionTimerPeriodMS`), and
+// then warns in the page's console that it will clear the site's storage: a
+// warning of the browser, not of the app, that would fail whichever test
+// counts the console's warnings at that moment.
+const firefoxBounceTrackerPreferences = Object.freeze({
+  'privacy.bounceTrackingProtection.mode': 0,
+});
+
 // The control walk's spec files (`tests/browser/helpers/control-walk.mjs`).
 // Its tests take minutes each, and Playwright shards by test count, so in the
 // browser job's shards its few long tests would all fall into one shard
@@ -88,6 +99,20 @@ if (!['', 'smoke', 'alone'].includes(browserSet)) {
 if (browserSet !== '' && controlWalk !== '') {
   throw new Error(`CELLUCID_BROWSER_SET=${browserSet} and CELLUCID_CONTROL_WALK cannot both be set: the control walk is in neither set.`);
 }
+// `CELLUCID_BROWSER_GL` (`scripts/lib/browser-launch.mjs`, `browserGl`) says
+// what Chromium draws WebGL with:
+// - unset: what it chooses itself, as CI runs it: headless, SwiftShader, on
+//   every machine (developer doc 38);
+// - `hardware`: the machine's GPU, launched as the measuring scripts launch
+//   it (`browserLaunchOptions`), so a run on a GPU machine draws there.
+// Firefox and WebKit are launched the same either way: no switch chooses
+// their GL (Firefox's WebGL preferences above force WebGL on in both), and on
+// a Linux machine without a display server neither draws on its GPU
+// (developer doc 38, engines and renderers).
+const chromiumLaunch = browserGl() === 'hardware'
+  ? { launchOptions: { args: browserLaunchOptions('chromium', { softwareGl: false, hardwareGl: true }).args } }
+  : {};
+
 // Playwright matches a project's `grep` against the test's titles and tags,
 // joined by spaces.
 const ALONE = new RegExp(`(?:^|\\s)${BROWSER_ALONE_TAG}(?:\\s|$)`);
@@ -166,7 +191,7 @@ export default defineConfig({
     {
       name: 'chromium',
       ...ofSet('chromium'),
-      use: { ...devices['Desktop Chrome'] },
+      use: { ...devices['Desktop Chrome'], ...chromiumLaunch },
     },
     {
       name: 'firefox',
@@ -174,7 +199,11 @@ export default defineConfig({
       use: {
         ...devices['Desktop Firefox'],
         launchOptions: {
-          firefoxUserPrefs: { ...firefoxWebGLPreferences, ...firefoxFilePickerPreferences },
+          firefoxUserPrefs: {
+            ...firefoxWebGLPreferences,
+            ...firefoxFilePickerPreferences,
+            ...firefoxBounceTrackerPreferences,
+          },
         },
       },
     },

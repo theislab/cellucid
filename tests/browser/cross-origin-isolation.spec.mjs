@@ -101,8 +101,7 @@ test('an isolated page starts, opens a sample and a local file, runs an analysis
     await expect(panel).toBeVisible();
     await page.evaluate(() => {
       const ui = window._comparisonModule.getUI('differential');
-      ui._setOptions({
-        ...ui._options,
+      ui.setOptions({
         compare: 'categories',
         field: 'cell_type',
         categoriesA: { mode: 'subset', ids: ['alpha'] },

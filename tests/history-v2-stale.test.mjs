@@ -20,7 +20,7 @@ import { createActionCatalog, defineAction } from '../assets/js/app/actions/cata
 import { createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { createDomainRegistry } from '../assets/js/app/actions/domains.js';
 import { historyActions } from '../assets/js/app/actions/definitions/history.js';
-import { createHistory } from '../assets/js/app/history/history.js';
+import { createHistoryController } from '../assets/js/app/history/history.js';
 import { deferred, NONE, NUMBER } from './history-fake-page.mjs';
 import { KEYED_DOMAIN, keyedOwner, MAKE, provideKeyed, READ } from './helpers/prepared-actions.mjs';
 
@@ -74,11 +74,11 @@ async function page() {
   dispatcher.provide('color.computed', (params, { prepared }) => { state.colors = prepared + 100; }, { plan: () => state.colors, prepare });
   provideKeyed(dispatcher, state, prepare);
   let n = 0;
-  const history = createHistory({
+  const history = createHistoryController({
     dispatcher, domains, dataset: { id: 'd', name: 'D', cellOrder: null },
-    newTrackerId: () => `t-00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`,
+    newHistoryId: () => `t-00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`,
   });
-  await history.startTracker();
+  await history.startHistory();
   const step = async (type, params = {}) => (await dispatcher.dispatch(type, params)).step;
   const stale = async () => (await dispatcher.dispatch('history.stale', {})).outcome.stale;
   /** Start a prepared action; resolves once its long work waits. `land()` lets it finish and answers its step. */
@@ -95,7 +95,7 @@ async function page() {
   const make = async (key, from = [], v = 0) => (await compute('keyed.make', { key, from, v })).land();
   /** The stale steps as `[step, cause, inputs changed while it was computed]`. */
   const staleParts = () => history.stale().map(entry => [entry.step.id, entry.cause?.id ?? null, entry.during]);
-  return { history, step, stale, compute, make, staleParts };
+  return { history, step, stale, compute, make, staleParts, dispatcher, state };
 }
 
 test('a cell set made from the filters is stale once they change, naming the step that changed them', async () => {
@@ -118,14 +118,15 @@ test('a step whose name resolves in a domain is not stale when it changes, and r
   assert.deepEqual(await stale(), []);
 });
 
-test('a step that captures its input (a camera path keyframe) is never stale when that input changes, and still records it', async () => {
+test('a step that captures its input (a camera path keyframe, a computation on the visible cells) is never stale when that input changes nor made again when a change of it is deleted, and still records it', async () => {
   // Building a path (save, move the camera, save) marks no keyframe stale.
   const { history, step, stale } = await page();
-  await step('filter.set', { v: 2 });
+  const filtered = await step('filter.set', { v: 2 });
   const saved = await step('snapshot.save');
   assert.ok(Object.hasOwn(history.active.steps.get(saved.id).reads, 'filters'), 'replay still knows what it read');
   await step('filter.set', { v: 5 });
   assert.deepEqual(await stale(), []);
+  assert.ok(!history.deletePlan(filtered.id).reapply.includes(saved.id), 'its result holds the value it read');
 });
 
 test('a step records the inputs it took of those its action declares (its reading), and is stale by those alone', async () => {
@@ -139,11 +140,11 @@ test('a step records the inputs it took of those its action declares (its readin
   assert.deepEqual(Object.keys(history.active.steps.get(taking.id).reads).sort(), ['field-overlays', 'filters']);
   const cause = await step('filter.set', { v: 5 });
   assert.deepEqual((await stale()).map(entry => [entry.step, entry.cause.step]), [[taking.id, cause.id]]);
-  await assert.rejects(step('highlight.wrong'), /takes inputs it declares \(filters\)/);
+  await assert.rejects(step('highlight.wrong'), { code: 'history-inputs-undeclared' });
 });
 
 test('an action captures only inputs it reads', () => {
-  assert.throws(() => defineAction({ type: 'bad.capture', title: 'b', summary: 'x', group: 'T', params: NONE, touches: ['colors'], reads: [], captures: ['filters'], effect: 'view', describe: () => 'b', code: () => 'b()' }), /captures must list distinct inputs it reads/);
+  assert.throws(() => defineAction({ type: 'bad.capture', title: 'b', summary: 'x', group: 'T', params: NONE, touches: ['colors'], reads: [], captures: ['filters'], effect: 'view', describe: () => 'b', code: () => 'b()' }), { code: 'action-captures' });
 });
 
 
@@ -242,4 +243,40 @@ test('while a result is computed, only a change of the part it read counts: the 
   const taken = await make('e', [], 9);
   const e = await third.land();
   assert.deepEqual(staleParts().at(-1), [e.id, taken.id, [KEYED_DOMAIN]]);
+});
+
+test('long work is done again where it read its inputs, not where it landed: a verify, a replay and a branch without another step give what it gave', async () => {
+  const { history, step, compute, make, dispatcher, state } = await page();
+  /** Main's steps in the order a text tells them and a replay takes them, by their labels. */
+  const told = async () => (await dispatcher.dispatch('history.get', { branch: 'Main' })).outcome.steps.slice(1).map(row => row.label);
+  const holds = async said => {
+    assert.deepEqual(await told(), said);
+    assert.equal((await dispatcher.dispatch('history.verify', { branch: 'Main' })).outcome.reproduced, true, said.join(', '));
+  };
+  // Two long runs that overlap, the filters changed while both ran: the first landed is told first.
+  await step('filter.set', { v: 2 });
+  const [first, second] = [await compute('highlight.computed'), await compute('keyed.make', { key: 'a' })];
+  const meanwhile = await step('filter.set', { v: 5 });
+  await second.land();
+  const landed = await first.land();
+  assert.deepEqual([landed.readAt, state.h.length], ['s1', 8]);
+  await holds(['filter 2', 'highlight the visible cells, computed', 'filter 5', 'made a']);
+  // One whose input landed while another ran, and was replaced while it ran itself.
+  const other = await compute('keyed.make', { key: 'b' });
+  await make('c');
+  const from = await compute('keyed.make', { key: 'd', from: ['c'] });
+  await other.land();
+  const replaced = await make('c', [], 1);
+  const made = await from.land();
+  assert.deepEqual([history.active.steps.get(made.readAt).label, history.active.steps.get(made.parent).id], ['made b', replaced.id]);
+  await holds(['filter 2', 'highlight the visible cells, computed', 'filter 5', 'made a', 'made c', 'made b', 'made d', 'made c']);
+  // Its place taken meanwhile: done again before the one it replaced, it would be replaced by it.
+  const late = await compute('keyed.make', { key: 'e' });
+  await make('e', [], 9);
+  assert.equal((await late.land()).readAt, null);
+  await holds(['filter 2', 'highlight the visible cells, computed', 'filter 5', 'made a', 'made c', 'made b', 'made d', 'made c', 'made e', 'made e']);
+  // Without a step before it, the steps after are taken in that order.
+  const { outcome } = await dispatcher.dispatch('history.branch.without', { step: 's1' });
+  assert.deepEqual(outcome.report.slice(0, 2).map(entry => entry.source), [landed.id, meanwhile.id]);
+  assert.equal(state.h.length, 10);
 });

@@ -33,6 +33,8 @@
  * @module app/state/domains/record-keys
  */
 
+import { ContractError } from '../../../utils/errors.js';
+
 /**
  * The record `value` read with `keys`: every required key present, every
  * added key filled with its default when absent; a copy, `value` untouched.
@@ -45,14 +47,14 @@
  */
 export function readRecordKeys(value, { required, added = {}, optional = [] }, label) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    throw new TypeError(`${label} must be an object.`);
+    throw new ContractError('record-not-object', `${label} must be an object.`);
   }
   const known = key => required.includes(key) || Object.hasOwn(added, key) || optional.includes(key);
   const unknown = Object.keys(value).filter(key => !known(key));
   const missing = required.filter(key => !Object.hasOwn(value, key));
   if (unknown.length > 0 || missing.length > 0) {
     const all = [...required, ...[...Object.keys(added), ...optional].map(key => `${key} (optional)`)].sort();
-    throw new TypeError(`${label} must contain exactly ${all.join(', ')}${missing.length > 0 ? `; missing ${missing.join(', ')}` : ''}${unknown.length > 0 ? `; unknown ${unknown.join(', ')}` : ''}.`);
+    throw new ContractError('record-keys-not-exact', `${label} must contain exactly ${all.join(', ')}${missing.length > 0 ? `; missing ${missing.join(', ')}` : ''}${unknown.length > 0 ? `; unknown ${unknown.join(', ')}` : ''}.`);
   }
   const read = { ...value };
   for (const [key, absent] of Object.entries(added)) {
@@ -96,7 +98,7 @@ const NULLABLE = Symbol('nullable');
 export function record({ required = [], optional = [], added = {}, fields = {} }) {
   for (const key of Object.keys(fields)) {
     if (!required.includes(key) && !optional.includes(key) && !Object.hasOwn(added, key)) {
-      throw new TypeError(`A record shape names the field "${key}" among none of its keys.`);
+      throw new ContractError('record-shape-field-unknown', `A record shape names the field "${key}" among none of its keys.`);
     }
   }
   const shape = { kind: RECORD, keys: Object.freeze({ required: Object.freeze([...required]), optional: Object.freeze([...optional]), added: Object.freeze({ ...added }) }), fields: Object.freeze({ ...fields }) };
@@ -132,7 +134,7 @@ function writesSomething(shape) {
 export function readRecordShape(value, shape, label) {
   if (shape.kind === NULLABLE) return value === null ? null : readRecordShape(value, shape.item, label);
   if (shape.kind === LIST) {
-    if (!Array.isArray(value)) throw new TypeError(`${label} must be a list.`);
+    if (!Array.isArray(value)) throw new ContractError('record-not-list', `${label} must be a list.`);
     let out = value;
     value.forEach((item, index) => {
       const read = readRecordShape(item, shape.item, `${label} [${index + 1}]`);

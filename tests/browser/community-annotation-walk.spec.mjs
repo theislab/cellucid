@@ -5,6 +5,8 @@
  * content). The walks:
  *
  * - a vote in the dialog shows as not published, and Publish writes it;
+ * - a repository connected in the wizard is there to vote on at once, and
+ *   after a reload everybody's votes and the consensus read as before;
  * - a press opens GitHub sync, and counts a vote, though the panel or the
  *   dialog redraws under it;
  * - without write access and without a fork, Publish links to forking on
@@ -21,10 +23,15 @@
  *   across a history jump, and the field stays locked;
  * - a second tab on the same dataset pauses annotation ("Use here"), and the
  *   dataset controls go on working;
- * - another dataset shown while connected, and back;
+ * - another dataset shown while connected, and back: everybody's votes with it;
+ * - a sign-in on the page comes back to the address the page left, which the
+ *   sign-in service is never told, and to the dialog it was started in, whether
+ *   GitHub grants or refuses it, and Back is the page as it was;
  * - a sign-in on the page, and a page opened signed in, take in the person's
  *   own file as GitHub holds it before any Pull: its votes are theirs here,
- *   and nothing is unpublished;
+ *   beside everybody's as last pulled, and nothing is unpublished;
+ * - two authors merge and undo merges: each keeps what they have not
+ *   published and takes what the other published;
  * - a dropped connection while publishing, and a sign-in GitHub refuses
  *   (expired): signed out, the repository and the unpublished vote kept.
  */
@@ -37,7 +44,7 @@ import {
   installScriptedModel, observeProductErrors, openChat, queueReplies, resultJson, waitForTurnEnd,
 } from './helpers/agent-chat.mjs';
 import {
-  AUTH_USER, AUTH_USER_KEY, REPO, configDocument, installAnnotationRepository, remoteUserFile, signedIn, signedOut,
+  AT, AUTH_USER, AUTH_USER_KEY, REPO, WORKER_ORIGIN, configDocument, hourlyLimit, installAnnotationRepository, remoteUserFile, signedIn, signedOut,
   suggestion, userDocument,
 } from './helpers/community-annotation-github.mjs';
 
@@ -87,6 +94,15 @@ async function openConnected(page, { url = deepLink() } = {}) {
 async function syncModal(page) {
   await section(page).getByRole('button', { name: 'GitHub sync…', exact: true }).click();
   return page.locator('.community-annotation-dialog:not(.community-annotation-details-dialog)').last();
+}
+
+/** Back from signing in at GitHub: no welcome, the dialog the person left is open again; closed here. */
+async function syncDialogAgain(page) {
+  const modal = page.locator('.community-annotation-dialog:not(.community-annotation-details-dialog)').last();
+  await expect(modal).toContainText('GitHub sync');
+  await expect(page.locator('#welcome-modal')).toBeHidden();
+  await modal.getByRole('button', { name: 'Close' }).first().click();
+  await expect(modal).toBeHidden();
 }
 
 async function pull(page) {
@@ -150,7 +166,13 @@ test.describe('community annotation walk', () => {
     await signedIn(page);
     const repository = await installAnnotationRepository(page, { config: config(), users: communityUsers(), author: false });
     const root = await openConnected(page);
-    await pull(page);
+    // Connected by the link, never pulled: the panel says so, with the press it needs.
+    const unpulled = root.getByRole('group', { name: 'Not pulled' });
+    await expect(unpulled).toContainText('Votes not pulled yet');
+    await unpulled.getByRole('button', { name: 'Pull latest' }).press('Enter');
+    await expect(unpulled).toHaveCount(0);
+    // The row went with its press: the keyboard goes on to what follows it.
+    await expect(root.getByRole('button', { name: 'GitHub sync…', exact: true })).toBeFocused();
     await fillProfile(page);
     await expect(root.locator('.community-annotation-pending')).toContainText('1 change not published');
     await root.locator('.community-annotation-pending').getByRole('button', { name: 'Publish' }).click();
@@ -159,6 +181,20 @@ test.describe('community annotation walk', () => {
     await page.locator('[aria-label="Vote on category alpha"]').click();
     await voteButton(page, 'Alpha cell', 'up').click();
     await expect(voteButton(page, 'Alpha cell', 'up')).toHaveAttribute('aria-pressed', 'true');
+    // A suggestion half written when the dialog is closed is there when the category is opened again, and in no other.
+    const label = page.getByPlaceholder('Label (required)');
+    const evidence = page.getByPlaceholder('Evidence (optional)');
+    await label.fill('Alpha, stressed');
+    await evidence.fill('GCG low, DDIT3 high.');
+    await page.keyboard.press('Escape');
+    await page.locator('[aria-label="Vote on category beta"]').click();
+    await expect(label).toHaveValue('');
+    await page.keyboard.press('Escape');
+    await page.locator('[aria-label="Vote on category alpha"]').click();
+    await expect(label).toHaveValue('Alpha, stressed');
+    await expect(evidence).toHaveValue('GCG low, DDIT3 high.');
+    await page.getByRole('button', { name: 'Clear', exact: true }).last().click();
+    await expect(label).toHaveValue('');
     await page.keyboard.press('Escape');
     const pending = root.locator('.community-annotation-pending');
     await expect(pending).toContainText('1 change not published');
@@ -168,6 +204,79 @@ test.describe('community annotation walk', () => {
     const writes = repository.mutations.slice(before);
     expect(writes.map(write => write.contentPath)).toEqual([OWN_FILE]);
     expect(remoteUserFile(repository).datasets[DATASET].votes).toEqual({ 'ghid_51_alpha-1': 'up' });
+    expect(productErrors(errors)).toEqual([]);
+  });
+
+  test('a repository connected in the wizard is there to vote on at once, and after a reload everybody\'s votes and the consensus read as before', async ({ page }) => {
+    const errors = observeProductErrors(page);
+    await signedIn(page);
+    const repository = await installAnnotationRepository(page, { config: config(), users: communityUsers(), author: false });
+    await page.goto(deepLink({ repo: false }), { waitUntil: 'domcontentloaded' });
+    await dismissWelcome(page);
+    await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+    // A category is shown while the repository is connected: its legend is drawn again during the Pull.
+    await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+    const rows = page.locator('.legend-item .legend-label');
+    await expect(rows.first()).toContainText('alpha');
+
+    const root = await openSection(page);
+    await root.getByRole('button', { name: 'Connect repo', exact: true }).click();
+    const modal = page.locator('.community-annotation-dialog:not(.community-annotation-details-dialog)').last();
+    await modal.getByRole('button', { name: 'Next', exact: true }).click();
+    await modal.getByRole('button', { name: new RegExp(`^${REPO}`) }).click();
+    await modal.getByRole('button', { name: 'Connect', exact: true }).click();
+    await expect(root).toContainText(REPO);
+
+    await page.locator('[aria-label="Vote on category alpha"]').click();
+    await voteButton(page, 'Alpha cell', 'up').click();
+    await page.keyboard.press('Escape');
+    const pending = root.locator('.community-annotation-pending');
+    await expect(pending).toContainText('1 change not published');
+    // The first Publish asks for the profile, over the dialog it was pressed in; closed, nothing is published.
+    const sync = await syncModal(page);
+    const profile = page.getByRole('dialog', { name: 'Your identity' });
+    await sync.getByRole('button', { name: 'Publish', exact: true }).click();
+    await profile.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(profile).toHaveCount(0);
+    await expect(sync).toContainText('Canceled.');
+    expect(repository.mutations).toEqual([]);
+    // Left blank it is an answer: published from that dialog, and never asked again.
+    await sync.getByRole('button', { name: 'Publish', exact: true }).click();
+    await profile.getByRole('button', { name: 'Save and publish', exact: true }).click();
+    await expect(sync).toContainText('Published.');
+    await expect(pending).toHaveCount(0);
+    expect(remoteUserFile(repository).datasets[DATASET].votes).toEqual({ 'ghid_51_alpha-1': 'up' });
+    await sync.getByRole('button', { name: 'Close' }).first().click();
+    await page.locator('[aria-label="Vote on category alpha"]').click();
+    await voteButton(page, 'Alpha (immature)', 'down').click();
+    await page.keyboard.press('Escape');
+    await pending.getByRole('button', { name: 'Publish' }).click();
+    await expect(pending).toHaveCount(0);
+    expect(remoteUserFile(repository).datasets[DATASET].votes).toEqual({ 'ghid_51_alpha-1': 'up', 'ghid_77_alpha-2': 'down' });
+
+    /** What the legend says of each category, and the labels of the consensus column built from it. */
+    const readTogether = async () => {
+      const votes = await rows.allInnerTexts();
+      const part = root.getByRole('button', { name: 'Consensus column', exact: true });
+      if (await part.getAttribute('aria-expanded') !== 'true') await part.click();
+      await root.getByRole('button', { name: 'Build derived column' }).click();
+      const column = page.locator('#categorical-field option', { hasText: 'community_cell_type' });
+      await expect(column).toHaveCount(1);
+      await page.locator('#categorical-field').selectOption(await column.getAttribute('value'));
+      await expect(rows.last()).toContainText('Pending');
+      return { votes, consensus: await rows.allInnerTexts() };
+    };
+    const before = await readTogether();
+    expect(before.votes[0]).toContain('3 upvotes, 1 downvote');
+    expect(before.votes[1]).toContain('2 upvotes, 0 downvotes');
+    expect(before.consensus).toContain('Beta cell');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await dismissWelcome(page);
+    await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+    await openSection(page);
+    await colorBy(page, 'cell_type');
+    await expect(rows.first()).toContainText('3 upvotes, 1 downvote');
+    expect(await readTogether()).toEqual(before);
     expect(productErrors(errors)).toEqual([]);
   });
 
@@ -390,7 +499,7 @@ test.describe('community annotation walk', () => {
     expect(own.suggestions['cell_type:gamma'].map(entry => entry.label)).toEqual(['Gamma cell']);
     expect(own.votes).toEqual({ [suggested.outcome.suggestions[0].id]: 'up' }, 'the unpublished vote on beta stays unpublished');
     const again = await dispatchAsAgent(page, 'annotation.publish', { suggestions: [{ field: FIELD, category: 'alpha', label: 'Alpha cell' }] }, 'suggest');
-    expect(again.code).toBe('exists');
+    expect(again.code).toBe('community-suggestion-exists');
     expect(again.message).toContain('ghid_51_alpha-1');
   });
 
@@ -484,7 +593,7 @@ test.describe('community annotation walk', () => {
       // GitHub has it: never said as not published.
       expect(told.outcome?.published ?? told.code).toMatch(/repository|may-be-published/);
     } else {
-      expect(told.code).toMatch(/not-published|may-be-published/);
+      expect(told.code).toMatch(/^community-(not-published|may-be-published)$/);
     }
     // What this browser knows of the file is GitHub's again: the next Publish is not refused.
     await expect.poll(async () => page.evaluate(async () => {
@@ -559,7 +668,7 @@ test.describe('community annotation walk', () => {
         await getActions().dispatch('category.rename', { field: { source: 'obs', key: field.key }, category: 'beta', name: 'Beta X' });
         locked = false;
       } catch (error) {
-        locked = /cannot be edited/.test(error.message);
+        locked = error.code === 'field-voting-enabled';
       }
       return { categories: field.categories, locked };
     });
@@ -587,8 +696,8 @@ test.describe('community annotation walk', () => {
     const root = await openSection(page);
     await expect(root).toContainText(REPO);
     await pull(page);
-    // The pull did not refuse the renamed field as missing, and the field is annotated (voting) under its local name.
-    await expect(page.locator('#categorical-field option').filter({ hasText: 'Cell type (mine)' })).toContainText('(voting)');
+    // The pull did not refuse the renamed field as missing, and the field is open to voting under its local name.
+    await expect(page.locator('#categorical-field optgroup[label="Voting"] option')).toHaveText(['Cell type (mine)']);
     await allowPublishing(page);
     const read = await dispatchAsAgent(page, 'annotation.suggestions', { field: { source: 'obs', key: 'Cell type (mine)' }, category: 'beta' }, 'f1');
     expect(read.outcome).toMatchObject({ annotated: true, repository_field: 'cell_type' });
@@ -597,7 +706,7 @@ test.describe('community annotation walk', () => {
     expect(remoteUserFile(repository).datasets[DATASET].votes).toEqual({ 'ghid_51_beta-1': 'down' });
     // Locked under its local name too.
     const lock = await dispatchAsAgent(page, 'field.rename', { field: { source: 'obs', key: 'Cell type (mine)' }, name: 'Other' }, 'f1');
-    expect(lock.message).toMatch(/cannot be edited/);
+    expect(lock.code).toBe('field-voting-enabled');
   });
 
   test('a second tab pauses annotation, keeps its dataset controls, and Use here takes it over', async ({ page, context }) => {
@@ -654,7 +763,73 @@ test.describe('community annotation walk', () => {
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     await expect(root).toContainText(REPO);
     await expect(root.locator('.community-annotation-pending')).toContainText('1 change not published');
+    // Everybody's votes too, with no Pull, and a Pull that finds nothing new keeps them.
+    const beta = page.locator('.legend-item .legend-label', { hasText: 'beta' });
+    await colorBy(page, 'cell_type');
+    await expect(beta).toContainText('2 upvotes, 1 downvote');
+    await pull(page);
+    await expect(beta).toContainText('2 upvotes, 1 downvote');
     expect(productErrors(errors)).toEqual([]);
+  });
+
+  test('signing in tells the sign-in service only the site and path, and brings the page back to its whole address, granted or refused', async ({ page }) => {
+    const errors = observeProductErrors(page);
+    const told = [];
+    page.on('request', request => {
+      if (new URL(request.url()).origin === WORKER_ORIGIN) told.push({ url: request.url(), referrer: request.headers().referer ?? '' });
+    });
+    await signedOut(page);
+    const repository = await installAnnotationRepository(page, { config: config(), users: communityUsers() });
+    await page.goto(`${deepLink()}&X-Amz-Signature=SECRET%2fkey#view=2`, { waitUntil: 'domcontentloaded' });
+    await dismissWelcome(page);
+    await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+    const left = page.url();
+    const { origin, pathname } = new URL(left);
+    expect(left).toContain('SECRET');
+    /** "Continue with GitHub", and the page it comes back to, its dataset open again. */
+    const throughGitHub = async () => {
+      const entries = await page.evaluate(() => history.length);
+      await (await openSection(page)).getByRole('button', { name: 'Connect repo', exact: true }).click();
+      const modal = page.locator('.community-annotation-dialog:not(.community-annotation-details-dialog)').last();
+      const back = page.waitForEvent('framenavigated', frame => frame === page.mainFrame() && frame.url().includes('cellucid_github_auth'));
+      await modal.getByRole('button', { name: 'Continue with GitHub' }).click();
+      await back;
+      await syncDialogAgain(page);
+      await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+      expect(page.url()).toBe(left);
+      return await page.evaluate(() => history.length) - entries;
+    };
+
+    repository.signInRefusal = 'GitHub error: The user has denied your application access.';
+    // The one entry GitHub's own page adds: the return adds none.
+    expect(await throughGitHub()).toBe(1);
+    await expect(page.locator('.notification-error', { hasText: 'The user has denied your application access.' })).toHaveCount(1);
+    await expect(await openSection(page)).toContainText('Not connected.');
+
+    // Back: the page at the address it was left at, and the sign-in works from there. WebKit loads nothing for it:
+    // to it, two entries of one address with a fragment are one document.
+    await page.evaluate(() => { window.sameDocument = true; });
+    await page.goBack({ waitUntil: 'domcontentloaded' });
+    if (!await page.evaluate(() => window.sameDocument === true)) await dismissWelcome(page);
+    await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+    expect(page.url()).toBe(left);
+    repository.signInRefusal = null;
+    await throughGitHub();
+    await expect(await openSection(page)).toContainText(`@${AUTH_USER.login}`);
+
+    const logins = told.map(({ url }) => new URL(url)).filter(url => url.pathname === '/auth/login');
+    expect(logins).toHaveLength(2);
+    for (const login of logins) {
+      expect([...login.searchParams.keys()]).toEqual(['return_to']);
+      const [site, state] = login.searchParams.get('return_to').split('#');
+      expect(site).toBe(`${origin}${pathname}`);
+      expect(state).toMatch(/^cellucid_github_state=[0-9a-f]{32}$/);
+    }
+    expect(told.filter(({ url, referrer }) => /SECRET|sampleCatalog/.test(decodeURIComponent(url)) || !['', `${origin}/`].includes(referrer))).toEqual([]);
+    // The console holds the refusal, and nothing else went wrong.
+    const said = productErrors(errors);
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain('The user has denied your application access.');
   });
 
   test('signing in on the page, and opening it signed in, take in your own file as GitHub holds it before any Pull: its votes are yours, and nothing is unpublished', async ({ page }) => {
@@ -678,7 +853,7 @@ test.describe('community annotation walk', () => {
     await modal.getByRole('button', { name: 'Continue with GitHub' }).click();
     await back;
     await page.waitForURL(url => !url.href.includes('cellucid_github'));
-    await dismissWelcome(page);
+    await syncDialogAgain(page);
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     const root = await openSection(page);
     await expect(root).toContainText(REPO);
@@ -703,6 +878,7 @@ test.describe('community annotation walk', () => {
     const there = remoteUserFile(repository);
     there.datasets[DATASET].suggestions['cell_type:alpha'].push(suggestion(`${AUTH_USER_KEY}_alpha-2`, 'Alpha (second look)', AUTH_USER.id));
     there.datasets[DATASET].votes[`${AUTH_USER_KEY}_alpha-2`] = 'up';
+    there.datasets[DATASET].votes['ghid_51_alpha-1'] = 'up';
     there.updatedAt = '2026-11-11T10:00:00.000Z';
     repository.put(OWN_FILE, there);
     // Opened again, still signed in (a restored sign-in says nothing): before any Pull, what was published there is theirs here.
@@ -711,6 +887,8 @@ test.describe('community annotation walk', () => {
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     await expect.poll(takenIn).toBe(repository.files.get(OWN_FILE).sha);
     await colorBy(page, 'cell_type');
+    // Beside what the others voted, as the last Pull read it.
+    await expect(page.locator('.legend-item .legend-label').first()).toContainText('3 upvotes, 1 downvote');
     await page.locator('[aria-label="Vote on category alpha"]').click();
     await expect(voteButton(page, 'Alpha (second look)', 'up')).toHaveAttribute('aria-pressed', 'true');
     await expect(voteButton(page, 'Alpha (mine)', 'up')).toHaveAttribute('aria-pressed', 'true');
@@ -748,10 +926,120 @@ test.describe('community annotation walk', () => {
       'ghid_51_alpha-1': 'up', 'ghid_51_beta-1': 'down', 'ghid_77_alpha-2': 'down',
     });
     await expect(root).not.toContainText('changed since your last Pull');
-    await expect(page.locator('.notification-center .notification-message', { hasText: /Pull first|changed since your last Pull/ })).toHaveCount(0);
+    await expect(page.locator('.notification-center .notification', { hasText: /Pull first|changed since your last Pull/ })).toHaveCount(0);
   });
 
-  test('a dropped connection while publishing is never said as not published; a refused sign-in signs out and keeps the work', async ({ page }) => {
+  test('two authors merge and undo: each keeps what they have not published, and takes what the other published', async ({ page }) => {
+    await signedIn(page);
+    const users = communityUsers();
+    users.ghid_88.datasets[DATASET].suggestions['cell_type:alpha'] = [suggestion('ghid_88_alpha-3', 'A cell', 88)];
+    const byOther = id => ({
+      datasetId: DATASET, bucket: 'cell_type:alpha', fromSuggestionId: id, intoSuggestionId: 'ghid_51_alpha-1', by: 'ghid_77', at: AT,
+    });
+    const mergesFile = (...ids) => ({ version: 3, updatedAt: AT, merges: ids.map(byOther) });
+    const repository = await installAnnotationRepository(page, { config: config(), users, mergesDoc: mergesFile('ghid_77_alpha-2') });
+    let root = await openConnected(page);
+    await pull(page);
+    await fillProfile(page);
+    /** The labels of the category alpha as its voting dialog lists them. */
+    const expectLabels = async labels => {
+      if (await page.locator('[aria-label^="Vote on category"]').count() === 0) await colorBy(page, 'cell_type');
+      await page.locator('[aria-label="Vote on category alpha"]').click();
+      const dialog = page.locator('dialog[open]').last();
+      for (const label of ['Alpha cell', 'Alpha (immature)', 'A cell']) {
+        await expect(dialog.locator(`.community-annotation-vote-btn.vote-up[aria-label^="Upvote ${label};"]`)).toHaveCount(labels.includes(label) ? 1 : 0);
+      }
+    };
+
+    // The other author's merge is undone here, which waits to be published, the page opened again too.
+    await expectLabels(['Alpha cell', 'A cell']);
+    await page.getByRole('button', { name: /View merged/ }).click();
+    await page.locator('dialog[open]', { hasText: 'Merged suggestions' }).last().getByRole('button', { name: 'Detach' }).click();
+    await page.getByRole('button', { name: 'Detach', exact: true }).last().click();
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    const waiting = () => root.locator('.community-annotation-pending').getByRole('status');
+    await expect(waiting()).toHaveAccessibleName(/\b1 merge\b/);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    root = await openConnected(page);
+    await expect(waiting()).toHaveAccessibleName(/\b1 merge\b/);
+
+    // Meanwhile the other author published another merge: a Pull takes it in beside the undo.
+    repository.put('annotations/moderation/merges.json', mergesFile('ghid_77_alpha-2', 'ghid_88_alpha-3'));
+    await pull(page);
+    await expect(waiting()).toHaveAccessibleName(/\b1 merge\b/);
+    await expectLabels(['Alpha cell', 'Alpha (immature)']);
+    await page.keyboard.press('Escape');
+    // The person's own file is written first: every redraw until the merges are too says they are not published.
+    await page.evaluate(() => {
+      window.redrawsWithoutRow = 0;
+      new MutationObserver(() => {
+        if (document.querySelector('.community-annotation-pending') === null) window.redrawsWithoutRow += 1;
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    const ownFile = repository.hold();
+    await root.locator('.community-annotation-pending').getByRole('button', { name: 'Publish' }).click();
+    expect((await ownFile.waiting).contentPath).toBe(OWN_FILE);
+    ownFile.release();
+    const merges = repository.hold();
+    expect((await merges.waiting).contentPath).toBe('annotations/moderation/merges.json');
+    await expect(waiting()).toHaveAccessibleName('Not published yet: 1 merge.');
+    expect(await page.evaluate(() => window.redrawsWithoutRow)).toBe(0);
+    merges.release();
+    await expect(root.locator('.community-annotation-pending')).toHaveCount(0);
+    expect(JSON.parse(repository.files.get('annotations/moderation/merges.json').text).merges.map(merge => merge.fromSuggestionId)).toEqual(['ghid_88_alpha-3']);
+
+    // And what the other author undoes is undone here.
+    repository.put('annotations/moderation/merges.json', mergesFile());
+    await pull(page);
+    await expectLabels(['Alpha cell', 'Alpha (immature)', 'A cell']);
+    await expect(root.locator('.community-annotation-pending')).toHaveCount(0);
+  });
+
+  test('GitHub\'s hourly limit reached: the wizard and a Publish say what they wait for and go on by themselves; Cancel keeps the vote', async ({ page }) => {
+    await signedIn(page);
+    const repository = await installAnnotationRepository(page, { config: config(), users: communityUsers(), author: false });
+    await page.goto(deepLink({ repo: false }), { waitUntil: 'domcontentloaded' });
+    await dismissWelcome(page);
+    const root = await openSection(page);
+    const reached = /limits how many requests it answers \(5,000 requests a window\): the next go in/;
+
+    repository.onGet = pathname => pathname === '/' ? undefined : hourlyLimit(6);
+    await root.getByRole('button', { name: 'Connect repo', exact: true }).click();
+    const modal = page.locator('.community-annotation-dialog:not(.community-annotation-details-dialog)').last();
+    await expect(modal).toContainText(reached);
+    repository.onGet = null;
+    await expect(modal).toContainText('1 repo available.');
+    await modal.getByRole('button', { name: 'Next', exact: true }).click();
+    await modal.getByRole('button', { name: new RegExp(`^${REPO}`) }).click();
+    await modal.getByRole('button', { name: 'Connect', exact: true }).click();
+    await expect(root).toContainText(REPO);
+    await fillProfile(page);
+    await colorBy(page, 'cell_type');
+    await page.locator('[aria-label="Vote on category alpha"]').click();
+    await voteButton(page, 'Alpha cell', 'up').click();
+    await page.keyboard.press('Escape');
+
+    repository.onMutation = () => hourlyLimit(8);
+    const pending = root.locator('.community-annotation-pending');
+    const card = page.locator('.notification-center .notification', { hasText: 'Publish your annotations' });
+    await pending.getByRole('button', { name: 'Publish' }).click();
+    await expect(card).toContainText('Waiting');
+    await card.getByRole('button', { name: /^About this job/ }).click();
+    await expect(page.locator('.info-tooltip', { hasText: reached })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await card.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(card).toContainText('Publish canceled; your changes stay in this browser.');
+    await expect(pending).toContainText('2 changes not published');
+    expect(remoteUserFile(repository)).toBeNull();
+
+    repository.onMutation = null;
+    await pending.getByRole('button', { name: 'Publish' }).click();
+    await expect(pending).toHaveCount(0);
+    expect(remoteUserFile(repository).datasets[DATASET].votes).toEqual({ 'ghid_51_alpha-1': 'up' });
+  });
+
+  test('a dropped connection while publishing is never said as not published; GitHub out of reach is said on one card, which the Pull that works takes back; a refused sign-in signs out and keeps the work', async ({ page }) => {
     await signedIn(page);
     const repository = await installAnnotationRepository(page, { config: config(), users: communityUsers() });
     const root = await openConnected(page);
@@ -771,13 +1059,33 @@ test.describe('community annotation walk', () => {
     await modal.getByRole('button', { name: 'Close' }).first().click();
     await expect(root).toContainText(REPO);
 
+    // GitHub out of reach, for one Pull and the next.
+    repository.onMutation = null;
+    const errorCards = page.locator('.notification-error:not(.notification-exit)');
+    const before = await errorCards.count();
+    let refused = 0;
+    const unreached = route => { refused += 1; return route.abort(); };
+    await page.route(`${WORKER_ORIGIN}/**`, unreached);
+    modal = await syncModal(page);
+    for (let asked = 0; asked < 2; asked += 1) {
+      const until = refused;
+      await modal.getByRole('button', { name: /Pull/ }).first().click();
+      await expect.poll(() => refused).toBeGreaterThan(until);
+      await expect(modal).not.toContainText('Pulling latest annotations…');
+      expect(await errorCards.count()).toBe(before + 1);
+    }
+    await page.unroute(`${WORKER_ORIGIN}/**`, unreached);
+    await modal.getByRole('button', { name: 'Close' }).first().click();
+    await pull(page);
+    await expect(errorCards).toHaveCount(before);
+
     // GitHub refuses the sign-in (it expired), the operation id echoed as the Worker does.
     repository.onMutation = () => ({ status: 401, body: { error: 'Bad credentials' } });
     modal = await syncModal(page);
     await modal.getByRole('button', { name: 'Publish', exact: true }).click();
     await expect(root).toContainText('Your GitHub sign-in expired or was revoked');
     // Said once, in its own words: no raw "GitHub PUT … failed with HTTP 401" card beside it.
-    const messages = page.locator('.notification-center .notification-message');
+    const messages = page.locator('.notification-center .notification');
     await expect(messages.filter({ hasText: 'Your GitHub sign-in expired or was revoked' })).toHaveCount(1);
     await expect(messages.filter({ hasText: /HTTP 401/ })).toHaveCount(0);
     // Signed out here; the repository stays connected for this GitHub user and the vote stays.

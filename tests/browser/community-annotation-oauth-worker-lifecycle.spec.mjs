@@ -8,7 +8,7 @@ import {
   test,
 } from './helpers/test.mjs';
 
-import worker from '../../assets/js/app/community-annotations/_worker-code.js';
+import worker from '../../annotation-worker/worker.js';
 import {
   parseExactJson,
 } from '../../assets/js/app/community-annotations/wire-contract.js';

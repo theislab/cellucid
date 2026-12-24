@@ -36,8 +36,8 @@ import { exampleGraph, patternBuffers, patternShapeOf } from './graph-input.js';
 import { exampleIndex } from './nhood-counts.js';
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'nhood-spread': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'nhood-spread': ${words}`), { code });
 }
 
 export const NHOOD_SPREAD = defineProgram({
@@ -46,13 +46,13 @@ export const NHOOD_SPREAD = defineProgram({
 
   shape(params, lengths) {
     const { alpha, flag } = params;
-    if (!(alpha > 0 && alpha <= 1)) refuse(`alpha is ${String(alpha)}, not a false discovery rate over 0 and at most 1.`);
-    if (typeof flag !== 'boolean') refuse(`flag is ${String(flag)}, not true or false.`);
+    if (!(alpha > 0 && alpha <= 1)) refuse('nhood-spread-alpha', `alpha is ${String(alpha)}, not a false discovery rate over 0 and at most 1.`);
+    if (typeof flag !== 'boolean') refuse('nhood-spread-flag', `flag is ${String(flag)}, not true or false.`);
     const { n, entriesMost } = patternShapeOf('nhood-spread', lengths);
-    if (lengths.nhoodOf !== n) refuse(`nhoodOf holds ${formatCountOf(lengths.nhoodOf ?? 0, 'neighbourhood')}, not one for each of the graph's ${formatCountOf(n, 'cell')}.`);
-    if (lengths.nhoods !== 1) refuse(`nhoods holds ${formatCountOf(lengths.nhoods ?? 0, 'number')}, not the one count of the neighbourhoods.`);
+    if (lengths.nhoodOf !== n) refuse('nhood-spread-nhood-of-length', `nhoodOf holds ${formatCountOf(lengths.nhoodOf ?? 0, 'neighbourhood')}, not one for each of the graph's ${formatCountOf(n, 'cell')}.`);
+    if (lengths.nhoods !== 1) refuse('nhood-spread-nhoods-length', `nhoods holds ${formatCountOf(lengths.nhoods ?? 0, 'number')}, not the one count of the neighbourhoods.`);
     const m = lengths.logFC;
-    if (lengths.spatialFdr !== m) refuse(`spatialFdr holds ${formatCountOf(lengths.spatialFdr ?? 0, 'value')}, not one for each of the ${formatCountOf(m, 'neighbourhood')} of logFC.`);
+    if (lengths.spatialFdr !== m) refuse('nhood-spread-spatial-fdr-length', `spatialFdr holds ${formatCountOf(lengths.spatialFdr ?? 0, 'value')}, not one for each of the ${formatCountOf(m, 'neighbourhood')} of logFC.`);
     return { n, entriesMost, m, flag: flag ? 1 : 0, grains: grainsOf(n) };
   },
 

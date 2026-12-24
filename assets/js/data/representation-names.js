@@ -2,7 +2,7 @@
  * Short, readable names for representations (the embeddings a view can
  * show), for pickers, view rows, badges and toasts.
  *
- * A name that is an array key ("X_umap_3d", "X_draw_graph_fa", "X_pca[0,2]") is turned into a
+ * A name that is an array key ("X_umap_3d", "X_Scanpy UMAP", "X_pca[0,2]") is turned into a
  * short name: the `X_` prefix and a dimension suffix go (the dimension is
  * shown beside the name), the usual method names are spelled the usual way,
  * and a column selection of a wider array is shown as 1-based components
@@ -42,6 +42,11 @@ const KNOWN_TOKENS = Object.freeze({
 const DRAW_GRAPH = /^draw_graph_(fa|fr)$/i;
 const IDENTIFIER = /^[A-Za-z0-9_.:\-]+(\[[0-9,]+\])?$/;
 const DIMENSION_TOKEN = /^[123]d$/i;
+
+/** Whether a layout's label is an array key (the array's own, or text spelled as one), not a name a person gave. */
+function isArrayKey({ label, provenance }) {
+  return IDENTIFIER.test(label) || label.replace(/\[[0-9,]+\]$/, '') === provenance?.key;
+}
 
 /** The short name of a key without its namespace or a column selection. */
 function bareKeyName(key) {
@@ -92,8 +97,8 @@ function qualifierOf(key, arrays) {
  */
 export function representationName(layout, { arrays = [] } = {}) {
   const label = String(layout.label);
-  if (!IDENTIFIER.test(label)) return label;
   const provenance = layout.provenance;
+  if (!isArrayKey({ label, provenance })) return label;
   const key = (provenance?.key ?? label).replace(/\[[0-9,]+\]$/, '');
   const qualifier = qualifierOf(key, arrays);
   let name = bareKeyName(obsmNamespace(key).local);
@@ -109,8 +114,48 @@ export function representationName(layout, { arrays = [] } = {}) {
 }
 
 /**
+ * What a representation is a map of: the same for `X_umap_2d`, `X_umap_3d`
+ * and `X_umap`, and for the first two and the first three columns of one
+ * array; another for another method's array, or another modality's. A layout
+ * without a key (the in-memory benchmark scene's) is named by itself.
+ *
+ * @param {{name: string, ref: {key: string}|null}} representation
+ * @returns {string}
+ */
+function mapNameOf({ name, ref }) {
+  if (ref === null || ref === undefined) return name;
+  const { prefix, local } = obsmNamespace(ref.key);
+  return prefix === '' ? bareKeyName(local) : `${bareKeyName(local)} (${prefix.slice(0, -1)})`;
+}
+
+/**
+ * The maps among `representations` that are on in 2D and in 3D, each with its
+ * two: of several arrays that are the same map in one dimension (`X_umap_2d`
+ * beside an older `X_umap`), the dimension's default, else the first; the
+ * others are maps of their own, and so is a selection that skips a column
+ * (`PCA 1,3`), whose name says more than its dimension. `text` names the map without a dimension: the
+ * name its two share, or what they are a map of where a key or its columns
+ * tell them apart ("UMAP" for `UMAP (X_umap_2d)` and `UMAP`).
+ *
+ * @template {{name: string, dimension: number, isDefault: boolean, ref: {key: string, columns?: readonly number[]|null}|null}} R
+ * @param {readonly R[]} representations
+ * @returns {{text: string, flat: R, deep: R}[]}
+ */
+export function mapsInTwoDimensions(representations) {
+  const leading = representations.filter(item => (item.ref?.columns ?? []).every((column, index) => column === index));
+  return [...new Set(leading.map(mapNameOf))].flatMap(map => {
+    const [flat, deep] = [2, 3].map(dimension => {
+      const own = leading.filter(item => item.dimension === dimension && mapNameOf(item) === map);
+      return own.find(item => item.isDefault) ?? own[0];
+    });
+    if (flat === undefined || deep === undefined) return [];
+    return [{ text: flat.name === deep.name ? flat.name : map, flat, deep }];
+  });
+}
+
+/**
  * The text a representation is shown by wherever a person picks or reads
- * one (the **View N shows** picker, the vector-field block): its short name
+ * one (the menu of the line **Map**, the vector-field block): its short name
  * and its dimension ("UMAP · 2D", "PCA 1,3 · 2D").
  *
  * @param {{name: string, dimension: number}} representation
@@ -118,4 +163,35 @@ export function representationName(layout, { arrays = [] } = {}) {
  */
 export function representationOptionText(representation) {
   return `${representation.name} · ${representation.dimension}D`;
+}
+
+/**
+ * A component's name where the method has its own (scanpy's axis names):
+ * principal components are "PC", diffusion components "DC".
+ */
+const COMPONENT_STEMS = Object.freeze({ PCA: 'PC', 'Diffusion map': 'DC' });
+
+/**
+ * The names of the components a layout shows, one per dimension, as a
+ * figure titles its axes: "UMAP 1", "UMAP 2"; "PC 1", "PC 3" for columns 0
+ * and 2 of `X_pca`. The method's name without the dataset's qualifier (the
+ * panel's title names the representation), and the columns' 1-based
+ * numbers. A layout named by a person (not an array key) numbers its own
+ * name ("Tissue 1").
+ *
+ * @param {{label: string, dimension: number, provenance: {key: string, columns: readonly number[]|null}|null}} layout
+ * @returns {string[]}
+ */
+export function representationComponentNames(layout) {
+  const label = String(layout.label);
+  const dimension = layout.dimension;
+  const bracketed = /\[([0-9,]+)\]$/.exec(label);
+  const columns = layout.provenance?.columns
+    ?? (bracketed === null ? null : bracketed[1].split(',').map(Number))
+    ?? Array.from({ length: dimension }, (_, index) => index);
+  if (!isArrayKey({ label, provenance: layout.provenance })) return columns.map(column => `${label} ${column + 1}`);
+  const key = (layout.provenance?.key ?? label).replace(/\[[0-9,]+\]$/, '');
+  const name = bareKeyName(obsmNamespace(key).local);
+  const stem = COMPONENT_STEMS[name] ?? name;
+  return columns.map(column => `${stem} ${column + 1}`);
 }

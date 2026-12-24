@@ -15,12 +15,21 @@
  *   `mglmLevenberg`): from the one-group fit, the damping 1e-6 of the
  *   information's largest diagonal entry, raised tenfold while a step
  *   would raise the deviance and cut tenfold after each step taken, until
- *   a step lowers the deviance by less than 1e-6 (edgeR's `tol`), at most
- *   200 steps. That rule is edgeR's, measured against its iteration
- *   counts: its coefficients are as near the maximum as the rule leaves
- *   them (about 1e-5), and a coefficient the data push to −∞ (a group of
- *   samples whose counts are all 0 under a design that is no one-way
- *   layout) stops where its fitted values are near 1e-7, as edgeR's do.
+ *   a step's product with the score it was solved from, the fall of the
+ *   deviance it foretells, is under 1e-6 (edgeR's `tol`), at most 200
+ *   steps. That rule is edgeR's, measured against its iteration counts.
+ *   Its coefficients are as near the maximum as the rule leaves them
+ *   (a log2 fold change within 4e-4), and the same whichever order
+ *   the samples or the columns stand in: neither the steps nor the rule
+ *   depend on how the design is written, the damping aside. A coefficient
+ *   the data push to −∞ (samples whose counts are all 0) stops where its
+ *   fitted values are near 1e-7.
+ * - **The fitted zeros** of a row are the samples whose count and fitted
+ *   mean are both 0 (under 1e-4): they say nothing of the dispersion, so
+ *   edgeR leaves them out of the residual degrees of freedom
+ *   (`nbResidualDfZeros`) and of the likelihood a dispersion is estimated
+ *   from (`nbWithoutFittedZeros`; Lun & Smyth 2017, Stat Appl Genet Mol
+ *   Biol 16:83).
  * - **The deviance** is the sum of the unit deviances
  *   `2[y·ln(y/μ) − (y + 1/φ)·ln((1 + φy)/(1 + φμ))]` (`2·ln(1 + φμ)/φ` at
  *   y = 0; Poisson's at φ = 0), each written with `log1p` so neither a small
@@ -29,8 +38,16 @@
  *   `adjustedProfileLik`) is the negative-binomial log-likelihood at the fit
  *   less half the log-determinant of `XᵀWX`, `Wⱼ = μⱼ/(1 + φμⱼ)`, the
  *   determinant the product of its LDLᵀ pivots, a pivot under 1e-20 taken as
- *   1e-20 (a fitted group of zeros leaves the matrix singular; edgeR's
- *   value there).
+ *   1e-20 (edgeR's value for a singular matrix).
+ *
+ * A design with a term for each donor is nearly all zeros: a sample has a
+ * value in the columns of its own donor and in the few every sample has.
+ * Each sum over a sample's columns goes over those it has a value in, and
+ * each LDLᵀ over the entries its factor has, with the columns in the order
+ * that leaves it the most zeros (`orderInto`): the time of a fit follows
+ * the samples, not the cube of the donors. A design whose factor has no
+ * zeros keeps its columns' order, and a product with a zero left out
+ * changes no bit of a sum.
  *
  * The design is prepared once (`nbDesignInto`) into a region of an array
  * the caller hands, which the fits then only read (so workers may share
@@ -42,7 +59,7 @@
 
 import { exp, log, log1p } from '../det-math.js';
 import { gammaLn, gammaLnRatio } from '../special.js';
-import { designRank, designRankLength, designRankMatrixAt } from './limma.js';
+import { designRank, designRankColumnsAt, designRankLength, designRankMatrixAt } from './limma.js';
 
 // ============================================================================
 // The design, prepared once
@@ -50,22 +67,31 @@ import { designRank, designRankLength, designRankMatrixAt } from './limma.js';
 
 /*
  * A design's region, at `d`: the samples, the columns, the groups of its
- * one-way layout (−1: none), the column whose coefficient a fit answers;
- * then each sample's group, the answered coefficient's row of the inverse
- * of the groups' design rows (one value a group), and the design itself
- * (samples × columns, row-major).
+ * one-way layout (−1: none), how many of its last columns' coefficients are
+ * answered; then each sample's group, the design itself (samples × columns,
+ * row-major), the answered coefficients' rows of the inverse of the groups'
+ * design rows (one value a group), and each column's place in the order the
+ * fit takes them in, by which the design is stored (a one-way layout: as
+ * given). After them its zeros are told by two lists of lists: of each
+ * sample, the places it has a value in; of each place, the later ones its
+ * column of the LDLᵀ factor of XᵀWX has a value in. A list of lists is where
+ * each one ends (from 0), then their entries.
  */
 const D_SAMPLES = 0;
 const D_COLUMNS = 1;
 const D_GROUPS = 2;
-const D_COEFFICIENT = 3;
+const D_ANSWERED = 3;
 const D_HEADER = 4;
 const dGroupOfAt = d => d + D_HEADER;
-const dInverseAt = (d, samples) => d + D_HEADER + samples;
-const dDesignAt = (d, samples, columns) => d + D_HEADER + samples + columns;
+const dDesignAt = (d, samples) => d + D_HEADER + samples;
+const dInverseAt = (d, samples, columns) => d + D_HEADER + samples + samples * columns;
+const dPlaceAt = (dw, d) => dInverseAt(d, dw[d + D_SAMPLES], dw[d + D_COLUMNS]) + dw[d + D_ANSWERED] * dw[d + D_COLUMNS];
+const dValuesAt = (dw, d) => dPlaceAt(dw, d) + dw[d + D_COLUMNS];
+const dFactorAt = (dw, d) => dValuesAt(dw, d) + dw[d + D_SAMPLES] + dw[d + D_SAMPLES] * dw[d + D_COLUMNS];
 
-/** The values of a design's region for `samples` samples and `columns` columns. */
-export const nbDesignLength = (samples, columns) => D_HEADER + samples + columns + samples * columns;
+/** The values of a design's region for `samples` samples and `columns` columns, the coefficients of its last `answered` answered. */
+export const nbDesignLength = (samples, columns, answered = 0) => D_HEADER + samples + samples * columns + answered * columns
+  + columns + samples + samples * columns + columns + (columns * (columns - 1)) / 2;
 
 /**
  * The values of scratch a fit, its adjusted profile likelihood, a design's preparation or the rank of a design's
@@ -79,26 +105,28 @@ export const nbScratchLength = (samples, columns) => Math.max(
  * A design's region at `d` of `work`, from `design` (samples × columns,
  * row-major, full column rank): its one-way layout when it is one (each
  * sample's group, the distinct rows in the order they first occur) and the
- * row of the inverse of the groups' rows that gives coefficient
- * `coefficient` from the groups' log rates.
+ * rows of the inverse of the groups' rows that give its last `answered`
+ * coefficients from the groups' log rates.
  *
  * @param {ArrayLike<number>} design - At `designAt`
  * @param {number} designAt
  * @param {number} samples
  * @param {number} columns
- * @param {number} coefficient - The column whose coefficient a fit answers (−1: none)
+ * @param {number} answered - How many of the last columns' coefficients `nbCoefficient` answers of a fit
  * @param {Float64Array} dw - Receives the region
- * @param {number} d - Where the region begins (`nbDesignLength` values)
+ * @param {number} d - Where the region begins (`nbDesignLength(samples, columns, answered)` values)
  * @param {Float64Array} sw - The scratch
  * @param {number} scratch - Where `nbScratchLength` values of scratch begin
  * @returns {boolean} Whether the design is a one-way layout
  */
-export function nbDesignInto(design, designAt, samples, columns, coefficient, dw, d, sw, scratch) {
+export function nbDesignInto(design, designAt, samples, columns, answered, dw, d, sw, scratch) {
   dw[d + D_SAMPLES] = samples;
   dw[d + D_COLUMNS] = columns;
-  dw[d + D_COEFFICIENT] = coefficient;
+  dw[d + D_ANSWERED] = answered;
+  const place = dPlaceAt(dw, d);
+  for (let k = 0; k < columns; k++) dw[place + k] = k;
   const groupOf = dGroupOfAt(d);
-  const copy = dDesignAt(d, samples, columns);
+  const copy = dDesignAt(d, samples);
   for (let i = 0; i < samples * columns; i++) dw[copy + i] = design[designAt + i];
   // Each sample's group: the first earlier sample with the same row, else a new group.
   let groups = 0;
@@ -124,14 +152,28 @@ export function nbDesignInto(design, designAt, samples, columns, coefficient, dw
   }
   const oneWay = groups === columns;
   dw[d + D_GROUPS] = oneWay ? groups : -1;
-  if (!oneWay || coefficient < 0) return oneWay;
-  // The inverse of the groups' rows (G × G), by Gauss–Jordan with partial pivoting; its row `coefficient` kept.
-  const p = columns;
-  const m = firstOf + p;
+  if (!oneWay) orderInto(design, designAt, dw, d, sw, scratch);
+  else {
+    if (answered > 0) inverseInto(dw, d, sw, firstOf, firstOf + columns);
+    zerosInto(design, designAt, dw, d, sw, scratch);
+  }
+  return oneWay;
+}
+
+/**
+ * The inverse of a one-way layout's rows (G × G; `firstOf`: the first sample
+ * of each group), by Gauss–Jordan with partial pivoting at `m`; its rows of
+ * the coefficients answered kept.
+ */
+function inverseInto(dw, d, sw, firstOf, m) {
+  const samples = dw[d + D_SAMPLES];
+  const p = dw[d + D_COLUMNS];
+  const answered = dw[d + D_ANSWERED];
+  const copy = dDesignAt(d, samples);
   const inverse = m + p * p;
   for (let g = 0; g < p; g++) {
     for (let k = 0; k < p; k++) {
-      sw[m + g * p + k] = dw[copy + sw[firstOf + g] * columns + k];
+      sw[m + g * p + k] = dw[copy + sw[firstOf + g] * p + k];
       sw[inverse + g * p + k] = g === k ? 1 : 0;
     }
   }
@@ -163,9 +205,105 @@ export function nbDesignInto(design, designAt, samples, columns, coefficient, dw
       }
     }
   }
-  // β = M⁻¹·η (η the groups' log rates, M the groups' rows): the coefficient is row `coefficient` of M⁻¹ dotted with η.
-  for (let g = 0; g < p; g++) dw[dInverseAt(d, samples) + g] = sw[inverse + coefficient * p + g];
-  return true;
+  // β = M⁻¹·η (η the groups' log rates, M the groups' rows): a coefficient is its row of M⁻¹ dotted with η.
+  const rows = dInverseAt(d, samples, p);
+  for (let c = 0; c < answered; c++) for (let g = 0; g < p; g++) dw[rows + c * p + g] = sw[inverse + (p - answered + c) * p + g];
+}
+
+/**
+ * The order a design's columns are taken in, and the design with its zeros
+ * told in that order: the columns with the fewest values first, which leaves
+ * a donor's columns the only ones its own fill, unless the factor then has no
+ * zero, where the order given is kept.
+ */
+function orderInto(design, designAt, dw, d, sw, scratch) {
+  const samples = dw[d + D_SAMPLES];
+  const p = dw[d + D_COLUMNS];
+  const place = dPlaceAt(dw, d);
+  const held = scratch;
+  const order = held + p;
+  for (let k = 0; k < p; k++) {
+    let count = 0;
+    for (let s = 0; s < samples; s++) if (design[designAt + s * p + k] !== 0) count += 1;
+    let at = k;
+    for (; at > 0 && sw[held + sw[order + at - 1]] > count; at--) sw[order + at] = sw[order + at - 1];
+    sw[held + k] = count;
+    sw[order + at] = k;
+  }
+  for (let at = 0; at < p; at++) dw[place + sw[order + at]] = at;
+  if (zerosInto(design, designAt, dw, d, sw, scratch) === (p * (p - 1)) / 2) {
+    for (let k = 0; k < p; k++) dw[place + k] = k;
+    zerosInto(design, designAt, dw, d, sw, scratch);
+  }
+}
+
+/** The design in the order of its columns' places, the places each sample has a value in and those of the factor. Answers how many the factor has below its diagonal. */
+function zerosInto(design, designAt, dw, d, sw, scratch) {
+  const samples = dw[d + D_SAMPLES];
+  const p = dw[d + D_COLUMNS];
+  const copy = dDesignAt(d, samples);
+  const place = dPlaceAt(dw, d);
+  const valueEnd = dValuesAt(dw, d);
+  const values = valueEnd + samples;
+  /** Whether the factor has a value there: p × p. */
+  const filled = scratch;
+  for (let i = 0; i < p * p; i++) sw[filled + i] = 0;
+  let count = 0;
+  for (let s = 0; s < samples; s++) {
+    for (let k = 0; k < p; k++) dw[copy + s * p + dw[place + k]] = design[designAt + s * p + k];
+    const from = count;
+    for (let j = 0; j < p; j++) {
+      if (dw[copy + s * p + j] === 0) continue;
+      dw[values + count++] = j;
+      for (let i = from; i < count; i++) sw[filled + j * p + dw[values + i]] = 1;
+    }
+    dw[valueEnd + s] = count;
+  }
+  const factorEnd = dFactorAt(dw, d);
+  const factor = factorEnd + p;
+  count = 0;
+  for (let k = 0; k < p; k++) {
+    const from = count;
+    for (let i = k + 1; i < p; i++) {
+      if (sw[filled + i * p + k] === 0) continue;
+      dw[factor + count++] = i;
+      for (let j = from; j < count; j++) sw[filled + i * p + dw[factor + j]] = 1;
+    }
+    dw[factorEnd + k] = count;
+  }
+  return count;
+}
+
+// ============================================================================
+// Sums over the columns a sample has a value in, and LDLᵀ over the entries of
+// its factor: p × p matrices, row-major, their lower triangle
+// ============================================================================
+
+/** The matrix at `a` set to 0 where the factor may have a value: its places' lists end at `factorEnd`. */
+function clearInformation(dw, factorEnd, p, sw, a) {
+  for (let k = 0, at = 0; k < p; k++) {
+    sw[a + k * p + k] = 0;
+    for (const end = dw[factorEnd + k]; at < end; at++) sw[a + dw[factorEnd + p + at] * p + k] = 0;
+  }
+}
+
+/** Adds `weight · xₛxₛᵀ` to the matrix at `a`, of the sample whose row of the design is at `row` and whose places are listed from `from` to `to`. */
+function addInformation(dw, row, from, to, weight, sw, a, p) {
+  for (let j = from; j < to; j++) {
+    const at = dw[j];
+    const weighted = dw[row + at] * weight;
+    for (let k = from; k <= j; k++) sw[a + at * p + dw[k]] += weighted * dw[row + dw[k]];
+  }
+}
+
+/** Takes from what is right of column `k` of the matrix at `a` what the column and its pivot leave there, and divides the column by the pivot; its places are listed from `from` to `to`. */
+function eliminate(dw, from, to, sw, a, p, k, pivot) {
+  for (let i = from; i < to; i++) sw[a + dw[i] * p + k] /= pivot;
+  for (let i = from; i < to; i++) {
+    const row = a + dw[i] * p;
+    const own = sw[row + k];
+    for (let j = from; j <= i; j++) sw[row + dw[j]] -= own * sw[a + dw[j] * p + k] * pivot;
+  }
 }
 
 // ============================================================================
@@ -224,15 +362,15 @@ export function nbOneGroupLogRate(y, yAt, libraries, libraryAt, samples, dispers
 // The fit of a design
 // ============================================================================
 
-/** edgeR's `maxit` and `tol` of `mglmLevenberg`: a fit stops once a step lowers the deviance by less than 1e-6. */
+/** edgeR's `maxit` and `tol` of `mglmLevenberg`: a fit stops once its step times the score is under 1e-6. */
 const LEVENBERG_STEPS = 200;
 const LEVENBERG_TOLERANCE = 1e-6;
 
 /**
  * The maximum-likelihood fit of one row at `dispersion`: the fitted means
- * into `mu` (at `muAt`), the answered coefficient (the design's
- * `coefficient`; NaN where none, −∞/∞ where a group with no count drives
- * it) returned.
+ * into `mu` (at `muAt`), and into the scratch what `nbCoefficient` answers
+ * of it and the row's next fit may start from (the first `columns` values:
+ * a one-way layout's log rates by group, or the coefficients).
  *
  * @param {ArrayLike<number>} y - Counts at `yAt`, by sample (not negative)
  * @param {number} yAt
@@ -247,33 +385,58 @@ const LEVENBERG_TOLERANCE = 1e-6;
  * @param {number} scratch - `nbScratchLength` values
  * @param {Float64Array} mu
  * @param {number} muAt
- * @returns {number}
+ * @param {boolean} [resumed] - Start from the coefficients the scratch holds: those of this row's fit before, at
+ *   another dispersion (a one-way layout's groups start from their pooled rates either way)
  */
-export function nbFit(y, yAt, libraries, libraryAt, offsets, offsetAt, dispersion, dw, d, sw, scratch, mu, muAt) {
+export function nbFit(y, yAt, libraries, libraryAt, offsets, offsetAt, dispersion, dw, d, sw, scratch, mu, muAt, resumed = false) {
   const samples = dw[d + D_SAMPLES];
   const columns = dw[d + D_COLUMNS];
   const groups = dw[d + D_GROUPS];
-  const coefficient = dw[d + D_COEFFICIENT];
   if (groups >= 0) {
     const groupOf = dGroupOfAt(d);
-    const inverse = dInverseAt(d, samples);
-    let answer = 0;
     for (let g = 0; g < groups; g++) {
       const beta = nbOneGroupLogRate(y, yAt, libraries, libraryAt, samples, dispersion, dw, groupOf, g);
       const rate = beta === -Infinity ? 0 : exp(beta);
       for (let s = 0; s < samples; s++) if (dw[groupOf + s] === g) mu[muAt + s] = rate * libraries[libraryAt + s];
-      if (coefficient >= 0 && dw[inverse + g] !== 0) answer += dw[inverse + g] * beta;
+      sw[scratch + g] = beta;
     }
-    return coefficient >= 0 ? answer : NaN;
+    return;
   }
-  return levenbergFit(y, yAt, libraries, libraryAt, offsets, offsetAt, dispersion, dw, d, sw, scratch, mu, muAt, samples, columns, coefficient);
+  levenbergFit(y, yAt, libraries, libraryAt, offsets, offsetAt, dispersion, dw, d, sw, scratch, mu, muAt, samples, columns, resumed);
 }
 
-/** The fitted means of the coefficients at `beta` into `mu`. */
-function meansOf(dw, design, sw, beta, offsets, offsetAt, samples, columns, mu, muAt) {
-  for (let s = 0; s < samples; s++) {
+/**
+ * One of the coefficients a design answers, of the fit the scratch holds:
+ * the natural logarithm of its effect. −∞ or ∞ where a group with no count
+ * drives it; NaN where the row has no count at all.
+ *
+ * @param {Float64Array} dw - Holds the design's region at `d`
+ * @param {number} d
+ * @param {Float64Array} sw - Holds the scratch of the row's `nbFit` at `scratch`
+ * @param {number} scratch
+ * @param {number} place - Its place among those answered, the design's last columns
+ * @returns {number}
+ */
+export function nbCoefficient(dw, d, sw, scratch, place) {
+  const columns = dw[d + D_COLUMNS];
+  if (dw[d + D_GROUPS] < 0) return sw[scratch + dw[dPlaceAt(dw, d) + columns - dw[d + D_ANSWERED] + place]];
+  const inverse = dInverseAt(d, dw[d + D_SAMPLES], columns) + place * columns;
+  let answer = 0;
+  for (let g = 0; g < columns; g++) if (dw[inverse + g] !== 0) answer += dw[inverse + g] * sw[scratch + g];
+  return answer;
+}
+
+/** The fitted means of the coefficients at `beta`, by the columns' places, into `mu`. */
+function meansOf(dw, d, sw, beta, offsets, offsetAt, mu, muAt) {
+  const samples = dw[d + D_SAMPLES];
+  const p = dw[d + D_COLUMNS];
+  const design = dDesignAt(d, samples);
+  const valueEnd = dValuesAt(dw, d);
+  const values = valueEnd + samples;
+  for (let s = 0, at = values; s < samples; s++) {
+    const row = design + s * p;
     let eta = offsets[offsetAt + s];
-    for (let k = 0; k < columns; k++) eta += dw[design + s * columns + k] * sw[beta + k];
+    for (const to = values + dw[valueEnd + s]; at < to; at++) eta += dw[row + dw[at]] * sw[beta + dw[at]];
     mu[muAt + s] = exp(eta);
   }
 }
@@ -282,11 +445,16 @@ function meansOf(dw, design, sw, beta, offsets, offsetAt, samples, columns, mu, 
  * Fisher scoring with Levenberg's damping: each step solves
  * `(XᵀWX + λI)·δ = Xᵀ(y − μ)/(1 + φμ)`, λ cut tenfold after a step that
  * lowers the deviance and raised tenfold (the step retried) after one that
- * does not.
+ * does not; the last step is the first whose product with that right side
+ * is under the tolerance.
  */
-function levenbergFit(y, yAt, libraries, libraryAt, offsets, offsetAt, dispersion, dw, d, sw, scratch, mu, muAt, samples, columns, coefficient) {
+function levenbergFit(y, yAt, libraries, libraryAt, offsets, offsetAt, dispersion, dw, d, sw, scratch, mu, muAt, samples, columns, resumed) {
   const p = columns;
-  const design = dDesignAt(d, samples, columns);
+  const design = dDesignAt(d, samples);
+  const valueEnd = dValuesAt(dw, d);
+  const values = valueEnd + samples;
+  const factorEnd = dFactorAt(dw, d);
+  const factor = factorEnd + p;
   const beta = scratch;
   const trial = beta + p;
   const score = trial + p;
@@ -298,41 +466,39 @@ function levenbergFit(y, yAt, libraries, libraryAt, offsets, offsetAt, dispersio
   for (let s = 0; s < samples; s++) sumY += y[yAt + s];
   if (sumY === 0) {
     for (let s = 0; s < samples; s++) mu[muAt + s] = 0;
-    return NaN;
+    for (let j = 0; j < p; j++) sw[beta + j] = NaN;
+    return;
   }
-  // From the one-group fit: the least-squares coefficients of its constant log rate.
-  const start = nbOneGroupLogRate(y, yAt, libraries, libraryAt, samples, dispersion, null, 0, 0);
-  for (let j = 0; j < p; j++) {
-    let right = 0;
-    for (let s = 0; s < samples; s++) right += dw[design + s * p + j] * start;
-    sw[score + j] = right;
-    for (let k = 0; k < p; k++) {
-      let sum = 0;
-      for (let s = 0; s < samples; s++) sum += dw[design + s * p + j] * dw[design + s * p + k];
-      sw[system + j * p + k] = sum;
+  if (!resumed) {
+    // From the one-group fit: the least-squares coefficients of its constant log rate.
+    const start = nbOneGroupLogRate(y, yAt, libraries, libraryAt, samples, dispersion, null, 0, 0);
+    for (let j = 0; j < p; j++) sw[score + j] = 0;
+    clearInformation(dw, factorEnd, p, sw, system);
+    for (let s = 0, from = values; s < samples; s++) {
+      const row = design + s * p;
+      const to = values + dw[valueEnd + s];
+      for (let at = from; at < to; at++) sw[score + dw[at]] += dw[row + dw[at]] * start;
+      addInformation(dw, row, from, to, 1, sw, system, p);
+      from = to;
     }
+    solveSymmetric(dw, d, sw, system, score, beta);
   }
-  solveSymmetric(sw, system, score, beta, p);
-  meansOf(dw, design, sw, beta, offsets, offsetAt, samples, p, mu, muAt);
+  meansOf(dw, d, sw, beta, offsets, offsetAt, mu, muAt);
   let deviance = nbDeviance(y, yAt, mu, muAt, samples, dispersion);
   let lambda = -1;
   for (let iteration = 0; iteration < LEVENBERG_STEPS; iteration++) {
-    for (let j = 0; j < p; j++) {
-      sw[score + j] = 0;
-      for (let k = 0; k < p; k++) sw[information + j * p + k] = 0;
-    }
-    for (let s = 0; s < samples; s++) {
+    for (let j = 0; j < p; j++) sw[score + j] = 0;
+    clearInformation(dw, factorEnd, p, sw, information);
+    for (let s = 0, from = values; s < samples; s++) {
       const m = mu[muAt + s];
       const denominator = 1 + dispersion * m;
       const residual = (y[yAt + s] - m) / denominator;
-      const weight = m / denominator;
-      for (let j = 0; j < p; j++) {
-        const xj = dw[design + s * p + j];
-        sw[score + j] += xj * residual;
-        for (let k = 0; k <= j; k++) sw[information + j * p + k] += xj * weight * dw[design + s * p + k];
-      }
+      const row = design + s * p;
+      const to = values + dw[valueEnd + s];
+      for (let at = from; at < to; at++) sw[score + dw[at]] += dw[row + dw[at]] * residual;
+      addInformation(dw, row, from, to, m / denominator, sw, information, p);
+      from = to;
     }
-    for (let j = 0; j < p; j++) for (let k = 0; k < j; k++) sw[information + k * p + j] = sw[information + j * p + k];
     if (lambda < 0) {
       let diagonal = 0;
       for (let j = 0; j < p; j++) diagonal = Math.max(diagonal, sw[information + j * p + j]);
@@ -341,49 +507,51 @@ function levenbergFit(y, yAt, libraries, libraryAt, offsets, offsetAt, dispersio
     let accepted = false;
     let trialDeviance = deviance;
     while (!accepted) {
-      for (let i = 0; i < p * p; i++) sw[system + i] = sw[information + i];
-      for (let j = 0; j < p; j++) sw[system + j * p + j] += lambda;
-      solveSymmetric(sw, system, score, step, p);
+      for (let j = 0, at = 0; j < p; j++) {
+        sw[system + j * p + j] = sw[information + j * p + j] + lambda;
+        for (const end = dw[factorEnd + j]; at < end; at++) sw[system + dw[factor + at] * p + j] = sw[information + dw[factor + at] * p + j];
+      }
+      solveSymmetric(dw, d, sw, system, score, step);
       for (let j = 0; j < p; j++) sw[trial + j] = sw[beta + j] + sw[step + j];
-      meansOf(dw, design, sw, trial, offsets, offsetAt, samples, p, sw, trialMu);
+      meansOf(dw, d, sw, trial, offsets, offsetAt, sw, trialMu);
       trialDeviance = nbDeviance(y, yAt, sw, trialMu, samples, dispersion);
       if (trialDeviance <= deviance || !(lambda < 1e300)) accepted = true;
       else lambda *= 10;
     }
     for (let j = 0; j < p; j++) sw[beta + j] = sw[trial + j];
     for (let s = 0; s < samples; s++) mu[muAt + s] = sw[trialMu + s];
-    const decrease = deviance - trialDeviance;
     deviance = trialDeviance;
     lambda /= 10;
-    if (decrease < LEVENBERG_TOLERANCE) break;
+    let foretold = 0;
+    for (let j = 0; j < p; j++) foretold += sw[score + j] * sw[step + j];
+    if (foretold < LEVENBERG_TOLERANCE) break;
   }
-  return coefficient >= 0 ? sw[beta + coefficient] : NaN;
 }
 
 /**
  * The solution of `A·x = b` for a symmetric positive definite `A` (p × p at
- * `a`, overwritten by its LDLᵀ factor), `b` at `b`, `x` into `x`.
+ * `a`, its lower triangle overwritten by its LDLᵀ factor), `b` at `b`, `x`
+ * into `x`, all by the places of the design's columns.
  */
-function solveSymmetric(work, a, b, x, p) {
-  for (let k = 0; k < p; k++) {
-    let pivot = work[a + k * p + k];
-    for (let j = 0; j < k; j++) pivot -= work[a + k * p + j] * work[a + k * p + j] * work[a + j * p + j];
-    work[a + k * p + k] = pivot;
-    for (let i = k + 1; i < p; i++) {
-      let sum = work[a + i * p + k];
-      for (let j = 0; j < k; j++) sum -= work[a + i * p + j] * work[a + k * p + j] * work[a + j * p + j];
-      work[a + i * p + k] = sum / pivot;
-    }
+function solveSymmetric(dw, d, work, a, b, x) {
+  const p = dw[d + D_COLUMNS];
+  const factorEnd = dFactorAt(dw, d);
+  const factor = factorEnd + p;
+  for (let k = 0, from = factor; k < p; k++) {
+    const to = factor + dw[factorEnd + k];
+    eliminate(dw, from, to, work, a, p, k, work[a + k * p + k]);
+    from = to;
   }
-  for (let i = 0; i < p; i++) {
-    let sum = work[b + i];
-    for (let j = 0; j < i; j++) sum -= work[a + i * p + j] * work[x + j];
-    work[x + i] = sum;
+  for (let i = 0; i < p; i++) work[x + i] = work[b + i];
+  for (let j = 0, at = factor; j < p; j++) {
+    const known = work[x + j];
+    for (const to = factor + dw[factorEnd + j]; at < to; at++) work[x + dw[at]] -= work[a + dw[at] * p + j] * known;
   }
   for (let i = 0; i < p; i++) work[x + i] /= work[a + i * p + i];
   for (let i = p - 1; i >= 0; i--) {
     let sum = work[x + i];
-    for (let j = i + 1; j < p; j++) sum -= work[a + j * p + i] * work[x + j];
+    const to = factor + dw[factorEnd + i];
+    for (let at = i === 0 ? factor : factor + dw[factorEnd + i - 1]; at < to; at++) sum -= work[a + dw[at] * p + i] * work[x + dw[at]];
     work[x + i] = sum;
   }
 }
@@ -416,7 +584,8 @@ const FITTED_ZERO = 1e-4;
 export function nbResidualDfZeros(y, yAt, mu, muAt, dw, d, sw, scratch) {
   const samples = dw[d + D_SAMPLES];
   const p = dw[d + D_COLUMNS];
-  const design = dDesignAt(d, samples, p);
+  const design = dDesignAt(d, samples);
+  const place = dPlaceAt(dw, d);
   let kept = 0;
   for (let s = 0; s < samples; s++) {
     if (y[yAt + s] < FITTED_ZERO && mu[muAt + s] < FITTED_ZERO) continue;
@@ -428,11 +597,92 @@ export function nbResidualDfZeros(y, yAt, mu, muAt, dw, d, sw, scratch) {
   let row = 0;
   for (let s = 0; s < samples; s++) {
     if (y[yAt + s] < FITTED_ZERO && mu[muAt + s] < FITTED_ZERO) continue;
-    for (let k = 0; k < p; k++) sw[matrix + k * kept + row] = dw[design + s * p + k];
+    for (let k = 0; k < p; k++) sw[matrix + k * kept + row] = dw[design + s * p + dw[place + k]];
     row += 1;
   }
   const rank = designRank(sw, scratch, kept, p);
   return kept - rank;
+}
+
+/** A design's region, without the coefficients it answers, into `sw` at `region`. */
+function designCopied(dw, d, sw, region) {
+  const samples = dw[d + D_SAMPLES];
+  const p = dw[d + D_COLUMNS];
+  const before = dInverseAt(0, samples, p);
+  const after = dPlaceAt(dw, d) - d;
+  for (let i = 0; i < before; i++) sw[region + i] = dw[d + i];
+  sw[region + D_ANSWERED] = 0;
+  const length = nbDesignLength(samples, p);
+  for (let i = before; i < length; i++) sw[region + i] = dw[d + after + i - before];
+}
+
+/** The values `nbWithoutFittedZeros` writes: the counts, libraries and offsets it keeps, and their design's region. */
+export const nbKeptLength = (samples, columns) => 3 * samples + samples * columns + nbDesignLength(samples, columns);
+
+/** Where the region of the kept samples' design begins in what `nbWithoutFittedZeros` writes at `kept`. */
+export const nbKeptDesignAt = (kept, samples) => kept + 3 * samples;
+
+/**
+ * One row without the fitted zeros of its fit `mu` (as `nbResidualDfZeros`
+ * tells them): the samples left, their counts at `kept`, libraries at
+ * `kept + samples` and offsets at `kept + 2·samples`, and the region of
+ * their rows of the design in the columns that are independent there
+ * (`nbKeptDesignAt`; no coefficient answered).
+ *
+ * @param {ArrayLike<number>} y - At `yAt`
+ * @param {number} yAt
+ * @param {ArrayLike<number>} mu - At `muAt`
+ * @param {number} muAt
+ * @param {ArrayLike<number>} libraries - At `libraryAt`
+ * @param {number} libraryAt
+ * @param {ArrayLike<number>} offsets - At `offsetAt`
+ * @param {number} offsetAt
+ * @param {Float64Array} dw - Holds the design's region at `d`
+ * @param {number} d
+ * @param {Float64Array} sw - Holds the scratch at `scratch` and what is written at `kept` (`nbKeptLength` values)
+ * @param {number} scratch
+ * @param {number} kept
+ * @returns {number} The residual degrees of freedom left (0: the kept samples say nothing of a dispersion)
+ */
+export function nbWithoutFittedZeros(y, yAt, mu, muAt, libraries, libraryAt, offsets, offsetAt, dw, d, sw, scratch, kept) {
+  const samples = dw[d + D_SAMPLES];
+  const p = dw[d + D_COLUMNS];
+  const design = dDesignAt(d, samples);
+  const place = dPlaceAt(dw, d);
+  let left = 0;
+  for (let s = 0; s < samples; s++) if (!(y[yAt + s] < FITTED_ZERO && mu[muAt + s] < FITTED_ZERO)) left += 1;
+  const region = nbKeptDesignAt(kept, samples);
+  if (left === samples) {
+    if (samples === p) return 0;
+    for (let s = 0; s < samples; s++) {
+      sw[kept + s] = y[yAt + s];
+      sw[kept + samples + s] = libraries[libraryAt + s];
+      sw[kept + 2 * samples + s] = offsets[offsetAt + s];
+    }
+    designCopied(dw, d, sw, region);
+    return samples - p;
+  }
+  const matrix = designRankMatrixAt(scratch, p);
+  let row = 0;
+  for (let s = 0; s < samples; s++) {
+    if (y[yAt + s] < FITTED_ZERO && mu[muAt + s] < FITTED_ZERO) continue;
+    for (let k = 0; k < p; k++) sw[matrix + k * left + row] = dw[design + s * p + dw[place + k]];
+    sw[kept + row] = y[yAt + s];
+    sw[kept + samples + row] = libraries[libraryAt + s];
+    sw[kept + 2 * samples + row] = offsets[offsetAt + s];
+    row += 1;
+  }
+  const rank = designRank(sw, scratch, left, p);
+  if (rank === left) return 0;
+  const rows = region + nbDesignLength(samples, p);
+  row = 0;
+  for (let s = 0; s < samples; s++) {
+    if (y[yAt + s] < FITTED_ZERO && mu[muAt + s] < FITTED_ZERO) continue;
+    for (let k = 0; k < rank; k++) sw[rows + row * rank + k] = dw[design + s * p + dw[place + sw[designRankColumnsAt(scratch) + k]]];
+    row += 1;
+  }
+  nbDesignInto(sw, rows, left, rank, 0, sw, region, sw, scratch);
+  return left - rank;
 }
 
 // ============================================================================
@@ -511,11 +761,17 @@ const COX_REID_SINGULAR = 1e-10;
 export function nbAdjustedProfileLik(y, yAt, mu, muAt, dispersion, logFactorials, dw, d, sw, scratch, table = null, tableAt = 0, tableCount = 0) {
   const samples = dw[d + D_SAMPLES];
   const p = dw[d + D_COLUMNS];
-  const design = dDesignAt(d, samples, p);
   const size = 1 / dispersion;
   let likelihood = -logFactorials;
-  const a = scratch;
-  for (let i = 0; i < p * p; i++) sw[a + i] = 0;
+  // After the fit's coefficients, which the row's next fit may start from.
+  const a = scratch + p;
+  const diagonals = a + p * p;
+  const design = dDesignAt(d, samples);
+  const valueEnd = dValuesAt(dw, d);
+  const values = valueEnd + samples;
+  const factorEnd = dFactorAt(dw, d);
+  const whole = dw[factorEnd + p - 1] === (p * (p - 1)) / 2;
+  clearInformation(dw, factorEnd, p, sw, a);
   for (let s = 0; s < samples; s++) {
     const count = y[yAt + s];
     const m = mu[muAt + s];
@@ -523,26 +779,26 @@ export function nbAdjustedProfileLik(y, yAt, mu, muAt, dispersion, logFactorials
       const ratio = count < tableCount && Number.isInteger(count) ? table[tableAt + count] : gammaLnRatio(size, count);
       likelihood += ratio + count * log(m / (m + size)) - size * log1p(m / size);
       const weight = m / (1 + dispersion * m);
-      for (let j = 0; j < p; j++) {
-        const xj = dw[design + s * p + j];
-        for (let k = 0; k <= j; k++) sw[a + j * p + k] += xj * weight * dw[design + s * p + k];
-      }
+      const row = design + s * p;
+      // A few columns: their products take less than going by a list.
+      if (whole) {
+        for (let j = 0; j < p; j++) {
+          const weighted = dw[row + j] * weight;
+          for (let k = 0; k <= j; k++) sw[a + j * p + k] += weighted * dw[row + k];
+        }
+      } else addInformation(dw, row, s === 0 ? values : values + dw[valueEnd + s - 1], values + dw[valueEnd + s], weight, sw, a, p);
     } else if (count > 0) likelihood = -Infinity;
   }
   // LDLᵀ of the lower triangle: half the sum of the pivots' logarithms.
+  for (let k = 0; k < p; k++) sw[diagonals + k] = sw[a + k * p + k];
   let logDeterminant = 0;
-  for (let k = 0; k < p; k++) {
-    const diagonal = sw[a + k * p + k];
-    let pivot = diagonal;
-    for (let j = 0; j < k; j++) pivot -= sw[a + k * p + j] * sw[a + k * p + j] * sw[a + j * p + j];
-    if (!(pivot >= COX_REID_LEAST_PIVOT) || pivot <= COX_REID_SINGULAR * diagonal) pivot = COX_REID_LEAST_PIVOT;
-    sw[a + k * p + k] = pivot;
+  for (let k = 0, from = factorEnd + p; k < p; k++) {
+    let pivot = sw[a + k * p + k];
+    if (!(pivot >= COX_REID_LEAST_PIVOT) || pivot <= COX_REID_SINGULAR * sw[diagonals + k]) pivot = COX_REID_LEAST_PIVOT;
     logDeterminant += log(pivot);
-    for (let i = k + 1; i < p; i++) {
-      let sum = sw[a + i * p + k];
-      for (let j = 0; j < k; j++) sum -= sw[a + i * p + j] * sw[a + k * p + j] * sw[a + j * p + j];
-      sw[a + i * p + k] = sum / pivot;
-    }
+    const to = factorEnd + p + dw[factorEnd + k];
+    eliminate(dw, from, to, sw, a, p, k, pivot);
+    from = to;
   }
   return likelihood - 0.5 * logDeterminant;
 }

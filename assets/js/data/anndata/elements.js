@@ -34,12 +34,15 @@ import { formatCountOf } from '../../utils/format-units.js';
  */
 export class AnnDataFormatError extends Error {
   /**
+   * @param {string} code - The rule of the format the file breaks (`anndata-…`), what tests and the packages tell
+   *   one refusal from another by
    * @param {string} message - Names the element as the person finds it in their file
    * @param {ErrorOptions} [options]
    */
-  constructor(message, options) {
+  constructor(code, message, options) {
     super(message, options);
     this.name = 'AnnDataFormatError';
+    this.code = code;
   }
 }
 
@@ -115,10 +118,23 @@ export function encodingType(node) {
   return typeof value === 'string' ? value : '';
 }
 
+/**
+ * One of an element's two encoding attributes, held to the one value this
+ * viewer reads.
+ *
+ * @param {{attrs?: Object}} node
+ * @param {'encoding-type'|'encoding-version'} key
+ * @param {string} expected
+ * @param {string} label
+ * @returns {string}
+ */
 export function requireExactStringAttribute(node, key, expected, label) {
   const value = attributeValue(node, key);
   if (typeof value !== 'string' || value !== expected) {
-    throw new AnnDataFormatError(`${label} ${key} must be exactly '${expected}'`);
+    throw new AnnDataFormatError(
+      key === 'encoding-type' ? 'anndata-encoding-type' : 'anndata-encoding-version',
+      `${label} ${key} must be exactly '${expected}'`
+    );
   }
   return value;
 }
@@ -137,7 +153,7 @@ export function requireEncoding(node, expectedType, expectedVersion, label) {
  * @param {string} label
  */
 export function requireMapping(node, format, label) {
-  if (!isGroup(node)) throw new AnnDataFormatError(`${label} must be a ${format.storage} mapping group`);
+  if (!isGroup(node)) throw new AnnDataFormatError('anndata-mapping-group', `${label} must be a ${format.storage} mapping group`);
   requireEncoding(node, 'dict', '0.1.0', label);
   return node;
 }
@@ -154,7 +170,7 @@ export function requireCategoricalOrdered(group, label) {
   if (Array.isArray(ordered) && ordered.length === 1) ordered = ordered[0];
   if (ordered === 0 || ordered === 1 || ordered === 0n || ordered === 1n) return Number(ordered) === 1;
   if (typeof ordered !== 'boolean') {
-    throw new AnnDataFormatError(`${label} ordered must be a boolean attribute, as AnnData writes it`);
+    throw new AnnDataFormatError('anndata-ordered-attribute', `${label} ordered must be a boolean attribute, as AnnData writes it`);
   }
   return ordered;
 }
@@ -189,20 +205,20 @@ export function elementBytes(array) {
 }
 
 function requireArray(node, format, label) {
-  if (!isArrayNode(node)) throw new AnnDataFormatError(`${label} must be a ${format.storage} array`);
+  if (!isArrayNode(node)) throw new AnnDataFormatError('anndata-array', `${label} must be a ${format.storage} array`);
   return node;
 }
 
 /** A shape of non-negative safe integers, optionally of an exact rank. */
 export function shapeOf(node, label, expectedDimensions = null) {
   const raw = node?.shape;
-  if (!Array.isArray(raw)) throw new AnnDataFormatError(`${label} shape is required`);
+  if (!Array.isArray(raw)) throw new AnnDataFormatError('anndata-shape-missing', `${label} shape is required`);
   const shape = raw.map(Number);
   if (shape.some(dimension => !Number.isSafeInteger(dimension) || dimension < 0)) {
-    throw new AnnDataFormatError(`${label} shape dimensions must be non-negative safe integers`);
+    throw new AnnDataFormatError('anndata-shape-dimensions', `${label} shape dimensions must be non-negative safe integers`);
   }
   if (expectedDimensions !== null && shape.length !== expectedDimensions) {
-    throw new AnnDataFormatError(
+    throw new AnnDataFormatError('anndata-shape-rank',
       `${label} must have exactly ${formatCountOf(expectedDimensions, 'dimension')}`
     );
   }
@@ -211,10 +227,10 @@ export function shapeOf(node, label, expectedDimensions = null) {
 
 /** A shape given as an attribute value (a sparse matrix's `shape`). */
 export function shapeFromAttribute(value, label) {
-  if (!Array.isArray(value)) throw new AnnDataFormatError(`${label} shape is required`);
+  if (!Array.isArray(value)) throw new AnnDataFormatError('anndata-shape-missing', `${label} shape is required`);
   const shape = value.map(dimension => (typeof dimension === 'bigint' ? Number(dimension) : Number(dimension)));
   if (shape.some(dimension => !Number.isSafeInteger(dimension) || dimension < 0)) {
-    throw new AnnDataFormatError(`${label} shape dimensions must be non-negative safe integers`);
+    throw new AnnDataFormatError('anndata-shape-dimensions', `${label} shape dimensions must be non-negative safe integers`);
   }
   return shape;
 }
@@ -223,14 +239,14 @@ export function validateOneDimensional(node, format, label, expectedLength = nul
   requireArray(node, format, label);
   const [length] = shapeOf(node, label, 1);
   if (expectedLength !== null && length !== expectedLength) {
-    throw new AnnDataFormatError(`${label} length ${length} does not match ${expectedLength}`);
+    throw new AnnDataFormatError('anndata-length', `${label} length ${length} does not match ${expectedLength}`);
   }
   return length;
 }
 
 export function requirePrimitiveKind(array, label) {
   const kind = valueKind(array);
-  if (kind === 'unknown') throw new AnnDataFormatError(`${label} uses an unsupported element type`);
+  if (kind === 'unknown') throw new AnnDataFormatError('anndata-element-type', `${label} uses an unsupported element type`);
   return kind;
 }
 
@@ -250,16 +266,16 @@ export function validateArrayEncoding(node, format, label, expectedType = null) 
   requireArray(node, format, label);
   const declared = encodingType(node);
   if (expectedType === null && declared !== 'array' && declared !== 'string-array') {
-    throw new AnnDataFormatError(`${label} encoding-type must be exactly 'array' or 'string-array'`);
+    throw new AnnDataFormatError('anndata-array-encoding', `${label} encoding-type must be exactly 'array' or 'string-array'`);
   }
   const requiredType = expectedType ?? declared;
   requireEncoding(node, requiredType, '0.2.0', label);
   const kind = valueKind(node);
   if (requiredType === 'string-array' && kind !== 'string') {
-    throw new AnnDataFormatError(`${label} declares string-array but does not use a string dtype`);
+    throw new AnnDataFormatError('anndata-array-dtype', `${label} declares string-array but does not use a string dtype`);
   }
   if (requiredType === 'array' && kind === 'string') {
-    throw new AnnDataFormatError(`${label} declares array but uses a string dtype`);
+    throw new AnnDataFormatError('anndata-array-dtype', `${label} declares array but uses a string dtype`);
   }
   return requiredType;
 }
@@ -272,33 +288,33 @@ export function validateArrayEncoding(node, format, label, expectedType = null) 
  */
 export function validateDataFrame(node, format, label) {
   if (!isGroup(node)) {
-    throw new AnnDataFormatError(`${label} is required and must be a ${format.storage} dataframe group`);
+    throw new AnnDataFormatError('anndata-dataframe-group', `${label} is required and must be a ${format.storage} dataframe group`);
   }
   requireEncoding(node, 'dataframe', '0.2.0', label);
   const indexKey = attributeValue(node, '_index');
   if (typeof indexKey !== 'string' || indexKey.length === 0) {
-    throw new AnnDataFormatError(`${label} _index must be a non-empty string`);
+    throw new AnnDataFormatError('anndata-dataframe-index', `${label} _index must be a non-empty string`);
   }
   const rawOrder = attributeValue(node, 'column-order');
   const columnOrder = Array.isArray(rawOrder) ? rawOrder : null;
   if (columnOrder === null || columnOrder.some(key => typeof key !== 'string' || key.length === 0)) {
-    throw new AnnDataFormatError(`${label} column-order must be an array of non-empty strings`);
+    throw new AnnDataFormatError('anndata-column-order', `${label} column-order must be an array of non-empty strings`);
   }
   const seen = new Set();
   for (const key of columnOrder) {
-    if (seen.has(key)) throw new AnnDataFormatError(`${label} column-order contains duplicate column '${key}'`);
+    if (seen.has(key)) throw new AnnDataFormatError('anndata-column-order-duplicate', `${label} column-order contains duplicate column '${key}'`);
     // A column named as the index holds the index's values: anndata writes
     // it once and lists it as a column too.
     seen.add(key);
   }
-  if (!node.has(indexKey)) throw new AnnDataFormatError(`${label} index child '${indexKey}' was not found`);
+  if (!node.has(indexKey)) throw new AnnDataFormatError('anndata-index-missing', `${label} index child '${indexKey}' was not found`);
   // A declared column that is not there is that column's defect, left out
   // of the dataset with the reason (`dataframe.js` `columnDefect`).
   // Files from anndata 0.7 keep categories there; they are read through
   // `older-layouts.js`, so one here, unless it is a column of that name, is
   // a dataframe that mixes two layouts.
   if (node.has('__categories') && !seen.has('__categories')) {
-    throw new AnnDataFormatError(
+    throw new AnnDataFormatError('anndata-old-categories',
       `${label} declares the current dataframe encoding but keeps categories in '__categories' as anndata 0.7 did; write the file again with one AnnData release`
     );
   }

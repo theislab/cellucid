@@ -7,7 +7,9 @@
   (the same cells with a vector field on their UMAP).
 - ``tests/browser/fixtures/demo-catalog/``: three synthetic datasets as zipped
   Zarr stores, the deterministic synthetic examples of
-  ``cellucid-demo-custom-datasets``.
+  ``cellucid-demo-custom-datasets``. As in ``catalog/``, each entry states the
+  name, the cells and the dimensions a list says of it (the other catalogs
+  state none).
 - ``tests/browser/fixtures/forms-catalog/``: one dataset in each form a
   catalog lists -- ``.h5ad``, ``.zarr.zip`` and a Zarr store folder
   (``forms-zarr.zarr/``, the one Zarr folder of the browser tests, which the
@@ -34,6 +36,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
@@ -43,6 +46,9 @@ import numpy as np
 import pandas as pd
 import zarr
 from scipy import sparse
+
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import zarr_v2  # noqa: E402  (the one way a fixture's Zarr store is written)
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "tests" / "browser" / "fixtures"
@@ -306,12 +312,20 @@ def _write_catalog(folder: Path, default: str, datasets: list[dict]) -> None:
     )
 
 
+def _listed_entry(adata: anndata.AnnData, path: str) -> dict:
+    """A catalog entry that says of its dataset what a list says: its name,
+    its cells, and the dimensions of the embeddings it opens with: the
+    default the file names for a dimension, else its UMAP of that dimension."""
+    cellucid = adata.uns["cellucid"]
+    dimensions = [d for d in (1, 2, 3) if f"embedding{d}d" in cellucid["defaults"] or f"X_umap_{d}d" in adata.obsm]
+    return {"id": cellucid["id"], "name": cellucid["name"], "path": path, "cells": adata.n_obs, "dimensions": dimensions}
+
+
 def _write_zarr_folder(adata: anndata.AnnData, target: Path) -> None:
-    # anndata writes Zarr v2 here; the empty groups it adds (`layers`,
-    # `obsp`, `varm`, `varp`) are dropped, as optional, and the folder gets
-    # consolidated metadata (`.zmetadata`), which a folder on a web host is
-    # opened by.
-    adata.write_zarr(target)
+    # Zarr v2; the empty groups anndata adds (`layers`, `obsp`, `varm`,
+    # `varp`) are dropped, as optional, and the folder gets consolidated
+    # metadata (`.zmetadata`), which a folder on a web host is opened by.
+    zarr_v2.write_store(adata, target)
     for name in ("layers", "obsp", "varm", "varp"):
         shutil.rmtree(target / name)
     zarr.consolidate_metadata(str(target))
@@ -320,7 +334,7 @@ def _write_zarr_folder(adata: anndata.AnnData, target: Path) -> None:
 def _write_zarr_zip(adata: anndata.AnnData, target: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="cellucid-zarr-") as temporary:
         store = Path(temporary) / target.name.removesuffix(".zip")
-        adata.write_zarr(store)
+        zarr_v2.write_store(adata, store)
         _write_stored_zip(store, target)
 
 
@@ -409,7 +423,7 @@ def main() -> None:
 
     current = current_ui()
     current.write_h5ad(CATALOG / "current-ui.h5ad")
-    _write_catalog(CATALOG, "current-ui", [{"id": "current-ui", "path": "current-ui.h5ad"}])
+    _write_catalog(CATALOG, "current-ui", [_listed_entry(current, "current-ui.h5ad")])
     # Beside it, unlisted: the same cells with a vector field on their UMAP
     # (`velocity_umap_2d`, bound by default), which a spec lists in the
     # catalog it serves.
@@ -430,7 +444,7 @@ def main() -> None:
     for dataset_id, adata in demo.items():
         _write_zarr_zip(adata, DEMO_CATALOG / f"{dataset_id}.zarr.zip")
     _write_catalog(DEMO_CATALOG, "synthetic-cell-types-2d", [
-        {"id": dataset_id, "path": f"{dataset_id}.zarr.zip"} for dataset_id in demo
+        _listed_entry(adata, f"{dataset_id}.zarr.zip") for dataset_id, adata in demo.items()
     ])
 
     # One dataset in each form a catalog lists. The folder is the one Zarr

@@ -54,7 +54,7 @@ export function decodeAnnDataBoolean(value, errorMessage) {
   const numeric = typeof value === 'bigint' ? Number(value) : value;
   if (numeric === 1) return true;
   if (numeric === 0) return false;
-  throw new Error(errorMessage);
+  throw Object.assign(new Error(errorMessage), { code: 'anndata-boolean-value' });
 }
 
 /**
@@ -98,7 +98,7 @@ export function decodeAnnDataBooleanFlags(raw, mask, errorMessage) {
     }
     const value = raw[i];
     if (typed ? value === 1 : decodeAnnDataBoolean(value, errorMessage)) flags[i] = 1;
-    else if (typed && value !== 0) throw new Error(errorMessage);
+    else if (typed && value !== 0) throw Object.assign(new Error(errorMessage), { code: 'anndata-boolean-value' });
   }
   return flags;
 }

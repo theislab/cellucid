@@ -4,7 +4,7 @@
 // the transport bar's marks show where each keyframe is reached and how long
 // the camera rests (`interpolation-engine.js` `resolvePathTiming`,
 // `keyframe-store.js`). A hold is no `hold` key when it is 0, so a path
-// without holds keeps the stored form of session format 4.
+// without holds has one stored form.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -141,8 +141,8 @@ test('the keyframe store keeps a hold as a positive number of seconds, and none 
   assert.equal(other.importAll(store.exportAll()), true);
   assert.deepEqual(other.exportAll(), store.exportAll());
   for (const bad of [-1, Number.NaN, Infinity, '2']) {
-    assert.throws(() => store.setHold(0, bad), /hold/i, `refuses a hold of ${String(bad)}`);
-    assert.throws(() => store.add(camera(TOUR[2]), `bad ${String(bad)}`, null, bad), /hold/i);
+    assert.throws(() => store.setHold(0, bad), { code: 'keyframe-hold' }, `refuses a hold of ${String(bad)}`);
+    assert.throws(() => store.add(camera(TOUR[2]), `bad ${String(bad)}`, null, bad), { code: 'keyframe-hold' });
   }
 });
 

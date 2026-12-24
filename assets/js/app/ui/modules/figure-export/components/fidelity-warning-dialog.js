@@ -41,12 +41,7 @@ export function confirmExportFidelityWarnings({
       typeof warning !== 'object' ||
       Array.isArray(warning) ||
       Object.getPrototypeOf(warning) !== Object.prototype ||
-      !['detail,title', 'detail,fix,title'].includes(Object.keys(warning).sort().join(',')) ||
-      (warning.fix !== undefined && (
-        warning.fix === null
-        || typeof warning.fix.label !== 'string'
-        || typeof warning.fix.controlId !== 'string'
-      )) ||
+      Object.keys(warning).sort().join(',') !== 'detail,title' ||
       typeof warning.title !== 'string' ||
       warning.title.trim().length === 0 ||
       typeof warning.detail !== 'string' ||
@@ -70,7 +65,7 @@ export function confirmExportFidelityWarnings({
       resolve(false);
     };
 
-    const body = createElement('div', {}, [
+    const body = createElement('div', { className: 'app-dialog-body' }, [
       createElement('p', { className: 'field-help' }, [
         'Cellucid will not create an export that differs from the active view. Resolve the following first:'
       ])
@@ -85,15 +80,8 @@ export function confirmExportFidelityWarnings({
     }
     body.appendChild(list);
 
-    // A view blocked only by layers a switch turns off (edges, the vector
-    // field) is unblocked in one step: the switches are turned off as a
-    // person would (their change events) and the export goes on.
-    const fixes = warnings.every(warning => warning.fix !== undefined) ? warnings.map(warning => warning.fix) : null;
-    const actions = createElement('div', { className: 'figure-export-modal-actions' }, [
-      createElement('button', { type: 'button', className: 'btn' }, ['Back']),
-      ...(fixes === null ? [] : [createElement('button', { type: 'button', className: 'btn btn-primary' }, [
-        `Turn off ${fixes.map(fix => fix.label).join(' and ')} and export`,
-      ])]),
+    const actions = createElement('div', { className: 'app-dialog-actions' }, [
+      createElement('button', { type: 'button', className: 'btn btn-compact' }, ['Back']),
     ]);
     body.appendChild(actions);
 
@@ -106,22 +94,7 @@ export function confirmExportFidelityWarnings({
     stopListening = onAbort(signal, close);
     if (settled) return;
 
-    const [backBtn, fixBtn] = actions.querySelectorAll('button');
-    fixBtn?.addEventListener('click', () => {
-      for (const fix of fixes) {
-        const control = document.getElementById(fix.controlId);
-        if (control?.checked === true) {
-          control.checked = false;
-          control.dispatchEvent(new Event('input', { bubbles: true }));
-          control.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-      }
-      if (settled) return;
-      settled = true;
-      stopListening();
-      resolve(true);
-      close();
-    });
+    const [backBtn] = actions.querySelectorAll('button');
     backBtn.addEventListener('click', () => {
       settleBlocked();
       close();

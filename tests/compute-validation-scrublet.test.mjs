@@ -139,6 +139,7 @@ test('a sample of one cell, one of too few cells for the doublets asked and one 
   assert.deepEqual(leftOut, [{ sample: 1, why: LEFT_OUT.cells }, { sample: 2, why: LEFT_OUT.pairs }, { sample: 3, why: LEFT_OUT.genes }]);
   assert.equal(made.summary.samples, 1);
   assert.equal(made.summary.samples_left_out, 3);
+  assert.equal(made.summary.renamed_samples, 0);
   assert.equal(made.summary.scored, 80);
   assert.equal(made.summary.unscored, 16);
   assert.equal(made.summary.simulated, 240);
@@ -169,6 +170,12 @@ test('one sample scores every cell as a sample field of one category does, in th
   const matrix = countsOf(150, 60, (row, rng) => kindRow(row % 3)(row, rng), 17);
   const alone = runOn(matrix, { params: { n_prin_comps: 10 } });
   const field = runOn(matrix, { codes: new Int32Array(150), categories: ['all'], params: { n_prin_comps: 10 } });
+  // A category no store has a key for is under the name one can hold, and the summary's note says so, once.
+  const slashed = runOn(matrix, { codes: new Int32Array(150), categories: ['NK/T'], params: { n_prin_comps: 10 } });
+  assert.deepEqual(slashed.elements.scrublet.value.batches, { NK_T: alone.elements.scrublet.value });
+  assert.deepEqual([slashed.summary.renamed_samples, field.summary.renamed_samples, alone.summary.renamed_samples], [1, 0, 0]);
+  const notes = summary => SCRUBLET.notes(summary).filter(note => note.includes('NK_T'));
+  assert.deepEqual([notes(slashed.summary).length, notes(field.summary).length], [1, 0]);
   assert.deepEqual(callsOf(alone), callsOf(field));
   assert.deepEqual(alone.summary, field.summary);
   assert.deepEqual(alone.elements.scrublet.value, field.elements.scrublet.value.batches.all);
@@ -212,7 +219,7 @@ test('refused in its method\'s words: no sample field named, a matrix of no coun
   assert.match(refusedWith(() => SCRUBLET_KERNEL.resolve({ ...asked, expected_doublet_rate: 1 }, shape), 'rate'), /below 1, not 1\./);
   // Every sample of one cell: no sample can be scored, known when the run is planned.
   const resolved = SCRUBLET_KERNEL.resolve(asked, shape);
-  const single = { ...shape, sized: { scope: 100, cells: [1, 1] } };
+  const single = { ...shape, sized: { cells: [1, 1] } };
   assert.match(refusedWith(() => SCRUBLET_KERNEL.chain(resolved, single), 'no-samples'), /No sample can be scored: of the 2 samples, 2 samples are left out/);
   // Every cell one copy: no gene varies, which only the run finds.
   const twin = kindRow(0)(0, makeStream(5));

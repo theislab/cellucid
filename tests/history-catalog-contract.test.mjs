@@ -21,8 +21,8 @@ const STATE_DIR = path.join(ROOT, 'assets/js/app/ui/modules/state');
  * what a `history.*` action runs, and the panel dispatches the action.
  */
 const MUTATORS = [
-  'undo', 'redo', 'jump', 'deleteStep', 'undoTurn', 'useTracker', 'startTracker', 'setRecording', 'replay',
-  'importTrackers', 'load', 'settlePaused', 'reconcile', 'showValues',
+  'undo', 'redo', 'jump', 'deleteStep', 'undoTurn', 'useHistory', 'startHistory', 'setRecording', 'replay',
+  'importHistories', 'load', 'settlePaused', 'reconcile', 'showValues',
 ];
 
 /** Mutator names other objects have too (a picture loads, a tour replays): matched only on a history's names. */
@@ -77,7 +77,7 @@ test('every history action the State panel names is in the catalogue, however it
 });
 
 test('every operation that loses work asks an agent first', () => {
-  const losing = ['history.branch.delete', 'history.step.delete', 'history.tracker.remove', 'history.journal.empty', 'history.squash', 'history.clear'];
+  const losing = ['history.branch.delete', 'history.step.delete', 'history.remove', 'history.journal.empty', 'history.squash', 'history.clear'];
   for (const type of losing) {
     const definition = historyActions.find(each => each.type === type);
     assert.ok(definition, `${type} is defined`);

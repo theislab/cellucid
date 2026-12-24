@@ -293,7 +293,7 @@ test('what moves by keyboard still moves by pointer: a sidebar panel, the pages 
        rows keep the field's own order: the merged category takes the
        place of the one it was merged into. */
     await expect.poll(() => legendCategoryNames(page)).toEqual([
-      'merged alpha + beta',
+      'alpha + beta',
       'gamma'
     ]);
 
@@ -304,7 +304,7 @@ test('what moves by keyboard still moves by pointer: a sidebar panel, the pages 
       remaining.nth(0),
       { expectedDataType: 'application/x-cellucid-category' }
     );
-    await expect(dialog).toContainText('Merge category "gamma" into "merged alpha + beta"?');
+    await expect(dialog).toContainText('Merge category "gamma" into "alpha + beta"?');
     await page.getByRole('button', { name: 'Merge', exact: true }).click();
     await expect(page.locator('#legend .legend-item')).toHaveCount(1);
   });
@@ -363,7 +363,7 @@ test('the category builder can be filled, reordered and confirmed from the keybo
   await expect(addButton).toBeDisabled();
 
   /* Reorder: pick up, aim, drop. */
-  const handles = page.locator('#dropzone-items .dropzone-item-handle');
+  const handles = page.locator('#dropzone-items .reorder-grip');
   await expect(handles.first()).toHaveAttribute('role', 'button');
   await expect(handles.first()).toHaveAttribute('tabindex', '0');
   await expect(handles.first()).toHaveAttribute('aria-label', 'Move Page 1');

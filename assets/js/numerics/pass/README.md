@@ -22,7 +22,8 @@ by genes give the same bits, however the pass is cut and whoever runs it.
   `ptr` (each major's first entry, and the end), `minor` (the selected gene,
   or the pass row, ascending within a major), `val` (the canonical value).
 - A **row unit** is how many pass rows one per-cell unit of a by-genes call
-  owns (`rowUnitOf`): a scheduling choice, never in a float.
+  owns (`rowUnitOf`: enough of them to keep every worker busy, where the rows
+  make them): a scheduling choice, never in a float.
 
 ## Owns
 
@@ -35,7 +36,13 @@ by genes give the same bits, however the pass is cut and whoever runs it.
 | `pearson.js` | The analytic Pearson residual of a count (`pearsonResidual`), clipped; 0 where nothing is expected |
 | `grain.js` | `CELL_GRAIN`, `GENE_GROUP`, `grainsOf`, `groupsOf`, `rowUnitOf`, `GENE_RUNS_MOST`, `geneRunsOf`, `geneRunFirst` and `geneRunEnd` (the runs of genes a by-cells call owns, none empty); the rows of a grain (`grainFirst`, `grainEnd`) and of a row unit (`rowUnitFirst`, `rowUnitEnd`), the genes of a gene group (`groupFirst`, `groupEnd`): every range as two numbers, so a unit reads it and makes nothing |
 | `stream.js` | What a pass program declares and how it walks a block: its shape from the cut (`streamShape`, with `permuted` and the `scopeRow` check), its stream's parts and `scopeRow` input (`streamBuffers`), which block of a traversal a call reads (`blockOf`), the grain (`grainOf`) or gene unit (`geneUnitsOf`, `geneUnitFirst`, `geneUnitEnd`) a unit owns of it and a block's rows (`blockFirstRow`, `blockEndRow`), what a unit of each kind reads of a block, told to a phase's `reads` sink (`grainReads`, `geneRunReads`, `geneUnitReads`, `rowUnitReads`: on handed-over buffers each member is delivered only that), and a pass row's scope row (`scopeRowOf`) |
-| `cuts.js` | A pass cut into blocks of whole majors and, by genes, gene units (`passCuts`, `passPlan`: the integers and plan arrays a program's stream is handed, among them `genesWithEntries`, the selected genes that hold an entry as far as the reader knows, which a program states work over the genes it finds entries of by); `SLOT_ENTRIES`, `UNIT_ENTRIES`, `BY_CELLS`, `BY_GENES` |
+| `values.js` | The values a program reads of the matrix (`PASS_VALUES`: as stored, normalised to a common total, log1p, both, or logged values at another total): its part of a program's shape, buffers, factors phase and work; `passValueOf`, an entry in those values, for a program that reads each entry once; and `VALUES_PHASE` with `valuesDue` and `valuesWork`, a block's values made in place over it, for one whose readers read an entry again |
+| `parts.js` | The cells of a pass by genes taken in parts, for a program that holds a row of sums a cell while the genes go by (`partsOf`, `partFirst`, `partEnd`, `partPlace`) |
+| `place-rows.js` | Rows written in the order of the pass put at the scope's rows, in place (`placeRows`), for a program whose cells come in another order than the file's |
+| `packed.js` | A block in fewer bytes, unpacked to the block it was bit for bit (`packBlock`, `unpackBlock`; `packedMostBytes`, the most a pass packed holds): minors in 16 bits, whole-number values in 8 or 16, and the values that are not (a fraction, −0, NaN, a larger count) listed as their bits |
+| `tiles.js` | The form a run keeps the entries of a by-genes stream in, to multiply them again: about a byte and a half an entry of counts, a piece a row unit and run of genes, each value by its place in its cell's table of fifteen (`packGene`, `storePiece`, `loadPiece`; read back by the kernel `tile_gene`, `scripts/wasm-numerics/tiles.c`; `keptBytesOf`, the bytes a traversal takes at the most and is expected to) |
+| `cuts.js` | A pass cut into blocks of whole majors and, by genes, gene units (`passCuts`, `passPlan`: the integers and plan arrays a program's stream is handed, among them `genesWithEntries`, the selected genes that hold an entry as far as the reader knows, which a program states work over the genes it finds entries of by, and `entries` beside `entriesMost`, those it is expected to read and the most it can, by which it makes room, within what the selected genes hold where that is known, `selectedMost`); `passPlanAtMost`, the most a cut can be where the majors are not known; `SLOT_ENTRIES`, `UNIT_ENTRIES`, `BY_CELLS`, `BY_GENES` |
+| `majors.js` | What the majors of a pass hold, or the most they can (`PassMajors`): what the reader's facts carry (by cells also the most each gene holds, `geneMost`), what a price scales to another share of the cells (`majorsAt`) or to genes no one has chosen yet (`majorsOfMost`), and the cut of either (`passCutOf`), so a price and its run cut a pass by one rule |
 | `blocks.js` | A matrix this thread holds, as a pass's blocks: `inMemoryMatrix` (a CSR or CSC made canonical, both orientations), `blocksOf` (a block source for a scope and a gene selection, read by cells or by genes), `streamOfMatrix` (what a program's example gives, which the comparison cuts), `exampleCounts` (a seeded matrix for examples and tests), `firstAtOrAfter` (the binary search of a major's entries) |
 
 ## Entry points
@@ -56,7 +63,8 @@ by genes give the same bits, however the pass is cut and whoever runs it.
   in `stream.js` and `cuts.js`, not in the programs. A value every later
   traversal of a resident stream reads (its shape's `resident`) is made once,
   in place over the block's `val`, by a phase that overwrites it
-  (`../programs/pca-krylov.js` `values`; `../engine/README.md`).
+  (`values.js` `VALUES_PHASE`; `../programs/pca-krylov.js` `values`, which
+  leaves out cells too; `../engine/README.md`).
 - **A reader that delivers a pass:** write each major's entries through
   `canonicalInto` into the slot, and cut the pass with `passPlan`.
 - **A test or an example:** `blocksOf(inMemoryMatrix(…), options)`, or

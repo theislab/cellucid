@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import worker from '../assets/js/app/community-annotations/_worker-code.js';
+import worker from '../annotation-worker/worker.js';
 import {
   parseExactJson,
 } from '../assets/js/app/community-annotations/wire-contract.js';

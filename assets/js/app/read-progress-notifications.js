@@ -1,7 +1,8 @@
 /**
  * Progress of the reads a person waits for that nothing else shows: one
- * notification for all of them, in plain words ("Reading field cell_type and
- * the neighbor graph · 4.1 MB of 9.3 MB · ~3 s left"), on screen once the
+ * job's card for all of them (`jobs/job-card.js`), titled by the one read
+ * ("Read field cell_type") or, for several, "Read the dataset" with
+ * each behind its (i), on screen once the
  * reads have run `NOTICE_AFTER_MS` (`notification-center.js`), and gone when
  * they end: the view changing is their answer. A read that fails leaves the
  * card and says nothing here: what asked for it (the opening, the field or
@@ -19,6 +20,8 @@
  *   read a running job owns, a copy of the dataset's; and a read a job
  *   joined after something else started it): the job's own notification,
  *   which can cancel it (`jobs/cancellable-job.js`);
+ * - the pass over a matrix read after its map: the card that says for how
+ *   many cells its genes are read (`matrix-share-notices.js`);
  * - a gene's reads that its own loading notification shows, with Cancel and
  *   any wait (offline, a host's budget): adopted by it (`adoptedBy`), so a
  *   wait is said once;
@@ -32,9 +35,10 @@
 
 import { notices } from '../utils/notices.js';
 import { isJobRead } from './jobs/cancellable-job.js';
-import { GROWTH_READ_REASON, getReadActivityLog } from '../data/read-activity-log.js';
+import { GROWTH_READ_REASON, readWaits, getReadActivityLog, readPartsOf } from '../data/read-activity-log.js';
 import { getOpeningProgress } from '../data/opening-progress.js';
-import { formatBytes, formatRemaining } from '../utils/format-units.js';
+import { formatBytes } from '../utils/format-units.js';
+import { upperFirst } from '../utils/text-case.js';
 
 /** A read of the cells added to a growing opening (`embedding-payload.js`). */
 function isGrowthRead(activity) {
@@ -43,22 +47,28 @@ function isGrowthRead(activity) {
 
 /**
  * What one read is, in the words of what the person asked for: `field
- * cell_type`, `the embedding X_umap`, `genes`, `the neighbor graph`.
+ * cell_type`, `the embedding X_umap`, `genes`, `the neighbor graph`; and
+ * `short`, the same without the name the file gives it, which may be long.
  *
  * @param {{kind: string, label: string}} activity
- * @returns {string}
+ * @returns {{what: string, short: string}}
  */
-function describeReadPurpose(activity) {
-  const quoted = pattern => pattern.exec(activity.label)?.[1] ?? null;
+function readPurposeOf(activity) {
+  const named = (pattern, short, what) => {
+    const key = pattern.exec(activity.label)?.[1] ?? null;
+    return { what: key === null ? short : what(key), short };
+  };
+  if (activity.kind === 'embedding') return named(/obsm\['([^']+)'\]/, 'the embedding', key => `the embedding ${key}`);
+  if (activity.kind === 'field') return named(/obs\['([^']+)'\]/, 'a field', key => `field ${key}`);
+  const what = unnamedPurposeOf(activity);
+  // The file by its name: a folder may hold several matrices.
+  if (activity.kind === 'transcode' || activity.kind === 'matrix-share') return { what: `${activity.label}, once, whole`, short: what };
+  return { what, short: what };
+}
+
+/** @param {{kind: string, label: string}} activity */
+function unnamedPurposeOf(activity) {
   switch (activity.kind) {
-    case 'embedding': {
-      const key = quoted(/obsm\['([^']+)'\]/);
-      return key === null ? 'the embedding' : `the embedding ${key}`;
-    }
-    case 'field': {
-      const key = quoted(/obs\['([^']+)'\]/);
-      return key === null ? 'a field' : `field ${key}`;
-    }
     case 'genes':
       return 'genes';
     case 'cells':
@@ -68,7 +78,10 @@ function describeReadPurpose(activity) {
     case 'graph':
       return 'the neighbor graph';
     case 'transcode':
+    case 'matrix-share':
       return 'the file, once, whole';
+    case 'droplets':
+      return 'the molecules of each droplet';
     case 'transpose':
       return 'the matrix, gene by gene';
     case 'index':
@@ -78,31 +91,43 @@ function describeReadPurpose(activity) {
   }
 }
 
-function joinPurposes(purposes) {
-  const distinct = [...new Set(purposes)];
-  if (distinct.length <= 2) return distinct.join(' and ');
-  return `${distinct.slice(0, 2).join(', ')} and ${distinct.length - 2} more`;
+/**
+ * The card of the reads under way: its title, and its parts. One read is
+ * what its card is called; several are the dataset's, named behind the (i).
+ *
+ * @param {Object[]} reads
+ * @returns {{names: {title: string, shortTitle?: string}, parts: import('./jobs/job-parts.js').JobParts}}
+ */
+function cardOfReads(reads) {
+  const purposes = new Map(reads.map(readPurposeOf).map(purpose => [purpose.what, purpose]));
+  if (purposes.size === 1) {
+    const [{ what, short }] = purposes.values();
+    const names = { title: `Read ${what}`, ...(short === what ? {} : { shortTitle: `Read ${short}` }) };
+    if (reads.length === 1) return { names, parts: readPartsOf(reads[0]) };
+    return { names, parts: { ...partsOfReads(reads), step: null } };
+  }
+  return { names: { title: 'Read the dataset' }, parts: { ...partsOfReads(reads), step: upperFirst([...purposes.keys()].join(', ')) } };
 }
 
-/** The one line of the reads under way: what, how much of how much, how long is left. */
-function describeReads(reads) {
+/** What several reads say together: how much of how much, how fast, how long the longest has left. */
+function partsOfReads(reads) {
   const fetched = reads.reduce((sum, read) => sum + read.bytesFetched, 0);
-  const total = reads.every(read => read.bytesTotal > 0)
-    ? reads.reduce((sum, read) => sum + read.bytesTotal, 0)
-    : null;
-  const left = reads.reduce(
-    (most, read) => (Number.isFinite(read.remainingMs) ? Math.max(most ?? 0, read.remainingMs) : most),
-    null
-  );
-  const parts = [`Reading ${joinPurposes(reads.map(describeReadPurpose))}`];
-  if (total !== null && total > fetched) parts.push(`${formatBytes(fetched)} of ${formatBytes(total)}`);
-  else if (fetched > 0) parts.push(`${formatBytes(fetched)} read`);
-  if (left !== null) parts.push(`${formatRemaining(left)} left`);
+  // A read's bytes planned are what it asked for so far: their sum is a total only while every read waits for some,
+  // or goes over them again.
+  const of = (reads, field) => reads.reduce((sum, read) => sum + (read.passes?.[field] ?? 0), 0);
+  const known = reads.every(read => (read.bytesTotal ?? 0) + of([read], 'total') > read.bytesFetched + of([read], 'done'));
+  const total = known ? reads.reduce((sum, read) => sum + (read.bytesTotal ?? 0), 0) : null;
+  // How long the longest has left is known once each can say its own.
+  const left = reads.every(read => Number.isFinite(read.remainingMs)) ? Math.max(...reads.map(read => read.remainingMs)) : null;
+  const rate = reads.reduce((sum, read) => sum + (read.step ? 0 : read.bytesPerSecond ?? 0), 0);
   const waiting = reads.find(read => read.waiting)?.waiting ?? null;
-  if (waiting !== null) parts.push(`waiting: ${waiting.text}`);
   return {
-    message: parts.join(' · '),
-    percent: total !== null && total > 0 ? Math.min(100, (100 * fetched) / total) : null,
+    share: total === null ? null : (100 * (fetched + of(reads, 'done'))) / (total + of(reads, 'total')),
+    rate: rate > 0 ? rate : null,
+    remainingMs: left,
+    amount: total !== null && total > fetched ? `${formatBytes(fetched)} of ${formatBytes(total)}` : fetched > 0 ? `${formatBytes(fetched)} read` : null,
+    state: waiting === null ? null : readWaits(),
+    notes: waiting?.text ?? null,
   };
 }
 
@@ -136,7 +161,7 @@ export function showReadProgress({
     try {
       notifications.dismiss(closing);
     } catch (error) {
-      if (!(error instanceof RangeError)) throw error;
+      if (error?.code !== 'notification-missing') throw error;
     }
   };
 
@@ -145,18 +170,18 @@ export function showReadProgress({
       close();
       return;
     }
-    const { message, percent } = describeReads([...running.values()]);
+    const { names, parts: { share, ...parts } } = cardOfReads([...running.values()]);
     try {
       if (id === null || !notifications.hasNotification(id)) {
-        id = notifications.progress(message, percent ?? 0, { category: 'data' });
-        if (percent === null) notifications.updateProgress(id, null);
+        const { title, ...short } = names;
+        id = notifications.progress(title, share, { category: 'data', ...short, ...parts });
       } else {
-        notifications.updateProgress(id, percent, { message });
+        notifications.updateProgress(id, share, { ...names, ...parts });
       }
     } catch (error) {
       // Dismissed by hand: the reads go on without it.
       id = null;
-      if (!(error instanceof RangeError)) throw error;
+      if (error?.code !== 'notification-missing') throw error;
     }
   };
 

@@ -47,7 +47,7 @@ test('every smoke spec exists, and an engine runs none twice', () => {
     assert.deepEqual(names.filter(name => !existsSync(path.join(ROOT, 'tests', 'browser', `${name}.spec.mjs`))), [], `${engine}: not in tests/browser/`);
     assert.deepEqual(smokeSpecs(engine), names.map(name => `**/${name}.spec.mjs`));
   }
-  assert.throws(() => smokeSpecs('edge'), /not an engine/);
+  assert.throws(() => smokeSpecs('edge'), { code: 'browser-engine-unknown' });
 });
 
 // Three listings of every spec, each a Playwright process: seconds each, more on a machine at work.

@@ -10,7 +10,8 @@
  * therefore the panel's plot at that size, whether or not any window shows
  * it: an open window, a closed one, a docked panel and a redraw from a
  * recipe all draw the one way. Pictures are drawn one at a time (`queue`):
- * a reply asking for five builds one Plotly graph at a time, not five.
+ * a reply asking for five builds one Plotly graph at a time, not five. A
+ * plot's file (`plot-file.js`) is such a picture at its printed size.
  *
  * Each plot type says what one of its marks stands for (`marks` on its
  * definition, `marksOf`): `'cells'` when a mark is a single cell's value
@@ -26,6 +27,7 @@ import { loadAppCode } from '../../app-code.js';
 import { PlotRegistry } from '../shared/plot-registry-utils.js';
 import { PlotlyRenderSlot } from '../shared/plotly-render-slot.js';
 import { requireSignalOrNull, throwIfAborted } from '../../../utils/abort.js';
+import { PAPER_PLOT_CLASS } from './plot-paper.js';
 import { imageOf, loadPlotly } from './plotly-loader.js';
 
 /** What one mark of a plot can stand for. */
@@ -49,8 +51,9 @@ export async function plotTypes() {
  * @returns {Promise<Object>}
  */
 export async function plotTypeOf(plotType) {
-  const definition = typeof plotType === 'string' ? (await plotTypes()).find(each => each.id === plotType) : undefined;
-  if (definition === undefined) throw new RangeError(`Unknown analysis plot type: ${String(plotType)}`);
+  await plotTypes();
+  const definition = typeof plotType === 'string' ? PlotRegistry.get(plotType) : null;
+  if (definition === null) throw Object.assign(new RangeError(`Unknown analysis plot type: ${String(plotType)}`), { code: 'analysis-plot-type-unknown' });
   return definition;
 }
 
@@ -77,11 +80,14 @@ export async function marksOf(plotType) {
  * A drawing as a render slot's payload: a registered plot type rendered with
  * its options merged over the type's defaults, once Plotly is loaded; or an
  * owner's own render (an empty state). The plot panel and the pictures draw
- * through this one payload.
+ * through this one payload. `withOptions` is the drawing's payload with
+ * options over its own: those of the view a person made of the plot
+ * (`plot-view.js`).
  *
  * @param {PlotDrawing} drawing
+ * @param {Record<string, unknown>} [shown]
  */
-export function payloadOf(drawing) {
+export function payloadOf(drawing, shown = {}) {
   if (drawing === null || typeof drawing !== 'object' || Array.isArray(drawing)) {
     throw new TypeError('A plot drawing must be an object');
   }
@@ -94,9 +100,11 @@ export function payloadOf(drawing) {
     throw new TypeError('A plot drawing names its plot type');
   }
   const definition = PlotRegistry.get(plotType);
-  if (!definition) throw new RangeError(`Unknown analysis plot type: ${plotType}`);
-  const options = PlotRegistry.mergeOptions(plotType, figure.options ?? {});
+  if (!definition) throw Object.assign(new RangeError(`Unknown analysis plot type: ${plotType}`), { code: 'analysis-plot-type-unknown' });
+  const options = PlotRegistry.mergeOptions(plotType, { ...figure.options, ...shown });
   return {
+    drawing: figure,
+    withOptions: changed => payloadOf(figure, changed),
     pageData: figure.pageData,
     ...(figure.valueLabel === undefined ? {} : { valueLabel: figure.valueLabel }),
     ...(figure.onRendered === undefined ? {} : { onRendered: figure.onRendered }),
@@ -116,15 +124,21 @@ function requireSide(value, name) {
 }
 
 /**
- * The picture of a drawing at `width` × `height` CSS px (module overview).
+ * The picture of a drawing at `width` × `height` CSS px (module overview);
+ * what is drawn in pixels, a PNG and the points of an SVG, at `scale` device
+ * pixels a CSS px. On `paper` (a plot's file, `plot-file.js`) the plot type
+ * leaves out what is the page's own (`plot-paper.js`); `finish` is given the
+ * drawn plot before its image is taken, and answers whether to take it: null
+ * is the picture of a plot it did not want.
  * Aborted (`signal`) before it is drawn, or between its steps, it rejects
  * with the signal's reason and leaves nothing behind.
  *
  * @param {FigureDrawing} drawing
- * @param {{width: number, height: number, format?: 'png'|'svg', signal?: AbortSignal|null}} size
- * @returns {Promise<Blob>}
+ * @param {{width: number, height: number, format?: 'png'|'svg', scale?: number,
+ *   paper?: boolean, finish?: ((plot: HTMLElement) => Promise<boolean>)|null, signal?: AbortSignal|null}} options
+ * @returns {Promise<Blob|null>}
  */
-export function pictureOfDrawing(drawing, { width, height, format = 'png', signal = null }) {
+export function pictureOfDrawing(drawing, { width, height, format = 'png', scale = 1, paper = false, finish = null, signal = null }) {
   if (drawing === null || typeof drawing !== 'object' || typeof drawing.plotType !== 'string') {
     return Promise.reject(new TypeError('A picture is drawn from a plot drawing (its plot type, page data and options)'));
   }
@@ -135,12 +149,12 @@ export function pictureOfDrawing(drawing, { width, height, format = 'png', signa
   } catch (error) {
     return Promise.reject(error);
   }
-  const drawn = queue.then(() => drawPicture(drawing, { width, height, format, signal }));
+  const drawn = queue.then(() => drawPicture(drawing, { width, height, format, scale, paper, finish, signal }));
   queue = drawn.catch(() => {});
   return drawn;
 }
 
-async function drawPicture(drawing, { width, height, format, signal }) {
+async function drawPicture(drawing, { width, height, format, scale, paper, finish, signal }) {
   throwIfAborted(signal);
   await plotTypeOf(drawing.plotType);
   await loadPlotly();
@@ -150,12 +164,19 @@ async function drawPicture(drawing, { width, height, format, signal }) {
   host.style.cssText = `position: fixed; left: -100000px; top: 0; width: ${width}px; height: ${height}px; contain: strict;`;
   host.setAttribute('aria-hidden', 'true');
   document.body.append(host);
-  const slot = new PlotlyRenderSlot(/** @type {any} */ ({ host, candidateClassName: 'analysis-picture-plot' }));
+  const slot = new PlotlyRenderSlot(/** @type {any} */ ({ host, candidateClassName: paper ? `analysis-picture-plot ${PAPER_PLOT_CLASS}` : 'analysis-picture-plot' }));
   try {
     const candidate = await slot.render(payloadOf(drawing), { isCurrent: () => signal === null || !signal.aborted });
     throwIfAborted(signal);
     if (candidate === null) throw new Error('The picture\'s plot was not drawn');
-    return await slot.withCommittedPlot(committed => imageOf(committed, { format, width, height }));
+    return await slot.withCommittedPlot(async committed => {
+      if (finish !== null) {
+        const wanted = await finish(committed);
+        throwIfAborted(signal);
+        if (!wanted) return null;
+      }
+      return imageOf(committed, { format, width, height, scale });
+    });
   } finally {
     try {
       await slot.destroy();

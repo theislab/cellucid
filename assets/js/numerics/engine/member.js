@@ -37,30 +37,31 @@
  *   weight. A member gathers the ranges its units write in two lists kept
  *   for the run, so it makes nothing a unit (`layout.js` `RangeList`; a list
  *   that fills before the call is through sends what it holds on at once,
- *   `sendRing`, `sendKeep`). After its units a member sends the bytes of the
- *   state ranges it wrote round the gang once, as a ring, in pieces of at most
- *   `PASSED_PIECE_BYTES`, each in a buffer of exactly its length: the next
- *   member writes a piece into its arena and passes the same buffer on, and
- *   the member before the writer, the last it reaches, gives the buffer back
- *   at once (`releasePiece`). The last piece carries the writer's partials;
- *   a member that wrote no such bytes posts them to each peer directly. A
- *   call none of whose bytes cross (its phase sends nothing: owned state
- *   written where it lives, a block overwritten in place) is two messages a
- *   peer: each posts its partials to member 0, which merges them and answers
- *   each peer what they merge to (`Mesh` `answer`). An output's ranges go
- *   to member 0 only, in pieces too, which it gives back once it has written
- *   them. A member goes on once it has every peer's partials, or member 0's
- *   answer. So a call is a few messages a member a hop, not some for each
- *   peer, through whoever passes them on (the page, whose frames they take),
- *   and they carry the bytes their writer wrote and no more: the page holds
- *   each buffer it passes on as its own memory until its collector runs, so
- *   a larger buffer, one reused for fewer bytes, or one sent back to its
- *   writer would make the page collect for bytes nobody needs
- *   (`handoff.js` `PASSED_PIECE_BYTES`). A member holds about the bytes it
- *   writes in a call, whatever the number of members: a message to each peer
- *   would hold them once for each, sent and received, and copy them once a
- *   peer (measured: developer doc 40, the engine and the worker gang). A call whose units write
- *   scattered elements runs whole on member 0.
+ *   `sendState`, `sendOutput`). After its units a member sends member 0 one
+ *   message: the bytes of the state and the outputs it wrote, and its units'
+ *   partials. Member 0 merges the partials and answers every peer with what
+ *   they merge to and the bytes of state of them all (`Mesh` `answer`). So a
+ *   call is about two messages a peer, whatever its bytes, through whoever
+ *   passes them on (the page, one at a time): were each member's to go to
+ *   each other, they would grow with the square of the members, and a gang's
+ *   short calls would take it longer the more workers it has. A piece of
+ *   state near as long as the page passes on (`ROUND_PIECE_BYTES`) goes
+ *   round the gang from its writer instead, as a ring: the next member writes
+ *   it into its arena and passes the same buffer on, and the member before
+ *   the writer, the last it reaches, gives the buffer back at once
+ *   (`releasePiece`). Two members send each other their part, and each merges
+ *   both. An output's ranges go to member 0 only. A member goes on once it
+ *   has member 0's answer and every piece the answer counts.
+ *
+ *   Every buffer holds the bytes that are sent and no more, at most
+ *   `PASSED_PIECE_BYTES`: the page holds each buffer it passes on as its own
+ *   memory until its collector runs, so a larger buffer, one reused for fewer
+ *   bytes, or one sent back to its writer would make the page collect for
+ *   bytes nobody needs. What a gang holds of them is about what its members
+ *   write in a call, with the copies member 0 makes to send a short piece to
+ *   several members at once (`COPIED_DOWN_BYTES`). A call that runs on the
+ *   first worker (`../program.js` `runsOnFirst`) runs whole on member 0,
+ *   which holds every output, so it sends what it wrote of state alone.
  *
  *   A message for a peer goes to whoever started the gang, which passes it
  *   on to the peer's worker (`gang.js`): its buffers are transferred both
@@ -86,10 +87,14 @@
  *   linked one in its arena, and sends each member its rows' entries) or
  *   from every member (exchanged: each sends each peer what the writer's
  *   units made on it of the peer's rows), each sender with no more than
- *   `PASSED_WINDOW` pieces under way. An output's window is made as the
+ *   `PASSED_WINDOW` pieces under way; where a member's rows are the ones it
+ *   wrote (kept), its window is the output's own. An output's window is made as the
  *   call that writes it starts, the hull of what the member's units of it
  *   declare, and none of it crosses: the member keeps it, past the run, for
- *   the one later step that reads it. A unit of a phase that says rows is
+ *   the one later step that reads it. One no later step reads lies whole in
+ *   member 0's arena: every other member makes its window as each call that
+ *   writes it starts, sends member 0 what its units wrote of it, as any
+ *   output's, and gives the window back. A unit of a phase that says rows is
  *   handed the windows, indexed from their first entries (`from`). A stream's block is
  *   delivered to each member apart, each its share (`share.js`: the entries
  *   the units it runs read), which it holds outside its arena in buffers the
@@ -105,20 +110,24 @@
  *
  *   Owned state (`../program.js`) is posted by nobody in a call that owns
  *   it: unit `u` runs on the same member in every such call, so its part
- *   stays there. A `gather` sends each member's parts to member 0 only.
+ *   stays there, and the member holds its own parts alone, in its arena's
+ *   tail (`layout.js` `chainLayout`; a unit indexes them from `c.from`). A
+ *   `gather` sends each member's parts to member 0 only, which holds the
+ *   whole buffer where its step gathers it (`TailHeld`).
  *
  *   **A pair** (`../program.js` `pairOf`): a member holds the buffer of the
  *   pair written last whole, and its own parts of the other, in its arena's
  *   tail (`layout.js` `chainLayout`). A call that writes one of them is
  *   handed its own parts of it to write and the other, whole, to read
- *   (`PairsHeld`). Once its units are through, its parts are copied into
+ *   (`TailHeld`). Once its units are through, its parts are copied into
  *   the whole buffer, which the read one no unit needs any more, and from
- *   then on the whole buffer is the one written. A ring's piece that comes
+ *   then on the whole buffer is the one written. A peer's piece that comes
  *   before then waits at the member, unwritten and not passed on, with
- *   every piece after it of the run's calls, in the order they came: a
- *   member writes into the whole buffer only once its own units have read
- *   it, and passes nothing on ahead of a piece it holds. The pieces under
- *   way are no more for it: each lies at one member at a time.
+ *   every message after it of its call or a later one, in the order they
+ *   came (`Mesh` `waits`): a member writes into the whole buffer only once
+ *   its own units have read it, and passes nothing on ahead of a piece it
+ *   holds. The pieces under way are no more for it: each lies at one member
+ *   at a time.
  *
  *   A call that overwrites its block in place (`../program.js`
  *   `Phase.overwrites`) is run whole by every member, over the share of the
@@ -129,18 +138,19 @@
  *   peer once every member is (`Mesh` `answer`): no member starts a later
  *   call, and so frees no block, before every member has passed this one.
  *
- *   Member 0 sees every byte a call sends (each ring passes it, and the
- *   outputs come to it) and holds the call to what its phase says it sends
- *   (`../program.js` `requireSent`): the gang's memory is counted from that.
+ *   Member 0 sees every byte a call sends (each piece round the gang passes
+ *   it, and the rest comes to it) and holds the call to what its phase says
+ *   it sends (`../program.js` `requireSent`): the gang's memory is counted
+ *   from that.
  *
- *   A ring's bytes are written into an arena as they arrive, while the
- *   member may still be in an earlier call: the units of one call never
- *   read what another unit of it writes (on shared memory the members
- *   write one arena at once), and a ring reaches each member through the
- *   member before it, which passes on what it received in the order it
- *   received it, so the bytes of a later call never come before those of
- *   an earlier one. What member 0 is sent of an output is written at the
- *   end of its call, in call order.
+ *   A peer's bytes are written into an arena as they arrive, while the
+ *   member may still be in its own units of the call: the units of one call
+ *   never read what another unit of it writes (on shared memory the members
+ *   write one arena at once). Those of a later call are written after an
+ *   earlier one's: a member's pieces round the gang and member 0's down it
+ *   come different ways, so one that comes early waits until the calls
+ *   before it are all here. What member 0 is sent of an output is written at
+ *   the end of its call, in call order.
  *
  * **A stream.** Before a member takes a unit of a call that reads block `b`
  * of a stream, the block must be in its slot: whole in member 0's intake on
@@ -192,20 +202,22 @@
  * @module numerics/engine/member
  */
 
+import { ContractError } from '../../utils/errors.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
 import { yieldToMacrotask } from '../../utils/yield-macrotask.js';
 import {
   FoldTile, READ_AXES, SCATTERED, UnitRead, buffersOf, bytesOfBuffers, callWidthsOf, checkedStreams, foldTileOf, heldBlockOf, isResident, mergeParts, outputLengths,
-  outputStreamsOf, pairWrittenBy, requireCounters, requireSent, rowsHead, sendsOf, startPlan, streamHeadOf, streamPlansOf, tilesOf, unitReadOf, unitStep, unitsOf,
+  outputStreamsOf, pairWrittenBy, requireCounters, requireSent, rowLengthsOf, rowsHead, startPlan, streamFormOf, streamHeadOf, streamPlansOf, tilesOf, unitReadOf, unitStep, unitsOf,
 } from '../program.js';
 import { Control } from './control.js';
-import { PASSED_PIECE_BYTES, PASSED_WINDOW, openSender, pieceLength, placePiece, receiveArray, sendArray } from './handoff.js';
+import { COPIED_DOWN_BYTES, PASSED_PIECE_BYTES, PASSED_WINDOW, ROUND_PIECE_BYTES, openSender, outputPiece, pieceLength, placePiece, receiveArray, sendArray } from './handoff.js';
 import { entriesOf } from './held.js';
 import { CallBuffers, callViewsOf, nameHeldTraversal } from './inline.js';
+import { keepIn } from './keep.js';
 import { FoldTiles, RangeList, WrittenRanges, makeArena, ownedBytes, releasePiece, slotViewsOf, unitWritesInto, viewsOf } from './layout.js';
-import { ScratchHeld } from './scratch.js';
-import { UnitRuns, holdsRead, streamSharesOf } from './share.js';
+import { ScratchHeld, kernelScratchHere, partsViewed } from './scratch.js';
+import { UnitRuns, holdsRead, pointAtShare, streamSharesOf } from './share.js';
 
 /** Progress is posted at most this often (a person reads it). */
 const PROGRESS_EVERY_MS = 100;
@@ -220,6 +232,50 @@ const LEND_EVERY_MS = 50;
 
 /** Bytes one unit of the clearing before a step covers (a scheduling choice: milliseconds of one worker). */
 const ZERO_UNIT_BYTES = 2 ** 25;
+
+/** The memory the kernels' warm-up lays its problems out in (`warmKernels`): what both warm-ups take, and more. */
+const WARM_BYTES = 2 ** 18;
+
+/** Where in that memory the warm-up's problems start: past 0, which the kernels read as an array not given. */
+const WARM_BASE = 64;
+
+/** The kernels' memory widths this worker has warmed the module of (`warmKernels`): 32-bit (`false`), 64-bit (`true`). */
+const warmedWidths = new Set();
+
+/**
+ * Warm the WebAssembly kernels once in this worker for a memory width: an
+ * instance of the run's module on a small memory of its own runs each
+ * kernel on a problem of its own (`scripts/wasm-numerics`, `warm_neighbors`
+ * and `warm_paths`). V8 runs a function in its first code until it has run
+ * a while, then compiles it again, optimised, for its next call: a call runs
+ * to its end in the code it started in. Unwarmed, every member's first long
+ * calls run in that first code, the more slowly the more members run them
+ * (developer doc 40, the engine: the kernels' warm-up). Every instance of
+ * one module shares its optimised code, so one member warms it: the last,
+ * which on shared memory waits at the barrier while the first is fed. The
+ * other engines run the warm-up too, in about a millisecond.
+ *
+ * It computes nothing a run needs, so whatever stops it (a trap of the
+ * engine's own, a memory it does not grant) ends no run: it is said on the
+ * console, and the run goes on with the kernels as they are.
+ *
+ * @param {WebAssembly.Module} module
+ * @param {boolean} wide - The run's memory is 64-bit (the module is the 64-bit build)
+ */
+export function warmKernels(module, wide) {
+  if (warmedWidths.has(wide)) return;
+  warmedWidths.add(wide);
+  try {
+    const { memory } = makeArena(WARM_BYTES, { shared: true, memory: true, wide });
+    const kernels = /** @type {Record<string, Function>} */ (new WebAssembly.Instance(module, { env: { memory } }).exports);
+    const base = wide ? BigInt(WARM_BASE) : WARM_BASE;
+    kernels.warm_neighbors(base, WARM_BYTES - WARM_BASE);
+    kernels.warm_paths(base, WARM_BYTES - WARM_BASE);
+  } catch (error) {
+    // One string: an engine may say an error a worker passes to the console without its message.
+    console.error(`[Compute] ${wide ? '64-bit' : '32-bit'}: the WebAssembly kernels' warm-up failed, and the run goes on without it: ${error}`);
+  }
+}
 
 /**
  * What this worker keeps for each chain of runs: its arena (on shared
@@ -414,6 +470,11 @@ class Credit {
   }
 }
 
+/** An input held by rows of which a worker has `got` entries of its rows' `entries`, as it `came` by them. */
+const heldShort = (name, came, got, entries) => Object.assign(
+  new RangeError(`Input '${name}' held by rows: this worker ${came} ${got} of its ${formatCountOf(entries, 'entry', 'entries')}.`), { code: 'held-input-short' },
+);
+
 /**
  * What a member is fed: the run's inputs that are not linked, copied into
  * its arena as their pieces come (to member 0 from whoever fills them; on
@@ -425,7 +486,8 @@ class Credit {
  * member 0's arena: member 0 sends each member its rows' entries once the
  * row pointers are whole there) or from every member (exchanged: each
  * sends each peer what it holds of the peer's rows), copied into a window
- * made once the row pointers are whole here; and its streams' blocks,
+ * made once the row pointers are whole here, or the one this member wrote
+ * (kept); and its streams' blocks,
  * from whoever fills them: on shared memory into member 0's slots of the
  * one arena, handed over each member's share into the slots it holds
  * (`holds`). It says when every input is whole, and when a block is whole in
@@ -449,7 +511,7 @@ class Intake {
    * @param {(stream: string, block: number) => void} landed - Says block `block` of `stream` is in this member's slot
    * @param {{toPeer?: ((peer: number, message: Object, transfer?: Transferable[]) => void)|null, held?: Readonly<Record<string, Readonly<import('./held.js').HeldBuffer>>>, sources?: Record<string, any>}} [rows] -
    *   Handed over: how it posts a peer, its buffers held by rows (`layout.js` `Layout.held`), and by such input where its
-   *   entries come from: on member 0, a linked one's output in the arena; on every member, an exchanged one's window of
+   *   entries come from: on member 0, a linked one's output in the arena; on every member, a kept or an exchanged one's window of
    *   the output the writer's units made here (`{values, from}`)
    */
   constructor(start, specs, v, slots, holds, resident, onward, ready, landed, { toPeer = null, held = {}, sources = {} } = {}) {
@@ -473,11 +535,11 @@ class Intake {
       stays: resident.has(name),
     }]));
     /**
-     * Where this member holds its slots: the bytes of the parts it holds now, and the most at once (what it held of
-     * its streams beside its arena, as it held it).
+     * Where this member holds its slots, by stream: the bytes of the parts it holds now, and by block the most it
+     * held since that block's first message (what it held of the stream beside its arena, as it held it).
+     * @type {Record<string, {now: number, most: number[]}>}
      */
-    this.heldNow = 0;
-    this.heldMost = 0;
+    this.shares = Object.fromEntries(Object.keys(slots).map(name => [name, { now: 0, most: [] }]));
     /** The largest piece of an input it was fed: what it holds of it while it places it (`place`). */
     this.fedMost = 0;
     /** The inputs not whole yet, and those whole here. @type {Set<string>} */
@@ -495,22 +557,29 @@ class Intake {
     this.windows = {};
     for (const [name, buffer] of Object.entries(held)) {
       if (this.specs[name].role !== 'input') continue;
-      this.windows[name] = { values: null, from: 0, filled: 0, dones: 0, senders: buffer.source === 'exchanged' ? this.members : 1, early: [] };
+      this.windows[name] = { values: null, from: 0, filled: 0, dones: 0, senders: buffer.source === 'exchanged' ? this.members : buffer.source === 'kept' ? 0 : 1, early: [] };
     }
     /** Member 0, by input held by rows that it is fed: the whole of it as it comes, and whether it has all come. @type {Record<string, {values: any, whole: boolean}>} */
     this.whole0 = {};
     /**
      * What it holds by rows beside its arena now (windows, member 0's whole fed inputs, and what the writer of an
-     * exchanged one made here until it is sent), and the most at once.
+     * exchanged one made here until it is sent; of a kept one that is its window), and the most at once.
      */
     this.rowsNow = 0;
     this.rowsMost = 0;
     /** What this member sends of windows held by rows: a run ends only once it is through, or its peers would wait. @type {Promise<void>[]} */
     this.sending = [];
-    for (const [name, buffer] of Object.entries(held)) if (buffer.source === 'exchanged') this.holdRows(sources[name].values.byteLength);
+    for (const [name, buffer] of Object.entries(held)) if (buffer.source === 'exchanged' || buffer.source === 'kept') this.holdRows(sources[name].values.byteLength);
     this.inputs = /** @type {{promise: Promise<void>, resolve: () => void, reject: (reason: unknown) => void}} */ (promiseWithResolvers());
     if (this.missing.size === 0) this.inputs.resolve();
     if (start.member === 0) this.feed(start.feeds ?? {}, start.links ?? [], start.transport === 'shared');
+  }
+
+  /** Count `bytes` more (or fewer) held of stream `name`'s shares here, as `block` comes. */
+  holdShare(name, block, bytes) {
+    const share = this.shares[name];
+    share.now += bytes;
+    share.most[block] = Math.max(share.most[block] ?? 0, share.now);
   }
 
   /** Count `bytes` more (or fewer) held by rows here. */
@@ -564,7 +633,7 @@ class Intake {
           if (this.wholeHere.has(held.entries)) this.send(this.sendRows(name, whole.values));
         }).catch(error => this.inputs.reject(error));
       } else if (held !== undefined) {
-        // Linked: sent from the arena once the pointers are whole; exchanged: every member sends its own (`pointersWhole`).
+        // Linked: sent from the arena once the pointers are whole; exchanged: every member sends its own; kept: it is here (`pointersWhole`).
         continue;
       } else if (Object.hasOwn(feeds, name)) {
         receiveArray(feeds[name], piece => this.place(name, piece)).then(() => this.whole(name), error => this.inputs.reject(error));
@@ -572,7 +641,7 @@ class Intake {
         if (shared || this.onward === null) this.whole(name);
         else this.sendLinked(name).catch(error => this.inputs.reject(error));
       } else {
-        this.inputs.reject(new TypeError(`Input '${name}' of the run is neither handed over nor made by an earlier run.`));
+        this.inputs.reject(new ContractError('program-input-missing', `Input '${name}' of the run is neither handed over nor made by an earlier run.`));
       }
     }
   }
@@ -638,7 +707,7 @@ class Intake {
    * them gets its window, takes the pieces that came before it, and is
    * sent: member 0 sends each member its rows of a linked one, and of a fed
    * one once it has all come; every member sends each peer its part of an
-   * exchanged one.
+   * exchanged one, and has a kept one.
    *
    * @param {string} pointers
    */
@@ -648,6 +717,10 @@ class Intake {
       const spec = this.specs[name];
       const window = this.windows[name];
       const [from, end] = this.rowsEntries(name, this.member);
+      if (buffer.source === 'kept') {
+        this.keep(name, from, end);
+        continue;
+      }
       window.values = new spec.Type(end - from);
       window.from = from;
       this.holdRows(window.values.byteLength);
@@ -694,7 +767,7 @@ class Intake {
     const buffer = this.held[name];
     const [from, end] = entriesOf(this.v[buffer.entries], buffer.first[member], buffer.end[member]);
     if (!(Number.isSafeInteger(from) && Number.isSafeInteger(end) && from >= 0 && from <= end && end <= this.specs[name].length)) {
-      throw new RangeError(`Input '${name}': rows [${buffer.first[member]}, ${buffer.end[member]}) of worker ${member} hold entries [${from}, ${end}) by '${buffer.entries}', which are not entries of its ${this.specs[name].length}.`);
+      throw Object.assign(new RangeError(`Input '${name}': rows [${buffer.first[member]}, ${buffer.end[member]}) of worker ${member} hold entries [${from}, ${end}) by '${buffer.entries}', which are not entries of its ${this.specs[name].length}.`), { code: 'held-rows-entries' });
     }
     return [from, end];
   }
@@ -762,6 +835,25 @@ class Intake {
     releasePiece(values);
   }
 
+  /**
+   * Held input `name` whose rows here, entries `[from, end)`, are the ones
+   * this member wrote: the window it wrote is its own from now.
+   *
+   * @param {string} name
+   * @param {number} from
+   * @param {number} end
+   */
+  keep(name, from, end) {
+    const { values, from: first } = this.sources[name];
+    const made = Math.max(0, Math.min(end, first + values.length) - Math.max(from, first)) || 0;
+    if (made !== end - from || values.length !== made) {
+      this.inputs.reject(heldShort(name, 'made', made, end - from));
+      return;
+    }
+    Object.assign(this.windows[name], { values, from, filled: made });
+    this.settleWindow(name);
+  }
+
   /** Member `member` is told this member has sent it all of its part of `name`. */
   saidDone(name, member) {
     if (member !== this.member) {
@@ -782,7 +874,7 @@ class Intake {
    */
   heldPiece(message, peer) {
     const window = Object.hasOwn(this.windows, message.held) ? this.windows[message.held] : undefined;
-    if (window === undefined) throw new TypeError(`A piece of '${String(message.held)}' is not of an input this run holds by rows.`);
+    if (window === undefined) throw new ContractError('held-piece-input', `A piece of '${String(message.held)}' is not of an input this run holds by rows.`);
     if (window.values === null) {
       window.early.push([message, peer]);
       return;
@@ -791,7 +883,7 @@ class Intake {
     else {
       const { offset, values } = /** @type {{offset: number, values: any}} */ (message);
       if (!(values instanceof window.values.constructor) || !(offset >= window.from && offset + values.length <= window.from + window.values.length)) {
-        throw new RangeError(`A piece of entries [${offset}, ${offset + (values?.length ?? 0)}) of '${message.held}' does not lie in this worker's rows' entries, [${window.from}, ${window.from + window.values.length}).`);
+        throw Object.assign(new RangeError(`A piece of entries [${offset}, ${offset + (values?.length ?? 0)}) of '${message.held}' does not lie in this worker's rows' entries, [${window.from}, ${window.from + window.values.length}).`), { code: 'held-piece-place' });
       }
       window.values.set(values, offset - window.from);
       window.filled += values.length;
@@ -806,7 +898,7 @@ class Intake {
     const window = this.windows[name];
     if (window.values === null || window.dones < window.senders || !this.missing.has(name)) return;
     if (window.filled !== window.values.length) {
-      this.inputs.reject(new RangeError(`Input '${name}' held by rows: this worker was sent ${window.filled} of its ${formatCountOf(window.values.length, 'entry', 'entries')}.`));
+      this.inputs.reject(heldShort(name, 'was sent', window.filled, window.values.length));
       return;
     }
     this.arrived(name);
@@ -852,14 +944,13 @@ class Intake {
       }
       const spec = this.specs[message.part];
       if (this.holds && spec?.stream === message.stream && slot[message.part].length !== message.length && Number.isSafeInteger(message.length) && message.length <= spec.length) {
-        this.heldNow -= slot[message.part].byteLength;
+        const before = slot[message.part].byteLength;
         slot[message.part] = new spec.Type(message.length);
-        this.heldNow += slot[message.part].byteLength;
-        this.heldMost = Math.max(this.heldMost, this.heldNow);
+        this.holdShare(message.stream, message.block, slot[message.part].byteLength - before);
       }
       const target = slot[message.part];
       if (target === undefined || !(message.values instanceof target.constructor) || message.offset + message.values.length > target.length) {
-        throw new TypeError(`A piece of block ${message.block} of stream '${message.stream}' does not fit its part '${String(message.part)}'.`);
+        throw new ContractError('stream-piece-fit', `A piece of block ${message.block} of stream '${message.stream}' does not fit its part '${String(message.part)}'.`);
       }
       target.set(message.values, message.offset);
       releasePiece(message.values);
@@ -881,17 +972,18 @@ class Intake {
    */
   refill(name, held, block) {
     const head = streamHeadOf(this.specs, name);
+    let back = 0;
     for (const [part, values] of Object.entries(held.v)) {
       if (part === head) continue;
-      this.heldNow -= values.byteLength;
+      back += values.byteLength;
       releasePiece(values);
       held.v[part] = new this.specs[part].Type(0);
     }
     if (held.v[head].length === 0) {
       held.v[head] = new this.specs[head].Type(this.specs[head].length);
-      this.heldNow += held.v[head].byteLength;
-      this.heldMost = Math.max(this.heldMost, this.heldNow);
+      back -= held.v[head].byteLength;
     }
+    this.holdShare(name, block, -back);
     held.block = block;
   }
 
@@ -933,7 +1025,7 @@ class Intake {
    */
   place(name, { offset, values, rows }) {
     const spec = this.specs[name];
-    if (spec?.role !== 'input' || Object.hasOwn(this.held, name) || !(values instanceof spec.Type)) throw new TypeError(`A piece of '${String(name)}' is not a piece of one of the run's inputs.`);
+    if (spec?.role !== 'input' || Object.hasOwn(this.held, name) || !(values instanceof spec.Type)) throw new ContractError('input-piece-fit', `A piece of '${String(name)}' is not a piece of one of the run's inputs.`);
     this.fedMost = Math.max(this.fedMost, values.byteLength + (rows?.byteLength ?? 0));
     placePiece(this.v[name], { offset, values, rows }, spec.row);
     if (this.onward === null) {
@@ -1008,43 +1100,43 @@ function* piecesOfFed(name, offset, values, rows, row, step, rowsAPiece) {
 /**
  * `ranges` of an arena (byte ranges, in order) cut into pieces of at most
  * `PASSED_PIECE_BYTES` bytes each: what one message the page passes on
- * carries.
+ * carries. Every piece but the last is of exactly that many.
  *
  * @param {Array<[number, number]>} ranges
- * @returns {Array<Array<[number, number]>>}
+ * @returns {Array<{ranges: number[], bytes: number}>} Each piece's ranges, flat (`from, to, from, to, …`), and its bytes
  */
 function piecesOf(ranges) {
-  /** @type {Array<Array<[number, number]>>} */
+  /** @type {Array<{ranges: number[], bytes: number}>} */
   const pieces = [];
-  /** @type {Array<[number, number]>} */
-  let piece = [];
-  let held = 0;
+  let piece = { ranges: /** @type {number[]} */ ([]), bytes: 0 };
   for (const [from, to] of ranges) {
     for (let at = from; at < to;) {
-      const end = Math.min(to, at + PASSED_PIECE_BYTES - held);
-      piece.push([at, end]);
-      held += end - at;
+      const end = Math.min(to, at + PASSED_PIECE_BYTES - piece.bytes);
+      piece.ranges.push(at, end);
+      piece.bytes += end - at;
       at = end;
-      if (held === PASSED_PIECE_BYTES) {
+      if (piece.bytes === PASSED_PIECE_BYTES) {
         pieces.push(piece);
-        piece = [];
-        held = 0;
+        piece = { ranges: [], bytes: 0 };
       }
     }
   }
-  if (held > 0) pieces.push(piece);
+  if (piece.bytes > 0) pieces.push(piece);
   return pieces;
 }
 
 /**
- * A member's pairs on handed-over buffers (module overview, "A pair"):
- * for each, the buffer declared first lies whole at its place in the
- * layout, and the member's own parts of its partner in the arena's tail
- * (`layout.js` `PairWindows`). Which of the two each holds changes with the
- * calls: the whole one holds the buffer written last, and a call that
- * writes one is handed the parts to write it in.
+ * What a member on handed-over buffers holds in its arena's tail (`layout.js`
+ * `TailWindows`): its pairs (module overview, "A pair"), the buffer of each
+ * declared first whole at its place in the layout and the member's own parts
+ * of its partner, which of the two each holds changing with the calls (the
+ * whole one holds the buffer written last, and a call that writes one is
+ * handed the parts to write it in); its own parts of owned state, or on
+ * member 0 the whole of a buffer its step gathers; and of an output member 0
+ * collects (`held.js`), on member 0 the whole, and on any other nothing in
+ * the arena: the window its units write in, once it has one (`lend`).
  */
-class PairsHeld {
+class TailHeld {
   /**
    * @param {Readonly<import('../program.js').Program>} program
    * @param {Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>} specs
@@ -1056,10 +1148,23 @@ class PairsHeld {
   constructor(program, specs, layout, member, v, from) {
     this.program = program;
     this.from = from;
-    this.pairs = Object.entries(layout.windows).map(([part, window]) => {
+    /** Its pairs. */
+    this.pairs = [];
+    /**
+     * Its owned state and the outputs member 0 collects: each buffer's first byte in the layout and its bytes, this
+     * member's parts of it in the layout, and where they lie: from byte `at` of its arena, or of `window`.
+     * @type {Array<{name: string, start: number, bytes: number, first: number, end: number, at: number, window: Uint8Array|null}>}
+     */
+    this.owned = [];
+    for (const [part, window] of Object.entries(layout.windows)) {
       const spec = specs[part];
       const size = spec.Type.BYTES_PER_ELEMENT;
-      return {
+      if (window.with === null) {
+        const first = layout.at[part] + window.first[member] * size;
+        this.owned.push({ name: part, start: layout.at[part], bytes: spec.bytes, first, end: first + window.length[member] * size, at: window.at[member], window: null });
+        continue;
+      }
+      this.pairs.push({
         whole: window.with,
         part,
         wholeView: v[window.with],
@@ -1072,8 +1177,8 @@ class PairsHeld {
         at: [layout.at[window.with], layout.at[part]],
         held: window.with,
         written: /** @type {string|null} */ (null),
-      };
-    });
+      });
+    }
     /** By buffer of a pair, its pair. */
     this.byName = new Map();
     for (const pair of this.pairs) {
@@ -1095,6 +1200,7 @@ class PairsHeld {
    * @param {import('../program.js').UnitContext} c
    */
   begin(call, S, P, c) {
+    if (this.pairs.length === 0) return;
     const written = pairWrittenBy(this.program, this.specs, call, S, P);
     for (const pair of this.pairs) {
       pair.written = written !== null && this.byName.get(written) === pair ? written : null;
@@ -1107,10 +1213,15 @@ class PairsHeld {
     }
   }
 
+  /** Whether the call's units are writing a pair: the whole buffer holds what they read, not yet what they wrote (`through`). */
+  writing() {
+    return this.pairs.some(pair => pair.written !== null);
+  }
+
   /**
-   * This member's units of the call are through: the parts it wrote are
-   * copied into the whole buffer, which holds the one written from now on
-   * (its peers' pieces come into it: `Mesh` `passed`).
+   * This member's units of the call are through: the parts it wrote of a
+   * pair are copied into the whole buffer, which holds the one written from
+   * now on (its peers' pieces come into it: `Mesh` `passed`).
    */
   through() {
     for (const pair of this.pairs) {
@@ -1122,21 +1233,41 @@ class PairsHeld {
   }
 
   /**
+   * Of output `name`, which member 0 collects, this member holds the window
+   * `values`, from element `from`: what its units write there goes from it.
+   *
+   * @param {string} name
+   * @param {any} values
+   * @param {number} from
+   */
+  lend(name, values, from) {
+    const held = /** @type {typeof this.owned[number]} */ (this.owned.find(each => each.name === name));
+    held.window = new Uint8Array(values.buffer, values.byteOffset, values.byteLength);
+    held.at = 0;
+    held.first = held.start + from * values.BYTES_PER_ELEMENT;
+    held.end = held.first + values.byteLength;
+  }
+
+  /**
    * Bytes `[from, to)` of the layout (where ranges are told) as bytes of
-   * this member's arena, in segments: `visit(at, length, place)`, `place`
-   * the segment's first byte in the layout. Of a pair, a piece that comes
+   * this member's arena, in segments: `visit(at, length, place, window)`,
+   * `place` the segment's first byte in the layout, `window` null, or the
+   * window the segment lies in instead (`lend`). Of a pair, a piece that comes
    * (`into`) lies in the whole buffer, and what this member sends is of the
-   * parts its units wrote; any other byte lies where the layout says.
+   * parts its units wrote; of owned state, this member's parts (what a
+   * gather sends, and on member 0 what it is sent); any other byte lies
+   * where the layout says.
    *
    * @param {number} from
    * @param {number} to
    * @param {boolean} into
-   * @param {(at: number, length: number, place: number) => void} visit
+   * @param {(at: number, length: number, place: number, window: Uint8Array|null) => void} visit
    */
   copy(from, to, into, visit) {
     for (let place = from; place < to;) {
       let end = to;
       let at = place;
+      let window = null;
       for (const pair of this.pairs) {
         for (const start of pair.at) {
           if (place >= start && place < start + pair.bytes) {
@@ -1145,24 +1276,104 @@ class PairsHeld {
           } else if (start > place) end = Math.min(end, start);
         }
       }
-      visit(at, end - place, place);
+      for (const owned of this.owned) {
+        if (place >= owned.start && place < owned.start + owned.bytes) {
+          // What moves is a member's own parts alone, to the member that holds the buffer whole.
+          if (place < owned.first || place >= owned.end) throw new ContractError('owned-bytes-elsewhere', `Bytes ${place - owned.start} of '${owned.name}' crossed to a member that holds only bytes ${owned.first - owned.start} to ${owned.end - owned.start} of it.`);
+          end = Math.min(end, owned.end);
+          at = owned.at + (place - owned.first);
+          window = owned.window;
+        } else if (owned.start > place) end = Math.min(end, owned.start);
+      }
+      visit(at, end - place, place, window);
       place = end;
     }
   }
 }
 
-/** A fold's tile as it travels: an array of the folded buffer's type (`../program.js` `ELEMENTS`). @typedef {Float64Array|Float32Array|Int32Array|Uint32Array|Uint8Array} TileValues */
+/** A fold's tile as it travels: an array of the folded buffer's type (`../program.js` `ELEMENTS`). @typedef {Float64Array|Float32Array|Int32Array|Uint32Array|Uint16Array|Uint8Array} TileValues */
 
 /**
- * The mesh of a member on handed-over buffers: what it posts to every peer,
+ * The runs of members member 0 sends a call's pieces down the gang in
+ * (`Mesh` `sendDown`), each piece copied once a run: one a peer where the
+ * copies are no more than `COPIED_DOWN_BYTES` together, else as many as are.
+ *
+ * @param {number} bytes - The pieces' together
+ * @param {number} peers
+ * @returns {number}
+ */
+function downRunsOf(bytes, peers) {
+  return bytes * peers <= COPIED_DOWN_BYTES ? peers : Math.max(1, Math.floor(COPIED_DOWN_BYTES / bytes));
+}
+
+/**
+ * What a member has of one call so far (`Mesh` `arrived`).
+ *
+ * @typedef {Object} CallArrived
+ * @property {number} got - The members whose part of the call is here whole: on member 0 each peer's, on a peer member
+ *   0's answer, of a fold the last member's finished tiles
+ * @property {number} out - The pieces this member sent round the gang
+ * @property {number} rings - Those of its peers it was passed
+ * @property {number} ringsDue - As many as its peers say they sent
+ * @property {number} downs - The pieces member 0 sent down the gang this member was passed
+ * @property {number} downsDue - As many as member 0's answer says there are
+ * @property {Array<{ranges: Float64Array, bytes: Uint8Array}>} kept - Member 0: what it was sent of outputs, and of
+ *   owned state a gather brings it
+ * @property {number} sent - The bytes of the call's writes this member sent or was passed: on member 0, once the call
+ *   has all come, every byte the call sent
+ * @property {Object[]} tiles - A fold's tiles from the member before this one, in the order they came
+ * @property {Float64Array|null} answer - Member 0's answer: what the call's partials merge to
+ */
+
+/**
+ * The mesh of a member on handed-over buffers: what it posts to its peers,
  * what arrived from them, and what it is fed (`Intake`).
+ *
+ * **A call takes about two messages a peer, whatever it sends.** A message
+ * between members is two of the page's, and the page passes one on at a
+ * time, so a call in which each member wrote to each other would take it
+ * `members × (members − 1)` of them, however few bytes they carry. So each
+ * peer sends member 0 what its units wrote and their partials in one message
+ * (`post`), and member 0 answers every peer with what the partials merge to
+ * and the bytes of them all (`answer`), sending a piece on as soon as what
+ * has come fills one (`gather`). Only a piece near as long as the page passes
+ * on (`ROUND_PIECE_BYTES`) goes round the gang from its writer: it is one
+ * message a member either way, and takes none of member 0's time.
+ *
+ * The messages of a call:
+ *
+ * - `{ seq, up, at, rings, state, keeps, head, bytes }`, a peer's part of the
+ *   call to member 0: the bytes of `state` ranges of state and then of
+ *   `keeps` ranges of outputs, its units' partials from element `at` of the
+ *   call's, and how many pieces it sent round (`rings`); `head` holds the
+ *   ranges and the partials. `up` is false for what goes before the call is
+ *   through, the ranges of a full list, which its last message follows on the
+ *   same way.
+ * - `{ seq, down, answer, rings, downs, state, head, bytes }`, member 0's
+ *   piece of what it was sent (`sendDown`), passed on down the gang to
+ *   member `down`; `head` holds its ranges and, where `answer` says so, what
+ *   the partials merge to, with how many pieces went round the gang and
+ *   came down it, which a peer waits for.
+ * - `{ seq, ring, last, ranges, bytes }`, a piece round the gang from member
+ *   `ring`; `last` says a fold's finished tiles are through.
+ * - `{ seq, keep, ranges, bytes }`, a piece of outputs to member 0.
+ * - `{ seq, fold, to, values }`, a group of a fold's tiles (`foldHanded`).
+ *
+ * **Two members** each send the other their part, and each merges both: one
+ * message each way, with no wait for an answer.
+ *
+ * **In order.** The bytes of a later call are written over those of an
+ * earlier one, so they must come after them. A member's pieces round the gang
+ * and member 0's down it come different ways, and a peer may hold a later
+ * call's before an earlier call's are all here: it keeps such a message, and
+ * every one after it of its call or a later one, until they are (`waits`).
  *
  * The partials of a call are written where their units are, as they come,
  * into one of two arrays the member holds for its run (by the call's
- * number's parity): a peer is never more than one step past this member (it
- * waits for this member's partials of every step before it), so a call's
- * partials and the next one's are all that can be under way. A message's
- * arrays are given back, or passed on, once copied.
+ * number's parity): a peer is never more than one step past member 0 but for
+ * gathers, which have none, so a call's partials and the next one's are all
+ * that can be under way. A message's arrays are given back, or passed on,
+ * once copied.
  */
 class Mesh {
   /**
@@ -1176,11 +1387,11 @@ class Mesh {
    * @param {ReadonlySet<string>} resident - The streams whose first traversal stays in its slots
    * @param {(stream: string, block: number) => void} landed - Says block `block` of `stream` is in this member's slot
    * @param {number} width - Float64 numbers of the partials of the program's largest call (`../program.js` `callWidthsOf`)
-   * @param {PairsHeld|null} pairs - Where this member holds the run's pairs, or null: it has none
+   * @param {TailHeld|null} tail - What this member holds in its arena's tail, or null: nothing
    * @param {{held: Readonly<Record<string, Readonly<import('./held.js').HeldBuffer>>>, sources: Record<string, any>}} rows - Its
    *   buffers held by rows, and where the entries of each such input come from (`Intake`)
    */
-  constructor(start, program, specs, v, bytes, toPeer, slots, resident, landed, width, pairs, rows) {
+  constructor(start, program, specs, v, bytes, toPeer, slots, resident, landed, width, tail, rows) {
     /** The program its units are of (`foldHanded` runs them). */
     this.program = program;
     this.member = start.member;
@@ -1191,47 +1402,69 @@ class Mesh {
     this.bytes = bytes;
     /** Every unit's partials of a call, by its number's parity (the class overview). */
     this.partials = [new Float64Array(width), new Float64Array(width)];
-    /**
-     * What has come of each call, by its number: how many peers' partials (each on its own, or with the bytes its
-     * writer sent round), the outputs member 0 was sent and how many the partials said are coming, the bytes of the
-     * call's writes this member sent or was passed (on member 0, once the call has all come, every byte it sent), and
-     * a fold's tiles from the member before this one, in the order they came, and member 0's answer of a call none
-     * of whose bytes cross (`answer`).
-     * @type {Map<number, {got: number, kept: Object[], keepsDue: number, sent: number, tiles: Object[], answer: Float64Array|null}>}
-     */
+    /** What has come of each call, by its number. @type {Map<number, CallArrived>} */
     this.arrived = new Map();
-    /** @type {{seq: number, expected: number, resolve: (call: {got: number, kept: Object[], keepsDue: number, sent: number, tiles: Object[], answer: Float64Array|null}) => void}|null} */
+    /** @type {{seq: number, expected: number, resolve: (call: CallArrived) => void}|null} */
     this.waiting = null;
     /** The fold call this member waits for a tile of (-1: none), and what wakes it when one comes. */
     this.tileWaiting = -1;
     /** @type {(() => void)|null} */
     this.wakeTile = null;
-    /** The call whose pieces this member sent before it was through, and how many went round the ring and to member 0. */
-    this.early = { seq: -1, rings: 0, keeps: 0 };
+    /** The fold call whose finished tiles this member sends round the gang whole (`foldHanded`), or -1. */
+    this.folding = -1;
     /** The tiles of the fold call it runs, and of the call after it where that is a fold too, kept for the run (`foldHanded`). */
     this.tiles = new FoldTiles(program, start.S);
     this.ahead = new FoldTiles(program, start.S);
-    /** The run's pairs on this member, and the last call its units are through, and the ring's pieces that wait for its next. */
-    this.pairs = pairs;
+    /**
+     * Member 0 of three members or more: the ranges of state the call's members sent it, and its own, which it sends
+     * down the gang (`answer`); a full list goes before the call is through.
+     */
+    this.gathered = this.member === 0 && this.members > 2 ? new RangeList(list => {
+      const ranges = list.joined();
+      list.clear();
+      this.gatheredBytes = 0;
+      this.sendDown(this.gathering, piecesOf(ranges), null);
+    }, this.members) : null;
+    this.gatheredBytes = 0;
+    /** The call they are of, and the pieces of it that have gone down the gang. */
+    this.gathering = -1;
+    this.sentDown = 0;
+    /** What this member holds in its tail, and the last call its units are through. */
+    this.tail = tail;
     this.through = -1;
-    /** @type {Array<[number, Object]>} */
-    this.waitingPieces = [];
+    /** The last call that has all come here, and the one this member has sent its part of whose answer has not (-1: none). */
+    this.collected = -1;
+    this.open = -1;
+    /** The messages that wait for an earlier call (`waits`), in the order they came. @type {Array<[number, Object]>} */
+    this.later = [];
     const hasNext = this.member + 1 < this.members;
     this.intake = new Intake(start, specs, v, slots, true, resident, hasNext ? (message, transfer = []) => this.toPeer(this.member + 1, message, transfer) : null, null, landed, { toPeer: (peer, message, transfer = []) => this.toPeer(peer, message, transfer), ...rows });
   }
 
+  /**
+   * Whether a message of call `seq` that is written into the arena waits: for
+   * this member's units of the call, where it holds a pair (its whole buffer
+   * takes its peers' parts once its own units have read it: `TailHeld`); for
+   * an earlier call, where what comes of that may still come after it (a piece
+   * round the gang, for member 0's answer; one down it, for every call before
+   * its own); or for a message that waits already, of its call or an earlier
+   * one, which goes first, and on first.
+   *
+   * @param {{seq: number, down?: number}} message
+   */
+  waits({ seq, down }) {
+    if (this.tail !== null && this.tail.pairs.length > 0 && seq > this.through) return true;
+    if (down === undefined ? this.open >= 0 && seq > this.open : seq > this.collected + 1) return true;
+    for (const [, { seq: before }] of this.later) if (before <= seq) return true;
+    return false;
+  }
+
   receive(peer, message) {
     if (this.intake.receive(message, peer)) return;
-    // A pair's whole buffer takes a peer's pieces of a call once this member's units of it are through (`PairsHeld`),
-    // and every piece of the ring waits behind one that waits: the order a ring passes pieces on is kept.
-    if (message.ring !== undefined && this.pairs !== null && (message.seq > this.through || this.waitingPieces.length > 0)) {
-      this.waitingPieces.push([peer, message]);
-      return;
-    }
-    const call = this.callOf(message.seq);
+    const { seq } = message;
     if (message.fold !== undefined) {
-      call.tiles.push(message);
-      if (this.tileWaiting === message.seq) {
+      this.callOf(seq).tiles.push(message);
+      if (this.tileWaiting === seq) {
         const wake = /** @type {() => void} */ (this.wakeTile);
         this.tileWaiting = -1;
         this.wakeTile = null;
@@ -1239,58 +1472,121 @@ class Mesh {
       }
       return;
     }
-    if (message.ring !== undefined) {
-      // A piece of the writer's bytes, written here at once (its last piece with the writer's partials); then passed
-      // on, unless the next member is the writer: this member is then the last it reaches, and gives its buffers back.
-      this.write(message.ranges, message.bytes);
-      call.sent += message.bytes.byteLength;
-      const next = (this.member + 1) % this.members;
-      const last = next === message.ring;
-      if (message.parts !== undefined) {
-        this.partials[message.seq & 1].set(message.parts, message.at);
-        call.got++;
-        if (this.member === 0) call.keepsDue += message.keeps;
-      }
-      if (last) releasePiece(message.bytes, message.parts);
-      else this.toPeer(next, message, message.parts === undefined ? [message.bytes.buffer] : [message.bytes.buffer, message.parts.buffer]);
-    } else if (message.keep === true) {
+    if (message.keep === true) {
+      const call = this.callOf(seq);
       call.kept.push(message);
       call.sent += message.bytes.byteLength;
-    } else if (message.answer !== undefined) {
-      // Member 0's answer of a call no member sends a byte of (`answer`): what the call's partials merge to.
-      call.answer = message.answer;
-      call.got++;
-    } else {
-      this.partials[message.seq & 1].set(message.parts, message.at);
-      releasePiece(message.parts);
-      call.got++;
-      call.keepsDue += message.keeps;
+      return;
     }
-    this.settle(message.seq);
+    if (this.waits(message)) {
+      this.later.push([peer, message]);
+      return;
+    }
+    if (message.ring !== undefined) this.takeRing(message);
+    else if (message.down !== undefined) this.takeDown(message);
+    else this.takeUp(message);
+    this.settle(seq);
   }
 
   /**
-   * This member's units of call `seq` are through: the pieces of the ring
-   * that waited for them are written and passed on, in the order they came.
+   * A piece of the writer's bytes, written here at once; then passed on,
+   * unless the next member is the writer: this member is then the last it
+   * reaches, and gives its buffers back.
+   */
+  takeRing(message) {
+    const call = this.callOf(message.seq);
+    const { ranges, bytes } = message;
+    this.write(ranges, bytes);
+    call.sent += bytes.byteLength;
+    call.rings++;
+    if (message.last === true) call.got++;
+    const next = (this.member + 1) % this.members;
+    if (next === message.ring) releasePiece(bytes, ranges);
+    else this.toPeer(next, message, [bytes.buffer, ranges.buffer]);
+  }
+
+  /** A piece member 0 sent down the gang, written here and passed on to the last member it is for; with the last, member 0's answer. */
+  takeDown(message) {
+    const call = this.callOf(message.seq);
+    const { head, bytes, state } = message;
+    if (bytes !== undefined) this.write(head.subarray(0, 2 * state), bytes);
+    call.downs++;
+    if (message.answer === true) {
+      // Copied: the message goes on with its own.
+      call.answer = head.slice(2 * state);
+      call.ringsDue = message.rings - call.out;
+      call.downsDue = message.downs;
+      call.got++;
+    }
+    if (this.member === message.down) releasePiece(bytes, head);
+    else this.toPeer(this.member + 1, message, bytes === undefined ? [head.buffer] : [bytes.buffer, head.buffer]);
+  }
+
+  /** A peer's part of a call: its state's bytes written here, its outputs' kept for the call's end, its partials put where its units are. */
+  takeUp(message) {
+    const { seq, at, state, keeps, head, bytes } = message;
+    const call = this.callOf(seq);
+    let written = 0;
+    if (state > 0) {
+      const ranges = head.subarray(0, 2 * state);
+      for (let r = 0; r < state; r++) written += ranges[2 * r + 1] - ranges[2 * r];
+      this.write(ranges, bytes);
+      this.gather(seq, ranges);
+    }
+    if (bytes !== undefined) call.sent += bytes.byteLength;
+    if (keeps > 0) call.kept.push({ ranges: head.slice(2 * state, 2 * (state + keeps)), bytes: bytes.subarray(written) });
+    else releasePiece(bytes);
+    if (message.up === true) {
+      this.partials[seq & 1].set(head.subarray(2 * (state + keeps)), at);
+      call.ringsDue += message.rings;
+      call.got++;
+    }
+    releasePiece(head);
+  }
+
+  /** Member 0: `ranges` (flat) of state of call `seq`, its own or a peer's, whole in its arena, go down the gang. */
+  gather(seq, ranges) {
+    const { gathered } = this;
+    if (gathered === null) return;
+    this.gathering = seq;
+    for (let r = 0; r < ranges.length; r += 2) {
+      gathered.add(ranges[r], ranges[r + 1]);
+      this.gatheredBytes += ranges[r + 1] - ranges[r];
+    }
+    if (this.gatheredBytes < PASSED_PIECE_BYTES) return;
+    // A piece as long as the page passes on is whole: it goes down now, and what is left waits for more.
+    const pieces = piecesOf(gathered.joined());
+    const rest = /** @type {{bytes: number}} */ (pieces.at(-1)).bytes < PASSED_PIECE_BYTES ? pieces.pop() : undefined;
+    gathered.clear();
+    this.gatheredBytes = rest?.bytes ?? 0;
+    for (let r = 0; rest !== undefined && r < rest.ranges.length; r += 2) gathered.add(rest.ranges[r], rest.ranges[r + 1]);
+    this.sendDown(seq, pieces, null);
+  }
+
+  /**
+   * This member's units of call `seq` are through: the messages that waited
+   * for them are taken, in the order they came.
    *
    * @param {number} seq
    */
   passed(seq) {
     this.through = seq;
-    if (this.waitingPieces.length === 0) return;
-    const waiting = this.waitingPieces;
-    this.waitingPieces = [];
-    let i = 0;
-    for (; i < waiting.length && waiting[i][1].seq <= seq; i++) this.receive(waiting[i][0], waiting[i][1]);
-    // A piece of a later call waits on, with every one after it.
-    this.waitingPieces.push(...waiting.slice(i));
+    this.takeLater();
+  }
+
+  /** The messages that waited, taken in the order they came: one that waits still, for another call, is kept again. */
+  takeLater() {
+    if (this.later.length === 0) return;
+    const { later } = this;
+    this.later = [];
+    for (const [peer, message] of later) this.receive(peer, message);
   }
 
   /** What has come of call `seq` so far. */
   callOf(seq) {
     let call = this.arrived.get(seq);
     if (call === undefined) {
-      call = { got: 0, kept: [], keepsDue: 0, sent: 0, tiles: [], answer: null };
+      call = { got: 0, out: 0, rings: 0, ringsDue: 0, downs: 0, downsDue: 0, kept: [], sent: 0, tiles: [], answer: null };
       this.arrived.set(seq, call);
     }
     return call;
@@ -1301,7 +1597,7 @@ class Mesh {
     const { waiting } = this;
     if (waiting === null || waiting.seq !== seq) return;
     const call = this.arrived.get(seq);
-    if (call === undefined || call.got < waiting.expected || call.kept.length < call.keepsDue) return;
+    if (call === undefined || call.got < waiting.expected || call.rings < call.ringsDue || call.downs < call.downsDue) return;
     this.waiting = null;
     this.arrived.delete(seq);
     waiting.resolve(call);
@@ -1338,187 +1634,321 @@ class Mesh {
   /** The first group `call` (call `seq`) holds, which starts at tile `k`. */
   takenGroup(call, seq, k) {
     const message = call.tiles.shift();
-    if (message.fold !== k) throw new TypeError(`Call ${seq} was passed the tiles from ${message.fold} where its tiles from ${k} come next: a member passes a fold's tiles on in their order.`);
+    if (message.fold !== k) throw new ContractError('fold-tiles-order', `Call ${seq} was passed the tiles from ${message.fold} where its tiles from ${k} come next: a member passes a fold's tiles on in their order.`);
     return message;
   }
 
-  /** The bytes of `ranges` of this member's arena (of a pair, its own parts: `PairsHeld`), in a buffer of their own length. */
-  bytesOf(ranges) {
-    let total = 0;
-    for (const [from, to] of ranges) total += to - from;
-    const bytes = new Uint8Array(total);
-    let filled = 0;
-    for (const [from, to] of ranges) {
-      if (this.pairs === null) bytes.set(this.bytes.subarray(from, to), filled);
-      else this.pairs.copy(from, to, false, (at, length, read) => bytes.set(this.bytes.subarray(at, at + length), filled + read - from));
+  /**
+   * The bytes of `ranges` (flat) of this member's arena, put into `into` from
+   * `filled` on. Of a pair they are its own parts, as its units wrote them, or
+   * with `whole` the whole buffer's, as its peers sent them (`TailHeld`); of
+   * owned state, its own parts.
+   *
+   * @param {ArrayLike<number>} ranges
+   * @param {Uint8Array} into
+   * @param {number} filled
+   * @param {boolean} whole
+   */
+  copyOut(ranges, into, filled, whole) {
+    for (let r = 0; r < ranges.length; r += 2) {
+      const from = ranges[r];
+      const to = ranges[r + 1];
+      if (this.tail === null) into.set(this.bytes.subarray(from, to), filled);
+      else {
+        const base = filled;
+        this.tail.copy(from, to, whole, (at, length, read, window) => into.set((window ?? this.bytes).subarray(at, at + length), base + read - from));
+      }
       filled += to - from;
     }
+  }
+
+  /** The bytes of a piece (`piecesOf`) of this member's arena (`copyOut`), in a buffer of their own length. */
+  bytesOf(piece, whole = false) {
+    const bytes = new Uint8Array(piece.bytes);
+    this.copyOut(piece.ranges, bytes, 0, whole);
     return bytes;
   }
 
-  /** `bytes` written into this member's arena at `ranges` (of a pair, into its whole buffer: `PairsHeld`). */
+  /** `bytes` written into this member's arena at `ranges` (flat; of a pair, into its whole buffer; of owned state, its parts: `TailHeld`). */
   write(ranges, bytes) {
     let read = 0;
-    for (const [from, to] of ranges) {
-      if (this.pairs === null) this.bytes.set(bytes.subarray(read, read + to - from), from);
+    for (let r = 0; r < ranges.length; r += 2) {
+      const from = ranges[r];
+      const to = ranges[r + 1];
+      if (this.tail === null) this.bytes.set(bytes.subarray(read, read + to - from), from);
       else {
         const base = read;
-        this.pairs.copy(from, to, true, (at, length, place) => this.bytes.set(bytes.subarray(base + place - from, base + place - from + length), at));
+        this.tail.copy(from, to, true, (at, length, place) => this.bytes.set(bytes.subarray(base + place - from, base + place - from + length), at));
       }
       read += to - from;
     }
   }
 
   /**
-   * Post this member's part of call `seq`: the bytes of `ring` round the
-   * gang in pieces (`piecesOf`), the last carrying its units' partials, to
-   * be written from element `at` of the call's partials; or, writing no
-   * such bytes (or for a gather, `to: 'keeper'`), the partials to each peer
-   * directly. The bytes of `keep` (beyond `ring`) go to member 0 apart, in
-   * pieces too, and what reaches member 0 with the partials says how many.
-   * Each message carries arrays of its own, which leave this member with it.
+   * Pieces of this member's writes of call `seq`, round the gang: each to the
+   * member after it, which writes it and passes it on.
    *
    * @param {number} seq
-   * @param {{ring: Array<[number, number]>, keep: Array<[number, number]>, at: number, parts: Float64Array, to: 'all'|'keeper'}} part
+   * @param {Array<{ranges: number[], bytes: number}>} pieces
+   * @param {boolean} [last] - The call is through with the last of them
    */
-  post(seq, { ring, keep, at, parts, to }) {
-    // A member alone has no peer: what it wrote is in its arena already.
-    if (this.members === 1) return;
-    const ringPieces = to === 'all' ? piecesOf(ring) : [];
-    const keepPieces = this.member === 0 ? [] : piecesOf(keep);
-    // What went before the call was through (`sendRing`, `sendKeep`) is part of it: the keeps count those too, and the
-    // partials then come round the ring after them, so no peer goes on before it has written every one.
-    const early = this.early.seq === seq ? this.early : null;
-    const keeps = keepPieces.length + (early?.keeps ?? 0);
-    for (const ranges of [...ringPieces, ...keepPieces]) for (const [from, end] of ranges) this.callOf(seq).sent += end - from;
-    if (early !== null && early.rings > 0 && ringPieces.length === 0) ringPieces.push([]);
-    this.early.seq = -1;
-    this.early.rings = 0;
-    this.early.keeps = 0;
-    if (ringPieces.length > 0) {
-      const next = (this.member + 1) % this.members;
-      for (let piece = 0; piece < ringPieces.length; piece++) {
-        const ranges = ringPieces[piece];
-        const bytes = this.bytesOf(ranges);
-        if (piece < ringPieces.length - 1) {
-          this.toPeer(next, { seq, ring: this.member, ranges, bytes }, [bytes.buffer]);
-        } else {
-          const values = parts.slice();
-          this.toPeer(next, { seq, ring: this.member, ranges, bytes, at, parts: values, keeps }, [bytes.buffer, values.buffer]);
-        }
-      }
-    } else {
-      for (let peer = 0; peer < this.members; peer++) {
-        if (peer === this.member || (to === 'keeper' && peer !== 0)) continue;
-        const values = parts.slice();
-        this.toPeer(peer, { seq, from: this.member, at, parts: values, keeps: peer === 0 ? keeps : 0 }, [values.buffer]);
-      }
-    }
-    for (const ranges of keepPieces) {
-      const bytes = this.bytesOf(ranges);
-      this.toPeer(0, { seq, keep: true, ranges, bytes }, [bytes.buffer]);
+  sendRound(seq, pieces, last = false) {
+    const call = this.callOf(seq);
+    const next = (this.member + 1) % this.members;
+    pieces.forEach((piece, at) => {
+      const bytes = this.bytesOf(piece);
+      const ranges = Float64Array.from(piece.ranges);
+      call.sent += piece.bytes;
+      call.out++;
+      this.toPeer(next, { seq, ring: this.member, last: last && at === pieces.length - 1, ranges, bytes }, [bytes.buffer, ranges.buffer]);
+    });
+  }
+
+  /** Pieces of this member's outputs of call `seq`, to member 0. */
+  sendKept(seq, pieces) {
+    for (const piece of pieces) {
+      const bytes = this.bytesOf(piece);
+      const ranges = Float64Array.from(piece.ranges);
+      this.toPeer(0, { seq, keep: true, ranges, bytes }, [bytes.buffer, ranges.buffer]);
     }
   }
 
   /**
-   * Send what this member's units of call `seq` wrote of state so far round
-   * the gang, before the call is through: the ranges gathered fill their
-   * list (`layout.js` `RangeList`), which is emptied. The pieces go as the
-   * call's other pieces go (`post`); its units write disjoint bytes, so a
-   * byte sent now is not written again in the call.
+   * One message of this member's part of call `seq` to member `to`: the bytes
+   * of `state` and of `output` (a piece each, together no longer than one the
+   * page passes on) and, where `parts` is given, the last of it, its units'
+   * partials from element `at` of the call's.
+   */
+  sendUp(seq, to, state, output, at, parts) {
+    const length = (state?.bytes ?? 0) + (output?.bytes ?? 0);
+    const ranges = (state?.ranges.length ?? 0) + (output?.ranges.length ?? 0);
+    const head = new Float64Array(ranges + (parts?.length ?? 0));
+    if (state !== null) head.set(state.ranges);
+    if (output !== null) head.set(output.ranges, state?.ranges.length ?? 0);
+    if (parts !== null) head.set(parts, ranges);
+    const message = { seq, up: parts !== null, at, rings: parts === null ? 0 : this.callOf(seq).out, state: (state?.ranges.length ?? 0) / 2, keeps: (output?.ranges.length ?? 0) / 2, head };
+    if (length === 0) {
+      this.toPeer(to, message, [head.buffer]);
+      return;
+    }
+    const bytes = new Uint8Array(length);
+    if (state !== null) this.copyOut(state.ranges, bytes, 0, false);
+    if (output !== null) this.copyOut(output.ranges, bytes, state?.bytes ?? 0, false);
+    this.toPeer(to, { ...message, bytes }, [bytes.buffer, head.buffer]);
+  }
+
+  /**
+   * Send what this member's units of call `seq` wrote of state so far, before
+   * the call is through: the ranges gathered fill their list (`layout.js`
+   * `RangeList`), which is emptied. They go as the call's others go (`post`,
+   * and of a fold round the gang); its units write disjoint bytes, so a byte
+   * sent now is not written again in the call.
    *
    * @param {number} seq
    * @param {import('./layout.js').RangeList} list
    */
-  sendRing(seq, list) {
+  sendState(seq, list) {
+    const rest = this.roundPieces(seq, list);
+    if (rest === null || this.members === 1) return;
+    this.restOf(seq, rest, null, 0, null);
+  }
+
+  /**
+   * The ranges of `list`, which is emptied: their pieces as long as the page
+   * passes on sent round the gang (of a fold, every one), and the rest, shorter,
+   * answered (null: none). Member 0 of three or more sends its rest down the
+   * gang from the whole buffer of a pair (`sendDown`), which takes what its
+   * units wrote only once they are through (`TailHeld`): while they write one,
+   * every piece goes round, from the parts they wrote.
+   */
+  roundPieces(seq, list) {
     const ranges = list.joined();
     list.clear();
-    if (this.members === 1) return;
-    const next = (this.member + 1) % this.members;
-    for (const piece of piecesOf(ranges)) {
-      for (const [from, end] of piece) this.callOf(seq).sent += end - from;
-      const bytes = this.bytesOf(piece);
-      this.toPeer(next, { seq, ring: this.member, ranges: piece, bytes }, [bytes.buffer]);
-      this.earlyOf(seq).rings++;
+    if (this.members === 1) return null;
+    const pieces = piecesOf(ranges);
+    const everyRound = this.folding === seq || (this.gathered !== null && this.tail !== null && this.tail.writing());
+    const rest = !everyRound && pieces.length > 0 && /** @type {{bytes: number}} */ (pieces.at(-1)).bytes < ROUND_PIECE_BYTES ? /** @type {{ranges: number[], bytes: number}} */ (pieces.pop()) : null;
+    this.sendRound(seq, pieces);
+    return rest;
+  }
+
+  /**
+   * What is left of this member's part of call `seq` once its long pieces are
+   * on their way: to member 0, or between two members to the other; member 0
+   * of more holds its own in its arena, and sends it down with the rest.
+   */
+  restOf(seq, state, output, at, parts) {
+    if (this.member !== 0) {
+      this.callOf(seq).sent += (state?.bytes ?? 0) + (output?.bytes ?? 0);
+      this.sendUp(seq, 0, state, output, at, parts);
+      return;
     }
+    const call = this.callOf(seq);
+    if (state !== null) call.sent += state.bytes;
+    if (this.members === 2) {
+      this.sendUp(seq, 1, state, null, at, parts);
+      return;
+    }
+    if (state !== null) this.gather(seq, state.ranges);
   }
 
   /**
    * Send what this member's units of call `seq` wrote of outputs so far to
-   * member 0, before the call is through (`sendRing`); member 0 holds its
+   * member 0, before the call is through (`sendState`); member 0 holds its
    * own outputs already.
    *
    * @param {number} seq
    * @param {import('./layout.js').RangeList} list
    */
-  sendKeep(seq, list) {
+  sendOutput(seq, list) {
     const ranges = list.joined();
     list.clear();
-    if (this.members === 1 || this.member === 0) return;
-    for (const piece of piecesOf(ranges)) {
-      for (const [from, end] of piece) this.callOf(seq).sent += end - from;
-      const bytes = this.bytesOf(piece);
-      this.toPeer(0, { seq, keep: true, ranges: piece, bytes }, [bytes.buffer]);
-      this.earlyOf(seq).keeps++;
-    }
-  }
-
-  /** What this member sent of call `seq` before it was through (`sendRing`, `sendKeep`). */
-  earlyOf(seq) {
-    if (this.early.seq !== seq) {
-      this.early.seq = seq;
-      this.early.rings = 0;
-      this.early.keeps = 0;
-    }
-    return this.early;
+    if (this.member === 0) return;
+    this.sendKept(seq, piecesOf(ranges));
   }
 
   /**
-   * Call `seq` once all of it has come: `expected` posts, each a peer's
-   * partials on its own or with the bytes its writer sent round, or member
-   * 0's answer (every peer's partials, unless the call is a gather or one
-   * whose bytes do not cross, `answer`); and on member 0 the outputs they
-   * sent it, written now, in call order.
+   * Send this member's part of call `seq`, its units through: the ranges of
+   * state they wrote (what has not gone, `sendState`), of outputs (which go to
+   * member 0 alone), and their partials, to be written from element `at` of
+   * the call's. What member 0 sends of its own goes with its `answer`.
+   *
+   * @param {number} seq
+   * @param {import('./layout.js').RangeList} state
+   * @param {import('./layout.js').RangeList} output
+   * @param {number} at
+   * @param {Float64Array} parts
+   */
+  post(seq, state, output, at, parts) {
+    // A member alone has no peer: what it wrote is in its arena already.
+    if (this.members === 1) return;
+    const rest = this.roundPieces(seq, state);
+    let kept = null;
+    if (this.member !== 0) {
+      const pieces = piecesOf(output.joined());
+      // The shortest piece goes with the rest of the call, where one message holds both.
+      if (pieces.length > 0 && /** @type {{bytes: number}} */ (pieces.at(-1)).bytes + (rest?.bytes ?? 0) <= PASSED_PIECE_BYTES) kept = /** @type {{ranges: number[], bytes: number}} */ (pieces.pop());
+      this.sendKept(seq, pieces);
+      if (this.members > 2) this.open = seq;
+    }
+    output.clear();
+    this.restOf(seq, rest, kept, at, parts);
+  }
+
+  /**
+   * A peer's parts `[from, to)` (bytes) of an owned buffer to member 0, in
+   * gather call `seq`: a message says the last has gone, and no answer comes.
+   */
+  postOwned(seq, [from, to]) {
+    const pieces = to > from ? piecesOf([[from, to]]) : [];
+    const last = pieces.pop() ?? null;
+    this.sendKept(seq, pieces);
+    this.sendUp(seq, 0, null, last, 0, this.partials[seq & 1].subarray(0, 0));
+  }
+
+  /** The last member's: what is left of fold call `seq`'s finished tiles, round the gang, the last piece saying so. */
+  postFolded(seq, list) {
+    const pieces = piecesOf(list.joined());
+    list.clear();
+    if (this.members === 1) return;
+    if (pieces.length === 0) pieces.push({ ranges: [], bytes: 0 });
+    this.sendRound(seq, pieces, true);
+  }
+
+  /**
+   * Call `seq` once all of it has come: the parts of `expected` peers on
+   * member 0 (or of the other of two members), member 0's answer on a peer,
+   * the last member's finished tiles of a fold; with every piece they say went
+   * round the gang, or came down it. On member 0 the outputs its peers sent it
+   * are written now, in call order.
    *
    * @param {number} seq
    * @param {number} [expected]
-   * @returns {Promise<{parts: Float64Array, sent: number, answer: Float64Array|null}>} The call's partials (this member's
-   *   and its peers', where their units are, in the array of the call's parity), the bytes of the call's writes this
-   *   member sent or was passed (on member 0, every byte the call sent), and member 0's answer where it sent one
+   * @returns {Promise<{parts: Float64Array, sent: number, rings: number, answer: Float64Array|null}>} The call's partials
+   *   (on member 0 and between two members this member's and its peers', where their units are, in the array of the
+   *   call's parity), the bytes of the call's writes this member sent or was passed (on member 0, every byte the call
+   *   sent), the pieces that went round the gang, and member 0's answer where it sent one
    */
   async collect(seq, expected = this.members - 1) {
     const parts = this.partials[seq & 1];
+    let sent = 0;
+    let rings = 0;
+    let answer = null;
     if (expected === 0) {
-      const sent = this.arrived.get(seq)?.sent ?? 0;
+      sent = this.arrived.get(seq)?.sent ?? 0;
       this.arrived.delete(seq);
-      return { parts, sent, answer: null };
+    } else {
+      const { promise, resolve } = /** @type {{promise: Promise<CallArrived>, resolve: (call: CallArrived) => void}} */ (promiseWithResolvers());
+      this.waiting = { seq, expected, resolve };
+      this.settle(seq);
+      const call = await promise;
+      for (const message of call.kept) {
+        this.write(message.ranges, message.bytes);
+        releasePiece(message.bytes, message.ranges);
+      }
+      ({ sent, answer } = call);
+      rings = call.out + call.rings;
     }
-    const { promise, resolve } = /** @type {{promise: Promise<{got: number, kept: Object[], keepsDue: number, sent: number, tiles: Object[], answer: Float64Array|null}>, resolve: (call: {got: number, kept: Object[], keepsDue: number, sent: number, tiles: Object[], answer: Float64Array|null}) => void}} */ (promiseWithResolvers());
-    this.waiting = { seq, expected, resolve };
-    this.settle(seq);
-    const call = await promise;
-    for (const message of call.kept) {
-      this.write(message.ranges, message.bytes);
-      releasePiece(message.bytes);
-    }
-    return { parts, sent: call.sent, answer: call.answer };
+    this.collected = seq;
+    if (this.open === seq) this.open = -1;
+    this.takeLater();
+    return { parts, sent, rings, answer };
   }
 
   /**
-   * Member 0's answer of call `seq`, one none of whose bytes cross: what
-   * its every unit's partials merge to, posted to each peer, which takes it
-   * as its own answer (`collect`'s `answer`). A peer posted its partials to
-   * member 0 alone, so the call is two messages a peer, not one to every
-   * other member from each.
+   * Member 0's answer of call `seq`, once every peer's part of it has come:
+   * what its every unit's partials merge to, with the bytes of state its
+   * members sent it, and its own.
    *
    * @param {number} seq
    * @param {Float64Array} merged
+   * @param {number} rings - The pieces of the call that went round the gang
    */
-  answer(seq, merged) {
-    for (let peer = 1; peer < this.members; peer++) {
-      const values = merged.slice();
-      this.toPeer(peer, { seq, answer: values }, [values.buffer]);
-    }
+  answer(seq, merged, rings) {
+    const gathered = /** @type {RangeList} */ (this.gathered);
+    const ranges = gathered.joined();
+    gathered.clear();
+    this.gatheredBytes = 0;
+    this.sendDown(seq, piecesOf(ranges), merged, rings);
+    this.sentDown = 0;
+  }
+
+  /**
+   * Member 0: `ranges` of its arena down the gang, in pieces (`piecesOf`),
+   * with the last, where `merged` is given, the call's answer. Each piece
+   * goes to the first member of each of some runs of members, which passes it
+   * on to the next of its run: to every member at once where the copies that
+   * takes are few bytes, down the gang one by one where they are many
+   * (`COPIED_DOWN_BYTES`), since the page's time is the same and only the
+   * wait for the last member grows. A full list's ranges go one by one,
+   * since another call's copies may still be on their way.
+   *
+   * @param {number} seq
+   * @param {Array<{ranges: number[], bytes: number}>} pieces
+   * @param {Float64Array|null} merged
+   * @param {number} [rings] - With the answer, the pieces of the call that went round the gang
+   */
+  sendDown(seq, pieces, merged, rings = 0) {
+    const peers = this.members - 1;
+    if (merged !== null && pieces.length === 0) pieces.push({ ranges: [], bytes: 0 });
+    let total = 0;
+    for (const { bytes } of pieces) total += bytes;
+    const run = merged === null ? peers : Math.ceil(peers / downRunsOf(total, peers));
+    this.sentDown += pieces.length;
+    pieces.forEach((piece, at) => {
+      const answers = merged !== null && at === pieces.length - 1;
+      for (let first = 1; first <= peers; first += run) {
+        const head = new Float64Array(piece.ranges.length + (answers ? /** @type {Float64Array} */ (merged).length : 0));
+        head.set(piece.ranges);
+        if (answers) head.set(/** @type {Float64Array} */ (merged), piece.ranges.length);
+        const message = { seq, down: Math.min(peers, first + run - 1), answer: answers, rings, downs: answers ? this.sentDown : 0, state: piece.ranges.length / 2, head };
+        if (piece.bytes === 0) this.toPeer(first, message, [head.buffer]);
+        else {
+          const bytes = this.bytesOf(piece, true);
+          this.toPeer(first, { ...message, bytes }, [bytes.buffer, head.buffer]);
+        }
+      }
+    });
   }
 }
 
@@ -1565,7 +1995,7 @@ function zeroUnits(ranges) {
  * @param {number} end - Past its last
  * @param {() => number} checkpoint
  * @param {RangeList} finished - The member's list of the state it sends round, kept for the run: on the last member,
- *   the finished tiles (a full list is sent on at once, `Mesh` `sendRing`)
+ *   the finished tiles (a full list is sent on at once, `Mesh` `sendState`)
  * @param {FoldTiles} tiles - The call's tiles (`FoldTiles` `fill`)
  * @param {number} groupTiles - Tiles a group, as member 0 cuts them
  */
@@ -1578,6 +2008,7 @@ async function foldHanded(mesh, call, c, specs, layout, seq, first, end, checkpo
   const last = member === members - 1;
   const { triples, count } = tiles;
   finished.clear();
+  mesh.folding = seq;
   for (let k = 0; k < count;) {
     // A group: the call's tiles k … next − 1 of those that hold elements, from the member before, or cut here.
     let carried;
@@ -1619,7 +2050,7 @@ async function foldHanded(mesh, call, c, specs, layout, seq, first, end, checkpo
   }
   // Each tile came down through every member before the last, so its finished tiles say every member is through the
   // call: the last member alone posts (`foldWaitsFor`).
-  if (last) mesh.post(seq, { ring: finished.joined(), keep: [], at: 0, parts: mesh.partials[seq & 1].subarray(0, 0), to: 'all' });
+  if (last) mesh.postFolded(seq, finished);
 }
 
 /**
@@ -1680,8 +2111,7 @@ async function gather(mesh, call, specs, layout, seq, runs) {
   if (member !== 0) {
     const spec = specs[/** @type {string} */ (call.buffer)];
     const bounds = runs.even(spec.owned.by);
-    const mine = ownedBytes(spec, layout, bounds[member], bounds[member + 1]);
-    mesh.post(seq, { ring: [], keep: mine[1] > mine[0] ? [mine] : [], at: 0, parts: mesh.partials[seq & 1].subarray(0, 0), to: 'keeper' });
+    mesh.postOwned(seq, ownedBytes(spec, layout, bounds[member], bounds[member + 1]));
   }
   await mesh.collect(seq, member === 0 ? members - 1 : 0);
 }
@@ -1700,15 +2130,16 @@ async function gather(mesh, call, specs, layout, seq, runs) {
  * @param {(id: string) => Promise<Readonly<import('../program.js').Program>>} env.load - The program of an id, loaded: a
  *   worker loads the programs it runs and no other (`../programs/index.js` `loadProgram`)
  * @param {(event: Object, transfer?: Transferable[]) => void} env.post - Posts an event of the run to whoever
- *   started the gang: its progress, or `{ to, message, transfer }`, a message for the member `to` with the
+ *   started the gang: member 0's progress (`{ progress: { phase, round, behind } }`: the phase it called last, the
+ *   round the run is in now and the share of the rounds' work behind it, `startPlan`), or `{ to, message, transfer }`, a message for the member `to` with the
  *   buffers to hand on with it (what comes back for this member is given to `deliverToMember`)
- * @returns {Promise<{stopped: true}|{summary: Record<string, number>, lengths: Record<string, number>, phaseMs: Record<string, number>, waitMs: Record<string, number>, exchanges: Record<string, {count: number, ms: number}>, held: {arena: number, scratch: number, streams: number, calls: number, feeds: number, rows: number}}>}
+ * @returns {Promise<{stopped: true}|{summary: Record<string, number>, lengths: Record<string, number>, phaseMs: Record<string, number>, waitMs: Record<string, number>, exchanges: Record<string, {count: number, ms: number}>, held: {arena: number, scratch: number, streams: Record<string, number[]>, calls: number, feeds: number, rows: number}}>}
  *   `phaseMs`: by phase, this member's time on its calls from the moment the block a call reads was whole (its
  *   work and its barrier); `waitMs`: by stream, its time waiting for blocks to be whole; `exchanges`: by
  *   `<exchange>:<buffer>`, the exchanges of owned state it made on handed-over buffers and its time on them (none on
  *   shared memory, where every part is in place); `held`: what it held, as it held it: the bytes of the arena it made
- *   for this run (none where it holds one made for the chain before, or was posted it), of the scratch it made, the
- *   most it held at once of its streams' shares (handed over), and the arrays it held for its calls (`calls`: their
+ *   for this run (none where it holds one made for the chain before, or was posted it), of the scratch it made, by
+ *   stream the most it held of its shares as each block came (handed over), and the arrays it held for its calls (`calls`: their
  *   partials and answers, and handed over its peers' partials, its unit runs and its streams' cut into shares), and
  *   the largest piece of an input it was fed (`feeds`)
  */
@@ -1741,7 +2172,7 @@ async function homeOf(start) {
   let home = start.chain === undefined ? undefined : held.get(start.chain);
   if (home === undefined) {
     const kind = { shared, memory: start.memory, wide: start.wide };
-    // Handed over, each member's own arena: they differ by the parts of a pair each holds (`layout.js` `chainLayout`).
+    // Handed over, each member's own arena, as long as the steps it runs in ask (`layout.js` `chainLayout`).
     const arena = shared && start.member > 0 ? await arenaFrom(start.arenaFrom) : makeArena(start.layout.arenas?.[start.member] ?? start.layout.bytes, kind);
     home = { arena, drains: new Map(), rows: new Map() };
     // A run of no chain keeps nothing.
@@ -1751,7 +2182,7 @@ async function homeOf(start) {
   for (const [key, drain] of home.drains) {
     if (!(start.keep ?? []).includes(key)) {
       const colon = key.indexOf(':');
-      drain.fail(new Error(`The output '${key.slice(colon + 1)}' of step ${key.slice(0, colon)} of this computation is held no longer: step ${start.step ?? 0} ('${start.program}') started, and the memory it lay in is that step's now. An output is read before a step that does not keep it starts.`));
+      drain.fail(Object.assign(new Error(`The output '${key.slice(colon + 1)}' of step ${key.slice(0, colon)} of this computation is held no longer: step ${start.step ?? 0} ('${start.program}') started, and the memory it lay in is that step's now. An output is read before a step that does not keep it starts.`), { code: 'kernel-output-released' }));
       home.drains.delete(key);
     }
   }
@@ -1769,7 +2200,7 @@ async function homeOf(start) {
  *
  * @param {Object} start
  * @param {{load: (id: string) => Promise<Readonly<import('../program.js').Program>>, post: (event: Object, transfer?: Transferable[]) => void}} env
- * @returns {Promise<{stopped: true}|{summary: Record<string, number>, lengths: Record<string, number>, phaseMs: Record<string, number>, waitMs: Record<string, number>, exchanges: Record<string, {count: number, ms: number}>, held: {arena: number, scratch: number, streams: number, calls: number, feeds: number, rows: number}}>}
+ * @returns {Promise<{stopped: true}|{summary: Record<string, number>, lengths: Record<string, number>, phaseMs: Record<string, number>, waitMs: Record<string, number>, exchanges: Record<string, {count: number, ms: number}>, held: {arena: number, scratch: number, streams: Record<string, number[]>, calls: number, feeds: number, rows: number}}>}
  */
 async function runStarted(start, { load, post }) {
   const program = await load(start.program);
@@ -1790,13 +2221,16 @@ async function runStarted(start, { load, post }) {
   const heldRows = layout.held ?? {};
   /** @type {Record<string, any>} */
   const rowsViews = {};
-  const heldOutputs = Object.keys(heldRows).filter(name => specs[name].role === 'output');
+  const heldOutputs = Object.keys(heldRows).filter(name => heldRows[name].source === 'output');
+  /** The outputs member 0 collects, where this member is another: it holds its window of each to the step's end. */
+  const lentOutputs = member === 0 ? [] : Object.keys(heldRows).filter(name => heldRows[name].source === 'collected');
   /** What a call writing an output held by rows declares of its units here: the hull its window is made of. */
-  const hulls = heldOutputs.length === 0 ? null : new WrittenRanges({ state: null, output: null, owned: null, made: null });
+  const hulls = heldOutputs.length + lentOutputs.length === 0 ? null : new WrittenRanges({ state: null, output: null, owned: null, made: null });
   if (hulls !== null) hulls.hulls = new Map();
-  /** Handed over, the run's pairs as this member holds them, or null: it has none. */
-  const pairs = shared || Object.keys(layout.windows).length === 0 ? null : new PairsHeld(program, specs, layout, member, v, from);
-  const scratch = new ScratchHeld(program, specs, scratchInArena.v, scratchInArena.at);
+  /** Handed over, the run's pairs and owned state as this member holds them in its arena's tail, or null: it holds none. */
+  const tail = shared || Object.keys(layout.windows).length === 0 ? null : new TailHeld(program, specs, layout, member, v, from);
+  const own = kernelScratchHere(specs);
+  const scratch = new ScratchHeld(program, specs, scratchInArena.v, scratchInArena.at, own);
   const bytesOf = bytesOfBuffers(specs);
   // On shared memory a stream's slots are in the one arena; handed over, each member holds its own share of a block it
   // is filled, and an output stream, or one an earlier step wrote and holds, lies in its arena.
@@ -1808,6 +2242,11 @@ async function runStarted(start, { load, post }) {
   const filledSlots = Object.fromEntries(filled.map(name => [name, shared ? arenaSlots[name] : ownSlots[name]]));
   const callViews = callViewsOf(v, at, Object.fromEntries(inArena.map(name => [name, arenaSlots[name]])));
   const plain = { v, at };
+  /** By a stream's part of whole rows, the step between the rows it holds (`UnitContext.row`). */
+  const row = rowLengthsOf(specs, streams);
+  for (const rows of Object.keys(row)) from[rows] = 0;
+  /** Handed over, the form of each stream it is filled. */
+  const forms = shared ? null : Object.fromEntries(filled.map(name => [name, streamFormOf(specs, name)]));
   /** Handed over: by stream it is filled, what each member is delivered of each block (`share.js`). */
   const shares = shared ? null : Object.fromEntries(filled.map(name => [name, streamSharesOf(program, S, params, streams, name, members)]));
   const resident = new Set(Object.keys(streams).filter(name => isResident(streams[name], layout.streams[name].slots)));
@@ -1816,21 +2255,25 @@ async function runStarted(start, { load, post }) {
   /** Member 0, by output stream it hands on: what sends its rows over its port, and the blocks it handed on. */
   const handing = member === 0 ? Object.fromEntries(Object.entries(start.spills ?? {}).map(([name, port]) => [name, { sender: openSender(port), sent: 0 }])) : {};
   // A module instantiates to an instance (bytes would give a module and an instance).
-  const instance = program.wasm
-    ? /** @type {WebAssembly.Instance} */ (/** @type {unknown} */ (await WebAssembly.instantiate(start.module, { env: { memory: arena.memory } })))
-    : null;
+  const kernelMemory = program.wasm ? arena.memory : program.tileKernels ? own?.memory ?? null : null;
+  const instance = kernelMemory === null
+    ? null
+    : /** @type {WebAssembly.Instance} */ (/** @type {unknown} */ (await WebAssembly.instantiate(start.module, { env: { memory: kernelMemory } })));
   const x = instance === null ? null : /** @type {Record<string, Function>} */ (instance.exports);
+  if (program.wasm && members > 1 && member === members - 1) warmKernels(start.module, arena.wide);
   /** A call's partials and answer, held for the run (`CallBuffers`), and on handed-over buffers its units' runs. */
   const buffers = new CallBuffers(program, S, { parts: false });
   const runs = shared ? null : new UnitRuns(program, S, P, members);
   /**
    * Handed over, what a call's units wrote of state and of outputs, gathered unit by unit into lists kept for the run;
-   * a full list is sent on before the call is through (`Mesh` `sendRing`, `sendKeep`). Made once the mesh is.
+   * a full list is sent on before the call is through (`Mesh` `sendState`, `sendOutput`). Made once the mesh is.
    * @type {WrittenRanges|null}
    */
   let written = null;
   /** Handed over, the mesh's two fold calls' tiles, given back with the rest when the run ends. @type {FoldTiles[]} */
   const folding = [];
+  /** Handed over, on the first member, the list it gathers its peers' ranges in, given back with the rest when the run ends. @type {RangeList|null} */
+  let gatheredList = null;
   /** Handed over, the mesh's two arrays of every unit's partials, given back with the rest when the run ends. @type {Float64Array[]} */
   const partials = [];
   /** What a plan step that is no phase is answered. */
@@ -1839,7 +2282,7 @@ async function runStarted(start, { load, post }) {
   const read = new UnitRead();
   const tile = new FoldTile();
   /** @type {import('../program.js').UnitContext} */
-  const c = { S, params, a: [], v, x, at, from, part: nothing, streams: P, member, step: 0 };
+  const c = { S, params, a: [], v, x, at, from, row, parts: partsViewed(specs, v, from), part: nothing, streams: P, member, step: 0, keep: null };
   /** The bytes of the windows of outputs held by rows this member made, and of those it keeps of earlier steps. */
   let rowsMade = 0;
   let rowsKept = 0;
@@ -1847,6 +2290,7 @@ async function runStarted(start, { load, post }) {
   let fed = null;
   // On shared memory member 0 is fed while the others wait at the barrier: it goes back to its messages as it waits.
   const control = shared ? new Control(start.control, program, S, members, member, { receives: member === 0 }) : null;
+  c.keep = keepIn(specs, v, control);
   try {
     // What the step starts from: its state, its outputs and its scratch at zero. Before anything this member is fed
     // or posted is written here, which may come before this member was ready.
@@ -1854,8 +2298,8 @@ async function runStarted(start, { load, post }) {
       for (const [name, offset] of Object.entries(layout.scratch[slot] ?? {})) bytes.fill(0, offset, offset + specs[name].bytes);
       if (control === null) {
         for (const [first, end] of layout.zero) bytes.fill(0, first, end);
-        // A pair's buffer in the tail: this member's parts of it.
-        for (const view of Object.keys(layout.windows).map(name => v[name])) new Uint8Array(view.buffer, view.byteOffset, view.byteLength).fill(0);
+        // A buffer in the tail (a pair's partner, owned state): this member's parts of it.
+        for (const view of Object.keys(layout.windows).filter(name => specs[name].keeps === null).map(name => v[name])) new Uint8Array(view.buffer, view.byteOffset, view.byteLength).fill(0);
       } else {
         const units = zeroUnits(layout.zero);
         for (let u = control.take(units.length); u >= 0; u = control.take(units.length)) bytes.fill(0, units[u][0], units[u][1]);
@@ -1864,13 +2308,13 @@ async function runStarted(start, { load, post }) {
     const toPeer = (to, message, transfer) => post({ to, message, transfer }, transfer);
     const landed = (stream, block) => post({ stream, landed: block });
     // Where the entries of each input held by rows come from: on member 0 a linked one's output in its arena; on every
-    // member an exchanged one's window of the output the writer's units made here, taken from what the worker keeps.
+    // member a kept or an exchanged one's window of the output the writer's units made here, taken from what the worker keeps.
     /** @type {Record<string, any>} */
     const sources = {};
     for (const [name, buffer] of Object.entries(heldRows)) {
       const spec = specs[name];
       if (buffer.source === 'linked' && member === 0) sources[name] = new spec.Type(/** @type {ArrayBuffer} */ (arena.buffer), /** @type {number} */ (buffer.at), spec.length);
-      if (buffer.source === 'exchanged') {
+      if (buffer.source === 'exchanged' || buffer.source === 'kept') {
         const key = `${/** @type {{step: number}} */ (buffer.link).step}:${/** @type {{output: string}} */ (buffer.link).output}`;
         sources[name] = home.rows.get(key) ?? { values: new spec.Type(0), from: 0 };
         home.rows.delete(key);
@@ -1878,10 +2322,11 @@ async function runStarted(start, { load, post }) {
     }
     // The windows of outputs held by rows an earlier step made for a later one, held here through this run.
     for (const window of home.rows.values()) rowsKept += window.values.byteLength;
-    const mesh = shared ? null : new Mesh(start, program, specs, v, bytes, toPeer, /** @type {Record<string, Array<{v: Record<string, any>, block: number}>>} */ (filledSlots), resident, landed, callWidthsOf(program, S).parts, pairs, { held: heldRows, sources });
+    const mesh = shared ? null : new Mesh(start, program, specs, v, bytes, toPeer, /** @type {Record<string, Array<{v: Record<string, any>, block: number}>>} */ (filledSlots), resident, landed, callWidthsOf(program, S).parts, tail, { held: heldRows, sources });
     if (mesh !== null) {
       partials.push(...mesh.partials);
       folding.push(mesh.tiles, mesh.ahead);
+      gatheredList = mesh.gathered;
     }
     /** What this member is fed: on shared memory member 0's alone, which says each stream's block is ready to the others. */
     const intake = mesh?.intake ?? (member === 0 ? new Intake(start, specs, v, filledSlots, false, resident, null, (stream, block) => control.readyBlock(stream, block), landed) : null);
@@ -1915,7 +2360,7 @@ async function runStarted(start, { load, post }) {
     let calls = 0;
     if (mesh !== null) {
       written = new WrittenRanges({
-        state: new RangeList(list => mesh.sendRing(calls, list)), output: new RangeList(list => mesh.sendKeep(calls, list)), owned: null, made: null,
+        state: new RangeList(list => mesh.sendState(calls, list)), output: new RangeList(list => mesh.sendOutput(calls, list)), owned: null, made: null,
       });
     }
     let lastProgress = -Infinity;
@@ -1935,7 +2380,8 @@ async function runStarted(start, { load, post }) {
      * Member 0: hand on every block of output stream `name` before `upTo` it has not handed on yet, each block's rows
      * from its slot, in pieces of whole rows over the stream's port as its receiver grants credit for them (a piece is
      * made only once it can go). A block is whole here: on shared memory every member is past the barrier of every
-     * call naming it, handed over member 0 has collected what every member wrote of it.
+     * call naming it, handed over member 0 has collected what every member wrote of it. Each piece carries the quiet
+     * NaN alone (`handoff.js` `outputPiece`).
      */
     const handOn = async (name, upTo) => {
       const out = handing[name];
@@ -1949,7 +2395,7 @@ async function runStarted(start, { load, post }) {
         const rows = arenaSlots[name][out.sent % layout.streams[name].slots].v[part.name];
         for (let from = 0; from < elements; from += step) {
           await out.sender.ready();
-          await out.sender.send(first * integers.row + from, rows.slice(from, Math.min(elements, from + step)));
+          await out.sender.send(first * integers.row + from, outputPiece(rows, from, Math.min(elements, from + step)));
         }
       }
     };
@@ -1996,6 +2442,12 @@ async function runStarted(start, { load, post }) {
           made.ms += performance.now() - startedAt;
         }
         calls++;
+        step = steps.next(nothing);
+        continue;
+      }
+      if (call.kept !== undefined) {
+        // Whoever fills the stream waits for this word before it reads another traversal's blocks.
+        if (member === 0 && layout.streams[call.kept.stream].source === 'filled') post({ stream: call.kept.stream, kept: call.kept.blocks });
         step = steps.next(nothing);
         continue;
       }
@@ -2108,22 +2560,29 @@ async function runStarted(start, { load, post }) {
           const own = end > first ? scratch.of(call.phase) : null;
           c.v = own === null ? { ...v, ...slotOf.v } : { ...v, ...slotOf.v, ...own.v };
           c.at = own === null ? at : { ...at, ...own.at };
-          if (shares[call.stream].byShare) shareOf = call.block % streams[call.stream].integers.blocks;
+          if (shares[call.stream].byShare) {
+            shareOf = call.block % streams[call.stream].integers.blocks;
+            const { rows } = forms[call.stream];
+            if (rows !== null) pointAtShare(shares[call.stream], shareOf, member, rows, from, row);
+          }
         }
         if (source !== null && held !== call.block && call.fresh) nameHeldTraversal(c.v, streamHeadOf(specs, call.stream), call.block, streams[call.stream].integers.blocks);
-        pairs?.begin(call, S, P, c);
+        tail?.begin(call, S, P, c);
         if (call.phase.rows !== undefined && Object.keys(heldRows).length > 0) {
           if (hulls !== null) {
             // An output held by rows: this member's window is what its units of the call declare they write of it.
             hulls.hulls?.clear();
             for (let u = first; u < end; u++) unitWritesInto(program, specs, layout, call, S, u, P, source === 'output' ? held % layout.streams[call.stream].slots : -1, hulls);
             for (const [name, [lo, hi]] of /** @type {Map<string, [number, number]>} */ (hulls.hulls)) {
+              // Member 0 holds an output it collects whole.
+              if (member === 0 && heldRows[name].source === 'collected') continue;
               if (rowsViews[name] === undefined) {
                 rowsViews[name] = new specs[name].Type(hi - lo);
                 from[name] = lo;
                 rowsMade += rowsViews[name].byteLength;
+                if (lentOutputs.includes(name)) tail?.lend(name, rowsViews[name], lo);
               } else if (from[name] !== lo || rowsViews[name].length !== hi - lo) {
-                throw new TypeError(`Program '${program.id}', phase '${call.name}': its units on worker ${member} write [${lo}, ${hi}) of '${name}', held by rows, and an earlier call's wrote [${from[name]}, ${from[name] + rowsViews[name].length}): one call writes an output held by rows.`);
+                throw new ContractError('held-output-two-calls', `Program '${program.id}', phase '${call.name}': its units on worker ${member} write [${lo}, ${hi}) of '${name}', held by rows, and an earlier call's wrote [${from[name]}, ${from[name] + rowsViews[name].length}): the calls that write an output held by rows write one window of it.`);
               }
             }
           }
@@ -2131,7 +2590,7 @@ async function runStarted(start, { load, post }) {
         }
         for (let u = first; u < end && shareOf >= 0; u++) {
           if (unitReadOf(program, call.name, S, call.a, u, P, read) && !holdsRead(shares[call.stream], shareOf, member, read)) {
-            throw new TypeError(`Program '${program.id}', phase '${call.name}': the read of unit ${u}, ${READ_AXES[read.axis]} [${read.from}, ${read.to}) of block ${call.block} of stream '${call.stream}', was not delivered to its worker: what a unit reads, and its weight, follow from the block alone.`);
+            throw new ContractError('program-read-undelivered', `Program '${program.id}', phase '${call.name}': the read of unit ${u}, ${READ_AXES[read.axis]} [${read.from}, ${read.to}) of block ${call.block} of stream '${call.stream}', was not delivered to its worker: what a unit reads, and its weight, follow from the block alone.`);
           }
         }
         // Every unit's partials of the call, where its units are: this member's written here, its peers' as they come.
@@ -2147,7 +2606,7 @@ async function runStarted(start, { load, post }) {
           following = steps.next(merged);
           const next = following.call;
           let flows = false;
-          if (members > 1 && next !== undefined && next.exchange === undefined && next.phase.folds === call.phase.folds) {
+          if (members > 1 && next?.phase?.folds === call.phase.folds) {
             mesh.ahead.fill(program, next, S, P, length);
             tilesAhead = calls + 1;
             flows = mesh.tiles.apartFrom(mesh.ahead);
@@ -2177,30 +2636,21 @@ async function runStarted(start, { load, post }) {
             if (!scattered) unitWritesInto(program, specs, layout, call, S, u, P, source === 'output' ? held % layout.streams[call.stream].slots : -1, gathered);
             if (handedCheckpoint() === LEND) await yieldToMacrotask();
           }
-          const state = /** @type {RangeList} */ (gathered.state);
-          const output = /** @type {RangeList} */ (gathered.output);
           // Its units are through: what they wrote of a pair goes into the whole buffer, and so do its peers' pieces.
-          pairs?.through();
+          tail?.through();
           mesh.passed(calls);
-          if (sendsOf(program, call.name, S, bytesOf) === 0) {
-            // No byte of the call crosses (its phase says so, and this member wrote none that would): each member posts
-            // its partials to member 0, which merges them and answers every peer what they merge to.
-            if (state.count > 0 || output.count > 0 || mesh.callOf(calls).sent > 0) requireSent(program, call.name, S, bytesOf, mesh.callOf(calls).sent + state.covered() + output.covered());
-            mesh.post(calls, { ring: [], keep: [], at: first * width, parts: callParts.subarray(first * width, end * width), to: 'keeper' });
-            const collected = await mesh.collect(calls, member === 0 ? members - 1 : 1);
-            if (member === 0) {
-              mergeParts(call.phase, collected.parts.subarray(0, units * width), units, merged);
-              mesh.answer(calls, merged);
-            } else {
-              const answer = /** @type {Float64Array} */ (collected.answer);
-              merged.set(answer);
-              releasePiece(answer);
-            }
-          } else {
-            mesh.post(calls, { ring: state.joined(), keep: output.joined(), at: first * width, parts: callParts.subarray(first * width, end * width), to: 'all' });
-            const collected = await mesh.collect(calls, members - 1);
+          // Every peer's part goes to member 0, which merges their partials and answers each what they merge to, with the
+          // bytes they wrote of state; of two members each is sent the other's, and merges both.
+          mesh.post(calls, /** @type {RangeList} */ (gathered.state), /** @type {RangeList} */ (gathered.output), first * width, callParts.subarray(first * width, end * width));
+          if (member === 0 || members === 2) {
+            const collected = await mesh.collect(calls);
             if (member === 0) requireSent(program, call.name, S, bytesOf, collected.sent);
             mergeParts(call.phase, collected.parts.subarray(0, units * width), units, merged);
+            if (members > 2) mesh.answer(calls, merged, collected.rings);
+          } else {
+            const answer = /** @type {Float64Array} */ ((await mesh.collect(calls, 1)).answer);
+            merged.set(answer);
+            releasePiece(answer);
           }
         }
       }
@@ -2208,12 +2658,12 @@ async function runStarted(start, { load, post }) {
       const now = performance.now();
       phaseMs[call.name] = (phaseMs[call.name] ?? 0) + (now - workFrom - waited);
       calls++;
-      if (member === 0 && now - lastProgress >= PROGRESS_EVERY_MS) {
-        lastProgress = now;
-        post({ progress: { phase: call.name, a: [...call.a], calls } });
-      }
       flowsOn = flowsNext;
       step = following ?? steps.next(merged);
+      if (member === 0 && now - lastProgress >= PROGRESS_EVERY_MS) {
+        lastProgress = now;
+        post({ progress: { phase: call.name, round: steps.round, behind: steps.behind } });
+      }
     }
 
     // What this member held of its streams' blocks is given back now, not when its worker next collects.
@@ -2227,28 +2677,29 @@ async function runStarted(start, { load, post }) {
     // Each output held by rows stays, this member's window of it, for the step that reads it.
     for (const name of heldOutputs) home.rows.set(`${start.step ?? 0}:${name}`, { values: rowsViews[name] ?? new specs[name].Type(0), from: from[name] });
     if (member === 0) {
-      // Each output goes out over its port as its receiver asks, for as long as this arena holds it.
+      // Each output goes out over its port as its receiver asks, for as long as this arena holds it, every NaN of it the
+      // quiet NaN (`handoff.js` `outputPiece`).
       for (const [name, port] of Object.entries(start.drains ?? {})) {
         const sender = openSender(port);
         if (heldOutputs.includes(name)) {
-          sender.fail(new Error(`The output '${name}' of step ${start.step ?? 0} ('${program.id}') is held by rows, each worker of the gang its own, for the one step that reads it: it is not handed out.`));
+          sender.fail(Object.assign(new Error(`The output '${name}' of step ${start.step ?? 0} ('${program.id}') is held by rows, each worker of the gang its own, for the one step that reads it: it is not handed out.`), { code: 'output-held-by-rows' }));
           continue;
         }
         home.drains.set(`${start.step ?? 0}:${name}`, sender);
         // A send that stops before the end tells its receiver why (`handoff.js`), whose read fails there: this run has
         // answered, and nobody here waits for it.
-        sendArray(port, v[name].subarray(0, lengths[name]), { row: specs[name].row, sender }).catch(() => {});
+        sendArray(port, v[name].subarray(0, lengths[name]), { row: specs[name].row, sender, piece: outputPiece }).catch(() => {});
       }
     }
     // What it held for its calls: their partials and answers, its peers' partials, its unit runs, what its units wrote
     // and its streams' cut.
-    let forCalls = buffers.bytes + (runs?.bytes ?? 0) + (written?.bytes ?? 0);
+    let forCalls = buffers.bytes + (runs?.bytes ?? 0) + (written?.bytes ?? 0) + (gatheredList?.pairs.byteLength ?? 0);
     for (const tiles of folding) forCalls += tiles.triples.byteLength;
     for (const array of partials) forCalls += array.byteLength;
     for (const share of Object.values(shares ?? {})) forCalls += share.at.byteLength + share.rects.byteLength;
     return {
       summary: step.done.summary, lengths, phaseMs, waitMs, exchanges,
-      held: { arena: makes ? arena.buffer.byteLength : 0, scratch: scratch.madeBytes, streams: intake?.heldMost ?? 0, calls: forCalls, feeds: intake?.fedMost ?? 0, rows: (intake?.rowsMost ?? 0) + rowsMade + rowsKept },
+      held: { arena: makes ? arena.buffer.byteLength : 0, scratch: scratch.madeBytes, streams: Object.fromEntries(Object.entries(intake?.shares ?? {}).map(([name, { most }]) => [name, most])), calls: forCalls, feeds: intake?.fedMost ?? 0, rows: (intake?.rowsMost ?? 0) + rowsMade + rowsKept },
     };
   } finally {
     // An output stream's port is closed however the run ended: its receiver, stopped with the run, waits no longer.
@@ -2259,6 +2710,7 @@ async function runStarted(start, { load, post }) {
     releasePiece(buffers.parts, buffers.part, buffers.merged, ...partials);
     runs?.release();
     written?.release();
+    gatheredList?.release();
     for (const tiles of folding) tiles.release();
     // What each block is cut into for each member, made for this run.
     for (const share of Object.values(shares ?? {})) releasePiece(share.at, share.rects);

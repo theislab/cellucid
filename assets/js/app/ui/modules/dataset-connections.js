@@ -12,17 +12,20 @@ import {
   PASSING_HOST_FAULTS,
   describeHostFault,
   explainedFailure,
+  explainedSentence,
   isExplainedFailure,
   validateDatasetId,
-  validateDatasetSummary
+  validateDatasetSummary,
+  dataSourceCodeOf,
 } from '../../../data/data-source.js';
 import { getProviderRegistry } from '../../../data/sources/registry.js';
 import { probeRemoteServer, validateRemoteServerUrl } from '../../../data/remote-source.js';
 import {
-  cellucidFileOfName, filePickerAccept, folderFormatOfPaths, folderMarkersOf, inputFormat, openableNamesText,
+  cellucidFileOfName, filePickerAccept, folderFormatOfPaths, folderMarkersOf, inputFormat, openableNamesText, stepBeforeOpening,
 } from '../../../data/input-formats.js';
 import { importLibraryFile } from './my-datasets/index.js';
 import { openSessionFile } from './session-controls.js';
+import { openFactsFiles } from './from-table-dialog.js';
 import { routeAddress } from './address-routing.js';
 import { initOpenDataMenu } from './open-data-menu.js';
 import { notices } from '../../../utils/notices.js';
@@ -32,22 +35,23 @@ import { isChangeStop, unaskedStopFailure } from '../../dataset-reload-outcome.j
 import { analytics } from '../../optional-analytics.js';
 import { debug } from '../../../utils/debug.js';
 import { initDatasetDrop, localFileLayout } from './dataset-drop.js';
+import { createLocalPicks } from './local-picks.js';
 import { readFolderHandle } from '../../../data/local-folder.js';
 import {
   keepLocalFile,
-  keptLocalFile,
+  keptLocalFileInTime,
   localHandlesAvailable,
   readKeptLocalFile,
   readPermissionOf,
-  rememberTabDataset,
-  tabLocalDataset
 } from '../../library/local-file-handles.js';
-import { isPlainRecord } from '../../../utils/exact-record.js';
-import { failureDetailsText } from '../../../utils/errors.js';
-import { formatCountOf, countNoun, formatCompactCount } from '../../../utils/format-units.js';
+import { isPlainRecord, requireMethod } from '../../../utils/exact-record.js';
+import { ContractError, failureDetailsText } from '../../../utils/errors.js';
+import { formatCountOf, formatCompactCount, formatOpenCells } from '../../../utils/format-units.js';
+import { askedCellsOf } from '../../../data/cell-subset-policy.js';
 import { isHostSideStatus } from '../../../formats/io/byte-source.js';
 import { awaitWithSignal, isCancellation, cancelled, onAbort } from '../../../utils/abort.js';
 import { noteSeenAddress } from './seen-addresses.js';
+import { LINK_IS_A_SESSION } from '../../../data/link-source.js';
 import { lowerFirst } from '../../../utils/text-case.js';
 
 const CONNECTION_OPTION_KEYS = Object.freeze([
@@ -56,12 +60,13 @@ const CONNECTION_OPTION_KEYS = Object.freeze([
   'datasetIntents',
   'dom',
   'noneDatasetValue',
+  'openSession',
   'populateDatasetDropdown'
 ]);
 
 function requireExactOptions(options) {
   if (!isPlainRecord(options)) {
-    throw new TypeError('Dataset connections options must be a plain object.');
+    throw new ContractError('dataset-connections-options', 'Dataset connections options must be a plain object.');
   }
   const ownKeys = Reflect.ownKeys(options);
   if (
@@ -75,7 +80,7 @@ function requireExactOptions(options) {
       );
     })
   ) {
-    throw new TypeError(
+    throw new ContractError('dataset-connections-options-fields',
       'Dataset connections options must use enumerable own data fields.'
     );
   }
@@ -85,7 +90,7 @@ function requireExactOptions(options) {
     actual.length !== expected.length ||
     actual.some((key, index) => key !== expected[index])
   ) {
-    throw new TypeError(
+    throw new ContractError('dataset-connections-options-keys',
       `Dataset connections options must contain exactly: ` +
       `${expected.join(', ')}.`
     );
@@ -94,19 +99,9 @@ function requireExactOptions(options) {
 
 function requireFunction(value, label) {
   if (typeof value !== 'function') {
-    throw new TypeError(`${label} must be a function.`);
+    throw new ContractError('dataset-connections-function', `${label} must be a function.`);
   }
   return value;
-}
-
-function requireMethod(owner, method, label) {
-  if (
-    owner === null ||
-    typeof owner !== 'object' ||
-    typeof owner[method] !== 'function'
-  ) {
-    throw new TypeError(`${label} must implement ${method}().`);
-  }
 }
 
 function requireSource(source, sourceType, label) {
@@ -121,7 +116,7 @@ function requireSource(source, sourceType, label) {
     requireMethod(source, method, label);
   }
   if (source.getType() !== sourceType) {
-    throw new TypeError(`${label} must own source type "${sourceType}".`);
+    throw new ContractError('dataset-connections-source-type', `${label} must own source type "${sourceType}".`);
   }
   // The address bar holds a link as it is read, with any access key it
   // carries (`formats/io/link-credentials.js`); everything else the link's
@@ -135,21 +130,26 @@ function requireControlGroup(dom, keys, label) {
   const present = values.filter(value => value !== undefined).length;
   if (present === 0) return null;
   if (present !== keys.length) {
-    throw new TypeError(
+    throw new ContractError('dataset-connections-control-group',
       `${label} controls must provide together: ${keys.join(', ')}.`
     );
   }
   for (const [index, value] of values.entries()) {
     if (value === null || typeof value !== 'object') {
-      throw new TypeError(`${label} ${keys[index]} must be a DOM element.`);
+      throw new ContractError('dataset-connections-element', `${label} ${keys[index]} must be a DOM element.`);
     }
   }
   return Object.fromEntries(keys.map((key, index) => [key, values[index]]));
 }
 
+/** The datasets a connection holds and could not read to list them. */
+function unlistedOf(source) {
+  return source.unlistedDatasets?.() ?? [];
+}
+
 function requireDatasetInventory(value, sourceType) {
   if (!Array.isArray(value)) {
-    throw new TypeError(
+    throw new ContractError('dataset-connection-list',
       `${sourceType} connection must publish a dataset array.`
     );
   }
@@ -160,7 +160,7 @@ function requireDatasetInventory(value, sourceType) {
       typeof metadata !== 'object' ||
       Array.isArray(metadata)
     ) {
-      throw new TypeError(
+      throw new ContractError('dataset-connection-entry',
         `${sourceType} dataset ${index} must be metadata.`
       );
     }
@@ -169,7 +169,7 @@ function requireDatasetInventory(value, sourceType) {
       `${sourceType} dataset ${index} id`
     );
     if (seen.has(id)) {
-      throw new TypeError(
+      throw new ContractError('dataset-connection-twice',
         `${sourceType} connection published duplicate dataset id "${id}".`
       );
     }
@@ -255,10 +255,10 @@ const DATA_SOURCE_FAILURES = Object.freeze({
 
 /**
  * What to say when the loader published no cause at all. Naming one anyway
- * would be an invention: an error with no code and no status is as likely to be
+ * would be an invention: an error with no kind and no status is as likely to be
  * a broken invariant inside Cellucid as anything on the network. A refusal
  * that asking again cannot change is never left here: it carries its cause
- * (a code, or a sentence of its own: `explainedFailure`), as a subsample this
+ * (a kind, or a sentence of its own: `explainedFailure`), as a subsample this
  * dataset cannot be read with does (`subsample-plan.js` `subsampleRefused`).
  */
 const UNCLASSIFIED_DATA_SOURCE_ACTION =
@@ -281,14 +281,14 @@ export function classifyDataSourceFailure(error) {
   const fault = error.details?.hostFault?.kind;
   if (fault === 'offline' || fault === 'connection') return 'unreachable';
   if (PASSING_HOST_FAULTS.has(fault)) return 'server';
-  const code = typeof error.code === 'string' ? error.code : null;
-  if (code === 'NOT_FOUND' || code === 'FILE_NOT_FOUND') return 'not-found';
-  if (code === 'PERMISSION_DENIED') return 'refused';
-  if (code === 'TOO_LARGE') return 'too-large';
+  const kind = typeof error.kind === 'string' ? error.kind : null;
+  if (kind === 'NOT_FOUND' || kind === 'FILE_NOT_FOUND') return 'not-found';
+  if (kind === 'PERMISSION_DENIED') return 'refused';
+  if (kind === 'TOO_LARGE') return 'too-large';
   if (
-    code === 'INVALID_FORMAT' ||
-    code === 'VALIDATION_ERROR' ||
-    code === 'UNSUPPORTED'
+    kind === 'INVALID_FORMAT' ||
+    kind === 'VALIDATION_ERROR' ||
+    kind === 'UNSUPPORTED'
   ) {
     return 'unreadable';
   }
@@ -299,7 +299,7 @@ export function classifyDataSourceFailure(error) {
     Number.isInteger(details.status)
       ? details.status
       : null;
-  if (status === null) return code === 'NETWORK_ERROR' ? 'unreachable' : null;
+  if (status === null) return kind === 'NETWORK_ERROR' ? 'unreachable' : null;
   if (status === 404) return 'not-found';
   if (status === 401 || status === 403) return 'refused';
   // A host that timed the request out or turns this network away for now
@@ -320,14 +320,46 @@ export function classifyDataSourceFailure(error) {
  */
 export function describeDataSourceFailure(subject, verb, error) {
   if (typeof subject !== 'string' || subject.length === 0) {
-    throw new TypeError(
+    throw new ContractError('source-failure-subject',
       'Data source failure subject must be a non-empty string.'
     );
   }
   if (typeof verb !== 'string' || verb.length === 0) {
-    throw new TypeError('Data source failure verb must be a non-empty string.');
+    throw new ContractError('source-failure-verb', 'Data source failure verb must be a non-empty string.');
   }
   return `${subject} ${verb}${failureReason(error)}`;
+}
+
+/**
+ * The datasets of a catalog that could not be listed (`unlistedDatasets`),
+ * each named, with why in the words of `describeDataSourceFailure`; those of
+ * one reason share a sentence. A fault that is no dataset's own (this
+ * computer offline, their host failing) is one reason for all it met.
+ *
+ * @param {ReadonlyArray<{name: string, error: Error}>} unlisted
+ * @param {{all?: boolean}} [options] - `all`: they are every dataset of the catalog, so one reason names none of them
+ * @returns {string}
+ */
+export function describeUnlistedDatasets(unlisted, { all = false } = {}) {
+  /** @type {Map<string, Array<{name: string, cause: unknown}>>} */
+  const byReason = new Map();
+  for (const { name, error } of unlisted) {
+    const cause = error?.details?.cause ?? error;
+    const fault = describeHostFault(cause, 'these datasets');
+    const reason = fault !== null && PASSING_HOST_FAULTS.has(fault.kind) ? `: ${fault.sentence}` : failureReason(cause);
+    byReason.set(reason, [...byReason.get(reason) ?? [], { name, cause }]);
+  }
+  return [...byReason].map(([reason, met]) => {
+    if (met.length === 1) return `“${met[0].name}” could not be listed${failureReason(met[0].cause)}`;
+    if (all && byReason.size === 1) return `none of the ${formatCountOf(met.length, 'dataset')} could be listed${reason}`;
+    return `${formatNameList(met.map(({ name }) => `“${name}”`))} could not be listed${reason}`;
+  }).join(' ');
+}
+
+/** Names as one phrase: "a", "a and b", "a, b and c". */
+export function formatNameList(names) {
+  if (names.length === 1) return names[0];
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
 /** What follows the subject and verb: `: why. What to do.`, or `. What to do.` */
@@ -341,7 +373,7 @@ function failureReason(error) {
   }
   // A failure written for the person (a link naming several files, a file
   // with no cells) already says what is wrong and what to do.
-  if (isExplainedFailure(error)) return `: ${explainedMessage(error)}`;
+  if (isExplainedFailure(error)) return `: ${explainedSentence(error)}`;
   // A host's answer says whose problem it is (`describeHostFault`).
   const fault = describeHostFault(error);
   if (fault !== null) return `: ${fault.sentence}`;
@@ -364,6 +396,12 @@ export function isSettledDataSourceFailure(error) {
   const failure = classifyDataSourceFailure(error);
   return failure !== null && DATA_SOURCE_FAILURES[failure].settled;
 }
+
+/** A link's dataset did not open, at startup or from the address bar: the sentence `describeOpeningFailure` completes. */
+export const LINK_DATASET_UNREAD = 'Cellucid could not read the dataset this link opens.';
+
+/** A link's session could not be read, at startup or from the address bar: as `LINK_DATASET_UNREAD`. */
+export const LINK_SESSION_UNREAD = 'Cellucid could not read the session this link opens.';
 
 /**
  * What a failed opening over the empty viewer says (the startup opening of
@@ -389,13 +427,13 @@ export function isSettledDataSourceFailure(error) {
  */
 export function describeOpeningFailure(sentence, error, { withoutLink }) {
   if (typeof sentence !== 'string' || !sentence.endsWith('.')) {
-    throw new TypeError('An opening failure sentence must be one sentence ending in ".".');
+    throw new ContractError('opening-failure-sentence', 'An opening failure sentence must be one sentence ending in ".".');
   }
   const failure = classifyDataSourceFailure(error);
   if (isExplainedFailure(error)) {
     // Settled when its cause is ("Google has limited downloads of this file
     // for now" is not: no answer may pass).
-    return { summary: explainedMessage(error), settled: isSettledDataSourceFailure(error) };
+    return { summary: explainedSentence(error), settled: isSettledDataSourceFailure(error) };
   }
   const fault = describeHostFault(error);
   if (fault !== null) return { summary: fault.sentence, settled: !PASSING_HOST_FAULTS.has(fault.kind) };
@@ -424,12 +462,6 @@ export function dataSourceFailureDetails(error) {
   return failureDetailsText(error);
 }
 
-function explainedMessage(error) {
-  return error instanceof AggregateError && error.errors.length > 0
-    ? explainedMessage(error.errors[0])
-    : error.message;
-}
-
 /**
  * A failure said in one sentence for the person, with the error behind it as
  * its cause: the opening's notification shows the sentence and folds the
@@ -442,7 +474,7 @@ function explainedMessage(error) {
 function saidFailure(sentence, cause) {
   return explainedFailure(
     sentence,
-    typeof cause?.code === 'string' ? cause.code : null,
+    dataSourceCodeOf(cause, 'opening-failed'),
     null,
     { cause }
   );
@@ -522,24 +554,6 @@ function describePickableFiles() {
 }
 
 /**
- * What a local choice is called while it is being read: the file, or the
- * folder a Zarr store was chosen as.
- *
- * @param {FileList|File[]} files
- * @returns {string}
- */
-function describeLocalSelection(files) {
-  const first = files[0];
-  const relativePath = typeof first?.webkitRelativePath === 'string'
-    ? first.webkitRelativePath
-    : '';
-  if (relativePath.includes('/')) return relativePath.split('/')[0];
-  return typeof first?.name === 'string' && first.name.length > 0
-    ? first.name
-    : 'your data';
-}
-
-/**
  * An address as the connection line shows it: `localhost:8777`,
  * `theislab.github.io/…/catalog/`; text that is not a web address (`hf:…`,
  * `GSE123456`) is shown as it is.
@@ -562,20 +576,22 @@ export function shortAddress(address) {
 }
 
 /**
- * The file types File… offers in the browser's own file picker
- * (`showOpenFilePicker`): every ending File… takes (`filePickerAccept`)
- * that the picker accepts. Chromium refuses the whole call over one
- * ending with a character other than a letter, a digit, `+` or `.`, or
- * longer than 16 characters (`.cellucid-library`): such an ending is left
- * out of the filter, and its files are still chosen through the picker's
- * All files.
+ * The cells an opening opened, as the dataset picker says them
+ * (`formatOpenCells`): those it was asked for, of the dataset's cells. A
+ * progressive opening shows a first view and grows to them
+ * (`cell-subset-policy.js` `askedCellsOf`), so the cells open when it is
+ * announced are only its first step's.
  *
- * @param {string} accept - Comma-separated endings, as `filePickerAccept()` writes them
- * @returns {Array<{description: string, accept: Record<string, string[]>}>}
+ * @param {Object|null} subset - `AnnDataFileSource.getCellSubset()`, null for a source without one
+ * @param {number} openCells - the cells open now (`stats.n_cells`)
+ * @returns {string}
  */
-export function filePickerTypes(accept) {
-  const endings = accept.split(',').filter(ending => /^\.[A-Za-z0-9+.]{1,15}$/.test(ending));
-  return [{ description: 'Datasets', accept: { 'application/octet-stream': endings } }];
+function openedCellsText(subset, openCells) {
+  if (subset === null) return formatOpenCells(openCells, null, formatCompactCount);
+  const asked = askedCellsOf(subset);
+  const growing = subset.growth != null || subset.chunks?.target != null;
+  const cells = asked !== null ? asked.spec.k : growing ? subset.nObs : subset.kept?.length ?? subset.nObs;
+  return formatOpenCells(cells, subset.nObs, formatCompactCount);
 }
 
 /**
@@ -583,8 +599,12 @@ export function filePickerTypes(accept) {
  * it may be one, or null. A Zarr v2 store keeps its metadata in files whose
  * names start with "." (`.zgroup`, `.zattrs`, `.zarray`, `.zmetadata`), and
  * some browsers' folder dialogs (Safari's) leave every such file out. A
- * listing with no hidden file at all and no Zarr v3 `zarr.json` is that
- * case: the same folder dropped on the page, or zipped, is read whole.
+ * listing with no hidden file at all and no Zarr v3 `zarr.json` that is a
+ * Zarr store by its content -- a `.zarr` folder, or one holding chunks,
+ * named by their grid position (`0.0`, `0/1`) -- is that case: the same
+ * folder dropped on the page, or zipped, is read whole. Any other listing
+ * (a folder of `.loom` files, a BPCells matrix) is no Zarr store, and the
+ * reader says what it holds.
  *
  * @param {ArrayLike<File>} files - As the folder input lists them
  * @returns {string|null}
@@ -604,6 +624,8 @@ export function describeHiddenMetadataProblem(files) {
   const visibleMarkers = folderMarkersOf('zarr').filter(marker => !marker.startsWith('.'));
   const hasVisibleMarker = paths.some(path => visibleMarkers.includes(path.split('/').at(-1)));
   if (paths.length === 0 || hasHidden || hasVisibleMarker) return null;
+  const chunkName = /^\d+(\.\d+)*$/;
+  if (known === null && !paths.some(path => chunkName.test(path.split('/').at(-1)))) return null;
   return 'This browser left out the folder\'s hidden files (names starting with "."), '
     + 'where a Zarr v2 store keeps its metadata. Drag the folder onto the page, '
     + 'or open its .zarr.zip.';
@@ -611,21 +633,25 @@ export function describeHiddenMetadataProblem(files) {
 
 /**
  * @param {Object} options
- * @param {() => Promise<boolean>} options.clearDataset
+ * @param {(options?: {asked?: boolean}) => Promise<boolean>} options.clearDataset - `asked`: the person was
+ *   asked already about the work this loses
  * @param {Object} options.dataSourceManager
  * @param {{
  *   activate: (intent: Object, datasetId: string, sourceType: string,
  *     loadMethod: string, source: Object) => Promise<boolean>,
- *   actionSequence: () => number,
  *   begin: (pending: {value: string|null, label: string}) => Object,
- *   beginIfNoActionSince: (sequence: number,
- *     pending: {value: string|null, label: string}) => Object|null,
+ *   onAction: (listener: () => void) => (() => void),
+ *   opensFrom: (sourceType: string) => boolean,
  *   owns: (intent: Object) => boolean,
  *   settle: (intent: Object) => void,
  *   settled: () => boolean,
+ *   stopOpeningFrom: (sourceType: string) => void,
  *   whenSettled: () => Promise<void>
  * }} options.datasetIntents The dataset controls' intent owner: every
- *   dataset change made here is one of its intents.
+ *   dataset change made here is one of its intents. `onAction` hears each
+ *   thing the person does that decides the dataset; `opensFrom`: whether the
+ *   dataset loading now was picked from that source's in the dataset list;
+ *   `stopOpeningFrom` stops that one, as its Cancel does.
  * @param {Object} options.dom
  * @param {string} options.noneDatasetValue
  * @param {() => Promise<boolean>} options.populateDatasetDropdown
@@ -638,30 +664,33 @@ export function initDatasetConnections(options) {
     datasetIntents,
     dom,
     noneDatasetValue,
+    openSession,
     populateDatasetDropdown
   } = options;
   if (datasetIntents === null || typeof datasetIntents !== 'object') {
-    throw new TypeError('Dataset connections require the dataset intent owner.');
+    throw new ContractError('dataset-connections-coordinator', 'Dataset connections require the dataset intent owner.');
   }
   for (const method of [
-    'actionSequence',
     'activate',
     'begin',
-    'beginIfNoActionSince',
+    'onAction',
+    'opensFrom',
     'owns',
     'settle',
     'settled',
+    'stopOpeningFrom',
     'whenSettled'
   ]) {
     requireMethod(datasetIntents, method, 'Dataset intent owner');
   }
   requireFunction(clearDataset, 'Dataset clear owner');
+  requireFunction(openSession, 'Session address opener');
   requireFunction(
     populateDatasetDropdown,
     'Dataset catalog population owner'
   );
   if (!isPlainRecord(dom)) {
-    throw new TypeError('Dataset connections DOM must be a plain object.');
+    throw new ContractError('dataset-connections-dom', 'Dataset connections DOM must be a plain object.');
   }
   validateDatasetId(noneDatasetValue, 'None dataset control value');
   for (const method of [
@@ -684,7 +713,7 @@ export function initDatasetConnections(options) {
     typeof datasetSelect !== 'object' ||
     typeof datasetSelect.focus !== 'function'
   ) {
-    throw new TypeError(
+    throw new ContractError('dataset-connections-select',
       'Dataset connections select must be a focusable DOM element.'
     );
   }
@@ -700,6 +729,8 @@ export function initDatasetConnections(options) {
    */
   const activeOpenings = new Map();
   const operationInvalidators = new Set();
+  /** What shows each connection's line again (`showConnection`), on every dataset change too. @type {Set<() => void>} */
+  const connectionLines = new Set();
   let destroyed = false;
   let destroyPromise = null;
 
@@ -755,7 +786,7 @@ export function initDatasetConnections(options) {
   function admitControls(...controls) {
     for (const control of controls) {
       if (control === null || typeof control !== 'object') {
-        throw new TypeError(
+        throw new ContractError('dataset-connections-element',
           'A wired dataset connection control must be a DOM element.'
         );
       }
@@ -792,13 +823,15 @@ export function initDatasetConnections(options) {
   /**
    * End it: `complete` with what was opened (a sentence), `fail` with why:
    * a sentence of its own, or the error (`saidFailure` for a sentence with
-   * the error behind it), which the opening's notification shortens.
+   * the error behind it), which the opening's notification shortens. `more`
+   * is what else the ending says (`opening-progress.js` `end`: `listed`;
+   * `fail`: its summary and ways on).
    */
-  function settleShownOpening(method, opening, outcome, failure = null) {
+  function settleShownOpening(method, opening, outcome, more = undefined) {
     if (destroyed) return;
     activeOpenings.delete(opening);
-    if (method === 'complete') opening.end(outcome);
-    else opening.fail(outcome, failure);
+    if (method === 'complete') opening.end(outcome, more);
+    else opening.fail(outcome, more);
   }
 
   /** End it with nothing to say: superseded, or explained where it failed. */
@@ -812,7 +845,7 @@ export function initDatasetConnections(options) {
     const outcome = await populateDatasetDropdown();
     assertAlive();
     if (!isPlainRecord(outcome)) {
-      throw new TypeError(
+      throw new ContractError('dataset-catalog-outcome',
         'Dataset catalog population must publish one exact outcome.'
       );
     }
@@ -842,9 +875,23 @@ export function initDatasetConnections(options) {
     ) {
       throw outcome.error;
     }
-    throw new TypeError(
+    throw new ContractError('dataset-catalog-outcome-value',
       'Dataset catalog population published a malformed outcome.'
     );
+  }
+
+  /**
+   * Bring the dataset list up to date, by itself. What it waits on (the
+   * samples' host) and why it fails are said where the list is: the opening
+   * or the Disconnect it follows has ended, whatever becomes of it.
+   */
+  async function refreshDatasetList() {
+    try {
+      await populateDatasetDropdown();
+    } catch (error) {
+      if (destroyed || isCancellation(error)) return;
+      debug.error(`[UI] The dataset list could not be refreshed: ${failureDetailsText(error)}`, error);
+    }
   }
 
   /**
@@ -853,8 +900,7 @@ export function initDatasetConnections(options) {
    * once, the select shows what is being opened, and a choice made while the
    * file is still being read replaces it instead of being overwritten by it
    * when the read finishes.
-   */
-  /**
+   *
    * @param {{label: string,
    *   readFiles: (options: {signal: AbortSignal}) => Promise<ArrayLike<File>>,
    *   handle?: FileSystemHandle|Promise<FileSystemHandle|null>|null}} selection
@@ -877,14 +923,6 @@ export function initDatasetConnections(options) {
     } finally {
       datasetIntents.settle(intent);
     }
-  }
-
-  /** A choice made with one of the file inputs. */
-  function pickedSelection(files) {
-    return Object.freeze({
-      label: describeLocalSelection(files),
-      readFiles: async () => files
-    });
   }
 
   async function loadLocalUserSelectionForIntent(
@@ -926,7 +964,7 @@ export function initDatasetConnections(options) {
       userSource.getType() !== 'local-user' ||
       typeof userSource.disconnect !== 'function'
     ) {
-      throw new TypeError(
+      throw new ContractError('local-source-candidate',
         'Local-user selection candidate must be one isolated local-user source.'
       );
     }
@@ -947,19 +985,25 @@ export function initDatasetConnections(options) {
     });
     /**
      * Whether this choice was stopped: by the person, by a newer choice, or
-     * with the page. Only then does a cancellation end it in silence
-     * (`isChangeStop`); any other reached it from under it.
+     * with the page. Whatever ends it then ends it in silence, a read that
+     * failed after it included; a cancellation while it was not stopped
+     * reached it from under it (`unaskedStopFailure`).
      */
     const choiceStopped = () =>
       destroyed || cancelledByPerson || intent.transaction.signal.aborted || !datasetIntents.owns(intent);
     // A newer dataset choice cancels the read itself, not only its result:
     // the candidate's disconnect retires a parsed file instead of adopting
-    // it, and the read's progress
-    // leaves the screen at once rather than when the read gets round to
-    // noticing.
-    const stopCancelling = onAbort(intent.transaction.signal, () => {
-      listing.abort();
-      userSource.disconnect();
+    // it. Once read, the candidate is the activation's, which stops itself.
+    let reading = true;
+    // The opening is left to the newer choice at once, whatever this one has
+    // come to: an opening held until the activation has unwound would be the
+    // newer one's too, which would join it as an inner layer, and a newer
+    // file refused meanwhile would be said nowhere.
+    const stopLettingGo = onAbort(intent.transaction.signal, () => {
+      if (reading) {
+        listing.abort();
+        userSource.disconnect();
+      }
       if (destroyed) return;
       dismissShownOpening(localOpening);
     });
@@ -983,7 +1027,7 @@ export function initDatasetConnections(options) {
         const openedHandle = await Promise.resolve(handle).catch(() => null);
         metadata = await load(userSource, files, openedHandle);
       } finally {
-        stopCancelling();
+        reading = false;
       }
       assertCurrentSelection();
       const ready = await datasetIntents.activate(
@@ -1005,19 +1049,17 @@ export function initDatasetConnections(options) {
         return false;
       }
       if (dataSourceManager.getSource('local-user') !== userSource) {
-        throw new Error(
+        throw Object.assign(new Error(
           'Local-user activation did not adopt its isolated source candidate.'
-        );
+        ), { code: 'local-source-not-adopted' });
       }
       candidatePublished = true;
-      localOpening.step('Updating the dataset list');
-      await populate();
-      assertCurrentSelection();
       settleShownOpening(
         'complete',
         localOpening,
-        `Opened ${metadata.name}: ${formatCompactCount(metadata.stats.n_cells)} ${countNoun(metadata.stats.n_cells, 'cell')}`
+        `Opened ${metadata.name}: ${openedCellsText(userSource.getAnnDataSource()?.getCellSubset?.() ?? null, metadata.stats.n_cells)}`
       );
+      void refreshDatasetList();
       // What it was opened from reopens with one click later, where the
       // browser gave its handle.
       if (handle !== null && localHandlesAvailable(view)) {
@@ -1036,7 +1078,7 @@ export function initDatasetConnections(options) {
         if (!candidatePublished && !adopted) userSource.disconnect();
         return false;
       }
-      if (isChangeStop(error, choiceStopped())) {
+      if (choiceStopped() || isChangeStop(error, false)) {
         dataLoad.cancel();
         // A candidate the activation already registered is the live
         // dataset's source until the newer choice replaces it, which retires
@@ -1053,12 +1095,16 @@ export function initDatasetConnections(options) {
       debug.error(`[UI] Failed to load user data: ${failureDetailsText(failure)}`, failure);
       settleShownOpening('fail', localOpening, failure);
       return false;
+    } finally {
+      stopLettingGo();
     }
   }
 
   // One "Open…" button with a File… / Folder… menu: a browser's dialog
   // picks files or one folder, never both. What was picked decides how it is
   // read.
+  /** @type {{pick: (kind: 'file'|'folder') => Promise<import('./local-picks.js').LocalPick|null>, open: (pick: import('./local-picks.js').LocalPick) => Promise<boolean>}|null} */
+  let localPicks = null;
   const openMenu = requireControlGroup(
     dom,
     [
@@ -1080,127 +1126,74 @@ export function initDatasetConnections(options) {
       userDataFileInput,
       userDataFolderInput
     } = openMenu;
-    // File… offers every single-file format the registry names, and a library file.
+    // File… offers every single-file format the registry names, and Cellucid's own files.
     userDataFileInput.accept = filePickerAccept();
     /**
-     * Cellucid's own files chosen in File… (`CELLUCID_FILES`): a library file
-     * goes to My datasets' Import, a session file loads as Load…'s does (its
-     * dataset opened with it). Whether `file` was one.
-     */
-    /**
-     * A file refused before it could open: said as an opening's failure is,
+     * A pick refused before it could open: said as an opening's failure is,
      * and withdrawn as one is when the next opening begins.
      */
-    const refusePick = message => getOpeningProgress().untilNextOpening(
-      notifications.error(message, { category: 'data', title: 'Cannot open this file' })
-    );
-    const takeCellucidFile = file => {
-      const own = cellucidFileOfName(file.name);
-      if (own === null) return false;
-      if (own.id === 'library') importLibraryFile(file);
-      else if (!openSessionFile(file)) refusePick(own.said);
-      return true;
+    const refusePick = (kind, message) => {
+      getOpeningProgress().untilNextOpening(
+        notifications.error(message, { category: 'data', title: `Cannot open this ${kind}` })
+      );
+      return false;
     };
     /**
-     * File… or Folder…. Where the browser gives the page a handle of what
-     * is chosen (`localHandlesAvailable`), its own pickers, so the choice
-     * reopens with one click after a reload or from a session
-     * (`app/library/local-file-handles.js`); elsewhere the file inputs. Either runs
-     * inside the click, as a dialog must.
+     * Open what was picked, by what it is. Cellucid's own files
+     * (`CELLUCID_FILES`) go where they belong: a library file to My
+     * datasets' Import, a session file to the Session's Open… (its dataset
+     * opened with it).
+     *
+     * @param {import('./local-picks.js').LocalPick} pick
+     * @returns {Promise<boolean>} Whether it is the dataset open now.
      */
-    const chooseLocal = kind => {
-      if (!localHandlesAvailable(view)) {
-        (kind === 'folder' ? userDataFolderInput : userDataFileInput).click();
-        return;
-      }
-      const picked = kind === 'folder'
-        ? view.showDirectoryPicker({ mode: 'read' })
-        : view.showOpenFilePicker({ types: filePickerTypes(filePickerAccept()) }).then(([handle]) => handle);
-      void launchOperation(async () => {
-        let handle;
-        try {
-          handle = await picked;
-        } catch (error) {
-          // The dialog was closed without a choice.
-          if (isCancellation(error)) return;
-          // A browser policy that blocks its pickers leaves the file inputs,
-          // which the same click still opens.
-          if (error?.name === 'SecurityError' || error?.name === 'NotAllowedError') {
-            if (!destroyed) (kind === 'folder' ? userDataFolderInput : userDataFileInput).click();
-            return;
-          }
-          throw error;
-        }
-        if (destroyed) return;
-        if (kind === 'folder') {
-          await loadLocalUserSelection({
-            label: handle.name,
-            readFiles: ({ signal }) => readFolderHandle(handle, { signal }),
-            handle
-          }, LOCAL_LOADERS.folder);
-          return;
-        }
-        const file = await handle.getFile();
-        if (takeCellucidFile(file)) return;
-        const layout = localFileLayout(file);
-        if (layout === null) {
-          refusePick(`"${file.name}" is not a file Cellucid can open. ${describePickableFiles()}`);
-          return;
-        }
-        await loadLocalUserSelection({
-          label: file.name,
-          readFiles: async () => [file],
+    const openPick = async ({ kind, name, files, handle }) => {
+      if (destroyed) return false;
+      if (kind === 'folder') {
+        const hidden = files === null ? null : describeHiddenMetadataProblem(files);
+        if (hidden !== null) return refusePick(kind, hidden);
+        return loadLocalUserSelection({
+          label: name,
+          readFiles: files === null
+            ? ({ signal }) => readFolderHandle(handle, { signal })
+            : async () => files,
           handle
-        }, LOCAL_LOADERS[layout]);
-      }, kind === 'folder' ? 'Folder selection failed' : 'File selection failed');
+        }, LOCAL_LOADERS.folder);
+      }
+      const [file] = files;
+      const own = cellucidFileOfName(file.name);
+      if (own !== null) {
+        if (own.id === 'library') importLibraryFile(file);
+        else if (!openSessionFile(file)) refusePick(kind, own.said);
+        return false;
+      }
+      const layout = localFileLayout(file);
+      if (layout === null) {
+        return refusePick(kind, `"${file.name}" is not a file Cellucid can open. ${stepBeforeOpening(file.name)?.step ?? describePickableFiles()}`);
+      }
+      return loadLocalUserSelection({ label: name, readFiles: async () => files, handle }, LOCAL_LOADERS[layout]);
     };
+    const { pick } = createLocalPicks({
+      fileInput: userDataFileInput,
+      folderInput: userDataFolderInput,
+      view,
+      signal: lifecycleController.signal,
+      onPick: chosen => void launchOperation(() => openPick(chosen), 'File selection failed')
+    });
+    localPicks = { pick, open: openPick };
     initOpenDataMenu({
       button: userDataOpenBtn,
       menu: userDataOpenMenu,
       items: [userDataFileItem, userDataFolderItem],
       onChoose: item => {
         if (destroyed) return;
-        chooseLocal(item === userDataFolderItem ? 'folder' : 'file');
+        const kind = item === userDataFolderItem ? 'folder' : 'file';
+        void launchOperation(async () => {
+          const chosen = await pick(kind);
+          if (chosen !== null) await openPick(chosen);
+        }, kind === 'folder' ? 'Folder selection failed' : 'File selection failed');
       },
       signal: lifecycleController.signal
-    });
-    listen(userDataFileInput, 'change', event => {
-      const files = event.target.files;
-      if (!files || files.length === 0) return undefined;
-      if (takeCellucidFile(files[0])) {
-        userDataFileInput.value = '';
-        return undefined;
-      }
-      const layout = localFileLayout(files[0]);
-      if (layout === null) {
-        refusePick(`"${files[0].name}" is not a file Cellucid can open. ${describePickableFiles()}`);
-        userDataFileInput.value = '';
-        return undefined;
-      }
-      return launchOperation(async () => {
-        await loadLocalUserSelection(pickedSelection(files), LOCAL_LOADERS[layout]);
-        if (!destroyed) userDataFileInput.value = '';
-      }, 'File selection failed');
-    });
-    listen(userDataFolderInput, 'change', event => {
-      const files = event.target.files;
-      if (!files || files.length === 0) return undefined;
-      const hidden = describeHiddenMetadataProblem(files);
-      if (hidden !== null) {
-        notifications.error(hidden, {
-          category: 'data',
-          title: 'Cannot open this folder'
-        });
-        userDataFolderInput.value = '';
-        return undefined;
-      }
-      return launchOperation(async () => {
-        await loadLocalUserSelection(
-          pickedSelection(files),
-          LOCAL_LOADERS.folder
-        );
-        if (!destroyed) userDataFolderInput.value = '';
-      }, 'Folder selection failed');
     });
     admitControls(
       userDataOpenBtn,
@@ -1244,6 +1237,14 @@ export function initDatasetConnections(options) {
             notifications.error(cellucidFileOfName(file.name).said, { category: 'data', title: 'Cannot open the dropped item' });
           }
         },
+        openTable: (files, refused) => {
+          if (destroyed) return;
+          void launchOperation(async () => {
+            const why = await openFactsFiles(files);
+            if (why === '') refused();
+            else if (why !== null) notifications.error(why, { category: 'data', title: 'No facts were added' });
+          }, 'Dropped table failed');
+        },
         refuse: message => {
           if (destroyed) return;
           notifications.error(message, {
@@ -1253,7 +1254,7 @@ export function initDatasetConnections(options) {
         }
       });
 
-  /** @type {Map<string, (value: string) => Promise<boolean>>} */
+  /** @type {Map<string, (value: string, options?: {again?: string|null}) => Promise<boolean>>} */
   const openers = new Map();
   /**
    * The address bar's way into each connection, by source type:
@@ -1261,18 +1262,33 @@ export function initDatasetConnections(options) {
    * @type {Map<string, {request: (value: string, loadMethod?: string) => Promise<void>}>}
    */
   const connectors = new Map();
-  // Connection operations still running; the address bar's Open waits for
-  // none of them, but is not offered twice at once.
-  let busyOperations = 0;
-  let addressOpenButton = null;
-  let addressInputElement = null;
-
-  function setBusy(delta) {
-    busyOperations += delta;
-    if (addressOpenButton !== null && !destroyed) {
-      addressOpenButton.disabled = busyOperations > 0;
-    }
+  /**
+   * The addresses still opening: asked whether it is a server, connecting,
+   * loading the connection's dataset, or shown again. A newer opening ends
+   * every one of them, whatever it is: another address (the open one's
+   * too), a file, a sample, None, a session (`onAction`). `supersede` stops
+   * it, which ends it in silence; `letGo` takes it off the opening on screen.
+   * @type {Set<{supersede: () => void, letGo: () => void}>}
+   */
+  const addressesOpening = new Set();
+  /**
+   * Stop them for a newer opening. Returns what lets go of theirs on screen:
+   * called once the newer one has joined it, it stays one opening there.
+   */
+  function supersedeAddresses() {
+    const older = [...addressesOpening];
+    for (const address of older) address.supersede();
+    return () => { for (const address of older) address.letGo(); };
   }
+  /** Whether an address opening begins its own dataset change now: no newer choice. */
+  let ownChange = false;
+  const stopHearingActions = datasetIntents.onAction(() => {
+    if (!ownChange) supersedeAddresses()();
+  });
+
+  /** The source types whose datasets the dataset list offers (`followPicker`). @type {Set<string>} */
+  let pickerSourceTypes = new Set();
+  let addressInputElement = null;
 
   function wireConnection(config) {
     const {
@@ -1312,7 +1328,7 @@ export function initDatasetConnections(options) {
     function sourceConnected(candidate) {
       const info = candidate.getConnectionInfo();
       if (info === null || typeof info !== 'object') {
-        throw new TypeError(
+        throw new ContractError('dataset-connection-information',
           `${inputLabel} source must publish connection information.`
         );
       }
@@ -1328,31 +1344,43 @@ export function initDatasetConnections(options) {
         : candidate.getAddressLocator();
     }
 
+    /** A link to one file or store, not to a catalog: forgotten, not disconnected. */
+    function linksOneFile(candidate) {
+      return sourceType === 'link' && candidate.getConnectionInfo().baseUrl === null;
+    }
+
     /**
-     * Show whether this source is connected, and to what, under the address
-     * bar, with its Disconnect.
+     * This connection under the address bar: to what, with its Disconnect
+     * (Forget for a link to one file). A connection stays open behind a
+     * dataset of another source, and its line is there while the page shows
+     * anything of it: its dataset, or its catalog in the dataset list, whose
+     * Disconnect brings the samples back. A connection of one dataset is in
+     * neither once a file or a sample replaced it: its line goes, and comes
+     * back with its dataset, so the line never names what is not shown.
      */
-    function updateConnectionUI(connected) {
-      assertAlive();
-      if (typeof connected !== 'boolean') {
-        throw new TypeError(
-          `${inputLabel} UI state must be a boolean.`
-        );
-      }
-      disconnectContainer.hidden = !connected;
+    function showConnection() {
+      if (destroyed) return;
+      const connected = sourceConnected(source);
+      disconnectContainer.hidden = !connected
+        || !(dataSourceManager.getCurrentSourceType() === sourceType || pickerSourceTypes.has(sourceType));
       const target = connected ? sourceInputValue(source) : '';
       // One short line: the host and the last part of the path; the whole
-      // address is the title and stays in the address bar.
+      // address where it is pointed at (`full-text-reveal.js`), and in the address bar.
       connectionTarget.textContent = shortAddress(target);
-      connectionTarget.title = target;
+      connectionTarget.dataset.fullText = target;
+      disconnectButton.setAttribute('aria-description', target);
+      disconnectButton.textContent = connected && linksOneFile(source) ? 'Forget' : 'Disconnect';
     }
+
+    dataSourceManager.onDatasetChange(showConnection);
+    connectionLines.add(showConnection);
 
     function createCandidate() {
       const candidate = source.createConnectionCandidate();
       if (candidate === source) {
-        throw new Error(
+        throw Object.assign(new Error(
           `${inputLabel} connection candidate must be isolated.`
-        );
+        ), { code: 'dataset-connection-candidate' });
       }
       return requireSource(
         candidate,
@@ -1361,22 +1389,30 @@ export function initDatasetConnections(options) {
       );
     }
 
-    async function restorePriorSource(priorSource, candidate, revision) {
-      assertCurrentOperation(revision);
-      if (dataSourceManager.getSource(sourceType) === candidate) {
-        dataSourceManager.registerSource(sourceType, priorSource);
-        await populate();
-        assertCurrentOperation(revision);
+    /**
+     * End what this kind of source has on screen, or loading, so that a new
+     * connection can take its place; a dataset of another source stays. One
+     * that could not be closed keeps its connection (`registerSource`).
+     */
+    async function emptySlot() {
+      let closing = null;
+      // Its own change is no newer choice (`onAction`).
+      ownChange = true;
+      try {
+        if (dataSourceManager.getCurrentSourceType() === sourceType) closing = clearDataset();
+        else datasetIntents.settle(datasetIntents.begin({ label: 'Keeping the open dataset…', value: null }));
+      } finally {
+        ownChange = false;
       }
-      source = priorSource;
-      updateConnectionUI(sourceConnected(priorSource));
+      await closing;
     }
 
     async function adoptMultipleCandidate(
       priorSource,
       candidate,
       datasets,
-      revision
+      revision,
+      namedNext
     ) {
       assertCurrentOperation(revision);
       dataSourceManager.registerSource(sourceType, candidate);
@@ -1393,9 +1429,9 @@ export function initDatasetConnections(options) {
         throw error;
       }
       source = candidate;
-      updateConnectionUI(true);
+      showConnection();
       setControlAvailability(datasetSelect, null);
-      datasetSelect.focus();
+      if (!namedNext) datasetSelect.focus();
       let cleanupError = null;
       try {
         priorSource.disconnect();
@@ -1409,25 +1445,18 @@ export function initDatasetConnections(options) {
     }
 
     /**
+     * Connect to `inputValue` and show its dataset, or list its datasets.
+     * What is on screen, of this kind of source too, stays until the new
+     * dataset is ready, and on a failure or Cancel.
+     *
      * @param {string} inputValue
-     * @param {string} [clickLoadMethod]
-     * @param {{supersede?: boolean}} [options] - `supersede`: the dataset on
-     *   screen may come from this kind of source; the new connection replaces
-     *   it only once its own dataset is ready, and on failure or Cancel it
-     *   stays.
+     * @param {string} clickLoadMethod
+     * @param {{again?: string|null, dataset?: string|null, title?: string|null}} [options] - As `open`
      */
-    async function handleConnect(inputValue, clickLoadMethod = loadMethod, { supersede = false } = {}) {
+    async function handleConnect(inputValue, clickLoadMethod, { again = null, dataset = null, title = null } = {}) {
       if (recoveryBlocked) {
         notifications.error(
           `${inputLabel} cannot be opened again until the page is reloaded.`,
-          { category: 'connectivity' }
-        );
-        return;
-      }
-      const replacesShown = dataSourceManager.getCurrentSourceType() === sourceType;
-      if (replacesShown && !supersede) {
-        notifications.error(
-          `${inputLabel} is the active dataset source. Disconnect it before reconnecting.`,
           { category: 'connectivity' }
         );
         return;
@@ -1446,20 +1475,25 @@ export function initDatasetConnections(options) {
         return;
       }
 
+      // What a session, My datasets or an agent opens names its own dataset next: the person chooses none.
+      const namedNext = clickLoadMethod !== loadMethod;
+      const letGoOfOlder = supersedeAddresses();
       const priorSource = source;
       const revision = ++operationRevision;
-      // Connecting changes the dataset only if the server holds exactly one,
-      // which is not known until it answers. So the click begins no dataset
-      // change; it records the user's last action, and the activation later
-      // replaces only loads that were already running then — never a choice
-      // made or a session applied while it connected.
-      const clickAction = datasetIntents.actionSequence();
+      // Whether this opens a dataset is not known until the address answers
+      // (a catalog is only listed), so the click begins no dataset change: a
+      // file or a sample still loading goes on until this one's dataset
+      // replaces it, and an address that opens nothing costs it nothing.
+      let activationIntent = null;
       // A one-dataset connection's activation joins this request; a
       // connection that only lists datasets loads none and is canceled.
       const dataLoad = analytics.openDataLoad(clickLoadMethod, sourceType);
       let candidate = null;
       let candidateDisconnectAttempted = false;
       let candidatePublished = false;
+      // Until its dataset loads or its catalog is listed, whose own ending it then is.
+      let connecting = true;
+      let endingFailure = null;
 
       function disconnectCandidateOnce() {
         if (
@@ -1478,21 +1512,31 @@ export function initDatasetConnections(options) {
         }
       }
 
+      // A newer choice ends the connection itself, not only its result: its
+      // host may never answer, and whoever waits for this opening (startup,
+      // a session) goes on at once.
       const supersedeConnection = () => {
         if (revision === operationRevision) operationRevision += 1;
+        activationIntent?.transaction.cancel();
+        if (connecting) endingFailure ??= disconnectCandidateOnce();
       };
       // Cancel ends this connection as a newer one would: what it opened
       // is released, and the source on screen stays. Destroying the module
-      // also disconnects the candidate, which ends its requests at once.
-      const connectOpening = beginShownOpening(inputValue, {
+      // disconnects the candidate whatever it had come to.
+      const connectOpening = beginShownOpening(title ?? inputValue, {
         cancel: supersedeConnection,
         stop: () => {
           supersedeConnection();
-          const failure = disconnectCandidateOnce();
+          const failure = endingFailure ?? disconnectCandidateOnce();
           if (failure !== null) throw failure;
         }
       });
-      setBusy(1);
+      letGoOfOlder();
+      const running = {
+        supersede: supersedeConnection,
+        letGo: () => dismissShownOpening(connectOpening)
+      };
+      addressesOpening.add(running);
 
       try {
         candidate = createCandidate();
@@ -1501,9 +1545,9 @@ export function initDatasetConnections(options) {
           : await candidate.connect(inputValue);
         assertCurrentOperation(revision);
         if (!sourceConnected(candidate)) {
-          throw new Error(
+          throw Object.assign(new Error(
             `${inputLabel} source did not publish a connected state.`
-          );
+          ), { code: 'dataset-connection-not-connected' });
         }
         const datasets = requireDatasetInventory(
           await awaitWithSignal(candidate.listDatasets(), lifecycleController.signal),
@@ -1514,7 +1558,7 @@ export function initDatasetConnections(options) {
           dataLoad.cancel();
           const cleanupError = disconnectCandidateOnce();
           if (cleanupError !== null) throw cleanupError;
-          updateConnectionUI(sourceConnected(priorSource));
+          showConnection();
           settleShownOpening(
             'fail',
             connectOpening,
@@ -1523,27 +1567,47 @@ export function initDatasetConnections(options) {
           return;
         }
 
-        // One dataset is opened. A catalog of several is only listed, unless
-        // the dataset on screen comes from this kind of source: its slot is
-        // the new connection's, so the catalog's default dataset replaces it
-        // (the others stay one choice away in the dataset list).
-        const defaultId = typeof connection?.defaultDatasetId === 'string'
-          ? connection.defaultDatasetId
-          : null;
-        const opened = datasets.length === 1
-          ? datasets[0]
-          : replacesShown
-            ? datasets.find(dataset => dataset.id === defaultId) ?? datasets[0]
-            : null;
-        const activationIntent = opened !== null
-          ? datasetIntents.beginIfNoActionSince(clickAction, {
-              label: `Loading ${opened.name}…`,
-              value: null
-            })
-          : null;
-        if (activationIntent !== null) {
-          let ready = null;
+        // One dataset is opened. A catalog of several is only listed while
+        // the dataset on screen, or one picked and still loading, comes from
+        // another kind of source. Else nothing is open, or its slot is the
+        // new connection's: the dataset asked for by its id opens, or the
+        // catalog's default (the others stay one choice away in the dataset
+        // list), or none where the catalog names no default. Nothing opens in
+        // the place of one whose file cannot be read: it is asked for as
+        // startup asks for it, which says why, and the catalog is listed.
+        const wanted = again ?? dataset;
+        const opensId = [...datasets, ...unlistedOf(candidate)].some(({ id }) => id === wanted)
+          ? wanted
+          : dataset === null ? connection?.defaultDatasetId ?? null : null;
+        const shownType = dataSourceManager.getCurrentSourceType();
+        const takesSlot = shownType === sourceType
+          || datasetIntents.opensFrom(sourceType)
+          || (shownType === null && datasetIntents.settled());
+        const several = datasets.length + unlistedOf(candidate).length > 1;
+        let opened = several ? null : datasets[0];
+        let unread = null;
+        if (several && takesSlot && opensId !== null) {
+          // Its file is read before what is shown gives way: a catalog may
+          // list a dataset by its entry alone.
           try {
+            opened = await candidate.getMetadata(opensId);
+          } catch (error) {
+            if (isCancellation(error)) throw error;
+            // Who names its own dataset next asks for it itself, and says why.
+            if (!namedNext || again !== null) unread = error;
+          }
+          assertCurrentOperation(revision);
+        }
+        if (opened !== null) {
+          connecting = false;
+          let ready;
+          try {
+            ownChange = true;
+            try {
+              activationIntent = datasetIntents.begin({ label: `Loading ${opened.name}…`, value: null });
+            } finally {
+              ownChange = false;
+            }
             ready = await datasetIntents.activate(
               activationIntent,
               opened.id,
@@ -1551,65 +1615,51 @@ export function initDatasetConnections(options) {
               clickLoadMethod,
               candidate
             );
-          } catch (error) {
-            // A choice made while the dataset loaded replaced it. The
-            // connection itself still succeeded and is kept below.
-            if (!isCancellation(error) || destroyed) {
-              throw error;
-            }
           } finally {
-            datasetIntents.settle(activationIntent);
+            if (activationIntent !== null) datasetIntents.settle(activationIntent);
+            // Settled by the activation that joined it; closed otherwise.
+            dataLoad.cancel();
+            // Registered with its dataset's publication, which let go of the
+            // displaced connection: this is the connection from then on, also
+            // when a newer choice replaced that dataset since.
+            if (dataSourceManager.getSource(sourceType) === candidate) {
+              source = candidate;
+              candidatePublished = true;
+              showConnection();
+            }
           }
-          // Settled by the activation that joined it; closed otherwise.
-          dataLoad.cancel();
           assertCurrentOperation(revision);
           if (ready === false) {
             // The activation explained its failure next to the dataset
             // select; the connection is not adopted and says nothing more.
             disconnectCandidateOnce();
-            updateConnectionUI(sourceConnected(priorSource));
+            showConnection();
             dismissShownOpening(connectOpening);
             return;
           }
-          // Published — and possibly replaced since by a newer choice — so
-          // the activation transaction registered the candidate and
-          // finalized the displaced transport exactly once.
-          const published =
-            dataSourceManager.getSource(sourceType) === candidate;
-          if (ready === true && !published) {
-            throw new Error(
+          if (!candidatePublished) {
+            throw Object.assign(new Error(
               `${inputLabel} activation did not adopt its connection candidate.`
-            );
+            ), { code: 'dataset-connection-not-adopted' });
           }
-          if (published) {
-            source = candidate;
-            updateConnectionUI(true);
-            candidatePublished = true;
-            connectOpening.step('Updating the dataset list');
-            await populate();
-            assertCurrentOperation(revision);
-            settleShownOpening(
-              'complete',
-              connectOpening,
-              ready === true
-                ? `Opened ${opened.name}`
-                : `Connected; "${opened.name}" was not opened because ` +
-                  'another dataset was chosen meanwhile. Open the address ' +
-                  'again to show it.'
-            );
-            return;
-          }
+          settleShownOpening('complete', connectOpening, `Opened ${opened.name}`);
+          void refreshDatasetList();
+          return;
         }
 
-        // A server listing several datasets — or one whose dataset another
-        // choice made during the connection now supersedes — is adopted as a
-        // catalog: its datasets are offered in the dataset select.
+        // A catalog of several datasets: the dataset list offers them.
         dataLoad.cancel();
+        if (takesSlot) {
+          await emptySlot();
+          assertCurrentOperation(revision);
+        }
+        connecting = false;
         const adoption = await adoptMultipleCandidate(
           priorSource,
           candidate,
           datasets,
-          revision
+          revision,
+          namedNext
         );
         candidatePublished = true;
         if (adoption.cleanupError !== null) {
@@ -1624,15 +1674,24 @@ export function initDatasetConnections(options) {
           );
           return;
         }
+        if (unread !== null) {
+          settleShownOpening(
+            'fail',
+            connectOpening,
+            saidFailure(describeOpeningFailure(LINK_DATASET_UNREAD, unread, { withoutLink: false }).summary, unread)
+          );
+          return;
+        }
+        if (namedNext) {
+          dismissShownOpening(connectOpening);
+          return;
+        }
         settleShownOpening(
           'complete',
           connectOpening,
-          adoption.count === 1
-            ? `Connected; "${datasets[0].name}" was not opened because ` +
-              'another dataset was chosen meanwhile. Open the address again ' +
-              'to show it.'
-            : `Connected: ${formatCountOf(adoption.count, 'dataset')} found. Choose one ` +
-              `from the dataset list.`
+          `Connected: ${formatCountOf(adoption.count, 'dataset')} found. Choose one ` +
+            `from the dataset list.`,
+          { listed: adoption.count }
         );
       } catch (error) {
         if (destroyed) {
@@ -1647,65 +1706,30 @@ export function initDatasetConnections(options) {
           disconnectCandidateOnce();
           return;
         }
-        if (
-          !candidatePublished &&
-          candidate !== null &&
-          dataSourceManager.getSource(sourceType) === candidate &&
-          dataSourceManager.getCurrentSourceType() === sourceType
-        ) {
-          candidatePublished = true;
-          source = candidate;
-          updateConnectionUI(true);
-        }
-        if (candidatePublished) {
-          settleShownOpening(
-            'fail',
-            connectOpening,
-            saidFailure(
-              'Dataset loaded, but the catalog could not be refreshed.',
-              error
-            )
-          );
-          debug.error(
-            `[UI] ${inputLabel} post-publication catalog error: ${failureDetailsText(error)}`,
-            error
-          );
-          return;
-        }
         const failureErrors = [error];
-        if (candidate !== null) {
-          if (dataSourceManager.getSource(sourceType) === candidate) {
-            // A failed post-registration multi-source adoption is restored;
-            // a published one-dataset activation is never rolled back here.
-            if (
-              dataSourceManager.getCurrentSourceType() !== sourceType
-            ) {
-              try {
-                await restorePriorSource(
-                  priorSource,
-                  candidate,
-                  revision
-                );
-              } catch (restorationError) {
-                failureErrors.push(restorationError);
-              }
-            }
-          }
-        }
-        const cleanupError = disconnectCandidateOnce();
+        const cleanupError = endingFailure ?? disconnectCandidateOnce();
         if (cleanupError !== null) failureErrors.push(cleanupError);
-        // Stopped (Cancel, a newer connection or choice): it ends in silence.
+        // Stopped (Cancel, a newer connection or choice): it ends in silence,
+        // also when its host fails it after that (an answer that never came).
         // A cancellation while it was not stopped reached it from under it,
         // and the connection failed (`unaskedStopFailure`).
-        const ownStop = isChangeStop(error, revision !== operationRevision);
+        const ownStop = revision !== operationRevision || isChangeStop(error, false);
         if (ownStop && failureErrors.length === 1) {
           dataLoad.cancel();
           dismissShownOpening(connectOpening);
           return;
         }
+        // An address without a name led to a session file: opened as one, its dataset with it.
+        if (error?.code === LINK_IS_A_SESSION && failureErrors.length === 1) {
+          dataLoad.cancel();
+          dismissShownOpening(connectOpening);
+          showConnection();
+          await openSession(inputValue);
+          return;
+        }
         if (isCancellation(error) && !ownStop) failureErrors[0] = unaskedStopFailure(error);
         try {
-          updateConnectionUI(sourceConnected(source));
+          showConnection();
         } catch (uiError) {
           failureErrors.push(uiError);
         }
@@ -1726,28 +1750,36 @@ export function initDatasetConnections(options) {
           connectOpening,
           saidFailure(said, exactError),
           fault !== null && PASSING_HOST_FAULTS.has(fault.kind)
-            ? { summary: said, actions: [{ label: 'Try again', run: () => void handleConnect(inputValue, clickLoadMethod) }] }
-            : null
+            ? { summary: said, actions: [{ label: 'Try again', run: () => void open(inputValue, clickLoadMethod) }] }
+            : undefined
         );
         debug.error(`[UI] ${inputLabel} connection error: ${failureDetailsText(exactError)}`, exactError);
       } finally {
-        setBusy(-1);
+        addressesOpening.delete(running);
       }
     }
 
-    async function handleDisconnectClick() {
+    /**
+     * End this connection, its dataset closed first when it is shown.
+     *
+     * @param {{asked?: boolean, says?: boolean}} [options] - `asked`: the person was asked already about the work
+     *   this loses; `says`: whether it says here how it ended (not where whoever asked for it does)
+     * @returns {Promise<boolean>} Whether it is ended
+     */
+    async function disconnect({ asked = false, says = true } = {}) {
       const revision = ++operationRevision;
       const connectedSource = source;
       disconnectButton.disabled = true;
-      setBusy(1);
       try {
+        // One of its datasets still opening stops with it; what is shown stays.
+        datasetIntents.stopOpeningFrom(sourceType);
         const wasActive =
           dataSourceManager.getCurrentSourceType() === sourceType;
         if (wasActive) {
-          const cleared = await clearDataset();
+          const cleared = await clearDataset({ asked });
           assertCurrentOperation(revision);
           if (cleared !== true) {
-            notifications.error(
+            if (says) notifications.error(
               `${inputLabel} remains connected because the active dataset could not be cleared.`,
               {
                 category: 'connectivity',
@@ -1755,7 +1787,7 @@ export function initDatasetConnections(options) {
                 title: 'Disconnect blocked'
               }
             );
-            return;
+            return false;
           }
         }
 
@@ -1770,16 +1802,16 @@ export function initDatasetConnections(options) {
         connectedSource.disconnect();
         dataSourceManager.unregisterSource(sourceType);
         dataSourceManager.registerSource(sourceType, disconnectedSource);
+        const forgotten = linksOneFile(connectedSource);
         source = disconnectedSource;
-        updateConnectionUI(false);
-        await populate();
-        assertCurrentOperation(revision);
-        notifications.success(`Disconnected from ${inputLabel}.`, {
+        showConnection();
+        if (says) notifications.success(forgotten ? 'The link is forgotten.' : `Disconnected from ${inputLabel}.`, {
           category: 'connectivity'
         });
+        void refreshDatasetList();
+        return true;
       } catch (error) {
-        if (destroyed) return;
-        if (isCancellation(error)) return;
+        if (destroyed || isCancellation(error)) return false;
         recoveryBlocked = true;
         disconnectButton.disabled = true;
         notifications.error(
@@ -1793,20 +1825,16 @@ export function initDatasetConnections(options) {
           }
         );
         debug.error(`[UI] ${inputLabel} disconnect error: ${failureDetailsText(error)}`, error);
+        return false;
       } finally {
-        setBusy(-1);
-        if (
-          !destroyed &&
-          revision === operationRevision &&
-          !recoveryBlocked
-        ) {
-          disconnectButton.disabled = false;
-        }
+        // An address opened meanwhile ended this: what is connected then is
+        // the newer one, or still this one, and either can be disconnected.
+        if (!destroyed && !recoveryBlocked) disconnectButton.disabled = false;
       }
     }
     listen(disconnectButton, 'click', () => {
       return launchOperation(
-        handleDisconnectClick,
+        disconnect,
         `${inputLabel} disconnect handler rejected`
       );
     });
@@ -1817,21 +1845,33 @@ export function initDatasetConnections(options) {
      * connection of this kind; on failure or Cancel it stays. Failures are
      * reported by the connect path itself.
      *
+     * @param {string} value
+     * @param {string} openLoadMethod
+     * @param {{again?: string|null, dataset?: string|null, title?: string|null}} [options] -
+     *   `again`: the dataset of the open connection to show as its host has it
+     *   now; the connection is made anew though it is open. `dataset`: the one
+     *   a catalog of several opens, in place of its default. `title`: what the
+     *   opening is called, where the caller knows the data by its name
      * @returns {Promise<boolean>} Whether `value` is now connected.
      */
-    async function open(value, openLoadMethod) {
+    async function open(value, openLoadMethod, { again = null, dataset = null, title = null } = {}) {
       assertAlive();
+      if (again !== null) {
+        const before = source;
+        await handleConnect(value, openLoadMethod, { again, title });
+        return !destroyed && source !== before;
+      }
       const connectedTo = () =>
         sourceConnected(source) && sourceInputValue(source) === value;
       if (connectedTo()) return true;
       // The address bar shows what a session (or anything else) opened.
       if (addressInputElement !== null) addressInputElement.value = value;
-      await handleConnect(value, openLoadMethod, { supersede: true });
+      await handleConnect(value, openLoadMethod, { dataset, title });
       return !destroyed && connectedTo();
     }
-    openers.set(sourceType, value =>
+    openers.set(sourceType, (value, options) =>
       launchOperation(
-        () => open(value, DATA_LOAD_METHODS.SESSION_SOURCE),
+        () => open(value, DATA_LOAD_METHODS.SESSION_SOURCE, options),
         `${inputLabel} open rejected`
       )
     );
@@ -1841,23 +1881,36 @@ export function initDatasetConnections(options) {
      * on screen by another choice, and its address was opened again.
      */
     async function reopenConnected(requestLoadMethod) {
-      const datasets = requireDatasetInventory(
-        await awaitWithSignal(source.listDatasets(), lifecycleController.signal),
-        sourceType
-      );
-      if (datasets.length !== 1) {
-        datasetSelect.focus();
-        notifications.info(
-          `${inputLabel} is open. Choose one of its datasets in the dataset list.`,
-          { category: 'connectivity' }
-        );
-        return;
-      }
-      const intent = datasetIntents.begin({
-        label: `Loading ${datasets[0].name}…`,
-        value: null
-      });
+      const listing = new AbortController();
+      let intent = null;
+      const running = {
+        supersede() {
+          listing.abort();
+          intent?.transaction.cancel();
+        },
+        letGo() {}
+      };
+      addressesOpening.add(running);
       try {
+        const datasets = requireDatasetInventory(
+          await awaitWithSignal(source.listDatasets(), AbortSignal.any([lifecycleController.signal, listing.signal])),
+          sourceType
+        );
+        if (datasets.length + unlistedOf(source).length !== 1) {
+          datasetSelect.focus();
+          notifications.info(
+            `${inputLabel} is open. Choose one of its datasets in the dataset list.`,
+            { category: 'connectivity' }
+          );
+          return;
+        }
+        // Its own change is no newer choice (`onAction`).
+        addressesOpening.delete(running);
+        intent = datasetIntents.begin({
+          label: `Loading ${datasets[0].name}…`,
+          value: null
+        });
+        addressesOpening.add(running);
         await datasetIntents.activate(
           intent,
           datasets[0].id,
@@ -1868,7 +1921,8 @@ export function initDatasetConnections(options) {
       } catch (error) {
         if (!isCancellation(error)) throw error;
       } finally {
-        datasetIntents.settle(intent);
+        addressesOpening.delete(running);
+        if (intent !== null) datasetIntents.settle(intent);
       }
     }
 
@@ -1888,7 +1942,10 @@ export function initDatasetConnections(options) {
           return;
         }
         if (sourceConnected(source) && sourceInputValue(source) === value) {
+          supersedeAddresses()();
           if (dataSourceManager.getCurrentSourceType() === sourceType) {
+            // A dataset loading in its place ends too: what is open stays.
+            if (!datasetIntents.settled()) datasetIntents.settle(datasetIntents.begin({ label: 'Keeping the open dataset…', value: null }));
             notifications.info(`${value} is already open.`, { category: 'connectivity' });
             return;
           }
@@ -1899,11 +1956,12 @@ export function initDatasetConnections(options) {
       }
     }));
 
-    updateConnectionUI(sourceConnected(source));
-    // `updateConnectionUI` shows the connection; Disconnect has no other
+    showConnection();
+    // `showConnection` shows the connection; Disconnect has no other
     // owner until an operation runs, so admission is its.
     admitControls(disconnectButton);
     return Object.freeze({
+      disconnect,
       connectedValue: () => (sourceConnected(source) ? sourceInputValue(source) : null)
     });
   }
@@ -1968,7 +2026,6 @@ export function initDatasetConnections(options) {
   );
   if (addressBar !== null) {
     const { dataAddressInput, dataAddressOpenBtn } = addressBar;
-    addressOpenButton = dataAddressOpenBtn;
     addressInputElement = dataAddressInput;
     const shown = remoteConnection?.connectedValue() ?? linkConnection?.connectedValue() ?? null;
     if (shown !== null && dataAddressInput.value.length === 0) {
@@ -1986,9 +2043,21 @@ export function initDatasetConnections(options) {
       // Asking the address whether it is a server is the opening's first
       // step: the connection that follows joins this opening, and how the
       // opening ends is that connection's (`saysOutcome: false`), its
-      // failure included.
+      // failure included. A newer opening stops the question as it stops a
+      // connection; an address refused as typed stops nothing.
       const probe = new AbortController();
       let asking = null;
+      const running = {
+        supersede: () => probe.abort(),
+        letGo: () => { if (asking !== null) dismissShownOpening(asking); }
+      };
+      // Taken once, before this opening is one of them: asked for again, it
+      // would end itself.
+      let letGoOfOlder = () => {};
+      if (routeAddress(dataAddressInput.value).kind !== 'invalid') {
+        letGoOfOlder = supersedeAddresses();
+        addressesOpening.add(running);
+      }
       try {
         const route = await routeTypedAddress(dataAddressInput.value, {
           signal: probe.signal,
@@ -2000,8 +2069,10 @@ export function initDatasetConnections(options) {
               saysOutcome: false
             });
             activeOpenings.set(asking, () => probe.abort());
+            letGoOfOlder();
           }
         });
+        addressesOpening.delete(running);
         if (route.kind === 'invalid') {
           notifications.error(route.message, { category: 'connectivity' });
           return;
@@ -2012,12 +2083,17 @@ export function initDatasetConnections(options) {
         if (probe.signal.aborted && isCancellation(error)) return;
         throw error;
       } finally {
-        if (asking !== null) dismissShownOpening(asking);
+        addressesOpening.delete(running);
+        running.letGo();
       }
     }
 
     /** Hand one routed address to its connection. */
     async function openKind(kind, value) {
+      if (kind === 'session') {
+        await openSession(value);
+        return;
+      }
       const connector = connectors.get(kind);
       if (connector === undefined) {
         notifications.error(
@@ -2065,13 +2141,15 @@ export function initDatasetConnections(options) {
     } catch (error) {
       cleanupErrors.push(error);
     }
-    if (notesShownDataset) {
+    stopHearingActions();
+    for (const showLine of connectionLines) {
       try {
-        dataSourceManager.offDatasetChange(rememberShownDataset);
+        dataSourceManager.offDatasetChange(showLine);
       } catch (error) {
         cleanupErrors.push(error);
       }
     }
+    connectionLines.clear();
     for (const invalidate of operationInvalidators) {
       try {
         invalidate();
@@ -2111,14 +2189,15 @@ export function initDatasetConnections(options) {
    * The file or folder kept for the dataset `datasetId` (its handle,
    * `app/library/local-file-handles.js`): its name, its kind, and whether the browser
    * lets it be read without asking the person; null when none is kept, or
-   * the browser gives no handles.
+   * the browser gives no handles. Fails where its storage gives no answer in
+   * time.
    *
    * @param {string} datasetId
    * @returns {Promise<{name: string, kind: 'file'|'folder', granted: boolean}|null>}
    */
   async function keptLocalFileOf(datasetId) {
     if (!localHandlesAvailable(view)) return null;
-    const record = await keptLocalFile(datasetId);
+    const record = await keptLocalFileInTime(datasetId);
     if (record === null) return null;
     return Object.freeze({
       name: record.name,
@@ -2139,7 +2218,7 @@ export function initDatasetConnections(options) {
    * @returns {Promise<boolean>}
    */
   async function reopenLocalFile(datasetId) {
-    const record = localHandlesAvailable(view) ? await keptLocalFile(datasetId) : null;
+    const record = localHandlesAvailable(view) ? await keptLocalFileInTime(datasetId) : null;
     if (record === null || destroyed) return false;
     const layout = record.kind === 'folder'
       ? 'folder'
@@ -2151,75 +2230,27 @@ export function initDatasetConnections(options) {
     }, LOCAL_LOADERS[layout]);
   }
 
-  // A reload of a tab that showed a dataset opened from this computer
-  // offers it back, one click away, where its handle is kept; which one the
-  // tab shows is noted as it changes, in the tab's own storage. The offer
-  // leaves once that dataset is open again, however it was opened.
-  const shownBeforeReload = localHandlesAvailable(view) ? tabLocalDataset() : null;
-  let reopenOffer = null;
-  const rememberShownDataset = () => {
-    const sourceType = dataSourceManager.getCurrentSourceType();
-    const datasetId = dataSourceManager.getCurrentDatasetId?.() ?? null;
-    rememberTabDataset({ sourceType, datasetId });
-    if (reopenOffer !== null && sourceType === 'local-user' && datasetId === shownBeforeReload) {
-      notifications.dismiss(reopenOffer);
-      reopenOffer = null;
-    }
-  };
-  const notesShownDataset = localHandlesAvailable(view)
-    && typeof dataSourceManager.onDatasetChange === 'function';
-  if (notesShownDataset) {
-    dataSourceManager.onDatasetChange(rememberShownDataset);
-    if (shownBeforeReload !== null) {
-      void keptLocalFile(shownBeforeReload).then(record => {
-        if (record === null || destroyed) return;
-        reopenOffer = notifications.show({
-          type: 'info',
-          category: 'data',
-          message: `"${record.name}" was open in this tab before the page was reloaded.`,
-          duration: 0,
-          action: {
-            label: `Reopen ${record.name}`,
-            run: () => {
-              reopenOffer = null;
-              if (destroyed) return;
-              void launchOperation(
-                () => reopenLocalFile(shownBeforeReload),
-                'Reopening a local dataset failed'
-              );
-            }
-          }
-        });
-      });
-    }
-  }
-
   /**
    * What typed text opens, as the address bar decides it
    * (`address-routing.js`): a Cellucid server (`remote`) or linked data
-   * (`link`), or why it opens nothing (`invalid`). A web address the text
+   * (`link`), a session file (`session`), or why it opens nothing (`invalid`). A web address the text
    * cannot settle is asked whether it is a Cellucid server (`asking` is told
    * first, so an opening can show that step).
    *
    * @param {string} text
    * @param {{signal?: AbortSignal|null, asking?: (route: {url: string, value: string}) => void}} [options]
-   * @returns {Promise<{kind: 'remote'|'link', value: string}|{kind: 'invalid', message: string}>}
+   * @returns {Promise<{kind: 'remote'|'link'|'session', value: string}|{kind: 'invalid', message: string}>}
    */
   async function routeTypedAddress(text, { signal = null, asking = () => {} } = {}) {
     const route = routeAddress(text);
     if (route.kind === 'invalid') return route;
     if (route.kind === 'server') return { kind: 'remote', value: route.url };
-    if (route.kind === 'link') return { kind: 'link', value: route.value };
+    if (route.kind === 'link' || route.kind === 'session') return { kind: route.kind, value: route.value };
     asking(route);
-    setBusy(1);
-    try {
-      const isServer = await probeRemoteServer(route.url, {
-        signal: signal === null ? lifecycleController.signal : AbortSignal.any([lifecycleController.signal, signal])
-      });
-      return isServer ? { kind: 'remote', value: route.url } : { kind: 'link', value: route.value };
-    } finally {
-      setBusy(-1);
-    }
+    const isServer = await probeRemoteServer(route.url, {
+      signal: signal === null ? lifecycleController.signal : AbortSignal.any([lifecycleController.signal, signal])
+    });
+    return isServer ? { kind: 'remote', value: route.url } : { kind: 'link', value: route.value };
   }
 
   /**
@@ -2228,22 +2259,48 @@ export function initDatasetConnections(options) {
    *
    * @param {string} sourceType
    * @param {string} value
+   * @param {{again?: string|null, dataset?: string|null, title?: string|null}} [options] - As `open`
    * @returns {Promise<boolean>} Whether it is now connected.
    */
-  function openConnection(sourceType, value) {
+  function openConnection(sourceType, value, options = {}) {
     const opener = openers.get(sourceType);
     if (opener === undefined) {
-      throw new Error(`No ${sourceType} connection control is wired.`);
+      throw Object.assign(new Error(`No ${sourceType} connection control is wired.`), { code: 'dataset-connection-not-wired' });
     }
     validateDatasetId(value, `${sourceType} connection value`);
-    return opener(value);
+    return opener(value, options);
+  }
+
+  /**
+   * The dataset list offers the datasets of these sources now: a connection
+   * among them keeps its line (`showConnection`).
+   *
+   * @param {string[]} sourceTypes
+   */
+  function followPicker(sourceTypes) {
+    pickerSourceTypes = new Set(sourceTypes);
+    for (const showLine of connectionLines) showLine();
   }
 
   return Object.freeze({
     destroy,
+    followPicker,
     openConnection,
+    /** Forget the open link, whoever asks having asked about its work and saying how it ended (`disconnect`). */
+    forgetLink: () => (linkConnection === null ? Promise.resolve(false)
+      : launchOperation(() => linkConnection.disconnect({ asked: true, says: false }), 'Forgetting the link rejected')),
+    /** End every connection, the dataset shown closed already. */
+    endConnections: () => launchOperation(async () => {
+      for (const connection of [linkConnection, remoteConnection]) {
+        if ((connection?.connectedValue() ?? null) !== null) await connection.disconnect({ asked: true, says: false });
+      }
+    }, 'Ending the connections rejected'),
     routeTypedAddress,
     keptLocalFile: keptLocalFileOf,
-    reopenLocalFile
+    reopenLocalFile,
+    /** @see createLocalPicks: call it inside the click. A page without the Open… controls picks nothing. */
+    pickLocal: kind => localPicks?.pick(kind) ?? Promise.resolve(null),
+    openLocalPick: pick => (localPicks === null ? Promise.resolve(false)
+      : launchOperation(() => localPicks.open(pick), 'Opening what was picked failed'))
   });
 }

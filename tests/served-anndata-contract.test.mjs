@@ -16,7 +16,8 @@ import test from 'node:test';
 import { getNotificationCenter } from '../assets/js/app/notification-center.js';
 import { RemoteDataSource } from '../assets/js/data/remote-source.js';
 import { ViewerHostDataSource } from '../assets/js/data/viewer-host-source.js';
-import { requireServedAnnData, servedStoreKey } from '../assets/js/data/served-anndata.js';
+import { requireServedAnnData, servedReaderSource, servedStoreKey } from '../assets/js/data/served-anndata.js';
+import { storeIdentityOf } from '../assets/js/data/sources/store-identity.js';
 import { persistsAcrossVisits } from '../assets/js/formats/io/identity.js';
 import { rangeCacheKey } from '../assets/js/formats/io/range-cache.js';
 import { lastSocket } from './helpers/fake-host-socket.mjs';
@@ -37,9 +38,10 @@ function silenceNotifications(t) {
 
 /**
  * What a listing of the served store shows, read without opening it: the
- * server's id and name, the store's counts, and nothing open yet.
+ * server's id and name, the store's counts, and nothing open yet (its source
+ * refuses an unopened dataset by `notOpen`).
  */
-function assertListedUnopened(source, summary) {
+function assertListedUnopened(source, summary, notOpen) {
   assert.deepEqual(summary, {
     id: 'cells',
     name: 'Served cells',
@@ -49,7 +51,7 @@ function assertListedUnopened(source, summary) {
   assert.ok(summary.stats.n_cells > 0, 'the store\'s own cell count');
   assert.equal(typeof summary.description, 'string');
   assert.equal(source.getAnnDataSource(), null, 'listing opens nothing');
-  assert.throws(() => source.getBaseUrl('cells'), /not open/);
+  assert.throws(() => source.getBaseUrl('cells'), { code: notOpen });
 }
 
 function assertOpenedWithServerIdentityAndDefaults(source, metadata, type) {
@@ -77,7 +79,7 @@ for (const layout of ['file', 'zip', 'folder', 'listed folder']) {
     const source = new RemoteDataSource();
     await source.connect({ url: SERVER });
     const [summary] = await source.listDatasets();
-    assertListedUnopened(source, summary);
+    assertListedUnopened(source, summary, 'server-dataset-not-open');
     // Choosing the dataset opens it, under the listing's id, name and counts.
     const metadata = await source.getMetadata('cells');
     assertOpenedWithServerIdentityAndDefaults(source, metadata, store.type);
@@ -121,7 +123,7 @@ test('the notebook bridge reads a served store in place and keeps its channel', 
   const source = new ViewerHostDataSource({ serverUrl: SERVER, viewerId: 'viewer-1', viewerToken: 'secret-1' });
   assert.equal(await source.initialize(), true);
   const [summary] = await source.listDatasets();
-  assertListedUnopened(source, summary);
+  assertListedUnopened(source, summary, 'viewer-host-dataset-not-open');
   const metadata = await source.getMetadata('cells');
   assertOpenedWithServerIdentityAndDefaults(source, metadata, 'h5ad');
   assert.equal(metadata.stats.n_cells, summary.stats.n_cells);
@@ -138,31 +140,33 @@ test('a served store is declared exactly', () => {
   assert.equal(declared.file.name, 'a b.h5ad');
   assert.equal(declared.file.route, file.url);
   assert.deepEqual(declared.defaults, {});
-  for (const [label, value, match] of [
-    ['an absolute URL', { ...file, url: 'http://elsewhere/a.h5ad' }, /route under/],
-    ['a nested path', { ...file, url: '_cellucid/anndata/x/a.h5ad' }, /one file/],
-    ['a parent segment', { ...file, url: '_cellucid/anndata/..' }, /canonically/],
-    ['a missing size', { url: file.url, kind: 'h5ad', layout: 'file', etag: file.etag }, /must contain exactly: etag, kind, layout, size, url \(missing: size\)/],
-    ['an empty file', { ...file, size: 0 }, /positive byte length/],
+  for (const [label, value, refusal] of [
+    ['an absolute URL', { ...file, url: 'http://elsewhere/a.h5ad' }, { code: 'served-file-route' }],
+    ['a nested path', { ...file, url: '_cellucid/anndata/x/a.h5ad' }, { code: 'served-file-name' }],
+    ['a parent segment', { ...file, url: '_cellucid/anndata/..' }, { code: 'served-file-name-canonical' }],
+    ['a missing size', { url: file.url, kind: 'h5ad', layout: 'file', etag: file.etag }, { code: 'record-keys', missingKeys: ['size'] }],
+    ['an empty file', { ...file, size: 0 }, { code: 'served-file-size' }],
     // The file's version: what is kept of it is filed under it.
-    ['a missing ETag', { url: file.url, kind: 'h5ad', layout: 'file', size: 9 }, /must contain exactly: etag, kind, layout, size, url \(missing: etag\)/],
-    ['a weak ETag', { ...file, etag: 'W/"9-1"' }, /strong ETag/],
-    ['an unquoted ETag', { ...file, etag: '9-1' }, /strong ETag/],
-    ['an ETag that is not text', { ...file, etag: 9 }, /strong ETag/],
+    ['a missing ETag', { url: file.url, kind: 'h5ad', layout: 'file', size: 9 }, { code: 'record-keys', missingKeys: ['etag'] }],
+    ['a weak ETag', { ...file, etag: 'W/"9-1"' }, { code: 'served-file-etag' }],
+    ['an unquoted ETag', { ...file, etag: '9-1' }, { code: 'served-file-etag' }],
+    ['an ETag that is not text', { ...file, etag: 9 }, { code: 'served-file-etag' }],
     // A Zarr store folder is listed by its metadata, a folder of files by the server.
-    ['a listed Zarr folder', { url: '_cellucid/anndata/a.zarr/', kind: 'zarr', layout: 'folder', files: [] }, /must contain exactly: kind, layout, url \(unexpected: files\)/],
-    ['an unlisted MatrixMarket folder', { url: '_cellucid/anndata/a/', kind: 'mtx', layout: 'folder' }, /must contain exactly: files, kind, layout, url \(missing: files\)/],
-    ['an empty listing', { url: '_cellucid/anndata/a/', kind: 'mtx', layout: 'folder', files: [] }, /list the folder's files/],
-    ['a path leaving the folder', { url: '_cellucid/anndata/a/', kind: 'mtx', layout: 'folder', files: [{ path: '../x', size: 1, etag: '"1"' }] }, /plain relative path/],
-    ['an absolute path', { url: '_cellucid/anndata/a/', kind: 'mtx', layout: 'folder', files: [{ path: '/x', size: 1, etag: '"1"' }] }, /plain relative path/],
-    ['a file listed twice', { url: '_cellucid/anndata/a/', kind: 'mtx', layout: 'folder', files: [{ path: 'x', size: 1, etag: '"1"' }, { path: 'x', size: 1, etag: '"1"' }] }, /twice/],
-    ['a size that is not exact', { url: '_cellucid/anndata/a/', kind: 'mtx', layout: 'folder', files: [{ path: 'x', size: 1.5, etag: '"1"' }] }, /exact byte length/],
-    ['a listed file without its ETag', { url: '_cellucid/anndata/a/', kind: 'mtx', layout: 'folder', files: [{ path: 'x', size: 1 }] }, /must contain exactly: etag, path, size \(missing: etag\)/],
-    ['a listed file with a weak ETag', { url: '_cellucid/anndata/a/', kind: 'mtx', layout: 'folder', files: [{ path: 'x', size: 1, etag: 'W/"1"' }] }, /strong ETag/],
+    ['a listed Zarr folder', { url: '_cellucid/anndata/a.zarr/', kind: 'zarr', layout: 'folder', files: [] }, { code: 'record-keys', unexpectedKeys: ['files'] }],
+    ['an unlisted MatrixMarket folder', { url: '_cellucid/anndata/a/', kind: 'mtx', layout: 'folder' }, { code: 'record-keys', missingKeys: ['files'] }],
+    ['a Zarr folder whose version is not text', { url: '_cellucid/anndata/a.zarr/', kind: 'zarr', layout: 'folder', version: 7 }, { code: 'served-folder-version' }],
+    ['a Zarr folder of an empty version', { url: '_cellucid/anndata/a.zarr/', kind: 'zarr', layout: 'folder', version: '' }, { code: 'served-folder-version' }],
+    ['an empty listing', { url: '_cellucid/anndata/a/', kind: 'mtx', layout: 'folder', files: [] }, { code: 'served-folder-files' }],
+    ['a path leaving the folder', { url: '_cellucid/anndata/a/', kind: 'mtx', layout: 'folder', files: [{ path: '../x', size: 1, etag: '"1"' }] }, { code: 'served-folder-file-path' }],
+    ['an absolute path', { url: '_cellucid/anndata/a/', kind: 'mtx', layout: 'folder', files: [{ path: '/x', size: 1, etag: '"1"' }] }, { code: 'served-folder-file-path' }],
+    ['a file listed twice', { url: '_cellucid/anndata/a/', kind: 'mtx', layout: 'folder', files: [{ path: 'x', size: 1, etag: '"1"' }, { path: 'x', size: 1, etag: '"1"' }] }, { code: 'served-folder-file-twice' }],
+    ['a size that is not exact', { url: '_cellucid/anndata/a/', kind: 'mtx', layout: 'folder', files: [{ path: 'x', size: 1.5, etag: '"1"' }] }, { code: 'served-folder-file-size' }],
+    ['a listed file without its ETag', { url: '_cellucid/anndata/a/', kind: 'mtx', layout: 'folder', files: [{ path: 'x', size: 1 }] }, { code: 'record-keys', missingKeys: ['etag'] }],
+    ['a listed file with a weak ETag', { url: '_cellucid/anndata/a/', kind: 'mtx', layout: 'folder', files: [{ path: 'x', size: 1, etag: 'W/"1"' }] }, { code: 'served-file-etag' }],
   ]) {
-    assert.throws(() => requireServedAnnData({ file: value, defaults: {} }, 'anndata'), match, label);
+    assert.throws(() => requireServedAnnData({ file: value, defaults: {} }, 'anndata'), refusal, label);
   }
-  assert.throws(() => requireServedAnnData({ file }, 'anndata'), /anndata must contain exactly: defaults, file \(missing: defaults\)/);
+  assert.throws(() => requireServedAnnData({ file }, 'anndata'), { code: 'record-keys', missingKeys: ['defaults'] });
   assert.equal(declared.file.etag, file.etag);
   const listed = requireServedAnnData({
     file: { url: '_cellucid/anndata/GSM7/', kind: 'mtx', layout: 'folder', files: [{ path: 'sub/m.mtx.gz', size: 3, etag: '"3-1"' }] },
@@ -199,6 +203,22 @@ test('a served file is known by the version its server states, so what is kept o
   assert.notEqual(folder('"3-1"'), folder('"3-2"'));
 });
 
+test('a store its server makes of a file is known by the version it states, so what is computed on it is found again', () => {
+  const declare = version => ({
+    id: 'cells', name: 'Cells',
+    anndata: requireServedAnnData({ file: { url: '_cellucid/anndata/cells.zarr/', kind: 'zarr', layout: 'folder', ...(version === null ? {} : { version }) }, defaults: {} }, 'anndata'),
+  });
+  const identity = version => {
+    const { source } = servedReaderSource({ serverUrl: SERVER, dataset: declare(version), sourceType: 'remote' });
+    return storeIdentityOf(source);
+  };
+  assert.equal(persistsAcrossVisits(identity('a1')), true);
+  assert.deepEqual(identity('a1'), identity('a1'));
+  assert.notDeepEqual(identity('a1'), identity('b2'), 'a file written again is another version');
+  assert.notEqual(servedStoreKey(SERVER, declare('a1')), servedStoreKey(SERVER, declare('b2')));
+  assert.equal(identity(null), null, 'a store of an object in memory lasts as long as it is open');
+});
+
 test('a file rewritten after the list was read is refused, never mixed into the version listed', async t => {
   silenceNotifications(t);
   const store = await servedStore('file');
@@ -206,7 +226,7 @@ test('a file rewritten after the list was read is refused, never mixed into the 
   installServer(t, { ...store, answeredEtag: '"rewritten"' });
   const source = new RemoteDataSource();
   await source.connect({ url: SERVER });
-  await assert.rejects(source.getMetadata('cells'), /changed|ETag|version/i);
+  await assert.rejects(source.getMetadata('cells'), { name: 'ByteSourceError', code: 'changed' });
   assert.equal(source.getAnnDataSource(), null);
   source.disconnect();
 });
@@ -304,10 +324,10 @@ test('a store that cannot be opened adopts nothing', async t => {
   });
   const source = new RemoteDataSource();
   await source.connect({ url: SERVER });
-  await assert.rejects(source.listDatasets());
-  await assert.rejects(source.getMetadata('cells'));
+  await assert.rejects(source.listDatasets(), { code: 'file-not-hdf5' });
+  await assert.rejects(source.getMetadata('cells'), { code: 'file-not-hdf5' });
   assert.equal(source.getAnnDataSource(), null);
-  assert.throws(() => source.getBaseUrl('cells'), /not open/);
+  assert.throws(() => source.getBaseUrl('cells'), { code: 'server-dataset-not-open' });
   assert.equal(source.isConnected(), true);
 });
 
@@ -328,7 +348,7 @@ test('a store still opening when the connection closes is released, not adopted'
   const source = new RemoteDataSource();
   await source.connect({ url: SERVER });
   const opening = source.getMetadata('cells');
-  const rejection = assert.rejects(opening);
+  const rejection = assert.rejects(opening, { name: 'AbortError', kind: 'superseded' });
   await new Promise(resolve => setImmediate(resolve));
   source.disconnect();
   holding = false;

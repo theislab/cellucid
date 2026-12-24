@@ -17,10 +17,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  benjaminiHochbergAdjusted,
-  benjaminiHochbergTestable,
-} from '../assets/js/app/analysis/stats/statistical-tests.js';
+import { benjaminiHochbergAdjusted } from '../assets/js/app/analysis/stats/corrected-p-values.js';
+import { decodeAnalysisResult, encodeAnalysisResult } from '../assets/js/app/analysis/shared/analysis-result-codec.js';
 import { MultiVariableAnalysis } from '../assets/js/app/analysis/stats/multi-variable-analysis.js';
 
 // =============================================================================
@@ -64,7 +62,7 @@ function assertAllClose(actual, expected, label, tolerance = 1e-12) {
 // =============================================================================
 
 /**
- * Pre-consolidation `stats/statistical-tests.js` step-up adjustment.
+ * Pre-consolidation step-up adjustment.
  */
 function legacyCoreBenjaminiHochberg(pValues) {
   const n = pValues.length;
@@ -256,16 +254,15 @@ test('the surviving Benjamini-Hochberg reproduces the replaced DE implementation
       gene: `G${index}`,
       pValue,
     }));
-    const counts = benjaminiHochbergTestable(rows.map(row => row.pValue));
+    const counts = benjaminiHochbergAdjusted(rows.map(row => row.pValue));
     rows.forEach((row, index) => { row.adjustedPValue = counts.adjustedPValues[index]; });
 
     for (let index = 0; index < rows.length; index++) {
       const expected = legacyRows[index].adjustedPValue;
       if (expected === null) {
-        assert.equal(
-          rows[index].adjustedPValue,
-          null,
-          `${label}[${index}] untestable gene must keep a null adjusted p-value`,
+        assert.ok(
+          Number.isNaN(rows[index].adjustedPValue),
+          `${label}[${index}] an untestable gene has no adjusted p-value`,
         );
       } else {
         assertClose(
@@ -298,7 +295,7 @@ test('the DE correction uses the testable subset, not the panel size, as m', () 
     { gene: 'MIDDLE', pValue: 0.03 },
     { gene: 'UNTESTABLE_3', pValue: NaN },
   ];
-  const counts = benjaminiHochbergTestable(rows.map(row => row.pValue));
+  const counts = benjaminiHochbergAdjusted(rows.map(row => row.pValue));
   rows.forEach((row, index) => { row.adjustedPValue = counts.adjustedPValues[index]; });
 
   assert.equal(counts.testedCount, 3);
@@ -314,12 +311,12 @@ test('the DE correction uses the testable subset, not the panel size, as m', () 
 
 test('the testable correction rejects a finite p-value outside [0, 1]', () => {
   assert.throws(
-    () => benjaminiHochbergTestable([0.1, 1.5]),
-    /p-value 2.*finite and between/i,
+    () => benjaminiHochbergAdjusted([0.1, 1.5]),
+    { code: 'stats-probability' },
   );
   assert.throws(
-    () => benjaminiHochbergTestable([0.1, null]),
-    /numeric value at every index/i,
+    () => benjaminiHochbergAdjusted([0.1, null]),
+    { code: 'stats-numeric-values' },
   );
 });
 
@@ -327,20 +324,14 @@ test('the testable correction rejects a finite p-value outside [0, 1]', () => {
 // THE REPORTED COUNTS ARE THE CORRECTION'S OWN NUMBERS
 // =============================================================================
 
-test('a DE run reports the family it corrected over: untested genes are not in it', async () => {
-  // Gene U is measured in one cell of group A only (the rest of its values
-  // are NaN), so it cannot be tested; genes T1 and T2 can.
-  const columns = {
-    T1: Float32Array.of(1, 2, 3, 7, 8, 9),
-    T2: Float32Array.of(4, 4, 5, 1, 1, 2),
-    U: Float32Array.of(1, NaN, NaN, 2, 3, 4),
-  };
+/** A run of differential expression between cells 0 to 2 and 3 to 5 of genes given as columns. */
+async function differentialOf(columns, options = {}) {
   const analysis = Object.create(MultiVariableAnalysis.prototype);
   analysis.dataLayer = {
     state: { pointCount: 6 },
     resolveExpressionMatrix: () => ({ matrix: 'X', read: null, label: 'Mapped (X)' }),
     // Genes are read for every open cell (no gene sample).
-    geneCellsOf: async () => null,
+    geneCellsOf: async () => null, geneCellsNow: () => null,
     matrixHoldsCounts: () => false,
     expressionTransformOf: () => ({ normalize: false, log1p: false }),
     runValues: async () => ({ transform: { normalize: false, log1p: false }, sizes: null, key: 'raw', record: null }),
@@ -350,7 +341,7 @@ test('a DE run reports the family it corrected over: untested genes are not in i
       return { fieldIndex: 0, values: columns[gene], owned: false };
     },
   };
-  const { computeDifferentialOfColumns, setTwoGroupContext } = await import('../assets/js/app/analysis/operations/operation-handlers.js');
+  const { computeDifferentialOfColumns, setTwoGroupContext } = await import('../assets/js/app/analysis/operations/two-group-tests.js');
   analysis._getComputeManager = async () => ({
     selectBackend: () => 'cpu',
     async broadcast(operation, payloadFor) {
@@ -361,21 +352,52 @@ test('a DE run reports the family it corrected over: untested genes are not in i
       return computeDifferentialOfColumns(payload);
     },
   });
-  const result = await analysis.differentialExpression({
+  return analysis.differentialExpression({
     groupA: { name: 'A', cells: Uint32Array.of(0, 1, 2) },
     groupB: { name: 'B', cells: Uint32Array.of(3, 4, 5) },
     minCells: 10,
+    ...options,
+  });
+}
+
+test('a DE run reports the family it corrected over: untested genes are not in it', async () => {
+  // Gene U is measured in one cell of group A only (the rest of its values
+  // are NaN), so it cannot be tested; genes T1 and T2 can.
+  const result = await differentialOf({
+    T1: Float32Array.of(1, 2, 3, 7, 8, 9),
+    T2: Float32Array.of(4, 4, 5, 1, 1, 2),
+    U: Float32Array.of(1, NaN, NaN, 2, 3, 4),
   });
   assert.equal(result.summary.genesTested, 2);
   assert.equal(result.summary.genesUntestable, 1);
   const untested = result.results.find(row => row.gene === 'U');
   assert.ok(Number.isNaN(untested.pValue));
-  assert.equal(untested.adjustedPValue, null);
+  assert.ok(Number.isNaN(untested.adjustedPValue));
   assert.deepEqual(result.summary.lowN, ['A', 'B'], 'groups under the minimum of 10 are flagged, not refused');
 });
 
+test('a DE result is kept by column whichever genes were not tested, each number of them in a typed array', async () => {
+  // Every later step walks what a shown result is kept as, so a gene there may not be a record of its own.
+  const columns = {};
+  for (let gene = 0; gene < 3000; gene++) {
+    const untested = gene === 0 || gene % 11 === 5;
+    columns[`G${gene}`] = Float32Array.from({ length: 6 }, (_, cell) => (untested && (cell === 1 || cell === 2) ? NaN : (gene * 7 + cell * cell * 5) % 13));
+  }
+  for (const correction of ['bh', 'bonferroni']) {
+    const { results, summary } = await differentialOf(columns, { correction });
+    assert.equal(summary.genesUntestable, 274);
+    const kept = encodeAnalysisResult(results);
+    assert.equal(kept.$, 'records');
+    assert.equal(kept.length, 3000);
+    const numbers = kept.keys.filter(key => typeof results[0][key] === 'number');
+    assert.ok(['pValue', 'adjustedPValue', 'log2FoldChange'].every(key => numbers.includes(key)));
+    for (const key of numbers) assert.ok(ArrayBuffer.isView(kept.columns[kept.keys.indexOf(key)].values), `${key}, ${correction}`);
+    assert.deepEqual(decodeAnalysisResult(kept), results);
+  }
+});
+
 test('genes tied on p (p = 0 at 10M cells) are ranked by |score|, then |log2FC|, untested last', async () => {
-  const { compareDifferentialResults } = await import('../assets/js/app/analysis/stats/multi-variable-analysis.js');
+  const { compareDifferentialResults } = await import('../assets/js/app/analysis/stats/differential-rows.js');
   const rows = [
     { gene: 'first-in-file', pValue: 0, score: 41, log2FoldChange: 0.5 },
     { gene: 'untested', pValue: NaN, score: NaN, log2FoldChange: NaN },

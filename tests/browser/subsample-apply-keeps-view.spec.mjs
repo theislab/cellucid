@@ -64,6 +64,37 @@ async function shown(page) {
   });
 }
 
+test('Apply pressed while a chosen field is still read shows that field, on the cells applied', async ({ page }) => {
+  await open(page);
+  await expect.poll(() => page.evaluate(() => window._cellucidState?.pointCount)).toBe(300);
+  await openCollapsedPanels(page);
+  // The chosen field's read takes as long as a slow link would make it.
+  const index = await page.evaluate(() => {
+    const state = window._cellucidState;
+    const chosen = state.obsData.fields.findIndex(field => field.key === 'batch');
+    const read = state.ensureFieldLoaded.bind(state);
+    const slow = new Promise(resolve => { window.__endRead = resolve; });
+    state.ensureFieldLoaded = async (at, ...rest) => {
+      if (at === chosen) await slow;
+      return read(at, ...rest);
+    };
+    return chosen;
+  });
+  const select = page.locator('#categorical-field');
+  await select.selectOption(String(index));
+  await page.locator('#subsample-percent').fill('40');
+  await page.locator('#subsample-method').selectOption('uniform');
+  await page.locator('#subsample-apply').click();
+  // The cells wait for the field, whose name stands in its menu.
+  await page.evaluate(async () => { for (let frame = 0; frame < 5; frame++) await new Promise(resolve => requestAnimationFrame(resolve)); });
+  expect(await page.evaluate(() => window._cellucidState.pointCount)).toBe(300);
+  await expect(select).toHaveValue(String(index));
+  await page.evaluate(() => window.__endRead());
+  await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount)).toBe(120);
+  await expect.poll(() => page.evaluate(() => window._cellucidState.obsData.fields[window._cellucidState.activeFieldIndex]?.key ?? null)).toBe('batch');
+  await expect(select.locator('option:checked')).toContainText('batch');
+});
+
 test('Apply keeps the camera, the colored field and its filter, and shows what opening at that share shows', async ({ browser }) => {
   // Opened whole, colored, filtered, camera moved; then 40% applied.
   const context = await browser.newContext();

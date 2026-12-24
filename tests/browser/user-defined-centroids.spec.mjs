@@ -26,6 +26,7 @@ import { appUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
+import { expectMapOf, showDimension, showMap } from './helpers/shown-map.mjs';
 
 const ROOT = appUrl('/tests/browser/fixtures/generated-user-defined-centroids/');
 const DATASET_ID = 'user-defined-centroids';
@@ -163,7 +164,8 @@ async function openDataset(page) {
   await dismissWelcome(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-cells')).toHaveText(String(CELL_COUNT));
-  await expect(page.locator('#view-representation-select option:checked')).toHaveText(/ · 3D$/);
+  await showMap(page, 3);
+  await expectMapOf(page, 3);
 }
 
 /** What the live view draws for the active field right now. */
@@ -183,11 +185,7 @@ function readLiveCentroids(page) {
 }
 
 async function switchDimension(page, dimension) {
-  // The "Shows" picker lists each dimension's representations under its group.
-  const option = page
-    .locator(`#view-representation-select optgroup[label="${dimension}D"] option`)
-    .first();
-  await page.locator('#view-representation-select').selectOption(await option.getAttribute('value'));
+  await showDimension(page, dimension);
   await expect.poll(
     () => page.evaluate(() => window._cellucidState.getViewDimensionLevel('live')),
   ).toBe(dimension);
@@ -299,6 +297,7 @@ test('a categorical from a selection keeps exact labels across dimensions and se
     'codes',
     'createdAt',
     'deleted',
+    'groups',
     'id',
     'intersectionLabels',
     'key',
@@ -317,8 +316,7 @@ test('a categorical from a selection keeps exact labels across dimensions and se
   expect(overlays.userFields[0].palette.every(color => /^#[0-9a-f]{6}$/.test(color))).toBe(true);
 
   // A fresh page, so nothing but the session file carries the centroids. A
-  // session restores only onto the dimension it was saved in, the dataset's
-  // default 3D here.
+  // session restores only onto the dimension it was saved in, 3D here.
   await openDataset(page);
   const chooserPromise = page.waitForEvent('filechooser');
   await clickLoadSession(page);
@@ -333,12 +331,12 @@ test('a categorical from a selection keeps exact labels across dimensions and se
     () => page.evaluate(() => window._cellucidState.getViewDimensionLevel('live')),
   ).toBe(3);
 
-  // Restoring the codes recomputes centroids for every resident layout (only
-  // the restored 3D layout on this fresh page), and they equal the ones the
-  // field had before saving.
+  // Restoring the codes recomputes centroids for every resident layout (on
+  // this fresh page the flat one it opened on and the restored 3D one), and
+  // they equal the ones the field had before saving.
   expect(await readStoredCentroids(page)).toEqual({
-    byLayout: { X_umap_3d: storedBefore.byLayout.X_umap_3d },
-    normalized: ['X_umap_3d'],
+    byLayout: { X_umap_2d: storedBefore.byLayout.X_umap_2d, X_umap_3d: storedBefore.byLayout.X_umap_3d },
+    normalized: ['X_umap_2d', 'X_umap_3d'],
   });
   for (const dimension of [3, 2, 1, 3]) {
     await switchDimension(page, dimension);

@@ -21,7 +21,7 @@
  */
 
 export { openZarr } from './open.js';
-export { ZarrFormatError, ZarrUnsupportedError } from './errors.js';
+export { ZarrFormatError, ZarrIncompleteError, ZarrNotServedError, ZarrUnsupportedError } from './errors.js';
 export { directoryStore, folderFilesAfter } from './stores/directory.js';
 export { zipStore } from './stores/zip.js';
 export { httpStore } from './stores/http.js';

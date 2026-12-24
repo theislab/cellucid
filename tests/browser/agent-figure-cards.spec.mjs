@@ -3,8 +3,9 @@
  * the scripted model takes a picture of the view and shows it with
  * `![…](figure:f1)`; the card shows the picture, opens it large (Escape
  * closes it and the focus is back on the card), says "changed since" once
- * the person recolors or changes the theme (the background follows it), shows
- * its step again with Show step, and after a reload draws its picture again
+ * the person recolors, shows its step again with Show step, is drawn again in
+ * the theme the person changes to (the background, never picked, follows it),
+ * one chosen while it draws too, and after a reload draws its picture again
  * from its recipe. A diagnostic's card of a computed result stays live while
  * another result is computed (it is compared at its own result), and after a
  * reload, its result's values not made yet, reads "Not made here" until Make
@@ -28,21 +29,34 @@ import { APP_ORIGIN, SAMPLE_ORIGIN } from './helpers/origins.mjs';
 import { idle } from './helpers/compute-workflow.mjs';
 import { clickLoadSession } from './helpers/session-buttons.mjs';
 import { closeContextWithApplicationRetirement } from './helpers/test.mjs';
+import { whenHistoryKept } from './helpers/state-history.mjs';
 import { openZipArchive } from '../../assets/js/formats/zip/index.js';
 import { createByteReader } from '../../assets/js/formats/io/byte-reader.js';
 import { bytesByteSource } from '../../assets/js/formats/io/byte-source.js';
 import { readHistoryFile } from '../../assets/js/app/session/history-file.js';
 
-test.beforeEach(async ({ page }) => {
-  await page.addInitScript(installScriptedModel);
-});
+test.beforeEach(({ page }) => page.addInitScript(installScriptedModel));
+
+/** The lightness (0 to 255) of the card's picture at its corner: the background it was drawn on. */
+async function pictureBackground(card) {
+  return card.locator('.chat-figure-open img').evaluate(async image => {
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
+    const context = canvas.getContext('2d');
+    context.drawImage(image, 2, 2, 1, 1, 0, 0, 1, 1);
+    const [red, green, blue] = context.getImageData(0, 0, 1, 1).data;
+    return Math.round((red + green + blue) / 3);
+  });
+}
 
 /** Whether the card's picture is drawn (its image decoded, not an empty box). */
 async function pictureDrawn(card) {
   return card.locator('.chat-figure-open img').evaluate(image => image.complete && image.naturalWidth > 0);
 }
 
-test('a reply\'s figure: drawn, opened and closed, changed since a recolor or a theme, its step shown again, redrawn after a reload', async ({ page }, testInfo) => {
+test('a reply\'s figure: drawn, opened and closed, changed since a recolor, its step shown again, redrawn in the theme chosen and after a reload', async ({ page }, testInfo) => {
   const errors = observeProductErrors(page);
   // Every request of the page, by its address and kind: a card loads nothing from outside it.
   const requests = [];
@@ -111,16 +125,19 @@ test('a reply\'s figure: drawn, opened and closed, changed since a recolor or a 
   await expect(status).toHaveText(`After step ${step}`);
   await expect(action).toBeHidden();
 
-  // The theme changes (Display, under Visualization). The background, never picked, follows it: a change of what
-  // the picture shows, so the card is of its step, changed since, and keeps the picture as drawn.
-  const drawn = await card.locator('.chat-figure-open img').getAttribute('src');
+  // The theme changes (Display, under Visualization), and the background, never picked, follows it. Neither is a
+  // change of the state the picture is of: the card stays live, and its picture is drawn again in the dark theme.
+  const picture = card.locator('.chat-figure-open img');
+  const light = await picture.getAttribute('src');
+  expect(await pictureBackground(card)).toBeGreaterThan(160);
   await page.locator('#visualization-section > summary').click();
   await expect(page.locator('#visualization-section')).toHaveAttribute('open', '');
   await page.locator('#theme-select').selectOption('dark');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  await expect(status).toHaveText(`Of step ${step} · changed since`);
-  await expect(card.locator('.chat-figure-open img')).toHaveAttribute('src', drawn);
-  await expect.poll(() => pictureDrawn(card)).toBe(true);
+  await expect(picture).not.toHaveAttribute('src', light);
+  await expect(status).toHaveText(`After step ${step}`);
+  await expect(action).toBeHidden();
+  expect(await pictureBackground(card)).toBeLessThan(96);
   await page.screenshot({ path: testInfo.outputPath('figure-card-dark.png') });
   await card.locator('.chat-figure-open').click();
   await expect.poll(() => modal.locator('.chat-figure-modal-image').evaluate(image => image.complete && image.naturalWidth > 0)).toBe(true);
@@ -129,13 +146,30 @@ test('a reply\'s figure: drawn, opened and closed, changed since a recolor or a 
   await page.screenshot({ path: testInfo.outputPath('figure-open-dark.png') });
   await page.keyboard.press('Escape');
   await expect(modal).toHaveCount(0);
-  // Show step again: the history shows it, its theme with it, and the card is live.
-  await action.click();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  // Back to light, and dark again once the picture is drawn for it but before the card has it: its bytes are read a
+  // frame after the theme changed, so the card is still drawing when the cards follow the change. The one shown at the
+  // end is dark.
+  const dark = await picture.getAttribute('src');
+  await page.evaluate(() => {
+    const { arrayBuffer } = Blob.prototype;
+    Blob.prototype.arrayBuffer = async function arrayBufferAsTheThemeChanges() {
+      if (this.type !== 'image/png') return arrayBuffer.call(this);
+      Blob.prototype.arrayBuffer = arrayBuffer;
+      const theme = document.getElementById('theme-select');
+      theme.value = 'dark';
+      theme.dispatchEvent(new Event('change', { bubbles: true }));
+      await new Promise(resolve => { requestAnimationFrame(resolve); });
+      return arrayBuffer.call(this);
+    };
+  });
+  await page.locator('#theme-select').selectOption('light');
+  await expect(picture).not.toHaveAttribute('src', dark);
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect(status).toHaveText(`After step ${step}`);
+  expect(await pictureBackground(card)).toBeLessThan(96);
 
   // A reload: the conversation comes back with its figure as a recipe, and the card draws it again.
-  await page.evaluate(() => window._cellucidHistories.flush());
+  await whenHistoryKept(page);
   await page.goto(AGENT_DATASET_URL, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
   await continueWhereLeftOff(page);
@@ -192,7 +226,7 @@ test('a diagnostic\'s figure: drawn, live while another result is computed, afte
 
   // A reload: the figure comes back as its recipe, and its result as a recipe too, its values not in this page
   // until they are made. The card says so and offers Make, which makes them (no step), then draws.
-  await page.evaluate(() => window._cellucidHistories.flush());
+  await whenHistoryKept(page);
   await page.goto(AGENT_DATASET_URL, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
   await continueWhereLeftOff(page);
@@ -215,7 +249,7 @@ test('a diagnostic\'s figure: drawn, live while another result is computed, afte
   // Reloaded again, and the values made by the page, not the card (the person's Make in Computed): the card follows
   // the computed data and draws, no click. Another result's values made first leave it as it is: it waits for its
   // own, saying so, and reads nothing meanwhile.
-  await page.evaluate(() => window._cellucidHistories.flush());
+  await whenHistoryKept(page);
   await page.goto(AGENT_DATASET_URL, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
   await continueWhereLeftOff(page);
@@ -324,7 +358,7 @@ test('figures leave the page as pictures: the export a ZIP with each at its size
 
   // A reload: the figures come back as recipes. The one of the step shown draws itself; the other, of a step no
   // longer shown, has no picture until the export draws it at its step and shows the step shown again.
-  await page.evaluate(() => window._cellucidHistories.flush());
+  await whenHistoryKept(page);
   await page.goto(AGENT_DATASET_URL, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
   await continueWhereLeftOff(page);
@@ -338,7 +372,7 @@ test('figures leave the page as pictures: the export a ZIP with each at its size
   await page.locator('#history-share-chats').check();
   await expect(page.locator('#history-share-summary')).toHaveText(/ · 2 figures, \d+(\.\d+)? (KB|MB)$/);
   await page.locator('#history-share-inside-btn').click();
-  await expect(page.locator('#history-share-inside tr[data-row="Conversations"] td')).toHaveText(/^1, with 2 figures: 1 picture \(\d+(\.\d+)? (KB|MB)\), 1 recipe$/);
+  await expect(page.locator('#history-share-inside dt:text-is("Conversations") + dd')).toHaveText(/^1, with 2 figures: 1 picture \(\d+(\.\d+)? (KB|MB)\), 1 recipe$/);
   await page.screenshot({ path: testInfo.outputPath('share-dialog-light.png') });
   await page.locator('#history-share-dialog .app-dialog-close').click();
 
@@ -356,7 +390,7 @@ test('figures leave the page as pictures: the export a ZIP with each at its size
   await page.locator('#history-share-btn').click();
   await page.locator('#history-share-chats').check();
   await page.locator('#history-share-inside-btn').click();
-  await expect(page.locator('#history-share-inside tr[data-row="Conversations"] td')).toHaveText(/^1, with 2 figures: 2 pictures \(\d+(\.\d+)? (KB|MB)\)$/);
+  await expect(page.locator('#history-share-inside dt:text-is("Conversations") + dd')).toHaveText(/^1, with 2 figures: 2 pictures \(\d+(\.\d+)? (KB|MB)\)$/);
   await page.screenshot({ path: testInfo.outputPath('share-dialog-dark.png') });
   const shared = await downloaded(page, () => page.locator('#history-share-save').click());
   const read = await readHistoryFile(new Blob([shared.bytes]));

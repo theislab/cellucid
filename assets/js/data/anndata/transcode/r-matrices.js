@@ -11,6 +11,8 @@
  * | `dgTMatrix` (triplets) | `csr_matrix` (`csc_matrix` when stored by feature), sorted by cell in bounded blocks when stored in neither order (`entries.js`) |
  * | dense `matrix` (column-major) | a dense array, row-major cells × features |
  *
+ * An integer or a logical matrix's NA is NaN, as a double's is (`numbersPart`).
+ *
  * A matrix whose values live outside the file (a BPCells matrix folder, an
  * HDF5Array/DelayedArray seed) is named with where it points, so the caller
  * can refuse it with what to do.
@@ -29,13 +31,16 @@ import {
   classesOf,
   dimOf,
   dimnamesOf,
+  holdsNaInteger,
   isNull,
+  numbersWithMissing,
   packageOf,
   scalarString,
   vectorSlice,
   vectorValues,
   writable,
 } from './r-values.js';
+import { NA_INTEGER } from '../../../formats/rds/index.js';
 import { EntryCollector, SORT_BLOCK_ENTRIES } from './entries.js';
 import { allocateTypedArray, copyTypedArray } from '../../../utils/large-arrays.js';
 import { throwIfAborted } from '../../../utils/abort.js';
@@ -124,6 +129,40 @@ function part(node, what) {
 }
 
 /**
+ * A matrix's numbers as the store writer takes them: as they are stored,
+ * but logicals as 0 and 1, and an integer vector with an NA as doubles, NaN
+ * there: R stores that NA as the smallest integer, which is a number
+ * anywhere else. Neither is held whole: it is read a slice at a time and
+ * written through the space.
+ *
+ * @param {Object|null} node
+ * @param {string} what - What a message calls the numbers
+ * @param {{space: Object, readRegion: import('./space.js').RegionReader, signal?: AbortSignal|null}} context
+ */
+export async function numbersPart(node, what, context) {
+  const stored = part(node, what);
+  if (!holdsNaInteger(node)) return stored;
+  const eachSlice = async take => {
+    for (let from = 0; from < node.length; from += SORT_BLOCK_ENTRIES) {
+      throwIfAborted(context.signal);
+      if (await take(await vectorSlice(node, from, Math.min(SORT_BLOCK_ENTRIES, node.length - from), context)) === false) return false;
+    }
+    return true;
+  };
+  if (node.kind === 'integer' && await eachSlice(async values => !values.includes(NA_INTEGER))) return stored;
+  const [ArrayType, dtype] = node.kind === 'integer' ? [Float64Array, '<f8'] : [Float32Array, '<f4'];
+  const writer = await context.space.sink.open(node.length * ArrayType.BYTES_PER_ELEMENT);
+  await eachSlice(async values => {
+    const numbers = numbersWithMissing(ArrayType, values);
+    await writer.write(new Uint8Array(numbers.buffer, numbers.byteOffset, numbers.byteLength));
+  });
+  return { region: await writer.close(), dtype, length: node.length };
+}
+
+/** The entries a described sparse matrix stores; none is counted of a dense one, which is written as it is read. */
+export const storedEntries = ({ kind, i, j }) => (kind === 'dense' ? 0 : (i ?? j)?.length ?? 0);
+
+/**
  * An R matrix (features × cells) as an AnnData matrix (cells × features),
  * in the cells' and features' own order.
  *
@@ -151,14 +190,7 @@ export async function cellsByFeatures(matrix, context) {
       data: await valuesPart(matrix.x, matrix.j, context),
     };
   }
-  if (matrix.kind === 'dense') {
-    const values = part(matrix.values, 'values');
-    if (matrix.values.kind === 'logical') {
-      const numbers = await vectorValues(matrix.values, context);
-      return { format: 'dense', shape, data: { values: logicalNumbers(Float32Array, numbers) } };
-    }
-    return { format: 'dense', shape, data: values };
-  }
+  if (matrix.kind === 'dense') return { format: 'dense', shape, data: await numbersPart(matrix.values, 'values', context) };
   if (matrix.kind === 'coo') {
     const count = matrix.i.length;
     const collector = await EntryCollector.open(context.space, {
@@ -176,32 +208,20 @@ export async function cellsByFeatures(matrix, context) {
   throw new Error(`a ${matrix.className} is not a matrix Cellucid reads`);
 }
 
-/** A sparse matrix's values; a pattern matrix (no `@x`) is all ones, a logical one 0/1. */
+/** A sparse matrix's values (`numbersPart`); a pattern matrix (no `@x`) is all ones. */
 async function valuesPart(x, indices, context) {
   if (x === null || isNull(x)) {
     const count = indices.length;
     return { values: allocateTypedArray(Float32Array, count, 'A pattern matrix').fill(1) };
   }
-  if (x.kind === 'logical') {
-    const numbers = await vectorValues(x, context);
-    return { values: logicalNumbers(Float32Array, numbers) };
-  }
-  return part(x, 'values');
+  return numbersPart(x, 'values', context);
 }
 
-/** Values `[from, from + count)` of a sparse matrix's `@x` (null: a pattern matrix, all ones; logical NA: NaN). */
+/** Values `[from, from + count)` of a sparse matrix's `@x` (null: a pattern matrix, all ones; NA: NaN). */
 async function sliceOfValues(x, from, count, context) {
   if (x === null || isNull(x)) return null;
   const values = await vectorSlice(x, from, count, context);
-  if (x.kind !== 'logical') return values;
-  return logicalNumbers(Float64Array, values);
-}
-
-/** A logical vector's values as numbers of `ArrayType`, NA as NaN. */
-function logicalNumbers(ArrayType, numbers) {
-  const out = allocateTypedArray(ArrayType, numbers.length, 'A logical matrix');
-  for (let i = 0; i < numbers.length; i++) out[i] = numbers[i] === -2147483648 ? NaN : numbers[i];
-  return out;
+  return holdsNaInteger(x) ? numbersWithMissing(Float64Array, values) : values;
 }
 
 /**

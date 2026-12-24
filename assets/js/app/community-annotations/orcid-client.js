@@ -60,22 +60,22 @@ function decodeOrcidJson(bytes, label) {
   if (bytes.byteLength > ORCID_RESPONSE_MAX_UTF8_BYTES) {
     throw createResponseError(
       `${label} exceeds ${ORCID_RESPONSE_MAX_UTF8_BYTES} bytes`,
-      'ORCID_RESPONSE_TOO_LARGE'
+      'orcid-answer-too-large'
     );
   }
   let text;
   try {
     text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch (cause) {
-    throw createResponseError(`${label} is not valid UTF-8`, 'ORCID_RESPONSE_INVALID', cause);
+    throw createResponseError(`${label} is not valid UTF-8`, 'orcid-answer-not-text', cause);
   }
   try {
-    if (!text) throw new Error('empty response body');
+    if (!text) throw Object.assign(new Error('empty response body'), { code: 'answer-empty' });
     return parseExactJson(text, { path: label });
   } catch (cause) {
     throw createResponseError(
       `${label} returned invalid JSON: ${cause?.message || cause}`,
-      'ORCID_RESPONSE_INVALID',
+      'orcid-answer-json',
       cause
     );
   }
@@ -101,7 +101,7 @@ async function fetchSuccessfulJson(url, { label, signal, transport = null }) {
   }, { signal: ownerSignal, clock, random: spreadOf(url) });
   throwIfAborted(ownerSignal);
   if (!response.ok || bytes === null) {
-    throw new Error(`${label} failed (HTTP ${response.status})`);
+    throw Object.assign(new Error(`${label} failed (HTTP ${response.status})`), { code: 'orcid-http-error' });
   }
   return decodeOrcidJson(bytes, `${label} response`);
 }

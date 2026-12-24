@@ -14,6 +14,7 @@
  */
 
 import { requireExactKeys } from '../../../utils/exact-record.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /** The least width and height of a frame, as a share of the viewport. */
 export const MIN_NORM_SIZE = 0.02;
@@ -29,19 +30,19 @@ const CROP_RECT_KEYS = Object.freeze(['height', 'width', 'x', 'y']);
 function assertRectNumbers(rect, context) {
   for (const key of CROP_RECT_KEYS) {
     if (typeof rect[key] !== 'number' || !Number.isFinite(rect[key])) {
-      throw new TypeError(`${context}.${key} must be a finite number.`);
+      throw new ContractError('figure-crop-number', `${context}.${key} must be a finite number.`);
     }
   }
   if (rect.x < 0 || rect.y < 0) {
-    throw new RangeError(`${context} origin must be within the viewport.`);
+    throw Object.assign(new RangeError(`${context} origin must be within the viewport.`), { code: 'figure-crop-origin' });
   }
   if (rect.width < MIN_NORM_SIZE || rect.height < MIN_NORM_SIZE) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `${context} width and height must each be at least ${MIN_NORM_SIZE}.`
-    );
+    ), { code: 'figure-crop-size' });
   }
   if (rect.x + rect.width > 1 || rect.y + rect.height > 1) {
-    throw new RangeError(`${context} must be fully contained in the viewport.`);
+    throw Object.assign(new RangeError(`${context} must be fully contained in the viewport.`), { code: 'figure-crop-outside' });
   }
 }
 
@@ -66,7 +67,7 @@ export function assertCropRect01(crop) {
   if (crop === null) return null;
   requireExactKeys(crop, CROP_INPUT_KEYS, 'Figure export crop');
   if (crop.enabled !== true) {
-    throw new TypeError(
+    throw new ContractError('figure-crop-enabled',
       'Figure export crop.enabled must be true; use null when cropping is disabled.'
     );
   }
@@ -121,7 +122,7 @@ export function cropRect01ToPx(crop01, viewportWidth, viewportHeight) {
     !Number.isFinite(viewportHeight) ||
     viewportHeight <= 0
   ) {
-    throw new TypeError(
+    throw new ContractError('figure-crop-viewport',
       'Figure export crop viewport dimensions must be finite positive numbers.'
     );
   }

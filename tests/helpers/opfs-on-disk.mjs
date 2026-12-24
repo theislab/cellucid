@@ -2,7 +2,8 @@
  * The origin-private file system and Web Locks a dedicated worker (or a
  * page) has, for Node: directories and files on disk under one temporary
  * folder, files written through synchronous access handles (a worker) or
- * writable streams (a page), and shared/exclusive locks with `ifAvailable`. Enough for the transcode space
+ * writable streams (a page), shared/exclusive locks with `ifAvailable`, and
+ * the channels its tabs talk on. Enough for the transcode space
  * (`assets/js/data/anndata/transcode/space.js`) to run as it does in a
  * browser.
  *
@@ -127,6 +128,16 @@ function writableStream(file, context) {
   };
 }
 
+/**
+ * `answer()` after `meanwhile(name)`, for a file whose handle is still held
+ * then: one let go before its answer came gets none here, which is stricter
+ * than any browser is known to be.
+ */
+async function answerOfHeld(asked, name, meanwhile, answer) {
+  await meanwhile(name);
+  return asked.deref() === undefined ? new Promise(() => {}) : answer();
+}
+
 function fileHandle(file, name, context) {
   const { handles } = context;
   const handle = {
@@ -169,6 +180,12 @@ function fileHandle(file, name, context) {
   // A worker has synchronous access handles; a page writable streams; a
   // page of Safari before 26 neither.
   if (handles !== 'worker') delete handle.createSyncAccessHandle;
+  else if (context.meanwhile !== null) {
+    const answer = handle.createSyncAccessHandle;
+    handle.createSyncAccessHandle = function createSyncAccessHandle() {
+      return answerOfHeld(new WeakRef(this), name, context.meanwhile, answer);
+    };
+  }
   if (handles !== 'page') delete handle.createWritable;
   return handle;
 }
@@ -220,22 +237,26 @@ function directoryHandle(folder, name, context) {
   };
 }
 
-/** Web Locks: shared and exclusive, granted in order, `ifAvailable`. */
-export function createLocks() {
+/**
+ * Web Locks: shared and exclusive, granted in order, `ifAvailable`, `signal`. `lettingGo`: a moment a released lock is
+ * held on, as a browser's is. `of(clientId)`: the same locks as another tab or worker asks for them (`query` says who holds one).
+ */
+export function createLocks({ lettingGo = null } = {}) {
   const held = new Map();
   const waiting = [];
   const compatible = (name, mode) => {
     const current = held.get(name);
     return current === undefined || (mode === 'shared' && current.mode === 'shared');
   };
-  const take = (name, mode) => {
+  const take = (name, mode, client) => {
     const current = held.get(name);
-    if (current === undefined) held.set(name, { mode, count: 1 });
-    else current.count++;
+    if (current === undefined) held.set(name, { mode, clients: [client] });
+    else current.clients.push(client);
   };
-  const give = name => {
-    const current = held.get(name);
-    if (--current.count === 0) held.delete(name);
+  const give = (name, client) => {
+    const { clients } = held.get(name);
+    clients.splice(clients.indexOf(client), 1);
+    if (clients.length === 0) held.delete(name);
     for (let i = 0; i < waiting.length; i++) {
       const item = waiting[i];
       if (compatible(item.name, item.mode)) {
@@ -244,11 +265,15 @@ export function createLocks() {
       }
     }
   };
-  return {
+  const of = client => ({
     held,
+    of,
     /** Every lock held, one entry a holder, as `navigator.locks.query()` answers. */
     async query() {
-      return { held: [...held].flatMap(([name, { mode, count }]) => Array.from({ length: count }, () => ({ name, mode, clientId: 'node' }))), pending: waiting.map(({ name, mode }) => ({ name, mode, clientId: 'node' })) };
+      return {
+        held: [...held].flatMap(([name, { mode, clients }]) => clients.map(clientId => ({ name, mode, clientId }))),
+        pending: waiting.map(({ name, mode, clientId }) => ({ name, mode, clientId })),
+      };
     },
     request(name, options, callback) {
       if (typeof options === 'function') {
@@ -257,13 +282,46 @@ export function createLocks() {
       }
       const mode = options.mode ?? 'exclusive';
       const run = () => {
-        take(name, mode);
-        return Promise.resolve().then(() => callback({ name, mode })).finally(() => give(name));
+        take(name, mode, client);
+        return Promise.resolve().then(() => callback({ name, mode })).finally(async () => {
+          if (lettingGo !== null) await lettingGo();
+          give(name, client);
+        });
       };
+      if (options.signal?.aborted) return Promise.reject(options.signal.reason);
       if (compatible(name, mode)) return run();
       if (options.ifAvailable) return Promise.resolve().then(() => callback(null));
-      return new Promise((resolve, reject) => waiting.push({ name, mode, grant: () => run().then(resolve, reject) }));
+      return new Promise((resolve, reject) => {
+        const asked = { name, mode, clientId: client, grant: () => run().then(resolve, reject) };
+        waiting.push(asked);
+        options.signal?.addEventListener('abort', () => {
+          if (!waiting.includes(asked)) return;
+          waiting.splice(waiting.indexOf(asked), 1);
+          reject(options.signal.reason);
+        });
+      });
     },
+  });
+  return of('node');
+}
+
+/** The channels of one site (`BroadcastChannel`): what one of its tabs or workers says, every other hears a task later. */
+function createChannels() {
+  const open = new Set();
+  return class {
+    constructor(name) {
+      this.name = name;
+      this.onmessage = null;
+      open.add(this);
+    }
+
+    postMessage(data) {
+      for (const channel of open) if (channel !== this && channel.name === this.name) setImmediate(() => channel.onmessage?.({ data }));
+    }
+
+    close() {
+      open.delete(this);
+    }
   };
 }
 
@@ -276,13 +334,15 @@ const databases = new Map();
  * disk beside the files when the folder was given, so a later process finds
  * it too).
  *
- * @param {{handles?: 'worker'|'page'|'none', root?: string|null, wholeBufferWrites?: boolean}} [options] - How
+ * @param {{handles?: 'worker'|'page'|'none', root?: string|null, wholeBufferWrites?: boolean, meanwhile?: ((name: string) => Promise<void>|void)|null}} [options] - How
  *   its files are written: synchronous access handles (a dedicated worker, the default),
  *   writable streams (a page), or neither (a page of Safari before 26);
  *   `root`: the folder the storage is in (else a new temporary one);
  *   `wholeBufferWrites`: its writable streams write the whole buffer under a
- *   view handed to them, as WebKit's do
- * @returns {{environment: Object, root: string, as: Function, setQuota: (bytes: number|null) => void,
+ *   view handed to them, as WebKit's do;
+ *   `meanwhile(name)`: runs between a file's being asked for a synchronous access handle and the answer, which
+ *   comes once it is done, and only where the file's handle is still held (`answerOfHeld`)
+ * @returns {{environment: Object, root: string, as: (handles: 'worker'|'page'|'none', clientId?: string) => Object, setQuota: (bytes: number|null) => void,
  *   installAsGlobal: () => (() => void), cleanup: () => void}}
  *   `setQuota(bytes)`: from then on the storage holds `bytes` at most: its estimate says so
  *   (its usage what is on disk), and a write past it is refused (`QuotaExceededError`); null: no bound
@@ -294,7 +354,7 @@ process.on('exit', () => {
   for (const root of madeRoots) rmSync(root, { recursive: true, force: true });
 });
 
-export function opfsOnDisk({ handles = 'worker', root: given = null, wholeBufferWrites = false } = {}) {
+export function opfsOnDisk({ handles = 'worker', root: given = null, wholeBufferWrites = false, meanwhile = null } = {}) {
   // A folder given is kept (a later process opens the same storage: a later visit).
   const root = given ?? mkdtempSync(path.join(tmpdir(), 'cellucid-opfs-'));
   if (given === null) madeRoots.add(root);
@@ -304,10 +364,12 @@ export function opfsOnDisk({ handles = 'worker', root: given = null, wholeBuffer
   const quota = { bytes: null };
   // The files open handles lock, by path: one storage's, whichever context opened them.
   const lockedFiles = new Map();
-  const contextOf = how => ({ handles: how, wholeBuffer: wholeBufferWrites, root, quota, locked: lockedFiles });
+  const contextOf = how => ({ handles: how, wholeBuffer: wholeBufferWrites, meanwhile, root, quota, locked: lockedFiles });
+  const BroadcastChannel = createChannels();
   const environment = {
     indexedDB,
     IDBKeyRange: FakeKeyRange,
+    BroadcastChannel,
     navigator: {
       storage: {
         getDirectory: async () => directoryHandle(root, '', contextOf(handles)),
@@ -318,13 +380,14 @@ export function opfsOnDisk({ handles = 'worker', root: given = null, wholeBuffer
   };
   // The same storage and locks as another context sees them: the page and
   // its reader worker write the same files, one way each.
-  const as = other => ({
+  const as = (other, clientId = 'node') => ({
     indexedDB,
     IDBKeyRange: FakeKeyRange,
+    BroadcastChannel,
     navigator: {
       storage: { ...environment.navigator.storage, getDirectory: async () => directoryHandle(root, '', contextOf(other)) },
       get locks() {
-        return environment.navigator.locks;
+        return environment.navigator.locks.of?.(clientId) ?? environment.navigator.locks;
       },
     },
   });

@@ -24,10 +24,11 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { NORMALIZE_TOTAL_KERNEL } from '../assets/js/app/compute/kernels/normalize-total.js';
-import { keysAt } from '../assets/js/app/compute/methods/define-method.js';
+import { keysAt, refusalSentence } from '../assets/js/app/compute/methods/define-method.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { inMemoryMatrix } from '../assets/js/numerics/pass/blocks.js';
 import { BY_CELLS, BY_GENES } from '../assets/js/numerics/pass/cuts.js';
+import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { computeInline } from './helpers/compute-inline.mjs';
 
 const FIXTURE = JSON.parse(readFileSync(new URL('./fixtures/compute/prepare-reference.json', import.meta.url), 'utf8'));
@@ -81,41 +82,30 @@ test('normalize-total against scanpy: every factor within one float32 ulp, spars
   }
 });
 
-test('normalize-total: a cell of no counts has a factor of 0, a value that is not a number is left out of its cell\'s total and counted, a share of 0 leaves out every gene with a count, a matrix of no cells has no factor and leaves no gene out', () => {
+test('normalize-total: a cell of no counts has a factor of 0, a value that is not a number is refused, a share that leaves out every gene with a count is refused', () => {
   // The fixture's matrix has a cell of no count.
   const { factors, summary } = factorsRun({}, 1e4);
   const zero = MATRIX_OF.obs.total_counts.values.flatMap((total, cell) => (total === 0 ? [cell] : []));
   assert.ok(zero.length > 0);
   for (const cell of zero) assert.equal(factors[cell], 0);
-  assert.deepEqual([summary.cells, summary.zero_cells, summary.counts, summary.non_finite], [CELLS, zero.length, true, 0]);
-  // A value that is not a number: its cell's factor is that of its other values.
+  assert.deepEqual([summary.cells, summary.zero_cells, summary.counts], [CELLS, zero.length, true]);
+  // A value that is not a number: the other genes of its cell are not the cell's total.
   const data = MATRIX_OF.data.map((count, at) => (at === 5 ? NaN : count));
   const broken = inMemoryMatrix({ format: 'csr', shape: MATRIX_OF.shape, indptr: MATRIX_OF.indptr, indices: MATRIX_OF.indices, data });
-  const left = factorsRun({}, 1e4, { matrix: broken, holdsCounts: false });
-  const cell = MATRIX_OF.indptr.findIndex(start => start > 5) - 1;
-  let total = 0;
-  for (let e = MATRIX_OF.indptr[cell]; e < MATRIX_OF.indptr[cell + 1]; e++) if (e !== 5) total += MATRIX_OF.data[e];
-  assert.equal(left.factors[cell], Math.fround(total / 1e4));
-  assert.deepEqual([left.summary.counts, left.summary.non_finite], [false, 1]);
-  assert.equal(METHOD.notes(left.summary).length, 3, 'no counts in a cell, not counts, a value left out');
+  assert.throws(() => factorsRun({}, 1e4, { matrix: broken, holdsCounts: false }), error => (
+    error.code === 'matrix-not-finite' && /1 value of the matrix is missing/.test(METHOD.refusals[error.code](error.facts))));
   // Every gene with a count is over a share of 0 of its cell's total somewhere: each cell's total over the rest is 0.
-  const none = factorsRun({ exclude_highly_expressed: true, max_fraction: 0 }, 1e4);
-  assert.equal(none.summary.excluded_genes, GENES - 1, 'every gene but the one of no count');
-  assert.ok(none.factors.every(factor => factor === 0));
-  // A matrix of no cells, read twice to leave genes out: scanpy answers no factor and leaves no gene out (no cell's
-  // value is over its share), by cells and by genes.
-  const empty = inMemoryMatrix({ format: 'csr', shape: [0, GENES], indptr: [0], indices: [], data: [] });
   for (const orientation of [BY_CELLS, BY_GENES]) {
-    const nothing = factorsRun({ exclude_highly_expressed: true, max_fraction: 0.05 }, 1e4, { matrix: empty, orientation });
-    assert.deepEqual([nothing.factors.length, nothing.summary.cells, nothing.summary.excluded_genes], [0, 0, 0], `a matrix of no cells, orientation ${orientation}`);
+    assert.throws(() => factorsRun({ exclude_highly_expressed: true, max_fraction: 0 }, 1e4, { orientation }),
+      error => error instanceof KernelRefusal && error.code === 'no-totals' && refusalSentence(METHOD, error).length > 0);
   }
 });
 
 test('normalize-total: its key and its recipe', () => {
   const defaults = METHOD.options.defaults();
-  const resolved = NORMALIZE_TOTAL_KERNEL.resolve(defaults, { cells: 1, target_sum: 1e4 });
+  const resolved = NORMALIZE_TOTAL_KERNEL.resolve(defaults, { cells: 1, target_sum: 1e4, expression: {} });
   assert.deepEqual(resolved.params, { values: 'stored', target_sum: 1e4, exclude_highly_expressed: false });
-  assert.deepEqual(NORMALIZE_TOTAL_KERNEL.resolve({ ...defaults, exclude_highly_expressed: true }, { cells: 1, target_sum: 2471.5 }).params,
+  assert.deepEqual(NORMALIZE_TOTAL_KERNEL.resolve({ ...defaults, exclude_highly_expressed: true }, { cells: 1, target_sum: 2471.5, expression: {} }).params,
     { values: 'stored', target_sum: 2471.5, exclude_highly_expressed: true, max_fraction: 0.05 });
   const params = { ...defaults, ...resolved.params };
   assert.deepEqual(keysAt(METHOD, { params }).written, { size_factor: 'size_factor' });

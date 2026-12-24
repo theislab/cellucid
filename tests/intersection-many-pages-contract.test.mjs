@@ -10,11 +10,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { getActions } from '../assets/js/app/actions/index.js';
-import { ActionRefused } from '../assets/js/app/actions/dispatcher.js';
 import { installFieldActions } from '../assets/js/app/state/actions/field-actions.js';
 import { UserDefinedFieldsRegistry } from '../assets/js/app/registries/user-defined-fields.js';
 import { StateValidator } from '../assets/js/app/utils/state-validator.js';
 import { OverlapStrategy } from '../assets/js/app/utils/field-constants.js';
+import { groupsHeld } from '../assets/js/app/state/domains/cell-positions.js';
 import { createFieldOverlaysDomain } from '../assets/js/app/state/domains/field-overlays.js';
 import { DataState } from '../assets/js/app/state/core/data-state.js';
 import { createCellIdentity } from '../assets/js/data/cell-identity.js';
@@ -75,12 +75,19 @@ test('a field combines the intersections of 41 pages, each keyed by its pages', 
   // Every combination holding cells needs its label; a key names pages in order, two or more.
   assert.throws(
     () => new UserDefinedFieldsRegistry().createFromPages(pageOptions({ '0+40': 'First and last' }), pagesState()),
-    /name every combination of pages that holds cells exactly once/,
+    { code: 'user-field-intersection-labels' },
   );
-  for (const key of ['40+0', '0+0', '0', '0+41', '00+1', '1099511627775']) {
+  for (const [key, code] of [
+    ['40+0', 'intersection-key-order'],
+    ['0+0', 'intersection-key-order'],
+    ['0', 'intersection-key-form'],
+    ['00+1', 'intersection-key-form'],
+    ['1099511627775', 'intersection-key-form'],
+    ['0+41', 'intersection-key-page'],
+  ]) {
     assert.throws(
       () => StateValidator.validateUserDefinedOptions(pageOptions({ [key]: 'X' })),
-      /Intersection key/,
+      { code },
       key,
     );
   }
@@ -111,6 +118,8 @@ test('the action names 41 pages and their combinations by name', async t => {
   const { outcome } = await actions.dispatch('field.create-from-pages', params);
   assert.equal(outcome.categories, PAGE_COUNT + 2);
   const [field] = registry.getAllFields();
+  // The new column says how many cells each category holds.
+  assert.deepEqual(outcome.cells, Object.fromEntries(field.categories.map((category, at) => [category, field.codes.filter(code => code === at).length])));
   assert.deepEqual(field._intersectionLabels, { [ALL_PAGES]: 'Every page', '0+40': 'First and last' });
 
   // One combination labelled twice is refused, whatever order names its pages.
@@ -120,8 +129,17 @@ test('the action names 41 pages and their combinations by name', async t => {
       key: 'twice',
       intersection_labels: [...params.intersection_labels, { pages: ['Page 0', 'Page 40'], label: 'Again' }],
     }),
-    error => error instanceof ActionRefused && /Two labels are given for the cells on/.test(error.message),
+    { code: 'combination-label-twice' },
   );
+  // A combination that holds cells and is given no label: what was asked cannot be made.
+  await assert.rejects(
+    actions.dispatch('field.create-from-pages', { ...params, key: 'unnamed', intersection_labels: params.intersection_labels.slice(1) }),
+    { code: 'field-not-made' },
+  );
+  // A defect of the code is no refusal: it surfaces as itself.
+  const defect = new TypeError('codes is undefined');
+  state.createCategoricalFromPages = () => { throw defect; };
+  await assert.rejects(actions.dispatch('field.create-from-pages', { ...params, key: 'broken' }), error => error === defect || error.cause === defect);
 });
 
 /** A viewer with no GPU: every method the state calls on it exists. */
@@ -151,6 +169,7 @@ test('a session value keys intersections by their pages; restore reads those key
     createdAt: 0, sourceField: null, operation: null,
     categories: ['A', 'B', 'C', 'A & C', 'A & B & C'],
     codes: { cells: null, values: Uint8Array.of(0, 1, 3, 4) },
+    groups: groupsHeld(4, { cells: null, values: Uint8Array.of(0, 1, 3, 4) }, 5),
     sourcePages: [{ pageId: 'a', label: 'A' }, { pageId: 'b', label: 'B' }, { pageId: 'c', label: 'C' }],
     overlapStrategy: 'intersections', overlapLabel: null,
     intersectionLabels: { '0+2': 'A & C', '0+1+2': 'A & B & C' },
@@ -162,10 +181,15 @@ test('a session value keys intersections by their pages; restore reads those key
 
   // A key naming a page the field does not have, one page, out of order, or a 0.9.7 bit mask
   // (`5`) is refused and changes nothing.
-  for (const intersectionLabels of [{ '0+3': 'A & D' }, { 2: 'C' }, { '2+0': 'C & A' }, { 5: 'A & C' }]) {
+  for (const [intersectionLabels, rule] of [
+    [{ '0+3': 'A & D' }, 'intersection-key-page'],
+    [{ 2: 'C' }, 'intersection-key-form'],
+    [{ '2+0': 'C & A' }, 'intersection-key-order'],
+    [{ 5: 'A & C' }, 'intersection-key-form'],
+  ]) {
     await assert.rejects(
       overlays.restore({ ...base, userFields: [{ ...item, key: 'other', intersectionLabels }] }),
-      /labels an intersection it cannot hold/,
+      error => error.code === 'user-field-labels-invalid' && error.cause.code === rule,
     );
     assert.equal(overlays.capture().userFields[0].key, 'pages');
   }

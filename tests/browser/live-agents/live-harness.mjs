@@ -15,6 +15,9 @@
  * the turn; Undo turn restores the state fingerprint), never on what a model
  * wrote.
  */
+import { createAnthropicProvider } from '../../../assets/js/app/agent/providers/anthropic.js';
+import { createOpenAIProvider } from '../../../assets/js/app/agent/providers/openai.js';
+import { dollarsOf } from '../../../assets/js/app/agent/providers/prices.js';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,8 +35,8 @@ export const LIVE_DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&d
 export const LIVE_USE = Object.freeze({ trace: 'off', screenshot: 'off', video: 'off' });
 
 const PROVIDERS = Object.freeze({
-  anthropic: { env: 'ANTHROPIC_API_KEY', api: 'https://api.anthropic.com/**', standIn: 'sk-ant-live-harness-stand-in', header: 'x-api-key', value: key => key },
-  openai: { env: 'OPENAI_API_KEY', api: 'https://api.openai.com/**', standIn: 'sk-live-harness-stand-in', header: 'authorization', value: key => `Bearer ${key}` },
+  anthropic: { create: createAnthropicProvider, env: 'ANTHROPIC_API_KEY', api: 'https://api.anthropic.com/**', standIn: 'sk-ant-live-harness-stand-in', header: 'x-api-key', value: key => key },
+  openai: { create: createOpenAIProvider, env: 'OPENAI_API_KEY', api: 'https://api.openai.com/**', standIn: 'sk-live-harness-stand-in', header: 'authorization', value: key => `Bearer ${key}` },
 });
 
 function envFile() {
@@ -49,6 +52,14 @@ function envFile() {
 export function liveKey(provider) {
   const name = PROVIDERS[provider].env;
   return process.env[name] || envFile()[name] || null;
+}
+
+/** The newest model of `line` (`haiku`, `sonnet`, `opus`; `luna`, `sol`) that the key of `provider` may use. */
+export async function newestModel(provider, line) {
+  const listed = await PROVIDERS[provider].create().models({ key: liveKey(provider) });
+  const newest = listed.find(model => model.line === line);
+  if (newest === undefined) throw new Error(`The ${provider} key lists no model of the line ${line}`);
+  return newest.id;
 }
 
 /** Why a live spec of `provider` does not run here, or null when it does. */
@@ -74,20 +85,7 @@ export async function routeLiveKey(target, provider) {
   });
 }
 
-/**
- * Prices per million tokens of the models the live specs use (input, cache
- * read, cache write, output), for the cost each run prints; a model not
- * listed prints its tokens only. Anthropic's from its price list (2026-10),
- * OpenAI's from its pricing page as quoted 2026-10-13.
- */
-export const PRICES = Object.freeze({
-  'claude-opus-5-5': { input: 4, cacheRead: 0.2, cacheWrite: 5, output: 20 },
-  'claude-sonnet-5-5': { input: 2, cacheRead: 0.2, cacheWrite: 2.5, output: 10 },
-  'claude-haiku-5-5': { input: 0.1, cacheRead: 0.01, cacheWrite: 0.125, output: 0.5 },
-  'gpt-6-luna': { input: 0.1, cacheRead: 0.01, cacheWrite: 0, output: 0.5 },
-});
-
-/** Tokens and cost of every model call of the run, by model. */
+/** Tokens and cost of every model call of the run, by model, at the app's list prices; a model without one prints its tokens only. */
 export function createLedger() {
   const byModel = new Map();
   const progress = [];
@@ -95,35 +93,27 @@ export function createLedger() {
     /** What the person could read while a task's turn worked (`lastTurn`'s `progress`), printed with the cost. */
     addProgress(task, shown, usage) {
       const output = usage.reduce((sum, entry) => sum + (entry.output ?? 0), 0);
-      const cost = usage.reduce((sum, entry) => {
-        const price = PRICES[entry.model];
-        if (price === undefined) return sum;
-        const fresh = entry.input - (entry.cacheRead ?? 0) - (entry.cacheWrite ?? 0);
-        return sum + (fresh * price.input + (entry.cacheRead ?? 0) * price.cacheRead + (entry.cacheWrite ?? 0) * price.cacheWrite + (entry.output ?? 0) * price.output) / 1e6;
-      }, 0);
+      const cost = usage.reduce((sum, entry) => sum + (dollarsOf({ ...entry, usage: entry }) ?? 0), 0);
       progress.push(`  ${task}: ${usage.length} model calls, ${output} output tokens, $${cost.toFixed(4)}; words in ${shown.spoke} of ${shown.working} working calls (${shown.notes} progress notes), before the first call: ${shown.beforeFirstCall ? 'yes' : 'no'}, longest stretch with nothing to read: ${shown.longestSilent} calls`);
     },
+    /** One model call's tokens. */
     add(model, usage) {
-      const entry = byModel.get(model) ?? { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+      const entry = byModel.get(model) ?? { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, cost: 0 };
       entry.calls += 1;
       for (const field of ['input', 'cacheRead', 'cacheWrite', 'output']) entry[field] += usage[field] ?? 0;
+      const cost = dollarsOf({ provider: usage.provider, model, usage });
+      entry.cost = cost === null || entry.cost === null ? null : entry.cost + cost;
       byModel.set(model, entry);
     },
     /** One line per model and the total cost, as printed at the end of a run. */
     report(title) {
       const lines = [`${title}: tokens and cost`];
-      let total = 0;
-      let priced = true;
-      for (const [model, entry] of byModel) {
-        const price = PRICES[model];
-        // Input counts the whole prompt; the cached parts are priced as cache reads and writes.
-        const fresh = entry.input - entry.cacheRead - entry.cacheWrite;
-        const cost = price === undefined ? null
-          : (fresh * price.input + entry.cacheRead * price.cacheRead + entry.cacheWrite * price.cacheWrite + entry.output * price.output) / 1e6;
-        if (cost === null) priced = false; else total += cost;
-        lines.push(`  ${model}: ${entry.calls} calls, ${entry.input} prompt tokens (${entry.cacheRead} cache reads, ${entry.cacheWrite} cache writes), ${entry.output} output tokens${cost === null ? '' : `, $${cost.toFixed(4)}`}`);
+      const entries = [...byModel];
+      for (const [model, entry] of entries) {
+        lines.push(`  ${model}: ${entry.calls} calls, ${entry.input} prompt tokens (${entry.cacheRead} cache reads, ${entry.cacheWrite} cache writes), ${entry.output} output tokens${entry.cost === null ? '' : `, $${entry.cost.toFixed(4)}`}`);
       }
-      lines.push(`  total: $${total.toFixed(4)}${priced ? '' : ' (models without a listed price not counted)'}`);
+      const total = entries.reduce((sum, [, entry]) => sum + (entry.cost ?? 0), 0);
+      lines.push(`  total: $${total.toFixed(4)}${entries.every(([, entry]) => entry.cost !== null) ? '' : ' (models without a listed price not counted)'}`);
       if (progress.length > 0) lines.push('What the person could read while each turn worked:', ...progress);
       return lines.join('\n');
     },
@@ -134,10 +124,11 @@ export function createLedger() {
 const ROUTED = new WeakMap();
 
 /**
- * Open a dataset (the fixture, or the page at `url`) and the chat with `provider` and `model`, its key given as
+ * Open a dataset (the fixture, or the page at `url`) and the chat with `provider` and its newest model of `line`, its key given as
  * the stand-in (again too: after another dataset was opened).
  */
-export async function openLiveChat(page, { provider, model, url = LIVE_DATASET_URL }) {
+export async function openLiveChat(page, { provider, line, url = LIVE_DATASET_URL }) {
+  const model = await newestModel(provider, line);
   // The key is routed once per page and provider (a second open, after another dataset, keeps it).
   const routed = ROUTED.get(page) ?? new Set();
   ROUTED.set(page, routed);
@@ -206,7 +197,7 @@ export function lastTurn(page) {
           };
         })),
       notes: own.filter(message => message.role === 'note').map(message => ({ kind: message.kind, text: message.text })),
-      usage: own.filter(message => message.role === 'assistant' && message.usage).map(message => ({ model: message.model, ...message.usage })),
+      usage: own.filter(message => message.role === 'assistant' && message.usage).map(message => ({ provider: message.provider, model: message.model, ...message.usage })),
       replied: own.some(message => message.role === 'assistant' && message.parts.some(part => (part.type === 'text' && part.text.trim() !== '')
         || (part.type === 'tool-call' && part.name === 'ask_person' && results.get(part.id)?.isError === false))),
       progress: (() => {

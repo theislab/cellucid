@@ -31,9 +31,9 @@ import { blocksOf } from '../../assets/js/numerics/pass/blocks.js';
 import { BY_CELLS, passPlan } from '../../assets/js/numerics/pass/cuts.js';
 import { grainsOf } from '../../assets/js/numerics/pass/grain.js';
 import { heldRows, rowsSource } from '../../assets/js/numerics/engine/handoff.js';
-import { ELEMENTS, buffersOf, checkedStreams, outputCutOf, shapeOf, streamHeadOf } from '../../assets/js/numerics/program.js';
+import { ELEMENTS, buffersOf, callsKernels, checkedStreams, outputCutOf, shapeOf, streamHeadOf } from '../../assets/js/numerics/program.js';
 import { MODULES } from '../../scripts/build-wasm-numerics.mjs';
-import { madeOf } from './kernel-examples.mjs';
+import { entryPlan, madeOf } from './kernel-examples.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 let binary = null;
@@ -51,15 +51,20 @@ export const SLOT_ENTRIES = 4096;
  * The passes of a method that reads the matrix held here: each over every
  * gene or the positions given, in the scope's order (`chain.js` `Pass`;
  * its cut only sizes the chain's plan: `runInline` reads the blocks it is
- * handed).
+ * handed; streams read already are cut as they were).
  */
 function inlinePasses(entry) {
   const role = entry.method.inputs.find(input => input.kind === 'expression')?.role;
   if (role === undefined || entry.reuse) return {};
   const passes = {};
-  for (const [key, { genes, matrix: of }] of passGenesOf(entry)) {
-    const { matrix } = entry.arrays[of];
+  for (const [key, { genes, matrix: of }] of passGenesOf(entryPlan(entry))) {
+    const { matrix, streams, order } = entry.arrays[of];
     const positions = genes === null ? null : entry.arrays[genes]?.positions ?? null;
+    if (streams !== undefined) {
+      const { integers, plan } = streams[key];
+      passes[key] = { cut: { integers, plan }, rows: integers.rows, permuted: order.length > 0, storeKey: 'stored', genes: positions, facts: null, readMs: () => 0 };
+      continue;
+    }
     const selected = positions === null ? matrix.genes : positions.length;
     const cut = passPlan({ orientation: BY_CELLS, rows: matrix.rows, genes: selected, majorEntries: new Float64Array(grainsOf(matrix.rows)) });
     passes[key] = { cut, rows: matrix.rows, permuted: false, storeKey: 'stored', genes: positions, facts: null, readMs: () => 0 };
@@ -75,7 +80,7 @@ function inlinePasses(entry) {
  *   values its chain computes and each rung's `{resolved, keys}`; `modality`: the modality the run is of,
  *   as a page's plan says it (`resolve.js` `planModality`; none unless said); `arrays`: by input role, the parts handed over (`values`; `indptr`, `indices`, `data`, `diagonal`; a gene
  *   selection's `positions`; the matrix's `matrix`, its `orientation` (`BY_CELLS` when not given) and the cells'
- *   stored `totals`)
+ *   stored `totals`, or, read already, its `streams` by pass (`passKey`) with the `order` they are read in)
  * @param {{order?: 'forward'|'reverse', slotEntries?: number}} [how] - Each engine step's units in this order, and the
  *   entries a block of a stream holds (`SLOT_ENTRIES` unless said): neither may change a byte
  * @returns {Array<{elements?: Object[], summary?: Object, rungs?: Array<{elements?: Object[], summary?: Object, ended: Object|null}>,
@@ -91,6 +96,8 @@ export function computeInline(run, { order = 'forward', slotEntries = SLOT_ENTRI
     const filled = {};
     /** A second part made from the first (`chain.js` `secondPartMade`): its steps' params and what it is handed from the page. */
     let second = null;
+    /** @type {Array<Record<string, number>>} */
+    const summaries = [];
     for (const at of steps.steps) {
       if (at === steps.part) second = secondPartMade(steps, outputsOf);
       const step = { ...plan.steps[at], params: second?.params.get(at) ?? plan.steps[at].params };
@@ -102,9 +109,9 @@ export function computeInline(run, { order = 'forward', slotEntries = SLOT_ENTRI
       for (const fill of steps.fills.filter(candidate => candidate.step === at)) {
         if (fill.pass !== undefined && fill.part !== 'order') {
           // A stream: the matrix held here, over the genes of its pass, in blocks.
-          const { matrix, orientation = BY_CELLS } = entry.arrays[fill.role];
+          const { matrix, orientation = BY_CELLS, streams } = entry.arrays[fill.role];
           const { genes } = steps.passes[fill.pass];
-          const blocks = blocksOf(matrix, { orientation, genes: genes ?? undefined, slotEntries, unitEntries: Math.max(1, Math.floor(slotEntries / 8)) });
+          const blocks = streams?.[fill.pass] ?? blocksOf(matrix, { orientation, genes: genes ?? undefined, slotEntries, unitEntries: Math.max(1, Math.floor(slotEntries / 8)) });
           inputs[fill.input] = blocks;
           filled[fill.role] = { ...filled[fill.role], [fill.part]: { entries: blocks.integers?.entries ?? null, rounded: 0 } };
           continue;
@@ -140,9 +147,12 @@ export function computeInline(run, { order = 'forward', slotEntries = SLOT_ENTRI
         const specs = buffersOf(step.program, shapeOf(step.program, step.params, lengths, checkedStreams(step.program, cuts), slots));
         for (const empty of empties) inputs[empty.input] = new ELEMENTS[specs[empty.input].type].Type(0);
       }
-      made[at] = runInline(step.program, { params: step.params, inputs, order, kernels: step.program.wasm ? kernels() : undefined });
+      made[at] = runInline(step.program, { params: step.params, inputs, order, kernels: callsKernels(step.program) ? kernels() : undefined });
+      summaries.push(made[at].summary);
+      // As the page's run asks it after each step.
+      const ended = entry.method.kernel.ended?.({ resolved: entry.resolved, summaries, filled }) ?? null;
+      if (ended !== null) return { summaries, chain: steps, ended };
     }
-    const summaries = steps.steps.map(at => made[at].summary);
     const read = Object.fromEntries(Object.entries(steps.reads).map(([name, { step, output }]) => [name, outputsOf(step)[output]]));
     const context = { resolved: entry.resolved, shape: entry.shape, keys: entry.keys, inputs: entry.inputs, arrays: arraysOf(steps, outputsOf), summaries, read, filled, modality: entry.modality ?? null };
     if (entry.rungs !== undefined) {

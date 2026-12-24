@@ -13,7 +13,7 @@
 import { expect, test } from '../helpers/test.mjs';
 import { LIVE_USE, createLedger, liveSkipReason, liveTurn, openLiveChat } from './live-harness.mjs';
 
-const RUN = { provider: 'anthropic', model: 'claude-haiku-5-5' };
+const RUN = { provider: 'anthropic', line: 'haiku' };
 
 // No trace, screenshot or video: nothing that could keep a request.
 test.use(LIVE_USE);

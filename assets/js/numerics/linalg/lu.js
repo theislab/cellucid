@@ -60,10 +60,10 @@ export function luWorkOf(n, from, to) {
  * @param {number} n
  */
 function requireWork(work, n) {
-  if (!Number.isSafeInteger(n) || n < 0) throw new RangeError(`A square matrix's order is a whole number of 0 or more, not ${String(n)}.`);
+  if (!Number.isSafeInteger(n) || n < 0) throw Object.assign(new RangeError(`A square matrix's order is a whole number of 0 or more, not ${String(n)}.`), { code: 'lu-order' });
   const length = luWorkLength(n);
   if (!(work instanceof Float64Array) || work.length < length) {
-    throw new RangeError(`The work of an LU decomposition of order ${n} takes ${formatCountOf(length, 'value')}.`);
+    throw Object.assign(new RangeError(`The work of an LU decomposition of order ${n} takes ${formatCountOf(length, 'value')}.`), { code: 'lu-work-length' });
   }
 }
 
@@ -89,7 +89,7 @@ function requireWork(work, n) {
 export function luFactor(work, n, from = 0, to = n) {
   requireWork(work, n);
   if (!(Number.isSafeInteger(from) && Number.isSafeInteger(to) && from >= 0 && from <= to && to <= n)) {
-    throw new RangeError(`Columns ${String(from)} to ${String(to)} are no range of a matrix of order ${n}.`);
+    throw Object.assign(new RangeError(`Columns ${String(from)} to ${String(to)} are no range of a matrix of order ${n}.`), { code: 'lu-columns' });
   }
   const pivots = luPivotsAt(n);
   let singular = 0;
@@ -142,8 +142,8 @@ export function luFactor(work, n, from = 0, to = n) {
  */
 export function luSolve(work, n, b, columns) {
   requireWork(work, n);
-  if (!Number.isSafeInteger(columns) || columns < 0) throw new RangeError(`A solve's right-hand sides are a whole number of 0 or more, not ${String(columns)}.`);
-  if (!(b instanceof Float64Array) || b.length < n * columns) throw new RangeError(`The right-hand sides of order ${n} hold ${formatCountOf(n * columns, 'value')}.`);
+  if (!Number.isSafeInteger(columns) || columns < 0) throw Object.assign(new RangeError(`A solve's right-hand sides are a whole number of 0 or more, not ${String(columns)}.`), { code: 'lu-right-hand-sides' });
+  if (!(b instanceof Float64Array) || b.length < n * columns) throw Object.assign(new RangeError(`The right-hand sides of order ${n} hold ${formatCountOf(n * columns, 'value')}.`), { code: 'lu-right-hand-length' });
   const pivots = luPivotsAt(n);
   for (let k = 0; k < n; k++) {
     const pivot = work[pivots + k];

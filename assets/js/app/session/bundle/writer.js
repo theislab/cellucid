@@ -21,6 +21,7 @@ import {
   assertSafeInteger,
 } from '../schema-contract.js';
 import { requirePlainRecord } from '../../../utils/exact-record.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /**
  * @typedef {object} BundleWriteInput
@@ -41,7 +42,8 @@ export function writeBundle({ manifest, chunks, signature = SESSION_SIGNATURE })
   assertArray(manifest.chunks, 'Bundle manifest chunks');
   assertArray(chunks, 'Bundle stored chunks');
   if (manifest.chunks.length !== chunks.length) {
-    throw new Error(
+    throw new ContractError(
+      'bundle-chunk-count',
       `writeBundle: manifest/stored chunk count mismatch (${manifest.chunks.length} != ${chunks.length}).`,
     );
   }
@@ -49,7 +51,7 @@ export function writeBundle({ manifest, chunks, signature = SESSION_SIGNATURE })
   for (let index = 0; index < chunks.length; index++) {
     const chunkBytes = chunks[index];
     if (!(chunkBytes instanceof Uint8Array)) {
-      throw new TypeError(`writeBundle: stored chunk ${index} must be a Uint8Array.`);
+      throw new ContractError('bundle-chunk-bytes', `writeBundle: stored chunk ${index} must be a Uint8Array.`);
     }
     const meta = manifest.chunks[index];
     requirePlainRecord(meta, `Bundle manifest chunk ${index}`);
@@ -59,7 +61,8 @@ export function writeBundle({ manifest, chunks, signature = SESSION_SIGNATURE })
       { maximum: 0xffff_ffff },
     );
     if (storedBytes !== chunkBytes.byteLength) {
-      throw new Error(
+      throw new ContractError(
+        'bundle-chunk-length',
         `writeBundle: chunk ${index} storedBytes mismatch (${storedBytes} != ${chunkBytes.byteLength}).`,
       );
     }

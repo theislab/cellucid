@@ -10,6 +10,9 @@
  *   session restores in a fresh tab where the file opens whole, and in one
  *   where it opens at another share: the restore opens the session's cells,
  *   checks them, and restores its highlight on the same cells.
+ * - Where the same cells carry other labels in the field it is colored by,
+ *   it restores all the same and its notice names the field, in place of
+ *   "Session fully restored".
  *
  * Fixture: a synthetic `.zarr.zip` of 2,400 cells whose UMAP spreads wider
  * on the cells a first view leaves out, so a first view's frame differs from
@@ -23,6 +26,7 @@ import { ENCODED_SAMPLE_CATALOG_URL, SAMPLE_ORIGIN } from './helpers/origins.mjs
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
+import { takeSteps } from './helpers/state-history.mjs';
 import { notificationsShown, whenNotified } from './helpers/what-pages-said.mjs';
 
 // Cells to open, Genes read for and the data mapping are in the Session
@@ -36,7 +40,8 @@ const GENES = 12;
 const URL_OF_FILE = `${SAMPLE_ORIGIN}/session-cells-check/cells.zarr.zip`;
 const RESTORED = 'Session fully restored.';
 
-function dataset() {
+/** `relabeled`: some cells carry another cluster, the file otherwise the same. */
+function dataset({ relabeled = false } = {}) {
   const indptr = Int32Array.from({ length: CELLS + 1 }, (_, cell) => cell);
   return anndataZarrZip({
     cells: CELLS,
@@ -46,7 +51,7 @@ function dataset() {
       indices: Int32Array.from({ length: CELLS }, (_, cell) => cell % GENES),
       indptr,
     },
-    obs: { cluster: { categories: ['a', 'b', 'c'], codes: Int8Array.from({ length: CELLS }, (_, i) => (i * 7) % 3) } },
+    obs: { cluster: { categories: ['a', 'b', 'c'], codes: Int8Array.from({ length: CELLS }, (_, i) => (relabeled && i % 100 === 0 ? 2 : (i * 7) % 3)) } },
     // Every eleventh cell far out: a first view of a few hundred cells has
     // other bounds than every cell.
     obsm: { X_umap: { data: Float32Array.from({ length: CELLS * 2 }, (_, i) => Math.sin(i * 0.37) * 10 + ((i >> 1) % 11 === 0 ? 40 : 0)), columns: 2 } },
@@ -71,11 +76,11 @@ async function messages(page) {
  * A tab with the file opened under `query`; a cost of showing a cell (held
  * at 2 ms, the fixture's opening cost) makes the opening progressive.
  */
-async function openTab(browser, query, { progressive = false } = {}) {
+async function openTab(browser, query, { progressive = false, relabeled = false } = {}) {
   const context = await browser.newContext(progressive ? { device: { openingMsPerCell: 2 } } : {});
   const page = await context.newPage();
   const errors = collectBrowserErrors(page);
-  const bytes = dataset();
+  const bytes = dataset({ relabeled });
   await page.route(URL_OF_FILE, route => fulfillFile(route, bytes));
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&data=${encodeURIComponent(URL_OF_FILE)}${query}`, { waitUntil: 'domcontentloaded' });
   return { context, page, errors };
@@ -114,13 +119,13 @@ function highlightedOriginals(page) {
   });
 }
 
-async function loadAndExpectRestored(page, bytes, cells, picked) {
+async function loadAndExpectRestored(page, bytes, cells, picked, said = RESTORED) {
   await openCollapsedPanels(page);
   const chooserPromise = page.waitForEvent('filechooser');
   await clickLoadSession(page);
   await (await chooserPromise).setFiles({ name: 'grown.cellucid-session', mimeType: 'application/octet-stream', buffer: bytes });
-  await expect.poll(() => messages(page), { timeout: 120_000 }).toContain(RESTORED);
-  expect((await messages(page)).filter(text => /not the one this session was saved on/.test(text))).toEqual([]);
+  await expect.poll(() => messages(page), { timeout: 120_000 }).toContainEqual(expect.stringContaining(said));
+  expect((await messages(page)).filter(text => /does not fit this dataset/.test(text))).toEqual([]);
   expect(await page.evaluate(() => window._cellucidState.pointCount)).toBe(cells);
   expect(await highlightedOriginals(page)).toEqual(picked);
 }
@@ -130,6 +135,7 @@ test('a session saved after a progressive opening grew restores where the file o
   const saved = await openTab(browser, '&cells=2000&sample=uniform&seed=3', { progressive: true });
   await cellsOpen(saved.page, 2000);
   await openCollapsedPanels(saved.page);
+  await takeSteps(saved.page, [['color.by', { field: { source: 'obs', key: 'cluster' } }]]);
   const { bytes, picked } = await highlightAndSave(saved.page, testInfo, 'grown.cellucid-session');
   expect(saved.errors).toEqual([]);
   await closeContextWithApplicationRetirement(saved.context);
@@ -141,4 +147,11 @@ test('a session saved after a progressive opening grew restores where the file o
     expect(tab.errors).toEqual([]);
     await closeContextWithApplicationRetirement(tab.context);
   }
+
+  const other = await openTab(browser, '&cells=100%', { relabeled: true });
+  await cellsOpen(other.page, CELLS);
+  await loadAndExpectRestored(other.page, bytes, 2000, picked, 'The field "cluster" has other values here than when this was saved.');
+  expect((await messages(other.page)).filter(text => text.includes(RESTORED)), 'never "fully restored" beside it').toEqual([]);
+  expect(other.errors).toEqual([]);
+  await closeContextWithApplicationRetirement(other.context);
 });

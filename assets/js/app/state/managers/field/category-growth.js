@@ -16,7 +16,7 @@
 import { categoricalStorageForCodes, categoricalStorageForCount } from '../../../../data/categorical-storage-contract.js';
 import { allocateTypedArray } from '../../../../utils/large-arrays.js';
 import { applyPendingCategoryState } from './pending-categories.js';
-import { carriedCategoryState } from '../../../utils/category-state.js';
+import { carriedCategoryState, categoryStateOf, takeCategoryState } from '../../../utils/category-state.js';
 
 /**
  * Grow one loaded field's categories to `categories` (every label it has,
@@ -49,20 +49,14 @@ export function growFieldCategories(state, field, { categories, palette, codes =
     }
   }
 
-  // What was set per category goes with its label; a new one opens in its
-  // own color, shown.
+  // What was set per category goes with its label; a new one opens shown,
+  // in the palette the field's categories were set from (`setCategoryPalette`),
+  // else in its own color.
   if (field._categoryColors !== undefined || field._categoryVisible !== undefined) {
     state.ensureCategoryMetadata(field);
     const from = new Int32Array(categories.length).fill(-1);
     moved.forEach((index, previous) => { from[index] = previous; });
-    const carried = carriedCategoryState(
-      { colors: field._categoryColors, visible: field._categoryVisible },
-      categories.length,
-      index => from[index],
-      index => palette[index]
-    );
-    field._categoryColors = carried.colors;
-    field._categoryVisible = carried.visible;
+    takeCategoryState(field, carriedCategoryState(categoryStateOf(field), categories.length, index => from[index], { opening: index => palette[index] }));
   }
   field.palette = palette.map(color => [color[0], color[1], color[2]]);
   field.categories = [...categories];

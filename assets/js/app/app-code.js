@@ -9,7 +9,11 @@
  * import can fail to link, or the file can be gone. A failed load asks the
  * server which build it serves; when that is not this page's, a notice says
  * Cellucid was updated and offers to reload. The caller's own handling of
- * the failure runs either way: the rejection is passed on unchanged.
+ * the failure runs either way, and says why the part did not load where that
+ * is known: this browser is offline, or Cellucid was updated (the engine's
+ * own error, a `TypeError` or a `SyntaxError` of the module graph, would be
+ * said as a problem inside Cellucid, `utils/errors.js`). Any other failure is
+ * passed on unchanged.
  *
  * Workers are the same case: a deployed page starts each from its bundle,
  * whose name is its bytes (`workers/worker-script.js`), and a page that
@@ -32,14 +36,23 @@ import { notices } from '../utils/notices.js';
 import { onWorkerScriptFailure } from '../workers/worker-script.js';
 import { PLACES, placePath } from '../words/place-names.js';
 import { cancelled } from '../utils/abort.js';
+import { createDeadline } from '../utils/deadline.js';
 import { pageLeaving, watchPageLeave } from '../utils/page-leave.js';
+import { realmHosts } from '../formats/io/hosts.js';
 
 const BUILD_ID_META = /<meta\s+name="cellucid-web-build-id"\s+content="([^"]+)"/;
 const UPDATE_NOTICE_ID = 'cellucid-code-updated';
+/**
+ * How long the server may take to say which build it serves. The failure that
+ * asks is held until then, and it must be said: a proxy that takes the request
+ * and never answers would leave it unsaid.
+ */
+const BUILD_CHECK_MS = 5_000;
 
 /**
  * The build the server answers for this page's address now, or null when it
- * cannot be read (no connection, a page without the build stamp).
+ * cannot be read (no connection, no answer in `BUILD_CHECK_MS`, a page
+ * without the build stamp).
  *
  * @param {{ fetchImpl?: typeof fetch, locationRef?: Location }} [options]
  * @returns {Promise<string|null>}
@@ -48,15 +61,19 @@ async function readDeployedBuildId({
   fetchImpl = globalThis.fetch,
   locationRef = globalThis.location
 } = {}) {
+  const deadline = createDeadline(BUILD_CHECK_MS);
   try {
     const response = await fetchImpl(locationRef.pathname, {
       cache: 'no-store',
-      credentials: 'same-origin'
+      credentials: 'same-origin',
+      signal: deadline.signal
     });
     if (!response.ok) return null;
     return BUILD_ID_META.exec(await response.text())?.[1] ?? null;
   } catch {
     return null;
+  } finally {
+    deadline.release();
   }
 }
 
@@ -95,7 +112,7 @@ function announceIfUpdated({
       notifications.error(
         'This page was opened before Cellucid was updated, so it cannot load the rest of its ' +
           'code. Reload to use the current version. Reloading starts over: to keep what you ' +
-          `have open, save a session file first (${placePath(PLACES.state, PLACES.sessionFile)} › Share…, Save file).`,
+          `have open, save a session file first (${placePath(PLACES.state, PLACES.sessionFile)} › Save…, Save file).`,
         {
           id: UPDATE_NOTICE_ID,
           title: 'Cellucid has been updated',
@@ -115,10 +132,21 @@ onWorkerScriptFailure(() => {
 if (typeof globalThis.window?.addEventListener === 'function') watchPageLeave(globalThis.window);
 
 /**
+ * A part of the code that did not load, said by why: the words a worker
+ * whose script did not load says (`workers/worker-failure.js`). The engine's
+ * own error goes to the console: its words name a file, not a reason.
+ */
+function codeNotLoaded(failure, why) {
+  console.warn(`[cellucid] A part of Cellucid's code did not load (${why}):`, failure);
+  return new Error(`its code could not be loaded: ${why}`);
+}
+
+/**
  * What a part of the app's code that did not load ends with (module
- * overview): `failure` itself, checked for a page that outlived its build
- * (`announceIfUpdated`); or, when the page was being left and is left, a
- * `page-left` cancellation, never said. Resolves once that is known.
+ * overview): when the page was being left and is left, a `page-left`
+ * cancellation, never said; offline, or on a page that outlived its build
+ * (`announceIfUpdated`), a failure that says so; else `failure` itself.
+ * Resolves once that is known.
  *
  * @param {unknown} failure
  * @returns {Promise<unknown>}
@@ -128,7 +156,10 @@ export async function failedLoad(failure) {
   if (leaving !== null && (await leaving)) {
     return cancelled('page-left', 'The page was left before this part of Cellucid loaded.', failure);
   }
-  void announceIfUpdated();
+  if (!realmHosts.online()) return codeNotLoaded(failure, 'this browser is offline');
+  if (await announceIfUpdated().catch(() => false)) {
+    return codeNotLoaded(failure, 'Cellucid has been updated since this page was opened; reload it');
+  }
   return failure;
 }
 

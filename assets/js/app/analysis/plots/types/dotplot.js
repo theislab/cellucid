@@ -1,6 +1,6 @@
 /**
- * Dot plot and matrix plot of genes across cell groups (scanpy
- * `pl.dotplot` / `pl.matrixplot`).
+ * Dot plot and matrix plot of genes, and of numeric columns of the cells,
+ * across cell groups (scanpy `pl.dotplot` / `pl.matrixplot`).
  *
  * Each dot is one gene in one group: its color the gene's (scaled) mean
  * expression there, its area the fraction of the group's cells expressing it.
@@ -15,40 +15,74 @@
  * the hover texts, and its hover finds a dot as it finds an SVG marker. An SVG
  * download holds the dots as that image.
  *
- * The plot is laid out for the size it is drawn at (`viewport`): the names
- * shrink and turn to fit their rows and columns, and the color bar and the
- * size legend stand in a column right of the plot, placed in pixels, so no
- * label lands on another at any size (`dotplotMinimumWidth` and
- * `dotplotMinimumHeight`: the narrowest and the shortest box that names every
- * gene and group).
+ * Split by a second field, a group is a run of rows, one for each of its
+ * categories the group has cells of, under a bracket with the group's name.
+ *
+ * Rows of several modalities (genes, then surface proteins) are parts that
+ * stand apart, each colored by a scale of its own with its own color bar: a
+ * color says nothing across them. Each part's dots count the cells above a
+ * value of its own, which the one key of sizes says of each.
+ *
+ * Its names, brackets and keys are placed by the frame of every plot of rows
+ * and columns (`grid-frame.js`), which also says the smallest box that names
+ * every gene and group (`leastSize`).
+ *
+ * The matrix also draws how many ligand-receptor interactions each two cell
+ * types have (`communication/communication-picture.js` `typesPicture`):
+ * receivers across, senders down.
  *
  * Data (built by `ui/analysis-types/dotplot-ui.js`):
- *   genes        gene names, in plot order
- *   geneSets     [{name, start, end}] index ranges of `genes` (end exclusive)
- *   groups       group names, in plot order
- *   color        Float64Array, gene-major (`color[gene * groups + group]`)
+ *   genes        the names drawn, in plot order: the genes', then the fields'
+ *   keys         each one's name in the dataset: a gene as every action names it
+ *                (`prot:CD3`), a field by its `obs` key
+ *   parts        `DotplotPart[]`: runs of `genes`, in order, that together are all of them
+ *   scales       `DotplotScale[]`: what the colors of the parts say
+ *   sizeLabel    the title of the key of sizes
+ *   geneSets     [{name, set, start, end}] index ranges of `genes` (end exclusive): what is written over each, and the gene set it is of
+ *   groups       each row's group, in plot order: the rows of a group stand together
+ *   splits       each row's category of the field the groups are split by; null: a row is a whole group
+ *   color        Float64Array, gene-major (`color[gene * rows + row]`)
  *   fraction     Float64Array, gene-major, 0–1, of the measured cells
  *   mean         Float64Array, gene-major, unscaled (for hover and export)
- *   cellCounts   number[] cells per group
+ *   cellCounts   number[] cells per row
  *   measured     Uint32Array, gene-major: the group's cells with a value of
  *                the gene (a cell a modality did not measure has none)
- *   colorLabel   the color bar title
- *   colorMap     'Reds' | 'Viridis' | 'Blues'
+ *   hover        a matrix of anything but means: its cells' hover texts
+ *                (HTML), gene-major, in the place of `fraction`, `mean`,
+ *                `cellCounts` and `measured`
  *   maxDotSize   'auto' or a diameter in px
- *   cellSizePx   the room one row/column gets, for the automatic largest dot
  *   layout       'dot' | 'matrix'
  *   swap         genes down and groups across
+ *
+ * @typedef {Object} DotplotPart
+ * @property {string|null} modality - What the plot, where it says of each name which modality it is of, and its table say; null for fields, and of a dataset of one
+ * @property {boolean} fields - Whether these are numeric fields
+ * @property {number} start
+ * @property {number} end - The place after its last
+ * @property {number} scale - Which of `scales` colors it
+ * @property {string} counted - Which cells of a group a dot's size counts, in words ("expressing", "above 0")
+ * @property {number} cutoff - The value those cells are above
+ * @property {string} values - The units of its values ("CLR"), empty for values as stored
+ *
+ * @typedef {Object} DotplotScale
+ * @property {string} label - The color bar's title
+ * @property {'Reds'|'Viridis'|'Blues'} map
+ * @property {number} [from] - The value the colors start at (0 of counts); else the least shown
  *
  * @module plots/types/dotplot
  */
 
-import { PlotFactory, PlotRegistry, BasePlot, COMMON_HOVER_STYLE } from '../plot-factory.js';
+import { PlotFactory } from '../plot-factory.js';
+import { PlotRegistry } from '../../shared/plot-registry-utils.js';
+import { BasePlot, hoverStyle } from '../plot-base.js';
 import { POINT_LAYER } from '../point-layer.js';
-import { getPlotTheme } from '../../shared/plot-theme.js';
+import { getPlotTheme, plotColorScale } from '../../shared/plot-theme.js';
 import { escapeHtml } from '../../../utils/dom-utils.js';
 import { bytesOfHex } from '../../../../utils/hex-color.js';
-import { lineBoxHeight, textHeight, textWidth } from '../text-measure.js';
-import { formatCountOf, formatPercent, formatSignificant } from '../../../../utils/format-units.js';
+import { colorBarOf } from '../color-bar.js';
+import { gridFrame, leastGrid, placeAxis, roomOfGrid } from '../grid-frame.js';
+import { DOT_OUTLINE } from '../size-key.js';
+import { formatCount, formatCountOf, formatPercent, formatSignificant } from '../../../../utils/format-units.js';
 
 /**
  * A dot's hover: its gene and group, the group's cells (and how many hold a
@@ -61,20 +95,12 @@ function dotHoverText(data, gene, group, geneName, groupName) {
   const counted = measured < cells
     ? `${formatCountOf(cells, 'cell')}, ${formatCountOf(measured, 'cell')} with a value`
     : formatCountOf(cells, 'cell');
-  return `${geneName} in ${groupName} (${counted})<br>`
-    + `mean ${formatSignificant(data.mean[at])} · ${formatPercent(data.fraction[at] * 100, { figures: 3 })} expressing`;
+  return `${geneName} in ${groupName}${data.splits === null ? '' : `, ${escapeHtml(data.splits[group])}`} (${counted})<br>`
+    + `mean ${formatSignificant(data.mean[at])} · ${formatPercent(data.fraction[at] * 100, { figures: 3 })} ${partOf(data, gene).counted}`;
 }
 
-/**
- * The color maps, as matplotlib draws them (scanpy's defaults come from
- * there): low values light, high values dark (Reds, Blues) or bright
- * (Viridis).
- */
-export const DOTPLOT_COLOR_MAPS = Object.freeze({
-  Reds: [[0, '#fff5f0'], [0.25, '#fcbba1'], [0.5, '#fb6a4a'], [0.75, '#cb181d'], [1, '#67000d']],
-  Blues: [[0, '#f7fbff'], [0.25, '#c6dbef'], [0.5, '#6baed6'], [0.75, '#2171b5'], [1, '#08306b']],
-  Viridis: [[0, '#440154'], [0.25, '#3b528b'], [0.5, '#21918c'], [0.75, '#5ec962'], [1, '#fde725']]
-});
+/** The part of the plot a gene or a field is in. @returns {DotplotPart} */
+const partOf = ({ parts }, gene) => parts.find(({ end }) => gene < end);
 
 /** The color of `t` (0–1) on a color map. */
 function colorAt(map, t) {
@@ -92,26 +118,8 @@ function colorAt(map, t) {
 
 /** scanpy's `size_exponent`. */
 const SIZE_EXPONENT = 1.5;
-/** Fractions the size legend shows. */
-const LEGEND_FRACTIONS = [0.2, 0.4, 0.6, 0.8, 1];
-/** The size legend's title. */
-const SIZE_LEGEND_TITLE = ['Fraction of cells', 'expressing'];
-/** Font sizes of the legends' titles and of their labels. */
-const LEGEND_TITLE_SIZE = 10;
-const LEGEND_LABEL_SIZE = 9;
-/** The color bar's thickness, and the room between the legends and what is beside them, in px. */
-const COLORBAR_THICKNESS = 10;
-const LEGEND_GAP = 8;
-/** The color bar's length, in px: its share of the plot's height, within these. */
-const COLORBAR_LENGTH = Object.freeze({ share: 0.38, min: 30, max: 140 });
-/** The smallest row of the size legend: one line of its labels, with the label's frame. */
-const SIZE_ROW_MIN = Math.ceil(textHeight(1, LEGEND_LABEL_SIZE)) + 3;
-/** Padding Plotly keeps around the color bar, in px. */
-const COLORBAR_XPAD = 2;
-/** Gene-set names above the plot: their font, how far above it the first row stands, and the rows' pitch. */
-const SET_NAME_SIZE = 10;
-const SET_NAME_FIRST_ROW = 8;
-const SET_NAME_ROW = Math.ceil(textHeight(1, SET_NAME_SIZE)) + 4;
+/** The steps of the key of sizes, as shares of the largest dot's fraction. */
+const KEY_STEPS = [0.2, 0.4, 0.6, 0.8, 1];
 
 /**
  * The fraction the largest dot stands for: the largest fraction rounded up
@@ -138,235 +146,94 @@ export function dotDiameter(fraction, dotMax, largestPx) {
   return largestPx * Math.sqrt(scaled ** SIZE_EXPONENT);
 }
 
-/**
- * The largest dot: as asked, or (automatic) 90% of the room one row or
- * column gets, between 6 and 28 px.
- */
-function largestDot(data) {
-  if (data.maxDotSize !== 'auto') return Number(data.maxDotSize);
-  return Math.max(6, Math.min(28, data.cellSizePx * 0.9));
-}
+/** The largest dot drawn when its size is automatic, and the smallest it is made, in px. */
+const LARGEST_DOT = 28;
+const SMALLEST_LARGEST_DOT = 6;
 
-/** A color bar tick as Plotly writes it, near enough to size its labels: three significant digits. */
-function tickText(value) {
-  return Number.isFinite(value) ? String(Number(value.toPrecision(3))).replace('-', '−') : '';
-}
+/** The most a plot's largest dot can be, in px: as asked, or the automatic most. */
+const mostDot = data => (data.maxDotSize === 'auto' ? LARGEST_DOT : Number(data.maxDotSize));
 
-/** The gap between a row's name and the plot, in px. */
-const ROW_NAME_GAP = 6;
+/** The largest dot where a gene and a group have `place` px: as asked, or (automatic) 90% of them, so no dot covers the next. */
+const largestDot = (data, place) => (data.maxDotSize === 'auto' ? Math.max(SMALLEST_LARGEST_DOT, Math.min(LARGEST_DOT, place * 0.9)) : mostDot(data));
 
-/** The smallest names, in px: below this they would not be read. */
-const SMALLEST_NAME_SIZE = 7;
-
-/**
- * The room one name takes beside the next (a row's, or a column's turned to
- * run down): the box this engine draws its label in, to a whole pixel, and
- * one more. Plotly puts each name on a pixel, so names 10.8 px apart are 10
- * px apart one row and 11 the next, so a box of 10.8 would overlap its
- * neighbor.
- */
-function nameSlot(font) {
-  return Math.ceil(lineBoxHeight(font)) + 1;
-}
-
-function widestOf(labels, font) {
-  return Math.max(0, ...labels.map(label => textWidth(label, font)));
+/** The size key's steps, as large as the plot draws such dots. */
+function sizeSteps(dotMax, largest) {
+  return KEY_STEPS.map(step => ({
+    diameter: dotDiameter(step * dotMax, dotMax, largest),
+    label: formatPercent(step * dotMax * 100)
+  }));
 }
 
 /** Whether the gene sets are bracketed, and their names shown. */
-function bracketsShown(data) {
-  const sets = Array.isArray(data.geneSets) ? data.geneSets : [];
-  return sets.length > 1 || (sets.length === 1 && sets[0].name.length > 0 && data.showSingleSetName === true);
+function bracketsShown({ geneSets, showSingleSetName }) {
+  return geneSets.length > 1 || (geneSets.length === 1 && geneSets[0].name.length > 0 && showSingleSetName === true);
 }
 
-/**
- * The names of the genes and groups at the size the plot is drawn at: the
- * largest font, from 10 px down to 7, at which each row holds its name and
- * each column its name (across, or turned to run down when they would not
- * fit across).
- */
-function namesFor(data, viewport, rightMargin, top) {
-  const theme = getPlotTheme();
-  const { across, down } = axisNames(data, data.swap === true);
-  const longest = Math.max(...across.map(label => label.length));
-  for (let size = 10; size >= SMALLEST_NAME_SIZE; size--) {
-    const tickfont = { family: theme.fontFamily, size, color: theme.text };
-    const left = Math.ceil(widestOf(down, tickfont)) + 14;
-    const columns = (viewport.width - left - rightMargin) / Math.max(1, across.length);
-    const line = nameSlot(tickfont);
-    // Many or long gene names run down; any that do not fit across do too.
-    const upright = across.length <= 6 && longest <= 8 && widestOf(across, tickfont) + 4 <= columns;
-    const bottom = Math.ceil(upright ? line : widestOf(across, tickfont)) + 10;
-    const rows = (viewport.height - top - bottom) / Math.max(1, down.length);
-    const fits = rows >= line && (upright || columns >= line);
-    if (fits || size === SMALLEST_NAME_SIZE) {
-      return { tickfont, tickangle: upright ? 0 : -90, margin: { l: left, t: top, b: bottom } };
-    }
-  }
-  throw new RangeError('Dot plot name sizes must include the smallest size.');
+/** The runs of rows of one group, each under its name. */
+function groupRuns(groups) {
+  const runs = [];
+  groups.forEach((name, row) => {
+    if (row === 0 || groups[row - 1] !== name) runs.push({ name, start: row, end: row });
+    runs[runs.length - 1].end = row + 1;
+  });
+  return runs;
 }
 
-/**
- * The narrowest box, in px, at which the dot plot names every gene and
- * group without one name on another: the smallest names, turned to run
- * down, one line per column.
- *
- * @param {Object} data - The plot data
- * @param {number} height - The height it will be drawn at
- */
-export function dotplotMinimumWidth(data, height) {
-  const theme = getPlotTheme();
-  const { across, down } = axisNames(data, data.swap === true);
-  const tickfont = { family: theme.fontFamily, size: SMALLEST_NAME_SIZE };
-  const right = frameOf(data, { width: Number.MAX_SAFE_INTEGER, height }).margin.r;
-  return Math.ceil(widestOf(down, tickfont) + 14 + across.length * nameSlot(tickfont) + right);
+/** The colors one of the plot's scales draws: the rows (gene-major) of its parts. */
+const coloredBy = ({ color, groups, parts }, scale) => parts.filter(part => part.scale === scale).map(({ start, end }) => color.slice(start * groups.length, end * groups.length));
+
+/** The range of the colors of each scale and the numbers of its bar: every value it draws, or a count from where its colors start. */
+function colorsOf(data) {
+  return data.scales.map(({ map, from }, scale) => {
+    const colors = coloredBy(data, scale);
+    if (from === undefined) return { range: {}, ticks: colorBarOf(map, { zauto: true }, colors).ticks };
+    const zmax = colors.reduce((most, values) => values.reduce((each, value) => (value > each ? value : each), most), from + 1);
+    return { range: { zmin: from, zmax }, ticks: colorBarOf(map, { zauto: false, zmin: from, zmax }, colors, formatCount).ticks };
+  });
 }
 
-/**
- * The shortest box, in px, at which the dot plot names every group (or
- * gene, swapped) running down without one name on another: a row a line of
- * the smallest names high, below the set names and above the names across,
- * turned to run down (the most room they take).
- *
- * @param {Object} data - The plot data
- * @param {number} width - The width it will be drawn at
- */
-export function dotplotMinimumHeight(data, width) {
-  const theme = getPlotTheme();
-  const { across, down } = axisNames(data, data.swap === true);
-  const tickfont = { family: theme.fontFamily, size: SMALLEST_NAME_SIZE };
-  const top = frameOf(data, { width, height: Number.MAX_SAFE_INTEGER }).margin.t;
-  const bottom = Math.ceil(widestOf(across, tickfont)) + 10;
-  return Math.ceil(top + bottom + down.length * nameSlot(tickfont)) + 1;
+/** The least and the largest number a scale colors. */
+function spanOf(data, scale) {
+  let [low, high] = [Infinity, -Infinity];
+  for (const colors of coloredBy(data, scale)) {
+    for (const value of colors) {
+      if (!Number.isFinite(value)) continue;
+      if (value < low) low = value;
+      if (value > high) high = value;
+    }
+  }
+  return { low, high };
 }
 
-/**
- * The plot's frame in px at the size it is drawn at: the margins, the
- * names, and the column right of the plot where the color bar and the size
- * legend stand one under the other. Everything beside the plot is placed in
- * px from here, so no legend lands on a label, or on the other legend, at
- * any size.
- *
- * @param {Object} data
- * @param {{width: number, height: number}} viewport
- * @returns {{margin: Object, tickfont: Object, tickangle: number, plotHeight: number,
- *   brackets: {width: number}|null, colorbar: Object, sizeLegend: Object|null}}
- */
-function frameOf(data, viewport) {
-  if (!(viewport?.width > 0) || !(viewport?.height > 0)) {
-    throw new RangeError('A dot plot is laid out for a box of positive size.');
+/** The runs of genes and fields that stand together under one scale: parts of one scale beside each other are one. @returns {Array<{start: number, end: number, scale: number}>} */
+function coloredRuns({ parts }) {
+  const runs = [];
+  for (const { start, end, scale } of parts) {
+    if (runs.length > 0 && runs[runs.length - 1].scale === scale) runs[runs.length - 1].end = end;
+    else runs.push({ start, end, scale });
   }
-  const theme = getPlotTheme();
-  const swap = data.swap === true;
-  const dot = data.layout === 'dot';
-  const sets = Array.isArray(data.geneSets) ? data.geneSets : [];
-  const bracketed = bracketsShown(data);
-  const margin = { l: 0, t: 0, b: 0, r: 0 };
-  const { across, down } = axisNames(data, swap);
-  const setFont = { family: theme.fontFamily, size: SET_NAME_SIZE };
-  const labelFont = { family: theme.fontFamily, size: LEGEND_LABEL_SIZE };
-  const titleFont = { family: theme.fontFamily, size: LEGEND_TITLE_SIZE };
-  // Genes running down are bracketed right of the plot, before the legends.
-  const brackets = bracketed && swap
-    ? { width: Math.ceil(10 + widestOf(sets.map(set => set.name), setFont)) + LEGEND_GAP }
-    : null;
-  const start = (brackets?.width ?? 0) + LEGEND_GAP;
-  let low = Infinity;
-  let high = -Infinity;
-  for (const value of data.color) {
-    if (!Number.isFinite(value)) continue;
-    if (value < low) low = value;
-    if (value > high) high = value;
-  }
-  const barWidth = COLORBAR_THICKNESS + 4 + widestOf([tickText(low), tickText(high)], labelFont) + 6
-    + Math.ceil(textHeight(1, LEGEND_TITLE_SIZE)) + 2;
-  // The column's widest: the size legend's dots as large as the plot's.
-  const widestColumn = Math.max(
-    barWidth,
-    widestOf(SIZE_LEGEND_TITLE, titleFont),
-    largestDot(data) + 4 + widestOf(['100%'], labelFont)
-  );
-  // Gene-set names above the plot, each in the lowest row where it clears
-  // the names beside it, at the narrowest the plot can be.
-  const setRows = [];
-  let top = 16;
-  if (bracketed && !swap) {
-    const narrowest = viewport.width
-      - (Math.ceil(widestOf(down, { family: theme.fontFamily, size: 10 })) + 14)
-      - (start + widestColumn + 4);
-    const column = narrowest / Math.max(1, across.length);
-    const rowEnds = [];
-    for (const set of sets) {
-      const middle = ((set.start + set.end - 1) / 2 + 0.6) * column;
-      const half = textWidth(set.name, setFont) / 2 + 4;
-      let row = 0;
-      while (row < rowEnds.length && rowEnds[row] > middle - half) row++;
-      rowEnds[row] = middle + half;
-      setRows.push(row);
-    }
-    top = Math.max(sets.length > 1 ? 68 : 48, SET_NAME_FIRST_ROW + rowEnds.length * SET_NAME_ROW + 6);
-  }
-  // The bottom margin the names need, for the legends' room: as for the
-  // largest names, which need the most.
-  const tallest = namesFor(data, { width: Number.MAX_SAFE_INTEGER, height: viewport.height }, 0, top);
-  const plotHeight = viewport.height - top - tallest.margin.b;
-  // Below the plot area the column may run on into the bottom margin, which
-  // holds nothing right of the plot.
-  const room = plotHeight + tallest.margin.b - 2;
-  let barLength = Math.max(COLORBAR_LENGTH.min, Math.min(COLORBAR_LENGTH.max, Math.round(plotHeight * COLORBAR_LENGTH.share)));
-  let sizeLegend = null;
-  let columnWidth = barWidth;
-  if (dot) {
-    const dotMax = dotMaxFraction(data.fraction);
-    const titleHeight = Math.ceil(textHeight(SIZE_LEGEND_TITLE.length, LEGEND_TITLE_SIZE));
-    const fixed = () => barLength + LEGEND_GAP + titleHeight + 4;
-    // Each row holds its dot, as large as the plot's largest, if there is room.
-    let row = Math.max(SIZE_ROW_MIN, Math.ceil(largestDot(data)) + 3);
-    if (fixed() + LEGEND_FRACTIONS.length * row > room) {
-      row = Math.max(SIZE_ROW_MIN, Math.floor((room - fixed()) / LEGEND_FRACTIONS.length));
-    }
-    if (fixed() + LEGEND_FRACTIONS.length * row > room) {
-      barLength = Math.max(COLORBAR_LENGTH.min, room - LEGEND_FRACTIONS.length * row - (fixed() - barLength));
-    }
-    const largestShown = Math.min(largestDot(data), row - 3);
-    const fractions = LEGEND_FRACTIONS.map(step => step * dotMax);
-    const labels = fractions.map(value => formatPercent(value * 100));
-    sizeLegend = {
-      top: barLength + LEGEND_GAP,
-      titleHeight,
-      row,
-      largest: largestShown,
-      diameters: fractions.map(value => dotDiameter(value, dotMax, largestShown)),
-      labels
-    };
-    columnWidth = Math.max(
-      barWidth,
-      widestOf(SIZE_LEGEND_TITLE, titleFont),
-      largestShown + 4 + widestOf(labels, labelFont)
-    );
-  }
-  margin.r = Math.ceil(start + columnWidth) + 4;
-  const names = namesFor(data, viewport, margin.r, top);
-  Object.assign(margin, names.margin);
-  const plotWidth = viewport.width - margin.l - margin.r;
+  return runs;
+}
+
+/** The plot as its frame knows it (`grid-frame.js`). */
+function gridOf(data) {
+  const { genes, geneSets, groups, splits, layout } = data;
+  const dotMax = layout === 'dot' ? dotMaxFraction(data.fraction) : 0;
+  const colors = colorsOf(data);
+  const geneAxis = { names: genes, all: true, runs: bracketsShown(data) ? geneSets : null, breaks: coloredRuns(data).slice(1).map(({ start }) => start) };
+  const groupAxis = splits === null ? { names: groups, all: true } : { names: splits, all: true, runs: groupRuns(groups), runsPastNames: true };
   return {
-    margin,
-    tickfont: names.tickfont,
-    tickangle: names.tickangle,
-    plotHeight,
-    brackets,
-    setRows,
-    // The bar stands `start` px right of the plot: Plotly places it in
-    // fractions of the plot's width.
-    colorbar: { start, length: barLength, x: 1 + (start - COLORBAR_XPAD) / plotWidth },
-    sizeLegend
+    rows: data.swap === true ? geneAxis : groupAxis,
+    columns: data.swap === true ? groupAxis : geneAxis,
+    trees: { above: false, beside: false },
+    scales: data.scales.map(({ label }, scale) => ({ title: label, ticks: colors[scale].ticks })),
+    sizes: layout !== 'dot' ? null : {
+      title: data.sizeLabel,
+      most: mostDot(data),
+      largest: place => largestDot(data, place),
+      steps: largest => sizeSteps(dotMax, largest),
+    },
   };
-}
-
-function axisNames(data, swap) {
-  return swap
-    ? { across: data.groups, down: data.genes, acrossTitle: '', downTitle: '' }
-    : { across: data.genes, down: data.groups, acrossTitle: '', downTitle: '' };
 }
 
 /**
@@ -375,29 +242,24 @@ function axisNames(data, swap) {
  * each value across it, filled by the cell's color value. Each gene's
  * violins share one value scale and one width scale.
  */
-function violinTraces(data, colorscale, colorbar, escapedGenes, escapedGroups) {
+function violinTraces(data, { colorbars, rows, columns }, escapedGenes, escapedGroups) {
   const swap = data.swap === true;
   const geneCount = data.genes.length;
   const groupCount = data.groups.length;
   const { bins, density, range } = data;
-  // The color values' span, for the fills.
-  let low = Infinity;
-  let high = -Infinity;
-  for (const value of data.color) {
-    if (!Number.isFinite(value)) continue;
-    if (value < low) low = value;
-    if (value > high) high = value;
-  }
-  const span = high > low ? high - low : 1;
+  // The color values' span under each scale, for the fills.
+  const scales = data.scales.map(({ map }, scale) => ({ colorscale: plotColorScale(map), ...spanOf(data, scale) }));
   const traces = [];
   for (let gene = 0; gene < geneCount; gene++) {
+    const { colorscale, low, high } = scales[partOf(data, gene).scale];
+    const span = high > low ? high - low : 1;
     let widest = 0;
     for (let at = gene * groupCount * bins; at < (gene + 1) * groupCount * bins; at++) {
       if (density[at] > widest) widest = density[at];
     }
     for (let group = 0; group < groupCount; group++) {
-      const across = swap ? group : gene;
-      const down = swap ? gene : group;
+      const across = columns.places[swap ? group : gene];
+      const down = rows.places[swap ? gene : group];
       const base = (gene * groupCount + group) * bins;
       const up = [];
       for (let bin = 0; bin < bins; bin++) {
@@ -420,38 +282,71 @@ function violinTraces(data, colorscale, colorbar, escapedGenes, escapedGroups) {
         text: `${dotHoverText(data, gene, group, escapedGenes[gene], escapedGroups[group])} · `
           + `values ${formatSignificant(range[2 * gene])} to ${formatSignificant(range[2 * gene + 1])}`,
         hoverinfo: 'text',
-        hoverlabel: COMMON_HOVER_STYLE,
+        hoverlabel: hoverStyle(),
         showlegend: false
       });
     }
   }
-  // The color bar, on an invisible marker.
-  traces.push({
+  // The color bars, each on an invisible marker.
+  scales.forEach(({ colorscale, low, high }, scale) => traces.push({
     type: 'scatter',
     mode: 'markers',
     x: [null],
     y: [null],
-    marker: { size: 0, color: [low, high], cmin: low, cmax: high, colorscale, showscale: true, colorbar },
+    marker: { size: 0, color: [low, high], cmin: low, cmax: high, colorscale, showscale: colorbars[scale] !== null, colorbar: colorbars[scale] },
     hoverinfo: 'skip',
     showlegend: false
-  });
+  }));
   return traces;
+}
+
+/**
+ * The edges of a matrix's cells along an axis whose places are not all one
+ * apart: the room between two runs is a cell of its own, without a value.
+ *
+ * @param {number[]} places
+ * @param {boolean} across - Whether the axis runs across a row
+ */
+function cellEdges(places, across) {
+  const edges = places.length === 0 ? [] : [places[0] - 0.5];
+  /** Which cell each stretch is; null: none. @type {Array<number|null>} */
+  const of = [];
+  places.forEach((place, at) => {
+    if (at > 0 && place - 0.5 > edges[edges.length - 1] + 1e-9) {
+      edges.push(place - 0.5);
+      of.push(null);
+    }
+    edges.push(place + 0.5);
+    of.push(at);
+  });
+  const empty = row => row.map(() => null);
+  return {
+    edges,
+    /** @param {unknown[][]} rows */
+    cut: rows => (of.length === places.length ? rows : across
+      ? rows.map(row => of.map(at => (at === null ? null : row[at])))
+      : of.map(at => (at === null ? empty(rows[0]) : rows[at]))),
+  };
 }
 
 const dotplotDefinition = {
   id: 'dotplot',
   name: 'Dot plot',
-  description: 'Mean expression and fraction of cells expressing, per gene and group',
+  description: 'Mean and fraction of cells above a cutoff, per gene or numeric field and group',
   supportedTypes: ['group_summary'],
   // What one mark stands for (`plot-picture.js` `marksOf`): a dot is a gene's mean and share in a group.
   marks: 'groups',
   supportedLayouts: ['single'],
   supportsLegend: false,
-  // Every gene and group is named; the labels shrink to fit instead.
-  fitTickLabels: false,
+  // Its frame names its axes for the box (`grid-frame.js`).
+  fitTickLabels: () => false,
 
   // Color map and dot size are the analysis's own options (Layout), carried
   // in the data, so the expanded view has no second copy of them.
+  // What a person can write of its axes (`plot-name-options.js`).
+  axes: { x: 'name', y: 'name' },
+  writesAxisNames: () => true,
+
   defaultOptions: {},
   optionSchema: {},
 
@@ -464,262 +359,165 @@ const dotplotDefinition = {
     if (geneCount === 0 || groupCount === 0) return [];
     const escapedGenes = data.genes.map(gene => escapeHtml(gene));
     const escapedGroups = data.groups.map(group => escapeHtml(group));
-    const colorscale = DOTPLOT_COLOR_MAPS[data.colorMap];
-    // The color bar heads the column right of the plot (`frameOf`).
-    const { colorbar: bar } = frameOf(data, viewport);
-    const colorbar = {
-      thicknessmode: 'pixels',
-      thickness: COLORBAR_THICKNESS,
-      lenmode: 'pixels',
-      len: bar.length,
-      y: 1,
-      yanchor: 'top',
-      ypad: 0,
-      x: bar.x,
-      xanchor: 'left',
-      xpad: COLORBAR_XPAD,
-      outlinewidth: 0,
-      tickfont: { family: theme.fontFamily, size: LEGEND_LABEL_SIZE, color: theme.textMuted },
-      title: {
-        text: escapeHtml(data.colorLabel),
-        side: 'right',
-        font: { family: theme.fontFamily, size: LEGEND_TITLE_SIZE, color: theme.text }
-      }
-    };
+    const frame = gridFrame(gridOf(data), viewport);
+    const { rows, columns, colorbars, largest } = frame;
 
-    if (data.layout === 'violin') return violinTraces(data, colorscale, colorbar, escapedGenes, escapedGroups);
+    if (data.layout === 'violin') return violinTraces(data, frame, escapedGenes, escapedGroups);
 
     if (matrix) {
-      // Rows down, columns across; the color of each cell.
-      const z = [];
-      const text = [];
-      const downCount = swap ? geneCount : groupCount;
-      const acrossCount = swap ? groupCount : geneCount;
-      for (let d = 0; d < downCount; d++) {
-        const row = [];
-        const textRow = [];
-        for (let a = 0; a < acrossCount; a++) {
-          const gene = swap ? d : a;
-          const group = swap ? a : d;
-          const at = gene * groupCount + group;
-          row.push(Number.isFinite(data.color[at]) ? data.color[at] : null);
-          textRow.push(dotHoverText(data, gene, group, escapedGenes[gene], escapedGroups[group]));
+      const runs = coloredRuns(data);
+      const colors = colorsOf(data);
+      return runs.map(({ start, end, scale }, run) => {
+        // Rows down, columns across; the color of each cell.
+        const z = [];
+        const text = [];
+        const downCount = swap ? end - start : groupCount;
+        const acrossCount = swap ? groupCount : end - start;
+        for (let d = 0; d < downCount; d++) {
+          const row = [];
+          const textRow = [];
+          for (let a = 0; a < acrossCount; a++) {
+            const gene = start + (swap ? d : a);
+            const group = swap ? a : d;
+            const at = gene * groupCount + group;
+            row.push(Number.isFinite(data.color[at]) ? data.color[at] : null);
+            textRow.push(data.hover?.[at] ?? dotHoverText(data, gene, group, escapedGenes[gene], escapedGroups[group]));
+          }
+          z.push(row);
+          text.push(textRow);
         }
-        z.push(row);
-        text.push(textRow);
-      }
-      const { across, down } = axisNames(data, swap);
-      return [{
-        type: 'heatmap',
-        z,
-        // One position per entry (a gene in two sets is a column in each):
-        // a name-keyed category axis would fold a repeated name into one.
-        x: across.map((_, index) => index),
-        y: down.map((_, index) => index),
-        text,
-        hovertemplate: '%{text}<extra></extra>',
-        hoverlabel: COMMON_HOVER_STYLE,
-        colorscale,
-        xgap: 1,
-        ygap: 1,
-        colorbar
-      }];
+        const drawn = places => places.slice(start, end);
+        const across = cellEdges(swap ? columns.places : drawn(columns.places), true);
+        const down = cellEdges(swap ? drawn(rows.places) : rows.places, false);
+        // Runs of one scale that stand apart are colored over one range, and have one bar.
+        const apart = runs.some((other, at) => at !== run && other.scale === scale);
+        const { low, high } = apart ? spanOf(data, scale) : { low: 0, high: 0 };
+        const colorbar = runs.findIndex(other => other.scale === scale) === run ? colorbars[scale] : null;
+        return {
+          type: 'heatmap',
+          z: down.cut(across.cut(z)),
+          ...(high > low ? { zmin: low, zmax: high } : {}),
+          ...colors[scale].range,
+          x: across.edges,
+          y: down.edges,
+          text: down.cut(across.cut(text)),
+          hovertemplate: '%{text}<extra></extra>',
+          hoverlabel: hoverStyle(),
+          colorscale: plotColorScale(data.scales[scale].map),
+          xgap: 1,
+          ygap: 1,
+          showscale: colorbar !== null,
+          colorbar
+        };
+      });
     }
 
     const dotMax = dotMaxFraction(data.fraction);
-    const largest = largestDot(data);
-    const dots = geneCount * groupCount;
-    const x = new Float64Array(dots);
-    const y = new Float64Array(dots);
-    const size = new Float64Array(dots);
-    const color = new Array(dots);
-    const text = new Array(dots);
-    for (let gene = 0; gene < geneCount; gene++) {
-      for (let group = 0; group < groupCount; group++) {
-        const at = gene * groupCount + group;
-        x[at] = swap ? group : gene;
-        y[at] = swap ? gene : group;
-        size[at] = dotDiameter(data.fraction[at], dotMax, largest);
-        color[at] = Number.isFinite(data.color[at]) ? data.color[at] : null;
-        text[at] = dotHoverText(data, gene, group, escapedGenes[gene], escapedGroups[group]);
-      }
-    }
-    const traces = [{
-      type: 'scatter',
-      mode: 'markers',
-      // The dots on the point layer (module overview); Plotly holds the two ends of each axis.
-      x: [0, (swap ? groupCount : geneCount) - 1],
-      y: [0, (swap ? geneCount : groupCount) - 1],
-      _cellucidPointLayer: POINT_LAYER,
-      _cellucidPoints: { x, y },
-      text,
-      hovertemplate: '%{text}<extra></extra>',
-      hoverlabel: COMMON_HOVER_STYLE,
-      marker: {
-        size,
-        sizemode: 'diameter',
-        color,
-        colorscale,
-        showscale: true,
-        line: { width: 0.5, color: theme.axisLine },
-        colorbar
-      },
-      showlegend: false
-    }];
-    return traces;
+    return data.scales.map(({ map }, scale) => {
+      const drawn = data.parts.filter(part => part.scale === scale).flatMap(({ start, end }) => Array.from({ length: end - start }, (_, at) => start + at));
+      const dots = drawn.length * groupCount;
+      const x = new Float64Array(dots);
+      const y = new Float64Array(dots);
+      const size = new Float64Array(dots);
+      const color = new Array(dots);
+      const text = new Array(dots);
+      drawn.forEach((gene, place) => {
+        for (let group = 0; group < groupCount; group++) {
+          const at = gene * groupCount + group;
+          const dot = place * groupCount + group;
+          x[dot] = columns.places[swap ? group : gene];
+          y[dot] = rows.places[swap ? gene : group];
+          size[dot] = dotDiameter(data.fraction[at], dotMax, largest);
+          color[dot] = Number.isFinite(data.color[at]) ? data.color[at] : null;
+          text[dot] = dotHoverText(data, gene, group, escapedGenes[gene], escapedGroups[group]);
+        }
+      });
+      return {
+        type: 'scatter',
+        mode: 'markers',
+        // The dots on the point layer (module overview); Plotly holds the two ends of each axis.
+        x: [columns.places[0], columns.places[columns.places.length - 1]],
+        y: [rows.places[0], rows.places[rows.places.length - 1]],
+        _cellucidPointLayer: POINT_LAYER,
+        _cellucidPoints: { x, y },
+        text,
+        hovertemplate: '%{text}<extra></extra>',
+        hoverlabel: hoverStyle(),
+        marker: {
+          size,
+          sizemode: 'diameter',
+          // Opaque: Plotly fades marks of several sizes, and a dot's color is read off the color bar.
+          opacity: 1,
+          color,
+          colorscale: plotColorScale(map),
+          showscale: colorbars[scale] !== null,
+          line: { width: DOT_OUTLINE, color: theme.axisLine },
+          colorbar: colorbars[scale]
+        },
+        showlegend: false
+      };
+    });
   },
 
   buildLayout(data, _options, _layoutEngine, viewport) {
-    const theme = getPlotTheme();
-    const swap = data.swap === true;
     const layout = BasePlot.createLayout({ showLegend: false });
-    const { across, down } = axisNames(data, swap);
-    const frame = frameOf(data, viewport);
-    const { tickfont } = frame;
-    // Every layout (dots, cells, violins) is drawn at numeric positions, one
-    // per entry, with the names as ticks: a category axis keyed by name would
-    // fold a gene that is in two sets into one column, and Plotly thins a
-    // crowded axis by itself where every name here is a tick.
-    const ticks = labels => ({
-      type: 'linear',
-      tickmode: 'array',
-      tickvals: labels.map((_, index) => index),
-      ticktext: labels.map(label => escapeHtml(label))
-    });
-    // The margins are the labels' own (`frameOf`): the legends right of the
-    // plot are placed from them.
-    layout.xaxis = {
-      ...ticks(across),
-      domain: [0, 1],
-      tickangle: frame.tickangle,
-      automargin: false,
-      // Every name has its room in the margin (`frameOf`): none passes the plot's edge, so Plotly need not
-      // measure each to hide those that would.
-      ticklabeloverflow: 'allow',
-      showgrid: false,
-      zeroline: false,
-      tickfont,
-      range: [-0.6, across.length - 0.4]
-    };
-    // Row 0 at the top. Every row is named by its tick: the ticks are the
-    // rows themselves (`tickmode: 'array'`), each name has its room in the
-    // margin (`frameOf`), and no name is hidden for passing the plot's edge.
-    // Plotly sets a name off the axis by its tick's length: an outside tick of
-    // ROW_NAME_GAP px in no color puts each name where it stands.
-    layout.yaxis = {
-      ...ticks(down),
-      showgrid: false,
-      zeroline: false,
-      automargin: false,
-      ticklabeloverflow: 'allow',
-      ticks: 'outside',
-      ticklen: ROW_NAME_GAP,
-      tickcolor: 'rgba(0, 0, 0, 0)',
-      tickfont,
-      range: [down.length - 0.4, -0.6]
-    };
-    layout.annotations = [];
-    const shapes = [];
-    // The size legend, under the color bar: its title, then one dot per
-    // fraction with its label, each row in px from the plot's top.
-    const legend = frame.sizeLegend;
-    if (legend !== null) {
-      const left = frame.colorbar.start;
-      layout.annotations.push({
-        xref: 'paper', yref: 'paper', x: 1, y: 1, xanchor: 'left', yanchor: 'top',
-        xshift: left, yshift: -legend.top,
-        showarrow: false,
-        text: SIZE_LEGEND_TITLE.join('<br>'),
-        font: { family: theme.fontFamily, size: LEGEND_TITLE_SIZE, color: theme.text },
-        align: 'left'
-      });
-      legend.diameters.forEach((diameter, index) => {
-        const middle = legend.top + legend.titleHeight + 4 + (index + 0.5) * legend.row;
-        const centre = left + legend.largest / 2;
-        shapes.push({
-          type: 'circle', xref: 'paper', yref: 'paper', xsizemode: 'pixel', ysizemode: 'pixel',
-          xanchor: 1, yanchor: 1,
-          x0: centre - diameter / 2, x1: centre + diameter / 2,
-          y0: -middle - diameter / 2, y1: -middle + diameter / 2,
-          fillcolor: theme.textMuted, line: { width: 0 }
-        });
-        layout.annotations.push({
-          xref: 'paper', yref: 'paper', x: 1, y: 1, xanchor: 'left', yanchor: 'middle',
-          xshift: left + legend.largest + 4, yshift: -middle,
-          showarrow: false,
-          text: legend.labels[index],
-          font: { family: theme.fontFamily, size: LEGEND_LABEL_SIZE, color: theme.text }
-        });
-      });
-    }
-
-    // Gene-set brackets: above the genes when they run across, beside them
-    // when they run down, in px from the plot's edge.
-    const sets = Array.isArray(data.geneSets) ? data.geneSets : [];
-    const bracketed = sets.length > 1 || (sets.length === 1 && sets[0].name.length > 0 && data.showSingleSetName === true);
-    if (bracketed) {
-      const line = { color: theme.textMuted, width: 1 };
-      sets.forEach((set, index) => {
-        const from = set.start - 0.4;
-        const to = set.end - 1 + 0.4;
-        const middle = (set.start + set.end - 1) / 2;
-        if (!swap) {
-          const above = { yref: 'paper', ysizemode: 'pixel', yanchor: 1 };
-          shapes.push(
-            { type: 'line', xref: 'x', ...above, x0: from, x1: to, y0: 6, y1: 6, line },
-            { type: 'line', xref: 'x', ...above, x0: from, x1: from, y0: 2, y1: 6, line },
-            { type: 'line', xref: 'x', ...above, x0: to, x1: to, y0: 2, y1: 6, line }
-          );
-          // A name that would run into the one beside it stands a row higher.
-          layout.annotations.push({
-            xref: 'x', yref: 'paper', x: middle, y: 1, yshift: SET_NAME_FIRST_ROW + frame.setRows[index] * SET_NAME_ROW, yanchor: 'bottom', showarrow: false,
-            text: escapeHtml(set.name),
-            font: { family: theme.fontFamily, size: 10, color: theme.textStrong }
-          });
-        } else {
-          const beside = { xref: 'paper', xsizemode: 'pixel', xanchor: 1 };
-          shapes.push(
-            { type: 'line', ...beside, yref: 'y', x0: 6, x1: 6, y0: from, y1: to, line },
-            { type: 'line', ...beside, yref: 'y', x0: 2, x1: 6, y0: from, y1: from, line },
-            { type: 'line', ...beside, yref: 'y', x0: 2, x1: 6, y0: to, y1: to, line }
-          );
-          layout.annotations.push({
-            xref: 'paper', yref: 'y', x: 1, xshift: 10, y: middle, xanchor: 'left', showarrow: false,
-            text: escapeHtml(set.name),
-            font: { family: theme.fontFamily, size: 10, color: theme.textStrong }
-          });
-        }
-      });
-    }
-    layout.shapes = shapes;
-    layout.margin = { ...frame.margin };
+    const frame = gridFrame(gridOf(data), viewport);
+    layout.xaxis = placeAxis(frame.columns, frame.cells.x);
+    layout.yaxis = placeAxis(frame.rows, frame.cells.y, { fromTop: true });
+    layout.shapes = frame.shapes;
+    layout.annotations = frame.annotations;
+    layout.margin = frame.margin;
+    if (viewport.onPaper === true && frame.note !== null) layout.meta = { cellucidNote: frame.note };
     return layout;
   },
+
+  /** The box that names every gene and group (`plot-file.js`, and the panel, which scrolls to it). */
+  leastSize(data, box) {
+    return leastGrid(gridOf(data), box);
+  },
+
+  /** The room of a panel that names every gene and group (`ui/components/plot-room.js`). */
+  panelRoom: (data, box) => roomOfGrid(gridOf(data), box, PANEL),
 
   async render(data, options, container, layoutEngine) {
     return PlotFactory.render({ definition: this, pageData: data, options, container, layoutEngine });
   },
 
-  async update(figure, data, options, layoutEngine) {
-    return PlotFactory.update({ definition: this, figure, pageData: data, options, layoutEngine });
-  },
-
   /**
-   * The long table: one row per group and gene.
+   * The long table: one row per group (and category it is split by) and gene,
+   * then field. Its columns are of what is drawn: `split` with groups that are
+   * split, `gene` and `gene_group` with genes, `field` with fields; where the
+   * plot says which modality a name is of, that `modality`, and what differs
+   * between them, the units of the `values` and the `cutoff`; and the fraction
+   * is of the cells above the cutoff unless every one is of the cells that
+   * express the gene.
    */
   exportCSV(data) {
-    const columns = ['group', 'gene', 'gene_group', 'mean', 'fraction_expressing', 'n_cells', 'n_measured'];
-    const setOf = gene => data.geneSets.find(set => gene >= set.start && gene < set.end)?.name ?? '';
+    const holds = fields => data.parts.some(part => part.fields === fields);
+    const [withGenes, withFields, withModalities] = [holds(false), holds(true), data.parts.some(({ modality }) => modality !== null)];
+    const fraction = data.parts.every(({ counted }) => counted === 'expressing') ? 'fraction_expressing' : 'fraction_above';
+    const columns = [
+      'group',
+      ...(data.splits === null ? [] : ['split']),
+      ...(withGenes ? ['gene', 'gene_group'] : []),
+      ...(withFields ? ['field'] : []),
+      ...(withModalities ? ['modality', 'values', 'cutoff'] : []),
+      'mean', fraction, 'n_cells', 'n_measured'
+    ];
+    const setOf = gene => data.geneSets.find(set => gene >= set.start && gene < set.end)?.set ?? '';
     const rows = [];
     for (let group = 0; group < data.groups.length; group++) {
       for (let gene = 0; gene < data.genes.length; gene++) {
         const at = gene * data.groups.length + group;
+        const part = partOf(data, gene);
         rows.push({
           group: data.groups[group],
-          gene: data.genes[gene],
-          gene_group: setOf(gene),
+          ...(data.splits === null ? {} : { split: data.splits[group] }),
+          ...(withGenes ? { gene: part.fields ? null : data.keys[gene], gene_group: part.fields ? null : setOf(gene) } : {}),
+          ...(withFields ? { field: part.fields ? data.keys[gene] : null } : {}),
+          ...(withModalities ? { modality: part.modality, values: part.values === '' ? 'as stored' : part.values, cutoff: part.cutoff } : {}),
           mean: data.mean[at],
-          fraction_expressing: data.fraction[at],
+          [fraction]: data.fraction[at],
           n_cells: data.cellCounts[group],
           n_measured: data.measured[at]
         });
@@ -728,6 +526,9 @@ const dotplotDefinition = {
     return { rows, columns, metadata: { plotType: 'dotplot', exportDate: new Date().toISOString() } };
   }
 };
+
+/** A row in the panel, and how low and high the panel lets a plot be, in px. */
+const PANEL = Object.freeze({ row: 22, least: 220, most: 640 });
 
 PlotRegistry.register(dotplotDefinition);
 export default dotplotDefinition;

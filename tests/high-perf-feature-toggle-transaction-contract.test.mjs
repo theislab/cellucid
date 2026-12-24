@@ -123,7 +123,7 @@ for (const [method, flag] of [
     for (const invalid of [0, 1, null, undefined, 'true', new Boolean(true)]) {
       assert.throws(
         () => renderer[method](invalid),
-        /boolean/i,
+        { code: 'exact-boolean' },
       );
     }
     assert.equal(pointCountReads, 0);
@@ -487,14 +487,14 @@ test('bottleneck default render parameters satisfy the exact renderer contract',
         },
       },
       // The sprite the panel hands it (ui/modules/benchmark/benchmark-controls.js: pointSpriteCap).
-      sprite: { pointSizeMax: 160 },
+      sprite: { pointSizeMax: 160, pixelRatio: 1 },
     },
   );
   const params = analyzer._getDefaultRenderParams();
   assert.doesNotThrow(() => requireRenderContract(params));
   assert.equal(params.pointSizeMax, 160);
   // Without the viewer's sprite it refuses to draw, saying what it needs.
-  assert.throws(() => Object.assign(Object.create(BottleneckAnalyzer.prototype), { ...analyzer, sprite: null })._getDefaultRenderParams(), /sprite/);
+  assert.throws(() => Object.assign(Object.create(BottleneckAnalyzer.prototype), { ...analyzer, sprite: null })._getDefaultRenderParams(), { code: 'bottleneck-sprite' });
   assert.equal(params.quality, 'light');
   assert.equal(
     params.dimensionLevel,
@@ -579,9 +579,7 @@ test('context loss terminally detaches all ownership without touching WebGL and 
   assert.equal(renderer.getPositions(), null);
   assert.throws(
     () => renderer.render({}),
-    error => (
-      isContextLostError(error) && /context was lost/i.test(error.message)
-    ),
+    isContextLostError,
   );
   assert.throws(
     () => renderer.setAdaptiveLOD(true),

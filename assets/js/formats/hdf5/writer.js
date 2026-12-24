@@ -28,6 +28,7 @@
 
 import { lookup3 } from './checksum.js';
 import { formatCountOf } from '../../utils/format-units.js';
+import { ContractError } from '../../utils/errors.js';
 
 const UNDEFINED_ADDRESS = 0xffff_ffff_ffff_ffffn;
 const SUPERBLOCK_BYTES = 48;
@@ -91,7 +92,7 @@ class Bytes {
 
 function requireName(name) {
   if (typeof name !== 'string' || name.length === 0 || name.includes('/') || name === '.') {
-    throw new TypeError(`An HDF5 link name must be non-empty text without "/", not ${JSON.stringify(name)}`);
+    throw new ContractError('hdf5-write-link-name', `An HDF5 link name must be non-empty text without "/", not ${JSON.stringify(name)}`);
   }
   return name;
 }
@@ -105,7 +106,7 @@ function requireName(name) {
 export function group(attributes = {}, children = []) {
   for (const [name] of children) requireName(name);
   const names = new Set(children.map(([name]) => name));
-  if (names.size !== children.length) throw new TypeError('A group names each child once');
+  if (names.size !== children.length) throw new ContractError('hdf5-write-child-names', 'A group names each child once');
   return { node: 'group', attributes, children };
 }
 
@@ -120,11 +121,11 @@ export function group(attributes = {}, children = []) {
  */
 export function numericDataset(type, shape, data, attributes = {}) {
   const info = NUMERIC_TYPES[type];
-  if (info === undefined) throw new TypeError(`Unknown dataset type ${type}`);
+  if (info === undefined) throw new ContractError('hdf5-write-dataset-type', `Unknown dataset type ${type}`);
   const count = shape.reduce((product, size) => product * size, 1);
   const bytes = data instanceof Blob ? data.size : data.byteLength;
   if (bytes !== count * info.size) {
-    throw new RangeError(`A ${type} dataset of shape [${shape.join(', ')}] holds ${formatCountOf(count * info.size, 'byte')}, not ${bytes}`);
+    throw Object.assign(new RangeError(`A ${type} dataset of shape [${shape.join(', ')}] holds ${formatCountOf(count * info.size, 'byte')}, not ${bytes}`), { code: 'hdf5-write-dataset-bytes' });
   }
   return { node: 'dataset', type, shape, data, attributes };
 }
@@ -279,7 +280,7 @@ function objectHeader(messages) {
   const body = new Bytes(256);
   for (const { type, data } of messages) {
     if (data.length > MESSAGE_MAX_BYTES) {
-      throw new RangeError(`An HDF5 object header message holds at most ${MESSAGE_MAX_BYTES} bytes, not ${data.length}`);
+      throw Object.assign(new RangeError(`An HDF5 object header message holds at most ${MESSAGE_MAX_BYTES} bytes, not ${data.length}`), { code: 'hdf5-write-message-size' });
     }
     body.u8(type).u16(data.length).u8(0).bytes(data);
   }
@@ -351,7 +352,7 @@ function attributeParts(name, value, heap) {
   if (value !== null && typeof value === 'object' && value.attribute === 'bool') {
     return { type: 'bool', shape: [], data: Uint8Array.of(value.value ? 1 : 0) };
   }
-  throw new TypeError(`Attribute "${name}" must be text, a list of text, a BigInt64Array or a boolean`);
+  throw new ContractError('hdf5-write-attribute-value', `Attribute "${name}" must be text, a list of text, a BigInt64Array or a boolean`);
 }
 
 function attributeMessage(name, parts, references) {
@@ -414,7 +415,7 @@ const BTREE_TYPE_ATTRIBUTE_NAMES = 8;
  */
 function oneLeafBtree(type, recordBytes, records, place) {
   if (records.length > BTREE_LEAF_MAX_RECORDS) {
-    throw new RangeError(`One HDF5 object holds at most ${BTREE_LEAF_MAX_RECORDS} attributes in dense storage`);
+    throw Object.assign(new RangeError(`One HDF5 object holds at most ${BTREE_LEAF_MAX_RECORDS} attributes in dense storage`), { code: 'hdf5-write-attribute-count' });
   }
   const nodeBytes = Math.max(BTREE_NODE_BYTES, BTREE_LEAF_OVERHEAD + recordBytes * records.length);
   const leaf = new Bytes(nodeBytes);
@@ -493,7 +494,7 @@ function denseAttributes(attributes, place) {
  * @returns {Blob}
  */
 export function writeHdf5(root, { type = 'application/x-hdf5' } = {}) {
-  if (root?.node !== 'group') throw new TypeError('An HDF5 file has a group at its root');
+  if (root?.node !== 'group') throw new ContractError('hdf5-write-root', 'An HDF5 file has a group at its root');
   const heap = createStringHeap();
   const datasets = [];
   const attributesOf = new Map();

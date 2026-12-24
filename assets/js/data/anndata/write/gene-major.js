@@ -25,6 +25,9 @@
  * its rows as they are placed, when the copy keeps a verified priority
  * order: `n_vars × levels`, `<u4`.
  *
+ * What the matrix's first rows add up to is said of the copy
+ * (`../cell-totals.js`): one read of them, before the passes.
+ *
  * Values are copied as stored (their own dtype); `indices` is `<i4`
  * unless the cells number 2^31 or more, `indptr` `<i4` unless the entries
  * do (specification §1, "AnnData encodings"). An entry naming a gene
@@ -39,6 +42,7 @@ import { throwIfAborted } from '../../../utils/abort.js';
 import { float16Bits } from '../../../formats/zarr/writer.js';
 import { zarrV2Dtype } from '../../../formats/zarr/format-v2.js';
 import { encodingAttributes as encoding } from './element-writer.js';
+import { TOTALED_CELLS, cellTotalsAttribute } from '../cell-totals.js';
 import { SLAB_BYTES } from '../values.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 
@@ -80,6 +84,17 @@ async function* rowWindows(indptr, rows, entries, readOptions, label) {
       row = end;
     }
   }
+}
+
+/** What the first rows of a CSR matrix add up to (`cellTotalsAttribute`), of genes `[first, first + genes)`: `every` one it holds, or a window of them. */
+async function saidOfFirstRows({ data, indices, indptr }, { rows, first, genes, every }, readOptions, label) {
+  if (data.dtype.kind !== 'float') return {};
+  const count = Math.min(rows, TOTALED_CELLS);
+  const pointers = asNumbers(await indptr.read([[0, count + 1]], readOptions), `${label} row pointers`);
+  const span = [[0, pointers[count]]];
+  const [values, genesOf] = await Promise.all([data.read(span, readOptions), every ? null : indices.read(span, readOptions)]);
+  const shown = at => genesOf === null || (genesOf[at] >= first && genesOf[at] < first + genes);
+  return cellTotalsAttribute(Array.from({ length: count }, (_, row) => values.slice(pointers[row], pointers[row + 1]).filter((_, k) => shown(pointers[row] + k))));
 }
 
 /**
@@ -147,7 +162,8 @@ export async function writeGeneMajorFromRows(writer, path, matrix, { shape, budg
   const entries = colptr[genes];
   if (window === null && entries !== stored) throw new RangeError(`${label}: its row pointers name ${formatCountOf(entries, 'entry', 'entries')} of ${stored}.`);
 
-  writer.group(path, { ...encoding('csc_matrix', '0.1.0'), shape: [rows, genes] });
+  const said = await saidOfFirstRows({ data, indices, indptr }, { rows, first, genes, every: window === null }, readOptions, label);
+  writer.group(path, { ...encoding('csc_matrix', '0.1.0'), shape: [rows, genes], ...said });
   const pointerType = entries >= INT32_SPAN ? BigInt64Array : Int32Array;
   const pointers = allocateTypedArray(pointerType, genes + 1, `${label} gene pointers`);
   for (let gene = 0; gene <= genes; gene++) pointers[gene] = pointerType === BigInt64Array ? BigInt(colptr[gene]) : colptr[gene];

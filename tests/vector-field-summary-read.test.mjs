@@ -157,7 +157,12 @@ function fakeState({ layoutKey = 'X_umap', fields = [{ id: 'velocity', label: 'v
   };
 }
 
-const viewer = { getLiveViewLabel: () => 'stage', getSnapshotViews: () => [], getLiveViewHidden: () => false };
+/** A viewer whose one view draws every cell, or hides those of `transparency` 0. */
+const viewerOf = (transparency = null) => ({
+  getLiveViewLabel: () => 'stage', getSnapshotViews: () => [], getLiveViewHidden: () => false,
+  withBorrowedViewData: (viewId, read) => read({ transparency }),
+});
+const viewer = viewerOf();
 
 test('the read names categories, the view and the embedding; refuses a view whose embedding has no field', async () => {
   const reads = createVectorFieldReads({ state: fakeState(), viewer });
@@ -168,16 +173,26 @@ test('the read names categories, the view and the embedding; refuses a view whos
   assert.equal(out.neighbors, 30);
   assert.deepEqual(out.groups.map(group => group.label), ['early', 'mid', 'late']);
   assert.equal(out.groups[0].towards.find(entry => entry.category === 'mid') !== undefined, true);
+  // Of the cells the view shows, unless every cell is asked for; how many are hidden is said.
+  const { codes } = line();
+  const late = codes.filter(code => code === 2).length;
+  const filtered = createVectorFieldReads({ state: fakeState(), viewer: viewerOf(Float32Array.from(codes, code => (code === 2 ? 0 : 1))) });
+  const some = await filtered.summary({ by: { source: 'obs', key: 'stage' } }, {});
+  assert.deepEqual([some.groups.map(group => group.label), some.cells, some.hidden], [['early', 'mid'], codes.length - late, late]);
+  const every = await filtered.summary({ by: { source: 'obs', key: 'stage' }, visible_only: false }, {});
+  // Every cell but the one without an arrow.
+  assert.deepEqual([every.cells, every.hidden], [codes.length - 1, 0]);
+  assert.deepEqual([out.cells, out.hidden], [codes.length - 1, 0]);
   const pca = createVectorFieldReads({ state: fakeState({ layoutKey: 'X_pca' }), viewer });
-  await assert.rejects(pca.summary({ by: { source: 'obs', key: 'stage' } }, {}), /shows PCA \(2-D\).*bound to "UMAP \(2-D\)": show that embedding in the view first \(view_embedding_set\)/);
+  await assert.rejects(pca.summary({ by: { source: 'obs', key: 'stage' } }, {}), { code: 'vector-field-other-embedding' });
   // No dataset, or a view that shows no embedding: the positions rule's refusal, with the way on.
   const noDataset = createVectorFieldReads({ state: { ...fakeState(), pointCount: 0 }, viewer });
-  await assert.rejects(noDataset.summary({ by: { source: 'obs', key: 'stage' } }, {}), { code: 'unavailable', message: noDatasetOpenTo('summarize a vector field') });
+  await assert.rejects(noDataset.summary({ by: { source: 'obs', key: 'stage' } }, {}), { code: 'no-positions', message: noDatasetOpenTo('summarize a vector field') });
   const noEmbedding = createVectorFieldReads({ state: fakeState({ layoutKey: null }), viewer });
-  await assert.rejects(noEmbedding.summary({ by: { source: 'obs', key: 'stage' } }, {}), { code: 'unavailable', message: noEmbeddingTo('summarize a vector field') });
+  await assert.rejects(noEmbedding.summary({ by: { source: 'obs', key: 'stage' } }, {}), { code: 'no-positions', message: noEmbeddingTo('summarize a vector field') });
   const none = createVectorFieldReads({ state: fakeState({ fields: [] }), viewer });
-  await assert.rejects(none.summary({ by: { source: 'obs', key: 'stage' } }, {}), /no vector field/);
-  await assert.rejects(reads.summary({ by: { source: 'obs', key: 'stage' }, vector_field: 'drift' }, {}), /no vector field "drift".*velocity/);
+  await assert.rejects(none.summary({ by: { source: 'obs', key: 'stage' } }, {}), { code: 'vector-field-none' });
+  await assert.rejects(reads.summary({ by: { source: 'obs', key: 'stage' }, vector_field: 'drift' }, {}), { code: 'no-such-vector-field' });
 });
 
 test('with no field named, the read takes the one the overlay shows, else the default, else the only one; among several it refuses', async () => {
@@ -194,7 +209,7 @@ test('with no field named, the read takes the one the overlay shows, else the de
     // Two fields on UMAP, none shown, none the default: alphabet does not choose.
     await assert.rejects(
       reads.summary({ by: { source: 'obs', key: 'stage' } }, {}),
-      error => error.code === 'ambiguous-field' && /Several vector fields are bound to UMAP \(2-D\).*"drift" and "velocity"; name one \(vector_field\)/.test(error.message),
+      { code: 'ambiguous-vector-field' },
     );
     // The overlay shows velocity: that is the field read.
     controls['velocity-overlay-enabled'].checked = true;
@@ -218,7 +233,7 @@ test('a field the overlay cannot draw is refused as unavailable, in its own word
   const state = { ...fakeState(), getVectorFieldManager: () => ({ loadField: async () => { throw failure; } }) };
   await assert.rejects(
     createVectorFieldReads({ state, viewer }).summary({ by: { source: 'obs', key: 'stage' } }, {}),
-    error => error.code === 'unavailable' && error.message === failure.message,
+    error => error.code === 'vector-field-unreadable' && error.message === failure.message,
   );
 });
 

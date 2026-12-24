@@ -14,7 +14,7 @@ import test from 'node:test';
 import { createActionCatalog } from '../assets/js/app/actions/catalog.js';
 import { createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { DOMAIN_IDS, createDomainRegistry } from '../assets/js/app/actions/domains.js';
-import { createHistory } from '../assets/js/app/history/history.js';
+import { createHistoryController } from '../assets/js/app/history/history.js';
 import { createAnalysisDomain } from '../assets/js/app/state/domains/analysis.js';
 import { createHighlightsDomain } from '../assets/js/app/state/domains/highlights.js';
 
@@ -34,6 +34,7 @@ function createState() {
     getActivePageId() {
       return this.activePageId;
     },
+    followCellsKnown: async () => false,
     _recomputeHighlightArray() {},
     _notifyHighlightPageChange() {},
     _notifyHighlightChange() {},
@@ -54,13 +55,13 @@ function createManager(state, opened) {
           throw new RangeError(`page "${pageId}" was not found`);
         }
       }
-      opened.push({ descriptor, place: place ?? { rect: { left: 0, top: 0, width: 300, height: 200 }, open: true }, pageIds });
+      opened.push({ descriptor, place: place ?? { rect: { left: 0, top: 0, width: 300, height: 200 }, open: true, folds: null }, pageIds });
     },
   };
 }
 
 /** The docked panel: what it exports, and every state it was handed. */
-function createDocked(initial = { openMode: null, modes: {} }) {
+function createDocked(initial = { modes: {} }) {
   let current = structuredClone(initial);
   const imported = [];
   return {
@@ -85,11 +86,11 @@ function createPage({ state, analysisWindowManager, comparisonModule, extra = {}
   domains.provide('analysis', createAnalysisDomain({ analysis: () => refs, analysisArrived: async () => refs }));
   for (const [id, owner] of Object.entries(extra)) domains.provide(id, owner);
   for (const id of domains.missing()) domains.provide(id, { capture: () => null, restore: () => {} });
-  const history = createHistory({
+  const history = createHistoryController({
     dispatcher: createActionDispatcher({ catalog: createActionCatalog([]) }),
     domains,
     dataset: { id: 'analysis-order', name: null, cellOrder: null },
-    newTrackerId: () => 't-00000000-0000-4000-8000-000000000001',
+    newHistoryId: () => 't-00000000-0000-4000-8000-000000000001',
   });
   return { domains, history };
 }
@@ -125,7 +126,7 @@ test('analysis windows reopen against the restored highlight pages', async () =>
 
   // Listed analysis first: the history puts them back in domain order.
   await history.showValues({
-    analysis: { windows: [WINDOW], docked: { openMode: null, modes: {} } },
+    analysis: { windows: [WINDOW], docked: { modes: {} } },
     highlights: HIGHLIGHTS,
   });
 
@@ -149,7 +150,7 @@ test('a failed window reopen rolls the restored pages and windows back', async (
   const missingPageWindow = { ...WINDOW, settings: { selectedPages: ['page_9'] } };
   await assert.rejects(
     history.showValues({
-      analysis: { windows: [missingPageWindow], docked: { openMode: null, modes: {} } },
+      analysis: { windows: [missingPageWindow], docked: { modes: {} } },
       highlights: HIGHLIGHTS,
     }),
     /page "page_9" was not found/,
@@ -161,9 +162,8 @@ test('a failed window reopen rolls the restored pages and windows back', async (
   assert.deepEqual(opened.map(entry => entry.descriptor), [previousWindow]);
 });
 
-test('the docked analysis panel round-trips its open mode, settings and typed result, and a later failure puts it back', async () => {
+test('the docked analysis panel round-trips its settings and typed result, and a later failure puts it back', async () => {
   const saved = {
-    openMode: 'differential',
     modes: {
       differential: {
         settings: { selectedPages: ['page_1', 'page_2'] },
@@ -217,7 +217,7 @@ test('the docked analysis panel round-trips its open mode, settings and typed re
   const before = structuredClone(docked.current());
   await assert.rejects(
     history.showValues({
-      analysis: { ...value, docked: { openMode: null, modes: { simple: { settings: { selectedPages: [] }, result: null } } } },
+      analysis: { ...value, docked: { modes: { simple: { settings: { selectedPages: [] }, result: null } } } },
       layout: 'refused',
     }),
     error => error === lateFailure,

@@ -10,6 +10,7 @@
  *   prototype: a `DataState`, a viewer), whose own fields are read.
  * - `requireClonedRecord`: worker payloads and options (prototype exactly
  *   `Object.prototype`, what `postMessage` delivers).
+ * - `requireMethod`: that an owner has the method its user calls.
  *
  * Every key mismatch reads the same: "<label> must contain exactly: a, b
  * (missing: b; unexpected: c)." A caller with its own error class passes a
@@ -18,6 +19,8 @@
  *
  * @module utils/exact-record
  */
+
+import { ContractError } from './errors.js';
 
 /**
  * Publish a dynamic key on an ordinary record with CreateDataProperty semantics.
@@ -54,7 +57,9 @@ export function setOwnDataProperty(record, key, value) {
  * Build the error a record check throws. Callers with their own error class
  * (a refusal that carries a source type, an HTTP status, a domain code) pass
  * a factory; `reason` is `'type'` for a non-record and `'keys'` for a key
- * mismatch, and `missing` / `unexpected` name the offending keys.
+ * mismatch, and `missing` / `unexpected` name the offending keys. Without
+ * one, the check throws a `ContractError` whose code is `record-type` or
+ * `record-keys`; the latter names the keys as `missingKeys` and `unexpectedKeys`.
  *
  * @callback RecordFailure
  * @param {string} message
@@ -65,8 +70,9 @@ export function setOwnDataProperty(record, key, value) {
 const EMPTY_KEYS = Object.freeze([]);
 
 /** @type {RecordFailure} */
-function typeFailure(message) {
-  return new TypeError(message);
+function typeFailure(message, { reason, missing, unexpected }) {
+  if (reason === 'type') return new ContractError('record-type', message);
+  return Object.assign(new ContractError('record-keys', message), { missingKeys: missing, unexpectedKeys: unexpected });
 }
 
 /**
@@ -278,4 +284,20 @@ export function requireObjectKeys(value, required, optional, label, fail = typeF
  */
 export function requireExactObjectKeys(value, keys, label, fail = typeFailure) {
   return requireObjectKeys(value, keys, EMPTY_KEYS, label, fail);
+}
+
+/**
+ * `owner`'s method of that name, or a `ContractError` that names both: what a
+ * module checks of a collaborator it was handed, before it is needed.
+ *
+ * @param {unknown} owner - A `DataState`, a viewer, a registry
+ * @param {string} methodName
+ * @param {string} label - What `owner` is, as the error says it
+ * @returns {Function}
+ */
+export function requireMethod(owner, methodName, label) {
+  if (owner === null || typeof owner !== 'object' || typeof owner[methodName] !== 'function') {
+    throw new ContractError('owner-method', `${label} must implement ${methodName}().`);
+  }
+  return owner[methodName];
 }

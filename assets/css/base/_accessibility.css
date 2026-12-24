@@ -51,9 +51,87 @@
   }
 }
 
-/* Forced colors mode (Windows high contrast). */
+/* Forced colors (Windows' contrast themes): the browser draws every text,
+   border and background in the theme's few colors, which leaves what the page
+   says by a background alone unsaid. This file comes before the components',
+   so what overrides one of theirs is important. */
 @media (forced-colors: active) {
   :focus-visible {
     outline-color: Highlight;
+  }
+
+  /* A color that is what the element says: a category's, a page's, a scale. */
+  .legend-swatch,
+  .legend-layer-swatch,
+  .colorbar-gradient,
+  .colormap-preview,
+  .color-swatch,
+  .cell-info-scale-bar,
+  .group-swatch {
+    forced-color-adjust: none;
+  }
+
+  /* What is chosen among its neighbors. The browser would lay its own ground
+     under each word: these keep the two colors given here. */
+  :is(
+    [aria-pressed="true"],
+    [aria-current="true"],
+    [role="tab"][aria-selected="true"],
+    [role="radio"][aria-checked="true"],
+    .dropdown-item.active,
+    .colormap-option.active,
+    .split-badge.active .split-badge-pill,
+    .view-title-chip.active,
+    .switch[aria-checked="true"] .switch-track
+  ) {
+    forced-color-adjust: none;
+    background-color: Highlight !important;
+    color: HighlightText !important;
+  }
+
+  :is(
+    [aria-pressed="true"],
+    [aria-current="true"],
+    [role="tab"][aria-selected="true"],
+    .dropdown-item.active,
+    .colormap-option.active,
+    .split-badge.active .split-badge-pill,
+    .view-title-chip.active
+  ) * {
+    color: inherit !important;
+  }
+
+  /* A list's arrow is a drawn background, which a control loses here: its own. */
+  select.obs-select {
+    appearance: auto !important;
+  }
+
+  /* Marks drawn as a box of color. */
+  .slider-row input[type="range"]::-webkit-slider-runnable-track {
+    background: CanvasText !important;
+  }
+
+  .slider-row input[type="range"]::-moz-range-track {
+    background: CanvasText !important;
+  }
+
+  .slider-row input[type="range"]::-webkit-slider-thumb {
+    background: Highlight !important;
+  }
+
+  .slider-row input[type="range"]::-moz-range-thumb {
+    background: Highlight !important;
+  }
+
+  .history-recording-dot {
+    background: CanvasText !important;
+  }
+
+  /* An arrow is two sides of a box, the other two transparent: a color the
+     theme would draw. */
+  .accordion-section summary::before,
+  .disclosure-chevron::before {
+    forced-color-adjust: none;
+    color: CanvasText !important;
   }
 }

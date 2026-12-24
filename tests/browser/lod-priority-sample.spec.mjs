@@ -30,7 +30,7 @@ test('every reduced level is the priority prefix and draws the population; full 
 
   const result = await page.evaluate(async ({ pointCount, levels, timeout }) => {
     const { untilSamePixels, readViewerPixels, rendererOf } = await import('/tests/browser/helpers/settled-frame.mjs');
-    const { buildPriorityOrder } = await import('/assets/js/data/cell-priority.js');
+    const { priorityOrderOf } = await import('/tests/helpers/priority-order.mjs');
     const viewer = window._cellucidViewer;
     const state = window._cellucidState;
     const renderer = viewer.getHPRenderer();
@@ -82,7 +82,7 @@ test('every reduced level is the priority prefix and draws the population; full 
     };
     const all = Uint32Array.from({ length: pointCount }, (_, cell) => cell);
     const truth = { box: shares(all, boxOf, 64), colour: shares(all, bucketOf, 7) };
-    const order = buildPriorityOrder(pointCount, renderer.getCellPriority());
+    const order = priorityOrderOf(pointCount, renderer.getCellPriority());
     const report = [];
     for (const level of levels) {
       viewer.setForceLOD(level);

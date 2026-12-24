@@ -199,11 +199,11 @@ test('a setting its owner turned off is refused with the reason the owner gave, 
     setControlAvailability(dom.velocityOpacityInput, 'the vector field is loading; try again once it has loaded');
     assert.throws(
       () => serializer.setSetting('velocity-opacity', 90),
-      { name: 'RangeError', message: /cannot be changed now: the vector field is loading; try again once it has loaded$/ },
+      { code: 'setting-unavailable' },
     );
     // Off by the markup alone (an owner not started yet): no owner gave a reason.
     dom.velocityGlowInput.disabled = true;
-    assert.throws(() => serializer.setSetting('velocity-glow', 0.5), { message: /cannot be changed now: it is not ready yet$/ });
+    assert.throws(() => serializer.setSetting('velocity-glow', 0.5), { code: 'setting-unavailable' });
     assert.deepEqual(applied, []);
   } finally {
     tearDown();

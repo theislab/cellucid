@@ -49,8 +49,8 @@ export const WHERE_READ_BYTES_GO =
   'this browser\'s storage for the next visit (never for a server on this computer, a notebook or a ' +
   `Python or R viewer); ${placePath(PLACES.session, PLACES.stored)} lists and removes them`;
 
-/** A URL's address without its query string or fragment: what the Dataset box names a file by. */
-function addressOf(url) {
+/** A URL's address without its query string or fragment: what a file is named by wherever it is shown. */
+export function addressOf(url) {
   try {
     const parsed = new URL(url);
     return `${parsed.origin}${parsed.pathname}`;

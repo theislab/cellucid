@@ -27,12 +27,8 @@
 
 import { exampleCounts } from '../../../numerics/pass/blocks.js';
 import { QC_PASS } from '../../../numerics/programs/qc-pass.js';
-
-/** The gene families a QC can count, by scanpy's names, in the order of the method's choices. */
-export const QC_FAMILIES = Object.freeze(['mt', 'ribo', 'hb']);
-
-/** The shares of the largest values a QC can write, in the order of the method's choices. */
-export const PERCENT_TOPS = Object.freeze(['20', '50', '100', '200', '500']);
+import { PERCENT_TOPS, QC_FAMILIES } from './facts/qc-metrics.js';
+import { estimatedOf, notCountsOf } from './counts.js';
 
 /** Each output read from the program as one column of it, by role (the roles written for each value aside). */
 const COLUMNS = Object.freeze({
@@ -65,7 +61,7 @@ export const QC_METRICS_KERNEL = Object.freeze({
 
   /**
    * @param {{qc_vars: string[], percent_top: string[]}} params - The method's options
-   * @param {{cells: number}} shape - The scope's cells
+   * @param {{cells: number, expression: {estimated: boolean}}} shape - The scope's cells and the reader's facts of the matrix
    * @returns {{params: {qc_vars: string[], percent_top: string[]}, seed: null, columns: {}}}
    */
   resolve(params, shape) {
@@ -73,6 +69,7 @@ export const QC_METRICS_KERNEL = Object.freeze({
       params: {
         qc_vars: QC_FAMILIES.filter(family => params.qc_vars.includes(family)),
         percent_top: PERCENT_TOPS.filter(top => params.percent_top.includes(top)),
+        ...estimatedOf(shape.expression),
       },
       seed: null,
       columns: {},
@@ -113,14 +110,13 @@ export const QC_METRICS_KERNEL = Object.freeze({
    */
   summary({ resolved, summaries, filled }) {
     const [pass] = summaries;
-    const rounded = filled.matrix?.matrix?.rounded ?? 0;
     const out = {
       cells: pass.cells,
       genes: pass.genes,
       median_total: pass.medianTotal,
       median_genes: pass.medianGenes,
       zero_cells: pass.zeroCells,
-      counts: pass.nonFinite + pass.negative + pass.nonInteger + rounded === 0,
+      counts: notCountsOf(pass, filled.matrix?.matrix, true, resolved.params.estimated) === null,
       non_finite: pass.nonFinite,
     };
     resolved.params.qc_vars.forEach((family, at) => { out[`${family}_genes`] = pass[`familyGenes${at}`]; });

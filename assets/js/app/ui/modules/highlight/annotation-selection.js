@@ -25,6 +25,7 @@ import {
   SELECTION_NOTICE,
   idleSelectionNoticeHtml,
   selectionNoticeHtml, combineHelpHtml } from './mode-copy.js';
+import { SELECTION_TOOLS } from '../../../../words/selection-tool-names.js';
 import { pushHistoryStep, selectionUnchanged } from './selection-state.js';
 import { viewerNeedsUiRetirement } from '../../core/viewer-lifecycle.js';
 import {
@@ -48,6 +49,7 @@ import {
 import { formatCountOf } from '../../../../utils/format-units.js';
 import { requireExactKeys } from '../../../../utils/exact-record.js';
 import { createSelectionConfirmer } from './highlight-actions.js';
+import { throwCombined } from '../../../../utils/errors.js';
 
 /**
  * @param {object} options
@@ -284,7 +286,7 @@ export function initAnnotationSelection(options) {
     const valuesIn = gestureField !== null && gestureField.kind === 'continuous' ? state.getLegendModel(gestureField).values : null;
     void confirmer.confirm({
       tool: 'annotation',
-      label: annotationGroupName(gestureField, cellIndices, valuesIn) ?? 'Annotation',
+      label: annotationGroupName(gestureField, cellIndices, valuesIn) ?? SELECTION_TOOLS.annotation.name,
       cellIndices
     });
 
@@ -478,7 +480,10 @@ export function initAnnotationSelection(options) {
         ? HIGHLIGHT_MODE_COPY.annotation
         : ANNOTATION_NEEDS_FIELD_COPY;
       publishToolHint(documentOwner, idleCopy);
-      highlightModeDescriptionEl.innerHTML = idleSelectionNoticeHtml(notice);
+      highlightModeDescriptionEl.innerHTML = idleSelectionNoticeHtml(
+        canSelect ? 'annotation' : 'annotationNeedsField',
+        notice
+      );
       publishSelectBarHint(
         documentOwner,
         canSelect
@@ -620,14 +625,7 @@ export function initAnnotationSelection(options) {
       destructionPromise = Promise.allSettled(
         [...pendingDeliveries]
       ).then(() => {
-        const exactFailures = [...new Set(failures)];
-        if (exactFailures.length === 1) throw exactFailures[0];
-        if (exactFailures.length > 1) {
-          throw new AggregateError(
-            exactFailures,
-            'Annotation selection failed to release every owned resource.'
-          );
-        }
+        throwCombined(failures, 'Annotation selection failed to release every owned resource.');
       });
       return destructionPromise;
     }

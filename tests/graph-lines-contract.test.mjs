@@ -94,7 +94,7 @@ test('64-bit indices and pointers are read through their words, and a position o
   assert.deepEqual(Array.from(gathered.indices), Array.from(graph.indices));
   assert.deepEqual(Array.from(gathered.indptr), Array.from(graph.indptr));
   assert.ok(gathered.data instanceof Float64Array);
-  await assert.rejects(gatheredGraph(await sparseGraphLines(root.get('bad'), ZARR_FORMAT, 'Graph')), /Graph index 1099511627776 is outside axis bounds \[0, 1\)/);
+  await assert.rejects(gatheredGraph(await sparseGraphLines(root.get('bad'), ZARR_FORMAT, 'Graph')), { code: 'sparse-index-outside' });
 });
 
 test('a dense graph is read by row slab, and gives the edges of the matrix held whole', async () => {
@@ -128,8 +128,8 @@ test('a Seurat SNN graph (unit diagonal) read by the reader gives its off-diagon
     const expected = [-2, -1, 1, 2].map(step => (cell + step + n) % n).sort((a, b) => a - b);
     assert.deepEqual(neighbours, expected, `the row of cell ${cell}`);
   });
-  await assert.rejects(reader.getConnectivityRows('RNA_snn', Uint32Array.of(n)), /outside the 9 open cells/);
-  await assert.rejects(reader.getConnectivityRows('RNA_snn', Uint32Array.of(1, 1)), /distinct cells/);
+  await assert.rejects(reader.getConnectivityRows('RNA_snn', Uint32Array.of(n)), { code: 'graph-row-cell-outside' });
+  await assert.rejects(reader.getConnectivityRows('RNA_snn', Uint32Array.of(1, 1)), { code: 'graph-row-cell-twice' });
   assert.equal(await reader.getConnectivityRows('absent', Uint32Array.of(1)), null);
 });
 

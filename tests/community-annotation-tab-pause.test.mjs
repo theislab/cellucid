@@ -34,7 +34,7 @@ test('a second tab is refused the scope, takes it over with Use here, and the fi
     assert.equal(first.setScopeKey(SCOPE).ok, true);
     const refused = second.setScopeKey(SCOPE);
     assert.equal(refused.ok, false);
-    assert.equal(refused.code, 'LOCK_HELD');
+    assert.equal(refused.code, 'annotation-lock-held');
     assert.equal(isHeldElsewhere(refused), true, 'held by another tab: paused here, not an error');
 
     const lost = [];
@@ -49,7 +49,7 @@ test('a second tab is refused the scope, takes it over with Use here, and the fi
     assert.equal(lost[0].scopeKey, SCOPE);
     assert.equal(isHeldElsewhere(lost[0]), true, 'lost to another tab: paused there too');
 
-    assert.equal(isHeldElsewhere({ code: 'LOCK_STORAGE_FAILED' }), false, 'a broken storage is no other tab');
+    assert.equal(isHeldElsewhere({ code: 'annotation-lock-storage-failed' }), false, 'a broken storage is no other tab');
   } finally {
     first.release();
     second.release();

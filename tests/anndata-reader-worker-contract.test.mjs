@@ -14,6 +14,7 @@ import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { clockTickMs } from '../assets/js/formats/io/link.js';
 
+import { annData, sparse, stringFrame, zarrEntries } from './helpers/anndata-store.mjs';
 import { until } from './helpers/until.mjs';
 import { onTimers, settle, virtualTime } from './helpers/virtual-time.mjs';
 
@@ -29,9 +30,7 @@ function handlerWith(events = [], onPost = null) {
   return async (method, ...args) => {
     const { reply } = await handle({ id: 1, method, args });
     if (reply.error) {
-      const error = new Error(reply.error.message);
-      error.details = reply.error.details;
-      throw error;
+      throw Object.assign(new Error(reply.error.message), { code: reply.error.code, details: reply.error.details });
     }
     return reply.result;
   };
@@ -162,6 +161,52 @@ test('a remote file reports its transfers, and every read operation reports its 
   assert.ok(fetchedTotal > 0 && fetchedTotal <= bytes.length, 'operations account for what was fetched');
 });
 
+test('a read of hundreds of requests tells the page its totals once an interval, and the last of them before its reply', async t => {
+  // Every message is a task of the page's thread, and each `link` a write of what the browser keeps of a host: a
+  // matrix read from its first gene to its last ends tens of thousands of requests.
+  const genes = 400;
+  const perGene = 8;
+  const tree = annData({
+    X: sparse({
+      format: 'csc',
+      shape: [perGene, genes],
+      data: Float32Array.from({ length: genes * perGene }, (_, at) => at + 1),
+      indices: Int32Array.from({ length: genes * perGene }, (_, at) => at % perGene),
+      indptr: Int32Array.from({ length: genes + 1 }, (_, gene) => gene * perGene),
+      chunks: perGene,
+      // A chunk stored whole is a file of its own, asked for by itself.
+      compressed: true,
+    }),
+    obs: stringFrame(Array.from({ length: perGene }, (_, cell) => `c${cell}`)),
+    var: stringFrame(Array.from({ length: genes }, (_, gene) => `g${gene}`)),
+  });
+  const entries = zarrEntries(tree);
+  const metadata = Object.fromEntries([...entries].filter(([path]) => /(^|\/)\.z(group|array|attrs)$/.test(path))
+    .map(([path, content]) => [path, JSON.parse(new TextDecoder().decode(content))]));
+  entries.set('.zmetadata', new TextEncoder().encode(JSON.stringify({ metadata, zarr_consolidated_format: 1 })));
+  const files = new Map([...entries].map(([path, content]) => [`/cells.zarr/${path}`, content]));
+  let requests = 0;
+  t.mock.method(globalThis, 'fetch', async url => {
+    requests += 1;
+    const file = files.get(new URL(url).pathname);
+    return file === undefined ? new Response(null, { status: 404 }) : new Response(file, { status: 200 });
+  });
+  const events = [];
+  const call = handlerWith(events);
+  await call('open', { source: { url: 'https://example.org/cells.zarr/', name: 'cells.zarr' } });
+  const opened = { requests, posted: events.length };
+  // No interval ends while the read lasts, however long this machine takes for it: what is told is told for the reply.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  await call('getMatrixColumns', 'X', Array.from({ length: genes }, (_, gene) => gene));
+  const asked = requests - opened.requests;
+  assert.ok(asked >= 2 * genes, `each gene's values and cells are files of their own: ${asked} requests`);
+  const told = events.slice(opened.posted).filter(event => event.event === 'transfer');
+  const totals = told.filter(event => event.reads !== undefined);
+  const words = told.length - totals.length;
+  assert.ok(totals.length <= words + 1, `${totals.length} totals told for ${asked} requests: ahead of each of ${words} words of a wait, and of the reply`);
+  assert.equal(totals.at(-1).reads, requests, 'the totals told last count every request');
+});
+
 test('an activity\'s last change is posted even when nothing changes after it', t => {
   // A whole R file from a fast host arrives within one reporting interval and
   // is then parsed: the bytes that arrived are shown, not the 0 B of the
@@ -200,15 +245,15 @@ test('a file that is not HDF5, or is damaged, is explained', async () => {
   const call = handlerWith();
   await assert.rejects(
     call('open', { source: { file: new File([new TextEncoder().encode('not an hdf5 file at all')], 'x.h5ad') } }),
-    error => /not a valid HDF5 file, so it cannot be an AnnData \(\.h5ad\) file/.test(error.message) && error.details?.explained === true
+    error => error.code === 'file-not-hdf5' && error.details?.explained === true
   );
   await assert.rejects(
     call('open', { source: { file: new File([bytes.subarray(0, 4000)], 'cut.h5ad') } }),
-    error => /could not be read .*corrupted or truncated/s.test(error.message) && error.details?.explained === true
+    error => error.code === 'file-incomplete' && error.details?.explained === true
   );
   await assert.rejects(
     call('open', { source: { file: new File([], 'empty.h5ad') } }),
-    error => /empty/.test(error.message)
+    { code: 'file-empty' }
   );
 });
 
@@ -290,18 +335,6 @@ test('the read activity log keeps the open dataset\'s operations and describes t
   assert.equal(debugCalls[0][0].split('\n').length, 2);
   assert.match(debugCalls[0][0], /^\[cellucid:read\] 2 genes of X — /);
   log.clear();
-  log.record({ id: 3, kind: 'genes', label: '1 gene of X', status: 'done', requests: 1, bytesFetched: 4096, cacheHits: 0, chunks: 0, decodedBytes: 0, elapsedMs: 3, progress: null, detail: null });
-  log.record({ id: 1, kind: 'genes', label: '2 genes of X', status: 'done', requests: 3, bytesFetched: 4096, cacheHits: 1, chunks: 2, decodedBytes: 8192, elapsedMs: 12, progress: null, detail: null });
-  console.debug = () => {};
-  try {
-    // Reading the log acts on what it has taken in: both ended, so both are
-    // counted and neither is kept (an analysis ends thousands).
-    assert.deepEqual(log.totals(), { operations: 2, requests: 4, bytesFetched: 8192, decodedBytes: 8192 });
-    assert.equal(log.entries().length, 0);
-  } finally {
-    console.debug = original;
-  }
-  log.clear();
   const told = [];
   const listen = log.subscribe(activity => told.push(activity));
   log.record({ id: 1, kind: 'genes', label: '2 genes of X', status: 'running', requests: 1, bytesFetched: 100, cacheHits: 0, chunks: 0, decodedBytes: 0, elapsedMs: 5, progress: null, detail: null });
@@ -315,11 +348,46 @@ test('the read activity log keeps the open dataset\'s operations and describes t
     console.debug = original;
     listen();
   }
-  assert.equal(log.entries().length, 0, 'ended: counted, not kept');
-  assert.deepEqual(log.totals(), { operations: 1, requests: 3, bytesFetched: 4096, decodedBytes: 8192 });
+  assert.equal(log.entries().length, 0, 'ended: told, not kept');
   assert.match(describeReadActivity(told.at(-1)), /^2 genes of X — 4\.0 KB read, 3 requests, 1 from cache, 2 chunks decoded to 8\.0 KB, 12 ms \(done\)$/);
   log.clear();
-  assert.deepEqual(log.totals(), { operations: 0, requests: 0, bytesFetched: 0, decodedBytes: 0 });
+});
+
+test('a read that counts after its end is one read with one sum: in the opening\'s message, in a job\'s line and in the console', async t => {
+  const { getReadActivityLog } = await import('../assets/js/data/read-activity-log.js');
+  const { ReadActivity } = await import('../assets/js/formats/io/activity.js');
+  const { OpeningProgress } = await import('../assets/js/data/opening-progress.js');
+  const { TransferLog } = await import('../assets/js/data/transfer-log.js');
+  const { CancellableJob } = await import('../assets/js/app/jobs/cancellable-job.js');
+  const log = getReadActivityLog();
+  log.clear();
+  const said = { info: [], debug: [] };
+  for (const level of Object.keys(said)) t.mock.method(console, level, text => said[level].push(...text.split('\n')));
+  const opening = new OpeningProgress({ log, transfers: new TransferLog({ console: null }) });
+  opening.begin({ title: 'a.zarr' });
+  const job = new CancellableJob({ title: 'Marker genes', readKind: 'analysis', notifications: { startCancellable: () => 'n1', updateProgress() {}, dismiss() {}, complete() {} }, log, notifyAfterMs: Infinity });
+  // Two readers, each numbering its operations from 1: the opening's structure, and a read of the job's.
+  const doors = [log.reader(), log.reader()];
+  const reads = [
+    new ReadActivity({ kind: 'open', label: 'the structure of a.zarr', onUpdate: read => doors[0].record({ ...read.snapshot(), id: 1 }) }),
+    new ReadActivity({ kind: 'analysis', label: '2 genes of X', owner: job.id, onUpdate: read => doors[1].record({ ...read.snapshot(), id: 1 }) }),
+  ];
+  for (const read of reads) {
+    read.fetched(97_000, 3);
+    read.finish();
+  }
+  log.flush();
+  // What it had begun to read ahead arrives, in two parts.
+  for (const read of reads) for (const bytes of [2_000, 1_000]) {
+    read.fetched(bytes, 1);
+    log.flush();
+  }
+  assert.equal(opening.snapshot().bytes, 100_000);
+  assert.equal(job.readTotals().fetched, 100_000);
+  assert.deepEqual(said.info.filter(line => line.includes('a.zarr')).length, 1, 'said once that it is done');
+  assert.match(said.debug.at(-1), /2 genes of X — 98 KB read, 5 requests/, 'its whole count, where one looks for it');
+  job.cancel();
+  log.clear();
 });
 
 test('the decoded chunks a file\'s reads keep stay within the decoded-block share of memory: none where it leaves none', async t => {
@@ -498,7 +566,7 @@ test('genes in a few cells are read by cell through the worker and the adapter, 
     }
     assert.deepEqual(values, cells.map(cell => columns[gene][cell]));
   });
-  await assert.rejects(adapter.getGeneCellSubset([], cells), /at least one gene/);
+  await assert.rejects(adapter.getGeneCellSubset([], cells), { code: 'genes-none' });
 });
 
 test('opening another cell subset of the same file reads through the store already open: no structure read again', async t => {
@@ -549,6 +617,7 @@ test('another subsample of the same method and seed, opened in place, takes over
   // order), and their index is the 90's, cut.
   const call = handlerWith();
   const wide = await call('open', { source: { file }, cellSubset: request(90) });
+  assert.equal(wide.cellSubset.orderProven, true, 'the worker held their order to the cells, so the page does not');
   await call('getMatrixColumn', 'X', 1);
   await until(async () => (await call('geneReadPlan', 'X')).built === true, 'the index of the 90 is built');
   const lowered = await call('open', { source: { file }, cellSubset: request(30) });
@@ -602,17 +671,29 @@ test('a reader in a new worker fetches nothing another reader of the same file f
   });
 });
 
-test('a reader\'s channel to the page\'s byte range cache ends with it: no channel is left open', async t => {
+test('a reader of a host\'s files reaches the page\'s byte range cache over a channel that ends with it; one of this computer\'s never does', async t => {
+  const { inProcessByteRangeCache } = await import('./helpers/byte-range-cache-in-process.mjs');
   const { createInProcessAnnDataReaderWorker } = await import('./helpers/anndata-reader-in-process.mjs');
   const { AnnDataReaderClient, setAnnDataReaderWorkerFactory } = await import('../assets/js/data/anndata-reader-client.js');
-  const { pageByteRangeCache } = await import('../assets/js/data/byte-range-cache.js');
-  const channels = () => pageByteRangeCache().stats().channels;
+  const { fetch } = servingFixture();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = fetch;
   setAnnDataReaderWorkerFactory(() => createInProcessAnnDataReaderWorker());
-  t.after(() => setAnnDataReaderWorkerFactory(() => createInProcessAnnDataReaderWorker()));
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    setAnnDataReaderWorkerFactory(() => createInProcessAnnDataReaderWorker());
+  });
+  // The page's cache runs in its worker, which the first reader of a host's files starts.
+  const channels = () => inProcessByteRangeCache()?.stats().channels ?? 0;
   const before = channels();
+  const local = new AnnDataReaderClient();
+  await local.open({ file: new File([bytes], 'x.h5ad') });
+  assert.equal(channels(), before, 'nothing of a file of this computer is kept there');
+  local.close();
+  const file = { url: 'https://example.org/x.h5ad', size: bytes.length, name: 'x.h5ad', identity: { kind: 'remote', key: 'x', version: '"v1"' } };
   for (let i = 0; i < 3; i++) {
     const client = new AnnDataReaderClient();
-    await client.open({ file: new File([bytes], 'x.h5ad') });
+    await client.open({ file });
     assert.equal(channels(), before + 1, 'an open reader holds its channel');
     client.close();
     // The channel stays open while the reader leaves, for the ranges it was

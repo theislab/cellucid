@@ -387,7 +387,8 @@ export const ABSTRACTION_PARTS = Object.freeze({
   /**
    * @param {{readPaga: (key: string, options: Object) => Promise<Object|null>}} adapter
    * @param {string} key
-   * @param {{modality: string|null, signal: AbortSignal|null}} options
+   * @param {{modality: string|null, grouping?: ReadonlyArray<string>|null, signal: AbortSignal|null}} options - `grouping`: the
+   *   categories its groups are, where they are a field of the person's own and no column of the dataset
    */
   read: (adapter, key, options) => adapter.readPaga(key, options),
   decode: pagaRecord,

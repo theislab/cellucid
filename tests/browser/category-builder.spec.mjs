@@ -43,7 +43,7 @@ function previewRows(page) {
   return page.locator('#cat-builder-panel .preview-category').evaluateAll(rows => rows.map(row => ({
     label: row.querySelector('.preview-label').textContent,
     count: row.querySelector('.preview-count').textContent,
-    color: getComputedStyle(row.querySelector('.preview-swatch')).getPropertyValue('--preview-swatch-color').trim(),
+    color: getComputedStyle(row.querySelector('.group-swatch')).backgroundColor,
   })));
 }
 

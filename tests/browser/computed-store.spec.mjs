@@ -44,15 +44,17 @@ function collectBrowserErrors(page) {
 async function startStore(page) {
   await page.evaluate(() => {
     const source = `
-      const [{ createComputedStore }, { sendArray }, { specOfRead }] = await Promise.all([
+      const [{ createComputedStore }, { sendArray }, { specOfRead }, { readsStream }] = await Promise.all([
         import('${location.origin}/assets/js/data/kept/computed-store.js'),
         import('${location.origin}/assets/js/numerics/engine/handoff.js'),
         import('${location.origin}/assets/js/data/kept/computed-format.js'),
+        import('${location.origin}/tests/helpers/stream-reading.mjs'),
       ]);
       const store = createComputedStore({
         identity: { kind: 'file', name: 'computed-store-spec.h5ad', size: 77, lastModified: 9 },
         opening: 'spec', about: { name: 'computed-store-spec.h5ad', host: null },
       });
+      const CODE = 'spec:' + '0'.repeat(16);
       const ROWS = 200000;
       const coordinates = () => Float32Array.from({ length: ROWS * 2 }, (_, i) => Math.sin(i));
       const clusters = () => Int32Array.from({ length: ROWS }, (_, i) => (i % 8) - 1);
@@ -60,7 +62,7 @@ async function startStore(page) {
       let write = null;
       const runs = {
         async claim(id) {
-          const claim = await store.claim(id);
+          const claim = await store.claim(id, CODE);
           write = claim.write ?? null;
           return claim.record === undefined ? { write: true } : { record: claim.record };
         },
@@ -97,21 +99,11 @@ async function startStore(page) {
           const sent = sendArray(port1, values, { row: 1000 });
           const kept = await store.spill({ type: 'f32', length: values.length, row: 1000, port: port2 });
           await sent;
-          // Read back as a stream reads it, 700 rows a block, twice, every block in a slot of its own.
+          // Read back as a gang reads a stream of it, 700 rows a block, twice.
           const blockRows = 700;
-          const blocks = Math.ceil(rows / blockRows);
-          const cut = { integers: { blocks, rows, row: 1000, blockRows }, plan: {} };
-          const wire = {
-            id: 'spec', name: 'R', slots: 2 * blocks, blocks: 2 * blocks, head: 'RHead', to: 1, shares: null, form: null,
-            parts: { RHead: { type: 'i32', length: 4 }, RRows: { type: 'f32', length: blockRows * 1000 } },
-          };
-          const read = [new Float32Array(values.length), new Float32Array(values.length)];
-          await store.streamSpill(kept.spill, {
-            cut, wire,
-            post: message => {
-              if (message.whole !== true) read[Math.floor(message.block / blocks)].set(message.values, (message.block % blocks) * blockRows * 1000 + message.offset);
-            },
-          });
+          const cut = { integers: { blocks: Math.ceil(rows / blockRows), rows, row: 1000, blockRows }, plan: {} };
+          const { wire, post, read } = readsStream({ id: 'spec', rows, row: 1000, blockRows, traversals: 2, landed: block => store.spillStreamLanded('spec', block) });
+          await store.streamSpill(kept.spill, { cut, wire, post });
           return { spill: kept.spill, bytes: kept.bytes, same: read.every(traversal => same(traversal, values)) };
         },
         dropSpill: id => store.dropSpill(id),
@@ -201,7 +193,7 @@ test.describe('in a window whose storage lasts', () => {
     expect(record.memory).toBeUndefined();
     expect(record.persist).toBe(true);
     // One file: the embedding's megabytes and the codes, each at its own width.
-    expect(await computedFiles(page)).toEqual([`${RESULT.slice(0, 32)}.bin`]);
+    expect(await computedFiles(page)).toEqual([record.path.split('/').at(-1)]);
     expect(record.elements.map(element => element.about.dtype)).toEqual(['<f4', '|i1']);
     const written = await page.evaluate(id => window.computed('read', id), RESULT);
     expect(written).toEqual({ embedding: true, codes: true, codesBytes: 1, whole: true, digests: record.elements.map(element => element.digest) });
@@ -244,7 +236,7 @@ test.describe('in a window whose storage lasts', () => {
     const record = await page.evaluate(() => window.computed('finish'));
     const answered = await other.evaluate(() => window.claiming);
     expect(answered.record.elements).toEqual(record.elements);
-    expect(await computedFiles(page)).toEqual([`${RESULT.slice(0, 32)}.bin`]);
+    expect(await computedFiles(page)).toEqual([record.path.split('/').at(-1)]);
 
     // Both read the one file, the writer still holding it.
     const digests = record.elements.map(element => element.digest);

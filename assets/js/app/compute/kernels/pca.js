@@ -31,13 +31,20 @@
  * - `ended`: a matrix read as counts that held a value that is not one,
  *   or one read as stored that held a value that is not finite.
  *
+ * What any method that computes components says of them is said here once,
+ * and ComBat's kernel reads it (`combat.js`): the values Automatic reads
+ * (`componentValues`), the elements a decomposition writes
+ * (`decompositionOf`) and its numbers (`componentNumbers`).
+ *
  * @module app/compute/kernels/pca
  */
 
 import { exampleCounts } from '../../../numerics/pass/blocks.js';
 import { MATRIX_TOTALS } from '../../../numerics/programs/matrix-totals.js';
 import { PCA_KRYLOV, krylovSizes } from '../../../numerics/programs/pca-krylov.js';
-import { notCountsOf } from './counts.js';
+import { totalsMade, totalsRecipe, totalsStep } from './cell-totals.js';
+import { targetSumOf } from './facts/cell-totals.js';
+import { estimatedOf, notCountsOf } from './counts.js';
 import { KernelRefusal } from '../../../numerics/refusal.js';
 
 /** The values PCA computes from, by the choice a recipe records. */
@@ -47,8 +54,7 @@ const STORED = 'stored';
 
 /** The steps of a run, by whether the cells' totals are summed first. */
 const stepsOf = resolved => {
-  const { values, totals } = resolved.params;
-  const summed = values === PEARSON || (values === LOG1P && totals.source === 'summed');
+  const summed = totalsMade(resolved.params.totals);
   return { summed, pca: summed ? 1 : 0 };
 };
 
@@ -85,6 +91,83 @@ export function elbowOf(ratio) {
   return best + 1;
 }
 
+/**
+ * The values components are computed from, Automatic resolved (log1p on counts, else as stored), or a refusal: values
+ * made from counts on a matrix that holds none, and cells or genes too few to have a component (`krylovSizes` takes one
+ * fewer than each).
+ *
+ * @param {string} asked - The option's
+ * @param {{cells: number, genesSelected: number, expression: {holdsCounts: boolean|null}}} shape
+ * @returns {string}
+ */
+export function componentValues(asked, { cells, genesSelected, expression: { holdsCounts } }) {
+  const values = asked === 'auto' ? (holdsCounts === true ? LOG1P : STORED) : asked;
+  if (values !== STORED && holdsCounts === false) throw new KernelRefusal('needs-counts', { values });
+  if (genesSelected === 0) throw new KernelRefusal('no-genes');
+  if (cells < 2 || genesSelected < 2) throw new KernelRefusal('too-small', { cells, genes: genesSelected });
+  return values;
+}
+
+/**
+ * A number a selected gene (`positions`) at its var position, rounded to float32 once; a gene outside the selection has
+ * none (NaN).
+ *
+ * @param {ArrayLike<number>} values
+ * @param {Int32Array} positions
+ * @param {number} genes - The axis's
+ */
+function onAxis(values, positions, genes) {
+  const out = new Float32Array(genes).fill(NaN);
+  for (let g = 0; g < positions.length; g++) out[positions[g]] = values[g];
+  return out;
+}
+
+/**
+ * What a decomposition writes, as scanpy writes it: the scores; each selected gene's loadings at its var position,
+ * rounded to float32 once, 0 for a gene outside the selection; the record, with the centre and the divisors the values
+ * were read with where there are any.
+ *
+ * @param {{k: number, shape: {cells: number, expression: {genes: number}}, scores: Float32Array, positions: Int32Array,
+ *   read: Record<string, Float64Array>, inputs: Record<string, {key: string|null}>, params: Object}} made - `params`: what
+ *   the record says of the recipe beside the selection and the layer read
+ */
+export function decompositionOf({ k, shape, scores, positions, read, inputs, params }) {
+  const genes = shape.expression.genes;
+  const loadings = new Float32Array(genes * k);
+  for (let g = 0; g < positions.length; g++) loadings.set(read.loadings.subarray(g * k, (g + 1) * k), positions[g] * k);
+  const mask = inputs.mask.key;
+  const recorded = { ...params, use_highly_variable: mask === 'highly_variable', mask_var: mask };
+  // scanpy records the layer it read; a matrix of the dataset's own (X, raw.X) names none.
+  if (inputs.matrix.key !== null) recorded.layer = inputs.matrix.key;
+  const record = { params: recorded, variance: Float32Array.from(read.variance), variance_ratio: Float32Array.from(read.ratio) };
+  if (read.means !== undefined) record.mean = onAxis(read.means, positions, genes);
+  if (read.stds !== undefined) record.std = onAxis(read.stds, positions, genes);
+  return { latent: { array: { values: scores, shape: [shape.cells, k] } }, loadings: { array: { values: loadings, shape: [genes, k] } }, record };
+}
+
+/**
+ * The numbers of a decomposition: the components, the rank, the variance explained, the elbow.
+ *
+ * @param {Record<string, number>} summary - `pca-krylov`'s
+ * @param {ArrayLike<number>} varianceRatio
+ */
+export function componentNumbers(summary, varianceRatio) {
+  const ratio = Array.from(varianceRatio);
+  let explained = 0;
+  for (const share of ratio) explained += share;
+  return {
+    cells: summary.cells - summary.noTotal,
+    genes: summary.genes,
+    components: summary.components,
+    rank: summary.rank,
+    explained,
+    first: ratio[0],
+    elbow: elbowOf(ratio),
+    left_out: summary.noTotal,
+    variance_ratio: ratio,
+  };
+}
+
 export const PCA_KERNEL = Object.freeze({
   programs: Object.freeze([MATRIX_TOTALS, PCA_KRYLOV]),
 
@@ -98,20 +181,13 @@ export const PCA_KERNEL = Object.freeze({
    * @returns {{params: Object, seed: number, columns: {}}}
    */
   resolve(params, shape) {
-    const { holdsCounts } = shape.expression;
-    const values = params.values === 'auto' ? (holdsCounts === true ? LOG1P : STORED) : params.values;
-    if (values !== STORED && holdsCounts === false) throw new KernelRefusal('needs-counts', { values });
-    if (shape.genesSelected === 0) throw new KernelRefusal('no-genes');
-    // A component is of at least two cells and two genes (`krylovSizes` takes one fewer than each).
-    if (shape.cells < 2 || shape.genesSelected < 2) throw new KernelRefusal('too-small', { cells: shape.cells, genes: shape.genesSelected });
+    const values = componentValues(params.values, shape);
     const { k, l, q } = krylovSizes({ components: params.n_comps, cells: shape.cells, genes: shape.genesSelected });
     const said = { values, n_comps: k, zero_center: params.zero_center, scale: params.scale, krylov: q, block: l };
-    if (values === LOG1P) {
-      const { source } = shape.totals;
-      Object.assign(said, { target_sum: shape.target_sum, totals: source === 'stored' ? { source, key: shape.totals.key } : { source } });
-    }
+    if (values === LOG1P) Object.assign(said, totalsRecipe(shape));
     // Pearson residuals are of each cell's total over every gene, always summed, clipped at √n unless told.
     if (values === PEARSON) Object.assign(said, { totals: { source: 'summed' }, theta: params.theta, clip: params.clip ?? Math.sqrt(shape.cells) });
+    if (values !== STORED) Object.assign(said, estimatedOf(shape.expression));
     return { params: said, seed: params.random_state, columns: {} };
   },
 
@@ -126,11 +202,9 @@ export const PCA_KERNEL = Object.freeze({
     const G = shape.genesSelected;
     const pearson = values === PEARSON;
     const steps = [];
-    if (summed) {
-      steps.push({ program: MATRIX_TOTALS, params: {}, inputLengths: { genes: pearson ? G : 0 }, links: {}, streams: { X: { matrix: 'matrix', order: 'scopeRow' } } });
-    }
-    const params = { values, k, l, q, seed: resolved.seed, zeroCenter: zero_center, scale };
-    if (values === LOG1P) params.targetSum = resolved.params.target_sum;
+    if (summed) steps.push(totalsStep(resolved.params.totals, pearson ? G : 0));
+    const params = { values, k, l, q, seed: resolved.seed, zeroCenter: zero_center, scale, estimated: resolved.params.estimated === true };
+    if (values === LOG1P) params.targetSum = targetSumOf(resolved.params);
     if (pearson) Object.assign(params, { theta: resolved.params.theta, clip: resolved.params.clip });
     const links = {};
     const inputLengths = { genes: G };
@@ -173,52 +247,17 @@ export const PCA_KERNEL = Object.freeze({
    *   arrays: Record<string, Record<string, any>>, read: Record<string, Float64Array>, filled: Record<string, Record<string, any>>}} made
    */
   elements({ resolved, shape, inputs, arrays, read, filled }) {
-    const k = resolved.params.n_comps;
-    const genes = shape.expression.genes;
-    const positions = /** @type {Int32Array} */ (filled.mask.positions);
-    // Each selected gene's loadings at its var position, rounded to float32 once; a gene outside the selection is 0.
-    const loadings = new Float32Array(genes * k);
-    for (let g = 0; g < positions.length; g++) loadings.set(read.loadings.subarray(g * k, (g + 1) * k), positions[g] * k);
-    const mask = inputs.mask.key;
-    const params = { zero_center: resolved.params.zero_center, use_highly_variable: mask === 'highly_variable', mask_var: mask };
-    // scanpy records the layer it read; a matrix of the dataset's own (X, raw.X) names none.
-    if (inputs.matrix.key !== null) params.layer = inputs.matrix.key;
-    const record = { params, variance: Float32Array.from(read.variance), variance_ratio: Float32Array.from(read.ratio) };
-    // Each selected gene's centre and divisor at its var position, rounded to float32 once; a gene outside the selection
-    // has none (NaN).
-    const onAxis = values => {
-      const out = new Float32Array(genes).fill(NaN);
-      for (let g = 0; g < positions.length; g++) out[positions[g]] = values[g];
-      return out;
-    };
-    if (read.means !== undefined) record.mean = onAxis(read.means);
-    if (read.stds !== undefined) record.std = onAxis(read.stds);
-    return {
-      latent: { array: { values: arrays.latent.values, shape: [shape.cells, k] } },
-      loadings: { array: { values: loadings, shape: [genes, k] } },
-      record: { value: record },
-    };
+    const { latent, loadings, record } = decompositionOf({
+      k: resolved.params.n_comps, shape, scores: arrays.latent.values, positions: filled.mask.positions, read, inputs, params: { zero_center: resolved.params.zero_center },
+    });
+    return { latent, loadings, record: { value: record } };
   },
 
   /**
    * @param {{resolved: {params: Object}, summaries: Array<Record<string, number>>, read: Record<string, Float64Array>}} made
    */
-  summary({ summaries, read }) {
-    const pca = summaries[summaries.length - 1];
-    const ratio = Array.from(read.ratio);
-    let explained = 0;
-    for (const share of ratio) explained += share;
-    return {
-      cells: pca.cells - pca.noTotal,
-      genes: pca.genes,
-      components: pca.components,
-      rank: pca.rank,
-      explained,
-      first: ratio[0],
-      elbow: elbowOf(ratio),
-      left_out: pca.noTotal,
-      variance_ratio: ratio,
-    };
+  summary({ resolved: { params }, summaries, read }) {
+    return { ...componentNumbers(summaries[summaries.length - 1], read.ratio), ...(params.values === PEARSON && params.estimated === true ? { estimated: true } : {}) };
   },
 
   /**
@@ -227,8 +266,7 @@ export const PCA_KERNEL = Object.freeze({
    * @param {{resolved: {params: Object}, summaries: Array<Record<string, number>>, filled: Record<string, Record<string, any>>}} made
    */
   ended({ resolved, summaries, filled }) {
-    const { nonFinite, negative, nonInteger } = summaries[summaries.length - 1];
-    return notCountsOf({ nonFinite, negative, nonInteger }, filled.matrix?.['matrix@mask'], resolved.params.values !== STORED);
+    return notCountsOf(summaries[stepsOf(resolved).pca], filled.matrix?.['matrix@mask'], resolved.params.values !== STORED, resolved.params.estimated);
   },
 
   examples: Object.freeze([

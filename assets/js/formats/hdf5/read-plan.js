@@ -37,8 +37,10 @@ import { SharedWork, onAbort, abortReason, throwIfAborted } from '../../utils/ab
 import { Hdf5FormatError, Hdf5UnsupportedError } from './errors.js';
 import { copyRowsByRuns, rowCopyRuns, rowRunBands, selectionSize } from '../store.js';
 import { CHUNK_GROUP_BYTES } from './context.js';
-import { formatCountOf } from '../../utils/format-units.js';
-import { allocateTypedArray } from '../../utils/large-arrays.js';
+import { formatBytes, formatCountOf } from '../../utils/format-units.js';
+import { allocateTypedArray, refusedForSize } from '../../utils/large-arrays.js';
+import { ContractError } from '../../utils/errors.js';
+import { cStrides } from '../zarr/chunks.js';
 
 /**
  * Stored bytes of neighboring chunks decoded as one group: a group's fetched
@@ -47,17 +49,6 @@ import { allocateTypedArray } from '../../utils/large-arrays.js';
  * Chunks are grouped within the link's merge gap, as measured.
  */
 const GROUP_BYTES = shaping => Math.min(shaping.maxRequestBytes, CHUNK_GROUP_BYTES);
-
-/** Row-major strides (in elements) of `shape`. */
-function stridesOf(shape) {
-  const strides = new Array(shape.length);
-  let stride = 1;
-  for (let d = shape.length - 1; d >= 0; d--) {
-    strides[d] = stride;
-    stride *= shape[d];
-  }
-  return strides;
-}
 
 /**
  * Copy the part of a block (`source`, of `blockShape` elements starting at
@@ -89,8 +80,8 @@ function copyIntersection(source, blockStart, blockShape, target, selection, ele
     if (hi[d] <= lo[d]) return;
   }
   const selectionShape = selection.map(([start, stop]) => stop - start);
-  const sourceStrides = stridesOf(blockShape);
-  const targetStrides = stridesOf(selectionShape);
+  const sourceStrides = cStrides(blockShape);
+  const targetStrides = cStrides(selectionShape);
   // Trailing dimensions covered whole by both the block and the selection
   // join the innermost run.
   let inner = rank - 1;
@@ -285,13 +276,13 @@ export class DatasetReader {
     if (this.table === null || this.table.abandoned) {
       const layout = this.layout;
       const chunkBytes = layout.chunkDims.reduce((a, b) => a * b, 1) * layout.elementSize;
-      const table = new SharedWork(tableSignal => loadChunkTable(this.file.withActivity(activity), {
+      const table = new SharedWork(tableSignal => this.file.decoded(activity, anew => loadChunkTable(anew ?? this.file.withActivity(activity), {
         dims: this.shape,
         maxDims: this.info.space.maxDims,
         layout,
         filtered: this.filters.length > 0,
         chunkBytes,
-      }, tableSignal));
+      }, tableSignal)));
       this.table = table;
       table.promise.catch(() => {
         if (this.table === table) this.table = null;
@@ -348,7 +339,7 @@ export class DatasetReader {
     const shape = this.shape;
     const rank = shape.length;
     const size = this.elementSize;
-    const strides = stridesOf(shape);
+    const strides = cStrides(shape);
     // Axis of the innermost run: everything after it is selected whole.
     let axis = Math.max(0, rank - 1);
     while (axis > 0 && selection[axis][0] === 0 && selection[axis][1] === shape[axis]) axis--;
@@ -425,7 +416,7 @@ export class DatasetReader {
     if (table.cover) {
       // A chunk index read as it is needed: the entries of these chunks first.
       const number = coords => coords.reduce((linear, c, d) => linear * grid[d] + c, 0);
-      await table.cover(number(first), number(last), this.file.withActivity(activity), signal);
+      await this.file.decoded(activity, anew => table.cover(number(first), number(last), anew ?? this.file.withActivity(activity), signal));
     }
     const chunks = [];
     let missing = false;
@@ -509,7 +500,7 @@ export class DatasetReader {
   async readRows(runs, total, tail, { signal = null, activity = null } = {}) {
     this.requireReadable();
     throwIfAborted(signal);
-    if (this.layout.class !== 'chunked') throw new TypeError(`${this.label} is not stored in chunks; its rows are read by read().`);
+    if (this.layout.class !== 'chunked') throw new ContractError('hdf5-chunk-rows-contiguous', `${this.label} is not stored in chunks; its rows are read by read().`);
     const size = this.elementSize;
     const rowBytes = tail.reduce((product, [start, stop]) => product * (stop - start), size);
     const target = allocateTypedArray(Uint8Array, total * rowBytes, this.label);
@@ -531,8 +522,8 @@ export class DatasetReader {
     if (chunks.length === 0) return target;
     // Rows are copied a word at a time where the elements are whole words and the chunk's bytes start at one.
     const words = size % 4 === 0 ? new Uint32Array(target.buffer, target.byteOffset, target.byteLength / 4) : null;
-    const chunkStrides = stridesOf(chunkDims);
-    const tailStrides = stridesOf([total, ...tail.map(([start, stop]) => stop - start)]);
+    const chunkStrides = cStrides(chunkDims);
+    const tailStrides = cStrides([total, ...tail.map(([start, stop]) => stop - start)]);
     await this.placeChunks(chunks, {
       place: (chunk, bytes) => {
         const { pieces, at } = byBand.get(chunk.coords[0]);
@@ -781,10 +772,56 @@ export class DatasetReader {
     return slots.acquire(1, () => counts.activity?.background === true)
       .then(release => {
         giveBack = release;
-        return this.unfilterChunk(chunk, stored, chunkBytes, signal, counts.activity);
+        return this.file.decoded(counts.activity, async anew => this.unfilterChunk(chunk,
+          anew === null ? stored : await anew.data(chunk.address, chunk.size, `Chunk [${chunk.coords.join(', ')}] of ${this.label}`, signal),
+          chunkBytes, signal, counts.activity));
       })
       .finally(() => giveBack())
       .then(decoded => this.keepChunk(chunk, decoded, chunkBytes, counts));
+  }
+
+  /** The filters not applied to one chunk: bit `i` set, filter `i` was not. */
+  maskOf(chunk) {
+    const { flags, chunkDims } = this.layout;
+    // Partial edge chunks may be stored unfiltered (layout flag bit 0).
+    return flags & 1 && chunk.coords.some((c, d) => (c + 1) * chunkDims[d] > this.shape[d]) ? 0xffffffff : chunk.mask;
+  }
+
+  /**
+   * Where the array's rows lie in the file, for whoever reads them as one
+   * stream instead of a chunk at a time (`data/anndata/transcode/
+   * large-chunks.js`): each band of rows along the first dimension that is
+   * one chunk, in order. `stored`: the chunk's bytes in the file (`offset`
+   * from its start) and the filters applied to it, in the order they were;
+   * null for a chunk never written. Null for an array stored otherwise: in
+   * one piece, or in chunks that cut its later dimensions.
+   *
+   * @param {{signal?: AbortSignal|null, activity?: Object|null}} [options]
+   * @returns {Promise<Array<{rows: [number, number], chunkRows: number,
+   *   stored: {offset: number, length: number, filters: Array<{name: string, clientData: number[]}>}|null}>|null>}
+   */
+  async chunkBands({ signal = null, activity = null } = {}) {
+    this.requireReadable();
+    if (this.layout.class !== 'chunked' || this.shape.length === 0) return null;
+    const [chunkRows, ...across] = this.layout.chunkDims;
+    if (across.some((extent, d) => extent !== this.shape[d + 1])) return null;
+    const { chunks } = await this.chunksFor(this.shape.map(extent => [0, extent]), signal, activity);
+    const byBand = new Map(chunks.map(chunk => [chunk.coords[0], chunk]));
+    const bands = [];
+    for (let start = 0, band = 0; start < this.shape[0]; start += chunkRows, band++) {
+      const chunk = byBand.get(band);
+      let stored = null;
+      if (chunk !== undefined) {
+        const mask = this.maskOf(chunk);
+        stored = {
+          offset: this.file.requireRange(chunk.address, chunk.size, `Chunk [${chunk.coords.join(', ')}] of ${this.label}`),
+          length: chunk.size,
+          filters: this.filters.filter((_, i) => !(mask & (1 << i))).map(filter => ({ name: filterName(filter), clientData: filter.clientData })),
+        };
+      }
+      bands.push({ rows: [start, Math.min(start + chunkRows, this.shape[0])], chunkRows, stored });
+    }
+    return bands;
   }
 
   /**
@@ -792,11 +829,7 @@ export class DatasetReader {
    * enough (`io/decode-pool.js`), for the read `activity` (null: none).
    */
   async unfilterChunk(chunk, stored, chunkBytes, signal = null, activity = null) {
-    const layout = this.layout;
-    const chunkDims = layout.chunkDims;
-    let mask = chunk.mask;
-    // Partial edge chunks may be stored unfiltered (layout flag bit 0).
-    if (layout.flags & 1 && chunk.coords.some((c, d) => (c + 1) * chunkDims[d] > this.shape[d])) mask = 0xffffffff;
+    const mask = this.maskOf(chunk);
     for (const filter of unsupportedFilters(this.filters)) {
       if (!(mask & (1 << this.filters.indexOf(filter)))) {
         throw new Hdf5UnsupportedError(`filter:${filterName(filter)}`,
@@ -814,12 +847,16 @@ export class DatasetReader {
       activity,
       revive: reviveHdf5Error,
       inThread: () => unfilter(stored, this.filters, mask, chunkBytes, label),
+    }).catch(error => {
+      if (!refusedForSize(error, chunkBytes)) throw error;
+      throw new Hdf5UnsupportedError('chunk-size',
+        `${this.label} is stored in chunks of ${formatBytes(chunkBytes)}, more than this browser holds in one piece.`, { cause: error });
     });
   }
 
   keepChunk(chunk, decoded, chunkBytes, counts) {
     if (decoded.length !== chunkBytes) {
-      throw new Hdf5FormatError(`Chunk [${chunk.coords.join(', ')}] of ${this.label} holds ${formatCountOf(decoded.length, 'byte')}, not the ${chunkBytes} of a chunk.`);
+      throw new Hdf5FormatError('hdf5-chunk-size', `Chunk [${chunk.coords.join(', ')}] of ${this.label} holds ${formatCountOf(decoded.length, 'byte')}, not the ${chunkBytes} of a chunk.`);
     }
     counts.chunks++;
     counts.bytes += decoded.length;
@@ -839,11 +876,13 @@ export class DatasetReader {
    * their stored bytes are kept in this browser or cached by the file's
    * byte reader (`storedBytes` `toFetch`, after the index leaves held are
    * read). A predicate, false for a band any chunk of which is not known to
-   * be held; null for an array not stored in chunks. No request.
+   * be held; null for an array not stored in chunks. With `memory`, a chunk
+   * this page's memory holds as an earlier read fetched it counts too
+   * (`io/range-cache.js` `inMemory`). No request.
    *
    * @returns {Promise<((band: number) => boolean)|null>}
    */
-  async heldChunkBands({ signal = null, activity = null } = {}) {
+  async heldChunkBands({ signal = null, activity = null, memory = false } = {}) {
     this.requireReadable();
     const reader = this.file.reader;
     if (this.layout.class !== 'chunked' || typeof reader?.bytesToFetch !== 'function') return null;
@@ -859,7 +898,8 @@ export class DatasetReader {
           if (table.covered === undefined || table.covered(linear, linear)) continue;
           return false;
         }
-        if (reader.bytesToFetch(table.address[slot], table.address[slot] + table.size[slot]) !== 0) return false;
+        const [start, end] = [table.address[slot], table.address[slot] + table.size[slot]];
+        if (reader.bytesToFetch(start, end) !== 0 && !(memory && reader.source?.inMemory?.(start, end) === true)) return false;
       }
       return true;
     };

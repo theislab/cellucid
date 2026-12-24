@@ -155,7 +155,31 @@ test.describe('on a phone', () => {
     await openDataset(page);
     await page.locator('#sidebar-toggle').tap();
     await expect(page.locator('#sidebar')).toHaveClass(/\bhidden\b/);
-    await turnOnSelectModeFromBar(page);
+
+    await test.step('the phone turned and turned back: the chat\'s button and the bar never lie on each other', async () => {
+      const foot = () => page.evaluate(() => {
+        const dock = document.querySelector('.agent-dock');
+        const reserved = name => parseFloat(dock.style.getPropertyValue(name));
+        const above = element => Math.ceil(innerHeight - element.getBoundingClientRect().top);
+        return {
+          apart: document.querySelector('.select-bar-card').getBoundingClientRect().top
+            >= document.querySelector('#agent-chat-toggle').getBoundingClientRect().bottom,
+          bar: reserved('--select-bar-block-size') - above(document.querySelector('.select-bar-card')),
+          dock: reserved('--agent-dock-block-size') - above(dock),
+        };
+      });
+      const told = { apart: true, bar: 0, dock: 0 };
+      await expect.poll(foot).toEqual(told);
+      await page.setViewportSize({ width: 844, height: 390 });
+      await expect.poll(foot).toEqual(told);
+      // On its side the panel stands beside the plot; upright again it is closed, as it was left.
+      await expect(page.locator('#sidebar')).not.toHaveClass(/\bhidden\b/);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(page.locator('#sidebar')).toHaveClass(/\bhidden\b/);
+      await expect.poll(foot).toEqual(told);
+      await turnOnSelectModeFromBar(page);
+      await expect.poll(foot, 'the bar grown under the chat\'s button').toEqual(told);
+    });
 
     await test.step('a finger on the bar never reaches the plot', async () => {
       const card = await page.locator('.select-bar-card').boundingBox();
@@ -266,7 +290,7 @@ test.describe('on a phone', () => {
       const bar = page.locator('#select-bar');
       const barSwitch = page.locator('#select-bar-mode');
       await expect(page.locator('#select-bar-hint'))
-        .toHaveText('Annotation: tap or click a cell to select its group.');
+        .toHaveText('Same category: tap or click a cell to select its group.');
       await expect(page.locator('#select-bar-combine')).toBeVisible();
 
       // A tap selects; the bar says how much and offers the tool's own steps.

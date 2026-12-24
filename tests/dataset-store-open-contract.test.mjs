@@ -47,12 +47,13 @@ test('a file neither its name nor its bytes place is refused, naming what Celluc
   await assert.rejects(
     openDatasetStore({ source: { file: new File(['plain text'], 'notes.txt') } }, OPTIONS),
     error => {
+      assert.equal(error.code, 'file-name-bytes-disagree');
       assert.equal(error.details?.explained, true);
       for (const format of INPUT_FORMATS) assert.ok(error.message.includes(format.label), format.label);
       return true;
     }
   );
-  await assert.rejects(openDatasetStore({ source: {} }, OPTIONS), /A dataset source is a file \{file\}/);
+  await assert.rejects(openDatasetStore({ source: {} }, OPTIONS), { code: 'dataset-source' });
 });
 
 test('a remote file without a head is placed by its name, without a request', async t => {
@@ -65,7 +66,7 @@ test('a remote file without a head is placed by its name, without a request', as
   t.after(() => { globalThis.fetch = original; });
   await assert.rejects(
     openDatasetStore({ source: { file: { url: 'https://example.org/a.txt', size: 10, name: 'a.txt' } } }, OPTIONS),
-    /not a file Cellucid opens/
+    { code: 'file-name-bytes-disagree' }
   );
   assert.equal(fetches, 0, 'placing a file by its name reads nothing');
 });
@@ -106,18 +107,18 @@ test('a layout view presents a root it recognises; any other root is the contain
   const unmarked = viewGroup({ path: '/', attrs: {}, children: new Map() });
   await assert.rejects(
     presentStore(unmarked, { container: 'hdf5', layout: 'file', name: 'x.h5ad' }, { formats, views }),
-    error => error.details?.explained === true && /^x\.h5ad is an HDF5 file, but not in any format Cellucid reads from one \(Test view, AnnData \(\.h5ad\)/.test(error.message)
+    error => error.code === 'file-container-no-format' && error.details?.explained === true
   );
   // A view's refusal is explained as the format it presents, whatever the name.
-  const refusing = { loom: { ...views['test-view'], recognize: () => true, view: () => { throw new AnnDataFormatError('its part is missing'); } } };
+  const refusing = { loom: { ...views['test-view'], recognize: () => true, view: () => { throw new AnnDataFormatError('anndata-loom-matrix', 'its part is missing'); } } };
   await assert.rejects(
     presentStore(real, { container: 'hdf5', layout: 'file', name: 'x.h5' }, { views: refusing }),
-    error => error.details?.explained === true && /^This Loom \(\.loom\) file is not laid out as its format requires: its part is missing\./.test(error.message)
+    error => error.code === 'file-breaks-format' && error.details?.explained === true && error.cause?.code === 'anndata-loom-matrix'
   );
 
   const leaky = { ...views, 'test-view': { ...views['test-view'], view: () => viewGroup({ path: '/', attrs: {}, children: new Map() }) } };
   await assert.rejects(
     presentStore(real, { container: 'hdf5', layout: 'file', name: 'x.tv' }, { formats, views: leaky }),
-    /must close the store it presents/
+    { code: 'anndata-layout-close' }
   );
 });

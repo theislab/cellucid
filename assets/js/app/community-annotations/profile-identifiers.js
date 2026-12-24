@@ -21,13 +21,14 @@ import {
   isExactLinkedInHandle,
   isExactOrcidId,
 } from './wire-contract.js';
+import { ContractError } from '../../utils/errors.js';
 
 const WHITESPACE = new RegExp(ANNOTATION_WHITESPACE_CLASS);
 
 export function assertExactOrcidId(value, { allowEmpty = false } = {}) {
   if (allowEmpty && value === '') return '';
   if (!isExactOrcidId(value)) {
-    throw new Error('ORCID must be an exact checksum-valid iD such as 0000-0002-1825-0097');
+    throw Object.assign(new Error('ORCID must be an exact checksum-valid iD such as 0000-0002-1825-0097'), { code: 'annotation-orcid' });
   }
   return value;
 }
@@ -35,7 +36,7 @@ export function assertExactOrcidId(value, { allowEmpty = false } = {}) {
 export function assertExactLinkedInHandle(value, { allowEmpty = false } = {}) {
   if (allowEmpty && value === '') return '';
   if (!isExactLinkedInHandle(value)) {
-    throw new Error('LinkedIn must be an exact lowercase handle without @ or a URL');
+    throw Object.assign(new Error('LinkedIn must be an exact lowercase handle without @ or a URL'), { code: 'annotation-linkedin' });
   }
   return value;
 }
@@ -50,7 +51,7 @@ export function assertExactLinkedInHandle(value, { allowEmpty = false } = {}) {
  */
 export function assertExactOptionalProfileText(value, label) {
   if (typeof value !== 'string' || (value !== '' && !isAnnotationExactNonblank(value))) {
-    throw new Error(`${label} must be text without leading or trailing whitespace`);
+    throw Object.assign(new Error(`${label} must be text without leading or trailing whitespace`), { code: 'annotation-exact-text' });
   }
   return value;
 }
@@ -101,18 +102,18 @@ export function parseOrcidPersonName(document) {
  */
 export function parseOrcidExpandedSearch(document, { maximumResults }) {
   if (!Number.isSafeInteger(maximumResults) || maximumResults < 1) {
-    throw new TypeError('ORCID expanded-search maximumResults must be the requested row count');
+    throw new ContractError('orcid-search-maximum', 'ORCID expanded-search maximumResults must be the requested row count');
   }
   const root = requireObjectRecord(document, 'ORCID expanded-search response');
   const results = root['expanded-result'];
   if (results === null) return [];
   if (!Array.isArray(results)) {
-    throw new Error('ORCID expanded-search response.expanded-result must be an array or null');
+    throw Object.assign(new Error('ORCID expanded-search response.expanded-result must be an array or null'), { code: 'orcid-search-response' });
   }
   if (results.length > maximumResults) {
-    throw new Error(
+    throw Object.assign(new Error(
       `ORCID expanded-search returned more than the requested ${formatCountOf(maximumResults, 'result')}`
-    );
+    ), { code: 'orcid-search-too-many' });
   }
   const seen = new Set();
   const records = [];

@@ -18,18 +18,24 @@
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { gunzipSync, gzipSync } from 'node:zlib';
 import test from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
+import { gunzipSync, gzipSync } from 'node:zlib';
 
-import { cellTablesBySet, matrixMarketFileSets, prefixesOf } from '../assets/js/data/matrix-market-files.js';
+import { cellTablesByMatrix, datasetsOf, matrixMarketFileSets, prefixesOf } from '../assets/js/data/matrix-market-files.js';
 import geo, { geoDatasets, geoSupplementaryUrl, parseGeoFileList } from '../assets/js/data/sources/providers/geo.js';
 import { getProviderRegistry } from '../assets/js/data/sources/registry.js';
+import { sampleLayout } from '../assets/js/data/anndata/folder-samples.js';
 import { openDatasetStore } from '../assets/js/data/anndata/open.js';
+import { matrixMarketSetIdentity } from '../assets/js/data/anndata/transcode/matrix-market.js';
+import { readerSourceOfLink } from '../assets/js/data/link-source.js';
 import { readRFile } from '../assets/js/formats/rds/index.js';
 import { decompressed, readInOrder } from '../assets/js/formats/rds/stream.js';
+import { ReadActivity } from '../assets/js/formats/io/activity.js';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { openZipArchive } from '../assets/js/formats/zip/index.js';
+import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
 
 const CACHE_BYTES = 64 * 1024 * 1024;
 const archive = await openZipArchive(createByteReader(bytesByteSource(
@@ -57,6 +63,107 @@ test('a matrix takes the lists of its own sample prefix, whatever the producer n
   assert.equal(plain.sets[0].features, 'outs/filtered_feature_bc_matrix/features.tsv.gz');
 });
 
+test('lists under the names R users, Python users and the Single Cell Expression Atlas give them are found', () => {
+  const lists = paths => {
+    const { sets, problems } = matrixMarketFileSets(paths);
+    assert.deepEqual(problems, []);
+    return sets.map(set => [set.matrix, set.features, set.cells]);
+  };
+  // The atlas continues the matrix's own name.
+  assert.deepEqual(lists(['E-GEOD-1.aggregated_filtered_counts.mtx.gz', 'E-GEOD-1.aggregated_filtered_counts.mtx_rows.gz', 'E-GEOD-1.aggregated_filtered_counts.mtx_cols.gz']),
+    [['E-GEOD-1.aggregated_filtered_counts.mtx.gz', 'E-GEOD-1.aggregated_filtered_counts.mtx_rows.gz', 'E-GEOD-1.aggregated_filtered_counts.mtx_cols.gz']]);
+  assert.deepEqual(lists(['CRC_counts.mtx', 'CRC_genes.csv', 'CRC_barcodes.csv', 'CRC_meta_data.csv']), [['CRC_counts.mtx', 'CRC_genes.csv', 'CRC_barcodes.csv']]);
+  // The word first, then what the sample's files share.
+  assert.deepEqual(lists(['counts_day3.mtx', 'genes_day3.tsv', 'cells_day3.tsv', 'counts_day7.mtx', 'genes_day7.tsv', 'cells_day7.tsv']),
+    [['counts_day3.mtx', 'genes_day3.tsv', 'cells_day3.tsv'], ['counts_day7.mtx', 'genes_day7.tsv', 'cells_day7.tsv']]);
+  // The word inside the name (GEO GSE337748): the sample's name is what stands before it.
+  const ended = ['GSM1_matrix_S4.mtx.gz', 'GSM1_features_S4.tsv.gz', 'GSM1_barcodes_S4.tsv.gz', 'GSM2_matrix_S5.mtx.gz', 'GSM2_features_S5.tsv.gz', 'GSM2_barcodes_S5.tsv.gz'];
+  assert.deepEqual(lists(ended), [ended.slice(0, 3), ended.slice(3)]);
+  assert.deepEqual(matrixMarketFileSets(ended).sets.map(set => set.prefix), ['GSM1_', 'GSM2_']);
+  assert.deepEqual(sampleLayout(['GSM1_matrix_S4.mtx.gz', 'GSM2_matrix_S5.mtx.gz']).names, ['GSM1_S4', 'GSM2_S5'], 'the word for a matrix is none of a name');
+  // Another sample's lists are not taken.
+  assert.deepEqual(matrixMarketFileSets(['GSM1_matrix_S4.mtx.gz', 'GSM1_features_S5.tsv.gz', 'GSM1_barcodes_S5.tsv.gz']).sets, []);
+  // Two matrices of the same cells and genes are a set each.
+  assert.deepEqual(lists(['pb1.emat.mtx', 'pb1.nmat.mtx', 'pb1.var_names.txt', 'pb1.obs_names.txt', 'pb1.obs.csv']),
+    [['pb1.emat.mtx', 'pb1.var_names.txt', 'pb1.obs_names.txt'], ['pb1.nmat.mtx', 'pb1.var_names.txt', 'pb1.obs_names.txt']]);
+});
+
+test('lists R writes are read as they are meant: row numbers and quotes are no names, a table of cells keeps its columns, a table that names no cell is said', async () => {
+  const text = '%%MatrixMarket matrix coordinate integer general\n3 4 4\n1 1 5\n2 2 1\n3 3 2\n1 4 7\n';
+  const open = async files => {
+    const opened = await openDatasetStore({ source: { files: new Map(Object.entries({ 's_counts.mtx': text, ...files }).map(([name, body]) => [name, new File([body], name)])), rootName: 's' } },
+      { decodedChunkCacheBytes: CACHE_BYTES, transcoding: { memory: true } });
+    const read = async path => [...await path.split('/').reduce((group, key) => group.get(key), opened.root).read()].sort();
+    return { genes: await read('var/_index'), cells: await read('obs/_index'), obs: [...await opened.root.get('obs').keys()], notes: opened.conversion.notes };
+  };
+  const named = { genes: ['ACE', 'HLA-A,B', 'MS4A1'], cells: ['c1', 'c2', 'c3', 'c4'] };
+  // write.csv(rownames(x)): a header, and the rows counted in a column without a name.
+  const csv = values => `"","x"\n${values.map((value, i) => `"${i + 1}","${value}"\n`).join('')}`;
+  const { obs: _, notes, ...lists } = await open({ 's_genes.csv': csv(named.genes), 's_barcodes.csv': csv(named.cells), 's_meta.csv': 'cluster,batch\n1,a\n2,b\n1,a\n2,b\n' });
+  assert.deepEqual(lists, named);
+  assert.deepEqual(notes, ['s_meta.csv was not read: none of its rows names a cell of the matrix.']);
+  // write.table(rownames(x), row.names = FALSE, col.names = FALSE): quoted, a name a line.
+  const quoted = values => values.map(value => `"${value}"\n`).join('');
+  const table = await open({ 's_gene_names.txt': quoted(named.genes), 's_cells.tsv': `cell_id\tcluster\n${named.cells.map(cell => `${cell}\tB\n`).join('')}` });
+  assert.deepEqual({ genes: table.genes, cells: table.cells }, named);
+  assert.ok(table.obs.includes('cluster'), table.obs.join());
+});
+
+test('kb-python\'s genes are named by the list of names beside their ids, one without a name by its id', async () => {
+  const open = async names => {
+    const files = {
+      'cells_x_genes.mtx': '%%MatrixMarket matrix coordinate integer general\n2 4 2\n1 1 5\n2 4 1\n',
+      'cells_x_genes.genes.txt': 'E1\nE2\nE3\nE4\n', 'cells_x_genes.barcodes.txt': 'AAACCCAA\nAAACCCAC\n',
+      ...(names === null ? {} : { 'cells_x_genes.genes.names.txt': names }),
+    };
+    const opened = await openDatasetStore({ source: { files: new Map(Object.entries(files).map(([name, body]) => [name, new File([body], name)])), rootName: 'counts_unfiltered' } },
+      { decodedChunkCacheBytes: CACHE_BYTES, transcoding: { memory: true } });
+    const genes = opened.root.get('var');
+    const ids = genes.get('gene_ids');
+    const [categories, codes] = [[...await ids.get('categories').read()], [...await ids.get('codes').read()]];
+    return { names: [...await genes.get('_index').read()], ids: codes.map(code => categories[code]), notes: opened.conversion.notes };
+  };
+  const ids = ['E1', 'E2', 'E3', 'E4'];
+  assert.deepEqual(await open('ACE\n\nMS4A1\n\n'), { names: ['ACE', 'E2', 'MS4A1', 'E4'], ids, notes: [] });
+  assert.deepEqual(await open(null), { names: ids, ids, notes: [] });
+  assert.deepEqual(await open('ACE\nCD3D\nMS4A1\nCD8A\nCD4\n'),
+    { names: ids, ids, notes: ['cells_x_genes.genes.names.txt was not read: it holds 5 names, and cells_x_genes.genes.txt 4 genes.'] });
+});
+
+test('a square matrix whose files do not say which are the cells is asked about at every opening, and each answer has a store of its own', async () => {
+  // Lists larger than the matrix: it is read with them.
+  const genes = [1, 2, 3].map(i => `gene-number-${i}`);
+  const files = {
+    'matrix.mtx': '%%MatrixMarket matrix coordinate integer general\n3 3 2\n1 2 5\n3 1 7\n',
+    'features.tsv': `${genes.join('\n')}\n`, 'barcodes.tsv': 'cell-number-1\ncell-number-2\ncell-number-3\n',
+  };
+  const { environment } = opfsOnDisk();
+  const source = { files: new Map(Object.entries(files).map(([name, body]) => [name, new File([body], name, { lastModified: 1 })])), rootName: 'square' };
+  const open = async (answer, given = source) => {
+    const questions = [];
+    const opened = await openDatasetStore({ source: given }, {
+      decodedChunkCacheBytes: CACHE_BYTES,
+      transcoding: { environment, choose: async ({ question }) => { questions.push(question); return answer; } },
+    });
+    const [X, cells] = [opened.root.get('X'), [...await opened.root.get('obs').get('_index').read()]];
+    const [pointers, rows, values] = await Promise.all(['indptr', 'indices', 'data'].map(async key => Array.from(await X.get(key).read())));
+    // Every stored value by its gene and cell (the store is by gene).
+    const held = genes.flatMap((gene, g) => rows.slice(pointers[g], pointers[g + 1]).map((row, i) => `${gene} ${cells[row]} ${values[pointers[g] + i]}`));
+    return { held, asked: questions.length, reused: opened.conversion.reused, readAs: opened.conversion.readAs };
+  };
+  const way = (rows, columns) => `matrix.mtx: its rows as ${rows}, its columns as ${columns} (it has as many of both: open it again to say otherwise)`;
+  const wrong = { held: ['gene-number-1 cell-number-3 7', 'gene-number-2 cell-number-1 5'], asked: 1, readAs: way('cells', 'genes') };
+  const right = { held: ['gene-number-1 cell-number-2 5', 'gene-number-3 cell-number-1 7'], asked: 1, readAs: way('genes', 'cells') };
+  assert.deepEqual(await open(1), { ...wrong, reused: false });
+  assert.deepEqual(await open(0), { ...right, reused: false });
+  assert.deepEqual(await open(0), { ...right, reused: true });
+  assert.deepEqual(await open(1), { ...wrong, reused: true });
+  // Barcodes say it: nothing is asked, and nothing is said.
+  const told = new Map([...source.files, ['barcodes.tsv', new File(['AAACCCAA\nAAACCCAC\nAAACCCAG\n'], 'barcodes.tsv', { lastModified: 1 })]]);
+  const { asked, readAs } = await open(1, { ...source, files: told });
+  assert.deepEqual([asked, readAs], [0, undefined]);
+});
+
 test('a shorter shared prefix serves several matrices, but never one that is another matrix\'s', () => {
   // CITE-seq: one barcode list for the RNA and the antibody matrices.
   const citeseq = matrixMarketFileSets([
@@ -71,7 +178,31 @@ test('a shorter shared prefix serves several matrices, but never one that is ano
   const owned = matrixMarketFileSets(['x/GSM9_matrix.mtx.gz', 'x/matrix.mtx.gz', 'x/barcodes.tsv.gz', 'x/features.tsv.gz']);
   assert.deepEqual(owned.sets.map(set => set.matrix), ['x/matrix.mtx.gz']);
   assert.deepEqual(owned.problems.map(item => [item.matrix, item.missing.length]), [['x/GSM9_matrix.mtx.gz', 2]]);
-  assert.match(owned.problems[0].message, /GSM9_matrix\.mtx\.gz has no GSM9_features\.tsv\.gz \(or GSM9_genes\.tsv\.gz\) and no GSM9_barcodes\.tsv\.gz beside it.*Download the missing files/);
+  assert.match(owned.problems[0].message, /GSM9_matrix\.mtx\.gz has no GSM9_features\.tsv\.gz \(or GSM9_genes\.tsv\.gz\) and no GSM9_barcodes\.tsv\.gz beside it.*under other names, rename them to these; else download them/);
+});
+
+test('matrices of the same two lists are one dataset: what it opens on, and what its layers are called', () => {
+  const datasets = paths => {
+    const { sets, problems } = matrixMarketFileSets(paths);
+    return datasetsOf(sets, problems).map(({ matrices }) => matrices.map(({ name, matrix }) => `${name}: ${matrix}`));
+  };
+  // The Single Cell Portal: normalized values beside the counts they were made from.
+  assert.deepEqual(datasets(['a.scp.matrix.mtx', 'a.scp.raw.mtx', 'a.scp.barcodes.tsv', 'a.scp.features.tsv']), [['matrix: a.scp.matrix.mtx', 'raw: a.scp.raw.mtx']]);
+  // Spliced and unspliced counts, as STARsolo and kb-python write them.
+  assert.deepEqual(datasets(['raw/ambiguous.mtx', 'raw/spliced.mtx', 'raw/unspliced.mtx', 'raw/barcodes.tsv', 'raw/features.tsv']), [
+    ['spliced: raw/spliced.mtx', 'ambiguous: raw/ambiguous.mtx', 'unspliced: raw/unspliced.mtx'],
+  ]);
+  assert.deepEqual(datasets(['cells_x_genes.mature.mtx', 'cells_x_genes.nascent.mtx', 'cells_x_genes.barcodes.txt', 'cells_x_genes.genes.txt']), [
+    ['mature: cells_x_genes.mature.mtx', 'nascent: cells_x_genes.nascent.mtx'],
+  ]);
+  // Lists named after one of them only: the others may be of the same cells (their size tells).
+  assert.deepEqual(datasets(['raw/matrix.mtx', 'raw/UniqueAndMult-EM.mtx', 'raw/barcodes.tsv', 'raw/features.tsv']), [['matrix: raw/matrix.mtx', 'UniqueAndMult-EM: raw/UniqueAndMult-EM.mtx']]);
+  assert.deepEqual(datasets(['GSM1_counts.mtx.gz', 'GSM1_norm_counts.mtx.gz', 'GSM1_genes.tsv.gz', 'GSM1_barcodes.tsv.gz']), [
+    ['norm_counts: GSM1_norm_counts.mtx.gz', 'counts: GSM1_counts.mtx.gz'],
+  ]);
+  // Other cells, or other genes: a dataset each.
+  assert.equal(datasets(['raw/matrix.mtx', 'raw/barcodes.tsv', 'raw/features.tsv', 'filtered/matrix.mtx', 'filtered/barcodes.tsv', 'filtered/features.tsv']).length, 2);
+  assert.equal(datasets(['S_RNA_matrix.mtx', 'S_ADT_matrix.mtx', 'S_barcodes.tsv', 'S_RNA_features.tsv', 'S_ADT_features.tsv']).length, 2);
 });
 
 test('a sample that cannot be paired says which file is missing or which two compete', () => {
@@ -83,20 +214,257 @@ test('a sample that cannot be paired says which file is missing or which two com
   assert.deepEqual(sets, []);
   const [missing, ambiguous, twice] = problems;
   assert.deepEqual(missing.missing, ['GSM3_barcodes.tsv.gz']);
-  assert.match(missing.message, /GSM3_matrix\.mtx\.gz has no GSM3_barcodes\.tsv\.gz beside it, so its cells are not named\. Download the missing file/);
+  assert.match(missing.message, /GSM3_matrix\.mtx\.gz has no GSM3_barcodes\.tsv\.gz beside it, so its cells are not named\. If it is here under another name, rename it to this; else download it/);
   assert.deepEqual(ambiguous.ambiguous, ['GSM5_features.tsv.gz', 'GSM5_genes.tsv.gz']);
   assert.match(ambiguous.message, /both GSM5_features\.tsv\.gz and GSM5_genes\.tsv\.gz.*the one feature list you mean/);
   assert.deepEqual(twice.ambiguous, ['GSM6_matrix.mtx', 'GSM6_matrix.mtx.gz']);
   assert.match(twice.message, /two matrices of one sample/);
 });
 
-test('a sample\'s cell tables are its own prefix\'s, not another sample\'s lists or tables', () => {
-  const paths = ['GSM1_matrix.mtx.gz', 'GSM1_features.tsv.gz', 'GSM1_barcodes.tsv.gz', 'GSM1_cell_metadata.csv.gz',
-    'GSM2_matrix.mtx.gz', 'GSM2_features.tsv.gz', 'GSM2_barcodes.tsv.gz', 'GSM2_umap.csv', 'GSE9_notes.txt'];
-  const { sets } = matrixMarketFileSets(paths);
-  const tables = cellTablesBySet(paths, sets);
-  assert.deepEqual(tables.get('GSM1_matrix.mtx.gz'), ['GSM1_cell_metadata.csv.gz']);
-  assert.deepEqual(tables.get('GSM2_matrix.mtx.gz'), ['GSM2_umap.csv']);
+test('a cell table is of the matrices nearest to it by place, then by name, and of all of them when it names none', () => {
+  // Every matrix with its lists; `tables` by the matrices they are of.
+  const listOf = matrix => ['features.tsv.gz', 'barcodes.tsv.gz'].map(list => matrix.replace(/matrix\.mtx\.gz$/, list));
+  const given = (matrices, tables) => {
+    const paths = [...tables, ...matrices.flatMap(matrix => [matrix, ...listOf(matrix)])];
+    const found = cellTablesByMatrix(paths, new Set(matrixMarketFileSets(paths).sets.flatMap(set => [set.features, set.cells])));
+    return matrices.map(matrix => found.get(matrix));
+  };
+  const cases = {
+    'side by side, no other sample\'s lists or tables': [
+      ['GSM1_matrix.mtx.gz', 'GSM2_matrix.mtx.gz'], [['GSM1_cell_metadata.csv.gz'], ['GSM2_umap.csv']], []],
+    'two names that begin alike': [
+      ['GSE9_ctrl_matrix.mtx.gz', 'GSE9_stim_matrix.mtx.gz'], [['GSE9_ctrl_metadata.csv.gz'], ['GSE9_stim_metadata.csv.gz']], ['GSE9_cells.csv']],
+    'a name that begins another': [
+      ['GSM1_a1.matrix.mtx.gz', 'GSM1_a10.matrix.mtx.gz'], [['GSM1_a1.meta.csv'], ['GSM1_a10_meta.csv']], ['GSM1_all.csv']],
+    'a sample named with a word of tables': [
+      ['cell_line_A_matrix.mtx.gz', 'treated_B_matrix.mtx.gz'], [['cell_line_A_metadata.csv'], ['treated_B_metadata.csv']], ['cell_metadata.csv']],
+    'a folder each, one table above them, one above that names its folder': [
+      ['S1/matrix.mtx.gz', 'S2/matrix.mtx.gz'], [['S1/meta.csv', 'S1_qc.csv'], ['S2/meta.csv', 'S2_qc.csv']], ['metadata.csv']],
+    'a folder of samples and a folder of tables': [
+      ['counts/S1/matrix.mtx.gz', 'counts/S2/matrix.mtx.gz'], [['tables/S1_umap.csv'], ['tables/S2_umap.csv']], ['tables/umap.csv']],
+    'two Cell Ranger runs': [
+      ['S1/outs/filtered_feature_bc_matrix/matrix.mtx.gz', 'S2/outs/filtered_feature_bc_matrix/matrix.mtx.gz'],
+      [['S1/outs/analysis/umap/2_components/projection.csv'], ['S2/outs/analysis/umap/2_components/projection.csv']], []],
+    'one Cell Ranger run, filtered and raw': [
+      ['outs/filtered_feature_bc_matrix/matrix.mtx.gz', 'outs/raw_feature_bc_matrix/matrix.mtx.gz'], [[], []], ['outs/analysis/clustering/graphclust/clusters.csv']],
+    'one sample\'s cells measured twice': [
+      ['GSE1_ADT_matrix.mtx.gz', 'GSE1_RNA_matrix.mtx.gz'], [[], []], ['GSE1_metadata.csv.gz']],
+  };
+  for (const [what, [matrices, own, shared]] of Object.entries(cases)) {
+    assert.deepEqual(given(matrices, [...own.flat(), ...shared]), own.map(tables => [...tables, ...shared]), what);
+  }
+  // The sample's word after the matrix's own.
+  const ending = ['counts_day3.mtx', 'genes_day3.tsv', 'barcodes_day3.tsv', 'counts_day5.mtx', 'genes_day5.tsv', 'barcodes_day5.tsv', 'metadata_day5.csv', 'metadata.csv'];
+  const found = cellTablesByMatrix(ending, new Set(ending.slice(0, 6)));
+  assert.deepEqual([...found], [['counts_day3.mtx', ['metadata.csv']], ['counts_day5.mtx', ['metadata_day5.csv', 'metadata.csv']]]);
+});
+
+test('a sample of several opens with its own tables, from a folder and from a GEO listing, though every sample names its cells alike', async () => {
+  const matrix = '%%MatrixMarket matrix coordinate integer general\n2 3 2\n1 1 5\n2 2 1\n';
+  const sample = (prefix, letter) => ({
+    [`${prefix}matrix.mtx`]: matrix,
+    [`${prefix}features.tsv`]: 'g1\ng2\n',
+    [`${prefix}barcodes.tsv`]: 'AAAC-1\nAAAG-1\nAAAT-1\n',
+    [`${prefix}metadata.csv`]: `cell,stage\nAAAC-1,${letter}1\nAAAG-1,${letter}2\nAAAT-1,${letter}3\n`,
+  });
+  const stagesOf = async (files, answer) => {
+    const opened = await openDatasetStore(
+      { source: { files: new Map(files.map(([name, body]) => [name, new File([body], name.split('/').pop())])), rootName: 'both' } },
+      { decodedChunkCacheBytes: CACHE_BYTES, transcoding: { memory: true, choose: async () => answer } }
+    );
+    // The rows are in priority order: by cell.
+    const [obs, stage] = [opened.root.get('obs'), opened.root.get('obs').get('stage')];
+    const [cells, categories, codes] = [[...await obs.get('_index').read()], [...await stage.get('categories').read()], await stage.get('codes').read()];
+    return ['AAAC-1', 'AAAG-1', 'AAAT-1'].map(cell => categories[codes[cells.indexOf(cell)]] ?? null);
+  };
+  for (const [first, second] of [['S1/', 'S2/'], ['GSE9_ctrl_', 'GSE9_stim_']]) {
+    const files = Object.entries({ ...sample(first, 'a'), ...sample(second, 'b') });
+    // Two of the same cells are not offered as one dataset: the answers are the samples.
+    assert.deepEqual(await stagesOf(files, 0), ['a1', 'a2', 'a3'], first);
+    assert.deepEqual(await stagesOf(files, 1), ['b1', 'b2', 'b3'], second);
+  }
+  // GEO: what a sample's opening downloads; a table of the series is not each sample's.
+  const names = [...Object.keys(sample('GSE9_ctrl_', 'a')), ...Object.keys(sample('GSE9_stim_', 'b'))];
+  const listed = [...names, 'GSE9_all_metadata.csv.gz'].map(name => ({ name, path: `GSE9/${name}` }))
+    .concat(Object.keys(sample('GSM1_x_', 'c')).map(name => ({ name, path: `GSM1/${name}` })));
+  assert.deepEqual(geoDatasets(listed).samples.map(item => [item.matrix.name, item.tables.map(table => table.name)]), [
+    ['GSE9_ctrl_matrix.mtx', ['GSE9_ctrl_metadata.csv', 'GSE9_all_metadata.csv.gz']],
+    ['GSE9_stim_matrix.mtx', ['GSE9_stim_metadata.csv', 'GSE9_all_metadata.csv.gz']],
+    ['GSM1_x_matrix.mtx', ['GSM1_x_metadata.csv']],
+  ]);
+});
+
+/**
+ * A folder of one matrix of `cells` and other `files`, opened: each named obs column by the cells' order, what was not read, and
+ * how the rest was. `at`: what the matrix's own files' paths begin with, where there are others (the sample's name first); `beside`: the matrices of a listing;
+ * `rootName`: the folder's own name.
+ */
+async function openedTables(cells, files, columns, cellList = null, { at = '', beside = [], rootName = 's' } = {}) {
+  const own = {
+    'matrix.mtx': `%%MatrixMarket matrix coordinate integer general\n2 ${cells.length} ${cells.length}\n${cells.map((_, i) => `1 ${i + 1} ${i + 1}\n`).join('')}`,
+    // Lists larger than the matrix: it is read with the cells.
+    'features.tsv': `g1\ng${'2'.repeat(400)}\n`,
+    ...(cellList ?? { 'barcodes.tsv': cells.map(cell => `${cell}\n`).join('') }),
+  };
+  const all = [...Object.entries(own).map(([name, body]) => [`${at}${name}`, body]), ...Object.entries(files)];
+  const opened = await openDatasetStore(
+    { source: { files: new Map(all.map(([name, body]) => [name, new File([body], name.split('/').at(-1))])), rootName, beside } },
+    { decodedChunkCacheBytes: CACHE_BYTES, transcoding: { memory: true, choose: async ({ options }) => options.findIndex(option => option === at.replace(/[/_]$/, '')) } }
+  );
+  const obs = opened.root.get('obs');
+  // The rows are in priority order: g1's value is the cell's place in the list.
+  const X = opened.root.get('X');
+  const place = Array.from(await X.get('data').read(), value => value - 1);
+  const rows = Array.from(await X.get('indices').read());
+  const inOrder = values => { const out = []; rows.forEach((row, i) => { out[place[i]] = values[row]; }); return out; };
+  const read = {};
+  for (const name of columns.filter(column => obs.has(column))) {
+    const node = obs.get(name);
+    if (!node.has?.('codes')) read[name] = inOrder(Array.from(await node.read()));
+    else {
+      const categories = [...await node.get('categories').read()];
+      read[name] = inOrder(Array.from(await node.get('codes').read(), code => categories[code] ?? null));
+    }
+  }
+  return { columns: read, names: inOrder([...await obs.get('_index').read()]), notes: opened.conversion.notes, readAs: opened.conversion.readAs };
+}
+
+test('a table finds its cells in the column that holds their names, whatever another column is called', async () => {
+  const cells = ['AAAC-1', 'AAAG-1', 'AAAT-1', 'AACA-1'];
+  const columns = ['index', 'Cell', 'stage'];
+  // write.csv(meta) and obs.to_csv(): the names in a column without one, first; `index` is a sample's.
+  const rowNames = await openedTables(cells, { 'meta.csv': `,index,stage\n${cells.map((cell, i) => `${cell},${i % 2},s${i}\n`).join('')}` }, columns);
+  assert.deepEqual(rowNames.columns, { index: [0, 1, 0, 1], stage: ['s0', 's1', 's2', 's3'] });
+  assert.deepEqual(rowNames.notes, []);
+  // write.table(): no name at all for that column, the header one shorter.
+  const shorter = await openedTables(cells, { 'meta.tsv': `index\tstage\n${cells.map((cell, i) => `${cell}\t${i % 2}\ts${i}\n`).join('')}` }, columns);
+  assert.deepEqual(shorter.columns, rowNames.columns);
+  // `Cell` is the cells' type, their names are in `id`.
+  const typed = await openedTables(cells, { 'meta.csv': `id,Cell,score\n${cells.map((cell, i) => `${cell},T${i % 2},${i}\n`).join('')}` }, columns);
+  assert.deepEqual(typed.columns, { Cell: ['T0', 'T1', 'T0', 'T1'] });
+  // The list of the cells itself, as such a table.
+  const listed = await openedTables(cells, {}, columns, { 'cell_metadata.csv': `,index,stage\n${cells.map((cell, i) => `${cell},${i % 2},s${i}\n`).join('')}` });
+  assert.deepEqual(listed.names, cells);
+  assert.deepEqual(listed.columns, rowNames.columns);
+  const typedList = await openedTables(cells, {}, columns, { 'cell_metadata.csv': `id,Cell,score\n${cells.map((cell, i) => `${cell},T${i % 2},${i}\n`).join('')}` });
+  assert.deepEqual([typedList.names, typedList.columns], [cells, typed.columns]);
+  // pandas' count of the rows is no name: repeated barcodes stay what the list names.
+  const counted = await openedTables(cells, {}, columns, { 'cell_metadata.csv': `,barcode,stage\n${cells.map((_, i) => `${i},${cells[i % 2]},s${i}\n`).join('')}` });
+  assert.deepEqual([counted.names, counted.columns], [[0, 1, 0, 1].map(i => cells[i]), { stage: ['s0', 's1', 's2', 's3'] }]);
+});
+
+test('a name several cells have takes the rows of it in order, where the table has as many and stands in the cells\' order, and else no value', async () => {
+  // Two samples put together, their barcodes as each named them.
+  const cells = ['AAAC-1', 'AAAG-1', 'AAAT-1', 'AAAC-1', 'AAAG-1', 'AACA-1'];
+  const table = rows => `cell,stage,score\n${rows.map(([cell, stage], i) => `${cell},${stage},${i}\n`).join('')}`;
+  const same = await openedTables(cells, { 'meta.csv': table(cells.map((cell, i) => [cell, `s${i}`])) }, ['stage', 'score']);
+  assert.deepEqual(same.columns, { stage: ['s0', 's1', 's2', 's3', 's4', 's5'], score: [0, 1, 2, 3, 4, 5] });
+  assert.deepEqual(same.notes, []);
+  // AAAC-1 once for its two cells, AACA-1 twice for its one.
+  const uneven = await openedTables(cells, { 'meta.csv': table([['AAAG-1', 'x0'], ['AAAC-1', 'x1'], ['AAAT-1', 'x2'], ['AAAG-1', 'x3'], ['AACA-1', 'x4'], ['AACA-1', 'x5']]) }, ['stage']);
+  assert.deepEqual(uneven.columns.stage, [null, 'x0', 'x2', null, 'x3', null]);
+  assert.deepEqual(uneven.notes, ['meta.csv gives 2 cell names no value: it holds each another number of times than the matrix does, so which row is which cell\'s cannot be told.']);
+  const none = await openedTables(['a', 'b'], { 'meta.csv': table([['a', 'x0'], ['a', 'x1'], ['b', 'x2'], ['b', 'x3']]) }, ['stage']);
+  assert.deepEqual(none.columns, {});
+  assert.deepEqual(none.notes, ['meta.csv was not read: it holds the cells\' names another number of times than the matrix does, so which row is which cell\'s cannot be told.']);
+  // The samples the other way round, and the table sorted by its names: only the names one cell has say whose a row is.
+  const whole = cells.map((cell, i) => [cell, `s${i}`]);
+  const another = 'the matrix holds each more than once, and the table\'s rows are in another order than its cells, so which row is which cell\'s cannot be told.';
+  for (const rows of [[...whole.slice(3), ...whole.slice(0, 3)], whole.toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))]) {
+    const moved = await openedTables(cells, { 'meta.csv': table(rows) }, ['stage']);
+    assert.deepEqual(moved.columns.stage, [null, null, 's2', null, null, 's5']);
+    assert.deepEqual(moved.notes, [`meta.csv gives 2 cell names no value: ${another}`]);
+  }
+  const sorted = await openedTables(['a', 'b', 'a', 'b'], { 'meta.csv': table([['a', 'x0'], ['a', 'x1'], ['b', 'x2'], ['b', 'x3']]) }, ['stage']);
+  assert.deepEqual(sorted.columns, {});
+  assert.deepEqual(sorted.notes, [`meta.csv was not read: ${another.replace('each', 'the cells\' names')}`]);
+});
+
+test('of one table above several samples, the rows are read that a column says are the opened one\'s; where none does, it is said', async () => {
+  // Unfiltered: each sample's list holds every barcode, so a name alone says nothing.
+  const cells = ['AAAC-1', 'AAAG-1', 'AAAT-1', 'AACA-1', 'AACC-1'];
+  const list = cells.map(cell => `${cell}\n`).join('');
+  const others = (...samples) => Object.fromEntries(samples.flatMap(at => [
+    [`${at}matrix.mtx`, `%%MatrixMarket matrix coordinate integer general\n2 5 1\n1 1 1\n`], [`${at}features.tsv`, 'g1\ng2\n'], [`${at}barcodes.tsv`, list],
+  ]));
+  const table = (header, rows) => `cell,${header}\n${rows.map(row => `${row}\n`).join('')}`;
+  const stageOf = async (at, samples, metadata, options = {}) => {
+    const { columns, notes, readAs } = await openedTables(options.cells ?? cells, { ...others(...samples), 'metadata.csv': metadata }, ['stage'], null, { at, beside: options.beside });
+    return { stage: columns.stage, notes, readAs };
+  };
+  const unsaid = why => [`metadata.csv is of 2 matrices, ${why}: if they are different samples, a cell may have the values of another sample's cell of the same name.`];
+
+  // AAAG-1 is a cell of both; AACC-1 of a sample that is not here. The table keeps the samples in another order than the folder.
+  const rows = ['AAAG-1,S10,b1', 'AAAT-1,S10,b2', 'AACC-1,S3,c1', 'AAAC-1,S1,a1', 'AAAG-1,S1,a2'];
+  assert.deepEqual(await stageOf('S1/', ['S10/'], table('sample,stage', rows)),
+    { stage: ['a1', 'a2', null, null, null], notes: [], readAs: 'metadata.csv: the rows of S1 in its column sample' });
+  assert.deepEqual(await stageOf('S10/', ['S1/'], table('sample,stage', rows)),
+    { stage: [null, 'b1', 'b2', null, null], notes: [], readAs: 'metadata.csv: the rows of S10 in its column sample' });
+  // The same from a listing, which names the other sample and does not hand its files over.
+  const besides = await stageOf('GSM1_ctrl_1_', [], table('sample,stage', rows.map(row => row.replace('S10', 'ctrl_2').replace('S1,', 'ctrl_1,'))), { beside: ['GSM2_ctrl_2_matrix.mtx'] });
+  assert.deepEqual(besides, { stage: ['a1', 'a2', null, null, null], notes: [], readAs: 'metadata.csv: the rows of ctrl_1 in its column sample' });
+
+  // Two columns that name the samples and pick the same rows, and two that do not; one that names a sample by more of its name comes first.
+  const twice = (other, sample) => table('sample,sample_name,stage', [`AAAC-1,${sample('S1')},${other('S1')},a1`, `AAAT-1,${sample('S1')},${other('S2')},a2`, `AAAT-1,${sample('S2')},${other('S2')},b1`]);
+  assert.deepEqual((await stageOf('S1/', ['S2/'], twice(() => 'one', name => name))).stage, ['a1', null, 'a2', null, null]);
+  const same = table('sample,library,stage', ['AAAC-1,S1,s1,a1', 'AAAT-1,S1,s1,a2', 'AAAT-1,S2,s2,b1']);
+  assert.deepEqual((await stageOf('S1/', ['S2/'], same)).stage, ['a1', null, 'a2', null, null]);
+  const contrary = await stageOf('S1/', ['S2/'], twice(name => name, name => name));
+  assert.equal(contrary.readAs, undefined);
+  assert.equal(contrary.stage[0], 'a1');
+  assert.deepEqual(contrary.notes.slice(0, 1), unsaid('and its columns sample and sample_name do not name the same rows for them'));
+  const more = table('condition,sample,stage', ['AAAC-1,ctrl,ctrl_1,a1', 'AAAT-1,ctrl,ctrl_3,c1', 'AAAT-1,stim,stim_1,b1']);
+  assert.deepEqual((await stageOf('ctrl_1/', ['stim_1/'], more)).stage, ['a1', null, null, null, null]);
+
+  // A cell type called as one folder is, and a clustering of numbers as both are: every row is read, and what that may do is said.
+  const typed = await stageOf('T/', ['S2/'], table('cell_type,stage', ['AAAC-1,T,a1', 'AAAG-1,B,a2', 'AAAT-1,T,a3']));
+  assert.deepEqual(typed, { stage: ['a1', 'a2', 'a3', null, null], notes: unsaid('and no column of it names them'), readAs: undefined });
+  const clustered = await stageOf('1/', ['2/'], table('leiden,stage', ['AAAC-1,1,a1', 'AAAG-1,2,a2', 'AAAT-1,3,a3']));
+  assert.deepEqual([clustered.stage, clustered.notes], [['a1', 'a2', 'a3', null, null], unsaid('and no column of it names them')]);
+  // Cells that carry their sample's name are no other's.
+  const own = await stageOf('S1/', ['S2/'], table('stage', ['S1_AAAC-1,a1', 'S2_AAAC-1,b1']), { cells: ['S1_AAAC-1', 'S1_AAAG-1', 'S1_AAAT-1'] });
+  assert.deepEqual(own, { stage: ['a1', null, null], notes: [], readAs: undefined });
+});
+
+test('a column that is a sample by its name says which rows are a folder\'s, were it the only one, and by a number; where none does, that the table lists other cells is said', async () => {
+  const cells = ['AAACCCAA-1', 'AAACCCAC-1', 'AAACCCAG-1', 'AAACCCAT-1'];
+  const [a, c, g] = cells;
+  const alone = async (rootName, metadata, options = {}) => {
+    const { columns, notes, readAs } = await openedTables(options.cells ?? cells, { ...options.files, 'metadata.csv': metadata }, ['stage'], null, { rootName, at: options.at });
+    return { stage: columns.stage, notes, readAs };
+  };
+  const table = (header, rows) => `cell,${header}\n${rows.map(row => `${row}\n`).join('')}`;
+  const strangers = (sample, ...rest) => ['TTTG', 'TTTC', 'TTTA'].map(end => [`GGGG${end}-1`, sample, ...rest].join(','));
+
+  // One sample's folder with the table of the whole study: the folder's own name, or its only subfolder's, is the sample.
+  const study = table('orig.ident,stage', [`${a},S1,a1`, `${c},S2,b1`, `${g},S1,a2`, ...strangers('S2', 'b2')]);
+  const own = { stage: ['a1', null, 'a2', null], notes: [], readAs: 'metadata.csv: the rows of S1 in its column orig.ident' };
+  assert.deepEqual(await alone('S1', study), own);
+  assert.deepEqual(await alone('study', study, { at: 'S1/' }), own);
+  // Every row is the sample's: nothing was left out, and nothing is said.
+  assert.deepEqual(await alone('S1', table('sample,stage', [`${a},S1,a1`])), { stage: ['a1', null, null, null], notes: [], readAs: undefined });
+
+  // Numbers, where the folder is called by one: whole columns of them, the sample's before a replicate's, or beside labels.
+  const matrixOf = at => ({ [`${at}matrix.mtx`]: '%%MatrixMarket matrix coordinate integer general\n2 1 1\n1 1 1\n', [`${at}features.tsv`]: 'g1\ng2\n', [`${at}barcodes.tsv`]: `${a}\n` });
+  const numbered = table('replicate,sample,stage', [`${a},1,1,a1`, `${c},1,2,b1`, `${c},2,1,a2`]);
+  const first = { stage: ['a1', 'a2', null, null], notes: [], readAs: 'metadata.csv: the rows of 1 in its column sample' };
+  assert.deepEqual(await alone('study', numbered, { at: '1/', files: matrixOf('2/') }), first);
+  assert.deepEqual((await alone('01', table('sample,stage', [`${a},1,a1`, `${c},2,b1`, `${c},1,a2`, `${g},pool,c1`]))).stage, first.stage);
+
+  // What is no sample by its name says nothing of one folder, called as a cell type or a cluster is; nor does a folder no column names.
+  const lists = (count, rows, why = 'and no column of it names this matrix') => [
+    `metadata.csv lists other cells too${count === null ? '' : ` (${count} rows of ${rows})`}, ${why}: if they are of different samples, a cell may have the values of another sample's cell of the same name.`,
+  ];
+  const typed = table('cell_type,leiden,stage', [`${a},T,1,a1`, `${c},B,2,a2`, ...strangers('T', '1', 'b1')]);
+  for (const rootName of ['T', '1', 'pbmc']) {
+    assert.deepEqual(await alone(rootName, typed), { stage: ['a1', 'a2', null, null], notes: lists(3, 5), readAs: undefined }, rootName);
+  }
+  // Two samples by their names that differ on which rows are the folder's.
+  const differ = await alone('S1', table('sample,sample_name,stage', [`${a},S1,S1,a1`, `${c},S1,S2,a2`]));
+  assert.deepEqual([differ.stage, differ.notes], [['a1', 'a2', null, null], lists(null, 2, 'and its columns sample and sample_name do not name the same rows for this matrix')]);
+  // Few other cells, or names that are no bare barcode, which no other sample's cell has: nothing to say.
+  assert.deepEqual((await alone('pbmc', table('stage', [`${a},a1`, `${c},a2`, 'GGGGTTTG-1,b1']))).notes, []);
+  assert.deepEqual((await alone('pbmc', table('stage', ['x_AAACCCAA,a1', 'y_AAACCCAA,b1', 'y_AAACCCAC,b2']), { cells: ['x_AAACCCAA', 'x_AAACCCAC', 'x_AAACCCAG', 'x_AAACCCAT'] })).notes, []);
 });
 
 /** Replace fetch with one answering from `routes(url, init)`. */
@@ -184,13 +552,10 @@ test('GEO groups a series\' samples from its two listings alone, and opens one f
     return null;
   });
   // No link names a dataset: the choices, the incomplete sample named apart.
-  await assert.rejects(geo.open('GSE164378'), error => {
-    assert.match(error.message, /GEO GSE164378 has 3 datasets Cellucid opens \(2 MatrixMarket samples, opened by their matrix\)/);
-    assert.match(error.message, /geo:GSE164378\/GSM5008740_seurat\.rds\.gz/);
-    assert.match(error.message, /geo:GSE164378\/GSM5008737_RNA_3P-matrix\.mtx\.gz, geo:GSE164378\/GSM5008738_ADT_3P-matrix\.mtx\.gz/);
-    assert.match(error.message, /GSM5008739_HTO_3P-matrix\.mtx\.gz cannot open/);
-    return true;
-  });
+  await assert.rejects(geo.open('GSE164378'), error => error.code === 'geo-several-datasets'
+    && isDeepStrictEqual([...error.details.files].sort(), ['GSM5008737_RNA_3P-matrix.mtx.gz', 'GSM5008738_ADT_3P-matrix.mtx.gz', 'GSM5008740_seurat.rds.gz'])
+    && ['geo:GSE164378/GSM5008740_seurat.rds.gz', 'geo:GSE164378/GSM5008737_RNA_3P-matrix.mtx.gz', 'geo:GSE164378/GSM5008738_ADT_3P-matrix.mtx.gz'].every(link => error.message.includes(link))
+    && !error.message.includes('geo:GSE164378/GSM5008739') && error.message.includes('GSM5008739_HTO_3P-matrix.mtx.gz'));
   assert.deepEqual(calls.map(call => call.url), [SERIES, `${SERIES}filelist.txt`], 'the two listings, asked for together, and nothing else');
 
   calls.length = 0;
@@ -233,12 +598,12 @@ test('GEO groups a series\' samples from its two listings alone, and opens one f
   // An incomplete sample names the file it lacks.
   await assert.rejects(
     geo.open('GSE164378/GSM5008739_HTO_3P-matrix.mtx.gz'),
-    /GEO GSE164378 has GSM5008739_HTO_3P-matrix\.mtx\.gz, but no GSM5008739_HTO_3P-barcodes\.tsv\.gz for it, so its cells are not named\..*Open… › Folder…/
+    { code: 'geo-files-incomplete' }
   );
   // A list opens through its matrix.
   await assert.rejects(
     geo.open('GSE164378/GSM5008737_RNA_3P-barcodes.tsv.gz'),
-    /not a dataset Cellucid opens on its own\. Open a MatrixMarket sample by its matrix: geo:GSE164378\/GSM5008737_RNA_3P-matrix\.mtx\.gz/
+    { code: 'geo-file-not-a-dataset' }
   );
   // A gzipped R object in the archive opens from its sample folder, probed for its version.
   calls.length = 0;
@@ -264,6 +629,39 @@ test('GEO pairs a series folder\'s own triplet, probing the three sizes together
   assert.ok([...opened.files.files.values()].every(file => file.size === 77));
   // The two listings, then one probe per file.
   assert.equal(calls.filter(call => call.url === folder || call.url.endsWith('filelist.txt')).length, 2);
+});
+
+test('a GEO sample opens with the names of the others that a table of its folder is of too, and is kept apart by them', async t => {
+  const sample = name => [`GSE9_${name}_matrix.mtx.gz`, `GSE9_${name}_genes.tsv.gz`, `GSE9_${name}_barcodes.tsv.gz`];
+  let names = [...sample('ctrl'), ...sample('stim'), 'GSE9_stim_metadata.csv.gz', 'GSE9_metadata.csv.gz'];
+  const folder = geoSupplementaryUrl('GSE9');
+  installFetch(t, (url, init) => {
+    if (url === folder) return { status: 200, text: names.map(name => `<a href="${name}">${name}</a>`).join('\n') };
+    return names.some(name => url === `${folder}${name}`) ? bytesRoute(new Uint8Array(77))(url, init) : null;
+  });
+  const { source } = await readerSourceOfLink('GSE9/GSE9_ctrl_matrix.mtx.gz');
+  assert.deepEqual([...source.files.keys()], [...sample('ctrl'), 'GSE9_metadata.csv.gz']);
+  assert.deepEqual(source.beside, ['GSE9_stim_matrix.mtx.gz']);
+  // What is read of the table follows the samples it is of: with another list of them, another store is kept.
+  const kept = matrixMarketSetIdentity(source);
+  names = [...names, ...sample('late')];
+  assert.notDeepEqual(matrixMarketSetIdentity((await readerSourceOfLink('GSE9/GSE9_ctrl_matrix.mtx.gz')).source), kept);
+  names = names.filter(name => name !== 'GSE9_metadata.csv.gz');
+  assert.deepEqual((await readerSourceOfLink('GSE9/GSE9_ctrl_matrix.mtx.gz')).source.beside, []);
+});
+
+test('a GEO sample of several matrices of the same cells opens with all of them; one of them named opens alone', async t => {
+  const listing = ['GSE9_spliced.mtx.gz', 'GSE9_unspliced.mtx.gz', 'GSE9_genes.tsv.gz', 'GSE9_barcodes.tsv.gz'].map(name => `<a href="${name}">${name}</a>`).join('\n');
+  const folder = geoSupplementaryUrl('GSE9');
+  installFetch(t, (url, init) => {
+    if (url === folder) return { status: 200, text: listing };
+    return url.startsWith(folder) && url !== `${folder}filelist.txt` ? bytesRoute(new Uint8Array(77))(url, init) : null;
+  });
+  const filesOf = async link => [...(await geo.open(link)).files.files.keys()];
+  const lists = ['GSE9_genes.tsv.gz', 'GSE9_barcodes.tsv.gz'];
+  assert.deepEqual(await filesOf('GSE9'), ['GSE9_spliced.mtx.gz', 'GSE9_unspliced.mtx.gz', ...lists]);
+  assert.deepEqual(await filesOf('GSE9/GSE9_spliced.mtx.gz'), ['GSE9_spliced.mtx.gz', 'GSE9_unspliced.mtx.gz', ...lists]);
+  assert.deepEqual(await filesOf('GSE9/GSE9_unspliced.mtx.gz'), ['GSE9_unspliced.mtx.gz', ...lists]);
 });
 
 test('a GEO sample accession lists its own folder', async t => {
@@ -361,20 +759,40 @@ test('a GEO sample read from the host opens as the same files in a folder on thi
   assert.deepEqual(await valuesOf(named), await valuesOf(fromDisk));
 });
 
-test('a folder of several GEO samples asks which one to open', async () => {
+test('a folder of several samples asks which one opens, side by side or each in its own subfolder, and is called after it', async () => {
   const { served } = await geoSample();
-  const files = new Map();
-  for (const sample of ['GSM7_PBMC-', 'GSM8_PBMC-']) {
-    for (const [name, bytes] of served) files.set(name.replace('GSM7_PBMC-', sample), new File([bytes], name));
-  }
-  let asked = null;
-  const opened = await openDatasetStore({ source: { files, rootName: 'GSE7_RAW' } }, {
-    decodedChunkCacheBytes: CACHE_BYTES,
-    transcoding: { choose: async choice => { asked = choice; return 1; } },
+  // The same matrix again and again, of cells of its own in the second sample.
+  const barcodes = gunzipSync(served.get('GSM7_PBMC-barcodes.tsv.gz')).toString();
+  const bytesOf = (name, bytes, prefix) => (name.includes('barcodes') && /GSM8|S2/.test(prefix) ? gzipSync(barcodes.replace(/-1$/gm, '-2')) : bytes);
+  const folderOf = prefixes => new Map(prefixes.flatMap(prefix => [...served].map(([name, bytes]) => (
+    [name.replace('GSM7_PBMC-', prefix), new File([bytesOf(name, bytes, prefix)], name)]
+  ))));
+  const openAt = async (files, answer, rootName) => {
+    const asked = [];
+    const opened = await openDatasetStore({ source: { files, rootName } }, {
+      decodedChunkCacheBytes: CACHE_BYTES,
+      transcoding: { choose: async choice => { asked.push(choice); return answer; } },
+    });
+    assert.equal(opened.format, 'mtx');
+    return { asked, name: opened.name, matrixPath: opened.matrixPath };
+  };
+  const question = 'GSE7_RAW holds 2 samples. Open all of them, or one?';
+  const cells = barcodes.trim().split('\n').length;
+  const both = `Both as one dataset · ${2 * cells} cells`;
+  assert.deepEqual(await openAt(folderOf(['GSM7_PBMC-', 'GSM8_PBMC-']), 2, 'GSE7_RAW'), {
+    asked: [{ question, options: [both, 'GSM7', 'GSM8'], preferred: 0, facts: [] }],
+    name: 'GSE7_RAW GSM8', matrixPath: 'GSM8_PBMC-matrix.mtx.gz',
   });
-  assert.equal(opened.format, 'mtx');
-  assert.match(asked.question, /GSE7_RAW holds 2 MatrixMarket samples/);
-  assert.deepEqual(asked.options, ['GSM7_PBMC-matrix.mtx.gz', 'GSM8_PBMC-matrix.mtx.gz']);
+  // Cell Ranger's own folder of each sample: the raw matrices beside them are not asked about.
+  const runs = ['S1', 'S2'].flatMap(run => [`${run}/raw_feature_bc_matrix/`, `${run}/filtered_feature_bc_matrix/`]);
+  assert.deepEqual(await openAt(folderOf(runs), 2, 'GSE7_RAW'), {
+    asked: [{ question, options: [both, 'S1', 'S2'], preferred: 0, facts: [] }],
+    name: 'GSE7_RAW S2', matrixPath: 'S2/filtered_feature_bc_matrix/matrix.mtx.gz',
+  });
+  // One sample, filtered and not: the filtered one opens, and nobody is asked.
+  assert.deepEqual(await openAt(folderOf(['counts_unfiltered/', 'counts_filtered/']), 1, 'run'), {
+    asked: [], name: 'run', matrixPath: 'counts_filtered/matrix.mtx.gz',
+  });
 });
 
 /** Every decompressed byte of an R file's pieces. */
@@ -449,7 +867,15 @@ test('a MatrixMarket matrix of several feature types opens as one modality per t
     ['x/barcodes.tsv', new File([text([['A'], ['B'], ['C'], ['D']])], 'barcodes.tsv')],
     ['x/umap.csv', new File([text([['barcode', 'UMAP_1', 'UMAP_2'], ['A', 0, 1], ['B', 1, 0], ['C', 2, 2], ['D', 3, 1]].map(row => [row.join(',')]))], 'umap.csv')],
   ]);
-  const opened = await openDatasetStore({ source: { files, rootName: 'x' } }, { decodedChunkCacheBytes: CACHE_BYTES, transcoding: { memory: true } });
+  // What its reading says of itself: every pass over the entries is counted, and none is left at the end.
+  const said = [];
+  const createActivity = options => new ReadActivity({ ...options, onUpdate: activity => said.push(activity.snapshot()) });
+  const opened = await openDatasetStore({ source: { files, rootName: 'x' } }, { decodedChunkCacheBytes: CACHE_BYTES, transcoding: { memory: true, createActivity } });
+  const passes = said.filter(({ step }) => step !== null);
+  assert.deepEqual([...new Set(passes.map(({ step }) => step))], ['Sorting it by cell', 'Laying it out by gene']);
+  assert.ok(said.some(({ passes }) => passes?.total > 0 && passes.done === 0), 'they are announced before they run');
+  const { done, total } = said.at(-1).passes;
+  assert.ok(total > 0 && Math.abs(done - total) < 1e-6 * total, `${done} of ${total} done`);
   const reader = new AnnDataReader();
   await reader.open(opened.root, { format: opened.readerFormat, name: opened.name });
   const probe = await reader.probeMapping();
@@ -477,6 +903,31 @@ test('a MatrixMarket matrix of several feature types opens as one modality per t
   assert.deepEqual(await dense(genes, 2), [[3, 0], [0, 5], [0, 0], [8, 7]]);
   assert.deepEqual(await dense(peaks, 3), [[4, 0, 0], [0, 0, 0], [0, 0, 6], [0, 0, 0]]);
   reader.close();
+});
+
+test('a third column of a feature list that names no feature type is a column of the genes: every gene stays in the one list', async () => {
+  const matrix = '%%MatrixMarket matrix coordinate integer general\n3 2 3\n1 1 5\n2 2 1\n3 1 2\n';
+  const genesOf = async features => {
+    const opened = await openDatasetStore({ source: { files: new Map(Object.entries({ 'matrix.mtx': matrix, 'barcodes.tsv': 'AAAC-1\nAAAG-1\n', 'features.tsv': features })
+      .map(([name, body]) => [name, new File([body], name)])), rootName: 's' } }, { decodedChunkCacheBytes: CACHE_BYTES, transcoding: { memory: true } });
+    const var_ = opened.root.get('var');
+    const labels = async name => {
+      const node = var_.get(name);
+      const categories = [...await node.get('categories').read()];
+      return Array.from(await node.get('codes').read(), code => categories[code] ?? null);
+    };
+    const columns = [...var_.keys()].filter(name => name !== '_index');
+    return { modalities: opened.root.has('mod'), genes: [...await var_.get('_index').read()], columns: Object.fromEntries(await Promise.all(columns.map(async name => [name, await labels(name)]))) };
+  };
+  const ids = ['E1', 'E2', 'E3'];
+  const biotypes = ['protein_coding', 'lincRNA', null];
+  assert.deepEqual(await genesOf('E1\tG1\tprotein_coding\nE2\tG2\tlincRNA\nE3\tG3\t\n'),
+    { modalities: false, genes: ['G1', 'G2', 'G3'], columns: { gene_ids: ids, column_3: biotypes } });
+  assert.deepEqual(await genesOf('gene_id\tgene_type\tgene_short_name\nE1\tprotein_coding\tG1\nE2\tlincRNA\tG2\nE3\t\tG3\n'),
+    { modalities: false, genes: ['G1', 'G2', 'G3'], columns: { gene_ids: ids, gene_type: biotypes } });
+  // Cell Ranger's own word for every gene.
+  assert.deepEqual(await genesOf('E1\tG1\tGene Expression\nE2\tG2\tGene Expression\nE3\tG3\tGene Expression\n'),
+    { modalities: false, genes: ['G1', 'G2', 'G3'], columns: { gene_ids: ids, feature_types: Array(3).fill('Gene Expression') } });
 });
 
 test('a cell table\'s clustering columns are categories even when their labels are numbers', async () => {
@@ -525,20 +976,11 @@ test('a GEO matrix stored as text, or an archive, is refused saying what to do, 
     if (url === series) return { status: 200, text: listing };
     return null;
   });
-  await assert.rejects(geo.open('GSE131907'), error => {
-    assert.match(error.message, /has no supplementary file Cellucid opens/);
-    assert.match(error.message, /GSE131907_Lung_Cancer_raw_UMI_matrix\.txt\.gz is a matrix stored as text/);
-    assert.match(error.message, /sc\.read_text\(path\)/);
-    assert.match(error.message, /data\.table::fread\(path\)/);
-    assert.match(error.message, /cellucid\.prepare\(path, format="h5ad", data=adata\)/);
-    assert.match(error.message, /GSE131907_TCR_clones\.tar\.gz is an archive/);
-    assert.doesNotMatch(error.message, /cell_annotation\.txt\.gz is a matrix/);
-    return true;
-  });
+  await assert.rejects(geo.open('GSE131907'), error => error.code === 'geo-nothing-openable'
+    && error.message.includes('GSE131907_Lung_Cancer_raw_UMI_matrix.txt.gz is a matrix stored as text')
+    && error.message.includes('GSE131907_TCR_clones.tar.gz is an archive')
+    && !error.message.includes('cell_annotation.txt.gz is a matrix'));
   calls.length = 0;
-  await assert.rejects(geo.open('GSE131907/GSE131907_Lung_Cancer_raw_UMI_matrix.txt.gz'), error => {
-    assert.match(error.message, /^GEO GSE131907: GSE131907_Lung_Cancer_raw_UMI_matrix\.txt\.gz is a matrix stored as text/);
-    return true;
-  });
+  await assert.rejects(geo.open('GSE131907/GSE131907_Lung_Cancer_raw_UMI_matrix.txt.gz'), { code: 'geo-file-unread' });
   assert.deepEqual(calls, [], 'refused from its name: nothing asked of the host');
 });

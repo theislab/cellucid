@@ -17,6 +17,8 @@
  */
 
 import { formatSignificant } from '../../../../../utils/format-units.js';
+import { zeroBetween } from '../../../../../words/over-reference.js';
+import { fillColorRamp } from '../utils/color-ramp.js';
 import { LIGHT_INK } from '../utils/figure-ink.js';
 import { escapeXml } from '../../../../utils/dom-utils.js';
 import {
@@ -24,9 +26,11 @@ import {
 } from '../utils/legend-model-equality.js';
 import { geneSampleLayersNote, geneSampleText } from '../../../../../data/gene-read-plan.js';
 import { categoryCssAt } from '../../../../utils/category-state.js';
-import { geneValueLabel } from '../../../../../data/expression-transform.js';
-import { categoryDisplayName } from '../../../../actions/targets/names.js';
+import { UNTICKED_GRAY_UINT8 } from '../../../../../rendering/neutral-gray.js';
+import { geneValueLabel } from '../../../../../data/expression-words.js';
+import { categoryDisplayName, predictedTitle } from '../../../../actions/targets/names.js';
 import { getColormap } from '../../../../../data/palettes.js';
+import { ContractError } from '../../../../../utils/errors.js';
 
 /**
  * @typedef {object} Rect
@@ -94,7 +98,7 @@ const NOTE_LINE_HEIGHT = 1.25;
 /**
  * The color bar's stops from a legend model's `colorStops`: CSS colors,
  * each optionally followed by its position (`'rgb(68, 1, 84) 0%'`). The
- * colormaps' own stops (`getCssStopsForColormap`) are bare colors, evenly
+ * colormaps' own stops (`cssStops`) are bare colors, evenly
  * spaced; a color with spaces inside its parentheses is one color.
  *
  * @param {unknown} colorStops
@@ -112,28 +116,38 @@ function colorBarStops(colorStops) {
 }
 
 /**
- * The entries a figure's category legend lists, in the model's order: each
+ * The entries a figure's category legend lists, in the order the field lists
+ * its categories (the model's `order`): each
  * category with cells after the filters on other fields, `hidden` when the
- * person hid it (unticked: its cells are not drawn). A category the other
+ * person hid it (unticked: its cells are not drawn), `grayed` when it is
+ * unticked while the field's filter is off (`filterOn`): its cells are drawn
+ * then, in gray, and so is its swatch. A category the other
  * filters leave no cell is left out — the row the on-screen legend disables
  * as "No cells available in this category after other filters" — whether or
  * not it is ticked: the figure shows none of it, and a publication legend
  * lists what the figure shows (the filters stand in its title, a grid
  * panel's in its label). A model without counts lists every category.
  *
- * @param {any} model - a category legend model (`DataState.getLegendModel`)
- * @returns {Array<{category: number, hidden: boolean}>}
+ * @param {any} model - a legend model (`DataState.getLegendModel`), or null; a color bar's has no entries
+ * @returns {Array<{category: number, hidden: boolean, grayed: boolean}>}
  */
 export function legendEntries(model) {
-  const count = (model?.categories || []).length;
-  const visible = model?.visible instanceof Uint8Array ? model.visible : null;
-  const available = Array.isArray(model?.counts?.available) ? model.counts.available : null;
+  if (model?.kind !== 'category') return [];
+  const filterOn = model.filterOn !== false;
+  const visible = model.visible instanceof Uint8Array ? model.visible : null;
+  const available = Array.isArray(model.counts?.available) ? model.counts.available : null;
   const entries = [];
-  for (let category = 0; category < count; category++) {
+  for (const category of model.order) {
     if (available !== null && !(available[category] > 0)) continue;
-    entries.push({ category, hidden: visible !== null && visible[category] === 0 });
+    const unticked = visible !== null && visible[category] === 0;
+    entries.push({ category, hidden: unticked && filterOn, grayed: unticked && !filterOn });
   }
   return entries;
+}
+
+/** The color of a listed category's swatch: the one its cells are drawn in. */
+function swatchCssOf(colors, { category, grayed }) {
+  return grayed ? `rgb(${UNTICKED_GRAY_UINT8}, ${UNTICKED_GRAY_UINT8}, ${UNTICKED_GRAY_UINT8})` : categoryCssAt(colors, category);
 }
 
 // ============================================================================
@@ -194,10 +208,13 @@ function legendLineHeight(fontPx) {
 /**
  * The legend's title: the field, with the units of a gene's values when
  * they are not as stored ("Ins1 · log1p(norm.)", Data mapping › Expression
- * values), or what the legend is when there is none.
+ * values) or are raw counts ("Ins1 · raw counts"), or what the legend is when
+ * there is none.
  */
 function legendTitle(fieldKey, model) {
-  if (fieldKey) return geneValueLabel(String(fieldKey), model?.values ?? null);
+  // Labels a model gave are said to be so in the figure itself.
+  if (model?.predictedBy) return predictedTitle(model.predictedBy);
+  if (fieldKey) return geneValueLabel(String(fieldKey), model?.values ?? null, { counts: model?.rawCounts === true });
   return model?.kind === 'continuous' ? 'Color scale' : 'Legend';
 }
 
@@ -211,7 +228,7 @@ function legendTitle(fieldKey, model) {
  * @property {number} height  - The least box height that holds everything (px)
  * @property {number} fontPx
  * @property {number} listTop - Offset of the first entry / the color bar below the box top (px)
- * @property {Array<{category: number, hidden: boolean, label: string}>} [entries] - category: the
+ * @property {Array<{category: number, hidden: boolean, grayed: boolean, label: string}>} [entries] - category: the
  *   entries listed (`legendEntries`), each with its whole text, hidden marker included
  * @property {number} [lineHeight]      - category
  * @property {number} [columns]         - category
@@ -221,6 +238,9 @@ function legendTitle(fieldKey, model) {
  * @property {string} [minText]         - continuous
  * @property {string} [maxText]         - continuous
  * @property {string[]} [noteLines]     - continuous: the scale note, wrapped to the bar
+ * @property {{label: string, color: string, top: number}|null} missing - the entry for the
+ *   cells without a value the figure draws (`utils/drawn-legend.js`), its row `top` px below
+ *   the box top, under the entries or the color bar; null when it has none
  * @property {{label: string, color: string, top: number}|null} highlight - the entry for the
  *   highlighted cells the figure draws (`utils/highlight-legend.js`), its row `top` px below
  *   the box top, under everything else; null when it has none
@@ -267,10 +287,12 @@ function vectorKeyRampStops(colormapId) {
  *   grows downwards by rows. A single column wider than `extentPx` makes the
  *   legend wider than it.
  *
- * A `highlight` entry (the highlighted cells the figure draws) is one
- * more row under the entries, the color bar or the title, a title gap below
- * them, as wide as its text needs; beside a plot its row is kept out of the
- * height the entries fill. A `vectorKey` (the vector field the plot draws)
+ * The model's `missing` entry (the cells without a value the figure draws,
+ * `utils/drawn-legend.js`) is one more row under the entries or the color bar,
+ * a title gap below them, as wide as its text needs; beside a plot its row is
+ * kept out of the height the entries fill. A `highlight` entry (the
+ * highlighted cells the figure draws) is another, under that one or the
+ * title. A `vectorKey` (the vector field the plot draws)
  * is two more rows under those, a title gap below them: an arrow and what
  * the arrows are, the colors' ramp and their speed range. A `pagaKey` (the
  * PAGA graph the plot draws) is one more row under those, a title gap below
@@ -281,7 +303,7 @@ function vectorKeyRampStops(colormapId) {
  * @param {any} options.model                 - legend model (DataState.getLegendModel); null for a legend of the highlight alone
  * @param {string|null} options.fieldKey
  * @param {number} options.fontPx
- * @param {import('../utils/text-measure.js').MeasureText} options.measureText
+ * @param {import('../../../../../utils/text-measure.js').MeasureText} options.measureText
  * @param {'beside'|'below'} options.placement
  * @param {number} options.extentPx           - height beside, width below (px)
  * @param {number} [options.minWidth=0]       - the least box width (px); a color bar is this long
@@ -306,22 +328,25 @@ export function planLegend({
   pagaKey = null,
 }) {
   if (placement !== 'beside' && placement !== 'below') {
-    throw new TypeError('A legend is planned beside or below its plot.');
+    throw new ContractError('legend-placement', 'A legend is planned beside or below its plot.');
   }
   if (model == null && highlight === null && vectorKey === null && pagaKey === null) {
-    throw new TypeError('A legend lists a model, the highlighted cells, a vector field\'s key, a PAGA graph\'s key, or several.');
+    throw new ContractError('legend-content', 'A legend lists a model, the highlighted cells, a vector field\'s key, a PAGA graph\'s key, or several.');
   }
   const extent = Math.max(1, Number(extentPx) || 1);
   const title = legendTitle(fieldKey, model);
   const titleWidth = measureText(title, fontPx, 600);
   const listTop = LEGEND_PADDING + fontPx + LEGEND_TITLE_GAP;
   const floorWidth = Math.max(minWidth, placement === 'below' ? extent : 0);
-  // The highlight's row: a title gap under the rest, one entry tall.
-  const highlightWidth = highlight === null ? 0 : LEGEND_SWATCH + LEGEND_SWATCH_GAP + measureText(highlight.label, fontPx);
-  const highlightSpace = highlight === null ? 0 : LEGEND_TITLE_GAP + legendLineHeight(fontPx);
-  const highlightAt = (contentBottom) => (highlight === null
-    ? null
-    : { label: highlight.label, color: highlight.color, top: contentBottom + LEGEND_TITLE_GAP });
+  // The rows of the missing values and of the highlight: each a title gap under the rest, one entry tall.
+  const missing = model?.missing ?? null;
+  const rowWidth = row => (row === null ? 0 : LEGEND_SWATCH + LEGEND_SWATCH_GAP + measureText(row.label, fontPx));
+  const rowSpace = row => (row === null ? 0 : LEGEND_TITLE_GAP + legendLineHeight(fontPx));
+  const rowAt = (row, top) => (row === null ? null : { label: row.label, color: row.color, top: top + LEGEND_TITLE_GAP });
+  const missingAt = contentBottom => rowAt(missing, contentBottom);
+  const highlightAt = contentBottom => rowAt(highlight, contentBottom + rowSpace(missing));
+  const rowsWidth = Math.max(rowWidth(missing), rowWidth(highlight));
+  const rowsSpace = rowSpace(missing) + rowSpace(highlight);
   // The vector field's key: two rows under the highlight's, a title gap below.
   const rampWidth = VECTOR_RAMP_EMS * fontPx;
   const vectorWidth = vectorKey === null ? 0 : Math.max(
@@ -335,7 +360,7 @@ export function planLegend({
       label: vectorKey.label,
       speed: vectorKey.speed,
       colormapId: vectorKey.colormapId,
-      top: contentBottom + highlightSpace + LEGEND_TITLE_GAP,
+      top: contentBottom + rowsSpace + LEGEND_TITLE_GAP,
       rampWidth,
     });
   // The PAGA graph's key: one row under the vector field's, a title gap below.
@@ -343,15 +368,15 @@ export function planLegend({
   const pagaSpace = pagaKey === null ? 0 : LEGEND_TITLE_GAP + legendLineHeight(fontPx);
   const pagaAt = (contentBottom) => (pagaKey === null
     ? null
-    : { label: pagaKey.label, top: contentBottom + highlightSpace + vectorSpace + LEGEND_TITLE_GAP });
-  // The rows under the rest: the highlight's and the keys'.
-  const trailingSpace = highlightSpace + vectorSpace + pagaSpace;
-  const boxWidth = (content) => Math.ceil(Math.max(floorWidth, LEGEND_PADDING * 2 + Math.max(content, highlightWidth, vectorWidth, pagaWidth), LEGEND_PADDING * 2 + titleWidth));
+    : { label: pagaKey.label, top: contentBottom + rowsSpace + vectorSpace + LEGEND_TITLE_GAP });
+  // The rows under the rest: the missing values', the highlight's and the keys'.
+  const trailingSpace = rowsSpace + vectorSpace + pagaSpace;
+  const boxWidth = (content) => Math.ceil(Math.max(floorWidth, LEGEND_PADDING * 2 + Math.max(content, rowsWidth, vectorWidth, pagaWidth), LEGEND_PADDING * 2 + titleWidth));
 
   if (model?.kind === 'category') {
     const categories = model.categories || [];
-    const entries = legendEntries(model).map(({ category, hidden }) => ({
-      category, hidden, label: `${categories[category] === undefined ? '' : categoryDisplayName(categories[category])}${hidden ? HIDDEN_LEGEND_ENTRY_SUFFIX : ''}`,
+    const entries = legendEntries(model).map(({ category, hidden, grayed }) => ({
+      category, hidden, grayed, label: `${categories[category] === undefined ? '' : categoryDisplayName(categories[category])}${hidden ? HIDDEN_LEGEND_ENTRY_SUFFIX : ''}`,
     }));
     const count = entries.length;
     let longest = 0;
@@ -383,6 +408,7 @@ export function planLegend({
       columns,
       rowsPerColumn,
       columnWidth,
+      missing: missingAt(listTop + rowsUsed * lineHeight),
       highlight: highlightAt(listTop + rowsUsed * lineHeight),
       vectorKey: vectorAt(listTop + rowsUsed * lineHeight),
       pagaKey: pagaAt(listTop + rowsUsed * lineHeight),
@@ -421,6 +447,7 @@ export function planLegend({
       minText,
       maxText,
       noteLines: lines,
+      missing: missingAt(lastBaseline + fontPx * DESCENT),
       highlight: highlightAt(lastBaseline + fontPx * DESCENT),
       vectorKey: vectorAt(lastBaseline + fontPx * DESCENT),
       pagaKey: pagaAt(lastBaseline + fontPx * DESCENT),
@@ -436,6 +463,7 @@ export function planLegend({
     title,
     fontPx,
     listTop,
+    missing: null,
     highlight: highlightAt(titleBottom),
     vectorKey: vectorAt(titleBottom),
     pagaKey: pagaAt(titleBottom),
@@ -445,17 +473,23 @@ export function planLegend({
 }
 
 /**
- * Where the highlight entry's swatch and label stand (`LegendPlan.highlight`),
- * in the box at (`x`, `y`): one category row, the same in both formats.
+ * The entries under a legend's list or color bar (`LegendPlan.missing`,
+ * `LegendPlan.highlight`), and where the swatch and the label of each stand in
+ * the box at (`x`, `y`): one category row, the same in both formats.
  *
  * @param {LegendPlan} plan
  * @param {number} x
  * @param {number} y
  */
-function highlightPlacement(plan, x, y) {
+function rowsUnderList(plan, x, y) {
   const itemX = x + LEGEND_PADDING;
-  const { swatchY, baseline } = entryPlacement(y + plan.highlight.top, legendLineHeight(plan.fontPx), plan.fontPx);
-  return { itemX, swatchY, labelX: itemX + LEGEND_SWATCH + LEGEND_SWATCH_GAP, baseline };
+  return [plan.missing, plan.highlight].filter(row => row !== null).map(({ label, color, top }) => ({
+    label,
+    color,
+    itemX,
+    labelX: itemX + LEGEND_SWATCH + LEGEND_SWATCH_GAP,
+    ...entryPlacement(y + top, legendLineHeight(plan.fontPx), plan.fontPx),
+  }));
 }
 
 /**
@@ -515,17 +549,20 @@ function pagaKeyPlacement(plan, x, y) {
  */
 function assertPlanOfModel(model, plan) {
   if (!plan || typeof plan !== 'object') {
-    throw new TypeError('A figure legend is drawn from its plan (planLegend).');
+    throw new ContractError('legend-plan', 'A figure legend is drawn from its plan (planLegend).');
   }
   const kind = model?.kind === 'category' || model?.kind === 'continuous' ? model.kind : 'other';
   if (plan.kind !== kind) {
-    throw new TypeError(`A ${kind} legend cannot be drawn from a ${plan.kind} plan.`);
+    throw new ContractError('legend-plan-kind', `A ${kind} legend cannot be drawn from a ${plan.kind} plan.`);
   }
   if (kind === 'category') {
     const listed = legendEntries(model);
-    if (plan.entries.length !== listed.length || plan.entries.some((entry, at) => entry.category !== listed[at].category || entry.hidden !== listed[at].hidden)) {
-      throw new TypeError('A category legend plan must list the entries of its model (legendEntries).');
+    if (plan.entries.length !== listed.length || plan.entries.some((entry, at) => entry.category !== listed[at].category || entry.hidden !== listed[at].hidden || entry.grayed !== listed[at].grayed)) {
+      throw new ContractError('legend-entries', 'A category legend plan must list the entries of its model (legendEntries).');
     }
+  }
+  if ((plan.missing === null) !== ((model?.missing ?? null) === null)) {
+    throw new ContractError('legend-missing', 'A legend plan must have the entry for cells without a value its model has.');
   }
 }
 
@@ -559,20 +596,37 @@ function isLogColorScale(model) {
  */
 export function buildColorScaleNote(model, min, max) {
   // A gene read for a sample of the open cells (`model.geneSample`): the
-  // faded cells are those not read, which the figure says, with the gray
-  // for 0 when its zeros are drawn gray (`model.zeroGray.drawn`: gray for
-  // zero on, or a log scale); without a sample, that gray alone.
+  // faded cells are those not read, which the figure says, with the values
+  // drawn gray (`grayValues`); without a sample, those alone.
   const sample = model?.geneSample ?? null;
-  const zeroGray = model?.zeroGray?.drawn === true;
-  const layers = sample !== null ? `${geneSampleText(sample)}. ${geneSampleLayersNote(zeroGray)}` : zeroGray ? 'Gray: 0' : null;
+  const gray = grayValues(model);
+  const layers = sample !== null ? `${geneSampleText(sample)}. ${geneSampleLayersNote(gray)}` : gray !== null ? `Gray: ${gray}` : null;
   const notes = [scaleNote(model, min, max), layers].filter(note => note !== null);
   return notes.length === 0 ? null : notes.join(' · ');
+}
+
+/**
+ * The values of a column the figure draws gray, in words, or null: a gene's
+ * zeros (`model.zeroGray.drawn`: gray for zero on, or a log scale), and on a
+ * log scale every column's values that have no logarithm.
+ *
+ * @param {any} model
+ * @returns {string|null}
+ */
+function grayValues(model) {
+  if (model?.zeroGray?.drawn === true) return '0';
+  if (!isLogColorScale(model) || !(model.stats?.min <= 0)) return null;
+  return model.stats.min < 0 ? '0 and below' : '0';
 }
 
 /** The scale's own note (`buildColorScaleNote`). */
 function scaleNote(model, min, max) {
   // A diverging map centered on 0 (`computeContinuousDomain`): its middle is 0.
-  if (!isLogColorScale(model)) return model?.colorbar?.centered === true ? 'Color scale centered at 0' : null;
+  if (!isLogColorScale(model)) {
+    const { centered = false, ends = null } = model?.colorbar ?? {};
+    const said = [...(centered === true ? ['Color scale centered at 0'] : []), ...(ends === null ? [] : [zeroBetween(ends)])];
+    return said.length === 0 ? null : said.join(' · ');
+  }
   const lo = Number(min);
   const hi = Number(max);
   if (Number.isFinite(lo) && Number.isFinite(hi) && lo > 0 && hi > 0) {
@@ -582,14 +636,68 @@ function scaleNote(model, min, max) {
 }
 
 /**
+ * What the two legends of two panels draw, compared: how many cells a category has is in the model and not in the
+ * figure, so two views of one coloring under other filters (the cells of each sex) agree, as they do when one of them
+ * draws no cell without a value.
+ *
+ * A category the filters of one panel leave no cell is drawn by the other's legend alone, which is true of both: the
+ * panel shows none of it. One that a person hid must be hidden in both, and one drawn in gray (`grayed`) needs the
+ * filter off in both.
+ *
+ * @param {any} left
+ * @param {any} right
+ * @returns {boolean}
+ */
+function drawnAlike(left, right) {
+  if (left?.kind !== 'category' || right?.kind !== 'category') {
+    return areLegendModelsSemanticallyEqual({ ...left, missing: null }, { ...right, missing: null });
+  }
+  if (
+    !areLegendModelsSemanticallyEqual(left.categories, right.categories)
+    || !areLegendModelsSemanticallyEqual(left.colors, right.colors)
+  ) {
+    return false;
+  }
+  const [ofLeft, ofRight] = [legendEntries(left), legendEntries(right)];
+  if ((left.filterOn !== false) !== (right.filterOn !== false) && [...ofLeft, ...ofRight].some(({ grayed }) => grayed)) return false;
+  const hiddenOfRight = new Map(ofRight.map(({ category, hidden, grayed }) => [category, hidden || grayed]));
+  return ofLeft.every(({ category, hidden, grayed }) => !hiddenOfRight.has(category) || hiddenOfRight.get(category) === (hidden || grayed));
+}
+
+/**
+ * A legend of every entry either of two that agree lists (`drawnAlike`).
+ * @param {any} left
+ * @param {any} right
+ */
+function legendOfBoth(left, right) {
+  const both = categoriesOfBoth(left, right);
+  return left.missing == null && right.missing != null ? { ...both, missing: right.missing } : both;
+}
+
+/** The categories of `legendOfBoth`. */
+function categoriesOfBoth(left, right) {
+  if (left.kind !== 'category') return left;
+  const entries = [...legendEntries(left), ...legendEntries(right)];
+  const listed = new Map(entries.map(({ category, hidden, grayed }) => [category, hidden || grayed]));
+  if (listed.size === legendEntries(left).length) return left;
+  const count = left.categories.length;
+  return {
+    ...left,
+    filterOn: !entries.some(({ grayed }) => grayed),
+    visible: Uint8Array.from({ length: count }, (_, category) => (listed.get(category) === true ? 0 : 1)),
+    counts: { ...left.counts, available: Array.from({ length: count }, (_, category) => (listed.has(category) ? 1 : 0)) },
+  };
+}
+
+/**
  * May one legend stand for every panel of a grid export?
  *
- * Only when each panel is colored by the same field *and* publishes a legend
- * model equal to the others in every respect — including which categories are
- * hidden. Two panels colored by `cell_type` with different categories filtered
- * out need two legends: one legend would tell the reader that both panels draw
- * the same set of categories, which is exactly the claim the hidden-entry
- * marking exists to prevent.
+ * Only when each panel is colored by the same field and its legend would draw
+ * what the others' draw (`drawnAlike`), which categories are hidden included.
+ * Two panels colored by `cell_type` with different categories hidden need two
+ * legends: one legend would tell the reader that both panels draw the same set
+ * of categories, which is exactly the claim the hidden-entry marking exists to
+ * prevent.
  *
  * Panels that fail this test are drawn with their own legend instead; nothing
  * is dropped either way.
@@ -610,12 +718,8 @@ export function resolveSharedGridLegend(views) {
       sharedModel = model;
       continue;
     }
-    if (
-      sharedFieldKey !== fieldKey ||
-      !areLegendModelsSemanticallyEqual(sharedModel, model)
-    ) {
-      return null;
-    }
+    if (sharedFieldKey !== fieldKey || !drawnAlike(sharedModel, model)) return null;
+    sharedModel = legendOfBoth(sharedModel, model);
   }
 
   if (sharedFieldKey === null || sharedModel === null) return null;
@@ -676,14 +780,14 @@ export function renderSvgLegend({
       const itemX = x + padding + col * columnWidth;
       const { swatchY, baseline } = entryPlacement(listTop + row * lineHeight, lineHeight, fontSize);
       const labelX = itemX + LEGEND_SWATCH + LEGEND_SWATCH_GAP;
-      const { category, hidden, label } = entries[i];
+      const { hidden, label } = entries[i];
       // A hidden category gets a hollow swatch: its color is absent from the
       // figure, so showing it would send the reader hunting for points that
       // were never drawn.
       if (hidden) {
         parts.push(`<rect x="${itemX}" y="${swatchY}" width="${LEGEND_SWATCH}" height="${LEGEND_SWATCH}" fill="none" stroke="${HIDDEN_ENTRY_INK}" stroke-width="1"/>`);
       } else {
-        parts.push(`<rect x="${itemX}" y="${swatchY}" width="${LEGEND_SWATCH}" height="${LEGEND_SWATCH}" fill="${categoryCssAt(colors, category)}" stroke="${ENTRY_INK}" stroke-width="${SWATCH_OUTLINE}"/>`);
+        parts.push(`<rect x="${itemX}" y="${swatchY}" width="${LEGEND_SWATCH}" height="${LEGEND_SWATCH}" fill="${swatchCssOf(colors, entries[i])}" stroke="${ENTRY_INK}" stroke-width="${SWATCH_OUTLINE}"/>`);
       }
       parts.push(`<text x="${labelX}" y="${baseline}" fill="${hidden ? HIDDEN_ENTRY_INK : ENTRY_INK}">${escapeXml(label)}</text>`);
     }
@@ -709,10 +813,9 @@ export function renderSvgLegend({
     });
   }
 
-  if (legendPlan.highlight !== null) {
-    const { itemX, swatchY, labelX, baseline } = highlightPlacement(legendPlan, x, y);
-    parts.push(`<rect x="${itemX}" y="${swatchY}" width="${LEGEND_SWATCH}" height="${LEGEND_SWATCH}" fill="${escapeXml(legendPlan.highlight.color)}" stroke="${ENTRY_INK}" stroke-width="${SWATCH_OUTLINE}"/>`);
-    parts.push(`<text x="${labelX}" y="${baseline}" fill="${ENTRY_INK}">${escapeXml(legendPlan.highlight.label)}</text>`);
+  for (const { label, color, itemX, swatchY, labelX, baseline } of rowsUnderList(legendPlan, x, y)) {
+    parts.push(`<rect x="${itemX}" y="${swatchY}" width="${LEGEND_SWATCH}" height="${LEGEND_SWATCH}" fill="${escapeXml(color)}" stroke="${ENTRY_INK}" stroke-width="${SWATCH_OUTLINE}"/>`);
+    parts.push(`<text x="${labelX}" y="${baseline}" fill="${ENTRY_INK}">${escapeXml(label)}</text>`);
   }
 
   if (legendPlan.vectorKey) {
@@ -801,7 +904,7 @@ export function drawCanvasLegend({
       const { swatchY, baseline } = entryPlacement(listTop + row * lineHeight, lineHeight, fontSize);
       const labelX = itemX + LEGEND_SWATCH + LEGEND_SWATCH_GAP;
 
-      const { category, hidden, label } = entries[i];
+      const { hidden, label } = entries[i];
       // A hidden category gets a hollow swatch: its color is absent from the
       // figure, so showing it would send the reader hunting for points that
       // were never drawn.
@@ -810,7 +913,7 @@ export function drawCanvasLegend({
         ctx.lineWidth = 1;
         ctx.strokeRect(itemX, swatchY, LEGEND_SWATCH, LEGEND_SWATCH);
       } else {
-        ctx.fillStyle = categoryCssAt(colors, category);
+        ctx.fillStyle = swatchCssOf(colors, entries[i]);
         ctx.fillRect(itemX, swatchY, LEGEND_SWATCH, LEGEND_SWATCH);
         ctx.strokeStyle = ENTRY_INK;
         ctx.lineWidth = SWATCH_OUTLINE;
@@ -822,10 +925,7 @@ export function drawCanvasLegend({
     }
   } else if (legendPlan.kind === 'continuous') {
     const barW = legendPlan.barWidth;
-    const grad = ctx.createLinearGradient(x + padding, 0, x + padding + barW, 0);
-    for (const s of colorBarStops(model.colorStops)) grad.addColorStop(s.offset, s.color);
-    ctx.fillStyle = grad;
-    ctx.fillRect(x + padding, listTop, barW, COLORBAR_HEIGHT);
+    fillColorRamp(ctx, { x: x + padding, y: listTop, width: barW, height: COLORBAR_HEIGHT }, colorBarStops(model.colorStops));
     ctx.strokeStyle = ink.text;
     ctx.lineWidth = 0.5;
     ctx.strokeRect(x + padding, listTop, barW, COLORBAR_HEIGHT);
@@ -843,16 +943,15 @@ export function drawCanvasLegend({
     });
   }
 
-  if (legendPlan.highlight !== null) {
-    const { itemX, swatchY, labelX, baseline } = highlightPlacement(legendPlan, x, y);
-    ctx.fillStyle = legendPlan.highlight.color;
+  for (const { label, color, itemX, swatchY, labelX, baseline } of rowsUnderList(legendPlan, x, y)) {
+    ctx.fillStyle = color;
     ctx.fillRect(itemX, swatchY, LEGEND_SWATCH, LEGEND_SWATCH);
     ctx.strokeStyle = ENTRY_INK;
     ctx.lineWidth = SWATCH_OUTLINE;
     ctx.strokeRect(itemX, swatchY, LEGEND_SWATCH, LEGEND_SWATCH);
     ctx.fillStyle = ENTRY_INK;
     ctx.textAlign = 'left';
-    ctx.fillText(legendPlan.highlight.label, labelX, baseline);
+    ctx.fillText(label, labelX, baseline);
   }
 
   if (legendPlan.vectorKey) {
@@ -872,10 +971,7 @@ export function drawCanvasLegend({
     ctx.lineTo(x1 - head, ay + head * 0.6);
     ctx.closePath();
     ctx.fill();
-    const ramp = ctx.createLinearGradient(key.ramp.x, 0, key.ramp.x + key.ramp.width, 0);
-    for (const stop of vectorKeyRampStops(legendPlan.vectorKey.colormapId)) ramp.addColorStop(stop.offset, stop.color);
-    ctx.fillStyle = ramp;
-    ctx.fillRect(key.ramp.x, key.ramp.y, key.ramp.width, key.ramp.height);
+    fillColorRamp(ctx, key.ramp, vectorKeyRampStops(legendPlan.vectorKey.colormapId));
     ctx.fillStyle = ENTRY_INK;
     ctx.textAlign = 'left';
     ctx.fillText(legendPlan.vectorKey.label, key.labelX, key.labelBaseline);

@@ -1,0 +1,231 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "in": {
+        "default": "panel",
+        "oneOf": [
+          {
+            "const": "panel",
+            "type": "string"
+          },
+          {
+            "minimum": 1,
+            "type": "integer"
+          }
+        ]
+      },
+      "options": {
+        "additionalProperties": false,
+        "properties": {
+          "cells": {
+            "type": "string"
+          },
+          "colorMap": {
+            "enum": [
+              "Reds",
+              "Viridis",
+              "Blues"
+            ],
+            "type": "string"
+          },
+          "cutoff": {
+            "type": "number"
+          },
+          "fields": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "geneSets": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "genes": {
+                  "items": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "library": {
+                  "oneOf": [
+                    {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "entry": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "sha256": {
+                          "pattern": "^[0-9a-f]{64}$",
+                          "type": "string"
+                        },
+                        "version": {
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "entry"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "file": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "sha256": {
+                          "pattern": "^[0-9a-f]{64}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "file",
+                        "sha256"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "name": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "groupBy": {
+            "type": "string"
+          },
+          "groupOrder": {
+            "enum": [
+              "field",
+              "size",
+              "dendrogram"
+            ],
+            "type": "string"
+          },
+          "groups": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "mode": {
+                    "const": "all",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "mode"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "ids": {
+                    "items": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "mode": {
+                    "const": "subset",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "mode",
+                  "ids"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "matrix": {
+            "type": "string"
+          },
+          "maxDotSize": {
+            "enum": [
+              "auto",
+              "12",
+              "18",
+              "24",
+              "32"
+            ],
+            "type": "string"
+          },
+          "meanOnlyExpressing": {
+            "type": "boolean"
+          },
+          "plot": {
+            "enum": [
+              "dot",
+              "matrix",
+              "violin"
+            ],
+            "type": "string"
+          },
+          "proteinColorMap": {
+            "enum": [
+              "Reds",
+              "Viridis",
+              "Blues"
+            ],
+            "type": "string"
+          },
+          "proteinCutoff": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "scale": {
+            "enum": [
+              "auto",
+              "none",
+              "var",
+              "z"
+            ],
+            "type": "string"
+          },
+          "splitBy": {
+            "type": "string"
+          },
+          "swapAxes": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "show": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "options"
+    ],
+    "type": "object"
+  },
+  "type": "analysis.dotplot.set",
+  "version": 4
+}

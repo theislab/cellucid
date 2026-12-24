@@ -3,7 +3,8 @@
  * dataset by readers of their own.
  *
  * A reference is named as `dataset.open` names a dataset (a sample, a
- * dataset of My datasets, a link: `resolveDatasetName`), and opened by the
+ * dataset of My datasets, a link, a path the page's host reads:
+ * `findDatasetName`), and opened by the
  * same function per kind of name the page's opening uses (`readerSourceOf`,
  * made by `datasetNaming` in `app/ui/modules/dataset-open-action.js`), in a
  * reader of its own (`AnnDataReaderClient.open(…, {reference})`): every
@@ -47,15 +48,15 @@
  */
 
 import { ActionRefused } from '../actions/dispatcher.js';
-import { resolveDatasetName } from '../actions/targets/datasets.js';
+import { findDatasetName } from '../actions/targets/datasets.js';
 import { cellsToOpenRequestOf } from '../actions/targets/cells-to-open.js';
 import { recipeId } from './recipe.js';
 import { AnnDataReaderClient, referenceTransferKey } from '../../data/anndata-reader-client.js';
 import { BaseAnnDataAdapter } from '../../data/base-anndata-adapter.js';
-import { structureOf } from '../../data/anndata-file-source.js';
+import { datasetIdOf, datasetNameOf, structureOf } from '../../data/anndata-file-source.js';
 import { modalityNames } from '../../data/data-mapping-candidates.js';
-import { defaultDatasetIdOf } from '../../data/input-formats.js';
 import { getTransferLog } from '../../data/transfer-log.js';
+import { uncheckedCopyOf } from '../../data/link-copy.js';
 import { afterWholeFileOpened } from '../../data/whole-download.js';
 import { releaseSourceAccessesOf } from '../../data/sources/access.js';
 import { getProviderRegistry } from '../../data/sources/registry.js';
@@ -71,6 +72,9 @@ const DESCRIBED_SLOTS = Object.freeze(['obs', 'var', 'obsm', 'varm', 'obsp', 'un
 /** The `uns` records whose parameters a description holds. */
 const DESCRIBED_UNS = Object.freeze(['pca', 'neighbors', 'umap']);
 
+/** What refuses the modality asked of a reference: the file has one feature space, or none of that name. */
+const MODALITY_REFUSALS = new Set(['launch-default-modality-single', 'launch-default-modality-missing']);
+
 /**
  * The cell subset request of `reference_cells`: every cell (null), a share
  * of them (at most 1), or a count; a uniform subsample, so its cells are a
@@ -82,7 +86,7 @@ const DESCRIBED_UNS = Object.freeze(['pca', 'neighbors', 'umap']);
 export function referenceCellsRequestOf(cells) {
   if (cells === null || cells === undefined) return Object.freeze({ mode: 'all' });
   if (typeof cells !== 'number' || !Number.isFinite(cells) || cells <= 0) {
-    throw new ActionRefused('reference_cells is a count of the reference\'s cells, or a share of them above 0 and at most 1.', { code: 'bad-params' });
+    throw new ActionRefused('reference_cells is a count of the reference\'s cells, or a share of them above 0 and at most 1.', { code: 'reference-cells-count' });
   }
   const size = cells <= 1 ? { fraction: cells } : { count: Math.round(cells) };
   return cellsToOpenRequestOf({ ...size, method: 'uniform', seed: null, allocation: 'proportional' }, null);
@@ -159,6 +163,7 @@ async function describe({ title, client, adapter, opened, notes, signal }) {
  * @property {() => Object|null} link
  * @property {boolean} whole - Its file is in this browser whole (downloaded, or kept from an earlier download): it
  *   reads nothing over the link
+ * @property {boolean} byPath - A file named by its path, which the page's host reads (`kind: 'file'`): nothing of it is downloaded
  * @property {(cells: Uint32Array|null) => Promise<{digest: string|null, n: number}>} scopeOf
  * @property {() => void} release
  * @property {boolean} released
@@ -171,11 +176,12 @@ async function describe({ title, client, adapter, opened, notes, signal }) {
  *   samples: () => Promise<Array<{id: string, name: string}>>,
  *   mine: () => Promise<object[]>,
  *   linkProblem: (text: string) => string|null,
+ *   atPath: (text: string) => Promise<import('../actions/targets/datasets.js').HostFile|null>,
  *   readerSourceOf: (resolved: object, options: Object) => Promise<Object>,
  *   makeClient?: () => AnnDataReaderClient,
  *   transfers?: import('../../data/transfer-log.js').TransferLog,
  *   publicFormOf?: (text: string) => string,
- * }} deps - `samples`, `mine`, `linkProblem` and `readerSourceOf` as
+ * }} deps - `samples`, `mine`, `linkProblem`, `atPath` and `readerSourceOf` as
  *   `datasetNaming` makes them; `publicFormOf`: a link as it may be shown
  *   (`ProviderRegistry.publicFormOf`)
  */
@@ -183,6 +189,7 @@ export function createReferences({
   samples,
   mine,
   linkProblem,
+  atPath,
   readerSourceOf,
   makeClient = () => new AnnDataReaderClient(),
   transfers = getTransferLog(),
@@ -198,21 +205,19 @@ export function createReferences({
 
   /**
    * The name `params` give, resolved, and the reference's key: where it is
-   * (`sample:<id>`, `mine:<entry id>`, `link:<public form>`) with the cells
+   * (`sample:<id>`, `mine:<entry id>`, `link:<public form>`, `file:<the host's address of it>`) with the cells
    * and modality asked (two shares of one dataset are two readers).
    */
   async function resolve(params) {
     const name = params?.reference;
     if (typeof name !== 'string' || name.trim() === '') {
-      throw new ActionRefused('reference names a dataset: a sample, a dataset of My datasets, or a link.', { code: 'bad-params' });
+      throw new ActionRefused('reference names a dataset: a sample, a dataset of My datasets, a link, or, where cellucid mcp opened the viewer, a path.', { code: 'reference-unnamed' });
     }
-    const [listedSamples, listedMine] = await Promise.all([samples(), mine()]);
-    const resolved = resolveDatasetName(name, {
-      kind: params.reference_kind ?? 'any', samples: listedSamples, mine: listedMine, linkProblem,
-    });
+    const { target: resolved } = await findDatasetName(name, { kind: params.reference_kind ?? 'any', samples, mine, linkProblem, atPath });
     const where = resolved.kind === 'sample' ? `sample:${resolved.sample.id}`
       : resolved.kind === 'my-datasets' ? `mine:${resolved.entry.id}`
-        : `link:${publicFormOf(resolved.value)}`;
+        : resolved.kind === 'file' ? `file:${resolved.url}`
+          : `link:${publicFormOf(resolved.value)}`;
     const cells = params.reference_cells ?? null;
     const modality = params.reference_modality ?? null;
     return { resolved, key: `${where}|cells:${cells ?? 'all'}|modality:${modality ?? 'auto'}` };
@@ -234,6 +239,7 @@ export function createReferences({
       client: open.client,
       link: () => open.client.linkMeasurement(),
       whole: open.whole,
+      byPath: open.byPath,
       async scopeOf(cells) {
         if (released) throw new Error('This hold on the reference was released.');
         const scope = await open.client.defineScope(cells);
@@ -311,21 +317,22 @@ export function createReferences({
         await adapter.initialize({ firstView: false, signal });
       } catch (error) {
         // A modality the file does not have is the caller's to fix.
-        if (modality !== null && error instanceof RangeError) {
-          throw new ActionRefused(`reference_modality: ${error.message}`, { code: 'bad-params', type: params.type ?? 'compute' });
+        if (modality !== null && MODALITY_REFUSALS.has(error?.code)) {
+          throw new ActionRefused(`reference_modality: ${error.message}`, { code: 'reference-modality', type: params.type ?? 'compute' });
         }
         throw error;
       }
       throwIfAborted(signal);
-      const id = read.datasetId
-        ?? adapter.getFileMetadata().id
-        ?? read.defaultDatasetId
-        ?? defaultDatasetIdOf(opened.format, opened.name, await structureOf(client));
+      const id = await datasetIdOf(read, opened, { statedId: adapter.getFileMetadata().id, structure: () => structureOf(client) });
+      const called = datasetNameOf({ datasetId: read.datasetId, name: title }, opened);
       const identity = Object.freeze({ id, version: await versionOf(client.identity), persists: persistsAcrossVisits(client.identity) });
       const digest = await recipeId(identity);
-      const description = await describe({ title, client, adapter, opened, notes: downloadNotes, signal });
+      const copy = uncheckedCopyOf(read.source);
+      if (copy !== null) downloadNotes.push(`This browser's copy, not checked against ${copy.host}.`);
+      const description = await describe({ title: called, client, adapter, opened, notes: downloadNotes, signal });
       throwIfAborted(signal);
-      reference.open = { identity, digest, title, description, adapter, client, whole: read.source.file?.downloaded !== undefined };
+      reference.open = { identity, digest, title: called, description, adapter, client, whole: read.source.file?.downloaded !== undefined, byPath: resolved.kind === 'file' };
+      void read.keep?.({ title: read.title });
       changed.notify({ key: reference.key, state: 'open' });
     } finally {
       unclaim();
@@ -400,7 +407,7 @@ export function createReferences({
   async function hold(files, params) {
     const { resolved } = await resolve(params);
     if (resolved.kind !== 'my-datasets' || resolved.entry.source.kind !== 'file') {
-      throw new ActionRefused(`${params.reference} is not a file or folder of this computer in ${PLACES.myDatasets.name}.`, { code: 'bad-params' });
+      throw new ActionRefused(`${params.reference} is not a file or folder of this computer in ${PLACES.myDatasets.name}.`, { code: 'reference-not-my-dataset' });
     }
     picks.set(resolved.entry.id, Object.freeze(typeof Blob !== 'undefined' && files instanceof Blob ? [files] : Array.from(/** @type {ArrayLike<File>} */ (files))));
   }

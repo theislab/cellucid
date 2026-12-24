@@ -61,7 +61,7 @@ function allowed(hostname) {
 function refuse(what, { socket = false } = {}) {
   refused.push(what);
   const words = `the contract suite never reaches the network, and ${what} is not this machine (scripts/network-guard-preload.mjs)`;
-  const error = socket ? Object.assign(new Error(`connect ECONNREFUSED: ${words}`), { code: 'ECONNREFUSED' }) : new TypeError(`fetch failed: ${words}`);
+  const error = Object.assign(socket ? new Error(`connect ECONNREFUSED: ${words}`) : new TypeError(`fetch failed: ${words}`), { code: 'ECONNREFUSED' });
   process.stderr.write(`[network guard] refused ${what}\n${(new Error('asked here').stack ?? '').split('\n').slice(2, 12).join('\n')}\n`);
   return error;
 }

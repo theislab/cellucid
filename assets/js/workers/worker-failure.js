@@ -25,8 +25,16 @@
  * failure to start one is said as is here. So the address a worker was
  * started from is noted here, by whoever starts it (`noteWorkerScript`).
  *
+ * The script is asked for as every request to a web host is (`fetchOnce`):
+ * a server that stops answering is said as such once its silence outlasts
+ * the stall watch, so the failure it explains is said, never held.
+ *
  * @module workers/worker-failure
  */
+
+import { BYTE_SOURCE_FAILURES, fetchOnce } from '../formats/io/byte-source.js';
+import { ResponseClock } from '../formats/io/link.js';
+import { formatDuration } from '../utils/format-units.js';
 
 /** The address each worker was started from (`noteWorkerScript`). @type {WeakMap<object, URL>} */
 const scripts = new WeakMap();
@@ -74,9 +82,11 @@ export function noteWorkerScript(worker, script) {
  * @param {object|null} worker
  * @param {Event|ErrorEvent|null|undefined} event
  * @param {{ navigator?: { onLine?: boolean }, fetch?: typeof fetch }} [scope]
+ * @param {{ clock?: ResponseClock }} [options] - the timers the request's
+ *   stall watch runs on (`fetchOnce`)
  * @returns {Promise<string>}
  */
-export async function explainWorkerFailure(worker, event, scope = globalThis) {
+export async function explainWorkerFailure(worker, event, scope = globalThis, { clock = new ResponseClock() } = {}) {
   const said = workerFailureReason(event, scope);
   const script = worker === null || worker === undefined ? undefined : scripts.get(worker);
   if (eventMessage(event).length > 0 || scope.navigator?.onLine === false) return said;
@@ -91,13 +101,21 @@ export async function explainWorkerFailure(worker, event, scope = globalThis) {
   const name = address.pathname;
   let response;
   try {
-    response = await scope.fetch(address.href, { cache: 'no-store', credentials: 'same-origin' });
+    // Only the answer's head is read: its body is let go.
+    ({ response } = await fetchOnce(address.href, { cache: 'no-store', credentials: 'same-origin' }, {
+      fetchImpl: (url, init) => scope.fetch(url, init),
+      wantsBody: () => false,
+      label: name,
+      clock,
+    }));
   } catch (error) {
-    const why = typeof error?.message === 'string' && error.message.trim() !== '' ? error.message.trim() : String(error);
+    if (error?.code === BYTE_SOURCE_FAILURES.STALLED) {
+      return `${said}: ${name} could not be fetched (no answer for ${formatDuration(error.details.silentMs)})`;
+    }
+    const failure = error?.cause ?? error;
+    const why = typeof failure?.message === 'string' && failure.message.trim() !== '' ? failure.message.trim() : String(failure);
     return `${said}: ${name} could not be fetched (${why})`;
   }
-  // Only the answer's head is read.
-  response.body?.cancel?.().catch?.(() => {});
   if (!response.ok) return `${said}: the server answered ${response.status} for ${name}`;
   const type = response.headers?.get?.('content-type') ?? '';
   if (!/\b(?:java|ecma)script\b/i.test(type)) {

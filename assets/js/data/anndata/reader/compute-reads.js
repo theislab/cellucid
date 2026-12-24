@@ -38,6 +38,8 @@
  *   axis whole, a row a gene (a decomposition's loadings);
  * - `fillGeneFamilies(reader, options)`: the gene families each gene of an
  *   axis is of, by its name;
+ * - `cellBarcodes(reader)`: the code of the barcode in each cell's name,
+ *   by which the file of its capture's droplets is known to be its own;
  * - `modalityCells(reader, name)`: the cells a modality measured;
  *   `storedKeys(reader, slot, options)`: the keys a group of the file
  *   holds;
@@ -75,6 +77,7 @@
  * @module data/anndata/reader/compute-reads
  */
 
+import { barcodeOf } from '../../barcodes.js';
 import { createCellIdentity } from '../../cell-identity.js';
 import { directedCsrFromLines, symmetricCsrFromLines } from '../../connectivity-edges.js';
 import { requireObspKey } from '../../data-mapping-candidates.js';
@@ -96,11 +99,12 @@ import { AnnDataFormatError, attributeValue, child, elementBytes, encodingType, 
 import { GRAPH_PIECE_ELEMENTS, decodedValueBytes, fillHeldBytes, graphAskedBytes, graphFillMostBytes, graphLinesHeldBytes } from './fill-held.js';
 import { graphLinesOn, storedGraph } from '../graph-lines.js';
 import { sparseContract } from '../sparse.js';
-import { asNumbers, keptRowSpan, keptRowsReadOf, readIntegers, readKeptRows, readNumbers, readRowsInStoreOrder, slabRowCount, stores64BitIntegers } from '../values.js';
+import { asNumbers, keptRowSpan, keptRowsReadOf, readIntegers, readKeptRows, readNumbers, readRowsInStoreOrder, readStored, slabRowCount, stores64BitIntegers } from '../values.js';
 import { CellRows } from '../views/cell-subset.js';
 import { RESULT_GATHER } from '../views/mounted.js';
 import { cellMapOf } from '../views/modalities.js';
 import { frameIndex, rowWindowArray } from '../views/view-nodes.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /**
  * @typedef {import('../reader.js').AnnDataReader} AnnDataReader
@@ -156,7 +160,7 @@ export async function releaseScopes(reader, digests) {
  * @returns {Promise<Uint32Array|null>}
  */
 export async function scopeCells(reader, digest) {
-  if (typeof digest !== 'string' || digest === '') throw new TypeError('A scope is named by the digest of its cells.');
+  if (typeof digest !== 'string' || digest === '') throw new ContractError('scope-digest', 'A scope is named by the digest of its cells.');
   const cells = await reader._scopeCells({ digest }, { orNull: true });
   if (cells === undefined) return null;
   // The cells the reader holds for a mounted element stay its own.
@@ -236,12 +240,15 @@ async function holdRows(reader, key, make, readOptions) {
  * @param {AnnDataReader} reader
  * @param {string|null} scope - A scope's digest (`defineScope`); null: every cell
  * @param {Object} readOptions
+ * @param {Uint32Array|null} [given] - The cells of a scope no digest names here (a price's, `defineScope` not told of
+ *   them), as ascending original positions: their rows are this read's alone
  * @returns {Promise<ScopedRows>}
  */
-export async function scopeRows(reader, scope, readOptions) {
-  const { made, release } = await holdRows(reader, `${reader._generation}\u0000stored\u0000${scope ?? ''}`, async (signal, onHeld) => {
+export async function scopeRows(reader, scope, readOptions, given = null) {
+  const named = given === null ? `stored\u0000${scope ?? ''}` : `given\u0000${++calls}`;
+  const { made, release } = await holdRows(reader, `${reader._generation}\u0000${named}`, async (signal, onHeld) => {
     const nRows = datasetCells(reader);
-    const cells = await reader._scopeCells({ digest: scope });
+    const cells = given ?? await reader._scopeCells({ digest: scope });
     const originals = await reader._originalsOfStoredRows({ signal });
     if (originals === null) {
       // A file in its own order: a scope's cells are its file rows, ascending.
@@ -273,7 +280,7 @@ export async function scopeRows(reader, scope, readOptions) {
  * @param {{signal?: AbortSignal|null}} readOptions
  * @returns {Promise<Uint32Array>}
  */
-async function storedRowsOf(reader, cells, readOptions) {
+export async function storedRowsOf(reader, cells, readOptions) {
   const originals = await reader._originalsOfStoredRows({ signal: readOptions.signal ?? null });
   if (originals === null) return cells;
   const at = createCellIdentity({ nObs: originals.length, kept: cells }).openPositionsOf(originals);
@@ -491,7 +498,7 @@ async function handScopeRows(reader, read, { out, width, Type, label, generation
     for (let first = 0; first < count;) {
       if (piece === null) {
         size = Math.min(pieceRows, read.rows - handed);
-        if (size <= 0) throw new Error(`${label}: more rows were read than the ${read.rows} asked for`);
+        if (size <= 0) throw Object.assign(new Error(`${label}: more rows were read than the ${read.rows} asked for`), { code: 'read-more-rows' });
         piece = allocateTypedArray(Type, size * width, label);
         filled = 0;
         rows = null;
@@ -522,7 +529,7 @@ async function handScopeRows(reader, read, { out, width, Type, label, generation
       throwIfAborted(signal);
     }
   }
-  if (handed !== read.rows || piece !== null) throw new Error(`${label}: ${handed} of ${formatCountOf(read.rows, 'row')} were read`);
+  if (handed !== read.rows || piece !== null) throw Object.assign(new Error(`${label}: ${handed} of ${formatCountOf(read.rows, 'row')} were read`), { code: 'read-fewer-rows' });
 }
 
 /** What a piece handed over in rows (`handScopeRows`) holds, a row of `width` elements of `Type` (`fill-held.js` `FillHanded`). */
@@ -554,7 +561,7 @@ export function fillObsmRows(reader, key, { scope = null, columns = null, target
   reader._ensureOpen();
   const label = `obsm['${key}']`;
   const Type = handoffType(target);
-  if (Type !== Float32Array && Type !== Float64Array) throw new TypeError(`${label} is handed to a computation as float32 or float64 values, not as '${target.type}'.`);
+  if (Type !== Float32Array && Type !== Float64Array) throw new ContractError('handoff-type', `${label} is handed to a computation as float32 or float64 values, not as '${target.type}'.`);
   return reader._track('embedding', `${label} for a computation`, async readOptions => {
     const generation = reader._generation;
     const part = `compute read ${++calls}`;
@@ -570,11 +577,11 @@ export function fillObsmRows(reader, key, { scope = null, columns = null, target
       const { array, shape, width: stored } = reader._obsmArray(key, { root, rows: nRows });
       const [from, to] = columns ?? [0, stored];
       if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to <= from || to > stored) {
-        throw new RangeError(`${label} has ${formatCountOf(stored, 'column')}: columns [${String(from)}, ${String(to)}) are not a range of them.`);
+        throw Object.assign(new RangeError(`${label} has ${formatCountOf(stored, 'column')}: columns [${String(from)}, ${String(to)}) are not a range of them.`), { code: 'embedding-columns-range' });
       }
       const width = to - from;
       if (target.length !== n * width || (target.row ?? 1) !== width) {
-        throw new RangeError(`${label} fills ${formatCountOf(n, 'row')} of ${formatCountOf(width, 'value')}; the array given holds ${formatCountOf(target.length, 'value')} in rows of ${target.row ?? 1}.`);
+        throw Object.assign(new RangeError(`${label} fills ${formatCountOf(n, 'row')} of ${formatCountOf(width, 'value')}; the array given holds ${formatCountOf(target.length, 'value')} in rows of ${target.row ?? 1}.`), { code: 'handoff-length' });
       }
       let nonFinite = new Uint32Array(64);
       let found = 0;
@@ -587,7 +594,7 @@ export function fillObsmRows(reader, key, { scope = null, columns = null, target
           out, width, Type, label, generation, signal,
           blockOf(values, rows) {
             const block = /** @type {any} */ (asNumbers(values, label));
-            if (block.length !== rows * width) throw new Error(`${label} payload length does not match its metadata`);
+            if (block.length !== rows * width) throw Object.assign(new Error(`${label} payload length does not match its metadata`), { code: 'payload-length' });
             return block;
           },
           copyRows(block, first, end, piece, at) {
@@ -660,10 +667,10 @@ const INT32_MOST = 0x7fffffff;
 export function fillObsValues(reader, key, { scope = null, target, as, signal = null, owner = null }) {
   reader._ensureOpen();
   const label = `obs['${key}']`;
-  if (as !== 'codes' && as !== 'values') throw new TypeError(`${label} is read as its codes or as its values, not as '${String(as)}'.`);
+  if (as !== 'codes' && as !== 'values') throw new ContractError('obs-read-as', `${label} is read as its codes or as its values, not as '${String(as)}'.`);
   const Type = handoffType(target);
   if (as === 'codes' ? Type !== Int32Array : Type !== Float32Array && Type !== Float64Array && Type !== Int32Array) {
-    throw new TypeError(`${label} is handed to a computation ${as === 'codes' ? 'as int32 codes' : 'as float32, float64 or int32 values'}, not as '${target.type}'.`);
+    throw new ContractError('handoff-type', `${label} is handed to a computation ${as === 'codes' ? 'as int32 codes' : 'as float32, float64 or int32 values'}, not as '${target.type}'.`);
   }
   return reader._track('field', `${label} for a computation`, async readOptions => {
     const generation = reader._generation;
@@ -674,14 +681,14 @@ export function fillObsValues(reader, key, { scope = null, target, as, signal = 
     let release = () => {};
     try {
       const presented = child(reader._fullRoot, 'obs');
-      if (!isGroup(presented) || !presented.has(key)) throw new Error(`Obs field '${key}' not found`);
+      if (!isGroup(presented) || !presented.has(key)) throw Object.assign(new Error(`Obs field '${key}' not found`), { code: 'obs-field-not-found' });
       const { root, scoped } = await elementRows(reader, 'obs', key, scope, readOptions);
       ({ release } = scoped);
       const obs = child(root, 'obs');
       await obs.load([key], readOptions);
       const { n, nRows } = scoped;
       if (target.length !== n || (target.row ?? 1) !== 1) {
-        throw new RangeError(`${label} fills ${formatCountOf(n, 'value')}, one a cell; the array given holds ${formatCountOf(target.length, 'value')} in rows of ${target.row ?? 1}.`);
+        throw Object.assign(new RangeError(`${label} fills ${formatCountOf(n, 'value')}, one a cell; the array given holds ${formatCountOf(target.length, 'value')} in rows of ${target.row ?? 1}.`), { code: 'handoff-length' });
       }
       const format = reader._format;
       const categorical = resolveCategoricalColumn(obs, key, format);
@@ -697,14 +704,14 @@ export function fillObsValues(reader, key, { scope = null, target, as, signal = 
       };
       try {
         if (as === 'codes') {
-          if (categorical === null) throw new TypeError(`${label} is not categorical: it does not group the cells.`);
+          if (categorical === null) throw new ContractError('obs-not-categorical', `${label} is not categorical: it does not group the cells.`);
           const categories = (await readCategories(categorical.categories, key, format, readOptions)).map(String);
           validateCodes(categorical.codes, key, format, nRows);
           await hand(categorical.codes, { copyRows(values, first, end, piece, at) {
             for (let i = first; i < end; i++) {
               const code = Number(values[i]);
               if (!Number.isInteger(code) || code < -1 || code >= categories.length) {
-                throw new AnnDataFormatError(`Categorical code ${code} for '${key}' is outside missing-or-category bounds`);
+                throw new AnnDataFormatError('anndata-code-range', `Categorical code ${code} for '${key}' is outside missing-or-category bounds`);
               }
               piece[at + i - first] = code;
               if (code === -1) missing++;
@@ -714,12 +721,12 @@ export function fillObsValues(reader, key, { scope = null, target, as, signal = 
           reader._assertGeneration(generation, `reading ${label}`);
           return { rows: n, missing, categories };
         }
-        if (categorical !== null) throw new TypeError(`${label} is categorical: it holds no numbers.`);
+        if (categorical !== null) throw new ContractError('obs-categorical', `${label} is categorical: it holds no numbers.`);
         let valuesArray = item;
         /** @type {Uint8Array|null} The scope rows a nullable column leaves missing, 1 where masked. */
         let masked = null;
         if (declared !== null) {
-          if (declared !== 'nullable-integer' && declared !== 'nullable-boolean') throw new TypeError(`${label} holds text, not numbers.`);
+          if (declared !== 'nullable-integer' && declared !== 'nullable-boolean') throw new ContractError('obs-text', `${label} holds text, not numbers.`);
           const contract = nullableContract(item, key, declared, format, nRows);
           valuesArray = contract.valuesArray;
           const mask = allocateTypedArray(Uint8Array, n, `${label} mask`);
@@ -738,21 +745,21 @@ export function fillObsValues(reader, key, { scope = null, target, as, signal = 
           validateOneDimensional(item, format, label, nRows);
         }
         const kind = valueKind(valuesArray);
-        if (!NUMBER_KINDS.includes(kind)) throw new TypeError(`${label} holds ${kind} values, not numbers.`);
+        if (!NUMBER_KINDS.includes(kind)) throw new ContractError('obs-not-numeric', `${label} holds ${kind} values, not numbers.`);
         const whole = Type === Int32Array;
-        if (whole && kind === 'float') throw new TypeError(`${label} holds fractional numbers; it is handed over as float32 or float64.`);
+        if (whole && kind === 'float') throw new ContractError('obs-fractional', `${label} holds fractional numbers; it is handed over as float32 or float64.`);
         await hand(valuesArray, { blockOf: values => asNumbers(values, label), copyRows(block, first, end, piece, at) {
           for (let i = first; i < end; i++) {
             const value = kind === 'bool' ? (decodeAnnDataBoolean(block[i], `${label} must contain only boolean values`) ? 1 : 0) : block[i];
             // A whole number past int32's range is refused, never wrapped.
-            if (whole && (value < INT32_LEAST || value > INT32_MOST)) throw new RangeError(`${label} holds ${value}, which an int32 array does not hold: it is handed over as float64.`);
+            if (whole && (value < INT32_LEAST || value > INT32_MOST)) throw Object.assign(new RangeError(`${label} holds ${value}, which an int32 array does not hold: it is handed over as float64.`), { code: 'obs-value-beyond-int32' });
             piece[at + i - first] = value;
           }
         }, seen(piece, scopeRows, from) {
           for (let i = 0; i < piece.length; i++) {
             const isMasked = masked !== null && masked[scopeRows === null ? from + i : scopeRows[i]] === 1;
             if (whole) {
-              if (isMasked) throw new RangeError(`${label} has cells with no value, and an int32 array cannot say so: it is handed over as float32 or float64.`);
+              if (isMasked) throw Object.assign(new RangeError(`${label} has cells with no value, and an int32 array cannot say so: it is handed over as float32 or float64.`), { code: 'obs-missing-in-int32' });
               continue;
             }
             if (isMasked) piece[i] = Number.NaN;
@@ -778,7 +785,7 @@ export function fillObsValues(reader, key, { scope = null, target, as, signal = 
 async function varFlagsOf(reader, key, modality, axis, readOptions) {
   const { frame, label } = reader._varAxis(varAxisRoute(modality, axis));
   const what = `${label}['${key}']`;
-  if (!isGroup(frame) || !frame.has(key)) throw new Error(`${what} does not exist in this file`);
+  if (!isGroup(frame) || !frame.has(key)) throw Object.assign(new Error(`${what} does not exist in this file`), { code: 'var-column-missing' });
   await frame.load([key], readOptions);
   return { what, flags: await readBooleanColumn(frame, key, reader._format, what, null, readOptions) };
 }
@@ -825,9 +832,9 @@ async function handWhole(reader, target, values, signal) {
 
 /** A target of one `u8` a gene of an axis of `genes` genes, checked. */
 function requireGeneTarget(target, genes, what) {
-  if (handoffType(target) !== Uint8Array) throw new TypeError(`${what} is handed to a computation as one u8 a gene, not as '${target.type}'.`);
+  if (handoffType(target) !== Uint8Array) throw new ContractError('handoff-type', `${what} is handed to a computation as one u8 a gene, not as '${target.type}'.`);
   if (target.length !== genes || (target.row ?? 1) !== 1) {
-    throw new RangeError(`${what} fills ${formatCountOf(genes, 'value')}, one a gene; the array given holds ${formatCountOf(target.length, 'value')} in rows of ${target.row ?? 1}.`);
+    throw Object.assign(new RangeError(`${what} fills ${formatCountOf(genes, 'value')}, one a gene; the array given holds ${formatCountOf(target.length, 'value')} in rows of ${target.row ?? 1}.`), { code: 'handoff-length' });
   }
 }
 
@@ -887,10 +894,10 @@ export function fillVarmRows(reader, key, { modality = null, axis = 'var', targe
       await reader._ready([path], readOptions);
       let node = reader._fullRoot;
       for (const name of path.split('/')) node = isGroup(node) ? child(node, name) : null;
-      if (!isArrayNode(node) || node.shape.length !== 2) throw new Error(`${label} is no dense array of rows in this file`);
+      if (!isArrayNode(node) || node.shape.length !== 2) throw Object.assign(new Error(`${label} is no dense array of rows in this file`), { code: 'array-not-dense-rows' });
       const [rows, columns] = node.shape;
       if (target.length !== rows * columns || (target.row ?? 1) !== columns) {
-        throw new RangeError(`${label} fills ${formatCountOf(rows, 'row')} of ${columns}; the array given holds ${formatCountOf(target.length, 'value')} in rows of ${target.row ?? 1}.`);
+        throw Object.assign(new RangeError(`${label} fills ${formatCountOf(rows, 'row')} of ${columns}; the array given holds ${formatCountOf(target.length, 'value')} in rows of ${target.row ?? 1}.`), { code: 'handoff-length' });
       }
       const Type = handoffType(target);
       setWorkingSet(part, fillHeldBytes({ whole: rows * columns * Type.BYTES_PER_ELEMENT, handed: { rows, rowBytes: columns * Type.BYTES_PER_ELEMENT } }));
@@ -921,10 +928,10 @@ export function fillVarmRows(reader, key, { modality = null, axis = 'var', targe
 export function fillGeneFamilies(reader, { modality = null, axis = 'var', names = null, patterns, target, signal = null, owner = null }) {
   reader._ensureOpen();
   if (!Array.isArray(patterns) || patterns.length === 0 || patterns.length > FAMILY_BITS) {
-    throw new TypeError(`Gene families are 1 to ${FAMILY_BITS} patterns, each a bit of one byte a gene.`);
+    throw new ContractError('gene-families-count', `Gene families are 1 to ${FAMILY_BITS} patterns, each a bit of one byte a gene.`);
   }
   const tests = patterns.map(({ family, source, flags }) => {
-    if (typeof family !== 'string' || typeof source !== 'string' || typeof flags !== 'string') throw new TypeError('A gene family is named, with its pattern\'s source and flags.');
+    if (typeof family !== 'string' || typeof source !== 'string' || typeof flags !== 'string') throw new ContractError('gene-family-name', 'A gene family is named, with its pattern\'s source and flags.');
     return new RegExp(source, flags);
   });
   const route = varAxisRoute(modality, axis);
@@ -961,6 +968,22 @@ export function fillGeneFamilies(reader, { modality = null, axis = 'var', names 
 const measuredBy = new WeakMap();
 
 /**
+ * A modality as the file stores it: every row it has, whichever cells are
+ * open (an opening of some of the cells presents some of its rows).
+ *
+ * @param {import('../reader.js').AnnDataReader} reader
+ * @param {string} name
+ * @returns {{base: any, modality: any}} `base`: the root of the stored rows it is of
+ */
+export function storedModality(reader, name) {
+  reader._ensureOpen();
+  const base = reader._baseFullRoot ?? reader._fullRoot;
+  const modality = (Array.isArray(base?.modalities) ? base.modalities : []).find(entry => entry.name === name);
+  if (modality === undefined) throw Object.assign(new Error(`This file has no modality '${String(name)}'`), { code: 'modality-unknown' });
+  return { base, modality };
+}
+
+/**
  * The cells the modality `name` measured: ascending original positions,
  * or null when it measured every cell of the dataset. What a computation
  * on that modality's matrix runs on, at most (`resolve.js` `scopeOf`): no
@@ -974,10 +997,7 @@ const measuredBy = new WeakMap();
  * @returns {Promise<Uint32Array|null>}
  */
 export function modalityCells(reader, name, { signal = null } = {}) {
-  reader._ensureOpen();
-  const base = reader._baseFullRoot ?? reader._fullRoot;
-  const modality = (Array.isArray(base?.modalities) ? base.modalities : []).find(entry => entry.name === name);
-  if (modality === undefined) throw new Error(`This file has no modality '${String(name)}'`);
+  const { base, modality } = storedModality(reader, name);
   let held = measuredBy.get(base);
   if (held === undefined) {
     held = new Map();
@@ -1001,6 +1021,36 @@ export function modalityCells(reader, name, { signal = null } = {}) {
   return awaitWithSignal(held.get(name), signal).then(cells => (cells === null ? null : cells.slice()));
 }
 
+/** The names of cells read at a time: a few megabytes of text, whatever the cell count. */
+const BARCODE_ROWS = 1 << 18;
+
+/**
+ * The code of the barcode in the name of every cell of the dataset, open or
+ * not, by original position (`data/barcodes.js` `barcodeOf`; `NO_BARCODE`
+ * where a name holds none). One pass over the obs index, in blocks: the
+ * names stay here.
+ *
+ * @param {AnnDataReader} reader
+ * @param {{signal?: AbortSignal|null}} [options]
+ * @returns {Promise<Uint32Array>}
+ */
+export function cellBarcodes(reader, { signal = null } = {}) {
+  reader._ensureOpen();
+  return reader._track('names', 'the barcodes of the cells', async readOptions => {
+    const generation = reader._generation;
+    const nRows = datasetCells(reader);
+    const originals = await reader._originalsOfStoredRows({ signal: readOptions.signal ?? null });
+    const names = textArrayOf(frameIndex(child(reader._fullRoot, 'obs')));
+    const codes = allocateTypedArray(Uint32Array, nRows, 'The barcodes of the cells');
+    for (let from = 0; from < nRows; from += BARCODE_ROWS) {
+      const block = await readStored(names, from, Math.min(nRows, from + BARCODE_ROWS), 'Observation index', readOptions);
+      reader._assertGeneration(generation, 'reading the barcodes of the cells');
+      for (let at = 0; at < block.length; at++) codes[originals === null ? from + at : originals[from + at]] = barcodeOf(String(block[at])).code;
+    }
+    return codes;
+  }, signal);
+}
+
 /**
  * The keys the open file stores in one group (`ELEMENT_SLOTS`: `obs`,
  * `var`, `raw.var`, `obsm`, `varm`, `raw.varm`, `obsp`, `uns`), of
@@ -1019,7 +1069,7 @@ export function modalityCells(reader, name, { signal = null } = {}) {
 export function storedKeys(reader, slot, { modality = null, signal = null } = {}) {
   reader._ensureOpen();
   const { form } = slotOf(slot);
-  if (modality !== null && !slotOf(slot).modality) throw new TypeError(`A modality has no ${slot} of its own.`);
+  if (modality !== null && !slotOf(slot).modality) throw new ContractError('modality-no-slot', `A modality has no ${slot} of its own.`);
   const where = elementGroupPath({ slot, modality });
   return reader._track('names', `the keys of ${where}`, async readOptions => {
     if (modality !== null) reader._splitModality(`mod/${modality}`);
@@ -1059,7 +1109,7 @@ export function graphReadAhead(reader) {
 /** `readAhead` as `graphShape` and `fillGraph` are handed it: the plan's judgement (`graphReadAhead`), checked. */
 function requireReadAhead(readAhead, label) {
   if (!Number.isSafeInteger(readAhead) || readAhead < 0) {
-    throw new TypeError(`A computation's read of ${label} is handed the entries its plan reads ahead (graphReadAhead), a whole number of 0 or more; got ${String(readAhead)}.`);
+    throw new ContractError('graph-read-ahead', `A computation's read of ${label} is handed the entries its plan reads ahead (graphReadAhead), a whole number of 0 or more; got ${String(readAhead)}.`);
   }
   return readAhead;
 }
@@ -1079,7 +1129,7 @@ async function scopedGraph(reader, key, scope, readOptions, readAhead) {
   const { root, scoped: { n, nRows, rows, release } } = await elementRows(reader, 'obsp', key, scope, readOptions);
   try {
     const graph = storedGraph(root, key, nRows, reader._format);
-    if (graph === null) throw new Error(`obsp['${key}'] does not exist in this file`);
+    if (graph === null) throw Object.assign(new Error(`obsp['${key}'] does not exist in this file`), { code: 'obsp-missing' });
     // Read as the reader reads any graph's lines (`reader/graphs.js` `_graphLineOptions`), as far ahead as the plan said.
     const options = { ...reader._graphLineOptions(readOptions), inFlightEntries: readAhead };
     const linesOf = () => graphLinesOn(graph, rows, nRows, options);
@@ -1137,7 +1187,7 @@ export function storedReadBytes(reader, refs, { scope = null, cells: given = nul
       throwIfAborted(signal);
       const group = child(reader._fullRoot, slot);
       await group.load([key], readOptions);
-      if (!group.has(key)) throw new Error(`${slot}['${key}'] not found`);
+      if (!group.has(key)) throw Object.assign(new Error(`${slot}['${key}'] not found`), { code: 'element-missing' });
       const kept = { span: 1, cells: share, rows: cells === null ? every : 0 };
       for (const array of arraysUnder(group.get(key))) {
         bytes += await arrayStoredBytes(array, readOptions);
@@ -1162,7 +1212,7 @@ function* arraysUnder(node) {
 
 /** The bytes the store keeps of an array, or where it cannot say, its values at the width it stores them. */
 async function arrayStoredBytes(array, readOptions) {
-  const stored = typeof array.storedBytes === 'function' ? await array.storedBytes(undefined, readOptions) : null;
+  const stored = typeof array.storedBytes === 'function' ? await array.storedBytes(undefined, { ...readOptions, estimate: true }) : null;
   if (stored !== null && Number.isFinite(stored)) return stored;
   return array.shape.reduce((product, extent) => product * extent, 1) * elementBytes(array);
 }
@@ -1225,10 +1275,10 @@ export function graphShape(reader, key, { scope = null, signal = null, directed 
 /** One of a graph's targets, checked: its element type and how many elements it holds. */
 function requireGraphTarget(target, type, name, { length = null, least = 0 } = {}) {
   if (target === null || typeof target !== 'object' || target.type !== type) {
-    throw new TypeError(`The ${name} of a graph are handed to a computation as '${type}' values.`);
+    throw new ContractError('handoff-type', `The ${name} of a graph are handed to a computation as '${type}' values.`);
   }
   if ((length !== null && target.length !== length) || target.length < least) {
-    throw new RangeError(`The ${name} of this graph are ${formatCountOf(length ?? least, 'value')}${length === null ? ' or more' : ''}; the array given holds ${formatCountOf(target.length, 'value')}.`);
+    throw Object.assign(new RangeError(`The ${name} of this graph are ${formatCountOf(length ?? least, 'value')}${length === null ? ' or more' : ''}; the array given holds ${formatCountOf(target.length, 'value')}.`), { code: 'handoff-length' });
   }
   return target;
 }
@@ -1289,7 +1339,7 @@ export function fillGraph(reader, key, { scope = null, targets, signal = null, o
       const weighted = targets.data !== undefined && targets.data !== null;
       if (weighted) requireGraphTarget(targets.data, 'f32', 'weights', { length: targets.indices.length });
       if (diagonal !== null) requireGraphTarget(diagonal, 'f32', 'self-weights', { length: n });
-      if (directed && diagonal !== null) throw new TypeError(`${label} is read as a directed graph, whose self-weights are no cell's neighbors: a computation is handed none.`);
+      if (directed && diagonal !== null) throw new ContractError('graph-self-weights', `${label} is read as a directed graph, whose self-weights are no cell's neighbors: a computation is handed none.`);
       const names = ['indptr', 'indices', ...(weighted ? ['data'] : []), ...(diagonal === null ? [] : ['diagonal'])];
       const outs = Object.fromEntries(names.map(name => [name, openTarget(targets[name], signal)]));
       let filled;
@@ -1399,7 +1449,7 @@ async function unsValue(node, format, label, readOptions) {
 export function readUns(reader, path, { modality = null, signal = null } = {}) {
   reader._ensureOpen();
   const keys = (Array.isArray(path) ? path : String(path).split('/')).map(String);
-  if (keys.length === 0 || keys.some(key => key.length === 0)) throw new TypeError('An uns element is named by its keys, from uns down.');
+  if (keys.length === 0 || keys.some(key => key.length === 0)) throw new ContractError('uns-element-name', 'An uns element is named by its keys, from uns down.');
   const label = unsLabel(keys, modality);
   return reader._track('field', label, readOptions => unsAt(reader, keys, modality, readOptions), signal);
 }
@@ -1602,17 +1652,19 @@ async function abstractionsOf(reader, readOptions) {
  * the cells it was computed on: `'all'` for a stored one, a computed
  * one's scope. `problem` says why it is not drawn: its record cannot be
  * (the lists are then null), or its groups are no longer one a category of
- * its column (`pagaAligned`). Null when `uns` holds nothing at `key`.
+ * its column (`pagaAligned`). `grouping` are the categories of what groups it
+ * where that is no column of the dataset: a field of the person's own, which
+ * the page holds. Null when `uns` holds nothing at `key`.
  *
  * A computed one whose values are not in this browser is made first, as
  * every read of a mounted element is.
  *
  * @param {AnnDataReader} reader
  * @param {string} key
- * @param {{modality?: string|null, sizes?: string|null, signal?: AbortSignal|null}} [options]
+ * @param {{modality?: string|null, sizes?: string|null, grouping?: ReadonlyArray<string>|null, signal?: AbortSignal|null}} [options]
  * @returns {Promise<Object|null>}
  */
-export function readPaga(reader, key, { modality = null, sizes = null, signal = null } = {}) {
+export function readPaga(reader, key, { modality = null, sizes = null, grouping = null, signal = null } = {}) {
   reader._ensureOpen();
   requireUnsKey(key);
   return reader._track('field', `the graph of groups ${unsLabel([key], modality)}`, async readOptions => {
@@ -1630,7 +1682,7 @@ export function readPaga(reader, key, { modality = null, sizes = null, signal = 
     const cells = mountedCells(reader, entry);
     const unread = { n: null, connectivities: null, tree: null, transitions: null, pos: null };
     if ('problem' in record) return { key, modality, groups: record.groups, categories: null, sizes: null, ...unread, cells, problem: record.problem };
-    const categories = await groupingCategories(reader, record.groups, modality, { names: true }, readOptions);
+    const categories = grouping ?? await groupingCategories(reader, record.groups, modality, { names: true }, readOptions);
     const recorded = Array.isArray(entry?.about?.categories) ? entry.about.categories.map(String) : null;
     const counted = await groupSizes(reader, sizes ?? `${record.groups}_sizes`, modality, record.n, readOptions);
     reader._assertGeneration(generation, `reading ${unsLabel([key], modality)}`);
@@ -1640,7 +1692,7 @@ export function readPaga(reader, key, { modality = null, sizes = null, signal = 
 
 /** An `uns` key: one name, no path. */
 function requireUnsKey(key) {
-  if (typeof key !== 'string' || key.length === 0 || key.includes('/')) throw new TypeError('An uns element is named by its key: a name without "/".');
+  if (typeof key !== 'string' || key.length === 0 || key.includes('/')) throw new ContractError('uns-element-name', 'An uns element is named by its key: a name without "/".');
   return key;
 }
 
@@ -1776,8 +1828,12 @@ export function storedElementFits(reader, ref, structure, { signal = null } = {}
       }
       case 'cells':
         return textArrayOf(node) !== null ? FITS : no('names no cells.');
+      case 'table':
+        return isGroup(node) && encodingType(node) === 'dataframe' ? FITS : no('is no table.');
+      case 'matrix':
+        return (isGroup(node) && ['csr_matrix', 'csc_matrix'].includes(encodingType(node))) || (isArrayNode(node) && node.shape.length === 2 && numeric(node)) ? FITS : no('is no matrix.');
       default:
-        throw new TypeError(`An element is a column, an array, a frame, a sparse matrix, a value, a cell or cells, not '${String(structure.form)}'.`);
+        throw new ContractError('element-form', `An element is a column, an array, a frame, a sparse matrix, a value, a table, a cell, cells or a matrix, not '${String(structure.form)}'.`);
     }
   }, signal);
 }

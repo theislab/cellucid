@@ -2,21 +2,15 @@
 
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import {
-  lstat,
-  readFile,
-  realpath,
-  rename,
-  unlink,
-  writeFile,
-} from 'node:fs/promises';
-import { basename, extname, join, posix, resolve } from 'node:path';
+import { lstat, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { extname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import {
   BUNDLE_FILE,
   WORKERS_DIR,
+  WORKER_ASSETS,
   WORKER_SCRIPTS_PATH,
   buildWorkerBundles,
   staleWorkerFiles,
@@ -26,12 +20,18 @@ import {
   PAGE_BUNDLE_FILE,
   PAGE_DIR,
   PAGE_ENTRY,
+  PAGE_EXTERNALS,
   buildPageBundle,
   stalePageFiles,
   writePageBundle,
 } from './build-page-bundle.mjs';
+import { PLOTLY_BUNDLE } from './build-plotly.mjs';
+import { staleFeatureLists } from './feature-list.mjs';
 import { builtKeptCodeFingerprints } from './kept-code-fingerprints.mjs';
-import { THIS_MACHINE_HOSTS } from '../assets/js/workers/worker-script.js';
+import { VIEWER_PROTOCOL_SCHEMA } from '../assets/js/data/viewer-protocol.js';
+import { SOURCES_MARK } from '../assets/js/workers/worker-script.js';
+import { ContractError } from '../assets/js/utils/errors.js';
+import { wasStarted } from './lib/started.mjs';
 
 const execFileAsync = promisify(execFile);
 const INVENTORY_FILENAME = 'cellucid-web-assets.json';
@@ -82,6 +82,8 @@ const MIME_BY_EXTENSION = Object.freeze({
   '.md': 'text/markdown; charset=utf-8',
   '.png': 'image/png',
   '.svg': 'image/svg+xml',
+  // The faces a figure's PDF holds (assets/external/liberation-fonts-2.1.5/).
+  '.ttf': 'font/ttf',
   // The licenses shipped beside third-party files (assets/wasm/LICENSES/,
   // assets/external/).
   '.txt': 'text/plain; charset=utf-8',
@@ -100,7 +102,7 @@ export function assertPortableAssetPath(path) {
     path.includes('\\') ||
     !/^[A-Za-z0-9._/-]+$/.test(path)
   ) {
-    throw new TypeError(`Invalid portable web asset path: ${String(path)}`);
+    throw new ContractError('inventory-path-form', `Invalid portable web asset path: ${String(path)}`);
   }
 
   const segments = path.split('/');
@@ -114,7 +116,7 @@ export function assertPortableAssetPath(path) {
       segment.endsWith(' ') ||
       WINDOWS_DEVICE_NAME.test(stem)
     ) {
-      throw new TypeError(`Invalid portable web asset path: ${path}`);
+      throw new ContractError('inventory-path-form', `Invalid portable web asset path: ${path}`);
     }
   }
   return path;
@@ -122,12 +124,9 @@ export function assertPortableAssetPath(path) {
 
 export function contentTypeForAssetPath(path) {
   const exactPath = assertPortableAssetPath(path);
-  if (basename(exactPath) === '.gitkeep') {
-    return 'application/octet-stream';
-  }
   const contentType = MIME_BY_EXTENSION[extname(exactPath).toLowerCase()];
   if (contentType === undefined) {
-    throw new TypeError(
+    throw new ContractError('inventory-extension',
       `Unsupported web asset extension for "${exactPath}".`
     );
   }
@@ -145,13 +144,13 @@ function extractBuildId(indexBytes) {
     /<meta\s+name="cellucid-web-build-id"\s+content="([^"]+)"\s*\/?>/g
   ));
   if (matches.length !== 1) {
-    throw new TypeError(
+    throw new ContractError('inventory-build-id-meta',
       'index.html must contain exactly one exact cellucid web build id meta tag.'
     );
   }
   const buildId = matches[0][1];
   if (!BUILD_ID_PATTERN.test(buildId)) {
-    throw new TypeError('The cellucid web build id is not canonical.');
+    throw new ContractError('inventory-build-id-form', 'The cellucid web build id is not canonical.');
   }
   return buildId;
 }
@@ -167,7 +166,7 @@ export const STAMPED_BUILD_ID_PATTERN = /^\d{4}-\d{2}-\d{2}\.[0-9a-f]{8}$/;
 function normalizeIndexForDigest(indexBytes) {
   const html = indexBytes.toString('utf8');
   if (!BUILD_ID_META.test(html)) {
-    throw new TypeError('index.html must carry the cellucid web build id meta tag.');
+    throw new ContractError('inventory-build-id-meta', 'index.html must carry the cellucid web build id meta tag.');
   }
   return Buffer.from(html.replace(BUILD_ID_META, '$1BUILD$3'), 'utf8');
 }
@@ -223,7 +222,9 @@ export async function stampBuildId({ rootDir, paths, today = new Date() }) {
 // every stylesheet above it. A page names its stylesheet and the files it
 // preloads at their versions, and preloads every stylesheet its stylesheet
 // imports, directly or not, so all of them are asked for at once rather than
-// one `@import` level per round trip. A file whose bytes did not change keeps
+// one `@import` level per round trip; the app's page preloads its classic
+// scripts too, both before the script that asks for its code
+// (`stampPagePreloads`). A file whose bytes did not change keeps
 // its URL, so it stays cached across deploys. A file whose name already names
 // its bytes (a worker or page bundle) needs no `?v=` and is not in the import
 // map. Workers get no import map (no engine has one for workers), so each
@@ -235,14 +236,19 @@ const MODULE_VERSION_LENGTH = 12;
 const SCRIPT_ELEMENT = /<script\b([^>]*)>([\s\S]*?)<\/script>/g;
 const SCRIPT_SRC = /(\ssrc=")([^"?#]+)(?:\?v=[0-9a-f]*)?(")/;
 const CSP_META = /(<meta http-equiv="Content-Security-Policy" content=")([^"]*)(")/;
-// A stylesheet link, a preload of a shipped file, and a generated stylesheet
-// preload, as the shipped pages write them.
+// A stylesheet link, a preload of a shipped file, and a generated preload of
+// a stylesheet or a script, as the shipped pages write them.
 const STYLESHEET_LINK = /^([ \t]*)<link rel="stylesheet" href="([^"?#]+)(?:\?v=[0-9a-f]*)?" \/>$/gm;
 const PRELOAD_HREF = /(<link rel="preload" href=")([^"?#]+)(?:\?v=[0-9a-f]*)?(")/g;
-const STYLE_PRELOAD_LINE = /^[ \t]*<link rel="preload" as="style" href="[^"]*" \/>\n/gm;
+const WRITTEN_PRELOAD_LINE = /^[ \t]*<link rel="preload" as="(?:style|script)" href="[^"]*" \/>\n/gm;
 // The `@import` and `url()` references of a stylesheet.
 const CSS_IMPORT = /(@import\s+)(['"])([^'"?#]+)(?:\?v=[0-9a-f]*)?\2/g;
 const CSS_URL = /(url\(\s*)(['"]?)([^'")?#\s]+)(?:\?v=[0-9a-f]*)?\2(\s*\))/g;
+// An image the app's page shows, and the list of the files it may need with
+// no network (`renderOfflineFiles`), as index.html writes them.
+const IMAGE_SRC = /(<img\b[^>]*?\ssrc=")([^"?#]+)(?:\?v=[0-9a-f]*)?(")/g;
+const OFFLINE_FILES_META = /(<meta name="cellucid-offline-files" content=")([^"?#]+)(?:\?v=[0-9a-f]*)?(")/g;
+const HTML_COMMENT = /<!--[\s\S]*?-->/g;
 /** The id of the page's boot script, whose text the generator writes (`renderPageBoot`). */
 export const PAGE_BOOT_ID = 'cellucid-page-boot';
 
@@ -341,7 +347,7 @@ export async function stampedStylesheets({ rootDir, paths }) {
   };
   async function stamp(path) {
     if (stamped.has(path)) return stamped.get(path);
-    if (visiting.has(path)) throw new TypeError(`${path} imports itself through its @imports.`);
+    if (visiting.has(path)) throw new ContractError('inventory-css-import-cycle', `${path} imports itself through its @imports.`);
     visiting.add(path);
     const text = sources.get(path);
     const targets = new Map();
@@ -352,7 +358,7 @@ export async function stampedStylesheets({ rootDir, paths }) {
         if (isExternalReference(reference) || reference.startsWith('data:')) continue;
         const target = posix.normalize(posix.join(posix.dirname(path), reference));
         if (target.startsWith('../') || !shipped.has(target)) {
-          throw new TypeError(`${path} names a file that is not a shipped asset: ${reference}`);
+          throw new ContractError('inventory-reference-unshipped', `${path} names a file that is not a shipped asset: ${reference}`);
         }
         targets.set(reference, await versionOfFile(target));
       }
@@ -405,6 +411,69 @@ export function renderImportMap({ pagePath, versions }) {
   return `\n  {\n  "imports": {\n${entries.join(',\n')}\n  }\n  }\n  `;
 }
 
+/** The list of the files the app may need with no network, which the code cache keeps with the start page. */
+export const OFFLINE_FILES_PATH = 'assets/offline-files.json';
+
+/** The shipped files `html` (at `pagePath`) and its stylesheets name, but for the scripts of its import map. */
+function filesPageNames({ html, pagePath, stylesheets }) {
+  const masked = html.replace(HTML_COMMENT, comment => ' '.repeat(comment.length));
+  const written = [
+    ...scriptElements(html).map(element => SCRIPT_SRC.exec(element.attributes)?.[2]),
+    ...[...masked.matchAll(STYLESHEET_LINK)].map(match => match[2]),
+    ...[...masked.matchAll(PRELOAD_HREF)].map(match => match[2]),
+    ...[...masked.matchAll(IMAGE_SRC)].map(match => match[2]),
+  ];
+  const named = new Set();
+  const add = path => {
+    if (named.has(path)) return;
+    named.add(path);
+    if (!stylesheets.has(path)) return;
+    const text = stylesheets.get(path).replace(CSS_COMMENT, ' ');
+    for (const pattern of [CSS_IMPORT, CSS_URL]) {
+      for (const [, , , reference] of text.matchAll(pattern)) {
+        if (!isExternalReference(reference)) add(posix.normalize(posix.join(posix.dirname(path), reference)));
+      }
+    }
+  };
+  for (const reference of written) {
+    if (reference !== undefined && !isExternalReference(reference)) add(resolvePageReference(pagePath, reference));
+  }
+  return named;
+}
+
+/**
+ * The text of `OFFLINE_FILES_PATH`: the address, from the site's root, of
+ * every file the app may need with no network, each naming its bytes. A visit
+ * loads only what it uses, so what it leaves in the browser would not open
+ * the next file (a gzip-compressed one needs a worker of its own). They are
+ * the files the page names, those its stylesheets name, the page bundle with
+ * the parts loaded on demand, the modules it imports at their own address,
+ * the plotting library, which the first figure of a page loads, the worker
+ * bundles, the WebAssembly files and the fonts of a figure's PDF.
+ *
+ * @param {{ html: string, versions: Map<string, string>, stylesheets: Map<string, string>,
+ *   page: { files: Map<string, Buffer> } }} options
+ *   `html`: index.html; `versions`: of every shipped file under `assets/`
+ */
+export function renderOfflineFiles({ html, versions, stylesheets, page }) {
+  const isWorkerBundle = path => path.startsWith(`${WORKERS_DIR}/`) && namesItsBytes(path);
+  const files = new Set([
+    ...filesPageNames({ html, pagePath: 'index.html', stylesheets }),
+    ...[...page.files.keys(), ...[...versions.keys()].filter(isWorkerBundle)].filter(path => extname(path) === '.js'),
+    ...PAGE_EXTERNALS,
+    PLOTLY_BUNDLE,
+    ...WORKER_ASSETS.map(({ path }) => path),
+  ]);
+  const addresses = [...files].sort().map(path => {
+    if (namesItsBytes(path)) return path;
+    if (!versions.has(path)) {
+      throw new ContractError('inventory-reference-unshipped', `The app needs a file that is not a shipped asset: ${path}`);
+    }
+    return `${path}?v=${versions.get(path)}`;
+  });
+  return `${JSON.stringify(addresses, null, 2)}\n`;
+}
+
 /** The code cache a deployed page registers: a root file, since a service worker controls only the pages below its folder. */
 const CODE_CACHE_PATH = 'service-worker.js';
 
@@ -412,21 +481,26 @@ const CODE_CACHE_PATH = 'service-worker.js';
  * The text of the page's boot script (`<script id="cellucid-page-boot">`):
  * where the page's code starts, and when.
  *
- * On this machine (`THIS_MACHINE_HOSTS`, the rule workers follow too:
- * `assets/js/workers/worker-script.js`) the page runs its sources,
- * `assets/js/app/main.js` through the import map, so an edited module is
- * live on the next reload with nothing built. Anywhere else it runs the page
- * bundle: the entry and every chunk it imports at startup are preloaded at
- * once, from the head, while the rest of the document arrives. Either way the
- * entry is imported once the document is parsed (its code reads the page's
- * elements as it starts), and a failure to load, link or run it is handed to
- * the code-load watch (`ui/core/code-load-watch.js`) as a
- * `cellucid-code-load-failed` event.
+ * A page that a server of the working tree marked as its own
+ * (`SOURCES_MARK` naming the page's origin, the rule workers follow too:
+ * `assets/js/workers/worker-script.js`; `scripts/lib/working-tree-page.mjs`
+ * writes the mark) runs its sources, `assets/js/app/main.js` through the
+ * import map, so an edited module is live on the next reload with nothing
+ * built. Every other page runs the page bundle (a deployed site, the Python
+ * and R packages' viewers): the entry and every chunk it imports at startup
+ * are preloaded at once, from the head, while the rest of the document
+ * arrives. Either way the entry is imported once the document is parsed (its
+ * code reads the page's elements as it starts), and a failure to load, link
+ * or run it is handed to the code-load watch (`ui/core/code-load-watch.js`)
+ * as a `cellucid-code-load-failed` event.
  *
- * A deployed page also registers the code cache (`service-worker.js`), at an
- * address naming that file's bytes (`codeCache`), and starts its code only
- * once no service worker of other code answers for the site. A page that
- * found one, or that one controls, leaves the registration to a later visit.
+ * A page that runs the bundle also registers the code cache
+ * (`service-worker.js`), at an address naming that file's bytes
+ * (`codeCache`), and starts its code only once no service worker of other
+ * code answers for the site. A page that found one, or that one controls,
+ * leaves the registration to a later visit. The worker, or why there is
+ * none, is `window.cellucidCodeCache`, a promise (absent from a page that
+ * runs its sources).
  *
  * @param {{ entry: string, preload: string[], codeCache: string }} page the
  *   page bundle's entry and startup chunks, and the content version of
@@ -434,25 +508,30 @@ const CODE_CACHE_PATH = 'service-worker.js';
  */
 export function renderPageBoot({ entry, preload, codeCache }) {
   if (!/^[0-9a-f]{12}$/.test(codeCache ?? '')) {
-    throw new TypeError('The boot script names the code cache by the content version of service-worker.js.');
+    throw new ContractError('inventory-boot-cache-name', 'The boot script names the code cache by the content version of service-worker.js.');
   }
   const list = paths => paths.map(path => `\n      ${JSON.stringify(path)}`).join(',');
   return `
     // Written by scripts/generate-web-asset-inventory.mjs (renderPageBoot):
-    // sources on this machine, the page bundle (assets/page/) anywhere else.
+    // its sources where a server of its working tree marked the page as its
+    // own, the page bundle (assets/page/) anywhere else.
     (() => {
-      const thisMachine = ${JSON.stringify(THIS_MACHINE_HOSTS)}.includes(location.hostname);
+      const sources = document.querySelector(${JSON.stringify(`meta[name="${SOURCES_MARK}"]`)})?.content === location.origin;
       const bundle = [${list([entry, ...preload])}
       ];
-      const entry = new URL(thisMachine ? ${JSON.stringify(PAGE_ENTRY)} : bundle[0], document.baseURI).href;
+      const entry = new URL(sources ? ${JSON.stringify(PAGE_ENTRY)} : bundle[0], document.baseURI).href;
       // Settled once this page's code may start: true when this page
       // registers the code cache.
       let codeCacheChecked = Promise.resolve(false);
-      if (!thisMachine) {
+      if (!sources) {
         // Each startup file's preload, settled once the file is in or failed.
+        // At low priority: a megabyte of code asked for beside the head's
+        // fonts and scripts would hold the first paint behind it, and
+        // nothing else is asked for before the code runs.
         const preloaded = bundle.map(path => {
           const link = document.createElement('link');
           link.rel = 'modulepreload';
+          link.fetchPriority = 'low';
           link.href = path;
           const settled = new Promise(resolve => {
             link.addEventListener('load', resolve, { once: true });
@@ -461,7 +540,15 @@ export function renderPageBoot({ entry, preload, codeCache }) {
           document.head.append(link);
           return settled;
         });
-        if ('serviceWorker' in navigator) {
+        // What the app asks to keep this page, so that it opens with no
+        // network (app/opens-offline.js): this build's worker once it is
+        // installed and told of the startup files; else 'later' (a later
+        // visit registers it) or 'refused' (this browser runs none here).
+        let settle;
+        window.cellucidCodeCache = new Promise(resolve => { settle = resolve; });
+        if (!('serviceWorker' in navigator)) settle('refused');
+        else {
+          let refused = false;
           // The code cache (${CODE_CACHE_PATH}) is registered at an address
           // that names its own bytes (v) and this page's build.
           const codeCache = ${JSON.stringify(codeCache)};
@@ -496,26 +583,55 @@ export function renderPageBoot({ entry, preload, codeCache }) {
             await Promise.all(others.map(registration => registration.unregister()));
             const controller = navigator.serviceWorker.controller;
             return others.length === 0 && (controller === null || ours(controller));
-          })().catch(() => false);
+          })().catch(() => {
+            refused = true;
+            return false;
+          });
           // Registered once the page has loaded: a later visit takes every
-          // file whose address names its bytes from this browser. It is told
-          // the startup files once they are in (the page's load does not
-          // wait for a module preload, and a file still arriving is in
-          // neither the page's resource timing nor the browser's HTTP cache,
-          // so the worker would fetch it a second time), then every file of
-          // assets/ this visit loads, each as it finishes loading: one
-          // requested before the worker was active and still arriving then
-          // (a worker's script) reaches neither the worker's fetch handler
-          // nor a list read once.
+          // file whose address names its bytes from this browser. Its worker
+          // of this build is told, once it is installed, the startup files
+          // once they are in (the page's load does not wait for a module
+          // preload, and a file still arriving is in neither the page's
+          // resource timing nor the browser's HTTP cache, so the worker
+          // would fetch it a second time), then every file of assets/ this
+          // visit loads, each as it finishes loading: one requested before
+          // the worker was active and still arriving then (a worker's
+          // script) reaches neither the worker's fetch handler nor a list
+          // read once. After a deploy that worker waits while a page an
+          // earlier build's worker answers is open (${CODE_CACHE_PATH}), so it
+          // is this build's worker, not the active one, that is told.
           window.addEventListener('load', () => {
             const build = document.querySelector('meta[name="cellucid-web-build-id"]')?.content ?? '';
+            const address = \`${CODE_CACHE_PATH}?build=\${encodeURIComponent(build)}&v=\${codeCache}\`;
+            const own = new URL(address, document.baseURI).href;
+            // This build's worker once it is installed; null when its install failed.
+            const installed = worker => new Promise(resolve => {
+              const settled = () => {
+                if (worker.state !== 'installing') resolve(worker.state === 'redundant' ? null : worker);
+              };
+              worker.addEventListener('statechange', settled);
+              settled();
+            });
             codeCacheChecked
-              .then(registers => registers && navigator.serviceWorker
-                .register(\`${CODE_CACHE_PATH}?build=\${encodeURIComponent(build)}&v=\${codeCache}\`)
-                .then(() => Promise.all([navigator.serviceWorker.ready, ...preloaded])))
-              .then(registered => {
-                const worker = registered ? registered[0].active : null;
-                if (!worker) return;
+              .then(registers => registers && navigator.serviceWorker.register(address))
+              // Another tab can hold a registration unregistered above, which
+              // no page finds: registering at its scope takes it back too, its
+              // worker of other code active. It goes again, and a visit after
+              // that tab is closed registers the code cache.
+              .then(registration => (registration && registration.active && !ours(registration.active)
+                ? registration.unregister().then(() => undefined)
+                : registration))
+              .then(registration => {
+                const worker = registration
+                  ? [registration.installing, registration.waiting, registration.active].find(candidate => candidate?.scriptURL === own)
+                  : undefined;
+                return worker === undefined ? [null] : Promise.all([installed(worker), ...preloaded]);
+              })
+              .then(([worker]) => {
+                if (!worker) {
+                  settle(refused ? 'refused' : 'later');
+                  return;
+                }
                 const assets = new URL('assets/', document.baseURI).href;
                 const named = new Set();
                 const name = addresses => {
@@ -524,10 +640,12 @@ export function renderPageBoot({ entry, preload, codeCache }) {
                   if (keep.length > 0) worker.postMessage({ keep });
                 };
                 name(bundle.map(path => new URL(path, document.baseURI).href));
+                settle(worker);
                 new PerformanceObserver(list => name(list.getEntries().map(entry => entry.name)))
                   .observe({ type: 'resource', buffered: true });
               })
-              .catch(() => {});
+              // A worker's script that did not arrive is a TypeError; anything else is this browser's refusal.
+              .catch(error => settle(error instanceof TypeError ? 'later' : 'refused'));
           }, { once: true });
         }
       }
@@ -582,7 +700,7 @@ function stampScriptElement({ element, pagePath, versions, page }) {
   }
   if (isPageBoot(element)) {
     if (page === null || page === undefined) {
-      throw new TypeError(`${pagePath} has a boot script, so it needs the page bundle's entry and chunks.`);
+      throw new ContractError('inventory-boot-without-bundle', `${pagePath} has a boot script, so it needs the page bundle's entry and chunks.`);
     }
     return `<script${attributes}>${renderPageBoot({ ...page, codeCache: versions.get(CODE_CACHE_PATH) })}</script>`;
   }
@@ -592,18 +710,26 @@ function stampScriptElement({ element, pagePath, versions, page }) {
   }
   const assetPath = resolvePageReference(pagePath, source[2]);
   if (assetPath === null || !versions.has(assetPath)) {
-    throw new TypeError(`${pagePath} names a script that is not a shipped asset: ${source[2]}`);
+    throw new ContractError('inventory-reference-unshipped', `${pagePath} names a script that is not a shipped asset: ${source[2]}`);
   }
   const versioned = attributes.replace(SCRIPT_SRC, `$1${source[2]}?v=${versions.get(assetPath)}$3`);
   return `<script${versioned}>${text}</script>`;
 }
 
 /**
- * The page's stylesheet links at their versions, each led by a preload of
- * every stylesheet it imports (directly or not, in the order they are met),
- * and its file preloads at their versions.
+ * The page's stylesheet links at their versions, with a preload of every
+ * stylesheet they import (directly or not, in the order they are met), and
+ * its file preloads at their versions.
+ *
+ * A page with a boot script has the preloads right before that script, led
+ * by one of each script the page runs before its code: what the first paint
+ * and the start wait for is asked for in one round trip, ahead of the code.
+ * Left to the parser, each script that stops it is asked for once the one
+ * before has run, and the stylesheets after the last: a page's policy in a
+ * meta element ends Chromium's look ahead of its parser (Blink
+ * `HTMLPreloadScanner::Scan`). Any other page has them before the link.
  */
-function stampPageStyles({ html, pagePath, versions, stylesheets }) {
+function stampPagePreloads({ html, pagePath, versions, stylesheets }) {
   const reference = (written, assetPath) => {
     const href = written.startsWith('/') ? `/${assetPath}` : posix.relative(posix.dirname(pagePath), assetPath);
     return `${href}?v=${versions.get(assetPath)}`;
@@ -616,21 +742,36 @@ function stampPageStyles({ html, pagePath, versions, stylesheets }) {
     }
     return seen;
   };
-  let stamped = html.replace(STYLE_PRELOAD_LINE, '');
+  const preload = (as, href) => `<link rel="preload" as="${as}" href="${href}" />\n`;
+  let stamped = html.replace(WRITTEN_PRELOAD_LINE, '');
+  const boots = scriptElements(stamped).some(isPageBoot);
+  const first = [];
   stamped = stamped.replace(STYLESHEET_LINK, (_, indent, href) => {
     const assetPath = resolvePageReference(pagePath, href);
     if (assetPath === null || !versions.has(assetPath) || !stylesheets.has(assetPath)) {
-      throw new TypeError(`${pagePath} names a stylesheet that is not a shipped asset: ${href}`);
+      throw new ContractError('inventory-reference-unshipped', `${pagePath} names a stylesheet that is not a shipped asset: ${href}`);
     }
-    const preloads = [...closure(assetPath)].map(path =>
-      `${indent}<link rel="preload" as="style" href="${reference(href, path)}" />\n`);
-    return `${preloads.join('')}${indent}<link rel="stylesheet" href="${reference(href, assetPath)}" />`;
+    const imported = [...closure(assetPath)].map(path => preload('style', reference(href, path)));
+    const link = `${indent}<link rel="stylesheet" href="${reference(href, assetPath)}" />`;
+    if (!boots) return `${imported.map(line => indent + line).join('')}${link}`;
+    first.push(...imported, preload('style', reference(href, assetPath)));
+    return link;
   });
+  if (boots) {
+    const elements = scriptElements(stamped);
+    const boot = elements.find(isPageBoot);
+    const scripts = elements
+      .map(element => SCRIPT_SRC.exec(element.attributes)?.[0].slice(' src="'.length, -1))
+      .filter(source => source !== undefined && !isExternalReference(source));
+    const indent = /[ \t]*$/.exec(stamped.slice(0, boot.start))[0];
+    const lines = [...scripts.map(source => preload('script', source)), ...first].map(line => line + indent);
+    stamped = stamped.slice(0, boot.start) + lines.join('') + stamped.slice(boot.start);
+  }
   return stamped.replace(PRELOAD_HREF, (match, open, href, close) => {
     if (isExternalReference(href)) return match;
     const assetPath = resolvePageReference(pagePath, href);
     if (assetPath === null || !versions.has(assetPath)) {
-      throw new TypeError(`${pagePath} preloads a file that is not a shipped asset: ${href}`);
+      throw new ContractError('inventory-reference-unshipped', `${pagePath} preloads a file that is not a shipped asset: ${href}`);
     }
     return `${open}${href}?v=${versions.get(assetPath)}${close}`;
   });
@@ -639,8 +780,9 @@ function stampPageStyles({ html, pagePath, versions, stylesheets }) {
 /**
  * The page with every content version current: the import map and the boot
  * script of a page that runs ES modules, the `?v=` of each script it names,
- * its stylesheet links and their preloads, and the `script-src` hashes of
- * its inline scripts. A page that runs modules declares its one
+ * its stylesheet links and their preloads, the images and the list of offline
+ * files of a page with a boot script, and the `script-src` hashes of its
+ * inline scripts. A page that runs modules declares its one
  * `<script type="importmap">` itself, before its first module or boot
  * script; the generator writes only what is inside it.
  *
@@ -655,13 +797,13 @@ export function stampPage({ html, pagePath, versions, stylesheets = new Map(), p
   const firstModule = elements.findIndex(element => isModuleScript(element) || isPageBoot(element));
   const importMaps = elements.filter(isImportMap);
   if (firstModule !== -1 && importMaps.length !== 1) {
-    throw new TypeError(`${pagePath} runs ES modules, so it must declare exactly one <script type="importmap">.`);
+    throw new ContractError('inventory-importmap-count', `${pagePath} runs ES modules, so it must declare exactly one <script type="importmap">.`);
   }
   if (firstModule === -1 && importMaps.length !== 0) {
-    throw new TypeError(`${pagePath} declares an import map but runs no ES module.`);
+    throw new ContractError('inventory-importmap-unused', `${pagePath} declares an import map but runs no ES module.`);
   }
   if (firstModule !== -1 && elements.indexOf(importMaps[0]) > firstModule) {
-    throw new TypeError(`${pagePath} must declare its import map before its first module script.`);
+    throw new ContractError('inventory-importmap-order', `${pagePath} must declare its import map before its first module script.`);
   }
 
   let stamped = '';
@@ -671,7 +813,21 @@ export function stampPage({ html, pagePath, versions, stylesheets = new Map(), p
     offset = element.end;
   }
   stamped += html.slice(offset);
-  stamped = stampPageStyles({ html: stamped, pagePath, versions, stylesheets });
+  stamped = stampPagePreloads({ html: stamped, pagePath, versions, stylesheets });
+  // The app's page opens with no network from the files the code cache keeps,
+  // and it keeps a file only at an address naming its bytes.
+  if (elements.some(isPageBoot)) {
+    for (const pattern of [IMAGE_SRC, OFFLINE_FILES_META]) {
+      stamped = replaceReferences(stamped, pattern, HTML_COMMENT, (match, open, reference, close) => {
+        if (isExternalReference(reference)) return match;
+        const assetPath = resolvePageReference(pagePath, reference);
+        if (assetPath === null || !versions.has(assetPath)) {
+          throw new ContractError('inventory-reference-unshipped', `${pagePath} names a file that is not a shipped asset: ${reference}`);
+        }
+        return `${open}${reference}?v=${versions.get(assetPath)}${close}`;
+      });
+    }
+  }
 
   // The policy allows the page's inline scripts by hash, and only them.
   const policy = CSP_META.exec(stamped);
@@ -683,7 +839,7 @@ export function stampPage({ html, pagePath, versions, stylesheets = new Map(), p
   const scriptSrc = directives.findIndex(directive => /^\s*script-src\s/.test(directive));
   if (scriptSrc === -1) {
     if (inlineHashes.length === 0) return stamped;
-    throw new TypeError(`${pagePath} has inline scripts but its Content-Security-Policy has no script-src to allow them.`);
+    throw new ContractError('inventory-inline-script-csp', `${pagePath} has inline scripts but its Content-Security-Policy has no script-src to allow them.`);
   }
   const [, indent] = /^(\s*)/.exec(directives[scriptSrc]);
   const sources = directives[scriptSrc].trim().split(/\s+/).filter(source => !source.startsWith("'sha256-"));
@@ -709,12 +865,13 @@ async function readContentVersions({ rootDir, paths, stylesheets }) {
 
 /**
  * The shipped pages whose script versions, import map, boot script,
- * stylesheet links or CSP hashes are not current, each with the bytes it
- * should have. Writing them is what the generator does; `--check` refuses
- * while any remains.
+ * stylesheet links, images or CSP hashes are not current, each with the bytes
+ * it should have, and the text of the list of offline files, which index.html
+ * names at its version. Writing them is what the generator does; `--check`
+ * refuses while any is not current.
  *
  * @param {{ rootDir: string, paths: string[], stylesheets: Map<string, string>,
- *   page: { entry: string, preload: string[] } }} options
+ *   page: { files: Map<string, Buffer>, entry: string, preload: string[] } }} options
  */
 export async function stalePages({ rootDir, paths, stylesheets, page }) {
   const exactRoot = resolve(rootDir);
@@ -722,9 +879,13 @@ export async function stalePages({ rootDir, paths, stylesheets, page }) {
   // its boot script registers.
   const versions = await readContentVersions({
     rootDir,
-    paths: paths.filter(path => path.startsWith('assets/') || path === CODE_CACHE_PATH),
+    paths: paths.filter(path => (path.startsWith('assets/') && path !== OFFLINE_FILES_PATH) || path === CODE_CACHE_PATH),
     stylesheets,
   });
+  const offlineFiles = renderOfflineFiles({
+    html: await readFile(join(exactRoot, 'index.html'), 'utf8'), versions, stylesheets, page,
+  });
+  versions.set(OFFLINE_FILES_PATH, versionOf(Buffer.from(offlineFiles, 'utf8')));
   const stale = [];
   for (const pagePath of [...paths].filter(path => extname(path) === '.html').sort()) {
     const absolutePath = join(exactRoot, ...pagePath.split('/'));
@@ -732,7 +893,7 @@ export async function stalePages({ rootDir, paths, stylesheets, page }) {
     const stamped = stampPage({ html, pagePath, versions, stylesheets, page });
     if (stamped !== html) stale.push({ pagePath, absolutePath, bytes: Buffer.from(stamped, 'utf8') });
   }
-  return stale;
+  return { pages: stale, offlineFiles };
 }
 
 // The app is one page, so its sitemap lists one URL. Its <lastmod> is the
@@ -758,7 +919,7 @@ const SECURITY_TXT_LIFETIME_DAYS = 365;
 
 export function renderSecurityTxt(buildId) {
   if (!STAMPED_BUILD_ID_PATTERN.test(buildId)) {
-    throw new TypeError(`Cannot date security.txt from build id "${buildId}".`);
+    throw new ContractError('inventory-build-date', `Cannot date security.txt from build id "${buildId}".`);
   }
   const built = new Date(`${buildId.slice(0, 10)}T00:00:00Z`);
   const expires = new Date(built.getTime() + SECURITY_TXT_LIFETIME_DAYS * 86_400_000);
@@ -776,7 +937,7 @@ export function renderSecurityTxt(buildId) {
 
 export function renderSitemap(buildId) {
   if (!STAMPED_BUILD_ID_PATTERN.test(buildId)) {
-    throw new TypeError(`Cannot date the sitemap from build id "${buildId}".`);
+    throw new ContractError('inventory-build-date', `Cannot date the sitemap from build id "${buildId}".`);
   }
   const lastmod = buildId.slice(0, 10);
   return Buffer.from(
@@ -815,36 +976,36 @@ export const PAGES_WITHOUT_ISOLATION_HEADERS = Object.freeze(['assets/auth/googl
  */
 export async function buildWebAssetInventory({ rootDir, paths, unisolatedPages = PAGES_WITHOUT_ISOLATION_HEADERS }) {
   if (typeof rootDir !== 'string' || rootDir.length === 0) {
-    throw new TypeError('Web inventory rootDir must be a non-empty string.');
+    throw new ContractError('inventory-root', 'Web inventory rootDir must be a non-empty string.');
   }
   if (!Array.isArray(paths)) {
-    throw new TypeError('Web inventory paths must be an array.');
+    throw new ContractError('inventory-paths', 'Web inventory paths must be an array.');
   }
 
   const uniquePaths = new Set();
   for (const candidate of paths) {
     const path = assertPortableAssetPath(candidate);
     if (!isRuntimeCacheAssetPath(path)) {
-      throw new TypeError(
+      throw new ContractError('inventory-social-preview',
         `Deploy-only social preview must not enter the runtime cache inventory: ${path}`
       );
     }
     if (path === INVENTORY_FILENAME) {
-      throw new TypeError('The web asset inventory must not list itself.');
+      throw new ContractError('inventory-lists-itself', 'The web asset inventory must not list itself.');
     }
     if (!REQUIRED_ROOT_ASSET_SET.has(path) && !path.startsWith('assets/')) {
-      throw new TypeError(
+      throw new ContractError('inventory-path-outside-roots',
         `Web inventory path is outside the exact source roots: ${path}`
       );
     }
     if (uniquePaths.has(path)) {
-      throw new TypeError(`Duplicate web inventory path: ${path}`);
+      throw new ContractError('inventory-path-twice', `Duplicate web inventory path: ${path}`);
     }
     uniquePaths.add(path);
   }
   for (const path of REQUIRED_ROOT_ASSETS) {
     if (!uniquePaths.has(path)) {
-      throw new TypeError(`The web asset inventory requires ${path}.`);
+      throw new ContractError('inventory-required-path', `The web asset inventory requires ${path}.`);
     }
   }
 
@@ -855,7 +1016,7 @@ export async function buildWebAssetInventory({ rootDir, paths, unisolatedPages =
     const absolutePath = join(exactRoot, ...path.split('/'));
     const stat = await lstat(absolutePath);
     if (stat.isSymbolicLink() || !stat.isFile()) {
-      throw new TypeError(`Web inventory asset must be a regular file: ${path}`);
+      throw new ContractError('inventory-not-a-file', `Web inventory asset must be a regular file: ${path}`);
     }
     const bytes = await readFile(absolutePath);
     if (path === 'index.html') {
@@ -871,12 +1032,14 @@ export async function buildWebAssetInventory({ rootDir, paths, unisolatedPages =
 
   for (const path of unisolatedPages) {
     if (extname(path) !== '.html') {
-      throw new TypeError(`Only a page is served without the isolation headers, and ${path} is not one.`);
+      throw new ContractError('inventory-unisolated-not-page', `Only a page is served without the isolation headers, and ${path} is not one.`);
     }
   }
   return {
     version: 1,
     build_id: extractBuildId(indexBytes),
+    // The number this build's page speaks: a package that speaks a higher one waits for the next build.
+    viewer_protocol: VIEWER_PROTOCOL_SCHEMA,
     pages_without_isolation_headers: [...new Set(unisolatedPages)].filter(path => uniquePaths.has(path)).sort(),
     assets,
   };
@@ -888,7 +1051,7 @@ export function serializeWebAssetInventory(inventory) {
     typeof inventory !== 'object' ||
     Array.isArray(inventory)
   ) {
-    throw new TypeError('Web asset inventory must be an object.');
+    throw new ContractError('inventory-object', 'Web asset inventory must be an object.');
   }
   return Buffer.from(`${JSON.stringify(inventory, null, 2)}\n`, 'utf8');
 }
@@ -898,7 +1061,7 @@ export async function listSourceControlledAssets(
   executeGit = execFileAsync
 ) {
   if (typeof executeGit !== 'function') {
-    throw new TypeError('Web inventory Git executor must be a function.');
+    throw new ContractError('inventory-git-executor', 'Web inventory Git executor must be a function.');
   }
   const options = {
     encoding: 'buffer',
@@ -981,15 +1144,21 @@ async function writeInventoryAtomically(outputPath, bytes) {
 async function runCli() {
   const rootDir = resolve(fileURLToPath(new URL('..', import.meta.url)));
   const args = process.argv.slice(2);
-  // The code fingerprints of kept data come before everything: they are a
+  // index.html is one of the pages that list what Cellucid does, and is
+  // stamped below.
+  const staleLists = await staleFeatureLists({ rootDir });
+  if (args.length === 0) {
+    for (const { path, bytes } of staleLists) await writeInventoryAtomically(join(rootDir, path), bytes);
+  }
+  // The code fingerprints of kept data come before every built file: they are a
   // source module (kept-code-fingerprints.mjs), which the bundles hold.
   const keptCode = await builtKeptCodeFingerprints({ rootDir });
   if (keptCode.stale) {
     if (args.length === 1 && args[0] === '--check') {
-      throw new Error(
+      throw Object.assign(new Error(
         `${keptCode.path} is not what the code that writes kept data gives: `
           + 'run `node scripts/generate-web-asset-inventory.mjs`.'
-      );
+      ), { code: 'inventory-kept-code-stale' });
     }
     if (args.length === 0) await writeInventoryAtomically(keptCode.absolutePath, keptCode.bytes);
   }
@@ -1008,15 +1177,27 @@ async function runCli() {
     await writePageBundle({ rootDir, built: page, write: writeInventoryAtomically });
   }
   const paths = await listSourceControlledAssets(rootDir);
-  // Then the stylesheets' references, and the pages, which name the
-  // stylesheets at their stamped bytes.
+  // Written below, so shipped by a tree that does not have it yet.
+  if (!paths.includes(OFFLINE_FILES_PATH)) paths.push(OFFLINE_FILES_PATH);
+  // Then the stylesheets' references, the list of offline files, and the
+  // pages, which name both at their written bytes.
   const stylesheets = await stampedStylesheets({ rootDir, paths });
   const staleStyles = await staleStylesheets({ rootDir, stylesheets });
-  const pages = await stalePages({ rootDir, paths, stylesheets, page });
+  const { pages, offlineFiles } = await stalePages({ rootDir, paths, stylesheets, page });
+  const offlineFilesPath = join(rootDir, ...OFFLINE_FILES_PATH.split('/'));
+  if (args.length === 1 && args[0] === '--check') {
+    const written = await readFile(offlineFilesPath, 'utf8').catch(() => null);
+    if (written !== offlineFiles) {
+      throw Object.assign(new Error(
+        `${OFFLINE_FILES_PATH} does not list the files the app may need with no network.`
+      ), { code: 'inventory-offline-files-stale' });
+    }
+  }
   if (args.length === 0) {
     for (const { absolutePath, bytes } of [...staleStyles, ...pages]) {
       await writeInventoryAtomically(absolutePath, bytes);
     }
+    await writeInventoryAtomically(offlineFilesPath, Buffer.from(offlineFiles, 'utf8'));
     await stampBuildId({ rootDir, paths });
   }
   const inventory = await buildWebAssetInventory({ rootDir, paths });
@@ -1028,52 +1209,58 @@ async function runCli() {
   const securityTxtPath = join(rootDir, ...SECURITY_TXT_PATH.split('/'));
 
   if (args.length === 1 && args[0] === '--check') {
+    if (staleLists.length !== 0) {
+      throw Object.assign(new Error(
+        `${staleLists.map(stale => stale.path).join(', ')} ${staleLists.length === 1 ? 'does' : 'do'} not list `
+          + 'what the structured data of index.html says Cellucid does.'
+      ), { code: 'inventory-feature-lists-stale' });
+    }
     const staleWorkers = await staleWorkerFiles({ rootDir, built: workers });
     if (staleWorkers.length !== 0) {
-      throw new Error(
+      throw Object.assign(new Error(
         `${staleWorkers.join(', ')} ${staleWorkers.length === 1 ? 'is' : 'are'} not what the `
           + 'worker sources build.'
-      );
+      ), { code: 'inventory-workers-stale' });
     }
     const stalePage = await stalePageFiles({ rootDir, built: page });
     if (stalePage.length !== 0) {
-      throw new Error(
+      throw Object.assign(new Error(
         `${stalePage.join(', ')} ${stalePage.length === 1 ? 'is' : 'are'} not what the `
           + 'page sources build.'
-      );
+      ), { code: 'inventory-page-stale' });
     }
     if (staleStyles.length !== 0) {
-      throw new Error(
+      throw Object.assign(new Error(
         `${staleStyles.map(style => style.path).join(', ')} name files at versions `
           + 'that are not their current bytes.'
-      );
+      ), { code: 'inventory-style-versions-stale' });
     }
     if (pages.length !== 0) {
-      throw new Error(
+      throw Object.assign(new Error(
         `${pages.map(stale => stale.pagePath).join(', ')} name script or stylesheet versions `
           + 'that are not the current bytes.'
-      );
+      ), { code: 'inventory-page-versions-stale' });
     }
     const current = await readFile(outputPath);
     if (!current.equals(bytes)) {
-      throw new Error(
+      throw Object.assign(new Error(
         `${INVENTORY_FILENAME} does not match the exact current web source.`
-      );
+      ), { code: 'inventory-stale' });
     }
     if (!(await readFile(sitemapPath)).equals(sitemapBytes)) {
-      throw new Error(
+      throw Object.assign(new Error(
         `${SITEMAP_FILENAME} does not carry the current build date.`
-      );
+      ), { code: 'inventory-sitemap-date-stale' });
     }
     if (!(await readFile(securityTxtPath)).equals(securityTxtBytes)) {
-      throw new Error(
+      throw Object.assign(new Error(
         `${SECURITY_TXT_PATH} does not expire a year after the current build date.`
-      );
+      ), { code: 'inventory-security-txt-stale' });
     }
     return;
   }
   if (args.length !== 0) {
-    throw new TypeError(
+    throw new ContractError('inventory-usage',
       'Usage: node scripts/generate-web-asset-inventory.mjs [--check]'
     );
   }
@@ -1082,23 +1269,4 @@ async function runCli() {
   await writeInventoryAtomically(securityTxtPath, securityTxtBytes);
 }
 
-export async function isDirectModuleInvocation({
-  argvPath,
-  moduleUrl,
-}) {
-  if (argvPath === undefined) {
-    return false;
-  }
-  const [invokedPath, modulePath] = await Promise.all([
-    realpath(argvPath),
-    realpath(fileURLToPath(moduleUrl)),
-  ]);
-  return invokedPath === modulePath;
-}
-
-if (await isDirectModuleInvocation({
-  argvPath: process.argv[1],
-  moduleUrl: import.meta.url,
-})) {
-  await runCli();
-}
+if (wasStarted(import.meta)) await runCli();

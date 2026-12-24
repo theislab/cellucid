@@ -36,6 +36,8 @@
  * @module app/ui/modules/benchmark/gl-upload-counter
  */
 
+import { ContractError } from '../../../../utils/errors.js';
+
 /** Names shadowed on the live context while instrumentation is installed. */
 export const INSTRUMENTED_METHOD_NAMES = Object.freeze([
   'bufferData',
@@ -113,7 +115,7 @@ function requireContext(gl) {
     typeof gl.bufferData !== 'function' ||
     typeof gl.getError !== 'function'
   ) {
-    throw new TypeError(
+    throw new ContractError('upload-counter-context',
       'GL upload instrumentation requires one WebGL rendering context.'
     );
   }
@@ -271,7 +273,7 @@ export function instrumentGlUploads(gl) {
   for (const name of INSTRUMENTED_METHOD_NAMES) {
     const method = gl[name];
     if (typeof method !== 'function') {
-      throw new TypeError(
+      throw new ContractError('upload-counter-method',
         `GL upload instrumentation requires context method ${name}().`
       );
     }
@@ -553,9 +555,9 @@ export function instrumentGlUploads(gl) {
           Object.defineProperty(gl, name, descriptor);
         }
         if (gl[name] !== originals[name]) {
-          throw new Error(
+          throw Object.assign(new Error(
             `GL upload instrumentation could not restore context method ${name}().`
-          );
+          ), { code: 'upload-counter-restore' });
         }
       }
       if (multiDraw !== null) multiDraw.restore();
@@ -669,9 +671,9 @@ function instrumentMultiDraw(gl, frame) {
           Object.defineProperty(extension, name, descriptor);
         }
         if (extension[name] !== originals[name]) {
-          throw new Error(
+          throw Object.assign(new Error(
             `GL upload instrumentation could not restore extension method ${name}().`
-          );
+          ), { code: 'upload-counter-restore' });
         }
       }
       previousDescriptors.clear();

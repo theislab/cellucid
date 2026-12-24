@@ -9,8 +9,11 @@
  *   `size` (an uncompressed Zarr chunk at an array's edge is stored whole).
  *
  * A blob is anything with `read(offset, length, options) → Promise<Uint8Array>`
- * (`blobReader` wraps a `Blob`), and a `link` when it measures its own reads
- * (a byte reader of the file transcoded from). Reads of many keys run many
+ * (`blobReader` wraps a `Blob`), a `link` when it measures its own reads
+ * and counts them to the read's activity (a byte reader of the file
+ * transcoded from), and `ready(options)` when its
+ * bytes are made at its first read (`later-matrix.js`), waited for before a
+ * read takes its place among those in flight. Reads of many keys run many
  * at a time, as many as hold `BYTES_IN_FLIGHT` between them; ranges of one blob asked for in the same task, by any number of
  * reads and keys (the chunks of a kept array, the few counted entries of
  * many genes), are one read where they lie within what one more read costs
@@ -83,11 +86,14 @@ export function mappedStore(entries, blobs, { name = 'store', concurrency = CONC
   };
 
   /** Bytes `[start, end)` of blob `blobName`, one read. */
-  function readBlobRange(blobName, start, end, signal, activity) {
+  async function readBlobRange(blobName, start, end, signal, activity) {
     const blob = blobOf(blobName);
-    if (blob === undefined) return Promise.reject(new Error(`${name}: the blob '${blobName}' is missing.`));
-    activity?.planned?.(end - start);
+    if (blob === undefined) throw new Error(`${name}: the blob '${blobName}' is missing.`);
+    if (blob.ready !== undefined) await blob.ready({ signal });
     const meter = linkOf(blobName);
+    // A blob with a link of its own counts what is read of it itself.
+    const counted = meter.measured ? activity : null;
+    counted?.planned?.(end - start);
     return limit(async () => {
       const begun = meter.measured ? meter.link.begin() : 0;
       let bytes;
@@ -100,7 +106,7 @@ export function mappedStore(entries, blobs, { name = 'store', concurrency = CONC
       if (meter.measured) meter.link.end(begun, bytes.length);
       stats.requests++;
       stats.bytes += bytes.length;
-      activity?.fetched?.(bytes.length, 1);
+      counted?.fetched?.(bytes.length, 1);
       return bytes;
     }, signal, activity, end - start);
   }
@@ -147,6 +153,10 @@ export function mappedStore(entries, blobs, { name = 'store', concurrency = CONC
         ? { offset: Math.max(0, size - range.suffix), length: Math.min(size, range.suffix) }
         : { offset: range.offset, length: range.length }));
       return Promise.all(bounds.map(({ offset, length }) => readEntry(entry, offset, offset + length, signal, activity)));
+    },
+    fileSize: async key => {
+      const entry = entries.get(key);
+      return entry === undefined ? null : sizeOf(entry);
     },
     storedSize: key => {
       const entry = entries.get(key);

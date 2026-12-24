@@ -82,11 +82,11 @@ test('connectivity summaries preserve an explicit empty graph exactly', () => {
   assert.equal(validateConnectivitySummary(null), null);
   assert.throws(
     () => validateConnectivitySummary({ ...DIRECT_SUMMARY, max_neighbors: 0 }),
-    /max_neighbors.*edge bounds/i
+    { code: 'connectivity-max-neighbors' }
   );
   assert.throws(
     () => validateConnectivitySummary({ ...directEmpty, max_neighbors: 1 }),
-    /max_neighbors.*edge bounds/i
+    { code: 'connectivity-max-neighbors' }
   );
   const deferredSummary = { ...DIRECT_SUMMARY, n_edges: null, max_neighbors: null };
   assert.strictEqual(validateConnectivitySummary(deferredSummary), deferredSummary);
@@ -95,17 +95,17 @@ test('connectivity summaries preserve an explicit empty graph exactly', () => {
 test('a summary holds exactly the graph members', () => {
   assert.throws(
     () => validateConnectivitySummary({ ...DIRECT_SUMMARY, sourcesPath: 'obsp/0' }),
-    /\(unexpected: sourcesPath\)/i
+    { code: 'record-keys' }
   );
   assert.throws(
     () => validateConnectivitySummary({ n_cells: 3, n_edges: 2 }),
-    /\(missing: max_neighbors\)/i
+    { code: 'record-keys' }
   );
   assert.throws(
     () => validateConnectivitySummary({ ...DIRECT_SUMMARY, n_cells: 2 ** 32 + 1 }),
-    /uint32 cell axis/
+    { code: 'connectivity-cells' }
   );
-  assert.throws(() => validateConnectivitySummary(false), /must be a plain object; got a boolean/i);
+  assert.throws(() => validateConnectivitySummary(false), { code: 'record-type' });
 });
 
 test('no fixed working-set cap refuses a large graph: a k = 15 graph over 10M and 50M cells validates', () => {
@@ -174,7 +174,7 @@ test('direct connectivity absence is exact and method-owned', async t => {
     }, async url => {
       await assert.rejects(
         loadConnectivitySummary(url),
-        /required.*getConnectivitySummary/i
+        { code: 'direct-anndata-adapter-method' }
       );
     });
   });
@@ -186,7 +186,7 @@ test('direct connectivity absence is exact and method-owned', async t => {
       }, async url => {
         await assert.rejects(
           loadConnectivitySummary(url),
-          /exact null|invalid direct connectivity summary/i
+          { code: 'connectivity-summary-absence' }
         );
       });
     });
@@ -198,7 +198,7 @@ test('direct connectivity absence is exact and method-owned', async t => {
     }, async url => {
       await assert.rejects(
         loadConnectivitySummary(url),
-        /unexpected.*sourcesPath/i
+        { code: 'record-keys' }
       );
     });
   });
@@ -214,17 +214,17 @@ test('direct edge payloads must exactly match their adopted summary', async t =>
     {
       name: 'null payload contradicts a present summary',
       edgeData: null,
-      error: /absent despite its summary/i,
+      error: { code: 'connectivity-graph-absent' },
     },
     {
       name: 'falsy payload is malformed',
       edgeData: false,
-      error: /edge payload.*object/i,
+      error: { code: 'connectivity-payload' },
     },
     {
       name: 'unknown payload properties',
       edgeData: { ...validEdgeData(), extra: true },
-      error: /must contain exactly: .*\(unexpected: extra\)/i,
+      error: { code: 'record-keys' },
     },
     {
       name: 'wrong partner array type',
@@ -232,7 +232,7 @@ test('direct edge payloads must exactly match their adopted summary', async t =>
         ...validEdgeData(),
         partners: Float32Array.from({ length: 2 }),
       },
-      error: /must be Uint32Array/i,
+      error: { code: 'connectivity-payload-arrays' },
     },
     {
       name: 'wrong strength array type',
@@ -240,7 +240,7 @@ test('direct edge payloads must exactly match their adopted summary', async t =>
         ...validEdgeData(),
         strengths: Uint32Array.from({ length: 2 }),
       },
-      error: /strengths a Float32Array/i,
+      error: { code: 'connectivity-payload-arrays' },
     },
     {
       name: 'fewer partners than edges',
@@ -248,7 +248,7 @@ test('direct edge payloads must exactly match their adopted summary', async t =>
         ...validEdgeData(),
         partners: new Uint32Array(1),
       },
-      error: /array lengths.*n_edges/i,
+      error: { code: 'connectivity-payload-lengths' },
     },
     {
       name: 'fewer strengths than edges',
@@ -256,7 +256,7 @@ test('direct edge payloads must exactly match their adopted summary', async t =>
         ...validEdgeData(),
         strengths: new Float32Array(1),
       },
-      error: /array lengths.*n_edges/i,
+      error: { code: 'connectivity-payload-lengths' },
     },
     {
       name: 'offsets over other cells',
@@ -264,27 +264,27 @@ test('direct edge payloads must exactly match their adopted summary', async t =>
         ...validEdgeData(),
         forwardOffsets: Uint32Array.from([0, 1, 2]),
       },
-      error: /n_cells \+ 1/i,
+      error: { code: 'connectivity-payload-lengths' },
     },
     {
       name: 'cell summary mismatch',
       edgeData: { ...validEdgeData(), nCells: 4 },
-      error: /counts must exactly match the graph summary/i,
+      error: { code: 'connectivity-payload-counts' },
     },
     {
       name: 'edge summary mismatch',
       edgeData: { ...validEdgeData(), nEdges: 1 },
-      error: /counts must exactly match the graph summary/i,
+      error: { code: 'connectivity-payload-counts' },
     },
     {
       name: 'neighbor summary mismatch',
       edgeData: { ...validEdgeData(), maxNeighbors: 1 },
-      error: /counts must exactly match the graph summary/i,
+      error: { code: 'connectivity-payload-counts' },
     },
     {
       name: 'a weightless payload of edges',
       edgeData: { ...validEdgeData(), maxWeight: 0 },
-      error: /counts must exactly match the graph summary/i,
+      error: { code: 'connectivity-payload-counts' },
     },
   ];
 
@@ -323,7 +323,7 @@ test('edge dispatch revalidates the summary for the explicit URL protocol', asyn
         },
         { signal: EDGE_SIGNAL }
       ),
-      /unexpected.*sourcesPath/i
+      { code: 'record-keys' }
     );
     assert.equal(edgeCalls, 0, 'invalid metadata must fail before payload work');
 
@@ -411,7 +411,7 @@ test('all four public metadata loaders refuse a pre-aborted owner before reading
   await t.test('a non-AnnData URL is refused', async () => {
     await assert.rejects(
       loadDatasetIdentity('https://cellucid.test/'),
-      /anndata:\/\/ URL/
+      { code: 'loader-anndata-url' }
     );
   });
 
@@ -421,14 +421,14 @@ test('all four public metadata loaders refuse a pre-aborted owner before reading
         'anndata://dataset/',
         { legacySignal: null }
       ),
-      /unexpected key.*legacySignal/i
+      { code: 'loader-options-keys' }
     );
     await assert.rejects(
       loadConnectivitySummary(
         'anndata://dataset/obsp',
         { signal: false }
       ),
-      /AbortSignal or null/i
+      { code: 'abort-signal-or-null' }
     );
   });
 });
@@ -465,7 +465,7 @@ test('connectivity edge loading requires and propagates one exact owner signal',
         'anndata://dataset/obsp',
         DIRECT_SUMMARY
       ),
-      /options must be a plain object/i
+      { code: 'record-type' }
     );
     await assert.rejects(
       loadEdges(
@@ -473,7 +473,7 @@ test('connectivity edge loading requires and propagates one exact owner signal',
         DIRECT_SUMMARY,
         {}
       ),
-      /options\.signal is required/i
+      { code: 'connectivity-signal' }
     );
     await assert.rejects(
       loadEdges(
@@ -481,7 +481,7 @@ test('connectivity edge loading requires and propagates one exact owner signal',
         DIRECT_SUMMARY,
         { signal: EDGE_SIGNAL, legacyAbort: true }
       ),
-      /\(unexpected: legacyAbort\)/i
+      { code: 'record-keys' }
     );
   });
 

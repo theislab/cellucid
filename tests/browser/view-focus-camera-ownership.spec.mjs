@@ -106,7 +106,8 @@ test('each pane owns its camera: no inertia across a focus change, and the live 
       await frames(8);
       window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyD', key: 'd' }));
       const liveBefore = cameraOf();
-      await frames(1);
+      // Of two frames one is drawn: after a slow frame the next is left to the page (`rendering/frame-rest.js`).
+      await frames(2);
       const liveStillGliding = cameraOf() !== liveBefore;
       viewer.setViewLayout('grid', id);
       const incoming = cameraOf();

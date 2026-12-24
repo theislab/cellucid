@@ -7,10 +7,11 @@
  * notifications recorder.
  */
 
-import { READ_AFTER_WRITE } from '../../assets/js/utils/indexed-db-database.js';
+import { readAfterWrite } from '../../assets/js/utils/indexed-db-database.js';
+import { storageSilent } from '../../assets/js/utils/indexed-db-open.js';
 
 /** The object stores of `cellucid-history` (`autosave-store.js`). */
-export const STORE_NAMES = Object.freeze(['entries', 'trackers', 'steps', 'turns', 'journal', 'chats', 'messages', 'values', 'parts', 'arrays', 'held']);
+export const STORE_NAMES = Object.freeze(['entries', 'histories', 'steps', 'turns', 'journal', 'chats', 'messages', 'values', 'parts', 'arrays', 'held']);
 
 /** IndexedDB's key order: numbers < strings < arrays, arrays element by element. */
 function compareKeys(a, b) {
@@ -33,18 +34,33 @@ function startsWith(key, prefix) {
 /**
  * A database over maps with IndexedDB's transaction semantics: one
  * transaction at a time, its writes kept only when its work resolves.
- * `failPuts(name)` makes the next puts throw a DOMException-like error.
+ * `failPuts(name)` makes the next puts throw a DOMException-like error;
+ * `silence()` leaves every question without an answer from then on, as a
+ * storage that hangs does (`indexed-db-open.js`), until the function it
+ * returns is called.
  */
 export function memoryDatabase() {
   const stores = new Map(STORE_NAMES.map(name => [name, new Map()]));
   let tail = Promise.resolve();
   let failure = null;
+  /** Settles once a silent storage answers; null while it answers. @type {Promise<void>|null} */
+  let silence = null;
   const log = [];
   const database = {
     stores,
     log,
     failPuts(name) { failure = name; },
+    silence() {
+      let answer = () => {};
+      silence = new Promise(resolve => { answer = resolve; });
+      return () => {
+        silence = null;
+        answer();
+      };
+    },
+    answered: async () => { await silence; },
     transaction(names, mode, work) {
+      if (silence !== null) return Promise.reject(storageSilent('cellucid-history'));
       const run = tail.then(async () => {
         const staged = new Map(names.map(name => [name, new Map(stores.get(name))]));
         const writes = [];
@@ -60,7 +76,7 @@ export function memoryDatabase() {
         let wrote = false;
         let failed = null;
         const read = value => {
-          if (wrote) throw new Error(READ_AFTER_WRITE);
+          if (wrote) throw readAfterWrite();
           return value();
         };
         const tx = {
@@ -120,15 +136,26 @@ export function manualSchedule() {
   };
 }
 
+/** The notices published to it, in order; one shown again under its id is that notice updated, as the page's cards do. */
 export function recorder() {
   const shown = [];
   const dismissed = [];
+  const byId = new Map();
+  const show = ({ id = `n${byId.size + 1}`, ...notice }) => {
+    if (byId.has(id)) Object.assign(byId.get(id), notice);
+    else {
+      byId.set(id, notice);
+      shown.push(notice);
+    }
+    return id;
+  };
   return {
     shown,
     dismissed,
-    show: notice => { shown.push(notice); return `n${shown.length}`; },
+    show,
+    hasNotification: id => !dismissed.includes(id),
     dismiss: id => { dismissed.push(id); },
-    warning: (message, options) => { shown.push({ type: 'warning', message, ...options }); },
+    warning: (message, options) => show({ type: 'warning', message, ...options }),
   };
 }
 

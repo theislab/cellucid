@@ -41,6 +41,7 @@
  * | `frame` | its rows (a 2-D array, its column names an attribute) | a data frame indexed by the names of its axis's rows on the base (`framedRows`): the base's cells, placed as an array of rows is, or the genes of its frame; each column a column of the rows (`view-nodes.js` `columnOf`) |
  * | `cell` | its original position | its row on the file (`cellRow`), a modality's own on the modality's rows |
  * | `cells` | their original positions | the names of their rows on the file, in their order (`cellNames`) |
+ * | `table` | a column an array, its text as codes into its texts | a data frame indexed by the count of its rows, its text as text (`tableFrame`) |
  *
  * A cell and cells are an `uns` element: presented on the file's rows in
  * both roots, as a stored `uns['iroot']` is (a subsample's view leaves
@@ -81,7 +82,7 @@ import { CellRows, columnRows, gatheredArray, obsmEntryRows, runsOfPositions } f
 import { placedNumbers, placedObsColumn } from './modalities.js';
 import { placedSparseGraph } from './placed-graph.js';
 import {
-  columnOf, computedArray, dataFrameView, encodingAttrs, extendedFrame, groupWith, joinPath, valueArray, viewGroup,
+  columnOf, computedArray, dataFrameView, encodingAttrs, extendedFrame, groupWith, joinPath, valueArray, viewArray, viewGroup,
 } from './view-nodes.js';
 
 /** The gap a gather over a result joins two reads across: one page of its checksums, which every read is whole pages of. */
@@ -209,7 +210,7 @@ export function modalityRowsOriginals(cellMap, nModalityRows, originals, modalit
   if (rows === null) {
     const nBase = originals === null ? nModalityRows : originals.length;
     if (nBase !== nModalityRows) {
-      throw new AnnDataFormatError(`Modality '${modality}' has ${formatCountOf(nModalityRows, 'row')} on ${formatCountOf(nBase, 'cell')}, and no cell map says which they are.`);
+      throw new AnnDataFormatError('anndata-modality-cell-map', `Modality '${modality}' has ${formatCountOf(nModalityRows, 'row')} on ${formatCountOf(nBase, 'cell')}, and no cell map says which they are.`);
     }
     for (let row = 0; row < nModalityRows; row++) out[row] = originalOf(row);
     return out;
@@ -217,8 +218,8 @@ export function modalityRowsOriginals(cellMap, nModalityRows, originals, modalit
   for (let row = 0; row < rows.length; row++) {
     const at = rows[row];
     if (at < 0) continue;
-    if (at >= nModalityRows) throw new AnnDataFormatError(`The cell map of modality '${modality}' places a cell at row ${at + 1}, outside its ${formatCountOf(nModalityRows, 'row')}.`);
-    if (out[at] !== -1) throw new AnnDataFormatError(`The cell map of modality '${modality}' places two cells at row ${at + 1}.`);
+    if (at >= nModalityRows) throw new AnnDataFormatError('anndata-obsmap-row-range', `The cell map of modality '${modality}' places a cell at row ${at + 1}, outside its ${formatCountOf(nModalityRows, 'row')}.`);
+    if (out[at] !== -1) throw new AnnDataFormatError('anndata-obsmap-row-twice', `The cell map of modality '${modality}' places two cells at row ${at + 1}.`);
     out[at] = originalOf(row);
   }
   return out;
@@ -298,7 +299,7 @@ export function placedColumn(node, placement, path) {
   if (placement.kind === 'all') return gathered;
   if (isGroup(gathered) && encodingType(gathered) === 'categorical') return placedCategorical(gathered, placement, path);
   const placed = placedObsColumn(gathered, placement.map, placement.nBase, path);
-  if (placed === null) throw new AnnDataFormatError(`${path} is a column of a kind that cannot be shown on cells it was not computed on.`);
+  if (placed === null) throw new AnnDataFormatError('anndata-column-kind-unplaceable', `${path} is a column of a kind that cannot be shown on cells it was not computed on.`);
   return placed;
 }
 
@@ -349,9 +350,9 @@ export function placedGraph(group, placement, path) {
  * @returns {Object}
  */
 export function framedRows(array, { path, columns, index }) {
-  if (array.shape[1] !== columns.length) throw new AnnDataFormatError(`${path} names ${formatCountOf(columns.length, 'column')} for its ${formatCountOf(array.shape[1], 'column')}.`);
+  if (array.shape[1] !== columns.length) throw new AnnDataFormatError('anndata-columns-count', `${path} names ${formatCountOf(columns.length, 'column')} for its ${formatCountOf(array.shape[1], 'column')}.`);
   const names = textArrayOf(index).shape[0];
-  if (names !== array.shape[0]) throw new AnnDataFormatError(`${path} holds ${formatCountOf(array.shape[0], 'row')} for the ${formatCountOf(names, 'name')} of its index.`);
+  if (names !== array.shape[0]) throw new AnnDataFormatError('anndata-rows-names', `${path} holds ${formatCountOf(array.shape[0], 'row')} for the ${formatCountOf(names, 'name')} of its index.`);
   return dataFrameView({ path, index, rows: array, columns: columns.map((name, j) => [name, () => columnOf(array, j, { path: joinPath(path, name) })]) });
 }
 
@@ -444,10 +445,77 @@ export function cellNames(node, base, index, path, { what, where, gather }) {
       // The rows ascending, each once, gathered; then each name to its cell's place.
       const ascending = Uint32Array.from(new Set(rows)).sort();
       const names = ascending.length === 0 ? [] : await readText(index, `The index of ${where}`, options, array => gatheredArray(array, runsOfPositions(ascending), gather));
-      if (names.includes(null)) throw new AnnDataFormatError(`${what} names a cell that has no name in ${where}.`);
+      if (names.includes(null)) throw new AnnDataFormatError('anndata-cell-unnamed', `${what} names a cell that has no name in ${where}.`);
       const at = new Map(Array.from(ascending, (row, i) => [row, i]));
       return Array.from(rows, row => names[at.get(row)]);
     },
+  });
+}
+
+/**
+ * Text kept as codes into the texts it names (a table's column, kept as a
+ * categorical's codes and categories), as an array of text: each read
+ * gathers the texts of the rows it asks for, so none is held.
+ *
+ * @param {Object} column - The kept column's group, its `codes` and its `categories`
+ * @param {string} path
+ * @returns {Object}
+ */
+function namedText(column, path) {
+  const codes = column.get('codes');
+  const texts = column.get('categories');
+  return Object.freeze({
+    kind: 'array',
+    path,
+    name: path.slice(path.lastIndexOf('/') + 1),
+    attrs: Object.freeze(encodingAttrs('string-array')),
+    attributeType: () => null,
+    shape: [...codes.shape],
+    dtype: stringDtype({ variable: true, encoding: 'utf-8' }),
+    chunks: null,
+    fillValue: null,
+    storedBytes: (selection, options) => codes.storedBytes(selection, options),
+    async read(selection, options) {
+      const [rows, named] = await Promise.all([codes.read(selection, options), texts.read(undefined, options)]);
+      return Array.from(rows, code => named[code]);
+    },
+  });
+}
+
+/** The rows of a table counted from 0, as the index pandas gives a frame that names no row: 64-bit whole numbers. */
+function countedRows(rows, path) {
+  return computedArray({
+    path,
+    dtype: numericDtype('int', 8),
+    shape: [rows],
+    attrs: encodingAttrs('array'),
+    storedBytes: async () => 0,
+    computeRows: async (_options, from, to) => BigInt64Array.from({ length: to - from }, (_, at) => BigInt(from + at)),
+    compute: async () => BigInt64Array.from({ length: rows }, (_, row) => BigInt(row)),
+  });
+}
+
+/**
+ * A kept table (or what stands in for it) presented as the data frame it is
+ * written as: its columns in their order, text as text, indexed by the
+ * count of its rows. On no axis, so it is one node on every base.
+ *
+ * @param {Object} node - The kept group: `column-order`, and a column a child
+ * @param {string} path
+ * @returns {Object}
+ */
+export function tableFrame(node, path) {
+  const names = Array.from(attributeValue(node, 'column-order') ?? [], String);
+  const first = node.get(names[0]);
+  const [rows] = (isGroup(first) ? first.get('codes') : first).shape;
+  return dataFrameView({
+    path,
+    index: countedRows(rows, joinPath(path, '_index')),
+    columns: names.map(name => [name, () => {
+      const column = node.get(name);
+      const at = joinPath(path, name);
+      return isGroup(column) ? namedText(column, at) : viewArray(column, { path: at, attrs: encodingAttrs('array') });
+    }]),
   });
 }
 
@@ -551,6 +619,20 @@ export function notMadeElement({ id, slot, key, about }, path) {
         ['values', () => refusingArray(joinPath(path, 'values'), dtypeOf(about.dtype ?? '<i4', what), shape, refusal)],
         ['mask', () => refusingArray(joinPath(path, 'mask'), BOOL_DTYPE, shape, refusal)],
       ]),
+    });
+  }
+  if (encoding === 'dataframe' && slot === 'uns') {
+    // A table, a column an array: its text is refused as text is read.
+    const text = stringDtype({ variable: true, encoding: 'utf-8' });
+    const rows = shape.slice(0, 1);
+    const dtypes = about.dtypes ?? [];
+    return viewGroup({
+      path,
+      attrs: { ...encodingAttrs('dataframe'), 'column-order': [...about.columns] },
+      children: new Map(about.columns.map((name, at) => [name, () => {
+        const numbers = dtypes[at] ?? null;
+        return refusingArray(joinPath(path, name), numbers === null ? text : dtypeOf(numbers, what), rows, refusal, encodingAttrs(numbers === null ? 'string-array' : 'array'));
+      }])),
     });
   }
   if (encoding === 'dataframe') {

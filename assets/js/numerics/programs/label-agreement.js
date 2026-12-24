@@ -55,6 +55,7 @@ import { formatCountOf } from '../../utils/format-units.js';
 import { logRounded } from '../det-math.js';
 import { assignmentWorkLength, largestAssignment } from '../linalg/assignment.js';
 import { defineProgram } from '../program.js';
+import { KernelRefusal } from '../refusal.js';
 
 /** The matchings, by the number `matching` gives. */
 export const MATCHINGS = Object.freeze(['one-to-one', 'majority']);
@@ -69,8 +70,8 @@ const EPSILON = 2 ** -52;
 const PAIRWISE_BLOCK = 128;
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'label-agreement': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'label-agreement': ${words}`), { code });
 }
 
 const unitFirst = u => u * ROWS_A_UNIT;
@@ -197,11 +198,11 @@ export const LABEL_AGREEMENT = defineProgram({
   shape(params, lengths) {
     const { classes, referenceClasses, matching } = params;
     for (const [name, value] of [['classes', classes], ['referenceClasses', referenceClasses]]) {
-      if (!Number.isSafeInteger(value) || value < 0) refuse(`${name} is how many categories a labeling has, a whole number of 0 or more, not ${String(value)}.`);
+      if (!Number.isSafeInteger(value) || value < 0) refuse('label-agreement-classes', `${name} is how many categories a labeling has, a whole number of 0 or more, not ${String(value)}.`);
     }
-    if (!Number.isSafeInteger(matching) || matching < 0 || matching >= MATCHINGS.length) refuse(`matching is ${MATCHINGS.map((name, at) => `${at} (${name})`).join(' or ')}, not ${String(matching)}.`);
+    if (!Number.isSafeInteger(matching) || matching < 0 || matching >= MATCHINGS.length) refuse('label-agreement-matching', `matching is ${MATCHINGS.map((name, at) => `${at} (${name})`).join(' or ')}, not ${String(matching)}.`);
     const n = lengths.labels;
-    if (lengths.reference !== n) refuse(`the reference holds ${formatCountOf(lengths.reference ?? 0, 'code')} and the labeling ${formatCountOf(n, 'code')}: one each a cell.`);
+    if (lengths.reference !== n) refuse('label-agreement-lengths', `the reference holds ${formatCountOf(lengths.reference ?? 0, 'code')} and the labeling ${formatCountOf(n, 'code')}: one each a cell.`);
     return { n, classes, referenceClasses, matching, units: Math.ceil(n / ROWS_A_UNIT) };
   },
 
@@ -361,11 +362,9 @@ export const LABEL_AGREEMENT = defineProgram({
   },
 
   *plan(S) {
-    if (S.n === 0) {
-      return { summary: { cells: 0, counted: 0, labelsAlone: 0, referenceAlone: 0, ari: 1, nmi: 1, matchedCells: 0, pairs: 0, categories: 0, referenceCategories: 0 } };
-    }
     const [counted, labelsAlone, referenceAlone, outside] = yield ['count'];
-    if (outside > 0) refuse(`${formatCountOf(outside, 'cell')} hold a code past its labeling's categories.`);
+    if (outside > 0) refuse('label-agreement-code-outside', `${formatCountOf(outside, 'cell')} hold a code past its labeling's categories.`);
+    if (counted === 0) throw new KernelRefusal('no-cell-of-both', { cells: S.n, labelsAlone, referenceAlone });
     const scored = yield ['score', counted];
     const ari = adjustedRandIndex(counted, exactOf(scored[0], scored[1]), exactOf(scored[2], scored[3]), exactOf(scored[4], scored[5]));
     const nmi = scored[6];
@@ -373,19 +372,21 @@ export const LABEL_AGREEMENT = defineProgram({
     const pairs = scored[8];
     const categories = scored[9];
     const referenceCategories = scored[10];
+    // Two labelings of one category each are one another whatever the cells are: scikit-learn scores them 1.
+    if (categories === 1 && referenceCategories === 1) throw new KernelRefusal('one-group', { cells: counted });
     yield ['flags'];
     return { summary: { cells: S.n, counted, labelsAlone, referenceAlone, ari, nmi, matchedCells, pairs, categories, referenceCategories } };
   },
 
   work: S => [
-    { phase: 'count', count: S.n, calls: S.n === 0 ? 0 : 1 },
+    { phase: 'count', count: S.n, calls: 1 },
     // The table read a few times, and the assignment's paths over the present categories, cubic at most.
     {
       phase: 'score',
       count: 4 * S.classes * S.referenceClasses + (S.matching === 0 ? Math.min(S.classes, S.referenceClasses) ** 2 * Math.max(S.classes, S.referenceClasses) : 0),
-      calls: S.n === 0 ? 0 : 1,
+      calls: 1,
     },
-    { phase: 'flags', count: S.n, calls: S.n === 0 ? 0 : 1 },
+    { phase: 'flags', count: S.n, calls: 1 },
   ],
 
   // One worker's nanoseconds for one count of each phase, for a price before this machine has run the program:
@@ -406,16 +407,6 @@ export const LABEL_AGREEMENT = defineProgram({
       name: 'the majority, fewer categories than the reference',
       params: { classes: 3, referenceClasses: 8, matching: 1 },
       inputs: rng => exampleInputs(rng, { n: 2000, classes: 3, referenceClasses: 8 }),
-    },
-    {
-      name: 'one category each',
-      params: { classes: 1, referenceClasses: 1, matching: 0 },
-      inputs: rng => exampleInputs(rng, { n: 300, classes: 1, referenceClasses: 1 }),
-    },
-    {
-      name: 'no cell',
-      params: { classes: 2, referenceClasses: 2, matching: 0 },
-      inputs: () => ({ labels: new Int32Array(0), reference: new Int32Array(0) }),
     },
   ],
 });

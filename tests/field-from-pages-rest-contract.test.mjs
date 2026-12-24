@@ -85,8 +85,8 @@ test('without rest, as before: the cells on no page take the uncovered label; a 
   const { field } = new UserDefinedFieldsRegistry().createFromPages(plain, pagesState());
   assert.deepEqual(field.categories, ['Fibroblast GSC+', 'Fibroblast PI16+', 'Unassigned']);
   assert.deepEqual(labelsOf(field).slice(3), Array(5).fill('Unassigned'));
-  assert.throws(() => StateValidator.validateUserDefinedOptions({ ...plain, rest: { categories: ['x'], codes: [0], missing: 255 } }), /rest must be null or the kept field's categories/);
-  assert.throws(() => new UserDefinedFieldsRegistry().createFromPages({ ...plain, rest: { ...REST, codes: Uint8Array.of(0) } }, pagesState()), /one code per open cell/);
+  assert.throws(() => StateValidator.validateUserDefinedOptions({ ...plain, rest: { categories: ['x'], codes: [0], missing: 255 } }), { code: 'page-field-rest' });
+  assert.throws(() => new UserDefinedFieldsRegistry().createFromPages({ ...plain, rest: { ...REST, codes: Uint8Array.of(0) } }, pagesState()), { code: 'user-field-kept-categories-codes' });
 });
 
 test('the action names the kept field (version 2: a version-1 step reads the same) and says it in its code', () => {

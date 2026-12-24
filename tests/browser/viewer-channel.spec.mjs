@@ -97,7 +97,7 @@ try:
         "answer": answer,
         "step": big.step,
         "bundle": captured.path.read_bytes() == bundle,
-        "trackers": [tracker.name for tracker in captured.trackers],
+        "histories": [history.name for history in captured.histories],
     })
     captured.path.unlink()
     wait_turn()
@@ -156,12 +156,12 @@ test('commands, events, binary frames, a dropped socket and a stop travel the on
           window.__channel.highlights.push({
             typed: cells instanceof Uint32Array, n: cells.length, sum, descending, first: cells[0], color: params.color,
           });
-          return { outcome: { cells: cells.length }, step: { id: 's1', label: `Highlighted ${cells.length} cells` }, unrecorded: null };
+          return { outcome: { cells: cells.length }, step: { id: 's1', label: `Highlighted ${cells.length} cells` }, unrecorded: null, said: [] };
         }
         window.__channel.commands.push(action === 'cells.visibility.set'
           ? `visibility:${params.visible}:${params.cells === null ? 'all' : Array.from(params.cells).join(',')}`
           : action === 'color.by' ? `color.by:${params.field.key}` : action);
-        return { outcome: null, step: null, unrecorded: null };
+        return { outcome: null, step: null, unrecorded: null, said: [] };
       });
       source.onMessage(message => {
         window.__channel.commands.push(message.type);
@@ -179,6 +179,7 @@ test('commands, events, binary frames, a dropped socket and a stop travel the on
       // The host's dataset is the one shown.
       source.setShownDatasetProvider(() => 'channel');
       source.acceptCommands();
+      source.acceptDatasetCommands();
       await source.notifyReady({ dimensions: 2 });
     }, config);
     // Sent before the page connected, delivered in order once it said hello
@@ -212,7 +213,7 @@ test('commands, events, binary frames, a dropped socket and a stop travel the on
       answer: { cells: 2_000_000 },
       step: { id: 's1', label: 'Highlighted 2000000 cells' },
       bundle: true,
-      trackers: ['Annotation', 'Annotation (replay)', 'Annotation'],
+      histories: ['Annotation', 'Annotation (replay)', 'Annotation'],
     });
     console.log(`[viewer channel] ${count.toLocaleString('en-US')} cells handed to the socket in ${sent.ms.toFixed(0)} ms`);
 

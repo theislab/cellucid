@@ -84,6 +84,7 @@ import {
   rendererBaselineKey,
   SOFTWARE_RASTERIZER_MARKERS
 } from '../../../../rendering/renderer-identity.js';
+import { ContractError } from '../../../../utils/errors.js';
 
 export {
   assertBaselineEligibleRasterizer,
@@ -145,19 +146,19 @@ export function createBenchmarkHarness(options = {}) {
     typeof options !== 'object' ||
     Array.isArray(options)
   ) {
-    throw new TypeError('Benchmark harness options must be one plain object.');
+    throw new ContractError('benchmark-options', 'Benchmark harness options must be one plain object.');
   }
   const viewer = options.viewer;
   const canvas = options.canvas;
   if (canvas === null || typeof canvas?.getContext !== 'function') {
-    throw new TypeError('Benchmark harness requires the viewer canvas.');
+    throw new ContractError('benchmark-canvas', 'Benchmark harness requires the viewer canvas.');
   }
   const gl = canvas.getContext('webgl2');
   if (gl === null) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Benchmark harness requires the canvas WebGL2 context; the page ' +
       'published none.'
-    );
+    ), { code: 'benchmark-context' });
   }
 
   const identity = readRendererIdentity(gl);

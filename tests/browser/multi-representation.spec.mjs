@@ -22,9 +22,11 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
-import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
+import { openCollapsedPanels, openPhoneSheet, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
+import { lookAt } from './helpers/walk.mjs';
+import { showLayout, showMap } from './helpers/shown-map.mjs';
 
 // Cells to open, Genes read for and the data mapping are in the Session
 // panel's sections, collapsed by default: open, as a viewer who opened them.
@@ -57,6 +59,8 @@ async function openRepresentations(page) {
   await expect.poll(() => page.evaluate(
     () => window._cellucidState.getEnabledRepresentations().length
   )).toBe(4);
+  // The file opens on its flat UMAP; the walks start on the 3D one.
+  await showMap(page, 3);
 }
 
 /** layoutKey of the enabled representation named `name` in `dimension`. */
@@ -85,11 +89,11 @@ async function keepView(page, count) {
   await expect(page.locator('.split-badge')).toHaveCount(count);
 }
 
-/** Select row `index` (1-based) and show `layoutKey` in it with the picker. */
+/** Select row `index` (1-based) and show `layoutKey` in it by the line Map. */
 async function showInRow(page, index, layoutKey) {
   await page.locator('.split-badge').nth(index - 1).locator('.split-badge-select').click();
-  await expect(page.locator('#view-representation-label')).toHaveText(`View ${index} shows`);
-  await page.locator('#view-representation-select').selectOption(layoutKey);
+  await expect(page.locator('#map-title')).toHaveText(`View ${index} map`);
+  await showLayout(page, layoutKey);
   const viewId = await page.evaluate(() => window._cellucidState.getActiveViewId());
   await expect.poll(() => shows(page, viewId)).toBe(layoutKey);
   return viewId;
@@ -116,7 +120,7 @@ test('views of several representations: a 3D view orbits beside a 2D view, camer
     // One view: 3D -> 2D -> 3D follows the dimension each time.
     await page.locator('#view-representation-select').selectOption(tsne);
     await expect.poll(() => modeOf(page, 'live')).toBe('planar');
-    await page.locator('#view-representation-select').selectOption(umap3d);
+    await showLayout(page, umap3d);
     await expect.poll(() => modeOf(page, 'live')).toBe('orbit');
 
     // Two views, linked cameras on (the default): the kept view turns 2D.
@@ -187,6 +191,8 @@ test('views of several representations: a 3D view orbits beside a 2D view, camer
 
   await test.step('Compare views and the checklist fit a phone', async () => {
     await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator('#phone-sheet-bar')).toBeVisible();
+    await openPhoneSheet(page);
     await showInRow(page, 2, tsne);
     const overflow = await page.evaluate(() => {
       const sidebar = document.getElementById('sidebar');
@@ -290,11 +296,16 @@ test('four views of four representations pick, highlight, build LOD, label, expo
     )).toBe(4000);
   }
 
-  // A figure of the 2x2 grid draws four panes.
+  // A figure of the 2x2 grid draws four panes. Its axes' titles start empty:
+  // each panel's axes follow the representation it shows.
   await page.locator('#figure-export-section > summary').click();
+  await page.getByRole('button', { name: /^Labels and annotations\b/ }).click();
+  await expect(page.locator('#figure-export-xlabel')).toHaveValue('');
+  await expect(page.locator('#figure-export-ylabel')).toHaveValue('');
+  await lookAt(page, testInfo, 'figure-axis-titles', { subject: '.figure-export-annotations-box', oneRow: '.figure-export-axis-label-field' });
   await page.getByRole('button', { name: /^Download\b/ }).click();
   await page.getByLabel('Download format').selectOption('svg');
-  await page.getByLabel('SVG point strategy').selectOption('full-vector');
+  await page.getByLabel('Vector point strategy').selectOption('full-vector');
   await page.getByLabel(/Export all views/).check();
   const downloadPromise = page.waitForEvent('download');
   await page.locator('#figure-export-btn').click();
@@ -303,6 +314,13 @@ test('four views of four representations pick, highlight, build LOD, label, expo
   await figure.saveAs(figurePath);
   const svg = await readFile(figurePath, 'utf8');
   expect((svg.match(/<clipPath id=/g) ?? []).length).toBeGreaterThanOrEqual(8);
+  // Each panel's title names the representation it shows, since they differ;
+  // the flat 2-D panels' axes are titled by their components, the 3-D ones have none.
+  const texts = [...svg.matchAll(/<text\b[^>]*>([^<]*)<\/text>/g)].map(match => match[1]);
+  expect(texts.filter(text => /^[A-D]\. /.test(text)).map(text => text.split(' · ')[0])).toEqual([
+    'A. UMAP 3D', 'B. PHATE 3D', 'C. UMAP 2D', 'D. t-SNE 2D',
+  ]);
+  expect(texts.filter(text => /^(UMAP|t-SNE|PHATE) \d$/.test(text)).sort()).toEqual(['UMAP 1', 'UMAP 2', 't-SNE 1', 't-SNE 2']);
 
   // Session round trip: every view's representation, mode and camera.
   const saved = await page.evaluate(ids => ids.map(id => ({

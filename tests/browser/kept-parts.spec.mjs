@@ -84,7 +84,7 @@ async function geneValues(page) {
  * page's console ("Failed to load resource: ... WebKitBlobResource error
  * 1": a `File` read after its file or directory was removed; whoever reads
  * one holds its directory, `data/kept/locks.js`; measured:
- * 38_decisions_testing_and_hosted_runners.md).
+ * 38_decisions_testing_and_hosted_runners/03_hosted_runners_and_engines.md).
  */
 async function keptPartBytes(page) {
   return page.evaluate(async () => {

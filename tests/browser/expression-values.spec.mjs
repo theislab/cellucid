@@ -15,12 +15,13 @@
  * median target's sum (one cell's total, `app/agent/bridge/data-guard.js`)
  * by any read, history text or analysis; the person is told it everywhere.
  */
+import { resultValueOf } from '../../assets/js/app/agent/bridge/mcp-content.js';
 import { PLACES } from '../../assets/js/words/place-names.js';
 import { expect, test } from './helpers/test.mjs';
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
-import { waitForDatasetReady } from './helpers/dataset-ready.mjs';
+import { waitForDatasetReady, whenRecorded } from './helpers/dataset-ready.mjs';
 import { openSessionSection } from './helpers/panels.mjs';
 import { lookAt } from './helpers/walk.mjs';
 
@@ -82,7 +83,7 @@ function dispatch(page, type, params = {}) {
       const { outcome } = await getActions().dispatch(type, params);
       return { outcome };
     } catch (error) {
-      return { error: error.message };
+      return { error: error.message, code: error.code ?? null };
     }
   }, [type, params]);
 }
@@ -99,8 +100,7 @@ function observeProductErrors(page) {
 /** The shown values of a gene, from the state (what coloring and filters read). */
 function shownGene(page, gene) {
   return page.evaluate(gene => {
-    const state = window._comparisonModule.dataLayer.state;
-    const field = state.varData.fields.find(entry => entry.key === gene);
+    const field = window._cellucidState.varData.fields.find(entry => entry.key === gene);
     return field?.loaded ? Array.from(field.values) : null;
   }, gene);
 }
@@ -133,7 +133,15 @@ for (const storedTotals of [false]) {
         ? { stored: true, field: 'total_counts', over: 'all genes', genes_summed: 0 }
         : { stored: false, field: null, over: null, genes_summed: GENES.length },
     });
-    expect((await dispatch(page, 'expression.transform.set', {})).error).toMatch(/^Name `normalize`, `log1p`, `target` or several/);
+    // Detailed plots the same gene, a box a cluster: its axis and its line name the values, counts here.
+    expect((await dispatch(page, 'analysis.open', { analysis: 'detailed' })).error).toBeUndefined();
+    expect((await dispatch(page, 'analysis.detailed.set', { variable: { type: 'gene_expression', key: 'LYZ' }, options: { groupBy: 'cluster' } })).error).toBeUndefined();
+    const detailed = page.locator('#analysis-panel-detailed');
+    // A plot drawn again stands beside the one it takes the place of until it is whole.
+    const axes = () => detailed.locator('.ytitle').allTextContents();
+    await expect.poll(axes).toEqual(['LYZ · raw counts']);
+    await expect(detailed.locator('.analysis-values-line')).toHaveText('Values: raw counts');
+    expect((await dispatch(page, 'expression.transform.set', {})).code).toBe('expression-transform-none');
     const set = await dispatch(page, 'expression.transform.set', { normalize: true, log1p: true });
     expect(set.error).toBeUndefined();
     expect(set.outcome.shown).toBe('normalized · log1p');
@@ -143,6 +151,8 @@ for (const storedTotals of [false]) {
     const shown = await shownGene(page, 'LYZ');
     shown.forEach((value, cell) => expect(Math.abs(value - normalizedLog(cell, 2, totalOf(cell)))).toBeLessThan(1e-5));
     await expect(section.locator('.disclosure-desc')).toHaveText('Normalized · log1p');
+    await expect.poll(axes, 'the plot is drawn again in the values now shown').toEqual(['LYZ · log1p(norm.)']);
+    await expect(detailed.locator('.analysis-values-line')).toHaveText('Values: Normalized · log1p');
     // The legend's line names the units, as the color scale's axis, on one line; its (i) says the values as the
     // section does.
     await expect(page.locator('.legend-values-note')).toContainText('log1p(norm.)');
@@ -153,28 +163,30 @@ for (const storedTotals of [false]) {
     expect((await dispatch(page, 'history.undo')).error).toBeUndefined();
     await expect.poll(async () => (await dispatch(page, 'dataset.summary')).outcome.genes.values.shown).toBe('Raw values');
     await expect.poll(() => shownGene(page, 'LYZ')).toEqual(raw);
-    await expect(page.locator('.legend-values-note')).toBeHidden();
+    // The counts as stored: the legend's line says so.
+    await expect(page.locator('.legend-values-note')).toHaveText('Values: raw counts');
+    await expect.poll(axes).toEqual(['LYZ · raw counts']);
     expect((await dispatch(page, 'history.redo')).error).toBeUndefined();
     await expect.poll(async () => (await dispatch(page, 'dataset.summary')).outcome.genes.values.shown).toBe('Normalized · log1p');
     await expect.poll(async () => Math.abs((await shownGene(page, 'LYZ'))[1] - normalizedLog(1, 2, totalOf(1)))).toBeLessThan(1e-5);
 
     // An agent's reads name the values; a summary per cluster is of them.
-    const perCluster = await dispatch(page, 'field.summary', { field: { source: 'var', key: 'LYZ' }, by: { source: 'obs', key: 'cluster' } });
-    expect(perCluster.outcome.values).toBe(storedTotals
+    const perCluster = await dispatch(page, 'field.summary', { fields: [{ source: 'var', key: 'LYZ' }], by: { source: 'obs', key: 'cluster' } });
+    expect(perCluster.outcome.gene_values).toBe(storedTotals
       ? "ln(1 + x · 10,000 / cell total), cell totals from obs['total_counts'] (over all genes)"
       : 'ln(1 + x · 10,000 / cell total), cell totals from the sum of its 4 genes of X');
     const monoCells = Array.from({ length: CELLS }, (_, cell) => cell).filter(cell => groupOf(cell) === 2);
     const monoMean = monoCells.reduce((sum, cell) => sum + normalizedLog(cell, 2, totalOf(cell)), 0) / monoCells.length;
-    expect(Math.abs(perCluster.outcome.groups.find(group => group.label === 'Mono').mean - monoMean)).toBeLessThan(1e-5);
+    expect(Math.abs(perCluster.outcome.summaries[0].groups.find(group => group.label === 'Mono').mean - monoMean)).toBeLessThan(1e-5);
     const values = await dispatch(page, 'cells.values', { cells: [0, 2], fields: [{ source: 'var', key: 'LYZ' }, { source: 'obs', key: 'cluster' }] });
-    expect(values.outcome.gene_values).toBe(perCluster.outcome.values);
+    expect(values.outcome.gene_values).toBe(perCluster.outcome.gene_values);
 
     // Marker genes of the cluster test the same values: the mean in Mono is theirs.
     const markers = await dispatch(page, 'analysis.markers.set', { options: { groupBy: 'cluster' } });
     expect(markers.error).toBeUndefined();
     expect((await dispatch(page, 'analysis.run', { analysis: 'markers' })).error).toBeUndefined();
     const result = await dispatch(page, 'analysis.result', { analysis: 'markers' });
-    expect(result.outcome.about.values).toBe(perCluster.outcome.values);
+    expect(result.outcome.about.values).toBe(perCluster.outcome.gene_values);
 
     expect(errors).toEqual([]);
   });
@@ -251,6 +263,7 @@ test('to the median: chosen in the section, taken over every cell once, frozen i
   // The two steps say the number every value is scaled to, as the methods text does: the one that took it (the
   // values not normalized yet) and the one that normalized to it.
   const number = median.toLocaleString('en-US', { maximumFractionDigits: 20 });
+  await whenRecorded(page);
   const sentences = ((await dispatch(page, 'history.get', {})).outcome?.steps ?? []).map(step => step.sentence).filter(sentence => sentence?.startsWith('Expression values'));
   expect(sentences.slice(-2)).toHaveLength(2);
   for (const sentence of sentences.slice(-2)) expect(sentence).toContain(number);
@@ -309,7 +322,7 @@ test('to the median, read by an agent set to names and summaries only: no read, 
 
   const told = [
     ['dataset.summary', {}],
-    ['field.summary', { field: { source: 'var', key: 'LYZ' }, by: { source: 'obs', key: 'cluster' } }],
+    ['field.summary', { fields: [{ source: 'var', key: 'LYZ' }], by: { source: 'obs', key: 'cluster' } }],
     ['analysis.result', { analysis: 'markers' }], ['analysis.list', {}], ['analysis.markers.get', {}],
     ['history.get', { all_branches: true, fields: ['params'] }], ['history.step', { step: medianStep }],
     ['history.methods', {}], ['history.report', { as: 'text', pictures: 'none' }],
@@ -327,8 +340,8 @@ test('to the median, read by an agent set to names and summaries only: no read, 
   await check(told, 'the median shown');
   // Matched as it is said: the number finds no step for such a reader.
   const [found, foundGuarded] = [await agentSent(page, [['history.search', { text: number }]], false), await agentSent(page, [['history.search', { text: number }]], true)];
-  expect(JSON.parse(found[0].text.replace(/^[^{]*|[^}]*$/g, '')).steps.length).toBeGreaterThan(0);
-  expect(JSON.parse(foundGuarded[0].text.replace(/^[^{]*|[^}]*$/g, '')).steps).toEqual([]);
+  expect(resultValueOf(found[0].text).steps.length).toBeGreaterThan(0);
+  expect(resultValueOf(foundGuarded[0].text).steps).toEqual([]);
 
   // Back to 10,000: the markers are out of date, and why says the values they were computed on; what differs between
   // the two steps says the median taken.

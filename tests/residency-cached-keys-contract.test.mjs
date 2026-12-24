@@ -16,12 +16,12 @@ import {
   releaseInactiveFieldsOverBudget,
 } from '../assets/js/app/state/managers/field/residency.js';
 import { hasCategoryFilter, hasOutlierFilter, hasRangeFilter } from '../assets/js/app/state/managers/filter-manager.js';
+import { fieldIdentity } from '../assets/js/app/utils/field-identity.js';
 
 const GENES = 30_000;
 
 /** The full walk the count must equal: every field of every view. */
 function referenceInactiveBytes(state) {
-  const key = (field, index) => field._originalKey || field.key || String(index);
   const filtered = field => {
     const kept = { ...field, _isDeleted: false };
     return kept.kind === 'category' ? hasCategoryFilter(kept) || hasOutlierFilter(kept) : hasRangeFilter(kept);
@@ -40,8 +40,10 @@ function referenceInactiveBytes(state) {
       const active = view.activeFieldSource === source
         ? (source === 'obs' ? view.activeFieldIndex : view.activeVarFieldIndex) : -1;
       fields.forEach((field, index) => {
-        if (index === active || field._loadingPromise || filtered(field) || ownArrays(field)) inUse[source].add(key(field, index));
-        if (field.loaded === true && typeof field._sourceField?.sourceKey === 'string') inUse[source].add(field._sourceField.sourceKey);
+        if (index === active || field._loadingPromise || filtered(field) || ownArrays(field)) inUse[source].add(fieldIdentity(field));
+        if (field.loaded === true && typeof field._sourceField?.sourceKey === 'string') {
+          inUse[field._sourceField.kind === 'gene-expression' ? 'var' : source].add(field._sourceField.sourceKey);
+        }
       });
     }
   }
@@ -156,14 +158,23 @@ test('the count equals the full walk through every change that moves a field in 
   state.activeVarFieldIndex = 4;
   check('a renamed gene shown');
 
-  // A user-defined alias, appended, shares its source's arrays.
-  genes.push({ key: 'alias', kind: 'continuous', loaded: true, values: genes[5].values, _sourceField: { sourceKey: 'G5' } });
+  // A copy the person made, appended, shares its source's arrays.
+  genes.push({ key: 'alias', _isUserDefined: true, _userDefinedId: 'alias', kind: 'continuous', loaded: true, values: genes[5].values, _isUserDefined: true, _sourceField: { sourceKey: 'G5' } });
   check('an alias of a cached gene added');
   genes[genes.length - 1].loaded = false;
   check('the alias released');
   genes[genes.length - 1]._sourceField = { sourceKey: 'G2' };
   genes[genes.length - 1].loaded = true;
   check('the alias pointed at another gene');
+
+  // A category of the cells made from a gene keeps the gene: cells opened later are labeled from it.
+  const before = inactiveFieldBytes(state);
+  state.obsData.fields.push({
+    key: 'cut', kind: 'category', loaded: true, codes: new Uint8Array(16), categories: ['low', 'high'], _isUserDefined: true, _userDefinedId: 'cut',
+    _sourceField: { sourceKey: 'G5', kind: 'gene-expression' },
+  });
+  check('a category cut from a cached gene added');
+  assert.equal(before - inactiveFieldBytes(state), genes[5].values.byteLength);
 
   // A view of its own with copies of the fields sharing the arrays.
   const copies = genes.map(field => ({ ...field }));
@@ -204,11 +215,11 @@ test('a release lets go only of what can be read again: a user\'s own arrays and
     { key: 'missing hidden', kind: 'category', loaded: true, codes: array(), categories: ['a', 'b'], _missingVisible: false },
     { key: 'cell count', kind: 'category', loaded: true, codes: array(), categories: ['a', 'b'], _categoryCellLimits: Object.freeze([{ category: 0, count: 2, seed: 1 }]) },
     { key: 'deleted with a filter', kind: 'continuous', loaded: true, values: values(), _isDeleted: true, _continuousStats: { min: 0, max: 1 }, _continuousFilter: { min: 0.5, max: 1 } },
-    { key: 'my labels', kind: 'category', loaded: true, codes: array(), categories: ['a', 'b'], _isUserDefined: true, _sourceField: null },
-    { key: 'pushed', kind: 'continuous', loaded: true, values: values(), _isUserDefined: true, _sourceField: null },
-    { key: 'copy of a column', kind: 'continuous', loaded: true, values: values(), _isUserDefined: true, _sourceField: { sourceKey: 'read again' } },
     { key: 'read again', kind: 'continuous', loaded: true, values: values() },
     { key: 'full range', kind: 'continuous', loaded: true, values: values(), _continuousStats: { min: 0, max: 1 }, _continuousFilter: { min: 0, max: 1 } },
+    { key: 'my labels', kind: 'category', loaded: true, codes: array(), categories: ['a', 'b'], _isUserDefined: true, _userDefinedId: 'u1', _sourceField: null },
+    { key: 'pushed', kind: 'continuous', loaded: true, values: values(), _isUserDefined: true, _userDefinedId: 'u2', _sourceField: null },
+    { key: 'copy of a column', kind: 'continuous', loaded: true, values: values(), _isUserDefined: true, _userDefinedId: 'u3', _sourceField: { sourceKey: 'read again' } },
   ];
   const state = {
     obsData: { fields },
@@ -216,7 +227,7 @@ test('a release lets go only of what can be read again: a user\'s own arrays and
     activeFieldSource: null,
     activeFieldIndex: -1,
     activeVarFieldIndex: -1,
-    _fieldDataCache: new Map(fields.map(field => [field.key, field.kind === 'category' ? { codes: field.codes } : { values: field.values }])),
+    _fieldDataCache: new Map(fields.map(field => [fieldIdentity(field), field.kind === 'category' ? { codes: field.codes } : { values: field.values }])),
     _varFieldDataCache: new Map(),
   };
   releaseInactiveFieldsOverBudget(state, 0);
@@ -237,5 +248,5 @@ test('a release lets go only of what can be read again: a user\'s own arrays and
   // What was set on it stays; only its arrays went.
   assert.deepEqual(fields[0]._categoryColors, Uint8Array.of(1, 2, 3, 4, 5, 6));
   assert.equal('codes' in fields[0], false);
-  assert.deepEqual(fields[9]._continuousFilter, { min: 0, max: 1 });
+  assert.deepEqual(fields[6]._continuousFilter, { min: 0, max: 1 });
 });

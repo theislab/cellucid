@@ -22,6 +22,7 @@ import { openCollapsedPanels } from './panels.mjs';
 import { waitForHistory } from './state-history.mjs';
 import { waitForPageAtRest, whenActionsDone } from './dataset-ready.mjs';
 import { filesBelow } from './private-folder-page.mjs';
+import { nextSaveEnd } from './anndata-copy-file.mjs';
 
 /**
  * The documents a save into a folder rewrites, by their path in the folder (`data/anndata/write/in-place.js`): the
@@ -63,18 +64,22 @@ export async function chooseSave(page) {
 
 /**
  * Save into the folder `folder` from the dialogs, as a person does: Save, then Save into the folder; `inspect` is
- * handed the question before it is answered.
+ * handed the question before it is answered. Answers once the save has ended (`nextSaveEnd`: its card tells the
+ * outcome by then): null when it was done, else its failure's words.
  *
  * @param {import('@playwright/test').Page} page
  * @param {string} folder
  * @param {{inspect?: (question: import('@playwright/test').Locator) => Promise<void>}} [options]
+ * @returns {Promise<string|null>}
  */
 export async function saveIntoFolder(page, folder, { inspect = async () => {} } = {}) {
+  const ended = await nextSaveEnd(page);
   await (await chooseSave(page)).getByRole('button', { name: 'Save', exact: true }).click();
   const question = page.locator('dialog.save-anndata-dialog[open]');
-  await expect(question.locator('.confirm-dialog-title')).toHaveText(`Save into ${folder}?`);
+  await expect(question.locator('h2')).toHaveText(`Save into ${folder}?`);
   await inspect(question);
   await question.getByRole('button', { name: 'Save into the folder' }).click();
+  return ended();
 }
 
 /**

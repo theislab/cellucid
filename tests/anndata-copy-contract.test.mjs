@@ -15,7 +15,7 @@
  *   BigInt); in the archive the chunks come first in grid order, the
  *   metadata after them and the consolidated metadata last;
  * - every file of the AnnData corpus (anndata 0.6 to 0.12, `.h5ad` and Zarr
- *   v2/v3), of the MuData corpus, the Loom corpus and the 10x corpus is
+ *   v2/v3), of the MuData, Loom, 10x and SpatialData corpora is
  *   copied and the copy, opened by the app's opener, holds every element of
  *   the source, attribute for attribute and value for value (a cell-major
  *   expression matrix as the same entries, gene-major); a file the reader
@@ -47,12 +47,13 @@ import { parseJson } from '../assets/js/formats/zarr/json.js';
 import { memoryStore, openZarr, zipStore } from '../assets/js/formats/zarr/index.js';
 import { openDatasetStore } from '../assets/js/data/anndata/open.js';
 import { frameRows } from '../assets/js/data/anndata/elements.js';
+import { EVERY_CHUNK_STORED } from '../assets/js/formats/zarr/every-chunk.js';
 import { ZarrStoreWriter, byteShuffle, v2Codecs, zarrZipSink } from '../assets/js/formats/zarr/writer.js';
 import { jsonBytes, recordDtype } from '../assets/js/formats/zarr/format-v2.js';
 import { CELL_CHUNK, GENE_ENTRY_CHUNK, WHOLE_CHUNK, chunkShapeOf, codecsOf, roleOf } from '../assets/js/data/anndata/write/layout.js';
 import { writeAnnDataCopy } from '../assets/js/data/anndata/write/copy.js';
 import { readCopyTarget } from '../assets/js/data/anndata/write/copy-target.js';
-import { currentLayoutView, isOlderAnnDataLayout } from '../assets/js/data/anndata/older-layouts.js';
+import { currentLayoutView } from '../assets/js/data/anndata/older-layouts.js';
 import { prefixLevels, readPriorityLayout } from '../assets/js/data/anndata/priority-layout.js';
 import { PRIORITY_ORIGINAL_COLUMN } from '../assets/js/data/anndata/reserved-names.js';
 import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
@@ -117,13 +118,13 @@ test('a ZIP writer refuses an entry it cannot write as asked', async () => {
     await assert.rejects(zip.add(name, new Uint8Array(1)), TypeError, `'${name}' is refused`);
   }
   await zip.add('one', new Uint8Array(1));
-  await assert.rejects(zip.add('one', new Uint8Array(1)), /already has an entry 'one'/);
-  await assert.rejects(zip.add('blob', new Blob(['x'])), /needs its CRC-32/);
-  await assert.rejects(zip.add('text', 'not bytes'), /Uint8Array or a Blob/);
+  await assert.rejects(zip.add('one', new Uint8Array(1)), { code: 'zip-entry-name-twice' });
+  await assert.rejects(zip.add('blob', new Blob(['x'])), { code: 'zip-blob-crc' });
+  await assert.rejects(zip.add('text', 'not bytes'), { code: 'zip-entry-content' });
   await zip.finish();
-  await assert.rejects(zip.add('late', new Uint8Array(1)), /finished/);
-  await assert.rejects(zip.finish(), /finished already/);
-  assert.throws(() => createZipWriter({}), /write\(part\)/);
+  await assert.rejects(zip.add('late', new Uint8Array(1)), { code: 'zip-writer-finished' });
+  await assert.rejects(zip.finish(), { code: 'zip-writer-finished' });
+  assert.throws(() => createZipWriter({}), { code: 'zip-writer-sink' });
 });
 
 test('a ZIP entry keeps its name exactly as given, and two names one once normalized are refused', async () => {
@@ -132,7 +133,7 @@ test('a ZIP entry keeps its name exactly as given, and two names one once normal
   const decomposed = 'cafe\u0301/0';
   await zip.add('.zgroup', new TextEncoder().encode('{"zarr_format": 2}'));
   await zip.add(decomposed, Uint8Array.of(7));
-  await assert.rejects(zip.add('caf\u00e9/0', Uint8Array.of(8)), /another Unicode form/);
+  await assert.rejects(zip.add('caf\u00e9/0', Uint8Array.of(8)), { code: 'zip-entry-name-twice' });
   await zip.finish();
   const bytes = Buffer.from(sink.bytes());
   // The name's bytes as given (NFD), never normalized.
@@ -292,6 +293,8 @@ test('Zarr arrays of every kind read back value for value, chunks first in grid 
   await write('floats', floats, [1003], [100], '<f4');
   await write('empty', new Float32Array(0), [0], [1], '<f4');
   await write('scalar', new Uint8Array(Float64Array.of(Math.PI).buffer), [], [], '<f8');
+  await write('zero', new Uint8Array(8), [], [], '<i8');
+  await write('zeros', new Float32Array(5), [5], [2], '<f4');
   const block = Int32Array.from({ length: 7 * 5 }, (_, i) => i - 17);
   await write('block', block, [7, 5], [3, 2], '<i4');
   const rows = Float64Array.from({ length: 9 * 4 }, (_, i) => i / 7);
@@ -330,6 +333,7 @@ test('Zarr arrays of every kind read back value for value, chunks first in grid 
   assert.deepEqual(paths.filter(path => /^floats\/\d/.test(path)), Array.from({ length: 11 }, (_, i) => `floats/${i}`), 'chunks in grid order');
   assert.deepEqual(paths.filter(path => /^block\/\d/.test(path)), ['0.0', '0.1', '0.2', '1.0', '1.1', '1.2', '2.0', '2.1', '2.2'].map(key => `block/${key}`));
   assert.equal(paths.filter(path => /^empty\/\d/.test(path)).length, 0, 'an empty array has no chunk');
+  assert.deepEqual(paths.filter(path => /^zeros?\/\d/.test(path)), ['zero/0', 'zeros/0', 'zeros/1', 'zeros/2'], 'a chunk of the fill value alone is stored too');
   assert.deepEqual(consolidated.metadata['floats/.zarray'].filters, [{ id: 'shuffle', elementsize: 4 }]);
   assert.deepEqual(consolidated.metadata['floats/.zarray'].compressor, { id: 'zlib', level: 6 });
   assert.equal(consolidated.metadata['rows/.zarray'].filters, null, 'unshuffled when asked');
@@ -367,7 +371,7 @@ test('chunks follow the specification\'s table by role', () => {
   assert.deepEqual(chunkShapeOf('gene-strips', [1000, 2000]), [1000, 262]);
   assert.deepEqual(chunkShapeOf('columns', [5000, 48]), [5000, 1]);
   assert.deepEqual(chunkShapeOf('whole', []), []);
-  assert.throws(() => chunkShapeOf('sideways', [3]), /not an array role/);
+  assert.throws(() => chunkShapeOf('sideways', [3]), { code: 'array-role' });
 });
 
 test('an array\'s role and codecs follow from where it sits', () => {
@@ -433,7 +437,7 @@ async function corpusSource(folder, fixture) {
 /** Copy a source, open the copy, compare it with the source as the reader presents both. */
 async function copyAndCompare(source, options = {}) {
   const opened = await openSource(source);
-  const presented = isOlderAnnDataLayout(opened.root) ? await currentLayoutView(opened.root) : opened.root;
+  const presented = await currentLayoutView(opened.root);
   const { bytes, result } = await copyToMemory(opened.root, options);
   const copy = await openCopy(bytes);
   const seen = await compareCopy(presented, copy.root);
@@ -445,6 +449,7 @@ for (const [folder, expectsRead] of [
   ['mudata', fixture => (fixture.refusal === null ? 'read' : 'refuse')],
   ['loom', fixture => (fixture.refusal === null ? 'read' : 'refuse')],
   ['tenx', fixture => (fixture.refusal === null ? 'read' : 'refuse')],
+  ['spatialdata', fixture => (fixture.refusal === null ? 'read' : 'refuse')],
 ]) {
   test(`every ${folder} corpus file the reader reads is copied whole, element for element`, async () => {
     const index = JSON.parse(readFileSync(new URL(`${folder}/index.json`, FIXTURES), 'utf8'));
@@ -459,14 +464,14 @@ for (const [folder, expectsRead] of [
       } catch (error) {
         // A file the reader may refuse (a codec the browser lacks) fails the copy in the reader's words.
         assert.equal(expected, 'read-or-refuse', `${fixture.path}: ${error.stack}`);
-        assert.match(error.message, /cannot (decode|decompress)/, `${fixture.path} fails naming what cannot be read`);
+        assert.match(String(error.feature), /^(?:codec |filter:)/, `${fixture.path} fails naming what cannot be read: ${error.message}`);
         continue;
       }
       copied++;
       transposed += outcome.seen.transposed.length;
       assert.ok(outcome.seen.arrays > 0, `${fixture.path}: arrays were compared`);
     }
-    assert.ok(copied >= { anndata: 500, mudata: 12, loom: 6, tenx: 3 }[folder], `${folder}: ${copied} files copied`);
+    assert.ok(copied >= { anndata: 500, mudata: 12, loom: 6, tenx: 3, spatialdata: 8 }[folder], `${folder}: ${copied} files copied`);
     if (folder === 'anndata' || folder === 'tenx') assert.ok(transposed > 0, `${folder}: cell-major matrices were written gene-major`);
   });
 }
@@ -479,6 +484,8 @@ test('every R object, MatrixMarket folder and served store the corpus holds is c
   const sources = [];
   for (const entry of corpus.entries) {
     if (/^rds\/[^/]+\.(rds|rda|RData)$/.test(entry.path)) {
+      // A file Cellucid refuses to open (a Seurat v2, an on-disk BPCells matrix, a data frame) is no source of a copy.
+      if (JSON.parse(new TextDecoder().decode(await bytesOf(`${entry.path}.expected.json`))).outcome === 'refuse') continue;
       sources.push([entry.path, async () => ({ file: new File([await bytesOf(entry.path)], entry.path.split('/')[1], { lastModified: 1 }) })]);
     }
   }
@@ -494,18 +501,16 @@ test('every R object, MatrixMarket folder and served store the corpus holds is c
       return { files, rootName: name };
     }]);
   }
-  // Objects Cellucid refuses to open (a Seurat v2, an on-disk BPCells matrix) are no source of a copy; one
-  // with no reduction (`seurat5_noembedding.rds`, the SummarizedExperiment `se.rds`) opens and is copied.
-  const refusedToOpen = new Set(['rds/seurat2.rds', 'rds/seurat5_bpcells.rds']);
+  // An object with no reduction (`seurat5_noembedding.rds`, the SummarizedExperiment `se.rds`) opens and is copied.
   let withoutEmbedding = 0;
   const layouts = new Set();
   for (const [name, make] of sources) {
-    if (refusedToOpen.has(name)) continue;
     const opened = await openDatasetStore({ source: await make() }, { decodedChunkCacheBytes: 1 << 26, transcoding: transcoded });
     const { bytes, result } = await copyToMemory(opened.root);
     const copy = (await openCopy(bytes)).root;
     const seen = await compareCopy(opened.root, copy);
-    assert.ok(seen.arrays > 10, `${name}: arrays were compared`);
+    // A matrix alone is its values and the names of both axes.
+    assert.ok(seen.arrays > (name.startsWith('rds/matrix_') ? 4 : 10), `${name}: arrays were compared`);
     layouts.add(result.layout);
     if (['rds/seurat5_noembedding.rds', 'rds/se.rds', 'mtx/noembedding'].includes(name)) {
       // obsm is written, empty, as anndata and Seurat read it.
@@ -520,8 +525,14 @@ test('every R object, MatrixMarket folder and served store the corpus holds is c
     const doc = JSON.parse(readFileSync(new URL(`served/${name}.json`, FIXTURES), 'utf8'));
     const root = await openZarr(memoryStore(new Map(Object.entries(doc.keys).map(([key, value]) => [key, new Uint8Array(Buffer.from(value, 'base64'))])), { name }));
     const { bytes } = await copyToMemory(root);
-    const seen = await compareCopy(root, (await openCopy(bytes)).root);
+    const copy = (await openCopy(bytes)).root;
+    const seen = await compareCopy(root, copy);
     assert.ok(seen.arrays > 10, `served ${name}: arrays were compared`);
+    if (name === 'file') {
+      // What the server says to spare itself a read is no part of the data.
+      assert.equal(typeof root.get('X').attrs.cellucid_first_values?.largest, 'number');
+      assert.equal(copy.get('X').attrs.cellucid_first_values, undefined);
+    }
   }
 });
 
@@ -654,7 +665,7 @@ test('changes are written where they belong: obs columns by original position, u
       // A key given null is left out; a null inside a record is anndata's null element, as anndata writes `None`.
       uns: { note: 'written by a test', removed_nothing: null, params: { covariate: null, components: [1, 2] } },
       cellucid: {
-        history_applied: '[{"tracker":"t"}]',
+        history_applied: '[{"history":"t"}]',
         gene_sets: { first: { genes: ['a', 'b'], description: '', origin: 'session' } },
         // Descriptive text is written trimmed.
         description: 'Typed by hand. ',
@@ -679,9 +690,9 @@ test('changes are written where they belong: obs columns by original position, u
   assert.deepEqual([...await copy.root.get('var/in_set').read()], Array.from({ length: shape[1] }, (_, gene) => (gene < 3 ? 1 : 0)));
   assert.equal(await copy.root.get('uns/note').read(), 'written by a test');
   assert.equal(copy.root.get('uns/removed_nothing'), null);
-  assert.deepEqual(copy.root.get('uns/params/covariate').attrs, { 'encoding-type': 'null', 'encoding-version': '0.1.0' });
+  assert.deepEqual(copy.root.get('uns/params/covariate').attrs, { 'encoding-type': 'null', 'encoding-version': '0.1.0', [EVERY_CHUNK_STORED]: true });
   assert.deepEqual(copy.root.get('uns/params/covariate').shape, []);
-  assert.equal(await copy.root.get('uns/cellucid/history_applied').read(), '[{"tracker":"t"}]');
+  assert.equal(await copy.root.get('uns/cellucid/history_applied').read(), '[{"history":"t"}]');
   assert.deepEqual(await copy.root.get('uns/cellucid/gene_sets/first/genes').read(), ['a', 'b']);
   assert.equal(await copy.root.get('uns/cellucid/description').read(), 'Typed by hand.');
   // Every other key of the record is the source's, and the app opens the copy.
@@ -724,11 +735,11 @@ test('var changes on the raw matrix\'s gene axis go to raw/var: a new column aft
   assert.equal(copy.root.get('var/cellucid_gene_set__Raw'), null);
   // A frame's length is raw.var's genes, not var's; a dataset without a raw matrix has no raw.var to write.
   await assert.rejects(writeAnnDataCopy(root, memorySink(), { changes: { varAxis: 'raw', var: [{ name: 'x', column: { kind: 'booleans', values: new Uint8Array(genes.length) } }] } }),
-    /raw\.var column 'x' has 2 values for 4 rows/);
+    { code: 'copy-mask-length' });
   const { root: plain } = await openStore(minimalAnnData({ nObs, genes }));
   await assert.rejects(writeAnnDataCopy(plain, memorySink(), { changes: { varAxis: 'raw', var: [{ name: 'x', column: { kind: 'booleans', values: new Uint8Array(4) } }] } }),
-    /^TypeError: The dataset has no raw\.var frame to add columns to\.$/);
-  await assert.rejects(writeAnnDataCopy(plain, memorySink(), { changes: { varAxis: 'genes', var: [] } }), /A gene axis is 'var' or 'raw', not 'genes'/);
+    { code: 'copy-no-var-frame' });
+  await assert.rejects(writeAnnDataCopy(plain, memorySink(), { changes: { varAxis: 'genes', var: [] } }), { code: 'gene-axis-name' });
   if (NO_PYTHON) {
     t.diagnostic(`anndata's reading not checked: ${NO_PYTHON}`);
     return;
@@ -826,7 +837,7 @@ test('an obs column renamed in place keeps its place and values; its old name is
   // What the plan reads of a store: its columns, the asked ones whole, as a copy writes columns.
   const before = await readCopyTarget(root, ['cluster', 'label', 'score', 'flag', 'absent'], {}, { colors: ['cluster', 'label', 'absent'] });
   // Its uns keys, and the colors asked for: text as stored, null for another form or none.
-  assert.deepEqual(before.unsKeys.sort(), ['cluster_colors', 'label_colors']);
+  assert.deepEqual([...before.elements.uns['']].sort(), ['cluster_colors', 'label_colors']);
   assert.deepEqual(before.colors, { cluster: ['#111111', '#222222', '#333333'], label: null, absent: null });
   assert.deepEqual(before.obsColumns, ['cluster', 'label', 'score', 'flag']);
   assert.deepEqual(before.elements.var[''], []);
@@ -857,7 +868,7 @@ test('an obs column renamed in place keeps its place and values; its old name is
     'each renamed column in its place; the old name, free, a new column after the others');
   // Read back as the plan reads a target: every column as it was given.
   const after = await readCopyTarget(copy.root, ['clusters', 'text', 'cluster', 'mark'], {}, { colors: ['clusters', 'cluster'] });
-  assert.deepEqual(after.unsKeys.sort(), ['cellucid', 'clusters_colors', 'label_colors']);
+  assert.deepEqual([...after.elements.uns['']].sort(), ['cellucid', 'clusters_colors', 'label_colors']);
   assert.deepEqual(after.colors, { clusters: ['#111111', '#222222'], cluster: null });
   assert.deepEqual({ ...after.columns.clusters, codes: Int8Array.from(after.columns.clusters.codes) }, relabelled);
   assert.deepEqual(after.columns.text, before.columns.label);
@@ -867,14 +878,14 @@ test('an obs column renamed in place keeps its place and values; its old name is
   assert.deepEqual(after.columns.cluster, { kind: 'numbers', values: fresh });
   assert.deepEqual(after.columns.mark, { kind: 'nullable-boolean', values: Uint8Array.of(1, 1, 0, 0, 1, 0), mask: Uint8Array.of(0, 0, 0, 1, 1, 1) });
   // A rename onto a column the frame keeps, of a column it lacks, twice, or in var, is refused before a byte is written.
-  for (const [changes, pattern] of [
-    [{ obs: [{ name: 'score', from: 'cluster', column: null }] }, /cannot be renamed 'score'/],
-    [{ obs: [{ name: 'x', from: 'no such column', column: null }] }, /which is no column of obs/],
-    [{ obs: [{ name: 'x', from: 'cluster', column: null }, { name: 'y', from: 'cluster', column: null }] }, /is renamed twice/],
-    [{ var: [{ name: 'x', from: 'y', column: null }] }, /cannot rename a column/],
+  for (const [changes, refusal] of [
+    [{ obs: [{ name: 'score', from: 'cluster', column: null }] }, { code: 'copy-rename-taken' }],
+    [{ obs: [{ name: 'x', from: 'no such column', column: null }] }, { code: 'copy-rename-missing' }],
+    [{ obs: [{ name: 'x', from: 'cluster', column: null }, { name: 'y', from: 'cluster', column: null }] }, { code: 'copy-rename-twice' }],
+    [{ var: [{ name: 'x', from: 'y', column: null }] }, { code: 'copy-side-rename' }],
   ]) {
     const sink = memorySink();
-    await assert.rejects(writeAnnDataCopy(root, sink, { changes }), pattern);
+    await assert.rejects(writeAnnDataCopy(root, sink, { changes }), refusal);
     assert.equal(sink.size, 0);
   }
 });
@@ -929,6 +940,8 @@ test('an obs column renamed is renamed in every record of uns[\'cellucid\'] that
       obs: [...renames.map(row => ({ name: row.name, from: row.from[0], column: null })), { name: 'library_size', from: 'n_counts', column: null }],
       // What the plan names each column scanpy's records may name by (`history-anndata-copy.test.mjs` holds it).
       groupingNames: Object.fromEntries(renames.map(row => [row.from[0], row.name])),
+      // And what the categories of a relabeled one are called: the golden's "NK cell" is "NK".
+      groupingCategories: { held: { cell_type: { lists: [dataset.obs.cell_type.categories], after: dataset.obs.cell_type.categories.map(name => (name === 'NK cell' ? 'NK' : name)) } } },
     },
   });
   const copy = await openCopy(bytes);
@@ -999,58 +1012,57 @@ test('a change a copy cannot make as asked is refused, in one sentence, before a
   const nVars = root.get('var/_index').shape[0];
   const column = root.get('obs').attrs['column-order'][0];
   const numbers = (length = nObs) => ({ kind: 'numbers', values: new Float64Array(length) });
-  const refused = async (changes, pattern, options = {}) => {
+  const refused = async (changes, expected, options = {}) => {
     const sink = memorySink();
-    await assert.rejects(writeAnnDataCopy(root, sink, { changes, ...options }), pattern);
-    assert.equal(sink.size, 0, `nothing was written (${pattern})`);
+    await assert.rejects(writeAnnDataCopy(root, sink, { changes, ...options }), expected);
+    assert.equal(sink.size, 0, `nothing was written (${expected.code})`);
   };
   // What a copy changes.
-  await refused({ colour: [] }, /'colour' is not a change/);
-  await refused({ obs: {} }, /changes are a list of columns/);
+  await refused({ colour: [] }, { code: 'copy-change-unknown' });
+  await refused({ obs: {} }, { code: 'copy-side-changes' });
   // Names that become paths (the specification's naming rules), and none in another case or Unicode form.
   for (const name of ['a/b', 'a\\b', 'a:b', 'tab\there', '.zattrs', 'zarr.json', '..', 'trailing ', 'trailing.', 'CON', 'lpt1.txt', '']) {
-    await refused({ obs: [{ name, column: numbers() }] }, /The obs column|names must be non-empty/);
+    await refused({ obs: [{ name, column: numbers() }] }, { code: name === '' ? 'store-name-text' : 'store-name-path' });
   }
-  await refused({ obs: [{ name: '_index', column: numbers() }] }, /is the index of obs/);
+  await refused({ obs: [{ name: '_index', column: numbers() }] }, { code: 'copy-index-column' });
   // The priority position column: never replaced, renamed, or taken as a new name.
-  const priority = /^TypeError: obs\['cellucid_original_position'\] holds each row's original position in a file stored in priority order, so a copy keeps it as its source holds it and never writes, renames or replaces it\.$/;
-  const refusedPriority = changes => refused(changes, error => priority.test(String(error)));
+  const refusedPriority = changes => refused(changes, { code: 'copy-priority-column' });
   await refusedPriority({ obs: [{ name: PRIORITY_ORIGINAL_COLUMN, column: numbers() }] });
   await refusedPriority({ obs: [{ name: 'positions', from: PRIORITY_ORIGINAL_COLUMN, column: null }] });
   await refusedPriority({ obs: [{ name: PRIORITY_ORIGINAL_COLUMN, from: column, column: null }] });
-  await refused({ obs: [{ name: column.toUpperCase() === column ? column.toLowerCase() : column.toUpperCase(), column: numbers() }] }, /differ only in letter case or Unicode form/);
-  await refused({ obs: [{ name: 'caf\u00e9', column: numbers() }, { name: 'cafe\u0301', column: numbers() }] }, /differ only in letter case or Unicode form/);
-  await refused({ obs: [{ name: 'x', column: numbers() }, { name: 'x', column: numbers() }] }, /is used twice/);
+  await refused({ obs: [{ name: column.toUpperCase() === column ? column.toLowerCase() : column.toUpperCase(), column: numbers() }] }, { code: 'copy-names-too-alike' });
+  await refused({ obs: [{ name: 'caf\u00e9', column: numbers() }, { name: 'cafe\u0301', column: numbers() }] }, { code: 'store-names-too-alike' });
+  await refused({ obs: [{ name: 'x', column: numbers() }, { name: 'x', column: numbers() }] }, { code: 'store-name-twice' });
   // Columns: kind, lengths, parts.
-  await refused({ obs: [{ name: 'x', column: {} }] }, /has no kind/);
-  await refused({ obs: [{ name: 'x', column: { kind: 'colors', values: [] } }] }, /none a copy writes/);
-  await refused({ obs: [{ name: 'short', column: numbers(nObs - 1) }] }, /has \d+ values for \d+ rows/);
-  await refused({ var: [{ name: 'short', column: numbers(nVars + 1) }] }, /var column 'short' has \d+ values for \d+ rows/);
-  await refused({ obs: [{ name: 'x', column: { kind: 'numbers', values: Array(nObs).fill(0) } }] }, /numeric typed array/);
-  await refused({ obs: [{ name: 'x', column: { kind: 'booleans', values: new Uint8Array(nObs).fill(2) } }] }, /holds 2 at row 0/);
-  await refused({ obs: [{ name: 'x', column: { kind: 'nullable-integer', values: new Int32Array(nObs), mask: new Uint8Array(nObs - 1) } }] }, /mask has/);
-  await refused({ obs: [{ name: 'x', column: { kind: 'categorical', codes: new Int8Array(nObs).fill(2), categories: ['a', 'b'] } }] }, /code 2 at row 0, outside its 2 categories/);
-  await refused({ obs: [{ name: 'x', column: { kind: 'categorical', codes: new Int8Array(nObs), categories: ['a', 'a'] } }] }, /names the category 'a' twice/);
-  await refused({ obs: [{ name: 'x', column: { kind: 'categorical', codes: new Float32Array(nObs), categories: ['a'] } }] }, /Int8Array, Int16Array or Int32Array/);
-  await refused({ obs: [{ name: 'x', column: { kind: 'strings', values: Array(nObs).fill(1) } }] }, /list of text/);
-  await refused({ var: [{ name: 'x', column: numbers(nVars) }], varModality: 'rna' }, /has no modalities/);
+  await refused({ obs: [{ name: 'x', column: {} }] }, { code: 'copy-column-no-kind' });
+  await refused({ obs: [{ name: 'x', column: { kind: 'colors', values: [] } }] }, { code: 'copy-column-kind' });
+  await refused({ obs: [{ name: 'short', column: numbers(nObs - 1) }] }, { code: 'copy-values-length' });
+  await refused({ var: [{ name: 'short', column: numbers(nVars + 1) }] }, { code: 'copy-values-length' });
+  await refused({ obs: [{ name: 'x', column: { kind: 'numbers', values: Array(nObs).fill(0) } }] }, { code: 'copy-numbers-type' });
+  await refused({ obs: [{ name: 'x', column: { kind: 'booleans', values: new Uint8Array(nObs).fill(2) } }] }, { code: 'copy-mask-value' });
+  await refused({ obs: [{ name: 'x', column: { kind: 'nullable-integer', values: new Int32Array(nObs), mask: new Uint8Array(nObs - 1) } }] }, { code: 'copy-mask-length' });
+  await refused({ obs: [{ name: 'x', column: { kind: 'categorical', codes: new Int8Array(nObs).fill(2), categories: ['a', 'b'] } }] }, { code: 'copy-code-outside' });
+  await refused({ obs: [{ name: 'x', column: { kind: 'categorical', codes: new Int8Array(nObs), categories: ['a', 'a'] } }] }, { code: 'copy-category-twice' });
+  await refused({ obs: [{ name: 'x', column: { kind: 'categorical', codes: new Float32Array(nObs), categories: ['a'] } }] }, { code: 'copy-codes-type' });
+  await refused({ obs: [{ name: 'x', column: { kind: 'strings', values: Array(nObs).fill(1) } }] }, { code: 'copy-text-values' });
+  await refused({ var: [{ name: 'x', column: numbers(nVars) }], varModality: 'rna' }, { code: 'copy-modality-none' });
   // uns values unsValue cannot write as they are: refused, never dropped.
-  await refused({ uns: { big: 2n ** 70n } }, /is a BigInt/);
-  await refused({ uns: { mixed: [1, 'a'] } }, /list of number and string/);
-  await refused({ uns: { nested: [[1], [2]] } }, /list of list/);
-  await refused({ uns: { holes: ['a', null] } }, /list of string and null/);
-  await refused({ uns: { deep: { inner: undefined } } }, /is undefined/);
-  await refused({ uns: { when: new Date(0) } }, /is a Date/);
-  await refused({ uns: { 'a/b': 1 } }, /The uns key 'a\/b'/);
-  await refused({ uns: { deep: { 'x.': 1 } } }, /ends with a space or a dot/);
-  await refused({ uns: { cellucid: {} } }, /changed key by key/);
+  await refused({ uns: { big: 2n ** 70n } }, { code: 'copy-uns-bigint' });
+  await refused({ uns: { mixed: [1, 'a'] } }, { code: 'copy-uns-mixed-list' });
+  await refused({ uns: { nested: [[1], [2]] } }, { code: 'copy-uns-mixed-list' });
+  await refused({ uns: { holes: ['a', null] } }, { code: 'copy-uns-mixed-list' });
+  await refused({ uns: { deep: { inner: undefined } } }, { code: 'copy-uns-undefined' });
+  await refused({ uns: { when: new Date(0) } }, { code: 'copy-uns-value' });
+  await refused({ uns: { 'a/b': 1 } }, { code: 'store-name-path' });
+  await refused({ uns: { deep: { 'x.': 1 } } }, { code: 'store-name-path' });
+  await refused({ uns: { cellucid: {} } }, { code: 'copy-uns-cellucid' });
   // uns['cellucid']: its keys, every name below them (gene sets'), and the record as written.
-  await refused({ cellucid: { colour: 'red' } }, /not a key a Cellucid-ready AnnData holds/);
-  await refused({ cellucid: { priority: {} } }, /keeps its source's/);
-  await refused({ cellucid: { gene_sets: { 'CD4+/CD8+ T': { genes: ['CD4'] } } } }, /contains a character that cannot appear/);
-  await refused({ cellucid: { id: 'not a portable id!' } }, /uns\['cellucid'\]\['id'\]/);
-  await refused({ cellucid: { schema: 2 } }, /reads schema 1/);
-  await refused({ cellucid: { id: ' padded' } }, /uns\['cellucid'\]\['id'\]/);
+  await refused({ cellucid: { colour: 'red' } }, { code: 'copy-cellucid-key' });
+  await refused({ cellucid: { priority: {} } }, { code: 'copy-cellucid-priority' });
+  await refused({ cellucid: { gene_sets: { 'CD4+/CD8+ T': { genes: ['CD4'] } } } }, { code: 'store-name-path' });
+  await refused({ cellucid: { id: 'not a portable id!' } }, { code: 'uns-cellucid-id' });
+  await refused({ cellucid: { schema: 2 } }, { code: 'uns-cellucid-schema' });
+  await refused({ cellucid: { id: ' padded' } }, { code: 'uns-cellucid-text-padded' });
 });
 
 test('a sparse matrix kept in uns (anndata 0.7 csr_matrix, anndata 0.6 h5sparse) is presented, and copied, as the matrix it is', async () => {
@@ -1100,21 +1112,21 @@ test('a MuData copy writes obs changes on the cells, var changes on the modality
   assert.equal(copy.root.get('mod/rna/var/in_panel'), null, 'only the modality named');
   assert.equal(await copy.root.get('uns/note').read(), 'MuData');
   // The default modality when none is named; a modality the dataset lacks, or features of another count, refused.
-  const refused = async (changes, pattern) => {
+  const refused = async (changes, expected) => {
     const sink = memorySink();
-    await assert.rejects(writeAnnDataCopy(root, sink, { changes }), pattern);
+    await assert.rejects(writeAnnDataCopy(root, sink, { changes }), expected);
     assert.equal(sink.size, 0);
   };
-  await refused({ var: [{ name: 'x', column: { kind: 'booleans', values: new Uint8Array(genes) } }], varModality: 'atac' }, /'atac' is not a modality of the dataset \(prot, rna\)/);
-  await refused({ var: [{ name: 'x', column: { kind: 'booleans', values: new Uint8Array(genes) } }], varModality: 'prot' }, /var of 'prot' column 'x' has \d+ values/);
+  await refused({ var: [{ name: 'x', column: { kind: 'booleans', values: new Uint8Array(genes) } }], varModality: 'atac' }, { code: 'copy-modality-unknown' });
+  await refused({ var: [{ name: 'x', column: { kind: 'booleans', values: new Uint8Array(genes) } }], varModality: 'prot' }, { code: 'copy-mask-length' });
   // The raw matrix's genes are the modality's own: one that holds no raw matrix has no raw.var to write.
   assert.equal(root.get('mod/prot/raw'), null);
-  await refused({ var: [{ name: 'x', column: { kind: 'booleans', values: new Uint8Array(proteins) } }], varAxis: 'raw', varModality: 'prot' }, /^TypeError: The dataset has no raw\.var frame to add columns to\.$/);
+  await refused({ var: [{ name: 'x', column: { kind: 'booleans', values: new Uint8Array(proteins) } }], varAxis: 'raw', varModality: 'prot' }, { code: 'copy-no-var-frame' });
   const byDefault = await copyToMemory(root, { changes: { var: [{ name: 'hv', column: { kind: 'booleans', values: new Uint8Array(genes) } }] } });
   assert.ok((await openCopy(byDefault.bytes)).root.get('mod/rna/var/hv') !== null, 'the default modality (rna)');
 });
 
-test('a MuData copy removes a modality\'s uns key the changes name, from that modality alone, and refuses any other change of it', async () => {
+test('a MuData copy changes a modality\'s own columns and uns keys in that modality alone, on the cells it measured, its records following', async () => {
   // A modality's own records (an element the apply plan takes off the object is one of them).
   const name = 'twins.zarr';
   const { root: store } = await openStore(describeTwins({ n: 24, modalities: true, own: 'rna' }).stored, { name });
@@ -1123,16 +1135,17 @@ test('a MuData copy removes a modality\'s uns key the changes name, from that mo
   const held = (modality, at = root) => (at.get(`mod/${modality}/uns`)?.keys() ?? []).filter(key => key !== 'cellucid').sort();
   const [gone, ...rest] = held('rna');
   assert.ok(gone !== undefined, 'the modality holds records of its own');
-  const copy = await openCopy((await copyToMemory(root, { changes: { modalityUns: { rna: { [gone]: null } } } })).bytes);
-  assert.deepEqual(held('rna', copy.root), rest);
+  const copy = await openCopy((await copyToMemory(root, { changes: { modalityUns: { rna: { [gone]: null, a_colors: ['#112233'] } } } })).bytes);
+  assert.deepEqual(held('rna', copy.root), [...rest, 'a_colors'].sort());
+  assert.deepEqual(await copy.root.get('mod/rna/uns/a_colors').read(), ['#112233']);
   assert.deepEqual(held('prot', copy.root), held('prot'));
-  const refused = async (changes, pattern) => {
+  const refused = async (changes, expected) => {
     const sink = memorySink();
-    await assert.rejects(writeAnnDataCopy(root, sink, { changes }), pattern);
+    await assert.rejects(writeAnnDataCopy(root, sink, { changes }), expected);
     assert.equal(sink.size, 0);
   };
-  await refused({ modalityUns: { rna: { [gone]: 'a value' } } }, /a copy only removes a modality's uns keys \(null\)/);
-  await refused({ modalityUns: { atac: { [gone]: null } } }, /'atac' is not a modality of the dataset, so no uns key of it is removed/);
+  await refused({ modalityUns: { rna: { cellucid: {} } } }, { code: 'copy-uns-cellucid' });
+  await refused({ modalityUns: { atac: { [gone]: null } } }, { code: 'copy-modality-unknown' });
 });
 
 test('ZIP fields at exactly 0xFFFFFFFF take their ZIP64 fields, and read back', async () => {

@@ -17,8 +17,9 @@
  */
 
 import { initOpenDataMenu } from '../open-data-menu.js';
-import { RECENT_DATASETS } from '../../../library/my-datasets.js';
+import { RECENT_DATASETS, opensAs } from '../../../library/my-datasets.js';
 import { describeMenuItem } from './model.js';
+import { NO_ANSWER } from '../kept-stores-reading.js';
 import { formatCountOf } from '../../../../utils/format-units.js';
 
 /** What the button says while the dataset open now is not one of the list. */
@@ -28,7 +29,7 @@ const CHOOSE_LABEL = 'Choose a dataset…';
  * @param {{root: HTMLElement, button: HTMLButtonElement, menu: HTMLElement, status: HTMLElement}} dom
  * @param {{onChoose: (entry: Object) => void, onAll: (opener: HTMLElement) => void}} handlers - both run
  *   inside the person's click
- * @returns {{render: (view: {entries: Object[], currentId: string|null, now: number,
+ * @returns {{render: (view: {entries: Object[], unread: boolean, currentId: string|null, now: number,
  *   way: (entry: Object) => 'click'|'ask'|'choose', note: string}) => void, destroy: () => void}}
  */
 export function initMyDatasetsMenu(dom, { onChoose, onAll }) {
@@ -61,11 +62,11 @@ export function initMyDatasetsMenu(dom, { onChoose, onAll }) {
     return button;
   }
 
-  function draw({ entries, currentId, now, way, note }) {
+  function draw({ entries, unread, currentId, now, way, note }) {
     const recent = entries.slice(0, RECENT_DATASETS);
     shown = new Map(recent.map(entry => [entry.id, entry]));
     const items = recent.map(entry => {
-      const current = entry.id === currentId;
+      const current = opensAs(entry, currentId);
       return item(describeMenuItem(entry, { now, current, way: way(entry) }), {
         'data-dataset-id': entry.id,
         ...(current ? { 'aria-disabled': 'true', 'aria-current': 'true' } : {}),
@@ -74,11 +75,11 @@ export function initMyDatasetsMenu(dom, { onChoose, onAll }) {
     const separator = doc.createElement('div');
     separator.className = 'open-menu-separator';
     separator.setAttribute('role', 'separator');
-    const all = item({ label: 'All…', hint: formatCountOf(entries.length, 'dataset'), title: 'Every dataset opened in this browser, with its details.' }, { 'data-my-datasets-all': 'true' });
+    const all = item({ label: 'All…', hint: unread ? NO_ANSWER : formatCountOf(entries.length, 'dataset'), title: 'Every dataset opened in this browser, with its details.' }, { 'data-my-datasets-all': 'true' });
     dom.menu.replaceChildren(...(items.length === 0 ? [] : [...items, separator]), all);
-    const current = entries.find(entry => entry.id === currentId) ?? null;
+    const current = entries.find(entry => opensAs(entry, currentId)) ?? null;
     dom.button.textContent = current?.name ?? CHOOSE_LABEL;
-    dom.button.title = current === null ? '' : `${current.name} is open. Choose another of My datasets.`;
+    dom.button.title = current === null ? '' : 'The dataset open. Choose another of My datasets.';
     dom.root.hidden = false;
     dom.status.textContent = note;
     dom.status.hidden = note === '';

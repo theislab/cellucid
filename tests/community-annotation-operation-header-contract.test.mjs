@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import worker from '../assets/js/app/community-annotations/_worker-code.js';
+import worker from '../annotation-worker/worker.js';
 import { CommunityAnnotationGitHubSync } from '../assets/js/app/community-annotations/github-sync.js';
 import { parseExactJson } from '../assets/js/app/community-annotations/wire-contract.js';
 import { WORKER_EXPOSED_RESPONSE_HEADERS } from './browser/helpers/worker-exposed-headers.mjs';
@@ -137,7 +137,7 @@ function validUserDocument() {
 }
 
 /** A direct-mode sync on virtual time over `fetchImpl`: `{sync, run}`. */
-function createDirectSync(fetchImpl, time = createVirtualTime()) {
+function createDirectSync(fetchImpl, time = createVirtualTime(), options = {}) {
   const { transport } = virtualTransport(fetchImpl, time);
   const sync = new CommunityAnnotationGitHubSync({
     datasetId: 'synthetic',
@@ -147,6 +147,7 @@ function createDirectSync(fetchImpl, time = createVirtualTime()) {
     branch: 'main',
     workerOrigin: WORKER_ORIGIN,
     transport,
+    ...options,
   });
   return { sync, time, run: (promise) => time.run(promise) };
 }
@@ -711,17 +712,44 @@ test(
     const stalled = createDirectSync(hanging);
     await assert.rejects(
       stalled.run(stalled.sync.validateAndLoadConfig({})),
-      error => {
-        assert.notEqual(error?.name, 'AbortError');
-        assert.equal(error?.code, 'GITHUB_WORKER_UNREACHABLE');
-        assert.equal(error?.answeredBefore, false);
-        assert.match(error.message, /no answer for/);
-        return true;
-      },
+      { code: 'github-worker-unreachable', answeredBefore: false },
     );
     // Stalls are asked again for RFC 1122's patience (at least 100 s), with
     // no 20 s total deadline anywhere.
     assert.ok(stalled.time.now() >= 100_000, `gave up after ${stalled.time.now()} ms`);
+  },
+);
+
+test(
+  'a write GitHub takes seconds over is waited for and said, never given up as a read is; one that never answers ends as unknown',
+  { concurrency: false },
+  async () => {
+    const answered = createDirectBrowserFetch({ capture: {} });
+    /** Reads answered at once, the write after `ms` (null: never). */
+    const slowWrite = (time, ms) => async (url, options = {}) => {
+      if (options.method !== 'PUT') return answered(url, options);
+      return new Promise((resolve, reject) => {
+        options.signal?.addEventListener('abort', () => reject(options.signal.reason));
+        if (ms !== null) time.after(ms, () => resolve(answered(url, options)));
+      });
+    };
+    const publish = async (ms) => {
+      const time = createVirtualTime();
+      const waits = [];
+      const { sync, run } = createDirectSync(slowWrite(time, ms), time, { onWait: wait => waits.push(wait?.text ?? null) });
+      const { value: outcome } = await withDeterministicRandomUuid(OPERATION_ID, () => run(sync.pushMyUserFile({ userDoc: validUserDocument(), publicationMode: 'direct' })).catch(error => error));
+      return { outcome, waits, at: time.now() };
+    };
+
+    const slow = await publish(6_000);
+    assert.equal(slow.outcome.sha, SHA_B, 'published once GitHub answered');
+    assert.match(slow.waits[0], /^GitHub has not answered for /);
+    assert.equal(slow.waits.at(-1), null, 'the wait is taken off the card with the answer');
+
+    const silent = await publish(null);
+    assert.equal(silent.outcome.code, 'github-write-connection-lost');
+    assert.equal(silent.outcome.operation.outcome, 'unknown');
+    assert.ok(silent.at >= 100_000, `given up after ${silent.at} ms`);
   },
 );
 
@@ -746,7 +774,7 @@ test(
           publicationMode: 'direct',
         })),
         error => {
-          assert.equal(error?.code, 'GITHUB_MUTATION_OUTCOME_UNKNOWN');
+          assert.equal(error?.code, 'github-write-connection-lost');
           assert.notEqual(error?.name, 'AbortError');
           assert.ok(causeChain(error).includes(transportError), 'the transport failure is its cause');
           assert.deepEqual(error?.operation, {
@@ -814,8 +842,7 @@ test(
           publicationMode: 'direct',
         })),
         error => {
-          assert.equal(error?.code, 'GITHUB_MUTATION_OUTCOME_UNKNOWN');
-          assert.match(error?.message ?? '', /operation.*mismatch/i);
+          assert.equal(error?.code, 'github-operation-differs');
           assert.deepEqual(error?.operation, {
             id: OPERATION_ID,
             kind: 'contents-put',
@@ -847,8 +874,7 @@ test(
           publicationMode: 'direct',
         })),
         error => {
-          assert.equal(error?.code, 'GITHUB_MUTATION_OUTCOME_UNKNOWN');
-          assert.match(error?.message ?? '', /operation.*outcome/i);
+          assert.equal(error?.code, 'github-outcome-missing');
           assert.deepEqual(error?.operation, {
             id: OPERATION_ID,
             kind: 'contents-put',
@@ -863,7 +889,7 @@ test(
 );
 
 test(
-  'browser keeps exact error JSON compatibility while attaching Worker outcome metadata',
+  'browser keeps the words of a Worker error while attaching its outcome metadata',
   { concurrency: false },
   async () => {
     const capture = {};
@@ -882,7 +908,8 @@ test(
           publicationMode: 'direct',
         })),
         error => {
-          assert.equal(error?.message, 'upstream unavailable');
+          assert.equal(error?.code, 'github-http-error');
+          assert.match(error?.message, /HTTP 503, service unavailable.* It said: upstream unavailable$/);
           assert.equal(error?.status, 503);
           assert.deepEqual(error?.operation, {
             id: OPERATION_ID,

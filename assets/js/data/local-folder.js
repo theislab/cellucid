@@ -20,7 +20,10 @@
  * directory is walked at once. One directory's batches come in turn (its
  * reader answers one call at a time), each before any file still waiting, so
  * a large directory keeps the files to ask for coming while it is listed.
- * The files are returned sorted by path, whatever order they arrived in.
+ * The files are returned sorted by path, whatever order they arrived in;
+ * each directory is sorted once its last batch is in (`DirectoryListing`),
+ * never the whole folder at once, which would hold the thread for as long as
+ * a large store has files.
  *
  * What it gains is the engine's: WebKit answers each file on a background
  * thread, so its listing takes a fraction of the time (measured:
@@ -32,7 +35,7 @@
  * @module data/local-folder
  */
 
-import { DataSourceErrorCode, explainedFailure } from './data-source.js';
+import { explainedFailure } from './data-source.js';
 import { abortReason, onAbort } from '../utils/abort.js';
 import { refusedReadReason } from '../formats/io/refused-reads.js';
 
@@ -125,14 +128,15 @@ const HANDLE_ACCESS = Object.freeze({
   file: handle => handle.getFile(),
 });
 
+/** `file`, at `path` of the folder it was listed in. */
+const under = (file, path) => Object.defineProperty(file, 'webkitRelativePath', { configurable: true, enumerable: true, value: path });
+
 /** What the browser's refusal to read one entry means, and the failure naming it. */
 function unreadable(path, cause) {
   const name = cause?.name ?? '';
-  const code = name === 'NotFoundError'
-    ? DataSourceErrorCode.FILE_NOT_FOUND
-    : name === 'SecurityError' || name === 'NotAllowedError' || name === 'NotReadableError'
-      ? DataSourceErrorCode.PERMISSION_DENIED
-      : DataSourceErrorCode.FILE_NOT_FOUND;
+  const code = name === 'SecurityError' || name === 'NotAllowedError' || name === 'NotReadableError'
+    ? 'folder-entry-refused'
+    : 'folder-entry-gone';
   // One sentence for a file the browser refuses, listed or read (`formats/io/byte-source.js` `unreadableFile`).
   const error = explainedFailure(
     `"${path}" could not be read (${refusedReadReason(cause)}). Open the folder again.`,
@@ -172,6 +176,46 @@ class TaskQueue {
 }
 
 /**
+ * One directory's files and subdirectories, in the order of their paths once
+ * it is listed. A subdirectory stands under its name with the slash its
+ * paths go on with, so the order of the names is the order of the whole
+ * paths ("a.x" before what is in "a", as "a.x" is before "a/x").
+ */
+class DirectoryListing {
+  constructor() {
+    /** @type {Map<string, File|DirectoryListing|null>} */
+    this._children = new Map();
+    /** @type {string[]} */
+    this._names = [];
+  }
+
+  /** A child as it is found: a subdirectory's own listing, or null for a file until it is answered. */
+  add(name, subdirectory = null) {
+    this._children.set(subdirectory === null ? name : `${name}/`, subdirectory);
+  }
+
+  /** A file of it, answered. */
+  answered(name, file) {
+    this._children.set(name, file);
+  }
+
+  /** Every child is found: their order. */
+  listed() {
+    this._names = [...this._children.keys()].sort();
+  }
+
+  /** Append every file under it to `files`, sorted by path. */
+  collect(files) {
+    for (const name of this._names) {
+      const child = this._children.get(name);
+      if (child instanceof DirectoryListing) child.collect(files);
+      else files.push(child);
+    }
+    return files;
+  }
+}
+
+/**
  * Every file under `root`, sorted by path.
  *
  * @param {Object} root
@@ -182,8 +226,7 @@ class TaskQueue {
 function listFolder(root, access, { signal = null, clock } = {}) {
   if (signal?.aborted) return Promise.reject(abortReason(signal));
   return new Promise((resolve, reject) => {
-    /** @type {Array<[string, File]>} */
-    const listed = [];
+    const whole = new DirectoryListing();
     const search = new ConcurrencySearch(clock === undefined ? {} : { clock });
     const batches = new TaskQueue();
     const files = new TaskQueue();
@@ -201,11 +244,10 @@ function listFolder(root, access, { signal = null, clock } = {}) {
         reject(error);
         return;
       }
-      listed.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-      resolve(listed.map(([, file]) => file));
+      resolve(whole.collect([]));
     }
 
-    function directory(handle, path) {
+    function directory(handle, path, listing) {
       let next = null;
       const readBatch = async () => {
         next ??= access.batches(handle);
@@ -215,25 +257,29 @@ function listFolder(root, access, { signal = null, clock } = {}) {
         } catch (cause) {
           throw unreadable(path, cause);
         }
-        if (batch.length === 0) return;
+        if (batch.length === 0) {
+          listing.listed();
+          return;
+        }
         for (const child of batch) {
           const childPath = `${path}/${child.name}`;
-          if (access.isDirectory(child)) batches.push(directory(child, childPath));
-          else if (access.isFile(child)) files.push(fileOf(child, childPath));
+          if (access.isDirectory(child)) {
+            const inside = new DirectoryListing();
+            listing.add(child.name, inside);
+            batches.push(directory(child, childPath, inside));
+          } else if (access.isFile(child)) {
+            listing.add(child.name);
+            files.push(fileOf(child, childPath, listing));
+          }
         }
         batches.push(readBatch);
       };
       return readBatch;
     }
 
-    function fileOf(handle, path) {
+    function fileOf(handle, path, listing) {
       return () => access.file(handle).then(file => {
-        Object.defineProperty(file, 'webkitRelativePath', {
-          configurable: true,
-          enumerable: true,
-          value: path,
-        });
-        listed.push([path, file]);
+        listing.answered(handle.name, under(file, path));
       }, cause => {
         throw unreadable(path, cause);
       });
@@ -257,7 +303,7 @@ function listFolder(root, access, { signal = null, clock } = {}) {
       if (running === 0) end();
     }
 
-    batches.push(directory(root, root.name));
+    batches.push(directory(root, root.name, whole));
     pump();
   });
 }
@@ -273,6 +319,20 @@ function listFolder(root, access, { signal = null, clock } = {}) {
  */
 export function readFolderEntry(root, options = {}) {
   return listFolder(root, ENTRY_ACCESS, options);
+}
+
+/**
+ * Files and folders dropped together, as the folder `name` that would hold
+ * them: every file of all of them, its path below that folder.
+ *
+ * @param {string} name
+ * @param {ReadonlyArray<File|((options: {signal?: AbortSignal|null}) => Promise<File[]>)>} items - A file, or how a folder's files are listed
+ * @param {{signal?: AbortSignal|null}} [options]
+ * @returns {Promise<File[]>}
+ */
+export async function readTogether(name, items, options = {}) {
+  const listed = await Promise.all(items.map(item => (typeof item === 'function' ? item(options) : [item])));
+  return listed.flat().map(file => under(file, `${name}/${file.webkitRelativePath || file.name}`));
 }
 
 /**

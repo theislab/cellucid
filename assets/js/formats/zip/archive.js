@@ -21,8 +21,10 @@
  * its declared size (inflation stops at that size, so a DEFLATE bomb cannot
  * grow memory), and the result must match its CRC-32. The archive itself is
  * checked when opened: entries must lie inside it, before the central
- * directory, without overlapping; paths must be relative and unique; a
- * declared size must be one DEFLATE can produce from the stored bytes.
+ * directory, without overlapping; paths must be relative; a declared size
+ * must be one DEFLATE can produce from the stored bytes.
+ * Several files of one path are read as every zip library reads them: the last
+ * the central directory lists is the file, and the earlier ones are not listed.
  * Encrypted entries, compression methods other than stored and deflate, and
  * archives split over several disks are refused with `ZipUnsupportedError`.
  *
@@ -33,11 +35,13 @@
  * @module formats/zip/archive
  */
 
+import { decodedOrAnew } from '../io/anew.js';
 import { inflate } from '../io/inflate.js';
 import { crc32 } from './crc32.js';
 import { ZipFormatError, ZipUnsupportedError } from './errors.js';
 import { decodeEntryName, entryPath, isMacOSMetadata } from './names.js';
 import { formatCountOf } from '../../utils/format-units.js';
+import { ContractError } from '../../utils/errors.js';
 
 const LOCAL_SIGNATURE = 0x04034b50;
 const CENTRAL_SIGNATURE = 0x02014b50;
@@ -55,6 +59,8 @@ const MAX_COMMENT_BYTES = 0xffff;
 const DATA_DESCRIPTOR_FLAG = 0x0008;
 /** Traditional encryption (bit 0), strong encryption (6), masked header (13). */
 const ENCRYPTION_FLAGS = 0x2041;
+/** What a folder's own entry leaves under its path, where a file leaves its record. */
+const FOLDER = null;
 const UINT16_MAX = 0xffff;
 const UINT32_MAX = 0xffffffff;
 const ZIP64_EXTRA_ID = 0x0001;
@@ -82,7 +88,7 @@ function view(bytes) {
 function uint64(dataView, offset, what) {
   const value = dataView.getBigUint64(offset, true);
   if (value > BigInt(Number.MAX_SAFE_INTEGER)) {
-    throw new ZipFormatError(`The archive's ${what} is larger than any file this browser can address.`);
+    throw new ZipFormatError('zip-address-range', `The archive's ${what} is larger than any file this browser can address.`);
   }
   return Number(value);
 }
@@ -116,7 +122,7 @@ function findEnd(tail, tailStart, label) {
       comment: tail.slice(at + END_BYTES, at + END_BYTES + commentLength),
     };
   }
-  throw new ZipFormatError(`${label} is not a ZIP archive, or its end is missing (no end-of-central-directory record).`);
+  throw new ZipFormatError('zip-no-end-record', `${label} is not a ZIP archive, or its end is missing (no end-of-central-directory record).`);
 }
 
 function refuseMultiDisk(label) {
@@ -137,7 +143,7 @@ async function resolveFooter(reader, tail, tailStart, end, label, io) {
     if (end.disk !== 0 || end.directoryDisk !== 0 || end.entriesOnDisk !== end.entries) throw refuseMultiDisk(label);
     const start = end.offset - end.directorySize;
     if (start < 0 || start < end.directoryOffset) {
-      throw new ZipFormatError(`${label}: the central directory does not fit before the end record.`);
+      throw new ZipFormatError('zip-directory-placement', `${label}: the central directory does not fit before the end record.`);
     }
     return {
       entries: end.entries,
@@ -147,10 +153,10 @@ async function resolveFooter(reader, tail, tailStart, end, label, io) {
     };
   }
   const locatorOffset = end.offset - ZIP64_LOCATOR_BYTES;
-  if (locatorOffset < 0) throw new ZipFormatError(`${label}: the ZIP64 end-of-central-directory locator is missing.`);
+  if (locatorOffset < 0) throw new ZipFormatError('zip64-locator-missing', `${label}: the ZIP64 end-of-central-directory locator is missing.`);
   const locator = view(await bytesAt(reader, tail, tailStart, locatorOffset, ZIP64_LOCATOR_BYTES, io));
   if (locator.getUint32(0, true) !== ZIP64_LOCATOR_SIGNATURE) {
-    throw new ZipFormatError(`${label}: the ZIP64 end-of-central-directory locator is missing.`);
+    throw new ZipFormatError('zip64-locator-missing', `${label}: the ZIP64 end-of-central-directory locator is missing.`);
   }
   if (locator.getUint32(4, true) !== 0 || locator.getUint32(16, true) !== 1) throw refuseMultiDisk(label);
   const declared = uint64(locator, 8, 'ZIP64 end-record offset');
@@ -167,10 +173,10 @@ async function resolveFooter(reader, tail, tailStart, end, label, io) {
       break;
     }
   }
-  if (record === null) throw new ZipFormatError(`${label}: the ZIP64 end-of-central-directory record is missing.`);
+  if (record === null) throw new ZipFormatError('zip64-end-record-missing', `${label}: the ZIP64 end-of-central-directory record is missing.`);
   const recordSize = uint64(record, 4, 'ZIP64 end-record size') + 12;
   if (recordSize < ZIP64_END_BYTES || recordOffset + recordSize !== locatorOffset) {
-    throw new ZipFormatError(`${label}: the ZIP64 end-of-central-directory record has an invalid size.`);
+    throw new ZipFormatError('zip64-end-record-size', `${label}: the ZIP64 end-of-central-directory record has an invalid size.`);
   }
   const disk = record.getUint32(16, true);
   const directoryDisk = record.getUint32(20, true);
@@ -182,11 +188,11 @@ async function resolveFooter(reader, tail, tailStart, end, label, io) {
   const agrees = (classic, max, value) => classic === max || classic === value;
   if (!agrees(end.entries, UINT16_MAX, entries) || !agrees(end.entriesOnDisk, UINT16_MAX, entriesOnDisk) ||
       !agrees(end.directorySize, UINT32_MAX, directorySize)) {
-    throw new ZipFormatError(`${label}: the ZIP64 end record contradicts the classic one.`);
+    throw new ZipFormatError('zip64-end-record-contradiction', `${label}: the ZIP64 end record contradicts the classic one.`);
   }
   const start = recordOffset - directorySize;
   if (start < 0 || start < directoryOffset) {
-    throw new ZipFormatError(`${label}: the central directory does not fit before the end record.`);
+    throw new ZipFormatError('zip-directory-placement', `${label}: the central directory does not fit before the end record.`);
   }
   return { entries, directoryStart: start, directorySize, shift: start - directoryOffset };
 }
@@ -196,12 +202,12 @@ function extraField(extra, id, path) {
   const data = view(extra);
   let found = null;
   for (let at = 0; at < extra.length;) {
-    if (at + 4 > extra.length) throw new ZipFormatError(`The extra field of '${path}' is truncated.`);
+    if (at + 4 > extra.length) throw new ZipFormatError('zip-extra-field-truncated', `The extra field of '${path}' is truncated.`);
     const fieldId = data.getUint16(at, true);
     const length = data.getUint16(at + 2, true);
-    if (at + 4 + length > extra.length) throw new ZipFormatError(`The extra field of '${path}' is truncated.`);
+    if (at + 4 + length > extra.length) throw new ZipFormatError('zip-extra-field-truncated', `The extra field of '${path}' is truncated.`);
     if (fieldId === id) {
-      if (found !== null) throw new ZipFormatError(`'${path}' has two ZIP64 extra fields.`);
+      if (found !== null) throw new ZipFormatError('zip64-extra-field-twice', `'${path}' has two ZIP64 extra fields.`);
       found = extra.subarray(at + 4, at + 4 + length);
     }
     at += 4 + length;
@@ -216,20 +222,25 @@ function extraField(extra, id, path) {
 function zip64Values(extra, path, fields) {
   if (!fields.some(field => field.overflowed)) return fields.map(field => field.value);
   const data = extraField(extra, ZIP64_EXTRA_ID, path);
-  if (data === null) throw new ZipFormatError(`'${path}' needs a ZIP64 extra field and has none.`);
+  if (data === null) throw new ZipFormatError('zip64-extra-field-missing', `'${path}' needs a ZIP64 extra field and has none.`);
   const dataView = view(data);
   let at = 0;
   return fields.map(field => {
     if (!field.overflowed) return field.value;
     const bytes = field.bytes ?? 8;
-    if (at + bytes > data.length) throw new ZipFormatError(`The ZIP64 extra field of '${path}' is truncated.`);
+    if (at + bytes > data.length) throw new ZipFormatError('zip64-extra-field-truncated', `The ZIP64 extra field of '${path}' is truncated.`);
     const value = bytes === 8 ? uint64(dataView, at, `size of '${path}'`) : dataView.getUint32(at, true);
     at += bytes;
     return value;
   });
 }
 
-/** Parse every central-directory record. */
+/**
+ * Parse every central-directory record, and return those of the archive's
+ * files. A name may come again: zarr-python's `ZipStore` appends a node's
+ * metadata each time an attribute is set, so any AnnData anndata writes into
+ * one holds such names, and the last of them is the file.
+ */
 function parseDirectory(bytes, footer, label) {
   const data = view(bytes);
   const records = [];
@@ -238,7 +249,7 @@ function parseDirectory(bytes, footer, label) {
   let at = 0;
   for (let index = 0; index < footer.entries; index++) {
     if (at + CENTRAL_BYTES > bytes.length || data.getUint32(at, true) !== CENTRAL_SIGNATURE) {
-      throw new ZipFormatError(`${label}: central-directory entry ${index + 1} is damaged.`);
+      throw new ZipFormatError('zip-directory-entry-damaged', `${label}: central-directory entry ${index + 1} is damaged.`);
     }
     const versionMadeBy = data.getUint16(at + 4, true);
     const flags = data.getUint16(at + 8, true);
@@ -254,7 +265,7 @@ function parseDirectory(bytes, footer, label) {
     const offset32 = data.getUint32(at + 42, true);
     const recordLength = CENTRAL_BYTES + nameLength + extraLength + commentLength;
     if (at + recordLength > bytes.length) {
-      throw new ZipFormatError(`${label}: central-directory entry ${index + 1} is truncated.`);
+      throw new ZipFormatError('zip-directory-entry-truncated', `${label}: central-directory entry ${index + 1} is truncated.`);
     }
     const nameBytes = bytes.slice(at + CENTRAL_BYTES, at + CENTRAL_BYTES + nameLength);
     const name = decodeEntryName(nameBytes, flags);
@@ -269,11 +280,13 @@ function parseDirectory(bytes, footer, label) {
     at += recordLength;
 
     if (disk !== 0) throw refuseMultiDisk(label);
-    if (byPath.has(path)) throw new ZipFormatError(`${label} has two entries named '${path}'.`);
-    byPath.set(path, true);
+    if (byPath.has(path) && (byPath.get(path) === FOLDER) !== isDirectory) {
+      throw new ZipFormatError('zip-entry-name-twice', `${label} has a file and a folder named '${path}'.`);
+    }
     if (isDirectory) {
+      byPath.set(path, FOLDER);
       if (size !== 0 || compressedSize !== 0) {
-        throw new ZipFormatError(`${label}: the folder entry '${path}' holds data.`);
+        throw new ZipFormatError('zip-folder-holds-data', `${label}: the folder entry '${path}' holds data.`);
       }
       continue;
     }
@@ -294,22 +307,22 @@ function parseDirectory(bytes, footer, label) {
       }
     }
     if (method === STORED && size !== compressedSize) {
-      throw new ZipFormatError(`${label}: the stored entry '${path}' declares two different sizes.`);
+      throw new ZipFormatError('zip-stored-sizes', `${label}: the stored entry '${path}' declares two different sizes.`);
     }
     if (method === DEFLATED && size > compressedSize * DEFLATE_MAX_EXPANSION + 64) {
-      throw new ZipFormatError(
+      throw new ZipFormatError('zip-deflate-size-impossible',
         `${label}: '${path}' declares ${formatCountOf(size, 'byte')}, more than DEFLATE can produce from ${compressedSize}.`
       );
     }
     const offset = declaredOffset + footer.shift;
     if (offset + LOCAL_BYTES + nameLength + compressedSize > dataLimit) {
-      throw new ZipFormatError(`${label}: '${path}' declares more bytes than the archive holds.`);
+      throw new ZipFormatError('zip-entry-beyond-archive', `${label}: '${path}' declares more bytes than the archive holds.`);
     }
-    records.push({
-      path, nameBytes, flags, method, checksum, size, compressedSize, offset, extraLength, dataOffset: null,
-    });
+    const record = { path, nameBytes, flags, method, checksum, size, compressedSize, offset, extraLength, dataOffset: null };
+    records.push(record);
+    byPath.set(path, record);
   }
-  if (at !== bytes.length) throw new ZipFormatError(`${label}: unexpected bytes follow the central directory.`);
+  if (at !== bytes.length) throw new ZipFormatError('zip-directory-trailing-bytes', `${label}: unexpected bytes follow the central directory.`);
 
   // Entries may not share or overlap bytes (overlapping entries are how a
   // small archive pretends to hold far more than it does).
@@ -317,10 +330,10 @@ function parseDirectory(bytes, footer, label) {
   for (let i = 1; i < byOffset.length; i++) {
     const previous = byOffset[i - 1];
     if (previous.offset + LOCAL_BYTES + previous.nameBytes.length + previous.compressedSize > byOffset[i].offset) {
-      throw new ZipFormatError(`${label}: the entries '${previous.path}' and '${byOffset[i].path}' overlap.`);
+      throw new ZipFormatError('zip-entries-overlap', `${label}: the entries '${previous.path}' and '${byOffset[i].path}' overlap.`);
     }
   }
-  return records;
+  return records.filter(record => byPath.get(record.path) === record);
 }
 
 /**
@@ -331,22 +344,22 @@ function parseDirectory(bytes, footer, label) {
 function checkLocalHeader(record, header, label) {
   const data = view(header);
   if (header.length < LOCAL_BYTES || data.getUint32(0, true) !== LOCAL_SIGNATURE) {
-    throw new ZipFormatError(`${label}: the local header of '${record.path}' is missing.`);
+    throw new ZipFormatError('zip-local-header-missing', `${label}: the local header of '${record.path}' is missing.`);
   }
   const flags = data.getUint16(6, true);
   const method = data.getUint16(8, true);
   const nameLength = data.getUint16(26, true);
   const extraLength = data.getUint16(28, true);
   if (method !== record.method || (flags & ENCRYPTION_FLAGS) !== 0) {
-    throw new ZipFormatError(`${label}: the local header of '${record.path}' contradicts the central directory.`);
+    throw new ZipFormatError('zip-local-header-contradiction', `${label}: the local header of '${record.path}' contradicts the central directory.`);
   }
   if (nameLength !== record.nameBytes.length || header.length < LOCAL_BYTES + nameLength) {
-    throw new ZipFormatError(`${label}: the local header name of '${record.path}' does not match the central directory.`);
+    throw new ZipFormatError('zip-local-header-name', `${label}: the local header name of '${record.path}' does not match the central directory.`);
   }
   const name = header.subarray(LOCAL_BYTES, LOCAL_BYTES + nameLength);
   for (let i = 0; i < nameLength; i++) {
     if (name[i] !== record.nameBytes[i]) {
-      throw new ZipFormatError(`${label}: the local header name of '${record.path}' does not match the central directory.`);
+      throw new ZipFormatError('zip-local-header-name', `${label}: the local header name of '${record.path}' does not match the central directory.`);
     }
   }
   return { dataStart: LOCAL_BYTES + nameLength + extraLength, flags, extraLength };
@@ -368,7 +381,7 @@ function checkLocalSizes(record, header, local, label) {
     { value: compressed32, overflowed: compressed32 === UINT32_MAX },
   ]);
   if (checksum !== record.checksum || size !== record.size || compressedSize !== record.compressedSize) {
-    throw new ZipFormatError(`${label}: the local header of '${record.path}' contradicts the central directory's sizes or CRC.`);
+    throw new ZipFormatError('zip-local-header-contradiction', `${label}: the local header of '${record.path}' contradicts the central directory's sizes or CRC.`);
   }
 }
 
@@ -379,10 +392,12 @@ function checkLocalSizes(record, header, local, label) {
  * @property {number} compressedSize - Bytes stored in the archive
  * @property {number} method - 0 (stored) or 8 (deflate)
  * @property {number} crc32
- * @property {(options?: {signal?: AbortSignal|null, activity?: Object|null}) => Promise<Uint8Array>} read
+ * @property {(options?: {signal?: AbortSignal|null, activity?: Object|null, anew?: boolean}) => Promise<Uint8Array>} read
  *   The whole entry, checked. A stored entry may be a view into a buffer
- *   shared with neighboring reads: copy what is kept.
- * @property {(offset: number, length: number, options?: {signal?: AbortSignal|null, activity?: Object|null}) => Promise<Uint8Array>} readRange
+ *   shared with neighboring reads: copy what is kept. `anew`: from the
+ *   archive's host, past every copy kept of its bytes (`io/anew.js`; an entry
+ *   that fails its own checks is read so at once).
+ * @property {(offset: number, length: number, options?: {signal?: AbortSignal|null, activity?: Object|null, anew?: boolean}) => Promise<Uint8Array>} readRange
  *   Bytes `[offset, offset + length)` of the entry. A stored entry reads only
  *   that range (no CRC can cover a part); a deflated one is read whole.
  */
@@ -410,20 +425,20 @@ function checkLocalSizes(record, header, local, label) {
 export async function openZipArchive(reader, { name, verifyCrc = true, signal = null, activity = null } = {}) {
   if (reader === null || typeof reader !== 'object' || typeof reader.read !== 'function' ||
       !Number.isSafeInteger(reader.size)) {
-    throw new TypeError('openZipArchive reads through a byte reader (createByteReader).');
+    throw new ContractError('zip-byte-reader', 'openZipArchive reads through a byte reader (createByteReader).');
   }
   const label = name ?? reader.name ?? 'The archive';
   if (reader.size < END_BYTES) {
-    throw new ZipFormatError(`${label} is not a ZIP archive: it is too short to hold one.`);
+    throw new ZipFormatError('zip-too-short', `${label} is not a ZIP archive: it is too short to hold one.`);
   }
   const tailLength = Math.min(reader.size, TAIL_BYTES);
   const tailStart = reader.size - tailLength;
   const io = { signal, activity };
-  const tail = await reader.read(tailStart, tailLength, io);
+  let tail = await reader.read(tailStart, tailLength, io);
   const end = findEnd(tail, tailStart, label);
   const footer = await resolveFooter(reader, tail, tailStart, end, label, io);
   if (footer.directorySize < footer.entries * CENTRAL_BYTES) {
-    throw new ZipFormatError(`${label}: the central directory is too small for its ${formatCountOf(footer.entries, 'entry', 'entries')}.`);
+    throw new ZipFormatError('zip-directory-too-small', `${label}: the central directory is too small for its ${formatCountOf(footer.entries, 'entry', 'entries')}.`);
   }
   const directory = await bytesAt(reader, tail, tailStart, footer.directoryStart, footer.directorySize, io);
   const records = parseDirectory(directory, footer, label);
@@ -432,9 +447,27 @@ export async function openZipArchive(reader, { name, verifyCrc = true, signal = 
   /**
    * Bytes of the archive: from the end read at open when they lie in it (a
    * small archive is read once, whole; a large one's last entries cost
-   * nothing more), else through the byte reader.
+   * nothing more), else through the byte reader; from the archive's host
+   * when what was read broke its format (`anew`).
    */
-  const readAt = (offset, length, options) => bytesAt(reader, tail, tailStart, offset, length, options);
+  const readAt = (offset, length, { anew = false, ...options }) => (anew || doubts > 0 ? readAnewAt(offset, length, options)
+    : bytesAt(reader, tail, tailStart, offset, length, options));
+  /** The reads that doubt every copy kept of the archive, running now (`doubtCopies`). */
+  let doubts = 0;
+  /** `readAt` from the archive's host; what arrives takes its place in the end held here (a copy of it: views of it may be in use). */
+  async function readAnewAt(offset, length, options) {
+    const bytes = await reader.readAnew(offset, length, options);
+    const start = Math.max(offset, tailStart);
+    const end = Math.min(offset + length, tailStart + tail.length);
+    if (start < end) {
+      tail = tail.slice();
+      tail.set(bytes.subarray(start - offset, end - offset), start - tailStart);
+    }
+    return bytes;
+  }
+  /** Whether the archive is read from a host, so bytes damaged on their way can be read again. */
+  const readsAnew = reader.readAnew != null;
+  const isDamaged = error => readsAnew && error instanceof ZipFormatError;
 
   async function localHeader(record, options) {
     const length = Math.min(dataLimit - record.offset, LOCAL_BYTES + record.nameBytes.length + record.extraLength);
@@ -444,7 +477,7 @@ export async function openZipArchive(reader, { name, verifyCrc = true, signal = 
     const local = checkLocalHeader(record, header, label);
     if (local.dataStart > header.length) {
       if (record.offset + local.dataStart > dataLimit) {
-        throw new ZipFormatError(`${label}: the local header of '${record.path}' runs into the central directory.`);
+        throw new ZipFormatError('zip-local-header-into-directory', `${label}: the local header of '${record.path}' runs into the central directory.`);
       }
       header = await readAt(record.offset, local.dataStart, options);
     }
@@ -454,7 +487,7 @@ export async function openZipArchive(reader, { name, verifyCrc = true, signal = 
   function placeData(record, local) {
     const dataOffset = record.offset + local.dataStart;
     if (dataOffset + record.compressedSize > dataLimit) {
-      throw new ZipFormatError(`${label}: the data of '${record.path}' runs into the central directory.`);
+      throw new ZipFormatError('zip-data-into-directory', `${label}: the data of '${record.path}' runs into the central directory.`);
     }
     record.dataOffset = dataOffset;
   }
@@ -487,27 +520,31 @@ export async function openZipArchive(reader, { name, verifyCrc = true, signal = 
         label: `${label}: '${record.path}'`,
       });
     } catch (cause) {
-      if (cause?.name === 'InflateError') throw new ZipFormatError(cause.message, { cause });
+      if (cause?.name === 'InflateError') throw new ZipFormatError(cause.code, cause.message, { cause });
       throw cause;
     }
   }
 
+  /** Where a record's stored bytes end, by its declared lengths until its local header is read. */
+  const entryEnd = record => (record.dataOffset ?? record.offset + LOCAL_BYTES + record.nameBytes.length + record.extraLength) + record.compressedSize;
+
   function makeEntry(record) {
-    async function read({ signal: entrySignal = null, activity: entryActivity = null } = {}) {
-      const options = { signal: entrySignal, activity: entryActivity };
-      const bytes = await decode(record, await storedBytes(record, options));
-      if (verifyCrc && crc32(bytes) !== record.checksum) {
-        throw new ZipFormatError(`${label}: '${record.path}' is damaged (its CRC-32 does not match).`);
-      }
-      return bytes;
+    function read({ signal: entrySignal = null, activity: entryActivity = null, anew = false } = {}) {
+      return decodedOrAnew(async again => {
+        const bytes = await decode(record, await storedBytes(record, { signal: entrySignal, activity: entryActivity, anew: anew || again }));
+        if (verifyCrc && crc32(bytes) !== record.checksum) {
+          throw new ZipFormatError('zip-crc-mismatch', `${label}: '${record.path}' is damaged (its CRC-32 does not match).`);
+        }
+        return bytes;
+      }, isDamaged);
     }
 
-    async function readRange(offset, length, { signal: rangeSignal = null, activity: rangeActivity = null } = {}) {
+    async function readRange(offset, length, { signal: rangeSignal = null, activity: rangeActivity = null, anew = false } = {}) {
       if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 0 ||
           offset + length > record.size) {
-        throw new RangeError(`${label}: cannot read ${formatCountOf(length, 'byte')} at ${offset} of '${record.path}' (${formatCountOf(record.size, 'byte')}).`);
+        throw Object.assign(new RangeError(`${label}: cannot read ${formatCountOf(length, 'byte')} at ${offset} of '${record.path}' (${formatCountOf(record.size, 'byte')}).`), { code: 'zip-read-outside-entry' });
       }
-      const options = { signal: rangeSignal, activity: rangeActivity };
+      const options = { signal: rangeSignal, activity: rangeActivity, anew };
       if (record.method !== STORED) return (await read(options)).subarray(offset, offset + length);
       if (record.dataOffset === null) {
         // Read the header and, assuming its extra field is as long as the
@@ -517,7 +554,7 @@ export async function openZipArchive(reader, { name, verifyCrc = true, signal = 
           ? readAt(guess + offset, length, options)
           : null;
         speculative?.catch(() => {});
-        const { header, local } = await localHeader(record, options);
+        const { header, local } = await decodedOrAnew(again => localHeader(record, { ...options, anew: anew || again }), isDamaged);
         checkLocalSizes(record, header, local, label);
         placeData(record, local);
         if (speculative !== null && record.dataOffset === guess) return speculative;
@@ -539,9 +576,11 @@ export async function openZipArchive(reader, { name, verifyCrc = true, signal = 
        * (kept in this browser, `data/kept/kept-parts.js`, or cached).
        */
       bytesToFetch() {
-        const end = (record.dataOffset ?? record.offset + LOCAL_BYTES + record.nameBytes.length + record.extraLength) + record.compressedSize;
+        const end = entryEnd(record);
         return typeof reader.bytesToFetch === 'function' ? reader.bytesToFetch(record.offset, Math.min(end, reader.size)) : end - record.offset;
       },
+      /** Whether this page's memory holds the entry as an earlier read fetched it (`io/range-cache.js` `inMemory`). */
+      inMemory: () => reader.source?.inMemory?.(record.offset, Math.min(entryEnd(record), reader.size)) === true,
     });
   }
 
@@ -554,10 +593,23 @@ export async function openZipArchive(reader, { name, verifyCrc = true, signal = 
     entries,
     entry: path => byPath.get(path) ?? null,
     stats: () => reader.stats(),
+    readsAnew,
+    /** Until the function returned is called, reads go past every copy kept of the archive, the end held here among them (`io/anew.js`). */
+    doubtCopies() {
+      if (!readsAnew) return () => {};
+      doubts++;
+      return () => { doubts--; };
+    },
+    /** What was read of the archive broke its format: every copy kept of it is let go of (`ByteReader.letGoOfCopies`). */
+    letGoOfCopies: () => reader.letGoOfCopies?.(),
+    /** Whether this page's memory keeps what is fetched of the archive (`io/range-cache.js`). */
+    keepsInMemory: () => reader.source?.keepsInMemory?.() === true,
     /** The link the archive is read over (its byte reader's), measured as it is read. */
     link: reader.link ?? null,
     /** Resolves once what this browser keeps of the archive is known (`ByteReader.keptReady`). */
     keptReady: reader.keptReady ?? Promise.resolve(),
+    /** The archive is read no more: what this browser keeps of what was read is completed and let go (`ByteReader.close`). */
+    close: () => void reader.close?.(),
   });
 }
 

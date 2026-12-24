@@ -76,15 +76,17 @@ import {
   defaultWorkerTransport,
   namedWaitMsOf,
   requestWorker,
+  workerAnswerFailure,
   WORKER_RESPONSE_CUT,
 } from './worker-request.js';
 import { ANNOTATION_MERGES_PATH } from './file-cache.js';
 import { OPERATION_ID_HEADER, OPERATION_OUTCOME_HEADER } from './worker-contract.js';
-import { isLimitAnswer } from '../../formats/io/byte-source.js';
-import { requireExactObjectKeys } from '../../utils/exact-record.js';
+import { isLimitAnswer, retryWaitMs, spreadOf, withRetries } from '../../formats/io/byte-source.js';
+import { requireExactObjectKeys, isObjectRecord } from '../../utils/exact-record.js';
 import { cancelled, requireSignalOrNull } from '../../utils/abort.js';
 import { base64OfBytes, bytesOfBase64 } from '../../utils/byte-text.js';
 import { fnv1a32 } from '../../utils/fnv1a.js';
+import { ContractError } from '../../utils/errors.js';
 
 const GIT_OID = /^[0-9a-f]{40}$/;
 const USER_FILE_NAME = /^ghid_([1-9][0-9]*)\.json$/;
@@ -121,13 +123,9 @@ const BLOB_BATCH_RESIZE_STATUSES = new Set([413, 502, 504]);
 /** GraphQL error types that say a query asked too much at once (GitHub's resource limits). */
 const GRAPHQL_RESOURCE_ERRORS = new Set(['MAX_NODE_LIMIT_EXCEEDED', 'RESOURCE_LIMITS_EXCEEDED']);
 
-function isPlainObject(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 function assertExactNonblankString(value, label) {
   if (typeof value !== 'string' || !value || /^\s|\s$/.test(value)) {
-    throw new Error(`${label} must be an exact nonblank string`);
+    throw Object.assign(new Error(`${label} must be an exact nonblank string`), { code: 'github-exact-text' });
   }
   return value;
 }
@@ -138,7 +136,7 @@ function assertExactHttpOrigin(value, label) {
   try {
     parsed = new URL(origin);
   } catch (cause) {
-    const error = new Error(`${label} must be an exact HTTP(S) origin`);
+    const error = Object.assign(new Error(`${label} must be an exact HTTP(S) origin`), { code: 'github-origin' });
     error.cause = cause;
     throw error;
   }
@@ -148,7 +146,7 @@ function assertExactHttpOrigin(value, label) {
     parsed.password ||
     origin !== parsed.origin
   ) {
-    throw new Error(`${label} must be an exact HTTP(S) origin`);
+    throw Object.assign(new Error(`${label} must be an exact HTTP(S) origin`), { code: 'github-origin' });
   }
   return origin;
 }
@@ -156,14 +154,14 @@ function assertExactHttpOrigin(value, label) {
 function assertGitHubBranch(value, label = 'GitHub branch') {
   const branch = assertExactNonblankString(value, label);
   if (!isCanonicalGitHubBranch(branch)) {
-    throw new Error(`${label} is not a canonical GitHub branch`);
+    throw Object.assign(new Error(`${label} is not a canonical GitHub branch`), { code: 'github-branch-name' });
   }
   return branch;
 }
 
 function assertGitHubSha(value, label) {
   if (typeof value !== 'string' || !GIT_OID.test(value)) {
-    throw new Error(`${label} must be a lowercase 40-character Git SHA`);
+    throw Object.assign(new Error(`${label} must be a lowercase 40-character Git SHA`), { code: 'github-sha' });
   }
   return value;
 }
@@ -175,10 +173,16 @@ function assertOptionalToken(value) {
 
 function assertSafeCount(value, label) {
   if (!Number.isSafeInteger(value) || value < 0) {
-    throw new Error(`${label} must be a nonnegative safe integer`);
+    throw Object.assign(new Error(`${label} must be a nonnegative safe integer`), { code: 'github-count' });
   }
   return value;
 }
+
+/** What a refusal of this module is told apart by (`kind`); its `code` names the rule. */
+export const ANNOTATION_LAYOUT_INVALID = 'annotation-layout-invalid';
+export const ANNOTATION_CONFLICT = 'annotation-conflict';
+/** A write refused because others committed to the branch at the same moment (`putContent`). */
+const BRANCH_MOVED = 'annotation-branch-moved';
 
 /** The caller stopped a GitHub request: a cancellation naming what it was. */
 function ownedRequestCancelled(label, cause = undefined) {
@@ -187,7 +191,7 @@ function ownedRequestCancelled(label, cause = undefined) {
 
 function assertPublicationMode(value) {
   if (!PUBLICATION_MODES.has(value)) {
-    throw new Error('publicationMode must equal "direct" or "fork-pull-request"');
+    throw Object.assign(new Error('publicationMode must equal "direct" or "fork-pull-request"'), { code: 'annotation-publication-mode' });
   }
   return value;
 }
@@ -195,7 +199,7 @@ function assertPublicationMode(value) {
 function assertGitHubLogin(value, label = 'GitHub login') {
   const login = assertExactNonblankString(value, label);
   if (!isCanonicalGitHubAccount(login)) {
-    throw new Error(`${label} is not a canonical GitHub account`);
+    throw Object.assign(new Error(`${label} is not a canonical GitHub account`), { code: 'github-account' });
   }
   return login;
 }
@@ -203,7 +207,7 @@ function assertGitHubLogin(value, label = 'GitHub login') {
 function assertGitHubRepositoryFullName(value, label) {
   const fullName = assertExactNonblankString(value, label);
   if (!isCanonicalGitHubRepositoryFullName(fullName)) {
-    throw new Error(`${label} must equal an exact owner/repository name`);
+    throw Object.assign(new Error(`${label} must equal an exact owner/repository name`), { code: 'github-repository-name' });
   }
   return fullName;
 }
@@ -217,10 +221,10 @@ function assertRepositoryPublicationInfo(repoInfo) {
   assertGitHubRepositoryFullName(repoInfo.full_name, 'GitHub repository full_name');
   assertGitHubBranch(repoInfo.default_branch, 'GitHub repository default_branch');
   if (typeof repoInfo.private !== 'boolean') {
-    throw new Error('GitHub repository private must be boolean');
+    throw Object.assign(new Error('GitHub repository private must be boolean'), { code: 'github-repository-private-flag' });
   }
   if (typeof repoInfo.allow_forking !== 'boolean') {
-    throw new Error('GitHub repository allow_forking must be boolean');
+    throw Object.assign(new Error('GitHub repository allow_forking must be boolean'), { code: 'github-repository-forking-flag' });
   }
   const permissions = repoInfo.permissions;
   requireExactObjectKeys(
@@ -230,7 +234,7 @@ function assertRepositoryPublicationInfo(repoInfo) {
   );
   for (const key of ['pull', 'triage', 'push', 'maintain', 'admin']) {
     if (typeof permissions[key] !== 'boolean') {
-      throw new Error(`GitHub repository permissions.${key} must be boolean`);
+      throw Object.assign(new Error(`GitHub repository permissions.${key} must be boolean`), { code: 'github-repository-permission-flag' });
     }
   }
   return {
@@ -246,6 +250,20 @@ export function selectAnnotationPublicationMode(repoInfo) {
   if (capability.canDirectPush) return 'direct';
   if (capability.allowForking) return 'fork-pull-request';
   return null;
+}
+
+/**
+ * A dataset's column settings in a config document: which columns are
+ * annotated, their consensus settings, which are closed. None when the
+ * document does not list the dataset.
+ */
+export function columnSettingsOf(config, datasetId) {
+  const entry = config.supportedDatasets.find((dataset) => dataset.datasetId === datasetId);
+  return {
+    fieldsToAnnotate: entry?.fieldsToAnnotate ?? [],
+    annotatableSettings: entry?.annotatableSettings ?? {},
+    closedFields: entry?.closedFields ?? [],
+  };
 }
 
 export function buildUpdatedAnnotationConfig({
@@ -281,15 +299,15 @@ export function buildUpdatedAnnotationConfig({
 
 function assertAuthUserResponse(value) {
   if (
-    !isPlainObject(value) ||
+    !isObjectRecord(value) ||
     Object.keys(value).length !== 2 ||
     !Object.hasOwn(value, 'id') ||
     !Object.hasOwn(value, 'login')
   ) {
-    throw new Error('GitHub auth user response must contain exactly id and login');
+    throw Object.assign(new Error('GitHub auth user response must contain exactly id and login'), { code: 'github-user-keys' });
   }
   if (!Number.isSafeInteger(value.id) || value.id < 1) {
-    throw new Error('GitHub auth user id must be a positive safe integer');
+    throw Object.assign(new Error('GitHub auth user id must be a positive safe integer'), { code: 'github-user-id' });
   }
   return {
     id: value.id,
@@ -313,37 +331,37 @@ function deriveGitHubMutationKind(method, path) {
   if (method === 'POST' && /^\/repos\/[^/]+\/[^/]+\/pulls$/.test(path)) {
     return 'pulls-post';
   }
-  throw new Error(`GitHub ${method} ${path} has no exact mutation operation contract`);
+  throw Object.assign(new Error(`GitHub ${method} ${path} has no exact mutation operation contract`), { code: 'github-operation-unknown' });
 }
 
 function createGitHubMutationOperation(method, path) {
   const kind = deriveGitHubMutationKind(method, path);
   if (kind === null) return null;
   if (typeof globalThis.crypto?.randomUUID !== 'function') {
-    throw new Error('crypto.randomUUID is required for GitHub mutation ownership');
+    throw Object.assign(new Error('crypto.randomUUID is required for GitHub mutation ownership'), { code: 'random-uuid-unavailable' });
   }
   const id = globalThis.crypto.randomUUID();
   if (typeof id !== 'string' || !OPERATION_ID.test(id)) {
-    throw new Error('crypto.randomUUID returned a non-canonical operation identity');
+    throw Object.assign(new Error('crypto.randomUUID returned a non-canonical operation identity'), { code: 'github-operation-id' });
   }
   return Object.freeze({ id, kind });
 }
 
 function mutationOperationRecord(operation, outcome) {
   if (
-    !isPlainObject(operation) ||
+    !isObjectRecord(operation) ||
     !OPERATION_ID.test(operation.id) ||
     typeof operation.kind !== 'string' ||
     !OPERATION_OUTCOMES.has(outcome)
   ) {
-    throw new Error('Invalid GitHub mutation outcome record');
+    throw Object.assign(new Error('Invalid GitHub mutation outcome record'), { code: 'github-operation-record' });
   }
   return Object.freeze({ id: operation.id, kind: operation.kind, outcome });
 }
 
-function createUnknownMutationOutcomeError(message, operation, cause = undefined) {
-  const error = new Error(message);
-  error.code = 'GITHUB_MUTATION_OUTCOME_UNKNOWN';
+/** A write whose outcome is not known: `code` names why. */
+function createUnknownMutationOutcomeError(code, message, operation, cause = undefined) {
+  const error = Object.assign(new Error(message), { code });
   error.operation = mutationOperationRecord(operation, 'unknown');
   if (cause !== undefined) error.cause = cause;
   return error;
@@ -352,6 +370,7 @@ function createUnknownMutationOutcomeError(message, operation, cause = undefined
 function readWorkerMutationOutcome(response, operation) {
   if (response.headers.get(OPERATION_ID_HEADER) !== operation.id) {
     throw createUnknownMutationOutcomeError(
+      'github-operation-differs',
       'GitHub mutation operation identity mismatch after dispatch',
       operation
     );
@@ -359,12 +378,14 @@ function readWorkerMutationOutcome(response, operation) {
   const outcome = response.headers.get(OPERATION_OUTCOME_HEADER);
   if (!OPERATION_OUTCOMES.has(outcome)) {
     throw createUnknownMutationOutcomeError(
+      'github-outcome-missing',
       'GitHub mutation operation outcome is missing or invalid after dispatch',
       operation
     );
   }
   if ((response.ok && outcome !== 'applied') || (!response.ok && outcome === 'applied')) {
     throw createUnknownMutationOutcomeError(
+      'github-outcome-contradicts-status',
       'GitHub mutation operation outcome contradicts its HTTP status',
       operation
     );
@@ -378,8 +399,9 @@ function attachMutationOutcome(error, operation, outcome) {
 }
 
 function attachMutationOutcomeToDocument(document, operation, outcome) {
-  if (!isPlainObject(document)) {
+  if (!isObjectRecord(document)) {
     throw createUnknownMutationOutcomeError(
+      'github-write-document',
       'GitHub mutation returned an invalid success document after dispatch',
       operation
     );
@@ -395,9 +417,9 @@ function attachMutationOutcomeToDocument(document, operation, outcome) {
 
 function attachDocumentMutationOutcome(error, document) {
   if (
-    isPlainObject(error) || error instanceof Error
+    isObjectRecord(error) || error instanceof Error
   ) {
-    if (!error.operation && isPlainObject(document) && document.operation) {
+    if (!error.operation && isObjectRecord(document) && document.operation) {
       error.operation = document.operation;
     }
   }
@@ -433,8 +455,8 @@ function stableStringifyJson(value) {
     if (v === null) return null;
     if (typeof v === 'string' || typeof v === 'boolean') return v;
     if (typeof v === 'number' && Number.isFinite(v)) return v;
-    if (typeof v !== 'object') throw new Error('Cannot compare a non-JSON value');
-    if (ancestors.has(v)) throw new Error('Cannot compare cyclic JSON');
+    if (typeof v !== 'object') throw Object.assign(new Error('Cannot compare a non-JSON value'), { code: 'json-compare-value' });
+    if (ancestors.has(v)) throw Object.assign(new Error('Cannot compare cyclic JSON'), { code: 'json-compare-cyclic' });
     ancestors.add(v);
     if (Array.isArray(v)) {
       const array = v.map(walk);
@@ -464,11 +486,11 @@ function scanFoldedBase64Payload(
   value,
   { compareCanonical = null, path = 'GitHub annotation content', phase = 'remote-read' } = {}
 ) {
-  if (typeof value !== 'string') throw new Error('GitHub annotation content must be a base64 string');
+  if (typeof value !== 'string') throw Object.assign(new Error('GitHub annotation content must be a base64 string'), { code: 'base64-content-type' });
   if (compareCanonical !== null && typeof compareCanonical !== 'string') {
-    throw new Error('Canonical base64 comparison input must be a string');
+    throw Object.assign(new Error('Canonical base64 comparison input must be a string'), { code: 'base64-compare-type' });
   }
-  const invalid = () => new Error('GitHub annotation content must be valid base64 with optional line folding');
+  const invalid = () => Object.assign(new Error('GitHub annotation content must be valid base64 with optional line folding'), { code: 'base64-content' });
   let payloadLength = 0;
   let padding = 0;
   let hasFolding = false;
@@ -507,7 +529,7 @@ function scanFoldedBase64Payload(
     (padding === 1 && (lastAlphabetValue & 0b11) !== 0) ||
     (padding === 2 && (lastAlphabetValue & 0b1111) !== 0)
   ) {
-    throw new Error('GitHub annotation content must be canonical base64 with zero padding bits');
+    throw Object.assign(new Error('GitHub annotation content must be canonical base64 with zero padding bits'), { code: 'base64-padding' });
   }
   if (compareCanonical !== null && payloadLength !== compareCanonical.length) {
     equalsCanonical = false;
@@ -521,7 +543,7 @@ function scanFoldedBase64Payload(
 
 function base64PayloadEqualsCanonical(value, canonical, path) {
   const canonicalInfo = scanFoldedBase64Payload(canonical, { path, phase: 'publication-preflight' });
-  if (canonicalInfo.hasFolding) throw new Error('Canonical base64 comparison input must not be folded');
+  if (canonicalInfo.hasFolding) throw Object.assign(new Error('Canonical base64 comparison input must not be folded'), { code: 'base64-compare-folded' });
   return scanFoldedBase64Payload(value, { compareCanonical: canonical, path }).equalsCanonical === true;
 }
 
@@ -550,40 +572,22 @@ const utf8Encoder = new TextEncoder();
 function workerUrl(workerOrigin, scope, path, query) {
   const origin = assertExactHttpOrigin(workerOrigin, 'GitHub worker origin');
   if (typeof path !== 'string' || !path.startsWith('/')) {
-    throw new Error('Worker path must start with "/"');
+    throw Object.assign(new Error('Worker path must start with "/"'), { code: 'worker-path' });
   }
   const url = new URL(`${origin}${scope === 'api' ? '/api' : ''}${path}`);
   if (query !== null) {
-    if (!isPlainObject(query)) throw new Error('GitHub query must be a JSON object or null');
+    if (!isObjectRecord(query)) throw Object.assign(new Error('GitHub query must be a JSON object or null'), { code: 'github-query' });
     for (const [key, value] of Object.entries(query)) {
       if (typeof value === 'string') {
         url.searchParams.set(assertExactNonblankString(key, 'GitHub query key'), assertExactNonblankString(value, `GitHub query ${key}`));
       } else if (Number.isSafeInteger(value) && value >= 0) {
         url.searchParams.set(key, `${value}`);
       } else {
-        throw new Error(`GitHub query ${key} must be an exact string or nonnegative safe integer`);
+        throw Object.assign(new Error(`GitHub query ${key} must be an exact string or nonnegative safe integer`), { code: 'github-query-value' });
       }
     }
   }
   return url;
-}
-
-/** The Worker's own error words (`{"error": "..."}`), or the status. */
-function workerErrorMessage(text, label, status) {
-  try {
-    const document = JSON.parse(text);
-    if (
-      isPlainObject(document) &&
-      Object.keys(document).length === 1 &&
-      typeof document.error === 'string' &&
-      document.error.trim() !== ''
-    ) {
-      return document.error;
-    }
-  } catch {
-    // Not the Worker's error document: said by its status.
-  }
-  return `${label} failed with HTTP ${status}`;
 }
 
 /**
@@ -608,9 +612,9 @@ async function callWorker(ctx, {
   signal = null,
   answersAsIs = null,
 }) {
-  if (scope !== 'api' && scope !== 'service') throw new Error('Worker request scope must equal api or service');
+  if (scope !== 'api' && scope !== 'service') throw Object.assign(new Error('Worker request scope must equal api or service'), { code: 'worker-scope' });
   if (!['GET', 'POST', 'PUT', 'PATCH'].includes(method)) {
-    throw new Error('GitHub request method must equal GET, POST, PUT, or PATCH');
+    throw Object.assign(new Error('GitHub request method must equal GET, POST, PUT, or PATCH'), { code: 'worker-method' });
   }
   const url = workerUrl(ctx.workerOrigin, scope, path, query);
   const ownerSignal = requireSignalOrNull(signal, 'GitHub request signal');
@@ -628,7 +632,8 @@ async function callWorker(ctx, {
   if (operation !== null) headers[OPERATION_ID_HEADER] = operation.id;
   const label = `GitHub ${method} ${scope === 'api' ? '' : 'worker '}${path}`;
 
-  let dispatched = false;
+  // Whether GitHub may have the request: sent, and not stated as not applied.
+  let underWay = false;
   let answer;
   try {
     if (ownerSignal?.aborted) throw ownedRequestCancelled(label, ownerSignal.reason);
@@ -643,15 +648,16 @@ async function callWorker(ctx, {
       mutation: operation !== null,
       onWait: ctx.onWait,
       answersAsIs,
-      onDispatch: () => {
-        dispatched = true;
+      onUnderWay: (now) => {
+        underWay = now;
       },
     });
   } catch (error) {
     if (ownerSignal?.aborted) {
       const stop = ownedRequestCancelled(label, ownerSignal.reason ?? error);
-      if (operation !== null && dispatched) {
+      if (operation !== null && underWay) {
         throw decorate(createUnknownMutationOutcomeError(
+          'github-write-stopped',
           'Stopped while GitHub was writing, so whether the write was made is not known.',
           operation,
           stop
@@ -659,8 +665,9 @@ async function callWorker(ctx, {
       }
       throw decorate(stop);
     }
-    if (operation !== null && dispatched) {
+    if (operation !== null && underWay) {
       throw decorate(createUnknownMutationOutcomeError(
+        'github-write-connection-lost',
         'The connection dropped while GitHub was writing, so whether the write was made is not known.',
         operation,
         error
@@ -684,9 +691,8 @@ async function callWorker(ctx, {
   if (answersAsIs?.(response) === true) {
     return { status: response.status, document: null, etag: null, response, text };
   }
-  if (!response.ok) {
-    const error = new Error(workerErrorMessage(text, label, response.status));
-    error.status = response.status;
+  const error = workerAnswerFailure(response, text, { origin: ctx.workerOrigin, label });
+  if (error !== null) {
     if (isLimitAnswer(response, text)) {
       error.rateLimited = true;
       error.retryAfterMs = namedWaitMsOf(ctx.transport, url.toString(), response);
@@ -697,7 +703,7 @@ async function callWorker(ctx, {
   }
   let document;
   try {
-    if (text === '') throw new Error('empty body');
+    if (text === '') throw Object.assign(new Error('empty body'), { code: 'answer-empty' });
     document = JSON.parse(text);
   } catch (cause) {
     const cut = new Error(
@@ -709,7 +715,7 @@ async function callWorker(ctx, {
     cut.cause = cause;
     decorate(cut);
     if (operation !== null) {
-      throw decorate(createUnknownMutationOutcomeError(cut.message, operation, cut));
+      throw decorate(createUnknownMutationOutcomeError('github-write-answer-cut', cut.message, operation, cut));
     }
     throw cut;
   }
@@ -735,7 +741,7 @@ function repoPath(owner, repo, rest = '') {
 function contentPath(owner, repo, path) {
   const p = assertExactNonblankString(path, 'GitHub content path');
   if (p.startsWith('/') || p.split('/').some((segment) => !segment)) {
-    throw new Error('GitHub content path must be a canonical relative path');
+    throw Object.assign(new Error('GitHub content path must be a canonical relative path'), { code: 'github-content-path' });
   }
   return repoPath(owner, repo, `/contents/${p.split('/').map(encodeURIComponent).join('/')}`);
 }
@@ -748,39 +754,37 @@ function isNotFoundError(err) {
   return err?.status === 404;
 }
 
-function layoutInvalid(message) {
-  const error = new Error(message);
-  error.code = 'COMMUNITY_ANNOTATION_REPOSITORY_LAYOUT_INVALID';
-  return error;
+/** A repository that is not laid out as an annotation repository: `code` names the rule. */
+function layoutInvalid(code, message) {
+  return Object.assign(new Error(message), { code, kind: ANNOTATION_LAYOUT_INVALID });
 }
 
-function protocolError(message) {
-  const error = new Error(message);
-  error.code = 'GITHUB_WORKER_RESPONSE_INVALID';
-  return error;
+/** An answer that breaks the shape GitHub or the Worker documents: `code` names the rule. */
+function protocolError(code, message) {
+  return Object.assign(new Error(message), { code });
 }
 
 // -------------------------------------------------------------- GraphQL
 
 /** A GraphQL answer's `{data, errors}`, checked for shape. */
 function graphqlEnvelope(document, label) {
-  if (!isPlainObject(document)) throw protocolError(`${label} must be a JSON object`);
+  if (!isObjectRecord(document)) throw protocolError('graphql-answer-object', `${label} must be a JSON object`);
   for (const key of Object.keys(document)) {
     if (key !== 'data' && key !== 'errors' && key !== 'extensions') {
-      throw protocolError(`${label} has an unexpected member ${JSON.stringify(key)}`);
+      throw protocolError('graphql-answer-member', `${label} has an unexpected member ${JSON.stringify(key)}`);
     }
   }
   const errors = document.errors === undefined ? [] : document.errors;
-  if (!Array.isArray(errors) || errors.some((error) => !isPlainObject(error) || typeof error.message !== 'string')) {
-    throw protocolError(`${label} errors must be an array of objects with a message`);
+  if (!Array.isArray(errors) || errors.some((error) => !isObjectRecord(error) || typeof error.message !== 'string')) {
+    throw protocolError('graphql-errors-list', `${label} errors must be an array of objects with a message`);
   }
   const data = document.data === undefined ? null : document.data;
-  if (data !== null && !isPlainObject(data)) throw protocolError(`${label} data must be an object or null`);
+  if (data !== null && !isObjectRecord(data)) throw protocolError('graphql-data', `${label} data must be an object or null`);
   return { data, errors };
 }
 
 function graphqlFailure(errors, label) {
-  const error = new Error(`${label} failed: ${errors.map((entry) => entry.message).join('; ')}`);
+  const error = Object.assign(new Error(`${label} failed: ${errors.map((entry) => entry.message).join('; ')}`), { code: 'github-graphql-errors' });
   error.graphqlErrors = errors.map((entry) => ({ type: typeof entry.type === 'string' ? entry.type : null, message: entry.message }));
   return error;
 }
@@ -813,25 +817,25 @@ async function callGraphql(ctx, path, body, { signal = null, answersAsIs = null 
 
 /** The entries of a GraphQL tree object: `[{name, type, oid, byteSize}]` (`byteSize` null for a tree or submodule). */
 function graphqlTreeEntries(object, label) {
-  if (!isPlainObject(object) || !Array.isArray(object.entries)) {
-    throw protocolError(`${label} must be a tree with entries`);
+  if (!isObjectRecord(object) || !Array.isArray(object.entries)) {
+    throw protocolError('github-tree-entries', `${label} must be a tree with entries`);
   }
   const seen = new Set();
   return object.entries.map((entry, index) => {
     const at = `${label} entry ${index}`;
-    if (!isPlainObject(entry)) throw protocolError(`${at} must be an object`);
+    if (!isObjectRecord(entry)) throw protocolError('github-tree-entry', `${at} must be an object`);
     if (typeof entry.name !== 'string' || entry.name === '' || entry.name.includes('/')) {
-      throw protocolError(`${at} name must be one nonempty path segment`);
+      throw protocolError('github-tree-entry-name', `${at} name must be one nonempty path segment`);
     }
-    if (seen.has(entry.name)) throw protocolError(`${label} repeats ${JSON.stringify(entry.name)}`);
+    if (seen.has(entry.name)) throw protocolError('github-tree-entry-twice', `${label} repeats ${JSON.stringify(entry.name)}`);
     seen.add(entry.name);
     if (entry.type !== 'blob' && entry.type !== 'tree' && entry.type !== 'commit') {
-      throw protocolError(`${at} type must equal blob, tree, or commit`);
+      throw protocolError('github-tree-entry-type', `${at} type must equal blob, tree, or commit`);
     }
     assertGitHubSha(entry.oid, `${at} oid`);
     let byteSize = null;
     if (entry.type === 'blob') {
-      if (!isPlainObject(entry.object)) throw protocolError(`${at} blob must state its byteSize`);
+      if (!isObjectRecord(entry.object)) throw protocolError('github-tree-entry-size', `${at} blob must state its byteSize`);
       byteSize = assertSafeCount(entry.object.byteSize, `${at} byteSize`);
     }
     return { name: entry.name, type: entry.type, oid: entry.oid, byteSize };
@@ -841,7 +845,7 @@ function graphqlTreeEntries(object, label) {
 /** The entry of a GraphQL `file(path:)` lookup: `{oid, type, object}` or null. */
 function graphqlFileEntry(value, label) {
   if (value === null || value === undefined) return null;
-  if (!isPlainObject(value)) throw protocolError(`${label} must be an object or null`);
+  if (!isObjectRecord(value)) throw protocolError('github-tree', `${label} must be an object or null`);
   assertGitHubSha(value.oid, `${label} oid`);
   return value;
 }
@@ -868,11 +872,13 @@ function requireSchemaBlob(entries, name, expectedOid, path) {
   const entry = entries.find((candidate) => candidate.name === name) ?? null;
   if (entry === null || entry.type !== 'blob') {
     throw layoutInvalid(
+      'annotation-repository-file-missing',
       `${path} is missing. Copy it from ${ANNOTATION_TEMPLATE_URL} (the annotation template), then Pull again.`
     );
   }
   if (entry.oid !== expectedOid) {
     throw layoutInvalid(
+      'annotation-repository-schema',
       `${path} is not the schema this Cellucid reads (Git blob ${entry.oid}, expected ${expectedOid}). ` +
       `Copy the current ${path} from ${ANNOTATION_TEMPLATE_URL}, then Pull again.`
     );
@@ -888,23 +894,24 @@ function requireSchemaBlob(entries, name, expectedOid, path) {
  */
 function parseSnapshot(data, { owner, repo, branch, repoInfo }) {
   const where = `${owner}/${repo}@${branch}`;
-  if (data === null || !isPlainObject(data)) throw protocolError('GitHub snapshot answered no data');
+  if (data === null || !isObjectRecord(data)) throw protocolError('github-snapshot-empty', 'GitHub snapshot answered no data');
   const repository = data.repository;
   if (repository === null || repository === undefined) {
-    const error = new Error(`GitHub repository ${owner}/${repo} is not accessible`);
+    const error = Object.assign(new Error(`GitHub repository ${owner}/${repo} is not accessible`), { code: 'github-repository-not-accessible' });
     error.status = 404;
     throw error;
   }
-  if (!isPlainObject(repository)) throw protocolError('GitHub snapshot repository must be an object');
+  if (!isObjectRecord(repository)) throw protocolError('github-snapshot-repository', 'GitHub snapshot repository must be an object');
   if (repository.ref === null || repository.ref === undefined) {
-    throw layoutInvalid(`Branch "${branch}" does not exist in ${owner}/${repo}.`);
+    throw layoutInvalid('annotation-branch-missing', `Branch "${branch}" does not exist in ${owner}/${repo}.`);
   }
   const target = repository.ref?.target;
-  if (!isPlainObject(target)) throw protocolError('GitHub snapshot ref target must be an object');
+  if (!isObjectRecord(target)) throw protocolError('github-snapshot-target', 'GitHub snapshot ref target must be an object');
   const commitOid = assertGitHubSha(target.oid, 'GitHub snapshot commit oid');
   const annotations = graphqlFileEntry(target.annotations, 'GitHub snapshot annotations');
   if (annotations === null || annotations.type !== 'tree') {
     throw layoutInvalid(
+      'annotation-folder-missing',
       `${where} has no annotations/ folder. Set the repository up from ${ANNOTATION_TEMPLATE_URL}, then Pull again.`
     );
   }
@@ -925,12 +932,14 @@ function parseSnapshot(data, { owner, repo, branch, repoInfo }) {
   const users = entries.find((entry) => entry.name === 'users') ?? null;
   if (users === null || users.type !== 'tree') {
     throw layoutInvalid(
+      'annotation-users-folder-missing',
       `${where} has no annotations/users/ folder. Set the repository up from ${ANNOTATION_TEMPLATE_URL}, then Pull again.`
     );
   }
   const config = entries.find((entry) => entry.name === 'config.json') ?? null;
   if (config === null || config.type !== 'blob') {
     throw layoutInvalid(
+      'annotation-config-missing',
       `${where} has no annotations/config.json. Set the repository up from ${ANNOTATION_TEMPLATE_URL}, then Pull again.`
     );
   }
@@ -978,12 +987,12 @@ function repositoryKey(workerOrigin, owner, repo) {
 /** Read one blob through the REST blob route (a blob GitHub's GraphQL truncated): `{text, byteSize}`. */
 async function readBlobRest(ctx, owner, repo, oid, path, { signal = null } = {}) {
   const document = await githubGet(ctx, repoPath(owner, repo, `/git/blobs/${oid}`), { signal });
-  if (!isPlainObject(document) || document.sha !== oid || document.encoding !== 'base64' || typeof document.content !== 'string') {
-    throw protocolError(`GitHub blob ${oid} (${path}) must answer its sha and base64 content`);
+  if (!isObjectRecord(document) || document.sha !== oid || document.encoding !== 'base64' || typeof document.content !== 'string') {
+    throw protocolError('github-blob-content', `GitHub blob ${oid} (${path}) must answer its sha and base64 content`);
   }
   const byteSize = assertSafeCount(document.size, `GitHub blob ${oid} size`);
   const { decoded, decodedByteLength } = decodeBase64Utf8(document.content, path);
-  if (decodedByteLength !== byteSize) throw protocolError(`GitHub blob ${oid} (${path}) content does not match its size`);
+  if (decodedByteLength !== byteSize) throw protocolError('github-blob-size', `GitHub blob ${oid} (${path}) content does not match its size`);
   return { text: decoded, byteSize };
 }
 
@@ -1009,8 +1018,8 @@ async function readBlobBatch(ctx, owner, repo, items, { signal = null } = {}) {
     throw graphqlFailure(errors, label);
   }
   const repository = data?.repository;
-  if (!isPlainObject(repository)) {
-    const error = new Error(`GitHub repository ${owner}/${repo} is not accessible`);
+  if (!isObjectRecord(repository)) {
+    const error = Object.assign(new Error(`GitHub repository ${owner}/${repo} is not accessible`), { code: 'github-repository-not-accessible' });
     error.status = 404;
     throw error;
   }
@@ -1020,15 +1029,16 @@ async function readBlobBatch(ctx, owner, repo, items, { signal = null } = {}) {
     const blob = repository[`b${index}`];
     if (blob === null || blob === undefined) {
       throw protocolError(
+        'github-blob-unanswered',
         `GitHub did not answer blob ${item.oid} (${item.path}) of the commit this Pull reads; start a new Pull`
       );
     }
-    if (!isPlainObject(blob) || blob.oid !== item.oid) {
-      throw protocolError(`GitHub answered another object for blob ${item.oid} (${item.path})`);
+    if (!isObjectRecord(blob) || blob.oid !== item.oid) {
+      throw protocolError('github-blob-other', `GitHub answered another object for blob ${item.oid} (${item.path})`);
     }
     const byteSize = assertSafeCount(blob.byteSize, `GitHub blob ${item.oid} byteSize`);
     if (typeof blob.isBinary !== 'boolean' || typeof blob.isTruncated !== 'boolean') {
-      throw protocolError(`GitHub blob ${item.oid} must state isBinary and isTruncated`);
+      throw protocolError('github-blob-flags', `GitHub blob ${item.oid} must state isBinary and isTruncated`);
     }
     if (blob.isBinary) {
       blobs.push({ oid: item.oid, byteSize, isBinary: true, text: null });
@@ -1036,7 +1046,7 @@ async function readBlobBatch(ctx, owner, repo, items, { signal = null } = {}) {
       const rest = await readBlobRest(ctx, owner, repo, item.oid, item.path, { signal });
       blobs.push({ oid: item.oid, byteSize: rest.byteSize, isBinary: false, text: rest.text });
     } else {
-      if (typeof blob.text !== 'string') throw protocolError(`GitHub blob ${item.oid} must state its text`);
+      if (typeof blob.text !== 'string') throw protocolError('github-blob-text', `GitHub blob ${item.oid} must state its text`);
       blobs.push({ oid: item.oid, byteSize, isBinary: false, text: blob.text });
     }
   }
@@ -1061,10 +1071,10 @@ async function readOneBlob(ctx, owner, repo, item, { signal = null } = {}) {
 function verdictOf(path, blob, datasetId) {
   const reject = (code, message) => ({ rejection: { code, message } });
   if (blob.isBinary) {
-    return reject('COMMUNITY_ANNOTATION_FILE_NOT_TEXT', `${path} is binary, not JSON text`);
+    return reject('annotation-file-not-text', `${path} is binary, not JSON text`);
   }
   if (utf8Encoder.encode(blob.text).length !== blob.byteSize) {
-    return reject('COMMUNITY_ANNOTATION_FILE_NOT_TEXT', `${path} is not valid UTF-8 text`);
+    return reject('annotation-file-not-text', `${path} is not valid UTF-8 text`);
   }
   try {
     const json = parseExactJson(blob.text, { path });
@@ -1072,7 +1082,7 @@ function verdictOf(path, blob, datasetId) {
     return { view: projectUserFile(json, datasetId, { path, filename: path.slice('annotations/users/'.length) }) };
   } catch (error) {
     return reject(
-      typeof error?.code === 'string' && error.code ? error.code : 'COMMUNITY_ANNOTATION_CONTRACT_INVALID',
+      typeof error?.code === 'string' && error.code ? error.code : 'annotation-file-unreadable',
       typeof error?.message === 'string' && error.message ? error.message : `${path} is not a valid annotation file`
     );
   }
@@ -1095,12 +1105,13 @@ function classifyUsersEntry(entry) {
 /** The users tree, listed by its id: user files and ignored paths (module doc, step 4). */
 async function listUsersTree(ctx, owner, repo, usersOid, { signal = null } = {}) {
   const document = await githubGet(ctx, repoPath(owner, repo, `/git/trees/${usersOid}`), { signal });
-  if (!isPlainObject(document) || document.sha !== usersOid || !Array.isArray(document.tree)) {
-    throw protocolError(`GitHub tree ${usersOid} must answer its sha and entries`);
+  if (!isObjectRecord(document) || document.sha !== usersOid || !Array.isArray(document.tree)) {
+    throw protocolError('github-tree-answer', `GitHub tree ${usersOid} must answer its sha and entries`);
   }
-  if (typeof document.truncated !== 'boolean') throw protocolError('GitHub tree truncated must be boolean');
+  if (typeof document.truncated !== 'boolean') throw protocolError('github-tree-truncated-flag', 'GitHub tree truncated must be boolean');
   if (document.truncated) {
     throw layoutInvalid(
+      'annotation-users-listing-cut',
       `GitHub truncated the listing of annotations/users/ (GitHub lists at most 100,000 entries or 7 MB of a tree: ` +
       'https://docs.github.com/en/rest/git/trees#get-a-tree), so this Pull cannot see every user file.'
     );
@@ -1109,13 +1120,13 @@ async function listUsersTree(ctx, owner, repo, usersOid, { signal = null } = {})
   const ignored = [];
   const seen = new Set();
   document.tree.forEach((raw, index) => {
-    if (!isPlainObject(raw) || typeof raw.path !== 'string' || raw.path === '' || raw.path.includes('/')) {
-      throw protocolError(`GitHub tree ${usersOid} entry ${index} must name one path segment`);
+    if (!isObjectRecord(raw) || typeof raw.path !== 'string' || raw.path === '' || raw.path.includes('/')) {
+      throw protocolError('github-tree-entry-name', `GitHub tree ${usersOid} entry ${index} must name one path segment`);
     }
-    if (seen.has(raw.path)) throw protocolError(`GitHub tree ${usersOid} repeats ${JSON.stringify(raw.path)}`);
+    if (seen.has(raw.path)) throw protocolError('github-tree-entry-twice', `GitHub tree ${usersOid} repeats ${JSON.stringify(raw.path)}`);
     seen.add(raw.path);
     if (raw.type !== 'blob' && raw.type !== 'tree' && raw.type !== 'commit') {
-      throw protocolError(`GitHub tree ${usersOid} entry ${index} type must equal blob, tree, or commit`);
+      throw protocolError('github-tree-entry-type', `GitHub tree ${usersOid} entry ${index} type must equal blob, tree, or commit`);
     }
     const sha = assertGitHubSha(raw.sha, `GitHub tree ${usersOid} entry ${index} sha`);
     const size = raw.type === 'blob' ? assertSafeCount(raw.size, `GitHub tree ${usersOid} entry ${index} size`) : null;
@@ -1134,9 +1145,9 @@ function byCodeUnits(left, right) {
 // ---------------------------------------------------- publication (Contents)
 
 function assertContentFileRecord(content, path) {
-  if (!isPlainObject(content) || content.type !== 'file') throw new Error(`Expected file at ${path}`);
+  if (!isObjectRecord(content) || content.type !== 'file') throw Object.assign(new Error(`Expected file at ${path}`), { code: 'github-file-expected' });
   if (content.encoding !== 'base64') {
-    throw new Error(`GitHub file ${JSON.stringify(path)} must use base64 encoding`);
+    throw Object.assign(new Error(`GitHub file ${JSON.stringify(path)} must use base64 encoding`), { code: 'github-file-encoding' });
   }
   const sha = assertGitHubSha(content.sha, `GitHub file ${JSON.stringify(path)} SHA`);
   scanFoldedBase64Payload(content.content, { path });
@@ -1160,9 +1171,8 @@ async function readContentFile(ctx, owner, repo, path, ref, { signal = null } = 
   return { json: parseExactJson(decoded, { path }), sha: file.sha, contentBase64: file.contentBase64 };
 }
 
-function conflictError(path, message, cause = undefined) {
-  const error = new Error(message);
-  error.code = 'COMMUNITY_ANNOTATION_CONFLICT';
+function conflictError(code, path, message, cause = undefined) {
+  const error = Object.assign(new Error(message), { code, kind: ANNOTATION_CONFLICT });
   error.path = path;
   if (cause !== undefined) inheritMutationErrorContext(error, cause);
   return error;
@@ -1174,17 +1184,17 @@ function conflictError(path, message, cause = undefined) {
  * changed meanwhile -- `409`, or `422` when it was created after it was read
  * as missing (another device publishing at the same moment) -- or whose
  * outcome is unknown, is settled by reading the file again: the bytes this
- * write sent are success; any other version than `sha` is
- * `COMMUNITY_ANNOTATION_CONFLICT`.
+ * write sent are success; any other version than `sha` is a conflict
+ * (`annotation-file-changed`).
  */
-async function putContent(ctx, { owner, repo, path, branch, message, contentBase64, sha = null, signal = null }) {
-  if (assertOptionalToken(ctx.token) === null) throw new Error('GitHub token required to publish');
+async function putContentOnce(ctx, { owner, repo, path, branch, message, contentBase64, sha = null, signal = null }) {
+  if (assertOptionalToken(ctx.token) === null) throw Object.assign(new Error('GitHub token required to publish'), { code: 'github-sign-in-needed' });
   const exactMessage = assertExactNonblankString(message, 'GitHub commit message');
   if (typeof contentBase64 !== 'string' || !contentBase64 || /^\s|\s$/.test(contentBase64)) {
-    throw new Error('GitHub base64 content must be an exact nonblank string');
+    throw Object.assign(new Error('GitHub base64 content must be an exact nonblank string'), { code: 'github-upload-text' });
   }
   if (scanFoldedBase64Payload(contentBase64, { path, phase: 'publication-preflight' }).hasFolding) {
-    throw new Error('GitHub base64 content must be canonical and unfolded');
+    throw Object.assign(new Error('GitHub base64 content must be canonical and unfolded'), { code: 'github-upload-canonical' });
   }
   const payload = { message: exactMessage, content: contentBase64, branch: assertGitHubBranch(branch) };
   if (sha !== null) payload.sha = assertGitHubSha(sha, 'Existing content SHA');
@@ -1214,6 +1224,7 @@ async function putContent(ctx, { owner, repo, path, branch, message, contentBase
     }
     if ((remote?.sha ?? null) !== sha) {
       throw conflictError(
+        'annotation-file-changed',
         path,
         `${path} changed on GitHub while publishing.\nPull first to merge the latest version, then Publish again.`,
         error
@@ -1223,17 +1234,63 @@ async function putContent(ctx, { owner, repo, path, branch, message, contentBase
   }
 }
 
+/**
+ * `putContentOnce`, asked again while others commit to the branch at the same
+ * moment. GitHub writes a file as a commit on the branch's tip and refuses it
+ * with `409` when another commit landed meanwhile, whichever file that one
+ * was of: a class publishing together. Each such refusal is one more file
+ * written, so the wait stays short and the write is asked again however
+ * often. A repository rule refuses with `409` too, so it is asked again only
+ * while the tip has moved since the refusal before.
+ */
+async function putContent(ctx, write) {
+  const { owner, repo, path, branch, signal = null } = write;
+  const { clock } = ctx.transport;
+  const random = spreadOf(path);
+  let tip = null;
+  // Only a refusal worth asking again is thrown to `withRetries`; any other
+  // failure is handed over whole, with its outcome.
+  const attempt = async () => {
+    let refusal;
+    try {
+      return { response: await putContentOnce(ctx, write) };
+    } catch (error) {
+      refusal = error;
+    }
+    if (refusal?.status !== 409 || refusal.kind === ANNOTATION_CONFLICT || signal?.aborted) return { refusal };
+    const now = await getBranchTipSha(ctx, owner, repo, branch, { signal }).catch(() => null);
+    if (now === null || now === tip) return { refusal };
+    tip = now;
+    throw Object.assign(new Error('Another commit landed on the branch first.', { cause: refusal }), {
+      code: BRANCH_MOVED,
+      details: {
+        namedWaitMs: retryWaitMs(0, clock.timeoutMs, random),
+        words: 'Others are publishing at the same moment; trying again…',
+      },
+    });
+  };
+  let done;
+  try {
+    done = await withRetries(attempt, { signal, clock, onWait: ctx.onWait, retryable: (error) => error?.code === BRANCH_MOVED });
+  } catch (error) {
+    if (signal?.aborted) throw ownedRequestCancelled(`GitHub PUT ${path}`, error);
+    throw error;
+  }
+  if (done.refusal) throw done.refusal;
+  return done.response;
+}
+
 // ------------------------------------------------------------------ fork
 
 function assertForkRecord(value, index) {
-  if (!isPlainObject(value)) throw new Error(`GitHub fork ${index} must be an object`);
+  if (!isObjectRecord(value)) throw Object.assign(new Error(`GitHub fork ${index} must be an object`), { code: 'github-fork-record' });
   const fullName = assertGitHubRepositoryFullName(value.full_name, `GitHub fork ${index} full_name`);
-  if (!isPlainObject(value.owner)) throw new Error(`GitHub fork ${index} owner must be an object`);
+  if (!isObjectRecord(value.owner)) throw Object.assign(new Error(`GitHub fork ${index} owner must be an object`), { code: 'github-fork-owner' });
   const owner = assertGitHubLogin(value.owner.login, `GitHub fork ${index} owner login`);
   const name = assertExactNonblankString(value.name, `GitHub fork ${index} name`);
-  if (!isCanonicalGitHubRepositoryName(name)) throw new Error(`GitHub fork ${index} name is not canonical`);
+  if (!isCanonicalGitHubRepositoryName(name)) throw Object.assign(new Error(`GitHub fork ${index} name is not canonical`), { code: 'github-fork-name' });
   if (fullName.toLowerCase() !== `${owner}/${name}`.toLowerCase()) {
-    throw new Error(`GitHub fork ${index} identity fields disagree`);
+    throw Object.assign(new Error(`GitHub fork ${index} identity fields disagree`), { code: 'github-fork-identity' });
   }
   return { owner, name, fullName };
 }
@@ -1241,9 +1298,9 @@ function assertForkRecord(value, index) {
 function assertForkRepositoryIdentity(value) {
   requireExactObjectKeys(value, ['full_name', 'fork', 'parent'], 'GitHub fork identity');
   const fullName = assertGitHubRepositoryFullName(value.full_name, 'GitHub fork identity full_name');
-  if (typeof value.fork !== 'boolean') throw new Error('GitHub fork identity fork must be boolean');
+  if (typeof value.fork !== 'boolean') throw Object.assign(new Error('GitHub fork identity fork must be boolean'), { code: 'github-fork-flag' });
   if (value.fork === false) {
-    if (value.parent !== null) throw new Error('GitHub non-fork identity parent must equal exact null');
+    if (value.parent !== null) throw Object.assign(new Error('GitHub non-fork identity parent must equal exact null'), { code: 'github-fork-parent' });
     return { fork: false, fullName, parentFullName: null };
   }
   requireExactObjectKeys(value.parent, ['full_name'], 'GitHub fork identity parent');
@@ -1260,7 +1317,7 @@ function createForkNameConflictError({ forkOwner, upstreamFullName, canonicalFul
     `${upstreamFullName}. Rename that repository or rename the existing ` +
     `${forkOwner} fork to the upstream repository name, then publish again.`
   );
-  error.code = 'GITHUB_FORK_NAME_CONFLICT';
+  error.code = 'github-fork-name-taken';
   return error;
 }
 
@@ -1305,16 +1362,16 @@ async function findOwnedForkRepo(ctx, { upstreamOwner, upstreamRepo, forkOwner, 
       query: { sort: 'newest', per_page: 100, page },
       signal,
     });
-    if (!Array.isArray(document)) throw new Error('GitHub forks response must be an array');
-    if (document.length > 100) throw new Error('GitHub forks response page exceeds the 100 entries asked for');
+    if (!Array.isArray(document)) throw Object.assign(new Error('GitHub forks response must be an array'), { code: 'github-forks-list' });
+    if (document.length > 100) throw Object.assign(new Error('GitHub forks response page exceeds the 100 entries asked for'), { code: 'github-forks-page' });
     let matchingName = null;
     document.forEach((raw, index) => {
       const fork = assertForkRecord(raw, (page - 1) * 100 + index);
       const key = fork.fullName.toLowerCase();
-      if (seen.has(key)) throw new Error(`GitHub forks response repeats ${fork.fullName}`);
+      if (seen.has(key)) throw Object.assign(new Error(`GitHub forks response repeats ${fork.fullName}`), { code: 'github-fork-twice' });
       seen.add(key);
       if (fork.owner.toLowerCase() === forkOwner.toLowerCase()) {
-        if (matchingName !== null) throw new Error(`GitHub returned multiple forks owned by ${forkOwner}`);
+        if (matchingName !== null) throw Object.assign(new Error(`GitHub returned multiple forks owned by ${forkOwner}`), { code: 'github-forks-several' });
         matchingName = fork.name;
       }
     });
@@ -1359,7 +1416,7 @@ function forkMissingError(upstreamFullName) {
     `You have no fork of ${upstreamFullName} yet: fork it on GitHub, then Publish again.\n` +
     `Fork it at ${forkUrl}. ${FORK_INSTALLATION_SENTENCE}`
   );
-  error.code = 'GITHUB_FORK_MISSING';
+  error.code = 'github-fork-missing';
   error.forkUrl = forkUrl;
   return error;
 }
@@ -1370,14 +1427,14 @@ function forkNotWritableError(forkFullName, cause) {
     'with access to it, then Publish again.\n' +
     `${FORK_INSTALLATION_SENTENCE}\nGitHub said: ${cause?.message ?? cause}`
   );
-  error.code = 'GITHUB_FORK_NOT_WRITABLE';
+  error.code = 'github-fork-not-writable';
   error.cause = cause;
   return error;
 }
 
 function requireBranchTipSha(document, label) {
-  if (!isPlainObject(document) || !isPlainObject(document.object)) {
-    throw new Error(`${label} must contain an object SHA`);
+  if (!isObjectRecord(document) || !isObjectRecord(document.object)) {
+    throw Object.assign(new Error(`${label} must contain an object SHA`), { code: 'github-object-sha' });
   }
   return assertGitHubSha(document.object.sha, `${label} object SHA`);
 }
@@ -1406,7 +1463,7 @@ async function assertForkCopied(ctx, { owner, repo, baseBranch, defaultBranch, s
   if ((await getBranchTipSha(ctx, owner, repo, baseBranch, { signal })) !== null) return;
   if (defaultBranch !== baseBranch && (await getBranchTipSha(ctx, owner, repo, defaultBranch, { signal })) !== null) return;
   const error = new Error(`GitHub is still copying your fork ${owner}/${repo}; Publish again in a minute.`);
-  error.code = 'GITHUB_FORK_NOT_READY';
+  error.code = 'github-fork-not-ready';
   throw error;
 }
 
@@ -1419,26 +1476,26 @@ async function assertForkCopied(ctx, { owner, repo, baseBranch, defaultBranch, s
 export function toAnnotationHeadBranch({ baseBranch, fileUser }) {
   const base = assertGitHubBranch(baseBranch, 'Pull-request base branch');
   if (typeof fileUser !== 'string' || !/^ghid_[1-9][0-9]*$/.test(fileUser) || !Number.isSafeInteger(Number(fileUser.slice(5)))) {
-    throw new Error('Pull-request file user must be an exact ghid identity');
+    throw Object.assign(new Error('Pull-request file user must be an exact ghid identity'), { code: 'pull-request-file-user' });
   }
   return `cellucid-annotations/${fileUser}/${fnv1a32(base).toString(36)}`;
 }
 
 function assertPullRequestRecord(value, label) {
-  if (!isPlainObject(value) || !Number.isSafeInteger(value.number) || value.number < 1) {
-    throw new Error(`${label} has an invalid number`);
+  if (!isObjectRecord(value) || !Number.isSafeInteger(value.number) || value.number < 1) {
+    throw Object.assign(new Error(`${label} has an invalid number`), { code: 'pull-request-number' });
   }
   const htmlUrl = assertExactNonblankString(value.html_url, `${label} html_url`);
   let parsed;
   try {
     parsed = new URL(htmlUrl);
   } catch (cause) {
-    const error = new Error(`${label} html_url must be an HTTPS URL`);
+    const error = Object.assign(new Error(`${label} html_url must be an HTTPS URL`), { code: 'pull-request-url' });
     error.cause = cause;
     throw error;
   }
   if (parsed.protocol !== 'https:' || parsed.toString() !== htmlUrl) {
-    throw new Error(`${label} html_url must be an exact HTTPS URL`);
+    throw Object.assign(new Error(`${label} html_url must be an exact HTTPS URL`), { code: 'pull-request-url' });
   }
   return { number: value.number, html_url: htmlUrl };
 }
@@ -1448,8 +1505,8 @@ async function findOpenPullRequest(ctx, { upstreamOwner, upstreamRepo, baseBranc
     query: { state: 'open', head: `${headOwner}:${headBranch}`, base: baseBranch, per_page: 100 },
     signal,
   });
-  if (!Array.isArray(existing)) throw new Error('GitHub Pull Request lookup must return an array');
-  if (existing.length > 1) throw new Error('GitHub returned multiple open Pull Requests for one head');
+  if (!Array.isArray(existing)) throw Object.assign(new Error('GitHub Pull Request lookup must return an array'), { code: 'pull-request-list' });
+  if (existing.length > 1) throw Object.assign(new Error('GitHub returned multiple open Pull Requests for one head'), { code: 'pull-requests-several' });
   return existing.length === 0 ? null : assertPullRequestRecord(existing[0], 'Existing GitHub Pull Request');
 }
 
@@ -1525,7 +1582,7 @@ async function resetHeadBranch(ctx, { owner, repo, branch, sha, signal = null })
 
 function userFileOf(userDoc) {
   const id = userDoc?.githubUserId;
-  if (!Number.isSafeInteger(id) || id < 1) throw new Error('User doc githubUserId must be a positive safe integer');
+  if (!Number.isSafeInteger(id) || id < 1) throw Object.assign(new Error('User doc githubUserId must be a positive safe integer'), { code: 'annotation-file-user-id' });
   const fileUser = `ghid_${id}`;
   return { id, fileUser, path: `annotations/users/${fileUser}.json`, filename: `${fileUser}.json` };
 }
@@ -1543,7 +1600,7 @@ function assertOwnPublishedFile(json, path, filename, where) {
       `Your published file ${path}${where} is not a valid annotation file (${cause?.message ?? cause}). ` +
       'Cellucid will not overwrite it: fix or remove it on GitHub, then Pull and Publish again.'
     );
-    error.code = 'COMMUNITY_ANNOTATION_OWN_FILE_INVALID';
+    error.code = 'annotation-own-file-invalid';
     error.path = path;
     error.cause = cause;
     throw error;
@@ -1579,10 +1636,10 @@ async function publishUserFileViaFork(ctx, {
   signal = null,
 }) {
   const capability = assertRepositoryPublicationInfo(repoInfo);
-  if (!capability.allowForking) throw new Error('Fork Pull Request publication is disabled for this repository');
+  if (!capability.allowForking) throw Object.assign(new Error('Fork Pull Request publication is disabled for this repository'), { code: 'fork-publication-disabled' });
   const { fileUser, path, filename } = file;
   if (`ghid_${authUser.id}` !== fileUser) {
-    throw new Error(`Pull Request file identity must equal authenticated user ghid_${authUser.id}`);
+    throw Object.assign(new Error(`Pull Request file identity must equal authenticated user ghid_${authUser.id}`), { code: 'pull-request-file-identity' });
   }
   const upstreamFullName = repoInfo.full_name;
   const fork = {
@@ -1626,7 +1683,7 @@ async function publishUserFileViaFork(ctx, {
   }
 
   const upstreamTip = await getBranchTipSha(ctx, source.owner, source.repo, baseBranch, { signal });
-  if (upstreamTip === null) throw layoutInvalid(`Branch "${baseBranch}" does not exist in ${upstreamFullName}.`);
+  if (upstreamTip === null) throw layoutInvalid('annotation-branch-missing', `Branch "${baseBranch}" does not exist in ${upstreamFullName}.`);
   try {
     await resetHeadBranch(ctx, { owner: authUser.login, repo: fork.name, branch: headBranch, sha: upstreamTip, signal });
     // The file at the upstream tip, which the write replaces (read again: the
@@ -1672,7 +1729,7 @@ export class CommunityAnnotationGitHubSync {
       !isCanonicalGitHubAccount(owner) ||
       !isCanonicalGitHubRepositoryName(repo)
     ) {
-      throw new Error('Annotation sync owner and repo must be exact GitHub names');
+      throw Object.assign(new Error('Annotation sync owner and repo must be exact GitHub names'), { code: 'annotation-sync-repository' });
     }
     this.owner = owner;
     this.repo = repo;
@@ -1683,7 +1740,7 @@ export class CommunityAnnotationGitHubSync {
       'GitHub worker origin'
     );
     this.transport = transport === null ? defaultWorkerTransport(this.workerOrigin) : assertWorkerTransport(transport);
-    if (onWait !== null && typeof onWait !== 'function') throw new TypeError('Annotation sync onWait must be a function or null');
+    if (onWait !== null && typeof onWait !== 'function') throw new ContractError('annotation-sync-on-wait', 'Annotation sync onWait must be a function or null');
     this.onWait = onWait;
     /** @type {RepositorySnapshot|null} */
     this._snapshot = null;
@@ -1694,7 +1751,7 @@ export class CommunityAnnotationGitHubSync {
   }
 
   _ctx() {
-    if (!this.token) throw new Error('GitHub sign-in required');
+    if (!this.token) throw Object.assign(new Error('GitHub sign-in required'), { code: 'github-sign-in-needed' });
     return { workerOrigin: this.workerOrigin, token: this.token, transport: this.transport, onWait: this.onWait };
   }
 
@@ -1724,7 +1781,7 @@ export class CommunityAnnotationGitHubSync {
   _source(repoInfo) {
     const source = parseCanonicalGitHubRepositoryReference(repoInfo.full_name);
     if (source === null || source.ref !== null) {
-      throw new Error('GitHub repository metadata did not resolve an exact source repository');
+      throw Object.assign(new Error('GitHub repository metadata did not resolve an exact source repository'), { code: 'github-source-repository' });
     }
     return source;
   }
@@ -1766,7 +1823,7 @@ export class CommunityAnnotationGitHubSync {
     const source = this._source(snapshot.repoInfo);
     const blob = await readOneBlob(this._ctx(), source.owner, source.repo, { oid, path: ANNOTATION_CONFIG_PATH }, { signal });
     if (blob.isBinary || utf8Encoder.encode(blob.text).length !== blob.byteSize) {
-      throw layoutInvalid(`${ANNOTATION_CONFIG_PATH} is not UTF-8 JSON text`);
+      throw layoutInvalid('annotation-config-not-text', `${ANNOTATION_CONFIG_PATH} is not UTF-8 JSON text`);
     }
     const config = parseExactJson(blob.text, { path: ANNOTATION_CONFIG_PATH });
     assertConfigDocument(config, { path: ANNOTATION_CONFIG_PATH });
@@ -1814,16 +1871,16 @@ export class CommunityAnnotationGitHubSync {
   async pullFiles({ snapshot, fileCache, cacheScope, ownUserKey = null, signal = null, onProgress = null } = {}) {
     const requestSignal = requireSignalOrNull(signal, 'Annotation files pull signal');
     if (snapshot === null || typeof snapshot !== 'object' || !GIT_OID.test(snapshot.annotationsOid ?? '')) {
-      throw new TypeError('Annotation files pull requires a repository snapshot');
+      throw new ContractError('annotation-pull-snapshot', 'Annotation files pull requires a repository snapshot');
     }
     if (ownUserKey !== null && !/^ghid_[1-9][0-9]*$/.test(ownUserKey)) {
-      throw new Error('Annotation files pull own user key must be an exact ghid identity');
+      throw Object.assign(new Error('Annotation files pull own user key must be an exact ghid identity'), { code: 'annotation-pull-own-key' });
     }
     const ownPath = ownUserKey === null ? null : `annotations/users/${ownUserKey}.json`;
     const mergesSha = snapshot.merges?.oid ?? null;
-    const marker = await fileCache.getPullMarker(cacheScope);
+    const marker = await fileCache.getPullMarker(cacheScope, { signal: requestSignal });
     if (marker !== null && marker.annotationsOid === snapshot.annotationsOid) {
-      const own = ownPath === null ? null : await fileCache.getRecord(cacheScope, ownPath);
+      const own = ownPath === null ? null : await fileCache.getRecord(cacheScope, ownPath, { signal: requestSignal });
       return {
         unchanged: true,
         userCount: null,
@@ -1838,7 +1895,7 @@ export class CommunityAnnotationGitHubSync {
     await fileCache.deletePullMarker(cacheScope, { signal: requestSignal });
     const ctx = this._ctx();
     const source = this._source(snapshot.repoInfo);
-    const known = await fileCache.getKnownShas(cacheScope);
+    const known = await fileCache.getKnownShas(cacheScope, { signal: requestSignal });
     let files;
     let usersIgnored;
     if (marker !== null && marker.usersOid === snapshot.usersOid) {
@@ -1859,7 +1916,7 @@ export class CommunityAnnotationGitHubSync {
           path,
           sha: oid,
           rejection: {
-            code: 'COMMUNITY_ANNOTATION_FILE_TOO_LARGE',
+            code: 'annotation-file-too-large',
             message: new AnnotationFileTooLargeError(path, size, { phase: 'remote-tree-preflight' }).message,
           },
         });
@@ -1903,7 +1960,7 @@ export class CommunityAnnotationGitHubSync {
       }
       const records = batch.map((item, index) => {
         if (blobs[index].byteSize !== item.size) {
-          throw protocolError(`GitHub blob ${item.oid} (${item.path}) does not have the size its tree states`);
+          throw protocolError('github-blob-size', `GitHub blob ${item.oid} (${item.path}) does not have the size its tree states`);
         }
         return { path: item.path, sha: item.oid, ...verdictOf(item.path, blobs[index], this.datasetId) };
       });
@@ -1941,9 +1998,9 @@ export class CommunityAnnotationGitHubSync {
   /** Authors write the config and merges directly: maintain and admin access include write access. */
   _requireAuthorDirect(repoInfo, mode, what) {
     const capability = assertRepositoryPublicationInfo(repoInfo);
-    if (!capability.canManage) throw new Error(`Maintain/admin access required to publish ${what}`);
+    if (!capability.canManage) throw Object.assign(new Error(`Maintain/admin access required to publish ${what}`), { code: 'github-admin-needed' });
     if (mode !== 'direct' || !capability.canDirectPush) {
-      throw new Error(`${what} is published directly: maintain/admin access includes write access`);
+      throw Object.assign(new Error(`${what} is published directly: maintain/admin access includes write access`), { code: 'github-admin-write' });
     }
   }
 
@@ -1971,7 +2028,7 @@ export class CommunityAnnotationGitHubSync {
       ? null
       : assertGitHubSha(conflictIfRemoteShaNotEqual, 'Expected annotation config SHA');
     const current = await readContentFile(ctx, source.owner, source.repo, ANNOTATION_CONFIG_PATH, branch, { signal: requestSignal });
-    if (current === null) throw layoutInvalid(`${repoInfo.full_name}@${branch} has no annotations/config.json.`);
+    if (current === null) throw layoutInvalid('annotation-config-missing', `${repoInfo.full_name}@${branch} has no annotations/config.json.`);
     assertConfigDocument(current.json, { path: ANNOTATION_CONFIG_PATH });
     const { config: nextConfig, replacement } = buildUpdatedAnnotationConfig({
       currentConfig: current.json,
@@ -1986,6 +2043,7 @@ export class CommunityAnnotationGitHubSync {
     if (base64PayloadEqualsCanonical(current.contentBase64, contentBase64, ANNOTATION_CONFIG_PATH)) return unchanged;
     if (expectedSha === null) {
       const err = conflictError(
+        'annotation-config-no-baseline',
         ANNOTATION_CONFIG_PATH,
         'Missing baseline version for annotations/config.json.\nPull first to load the latest config, then Publish again.'
       );
@@ -1995,6 +2053,7 @@ export class CommunityAnnotationGitHubSync {
     }
     if (current.sha !== expectedSha) {
       const err = conflictError(
+        'annotation-config-changed',
         ANNOTATION_CONFIG_PATH,
         'annotations/config.json changed since your last Pull.\nPull first to review the latest settings, then Publish again.'
       );
@@ -2053,6 +2112,7 @@ export class CommunityAnnotationGitHubSync {
     }
     if (expectedSha === null && current !== null) {
       const err = conflictError(
+        'annotation-merges-no-baseline',
         ANNOTATION_MERGES_PATH,
         'Missing baseline version for annotations/moderation/merges.json.\nPull first to load the latest merges, then Publish again.'
       );
@@ -2062,6 +2122,7 @@ export class CommunityAnnotationGitHubSync {
     }
     if (expectedSha !== null && current?.sha !== expectedSha) {
       const err = conflictError(
+        'annotation-merges-changed',
         ANNOTATION_MERGES_PATH,
         'annotations/moderation/merges.json changed since your last Pull.\nPull first to review the latest merges, then Publish again.'
       );
@@ -2095,7 +2156,7 @@ export class CommunityAnnotationGitHubSync {
   /** The caller's own user file at the branch (a profile load, not a Pull): `{doc, sha, path}` or null. */
   async pullUserFile({ userKey = null, signal = null } = {}) {
     const requestSignal = requireSignalOrNull(signal, 'Annotation user-file pull signal');
-    if (typeof userKey !== 'string' || !/^ghid_[1-9][0-9]*$/.test(userKey)) throw new Error('userKey required');
+    if (typeof userKey !== 'string' || !/^ghid_[1-9][0-9]*$/.test(userKey)) throw Object.assign(new Error('userKey required'), { code: 'annotation-user-key' });
     const { branch, source } = await this._resolved(requestSignal);
     const path = `annotations/users/${userKey}.json`;
     const file = await readContentFile(this._ctx(), source.owner, source.repo, path, branch, { signal: requestSignal });
@@ -2125,7 +2186,7 @@ export class CommunityAnnotationGitHubSync {
     const ctx = this._ctx();
     const composeView = typeof userDoc === 'function' ? userDoc : null;
     if (composeView !== null && (!Number.isSafeInteger(githubUserId) || githubUserId < 1)) {
-      throw new Error('A composed user file names its githubUserId');
+      throw Object.assign(new Error('A composed user file names its githubUserId'), { code: 'annotation-file-user-id' });
     }
     const { id, fileUser, path, filename } = userFileOf(composeView === null ? userDoc : { githubUserId });
     if (composeView === null) {
@@ -2141,9 +2202,9 @@ export class CommunityAnnotationGitHubSync {
       (await callWorker(ctx, { scope: 'service', path: '/auth/user', signal: requestSignal })).document
     );
     if (authenticatedUser.id !== id) {
-      throw new Error(
+      throw Object.assign(new Error(
         `User document identity ${fileUser} does not match authenticated GitHub user ghid_${authenticatedUser.id}`
-      );
+      ), { code: 'annotation-file-other-user' });
     }
     const { repoInfo, branch, source } = await this._resolved(requestSignal);
     assertRepositoryPublicationInfo(repoInfo);
@@ -2171,6 +2232,7 @@ export class CommunityAnnotationGitHubSync {
     const sha = upstream?.sha ?? null;
     if (!expectedSha && sha) {
       const err = conflictError(
+        'annotation-own-file-no-baseline',
         path,
         'Missing baseline version for your remote user file.\nPull first to merge any existing votes/suggestions, then Publish again.'
       );
@@ -2178,7 +2240,7 @@ export class CommunityAnnotationGitHubSync {
       throw err;
     }
     if (expectedSha && sha !== expectedSha) {
-      const err = conflictError(path, 'Remote user file changed since your last Pull.\nPull first to merge changes before publishing.');
+      const err = conflictError('annotation-own-file-changed', path, 'Remote user file changed since your last Pull.\nPull first to merge changes before publishing.');
       Object.assign(err, { remoteUpdatedAt, remoteSha: sha, expectedSha });
       throw err;
     }
@@ -2206,7 +2268,7 @@ export class CommunityAnnotationGitHubSync {
     }
 
     if (!assertRepositoryPublicationInfo(repoInfo).canDirectPush) {
-      throw new Error('Direct annotation publication requires GitHub write permission');
+      throw Object.assign(new Error('Direct annotation publication requires GitHub write permission'), { code: 'github-write-needed' });
     }
     try {
       const response = await putContent(ctx, {
@@ -2228,7 +2290,7 @@ export class CommunityAnnotationGitHubSync {
         view,
       };
     } catch (err) {
-      if (err?.code === 'COMMUNITY_ANNOTATION_CONFLICT') err.remoteUpdatedAt = remoteUpdatedAt;
+      if (err?.kind === ANNOTATION_CONFLICT) err.remoteUpdatedAt = remoteUpdatedAt;
       throw err;
     }
   }
@@ -2238,11 +2300,11 @@ export class CommunityAnnotationGitHubSync {
  * Fold a Pull's cached files into `remoteUserFiles` (the session's
  * `createRemoteUserFiles()`), one record at a time from the file cache: a
  * file excluded when it was read stays out, and one the session refuses when
- * it is folded (`COMMUNITY_ANNOTATION_FILE_REJECTED`: an id another
+ * it is folded (`annotation-file-rejected`: an id another
  * contributor owns, a second file of one identity) is left out on its own.
  * Answers `{excluded: [{path, sha, reason}], moderationDocument}`.
  */
-export async function foldCachedFiles({ fileCache, cacheScope, remoteUserFiles }) {
+export async function foldCachedFiles({ fileCache, cacheScope, remoteUserFiles, signal = null }) {
   const excluded = [];
   let moderationDocument = null;
   await fileCache.forEachRecord(cacheScope, (record) => {
@@ -2257,10 +2319,10 @@ export async function foldCachedFiles({ fileCache, cacheScope, remoteUserFiles }
     try {
       remoteUserFiles.add(record.view);
     } catch (error) {
-      if (error?.code !== 'COMMUNITY_ANNOTATION_FILE_REJECTED') throw error;
+      if (error?.code !== 'annotation-file-rejected') throw error;
       excluded.push({ path: record.path, sha: record.sha, reason: String(error.message) });
     }
-  });
+  }, { signal });
   return { excluded, moderationDocument };
 }
 
@@ -2275,10 +2337,10 @@ export function getGitHubSyncForDataset({ datasetId, username = 'local', tokenOv
   if (!parsed) return null;
   const meta = getAnnotationRepoMetaForDataset(datasetId, username);
   if (!meta || (meta.branchMode !== 'default' && meta.branchMode !== 'explicit')) {
-    throw new Error('Stored annotation repository connection is missing exact branchMode');
+    throw Object.assign(new Error('Stored annotation repository connection is missing exact branchMode'), { code: 'annotation-connection-mode' });
   }
   if (meta.branchMode === 'explicit' && parsed.ref === null) {
-    throw new Error('Explicit annotation repository connection is missing its branch');
+    throw Object.assign(new Error('Explicit annotation repository connection is missing its branch'), { code: 'annotation-connection-branch' });
   }
   const token = tokenOverride === null ? getGitHubAuthSession().getToken() : assertOptionalToken(tokenOverride);
   return new CommunityAnnotationGitHubSync({

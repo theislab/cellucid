@@ -31,17 +31,17 @@ export async function readFixedArray(file, address, { filtered, chunkBytes }, on
   const header = file.cursor(headerBytes, address, what);
   header.signature('FAHD');
   const version = header.u8();
-  if (version !== 0) throw header.error(`version ${version} is unknown`);
+  if (version !== 0) throw header.error('hdf5-version-unknown', `version ${version} is unknown`);
   const client = header.u8();
   const entrySize = header.u8();
   const pageBits = header.u8();
   const maxEntries = header.length();
   const dataBlock = header.address();
   file.checkChecksum(headerBytes, address, what);
-  if (client !== (filtered ? 1 : 0)) throw header.error(`client ${client} does not match a ${filtered ? '' : 'non-'}filtered dataset`);
+  if (client !== (filtered ? 1 : 0)) throw header.error('hdf5-index-filtered-client', `client ${client} does not match a ${filtered ? '' : 'non-'}filtered dataset`);
   const expectedEntry = filtered ? null : O;
   if ((expectedEntry !== null && entrySize !== expectedEntry) || (filtered && entrySize <= O + 4)) {
-    throw header.error(`entry size ${entrySize} does not fit a chunk address`);
+    throw header.error('hdf5-fixed-array-entry-size', `entry size ${entrySize} does not fit a chunk address`);
   }
   if (dataBlock === null || maxEntries === 0) return;
 
@@ -58,14 +58,14 @@ export async function readFixedArray(file, address, { filtered, chunkBytes }, on
   const bytes = await file.data(dataBlock, blockSize + pagesSize, blockWhat, signal);
   const block = file.cursor(bytes, dataBlock, blockWhat);
   block.signature('FADB');
-  if (block.u8() !== 0) throw block.error('its version is unknown');
-  if (block.u8() !== client) throw block.error('its client differs from the header\'s');
+  if (block.u8() !== 0) throw block.error('hdf5-version-unknown', 'its version is unknown');
+  if (block.u8() !== client) throw block.error('hdf5-index-block-client', 'its client differs from the header\'s');
   const owner = block.address();
-  if (owner !== address) throw block.error(`it belongs to the fixed array at ${owner}, not ${address}`);
+  if (owner !== address) throw block.error('hdf5-index-block-owner', `it belongs to the fixed array at ${owner}, not ${address}`);
   file.checkChecksum(bytes.subarray(0, blockSize), dataBlock, blockWhat);
 
-  const fail = problem => {
-    throw formatError(blockWhat, file.absolute(dataBlock), problem);
+  const fail = (code, problem) => {
+    throw formatError(code, blockWhat, file.absolute(dataBlock), problem);
   };
   const sizeBytes = entrySize - O - 4;
   const readEntries = (start, first, count) => {

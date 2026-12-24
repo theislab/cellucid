@@ -6,13 +6,12 @@ import {
   mkdir,
   readFile,
   rm,
-  symlink,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import test, { after } from 'node:test';
 
 import {
@@ -22,17 +21,19 @@ import {
   buildWebAssetInventory,
   computeBuildDigest,
   contentTypeForAssetPath,
-  isDirectModuleInvocation,
   isRuntimeCacheAssetPath,
   listSourceControlledAssets,
   serializeWebAssetInventory,
   namesItsBytes,
   renderPageBoot,
+  renderOfflineFiles,
   stalePages,
   stampedStylesheets,
   stampPage,
 } from '../scripts/generate-web-asset-inventory.mjs';
 import { buildPageBundle } from '../scripts/build-page-bundle.mjs';
+import { VIEWER_PROTOCOL_SCHEMA } from '../assets/js/data/viewer-protocol.js';
+import { SOURCES_MARK } from '../assets/js/workers/worker-script.js';
 import { parsePage } from './helpers/parsed-page.mjs';
 
 // Every temporary folder a test makes, removed once the file's tests are done.
@@ -73,7 +74,7 @@ test('web asset paths use one Windows-portable root-relative grammar', () => {
   ]) {
     assert.throws(
       () => assertPortableAssetPath(path),
-      /portable web asset path/i,
+      { code: 'inventory-path-form' },
       path
     );
   }
@@ -114,7 +115,7 @@ test('web inventory MIME types are explicit and never guessed', () => {
   );
   assert.throws(
     () => contentTypeForAssetPath('assets/data/unknown.data'),
-    /unsupported web asset extension/i
+    { code: 'inventory-extension' }
   );
 });
 
@@ -147,7 +148,7 @@ test('runtime cache policy excludes only the deploy-only social preview', async 
         'terms.html',
       ],
     }),
-    /deploy-only social preview/i
+    { code: 'inventory-social-preview' }
   );
 });
 
@@ -248,10 +249,11 @@ test('web inventory binds exact bytes to the single index build id', async () =>
   });
   assert.deepEqual(
     Object.keys(inventory),
-    ['version', 'build_id', 'pages_without_isolation_headers', 'assets']
+    ['version', 'build_id', 'viewer_protocol', 'pages_without_isolation_headers', 'assets']
   );
   assert.equal(inventory.version, 1);
   assert.equal(inventory.build_id, 'build-1');
+  assert.equal(inventory.viewer_protocol, VIEWER_PROTOCOL_SCHEMA);
   assert.deepEqual(
     inventory.assets.map(asset => asset.path),
     [
@@ -288,7 +290,7 @@ test('web inventory binds exact bytes to the single index build id', async () =>
     (await declared(['terms.html', 'assets/auth/absent.html', 'privacy.html', 'terms.html'])).pages_without_isolation_headers,
     ['privacy.html', 'terms.html']
   );
-  await assert.rejects(declared(['service-worker.js']), /Only a page is served without the isolation headers/);
+  await assert.rejects(declared(['service-worker.js']), { code: 'inventory-unisolated-not-page' });
 
   const serialized = serializeWebAssetInventory(inventory);
   assert.equal(serialized.at(-1), 0x0a);
@@ -319,7 +321,7 @@ test('web inventory binds exact bytes to the single index build id', async () =>
         'terms.html',
       ],
     }),
-    /exactly one.*build id/i
+    { code: 'inventory-build-id-meta' }
   );
 
   await writeFile(
@@ -336,7 +338,7 @@ test('web inventory binds exact bytes to the single index build id', async () =>
         'site.webmanifest',
       ],
     }),
-    /inventory.*must not list itself/i
+    { code: 'inventory-lists-itself' }
   );
 
   assert.ok((await readFile(join(rootDir, 'assets', 'js', 'app.js'))).length > 0);
@@ -391,28 +393,6 @@ test('the build id names the exact shipped bytes', async () => {
       + '`node scripts/generate-web-asset-inventory.mjs`.'
   );
 });
-
-test(
-  'inventory CLI identity resolves an equivalent symlinked script path',
-  { skip: process.platform === 'win32' },
-  async () => {
-    const rootDir = await temporaryFolder('cellucid-inventory-cli-');
-    const realDir = join(rootDir, 'real');
-    const aliasDir = join(rootDir, 'alias');
-    await mkdir(realDir);
-    const modulePath = join(realDir, 'inventory.mjs');
-    await writeFile(modulePath, 'export {};\n');
-    await symlink(realDir, aliasDir, 'dir');
-
-    assert.equal(
-      await isDirectModuleInvocation({
-        argvPath: join(aliasDir, 'inventory.mjs'),
-        moduleUrl: pathToFileURL(modulePath).href,
-      }),
-      true
-    );
-  }
-);
 
 const sha256Base64 = text => createHash('sha256').update(text, 'utf8').digest('base64');
 
@@ -471,15 +451,15 @@ test('a page that runs modules declares its one import map before them, and name
   const module = '<script type="module" src="assets/js/app/main.js"></script>';
   assert.throws(
     () => stampPage({ html: module, pagePath: 'index.html', versions }),
-    /exactly one <script type="importmap">/
+    { code: 'inventory-importmap-count' }
   );
   assert.throws(
     () => stampPage({ html: `${module}<script type="importmap"></script>`, pagePath: 'index.html', versions }),
-    /import map before its first module script/
+    { code: 'inventory-importmap-order' }
   );
   assert.throws(
     () => stampPage({ html: '<script type="importmap"></script>', pagePath: 'index.html', versions }),
-    /runs no ES module/
+    { code: 'inventory-importmap-unused' }
   );
   assert.throws(
     () => stampPage({
@@ -487,7 +467,7 @@ test('a page that runs modules declares its one import map before them, and name
       pagePath: 'index.html',
       versions,
     }),
-    /not a shipped asset: assets\/js\/gone\.js/
+    { code: 'inventory-reference-unshipped' }
   );
 });
 
@@ -532,14 +512,82 @@ test('a stylesheet names what it imports and uses by their bytes, and a page pre
   ].join('\n'));
   assert.equal(stampPage({ html: page, pagePath: 'index.html', versions, stylesheets: stamped }), page);
 
+  // A page with a boot script asks for the scripts it runs before its code, then for its stylesheets, right before
+  // the boot script, which asks for the code: whatever stops the parser is on its way in one round trip.
+  for (const path of ['assets/js/head.js', 'assets/external/deferred.js', 'service-worker.js']) versions.set(path, 'cccccccccccc');
+  const app = [
+    '<head>',
+    '  <script type="importmap"></script>',
+    '  <script id="cellucid-page-boot"></script>',
+    '  <script src="assets/js/head.js"></script>',
+    '  <!-- <script src="assets/js/gone.js"></script> -->',
+    '  <script src="https://example.org/elsewhere.js"></script>',
+    '  <link rel="stylesheet" href="assets/css/main.css" />',
+    '</head>',
+    '<body><script defer src="assets/external/deferred.js"></script></body>',
+  ].join('\n');
+  const stamp = html => stampPage({ html, pagePath: 'index.html', versions, stylesheets: stamped, page: { entry: 'assets/page/main.ABCDEFGH.js', preload: [] } });
+  const started = stamp(app);
+  const at = path => `${path}?v=${versions.get(path)}`;
+  assert.deepEqual(started.slice(0, started.indexOf('<script id="cellucid-page-boot">')).trimEnd().split('\n').slice(-5), [
+    `  <link rel="preload" as="script" href="${at('assets/js/head.js')}" />`,
+    `  <link rel="preload" as="script" href="${at('assets/external/deferred.js')}" />`,
+    `  <link rel="preload" as="style" href="${at('assets/css/parts/_index.css')}" />`,
+    `  <link rel="preload" as="style" href="${at('assets/css/parts/_a.css')}" />`,
+    `  <link rel="preload" as="style" href="${at('assets/css/main.css')}" />`,
+  ]);
+  assert.equal(started.match(/rel="preload"/g).length, 5, 'and nowhere else');
+  assert.equal(stamp(started), started);
+
   await write('assets/css/parts/_b.css', "@import '../gone.css';\n");
   await assert.rejects(
     stampedStylesheets({ rootDir, paths: [...paths, 'assets/css/parts/_b.css'] }),
-    /_b\.css names a file that is not a shipped asset: \.\.\/gone\.css/
+    { code: 'inventory-reference-unshipped' }
   );
 });
 
-test('a page with a boot script starts its sources on this machine and its bundle anywhere else, under no service worker of other code than its build ships', async () => {
+test('the list of offline files is what the page and its stylesheets name, the bundles, what they import, the plotting library and the fonts of a PDF, each at its version', () => {
+  const PDF_FONTS = ['Sans-Bold', 'Sans-Regular', 'Serif-Bold', 'Serif-Regular'].map(face => `assets/external/liberation-fonts-2.1.5/Liberation${face}.ttf`);
+  const files = [
+    'assets/css/main.css', 'assets/css/base.css', 'assets/fonts/inter.woff2', 'assets/img/logo.svg', 'assets/img/shapes/x.svg',
+    'assets/img/unused.svg', 'assets/js/app/ui/head.js', 'assets/external/plotly.min.js', 'assets/wasm/codecs.wasm', 'assets/wasm/numerics.wasm',
+    'assets/wasm/numerics64.wasm', 'assets/workers/scripts.js', 'assets/workers/pool-worker.0123456789ab.js',
+    'assets/workers/pool-worker.0123456789ab.js.map', 'assets/js/workers/worker-script.js', 'assets/js/utils/listener-set.js',
+    'assets/js/utils/page-leave.js', 'assets/js/utils/promise-resolvers.js', 'assets/js/app/asset-url.js',
+    ...PDF_FONTS,
+  ];
+  const versions = new Map(files.map(path => [path, 'aaaaaaaaaaaa']));
+  const stylesheets = new Map([
+    ['assets/css/main.css', "@import './base.css?v=aaaaaaaaaaaa'; /* url('../img/unused.svg') */"],
+    ['assets/css/base.css', "a { mask: url('../img/shapes/x.svg?v=aaaaaaaaaaaa'); background: url(data:image/svg+xml,x) }"],
+  ]);
+  const html = '<script type="importmap">{"imports":{"./assets/external/plotly.min.js":"./assets/external/plotly.min.js?v=aaaaaaaaaaaa"}}</script>\n'
+    + '<script src="assets/js/app/ui/head.js?v=aaaaaaaaaaaa"></script>\n'
+    + '<link rel="preload" href="assets/fonts/inter.woff2" as="font" />\n'
+    + '<link rel="stylesheet" href="assets/css/main.css" />\n'
+    + '<!-- <img src="assets/img/unused.svg" /> --><img class="logo" src="assets/img/logo.svg" /><img src="https://example.org/a.png" />';
+  const page = { files: new Map([['assets/page/main.ABCDEFGH.js', ''], ['assets/page/main.ABCDEFGH.js.map', ''], ['assets/page/later.ABCDEFGH.js', '']]) };
+  const versioned = path => `${path}?v=aaaaaaaaaaaa`;
+  assert.deepEqual(JSON.parse(renderOfflineFiles({ html, versions, stylesheets, page })), [
+    ...['assets/css/base.css', 'assets/css/main.css', ...PDF_FONTS, 'assets/external/plotly.min.js', 'assets/fonts/inter.woff2', 'assets/img/logo.svg', 'assets/img/shapes/x.svg',
+      'assets/js/app/asset-url.js', 'assets/js/app/ui/head.js', 'assets/js/utils/listener-set.js', 'assets/js/utils/page-leave.js',
+      'assets/js/utils/promise-resolvers.js', 'assets/js/workers/worker-script.js'].map(versioned),
+    'assets/page/later.ABCDEFGH.js', 'assets/page/main.ABCDEFGH.js',
+    ...['assets/wasm/codecs.wasm', 'assets/wasm/numerics.wasm', 'assets/wasm/numerics64.wasm'].map(versioned),
+    'assets/workers/pool-worker.0123456789ab.js', versioned('assets/workers/scripts.js'),
+  ]);
+  // A page whose images and list have no version of their own is given them; one without a boot script keeps its own.
+  const named = '<meta name="cellucid-offline-files" content="assets/offline-files.json" /><img src="assets/img/logo.svg" />';
+  versions.set('assets/offline-files.json', 'bbbbbbbbbbbb').set('service-worker.js', 'cccccccccccc');
+  const bundle = { entry: 'assets/page/main.ABCDEFGH.js', preload: [] };
+  const boot = `<script type="importmap"></script><script id="cellucid-page-boot"></script>${named}`;
+  assert.ok(stampPage({ html: boot, pagePath: 'index.html', versions, page: bundle }).endsWith(
+    '<meta name="cellucid-offline-files" content="assets/offline-files.json?v=bbbbbbbbbbbb" /><img src="assets/img/logo.svg?v=aaaaaaaaaaaa" />'
+  ));
+  assert.equal(stampPage({ html: named, pagePath: 'privacy.html', versions }), named);
+});
+
+test('a page with a boot script starts its sources where its working tree\'s server marked it as its own and its bundle anywhere else, under no service worker of other code than its build ships', async () => {
   const versions = new Map([['assets/js/app/main.js', 'aaaaaaaaaaaa'], ['service-worker.js', 'cccccccccccc']]);
   const page = { entry: 'assets/page/main.ABCDEFGH.js', preload: ['assets/page/chunk.IJKLMNOP.js'] };
   const html = '<head><script type="importmap"></script><script id="cellucid-page-boot"></script></head>';
@@ -549,14 +597,12 @@ test('a page with a boot script starts its sources on this machine and its bundl
   // The code cache is named by its bytes: a page cannot be stamped without them.
   assert.throws(
     () => stampPage({ html, pagePath: 'index.html', versions: new Map([['assets/js/app/main.js', 'aaaaaaaaaaaa']]), page }),
-    /content version of service-worker\.js/
+    { code: 'inventory-boot-cache-name' }
   );
-  assert.match(boot, /\["localhost","127\.0\.0\.1","\[::1\]"\]\.includes\(location\.hostname\)/);
   assert.match(boot, /"assets\/page\/main\.ABCDEFGH\.js",\s*"assets\/page\/chunk\.IJKLMNOP\.js"/);
-  assert.match(boot, /thisMachine \? "assets\/js\/app\/main\.js" : bundle\[0\]/);
   assert.throws(
     () => stampPage({ html, pagePath: 'index.html', versions }),
-    /boot script, so it needs the page bundle/
+    { code: 'inventory-boot-without-bundle' }
   );
   assert.throws(
     () => stampPage({
@@ -565,7 +611,7 @@ test('a page with a boot script starts its sources on this machine and its bundl
       versions,
       page,
     }),
-    /import map before its first module script/
+    { code: 'inventory-importmap-order' }
   );
 
   // Run in a page of either kind: what it preloads, what it imports, and the
@@ -575,15 +621,21 @@ test('a page with a boot script starts its sources on this machine and its bundl
   // (the site's own folder, `site`, unless named); `controlled`: whether it
   // controls this page; `listed`: false once it was unregistered by another
   // page, which a page no longer finds while one it controls is open;
-  // `serviceWorkers`: false where the browser refuses them to the page.
+  // `serviceWorkers`: false where the browser refuses them to the page;
+  // `mark`: the origin the page's sources mark names (`SOURCES_MARK`), none
+  // when undefined; `installFails`: the registered worker's install fails;
+  // `takenBack`: no page finds the registration, unregistered while another
+  // tab holds it, until registering at its scope takes it back (Chromium).
   const run = async (hostname, {
     styleLoadFailed = false, registeredBefore = null, controlled = false, serviceWorkers = true,
-    site = '/', registeredAt = site, listed = true,
+    site = '/', registeredAt = site, listed = true, mark = undefined, installFails = false, takenBack = false,
   } = {}) => {
     const appended = [];
     const imported = [];
     const registered = [];
+    // What this build's worker is told, and what the worker registered before is told.
     const posted = [];
+    const postedToEarlier = [];
     const failures = [];
     const unregistered = [];
     let reloads = 0;
@@ -592,9 +644,12 @@ test('a page with a boot script starts its sources on this machine and its bundl
     const listeners = new Map();
     const windowListeners = new Map();
     const observers = [];
-    const worker = registeredBefore === null ? null : { scriptURL: `https://${hostname}/${registeredBefore}` };
+    const worker = registeredBefore === null ? null : {
+      scriptURL: `https://${hostname}/${registeredBefore}`, state: 'activated',
+      addEventListener: () => {}, postMessage: message => postedToEarlier.push(message),
+    };
     const scope = {
-      location: { hostname, reload: () => { reloads += 1; } },
+      location: { hostname, origin: `https://${hostname}`, reload: () => { reloads += 1; } },
       document: {
         baseURI: `https://${hostname}${site}`,
         readyState: 'loading',
@@ -609,9 +664,12 @@ test('a page with a boot script starts its sources on this machine and its bundl
         },
         head: { append: element => appended.push(element) },
         addEventListener: (type, listener) => listeners.set(type, listener),
-        querySelector: selector => (selector === 'link[rel="stylesheet"]'
-          ? { href: `https://${hostname}/assets/css/main.css` }
-          : { content: '2026-10-29.0123abcd' }),
+        querySelector: selector => {
+          if (selector === `meta[name="${SOURCES_MARK}"]`) return mark === undefined ? null : { content: mark };
+          return selector === 'link[rel="stylesheet"]'
+            ? { href: `https://${hostname}/assets/css/main.css` }
+            : { content: '2026-10-29.0123abcd' };
+        },
       },
       window: { dispatchEvent: event => failures.push(event), addEventListener: (type, listener) => windowListeners.set(type, listener) },
       navigator: {
@@ -619,7 +677,7 @@ test('a page with a boot script starts its sources on this machine and its bundl
           if (!serviceWorkers) throw new DOMException('The operation is insecure.', 'SecurityError');
           return {
             controller: controlled ? worker : null,
-            getRegistrations: async () => (worker === null || !listed ? [] : [{
+            getRegistrations: async () => (worker === null || !listed || takenBack ? [] : [{
               scope: `https://${hostname}${registeredAt}`,
               installing: null,
               waiting: null,
@@ -630,11 +688,26 @@ test('a page with a boot script starts its sources on this machine and its bundl
                 return true;
               },
             }]),
+            // This build's worker is installed a task after its registration resolves, and then waits while the
+            // worker registered before answers (or fails to install).
             register: url => {
               registered.push(url);
-              return Promise.resolve();
+              const changes = [];
+              const installing = {
+                scriptURL: new URL(url, `https://${hostname}${site}`).href, state: 'installing',
+                addEventListener: (type, listener) => type === 'statechange' && changes.push(listener),
+                postMessage: message => posted.push(message),
+              };
+              setTimeout(() => {
+                installing.state = installFails ? 'redundant' : 'installed';
+                for (const listener of changes) listener();
+              }, 0);
+              return Promise.resolve({
+                // Registered at the site's own scope: what another folder registered is not its active worker.
+                installing, waiting: null, active: registeredAt === site ? worker : null,
+                unregister: async () => { unregistered.push(worker.scriptURL); return true; },
+              });
             },
-            ready: Promise.resolve({ active: { postMessage: message => posted.push(message) } }),
           };
         },
       },
@@ -684,21 +757,27 @@ test('a page with a boot script starts its sources on this machine and its bundl
     for (const observer of observers) {
       observer.callback({ getEntries: () => [`https://${hostname}/assets/workers/anndata-reader-worker.0123456789ab.js`, `https://${hostname}/assets/css/main.css?v=0123456789ab`].map(name => ({ name })) });
     }
+    const codeCache = await scope.window.cellucidCodeCache;
     return {
-      preloaded: appended.map(link => `${link.rel} ${link.href}`),
+      // What the app asks to keep the page: this build's worker, or why there is none.
+      codeCache: typeof codeCache === 'object' ? codeCache.scriptURL : codeCache,
+      preloaded: appended.map(link => `${link.rel} ${link.fetchPriority} ${link.href}`),
       imported,
       registered,
       postedBefore: [beforeAllIn, withOneIn],
       kept: posted.map(message => message.keep),
+      keptByEarlier: postedToEarlier.map(message => message.keep),
       failures,
       unregistered,
       startedAtUnregister,
       reloads,
     };
   };
-  const untouched = { unregistered: [], startedAtUnregister: null, reloads: 0 };
+  const untouched = { unregistered: [], startedAtUnregister: null, reloads: 0, keptByEarlier: [] };
   const CODE_CACHE = 'service-worker.js?build=2026-10-29.0123abcd&v=cccccccccccc';
-  assert.deepEqual(await run('localhost'), {
+  // The page its working tree's server marked as its own, at the origin it marked.
+  assert.deepEqual(await run('localhost', { mark: 'https://localhost' }), {
+    codeCache: undefined,
     preloaded: [],
     imported: ['https://localhost/assets/js/app/main.js'],
     registered: [],
@@ -708,7 +787,8 @@ test('a page with a boot script starts its sources on this machine and its bundl
     ...untouched,
   });
   const deployed = {
-    preloaded: ['modulepreload assets/page/main.ABCDEFGH.js', 'modulepreload assets/page/chunk.IJKLMNOP.js'],
+    codeCache: `https://www.cellucid.com/${CODE_CACHE}`,
+    preloaded: ['modulepreload low assets/page/main.ABCDEFGH.js', 'modulepreload low assets/page/chunk.IJKLMNOP.js'],
     imported: ['https://www.cellucid.com/assets/page/main.ABCDEFGH.js'],
     // At an address naming this page's build and the worker's own bytes.
     registered: [CODE_CACHE],
@@ -724,17 +804,31 @@ test('a page with a boot script starts its sources on this machine and its bundl
     ...untouched,
   };
   assert.deepEqual(await run('www.cellucid.com'), deployed);
+  // A package's viewer on this machine serves a published build as it is, or a copy of a marked page made from
+  // that server, which names that server's origin: the page bundle and the code cache, as a deployed site.
+  for (const mark of [undefined, 'https://localhost:4173']) {
+    const viewer = await run('localhost', { mark });
+    assert.deepEqual(
+      [viewer.preloaded, viewer.imported, viewer.registered],
+      [deployed.preloaded, ['https://localhost/assets/page/main.ABCDEFGH.js'], [CODE_CACHE]],
+      `marked ${mark}`,
+    );
+  }
   // A worker of this code, registered by another build's page, stays: the
-  // page starts under it, and registers its own build's once it has loaded.
+  // page starts under it, and registers its own build's once it has loaded,
+  // whose worker (waiting while this page is open) is told the files, not
+  // the one that answers the page.
   const sameCode = 'service-worker.js?build=2026-10-01.aaaaaaaa&v=cccccccccccc';
   assert.deepEqual(await run('www.cellucid.com', { registeredBefore: sameCode, controlled: true }), deployed);
+  // A worker whose install fails is told nothing.
+  assert.deepEqual(await run('www.cellucid.com', { installFails: true }), { ...deployed, codeCache: 'later', kept: [] });
   // A worker of other code answers as its code says: it is unregistered
   // before the page's code starts, whether or not it controls the page, and
   // at a scope inside the site as at the site's (a worker's script reaches it
   // either way, and the network once it is unregistered). The page is not
   // reloaded, and registers no code cache: registering at the scope of a
   // registration a page still holds takes it back. The next visit does.
-  const withoutCodeCache = { ...deployed, registered: [], kept: [] };
+  const withoutCodeCache = { ...deployed, codeCache: 'later', registered: [], kept: [] };
   for (const otherCode of ['service-worker.js?build=2026-10-01.aaaaaaaa', 'service-worker.js?build=2026-10-01.aaaaaaaa&v=bbbbbbbbbbbb']) {
     for (const controlled of [true, false]) {
       for (const registeredAt of ['/', '/assets/workers/']) {
@@ -750,13 +844,19 @@ test('a page with a boot script starts its sources on this machine and its bundl
       await run('www.cellucid.com', { registeredBefore: otherCode, controlled: true, listed: false }),
       withoutCodeCache,
     );
+    // Unregistered before, and still held by another tab: registering takes it back, so it goes again and no
+    // file is named to it; a visit after that tab is closed registers the code cache.
+    assert.deepEqual(
+      await run('www.cellucid.com', { registeredBefore: otherCode, takenBack: true }),
+      { ...withoutCodeCache, registered: [CODE_CACHE], unregistered: [`https://www.cellucid.com/${otherCode}`] },
+    );
   }
   // A site in a folder leaves a registration of another site of its host
   // alone, and registers its own.
   const inFolder = await run('www.cellucid.com', { site: '/cellucid/', registeredBefore: 'other/sw.js', registeredAt: '/other/' });
   assert.deepEqual([inFolder.unregistered, inFolder.registered], [[], [CODE_CACHE]]);
   // A browser that refuses the page its service workers starts the code, and keeps none.
-  assert.deepEqual(await run('www.cellucid.com', { serviceWorkers: false }), { ...deployed, registered: [], kept: [] });
+  assert.deepEqual(await run('www.cellucid.com', { serviceWorkers: false }), { ...deployed, codeCache: 'refused', registered: [], kept: [] });
   // A page whose stylesheet did not load starts no code: it reports the stylesheet.
   const unstyled = await run('www.cellucid.com', { styleLoadFailed: true });
   assert.deepEqual(unstyled.imported, []);
@@ -798,8 +898,25 @@ test('every shipped page and stylesheet names the current bytes of every file it
     );
   }
   const page = await buildPageBundle({ rootDir });
+  const { pages, offlineFiles } = await stalePages({ rootDir, paths, stylesheets, page });
+  // What the app may need with no network: every part of the page bundle,
+  // every worker and the plotting library, whether or not a visit loads it,
+  // each at an address naming its bytes.
+  const offline = JSON.parse(offlineFiles);
+  for (const path of [...page.files.keys()].filter(file => file.endsWith('.js'))) assert.ok(offline.includes(path), path);
+  const workers = paths.filter(path => path.startsWith('assets/workers/') && namesItsBytes(path) && path.endsWith('.js'));
+  assert.ok(workers.length > 0 && workers.every(path => offline.includes(path)));
+  for (const start of ['assets/external/plotly.min.js', 'assets/wasm/codecs.wasm', 'assets/fonts/inter-latin.woff2', 'assets/img/cellucid-logo.svg', 'assets/img/shapes/refresh.svg', 'assets/css/main.css']) {
+    assert.equal(offline.filter(address => address.startsWith(`${start}?v=`)).length, 1, start);
+  }
+  assert.ok(offline.every(address => namesItsBytes(address) || /\?v=[0-9a-f]{12}$/.test(address)));
+  assert.equal(
+    await readFile(join(rootDir, 'assets', 'offline-files.json'), 'utf8').catch(() => null),
+    offlineFiles,
+    'regenerate with `node scripts/generate-web-asset-inventory.mjs`.'
+  );
   assert.deepEqual(
-    (await stalePages({ rootDir, paths, stylesheets, page })).map(stale => stale.pagePath),
+    pages.map(stale => stale.pagePath),
     [],
     'regenerate with `node scripts/generate-web-asset-inventory.mjs`.'
   );

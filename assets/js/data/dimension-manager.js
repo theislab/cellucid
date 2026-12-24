@@ -44,8 +44,10 @@
  */
 
 import { loadCellOrderDigest, loadPointsBinary } from './data-loaders.js';
+import { OPENING_DIMENSIONS } from './data-mapping.js';
 import { MappingLoadError } from './data-mapping-candidates.js';
-import { publishPositionBounds, readPositionBounds, normalizePositions } from './position-layout.js';
+import { displayTransform } from './display-transform.js';
+import { publishPositionBounds, readPositionBounds, normalizePositions, requireFinitePositions } from './position-layout.js';
 import { publishUnplacedCount, unplacedCountOf } from './unplaced-cells.js';
 import { residencyBudgetBytes } from './memory-budget.js';
 import { formatCountOf } from '../utils/format-units.js';
@@ -53,6 +55,7 @@ import { cellsSteady, trackCellWork, useOpenCells } from './open-cells-work.js';
 import { CELL_ORDER_NAMES_ROUTE, cellOrderDigest } from './cell-order-digest.js';
 import { allocateTypedArray } from '../utils/large-arrays.js';
 import { isCancellation, cancelled, cancel } from '../utils/abort.js';
+import { ContractError } from '../utils/errors.js';
 
 const SUPPORTED_DIMENSIONS = new Set([1, 2, 3]);
 const LAYOUT_ORIGINS = new Set(['identity', 'mapping']);
@@ -89,7 +92,7 @@ function toSupportedDimension(value) {
 function requireSupportedDimension(value, label = 'Layout dimension') {
   const dimension = toSupportedDimension(value);
   if (dimension === null) {
-    throw new RangeError(`${label} must be exactly 1, 2, or 3.`);
+    throw Object.assign(new RangeError(`${label} must be exactly 1, 2, or 3.`), { code: 'layout-dimension' });
   }
   return dimension;
 }
@@ -97,23 +100,30 @@ function requireSupportedDimension(value, label = 'Layout dimension') {
 /** The view that shows the dataset as it changes; only it can show no layout. */
 const LIVE_VIEW_ID = 'live';
 
+/** Rows `kept` of `positions` (`dimension` values a cell). */
+function rowsPicked(positions, dimension, kept) {
+  const out = allocateTypedArray(Float32Array, kept.length * dimension, 'Positions of some cells');
+  for (let i = 0; i < kept.length; i++) for (let axis = 0; axis < dimension; axis++) out[i * dimension + axis] = positions[kept[i] * dimension + axis];
+  return out;
+}
+
 function requireViewId(viewId) {
   if (typeof viewId !== 'string' || viewId.length === 0) {
-    throw new TypeError('View id must be a non-empty string.');
+    throw new ContractError('layout-view-id', 'View id must be a non-empty string.');
   }
   return viewId;
 }
 
 function requireLayoutKey(layoutKey, label = 'Layout key') {
   if (typeof layoutKey !== 'string' || layoutKey.length === 0) {
-    throw new TypeError(`${label} must be a non-empty string.`);
+    throw new ContractError('layout-text', `${label} must be a non-empty string.`);
   }
   return layoutKey;
 }
 
 function requireNonEmptyString(value, label) {
   if (typeof value !== 'string' || value.length === 0) {
-    throw new TypeError(`${label} must be a non-empty string.`);
+    throw new ContractError('layout-text', `${label} must be a non-empty string.`);
   }
   return value;
 }
@@ -135,7 +145,7 @@ function requireLayoutProvenance(provenance, dimension, label) {
     Array.isArray(provenance) ||
     Object.keys(provenance).sort().join(',') !== 'columns,key'
   ) {
-    throw new TypeError(
+    throw new ContractError('layout-provenance',
       `${label} provenance must be null or exactly { key, columns }.`
     );
   }
@@ -145,14 +155,14 @@ function requireLayoutProvenance(provenance, dimension, label) {
     return Object.freeze({ key, columns: null });
   }
   if (!Array.isArray(columns) || columns.length !== dimension) {
-    throw new TypeError(
+    throw new ContractError('layout-provenance-columns',
       `${label} provenance columns must be null or exactly ${dimension} column indices.`
     );
   }
   const seen = new Set();
   for (const column of columns) {
     if (!Number.isSafeInteger(column) || column < 0 || seen.has(column)) {
-      throw new TypeError(
+      throw new ContractError('layout-provenance-columns',
         `${label} provenance columns must be distinct non-negative integers.`
       );
     }
@@ -186,7 +196,7 @@ function requireLayoutDescriptor(descriptor) {
     Object.keys(descriptor).sort().join(',') !==
       LAYOUT_DESCRIPTOR_KEYS.join(',')
   ) {
-    throw new TypeError(
+    throw new ContractError('layout-descriptor-keys',
       'A layout descriptor must contain exactly layoutKey, dimension, ' +
       'label, path, provenance, and origin.'
     );
@@ -198,7 +208,7 @@ function requireLayoutDescriptor(descriptor) {
     `${label} dimension`
   );
   if (!LAYOUT_ORIGINS.has(descriptor.origin)) {
-    throw new TypeError(`${label} origin must be "identity" or "mapping".`);
+    throw new ContractError('layout-origin', `${label} origin must be "identity" or "mapping".`);
   }
   return Object.freeze({
     layoutKey,
@@ -232,7 +242,7 @@ export function requireRepresentationRef(ref) {
     Array.isArray(ref) ||
     Object.keys(ref).sort().join(',') !== 'columns,key'
   ) {
-    throw new TypeError('A representation reference must be exactly { key, columns }.');
+    throw new ContractError('layout-reference', 'A representation reference must be exactly { key, columns }.');
   }
   const key = requireNonEmptyString(ref.key, 'Representation key');
   const columns = ref.columns;
@@ -244,7 +254,7 @@ export function requireRepresentationRef(ref) {
     columns.some(column => !Number.isSafeInteger(column) || column < 0) ||
     new Set(columns).size !== columns.length
   ) {
-    throw new TypeError(
+    throw new ContractError('layout-reference-columns',
       'Representation columns must be null or 1 to 3 distinct non-negative integers.'
     );
   }
@@ -278,14 +288,14 @@ export function parseEmbeddingMetadata(meta) {
     Array.isArray(meta) ||
     Object.keys(meta).sort().join(',') !== 'default_dimension,defaults,items'
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Embeddings metadata must be an object with exactly default_dimension, ' +
       'defaults, and items.'
-    );
+    ), { code: 'embeddings-metadata-keys' });
   }
   const items = meta.items;
   if (!items || typeof items !== 'object' || Array.isArray(items)) {
-    throw new Error('Embeddings metadata items must be an object.');
+    throw Object.assign(new Error('Embeddings metadata items must be an object.'), { code: 'embeddings-metadata-items' });
   }
   const layouts = [];
   for (const [id, item] of Object.entries(items)) {
@@ -295,9 +305,9 @@ export function parseEmbeddingMetadata(meta) {
       Array.isArray(item) ||
       Object.keys(item).sort().join(',') !== 'dimension,label,path,source'
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Embedding "${id}" must contain exactly label, dimension, path, and source.`
-      );
+      ), { code: 'embeddings-metadata-item-keys' });
     }
     const source = item.source;
     if (
@@ -306,13 +316,13 @@ export function parseEmbeddingMetadata(meta) {
       Array.isArray(source) ||
       Object.keys(source).sort().join(',') !== 'columns,key'
     ) {
-      throw new Error(`Embedding "${id}" source must be exactly { key, columns }.`);
+      throw Object.assign(new Error(`Embedding "${id}" source must be exactly { key, columns }.`), { code: 'embeddings-metadata-source' });
     }
     if (typeof item.path !== 'string' || item.path.length === 0) {
-      throw new Error(`Embedding "${id}" path must be a non-empty route.`);
+      throw Object.assign(new Error(`Embedding "${id}" path must be a non-empty route.`), { code: 'embeddings-metadata-path' });
     }
     if (typeof source.key !== 'string' || source.key.length === 0) {
-      throw new Error(`Embedding "${id}" source key must be a non-empty string.`);
+      throw Object.assign(new Error(`Embedding "${id}" source key must be a non-empty string.`), { code: 'embeddings-metadata-source-key' });
     }
     const dimension = requireSupportedDimension(item.dimension, `Embedding "${id}" dimension`);
     if (
@@ -321,9 +331,9 @@ export function parseEmbeddingMetadata(meta) {
       source.columns.some(column => !Number.isSafeInteger(column) || column < 0) ||
       new Set(source.columns).size !== source.columns.length
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Embedding "${id}" source columns must be ${dimension} distinct 0-based indices.`
-      );
+      ), { code: 'embeddings-metadata-source-columns' });
     }
     layouts.push(requireLayoutDescriptor({
       layoutKey: id,
@@ -337,41 +347,41 @@ export function parseEmbeddingMetadata(meta) {
 
   const defaults = meta.defaults;
   if (!defaults || typeof defaults !== 'object' || Array.isArray(defaults)) {
-    throw new Error('Embeddings metadata defaults must be an object.');
+    throw Object.assign(new Error('Embeddings metadata defaults must be an object.'), { code: 'embeddings-metadata-defaults' });
   }
   const dimensions = [...new Set(layouts.map(layout => layout.dimension))]
     .sort((left, right) => left - right);
   const expectedSlots = dimensions.map(dimension => `${dimension}d`);
   if (Object.keys(defaults).join(',') !== expectedSlots.join(',')) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Embeddings metadata defaults must name exactly one embedding per ' +
       `dimension the items cover (${expectedSlots.join(', ')}).`
-    );
+    ), { code: 'embeddings-metadata-defaults-slots' });
   }
   const defaultLayouts = new Map();
   for (const dimension of dimensions) {
     const layoutKey = defaults[`${dimension}d`];
     const layout = layouts.find(candidate => candidate.layoutKey === layoutKey);
     if (layout === undefined || layout.dimension !== dimension) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Embeddings metadata default for ${dimension}D must name a ` +
         `${dimension}D embedding item.`
-      );
+      ), { code: 'embeddings-metadata-default-item' });
     }
     defaultLayouts.set(dimension, layoutKey);
   }
 
   if (layouts.length === 0) {
     if (meta.default_dimension !== null) {
-      throw new Error('default_dimension must be null when there is no embedding.');
+      throw Object.assign(new Error('default_dimension must be null when there is no embedding.'), { code: 'embeddings-metadata-default-dimension-null' });
     }
     return Object.freeze({ defaultDimension: null, layouts: Object.freeze(layouts), defaults: defaultLayouts });
   }
   const defaultDimension = toSupportedDimension(meta.default_dimension);
   if (defaultDimension == null || !defaultLayouts.has(defaultDimension)) {
-    throw new Error(
+    throw Object.assign(new Error(
       'default_dimension must be a dimension the embeddings defaults name.'
-    );
+    ), { code: 'embeddings-metadata-default-dimension' });
   }
 
   return Object.freeze({
@@ -424,7 +434,7 @@ export function createInMemoryDimensionManager(candidate) {
     typeof candidate !== 'object' ||
     Array.isArray(candidate)
   ) {
-    throw new TypeError(
+    throw new ContractError('in-memory-data-object',
       'In-memory dimension data must be an exact object.'
     );
   }
@@ -438,16 +448,16 @@ export function createInMemoryDimensionManager(candidate) {
     !Object.hasOwn(candidate, 'dimension') ||
     !Array.isArray(representations)
   ) {
-    throw new TypeError(
+    throw new ContractError('in-memory-data-keys',
       'In-memory dimension data must contain exactly positions, dimension and ' +
       'optionally a list of representations.'
     );
   }
   const dimension = toSupportedDimension(candidate.dimension);
   if (dimension === null) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'In-memory dimension must be exactly 1, 2, or 3.'
-    );
+    ), { code: 'layout-dimension' });
   }
   const positions = candidate.positions;
   if (
@@ -457,17 +467,11 @@ export function createInMemoryDimensionManager(candidate) {
     positions.byteLength !==
       positions.length * Float32Array.BYTES_PER_ELEMENT
   ) {
-    throw new TypeError(
+    throw new ContractError('in-memory-positions',
       `In-memory positions must be a non-empty exact Float32 array with ${formatCountOf(dimension, 'value')} per cell.`
     );
   }
-  for (let index = 0; index < positions.length; index += 1) {
-    if (!Number.isFinite(positions[index])) {
-      throw new RangeError(
-        `In-memory position ${index} must be finite.`
-      );
-    }
-  }
+  requireFinitePositions(positions, 'In-memory positions');
 
   const layoutKey = `${dimension}d`;
   const manager = new DimensionManager();
@@ -486,7 +490,7 @@ export function createInMemoryDimensionManager(candidate) {
       typeof representation !== 'object' ||
       typeof representation.produce !== 'function'
     ) {
-      throw new TypeError(`In-memory representation ${index} must provide produce().`);
+      throw new ContractError('in-memory-representation-produce', `In-memory representation ${index} must provide produce().`);
     }
     const repDimension = requireSupportedDimension(
       representation.dimension,
@@ -513,7 +517,7 @@ export function createInMemoryDimensionManager(candidate) {
   // The coordinates are published as given: the layout's normalization is
   // the identity, and saying so is what lets figure export, centroids and
   // vectors map them (`getNormTransform`) like any other layout.
-  manager.normTransformCache.set(layoutKey, { center: [0, 0, 0], scale: 1 });
+  manager.normTransformCache.set(layoutKey, displayTransform([0, 0, 0], 1));
   // The caller owns these coordinates for the dataset's lifetime, so evicting
   // them would free nothing and lose the only copy.
   manager._layoutPins.set(layoutKey, 1);
@@ -534,7 +538,7 @@ class DimensionManager {
         maxPositionBytes <= 0
       )
     ) {
-      throw new TypeError(
+      throw new ContractError('dimension-max-position-bytes',
         'DimensionManager maxPositionBytes must be a positive safe integer.'
       );
     }
@@ -542,7 +546,7 @@ class DimensionManager {
       candidateAnnDataBinding !== null &&
       typeof candidateAnnDataBinding !== 'object'
     ) {
-      throw new TypeError(
+      throw new ContractError('dimension-anndata-binding',
         'DimensionManager candidateAnnDataBinding must be one binding or exact null.'
       );
     }
@@ -564,10 +568,10 @@ class DimensionManager {
     // always an enabled layout of that dimension.
     this._defaultLayouts = new Map();
 
-    // The dimension the dataset opens on, as its identity states it; when the
-    // mapping leaves that dimension without a default, the highest dimension
-    // that has one.
-    this._openingDimension = 3;
+    // The dimension the dataset opens on, as its identity states it (null
+    // before one is published); when the mapping leaves that dimension without
+    // a default, the first of `OPENING_DIMENSIONS` that has one.
+    this._openingDimension = null;
 
     // Told when positions leave the cache (so a renderer can drop geometry it
     // keeps for them) and when memory runs short. See setResidencyListener().
@@ -579,8 +583,11 @@ class DimensionManager {
     // setUnplacedCellsListener().
     this._unplacedListener = null;
 
-    // Layouts whose unplaced cells were told of in this dataset.
-    this._unplacedTold = new Set();
+    // Layouts whose unplaced cells were counted in this dataset, and the
+    // notices of those counted before a listener was there: an opening reads
+    // the layout it opens on before its dataset is shown.
+    this._unplacedCounted = new Set();
+    this._unplacedNotices = new Map();
 
     // In-memory layouts produced on demand (synthetic datasets): layoutKey ->
     // () => raw Float32Array coordinates.
@@ -670,16 +677,16 @@ class DimensionManager {
    */
   publishCellCount(nCells) {
     if (!Number.isSafeInteger(nCells) || nCells < 1) {
-      throw new TypeError(
+      throw new ContractError('cell-axis-count',
         'Dimension cell axis must be published as a positive safe integer, ' +
         `received ${typeof nCells === 'number' ? nCells : typeof nCells}.`
       );
     }
     if (this.nCells !== 0 && this.nCells !== nCells) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `Dimension cell axis is already ${this.nCells}; refusing to republish ` +
         `it as ${nCells}. Clear the manager before reusing it for another dataset.`
-      );
+      ), { code: 'cell-axis-republished' });
     }
     this.nCells = nCells;
     this._cellAxisPublished = true;
@@ -695,12 +702,12 @@ class DimensionManager {
   initFromMetadata(meta) {
     const parsed = parseEmbeddingMetadata(meta);
     if (this._cellAxisPublished) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Dimension embedding metadata must be installed before the cell axis ' +
         'is published: replacing the metadata clears the cache, which would ' +
         'discard the published axis and leave the first embedding bounded ' +
         'only by the browser byte ceiling.'
-      );
+      ), { code: 'cell-axis-before-metadata' });
     }
     this.clearCache();
     this.viewLayouts.clear();
@@ -732,7 +739,7 @@ class DimensionManager {
    */
   registerLayouts(descriptors) {
     if (!Array.isArray(descriptors)) {
-      throw new TypeError('Layout registration requires an array of descriptors.');
+      throw new ContractError('layout-registration-list', 'Layout registration requires an array of descriptors.');
     }
     const staged = [];
     const stagedKeys = new Set();
@@ -742,9 +749,9 @@ class DimensionManager {
         this._layouts.has(layout.layoutKey) ||
         stagedKeys.has(layout.layoutKey)
       ) {
-        throw new Error(
+        throw Object.assign(new Error(
           `Layout "${layout.layoutKey}" is already registered.`
-        );
+        ), { code: 'layout-registered-twice' });
       }
       stagedKeys.add(layout.layoutKey);
       staged.push(layout);
@@ -771,7 +778,7 @@ class DimensionManager {
     const key = requireLayoutKey(layoutKey);
     const layout = this._layouts.get(key);
     if (layout === undefined) {
-      throw new RangeError(`Layout "${key}" is not registered.`);
+      throw Object.assign(new RangeError(`Layout "${key}" is not registered.`), { code: 'layout-not-registered' });
     }
     return layout;
   }
@@ -796,31 +803,31 @@ class DimensionManager {
    */
   setRepresentations(enabledLayoutKeys, defaultLayouts) {
     if (!Array.isArray(enabledLayoutKeys)) {
-      throw new TypeError('The enabled representations must be an array of layout keys.');
+      throw new ContractError('representations-enabled-list', 'The enabled representations must be an array of layout keys.');
     }
     const enabled = enabledLayoutKeys.map(key => this.getLayout(key).layoutKey);
     if (new Set(enabled).size !== enabled.length) {
-      throw new RangeError('A representation is enabled twice.');
+      throw Object.assign(new RangeError('A representation is enabled twice.'), { code: 'representation-enabled-twice' });
     }
     if (!(defaultLayouts instanceof Map)) {
-      throw new TypeError('Representation defaults must be a Map of dimension to layout.');
+      throw new ContractError('representation-defaults-map', 'Representation defaults must be a Map of dimension to layout.');
     }
     // Nothing enabled and no default is a dataset shown with nothing drawn;
     // an enabled representation always has a default to open on.
     if (enabled.length > 0 && defaultLayouts.size === 0) {
-      throw new RangeError('An enabled representation needs a default to open on.');
+      throw Object.assign(new RangeError('An enabled representation needs a default to open on.'), { code: 'representation-no-default' });
     }
     const defaults = new Map();
     for (const [dim, layoutKey] of defaultLayouts) {
       const dimension = requireSupportedDimension(dim, 'Default representation dimension');
       const layout = this.getLayout(layoutKey);
       if (layout.dimension !== dimension) {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           `Layout "${layout.layoutKey}" is ${layout.dimension}D and cannot be the ${dimension}D default.`
-        );
+        ), { code: 'representation-default-dimension' });
       }
       if (!enabled.includes(layout.layoutKey)) {
-        throw new RangeError(`The ${dimension}D default "${layout.layoutKey}" is not enabled.`);
+        throw Object.assign(new RangeError(`The ${dimension}D default "${layout.layoutKey}" is not enabled.`), { code: 'representation-default-not-enabled' });
       }
       defaults.set(dimension, layout.layoutKey);
     }
@@ -891,7 +898,7 @@ class DimensionManager {
    */
   setLayoutProvider(provider) {
     if (provider !== null && typeof provider !== 'function') {
-      throw new TypeError('A layout provider must be a function or null.');
+      throw new ContractError('layout-provider-function', 'A layout provider must be a function or null.');
     }
     this._layoutProvider = provider;
   }
@@ -922,8 +929,8 @@ class DimensionManager {
    *   changed, whose positions are read again when next shown, and that are no longer registered
    */
   rebind({ provider, pathOf, dropped = [], replaced = [] }) {
-    if (provider !== null && typeof provider !== 'function') throw new TypeError('A layout provider must be a function or null.');
-    if (typeof pathOf !== 'function') throw new TypeError('Rebinding layouts needs the path of each source array now.');
+    if (provider !== null && typeof provider !== 'function') throw new ContractError('layout-provider-function', 'A layout provider must be a function or null.');
+    if (typeof pathOf !== 'function') throw new ContractError('layout-rebind-paths', 'Rebinding layouts needs the path of each source array now.');
     const gone = new Set(dropped);
     const changed = new Set(replaced);
     const moved = [];
@@ -933,14 +940,14 @@ class DimensionManager {
     for (const layout of this._layouts.values()) {
       if (layout.origin !== 'mapping' || layout.provenance === null || layout.provenance.columns === null) continue;
       const path = gone.has(layout.provenance.key) ? null : pathOf(layout.provenance);
-      if (path !== null && typeof path !== 'string') throw new TypeError(`The path of obsm['${layout.provenance.key}'] must be a string or null.`);
+      if (path !== null && typeof path !== 'string') throw new ContractError('layout-rebind-path', `The path of obsm['${layout.provenance.key}'] must be a string or null.`);
       if (path === null) {
         const shownBy = [...this.viewLayouts].find(([, key]) => key === layout.layoutKey)?.[0] ?? null;
         const inUse = this._enabledLayouts.includes(layout.layoutKey) ? 'is still enabled'
           : [...this._defaultLayouts.values()].includes(layout.layoutKey) ? 'is still a default'
             : shownBy !== null ? `is still shown by view "${shownBy}"` : null;
         if (inUse !== null) {
-          throw new RangeError(`Layout "${layout.layoutKey}" plots obsm['${layout.provenance.key}'], which is no longer part of the dataset, and ${inUse}.`);
+          throw Object.assign(new RangeError(`Layout "${layout.layoutKey}" plots obsm['${layout.provenance.key}'], which is no longer part of the dataset, and ${inUse}.`), { code: 'layout-source-removed' });
         }
         unregistered.push(layout.layoutKey);
         continue;
@@ -949,16 +956,8 @@ class DimensionManager {
       if (changed.has(layout.provenance.key)) reread.push(layout.layoutKey);
     }
     // A read under way of a layout whose array left or was replaced is of the array before: it stops.
-    for (const layoutKey of [...unregistered, ...reread]) {
-      cancel(this.loadingControllers.get(layoutKey) ?? null, 'superseded', 'The array this layout plots was replaced.');
-      this.loadingControllers.delete(layoutKey);
-      this.loadingPromises.delete(layoutKey);
-      this.normalizedLoadingPromises.delete(layoutKey);
-      this.normTransformCache.delete(layoutKey);
-      this._unplacedTold.delete(layoutKey);
-    }
+    for (const layoutKey of [...unregistered, ...reread]) this._letGoOfRead(layoutKey);
     for (const layoutKey of unregistered) {
-      this._evictLayout(layoutKey);
       this._layoutPins.delete(layoutKey);
       this._layouts.delete(layoutKey);
     }
@@ -966,9 +965,36 @@ class DimensionManager {
       this._layouts.set(layoutKey, Object.freeze({ ...this._layouts.get(layoutKey), path }));
       moved.push(layoutKey);
     }
-    for (const layoutKey of reread) this._evictLayout(layoutKey);
     this._layoutProvider = provider;
     return { moved, reread, unregistered };
+  }
+
+  /**
+   * Let go of what was read of every layout that plots one of these source
+   * arrays, whose coordinates are shown another way from now on (a tissue
+   * turned over): each keeps its registration, and is read again when it is
+   * next shown.
+   *
+   * @param {Iterable<string>} keys - source array keys
+   * @returns {string[]} the layout keys
+   */
+  rereadArrays(keys) {
+    const arrays = new Set(keys);
+    const reread = [...this._layouts.values()].filter(layout => arrays.has(layout.provenance?.key)).map(layout => layout.layoutKey);
+    for (const layoutKey of reread) this._letGoOfRead(layoutKey);
+    return reread;
+  }
+
+  /** Stop the read under way of a layout, and forget what was read of it. @private */
+  _letGoOfRead(layoutKey) {
+    cancel(this.loadingControllers.get(layoutKey) ?? null, 'superseded', 'The array this layout plots was replaced.');
+    this.loadingControllers.delete(layoutKey);
+    this.loadingPromises.delete(layoutKey);
+    this.normalizedLoadingPromises.delete(layoutKey);
+    this.normTransformCache.delete(layoutKey);
+    this._unplacedCounted.delete(layoutKey);
+    this._unplacedNotices.delete(layoutKey);
+    this._evictLayout(layoutKey);
   }
 
   /**
@@ -1006,7 +1032,7 @@ class DimensionManager {
       layout.provenance.columns === null ||
       layout.provenance.columns.join(',') !== columns.join(',')
     ) {
-      throw new TypeError(
+      throw new ContractError('layout-provider-answer',
         'A layout provider must describe exactly the requested reference as a mapping layout.'
       );
     }
@@ -1030,15 +1056,15 @@ class DimensionManager {
     // plots (see data/dataset-mapping.js `layoutEmbeddingRef`); a layout is
     // found by that provenance, never by a bare key.
     if (exact.columns === null) {
-      throw new TypeError(
+      throw new ContractError('layout-reference-columns-missing',
         `The embedding reference to obsm['${exact.key}'] must list the columns it plots.`
       );
     }
     const layoutKey = this.resolveProvenanceLayout(exact.key, exact.columns);
     if (layoutKey === null) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `This dataset cannot plot obsm['${exact.key}'] columns [${exact.columns.join(', ')}].`
-      );
+      ), { code: 'layout-columns-unplottable' });
     }
     return layoutKey;
   }
@@ -1054,7 +1080,7 @@ class DimensionManager {
   findLayoutByProvenance(key, columns) {
     requireNonEmptyString(key, 'Layout provenance key');
     if (!Array.isArray(columns)) {
-      throw new TypeError('Layout provenance columns must be an array.');
+      throw new ContractError('layout-provenance-columns', 'Layout provenance columns must be an array.');
     }
     for (const layout of this._layouts.values()) {
       const provenance = layout.provenance;
@@ -1093,14 +1119,14 @@ class DimensionManager {
 
   /**
    * The dimension the dataset opens on: the one its identity names when that
-   * dimension has a default, else the highest dimension that has one; null
-   * when no representation is enabled (nothing is drawn).
+   * dimension has a default, else the first of `OPENING_DIMENSIONS` that has
+   * one; null when no representation is enabled (nothing is drawn).
+   * @param {ReadonlyMap<number, string>} [defaults] - The default layout of each dimension: those published now, or
+   *   those a mapping is about to publish
    * @returns {number|null}
    */
-  getDefaultDimension() {
-    if (this._defaultLayouts.size === 0) return null;
-    if (this._defaultLayouts.has(this._openingDimension)) return this._openingDimension;
-    return Math.max(...this._defaultLayouts.keys());
+  getDefaultDimension(defaults = this._defaultLayouts) {
+    return [this._openingDimension, ...OPENING_DIMENSIONS].find(dimension => defaults.has(dimension)) ?? null;
   }
 
   /**
@@ -1145,10 +1171,10 @@ class DimensionManager {
     if (layout.path === null) {
       const produce = this._memorySources.get(key);
       if (produce === undefined) {
-        throw new Error(
+        throw Object.assign(new Error(
           `Layout "${key}" has no stored coordinates to load; its positions ` +
           'exist only in memory.'
-        );
+        ), { code: 'layout-in-memory-only' });
       }
       const produced = Promise.resolve().then(() => {
         const positions = produce();
@@ -1157,7 +1183,7 @@ class DimensionManager {
           !(positions instanceof Float32Array) ||
           (this.nCells !== 0 && positions.length !== this.nCells * dim)
         ) {
-          throw new TypeError(
+          throw new ContractError('in-memory-layout-length',
             `In-memory layout "${key}" must produce exactly ${this.nCells * dim} Float32 values.`
           );
         }
@@ -1192,22 +1218,22 @@ class DimensionManager {
 
         // Validate and cache
         if (positions.length % dim !== 0) {
-          throw new Error(
+          throw Object.assign(new Error(
             `Invalid positions length for ${dim}D: ${formatCountOf(positions.length, 'value')} not divisible by ${dim}.`
-          );
+          ), { code: 'positions-length-dimension' });
         }
         const nCells = positions.length / dim;
         if (!Number.isInteger(nCells)) {
-          throw new Error(
+          throw Object.assign(new Error(
             `Invalid positions length for ${dim}D: ${positions.length} produced non-integer cell count (${nCells}).`
-          );
+          ), { code: 'positions-length-dimension' });
         }
         if (this.nCells === 0) {
           this.nCells = nCells;
         } else if (nCells !== this.nCells) {
-          throw new Error(
+          throw Object.assign(new Error(
             `Dimension ${dim}D has ${formatCountOf(nCells, 'cell')}, but expected ${formatCountOf(this.nCells, 'cell')}.`
-          );
+          ), { code: 'positions-cell-count' });
         }
 
         // The reader worker scanned the coordinates: their bounds are known.
@@ -1216,8 +1242,8 @@ class DimensionManager {
         if (Number.isSafeInteger(unplacedCount)) publishUnplacedCount(positions, unplacedCount);
         this.loadedTransformCache.set(key, transform);
         this.positionCache.set(key, positions);
-        if (!this._unplacedTold.has(key)) {
-          this._unplacedTold.add(key);
+        if (!this._unplacedCounted.has(key)) {
+          this._unplacedCounted.add(key);
           this._tellUnplaced(key, unplacedCount, unplacedNames, false);
         }
         if (this.loadingPromises.get(key) === promise) {
@@ -1303,14 +1329,16 @@ class DimensionManager {
    * them (`open-cells-work.js`).
    *
    * @param {string|null} layoutKey
+   * @param {{of?: {kept: Uint32Array|null}|null, signal?: AbortSignal|null}} [options] - `of`: these cells of the file
+   *   by original position (`kept` null: every cell) in place of the open ones, read from the file
    * @returns {Promise<string>} 16 lowercase hexadecimal characters
    */
-  async getCellOrderDigest(layoutKey) {
+  async getCellOrderDigest(layoutKey, { of = null, signal = null } = {}) {
     return useOpenCells(async () => {
       const generation = this._generation;
       if (layoutKey === null) {
         const digest = await loadCellOrderDigest(`${this.baseUrl}${CELL_ORDER_NAMES_ROUTE}`, {
-          candidateAnnDataBinding: this.candidateAnnDataBinding
+          candidateAnnDataBinding: this.candidateAnnDataBinding, of, signal
         });
         this._assertGeneration(generation);
         return digest;
@@ -1319,10 +1347,11 @@ class DimensionManager {
       if (layout.path === null) {
         const positions = await this.getPositions(layout.layoutKey);
         this._assertGeneration(generation);
-        return cellOrderDigest(positions, layout.dimension);
+        return of?.kept == null ? cellOrderDigest(positions, layout.dimension)
+          : cellOrderDigest(rowsPicked(positions, layout.dimension, of.kept), layout.dimension, of.kept);
       }
       const digest = await loadCellOrderDigest(`${this.baseUrl}${layout.path}`, {
-        candidateAnnDataBinding: this.candidateAnnDataBinding
+        candidateAnnDataBinding: this.candidateAnnDataBinding, of, signal
       });
       this._assertGeneration(generation);
       return digest;
@@ -1409,9 +1438,9 @@ class DimensionManager {
       !Number.isSafeInteger(rawByteLength) ||
       rawByteLength !== rawLength * FLOAT32_BYTES
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `${dim}D positions have an invalid Float32 shape or byte length.`
-      );
+      ), { code: 'position-cache-shape' });
     }
   }
 
@@ -1426,7 +1455,7 @@ class DimensionManager {
    */
   _describePositionBuffer(positions) {
     if (!positions || typeof positions !== 'object') {
-      throw new Error('Position cache contains an invalid buffer.');
+      throw Object.assign(new Error('Position cache contains an invalid buffer.'), { code: 'position-cache-buffer' });
     }
 
     const backingBuffer = positions.buffer;
@@ -1440,7 +1469,7 @@ class DimensionManager {
         : positions.byteLength
     );
     if (!Number.isSafeInteger(byteLength) || byteLength < 0) {
-      throw new Error('Position cache contains an invalid byte length.');
+      throw Object.assign(new Error('Position cache contains an invalid byte length.'), { code: 'position-cache-shape' });
     }
     return { identity, bytes: BigInt(byteLength) };
   }
@@ -1613,7 +1642,7 @@ class DimensionManager {
    */
   setResidencyListener(listener) {
     if (listener !== null && (typeof listener !== 'object' || Array.isArray(listener))) {
-      throw new TypeError('A residency listener must be an object or null.');
+      throw new ContractError('residency-listener', 'A residency listener must be an object or null.');
     }
     this._residencyListener = listener;
   }
@@ -1622,25 +1651,32 @@ class DimensionManager {
    * Hear of the cells a layout does not place (`EmbeddingPayload`
    * `unplacedCount`: NaN coordinates, drawn in no view showing it): when it
    * is first loaded in a dataset (`added` false) and when an opening grown
-   * in place adds unplaced cells to it (`added` true, counting those). Null
-   * removes the listener.
+   * in place adds unplaced cells to it (`added` true, counting those). What
+   * was counted before there was a listener is told at once. Null removes
+   * the listener.
    *
    * @param {((notice: {layoutKey: string, label: string, count: number, names: ReadonlyArray<string>, added: boolean}) => void)|null} listener
    */
   setUnplacedCellsListener(listener) {
     if (listener !== null && typeof listener !== 'function') {
-      throw new TypeError('An unplaced-cells listener must be a function or null.');
+      throw new ContractError('unplaced-listener', 'An unplaced-cells listener must be a function or null.');
     }
     this._unplacedListener = listener;
+    if (listener === null) return;
+    const waiting = [...this._unplacedNotices.values()];
+    this._unplacedNotices.clear();
+    for (const notice of waiting) listener(notice);
   }
 
   /** @private */
   _tellUnplaced(layoutKey, count, names, added) {
     if (!Number.isSafeInteger(count) || count < 0 || !Array.isArray(names)) {
-      throw new TypeError(`Layout "${layoutKey}" must state the cells it does not place.`);
+      throw new ContractError('layout-unplaced-cells', `Layout "${layoutKey}" must state the cells it does not place.`);
     }
     if (count === 0) return;
-    this._unplacedListener?.({ layoutKey, label: this.getLayout(layoutKey).label, count, names: Object.freeze([...names]), added });
+    const notice = { layoutKey, label: this.getLayout(layoutKey).label, count, names: Object.freeze([...names]), added };
+    if (this._unplacedListener === null) this._unplacedNotices.set(layoutKey, notice);
+    else this._unplacedListener(notice);
   }
 
   /** @private */
@@ -1661,16 +1697,16 @@ class DimensionManager {
   getViewLayout(viewId) {
     requireViewId(viewId);
     if (!this.viewLayouts.has(viewId)) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `Layout state is not published for view "${viewId}".`
-      );
+      ), { code: 'layout-state-unpublished' });
     }
     const layoutKey = this.viewLayouts.get(viewId);
     if (layoutKey === null) return null;
     if (!this._layouts.has(layoutKey)) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Published layout state for view "${viewId}" is invalid.`
-      );
+      ), { code: 'layout-state-invalid' });
     }
     return layoutKey;
   }
@@ -1695,7 +1731,7 @@ class DimensionManager {
     requireViewId(viewId);
     if (layoutKey === null) {
       if (viewId !== LIVE_VIEW_ID) {
-        throw new RangeError(`Only the live view can show no layout; view "${viewId}" always shows one.`);
+        throw Object.assign(new RangeError(`Only the live view can show no layout; view "${viewId}" always shows one.`), { code: 'layout-none-live-only' });
       }
       this.viewLayouts.set(viewId, null);
       return;
@@ -1741,7 +1777,7 @@ class DimensionManager {
    * Get the normalization transform used for a layout's positions.
    * Centroids, vectors and figure axes apply the same transform.
    * @param {string} layoutKey
-   * @returns {Object|null} Transform object { center: [x,y,z], scale: number } or null if not loaded
+   * @returns {import('./display-transform.js').DisplayTransform|null} Null while the layout is not loaded
    */
   getNormTransform(layoutKey) {
     return this.normTransformCache.get(this.getLayout(layoutKey).layoutKey) || null;
@@ -1773,6 +1809,30 @@ class DimensionManager {
   }
 
   /**
+   * The positions a resident layout has once the cell axis is grown or cut to
+   * `n` cells (`resizeCells`), made ahead of it; nothing of the layout changes.
+   *
+   * @param {string} layoutKey
+   * @param {number} n
+   * @param {{positions: Float32Array}|null} added - As `resizeCells` takes them; null at a cut
+   * @returns {Float32Array}
+   */
+  resizedPositions(layoutKey, n, added) {
+    const from = this.nCells;
+    const dim = this.getLayout(layoutKey).dimension;
+    const positions = this.normalizedPositionCache.get(layoutKey);
+    const next = allocateTypedArray(Float32Array, n * dim, `Layout "${layoutKey}" positions`);
+    next.set(positions.subarray(0, Math.min(from, n) * dim));
+    if (n > from) {
+      if (!(added?.positions instanceof Float32Array) || added.positions.length !== (n - from) * dim) {
+        throw Object.assign(new RangeError(`The cells added to layout "${layoutKey}" must hold ${formatCountOf((n - from) * dim, 'value')}; got ${added?.positions?.length}.`), { code: 'layout-added-cells-length' });
+      }
+      next.set(added.positions, from * dim);
+    }
+    return next;
+  }
+
+  /**
    * The cell axis grown or cut in place (`app/open-cells-resize.js`): open
    * cells `[0, min(nCells, n))` are the same cells before and after. Every
    * resident layout keeps those cells' positions and takes `added`'s for the
@@ -1784,11 +1844,12 @@ class DimensionManager {
    *
    * @param {number} n
    * @param {Map<string, {positions: Float32Array, bounds: {min: number[], max: number[]}|null, unplacedCount: number, unplacedNames: string[]}>} [added]
+   * @param {Map<string, Float32Array>} [made] - Positions made ahead (`resizedPositions`), by layout
    * @returns {Map<string, Float32Array>} The resized positions by layout
    */
-  resizeCells(n, added = new Map()) {
+  resizeCells(n, added = new Map(), made = new Map()) {
     if (!Number.isSafeInteger(n) || n < 1) {
-      throw new TypeError(`A cell axis is resized to a positive count, not ${n}.`);
+      throw new ContractError('cell-axis-resize-count', `A cell axis is resized to a positive count, not ${n}.`);
     }
     const from = this.nCells;
     for (const controller of this.loadingControllers.values()) cancel(controller, 'superseded', 'The open cells were changed.');
@@ -1805,15 +1866,8 @@ class DimensionManager {
         this._evictLayout(layoutKey);
         continue;
       }
-      const next = allocateTypedArray(Float32Array, n * dim, `Layout "${layoutKey}" positions`);
-      next.set(positions.subarray(0, Math.min(from, n) * dim));
-      if (n > from) {
-        if (!(rows.positions instanceof Float32Array) || rows.positions.length !== (n - from) * dim) {
-          throw new RangeError(`The cells added to layout "${layoutKey}" must hold ${formatCountOf((n - from) * dim, 'value')}; got ${rows.positions?.length}.`);
-        }
-        next.set(rows.positions, from * dim);
-        this._tellUnplaced(layoutKey, rows.unplacedCount, rows.unplacedNames, true);
-      }
+      const next = made.get(layoutKey) ?? this.resizedPositions(layoutKey, n, rows);
+      if (n > from) this._tellUnplaced(layoutKey, rows.unplacedCount, rows.unplacedNames, true);
       // Bounds of the placed kept cells (cut) or of both parts (grown),
       // exactly; a part placing no cell (`bounds` null, every kept cell
       // unplaced) adds nothing.
@@ -1833,18 +1887,38 @@ class DimensionManager {
   }
 
   /**
+   * The positions a resident layout has once its cells are in another order
+   * (`reorderCells`), made ahead of it; nothing of the layout changes.
+   *
+   * @param {string} layoutKey
+   * @param {Uint32Array} order
+   * @returns {Float32Array}
+   */
+  reorderedPositions(layoutKey, order) {
+    const dim = this.getLayout(layoutKey).dimension;
+    const positions = this.normalizedPositionCache.get(layoutKey);
+    const next = allocateTypedArray(Float32Array, order.length * dim, `Layout "${layoutKey}" positions`);
+    for (let j = 0; j < order.length; j++) {
+      const from = order[j] * dim;
+      for (let axis = 0; axis < dim; axis++) next[j * dim + axis] = positions[from + axis];
+    }
+    return next;
+  }
+
+  /**
    * The same open cells in another order (`app/open-cells-resize.js`): open
    * cell `j` after is open cell `order[j]` before. Every resident layout's
    * positions move with their cells (the frame does not move); loads under
    * way, which read the earlier order, are let go.
    *
    * @param {Uint32Array} order
+   * @param {Map<string, Float32Array>} [made] - Positions made ahead (`reorderedPositions`), by layout
    * @returns {Map<string, Float32Array>} The reordered positions by layout
    */
-  reorderCells(order) {
+  reorderCells(order, made = new Map()) {
     const n = this.nCells;
     if (!(order instanceof Uint32Array) || order.length !== n) {
-      throw new TypeError(`An order of the ${formatCountOf(n, 'open cell')} names each once.`);
+      throw new ContractError('cell-order-each-once', `An order of the ${formatCountOf(n, 'open cell')} names each once.`);
     }
     for (const controller of this.loadingControllers.values()) cancel(controller, 'superseded', 'The open cells were reordered.');
     this.loadingControllers.clear();
@@ -1855,11 +1929,7 @@ class DimensionManager {
     const reordered = new Map();
     for (const [layoutKey, positions] of [...this.normalizedPositionCache]) {
       const dim = this.getLayout(layoutKey).dimension;
-      const next = allocateTypedArray(Float32Array, n * dim, `Layout "${layoutKey}" positions`);
-      for (let j = 0; j < n; j++) {
-        const from = order[j] * dim;
-        for (let axis = 0; axis < dim; axis++) next[j * dim + axis] = positions[from + axis];
-      }
+      const next = made.get(layoutKey) ?? this.reorderedPositions(layoutKey, order);
       publishPositionBounds(next, dim, readPositionBounds(next, dim));
       this.normalizedPositionCache.set(layoutKey, next);
       this._residencyListener?.onEvict?.(positions);
@@ -1884,7 +1954,8 @@ class DimensionManager {
     this.loadingPromises.clear();
     this.loadingControllers.clear();
     this._layoutPins.clear();
-    this._unplacedTold.clear();
+    this._unplacedCounted.clear();
+    this._unplacedNotices.clear();
     this.nCells = 0;
     this._cellAxisPublished = false;
   }

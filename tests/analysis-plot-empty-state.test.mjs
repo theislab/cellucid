@@ -15,10 +15,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { figureOf, plotlyCalls, plotTypeOf, scatterFigure, scatterPage, valuesPage, categoricalPage, heatmapPage } from './helpers/plot-figures.mjs';
+import { figureOf, plotlyCalls, plotTypeOf, scatterFigure, scatterPage, slotOf, valuesPage, categoricalPage, heatmapPage } from './helpers/plot-figures.mjs';
 
 const ROOT = new URL('../', import.meta.url);
-const SLOT = Object.freeze({ clientWidth: 720, clientHeight: 380 });
+const SLOT = Object.freeze(slotOf(720, 380));
 
 window.Plotly.react = (container, traces, layout) => {
   plotlyCalls.push({ traces, layout });

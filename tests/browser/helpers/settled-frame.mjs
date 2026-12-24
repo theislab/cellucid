@@ -11,7 +11,7 @@
  * suite's expect bound runs out, which reports the last difference. No
  * tolerance either way. Runs in the page (imported from
  * `/tests/browser/helpers/settled-frame.mjs`) and in Node. Developer doc 38
- * (`38_decisions_testing_and_hosted_runners.md`) has the evidence.
+ * (`38_decisions_testing_and_hosted_runners/03_hosted_runners_and_engines.md`) has the evidence.
  *
  * Each side of a comparison is drawn again as the scene it stands for, and
  * no side is kept from before a change (a setting moved away and back, a
@@ -63,7 +63,10 @@ export async function untilSame({ draw, compare, timeout, renderer }) {
   let rounds = 1;
   if (verdict === null) return { verdict, captures, rounds };
   if (rasterizer.kind !== 'software') {
-    throw new Error(`${verdict} (a hardware renderer must draw the same bytes at once; ${rasterizer.reason})`);
+    throw Object.assign(
+      new Error(`${verdict} (a hardware renderer must draw the same bytes at once; ${rasterizer.reason})`),
+      { code: 'hardware-pictures-differ' }
+    );
   }
   let expired = false;
   const expiry = setTimeout(() => { expired = true; }, timeout);

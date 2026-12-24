@@ -44,6 +44,7 @@ Cellucid is split by responsibility:
 | `cellucid-r` | R package writing the same Cellucid-ready AnnData from R | are changing the R writer (`cellucid_prepare()`) or adding R-side docs/tests |
 | `cellucid-annotation` | GitHub repo template for annotation | are changing repo schema/validation/workflows |
 | `cellucid-datasets` | The published demo catalog | are correcting a published generation or its catalog entry |
+| `cellucid-library` | Gene sets, networks, ligand and receptor pairs, cell type models, gene names and positions, orthologs | are adding or correcting reference data |
 | `cellucid-demo-custom-datasets` | Worked example of publishing your own datasets | are changing that guide or its synthetic examples |
 
 If you’re unsure where a bug belongs, open an issue in the repo you’re currently using and include:
@@ -143,9 +144,9 @@ High-level map:
   - `app/main.js`: bootstrap orchestrator
   - `app/state/`: `DataState` + managers (fields/filters/colors/highlights/views); `app/state/domains/`: the state domains (what a step captures and puts back)
   - `app/actions/`: the action catalog and dispatcher: every change a control, an agent or a Python/R host makes is one action (see `app/actions/README.md` before adding a control)
-  - `app/history/`: the action history (trackers, steps, undo/redo, the autosave in this browser, pseudocode/methods/report)
+  - `app/history/`: the histories of a dataset (branches, steps, undo/redo, the autosave in this browser, pseudocode/methods/report)
   - `app/ui/`: UI coordinator + sidebar modules
-  - `app/session/`: `.cellucid-session` files (session format 4: the history)
+  - `app/session/`: `.cellucid-session` files (session format 5: the history)
   - `app/library/`: My datasets and the kept handles of local files
   - `app/ui/modules/figure-export/`: figure export
   - `app/community-annotations/`: GitHub-backed community annotation sync/auth
@@ -159,6 +160,7 @@ High-level map:
 - `cellucid/assets/page/`: the generated page bundle a deployed site loads (`scripts/build-page-bundle.mjs`; never edited)
 - `cellucid/assets/wasm/`: `codecs.wasm`, the zstd, lz4 and c-blosc decoders built from pinned sources by `scripts/build-wasm-codecs.mjs` (never edited), with their licenses; `numerics.wasm` and `numerics64.wasm`, the app's own numeric kernels built from `scripts/wasm-numerics/` by `scripts/build-wasm-numerics.mjs` (never edited)
 - `cellucid/assets/external/plotly.min.js`: Plotly as the app ships it, built from the pinned npm `plotly.js-dist-min` and the patches of `scripts/plotly-patches/` by `scripts/build-plotly.mjs` (never edited)
+- `cellucid/assets/external/liberation-fonts-2.1.5/`: the fonts a figure's PDF holds (Liberation Sans and Serif, regular and bold; SIL Open Font License 1.1, `LICENSE.txt` beside them), the release's own files (never edited)
 - `cellucid/assets/fonts/inter-symbols.woff2`: the Inter face of the characters beyond Latin the interface writes, built from the pinned `inter-ui` release by `scripts/build-font-symbols.mjs` (never edited)
 - `cellucid/assets/css/`: design system (tokens/themes/components)
 
@@ -187,7 +189,7 @@ Follow:
 Rules:
 - no inline styles in `index.html`
 - no raw hex outside token files
-- use semantic tokens + utilities
+- use semantic tokens
 
 Validation scripts:
 
@@ -215,9 +217,10 @@ A comment never holds:
 6. numbers measured on a machine, with the machine, engine or dataset.
 
 Each of these goes, in the same change, to the decision record of the subsystem (the table in
-`assets/js/ARCHITECTURE.md` says which): a decision to "Decisions and why", numbers to
-"Measurements that justify it", an attempt to "Tried and reverted". The record tells the story
-in plain words, with its date and its numbers; it holds no finding, audit or plan id either.
+`assets/js/ARCHITECTURE.md` says which): a decision to "Decisions and why", its rule to "In force"
+where the record opens with that list, numbers to "Measurements that justify it", an attempt to
+"Tried and reverted". The record tells the story in plain words, with its date and its numbers;
+it holds no finding, audit or plan id either.
 Where a constant or a design rests on one, the comment keeps the reason in one clause and names
 the page: `(measured: 24_decisions_graph_edges_at_scale.md)`.
 
@@ -235,7 +238,10 @@ the `about` and `description` fields of JSON fixtures; items 3 to 6 are for revi
 No test reads a product file's text to stand in for what it does: a regex over how a named file
 is written passes while the behaviour breaks and fails when the code is only reworded. Assert the
 behaviour (what a call returns, what a page draws or records); a rule over the whole tree (the
-layer table, the export importers) is a contract of its own. A behaviour of the viewer that needs
+layer table, the export importers) is a contract of its own. A page is asked through its parsed
+tree (`tests/helpers/parsed-page.mjs`), never matched by a regular expression.
+`tests/source-reads-contract.test.mjs` refuses a new read of a named file's text, with no list of
+exceptions. A behaviour of the viewer that needs
 no pixels (what a frame submits to the GL, what it writes to the page, which frames it asks for,
 what it answers) is a contract test on the real viewer in Node (`tests/helpers/viewer-in-node.mjs`),
 with the frames, the clock and the timers in the test's hands. A classic script of the page's head
@@ -245,6 +251,24 @@ with the globals it reads. A CPU mirror of a shader is compared with the shader'
 through its actions and the person's gestures, never through the CSS variables, element
 properties or methods the app's owner keeps; `tests/browser/helpers/state-history.mjs`
 `outsideSteps` says whether a spec left a change the history found made outside it.
+
+A test tells a refusal apart by its code, never by the words of its message: a check that matches a
+phrase breaks when the wording improves and passes when another refusal shares the phrase. A refusal of
+the code's own contracts is a `ContractError` (`assets/js/utils/errors.js`) whose `code` names the rule
+broken, and its test asserts `{ code }`. So is every other failure a test tells apart: an `InternalError`
+(its `code` the invariant), an `AnnDataFormatError` (the rule of the file), and a refusal a person reads,
+which keeps the class its callers catch (a `RangeError`) and carries the rule's `code`. Where the class
+states its rule in a field of its own (`kind`, `reason`, `feature`), the test asserts that field. The
+words a person reads are checked once, by the module that writes them, against the words it exports,
+never a copy. `tests/refusal-codes-contract.test.mjs` refuses a check by a phrase alone, in a browser
+spec too, where the page hands back the `code` beside the words; words checked beside the code, and the
+words of an error the test raises itself, are not such a check. A code is lowercase words joined by
+hyphens that say the rule (`view-name-form`, `cells-not-in-dataset`), not the category, which is its
+`kind` (`app/actions/refusal-codes.js`). A rule
+has one code wherever it is checked: the same test refuses two codes for one sentence. A refusal that
+wraps another (it says the caught error's message and keeps it as its `cause`) says by its code where
+it was refused, not why: its test asserts the cause too, `error.code === 'file-refused' &&
+error.cause?.code === 'file-key-unknown'`, and the same test refuses a check of the wrapping code alone.
 
 **Before and after: a reason told through an incident** (`assets/js/formats/io/byte-source.js`).
 
@@ -297,7 +321,7 @@ all have. Install the exact dependencies once, then run the suites:
 ```bash
 npm ci
 npm run check               # the type check of assets/js: about 12 seconds, 4 when run again
-npm run test:core           # the core contract tests: every layer, about 15 seconds
+npm run test:core           # the core contract tests: every layer, in under a minute
 npm run test:browser:smoke  # the smoke specs: one walk from start to export, each engine
 npm test                    # every web contract in tests/*.test.mjs
 npm run test:browser        # Playwright suites in tests/browser/
@@ -309,12 +333,12 @@ What to run when:
 
 | When | Run | About |
 |---|---|---|
-| After a change, while working | `npm run check`, `npm run test:core`, the contract files and specs of what you changed, then `npm run test:browser:smoke -- --project=chromium` | 15 seconds, then about 6 minutes |
-| Before the change is called done | `npm run test:browser:smoke` (every engine), and `npm run test:browser:smoke:other -- --project=chromium` (the application served the other way: below) | about 20 minutes with one worker, then about 6 |
-| When a piece of work is complete | `npm test` and `npm run test:browser -- --project=chromium` | 2 minutes, then every spec in one engine |
-| Before `main` is pushed | `npm run test:browser` in Firefox and WebKit too | CI runs the same on every push |
-| When a writer or a reader of AnnData has changed | `node scripts/generate-round-trip-cases.mjs --check`, the files `tests/anndata-round-trip*.test.mjs`, and each package's round-trip test (`CELLUCID_ROUND_TRIP_TIER`: `core`, `full` or `heavy`) | `npm run test:core` runs the core cases; those that cross into Python and R need both packages, as CI's `viewers` job has them |
-| When what a timed test times has changed | `CELLUCID_BROWSER_SET=alone npm run test:browser -- --project=chromium`, one engine a run, on a machine running nothing else | the tests that compare a time with a price or a budget: no other run, CI's included, holds them |
+| After a change, while working | `npm run check`, `npm run test:core`, the contract files and specs of what you changed, then `npm run test:browser:smoke -- --project=chromium` | under a minute, then about 8 minutes |
+| Before the change is called done | `npm run test:browser:smoke` (every engine), and `npm run test:browser:smoke:other -- --project=chromium` (the application served the other way: below) | 8 to 11 minutes an engine with one worker, then about 6 |
+| When a piece of work is complete | `npm test` and `npm run test:browser -- --project=chromium` | 2 to 3 minutes on 32 CPUs or more, then every spec in one engine |
+| Before `main` is pushed | `npm run test:browser` in Firefox and WebKit too | CI runs the same on every push, and www.cellucid.com waits for it (["How a commit goes live"](#how-a-commit-goes-live)) |
+| When a writer or a reader of AnnData has changed | `node scripts/generate-round-trip-cases.mjs --check`, the files `tests/anndata-round-trip*.test.mjs`, and each package's round-trip test (`CELLUCID_ROUND_TRIP_TIER`: `core`, `full` or `heavy`) | `npm run test:core` runs the core cases; those that cross into Python and R need both packages, as CI's `viewers` job has them; on the server, `gate.sh --only round-trip` runs every case (about 10 minutes) |
+| When what a timed test times has changed | `CELLUCID_BROWSER_SET=alone npm run test:browser -- --project=chromium`, one engine a run, on a machine running nothing else; on the server, `gate.sh --only prices --engines chromium` | the tests that compare a time with a price: no other run, CI's included, holds them |
 
 A host decides whether Cellucid's pages are cross-origin isolated: it sends
 the isolation headers on every answer, or none, and the app runs either way
@@ -330,7 +354,9 @@ for its own browser to be served one way (`tests/browser/helpers/isolation.mjs`)
 After the specs `tests/browser/compute-determinism-*.spec.mjs` have run in the three
 engines (a test a program or a method's kernel in each configuration, so no
 test's time grows with the lists; each writes its part of the engine's
-record to `test-results-determinism/`), `node scripts/compare-determinism.mjs`
+record to `test-results-determinism/`, removed before the first run since it
+keeps what earlier ones wrote),
+`node scripts/compare-determinism.mjs test-results-determinism/*.json`
 holds them to one result: every kernel program, every example of every
 Compute method's kernel run whole, and the analyses' statistics give the
 same bytes in every configuration and every engine.
@@ -341,15 +367,15 @@ answer first. Both are lists in `scripts/test-suites.mjs`, held to the tree by
 files that run that layer's modules and say the most for their time; the smoke
 specs walk start, open each format, color, filter, select, analyze, undo, save
 and export. A new test joins a short set only when it replaces one there or
-covers a layer or a step that has none. The core tier holds its 15 s with a
-margin of at least 1.5 s, the median of five runs alone with the load written
-down. A file that is the tier's time by itself is split by what its cases
-answer: the cases that answer first stay in core and its exhaustive sweeps run
-in `npm test` (`numerics-programs`, `numerics-programs-sweep`); a sweep over
-every module's text is a rule of `tests/one-implementation-contract.test.mjs`,
-never a core case.
+covers a layer or a step that has none. The core tier holds 20 s on 32 CPUs of
+the development server with a margin of at least 1 s, the median of five runs
+in a job of its own. A file that is the tier's time by itself is split by what
+its cases answer: the cases that answer first stay in core and its exhaustive
+sweeps run in `npm test` (`numerics-programs`, `numerics-programs-sweep`); a
+sweep over every module's text is a rule of
+`tests/one-implementation-contract.test.mjs`, never a core case.
 
-A browser test that compares a time with a price or a budget declares the tag
+A browser test that compares a time with a price declares the tag
 `BROWSER_ALONE_TAG` (`@alone`, in the same file): `test(title, { tag:
 BROWSER_ALONE_TAG }, body)`. A time taken beside other work measures that work
 too, so `playwright.config.mjs` leaves such a test out of every run but
@@ -375,8 +401,10 @@ cell open) and carries the tag `@suo` (`SUO_TAG`; the helper fails a test
 without it); CI's `viewers` job runs those in its part `suo`.
 
 A browser run leaves nothing in the temporary folder: what it writes there,
-WebKit's website data included, is in `cellucid-p<pid>`, removed when it
-ends. The folder of a run killed outright is removed by the next browser run.
+WebKit's website data included, is in a folder of its own, `cellucid-p` and
+five random letters or digits, removed when it ends. The folder of a run killed
+outright is removed by the next browser run of the same computer and container
+(`scripts/lib/run-scratch.mjs`).
 
 ### The type check
 
@@ -397,7 +425,7 @@ A line fails it when it is:
   name declared and never used, a member newer than ES2023 (the `lib` of
   `tsconfig.json`: raise it there, on purpose, to use one);
 - any diagnostic at all in a fully checked folder or module (`FULLY_CHECKED`
-  in the script).
+  in the script), or in a declaration file of `types/`.
 
 Every other diagnostic is typing style in a folder that is not fully checked
 yet: counted in the last line, never a failure. There is no baseline and no
@@ -455,12 +483,14 @@ a worker imports by URL), listed in `WORKER_ENTRIES` of
 `assets/workers/<name>.<first 12 hex digits of its SHA-256>.js`, with a source
 map back to the sources, and writes `assets/workers/scripts.js`, the URL of
 each. That folder is generated only: never edit it, and commit it with the
-sources (GitHub Pages builds nothing). A page served under any name but
-`localhost`, `127.0.0.1` or `[::1]` starts its workers from the bundles; on this
-machine they start from their sources (`assets/js/workers/worker-script.js`),
-so an edited worker module is live on the next reload with nothing built, and
-`http://deployed.localhost:<port>/` opens a local server's tree as a deployed
-site. A new worker is started with `startWorker(<entry>Script(), …)` once its
+sources (GitHub Pages builds nothing). `npm run serve` and the browser tests'
+server mark the page they serve under this machine's own names as the working
+tree's (`scripts/lib/working-tree-page.mjs`); that page runs its sources and
+starts its workers from theirs (`assets/js/workers/worker-script.js`), so an
+edited worker module is live on the next reload with nothing built. Every other
+page runs the bundles: a deployed site, a Python or R package's viewer, and
+`http://deployed.localhost:<port>/`, which opens a local server's tree as a
+deployed site. A new worker is started with `startWorker(<entry>Script(), …)` once its
 entry is in `WORKER_ENTRIES`; `npm test` refuses a worker started any other
 way, and bundles that are not exactly what the sources build
 (`tests/worker-bundles-contract.test.mjs`). Run
@@ -481,11 +511,17 @@ indexes, files downloaded whole, the downloaded parts of files, computed
 results), and stamps each kept thing with a digest of the code that decides
 what it holds; one stamped by other code is removed, never read, and made
 again when it is next needed. A computed result has two stamps: how it is
-laid out (`computed`), and the kernel of the method that made it
+laid out (`computed`), and the code of the method that made it
 (`compute:<method>`, one kind for each method with a kernel, derived from
-the methods the app registers: a change to a kernel, or to the WebAssembly
-binaries it calls, makes that method's results again and no other's). `scripts/kept-code-fingerprints.mjs` names the modules each
-kind's fingerprint covers and why. There is no number to raise and no digest
+the methods the app registers: its kernel, the WebAssembly binaries it
+calls, and what hands it the cells and the library files it reads). An
+analysis's result says its code too (`compute:<analysis>`). A change to that
+code marks that method's results out of date, and no other's: they are shown
+as they were made, and Run again makes them by the code of now.
+`scripts/kept-code-fingerprints.mjs` names the modules each kind's
+fingerprint covers and why. A new module that hands a run its input is
+covered, or is on the contract test's list with the reason it decides no
+number. There is no number to raise and no digest
 to update in a test: change covered code, run the generator, commit the new
 module (`npm test` and `--check` refuse a stale one,
 `tests/kept-code-fingerprints-contract.test.mjs`). Comments and layout do
@@ -501,20 +537,41 @@ block and its hash in the Content-Security-Policy, the visually hidden "About
 Cellucid" text, `robots.txt`, `sitemap.xml`, `404.html`, the reading pages
 (`privacy.html`, `terms.html`, `accessibility.html`), `.well-known/security.txt`,
 `llms.txt` and `site.webmanifest` — is pinned by
-`tests/seo-head-contract.test.mjs`.
+`tests/seo-head-contract.test.mjs`. What Cellucid does is one list, the
+`featureList` of the JSON-LD block: change it there, and
+`generate-web-asset-inventory.mjs` writes it into the hidden text, `llms.txt`
+and `npm/README.md`.
+
+`cellucid.mcpb` is the extension the site offers for Claude Desktop, and `setup.md`
+the page an AI app reads when it is asked to set Cellucid up. They are built files:
+`python scripts/generate_agent_apps.py` in `cellucid-python` writes them, and that
+repository's tests hold them to their source.
 
 `npm test` runs `scripts/run-web-tests.mjs`, which discovers every
 `tests/*.test.mjs` file and runs them under the Node.js test runner — so a new
 contract file is picked up by adding it, with nothing to register. A file that
 hangs is stopped once it has finished no test for 5 minutes and fails naming the
 last test it finished; a slower machine that is still finishing tests never
-fails for its speed. Each file runs in a worker thread of the runner's
-process; a file that starts a child process, changes the working directory,
-the environment or a signal handler, or needs a failed allocation to throw
-imports `tests/helpers/process-of-its-own.mjs` (saying why beside it) and runs
+fails for its speed. The runner runs one file fewer at once than the CPUs it
+may use, at least one (`CELLUCID_TEST_FILES_AT_ONCE` sets another count), and
+no more than fit in the memory it may use: where that is what holds the count
+down it says so (`8 GB of memory allows 7 test files at once, of up to 31`),
+and it refuses to start when the largest file cannot fit alone. Each
+file runs in a worker thread of the runner's process; a file that starts a child process, changes the working directory,
+the environment or a signal handler, reads the process's resident memory, or
+needs a failed allocation to throw imports `tests/helpers/process-of-its-own.mjs` (saying why beside it) and runs
 in a process of its own, in a process group of its own, so an interrupted run
 (Ctrl-C, a canceled CI job) stops every process it started. A test runs a
 synchronous child process with `tests/helpers/sync-child.mjs` `runChild` only.
+The runner starts the longest files first: each run records how long each
+file took, and the memory it held, in `node_modules/.cache/cellucid/test-durations.json`
+(`CELLUCID_TEST_DURATIONS` names another file), and the next starts the files
+it has no time for first, then the rest longest first, so the run does not
+end waiting on a long file that started last. A file whose tests take much
+longer than the others' is split into sibling files over one shared module
+(`history-tree-properties-<k>`, `anndata-in-place-crashes-<k>-of-3`;
+`tests/helpers/test-shares.mjs` shares a body's tests out), which run beside one
+another.
 These are
 the same commands `.github/workflows/test.yml` runs, so a green local run is the
 same check CI applies:
@@ -529,8 +586,8 @@ same check CI applies:
   webkit on Ubuntu, plus webkit on macOS, in the shards the browser job's
   matrix lists (as many as keep each shard within the bounded runner:
   `tests/browser-shard-capacity-contract.test.mjs`). Every engine on every
-  operating system runs nightly and on manual dispatch (**Actions → Web
-  contracts → Run workflow**).
+  operating system runs nightly and on manual dispatch (**Actions → Web app
+  tests → Run workflow**).
 - The control walk (`tests/browser/control-walk-<k>-of-<n>.spec.mjs`, Chromium
   only, minutes a test) runs in a job of its own, a share a job, on the
   operating systems the browser suite runs Chromium on: Playwright shards by
@@ -542,6 +599,15 @@ same check CI applies:
   `CELLUCID_CONTROL_WALK=only npm run test:browser:bounded -- --project=chromium --shard=1/6`.
 - A failed browser job uploads its Playwright screenshots and error context as
   a workflow artifact.
+
+### How a commit goes live
+
+A push puts nothing live. www.cellucid.com takes a commit of `main` once its run
+of "Web app tests" has passed, and one that raised the number of the viewer
+protocol once PyPI has the package that speaks it
+(`.github/workflows/deploy.yml`, `scripts/deploy-decision.mjs`). The button for
+a fix that cannot wait, and how to go back, are in the
+[docs](https://docs.cellucid.com/en/latest/user_guide/web_app/p_developer_docs/03_build_run_and_deployment.html#web-app-goes-live).
 
 ### Running two browser suites at once
 
@@ -565,7 +631,9 @@ but their failures (`tests/browser/helpers/run-results.mjs`), which stay until
 removed by hand. A failed test also names every notification its pages showed
 and their console errors (`tests/browser/helpers/what-pages-said.mjs`); a spec
 that asserts what was said reads the same record (`notificationsShown`,
-`notificationsMark`, `whenNotified`), never a recorder of its own.
+`notificationsMark`, `whenNotified`), never a recorder of its own. An error a
+page passes to the console reaches every listener by its name, message, frames
+and cause, the same words in every engine (`tests/browser/helpers/console-words.mjs`).
 
 A new browser spec must take its origins from `tests/browser/helpers/origins.mjs`
 rather than writing an address down; `tests/browser-test-port-contract.test.mjs`

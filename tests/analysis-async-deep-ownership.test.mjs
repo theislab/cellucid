@@ -4,6 +4,7 @@ import test from 'node:test';
 import { DataLayer } from '../assets/js/app/analysis/data/data-layer.js';
 import { MultiVariableAnalysis } from '../assets/js/app/analysis/stats/multi-variable-analysis.js';
 import { CancellableJob } from '../assets/js/app/jobs/cancellable-job.js';
+import { pagesCompared } from './helpers/held-cells.mjs';
 
 function deferred() {
   let reject;
@@ -45,6 +46,8 @@ function quietJob(title) {
   });
 }
 
+/** A page a correlation is of, as a group of its cells (`analysis/data/page-groups.js`). */
+
 /** A read that stops when its signal aborts, as the data layer's do. */
 function readUntilAborted(signal, reads) {
   reads.push(signal);
@@ -68,7 +71,7 @@ test('a cancelled correlation job stops its reads and the run publishes nothing'
   const run = analysis.correlationAnalysis({
     varX: { type: 'continuous_obs', key: 'x' },
     varY: { type: 'continuous_obs', key: 'y' },
-    pageIds: ['page-A'],
+    pages: pagesCompared('page-A'),
     job,
     isCurrent: () => current,
     registerInvalidationCleanup() {},
@@ -83,7 +86,7 @@ test('a cancelled correlation job stops its reads and the run publishes nothing'
   assert.equal(job.state, 'cancelled');
 });
 
-test('correlation snapshots variable records and page IDs before its first await', async () => {
+test('correlation snapshots variable records and its pages before its first await', async () => {
   const gate = deferred();
   const requests = [];
   const analysis = Object.create(MultiVariableAnalysis.prototype);
@@ -94,7 +97,7 @@ test('correlation snapshots variable records and page IDs before its first await
         const values = request.variableKey === 'color'
           ? ['A', 'B', 'A']
           : [1, 2, 3];
-        return [pageData(request.pageIds[0], values, { name: request.variableKey, kind: 'continuous' })];
+        return [pageData(request.cellGroups.groups[0].id, values, { name: request.variableKey, kind: 'continuous' })];
       });
     },
   };
@@ -112,28 +115,24 @@ test('correlation snapshots variable records and page IDs before its first await
   const varX = { type: 'continuous_obs', key: 'x' };
   const varY = { type: 'continuous_obs', key: 'y' };
   const colorBy = { type: 'categorical_obs', key: 'color' };
-  const pageIds = ['page-original'];
+  const pages = pagesCompared('page-original');
   const run = analysis.correlationAnalysis({
     varX,
     varY,
     colorBy,
-    pageIds,
+    pages,
     method: 'pearson',
   });
 
   varX.key = 'x-mutated';
   varY.key = 'y-mutated';
   colorBy.key = 'color-mutated';
-  pageIds[0] = 'page-mutated';
   gate.resolve();
 
   const [result] = await run;
 
   assert.equal(requests.length, 3);
-  for (const request of requests) {
-    assert.notEqual(request.pageIds, pageIds);
-    assert.deepEqual(request.pageIds, ['page-original']);
-  }
+  for (const request of requests) assert.deepEqual(request.cellGroups.groups.map(page => page.id), ['page-original']);
   assert.equal(result.pageId, 'page-original');
   assert.equal(result.xVariable, 'x');
   assert.equal(result.yVariable, 'y');
@@ -152,7 +151,7 @@ function createDEMembershipProbe(indicesByPage) {
   analysis.dataLayer = {
     resolveExpressionMatrix: () => ({ matrix: 'X', read: null, label: 'Mapped (X)' }),
     // Genes are read for every open cell (no gene sample).
-    geneCellsOf: async () => null,
+    geneCellsOf: async () => null, geneCellsNow: () => null,
     matrixHoldsCounts: () => false,
     expressionTransformOf: () => ({ normalize: false, log1p: false }),
     runValues: async () => ({ transform: { normalize: false, log1p: false }, sizes: null, key: 'raw', record: null }),
@@ -196,8 +195,7 @@ test('DE rejects overlapping explicit memberships before gene expression or work
     failure => failure,
   );
 
-  assert.ok(error instanceof Error);
-  assert.match(error.message, /overlap|overlapping|disjoint/i);
+  assert.equal(error?.code, 'de-groups-share-cells');
   assert.equal(calls.expressionRead, 0);
   assert.equal(calls.computeManager, 0);
 });

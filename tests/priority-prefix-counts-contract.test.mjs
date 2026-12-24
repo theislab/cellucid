@@ -28,17 +28,17 @@ test('a prefix count within its gene and level is read as stored', async () => {
 
 test('a prefix count past its gene\'s values or its level\'s rows refuses the file', async () => {
   const root = await rootWith([4, 0], [2, 1]);
-  await assert.rejects(readPrefixCounts(root, 0, 2, {}, { levelRows: 10, entryCounts: () => 3 }), /counts 4 values of gene 0 .*damaged/);
-  await assert.rejects(readPrefixCounts(root, 0, 2, {}, { levelRows: 3, entryCounts: () => 9 }), /counts 4 values of gene 0 in the first 3 rows/);
-  await assert.rejects(readPrefixCounts(root, 1, 2, {}, { levelRows: 3, entryCounts: () => 9 }), /has no column 1/);
+  await assert.rejects(readPrefixCounts(root, 0, 2, {}, { levelRows: 10, entryCounts: () => 3 }), { code: 'anndata-prefix-counts-past-held' });
+  await assert.rejects(readPrefixCounts(root, 0, 2, {}, { levelRows: 3, entryCounts: () => 9 }), { code: 'anndata-prefix-counts-past-held' });
+  await assert.rejects(readPrefixCounts(root, 1, 2, {}, { levelRows: 3, entryCounts: () => 9 }), { code: 'anndata-prefix-counts-level' });
 });
 
 test('the rows a count read are exactly the gene\'s values below the level', () => {
   // Rows ascending; level 5, count 2: rows 1 and 4 below, the next (7) past it.
   requirePrefixRows(Uint32Array.of(1, 4, 7), 3, 2, 5, 0);
   requirePrefixRows(Uint32Array.of(1, 4), 2, 2, 5, 0);
-  assert.throws(() => requirePrefixRows(Uint32Array.of(1, 6, 7), 3, 2, 5, 3), /gene 3 .*value 2 is at row 6/);
-  assert.throws(() => requirePrefixRows(Uint32Array.of(1, 4, 4.5), 3, 2, 5, 3), /below the level too/);
+  assert.throws(() => requirePrefixRows(Uint32Array.of(1, 6, 7), 3, 2, 5, 3), { code: 'anndata-prefix-counts-rows' });
+  assert.throws(() => requirePrefixRows(Uint32Array.of(1, 4, 4.5), 3, 2, 5, 3), { code: 'anndata-prefix-counts-rows' });
 });
 
 test('a file\'s original positions are its seed\'s order, computed, the stored column\'s first rows the check', async () => {

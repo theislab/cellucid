@@ -1,7 +1,7 @@
 /**
  * GLSL Shader Sources (WebGL2 / GLSL ES 3.0)
  * ==========================================
- * Shaders for instanced edge rendering and grid background.
+ * Shaders for the connectivity edges and the grid background.
  * Point rendering is handled by the high-performance renderer.
  */
 
@@ -10,15 +10,16 @@ import { LINEAR_TEXEL_GLSL } from '../linear-texture.js';
 import { UNPLACED_GLSL } from '../unplaced-positions.js';
 
 // ============================================================================
-// GPU-INSTANCED EDGE SHADER
+// CONNECTIVITY EDGE SHADER
 // ============================================================================
-// One 4-vertex triangle strip per shown edge. A pane's shown edges are
-// gathered on the GPU into one instance record each (both endpoints'
-// positions and the edge's relative strength: EDGE_GATHER_VS_SOURCE below,
-// rendering/connectivity-edge-layer.js), so the vertex shader fetches
-// nothing: no texture reads, no index arithmetic, and no per-instance
-// visibility test (hidden edges are never in the records). Positions come in
-// as attributes on purpose: the same arithmetic on texture-fetched values
+// Four corners, two triangles, per shown edge. A pane's shown edges are
+// gathered on the GPU into draw records (both endpoints' positions and the
+// edge's relative strength: EDGE_GATHER_VS_SOURCE below), each read by the
+// edge's four corners, as four vertices with a copy each or as one instance
+// (rendering/connectivity-edge-layer.js), so the vertex shader fetches
+// nothing: no texture reads, no index arithmetic, and no visibility test
+// (hidden edges are never in the records). Positions come in as attributes on
+// purpose: the same arithmetic on texture-fetched values
 // rasterizes some lines differently on Metal, so the draw keeps its inputs
 // and the gather copies bits. Fog is evaluated per vertex with the shared model
 // (fog-shaders.js): it depends only on distance, which a line's two
@@ -39,7 +40,12 @@ import { UNPLACED_GLSL } from '../unplaced-positions.js';
  *   pixel takes the screen's up);
  * - `lineQuadCorner`: a clip-space position moved by `screenOffset` pixels
  *   on the screen. The offset is scaled by the position's `w`, so after the
- *   perspective divide it is exactly that many pixels at any depth.
+ *   perspective divide it is exactly that many pixels at any depth;
+ * - `lineHalfWidth`: half the drawn width of a line `widthCss` CSS pixels
+ *   wide, at `pixelRatio` drawn pixels a CSS pixel, so a line is as wide on
+ *   a 2× screen as on a 1× one; never under one drawn pixel in all, the
+ *   least the rasterizer covers without dropping parts of the line
+ *   (`drawnLineWidth` is the same width for a figure's vector lines).
  */
 export const LINE_QUAD_GLSL = `
 vec2 lineScreenPoint(vec4 clip, vec2 viewportSize) {
@@ -59,18 +65,35 @@ vec4 lineQuadCorner(vec4 clip, vec2 screenOffset, vec2 viewportSize) {
   corner.xy += offsetNdc * clip.w;
   return corner;
 }
+
+float lineHalfWidth(float widthCss, float pixelRatio) {
+  return max(widthCss * pixelRatio * 0.5, 0.5);
+}
 `;
 
-export const LINE_INSTANCED_VS_SOURCE = `#version 300 es
+/**
+ * The drawn width of a line `widthCss` CSS pixels wide at `pixelRatio` drawn
+ * pixels a CSS pixel: twice `lineHalfWidth` of `LINE_QUAD_GLSL`, so a
+ * figure's vector line is as wide as the quad the screen draws.
+ *
+ * @param {number} widthCss
+ * @param {number} pixelRatio
+ * @returns {number}
+ */
+export function drawnLineWidth(widthCss, pixelRatio) {
+  return 2 * Math.max(widthCss * pixelRatio * 0.5, 0.5);
+}
+
+export const EDGE_LINE_VS_SOURCE = `#version 300 es
 precision highp float;
 
-// Shared quad geometry (4 vertices of one triangle strip)
+// The vertex's corner of the edge's quad
 // x: -1 = source endpoint, +1 = destination endpoint
 // y: -1 = right of the line, +1 = left of it (seen from source to destination)
 // Location 0 explicitly: a draw whose attribute 0 is not an enabled array
 // makes Firefox on desktop OpenGL emulate one per vertex, at real cost.
 layout(location = 0) in vec2 a_quadPos;
-// Per instance: the endpoints (missing axes are 0) and the relative edge
+// The edge's endpoints (missing axes are 0) and its relative
 // strength: its weight divided by the graph's largest, as the reader worker
 // computes it (data/connectivity-edges.js).
 layout(location = 1) in vec3 a_source;
@@ -81,7 +104,9 @@ layout(location = 3) in float a_strength;
 uniform mat4 u_mvpMatrix;
 uniform mat4 u_modelViewMatrix;
 uniform vec2 u_viewportSize;
+// The line's width in CSS pixels, and the drawn pixels a CSS pixel.
 uniform float u_lineWidth;
+uniform float u_pixelRatio;
 
 // Line opacity, thinned by the shared fog model at each endpoint.
 uniform float u_lineAlpha;
@@ -103,10 +128,10 @@ void main() {
   vec4 clipSource = u_mvpMatrix * vec4(a_source, 1.0);
   vec4 clipDestination = u_mvpMatrix * vec4(a_destination, 1.0);
   // The normal of the source-to-destination segment at both ends, so that
-  // a_quadPos.y names the same side of the line at each: the strip's corners
-  // are then (source, -), (source, +), (destination, -), (destination, +),
-  // two triangles that tile the rectangle once (a normal that flips at the
-  // destination folds the strip; developer doc 28, rendering layers).
+  // a_quadPos.y names the same side of the line at each: the corners are then
+  // (source, -), (source, +), (destination, -), (destination, +), two
+  // triangles that tile the rectangle once (a normal that flips at the
+  // destination folds them; developer doc 28, rendering layers).
   vec2 normal = lineScreenNormal(
     lineScreenPoint(clipSource, u_viewportSize),
     lineScreenPoint(clipDestination, u_viewportSize)
@@ -117,7 +142,7 @@ void main() {
   // left of it, seen from the source toward the destination).
   bool atSource = a_quadPos.x < 0.0;
   vec3 myPos = atSource ? a_source : a_destination;
-  float halfWidth = max(u_lineWidth * 0.5, 0.5);
+  float halfWidth = lineHalfWidth(u_lineWidth, u_pixelRatio);
   gl_Position = lineQuadCorner(atSource ? clipSource : clipDestination, normal * a_quadPos.y * halfWidth, u_viewportSize);
 
   // Fog from this endpoint's distance to the eye
@@ -126,11 +151,11 @@ void main() {
 }
 `;
 
-// Transform-feedback gather of the instance records: one point per shown
-// edge, reading its 12-byte selection record (both endpoints' cells and the
-// strength's float32 bits) and writing the 28-byte instance record the draw
-// reads (source xyz, destination xyz, strength). Every word is copied as
-// bits from the pane geometry's position texture (one texel a cell, the
+// Transform-feedback gather of the records the draw reads: one point per
+// shown edge, reading its 12-byte selection record (both endpoints' cells and
+// the strength's float32 bits) and writing its 28-byte draw record (source
+// xyz, destination xyz, strength) as many times as the program captures it:
+// once, or once for each of its four corners. Every word is copied as bits from the pane geometry's position texture (one texel a cell, the
 // published float32 values; missing axes read 0), so the records are exactly
 // what a CPU copy of the positions would write.
 export const EDGE_GATHER_VS_SOURCE = `#version 300 es
@@ -144,18 +169,33 @@ layout(location = 2) in uint a_strengthBits;
 uniform highp sampler2DArray u_positions;
 uniform ivec2 u_positionsShape;
 ${LINEAR_TEXEL_GLSL}
-flat out uvec3 v_source;
-flat out uvec3 v_destination;
-flat out uint v_strength;
+// The draw record's seven words, for each corner.
+flat out uvec4 v_head0;
+flat out uvec3 v_tail0;
+flat out uvec4 v_head1;
+flat out uvec3 v_tail1;
+flat out uvec4 v_head2;
+flat out uvec3 v_tail2;
+flat out uvec4 v_head3;
+flat out uvec3 v_tail3;
 
 uvec3 cellPositionBits(uint cell) {
   return floatBitsToUint(texelFetch(u_positions, linearTexel(int(cell), u_positionsShape), 0).xyz);
 }
 
 void main() {
-  v_source = cellPositionBits(a_sourceCell);
-  v_destination = cellPositionBits(a_destinationCell);
-  v_strength = a_strengthBits;
+  uvec3 source = cellPositionBits(a_sourceCell);
+  uvec3 destination = cellPositionBits(a_destinationCell);
+  uvec4 head = uvec4(source, destination.x);
+  uvec3 tail = uvec3(destination.yz, a_strengthBits);
+  v_head0 = head;
+  v_tail0 = tail;
+  v_head1 = head;
+  v_tail1 = tail;
+  v_head2 = head;
+  v_tail2 = tail;
+  v_head3 = head;
+  v_tail3 = tail;
   gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
   gl_PointSize = 1.0;
 }
@@ -170,11 +210,15 @@ void main() {
 }
 `;
 
-/** The gather's outputs, in record order. */
-export const EDGE_GATHER_VARYINGS = Object.freeze(['v_source', 'v_destination', 'v_strength']);
+/** The gather's outputs in the order they are written, the record of each corner after the last. */
+export const EDGE_GATHER_VARYINGS = Object.freeze([
+  'v_head0', 'v_tail0', 'v_head1', 'v_tail1', 'v_head2', 'v_tail2', 'v_head3', 'v_tail3',
+]);
+/** The outputs that make one whole record: a program that captures only the first of them writes it once. */
+export const EDGE_GATHER_VARYINGS_PER_RECORD = 2;
 
-// Fragment shader for instanced edges
-export const LINE_INSTANCED_FS_SOURCE = `#version 300 es
+// Fragment shader for the connectivity edges
+export const EDGE_LINE_FS_SOURCE = `#version 300 es
 precision mediump float;
 
 in float v_alpha;

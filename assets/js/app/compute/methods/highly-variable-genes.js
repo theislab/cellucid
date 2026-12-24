@@ -14,13 +14,13 @@
 
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
 import { formatCountOf } from '../../../utils/format-units.js';
-import { HIGHLY_VARIABLE_GENES_KERNEL } from '../kernels/highly-variable-genes.js';
+import { targetSumOf } from '../kernels/facts/cell-totals.js';
 import {
   AUTOMATIC_FLAVOR, CUTOFF_OPTIONS, HVG_FLAVORS, HVG_FLAVOR_IDS, USUAL_GENES, flavorOf, flavorRow, orderOf, statisticsWritten,
 } from '../../../numerics/programs/hvg-flavors.js';
-import { cellsWords, defineMethod, normalizedWords, pythonLiteral, targetSumArgument } from './define-method.js';
+import { cellsWords, defineMethod, matrixWords, pythonLiteral } from './define-method.js';
 import { matrixCode } from './lines.js';
-import { MATRIX_OPTION, formReadsCounts, nonFiniteSentence, ruledOutWithoutCounts } from './shared.js';
+import { ESTIMATED_COUNTS_SENTENCE, ESTIMATED_RECORDED, MATRIX_OPTION, TOTALS_REFUSALS, askedWords, featureNoun, formReadsCounts, loggedValuesCode, loggedWords, nonFiniteSentence, ruledOutWithoutCounts } from './shared.js';
 
 /** The cells a gene is in before it is a candidate: Best Practices' `filter_genes(min_cells=20)`. */
 const USUAL_MIN_CELLS = 20;
@@ -42,7 +42,7 @@ const FLAVOR_SAID = Object.freeze({
     cite: [{ text: 'Lause, J., Berens, P. & Kobak, D. Analytic Pearson residuals for normalization of single-cell RNA-seq UMI data. Genome Biol. 22, 258 (2021).', doi: '10.1186/s13059-021-02451-7' }],
   },
   seurat_v3: {
-    label: 'seurat_v3', words: 'seurat_v3', said: 'seurat_v3 normalised variance', by: 'seurat_v3', reference: { package: 'scanpy', function: 'pp.highly_variable_genes' },
+    label: 'seurat_v3', words: 'seurat_v3', said: 'seurat_v3 normalized variance', by: 'seurat_v3', reference: { package: 'scanpy', function: 'pp.highly_variable_genes' },
     cite: [
       { text: 'Stuart, T. et al. Comprehensive integration of single-cell data. Cell 177, 1888-1902 (2019).', doi: '10.1016/j.cell.2019.05.031' },
       { text: 'Cleveland, W. S. Robust locally weighted regression and smoothing scatterplots. J. Am. Stat. Assoc. 74, 829-836 (1979).', doi: '10.1080/01621459.1979.10481038' },
@@ -98,6 +98,12 @@ const reads = key => (params, context) => flavorMeant(params, context).options.i
 /** A selection by cut-offs: a flavour that selects by them, with no number of genes. */
 const byCutoffs = (params, context) => params.n_top_genes === null && flavorMeant(params, context).cutoffs;
 
+/**
+ * Whether a resolved recipe is of a flavour that reads log1p values back, on values known not to be logged: it names
+ * neither the total of normalised counts nor the base of a log1p (`kernels/highly-variable-genes.js` `resolve`).
+ */
+const notLogged = params => flavorRow(params.flavor).log1pBack && targetSumOf(params) === undefined && params.log_base === undefined;
+
 /** Whether a recipe writes a statistic (by its role). */
 const writes = role => params => statisticsWritten(flavorMeant(params).id, params.batch_key !== null).includes(role);
 
@@ -123,11 +129,10 @@ function writtenWhen(role) {
 /** A statistic the flavours write: a var column of numbers, written when its flavour's row says. */
 const statisticOutput = role => ({ role, structure: 'var.numbers', final: true, when: writes(role), writtenWhen: writtenWhen(role) });
 
-
 /** seurat's number of bins of the mean: the option of a flavour that bins by width. */
 const BINS_ENTRY = {
   key: 'n_bins', kind: 'number', integer: true, min: 1, label: 'Bins of the mean', default: 20, advanced: true, scanpy: 'n_bins', when: reads('n_bins'),
-  help: 'seurat normalises a gene\'s dispersion within the genes of a similar mean, in this many bins of equal width; cell_ranger bins by percentiles and does not read it.',
+  help: 'seurat normalizes a gene\'s dispersion within the genes of a similar mean, in this many bins of equal width; cell_ranger bins by percentiles and does not read it.',
 };
 
 /** The options of the flavours that model counts. */
@@ -162,12 +167,12 @@ const CUTOFF_ENTRIES = [
   },
   {
     key: 'min_disp', kind: 'number', label: 'Least dispersion', default: 0.5, scanpy: 'min_disp', when: byCutoffs,
-    help: 'Selecting by cut-offs, a gene\'s dispersion normalised among genes of a similar mean must be above this: how far it varies beyond its peers.',
+    help: 'Selecting by cut-offs, a gene\'s dispersion normalized among genes of a similar mean must be above this: how far it varies beyond its peers.',
   },
   {
     key: 'max_disp', kind: 'number', nullable: true, label: 'Most dispersion', default: null, scanpy: 'max_disp', when: byCutoffs,
     defaultText: 'None',
-    help: 'Selecting by cut-offs, a gene\'s normalised dispersion must be below this. Left blank, there is no upper cut-off.',
+    help: 'Selecting by cut-offs, a gene\'s normalized dispersion must be below this. Left blank, there is no upper cut-off.',
   },
 ];
 for (const key of [...HVG_FLAVOR_IDS.flatMap(id => HVG_FLAVORS[id].options), ...CUTOFF_OPTIONS]) {
@@ -183,8 +188,59 @@ for (const role of HVG_FLAVOR_IDS.flatMap(id => [...HVG_FLAVORS[id].writes, ...H
 /** The arguments of a scanpy line for the options given (`entries`) that a recipe holds a value of. */
 const argumentsOf = (entries, params) => entries.filter(entry => params[entry.key] !== null && params[entry.key] !== undefined).map(entry => `${entry.scanpy}=${pythonLiteral(params[entry.key])}`);
 
+/** The keys each output is written under, scanpy's names of its columns. */
+const KEYS = Object.freeze({
+  highly_variable: 'highly_variable',
+  means: 'means',
+  dispersions: 'dispersions',
+  dispersions_norm: 'dispersions_norm',
+  variances: 'variances',
+  variances_norm: 'variances_norm',
+  residual_variances: 'residual_variances',
+  highly_variable_rank: 'highly_variable_rank',
+  binomial_deviance: 'binomial_deviance',
+  nbatches: 'highly_variable_nbatches',
+  intersection: 'highly_variable_intersection',
+  record: 'hvg',
+});
+
+/** The matrix a line names: the object's `X`, or its layer. */
+const matrixOf = (data, layerName) => (layerName === null ? `${data}.X` : `${data}.layers[${pythonLiteral(layerName)}]`);
+
+/**
+ * The lines of a scanpy flavour, the genes in fewer than `min_cells` cells
+ * left out first: scanpy's `filter_genes` before its call, on a copy of the
+ * genes kept (`filter_genes` on the object would drop the others' rows),
+ * then every column the call wrote put back at the genes' places, a gene
+ * left out with no statistic (False, 0 or NaN by the column's type). With no
+ * `min_cells`, the call alone.
+ *
+ * @param {Readonly<import('../../../numerics/programs/hvg-flavors.js').HvgFlavor>} row - The recipe's flavour
+ * @param {Object} params - The recipe
+ * @param {{data: string, layerName: string|null, batched: boolean, call: (data: string) => string}} at - The object
+ *   the lines compute on, its layer, whether batches were given, the call on an object
+ * @returns {string[]}
+ */
+function filteredCallCode(row, params, { data, layerName, batched, call }) {
+  const least = params.min_cells;
+  if (!(least > 0)) return [call(data)];
+  const keys = [KEYS.highly_variable, ...statisticsWritten(row.id, batched).map(role => KEYS[role])];
+  return [
+    `# Least cells of a gene (${least}): scanpy's filter_genes before the selection, on a copy; a gene left out has no statistics`,
+    `kept = sc.pp.filter_genes(${matrixOf(data, layerName)}, min_cells=${least})[0]`,
+    `filtered = ${data}[:, kept].copy()`,
+    call('filtered'),
+    `${data}.uns[${pythonLiteral(KEYS.record)}] = filtered.uns[${pythonLiteral(KEYS.record)}]`,
+    `for key in [${keys.map(pythonLiteral).join(', ')}]:`,
+    `    column = np.full(${data}.n_vars, np.nan) if filtered.var[key].dtype.kind == "f" else np.zeros(${data}.n_vars, filtered.var[key].dtype)`,
+    '    column[kept] = filtered.var[key].to_numpy()',
+    `    ${data}.var[key] = column`,
+  ];
+}
+
 export const HIGHLY_VARIABLE_GENES = defineMethod({
   id: 'highly-variable-genes',
+  version: 2,
   family: 'prepare',
   scanpy: 'pp.highly_variable_genes',
   // A recipe names the flavour it resolved (never Automatic): what it stands for is that flavour's.
@@ -200,7 +256,7 @@ export const HIGHLY_VARIABLE_GENES = defineMethod({
         { value: AUTOMATIC_FLAVOR, label: 'Automatic' },
         ...HVG_FLAVOR_IDS.map(id => ({ value: id, label: FLAVOR_SAID[id].label, ...(HVG_FLAVORS[id].needsCounts ? { unusable: ruledOutWithoutCounts } : {}) })),
       ],
-      help: 'How a gene\'s variation is measured. Automatic: the binomial deviance of the counts (Single-cell Best Practices), or seurat\'s dispersion on a matrix that holds no counts or when cut-offs select. Pearson residuals and seurat_v3 model the counts too; seurat and cell_ranger read normalised values.',
+      help: 'How a gene\'s variation is measured. Automatic: the binomial deviance of the counts (Single-cell Best Practices), or seurat\'s dispersion on a matrix that holds no counts or when cut-offs select. Pearson residuals and seurat_v3 model the counts too; seurat and cell_ranger read normalized values: of a matrix that is not counts, seurat takes the values for log1p ones and reads them back, as scanpy does, unless they are known not to be logged, and cell_ranger reads them as stored. On blood, marrow, heart, pancreas and fetal organs, Pearson residuals with 2,000 genes, then Scale each gene in PCA, separated cell types a little better than the defaults; on the brain, worse.',
     },
     {
       key: 'n_top_genes', kind: 'number', integer: true, min: 1, nullable: true, label: 'Genes', default: USUAL_GENES, scanpy: 'n_top_genes',
@@ -210,7 +266,7 @@ export const HIGHLY_VARIABLE_GENES = defineMethod({
     },
     {
       key: 'min_cells', kind: 'number', integer: true, min: 0, label: 'Least cells of a gene', default: USUAL_MIN_CELLS, advanced: true, scanpy: null,
-      help: 'A gene with counts in fewer cells is not selected, as Single-cell Best Practices filters genes before it selects; its statistics are still written. 0 lets every gene in.',
+      help: 'A gene with counts in fewer cells is left out before the selection, as scanpy\'s filter_genes before its call and as Single-cell Best Practices orders them: the others are modeled, binned and ranked among themselves, and a gene left out has no statistics. 0 lets every gene in.',
     },
     {
       key: 'batch_key', kind: 'labeling', automatic: 'none', label: 'Batches', default: null, advanced: true, scanpy: 'batch_key',
@@ -235,31 +291,22 @@ export const HIGHLY_VARIABLE_GENES = defineMethod({
     { role: 'intersection', structure: 'var.flags', final: true, when: writes('intersection'), writtenWhen: writtenWhen('intersection') },
     { role: 'record', structure: 'uns.record', final: true },
   ],
-  name: {
-    form: 'set',
-    keys: {
-      highly_variable: 'highly_variable',
-      means: 'means',
-      dispersions: 'dispersions',
-      dispersions_norm: 'dispersions_norm',
-      variances: 'variances',
-      variances_norm: 'variances_norm',
-      residual_variances: 'residual_variances',
-      highly_variable_rank: 'highly_variable_rank',
-      binomial_deviance: 'binomial_deviance',
-      nbatches: 'highly_variable_nbatches',
-      intersection: 'highly_variable_intersection',
-      record: 'hvg',
-    },
-  },
-  kernel: HIGHLY_VARIABLE_GENES_KERNEL,
+  name: { form: 'set', keys: KEYS },
   refusals: {
+    ...TOTALS_REFUSALS,
+    'no-candidate': ({ genes, batches }) => (batches === 0
+      ? 'A gene is ranked by how its values vary between cells, and no batch here holds two: choose more cells (Cells).'
+      : `None of the ${formatCountOf(genes, 'gene')} can be ranked: each is in fewer of these cells than asked (Least cells of a gene), holds a value that is not finite, or varies no more and no less than the genes of its mean. Choose another matrix or flavor, or ask for fewer cells.`),
+    'no-gene-passes': ({ candidates }) => `None of the ${formatCountOf(candidates, 'gene')} is within the cut-offs, so no gene would be selected: widen them (Least mean, Most mean, Least dispersion), or ask for a number of genes instead.`,
+    'genes-alike': ({ candidates, asked }) => `All ${formatCountOf(candidates, 'gene')} rank the same, so the ${asked} asked for would be the first the file holds: choose another matrix, or cells whose values differ (Cells).`,
     'needs-counts': ({ flavor }) => `The ${flavor} flavor models counts, and this matrix holds values that are not counts: choose ${WITHOUT_COUNTS.join(' or ')}, or a matrix of counts.`,
+    'log1p-overflow': ({ genes }) => `The seurat flavor takes values that are not counts for log1p values and reads them back through expm1, as scanpy does, and ${formatCountOf(genes, 'gene')} of this matrix ${genes === 1 ? 'holds' : 'hold'} a value too large to be one: choose cell_ranger, which reads the values as stored, or a matrix of counts or of log1p values.`,
   },
   recorded: {
     target_sum: 'Normalized to',
     totals: 'Cell totals',
-    log_base: 'Base of the stored log1p',
+    log_base: 'Base of the log1p read back',
+    ...ESTIMATED_RECORDED,
   },
   summary: [
     { key: 'genes', label: 'Genes', type: 'integer' },
@@ -269,7 +316,9 @@ export const HIGHLY_VARIABLE_GENES = defineMethod({
     { key: 'tied', label: 'Tied at the cut and left out', type: 'integer' },
     { key: 'cells', label: 'Cells', type: 'integer' },
     { key: 'counts', label: 'Read counts', type: 'boolean' },
+    { key: 'estimated', label: 'Estimated counts', type: 'boolean', when: params => params.estimated === true && flavorRow(params.flavor).needsCounts },
     { key: 'non_finite', label: 'Values left out', type: 'integer' },
+    { key: 'negative', label: 'Values below 0', type: 'integer', when: params => params.log_base !== undefined },
     // With no batch key every cell is one batch: of a single cell it is left out too.
     { key: 'batches', label: 'Batches', type: 'integer' },
     { key: 'batches_left_out', label: 'Batches left out', type: 'integer' },
@@ -283,15 +332,18 @@ export const HIGHLY_VARIABLE_GENES = defineMethod({
     return { flag: 'highly_variable', by: order.map(key => key.by), order: order.map(key => (key.descending ? 'descending' : 'ascending')) };
   },
   notes: summary => [
-    summary.batches === 0 ? 'No batch holds two cells, and a variance needs two: no gene is selected.' : null,
-    summary.batches > 0 && summary.asked > 0 && summary.selected < summary.asked
+    summary.asked > 0 && summary.selected < summary.asked
       ? `Only ${formatCountOf(summary.candidates, 'gene')} ${summary.candidates === 1 ? 'is a candidate' : 'are candidates'} (in enough cells), fewer than the ${summary.asked} asked: every one is selected.`
       : null,
     summary.tied > 0 ? `${formatCountOf(summary.tied, 'gene')} tied with the last gene selected ${summary.tied === 1 ? 'is' : 'are'} left out: the genes first in the file are taken.` : null,
-    summary.batches > 0 && summary.batches_left_out > 0 ? `${formatCountOf(summary.batches_left_out, 'batch', 'batches')} of a single cell ${summary.batches_left_out === 1 ? 'is' : 'are'} left out: a variance needs two cells.` : null,
+    summary.batches_left_out > 0 ? `${formatCountOf(summary.batches_left_out, 'batch', 'batches')} of a single cell ${summary.batches_left_out === 1 ? 'is' : 'are'} left out: a variance needs two cells.` : null,
     summary.cells_no_batch > 0 ? `${formatCountOf(summary.cells_no_batch, 'cell')} with no batch ${summary.cells_no_batch === 1 ? 'is' : 'are'} in no batch's selection.` : null,
     summary.merged_bins > 0 ? `cell_ranger merged ${summary.merged_bins} of its percentile bins: many genes share a mean in these cells.` : null,
-    summary.counts === false ? 'The matrix holds values that are not counts: the statistics are of its values as stored.' : null,
+    summary.estimated === true ? ESTIMATED_COUNTS_SENTENCE : null,
+    // Only values read back say how many are below 0.
+    summary.counts === false && summary.negative === undefined ? 'The matrix holds values that are not counts: the statistics are of its values as stored.' : null,
+    summary.negative === 0 ? 'The matrix was read as log1p values, taken back through expm1 as scanpy\'s seurat does: if it holds others, choose cell_ranger, which reads them as stored, or a matrix of counts.' : null,
+    summary.negative > 0 ? `${formatCountOf(summary.negative, 'value')} of the matrix ${summary.negative === 1 ? 'is' : 'are'} below 0, which the log1p of a count never is, and scanpy's seurat takes every value back through expm1 all the same: choose cell_ranger, which reads the values as stored, or a matrix of counts or of log1p values.` : null,
     summary.non_finite > 0 ? nonFiniteSentence(summary.non_finite) : null,
   ].filter(sentence => sentence !== null),
   diagnostics: [
@@ -316,49 +368,63 @@ export const HIGHLY_VARIABLE_GENES = defineMethod({
   ],
   describe: params => `Genes by ${flavorWords(params.flavor)}`,
   sentence: (params, outcome, quote = PLAIN_QUOTE) => {
-    const made = typeof outcome?.selected === 'number' ? ` ${formatCountOf(outcome.selected, 'gene')}` : ' genes';
-    // A flavour that reads normalised values says the total they are normalized to, as its scanpy lines do.
-    const values = params.target_sum === undefined ? '' : ` of values ${normalizedWords(params.target_sum)} · log1p`;
-    return `Selected${made} by ${flavorSentence(params.flavor)}${values}${cellsWords(params.cells, quote)}`;
+    const ran = typeof outcome?.selected === 'number';
+    const made = ran ? ` ${formatCountOf(outcome.selected, featureNoun(params))}${askedWords(outcome.selected, params.n_top_genes)}` : ` ${featureNoun(params)}s`;
+    // A flavour that reads normalised values says the total they are normalized to, as its scanpy lines do; one that
+    // reads log1p values back, that a run read them as they are.
+    const values = targetSumOf(params) !== undefined ? loggedWords(params) : ran && notLogged(params) ? ' of values not logged, as stored' : '';
+    const by = typeof params.batch_key === 'string' ? `, by ${quote.bare(params.batch_key)}` : '';
+    const cells = cellsWords(params.cells, quote);
+    return `Selected${made} by ${flavorSentence(params.flavor)}${values}${matrixWords(params.matrix, quote)}${by}${by === '' || cells === '' ? '' : ','}${cells}`;
   },
   // The lines of the recipe's flavour (a recipe never names Automatic): scry's R call for the deviance, else scanpy's
-  // function with the options the flavour reads, the cut-offs when they select, and the normalisation before it.
+  // function with the options the flavour reads, the cut-offs when they select, and the normalisation before it; the
+  // genes in fewer cells than Least cells of a gene left out before the call.
   code: (params, read = {}) => {
     const row = flavorRow(params.flavor);
     const { reference } = FLAVOR_SAID[row.id];
-    const { before, data, rows, layer } = matrixCode(params, read);
+    const { before, data, rows, layer, layerName } = matrixCode(params, read);
     const batch = read.batches?.key ?? params.batch_key;
     if (reference.package === 'scry') {
+      const least = params.min_cells;
+      const genes = least > 0 ? `sce[Matrix::rowSums(counts(sce) > 0) >= ${least}, ]` : 'sce';
+      const batchArgument = batch === null ? '' : `, batch = sce[[${pythonLiteral(batch)}]]`;
       return [
         `# R (Bioconductor scry): scanpy has no deviance selection. sce: ${rows}, its counts${layer.length === 0 ? '' : ` (${layer[0]})`} in the assay counts`,
-        `scry::${reference.function}(sce, assay = "counts", fam = "binomial", nkeep = ${params.n_top_genes}${batch === null ? '' : `, batch = sce[[${pythonLiteral(batch)}]]`})`,
+        ...(least > 0 ? [`# Least cells of a gene (${least}): the genes in fewer cells are left out before the selection`] : []),
+        `selected <- scry::${reference.function}(${genes}, assay = "counts", fam = "binomial", nkeep = ${params.n_top_genes}${batchArgument})`,
       ].join('\n');
     }
     const args = [
-      data, `flavor=${pythonLiteral(row.id)}`, ...(params.n_top_genes === null ? [] : [`n_top_genes=${params.n_top_genes}`]),
+      `flavor=${pythonLiteral(row.id)}`, ...(params.n_top_genes === null ? [] : [`n_top_genes=${params.n_top_genes}`]),
       ...argumentsOf(FLAVOR_ENTRIES.filter(entry => row.options.includes(entry.key)), params),
       ...(params.n_top_genes === null ? argumentsOf(CUTOFF_ENTRIES, params) : []),
       ...(batch === null ? [] : [`batch_key=${pythonLiteral(batch)}`]),
       ...layer,
     ];
-    // scanpy's dispersion flavours read log-normalised values (seurat takes them back through expm1), of the matrix read.
-    const normalised = params.target_sum === undefined ? []
-      : [`sc.pp.normalize_total(${[data, ...targetSumArgument(params.target_sum), ...layer].join(', ')})`, `sc.pp.log1p(${[data, ...layer].join(', ')})`];
-    return [...before, ...normalised, `sc.${reference.function}(${args.join(', ')})`].join('\n');
+    const call = on => `sc.${reference.function}(${[on, ...args].join(', ')})`;
+    // scanpy's dispersion flavours read log-normalised values (seurat takes them back through expm1), of the matrix read:
+    // values a run read as not logged are logged before the call.
+    const normalised = targetSumOf(params) !== undefined ? loggedValuesCode(params, data, layer)
+      : notLogged(params) ? [`sc.pp.log1p(${[data, ...layer].join(', ')})`] : [];
+    // The base scanpy reads the values back from is the object's record of its log1p, natural when it names none.
+    const base = params.log_base === undefined || params.log_base === null ? [] : [`${data}.uns["log1p"] = {"base": ${pythonLiteral(params.log_base)}}`];
+    return [...before, ...normalised, ...base, ...filteredCallCode(row, params, { data, layerName, batched: batch !== null, call })].join('\n');
   },
   // What each flavour's row cites, of the recipes of that flavour.
   cite: HVG_FLAVOR_IDS.flatMap(id => FLAVOR_SAID[id].cite.map(entry => ({ ...entry, when: params => params.flavor === id }))),
   differsFromReference: [
     'Exactly the number of genes asked is selected, in every batch too, ties going to the gene first in the file, where scanpy takes every gene tied with the last.',
-    'A gene in fewer cells than Least cells of a gene (20) is not selected, as Single-cell Best Practices filters genes first; its statistics are still written.',
+    'Least cells of a gene (20 by default) is scanpy\'s filter_genes(min_cells) before the selection, as Single-cell Best Practices orders them, which neither scanpy\'s function nor scry\'s has an argument for: every flavor selects among the genes left, Pearson residuals and the deviance of each cell\'s total over those genes, and a gene left out has no statistics.',
+    'Least cells of a gene counts the cells whose value is not 0, and a batch of seurat and cell_ranger reads the genes with such a cell in it, where scanpy counts the cells above 0 for both: they are the same on counts and on log1p values, and differ on a matrix with values below 0 (scaled or centered).',
     'The default is the binomial deviance of the counts (scry\'s devianceFeatureSelection), which scanpy does not have.',
-    'seurat reads the counts normalised to the Expression values target directly, not expm1 of float32 log values.',
+    'seurat reads the counts normalized to the Expression values target directly, not expm1 of float32 log values; a matrix that is not counts it takes for log1p values and reads back through expm1, as scanpy does, and it is refused where scanpy fails, when a value read back passes the largest float32.',
+    'Values known not to be logged (the matrix\'s own first values show it, or the data mapping reads them as stored where it would take them for log1p) seurat reads as stored, and selects the genes of the same values logged, where scanpy takes them through expm1 all the same.',
     'cell_ranger merges percentile bins that share an edge, where scanpy fails with "Bin edges must be unique".',
     'seurat_v3\'s loess is fitted directly at every gene (dloess\'s direct surface), not interpolated on a k-d tree, which can move genes at the cut.',
-    'Pearson residuals clip each batch at the square root of its own cells, where scanpy reuses the first batch\'s, and a cell with no counts has residual 0.',
+    'Pearson residuals clip each batch at the square root of its own cells, where scanpy reuses the first batch\'s, and a cell with no counts in the genes left has residual 0, where scanpy\'s is no number.',
     'A batch of a single cell is left out, where scanpy\'s variance of it is no number; with no batch of two cells, no gene is selected.',
-    'Read as stored, a value of the matrix that is not a number is left out of its gene\'s numbers and counted, where scanpy\'s statistics of the gene become no number.',
-    'Where scanpy\'s rank leaves a gene unplaced, the median of its full places orders it.',
+    'Of a matrix that is not counts, a value that is not a number is left out of its gene\'s numbers and counted, where scanpy\'s statistics of the gene become no number.',
     'A file that already stores any key of the set gets the whole set numbered (highly_variable_2).',
     'The result is the same in every browser and on any number of cores.',
   ],

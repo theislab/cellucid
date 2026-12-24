@@ -4,10 +4,31 @@
    ========================================================================= */
 
 /* Set by scripts while the page is used: the smallest an analysis window's
-   content may be made (analysis/ui/components/modal.js), on that content.
+   content may be made (analysis/ui/components/modal.js), on that content, and
+   the splits a person gave it (`SPLITS` there), each on its pane.
    Each is read by the element it is set on, so none inherits: a write
    restyles that element and nothing under it (the rule and its reason:
    base/_global.css). */
+@property --analysis-modal-column-width {
+  syntax: "*";
+  inherits: false;
+}
+@property --analysis-modal-footer-height {
+  syntax: "*";
+  inherits: false;
+}
+@property --analysis-modal-options-width {
+  syntax: "*";
+  inherits: false;
+}
+@property --analysis-modal-stats-height {
+  syntax: "*";
+  inherits: false;
+}
+@property --analysis-modal-stats-width {
+  syntax: "*";
+  inherits: false;
+}
 @property --modal-min-height {
   syntax: "*";
   inherits: false;
@@ -19,7 +40,7 @@
 
 .app-dialog.license-dialog {
   width: min(600px, calc(100vw - 2 * var(--space-4)));
-  max-height: min(80dvh, calc(100dvh - 2 * var(--space-4)));
+  max-height: min(80dvh, calc(100dvh - var(--space-4) - var(--dialog-foot-room)));
 }
 
 .license-body {
@@ -59,21 +80,18 @@
 
 @media (max-width: 640px) {
   .app-dialog.license-dialog {
-    max-height: calc(100dvh - 2 * var(--space-4));
+    max-height: calc(100dvh - var(--space-4) - var(--dialog-foot-room));
   }
 }
 
 /* =========================================================================
    Dialog chrome
-   One header band, title and close glyph for every dialog: license,
-   confirm, figure export, the analysis windows and the community annotation
-   dialogs. The title reads like a sidebar panel title. The welcome card is
-   the one exception: its header is the logo.
+   One header band, title and close glyph for every dialog and for the
+   expanded analysis view. The title reads like a sidebar panel title. The
+   start's window is the one exception: its header is the logo.
    ========================================================================= */
 
 .app-dialog-header,
-.confirm-dialog-header,
-.community-annotation-modal-header,
 .analysis-modal-header {
   padding: var(--control-dialog-header-padding-y) var(--control-dialog-header-padding-x);
   background: var(--color-surface-secondary);
@@ -81,8 +99,6 @@
 }
 
 .app-dialog-header h2,
-.confirm-dialog-title,
-.community-annotation-modal-title,
 .analysis-modal-title {
   margin: 0;
   font-size: var(--type-title);
@@ -122,10 +138,8 @@
    Keyboard Shortcuts Section
    ========================================================================= */
 
-.shortcuts-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0-5);
+.shortcut-item + .shortcut-item {
+  margin-top: var(--space-0-5);
 }
 
 /* What a shortcut does reads first, flush left, and its keys sit flush right,
@@ -222,22 +236,30 @@
   backdrop-filter: blur(10px) saturate(1.15);
 }
 
+/* Opened to see more, the view takes the window less a margin, where the page
+   behind shows and a click closes it. A size a person gave it, on it as an
+   inline style (`modal.js`), stays, cut to a smaller window. */
 .analysis-modal-content {
   position: relative;
-  width: 66vw;
-  max-width: 860px;
+  width: calc(100vw - 2 * var(--space-6));
+  max-width: calc(100vw - 16px);
   /* The minimums are the content's (set when the view opens: the plot's and
      the options' least widths, the header's, plot's and footer's least
      heights); they never exceed the viewport, so a short or narrow window
      still shows the header and its close button. */
   min-width: min(var(--modal-min-width, 0px), calc(100vw - 16px));
-  height: 66vh;
+  height: calc(100dvh - 2 * var(--space-6));
+  max-height: calc(100dvh - 16px);
   min-height: min(var(--modal-min-height, 0px), calc(100dvh - 16px));
   /* Same card as every other dialog. */
   border-radius: var(--radius-none);
   background: var(--color-surface-elevated);
   border: var(--border-default);
   box-shadow: var(--shadow-lg);
+  /* The same base text as the sidebar and its floating panels: what inherits
+     its size (a quiet action such as Copy genes) speaks at the panel's size,
+     not the browser's 16 px. */
+  font-size: var(--type-control);
   /* Flexbox for main layout - more predictable than grid for resizing */
   display: flex;
   flex-direction: column;
@@ -262,6 +284,24 @@
   touch-action: none;
 }
 
+/* The header between its title and its close button, as high as the header:
+   empty, and where the line of the messages stands over a view that leaves no
+   room beside it (ui/components/beside-dialog.js). */
+.analysis-modal-header-room {
+  flex: 1;
+  align-self: stretch;
+  margin-block: calc(-1 * var(--control-dialog-header-padding-y));
+}
+
+/* What is said of the result shown, the line of its panel, while there is something to say. */
+.analysis-modal-status {
+  padding: var(--space-2) var(--control-dialog-header-padding-x) 0;
+}
+
+.analysis-modal-status:not(:has(> :not([hidden]))) {
+  display: none;
+}
+
 .analysis-modal-content.resizing,
 .analysis-modal-content.resizing * {
   transition: none;
@@ -273,7 +313,8 @@
   display: flex;
   flex-direction: row;
   flex: 1;
-  min-height: 200px;
+  /* The plot's least height and the padding around it (`modal.js` `MIN_SIZES`). */
+  min-height: calc(200px + 2 * var(--space-3));
   overflow: clip;
   background: var(--color-surface-elevated);
   position: relative;
@@ -303,9 +344,7 @@
    ========================================================================= */
 
 .analysis-modal-options {
-  /* The column's width, which a drag of its splitter and a remembered size set (`modal.js`). */
-  --analysis-modal-options-width: 230px;
-  width: var(--analysis-modal-options-width);
+  width: var(--analysis-modal-options-width, 230px);
   min-width: 200px;
   max-width: 400px;
   display: flex;
@@ -362,25 +401,24 @@
 
 .analysis-modal-content[data-options="none"] .analysis-options-title-text,
 .analysis-modal-content[data-options="none"] .analysis-options-content,
-.analysis-modal-content[data-options="none"] .analysis-modal-resizer-vertical,
+.analysis-modal-content[data-options="none"] .analysis-modal-resizer-options,
 .analysis-modal-content[data-options="none"] > .analysis-modal-resizer-intersection,
 .analysis-modal-content[data-stats="none"] .analysis-modal-stats-panel,
 .analysis-modal-content[data-annotations="none"] .analysis-modal-annotations-panel,
 .analysis-modal-content:is([data-stats="none"], [data-annotations="none"]) .analysis-modal-footer-area > .analysis-modal-resizer,
 .analysis-modal-content[data-stats="none"][data-annotations="none"] .analysis-modal-footer-area,
-.analysis-modal-content[data-stats="none"][data-annotations="none"] > .analysis-modal-resizer-horizontal,
+.analysis-modal-content[data-stats="none"][data-annotations="none"] > .analysis-modal-resizer-statistics,
 .analysis-modal-content[data-stats="none"][data-annotations="none"] > .analysis-modal-resizer-intersection {
   display: none;
 }
 
-/* The pane left alone in the footer takes its width, whatever split a drag or a remembered size gave it. */
+/* The pane left alone takes the statistics' room, whatever split they were given. */
 .analysis-modal-content[data-annotations="none"] .analysis-modal-stats-panel {
-  flex: 1 1 auto !important;
-  width: auto !important;
+  flex: 1;
 }
 
 .analysis-modal-content[data-stats="none"] .analysis-modal-annotations-panel {
-  border-left: none;
+  border: none;
 }
 
 .analysis-options-title-text {
@@ -402,33 +440,100 @@
   flex: 0 0 auto;
 }
 
+/* The buttons share what the caption leaves of the pane's width, each as wide as the others. */
 .analysis-options-export-toolbar {
+  min-width: 0;
   margin-top: 0;
 }
 
 .analysis-options-export-toolbar .btn {
+  width: 2.75rem;
+  flex: 0 1 auto;
+  min-width: 0;
+  padding-inline: 0;
+}
+
+/* A button or a few, and after them the line that says what a press did. The line has its room while it is empty, so
+   nothing moves when it speaks. */
+.press-answer-row {
+  width: 100%;
+  min-height: var(--control-compact-height);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.press-answer-row > .btn {
   flex: 0 0 auto;
 }
 
+/* It has the font of its words, which are fitted to its room (`press-answer.js`). */
+.press-answer {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--font-sans);
+  font-size: var(--type-hint);
+}
+
+.press-answer > .status-line-row {
+  margin: 0;
+}
+
+/* The size a plot's file is saved at, one line under the buttons: the two sides share the room the units and
+   the resolution leave. */
+.plot-file-size {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-weight: var(--font-weight-regular);
+  font-size: var(--type-control);
+}
+
+.plot-file-size > input.obs-select {
+  flex: 1 1 0;
+  min-width: 0;
+  text-align: right;
+}
+
+.plot-file-size > select.obs-select {
+  flex: 0 0 auto;
+  width: auto;
+}
+
+.analysis-modal-content[data-options="none"] .plot-file-size {
+  width: 230px;
+}
+
 /* The option fields are the shared .control-block fields (label, select,
-   slider row, checkbox): spaced by their own top margin. */
+   slider row, checkbox): spaced by their own top margin, the first by the
+   padding. */
 .analysis-options-content {
   flex: 1;
-  padding: 0 var(--control-box-padding-x) var(--control-box-padding-y);
+  padding: var(--control-box-padding-y) var(--control-box-padding-x);
+}
+
+/* What is written on a plot: a name a row, the two ends of an axis beside each other under its name. */
+.plot-names > .disclosure-content:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: var(--control-row-gap);
+}
+
+.plot-names .control-block:not(.plot-axis-end) {
+  grid-column: 1 / -1;
 }
 
 /* =========================================================================
    Analysis Modal - Resizable Grid Layout
    ========================================================================= */
 
-/* Footer area with two panels */
+/* The statistics under the plot: the summary, and the statistical analysis
+   beside it, in three tenths of the view. */
 .analysis-modal-footer-area {
-  /* Flex container for horizontal layout - stats | resizer | annotations */
   display: flex;
   flex-direction: row;
-  /* The footer's height, which a drag of its splitter and a remembered size set (`modal.js`). */
-  --analysis-modal-footer-height: 200px;
-  height: var(--analysis-modal-footer-height);
+  height: var(--analysis-modal-footer-height, 30%);
   min-height: 200px;
   max-height: 50%;
   flex-shrink: 0;
@@ -438,16 +543,16 @@
   position: relative;
 }
 
-/* Stats panel (left side of footer) */
+/* The summary */
 .analysis-modal-stats-panel {
-  flex: 1;
+  flex: 0 0 var(--analysis-modal-stats-width, calc(50% - 4px));
   min-width: 200px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 
-/* Annotations panel (right side of footer) */
+/* The statistical analysis */
 .analysis-modal-annotations-panel {
   flex: 1;
   min-width: 200px;
@@ -455,6 +560,46 @@
   flex-direction: column;
   overflow: hidden;
   border-left: var(--border-width-1) solid var(--color-border-light);
+}
+
+/* The statistics beside the plot (`modal.js` `statisticsBeside`): in a view
+   wide enough they take a column of its whole height, and the plot keeps its
+   height. The summary is as high as it needs, up to half, over the statistical
+   analysis, which has the rest. */
+.analysis-modal-content[data-statistics-beside] {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto auto;
+}
+
+.analysis-modal-content[data-statistics-beside] > .analysis-modal-header {
+  grid-column: 1 / -1;
+}
+
+.analysis-modal-content[data-statistics-beside] > .analysis-modal-footer-area {
+  display: grid;
+  grid-template: var(--analysis-modal-stats-height, fit-content(50%)) auto minmax(0, 1fr) / 100%;
+  width: var(--analysis-modal-column-width, clamp(420px, 28vw, 640px));
+  min-width: 280px;
+  max-width: 50vw;
+  height: auto;
+  max-height: none;
+  border-top: none;
+  border-left: var(--border-width-1) solid var(--color-border-light);
+}
+
+/* A pane left alone has the column. */
+.analysis-modal-content[data-statistics-beside]:is([data-stats="none"], [data-annotations="none"]) > .analysis-modal-footer-area {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.analysis-modal-content[data-statistics-beside] .analysis-modal-annotations-panel {
+  border-left: none;
+  border-top: var(--border-width-1) solid var(--color-border-light);
+}
+
+/* The corner is where two splitters cross, and these two do not. */
+.analysis-modal-content[data-statistics-beside] > .analysis-modal-resizer-intersection {
+  display: none;
 }
 
 /* Panel titles */
@@ -468,18 +613,21 @@
   flex-shrink: 0;
 }
 
-/* Stats content area */
-.analysis-stats-content {
-  flex: 1;
-  overflow-y: auto;
-  padding: 0;
-}
-
-/* Annotations content area */
+/* What the two panes hold: the facts of the result, and its tables. */
+.analysis-stats-content,
 .analysis-annotations-content {
   flex: 1;
   overflow-y: auto;
   padding: var(--control-box-padding-y) var(--control-box-padding-x);
+}
+
+/* A line of text is no longer than one reads with ease; a table has the pane's width. */
+:is(.analysis-stats-content, .analysis-annotations-content) :is(p, .fact-list) {
+  max-width: 80ch;
+}
+
+.analysis-stats-content > .fact-list + .btn {
+  margin-top: var(--control-row-gap);
 }
 
 /* Internal panel resizer elements */
@@ -500,13 +648,19 @@
   background: color-mix(in srgb, var(--color-info) 20%, transparent);
 }
 
-.analysis-modal-resizer-vertical {
+/* A splitter stands between panes beside each other and lies between one above the other. */
+.analysis-modal-resizer[aria-orientation="vertical"] {
   width: 8px;
   cursor: col-resize;
 }
 
-/* Vertical resizer grip dots */
-.analysis-modal-resizer-vertical::before {
+.analysis-modal-resizer[aria-orientation="horizontal"] {
+  height: 8px;
+  cursor: row-resize;
+}
+
+/* Its grip: dots along it. */
+.analysis-modal-resizer::before {
   content: '';
   position: absolute;
   top: 50%;
@@ -520,36 +674,12 @@
   opacity: var(--opacity-60);
 }
 
-.analysis-modal-resizer-vertical:hover::before {
-  opacity: 1;
-  background-image: radial-gradient(circle, var(--color-text-secondary) 1px, transparent 1px);
-}
-
-/* Horizontal resizer - full width bar between body and footer */
-.analysis-modal-resizer-horizontal {
-  height: 8px;
-  cursor: row-resize;
-  flex-shrink: 0;
-  position: relative;
-  z-index: 5;
-}
-
-/* Horizontal resizer grip dots */
-.analysis-modal-resizer-horizontal::before {
-  content: '';
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
+.analysis-modal-resizer[aria-orientation="horizontal"]::before {
   width: 24px;
   height: 4px;
-  background-image: radial-gradient(circle, var(--color-text-tertiary) 1px, transparent 1px);
-  background-size: 4px 4px;
-  background-position: center;
-  opacity: var(--opacity-60);
 }
 
-.analysis-modal-resizer-horizontal:hover::before {
+.analysis-modal-resizer:hover::before {
   opacity: 1;
   background-image: radial-gradient(circle, var(--color-text-secondary) 1px, transparent 1px);
 }
@@ -757,7 +887,7 @@
   .analysis-modal-plot-section {
     flex: 1;
     min-width: unset;
-    min-height: 200px;
+    min-height: calc(200px + 2 * var(--space-3));
     border-bottom: var(--border-width-1) solid var(--color-border-light);
   }
 
@@ -779,8 +909,7 @@
 
   .analysis-modal-stats-panel,
   .analysis-modal-annotations-panel {
-    width: auto !important;
-    flex: 0 0 auto !important;
+    flex: 0 0 auto;
     min-width: unset;
     min-height: 100px;
   }
@@ -790,20 +919,21 @@
     border-top: var(--border-width-1) solid var(--color-border-light);
   }
 
-  .analysis-modal-resizer-vertical,
+  .analysis-modal-resizer-options,
+  .analysis-modal-resizer-summary,
   .analysis-modal-resizer-intersection {
     display: none;
   }
 
   /* The touch grip on the split. */
-  .analysis-modal-resizer-horizontal {
+  .analysis-modal-resizer.analysis-modal-resizer-statistics {
     height: 24px;
     touch-action: none;
     background: var(--color-surface-secondary);
     border-top: var(--border-width-1) solid var(--color-border-light);
   }
 
-  .analysis-modal-resizer-horizontal::before {
+  .analysis-modal-resizer.analysis-modal-resizer-statistics::before {
     width: var(--space-9);
     height: var(--space-1);
     border-radius: var(--radius-full);
@@ -822,9 +952,24 @@
    header band and close glyph are the shared dialog chrome above.
    ========================================================================= */
 
+/* What every dialog leaves free under it: a gap, one compact control in its
+   border, and a gap, so the line that stands for the notification cards (and
+   for an agent's question) always has a room beside the dialog
+   (ui/components/beside-dialog.js). The expanded analysis view, which a
+   person sizes and which fills a phone's screen, gives it a place in its
+   header instead (`.analysis-modal-header-room`). */
+:root {
+  --dialog-foot-room: calc(
+    max(var(--control-compact-height), var(--control-target-min))
+    + 2 * (var(--space-0-5) + var(--border-width-1) + var(--space-1))
+  );
+}
+
 .app-dialog {
   width: min(480px, calc(100vw - 2 * var(--space-4)));
-  max-height: calc(100dvh - 2 * var(--space-4));
+  /* Centered between a gap at the window's top and the room at its foot. */
+  inset-block: var(--space-4) var(--dialog-foot-room);
+  max-height: calc(100dvh - var(--space-4) - var(--dialog-foot-room));
   padding: 0;
   overflow: auto;
   border: var(--border-default);
@@ -839,11 +984,54 @@
   background: var(--color-surface-overlay);
 }
 
+/* The room beside the topmost dialog's card where what is kept above dialogs
+   stands (ui/components/beside-dialog.js), set on that element with the side
+   it is on (`data-beside-dialog`: right, left, below, above the card or in
+   its header, or over, a window's foot with room for none): insets from the viewport's edges and
+   the room's size. `data-line-alone`: only its line fits; `data-opened`: the
+   person has it open over the dialog; `data-folded`: an item in the line. The
+   notification stack and the agents' question cards each stand in it in
+   their own way. */
+@property --beside-dialog-left {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --beside-dialog-top {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --beside-dialog-right {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --beside-dialog-bottom {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --beside-dialog-width {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --beside-dialog-height {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 /* A dialog drawn as a layer over the whole screen with its own card centered
-   in it (the welcome card, the community annotation dialogs): a press on the
+   in it (the start's window, the community annotation dialogs): a press on the
    layer around the card is a press on the backdrop, and what is kept above
-   dialogs (the notification cards) sits beside the card, where a short
-   screen can put it under the card. */
+   dialogs (the notification cards) stands beside the card. */
 .dialog-layer {
   position: fixed;
   inset: 0;
@@ -853,6 +1041,7 @@
   max-height: none;
   margin: 0;
   padding: var(--space-5);
+  padding-bottom: max(var(--space-5), var(--dialog-foot-room));
   border: 0;
   background: transparent;
   color: inherit;
@@ -869,9 +1058,12 @@
   background: var(--color-surface-overlay);
 }
 
+/* The header, and the actions a dialog ends with, stay in place while what is
+   between them scrolls. */
 .app-dialog-header {
   position: sticky;
   top: 0;
+  z-index: var(--z-raised);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -891,10 +1083,27 @@
   margin: 0;
 }
 
+/* A dialog's actions stand at its end, the one that commits last. */
 .app-dialog-actions {
   display: flex;
   flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--control-row-gap);
+}
+
+/* The band over what scrolls under it takes the room around the actions. */
+.app-dialog-body > .app-dialog-actions:last-child {
+  position: sticky;
+  bottom: 0;
+  z-index: var(--z-raised);
+  margin-block: calc(-1 * var(--control-block-gap)) calc(-1 * var(--control-dialog-padding));
+  padding-block: var(--control-block-gap) var(--control-dialog-padding);
+  background: var(--color-surface-elevated);
+}
+
+/* A label is one line: a third choice goes to a second row before one wraps. */
+.app-dialog-actions .btn {
+  white-space: nowrap;
 }
 
 .app-dialog-body a {
@@ -904,13 +1113,6 @@
 }
 
 /* Cite Cellucid */
-.cite-placeholder {
-  padding: var(--control-box-padding-y) var(--control-box-padding-x);
-  border: var(--border-width-1) solid color-mix(in srgb, var(--color-warning) 35%, var(--color-border-default));
-  background: var(--color-warning-soft);
-  font-size: var(--type-label);
-}
-
 .cite-reference {
   padding: var(--control-box-padding-y) var(--control-box-padding-x);
   background: var(--color-surface-secondary);
@@ -1012,6 +1214,13 @@
   display: flex;
   align-items: center;
   gap: var(--space-1);
+  min-width: 0;
+}
+
+/* A title may hold a name of the data, which has no space to break at. */
+.app-dialog-title-row h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .share-item .share-badge-preview {
@@ -1039,7 +1248,221 @@
   display: block;
 }
 
-/* Group categories (group-categories-dialog.js): one row per category, a group box each. */
+/* Add facts from a table (from-table-dialog.js): one row per category, a column per fact; its head and names stay in sight. */
+.app-dialog.from-table-dialog {
+  width: min(760px, calc(100vw - 2 * var(--space-4)));
+}
+
+.from-table-ways,
+.from-table-match,
+.from-table-given,
+.from-table-name {
+  display: flex;
+  align-items: center;
+  gap: var(--control-row-gap);
+  min-width: 0;
+}
+
+.from-table-ways > .btn {
+  flex: none;
+}
+
+.from-table-ways > textarea.obs-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--control-height);
+  min-height: 0;
+  resize: none;
+}
+
+.from-table-given {
+  flex: 1 1 auto;
+}
+
+.from-table-given > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.from-table-match > .obs-select {
+  flex: 0 1 200px;
+  min-width: 0;
+}
+
+.from-table-is,
+.from-table-found {
+  flex: none;
+  margin: 0;
+  color: var(--color-text-secondary);
+}
+
+.from-table-found.is-wrong,
+.from-table-note.is-wrong {
+  color: var(--color-danger-text);
+}
+
+.from-table-match > .btn {
+  margin-left: auto;
+}
+
+.from-table-rows {
+  max-height: min(50dvh, 420px);
+  overflow: auto;
+  border: var(--border-default);
+}
+
+.from-table-rows > .from-table-match {
+  padding: var(--space-2);
+}
+
+.from-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  vertical-align: top;
+  background: var(--color-surface-elevated);
+}
+
+.from-table :is(thead, tbody) th:first-child {
+  position: sticky;
+  left: 0;
+  background: var(--color-surface-elevated);
+}
+
+.from-table thead th:first-child {
+  z-index: 2;
+}
+
+.from-table [data-column] {
+  width: 200px;
+  min-width: 200px;
+}
+
+/* As wide as its columns, and no wider, and a line a value, as in the file. */
+.data-table.from-table {
+  width: auto;
+  white-space: nowrap;
+}
+
+.from-table .obs-select {
+  width: 100%;
+  min-width: 0;
+}
+
+/* Of a table with a row for each cell, a row a column: its name, what it holds, its cells, its values. */
+.data-table.from-table.is-of-cells {
+  width: 100%;
+}
+
+.from-table.is-of-cells td:last-child {
+  width: 100%;
+}
+
+.from-table.is-of-cells .from-table-note {
+  max-width: none;
+}
+
+.from-table.is-of-cells .from-table-kind {
+  width: 124px;
+}
+
+/* The box of a column's name is as wide as the name, and its column with it. */
+.from-table .from-table-name > .obs-select {
+  flex: 1 1 auto;
+  width: auto;
+  max-width: 300px;
+}
+
+.from-table-category {
+  display: inline-block;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.from-table-category.is-unnamed {
+  color: var(--color-text-tertiary);
+  font-style: italic;
+}
+
+.from-table-spelled[aria-pressed="false"],
+.from-table .is-lost {
+  text-decoration: line-through;
+}
+
+.from-table-note {
+  max-width: 300px;
+  min-height: 1lh;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-secondary);
+  font-size: var(--type-readout);
+  font-weight: var(--font-weight-regular);
+}
+
+.from-table .is-off {
+  color: var(--color-text-tertiary);
+}
+
+.from-table-notes > p {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-secondary);
+  font-size: var(--type-readout);
+}
+
+/* Group categories (group-categories-dialog.js): one row per category, a group box each.
+   Cut into ranges (cut-field-dialog.js): one row per range, its cells and a label box each.
+   Order categories (order-categories-dialog.js): one row per category, moved by its grip, or their names as text. */
+.order-categories-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.order-categories-row {
+  display: flex;
+  align-items: center;
+  gap: var(--control-row-gap);
+  border: var(--border-width-1) solid transparent;
+}
+
+.order-categories-row.dragging {
+  opacity: var(--opacity-70);
+}
+
+.order-categories-row.drag-over {
+  border-color: var(--color-border-focus);
+  background: color-mix(in srgb, var(--color-interactive-primary) 8%, var(--color-surface-elevated));
+}
+
+.order-categories-cells {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--type-readout);
+  color: var(--color-text-tertiary);
+}
+
+.order-categories-text {
+  width: 100%;
+  resize: vertical;
+  white-space: pre;
+}
+
+.order-categories-rows {
+  display: flex;
+  flex-direction: column;
+  max-height: min(50dvh, 360px);
+  overflow-y: auto;
+}
+
 .group-categories-rows {
   display: flex;
   flex-direction: column;
@@ -1052,22 +1475,34 @@
 .group-categories-setting {
   display: flex;
   align-items: center;
-  gap: var(--control-row-gap);
-}
-
-.group-categories-swatch {
-  flex: none;
-  width: 10px;
-  height: 10px;
-  border: var(--border-default);
+  gap: var(--space-2);
 }
 
 .group-categories-category {
-  flex: 1 1 45%;
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* The ranges of a cut in three columns, so the label boxes stand in one line whatever the counts before them. */
+.cut-field-rows {
+  display: grid;
+  grid-template-columns: minmax(0, 45fr) auto minmax(0, 55fr);
+  align-items: center;
+}
+
+.cut-field-row {
+  display: contents;
+}
+
+.cut-field-row > .order-categories-cells {
+  text-align: right;
+}
+
+.cut-field-row > .obs-select {
+  min-width: 0;
 }
 
 /* A category with no name, shown as (empty) or (blank): quiet, as in the legend. */
@@ -1076,7 +1511,13 @@
   font-style: italic;
 }
 
-.group-categories-row > .obs-select,
+/* Boxes under each other begin at the same place, whatever stands before them:
+   half the row in the rows, after labels of one width in the settings. */
+.group-categories-row > .obs-select {
+  flex: 0 0 50%;
+  min-width: 0;
+}
+
 .group-categories-setting > .obs-select {
   flex: 1 1 55%;
   min-width: 0;
@@ -1084,6 +1525,8 @@
 
 .group-categories-setting > label {
   flex: none;
+  min-width: 7em;
+  margin: 0;
 }
 
 .group-categories-source,

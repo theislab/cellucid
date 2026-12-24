@@ -53,8 +53,10 @@ import {
   savedSessionFor,
   serveDemoFile,
   serveOneDatasetRemote,
+  startUrl,
 } from './helpers/dataset-loading.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
+import { dismissWelcome, publishSite, visitSite } from './helpers/welcome.mjs';
 import { TEST_COMMIT, answerLastCommit } from './helpers/github-api.mjs';
 
 /* ------------------------------------------------------------------ *
@@ -70,7 +72,26 @@ test('a file chosen while the startup dataset loads replaces it', async ({
   await releaseAndDrain(page, held);
   await expectSettledOn(page, H5AD);
   await expectNeverPublished(page, START.name);
-  await expectAnnouncedOnce(page, /Opened .+: 120 cells/);
+  await expectNoFailureAnnounced(page);
+  expect(productErrors).toEqual([]);
+});
+
+test('a file opens while the samples\' host has not answered; once it has, they are listed as their catalog names them', async ({
+  page,
+}) => {
+  const productErrors = await observePage(page);
+  await publishSite(page);
+  const held = await holdRequests(page, /\/fixtures\/catalog\/datasets\.json/);
+  await visitSite(page);
+  await dismissWelcome(page);
+  await expect.poll(() => held.started).toBeGreaterThan(0);
+  await chooseFiles(page.locator('#user-data-file-input'), H5AD_PATH);
+  await expect(page.locator('#dataset-name')).toHaveText(H5AD.name);
+  const sample = page.locator(`#dataset-select option[value="${TRAJECTORY.select}"]`);
+  await expect(sample).toHaveCount(0);
+  await releaseAndDrain(page, held);
+  await expect(sample).toContainText(TRAJECTORY.name);
+  await expectSettledOn(page, H5AD);
   await expectNoFailureAnnounced(page);
   expect(productErrors).toEqual([]);
 });
@@ -119,7 +140,7 @@ test('a session chosen while the startup dataset loads is applied once it has lo
     // The session waits, visibly, for the dataset it will be applied to.
     await expect(
       second.locator('#notification-center .notification').filter({
-        hasText: 'Waiting for the dataset to finish loading',
+        hasText: /Load the session.*Queued/,
       }),
     ).toHaveCount(1);
     await releaseAndDrain(second, held);
@@ -146,8 +167,8 @@ test('a benchmark run while the startup dataset loads replaces it', async ({
   await expect
     .poll(() => page.evaluate(() => window._cellucidState.pointCount))
     .toBe(1000);
-  // Synthetic points replace the runtime; no dataset is selected for them.
-  await expect(page.locator('#dataset-select')).toHaveValue(NONE.select);
+  // Synthetic points replace the runtime; they are no choice of the menu.
+  await expect(page.locator('#dataset-select')).toHaveValue(UNLISTED_OPTION);
   await expect(page.locator('html')).toHaveAttribute(
     'data-startup-phase',
     'ready',
@@ -174,33 +195,38 @@ test('a one-dataset server connected while the startup dataset loads replaces it
   await releaseAndDrain(page, held);
   await expectSettledOn(page, remote);
   await expectNeverPublished(page, START.name);
-  await expectAnnouncedOnce(page, new RegExp(`Opened ${TRAJECTORY.name}`));
   await expectNoFailureAnnounced(page);
   expect(productErrors).toEqual([]);
 });
 
-test('a one-dataset GitHub repository connected while the startup dataset loads replaces it', async ({
-  page,
-}) => {
+/** A GitHub repository whose catalog holds `target` alone, at `ONE_REPOSITORY`. */
+const ONE_REPOSITORY = 'cellucid-tests/one/catalog';
+async function serveOneDatasetRepository(page, target) {
   const rawPrefix =
     'https://raw.githubusercontent.com/cellucid-tests/one/HEAD/catalog/';
   await page.route(`${rawPrefix}datasets.json`, route =>
     jsonResponse(route, {
       schema: 2,
-      default: TRAJECTORY.id,
-      datasets: [{ id: TRAJECTORY.id, path: `${TRAJECTORY.id}.zarr.zip` }],
+      default: target.id,
+      datasets: [{ id: target.id, path: `${target.id}.zarr.zip` }],
     }));
   // Listed at the catalog's ref; opened at the commit that last wrote it, as
   // GitHub's API names it.
-  await serveDemoFile(page, `${rawPrefix}${TRAJECTORY.id}.zarr.zip`, TRAJECTORY);
+  await serveDemoFile(page, `${rawPrefix}${target.id}.zarr.zip`, target);
   await answerLastCommit(page, { owner: 'cellucid-tests', repo: 'one' });
   await serveDemoFile(
     page,
-    `https://raw.githubusercontent.com/cellucid-tests/one/${TEST_COMMIT}/catalog/${TRAJECTORY.id}.zarr.zip`,
-    TRAJECTORY,
+    `https://raw.githubusercontent.com/cellucid-tests/one/${TEST_COMMIT}/catalog/${target.id}.zarr.zip`,
+    target,
   );
+}
+
+test('a one-dataset GitHub repository connected while the startup dataset loads replaces it', async ({
+  page,
+}) => {
+  await serveOneDatasetRepository(page, TRAJECTORY);
   const { held, productErrors } = await openWithHeldStart(page);
-  await page.locator('#data-address').fill('cellucid-tests/one/catalog');
+  await page.locator('#data-address').fill(ONE_REPOSITORY);
   await page.locator('#data-address-open-btn').click();
   const github = { ...TRAJECTORY, select: UNLISTED_OPTION };
   await expectSettledOn(page, github);
@@ -292,7 +318,7 @@ test('a sample chosen while the benchmark prepares replaces it', async ({
   expect(productErrors).toEqual([]);
 });
 
-test('a server that answers after a newer choice keeps its dataset in the catalog', async ({
+test('a server that answers after a newer choice is not opened, and says nothing', async ({
   page,
 }) => {
   let releaseCatalog = () => {};
@@ -313,21 +339,45 @@ test('a server that answers after a newer choice keeps its dataset in the catalo
   await page.locator('#dataset-select').selectOption(TRAJECTORY.select);
   releaseCatalog();
   await expectSettledOn(page, TRAJECTORY);
-  // A server's one dataset is not a choice of the sample list: opening the
-  // address again shows it.
+  // The choice ended that opening: no card of it, no line, no choice of its
+  // dataset. Its address opened again shows it.
+  await expect(
+    page.locator('#notification-center .notification').filter({ hasText: SAMPLE_ORIGIN }),
+  ).toHaveCount(0);
+  await expect(page.locator('#remote-disconnect-container')).toBeHidden();
   await expect(
     page.locator('#dataset-select option[value^="dataset:remote:"]'),
   ).toHaveCount(0);
-  await expectAnnouncedOnce(
-    page,
-    /Connected; ".*" was not opened because another dataset was chosen meanwhile/,
-  );
-  await expectSettledOn(page, TRAJECTORY);
-  // A server's one dataset is not a choice of the sample list: opening the
-  // address again shows it.
+  await expectNeverPublished(page, DEVELOPMENT.name);
+  await expectNoFailureAnnounced(page);
+  expect(productErrors).toEqual([]);
+});
+
+test('a link typed while a server is still answering replaces it', async ({
+  page,
+}) => {
+  let releaseCatalog = () => {};
+  const catalogHeld = new Promise(resolve => {
+    releaseCatalog = resolve;
+  });
+  await serveOneDatasetRemote(page, DEVELOPMENT, { holdCatalog: catalogHeld });
+  await serveOneDatasetRepository(page, TRAJECTORY);
+  const productErrors = await openStarted(page);
+  const address = page.locator('#data-address');
+  await address.fill(SAMPLE_ORIGIN);
+  await address.press('Enter');
   await expect(
-    page.locator('#dataset-select option[value^="dataset:remote:"]'),
-  ).toHaveCount(0);
+    page.locator('#notification-center .notification').filter({
+      hasText: SAMPLE_ORIGIN,
+    }),
+  ).toHaveCount(1);
+  // The person changes their mind before the server answers.
+  await address.fill(ONE_REPOSITORY);
+  await address.press('Enter');
+  const github = { ...TRAJECTORY, select: UNLISTED_OPTION };
+  await expectSettledOn(page, github);
+  releaseCatalog();
+  await expectSettledOn(page, github);
   await expectNeverPublished(page, DEVELOPMENT.name);
   await expectNoFailureAnnounced(page);
   expect(productErrors).toEqual([]);

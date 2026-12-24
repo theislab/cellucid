@@ -11,7 +11,8 @@
  * being built. Row indices are converted to int32 and weights to numbers
  * through 64-bit integers' words (`values.js`), never a BigInt per entry.
  *
- * - `sparseGraphLines`: a `csr_matrix`/`csc_matrix` group as stored;
+ * - `sparseGraphLines`: a `csr_matrix`/`csc_matrix` group as stored (a sample's
+ *   matrix read into a dataset of several too: `transcode/store-samples.js`);
  * - `denseGraphLines`: a dense `n × n` array, by row slab (its non-zero
  *   entries counted in a first pass, so the edges are sized before any is
  *   built);
@@ -70,7 +71,7 @@ export function storedGraph(root, key, nRows, format) {
   const obsp = requireMapping(root.get('obsp'), format, `${format.file} obsp mapping`);
   if (!obsp.has(key)) return null;
   const conn = obsp.get(key);
-  const mismatch = shape => new AnnDataFormatError(`Connectivity matrix shape ${shape[0]}×${shape[1]} does not match ${formatCountOf(nRows, 'cell')}`);
+  const mismatch = shape => new AnnDataFormatError('anndata-graph-shape', `Connectivity matrix shape ${shape[0]}×${shape[1]} does not match ${formatCountOf(nRows, 'cell')}`);
   if (isGroup(conn)) {
     const sparse = sparseContract(conn, format, 'Connectivity matrix');
     if (sparse.shape[0] !== nRows || sparse.shape[1] !== nRows) throw mismatch(sparse.shape);
@@ -79,7 +80,7 @@ export function storedGraph(root, key, nRows, format) {
   validateArrayEncoding(conn, format, 'Dense connectivity matrix', 'array');
   const shape = shapeOf(conn, 'Dense connectivity matrix', 2);
   if (shape[0] !== nRows || shape[1] !== nRows) throw mismatch(shape);
-  if (!isAnnDataMatrixDataKind(valueKind(conn))) throw new AnnDataFormatError('Dense connectivity matrix must use a numeric dtype');
+  if (!isAnnDataMatrixDataKind(valueKind(conn))) throw new AnnDataFormatError('anndata-graph-dense-dtype', 'Dense connectivity matrix must use a numeric dtype');
   return { kind: 'dense', node: conn, shape };
 }
 
@@ -140,14 +141,15 @@ function slabEnd(pointers, start, lines, limit) {
  * @param {import('./elements.js').AnnDataFormat} format
  * @param {string} label
  * @param {Object} [readOptions] - `{signal, activity}` of every read
+ * @param {{announced?: boolean}} [said] - `announced`: the activity was told already how much is read (one matrix of several)
  * @returns {Promise<GraphLines>}
  */
-export async function sparseGraphLines(group, format, label, readOptions = {}) {
+export async function sparseGraphLines(group, format, label, readOptions = {}, { announced = false } = {}) {
   const contract = sparseContract(group, format, label);
   const { dataArray, dataLength, indicesArray, indptrArray, shape } = contract;
   const lines = contract.format === 'csr' ? shape[0] : shape[1];
   const pointers = checkPointers(await readIntegers(indptrArray, 0, lines + 1, `${label} indptr`, readOptions), dataLength, label);
-  if (readOptions.activity && dataLength > 0) {
+  if (readOptions.activity && !announced && dataLength > 0) {
     // The whole read's stored size says up front how much is left.
     Promise.all([indicesArray, dataArray].map(array => array.storedBytes([[0, dataLength]], readOptions)))
       .then(([indices, data]) => readOptions.activity.expect(indices + data), () => {});
@@ -460,9 +462,9 @@ async function openRowLines(group, order, { k, nStored, positionOf, plan, stream
     if (lo === 0 && hi === nStored) checkPointers(pointers, nnz, label);
     else {
       for (let i = 0; i < pointers.length; i++) {
-        if (!(pointers[i] >= (i === 0 ? 0 : pointers[i - 1]))) throw new AnnDataFormatError(`${label} indptr must be monotonic`);
+        if (!(pointers[i] >= (i === 0 ? 0 : pointers[i - 1]))) throw new AnnDataFormatError('anndata-indptr-order', `${label} indptr must be monotonic`);
       }
-      if (pointers[pointers.length - 1] > nnz) throw new AnnDataFormatError(`${group.path}: row pointers reach past its ${nnz} stored values`);
+      if (pointers[pointers.length - 1] > nnz) throw new AnnDataFormatError('anndata-indptr-past-end', `${group.path}: row pointers reach past its ${nnz} stored values`);
     }
     bound = 0;
     if (everyColumn) linePointers = allocateTypedArray(Float64Array, count + 1, `${label} pointers`);
@@ -519,7 +521,7 @@ async function openRowLines(group, order, { k, nStored, positionOf, plan, stream
     const { rowPointers } = keptEntries(stored, sortedRows);
     bound = rowPointers[count];
     if (everyColumn) linePointers = rowPointers;
-    if (bound > indexNode.shape[0]) throw new AnnDataFormatError(`${group.path}: row pointers reach past its ${indexNode.shape[0]} stored values`);
+    if (bound > indexNode.shape[0]) throw new AnnDataFormatError('anndata-indptr-past-end', `${group.path}: row pointers reach past its ${indexNode.shape[0]} stored values`);
     const chunkEntries = Array.isArray(dataNode.chunks) && dataNode.chunks.length > 0 && dataNode.partialChunks !== true ? dataNode.chunks[0] : null;
     read = async (first, last) => {
       const { rowPointers: local, entries } = keptEntries(stored, new CellRows(order.rows.subarray(first, last), nStored));
@@ -734,7 +736,7 @@ export async function placedGraphLines(graph, nObs, { readOptions = {} } = {}) {
     mergeGapBytes: () => 0, roundTripBytes: () => 0, readOptions, chunks: null, onShare: () => {},
   });
   // Every stored entry is a mapped row's: a row no cell is mapped to holds none.
-  if (lines.nnz !== group.get('indices').shape[0]) throw new AnnDataFormatError(`${group.path} joins a row that no cell of the dataset is mapped to`);
+  if (lines.nnz !== group.get('indices').shape[0]) throw new AnnDataFormatError('anndata-row-unmapped', `${group.path} joins a row that no cell of the dataset is mapped to`);
   return lines;
 }
 
@@ -776,7 +778,7 @@ export async function readPlacedGraphRows(graph, cells, { mergeGapBytes, readOpt
     for (let entry = read.pointers[at]; entry < read.pointers[at + 1]; entry++) {
       const column = Number(read.indices[entry]);
       const cell = column >= 0 && column < nRows ? cellOfRow[column] : -1;
-      if (cell < 0) throw new AnnDataFormatError(`${group.path} joins a row that no cell of the dataset is mapped to`);
+      if (cell < 0) throw new AnnDataFormatError('anndata-row-unmapped', `${group.path} joins a row that no cell of the dataset is mapped to`);
       indices[write] = cell;
       data[write++] = Number(read.data[entry]);
     }
@@ -897,7 +899,7 @@ export async function readGraphRows(graph, lines, nLines, { mergeGapBytes, readO
   const { rowPointers, entries } = keptEntries(stored, rows);
   const total = rowPointers[lines.length];
   if (total > indexNode.shape[0]) {
-    throw new AnnDataFormatError(`${graph.path}: row pointers reach past its ${indexNode.shape[0]} stored values`);
+    throw new AnnDataFormatError('anndata-indptr-past-end', `${graph.path}: row pointers reach past its ${indexNode.shape[0]} stored values`);
   }
   if (total === 0) return { pointers: rowPointers, indices: new Int32Array(0), data: new Float64Array(0) };
   const [indices, data] = await Promise.all([

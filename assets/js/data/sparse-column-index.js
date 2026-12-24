@@ -65,6 +65,7 @@ import { abortReason, cancelled, onAbort } from '../utils/abort.js';
 import { measureOf } from '../utils/machine.js';
 import { yieldToMacrotask } from '../utils/yield-macrotask.js';
 import { promiseWithResolvers } from '../utils/promise-resolvers.js';
+import { ContractError } from '../utils/errors.js';
 
 /**
  * How long one part of a background index's synchronous work runs before the
@@ -189,7 +190,7 @@ function segmentedRange(rowSegments, valueSegments, start, end) {
 function toCount(value, label) {
   const number = typeof value === 'bigint' ? Number(value) : value;
   if (!Number.isSafeInteger(number) || number < 0) {
-    throw new RangeError(`${label} must be a non-negative safe integer`);
+    throw Object.assign(new RangeError(`${label} must be a non-negative safe integer`), { code: 'gene-index-number' });
   }
   return number;
 }
@@ -231,7 +232,7 @@ class MemorySparseStore {
       for (let entry = from; entry < to; entry++) {
         const column = indices[entry];
         if (!(column >= 0 && column < nCols) || next[column] >= end[column + 1]) {
-          throw new Error(`${label} changed while it was read; reopen the file`);
+          throw Object.assign(new Error(`${label} changed while it was read; reopen the file`), { code: 'anndata-changed-while-read' });
         }
         const destination = next[column]++;
         if (single) {
@@ -250,7 +251,7 @@ class MemorySparseStore {
   finish(label) {
     for (let column = 0; column < this.nCols; column++) {
       if (this._next[column] !== this._columnStart[column + 1]) {
-        throw new Error(`${label} changed while it was read; reopen the file`);
+        throw Object.assign(new Error(`${label} changed while it was read; reopen the file`), { code: 'anndata-changed-while-read' });
       }
     }
     this._next = null;
@@ -467,7 +468,7 @@ class SparseStructure {
    * @returns {Promise<Float64Array>|Float64Array}
    */
   _positionsOf(_start, _count, _column) {
-    throw new Error('A sparse structure says where its positions are.');
+    throw Object.assign(new Error('A sparse structure says where its positions are.'), { code: 'gene-index-structure' });
   }
 
   /**
@@ -659,7 +660,7 @@ class MemorySparseStructure extends SparseStructure {
     for (let entry = pointers[pointerOffset] - entryStart; entry < to; entry++) {
       const column = indices[entry];
       if (!(column >= 0 && column < nCols) || next[column] >= end[column + 1]) {
-        throw new Error(`${label} changed while it was read; reopen the file`);
+        throw Object.assign(new Error(`${label} changed while it was read; reopen the file`), { code: 'anndata-changed-while-read' });
       }
       const destination = next[column]++;
       if (single !== null) {
@@ -674,7 +675,7 @@ class MemorySparseStructure extends SparseStructure {
   finish(label) {
     for (let column = 0; column < this.nCols; column++) {
       if (this._next[column] !== this._columnStart[column + 1]) {
-        throw new Error(`${label} changed while it was read; reopen the file`);
+        throw Object.assign(new Error(`${label} changed while it was read; reopen the file`), { code: 'anndata-changed-while-read' });
       }
     }
     this._next = null;
@@ -892,7 +893,7 @@ class DiskSparseStore {
       for (let entry = from; entry < to; entry++) {
         const column = indices[entry];
         if (!(column >= 0 && column < nCols)) {
-          throw new Error(`${label} changed while it was read; reopen the file`);
+          throw Object.assign(new Error(`${label} changed while it was read; reopen the file`), { code: 'anndata-changed-while-read' });
         }
         this.write(column, row, values[entry]);
       }
@@ -943,7 +944,7 @@ class DiskSparseStore {
     for (let group = 0; group < this._buffers.length; group++) this._flushGroup(group);
     for (let column = 0; column < this.nCols; column++) {
       if (this._columnStart[column] + this._written[column] !== this._columnStart[column + 1]) {
-        throw new Error(`${label} changed while it was read; reopen the file`);
+        throw Object.assign(new Error(`${label} changed while it was read; reopen the file`), { code: 'anndata-changed-while-read' });
       }
     }
     this._handles.rows.flush();
@@ -986,6 +987,11 @@ class DiskSparseStore {
       keptFile('rows', this._handles.rows, nnz * 4),
       keptFile('values', this._handles.values, nnz * 4),
     ]);
+  }
+
+  /** What its index does when its files are asked for (`column-store-placement.js` `openIndexFiles`). */
+  whenAsked(give) {
+    this._handles.whenAsked?.(give);
   }
 
   dispose() {
@@ -1038,6 +1044,11 @@ class DiskDenseStore {
     return keptPartsOf('dense', this, [keptFile('values', this._handle, this.nRows * this.nCols * 4)]);
   }
 
+  /** What its index does when its files are asked for (`column-store-placement.js` `openIndexFiles`). */
+  whenAsked(give) {
+    this._handles.whenAsked?.(give);
+  }
+
   dispose() {
     try { this._handle.close(); } catch { /* already closed */ }
     this._handles.release?.();
@@ -1083,7 +1094,7 @@ function keptTypeOf(array) {
   if (array instanceof Float64Array) return 'f64';
   if (array instanceof Uint32Array) return 'u32';
   if (array instanceof Float32Array) return 'f32';
-  throw new TypeError('A kept gene index holds float64, uint32 or float32 arrays.');
+  throw new ContractError('gene-index-array-type', 'A kept gene index holds float64, uint32 or float32 arrays.');
 }
 
 /**
@@ -1147,7 +1158,7 @@ function keptPartsOf(layout, store, arrays) {
  */
 function keptDamage(label, what) {
   const error = new Error(`The gene index of ${label} kept in this browser is damaged (${what}); it is built again.`);
-  error.code = 'KEPT_INDEX_DAMAGED';
+  error.code = 'kept-index-damaged';
   return error;
 }
 
@@ -1287,6 +1298,13 @@ class KeptReads {
     });
   }
 
+  /** Whether every gene is served from memory from now on, the arrays read whole for it where they fit: the copy is then read no more. */
+  async holdWhole() {
+    this.prepare();
+    await this._load;
+    return !this._disposed && this._names.every(name => this._held[name] !== undefined);
+  }
+
   /**
    * Gene `column`'s piece of array `name`, elements `[start, start + count)`
    * (every element of the gene), checked.
@@ -1390,6 +1408,8 @@ class KeptReads {
  *   piece of every per-gene array (`positions`, `rows`, `values`), by name
  * @property {string} label
  * @property {() => void} release - Let the kept copy go (the lock this reader holds on it)
+ * @property {(give: () => unknown) => void} whenAsked - What this reader does when the copy is asked for (`kept/locks.js`
+ *   `onAskedFor`: what a person made needs its room)
  * @property {() => void} discard - Remove the kept copy (it is damaged)
  */
 
@@ -1607,7 +1627,9 @@ function isDiskFull(error) {
  *   Synchronous access handles by name, or null when there is no disk; its
  *   `release()`, when it has one, is called once the store closed every
  *   handle (a file with an open handle cannot be removed), and what it
- *   answers is not waited for (`column-store-placement.js` `openIndexFiles`).
+ *   answers is not waited for; its `whenAsked(give)`, when it has one, is
+ *   told what to do when the files are asked for (`column-store-placement.js`
+ *   `openIndexFiles`).
  * @param {((needed: number, options: {makeRoom: boolean}) => Promise<number|null>)|null} [options.diskFreeBytes] - The
  *   bytes this origin may still store (its quota less its usage) for a
  *   store of `needed` bytes, counting what it may free for it (removed
@@ -1619,7 +1641,7 @@ export function createColumnStoreFactory({ memoryBudgetBytes, openDiskFiles = nu
     try {
       return { store: create(), failure: null };
     } catch (error) {
-      if (error?.code !== 'TOO_LARGE') throw error;
+      if (error?.kind !== 'TOO_LARGE') throw error;
       return { store: null, failure: error };
     }
   };
@@ -1925,6 +1947,8 @@ export class RowMajorColumnIndex {
     this._keepsBuilt = true;
     /** Whether a kept index was priced against building it (`_keptReady`). */
     this._keptPriced = false;
+    /** The genes being read from a kept index, each until it is served: the index is let go only then (`_giveKept`). @type {Set<Promise<Object>>} */
+    this._servedByKept = new Set();
     const kept = options.kept ?? null;
     if (kept !== null) {
       this._store = openKeptStore(kept, {
@@ -1943,6 +1967,7 @@ export class RowMajorColumnIndex {
       this.phase = 'ready';
       // Built: `start` has nothing to do.
       this._build = Promise.resolve();
+      kept.whenAsked(() => this._giveKept());
     }
   }
 
@@ -1953,23 +1978,67 @@ export class RowMajorColumnIndex {
    */
   _fromStore(read, column, options) {
     const store = this._store;
-    return Promise.resolve().then(() => store[read](column)).catch(error => {
-      if (error?.code !== 'KEPT_INDEX_DAMAGED' || this._store !== store) throw error;
+    const served = Promise.resolve().then(() => store[read](column));
+    if (store.kind === 'kept') {
+      const over = () => { this._servedByKept.delete(served); };
+      this._servedByKept.add(served);
+      served.then(over, over);
+    }
+    return served.catch(error => {
+      if (error?.code !== 'kept-index-damaged' || this._store !== store) throw error;
       console.warn(`[RowMajorColumnIndex] ${error.message}`);
       this._keptCopy?.discard();
-      this._letGoKept();
+      this._letGoStore().dispose();
       return read === 'column' ? this.column(column, options) : this.sparseColumn(column, options);
     });
   }
 
-  /** Let go of the kept index this index started from: the next gene builds it. @private */
-  _letGoKept() {
+  /** Read no gene from the store any more: the next one builds the index. The store, its caller's to dispose of. @private */
+  _letGoStore() {
+    const store = this._store;
     this._keptCopy = null;
-    this._store.dispose();
     this._store = null;
     this._columnStart = null;
     this._build = null;
     this.phase = 'idle';
+    return store;
+  }
+
+  /**
+   * The kept index is asked for: what a person made needs its room
+   * (`kept/room.js`). Where the memory kept for gene indexes holds it, every
+   * gene is read from there from now on; else it is let go once the genes
+   * being read from it are served, and the next gene builds the index from
+   * the matrix. Either way it is not kept again. @private
+   */
+  async _giveKept() {
+    this._keepsBuilt = false;
+    const store = this._store;
+    if (store?.kind !== 'kept') return;
+    const kept = this._keptCopy;
+    if (await store._reads.holdWhole()) {
+      kept.release();
+      return;
+    }
+    if (this._store === store) this._letGoStore();
+    await Promise.allSettled(this._servedByKept);
+    store.dispose();
+  }
+
+  /**
+   * The index on disk is asked for, as a kept one is (`_giveKept`): the next
+   * gene builds it in memory, or is read by a scan where nothing holds it
+   * (`createColumnStoreFactory`). One still being filled stops, and starts
+   * again for the genes that wait for it. @private
+   */
+  _giveDisk(store) {
+    this._keepsBuilt = false;
+    if (this._filling === store) {
+      this._stopping = true;
+      this._abort?.abort(stoppedError(this._label));
+    } else if (this._store === store) {
+      this._letGoStore().dispose();
+    }
   }
 
   /**
@@ -1986,7 +2055,7 @@ export class RowMajorColumnIndex {
       const keptMs = keptReadMs(this._store.keptBytes);
       const rebuildMs = this._options.rebuildMs?.() ?? null;
       if (keptMs !== null && rebuildMs !== null && keptMs > rebuildMs) {
-        this._letGoKept();
+        this._letGoStore().dispose();
         this._keepsBuilt = false;
       }
     }
@@ -2160,7 +2229,7 @@ export class RowMajorColumnIndex {
    */
   column(column, { signal = null } = {}) {
     if (!Number.isSafeInteger(column) || column < 0 || column >= this.nCols) {
-      return Promise.reject(new RangeError(`Column index ${column} is out of bounds`));
+      return Promise.reject(Object.assign(new RangeError(`Column index ${column} is out of bounds`), { code: 'gene-index-column' }));
     }
     if (this._keptReady()) {
       return this._fromStore('column', column, { signal });
@@ -2276,7 +2345,7 @@ export class RowMajorColumnIndex {
     // A store still being filled is released too (its disk files removed).
     this._filling?.dispose();
     this._filling = null;
-    const error = new Error(`${this._label} was released; the request was superseded`);
+    const error = this._releasedError();
     for (const request of this._requests.values()) request.reject(error);
     this._requests.clear();
   }
@@ -2299,10 +2368,21 @@ export class RowMajorColumnIndex {
    */
   async _checkpoint({ stops = true } = {}) {
     await this._options.yieldControl?.(() => this._requests.size > 0);
-    if (this._disposed) {
-      throw new Error(`${this._label} was released; the request was superseded`);
-    }
+    this._endIfReleased();
     if (stops && this._stopping) throw stoppedError(this._label);
+  }
+
+  /**
+   * End the build of a released index: the store it fills is gone. Asked
+   * after every wait and before anything is written. @private
+   */
+  _endIfReleased() {
+    if (this._disposed) throw this._releasedError();
+  }
+
+  /** @private */
+  _releasedError() {
+    return Object.assign(new Error(`${this._label} was released; the request was superseded`), { code: 'sparse-matrix-released' });
   }
 
   /**
@@ -2312,6 +2392,8 @@ export class RowMajorColumnIndex {
    * slab. The part size follows the measured rate of the work. @private
    */
   async _sliced(slab, work, { stops = true } = {}) {
+    // Released while the slab was read.
+    this._endIfReleased();
     const { rowStart, rowEnd, pointers, pointerOffset } = slab;
     let row = rowStart;
     while (row < rowEnd) {
@@ -2381,6 +2463,7 @@ export class RowMajorColumnIndex {
     await this._checkpoint();
     const { store, refusal } = await storeFactory.dense(nRows, nCols, this._label);
     this._filling = store;
+    if (store?.kind === 'disk') store.whenAsked(() => this._giveDisk(store));
     await this._checkpoint();
     if (store === null) {
       await this._becomeUnindexed(refusal);
@@ -2399,10 +2482,11 @@ export class RowMajorColumnIndex {
     const { nRows, nCols, readRows } = this._options;
     const slabs = withReadAhead(denseSlabs(nRows, rowsPerSlab), slab => readRows(slab.rowStart, slab.rowEnd, this._reads()));
     for await (const { item: { rowStart, rowEnd }, data: block } of slabs) {
+      this._endIfReleased();
       if (store === null && this._requests.size === 0) break;
       const active = this._active();
       if (block.length !== (rowEnd - rowStart) * nCols) {
-        throw new Error(`${this._label} row slab does not match its selection`);
+        throw Object.assign(new Error(`${this._label} row slab does not match its selection`), { code: 'gene-index-slab-rows' });
       }
       const placing = performance.now();
       if (store !== null) store.writeRows(rowStart, rowEnd, block);
@@ -2496,21 +2580,23 @@ export class RowMajorColumnIndex {
       const pointerEnd = Math.min(nRows, (Math.floor(row / pointerSlab) + 1) * pointerSlab);
       const raw = await readRowPointers(row, pointerEnd + 1, this._reads());
       if (raw.length !== pointerEnd + 1 - row) {
-        throw new Error(`${label} indptr slab does not match its selection`);
+        throw Object.assign(new Error(`${label} indptr slab does not match its selection`), { code: 'gene-index-slab-pointers' });
       }
       const pointers = allocateTypedArray(Float64Array, raw.length, `${label} indptr`);
       for (let index = 0; index < raw.length; index++) {
         const pointer = toCount(raw[index], `${label} indptr`);
         if (index === 0 && pointer !== previousPointer) {
-          throw new AnnDataFormatError(
-            row === 0 ? `${label} indptr must start at zero` : (row === fromRow ? `${label} changed while it was read; reopen the file` : `${label} indptr must be monotonic`)
-          );
+          throw row === 0
+            ? new AnnDataFormatError('anndata-indptr-start', `${label} indptr must start at zero`)
+            : (row === fromRow
+              ? new AnnDataFormatError('anndata-changed-while-read', `${label} changed while it was read; reopen the file`)
+              : new AnnDataFormatError('anndata-indptr-order', `${label} indptr must be monotonic`));
         }
         if (index > 0 && pointer < pointers[index - 1]) {
-          throw new AnnDataFormatError(`${label} indptr must be monotonic`);
+          throw new AnnDataFormatError('anndata-indptr-order', `${label} indptr must be monotonic`);
         }
         if (pointer > nnz) {
-          throw new AnnDataFormatError(`${label} indptr ${pointer} at row ${row + index} is past its ${formatCountOf(nnz, 'stored value')}`);
+          throw new AnnDataFormatError('anndata-indptr-past-end', `${label} indptr ${pointer} at row ${row + index} is past its ${formatCountOf(nnz, 'stored value')}`);
         }
         pointers[index] = pointer;
       }
@@ -2533,7 +2619,7 @@ export class RowMajorColumnIndex {
       row = pointerEnd;
     }
     if (previousPointer !== nnz) {
-      throw new AnnDataFormatError(`${label} indptr last value must equal the non-zero count (${nnz})`);
+      throw new AnnDataFormatError('anndata-indptr-last', `${label} indptr last value must equal the non-zero count (${nnz})`);
     }
   }
 
@@ -2620,7 +2706,7 @@ export class RowMajorColumnIndex {
     this._beside?.delete(entryStart);
     if (beside !== null || (count > 0 && cost >= slabEntries * perEntry)) {
       const read = await (beside ?? this._options.readValues(entryStart, slab.entryEnd, this._reads()));
-      if (read.length !== slabEntries) throw new Error(`${this._label} payload slab does not match its selection`);
+      if (read.length !== slabEntries) throw Object.assign(new Error(`${this._label} payload slab does not match its selection`), { code: 'gene-index-slab-values' });
       const values = read instanceof Float32Array ? read : copyTypedArray(Float32Array, read, `${this._label} values`);
       this._besideKept.push({ start: entryStart, end: slab.entryEnd, values });
       for (let i = 0; i < count; i++) visit(i, values[positions[i] - entryStart]);
@@ -2731,14 +2817,14 @@ export class RowMajorColumnIndex {
       }
       const indices = await readIndices(slab.entryStart, slab.entryEnd, this._reads());
       if (indices.length !== slab.entryEnd - slab.entryStart) {
-        throw new Error(`${label} indices slab does not match its selection`);
+        throw Object.assign(new Error(`${label} indices slab does not match its selection`), { code: 'gene-index-slab-indices' });
       }
       return indices;
     };
     const readSlabValues = async slab => {
       const values = await readValues(slab.entryStart, slab.entryEnd, this._reads());
       if (values.length !== slab.entryEnd - slab.entryStart) {
-        throw new Error(`${label} payload slab does not match its selection`);
+        throw Object.assign(new Error(`${label} payload slab does not match its selection`), { code: 'gene-index-slab-values' });
       }
       return values;
     };
@@ -2781,7 +2867,7 @@ export class RowMajorColumnIndex {
           for (let index = from; index < to; index++) {
             const column = indices[index];
             if (!(column >= 0 && column < nCols) || (!integral && !Number.isInteger(column))) {
-              throw new AnnDataFormatError(
+              throw new AnnDataFormatError('anndata-sparse-column-range',
                 `Sparse matrix column index ${column} at entry ${slab.entryStart + index} is outside its ` +
                 `${nCols}-column shape`
               );
@@ -2875,6 +2961,7 @@ export class RowMajorColumnIndex {
     await this._checkpoint();
     const { store, refusal } = await storeFactory.sparse(nRows, nCols, columnStart, label);
     this._filling = store;
+    if (store?.kind === 'disk') store.whenAsked(() => this._giveDisk(store));
     await this._checkpoint();
     if (store === null) {
       await this._becomeUnindexed(refusal);
@@ -2928,7 +3015,7 @@ export class RowMajorColumnIndex {
       const active = this._active();
       if (indices.length !== slab.entryEnd - slab.entryStart ||
           values.length !== slab.entryEnd - slab.entryStart) {
-        throw new Error(`${label} payload slab does not match its selection`);
+        throw Object.assign(new Error(`${label} payload slab does not match its selection`), { code: 'gene-index-slab-values' });
       }
       await this._sliced(slab, part => {
         if (store !== null) store.writeSlab(part, indices, values, label);

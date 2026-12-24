@@ -47,23 +47,23 @@ test('footer publishes the one exact web build identity and the shared release v
 test('web build publication rejects missing, duplicate, and malformed identities', () => {
   assert.throws(
     () => publishWebBuildVersion(createDocument([])),
-    /exactly one build-id meta/i,
+    { code: 'web-build-meta' },
   );
   assert.throws(
     () => publishWebBuildVersion(createDocument(['one', 'two'])),
-    /exactly one build-id meta/i,
+    { code: 'web-build-meta' },
   );
   assert.throws(
     () => publishWebBuildVersion(createDocument(['bad build'])),
-    /canonical build id/i,
+    { code: 'web-build-id' },
   );
   assert.throws(
     () => publishWebBuildVersion(createDocument(['2026-07-27.10'], [])),
-    /exactly one version meta/i,
+    { code: 'web-build-meta' },
   );
   assert.throws(
     () => publishWebBuildVersion(createDocument(['2026-07-27.10'], ['v1'])),
-    /one release version/i,
+    { code: 'web-build-version' },
   );
 });
 

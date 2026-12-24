@@ -31,8 +31,11 @@ The data: 1,200 cells x 24 genes. ``obs``: ``cell_type`` (``T``, ``B``,
 ``Mono``, ``NK``, ``rare`` of 6 cells, ``single`` of one cell, ``unused`` of
 none), ``batch`` (4), ``condition`` (2), ``sample`` (8, nested in
 condition), ``score`` (float, NaN for one cell in twenty). ``X`` is CSR,
-zero-inflated, every value a multiple of 1/4 up to 4 (dyadic: float32 holds
-it exactly and every sum here is exact in float32 and float64); ``RARE1`` is
+zero-inflated, every other value a multiple of 1/4 up to 4 and its gene's own
+few 1/1024 (dyadic: float32 holds it exactly and every sum here is exact in
+float32 and float64; never whole, nor multiples of one number in a cell, so
+the app takes the values for logged ones and tests them as they are stored,
+where it would scale counts to each cell's total); ``RARE1`` is
 non-zero only in ``rare`` cells (a gene a subsample can leave with no
 non-zero) and ``EMPTY`` nowhere. ``var``: the index is Ensembl-style ids
 (``ENSG…``), ``var['feature_name']`` the symbols (as a CELLxGENE file),
@@ -163,7 +166,8 @@ def synthetic_adata():
     quarters[dropout] = 0
     quarters[:, rare_gene] = np.where(type_codes == TYPES.index("rare"), np.maximum(quarters[:, rare_gene], 1), 0)
     quarters[:, empty_gene] = 0
-    X = sparse.csr_matrix((quarters / 4).astype(np.float32))
+    own = np.arange(1, n_genes + 1) / 1024
+    X = sparse.csr_matrix(np.where(quarters > 0, quarters / 4 + own, 0).astype(np.float32))
 
     batch = rng.integers(0, 4, N_CELLS)
     sample = rng.integers(0, 8, N_CELLS)
@@ -304,14 +308,10 @@ def f(value):
 
 
 def mann_whitney(a, b):
-    """U and p as the app's `exact` convention states them: SciPy's exact
-    distribution when both sides are under 50 and untied, else the normal
-    approximation with tie and continuity correction."""
-    joined = np.concatenate([a, b])
-    tied = len(np.unique(joined)) < len(joined)
-    method = "exact" if len(a) < 50 and len(b) < 50 and not tied else "asymptotic"
-    result = stats.mannwhitneyu(a, b, alternative="two-sided", method=method, use_continuity=True)
-    return float(result.statistic), float(result.pvalue), method
+    """U and p as the app's `normal_tie` convention states them: the normal
+    approximation with tie correction, at every size."""
+    result = stats.mannwhitneyu(a, b, alternative="two-sided", method="asymptotic", use_continuity=False)
+    return float(result.statistic), float(result.pvalue)
 
 
 def de_reference(adata, cells, codes):
@@ -334,10 +334,9 @@ def de_reference(adata, cells, codes):
                 row["meanA"] = float(a.sum() / len(a))
                 row["meanB"] = float(b.sum() / len(b))
                 row["log2FoldChange"] = f(np.log2((np.expm1(row["meanA"]) + 1e-9) / (np.expm1(row["meanB"]) + 1e-9)))
-                u, p, method = mann_whitney(a, b)
+                u, p = mann_whitney(a, b)
                 row["U"] = min(u, len(a) * len(b) - u)
                 row["pWilcox"] = f(p)
-                row["wilcoxMethod"] = method
                 if a.var() > 0 or b.var() > 0:
                     t = stats.ttest_ind(a, b, equal_var=False)
                     row["t"] = f(t.statistic)
@@ -637,7 +636,7 @@ def write_matrix_market(adata, folder: Path) -> None:
     from scipy.io import mmwrite
 
     folder.mkdir(parents=True, exist_ok=True)
-    mmwrite(str(folder / "matrix.mtx"), sparse.csr_matrix(adata.X).T.tocoo().astype(np.float64), precision=6)
+    mmwrite(str(folder / "matrix.mtx"), sparse.csr_matrix(adata.X).T.tocoo().astype(np.float64), precision=17)
     (folder / "features.tsv").write_text("".join(f"{i}\t{s}\tGene Expression\n" for i, s in zip(adata.var_names, adata.var["feature_name"])), encoding="utf-8")
     (folder / "barcodes.tsv").write_text("".join(f"{c}\n" for c in adata.obs_names), encoding="utf-8")
     umap = adata.obsm["X_umap"]

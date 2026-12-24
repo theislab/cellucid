@@ -17,7 +17,6 @@ import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { openZipArchive } from '../assets/js/formats/zip/index.js';
 import {
   ZarrFormatError,
-  ZarrUnsupportedError,
   directoryStore,
   httpStore,
   memoryStore,
@@ -223,11 +222,7 @@ async function conforms(root, store) {
     assert.deepEqual(node.chunks, want.chunks, `${nodePath}: chunks`);
     const count = want.shape.reduce((a, b) => a * b, 1);
     if (want.error !== undefined) {
-      await assert.rejects(node.read(), error => {
-        assert.ok(error instanceof ZarrFormatError || error instanceof ZarrUnsupportedError, `${nodePath}: ${error}`);
-        assert.match(error.message, new RegExp(want.error, 'i'));
-        return true;
-      });
+      await assert.rejects(node.read(), { code: want.error }, nodePath);
       if (want.partial) {
         const values = await node.read(want.partial.selection);
         assert.deepEqual(Array.from(values), want.partial.values);
@@ -332,7 +327,7 @@ test('readField reads one member of a compound array, array members flattened', 
   assert.deepEqual(await struct.readField('xy', [[1, 3]]), Float32Array.of(2.5, 3.5, 4.5, 5.5));
   const v3 = await openFolder('v3/cases.zarr');
   assert.deepEqual(await v3.get('fill/struct_fill').readField('b'), Float32Array.of(0.5, 0.25, 1.5, 1.5, 1.5));
-  await assert.rejects(struct.readField('missing'), /no field 'missing'/);
+  await assert.rejects(struct.readField('missing'), { code: 'zarr-field-missing' });
   assert.equal(root.get('dtypes/int8').readField, undefined);
 });
 
@@ -372,7 +367,7 @@ test('navigation is synchronous and paths are relative or absolute', async () =>
   assert.equal(root.get('obsm/X_umap/0'), null);
   assert.equal(root.path, '/');
   assert.equal(root.name, '');
-  assert.throws(() => root.get('../x'), /'\.\.'/);
+  assert.throws(() => root.get('../x'), { code: 'store-path-part' });
 });
 
 // ---------------------------------------------------------------------------
@@ -428,24 +423,24 @@ function v2Store(meta, chunks, extra = {}) {
 test('an unsupported codec opens the store and refuses only that array, naming the codec', async () => {
   const root = await openZarr(v2Store({ compressor: { id: 'snappy' } }, { 0: new Uint8Array(8) }));
   const array = root.get('a');
-  await assert.rejects(array.read(), error => error instanceof ZarrUnsupportedError && error.feature === 'codec snappy' && /snappy/.test(error.message));
+  await assert.rejects(array.read(), { name: 'ZarrUnsupportedError', feature: 'codec snappy' });
   const custom = await openZarr(v2Store({ compressor: { id: 'imagecodecs_jpeg2k' } }, {}));
-  await assert.rejects(custom.get('a').read(), /imagecodecs_jpeg2k/);
+  await assert.rejects(custom.get('a').read(), { name: 'ZarrUnsupportedError', feature: 'codec imagecodecs_jpeg2k' });
 });
 
 test('malformed metadata is a ZarrFormatError', async () => {
   await assert.rejects(openZarr(v2Store({ order: 'X' }, {})), ZarrFormatError);
   await assert.rejects(openZarr(v2Store({ chunks: [0] }, {})), ZarrFormatError);
   await assert.rejects(openZarr(v2Store({ dtype: '<i4', fill_value: 'seven' }, {})), ZarrFormatError);
-  await assert.rejects(openZarr(memoryStore({ '.zgroup': encoder.encode('{not json') })), /not valid JSON/);
-  await assert.rejects(openZarr(memoryStore({ 'x/readme.txt': encoder.encode('x') })), /not a Zarr store/);
-  await assert.rejects(openZarr(v2Store({}, {}, { 'a/.zgroup': json({ zarr_format: 2 }) })), /both an array/);
-  await assert.rejects(openZarr(v2Store({ dtype: '|O' }, {})), /string codec/);
+  await assert.rejects(openZarr(memoryStore({ '.zgroup': encoder.encode('{not json') })), { code: 'zarr-json-syntax' });
+  await assert.rejects(openZarr(memoryStore({ 'x/readme.txt': encoder.encode('x') })), { code: 'zarr-not-a-store' });
+  await assert.rejects(openZarr(v2Store({}, {}, { 'a/.zgroup': json({ zarr_format: 2 }) })), { code: 'zarr-array-and-group' });
+  await assert.rejects(openZarr(v2Store({ dtype: '|O' }, {})), { code: 'zarr-object-without-string-codec' });
 });
 
 test('a chunk that decodes to the wrong size is refused, never padded or cut', async () => {
   const root = await openZarr(v2Store({}, { 0: new Uint8Array(4), 1: new Uint8Array(12) }));
-  await assert.rejects(root.get('a').read(), /decodes to 4 bytes, not the 8/);
+  await assert.rejects(root.get('a').read(), { code: 'zarr-chunk-size' });
 });
 
 test('attributes keep 64-bit integers exact and read bare NaN', async () => {
@@ -478,7 +473,15 @@ test('a web host without consolidated metadata is refused with a plain explanati
   const fetch = async url => (new URL(url).pathname.endsWith('/.zgroup')
     ? new Response(JSON.stringify({ zarr_format: 2 }), { status: 200 })
     : new Response(null, { status: 404 }));
-  await assert.rejects(openZarr(httpStore('https://example.test/s.zarr', { fetch })), /consolidated metadata/);
+  await assert.rejects(openZarr(httpStore('https://example.test/s.zarr', { fetch })), { code: 'zarr-not-consolidated' });
+  // A host that answers the missing .zmetadata with a page of its own (a single-page site, 200) is named for it.
+  const page = async url => (new URL(url).pathname.endsWith('/.zgroup')
+    ? new Response(JSON.stringify({ zarr_format: 2 }), { status: 200 })
+    : new Response('<!doctype html><title>Site</title>', { status: 200, headers: { 'Content-Type': 'text/html' } }));
+  await assert.rejects(
+    openZarr(httpStore('https://example.test/s.zarr', { fetch: page })),
+    { name: 'ZarrNotServedError', code: 'zarr-not-consolidated', page: 'example.test' }
+  );
 });
 
 test('an address with no Zarr store at all says so, not that metadata is unconsolidated', async () => {
@@ -486,7 +489,7 @@ test('an address with no Zarr store at all says so, not that metadata is unconso
   const fetch = async () => new Response(null, { status: 404 });
   await assert.rejects(
     openZarr(httpStore('https://example.test/s.zarr', { fetch })),
-    error => /no Zarr store is at this address/.test(error.message) && /\.nojekyll/.test(error.message)
+    error => error.code === 'zarr-no-store' && /\.nojekyll/.test(error.message)
   );
 });
 
@@ -504,7 +507,7 @@ test('a store that is one array opens as that array', async () => {
 test('a closed store refuses reads', async () => {
   const root = await openFolder('v2/cases.zarr');
   root.close();
-  await assert.rejects(root.get('dtypes/int8').read(), /closed/);
+  await assert.rejects(root.get('dtypes/int8').read(), { code: 'zarr-store-closed' });
 });
 
 test('a read can be aborted', async () => {
@@ -596,7 +599,7 @@ test('a folder selection may be File objects with relative paths, or carry Windo
   const windows = new Map([...await corpusFolder('v2/cases.zarr')].map(([relative, blob]) => [relative.replace(/\//g, '\\'), blob]));
   const fromWindows = await openZarr(directoryStore(windows));
   assert.equal(fromWindows.get('dtypes/int8').shape[0], 7);
-  assert.throws(() => directoryStore(new Map([['notes/readme.txt', new Blob(['x'])]])), /does not hold a Zarr store/);
+  assert.throws(() => directoryStore(new Map([['notes/readme.txt', new Blob(['x'])]])), { code: 'zarr-not-a-store' });
 });
 
 test('a directory store reports what it fetched', async () => {

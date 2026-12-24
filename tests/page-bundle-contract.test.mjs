@@ -24,10 +24,11 @@ import {
 } from '../scripts/build-page-bundle.mjs';
 import { contentTypeForAssetPath, renderPageBoot } from '../scripts/generate-web-asset-inventory.mjs';
 import { createHash } from 'node:crypto';
+import { parsePage } from './helpers/parsed-page.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const built = await buildPageBundle({ rootDir: ROOT });
-const INDEX = await readFile(join(ROOT, 'index.html'), 'utf8');
+const INDEX = parsePage(await readFile(join(ROOT, 'index.html'), 'utf8'));
 const version = bytes => createHash('sha256').update(bytes).digest('hex').slice(0, 12);
 
 test('the committed page bundle is exactly what the page sources build', async () => {
@@ -39,7 +40,7 @@ test('the committed page bundle is exactly what the page sources build', async (
 });
 
 test('the boot script names the bundle entry and every file it imports at startup', async () => {
-  const boot = /<script id="cellucid-page-boot">([\s\S]*?)<\/script>/.exec(INDEX)?.[1];
+  const boot = INDEX.querySelector('script#cellucid-page-boot')?.textContent;
   const codeCache = version(await readFile(join(ROOT, 'service-worker.js')));
   assert.equal(boot, renderPageBoot({ ...built, codeCache }), 'regenerate with `node scripts/generate-web-asset-inventory.mjs`.');
   assert.ok(built.entry.startsWith(`${PAGE_DIR}/main.`));
@@ -113,11 +114,12 @@ test('a module imported at its own address imports nothing but other such module
   // external would make a deployed page ask for it from the sources beside its
   // copy in the bundle.
   const workerScript = 'assets/js/workers/worker-script.js';
-  const text = `import { cancel } from '../utils/abort.js';\n${await readFile(join(ROOT, ...workerScript.split('/')), 'utf8')}`;
-  assert.deepEqual(externalImports(workerScript, text), ['assets/js/utils/abort.js', 'assets/js/utils/listener-set.js', 'assets/js/utils/page-leave.js']);
+  const own = await readFile(join(ROOT, ...workerScript.split('/')), 'utf8');
+  const text = `import { cancel } from '../utils/abort.js';\n${own}`;
+  assert.deepEqual(externalImports(workerScript, text), ['assets/js/utils/abort.js', ...externalImports(workerScript, own)]);
   await assert.rejects(
     buildPageBundle({ rootDir: ROOT, externalBytes: new Map([[workerScript, Buffer.from(text)]]) }),
-    /imports assets\/js\/utils\/abort\.js, which a deployed page would then ask for from the sources/
+    { code: 'page-external-imports' }
   );
 });
 

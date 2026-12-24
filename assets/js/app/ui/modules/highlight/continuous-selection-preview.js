@@ -25,6 +25,7 @@ import {
 } from './exact-contract.js';
 import { viewerNeedsUiRetirement } from '../../core/viewer-lifecycle.js';
 import { requireExactKeys } from '../../../../utils/exact-record.js';
+import { throwCombined } from '../../../../utils/errors.js';
 
 /**
  * @param {object} options
@@ -148,14 +149,7 @@ export function initContinuousSelectionPreview(options) {
           failures.push(error);
         }
       }
-      const exactFailures = [...new Set(failures)];
-      if (exactFailures.length === 1) throw exactFailures[0];
-      if (exactFailures.length > 1) {
-        throw new AggregateError(
-          exactFailures,
-          'Continuous selection preview failed to release every owned resource.'
-        );
-      }
+      throwCombined(failures, 'Continuous selection preview failed to release every owned resource.');
     }
   };
 }

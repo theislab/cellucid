@@ -49,6 +49,7 @@ import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs'
 import { act, expectPriced, look } from './helpers/compute-rows.mjs';
 import { idle, resultsOf, runFromRow, valuesByCell } from './helpers/compute-workflow.mjs';
 import { openPancreas } from './helpers/pancreas-sample.mjs';
+import { showMap } from './helpers/shown-map.mjs';
 import { skipWithoutSample } from './helpers/datasets-host.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
 import { notificationsMark, notificationsShown } from './helpers/what-pages-said.mjs';
@@ -63,7 +64,7 @@ const SUO_NAME = 'Developing human immune system (Suo)';
 const SUO_GROUPS = 'cell_type';
 /** The share of Suo's cells the replay runs on, as Subsampling's Cells to open says it (percent). */
 const SUO_SHARE = 4;
-const SUO_ALL_CELLS = 561_947;
+const SUO_ALL_CELLS = 560_646;
 
 /** The bars of the binned density against the exact one within each group (developer doc 40, the embedding density). */
 const DENSITY_BY_GROUP = Object.freeze({ rho: 0.9995, error: 0.015 });
@@ -100,8 +101,7 @@ const shown = page => page.evaluate(() => {
 
 /** `2` shows the 2D UMAP, and Coloring & filtering colors it by the clusters. */
 async function toTwoDimensions(page) {
-  await page.locator('body').focus();
-  await page.keyboard.press('2');
+  await showMap(page, 2);
   await expect.poll(async () => (await shown(page)).embedding).toBe('X_umap');
   await page.locator('#categorical-field').selectOption(GROUPS);
   await expect.poll(async () => (await shown(page)).colored).toBe(GROUPS);
@@ -241,8 +241,8 @@ function panelPoints(svg) {
   return points;
 }
 
-/** The steps of the tracker shown, each by its label, type and status. */
-const trackerSteps = page => page.evaluate(() => [...window._cellucidHistories.current().active.steps.values()].slice(1)
+/** The steps of the history shown, each by its label, type and status. */
+const historySteps = page => page.evaluate(() => [...window._cellucidHistories.current().active.steps.values()].slice(1)
   .map(step => ({ label: step.label, type: step.type, status: step.status })));
 
 /** Count the runs the compute queue starts from now on; the answer stops counting and says how many began. */
@@ -356,7 +356,7 @@ test.describe('the embeddings on Pancreas', () => {
       // leaves the page. Redo to where the walk was: it lands again from what was kept.
       const fa2DensityResult = fa2Density.lands;
       const before = await digests(page);
-      const taken = await trackerSteps(page);
+      const taken = await historySteps(page);
       const after = taken.length - taken.findLastIndex(step => step.type === fa2Density.type);
       measured.undone = taken.slice(-after).map(step => step.label);
       const runs = await countRuns(page);
@@ -374,12 +374,12 @@ test.describe('the embeddings on Pancreas', () => {
       expect((await shown(page)).colored, 'redone to the color after it').toBe(tsneDensityKey);
       expect(await runs(), 'undo and redo run nothing').toBe(0);
       expect(await digests(page), 'the same bytes').toEqual(before);
-      expect(await trackerSteps(page), 'undo and redo add no step').toEqual(taken);
+      expect(await historySteps(page), 'undo and redo add no step').toEqual(taken);
       testInfo.annotations.push({ type: 'measured', description: JSON.stringify(measured) });
       console.log(`[compute-workflow-embeddings] ${browserName} measured: ${JSON.stringify(measured)}`);
 
       // 8. Suo, from the dataset picker, a share of its cells opened from Subsampling.
-      const recorded = await trackerSteps(page);
+      const recorded = await historySteps(page);
       const suoChoice = page.locator('#dataset-select option', { hasText: SUO_NAME });
       await expect(suoChoice, 'the dataset picker offers Suo').toBeAttached({ timeout: 240_000 });
       const suoOption = await suoChoice.getAttribute('value');
@@ -395,12 +395,12 @@ test.describe('the embeddings on Pancreas', () => {
       const suoCells = await page.evaluate(() => window._cellucidState.pointCount);
       expect(suoCells, `${SUO_SHARE}% of Suo's cells`).toBe(Math.round(SUO_ALL_CELLS * SUO_SHARE / 100));
 
-      // 9. Pancreas's steps replayed here (Load… › Replay here): the clusters are not on Suo, and the report says so.
+      // 9. Pancreas's steps replayed here (Open… › Replay here): the clusters are not on Suo, and the report says so.
       await page.locator('#history-load-btn').click();
       await expect(page.locator('#saved-states-dialog')).toBeVisible();
       const pancreasRow = page.locator('.saved-state', { hasText: 'Pancreatic endocrinogenesis (scVelo)' });
       const beforeReplay = await notificationsMark(page);
-      await pancreasRow.getByRole('button', { name: /^Replay the steps of .* on the dataset shown$/ }).click();
+      await pancreasRow.getByRole('button', { name: /^Replay here: the steps of .* on the dataset shown$/ }).click();
       const reportDialog = page.locator('#history-replay-dialog');
       // The report opens once the replay has ended; a replay refused says why in a notification instead.
       const refused = async () => (await notificationsShown(page, { since: beforeReplay })).filter(notice => notice.type === 'error').map(notice => notice.text);
@@ -416,7 +416,7 @@ test.describe('the embeddings on Pancreas', () => {
       // applied (or found nothing to change here, as a section already open), and each computation applied.
       const report = () => page.evaluate(() => {
         const history = window._cellucidHistories.current();
-        return history.trackers().length === 3 && history.active.start?.kind === 'replay' ? history.active.start.report : null;
+        return history.histories().length === 3 && history.active.start?.kind === 'replay' ? history.active.start.report : null;
       });
       await expect.poll(async () => (await report())?.length ?? 0, { timeout: 600_000 }).toBe(recorded.length);
       await idle(page);

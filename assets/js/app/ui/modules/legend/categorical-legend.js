@@ -17,19 +17,17 @@ import { hexOfRgb01, rgb01OfHex } from '../../../../utils/hex-color.js';
 import { setControlAvailability } from '../../../utils/control-availability.js';
 import { notices } from '../../../../utils/notices.js';
 import { InlineEditor } from '../../components/inline-editor.js';
+import { nameList } from '../../components/name-list.js';
 import { showConfirmDialog } from '../../components/confirm-dialog.js';
 import { FieldKind, FieldSource, UNASSIGNED_LABEL } from '../../../utils/field-constants.js';
 import { StateValidator } from '../../../utils/state-validator.js';
-import { categoryDisplayName, isUnnamedCategory } from '../../../actions/targets/names.js';
+import { MISSING_LABEL, categoryDisplayName, isUnnamedCategory, predictedTitle } from '../../../actions/targets/names.js';
 import { getCommunityAnnotationSession } from '../../../community-annotations/session.js';
-import { syncCommunityAnnotationCacheContext } from '../../../community-annotations/runtime-context.js';
+import { isAnnotationOpen } from '../../../community-annotations/runtime-context.js';
 import { annotationCategories, annotationFieldKey, annotationKeyable, keyFieldCategories } from '../../../community-annotations/field-names.js';
-import {
-  getCommunityAnnotationAccessStore,
-  isAnnotationRepoConnected
-} from '../../../community-annotations/access-store.js';
+import { getCommunityAnnotationAccessStore } from '../../../community-annotations/access-store.js';
 import { ANNOTATION_CONNECTION_CHANGED_EVENT } from '../../../community-annotations/connection-events.js';
-import { openCommunityAnnotationVotingModal } from '../community-annotation-voting-modal.js';
+import { openCommunityAnnotationVotingModal } from '../community-annotation/voting-modal.js';
 import {
   createKeyboardMove,
   getKeyboardMoveInstructionsId
@@ -37,17 +35,23 @@ import {
 import {
   ICONS,
   coalesceToFrame,
-  createButton,
   createCheckbox,
-  createIconButton
+  createIconButton,
+  createInfoRow,
+  createInfoTip,
+  createSwitch
 } from '../../components/controls.js';
-import { MISSING_LABEL } from '../../../state/managers/filter-manager.js';
 import { formatCount, formatCountOf, formatOpenCells } from '../../../../utils/format-units.js';
-import { requireExactKeys } from '../../../../utils/exact-record.js';
-import { categoryRgbAt, categoryShownAt } from '../../../utils/category-state.js';
+import { firstSentence } from '../../../../utils/sentences.js';
+import { requireExactKeys, requireMethod } from '../../../../utils/exact-record.js';
+import { categoryPaletteOf, categoryRgbAt, categoryShownAt } from '../../../utils/category-state.js';
+import { categoryOrderName } from '../../../utils/category-order.js';
+import { CATEGORY_PALETTES } from '../../../../data/palettes.js';
+import { createDomId } from '../../../utils/dom-id.js';
 import { categoryCellLimitAt } from '../../../state/managers/category-cell-sample.js';
 import { createLatestDispatch, dispatchFromControl } from '../../../actions/control-dispatch.js';
 import { watchEdits } from '../../components/edits.js';
+import { bindListKeys, focusRowControl, focusedRowControl } from '../../components/list-keys.js';
 import { undoKeys } from '../state/shared.js';
 import { createShape } from '../../components/shape.js';
 import { voteCountNodes } from '../community-annotation/dom.js';
@@ -55,7 +59,7 @@ import { createPressHold } from '../../core/press-hold.js';
 import { writeText } from '../../../utils/dom-utils.js';
 
 const CATEGORY_DRAG_MIME = 'application/x-cellucid-category';
-const INIT_KEYS = new Set(['state', 'legendEl', 'dataSourceManager']);
+const INIT_KEYS = new Set(['state', 'legendEl', 'visibilityEl', 'showAllBtn', 'hideAllBtn', 'dataSourceManager', 'onOrderCategories']);
 const REQUIRED_STATE_METHODS = [
   'findHighlightGroupByCategory',
   'getActiveField',
@@ -66,16 +70,6 @@ const REQUIRED_STATE_METHODS = [
   'on',
   'rgbToCss'
 ];
-function requireMethod(owner, methodName, label) {
-  if (
-    owner === null
-    || typeof owner !== 'object'
-    || typeof owner[methodName] !== 'function'
-  ) {
-    throw new TypeError(`${label} must implement ${methodName}()`);
-  }
-}
-
 function requireExactIndex(value, label) {
   if (!Number.isSafeInteger(value) || value < 0) {
     throw new TypeError(`${label} must be a non-negative safe integer`);
@@ -249,10 +243,11 @@ function formatCategoryCount(visibleCount, availableCount) {
  * of every cell of the dataset (`formatOpenCells`); and, for a field whose
  * file stores more categories than there are open cells (`field.storedCategoryCount`,
  * coded by the ones its open cells hold), how many of them those are. ''
- * when every cell is open and the field lists every category it stores.
+ * when every cell is open and the field lists every category it stores. The
+ * note a column was added with stands before it, by its first sentence.
  *
  * @param {{pointCount?: number, cellIdentity?: {nOriginal?: number}|null}} state
- * @param {{categories?: ReadonlyArray<unknown>|null, _originalCategories?: ReadonlyArray<unknown>, storedCategoryCount?: number}|null} [field]
+ * @param {{categories?: ReadonlyArray<unknown>|null, _originalCategories?: ReadonlyArray<unknown>, storedCategoryCount?: number, _operation?: {note?: string}|null}|null} [field]
  * @returns {string}
  */
 export function describeCountedCells(state, field = null) {
@@ -267,15 +262,22 @@ export function describeCountedCells(state, field = null) {
   const among = !Number.isSafeInteger(stored) || stored <= found
     ? ''
     : `${formatCount(found)} of its ${formatCountOf(stored, 'category', 'categories')} are among ${cells === '' ? 'the cells' : 'them'}.`;
-  return [text, cells, among].filter(part => part !== '').join(' ');
+  const note = firstSentence(field?._operation?.note ?? '');
+  return [text, note, cells, among].filter(part => part !== '').join(' ');
 }
+
+/** The legend's line on labels a model gave (`DataState.predictionOf`); empty, and so not shown, for any other. */
+const predictionLine = model => (model.predictedBy ? predictedTitle(model.predictedBy) : '');
+
+/** The line under it on what weakens those labels; empty where nothing is known to. */
+const predictionLimitLine = model => model.predictionLimit ?? '';
 
 /** The legend line's short form of a column read as text (`describeCountedCells`). */
 const AS_TEXT_LINE = 'IDs past 2^53, read as text.';
 
-/** The tooltip of the legend's line: why a column is text, in full, or ''. */
+/** The tooltip of the legend's line: why a column is text, or the note it was added with, in full, or ''. */
 export function legendNoteTitle(field = null) {
-  return typeof field?.asText === 'string' ? field.asText : '';
+  return typeof field?.asText === 'string' ? field.asText : field?._operation?.note ?? '';
 }
 
 const NO_CELLS_TITLE = 'No cells available in this category after other filters';
@@ -327,17 +329,17 @@ function requireCategoricalLegendModel(field, model) {
     || field.kind !== FieldKind.CATEGORY
     || typeof field.key !== 'string'
     || field.key.length === 0
-    || field.key !== field.key.trim()
     || !Array.isArray(field.categories)
     || model === null
     || typeof model !== 'object'
     || model.kind !== FieldKind.CATEGORY
     || model.categories !== field.categories
-    || model.categories.length === 0
     // Colors and visibility as `utils/category-state.js` holds them (checked
     // once per array where they are made).
     || !(model.colors instanceof Uint8Array)
     || model.colors.length !== model.categories.length * 3
+    || !Array.isArray(model.order)
+    || model.order.length !== model.categories.length
     || model.counts === null
     || typeof model.counts !== 'object'
     || Array.isArray(model.counts)
@@ -406,7 +408,7 @@ function requireCategoricalLegendModel(field, model) {
 
 export function initCategoricalLegend(options) {
   requireExactKeys(options, INIT_KEYS, 'Categorical legend options');
-  const { state, legendEl, dataSourceManager } = options;
+  const { state, legendEl, visibilityEl, showAllBtn, hideAllBtn, dataSourceManager, onOrderCategories } = options;
   for (const methodName of REQUIRED_STATE_METHODS) {
     requireMethod(state, methodName, 'Categorical legend state');
   }
@@ -432,6 +434,9 @@ export function initCategoricalLegend(options) {
     throw new TypeError(
       'Categorical legend legendEl must be an attached-document HTMLElement'
     );
+  }
+  for (const [name, element] of Object.entries({ visibilityEl, showAllBtn, hideAllBtn })) {
+    if (!(element instanceof view.HTMLElement)) throw new TypeError(`Categorical legend ${name} must be an attached-document HTMLElement`);
   }
 
   const annotationSession = getCommunityAnnotationSession();
@@ -550,17 +555,7 @@ export function initCategoricalLegend(options) {
     ));
   }
 
-  const isCommunityAnnotationUiEnabled = () => {
-    const ctx = syncCommunityAnnotationCacheContext({ dataSourceManager });
-    const connected = isAnnotationRepoConnected(ctx.datasetId, ctx.userKey);
-    if (typeof connected !== 'boolean') {
-      throw new TypeError(
-        'Annotation repository connection state must be boolean'
-      );
-    }
-    return connected;
-  };
-  syncCommunityAnnotationCacheContext({ dataSourceManager });
+  const isCommunityAnnotationUiEnabled = () => isAnnotationOpen({ dataSourceManager });
 
   // Guard to prevent re-entry during render
   let isRendering = false;
@@ -634,13 +629,20 @@ export function initCategoricalLegend(options) {
   // The model the rendered rows show, so a virtual window built while
   // scrolling shows the same counts as the rows already drawn.
   let renderedModel = null;
+  /** The names of the field's categories, each in the room of its row. @type {import('../../components/name-list.js').NameList|null} */
+  let shownNames = null;
   let renderedAnnotating = false;
   // The line saying what the counts are of (a subsample's open cells).
   let renderedCellsNote = null;
+  let renderedPrediction = null;
   /** @type {((counts: Object) => void)|null} Keeps the Missing row's count current. */
   let renderedMissingRow = null;
   /** @type {((visible: boolean) => void)|null} Keeps the Missing row's checkbox current. */
   let renderedMissingToggle = null;
+  /** @type {HTMLSelectElement|null} The palette the categories were drawn in. */
+  let renderedPaletteSelect = null;
+  /** @type {((on: boolean) => void)|null} Keeps the Small groups on top switch current. */
+  let renderedSmallOnTop = null;
   /**
    * What the rendered rows were built from (`basisOf`): a field shown again
    * with the same basis keeps them (`showCategoricalLegend`).
@@ -758,8 +760,6 @@ export function initCategoricalLegend(options) {
     if (destroyed) {
       throw new Error('Categorical legend is destroyed');
     }
-    syncCommunityAnnotationCacheContext({ dataSourceManager });
-
     const activeField = state.getActiveField();
     if (activeField === null || activeField.kind !== FieldKind.CATEGORY) return;
     const model = requireCategoricalLegendModel(
@@ -813,6 +813,10 @@ export function initCategoricalLegend(options) {
     }
     syncRows(field, model);
     if (renderedCellsNote !== null) writeText(renderedCellsNote, describeCountedCells(state, field));
+    if (renderedPrediction !== null) {
+      writeText(renderedPrediction.by, predictionLine(model));
+      writeText(renderedPrediction.limit, predictionLimitLine(model));
+    }
     renderedMissingRow?.(counts);
     if (annotationAvailabilityChanged) renderCategoricalLegend(field, model);
   }
@@ -830,10 +834,11 @@ export function initCategoricalLegend(options) {
     return isCommunityAnnotationUiEnabled() && fieldAnnotated;
   }
 
-  /** What a field's rows are built from: its categories as shown and as stored, the voting mode and the dataset. */
+  /** What a field's rows are built from: its categories as shown and as stored, their order, the voting mode and the dataset. */
   function basisOf(field, model, annotating) {
     return {
       categories: [...model.categories],
+      order: model.order,
       originalCategories: field._originalCategories === undefined ? null : [...field._originalCategories],
       annotating,
       datasetGeneration: readDatasetGeneration()
@@ -860,6 +865,7 @@ export function initCategoricalLegend(options) {
       const basis = basisOf(field, model, annotatingOf(field));
       if (
         sameList(basis.categories, renderedBasis.categories)
+        && sameList(basis.order, renderedBasis.order)
         && sameList(basis.originalCategories, renderedBasis.originalCategories)
         && basis.annotating === renderedBasis.annotating
         && basis.datasetGeneration === renderedBasis.datasetGeneration
@@ -870,6 +876,18 @@ export function initCategoricalLegend(options) {
     }
     renderCategoricalLegend(field, model);
   }
+
+  // Of the field the legend shows, beside its heading, whatever its list is scrolled to.
+  const setAllVisible = visible => {
+    if (renderedField === null) return;
+    void dispatchFromControl(
+      'filter.category.all',
+      { field: { source: FieldSource.OBS, key: renderedField.key }, visible },
+      { failure: visible ? 'Could not show every category' : 'Could not hide every category' }
+    );
+  };
+  showAllBtn.addEventListener('click', () => setAllVisible(true), { signal: lifecycle.signal });
+  hideAllBtn.addEventListener('click', () => setAllVisible(false), { signal: lifecycle.signal });
 
   function renderCategoricalLegend(field, model) {
     if (destroyed) {
@@ -889,12 +907,22 @@ export function initCategoricalLegend(options) {
       const scrollTop = sameField
         ? legendEl.querySelector('.legend-items-container')?.scrollTop ?? 0
         : 0;
-      const { section, rows, annotating, mount, cellsNote, syncMissingRow, syncMissingToggle } = _doRenderCategoricalLegend(field, model);
+      const { section, rows, annotating, mount, cellsNote, prediction, syncMissingRow, syncMissingToggle, paletteSelect, syncSmallOnTop } = _doRenderCategoricalLegend(field, model);
+      // The keyboard stays in the list too: at the same control of the category, or of the last one
+      // where it is gone (deleted, or merged into another).
+      const held = focusedRowControl(legendEl, '.legend-item');
       legendEl.replaceChildren(section);
+      visibilityEl.hidden = false;
       mount(scrollTop);
+      if (held !== null && rows.size > 0) {
+        focusRowControl((rows.get(Number(held.row.dataset.catIndex)) ?? [...rows.values()].at(-1)).row, held.position);
+      }
       renderedCellsNote = cellsNote;
+      renderedPrediction = prediction;
       renderedMissingRow = syncMissingRow;
       renderedMissingToggle = syncMissingToggle;
+      renderedPaletteSelect = paletteSelect;
+      renderedSmallOnTop = syncSmallOnTop;
       renderedRows = rows;
       renderedField = field;
       renderedModel = model;
@@ -915,6 +943,7 @@ export function initCategoricalLegend(options) {
   function buildCategoryRow({
     catIdx,
     label,
+    names,
     unnamed = false,
     color,
     isVisible,
@@ -960,11 +989,8 @@ export function initCategoricalLegend(options) {
     labelSpan.className = 'legend-label';
     const labelMain = ownerDocument.createElement('div');
     labelMain.className = 'legend-label-main';
-    labelMain.textContent = shown;
+    names.write(labelMain, shown);
     labelMain.classList.toggle('is-unnamed', unnamed);
-    // A name cut to the row shows whole on a click or a tap
-    // (`full-text-reveal.js`); while voting, a click votes.
-    if (!annotating) labelMain.setAttribute('data-full-text', '');
     labelSpan.appendChild(labelMain);
 
     let highlightBtn = null;
@@ -995,17 +1021,16 @@ export function initCategoricalLegend(options) {
     const votingHint = hasCells
       ? 'Voting mode enabled: click to vote (labels are locked).'
       : 'Voting unavailable because no cells are currently available.';
-    // Hover names the category whole first: the row may cut it.
     if (originalLabel !== undefined && formatCategoryLabel(originalLabel) !== label) {
       labelSpan.classList.add('is-renamed');
       const original = formatCategoryLabel(originalLabel);
       labelSpan.title = annotating
-        ? `${shown}\nOriginal: ${original} • ${votingHint}`
-        : `${shown}\nOriginal: ${original}`;
+        ? `Original: ${original} • ${votingHint}`
+        : `Original: ${original}`;
     } else {
       labelSpan.title = annotating
-        ? `${shown}\n${votingHint}`
-        : `${shown}\nDouble-click to rename • Drag or press Enter to merge into another category`;
+        ? votingHint
+        : 'Double-click or F2 to rename • Drag or press Enter to merge into another category';
     }
 
     labelSpan.draggable = !annotating;
@@ -1017,7 +1042,7 @@ export function initCategoricalLegend(options) {
       labelSpan.setAttribute('tabindex', '0');
       labelSpan.setAttribute('aria-roledescription', 'movable category');
       labelSpan.setAttribute('aria-describedby', prototypes.moveInstructionsId);
-      labelSpan.setAttribute('aria-keyshortcuts', 'Enter Space');
+      labelSpan.setAttribute('aria-keyshortcuts', 'Enter Space F2');
     } else if (hasCells) {
       labelSpan.classList.add('legend-label-voting');
       labelMain.classList.add('legend-vote-trigger');
@@ -1035,13 +1060,20 @@ export function initCategoricalLegend(options) {
     countSpan.textContent = formatCategoryCount(visibleCount, availableCount);
     syncCountButton(countSpan, label, limit, availableCount);
 
-    row.append(checkbox, swatch, labelSpan, countSpan);
+    // The name takes the row's width; the count and the actions stand at
+    // its end while the row is hovered or holds the focus (a tap on the name
+    // focuses it), so two long names never read the same at rest
+    // (`_legend.css`, `.legend-item-tools`).
+    const tools = ownerDocument.createElement('div');
+    tools.className = 'legend-item-tools';
+    tools.append(countSpan);
     if (!annotating) {
-      row.append(
+      tools.append(
         prototypes.rename.cloneNode(true),
         prototypes.remove.cloneNode(true)
       );
     }
+    row.append(checkbox, swatch, labelSpan, tools);
     return { row, checkbox, colorInput, swatch, countSpan, highlightBtn, label };
   }
 
@@ -1064,6 +1096,9 @@ export function initCategoricalLegend(options) {
    * focus still on it, shows the state like every other.
    */
   function syncRows(field, model) {
+    const palette = categoryPaletteOf(field);
+    if (renderedPaletteSelect !== null && renderedPaletteSelect.value !== palette) renderedPaletteSelect.value = palette;
+    renderedSmallOnTop?.(field._smallGroupsOnTop === true);
     for (const [idx, entry] of renderedRows) {
       const shown = categoryShownAt(field._categoryVisible, idx);
       if (entry.checkbox.checked !== shown) entry.checkbox.checked = shown;
@@ -1085,36 +1120,102 @@ export function initCategoricalLegend(options) {
     colorInput.value = hexOfRgb01(color);
   }
 
+  /** A menu of the legend under its name, added to `menus`, the line they share: `options` as [value, words]. */
+  function legendMenu(menus, name, options) {
+    const select = ownerDocument.createElement('select');
+    select.id = createDomId(`legend-category-${name.toLowerCase()}`);
+    select.className = 'obs-select';
+    select.append(...options.map(([value, words]) => {
+      const option = ownerDocument.createElement('option');
+      option.value = value;
+      option.textContent = words;
+      return option;
+    }));
+    const label = ownerDocument.createElement('label');
+    label.htmlFor = select.id;
+    label.textContent = name;
+    const menu = ownerDocument.createElement('div');
+    menu.className = 'legend-menu';
+    menu.append(label, select);
+    menus.appendChild(menu);
+    return select;
+  }
+
   function _doRenderCategoricalLegend(field, model) {
     requireCategoricalLegendModel(field, model);
 
     const catSection = ownerDocument.createElement('div');
     catSection.className = 'legend-section';
 
-    const controlsDiv = ownerDocument.createElement('div');
-    controlsDiv.className = 'legend-controls';
-    // The field as the actions name it; the rows follow the state (`syncRows`).
-    const fieldRef = { source: FieldSource.OBS, key: field.key };
-    const setAllVisible = visible => {
-      void dispatchFromControl(
-        'filter.category.all',
-        { field: fieldRef, visible },
-        { failure: visible ? 'Could not show every category' : 'Could not hide every category' }
-      );
+    // Labels a model gave are said to be so above them, until the person makes them their own.
+    const predictionStatus = (name, text) => {
+      const line = ownerDocument.createElement('p');
+      line.className = `status-line ${name}`;
+      line.textContent = text;
+      catSection.appendChild(line);
+      return line;
     };
-    controlsDiv.append(
-      createButton({
-        label: 'Show all',
-        className: 'btn-compact',
-        onClick: () => setAllVisible(true)
-      }),
-      createButton({
-        label: 'Hide all',
-        className: 'btn-compact',
-        onClick: () => setAllVisible(false)
-      })
-    );
-    catSection.appendChild(controlsDiv);
+    const prediction = {
+      by: predictionStatus('legend-prediction', predictionLine(model)),
+      limit: predictionStatus('legend-prediction-limit', predictionLimitLine(model))
+    };
+    prediction.limit.dataset.tone = 'warning';
+
+    // The field as the actions name it when one is sent: a rename keeps the legend. The rows follow the state (`syncRows`).
+    const fieldRef = () => ({ source: FieldSource.OBS, key: field.key });
+    const menus = ownerDocument.createElement('div');
+    menus.className = 'legend-menus';
+    catSection.appendChild(menus);
+    // The palette every category is drawn in (`color.category.palette`): the
+    // colors the field opens with, or one of `CATEGORY_PALETTES`.
+    const paletteSelect = legendMenu(menus, 'Palette', [['default', 'Default'], ...CATEGORY_PALETTES.map(palette => [palette.id, palette.label])]);
+    paletteSelect.value = categoryPaletteOf(field);
+    paletteSelect.addEventListener('change', () => {
+      void dispatchFromControl(
+        'color.category.palette',
+        { field: fieldRef(), palette: paletteSelect.value },
+        { failure: 'Could not change the palette' }
+      ).then(() => {
+        // A refused choice leaves the palette the field is drawn in.
+        paletteSelect.value = categoryPaletteOf(field);
+      });
+    });
+    // The order the rows are listed in (`category.order`): one it finds
+    // itself, or one set by hand (`order-categories-dialog.js`), which the
+    // menu says and offers to change.
+    const standing = categoryOrderName(field, model.counts.total);
+    const orderSelect = legendMenu(menus, 'Order', [
+      ['default', 'Default'], ['name', 'By name'], ['cells', 'Most cells first'],
+      ...(standing === 'hand' ? [['hand', 'By hand']] : []),
+      ['choose', standing === 'hand' ? 'Change by hand…' : 'By hand…'],
+    ]);
+    orderSelect.value = standing;
+    orderSelect.addEventListener('change', () => {
+      const order = orderSelect.value;
+      orderSelect.value = standing;
+      // The order given draws the legend again: the dialog gives the focus back to the menu that stands then.
+      if (order === 'choose') onOrderCategories(state.getFields().indexOf(field), () => legendEl.querySelector('[id^="legend-category-order-"]'));
+      else void dispatchFromControl('category.order', { field: fieldRef(), order }, { failure: 'Could not order the categories' });
+    });
+    // Each group over every larger one (`color.category.small-on-top`); one
+    // group alone has none to cover it.
+    const smallOnTopSwitch = createSwitch({
+      label: 'Small groups on top',
+      checked: field._smallGroupsOnTop === true,
+      onChange: enabled => {
+        void dispatchFromControl(
+          'color.category.small-on-top',
+          { field: fieldRef(), enabled },
+          { failure: 'Could not change the order the groups are drawn in' }
+        ).then(() => {
+          // A refused change leaves the switch as the field is drawn.
+          smallOnTopSwitch.setChecked(field._smallGroupsOnTop === true);
+        });
+      }
+    });
+    const smallOnTopRow = createInfoRow(smallOnTopSwitch.root, createInfoTip({ tip: 'small-groups-on-top', label: 'About small groups on top' }));
+    smallOnTopRow.hidden = model.categories.length < 2;
+    catSection.appendChild(smallOnTopRow);
     // On a subsample the counts are of the open cells, and the legend says so.
     const cellsNote = ownerDocument.createElement('p');
     cellsNote.className = 'status-line legend-cells-note';
@@ -1124,17 +1225,18 @@ export function initCategoricalLegend(options) {
 
     const categories = model.categories;
     const labels = categories.map(formatCategoryLabel);
-    // The field's own category order, as the file (Scanpy), the Group
-    // dialog, the figure legend and the analysis plots show it: a trajectory
-    // stays in its order, groups in the order they were typed.
-    const rowIndices = categories.map((_category, idx) => idx);
+    shownNames = nameList(labels, shownNames);
+    // As every list of the field's categories (`utils/category-order.js`).
+    const rowIndices = model.order;
 
     // Community annotation keys the field and its categories on the
     // dataset's names; a local rename is a display name (`field-names.js`).
     // A field whose categories the repository cannot key (a blank one, one
     // with spaces at its ends) is not open to it, and is shown as any other.
+    // Keyed only while annotation is open here: the session's scope is then
+    // this dataset's, and no other's takes this field's names.
     const fieldKey = annotationFieldKey(field);
-    keyFieldCategories(annotationSession, field, fieldKey);
+    if (isCommunityAnnotationUiEnabled()) keyFieldCategories(annotationSession, field, fieldKey);
     const annotating = annotatingOf(field);
     if (field._originalCategories !== undefined && (
       !Array.isArray(field._originalCategories)
@@ -1199,6 +1301,7 @@ export function initCategoricalLegend(options) {
       return buildCategoryRow({
         catIdx,
         label: labels[catIdx],
+        names: shownNames,
         unnamed: isUnnamedCategory(categories[catIdx]),
         color: categoryRgbAt(field._categoryColors, catIdx),
         isVisible: categoryShownAt(field._categoryVisible, catIdx),
@@ -1220,6 +1323,7 @@ export function initCategoricalLegend(options) {
     let mount = scrollTop => {
       if (scrollTop > 0) itemsContainer.scrollTop = scrollTop;
     };
+    let showEnd = null;
     if (rowIndices.length <= VIRTUAL_LIST_MIN_ROWS) {
       const fragment = ownerDocument.createDocumentFragment();
       for (const catIdx of rowIndices) {
@@ -1311,10 +1415,15 @@ export function initCategoricalLegend(options) {
         windowStart = -1;
         renderWindow();
       };
+      showEnd = last => {
+        itemsContainer.scrollTop = last ? itemsContainer.scrollHeight : 0;
+        renderWindow();
+      };
     }
 
     bindLegendListEvents({
       itemsContainer,
+      showEnd,
       field,
       categories,
       labels,
@@ -1332,9 +1441,9 @@ export function initCategoricalLegend(options) {
       onChange: visible => {
         void dispatchFromControl(
           'filter.category.missing',
-          { field: fieldRef, visible },
+          { field: fieldRef(), visible },
           { failure: 'Could not change the cells without a category' }
-        );
+        ).finally(syncCategoryState);
       },
     });
     const syncMissingToggle = visible => {
@@ -1355,7 +1464,7 @@ export function initCategoricalLegend(options) {
       writeText(missingCount, formatCategoryCount(counts.missing.visible, counts.missing.available));
     };
     syncMissingRow(model.counts);
-    return { section: catSection, rows, annotating, mount, cellsNote, syncMissingRow, syncMissingToggle };
+    return { section: catSection, rows, annotating, mount, cellsNote, prediction, syncMissingRow, syncMissingToggle, paletteSelect, syncSmallOnTop: on => smallOnTopSwitch.setChecked(on) };
   }
 
   /**
@@ -1365,6 +1474,7 @@ export function initCategoricalLegend(options) {
    */
   function bindLegendListEvents({
     itemsContainer,
+    showEnd,
     field,
     categories,
     labels,
@@ -1372,8 +1482,7 @@ export function initCategoricalLegend(options) {
     annotating,
     datasetGeneration
   }) {
-    const fieldKey = field.key;
-    const fieldRef = { source: FieldSource.OBS, key: fieldKey };
+    const fieldRef = () => ({ source: FieldSource.OBS, key: field.key });
     const rowOf = target => {
       const row = target instanceof view.Element
         ? target.closest('.legend-item')
@@ -1460,7 +1569,7 @@ export function initCategoricalLegend(options) {
           }
           void dispatchFromControl(
             'category.merge',
-            { field: fieldRef, category: fromLabel, into: toLabel },
+            { field: fieldRef(), category: fromLabel, into: toLabel },
             { failure: 'Could not merge the categories' }
           ).then(done => {
             if (done === null) return;
@@ -1508,7 +1617,7 @@ export function initCategoricalLegend(options) {
           }
           void dispatchFromControl(
             'category.rename',
-            { field: fieldRef, category: currentLabel, name: newLabel },
+            { field: fieldRef(), category: currentLabel, name: newLabel },
             { failure: 'Could not rename the category' }
           ).then(done => {
             if (done?.outcome == null) return;
@@ -1569,7 +1678,7 @@ export function initCategoricalLegend(options) {
           }
           void dispatchFromControl(
             'category.delete',
-            { field: fieldRef, category: currentLabel, unassigned_label: unassignedLabel },
+            { field: fieldRef(), category: currentLabel, unassigned_label: unassignedLabel },
             { failure: 'Could not delete the category' }
           ).then(done => {
             if (done === null) return;
@@ -1645,7 +1754,7 @@ export function initCategoricalLegend(options) {
       if (!isCommunityAnnotationUiEnabled()) return;
       openCommunityAnnotationVotingModal({
         state,
-        defaultFieldKey: fieldKey,
+        defaultFieldKey: field.key,
         defaultCatIdx: catIdx,
         returnFocusTo: labelMain,
         returnFocusResolver: () => resolveVoteTrigger(catIdx)
@@ -1655,7 +1764,7 @@ export function initCategoricalLegend(options) {
     // The swatch follows each `input` of a picker; the state takes the latest at most once a frame (`colorDispatch`).
     const applyColor = coalesceToFrame((catIdx, hex) => {
       if (destroyed) return;
-      colorDispatch.push({ field: fieldRef, category: labels[catIdx], color: hex });
+      colorDispatch.push({ field: fieldRef(), category: labels[catIdx], color: hex });
     });
 
     /**
@@ -1669,6 +1778,7 @@ export function initCategoricalLegend(options) {
       let releaseTransient = () => {};
       const editor = InlineEditor.create(button, limit === null ? 'all' : String(limit.count), {
         minWidth: 64,
+        label: `Cells of ${labels[catIdx]} to keep shown: a number, or all`,
         validate: text => (parseCellCount(text) === undefined ? 'Type a whole number of cells, or all' : true),
         onSave: text => {
           releaseTransient();
@@ -1677,14 +1787,13 @@ export function initCategoricalLegend(options) {
           const count = typed === null || typed >= available ? null : typed;
           void dispatchFromControl(
             'filter.category.cell-count',
-            { field: fieldRef, category: labels[catIdx], count, seed: limit?.seed ?? 0 },
+            { field: fieldRef(), category: labels[catIdx], count, seed: limit?.seed ?? 0 },
             { failure: 'Could not keep that many cells' }
           );
         },
         onCancel: () => releaseTransient(),
       });
       if (editor === null) return;
-      editor.setAttribute('aria-label', `Cells of ${labels[catIdx]} to keep shown: a number, or all`);
       editor.setAttribute('inputmode', 'numeric');
       releaseTransient = ownTransient(() => InlineEditor.cancel(editor));
     };
@@ -1721,11 +1830,13 @@ export function initCategoricalLegend(options) {
       if (target instanceof view.HTMLInputElement && target.classList.contains('legend-checkbox')) {
         const hit = rowOf(target);
         if (hit !== null) {
+          // The click shows at once; once its action ends, however it ends
+          // (applied, refused, stopped), the checkbox shows the state.
           void dispatchFromControl(
             'filter.category.visibility',
-            { field: fieldRef, categories: [labels[hit.catIdx]], visible: target.checked },
+            { field: fieldRef(), categories: [labels[hit.catIdx]], visible: target.checked },
             { failure: 'Could not change the category' }
-          );
+          ).finally(syncCategoryState);
         }
         return;
       }
@@ -1788,6 +1899,13 @@ export function initCategoricalLegend(options) {
     itemsContainer.addEventListener('keydown', event => {
       const target = event.target;
       if (!(target instanceof view.HTMLElement)) return;
+      if (event.key === 'F2' && !annotating) {
+        const hit = rowOf(target);
+        if (hit === null) return;
+        event.preventDefault();
+        startRename(hit.catIdx, hit.row.querySelector('.legend-label'));
+        return;
+      }
       if (target.classList.contains('legend-label-draggable')) {
         // The inline rename editor replaces the label's contents; its keys
         // belong to it, not to the move.
@@ -1804,6 +1922,8 @@ export function initCategoricalLegend(options) {
         openVoting(hit.catIdx, target);
       }
     });
+    // After the keys above: a label picked up aims with the arrows.
+    bindListKeys(itemsContainer, { row: '.legend-item', showEnd });
 
     itemsContainer.addEventListener('focusout', event => {
       const target = event.target;
@@ -1872,19 +1992,24 @@ export function initCategoricalLegend(options) {
    */
   function releaseCategoricalLegend() {
     closeTransientInteractions();
+    visibilityEl.hidden = true;
     renderedRows = new Map();
     renderedField = null;
     renderedModel = null;
     renderedAnnotating = false;
     renderedCellsNote = null;
+    renderedPrediction = null;
     renderedMissingRow = null;
     renderedMissingToggle = null;
+    renderedPaletteSelect = null;
     renderedBasis = null;
   }
 
   /**
    * The rows follow a change of colors or category state that changed no
-   * visibility (a recolor made by an undo, an agent or a notebook).
+   * visibility (a recolor made by an undo, an agent or a notebook), and the
+   * end of a click's action, so a click the state did not take (refused,
+   * stopped) leaves no checkbox showing it.
    */
   function syncCategoryState() {
     if (destroyed || isRendering || renderedField === null) return;

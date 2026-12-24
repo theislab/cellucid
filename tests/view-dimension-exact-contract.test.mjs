@@ -25,7 +25,9 @@ import { cancellationKind, isCancellation } from '../assets/js/utils/abort.js';
 import { getNotificationCenter } from '../assets/js/app/notification-center.js';
 import { stillFieldText } from '../assets/js/app/unplaced-cells-notice.js';
 import { VELOCITY_STILL_SPEED } from '../assets/js/rendering/overlays/velocity/velocity-shaders.js';
+import { followGraphics } from '../assets/js/rendering/graphics-return.js';
 import { sceneOf } from './helpers/scene.mjs';
+import { staysPending } from './helpers/settles.mjs';
 
 function createDeferred() {
   let reject;
@@ -95,7 +97,7 @@ function createLayoutManagerStub({
     },
     getViewLayout(viewId) {
       if (!viewLayouts.has(viewId)) {
-        throw new RangeError(`Layout state is not published for view "${viewId}".`);
+        throw Object.assign(new RangeError(`Layout state is not published for view "${viewId}".`), { code: 'layout-state-unpublished' });
       }
       return viewLayouts.get(viewId);
     },
@@ -104,6 +106,9 @@ function createLayoutManagerStub({
     },
     pinLayout() {
       return () => {};
+    },
+    residentLayouts() {
+      return [];
     },
     resolveRepresentation(ref) {
       dimensionOf(ref.key);
@@ -129,6 +134,8 @@ function createRuntimeViewer() {
   };
   let disposed = false;
   const viewer = {
+    beginDrawOrder() {},
+    async prepareDrawOrder() {},
     hasVectorFieldForLayout() {
       return false;
     },
@@ -195,6 +202,7 @@ function createDimensionState({
     positionPublications: [],
     viewerPublications: [],
     notifications: [],
+    orders: [],
   };
   // Positions hold exactly the published dimension's components per cell:
   // these 2D views carry x and y only.
@@ -244,6 +252,13 @@ function createDimensionState({
       positionsArray: livePositions,
       positionsDimension: 2,
       viewer: {
+        beginDrawOrder(cells) {
+          calls.orders.push(['begun', cells]);
+        },
+        async prepareDrawOrder(positions, dimensionLevel) {
+          await Promise.resolve();
+          calls.orders.push(['made', positions, dimensionLevel, calls.positionPublications.length]);
+        },
         getViewPositions(viewId) {
           if (viewId !== 'snapshot-1') {
             throw new RangeError(`Unexpected snapshot view "${viewId}".`);
@@ -310,7 +325,7 @@ test('a new DataState publishes one exact empty live view before UI bootstrap', 
   assert.equal(state.setActiveView('live'), 'live');
   assert.throws(
     () => state.setActiveView('missing'),
-    /does not exist/i,
+    { code: 'view-context-missing' },
   );
 });
 
@@ -319,10 +334,15 @@ test('a view\'s dimension is derived from the representation it shows', () => {
 
   assert.equal(state.getViewDimensionLevel('live'), 2);
   assert.equal(state.getDimensionLevel(), 2);
-  for (const viewId of ['', 'missing', 7, null]) {
+  for (const [viewId, code] of [
+    ['', 'layout-view-id'],
+    [7, 'layout-view-id'],
+    [null, 'layout-view-id'],
+    ['missing', 'view-unknown'],
+  ]) {
     assert.throws(
       () => state.getViewDimensionLevel(viewId),
-      /view id|does not exist/i,
+      { code },
     );
   }
   // A context is never a second owner of the dimension.
@@ -335,7 +355,7 @@ test('a view\'s dimension is derived from the representation it shows', () => {
   manager.getLayout = layoutKey => ({ layoutKey, dimension: 4 });
   assert.throws(
     () => state.getViewDimensionLevel('live'),
-    /dimension.*1, 2, or 3/i,
+    { code: 'layout-dimension' },
   );
 });
 
@@ -369,7 +389,7 @@ test('a live view with no layout takes its first one, and leaving the last takes
   assert.equal(context.followsDefault, true);
   assert.deepEqual(calls.notifications.at(-1), { viewId: 'live', layoutKey: null, dimension: null, previousLayoutKey: '2d' });
   // Only the live view can show no layout.
-  await assert.rejects(state.clearViewRepresentation('snapshot-1'), /Only the live view/);
+  await assert.rejects(state.clearViewRepresentation('snapshot-1'), { code: 'layout-none-live-only' });
 });
 
 test('a first layout that fails to publish leaves the live view with none', async () => {
@@ -399,19 +419,19 @@ test('representation rejection is explicit and atomic before any publication', a
 
   await assert.rejects(
     state.setViewRepresentation('live', '3d', {}),
-    /exactly one boolean "followsDefault"/i,
+    { code: 'representation-options' },
   );
   await assert.rejects(
     state.setViewRepresentation('live', '3d', { followsDefault: 'yes' }),
-    /exactly one boolean "followsDefault"/i,
+    { code: 'representation-options' },
   );
   await assert.rejects(
     state.setViewRepresentation('live', '3d', { followsDefault: true, viewId: 'live' }),
-    /exactly one boolean "followsDefault"/i,
+    { code: 'representation-options' },
   );
   await assert.rejects(
     state.setViewRepresentation('missing', '3d', { followsDefault: true }),
-    /does not exist/i,
+    { code: 'view-unknown' },
   );
   await assert.rejects(
     state.setViewRepresentation('live', '1d', { followsDefault: true }),
@@ -420,15 +440,15 @@ test('representation rejection is explicit and atomic before any publication', a
   // A registered layout the mapping does not enable is not shown.
   await assert.rejects(
     state.setViewRepresentation('live', 'tsne', { followsDefault: false }),
-    /tsne is not enabled for this dataset/i,
+    { code: 'representation-not-enabled' },
   );
   await assert.rejects(
     state.showDefaultRepresentation('live', 1),
-    /No 1D representation is enabled/i,
+    { code: 'representation-none-enabled' },
   );
   await assert.rejects(
     state.showDefaultRepresentation('live', 4),
-    /exactly 1, 2, or 3/i,
+    { code: 'layout-dimension' },
   );
   await assert.rejects(
     state.setViewRepresentation('live', '3d', { followsDefault: true }),
@@ -445,7 +465,7 @@ test('representation rejection is explicit and atomic before any publication', a
   assert.deepEqual(calls.notifications, []);
 });
 
-test('successful representation publication uses the one current viewer path', async () => {
+test('successful representation publication uses the one current viewer path, once the order its cells are drawn in is there', async () => {
   const nextPositions = Float32Array.from([
     -1, 0, 0,
     1, 0, 0,
@@ -456,6 +476,7 @@ test('successful representation publication uses the one current viewer path', a
 
   assert.equal(await state.showDefaultRepresentation('live', 3), '3d');
 
+  assert.deepEqual(calls.orders, [['begun', 2], ['made', nextPositions, 3, 0]]);
   assert.equal(manager.getViewLayout('live'), '3d');
   assert.equal(state.getDimensionLevel(), 3);
   assert.equal(state.positionsDimension, 3);
@@ -492,7 +513,7 @@ test('whether a view follows its default is decided by the entry, never guessed'
   await state.setViewRepresentation('live', '3d', { followsDefault: false });
   assert.equal(context.followsDefault, false);
   assert.equal(state.viewFollowsDefault('live'), false);
-  assert.throws(() => state.viewFollowsDefault('missing'), /does not exist/);
+  assert.throws(() => state.viewFollowsDefault('missing'), { code: 'view-unknown' });
 });
 
 test('a failing representation listener cannot roll back the generation it observed', async () => {
@@ -664,6 +685,47 @@ test('real DataState rejects deferred coordinates after terminal viewer disposal
   assert.equal(state.getViewDimensionLevel('live'), 2);
 });
 
+test('coordinates and vectors read as the graphics are reset are shown once they are back', async t => {
+  const context = { lost: false };
+  const graphics = followGraphics(() => context.lost);
+  t.after(() => graphics.end());
+  const runtime = createRuntimeViewer();
+  for (const name of ['updatePositions', 'setViewEmbedding', 'setVectorFieldData']) {
+    const own = runtime.viewer[name];
+    runtime.viewer[name] = (...args) => {
+      if (context.lost) throw new Error(`${name} is refused while the graphics are away.`);
+      return own(...args);
+    };
+  }
+  const deferredPositions = createDeferred();
+  const deferredField = createDeferred();
+  const state = createDataState({ viewer: runtime.viewer, labelLayer: null });
+  state.setDimensionManager(createDimensionManager({ deferredPositions }));
+  state.initScene(sceneOf(state, new Float32Array(4)), { fields: [] });
+  state.setVectorFieldManager({
+    getAvailableFields: () => [{ id: 'velocity', label: 'Velocity' }],
+    getDefaultFieldId: () => 'velocity',
+    hasAny: () => true,
+    hasField: fieldId => fieldId === 'velocity',
+    hasFieldLayout: (fieldId, layoutKey) => layoutKey === '2d',
+    loadField: () => deferredField.promise,
+    dispose() {},
+  });
+  const reads = Promise.all([
+    state.ensureVectorField('velocity', '2d', { silent: true }),
+    state.showDefaultRepresentation('live', 3),
+  ]);
+  context.lost = true;
+  deferredField.resolve({ vectors: new Float32Array(4), components: 2, cellCount: 2, maxMagnitude: 1, unplacedCount: 0, unplacedNames: [] });
+  deferredPositions.resolve(new Float32Array(6));
+  await staysPending(reads);
+  context.lost = false;
+  graphics.back();
+  await reads;
+  assert.equal(runtime.calls.vectorPublications.length, 1);
+  assert.equal(state.getViewDimensionLevel('live'), 3);
+});
+
 test('real DataState rejects deferred vectors after manager and dataset replacement', async () => {
   const runtime = createRuntimeViewer();
   const dimensionManager = createDimensionManager();
@@ -756,7 +818,7 @@ test('a vector field is refused for a representation it is not bound to', async 
   });
   await assert.rejects(
     state.ensureVectorField('velocity', '3d', { silent: true }),
-    /no data bound to 3d/,
+    { code: 'vector-field-unbound' },
   );
   await assert.rejects(
     state.ensureVectorField('velocity', 'missing', { silent: true }),
@@ -820,6 +882,18 @@ test('a moving field says nothing beyond its read', async t => {
   const { state, said } = vectorNoticeScene(t, async () => vectorPayload(VELOCITY_STILL_SPEED * 10));
   await state.ensureVectorField('velocity', '2d', { silent: false });
   assert.deepEqual(said.map(([method]) => method), ['loading', 'complete']);
+});
+
+test('vectors of a modality of some cells say the others are not among its cells', async t => {
+  const { state, said } = vectorNoticeScene(t, async () => ({
+    ...vectorPayload(VELOCITY_STILL_SPEED * 10), unplacedCount: 1, unplacedNames: ['b'],
+  }));
+  const layout = state.dimensionManager.getLayout('2d');
+  state.dimensionManager.getLayout = () => ({ ...layout, provenance: { slot: 'obsm', key: 'sketch:X_umap', columns: [0, 1] } });
+  state.getMappingCandidates = () => ({ n_obs: 2, modalities: [{ name: 'RNA', n_cells: 2 }, { name: 'sketch', n_cells: 1 }] });
+  await state.ensureVectorField('velocity', '2d', { silent: false });
+  const [[, text]] = said.filter(([method]) => method === 'info');
+  assert.ok(text.includes('(not among the cells of sketch)'), text);
 });
 
 test('a field that cannot be read leaves saying so to its caller, once', async t => {

@@ -3,7 +3,7 @@
  * open by name (`datasets.list`) and opening one (`dataset.open`), defined
  * in `app/actions/definitions/datasets.js`; and opening a saved state of
  * this browser to continue it (`history.saved.open`, defined in
- * `definitions/history.js`), which is Load…'s Open (`SavedHistories.open`:
+ * `definitions/history.js`), which is the Session's Open… › Open (`SavedHistories.open`:
  * its dataset first, then its history) run as an agent's opening, so a
  * whole-file download of its dataset is asked about as `dataset.open`'s is.
  *
@@ -19,7 +19,10 @@
  *   the person for leave only inside their own click), else refused with
  *   what the person does instead;
  * - a link, an accession or a server: as the address bar opens it
- *   (`openTypedAddress`), showing its default dataset.
+ *   (`openTypedAddress`), showing its default dataset, else its first;
+ * - a file or folder of the computer the viewer is served from, by its path
+ *   (`cellucid mcp`): the server the host answers it with, opened as a
+ *   Cellucid server is.
  *
  * A count or fraction of the cells (`CELLS_TO_OPEN`, checked as `cells.open`
  * checks it: `targets/cells-to-open.js`) is the next opening's request
@@ -29,8 +32,8 @@
  * not opened again; asked for other cells, it is refused naming `cells.open`.
  *
  * A link, an accession or a server the person has not seen in this tab
- * (`seen-addresses.js`: typed or pasted in the address bar or the chat, open
- * now, or one of My datasets) is asked about before anything is requested
+ * (`seen-addresses.js`: typed or pasted in the address bar or the chat,
+ * opened here, or one of My datasets) is asked about before anything is requested
  * (`ctx.confirmLink`): the request alone could carry to any host what
  * an agent misled by text it read put in the address. Declined, nothing is
  * opened or fetched.
@@ -53,7 +56,7 @@
  *
  * How a name becomes a dataset has one home, for every opening by name
  * (`datasetNaming`): the samples and My datasets a name is looked for in,
- * the addresses the person has seen, why a file of this computer cannot be
+ * the host that reads paths, the addresses the person has seen, why a file of this computer cannot be
  * opened for an agent, and what the reader opens for each kind of name
  * (`readerSourceOf`). `dataset.open` and a reference a computation maps onto
  * (`app/compute/reference.js`, read by a reader of its own beside the shown
@@ -64,27 +67,31 @@
 
 import { quoteName } from '../../actions/targets/names.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
-import { resolveDatasetName } from '../../actions/targets/datasets.js';
-import { listMyDatasets } from '../../library/my-datasets.js';
-import { listSavedStates } from '../../history/autosave.js';
+import { findDatasetName } from '../../actions/targets/datasets.js';
+import { opensAs, readMyDatasets } from '../../library/my-datasets.js';
+import { readSavedStates } from '../../history/autosave.js';
 import { getSavedHistories } from '../../history/current.js';
-import { routeAddress } from './address-routing.js';
+import { noSuchSavedState, savedStatesFor } from '../../history/persistence-actions.js';
+import { routeAddress, SESSION_ADDRESS } from './address-routing.js';
 import { openWithLastCells } from './my-datasets/index.js';
 import { datasetKind, keptOf, savedStatesOf } from './my-datasets/model.js';
 import { listKeptStores } from '../../../data/anndata/transcode/space.js';
 import { getProviderRegistry } from '../../../data/sources/registry.js';
 import { getOpeningProgress } from '../../../data/opening-progress.js';
+import { openingOf } from '../../../data/opening-rest.js';
 import { setWholeDownloadGate, wholeDownloadWhat } from '../../../data/whole-download.js';
 import { setAgentReplacementAsk } from '../../unkept-work-guard.js';
 import { setNextCellSubsetRequest, withdrawNextCellSubsetRequest } from '../../../data/cell-subset-policy.js';
 import { openingCellsRequestOf } from '../../actions/targets/cells-to-open.js';
 import { cancelled, onAbort, throwIfAborted } from '../../../utils/abort.js';
 import { awaitPerson, claimWaitsOnPerson } from '../../../utils/person-wait.js';
-import { joinFailure } from '../../../utils/errors.js';
+import { joinFailure, sayFailure } from '../../../utils/errors.js';
 import { PLACES, placePath } from '../../../words/place-names.js';
-import { isSeenAddress } from './seen-addresses.js';
+import { isSeenAddress, noteSeenAddress } from './seen-addresses.js';
+import { askStorage } from '../../../utils/storage-wait.js';
+import { STORAGE_SILENT } from '../../../utils/indexed-db-open.js';
 import { upperFirst } from '../../../utils/text-case.js';
-import { keptLocalFile, localHandlesAvailable, readKeptLocalFile } from '../../library/local-file-handles.js';
+import { keptLocalFileInTime, localHandlesAvailable, readKeptLocalFile } from '../../library/local-file-handles.js';
 import { readerSourceOfLink } from '../../../data/link-source.js';
 import { probeRemoteServer, readerSourceOfServer } from '../../../data/remote-source.js';
 import { folderSourceFromFileList } from '../../../data/anndata-file-source.js';
@@ -102,6 +109,7 @@ const KIND_OF_SOURCE = Object.freeze({
 export function linkProblemOf(text, { registry = getProviderRegistry() } = {}) {
   const route = routeAddress(text, { registry });
   if (route.kind === 'invalid') return route.message;
+  if (route.kind === 'session') return SESSION_ADDRESS;
   if (route.kind !== 'link') return null;
   try {
     registry.resolve(route.value);
@@ -110,6 +118,9 @@ export function linkProblemOf(text, { registry = getProviderRegistry() } = {}) {
     return error instanceof Error ? error.message : String(error);
   }
 }
+
+/** The refusal of a question about a list this browser cannot give now: `what` could not be read, and why. */
+const unreadList = (what, code, error) => new ActionRefused(joinFailure(`${what} could not be read`, sayFailure(error)), { code });
 
 /**
  * How a name the person or an agent gives becomes a dataset, for every
@@ -122,29 +133,37 @@ export function linkProblemOf(text, { registry = getProviderRegistry() } = {}) {
  *   view?: Window|typeof globalThis,
  *   handleStore?: import('../../../utils/indexed-db-store.js').KeyValueStore|null,
  * }} options - `view`: the page's window, which says whether the browser keeps handles of files
- *   (`localHandlesAvailable`); `handleStore`: where they are kept (the page's by default)
+ *   (`localHandlesAvailable`); `handleStore`: where they are kept (the page's by default); `listMine` rejects while the
+ *   browser's storage gives no answer, and `mine` is refused then (`my-datasets-unread`)
  * @returns {{
- *   samples: () => Promise<Array<{id: string, name: string, cells: number|null, genes: number|null}>>,
+ *   samples: () => Promise<Array<{id: string, name: string, cells: number|null, dimensions: ReadonlyArray<number>|null}>>,
  *   mine: () => Promise<object[]>,
  *   linkProblem: (text: string) => string|null,
+ *   atPath: (text: string) => Promise<import('../../actions/targets/datasets.js').HostFile|null>,
  *   seenAddresses: (mine: object[]) => string[],
  *   localFileRefusal: (entry: object, type: string) => Promise<ActionRefused|null>,
  *   readerSourceOf: (resolved: object, options?: Object) => Promise<import('../../../data/anndata-reader-client.js').ReaderSource>,
  * }}
  */
-export function datasetNaming({ dataSourceManager, datasetControls, listMine = () => listMyDatasets(), view = globalThis, handleStore = undefined }) {
-  /** The page's samples as `datasets.list` names them; the catalog's own entries when their files cannot be described. */
+export function datasetNaming({ dataSourceManager, datasetControls, listMine = readMyDatasets, view = globalThis, handleStore = undefined }) {
+  /** Whether the list of samples could not be read when it was asked for last: asked for again, so is its host. */
+  let samplesFailed = false;
+
+  /**
+   * The page's samples as `datasets.list` names them, in the catalog's order; the cells null where the catalog does
+   * not say. Refused where the catalog cannot be read (`samples-unread`).
+   */
   async function samples() {
-    const source = dataSourceManager.getSource('local-demo');
-    if (typeof source?.listCatalogEntries !== 'function' || !(await source.isAvailable())) return [];
-    try {
-      return (await source.listDatasets()).map(sample => ({
-        id: sample.id, name: sample.name, cells: sample.stats?.n_cells ?? null, genes: sample.stats?.n_genes ?? null,
-      }));
-    } catch {
-      // Their files could not be described: the catalog's own entries still name them.
-      return (await source.listCatalogEntries()).map(entry => ({ id: entry.id, name: entry.name, cells: null, genes: null }));
-    }
+    const source = dataSourceManager.sampleSource();
+    if (typeof source?.listDatasets !== 'function') return [];
+    if (samplesFailed) source.refresh();
+    samplesFailed = false;
+    const available = await source.isAvailable().catch(error => {
+      samplesFailed = true;
+      throw unreadList('The samples', 'samples-unread', error);
+    });
+    if (!available) return [];
+    return (await source.listDatasets()).map(({ id, name, stats, dimensions }) => ({ id, name, cells: stats.n_cells, dimensions }));
   }
 
   /**
@@ -155,7 +174,7 @@ export function datasetNaming({ dataSourceManager, datasetControls, listMine = (
     const sourceType = dataSourceManager.getCurrentSourceType?.() ?? null;
     const info = sourceType === null ? null : dataSourceManager.getSource?.(sourceType)?.getConnectionInfo?.() ?? null;
     const shown = [info?.locator, info?.url].filter(each => typeof each === 'string');
-    for (const { source } of mine) {
+    for (const { source } of mine.flatMap(entry => entry.ways)) {
       if (source?.kind === 'link') shown.push(source.locator);
       else if (source?.kind === 'remote') shown.push(source.url);
     }
@@ -164,12 +183,22 @@ export function datasetNaming({ dataSourceManager, datasetControls, listMine = (
 
   /** A file or folder of the person's computer that this browser no longer holds. */
   const noLongerHeld = (entry, type) => new ActionRefused(`${entry.name} is a ${datasetKind(entry)} of the person's computer that this browser no longer holds: ask them to open it with ${placePath(PLACES.session, PLACES.openData)} › Open….`, {
-    code: 'needs-person', type,
+    code: 'dataset-file-not-held', type,
   });
   /** A file or folder of the person's computer the browser lets only the person read again. */
   const onlyThePerson = (entry, type) => new ActionRefused(`${entry.name} is a ${datasetKind(entry)} of the person's computer, which the browser lets only the person open again: ask them to choose it in ${PLACES.myDatasets.name}.`, {
-    code: 'needs-person', type,
+    code: 'dataset-file-person-only', type,
   });
+
+  /** What `question` answers of a file this browser keeps; refused where its storage gives no answer in time. */
+  async function keptFileOf(question, type) {
+    try {
+      return await question();
+    } catch (error) {
+      if (error?.details?.reopen !== 'unread') throw error;
+      throw new ActionRefused(error.message, { code: 'dataset-file-unread', type });
+    }
+  }
 
   /**
    * Why a file or folder of the person's computer (a dataset of My datasets)
@@ -178,7 +207,7 @@ export function datasetNaming({ dataSourceManager, datasetControls, listMine = (
    */
   async function localFileRefusal(entry, type) {
     if (entry.source.kind !== 'file') return null;
-    const kept = await datasetControls.keptLocalFile(entry.source.dataset);
+    const kept = await keptFileOf(() => datasetControls.keptLocalFile(entry.source.dataset), type);
     if (kept === null) return noLongerHeld(entry, type);
     return kept.granted ? null : onlyThePerson(entry, type);
   }
@@ -199,17 +228,17 @@ export function datasetNaming({ dataSourceManager, datasetControls, listMine = (
       const bytes = folder ? null : entry.storage?.bytes ?? null;
       if (files.length === 0 || pickedName !== entry.source.name || (bytes !== null && files[0].size !== bytes)) {
         throw new ActionRefused(`The ${datasetKind(entry)} picked is not ${quoteName(entry.source.name)} as ${PLACES.myDatasets.name} lists it: pick that ${datasetKind(entry)}.`, {
-          code: 'needs-person', type,
+          code: 'dataset-file-other-picked', type,
         });
       }
       return files;
     }
     if (!localHandlesAvailable(view)) {
       throw new ActionRefused(`${entry.name} is a ${datasetKind(entry)} of the person's computer, which this browser lets the page read only once the person picks it: ask them to pick it in the form.`, {
-        code: 'needs-person', type,
+        code: 'dataset-file-permission', type,
       });
     }
-    const record = await keptLocalFile(entry.source.dataset, handleStore);
+    const record = await keptFileOf(() => keptLocalFileInTime(entry.source.dataset, handleStore), type);
     if (record === null) throw noLongerHeld(entry, type);
     try {
       return await readKeptLocalFile(entry.source.dataset, record, { signal, ask, waitOnPerson, store: handleStore });
@@ -221,19 +250,20 @@ export function datasetNaming({ dataSourceManager, datasetControls, listMine = (
   }
 
   /**
-   * What the reader opens for a name `resolveDatasetName` resolved, as each
+   * What the reader opens for a name `findDatasetName` found, as each
    * kind opens on the page: a sample from the page's sample catalog
    * (`LocalDemoDataSource.readerSourceOf`), a link and My datasets' link
    * through its provider (`readerSourceOfLink`; My datasets' dataset of a
    * catalog link), a Cellucid server's dataset as the server serves it now
    * (`readerSourceOfServer`: a dataset of My datasets a server served, or a
    * typed address the address bar opens as a server, `address-routing.js`),
-   * a file or folder of this computer read again (`localFilesOf`). Nothing
+   * a file or folder of this computer read again (`localFilesOf`), one the
+   * host reads by its path from the server it answers with. Nothing
    * is said in the page's opening progress: `progress` hears the steps and
    * notices, and its `confirmWhole` is asked before a file is downloaded
    * whole (`whole-download.js`), in place of the page's gate.
    *
-   * @param {{kind: 'sample', sample: object}|{kind: 'my-datasets', entry: object}|{kind: 'link', value: string}} resolved
+   * @param {{kind: 'sample', sample: object}|{kind: 'my-datasets', entry: object}|{kind: 'link', value: string}|{kind: 'file', name: string, url: string}} resolved
    * @param {{signal?: AbortSignal|null, origin?: string, waitOnPerson?: (<T>(answer: Promise<T>) => Promise<T>)|null,
    *   picked?: ArrayLike<File>|null, progress?: Object|null, type?: string,
    *   counting?: import('../../../data/anndata-reader-client.js').TransferCounting|null}} [options] - `signal`: stops
@@ -247,14 +277,16 @@ export function datasetNaming({ dataSourceManager, datasetControls, listMine = (
   async function readerSourceOf(resolved, { signal = null, origin = 'user', waitOnPerson = null, picked = null, progress = null, type = 'dataset.open', counting = null } = {}) {
     const said = Object.freeze({ step: text => progress?.step?.(text), notice: text => progress?.notice?.(text), confirmWhole: progress?.confirmWhole ?? null });
     const sample = id => {
-      const source = dataSourceManager.getSource('local-demo');
-      if (typeof source?.readerSourceOf !== 'function') throw new ActionRefused('This page lists no samples.', { code: 'unknown-dataset', type });
+      const source = dataSourceManager.sampleSource();
+      if (typeof source?.readerSourceOf !== 'function') throw new ActionRefused('This page lists no samples.', { code: 'dataset-no-samples', type });
       return source.readerSourceOf(id, { signal, opening: said, counting });
     };
     const link = (value, datasetId = null) => readerSourceOfLink(value, { signal, progress, datasetId, counting });
     // A server is asked under the opening's signal, which stops it (`readerSourceOfServer` requires one).
-    const server = (url, datasetId = null) => readerSourceOfServer(url, { signal, datasetId });
+    const server = (url, datasetId = null, key = null) => readerSourceOfServer(url, { signal, datasetId, key });
     if (resolved.kind === 'sample') return sample(resolved.sample.id);
+    // Known by its path and version, not by the address its host serves it at now: a session reads it as the same file.
+    if (resolved.kind === 'file') return server(resolved.url, null, `path:${resolved.name}`);
     if (resolved.kind === 'link') {
       // An address opens as the address bar opens it: a server, else linked data.
       const route = routeAddress(resolved.value);
@@ -281,7 +313,10 @@ export function datasetNaming({ dataSourceManager, datasetControls, listMine = (
     });
   }
 
-  return { samples, mine: listMine, linkProblem: text => linkProblemOf(text), seenAddresses, localFileRefusal, readerSourceOf };
+  const mine = () => listMine().catch(error => { throw unreadList('My datasets', 'my-datasets-unread', error); });
+  /** What the page's host reads at the path `text`; null on a page of no host, and of one that reads no paths. */
+  const atPath = text => dataSourceManager.getSource('jupyter')?.datasetAt?.(text) ?? Promise.resolve(null);
+  return { samples, mine, linkProblem: text => linkProblemOf(text), atPath, seenAddresses, localFileRefusal, readerSourceOf };
 }
 
 /**
@@ -290,31 +325,43 @@ export function datasetNaming({ dataSourceManager, datasetControls, listMine = (
  *   dataSourceManager: object,
  *   state: {pointCount: number, cellIdentity?: {nOriginal: number}|null},
  *   datasetControls: {
- *     openDatasetSource: (record: object) => Promise<boolean>,
+ *     openDatasetSource: (record: object, options?: {name?: string|null}) => Promise<boolean>,
  *     openTypedAddress: (text: string, options?: {signal?: AbortSignal|null}) => Promise<{shown: boolean, problem: string|null}>,
  *     keptLocalFile: (datasetId: string) => Promise<{name: string, kind: string, granted: boolean}|null>,
  *     reopenLocalFile: (datasetId: string) => Promise<boolean>,
  *   },
  *   listMine?: () => Promise<object[]>,
- *   listSaved?: () => Promise<Array<{dataset: {id: string|null}, current?: boolean, bytes: number}>>,
+ *   listSaved?: () => Promise<Array<{dataset: {ids: string[]}, current?: boolean, bytes: number}>>,
+ *   listOfShown?: () => Promise<Array<{current?: boolean}>>,
  *   listKept?: () => Promise<Array<{name: string|null, host: string|null, bytes: number, kind: string}>>,
  *   opening?: ReturnType<typeof getOpeningProgress>,
  *   savedHistories?: () => import('../../history/current.js').SavedHistories|null,
- * }} options - `listKept`: what the Stored machinery keeps (`listKeptStores`), whose part of each
+ *   openSessionAddress?: ReturnType<typeof import('./session-controls.js').initSessionControls>['openSessionAddress']|null,
+ * }} options - `listMine`, `listSaved`: reject while the browser's storage gives no answer (`STORAGE_SILENT`), so that
+ *   an agent is refused with that, never told that there are none; `listOfShown`: those of the dataset shown; `listKept`: what the Stored machinery keeps (`listKeptStores`), whose part of each
  *   dataset My datasets' facts name (`keptOf`); `savedHistories`: this browser's saved states
- *   (`history.saved.open` opens one as Load…'s Open does)
- * @returns {() => void} removes the three implementations and the download gate
+ *   (`history.saved.open` opens one as the Session's Open… does);
+ *   `openSessionAddress`: opens the session file at an address (`session.open`); null: this page opens none
+ * @returns {() => void} removes the four implementations and the download gate
  */
 export function installDatasetOpenActions({
   actions, dataSourceManager, state, datasetControls,
-  listMine = () => listMyDatasets(),
+  listMine = readMyDatasets,
   // The State section's list marks the history shown now (`current`): not a state kept from before.
-  listSaved = () => getSavedHistories()?.list() ?? listSavedStates(),
-  listKept = () => listKeptStores().catch(() => []),
+  listSaved = () => getSavedHistories()?.list({ pressed: true }) ?? readSavedStates(undefined, { pressed: true }),
+  listOfShown = () => getSavedHistories()?.ofShown() ?? Promise.resolve([]),
+  listKept = () => askStorage(globalThis, listKeptStores, []).catch(() => []),
   opening = getOpeningProgress(),
   savedHistories = () => getSavedHistories(),
+  openSessionAddress = null,
 }) {
   const naming = datasetNaming({ dataSourceManager, datasetControls, listMine });
+  // A dataset opened here was seen here, whatever takes its place in My datasets after it.
+  const noteShownAddress = () => {
+    for (const address of naming.seenAddresses([])) noteSeenAddress(address);
+  };
+  noteShownAddress();
+  dataSourceManager.onDatasetChange(noteShownAddress);
   const samples = naming.samples;
   /**
    * The agent's opening under way: the opening it started (its id, once one
@@ -345,11 +392,11 @@ export function installDatasetOpenActions({
   const removeReplacementAsk = setAgentReplacementAsk(() => {
     const owner = agentOpening;
     if (owner === null || owner.ours === null || opening.snapshot()?.id !== owner.ours) return null;
-    return async text => {
+    return async (text, takeBack) => {
       try {
-        await owner.confirmReplacing(text);
+        await owner.confirmReplacing(text, takeBack);
       } catch (error) {
-        owner.kept = error;
+        if (!takeBack.aborted) owner.kept = error;
         throw error;
       }
     };
@@ -362,22 +409,43 @@ export function installDatasetOpenActions({
     return { sourceType, metadata };
   }
 
-  /** Whether the browser lets this page read a kept file again without the person's click. */
-  async function agentCanOpen(entry) {
-    if (entry.source.kind !== 'file') return true;
-    const kept = await datasetControls.keptLocalFile(entry.source.dataset);
-    return kept !== null && kept.granted === true;
+  /** Whether the browser lets this page read a dataset again without the person's click, from one of the places it opens from. */
+  async function agentCanOpen({ ways }) {
+    if (ways.some(way => way.source.kind !== 'file')) return true;
+    const kept = await Promise.all(ways.map(way => datasetControls.keptLocalFile(way.source.dataset).catch(() => null)));
+    return kept.some(file => file !== null && file.granted === true);
   }
 
+  /** The first place an agent can open `entry` from; refused, as the place last opened is, where there is none. */
+  async function wayForAgent(entry) {
+    let refusal = null;
+    for (const way of entry.ways) {
+      const why = await naming.localFileRefusal(way, 'dataset.open');
+      if (why === null) return way;
+      refusal ??= why;
+    }
+    throw refusal;
+  }
+
+  /** The saved states: none where the browser refuses them (a private window), its silence passed on. */
+  const savedOrNone = () => Promise.resolve(listSaved()).catch(error => {
+    if (error?.code === STORAGE_SILENT) throw unreadList('The saved states', 'saved-states-unread', error);
+    return [];
+  });
+
   async function list() {
-    const [listedSamples, mine, saved, kept] = await Promise.all([samples(), listMine(), listSaved(), listKept()]);
+    let samplesUnread = null;
+    const [listedSamples, mine, saved, kept] = await Promise.all([
+      samples().catch(error => { samplesUnread = error.message; return []; }), naming.mine(), savedOrNone(), listKept(),
+    ]);
     const shown = openNow();
     return {
       open: shown === null ? null : { name: shown.metadata.name, kind: KIND_OF_SOURCE[shown.sourceType] ?? 'file' },
       samples: listedSamples,
+      ...(samplesUnread === null ? {} : { samples_unread: samplesUnread }),
       // Each with the facts My datasets › All… shows of its size: its file, its saved states, what Stored keeps of it.
       my_datasets: await Promise.all(mine.map(async entry => {
-        const states = savedStatesOf(entry, saved);
+        const states = savedStatesOf(entry, saved, mine);
         return {
           name: entry.name,
           kind: datasetKind(entry),
@@ -397,13 +465,15 @@ export function installDatasetOpenActions({
   /** The dataset open now, as `dataset.open` answers. */
   async function outcomeOf(kind, alreadyOpen) {
     const shown = openNow();
-    const id = dataSourceManager.getCurrentIdentityId?.() ?? null;
-    const saved = id === null ? [] : (await listSaved()).filter(each => each.dataset?.id === id && each.current !== true);
+    // The dataset is open, whatever the storage says of its histories.
+    const saved = (await listOfShown().catch(() => [])).filter(each => each.current !== true);
     const cells = Number.isSafeInteger(state.pointCount) ? state.pointCount : 0;
     return {
       name: shown?.metadata.name ?? '',
       kind,
       cells,
+      // A large dataset is on screen while the rest of the cells asked for are read.
+      opening: openingOf(),
       // The dataset's cells, whatever share is open (its metadata counts the cells open).
       total_cells: state.cellIdentity?.nOriginal ?? cells,
       genes: shown?.metadata.stats?.n_genes ?? null,
@@ -421,24 +491,28 @@ export function installDatasetOpenActions({
     const spoken = type === 'dataset.open' ? quoteName(name) : name;
     const Spoken = upperFirst(spoken);
     if (owner.declined !== null) {
-      return new ActionRefused(`The person declined the download, so ${spoken} was not opened.`, { code: 'declined', type });
+      return new ActionRefused(`The person declined the download, so ${spoken} was not opened.`, { code: 'dataset-download-declined', type });
     }
     if (owner.kept !== null) {
-      return new ActionRefused(`The person kept the dataset shown, whose steps this browser is not keeping, so ${spoken} was not opened.`, { code: 'declined', type });
+      return new ActionRefused(`The person kept the dataset shown, whose steps this browser is not keeping, so ${spoken} was not opened.`, { code: 'dataset-unkept-declined', type });
     }
     const snapshot = owner.ours === null ? null : opening.snapshot();
     if (snapshot !== null && snapshot.id === owner.ours) {
       if (snapshot.state === 'cancelled') {
-        return new ActionRefused(`The person canceled opening ${spoken}; the dataset shown stays.`, { code: 'canceled', type });
+        return new ActionRefused(`The person canceled opening ${spoken}; the dataset shown stays.`, { code: 'dataset-open-canceled', type });
       }
       if (snapshot.state === 'failed') {
         const why = snapshot.summary ?? snapshot.message ?? 'it could not be read';
         // The opening's summary says its own lead ("The linked data could not be opened: …"): said once.
-        return new ActionRefused(joinFailure(`${Spoken} could not be opened`, why), { code: 'failed', type });
+        return new ActionRefused(joinFailure(`${Spoken} could not be opened`, why), { code: 'dataset-open-failed', type });
+      }
+      // Its failure is on the dataset's own card, and on the opening for this answer.
+      if (snapshot.state === 'dismissed' && snapshot.error !== null) {
+        return new ActionRefused(joinFailure(`${Spoken} could not be opened`, sayFailure(snapshot.error)), { code: 'dataset-open-failed', type });
       }
     }
     return new ActionRefused(`${Spoken} was not opened: another dataset or session was chosen meanwhile, or its opening was stopped.`, {
-      code: 'not-opened', type,
+      code: 'dataset-open-replaced', type,
     });
   }
 
@@ -446,7 +520,7 @@ export function installDatasetOpenActions({
   function alreadyOpen(kind, cells, name) {
     if (cells !== null) {
       throw new ActionRefused(`${quoteName(name)} is open already: cells_open reads it again with other cells.`, {
-        code: 'already-open', type: 'dataset.open',
+        code: 'dataset-already-open', type: 'dataset.open',
       });
     }
     return outcomeOf(kind, true);
@@ -456,29 +530,24 @@ export function installDatasetOpenActions({
     throwIfAborted(signal);
     // The cells asked for, checked before anything is read (`cells-to-open.js`, as `cells.open` checks them).
     const cells = openingCellsRequestOf(params);
-    const [listedSamples, mine] = await Promise.all([samples(), listMine()]);
-    const target = resolveDatasetName(params.name, {
-      kind: params.kind, samples: listedSamples, mine, linkProblem: naming.linkProblem,
-    });
+    const { target, mine } = await findDatasetName(params.name, { kind: params.kind, samples, mine: naming.mine, linkProblem: naming.linkProblem, atPath: naming.atPath });
     const shown = openNow();
     const currentId = dataSourceManager.getCurrentDatasetId?.() ?? null;
     const currentIdentity = dataSourceManager.getCurrentIdentityId?.() ?? null;
     if (target.kind === 'sample' && shown?.sourceType === 'local-demo' && currentId === target.sample.id) {
       return alreadyOpen('sample', cells, target.sample.name);
     }
-    if (target.kind === 'my-datasets' && currentIdentity === target.entry.id) {
+    if (target.kind === 'my-datasets' && opensAs(target.entry, currentIdentity)) {
       return alreadyOpen(datasetKind(target.entry), cells, target.entry.name);
     }
-    if (target.kind === 'my-datasets') {
-      const refusal = await naming.localFileRefusal(target.entry, 'dataset.open');
-      if (refusal !== null) throw refusal;
-    }
+    const mineFrom = target.kind === 'my-datasets' ? await wayForAgent(target.entry) : null;
     // An address the person has not seen here is asked about before anything of it is requested.
     if (target.kind === 'link' && !isSeenAddress(target.value, naming.seenAddresses(mine))) {
       await confirmLink(target.value);
       throwIfAborted(signal);
     }
-    const name = target.kind === 'sample' ? target.sample.name : target.kind === 'my-datasets' ? target.entry.name : target.value;
+    const name = target.kind === 'sample' ? target.sample.name : target.kind === 'my-datasets' ? target.entry.name
+      : target.kind === 'file' ? target.name : target.value;
     let shownNow = false;
     let kind;
     // The cells asked for are the next opening's (`cell-subset-policy.js`), as a link's subsample is:
@@ -490,16 +559,16 @@ export function installDatasetOpenActions({
         kind = 'sample';
         shownNow = await datasetControls.openDatasetSource({ kind: 'sample', dataset: target.sample.id });
       } else if (target.kind === 'my-datasets') {
-        const { entry } = target;
+        const entry = /** @type {object} */ (mineFrom);
         kind = datasetKind(entry);
         const reopen = () => (entry.source.kind === 'file'
           ? datasetControls.reopenLocalFile(entry.source.dataset)
-          : datasetControls.openDatasetSource(entry.source));
+          : datasetControls.openDatasetSource(entry.source, { name: entry.name }));
         // Without cells named, the cells it was last open with.
         shownNow = await (cells === null ? openWithLastCells(entry, true, reopen) : reopen());
       } else {
-        const opened = await datasetControls.openTypedAddress(target.value, { signal });
-        if (opened.problem !== null) throw new ActionRefused(opened.problem, { code: 'unknown-dataset', type: 'dataset.open' });
+        const opened = await datasetControls.openTypedAddress(target.kind === 'file' ? target.url : target.value, { signal });
+        if (opened.problem !== null) throw new ActionRefused(opened.problem, { code: 'dataset-address-unknown', type: 'dataset.open' });
         shownNow = opened.shown;
         kind = KIND_OF_SOURCE[dataSourceManager.getCurrentSourceType()] ?? 'link';
       }
@@ -521,7 +590,7 @@ export function installDatasetOpenActions({
    */
   async function asAgentOpening(type, { signal, confirm, confirmReplacing, waitOnPerson }, opens) {
     if (agentOpening !== null) {
-      throw new ActionRefused('Another dataset is being opened for an agent; wait for it to finish.', { code: 'busy', type });
+      throw new ActionRefused('Another dataset is being opened for an agent; wait for it to finish.', { code: 'dataset-opening', type });
     }
     const owner = { before: opening.snapshot()?.id ?? null, ours: null, confirm, confirmReplacing, declined: null, kept: null };
     agentOpening = owner;
@@ -542,7 +611,7 @@ export function installDatasetOpenActions({
     return owner;
   }
 
-  /** How `history.saved.open` names a saved state, as the Load dialog does: its name, else its autosave's latest step. */
+  /** How `history.saved.open` names a saved state, as the Open dialog does: its name, else its autosave's latest step. */
   function savedName(entry) {
     if (entry.name !== null) return quoteName(entry.name);
     return entry.lastStep != null ? `the autosave at ${quoteName(entry.lastStep)}` : `the autosave ${quoteName(entry.id)}`;
@@ -551,7 +620,7 @@ export function installDatasetOpenActions({
 
   /**
    * Open a saved state of this browser to continue it (`history.saved.open`):
-   * Load…'s Open (`SavedHistories.open`, the session controls' path: its
+   * the Session's Open… (`SavedHistories.open`, the session controls' path: its
    * dataset first, with its cells, then its history), as the agent's
    * opening. Refused before anything opens when it cannot be: no such
    * state, one this version cannot open. The history shown already goes on.
@@ -561,23 +630,18 @@ export function installDatasetOpenActions({
     const type = 'history.saved.open';
     const store = savedHistories();
     if (store === null) {
-      throw new ActionRefused('This browser keeps no saved states on this page (it gives the site no IndexedDB).', { code: 'unavailable', type });
+      throw new ActionRefused('This browser keeps no saved states on this page (it gives the site no IndexedDB).', { code: 'saved-states-not-kept', type });
     }
-    const states = await store.list();
+    const states = await savedStatesFor(store, type);
     const entry = states.find(state => state.id === id);
-    if (entry === undefined) {
-      throw new ActionRefused(
-        `No saved state of this browser has the id ${quoteName(id)}; ${states.length === 0 ? 'none is saved' : `the saved states are ${states.map(state => quoteName(state.id)).join(', ')}`} (history_saved_list).`,
-        { code: 'no-target', type },
-      );
-    }
+    if (entry === undefined) throw noSuchSavedState(id, states, type);
     const result = ({ datasetOpened = false, alreadyShown = false, notRestored = null }) => ({
       saved: entry.id, name: entry.name, dataset: entry.dataset?.name ?? null, steps: entry.steps,
       dataset_opened: datasetOpened, already_shown: alreadyShown, not_restored: notRestored,
     });
     if (entry.current === true) return result({ alreadyShown: true });
     if (entry.openable === false) {
-      throw new ActionRefused(`${upperFirst(savedName(entry))} was kept by another version of Cellucid, which this version cannot open or replay.`, { code: 'unopenable', type });
+      throw new ActionRefused(`${upperFirst(savedName(entry))} was kept by another version of Cellucid, which this version cannot open or replay.`, { code: 'saved-state-other-version', type });
     }
     const before = dataSourceManager.getCurrentIdentityId?.() ?? null;
     let outcome = null;
@@ -590,13 +654,39 @@ export function installDatasetOpenActions({
     if (!outcome.opened) {
       if (owner.declined !== null || owner.kept !== null || outcome.problem === null) throw notOpened(owner, savedName(entry), type);
       throw new ActionRefused(`${upperFirst(savedName(entry))} was not opened. ${outcome.problem}`, {
-        code: outcome.code === 'needs-person' ? 'needs-person' : outcome.code === 'canceled' ? 'canceled' : 'failed', type,
+        code: outcome.code === 'needs-person' ? 'saved-state-needs-person' : outcome.code === 'canceled' ? 'saved-state-open-canceled' : 'saved-state-open-failed', type,
       });
     }
     return result({ datasetOpened: (dataSourceManager.getCurrentIdentityId?.() ?? null) !== before, notRestored: outcome.notRestored ?? null });
   }
 
+  /**
+   * Open the session file at an address (`session.open`): the page's own path of a linked session
+   * (`session-controls.js` `openSessionAddress`), as the agent's opening.
+   */
+  async function openSession({ session: address }, { signal, confirm, confirmLink, confirmReplacing, waitOnPerson }) {
+    throwIfAborted(signal);
+    const type = 'session.open';
+    const refuse = (message, code) => new ActionRefused(message, { code, type });
+    if (openSessionAddress === null) throw refuse('This page opens no session by its address.', 'session-address-not-here');
+    const { kind } = routeAddress(address);
+    if (kind === 'server' || kind === 'invalid') throw refuse(`${quoteName(address)} is not the address of a session file (.cellucid-session).`, 'session-address-unknown');
+    if (!isSeenAddress(address, naming.seenAddresses([]))) {
+      await confirmLink(address);
+      throwIfAborted(signal);
+    }
+    let opened = null;
+    const owner = await asAgentOpening(type, { signal, confirm, confirmReplacing, waitOnPerson }, async () => {
+      opened = await openSessionAddress(address, { signal });
+    });
+    throwIfAborted(signal);
+    if (opened.problem !== null) throw refuse(opened.problem, 'session-address-unread');
+    if (opened.outcome === 'none') throw notOpened(owner, `the session ${quoteName(opened.name ?? address)}`, type);
+    return { session: opened.name, dataset: opened.dataset, shown: opened.outcome === 'shown', waits_for: opened.waits, not_restored: opened.notRestored };
+  }
+
   const removers = [
+    actions.provide('session.open', openSession),
     actions.provide('datasets.list', () => list()),
     actions.provide('dataset.open', open),
     actions.provide('history.saved.open', openSaved),
@@ -606,5 +696,6 @@ export function installDatasetOpenActions({
     removeGate();
     removeReplacementAsk();
     stopFollowing();
+    dataSourceManager.offDatasetChange(noteShownAddress);
   };
 }

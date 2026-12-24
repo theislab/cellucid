@@ -1,8 +1,8 @@
 /**
  * Cellucid — name reservation package.
  *
- * Cellucid is a browser-first, GPU-accelerated workspace for exploring large
- * single-cell datasets. It is not consumed as a JavaScript library today: the
+ * Cellucid is a web app to explore and analyze single-cell data in the
+ * browser. It is not consumed as a JavaScript library today: the
  * application is hosted at https://www.cellucid.com and driven from Python
  * (`pip install cellucid`) or R (`remotes::install_github("theislab/cellucid-r")`,
  * or `install.packages("cellucid")` once CRAN lists the version).

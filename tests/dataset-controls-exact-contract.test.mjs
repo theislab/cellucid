@@ -1,496 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  createLatestDatasetReloadCoordinator
-} from '../assets/js/app/dataset-reload-outcome.js';
 import { initDatasetControls, NONE_DATASET_VALUE } from '../assets/js/app/ui/modules/dataset-controls.js';
+import { DataSourceError, datasetGoneFailure, explainedFailure } from '../assets/js/data/data-source.js';
+import { getOpeningProgress } from '../assets/js/data/opening-progress.js';
 import { cancelled, isCancellation } from '../assets/js/utils/abort.js';
-
-class FakeClassList {
-  constructor() {
-    this.values = new Set();
-  }
-
-  add(...names) {
-    for (const name of names) this.values.add(name);
-  }
-
-  remove(...names) {
-    for (const name of names) this.values.delete(name);
-  }
-
-  contains(name) {
-    return this.values.has(name);
-  }
-}
-
-class FakeElement {
-  constructor(tagName, ownerDocument) {
-    this.tagName = tagName.toUpperCase();
-    this.ownerDocument = ownerDocument;
-    this.children = [];
-    this.parentNode = null;
-    this.dataset = {};
-    this.attributes = new Map();
-    this.classList = new FakeClassList();
-    this.listeners = new Map();
-    this.disabled = false;
-    this.hidden = false;
-    this.selected = false;
-    this.textContent = '';
-    this.title = '';
-    this.value = '';
-  }
-
-  setAttribute(name, value) {
-    this.attributes.set(name, String(value));
-  }
-
-  getAttribute(name) {
-    return this.attributes.has(name) ? this.attributes.get(name) : null;
-  }
-
-  addEventListener(type, listener, options = {}) {
-    this.listeners.set(type, listener);
-    if (options.signal !== undefined) {
-      options.signal.addEventListener('abort', () => {
-        if (this.listeners.get(type) === listener) {
-          this.listeners.delete(type);
-        }
-      }, { once: true });
-    }
-  }
-
-  appendChild(child) {
-    child.parentNode = this;
-    this.children.push(child);
-    return child;
-  }
-
-  replaceChildren(...children) {
-    for (const child of this.children) child.parentNode = null;
-    this.children = [];
-    for (const child of children) this.appendChild(child);
-  }
-
-  remove() {
-    if (this.parentNode === null) return;
-    this.parentNode.children = this.parentNode.children.filter(child => child !== this);
-    this.parentNode = null;
-  }
-}
-
-function descendantOptions(element) {
-  const options = [];
-  for (const child of element.children) {
-    if (child.tagName === 'OPTION') {
-      options.push(child);
-    } else {
-      options.push(...descendantOptions(child));
-    }
-  }
-  return options;
-}
-
-class FakeSelect extends FakeElement {
-  constructor(ownerDocument) {
-    super('select', ownerDocument);
-    this._value = '';
-    this.focusCalls = 0;
-  }
-
-  get options() {
-    return descendantOptions(this);
-  }
-
-  get selectedOptions() {
-    return this.options.filter(option => option.selected);
-  }
-
-  get value() {
-    return this._value;
-  }
-
-  set value(nextValue) {
-    const exactValue = String(nextValue);
-    const match = this.options.find(option => option.value === exactValue);
-    for (const option of this.options) {
-      option.selected = option === match;
-    }
-    this._value = match === undefined ? '' : exactValue;
-  }
-
-  appendChild(child) {
-    const result = super.appendChild(child);
-    this.synchronizeSelection();
-    return result;
-  }
-
-  replaceChildren(...children) {
-    super.replaceChildren(...children);
-    this.synchronizeSelection();
-  }
-
-  synchronizeSelection() {
-    const options = this.options;
-    const explicit = options.find(option => option.selected);
-    const selected = explicit ?? options[0];
-    for (const option of options) option.selected = option === selected;
-    this._value = selected === undefined ? '' : selected.value;
-  }
-
-  focus() {
-    this.focusCalls++;
-  }
-}
-
-class FakeDocument {
-  constructor() {
-    this.listeners = new Map();
-  }
-
-  createElement(tagName) {
-    return new FakeElement(tagName, this);
-  }
-
-  addEventListener(type, listener) {
-    this.listeners.set(type, listener);
-  }
-}
-
-function makeIdentity(id, name, nCells = 0) {
-  return {
-    id,
-    name,
-    description: '',
-    stats: {
-      n_cells: nCells,
-      n_genes: 0,
-      n_obs_fields: 0,
-      n_categorical_fields: 0,
-      n_continuous_fields: 0,
-      has_connectivity: false,
-      n_edges: null
-    },
-    embeddings: {
-      default_dimension: 2,
-      defaults: { '2d': 'X_umap' },
-      items: {
-        X_umap: {
-          label: 'X_umap',
-          dimension: 2,
-          path: 'obsm/0/0-1',
-          source: { key: 'X_umap', columns: [0, 1] }
-        }
-      }
-    },
-    obs_fields: []
-  };
-}
-
-function createDeferred() {
-  let resolve;
-  let reject;
-  const promise = new Promise((resolvePromise, rejectPromise) => {
-    resolve = resolvePromise;
-    reject = rejectPromise;
-  });
-  return { promise, reject, resolve };
-}
-
-async function settleDatasetEvent() {
-  await new Promise(resolve => setImmediate(resolve));
-}
-
-class FakeDatasetManager {
-  constructor(catalog) {
-    this.catalog = catalog;
-    this.catalogCalls = [];
-    this.activeDatasetId = null;
-    this.activeSourceType = null;
-    this.activeMetadata = null;
-    this.datasetListeners = [];
-    this.switchError = null;
-  }
-
-  async getAllDatasets(options) {
-    this.catalogCalls.push(options === undefined ? null : options);
-    if (this.catalog instanceof Error) throw this.catalog;
-    return this.catalog;
-  }
-
-  getCurrentDatasetId() {
-    return this.activeDatasetId;
-  }
-
-  getCurrentMetadata() {
-    return this.activeMetadata;
-  }
-
-  getCurrentSourceType() {
-    return this.activeSourceType;
-  }
-
-  getSource(sourceType) {
-    return {
-      getType() {
-        return sourceType;
-      }
-    };
-  }
-
-  onDatasetChange(listener) {
-    this.datasetListeners.push(listener);
-  }
-
-  offDatasetChange(listener) {
-    this.datasetListeners = this.datasetListeners.filter(
-      candidate => candidate !== listener
-    );
-  }
-
-  registerSource() {}
-
-  unregisterSource() {}
-
-  async switchToDataset(sourceType, datasetId, options) {
-    if (this.switchError !== null) throw this.switchError;
-    assert.deepEqual(options, { loadMethod: 'dataset-dropdown' });
-    const source = this.catalog.find(
-      record => record.sourceType === sourceType
-    );
-    const metadata = source?.datasets.find(
-      dataset => dataset.id === datasetId
-    );
-    if (metadata === undefined) {
-      throw new Error(`Missing fake dataset ${sourceType}/${datasetId}.`);
-    }
-    const previousSourceType = this.activeSourceType;
-    const previousDatasetId = this.activeDatasetId;
-    this.activeSourceType = sourceType;
-    this.activeDatasetId = datasetId;
-    this.activeMetadata = metadata;
-    const event = {
-      baseUrl: `anndata://${sourceType}/${datasetId}/`,
-      datasetId,
-      loadMethod: options.loadMethod,
-      metadata,
-      previousDatasetId,
-      previousSourceType,
-      sourceType
-    };
-    for (const listener of this.datasetListeners) listener(event);
-  }
-
-  async clearActiveDataset(options) {
-    assert.deepEqual(options, { loadMethod: 'dataset-dropdown' });
-    const previousSourceType = this.activeSourceType;
-    const previousDatasetId = this.activeDatasetId;
-    this.activeSourceType = null;
-    this.activeDatasetId = null;
-    this.activeMetadata = null;
-    if (previousDatasetId === null) return;
-    const event = {
-      baseUrl: null,
-      datasetId: null,
-      loadMethod: options.loadMethod,
-      metadata: null,
-      previousDatasetId,
-      previousSourceType,
-      sourceType: null
-    };
-    for (const listener of this.datasetListeners) listener(event);
-  }
-}
-
-function installBrowserGlobals(fakeDocument) {
-  const replacements = {
-    document: globalThis.document,
-    history: globalThis.history,
-    window: globalThis.window
-  };
-  const historyCalls = [];
-  globalThis.document = fakeDocument;
-  globalThis.window = {
-    addEventListener() {},
-    location: {
-      href: 'https://cellucid.example/viewer?dataset=old'
-    },
-    history: null
-  };
-  globalThis.history = {
-    replaceState(...args) {
-      historyCalls.push(args);
-    }
-  };
-  globalThis.window.history = globalThis.history;
-  return {
-    historyCalls,
-    restore() {
-      for (const [key, value] of Object.entries(replacements)) {
-        if (value === undefined) {
-          delete globalThis[key];
-        } else {
-          globalThis[key] = value;
-        }
-      }
-    }
-  };
-}
-
-/**
- * The Dataset box as the controls drive it: what it shows (no dataset, a
- * dataset opening, or one dataset), never anything else.
- */
-function createFakeDatasetCard() {
-  return {
-    cells: '',
-    edges: null,
-    name: 'No dataset open',
-    refreshes: 0,
-    sourceType: null,
-    state: 'empty',
-    show(metadata, sourceType) {
-      this.state = 'ready';
-      this.name = metadata.name;
-      this.cells = String(metadata.stats.n_cells);
-      this.sourceType = sourceType;
-    },
-    showLoading(label) {
-      this.state = 'loading';
-      this.name = label;
-      this.cells = '';
-      this.sourceType = null;
-    },
-    showNone() {
-      this.state = 'empty';
-      this.name = 'No dataset open';
-      this.cells = '';
-      this.sourceType = null;
-    },
-    refreshFacts() {
-      this.refreshes++;
-    },
-    showLoadedConnectivityEdges(edges) {
-      this.edges = edges;
-    }
-  };
-}
-
-function makeHarness(catalog) {
-  const fakeDocument = new FakeDocument();
-  const browser = installBrowserGlobals(fakeDocument);
-  const select = new FakeSelect(fakeDocument);
-  // The real markup wraps the selector in its own control block; the recovery
-  // notice is mounted there, next to the selector it explains.
-  const selectBlock = new FakeElement('div', fakeDocument);
-  selectBlock.appendChild(select);
-  const dom = { select };
-  const card = createFakeDatasetCard();
-  const manager = new FakeDatasetManager(catalog);
-  const stateCalls = [];
-  const state = {
-    varData: {},
-    clearActiveField: async () => stateCalls.push('clearActiveField'),
-    clearActivePageHighlights: async () => stateCalls.push('clearActivePageHighlights'),
-    clearSnapshotViews: async () => stateCalls.push('clearSnapshotViews'),
-    initScene: async (...args) => stateCalls.push(['initScene', ...args]),
-    setFieldLoader: async value => stateCalls.push(['setFieldLoader', value]),
-    setVarFieldLoader: async value => stateCalls.push(['setVarFieldLoader', value])
-  };
-  const viewerCalls = [];
-  const viewer = {
-    clearSnapshotViews: async () => viewerCalls.push('clearSnapshotViews'),
-    updateHighlight: async value => viewerCalls.push(['updateHighlight', value])
-  };
-  const callbackCalls = [];
-  const statuses = [];
-  const callbacks = {
-    // As the gene selector's: a choice, a promise (the dataset refresh waits for nobody).
-    clearGeneSelection: () => { callbackCalls.push('clearGeneSelection'); return Promise.resolve(null); },
-    initGeneExpressionDropdown: () =>
-      callbackCalls.push('initGeneExpressionDropdown'),
-    refreshUIForActiveView: () =>
-      callbackCalls.push('refreshUIForActiveView'),
-    renderDeletedFieldsSection: () =>
-      callbackCalls.push('renderDeletedFieldsSection'),
-    renderFieldSelects: () => callbackCalls.push('renderFieldSelects'),
-    renderRepresentationPicker: () =>
-      callbackCalls.push('renderRepresentationPicker'),
-    showSessionStatus: (message, isError, details) =>
-      statuses.push(
-        details === undefined ? { message, isError } : { message, isError, details }
-      )
-  };
-  const reloads = [];
-  const clearCalls = [];
-  return {
-    browser,
-    datasetChanges: createLatestDatasetReloadCoordinator(() => ({
-      baseUrl: null,
-      datasetId: null,
-      selectionIdentity: null,
-      source: null
-    })),
-    callbackCalls,
-    callbacks,
-    card,
-    dom,
-    manager,
-    reloads,
-    resizeOpenCells: async () => ({ inPlace: false }),
-    reloadDataset: async selection => {
-      reloads.push(selection);
-      await manager.switchToDataset(
-        selection.sourceType,
-        selection.datasetId,
-        { loadMethod: selection.loadMethod }
-      );
-      return true;
-    },
-    clearDataset: async () => {
-      clearCalls.push('clear');
-      await manager.clearActiveDataset({
-        loadMethod: 'dataset-dropdown'
-      });
-      await state.setFieldLoader(null);
-      await state.setVarFieldLoader(null);
-      state.varData = null;
-      await state.initScene({ positions: null, pointCount: 0 }, {
-        fields: [],
-        count: 0
-      });
-      await state.clearActiveField();
-      await state.clearActivePageHighlights();
-      await state.clearSnapshotViews();
-      await viewer.clearSnapshotViews();
-      await viewer.updateHighlight(new Uint8Array());
-      return true;
-    },
-    clearCalls,
-    select,
-    selectBlock,
-    catalogNotice: () => {
-      const notices = selectBlock.children.filter(
-        child => child !== select
-      );
-      assert.equal(
-        notices.length,
-        1,
-        'the selector block must own exactly one catalog notice'
-      );
-      const [notice] = notices;
-      const [messageEl, retryButton] = notice.children;
-      return { notice, messageEl, retryButton };
-    },
-    state,
-    stateCalls,
-    statuses,
-    viewer,
-    viewerCalls
-  };
-}
+import { createDeferred, makeHarness, makeIdentity, settleDatasetEvent, sourceListings } from './helpers/dataset-controls-harness.mjs';
 
 function dispatchDatasetSelection(harness, value) {
   harness.select.value = value;
@@ -577,13 +92,13 @@ test('dataset teardown drains a rejected reload without publishing stale UI', as
   assert.deepEqual(captureDatasetUi(harness), terminalUi);
   assert.deepEqual(harness.callbackCalls, terminalCallbacks);
   assert.equal(harness.select.listeners.has('change'), false, 'a destroyed picker takes no choice');
-  await assert.rejects(controls.clearDataset(), /unavailable after destroy/);
+  await assert.rejects(controls.clearDataset(), { code: 'dataset-controls-destroyed' });
 });
 
 test('dataset controls require their exact top-level contract', async () => {
   assert.throws(
     () => initDatasetControls({}),
-    /must contain exactly: callbacks, clearDataset, dataSourceManager, datasetCard, datasetChanges, dom, reloadDataset/
+    { code: 'record-keys' }
   );
 });
 
@@ -677,7 +192,7 @@ test('an older catalog request publishes superseded without disturbing the newer
   const pendingCatalogs = [];
   harness.manager.getAllDatasets = () => new Promise(resolve => {
     pendingCatalogs.push(resolve);
-  });
+  }).then(sourceListings);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -753,7 +268,7 @@ test('catalog publication replaces an in-flight exact dataset event atomically',
   let resolveCatalog;
   harness.manager.getAllDatasets = () => new Promise(resolve => {
     resolveCatalog = resolve;
-  });
+  }).then(sourceListings);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -851,10 +366,27 @@ test('selection reloads in place and None clears every exact runtime owner', asy
   );
   assert.equal(harness.browser.historyCalls.length, 0);
   assert.deepEqual(harness.clearCalls, ['clear']);
-  assert.deepEqual(harness.statuses.at(-1), {
-    message: 'No dataset is open.',
-    isError: false
+  assert.deepEqual(harness.statuses, [], 'the empty viewer says it');
+});
+
+test('a sample\'s new version opens from the samples listed anew, over the one shown', async t => {
+  const metadata = makeIdentity('local', 'Local data', 0);
+  const harness = makeHarness([{ sourceType: 'local-demo', datasets: [metadata], error: null }]);
+  t.after(harness.browser.restore);
+  const anew = { getType: () => 'local-demo' };
+  harness.manager.getSource = sourceType => ({ getType: () => sourceType, again: () => anew });
+  const controls = initDatasetControls({
+    dom: harness.dom, datasetCard: harness.card, dataSourceManager: harness.manager, datasetChanges: harness.datasetChanges,
+    clearDataset: harness.clearDataset, resizeOpenCells: async () => ({ inPlace: false }), reloadDataset: harness.reloadDataset, callbacks: harness.callbacks
   });
+  await controls.catalogReady;
+  await chooseDataset(harness, 'local');
+  // Chosen again it is the one shown; its new version is read though its id is the same.
+  await chooseDataset(harness, 'local');
+  assert.equal(harness.reloads.length, 1);
+  assert.equal(await controls.openNewVersion(), true);
+  assert.deepEqual(harness.reloads.slice(1).map(({ datasetId, source }) => [datasetId, source === anew]), [['local', true]]);
+  assert.equal(harness.select.value, 'dataset:local-demo:local');
 });
 
 test('a superseded None selection remains owned by the newer dataset intent', async t => {
@@ -1059,6 +591,15 @@ test('DOM switch failure rolls back selection and preserves terminal error styli
     isError: true,
     details: 'switch rejected'
   });
+
+  // It is about this opening: the next dataset that opens withdraws it.
+  assert.ok(getOpeningProgress().takeEarlierNotices().includes(`status-${harness.statuses.length}`));
+
+  // A failure written for the person says its reason itself.
+  harness.manager.switchError = explainedFailure('The cell column "a " cannot be displayed exactly.', 'field-name-undisplayable');
+  dispatchDatasetSelection(harness, 'dataset:local-demo:broken');
+  await settleDatasetEvent();
+  assert.equal(harness.statuses.at(-1).message, '"Broken" could not be opened: The cell column "a " cannot be displayed exactly.');
 });
 
 test('DOM None and malformed failures preserve rollback error styling', async t => {
@@ -1155,7 +696,7 @@ test('terminal switch and malformed event failures are not guessed or hidden', a
       sourceType: null,
       legacyDataset: null
     }),
-    /must contain exactly/
+    { code: 'record-keys' }
   );
 });
 
@@ -1223,6 +764,75 @@ test('a failed source is named next to the selector while healthy sources still 
   assert.deepEqual(harness.manager.catalogCalls, [{ refresh: false }]);
 });
 
+/** One dataset of a catalog the listing could not read, as its source says it (`unlistedDatasets`). */
+function unlistedDataset(name, code) {
+  return { id: name, name, error: new DataSourceError(`Dataset '${name}' cannot be listed`, code, 'local-demo', { unlisted: name }) };
+}
+
+test('the samples that can be read are offered, the open one stays chosen, and each that cannot is named until it is read', async t => {
+  const open = makeIdentity('open', 'Open atlas', 20);
+  const other = makeIdentity('other', 'Other atlas', 30);
+  const partly = [{
+    sourceType: 'local-demo',
+    datasets: [open, other],
+    unlisted: [
+      unlistedDataset('gone-a', 'host-no-such-file'),
+      unlistedDataset('gone-b', 'host-no-such-file'),
+      unlistedDataset('foreign', 'catalog-id-mismatch'),
+    ],
+    error: null,
+  }];
+  const harness = makeHarness(partly);
+  t.after(harness.browser.restore);
+  harness.manager.activeDatasetId = 'open';
+  harness.manager.activeSourceType = 'local-demo';
+  harness.manager.activeMetadata = open;
+  let failing = false;
+  const controls = initDatasetControls({
+    dom: harness.dom,
+    datasetCard: harness.card,
+    dataSourceManager: harness.manager,
+    datasetChanges: harness.datasetChanges,
+    clearDataset: harness.clearDataset,
+    resizeOpenCells: async () => ({ inPlace: false }),
+    reloadDataset: async selection => {
+      if (failing) throw new Error('damaged');
+      await harness.manager.switchToDataset(selection.sourceType, selection.datasetId, { loadMethod: selection.loadMethod });
+      return true;
+    },
+    callbacks: harness.callbacks
+  });
+  assert.deepEqual(await controls.catalogReady, { status: 'ready' });
+  assert.deepEqual(harness.select.options.map(option => option.value), ['__none__', 'dataset:local-demo:open', 'dataset:local-demo:other']);
+  assert.equal(harness.select.value, 'dataset:local-demo:open');
+  const { notice, messageEl, retryButton } = harness.catalogNotice();
+  const said = messageEl.textContent;
+  assert.equal(notice.hidden, false);
+  for (const { name } of partly[0].unlisted) assert.equal(said.split(`“${name}”`).length, 2, `${name} is named once: ${said}`);
+  // Those of one reason share its sentence; another reason is another's.
+  assert.ok(said.indexOf('“gone-b”') - said.indexOf('“gone-a”') < 20, said);
+
+  // A choice that fails says so in its place; once a dataset, or none, is shown, what is missing from the list is said again.
+  failing = true;
+  await chooseDataset(harness, 'other');
+  assert.notEqual(messageEl.textContent, said);
+  assert.equal(notice.hidden, false);
+  await controls.populateDatasetDropdown();
+  assert.notEqual(messageEl.textContent, said, 'a listing that ends meanwhile leaves the failure on screen');
+  failing = false;
+  await chooseDataset(harness, 'other');
+  assert.equal(messageEl.textContent, said);
+  dispatchDatasetSelection(harness, NONE_DATASET_VALUE);
+  await settleDatasetEvent();
+  assert.deepEqual([notice.hidden, messageEl.textContent], [false, said]);
+
+  harness.manager.catalog = [{ sourceType: 'local-demo', datasets: [open, other], error: null }];
+  retryButton.listeners.get('click')();
+  await settleDatasetEvent();
+  assert.deepEqual(harness.manager.catalogCalls.at(-1), { refresh: true });
+  assert.equal(notice.hidden, true);
+});
+
 test('an unavailable source is never announced as a failure', async t => {
   const metadata = makeIdentity('local', 'Local dataset', 20);
   // An unavailable source produces no record at all, so the only entry here is
@@ -1268,7 +878,7 @@ test('the notice retry clears the cached failure and reports its outcome', async
     catalogRequests.push(options === undefined ? null : options);
     return new Promise(resolve => {
       pendingCatalog = resolve;
-    });
+    }).then(sourceListings);
   };
   const controls = initDatasetControls({
     dom: harness.dom,
@@ -1467,10 +1077,7 @@ test('the catalog contract rejects a source record that reports both datasets an
 
   const outcome = await controls.catalogReady;
   assert.equal(outcome.status, 'failed');
-  assert.match(
-    outcome.error.message,
-    /cannot report both datasets and a failure/
-  );
+  assert.equal(outcome.error.code, 'dataset-catalog-source-both');
 });
 
 test('a choice overtaken by a change made outside the controls puts the select back', async t => {
@@ -1533,29 +1140,16 @@ test('a choice overtaken by a change made outside the controls puts the select b
   assert.equal(harness.datasetChanges.settled, true);
 });
 
-test('the sample catalog lists its entries while the startup dataset opens and marks it opening', async t => {
-  const suo = makeIdentity('suo', 'Suo atlas', 1200);
-  const garcia = makeIdentity('garcia', 'Garcia', 3400);
-  const catalog = [
-    { sourceType: 'local-demo', datasets: [suo, garcia], error: null }
-  ];
-  const harness = makeHarness(catalog);
+test('a listed dataset says its cells and its maps, each where its catalog says it; the one opening is marked', async t => {
+  const harness = makeHarness([{
+    sourceType: 'local-demo', error: null,
+    datasets: [
+      makeIdentity('suo', 'Suo atlas', 1200),
+      { id: 'garcia', name: 'Garcia', description: '', stats: { n_cells: 3400, n_genes: null }, dimensions: [2, 3] },
+      { id: 'he', name: 'He', description: '', stats: { n_cells: null, n_genes: null }, dimensions: null },
+    ],
+  }]);
   t.after(harness.browser.restore);
-  // The full listing reads every file, after the dataset being opened.
-  const listing = createDeferred();
-  harness.manager.getAllDatasets = () => listing.promise;
-  harness.manager.getSource = sourceType => ({
-    getType: () => sourceType,
-    isAvailable: async () => sourceType === 'local-demo',
-    ...(sourceType === 'local-demo'
-      ? {
-          listCatalogEntries: async () => [
-            { id: 'suo', name: 'suo' },
-            { id: 'garcia', name: 'garcia' }
-          ]
-        }
-      : {})
-  });
   const opening = createDeferred();
   const controls = initDatasetControls({
     dom: harness.dom,
@@ -1572,49 +1166,30 @@ test('the sample catalog lists its entries while the startup dataset opens and m
     loadMethod: 'dataset-dropdown',
     sourceType: 'local-demo'
   });
-  await settleDatasetEvent();
-  const texts = () => harness.select.options.map(option => option.textContent);
-  assert.deepEqual(texts(), ['None', 'suo · opening…', 'garcia']);
-  assert.equal(harness.select.value, 'dataset:local-demo:suo');
-  assert.equal(harness.select.disabled, false);
-
-  listing.resolve(catalog);
   assert.deepEqual(await controls.catalogReady, { status: 'ready' });
   // The chosen sample says its name alone while the picker is at rest (the
-  // Dataset card says its cells); its cells come back when the picker is
-  // reached for.
-  assert.deepEqual(
-    texts(),
-    ['None', 'Suo atlas · opening…', 'Garcia (3.4K cells)']
-  );
+  // Dataset card says the rest); reached for, it says all of it.
+  const texts = () => harness.select.options.map(option => option.textContent);
+  const others = ['Garcia (3.4K cells · 2D + 3D)', 'He'];
+  assert.deepEqual(texts(), ['None', 'Suo atlas · opening…', ...others]);
   assert.equal(harness.select.value, 'dataset:local-demo:suo');
+  assert.equal(harness.select.disabled, false);
   harness.select.listeners.get('focus')({ currentTarget: harness.select });
-  assert.deepEqual(
-    texts(),
-    ['None', 'Suo atlas (1.2K cells) · opening…', 'Garcia (3.4K cells)']
-  );
+  assert.deepEqual(texts(), ['None', 'Suo atlas (1.2K cells) · opening…', ...others]);
   harness.select.listeners.get('blur')({ currentTarget: harness.select });
-  assert.deepEqual(
-    texts(),
-    ['None', 'Suo atlas · opening…', 'Garcia (3.4K cells)']
-  );
 
   await harness.manager.switchToDataset('local-demo', 'suo', {
     loadMethod: 'dataset-dropdown'
   });
   opening.resolve(true);
   assert.equal(await startup, 'ready');
-  assert.deepEqual(
-    texts(),
-    ['None', 'Suo atlas', 'Garcia (3.4K cells)']
-  );
+  assert.deepEqual(texts(), ['None', 'Suo atlas', ...others]);
   assert.equal(harness.select.value, 'dataset:local-demo:suo');
 });
 
 test('a listing that settles after a failed switch keeps the switch\'s notice', async t => {
-  // The samples' listing reads their files after the first view; a
-  // person who picks a sample meanwhile, whose file then fails to open, must
-  // keep the explanation and its retry when the listing settles after it.
+  // A dataset asked for before the listing answered, whose file fails to
+  // open, keeps the explanation and its retry when the listing settles.
   const suo = makeIdentity('suo', 'Suo atlas', 1200);
   const garcia = makeIdentity('garcia', 'Garcia', 3400);
   const catalog = [
@@ -1623,19 +1198,9 @@ test('a listing that settles after a failed switch keeps the switch\'s notice', 
   const harness = makeHarness(catalog);
   t.after(harness.browser.restore);
   const listing = createDeferred();
-  harness.manager.getAllDatasets = () => listing.promise;
-  harness.manager.getSource = sourceType => ({
-    getType: () => sourceType,
-    isAvailable: async () => sourceType === 'local-demo',
-    ...(sourceType === 'local-demo'
-      ? {
-          listCatalogEntries: async () => [
-            { id: 'suo', name: 'suo' },
-            { id: 'garcia', name: 'garcia' }
-          ]
-        }
-      : {})
-  });
+  harness.manager.getAllDatasets = () => listing.promise.then(sourceListings);
+  // Registered as a sample is asked for; nothing of its catalog is read here.
+  harness.manager.sampleSource = () => harness.manager.getSource('local-demo');
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -1644,6 +1209,7 @@ test('a listing that settles after a failed switch keeps the switch\'s notice', 
     clearDataset: harness.clearDataset,
     resizeOpenCells: async () => ({ inPlace: false }),
     reloadDataset: async selection => {
+      if (selection.datasetId === 'kidney') throw datasetGoneFailure('The samples hold', 'sample-no-such-dataset', 'local-demo', 'kidney');
       if (selection.datasetId !== 'suo') throw new Error('garcia.zarr.zip is damaged');
       await harness.manager.switchToDataset('local-demo', 'suo', { loadMethod: 'dataset-dropdown' });
       return true;
@@ -1655,6 +1221,11 @@ test('a listing that settles after a failed switch keeps the switch\'s notice', 
     loadMethod: 'dataset-dropdown',
     sourceType: 'local-demo'
   }), 'ready');
+
+  // A sample taken out since a session was saved on it: named as the session names it, with why.
+  assert.equal(await controls.openDatasetSource({ kind: 'sample', dataset: 'kidney' }, { name: 'Kidney atlas' }), false);
+  assert.equal(harness.statuses.at(-1).message,
+    '"Kidney atlas" could not be opened: The samples hold no such dataset now; it may have been renamed or taken out.');
 
   // Not listed yet, so not in the picker: a session or an agent opens it.
   assert.equal(await controls.openDatasetSource({ kind: 'sample', dataset: 'garcia' }), false);
@@ -1670,62 +1241,6 @@ test('a listing that settles after a failed switch keeps the switch\'s notice', 
   assert.equal(messageEl.textContent, explanation);
   assert.equal(harness.select.value, 'dataset:local-demo:suo');
   await controls.destroy();
-});
-
-test('while a link holds the dataset, the samples are listed by their entries and their files read only once the picker is reached for', async t => {
-  const linked = makeIdentity('atlas', 'Linked atlas', 500);
-  const suo = makeIdentity('suo', 'Suo atlas', 1200);
-  const garcia = makeIdentity('garcia', 'Garcia', 3400);
-  const harness = makeHarness([{ sourceType: 'link', datasets: [linked], error: null }]);
-  t.after(harness.browser.restore);
-  harness.manager.activeDatasetId = 'atlas';
-  harness.manager.activeSourceType = 'link';
-  harness.manager.activeMetadata = linked;
-  let described = 0;
-  harness.manager.getSource = sourceType => ({
-    getType: () => sourceType,
-    isConnected: () => sourceType === 'link',
-    isAvailable: async () => true,
-    ...(sourceType === 'local-demo'
-      ? {
-          listCatalogEntries: async () => [
-            { id: 'suo', name: 'suo' },
-            { id: 'garcia', name: 'garcia' }
-          ],
-          listDatasets: async () => {
-            described += 1;
-            return [suo, garcia];
-          }
-        }
-      : {})
-  });
-  const controls = initDatasetControls({
-    dom: harness.dom,
-    datasetCard: harness.card,
-    dataSourceManager: harness.manager,
-    datasetChanges: harness.datasetChanges,
-    clearDataset: harness.clearDataset,
-    resizeOpenCells: async () => ({ inPlace: false }),
-    reloadDataset: async () => true,
-    callbacks: harness.callbacks
-  });
-  assert.deepEqual(await controls.catalogReady, { status: 'ready' });
-  // The samples' files are not asked for: the listing skips them, and the
-  // picker names them as `datasets.json` does.
-  assert.deepEqual(harness.manager.catalogCalls, [{ refresh: false, skip: ['local-demo'] }]);
-  assert.equal(described, 0);
-  const texts = () => harness.select.options.map(option => option.textContent);
-  assert.deepEqual(texts().filter(text => text !== '—'), ['None', 'suo', 'garcia']);
-  // Reaching for the picker reads them, once, and names each in place.
-  harness.select.listeners.get('focus')({ currentTarget: harness.select });
-  harness.select.listeners.get('pointerdown')({ currentTarget: harness.select });
-  await settleDatasetEvent();
-  assert.equal(described, 1);
-  assert.deepEqual(texts().filter(text => text !== '—'), ['None', 'Suo atlas (1.2K cells)', 'Garcia (3.4K cells)']);
-  // From then on a listing describes them.
-  harness.manager.catalogCalls.length = 0;
-  await controls.populateDatasetDropdown();
-  assert.deepEqual(harness.manager.catalogCalls, [{ refresh: false }]);
 });
 
 test('a dataset is named by the name the Dataset box shows for it, never by its id, in every label and failure', async t => {
@@ -1797,6 +1312,7 @@ test('a dataset no listing named yet is "the dataset", never its id', async t =>
   const harness = makeHarness([]);
   t.after(harness.browser.restore);
   const reloads = [];
+  const unreachable = new Error('unreachable');
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -1806,12 +1322,12 @@ test('a dataset no listing named yet is "the dataset", never its id', async t =>
     resizeOpenCells: async () => ({ inPlace: false }),
     reloadDataset: async selection => {
       reloads.push({ selection, label: harness.card.name });
-      throw new Error('unreachable');
+      throw unreachable;
     },
     callbacks: harness.callbacks
   });
   assert.deepEqual(await controls.catalogReady, { status: 'ready' });
-  await assert.rejects(controls.loadStartupDataset({ datasetId: id, loadMethod: 'dataset-dropdown', sourceType: 'link' }));
+  await assert.rejects(controls.loadStartupDataset({ datasetId: id, loadMethod: 'dataset-dropdown', sourceType: 'link' }), error => error === unreachable);
   assert.equal(reloads[0].label, 'Loading the dataset…');
   assert.equal(reloads[0].selection.name, null);
   // A startup that listed it names it.

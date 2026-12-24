@@ -1,8 +1,9 @@
 /**
  * The reader's obs fields: a field's kind and information, its values or
  * codes (of the open cells or a range), the categories found among the
- * open cells (`present-categories.js`), 64-bit identifiers kept exact, and
- * how a subsample represents a categorical field against every cell. An obs
+ * open cells (`present-categories.js`), 64-bit identifiers kept exact, how a
+ * subsample represents a categorical field against every cell, and the sums
+ * of a column's digest (`../../field-digest.js`). An obs
  * field is a column of `obs`, or a column of an `obsm` element offered as
  * one (`obsm-fields.js`: `X_pca[3]`), read here exactly as an `obs` column
  * of its kind (`_obsFrame` presents it in a frame of its own).
@@ -53,6 +54,7 @@ import {
   stores64BitIntegers,
 } from '../values.js';
 import { gatheredArray, runsOfPositions } from '../views/cell-subset.js';
+import { fieldSums } from '../../field-digest.js';
 import { readObsFieldColors } from '../uns.js';
 import {
   touchesEveryChunk,
@@ -337,6 +339,22 @@ export class AnnDataReaderFieldMethods {
   }
 
   /**
+   * What a part of a column the page holds adds to its digest
+   * (`field-digest.js`), each open cell named by its original position.
+   * Nothing is read.
+   *
+   * @this {import('../reader.js').AnnDataReader}
+   * @param {import('../../field-digest.js').FieldPart} part
+   * @param {number} first - The open cell the part begins at
+   * @returns {{low: number, high: number}}
+   */
+  sumObsField(part, first) {
+    this._ensureOpen();
+    this._rowRange([first, first + ('codes' in part ? part.codes : part.values).length], 'The column digested');
+    return fieldSums(part, this._openOriginals(), first);
+  }
+
+  /**
    * One obs column on the open cells: a categorical's codes with its
    * categories, numbers as continuous values (float32, float64 where float32
    * cannot hold an integer exactly), and a text or boolean column coded here
@@ -575,7 +593,7 @@ export class AnnDataReaderFieldMethods {
   seedObsFieldCategories(key, categories, ordered) {
     this._ensureOpen();
     if (!Array.isArray(categories)) return;
-    if (typeof ordered !== 'boolean') throw new AnnDataFormatError(`Categorical field '${key}' ordered must be a boolean`);
+    if (typeof ordered !== 'boolean') throw new AnnDataFormatError('anndata-ordered-attribute', `Categorical field '${key}' ordered must be a boolean`);
     const categoriesKey = `obs_categories:${key}`;
     const infoKey = `obs_info:${key}`;
     if (!this._cache.has(categoriesKey)) this._cache.set(categoriesKey, categories);

@@ -7,23 +7,19 @@
  * committed plot only after both the slot generation and the caller's
  * `isCurrent` predicate still agree. A zero-size host waits for a real positive
  * ResizeObserver measurement; superseding or invalidating the request aborts
- * that wait.
+ * that wait. A closed row or a folded window has no size until a person opens
+ * it, so the caller is told when its request begins to wait (`onWaiting`) and
+ * need not wait with it (`untilDrawnOrWaiting`).
  *
  * @module shared/plot-render-slot
  */
 
 import { abortReason, cancel, onAbort } from '../../../utils/abort.js';
-import { InternalError } from '../../../utils/errors.js';
+import { InternalError, combineErrors } from '../../../utils/errors.js';
 import { promiseWithResolvers } from '../../../utils/promise-resolvers.js';
 
 const ALWAYS_CURRENT = () => true;
-
-function combineErrors(errors, message) {
-  const present = [...new Set(errors.filter(Boolean))];
-  if (present.length === 0) return null;
-  if (present.length === 1) return present[0];
-  return new AggregateError(present, message);
-}
+const TELL_NOBODY = () => {};
 
 class MandatorySlotFailure extends Error {
   constructor(failure) {
@@ -35,7 +31,7 @@ class MandatorySlotFailure extends Error {
 function defaultCreateCandidate({ host }) {
   const document = host?.ownerDocument;
   if (!document || typeof document.createElement !== 'function') {
-    throw new InternalError('PlotRenderSlot host must provide an ownerDocument');
+    throw new InternalError('plot-slot-document', 'PlotRenderSlot host must provide an ownerDocument');
   }
 
   const candidate = document.createElement('div');
@@ -71,34 +67,33 @@ function defaultRemoveCandidate({ candidate }) {
  * host's own border and multiplies in every ancestor transform. The expanded
  * analysis overlay opens under `transform: scale(0.96)`, so a plot measured
  * that way renders 4% small and never recovers, because a transform change
- * does not notify a ResizeObserver. `clientWidth`/`clientHeight` is also the
- * box Plotly's own responsive handler reads, so the two resize owners always
- * agree on one size.
+ * does not notify a ResizeObserver. A render and a later resize
+ * (`plotly-render-slot.js`, the one owner of a plot's resize) read this size.
  *
  * @param {{ clientWidth: number, clientHeight: number }} host
  * @returns {{ width: number, height: number }}
  */
 export function readHostLayoutBox(host) {
   if (host === null || typeof host !== 'object') {
-    throw new InternalError('PlotRenderSlot host must be measurable');
+    throw new InternalError('plot-slot-unmeasurable', 'PlotRenderSlot host must be measurable');
   }
 
   const width = Number(host.clientWidth);
   const height = Number(host.clientHeight);
   if (!Number.isFinite(width) || width < 0 || !Number.isFinite(height) || height < 0) {
-    throw new InternalError('PlotRenderSlot host dimensions must be finite and non-negative');
+    throw new InternalError('plot-slot-dimensions', 'PlotRenderSlot host dimensions must be finite and non-negative');
   }
   return { width, height };
 }
 
 function defaultCreateResizeObserver(callback) {
   if (typeof globalThis.ResizeObserver !== 'function') {
-    throw new InternalError('PlotRenderSlot requires ResizeObserver while its host has no positive size');
+    throw new InternalError('plot-slot-resize-observer', 'PlotRenderSlot requires ResizeObserver while its host has no positive size');
   }
   return new globalThis.ResizeObserver(callback);
 }
 
-async function defaultMeasure({ host, signal, createResizeObserver }) {
+async function defaultMeasure({ host, signal, createResizeObserver, onWaiting }) {
   const initial = readHostLayoutBox(host);
   if (initial.width > 0 && initial.height > 0) return initial;
   if (signal?.aborted) throw abortReason(signal);
@@ -142,11 +137,12 @@ async function defaultMeasure({ host, signal, createResizeObserver }) {
       }
     };
 
+    onWaiting();
     try {
       observer = createResizeObserver(readPositiveMeasurement);
       if (!observer || typeof observer.observe !== 'function' ||
           typeof observer.disconnect !== 'function') {
-        throw new InternalError('PlotRenderSlot resize observer must implement observe and disconnect');
+        throw new InternalError('plot-slot-resize-observer', 'PlotRenderSlot resize observer must implement observe and disconnect');
       }
       stopListening = onAbort(signal, () => settle(null, abortReason(signal)));
       if (settled) return;
@@ -164,7 +160,7 @@ function defaultResize({ candidate, measurement }) {
   const width = Number(measurement?.width);
   const height = Number(measurement?.height);
   if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) {
-    throw new InternalError('PlotRenderSlot measurement must contain finite, positive dimensions');
+    throw new InternalError('plot-slot-dimensions', 'PlotRenderSlot measurement must contain finite, positive dimensions');
   }
 
   candidate.style.width = `${width}px`;
@@ -173,7 +169,7 @@ function defaultResize({ candidate, measurement }) {
 
 function setCandidateHidden(candidate, hidden) {
   if (!candidate?.style) {
-    throw new InternalError('PlotRenderSlot candidates must expose a style object');
+    throw new InternalError('plot-slot-candidate-style', 'PlotRenderSlot candidates must expose a style object');
   }
 
   if (hidden) {
@@ -186,6 +182,22 @@ function setCandidateHidden(candidate, hidden) {
   candidate.style.visibility = '';
   candidate.style.pointerEvents = '';
   candidate.removeAttribute?.('aria-hidden');
+}
+
+/**
+ * Start a drawing and wait for it, but never for its place on the page: a
+ * closed row or a folded window may stay so for ever, and nothing that waits
+ * for a person is work under way.
+ *
+ * @template T
+ * @param {(onWaiting: () => void) => Promise<T>} start - Draws; `onWaiting` is the slot's (`PlotRenderSlot.render`)
+ * @returns {Promise<{waits: boolean, drawing: Promise<T>}>} `waits`: the drawing, still running, waits for a place
+ */
+export async function untilDrawnOrWaiting(start) {
+  const { promise: waiting, resolve } = promiseWithResolvers();
+  const drawing = start(() => resolve(true));
+  const waits = await Promise.race([drawing.then(() => false), waiting]);
+  return { waits, drawing };
 }
 
 /**
@@ -206,6 +218,7 @@ export class PlotRenderSlot {
    * @param {Function} [options.createCandidate]
    * @param {Function} [options.attachCandidate]
    * @param {Function} [options.removeCandidate]
+   * @param {Function} [options.onSwap] Receives `{ candidate, previous }` in the task that shows a candidate in the place of the previous one.
    */
   constructor({
     host,
@@ -216,11 +229,12 @@ export class PlotRenderSlot {
     createResizeObserver = defaultCreateResizeObserver,
     createCandidate = defaultCreateCandidate,
     attachCandidate = defaultAttachCandidate,
-    removeCandidate = defaultRemoveCandidate
+    removeCandidate = defaultRemoveCandidate,
+    onSwap = () => {}
   } = {}) {
-    if (!host) throw new InternalError('PlotRenderSlot requires a host');
-    if (typeof render !== 'function') throw new InternalError('PlotRenderSlot requires a render function');
-    if (typeof purge !== 'function') throw new InternalError('PlotRenderSlot requires a purge function');
+    if (!host) throw new InternalError('plot-slot-host', 'PlotRenderSlot requires a host');
+    if (typeof render !== 'function') throw new InternalError('plot-slot-function', 'PlotRenderSlot requires a render function');
+    if (typeof purge !== 'function') throw new InternalError('plot-slot-function', 'PlotRenderSlot requires a purge function');
 
     const dependencies = {
       measure,
@@ -228,11 +242,12 @@ export class PlotRenderSlot {
       createResizeObserver,
       createCandidate,
       attachCandidate,
-      removeCandidate
+      removeCandidate,
+      onSwap
     };
     for (const [name, dependency] of Object.entries(dependencies)) {
       if (typeof dependency !== 'function') {
-        throw new InternalError(`PlotRenderSlot ${name} must be a function`);
+        throw new InternalError('plot-slot-function', `PlotRenderSlot ${name} must be a function`);
       }
     }
 
@@ -245,6 +260,7 @@ export class PlotRenderSlot {
     this._createCandidate = createCandidate;
     this._attachCandidate = attachCandidate;
     this._removeCandidate = removeCandidate;
+    this._onSwap = onSwap;
 
     this._generation = 0;
     this._running = null;
@@ -256,6 +272,11 @@ export class PlotRenderSlot {
     this._destroyPromise = null;
   }
 
+  /** Whether a render is asked that has not ended. */
+  get rendering() {
+    return this._running !== null || this._pending !== null;
+  }
+
   /**
    * Render a payload transactionally.
    *
@@ -264,15 +285,19 @@ export class PlotRenderSlot {
    * external ownership predicate becomes false.
    *
    * @param {*} payload
-   * @param {{ isCurrent?: Function }} [options]
+   * @param {{ isCurrent?: Function, onWaiting?: () => void }} [options] - `onWaiting`: told when the request begins
+   *   to wait for a host without a size
    * @returns {Promise<HTMLElement|null>}
    */
-  render(payload, { isCurrent = ALWAYS_CURRENT } = {}) {
+  render(payload, { isCurrent = ALWAYS_CURRENT, onWaiting = TELL_NOBODY } = {}) {
     if (this._destroyed) {
-      return Promise.reject(new InternalError('PlotRenderSlot has been destroyed'));
+      return Promise.reject(new InternalError('plot-slot-destroyed', 'PlotRenderSlot has been destroyed'));
     }
     if (typeof isCurrent !== 'function') {
-      return Promise.reject(new InternalError('PlotRenderSlot isCurrent must be a function'));
+      return Promise.reject(new InternalError('plot-slot-function', 'PlotRenderSlot isCurrent must be a function'));
+    }
+    if (typeof onWaiting !== 'function') {
+      return Promise.reject(new InternalError('plot-slot-function', 'PlotRenderSlot onWaiting must be a function'));
     }
 
     const generation = ++this._generation;
@@ -287,6 +312,7 @@ export class PlotRenderSlot {
       generation,
       payload,
       isCurrent,
+      onWaiting,
       abortController: new AbortController(),
       settled: false,
       resolve,
@@ -353,16 +379,16 @@ export class PlotRenderSlot {
    */
   withCommittedPlot(operation) {
     if (typeof operation !== 'function') {
-      return Promise.reject(new InternalError('PlotRenderSlot export operation must be a function'));
+      return Promise.reject(new InternalError('plot-slot-function', 'PlotRenderSlot export operation must be a function'));
     }
     if (this._destroyed) {
-      return Promise.reject(new InternalError('PlotRenderSlot has been destroyed'));
+      return Promise.reject(new InternalError('plot-slot-destroyed', 'PlotRenderSlot has been destroyed'));
     }
 
     return this._runExclusive(async () => {
       const committed = this._committed;
       if (!committed) {
-        throw new InternalError('PlotRenderSlot has no committed plot');
+        throw new InternalError('plot-slot-no-plot', 'PlotRenderSlot has no committed plot');
       }
       return operation(committed.candidate, committed.renderResult);
     });
@@ -470,7 +496,7 @@ export class PlotRenderSlot {
         payload: request.payload
       });
       if (!candidate) {
-        throw new InternalError('PlotRenderSlot createCandidate returned no candidate');
+        throw new InternalError('plot-slot-no-candidate', 'PlotRenderSlot createCandidate returned no candidate');
       }
 
       record = {
@@ -487,7 +513,7 @@ export class PlotRenderSlot {
         payload: request.payload
       });
       if (candidate.isConnected === false) {
-        throw new InternalError('PlotRenderSlot candidate must be connected before rendering');
+        throw new InternalError('plot-slot-candidate-unconnected', 'PlotRenderSlot candidate must be connected before rendering');
       }
       let stalePreparation = await this._retirePreparedCandidateIfStale(request, record);
       if (stalePreparation) {
@@ -503,13 +529,14 @@ export class PlotRenderSlot {
         candidate,
         payload: request.payload,
         signal: request.abortController.signal,
-        createResizeObserver: this._createResizeObserver
+        createResizeObserver: this._createResizeObserver,
+        onWaiting: request.onWaiting
       });
       const measuredWidth = Number(measurement?.width);
       const measuredHeight = Number(measurement?.height);
       if (!Number.isFinite(measuredWidth) || measuredWidth <= 0 ||
           !Number.isFinite(measuredHeight) || measuredHeight <= 0) {
-        throw new InternalError('PlotRenderSlot measure must resolve with finite, positive dimensions');
+        throw new InternalError('plot-slot-dimensions', 'PlotRenderSlot measure must resolve with finite, positive dimensions');
       }
       stalePreparation = await this._retirePreparedCandidateIfStale(request, record);
       if (stalePreparation) {
@@ -598,8 +625,10 @@ export class PlotRenderSlot {
         return null;
       }
 
+      const previous = this._committed;
       try {
         setCandidateHidden(record.candidate, false);
+        if (previous !== null) this._onSwap({ candidate: record.candidate, previous: previous.candidate });
       } catch (error) {
         const cleanupError = await this._retireCapturingError(record);
         const failure = combineErrors(
@@ -609,7 +638,6 @@ export class PlotRenderSlot {
         throw failure;
       }
 
-      const previous = this._committed;
       const priorBacklog = [...this._retirementBacklog];
       this._committed = record;
       // The new candidate is now the coherent publication. A failure while

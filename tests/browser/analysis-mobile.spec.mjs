@@ -10,7 +10,9 @@
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
+import { whenStartupCodeLoaded } from './helpers/dataset-ready.mjs';
 import { expectFloatingSettled, openCollapsedPanels } from './helpers/panels.mjs';
+import { shownPlot } from './helpers/shown-plot.mjs';
 import { rowsOf } from '../../assets/js/app/analysis/options/analysis-rows.js';
 import { ACCORDION_SECTIONS } from '../../assets/js/app/compute/rows.js';
 
@@ -37,6 +39,7 @@ async function openDataset(page) {
   await dismissWelcome(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+  await whenStartupCodeLoaded(page);
 }
 
 function noSidewaysScroll(page) {
@@ -48,8 +51,21 @@ async function copy(page, mode) {
   await page.locator(`.analysis-mode[data-mode="${mode}"] .analysis-mode-copy-btn`).dispatchEvent('click');
 }
 
+/** Whether the plot under a finger keeps the touch for itself: one that is cancelled scrolls nothing. */
+function plotTakesTouch(plot) {
+  return plot.locator('.nsewdrag').first().evaluate(area => {
+    const box = area.getBoundingClientRect();
+    const at = { clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 };
+    const touch = new Event('touchstart', { bubbles: true, cancelable: true });
+    Object.assign(touch, { touches: [at], changedTouches: [at], ...at });
+    area.dispatchEvent(touch);
+    area.dispatchEvent(Object.assign(new Event('touchend', { bubbles: true, cancelable: true }), { touches: [], changedTouches: [at], ...at }));
+    return touch.defaultPrevented;
+  });
+}
+
 // One opening on the phone: the rows are measured before any window is copied.
-test("on a phone: every analysis row at a finger's size, and a window as a bottom sheet with snap heights, a grip, a collapsing header and tabs", async ({ page }) => {
+test("on a phone: every analysis row at a finger's size, a plot a finger scrolls past, and a window as a bottom sheet with snap heights, a grip, a collapsing header and tabs", async ({ page }) => {
   const errors = observeProductErrors(page);
   await openDataset(page);
 
@@ -65,6 +81,25 @@ test("on a phone: every analysis row at a finger's size, and a window as a botto
       expect(box.x + box.width, mode).toBeLessThanOrEqual(390);
     }
     expect(await noSidewaysScroll(page)).toBe(true);
+    expect(errors).toEqual([]);
+  });
+
+  await test.step('a finger on a plot scrolls the panel; in the enlarged view it drags in the plot', async () => {
+    await page.locator('#analysis-header-detailed').tap();
+    const panel = page.locator('#analysis-panel-detailed');
+    await page.evaluate(async () => {
+      const { getActions } = await import('/assets/js/app/actions/index.js');
+      await getActions().dispatch('analysis.detailed.set', { variable: { type: 'categorical_obs', key: 'cell_type' } });
+    });
+    await expect(shownPlot(panel).locator('.nsewdrag').first()).toBeVisible();
+    expect(await plotTakesTouch(shownPlot(panel)), 'the touch is the panel\'s').toBe(false);
+    await panel.getByRole('button', { name: 'Expand', exact: true }).tap();
+    const enlarged = shownPlot(page.locator('.analysis-modal'));
+    await expect(enlarged.locator('.nsewdrag').first()).toBeVisible();
+    expect(await plotTakesTouch(enlarged), 'the touch is the plot\'s').toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.analysis-modal')).toHaveCount(0);
+    await page.locator('#analysis-header-detailed').tap();
     expect(errors).toEqual([]);
   });
 
@@ -175,6 +210,13 @@ test('the panel\'s bar stays in reach over every window: a sheet stands on it, a
   await page.locator('#sidebar-toggle').click();
   const bar = page.locator('#phone-sheet-bar');
   await expect(bar).toBeVisible();
+  // On the panel's own paper, so its name reads over any cells under it.
+  const paper = await page.evaluate(() => [
+    getComputedStyle(document.getElementById('phone-sheet-bar')).backgroundColor,
+    getComputedStyle(document.querySelector('#sidebar .sidebar-scroll')).backgroundColor,
+  ]);
+  expect(paper[0]).not.toBe('rgba(0, 0, 0, 0)');
+  expect(paper[0]).toBe(paper[1]);
   const foot = Math.round((await bar.boundingBox()).y);
   expect(foot).toBeLessThan(844);
 

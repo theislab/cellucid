@@ -1,14 +1,16 @@
 /**
- * @fileoverview Overlay registry + ordered dispatcher.
+ * @fileoverview Overlay registry and dispatcher.
  *
- * Centralizing overlay dispatch keeps the viewer integration minimal: the
- * viewer only needs to call `overlayManager.update()` and `overlayManager.render()`
- * once per view, and overlays decide if/when they do work.
+ * Centralizing overlay dispatch keeps the viewer integration minimal: for
+ * each view it calls `overlayManager.update()` once, and
+ * `overlayManager.render()` at each of the overlays' places among the pane's
+ * layers (`rendering/pane-layers.js`); overlays decide if/when they do work.
  *
  * @module rendering/overlays/overlay-manager
  */
 
-import { InternalError } from '../../utils/errors.js';
+import { ContractError, InternalError } from '../../utils/errors.js';
+import { PANE_LAYERS } from '../pane-layers.js';
 
 export class OverlayManager {
   /**
@@ -18,8 +20,6 @@ export class OverlayManager {
     this.gl = gl;
     this._overlays = new Map(); // id -> overlay
     this._pendingRetirements = new Set();
-    this._sorted = [];
-    this._dirtyOrder = false;
   }
 
   /**
@@ -27,42 +27,41 @@ export class OverlayManager {
    */
   register(overlay) {
     if (!overlay || typeof overlay !== 'object') {
-      throw new TypeError('OverlayManager.register requires an overlay object.');
+      throw new ContractError('overlay-object', 'OverlayManager.register requires an overlay object.');
     }
     if (typeof overlay.id !== 'string' || overlay.id.length === 0) {
-      throw new TypeError('OverlayManager.register requires a non-empty string id.');
+      throw new ContractError('overlay-id', 'OverlayManager.register requires a non-empty string id.');
     }
     for (const method of ['init', 'update', 'render', 'dispose', 'needsContinuousFrames', 'needsOwedFrames']) {
       if (typeof overlay[method] !== 'function') {
-        throw new TypeError(
+        throw new ContractError('overlay-methods',
           'OverlayManager.register requires the complete init, update, render, dispose, needsContinuousFrames, and needsOwedFrames lifecycle.'
         );
       }
     }
-    if (!Number.isFinite(overlay.priority)) {
-      throw new TypeError('OverlayManager.register requires a finite priority.');
+    if (!PANE_LAYERS.includes(overlay.layer)) {
+      throw new ContractError('overlay-layer', 'OverlayManager.register requires the layer of a pane the overlay is drawn as.');
     }
     if (typeof overlay.enabled !== 'boolean' || typeof overlay.visible !== 'boolean') {
-      throw new TypeError(
+      throw new ContractError('overlay-state',
         'OverlayManager.register requires boolean enabled and visible state.'
       );
     }
     if (this._pendingRetirements.has(overlay)) {
-      throw new InternalError('OverlayManager cannot register an overlay pending retirement.');
+      throw new InternalError('overlay-pending-retirement', 'OverlayManager cannot register an overlay pending retirement.');
     }
     const id = overlay.id;
     for (const pending of this._pendingRetirements) {
       if (pending.id === id) {
-        throw new InternalError(
+        throw new InternalError('overlay-pending-retirement',
           `OverlayManager cannot register "${id}" while its prior owner is pending retirement.`
         );
       }
     }
     if (this._overlays.has(id)) {
-      throw new InternalError(`OverlayManager already owns overlay "${id}".`);
+      throw new InternalError('overlay-registered-twice', `OverlayManager already owns overlay "${id}".`);
     }
     this._overlays.set(id, overlay);
-    this._dirtyOrder = true;
   }
 
   /**
@@ -70,7 +69,7 @@ export class OverlayManager {
    */
   get(id) {
     if (typeof id !== 'string' || id.length === 0) {
-      throw new TypeError('OverlayManager.get requires a non-empty string id.');
+      throw new ContractError('overlay-id', 'OverlayManager.get requires a non-empty string id.');
     }
     return this._overlays.get(id) ?? null;
   }
@@ -80,14 +79,13 @@ export class OverlayManager {
    */
   unregister(id) {
     if (typeof id !== 'string' || id.length === 0) {
-      throw new TypeError('OverlayManager.unregister requires a non-empty string id.');
+      throw new ContractError('overlay-id', 'OverlayManager.unregister requires a non-empty string id.');
     }
     const overlay = this._overlays.get(id);
     if (!overlay) {
-      throw new RangeError(`OverlayManager does not own overlay "${id}".`);
+      throw Object.assign(new RangeError(`OverlayManager does not own overlay "${id}".`), { code: 'overlay-not-owned' });
     }
     this._overlays.delete(id);
-    this._dirtyOrder = true;
     this._pendingRetirements.add(overlay);
     overlay.dispose();
     this._pendingRetirements.delete(overlay);
@@ -100,7 +98,7 @@ export class OverlayManager {
    */
   retryRetirement(id) {
     if (typeof id !== 'string' || id.length === 0) {
-      throw new TypeError(
+      throw new ContractError('overlay-id',
         'OverlayManager.retryRetirement requires a non-empty string id.'
       );
     }
@@ -117,10 +115,10 @@ export class OverlayManager {
       }
     }
     if (failures.length > 0) {
-      throw new AggregateError(
+      throw Object.assign(new AggregateError(
         failures,
         `OverlayManager could not finish retiring overlay "${id}".`
-      );
+      ), { code: 'overlay-retirement-incomplete' });
     }
     return matching.length > 0;
   }
@@ -162,21 +160,22 @@ export class OverlayManager {
    */
   update(dtSeconds, context) {
     if (!Number.isFinite(dtSeconds) || dtSeconds < 0) {
-      throw new RangeError('OverlayManager.update requires a finite non-negative delta.');
+      throw Object.assign(new RangeError('OverlayManager.update requires a finite non-negative delta.'), { code: 'overlay-delta' });
     }
-    const overlays = this._getSorted();
-    for (const overlay of overlays) {
+    for (const overlay of this._overlays.values()) {
       overlay.update(dtSeconds, context);
     }
   }
 
   /**
+   * Draw what a layer of a pane holds.
+   *
+   * @param {import('../pane-layers.js').PaneLayer} layer
    * @param {object} context
    */
-  render(context) {
-    const overlays = this._getSorted();
-    for (const overlay of overlays) {
-      overlay.render(context);
+  render(layer, context) {
+    for (const overlay of this._overlays.values()) {
+      if (overlay.layer === layer) overlay.render(context);
     }
   }
 
@@ -201,10 +200,10 @@ export class OverlayManager {
     }
     this.gl = null;
     if (failures.length > 0) {
-      throw new AggregateError(
+      throw Object.assign(new AggregateError(
         failures,
         'OverlayManager context-loss cleanup was incomplete.'
-      );
+      ), { code: 'overlay-context-loss-cleanup' });
     }
   }
 
@@ -215,8 +214,6 @@ export class OverlayManager {
     ]);
     this._pendingRetirements = retiring;
     this._overlays.clear();
-    this._sorted = [];
-    this._dirtyOrder = false;
 
     const failures = [];
     for (const overlay of retiring) {
@@ -228,16 +225,7 @@ export class OverlayManager {
       }
     }
     if (failures.length > 0) {
-      throw new AggregateError(failures, 'OverlayManager failed to retire every overlay.');
+      throw Object.assign(new AggregateError(failures, 'OverlayManager failed to retire every overlay.'), { code: 'overlay-retirement-incomplete' });
     }
-  }
-
-  _getSorted() {
-    if (!this._dirtyOrder) return this._sorted;
-    this._sorted = Array.from(this._overlays.values()).sort(
-      (a, b) => a.priority - b.priority
-    );
-    this._dirtyOrder = false;
-    return this._sorted;
   }
 }

@@ -19,11 +19,12 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
+  BACKGROUND_FOLLOWS_THEME,
+  DEFAULT_VIEWER_BACKGROUND,
   LOOK_VIEWER_BACKGROUNDS,
   STUDIO_VIEWER_BACKGROUNDS,
   VIEWER_BACKGROUND_GROUPS,
   VIEWER_BACKGROUNDS,
-  VIEWER_BACKGROUND_ERROR_MESSAGE,
   VIEWER_BACKGROUND_LABELS,
   backgroundForTheme,
   isViewerBackground,
@@ -34,13 +35,14 @@ import { BACKDROP_LOOKS, BACKDROP_LOOK_IDS } from '../assets/js/rendering/backdr
 /** The backgrounds that draw the reference grid box. */
 const GRID_VIEWER_BACKGROUNDS = ['grid', 'grid-dark'];
 import { assertViewerBackground } from '../assets/js/rendering/viewer/viewer-contracts.js';
+import { parsePage } from './helpers/parsed-page.mjs';
 import { sourceFiles } from './helpers/source-files.mjs';
 import { runThemeBootstrap } from './helpers/theme-bootstrap.mjs';
 import {
   readActiveReferenceGridAppearance,
   readActiveViewerBackground,
-  VIEWER_BACKGROUND_LABELS as EXPORT_LABELS,
 } from '../assets/js/app/exports/figure/viewer-background.js';
+import { VIEWER_BACKGROUND_LABELS as EXPORT_LABELS } from '../assets/js/rendering/viewer-backgrounds.js';
 
 test('the enum is twelve exact, distinct backgrounds in menu order', () => {
   assert.deepEqual(VIEWER_BACKGROUNDS, [
@@ -105,9 +107,7 @@ test('the renderer boundary accepts exactly the enum', () => {
     assert.equal(assertViewerBackground(mode), mode);
   }
   for (const value of ['sepia', '', null, 'Grid', 'studio-light']) {
-    assert.throws(() => assertViewerBackground(value), {
-      message: VIEWER_BACKGROUND_ERROR_MESSAGE,
-    });
+    assert.throws(() => assertViewerBackground(value), { code: 'viewer-background' });
   }
 });
 
@@ -165,6 +165,18 @@ test('each background has one twin in the other theme, at the same place in its 
   assert.equal(backgroundForTheme('studio', 'dark'), 'studio-dark');
   assert.equal(backgroundForTheme('atelier', 'dark'), 'nebula');
   assert.equal(backgroundForTheme('white', 'dark'), 'black');
+});
+
+test('the page declares the default background the module names, and the menu records "theme" while none is chosen', () => {
+  const page = parsePage(readFileSync(new URL('../index.html', import.meta.url), 'utf8'));
+  assert.ok(isViewerBackground(DEFAULT_VIEWER_BACKGROUND));
+  assert.equal(page.querySelector('html').getAttribute('data-viewer-background'), DEFAULT_VIEWER_BACKGROUND);
+  const chosen = page.querySelectorAll('#background-select option[selected]');
+  assert.deepEqual(chosen.map(option => option.getAttribute('value')), [DEFAULT_VIEWER_BACKGROUND]);
+  // Its preference (`render-controls.js`): `theme` until a background is chosen.
+  const menu = page.querySelector('#background-select');
+  assert.equal(menu.getAttribute('data-session-preference'), BACKGROUND_FOLLOWS_THEME);
+  assert.equal(menu.getAttribute('data-session-preference-unchosen'), BACKGROUND_FOLLOWS_THEME);
 });
 
 test('the bootstrap gives an unchosen background the theme\'s twin, and keeps a chosen one', () => {

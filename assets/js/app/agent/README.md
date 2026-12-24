@@ -4,7 +4,7 @@
 (`instructions.js`: one text, `instructionsFor('connector' | 'chat')`; the compute methods it names come from the method
 registry), the bridge to the
 Cellucid relay that lets Claude and ChatGPT reach this tab (`bridge/`), the Connect panel over it
-(`connect/`: Agents › Claude and ChatGPT, its approval dialog and Manage…), the agent presence and
+(`connect/`: Agents › Your AI app, its approval dialog and Manage…), the agent presence and
 the person's permissions every agent acting here goes through (`presence/`), the chat bar
 (`chat/`) and its model providers (`providers/`), where conversations and the history meet
 (`history-link.js`), what agents are sent of each dataset (`data-scope.js`), and the dock at the
@@ -21,12 +21,16 @@ foot of the plot that holds the presence and the chat bar (`dock.js`, `index.js`
 | `history-link.js` | the one module that knows both a chat and the history: a turn's steps, a message to its step, a step to its message; Undo turn, which asks the person through the caller's `ask` |
 | `undo-turn-question.js` | the dialog Undo turn asks when someone acted after the turn began: only its steps, or everything since (`askHowToUndoTurn`, passed by the chat, the activity line and the State panel) |
 | `data-scope.js` | the person's switch "Agents see names and summaries only", per dataset (its identity) in `localStorage` `cellucid:agent-data`, and whether the notice of what is sent was answered; `dataScopeNow` (the dataset shown and its switch) |
+| `unseen-steps.js` | what an agent is told after a step that changed colors, filters, hidden cells or the camera while no view shows an embedding (`setPositionsNow`, `unseenNotes`) |
+| `while-opening.js` | what an agent is told with what it reads while something opens: a saved history or a session whose results are computed again, a large dataset whose cells still grow, another dataset (`openingNotes`) |
 | `bridge/` | the relay's tab end, the catalog as MCP tools, outcomes as MCP content, one tool call |
-| `connect/` | the Connect panel over the relay client (below) |
+| `connect/` | the panel for the person's own AI app: how it gets Cellucid, and the relay's connections (below) |
 
 | `connect/` module | What it does |
 | --- | --- |
-| `index.js` | the panel: one status line that follows the link, the connector address with Copy, a code typed from another device, Manage…; the open dataset's name and public link reported to the relay |
+| `index.js` | the panel: the app's choice, one status line that follows the link, a code typed in this browser, Manage…; the open dataset's name and public link reported to the relay |
+| `ai-apps.js` | pure: the AI apps, what each takes once (a press) and what to ask it then |
+| `app-choice.js` | the choice of the app, kept in this browser (`cellucid:agent-app`), its press and its question; shows what is the relay's with an app that works in this tab only |
 | `approval-dialog.js` | "Connect Claude?": who asks, where the answer goes, warnings (an app neither Claude nor ChatGPT; a typed code), the code to compare, Allow / Deny; closing denies |
 | `connections-dialog.js` | Manage…: each connection (who, host, since when, last used) with Remove; Forget this browser, asked in place |
 | `model.js` | pure: the status line, a connection's row, the approval's sentences |
@@ -73,7 +77,7 @@ and removes connections, forgets the browser).
   doc 32, "What agents are sent of the data"
   (`cellucid-python/docs/user_guide/web_app/p_developer_docs/32_agents_in_the_tab.md`).
   What is said in words is said for the reader: a step by `stepAsSent`, the
-  history by `history/describe.js` `trackerAsSent`, and the actions in
+  history by `history/describe.js` `historyAsSent`, and the actions in
   `SAID_FOR_THE_READER` told the switch by `meta.summariesOnly`.
 - **Text written by others is data.** Every tool result's JSON is between the data tags
   (`<cellucid-data>…</cellucid-data>`, `bridge/relay-protocol.js` `RESULT_DATA_TAGS`; every `<`
@@ -84,8 +88,9 @@ and removes connections, forgets the browser).
   outside the tags, and every name such a sentence quotes is marked the same way, every `<` in it
   escaped (`bridge/mcp-content.js` `refusalText`).
 - **The tool lists.** One list for every way in, the same whatever the person's settings
-  (`mcp-tools.js`); the settings and the dataset's switch are told apart (`settings-told.js`).
-  A Compute tool is lean: it takes the form's essentials, the four options every method has and
+  (`mcp-tools.js`), the chat bar's model the everyday ones of them and a search for the rest
+  (`chat/tools.js`); the settings and the dataset's switch are told apart (`settings-told.js`).
+  A Compute tool is lean: it takes the form's essentials, the options methods share and
   the options with `means`; the rest are marked `x-tool: false` in the action
   (`actions/definitions/compute.js` `paramsOf`, `compute/methods/define-method.js` `isToolOption`)
   and left out of the tool, which then does not say it takes no others. A call takes their

@@ -24,10 +24,10 @@
 
 import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 
 import { ROOT, WASM_DIR, buildArguments, pinnedZig, staleFiles, writeFiles, zigCc } from './lib/wasm-toolchain.mjs';
+import { wasStarted } from './lib/started.mjs';
 
 const SOURCE_DIR = join(ROOT, 'scripts', 'wasm-numerics');
 
@@ -188,4 +188,4 @@ async function main() {
   for (const [path, bytes] of files) console.log(`${path} (${bytes.length} bytes)`);
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();
+if (wasStarted(import.meta)) await main();

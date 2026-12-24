@@ -28,6 +28,8 @@ function embeddingPositions(xyz, dimension) {
 function createFakeGl() {
   let nextId = 1;
   let arrayBufferBinding = null;
+  let copyReadBinding = null;
+  let copyWriteBinding = null;
   let textureBinding = null;
   let vertexArrayBinding = null;
   const buffers = new Set();
@@ -53,6 +55,8 @@ function createFakeGl() {
   const gl = {
     NO_ERROR: 0,
     ARRAY_BUFFER: 0x8892,
+    COPY_READ_BUFFER: 0x8f36,
+    COPY_WRITE_BUFFER: 0x8f37,
     CLAMP_TO_EDGE: 0x812f,
     MAX_ARRAY_TEXTURE_LAYERS: 0x88ff,
     MAX_TEXTURE_SIZE: 0x0d33,
@@ -106,8 +110,16 @@ function createFakeGl() {
       return vertexArray;
     },
     bindBuffer(target, buffer) {
-      assert.equal(target, gl.ARRAY_BUFFER);
-      arrayBufferBinding = buffer;
+      if (target === gl.COPY_READ_BUFFER) copyReadBinding = buffer;
+      else if (target === gl.COPY_WRITE_BUFFER) copyWriteBinding = buffer;
+      else {
+        assert.equal(target, gl.ARRAY_BUFFER);
+        arrayBufferBinding = buffer;
+      }
+    },
+    copyBufferSubData(from, to, readOffset, writeOffset, size) {
+      assert.deepEqual([from, to], [gl.COPY_READ_BUFFER, gl.COPY_WRITE_BUFFER]);
+      bufferBytes.get(copyWriteBinding).set(bufferBytes.get(copyReadBinding).subarray(readOffset, readOffset + size), writeOffset);
     },
     bindTexture(target, texture) {
       assert.ok(target === gl.TEXTURE_2D || target === gl.TEXTURE_2D_ARRAY);
@@ -535,10 +547,10 @@ function copyBytes(view) {
 function replaceCalculationNotifications(overrides) {
   const notifications = getNotificationCenter();
   const previous = {
-    completeCalculation: notifications.completeCalculation,
-    failCalculation: notifications.failCalculation,
+    complete: notifications.complete,
+    fail: notifications.fail,
     hasNotification: notifications.hasNotification,
-    startCalculation: notifications.startCalculation,
+    loading: notifications.loading,
   };
   Object.assign(notifications, {
     hasNotification: () => true,
@@ -579,7 +591,7 @@ test('snapshots of the live generation borrow its array and VBO, which pass to t
     renderer._liveGeometryGeneration
   );
   // No copy on either side: the same array, the live publication's VBO, and
-  // one RGB upload per view as the only buffer uploads.
+  // one color store per view as the only buffers made.
   assert.equal(first.positions, renderer._positions);
   assert.equal(second.positions, renderer._positions);
   assert.equal(geometry.positions, renderer._positions);
@@ -649,7 +661,7 @@ test('geometry-generation certificates remain exact across live and snapshot rep
   assert.equal(renderer.getViewGeometryGeneration('snap_1'), 1);
   assert.throws(
     () => renderer.getViewGeometryGeneration('missing'),
-    /does not exist/,
+    { code: 'render-no-such-view' },
   );
 
   renderer.createSnapshotBuffer(
@@ -734,14 +746,14 @@ test('geometry-generation certificates remain exact across live and snapshot rep
   );
   assert.throws(
     () => renderer.getViewGeometryGeneration('snap_2'),
-    /does not exist/,
+    { code: 'render-no-such-view' },
   );
 
   renderer._positions = null;
   renderer._liveGeometryGeneration = 0;
   assert.throws(
     () => renderer.getViewGeometryGeneration('live'),
-    /no published geometry generation/,
+    { code: 'render-no-geometry-generation' },
   );
 });
 
@@ -943,11 +955,7 @@ test('snapshot deletion retains exact failed handles for retry without releasing
 
   assert.throws(
     () => renderer.deleteSnapshotBuffer('snap_1'),
-    error => (
-      error instanceof AggregateError &&
-      error.errors.length === 1 &&
-      /detached.*retirement remains pending/i.test(error.message)
-    ),
+    error => error.code === 'snapshot-retirement-pending' && error.errors.length === 1,
   );
   assert.equal(renderer.snapshotBuffers.has('snap_1'), false);
   assert.equal(renderer._snapshotGeometryPools.size, 1);
@@ -1098,11 +1106,7 @@ test('dispose retries a failed snapshot VAO without double release or premature 
 
   assert.throws(
     () => renderer.dispose(),
-    error => (
-      error instanceof AggregateError &&
-      error.errors.length === 1 &&
-      /disposal retains/i.test(error.message)
-    ),
+    error => error.code === 'renderer-disposal-pending' && error.errors.length === 1,
   );
   assert.equal(renderer.snapshotBuffers.size, 0);
   assert.equal(renderer._pendingSnapshotRetirements.size, 1);
@@ -1207,10 +1211,7 @@ test('rejected split uploads retain zero accepted GPU bytes across cleanup retry
         embeddingPositions(snapshot.positions, 2),
         2,
       ),
-      error => (
-        error instanceof AggregateError &&
-        /rollback error/i.test(error.message)
-      ),
+      { code: 'snapshot-publication-rollback' },
     );
     assert.equal(renderer._pendingSnapshotRetirements.size, 1);
     const [retirement] =
@@ -1246,10 +1247,7 @@ test('rejected split uploads retain zero accepted GPU bytes across cleanup retry
         snapshot.positions,
         snapshot.dimensionLevel,
       ),
-      error => (
-        error instanceof AggregateError &&
-        /rollback error/i.test(error.message)
-      ),
+      { code: 'snapshot-publication-rollback' },
     );
     assert.equal(renderer._pendingSnapshotRetirements.size, 1);
     const [retirement] =
@@ -1283,7 +1281,7 @@ test('null position, color, and VAO allocations roll back exact geometry referen
         embeddingPositions(snapshot.positions, 2),
         2,
       ),
-      /position store could not allocate/,
+      { code: 'gpu-buffer-creation' },
     );
     assert.deepEqual({ ...snapshot }, before);
     assert.equal(renderer._snapshotGeometryPools.size, 1);
@@ -1312,7 +1310,7 @@ test('null position, color, and VAO allocations roll back exact geometry referen
         3,
         'live',
       ),
-      /color store could not allocate/,
+      { code: 'gpu-buffer-creation' },
     );
     assert.equal(renderer.snapshotBuffers.has('snap_2'), false);
     assert.equal(geometry.refCount, 1);
@@ -1338,7 +1336,7 @@ test('null position, color, and VAO allocations roll back exact geometry referen
         3,
         'live',
       ),
-      /could not create its vertex array/,
+      { code: 'gpu-vertex-array-creation' },
     );
     assert.equal(gl._state.uploadCount, uploadsBefore + 1);
     assert.equal(renderer.snapshotBuffers.has('snap_2'), false);
@@ -1456,10 +1454,7 @@ test('snapshot rollback keeps failed candidate cleanup owned for exact retry', (
       snapshot.positions,
       3,
     ),
-    error => (
-      error instanceof AggregateError &&
-      /rollback error/i.test(error.message)
-    ),
+    { code: 'snapshot-publication-rollback' },
   );
 
   assert.deepEqual({ ...snapshot }, before);
@@ -1758,11 +1753,11 @@ test('a snapshot dimension is its position layout and cannot be relabelled over 
   assert.equal(renderer.getViewPositionDimension('snap_1'), 3);
   assert.throws(
     () => renderer.updateSnapshotPositions('snap_1', snapshot.positions, 2),
-    /positions must contain exactly 4 Float32 values/,
+    { code: 'render-positions' },
   );
   assert.throws(
     () => renderer.rebuildSnapshotSpatialIndex('snap_1', 2),
-    /owns 3D positions; a 2D spatial index cannot be built over them/,
+    { code: 'render-spatial-dimension' },
   );
   assert.equal(snapshot.dimensionLevel, 3);
   assert.equal(snapshot.positions, before.positions);
@@ -1825,13 +1820,13 @@ test('a custom snapshot publishes its positions without building a tree, and a f
   };
   const notifications = [];
   const restoreNotifications = replaceCalculationNotifications({
-    completeCalculation() {
+    complete() {
       notifications.push('complete');
     },
-    failCalculation(id) {
+    fail(id) {
       notifications.push(['fail', id]);
     },
-    startCalculation() {
+    loading() {
       notifications.push('start');
       return 'spatial-1';
     },
@@ -1842,8 +1837,8 @@ test('a custom snapshot publishes its positions without building a tree, and a f
     renderer.updateSnapshotPositions('snap_1', embeddingPositions(snapshot.positions, 2), 2);
     assert.deepEqual(notifications, []);
     // No worker in this environment: the build runs inline, and fails.
-    renderer._requestSpatialIndex({ kind: 'snapshot', id: 'snap_1' }, false);
-    renderer._requestSpatialIndex({ kind: 'snapshot', id: 'snap_1' }, false);
+    renderer._requestSpatialIndex({ kind: 'snapshot', id: 'snap_1' });
+    renderer._requestSpatialIndex({ kind: 'snapshot', id: 'snap_1' });
   } finally {
     restoreNotifications();
   }
@@ -1867,13 +1862,13 @@ test('snapshot notification completion failure cannot roll back a valid publicat
   const previous = { ...snapshot };
   let failureNotifications = 0;
   const restoreNotifications = replaceCalculationNotifications({
-    completeCalculation() {
+    complete() {
       throw completionFailure;
     },
-    failCalculation() {
+    fail() {
       failureNotifications++;
     },
-    startCalculation() {
+    loading() {
       return 'spatial-2';
     },
   });
@@ -1926,14 +1921,14 @@ test('dismissed snapshot calculation notification is non-authoritative', () => {
   };
   let terminalCalls = 0;
   const restoreNotifications = replaceCalculationNotifications({
-    completeCalculation() {
+    complete() {
       terminalCalls++;
     },
-    failCalculation() {
+    fail() {
       terminalCalls++;
     },
     hasNotification: () => false,
-    startCalculation: () => 'dismissed-spatial',
+    loading: () => 'dismissed-spatial',
   });
 
   try {
@@ -1975,11 +1970,11 @@ test('same-generation snapshots reuse one exact dimension spatial owner', () => 
   };
   let starts = 0;
   const restoreNotifications = replaceCalculationNotifications({
-    completeCalculation() {},
-    failCalculation() {
+    complete() {},
+    fail() {
       throw new Error('shared spatial build unexpectedly failed');
     },
-    startCalculation() {
+    loading() {
       starts++;
       return `shared-spatial-${starts}`;
     },

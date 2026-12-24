@@ -30,6 +30,7 @@ import { readyForGesture } from './helpers/selection-gesture.mjs';
 import { loadSyntheticDataset } from './helpers/synthetic-dataset.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
 import { expectPriced, openRows } from './helpers/compute-rows.mjs';
+import { showMap } from './helpers/shown-map.mjs';
 
 const ROOT = appUrl('/tests/browser/fixtures/generated-compute-cell-pick/');
 const DATASET_ID = 'compute-cell-pick';
@@ -45,6 +46,7 @@ async function openDataset(page) {
   await dismissWelcome(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Cell pick fixture');
+  await showMap(page, 3);
   await readyForGesture(page);
 }
 
@@ -350,10 +352,11 @@ test.describe('touch', () => {
 function mountRootRow(page, { withPseudotime = false } = {}) {
   return page.evaluate(async withTime => {
     const { createFamilyRow } = await import('/assets/js/app/compute/ui/family-row.js');
-    const { defineMethod, sharedTipKey } = await import('/assets/js/app/compute/methods/define-method.js');
+    const { sharedTipKey } = await import('/assets/js/app/compute/methods/define-method.js');
+    const { defineExample } = await import('/tests/helpers/define-example.mjs');
     const { EXAMPLE_SPEC } = await import('/tests/helpers/compute-example-method.mjs');
     const { getDataSourceManager } = await import('/assets/js/data/data-source-manager.js');
-    const method = defineMethod({
+    const method = defineExample({
       ...EXAMPLE_SPEC,
       options: EXAMPLE_SPEC.options.filter(option => withTime || option.kind !== 'pseudotime').map(option => ({ ...option, tip: sharedTipKey('cells') })),
       inputs: EXAMPLE_SPEC.inputs.filter(input => withTime || input.kind !== 'pseudotime'),
@@ -370,9 +373,9 @@ function mountRootRow(page, { withPseudotime = false } = {}) {
     }
     const price = record => ({
       steps: [{ method: method.id, title: method.title, why: 'asked', reuse: false, ms: 1000 }],
-      cells: window._cellucidState.pointCount, ms: 1000, estimated: false, limit: null, smaller: null, passedOver: [],
+      cells: window._cellucidState.pointCount, ms: 1000, estimated: false, limit: null, smaller: null, passedOver: [], inputsApart: [], inputsStale: [], instead: {},
       resolved: record.root === null ? {} : { root: { ...record.root, cell: record.root.cell ?? 9, rule: record.root.cell === null ? 'earliest' : 'picked' } },
-      reads: null, genes: null, passes: 0, downloadBytes: 0, keptBytes: 0, keepsBytes: 0, peakBytes: 0, workers: 1, fetchBytes: 0,
+      reads: null, genes: null, passes: 0, downloads: [], downloadBytes: 0, keptBytes: 0, keepsBytes: 0, peakBytes: 0, workers: 1, fetchBytes: 0,
     });
     const compute = window._cellucidCompute;
     const row = createFamilyRow({

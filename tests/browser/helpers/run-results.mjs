@@ -11,8 +11,10 @@
  * folder. The name starts with the time it began, so the runs of a slot list
  * in the order they ran.
  *
- * When a run starts (`globalSetup`, this module's default export), what the
- * earlier runs of its slot left is cleared but their evidence (only folders
+ * When a run ends (the teardown `globalSetup` returns), what it left is
+ * cleared but its failures' evidence, and when a run starts (`globalSetup`,
+ * this module's default export), what the earlier runs of its slot left is
+ * cleared the same way, for a run killed before its teardown (only folders
  * named as runs are: a config may put its output beside files of its own,
  * and those are never a run's to remove): a folder that
  * holds what Playwright writes of a failure (its screenshot, error context or
@@ -22,30 +24,31 @@
  * folder is removed by hand once it has been read.
  *
  * Each run has a scratch folder of its own as well
- * (`scripts/lib/run-scratch.mjs`: `cellucid-p<pid>` in the system's temporary
- * folder, owned by the runner), named with the run and inherited the same
+ * (`scripts/lib/run-scratch.mjs`: `cellucid-p` and five random letters or
+ * digits in the system's temporary folder, its `owner` file naming the
+ * runner), named with the run and inherited the same
  * way (`CELLUCID_BROWSER_TEST_SCRATCH`). The setup makes it the `TMPDIR` of
  * the workers, so what they and the programs they start write there (each
  * browser's profile and downloads, a spec's own folders, R's and Python's
  * temporary files) goes with it when the run ends, and WebKit keeps its
  * website data in it (`webkitEnvironment`). A run killed outright cannot
  * remove its folder; the next browser run removes every one whose runner has
- * ended, and leaves a running run's alone.
+ * ended on this computer and in this process-id namespace, and leaves a
+ * running run's, another computer's and another container's alone.
  *
  * @module tests/browser/helpers/run-results
  */
-import { mkdirSync } from 'node:fs';
-import { readdir, rm } from 'node:fs/promises';
+import { readdir, rm, rmdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
 import {
-  removeScratch, runScratchFolder, scratchEnvironment, sweepEndedRuns,
+  makeRunScratch, removeScratch, runScratchFolder, scratchEnvironment, sweepEndedRuns,
 } from '../../../scripts/lib/run-scratch.mjs';
 
 const RUN_VARIABLE = 'CELLUCID_BROWSER_TEST_RUN';
 const SCRATCH_VARIABLE = 'CELLUCID_BROWSER_TEST_SCRATCH';
-/** A browser run's scratch folder is `cellucid-p<runner's pid>` (`npm test`'s are `cellucid-t<pid>`). */
+/** A browser run's scratch folder is `cellucid-p` and five letters or digits (`npm test`'s, `cellucid-t` and five). */
 export const RUN_SCRATCH_PREFIX = 'cellucid-p';
 
 /** What Playwright writes of a failed test in its folder: a folder holding one is a failure's. */
@@ -67,15 +70,15 @@ export function browserTestRun() {
 
 /**
  * This run's scratch folder: given by the environment in a worker of the run,
- * else named now after this process, the runner, and put there for the
- * workers to inherit.
+ * else named now for this process, the runner, which owns it, and put there
+ * for the workers to inherit.
  *
  * @returns {string}
  */
 export function browserTestScratch() {
   const named = process.env[SCRATCH_VARIABLE];
   if (typeof named === 'string' && named !== '') return named;
-  const scratch = runScratchFolder(os.tmpdir(), RUN_SCRATCH_PREFIX, process.pid);
+  const scratch = runScratchFolder(os.tmpdir(), RUN_SCRATCH_PREFIX);
   process.env[SCRATCH_VARIABLE] = scratch;
   return scratch;
 }
@@ -99,7 +102,7 @@ export function webkitEnvironment() {
 
 /**
  * Open the run's scratch folder `scratch`: remove the folders of the browser
- * runs whose runner has ended, make `scratch` empty, and make it the
+ * runs whose runner has ended, make `scratch`, owned by this process, and make it the
  * temporary folder of the processes this one starts from now on (the
  * workers). Returns the folders of ended runs that could not be removed, and
  * the way to remove `scratch`.
@@ -109,9 +112,7 @@ export function webkitEnvironment() {
  */
 function openRunScratch(scratch) {
   const unswept = sweepEndedRuns(path.dirname(scratch), RUN_SCRATCH_PREFIX);
-  const stale = removeScratch(scratch);
-  if (stale !== null) throw stale;
-  mkdirSync(scratch);
+  makeRunScratch(scratch);
   Object.assign(process.env, scratchEnvironment(scratch));
   return { unswept, close: () => removeScratch(scratch) };
 }
@@ -178,11 +179,34 @@ export async function clearEarlierRuns(slot, current) {
 }
 
 /**
+ * What a run left in its output folder `output` cleared but its failures
+ * (`keepFailures`), and its slot removed once nothing is left in it.
+ *
+ * @param {string} output
+ * @returns {Promise<void>}
+ */
+export async function clearRunOutput(output) {
+  try {
+    await keepFailures(output);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  try {
+    await rmdir(path.dirname(output));
+  } catch (error) {
+    if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error?.code)) throw error;
+  }
+}
+
+/**
  * Playwright's `globalSetup`: once a run, in the runner, before any test and
  * before the workers start (they inherit the environment it sets). Opens the
  * run's scratch folder (`openRunScratch`), clears what the slot's earlier
  * runs left but their failures, and says where those are. Returns the run's
- * teardown, which removes the scratch folder once every worker has ended.
+ * teardown, which, once every worker has ended, clears the run's own output
+ * folder but its failures, and removes the scratch folder: a passing test's
+ * outputs never outlive its run, since a run's slot is its port and the next
+ * run may be given another.
  *
  * @param {import('@playwright/test').FullConfig} config
  * @returns {Promise<() => Promise<void>>}
@@ -199,7 +223,8 @@ export default async function prepareRun(config) {
       console.log(`[run-results] Failures of earlier runs in this slot, kept until removed by hand: ${kept.join(', ')}`);
     }
   }
-  return async function removeRunScratch() {
+  return async function closeRun() {
+    for (const output of outputs) await clearRunOutput(output);
     const error = scratch.close();
     if (error !== null) console.log(`[run-results] This run's scratch folder could not be removed: ${error.message}`);
   };

@@ -150,10 +150,10 @@ test('a view into a larger buffer hashes its own bytes only', () => {
 test('a non-Uint8Array input is refused rather than hashed', async () => {
   await assert.rejects(
     () => sha256Hex('abc'),
-    /SHA-256 input must be a Uint8Array/
+    { code: 'sha256-input' }
   );
   assert.throws(
     () => sha256HexWithoutWebCrypto([1, 2, 3]),
-    /SHA-256 input must be a Uint8Array/
+    { code: 'sha256-input' }
   );
 });

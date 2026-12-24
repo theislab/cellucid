@@ -10,10 +10,9 @@
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
 import { portableElementName } from '../../../data/anndata/write/names.js';
 import { countNoun, formatCountOf, formatSignificant } from '../../../utils/format-units.js';
-import { LABEL_PURITY_KERNEL } from '../kernels/label-purity.js';
 import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
 import { cellsCode } from './lines.js';
-import { GRAPH_INPUT, graphOption } from './shared.js';
+import { GRAPH_INPUT, LABELING_REFUSALS, graphOption, graphWords } from './shared.js';
 
 /** The name of a labeling a usual name is made of before the labeling is known (an Automatic one not yet read). */
 const UNNAMED_LABELS = 'labels';
@@ -58,8 +57,8 @@ export const LABEL_PURITY_METHOD = defineMethod({
     base: usualName,
     keys: base => ({ purity: base }),
   },
-  kernel: LABEL_PURITY_KERNEL,
   refusals: {
+    ...LABELING_REFUSALS,
     'no-labels': () => 'Label purity is of the categories of a labeling, and this dataset has no categorical field to read: compute clusters first (Leiden), or name one under Labeling.',
   },
   recorded: {},
@@ -72,7 +71,6 @@ export const LABEL_PURITY_METHOD = defineMethod({
   ],
   notes: summary => {
     const notes = [];
-    if (summary.cells === 0) notes.push('No cell has a purity: no cell of a category has a neighbor of one in the graph.');
     if (summary.alone > 0) {
       notes.push(`${formatCountOf(summary.alone, 'cell')} of a category ${countNoun(summary.alone, 'has', 'have')} no neighbor of any category in the graph, so no purity.`);
     }
@@ -84,7 +82,7 @@ export const LABEL_PURITY_METHOD = defineMethod({
   sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const labels = typeof params.labels === 'string' ? ` of ${quote.bare(params.labels)}` : '';
     const made = typeof outcome?.mean === 'number' ? `: mean ${formatSignificant(outcome.mean)}, ${formatCountOf(outcome.boundary, 'cell')} under ${formatSignificant(params.boundary)}` : '';
-    return `Computed the label purity${labels}${cellsWords(params.cells, quote)}${made}`;
+    return `Computed the label purity${labels}${graphWords(params, outcome, quote, { lead: 'among' })}${cellsWords(params.cells, quote)}${made}`;
   },
   // The two sums of each row in the graph's stored order, as the program sums them: the same bits.
   code: (params, read = {}) => {
@@ -103,6 +101,7 @@ export const LABEL_PURITY_METHOD = defineMethod({
       `total = np.bincount(row, weights=weight * known, minlength=${data}.n_obs)`,
       'with np.errstate(invalid="ignore", divide="ignore"):',
       `    ${data}.obs[${pythonLiteral(key)}] = np.where((codes >= 0) & (total > 0), same / total, np.nan).astype(np.float32)`,
+      ...(params.boundary === undefined || params.boundary === USUAL_BOUNDARY ? [] : [`int((${data}.obs[${pythonLiteral(key)}] < ${params.boundary}).sum())  # cells on a boundary`]),
     ].join('\n');
   },
   cite: [

@@ -12,6 +12,8 @@ import { afterEach, test } from 'node:test';
 import { createActionCatalog, defineAction } from '../assets/js/app/actions/catalog.js';
 import { ActionRefused, createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { quoteName } from '../assets/js/app/actions/targets/names.js';
+import { AGAIN_AFTER_MS } from '../assets/js/app/agent/bridge/call-progress.js';
+import { receiveNotices } from '../assets/js/utils/notices.js';
 import { AGENT_TURN_IDLE_MS } from '../assets/js/app/agent/bridge/agent-calls.js';
 import {
   DEFAULT_RELAY_ORIGIN,
@@ -19,8 +21,9 @@ import {
   relayOriginForPage,
   startRelayClientForPage,
 } from '../assets/js/app/agent/bridge/relay-client.js';
-import { resultDataOf } from '../assets/js/app/agent/bridge/mcp-content.js';
+import { resultValueOf } from '../assets/js/app/agent/bridge/mcp-content.js';
 import { RELAY_CLOSE, RELAY_PROTOCOL_VERSION, RESULT_TEXT_CHARS } from '../assets/js/app/agent/bridge/relay-protocol.js';
+import { TAB_CALL_WAIT_MS } from '../relay/pairing.js';
 import { TAB_SECRET_STORAGE_KEY, ensureTabSecret, forgetTabSecret, readTabSecret } from '../assets/js/app/agent/bridge/tab-secret.js';
 
 const RELAY = 'https://relay.test';
@@ -176,7 +179,7 @@ function setup({ secret = true, storage = memoryStorage(), fields = null, permis
   });
   actions.provide('color.by', (params, { meta }) => {
     seen.push({ type: 'color.by', params, meta });
-    if (params.field === 'nope') throw new ActionRefused(`There is no field ${quoteName('nope')}; the fields are cell_type, leiden`);
+    if (params.field === 'nope') throw new ActionRefused(`There is no field ${quoteName('nope')}; the fields are cell_type, leiden`, { code: 'no-such-field' });
     return { field: params.field };
   });
   let release = null;
@@ -267,9 +270,11 @@ test('a call runs its action as the agent and answers with the step it made', as
     result: {
       content: [{
         type: 'text',
-        // The connection's first result: the person's settings follow it.
+        // The connection's first result: the person's settings follow it, with what their history leaves out
+        // (panels, windows and theme, by default: `history-settings.js`).
         text: '<cellucid-data>{"step":{"id":"s1","label":"Colored by cell_type"},"result":{"field":"cell_type"}}</cellucid-data>\n'
-          + '[Cellucid: the person\'s settings for you now. Reads of this dataset are not limited (values of cells and pictures of the plot included).]',
+          + '[Cellucid: the person\'s settings for you now. Reads of this dataset are not limited (values of cells and pictures of the plot included). '
+          + 'Panels, windows and theme are not recorded in this history (the person\'s History settings): such a change makes no step, and Undo does not take it back.]',
       }],
       isError: false,
     },
@@ -281,7 +286,7 @@ test('a call runs its action as the agent and answers with the step it made', as
   socket.receive({ type: 'call', id: 'c2', tool: 'fields_list', args: {}, agent: 'Claude', grant: 'g1' });
   await flush();
   const read = socket.json('result').find(message => message.id === 'c2');
-  assert.deepEqual(JSON.parse(resultDataOf(read.result.content[0].text)), { fields: ['cell_type', 'leiden'], counts: [3, 4] });
+  assert.deepEqual(resultValueOf(read.result.content[0].text), { fields: ['cell_type', 'leiden'], counts: [3, 4] });
 
   socket.receive({ type: 'call', id: 'c3', tool: 'nothing_here', args: {}, agent: 'Claude', grant: 'g1' });
   socket.receive({ type: 'call', id: 'c4', tool: 'color_by', args: { field: 'nope' }, agent: 'Claude', grant: 'g1' });
@@ -296,6 +301,38 @@ test('a call runs its action as the agent and answers with the step it made', as
   // No confirmer on this page: an action that asks first is refused, not run.
   assert.equal(answers.c6.result.isError, true);
   assert.match(answers.c6.result.content[0].text, /needs the person's go-ahead/);
+});
+
+test('a call still waiting for an earlier one is ended before the relay gives up on it, saying what it waited for; the one at work goes on', async () => {
+  const { client, seen, clock, release } = setup();
+  client.start();
+  const [socket] = FakeWebSocket.made;
+  socket.welcome();
+  socket.receive({ type: 'call', id: 'long', tool: 'analysis_run', args: {}, agent: 'Claude', grant: 'g1' });
+  socket.receive({ type: 'call', id: 'read', tool: 'fields_list', args: {}, agent: 'Claude', grant: 'g1' });
+  // Another connection's calls wait for nothing of this one's.
+  socket.receive({ type: 'call', id: 'other', tool: 'fields_list', args: {}, agent: 'Claude', grant: 'g2' });
+  await flush();
+  assert.deepEqual(socket.json('result').map(message => message.id), ['other']);
+  // With time for the answer to travel.
+  clock.advance(TAB_CALL_WAIT_MS - 5_000);
+  await flush();
+  const answers = Object.fromEntries(socket.json('result').map(message => [message.id, message.result]));
+  assert.deepEqual(Object.keys(answers).sort(), ['other', 'read']);
+  assert.equal(answers.read.isError, true);
+  assert.ok(answers.read.content[0].text.startsWith('List fields did not run: '), answers.read.content[0].text);
+  assert.ok(answers.read.content[0].text.includes('(Ran)'), 'it names what it waited for');
+  assert.equal(seen.filter(each => each.type === 'fields.list').length, 1, 'the read of the first connection never ran');
+  release({});
+  await flush();
+  const long = socket.json('result').find(message => message.id === 'long');
+  assert.equal(long.result.isError, false);
+  // Nothing waits any more: the next call runs, and the time of the ended ones ends nothing.
+  socket.receive({ type: 'call', id: 'next', tool: 'fields_list', args: {}, agent: 'Claude', grant: 'g1' });
+  await flush();
+  clock.advance(TAB_CALL_WAIT_MS);
+  await flush();
+  assert.deepEqual(socket.json('result').filter(message => message.id === 'next').map(message => message.result.isError), [false]);
 });
 
 test('turns: one connection\'s calls are one turn until someone else acts, time passes, or another connection calls', async () => {
@@ -375,7 +412,7 @@ test('a result longer than a chat accepts is cut with both counts stated', async
   const text = answer.result.content[0].text;
   assert.equal(answer.result.isError, false);
   assert.equal(text.length, RESULT_TEXT_CHARS);
-  assert.match(text, /\[Cellucid: this result is 300,011 characters; the first 149,\d{3} are shown\. Ask for fewer rows or a narrower read to see the rest\.\]$/);
+  assert.match(text, /\[Cellucid: this result is 300,011 characters; the first 149,\d{3} are shown\. Ask for fewer rows or a narrower read to see the rest; a whole table is a file \(analysis_export\)\.\]$/);
 });
 
 test('reconnecting: growing waits with jitter, at once when back online or shown, and a link that stops answering is replaced', () => {
@@ -589,13 +626,13 @@ test('the relay address: the deployed one, or a development override on a develo
   globalThis.window = { location: { hostname: 'localhost', protocol: 'http:' }, __CELLUCID_RELAY_ORIGIN__: 'http://localhost:8787' };
   assert.equal(relayOriginForPage(globalThis.window), 'http://localhost:8787');
   globalThis.window.__CELLUCID_RELAY_ORIGIN__ = 'http://relay.example';
-  assert.throws(() => relayOriginForPage(globalThis.window), /exact https/);
+  assert.throws(() => relayOriginForPage(globalThis.window), { code: 'relay-override-origin' });
   // Plain http only on a loopback host a browser trusts: never 0.0.0.0 (the tab secret goes there).
   globalThis.window.__CELLUCID_RELAY_ORIGIN__ = 'http://0.0.0.0:8787';
-  assert.throws(() => relayOriginForPage(globalThis.window), /exact https/);
+  assert.throws(() => relayOriginForPage(globalThis.window), { code: 'relay-override-origin' });
   globalThis.window.__CELLUCID_RELAY_ORIGIN__ = 'http://127.0.0.1:8787';
   assert.equal(relayOriginForPage(globalThis.window), 'http://127.0.0.1:8787');
-  assert.throws(() => createRelayClient({ relayOrigin: 'https://relay.test/', actions: { catalog: createActionCatalog([]), subscribe: () => () => {} } }), /not exact/);
+  assert.throws(() => createRelayClient({ relayOrigin: 'https://relay.test/', actions: { catalog: createActionCatalog([]), subscribe: () => () => {} } }), { code: 'relay-origin' });
 });
 
 test('the page wiring claims the code the page was opened with, pairing the browser first', async () => {
@@ -638,6 +675,21 @@ test('the page wiring claims the code the page was opened with, pairing the brow
   FakeWebSocket.made = [];
   startRelayClientForPage({ actions: createActionDispatcher({ catalog: createActionCatalog(DEFINITIONS) }) }).destroy();
   assert.equal(FakeWebSocket.made.length, 0);
+});
+
+test('a call whose app shows how far one is says so while it runs; one of another app says nothing', async () => {
+  const { client, clock } = setup();
+  receiveNotices(() => /** @type {any} */ ({ jobsUnderWay: () => [] }));
+  client.start();
+  const [socket] = FakeWebSocket.made;
+  socket.welcome();
+  for (const [id, more] of [['p1', { progress: true }], ['p2', {}]]) {
+    socket.receive({ type: 'call', id, tool: 'analysis_run', args: {}, agent: 'Claude', grant: 'g1', client: 'Claude', host: 'claude.ai', known: true, ...more });
+  }
+  await flush();
+  clock.advance(AGAIN_AFTER_MS);
+  assert.deepEqual(socket.json('progress').map(message => message.id), ['p1']);
+  client.destroy();
 });
 
 test('a call names its connection; the person asked about it is heard by the relay; a call detached at its time keeps running across a dropped link', async () => {

@@ -19,11 +19,12 @@
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 
 import { pythonDocsRoot } from './shared-files.mjs';
 import { SHORTCUT_GROUPS } from '../assets/js/app/ui/onboarding/shortcut-table.js';
 import { NAVIGATION_KEY_MODES } from '../assets/js/rendering/navigation-keys.js';
+import { wasStarted } from './lib/started.mjs';
 
 /** Where the page is, inside the docs tree. */
 export const SHORTCUT_REFERENCE_PAGE = path.join(
@@ -39,12 +40,13 @@ const MODE_WORDS = Object.freeze({ orbit: 'Orbit', planar: 'Planar', free: 'Free
 
 /** What each group's keys act on, said once under its heading. */
 const GROUP_WORDS = Object.freeze({
-  general: 'Anywhere on the page, unless focus is in a text field, a list or a dialog (which keep the keys typed in them).',
+  general: 'Anywhere on the page, unless focus is in a text field, a list or a dialog (which keep the keys typed in them; only Esc for the messages opened over a dialog acts there).',
   navigation: 'The camera of the focused view (linked views follow it). Held keys move it for as long as they are held.',
   zoom: 'The camera of the focused view.',
   'free-fly': 'The camera in Free-fly.',
   selection: 'On the plot, with a selection tool chosen.',
   history: 'A focused row of the History list (State panel); the History (i) lists them too.',
+  list: 'A row of the legend\'s categories, of an analysis\'s groups or of a marker list, or a gene of a gene set. Tab stops at one row of such a list, the one last used, goes through its controls and leaves the list; these keys go from row to row.',
   move: 'One way to move a thing to a place by keys, wherever it can be dragged: a panel floated or docked, a highlight page into Create categorical and its order, a legend category onto another to merge them. Each place is announced as it is chosen.',
 });
 
@@ -109,9 +111,9 @@ export function renderShortcutReference() {
 }
 
 async function main(argv) {
-  const check = argv.includes('--check');
-  const outIndex = argv.indexOf('--out');
-  const target = outIndex >= 0 ? path.resolve(argv[outIndex + 1] ?? '') : shortcutReferencePath();
+  // Strict: an argument it does not know stops it, where a misspelt --check would write.
+  const { check, out } = parseArgs({ args: argv, options: { check: { type: 'boolean' }, out: { type: 'string' } } }).values;
+  const target = out === undefined ? shortcutReferencePath() : path.resolve(out);
   const text = renderShortcutReference();
   if (check) {
     const current = await readFile(target, 'utf8').catch(() => null);
@@ -128,6 +130,6 @@ async function main(argv) {
   console.log(`Wrote ${target}.`);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (wasStarted(import.meta)) {
   await main(process.argv.slice(2));
 }

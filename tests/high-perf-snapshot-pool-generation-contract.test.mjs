@@ -24,6 +24,8 @@ function createPoolFixture() {
           dimension: 2,
           generation: 7,
           positions,
+          positionBuffer: null,
+          positionBufferByteLength: 0,
           refCount: 2,
           spatialIndices: new Map(),
         }],
@@ -33,32 +35,21 @@ function createPoolFixture() {
   return { positions, renderer };
 }
 
-test('one snapshot geometry/dimension owns one tree; one with LOD levels replaces one without', () => {
+test('one snapshot geometry/dimension owns one tree', () => {
   const { positions, renderer } = createPoolFixture();
-  const plain = { dimensionLevel: 2, lodLevels: [], positions };
-  const banded = {
-    dimensionLevel: 2,
-    lodLevels: [{ depth: 0, indices: Uint32Array.from([2, 0]), isFullDetail: false, pointCount: 2 }],
-    positions,
-  };
-  renderer._publishPooledSnapshotSpatialIndex(7, positions, 2, false, plain);
-  const geometry = renderer._snapshotGeometryPools.get(7);
+  const tree = { dimensionLevel: 2, lodLevels: [], positions };
+  assert.equal(renderer._getPooledSnapshotSpatialIndex(7, positions, 2), null);
+  renderer._publishPooledSnapshotSpatialIndex(7, positions, 2, tree);
+  assert.strictEqual(renderer._getPooledSnapshotSpatialIndex(7, positions, 2), tree);
+  renderer._publishPooledSnapshotSpatialIndex(7, positions, 2, tree);
 
-  // No in-place promotion: the pool answers with what it holds, and the
-  // caller asks a worker for the tree with levels.
-  assert.strictEqual(renderer._getPooledSnapshotSpatialIndex(7, positions, 2, true), plain);
-  assert.deepEqual(plain.lodLevels, []);
-
-  // A different owner is refused unless it replaces (a tree built off the
-  // main thread with the levels the pool lacked).
+  // A second owner is refused.
   assert.throws(
-    () => renderer._publishPooledSnapshotSpatialIndex(7, positions, 2, true, banded),
-    /already owns a different 2D spatial index/,
+    () => renderer._publishPooledSnapshotSpatialIndex(7, positions, 2, { ...tree }),
+    { code: 'render-spatial-ownership' },
   );
-  renderer._publishPooledSnapshotSpatialIndex(7, positions, 2, true, banded, true);
-  assert.equal(geometry.spatialIndices.size, 1);
-  assert.strictEqual(renderer._getPooledSnapshotSpatialIndex(7, positions, 2, false), banded);
-  assert.strictEqual(renderer._getPooledSnapshotSpatialIndex(7, positions, 2, true), banded);
+  assert.equal(renderer._snapshotGeometryPools.get(7).spatialIndices.size, 1);
+  assert.strictEqual(renderer._getPooledSnapshotSpatialIndex(7, positions, 2), tree);
 });
 
 test('geometry-only SpatialIndex accepts null colors only without node stats', () => {
@@ -75,8 +66,7 @@ test('geometry-only SpatialIndex accepts null colors only without node stats', (
     sourceColors,
     2,
     1,
-    2,
-    { buildLOD: false },
+    2
   );
   assert.strictEqual(
     normalSpatialIndex.colors,
@@ -89,8 +79,7 @@ test('geometry-only SpatialIndex accepts null colors only without node stats', (
     null,
     2,
     1,
-    2,
-    { buildLOD: true },
+    2
   );
 
   assert.equal(spatialIndex.colors, null);

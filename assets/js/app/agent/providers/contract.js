@@ -13,9 +13,9 @@
  * | `agent` | who the history says took a step ("Claude"): `meta.agent` of every dispatch |
  * | `needsKey` | whether it takes an API key |
  * | `keyLabel`, `keyPlaceholder`, `keyUrl` | the key field's label and hint, where a key is made |
- * | `defaultModel` | the model chosen until the person picks one (used when the key's list holds it) |
- * | `models({key, signal})` | the models this key may use, newest first: `[{id, label, contextTokens, outputTokens, images, efforts}]` (`efforts`: the effort or reasoning levels the person may choose, lowest first; `null` for what the provider does not say) |
- * | `stream({key, model, system, messages, tools, signal, outputTokens, effort, cacheLength})` | one model call, as an async iterable of events (below); `effort` null leaves the model's own; `cacheLength` one of the provider's `cacheLengths` (a provider without them ignores it) |
+ * | `startsWith` | the model chosen until the person picks one, by its line and never by a version: `{label, line}`, the newest model listed of that `line`; `label` names it while no list is here ("Newest Claude Opus") |
+ * | `models({key, signal})` | the models this key may use, newest first: `[{id, label, line, contextTokens, outputTokens, images, efforts}]` (`line`: the models it is the latest of or an earlier one, as `opus`; `efforts`: the effort or reasoning levels the person may choose, lowest first; `null` for what the provider does not say) |
+ * | `stream({key, model, system, messages, tools, signal, outputTokens, effort, cacheLength})` | one model call, as an async iterable of events (below); `effort` null leaves the model's own; `cacheLength` one of the provider's `cacheLengths`, or null for a prompt that is sent once (keeping it costs more than sending it); a provider without them ignores it |
  *
  * **Messages** are provider-neutral (`chat/conversation.js` makes them):
  * `{role: 'user', text}`, `{role: 'assistant', parts}` with parts
@@ -35,13 +35,14 @@
  * person between its tool calls, shown before the call it introduces; it is
  * not sent back as words: the provider's `opaque` value carries it),
  * `{type: 'tool-call', id, name, args}` (complete), `{type: 'opaque', value}`,
- * `{type: 'usage', input, output, cacheRead, cacheWrite}` (the tokens of the
- * call so far, `input` counting the whole prompt, cached parts included; a
+ * `{type: 'usage', input, output, cacheRead, cacheWrite, cacheWriteLong?}` (the tokens of the
+ * call so far, `input` counting the whole prompt, cached parts included;
+ * `cacheWriteLong`: those of `cacheWrite` kept for hours, which cost more; a
  * later one replaces an earlier one: a provider that tells the prompt's as
  * it starts answering says so then, so a call that fails or is stopped
  * after is still counted), and last `{type: 'stop',
- * reason}` with reason `end`, `tool-use`, `max-tokens` or `refusal` (and
- * `detail`, a sentence, for a refusal).
+ * reason}` with reason `end`, `tool-use`, `max-tokens` or `refusal` (its
+ * safety check stopped the reply, before a word or after some).
  *
  * **Failures** are thrown as `ProviderError` with a `kind`: `auth` (the key
  * is refused), `permission`, `quota` (no credit left), `rate` (too many
@@ -50,6 +51,8 @@
  * (an answer Cellucid could not read, a tool call's arguments that are not
  * JSON: asked once more), `model` (the model does not exist or this key may
  * not use it), `too-long` (the conversation does not fit the model),
+ * `reasoning` (the reasoning sent back, `opaque` parts, is not this
+ * account's or not of this conversation: asked once more without it),
  * `request` (anything else the provider refused). The message is one sentence a person reads. A stopped
  * call ends with the cancellation of its signal, never a `ProviderError`.
  *
@@ -58,9 +61,10 @@
 
 import { isCancellation, throwIfAborted } from '../../../utils/abort.js';
 import { retryAfterMilliseconds } from '../../../formats/io/hosts.js';
+import { ContractError } from '../../../utils/errors.js';
 
 const PROVIDER_ERROR_KINDS = Object.freeze([
-  'auth', 'permission', 'quota', 'rate', 'busy', 'network', 'unreadable', 'model', 'too-long', 'request',
+  'auth', 'permission', 'quota', 'rate', 'busy', 'network', 'unreadable', 'model', 'too-long', 'reasoning', 'request',
 ]);
 
 /** The kinds a turn waits out and tries again (an `unreadable` answer is asked for once more only, `agent-loop.js`). */
@@ -85,7 +89,7 @@ export class ProviderError extends Error {
    */
   constructor(kind, message, { retryAfterMs = null, status = null, param = null, cause } = {}) {
     super(message, cause === undefined ? undefined : { cause });
-    if (!PROVIDER_ERROR_KINDS.includes(kind)) throw new RangeError(`Unknown provider error kind "${kind}"`);
+    if (!PROVIDER_ERROR_KINDS.includes(kind)) throw Object.assign(new RangeError(`Unknown provider error kind "${kind}"`), { code: 'provider-error-kind' });
     this.name = 'ProviderError';
     this.kind = kind;
     this.retryAfterMs = retryAfterMs;
@@ -99,7 +103,7 @@ export function isRetryable(error) {
   return error instanceof ProviderError && RETRYABLE.has(error.kind);
 }
 
-const PROVIDER_KEYS = ['id', 'label', 'agent', 'needsKey', 'defaultModel', 'models', 'stream'];
+const PROVIDER_KEYS = ['id', 'label', 'agent', 'needsKey', 'startsWith', 'models', 'stream'];
 
 /**
  * Check that `provider` keeps the contract (module overview); returns it frozen.
@@ -107,22 +111,41 @@ const PROVIDER_KEYS = ['id', 'label', 'agent', 'needsKey', 'defaultModel', 'mode
  */
 export function checkProvider(provider) {
   for (const key of PROVIDER_KEYS) {
-    if (provider?.[key] === undefined) throw new TypeError(`A model provider needs ${key}`);
+    if (provider?.[key] === undefined) throw new ContractError('provider-field', `A model provider needs ${key}`);
   }
-  if (!/^[a-z][a-z0-9-]*$/.test(provider.id)) throw new TypeError(`Provider id "${provider.id}" must be lowercase words`);
+  if (!/^[a-z][a-z0-9-]*$/.test(provider.id)) throw new ContractError('provider-id', `Provider id "${provider.id}" must be lowercase words`);
   for (const key of ['label', 'agent']) {
-    if (typeof provider[key] !== 'string' || provider[key].trim() === '') throw new TypeError(`Provider ${provider.id} needs a ${key}`);
+    if (typeof provider[key] !== 'string' || provider[key].trim() === '') throw new ContractError('provider-text-field', `Provider ${provider.id} needs a ${key}`);
   }
-  if (typeof provider.needsKey !== 'boolean') throw new TypeError(`Provider ${provider.id} says whether it needs a key`);
+  if (typeof provider.needsKey !== 'boolean') throw new ContractError('provider-needs-key', `Provider ${provider.id} says whether it needs a key`);
   if (provider.needsKey) {
     for (const key of ['keyLabel', 'keyPlaceholder', 'keyUrl']) {
-      if (typeof provider[key] !== 'string' || provider[key] === '') throw new TypeError(`Provider ${provider.id} needs ${key}`);
+      if (typeof provider[key] !== 'string' || provider[key] === '') throw new ContractError('provider-field', `Provider ${provider.id} needs ${key}`);
     }
   }
+  for (const key of ['label', 'line']) {
+    if (typeof provider.startsWith[key] !== 'string') throw new ContractError('provider-start', `Provider ${provider.id} says the ${key} of the models a chat starts with`);
+  }
   for (const key of ['models', 'stream']) {
-    if (typeof provider[key] !== 'function') throw new TypeError(`Provider ${provider.id} ${key} must be a function`);
+    if (typeof provider[key] !== 'function') throw new ContractError('provider-function', `Provider ${provider.id} ${key} must be a function`);
   }
   return Object.freeze(provider);
+}
+
+/**
+ * The model to call: the one the person chose (`wanted`), else the newest
+ * listed of the line a chat starts with (`startsWith`), else the newest
+ * listed. Without a list (`list` null: not asked for yet, or it failed) only
+ * the person's own choice is known, by its id; null when there is none.
+ *
+ * @param {{startsWith: {line: string}}} provider
+ * @param {{list: ReadonlyArray<{id: string, line: string|null}>|null, wanted: string|null}} known
+ */
+export function modelToCall({ startsWith }, { list, wanted }) {
+  if (list === null) {
+    return wanted === null ? null : { id: wanted, label: wanted, line: null, contextTokens: null, outputTokens: null, images: null, efforts: null };
+  }
+  return list.find(model => model.id === wanted) ?? list.find(model => model.line === startsWith.line) ?? list[0] ?? null;
 }
 
 /**

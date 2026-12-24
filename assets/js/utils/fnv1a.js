@@ -18,3 +18,21 @@ export function fnv1a32(text) {
   for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
   return hash >>> 0;
 }
+
+/**
+ * `fnv1a32` of the text `bytes[start..end)` holds as ASCII letters, one
+ * byte each; null where one of them is none.
+ *
+ * @param {Uint8Array} bytes
+ * @param {number} start
+ * @param {number} end
+ * @returns {number|null}
+ */
+export function fnv1a32Ascii(bytes, start, end) {
+  let hash = 0x811c9dc5;
+  for (let i = start; i < end; i++) {
+    if (bytes[i] > 127) return null;
+    hash = Math.imul(hash ^ bytes[i], 0x01000193);
+  }
+  return hash >>> 0;
+}

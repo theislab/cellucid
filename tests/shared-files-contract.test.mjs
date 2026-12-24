@@ -139,7 +139,7 @@ test('a sibling that is not there is allowed to be absent, and fails where sibli
     process.env.CELLUCID_REQUIRE_SIBLINGS = '1';
     assert.equal(siblingsRequired(), true);
     assert.equal(absentSibling(true, 'there'), false);
-    assert.throws(() => absentSibling(false, 'the docs are not there'), /the docs are not there, and CELLUCID_REQUIRE_SIBLINGS=1 asks for it/);
+    assert.throws(() => absentSibling(false, 'the docs are not there'), error => error.code === 'ERR_ASSERTION' && error.message.includes('the docs are not there'));
   } finally {
     if (before === undefined) delete process.env.CELLUCID_REQUIRE_SIBLINGS;
     else process.env.CELLUCID_REQUIRE_SIBLINGS = before;

@@ -21,7 +21,8 @@ The copy is a ``.zarr.zip``, a Zarr folder or an ``.h5ad``. What is asked:
   same.
 
 Prints one JSON object. Run with a Python that has scanpy and cellucid-python
-(the browser specs hand it the workspace's environment)::
+installed (the browser specs hand it the workspace's environment); the
+sources of the checkout beside this one go first::
 
     python scripts/check-scanpy-reads-copy.py copy.zarr.zip --dotplot clusters Ins1 Gcg --color leiden_R phase
 """
@@ -30,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import warnings
 from pathlib import Path
@@ -47,6 +49,9 @@ warnings.simplefilter("ignore")
 
 import matplotlib.pyplot as plt
 import scanpy as sc
+
+#: cellucid-python's sources: ``CELLUCID_PYTHON_ROOT``, else the checkout beside this one.
+PYTHON_ROOT = Path(os.environ.get("CELLUCID_PYTHON_ROOT", Path(__file__).resolve().parents[2] / "cellucid-python"))
 
 
 def read(path: Path) -> anndata.AnnData:
@@ -142,6 +147,8 @@ def difference(a: Any, b: Any, where: str) -> str | None:
 def applied(copy: anndata.AnnData, session: Path, store: Path, names: list[str]) -> dict[str, Any]:
     """The session applied by cellucid-python to the dataset the copy was saved from; where each element that differs
     first does."""
+    # The browser specs run this with -I, which leaves PYTHONPATH off the path, so the sources go first from inside.
+    sys.path.insert(0, str(PYTHON_ROOT / "src"))
     import cellucid
 
     picked = cellucid.restore_original_order(read(store))

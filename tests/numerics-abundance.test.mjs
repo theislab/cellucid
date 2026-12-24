@@ -14,7 +14,7 @@
  * - the test is edgeR's TMM and quasi-likelihood test (`numerics/linear-
  *   models/edger-ql.js`, pinned to R by `numerics-edger-ql.test.mjs`) on the
  *   neighbourhoods and samples Milo keeps, and the spatial FDR the weighted
- *   Benjamini–Hochberg formula evaluated pair by pair;
+ *   Benjamini-Hochberg formula evaluated pair by pair;
  * - each cell's log fold change the mean of its neighbourhoods' in
  *   neighbourhood order, and significant where more than half of them are;
  * - a planted enrichment is recovered, and nothing is called where none is
@@ -126,7 +126,7 @@ function enrichmentChain({ latent, graph, sampleOf, samples, d }, { prop = 0.1, 
   const counts = { program: NHOOD_COUNTS, params: { groups: samples }, inputs: { indptr: graph.indptr, indices: graph.indices, index, nhoods, groupOf: sampleOf } };
   counts.run = runInline(NHOOD_COUNTS, counts);
   steps.push(counts);
-  const fit = { program: ABUNDANCE_TEST, params: { mode: 'test', groups: samples, columns: 2, coefficient: 1 }, inputs: { counts: counts.run.outputs.counts, nhoods, kth, totals: counts.run.outputs.totals, design } };
+  const fit = { program: ABUNDANCE_TEST, params: { mode: 'test', groups: samples, columns: 2 }, inputs: { counts: counts.run.outputs.counts, nhoods, kth, totals: counts.run.outputs.totals, design } };
   fit.run = runInline(ABUNDANCE_TEST, fit);
   steps.push(fit);
   const spread = { program: NHOOD_SPREAD, params: { alpha, flag: true }, inputs: { indptr: graph.indptr, indices: graph.indices, nhoodOf, nhoods, logFC: fit.run.outputs.logFC, spatialFdr: fit.run.outputs.spatialFdr } };
@@ -189,7 +189,7 @@ test('the neighbourhoods are the drawn cells refined to the cell nearest the med
   }
 });
 
-test('the sampling and refinement hold on cells not placed, cells at one place, cells with no edge, and a sample of none', () => {
+test('the sampling and refinement hold on cells not placed, cells at one place and cells with no edge; a sample of none and neighborhoods no cell apart lies in are refused', () => {
   for (const example of NEIGHBORHOODS.examples) {
     const inputs = example.inputs(makeStream(1));
     const { outputs } = runInline(NEIGHBORHOODS, { params: example.params, inputs });
@@ -197,15 +197,19 @@ test('the sampling and refinement hold on cells not placed, cells at one place, 
     assert.deepEqual(Array.from(outputs.index), want.index, example.name);
     assert.deepEqual(Array.from(outputs.kth), want.kth, example.name);
   }
-  // Every cell at one place: the median is that place, every cell within two steps is at it, the smallest is taken.
+  // The latent at one place: the median is that place, every cell within two steps is at it, the smallest is taken.
   const n = 20;
   const lists = exampleGraph(makeStream(3), { n, degree: 4 });
   const latent = new Float32Array(n * 2).fill(1.5);
-  const data = new Float32Array(lists.indices.length);
-  const { outputs } = runInline(NEIGHBORHOODS, { params: { d: 2, prop: 1, seed: 0 }, inputs: { latent, distancesIndptr: lists.indptr, distancesIndices: lists.indices, distancesData: data } });
+  const run = (prop, distance) => runInline(NEIGHBORHOODS, { params: { d: 2, prop, seed: 0 }, inputs: {
+    latent, distancesIndptr: lists.indptr, distancesIndices: lists.indices, distancesData: new Float32Array(lists.indices.length).fill(distance),
+  } });
+  const { outputs } = run(1, 0.25);
   const smallest = Array.from({ length: n }, (_, cell) => Math.min(cell, ...rowOf(lists, cell).flatMap(j => [j, ...rowOf(lists, j)])));
   assert.deepEqual(Array.from(outputs.index), [...new Set(smallest)].sort((x, y) => x - y));
-  assert.ok(Array.from(outputs.kth).every(distance => distance === 0));
+  // No distance over 0 weighs a neighborhood, and a share too small draws none: nothing to test either way.
+  assert.throws(() => run(1, 0), { code: 'no-neighborhood' });
+  assert.throws(() => run(0.001, 0.25), { code: 'no-neighborhood' });
 });
 
 test('a neighbourhood\'s cells counted from its index\'s row are the cells whose row names the index, by sample', () => {
@@ -228,9 +232,9 @@ test('a neighbourhood\'s cells counted from its index\'s row are the cells whose
   assert.equal(counts.run.summary.members, wantSize.reduce((sum, x) => sum + x, 0));
 });
 
-test('the test is edgeR\'s quasi-likelihood test on the neighbourhoods and samples Milo keeps, and the spatial FDR the weighted Benjamini–Hochberg formula', () => {
+test('the test is edgeR\'s quasi-likelihood test on the neighbourhoods and samples Milo keeps, and the spatial FDR the weighted Benjamini-Hochberg formula', () => {
   for (const example of ABUNDANCE_TEST.examples.filter(({ params }) => params.mode === 'test')) {
-    const { groups, columns, coefficient } = example.params;
+    const { groups, columns } = example.params;
     const inputs = example.inputs(makeStream(1));
     const { outputs, summary } = runInline(ABUNDANCE_TEST, { params: example.params, inputs });
     const rows = inputs.nhoods[0];
@@ -240,28 +244,30 @@ test('the test is edgeR\'s quasi-likelihood test on the neighbourhoods and sampl
     const kept = Array.from({ length: rows }, (_, h) => h).filter(h => samples.some(s => inputs.counts[h * groups + s] > 0));
     assert.ok(samples.length < groups && kept.length < rows, `${example.name}: a sample and a neighbourhood are left out`);
     const values = Float64Array.from(kept.flatMap(h => samples.map(s => inputs.counts[h * groups + s])));
-    const design = Float64Array.from(samples.flatMap(s => Array.from(inputs.design.subarray(s * columns, (s + 1) * columns))));
-    const [n, k] = [kept.length, samples.length];
+    // A column none of the samples kept holds says nothing of them: the fits are of the design without it.
+    const held = Array.from({ length: columns }, (_, c) => c).filter(c => samples.some(s => inputs.design[s * columns + c] !== 0));
+    const design = Float64Array.from(samples.flatMap(s => held.map(c => inputs.design[s * columns + c])));
+    const [n, k, p] = [kept.length, samples.length, held.length];
     const { order: orderLength, keys: keysLength } = ascendingOrderScratch(n);
     const order = new Uint32Array(orderLength);
     const keys = new Uint32Array(keysLength);
     const libraries = Float64Array.from(samples, s => library[s]);
     const factors = new Float64Array(k);
     tmmNormFactors(values, n, k, libraries, factors, new Float64Array(tmmWorkLength(n, k)), order, keys);
-    const state = new Float64Array(qlStateLength(n, k, columns));
-    const whole = new Float64Array(qlWholeScratchLength(n, k, columns));
-    const range = new Float64Array(qlRangeScratchLength(k, columns));
-    const trendRows = qlPrepare(values, n, k, libraries, factors, design, columns, coefficient, state, whole);
-    qlProfiles(values, n, k, columns, 0, trendRows, state, range);
-    qlTrend(values, n, k, columns, state, whole, order, keys);
-    qlFits(values, n, k, columns, 0, n, state, range);
-    qlTest(values, n, k, columns, state, whole, new Float64Array(qlMomentLength(n)), order, keys);
+    const state = new Float64Array(qlStateLength(n, k, p, 1));
+    const whole = new Float64Array(qlWholeScratchLength(n, k, p));
+    const range = new Float64Array(qlRangeScratchLength(k, p));
+    const trendRows = qlPrepare(values, n, k, libraries, factors, design, p, 1, state, whole);
+    qlProfiles(values, n, k, p, 1, 0, trendRows, state, range);
+    qlTrend(values, n, k, p, 1, state, whole, order, keys);
+    qlFits(values, n, k, p, 1, 0, n, state, range);
+    qlTest(values, n, k, p, 1, state, whole, new Float64Array(qlMomentLength(n)), order, keys);
     const want = { logFC: new Float64Array(rows).fill(NaN), logCPM: new Float64Array(rows).fill(NaN), F: new Float64Array(rows).fill(NaN), pValue: new Float64Array(rows).fill(NaN) };
     kept.forEach((h, r) => {
       for (const name of Object.keys(want)) want[name][h] = state[qlRowAt(QL_ROW[name], n) + r];
     });
     for (const name of Object.keys(want)) assert.deepEqual(outputs[name], want[name], `${example.name}: ${name}`);
-    // The weighted Benjamini–Hochberg adjustment, pair by pair: the p's ascending (ties by neighbourhood), each the least
+    // The weighted Benjamini-Hochberg adjustment, pair by pair: the p's ascending (ties by neighbourhood), each the least
     // over the p's at or after it of W·p / the weights up to it, at most 1.
     const tested = kept.filter(h => !Number.isNaN(want.pValue[h])).sort((x, y) => want.pValue[x] - want.pValue[y] || x - y);
     const weight = h => (inputs.kth[h] > 0 ? 1 / inputs.kth[h] : 0);
@@ -279,6 +285,8 @@ test('the test is edgeR\'s quasi-likelihood test on the neighbourhoods and sampl
     assert.deepEqual(outputs.spatialFdr, spatialFdr, `${example.name}: the spatial FDR`);
     assert.equal(summary.tested, tested.length);
     assert.equal(summary.samples, samples.length);
+    assert.equal(summary.columns, held.length);
+    if (held.length < columns) assert.ok(tested.length > 0, `${example.name}: tested without the column no sample kept holds`);
   }
 });
 
@@ -313,7 +321,7 @@ test('with no sample field, each neighbourhood\'s smoothed log-ratio of the two 
   for (const name of ['logCPM', 'F', 'pValue', 'spatialFdr']) assert.ok(outputs[name].every(Number.isNaN), name);
 });
 
-test('too few neighbourhoods, a side of too few samples, or no neighbourhood to estimate the dispersion from, is refused by its code and facts', () => {
+test('too few neighbourhoods, a side of too few samples, a coefficient the samples kept cannot tell from another column, or no neighbourhood to estimate the dispersion from, is refused by its code and facts', () => {
   const [example] = ABUNDANCE_TEST.examples;
   const refused = (inputs, params = example.params) => {
     try {
@@ -331,6 +339,10 @@ test('too few neighbourhoods, a side of too few samples, or no neighbourhood to 
   assert.deepEqual(refused({ ...inputs, counts }), { code: 'samples-too-few', facts: { side: 'test', samples: 1, least: 2 } });
   const reference = Uint32Array.from(inputs.counts, (count, at) => (at % groups % 2 === 0 && at % groups > 0 ? 0 : count));
   assert.deepEqual(refused({ ...inputs, counts: reference }), { code: 'samples-too-few', facts: { side: 'reference', samples: 1, least: 2 } });
+  // The covariate is the condition but for the sample with no cell: what tells them apart is left out with it.
+  const { columns } = example.params;
+  const design = Float64Array.from(inputs.design, (value, at) => (at % columns === 1 ? Number(Math.floor(at / columns) === groups - 1) || inputs.design[at + 1] : value));
+  assert.deepEqual(refused({ ...inputs, design }), { code: 'coefficient-not-estimable', facts: {} });
   // No neighbourhood holds the five cells the dispersion trend is estimated from: refused by the trend's code.
   const sparse = Uint32Array.from(inputs.counts, count => Math.min(count, 1));
   for (let h = 0; h < inputs.counts.length / groups; h++) {
@@ -430,9 +442,13 @@ test('a smaller scope never costs more: each program\'s work and bytes rise with
     latent: 30 * n, indptr: n + 1, indices: 40 * n, distancesIndptr: n + 1, distancesIndices: 29 * n, distancesData: 29 * n,
   })), 'neighborhoods');
   assertCostsRise(sizes.map(n => costOf(NHOOD_COUNTS, { groups: 25 }, { indptr: n + 1, indices: 40 * n, index: n / 10, nhoods: 1, groupOf: n })), 'nhood-counts');
-  assertCostsRise(sizes.map(n => costOf(ABUNDANCE_TEST, { mode: 'test', groups: 25, columns: 2, coefficient: 1 }, {
+  assertCostsRise(sizes.map(n => costOf(ABUNDANCE_TEST, { mode: 'test', groups: 25, columns: 2 }, {
     counts: 25 * (n / 10), nhoods: 1, kth: n / 10, totals: 25, design: 50,
   })), 'abundance-test');
+  // By its design's columns too, on the same samples: a condition alone, a covariate beside it, a column a donor.
+  assertCostsRise([[24, 2], [24, 3], [24, 13]].map(([groups, columns]) => costOf(ABUNDANCE_TEST, { mode: 'test', groups, columns }, {
+    counts: groups * 50_000, nhoods: 1, kth: 50_000, totals: groups, design: groups * columns,
+  })), 'abundance-test by columns');
   assertCostsRise(sizes.map(n => costOf(NHOOD_SPREAD, { alpha: 0.1, flag: true }, {
     indptr: n + 1, indices: 40 * n, nhoodOf: n, nhoods: 1, logFC: n / 10, spatialFdr: n / 10,
   })), 'nhood-spread');

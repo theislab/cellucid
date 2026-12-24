@@ -29,7 +29,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
-import { turnedCamera, waitForHistory } from './helpers/state-history.mjs';
+import { recordLayoutSteps, turnedCamera, waitForHistory } from './helpers/state-history.mjs';
 
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=action-reads`;
 
@@ -118,6 +118,8 @@ test('an action gives the same after-values in states that differ only in domain
   test.setTimeout(240_000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
+  // Every action that records a step is measured, the layout's among them.
+  await recordLayoutSteps(page);
   await openFixture(page);
   const camera = await turnedCamera(page, 40);
   const otherCamera = await turnedCamera(page, -25);

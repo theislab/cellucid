@@ -100,6 +100,14 @@ test('a file its host serves only whole is downloaded into storage once, said up
   assert.deepEqual(new Uint8Array(await again.downloaded.arrayBuffer()), RDS);
 });
 
+test('a file none of whose parts can be read is said to have either cause: compressed for transfer, or sent whole for a part', () => {
+  // The page cannot see Content-Encoding: a range that fails or comes back
+  // as the whole file while the whole file reads is either.
+  const why = downloadReason({ ...resource('atlas.h5ad'), contentCoded: true });
+  assert.match(why, /Content-Encoding/);
+  assert.match(why, /all of it when a part is asked for/);
+});
+
 test('an R object its host serves only whole keeps its store, not its download, and a later visit downloads nothing', async t => {
   const disk = withStorage(t);
   const served = wholeOnlyHost(t, RDS);

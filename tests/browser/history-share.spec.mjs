@@ -1,16 +1,19 @@
 /**
  * Sharing a history, in the page, through the one
- * share action every caller uses (`history.share`: the Share dialog, an
+ * share action every caller uses (`history.share`: the Save dialog, an
  * agent, Python and R):
  *
- * - each form writes exactly what was chosen: the trackers and branches, the
- *   current state only (one tracker of the opening and one squashed step),
+ * - each form writes exactly what was chosen: the histories and branches, the
+ *   current state only (one history of the opening and one squashed step),
  *   the steps only (no value, results run again), with or without notes and
  *   times;
- * - a file of steps only opens as a replay: a tracker of its own, its steps
+ * - a file of steps only opens as a replay: a history of its own, its steps
  *   applied again here;
- * - a history file loads beside the person's trackers, leaving each of them
- *   exactly as it was, and one Undo removes what it added to Recently deleted.
+ * - a history file loads beside the person's histories, leaving each of them
+ *   exactly as it was, and one Undo removes what it added to Recently deleted;
+ * - the starting view of one's own catalog is saved from the dialog, with the
+ *   entry to paste into its `datasets.json`, and the catalog given both opens
+ *   the dataset on it.
  *
  * The receiver's workflow banner is the State panel's and is walked by
  * `history-replay-other-dataset.spec.mjs`.
@@ -23,6 +26,8 @@ import { playAnthropic } from './helpers/agent-chat.mjs';
 import { observeProductErrors } from './helpers/history-hunt.mjs';
 
 import { clickLoadSession } from './helpers/session-buttons.mjs';
+import { notificationsShown } from './helpers/what-pages-said.mjs';
+import { lookAt } from './helpers/walk.mjs';
 
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=history-share`;
 const CELL_TYPE = Object.freeze({ source: 'obs', key: 'cell_type' });
@@ -38,7 +43,7 @@ async function open(page) {
   await waitForHistory(page);
 }
 
-/** A history worth sharing: two branches of the first tracker, a note, and a second tracker. */
+/** A history worth sharing: two branches of the first history, a note, and a second history. */
 async function buildHistory(page) {
   await takeSteps(page, [
     ['color.by', { field: SCORE }],
@@ -48,11 +53,11 @@ async function buildHistory(page) {
     const { getActions } = await import('/assets/js/app/actions/index.js');
     const history = window._cellucidHistories.current();
     const tree = history.active;
-    await getActions().dispatch('history.note.add', { target: { tracker: tree.id }, text: 'Why gamma is hidden' });
+    await getActions().dispatch('history.note.add', { target: { history: tree.id }, text: 'Why gamma is hidden' });
     const [first] = tree.steps.get(tree.rootId).children;
     await history.jump(first);
     await getActions().dispatch('setting.set', { setting: 'point-size', value: 21 });
-    await history.startTracker({ name: 'Second' });
+    await history.startHistory({ name: 'Second' });
     await getActions().dispatch('setting.set', { setting: 'point-size', value: 9 });
     await history.idle();
   });
@@ -76,13 +81,14 @@ async function load(page, name, bytes) {
   await (await chooserPromise).setFiles({ name, mimeType: 'application/octet-stream', buffer: bytes });
 }
 
-function messages(page) {
-  return page.evaluate(() => [...document.querySelectorAll('.notification-message')].map(element => element.textContent.trim()));
+/** What every notification on the page says now. */
+async function messages(page) {
+  return (await notificationsShown(page)).filter(notice => !notice.gone).map(notice => notice.message);
 }
 
-/** Every live tracker: its id, name, head and each step with its values. */
-function trackers(page) {
-  return page.evaluate(() => window._cellucidHistories.current().trackers().map(tree => ({
+/** Every live history: its id, name, head and each step with its values. */
+function histories(page) {
+  return page.evaluate(() => window._cellucidHistories.current().histories().map(tree => ({
     id: tree.id, name: tree.name, head: tree.headId,
     steps: [...tree.steps.values()].map(step => `${step.id}<${step.parent}:${step.label}:${JSON.stringify(step.after)}`),
   })));
@@ -114,7 +120,7 @@ function historyDatabaseText(page) {
   }));
 }
 
-test('files shared and loaded: a history beside the person\'s trackers, the steps only as a replay, and an API key in none of them', async ({ page }) => {
+test('files shared and loaded: a history beside the person\'s histories, the steps only as a replay, and an API key in none of them', async ({ page }) => {
   test.setTimeout(180_000);
   const errors = observeProductErrors(page);
   const KEY = 'sk-ant-api03-H2REVIEW-never-written-0123456789abcdef';
@@ -122,34 +128,37 @@ test('files shared and loaded: a history beside the person\'s trackers, the step
   const api = await playAnthropic(page);
   await open(page);
 
-  await test.step('a history file loads beside the person\'s trackers, leaving each exactly as it was; one Undo removes what it added', async () => {
+  await test.step('a history file loads beside the person\'s histories, leaving each exactly as it was; one Undo removes what it added', async () => {
     await buildHistory(page);
     const { bytes } = await share(page, {});
     // The person goes on after sharing.
     await takeSteps(page, [['setting.set', { setting: 'point-size', value: 33 }]]);
-    const own = await trackers(page);
+    const own = await histories(page);
     await load(page, 'shared.cellucid-session', bytes);
-    await expect.poll(() => messages(page), { timeout: 60_000 }).toContain(RESTORED);
-    const loaded = await trackers(page);
+    await expect.poll(() => messages(page), { timeout: 60_000 }).toContain(`Loaded "Second (shared)" beside yours. ${RESTORED}`);
+    const loaded = await histories(page);
     expect(loaded).toHaveLength(own.length + 1);
-    // The person's own trackers are exactly as they were.
-    for (const tracker of own) expect(loaded.find(each => each.id === tracker.id)).toEqual(tracker);
-    const added = loaded.find(each => !own.some(tracker => tracker.id === each.id));
+    // The person's own histories are exactly as they were.
+    for (const history of own) expect(loaded.find(each => each.id === history.id)).toEqual(history);
+    const added = loaded.find(each => !own.some(history => history.id === each.id));
     expect(added.name).toBe('Second (shared)');
-    // One Undo: what the load added goes to Recently deleted; the person's trackers stay.
+    // One Undo: what the load added goes to Recently deleted; the person's histories stay.
     const offer = page.locator('.notification').filter({ hasText: 'beside yours' });
     await offer.getByRole('button', { name: 'Undo' }).click();
-    await expect.poll(async () => (await trackers(page)).map(tracker => tracker.id)).toEqual(own.map(tracker => tracker.id));
-    for (const tracker of own) expect((await trackers(page)).find(each => each.id === tracker.id)).toEqual(tracker);
-    const removed = await page.evaluate(id => window._cellucidHistories.current().allTrackers().find(tree => tree.id === id)?.removed !== null, added.id);
+    await expect.poll(async () => (await histories(page)).map(history => history.id)).toEqual(own.map(history => history.id));
+    for (const history of own) expect((await histories(page)).find(each => each.id === history.id)).toEqual(history);
+    const removed = await page.evaluate(id => window._cellucidHistories.current().allHistories().find(tree => tree.id === id)?.removed !== null, added.id);
     expect(removed).toBe(true);
   });
 
-  await test.step('a file of the steps only opens as a replay: a tracker of its own, its steps applied again here', async () => {
-    // The tracker shown is colored by score: coloring by the cell types and a point size are two steps.
-    await takeSteps(page, [['color.by', { field: CELL_TYPE }], ['setting.set', { setting: 'point-size', value: 17 }]]);
+  await test.step('a file of the steps only opens as a replay: a history of its own, its steps applied again here', async () => {
+    // A point size, then colored by a gene and by a field, each other than what the opening shows.
+    const gene = await page.evaluate(() => window._cellucidState.varData.fields[0].key);
+    await takeSteps(page, [
+      ['setting.set', { setting: 'point-size', value: 17 }], ['color.by', { field: { source: 'var', key: gene } }], ['color.by', { field: SCORE }],
+    ]);
     const { bytes } = await share(page, { content: 'steps' });
-    // Back to the opening, then the plan replayed: a tracker of its own, its steps applied again from the opening.
+    // Back to the opening, then the plan replayed: a history of its own, its steps applied again from the opening.
     await page.evaluate(async () => {
       const history = window._cellucidHistories.current();
       await history.jump(history.active.rootId);
@@ -161,16 +170,17 @@ test('files shared and loaded: a history beside the person\'s trackers, the step
     const after = await page.evaluate(() => {
       const history = window._cellucidHistories.current();
       return {
-        active: history.active.id, start: history.active.start.kind, steps: history.active.steps.size,
-        pointSize: document.querySelector('#point-size').value, trackers: history.trackers().map(tracker => tracker.id),
+        active: history.active.id, start: history.active.start.kind,
+        steps: [...history.active.steps.values()].filter(step => step.kind === 'action').map(step => [step.type, step.status, step.reason]).slice(-3),
+        colored: window._cellucidState.getActiveField()?.key,
+        pointSize: document.querySelector('#point-size').value, histories: history.histories().map(history => history.id),
       };
     });
-    expect(after.trackers).toContain(own);
+    expect(after.histories).toContain(own);
     expect(after.active).not.toBe(own);
     expect(after.start).toBe('replay');
-    // Each step that changes something here is applied again (coloring by what the opening already shows is not).
-    expect(after.steps).toBeGreaterThanOrEqual(2);
-    expect(after.pointSize).toBe('17');
+    expect(after.steps).toEqual([['setting.set', 'applied', null], ['color.by', 'applied', null], ['color.by', 'applied', null]]);
+    expect({ colored: after.colored, pointSize: after.pointSize }).toEqual({ colored: 'score', pointSize: '17' });
   });
 
   await test.step('an API key typed in the chat is in no file written and in no record this browser keeps', async () => {
@@ -192,5 +202,83 @@ test('files shared and loaded: a history beside the person\'s trackers, the step
     // The key is where the chat keeps it (this tab), and only there.
     expect(await page.evaluate(key => Object.values(sessionStorage).includes(key), KEY)).toBe(true);
   });
+  expect(errors).toEqual([]);
+});
+
+test('a starting view for one\'s own catalog: saved from the dialog with its entry, and the catalog given both opens the dataset on it', async ({ page }, testInfo) => {
+  const errors = observeProductErrors(page);
+  await open(page);
+  await takeSteps(page, [['color.by', { field: SCORE }], ['setting.set', { setting: 'point-size', value: 17 }]]);
+
+  const dialog = page.locator('#history-share-dialog');
+  const keep = dialog.getByRole('group', { name: 'Keep' });
+  const save = page.locator('#history-share-save');
+  const look = name => lookAt(page, testInfo, name, { subject: '#history-share-dialog', box: '#history-share-dialog', widths: 'as-is', oneLine: '.segmented-btn, .field-label, .status-line', oneRow: '.segmented' });
+  const choose = async () => {
+    await page.locator('#history-share-btn').click();
+    await expect(dialog).toBeVisible();
+    await keep.getByRole('button', { name: 'Starting view' }).click();
+  };
+
+  // What a person made has no place in it: refused, said, and nothing is written.
+  await takeSteps(page, [['highlight.category', { field: CELL_TYPE, categories: ['gamma'] }]]);
+  await choose();
+  await save.click();
+  await expect.poll(() => messages(page)).toEqual([expect.stringContaining('highlights')]);
+  await expect(page.locator('#history-share-entry-row')).toBeHidden();
+  await expect(save).toBeEnabled();
+  await dialog.locator('.app-dialog-close').click();
+  await page.evaluate(() => window._cellucidHistories.current().undo());
+
+  await choose();
+  await expect(page.locator('#history-share-include')).toBeHidden();
+  await expect(page.locator('#history-share-dataset')).toHaveValue('current-ui');
+  // It is a file: this browser keeps the History, and the choice comes back with the file.
+  const where = dialog.getByRole('group', { name: 'Save to' });
+  await where.getByRole('button', { name: 'This browser' }).click();
+  await expect(keep.getByRole('button', { name: 'Starting view' })).toBeDisabled();
+  await expect(keep.getByRole('button', { name: 'History' })).toHaveAttribute('aria-pressed', 'true');
+  await where.getByRole('button', { name: 'A file' }).click();
+  await expect(keep.getByRole('button', { name: 'Starting view' })).toHaveAttribute('aria-pressed', 'true');
+  // An id no catalog can list is not saved under.
+  await page.locator('#history-share-dataset').fill('my atlas');
+  await expect(save).toBeDisabled();
+  await page.locator('#history-share-dataset').fill('current-ui');
+  await look('starting-view');
+
+  const downloading = page.waitForEvent('download');
+  await save.click();
+  const download = await downloading;
+  expect(download.suggestedFilename()).toBe('current-ui.cellucid-session');
+  await expect(page.locator('#history-share-entry-row')).toBeVisible();
+  await look('starting-view-entry');
+  const viewport = page.viewportSize();
+  for (const width of [390, 360]) {
+    await page.setViewportSize({ width, height: 780 });
+    await look(`starting-view-entry-${width}`);
+  }
+  await page.setViewportSize(viewport);
+  const entry = JSON.parse(`{${await page.locator('#history-share-entry').inputValue()}}`);
+  await dialog.getByRole('button', { name: 'Copy' }).click();
+  await expect(dialog.getByRole('button', { name: 'Copied' })).toBeVisible();
+  // Another choice is another save: the entry goes with the one it was of.
+  await keep.getByRole('button', { name: 'Current state' }).click();
+  await expect(page.locator('#history-share-entry-row')).toBeHidden();
+
+  // The catalog given the file and the entry: whoever opens the dataset there sees the view, with nothing said.
+  const { readFile } = await import('node:fs/promises');
+  const bytes = await readFile(await download.path());
+  await page.route('**/fixtures/catalog/datasets.json*', route => route.fulfill({
+    json: { schema: 2, default: 'current-ui', datasets: [{ id: 'current-ui', path: 'current-ui.h5ad', ...entry }] },
+  }));
+  await page.route('**/fixtures/catalog/current-ui.cellucid-session', route => route.fulfill({ body: bytes, contentType: 'application/octet-stream' }));
+  await open(page);
+  await expect(page.locator('#point-size')).toHaveValue('17');
+  const opened = await page.evaluate(() => {
+    const history = window._cellucidHistories.current();
+    return { steps: history.active.steps.size, start: history.active.start.kind, colored: JSON.stringify(history.pool.get(history.shownHashes()['active-field'])) };
+  });
+  expect(opened).toEqual({ steps: 1, start: 'opened', colored: expect.stringContaining('"score"') });
+  expect((await messages(page)).filter(message => /view/i.test(message))).toEqual([]);
   expect(errors).toEqual([]);
 });

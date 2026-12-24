@@ -15,6 +15,8 @@
  * @module app/utils/dom-id
  */
 
+import { ContractError } from '../../utils/errors.js';
+
 /**
  * The separator a minted id, and only a minted id, holds: `<prefix>--<n>`.
  * No id written by hand in the page or the sources holds it, and no prefix
@@ -45,7 +47,7 @@ export function createDomId(prefix = 'id') {
     || prefix.includes(MINTED_ID_SEPARATOR)
     || prefix.endsWith('-')
   ) {
-    throw new TypeError(
+    throw new ContractError('dom-id-prefix',
       'DOM id prefix must be a non-empty string starting with a letter and '
       + 'containing only letters, digits, underscores or single hyphens, '
       + 'not ending in a hyphen'

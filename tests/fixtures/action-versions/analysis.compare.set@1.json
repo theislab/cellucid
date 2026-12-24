@@ -1,0 +1,247 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "in": {
+        "default": "panel",
+        "oneOf": [
+          {
+            "const": "panel",
+            "type": "string"
+          },
+          {
+            "minimum": 1,
+            "type": "integer"
+          }
+        ]
+      },
+      "options": {
+        "additionalProperties": false,
+        "properties": {
+          "changeLimit": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "colorLimit": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "draw": {
+            "enum": [
+              "pair",
+              "heatmap"
+            ],
+            "type": "string"
+          },
+          "first": {
+            "additionalProperties": false,
+            "properties": {
+              "analysis": {
+                "enum": [
+                  "markers",
+                  "differential",
+                  "enrichment"
+                ],
+                "type": "string"
+              },
+              "group": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "step": {
+                "pattern": "^s(0|[1-9][0-9]*)$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "step",
+              "analysis",
+              "group"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "geneSets": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "genes": {
+                  "items": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "library": {
+                  "oneOf": [
+                    {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "entry": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "sha256": {
+                          "pattern": "^[0-9a-f]{64}$",
+                          "type": "string"
+                        },
+                        "version": {
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "entry"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "file": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "sha256": {
+                          "pattern": "^[0-9a-f]{64}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "file",
+                        "sha256"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "name": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "labelGenes": {
+            "type": "string"
+          },
+          "labels": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxAdjP": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          "minChange": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "results": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "analysis": {
+                  "enum": [
+                    "markers",
+                    "differential",
+                    "enrichment"
+                  ],
+                  "type": "string"
+                },
+                "step": {
+                  "pattern": "^s(0|[1-9][0-9]*)$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "step",
+                "analysis"
+              ],
+              "type": "object"
+            },
+            "minItems": 1,
+            "type": [
+              "array",
+              "null"
+            ],
+            "uniqueItems": true
+          },
+          "rowOrder": {
+            "enum": [
+              "auto",
+              "shared",
+              "listed",
+              "tree"
+            ],
+            "type": "string"
+          },
+          "second": {
+            "additionalProperties": false,
+            "properties": {
+              "analysis": {
+                "enum": [
+                  "markers",
+                  "differential",
+                  "enrichment"
+                ],
+                "type": "string"
+              },
+              "group": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "step": {
+                "pattern": "^s(0|[1-9][0-9]*)$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "step",
+              "analysis",
+              "group"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "top": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "turnSecond": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "show": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "options"
+    ],
+    "type": "object"
+  },
+  "type": "analysis.compare.set",
+  "version": 1
+}

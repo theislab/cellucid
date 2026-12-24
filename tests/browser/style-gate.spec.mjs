@@ -18,12 +18,14 @@
  * engine, so nothing of the body is parsed, and DOMContentLoaded does not
  * come, before the styles. A stylesheet that did not load is reported like
  * a file of the code that did not, instead of starting the code without it.
+ * It also takes up the interface font's faces, which the stylesheet declares
+ * and the page preloads: on a slow line the code comes much later.
  */
 import { expect, test } from './helpers/test.mjs';
-import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { dismissWelcome, expectWelcomeShown, shownWelcome } from './helpers/welcome.mjs';
 
-const START_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&acceptance=style-gate`;
+// An ordinary visit, which begins with the start's window.
+const START_URL = '/?acceptance=style-gate';
 
 // How long the stylesheet is kept from the page: the slow link is the
 // subject. Without the gate WebKit reaches DOMContentLoaded and starts the
@@ -35,9 +37,8 @@ const HELD_MS = 2500;
  * Has the page note, at DOMContentLoaded and at the first statement of its
  * code (`data-code-started`, main.js), whether its styles are in: the design
  * tokens have values (`--font-sans`, the one the analysis tools failed on),
- * and the welcome dialog, closed while the page is parsed, is laid out as its
- * stylesheet says once the code has opened it (`.dialog-layer[open]`,
- * components/_modals.css: `flex`; `block` in a page without that rule).
+ * and the start's window is closed while the page is parsed (displayed, in a
+ * page without its rules).
  */
 async function noteStylesAtStart(page) {
   await page.addInitScript(() => {
@@ -49,8 +50,6 @@ async function noteStylesAtStart(page) {
     document.addEventListener('DOMContentLoaded', () => {
       window.__stylesAtStart.parsed = styles();
     });
-    // Told at the end of the task that set the attribute: the code has opened
-    // the dialog by then where it shows one (`flex`), in a styled page.
     new MutationObserver(() => {
       window.__stylesAtStart.code ??= styles();
     }).observe(document, { subtree: true, attributes: true, attributeFilter: ['data-code-started'] });
@@ -71,16 +70,35 @@ for (const [name, held] of [
     await expect(page.locator('html')).toHaveAttribute('data-code-started', 'true');
     expect(await page.evaluate(() => window.__stylesAtStart)).toEqual({
       parsed: { welcomeMarkup: 'none', tokens: true },
-      code: { welcomeMarkup: 'flex', tokens: true },
+      code: { welcomeMarkup: 'none', tokens: true },
     });
 
-    // What the unstyled start breaks: the dialog is dismissed once and stays so.
+    // Laid out as its stylesheet says (`.dialog-layer[open]`,
+    // components/_modals.css; `block` in a page without that rule).
+    await expectWelcomeShown(page);
+    expect(await shownWelcome(page).evaluate(dialog => getComputedStyle(dialog).display)).toBe('flex');
+    // What the unstyled start breaks: the window is closed once and stays so.
     await dismissWelcome(page);
     await expect(page.locator('html')).toHaveAttribute('data-startup-phase', 'ready');
     await expect(page.locator('#welcome-modal')).not.toHaveAttribute('open');
     await expect(page.locator('#welcome-modal')).toBeHidden();
   });
 }
+
+test('the interface font is loaded whole before any code arrives', async ({ page }) => {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route(url => url.pathname.endsWith('/assets/js/app/main.js'), async route => {
+    await held;
+    await route.continue();
+  });
+  await page.goto(START_URL, { waitUntil: 'commit' });
+  await expect.poll(() => page.evaluate(() => [...document.fonts]
+    .filter(face => face.family.replace(/["']/g, '') === 'Inter').map(face => face.status))).toEqual(['loaded', 'loaded']);
+  await expect(page.locator('html')).not.toHaveAttribute('data-code-started', /.*/);
+  release();
+  await expect(page.locator('html')).toHaveAttribute('data-code-started', 'true');
+});
 
 test('a stylesheet that does not load is reported, and the code is not started without it', async ({ page }) => {
   await page.route(url => url.pathname.endsWith('/assets/css/main.css'), route => route.abort());

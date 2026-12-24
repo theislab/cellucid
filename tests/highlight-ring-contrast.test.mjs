@@ -22,6 +22,7 @@ import {
   HIGHLIGHT_STYLES_BY_QUALITY,
   HP_FS_HIGHLIGHT,
   highlightRingColorFor,
+  highlightRingOpacityAt,
   highlightRingRadii,
 } from '../assets/js/rendering/shaders/high-perf-shaders.js';
 import { MIN_DISTINCT_COLOR_DISTANCE } from '../assets/js/data/distinct-colors.js';
@@ -138,16 +139,16 @@ test('the screen and the figure raster draw the same dot and ring colors', async
     colors: new Uint8Array(8).fill(200),
     highlightArray: Uint8Array.from([255, 0]),
     renderState: {
-      antialias: false, cameraPosition: [0, 0, 3], fogColor: [0, 0, 0], fogDensity: 0, fogFar: 3.5, fogNear: 2.5,
+      antialias: false, bgColor: [1, 1, 1], cameraPosition: [0, 0, 3], fogColor: [0, 0, 0], fogDensity: 0, fogFar: 3.5, fogNear: 2.5,
       fov: 1, lightDir: [0, 0, 1], lightingStrength: 0, modelMatrix: identity, mvpMatrix: identity, pointSize: 4,
-      pointSizeMax: POINT_SPRITE_MAX_PX, projectionMatrix: identity, shaderQuality: 'full', ink: null, sizeAttenuation: 1,
-      viewMatrix: identity, viewportHeight: 64, viewportWidth: 64,
+      pointSizeMax: POINT_SPRITE_MAX_PX, pixelRatio: 1, projectionMatrix: identity, shaderQuality: 'full', highlightTint: 0, ink: null, sizeAttenuation: 1,
+      viewMatrix: identity, viewportHeight: 64, viewportWidth: 64, coveredLeft: 0,
     },
     outputWidthPx: 64,
     outputHeightPx: 64,
     viewRect01: { x: 0, y: 0, width: 1, height: 1 },
     pointSizePx: 4,
-  }).close();
+  })[0].raster.close();
   const raster = drawUniforms(rasterContexts.at(-1), rasterFrom).filter(draw => draw.values.has('u_highlightRingColor'));
   assert.equal(raster.length, 1, 'the figure draws the highlight');
 
@@ -164,6 +165,7 @@ test('a vector figure draws a highlighted cell as the screen does: the dot insid
   const identity = Float32Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
   const renderState = {
     viewportWidth: 400,
+    coveredLeft: 0,
     viewportHeight: 400,
     fov: Math.PI / 4,
     projectionMatrix: identity,
@@ -174,6 +176,7 @@ test('a vector figure draws a highlighted cell as the screen does: the dot insid
     sizeAttenuation: 0,
     pointSize: 8,
     pointSizeMax: POINT_SPRITE_MAX_PX,
+    pixelRatio: 1,
     shaderQuality: 'light',
     fogDensity: 0,
     fogNear: 0,
@@ -202,7 +205,7 @@ test('a vector figure draws a highlighted cell as the screen does: the dot insid
       sortByDepth: false,
       targetCount: 2,
       seed: 1,
-    }).text();
+    }).cells.text();
     const circles = [...markup.matchAll(/<circle [^>]*\/>/g)].map(match => match[0]);
     assert.equal(circles.length, 4, `${strategy}: two cells, the highlighted one's dot and ring`);
     const radius = 4;
@@ -217,6 +220,33 @@ test('a vector figure draws a highlighted cell as the screen does: the dot insid
     assert.match(ring, / stroke-opacity="0\.950"/);
     // The cell's own circle comes first, the highlight over it.
     assert.ok(markup.indexOf(dot) > markup.indexOf('fill="rgb(76,175,238)"'));
+  }
+
+  // A cell too small for a ring around its dot is the dot alone, as on the
+  // screen: among cells a pixel or two wide the rings would cover every dot.
+  assert.deepEqual([1, 2, 3, 4, 40].map(highlightRingOpacityAt), [0, 0, 0.5, 1, 1]);
+  for (const [diameter, pixelRatio, plotPixels, ring] of [[2, 1, 400, null], [2, 1, 1600, null], [3, 1, 1600, '0.475'], [3, 2, 400, '0.475'], [4, 2, 100, '0.950']]) {
+    const markup = await writeSvgPointMarkup({
+      strategy: 'full-vector',
+      positions: Float32Array.from([0.5, 0]),
+      dimension: 2,
+      colors: Uint8Array.from(sky),
+      transparency: null,
+      lodMembership: null,
+      drawOrder: null,
+      renderState: { ...renderState, pixelRatio },
+      fogRenderState: renderState,
+      highlightArray: Uint8Array.from([255]),
+      emphasizeSelection: false,
+      selectionMutedOpacity: 0.15,
+      plotRect: { x: 0, y: 0, width: plotPixels, height: plotPixels },
+      crop: null,
+      pointDiameterViewportPx: diameter,
+      sortByDepth: false,
+    }).cells.text();
+    const what = `${diameter} CSS pixels at ${pixelRatio} in a plot of ${plotPixels}`;
+    assert.ok(markup.includes(`fill="rgb(${HIGHLIGHT_RGB.join(',')})"`), `${what}: the dot`);
+    assert.equal(markup.match(/ stroke-opacity="([\d.]+)"/)?.[1] ?? null, ring, `${what}: its ring`);
   }
 
   // Fog thins the dot and the ring, in every quality, as HP_FS_HIGHLIGHT's
@@ -239,7 +269,7 @@ test('a vector figure draws a highlighted cell as the screen does: the dot insid
     crop: null,
     pointDiameterViewportPx: 8,
     sortByDepth: false,
-  }).text();
+  }).cells.text();
   const transmittance = createFogEvaluator(fogged).transmittanceAt(0.5, 0, 0);
   assert.ok(transmittance < 1);
   const opacity = fogOpacityAt(transmittance);

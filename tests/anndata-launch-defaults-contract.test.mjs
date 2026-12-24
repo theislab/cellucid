@@ -48,18 +48,28 @@ async function open(t, format, defaults) {
   return source;
 }
 
+/** The files opened in `t` state `defaults` about themselves (`uns['cellucid']['defaults']`). */
+function fileStates(t, defaults) {
+  const original = AnnDataReaderClient.prototype.getDatasetMetadata;
+  AnnDataReaderClient.prototype.getDatasetMetadata = async function (...args) {
+    const metadata = await original.apply(this, args);
+    return { ...metadata, cellucid: { ...metadata.cellucid, defaults } };
+  };
+  t.after(() => { AnnDataReaderClient.prototype.getDatasetMetadata = original; });
+}
+
 test('launch defaults are checked by name and type before anything is read', () => {
   assert.deepEqual(requireAnnDataLaunchDefaults({}), {});
   assert.throws(
     () => requireAnnDataLaunchDefaults({ knnKey: 'connectivities', embedding: 'X_umap' }),
-    /Unknown AnnData launch defaults \['knnKey', 'embedding'\]; the defaults are \['embedding1d'/
+    { code: 'launch-defaults-unknown' }
   );
-  assert.throws(() => requireAnnDataLaunchDefaults({ expression: 'raw' }), /'X', 'raw\/X', 'layers\/<name>' or null/);
-  assert.throws(() => requireAnnDataLaunchDefaults({ centroidOutlierQuantile: 0.9 }), /Unknown AnnData launch default \['centroidOutlierQuantile'\]/);
-  assert.throws(() => requireAnnDataLaunchDefaults({ centroidMinPoints: 0 }), /positive integer/);
-  assert.throws(() => requireAnnDataLaunchDefaults({ obsKeys: [] }), /at least one obs column/);
-  assert.throws(() => requireAnnDataLaunchDefaults({ normalizeEmbeddings: 'no' }), /true or false/);
-  assert.throws(() => requireAnnDataLaunchDefaults({ embedding2d: ['X_pca'] }), /obsm key, or \{key, columns\}/);
+  assert.throws(() => requireAnnDataLaunchDefaults({ expression: 'raw' }), { code: 'launch-default-expression' });
+  assert.throws(() => requireAnnDataLaunchDefaults({ centroidOutlierQuantile: 0.9 }), { code: 'launch-defaults-unknown' });
+  assert.throws(() => requireAnnDataLaunchDefaults({ centroidMinPoints: 0 }), { code: 'launch-default-centroid-min-points' });
+  assert.throws(() => requireAnnDataLaunchDefaults({ obsKeys: [] }), { code: 'launch-default-obs-keys' });
+  assert.throws(() => requireAnnDataLaunchDefaults({ normalizeEmbeddings: 'no' }), { code: 'launch-default-normalize' });
+  assert.throws(() => requireAnnDataLaunchDefaults({ embedding2d: ['X_pca'] }), { code: 'launch-default-embedding' });
   assert.deepEqual(
     requireAnnDataLaunchDefaults({ embedding2d: { key: 'X_pca', columns: [2, 0] }, knn: null, embedding3d: null }),
     { embedding2d: { key: 'X_pca', columns: [2, 0] }, knn: null }
@@ -173,29 +183,59 @@ for (const format of ['H5AD', 'Zarr ZIP']) {
       embedding2d: { key: 'X_pca', columns: [3, 1] },
       embedding3d: { key: 'X_pca', columns: [0, 1, 2] },
     });
-    assert.deepEqual(read, ['X_pca[0,1,2]'], 'only the 3D slot the first view shows is read at open');
+    assert.deepEqual(read, ['X_pca[3,1]'], 'only the 2D slot the first view shows is read at open');
     const identity = source._metadata;
-    const shown = identity.embeddings.items[identity.embeddings.defaults['2d']];
-    await source.getAdapter().getEmbeddingPayload(shown.path, 2);
-    assert.deepEqual(read, ['X_pca[0,1,2]', 'X_pca[3,1]'], 'the 2D slot is read when it is first shown');
+    const shown = identity.embeddings.items[identity.embeddings.defaults['3d']];
+    await source.getAdapter().getEmbeddingPayload(shown.path, 3);
+    assert.deepEqual(read, ['X_pca[3,1]', 'X_pca[0,1,2]'], 'the 3D slot is read when it is first shown');
   });
 
   test(`${format}: a launch default the file cannot honour is refused at open, naming what it has`, async t => {
-    for (const [defaults, pattern] of [
-      [{ unknown: true }, /Unknown AnnData launch default \['unknown'\]/],
-      [{ knn: 'missing' }, /defaults\.knn names obsp\['missing'\], which this file does not have\. obsp holds: \['connectivities', 'distances', 'scvi_connectivities'\]/],
-      [{ expression: 'layers/none' }, /defaults\.expression names layers\['none'\], which this file does not have/],
-      [{ latentKey: 'X_none' }, /defaults\.latentKey 'X_none' was not found in obsm/],
+    for (const [defaults, refusal] of [
+      [{ unknown: true }, { code: 'launch-defaults-unknown' }],
+      [{ knn: 'missing' }, { code: 'launch-default-knn-missing' }],
+      [{ expression: 'layers/none' }, { code: 'launch-default-expression-missing' }],
+      [{ latentKey: 'X_none' }, { code: 'launch-default-latent-missing' }],
       // The file opens on raw (more genes than X: `defaultExpression`): its genes' columns are raw.var's.
-      [{ geneIdColumn: 'symbol' }, /defaults\.geneIdColumn 'symbol' not found in raw\.var\. Available columns:/],
-      [{ expression: 'X', geneIdColumn: 'dispersions' }, /defaults\.geneIdColumn 'dispersions': floating-point values cannot name genes/],
-      [{ obsKeys: ['cell_type', 'nope'] }, /defaults\.obsKeys contain columns not in obs: \['nope'\]\. Available columns: \['cell_type', 'batch'\]/],
-      [{ embedding2d: 'X_none' }, /defaults\.embedding2d names obsm\['X_none'\], which this file does not have/],
-      [{ embedding2d: 'X_broken' }, /X_broken/],
-      [{ vectorFieldDefault: 'nope' }, /defaults\.vectorFieldDefault 'nope' does not match an available field: \['velocity'\]/],
+      [{ geneIdColumn: 'symbol' }, { code: 'launch-default-gene-id-missing' }],
+      [{ expression: 'X', geneIdColumn: 'dispersions' }, { code: 'launch-default-gene-id-unusable' }],
+      [{ obsKeys: ['cell_type', 'nope'] }, { code: 'launch-default-obs-keys-missing' }],
+      [{ embedding2d: 'X_none' }, { code: 'launch-default-embedding-missing' }],
+      [{ embedding2d: 'X_broken' }, { name: 'EmbeddingLoadError', key: 'X_broken' }],
+      [{ vectorFieldDefault: 'nope' }, { code: 'launch-default-vector-field-missing' }],
     ]) {
-      await assert.rejects(open(t, format, defaults), pattern, JSON.stringify(defaults));
+      await assert.rejects(open(t, format, defaults), refusal, JSON.stringify(defaults));
     }
+  });
+
+  // A column renamed, an embedding dropped in scanpy after the file was prepared: the file is the person's
+  // all the same, and what it says it opens with is only out of date.
+  test(`${format}: a default of the file's own that no longer fits it gives way to the automatic choice, and the dataset says which`, async t => {
+    const automatic = (await open(t, format, {})).getAdapter();
+    const listed = automatic.getObsFields().fields.filter(field => field.obsm === null).map(field => field.key);
+    const stale = {
+      embedding2d: 'X_none', embedding3d: 'X_pca', knn: 'missing', expression: 'layers/none', geneIdColumn: 'none',
+      latentKey: 'X_none', vectorFieldDefault: 'nope', obsKeys: ['cell_type', 'renamed since'], centroidMinPoints: 3,
+    };
+    fileStates(t, stale);
+    const source = await open(t, format, {});
+    const adapter = source.getAdapter();
+    const defaults = adapter.getMappingCandidates().defaults;
+    const own = automatic.getMappingCandidates().defaults;
+    for (const name of ['knn', 'expression', 'geneNames', 'latent']) assert.deepEqual(defaults[name], own[name], name);
+    assert.deepEqual(defaults.embeddings.defaults['2d'], own.embeddings.defaults['2d']);
+    assert.equal(defaults.embeddings.defaults['3d'].key, 'X_pca', 'a default the file still holds is kept');
+    assert.equal(adapter.getObsFields().outlier_min_points, 3);
+    assert.deepEqual(adapter.getObsFields().fields.filter(field => field.obsm === null).map(field => field.key), listed, 'the renamed column is among those listed');
+    const notes = source.describeStorage().unmetDefaults;
+    const named = ['embedding2d', 'knn', 'expression', 'latentKey', 'geneIdColumn', 'obsKeys', 'vectorFieldDefault'];
+    assert.deepEqual(notes.map(note => named.filter(name => note.includes(`defaults.${name}`))), [['embedding2d'], ['obsKeys'], ['knn'], ['expression'], ['latentKey'], ['geneIdColumn'], ['vectorFieldDefault']]);
+    assert.ok(notes[1].includes('renamed since') && !notes[1].includes('cell_type'), 'only the column that is gone is named');
+    // The caller's word stands over the file's, and is not given up.
+    const asked = await open(t, format, { knn: 'scvi_connectivities', obsKeys: ['cell_type'] });
+    assert.equal(asked.getAdapter().getMappingCandidates().defaults.knn, 'scvi_connectivities');
+    assert.deepEqual(asked.getAdapter().getObsFields().fields.filter(field => field.obsm === null).map(field => field.key), ['cell_type']);
+    await assert.rejects(open(t, format, { knn: 'missing' }), { code: 'launch-default-knn-missing' });
   });
 }
 

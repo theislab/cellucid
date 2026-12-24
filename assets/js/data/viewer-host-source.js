@@ -34,15 +34,16 @@
 import { INPUT_FORMATS, isInputFormatId } from './input-formats.js';
 import {
   DataSourceError,
-  DataSourceErrorCode,
-  readBoundedJson
+  explainedFailure,
+  ownRefusalOf,
+  readBoundedJson,
 } from './data-source.js';
 import {
   loadMetadataBatchAtomically,
 } from './metadata-load-contract.js';
 import { notices } from '../utils/notices.js';
 import { validateDataMapping } from './data-mapping.js';
-import { ViewerChannel } from './viewer-channel.js';
+import { ViewerChannel, sayHelloToOtherRelease, viewerChannelMessages, viewerOtherRelease } from './viewer-channel.js';
 import { connectEmbeddedHost, isEmbeddedViewerAddress } from './viewer-embed.js';
 import { routedFetch } from '../formats/io/host-fetch.js';
 import { publicPageAddress } from './sources/registry.js';
@@ -54,12 +55,16 @@ import {
   VIEWER_PAGE_MODE_PARAMETER,
   VIEWER_PAGE_PARAMETERS,
   VIEWER_COMMAND_ERROR_REASON_LIMIT,
+  VIEWER_PROTOCOL_SCHEMA,
+  viewerCommandErrorCodeAndKind,
   VIEWER_DATA_MAPPING_ORIGINS,
   VIEWER_RESULT_META_FIELDS,
   VIEWER_ACTION_STEP_FIELDS,
   VIEWER_ACTION_UNRECORDED,
   VIEWER_COMMAND_FIELDS,
-  VIEWER_SESSION_LOADED_TRACKER_FIELDS,
+  VIEWER_SESSION_LOADED_HISTORY_FIELDS,
+  isFileName,
+  isNameText,
   isViewerActionType,
   isViewerResultEpoch,
   requireViewerActionCommand,
@@ -68,18 +73,20 @@ import {
   requireViewerLoadSession,
   encodeViewerCells,
   encodeViewerResult,
-  viewerBinaryCommandTypes,
   viewerCommandTypes,
+  viewerRefusal,
+  agentOpensDatasets,
 } from './viewer-protocol.js';
 import {
-  describeServedAnnData,
   openServedAnnData,
   requireServedAnnData,
   servedStoreKey,
 } from './served-anndata.js';
 import { isPlainRecord, requireExactKeys } from '../utils/exact-record.js';
 import { abortReason, cancelled, cancel, onAbort, throwIfAborted } from '../utils/abort.js';
+import { isReported } from '../utils/errors.js';
 import { createListenerSet } from '../utils/listener-set.js';
+import { ServedCatalog } from './served-catalog.js';
 
 /**
  * @typedef {import('./data-source.js').DatasetMetadata} DatasetMetadata
@@ -100,10 +107,10 @@ function requireSingleViewerHostParameter(params, key) {
     values[0] !== values[0].trim() ||
     /\s/.test(values[0])
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Viewer host configuration requires exactly one non-whitespace ' +
       'viewerId and viewerToken'
-    );
+    ), { code: 'viewer-host-identity' });
   }
   return values[0];
 }
@@ -144,15 +151,15 @@ export function getViewerHostConfig() {
     (annDataValues.length !== 0 &&
       (annDataValues.length !== 1 || annDataValues[0] !== 'true'))
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       'A viewer page address must contain exact routing fields and only the ' +
       'optional anndata=true server discriminator'
-    );
+    ), { code: 'viewer-page-address' });
   }
   if (modeValues.length !== 1 || modeValues[0] !== 'true') {
-    throw new Error(
+    throw Object.assign(new Error(
       `The viewer page must be declared exactly once as ${VIEWER_PAGE_MODE_PARAMETER}=true`
-    );
+    ), { code: 'viewer-page-mode-twice' });
   }
   const viewerId = requireSingleViewerHostParameter(params, 'viewerId');
   const viewerToken = requireSingleViewerHostParameter(params, 'viewerToken');
@@ -175,7 +182,7 @@ function requireViewerHostRuntimeConfig(config) {
     !Object.hasOwn(config, 'viewerId') ||
     !Object.hasOwn(config, 'viewerToken')
   ) {
-    throw new TypeError(
+    throw viewerRefusal('host-config-keys',
       'Viewer host configuration must contain exactly serverUrl, viewerId, and viewerToken'
     );
   }
@@ -186,7 +193,7 @@ function requireViewerHostRuntimeConfig(config) {
       config[key] !== config[key].trim() ||
       /\s/.test(config[key])
     ) {
-      throw new TypeError(`Viewer host ${key} must be exact non-whitespace text`);
+      throw viewerRefusal('host-config-text', `Viewer host ${key} must be exact non-whitespace text`);
     }
   }
   const serverUrl = new URL(config.serverUrl);
@@ -198,7 +205,7 @@ function requireViewerHostRuntimeConfig(config) {
     serverUrl.hash ||
     config.serverUrl.endsWith('/')
   ) {
-    throw new TypeError(
+    throw viewerRefusal('host-config-server-url',
       'Viewer host serverUrl must be an exact HTTP(S) base URL without credentials, query, fragment, or trailing slash'
     );
   }
@@ -227,7 +234,7 @@ function requireExactText(value, label, { allowWhitespace = false } = {}) {
     /[\u0000-\u001f\u007f]/.test(value) ||
     (!allowWhitespace && /\s/.test(value))
   ) {
-    throw new TypeError(`${label} must be exact non-empty text`);
+    throw viewerRefusal('host-text', `${label} must be exact non-empty text`);
   }
   return value;
 }
@@ -242,15 +249,15 @@ function requireExactJsonValue(value, label, ancestors = new Set()) {
   }
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) {
-      throw new TypeError(`${label} numbers must be finite`);
+      throw viewerRefusal('host-json-number', `${label} numbers must be finite`);
     }
     return;
   }
   if (typeof value !== 'object') {
-    throw new TypeError(`${label} must contain only exact JSON values`);
+    throw viewerRefusal('host-json-value', `${label} must contain only exact JSON values`);
   }
   if (ancestors.has(value)) {
-    throw new TypeError(`${label} must not contain cycles`);
+    throw viewerRefusal('host-json-cycle', `${label} must not contain cycles`);
   }
   ancestors.add(value);
   if (Array.isArray(value)) {
@@ -267,16 +274,17 @@ function requireExactJsonValue(value, label, ancestors = new Set()) {
         continue;
       }
       if (!Object.hasOwn(value, index)) {
-        throw new TypeError(`${label} arrays must not contain holes`);
+        throw viewerRefusal('host-json-hole', `${label} arrays must not contain holes`);
       }
       requireExactJsonValue(entry, `${label}[${index}]`, ancestors);
     }
   } else {
     if (!isPlainRecord(value)) {
-      throw new TypeError(`${label} objects must be plain JSON objects`);
+      throw viewerRefusal('host-json-object', `${label} objects must be plain JSON objects`);
     }
     for (const [key, entry] of Object.entries(value)) {
-      requireExactText(key, `${label} key`, { allowWhitespace: true });
+      // A column's or a gene's name among them.
+      if (!isNameText(key)) throw viewerRefusal('host-text', `${label} key must be text without control characters`);
       requireExactJsonValue(entry, `${label}.${key}`, ancestors);
     }
   }
@@ -285,14 +293,14 @@ function requireExactJsonValue(value, label, ancestors = new Set()) {
 
 function requireNonNegativeInteger(value, label) {
   if (!Number.isInteger(value) || value < 0) {
-    throw new TypeError(`${label} must be a non-negative integer`);
+    throw viewerRefusal('host-integer', `${label} must be a non-negative integer`);
   }
   return value;
 }
 
 function requireCountOrNull(value, label) {
   if (value !== null && (!Number.isSafeInteger(value) || value < 0)) {
-    throw new TypeError(`${label} must be a non-negative safe integer or null`);
+    throw viewerRefusal('host-integer-or-null', `${label} must be a non-negative safe integer or null`);
   }
   return value;
 }
@@ -304,14 +312,15 @@ function requireViewerHostHealthPayload(payload) {
     'Viewer host health response'
   );
   if (payload.status !== 'ok') {
-    throw new TypeError('Viewer host health response status must be exactly ok');
+    throw viewerRefusal('host-health-status', 'Viewer host health response status must be exactly ok');
   }
   if (payload.type !== 'anndata') {
-    throw new TypeError('Viewer host health response type must be exactly anndata');
+    throw viewerRefusal('host-health-type', 'Viewer host health response type must be exactly anndata');
   }
-  if (!isInputFormatId(payload.format)) {
-    throw new TypeError('Viewer host health format must be an input format id this viewer reads (' +
-      `${INPUT_FORMATS.map(format => format.id).join(', ')})`);
+  // Null when the host serves the page alone: what is open in it is opened there.
+  if (payload.format !== null && !isInputFormatId(payload.format)) {
+    throw viewerRefusal('host-health-format', 'Viewer host health format must be an input format id this viewer reads (' +
+      `${INPUT_FORMATS.map(format => format.id).join(', ')}), or null`);
   }
   // Null when the host cannot know without reading the data (an R object,
   // a MatrixMarket or Loom file): the browser learns them on open.
@@ -326,6 +335,23 @@ function requireViewerHostHealthPayload(payload) {
 }
 
 /**
+ * A request the Python or R host answered with an error: its status and
+ * address kept, so it is said by whose problem it is wherever it is shown
+ * (`describeHostFault`, `data-source.js`). A kernel answers 410 for a viewer
+ * it stopped, which a notebook run from top to bottom does before the page is
+ * up: that is said as it is, before the host has named itself. Any other
+ * refusal of the host's is said in its own words.
+ */
+async function viewerHostFailure(what, url, response) {
+  const { status } = response;
+  if (status === 410) {
+    return explainedFailure(viewerChannelMessages(null).forgotten, 'viewer-channel-lost', 'viewer', { kind: 'stopped', url, status });
+  }
+  return await ownRefusalOf(response, url) ??
+    new DataSourceError(`${what} request failed with HTTP ${status}`, 'viewer-host-http-error', 'jupyter', { url, status });
+}
+
+/**
  * One JSON document of the host's server (`/_cellucid/<route>`), under the
  * caller's signal and no clock of its own. The host is a Python or R
  * session: a notebook kernel answers between cells (none while one runs,
@@ -335,15 +361,6 @@ function requireViewerHostHealthPayload(payload) {
  * the notebook runs a cell; the viewer's lifecycle), and a host that went
  * away refuses the connection or is said to have ended.
  */
-/**
- * A request the Python or R host answered with an error: its status and
- * address kept, so it is said by whose problem it is wherever it is shown
- * (`describeHostFault`, `data-source.js`).
- */
-function viewerHostFailure(what, url, status) {
-  return new DataSourceError(`${what} request failed with HTTP ${status}`, DataSourceErrorCode.NETWORK_ERROR, 'jupyter', { url, status });
-}
-
 async function requestViewerHostDocument(config, route, label, signal = null) {
   const exactConfig = requireViewerHostRuntimeConfig(config);
   throwIfAborted(signal);
@@ -354,9 +371,9 @@ async function requestViewerHostDocument(config, route, label, signal = null) {
   });
   throwIfAborted(signal);
   if (!(response instanceof Response)) {
-    throw new TypeError(`Viewer host ${label} fetch must return a Response`);
+    throw viewerRefusal('host-fetch-response', `Viewer host ${label} fetch must return a Response`);
   }
-  if (!response.ok) throw viewerHostFailure(`Viewer host ${label}`, url, response.status);
+  if (!response.ok) throw await viewerHostFailure(`Viewer host ${label}`, url, response);
   const payload = await readBoundedJson(response, {
     label: `Viewer host ${label} request`,
     signal,
@@ -392,10 +409,10 @@ export function requireViewerHostInfoPayload(payload, health) {
     payload.n_cells !== health.n_cells ||
     payload.n_genes !== health.n_genes
   ) {
-    throw new TypeError('Viewer host server info and health must describe the same server and dataset');
+    throw viewerRefusal('host-info-health', 'Viewer host server info and health must describe the same server and dataset');
   }
   if (!Object.hasOwn(VIEWER_HOST_RUNTIMES, payload.runtime)) {
-    throw new TypeError(
+    throw viewerRefusal('host-info-runtime',
       `Viewer host server info runtime must be one of ${Object.keys(VIEWER_HOST_RUNTIMES).join(', ')}`
     );
   }
@@ -412,32 +429,27 @@ async function requestViewerHostInfo(config, health, signal = null) {
 /**
  * What the host accepts on the viewer channel, as `GET /_cellucid/protocol`
  * publishes it: where the channel is, every command type it may send and
- * every event type it accepts. The lists grow; neither is a version to compare
- * against.
+ * every event type it accepts. Its number is this viewer's
+ * (`VIEWER_PROTOCOL_SCHEMA`); its lists may be shorter or longer.
  *
- * @typedef {{channel: string, events: ReadonlySet<string>, commands: ReadonlySet<string>,
- *   binaryCommands: ReadonlySet<string>}} ViewerHostProtocol
+ * @typedef {{channel: string, events: ReadonlySet<string>, commands: ReadonlySet<string>}} ViewerHostProtocol
  */
 
 const EMPTY_VIEWER_HOST_PROTOCOL = Object.freeze({
   channel: VIEWER_CHANNEL_PATH,
   events: Object.freeze(new Set()),
   commands: Object.freeze(new Set()),
-  binaryCommands: Object.freeze(new Set()),
 });
-
-const OLDER_HOST = 'its cellucid package is older than this viewer. ' +
-  'Upgrade it (Python: pip install -U cellucid; R: install.packages("cellucid")) and run the cell again.';
 
 function requireProtocolNames(value, label) {
   if (!Array.isArray(value)) {
-    throw new TypeError(`${label} must be an array`);
+    throw viewerRefusal('host-list', `${label} must be an array`);
   }
   const names = new Set();
   for (const [index, name] of value.entries()) {
     requireExactText(name, `${label}[${index}]`);
     if (names.has(name)) {
-      throw new TypeError(`${label} must not repeat "${name}"`);
+      throw viewerRefusal('host-list-repeat', `${label} must not repeat "${name}"`);
     }
     names.add(name);
   }
@@ -445,60 +457,47 @@ function requireProtocolNames(value, label) {
 }
 
 /**
- * Validate one `/_cellucid/protocol` document.
+ * The number of the protocol a `/_cellucid/protocol` document says the host
+ * speaks; null when it says none, as a package from before the number was
+ * compared does.
+ *
+ * @param {unknown} payload
+ * @returns {number|null}
+ */
+function viewerHostSchema(payload) {
+  return isPlainRecord(payload) && Number.isSafeInteger(payload.schema) ? payload.schema : null;
+}
+
+/**
+ * Validate the `/_cellucid/protocol` document of a host of this viewer's
+ * protocol.
  *
  * @param {unknown} payload
  * @returns {ViewerHostProtocol}
  */
 export function requireViewerHostProtocolPayload(payload) {
-  if (isPlainRecord(payload) && !Object.hasOwn(payload, 'channel')) {
-    throw new TypeError(`The host offers no viewer channel: ${OLDER_HOST}`);
-  }
-  if (isPlainRecord(payload) && !Object.hasOwn(payload, 'binaryCommands')) {
-    throw new TypeError(`The host sends the cells of its commands as JSON text: ${OLDER_HOST}`);
-  }
-  requireExactKeys(payload, ['channel', 'commands', 'binaryCommands', 'events'], 'Viewer host protocol response');
+  requireExactKeys(payload, ['schema', 'channel', 'commands', 'events'], 'Viewer host protocol response');
   if (payload.channel !== VIEWER_CHANNEL_PATH) {
-    throw new TypeError(`The host's viewer channel must be at ${VIEWER_CHANNEL_PATH}`);
-  }
-  const commands = requireProtocolNames(payload.commands, 'Viewer host protocol commands');
-  const binaryCommands = requireProtocolNames(payload.binaryCommands, 'Viewer host protocol binaryCommands');
-  // Every command the host lists that this viewer knows must travel in the
-  // form this viewer reads it in: a command that names cells as a binary
-  // frame, every other one as text.
-  const binary = new Set(viewerBinaryCommandTypes());
-  for (const name of binaryCommands) {
-    if (!commands.has(name)) {
-      throw new TypeError(`Viewer host protocol binaryCommands lists "${name}", which commands does not`);
-    }
-  }
-  for (const name of commands) {
-    if (VIEWER_HOST_COMMAND_TYPES.includes(name) && binary.has(name) !== binaryCommands.has(name)) {
-      throw new TypeError(
-        `The host sends its "${name}" command in a form this viewer does not read: ` +
-        'the viewer and the host package are from different releases. Upgrade both and run the cell again.'
-      );
-    }
+    throw viewerRefusal('host-channel-path', `The host's viewer channel must be at ${VIEWER_CHANNEL_PATH}`);
   }
   return Object.freeze({
     channel: payload.channel,
     events: requireProtocolNames(payload.events, 'Viewer host protocol events'),
-    commands,
-    binaryCommands,
+    commands: requireProtocolNames(payload.commands, 'Viewer host protocol commands'),
   });
 }
 
 /**
- * Ask the host what it accepts on the viewer channel.
- *
- * The answer gates every event a newer viewer could send: the host closes the
- * channel on an event type it does not declare, and the packages load this
- * build from www.cellucid.com without pinning one, so an older host driving a
- * newer viewer is the normal case after a deploy.
+ * Ask the host which protocol it speaks and what it accepts on the viewer
+ * channel. The packages load this build from www.cellucid.com without pinning
+ * one, so host and viewer are often of different releases: the number says
+ * whether they understand each other, and the lists gate every event a newer
+ * viewer could send (the host closes the channel on a type it does not
+ * declare).
  *
  * @param {ViewerHostConfig} config
  * @param {AbortSignal|null} signal
- * @returns {Promise<ViewerHostProtocol>}
+ * @returns {Promise<unknown>} The document as the host wrote it; null from a package that has none
  */
 async function requestViewerHostProtocol(config, signal = null) {
   const exactConfig = requireViewerHostRuntimeConfig(config);
@@ -510,37 +509,62 @@ async function requestViewerHostProtocol(config, signal = null) {
   });
   throwIfAborted(signal);
   if (!(response instanceof Response)) {
-    throw new TypeError('Viewer host protocol fetch must return a Response');
+    throw viewerRefusal('host-fetch-response', 'Viewer host protocol fetch must return a Response');
   }
-  if (response.status === 404) {
-    throw new Error(
-      'The host offers no viewer channel: its cellucid package is older than this viewer. ' +
-      'Upgrade it (Python: pip install -U cellucid; R: install.packages("cellucid")) and run the cell again.'
-    );
-  }
-  if (!response.ok) throw viewerHostFailure('Viewer host protocol', protocolUrl, response.status);
+  if (response.status === 404) return null;
+  if (!response.ok) throw await viewerHostFailure('Viewer host protocol', protocolUrl, response);
   const payload = await readBoundedJson(response, {
     label: 'Viewer host protocol request',
     signal,
   });
   throwIfAborted(signal);
-  return requireViewerHostProtocolPayload(payload);
+  return payload;
+}
+
+/** The hosts that read the files of their computer for the viewer, by their path: a server an agent app runs, a replay. */
+const RUNTIMES_READING_PATHS = Object.freeze(new Set(['cellucid-mcp', 'cellucid-replay']));
+
+/**
+ * What the host says of `name` as a path of its computer
+ * (`/_cellucid/dataset`): the file or folder there, named as a step may keep
+ * it and served at `url`, or why it reads none (`refused`, one sentence).
+ * Null from a host that has no such route. The viewer's token says who asks:
+ * a page of another origin cannot send it.
+ */
+async function requestHostDataset(config, name, signal) {
+  const { serverUrl, viewerToken } = requireViewerHostRuntimeConfig(config);
+  throwIfAborted(signal);
+  const url = `${serverUrl}/_cellucid/dataset?name=${encodeURIComponent(name)}`;
+  const response = await routedFetch(url, { cache: 'no-store', headers: { Authorization: `Bearer ${viewerToken}` }, signal });
+  if (response.status === 404) return null;
+  if (!response.ok) throw await viewerHostFailure('Viewer host dataset', url, response);
+  const label = 'Viewer host dataset';
+  const payload = await readBoundedJson(response, { label: `${label} request`, signal });
+  if (Object.hasOwn(Object(payload), 'refused')) {
+    return Object.freeze({ refused: requireExactText(requireExactKeys(payload, ['refused'], label).refused, `${label}.refused`, { allowWhitespace: true }) });
+  }
+  requireExactKeys(payload, ['name', 'url'], label);
+  return Object.freeze({
+    name: requireExactText(payload.name, `${label}.name`, { allowWhitespace: true }),
+    url: requireExactText(payload.url, `${label}.url`),
+  });
 }
 
 /** Why a `data_mapping` event reports the mapping it carries. */
 const VIEWER_HOST_DATA_MAPPING_ORIGINS = VIEWER_DATA_MAPPING_ORIGINS;
 
 /**
- * The notebook server's catalog: exactly one dataset, the AnnData store it
- * serves.
+ * The host server's catalog: the one dataset it serves, the AnnData store
+ * the page opens, or none, when it serves the page alone.
  */
 function requireDatasetCatalogPayload(payload) {
   requireExactKeys(payload, ['datasets'], 'Viewer host dataset listing');
-  if (!Array.isArray(payload.datasets) || payload.datasets.length !== 1) {
-    throw new TypeError(
-      'Viewer host dataset listing must declare exactly one dataset'
+  if (!Array.isArray(payload.datasets) || payload.datasets.length > 1) {
+    throw viewerRefusal('host-dataset-listing',
+      'Viewer host dataset listing must declare one dataset or none'
     );
   }
+  if (payload.datasets.length === 0) return [];
   const label = 'Viewer host dataset listing datasets[0]';
   const entry = requireExactKeys(payload.datasets[0], ['id', 'name', 'anndata'], label);
   return [Object.freeze({
@@ -558,11 +582,11 @@ function requireDatasetCatalogPayload(payload) {
 async function fetchDatasetList(serverUrl, signal) {
   const response = await routedFetch(`${serverUrl}/_cellucid/datasets`, { signal, cache: 'no-store' });
   if (!(response instanceof Response)) {
-    throw new TypeError(
+    throw viewerRefusal('host-fetch-response',
       'Viewer host dataset listing fetch must return a Response'
     );
   }
-  if (!response.ok) throw viewerHostFailure('Viewer host dataset listing', `${serverUrl}/_cellucid/datasets`, response.status);
+  if (!response.ok) throw await viewerHostFailure('Viewer host dataset listing', `${serverUrl}/_cellucid/datasets`, response);
   const catalogPayload = await readBoundedJson(response, {
     label: 'Viewer host dataset listing',
   });
@@ -588,6 +612,20 @@ function deliverCallbacks(callbacks, args) {
  * viewer's notification surface.
  */
 const VIEWER_HOST_COMMAND_TYPES = Object.freeze(viewerCommandTypes());
+
+/**
+ * The commands that wait for the host's dataset: an action, an agent app's
+ * call, a session file loaded into it and its session asked for. The others
+ * (an agent app's list, a freeze, a diagnosis) say something of the page
+ * whatever it shows.
+ */
+const DATASET_COMMANDS = Object.freeze(new Set(['action', 'agent_call', 'load_session', 'requestSessionBundle']));
+
+/** The answer of an agent's call stopped before the dataset it waited for was open. */
+const AGENT_CALL_NEVER_BEGAN = Object.freeze({
+  content: Object.freeze([Object.freeze({ type: 'text', text: 'This call was stopped before Cellucid had opened its dataset; nothing was done.' })]),
+  isError: true
+});
 
 /**
  * Name the host command that one failed viewer-channel frame was carrying.
@@ -638,7 +676,23 @@ function describeViewerHostRequestId(data) {
 }
 
 /**
- * Build the exact user-facing text for one failed host command.
+ * A command the viewer carried out whose answer did not reach the host: what
+ * failed is the answer, so nothing says that the command did not run.
+ * `hostGone`: the channel had ended for good; else the answer itself could not
+ * be sent, and the host is told so (`command_error`, this `code`).
+ */
+class ViewerAnswerNotSent extends Error {
+  constructor(cause, { hostGone }) {
+    super(describeViewerHostFailureReason(cause), { cause });
+    this.name = 'ViewerAnswerNotSent';
+    this.code = 'viewer-answer-not-sent';
+    this.hostGone = hostGone;
+  }
+}
+
+/**
+ * Build the exact user-facing text for one failed host command: refused, or
+ * done without its answer reaching the host (`ViewerAnswerNotSent`).
  *
  * The person watching sees why a host's command did nothing (a console
  * entry inside an embedded iframe is no user surface); the host learns it
@@ -657,7 +711,7 @@ function describeViewerHostRequestId(data) {
  */
 export function describeViewerHostCommandFailure(commandType, error, action, runtime) {
   if (commandType !== null && !VIEWER_HOST_COMMAND_TYPES.includes(commandType)) {
-    throw new TypeError(
+    throw viewerRefusal('host-command-failure-type',
       'Viewer host command failure type must be one recognized command or null'
     );
   }
@@ -668,6 +722,14 @@ export function describeViewerHostCommandFailure(commandType, error, action, run
     : commandType === 'action' && isViewerActionType(action)
       ? `${Name}'s "${action}" action`
       : `${Name}'s "${commandType}" command`;
+  if (error instanceof ViewerAnswerNotSent) {
+    return {
+      title: 'Answer not sent',
+      message: error.hostGone
+        ? `${subject} was done, but ${name} went away before the answer.`
+        : `${subject} was done, but its answer could not be sent: ${endedSentence(describeViewerHostFailureReason(error))}`
+    };
+  }
   return {
     title: label === null ? 'Host command failed' : `${label} command failed`,
     message:
@@ -679,8 +741,9 @@ export function describeViewerHostCommandFailure(commandType, error, action, run
 /**
  * Data source of a viewer host (Python, Jupyter or R) over the viewer channel
  */
-export class ViewerHostDataSource {
+export class ViewerHostDataSource extends ServedCatalog {
   constructor(config = getViewerHostConfig()) {
+    super('jupyter');
     /** @type {ViewerHostConfig|typeof EMBEDDED_VIEWER_HOST|null} */
     this._declaredConfig = config === null || config === EMBEDDED_VIEWER_HOST
       ? config
@@ -711,11 +774,29 @@ export class ViewerHostDataSource {
 
     /**
      * Commands that arrived before the app registered its handlers
-     * (`acceptCommands`), in order: a host queues commands until the viewer
-     * connects, and the first ones arrive while the dataset still opens.
+     * (`acceptCommands`), in order; null once it did.
      * @type {Array<Object>|null}
      */
     this._heldCommands = [];
+    /**
+     * Commands of the host's dataset (`DATASET_COMMANDS`) that arrived
+     * before the page had opened it (`acceptDatasetCommands`), in order;
+     * null once it had. A host queues commands until the viewer connects,
+     * and the page connects first and opens the dataset then: what a cell
+     * asks right after it showed the viewer arrives before there is a
+     * dataset to carry it out on. Held again while a session file the host
+     * pushed loads (`_runLoadSession`): what was sent after it is of the
+     * history it brings.
+     * @type {Array<Object>|null}
+     */
+    this._heldDatasetCommands = [];
+
+    /**
+     * The requests whose files the host takes (`take_files`), each until its
+     * action begins (`_runAction`).
+     * @type {Set<string>}
+     */
+    this._fileTakers = new Set();
 
     this._endCallbacks = createListenerSet('the viewer channel\'s end');
 
@@ -725,53 +806,19 @@ export class ViewerHostDataSource {
     /** @type {boolean} */
     this._connected = false;
 
-    /**
-     * The metadata of each dataset opened on this connection, with the
-     * store it was read from (`servedStoreKey`): it stands only while the
-     * server's listing, asked at each opening, names that store.
-     * @type {Map<string, {key: string, metadata: DatasetMetadata}>}
-     */
-    this._datasetCache = new Map();
-    /**
-     * What the dataset list shows of each served store, by store
-     * (`servedStoreKey`): the list is read more than once (startup, then the
-     * data controls), and a store the server declares unchanged is described
-     * once. Cleared with the connection and on refresh.
-     * @type {Map<string, Promise<Object>>}
-     */
-    this._summaries = new Map();
-    /** @type {Map<string, Object>} */
-    this._metadataInFlight = new Map();
-
-    /** @type {Map<string, Object>} Dataset ID -> catalog entry */
-    this._datasetEntries = new Map();
-
-    /**
-     * The open AnnData store of a `show_anndata()` server, read in place by
-     * the browser's reader.
-     * @type {{key: string, datasetId: string, source: Object, metadata: Object, release: () => void}|null}
-     */
-    this._annData = null;
-
-    /** @type {string|null} Dataset whose base URL was handed out last */
-    this.datasetId = null;
-
     /** @type {Set<Function>} */
     this._messageCallbacks = new Set();
 
     /**
      * What runs a host's action (`onAction`): resolves to its outcome and
      * the history step it made.
-     * @type {((action: {action: string, params: object}) => Promise<{outcome: unknown, step: {id: string, label: string}|null}>)|null}
+     * @type {((action: {action: string, params: object}) => Promise<{outcome: unknown, step: {id: string, label: string}|null, unrecorded: string|null, said: string[]}>)|null}
      */
     this._actionHandler = null;
     this._loadSessionHandler = null;
     this._agentHandler = null;
 
     this._lifecycleRevision = 0;
-    this._catalogRevision = 0;
-    /** @type {AbortController|null} */
-    this._catalogController = null;
     /** @type {AbortController|null} */
     this._initializationController = null;
     /** Ends what belongs to the lifecycle (`initialize` to `disconnect`). @type {AbortController|null} */
@@ -793,8 +840,6 @@ export class ViewerHostDataSource {
      * @type {(() => string|null)|null}
      */
     this._shownDatasetProvider = null;
-
-    this.type = 'jupyter';
   }
 
   /**
@@ -808,7 +853,7 @@ export class ViewerHostDataSource {
    */
   setShownDatasetProvider(provider) {
     if (typeof provider !== 'function') {
-      throw new TypeError('Viewer host shown-dataset provider must be a function');
+      throw viewerRefusal('host-shown-dataset-provider', 'Viewer host shown-dataset provider must be a function');
     }
     this._shownDatasetProvider = provider;
   }
@@ -816,11 +861,11 @@ export class ViewerHostDataSource {
   /** The id of the host's dataset the viewer shows, or null (another dataset). */
   getShownHostDataset() {
     if (this._shownDatasetProvider === null) {
-      throw new Error('Viewer host events name cells only once the app said which dataset it shows');
+      throw Object.assign(new Error('Viewer host events name cells only once the app said which dataset it shows'), { code: 'viewer-host-dataset-unsaid' });
     }
     const id = this._shownDatasetProvider();
     if (id !== null && (typeof id !== 'string' || id.length === 0)) {
-      throw new TypeError('Viewer host shown dataset must be a dataset id or null');
+      throw viewerRefusal('host-shown-dataset', 'Viewer host shown dataset must be a dataset id or null');
     }
     return id;
   }
@@ -833,7 +878,7 @@ export class ViewerHostDataSource {
    */
   setCellIdentityProvider(provider) {
     if (typeof provider !== 'function') {
-      throw new TypeError('Viewer host cell identity provider must be a function');
+      throw viewerRefusal('host-cell-identity-provider', 'Viewer host cell identity provider must be a function');
     }
     this._cellIdentityProvider = provider;
   }
@@ -841,7 +886,7 @@ export class ViewerHostDataSource {
   /** The open dataset's cell identity. */
   _cellIdentity() {
     if (this._cellIdentityProvider === null) {
-      throw new Error('Viewer host events name cells only once the app gave it the dataset\'s cell identity');
+      throw Object.assign(new Error('Viewer host events name cells only once the app gave it the dataset\'s cell identity'), { code: 'viewer-host-cells-unidentified' });
     }
     return this._cellIdentityProvider();
   }
@@ -869,12 +914,13 @@ export class ViewerHostDataSource {
 
   _assertAlive() {
     if (this._destroyed) {
-      throw new Error('Viewer host source has been destroyed.');
+      throw Object.assign(new Error('Viewer host source has been destroyed.'), { code: 'viewer-host-destroyed' });
     }
   }
 
   /**
-   * Announce one failed notebook-initiated command to the person watching.
+   * Announce one notebook-initiated command that failed, or whose answer
+   * could not be given, to the person watching.
    *
    * A console entry inside an embedded iframe is not a user surface, so the
    * notification is what the person watching sees; the host learns of it by
@@ -905,7 +951,8 @@ export class ViewerHostDataSource {
           type: 'command_error',
           command: commandType,
           requestId: describeViewerHostRequestId(command),
-          reason: describeViewerHostFailureReason(error)
+          reason: describeViewerHostFailureReason(error),
+          ...viewerCommandErrorCodeAndKind(error)
         });
       } catch (deliveryError) {
         try {
@@ -918,12 +965,19 @@ export class ViewerHostDataSource {
         }
       }
     }
+    // The page said it where it happened (a coloring's notice, a load's card).
+    if (isReported(error)) return;
     try {
-      notices.error(failure.message, {
-        category: 'connectivity',
-        title: failure.title,
-        duration: 0
-      });
+      // Nothing is left to put right once the host is gone: said, and gone by itself.
+      if (error instanceof ViewerAnswerNotSent && error.hostGone) {
+        notices.info(failure.message, { category: 'connectivity', title: failure.title });
+      } else {
+        notices.error(failure.message, {
+          category: 'connectivity',
+          title: failure.title,
+          duration: 0
+        });
+      }
     } catch (notificationError) {
       try {
         console.error(
@@ -945,6 +999,10 @@ export class ViewerHostDataSource {
   _observeCommand(command) {
     if (this._heldCommands !== null) {
       this._heldCommands.push(command);
+      return;
+    }
+    if (this._heldDatasetCommands !== null && DATASET_COMMANDS.has(command?.type)) {
+      this._heldDatasetCommands.push(command);
       return;
     }
     let result;
@@ -971,13 +1029,30 @@ export class ViewerHostDataSource {
   /**
    * Start running the host's commands: the app calls this once every handler
    * it registers with `onAction`/`onMessage` is in place. Commands that
-   * arrived before run now, in order.
+   * arrived before run now, in order; those of the host's dataset once it is
+   * open (`acceptDatasetCommands`).
    */
   acceptCommands() {
     const held = this._heldCommands;
     if (held === null) return;
     this._heldCommands = null;
     for (const command of held) this._observeCommand(command);
+  }
+
+  /**
+   * Start running the commands of the host's dataset: the app calls this
+   * once its first opening has ended. Commands that arrived before run now,
+   * in order, up to a session file, which holds those after it until it has
+   * loaded; when that opening did not show the host's dataset (it failed, or
+   * the person chose another) each is refused, and its caller told so. An
+   * agent's call runs on whatever is shown then, as one made later does.
+   */
+  acceptDatasetCommands() {
+    const held = this._heldDatasetCommands;
+    if (held === null) return;
+    this._heldDatasetCommands = null;
+    while (held.length > 0 && this._heldDatasetCommands === null) this._observeCommand(held.shift());
+    this._heldDatasetCommands?.push(...held);
   }
 
   /**
@@ -989,7 +1064,7 @@ export class ViewerHostDataSource {
    */
   onChannelEnd(callback) {
     if (typeof callback !== 'function') {
-      throw new TypeError('Viewer host channel-end callback must be a function');
+      throw viewerRefusal('host-channel-end-callback', 'Viewer host channel-end callback must be a function');
     }
     this._endCallbacks.add(callback);
   }
@@ -1003,7 +1078,7 @@ export class ViewerHostDataSource {
    */
   onChannelReopen(callback) {
     if (typeof callback !== 'function') {
-      throw new TypeError('Viewer host channel-reopen callback must be a function');
+      throw viewerRefusal('host-channel-reopen-callback', 'Viewer host channel-reopen callback must be a function');
     }
     this._reopenCallbacks.add(callback);
   }
@@ -1026,7 +1101,7 @@ export class ViewerHostDataSource {
   _captureConnection(label) {
     this._assertAlive();
     if (!this._connected || this._config === null) {
-      throw new Error(`${label} requires an initialized connection.`);
+      throw Object.assign(new Error(`${label} requires an initialized connection.`), { code: 'viewer-host-not-initialized' });
     }
     return {
       config: this._config,
@@ -1053,31 +1128,6 @@ export class ViewerHostDataSource {
     ) {
       throw viewerHostLifecycleSuperseded(label);
     }
-  }
-
-  _beginCatalogGeneration(reason) {
-    const previousController = this._catalogController;
-    const controller = new AbortController();
-    this._catalogController = controller;
-    const revision = ++this._catalogRevision;
-    cancel(previousController, 'superseded', reason);
-    return { controller, revision };
-  }
-
-  _endCatalogGeneration(reason) {
-    const previousController = this._catalogController;
-    this._catalogController = null;
-    this._catalogRevision += 1;
-    this._metadataInFlight = new Map();
-    cancel(previousController, 'closed', reason);
-  }
-
-  /**
-   * Get the type identifier
-   * @returns {string}
-   */
-  getType() {
-    return this.type;
   }
 
   /**
@@ -1117,12 +1167,11 @@ export class ViewerHostDataSource {
   }
 
   /**
-   * Initialize from URL parameters
-   * @returns {Promise<boolean>} True if successfully initialized
-   */
-  /**
+   * Connect to the host the page declares and read what it serves.
+   *
    * @param {{signal?: AbortSignal|null}} [options] - What else stops the
    *   initialization (startup's step): its requests have no clock of their own
+   * @returns {Promise<boolean>} Whether the page declares one; one that does not answer throws
    */
   async initialize({ signal = null } = {}) {
     this._assertAlive();
@@ -1164,7 +1213,7 @@ export class ViewerHostDataSource {
     try {
       const health = await requestViewerHostHealth(config, controller.signal);
       this._assertLifecycle(revision, 'Viewer host initialization');
-      const [protocol, runtime] = await Promise.all([
+      const [document, info] = await Promise.allSettled([
         requestViewerHostProtocol(config, controller.signal),
         requestViewerHostInfo(config, health, controller.signal),
       ]);
@@ -1174,12 +1223,27 @@ export class ViewerHostDataSource {
           'Viewer host initialization'
         );
       }
-      const channel = new ViewerChannel({
+      if (document.status === 'rejected') throw document.reason;
+      const connection = {
         serverUrl: config.serverUrl,
         viewerId: config.viewerId,
         viewerToken: config.viewerToken,
-        channelPath: protocol.channel,
         WebSocketImpl,
+      };
+      const hostSchema = viewerHostSchema(document.value);
+      if (hostSchema !== VIEWER_PROTOCOL_SCHEMA) {
+        // Its info may be of another release too: the words without it name no program.
+        const runtime = info.status === 'fulfilled' ? info.value : null;
+        // A host that compares the number hears this viewer's, and tells whoever waits there.
+        if (hostSchema !== null) sayHelloToOtherRelease({ ...connection, runtime });
+        throw viewerOtherRelease(hostSchema, runtime);
+      }
+      if (info.status === 'rejected') throw info.reason;
+      const protocol = requireViewerHostProtocolPayload(document.value);
+      const runtime = info.value;
+      const channel = new ViewerChannel({
+        ...connection,
+        channelPath: protocol.channel,
         onCommand: command => {
           if (this._channel === channel) this._observeCommand(command);
         },
@@ -1270,39 +1334,6 @@ export class ViewerHostDataSource {
   }
 
   /**
-   * One served store as the dataset list shows it, described once per store.
-   * A failed description is forgotten, so listing again retries it.
-   * @private
-   */
-  _describeStore(serverUrl, dataset, signal) {
-    const key = servedStoreKey(serverUrl, dataset);
-    let summary = this._summaries.get(key);
-    if (summary === undefined) {
-      summary = describeServedAnnData({ serverUrl, dataset, sourceType: this.type, signal });
-      this._summaries.set(key, summary);
-      summary.catch(() => {
-        if (this._summaries.get(key) === summary) this._summaries.delete(key);
-      });
-    }
-    return summary;
-  }
-
-  _releaseAnnData() {
-    const previous = this._annData;
-    this._annData = null;
-    if (this.datasetId === previous?.datasetId) this.datasetId = null;
-    previous?.release();
-  }
-
-  /**
-   * The AnnData data source of the served store, once its metadata is loaded.
-   * @returns {Object|null}
-   */
-  getAnnDataSource() {
-    return this._annData?.source ?? null;
-  }
-
-  /**
    * Whether the host accepts one event type from this viewer, as its
    * `/_cellucid/protocol` lists it.
    *
@@ -1311,7 +1342,7 @@ export class ViewerHostDataSource {
    */
   acceptsEvent(type) {
     if (!this._connected) {
-      throw new Error('Viewer host data source is not connected.');
+      throw Object.assign(new Error('Viewer host data source is not connected.'), { code: 'viewer-host-not-connected' });
     }
     return this._protocol.events.has(type);
   }
@@ -1375,6 +1406,14 @@ export class ViewerHostDataSource {
         requireViewerActionCommand(data);
         return this._runAction(data);
 
+      case 'take_files':
+        // Said just before the action of its `requestId`: what that action
+        // writes is the host's (`_runAction`).
+        requireExactKeys(data, VIEWER_COMMAND_FIELDS.take_files, 'Viewer host file request');
+        requireExactText(data.requestId, 'Viewer host file request requestId');
+        this._fileTakers.add(data.requestId);
+        return;
+
       case 'agent_list':
       case 'agent_call':
       case 'agent_cancel':
@@ -1389,7 +1428,7 @@ export class ViewerHostDataSource {
       case 'load_session':
         // Only ever a binary frame (`decodeViewerBinaryCommand`): the file as
         // its body.
-        requireExactKeys(data, ['type', 'requestId', 'name', 'file'], 'Viewer host session load');
+        requireExactKeys(data, ['type', 'requestId', 'name', 'replay', 'file'], 'Viewer host session load');
         requireViewerLoadSession(data);
         return this._runLoadSession(data);
 
@@ -1417,9 +1456,26 @@ export class ViewerHostDataSource {
       default:
         // The type is not echoed: it is the host's text, and this message
         // reaches the person watching.
-        throw new TypeError(
+        throw viewerRefusal('host-command-unknown',
           'This viewer does not know that host command; reload the page to load the current viewer.'
         );
+    }
+  }
+
+  /**
+   * Send the answer of a command that was carried out (`send`). What fails
+   * here is the answer alone (`ViewerAnswerNotSent`).
+   *
+   * @template T
+   * @param {() => T} send
+   * @returns {T}
+   * @private
+   */
+  _answer(send) {
+    try {
+      return send();
+    } catch (error) {
+      throw new ViewerAnswerNotSent(error, { hostGone: !this._connected });
     }
   }
 
@@ -1427,21 +1483,27 @@ export class ViewerHostDataSource {
    * Run one host action through the app's handler (`onAction`) and answer it
    * with its `action_result`: its outcome (a read's result) as JSON in the
    * frame's body, the history step it made, and why a change made none
-   * (`unrecorded`, `VIEWER_ACTION_UNRECORDED`). A failure reaches the host
+   * (`unrecorded`, `VIEWER_ACTION_UNRECORDED`), and what was understood by
+   * the names given (`said`). The files it writes go to the
+   * host first where the host takes them (`take_files`). A failure reaches it
    * as the `command_error` of its `requestId` (`_observeCommand`).
    *
    * @param {{requestId: string, action: string, params: object}} command
    * @private
    */
   async _runAction(command) {
+    const takesFiles = this._fileTakers.delete(command.requestId);
     if (this._actionHandler === null) {
-      throw new Error('This viewer cannot carry out actions yet; reload the page.');
+      throw Object.assign(new Error('This viewer cannot carry out actions yet; reload the page.'), { code: 'viewer-actions-not-ready' });
     }
     const answer = await this._actionHandler({
       action: command.action, params: command.params, turn: command.turn, turnLabel: command.turnLabel,
+      saveFile: takesFiles ? (blob, name) => this._sendActionFile(command.requestId, blob, name) : null,
     });
-    requireExactKeys(answer, ['outcome', 'step', 'unrecorded'], 'Viewer host action answer');
-    this._sendActionResult(command.requestId, answer.outcome, answer.step, answer.unrecorded);
+    this._answer(() => {
+      requireExactKeys(answer, ['outcome', 'step', 'unrecorded', 'said'], 'Viewer host action answer');
+      this._sendActionResult(command.requestId, answer);
+    });
   }
 
   /**
@@ -1454,7 +1516,7 @@ export class ViewerHostDataSource {
    */
   _runAgentCommand(command) {
     if (this._agentHandler === null) {
-      throw new Error('This viewer cannot take agent calls yet; reload the page.');
+      throw Object.assign(new Error('This viewer cannot take agent calls yet; reload the page.'), { code: 'viewer-agent-not-ready' });
     }
     switch (command.type) {
       case 'agent_list':
@@ -1463,8 +1525,12 @@ export class ViewerHostDataSource {
         return this._agentHandler.call({
           id: command.requestId, tool: command.tool, args: command.args, agent: command.agent, connection: command.connection,
         });
-      case 'agent_cancel':
-        return this._agentHandler.cancel(command.requestId);
+      case 'agent_cancel': {
+        const held = this._heldDatasetCommands?.findIndex(({ type, requestId }) => type === 'agent_call' && requestId === command.requestId) ?? -1;
+        if (held === -1) return this._agentHandler.cancel(command.requestId);
+        this._heldDatasetCommands.splice(held, 1);
+        return this._sendAgentJson('agent_result', command.requestId, AGENT_CALL_NEVER_BEGAN);
+      }
       default:
         return this._agentHandler.answer(command.requestId, command.allowed);
     }
@@ -1490,44 +1556,70 @@ export class ViewerHostDataSource {
   }
 
   /**
-   * Load the session file a host pushed (`load_session`) through the app's
-   * handler (`onLoadSession`) and answer it with `session_loaded`: the
-   * tracker shown and its step shown. A failure reaches the host as the
-   * `command_error` of its `requestId` (`_observeCommand`).
+   * Load the session file a host pushed (`load_session`), or replay a
+   * history of it (`replay`), through the app's handler (`onLoadSession`) and
+   * answer it with `session_loaded`: the history shown, its step shown and a
+   * replay's report. A failure reaches the host as the `command_error` of
+   * its `requestId` (`_observeCommand`).
    *
-   * @param {{requestId: string, name: string, file: Uint8Array}} command
+   * @param {{requestId: string, name: string, replay: {history: string|null, branch: string|null, mapping: object|null}|null, file: Uint8Array}} command
    * @private
    */
   async _runLoadSession(command) {
     if (this._loadSessionHandler === null) {
-      throw new Error('This viewer cannot load a session yet; reload the page.');
+      throw Object.assign(new Error('This viewer cannot load a session yet; reload the page.'), { code: 'viewer-session-not-ready' });
     }
-    const answer = await this._loadSessionHandler({ name: command.name, file: command.file });
-    requireExactKeys(answer, ['tracker', 'head'], 'Viewer host session load answer');
-    requireExactKeys(answer.tracker, VIEWER_SESSION_LOADED_TRACKER_FIELDS, 'Viewer host session load tracker');
-    requireExactText(answer.tracker.id, 'Viewer host session load tracker id');
-    requireExactText(answer.tracker.name, 'Viewer host session load tracker name', { allowWhitespace: true });
-    requireExactText(answer.head, 'Viewer host session load head');
-    this._sendEvent({
-      type: 'session_loaded',
-      requestId: command.requestId,
-      tracker: { id: answer.tracker.id, name: answer.tracker.name },
-      head: answer.head
-    });
+    this._heldDatasetCommands = [];
+    try {
+      const answer = await this._loadSessionHandler({ name: command.name, replay: command.replay, file: command.file });
+      this._answer(() => {
+        requireExactKeys(answer, ['history', 'head', 'report'], 'Viewer host session load answer');
+        requireExactKeys(answer.history, VIEWER_SESSION_LOADED_HISTORY_FIELDS, 'Viewer host session load history');
+        requireExactText(answer.history.id, 'Viewer host session load history id');
+        requireExactText(answer.history.name, 'Viewer host session load history name', { allowWhitespace: true });
+        requireExactText(answer.head, 'Viewer host session load head');
+        requireExactJsonValue(answer.report, 'Viewer host session replay report');
+        this._sendEvent({
+          type: 'session_loaded',
+          requestId: command.requestId,
+          history: { id: answer.history.id, name: answer.history.name },
+          head: answer.head,
+          report: answer.report
+        });
+      });
+    } finally {
+      this.acceptDatasetCommands();
+    }
+  }
+
+  /**
+   * Send a file an action wrote to the host that takes its files
+   * (`take_files`), before the action's answer.
+   *
+   * @param {string} requestId
+   * @param {Blob} blob - The file
+   * @param {string} name - Its name, without a folder
+   * @private
+   */
+  _sendActionFile(requestId, blob, name) {
+    this._captureConnection('Viewer host action file');
+    if (!isFileName(name)) throw viewerRefusal('host-action-file', 'An action\'s file is named by its name, without a folder');
+    if (!(blob instanceof Blob)) throw viewerRefusal('host-action-file', 'An action\'s file is one Blob');
+    this._channel.sendBinary({ type: 'action_file', requestId, name }, blob);
   }
 
   /**
    * Send an action's answer, when the host accepts it.
    *
    * @param {string} requestId
-   * @param {unknown} outcome - JSON (null: nothing to report)
-   * @param {{id: string, label: string}|null} step
-   * @param {string|null} unrecorded - why a change made no step (a key of
-   *   `VIEWER_ACTION_UNRECORDED`), null beside a step and for no change
+   * @param {{outcome: unknown, step: {id: string, label: string}|null, unrecorded: string|null, said: string[]}} answer -
+   *   `outcome`: JSON (null: nothing to report); `unrecorded`: why a change
+   *   made no step (a key of `VIEWER_ACTION_UNRECORDED`), null beside a step
+   *   and for no change; `said`: what was understood by the names given
    * @returns {boolean} Whether it was sent
    * @private
    */
-  _sendActionResult(requestId, outcome, step, unrecorded) {
+  _sendActionResult(requestId, { outcome, step, unrecorded, said }) {
     this._captureConnection('Viewer host action answer');
     requireExactText(requestId, 'Viewer host action requestId');
     if (step !== null) {
@@ -1536,18 +1628,21 @@ export class ViewerHostDataSource {
       requireExactText(step.label, 'Viewer host action step label', { allowWhitespace: true });
     }
     if (unrecorded !== null && (typeof unrecorded !== 'string' || !Object.hasOwn(VIEWER_ACTION_UNRECORDED, unrecorded))) {
-      throw new TypeError(`Viewer host action unrecorded must be null or one of ${Object.keys(VIEWER_ACTION_UNRECORDED).join(', ')}`);
+      throw viewerRefusal('host-action-unrecorded', `Viewer host action unrecorded must be null or one of ${Object.keys(VIEWER_ACTION_UNRECORDED).join(', ')}`);
     }
     if (step !== null && unrecorded !== null) {
-      throw new TypeError('Viewer host action unrecorded must be null when the action made a step');
+      throw viewerRefusal('host-action-unrecorded-step', 'Viewer host action unrecorded must be null when the action made a step');
     }
+    if (!Array.isArray(said)) throw viewerRefusal('record-type', 'Viewer host action said must be a list of sentences');
+    for (const sentence of said) requireExactText(sentence, 'Viewer host action said', { allowWhitespace: true });
     requireExactJsonValue(outcome, 'The action\'s outcome');
     if (!this._protocol.events.has('action_result')) return false;
     this._channel.sendBinary({
       type: 'action_result',
       requestId,
       step,
-      unrecorded
+      unrecorded,
+      said
     }, new Blob([JSON.stringify(outcome)]));
     return true;
   }
@@ -1572,7 +1667,7 @@ export class ViewerHostDataSource {
       Object.hasOwn(event, 'viewerId') ||
       Object.hasOwn(event, 'viewerToken')
     ) {
-      throw new TypeError(
+      throw viewerRefusal('host-event-type',
         'Viewer host event must have one exact type and must not supply routing credentials'
       );
     }
@@ -1587,16 +1682,17 @@ export class ViewerHostDataSource {
    * dataset, as hover, click, selection and results do: a session of another
    * dataset (a local file, a Drive file, a link opened in the viewer) is
    * that dataset's, and is refused as a `command_error` the host reports.
+   * Where an agent opens the datasets, each is the host's.
    *
    * @private
    */
   _requireHostDatasetShown() {
-    if (this.getShownHostDataset() === null) {
+    if (this.getShownHostDataset() === null && !agentOpensDatasets(this._runtime)) {
       const { name } = viewerHostWords(this._runtime);
-      throw new Error(
-        `the viewer shows another dataset than the one ${name} gave it, so its session is not sent; ` +
+      throw Object.assign(new Error(
+        `the viewer does not show the dataset ${name} gave it, so its session is not sent; ` +
         `open the dataset of ${name} in the viewer again to capture its session`
-      );
+      ), { code: 'viewer-host-other-dataset' });
     }
   }
 
@@ -1608,14 +1704,14 @@ export class ViewerHostDataSource {
    * @returns {boolean} Whether it was sent
    */
   sendSessionBundle(requestId, bundle) {
-    this._captureConnection('Viewer host session delivery');
-    requireExactText(requestId, 'Viewer host session-bundle requestId');
-    if (!(bundle instanceof Blob) || bundle.size <= 0) {
-      throw new TypeError('A session bundle must be one non-empty Blob');
-    }
+    this._answer(() => this._captureConnection('Viewer host session delivery'));
     // Checked again here: the person may have opened another dataset while
     // the session was captured.
     this._requireHostDatasetShown();
+    requireExactText(requestId, 'Viewer host session-bundle requestId');
+    if (!(bundle instanceof Blob) || bundle.size <= 0) {
+      throw viewerRefusal('host-session-bundle', 'A session bundle must be one non-empty Blob');
+    }
     if (!this._protocol.events.has('session_bundle')) return false;
     this._channel.sendBinary({
       type: 'session_bundle',
@@ -1632,11 +1728,11 @@ export class ViewerHostDataSource {
    * Notify Python of cell selection change
    * @param {Uint32Array} cellIndices - Selected cells in subset positions,
    *   ascending, at least one. The host receives their original positions.
-   * @param {string} source - Selection source ('lasso', 'knn', 'proximity', 'annotation')
+   * @param {string} source - Selection source ('lasso', 'box', 'knn', 'proximity', 'annotation')
    */
   async notifySelection(cellIndices, source) {
     if (!this._connected) {
-      throw new Error('Viewer host event source is not connected');
+      throw Object.assign(new Error('Viewer host event source is not connected'), { code: 'viewer-host-not-connected' });
     }
     encodeViewerCells(cellIndices, 'Viewer host selection cells');
     if (this.getShownHostDataset() === null) return false;
@@ -1663,7 +1759,7 @@ export class ViewerHostDataSource {
    */
   async notifyHover(cellIndex, position) {
     if (!this._connected) {
-      throw new Error('Viewer host event source is not connected');
+      throw Object.assign(new Error('Viewer host event source is not connected'), { code: 'viewer-host-not-connected' });
     }
     if (cellIndex !== null) {
       requireNonNegativeInteger(cellIndex, 'Viewer host hover cell');
@@ -1678,7 +1774,7 @@ export class ViewerHostDataSource {
       );
       for (const axis of ['x', 'y', 'z']) {
         if (!Number.isFinite(position[axis])) {
-          throw new TypeError(
+          throw viewerRefusal('host-hover-position',
             `Viewer host hover position ${axis} must be finite`
           );
         }
@@ -1701,7 +1797,7 @@ export class ViewerHostDataSource {
    */
   async notifyClick(cellIndex, options) {
     if (!this._connected) {
-      throw new Error('Viewer host event source is not connected');
+      throw Object.assign(new Error('Viewer host event source is not connected'), { code: 'viewer-host-not-connected' });
     }
     requireNonNegativeInteger(cellIndex, 'Viewer host click cell');
     requireExactKeys(
@@ -1714,7 +1810,7 @@ export class ViewerHostDataSource {
       options.button < 0 ||
       options.button > 2
     ) {
-      throw new TypeError(
+      throw viewerRefusal('host-click-button',
         'Viewer host click button must be the integer 0, 1, or 2'
       );
     }
@@ -1722,7 +1818,7 @@ export class ViewerHostDataSource {
       typeof options.shift !== 'boolean' ||
       typeof options.ctrl !== 'boolean'
     ) {
-      throw new TypeError(
+      throw viewerRefusal('host-click-modifiers',
         'Viewer host click shift and ctrl must be booleans'
       );
     }
@@ -1747,7 +1843,7 @@ export class ViewerHostDataSource {
    */
   async notifyDataMapping(report) {
     if (!this._connected) {
-      throw new Error('Viewer host event source is not connected');
+      throw Object.assign(new Error('Viewer host event source is not connected'), { code: 'viewer-host-not-connected' });
     }
     requireExactKeys(
       report,
@@ -1755,7 +1851,7 @@ export class ViewerHostDataSource {
       'Viewer host data-mapping report'
     );
     if (!VIEWER_HOST_DATA_MAPPING_ORIGINS.includes(report.origin)) {
-      throw new TypeError(
+      throw viewerRefusal('host-data-mapping-origin',
         `Viewer host data-mapping origin must be one of ${VIEWER_HOST_DATA_MAPPING_ORIGINS.join(', ')}`
       );
     }
@@ -1778,7 +1874,7 @@ export class ViewerHostDataSource {
    */
   async notifyReady(info) {
     if (!this._connected) {
-      throw new Error('Viewer host event source is not connected');
+      throw Object.assign(new Error('Viewer host event source is not connected'), { code: 'viewer-host-not-connected' });
     }
     requireExactKeys(
       info,
@@ -1793,7 +1889,7 @@ export class ViewerHostDataSource {
       info.dimensions !== 3 &&
       info.dimensions !== null
     ) {
-      throw new TypeError(
+      throw viewerRefusal('host-ready-dimensions',
         'Viewer host ready dimensions must be exactly 1, 2, 3, or null'
       );
     }
@@ -1830,10 +1926,10 @@ export class ViewerHostDataSource {
    */
   notifyResultRemoved(removal) {
     requireExactKeys(removal, ['epoch', 'revision', 'kind', 'id'], 'Viewer host result removal');
-    if (!isViewerResultEpoch(removal.epoch)) throw new TypeError('Viewer host result removal epoch must be an epoch');
+    if (!isViewerResultEpoch(removal.epoch)) throw viewerRefusal('host-result-removal-epoch', 'Viewer host result removal epoch must be an epoch');
     requireNonNegativeInteger(removal.revision, 'Viewer host result removal revision');
     if (!Object.hasOwn(VIEWER_RESULT_META_FIELDS, removal.kind)) {
-      throw new TypeError('Viewer host result removal kind must be a result kind');
+      throw viewerRefusal('host-result-removal-kind', 'Viewer host result removal kind must be a result kind');
     }
     requireExactText(removal.id, 'Viewer host result removal id', { allowWhitespace: true });
     return this._sendEvent({
@@ -1857,13 +1953,13 @@ export class ViewerHostDataSource {
    */
   notifyResults(inventory) {
     requireExactKeys(inventory, ['epoch', 'dataset', 'revision', 'nObs', 'items'], 'Viewer host results inventory');
-    if (!isViewerResultEpoch(inventory.epoch)) throw new TypeError('Viewer host results epoch must be an epoch');
+    if (!isViewerResultEpoch(inventory.epoch)) throw viewerRefusal('host-results-epoch', 'Viewer host results epoch must be an epoch');
     if (inventory.dataset !== null) requireExactText(inventory.dataset, 'Viewer host results dataset');
     requireNonNegativeInteger(inventory.revision, 'Viewer host results revision');
     requireNonNegativeInteger(inventory.nObs, 'Viewer host results nObs');
-    if (!Array.isArray(inventory.items)) throw new TypeError('Viewer host results items must be a list');
+    if (!Array.isArray(inventory.items)) throw viewerRefusal('host-results-items', 'Viewer host results items must be a list');
     if (inventory.dataset === null && inventory.items.length > 0) {
-      throw new TypeError('Viewer host results of another dataset list nothing');
+      throw viewerRefusal('host-results-other-dataset', 'Viewer host results of another dataset list nothing');
     }
     for (const item of inventory.items) {
       requireExactKeys(item, ['kind', 'id', 'revision'], 'Viewer host results item');
@@ -1891,19 +1987,19 @@ export class ViewerHostDataSource {
     requireExactKeys(colorBy, ['field', 'source', 'symbol', 'cells_read'], 'Viewer host color-by report');
     const { field, source, symbol, cells_read: cellsRead } = colorBy;
     if ((field === null) !== (source === null)) {
-      throw new TypeError('Viewer host color-by names a field and its source, or neither');
+      throw viewerRefusal('host-color-by-pair', 'Viewer host color-by names a field and its source, or neither');
     }
     if (symbol !== null && source !== 'var') {
-      throw new TypeError('Viewer host color-by names a symbol only for a gene');
+      throw viewerRefusal('host-color-by-symbol', 'Viewer host color-by names a symbol only for a gene');
     }
     if (field !== null) {
-      requireExactText(field, 'Viewer host color-by field', { allowWhitespace: true });
-      if (source !== 'obs' && source !== 'var') throw new TypeError('Viewer host color-by source must be obs or var');
+      if (!isNameText(field)) throw viewerRefusal('host-text', 'Viewer host color-by field must be the name of a column or a gene');
+      if (source !== 'obs' && source !== 'var') throw viewerRefusal('host-color-by-source', 'Viewer host color-by source must be obs or var');
     }
-    if (symbol !== null) requireExactText(symbol, 'Viewer host color-by symbol', { allowWhitespace: true });
+    if (symbol !== null && !isNameText(symbol)) throw viewerRefusal('host-text', 'Viewer host color-by symbol must be the name of a gene');
     // A gene read for the first open cells only (a gene sample): how many.
     if (cellsRead !== null && (source !== 'var' || !Number.isSafeInteger(cellsRead) || cellsRead < 0)) {
-      throw new TypeError('Viewer host color-by names the cells read only for a gene, as a count');
+      throw viewerRefusal('host-color-by-cells', 'Viewer host color-by names the cells read only for a gene, as a count');
     }
     return this._sendEvent({
       type: 'color_by',
@@ -1930,10 +2026,10 @@ export class ViewerHostDataSource {
    */
   onAction(handler) {
     if (typeof handler !== 'function') {
-      throw new TypeError('Viewer host action handler must be a function');
+      throw viewerRefusal('host-action-handler', 'Viewer host action handler must be a function');
     }
     if (this._actionHandler !== null) {
-      throw new Error('Viewer host actions already have a handler');
+      throw viewerRefusal('host-action-handler-twice', 'Viewer host actions already have a handler');
     }
     this._actionHandler = handler;
   }
@@ -1951,10 +2047,10 @@ export class ViewerHostDataSource {
    */
   onAgent(handler) {
     for (const name of ['list', 'call', 'cancel', 'answer']) {
-      if (typeof handler?.[name] !== 'function') throw new TypeError(`Viewer host agent handler needs ${name}()`);
+      if (typeof handler?.[name] !== 'function') throw viewerRefusal('host-agent-handler', `Viewer host agent handler needs ${name}()`);
     }
     if (this._agentHandler !== null) {
-      throw new Error('Viewer host agent calls already have a handler');
+      throw viewerRefusal('host-agent-handler-twice', 'Viewer host agent calls already have a handler');
     }
     this._agentHandler = handler;
   }
@@ -1968,6 +2064,13 @@ export class ViewerHostDataSource {
   sendAgentResult(requestId, result) {
     if (!this._connected) return false;
     return this._sendAgentJson('agent_result', requestId, result);
+  }
+
+  /** What agent call `requestId`, which takes long, is doing now, in a line (`agent_progress`). */
+  sendAgentProgress(requestId, message) {
+    if (!this._connected) return false;
+    requireExactText(requestId, 'Viewer host agent_progress requestId');
+    return this._sendEvent({ type: 'agent_progress', requestId, message: String(message) });
   }
 
   /**
@@ -2000,19 +2103,22 @@ export class ViewerHostDataSource {
 
   /**
    * Register what loads a session file the host pushed: `handler({name,
-   * file})` loads the `.cellucid-session` bytes `file` (named `name`) into
-   * the open dataset's history and resolves to `{tracker: {id, name}, head}`,
-   * the tracker shown and its step shown. A rejection is the host's
+   * replay, file})` loads the `.cellucid-session` bytes `file` (named `name`)
+   * into the open dataset's history, or with `replay` applies one of its
+   * histories again on the dataset, and resolves to `{history: {id, name},
+   * head, report}`: the history shown, its step shown and what became of
+   * every step replayed (null for a load). A rejection is the host's
    * `command_error`. One handler.
    *
-   * @param {(load: {name: string, file: Uint8Array}) => Promise<{tracker: {id: string, name: string}, head: string}>} handler
+   * @param {(load: {name: string, replay: {history: string|null, branch: string|null, mapping: object|null}|null, file: Uint8Array}) =>
+   *   Promise<{history: {id: string, name: string}, head: string, report: object[]|null}>} handler
    */
   onLoadSession(handler) {
     if (typeof handler !== 'function') {
-      throw new TypeError('Viewer host session-load handler must be a function');
+      throw viewerRefusal('host-session-load-handler', 'Viewer host session-load handler must be a function');
     }
     if (this._loadSessionHandler !== null) {
-      throw new Error('Viewer host session loads already have a handler');
+      throw viewerRefusal('host-session-load-handler-twice', 'Viewer host session loads already have a handler');
     }
     this._loadSessionHandler = handler;
   }
@@ -2022,15 +2128,15 @@ export class ViewerHostDataSource {
    * that event and the viewer shows the host's dataset: a history of another
    * dataset is not the host's.
    *
-   * @param {{kind: string, tracker: string, head: string, step: string|null, branch: string|null}} change
+   * @param {{kind: string, history: string, head: string, step: string|null, branch: string|null}} change
    * @returns {boolean} Whether it was sent
    */
   notifyHistoryChanged(change) {
-    requireExactKeys(change, ['kind', 'tracker', 'head', 'step', 'branch'], 'Viewer host history change');
+    requireExactKeys(change, ['kind', 'history', 'head', 'step', 'branch'], 'Viewer host history change');
     const event = requireViewerHistoryChanged({
       type: 'history_changed',
       kind: change.kind,
-      tracker: change.tracker,
+      history: change.history,
       head: change.head,
       step: change.step,
       branch: change.branch
@@ -2045,7 +2151,7 @@ export class ViewerHostDataSource {
    */
   onMessage(callback) {
     if (typeof callback !== 'function') {
-      throw new TypeError('Viewer host message callback must be a function');
+      throw viewerRefusal('host-message-callback', 'Viewer host message callback must be a function');
     }
     this._messageCallbacks.add(callback);
   }
@@ -2058,7 +2164,7 @@ export class ViewerHostDataSource {
     if (!this._connected || !this._config) {
       throw new DataSourceError(
         'Viewer host dataset listing requires an initialized connection',
-        DataSourceErrorCode.NETWORK_ERROR,
+        'viewer-host-not-connected',
         this.type
       );
     }
@@ -2112,6 +2218,18 @@ export class ViewerHostDataSource {
     }
   }
 
+  /**
+   * What the host reads at `name` as a path of its computer
+   * (`requestHostDataset`), or null: this host reads none.
+   *
+   * @param {string} name
+   * @returns {Promise<Readonly<{name: string, url: string}>|Readonly<{refused: string}>|null>}
+   */
+  async datasetAt(name) {
+    if (this._config === null || !RUNTIMES_READING_PATHS.has(this._runtime)) return null;
+    return requestHostDataset(this._config, name, this._lifecycleController?.signal ?? null);
+  }
+
   _requireDatasetId(datasetId) {
     return requireExactText(
       datasetId,
@@ -2133,7 +2251,7 @@ export class ViewerHostDataSource {
     if (dataset === undefined) {
       throw new DataSourceError(
         `Viewer host dataset ${JSON.stringify(id)} is not declared by the current listing`,
-        DataSourceErrorCode.NOT_FOUND,
+        'viewer-host-no-such-dataset',
         this.type,
         { datasetId: id }
       );
@@ -2147,7 +2265,7 @@ export class ViewerHostDataSource {
     if (!this._datasetEntries.has(id)) {
       throw new DataSourceError(
         `Viewer host dataset ${JSON.stringify(id)} is not declared by the current listing`,
-        DataSourceErrorCode.NOT_FOUND,
+        'viewer-host-no-such-dataset',
         this.type,
         { datasetId: id }
       );
@@ -2164,7 +2282,7 @@ export class ViewerHostDataSource {
     if (!this._connected || !this._config) {
       throw new DataSourceError(
         'Viewer host dataset lookup requires an initialized connection',
-        DataSourceErrorCode.NETWORK_ERROR,
+        'viewer-host-not-connected',
         this.type
       );
     }
@@ -2187,7 +2305,7 @@ export class ViewerHostDataSource {
     if (!this._connected || !this._config) {
       throw new DataSourceError(
         'Not connected',
-        DataSourceErrorCode.NETWORK_ERROR,
+        'viewer-host-not-connected',
         this.type
       );
     }
@@ -2259,7 +2377,7 @@ export class ViewerHostDataSource {
     if (!this._connected || !this._config) {
       throw new DataSourceError(
         'Viewer host dataset URL requires an initialized connection',
-        DataSourceErrorCode.NETWORK_ERROR,
+        'viewer-host-not-connected',
         this.type
       );
     }
@@ -2267,7 +2385,7 @@ export class ViewerHostDataSource {
     if (this._annData?.datasetId !== id) {
       throw new DataSourceError(
         `Viewer host dataset ${JSON.stringify(id)} is not open; load its metadata first`,
-        DataSourceErrorCode.NOT_FOUND,
+        'viewer-host-dataset-not-open',
         this.type,
         { datasetId: id }
       );
@@ -2305,16 +2423,6 @@ export class ViewerHostDataSource {
     );
     this._datasetCache.clear();
     this._summaries.clear();
-  }
-
-  /**
-   * Cleanup on deactivation
-   */
-  onDeactivate() {
-    // Keep the authenticated notebook transport reusable when another
-    // registered data source is selected. Explicit disconnect/destroy owns
-    // terminal listener and callback cleanup.
-    return undefined;
   }
 
   /**

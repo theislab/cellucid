@@ -27,6 +27,7 @@
  */
 
 import { ActionRefused } from '../actions/dispatcher.js';
+import { categoryPlacesOf } from '../utils/category-order.js';
 import { FieldKind } from '../utils/field-constants.js';
 import { missingCategoryCode } from '../../data/categorical-storage-contract.js';
 import { MappingLoadError } from '../../data/data-mapping-candidates.js';
@@ -255,18 +256,18 @@ export function summarizeFlow({ positions, vectors, dimension, codes, categoryCo
  * @param {{state: object, viewer: object}} owners
  */
 export function createVectorFieldReads({ state, viewer }) {
-  async function summary({ by, vector_field: fieldName, view, categories, neighbors = 30, visible_only: visibleOnly = false }, { signal }) {
+  async function summary({ by, vector_field: fieldName, view, categories, neighbors = 30, visible_only: visibleOnly = true }, { signal }) {
     const cells = state.pointCount > 0;
-    if (!cells) throw new ActionRefused(positionsRefusal('no-dataset', 'summarize a vector field'), { code: 'unavailable' });
+    if (!cells) throw new ActionRefused(positionsRefusal('no-dataset', 'summarize a vector field'), { code: 'no-positions' });
     const available = state.getAvailableVectorFields();
     if (available.length === 0) {
-      throw new ActionRefused('This dataset has no vector field (a per-cell vector array in obsm, bound to an embedding).', { code: 'unavailable' });
+      throw new ActionRefused('This dataset has no vector field (a per-cell vector array in obsm, bound to an embedding).', { code: 'vector-field-none' });
     }
     const viewId = view === undefined ? state.getActiveViewId() : resolveViewName(viewer, view);
     const layoutKey = state.getViewLayoutKey(viewId);
     // A vector field is bound to an embedding: a view with none shows no field.
     const refusal = positionsRefusal(positionsOf({ cells, layout: layoutKey !== null }), 'summarize a vector field');
-    if (refusal !== null) throw new ActionRefused(refusal, { code: 'unavailable' });
+    if (refusal !== null) throw new ActionRefused(refusal, { code: 'no-positions' });
     const dimensionManager = state.getDimensionManager();
     // Named as views_state and dataset_summary name embeddings ("UMAP", "PCA 1,2").
     const embeddingOf = key => {
@@ -278,7 +279,7 @@ export function createVectorFieldReads({ state, viewer }) {
       const wantedName = fieldName.trim().toLowerCase();
       field = available.find(each => each.id.toLowerCase() === wantedName || each.label.toLowerCase() === wantedName);
       if (field === undefined) {
-        throw new ActionRefused(`This dataset has no vector field ${quoteName(fieldName)}; it has ${listNames(available.map(each => each.label))}.`, { code: 'no-target' });
+        throw new ActionRefused(`This dataset has no vector field ${quoteName(fieldName)}; it has ${listNames(available.map(each => each.label))}.`, { code: 'no-such-vector-field' });
       }
     } else {
       // The field the overlay shows, else the dataset's default, else the only
@@ -292,7 +293,7 @@ export function createVectorFieldReads({ state, viewer }) {
       if (field === undefined && bound.length > 1) {
         throw new ActionRefused(
           `Several vector fields are bound to ${embeddingOf(layoutKey).label} (${embeddingOf(layoutKey).dimension}-D), the embedding ${viewNameOf(viewer, viewId)} shows: ${listNames(bound.map(each => each.label))}; name one (vector_field).`,
-          { code: 'ambiguous-field' },
+          { code: 'ambiguous-vector-field' },
         );
       }
       // None bound to this embedding: the refusal below names where one is.
@@ -305,7 +306,7 @@ export function createVectorFieldReads({ state, viewer }) {
       });
       throw new ActionRefused(
         `${viewNameOf(viewer, viewId)} shows ${embeddingOf(layoutKey).label} (${embeddingOf(layoutKey).dimension}-D), and the vector field ${quoteName(field.label)} is bound to ${listNames(names)}: show ${names.length === 1 ? 'that embedding' : 'one of them'} in the view first (view_embedding_set).`,
-        { code: 'refused' },
+        { code: 'vector-field-other-embedding' },
       );
     }
 
@@ -318,7 +319,7 @@ export function createVectorFieldReads({ state, viewer }) {
       state.getVectorFieldManager().loadField(field.id, layoutKey).catch(error => {
         // Values the overlay cannot draw (every row NaN, past float32): a
         // refusal that says so, as the overlay's own notice does.
-        if (error instanceof MappingLoadError) throw new ActionRefused(error.message, { code: 'unavailable' });
+        if (error instanceof MappingLoadError) throw new ActionRefused(error.message, { code: 'vector-field-unreadable' });
         throw error;
       }),
       dimensionManager.getPositions(layoutKey),
@@ -342,19 +343,21 @@ export function createVectorFieldReads({ state, viewer }) {
       neighbors, wanted,
     });
     if (out.cells === 0) {
-      throw new ActionRefused(`No cell of ${quoteName(categoryField.key)} has a vector${visibleOnly ? ' among the cells the view shows' : ''}.`, { code: 'refused' });
+      throw new ActionRefused(`No cell of ${quoteName(categoryField.key)} has a vector${visibleOnly ? ' among the cells the view shows' : ''}.`, { code: 'vector-field-no-cells' });
     }
     const name = code => categoryDisplayName(categoryField.categories[code]);
+    const places = categoryPlacesOf(categoryField);
     return {
       vector_field: field.label,
       view: viewNameOf(viewer, viewId),
       embedding: { name: layout.label, dimension: layout.dimension },
       by: categoryField.key,
       cells: out.cells,
+      hidden: shown === null ? 0 : shown.reduce((count, alpha) => (alpha > 0 ? count : count + 1), 0),
       without_vector: out.withoutVector,
       neighbors,
       empty: out.empty,
-      groups: out.groups.map(group => ({
+      groups: out.groups.sort((a, b) => places[a.code] - places[b.code]).map(group => ({
         label: name(group.code),
         cells: group.cells,
         speed: group.speed,

@@ -1,9 +1,4 @@
 {
-  "examples": [
-    {
-      "page": "Page 1"
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

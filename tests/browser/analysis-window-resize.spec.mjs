@@ -14,8 +14,9 @@ import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { expectFloatingSettled, openCollapsedPanels } from './helpers/panels.mjs';
+import { selectAllText } from './helpers/select-all.mjs';
 import { waitForPageAtRest, whenRecorded } from './helpers/dataset-ready.mjs';
-import { outsideSteps } from './helpers/state-history.mjs';
+import { outsideSteps, recordLayoutSteps } from './helpers/state-history.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`
@@ -149,6 +150,8 @@ async function belowToggle(page) {
 // size the first one opened at, where it opened: every step starts from the same box.
 test('a floating analysis window is resized by mouse, finger and keyboard, snaps to another window, and maximizes', async ({ page }) => {
   const errors = observeProductErrors(page);
+  // A drag that snaps is one step undo takes back: History settings › Panels and theme on (off by default).
+  await recordLayoutSteps(page);
   await openDataset(page);
   let firstSize = null;
   const copyAtFirstSize = async (mode = 'simple') => {
@@ -164,6 +167,8 @@ test('a floating analysis window is resized by mouse, finger and keyboard, snaps
 
     const start = await box(frame);
     firstSize = { width: start.width, height: start.height };
+    // The page's text selected under the edge: the edge follows all the same.
+    await selectAllText(page);
     await dragHandle(page, frame, 'se', 90, 70);
     const grown = await box(frame);
     expect(grown.left).toBe(start.left);
@@ -335,7 +340,7 @@ test('a new window opens at the size the last one of its analysis was given; ses
   expect(saved.windows.every(entry => !Object.hasOwn(entry, 'rect') && !Object.hasOwn(entry, 'open'))).toBe(true);
   const layout = await storedDomain(page, 'layout');
   const places = layout.analysis;
-  expect(Object.keys(places).sort()).toEqual(['sizes', 'windows']);
+  expect(Object.keys(places).sort()).toEqual(['row', 'sizes', 'windows']);
   expect(places.sizes.window.simple).toEqual({ width: given.width, height: given.height });
   expect(places.windows).toHaveLength(2);
   const collapsed = places.windows.find(entry => entry.open === false);

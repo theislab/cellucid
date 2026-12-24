@@ -1,5 +1,5 @@
 /**
- * The space tree, its Barnes–Hut sums and its nearest points
+ * The space tree, its Barnes-Hut sums and its nearest points
  * (`assets/js/numerics/space-tree.js`, `programs/space-tree.js`,
  * `programs/layout-neighbors.js`): what ForceAtlas2's repulsion is summed
  * on, and what a layout's kept share counts.
@@ -17,7 +17,8 @@
  *   a node that holds it; the same bits however the order is cut; the error
  *   falling with θ.
  * - The program: rows with no place, a tree smaller than the one before it
- *   in the same buffers, what is refused, nothing made by a call.
+ *   in the same buffers, one of more nodes than there is room for, what is
+ *   refused, nothing made by a call.
  * - The nearest: each node's box its points' least and greatest values;
  *   every point's `k` nearest those of a search of every pair, an equal
  *   distance to the smaller row, whatever the tree's leaves, levels and cut
@@ -34,7 +35,7 @@ import test from 'node:test';
 
 import { runInline } from '../assets/js/numerics/engine/inline.js';
 import { LAYOUT_NEIGHBORS, examplePositions } from '../assets/js/numerics/programs/layout-neighbors.js';
-import { SPACE_TREE } from '../assets/js/numerics/programs/space-tree.js';
+import { SPACE_TREE, exampleHalvings } from '../assets/js/numerics/programs/space-tree.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
 import {
   LINKS, NONE, TREE_LEAF_POINTS, TREE_LEVELS, barnesHutSums, boxNodes, boxStride, boxTopNodes, mortonCode, nearestInTree, nodeStride, nodesOfRange, rowPlaced,
@@ -313,6 +314,19 @@ test('the program: a row with no place is NaN and pushes none, and a tree reads 
   assert.deepEqual(kept.flatMap(i => [...outputs.sums.subarray((rows + i) * dim, (rows + i + 1) * dim)]), [...only]);
 });
 
+test('the program: a tree of more nodes than there is room for has leaves twice as large, until it fits', () => {
+  const positions = Float64Array.from(exampleHalvings(110));
+  const masses = massesOf(makeStream(44), positions.length / 2);
+  const run = leafPoints => runInline(SPACE_TREE, { params: { dim: 2, theta: 1.2, levels: TREE_LEVELS[2], leafPoints, snapshots: 1 }, inputs: { positions, masses }, guard: true });
+  const asked = run(TREE_LEAF_POINTS);
+  const larger = [2, 4, 8].map(times => run(times * TREE_LEAF_POINTS)).find(({ summary }) => summary.nodes === asked.summary.nodes);
+  assert.ok(larger !== undefined, 'the tree of leaves two, four or eight times as large');
+  assert.deepEqual(asked.outputs.sums, larger.outputs.sums);
+  // The slots the definition counts for it at the leaves asked for: more than the program has room for.
+  const { used, front } = treeOf(positions, masses, { dim: 2, leafPoints: TREE_LEAF_POINTS, width: 100 });
+  assert.ok(used - front > 2 * asked.summary.nodes, `${used - front} nodes with the leaves asked for, ${asked.summary.nodes} made`);
+});
+
 test('points of no mass push nothing, and points at one place cost a visit each, not a pair each', () => {
   const rng = makeStream(45);
   for (const dim of [2, 3]) {
@@ -349,11 +363,20 @@ test('points of no mass push nothing, and points at one place cost a visit each,
   }
 });
 
-test('the program refuses what is no tree, by name', () => {
+test('the program refuses what is no tree, each by its rule', () => {
   const inputs = { positions: new Float64Array(8), masses: new Float64Array(4) };
   const run = change => () => runInline(SPACE_TREE, { params: { dim: 2, theta: 1, levels: 16, leafPoints: 8, snapshots: 1, ...change }, inputs });
-  for (const change of [{ dim: 4 }, { levels: 17 }, { levels: 0 }, { leafPoints: 0 }, { theta: -1 }, { theta: NaN }, { snapshots: 0 }, { snapshots: 2 }]) {
-    assert.throws(run(change), /Program 'space-tree'/, JSON.stringify(change));
+  for (const [change, code] of [
+    [{ dim: 4 }, 'space-tree-dimensions'],
+    [{ levels: 17 }, 'space-tree-levels'],
+    [{ levels: 0 }, 'space-tree-levels'],
+    [{ leafPoints: 0 }, 'space-tree-leaf-points'],
+    [{ theta: -1 }, 'space-tree-theta'],
+    [{ theta: NaN }, 'space-tree-theta'],
+    [{ snapshots: 0 }, 'space-tree-snapshots'],
+    [{ snapshots: 2 }, 'space-tree-positions-length'],
+  ]) {
+    assert.throws(run(change), { code }, JSON.stringify(change));
   }
 });
 
@@ -457,8 +480,10 @@ test('points at one place are measured a few at a time, not a pair each', () => 
 
 test('the program: each row\'s k nearest by row, −1 past the others there are; a row with no place has none and is in no list', () => {
   const rng = makeStream(91);
-  for (const [dim, rows, k] of [[2, 700, 9], [3, 400, 4], [2, 3, 5], [3, 1, 2]]) {
-    const positions = examplePositions(rng, { rows, dim, unplaced: rows > 3 ? [0, 7, rows - 1] : [1], together: Math.min(rows, 30) });
+  const planted = [[2, 700, 9], [3, 400, 4], [2, 3, 5], [3, 1, 2]].map(([dim, rows, k]) => [dim, rows, k, examplePositions(rng, { rows, dim, unplaced: rows > 3 ? [0, 7, rows - 1] : [1], together: Math.min(rows, 30) })]);
+  // Points whose tree has more nodes than there is room for: its leaves grow, its answers do not change.
+  const halving = Float32Array.from(exampleHalvings(110));
+  for (const [dim, rows, k, positions] of [...planted, [2, halving.length / 2, 6, halving]]) {
     const { outputs, summary } = runInline(LAYOUT_NEIGHBORS, { params: { k, dim }, inputs: { positions }, guard: true });
     assert.deepEqual(outputs.near, bruteNearest(positions, rows, dim, k), `${dim}D, ${rows} rows, k ${k}`);
     const unplaced = Array.from({ length: rows }, (_, i) => i).filter(i => !rowPlaced(positions, i, dim));
@@ -470,10 +495,16 @@ test('the program: each row\'s k nearest by row, −1 past the others there are;
   }
 });
 
-test('the program refuses what is no layout, by name', () => {
-  const run = (params, length = 8) => () => runInline(LAYOUT_NEIGHBORS, { params, inputs: { positions: new Float32Array(length) } });
-  for (const [params, length] of [[{ k: 0, dim: 2 }], [{ k: 1.5, dim: 2 }], [{ k: 3, dim: 4 }], [{ k: 3, dim: 1 }], [{ k: 3, dim: 3 }, 8]]) {
-    assert.throws(run(params, length), /Program 'layout-neighbors'/, JSON.stringify(params));
+test('the program refuses what is no layout, each by its rule', () => {
+  const run = params => () => runInline(LAYOUT_NEIGHBORS, { params, inputs: { positions: new Float32Array(8) } });
+  for (const [params, code] of [
+    [{ k: 0, dim: 2 }, 'layout-neighbors-k'],
+    [{ k: 1.5, dim: 2 }, 'layout-neighbors-k'],
+    [{ k: 3, dim: 4 }, 'layout-neighbors-dimensions'],
+    [{ k: 3, dim: 1 }, 'layout-neighbors-dimensions'],
+    [{ k: 3, dim: 3 }, 'layout-neighbors-layout-length'],
+  ]) {
+    assert.throws(run(params), { code }, JSON.stringify(params));
   }
 });
 

@@ -62,6 +62,7 @@
 import { debug, debugError } from '../analysis/shared/debug-utils.js';
 import { analysisWorkerCount } from '../analysis/shared/performance-config.js';
 import { openCellCount, registerResidentHolder, residencyBudgetBytes } from '../../data/memory-budget.js';
+import { requestEcho } from '../../formats/io/silence.js';
 import { measureOf, reportedCores } from '../../utils/machine.js';
 import { webStorage } from '../../utils/web-storage.js';
 import { registerIdleWorkers } from '../../workers/idle-retirement.js';
@@ -72,7 +73,7 @@ import { startWorker } from '../../workers/worker-script.js';
 import { explainWorkerFailure, noteWorkerScript, workerFailureReason } from '../../workers/worker-failure.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { fromWire } from '../../utils/error-wire.js';
-import { InternalError } from '../../utils/errors.js';
+import { ContractError, InternalError } from '../../utils/errors.js';
 import { yieldToFrame } from '../../utils/next-frame.js';
 import { untilPageStays } from '../../utils/page-leave.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
@@ -179,14 +180,14 @@ let poolInstance = null;
 
 function requirePositiveSafeInteger(value, label) {
   if (!Number.isSafeInteger(value) || value <= 0) {
-    throw new TypeError(`${label} must be a positive safe integer`);
+    throw new ContractError('worker-pool-positive-integer', `${label} must be a positive safe integer`);
   }
   return value;
 }
 
 function requireTaskType(type) {
   if (typeof type !== 'string' || type.length === 0 || type !== type.trim()) {
-    throw new TypeError('Worker task type must be a non-empty trimmed string');
+    throw new ContractError('worker-task-type', 'Worker task type must be a non-empty trimmed string');
   }
   return type;
 }
@@ -199,11 +200,11 @@ function validateExecutionOptions(options, allowedKeys = EXECUTION_OPTION_KEYS) 
   requireSignalOrNull(signal, 'Worker execution signal');
   const transfer = options.transfer === undefined ? true : options.transfer;
   if (typeof transfer !== 'boolean') {
-    throw new TypeError('Worker execution transfer must be exactly boolean');
+    throw new ContractError('worker-transfer', 'Worker execution transfer must be exactly boolean');
   }
   const onTiming = options.onTiming === undefined ? null : options.onTiming;
   if (onTiming !== null && typeof onTiming !== 'function') {
-    throw new TypeError('Worker execution onTiming must be a function');
+    throw new ContractError('worker-on-timing', 'Worker execution onTiming must be a function');
   }
   return { signal, transfer, onTiming };
 }
@@ -222,12 +223,12 @@ function toWorkerFailure(workerIndex, error) {
   } else {
     detail = workerFailureReason(error);
   }
-  return new Error(`Analysis worker ${workerIndex} failed: ${detail}`);
+  return Object.assign(new Error(`Analysis worker ${workerIndex} failed: ${detail}`), { code: 'worker-failed' });
 }
 
 function requireStateKey(value, label) {
   if (typeof value !== 'string' || value.length === 0 || value !== value.trim()) {
-    throw new TypeError(`${label} must be a non-empty trimmed string`);
+    throw new ContractError('worker-pool-text', `${label} must be a non-empty trimmed string`);
   }
   return value;
 }
@@ -370,7 +371,7 @@ export class WorkerPool {
       throw this._terminalError;
     }
     if (!this.workersAvailable) {
-      const failure = this._fail(new Error('Web Workers are unavailable'));
+      const failure = this._fail(Object.assign(new Error('Web Workers are unavailable'), { code: 'workers-unavailable' }));
       throw failure;
     }
 
@@ -392,7 +393,15 @@ export class WorkerPool {
    * @private
    */
   _spawnWorker(index) {
-    const worker = noteWorkerScript(startWorker(poolWorkerScript(), { type: 'module' }), poolWorkerScript());
+    let worker;
+    try {
+      worker = noteWorkerScript(startWorker(poolWorkerScript(), { type: 'module' }), poolWorkerScript());
+    } catch (error) {
+      // The browser starts no more workers. In a pool already running, the
+      // slot would keep the worker just ended, and what it is sent would
+      // never be answered: the pool fails, as when a script does not load.
+      return Promise.reject(this._fail(toWorkerFailure(index, error)));
+    }
     worker.onmessage = event => {
       if (this.workers[index] === worker) this._handleMessage(index, event);
     };
@@ -427,10 +436,13 @@ export class WorkerPool {
   }
 
   /**
-   * Start the workers of `slots` with `start(slot)`, one a frame: each module
-   * worker's start runs on the page's thread (and, under a test driver, the
-   * driver's hook for it), so workers started in one loop, or one macrotask
-   * apart, hold one frame for the sum of them (`yieldToFrame`). A page being
+   * Start the workers of `slots` with `start(slot)`, one a frame: the page
+   * draws a frame between two starts (`yieldToFrame`), so what each does on
+   * the page's thread as it is made (and, under a test driver, the driver's
+   * hook for it) is never one hold for all of them. It does not keep apart
+   * what a start brings later, when its script reaches the page: a frame due
+   * already is drawn at once, so the next worker can be made before that, and
+   * the two are then one hold (developer doc 40, the frames). A page being
    * left starts none of them meanwhile (`untilPageStays`: they are the pool's
    * own schedule, not something asked now). Resolves once every start has;
    * throws the pool's error once `wanted()` no longer holds, and the first
@@ -474,7 +486,7 @@ export class WorkerPool {
       const failure = this._terminalError ?? (
         error instanceof Error
           ? error
-          : new TypeError('WorkerPool initialization failed with a non-Error value')
+          : new ContractError('worker-pool-init-thrown', 'WorkerPool initialization failed with a non-Error value')
       );
       throw this._fail(failure);
     } finally {
@@ -495,7 +507,7 @@ export class WorkerPool {
       await this.init();
     }
     if (this._lifecycle !== 'ready') {
-      throw this._terminalError ?? new Error(`The analysis worker pool is ${this._lifecycle}, not ready`);
+      throw this._terminalError ?? Object.assign(new Error(`The analysis worker pool is ${this._lifecycle}, not ready`), { code: 'worker-pool-not-ready' });
     }
   }
 
@@ -509,7 +521,7 @@ export class WorkerPool {
       || data.workerId !== workerIndex
     ) {
       this._fail(
-        new TypeError(
+        new ContractError('worker-init-acknowledgment',
           `Analysis worker ${workerIndex} returned an invalid INIT acknowledgment`
         )
       );
@@ -522,9 +534,9 @@ export class WorkerPool {
       || pending === undefined
     ) {
       this._fail(
-        new Error(
+        Object.assign(new Error(
           `Analysis worker ${workerIndex} returned an unexpected INIT acknowledgment`
-        )
+        ), { code: 'worker-init-unexpected' })
       );
       return;
     }
@@ -541,7 +553,7 @@ export class WorkerPool {
     const data = event?.data;
     if (data === null || typeof data !== 'object' || Array.isArray(data)) {
       this._fail(
-        new TypeError(`Analysis worker ${workerIndex} returned a non-object message`)
+        new ContractError('worker-message-object', `Analysis worker ${workerIndex} returned a non-object message`)
       );
       return;
     }
@@ -552,24 +564,24 @@ export class WorkerPool {
     }
     if (this._lifecycle !== 'ready' || this.workerStates[workerIndex] === 'starting') {
       this._fail(
-        new Error(`Analysis worker ${workerIndex} returned work before initialization`)
+        Object.assign(new Error(`Analysis worker ${workerIndex} returned work before initialization`), { code: 'worker-message-before-init' })
       );
       return;
     }
 
     if (typeof data.requestId !== 'string' || data.requestId.length === 0) {
       this._fail(
-        new TypeError(`Analysis worker ${workerIndex} response requires requestId`)
+        new ContractError('worker-response-request-id', `Analysis worker ${workerIndex} response requires requestId`)
       );
       return;
     }
     const pending = this.pendingRequests.get(data.requestId);
     if (pending === undefined || pending.workerIndex !== workerIndex) {
       this._fail(
-        new Error(
+        Object.assign(new Error(
           `Analysis worker ${workerIndex} returned unknown request ` +
           `"${data.requestId}"`
-        )
+        ), { code: 'worker-response-unknown-request' })
       );
       return;
     }
@@ -594,7 +606,7 @@ export class WorkerPool {
       )
     ) {
       this._fail(
-        new TypeError(
+        new ContractError('worker-response-record',
           `Analysis worker ${workerIndex} returned an invalid response record`
         )
       );
@@ -668,7 +680,7 @@ export class WorkerPool {
       return this._terminalError;
     }
     if (!(primaryError instanceof Error)) {
-      throw new TypeError('WorkerPool terminal state requires an Error');
+      throw new ContractError('worker-pool-terminal-error', 'WorkerPool terminal state requires an Error');
     }
 
     this._lifecycle = lifecycle;
@@ -686,7 +698,7 @@ export class WorkerPool {
         cleanupErrors.push(
           error instanceof Error
             ? error
-            : new TypeError('Analysis worker termination failed with a non-Error value')
+            : new ContractError('worker-termination-thrown', 'Analysis worker termination failed with a non-Error value')
         );
       }
     }
@@ -891,9 +903,9 @@ export class WorkerPool {
     } catch (error) {
       const detail = error instanceof Error
         ? error
-        : new TypeError('Worker dispatch failed with a non-Error value');
+        : new ContractError('worker-dispatch-thrown', 'Worker dispatch failed with a non-Error value');
       this._fail(
-        new Error(`Analysis worker ${workerIndex} dispatch failed: ${detail.message}`)
+        Object.assign(new Error(`Analysis worker ${workerIndex} dispatch failed: ${detail.message}`), { code: 'worker-dispatch-failed' })
       );
     }
   }
@@ -1019,8 +1031,19 @@ export class WorkerPool {
     const pending = this.pendingRequests.get(task.requestId);
     if (pending === undefined || pending.abandoned) return;
     pending.abandoned = true;
+    this._startGrace(pending);
+  }
+
+  /**
+   * Replace the worker of an abandoned task unless it comes back within
+   * `ABANDONED_TASK_GRACE_MS`. That is judged a turn after the grace ends
+   * (`requestEcho`): a page held meanwhile may find the timer due before an
+   * answer that has long arrived.
+   * @private
+   */
+  _startGrace(pending) {
     pending.graceTimer = setTimeout(
-      () => this._replaceWorker(pending),
+      () => requestEcho(() => this._replaceWorker(pending)),
       ABANDONED_TASK_GRACE_MS
     );
   }
@@ -1044,7 +1067,7 @@ export class WorkerPool {
     const index = pending.workerIndex;
     if (this._gang !== null && this._gang.slots.includes(index)) {
       // A held worker has its part of a run: the task comes back at the run's next checkpoint.
-      pending.graceTimer = setTimeout(() => this._replaceWorker(pending), ABANDONED_TASK_GRACE_MS);
+      this._startGrace(pending);
       return;
     }
     this.pendingRequests.delete(pending.task.requestId);
@@ -1100,9 +1123,9 @@ export class WorkerPool {
             { signal: null, transfer: true },
             () => {},
             error => {
-              this._fail(new Error(
+              this._fail(Object.assign(new Error(
                 `Analysis worker ${index} could not restore ${type}: ${error.message}`
-              ));
+              ), { code: 'worker-restore-failed' }));
             },
             key
           ));
@@ -1160,7 +1183,7 @@ export class WorkerPool {
    */
   async _executeOnWorker(workerIndex, type, payload, options, keeps) {
     if (!Number.isSafeInteger(workerIndex) || workerIndex < 0) {
-      throw new TypeError('workerIndex must be a non-negative safe integer');
+      throw new ContractError('worker-index', 'workerIndex must be a non-negative safe integer');
     }
     requireTaskType(type);
     requireClonedRecord(payload, 'Worker task payload');
@@ -1168,7 +1191,7 @@ export class WorkerPool {
     await this._ensureReady();
 
     if (workerIndex >= this.workers.length) {
-      throw new RangeError(`workerIndex ${workerIndex} is outside the worker pool`);
+      throw Object.assign(new RangeError(`workerIndex ${workerIndex} is outside the worker pool`), { code: 'worker-index-outside' });
     }
     if (execution.signal?.aborted) {
       throw abortReason(execution.signal);
@@ -1202,25 +1225,25 @@ export class WorkerPool {
   async broadcast(type, payloads, options = {}) {
     requireTaskType(type);
     if (typeof payloads !== 'function' && !Array.isArray(payloads)) {
-      throw new TypeError('Worker broadcast payloads must be an array or function');
+      throw new ContractError('worker-broadcast-payloads', 'Worker broadcast payloads must be an array or function');
     }
     validateExecutionOptions(options, BROADCAST_OPTION_KEYS);
     const { retainAs, releases, heldBytes, ...execution } = options;
     if (retainAs !== undefined) {
       requireStateKey(retainAs, 'Worker broadcast retainAs');
       if (typeof payloads !== 'function') {
-        throw new TypeError('Retained worker state must come from a payload function');
+        throw new ContractError('worker-retained-payload', 'Retained worker state must come from a payload function');
       }
     }
     if (heldBytes !== undefined && (retainAs === undefined || !Number.isSafeInteger(heldBytes) || heldBytes < 0)) {
-      throw new TypeError('Worker broadcast heldBytes counts retained state: a non-negative integer, with retainAs');
+      throw new ContractError('worker-held-bytes', 'Worker broadcast heldBytes counts retained state: a non-negative integer, with retainAs');
     }
     if (releases !== undefined) requireStateKey(releases, 'Worker broadcast releases');
     await this._ensureReady();
     if (Array.isArray(payloads) && payloads.length !== this.workers.length) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         'Worker broadcast payload array must contain exactly one payload per worker'
-      );
+      ), { code: 'worker-broadcast-payload-count' });
     }
 
     const exactPayloads = [];
@@ -1288,9 +1311,9 @@ export class WorkerPool {
   async holdGang(members) {
     await this._ensureReady();
     if (!Number.isSafeInteger(members) || members < 1 || members > this.poolSize) {
-      throw new RangeError(`A gang holds 1 to ${this.poolSize} of the pool's workers, not ${String(members)}.`);
+      throw Object.assign(new RangeError(`A gang holds 1 to ${this.poolSize} of the pool's workers, not ${String(members)}.`), { code: 'worker-gang-size' });
     }
-    if (this._gang !== null) throw new InternalError('The worker pool holds one gang at a time.');
+    if (this._gang !== null) throw new InternalError('pool-one-gang', 'The worker pool holds one gang at a time.');
     const gang = {
       slots: Array.from({ length: members }, (_, slot) => slot),
       runs: new Map(),
@@ -1301,7 +1324,7 @@ export class WorkerPool {
     };
     this._gang = gang;
     const held = () => {
-      if (this._gang !== gang) throw this._terminalError ?? new InternalError('The gang was released.');
+      if (this._gang !== gang) throw this._terminalError ?? new InternalError('pool-gang-released', 'The gang was released.');
     };
     return {
       ends: gang.slots.map(slot => ({
@@ -1426,7 +1449,7 @@ export class WorkerPool {
 
   terminate() {
     if (this._lifecycle !== 'failed' && this._lifecycle !== 'terminated') {
-      this._close('terminated', new Error('Worker pool terminated'));
+      this._close('terminated', Object.assign(new Error('Worker pool terminated'), { code: 'worker-pool-terminated' }));
     }
   }
 
@@ -1618,7 +1641,7 @@ export function getWorkerPool(options) {
   if (poolInstance === null) {
     poolInstance = new WorkerPool(options);
   } else if (options !== undefined) {
-    throw new InternalError('WorkerPool singleton options are accepted only at creation');
+    throw new InternalError('pool-options-after-creation', 'WorkerPool singleton options are accepted only at creation');
   }
   return poolInstance;
 }

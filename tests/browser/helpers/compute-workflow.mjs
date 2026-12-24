@@ -3,8 +3,8 @@
  * workflow 1; `compute-workflow-trajectory.spec.mjs`, workflow 2;
  * `compute-workflow-embeddings.spec.mjs`, the embeddings): a method
  * run from its family's row as a person runs it, priced and timed from Run
- * to its result landed; each open cell's values read by original position;
- * the session saved as the Share dialog saves it; and each step's time held
+ * to its result landed, an option of its form chosen; each open cell's values read by original position;
+ * the session saved as the Save dialog saves it; and each step's time held
  * to its price by the scale spec's rule (`compute-run-measure.mjs`
  * `timeHeldToPrice`).
  */
@@ -46,11 +46,44 @@ export async function openRow(page, family) {
   return panel.locator(`#analysis-panel-${family}`);
 }
 
+/** An option's select in the form set to `value` (a field's or a layout's key, or `{label}` of a choice). */
+export const choose = (region, label, value) => region.getByRole('combobox', { name: label, exact: true }).selectOption(value);
+
 /**
- * Run a method from its family's row as a person does: the row opened, the method and the cells chosen, the rest
- * of the form filled by `fill` (the row's region handed to it), the price of that run taken (what its status line
+ * A categories option set to `categories` of `field`, as a person sets it: Categories of…, the field, then in the list
+ * it opens each category found by its name in the search (a field of many categories draws only the rows in view)
+ * and ticked; Done.
+ *
+ * @param {import('@playwright/test').Locator} region - The row's
+ * @param {string} key - The option's
+ * @param {string} label - Its label
+ * @param {string} field
+ * @param {string[]} categories
+ */
+export async function chooseCategories(region, key, label, field, categories) {
+  await choose(region, label, 'categories');
+  const option = region.locator(`[data-option="${key}"]`);
+  await option.getByRole('combobox', { name: `${label}: field` }).selectOption(field);
+  await option.locator('.group-picker-toggle').click();
+  const list = region.page().getByRole('dialog', { name: `${label}: categories` });
+  // The list opens with its search empty and the cursor in it: a person types there once it has the cursor.
+  const search = list.getByRole('searchbox');
+  await expect(search).toBeFocused();
+  for (const category of categories) {
+    await search.fill(category);
+    // A row is named by its category and its cells: the one whose name is the category.
+    const name = region.page().locator('.group-picker-name').filter({ hasText: new RegExp(`^${category.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) });
+    await list.locator('.group-picker-row').filter({ has: name }).getByRole('checkbox').check();
+  }
+  await list.getByRole('button', { name: 'Done' }).click();
+  await expect(list).toBeHidden();
+}
+
+/**
+ * Run a method from its family's row as a person does: the row opened, the method chosen, the rest of the form (its
+ * Cells too, which stand on Automatic unless `cells` says others) filled by `fill` (the row's region handed to it), the price of that run taken (what its status line
  * says), Run, and the wait until `lands` is a ready result. `params` is the record the form makes, which the price
- * is asked of. It answers the price, whether it is "up to" (`upTo`), and the time from the press of Run to the
+ * is asked of. It answers the price, whether it is "up to" (`upTo`) and what most runs take then (`usualMs`), and the time from the press of Run to the
  * landing, both read in the page (a frame apart at most); for a price "up to", the landed result's summary too
  * (`outcome`), which says whether the run did its most work (`compute-run-measure.mjs` `didMostWork`).
  *
@@ -59,17 +92,17 @@ export async function openRow(page, family) {
  * @param {{family: string, method?: string|null, cells?: string, type: string, lands: string, picture: string,
  *   params?: Object, fill?: (region: import('@playwright/test').Locator) => Promise<void>}} step
  */
-export async function runFromRow(page, testInfo, { family, method = null, cells = 'all', type, lands, picture, params = {}, fill = null }) {
+export async function runFromRow(page, testInfo, { family, method = null, cells = null, type, lands, picture, params = {}, fill = null }) {
   const region = await openRow(page, family);
   if (method !== null) await region.getByRole('combobox', { name: 'Method' }).selectOption(method);
-  await region.getByRole('combobox', { name: 'Cells', exact: true }).selectOption(cells);
+  if (cells !== null) await region.getByRole('combobox', { name: 'Cells', exact: true }).selectOption(cells);
   if (fill !== null) await fill(region);
   const run = region.locator('.compute-run');
   await expect(run).toBeEnabled();
   // Priced, with a time to run (`priceKeys`): not refused, not needing an option, not computed already.
-  await expect(region.locator('.compute-status')).toHaveAttribute('data-time', /^(estimate|ceiling|unknown)$/);
+  await expect(region.locator('.compute-status')).toHaveAttribute('data-time', /^(estimate|usual|ceiling|floor|unknown)$/);
   await look(page, testInfo, `${picture}-priced`, family);
-  const price = await page.evaluate(([actionType, record]) => window._cellucidCompute.priceRun(actionType, record), [type, { cells, ...params }]);
+  const price = await page.evaluate(([actionType, record]) => window._cellucidCompute.priceRun(actionType, record), [type, { ...(cells === null ? {} : { cells }), ...params }]);
   await run.evaluate((button, result) => {
     const timed = { pressed: null, landed: null };
     window.__workflowRun = timed;
@@ -93,7 +126,7 @@ export async function runFromRow(page, testInfo, { family, method = null, cells 
     expect(read.refused, `${lands}: its summary is read`).toBeUndefined();
     outcome = read.summary;
   }
-  return { step: picture, priceMs: price.ms, upTo: price.upTo, outcome, ms: Math.round(ms) };
+  return { step: picture, priceMs: price.ms, upTo: price.upTo, usualMs: price.usualMs, outcome, ms: Math.round(ms) };
 }
 
 /**
@@ -103,13 +136,13 @@ export async function runFromRow(page, testInfo, { family, method = null, cells 
  *
  * @param {import('@playwright/test').TestInfo} testInfo
  * @param {string} name - The spec's name, as its log line starts
- * @param {Array<{step: string, priceMs: number, upTo: boolean, outcome: Object|null, ms: number}>} steps
+ * @param {Array<{step: string, priceMs: number, upTo: boolean, usualMs: number|null, outcome: Object|null, ms: number}>} steps
  * @param {number[]} loadBefore
  */
 export function expectWithinPrice(testInfo, name, steps, loadBefore) {
   const held = steps.map(step => ({ step: step.step, ...timeHeldToPrice(step) }));
   const timed = `${held.map(step => `${step.step} ${step.words}`).join('; ')}; `
-    + `load ${loadBefore.join(' ')} before, ${loadNow().join(' ')} after, on ${os.cpus().length} cores`;
+    + `load ${loadBefore.join(' ')} before, ${loadNow().join(' ')} after, on ${os.availableParallelism()} cores`;
   testInfo.annotations.push({ type: 'steps', description: timed });
   console.log(`[${name}] ${timed}`);
   for (const step of held) expect.soft(step.holds, `${step.step}: ${step.words}`).toBe(true);
@@ -126,18 +159,18 @@ export async function valuesByCell(page, cells, keys) {
 }
 
 /**
- * The session saved as a person saves it (State › Share…, intermediates included, Save file), written to the
- * test's output as `name`: its path and bytes. The walk changed nothing behind the history's back: every step it
+ * The session saved as a person saves it (State › Save…, intermediates included unless no result of it keeps
+ * any, Save file), written to the test's output as `name`: its path and bytes. The walk changed nothing behind the history's back: every step it
  * saved is one an action made.
  */
-export async function saveSession(page, testInfo, name) {
+export async function saveSession(page, testInfo, name, { intermediates = true } = {}) {
   await page.locator('#state-section').evaluate(section => { section.open = true; });
   const share = page.locator('#history-share-btn');
   await expect(share).toBeEnabled();
   const download = page.waitForEvent('download');
   await share.click();
   await expect(page.locator('#history-share-dialog')).toBeVisible();
-  await page.locator('[data-share-choice="intermediates"]').getByRole('button', { name: 'Include' }).click();
+  if (intermediates) await page.locator('[data-share-choice="intermediates"]').getByRole('button', { name: 'Include' }).click();
   await page.locator('#history-share-save').click();
   const path = testInfo.outputPath(name);
   const bytes = await readFile(await (await download).path());

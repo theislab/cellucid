@@ -86,7 +86,7 @@ function columnMean(sum, compensation, n, zeros, minimum, maximum) {
  * @returns {RangeError}
  */
 export function sampleOrderError(owner) {
-  return new RangeError(`${owner}: sample indices must be strictly ascending and within its length`);
+  return Object.assign(new RangeError(`${owner}: sample indices must be strictly ascending and within its length`), { code: 'sample-index-order' });
 }
 
 /**

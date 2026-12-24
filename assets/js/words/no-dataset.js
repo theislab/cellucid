@@ -22,7 +22,7 @@ export const NO_DATASET_OPEN = 'No dataset is open.';
 export const NO_DATASET_LABEL = 'No dataset open';
 
 /** Where a person opens a dataset. */
-export const OPEN_DATASET_PLACE = placePath(PLACES.session, PLACES.openData);
+const OPEN_DATASET_PLACE = placePath(PLACES.session, PLACES.openData);
 
 /** The history's own line and refusal while no dataset is open. */
 export const HISTORY_WAITS_FOR_DATASET = 'The history starts once a dataset is open.';

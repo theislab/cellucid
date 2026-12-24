@@ -25,8 +25,11 @@
  *   call's row opens (`transcript-view.js`):
  *   "After step 12" (live); "Of step 12 · changed since" with Show step 12
  *   (shows that step, as the history does; the card is then live); "Of a
- *   step no longer in this history"; "Of another dataset or tracker";
- *   "Drawn while the view changed" (no state to compare); "Drawing…";
+ *   step no longer in this history"; "Of another dataset or history";
+ *   "Of step 12 · loading…" (a load shows the history and is still putting
+ *   back its state, computing what it needs: the card shows the picture it
+ *   holds, a file's as shared); "Drawn while the view changed" (no state to
+ *   compare); "Of step 12" (its state being compared); "Drawing…";
  *   "Not made here" with Make (a diagnostic of a result whose values are
  *   not in this browser: `compute.make` makes them, no step); "Could not
  *   draw" with Try again.
@@ -52,7 +55,7 @@
  * @module app/agent/chat/figure-card
  */
 
-import { drawFigure, figureBackground, figureStanding } from './figures.js';
+import { drawFigure, figureBackground, figureStanding, standingUncompared } from './figures.js';
 import { stepName } from '../../history/model.js';
 import { domainName } from '../../actions/domains.js';
 import { sayFailure } from '../../../utils/errors.js';
@@ -78,7 +81,9 @@ function figureStatusOf(standing, recipe) {
     case 'live': return { text: `After ${stepName(step.id)}`, action: null, title };
     case 'changed': return { text: `Of ${stepName(step.id)} · changed since`, action: 'show', title };
     case 'gone': return { text: 'Of a step no longer in this history', action: null, title };
-    case 'elsewhere': return { text: 'Of another dataset or tracker', action: null, title };
+    case 'elsewhere': return { text: 'Of another dataset or history', action: null, title };
+    case 'loading': return { text: `Of ${stepName(step.id)} · loading…`, action: null, title: 'The history is still loading: the page is putting back the state it opened, and says where this picture stands once it has.' };
+    case 'comparing': return { text: `Of ${stepName(step.id)}`, action: null, title };
     case 'drawing': return { text: 'Drawing…', action: null, title };
     case 'not-made': return { text: 'Not made here', action: 'make', title: 'Its result\'s values are not in this browser: Make computes them again from the recipe (no step).' };
     case 'failed': return { text: 'Could not draw', action: 'retry', title };
@@ -178,14 +183,21 @@ export function createFigureCards({ log, actions, store, current, win = globalTh
       const mountsBefore = mounts;
       try {
         // Drawn only while the state shown is the recipe's, and kept only if it still is once drawn: a picture
-        // drawn while the state moved (a theme step moves the background with it) is of no state the recipe names.
+        // drawn while the state moved is of no state the recipe names.
         if (await figureStanding(current().history, recipe) !== 'live') return place(card, { draw: false });
-        const theme = themeNow();
-        const background = figureBackground();
-        const image = await drawFigure(actions, recipe);
-        // The conversation was left meanwhile: nothing of it is kept.
-        if (current().conversation.id !== card.conversation) return;
-        if (await figureStanding(current().history, recipe) !== 'live') return place(card, { draw: false });
+        let theme;
+        let background;
+        let image;
+        do {
+          theme = themeNow();
+          background = figureBackground();
+          image = await drawFigure(actions, recipe);
+          // The conversation was left meanwhile: nothing of it is kept.
+          if (current().conversation.id !== card.conversation) return;
+          if (await figureStanding(current().history, recipe) !== 'live') return place(card, { draw: false });
+          // A theme chosen while it drew is no change of the state, and passes over a card being drawn (`place`):
+          // the picture is drawn again in it here.
+        } while (theme !== themeNow());
         const url = store.put(card.conversation, card.id, image, background);
         card.reason = null;
         card.theme = theme;
@@ -330,9 +342,11 @@ export function createFigureCards({ log, actions, store, current, win = globalTh
     root.append(open, figcaption, status, facts);
     cards.set(root, parts);
     // The picture keeps its shape while it is drawn.
-    const size = recipeOf(parts)?.size ?? null;
+    const recipe = recipeOf(parts);
+    const size = recipe?.size ?? null;
     if (size !== null) open.style.setProperty('--chat-figure-ratio', `${size.width} / ${size.height}`);
-    setStatus(parts, 'unsettled');
+    // What needs no comparison is said as the card is made; else its step alone, until its state is compared (`place`).
+    if (recipe !== null) setStatus(parts, standingUncompared(current().history, recipe) ?? 'comparing');
     showImage(parts, store.get(conversation.id, id));
     seen.observe(root);
     void place(parts);
@@ -384,8 +398,8 @@ export function createFigureCards({ log, actions, store, current, win = globalTh
   }
 
   // The page's theme changed: a picture still of the state shown is drawn again in it (a picture is drawn in
-  // the page's theme); one of another state keeps the theme it was drawn in. Said after the history has taken
-  // the theme's step (`refresh`, a frame later), so a picture whose background followed the theme is changed.
+  // the page's theme, and a background never chosen follows it); one of another state keeps the theme it was
+  // drawn in. Drawn a frame later (`refresh`), once the viewer has taken the theme's background.
   win.addEventListener('cellucid:theme-change', refresh, { signal: controller.signal });
 
   return Object.freeze({

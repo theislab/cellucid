@@ -13,6 +13,18 @@
  * off an array before it leaves, and find the ones they name already
  * there.
  *
+ * **An array leaves by one road** (`present`): what names it (the data
+ * mapping, and with it the views) moves off it, then the reader presents
+ * the rest, then the page follows. A removal, a landing that replaces a
+ * result whose other keys the new one does not write, and the end of a
+ * history move or of a session's restore all take it, so nothing goes on
+ * naming what is gone.
+ *
+ * **Whose key it is.** A landed result takes the place of an earlier one of
+ * its own method, never of another's (`keys.js`): `holders` is every
+ * computed result that holds keys, the runs under way among them
+ * (`expect`), and a landing that would take another's is refused (`land`).
+ *
  * **After every mount** (`applyMounted`) the page follows the reader: the
  * data mapping's choices are the catalog's again, the layouts are bound to
  * their arrays again (`DimensionManager.rebind`), and the obs fields that
@@ -62,20 +74,29 @@
  * @module app/compute/computed-data
  */
 
+import { ActionRefused } from '../actions/dispatcher.js';
 import { checkObsFields } from '../../data/data-loaders.js';
 import { mappingEmbeddingPath, mappingLatentOutlierPath, obsmIndexOf } from '../../data/data-mapping-candidates.js';
 import { DIMENSION_SLOTS, canonicalEmbeddingId, compareEmbeddingRefs, defaultColumns, dimensionSlot } from '../../data/data-mapping.js';
+import { valuesName } from '../../data/kept/computed-format.js';
 import { ComputedNotMade } from '../../data/kept/not-made.js';
 import { awaitWithSignal } from '../../utils/abort.js';
 import { createListenerSet } from '../../utils/listener-set.js';
+import { adoptNumberedGroups } from '../state/domains/fields.js';
 import { createMappingLayoutProvider } from '../state/managers/mapping-manager.js';
+import { beginViewsChange } from '../state/managers/views-change.js';
 import { isGeneColumnSlot, matrixValue, presentedRef } from '../../data/anndata/element-slots.js';
+import { obsmColumnKey } from '../../data/obsm-column-fields.js';
 import { mappedGeneSlot } from '../actions/param-names.js';
-import { readHandoff } from '../../numerics/engine/handoff.js';
+import { askedNow } from './candidates.js';
 import { shownCategoryColors } from './carried-colors.js';
-import { EMPTY_COMPUTED, elementKey, indexOf, mountRequestsOf, pageKey, unionOf, withResult, withoutResults } from './computed-value.js';
-import { RESULT_METHODS } from './methods/index.js';
+import { categoriesNow, categoryKeyNow, keptNames, ownGroupsNow } from './own-groups.js';
+import { EMPTY_COMPUTED, codeOfStored, elementKey, indexOf, mountRequestsOf, outputOfElement, pageKey, unionOf, withResult, withoutResults } from './computed-value.js';
+import { givesWay } from './keys.js';
+import { METHODS, RESULT_METHODS, resultMethodOf } from './methods/index.js';
+import { obsColumnAt } from './obs-read.js';
 import { STRUCTURES } from './structures.js';
+import { ContractError } from '../../utils/errors.js';
 
 const sameRef = (a, b) => a !== null && b !== null && compareEmbeddingRefs(a, b) === 0;
 
@@ -87,24 +108,137 @@ const MATRIX_SLOTS = Object.freeze(['X', 'raw', 'layers']);
  * of `value`: each by the key the page lists it under, the matrix it sums
  * as the data mapping names one (`expression`, `modality`) and the cells it
  * was computed on (its scope's). A column is one by its method's
- * declaration (an output with `cellTotals`, `methods/define-method.js`); a
+ * declaration (an output with `cellTotals`, `methods/define-method.js`): of
+ * the matrix the method read, or of one it made; a
  * result of a method the registry does not list declares none. What a
- * median target may be taken over (`DataState.adoptComputedTotals`).
+ * median target may be taken over (`DataState.adoptComputedTotals`), and of a
+ * matrix made with it on every cell what that matrix is divided by
+ * (`divides`): the totals of one read would feed back into what normalizes it.
  *
  * @param {ComputedValue} value
- * @param {(id: string) => ({outputs: ReadonlyArray<{role: string, cellTotals: boolean}>}|undefined)} [methodOf] - A result's method
- * @returns {Array<{key: string, expression: string, modality: string|null, cells: number}>}
+ * @param {(id: string) => ({outputs: ReadonlyArray<{role: string, cellTotals: boolean|string}>}|undefined)} [methodOf] - A result's method
+ * @returns {Array<{key: string, expression: string, modality: string|null, cells: number, divides: boolean}>}
  */
 export function computedTotalsOf(value, methodOf = id => RESULT_METHODS.find(method => method.id === id)) {
-  return value.results.flatMap(result => {
-    const totals = methodOf(result.method)?.outputs.find(output => output.cellTotals);
-    if (totals === undefined) return [];
-    const key = result.recipe?.keys?.[totals.role];
-    const matrix = result.recipe?.inputs?.find(input => MATRIX_SLOTS.includes(input.slot)) ?? null;
-    const element = result.elements.find(each => each.slot === 'obs' && each.key === key) ?? null;
+  return value.results.flatMap(result => (methodOf(result.method)?.outputs ?? []).filter(output => output.cellTotals !== false).flatMap(totals => {
+    const elementOf = (slot, role) => result.elements.find(each => each.slot === slot && each.key === result.recipe?.keys?.[role]) ?? null;
+    const made = totals.cellTotals !== true;
+    const matrix = made ? elementOf('layers', totals.cellTotals) : result.recipe?.inputs?.find(input => MATRIX_SLOTS.includes(input.slot)) ?? null;
+    const element = elementOf('obs', totals.role);
     if (matrix === null || element === null) return [];
-    return [{ key: presentedRef(element).key, expression: matrixValue(matrix), modality: matrix.modality ?? null, cells: result.recipe.scope.n }];
+    const { cells, n } = result.recipe.scope;
+    return [{ key: presentedRef(element).key, expression: matrixValue(matrix), modality: matrix.modality ?? null, cells: n, divides: made && cells === null }];
+  }));
+}
+
+/**
+ * What the axes of each map among the results of `value` are, by the key
+ * the page lists the map under: those whose method says (`axes`,
+ * `methods/define-method.js`), two values of the cells.
+ *
+ * @param {ComputedValue} value
+ * @returns {Array<[string, ReadonlyArray<string>]>}
+ */
+function mapAxesOf(value) {
+  /** @type {Array<[string, ReadonlyArray<string>]>} */
+  const named = value.results.flatMap(result => {
+    const axes = METHODS.find(method => method.id === result.method)?.axes ?? null;
+    const params = result.recipe?.params;
+    if (axes === null || params === undefined) return [];
+    return result.elements.filter(element => element.slot === 'obsm').map(element => /** @type {[string, ReadonlyArray<string>]} */ ([presentedRef(element).key, axes(params)]));
   });
+  return named;
+}
+
+/**
+ * The labelings among the results of `value` that a model gave, by the key
+ * the page lists each under: the model's name and version, what weakens its
+ * labels, and the keys of the fields that hold each cell's own label, the
+ * confidence with the label it is of, and the label that came next with its
+ * confidence. A labeling is one by its method's declaration
+ * (an output's `predicts`, `methods/define-method.js`). What the legend and
+ * the cell card say beside such a label (`DataState.predictionOf`).
+ *
+ * @param {ComputedValue} value
+ * @returns {Map<string, import('../state/managers/field/dataset-fields.js').Prediction>}
+ */
+function predictionsOf(value) {
+  const outputsOf = ({ method: id }) => RESULT_METHODS.find(method => method.id === id)?.outputs ?? [];
+  return new Map(value.results.flatMap(result => outputsOf(result).filter(output => output.predicts !== null).flatMap(output => {
+    const shown = role => {
+      const element = result.elements.find(each => each.slot === 'obs' && each.key === result.recipe.keys[role]);
+      return element === undefined ? null : presentedRef(element).key;
+    };
+    const key = shown(output.role);
+    if (key === null) return [];
+    // The model by the name its step gave it: a recipe holds the file's digest alone.
+    const { by, version, own, label, confidence, second, second_confidence: secondConfidence, limit } = output.predicts({ ...result.asked?.params, ...result.recipe.params }, result.summary);
+    return [[key, Object.freeze({ by, version, limit, own: shown(own), label: shown(label), confidence: shown(confidence), second: shown(second), secondConfidence: shown(secondConfidence) })]];
+  })));
+}
+
+/**
+ * The fields among the results of `value` whose sign says something, by the
+ * key the page lists each under: a column of the cells, and every column of a
+ * table of them (`columnsOf`: the fields of an `obsm` element). One is by its
+ * method's declaration (an output's `signed`, `methods/define-method.js`).
+ * The color map such a field opens in has 0 in its middle
+ * (`DataState.colormapOf`). With each, what is above 0 and below it where it
+ * is of two groups (`ends`), asked as it is shown: the groups by the names
+ * they have then.
+ *
+ * @param {any} state
+ * @param {ComputedValue} value
+ * @param {ReadonlyMap<string, string[]>} columnsOf
+ * @returns {Map<string, () => {above: string, below: string}|null>}
+ */
+function signedColumnsOf(state, value, columnsOf) {
+  return new Map(value.results.flatMap(result => {
+    const method = RESULT_METHODS.find(each => each.id === result.method);
+    if (method === undefined) return [];
+    return result.elements.flatMap(element => {
+      const output = outputOfElement(method, result, element);
+      if (output?.signed?.(result.recipe.params) !== true) return [];
+      const { key } = presentedRef(element);
+      const keys = element.slot === 'obsm' ? columnsOf.get(key) ?? [] : [key];
+      return keys.map(each => [each, () => output.ends?.(askedNow(state, result)) ?? null]);
+    });
+  }));
+}
+
+/**
+ * The labelings among the results of `value` whose categories are the
+ * numbers of one run, and the columns of its tables of the cells that are
+ * (an output's `groups`, `methods/define-method.js`), by
+ * the key the page lists each under, with the digest `digestOf` gives of its
+ * element's values here (null: none were here yet). One that carries the categories of
+ * another computed labeling (`carries`: clusters spread to unlabeled cells)
+ * is numbers where that one is. What a saved filter, color, name or
+ * highlight is held to (`state/domains/fields.js` `adoptNumberedGroups`).
+ *
+ * @param {ComputedValue} value
+ * @param {(element: import('./computed-value.js').MountedElement) => string|null} digestOf
+ * @returns {Map<string, string|null>}
+ */
+function numberedGroupsOf(value, digestOf) {
+  const { byId } = indexOf(value);
+  const numbers = (method, recipe, output) => {
+    if (output?.groups !== 'names') return output?.groups === 'numbers';
+    const read = output.carries === null ? undefined : recipe.inputs.find(input => input.role === output.carries);
+    const from = read?.from?.result;
+    const source = from === undefined ? undefined : byId.get(from) ?? value.inputs[from];
+    if (source === undefined) return false;
+    const by = resultMethodOf(source.method);
+    return numbers(by, source.recipe, outputOfElement(by, source, { key: read.key, structure: 'obs.labels' }));
+  };
+  return new Map(value.results.flatMap(result => result.elements.flatMap(element => {
+    if (element.structure !== 'obs.labels' && element.structure !== 'obsm.table') return [];
+    const method = resultMethodOf(result.method);
+    if (!numbers(method, result.recipe, outputOfElement(method, result, element))) return [];
+    const { key } = presentedRef(element);
+    const digest = digestOf(element);
+    return element.structure === 'obs.labels' ? [[key, digest]] : (element.about.columns ?? []).map(column => [obsmColumnKey(key, column), digest]);
+  })));
 }
 
 /**
@@ -121,22 +255,39 @@ export function onMappedGenes(column, mapping) {
 }
 
 /**
+ * A computed matrix as the data mapping names it.
+ *
+ * @param {{key: string, modality?: string|null}} element
+ * @returns {{expression: string, modality: string|null}}
+ */
+const matrixNamed = ({ key, modality = null }) => ({ expression: matrixValue({ slot: 'layers', key, modality }), modality });
+
+/** The matrix a computed one is made of, as the data mapping names it; null for one that says none (a stored layer). */
+const matrixMadeOf = element => (element?.about?.value?.of === undefined ? null : matrixValue(element.about.value.of));
+
+/** Whether a data mapping maps `matrix`. */
+const maps = (mapping, matrix) => mapping.expression === matrix.expression && (mapping.modality ?? null) === matrix.modality;
+
+/**
  * The elements `from` presents that `to` does not, by slot, each by the
  * name the page finds it by (`element-slots.js` `presentedRef`): what a mount of
  * `to` after `from` drops. A key another result is under in `to` is
  * replaced, not dropped. A gene-axis column is said with its slot and
- * modality.
+ * modality; a matrix as the data mapping names it, with the one it is made
+ * of (`of`).
  *
  * @param {ComputedValue} from
  * @param {ComputedValue} to
- * @returns {{obs: string[], obsm: string[], obsp: string[], var: Array<{slot: string, key: string, modality: string|null}>}}
+ * @returns {{obs: string[], obsm: string[], obsp: string[], var: Array<{slot: string, key: string, modality: string|null}>,
+ *   layers: Array<{expression: string, modality: string|null, of: string|null}>}}
  */
 export function leavingOf(from, to) {
   const stays = indexOf(to).byKey;
-  const leaving = { obs: [], obsm: [], obsp: [], var: [] };
+  const leaving = { obs: [], obsm: [], obsp: [], var: [], layers: [] };
   for (const [at, { element }] of indexOf(from).byKey) {
     if (stays.has(at)) continue;
     if (isGeneColumnSlot(element.slot)) leaving.var.push({ slot: element.slot, key: element.key, modality: element.modality ?? null });
+    else if (element.slot === 'layers') leaving.layers.push({ ...matrixNamed(element), of: matrixMadeOf(element) });
     else if (Object.hasOwn(leaving, element.slot)) leaving[element.slot].push(presentedRef(element).key);
   }
   return leaving;
@@ -149,15 +300,19 @@ export function leavingOf(from, to) {
  * embedding that leaves is enabled no more, and a dimension it was the
  * default of takes the dataset's default, else the first embedding still
  * enabled of that dimension; the neighbor graph, the latent space and the
- * highly variable genes' column likewise; a vector field drawn on it, or
- * read from it, is bound no more. When no embedding is left at all (a file
- * that stores none, its computed one leaving), none is enabled and no
- * dimension has a default: the views are emptied
- * (`mapping-manager.js` `planRepresentationMoves`).
+ * highly variable genes' column likewise; an expression matrix gives way to
+ * the one it is made of, which has its genes (to the dataset's own where it says none); a vector field drawn on it, or
+ * read from it, is bound no more. A mapping left with no default takes the
+ * embeddings the dataset opens with, else those still enabled. When no
+ * embedding is left at all (a file that stores none, its computed one
+ * leaving), none is enabled and no dimension has a default: the views are
+ * emptied (`mapping-manager.js` `planRepresentationMoves`). One that enabled
+ * none before stays so: showing none is a choice, and nothing of it leaves.
  *
  * @param {object} mapping - The canonical DataMapping shown
  * @param {object} defaults - The mapping the dataset opens with (`candidates.defaults`)
- * @param {{obsm: string[], obsp: string[], var: Array<{slot: string, key: string, modality: string|null}>}} leaving
+ * @param {{obsm: string[], obsp: string[], var: Array<{slot: string, key: string, modality: string|null}>,
+ *   layers: Array<{expression: string, modality: string|null, of: string|null}>}} leaving
  * @returns {object|null}
  */
 export function mappingWithout(mapping, defaults, leaving) {
@@ -181,13 +336,16 @@ export function mappingWithout(mapping, defaults, leaving) {
       slots[slot] = enabled.find(ref => dimensionSlot(ref.columns.length) === slot) ?? null;
     }
   }
-  if (enabled.length === 0 || DIMENSION_SLOTS.every(slot => slots[slot] === null)) {
-    // Nothing of its own to show: the embeddings the dataset opens with.
+  const showsNone = () => DIMENSION_SLOTS.every(slot => slots[slot] === null);
+  if (mapping.embeddings.enabled.length > 0 && showsNone()) {
+    // What it showed leaves, and it has no other: the embeddings the dataset opens with.
     for (const ref of defaults.embeddings.enabled) if (!leaves(ref) && !enabled.some(other => sameRef(other, ref))) enabled.push(ref);
     for (const slot of DIMENSION_SLOTS) {
       const own = defaults.embeddings.defaults[slot];
-      if (slots[slot] === null && own !== null && !leaves(own)) slots[slot] = own;
+      if (own !== null && !leaves(own)) slots[slot] = own;
     }
+    // The dataset has none to open with: those still enabled, each dimension's first.
+    if (showsNone()) for (const slot of DIMENSION_SLOTS) slots[slot] = enabled.find(ref => dimensionSlot(ref.columns.length) === slot) ?? null;
   }
   enabled.sort(compareEmbeddingRefs);
   const ownOr = (shown, own, gone) => (shown === null || !gone.has(shown) ? shown : own !== null && !gone.has(own) ? own : null);
@@ -200,12 +358,15 @@ export function mappingWithout(mapping, defaults, leaving) {
     highlyVariable: ownOr(mapping.highlyVariable, mappedGeneSlot(defaults) === mappedGeneSlot(mapping) && (defaults.modality ?? null) === (mapping.modality ?? null) ? defaults.highlyVariable : null, vars),
     vectorFields: mapping.vectorFields.filter(binding => !obsm.has(binding.key) && enabled.some(ref => sameRef(ref, binding.embedding))),
   };
+  const matrix = leaving.layers.find(layer => maps(mapping, layer));
+  if (matrix !== undefined) next.expression = matrix.of ?? defaults.expression;
   return JSON.stringify(next) === JSON.stringify(mapping) ? null : next;
 }
 
-/** How a result the open file holds is found: its values are here, and no digest of them is asked for (the file's arrays are read as any stored array). */
-const STORED_IN_FILE = Object.freeze({ made: true, reason: null, bytes: null, digests: Object.freeze({}), stored: true });
+/** How a result the open file holds by `code` is found: its values are here, and no digest of them is asked for (the file's arrays are read as any stored array). */
+const storedInFile = code => Object.freeze({ made: true, code, reason: null, bytes: null, noRoom: false, againMs: 0, digests: Object.freeze({}), stored: true });
 
+/** @typedef {import('./keys.js').KeyHolder} KeyHolder */
 /** @typedef {import('./computed-value.js').ComputedValue} ComputedValue */
 /** @typedef {import('./computed-value.js').MountedResult} MountedResult */
 
@@ -220,7 +381,7 @@ const STORED_IN_FILE = Object.freeze({ made: true, reason: null, bytes: null, di
  */
 export function createComputedData({ state, getAdapter, refreshView = () => {} }) {
   if (state === null || typeof state !== 'object' || typeof getAdapter !== 'function') {
-    throw new TypeError('The computed data needs the page\'s state and the adapter of the dataset shown.');
+    throw new ContractError('computed-data-owners', 'The computed data needs the page\'s state and the adapter of the dataset shown.');
   }
   /** The adapter the sets below are of: another one is another dataset, which starts with nothing computed. */
   let adapter = null;
@@ -228,7 +389,7 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
   let value = EMPTY_COMPUTED;
   /** @type {ComputedValue} */
   let mounted = EMPTY_COMPUTED;
-  /** Each mounted result as the reader found it at the last mount (`digests`: of each element's values here, by its key; null while they are not). @type {Map<string, {made: boolean, reason: string|null, bytes: number|null, digests: Readonly<Record<string, string|null>>}>} */
+  /** Each mounted result as the reader found it at the last mount (`digests`: of each element's values here, by its key; null while they are not). @type {Map<string, {made: boolean, code: string|null, reason: string|null, bytes: number|null, noRoom?: boolean, againMs: number, digests: Readonly<Record<string, string|null>>}>} */
   const status = new Map();
   /** What was under each key at the last mount: the result, and the digest of its values when they were here. @type {Map<string, {id: string, digest: string|null}>} */
   let under = new Map();
@@ -236,6 +397,8 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
   let turn = Promise.resolve();
   /** The makes under way, by result. @type {Map<string, Promise<void>>} */
   const making = new Map();
+  /** The results runs under way will land (`expect`), one entry a run. @type {Set<ReadonlyArray<KeyHolder>>} */
+  const expected = new Set();
   /** What the run provides: who makes a result, and what a landed result shows. */
   let provided = { make: null, lands: null, asks: null };
   /** The heavy-work asker of the restore under way, for a result made inside it. */
@@ -249,7 +412,7 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
   // follows it) that fails here changes nothing the person asked for; the next mount tells the reader again.
   state.on?.('field:changed', () => {
     if (getAdapter() === null || JSON.stringify(state.ownFieldKeys()) === (toldOwn ?? '[]')) return;
-    mountTo(null).then(applied => (applied === null ? null : follow(applied))).catch(() => {});
+    shownAsOneChange(async () => follow(await mountTo(null))).catch(() => {});
   });
 
   // An obs column read over every cell of the file, past the open cells (a cell no computed column covers holds
@@ -257,30 +420,32 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
   state.provideFileObsValues?.(async (key, signal) => {
     const at = getAdapter();
     const n = state.cellIdentity?.nOriginal ?? null;
-    if (at === null || n === null) throw new Error('No dataset is open to read an obs column of.');
-    const { port1, port2 } = new MessageChannel();
-    const reading = readHandoff({ type: 'f64', length: n, row: 1, port: port2 }, signal);
-    await at.fillObsValues(key, { scope: null, as: 'values', target: { type: 'f64', length: n, row: 1, port: port1 }, signal });
-    return reading;
+    if (at === null || n === null) throw Object.assign(new Error('No dataset is open to read an obs column of.'), { code: 'computed-no-dataset' });
+    return (await obsColumnAt(at, key, { scope: null, n, as: 'values', type: 'f64', signal })).values;
   });
 
-  /** What the open file holds of results by their id, as its own record says (`uns['cellucid']['computed']`), an adapter each. @type {WeakMap<object, Map<string, Set<string>>>} */
+  /** What the open file holds of results by their values' name (`valuesName`), as its own record says (`uns['cellucid']['computed']`), an adapter each. @type {WeakMap<object, Map<string, Set<string>>>} */
   const storedBy = new WeakMap();
   /**
    * The results the open file holds, each with the keys it holds of it: a
    * copy of the dataset saved with its computed results, opened. A state
-   * that names one of them finds it in the file: those elements are the
+   * that names one of them, by its id and the code behind its values, finds
+   * it in the file: those elements are the
    * file's own arrays, read as any stored array, and are not mounted (the
-   * reader presents one array under a key, and the file's is there).
+   * reader presents one array under a key, and the file's is there). Values
+   * of another code are not the ones the state names: the reader presents
+   * the state's in their place.
    */
   function storedIn(at) {
     let stored = storedBy.get(at);
     if (stored === undefined) {
-      stored = new Map(at.getFileMetadata().computed.map(({ id, keys }) => [id, new Set(keys)]));
+      stored = new Map(at.getFileMetadata().computed.map(({ id, code, keys }) => [valuesName(id, code), new Set(keys)]));
       storedBy.set(at, stored);
     }
     return stored;
   }
+  /** What the file `at` holds of the values of `result`: their keys (`storedIn`), or undefined. */
+  const heldInFile = (stored, result) => stored.get(valuesName(result.id, result.code));
   /** The values `presented` answered, by the value asked of. @type {WeakMap<object, {stored: Map<string, Set<string>>, value: ComputedValue}>} */
   const presentedOf = new WeakMap();
   /**
@@ -296,11 +461,11 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
   /** `presented`, of the adapter `at` (null: no dataset, nothing held). */
   function presentedBy(at, target) {
     const stored = at === null ? null : storedIn(at);
-    if (stored === null || stored.size === 0 || !target.results.some(result => stored.has(result.id))) return target;
+    if (stored === null || stored.size === 0 || !target.results.some(result => heldInFile(stored, result) !== undefined)) return target;
     const known = presentedOf.get(target);
     if (known !== undefined && known.stored === stored) return known.value;
     const results = target.results.flatMap(result => {
-      const held = stored.get(result.id);
+      const held = heldInFile(stored, result);
       const rest = held === undefined ? result.elements : result.elements.filter(element => !held.has(elementKey(element)));
       if (rest.length === result.elements.length) return [result];
       return rest.length === 0 ? [] : [Object.freeze({ ...result, elements: Object.freeze(rest) })];
@@ -331,6 +496,7 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
     if (!sameReader) {
       value = EMPTY_COMPUTED;
       making.clear();
+      expected.clear();
       heavyNow = null;
       toldOwn = null;
     }
@@ -346,7 +512,7 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
 
   function requireAdapter() {
     const now = current();
-    if (now === null) throw new RangeError('Computed data belongs to a dataset, and none is open.');
+    if (now === null) throw Object.assign(new RangeError('Computed data belongs to a dataset, and none is open.'), { code: 'computed-no-dataset' });
     return now;
   }
 
@@ -362,7 +528,7 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
     try {
       layout = state.getViewLayoutKey(state.getActiveViewId());
     } catch (error) {
-      if (error instanceof RangeError) return false;
+      if (error?.code === 'layout-state-unpublished') return false;
       throw error;
     }
     if (layout === null) return false;
@@ -383,18 +549,20 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
     const elementOf = new Map(list.fields.filter(field => field.obsm !== null).map(field => [field.key, field.obsm.key]));
     // The reader says a key is replaced whenever what reads it changed, also when the result under it was made
     // (it stood in, now its values are here). To the page that is the same array: it is another one only when
-    // another result is under the key, or the same result holds other values than were presented or than the
-    // state names (made again by other code). So a read that had the result made goes on as it started.
+    // another result is under the key, or the same result holds other values than the last that were here, which
+    // the page may have read. So a read that had the result made goes on as it started, also when other values
+    // were made than the state names (by other code): the page has read none of those.
     // Each element by the name the page finds it by (a modality's per-cell one as the cells are shown it).
-    const now = new Map(snapshot.results.flatMap(result => result.elements.map(element => [pageKey(element), { id: result.id, digest: element.digest ?? null }])));
-    const named = indexOf(mounted).byKey;
+    const now = new Map(snapshot.results.flatMap(result => result.elements.map(element => {
+      const key = pageKey(element);
+      const was = under.get(key);
+      return [key, { id: result.id, digest: element.digest ?? (was?.id === result.id ? was.digest : null) }];
+    })));
     const another = ref => {
       const key = pageKey(ref);
       const was = under.get(key);
       const is = now.get(key);
-      if (was === undefined || is === undefined || was.id !== is.id) return true;
-      if (is.digest === null) return false;
-      return was.digest !== null ? was.digest !== is.digest : is.digest !== (named.get(key)?.element.digest ?? is.digest);
+      return was === undefined || is === undefined || was.id !== is.id || (was.digest !== null && was.digest !== is.digest);
     };
     const changed = {
       ...said,
@@ -408,16 +576,24 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
         change,
         snapshot[change].filter(ref => isGeneColumnSlot(ref.slot) && (change !== 'replaced' || another(ref))),
       ])),
+      // The matrices that joined, left or are another one, as the data mapping names each.
+      matrices: Object.fromEntries(['added', 'removed', 'replaced'].map(change => [
+        change,
+        snapshot[change].filter(ref => ref.slot === 'layers' && (change !== 'replaced' || another(ref))).map(matrixNamed),
+      ])),
     };
     under = now;
     const candidates = at.getMappingCandidates();
     // What a computation made, as against what the file stores: the elements the reader presents.
     // Each by the key the page lists it under (`presentedRef`: a modality's own as the cells are shown it).
     const shown = presented(mounted);
-    const made = slot => shown.results.flatMap(result => result.elements.filter(element => element.slot === slot).map(element => presentedRef(element).key));
-    // An obs column is never a library size (`libraryTotalCandidates`).
-    state.adoptComputedArrays({ obs: made('obs'), obsm: made('obsm'), obsp: made('obsp') });
+    const madeOf = is => shown.results.flatMap(result => result.elements.filter(is).map(element => presentedRef(element).key));
+    const made = slot => madeOf(element => element.slot === slot);
+    // An obs column is a library size of no matrix but one made with it (`libraryTotalCandidates`).
+    state.adoptComputedArrays({ obs: made('obs'), obsm: made('obsm'), obsp: made('obsp'), vectors: madeOf(element => element.structure === 'obsm.vectors'), axes: mapAxesOf(shown) });
     state.adoptComputedTotals?.(computedTotalsOf(shown));
+    state.computedMatricesChanged?.([...changed.matrices.removed, ...changed.matrices.replaced]);
+    state.adoptPredictions?.(predictionsOf(shown));
     state.adoptMappingCandidates(candidates);
     const layouts = state.getDimensionManager().rebind({
       provider: createMappingLayoutProvider(candidates),
@@ -428,6 +604,7 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
       dropped: changed.obsm.removed,
       replaced: changed.obsm.replaced,
     });
+    state.dropLayoutCentroids(layouts.reread);
     const latent = state.getDataMapping()?.latent ?? null;
     const latentIndex = latent === null ? -1 : obsmIndexOf(candidates, latent);
     // A column of a computed obsm element is a computed field too, in its element's place among what was mounted.
@@ -437,6 +614,7 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
       if (!columnsOf.has(field.obsm.key)) columnsOf.set(field.obsm.key, []);
       columnsOf.get(field.obsm.key).push(field.key);
     }
+    state.adoptSignedColumns?.(signedColumnsOf(state, shown, columnsOf));
     const madeFields = shown.results.flatMap(result => result.elements.flatMap(element => {
       const key = presentedRef(element).key;
       if (element.slot === 'obs') return [key];
@@ -448,10 +626,15 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
       computed: madeFields,
       outlierPathFor: fieldIndex => (latentIndex < 0 ? null : mappingLatentOutlierPath(latentIndex, fieldIndex)),
     });
+    // One the open file holds is not presented: its values are the ones the state names.
+    adoptNumberedGroups(state, numberedGroupsOf(mounted, element => {
+      const here = under.get(pageKey(element));
+      return here === undefined ? element.digest || null : here.digest;
+    }));
     status.clear();
     for (const result of snapshot.results) {
       status.set(result.id, Object.freeze({
-        made: result.made, reason: result.reason ?? null, bytes: result.bytes ?? null,
+        made: result.made, code: result.code, reason: result.reason ?? null, bytes: result.bytes ?? null, noRoom: result.noRoom === true, againMs: result.againMs,
         digests: Object.freeze(Object.fromEntries(result.elements.map(element => [elementKey(element), element.digest ?? null]))),
       }));
     }
@@ -485,7 +668,9 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
    * What the views and the mapping show of arrays a mount changed, read
    * again: a view that shows an embedding another array is under now, the
    * mapped graph and vector fields where their arrays are listed now, the
-   * outlier quantiles of a latent space that was replaced, the highly
+   * outlier quantiles of a latent space that was replaced, the genes of a
+   * computed matrix that was, or whose place another one leaving moved, the
+   * features beside them likewise, the highly
    * variable genes of a gene column another one is under now, and
    * (`recolor`) a view that was colored by a column another one is under
    * now.
@@ -494,9 +679,9 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
    * (a restore whose views move it elsewhere reads nothing for it).
    *
    * @param {{changed: any, layouts: {reread: string[]}, fields: {replaced: string[], uncolored: Array<{viewId: string, key: string}>}}|null} applied
-   * @param {{signal?: AbortSignal|null, recolor?: boolean, shows?: (viewId: string, ref: {key: string, columns: number[]}) => boolean}} [options]
+   * @param {{signal?: AbortSignal|null, heavy?: Function|null, recolor?: boolean, shows?: (viewId: string, ref: {key: string, columns: number[]}) => boolean}} [options]
    */
-  async function follow(applied, { signal = null, recolor = true, shows = () => true } = {}) {
+  async function follow(applied, { signal = null, heavy = null, recolor = true, shows = () => true } = {}) {
     if (applied === null) return;
     const { changed, layouts, fields } = applied;
     const mapping = state.getDataMapping();
@@ -506,7 +691,10 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
       knn: mapping.knn !== null && (changed.obsp.removed.length > 0 || changed.obsp.replaced.includes(mapping.knn)),
       vectorFields: changed.obsm.removed.length > 0 || mapping.vectorFields.some(binding => replaced.has(binding.key) || replaced.has(binding.embedding.key)),
       latent: mapping.latent !== null && replaced.has(mapping.latent),
+      expression: changed.matrices.replaced.some(matrix => maps(mapping, matrix))
+        || (changed.matrices.removed.length > 0 && mounted.results.some(result => result.elements.some(element => element.slot === 'layers' && maps(mapping, matrixNamed(element))))),
     });
+    await state.rebindFeatures(changed.matrices, { heavy });
     // The highly variable genes the mapping names were read from the column another one is under now.
     const genes = mapping.highlyVariable;
     if (genes !== null && changed.genes.replaced.some(column => column.key === genes && onMappedGenes(column, mapping))) state.highlyVariableGenesChanged();
@@ -526,7 +714,7 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
       for (const { viewId, key } of [...again].sort((a, b) => Number(a.viewId === focused) - Number(b.viewId === focused))) {
         if (!state.viewContexts.has(viewId)) continue;
         if (state.getActiveViewId() !== viewId) state.setActiveView(viewId);
-        const index = state.getFields().findIndex(field => (field._originalKey || field.key) === key && field._isUserDefined !== true);
+        const index = state.getFields().findIndex(field => (field._originalKey || field.key) === key && field._isUserDefined !== true && field._isDeleted !== true);
         if (index < 0 || state.getActiveField() !== null) continue;
         await state.ensureFieldLoaded(index, { silent: true, signal });
         // Colored by something else while the column was read: that stays.
@@ -538,13 +726,67 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
     }
   }
 
+  /**
+   * `task`, a mount and what follows it in the views, as one change of what
+   * they show: between the two a view draws an array the reader no longer has
+   * under its name.
+   */
+  async function shownAsOneChange(task) {
+    const end = beginViewsChange();
+    try {
+      return await task();
+    } finally {
+      end();
+    }
+  }
+
+  /** `results` as the columns `keys` are about to show other groups, or to go: one that read their clusters keeps the names those have (`own-groups.js` `keptNames`). */
+  function naming(results, keys) {
+    const columns = new Set(keys);
+    return columns.size === 0 ? results : results.map(result => keptNames(state, result, columns));
+  }
+
+  /** `of` with its results so named. */
+  function leaving(of, keys) {
+    const results = naming(of.results, keys);
+    return results.every((result, at) => result === of.results[at]) ? of : Object.freeze({ results: Object.freeze(results), inputs: of.inputs });
+  }
+
   /** Move the data mapping (and with it the views) off the arrays that leave. */
   async function withdraw(leaving, { signal = null, heavy = null, origin }) {
     const mapping = state.getDataMapping();
     const candidates = state.getMappingCandidates();
     if (mapping === null || candidates === null) return;
     const next = mappingWithout(mapping, candidates.defaults, leaving);
-    if (next !== null) await state.applyDataMapping(next, { origin, heavy, signal });
+    // The values the proteins are shown in may be the ones of a matrix that leaves.
+    const expression = leaving.layers.length === 0 ? undefined : state.valuesWithout(leaving.layers);
+    if (next !== null) await state.applyDataMapping(next, { origin, heavy, expression, signal });
+    // A mapping that keeps its genes takes no values with it.
+    if (expression !== undefined) await state.setExpressionTransform(expression, { origin: 'session', heavy, signal });
+  }
+
+  /**
+   * The state's set is `next` from now on, and the reader presents it
+   * alone: what names an array that leaves is moved off it, then one mount,
+   * then the page follows it. The mount failed, the set is as it was.
+   *
+   * @param {ComputedValue} next
+   * @param {{signal?: AbortSignal|null, heavy?: Function|null, origin: string}} options
+   */
+  async function present(next, { signal = null, heavy = null, origin }) {
+    const before = value;
+    await withdraw(leavingOf(presented(mounted), presented(next)), { signal, heavy, origin });
+    value = next;
+    await shownAsOneChange(async () => {
+      let applied;
+      try {
+        applied = await mountTo(next, { signal });
+      } catch (error) {
+        value = before;
+        throw error;
+      }
+      await follow(applied, { signal, heavy });
+    });
   }
 
   /**
@@ -574,6 +816,11 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
             method: known.method,
             recipe: known.recipe,
             asked: mountedResult?.asked ?? null,
+            // What the state names of its values, and the code that made them: a making that gives others says so.
+            elements: mountedResult?.elements ?? [],
+            code: mountedResult?.code ?? '',
+            // The numbered clusters it read, which it is made again with or not at all.
+            clusters: mountedResult?.clusters ?? {},
             // The recipes of every result it may need first: the mounted ones, and those mounted no more.
             recipeOf: other => indexOf(mounted).byId.get(other)?.recipe ?? mounted.inputs[other]?.recipe ?? value.inputs[other]?.recipe ?? null,
           }, { heavy: heavy ?? heavyNow, confirmLink, confirmWhole });
@@ -595,6 +842,32 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
       current();
       return value;
     },
+    /**
+     * Every computed result that holds keys: those of the state's set, then
+     * those runs under way will land. What a run's name is decided against
+     * (`keys.js` `takenKeys`), and an array pushed.
+     *
+     * @returns {ReadonlyArray<KeyHolder>}
+     */
+    holders() {
+      current();
+      return [...value.results, ...[...expected].flat()];
+    },
+    /**
+     * A run planned these results and will land them: their keys are held
+     * until what this returns is called (the run landed or ended), so a run
+     * planned meanwhile, waiting in the queue behind it, is named beside
+     * them.
+     *
+     * @param {ReadonlyArray<KeyHolder>} results
+     * @returns {() => void}
+     */
+    expect(results) {
+      current();
+      const held = [...results];
+      expected.add(held);
+      return () => { expected.delete(held); };
+    },
     /** What the reader presents now (the state's set, and during a move what the state it left named). */
     mounted() {
       current();
@@ -602,7 +875,11 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
     },
     /**
      * Each mounted result as the reader found it at the last mount:
-     * `{made, reason, bytes, digests}` (`reason`: `never`, `evicted`,
+     * `{made, code, reason, bytes, noRoom, againMs, digests}` (`noRoom`: held for
+     * the visit only, the browser having no room to keep it; `againMs`: what
+     * making it again takes once this opening ends, 0 where it lasts; `code`: the code behind the
+     * values here, `data/kept/result-code.js`, which may be another than
+     * the state names, null for one that is not made; `reason`: `never`, `evicted`,
      * `other-code`, `damaged`, or null for one that is made; `digests`:
      * of each element's values as they are here, by its key), or null for
      * a result that is not mounted. A result the open file holds whole
@@ -614,7 +891,60 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
       const found = status.get(id);
       if (found !== undefined) return found;
       // A result the file holds whole is not mounted: its values are the file's, here as long as the file is.
-      return at !== null && storedIn(at).has(id) && indexOf(mounted).byId.has(id) ? STORED_IN_FILE : null;
+      const result = at === null ? undefined : indexOf(mounted).byId.get(id);
+      return result !== undefined && heldInFile(storedIn(at), result) !== undefined ? storedInFile(result.code) : null;
+    },
+    /** How long the results shown that go with this opening take to make again. */
+    againMs() {
+      current();
+      return value.results.reduce((sum, { id }) => sum + (status.get(id)?.againMs ?? 0), 0);
+    },
+    /** The code behind the element `ref` (as the page names it; a matrix's `key` null) of the open file, as it is read now (`computed-value.js` `codeOfStored`). */
+    codeInFile(ref) {
+      const at = current();
+      return at === null ? '' : codeOfStored(at, ref);
+    },
+    /** The mark of the open file's reading while parts of it are missing (`data/anndata/missing-parts.js`); null while none is known to be. */
+    partsMissing: () => current()?.missingParts?.()?.mark ?? null,
+    /**
+     * What groups a mounted result by its input `role`, a field of the person's own, as the page has it now
+     * (`own-groups.js`): the field, its codes at the result's cells and its categories' names, now and at the run; null
+     * where nothing shown says the same of those cells, or no dataset is shown.
+     *
+     * @param {import('./computed-value.js').MountedResult} result
+     * @param {string} role
+     * @param {{signal?: AbortSignal|null}} [options]
+     * @returns {Promise<import('./own-groups.js').OwnGroups|null>}
+     */
+    async ownGroups(result, role, { signal = null } = {}) {
+      const reader = getAdapter();
+      return reader === null ? null : ownGroupsNow({ state, adapter: reader }, result, role, signal);
+    },
+    /**
+     * What the categories a mounted result read by its input `role` (`ran`, at its run) are called on the page now
+     * (`own-groups.js` `categoriesNow`), by the same codes.
+     *
+     * @param {import('./computed-value.js').MountedResult} result
+     * @param {string} role
+     * @param {ReadonlyArray<string>} ran
+     * @param {{signal?: AbortSignal|null}} [options]
+     * @returns {Promise<ReadonlyArray<string>>}
+     */
+    async categoriesNow(result, role, ran, { signal = null } = {}) {
+      const reader = getAdapter();
+      return reader === null ? ran : categoriesNow({ state, adapter: reader }, result, role, ran, signal);
+    },
+    /**
+     * The same categories with the color the view draws each in (`own-groups.js` `categoryKeyNow`).
+     *
+     * @param {import('./computed-value.js').MountedResult} result
+     * @param {string} role
+     * @param {ReadonlyArray<string>} ran
+     * @param {{signal?: AbortSignal|null}} [options]
+     * @returns {Promise<Array<{name: string, color: string}>>}
+     */
+    async categoryKeyNow(result, role, ran, { signal = null } = {}) {
+      return categoryKeyNow({ state, adapter: getAdapter() }, result, role, ran, signal);
     },
     /** Be told after every mount. */
     subscribe(listener) {
@@ -629,8 +959,12 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
      * queue's). `lands(result, {show, signal, heavy, replaced, shownBefore})`
      * shows a landed result as its structures say (`shownBefore`: by the
      * key of each obs column it replaced, the colors each view showed its
-     * categories in), and answers `{notes, shown}`: why an element asked to
-     * be shown is not, and whether it was shown as asked.
+     * categories in), and answers `{notes, shown, nextReads, column, offers?}`: why an
+     * element asked to be shown is not, whether it was shown as asked, what the
+     * next steps read now where the result takes the mapped one's place (a
+     * correction for batches, a graph of two modalities), which column of
+     * a table the view is colored by now, and how to see values it holds that
+     * nothing shows yet.
      * `asks(missing)`: what a making a read asks for (`{id, slot, key}`)
      * asks before it opens a link and before a whole download
      * (`{confirmLink, confirmWhole}`, `make`'s), each under the signal the
@@ -640,7 +974,7 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
      * @param {{make?: Function|null, lands?: Function|null, asks?: Function|null}} run
      */
     provide({ make: maker = null, lands = null, asks = null }) {
-      for (const each of [maker, lands, asks]) if (each !== null && typeof each !== 'function') throw new TypeError('What the run provides is a function, or null.');
+      for (const each of [maker, lands, asks]) if (each !== null && typeof each !== 'function') throw new ContractError('computed-provides', 'What the run provides is a function, or null.');
       provided = { make: maker, lands, asks };
     },
     /**
@@ -667,10 +1001,17 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
     },
     follow,
     /**
-     * The move is over: the reader presents the state's set alone (a second
-     * mount, when it presents more). What still names an array that leaves
-     * is moved off it first.
+     * The dataset shown was read again and what was made is not given back
+     * by its domains (a saved state opened, which puts back only what
+     * differs from what is shown): its fields, layouts and mapping are listed
+     * anew and say nothing of what a computation made. What the reader still
+     * presents is mounted again, so the page is told as after any mount.
      */
+    async readAgain({ signal = null } = {}) {
+      if (current() === null || mounted.results.length === 0) return;
+      await shownAsOneChange(async () => follow(await mountTo(null, { signal }), { signal }));
+    },
+    /** The move is over: the reader presents the state's set alone (`present`: a second mount, when it presents more). */
     async settle({ signal = null } = {}) {
       if (current() === null) return;
       heavyNow = null;
@@ -678,13 +1019,16 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
         mounted = value;
         return;
       }
-      await withdraw(leavingOf(presented(mounted), presented(value)), { signal, origin: 'session' });
-      await follow(await mountTo(value, { signal }), { signal });
+      await present(value, { signal, origin: 'session' });
     },
     /**
-     * Finished results join the state's set and are mounted, once; a result
-     * under one of their keys gives the key up. Callable from the handler of
-     * any action that touches `computed`. Never computes: a result is
+     * Finished results join the state's set and are mounted, once; an
+     * earlier result of the same method under one of their keys leaves
+     * whole, and what named it moves off it (`present`). One of another
+     * method, or one a run was asked to keep, stays: a key such a result
+     * came back to since the landing one's name was decided (a history
+     * move, while it was computed) refuses the landing. Callable from the
+     * handler of any action that touches `computed`. Never computes: a result is
      * mounted as the reader finds it (made, or not made yet). Several land
      * together where one step made them (a ladder's rungs), in order, each
      * under its own keys (they were decided apart); one of them is shown
@@ -698,39 +1042,43 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
      *
      * @param {{results: ReadonlyArray<MountedResult>}} prepared
      * @param {{show?: boolean, showResult?: string|null, signal?: AbortSignal|null, heavy?: Function|null}} [options]
-     * @returns {Promise<{results: Array<{result: string, replaced: string[]}>, notes: string[], shown: boolean}>} Each
-     *   result with the keys it took from another, why an element asked to be shown is not, and whether it is shown
+     * @returns {Promise<{results: Array<{result: string, replaced: string[]}>, notes: string[], shown: boolean, nextReads: string|null, column: {label: string, of: number}|null, offers?: string}>} Each
+     *   result with the keys it took from another, why an element asked to be shown is not, whether it is shown,
+     *   what the next steps read now where one of them is a correction, and which column of a table colors the view now
+     *   (`landing.js` `lands`)
      */
     async land(prepared, { show = false, showResult = null, signal = null, heavy = null } = {}) {
       requireAdapter();
       const results = prepared?.results;
       if (!Array.isArray(results) || results.length === 0
         || results.some(result => typeof result?.id !== 'string' || !Array.isArray(result.elements) || result.elements.length === 0)) {
-        throw new TypeError('Results land each with its id and the elements it presents.');
+        throw new ContractError('computed-results-landing', 'Results land each with its id and the elements it presents.');
       }
       const shows = showResult ?? results[0].id;
-      if (!results.some(result => result.id === shows)) throw new TypeError(`The result shown, ${shows}, is none of those that land.`);
+      if (!results.some(result => result.id === shows)) throw new ContractError('computed-shown-not-landing', `The result shown, ${shows}, is none of those that land.`);
       const before = value;
       const held = indexOf(before).byKey;
       const landing = new Set(results.map(result => result.id));
       // A key another result holds (not one of these) is taken; a result landing again where it is takes none.
       const replacedBy = results.map(result => result.elements.map(pageKey).filter(at => held.has(at) && !landing.has(held.get(at).result.id)));
       const replaced = new Set(replacedBy.flat());
+      for (const [at, result] of results.entries()) {
+        const stays = replacedBy[at].map(key => held.get(key)).find(({ result: other }) => !givesWay(other.method, { method: result.method, keep: result.asked?.params?.if_exists === 'keep' }));
+        if (stays === undefined) continue;
+        const { slot, key } = presentedRef(stays.element);
+        throw new ActionRefused(`${slot}['${key}'] is of ${resultMethodOf(stays.result.method).title} again, which came back while this was computed, and stays: nothing was added. Run it again: its result takes the next free name.`, { code: 'compute-key-taken' });
+      }
       // The colors each view shows the categories of an obs column it replaces in, read while that column is listed: a
       // labeling that carries them may be refining the very column it replaces (`carried-colors.js`).
       const shownBefore = new Map(results.flatMap(result => result.elements).filter(element => element.slot === 'obs' && replaced.has(pageKey(element)))
-        .map(element => presentedRef(element).key).map(key => [key, shownCategoryColors(state, key)]));
-      value = results.reduce((into, result) => withResult(into, result), before);
-      let applied;
-      try {
-        applied = await mountTo(value, { signal });
-      } catch (error) {
-        value = before;
-        throw error;
-      }
-      await follow(applied, { signal });
+        .map(element => presentedRef(element).key).map(key => [key, shownCategoryColors(state, { key })]));
+      const columns = results.flatMap(result => result.elements.filter(({ slot }) => slot === 'obs').map(pageKey).filter(key => held.get(key)?.result.id !== result.id));
+      await present(naming(results, columns).reduce((into, result) => withResult(into, result), leaving(before, columns)), { signal, heavy, origin: 'user' });
       const notes = [];
       let shown = false;
+      let nextReads = null;
+      let offers = {};
+      let column = null;
       if (provided.lands !== null) {
         const colored = state.getActiveField();
         try {
@@ -738,7 +1086,9 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
             const asked = show && result.id === shows;
             const said = await provided.lands(indexOf(value).byId.get(result.id), { show: asked, signal, heavy, replaced: replacedBy[at], shownBefore });
             notes.push(...said.notes);
-            if (asked) ({ shown } = said);
+            nextReads = said.nextReads ?? nextReads;
+            if (said.offers !== undefined) offers = { offers: said.offers };
+            if (asked) ({ shown, column } = said);
           }
         } finally {
           if (state.getActiveField() !== colored) refreshView();
@@ -747,12 +1097,14 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
       return {
         results: results.map((result, at) => ({ result: result.id, replaced: replacedBy[at] })),
         notes,
+        nextReads,
+        column,
         shown: shown || results.some(showsEmbeddingOf),
+        ...offers,
       };
     },
     /**
-     * The results `ids` name leave the state's set: the data mapping and
-     * the views move off their arrays, then they are mounted no more.
+     * The results `ids` name leave the state's set and are mounted no more (`present`).
      *
      * @param {Iterable<string>} ids
      * @param {{signal?: AbortSignal|null, heavy?: Function|null}} [options]
@@ -761,16 +1113,11 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
     async remove(ids, { signal = null, heavy = null } = {}) {
       requireAdapter();
       const before = value;
-      const next = withoutResults(before, ids);
-      if (next === before) return { removed: [] };
-      await withdraw(leavingOf(presented(mounted), presented(next)), { signal, heavy, origin: 'user' });
-      value = next;
-      try {
-        await follow(await mountTo(next, { signal }), { signal });
-      } catch (error) {
-        value = before;
-        throw error;
-      }
+      const gone = new Set(ids);
+      const columns = before.results.filter(({ id }) => gone.has(id)).flatMap(({ elements }) => elements.filter(({ slot }) => slot === 'obs').map(pageKey));
+      const next = withoutResults(leaving(before, columns), gone);
+      if (next.results.length === before.results.length) return { removed: [] };
+      await present(next, { signal, heavy, origin: 'user' });
       const stays = indexOf(next).byId;
       return { removed: before.results.map(result => result.id).filter(id => !stays.has(id)) };
     },
@@ -793,9 +1140,11 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
      */
     async fileChanged(snapshot, { signal = null } = {}) {
       requireAdapter();
-      const leaving = { obs: [], obsm: [], obsp: [], var: [] };
+      const leaving = { obs: [], obsm: [], obsp: [], var: [], layers: [] };
+      const { byKey } = indexOf(mounted);
       for (const ref of snapshot.removed) {
         if (isGeneColumnSlot(ref.slot)) leaving.var.push({ slot: ref.slot, key: ref.key, modality: ref.modality ?? null });
+        else if (ref.slot === 'layers') leaving.layers.push({ ...matrixNamed(ref), of: matrixMadeOf(byKey.get(pageKey(ref))?.element) });
         else if (Object.hasOwn(leaving, ref.slot)) leaving[ref.slot].push(ref.key);
       }
       await withdraw(leaving, { signal, origin: 'user' });
@@ -808,7 +1157,7 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
         return applied;
       });
       turn = run.then(() => {}, () => {});
-      await follow(await run, { signal });
+      await shownAsOneChange(async () => follow(await run, { signal }));
     },
   });
 }

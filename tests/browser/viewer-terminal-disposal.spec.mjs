@@ -8,14 +8,24 @@ const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=viewer-terminal-disposal-ci`;
 
 test.beforeEach(async ({ page }) => {
+  // What each size observer of the page watches: the viewer's are those that watch its canvas.
+  await page.addInitScript(() => {
+    const watched = new WeakMap();
+    const { observe } = ResizeObserver.prototype;
+    ResizeObserver.prototype.observe = function (target, ...options) {
+      watched.set(this, (watched.get(this) ?? new Set()).add(target));
+      return Reflect.apply(observe, this, [target, ...options]);
+    };
+    globalThis.__watchesOf = observer => watched.get(observer) ?? new Set();
+  });
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
   );
   // The opening is over before its owners are torn down. The fence's audit
-  // counts every animation frame the page asks for, whoever asks, and work
-  // the opening still has under way is not the viewer's.
+  // counts every draw and GL allocation the page makes, whoever makes it, and
+  // work the opening still has under way is not the viewer's.
   await waitForPageAtRest(page);
   await page.evaluate(async () => {
     const ui = window._cellucidUi;
@@ -95,7 +105,7 @@ test('real WebGL loss fences every owner with no GL work while the context is aw
     const originalResizeDisconnect = resizePrototype.disconnect;
     let resizeDisconnectCalls = 0;
     resizePrototype.disconnect = function (...args) {
-      resizeDisconnectCalls += 1;
+      if (globalThis.__watchesOf(this).has(canvas)) resizeDisconnectCalls += 1;
       return Reflect.apply(originalResizeDisconnect, this, args);
     };
 
@@ -150,10 +160,10 @@ test('real WebGL loss fences every owner with no GL work while the context is aw
     const attempt = (name, operation) => {
       try {
         operation();
-        terminalAttempts[name] = { message: null, name: null };
+        terminalAttempts[name] = { code: null, name: null };
       } catch (error) {
         terminalAttempts[name] = {
-          message: error.message,
+          code: error.code,
           name: error.name,
         };
       }
@@ -305,10 +315,7 @@ test('real WebGL loss fences every owner with no GL work while the context is aw
   for (const [methodName, outcome] of Object.entries(
     proof.terminalAttempts,
   )) {
-    expect(outcome.name, methodName).toBe('ViewerContextLostError');
-    expect(outcome.message, methodName).toMatch(
-      /unavailable after WebGL context loss/,
-    );
+    expect(outcome, methodName).toEqual({ name: 'ViewerContextLostError', code: 'webgl-context-lost' });
   }
   expect(proof.glCallsBeforeDispose).toBe(0);
   expect(proof.disposeError).toBe(null);
@@ -671,11 +678,29 @@ test('viewer disposal fences RAF, attempts all owners, and retries only failures
       };
     }
 
+    // A restart that escaped the fence asks for a frame from the call that
+    // restarted it, or from a frame that call asked for. A program the
+    // disposal let go of while the GPU links it is released from frames the
+    // disposal asked for (`deleteWhenLinked`): that is not a restart.
     const originalRequestAnimationFrame = window.requestAnimationFrame;
-    let postFenceRafRequests = 0;
-    window.requestAnimationFrame = function (...args) {
-      postFenceRafRequests += 1;
-      return Reflect.apply(originalRequestAnimationFrame, window, args);
+    let attemptsRunning = true;
+    let restartFrameRequests = 0;
+    window.requestAnimationFrame = function (callback) {
+      if (!attemptsRunning) {
+        return Reflect.apply(originalRequestAnimationFrame, window, [callback]);
+      }
+      restartFrameRequests += 1;
+      return Reflect.apply(originalRequestAnimationFrame, window, [
+        timestamp => {
+          const outer = attemptsRunning;
+          attemptsRunning = true;
+          try {
+            return callback(timestamp);
+          } finally {
+            attemptsRunning = outer;
+          }
+        },
+      ]);
     };
 
     const labelLayer = document.querySelector('#label-layer');
@@ -698,11 +723,13 @@ test('viewer disposal fences RAF, attempts all owners, and retries only failures
       try {
         operation();
         terminalAttempts[name] = {
+          code: null,
           message: null,
           name: null,
         };
       } catch (error) {
         terminalAttempts[name] = {
+          code: error.code,
           message: error.message,
           name: error.name,
         };
@@ -750,6 +777,7 @@ test('viewer disposal fences RAF, attempts all owners, and retries only failures
     viewer.start();
     viewer.resume();
     viewer.pause();
+    attemptsRunning = false;
     // A restart that escaped the disposal fence could only draw on an
     // animation frame; watch several frames rather than a fixed interval.
     // Use the unaudited scheduler so the watch is not itself a post-fence
@@ -829,7 +857,7 @@ test('viewer disposal fences RAF, attempts all owners, and retries only failures
       lifecycleAfterFirstAttempt,
       lifecycleAfterRetry,
       postFenceAllocations,
-      postFenceRafRequests,
+      restartFrameRequests,
       rejectedAttempts: deletionCounts.get(rejectedProgram),
       rendererRetiredAfterFirstAttempt,
       secondError,
@@ -873,7 +901,7 @@ test('viewer disposal fences RAF, attempts all owners, and retries only failures
   expect(proof.survivingHandlerFenced).toBe(true);
   expect(proof.contextMenuRemovalAttempts).toBe(2);
   expect(proof.postFenceAllocations).toBe(0);
-  expect(proof.postFenceRafRequests).toBe(0);
+  expect(proof.restartFrameRequests).toBe(0);
   expect(proof.labelLayerMutations).toBe(0);
   expect(proof.labelChildrenAfterAttempts).toBe(
     proof.labelChildrenAtFence,
@@ -891,10 +919,10 @@ test('viewer disposal fences RAF, attempts all owners, and retries only failures
   for (const [methodName, outcome] of Object.entries(
     proof.terminalAttempts,
   )) {
-    expect(outcome.name, methodName).toBe('ViewerDisposedError');
-    expect(outcome.message, methodName).toContain(
-      `Viewer method "${methodName}" is unavailable after dispose()`,
-    );
+    // The refusal names the method that was called.
+    expect(outcome, methodName).toEqual({
+      name: 'ViewerDisposedError', code: 'viewer-disposed', message: expect.stringContaining(`"${methodName}"`),
+    });
   }
   expect(proof.staleLassoCount).toBe(0);
   expect(proof.staleTitleCount).toBe(0);

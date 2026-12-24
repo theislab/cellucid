@@ -21,6 +21,7 @@
 
 import { geneSampleOf } from './gene-statistics.js';
 import { formatCountOf } from '../../../utils/format-units.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /**
  * The cells of a dot plot: each cell's group (-1 for none) and each group's
@@ -31,16 +32,16 @@ import { formatCountOf } from '../../../utils/format-units.js';
  */
 export function createGroupSummaryContext(cellGroup, groupCount) {
   if (!(cellGroup instanceof Int16Array) && !(cellGroup instanceof Int32Array)) {
-    throw new TypeError('Group summary cell groups must be an Int16Array or Int32Array');
+    throw new ContractError('group-summary-groups-type', 'Group summary cell groups must be an Int16Array or Int32Array');
   }
   if (!Number.isSafeInteger(groupCount) || groupCount < 1) {
-    throw new RangeError('Group summary needs at least one group');
+    throw Object.assign(new RangeError('Group summary needs at least one group'), { code: 'group-summary-no-group' });
   }
   const sizes = new Uint32Array(groupCount);
   for (let cell = 0; cell < cellGroup.length; cell++) {
     const group = cellGroup[cell];
     if (group < -1 || group >= groupCount) {
-      throw new RangeError(`Group summary cell ${cell} names group ${group} of ${groupCount}`);
+      throw Object.assign(new RangeError(`Group summary cell ${cell} names group ${group} of ${groupCount}`), { code: 'group-summary-group-outside' });
     }
     if (group >= 0) sizes[group] += 1;
   }
@@ -65,9 +66,9 @@ export function createGroupSummaryContext(cellGroup, groupCount) {
  *   over the measured cells.
  */
 export function summarizeGenesByGroup(context, genes, cutoff, bins = 0) {
-  if (!Array.isArray(genes)) throw new TypeError('Group summary genes must be an array');
-  if (!Number.isFinite(cutoff)) throw new TypeError('Group summary cutoff must be finite');
-  if (!Number.isSafeInteger(bins) || bins < 0) throw new RangeError('Group summary bins must be a whole number');
+  if (!Array.isArray(genes)) throw new ContractError('group-summary-genes', 'Group summary genes must be an array');
+  if (!Number.isFinite(cutoff)) throw new ContractError('group-summary-cutoff', 'Group summary cutoff must be finite');
+  if (!Number.isSafeInteger(bins) || bins < 0) throw Object.assign(new RangeError('Group summary bins must be a whole number'), { code: 'group-summary-bins' });
   const { cellGroup, groupCount, sizes } = context;
   const geneCount = genes.length;
   const sum = new Float64Array(geneCount * groupCount);
@@ -83,7 +84,7 @@ export function summarizeGenesByGroup(context, genes, cutoff, bins = 0) {
   for (let gene = 0; gene < geneCount; gene++) {
     const sample = geneSampleOf(genes[gene], 0);
     if (sample.length !== cellGroup.length) {
-      throw new RangeError(`Group summary gene ${gene} has ${formatCountOf(sample.length, 'cell')}, not ${cellGroup.length}`);
+      throw Object.assign(new RangeError(`Group summary gene ${gene} has ${formatCountOf(sample.length, 'cell')}, not ${cellGroup.length}`), { code: 'group-summary-gene-length' });
     }
     const base = gene * groupCount;
     nonZero.fill(0);
@@ -181,7 +182,7 @@ export function groupSummaryValues(summary) {
   const { sum, expressing, sumExpressing, measured, geneCount, groupCount } = summary;
   const total = geneCount * groupCount;
   if (!(measured instanceof Uint32Array) || measured.length !== total) {
-    throw new TypeError('A group summary needs the measured cells of every gene and group');
+    throw new ContractError('group-summary-measured-cells', 'A group summary needs the measured cells of every gene and group');
   }
   const mean = new Float64Array(total);
   const fraction = new Float64Array(total);
@@ -209,7 +210,7 @@ export function groupSummaryValues(summary) {
  */
 export function scaleByGene(values, geneCount, groupCount, scale) {
   if (scale === 'none') return values.slice();
-  if (scale !== 'var' && scale !== 'z') throw new RangeError(`Unknown dot plot scale "${scale}"`);
+  if (scale !== 'var' && scale !== 'z') throw Object.assign(new RangeError(`Unknown dot plot scale "${scale}"`), { code: 'dot-plot-scale' });
   const out = new Float64Array(values.length);
   for (let gene = 0; gene < geneCount; gene++) {
     const base = gene * groupCount;

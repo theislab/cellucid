@@ -26,6 +26,13 @@
  * other end not yet joined to it: a channel just made, a port just
  * transferred) loses that message in some engines.
  *
+ * **An output's NaN.** Every NaN of a float output leaves the engine as the
+ * quiet NaN, the bits the literal `NaN` is stored as (`quietNaNs`), made
+ * where the first member copies each piece it hands out: a NaN's sign and
+ * payload are kept by one engine's copy and dropped by another's
+ * (developer doc 40, the numeric library: a NaN in an output), so only one
+ * NaN gives every engine the same bytes.
+ *
  * **A sender that stops before the end** (`sendArray` stopped by its signal
  * or failing, `openSender`'s `fail`) says so, `{ gone }`: why, on the one
  * wire (`utils/error-wire.js`: its words, a cancellation's kind, its stack).
@@ -58,7 +65,11 @@
  * head, to }`, to whoever passes each on to member `to`. How far the gang
  * got comes as the release (`free`), and which blocks have reached every
  * member as `landed`: the pieces posted and not landed yet are the
- * writer's under way (`inFlightBytes`), counted where it is. Whoever fills
+ * writer's under way (`inFlightBytes`), counted where it is, and never more
+ * than `STREAM_WINDOW` blocks, however many slots are free. A run that keeps
+ * entries of the stream (`../program.js` `keptOf`) says after the first
+ * traversal which blocks it will not name again (`kept`), and its writer
+ * says which block to fill next (`next`). Whoever fills
  * never waits on a shared word, so a thread that serves other reads (the
  * reader worker) keeps serving them.
  *
@@ -76,6 +87,7 @@ import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
 import { ELEMENTS, STREAM_HEAD_LENGTH, filledBlocksOf, rowsCut, rowsHead, streamFormOf, streamHeadOf } from '../program.js';
 import { releasePiece } from './layout.js';
 import { copyRanges, cutShare, shareRects, streamSharesOf } from './share.js';
+import { ContractError } from '../../utils/errors.js';
 
 /** Pieces a receiver lets the sender have under way (a scheduling choice: one being used, one arriving). */
 export const HANDOFF_WINDOW = 2;
@@ -129,7 +141,7 @@ export const senderOf = port => senders.get(port) ?? null;
 /** The typed array constructor of a handoff's elements. */
 export function handoffType(handoff) {
   const element = Object.hasOwn(ELEMENTS, handoff?.type) ? ELEMENTS[handoff.type] : undefined;
-  if (element === undefined) throw new TypeError(`A handed array's type is one of ${Object.keys(ELEMENTS).join(', ')}, not '${String(handoff?.type)}'.`);
+  if (element === undefined) throw new ContractError('handoff-type', `A handed array's type is one of ${Object.keys(ELEMENTS).join(', ')}, not '${String(handoff?.type)}'.`);
   return element.Type;
 }
 
@@ -197,7 +209,7 @@ export function openSender(port, signal = null) {
   };
   const wait = () => {
     throwIfAborted(signal);
-    if (closed) throw new Error('The handed array\'s port was closed before the array was whole.');
+    if (closed) throw Object.assign(new Error('The handed array\'s port was closed before the array was whole.'), { code: 'handoff-port-closed' });
     const next = /** @type {{promise: Promise<void>, resolve: () => void, reject: (reason: unknown) => void}} */ (promiseWithResolvers());
     waiting = next;
     return next.promise;
@@ -217,7 +229,7 @@ export function openSender(port, signal = null) {
     crossing.delete(port);
     port.onmessage = null;
     port.close();
-    settle('reject', new Error('The handed array\'s port was closed before the array was whole.'));
+    settle('reject', Object.assign(new Error('The handed array\'s port was closed before the array was whole.'), { code: 'handoff-port-closed' }));
   };
   return {
     /** Once the receiver has credit for a piece: the piece may then be made, and is sent at once. */
@@ -287,24 +299,69 @@ export function placePiece(target, { offset, values, rows }, row) {
   }
 }
 
+/** The NaN every output carries (module overview): a binding of this module's, which an engine reads as fast as a number. */
+const QUIET_NAN = NaN;
+
+/**
+ * Make every NaN of `values` the quiet NaN (module overview), in place.
+ * Only a float array holds a NaN; any other comes back as it is.
+ *
+ * @template T
+ * @param {T} values - A typed array of this thread's own: an output's copy, never the arena
+ * @returns {T} `values`
+ */
+export function quietNaNs(values) {
+  if (values instanceof Float32Array) quietFloat32(values);
+  else if (values instanceof Float64Array) quietFloat64(values);
+  return values;
+}
+
+/** `quietNaNs` of a `Float32Array`: a loop of one element type, which every engine compiles to one load. @param {Float32Array} values */
+function quietFloat32(values) {
+  for (let i = 0; i < values.length; i++) if (values[i] !== values[i]) values[i] = QUIET_NAN;
+}
+
+/** `quietNaNs` of a `Float64Array`. @param {Float64Array} values */
+function quietFloat64(values) {
+  for (let i = 0; i < values.length; i++) if (values[i] !== values[i]) values[i] = QUIET_NAN;
+}
+
+/**
+ * A piece of an output: its elements `[from, to)` of `view`, copied, every NaN the quiet NaN (module overview).
+ *
+ * @param {any} view - A typed array
+ * @param {number} from
+ * @param {number} to
+ * @returns {any} A typed array of `view`'s type
+ */
+export function outputPiece(view, from, to) {
+  return quietNaNs(view.slice(from, to));
+}
+
+/** A piece of an input: its elements `[from, to)` of `view`, copied as they are. @param {any} view @param {number} from @param {number} to @returns {any} */
+function inputPiece(view, from, to) {
+  return view.slice(from, to);
+}
+
 /**
  * Send `view` over `port`, whole: pieces of whole rows in ascending offset,
- * each a copy in a buffer of its own, none before the receiver has credit
- * for it.
+ * each a copy in a buffer of its own (`piece`), none before the receiver has
+ * credit for it.
  *
  * @param {MessagePort} port
  * @param {ArrayBufferView & {length: number, slice: (from: number, to: number) => any}} view
- * @param {{row?: number, signal?: AbortSignal|null, sender?: ReturnType<typeof openSender>}} [options] - `sender`: the
- *   port's, where whoever asks for the send may have to say it ends before the array is whole (`fail`)
+ * @param {{row?: number, signal?: AbortSignal|null, sender?: ReturnType<typeof openSender>, piece?: (view: any, from: number, to: number) => any}} [options]
+ *   `sender`: the port's, where whoever asks for the send may have to say it ends before the array is whole (`fail`);
+ *   `piece`: how a piece is copied, an input's as it is, an output's by `outputPiece`
  * @returns {Promise<void>} Once the receiver has said it has the array whole; the port is then closed
  */
-export async function sendArray(port, view, { row = 1, signal = null, sender = openSender(port, signal) } = {}) {
+export async function sendArray(port, view, { row = 1, signal = null, sender = openSender(port, signal), piece = inputPiece } = {}) {
   try {
     const step = pieceLength(view.constructor, row);
     for (let offset = 0; offset < view.length; offset += step) {
       // The piece is made once it can go: none waits for credit, held by nobody's count.
       await sender.ready();
-      await sender.send(offset, view.slice(offset, Math.min(view.length, offset + step)));
+      await sender.send(offset, piece(view, offset, Math.min(view.length, offset + step)));
     }
     await sender.end(view.length);
   } catch (error) {
@@ -389,7 +446,7 @@ export function receiveArray(port, onPiece, signal = null) {
  */
 export async function fillHandoff(target, view, signal = null) {
   if (!(view instanceof handoffType(target)) || view.length > target.length) {
-    throw new TypeError(`An array handed over is a ${handoffType(target).name} of at most ${formatCountOf(target.length, 'element')}.`);
+    throw new ContractError('handoff-target', `An array handed over is a ${handoffType(target).name} of at most ${formatCountOf(target.length, 'element')}.`);
   }
   await sendArray(target.port, view, { row: target.row, signal });
 }
@@ -423,6 +480,25 @@ export async function readHandoff(handoff, signal = null) {
 export const PASSED_PIECE_BYTES = 2 ** 20;
 
 /**
+ * The shortest piece of its writes a member sends round the gang itself
+ * (`member.js` `Mesh`): a shorter one goes to the first member, which sends
+ * it down the gang with the others'. A piece that goes round costs the page
+ * as many messages as there are other members whatever its size, so only one
+ * long enough is worth them.
+ */
+export const ROUND_PIECE_BYTES = PASSED_PIECE_BYTES / 2;
+
+/**
+ * The bytes of a call's pieces the first member of a gang on handed-over
+ * buffers copies to send them to several members at once (`member.js` `Mesh`
+ * `sendDown`), together at most: a scheduling choice. A copy more is a
+ * member that does not wait for the one before it; past this many the
+ * copying holds the first member up longer than the waits it saves. A plan
+ * counts them (`chain.js` `meshBytesOf`).
+ */
+export const COPIED_DOWN_BYTES = 2 ** 23;
+
+/**
  * Pieces of inputs a member has on their way to other members at once, on
  * handed-over buffers (`member.js` `Intake`): it sends the next once the
  * member a piece ends at says it has it, so what the gang holds of them is
@@ -430,6 +506,19 @@ export const PASSED_PIECE_BYTES = 2 ** 20;
  * choice: one being copied, the rest on their way).
  */
 export const PASSED_WINDOW = 4;
+
+/**
+ * Blocks of a stream on their way to the gang at once, at most: posted, and
+ * not in the slot of every member they go to. It is what the slots of a
+ * stream read block after block hold (`inline.js` `STREAM_SLOTS`), so one
+ * held resident is posted as that one is. Every slot of a resident stream is
+ * free from the start: with no bound a whole traversal could wait in the
+ * members' messages beside the slots it goes into, and a plan would have to
+ * count it twice (`chain.js` `postedBytes`). A block that has landed makes
+ * way for the next whether or not the gang has read it, so the gang never
+ * waits for a block this holds back.
+ */
+export const STREAM_WINDOW = 2;
 
 /**
  * Blocks whoever fills a stream from a file reads at once, each into a
@@ -449,12 +538,14 @@ export const READ_AHEAD = 2;
  * @property {number} blocks - Blocks whoever fills it writes: every block the run may name (its traversals times the
  *   blocks of one), or the first traversal's of a resident stream, which later traversals read again
  *   (`../program.js` `filledBlocksOf`)
+ * @property {number} keeps - The blocks of a traversal, where the run says as the first ends how many of them it keeps
+ *   and names in no later one (`../program.js` `keptOf`); 0 where it keeps none, or fills no later one
  * @property {string} head - The name of the head part
  * @property {Readonly<Record<string, {type: string, length: number}>>} parts - One slot's parts, the head among them
  * @property {number} to - The members a block is delivered to: the first alone on shared memory, every one handed over
  * @property {import('./share.js').StreamShares|null} shares - Handed over: what each member is delivered of each block
- * @property {{head: string, ptr: string, minor: string, entries: string[]}|null} form - The block's sparse form, where
- *   it is delivered by share (`../program.js` `streamFormOf`)
+ * @property {{head: string, ptr: string|null, minor: string|null, rows: string|null, entries: string[]}|null} form - The
+ *   block's form, where it is delivered by share (`../program.js` `streamFormOf`)
  */
 
 /**
@@ -462,7 +553,7 @@ export const READ_AHEAD = 2;
  * stream's slot as a typed array of its type (no longer than the slot's
  * part), the head `[first major, end major, entries, traversal]` among them.
  *
- * @typedef {Record<string, Int32Array|Float32Array|Float64Array|Uint32Array|Uint8Array>} StreamBlock
+ * @typedef {Record<string, Int32Array|Float32Array|Float64Array|Uint32Array|Uint16Array|Uint8Array>} StreamBlock
  */
 
 /**
@@ -485,10 +576,12 @@ export const READ_AHEAD = 2;
 export function streamWireOf({ id, program, S, params, specs, streams, name, layout, transport, members }) {
   const parts = Object.fromEntries(Object.values(specs).filter(spec => spec.stream === name).map(spec => [spec.name, { type: spec.type, length: spec.length }]));
   const { slots } = layout.streams[name];
+  const { integers, keep } = streams[name];
+  const blocks = filledBlocksOf(program, name, S, params, streams[name], slots);
   const handed = transport !== 'shared';
   const shares = handed ? streamSharesOf(program, S, params, streams, name, members) : null;
   return {
-    id, name, slots, blocks: filledBlocksOf(program, name, S, params, streams[name], slots), head: streamHeadOf(specs, name), parts,
+    id, name, slots, blocks, keeps: keep > 0 && blocks > integers.blocks ? integers.blocks : 0, head: streamHeadOf(specs, name), parts,
     to: handed ? members : 1, shares, form: shares?.byShare ? streamFormOf(specs, name) : null,
   };
 }
@@ -502,32 +595,37 @@ export function streamWireOf({ id, program, S, params, specs, streams, name, lay
  */
 export function checkStreamBlock(wire, b, block) {
   const where = `Block ${b} of stream '${wire.name}'`;
-  if (block === null || typeof block !== 'object') throw new TypeError(`${where} is a record of its parts.`);
+  if (block === null || typeof block !== 'object') throw new ContractError('stream-parts-record', `${where} is a record of its parts.`);
   for (const [part, { type, length }] of Object.entries(wire.parts)) {
     const values = block[part];
     const Type = ELEMENTS[type].Type;
-    if (!(values instanceof Type)) throw new TypeError(`${where}: its part '${part}' is a ${Type.name}.`);
+    if (!(values instanceof Type)) throw new ContractError('stream-part-type', `${where}: its part '${part}' is a ${Type.name}.`);
     if (part === wire.head ? values.length !== STREAM_HEAD_LENGTH : values.length > length) {
-      throw new RangeError(`${where}: its part '${part}' holds ${formatCountOf(values.length, 'element')}, and a slot ${part === wire.head ? 'is' : 'holds at most'} ${formatCountOf(part === wire.head ? STREAM_HEAD_LENGTH : length, 'element')}.`);
+      throw Object.assign(new RangeError(`${where}: its part '${part}' holds ${formatCountOf(values.length, 'element')}, and a slot ${part === wire.head ? 'is' : 'holds at most'} ${formatCountOf(part === wire.head ? STREAM_HEAD_LENGTH : length, 'element')}.`), { code: 'stream-part-length' });
     }
   }
   for (const part of Object.keys(block)) {
-    if (!Object.hasOwn(wire.parts, part)) throw new TypeError(`${where} has a part '${part}', which the stream has not.`);
+    if (!Object.hasOwn(wire.parts, part)) throw new ContractError('stream-part-unknown', `${where} has a part '${part}', which the stream has not.`);
   }
 }
 
 /**
  * The writer of a stream: `write(b, block)` posts block `b` in pieces once
- * the gang has freed its slot, to each member the wire says, each its share
- * where the wire cuts it; `free(upTo)` says the gang freed every block up to
+ * the gang has freed its slot and fewer than `STREAM_WINDOW` blocks are under
+ * way, to each member the wire says, each its share where the wire cuts it;
+ * `ready(b)` waits for that alone, for whoever times the posting apart from
+ * the wait; `free(upTo)` says the gang freed every block up to
  * `upTo` (its release), `landed(upTo)` that every block up to `upTo` is in
  * every member it was posted to, `close()` ends a wait. `inFlightBytes()` is what it
  * posted and has not landed: buffers on their way to the gang, which
  * `onFlight` hears of whenever it changes. A block the gang freed has landed
  * in every member (each passed every call naming it), whichever of the two
- * words comes first, so what is under way is at most the blocks the slots
- * hold: a block is posted only once its slot is free. A write that waits is
- * stopped by `signal`.
+ * words comes first. A write that waits is stopped by `signal`.
+ *
+ * `next(b)` is the first block from `b` on that the gang will name
+ * (`wire.blocks`: none), and `nextKnown(b)` the same where that is known
+ * already, else null: of a stream the run keeps entries of (`wire.keeps`),
+ * the blocks past the first traversal wait for how many it kept (`kept`).
  *
  * @param {StreamWire} wire
  * @param {Object} options
@@ -535,21 +633,32 @@ export function checkStreamBlock(wire, b, block) {
  *   on to the gang's first member
  * @param {AbortSignal|null} [options.signal]
  * @param {(() => void)|null} [options.onFlight] - Told when `inFlightBytes()` changes
- * @returns {{write: (b: number, block: StreamBlock) => Promise<void>, free: (upTo: number) => void, landed: (upTo: number) => void,
+ * @returns {{write: (b: number, block: StreamBlock) => Promise<void>, ready: (b: number) => Promise<void>, free: (upTo: number) => void,
+ *   landed: (upTo: number) => void, kept: (blocks: number) => void, next: (b: number) => Promise<number>, nextKnown: (b: number) => number|null,
  *   inFlightBytes: () => number, close: () => void}}
  */
 export function openStreamWriter(wire, { post, signal = null, onFlight = null }) {
-  if (typeof post !== 'function') throw new TypeError(`Stream '${wire.name}': its writer posts each piece to whoever passes it on to the gang.`);
+  if (typeof post !== 'function') throw new ContractError('stream-writer-post', `Stream '${wire.name}': its writer posts each piece to whoever passes it on to the gang.`);
   /** Blocks before this one are free to fill again: the gang named it. */
   let freed = 0;
   /** By block posted and not landed: the bytes of its pieces. @type {Map<number, number>} */
   const flying = new Map();
   let inFlight = 0;
-  /** @type {{need: number, resolve: () => void, reject: (reason: unknown) => void}|null} */
+  /** What it waits for: `open` says whether that has come. @type {{open: () => boolean, resolve: () => void, reject: (reason: unknown) => void}|null} */
   let waiting = null;
   let closed = false;
+  /** Of each traversal but the first, the blocks before this one are kept by the run; null until it says so. @type {number|null} */
+  let kept = wire.keeps > 0 ? null : 0;
+  /** Whether block `b` may be posted now: its slot is free, and the blocks under way leave room for it. */
+  const open = b => freed >= b - wire.slots + 1 && flying.size < STREAM_WINDOW;
+  const nextKnown = b => {
+    if (!(wire.keeps > 0) || b < wire.keeps || b >= wire.blocks) return b;
+    if (kept === null) return null;
+    if (kept === wire.keeps) return wire.blocks;
+    return Math.max(b, Math.floor(b / wire.keeps) * wire.keeps + kept);
+  };
   const wake = () => {
-    if (waiting !== null && (freed >= waiting.need || closed)) {
+    if (waiting !== null && (closed || waiting.open())) {
       const woken = waiting;
       waiting = null;
       woken.resolve();
@@ -561,15 +670,16 @@ export function openStreamWriter(wire, { post, signal = null, onFlight = null })
     waiting = null;
     woken.reject(abortReason(signal));
   });
-  const room = async need => {
-    while (freed < need) {
+  const until = async come => {
+    while (!come()) {
       throwIfAborted(signal);
-      if (closed) throw new Error(`Stream '${wire.name}' was closed before its block was written.`);
+      if (closed) throw Object.assign(new Error(`Stream '${wire.name}' was closed before its block was written.`), { code: 'stream-closed' });
       const next = /** @type {{promise: Promise<void>, resolve: () => void, reject: (reason: unknown) => void}} */ (promiseWithResolvers());
-      waiting = { need, resolve: next.resolve, reject: next.reject };
+      waiting = { open: come, resolve: next.resolve, reject: next.reject };
       await next.promise;
     }
   };
+  const ready = b => until(() => open(b));
   const pieceOf = Type => pieceLength(Type, 1, PASSED_PIECE_BYTES);
   /** Post one piece of part `part` of block `b` to member `to`, its part `length` elements in that member's block. */
   const send = (b, to, part, offset, piece, length) => {
@@ -604,13 +714,16 @@ export function openStreamWriter(wire, { post, signal = null, onFlight = null })
       inFlight -= bytes;
       changed = true;
     }
-    if (changed) onFlight?.();
+    if (!changed) return;
+    onFlight?.();
+    wake();
   };
   return {
+    ready,
     async write(b, block) {
-      if (!Number.isSafeInteger(b) || b < 0 || b >= wire.blocks) throw new RangeError(`Stream '${wire.name}' has blocks 0 to ${wire.blocks - 1}, not ${String(b)}.`);
+      if (!Number.isSafeInteger(b) || b < 0 || b >= wire.blocks) throw Object.assign(new RangeError(`Stream '${wire.name}' has blocks 0 to ${wire.blocks - 1}, not ${String(b)}.`), { code: 'stream-block' });
       checkStreamBlock(wire, b, block);
-      await room(b - wire.slots + 1);
+      await ready(b);
       throwIfAborted(signal);
       for (let to = 0; to < wire.to; to++) {
         const head = Int32Array.from(block[wire.head]);
@@ -618,10 +731,12 @@ export function openStreamWriter(wire, { post, signal = null, onFlight = null })
           for (const part of Object.keys(wire.parts)) if (part !== wire.head) sendWhole(b, to, part, block[part]);
         } else {
           const { shares, form } = wire;
-          const { ptr, ranges, entries } = cutShare(block, form, shareRects(shares, b % shares.blocks, to));
-          sendWhole(b, to, form.ptr, ptr);
+          const { ptr, ranges, entries } = cutShare(block, form, shareRects(shares, b % shares.blocks, to), shares.row);
+          if (ptr !== null) {
+            sendWhole(b, to, /** @type {string} */ (form.ptr), ptr);
+            head[2] = entries;
+          }
           for (const part of form.entries) sendCut(b, to, part, block[part], ranges, entries);
-          head[2] = entries;
         }
         post({ stream: wire.name, block: b, whole: true, head, to }, []);
       }
@@ -634,6 +749,16 @@ export function openStreamWriter(wire, { post, signal = null, onFlight = null })
       wake();
     },
     landed: land,
+    kept(blocks) {
+      if (!Number.isSafeInteger(blocks) || blocks < 0 || blocks > wire.keeps) return;
+      kept = blocks;
+      wake();
+    },
+    nextKnown,
+    async next(b) {
+      await until(() => nextKnown(b) !== null);
+      return /** @type {number} */ (nextKnown(b));
+    },
     inFlightBytes: () => inFlight,
     close() {
       closed = true;
@@ -665,6 +790,11 @@ export function openStreamWriter(wire, { post, signal = null, onFlight = null })
  * @property {number} fetchedBytes - Bytes downloaded for them
  * @property {number} decodedBytes - Bytes decoded for them
  * @property {number} rounded - Values that changed when stored as a part's type
+ * @property {{entries: number, ms: number}} [packed] - Of a pass the filler holds (`data/anndata/reader/held-passes.js`):
+ *   the entries it packed to hold, and its time on them; `entries` and the times above are of the blocks it read
+ * @property {{entries: number, ms: number}} [again] - The entries it handed over again from what it holds, and its time
+ *   unpacking and posting them
+ * @property {number} [heldBytes] - What it holds of the pass when it ends
  */
 
 /**
@@ -674,7 +804,7 @@ export function openStreamWriter(wire, { post, signal = null, onFlight = null })
  * them: a view of an array this thread holds, or what a store reads of a
  * file), under the part names the reading program gives them.
  *
- * @param {(first: number, end: number) => (Float32Array|Float64Array|Int32Array|Uint32Array|Uint8Array)} read - Rows `[first, end)`, `(end − first) × row` elements
+ * @param {(first: number, end: number) => (Float32Array|Float64Array|Int32Array|Uint32Array|Uint16Array|Uint8Array)} read - Rows `[first, end)`, `(end − first) × row` elements
  * @param {Readonly<import('../program.js').StreamRun>} cut - The output stream's (`outputCutOf`)
  * @param {{head?: string, rows: string}} parts - The reading stream's part names: its head (`head` unless said) and its rows
  * @returns {BlockSource}
@@ -689,7 +819,7 @@ export function rowsSource(read, cut, { head = 'head', rows }) {
       const into = new Int32Array(STREAM_HEAD_LENGTH);
       rowsHead(integers, b, 0, into);
       const values = read(into[0], into[1]);
-      if (values.length !== into[2] * integers.row) throw new RangeError(`Rows ${into[0]} to ${into[1]} of ${formatCountOf(integers.row, 'element')} each are ${formatCountOf(into[2] * integers.row, 'element')}, not ${values.length}.`);
+      if (values.length !== into[2] * integers.row) throw Object.assign(new RangeError(`Rows ${into[0]} to ${into[1]} of ${formatCountOf(integers.row, 'element')} each are ${formatCountOf(into[2] * integers.row, 'element')}, not ${values.length}.`), { code: 'handoff-row-range' });
       return { [head]: into, [rows]: values };
     },
   };
@@ -725,11 +855,11 @@ export function rowsInput(values, { rows, row, blockRows }, parts) {
 /**
  * Fill a run's stream from blocks this thread holds: every block its wire
  * says (each the run may name, traversal after traversal; a resident
- * stream's first traversal), the head's last element set to the traversal,
- * each piece through the target's `deliver`. The target's `free` and
- * `landed` are set here.
+ * stream's first traversal; but those the run keeps), the head's last element
+ * set to the traversal, each piece through the target's `deliver`. The
+ * target's `free`, `landed` and `kept` are set here.
  *
- * @param {{wire: StreamWire, free?: (upTo: number) => void, landed?: (upTo: number) => void, deliver?: (message: Object, transfer: Transferable[]) => void}} target -
+ * @param {{wire: StreamWire, free?: (upTo: number) => void, landed?: (upTo: number) => void, kept?: (blocks: number) => void, deliver?: (message: Object, transfer: Transferable[]) => void}} target -
  *   What a run hands a stream's fill (`app/worker-pool/kernel-run.js`): its `deliver` is the gang's, set once the gang
  *   has started
  * @param {BlockSource} source
@@ -742,17 +872,20 @@ export async function fillStream(target, source, signal = null) {
   const writer = openStreamWriter(wire, { post: target.deliver, signal });
   target.free = upTo => writer.free(upTo);
   target.landed = upTo => writer.landed(upTo);
+  target.kept = blocks => writer.kept(blocks);
+  let blocks = 0;
   let entries = 0;
   try {
-    for (let b = 0; b < wire.blocks; b++) {
+    for (let b = await writer.next(0); b < wire.blocks; b = await writer.next(b + 1)) {
       const block = source.block(b % perTraversal);
       const head = Int32Array.from(block[wire.head]);
       head[3] = Math.floor(b / perTraversal);
       entries += head[2];
       await writer.write(b, { ...block, [wire.head]: head });
+      blocks++;
     }
   } finally {
     writer.close();
   }
-  return { blocks: wire.blocks, entries, readerMs: null, intakeMs: null, readMs: null, fetchedBytes: 0, decodedBytes: 0, rounded: 0 };
+  return { blocks, entries, readerMs: null, intakeMs: null, readMs: null, fetchedBytes: 0, decodedBytes: 0, rounded: 0 };
 }

@@ -36,6 +36,7 @@ import { withDefaults } from '../../actions/schema.js';
 import { HISTORY_ID_PATTERNS } from '../../history/model.js';
 import { UNRECORDED_NOTES } from '../bridge/mcp-content.js';
 import { formatCount, formatCountOf } from '../../../utils/format-units.js';
+import { isObjectRecord } from '../../../utils/exact-record.js';
 
 /** How many of a running turn's calls stay shown while it works; a turn with more is folded. */
 export const LIVE_ROWS = 3;
@@ -49,17 +50,13 @@ const RUN_ANALYSIS = toolNameOf('analysis.run');
 /** States of a call that did not do what was asked: shown even when its turn is folded. */
 const FAILED_STATES = Object.freeze(['refused', 'stopped', 'interrupted']);
 
-function isPlainObject(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** One name an argument holds: a word as given (white space made one space), or a field or gene (`{source, key}`) by its key. */
 function nameIn(value) {
   if (typeof value === 'string') {
     const text = value.replace(/\s+/g, ' ').trim();
     return text === '' ? null : text;
   }
-  if (isPlainObject(value) && typeof value.key === 'string' && typeof value.source === 'string') return nameIn(value.key);
+  if (isObjectRecord(value) && typeof value.key === 'string' && typeof value.source === 'string') return nameIn(value.key);
   return null;
 }
 
@@ -74,7 +71,7 @@ const HISTORY_ID_SOURCES = new Set(Object.values(HISTORY_ID_PATTERNS).map(patter
  * sentence in its own words ("Deleted step 3", never "s3").
  */
 function isClosed(schema, value) {
-  if (!isPlainObject(schema)) return false;
+  if (!isObjectRecord(schema)) return false;
   if (typeof schema.pattern === 'string' && HISTORY_ID_SOURCES.has(schema.pattern)) return true;
   if (Array.isArray(value)) {
     const list = schema.oneOf?.find(branch => branch.type === 'array' || branch.items !== undefined) ?? schema;
@@ -90,7 +87,7 @@ function isClosed(schema, value) {
  * @returns {Array<{text: string, closed: boolean}>}
  */
 function namesOf(args, schema) {
-  if (!isPlainObject(args)) return [];
+  if (!isObjectRecord(args)) return [];
   const names = [];
   for (const [key, value] of Object.entries(args)) {
     const property = schema?.properties?.[key];
@@ -144,7 +141,7 @@ export function subjectOf(args, schema = null) {
 export function namedCall(part, definition, title = definition?.title ?? part.name) {
   const names = namesOf(part.args, definition?.params ?? null);
   let done = null;
-  if (definition !== undefined && isPlainObject(part.args)) {
+  if (definition !== undefined && isObjectRecord(part.args)) {
     try {
       const said = definition.describe(withDefaults(definition.params, part.args));
       if (typeof said === 'string' && said.trim() !== '') {

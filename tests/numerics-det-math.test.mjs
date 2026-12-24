@@ -42,7 +42,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
-  POW_TABLE, cbrt, cos, cosOfReduced, exp, expOfNonPositive, expm1, exponentOf, log, log10, log1p, log2, logRounded, pow, powerOfTwo, sin,
+  POW_TABLE, cbrt, cos, cosOfReduced, exp, expOfNonPositive, expm1, exponentOf, log, log10, log1p, log1pFloat32, log2, logRounded, pow, powerOfTwo, sin,
   sinOfReduced, tablePow,
 } from '../assets/js/numerics/det-math.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
@@ -162,6 +162,17 @@ test('zeros, infinities, NaN and the ends of each range', () => {
   assert.equal(cbrt(5e-324), 1.7031839360032603e-108);
   assert.equal(cbrt(-5e-324), -1.7031839360032603e-108);
   assert.equal(cbrt(1.7976931348623157e308), 5.643803094122362e102);
+
+  // A NaN made of arguments that are not NaN, and the NaN `sin` and `cos` answer for one, is the quiet NaN, the bits
+  // the literal is stored as: an invalid operation's NaN is negative on x86, so only there would one differ.
+  const made = {
+    'log(-1)': log(-1), 'log(-Infinity)': log(-Infinity), 'logRounded(-1)': logRounded(-1), 'log1p(-2)': log1p(-2), 'log2(-1)': log2(-1),
+    'log10(-1)': log10(-1), 'pow(-2, 0.5)': pow(-2, 0.5), 'pow(-1, -2.5)': pow(-1, -2.5), 'pow(-0.5, 1e-300)': pow(-0.5, 1e-300),
+    'sin(Infinity)': sin(Infinity), 'sin(-Infinity)': sin(-Infinity), 'cos(Infinity)': cos(Infinity), 'cos(-Infinity)': cos(-Infinity),
+    'sin(NaN)': sin(NaN), 'cos(NaN)': cos(NaN), 'powerOfTwo(0.5)': powerOfTwo(0.5),
+  };
+  for (const [what, value] of Object.entries(made)) assert.equal(hexOf(value), hexOf(NaN), what);
+  assert.equal(hexOf(NaN), '7ff8000000000000');
 });
 
 /** The double whose high and low 32 bits are these. */
@@ -594,6 +605,25 @@ test('the tables hold powers of two, interval centres and their logarithms', () 
   }
   assert.equal(EXP_PART[0], 1);
   for (let i = 1; i < 64; i++) assert.ok(ulpsFrom(EXP_PART[i], exactPow(2, i / 64)) < 1, `2^(${i}/64)`);
+});
+
+test('log1pFloat32 is log1p rounded to a float32, every bit of it, on the borders of rounding too', () => {
+  const rng = makeStream(16);
+  const check = x => assert.ok(Object.is(log1pFloat32(x), Math.fround(log1p(x))), `at ${x}`);
+  for (const x of [0, -0, 1, -1, -2, NaN, Infinity, -Infinity, 5e-324, 1.7976931348623157e308, 2 ** 53, 0.015625, stepped(0.015625, -1)]) check(x);
+  const draws = [
+    // A count scaled to a cell's total, as a matrix is logged; every size of double; below 0.
+    () => (1 + rng.below(40)) * Math.fround(1e4 / (1 + rng.below(60000))),
+    () => rng.unit() * 2 ** (rng.below(200) - 70),
+    () => -rng.unit(),
+  ];
+  for (let i = 0; i < 60000; i++) check(draws[i % 3]());
+  // Logarithms at the middle of two neighbouring float32, where a bound too narrow would round to the wrong one.
+  for (let i = 0; i < 20000; i++) {
+    const value = Math.fround(0.0156 * 2 ** (rng.unit() * 11));
+    const middle = value + 2 ** (exponentOf(value) - 24);
+    for (const step of [-2, -1, 0, 1, 2]) check(stepped(expm1(middle), step));
+  }
 });
 
 test('tablePow is within its stated error of the true power, to the ends of the doubles', () => {

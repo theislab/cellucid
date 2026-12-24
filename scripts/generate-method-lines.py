@@ -21,13 +21,17 @@ repositories, or ``CELLUCID_ENVIRONMENTS``):
 
 - Python: ``datasets`` (scanpy 1.11.5, the dataset builder's), then
   ``compute-references`` (scanpy 1.11.5 with scikit-misc and scikit-image; no GPL package),
-  then ``palantir-ref`` (scanpy 1.12, with what is GPL or needs it, run as
-  black boxes: igraph, Palantir, scib). A Python chain's lines run in one
+  ``palantir-ref`` (scanpy 1.12, with what is GPL or needs it, run as
+  black boxes: igraph, Palantir, scib), ``enrichment-ref`` (decoupler),
+  ``annotation-ref`` (LIANA, CellTypist), ``spatial-ref`` (squidpy),
+  ``copynumber-ref`` (infercnvpy), ``perturbation-ref`` (pertpy), then
+  ``velocity-ref`` (scVelo, CellRank). A Python chain's lines run in one
   namespace of ``sc``, ``np``, ``pd``, ``adata`` (the dataset as anndata
   opens it) and each other package its references load, bound to the name
   its lines call it by (``palantir``, ``scib``).
 - R: ``r`` (edgeR, limma, SingleCellExperiment), then ``milor-ref`` (miloR,
-  in a library of its own over ``r``), each by its ``bin/Rscript``. An R
+  in a library of its own over ``r``), then ``ambient-ref`` (decontX), then
+  ``protein-ref`` (dsb), each by its ``bin/Rscript``. An R
   chain's lines run on ``sce``, the dataset as a SingleCellExperiment of its
   cells' fields (colData) and latent spaces (reducedDims), exported once by
   the first Python environment (``scripts/lib/method-lines-worker.R``).
@@ -53,16 +57,20 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import reference_platform  # noqa: E402  (the stores the chains read, named)
+
 ROOT = Path(__file__).resolve().parent.parent
 CASES = ROOT / "scripts" / "lib" / "method-line-cases.mjs"
 R_WORKER = ROOT / "scripts" / "lib" / "method-lines-worker.R"
 TARGET = ROOT / "tests" / "fixtures" / "compute" / "method-lines.json"
-DATASETS = Path(os.environ.get("CELLUCID_DATASETS_ROOT", ROOT.parent / "cellucid-datasets"))
-#: The reference environments of each language, in the order a chain is offered to them, and each one's interpreter.
-ENVIRONMENTS = {"python": ("datasets", "compute-references", "palantir-ref"), "r": ("r", "milor-ref")}
-INTERPRETERS = {"python": Path("venv", "bin", "python"), "r": Path("bin", "Rscript")}
+#: Each chain's dataset as the catalog of cellucid-datasets names it.
+STORES = {"pancreas": "pancreas", "pbmc": "pbmc10k"}
+#: The reference environments of each language, in the order a chain is offered to them, and where one keeps its interpreter.
+ENVIRONMENTS = {"python": ("datasets", "compute-references", "palantir-ref", "enrichment-ref", "annotation-ref", "spatial-ref", "copynumber-ref", "perturbation-ref", "velocity-ref"), "r": ("r", "milor-ref", "ambient-ref", "protein-ref")}
+INTERPRETERS = {"python": (Path("venv", "bin", "python"), Path("bin", "python")), "r": (Path("bin", "Rscript"),)}
 #: What a Python environment says of itself: the packages a line's result may depend on (R's: the worker's).
-NAMED = ("scanpy", "anndata", "umap-learn", "igraph", "palantir", "scikit-misc", "scikit-image", "fa2_modified")
+NAMED = ("scanpy", "anndata", "umap-learn", "igraph", "palantir", "scikit-misc", "scikit-image", "fa2_modified", "liana", "celltypist", "squidpy", "infercnvpy", "pertpy", "scvelo", "cellrank")
 ABOUT = (
     "The lines of the methods of Compute that were run (scripts/generate-method-lines.py), in chains on Pancreas and "
     "the PBMC, each with the packages it ran on."
@@ -85,8 +93,8 @@ def open_dataset(name: str):
     import scanpy as sc
 
     if name == "pancreas":
-        return anndata.read_zarr(DATASETS / "anndata" / "pancreas.zarr")
-    adata = sc.read_10x_h5(DATASETS / "anndata" / "pbmc10k_v3_filtered_feature_bc_matrix.h5")
+        return anndata.read_zarr(reference_platform.store(STORES[name]))
+    adata = sc.read_10x_h5(reference_platform.store(STORES[name]))
     adata.var_names_make_unique()
     return adata
 
@@ -171,8 +179,9 @@ def export(dataset: str, folder: Path) -> int:
 
 
 def interpreter(folder: Path, language: str, name: str) -> Path:
-    """The interpreter of a reference environment."""
-    return folder / name / INTERPRETERS[language]
+    """The interpreter of a reference environment: the first there is, else where one would be."""
+    places = [folder / name / place for place in INTERPRETERS[language]]
+    return next((place for place in places if place.exists()), places[0])
 
 
 def offer(command: list[str], left: list[dict], name: str, ran: dict[str, dict], problems: list[str]) -> None:
@@ -205,8 +214,11 @@ def main() -> int:
     chains = json.loads(subprocess.run(["node", str(CASES)], check=True, capture_output=True, text=True).stdout)
     if arguments.only is not None:
         chains = [chain for chain in chains if arguments.only in chain["id"]]
-    if not (DATASETS / "anndata").is_dir():
-        raise SystemExit(f"{DATASETS} holds no datasets: set CELLUCID_DATASETS_ROOT.")
+        if not chains:
+            parser.error(f"no chain's id holds {arguments.only!r}")
+    # The stores the chains open, named here: the runs that open them are workers whose own words are kept.
+    for dataset in sorted({chain["dataset"] for chain in chains}):
+        reference_platform.store(STORES[dataset])
     folder = environments_folder()
     script = str(Path(__file__).resolve())
     pythons = [python for name in ENVIRONMENTS["python"] if (python := interpreter(folder, "python", name)).exists()]

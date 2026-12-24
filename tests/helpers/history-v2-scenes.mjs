@@ -43,7 +43,7 @@ export const SCENES = Object.freeze({
       b.steps(10, `Branch step from ${id}`);
     }
     b.jump(forks[forks.length - 1]);
-    while (b.tracker.steps.length < 10_000) b.step(`Main ${b.tracker.steps.length}`, b.tracker.steps.length % 3 === 0 ? camera : {});
+    while (b.history.steps.length < 10_000) b.step(`Main ${b.history.steps.length}`, b.history.steps.length % 3 === 0 ? camera : {});
   },
   /** Main s0–s3; Branch 1 from s1 (s4, s5); Branch 2 from s4 (s6): a branch with a sub-branch. Main shown at its tip. */
   nested: b => {
@@ -75,6 +75,7 @@ export const SCENES = Object.freeze({
     b.step('Hid the doublets after the quality check', filters);
     b.as({ origin: 'host', host: 'python' });
     b.step('Colored by the leiden clusters at resolution one', { type: 'color.by', touches: ['active-field'] });
+    b.step('Hid alpha', filters);
     b.as({ origin: 'user' });
     b.step('Kept a view');
   },

@@ -96,7 +96,7 @@ test('the app shares the corpus parameters: file bound, nesting depth and whites
   assert.doesNotThrow(() => parseExactJson('['.repeat(depth) + ']'.repeat(depth)));
   assert.throws(
     () => parseExactJson('['.repeat(depth + 1) + ']'.repeat(depth + 1)),
-    new RegExp(`JSON nesting exceeds ${depth} levels`),
+    { code: 'annotation-json-depth' },
   );
 
   const whitespace = new RegExp(`^${ANNOTATION_WHITESPACE_CLASS}$`);

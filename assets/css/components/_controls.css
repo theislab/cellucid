@@ -30,16 +30,18 @@
   margin-top: var(--control-block-gap);
 }
 
-/* The first block of a panel, a box or a group starts flush: the container's
-   own padding is the space above it. */
-:where(.accordion-content, .control-box, .control-group-body, .disclosure-content) > :first-child {
+/* The first block of a panel, a box or a group starts flush, in a wrapper of
+   its own too: the container's own padding is the space above it. */
+:where(.accordion-content, .control-box, .control-group-body, .disclosure-content, .analysis-options-content) > :first-child,
+:where(:is(.accordion-content, .control-box, .control-group-body, .disclosure-content, .analysis-options-content) > :first-child) > :first-child {
   margin-top: 0;
 }
 
 /* A sub-section inside a panel: a heading (with an optional info button)
-   and the controls it names. */
+   and the controls it names. In a wrapper two of them stand as far apart as
+   in the panel itself. */
 :where(.control-group) {
-  margin-top: var(--control-block-gap);
+  margin-top: var(--control-group-gap);
 }
 
 .control-group-header {
@@ -53,7 +55,7 @@
   margin-top: 0;
 }
 
-/* One action at the end of a heading row (Share beside Dataset). */
+/* The actions at the end of a heading row (Share beside Dataset, Show all and Hide all beside Legend). */
 .control-group-header > .control-group-action {
   margin-left: auto;
 }
@@ -90,6 +92,14 @@
   margin-top: var(--control-row-gap);
 }
 
+/* What a heading names begins under it as a field does under its label: the
+   header's own margin is the space, whatever comes first (its tip, closed,
+   takes none, nor does a list with nothing in it). */
+:where(.control-group-header, .control-group-header + .info-tooltip, .control-group-header + .info-tooltip + [hidden], .control-group-body > .info-tooltip:first-child) + :where(*),
+:where(.control-group-header + *, .control-group-header + .info-tooltip + *) > :where(:first-child) {
+  margin-top: 0;
+}
+
 .list-box {
   display: flex;
   flex-direction: column;
@@ -100,12 +110,18 @@
   background: var(--color-surface-secondary);
 }
 
+/* In a box with a height of its own the rows scroll; a row that may be 0 high (`--control-row-min`) would else shrink
+   and its text lie over the next one's. */
+.list-box > * {
+  flex-shrink: 0;
+}
+
 /* One row of a list box: enable checkbox, text, remove button. */
 .list-item {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  min-height: max(var(--control-list-row-height), var(--control-target-min));
+  min-height: max(var(--control-list-row-height), var(--control-row-min));
   padding: var(--space-1) var(--space-2);
   border: var(--border-light);
   border-radius: var(--radius-none);
@@ -129,6 +145,34 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* A name of a list cut where it is like the others (ui/components/name-list.js):
+   the stretch cut stays in the text, for a search, a copy and a screen reader,
+   and "…" is drawn in its place. */
+.name-cut::before {
+  content: "…";
+  content: "…" / "";
+}
+
+.name-cut > span {
+  font-size: 0;
+}
+
+/* The width of the whole name, which a row as wide as its names asks for: it
+   does not follow the cut. Set by a script on the name, so it does not inherit
+   (the rule and its reason: base/_global.css). */
+@property --name-whole {
+  syntax: "*";
+  inherits: false;
+}
+
+[data-name-cut]::after {
+  --name-whole: inherit;
+  content: "";
+  display: block;
+  width: var(--name-whole);
+  height: 0;
 }
 
 /* What the row counts: its own column, never cut by a long name (as `.legend-count`). */
@@ -168,14 +212,51 @@
 /* A label that shares its row with an info button. */
 .field-label-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-1);
+  gap: var(--space-0-5) var(--space-1);
   margin-bottom: var(--control-row-gap);
 }
 
 .field-label-row > label,
 .field-label-row > .field-label {
   margin: 0;
+}
+
+/* A label beside its field, on one line: their middles on one height. */
+.label-beside {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.label-beside > label {
+  flex: none;
+  margin: 0;
+}
+
+.label-beside > :is(input, select) {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* A word about the name a control shows, on the line of its label and never in
+   the select's own text (ui/components/control-mark.js): "voting", "missing". */
+.control-mark {
+  flex: none;
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-full);
+  background: var(--color-surface-tertiary);
+  color: var(--color-text-secondary);
+  font-size: var(--type-hint);
+  font-weight: var(--font-weight-regular);
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.control-mark[data-tone="danger"] {
+  background: var(--color-warning-soft);
+  color: var(--color-warning-text);
 }
 
 /* A checkbox option that shares its row with an info button. */
@@ -189,11 +270,10 @@
   margin-top: 0;
 }
 
-/* Stacked rows keep the room stacked checkbox rows keep for both hit
-   extensions (an info tip between them takes no room while closed). */
+/* An info tip between two rows takes no room while closed. */
 .checkbox-info-row + .checkbox-info-row,
 .checkbox-info-row + .info-tooltip + .checkbox-info-row {
-  margin-top: max(var(--control-row-gap), 2 * var(--control-hit-extend));
+  margin-top: var(--control-row-gap);
 }
 
 /* One line of help under a control. */
@@ -227,6 +307,12 @@
 .status-line[data-tone="success"] { color: var(--color-success-text); }
 .status-line[data-tone="warning"] { color: var(--color-warning-text); }
 .status-line[data-tone="danger"] { color: var(--color-danger-text); }
+
+/* How many cells a run takes, in a line of its own over the status line (`analysis/ui/components/cells-line.js`). */
+.cells-line {
+  margin: 0;
+  white-space: nowrap;
+}
 
 /* A status line with its detail behind the (i) beside it (`createDetailedStatusLine`): one line, never wrapped,
    made of words of a known length so it fits the narrowest panel; the exact numbers and the why are in the (i). */
@@ -311,6 +397,8 @@
 }
 
 .empty-view-line {
+  box-sizing: border-box;
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: var(--space-1);
@@ -329,6 +417,38 @@
   box-shadow: var(--shadow-sm);
   white-space: nowrap;
   pointer-events: auto;
+}
+
+/* The stored embedding offered, with the dot before it. Its key is the
+   file's own and may be long: it alone gives way, whole in its title. */
+.empty-view-stored {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.empty-view-show {
+  min-width: 0;
+}
+
+/* The words give way, not the button: what it cuts off is its touch area too. */
+.empty-view-show > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.empty-view-stored[hidden] {
+  display: none;
+}
+
+/* On the narrowest phones the two buttons take the whole line. */
+@media (max-width: 380px) {
+  .empty-view-words:has(+ .empty-view-stored:not([hidden])),
+  .empty-view-stored > [aria-hidden] {
+    display: none;
+  }
 }
 
 /* ------------------------------------------------------------------------
@@ -363,11 +483,13 @@
   color: var(--color-text-tertiary);
 }
 
-/* A select that holds a value its choices no longer offer (a field the
-   dataset no longer holds): the frame says so beside the option's own words,
+/* A box that shows what is not taken (a number out of range, a name in use),
+   a select that holds a value its choices no longer offer (a field the
+   dataset no longer holds), or a menu's button nothing is chosen from yet
+   (a gene-set library): the frame says so beside its mark (.control-mark),
    under the pointer too. */
-select.obs-select[aria-invalid="true"],
-select.obs-select[aria-invalid="true"]:hover:not(:disabled) {
+.obs-select[aria-invalid="true"],
+.obs-select[aria-invalid="true"]:hover:not(:disabled) {
   --field-frame: var(--color-border-error);
 }
 
@@ -412,12 +534,13 @@ textarea.obs-select {
   }
 }
 
-/* The one drawn dropdown chevron. Only a native <select> gets it — on a text
-   field it promised a list that is not there — and its text stops short of
-   the chevron instead of running underneath it. The chevron is centered on the
+/* The one drawn dropdown chevron: a native <select>'s, and that of a button
+   that opens a list to choose from (`aria-haspopup`). A text field has none —
+   it promised a list that is not there. The text stops short of the chevron
+   instead of running underneath it. The chevron is centered on the
    control's own height, so a taller or shorter select needs no override. */
 select.obs-select,
-button.obs-select[aria-haspopup="menu"] {
+button.obs-select[aria-haspopup] {
   padding-right: var(--space-6);
   text-overflow: ellipsis;
   appearance: none;
@@ -431,9 +554,10 @@ button.obs-select[aria-haspopup="menu"] {
   background-repeat: no-repeat;
 }
 
-/* A menu chosen from as a select is (My datasets): its button is drawn as
-   one, its value on one line, cut at the chevron. */
-button.obs-select[aria-haspopup="menu"] {
+/* A list chosen from as a select's is (My datasets, the groups of a
+   comparison): its button is drawn as one, its value on one line, cut at the
+   chevron. */
+button.obs-select[aria-haspopup] {
   overflow: hidden;
   white-space: nowrap;
   text-align: left;
@@ -450,9 +574,8 @@ button.obs-select[aria-haspopup="menu"] {
   align-items: center;
   gap: var(--space-1-5);
   width: fit-content;
-  min-height: var(--control-row-min);
-  /* Stacked option rows keep room for both hit extensions between them. */
-  margin: max(var(--control-row-gap), 2 * var(--control-hit-extend)) 0 0;
+  min-height: var(--control-target-min);
+  margin: var(--control-row-gap) 0 0;
   font-family: var(--font-sans);
   font-size: var(--type-control);
   line-height: var(--leading-tight);
@@ -481,8 +604,8 @@ input[type="checkbox"]:disabled,
 .switch {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
-  min-height: max(var(--space-6), var(--control-row-min));
+  gap: var(--space-1-5);
+  min-height: max(var(--space-6), var(--control-target-min));
   margin: 0;
   padding: var(--space-0-5) var(--space-1) var(--space-0-5) 0;
   border: 0;
@@ -491,7 +614,6 @@ input[type="checkbox"]:disabled,
   color: var(--color-text-primary);
   font-family: var(--font-sans);
   font-size: var(--type-control);
-  font-weight: var(--font-weight-medium);
   line-height: var(--leading-tight);
   text-align: left;
   cursor: pointer;
@@ -502,7 +624,7 @@ input[type="checkbox"]:disabled,
 }
 
 /* An option row reaches a fingertip like a boxed control: drawn
-   --control-row-min tall, with the same --control-hit-extend above and below
+   --control-target-min tall, with the same --control-hit-extend above and below
    (the boxed controls' rule is in _buttons.css). The line linking to Genes
    read for is one too. */
 .checkbox-inline,
@@ -581,15 +703,6 @@ input[type="checkbox"]:disabled,
 .switch:disabled {
   opacity: var(--control-disabled-opacity);
   cursor: not-allowed;
-}
-
-/* A compact switch inside a list or a dense box. */
-.switch-compact {
-  gap: var(--space-1-5);
-  font-weight: var(--font-weight-regular);
-  --control-switch-track-width: 26px;
-  --control-switch-track-height: var(--space-4);
-  --control-switch-knob-size: var(--space-2-5);
 }
 
 /* ------------------------------------------------------------------------
@@ -760,8 +873,8 @@ input[type="checkbox"]:disabled,
   display: inline-flex;
   align-items: center;
   min-width: 0;
-  /* An option row's height and hit area (below), so a finger reaches it. */
-  min-height: var(--control-row-min);
+  /* An option row's height and hit area (above), so a finger reaches it. */
+  min-height: var(--control-target-min);
   padding: 0;
   border: 0;
   background: none;
@@ -834,11 +947,29 @@ input[type="checkbox"]:disabled,
   white-space: nowrap;
 }
 
+/* Apart from the name before it: "Page 1" and 0 cells are not "Page 10". */
 .chip-count {
   flex: none;
+  margin-inline-start: var(--space-0-5);
   font-variant-numeric: tabular-nums;
   font-size: var(--type-hint);
   opacity: var(--opacity-70);
+}
+
+/* A group's color beside its name, to read and not to change (`createGroupSwatch`): the legend's square, smaller. */
+.group-swatch {
+  flex: none;
+  display: inline-block;
+  box-sizing: border-box;
+  width: var(--space-2-5);
+  height: var(--space-2-5);
+  border: var(--border-width-1) solid color-mix(in srgb, var(--color-border-strong) 25%, transparent);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-border-default);
+}
+
+.group-swatch[hidden] {
+  display: none;
 }
 
 /* A color swatch, and the invisible native color input laid over it. */
@@ -848,7 +979,7 @@ input[type="checkbox"]:disabled,
   width: var(--space-2-5);
   height: var(--space-2-5);
   border: var(--border-width-1) solid var(--color-border-default);
-  border-radius: var(--radius-none);
+  border-radius: var(--radius-sm);
   background-color: var(--swatch-color, var(--color-border-default));
   cursor: pointer;
 }
@@ -960,6 +1091,12 @@ input[type="checkbox"]:disabled,
   white-space: nowrap;
 }
 
+/* Nothing to say takes no line: an open header would keep one for it, and
+   lift its title off the line of its (i). */
+.disclosure-desc:empty {
+  display: none;
+}
+
 .disclosure-chevron {
   position: relative;
   flex-shrink: 0;
@@ -1016,9 +1153,11 @@ input[type="checkbox"]:disabled,
    letters and an ellipsis beside every title, so there a closed header shows
    its title alone. Opening a header always shows the whole sentence on its
    own line under the title: hover titles do not exist on touch, so this is
-   where a phone or tablet user reads it. */
+   where a phone or tablet user reads it. What a person has to know while it
+   is closed (`disclosure-notice`: "2 changed") is a word or two, and stays at
+   every width. */
 @container disclosure (max-width: 320px) {
-  .disclosure-header[aria-expanded="false"] > .disclosure-desc {
+  .disclosure-header[aria-expanded="false"] > .disclosure-desc:not(.disclosure-notice) {
     display: none;
   }
 }
@@ -1075,10 +1214,11 @@ input[type="checkbox"]:disabled,
 }
 
 /* Label and value side by side; a long value (a citation, an address)
-   wraps under itself. */
+   wraps under itself, and so does a label longer than half the list: one
+   long label never takes the values' room. */
 .fact-list {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-columns: fit-content(50%) minmax(0, 1fr);
   column-gap: var(--space-2);
   row-gap: var(--space-1);
   margin: 0;
@@ -1115,12 +1255,13 @@ input[type="checkbox"]:disabled,
   margin-top: var(--space-0-5);
 }
 
-.fact-list a {
+/* A link of a table of facts or beside a result's genes (`utils/dom-utils.js` `webLink`). */
+.web-link {
   color: var(--color-text-link);
   text-decoration: none;
 }
 
-.fact-list a:hover {
+.web-link:hover {
   color: var(--color-text-link-hover);
   text-decoration: underline;
 }
@@ -1131,7 +1272,7 @@ input[type="checkbox"]:disabled,
   display: flex;
   align-items: flex-start;
   gap: var(--space-2);
-  min-height: max(var(--control-list-row-height), var(--control-target-min));
+  min-height: max(var(--control-list-row-height), var(--control-row-min));
   padding: var(--space-1-5) var(--space-2);
   border: var(--border-light);
   border-radius: var(--radius-none);
@@ -1236,6 +1377,30 @@ input[type="checkbox"]:disabled,
 .switch:active:not(:disabled) .switch-track {
   border-color: var(--color-text-primary);
   box-shadow: inset 0 0 0 var(--border-width-1) var(--color-text-primary);
+}
+
+/* ------------------------------------------------------------------------
+   The end of a list that scrolls
+   A scroll bar that lies over the page (macOS, Firefox) covers the end of the
+   rows: the last digits of a count, the edge of a field. A list whose rows
+   reach its end keeps that strip free and stands as far into the padding of
+   what holds it, so its rows still end where everything above them ends,
+   whether or not it scrolls. `scrollbar-gutter` keeps nothing for such a bar.
+   A list with a padding of its own there (`.list-box`) needs no more.
+   --------------------------------------------------------------------- */
+
+.agent-connections-list,
+.compute-numbers-list .disclosure-content,
+.group-categories-rows,
+#highlighted-groups-list,
+.legend-items-scrollable,
+.library-export-list,
+.marker-ranked-preview,
+.my-datasets-list,
+.order-categories-rows,
+.split-view-badges {
+  margin-inline-end: calc(-1 * var(--control-scrollbar-strip));
+  padding-inline-end: var(--control-scrollbar-strip);
 }
 
 /* ------------------------------------------------------------------------

@@ -11,6 +11,9 @@
  * - `tests/fixtures/rank-genes-groups-names.json`: a Marker genes result's
  *   test and correction in scanpy's words
  *   (`assets/js/app/analysis/shared/rank-genes-groups.js` `scanpyNamesJson`);
+ * - `tests/fixtures/enrichment-record.json`: the names an enrichment's record
+ *   gives its settings and numbers, and the array of a result that holds each
+ *   (`assets/js/app/analysis/enrichment/enrichment-record.js` `enrichmentRecordJson`);
  * - `tests/fixtures/reduced-dim-names.json`: the reducedDim names scater
  *   gives `X_pca`, `X_umap`, `X_tsne` and `X_diffmap`, and the cases of the
  *   rule that reads a reducedDim as a frame
@@ -30,12 +33,15 @@ import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { enrichmentRecordJson } from '../assets/js/app/analysis/enrichment/enrichment-record.js';
 import { scanpyNamesJson } from '../assets/js/app/analysis/shared/rank-genes-groups.js';
 import { structuresDocument } from '../assets/js/app/compute/structures.js';
 import { reducedDimNamesJson } from '../assets/js/data/anndata/transcode/sce.js';
 import { inputFormatsJson } from '../assets/js/data/input-formats.js';
-import { obsmColumnFields, parseObsmColumnKey } from '../assets/js/data/obsm-column-fields.js';
+import { GENES_MODALITY, TABLE_MODALITIES, modalityRole, tableRole } from '../assets/js/data/modality-roles.js';
+import { obsmColumnFields, obsmColumnNames, obsmNameLists, parseObsmColumnKey } from '../assets/js/data/obsm-column-fields.js';
 import { viewerProtocolJson } from '../assets/js/data/viewer-protocol.js';
+import { wasStarted } from './lib/started.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -101,6 +107,18 @@ const OBSM_COLUMN_CASES = Object.freeze([
   },
 ]);
 
+/** `obsm` keys whose `uns` lists of column names each language asks for: any array's, totalVI's, and each as an R object names it. */
+const OBSM_NAME_LIST_KEYS = Object.freeze(['palantir_fate_probabilities', 'X_pca', 'protein_expression', 'denoised_proteins', 'denoised_genes', 'X_protein_expression', 'protein_expression_raw']);
+
+/** Lists of names and the width of the array each is asked to name. */
+const OBSM_NAME_CASES = Object.freeze([
+  { list: ['CD3', 'CD19'], width: 2 },
+  { list: ['CD3', 'CD19'], width: 3 },
+  { list: ['CD3', 'CD3'], width: 2 },
+  { list: ['CD3', ''], width: 2 },
+  { list: [], width: 0 },
+]);
+
 /** The obsm column rule's cases with what this repository's rule answers for each. */
 function obsmColumnFieldsJson() {
   const cases = OBSM_COLUMN_CASES.map(({ name, entries, obsKeys, parse }) => ({
@@ -110,7 +128,26 @@ function obsmColumnFieldsJson() {
     ...obsmColumnFields(entries, obsKeys),
     parse: parse.map(key => ({ key, names: parseObsmColumnKey(key, entries) })),
   }));
-  return `${JSON.stringify({ schema: 1, cases }, null, 2)}\n`;
+  const nameLists = OBSM_NAME_LIST_KEYS.map(key => ({ key, lists: obsmNameLists(key) }));
+  const names = OBSM_NAME_CASES.map(({ list, width }) => ({ list, width, names: obsmColumnNames(list, width) }));
+  return `${JSON.stringify({ schema: 1, cases, nameLists, names }, null, 2)}\n`;
+}
+
+/** Names of modalities each language says what is measured in, and keys of `obsm` it says whether a table of proteins or hashtags is under. */
+const MODALITY_NAMES = Object.freeze(['rna', 'RNA', 'SCT', 'Gene Expression', 'prot', 'protein', 'ADT', 'ADT.integrated', 'Antibody Capture', 'ab', 'cite', 'HTO', 'hashtags',
+  'Multiplexing Capture', 'antibody hashtags', 'atac', 'Peaks', 'CRISPR Guide Capture', 'protocol', 'absent', '']);
+const TABLE_KEYS = Object.freeze(['protein_expression', 'X_protein_expression', 'ADT', 'prot_raw', 'HTO', 'hashtag_counts', 'protein_pca', 'X_umap_after_harmony_ADT', 'denoised_proteins',
+  'X_totalVI', 'X_pca', 'fates', 'gene_scores']);
+
+/** What each name measures (`data/modality-roles.js`), and the names an AnnData's own feature spaces go by. */
+function modalityRolesJson() {
+  return `${JSON.stringify({
+    schema: 1,
+    genes: GENES_MODALITY,
+    tableModalities: TABLE_MODALITIES,
+    roles: MODALITY_NAMES.map(name => ({ name, role: modalityRole(name) })),
+    tables: TABLE_KEYS.map(key => ({ key, role: tableRole(key) })),
+  }, null, 2)}\n`;
 }
 
 /** `structuresDocument()` as the exact bytes of `computed-structures.json`. */
@@ -124,8 +161,10 @@ export const PROTOCOL_DOCUMENTS = Object.freeze([
   Object.freeze({ file: 'tests/fixtures/viewer-protocol.json', render: viewerProtocolJson }),
   Object.freeze({ file: 'tests/fixtures/computed-structures.json', render: computedStructuresJson }),
   Object.freeze({ file: 'tests/fixtures/rank-genes-groups-names.json', render: scanpyNamesJson }),
+  Object.freeze({ file: 'tests/fixtures/enrichment-record.json', render: enrichmentRecordJson }),
   Object.freeze({ file: 'tests/fixtures/reduced-dim-names.json', render: reducedDimNamesJson }),
   Object.freeze({ file: 'tests/fixtures/obsm-column-fields.json', render: obsmColumnFieldsJson }),
+  Object.freeze({ file: 'tests/fixtures/modality-roles.json', render: modalityRolesJson }),
 ]);
 
 async function main() {
@@ -154,4 +193,4 @@ async function main() {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) await main();
+if (wasStarted(import.meta)) await main();

@@ -269,7 +269,12 @@ test('spreading reads the cells it is told have no label as cells of none, and k
     const params = { ...spreadingParams(g.classes, reference), distribution: true };
     const what = `${g.n} cells`;
     // Told, the run is the run of those cells with no category: every value, step and count alike.
-    const told = runInline(LABEL_SPREADING, { params, inputs: { ...graphOf(g), codes, unlabeled } });
+    const tell = () => runInline(LABEL_SPREADING, { params, inputs: { ...graphOf(g), codes, unlabeled } });
+    if (new Set(asNone).size < 3) {
+      assert.throws(tell, { code: 'one-group' }, `${what}: one category left`);
+      continue;
+    }
+    const told = tell();
     const none = runInline(LABEL_SPREADING, { params, inputs: { ...graphOf(g), codes: asNone, unlabeled: NONE_UNLABELED } });
     assertSameRun(told, none, `${what}: cells read as no label`);
     // Kept: a labelled cell answers its own class at its own share of its row; every other cell as before.
@@ -356,12 +361,20 @@ test('agreement by hand: scikit-learn\'s documented scores, the one-to-one and m
 test('agreement is scikit-learn\'s: the adjusted Rand index and the normalised mutual information bit for bit, scipy\'s matched cells, on tables of up to three million cells', () => {
   for (const table of REFERENCE.tables) {
     const { labels, reference } = cellsOfTable(table.counts);
+    const held = counts => counts.filter(count => count > 0).length;
+    // Of one category each, two labelings agree whatever the cells are: scikit-learn's scores of 1 say nothing of them.
+    const alike = held(table.counts.map(row => Math.max(...row))) === 1 && held(table.counts[0].map((_, column) => Math.max(...table.counts.map(row => row[column])))) === 1;
     const what = `${table.counts.length} × ${table.counts[0].length}, ${labels.length} cells, ${table.how}`;
     for (const matching of [0, 1]) {
-      const { summary, outputs } = runInline(LABEL_AGREEMENT, {
+      const run = () => runInline(LABEL_AGREEMENT, {
         params: { classes: table.counts.length, referenceClasses: table.counts[0].length, matching },
         inputs: { labels, reference },
       });
+      if (alike) {
+        assert.throws(run, { code: 'one-group' }, what);
+        continue;
+      }
+      const { summary, outputs } = run();
       assert.ok(Object.is(summary.ari, table.ari), `${what}: ARI ${summary.ari}, scikit-learn's ${table.ari}`);
       // Where the labelings hardly agree too: their terms cancel to a score far below each, so a logarithm's last bit
       // would show.
@@ -464,16 +477,16 @@ test('the vote is the vote written out, uniform and weighed, on planted lists of
 });
 
 test('the vote refuses what is no labeling of the reference, and weights its weighing does not read', () => {
-  assert.throws(() => vote([0, 5], [0, 1], { k: 2, classes: 2 }), /name a cell past the labeling's 2 reference cells/);
-  assert.throws(() => vote([0, 1], [0, 3], { k: 2, classes: 2 }), /past the labeling's 2 categories/);
-  assert.throws(() => vote([0, 1], [0, 1], { k: 2, classes: 2, weights: [1, 1] }), /a uniform vote reads no weight/);
-  assert.throws(() => vote([0, 1], [0, 1], { k: 2, classes: 2, weigh: 'membership' }), /reads a weight an entry/);
-  assert.throws(() => vote([0, 1], [0, 1], { k: 2, classes: 2, weigh: 'distance' }), /weigh is distance/);
-  assert.throws(() => vote([0, 1, 2], [0, 1, 1], { k: 2, classes: 2 }), /not rows of 2/);
+  assert.throws(() => vote([0, 5], [0, 1], { k: 2, classes: 2 }), { code: 'label-vote-index-outside' });
+  assert.throws(() => vote([0, 1], [0, 3], { k: 2, classes: 2 }), { code: 'label-vote-code-outside' });
+  assert.throws(() => vote([0, 1], [0, 1], { k: 2, classes: 2, weights: [1, 1] }), { code: 'label-vote-weighed' });
+  assert.throws(() => vote([0, 1], [0, 1], { k: 2, classes: 2, weigh: 'membership' }), { code: 'label-vote-weighed' });
+  assert.throws(() => vote([0, 1], [0, 1], { k: 2, classes: 2, weigh: 'distance' }), { code: 'label-vote-weigh' });
+  assert.throws(() => vote([0, 1, 2], [0, 1, 1], { k: 2, classes: 2 }), { code: 'label-vote-lists-length' });
 });
 
 test('the vote: a share of the query cells or of the reference never costs more than a larger share', () => {
-  // Reference mapping at Suo's split: 280,848 query cells of 15 reference neighbours among 281,099 reference cells.
+  // Reference mapping at a split of Suo's size: 280,848 query cells of 15 reference neighbours among 281,099 reference cells.
   for (const weigh of VOTE_WEIGHINGS) {
     const lengths = (queries, references) => ({ knnIndices: queries * 15, codes: references, weights: weigh === 'membership' ? queries * 15 : 0 });
     const params = { k: 15, classes: 69, weigh };

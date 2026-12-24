@@ -6,7 +6,7 @@
  * handed to Plotly) — under every normalization, cumulative mode and bar mode, and
  * requires the same calcdata (bar positions, heights and hover bin ranges,
  * compared with `Object.is`), the same bar geometry, the same autorange and
- * the same hover text.
+ * the same hover text, with every value in a bar.
  */
 import { expect, test } from './helpers/test.mjs';
 import { openPlotHarness } from './helpers/plot-harness.mjs';
@@ -16,7 +16,7 @@ test('representative histogram samples draw exactly the raw-value histogram', as
   await openPlotHarness(page);
   const report = await page.evaluate(async () => {
     const definition = (await import('/assets/js/app/analysis/plots/types/histogram.js')).default;
-    const { createMinimalPlotly, getPlotlyConfig } = await import('/assets/js/app/analysis/plots/plot-base.js');
+    const { createMinimalPlotly, getPlotlyConfig } = await import('/assets/js/app/analysis/plots/plotly-loader.js');
     const Plotly = await createMinimalPlotly();
     let state = 77;
     const random = () => {
@@ -88,6 +88,12 @@ test('representative histogram samples draw exactly the raw-value histogram', as
             }
           }
         }
+        if (!options.histnorm && !options.cumulative) {
+          mine.calcdata.forEach((bars, t) => {
+            const drawn = bars.reduce((sum, bar) => sum + bar.s, 0);
+            if (drawn !== pageData[t].values.length) failures.push(`${label} trace ${t} draws ${drawn} of ${pageData[t].values.length} values`);
+          });
+        }
         for (const axis of ['xaxis', 'yaxis']) {
           const ra = JSON.stringify(mine._fullLayout[axis].range);
           const rb = JSON.stringify(theirs._fullLayout[axis].range);
@@ -95,19 +101,23 @@ test('representative histogram samples draw exactly the raw-value histogram', as
         }
         const geometry = div => [...div.querySelectorAll('.barlayer path')].map(node => node.getAttribute('d'));
         if (JSON.stringify(geometry(mine)) !== JSON.stringify(geometry(theirs))) failures.push(`${label} bar geometry differs`);
-        const hoverText = div => {
-          const bar = div.calcdata[0][Math.floor(div.calcdata[0].length / 2)];
+        // The last bar holds the largest value; a bar without a cell has no hover.
+        const hoverText = (div, last) => {
+          const bars = div.calcdata[0].filter(entry => entry.s > 0);
+          const bar = bars[last ? bars.length - 1 : Math.floor(bars.length / 2)];
           const xa = div._fullLayout.xaxis;
           const ya = div._fullLayout.yaxis;
-          Plotly.Fx.hover(div, { xpx: xa.c2p(bar.p), ypx: ya.c2p(bar.s / 2) });
+          Plotly.Fx.hover(div, { xpx: xa.c2p((bar.p0 + bar.p1) / 2), ypx: ya.c2p(bar.s / 2) });
           const text = [...div.querySelectorAll('.hoverlayer text')].map(node => node.textContent).sort();
           Plotly.Fx.unhover(div);
           return text;
         };
-        const ha = hoverText(mine);
-        const hb = hoverText(theirs);
-        if (JSON.stringify(ha) !== JSON.stringify(hb)) failures.push(`${label} hover ${JSON.stringify(ha)} vs ${JSON.stringify(hb)}`);
-        if (hb.length === 0) failures.push(`${label} hover produced no text`);
+        for (const last of [false, true]) {
+          const ha = hoverText(mine, last);
+          const hb = hoverText(theirs, last);
+          if (JSON.stringify(ha) !== JSON.stringify(hb)) failures.push(`${label} hover ${JSON.stringify(ha)} vs ${JSON.stringify(hb)}`);
+          if (hb.length === 0) failures.push(`${label} hover produced no text`);
+        }
         for (const div of divs) { Plotly.purge(div); div.remove(); }
       }
     }

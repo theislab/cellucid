@@ -1,8 +1,9 @@
 /**
  * A dataset catalog (`datasets.json`, schema 2) and the AnnData files it
  * lists: the shape it must have (`validateAnnDataCatalog`), how its files are
- * listed from their metadata alone (`AnnDataCatalog.describe`) and opened
- * when chosen (`AnnDataCatalog.open`).
+ * listed by their entries, or from their metadata alone where an entry does
+ * not say enough (`AnnDataCatalog.describe`), and opened when chosen
+ * (`AnnDataCatalog.open`).
  */
 import './helpers/anndata-reader-in-process.mjs';
 import assert from 'node:assert/strict';
@@ -11,17 +12,20 @@ import test from 'node:test';
 
 import {
   AnnDataCatalog,
-  CATALOG_FILENAME,
   CATALOG_SCHEMA,
   catalogAttribution,
   catalogEntryForm,
   fetchAnnDataCatalog,
+  requireListed,
   validateAnnDataCatalog,
 } from '../assets/js/data/sources/anndata-catalog.js';
 import { AnnDataReaderClient } from '../assets/js/data/anndata-reader-client.js';
+import { explainedSentence, isExplainedFailure } from '../assets/js/data/data-source.js';
 import { persistsAcrossVisits } from '../assets/js/formats/io/identity.js';
 import { serveFixtureHost } from './helpers/fixture-web-host.mjs';
-import { openableNamesText } from '../assets/js/data/input-formats.js';
+import { CATALOG_FILENAME, openableNamesText } from '../assets/js/data/input-formats.js';
+import { cancelled } from '../assets/js/utils/abort.js';
+import { dimensionsLabel } from '../assets/js/words/dimension-names.js';
 import { undoLater } from './helpers/teardown.mjs';
 
 const BASE = 'https://catalog.test/anndata/';
@@ -42,7 +46,6 @@ function catalog(datasets, extra = {}) {
   return { schema: 2, default: datasets[0]?.id ?? "none", datasets, ...extra };
 }
 
-const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 test('the catalog file and schema', () => {
   assert.equal(CATALOG_FILENAME, 'datasets.json');
@@ -74,9 +77,10 @@ test('a catalog without a schema is refused with what a catalog must hold', () =
   assert.throws(
     () => validateAnnDataCatalog({ default: 'suo', datasets: [{ id: 'suo', path: 'suo.h5ad' }] }, BASE, 'link'),
     error => {
+      assert.equal(error.code, 'catalog-keys');
       assert.equal(
         error.message,
-        "Invalid datasets.json: the catalog must contain exactly: datasets, default, schema (missing: schema)."
+        "Invalid datasets.json: the catalog must contain datasets, schema and may also contain default (missing: schema)."
       );
       assert.equal(error.details.explained, true);
       return true;
@@ -87,44 +91,52 @@ test('a catalog without a schema is refused with what a catalog must hold', () =
 test('every other malformed catalog is refused before anything is read', () => {
   const entry = { id: 'suo', path: 'suo.h5ad' };
   const refusals = [
-    [{ schema: 3, default: 'suo', datasets: [entry] }, /schema is 3.*newer Cellucid/],
-    [{ schema: 2, datasets: [entry] }, /must contain exactly: datasets, default, schema \(missing: default\)/],
-    [{ schema: 2, default: 'suo', datasets: [entry], extra: 1 }, /\(unexpected: extra\)/],
-    [catalog([]), /datasets must list one dataset or more/],
-    [{ schema: 2, default: 'he', datasets: [entry] }, /default "he" must be the id of a listed dataset/],
-    [catalog([{ ...entry, title: 'Suo' }]), /must contain id, path and may also contain citation, license, name, session, version \(unexpected: title\)/],
+    [{ schema: 3, default: 'suo', datasets: [entry] }, 'catalog-schema'],
+    [{ schema: 2, default: 'suo', datasets: [entry], extra: 1 }, 'catalog-keys'],
+    [catalog([]), 'catalog-empty'],
+    [{ schema: 2, default: 'he', datasets: [entry] }, 'catalog-default'],
+    [{ schema: 2, default: null, datasets: [entry] }, 'catalog-default'],
+    // What a list says of a dataset beside its name: its cells and the dimensions of its maps, both or neither.
+    [catalog([{ ...entry, cells: 12 }]), 'catalog-list-facts'],
+    [catalog([{ ...entry, dimensions: [2] }]), 'catalog-list-facts'],
+    [catalog([{ ...entry, cells: 0, dimensions: [2] }]), 'catalog-cells'],
+    [catalog([{ ...entry, cells: '12', dimensions: [2] }]), 'catalog-cells'],
+    ...[2, [3, 2], [2, 2], [4], ['2']].map(dimensions => [catalog([{ ...entry, cells: 12, dimensions }]), 'catalog-dimensions']),
+    [catalog([{ ...entry, title: 'Suo' }]), 'catalog-keys'],
     // A version names a store folder's content: a file's is its host's or its provider's.
-    [catalog([{ ...entry, version: SHA }]), /dataset 'suo' names a version, which only a store folder's entry names/],
-    [catalog([{ id: 'suo', path: 'suo.zarr/', version: '' }]), /dataset 'suo' version must name the store's content, a trimmed nonempty text/],
-    [catalog([{ id: 'suo', path: 'suo.zarr/', version: 7 }]), /version must name the store's content/],
+    [catalog([{ ...entry, version: SHA }]), 'catalog-file-version'],
+    [catalog([{ id: 'suo', path: 'suo.zarr/', version: '' }]), 'catalog-version'],
+    [catalog([{ id: 'suo', path: 'suo.zarr/', version: 7 }]), 'catalog-version'],
     // An entry's attribution: how to cite it, with an http(s) address, and a licence named.
-    [catalog([{ ...entry, citation: 'Suo et al.' }]), /datasets\[0\]\.citation must be an object/],
-    [catalog([{ ...entry, citation: { text: 'Suo et al.', doi: '10.1/x' } }]), /\(unexpected: doi\)/],
-    [catalog([{ ...entry, citation: { text: ' Suo et al.' } }]), /citation\.text must be how to cite the dataset/],
-    [catalog([{ ...entry, citation: { text: 'Suo et al.', url: 'doi:10.1/x' } }]), /citation\.url must be an absolute http\(s\) address/],
-    [catalog([{ ...entry, license: '' }]), /datasets\[0\]\.license must name the dataset's licence/],
+    [catalog([{ ...entry, citation: 'Suo et al.' }]), 'catalog-record'],
+    [catalog([{ ...entry, citation: { text: 'Suo et al.', doi: '10.1/x' } }]), 'catalog-keys'],
+    [catalog([{ ...entry, citation: { text: ' Suo et al.' } }]), 'catalog-citation-text'],
+    [catalog([{ ...entry, citation: { text: 'Suo et al.', url: 'doi:10.1/x' } }]), 'catalog-citation-url'],
+    [catalog([{ ...entry, license: '' }]), 'catalog-license'],
     // A catalog's name for a dataset is a trimmed nonempty text.
-    [catalog([{ ...entry, name: ' Suo' }]), /datasets\[0\]\.name must be the dataset's name, a trimmed nonempty text/],
-    [catalog([{ ...entry, name: '' }]), /datasets\[0\]\.name must be the dataset's name/],
-    [catalog([{ id: 'a/b', path: 'a.h5ad' }]), /1 to 180 ASCII letters/],
-    [catalog([entry, { id: 'suo', path: 'b.h5ad' }]), /listed twice/],
-    [catalog([entry, { id: 'b', path: 'suo.h5ad' }]), /path is listed twice/],
-    [catalog([{ id: 'x', path: '../x.h5ad' }]), /without '\.' or '\.\.'/],
-    [catalog([{ id: 'x', path: '/x.h5ad' }]), /relative address/],
-    [catalog([{ id: 'x', path: 'https://elsewhere.test/x.h5ad' }]), /relative address/],
-    [catalog([{ id: 'x', path: 'x.h5ad?v=1' }]), /relative address/],
-    [catalog([{ id: 'x', path: 'cell atlas.h5ad' }]), /relative address/],
-    [catalog([{ id: 'x', path: 'a%2Fb.h5ad' }]), /canonically/],
-    // Every single-file format the registry opens is named, by the registry.
-    [catalog([{ id: 'x', path: 'x.csv' }]), new RegExp(`store folder \\(ending in "/"\\) or ${escape(openableNamesText({ layouts: ['file', 'zip'] }))}`)],
-    [catalog([{ ...entry, session: { path: 'a.json', bytes: 1, sha256: SHA } }]), /\.cellucid-session file/],
-    [catalog([{ ...entry, session: { path: 'a.cellucid-session', bytes: 0, sha256: SHA } }]), /exact positive byte length/],
-    [catalog([{ ...entry, session: { path: 'a.cellucid-session', bytes: 1, sha256: SHA.toUpperCase() } }]), /lowercase SHA-256/],
-    [catalog([{ ...entry, session: { path: 'a.cellucid-session', bytes: 1 } }]), /session must contain exactly: bytes, path, sha256 \(missing: sha256\)/],
+    [catalog([{ ...entry, name: ' Suo' }]), 'catalog-name'],
+    [catalog([{ ...entry, name: '' }]), 'catalog-name'],
+    [catalog([{ id: 'a/b', path: 'a.h5ad' }]), 'catalog-dataset-id'],
+    [catalog([entry, { id: 'suo', path: 'b.h5ad' }]), 'catalog-dataset-id-twice'],
+    [catalog([entry, { id: 'b', path: 'suo.h5ad' }]), 'catalog-path-twice'],
+    [catalog([{ id: 'x', path: '../x.h5ad' }]), 'catalog-address-spelling'],
+    [catalog([{ id: 'x', path: '/x.h5ad' }]), 'catalog-address'],
+    [catalog([{ id: 'x', path: 'https://elsewhere.test/x.h5ad' }]), 'catalog-address'],
+    [catalog([{ id: 'x', path: 'x.h5ad?v=1' }]), 'catalog-address'],
+    [catalog([{ id: 'x', path: 'cell atlas.h5ad' }]), 'catalog-address'],
+    [catalog([{ id: 'x', path: 'a%2Fb.h5ad' }]), 'catalog-address-spelling'],
+    [catalog([{ id: 'x', path: 'x.csv' }]), 'catalog-path-format'],
+    [catalog([{ ...entry, session: { path: 'a.json', bytes: 1, sha256: SHA } }]), 'catalog-session-path'],
+    [catalog([{ ...entry, session: { path: 'a.cellucid-session', bytes: 0, sha256: SHA } }]), 'catalog-session-bytes'],
+    [catalog([{ ...entry, session: { path: 'a.cellucid-session', bytes: 1, sha256: SHA.toUpperCase() } }]), 'catalog-session-sha256'],
+    [catalog([{ ...entry, session: { path: 'a.cellucid-session', bytes: 1 } }]), 'catalog-keys'],
   ];
-  for (const [value, message] of refusals) {
-    assert.throws(() => validateAnnDataCatalog(value, BASE, 'link'), message, JSON.stringify(value));
+  for (const [value, code] of refusals) {
+    assert.throws(() => validateAnnDataCatalog(value, BASE, 'link'), { code, kind: 'INVALID_FORMAT' }, JSON.stringify(value));
   }
+  // What a path may name is the registry's list of what opens.
+  const openable = openableNamesText({ layouts: ['file', 'zip'] });
+  assert.throws(() => validateAnnDataCatalog(catalog([{ id: 'x', path: 'x.csv' }]), BASE, 'link'), ({ message }) => message.includes(openable));
 });
 
 test('a file that states no name or citation is named and cited as its catalog entry says, its licence after it', async t => {
@@ -150,9 +162,9 @@ test('a file that states no name or citation is named and cited as its catalog e
   const owner = new AnnDataCatalog({ baseUrl: BASE, catalog: checked, sourceType: 'local-demo', sourceName: 'Samples' });
   undoLater(t, () => owner.close());
   // Listed before it is opened, and opened: one name, the catalog's, never its file name.
-  const [listed] = await owner.describe(null);
+  const { datasets: [listed] } = await owner.describe(null);
   assert.equal(listed.name, 'Synthetic counts');
-  owner.releaseExcept(null);
+  owner.releaseExcept(new Set());
   const { source, metadata } = await owner.open('counts');
   assert.equal(metadata.name, 'Synthetic counts');
   assert.deepEqual(metadata.citation, { text: catalogAttribution(checked.datasets[0]) });
@@ -160,7 +172,7 @@ test('a file that states no name or citation is named and cited as its catalog e
   assert.equal(typeof source.getAdapter().noEmbeddingNotes().hint, 'string');
   assert.ok(metadata.citation.text.includes('https://example.test/counts') && metadata.citation.text.includes('CC-BY-4.0'));
   assert.deepEqual(metadata.embeddings, { items: {}, defaults: {}, default_dimension: null });
-  owner.releaseExcept(null);
+  owner.releaseExcept(new Set());
 });
 
 test('a file that states its own citation keeps it over its catalog entry\'s', async t => {
@@ -171,7 +183,7 @@ test('a file that states its own citation keeps it over its catalog entry\'s', a
   undoLater(t, () => owner.close());
   const { metadata } = await owner.open('tiny-ready');
   assert.ok(metadata.citation !== undefined && !metadata.citation.text.includes('Not this one'));
-  owner.releaseExcept(null);
+  owner.releaseExcept(new Set());
 });
 
 test('a folder without datasets.json is NOT_FOUND, for its caller to explain', async t => {
@@ -181,7 +193,7 @@ test('a folder without datasets.json is NOT_FOUND, for its caller to explain', a
     error => {
       // The sample catalog and a link explain a missing catalog differently
       // (link-source.js gives link advice), so the shared fetch does not.
-      assert.equal(error.code, 'NOT_FOUND');
+      assert.equal(error.code, 'fetch-no-such-resource');
       return true;
     }
   );
@@ -203,10 +215,8 @@ test('listing reads each file\'s metadata and uns only; choosing one opens it', 
   const owner = new AnnDataCatalog({ baseUrl: BASE, catalog: checked, sourceType: 'local-demo', sourceName: 'Samples' });
   undoLater(t, () => owner.close());
   // The zipped store states the id 'tiny-ready' but is listed as 'packed'.
-  await assert.rejects(
-    owner.describe(null),
-    /Dataset 'packed' \(ready\.zarr\.zip\) cannot be listed: .*states the id 'tiny-ready'/
-  );
+  const { datasets: none, unlisted: [mismatched] } = await owner.describe(null);
+  assert.deepEqual([none, mismatched.id, mismatched.error.code], [[], 'packed', 'catalog-id-mismatch']);
 
   const single = new AnnDataCatalog({
     baseUrl: BASE,
@@ -216,7 +226,7 @@ test('listing reads each file\'s metadata and uns only; choosing one opens it', 
   });
   undoLater(t, () => single.close());
   host.requests.length = 0;
-  const [summary] = await single.describe(null);
+  const { datasets: [summary] } = await single.describe(null);
   assert.deepEqual(summary, {
     id: 'tiny-ready',
     name: 'Tiny ready dataset',
@@ -243,7 +253,7 @@ test('listing reads each file\'s metadata and uns only; choosing one opens it', 
   assert.equal(single.openedSource('tiny-ready'), source);
   assert.equal(source.getBaseUrl('tiny-ready'), 'anndata://tiny-ready/');
   assert.strictEqual(await single.open('tiny-ready').then(opened => opened.source), source, 'opened once');
-  single.releaseExcept(null);
+  single.releaseExcept(new Set());
   assert.equal(single.openedSource('tiny-ready'), null);
 });
 
@@ -286,7 +296,7 @@ test('a dataset being opened is listed from its opening, not read a second time'
   const listing = owner.describe(null);
   const { metadata } = await opening;
   const metadataReads = host.requests.filter(request => request.url.endsWith('/.zmetadata')).length;
-  const [summary] = await listing;
+  const { datasets: [summary] } = await listing;
   assert.equal(host.requests.filter(request => request.url.endsWith('/.zmetadata')).length, metadataReads);
   assert.equal(metadataReads, 1, 'the store is opened once');
   assert.deepEqual(summary, {
@@ -297,54 +307,84 @@ test('a dataset being opened is listed from its opening, not read a second time'
   });
 });
 
-test('a listing given up because another file failed leaves an opening of the same file reading', async t => {
-  // The listing reads every file; when one fails it gives up on the others.
-  // An opening of a file the listing was still describing waits for the same
-  // description, which must not be stopped with the listing.
+test('a file that cannot be read takes no other with it; asked again, only it is read', async t => {
   quiet(t);
-  serveFixtureHost(t, { prefix: BASE, root: FIXTURES });
-  const served = globalThis.fetch;
-  let release;
-  const released = new Promise(resolve => { release = resolve; });
-  let reached;
-  const reachedFile = new Promise(resolve => { reached = resolve; });
-  let held = false;
-  globalThis.fetch = async (input, init = {}) => {
-    const url = String(input instanceof Request ? input.url : input);
-    // The file that fails answers once the other is being read: answered first, the listing gives up
-    // before it asks for the other at all, and nothing here is ever reached.
-    if (url.endsWith('/missing.h5ad')) await reachedFile;
-    if (url.endsWith('/ready.h5ad') && !held) {
-      held = true;
-      reached();
-      await Promise.race([
-        released,
-        new Promise((_, reject) => init.signal?.addEventListener('abort', () => reject(init.signal.reason), { once: true })),
-      ]);
-    }
-    return served(input, init);
-  };
-  undoLater(t, () => {
-    globalThis.fetch = served;
-  });
+  const host = serveFixtureHost(t, { prefix: BASE, root: FIXTURES });
   const owner = new AnnDataCatalog({
     baseUrl: BASE,
     catalog: validateAnnDataCatalog(catalog([
+      { id: 'missing', path: 'missing.h5ad', name: 'Missing atlas' },
       { id: 'tiny-ready', path: 'ready.h5ad' },
-      { id: 'missing', path: 'missing.h5ad' },
     ]), BASE, 'local-demo'),
     sourceType: 'local-demo',
     sourceName: 'Samples',
   });
   undoLater(t, () => owner.close());
-  const listing = owner.describe(null);
+  const first = await owner.describe(null);
+  assert.deepEqual(first.datasets.map(each => each.id), ['tiny-ready']);
+  assert.deepEqual(first.unlisted.map(({ id, name, error }) => [id, name, error.code, error.details.unlisted]), [
+    ['missing', 'Missing atlas', 'host-no-such-file', 'missing'],
+  ]);
+  assert.strictEqual(requireListed(first), first.datasets);
+  // The one unread is held still: opening it reads its file and says that file's reason, the file named before it for
+  // the console and Details, never in the sentence the person reads.
+  assert.equal(owner.has('missing'), true);
+  await assert.rejects(owner.open('missing'), error => {
+    assert.equal(error.code, 'host-no-such-file');
+    assert.equal(error.message, `missing.h5ad (dataset 'missing' in datasets.json): ${explainedSentence(error)}`);
+    assert.match(explainedSentence(error), /^missing\.h5ad was not found at catalog\.test /);
+    return isExplainedFailure(error);
+  });
+
+  host.requests.length = 0;
+  const again = await owner.describe(null);
+  assert.deepEqual(again.unlisted.map(each => each.id), ['missing']);
+  assert.ok(host.requests.length > 0);
+  assert.ok(host.requests.every(request => request.url.endsWith('/missing.h5ad')), 'what was listed is not read again');
+  assert.strictEqual(again.datasets[0], first.datasets[0]);
+});
+
+test('a catalog none of whose files can be read is itself what failed', async t => {
+  quiet(t);
+  serveFixtureHost(t, { prefix: BASE, root: FIXTURES });
+  const owner = new AnnDataCatalog({
+    baseUrl: BASE,
+    catalog: validateAnnDataCatalog(catalog([{ id: 'gone', path: 'gone.h5ad' }, { id: 'lost', path: 'lost.h5ad' }]), BASE, 'link'),
+    sourceType: 'link',
+    sourceName: 'catalog.test',
+  });
+  undoLater(t, () => owner.close());
+  const listing = await owner.describe(null);
+  assert.deepEqual(listing.unlisted.map(each => each.id), ['gone', 'lost']);
+  assert.throws(() => requireListed(listing), error => error === listing.unlisted[0].error);
+});
+
+test('a listing its owner stops ends as stopped, whichever files it had read or failed to', async t => {
+  quiet(t);
+  serveFixtureHost(t, { prefix: BASE, root: FIXTURES });
+  const served = globalThis.fetch;
+  let reached;
+  const reachedFile = new Promise(resolve => { reached = resolve; });
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (!url.endsWith('/ready.h5ad')) return served(input, init);
+    reached();
+    return new Promise((_, reject) => init.signal?.addEventListener('abort', () => reject(init.signal.reason), { once: true }));
+  };
+  undoLater(t, () => { globalThis.fetch = served; });
+  const owner = new AnnDataCatalog({
+    baseUrl: BASE,
+    catalog: validateAnnDataCatalog(catalog([{ id: 'tiny-ready', path: 'ready.h5ad' }, { id: 'missing', path: 'missing.h5ad' }]), BASE, 'link'),
+    sourceType: 'link',
+    sourceName: 'catalog.test',
+  });
+  undoLater(t, () => owner.close());
+  const person = new AbortController();
+  const listing = owner.describe(person.signal);
   listing.catch(() => {});
   await reachedFile;
-  const opening = owner.open('tiny-ready');
-  await assert.rejects(listing, /Dataset 'missing' \(missing\.h5ad\) cannot be listed/);
-  release();
-  const { metadata } = await opening;
-  assert.equal(metadata.id, 'tiny-ready');
+  person.abort(cancelled('closed', 'The list closed.'));
+  await assert.rejects(listing, { name: 'AbortError', kind: 'closed' });
 });
 
 test('an .h5ad listed in a catalog is read in place with range requests', async t => {
@@ -357,7 +397,7 @@ test('an .h5ad listed in a catalog is read in place with range requests', async 
     sourceName: 'catalog.test',
   });
   undoLater(t, () => owner.close());
-  const [summary] = await owner.describe(null);
+  const { datasets: [summary] } = await owner.describe(null);
   assert.equal(summary.stats.n_cells, 6);
   const { metadata } = await owner.open('tiny-ready');
   assert.equal(metadata.id, 'tiny-ready');
@@ -375,7 +415,7 @@ test('a file stating another id than its catalog entry is refused when opened', 
     sourceName: 'catalog.test',
   });
   undoLater(t, () => owner.close());
-  await assert.rejects(owner.open('tiny-ready'), /lists other-id\.h5ad as dataset 'tiny-ready', but the file states the id\s+'other-dataset'/);
+  await assert.rejects(owner.open('tiny-ready'), { code: 'catalog-id-mismatch' });
   assert.equal(owner.openedSource('tiny-ready'), null);
 });
 
@@ -394,12 +434,55 @@ test('the entries are listed from datasets.json itself, before any file is read'
     sourceName: 'Samples',
   });
   undoLater(t, () => owner.close());
-  assert.deepEqual(owner.entries(), [
-    { id: 'tiny-ready', name: 'ready' },
-    { id: 'other', name: 'cell atlas' },
-    { id: 'named', name: 'Developing human gonad (Garcia)' },
+  assert.deepEqual(owner.entries().map(({ id, name }) => [id, name]), [
+    ['tiny-ready', 'ready'],
+    ['other', 'cell atlas'],
+    ['named', 'Developing human gonad (Garcia)'],
   ]);
   assert.equal(host.requests.length, 0);
+});
+
+test('a dataset whose entry says its cells and maps is listed by it; only a file whose entry does not is read', async t => {
+  quiet(t);
+  const host = serveFixtureHost(t, { prefix: BASE, root: FIXTURES });
+  const owner = new AnnDataCatalog({
+    baseUrl: BASE,
+    catalog: validateAnnDataCatalog({
+      schema: 2,
+      datasets: [
+        { id: 'said', name: 'Developing human gonad (Garcia)', path: 'garcia.zarr/', cells: 350_000, dimensions: [2, 3] },
+        { id: 'counts', path: 'counts.h5', cells: 40, dimensions: [] },
+        { id: 'tiny-ready', path: 'ready.zarr/' },
+      ],
+    }, BASE, 'link'),
+    sourceType: 'link',
+    sourceName: 'catalog.test',
+  });
+  undoLater(t, () => owner.close());
+  const said = [
+    { id: 'said', name: 'Developing human gonad (Garcia)', description: '', stats: { n_cells: 350_000, n_genes: null }, dimensions: [2, 3] },
+    { id: 'counts', name: 'counts', description: '', stats: { n_cells: 40, n_genes: null }, dimensions: [] },
+  ];
+  assert.deepEqual(owner.entries().slice(0, 2), said);
+  assert.deepEqual(owner.entries()[2], { id: 'tiny-ready', name: 'ready', description: '', stats: { n_cells: null, n_genes: null }, dimensions: null });
+  const { datasets, unlisted } = await owner.describe(null);
+  assert.deepEqual([datasets.slice(0, 2), datasets[2].name, datasets[2].stats, unlisted], [said, 'Tiny ready dataset', { n_cells: 6, n_genes: 3 }, []]);
+  assert.ok(host.requests.length > 0 && host.requests.every(request => request.url.startsWith(`${BASE}ready.zarr/`)), 'neither said dataset is read');
+});
+
+test('a catalog opens on the dataset it names, else on its only one, else on none', () => {
+  const entries = [{ id: 'suo', path: 'suo.h5ad' }, { id: 'he', path: 'he.h5ad' }];
+  const opensOn = document => new AnnDataCatalog({ baseUrl: BASE, catalog: validateAnnDataCatalog({ schema: 2, ...document }, BASE, 'link'), sourceType: 'link', sourceName: 'catalog.test' }).defaultDatasetId;
+  assert.equal(opensOn({ default: 'he', datasets: entries }), 'he');
+  assert.equal(opensOn({ datasets: entries.slice(0, 1) }), 'suo');
+  assert.equal(opensOn({ datasets: entries }), null);
+});
+
+test('the label of a dataset\'s maps names a line only where it is the only one, and says where there is none yet', () => {
+  assert.deepEqual(
+    [[2, 3], [3, 2, 2], [1, 2, 3], [1, 3], [1], [2], [], null, undefined].map(dimensionsLabel),
+    ['2D + 3D', '2D + 3D', '2D + 3D', '3D', '1D', '2D', 'No map yet', '', '']
+  );
 });
 
 test('an opening stops once no caller wants it, and stays once it has opened', async t => {
@@ -424,7 +507,7 @@ test('an opening stops once no caller wants it, and stays once it has opened', a
   // Opened: a later abort of the change that opened it changes nothing.
   second.abort();
   assert.equal(await owner.open('tiny-ready', null), await shared);
-  owner.releaseExcept(null);
+  owner.releaseExcept(new Set());
 
   // The only caller is replaced while it opens: it stops, and choosing it
   // again opens it afresh.
@@ -459,7 +542,7 @@ test('a catalog file on a host that serves only whole files is never downloaded 
     sourceName: 'catalog.test',
   });
   undoLater(t, () => owner.close());
-  await assert.rejects(owner.describe(null), error => /serves ready\.h5ad only whole .* cannot read what it holds without downloading all of it/.test(error.message));
+  assert.equal((await owner.describe(null)).unlisted[0].error.code, 'catalog-compression-unreadable');
   // A whole download asks for no range; the probe's head read does (and stops).
   const downloads = () => requests.filter(request => request.method === 'GET' && request.range === null).length;
   const probes = () => requests.filter(request => request.method === 'HEAD').length;
@@ -514,7 +597,7 @@ test('a listed file that changed on an ETag-less host after it was described fai
     }
     return answer;
   };
-  await assert.rejects(owner.open('uint32-categories'), /changed on the host/);
+  await assert.rejects(owner.open('uint32-categories'), { code: 'catalog-entry-unopened' });
   const described = probes;
   globalThis.fetch = changing;
   // The new version, whole: what opening it again reads.
@@ -554,6 +637,15 @@ test('a catalog on GitHub opens an entry as a link to it does: read at the commi
   const listed = (await owner.readerSourceOf(file.id, { listing: true })).source;
   assert.ok(asked.every(address => !address.startsWith('api.github.com')), 'a listing asks no provider');
   assert.equal(listed.file.identity.key, `url:${encodeURIComponent(file.url)}`);
+  // What the listing keeps says what an opening files the dataset under (checked against the openings below).
+  const opensAs = new Set();
+  const { describe } = AnnDataReaderClient.prototype;
+  AnnDataReaderClient.prototype.describe = async (_source, options) => {
+    opensAs.add(options.opensAs);
+    return { nObs: 1, nVars: 1, hasExpressionMatrix: true, title: null, cellucid: null };
+  };
+  await owner.describe(null).finally(() => { AnnDataReaderClient.prototype.describe = describe; });
+  assert.ok(asked.every(address => !address.startsWith('api.github.com')), 'nor for that');
   asked.length = 0;
   const read = await owner.readerSourceOf(file.id);
   // What a reader opens it with, as the catalog's own opening does: under the catalog's id, counted in Transfers by its link.
@@ -570,5 +662,5 @@ test('a catalog on GitHub opens an entry as a link to it does: read at the commi
   const store = (await owner.readerSourceOf(folder.id)).source;
   assert.equal(store.version, `commit:${folderCommit}`);
   assert.equal(store.url, `https://raw.githubusercontent.com/lab/atlases/${folderCommit}/catalog/atlas.zarr/`);
-  assert.equal(typeof store.key, 'string');
+  assert.deepEqual(opensAs, new Set([opened.file.identity.key, store.key]));
 });

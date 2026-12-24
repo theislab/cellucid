@@ -4,9 +4,13 @@
  * Orchestrates:
  * - Snapshotting the current view data (positions, colors, visibility), and
  *   the overlays a figure draws: the vector field the view shows, and the
- *   PAGA graph's plan the screen draws for it (the PAGA controls' `planFor`)
- * - Preserving the explicitly requested SVG strategy
- * - Delegating rendering to SVG/PNG renderers
+ *   PAGA graph's plan the screen draws for it (the PAGA controls' `planFor`),
+ *   all of one state of the page: every view is copied in one turn, once no
+ *   change of what the views show is under way
+ *   (`state/managers/views-change.js`)
+ * - Preserving the explicitly requested strategy of an SVG or a PDF
+ * - Delegating rendering to the SVG and PNG renderers; a PDF is made of the
+ *   SVG (`app/exports/figure/figure-pdf.js`)
  * - Download + notification lifecycle
  *
  * The engine has no DOM dependencies and is safe to invoke from worker-friendly
@@ -17,14 +21,12 @@
 
 import { notices } from '../../../../utils/notices.js';
 import { loadAppCode } from '../../../app-code.js';
+import { pdfOfFigure } from '../../../exports/figure/figure-pdf.js';
 import { buildExportFilename } from './utils/export-helpers.js';
 import { downloadBlob, fileTimestamp } from '../../../utils/download.js';
 import { createFigureExportZip } from './utils/zip-archive.js';
 import { cloneCameraState } from '../../../../rendering/camera-state-contract.js';
-import {
-  matchesLodMembershipPresentation,
-  ownedLodMembership,
-} from './utils/lod-membership.js';
+import { figureReadScale } from './utils/point-size.js';
 import {
   assertFigureExportBatchRequest,
   assertFigureExportPayload,
@@ -36,20 +38,38 @@ import {
   throwIfFigureExportAborted,
 } from './figure-export-contract.js';
 import { formatCountOf } from '../../../../utils/format-units.js';
+import { displayTransform, requireDisplayTransform } from '../../../../data/display-transform.js';
 import { describeSubsampleMethod } from '../../../../data/subsample.js';
 import { citationText } from '../../../../data/anndata-cellucid-metadata.js';
 import { allocateLargeArray } from '../../../../utils/large-arrays.js';
 import { setOwnDataProperty } from '../../../../utils/exact-record.js';
-import { failureDetails, sayFailure } from '../../../../utils/errors.js';
+import { failureDetails, failureSentence, sayFailure } from '../../../../utils/errors.js';
 import { isCancellation } from '../../../../utils/abort.js';
+import { figureSizeText } from '../../../exports/figure/figure-size.js';
 import { computeFigureLayout } from './utils/layout.js';
-import { cellsFrameRect01, unionCellsFrames } from './utils/cells-frame.js';
+import { figurePlotsOf, figureStyleOf } from './renderers/figure-plots.js';
+import { figureSourceRect } from './utils/plot-fit.js';
+import { drawnLegendModel, drawsMissing } from './utils/drawn-legend.js';
+import { figureHighlightLegend } from './utils/highlight-legend.js';
+import { figurePaperRenderState, ownFigurePaper } from './utils/figure-ink.js';
+import { legendEntries } from './components/legend-builder.js';
+import { yieldToMacrotask } from '../../../../utils/yield-macrotask.js';
+import { createSlicedYield, finishStepsInSlices } from '../../../analysis/shared/concurrency-utils.js';
+import { measureCellsSteps, unionCellsFrames } from './utils/cells-frame.js';
 import { readShownVectorFieldOverlay } from '../../../exports/figure/overlay-fidelity.js';
 import { pagaProvenance } from './components/paga-figure.js';
+import { edgesProvenance, figureEdgesOf } from './components/connectivity-figure.js';
+import { figureSmokeOf, isSmokeGone, whileSmokeHolds } from './components/smoke-figure.js';
+import { drawPlotTissueImages, figureTissueImagesOf } from './components/tissue-image-figure.js';
 import { SHADER_QUALITY_TRAITS } from '../../../../rendering/shader-quality.js';
 import { inkMixOf } from '../../../../rendering/ink/ink-coloring.js';
+import { groundUnderCells } from '../../../../rendering/read-cell-layer.js';
+import { takeViewsWhole, viewsChangesBegun, viewsSteady } from '../../../state/managers/views-change.js';
+import { sameJson } from '../../../utils/same-json.js';
 
 const LIVE_VIEW_ID = 'live';
+/** The selection of a figure that draws no highlighted cell (`figureSelection`). */
+const NOTHING_HIGHLIGHTED = Object.freeze({ highlightArray: null, pageName: null, totalCount: 0 });
 const userNotifiedFailures = new WeakSet();
 
 /**
@@ -62,11 +82,11 @@ export function reportFigureExportFailure(
   rawError,
   {
     notifications = null,
-    calculationId = null,
+    notificationId = null,
   } = {}
 ) {
   if (isCancellation(rawError)) {
-    if (calculationId !== null) (notifications ?? notices).dismiss(calculationId);
+    if (notificationId !== null) (notifications ?? notices).dismiss(notificationId);
     return rawError;
   }
   const error = rawError instanceof Error
@@ -78,9 +98,8 @@ export function reportFigureExportFailure(
   console.error('[FigureExport] Export failed:', error);
   const center = notifications ?? notices;
   // One card says it: the export's own progress card when it has one, else a new one.
-  const said = `Export failed: ${sayFailure(error)}`;
-  if (calculationId !== null) center.failCalculation(calculationId, said, failureDetails(error));
-  else center.error(said, { category: 'render', duration: 6000, ...failureDetails(error) });
+  if (notificationId !== null) center.fail(notificationId, failureSentence(error), failureDetails(error));
+  else center.error(`Export failed: ${sayFailure(error)}`, { category: 'render', ...failureDetails(error) });
   return error;
 }
 
@@ -198,18 +217,21 @@ function cloneRenderState(renderState, antialias, ink, context) {
     bgColor: new Float32Array(renderState.bgColor),
     cameraDistance: renderState.cameraDistance,
     cameraPosition: Array.from(renderState.cameraPosition),
+    coveredLeft: renderState.coveredLeft,
     far: renderState.far,
     fogColor: new Float32Array(renderState.fogColor),
     fogDensity: renderState.fogDensity,
     fogFar: renderState.fogFar,
     fogNear: renderState.fogNear,
     fov: renderState.fov,
+    highlightTint: renderState.highlightTint,
     ink,
     lightDir: new Float32Array(renderState.lightDir),
     lightingStrength: renderState.lightingStrength,
     modelMatrix: new Float32Array(renderState.modelMatrix),
     mvpMatrix: new Float32Array(renderState.mvpMatrix),
     near: renderState.near,
+    pixelRatio: renderState.pixelRatio,
     pointSize: renderState.pointSize,
     pointSizeMax: renderState.pointSizeMax,
     projectionMatrix: new Float32Array(renderState.projectionMatrix),
@@ -227,15 +249,14 @@ function cloneRenderState(renderState, antialias, ink, context) {
  * now: the viewer's strength, the mix the view's coloring inks in
  * (`inkMixOf`), the colour map and each cell's position on it for the mix
  * of values (read now, as the screen reads them when it first draws them),
- * whether no field colours the cells, and the level's sizes the pane drew
- * with; null when the look is not the ink.
+ * and whether no field colours the cells; null when the look is not the ink.
  *
  * @param {object} viewer
  * @param {string} viewId
  * @param {object} presented - `viewer.getPresentedViewState(viewId)`
  * @param {number} pointCount
  */
-function figureInkOf(viewer, viewId, presented, pointCount) {
+function figureInkOf(viewer, viewId, presented, pointCount, paperColoring) {
   if (!SHADER_QUALITY_TRAITS[presented.renderState.shaderQuality]?.ink) return null;
   const coloring = viewer.getInkColoring(viewId);
   const mix = inkMixOf(coloring, viewer.getInkMix(), pointCount);
@@ -243,7 +264,7 @@ function figureInkOf(viewer, viewId, presented, pointCount) {
   if (mix === 'values') {
     const read = coloring.readValues();
     if (!(read instanceof Float32Array) || read.length !== pointCount) {
-      throw new TypeError(`Figure export view "${viewId}" published its cells' positions on the colour map for another number of cells.`);
+      throw new TypeError(`Figure export view "${viewId}" published its cells' positions on the color map for another number of cells.`);
     }
     // The figure's own copy: the snapshot owns every array it draws.
     values = new Float32Array(read);
@@ -251,11 +272,9 @@ function figureInkOf(viewer, viewId, presented, pointCount) {
   return {
     strength: viewer.getInkStrength(),
     mix,
-    colorMap: mix === 'values' ? coloring.colorMap.map(stop => Array.from(stop)) : null,
+    colorMap: mix === 'values' ? (paperColoring ?? coloring).colorMap.map(stop => Array.from(stop)) : null,
     values,
     neutral: coloring.field === 'none',
-    sizeMultiplier: presented.lodSizeMultiplier,
-    readSizeMultiplier: presented.pointLayers.readSizeMultiplier,
   };
 }
 
@@ -269,7 +288,7 @@ function cloneTypedOwner(owner, cache, Type) {
 }
 
 /**
- * @typedef {'svg'|'png'} FigureExportFormat
+ * @typedef {'svg'|'pdf'|'png'} FigureExportFormat
  */
 
 /**
@@ -302,8 +321,6 @@ function cloneTypedOwner(owner, cache, Type) {
  * @property {number} [centroidLabelFontSizePx]
  * @property {boolean} [showOrientation]
  * @property {boolean} [depthSort3d]
- * @property {boolean} [includeCentroidPoints]
- * @property {boolean} [includeCentroidLabels]
  * @property {boolean} [emphasizeSelection]
  * @property {number} [selectionMutedOpacity]
  * @property {{ enabled?: boolean; x?: number; y?: number; width?: number; height?: number } | null} [crop]
@@ -321,9 +338,40 @@ function newOwnedCopies() {
   return {
     colors: new WeakMap(),
     drawOrder: new WeakMap(),
-    lodMembership: new WeakMap(),
     positions: new WeakMap(),
     transparency: new WeakMap(),
+  };
+}
+
+/**
+ * Where a single view's plot stands in its figure and the projection it was
+ * drawn with: what a box drawn on a picture of the figure is resolved
+ * against (`app/reads/picture-boxes.js`, `highlight.box`), so it holds the
+ * cells the picture showed there, under the camera it was drawn with. Null
+ * for a figure of several views.
+ *
+ * @param {object} payload - the figure's last payload
+ * @param {{single: {plotRect: {x: number, y: number, width: number, height: number}}|null}} laid - its layout
+ * @returns {{viewId: string, plot: {x: number, y: number, width: number, height: number},
+ *   source: ReturnType<typeof figureSourceRect>, mvpMatrix: Float32Array,
+ *   datasetGeneration: number, geometryGeneration: number, dimensionLevel: number, transparency: Uint8Array}|null}
+ *   `plot` in figure pixels; `source`: what of the pane's viewport fills the plot (`plot-fit.js`);
+ *   the generations, dimension and transparency: the positions and the visible cells the figure drew
+ */
+function singleViewFrame(payload, laid) {
+  if (laid.single === null) return null;
+  const [view] = payload.views;
+  const { x, y, width, height } = laid.single.plotRect;
+  const { datasetGeneration, geometryGeneration, dimensionLevel } = view.scientificState;
+  return {
+    viewId: view.id,
+    plot: { x, y, width, height },
+    source: figureSourceRect({ renderState: view.renderState, crop: payload.options.crop }),
+    mvpMatrix: new Float32Array(view.renderState.mvpMatrix),
+    datasetGeneration,
+    geometryGeneration,
+    dimensionLevel,
+    transparency: view.data.transparency,
   };
 }
 
@@ -334,9 +382,18 @@ function newOwnedCopies() {
  * @param {{planFor: (viewId: string) => Promise<import('./components/paga-figure.js').FigurePagaGraph|null>}} options.pagaOverlay -
  *   the PAGA graph's controls (`ui/modules/paga-overlay-controls.js`): each
  *   view's plan as the screen draws it
+ * @param {() => Promise<void>} [options.vectorFieldDrawn] - once the vector
+ *   field's draw under way has ended (`ui/modules/velocity-overlay-controls.js`
+ *   `whenDrawn`); left out by a page that draws none
+ * @param {() => void} [options.settleSmoke] - build the smoke cloud on screen
+ *   again now when what it is made of changed (`ui/modules/render-controls.js`);
+ *   left out by a page that draws none
  * @param {import('../../../../data/data-source-manager.js').DataSourceManager | null} [options.dataSourceManager]
+ * @param {() => string|null} [options.shownDatasetName] - the name the
+ *   Dataset box shows (`dataset-card.js` `shownName`): an open dataset's, or
+ *   synthetic cells' (which no source holds); a figure's file is named by it
  */
-export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourceManager = null }) {
+export function createFigureExportEngine({ state, viewer, pagaOverlay, vectorFieldDrawn = async () => {}, settleSmoke = () => {}, dataSourceManager = null, shownDatasetName = () => null }) {
   if (typeof pagaOverlay?.planFor !== 'function') {
     throw new TypeError('Figure export draws the PAGA graph the screen draws: it needs the PAGA controls (planFor).');
   }
@@ -373,7 +430,7 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
     }
     if (dataSourceManager === null) {
       return {
-        datasetName: null,
+        datasetName: shownDatasetName(),
         datasetId: null,
         sourceType: null,
         datasetBaseUrl: null,
@@ -410,7 +467,7 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
       throw new TypeError('Figure export data source snapshot must be an object.');
     }
     const datasetId = dataSourceManager.getCurrentDatasetId();
-    const datasetName = meta === null ? null : (meta.name ?? null);
+    const datasetName = shownDatasetName();
     const sourceType = dataSourceManager.getCurrentSourceType();
     const datasetBaseUrl = dataSourceManager.getCurrentBaseUrl();
     const datasetSourceName = meta?.source?.name ?? null;
@@ -464,6 +521,12 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
    *   (`readFigureVectorFields`), drawn as arrows on a grid
    * @param {object|null} paga - the PAGA graph the view draws
    *   (`readFigurePagaGraphs`), drawn as the screen draws it
+   * @param {import('./components/smoke-figure.js').FigureSmoke|null} smoke -
+   *   the smoke cloud the view shows in place of its points, edges and
+   *   centroid points (`figureSmokeOf`); the caller hands no vector field and
+   *   no PAGA graph with one
+   * @param {Float32Array|null} paper - the paper the figure has of its own
+   *   (`ownFigurePaper`): a gene's scale starts where it asks
    * @param {AbortSignal} signal
    */
   function getViewSnapshot(
@@ -474,27 +537,19 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
     grantedAntialiasing,
     vectorField,
     paga,
+    smoke,
+    paper,
     signal
   ) {
     throwIfFigureExportAborted(signal);
     const vid = assertFigureExportViewId(viewId);
-    const ctx = vid === LIVE_VIEW_ID
-      ? null
-      : state.viewContexts.get(vid);
+    const centroids = state.getCentroidsForView(vid);
     throwIfFigureExportAborted(signal);
-    if (vid !== LIVE_VIEW_ID && !ctx) {
+    if (centroids === null) {
       throw new Error(`Figure export has no state context for view "${vid}".`);
     }
 
-    const centroidPositions = vid === LIVE_VIEW_ID
-      ? state.centroidPositions
-      : ctx.centroidPositions;
-    const centroidColors = vid === LIVE_VIEW_ID
-      ? state.centroidColors
-      : ctx.centroidColors;
-    const centroidLabels = vid === LIVE_VIEW_ID
-      ? state.centroidLabels
-      : ctx.centroidLabels;
+    const { positions: centroidPositions, colors: centroidColors, labels: centroidLabels } = centroids;
     if (!Array.isArray(centroidLabels)) {
       throw new TypeError(
         `Figure export centroid labels for view "${vid}" must be an array.`
@@ -516,6 +571,7 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
         }
         return text;
       });
+    const centroidLabelCells = centroidLabels.map(entry => entry.cells ?? 0);
     throwIfFigureExportAborted(signal);
     const centroidFlags = viewer.getCentroidFlags(vid);
     throwIfFigureExportAborted(signal);
@@ -532,10 +588,11 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
 
     if (
       typeof viewer.withBorrowedViewData !== 'function' ||
-      typeof viewer.getPresentedViewState !== 'function'
+      typeof viewer.getPresentedViewState !== 'function' ||
+      typeof viewer.getFigureConnectivityEdges !== 'function'
     ) {
       throw new TypeError(
-        'Figure export requires exact borrowed data and presented-view state APIs.'
+        'Figure export requires exact borrowed data, presented-view state and shown-edge APIs.'
       );
     }
     if (
@@ -544,7 +601,10 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
       typeof state.getFieldForView !== 'function' ||
       typeof state.getFilterSummaryForView !== 'function' ||
       typeof state.getLegendModel !== 'function' ||
-      typeof state.dimensionManager?.getNormTransform !== 'function'
+      typeof state.representationNameOf !== 'function' ||
+      typeof state.componentNamesOf !== 'function' ||
+      typeof state.dimensionManager?.getNormTransform !== 'function' ||
+      typeof state.dimensionManager?.getLayout !== 'function'
     ) {
       throw new TypeError(
         'Figure export state is missing exact scientific snapshot methods.'
@@ -594,7 +654,7 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
     }
     let legendModel = null;
     if (captureLegend && field !== null) {
-      const borrowedLegendModel = state.getLegendModel(field);
+      const borrowedLegendModel = state.getLegendModel(field, paper === null ? {} : { background: paper });
       throwIfFigureExportAborted(signal);
       legendModel = cloneOwnedLegendValue(
         borrowedLegendModel,
@@ -604,20 +664,13 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
     const normTransform = state.dimensionManager.getNormTransform(
       stateLayoutKey
     );
+    const layout = state.dimensionManager.getLayout(stateLayoutKey);
+    const embedding = {
+      name: state.representationNameOf(layout),
+      components: state.componentNamesOf(layout),
+    };
     throwIfFigureExportAborted(signal);
-    if (
-      normTransform === null ||
-      typeof normTransform !== 'object' ||
-      !Array.isArray(normTransform.center) ||
-      normTransform.center.length !== 3 ||
-      normTransform.center.some((entry) => !Number.isFinite(entry)) ||
-      !Number.isFinite(normTransform.scale) ||
-      normTransform.scale <= 0
-    ) {
-      throw new TypeError(
-        `Figure export normalization for view "${vid}" is incomplete.`
-      );
-    }
+    requireDisplayTransform(normTransform, `The transform of view "${vid}"`);
 
     const presented = viewer.getPresentedViewState(vid);
     throwIfFigureExportAborted(signal);
@@ -631,6 +684,7 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
       );
     }
 
+    const paperColoring = paper === null ? null : state.coloringOnBackground(vid, paper);
     return viewer.withBorrowedViewData(vid, (borrowed) => {
       throwIfFigureExportAborted(signal);
       if (
@@ -639,11 +693,7 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
         !Number.isSafeInteger(borrowed.pointCount) ||
         borrowed.pointCount < 0 ||
         borrowed.dimensionLevel !== stateDimensionLevel ||
-        borrowed.geometryGeneration !== presented.geometryGeneration ||
-        !matchesLodMembershipPresentation(
-          presented.lodMembership,
-          borrowed.lodMembership
-        )
+        borrowed.geometryGeneration !== presented.geometryGeneration
       ) {
         throw new Error(
           `Figure export view "${vid}" changed while its atomic snapshot was built.`
@@ -674,44 +724,23 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
         ownedCopies.positions,
         Float32Array
       );
-      const colors = cloneTypedOwner(
-        borrowed.colors,
-        ownedCopies.colors,
-        Uint8Array
-      );
+      // The connectivity edges between the cells the figure draws
+      // (`components/connectivity-figure.js`); the smoke cloud is drawn
+      // without them.
+      const edges = smoke === null ? figureEdgesOf(viewer.getFigureConnectivityEdges(vid)) : null;
+      const colors = paperColoring === null
+        ? cloneTypedOwner(borrowed.colors, ownedCopies.colors, Uint8Array)
+        : paperColoring.colorsOf(borrowed.colors);
       const transparency = cloneTypedOwner(
         borrowed.transparency,
         ownedCopies.transparency,
         Uint8Array
       );
-      // The pane's full-detail draw order, so the figure overlaps
-      // translucent points exactly as the pane does.
+      // The pane's draw order, so the figure overlaps translucent points
+      // exactly as the pane does.
       const drawOrder = borrowed.drawOrder === null
         ? null
         : cloneTypedOwner(borrowed.drawOrder, ownedCopies.drawOrder, Uint32Array);
-      // The level's cells in the pane's draw order, copied once per level
-      // and draw order (views sharing both share the copy).
-      let lodMembership = null;
-      if (borrowed.lodMembership !== null) {
-        const kept = ownedCopies.lodMembership.get(borrowed.lodMembership);
-        if (kept !== undefined && kept.drawOrder === borrowed.drawOrder) {
-          lodMembership = kept.owned;
-        } else {
-          lodMembership = ownedLodMembership(
-            borrowed.lodMembership,
-            borrowed.drawOrder,
-            {
-              pointCount,
-              dimensionLevel: stateDimensionLevel,
-              label: `Figure export LOD membership for "${vid}"`,
-            }
-          );
-          ownedCopies.lodMembership.set(borrowed.lodMembership, {
-            drawOrder: borrowed.drawOrder,
-            owned: lodMembership,
-          });
-        }
-      }
       return {
         data: {
           positions,
@@ -725,17 +754,22 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
             ? null
             : new Uint8Array(centroidColors),
           centroidLabelTexts,
+          centroidLabelCells,
           centroidFlags: {
-            points: centroidFlags.points,
+            points: smoke === null && centroidFlags.points,
             labels: centroidFlags.labels,
           },
           vectorField,
           paga,
+          edges,
+          smoke,
+          // The images under the cells; the viewer gives none with the smoke cloud.
+          tissueImages: figureTissueImagesOf(viewer, vid),
         },
         renderState: cloneRenderState(
           presented.renderState,
           grantedAntialiasing,
-          figureInkOf(viewer, vid, presented, pointCount),
+          figureInkOf(viewer, vid, presented, pointCount, paperColoring),
           `Figure export render state for "${vid}"`
         ),
         cameraState: cloneCameraState(
@@ -746,27 +780,64 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
           datasetGeneration,
           dimensionLevel: stateDimensionLevel,
           drawOrder,
+          embedding,
           fieldKey,
           fieldKind,
           filters: [...filters],
           geometryGeneration: borrowed.geometryGeneration,
           legendModel,
-          lodMembership,
-          lodSizeMultiplier: presented.lodSizeMultiplier,
-          normTransform: {
-            center: [...normTransform.center],
-            scale: normTransform.scale,
-          },
-          // The cells read: their size over the others' and whether the
-          // pane drew them at every level (`rendering/read-cell-layer.js`).
-          pointLayers: {
-            // Never below the others' size (both are of the last frame drawn).
-            readScale: Math.max(1, presented.pointLayers.readSizeMultiplier / presented.lodSizeMultiplier),
-            readEveryLevel: presented.pointLayers.readEveryLevel,
-          },
+          // Of a micrometer in the drawn space, where the view carries a scale bar (`components/scale-bar.js`).
+          micrometerLength: viewer.getPresentedScaleBarLength(vid),
+          normTransform: displayTransform(normTransform.center, normTransform.scale, normTransform.turned === true),
+          // How much larger the cells read are drawn while some are not
+          // (`rendering/read-cell-layer.js`).
+          readScale: figureReadScale({
+            positions,
+            dimension: stateDimensionLevel,
+            probes: borrowed.readProbes,
+            transparency,
+            renderState: presented.renderState,
+          }),
         },
       };
     });
+  }
+
+  /**
+   * What `read` answers of the views `viewIdsNow` names, all of one state of
+   * the page: begun once every view is whole, and begun again when they
+   * changed under it (one was turned over, another embedding shown, another
+   * vector field chosen), also when that is what made it fail.
+   *
+   * @template T
+   * @param {() => string[]} viewIdsNow
+   * @param {(viewIds: string[]) => Promise<T>} read
+   * @param {AbortSignal|null} signal
+   * @returns {Promise<{read: T, current: () => boolean}>} `current`: whether
+   *   the views are still those it was read of: asked in the turn they are taken
+   */
+  async function readBesideViews(viewIdsNow, read, signal) {
+    const sourcesNow = () => {
+      const viewIds = viewIdsNow();
+      return {
+        viewIds,
+        changes: viewsChangesBegun(),
+        dataset: state.getDatasetGeneration(),
+        vectorField: readShownVectorFieldOverlay(typeof document === 'undefined' ? null : document),
+        shown: viewIds.map(viewId => [state.getViewLayoutKey(viewId), viewer.getPresentedViewState(viewId).geometryGeneration]),
+      };
+    };
+    for (;;) {
+      const sources = await takeViewsWhole(sourcesNow, signal);
+      const current = () => viewsSteady() === null && sameJson(sourcesNow(), sources);
+      try {
+        const answer = await read(sources.viewIds);
+        if (current()) return { read: answer, current };
+      } catch (error) {
+        throwIfFigureExportAborted(signal);
+        if (current()) throw error;
+      }
+    }
   }
 
   /**
@@ -784,6 +855,9 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
     const fields = new Map();
     const shown = readShownVectorFieldOverlay(typeof document === 'undefined' ? null : document);
     if (shown === null) return fields;
+    // Another embedding, a section turned over: the screen draws the field again once it is read there.
+    await awaitFigureExportAbortable(signal, vectorFieldDrawn());
+    throwIfFigureExportAborted(signal);
     const field = state.getAvailableVectorFields().find(each => each.id === shown.fieldId);
     if (field === undefined) {
       throw new Error(`Figure export cannot find the vector field "${shown.fieldId}" the overlay shows.`);
@@ -835,14 +909,16 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
    * Export the current figure.
    *
    * @param {FigureExportOptions} options
+   * @param {{save?: ((blob: Blob, filename: string) => void)|null}} [to] - `save` takes the file; null: the browser's download
    */
-  async function exportFigure(options) {
+  async function exportFigure(options, to) {
     let exactOptions = null;
     try {
       exactOptions = assertFigureExportSingleRequest(options);
       const results = await runExport(
         exactOptions,
-        [{ format: exactOptions.format, dpi: exactOptions.dpi }]
+        [{ format: exactOptions.format, dpi: exactOptions.dpi }],
+        to
       );
       return results[0];
     } catch (error) {
@@ -860,13 +936,14 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
    * Export multiple figures sequentially (batch export).
    *
    * @param {FigureExportOptions} options
+   * @param {{save?: ((blob: Blob, filename: string) => void)|null}} [to] - As `exportFigure`'s
    * @returns {Promise<Array<{ format: FigureExportFormat; filename: string; metadata: any }>>}
    */
-  async function exportFigures(options) {
+  async function exportFigures(options, to) {
     let exactOptions = null;
     try {
       exactOptions = assertFigureExportBatchRequest(options);
-      return await runExport(exactOptions, exactOptions.jobs);
+      return await runExport(exactOptions, exactOptions.jobs, to);
     } catch (error) {
       if (
         exactOptions !== null &&
@@ -881,16 +958,14 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
   /**
    * The highlighted cells a figure draws, read now: the page's highlight
    * (its own copy), the name of the page it is of (the figure's legend names
-   * it, `utils/highlight-legend.js`), and how many are highlighted, and of
-   * them shown.
+   * it, `utils/highlight-legend.js`), and how many are highlighted.
    *
    * @param {AbortSignal|null} signal
-   * @returns {{highlightArray: Uint8Array|null, pageName: string|null, totalCount: number, visibleCount: number}}
+   * @returns {{highlightArray: Uint8Array|null, pageName: string|null, totalCount: number}}
    */
   function figureSelection(signal) {
     if (
       typeof state.getTotalHighlightedCellCount !== 'function' ||
-      typeof state.getHighlightedCellCount !== 'function' ||
       typeof state.getActivePage !== 'function'
     ) {
       throw new TypeError(
@@ -898,18 +973,13 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
       );
     }
     const totalHighlighted = state.getTotalHighlightedCellCount();
-    const visibleHighlighted =
-      totalHighlighted === 0 ? 0 : state.getHighlightedCellCount();
     throwIfFigureExportAborted(signal);
     if (
       !Number.isSafeInteger(totalHighlighted) ||
-      totalHighlighted < 0 ||
-      !Number.isSafeInteger(visibleHighlighted) ||
-      visibleHighlighted < 0 ||
-      visibleHighlighted > totalHighlighted
+      totalHighlighted < 0
     ) {
       throw new TypeError(
-        'Figure export highlight counts must be exact non-negative integers.'
+        'Figure export highlight count must be an exact non-negative integer.'
       );
     }
     let highlightArray = null;
@@ -936,108 +1006,105 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
       highlightArray,
       pageName: highlightPageName,
       totalCount: totalHighlighted,
-      visibleCount: visibleHighlighted,
     };
   }
 
   /**
-   * Snapshot the views and render one file per job: the one renderer behind
-   * a download (`runExport`) and a picture returned to its caller
-   * (`renderFigure`). `viewId` draws that view instead of the active one
-   * (never a grid); `progress` hears the rendering start, after the
-   * snapshot, and each job.
+   * What a figure is asked of: the dataset and the view in focus now, or
+   * the view named (`alone`: never a grid).
+   *
+   * @param {string|null} viewId
+   * @param {AbortSignal|null} signal
+   */
+  function askedOf(viewId, signal) {
+    throwIfFigureExportAborted(signal);
+    const asked = {
+      dataset: getDatasetIdentity(),
+      viewId: assertFigureExportViewId(viewId ?? state.getActiveViewId()),
+      alone: viewId !== null,
+    };
+    throwIfFigureExportAborted(signal);
+    return asked;
+  }
+
+  /**
+   * One file per job of the views as they are now, of one state of them,
+   * that of the dataset and the view it is asked for: begun again when the
+   * smoke cloud it draws changed meanwhile (`whileSmokeHolds`).
    *
    * @param {object} options An exact request (`assertFigureExportSingleRequest` / `…BatchRequest`)
    * @param {Array<{format: FigureExportFormat, dpi: number|null}>} jobs
    * @param {{viewId?: string|null, progress?: {start: () => void, job: (index: number, format: string) => void}|null}} [how]
    */
-  async function renderStaged(options, jobs, { viewId: requestedViewId = null, progress = null } = {}) {
+  async function renderStaged(options, jobs, { viewId = null, progress = null } = {}) {
+    const asked = askedOf(viewId, options.signal);
+    return whileSmokeHolds(async () => renderSnapshot(await takeSnapshot(options, asked), options, jobs, progress));
+  }
+
+  /**
+   * The views a figure draws, as they are once whole: the panels' own copies
+   * of what the screen shows, the figure's provenance and what its file is
+   * named by. What is drawn of it later (`renderSnapshot`) is of this moment,
+   * at whatever size.
+   *
+   * @param {object} options An exact request (`assertFigureExportSingleRequest` / `…BatchRequest`)
+   * @param {ReturnType<typeof askedOf>} of
+   */
+  async function takeSnapshot(options, { dataset: asked, viewId, alone }) {
     const signal = options.signal;
-    throwIfFigureExportAborted(signal);
-    const width = options.width;
-    const height = options.height;
     const exportAllViews = options.exportAllViews;
     if (typeof state.getDatasetGeneration !== 'function') {
       throw new TypeError(
         'Figure export requires DataState.getDatasetGeneration().'
       );
     }
-    const datasetGeneration = state.getDatasetGeneration();
-    throwIfFigureExportAborted(signal);
-    if (!Number.isSafeInteger(datasetGeneration) || datasetGeneration < 0) {
-      throw new TypeError(
-        'Figure export requires an exact non-negative dataset generation.'
-      );
-    }
 
-    const {
-      datasetName,
-      datasetId,
-      sourceType,
-      datasetBaseUrl,
-      datasetSourceName,
-      datasetSourceUrl,
-      datasetCitation,
-      datasetUserPath,
-      datasetCells,
-    } = getDatasetIdentity();
-    throwIfFigureExportAborted(signal);
-    const activeViewId = state.getActiveViewId();
-    throwIfFigureExportAborted(signal);
-    const viewId = assertFigureExportViewId(requestedViewId ?? activeViewId);
-    const liveViewLabel = viewer.getLiveViewLabel();
-    throwIfFigureExportAborted(signal);
-    assertFigureExportViewId(liveViewLabel, 'Figure export live view label');
-    const borrowedSnapshotViews = viewer.getSnapshotViews();
-    throwIfFigureExportAborted(signal);
-    const snapshotViews = borrowedSnapshotViews.map((view, index) => {
-      if (
-        view === null ||
-        typeof view !== 'object' ||
-        typeof view.id !== 'string' ||
-        view.id.length === 0 ||
-        typeof view.label !== 'string' ||
-        view.label.length === 0
-      ) {
-        throw new TypeError(
-          `Figure export snapshot descriptor ${index} must publish exact id and label strings.`
-        );
+    /** The views the figure draws as the page stands: of the dataset and the view it was asked for. */
+    const viewsNow = () => {
+      const shown = getDatasetIdentity();
+      throwIfFigureExportAborted(signal);
+      if (['datasetId', 'sourceType', 'datasetBaseUrl'].some(key => shown[key] !== asked[key])) {
+        throw Object.assign(new Error('Another dataset was opened before the figure was drawn.'), { code: 'figure-dataset-replaced' });
       }
-      // The name it was given (`view.rename`): its panel's title.
-      return { id: view.id, label: view.label, name: viewer.getViewName(view.id) };
-    });
-    const liveViewName = viewer.getViewName(LIVE_VIEW_ID);
-    throwIfFigureExportAborted(signal);
-    const activeSnapshot = viewId === LIVE_VIEW_ID
-      ? null
-      : snapshotViews.find((view) => view.id === viewId);
-    if (viewId !== LIVE_VIEW_ID && !activeSnapshot) {
-      throw new Error(`Active figure export view "${viewId}" does not exist.`);
-    }
-    const viewLabel = viewId === LIVE_VIEW_ID
-      ? liveViewLabel
-      : activeSnapshot.label;
-    const viewName = viewId === LIVE_VIEW_ID
-      ? liveViewName
-      : activeSnapshot.name;
-
-    const viewLayout = viewer.getViewLayout();
-    throwIfFigureExportAborted(signal);
-    const wantsGrid = requestedViewId === null && exportAllViews && viewLayout.mode === 'grid';
-
-    const views = wantsGrid
-      ? [
-          ...(viewLayout.liveViewHidden
-            ? []
-            : [{ id: LIVE_VIEW_ID, label: liveViewLabel, name: liveViewName }]),
-          ...snapshotViews,
-        ]
-      : [{ id: viewId, label: viewLabel, name: viewName }];
-    if (views.length === 0) {
-      throw new Error('Figure export grid contains no published views.');
-    }
-
-    const selection = figureSelection(signal);
+      const liveViewLabel = viewer.getLiveViewLabel();
+      throwIfFigureExportAborted(signal);
+      assertFigureExportViewId(liveViewLabel, 'Figure export live view label');
+      const borrowedSnapshotViews = viewer.getSnapshotViews();
+      throwIfFigureExportAborted(signal);
+      const snapshotViews = borrowedSnapshotViews.map((view, index) => {
+        if (
+          view === null ||
+          typeof view !== 'object' ||
+          typeof view.id !== 'string' ||
+          view.id.length === 0 ||
+          typeof view.label !== 'string' ||
+          view.label.length === 0
+        ) {
+          throw new TypeError(
+            `Figure export snapshot descriptor ${index} must publish exact id and label strings.`
+          );
+        }
+        // The name it was given (`view.rename`): its panel's title.
+        return { id: view.id, label: view.label, name: viewer.getViewName(view.id) };
+      });
+      const liveView = { id: LIVE_VIEW_ID, label: liveViewLabel, name: viewer.getViewName(LIVE_VIEW_ID) };
+      throwIfFigureExportAborted(signal);
+      const viewLayout = viewer.getViewLayout();
+      throwIfFigureExportAborted(signal);
+      const wantsGrid = !alone && exportAllViews && viewLayout.mode === 'grid';
+      if (wantsGrid) {
+        const views = [...(viewLayout.liveViewHidden ? [] : [liveView]), ...snapshotViews];
+        if (views.length === 0) {
+          throw new Error('Figure export grid contains no published views.');
+        }
+        return { views, wantsGrid };
+      }
+      const view = viewId === LIVE_VIEW_ID ? liveView : snapshotViews.find(each => each.id === viewId);
+      if (view === undefined) {
+        throw Object.assign(new Error('The view was closed before its figure was drawn.'), { code: 'figure-view-closed' });
+      }
+      return { views: [view], wantsGrid };
+    };
 
     // Multisampling is fixed when the browser creates the viewer's drawing
     // buffer, and the user can turn it off. The figure must be rasterized with
@@ -1056,50 +1123,84 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
       );
     }
 
+    // What has to be read is read first: the vector field each panel shows
+    // (the reader's arrays are shared and fixed for these cells), then the
+    // PAGA graph each draws, as the screen draws it.
+    const readOverlays = () => readBesideViews(() => viewsNow().views.map(view => view.id), async viewIds => ({
+      vectorFields: await readFigureVectorFields(viewIds, signal),
+      pagaGraphs: await readFigurePagaGraphs(viewIds, signal),
+    }), signal);
+    let overlays = await readOverlays();
+    while (!overlays.current()) overlays = await readOverlays();
+    // Nothing waits from here until every view is copied: the figure is of
+    // this one turn of the page.
+    const { vectorFields, pagaGraphs } = overlays.read;
+    const { views, wantsGrid } = viewsNow();
+    const {
+      datasetName,
+      datasetId,
+      sourceType,
+      datasetBaseUrl,
+      datasetSourceName,
+      datasetSourceUrl,
+      datasetCitation,
+      datasetUserPath,
+      datasetCells,
+    } = getDatasetIdentity();
+    throwIfFigureExportAborted(signal);
+    const datasetGeneration = state.getDatasetGeneration();
+    throwIfFigureExportAborted(signal);
+    if (!Number.isSafeInteger(datasetGeneration) || datasetGeneration < 0) {
+      throw new TypeError(
+        'Figure export requires an exact non-negative dataset generation.'
+      );
+    }
+
     const ownedCopies = newOwnedCopies();
-    // The vector field each panel shows, read before the synchronous
-    // snapshot (the reader's arrays are shared and fixed for these cells).
-    const vectorFields = await readFigureVectorFields(views.map(view => view.id), signal);
-    throwIfFigureExportAborted(signal);
-    // The PAGA graph each panel draws, as the screen draws it.
-    const pagaGraphs = await readFigurePagaGraphs(views.map(view => view.id), signal);
-    throwIfFigureExportAborted(signal);
+    // The smoke cloud, shown in one view and in place of all else it draws of
+    // its cells: no overlay and no highlighted cell is drawn with it.
+    settleSmoke();
+    const smoke = figureSmokeOf(viewer);
+    const selection = smoke === null ? figureSelection(signal) : NOTHING_HIGHLIGHTED;
     const payloadViews = [];
     for (const view of views) {
       throwIfFigureExportAborted(signal);
+      const snapshot = getViewSnapshot(
+        view.id,
+        datasetGeneration,
+        options.includeLegend,
+        ownedCopies,
+        grantedAntialiasing,
+        smoke === null ? vectorFields.get(view.id) ?? null : null,
+        smoke === null ? pagaGraphs.get(view.id) ?? null : null,
+        smoke,
+        ownFigurePaper(options.background, options.backgroundColor),
+        signal
+      );
+      // The legend lists what the figure draws: the muted cells of one that
+      // emphasizes its highlighted cells, the cells without a value.
+      if (snapshot.scientificState.legendModel !== null) {
+        const cells = {
+          colors: snapshot.data.colors,
+          transparency: snapshot.data.transparency,
+          emphasized: options.emphasizeSelection === true && selection.totalCount > 0 ? selection.highlightArray : null,
+          highlightedColorsShown: SHADER_QUALITY_TRAITS[snapshot.renderState.shaderQuality].ink,
+        };
+        snapshot.scientificState.legendModel = drawnLegendModel(snapshot.scientificState.legendModel, cells, {
+          missing: drawsMissing(state.getFieldForView(view.id), cells),
+          ground: groundUnderCells(
+            figurePaperRenderState(snapshot.renderState, options.background, options.backgroundColor).bgColor,
+            snapshot.data.tissueImages
+          ),
+        });
+      }
       payloadViews.push({
         id: view.id,
         label: view.label,
         name: view.name,
-        ...getViewSnapshot(
-          view.id,
-          datasetGeneration,
-          options.includeLegend,
-          ownedCopies,
-          grantedAntialiasing,
-          vectorFields.get(view.id) ?? null,
-          pagaGraphs.get(view.id) ?? null,
-          signal
-        ),
+        ...snapshot,
       });
       throwIfFigureExportAborted(signal);
-    }
-
-    const finalDatasetGeneration = state.getDatasetGeneration();
-    throwIfFigureExportAborted(signal);
-    const finalViewId = state.getActiveViewId();
-    throwIfFigureExportAborted(signal);
-    const finalStatePointCount = state.pointCount;
-    const finalViewerPointCount = viewer.getPointCount();
-    throwIfFigureExportAborted(signal);
-    if (
-      finalDatasetGeneration !== datasetGeneration ||
-      finalViewId !== activeViewId ||
-      finalStatePointCount !== finalViewerPointCount
-    ) {
-      throw new Error(
-        'Figure export dataset or active view changed while its atomic snapshot was built.'
-      );
     }
 
     // Provenance describes every exported panel, not the active one. A grid
@@ -1117,6 +1218,9 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
       filters: [...view.scientificState.filters],
       vectorField: view.data.vectorField === null ? null : view.data.vectorField.label,
       paga: view.data.paga === null ? null : pagaProvenance(view.data.paga),
+      edges: view.data.edges === null ? null : edgesProvenance(view.data.edges),
+      smoke: view.data.smoke !== null,
+      tissueImage: view.data.tissueImages?.strength ?? null,
     }));
     // The filename may name a color field only when every panel carries it.
     const exportedFieldKeys = new Set(
@@ -1129,11 +1233,8 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
     // A grid figure keeps the arrangement the person sees (the viewer's
     // rule for the area its panes are shown in, `getPresentedGridColumns`).
     const gridColumns = views.length > 1 ? presentedGridColumns() : 1;
-    const payloadBase = {
-      width,
-      height,
+    const drawn = {
       gridColumns,
-      title: options.title,
       meta: {
         exportedAt: new Date().toISOString(),
         exporter: {
@@ -1154,13 +1255,34 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
       selection,
       views: payloadViews,
     };
+    throwIfFigureExportAborted(signal);
+    return {
+      drawn,
+      datasetName,
+      filenameFieldKey,
+      // A named view's file is named by its name.
+      fileViewLabel: wantsGrid ? 'multiview' : (views[0].name ?? views[0].label),
+    };
+  }
 
+  /**
+   * One file per job of a snapshot (`takeSnapshot`), at the size and in the
+   * style `options` ask: the one renderer behind a download (`runExport`), a
+   * picture returned to its caller (`renderFigure`) and a panel of a page
+   * (`captureView`). `progress` hears the rendering start and each job.
+   *
+   * @param {Awaited<ReturnType<typeof takeSnapshot>>} snapshot
+   * @param {object} options The exact request the snapshot was taken for, or that at another size
+   * @param {Array<{format: FigureExportFormat, dpi: number|null}>} jobs
+   * @param {{start: () => void, job: (index: number, format: string) => void}|null} [progress]
+   */
+  async function renderSnapshot({ drawn, datasetName, filenameFieldKey, fileViewLabel }, options, jobs, progress = null) {
+    const signal = options.signal;
     throwIfFigureExportAborted(signal);
     progress?.start();
+    const payloadBase = { width: options.width, height: options.height, title: options.title, ...drawn };
     const ts = fileTimestamp();
     const needsMultiplePng = jobs.filter((j) => j.format === 'png').length > 1;
-    // A named view's file is named by its name.
-    const fileViewLabel = wantsGrid ? 'multiview' : (views[0].name ?? views[0].label);
 
     /** @type {{ renderFigureToSvgBlob?: Function } | null} */
     let svgRenderer = null;
@@ -1169,6 +1291,9 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
     /** @type {{ blob: Blob; filename: string; result: { format: FigureExportFormat; filename: string; metadata: any } }[]} */
     const staged = [];
     let lastPayload = null;
+    // A PDF is the SVG's: the two of one download are drawn once.
+    /** @type {Blob|null} */
+    let svg = null;
 
     for (let idx = 0; idx < jobs.length; idx++) {
       const job = jobs[idx];
@@ -1176,17 +1301,18 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
       const dpi = job.dpi;
       progress?.job(idx, format);
 
+      const drawnAs = format === 'pdf' ? 'svg' : format;
       const payload = {
         ...payloadBase,
-        format,
+        format: drawnAs,
         dpi,
-        options: createFigureExportPayloadOptions(options, format),
+        options: createFigureExportPayloadOptions(options, drawnAs),
       };
       assertFigureExportPayload(payload);
       lastPayload = payload;
       throwIfFigureExportAborted(signal);
 
-      if (format === 'svg') {
+      if (drawnAs === 'svg') {
         if (!svgRenderer) {
           svgRenderer = await awaitFigureExportAbortable(
             signal,
@@ -1194,28 +1320,29 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
           );
           throwIfFigureExportAborted(signal);
         }
-        const blob = await awaitFigureExportAbortable(
+        svg ??= await awaitFigureExportAbortable(
           signal,
           svgRenderer.renderFigureToSvgBlob({ payload, signal })
         );
         throwIfFigureExportAborted(signal);
-        if (!(blob instanceof Blob) || blob.type !== 'image/svg+xml') {
+        if (!(svg instanceof Blob) || svg.type !== 'image/svg+xml') {
           throw new TypeError(
             'SVG renderer must publish exactly one image/svg+xml Blob.'
           );
         }
+        const blob = format === 'svg' ? svg : (await pdfOfFigure(svg, { signal })).file;
         const filename = buildExportFilename({
           datasetName,
           fieldKey: filenameFieldKey,
           viewLabel: fileViewLabel,
           variant: null,
-          ext: 'svg',
+          ext: format,
           timestamp: ts
         });
         staged.push({
           blob,
           filename,
-          result: { format: 'svg', filename, metadata: payloadBase.meta },
+          result: { format, filename, metadata: payloadBase.meta },
         });
       } else {
         if (!pngRenderer) {
@@ -1257,7 +1384,9 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
     const plot = laid.single === null ? null : { width: laid.single.plotRect.width, height: laid.single.plotRect.height };
     // A legend asked beside the plot that stands below it to keep the figure to its width.
     const legendMovedBelow = laid.single !== null && laid.single.legendMovedBelow === true;
-    return { staged, plot, legendMovedBelow, datasetName, filenameFieldKey, viewLabel: fileViewLabel, timestamp: ts };
+    const namesLeftOut = figurePlotsOf(lastPayload, laid, figureStyleOf(lastPayload)).reduce((sum, { centroidLabels }) => sum + centroidLabels.leftOut, 0);
+    const { totalWidth, totalHeight } = laid.single ?? laid.grid;
+    return { staged, size: { width: totalWidth, height: totalHeight }, plot, frame: singleViewFrame(lastPayload, laid), legendMovedBelow, namesLeftOut, datasetName, filenameFieldKey, viewLabel: fileViewLabel, timestamp: ts };
   }
 
   /**
@@ -1265,42 +1394,38 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
    * @returns {number}
    */
   function presentedGridColumns() {
-    if (typeof viewer.getPresentedLayout !== 'function') {
-      throw new TypeError('A grid figure requires viewer.getPresentedLayout().');
+    if (typeof viewer.getRestingLayout !== 'function') {
+      throw new TypeError('A grid figure requires viewer.getRestingLayout().');
     }
-    const layout = viewer.getPresentedLayout();
+    const layout = viewer.getRestingLayout();
     if (layout === null || !layout.gridMultiview) {
       throw new Error('A grid figure is drawn while the views are shown in a grid; the grid is not laid out.');
     }
     return layout.cols;
   }
 
-  /** Render the jobs and download them: one file, or several in one ZIP archive. */
-  async function runExport(options, jobs) {
+  /** Render the jobs and hand them over: one file, or several in one ZIP archive. */
+  async function runExport(options, jobs, { save = null } = {}) {
     const signal = options.signal;
     const notifications = notices;
-    const countLabel = jobs.length === 1
-      ? jobs[0].format.toUpperCase()
-      : `${formatCountOf(jobs.length, 'export')}`;
     // Set once the snapshot is taken and rendering starts: a failure before
     // that is reported by the caller (`exportFigure`), as one of the request.
     let notifId = null;
-    let t0 = 0;
     const progress = {
       start: () => {
-        notifId = notifications.startCalculation(`Preparing ${countLabel}…`, 'render');
-        t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        notifId ??= notifications.loading('Export the figure', { category: 'render', step: 'Preparing the figure' });
       },
+      // Of several files, how many are drawn says how far it is; one file has no share until it is drawn.
       job: (idx, format) => {
-        notifications.show({
-          id: notifId,
-          message: `Rendering ${idx + 1}/${jobs.length}: ${format.toUpperCase()}…`
+        notifications.updateProgress(notifId, jobs.length === 1 ? null : (100 * idx) / jobs.length, {
+          step: `Drawing the ${format.toUpperCase()}`,
+          amount: jobs.length === 1 ? null : `${idx} of ${formatCountOf(jobs.length, 'file')} drawn`,
         });
       },
     };
 
     try {
-      const { staged: stagedDownloads, datasetName, filenameFieldKey, viewLabel, timestamp } = await renderStaged(options, jobs, { progress });
+      const { staged: stagedDownloads, size, datasetName, filenameFieldKey, viewLabel, timestamp } = await renderStaged(options, jobs, { progress });
       const results = [];
       let deliveryBlob;
       let deliveryFilename;
@@ -1331,17 +1456,14 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
         });
       }
       throwIfFigureExportAborted(signal);
-      downloadBlob(deliveryBlob, deliveryFilename, { signal });
+      if (save === null) downloadBlob(deliveryBlob, deliveryFilename, { signal });
+      else save(deliveryBlob, deliveryFilename);
       results.push(...stagedDownloads.map(entry => entry.result));
 
-      const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      notifications.completeCalculation(notifId, 'Export complete', t1 - t0);
-      notifications.success(
-        results.length === 1
-          ? 'Exported 1 file'
-          : `Exported ${formatCountOf(results.length, 'file')} in one ZIP archive`,
-        { category: 'download', duration: 2500 }
-      );
+      const exported = results.length === 1 ? 'Exported 1 file' : `Exported ${formatCountOf(results.length, 'file')} in one ZIP archive`;
+      // A figure its legend, its title or its plots' least size make larger than asked says so (`utils/layout.js`).
+      const larger = options.sizeOf === 'figure' && (size.width > options.width || (options.height !== null && size.height > options.height));
+      notifications.complete(notifId, larger ? `${exported}: ${figureSizeText(size)}, larger than asked` : exported, { announce: true });
       return results;
     } catch (err) {
       if (notifId === null) throw err;
@@ -1351,35 +1473,88 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
       }
       throw reportFigureExportFailure(err, {
         notifications,
-        calculationId: notifId,
+        notificationId: notifId,
       });
     }
   }
 
   /**
    * Render one figure and return it, without downloading it or telling the
-   * person: a picture an agent reads, a step's picture in a report. The
-   * same snapshot and renderer as a download.
+   * person: a picture an agent reads, a step's picture in a report, a panel
+   * of a page. The same snapshot and renderer as a download.
    *
    * @param {FigureExportOptions} options An exact single request
    * @param {{viewId?: string|null}} [how] The view to draw (default: the active one)
-   * @returns {Promise<{ blob: Blob; filename: string; metadata: any; plot: { width: number; height: number }|null, legendMovedBelow: boolean }>}
-   *   `plot`: a single view's plot size in the figure, in figure pixels
-   *   (1/96 inch); null for a grid. `legendMovedBelow`: the legend asked
-   *   beside the plot stands below it, to keep the figure to its width
+   * @returns {Promise<{ blob: Blob; filename: string; metadata: any; size: { width: number; height: number }; plot: { width: number; height: number }|null,
+   *   frame: ReturnType<typeof singleViewFrame>, legendMovedBelow: boolean, namesLeftOut: number }>}
+   *   `size`: the whole figure's, in figure pixels, larger than asked where its plots, title or
+   *   legend need it. `plot`: a single view's plot size in the figure, in figure pixels
+   *   (1/96 inch); null for a grid. `frame`: where that plot stands and the
+   *   projection it was drawn with (`singleViewFrame`). `legendMovedBelow`: the legend asked
+   *   beside the plot stands below it, to keep the figure to its width. `namesLeftOut`: the
+   *   names over groups that find no room in it
    */
   async function renderFigure(options, { viewId = null } = {}) {
     const exactOptions = assertFigureExportSingleRequest(options);
-    const { staged, plot, legendMovedBelow } = await renderStaged(
-      exactOptions,
-      [{ format: exactOptions.format, dpi: exactOptions.dpi }],
-      { viewId }
-    );
-    return { blob: staged[0].blob, filename: staged[0].filename, metadata: staged[0].result.metadata, plot, legendMovedBelow };
+    return pictureOf(await renderStaged(exactOptions, [{ format: exactOptions.format, dpi: exactOptions.dpi }], { viewId }));
+  }
+
+  /** The one file of a single request, as its caller is given it. */
+  function pictureOf({ staged, size, plot, frame, legendMovedBelow, namesLeftOut }) {
+    return { blob: staged[0].blob, filename: staged[0].filename, metadata: staged[0].result.metadata, size, plot, frame, legendMovedBelow, namesLeftOut };
   }
 
   /**
-   * The views a figure draws, as `renderStaged` takes them: the active one,
+   * One view as it is now, kept to be drawn at any size later: a panel of a
+   * page is laid out again when the page is, whatever the view shows by then.
+   * Its frame is made of this view's own cells (`fitCells`), or is the one of
+   * the options, which may leave some of them out: both read from the snapshot,
+   * so they are of the cells the figure draws, in slices at the first drawing,
+   * so a caller that records what the view reads does it in the turn the view
+   * was copied in.
+   *
+   * @param {FigureExportOptions} options An exact single request: the style, and the size asked first
+   * @param {{viewId: string, fitCells: boolean}} how - `fitCells`: a frame that holds every cell the view draws, in place of `crop`
+   * @returns {Promise<{held: object, metadata: any, highlighted: boolean, categories: number[], draw: (size: {width: number, height: number|null, signal: AbortSignal|null}) => Promise<(Awaited<ReturnType<typeof renderFigure>> & {cells: {outside: number, drawn: number}|null})|null>}>}
+   *   `held`: what the snapshot keeps in memory; `highlighted`: whether highlighted cells are drawn;
+   *   `categories`: those of the view's field drawn in their colors, by their places in it;
+   *   `draw`: `renderFigure`'s answer at a size in figure pixels, with how many cells the view draws and how many of
+   *   them the frame of the options leaves out (`cells`, null without one), or null once the view's smoke cloud, which
+   *   no snapshot copies, is another
+   */
+  async function captureView(options, { viewId, fitCells }) {
+    const exactOptions = assertFigureExportSingleRequest(options);
+    const snapshot = await takeSnapshot(exactOptions, askedOf(viewId, exactOptions.signal));
+    const [{ data, renderState, scientificState }] = snapshot.drawn.views;
+    const view = { positions: data.positions, dimension: scientificState.dimensionLevel, transparency: data.transparency, renderState, pointRadius: renderState.pointSize / 2 };
+    const asked = fitCells ? null : exactOptions.crop;
+    let framed = fitCells || asked !== null ? null : { crop: null, cells: null };
+    const field = state.getFieldForView(viewId);
+    return {
+      held: snapshot.drawn,
+      metadata: snapshot.drawn.meta,
+      highlighted: figureHighlightLegend(snapshot.drawn) !== null,
+      categories: field?.kind === 'category' ? legendEntries(state.getLegendModel(field)).filter(({ hidden, grayed }) => !hidden && !grayed).map(({ category }) => category) : [],
+      draw: async size => {
+        if (framed === null) {
+          const measure = await finishStepsInSlices(measureCellsSteps(read => read(view), asked), { signal: size.signal });
+          const own = fitCells ? measure.frame() : null;
+          framed = { crop: fitCells ? own && { enabled: true, ...own } : asked, cells: fitCells ? null : measure.cells() };
+        }
+        const { crop, cells } = framed;
+        const sized = assertFigureExportSingleRequest({ ...exactOptions, crop, ...size });
+        try {
+          return { ...pictureOf(await renderSnapshot(snapshot, sized, [{ format: sized.format, dpi: sized.dpi }])), cells };
+        } catch (error) {
+          if (isSmokeGone(error)) return null;
+          throw error;
+        }
+      },
+    };
+  }
+
+  /**
+   * The views a figure draws, as `takeSnapshot` takes them: the active one,
    * or with `exportAllViews` in a grid every panel (the live view unless it
    * is hidden, then the kept views).
    *
@@ -1396,28 +1571,51 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
   }
 
   /**
-   * The frame that holds every cell the figure's views draw ("Fit the
-   * cells", `utils/cells-frame.js`): the active view's, or with
-   * `exportAllViews` in a grid every panel's, united. Null when no view
-   * draws a cell.
+   * What each of a figure's views shows that a vector file draws one by one,
+   * by which its size is said before it is made
+   * (`app/exports/figure/vector-size.js`).
    *
    * @param {{exportAllViews: boolean}} options
-   * @returns {{x: number, y: number, width: number, height: number}|null}
+   * @returns {Array<{cells: number, highlighted: number, edges: number, fadingEdges: number}>}
    */
-  function cellsFrame({ exportAllViews }) {
-    return unionCellsFrames(figureViewIds({ exportAllViews }).map((vid) => {
-      const presented = viewer.getPresentedViewState(vid);
-      const renderState = presented.renderState;
-      return viewer.withBorrowedViewData(vid, borrowed => cellsFrameRect01({
-        positions: borrowed.positions,
-        dimension: borrowed.dimensionLevel,
-        transparency: borrowed.transparency,
-        mvpMatrix: renderState.mvpMatrix,
-        viewportWidth: renderState.viewportWidth,
-        viewportHeight: renderState.viewportHeight,
-        pointRadius: (renderState.pointSize * presented.lodSizeMultiplier) / 2,
-      }));
-    }));
+  function figureMarkCounts({ exportAllViews }) {
+    const highlighted = state.getTotalHighlightedCellCount() === 0 ? 0 : state.getHighlightedCellCount();
+    return figureViewIds({ exportAllViews }).map(viewId => {
+      const edges = viewer.getFigureConnectivityEdges(viewId, { counted: false })?.shownCount ?? 0;
+      let fades = false;
+      if (edges > 0) viewer.withBorrowedViewData(viewId, ({ dimensionLevel }) => { fades = dimensionLevel === 3; });
+      return { cells: state.getFilteredCountForView(viewId).shown, highlighted, edges: fades ? 0 : edges, fadingEdges: fades ? edges : 0 };
+    });
+  }
+
+  /**
+   * The cells the figure's views draw, measured in slices of the page's
+   * thread: the frame that holds them ("Fit the cells", `utils/cells-frame.js`:
+   * the active view's, or with `exportAllViews` in a grid every panel's,
+   * united; null when no view draws a cell), and how many of them lie outside
+   * `frame`, one made for other cells (another view's, or the same
+   * view's before its filter, its embedding or its camera changed). The
+   * caller stops it (`signal`) when a view changes.
+   *
+   * @param {{exportAllViews: boolean, frame: {x: number, y: number, width: number, height: number}|null, signal: AbortSignal|null}} options
+   * @returns {Promise<import('./utils/cells-measure.js').FigureCells>}
+   */
+  async function measureCells({ exportAllViews, frame, signal }) {
+    // The task that asks has drawn a preview: the first slice is one of its own.
+    await yieldToMacrotask();
+    const yieldIfSliceSpent = createSlicedYield();
+    const measures = [];
+    for (const vid of figureViewIds({ exportAllViews })) {
+      const { renderState } = viewer.getPresentedViewState(vid);
+      const steps = measureCellsSteps(read => viewer.withBorrowedViewData(vid, ({ positions, dimensionLevel, transparency }) => (
+        read({ positions, dimension: dimensionLevel, transparency, renderState, pointRadius: renderState.pointSize / 2 })
+      )), frame);
+      measures.push(await finishStepsInSlices(steps, { yieldIfSliceSpent, signal }));
+    }
+    return {
+      frame: unionCellsFrames(measures.map(measure => measure.frame())),
+      outside: measures.reduce((sum, measure) => sum + measure.cells().outside, 0),
+    };
   }
 
   /**
@@ -1428,8 +1626,9 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
    * @returns {Promise<object|null>}
    */
   async function figureVectorField(viewId) {
-    const fields = await readFigureVectorFields([assertFigureExportViewId(viewId)], null);
-    return fields.get(viewId) ?? null;
+    const vid = assertFigureExportViewId(viewId);
+    const { read: fields } = await readBesideViews(() => [vid], viewIds => readFigureVectorFields(viewIds, null), null);
+    return fields.get(vid) ?? null;
   }
 
   /**
@@ -1440,15 +1639,60 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
    * @returns {Promise<import('./components/paga-figure.js').FigurePagaGraph|null>}
    */
   async function figurePagaGraph(viewId) {
-    const graphs = await readFigurePagaGraphs([assertFigureExportViewId(viewId)], null);
-    return graphs.get(viewId) ?? null;
+    const vid = assertFigureExportViewId(viewId);
+    const { read: graphs } = await readBesideViews(() => [vid], viewIds => readFigurePagaGraphs(viewIds, null), null);
+    return graphs.get(vid) ?? null;
+  }
+
+  /**
+   * The connectivity edges a figure of one view draws, sketched over the
+   * preview's dots (`renderers/edge-sketch.js`), or null when it draws none.
+   *
+   * @param {string} viewId
+   * @param {object} request
+   * @param {object} request.renderState - the pane's, as the dots are drawn
+   * @param {object|null} request.crop - the framing crop, or null for the pane
+   * @param {number} request.deviceWidth - the plot's pixels
+   * @param {number} request.deviceHeight
+   * @param {number} request.leastWidth - the thinnest line drawn, in pixels
+   * @param {AbortSignal|null} [request.signal]
+   * @returns {Promise<ImageBitmap|null>} the caller closes it
+   */
+  async function figureEdgeSketch(viewId, request) {
+    const vid = assertFigureExportViewId(viewId);
+    const { requestEdgeSketch } = await loadAppCode(() => import('./renderers/edge-sketch.js'));
+    return takeViewsWhole(() => {
+      /** @type {Promise<ImageBitmap>|null} */
+      let sketch = null;
+      viewer.withBorrowedViewData(vid, ({ positions, dimensionLevel }) => {
+        const edges = figureEdgesOf(viewer.getFigureConnectivityEdges(vid, { counted: false }));
+        if (edges !== null) sketch = requestEdgeSketch({ ...request, edges, positions, dimension: dimensionLevel });
+      });
+      return sketch;
+    }, request.signal ?? null);
+  }
+
+  /**
+   * The images of the tissue under one view's cells as a figure of it draws
+   * them, at the pixels the preview shows them on.
+   *
+   * @param {string} viewId
+   * @param {{renderState: object, crop: object|null, deviceWidth: number, deviceHeight: number, signal: AbortSignal|null}} request
+   * @returns {Promise<{raster: ImageBitmap, exact: boolean}|null>} null when the view shows none; the caller closes the raster
+   */
+  async function figureTissueImage(viewId, { crop, ...request }) {
+    const vid = assertFigureExportViewId(viewId);
+    const images = await takeViewsWhole(() => figureTissueImagesOf(viewer, vid), request.signal);
+    if (images === null) return null;
+    return drawPlotTissueImages({ ...request, images, source: figureSourceRect({ renderState: request.renderState, crop }) });
   }
 
   /**
    * One view's points as a figure of it draws them (`renderers/plot-points.js`),
    * at `deviceWidth` × `deviceHeight` pixels, from a snapshot of the view
    * taken now: what the preview draws where its sketch of sampled dots would
-   * not show what the file holds (the density ink, a density of every cell).
+   * not show what the file holds (the density ink and the smoke cloud, each a
+   * density of every cell).
    *
    * @param {string} viewId
    * @param {object} request
@@ -1461,33 +1705,38 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
    * @param {boolean} request.emphasizeSelection
    * @param {number} request.selectionMutedOpacity
    * @param {boolean} request.includeCentroidPoints
+   * @param {ReadonlyArray<import('../../../../rendering/pane-layers.js').FigureLayer>} request.pageLayers
    * @param {AbortSignal|null} [request.signal]
-   * @returns {Promise<{raster: ImageBitmap, exact: boolean, centroidPointsRasterized: boolean}>} the caller closes
-   *   the raster
+   * @returns {Promise<import('./renderers/plot-panel.js').PlotPoints>} the caller closes the rasters
    */
   async function figurePlotPoints(viewId, { signal = null, emphasizeSelection, ...request }) {
     const vid = assertFigureExportViewId(viewId);
     const { requestPlotPointsAlone } = await loadAppCode(() => import('./renderers/plot-points.js'));
-    throwIfFigureExportAborted(signal);
-    const selection = figureSelection(signal);
-    const view = getViewSnapshot(
-      vid,
-      state.getDatasetGeneration(),
-      false,
-      newOwnedCopies(),
-      viewer.getAntialiasing(),
-      null,
-      null,
-      signal
-    );
-    return requestPlotPointsAlone({
-      ...request,
-      view,
-      highlightArray: selection.highlightArray,
-      emphasizeSelection: emphasizeSelection && selection.totalCount > 0,
-      signal,
-    });
+    return whileSmokeHolds(() => takeViewsWhole(() => {
+      settleSmoke();
+      const smoke = figureSmokeOf(viewer);
+      const selection = smoke === null ? figureSelection(signal) : NOTHING_HIGHLIGHTED;
+      const view = getViewSnapshot(
+        vid,
+        state.getDatasetGeneration(),
+        false,
+        newOwnedCopies(),
+        viewer.getAntialiasing(),
+        null,
+        null,
+        smoke,
+        ownFigurePaper(request.background, request.backgroundColor),
+        signal
+      );
+      return requestPlotPointsAlone({
+        ...request,
+        view,
+        highlightArray: selection.highlightArray,
+        emphasizeSelection: emphasizeSelection && selection.totalCount > 0,
+        signal,
+      });
+    }, signal));
   }
 
-  return { exportFigure, exportFigures, renderFigure, cellsFrame, figureViewIds, figureVectorField, figurePagaGraph, figurePlotPoints };
+  return { exportFigure, exportFigures, renderFigure, captureView, measureCells, figureViewIds, figureMarkCounts, figureVectorField, figurePagaGraph, figureEdgeSketch, figureTissueImage, figurePlotPoints };
 }

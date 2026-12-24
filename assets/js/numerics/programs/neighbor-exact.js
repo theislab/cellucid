@@ -10,19 +10,18 @@
  * `exact_rows` of `scripts/wasm-numerics/neighbors.c`, is also the one the approximate
  * search measures its own recall with.
  *
- * With `queries` (the latent's last rows) it searches each of them against
- * the rows before them, the reference, as the approximate search's query
- * phase does, with the same outputs: a query row's `k` nearest reference
- * cells.
- *
  * A row with a value that is not finite is no cell of the search: it has no
  * neighbours and is no one's neighbour, and the summary counts such rows.
+ * Finite rows that all lie at one place are refused (`one-place`,
+ * `requireApart`), as the other searches refuse them: every cell would be as
+ * near as every other, and its neighbours the first cells there are.
  *
  * @module numerics/programs/neighbor-exact
  */
 
 import { formatCountOf } from '../../utils/format-units.js';
 import { AGAIN, defineProgram } from '../program.js';
+import { KernelRefusal } from '../refusal.js';
 
 /** The most rows of a unit; a smaller latent has smaller units, so it still has many. */
 const ROW_UNIT_MOST = 2 ** 14;
@@ -35,8 +34,8 @@ export const EXACT_BLOCK = 256;
 export const EXACT_CALL_DISTANCES = 2 ** 22;
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'neighbor-exact': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'neighbor-exact': ${words}`), { code });
 }
 
 /**
@@ -87,52 +86,76 @@ export function exampleLatent(rng, n, d) {
   return latent;
 }
 
-/**
- * A small latent of `references` rows and `queries` rows after them, for an
- * example of a search with queries: the rows around a few centres
- * (`exampleLatent`), every fifth query row a copy of a reference row (a query
- * equal to a cell, whose nearest is that cell at no distance), the first
- * reference row and the second query row not finite.
- *
- * @param {{unit: () => number, below: (n: number) => number}} rng
- * @param {number} references
- * @param {number} queries
- * @param {number} d
- * @returns {Float32Array}
- */
-export function exampleQueries(rng, references, queries, d) {
-  const latent = exampleLatent(rng, references + queries, d);
-  if (references > 0) latent[0] = NaN;
-  if (references > 1) {
-    for (let q = 0; q < queries; q += 5) {
-      const from = (1 + rng.below(references - 1)) * d;
-      latent.copyWithin((references + q) * d, from, from + d);
-    }
+/** How many finite rows there are, then the first of them, from each unit's two. */
+export function rowsThenFirst(parts, units, out) {
+  out[0] = 0;
+  out[1] = Infinity;
+  for (let u = 0; u < units; u++) {
+    out[0] += parts[2 * u];
+    if (parts[2 * u] > 0) out[1] = Math.min(out[1], parts[2 * u + 1]);
   }
-  if (queries > 1) latent[(references + 1) * d] = Infinity;
-  return latent;
 }
 
 /**
+ * The phase that looks for a finite row of a search anywhere but at the place
+ * of row `a[0]`, a finite one; a call answers how many units found one, each
+ * ending at its first: a row or two of a unit, but where cells are copies of
+ * one. `rows` and `flags` name the buffers of the rows and of what says a row
+ * is finite, `finite` there.
+ */
+export const apartPhase = (rows, flags, finite) => Object.freeze({
+  units: S => S.rowUnits,
+  scratch: [],
+  sends: () => 0,
+  writes: () => {},
+  partial: 1,
+  run(c, u, a) {
+    const { d } = c.S;
+    const values = c.v[rows];
+    const flag = c.v[flags];
+    const place = a[0] * d;
+    const end = unitRowEnd(c.S, u);
+    for (let row = unitRowFirst(c.S, u); row < end; row++) {
+      if (flag[row] !== finite) continue;
+      for (let t = 0; t < d; t++) {
+        if (values[row * d + t] !== values[place + t]) {
+          c.part[0] = 1;
+          return;
+        }
+      }
+    }
+  },
+});
+
+/** Refuse a search whose `count` finite rows, the first of them `first`, all lie at one place (`apartPhase`, called `apart`). */
+export function* requireApart(count, first) {
+  if (count > 1 && (yield ['apart', first])[0] === 0) throw new KernelRefusal('one-place', { cells: count });
+}
+
+/** The work of `apartPhase`: a row of each unit. */
+export const APART_WORK = S => ({ phase: 'apart', count: S.rowUnits * S.d, calls: 1 });
+
+/**
  * The phase that flags the rows whose values are all finite; a call answers
- * how many there are. The approximate search starts with it too.
+ * how many there are and the first of them. The approximate search starts
+ * with it too.
  */
 export const FINITE_PHASE = Object.freeze({
   units: S => S.rowUnits,
   scratch: [],
   writes: (S, a, u, P, into) => into.write('finite', unitRowFirst(S, u), unitRowEnd(S, u)),
   sends: (S, b) => b.finite,
-  partial: 1,
+  partial: 2,
+  merged: 2,
+  merge: rowsThenFirst,
   run(c, u) {
-    c.part[0] = c.x.finite_rows(c.at.latent, c.S.d, unitRowFirst(c.S, u), unitRowEnd(c.S, u), c.at.finite);
+    let row = unitRowFirst(c.S, u);
+    c.part[0] = c.x.finite_rows(c.at.latent, c.S.d, row, unitRowEnd(c.S, u), c.at.finite);
+    if (c.part[0] === 0) return;
+    while (c.v.finite[row] === 0) row++;
+    c.part[1] = row;
   },
 });
-
-/** The first row unit `u` of the search searches, counted from its first searched row. @param {{searchUnit: number}} S @param {number} u */
-const searchRowFirst = (S, u) => u * S.searchUnit;
-
-/** Past the last row unit `u` of the search searches (`searchRowFirst`). @param {{searched: number, searchUnit: number}} S @param {number} u */
-const searchRowEnd = (S, u) => Math.min(S.searched, (u + 1) * S.searchUnit);
 
 export const NEIGHBOR_EXACT = defineProgram({
   id: 'neighbor-exact',
@@ -141,66 +164,56 @@ export const NEIGHBOR_EXACT = defineProgram({
   shape(params, lengths) {
     const { d, k } = params;
     for (const [name, value] of /** @type {const} */ ([['d', d], ['k', k]])) {
-      if (!Number.isSafeInteger(value) || value < 1) refuse(`${name} is ${String(value)}, not a whole number of 1 or more.`);
+      if (!Number.isSafeInteger(value) || value < 1) refuse('neighbor-exact-count', `${name} is ${String(value)}, not a whole number of 1 or more.`);
     }
-    if (lengths.latent % d !== 0) refuse(`the latent holds ${formatCountOf(lengths.latent, 'value')}, which is no whole number of rows of ${d}.`);
+    if (lengths.latent % d !== 0) refuse('neighbor-exact-latent-length', `the latent holds ${formatCountOf(lengths.latent, 'value')}, which is no whole number of rows of ${d}.`);
     const n = lengths.latent / d;
-    const { queries = 0 } = params;
-    if (!Number.isSafeInteger(queries) || queries < 0 || queries > n) refuse(`queries is ${String(queries)}, not a whole number of the latent's rows (${n}).`);
     const rowUnit = rowUnitOf(n);
-    // The rows searched (every row, or the queries) and the rows they are searched among (every row, or the reference).
-    const searched = queries > 0 ? queries : n;
-    const searchUnit = rowUnitOf(searched);
-    return { n, d, k, rowUnit, rowUnits: Math.ceil(n / rowUnit), queries, q0: n - queries, searched, searchUnit, searchUnits: Math.ceil(searched / searchUnit) };
+    return { n, d, k, rowUnit, rowUnits: Math.ceil(n / rowUnit) };
   },
 
   buffers: S => ({
     latent: { type: 'f32', length: S.n * S.d, role: 'input', row: S.d },
     finite: { type: 'u8', length: S.n, role: 'state' },
-    knnIndices: { type: 'i32', length: S.searched * S.k, role: 'output', row: S.k },
-    knnDistances: { type: 'f32', length: S.searched * S.k, role: 'output', row: S.k },
+    knnIndices: { type: 'i32', length: S.n * S.k, role: 'output', row: S.k },
+    knnDistances: { type: 'f32', length: S.n * S.k, role: 'output', row: S.k },
     // A unit's rows as they fill: an output is written once, never read.
-    rowsI: { type: 'i32', length: S.searchUnit * S.k, role: 'scratch' },
-    rowsD: { type: 'f32', length: S.searchUnit * S.k, role: 'scratch' },
-    count: { type: 'i32', length: S.searchUnit, role: 'scratch' },
+    rowsI: { type: 'i32', length: S.rowUnit * S.k, role: 'scratch' },
+    rowsD: { type: 'f32', length: S.rowUnit * S.k, role: 'scratch' },
+    count: { type: 'i32', length: S.rowUnit, role: 'scratch' },
     head: { type: 'f32', length: EXACT_BLOCK, role: 'scratch' },
   }),
 
   phases: {
     finite: FINITE_PHASE,
+    apart: apartPhase('latent', 'finite', 1),
 
-    // The rows of a unit (of every row, or of the queries) against every row (or the reference), a stretch of rows a
-    // kernel call. Answers the finite query rows, where there are queries.
+    // The rows of a unit against every row, a stretch of rows a kernel call.
     search: {
-      units: S => S.searchUnits,
+      units: S => S.rowUnits,
       scratch: ['count', 'head', 'rowsD', 'rowsI'],
       sends: (S, b) => b.knnIndices + b.knnDistances,
-      weight: (S, a, u) => searchRowEnd(S, u) - searchRowFirst(S, u),
+      weight: (S, a, u) => unitRowEnd(S, u) - unitRowFirst(S, u),
       writes: (S, a, u, P, into) => {
-        into.write('knnIndices', searchRowFirst(S, u) * S.k, searchRowEnd(S, u) * S.k);
-        into.write('knnDistances', searchRowFirst(S, u) * S.k, searchRowEnd(S, u) * S.k);
+        into.write('knnIndices', unitRowFirst(S, u) * S.k, unitRowEnd(S, u) * S.k);
+        into.write('knnDistances', unitRowFirst(S, u) * S.k, unitRowEnd(S, u) * S.k);
       },
-      partial: 1,
       // A stretch of rows a step (a kernel call), and the unit's rows to the outputs after the last.
       run(c, u) {
-        const { d, k } = c.S;
-        const { count, rowsI, rowsD, knnIndices, knnDistances, finite } = c.v;
-        const from = searchRowFirst(c.S, u);
-        const queries = searchRowEnd(c.S, u) - from;
-        // The latent's row of the unit's first, and the end of the rows it is searched among.
-        const row = c.S.queries > 0 ? c.S.q0 + from : from;
-        const among = c.S.queries > 0 ? c.S.q0 : c.S.n;
-        if (c.step === 0) count.fill(0, 0, queries);
-        const stretch = Math.max(EXACT_BLOCK, Math.ceil(EXACT_CALL_DISTANCES / queries / EXACT_BLOCK) * EXACT_BLOCK);
+        const { n, d, k } = c.S;
+        const { count, rowsI, rowsD, knnIndices, knnDistances } = c.v;
+        const from = unitRowFirst(c.S, u);
+        const rows = unitRowEnd(c.S, u) - from;
+        if (c.step === 0) count.fill(0, 0, rows);
+        const stretch = Math.max(EXACT_BLOCK, Math.ceil(EXACT_CALL_DISTANCES / rows / EXACT_BLOCK) * EXACT_BLOCK);
         const none = nonePointer(c.at.latent);
         const j0 = c.step * stretch;
         c.x.exact_rows(
-          c.at.latent, d, k, none, c.at.finite, none, row, queries, j0, Math.min(among, j0 + stretch),
+          c.at.latent, d, k, none, c.at.finite, none, from, rows, j0, Math.min(n, j0 + stretch),
           none, c.at.rowsI, c.at.rowsD, 0, c.at.count, c.at.head
         );
-        if (j0 + stretch < among) return AGAIN;
-        if (c.S.queries > 0) for (let t = 0; t < queries; t++) c.part[0] += finite[row + t];
-        for (let t = 0; t < queries; t++) {
+        if (j0 + stretch < n) return AGAIN;
+        for (let t = 0; t < rows; t++) {
           const held = count[t];
           const out = (from + t) * k;
           // Entry by entry: a view of each row would be made a row.
@@ -217,17 +230,9 @@ export const NEIGHBOR_EXACT = defineProgram({
   },
 
   *plan(S) {
-    const m = (yield ['finite'])[0];
-    const queriesFinite = (yield ['search'])[0];
-    if (S.queries > 0) {
-      const references = m - queriesFinite;
-      return {
-        summary: {
-          cells: queriesFinite, nonFinite: S.queries - queriesFinite, references, referencesNonFinite: S.q0 - references, rounds: 0,
-          evaluations: queriesFinite * references, recallMean: 1, recallP1: 1, recallSampled: 0, distanceRatioMean: 1, distanceRatioMost: 1,
-        },
-      };
-    }
+    const [m, first] = yield ['finite'];
+    yield* requireApart(m, first);
+    yield ['search'];
     // Exact by construction: its recall and its distance ratio are 1 and no cell needs sampling.
     return {
       summary: {
@@ -237,14 +242,13 @@ export const NEIGHBOR_EXACT = defineProgram({
     };
   },
 
-  work: S => [{ phase: 'finite', count: S.n * S.d, calls: 1 }, { phase: 'search', count: S.searched * (S.queries > 0 ? S.q0 : S.n) * S.d, calls: 1 }],
-
+  work: S => [{ phase: 'finite', count: S.n * S.d, calls: 1 }, APART_WORK(S), { phase: 'search', count: S.n * S.n * S.d, calls: 1 }],
 
   // One worker's nanoseconds for one count, as the slowest engine ran it (measured: developer doc 40, the neighbor search); the few
   // cells it searches cross threads in no time on either transport.
   rates: {
-    shared: { finite: 3.3, search: 0.29 },
-    handed: { finite: 4.2, search: 0.29 },
+    shared: { finite: 3.3, apart: 3.3, search: 0.29 },
+    handed: { finite: 4.2, apart: 4.2, search: 0.29 },
   },
 
   examples: [
@@ -268,21 +272,6 @@ export const NEIGHBOR_EXACT = defineProgram({
       name: 'fewer cells than neighbours',
       params: { d: 3, k: 8 },
       inputs: rng => ({ latent: exampleLatent(rng, 5, 3) }),
-    },
-    {
-      name: 'queries against a reference: copies of its cells, rows that are not finite',
-      params: { d: 13, k: 6, queries: 230 },
-      inputs: rng => ({ latent: exampleQueries(rng, 370, 230, 13) }),
-    },
-    {
-      name: 'queries against fewer reference cells than neighbours',
-      params: { d: 3, k: 8, queries: 12 },
-      inputs: rng => ({ latent: exampleQueries(rng, 5, 12, 3) }),
-    },
-    {
-      name: 'queries and no reference cell',
-      params: { d: 4, k: 3, queries: 6 },
-      inputs: rng => ({ latent: exampleQueries(rng, 0, 6, 4) }),
     },
     {
       name: 'one cell',

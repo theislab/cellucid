@@ -13,10 +13,11 @@ import test from 'node:test';
 import {
   HighPerfRenderer,
 } from '../assets/js/rendering/high-perf-renderer.js';
-import { HighlightTools } from '../assets/js/rendering/highlight-renderer.js';
+import { HighlightTools } from '../assets/js/rendering/highlight-tools.js';
 import {
   centroidSnapshotBufferOwnsData,
-} from '../assets/js/rendering/viewer.js';
+} from '../assets/js/rendering/centroid-points.js';
+import { estimateTextWidth } from '../assets/js/utils/text-measure.js';
 import { viewerInNode } from './helpers/viewer-in-node.mjs';
 import { WEBGL2_CONSTANTS as GL } from './helpers/fake-webgl2.mjs';
 
@@ -24,10 +25,11 @@ import { WEBGL2_CONSTANTS as GL } from './helpers/fake-webgl2.mjs';
 function counting(t, prototype, method) {
   const own = prototype[method];
   assert.equal(typeof own, 'function', `${method} is a method`);
-  const counted = { calls: 0, results: [], args: [] };
+  const counted = { calls: 0, results: [], args: [], owner: null };
   prototype[method] = function (...args) {
     counted.calls += 1;
     counted.args.push(args);
+    counted.owner = this;
     const result = Reflect.apply(own, this, args);
     counted.results.push(result);
     return result;
@@ -199,6 +201,11 @@ test('a pane redrawn with its camera unchanged renormalizes no frustum and colle
   harness.keepView();
   viewer.setViewLayout('grid', 'live');
   viewer.start();
+  // Near enough that a part of the cells is out of the picture.
+  const near = viewer.getCameraState();
+  near.orbit.radius *= 0.2;
+  near.orbit.targetRadius = near.orbit.radius;
+  viewer.setCameraState(near);
   settle(harness);
   assert.ok(collected.calls > 0, 'the culled panes collected their leaves');
   const frames = extracted.calls;
@@ -210,13 +217,23 @@ test('a pane redrawn with its camera unchanged renormalizes no frustum and colle
   }
   assert.equal(extracted.calls, frames, 'no frustum is renormalized for an unchanged camera');
   assert.equal(collected.calls, leaves, 'no leaf is collected again');
-  // The cameras are linked: a turn moves both panes, and each collects once.
+  // The cameras are linked: a turn moves both panes, which look at one
+  // embedding from one place, so the leaves are collected once for the two
+  // and each draws the ranges it would have found.
   assert.equal(viewer.getCamerasLocked(), true);
+  const culls = () => [...extracted.owner._perViewState.values()].map(({ cull }) => ({
+    cull, runs: [...cull.runs.subarray(0, cull.runCount * 2)], starts: [...cull.starts.subarray(0, cull.rangeCount)], counts: [...cull.counts.subarray(0, cull.rangeCount)],
+  }));
   turn(viewer, 0.2);
   harness.frame();
-  assert.equal(collected.calls, leaves + 2);
+  assert.equal(collected.calls, leaves + 1);
   assert.equal(extracted.calls, frames + 2);
-  // Unlinked, the focused pane's camera alone turns: it alone collects again.
+  const linked = culls();
+  assert.equal(linked.length, 2);
+  assert.ok(linked[0].starts.length > 0, 'the panes draw culled ranges');
+  assert.deepEqual({ ...linked[1], cull: null }, { ...linked[0], cull: null });
+  // Unlinked, the focused pane's camera alone turns: it alone collects
+  // again, and the other keeps the ranges it had.
   viewer.setCamerasLocked(false);
   settle(harness);
   const unlinkedLeaves = collected.calls;
@@ -224,6 +241,8 @@ test('a pane redrawn with its camera unchanged renormalizes no frustum and colle
   turn(viewer, 0.2);
   harness.frame();
   assert.equal(collected.calls, unlinkedLeaves + 1);
+  const unlinked = culls();
+  assert.equal(unlinked.filter((view, index) => JSON.stringify(view.starts) !== JSON.stringify(linked[index].starts)).length, 1, 'one pane alone draws other ranges');
   assert.equal(extracted.calls, unlinkedFrames + 1);
 });
 
@@ -288,7 +307,12 @@ test('titles and centroid labels are written to the page only when what they sho
     const owner = label >= 0 ? `label ${label}` : viewTitleLayer.contains(element) ? 'a title' : element.tagName;
     return `${owner} ${property}=${value}`;
   });
-  assert.ok(labels.some(label => label.el.style.display === 'block'), 'a label is shown');
+  const shown = labels.filter(label => label.el.style.display === 'block');
+  assert.ok(shown.length > 0, 'a label is shown');
+  // What a picture of the screen draws: the labels shown, each where its element stands.
+  labels.forEach((label, at) => { label.el.textContent = `type ${at}`; });
+  assert.deepEqual(viewer.getPresentedCentroidLabels('live').map(({ text, x, y }) => [text, `${x}px`, `${y}px`]),
+    shown.map(({ el }) => [el.textContent, el.style.left, el.style.top]));
   assert.ok(viewTitleLayer.children.length > 0, 'the grid titles its panes');
   // The scene draws again with nothing a title or a label shows moved.
   const before = styleWrites.length;
@@ -311,6 +335,64 @@ test('titles and centroid labels are written to the page only when what they sho
   viewer.setPointSize(5);
   harness.frame();
   assert.deepEqual(written(rest), []);
+  viewer.setShowCentroidLabels(false, 'live');
+  assert.deepEqual(viewer.getPresentedCentroidLabels('live'), []);
+});
+
+test('names over groups near each other stand apart once the picture rests, keep their places beside their cells while the camera moves, and one without room comes back', async t => {
+  const harness = await viewerInNode(t);
+  const { viewer } = harness;
+  harness.publishCells(2000, 3);
+  const groups = [['MAIT cells', 0, 300], ['Classical monocytes', 0.01, 900], ['CD14 monocytes', 0.02, 800], ['pDC', -0.3, 10]];
+  const labels = groups.map(([name, x, cells]) => {
+    const el = document.createElement('div');
+    el.textContent = name;
+    return { el, position: [x, x, 0], cells };
+  });
+  viewer.setCentroidLabels(labels, 'live');
+  viewer.setShowCentroidLabels(true, 'live');
+  viewer.start();
+  settle(harness);
+  const shown = () => new Map(viewer.getPresentedCentroidLabels('live').map(({ text, x, y, line }) => {
+    const half = estimateTextWidth(text, viewer.getCentroidLabelSize()) / 2;
+    const tall = viewer.getCentroidLabelSize() / 2;
+    return [text, { x, y, line, left: x - half, right: x + half, top: y - tall, bottom: y + tall }];
+  }));
+  const overlapping = names => [...names].flatMap(([a, one], index) => [...names].slice(index + 1)
+    .filter(([, other]) => one.right > other.left && other.right > one.left && one.bottom > other.top && other.bottom > one.top).map(([b]) => `${a} on ${b}`));
+  const rested = shown();
+  assert.equal(rested.size, 4);
+  assert.deepEqual(overlapping(rested), []);
+  // What a name's element shows is what is said of it: its place, and a line inside it where it stands away.
+  for (const { el } of labels) {
+    const { x, y, line } = rested.get(el.textContent);
+    assert.deepEqual([el.style.left, el.style.top], [`${x}px`, `${y}px`]);
+    assert.equal(el.children.some(child => child.className === 'centroid-label-line' && child.style.display === 'block'), line !== null);
+  }
+  // The camera moves: every name goes with its cells, as far from them as it was.
+  const between = names => ['MAIT cells', 'CD14 monocytes'].map(name => names.get(name).y - names.get('Classical monocytes').y);
+  turn(viewer, 0.02);
+  harness.frame();
+  const moving = shown();
+  assert.notEqual(moving.get('pDC').x, rested.get('pDC').x, 'the camera moved');
+  for (const [at, gap] of between(moving).entries()) assert.ok(Math.abs(gap - between(rested)[at]) < 1, 'no name jumps');
+  // A name whose cells come to lie a little on the other side of a larger group's keeps the side it stands on.
+  const [small, large] = labels;
+  const sides = [0.035, -0.035, 0.035].map(up => {
+    viewer.setCentroidLabels([{ ...small, position: [0.01, 0.01 + up, 0] }, large], 'live');
+    settle(harness);
+    return shown().get('MAIT cells').y < shown().get('Classical monocytes').y;
+  });
+  assert.equal(new Set(sides).size, 1, `above: ${sides}`);
+  viewer.setCentroidLabels(labels, 'live');
+  // Far larger names have no room for all; the largest groups keep theirs, and all are back at the first size.
+  viewer.setCentroidLabelSize(40);
+  settle(harness);
+  assert.deepEqual(overlapping(shown()), []);
+  viewer.setCentroidLabelSize(11);
+  settle(harness);
+  assert.equal(shown().size, 4);
+  assert.deepEqual(overlapping(shown()), []);
 });
 
 test('every pane of a frame pulses its highlights to the one frame clock', async t => {
@@ -356,6 +438,8 @@ test('a kept view\'s centroids go up once, and again only when their positions o
   const centroidPositions = new Float32Array([0, 0, 0, 0.5, 0.5, 0.5]);
   const centroidColors = new Uint8Array(8).fill(180);
   const colors = new Uint8Array(viewer.getColors());
+  viewer.setShowCentroidPoints(true, 'live');
+  viewer.setShowCentroidLabels(true, 'live');
   const { id } = viewer.createSnapshotView({
     cameraState: viewer.getViewCameraState('live'),
     centroidColors,
@@ -369,7 +453,9 @@ test('a kept view\'s centroids go up once, and again only when their positions o
     sourceViewId: 'live',
     transparency: new Uint8Array(500).fill(1),
   });
-  viewer.setShowCentroidPoints(true, id);
+  assert.deepEqual(viewer.getCentroidFlags(id), { points: true, labels: true }, 'a kept view shows the centroids and names its source shows');
+  viewer.setShowCentroidLabels(false, id);
+  assert.deepEqual(viewer.getCentroidFlags('live'), { points: true, labels: true }, 'and has them of its own from then on');
   viewer.setViewLayout('grid', 'live');
   viewer.start();
   harness.frame();

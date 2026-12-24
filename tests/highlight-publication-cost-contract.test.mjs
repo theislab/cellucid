@@ -24,10 +24,8 @@ import { connectivityEdgesFromPairs } from './helpers/connectivity-edges.mjs';
 import { viewerInNode } from './helpers/viewer-in-node.mjs';
 
 import { HighPerfRenderer } from '../assets/js/rendering/high-perf-renderer.js';
-import {
-  HighlightRenderer,
-  HighlightTools,
-} from '../assets/js/rendering/highlight-renderer.js';
+import { HighlightRenderer } from '../assets/js/rendering/highlight-renderer.js';
+import { HighlightTools } from '../assets/js/rendering/highlight-tools.js';
 import {
   MIN_VISIBLE_ALPHA_BYTE,
   POINT_VISIBILITY_THRESHOLD,
@@ -285,7 +283,7 @@ test('an unmoved alpha generation is reported, so a no-op filter change repacks 
   // a Float32 owner is refused instead of quantized.
   assert.throws(
     () => renderer.updateAlphas(new Float32Array(POINT_COUNT).fill(1)),
-    /alpha values must be a Uint8Array/
+    { code: 'render-alpha' }
   );
 
   const moved = new Uint8Array(POINT_COUNT).fill(1);
@@ -430,7 +428,7 @@ test('a direct highlight takes a cell list and owns a copy of it', () => {
         label: 'malformed',
         type: 'lasso',
       }),
-      /Direct highlight cellIndices must/,
+      { code: 'cells-ascending' },
     );
   }
 });
@@ -556,7 +554,7 @@ test('a hole in a caller index list is rejected instead of packing a NaN vertex'
 
   assert.throws(
     () => fixture.tools.updateHighlight(highlightData, sparse),
-    /Highlighted indices must be an array of valid highlight-data indices/,
+    { code: 'highlight-indices' },
   );
 });
 
@@ -573,7 +571,7 @@ test('an out-of-range index is still refused at the renderer boundary', () => {
   ]) {
     assert.throws(
       () => fixture.tools.updateHighlight(highlightData, indices),
-      /Highlighted indices must be an array of valid highlight-data indices/,
+      { code: 'highlight-indices' },
       `expected ${JSON.stringify([...indices])} to be refused`,
     );
   }
@@ -609,7 +607,7 @@ test('a group inventory that outgrows its sizing pass fails loudly', () => {
 
   assert.throws(
     () => fixture.state._recomputeHighlightArray(),
-    /produced more cells than its 4-entry buffer holds/,
+    { code: 'highlight-buffer-full' },
   );
 });
 
@@ -633,7 +631,7 @@ test('a preview union that outgrows its sizing pass fails loudly', () => {
 
   assert.throws(
     () => fixture.state.setPreviewHighlightFromIndices(Uint32Array.of(9)),
-    /Preview highlight produced more cells than its 2-entry buffer holds/,
+    { code: 'highlight-buffer-full' },
   );
 });
 
@@ -741,7 +739,7 @@ test('a GPU allocation reporter must be a function', () => {
   const { renderer } = makeHighPerfRenderer();
   assert.throws(
     () => renderer.registerGpuAllocationReporter(null),
-    /GPU allocation reporter must be a function/,
+    { code: 'render-allocation-reporter' },
   );
   assert.throws(
     () => new HighlightRenderer.prototype.collectGpuAllocations.call(
@@ -772,4 +770,33 @@ test('the scanned highlight cache is one exact Uint32Array of visible cells', ()
   renderer.updateHighlightCache(null);
   assert.ok(renderer._highlightedIndicesCache instanceof Uint32Array);
   assert.equal(renderer._highlightedIndicesCache.length, 0);
+});
+
+test('a filter applied while the live view shows no layout decides the tint of its first layout', async t => {
+  const harness = await viewerInNode(t);
+  const { viewer } = harness;
+  const cells = 64;
+  const { positions, colors } = harness.publishCells(cells, 3);
+  const highlighted = harness.highlightEvery(4);
+  viewer.setHighlightTint(true);
+  viewer.start();
+  harness.frame();
+  const tint = () => viewer.getPresentedViewState('live').renderState.highlightTint;
+  assert.ok(tint() > 0, 'a highlighted cell is shown');
+  // The same cells and highlight with no layout (a data mapping without
+  // embeddings), then a filter that hides every highlighted cell.
+  const shown = new Uint8Array(cells).fill(1);
+  viewer.setData({ positions: null, colors, transparency: new Uint8Array(shown), dimensionLevel: null, layoutKey: null, pointCount: cells });
+  harness.highlightEvery(4);
+  harness.frame();
+  const others = new Uint8Array(shown);
+  for (const cell of highlighted) others[cell] = 0;
+  viewer.updateTransparency(others);
+  viewer.updatePositions(positions, 3, 'X_umap');
+  harness.frame();
+  assert.equal(tint(), 0, 'no highlighted cell is shown');
+  viewer.updateTransparency(shown);
+  harness.frame();
+  assert.ok(tint() > 0);
+  assert.deepEqual(harness.reported, []);
 });

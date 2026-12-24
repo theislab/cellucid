@@ -35,7 +35,8 @@
  * A vertex with an entry or a weight of its own (`selfWeight`, the
  * diagonal a reader hands apart) is in a segment; one with neither is
  * isolated, in no segment, and placed after every segment in ascending
- * order.
+ * order. A graph that joins no two vertices is refused from the plan
+ * (`no-neighbors`): whatever reads it by its edges has nothing to compute.
  *
  * Outputs: `perm` (position p of the order holds vertex `perm[p]`), `inv`
  * (vertex v lies at `inv[v]`), `label` (each vertex's segment, −1 when
@@ -48,6 +49,7 @@
 import { formatCountOf } from '../../utils/format-units.js';
 import { orderByKey } from '../order-stats.js';
 import { AGAIN, defineProgram } from '../program.js';
+import { KernelRefusal } from '../refusal.js';
 import { exampleGraph, patternBuffers, patternShapeOf } from './graph-input.js';
 
 /** Entries and vertices a step of a unit visits, about: a checkpoint follows each step. */
@@ -62,8 +64,8 @@ const RANK = 0;
 const CURSOR = 4;
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'graph-order': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'graph-order': ${words}`), { code });
 }
 
 /**
@@ -127,7 +129,7 @@ export const GRAPH_ORDER = defineProgram({
 
   shape(params, lengths) {
     const { n, entriesMost } = patternShapeOf('graph-order', lengths);
-    if (lengths.selfWeight !== 0 && lengths.selfWeight !== n) refuse(`selfWeight holds ${formatCountOf(lengths.selfWeight, 'value')}: one a vertex (${n}), or none.`);
+    if (lengths.selfWeight !== 0 && lengths.selfWeight !== n) refuse('graph-order-self-weight-length', `selfWeight holds ${formatCountOf(lengths.selfWeight, 'value')}: one a vertex (${n}), or none.`);
     return { n, entriesMost, self: lengths.selfWeight === 0 ? 0 : 1 };
   },
 
@@ -271,12 +273,13 @@ export const GRAPH_ORDER = defineProgram({
     },
   },
 
-  *plan() {
+  *plan(S) {
     const found = yield ['components'];
     // A call's answer is the plan's until its next call: what the plan keeps of it is read now.
     const segments = found[0];
     const isolated = found[1];
     const largest = found[2];
+    if (largest < 2) throw new KernelRefusal('no-neighbors', { cells: S.n });
     yield ['rank', segments];
     yield ['place', segments, isolated];
     return { summary: { segments, largest, isolated }, lengths: { segStart: segments + 1 } };
@@ -296,8 +299,8 @@ export const GRAPH_ORDER = defineProgram({
   // the page measured them on t-SNE's graph at Suo, the engine's parts a run and a call taken out (developer doc 40, the neighbor search).
   // A phase of one unit computes the same way on either transport. The first run's own rates take their place.
   rates: {
-    shared: { components: 2.2, rank: 0.65, place: 5.4 },
-    handed: { components: 2.2, rank: 0.65, place: 5.4 },
+    shared: { components: 2.9, rank: 0.65, place: 5.4 },
+    handed: { components: 2.9, rank: 0.65, place: 5.4 },
   },
 
   examples: [
@@ -319,21 +322,6 @@ export const GRAPH_ORDER = defineProgram({
         for (let v = 6000 - 40; v < 6000; v += 3) selfWeight[v] = 0.5;
         return { indptr, indices, selfWeight };
       },
-    },
-    {
-      name: 'one vertex with a weight of its own',
-      params: {},
-      inputs: () => ({ indptr: new Int32Array(2), indices: new Int32Array(0), selfWeight: Float32Array.of(1) }),
-    },
-    {
-      name: 'one vertex with no edge',
-      params: {},
-      inputs: () => ({ indptr: new Int32Array(2), indices: new Int32Array(0), selfWeight: new Float32Array(0) }),
-    },
-    {
-      name: 'no vertex',
-      params: {},
-      inputs: () => ({ indptr: new Int32Array(1), indices: new Int32Array(0), selfWeight: new Float32Array(0) }),
     },
   ],
 });

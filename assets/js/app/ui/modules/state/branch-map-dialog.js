@@ -14,9 +14,10 @@
  */
 
 import { createGraph } from './graph.js';
-import { idNumber } from '../../../history/model.js';
+import { ROOT_STEP_ID, stepInWords } from '../../../history/model.js';
 import { wireAppDialog } from '../../components/app-dialog.js';
 import { formatCountOf, formatAgo } from '../../../../utils/format-units.js';
+import { upperFirst } from '../../../../utils/text-case.js';
 import { ICONS, createIconButton } from '../../components/controls.js';
 import { createShape } from '../../components/shape.js';
 import { createPressHold } from '../../core/press-hold.js';
@@ -24,7 +25,7 @@ import { createPressHold } from '../../core/press-hold.js';
 /**
  * @param {object} options
  * @param {HTMLDialogElement} options.dialog
- * @param {() => import('./history-source.js').TrackerView|null} options.view
+ * @param {() => import('./history-source.js').HistoryView|null} options.view
  * @param {object} options.ops - the panel's operations
  * @param {object} options.graphHandlers - the sidebar graph's handlers (shared)
  * @param {() => object} options.layoutOptions
@@ -35,8 +36,10 @@ export function createBranchMap({ dialog, view, ops, graphHandlers, layoutOption
   const app = wireAppDialog(dialog);
   const controller = new AbortController();
   const { signal } = controller;
-  // The history changing redraws the map and its rows: never under a press in the dialog (`press-hold.js`).
+  // The history changing redraws the map and its rows, and so does the end of what was done to the branches chosen: never
+  // under a press in the dialog (`press-hold.js`).
   const holdForPress = createPressHold(dialog, signal);
+  const refresh = () => holdForPress(draw);
   const part = id => doc.getElementById(id);
   const filter = part('history-map-filter');
   const archived = part('history-map-archived');
@@ -102,8 +105,9 @@ export function createBranchMap({ dialog, view, ops, graphHandlers, layoutOption
       name.addEventListener('dblclick', () => ops.switchBranch(branch.id));
       nameCell.append(name);
       const from = doc.createElement('td');
-      from.textContent = branch.base === null ? '—' : String(idNumber(branch.base));
-      from.title = branch.base === null ? '' : current.step(branch.base)?.label ?? '';
+      const base = current.step(branch.base);
+      from.textContent = base === undefined ? '—' : base.id === ROOT_STEP_ID ? 'The opening' : base.label;
+      from.title = base === undefined ? '' : upperFirst(stepInWords(base));
       const steps = doc.createElement('td');
       steps.textContent = String(current.branchStepCount(branch.id));
       const last = doc.createElement('td');
@@ -149,14 +153,14 @@ export function createBranchMap({ dialog, view, ops, graphHandlers, layoutOption
     const to = !list.every(branch => branch.archived);
     for (const branch of list) await ops.archiveBranch(branch.id, to, { quiet: true });
     chosen.clear();
-    draw();
+    refresh();
   }, { signal });
   remove.addEventListener('click', async () => {
     const current = view();
     if (current === null) return;
     const list = [...chosen].filter(id => id !== current.mainBranch && !current.branch(id)?.locked);
     if (await ops.deleteBranches(list)) chosen.clear();
-    draw();
+    refresh();
   }, { signal });
 
   return {
@@ -167,7 +171,7 @@ export function createBranchMap({ dialog, view, ops, graphHandlers, layoutOption
       app.open(opener);
       draw();
     },
-    refresh: () => holdForPress(draw),
+    refresh,
     get isOpen() { return dialog.open; },
     close: () => app.close(),
     destroy() {

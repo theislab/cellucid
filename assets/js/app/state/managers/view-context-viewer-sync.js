@@ -16,13 +16,19 @@ import {
   createShownCellVisibilityMask,
   markSnapshotPublishedColors,
   publishInkColoring,
+  recordColorsPublished,
+  recordViewerTransparency,
   transparencyArrayWrites,
   writableTransparency,
 } from './per-cell-array-ownership.js';
+import { categoryTotals } from './field/summary.js';
 import { recordUnfilteredVisibility } from './filter-manager.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { createCellIdentity } from '../../../data/cell-identity.js';
 import { DEFAULT_CELL_PRIORITY, requireCellPriority } from '../../../data/cell-priority.js';
+import { requireFinitePositions } from '../../../data/position-layout.js';
+import { ContractError } from '../../../utils/errors.js';
+import { requireMethod } from '../../../utils/exact-record.js';
 
 /**
  * A scene `initScene` publishes: its cells, and the positions of the layout
@@ -35,13 +41,13 @@ function requireScenePublication(scene) {
     scene === null || typeof scene !== 'object' || Array.isArray(scene) ||
     Object.keys(scene).sort().join(',') !== 'pointCount,positions'
   ) {
-    throw new TypeError('A scene names exactly its positions and its pointCount.');
+    throw new ContractError('scene-keys', 'A scene names exactly its positions and its pointCount.');
   }
   if (!Number.isSafeInteger(scene.pointCount) || scene.pointCount < 0) {
-    throw new TypeError('A scene pointCount is a safe integer of at least 0.');
+    throw new ContractError('scene-point-count', 'A scene pointCount is a safe integer of at least 0.');
   }
   if (scene.positions !== null && !(scene.positions instanceof Float32Array)) {
-    throw new TypeError('Scene positions are a Float32Array, or null with no layout.');
+    throw new ContractError('scene-positions', 'Scene positions are a Float32Array, or null with no layout.');
   }
   return { positions: scene.positions, pointCount: scene.pointCount };
 }
@@ -59,7 +65,7 @@ function requireSyntheticScene(scene) {
     typeof scene !== 'object' ||
     Array.isArray(scene)
   ) {
-    throw new TypeError(
+    throw new ContractError('synthetic-scene',
       'Synthetic scene publication requires one exact object.'
     );
   }
@@ -68,7 +74,7 @@ function requireSyntheticScene(scene) {
     keys.length !== SYNTHETIC_SCENE_KEYS.length ||
     keys.some(key => !SYNTHETIC_SCENE_KEYS.includes(key))
   ) {
-    throw new TypeError(
+    throw new ContractError('synthetic-scene-keys',
       'Synthetic scene publication requires exactly colors, ' +
       'dimensionLevel, dimensionManager, and positions.'
     );
@@ -78,9 +84,9 @@ function requireSyntheticScene(scene) {
     scene.dimensionLevel < 1 ||
     scene.dimensionLevel > 3
   ) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'Synthetic scene dimensionLevel must be exactly 1, 2, or 3.'
-    );
+    ), { code: 'synthetic-scene-dimension' });
   }
   if (
     !(scene.positions instanceof Float32Array) ||
@@ -89,18 +95,12 @@ function requireSyntheticScene(scene) {
     scene.positions.byteLength !==
       scene.positions.length * Float32Array.BYTES_PER_ELEMENT
   ) {
-    throw new TypeError(
+    throw new ContractError('synthetic-scene-positions',
       'Synthetic scene positions must be a non-empty exact Float32 array ' +
       'with dimensionLevel values per point.'
     );
   }
-  for (let index = 0; index < scene.positions.length; index += 1) {
-    if (!Number.isFinite(scene.positions[index])) {
-      throw new RangeError(
-        `Synthetic scene position ${index} must be finite.`
-      );
-    }
-  }
+  requireFinitePositions(scene.positions, 'Synthetic scene positions');
   const pointCount = scene.positions.length / scene.dimensionLevel;
   if (
     !(scene.colors instanceof Uint8Array) ||
@@ -108,7 +108,7 @@ function requireSyntheticScene(scene) {
     scene.colors.byteLength !==
       scene.colors.length * Uint8Array.BYTES_PER_ELEMENT
   ) {
-    throw new TypeError(
+    throw new ContractError('synthetic-scene-colors',
       'Synthetic scene colors must be an exact dataset-length Uint8 RGBA array.'
     );
   }
@@ -122,15 +122,7 @@ function requireSyntheticScene(scene) {
     'isEnabled',
     'setViewLayout'
   ]) {
-    if (
-      manager === null ||
-      typeof manager !== 'object' ||
-      typeof manager[methodName] !== 'function'
-    ) {
-      throw new TypeError(
-        `Synthetic dimension manager must provide ${methodName}().`
-      );
-    }
+    requireMethod(manager, methodName, 'Synthetic dimension manager');
   }
   // The scene may enable several representations; the live view shows one,
   // and the published positions are that one's.
@@ -139,9 +131,9 @@ function requireSyntheticScene(scene) {
     manager.isEnabled(liveLayoutKey) !== true ||
     manager.getLayout(liveLayoutKey).dimension !== scene.dimensionLevel
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Synthetic dimension manager must show an enabled representation of the published dimension.'
-    );
+    ), { code: 'synthetic-scene-representation' });
   }
 
   return Object.freeze({
@@ -169,7 +161,7 @@ function requireSyntheticViewer(viewer) {
       typeof viewer !== 'object' ||
       typeof viewer[methodName] !== 'function'
     ) {
-      throw new TypeError(
+      throw new ContractError('synthetic-scene-viewer-method',
         `Synthetic scene viewer must provide ${methodName}().`
       );
     }
@@ -177,43 +169,53 @@ function requireSyntheticViewer(viewer) {
   return viewer;
 }
 
-/**
- * Record on `state` the transparency array (and its write count) whose bytes
- * the live viewer now holds, or forget it (`null`).
- */
-function recordLiveViewerTransparency(state, transparency) {
-  state._liveViewerTransparency = transparency === null
+/** The same of the colors array of the live view. */
+function recordLiveViewerColors(state, colors) {
+  state._liveViewerColors = colors === null
     ? null
-    : { transparency, writes: transparencyArrayWrites(transparency) };
+    : { colors, writes: colorArrayWrites(colors) };
 }
 
 export const viewContextViewerSyncMethods = {
-  /** @this {import('../core/data-state.js').DataState} */
+  /**
+   * Give the viewer the active view's colors, unless it holds them: the live
+   * view's when they were given from this array and it was not written since;
+   * a kept view's by the viewer itself, which keeps the array it was given.
+   * Making a view active asks for this whether or not anything changed, and
+   * some changes make every view active in turn: at millions of cells each
+   * upload holds a frame.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   */
   _pushColorsToViewer() {
     if (this._isLiveView()) {
-      this.viewer.updateColors(this.colorsArray);
+      const held = this._liveViewerColors ?? null;
+      if (held === null || held.colors !== this.colorsArray || held.writes !== colorArrayWrites(this.colorsArray)) {
+        recordLiveViewerColors(this, null);
+        this.viewer.updateColors(this.colorsArray);
+        recordLiveViewerColors(this, this.colorsArray);
+      }
     } else if (typeof this.viewer.updateSnapshotAttributes === 'function') {
       // The viewer keeps a snapshot's colors by reference from here on.
       markSnapshotPublishedColors(this.colorsArray);
       this.viewer.updateSnapshotAttributes(this.activeViewId, { colors: this.colorsArray });
     }
     publishInkColoring(this.viewer, String(this.activeViewId), this.colorsArray);
+    recordColorsPublished(this.colorsArray);
   },
 
   /** @this {import('../core/data-state.js').DataState} */
   _pushTransparencyToViewer() {
-    if (this._isLiveView()) {
-      const held = this._liveViewerTransparency;
-      if (
-        held !== null
-        && held !== undefined
-        && held.transparency === this.categoryTransparency
-        && held.writes === transparencyArrayWrites(this.categoryTransparency)
-      ) {
-        // The live viewer already holds exactly these bytes: they were
-        // published from this array and it has not been written since.
-        return;
-      }
+    const viewId = String(this.activeViewId);
+    const held = this._viewerTransparency?.get(viewId);
+    if (
+      held !== undefined
+      && held.transparency === this.categoryTransparency
+      && held.writes === transparencyArrayWrites(this.categoryTransparency)
+    ) {
+      // The viewer already holds exactly these bytes for this view: they were
+      // published from this array and it has not been written since.
+      return;
     }
     // IMPORTANT: Do NOT call _pushColorsToViewer() here!
     // The alpha texture fast path in hp-renderer handles transparency updates efficiently
@@ -225,12 +227,13 @@ export const viewContextViewerSyncMethods = {
     // - Alpha texture case: just updates texture (much faster than a buffer rebuild)
     // - Alpha-buffer case: uses an alpha-only dirty flag for efficient partial updates
     try {
+      recordViewerTransparency(this, viewId, null);
       if (this._isLiveView()) {
-        recordLiveViewerTransparency(this, null);
         this.viewer.updateTransparency(this.categoryTransparency);
-        recordLiveViewerTransparency(this, this.categoryTransparency);
+        recordViewerTransparency(this, viewId, this.categoryTransparency);
       } else if (typeof this.viewer.updateSnapshotAttributes === 'function') {
         this.viewer.updateSnapshotAttributes(this.activeViewId, { transparency: this.categoryTransparency });
+        recordViewerTransparency(this, viewId, this.categoryTransparency);
       }
     } catch (publicationError) {
       const restorationFailures = [];
@@ -243,7 +246,7 @@ export const viewContextViewerSyncMethods = {
           !(this.categoryTransparency instanceof Uint8Array) ||
           accepted.length !== this.categoryTransparency.length
         ) {
-          throw new TypeError(
+          throw new ContractError('visibility-rollback',
             'Visibility rollback requires the exact accepted view transparency.'
           );
         }
@@ -298,12 +301,15 @@ export const viewContextViewerSyncMethods = {
 
   /**
    * The active view's labels made when it starts showing them (`overlay`
-   * changes of the viewer): built only while shown (`buildCentroidsForField`).
+   * changes of the viewer): built only while shown (`buildCentroidsForField`),
+   * and given to its context, where a figure of a view reads them.
    * @this {import('../core/data-state.js').DataState}
    */
   _syncCentroidLabelsShown(viewId) {
     if (String(viewId) !== String(this.activeViewId || 'live')) return;
-    if (this._centroidLabelsShown(viewId) && this.centroidLabels.length === 0) this._rebuildLabelLayerFromCentroids();
+    if (!this._centroidLabelsShown(viewId) || this.centroidLabels.length > 0) return;
+    this._rebuildLabelLayerFromCentroids();
+    this._syncActiveContext();
   },
 
   /** @this {import('../core/data-state.js').DataState} */
@@ -319,6 +325,8 @@ export const viewContextViewerSyncMethods = {
       return;
     }
     const max = Math.min(centroids.length, this.centroidPositions.length / 3);
+    const codeOf = new Map(field.categories.map((category, index) => [category, index]));
+    const totals = categoryTotals(field.codes, field.categories.length, Math.min(this.pointCount, field.codes.length));
     for (let i = 0; i < max; i++) {
       const pos = [
         this.centroidPositions[3 * i],
@@ -330,7 +338,7 @@ export const viewContextViewerSyncMethods = {
       el.dataset.viewId = viewKey;
       el.textContent = String(centroids[i].category);
       this.labelLayer.appendChild(el);
-      this.centroidLabels.push({ el, position: pos, alpha: 1.0 });
+      this.centroidLabels.push({ el, position: pos, alpha: 1.0, cells: totals[codeOf.get(centroids[i].category)] });
     }
     const counts = field._categoryCounts || this._activeCategoryCounts;
     if (counts) {
@@ -399,13 +407,13 @@ export const viewContextViewerSyncMethods = {
       : this.dimensionManager.getLayout(layoutKey).dimension;
     if (positionsDimension === null) {
       if (positions !== null) {
-        throw new TypeError('The live view shows no layout: a scene without one publishes no positions.');
+        throw new ContractError('live-view-no-layout', 'The live view shows no layout: a scene without one publishes no positions.');
       }
     } else if (
       !(positions instanceof Float32Array) ||
       positions.length !== pointCount * positionsDimension
     ) {
-      throw new TypeError(
+      throw new ContractError('scene-positions-length',
         `Scene positions must be a Float32Array with exactly ${formatCountOf(positionsDimension, 'value')} per cell.`
       );
     }
@@ -426,7 +434,8 @@ export const viewContextViewerSyncMethods = {
     recordUnfilteredVisibility(this.categoryTransparency, this.cellVisibilityMask);
     this.filteredCount = { shown: this.pointCount, total: this.pointCount };
 
-    recordLiveViewerTransparency(this, null);
+    recordViewerTransparency(this, 'live', null);
+    recordLiveViewerColors(this, null);
     this.viewer.setData({
       positions,
       colors: this.colorsArray,
@@ -435,7 +444,8 @@ export const viewContextViewerSyncMethods = {
       layoutKey,
       pointCount
     });
-    recordLiveViewerTransparency(this, this.categoryTransparency);
+    recordViewerTransparency(this, 'live', this.categoryTransparency);
+    recordLiveViewerColors(this, this.colorsArray);
     publishInkColoring(this.viewer, 'live', this.colorsArray);
 
     this.clearCentroids();
@@ -460,6 +470,7 @@ export const viewContextViewerSyncMethods = {
     this._cachedHighlightCount = null;
     this._cachedTotalHighlightCount = null;
     this._cachedHighlightLodMembership = null;
+    this._cachedHighlightPlaces = null;
 
     this._batchMode = false;
     this._batchDepth = 0;
@@ -518,9 +529,10 @@ export const viewContextViewerSyncMethods = {
       : [];
     const previousViewId = this.activeViewId;
 
-    // The live viewer's transparency is about to be replaced: what it held
-    // is no longer known, so the next publication is sent.
-    recordLiveViewerTransparency(this, null);
+    // The live viewer's transparency and colors are about to be replaced:
+    // what it held is no longer known, so the next publication is sent.
+    recordViewerTransparency(this, 'live', null);
+    recordLiveViewerColors(this, null);
     try {
       viewer.setData({
         positions: exact.positions,
@@ -616,6 +628,7 @@ export const viewContextViewerSyncMethods = {
     this._cachedHighlightCount = null;
     this._cachedTotalHighlightCount = null;
     this._cachedHighlightLodMembership = null;
+    this._cachedHighlightPlaces = null;
 
     this._batchMode = false;
     this._batchDepth = 0;
@@ -655,7 +668,7 @@ export const viewContextViewerSyncMethods = {
       || typeof identity.toOriginal !== 'function'
       || identity.n !== this.pointCount
     ) {
-      throw new TypeError(`A cell identity must name the ${this.pointCount} open cells`);
+      throw new ContractError('open-cells-identity', `A cell identity must name the ${this.pointCount} open cells`);
     }
     this.cellIdentity = identity;
   },
@@ -697,7 +710,7 @@ export const viewContextViewerSyncMethods = {
       || (dimension !== 1 && dimension !== 2 && dimension !== 3)
       || positions.length !== pointCount * dimension
     ) {
-      throw new TypeError(
+      throw new ContractError('smoke-source-positions',
         'Smoke density source requires the exact dataset Float32 positions and their dimension.'
       );
     }
@@ -706,13 +719,13 @@ export const viewContextViewerSyncMethods = {
       !(alpha instanceof Uint8Array)
       || alpha.length !== pointCount
     ) {
-      throw new TypeError(
+      throw new ContractError('smoke-source-visibility',
         'Smoke density source requires the exact dataset visibility array.'
       );
     }
     const applyOutlierFilter = this.isOutlierFilterEnabledForActiveField();
     if (typeof applyOutlierFilter !== 'boolean') {
-      throw new TypeError(
+      throw new ContractError('smoke-source-outlier-owner',
         'Smoke density source requires exact outlier-filter ownership.'
       );
     }
@@ -729,7 +742,7 @@ export const viewContextViewerSyncMethods = {
         || outlierQuantiles.length !== pointCount
       )
     ) {
-      throw new TypeError(
+      throw new ContractError('smoke-source-outliers',
         'Smoke density source requires exact dataset outlier quantiles.'
       );
     }
@@ -742,16 +755,16 @@ export const viewContextViewerSyncMethods = {
         || outlierThreshold > 1
       )
     ) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         'Smoke density source outlier threshold must be between 0 and 1.'
-      );
+      ), { code: 'smoke-source-outlier-threshold' });
     }
     const colors = this.colorsArray;
     if (
       !(colors instanceof Uint8Array)
       || colors.length !== pointCount * 4
     ) {
-      throw new TypeError(
+      throw new ContractError('smoke-source-colors',
         'Smoke density source requires the exact dataset RGBA colors.'
       );
     }

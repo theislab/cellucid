@@ -9,6 +9,7 @@
  * gives its one item the directory entry a real folder drop would carry,
  * built from the fixture files.
  */
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expect, test } from './helpers/test.mjs';
 import {
@@ -22,7 +23,7 @@ import {
   readRecord,
   startUrl,
 } from './helpers/dataset-loading.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { callUpStart } from './helpers/welcome.mjs';
 import {
   createDrag,
   dragAndDrop,
@@ -53,14 +54,14 @@ test('what can be dropped opens, what cannot is refused', async ({ page }) => {
       message: /"notes\.txt" is not a file Cellucid can open/,
     },
     {
-      title: 'two files at once',
+      title: 'two files that are not one dataset',
       payload: async () => ({
         files: [
           await filePayload(H5AD_PATH),
-          await filePayload(H5AD_PATH, 'second.h5ad'),
+          await filePayload(H5AD_PATH, 'second.loom'),
         ],
       }),
-      message: /2 items were dropped; Cellucid opens one at a time/,
+      message: /2 items were dropped, and they do not open together\. Drop one of them\./,
     },
   ]) {
     await test.step(`${title} is refused with a message and nothing changes`, async () => {
@@ -103,6 +104,19 @@ test('what can be dropped opens, what cannot is refused', async ({ page }) => {
     expect(productErrors).toEqual([]);
   });
 
+  await test.step('two .h5ad files dropped at once open as one dataset, each a sample', async () => {
+    // The same genes; the cells of the second are named otherwise, in as many letters.
+    const other = Buffer.from((await readFile(H5AD_PATH)).toString('latin1').replace(/cell(?=_\d{3})/g, 'kell'), 'latin1');
+    const drag = await createDrag(page, {
+      files: [await filePayload(H5AD_PATH), { name: 'second.h5ad', base64: other.toString('base64') }],
+    });
+    await dragAndDrop(page, drag);
+    await page.getByRole('button', { name: `Both as one dataset · ${2 * H5AD.cells} cells` }).click();
+    await expectSettledOn(page, { ...H5AD, name: `${H5AD.name} + second`, cells: 2 * H5AD.cells });
+    expect(await failuresAnnounced()).toEqual(refusals);
+    expect(productErrors).toEqual([]);
+  });
+
   await test.step('a dropped Zarr store folder opens like a picked one', async () => {
     // Every file of the store, its hidden metadata files (`.zgroup`,
     // `.zattrs`, `.zmetadata`) with the rest, as a real folder drop lists them.
@@ -118,7 +132,7 @@ test('what can be dropped opens, what cannot is refused', async ({ page }) => {
   });
 });
 
-test('before the data controls exist a dropped file is refused and never navigates', async ({
+test('before the data controls exist a dropped file is refused and never navigates; after, one dropped on the start window closes it', async ({
   page,
 }) => {
   const productErrors = await observePage(page);
@@ -146,15 +160,17 @@ test('before the data controls exist a dropped file is refused and never navigat
   expect(page.url()).toBe(address);
 
   releaseCatalog();
-  await dismissWelcome(page);
   await expectSettledOn(page, START);
+  expect(page.url()).toBe(address);
+  await callUpStart(page);
   const ready = await dragAndDrop(
     page,
     await createDrag(page, { files: [await filePayload(H5AD_PATH)] }),
-    { drop: false },
   );
   expect(ready.dropTargetReady).toBe(true);
   expect(ready.overlayShown).toBe(true);
-  expect(page.url()).toBe(address);
+  // What the opening asks or tells would wait behind the window.
+  await expect(page.locator('#welcome-modal')).toBeHidden();
+  await expectSettledOn(page, H5AD);
   expect(productErrors).toEqual([]);
 });

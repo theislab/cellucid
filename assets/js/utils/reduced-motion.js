@@ -13,6 +13,8 @@
  * @module utils/reduced-motion
  */
 
+import { ContractError } from './errors.js';
+
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 
 /** @type {MediaQueryList|null} */
@@ -33,7 +35,7 @@ function preferenceMedia() {
     typeof media !== 'object' ||
     typeof media.matches !== 'boolean'
   ) {
-    throw new TypeError(
+    throw new ContractError('reduced-motion-query',
       'Reduced-motion preference requires an exact MediaQueryList.'
     );
   }
@@ -64,7 +66,7 @@ export function prefersReducedMotion() {
  */
 export function onReducedMotionChange(listener) {
   if (typeof listener !== 'function') {
-    throw new TypeError('A reduced-motion listener must be a function.');
+    throw new ContractError('reduced-motion-listener', 'A reduced-motion listener must be a function.');
   }
   const media = preferenceMedia();
   if (media === null) return () => {};
@@ -72,7 +74,7 @@ export function onReducedMotionChange(listener) {
     typeof media.addEventListener !== 'function' ||
     typeof media.removeEventListener !== 'function'
   ) {
-    throw new TypeError(
+    throw new ContractError('reduced-motion-query',
       'Reduced-motion preference requires a MediaQueryList that announces changes.'
     );
   }

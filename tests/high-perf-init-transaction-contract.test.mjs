@@ -294,7 +294,7 @@ for (const scenario of [
     name: 'partial shader allocation',
     // Shared vertex shaders: full VS, full FS, full no-depth FS, light VS.
     overrides: { nullShaderAt: 4 },
-    error: /light.*vertex shader/i,
+    error: { code: 'gpu-shader-creation' },
   },
   {
     name: 'thrown shader setup',
@@ -304,7 +304,7 @@ for (const scenario of [
   {
     name: 'partial program link',
     overrides: { linkFailureAt: 3 },
-    error: /light.*link failed/i,
+    error: { code: 'gpu-program-link' },
   },
   {
     name: 'partial uniform caching',
@@ -314,12 +314,12 @@ for (const scenario of [
   {
     name: 'dummy texture allocation',
     overrides: { nullTexture: true },
-    error: /LOD index texture/i,
+    error: { code: 'gpu-texture-creation' },
   },
   {
     name: 'dummy texture WebGL publication',
     overrides: { textureUploadError: true },
-    error: /candidate dummy LOD texture upload.*WebGL error/i,
+    error: { code: 'webgl-error' },
   },
   {
     name: 'post-acquisition GL state setup',

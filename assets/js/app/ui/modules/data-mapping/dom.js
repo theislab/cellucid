@@ -29,7 +29,8 @@ import { writeText } from '../../../utils/dom-utils.js';
 
 const AXES = Object.freeze(['x', 'y', 'z']);
 
-function element(ownerDocument, tag, className, text) {
+/** An element of `ownerDocument` with its class and, when given, its text. */
+export function element(ownerDocument, tag, className, text) {
   const node = ownerDocument.createElement(tag);
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
@@ -212,6 +213,8 @@ export function createRepresentationRow(ownerDocument, { usable, configurable })
   let axesLabel = null;
   let axisFields = [];
   let add = null;
+  let tissue = null;
+  let tissueLabel = null;
   if (usable && configurable) {
     editor = element(ownerDocument, 'div', 'data-mapping-editor');
     editor.setAttribute('role', 'group');
@@ -237,6 +240,13 @@ export function createRepresentationRow(ownerDocument, { usable, configurable })
       return { field, label: axisLabel, select };
     });
     editor.appendChild(grid);
+    // Applied at once, not with the staged selection: it says how the array is shown, not what is offered.
+    tissue = element(ownerDocument, 'input', 'data-mapping-tissue');
+    tissue.type = 'checkbox';
+    tissue.dataset.analyticsId = 'data-mapping:tissue';
+    tissueLabel = element(ownerDocument, 'label', 'checkbox-inline data-mapping-tissue-label');
+    tissueLabel.append(tissue, element(ownerDocument, 'span', '', 'A section of tissue'));
+    editor.appendChild(tissueLabel);
     root.appendChild(editor);
   }
 
@@ -260,7 +270,6 @@ export function createRepresentationRow(ownerDocument, { usable, configurable })
 
     if (!row.usable) {
       writeText(reason, row.reason);
-      reason.title = row.reason;
       meta.hidden = false;
       return;
     }
@@ -325,6 +334,13 @@ export function createRepresentationRow(ownerDocument, { usable, configurable })
       if (position < row.dimension) select.value = String(row.columns.selected[position]);
       setControlAvailability(select, row.busy ? 'Applying the data mapping…' : null);
     });
+    tissueLabel.hidden = row.dimension < 2;
+    tissue.id = `${prefix}-tissue`;
+    tissue.checked = row.tissue;
+    tissueLabel.title = row.tissue
+      ? `${row.name} is drawn the way up of its image, with a scale bar where its unit is known.`
+      : `Draw ${row.name} as a section of tissue: the way up of its image, with a scale bar where its unit is known.`;
+    setControlAvailability(tissue, row.busy ? 'Applying the data mapping…' : null);
     add.hidden = row.add === null;
     if (row.add !== null) {
       add.dataset.key = row.add.key;

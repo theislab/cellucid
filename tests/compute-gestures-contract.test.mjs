@@ -126,7 +126,7 @@ test('a cut across a cluster searches that cluster alone between the two sides o
   assert.ok(none.say.detail.includes('Alpha'), none.say.detail);
 });
 
-test('a cut that misses records nothing and searches nothing: no cell in its band, a cluster on one side only, a view colored by no labeling, a labeling made in the app', async () => {
+test('a cut that misses records nothing and searches nothing: no cell in its band, a cluster on one side only, a view colored by no labeling, a labeling no run reads', async () => {
   const pane = plantedPane();
   for (const [what, points, reason] of [
     ['across empty space', [[200, 0], [200, 60]], 'no-cluster'],
@@ -159,9 +159,9 @@ test('a join merges the cluster its line starts in into the one it ends in; both
   const pane = plantedPane();
   const joined = await JOIN.stroke(strokeOf(pane, 'line', [[105, 145], [200, 160], [295, 145]]), contextOf(pane));
   assert.deepEqual(joined.step, { type: 'category.merge', params: { field: { source: 'obs', key: 'cell_type' }, category: 'Alpha', into: 'Beta' }, view: 'live' });
-  const done = joined.done({ merged: 'merged Alpha + Beta' });
+  const done = joined.done({ merged: 'Alpha + Beta' });
   assert.equal(done.reason, 'joined');
-  assert.ok(['Alpha', 'Beta', 'cell_type', 'merged Alpha + Beta'].every(fact => done.detail.includes(fact)), done.detail);
+  assert.ok(['Alpha', 'Beta', 'cell_type', 'Alpha + Beta'].every(fact => done.detail.includes(fact)), done.detail);
   const same = await JOIN.stroke(strokeOf(pane, 'line', [[70, 110], [140, 180]]), contextOf(pane));
   assert.equal(same.step, undefined);
   assert.equal(same.say.reason, 'same-cluster');

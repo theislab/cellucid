@@ -18,6 +18,7 @@ import test from 'node:test';
 import {
   LIMMA_REFUSALS, LIMMA_ROW, LIMMA_VALUE, designRank, designRankLength, designRankMatrixAt, eBayes, limmaRowAt, limmaValueAt, limmaWorkLength, lmFit,
 } from '../assets/js/numerics/linear-models/limma.js';
+import { blockCorrelation } from '../assets/js/numerics/linear-models/block-correlation.js';
 import { nbDesignInto, nbDesignLength, nbResidualDfZeros, nbScratchLength } from '../assets/js/numerics/linear-models/nb-glm.js';
 import { TMM_REFUSALS, logCpm, logCpmWorkLength, tmmNormFactors, tmmWorkLength } from '../assets/js/numerics/linear-models/edger.js';
 import { limmaTrend, limmaTrendWorkLength, tmmLogCpm } from '../assets/js/numerics/linear-models/limma-trend.js';
@@ -25,6 +26,7 @@ import { ascendingOrder, ascendingOrderInto, ascendingOrderScratch, ranksWithTie
 import { orderByKey } from '../assets/js/numerics/order-stats.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
 import { pseudobulkLimma } from '../assets/js/app/analysis/stats/pseudobulk.js';
+import { saidRefusal } from '../assets/js/app/analysis/shared/run-refusals.js';
 import { madeWhile } from './helpers/arrays-made.mjs';
 
 const ROWS = Object.keys(LIMMA_ROW);
@@ -71,16 +73,21 @@ function groupDesign(samples) {
   return design;
 }
 
+/** Two halves of the samples, as pseudobulk takes its units and their design. */
+const twoHalves = samples => ({
+  unitGroup: Int32Array.from({ length: samples }, (_, s) => (s < samples / 2 ? 0 : 1)), groupCount: 2, question: /** @type {const} */ ('groups'),
+  design: { fitUnits: Int32Array.from({ length: samples }, (_, s) => s), matrix: groupDesign(samples), columns: 2, tested: 1, against: null },
+});
+
 test('limma-trend\'s two steps on counts are pseudobulk\'s fit where pseudobulk fits every gene on every sample', () => {
   const genes = 400;
   const samples = 8;
   const counts = countsOf(makeStream(7), genes, samples);
   const libraries = new Float64Array(samples);
   for (let gene = 0; gene < genes; gene++) for (let s = 0; s < samples; s++) libraries[s] += counts[gene * samples + s];
-  const units = { unitCount: samples, unitSide: Uint8Array.from({ length: samples }, (_, s) => (s < samples / 2 ? 1 : 2)), unitSample: Int32Array.from({ length: samples }, (_, s) => s) };
   const { genes: pseudobulk, model } = pseudobulkLimma({
     sums: counts, measured: new Float64Array(genes * samples).fill(50), expressing: new Float64Array(genes * samples).fill(10),
-    geneCount: genes, units, counts: true, minCellsPerSample: 10, foldChange: { mode: 'stored', base: null },
+    geneCount: genes, ...twoHalves(samples), counts: true, minCellsPerSample: 10, foldChange: { mode: 'stored', base: null },
   });
   assert.equal(model.genesFit, genes);
   const factors = new Float64Array(samples);
@@ -137,18 +144,18 @@ test('lmFit and eBayes: a work longer than their length, holding another fit\'s 
   for (const kase of fits) {
     const { values, genes, samples, design, columns } = kase;
     const fresh = new Float64Array(limmaWorkLength(genes, samples, columns));
-    lmFit(values, genes, samples, design, columns, columns - 1, fresh);
-    eBayes(fresh, genes, samples, columns);
+    lmFit(values, genes, samples, design, columns, 1, fresh);
+    eBayes(fresh, genes, samples, columns, 1);
     const expected = answersOf(fresh, genes);
     // A work for the largest case, used by every case in turn.
     const shared = leftovers(Math.max(...fits.map(f => limmaWorkLength(f.genes, f.samples, f.columns))) + 37, makeStream(3));
     for (const other of fits) {
-      lmFit(other.values, other.genes, other.samples, other.design, other.columns, other.columns - 1, shared);
-      eBayes(shared, other.genes, other.samples, other.columns);
+      lmFit(other.values, other.genes, other.samples, other.design, other.columns, 1, shared);
+      eBayes(shared, other.genes, other.samples, other.columns, 1);
     }
     const made = madeWhile(() => 'lmFit and eBayes', () => {
-      lmFit(values, genes, samples, design, columns, columns - 1, shared);
-      eBayes(shared, genes, samples, columns);
+      lmFit(values, genes, samples, design, columns, 1, shared);
+      eBayes(shared, genes, samples, columns, 1);
     });
     assert.deepEqual(made, {}, kase.name);
     assert.deepEqual(answersOf(shared, genes), expected, kase.name);
@@ -176,13 +183,13 @@ test('lmFit: a gene missing samples has the bits of a fit made for it alone, whi
     for (let s = 0; s < samples; s++) values[gene * samples + s] = missing.includes(s) ? NaN : 5 + 3 * stream.unit() + (s < 5 ? gene % 3 : 0);
   }
   const work = new Float64Array(limmaWorkLength(genes, samples, columns));
-  lmFit(values, genes, samples, design, columns, columns - 1, work);
+  lmFit(values, genes, samples, design, columns, 1, work);
   const together = answersOf(work, genes);
   const alone = new Float64Array(limmaWorkLength(1, samples, columns));
   let aliased = 0;
   let partial = 0;
   for (let gene = 0; gene < genes; gene++) {
-    lmFit(values.subarray(gene * samples, (gene + 1) * samples), 1, samples, design, columns, columns - 1, alone);
+    lmFit(values.subarray(gene * samples, (gene + 1) * samples), 1, samples, design, columns, 1, alone);
     const own = answersOf(alone, 1);
     for (const key of ['coefficient', 'stdevUnscaled', 'sigma', 'dfResidual', 'Amean']) {
       assert.ok(Object.is(together[key][gene], own[key][0]), `gene ${gene} ${key}: ${together[key][gene]} alone ${own[key][0]}`);
@@ -191,6 +198,32 @@ test('lmFit: a gene missing samples has the bits of a fit made for it alone, whi
     if (Number.isNaN(own.coefficient[0]) && own.dfResidual[0] > 0) aliased += 1;
   }
   assert.ok(partial > 0 && aliased > 0, 'genes missing samples, and a coefficient aliased by them, are exercised');
+});
+
+test('samples of one block share a correlation: a gene missing some is fit as on the samples it has, and genes that tell of none are refused', () => {
+  const stream = makeStream(17);
+  // Donors 0 to 3 in both groups, 4 and 5 in the first, 6 in the second.
+  const blocks = [0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 6];
+  const samples = blocks.length;
+  const design = Float64Array.from({ length: 2 * samples }, (_, at) => (at % 2 === 0 ? 1 : Number(at < 12)));
+  const genes = 40;
+  const donors = Float64Array.from({ length: genes * 7 }, () => 2 * stream.unit());
+  const values = Float64Array.from({ length: genes * samples }, (_, at) => donors[Math.floor(at / samples) * 7 + blocks[at % samples]] + stream.unit());
+  const correlation = blockCorrelation(values, genes, samples, design, 2, blocks);
+  assert.ok(correlation > 0.5 && correlation < 0.95, `${correlation}`);
+  const missing = [1, 4, 9];
+  const kept = blocks.map((_, sample) => sample).filter(sample => !missing.includes(sample));
+  const row = Float64Array.from(values.subarray(0, samples), (value, sample) => (missing.includes(sample) ? NaN : value));
+  const [whole, few] = [new Float64Array(limmaWorkLength(1, samples, 2)), new Float64Array(limmaWorkLength(1, kept.length, 2))];
+  lmFit(row, 1, samples, design, 2, 1, whole, { shared: { blocks, correlation } });
+  lmFit(Float64Array.from(kept, sample => row[sample]), 1, kept.length, Float64Array.from(kept.flatMap(sample => [1, design[2 * sample + 1]])), 2, 1, few, { shared: { blocks: kept.map(sample => blocks[sample]), correlation } });
+  assert.deepEqual(answersOf(whole, 1), answersOf(few, 1));
+  // Not the fit that takes each sample by itself.
+  lmFit(row, 1, samples, design, 2, 1, whole);
+  assert.notEqual(answersOf(whole, 1).stdevUnscaled[0], answersOf(few, 1).stdevUnscaled[0]);
+  // A single donor with two samples, and genes with nothing left beside the design.
+  assert.throws(() => blockCorrelation(values, genes, samples, design, 2, [0, 1, 2, 3, 4, 5, 0, 7, 8, 9, 6]), { name: 'KernelRefusal', code: LIMMA_REFUSALS.noCorrelation });
+  assert.throws(() => blockCorrelation(new Float64Array(2 * samples), 2, samples, design, 2, blocks), { name: 'KernelRefusal', code: LIMMA_REFUSALS.noCorrelation });
 });
 
 test('a design\'s rank is one rule, R\'s qr: what lmFit aliases, and what edgeR\'s residual df takes of the rows left once its fitted zeros are out', () => {
@@ -265,10 +298,10 @@ test('edgeR: TMM and log-CPM in a work holding another run\'s leftovers give the
   assert.throws(() => tmmNormFactors(Float64Array.of(1, -1), 1, 2, [1, 1], again, work, order, keys), { name: 'KernelRefusal', code: TMM_REFUSALS.notCounts });
   assert.throws(() => tmmNormFactors(Float64Array.of(1, NaN), 1, 2, [1, 1], again, work, order, keys), { name: 'KernelRefusal', code: TMM_REFUSALS.notCounts });
   assert.throws(() => tmmNormFactors(Float64Array.of(1, 1), 1, 2, [1, 0], again, work, order, keys), { name: 'KernelRefusal', code: TMM_REFUSALS.libraryNotPositive, facts: { sample: 1 } });
-  assert.throws(() => tmmNormFactors(counts, genes, samples, libraries, again, new Float64Array(tmmWorkLength(genes, samples) - 1), order, keys), /too short/);
-  assert.throws(() => tmmNormFactors(counts, genes, samples, libraries, again, work, order.subarray(0, 2 * genes - 1), keys), /too short/);
-  assert.throws(() => logCpm(counts, genes, samples, libraries, again, out, new Float64Array(logCpmWorkLength(samples) - 1)), /too short/);
-  assert.throws(() => lmFit(values, genes, samples, groupDesign(samples), 2, 1, new Float64Array(limmaWorkLength(genes, samples, 2) - 1)), /too short/);
+  assert.throws(() => tmmNormFactors(counts, genes, samples, libraries, again, new Float64Array(tmmWorkLength(genes, samples) - 1), order, keys), { code: 'tmm-scratch-length' });
+  assert.throws(() => tmmNormFactors(counts, genes, samples, libraries, again, work, order.subarray(0, 2 * genes - 1), keys), { code: 'tmm-scratch-length' });
+  assert.throws(() => logCpm(counts, genes, samples, libraries, again, out, new Float64Array(logCpmWorkLength(samples) - 1)), { code: 'log-cpm-work-length' });
+  assert.throws(() => lmFit(values, genes, samples, groupDesign(samples), 2, 1, new Float64Array(limmaWorkLength(genes, samples, 2) - 1)), { code: 'limma-work-length' });
 });
 
 test('limma-trend\'s two steps on counts make nothing in a work a kernel holds', () => {
@@ -291,17 +324,19 @@ test('limma-trend\'s two steps on counts make nothing in a work a kernel holds',
 });
 
 test('a fit\'s refusal is a code with its facts, which pseudobulk words as it always has', () => {
-  const unitsOf = samples => ({ unitCount: samples, unitSide: Uint8Array.from({ length: samples }, (_, s) => (s < samples / 2 ? 1 : 2)), unitSample: Int32Array.from({ length: samples }, (_, s) => s) });
   const fitOf = (values, genes, samples) => pseudobulkLimma({
     sums: values, measured: new Float64Array(genes * samples).fill(1), expressing: new Float64Array(genes * samples).fill(1),
-    geneCount: genes, units: unitsOf(samples), counts: false, minCellsPerSample: 1, foldChange: { mode: 'stored', base: null },
+    geneCount: genes, ...twoHalves(samples), counts: false, minCellsPerSample: 1, foldChange: { mode: 'stored', base: null },
   });
   // One sample a side: no residual degrees of freedom.
   const none = Float64Array.from({ length: 6 }, (_, i) => 1 + i);
   const work = new Float64Array(limmaWorkLength(3, 2, 2));
   lmFit(none, 3, 2, groupDesign(2), 2, 1, work);
-  assert.throws(() => eBayes(work, 3, 2, 2), { name: 'KernelRefusal', code: LIMMA_REFUSALS.noResidualDf });
-  const worded = code => error => error.name === 'RangeError' && !(error.code) && error.message !== code;
+  assert.throws(() => eBayes(work, 3, 2, 2, 1), { name: 'KernelRefusal', code: LIMMA_REFUSALS.noResidualDf });
+  const worded = code => error => {
+    const said = saidRefusal(error);
+    return error.name === 'KernelRefusal' && error.code === code && said.name === 'RangeError' && said.code === code && said.message !== code;
+  };
   assert.throws(() => fitOf(none, 3, 2), worded(LIMMA_REFUSALS.noResidualDf));
   // Thirty genes, twenty-four of them with the same mean (the lowest): the trend's interior knots all lie on its left boundary.
   const genes = 30;
@@ -312,7 +347,7 @@ test('a fit\'s refusal is a code with its facts, which pseudobulk words as it al
   }
   const trend = new Float64Array(limmaWorkLength(genes, samples, 2));
   lmFit(values, genes, samples, groupDesign(samples), 2, 1, trend);
-  assert.throws(() => eBayes(trend, genes, samples, 2), { name: 'KernelRefusal', code: LIMMA_REFUSALS.trendKnotsAtBoundary, facts: { side: 'left' } });
+  assert.throws(() => eBayes(trend, genes, samples, 2, 1), { name: 'KernelRefusal', code: LIMMA_REFUSALS.trendKnotsAtBoundary, facts: { side: 'left' } });
   assert.throws(() => fitOf(values, genes, samples), worded(LIMMA_REFUSALS.trendKnotsAtBoundary));
 });
 

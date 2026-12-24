@@ -7,10 +7,10 @@
  * of), and the tour's return must not jump away from it again. So the tour
  * ends at once when someone else changes the history, and does not return: the
  * person moved on. What changes nothing shown (a note, a bookmark) leaves it
- * playing.
+ * playing. The keyboard goes back to the button the tour was started with.
  *
- * Driven with plain-object stand-ins for the document and the tracker view;
- * no timer is waited on (the tour is interrupted inside its first hold).
+ * Driven with plain-object stand-ins for the document and the history view;
+ * no hold is waited out (the tour is interrupted or stepped inside it).
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,15 +24,17 @@ function fakeElement() {
   return {
     children: [], dataset: {}, style: { setProperty() {} }, hidden: false, disabled: false, textContent: '', innerHTML: '',
     setAttribute() {}, append(...nodes) { this.children.push(...nodes); }, remove() { this.removed = true; }, focus() {},
-    addEventListener() {}, classList: { add() {}, remove() {} },
+    addEventListener() {}, classList: { add() {}, remove() {} }, contains(node) { return node === this || this.children.some(child => child.contains?.(node)); },
   };
 }
 
+/** A page whose keyboard is on `activeElement`: on the body, unless a test puts it elsewhere. */
 function fakeDocument() {
-  return { createElement: () => fakeElement(), body: fakeElement(), addEventListener() {} };
+  const body = fakeElement();
+  return { createElement: () => fakeElement(), body, activeElement: body, addEventListener() {} };
 }
 
-/** A tracker view of a straight path s0 → s1 → s2 → s3, head at s3, and a history whose events the test sends. */
+/** A history view of a straight path s0 → s1 → s2 → s3, head at s3, and a history whose events the test sends. */
 function fakeHistory() {
   const steps = new Map();
   for (let i = 0; i < 4; i++) {
@@ -41,43 +43,43 @@ function fakeHistory() {
       kind: i === 0 ? 'start' : 'action', touches: ['filters'], notes: [], group: null, status: 'ok',
     });
   }
-  const tracker = {
-    id: 't1', name: 'Tracker', headId: 's3', activeBranch: 'b0',
+  const history = {
+    id: 't1', name: 'History', headId: 's3', activeBranch: 'b0',
     step: id => steps.get(id), branch: () => ({ id: 'b0', name: 'Main' }), group: () => null,
   };
   const listeners = new Set();
   const jumps = [];
   return {
-    tracker,
+    history,
     steps,
     jumps,
     emit: event => { for (const listener of [...listeners]) listener(event); },
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
     jump: async stepId => {
       jumps.push(stepId);
-      tracker.headId = stepId;
-      for (const listener of [...listeners]) listener({ kind: 'moved', tracker: 't1', head: stepId });
+      history.headId = stepId;
+      for (const listener of [...listeners]) listener({ kind: 'moved', history: 't1', head: stepId });
     },
   };
 }
 
 for (const [what, act] of [
   ['makes a step', h => {
-    h.steps.set('p1', { id: 'p1', parent: h.tracker.headId, label: 'Colored by CD3E', by: { origin: 'user' }, type: 'color.by', kind: 'action', touches: ['colors'], notes: [], group: null, status: 'ok' });
-    h.tracker.headId = 'p1';
-    h.emit({ kind: 'step', tracker: 't1', step: 'p1', steps: ['p1'] });
+    h.steps.set('p1', { id: 'p1', parent: h.history.headId, label: 'Colored by CD3E', by: { origin: 'user' }, type: 'color.by', kind: 'action', touches: ['colors'], notes: [], group: null, status: 'ok' });
+    h.history.headId = 'p1';
+    h.emit({ kind: 'step', history: 't1', step: 'p1', steps: ['p1'] });
   }],
   ['moves the history (an agent\'s undo)', h => {
-    h.tracker.headId = 's2';
-    h.emit({ kind: 'moved', tracker: 't1', head: 's2' });
+    h.history.headId = 's2';
+    h.emit({ kind: 'moved', history: 't1', head: 's2' });
   }],
   ['edits the history (a step deleted)', h => {
-    h.emit({ kind: 'edited', tracker: 't1', op: 'step.delete', steps: [], removed: ['s2'] });
+    h.emit({ kind: 'edited', history: 't1', op: 'step.delete', steps: [], removed: ['s2'] });
   }],
 ]) {
   test(`someone who ${what} while the tour plays ends it where they are; the tour does not jump back`, async () => {
     const h = fakeHistory();
-    const tour = createTour({ ownerDocument: fakeDocument(), view: () => h.tracker, jump: h.jump, camera: null, subscribe: h.subscribe });
+    const tour = createTour({ ownerDocument: fakeDocument(), view: () => h.history, jump: h.jump, camera: null, subscribe: h.subscribe });
     let started;
     const playing = new Promise(resolve => { started = resolve; });
     const run = tour.play({ onStart: started });
@@ -94,10 +96,10 @@ for (const [what, act] of [
 
 test('a note added while the tour plays (the turn\'s note at its end) leaves it playing', async () => {
   const h = fakeHistory();
-  const tour = createTour({ ownerDocument: fakeDocument(), view: () => h.tracker, jump: h.jump, camera: null, subscribe: h.subscribe });
+  const tour = createTour({ ownerDocument: fakeDocument(), view: () => h.history, jump: h.jump, camera: null, subscribe: h.subscribe });
   const run = tour.play();
   while (h.jumps.length === 0) await new Promise(resolve => setImmediate(resolve));
-  h.emit({ kind: 'edited', tracker: 't1', op: 'note.add', steps: [], removed: [] });
+  h.emit({ kind: 'edited', history: 't1', op: 'note.add', steps: [], removed: [] });
   assert.equal(tour.playing, true);
   await tour.stop();
   await run;
@@ -106,7 +108,7 @@ test('a note added while the tour plays (the turn\'s note at its end) leaves it 
 
 test('the tour\'s own moves do not end it, and Stop returns to the step shown before', async () => {
   const h = fakeHistory();
-  const tour = createTour({ ownerDocument: fakeDocument(), view: () => h.tracker, jump: h.jump, camera: null, subscribe: h.subscribe });
+  const tour = createTour({ ownerDocument: fakeDocument(), view: () => h.history, jump: h.jump, camera: null, subscribe: h.subscribe });
   const run = tour.play();
   while (h.jumps.length === 0) await new Promise(resolve => setImmediate(resolve));
   assert.equal(tour.playing, true, 'its own first jump did not end it');
@@ -115,16 +117,49 @@ test('the tour\'s own moves do not end it, and Stop returns to the step shown be
   assert.deepEqual(h.jumps, ['s0', 's3'], 'back at the step shown before');
 });
 
+for (const [where, elsewhere, back] of [
+  ['the keyboard goes back to the button the tour was started with', false, true],
+  ['who went elsewhere while the way back loaded stays there', true, false],
+]) {
+  test(`the tour ends: ${where}`, async () => {
+    const h = fakeHistory();
+    const ownerDocument = fakeDocument();
+    const { body } = ownerDocument;
+    const button = () => Object.assign(fakeElement(), { ownerDocument, isConnected: true, focus() { if (!this.disabled) ownerDocument.activeElement = this; } });
+    const opener = button();
+    const other = button();
+    const bar = [];
+    body.append = (...nodes) => bar.push(...nodes);
+    opener.focus();
+    const jump = async stepId => {
+      await h.jump(stepId);
+      if (elsewhere && stepId === 's3') other.focus();
+    };
+    // The button is off while the tour plays, as the ⋯ button over the history is.
+    const onChange = playing => { opener.disabled = playing; };
+    const tour = createTour({ ownerDocument, view: () => h.history, jump, camera: null, onChange, subscribe: h.subscribe });
+    const run = tour.play();
+    while (h.jumps.length === 0) await new Promise(resolve => setImmediate(resolve));
+    // On the bar, which takes the focus with it when it goes.
+    ownerDocument.activeElement = bar[0].children[0];
+    bar[0].remove = () => { ownerDocument.activeElement = body; };
+    await tour.stop();
+    await run;
+    assert.equal(ownerDocument.activeElement === opener, back);
+    assert.equal(ownerDocument.activeElement === other, elsewhere);
+  });
+}
+
 test('an event that moves nothing while the tour\'s own jump is under way (an agent\'s chat kept as its turn ends) leaves it playing', async () => {
   const h = fakeHistory();
   const ownJump = h.jump;
   // The history tells of the chat kept with it before the jump has moved the head (else
   // an agent's history_tour_start would end the tour it had just started).
   const jump = async stepId => {
-    h.emit({ kind: 'chat', tracker: 't1', conversation: 'c1' });
+    h.emit({ kind: 'chat', history: 't1', conversation: 'c1' });
     await ownJump(stepId);
   };
-  const tour = createTour({ ownerDocument: fakeDocument(), view: () => h.tracker, jump, camera: null, subscribe: h.subscribe });
+  const tour = createTour({ ownerDocument: fakeDocument(), view: () => h.history, jump, camera: null, subscribe: h.subscribe });
   const run = tour.play();
   while (h.jumps.length === 0) await new Promise(resolve => setImmediate(resolve));
   assert.equal(tour.playing, true, 'still playing after its first jump');
@@ -133,11 +168,41 @@ test('an event that moves nothing while the tour\'s own jump is under way (an ag
   assert.deepEqual(h.jumps, ['s0', 's3'], 'back at the step shown before');
 });
 
+test('the arrow and Page keys step the tour, from the step already asked for while one is loading; a slider keeps them', async () => {
+  const h = fakeHistory();
+  const keys = [];
+  const ownerDocument = { ...fakeDocument(), addEventListener: (type, listener) => { if (type === 'keydown') keys.push(listener); } };
+  // Each step loads until it is let through.
+  let letThrough;
+  const jump = async stepId => { await new Promise(resolve => { letThrough = resolve; }); await h.jump(stepId); };
+  const tour = createTour({ ownerDocument, view: () => h.history, jump, camera: null, subscribe: h.subscribe });
+  const run = tour.play();
+  const press = (key, target = { tagName: 'BUTTON' }) => {
+    const event = { key, target, defaultPrevented: false, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, preventDefault() { this.defaultPrevented = true; } };
+    for (const listener of keys) listener(event);
+    return event.defaultPrevented;
+  };
+  const shown = async (...ids) => {
+    while (h.jumps.length < ids.length) { letThrough(); await new Promise(resolve => setImmediate(resolve)); }
+    assert.deepEqual(h.jumps, ids);
+  };
+  assert.equal(press('ArrowRight', { tagName: 'INPUT', getAttribute: () => 'range' }), false, 'a slider in focus keeps its keys');
+  assert.deepEqual([press('ArrowRight'), press('PageDown')], [true, true]);
+  await shown('s0', 's2');
+  press('PageUp');
+  await shown('s0', 's2', 's1');
+  const stopped = tour.stop();
+  while (tour.playing || h.jumps.length < 4) { letThrough(); await new Promise(resolve => setImmediate(resolve)); }
+  await stopped;
+  await run;
+  assert.deepEqual(h.jumps, ['s0', 's2', 's1', 's3']);
+});
+
 test('a plain Escape that is the page\'s stops the tour; a modified one, or one a field keeps, leaves it playing', async () => {
   const h = fakeHistory();
   const keys = [];
   const ownerDocument = { ...fakeDocument(), addEventListener: (type, listener) => { if (type === 'keydown') keys.push(listener); } };
-  const tour = createTour({ ownerDocument, view: () => h.tracker, jump: h.jump, camera: null, subscribe: h.subscribe });
+  const tour = createTour({ ownerDocument, view: () => h.history, jump: h.jump, camera: null, subscribe: h.subscribe });
   const run = tour.play();
   while (h.jumps.length === 0) await new Promise(resolve => setImmediate(resolve));
   const press = async given => {

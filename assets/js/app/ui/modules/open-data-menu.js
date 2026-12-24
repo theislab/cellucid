@@ -47,7 +47,7 @@
 import { onAbort } from '../../../utils/abort.js';
 import { menuKeyDown } from '../components/menu.js';
 import { StyleManager } from '../../../utils/style-manager.js';
-import { holdPlace } from '../../utils/dom-utils.js';
+import { holdPlace, releaseFocusFrom } from '../../utils/dom-utils.js';
 import { scrolledToKeepPlace } from '../core/sidebar-anchor.js';
 
 /**
@@ -172,6 +172,9 @@ export function initOpenDataMenu({ button, menu, items, onChoose, refreshItems =
     putBack();
     button.setAttribute('aria-expanded', 'false');
     if (restoreFocus) button.focus({ preventScroll: true });
+    // Focus never stays in the hidden menu (closed by a scroll, a resize or a
+    // press elsewhere).
+    releaseFocusFrom(menu);
   }
 
   button.addEventListener('click', () => {

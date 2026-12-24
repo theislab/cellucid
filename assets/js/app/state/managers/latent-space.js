@@ -22,6 +22,7 @@
  * @module state/managers/latent-space
  */
 
+import { fieldIdentity } from '../../utils/field-identity.js';
 import { getFieldRegistry } from '../../utils/field-registry.js';
 
 function isCategoricalDescriptor(descriptor) {
@@ -90,11 +91,7 @@ export class DataStateLatentSpaceMethods {
         }
       });
     }
-    // Cache entries are keyed as field/loading.js keys them.
-    const indexByCacheKey = new Map();
-    (this.obsData?.fields ?? []).forEach((field, index) => {
-      indexByCacheKey.set(field?._originalKey || field?.key || String(index), index);
-    });
+    const indexByCacheKey = new Map((this.obsData?.fields ?? []).map((field, index) => [fieldIdentity(field), index]));
     const categoricalEntries = () => [...this._fieldDataCache].filter(
       ([key]) => isCategoricalDescriptor(next[indexByCacheKey.get(key)])
     );

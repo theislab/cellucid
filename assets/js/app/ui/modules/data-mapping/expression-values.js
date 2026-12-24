@@ -17,7 +17,12 @@
  * second time). It stays enabled while Normalize is off: the computations
  * that normalize use it whatever the switch shows. The switches are off by
  * default, and disabled with the reason when the mapped matrix does not
- * take them (not counts, or `log1p` already). Nested controls, so quiet:
+ * take them (not counts, or `log1p` already).
+ *
+ * A dataset with proteins beside its genes has a row of their own, **Proteins:
+ * Raw counts | CLR** (`data-expression-proteins`), whichever is mapped, since a
+ * protein is shown beside the genes; the genes' controls are there while genes
+ * are mapped. Nested controls, so quiet:
  * compact switches and muted lines (the control standard,
  * `assets/css/README.md`).
  *
@@ -27,10 +32,12 @@
  * @module ui/modules/data-mapping/expression-values
  */
 
-import { createButton, createDisclosure, createSegmented, createStatusLine, createSwitch } from '../../components/controls.js';
+import { createButton, createDisclosure, createInfoTip, createSegmented, createStatusLine, createSwitch } from '../../components/controls.js';
 import { writeText } from '../../../utils/dom-utils.js';
-import { targetSumWords } from '../../../../data/expression-transform.js';
+import { PROTEIN_VALUES } from '../../../../data/expression-transform.js';
+import { PROTEIN_WORDS, targetSumWords } from '../../../../data/expression-words.js';
 import { formatCountOf } from '../../../../utils/format-units.js';
+import { upperFirst } from '../../../../utils/text-case.js';
 import { setControlAvailability } from '../../../utils/control-availability.js';
 import { PLACES } from '../../../../words/place-names.js';
 
@@ -40,23 +47,26 @@ const EXPRESSION_VALUES_SECTION = 'expression-values';
 /**
  * Build the section once.
  *
- * @param {{onChange: (change: {normalize?: boolean, log1p?: boolean, target?: 'fixed'|'median'}) => void}} options
- * @returns {{root: HTMLDivElement, disclosure: Object, render: (model: ExpressionValuesModel) => void}}
+ * @param {{onChange: (change: {normalize?: boolean, log1p?: boolean, target?: 'fixed'|'median', proteins?: import('../../../../data/expression-transform.js').ProteinValues}) => void, onOpen: () => void}} options -
+ *   `onOpen`: the person opened the section
+ * @returns {{root: HTMLDivElement, disclosure: Object, isOpen: () => boolean, render: (model: ExpressionValuesModel) => void}}
  */
-export function buildExpressionValuesSection({ onChange }) {
-  if (typeof onChange !== 'function') throw new TypeError('The expression values section needs onChange().');
+export function buildExpressionValuesSection({ onChange, onOpen }) {
+  if (typeof onChange !== 'function' || typeof onOpen !== 'function') throw new TypeError('The expression values section needs onChange() and onOpen().');
   const disclosure = createDisclosure({
     title: PLACES.expressionValues.name,
     description: 'Raw values',
     tip: 'data-mapping-expression-values',
     expanded: false,
+    onToggle: expanded => {
+      if (expanded) onOpen();
+    },
   });
   disclosure.root.classList.add('data-mapping-group', 'data-mapping-expression-values');
   disclosure.root.dataset.mappingSection = EXPRESSION_VALUES_SECTION;
   const description = disclosure.header.querySelector('.disclosure-desc');
   const normalize = createSwitch({ label: 'Normalize to library size', onChange: next => onChange({ normalize: next }) });
   const log1p = createSwitch({ label: 'Log transform (log1p)', onChange: next => onChange({ log1p: next }) });
-  for (const control of [normalize, log1p]) control.root.classList.add('switch-compact');
   normalize.root.dataset.expressionSwitch = 'normalize';
   log1p.root.dataset.expressionSwitch = 'log1p';
   const target = createSegmented({
@@ -82,15 +92,36 @@ export function buildExpressionValuesSection({ onChange }) {
   medianRow.append(median.root, retake);
   const source = createStatusLine({ tone: 'muted' });
   source.root.classList.add('data-mapping-hint', 'expression-values-source');
+  const proteins = createSegmented({
+    label: 'Proteins',
+    options: PROTEIN_VALUES.map(value => ({ value, label: upperFirst(PROTEIN_WORDS[value]) })),
+    value: PROTEIN_VALUES[0],
+    onChange: next => onChange({ proteins: /** @type {import('../../../../data/expression-transform.js').ProteinValues} */ (next) }),
+  });
+  proteins.root.dataset.expressionProteins = '';
+  // A labelled control as the forms' segmented options are: its label and (i) on one line, the control under it.
+  const proteinsInfo = createInfoTip({ tip: 'data-mapping-protein-values', label: 'About the values of proteins' });
+  const proteinsLabel = document.createElement('span');
+  proteinsLabel.className = 'field-label';
+  proteinsLabel.textContent = 'Proteins';
+  const proteinsLabelRow = document.createElement('div');
+  proteinsLabelRow.className = 'field-label-row';
+  proteinsLabelRow.append(proteinsLabel, proteinsInfo.button);
+  const proteinsRow = document.createElement('div');
+  proteinsRow.className = 'control-block expression-values-proteins';
+  proteinsRow.append(proteinsLabelRow, proteinsInfo.popover, proteins.root);
   const status = createStatusLine({ tone: 'muted' });
   status.root.classList.add('data-mapping-hint', 'expression-values-status');
-  disclosure.content.append(normalize.root, target.root, source.root, medianRow, log1p.root, status.root);
+  disclosure.content.append(normalize.root, target.root, source.root, medianRow, log1p.root, proteinsRow, status.root);
 
   /**
    * @typedef {Object} ExpressionValuesModel
    * @property {boolean} shown - Whether the dataset has genes (the section shows)
    * @property {string} summary - The header's status ("Raw values", "Normalized · log1p")
-   * @property {import('../../../../data/expression-transform.js').ExpressionTransform} asked
+   * @property {import('../../../../data/expression-transform.js').ExpressionSetting} asked
+   * @property {boolean} genes - Whether genes are mapped (their controls show)
+   * @property {{offered: boolean, reason: string|null, now: import('../../../../data/expression-transform.js').ProteinValues, dsb: string|null}|null} proteins -
+   *   Whether the proteins take the values made of their counts, the values they are in now, and why those of dsb are not there; null for a dataset of none
    * @property {number} medianCells - The cells a median taken now would be over (`DataState.medianCellsNow`)
    * @property {boolean} offered - Whether the mapped matrix takes the transform
    * @property {string|null} reason - Why it does not
@@ -103,18 +134,28 @@ export function buildExpressionValuesSection({ onChange }) {
     disclosure.root.hidden = !model.shown;
     if (!model.shown) return;
     writeText(description, model.summary);
+    const busy = model.busy ? 'Applying the data mapping…' : null;
+    for (const control of [normalize, target, log1p]) control.root.hidden = !model.genes;
+    proteinsRow.hidden = model.proteins === null;
+    if (model.proteins !== null) {
+      const { offered, reason, now, dsb } = model.proteins;
+      proteins.setValue(now);
+      [...proteins.root.querySelectorAll('button')].forEach((button, at) => {
+        setControlAvailability(button, (PROTEIN_VALUES[at] === 'dsb' ? dsb : offered ? null : reason) ?? busy);
+      });
+    }
     normalize.setChecked(model.asked.normalize);
     log1p.setChecked(model.asked.log1p);
     const reason = !model.offered
       ? model.reason ?? 'this dataset offers no expression values to change'
-      : model.busy ? 'Applying the data mapping…' : null;
+      : busy;
     target.setValue(model.asked.target.rule);
     for (const control of [normalize.root, ...target.root.querySelectorAll('button'), log1p.root]) setControlAvailability(control, reason);
-    const taken = model.asked.target.rule === 'median' ? model.asked.target : null;
+    const taken = model.genes && model.asked.target.rule === 'median' ? model.asked.target : null;
     median.set(model.offered && taken !== null ? `Median ${targetSumWords(taken.sum)} of ${formatCountOf(/** @type {number} */ (taken.cells), 'cell')}` : '', 'muted');
     median.root.title = taken === null ? '' : 'The median of the cells\' totals above 0 (cells with no count left out), taken when chosen and kept as this number: a subsample or more cells read later do not move it.';
     retake.hidden = !(model.offered && taken !== null && model.medianCells > /** @type {number} */ (taken.cells));
-    setControlAvailability(retake, model.busy ? 'Applying the data mapping…' : null);
+    setControlAvailability(retake, busy);
     // Status lines stay in the tree while empty (a live region must be).
     source.set(model.offered ? model.source : '', 'muted');
     if (model.sourceDetail === '') source.root.removeAttribute('title');
@@ -123,5 +164,5 @@ export function buildExpressionValuesSection({ onChange }) {
     status.set(said.text, said.tone);
   }
 
-  return { root: disclosure.root, disclosure, render };
+  return { root: disclosure.root, disclosure, isOpen: () => !disclosure.content.hidden, render };
 }

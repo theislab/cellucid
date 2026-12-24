@@ -1,12 +1,12 @@
 cff-version: 1.2.0
 message: "If you use Cellucid in your work, please cite the reference under preferred-citation."
 type: software
-title: "Cellucid: GPU-accelerated single-cell atlas viewer"
+title: "Cellucid: explore and analyze single-cell data in the browser"
 # The release version the web app shares with the Python
 # (theislab/cellucid-python) and R (theislab/cellucid-r) packages, bumped
 # together at every CELLUCID_VERSION marker. A deployment is additionally
 # identified by the build id printed beside it in the application footer.
-version: 0.9.8  # CELLUCID_VERSION
+version: 0.9.9  # CELLUCID_VERSION
 authors:
   - family-names: Inecik
     given-names: Kemal
@@ -15,26 +15,23 @@ repository-code: "https://github.com/theislab/cellucid"
 url: "https://www.cellucid.com"
 license: "BSD-3-Clause"
 # BEGIN cellucid preferred-citation
-# The single source of the Cellucid citation. It is written only in
+# The single source of how Cellucid is cited. It is written only in
 # theislab/cellucid/CITATION.cff and copied verbatim into every other Cellucid
 # repository's CITATION.cff; the README citations, the documentation's
 # "Citing Cellucid" page, and the R package's inst/CITATION are generated from
 # it. Never edit a copy.
 #
-# PLACEHOLDER while there is no `doi:`. Every generated citation says so for as
-# long as `doi:` is absent. When the bioRxiv preprint is published:
-#   1. set the real `title`, the full `authors` list, `doi`, and `year`, and
-#      change `status` to `preprint`;
-#   2. from the workspace, run
-#        the citation sync script
-#      then the same script with `--check`;
+# The software is cited, with the version a person used: the web app and R fill
+# it in, so none is written here. Once the paper has a DOI it is cited instead:
+#   1. `type: article`, with its `title`, `authors`, `journal`, `doi` and `year`
+#      (and `status: preprint` while it is one), and no `url`;
+#   2. run the citation sync script, then the same with `--check`;
 #   3. commit every repository it changed.
 preferred-citation:
-  type: article
-  status: in-preparation
-  title: "PLACEHOLDER: Cellucid preprint, title to be announced (forthcoming on bioRxiv)"
+  type: software
+  title: "Cellucid"
   authors:
     - family-names: "Inecik"
       given-names: "Kemal"
-  journal: "bioRxiv"
+  url: "https://www.cellucid.com"
 # END cellucid preferred-citation

@@ -1,0 +1,172 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "cells": {
+        "default": "auto",
+        "oneOf": [
+          {
+            "pattern": "^(auto|all|visible|((all|visible):)?page:.+)$",
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "among": {
+                "enum": [
+                  "all",
+                  "visible"
+                ]
+              },
+              "categories": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              "field": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "field",
+              "categories"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "control": {
+        "additionalProperties": false,
+        "default": null,
+        "properties": {
+          "categories": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "field": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "categories"
+        ],
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "if_exists": {
+        "default": "replace",
+        "enum": [
+          "replace",
+          "keep"
+        ],
+        "type": "string"
+      },
+      "key_added": {
+        "default": null,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "logfc_threshold": {
+        "default": 0.25,
+        "minimum": 0,
+        "type": "number"
+      },
+      "matrix": {
+        "default": null,
+        "pattern": "^(?:[^:]+:)?(X|raw|layer:.+)$",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "min_de_genes": {
+        "default": 5,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "n_dims": {
+        "default": 15,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "n_neighbors": {
+        "default": 20,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "perturbation_type": {
+        "default": "KO",
+        "type": "string"
+      },
+      "pval_cutoff": {
+        "default": 0.05,
+        "exclusiveMinimum": 0,
+        "maximum": 1,
+        "type": "number"
+      },
+      "show": {
+        "default": false,
+        "type": "boolean"
+      },
+      "split_by": {
+        "default": null,
+        "oneOf": [
+          {
+            "const": false,
+            "type": "boolean"
+          },
+          {
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        ]
+      },
+      "split_classes": {
+        "default": false,
+        "type": "boolean"
+      },
+      "use_rep": {
+        "default": null,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "values": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "stored",
+          "normalized",
+          "log1p",
+          "normalized_log1p"
+        ],
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
+  "type": "compute.mixscape",
+  "version": 3
+}

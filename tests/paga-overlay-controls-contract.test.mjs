@@ -5,7 +5,8 @@
  * - the sources: the file's own graphs of groups, then every computed PAGA
  *   the `computed` value mounts, each by its `uns` element (a modality's
  *   own apart), a computed one read with its own result's sizes key, and a
- *   computed one under a key the file lists taking that place;
+ *   computed one under a key the file lists taking that place; one by a field
+ *   of the person's own is named by the field as it is called now;
  * - how a source is named in the select;
  * - what each view's graph is placed and drawn with (`createPagaPlacements`):
  *   the groups' codes over a scope, their centroids, and each group's cells
@@ -57,12 +58,26 @@ test('the sources are the file\'s own, then each computed PAGA with its own size
     ],
   });
   assert.deepEqual(sources.map(source => ({ ...source })), [
-    { value: 'uns/paga', key: 'paga', modality: null, groups: 'clusters', sizes: null, result: null },
-    { value: 'rna:uns/paga', key: 'paga', modality: 'rna', groups: 'leiden_2', sizes: 'leiden_sizes', result: 'r3' },
-    { value: 'uns/paga_2', key: 'paga_2', modality: null, groups: 'leiden', sizes: 'null_sizes', result: 'r1' },
+    { value: 'uns/paga', key: 'paga', modality: null, groups: 'clusters', sizes: null, result: null, own: null, clusters: undefined },
+    { value: 'rna:uns/paga', key: 'paga', modality: 'rna', groups: 'leiden_2', sizes: 'leiden_sizes', result: 'r3', own: null, clusters: undefined },
+    { value: 'uns/paga_2', key: 'paga_2', modality: null, groups: 'leiden', sizes: 'null_sizes', result: 'r1', own: null, clusters: undefined },
   ]);
   assert.deepEqual(pagaSources([], { results: [] }), []);
   assert.deepEqual(pagaSources(stored.slice(0, 1), null).map(source => source.value), ['uns/paga']);
+});
+
+test('one computed by a field of the person\'s own is named by the field as it is called now, and by its name at the run once it is not shown', () => {
+  const ran = ['a', 'b'];
+  const result = {
+    ...computedPaga('r1', { groups: 'My types' }),
+    recipe: { inputs: [{ role: 'graph', key: 'connectivities', from: { result: 'r0' } }, { role: 'groups', key: 'My types', from: { own: 'd' } }] },
+    own: { groups: { field: 'user_1', values: 'v', categories: ran } },
+  };
+  const groupsNamed = nameOf => pagaSources([], { results: [result] }, nameOf).map(({ groups }) => groups);
+  assert.deepEqual(groupsNamed(id => (id === 'user_1' ? 'Types' : null)), ['Types']);
+  assert.deepEqual(groupsNamed(() => null), ['My types']);
+  const [{ own }] = pagaSources([], { results: [result] });
+  assert.deepEqual([own.result, own.role, own.ran], [result, 'groups', ran]);
 });
 
 test('a source is named by its key and its groups, a modality\'s with the modality', () => {

@@ -42,6 +42,7 @@
 
 import { formatCountOf } from '../../utils/format-units.js';
 import { defineProgram } from '../program.js';
+import { KernelRefusal } from '../refusal.js';
 import { exampleGraph, graphBuffers, graphShapeOf } from './graph-input.js';
 import { exampleLatent } from './neighbor-exact.js';
 
@@ -55,8 +56,8 @@ export const TORN_REACH = 3;
 const keptListed = ({ k, split }) => (split ? TORN_REACH * k : k);
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'kept-share': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'kept-share': ${words}`), { code });
 }
 
 /** The first row of unit `u`, and past its last. */
@@ -72,13 +73,13 @@ export const KEPT_SHARE = defineProgram({
 
   shape(params, lengths) {
     const { k, dim, split } = params;
-    if (!Number.isSafeInteger(k) || k < 1) refuse(`k is ${String(k)}, not a whole number of 1 or more.`);
-    if (dim !== 2 && dim !== 3) refuse(`a layout has 2 or 3 dimensions, not ${String(dim)}.`);
-    if (typeof split !== 'boolean') refuse(`split is ${String(split)}, not true or false.`);
+    if (!Number.isSafeInteger(k) || k < 1) refuse('kept-share-k', `k is ${String(k)}, not a whole number of 1 or more.`);
+    if (dim !== 2 && dim !== 3) refuse('kept-share-dimensions', `a layout has 2 or 3 dimensions, not ${String(dim)}.`);
+    if (typeof split !== 'boolean') refuse('kept-share-split', `split is ${String(split)}, not true or false.`);
     const { n, entriesMost } = graphShapeOf('kept-share', lengths);
     const listed = keptListed({ k, split });
-    if (lengths.near !== n * listed) refuse(`the layout's lists hold ${formatCountOf(lengths.near ?? 0, 'entry', 'entries')}, not ${listed} for each of the graph's ${formatCountOf(n, 'cell')}.`);
-    if (lengths.positions !== n * dim) refuse(`the layout holds ${formatCountOf(lengths.positions ?? 0, 'value')}, not ${dim} for each of the graph's ${formatCountOf(n, 'cell')}.`);
+    if (lengths.near !== n * listed) refuse('kept-share-lists-length', `the layout's lists hold ${formatCountOf(lengths.near ?? 0, 'entry', 'entries')}, not ${listed} for each of the graph's ${formatCountOf(n, 'cell')}.`);
+    if (lengths.positions !== n * dim) refuse('kept-share-layout-length', `the layout holds ${formatCountOf(lengths.positions ?? 0, 'value')}, not ${dim} for each of the graph's ${formatCountOf(n, 'cell')}.`);
     return { n, entriesMost, k, dim, split: split ? 1 : 0, listed, units: Math.ceil(n / ROWS_A_UNIT) };
   },
 
@@ -213,16 +214,17 @@ export const KEPT_SHARE = defineProgram({
   },
 
   *plan(S) {
-    if (S.units === 0) return { summary: summaryOf(S, [0, 0, 0, 0, 0, 0]) };
     yield ['place'];
-    return { summary: summaryOf(S, yield ['count']) };
+    const counted = yield ['count'];
+    if (counted[0] === 0) throw new KernelRefusal('no-cell-compared', { cells: S.n });
+    return { summary: summaryOf(S, counted) };
   },
 
   // The count reads the graph's entries and the lists' places; with split, two steps of the graph from each cell, its
   // entries times a row's on average.
   work: S => [
-    { phase: 'place', count: S.n, calls: S.units === 0 ? 0 : 1 },
-    { phase: 'count', count: S.entriesMost + S.n * S.listed + (S.split === 1 && S.n > 0 ? (S.entriesMost * S.entriesMost) / S.n : 0), calls: S.units === 0 ? 0 : 1 },
+    { phase: 'place', count: S.n, calls: 1 },
+    { phase: 'count', count: S.entriesMost + S.n * S.listed + (S.split === 1 && S.n > 0 ? (S.entriesMost * S.entriesMost) / S.n : 0), calls: 1 },
   ],
 
   // One worker's nanoseconds for one cell placed, and for one entry of the graph or the lists counted, for a price
@@ -262,11 +264,6 @@ export const KEPT_SHARE = defineProgram({
         made.positions[40 * 2] = NaN;
         return made;
       },
-    },
-    {
-      name: 'no cell',
-      params: { k: 3, dim: 2, split: true },
-      inputs: () => ({ indptr: new Int32Array(1), indices: new Int32Array(0), data: new Float32Array(0), near: new Int32Array(0), positions: new Float32Array(0) }),
     },
   ],
 });

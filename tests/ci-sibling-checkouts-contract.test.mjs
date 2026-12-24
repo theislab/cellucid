@@ -17,8 +17,9 @@ import test from 'node:test';
 import { ACTION_REFERENCE_PAGE } from '../scripts/generate-action-reference.mjs';
 import { SHORTCUT_REFERENCE_PAGE } from '../scripts/generate-shortcut-reference.mjs';
 import { sharedPathsIn, skipAbsentSibling } from '../scripts/shared-files.mjs';
-import { DATASET_FOLDERS } from './helpers/dataset-folder.mjs';
+import { DATASET_FILES, DATASET_FOLDERS } from './helpers/dataset-folder.mjs';
 import { DATASETS, SAMPLES } from './browser/helpers/datasets-host.mjs';
+import { holds, siblingFile, sparsePatterns } from './helpers/sibling-file.mjs';
 import { checkoutOf, readWorkflow } from './helpers/workflow.mjs';
 
 const WORKFLOW = readWorkflow('test.yml');
@@ -29,7 +30,7 @@ function sparseList(repository, id = 'node') {
   const checkout = checkoutOf(WORKFLOW.jobs[id], repository);
   assert.ok(checkout, `the ${id} job checks out ${repository}`);
   assert.ok(typeof checkout['sparse-checkout'] === 'string', `the ${id} job checks out only part of ${repository}`);
-  return checkout['sparse-checkout'].split('\n').map(line => line.trim()).filter(Boolean);
+  return sparsePatterns(checkout);
 }
 
 test('the Node job checks out every file the contracts read of cellucid-python', () => {
@@ -43,12 +44,6 @@ test('the Node job checks out every file the contracts read of cellucid-python',
     'docs/conf.py',
   ].sort());
 });
-
-/** Whether a no-cone sparse-checkout `pattern` (`*` within a name, `**` across folders) holds `file`. */
-function holds(pattern, file) {
-  const source = pattern.split('**/').map(part => part.replace(/[.+^${}()|[\]\\]/g, '\\$&').replaceAll('*', '[^/]*')).join('(?:.*/)?');
-  return new RegExp(`^${source}$`).test(file);
-}
 
 test('the Node job checks out every documentation file the contracts name', () => {
   const patterns = sparseList('cellucid-python');
@@ -69,6 +64,17 @@ test('the Node job checks out every documentation file the contracts name', () =
   assert.deepEqual(left, [], 'files a contract reads that the sparse checkout of cellucid-python leaves out');
 });
 
+test('a contract that reads what the Node job does not check out fails beside a whole checkout too', () => {
+  for (const [repository, file] of [['cellucid-library', 'library/library.json'], ['cellucid-library', 'library/'], ['cellucid-library', 'sources/a.json'],
+    ['cellucid-datasets', 'anndata/a.cellucid-session'], ['cellucid-python', 'docs/citing.md'], ['cellucid-python', 'docs/a/b/c.md']]) {
+    assert.doesNotThrow(() => siblingFile(repository, file), file);
+  }
+  for (const [repository, file] of [['cellucid-library', 'scripts/build.py'], ['cellucid-library', 'sources/'], ['cellucid-library', 'sources/a/b.json'],
+    ['cellucid-datasets', 'anndata/suo.zarr/'], ['cellucid-python', 'docs/a/b.ipynb'], ['cellucid-python', 'README.md']]) {
+    assert.throws(() => siblingFile(repository, file), assert.AssertionError, file);
+  }
+});
+
 test('the Node job checks out every file the contracts read of cellucid-r', () => {
   assert.deepEqual(sparseList('cellucid-r').sort(), [
     ...sharedPathsIn('cellucid-r'),
@@ -76,16 +82,18 @@ test('the Node job checks out every file the contracts read of cellucid-r', () =
   ].sort());
 });
 
-test('the Node job checks out the published session presets of cellucid-datasets, their reader, and every dataset folder a test reads', () => {
+test('the Node job checks out the published session presets of cellucid-datasets, their reader, and every dataset a test reads', () => {
   assert.deepEqual(sparseList('cellucid-datasets'), [
     'anndata/datasets.json',
     'anndata/*.cellucid-session',
-    // The validation tests read each folder as the app reads it (`datasetReader()`), and read no other.
+    // The validation tests read each as the app reads it (`datasetReader()`), and read no other.
     ...DATASET_FOLDERS.map(name => `anndata/${name}/`),
+    ...DATASET_FILES.map(name => `anndata/${name}`),
     // `state-record-added-keys.test.mjs` reads the starting views as they are
     // published (`readStartingView()`); the module imports its store reader.
     'scripts/publish_session_preset.mjs',
     'scripts/anndata_store.mjs',
+    'scripts/started.mjs',
   ]);
 });
 
@@ -111,7 +119,7 @@ test('the viewers job checks out every entry of the datasets\' catalog, every sa
   // The specs serve the catalog folder as a host does (`helpers/datasets-host.mjs`), and the dataset picker lists a
   // catalog only once it has read every entry `datasets.json` names: an entry left out leaves the picker empty.
   const patterns = sparseList('cellucid-datasets', 'viewers');
-  const leftOut = files => files.filter(file => !patterns.some(pattern => pattern.endsWith('/') ? file.startsWith(pattern) : file === pattern));
+  const leftOut = files => files.filter(file => !patterns.some(pattern => holds(pattern, file)));
   const held = Object.entries(SAMPLES).flatMap(([id, sample]) => [`anndata/${id}.cellucid-session`, `anndata/${sample}`]);
   assert.deepEqual(leftOut(held), [], 'samples the checkout leaves out');
   const catalogFile = path.join(DATASETS, 'datasets.json');
@@ -124,7 +132,9 @@ test('the viewers job checks out every entry of the datasets\' catalog, every sa
   assert.equal(WORKFLOW.jobs.viewers.env.CELLUCID_REQUIRE_SIBLINGS, '1', 'a sample missing there is a failure (`skipWithoutSample`)');
 });
 
-test('the Node job checks out the contract corpus of cellucid-annotation, and asks for every sibling', () => {
+test('the Node job checks out the contract corpus of cellucid-annotation and the entries of cellucid-library, and asks for every sibling', () => {
   assert.deepEqual(sparseList('cellucid-annotation').sort(), sharedPathsIn('cellucid-annotation').sort());
+  // `library-contract.test.mjs` reads every entry, the catalog that lists them and the list of what each is made from.
+  assert.deepEqual(sparseList('cellucid-library'), ['library/', 'sources/*.json']);
   assert.equal(WORKFLOW.jobs.node.env.CELLUCID_REQUIRE_SIBLINGS, '1');
 });

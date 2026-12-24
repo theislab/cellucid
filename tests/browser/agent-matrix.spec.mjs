@@ -38,7 +38,7 @@ import { waitForHistory } from './helpers/state-history.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { serveAnnDataServer } from './helpers/anndata-server.mjs';
 import {
-  agentRequests, fingerprint, fieldNotShown, installScriptedModel, observeProductErrors, openChat, playAnthropic,
+  NEWEST_OPUS, agentRequests, fingerprint, fieldNotShown, installScriptedModel, observeProductErrors, openChat, playAnthropic,
   queueReplies, releaseHold, say, stepFacts, useAnthropicKey, waitForHold, waitForTurnEnd,
 } from './helpers/agent-chat.mjs';
 import { pairTab, playRelay, received, startTool, toolList } from './helpers/relay-play.mjs';
@@ -82,20 +82,24 @@ async function openStart(page) {
   await waitForHistory(page);
 }
 
+const KEY = 'sk-ant-played-key';
+
 async function keysKept(page) {
   return page.evaluate(() => [...Object.keys(localStorage), ...Object.keys(sessionStorage)].filter(key => key.startsWith('cellucid:agent-key')));
 }
 
 // ------------------------------------------------------------ 1. BYOK alone
 
-test('BYOK alone: the direct-browser header; a tab key across a reload, not in a new tab; a remembered key in a new tab; offline, then back', async ({ page, context }) => {
+test('BYOK alone: the direct-browser header, and a key kept for the tab: there across a reload, not in a new tab', async ({ page, context }) => {
   const errors = observeProductErrors(page);
   const api = await playAnthropic(context);
-  const KEY = 'sk-ant-played-key';
   await openStart(page);
   await expect(page.locator('#agent-connect-status')).toHaveText('Not connected yet');
   const field = await fieldNotShown(page);
   await page.locator('#agent-chat-toggle').click();
+  // A chat starts with the newest Opus the key lists, until the person picks a model; the pick is kept across a reload and in new tabs.
+  await useAnthropicKey(page, KEY, { choose: false });
+  await expect(page.locator('#agent-chat-status')).toHaveText(NEWEST_OPUS.label);
   await useAnthropicKey(page, KEY);
   api.replies.push({ text: 'Coloring.', calls: [{ name: 'color_by', args: colorBy(field) }] }, { text: 'Colored.' });
   await say(page, 'Color by another field');
@@ -116,37 +120,45 @@ test('BYOK alone: the direct-browser header; a tab key across a reload, not in a
   await say(page, 'Are you there?');
   await expect(page.locator('#agent-chat-log .agent-msg-agent').last()).toContainText('Still here.');
 
-  // A new tab: a key kept for a tab is not there; Remember keeps it for the next.
+  // A new tab: a key kept for a tab is not there.
   const second = await context.newPage();
   const errorsSecond = observeProductErrors(second);
   await openStart(second);
   if (await second.locator('#agent-chat-panel').isHidden()) await second.locator('#agent-chat-toggle').click();
   await expect(second.locator('#agent-chat-status')).toHaveText('Add an API key to start.');
-  await useAnthropicKey(second, KEY, { remember: true });
-  expect(await second.evaluate(() => localStorage.getItem('cellucid:agent-key:anthropic'))).toBe(KEY);
-  const third = await context.newPage();
-  const errorsThird = observeProductErrors(third);
-  await openStart(third);
-  if (await third.locator('#agent-chat-panel').isHidden()) await third.locator('#agent-chat-toggle').click();
-  await expect(third.locator('#agent-chat-status')).toHaveText('Claude (played)');
+  await closePageWithApplicationRetirement(second);
+  expect([...errors, ...errorsSecond]).toEqual([]);
+});
+
+test('BYOK alone: a remembered key is there in a new tab, with the model picked; a turn sent offline goes through once back online', async ({ page, context }) => {
+  const errors = observeProductErrors(page);
+  const api = await playAnthropic(context);
+  await openStart(page);
+  await page.locator('#agent-chat-toggle').click();
+  await useAnthropicKey(page, KEY, { remember: true });
+  expect(await page.evaluate(() => localStorage.getItem('cellucid:agent-key:anthropic'))).toBe(KEY);
+  const second = await context.newPage();
+  const errorsSecond = observeProductErrors(second);
+  await openStart(second);
+  if (await second.locator('#agent-chat-panel').isHidden()) await second.locator('#agent-chat-toggle').click();
+  await expect(second.locator('#agent-chat-status')).toHaveText('Claude (played)');
 
   // Offline: the turn waits and says so; back online, it goes through at once.
   await goOffline(context);
   api.offline = true;
-  await expect(third.locator('#agent-chat-status')).toHaveText('This browser is offline; a message waits until it is back.');
+  await expect(second.locator('#agent-chat-status')).toHaveText('This browser is offline; a message waits until it is back.');
   api.replies.push({ text: 'Back online.' });
-  await third.locator('#agent-chat-input').fill('Hello again');
-  await third.locator('#agent-chat-input').press('Enter');
-  await expect(third.locator('#agent-chat-log .agent-chat-working')).toHaveAttribute('data-phase', 'waiting');
+  await second.locator('#agent-chat-input').fill('Hello again');
+  await second.locator('#agent-chat-input').press('Enter');
+  await expect(second.locator('#agent-chat-log .agent-chat-working')).toHaveAttribute('data-phase', 'waiting');
   api.offline = false;
   await context.setOffline(false);
-  await waitForTurnEnd(third);
-  await expect(third.locator('#agent-chat-log .agent-msg-agent').last()).toContainText('Back online.');
+  await waitForTurnEnd(second);
+  await expect(second.locator('#agent-chat-log .agent-msg-agent').last()).toContainText('Back online.');
   await closePageWithApplicationRetirement(second);
-  await closePageWithApplicationRetirement(third);
   // Offline, each engine logs the requests that got no answer in its own words (Firefox: "CORS request did not succeed").
   const offlineWords = /ERR_INTERNET_DISCONNECTED|internet|network|Failed to load resource|CORS request did not succeed/i;
-  expect([...errors, ...errorsSecond, ...errorsThird].filter(error => !offlineWords.test(error))).toEqual([]);
+  expect([...errors, ...errorsSecond].filter(error => !offlineWords.test(error))).toEqual([]);
 });
 
 const DATASET_KINDS = Object.freeze([

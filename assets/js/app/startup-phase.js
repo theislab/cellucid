@@ -52,6 +52,7 @@ import { createDeadline } from '../utils/deadline.js';
 import { onWaitingOnPerson } from '../utils/person-wait.js';
 import { promiseWithResolvers } from '../utils/promise-resolvers.js';
 import { STARTUP_STEP_DEADLINE_MS, whileStartupStepMeasures } from '../utils/startup-step-deadline.js';
+import { ContractError, failureText } from '../utils/errors.js';
 
 /**
  * Phases in startup order. `ready` is published once the startup dataset has
@@ -69,7 +70,10 @@ const STARTUP_PHASES = Object.freeze([
 ]);
 
 /** `code` carried by the error a step raises when its deadline elapses. */
-export const STARTUP_STALL_CODE = 'CELLUCID_STARTUP_STALLED';
+export const STARTUP_STALL_CODE = 'startup-stalled';
+
+/** `kind` of that error: the category analytics publish it by (`analytics/schema.js`). */
+export const STARTUP_STALL_KIND = 'STARTUP_STALLED';
 
 const PHASE_DESCRIPTIONS = Object.freeze({
   'sign-in': 'completing GitHub sign-in',
@@ -84,7 +88,7 @@ const PHASE_DESCRIPTIONS = Object.freeze({
 
 function requirePhase(phase) {
   if (!STARTUP_PHASES.includes(phase)) {
-    throw new TypeError(`Unknown startup phase ${JSON.stringify(phase)}.`);
+    throw new ContractError('startup-phase-unknown', `Unknown startup phase ${JSON.stringify(phase)}.`);
   }
   return phase;
 }
@@ -110,6 +114,7 @@ function createStartupStallError(phase, target, deadlineMs, { silence = false, p
   );
   error.name = 'TimeoutError';
   error.code = STARTUP_STALL_CODE;
+  error.kind = STARTUP_STALL_KIND;
   error.phase = phase;
   error.target = target;
   error.pending = pending;
@@ -134,7 +139,7 @@ export function createStartupPhaseOwner(options) {
     options.root.dataset === null ||
     typeof options.root.dataset !== 'object'
   ) {
-    throw new TypeError(
+    throw new ContractError('startup-phase-root',
       'Startup phase owner requires the root element whose dataset it publishes.'
     );
   }
@@ -142,10 +147,10 @@ export function createStartupPhaseOwner(options) {
   const deadlineMs = options.deadlineMs ?? STARTUP_STEP_DEADLINE_MS;
   const personWaits = options.personWaits ?? onWaitingOnPerson;
   if (typeof personWaits !== 'function') {
-    throw new TypeError('Startup phase owner person waits must be a subscription.');
+    throw new ContractError('startup-phase-waits', 'Startup phase owner person waits must be a subscription.');
   }
   if (!Number.isSafeInteger(deadlineMs) || deadlineMs <= 0) {
-    throw new RangeError('Startup step deadline must be a positive integer.');
+    throw Object.assign(new RangeError('Startup step deadline must be a positive integer.'), { code: 'startup-step-deadline' });
   }
   const lifetime = new AbortController();
   let currentPhase = null;
@@ -193,19 +198,19 @@ export function createStartupPhaseOwner(options) {
     async step(phase, target, operation, { progress = null, pending = null, doing = null } = {}) {
       enter(phase);
       if (typeof target !== 'string' || target.length === 0) {
-        throw new TypeError('A startup step must name what it waits on.');
+        throw new ContractError('startup-step-target', 'A startup step must name what it waits on.');
       }
       if (typeof operation !== 'function') {
-        throw new TypeError('A startup step requires an operation.');
+        throw new ContractError('startup-step-operation', 'A startup step requires an operation.');
       }
       if (progress !== null && typeof progress !== 'function') {
-        throw new TypeError('A startup step progress source must be a subscription.');
+        throw new ContractError('startup-step-progress', 'A startup step progress source must be a subscription.');
       }
       if (pending !== null && typeof pending !== 'function') {
-        throw new TypeError('A startup step pending description must be a function.');
+        throw new ContractError('startup-step-pending', 'A startup step pending description must be a function.');
       }
       if (doing !== null && (typeof doing !== 'string' || doing.trim() === '')) {
-        throw new TypeError('A startup step names what it does in words.');
+        throw new ContractError('startup-step-doing', 'A startup step names what it does in words.');
       }
       const stallError = () => createStartupStallError(phase, target, deadlineMs, {
         silence: progress !== null,
@@ -241,6 +246,18 @@ export function createStartupPhaseOwner(options) {
         stopStalling();
         endMeasure();
       }
+    },
+
+    /**
+     * Publish why startup did not show what it was opened for, as
+     * `data-startup-failure` on the root element: a program that holds the
+     * page where nobody sees it (`cellucid mcp --headless`) reads there what
+     * the failure's card tells a person.
+     *
+     * @param {unknown} error
+     */
+    fail(error) {
+      root.dataset.startupFailure = failureText(error);
     },
 
     /** End startup: abort whatever startup request is still open. */

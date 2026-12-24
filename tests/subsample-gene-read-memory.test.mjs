@@ -9,9 +9,14 @@
  * made as they are asked for, so the file is never held. A 3,400-cell
  * blocks subsample is opened over a link slower than a disk (values read per
  * gene) and two genes are read, as a person colors by a gene and then
- * another. While they are read, the process's JavaScript heap and
+ * another. While they are read, the thread's JavaScript heap and
  * ArrayBuffer bytes are sampled: their peak growth must stay within the kept
  * entries' worth and the decoded-chunk budget, whatever the file's size.
+ * What is held is what is live: the read's garbage counts in those bytes
+ * until V8 collects it, and when it does follows the load beside the test
+ * (its collector's threads are the process's, shared by every file the
+ * runner runs at once), so a sample past the bound is taken again after a
+ * full collection (decision record 38, "The contract suite").
  *
  * A segment of the subsample's matrix (`rowRangeMatrix`) is a gather of the
  * subsample's gathered `indices` and `data`; read through the inner gather's
@@ -28,6 +33,8 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import v8 from 'node:v8';
+import vm from 'node:vm';
 import { deflateSync } from 'node:zlib';
 
 import { annData, array, dataFrame, group, strings, zarrEntries } from './helpers/anndata-store.mjs';
@@ -133,21 +140,41 @@ function slowLink() {
   return { readsAhead: false, mergeGapBytes: snapshot.mergeGapBytes, roundTripBytes: snapshot.roundTripBytes, snapshot: () => snapshot, watchProtocol() {} };
 }
 
-/** The process's JavaScript heap and ArrayBuffer bytes now. */
+// A full collection on demand: the last-resort one sweeps ArrayBuffers before it returns.
+v8.setFlagsFromString('--expose-gc');
+const collectGarbage = vm.runInNewContext('gc');
+
+/** The thread's JavaScript heap and ArrayBuffer bytes now, garbage not yet collected included. */
 function heldBytes() {
   const usage = process.memoryUsage();
   return usage.heapUsed + usage.arrayBuffers;
 }
 
-/** `work()`'s result and the peak growth of `heldBytes` while it ran (sampled every few milliseconds). */
-async function peakGrowth(work) {
-  const baseline = heldBytes();
-  let peak = baseline;
-  const sampler = setInterval(() => { peak = Math.max(peak, heldBytes()); }, 2);
+/** The thread's JavaScript heap and ArrayBuffer bytes still reachable now. */
+function liveBytes() {
+  collectGarbage({ type: 'major', execution: 'sync', flavor: 'last-resort' });
+  return heldBytes();
+}
+
+/**
+ * `work()`'s result and its peak growth of held bytes while it ran, sampled
+ * every few milliseconds, from the live bytes before it. A sample is the held
+ * bytes, or the live bytes where the held ones grew past `bound`: the growth
+ * passes `bound` only where live bytes did.
+ */
+async function peakGrowth(work, bound) {
+  const baseline = liveBytes();
+  let growth = 0;
+  const sample = () => {
+    let held = heldBytes() - baseline;
+    if (held > bound) held = liveBytes() - baseline;
+    growth = Math.max(growth, held);
+  };
+  const sampler = setInterval(sample, 2);
   try {
     const result = await work();
-    peak = Math.max(peak, heldBytes());
-    return { result, growth: peak - baseline };
+    sample();
+    return { result, growth };
   } finally {
     clearInterval(sampler);
   }
@@ -168,20 +195,20 @@ test('genes of 3,400 cells of a 2M-cell CSR atlas hold memory of their kept entr
   const cells = Array.from(names, name => Number(String(name).slice(1)));
   assert.equal(cells.length, KEPT_CELLS);
   const keptEntries = KEPT_CELLS * PER_ROW;
+  // What reading the kept entries can hold: each entry stored and decoded
+  // (8-byte index, 4-byte value), its kept index and position, its value
+  // read whole, the index's working copies; the decoded chunks kept
+  // within their budget (a chunk of each array decoded whole past each
+  // end of a kept block); and the reader's own bookkeeping.
+  const allowed = keptEntries * 64 + 2 * DECODED_CHUNK_BYTES + 64 * 1024 * 1024;
   for (const gene of [7, 123]) {
-    const { result: column, growth } = await peakGrowth(() => reader.getMatrixColumn('X', gene));
+    const { result: column, growth } = await peakGrowth(() => reader.getMatrixColumn('X', gene), allowed);
     for (let i = 0; i < cells.length; i++) {
       const row = cells[i];
       const slot = ((gene - (row % 250)) % N_VARS + N_VARS) % N_VARS;
       const expected = slot % 250 === 0 && slot / 250 < PER_ROW ? valueOf(row * PER_ROW) : 0;
       assert.equal(column[i], expected, `gene ${gene}, cell ${row}`);
     }
-    // What reading the kept entries can hold: each entry stored and decoded
-    // (8-byte index, 4-byte value), its kept index and position, its value
-    // read whole, the index's working copies; the decoded chunks kept
-    // within their budget (a chunk of each array decoded whole past each
-    // end of a kept block); and the reader's own bookkeeping.
-    const allowed = keptEntries * 64 + 2 * DECODED_CHUNK_BYTES + 64 * 1024 * 1024;
     assert.ok(growth <= allowed, `gene ${gene}: held ${(growth / 1e6).toFixed(0)} MB more while read, at most ${(allowed / 1e6).toFixed(0)} MB for ${keptEntries} kept entries`);
   }
   reader.close();

@@ -1,0 +1,249 @@
+/* components/_start.css
+   The start (app/ui/onboarding/start-window.js): the ways to open data
+   (start-ways.js) in the window an ordinary visit begins with, the brand
+   card of components/_welcome.css, and in the empty viewer's panel
+   (components/_opening.css). One column: what is open, the last datasets, a
+   file, a folder, the samples. A dataset's name is shown whole: what stands
+   beside it goes under it where both do not fit one line. */
+
+.start-window .welcome-content {
+  max-width: 520px;
+}
+
+.start-window .welcome-header {
+  padding: var(--space-0-5) var(--space-3) var(--space-1);
+}
+
+.start-ways {
+  container: start-ways / inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  text-align: left;
+}
+
+.start-ways [hidden] {
+  display: none;
+}
+
+.start-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-0-5);
+}
+
+.start-heading {
+  margin: 0;
+  font-size: var(--type-label);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--leading-tight);
+  color: var(--color-text-primary);
+}
+
+/* Beside a heading a quiet action is a word of the line, not a row of its own. */
+.start-head > .btn.btn-quiet {
+  min-height: 0;
+  padding: 0;
+  font-size: var(--type-label);
+  line-height: var(--leading-tight);
+}
+
+.start-head > .btn.btn-quiet:hover:not(:disabled) {
+  background: none;
+}
+
+/* The large buttons: what is open now, a file, a folder. */
+.start-ways .welcome-btn {
+  padding: var(--space-2) var(--space-3);
+}
+
+.start-ways .welcome-btn-desc {
+  font-variant-numeric: tabular-nums;
+}
+
+.start-now .welcome-btn-text {
+  flex: 1;
+  flex-flow: row wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 var(--space-3);
+}
+
+.start-now .welcome-btn-title {
+  overflow-wrap: anywhere;
+}
+
+.start-open {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+/* The rows: a name, then what is known of it. */
+.start-row {
+  display: flex;
+  flex-wrap: wrap;
+  /* One line stands in the middle of a row that is taller for a finger. */
+  align-content: center;
+  align-items: baseline;
+  gap: 0 var(--space-2);
+  position: relative;
+  /* The row under the pointer or the keyboard has air around its text, which
+     stands in line with the headings. */
+  width: calc(100% + 2 * var(--space-2));
+  margin-inline: calc(-1 * var(--space-2));
+  min-height: var(--control-row-min);
+  padding: 3px var(--space-2) calc(3px + var(--border-width-1));
+  border: 0;
+  background: none;
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--type-label);
+  line-height: var(--leading-normal);
+  text-align: left;
+  cursor: pointer;
+}
+
+.start-row::after {
+  content: '';
+  position: absolute;
+  inset: auto var(--space-2) 0;
+  border-bottom: var(--border-width-1) solid var(--color-border-light);
+}
+
+.start-row:hover {
+  background: var(--color-surface-tertiary);
+}
+
+.start-row:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: -1px;
+}
+
+.start-name {
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+
+.start-facts,
+.start-maps {
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* The samples share their columns, so labels and sizes stand under each other. */
+.start-sample-rows {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  column-gap: var(--space-3);
+}
+
+.start-sample-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+}
+
+.start-size {
+  text-align: right;
+}
+
+/* Held while the list of samples is read. */
+.start-row[aria-hidden="true"] {
+  cursor: default;
+  pointer-events: none;
+  white-space: pre;
+}
+
+.start-problem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-2);
+  margin: 0;
+  font-size: var(--type-label);
+  color: var(--color-text-secondary);
+}
+
+/* The filled button says by itself that Enter presses it, until a key is used. */
+.start-window[data-quiet-focus] .welcome-btn-primary:focus-visible {
+  outline: none;
+}
+
+/* The foot of the window: the guide and one quotation. */
+.start-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-3);
+  margin-top: var(--space-2);
+  padding-top: var(--space-1-5);
+  border-top: var(--border-width-1) solid var(--color-border-light);
+  font-size: var(--type-hint);
+  color: var(--color-text-tertiary);
+}
+
+.start-foot a {
+  color: var(--color-text-secondary);
+  font-size: var(--type-label);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.start-foot a:hover {
+  color: var(--color-text-primary);
+}
+
+.start-quote {
+  flex: 1;
+  font-style: italic;
+  text-align: right;
+}
+
+/* Narrow, in the window on a phone or beside the sidebar on a tablet: a
+   sample's label and cells stand under its name, and a file and a folder one
+   under the other, each on one line. */
+@container start-ways (max-width: 440px) {
+  .start-sample-rows {
+    display: block;
+  }
+
+  .start-sample-row {
+    display: flex;
+  }
+
+  .start-sample-row > .start-name {
+    flex-basis: 100%;
+  }
+
+  .start-maps:empty {
+    display: none;
+  }
+
+  .start-open {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .start-open .welcome-btn-text {
+    flex: 1;
+    flex-flow: row wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0 var(--space-3);
+  }
+}
+
+/* A phone: the window takes the screen's width, over the room every dialog
+   leaves at its foot (components/_modals.css). */
+@media (max-width: 480px) {
+  .start-window {
+    padding: var(--space-2) var(--space-2) var(--dialog-foot-room);
+  }
+
+  .start-window .welcome-content {
+    margin: 0;
+  }
+}

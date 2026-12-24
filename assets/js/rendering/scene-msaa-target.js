@@ -32,7 +32,9 @@
  * samples or none (36_decisions_figure_export.md), while an explicit
  * `renderbufferStorageMultisample` either has its samples or fails. The
  * figure export's point pass therefore draws through this module too
- * (`webgl-point-rasterizer.js`), so a figure has the pane's samples.
+ * (`webgl-point-rasterizer.js`), so a figure has the pane's samples, and so
+ * does a still of the smoke on screen, which resolves into its own target
+ * (`SmokeRenderer.drawStill`).
  *
  * With antialiasing off, `beginFrame` binds framebuffer zero and `resolveFrame`
  * does nothing: the frame is drawn exactly as it was before this module existed,
@@ -86,7 +88,7 @@ function requireDrawingBufferExtent(value, label) {
  *   setEnabled: (enabled: boolean) => boolean,
  *   getSceneFramebuffer: () => WebGLFramebuffer|null,
  *   beginFrame: (width: number, height: number) => void,
- *   resolveFrame: (width: number, height: number) => void,
+ *   resolveFrame: (width: number, height: number, destination: WebGLFramebuffer|null) => void,
  *   endFrameUnchanged: () => void,
  *   handleContextLost: () => void,
  *   dispose: () => void
@@ -368,7 +370,10 @@ export function createSceneMsaaTarget(gl) {
     },
 
     /**
-     * Resolve the frame onto the default framebuffer and rebind it.
+     * Resolve the frame onto `destination` and bind it: the default
+     * framebuffer (null) for a frame of the screen or of a figure's own
+     * canvas, or a framebuffer of the same size for a still drawn beside the
+     * screen (`SmokeRenderer.drawStill`).
      *
      * `NEAREST` is required for a multisample resolve blit, and the rectangles
      * are identical, so the filter never interpolates: this is the resolve, not
@@ -376,26 +381,26 @@ export function createSceneMsaaTarget(gl) {
      *
      * @param {number} width
      * @param {number} height
+     * @param {WebGLFramebuffer|null} destination
      */
-    resolveFrame(width, height) {
+    resolveFrame(width, height, destination) {
       if (!boundThisFrame) return;
       boundThisFrame = false;
       if (contextLost || disposed || framebuffer === null) {
         if (!contextLost && !disposed) {
-          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, destination);
         }
         return;
       }
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, framebuffer);
-      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, destination);
       gl.blitFramebuffer(
         0, 0, width, height,
         0, 0, width, height,
         gl.COLOR_BUFFER_BIT,
         gl.NEAREST
       );
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, destination);
     },
 
     /** Drop every handle without touching the lost context. */

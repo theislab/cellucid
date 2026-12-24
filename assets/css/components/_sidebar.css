@@ -3,6 +3,16 @@
    ===================================================================== */
 
 
+/* The menu's paper color, on the root because more than the sidebar paints
+   it: the scroll area, the phone layout's close-control strip outside that
+   area, and the phone's peek bar (#phone-sheet-bar), a child of body, where a
+   value declared on #sidebar is unset and the bar would draw transparent over
+   the cells. The theme is set on the root (data-theme), so the color follows
+   it. */
+:root {
+  --menu-paper: color-mix(in srgb, var(--color-surface-sunken) 94%, var(--black));
+}
+
 /* Sidebar container: fixed paper column */
 #sidebar {
   position: fixed;
@@ -23,9 +33,6 @@
     opacity var(--duration-normal) var(--easing-standard);
   /* Isolate layout calculations for better drag performance */
   contain: layout style;
-  /* The paper color. The scroll area paints it; the phone layout's
-     close-control strip, which lies outside the scroll area, paints it too. */
-  --menu-paper: color-mix(in srgb, var(--color-surface-sunken) 94%, var(--black));
 }
 
 .sidebar-scroll {
@@ -82,17 +89,18 @@
   user-select: none;
 }
 
-/* Sidebar toggle tab */
+/* Sidebar toggle tab. Its plate is drawn by ::before and its mark is its
+   child, so the hover's 1px press moves them and never the button's own box:
+   a press and its release land where they were aimed, the edge included. */
 #sidebar-toggle {
   position: fixed;
   top: var(--space-2-5);
   left: var(--space-2-5);
   width: var(--sidebar-toggle-width);
   height: var(--sidebar-toggle-height);
-  background: var(--color-surface-elevated);
-  border: var(--border-default);
+  background: none;
+  border: 0;
   border-radius: 0 var(--radius-full) var(--radius-full) 0;
-  box-shadow: var(--shadow-sm);
   cursor: pointer;
   z-index: var(--z-sidebar);
   display: flex;
@@ -100,19 +108,38 @@
   justify-content: center;
   font-size: var(--control-glyph-lg);
   color: var(--color-text-primary);
-  transition: left var(--duration-normal) var(--easing-standard),
-    background-color var(--duration-fast) var(--easing-standard),
+  transition: left var(--duration-normal) var(--easing-standard);
+}
+
+#sidebar-toggle::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--color-surface-elevated);
+  border: var(--border-default);
+  border-radius: 0 var(--radius-full) var(--radius-full) 0;
+  box-shadow: var(--shadow-sm);
+  transition: background-color var(--duration-fast) var(--easing-standard),
     box-shadow var(--duration-fast) var(--easing-standard),
     transform var(--duration-fast) var(--easing-standard);
+}
+
+#sidebar-toggle > .shape {
+  transition: transform var(--duration-fast) var(--easing-standard);
 }
 
 /* Only a pointer that hovers: a touch screen keeps :hover on the last element
    tapped, which left the toggle gray and pressed after every open or close. */
 @media (hover: hover) {
-  #sidebar-toggle:hover {
+  #sidebar-toggle:hover::before {
     background: var(--color-surface-tertiary);
     transform: translateY(1px);
     box-shadow: var(--shadow-xs);
+  }
+
+  #sidebar-toggle:hover > .shape {
+    transform: translateY(1px);
   }
 }
 
@@ -164,14 +191,16 @@
   justify-content: center;
   width: 100%;
   padding: var(--space-2) var(--space-1-5) var(--space-2);
-  text-decoration: none;
+  border: 0;
+  background: none;
+  cursor: pointer;
 }
 
-.sidebar-brand-link:hover {
+.sidebar-brand-link:hover:not(:disabled) {
   background: var(--color-surface-tertiary);
 }
 
-.sidebar-brand-link:active {
+.sidebar-brand-link:active:not(:disabled) {
   background: var(--color-border-light);
 }
 
@@ -195,6 +224,96 @@
   filter: invert(1) hue-rotate(180deg);
 }
 
+/* The find field (app/ui/find/find-field.js): under the logo, joined to its
+   box, and at the top of the panel while the rest scrolls under it. What is
+   brought to the panel's top stops below it (`scroll-padding-top`), itself
+   aside: a browser that brings the field it types into there would scroll
+   the panel on with every letter. The field says so while it is typed in
+   (`data-finding`), for a `:has()` on the panel would be checked again on
+   each element added in it (assets/css/README.md). */
+.sidebar-scroll {
+  --find-field-height: 28px;
+}
+
+.sidebar-scroll:not([data-finding]) {
+  scroll-padding-top: calc(var(--find-field-height) + var(--space-2));
+}
+
+.find-field {
+  position: sticky;
+  /* The panel's own padding scrolls away with its content. */
+  top: calc(-1 * var(--space-2-5));
+  z-index: var(--z-popover);
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: var(--find-field-height);
+  margin-top: calc(-1 * (var(--control-panel-gap) + var(--border-width-1)));
+  border: var(--border-default);
+  background: var(--color-surface-elevated);
+}
+
+.find-field:focus-within {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: -2px;
+}
+
+.find-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 var(--space-2-5);
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--type-control);
+}
+
+.find-key {
+  flex: none;
+  padding-right: var(--space-2-5);
+  color: var(--color-text-tertiary);
+  font: inherit;
+  font-size: var(--type-hint);
+}
+
+/* A finger's size, as the panel's other boxes. */
+@media (pointer: coarse) {
+  .sidebar-scroll {
+    --find-field-height: calc(var(--control-target-min) + 2 * var(--border-width-1));
+  }
+}
+
+/* A finger has no such key. */
+@media (hover: none) and (pointer: coarse) {
+  .find-field > .find-key {
+    display: none;
+  }
+}
+
+.find-field > .dropdown-list {
+  max-height: min(320px, 60vh);
+}
+
+.find-item {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.find-item > :last-child:not(:first-child) {
+  flex: none;
+  margin-left: auto;
+  padding-right: 0;
+}
+
+.find-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* Field selector rows: a label above a select and its field actions. */
 .field-select {
   display: flex;
@@ -209,10 +328,36 @@
    Split-view HUD (small multiples) in sidebar
    ===================================================================== */
 
+/* One line in the narrowest sidebar; with larger text the row wraps, never a
+   button's own words. */
 .split-view-row {
   display: flex;
-  gap: var(--space-2);
-  margin: var(--space-1-5) 0;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+  margin: var(--control-row-gap) 0;
+}
+
+.split-view-row > .btn {
+  white-space: nowrap;
+}
+
+/* The field takes the row's free width between its label and the button. */
+.split-by-row {
+  align-items: center;
+}
+
+.split-by-row[hidden] {
+  display: none;
+}
+
+.split-by-row > label {
+  margin: 0;
+}
+
+.split-by-row > .obs-select {
+  flex: 1 1 0;
+  min-width: 0;
+  margin-top: 0;
 }
 
 /* The (i) beside "Link cameras" sits centered on the row, far enough from the
@@ -228,7 +373,6 @@
   gap: var(--space-1);
   max-height: 200px;
   overflow-y: auto;
-  padding: 0;
   border: none;
   background: transparent;
   box-shadow: none;
@@ -270,8 +414,18 @@
 /* A view row is two lines: what the view shows (and its remove button), then
    its field, link mark and navigation mode. */
 .split-badge {
+  /* The number's column, so the names stand under one another. */
+  --split-badge-number: calc(var(--space-5) + var(--space-0-5));
   flex-wrap: wrap;
   row-gap: var(--space-0-5);
+}
+
+.split-badge-select > .split-badge-pill {
+  box-sizing: border-box;
+  flex: none;
+  min-width: var(--split-badge-number);
+  padding-inline: var(--space-0-5);
+  text-align: center;
 }
 
 /* The row's first line selects the view: its number, the camera mark and what
@@ -299,9 +453,9 @@
   white-space: nowrap;
 }
 
-/* A named view's row: its name first (the full name is the row's title), what
-   it shows after it in the secondary text color (the row's inverse color on
-   the selected row). */
+/* A named view's row: its name first (the full name is the row's title), then,
+   where the views differ in it, what it shows, in the room the name leaves and
+   in the secondary text color (the row's inverse color on the selected row). */
 .split-badge-name {
   flex: 0 1 auto;
   min-width: 0;
@@ -312,7 +466,7 @@
 }
 
 .split-badge-label-after-name {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   color: var(--color-text-secondary);
 }
 
@@ -335,6 +489,10 @@
   border-radius: 0;
 }
 
+.split-badge-name-input[aria-invalid="true"] {
+  border-bottom-color: var(--color-border-error);
+}
+
 .split-badge-name-input:focus-visible {
   outline: var(--border-width-2) solid var(--color-border-focus);
   outline-offset: var(--space-px);
@@ -346,8 +504,9 @@
   gap: var(--space-1);
   flex: 1 1 100%;
   min-width: 0;
-  /* Under the label: past the number pill and the camera mark. */
-  padding-left: calc(var(--space-5) + var(--space-1));
+  /* Under the label: past the number, the camera mark (its size, less what it
+     is drawn nearer the number) and the gap after each. */
+  padding-left: calc(var(--split-badge-number) + var(--type-hint) - var(--space-0-5) + 2 * var(--space-1));
 }
 
 .split-badge-sub {
@@ -455,6 +614,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--control-row-gap);
+  margin-bottom: var(--control-block-gap);
 }
 
 .navigation-view-target[hidden] {
@@ -494,6 +654,25 @@
   cursor: pointer;
   transition: var(--transition-colors);
   flex-shrink: 0;
+}
+
+/* Two lines of a kept view, each a finger's row: the first selects the view, the second holds how it navigates, drawn
+   as small as with a mouse and pressed on the line's height. */
+@media (pointer: coarse) {
+  .split-badge-select,
+  .split-badge-meta {
+    min-height: var(--control-row-min);
+  }
+
+  .split-badge-nav {
+    position: relative;
+  }
+
+  .split-badge-nav::after {
+    content: '';
+    position: absolute;
+    inset: calc((100% - var(--control-row-min)) / 2) 0;
+  }
 }
 
 .split-badge-nav:hover {

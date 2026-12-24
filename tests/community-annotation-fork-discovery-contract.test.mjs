@@ -392,7 +392,7 @@ test(
     await assert.rejects(
       attemptForkPublication(worker),
       error => (
-        error?.code === 'GITHUB_FORK_MISSING' &&
+        error?.code === 'github-fork-missing' &&
         error.forkUrl === 'https://github.com/owner/repo/fork' &&
         error.message.startsWith('You have no fork of owner/repo yet: fork it on GitHub, then Publish again.\nFork it at https://github.com/owner/repo/fork.')
       ),
@@ -605,7 +605,7 @@ test(
     await assert.rejects(
       attemptForkPublication(worker),
       error => (
-        error?.code === 'GITHUB_FORK_NAME_CONFLICT' &&
+        error?.code === 'github-fork-name-taken' &&
         /researcher\/repo/.test(error.message) &&
         /not a fork of owner\/repo/.test(error.message)
       ),
@@ -645,7 +645,7 @@ test(
     });
     await assert.rejects(
       attemptForkPublication(exhausted),
-      error => error?.code === 'GITHUB_FORK_MISSING',
+      error => error?.code === 'github-fork-missing',
       'no fork anywhere: Publish asks to fork on GitHub',
     );
     assert.equal(requestsFor(exhausted, 'GET', '/api/repos/owner/repo/forks').length, 12);
@@ -710,7 +710,7 @@ test(
 
     await assert.rejects(
       attemptForkPublication(worker),
-      error => error?.code === 'GITHUB_WORKER_UNREACHABLE',
+      error => error?.code === 'github-worker-unreachable',
       'a lookup that never answered is never taken for a missing fork',
     );
     assert.ok(pageSignals.length >= 2, 'a stalled page is asked again');

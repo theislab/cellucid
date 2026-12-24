@@ -41,7 +41,7 @@ export const FIGURE_IMAGE = Object.freeze({ mimeType: 'image/jpeg', quality: 0.8
  */
 export async function encodeFigure(image, { background }) {
   if (image.type === FIGURE_IMAGE.mimeType) return { bytes: new Uint8Array(await image.arrayBuffer()), mimeType: image.type };
-  if (typeof background !== 'string' || background === '') throw new TypeError('A picture is carried on the colour it stood on.');
+  if (typeof background !== 'string' || background === '') throw new TypeError('A picture is carried on the color it stood on.');
   const bitmap = await createImageBitmap(image);
   try {
     const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
@@ -60,7 +60,8 @@ export async function encodeFigure(image, { background }) {
 /** Why a figure is not drawn, by where it stands (`figureStanding`), in the words its recipe line says. */
 const NOT_DRAWN = Object.freeze({
   gone: 'its step is no longer in this history',
-  elsewhere: 'it is of another dataset or tracker',
+  elsewhere: 'it is of another dataset or history',
+  loading: 'the history it is of was still loading',
   unsettled: 'it was drawn while the view changed',
   changed: 'the view changed since its step',
 });
@@ -124,16 +125,16 @@ export function createFigurePictures({ store, actions, history, shown }) {
    * The pictures this page can give of the figures of `conversations`,
    * without showing another step (a share is written of the history as it
    * is): the session's `figurePicturesOf` (`session-figures.js`).
-   * @param {Array<{tracker: string, conversation: string, transcript: any}>} conversations
+   * @param {Array<{history: string, conversation: string, transcript: any}>} conversations
    * @param {{signal?: AbortSignal|null}} [options]
    */
   async function picturesOf(conversations, { signal = null } = {}) {
     const out = [];
-    for (const { tracker, conversation, transcript } of conversations) {
+    for (const { history, conversation, transcript } of conversations) {
       for (const figure of Array.isArray(transcript?.figures) ? transcript.figures : []) {
         throwIfAborted(signal);
         const picture = await pictureOf(conversation, figure, { signal });
-        if ('bytes' in picture) out.push({ tracker, conversation, figure: figure.id, ...picture });
+        if ('bytes' in picture) out.push({ history, conversation, figure: figure.id, ...picture });
       }
     }
     return out;
@@ -171,9 +172,9 @@ export function createFigurePictures({ store, actions, history, shown }) {
       onProgress(++done, figures.length);
     }
     if (atSteps.size === 0) return out;
-    // The step shown, of the tracker shown: put back unless another history or tracker is shown meanwhile.
+    // The step shown, of the history shown: put back unless another dataset or history is shown meanwhile.
     const shownHistory = history();
-    const tracker = shownHistory.active.id;
+    const tree = shownHistory.active.id;
     const returnTo = shownHistory.active.headId;
     // In the figures' order, whichever were drawn at their step.
     const inOrder = () => new Map(figures.filter(figure => out.has(figure.id)).map(figure => [figure.id, out.get(figure.id)]));
@@ -189,7 +190,7 @@ export function createFigurePictures({ store, actions, history, shown }) {
       }
     } finally {
       const now = history();
-      if (now === shownHistory && now.active?.id === tracker && now.active.headId !== returnTo) {
+      if (now === shownHistory && now.active?.id === tree && now.active.headId !== returnTo) {
         await actions.dispatch('history.jump', { step: returnTo });
       }
     }

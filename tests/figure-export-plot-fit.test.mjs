@@ -32,8 +32,9 @@ import {
   planFigureAxes,
   renderSvgAxes,
 } from '../assets/js/app/ui/modules/figure-export/components/axes-builder.js';
-import { renderSvgOrientationIndicator } from '../assets/js/app/ui/modules/figure-export/components/orientation-indicator.js';
-import { estimateTextWidth } from '../assets/js/app/ui/modules/figure-export/utils/text-measure.js';
+import { planFigureScaleBar } from '../assets/js/app/ui/modules/figure-export/components/scale-bar.js';
+import { drawCanvasOrientationIndicator, renderSvgOrientationIndicator } from '../assets/js/app/ui/modules/figure-export/components/orientation-indicator.js';
+import { estimateTextWidth } from '../assets/js/utils/text-measure.js';
 import { forEachProjectedPoint } from '../assets/js/app/ui/modules/figure-export/utils/point-projector.js';
 
 /** What a flat 2-D plot's axes show (`AxesSpec`). */
@@ -78,11 +79,12 @@ function lookingDown(cx, cy, distance) {
   ]);
 }
 
-function viewState({ viewportWidth, viewportHeight, cx = 0, cy = 0, distance = 3 }) {
+function viewState({ viewportWidth, viewportHeight, coveredLeft = 0, cx = 0, cy = 0, distance = 3 }) {
   const projectionMatrix = perspective(Math.PI / 4, viewportWidth / viewportHeight, 0.01, 100);
   const viewMatrix = lookingDown(cx, cy, distance);
   return {
     viewportWidth,
+    coveredLeft,
     viewportHeight,
     projectionMatrix,
     viewMatrix,
@@ -91,6 +93,7 @@ function viewState({ viewportWidth, viewportHeight, cx = 0, cy = 0, distance = 3
     fov: Math.PI / 4,
     sizeAttenuation: 0.8,
     pointSizeMax: 160,
+    pixelRatio: 1,
     mvpMatrix: multiply(projectionMatrix, viewMatrix),
   };
 }
@@ -122,16 +125,16 @@ function drawnAt({ renderState, plotRect, crop = null, point }) {
 
 test('the plot is the largest rectangle of the view\'s aspect inside the requested size', () => {
   // A 1440 × 900 (16:10) screen exported at 720 × 500.
-  const aspect = figureSourceAspect({ renderState: { viewportWidth: 1440, viewportHeight: 900 } });
+  const aspect = figureSourceAspect({ renderState: { viewportWidth: 1440, coveredLeft: 0, viewportHeight: 900 } });
   assert.deepEqual(fitPlotSize({ aspect, width: 720, height: 500 }), { width: 720, height: 450 });
   // A tall box keeps the width and gives up height.
   assert.deepEqual(fitPlotSize({ aspect, width: 300, height: 700 }), { width: 300, height: 187.5 });
   // A narrow on-screen pane (a grid of two on that screen) in the same box.
-  const narrow = figureSourceAspect({ renderState: { viewportWidth: 720, viewportHeight: 900 } });
+  const narrow = figureSourceAspect({ renderState: { viewportWidth: 720, coveredLeft: 0, viewportHeight: 900 } });
   assert.deepEqual(fitPlotSize({ aspect: narrow, width: 720, height: 500 }), { width: 400, height: 500 });
   // A crop's aspect, in viewport pixels.
   const cropAspect = figureSourceAspect({
-    renderState: { viewportWidth: 1440, viewportHeight: 900 },
+    renderState: { viewportWidth: 1440, coveredLeft: 0, viewportHeight: 900 },
     crop: { enabled: true, x: 0.25, y: 0.25, width: 0.5, height: 0.25 },
   });
   assert.equal(cropAspect, 720 / 225);
@@ -176,11 +179,11 @@ test('every grid panel\'s plot takes its own view\'s aspect inside its cell', ()
   assert.equal(layout.panes[0].plotRect.y, layout.panes[1].plotRect.y);
   assert.throws(
     () => computeGridFigureLayout({ columns: views.length <= 3 ? views.length : Math.ceil(Math.sqrt(views.length)),  width: 1200, height: 600, views, plotAspects: [1], panelAxes: [AXES, AXES], fontSize: 12, measureText: () => 0 }),
-    /one plot aspect per view/
+    { code: 'figure-grid-aspects' }
   );
   assert.throws(
     () => computeGridFigureLayout({ columns: views.length <= 3 ? views.length : Math.ceil(Math.sqrt(views.length)),  width: 1200, height: 600, views, plotAspects, panelAxes: [AXES], fontSize: 12, measureText: () => 0 }),
-    /what each panel's axes show/
+    { code: 'figure-grid-axes' }
   );
 });
 
@@ -203,8 +206,32 @@ test('the view fills the plot exactly, with the screen\'s projection and point s
   // A plot of another aspect is refused: a figure is never letterboxed.
   assert.throws(
     () => createPlotPlacement({ renderState, plotRect: { x: 0, y: 0, width: 720, height: 500 } }),
-    /aspect/
+    { code: 'plot-fit-aspect' }
   );
+});
+
+test('a figure shows the part of the view beside the sidebar, its framing crop a share of that part', () => {
+  // A single view is drawn under the sidebar too, and centered in the part
+  // beside it: 360 of 1440 px covered, the projection's center at NDC 0.25.
+  const renderState = viewState({ viewportWidth: 1440, viewportHeight: 900, coveredLeft: 360 });
+  for (const column of [0, 1, 2, 3]) {
+    renderState.mvpMatrix[column * 4] += 0.25 * renderState.mvpMatrix[column * 4 + 3];
+  }
+  const aspect = figureSourceAspect({ renderState });
+  assert.equal(aspect, 1080 / 900);
+  const plotRect = { x: 10, y: 20, ...fitPlotSize({ aspect, width: 540, height: 500 }) };
+  const drawn = drawnAt({ renderState, plotRect, point: [0, 0, 0] });
+  close(drawn.x, 10 + plotRect.width / 2, 1e-3, 'the view centre is the plot centre');
+  // A cell under the sidebar is in no figure; one just beside it is.
+  const cellAt = viewportX => [((viewportX / 720 - 1.25) * 3) / renderState.projectionMatrix[0], 0, 0];
+  assert.equal(drawnAt({ renderState, plotRect, point: cellAt(355) }), null);
+  close(drawnAt({ renderState, plotRect, point: cellAt(365) }).x, 10 + 2.5, 1e-2, 'the plot starts at the sidebar');
+
+  const crop = { enabled: true, x: 0.5, y: 0, width: 0.5, height: 1 };
+  const cropRect = { x: 0, y: 0, ...fitPlotSize({ aspect: figureSourceAspect({ renderState, crop }), width: 540, height: 900 }) };
+  close(cropRect.width / cropRect.height, 540 / 900, 1e-9, 'the right half of the part on screen');
+  assert.equal(drawnAt({ renderState, plotRect: cropRect, crop, point: cellAt(890) }), null);
+  close(drawnAt({ renderState, plotRect: cropRect, crop, point: cellAt(910) }).x, 10, 1e-2, 'from its middle');
 });
 
 test('the axes of a 2-D view frame exactly what is drawn', () => {
@@ -246,6 +273,59 @@ test('the axes of a 2-D view frame exactly what is drawn', () => {
   close(cropped.maxX, bounds.maxX, 1e-5, 'crop right edge');
   close(cropped.minY, (bounds.minY + bounds.maxY) / 2, 1e-5, 'crop bottom edge is the view centre');
   close(cropped.maxY, bounds.maxY, 1e-5, 'crop top edge');
+
+  // A layout shown turned over (a tissue): its least y is at the top, and its ticks run downwards.
+  const turned = computeSourceAxisBounds({
+    renderState,
+    dimension: 2,
+    cameraState: cameraState('planar', [0.3, -0.2, 0]),
+    normTransform: { ...normTransform, turned: true },
+  });
+  assert.equal(turned.yDown, true);
+  const toTurned = (x, y) => [(x - 10) * 0.5, -(y + 4) * 0.5, 0];
+  const topLeft = drawnAt({ renderState, plotRect, point: toTurned(turned.minX + inset, turned.minY + inset) });
+  close(topLeft.x, 0, 0.2, 'min x at the left edge');
+  close(topLeft.y, 0, 0.2, 'min y at the top edge');
+  const { lines, texts } = planFigureAxes({
+    bounds: turned, plotWidth: plotRect.width, plotHeight: plotRect.height, xLabel: 'x', yLabel: 'y', tickFontPx: 12, labelFontPx: 12, measureText: estimateTextWidth,
+  });
+  const yTicks = lines.filter(line => line.y1 === line.y2 && line.x2 < 0 && line.y1 > 0 && line.y1 < plotRect.height);
+  const yLabels = texts.filter(({ anchor }) => anchor === 'end').map(({ text }) => Number(text.replace('−', '-')));
+  assert.ok(yLabels.length >= 2 && yLabels.length === yTicks.length);
+  yLabels.forEach((value, index) => close(yTicks[index].y1, drawnAt({ renderState, plotRect, point: toTurned(10, value) }).y, 0.5, `the tick ${value} stands where its cells are`));
+
+  // A 1-D view's cells have no second coordinate: one axis under the plot, no number and no room beside it.
+  const line = computeSourceAxisBounds({ renderState, dimension: 1, cameraState: cameraState('planar', [0.3, -0.2, 0]), normTransform });
+  close(line.minX, bounds.minX, 1e-9, 'the same horizontal axis');
+  const alone = planFigureAxes({
+    bounds: line, plotWidth: plotRect.width, plotHeight: plotRect.height, xLabel: 'DC 1', yLabel: '', tickFontPx: 12, labelFontPx: 12, measureText: estimateTextWidth,
+  });
+  assert.ok(alone.lines.every(({ y1 }) => y1 > plotRect.height) && alone.texts.every(({ y }) => y > plotRect.height));
+  assert.deepEqual(alone.texts.at(-1).text, 'DC 1');
+  assert.ok(alone.margins.left < planFigureAxes({
+    bounds, plotWidth: plotRect.width, plotHeight: plotRect.height, tickFontPx: 12, measureText: estimateTextWidth,
+  }).margins.left);
+});
+
+test('a tissue\'s scale bar is as long as it says, in the figure\'s corner that is free', () => {
+  // 1440 × 900 px at distance 2: the figure draws the pane at 720 / 1440 of its size.
+  const renderState = viewState({ viewportWidth: 1440, viewportHeight: 900, cx: 0.3, cy: -0.2, distance: 2 });
+  const plotRect = { x: 40, y: 20, ...fitPlotSize({ aspect: 1440 / 900, width: 720, height: 500 }) };
+  const planned = (inPlot, micrometerLength = 1e-3) => planFigureScaleBar({ micrometerLength, renderState, plotRect, crop: null, fontSizePx: 12, inPlot: { pagaKey: false, vectorKey: false, ...inPlot } });
+  const bar = planned({});
+  const micrometers = Number(bar.text.split(' ')[0]);
+  const at = x => drawnAt({ renderState, plotRect, point: [x, 0, 0] }).x;
+  close(bar.length, at(micrometers * 1e-3) - at(0), 0.05, `${bar.text} in the plot`);
+  assert.ok(bar.length <= 0.2 * plotRect.height);
+  assert.ok(bar.x > plotRect.x && bar.y + bar.thickness < plotRect.y + plotRect.height);
+  // A text wider than its bar stays in the plot too.
+  const large = planFigureScaleBar({ micrometerLength: 1e-3, renderState, plotRect, crop: null, fontSizePx: 60, inPlot: { pagaKey: false, vectorKey: false } });
+  assert.ok(estimateTextWidth(large.text, 60) > large.length && large.textX - estimateTextWidth(large.text, 60) / 2 >= plotRect.x);
+  const besidePaga = planned({ pagaKey: true });
+  assert.ok(besidePaga.x + besidePaga.length < plotRect.x + plotRect.width && besidePaga.x > plotRect.x + plotRect.width / 2);
+  const between = planned({ pagaKey: true, vectorKey: true });
+  close(between.x + between.length / 2, plotRect.x + plotRect.width / 2, 1e-9, 'the middle');
+  assert.equal(planned({}, null), null);
 });
 
 test('axes only where they are rulers: a 1-D or 2-D view seen planar', () => {
@@ -273,7 +353,7 @@ test('axes only where they are rulers: a 1-D or 2-D view seen planar', () => {
     dimension: 3,
     cameraState: cameraState('orbit', [0, 0, 0]),
     normTransform: { center: [0, 0, 0], scale: 1 },
-  }), /figureViewHasAxes/);
+  }), { code: 'figure-axes-view' });
 
   // A single 3-D view's figure has no axis margins: its plot is only padded.
   const base = { width: 720, height: 450, plotAspect: 1.6, title: '', includeLegend: false, measureText: () => 0 };
@@ -292,7 +372,7 @@ test('an axis is a ruler: its ticks lie between its ends, where their values are
   for (const [index, value] of [-0.5, 0, 0.5, 1].entries()) {
     close(axis.fractions[index], (value + 0.93) / 2, 1e-12, `tick ${value}`);
   }
-  assert.throws(() => axisTicksAtStep(1, 1, 0.1), /max above min/);
+  assert.throws(() => axisTicksAtStep(1, 1, 0.1), { code: 'figure-axis-bounds' });
 });
 
 /** The tick labels an SVG axis group writes along one axis, with their positions. */
@@ -345,27 +425,82 @@ test('the tick labels of a narrow axis never overlap at the figure\'s font', () 
   }
 });
 
-test('the orientation badge takes the same share of the plot as of the on-screen view', () => {
+test('the orientation badge is written at the figure\'s text size, smaller only in a small panel, and grows with an enlarged plot', () => {
   const viewMatrix = Float32Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -3, 1]);
   const camera = cameraState('orbit', [0, 0, 0]);
-  // One 720 × 1000 pane drawn at full size, and at a fifth of it in a grid panel.
   const badge = (plotRect, plotScale) => {
     const svg = renderSvgOrientationIndicator({ plotRect, plotScale, viewMatrix, cameraState: camera, fontSize: 12 });
     const [, tx, ty, scale] = svg.match(/transform="translate\(([^ ]+) ([^)]+)\) scale\(([^)]+)\)"/).map(Number);
-    const [, x, y, width] = svg.match(/<rect x="([^"]+)" y="([^"]+)" width="([^"]+)"/).map(Number);
-    return { left: tx + x * scale, top: ty + y * scale, size: width * scale };
+    const [, x, y, width, height] = svg.match(/<rect x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"/).map(Number);
+    return { left: tx + x * scale, top: ty + y * scale, width: width * scale, height: height * scale, text: 12 * scale };
   };
-  const full = badge({ x: 0, y: 0, width: 720, height: 1000 }, 1);
+  // A wide pane onto the default five-inch plot: the text is the figure's, not a third of it.
+  assert.equal(badge({ x: 0, y: 0, width: 480, height: 480 }, 1 / 3).text, 12);
+  // A small grid panel of the same pane gives it a quarter of its shorter side.
   const panel = { x: 300, y: 50, width: 144, height: 200 };
-  const small = badge(panel, 0.2);
-  close(small.size / panel.width, full.size / 720, 1e-12, 'share of the plot\'s width');
-  close(small.size, full.size * 0.2, 1e-12, 'scaled by plot px over viewport px');
-  // Inside the panel's plot, at the same place relative to it.
-  assert.ok(small.left >= panel.x && small.left + small.size <= panel.x + panel.width);
-  assert.ok(small.top >= panel.y && small.top + small.size <= panel.y + panel.height);
-  close((small.left - panel.x) / panel.width, full.left / 720, 1e-12, 'same place');
+  const small = badge(panel, 0.1);
+  close(small.height, 144 / 4, 1e-12, 'a quarter of the shorter side');
+  assert.ok(small.left >= panel.x && small.left + small.width <= panel.x + panel.width);
+  assert.ok(small.top >= panel.y && small.top + small.height <= panel.y + panel.height);
+  // A plot twice as large as its pane draws it twice as large.
+  assert.equal(badge({ x: 0, y: 0, width: 1440, height: 2000 }, 2).text, 24);
   assert.throws(
     () => renderSvgOrientationIndicator({ plotRect: panel, viewMatrix, cameraState: camera }),
-    /plotScale/
+    { code: 'orientation-plot-scale' }
   );
+});
+
+test('the orientation badge names the embedding it shows above its angles, keeps X, Y and Z, and widens for a long name', () => {
+  const viewMatrix = Float32Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -3, 1]);
+  const camera = cameraState('orbit', [0, 0, 0]);
+  const plotRect = { x: 0, y: 0, width: 720, height: 1000 };
+  const texts = svg => [...svg.matchAll(/<text [^>]*>([^<]*)<\/text>/g)].map(match => match[1]);
+  const box = svg => svg.match(/<rect x="([^"]+)" y="[^"]+" width="([^"]+)" height="([^"]+)"/).slice(1).map(Number);
+  const unnamed = renderSvgOrientationIndicator({ plotRect, plotScale: 1, viewMatrix, cameraState: camera, fontSize: 12 });
+  const named = renderSvgOrientationIndicator({ plotRect, plotScale: 1, viewMatrix, cameraState: camera, fontSize: 12, embeddingName: 'UMAP' });
+  // The triad's axes are the embedding's own X, Y and Z; the name is the text block's first line.
+  assert.deepEqual(texts(named).filter(text => ['X', 'Y', 'Z'].includes(text)).sort(), ['X', 'Y', 'Z']);
+  assert.deepEqual(texts(named).slice(3), ['UMAP', 'az 0°', 'el 0°']);
+  // One line taller, as wide, and its triad as large as without the name.
+  const [, unnamedWidth, unnamedHeight] = box(unnamed);
+  const [, namedWidth, namedHeight] = box(named);
+  assert.equal(namedWidth, unnamedWidth);
+  assert.ok(namedHeight > unnamedHeight);
+  const radius = svg => {
+    const [, x1, y1, x2, y2] = svg.match(/<line x1="([^"]+)" y1="([^"]+)" x2="([^"]+)" y2="([^"]+)"/).map(Number);
+    return Math.hypot(x2 - x1, y2 - y1);
+  };
+  close(radius(named), radius(unnamed), 1e-9, 'the triad keeps its size');
+  // Whichever way an axis points, its letter lies inside the badge and clear of the text below.
+  for (const fontSize of [7, 12, 18, 22]) for (let turn = 0; turn < 360; turn += 15) {
+    const c = Math.cos(turn * Math.PI / 180), s = Math.sin(turn * Math.PI / 180);
+    const turned = {
+      plotRect, plotScale: 1, viewMatrix: Float32Array.from([c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, 0, 0, -3, 1]),
+      cameraState: camera, fontSize, embeddingName: 'UMAP',
+    };
+    const svg = renderSvgOrientationIndicator(turned);
+    // A PNG's badge is the SVG's: its axes end and its texts stand where the SVG's do.
+    const drawn = [];
+    drawCanvasOrientationIndicator({
+      ...turned,
+      ctx: new Proxy({ lineTo: (x, y) => drawn.push([x, y]), fillText: (text, x, y) => drawn.push([text, x, y]) }, { get: (own, key) => own[key] ?? (() => {}) }),
+    });
+    assert.deepEqual(drawn, [...svg.matchAll(/ x2="([^"]+)" y2="([^"]+)"|<text x="([^"]+)" y="([^"]+)"[^>]*>([^<]+)</g)]
+      .map(([, x2, y2, x, y, text]) => (text === undefined ? [Number(x2), Number(y2)] : [text, Number(x), Number(y)])));
+    const [, left, top, width] = svg.match(/<rect x="([^"]+)" y="([^"]+)" width="([^"]+)"/).map(Number);
+    const [, nameBaseline] = svg.match(/y="([^"]+)"[^>]*>UMAP</).map(Number);
+    for (const [, x, y, anchor, letter] of svg.matchAll(/<text x="([^"]+)" y="([^"]+)" text-anchor="([^"]+)"[^>]*>([XYZ])</g)) {
+      const letterWidth = fontSize * 0.72;
+      const from = Number(x) - letterWidth * { start: 0, middle: 0.5, end: 1 }[anchor];
+      const said = `${letter} at ${turn}°, ${fontSize} px`;
+      assert.ok(Number(y) - fontSize * 0.4 > top && Number(y) + fontSize * 0.4 < nameBaseline - fontSize * 0.75, said);
+      assert.ok(from > left && from + letterWidth < left + width, said);
+    }
+  }
+  // A name wider than the badge widens it, to the plot's right edge less its margin: nothing is cut.
+  const long = 'X_scvi_umap_harmony_integrated';
+  const wide = renderSvgOrientationIndicator({ plotRect, plotScale: 1, viewMatrix, cameraState: camera, fontSize: 12, embeddingName: long });
+  const [wideX, wideWidth] = box(wide);
+  assert.ok(wideWidth >= estimateTextWidth(long, 12), `${wideWidth} px holds the name`);
+  close(wideX + wideWidth, box(named)[0] + namedWidth, 1e-9, 'right-aligned as before');
 });

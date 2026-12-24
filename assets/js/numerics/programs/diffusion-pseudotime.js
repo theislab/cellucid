@@ -86,7 +86,7 @@ export const DIFFUSION_PSEUDOTIME = defineProgram({
     const S = rootShapeOf('diffusion-pseudotime', params, lengths);
     const { dcs } = params;
     if (!Number.isSafeInteger(dcs) || dcs < 1 || dcs > S.width) {
-      throw new RangeError(`Program 'diffusion-pseudotime': dcs is the components read, 1 to the map's ${S.width}, not ${String(dcs)}.`);
+      throw Object.assign(new RangeError(`Program 'diffusion-pseudotime': dcs is the components read, 1 to the map's ${S.width}, not ${String(dcs)}.`), { code: 'diffusion-pseudotime-dcs' });
     }
     return { ...S, dcs };
   },
@@ -153,9 +153,10 @@ export const DIFFUSION_PSEUDOTIME = defineProgram({
     const measured = yield ['distance', root];
     const farthest = measured[0];
     const reached = measured[1];
+    if (reached === 1) throw new KernelRefusal('root-alone', { cells: S.n });
     // A part of several cells none of the components read varies on would be at pseudotime 0 throughout: refused by a
     // code its method words (`../refusal.js`), as Palantir's cells refuse a part at one point of its space.
-    if (reached > 1 && farthest === 0) throw new KernelRefusal('root-part-at-one-point', { cells: reached, components: S.dcs });
+    if (farthest === 0) throw new KernelRefusal('root-part-at-one-point', { cells: reached, components: S.dcs });
     yield ['scale', farthest];
     return { summary: { cells: S.n, root, rule, column, candidates, reached, unreached: S.n - reached } };
   },
@@ -185,16 +186,6 @@ export const DIFFUSION_PSEUDOTIME = defineProgram({
         const planted = exampleDiffusion(rng, { n: 200, width: 6, groups: 2, apart: 30 });
         planted.label[3] = 1;
         planted.evals[5] = NaN;
-        return planted;
-      },
-    },
-    {
-      name: 'from a cell with no edge: it reaches no other cell',
-      params: { category: 0, cell: 0, width: 3, dcs: 2 },
-      inputs: rng => {
-        const planted = exampleDiffusion(rng, { n: 40, width: 3, groups: 2 });
-        planted.label[0] = -1;
-        planted.diffmap.fill(NaN, 0, 3);
         return planted;
       },
     },

@@ -10,8 +10,9 @@
  * | --- | --- |
  * | `uns`'s home (`misc`, `metadata(x)`) | `uns`: every entry but `cellucid` (`r-uns.js`) at the root; one the object's record (`uns['cellucid']['computed']`) lists as a modality's (`rna:uns/pca`) in that modality's `uns`; one it lists as a gene table (`varm`) in `varm` |
  * | `varm.loadings`' home (`feature.loadings`, `rotation`) | `varm['<key>']` the record lists with a reduction (`varm/PCs` with `obsm/X_pca`): every gene of the modality a row, 0 for a gene the method did not use (R keeps the rows of the genes it used) |
- * | `varm.table`'s home (`misc`, a `rowData` matrix column) | `varm['<key>']`, genes placed by name (a gene the table has no row of NaN); a frame when its columns are named as a table's |
+ * | `varm.table`'s home (`misc`, a `rowData` matrix column) | `varm['<key>']`, genes placed by name (a gene the table has no row of NaN); a frame of its columns when the record says it is a table (`tables`), and one the record does not list when they are named as a table's |
  * | a cell column `<key>_<modality>` | that modality's `obs['<key>']`, in an object of several modalities (`modalityColumns`) |
+ * | `<key>_<modality>_colors` of such a column | that modality's `uns['<key>_colors']`, where Scanpy run on the modality keeps them |
  * | a reduction the record lists as a modality's | that modality's `obsm` (`modalityReductions`) |
  *
  * An element's name in its home is `.computed_place`'s: a modality's cell
@@ -29,9 +30,11 @@
  * @module data/anndata/transcode/r-homes
  */
 
+import { elementOfKey, recordEntries } from '../cellucid-records.js';
+import { modalityKey } from '../element-slots.js';
 import { STRUCTURE_HOMES } from '../structure-homes.js';
-import { dimnamesOf, dimOf, vectorValues } from './r-values.js';
-import { readableUns, rUnsValue } from './r-uns.js';
+import { dimnamesOf, dimOf, vectorNumbers } from './r-values.js';
+import { readableUns, rUnsEntry } from './r-uns.js';
 import { portableElementName } from '../write/names.js';
 import { positionalColumnNames, reductionName } from './sce.js';
 import { allocateTypedArray } from '../../../utils/large-arrays.js';
@@ -40,26 +43,46 @@ import { StringIndex } from '../../../utils/string-index.js';
 /** scanpy's root cell of a pseudotime: an `uns` key whose whole number names a cell by its row. */
 const ROOT_CELL_KEY = 'iroot';
 
+/** The names a member of a record holds, as `plainValue` reads R's character vector: one alone is its text. */
+const namesIn = member => (Array.isArray(member) ? member : [member]).filter(name => typeof name === 'string');
+
 /**
  * Each element the object's record of computed results lists (its
  * `computed` entries' `keys`, `slot/key` or `<modality>:slot/key`), with the
- * result it is of.
+ * result it is of and whether it is a table (`tables`): one whose columns'
+ * names are kept whatever they say. The record is the list cellucid-r's
+ * apply keeps, or the JSON text of an AnnData's that a converter carried
+ * over.
  *
  * @param {unknown} record - `uns['cellucid']` as `plainValue` reads it
- * @returns {Array<{result: number, modality: string|null, slot: string, key: string}>}
+ * @returns {Array<{result: number, modality: string|null, slot: string, key: string, table: boolean}>}
  */
 export function recordedElements(record) {
   const computed = record !== null && typeof record === 'object' ? /** @type {any} */ (record).computed : null;
-  const results = Array.isArray(computed) ? computed : computed !== null && typeof computed === 'object' ? [computed] : [];
-  const out = [];
-  results.forEach((result, index) => {
-    const keys = result?.keys;
-    for (const name of typeof keys === 'string' ? [keys] : Array.isArray(keys) ? keys : []) {
-      const match = typeof name === 'string' ? /^(?:([^:/]+):)?([a-z]+)\/(.+)$/.exec(name) : null;
-      if (match !== null) out.push({ result: index, modality: match[1] ?? null, slot: match[2], key: match[3] });
-    }
+  const results = typeof computed === 'string' ? recordEntries(computed)
+    : Array.isArray(computed) ? computed : computed !== null && typeof computed === 'object' ? [computed] : [];
+  return results.flatMap((result, index) => {
+    const tables = new Set(namesIn(result?.tables));
+    return namesIn(result?.keys).flatMap(name => {
+      const element = elementOfKey(name);
+      return element === null ? [] : [{ result: index, ...element, table: tables.has(name) }];
+    });
   });
-  return out;
+}
+
+/**
+ * Whether the record says an `obsm` element is a table, by its modality
+ * (null: the dataset's) and its key. The default modality's elements and the
+ * dataset's own have one home, so either names the other.
+ *
+ * @param {ReturnType<typeof recordedElements>} elements
+ * @param {string|null} defaultModality
+ * @returns {(modality: string|null, key: string) => boolean}
+ */
+export function recordedTables(elements, defaultModality) {
+  const nameOf = (modality, key) => `${modality ?? defaultModality ?? ''}\u0000${key}`;
+  const tables = new Set(elements.filter(({ slot, table }) => slot === 'obsm' && table).map(({ modality, key }) => nameOf(modality, key)));
+  return (modality, key) => tables.has(nameOf(modality, key));
 }
 
 /** The homes of a structure in a `kind` object (`seurat`, `sce`, `se`): its home, then its other one. */
@@ -99,17 +122,18 @@ export function modalityReductions(elements, kind, defaultModality) {
 /**
  * A matrix of genes by columns as a `varm` entry over `features`, row-major:
  * its rows placed by their names (or in order, when it has none and one row
- * a gene), a gene it has no row of holding `fill`. Columns named as a
- * table's make a frame of them. Null for a matrix of no numbers or of other
- * genes.
+ * a gene), a gene it has no row of holding `fill`. Its columns keep their
+ * names, a frame, where the record says it is a table (`table`: batches are
+ * often `s1`, `s2`), else where they are named as a table's. Null for a
+ * matrix of no numbers or of other genes.
  */
-async function geneTable(name, node, features, fill, context) {
+async function geneTable(name, node, features, fill, context, { table = false } = {}) {
   const dim = dimOf(node);
   if (dim === null || dim.length !== 2 || (node.kind !== 'double' && node.kind !== 'integer')) return null;
   const [rows, columnNames] = dimnamesOf(node);
   const [nRows, width] = dim;
   if (rows === null && nRows !== features.length) return null;
-  const values = await vectorValues(node, context);
+  const values = await vectorNumbers(node, context);
   if (values === null) return null;
   const at = rows === null ? null : StringIndex.of(features);
   const out = allocateTypedArray(Float64Array, features.length * width, `varm['${name}']`).fill(fill);
@@ -118,7 +142,7 @@ async function geneTable(name, node, features, fill, context) {
     if (feature === undefined) continue;
     for (let c = 0; c < width; c++) out[feature * width + c] = values[c * nRows + r];
   }
-  return { name, rows: features.length, columns: width, values: out, ...(positionalColumnNames(columnNames) ? {} : { names: columnNames }) };
+  return { name, rows: features.length, columns: width, values: out, ...(columnNames === null || (!table && positionalColumnNames(columnNames)) ? {} : { names: columnNames }) };
 }
 
 /**
@@ -133,11 +157,12 @@ async function geneTable(name, node, features, fill, context) {
  * @param {Map<string, string[]>} object.features - Each modality's feature names
  * @param {(reduction: string) => Object|null} object.loadingsOf - A reduction's loadings (genes × components, rows named by gene), or null
  * @param {Map<string, Map<string, Object>>} object.tables - Each modality's gene tables in the object's own home of one (`rowData` matrix columns), by name
+ * @param {Map<string, Array<{name: string}>>} object.columns - Each modality's own cell columns (`modalityColumns`' `byModality`)
  * @param {{readRegion: import('./space.js').RegionReader}} context
  * @param {string[]} notes
  * @returns {Promise<{uns: Map<string|null, Record<string, unknown>>, varm: Map<string, Object[]>, cellRows: Map<string|null, Set<string>>}>}
  */
-export async function recordHomes({ kind, record, entries, defaultModality, features, loadingsOf, tables }, context, notes) {
+export async function recordHomes({ kind, record, entries, defaultModality, features, loadingsOf, tables, columns }, context, notes) {
   const elements = recordedElements(record);
   const home = unsHome(kind);
   const uns = new Map([[null, {}]]);
@@ -152,13 +177,14 @@ export async function recordHomes({ kind, record, entries, defaultModality, feat
   const byName = new Map(entries.filter(entry => entry.name !== null && entry.name !== 'cellucid').map(entry => [entry.name, entry.value]));
   const claimed = new Set();
   const usedTables = new Set();
+  const usedLoadings = new Set();
 
   for (const element of elements) {
     if (element.slot === 'uns') {
       const name = homeName(element.key, element.modality, defaultModality);
       if (!byName.has(name)) continue;
       claimed.add(name);
-      const value = readableUns(await rUnsValue(byName.get(name), context), `${home}$${name}`, notes);
+      const value = readableUns(await rUnsEntry(byName.get(name), context, `${home}$${name}`, notes), `${home}$${name}`, notes);
       if (value !== undefined) unsOf(element.modality)[element.key] = value;
       cellRows.get(element.modality).add(element.key);
       continue;
@@ -167,23 +193,27 @@ export async function recordHomes({ kind, record, entries, defaultModality, feat
     if (element.slot !== 'varm' || modality === null || !features.has(modality)) continue;
     if (varmOf(modality).some(entry => entry.name === element.key)) continue;
     let table = null;
-    // Loadings, of a reduction of the same result in the same modality.
-    for (const other of elements) {
-      if (table !== null || other.result !== element.result || other.slot !== 'obsm' || (other.modality ?? defaultModality) !== modality) continue;
-      const loadings = loadingsOf(homeName(reductionName(other.key, kind), other.modality, defaultModality));
-      if (loadings !== null) table = await geneTable(element.key, loadings, features.get(modality), 0, context);
-    }
-    // A table, in its home.
-    for (const tableHome of table === null ? homesOf('varm.table', kind) : []) {
+    // A table, in its home under its own name.
+    for (const tableHome of element.table ? homesOf('varm.table', kind) : []) {
       const name = homeName(element.key, element.modality, defaultModality);
       if (tableHome === home && byName.has(name)) {
-        table = await geneTable(element.key, byName.get(name), features.get(modality), NaN, context);
+        table = await geneTable(element.key, byName.get(name), features.get(modality), NaN, context, { table: true });
         if (table !== null) claimed.add(name);
       } else if (tableHome !== home && tables.get(modality)?.has(element.key)) {
-        table = await geneTable(element.key, tables.get(modality).get(element.key), features.get(modality), NaN, context);
+        table = await geneTable(element.key, tables.get(modality).get(element.key), features.get(modality), NaN, context, { table: true });
         if (table !== null) usedTables.add(`${modality}\u0000${element.key}`);
       }
       if (table !== null) break;
+    }
+    // Loadings, of a reduction of the same result in the same modality: one element's, the first the result lists.
+    for (const other of element.table ? [] : elements) {
+      if (other.result !== element.result || other.slot !== 'obsm' || (other.modality ?? defaultModality) !== modality) continue;
+      const reduction = homeName(reductionName(other.key, kind), other.modality, defaultModality);
+      const loadings = usedLoadings.has(reduction) ? null : loadingsOf(reduction);
+      if (loadings !== null) table = await geneTable(element.key, loadings, features.get(modality), 0, context);
+      if (table === null) continue;
+      usedLoadings.add(reduction);
+      break;
     }
     if (table !== null) varmOf(modality).push(table);
   }
@@ -196,11 +226,13 @@ export async function recordHomes({ kind, record, entries, defaultModality, feat
       else varmOf(modality).push(table);
     }
   }
-  // Every other entry is the dataset's own `uns`, as zellkonverter carries an AnnData's there.
+  // Every other entry is the dataset's own `uns`, as zellkonverter carries an AnnData's there, but the colors of a modality's column.
+  const colors = new Map([...columns].flatMap(([modality, held]) => held.map(({ name }) => [`${name}_${modality}_colors`, { modality, key: `${name}_colors` }])));
   for (const [name, node] of byName) {
     if (claimed.has(name)) continue;
-    const value = readableUns(await rUnsValue(node, context), `${home}$${name}`, notes);
-    if (value !== undefined) uns.get(null)[name] = value;
+    const { modality, key } = colors.get(name) ?? { modality: null, key: name };
+    const value = readableUns(await rUnsEntry(node, context, `${home}$${name}`, notes), `${home}$${name}`, notes);
+    if (value !== undefined) unsOf(modality)[key] = value;
   }
   // Each name a folder of the store: one it cannot hold is written under its portable form, and said.
   for (const [modality, members] of uns) {
@@ -255,4 +287,29 @@ export function modalityColumns(columns, modalities, objectLevel = () => false) 
     byModality.get(modality).push({ ...column, name: column.name.slice(0, -(modality.length + 1)) });
   }
   return { own, byModality };
+}
+
+/**
+ * An object's record (`uns['cellucid']`) with each cell column it names called
+ * as the model shows it: a modality's `<key>_<modality>` (`modalityColumns`) is
+ * `<modality>:<key>`. The launch defaults' `obsKeys`, a list though R held one
+ * value, and the `field` of each `totalCounts` record name columns.
+ * cellucid-r's `.recorded_for` writes the same names.
+ *
+ * @param {any} record - As `annDataCellucidRecord` gives it
+ * @param {Map<string, Array<{name: string}>>} byModality
+ * @returns {any}
+ */
+export function recordAsShown(record, byModality) {
+  const shown = new Map([...byModality].flatMap(([modality, columns]) => columns.map(({ name }) => [`${name}_${modality}`, modalityKey(modality, name)])));
+  const called = name => shown.get(name) ?? name;
+  const total = entry => (typeof entry?.field === 'string' ? { ...entry, field: called(entry.field) } : entry);
+  const { defaults, totalCounts } = record ?? {};
+  const out = { ...record };
+  if (defaults?.obsKeys !== undefined) out.defaults = { ...defaults, obsKeys: [defaults.obsKeys].flat().map(called) };
+  if (totalCounts !== null && typeof totalCounts === 'object') {
+    out.totalCounts = Object.hasOwn(totalCounts, 'field') ? total(totalCounts)
+      : Object.fromEntries(Object.entries(totalCounts).map(([modality, entry]) => [modality, total(entry)]));
+  }
+  return out;
 }

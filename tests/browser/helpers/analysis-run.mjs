@@ -27,16 +27,17 @@ const PANEL_ID = /^analysis-panel-(.+)$/;
  *
  * @param {import('@playwright/test').Locator} panel - `#analysis-panel-<analysis>`
  * @param {string} runName - The Run button's accessible name ("Run composition")
- * @param {{timeout?: number}} [bound] - How long the run may take, where it is longer than the suite's bound
+ * @param {{timeout?: number, press?: () => Promise<void>}} [how] - `timeout`: how long the run may take, where it is
+ *   longer than the suite's bound; `press`: what starts the run in place of the Run button (a button of the result's (i))
  */
-export async function runForItsResult(panel, runName, bound = {}) {
+export async function runForItsResult(panel, runName, { press = null, ...bound } = {}) {
   const page = panel.page();
   const analysis = (await panel.getAttribute('id'))?.match(PANEL_ID)?.[1] ?? null;
   if (analysis === null) throw new Error('runForItsResult: the panel is an `#analysis-panel-<analysis>` element');
   const button = panel.getByRole('button', { name: runName });
   await expect(button).toBeEnabled();
   const before = await page.evaluateHandle(id => window._comparisonModule.getUI(id)._resultInputs ?? null, analysis);
-  await button.click();
+  await (press === null ? button.click() : press());
   await expect.poll(() => page.evaluate(([id, earlier]) => {
     const inputs = window._comparisonModule.getUI(id)._resultInputs ?? null;
     return inputs !== null && inputs !== earlier;

@@ -62,9 +62,9 @@ export function parseDatatype(cursor) {
   const classId = classAndVersion & 0x0f;
   const bits = cursor.u8() | (cursor.u8() << 8) | (cursor.u8() << 16);
   const size = cursor.u32();
-  if (version < 1 || version > 5) throw cursor.error(`datatype message version ${version} is unknown`);
+  if (version < 1 || version > 5) throw cursor.error('hdf5-version-unknown', `datatype message version ${version} is unknown`);
   const className = DATATYPE_CLASSES[classId];
-  if (className === undefined) throw cursor.error(`datatype class ${classId} is unknown`);
+  if (className === undefined) throw cursor.error('hdf5-datatype-class', `datatype class ${classId} is unknown`);
   const type = { class: className, size, version };
 
   switch (className) {
@@ -120,7 +120,7 @@ export function parseDatatype(cursor) {
           const rank = cursor.u8();
           cursor.skip(3 + 4 + 4);
           const dims = [cursor.u32(), cursor.u32(), cursor.u32(), cursor.u32()];
-          if (rank > 4) throw cursor.error(`compound member '${name}' has ${rank} array dimensions; at most 4 are allowed`);
+          if (rank > 4) throw cursor.error('hdf5-compound-member-dimensions', `compound member '${name}' has ${rank} array dimensions; at most 4 are allowed`);
           shape = dims.slice(0, rank);
         }
         let memberType = parseDatatype(cursor);
@@ -131,7 +131,7 @@ export function parseDatatype(cursor) {
         }
         const width = memberType.size * shape.reduce((a, b) => a * b, 1);
         if (offset + width > size) {
-          throw cursor.error(`compound member '${name}' (${formatCountOf(width, 'byte')} at ${offset}) does not fit the ${size}-byte element`);
+          throw cursor.error('hdf5-compound-member-fit', `compound member '${name}' (${formatCountOf(width, 'byte')} at ${offset}) does not fit the ${size}-byte element`);
         }
         type.members.push({ name, offset, type: memberType, shape });
       }
@@ -156,7 +156,7 @@ export function parseDatatype(cursor) {
     case 'variable-length': {
       const kind = bits & 0x0f;
       type.variable = kind === 1 ? 'string' : 'sequence';
-      if (kind > 1) throw cursor.error(`variable-length type ${kind} is unknown`);
+      if (kind > 1) throw cursor.error('hdf5-variable-length-type', `variable-length type ${kind} is unknown`);
       type.padding = (bits >> 4) & 0x0f;
       type.encoding = ((bits >> 8) & 0x0f) === 1 ? 'utf-8' : 'ascii';
       type.base = parseDatatype(cursor);

@@ -4,7 +4,7 @@
  * exact value, one per bound.
  *
  * A typed bound is applied exactly as typed (`parseBound`: a decimal point
- * or comma, in the data range). A slider moves in `SLIDER_STEPS` steps, in
+ * or comma, thousands apart by commas, in the data range). A slider moves in `SLIDER_STEPS` steps, in
  * value units on a linear color scale and in log units on a log one (zeros
  * and negatives at its first step), and the bound it sets is the shortest
  * decimal that tells its step from the next (`createRangeScale`), so what the
@@ -89,16 +89,16 @@ export function createRangeScale({ min, max, positiveMin = null, log = false }) 
 }
 
 /**
- * A bound typed in a number box, exactly as typed (a decimal point or comma,
- * `parseDecimalText`), clamped to the data range; null when the text is not a
- * number.
+ * A bound typed in a number box, exactly as typed (`parseDecimalText`: the
+ * data's range tells a thousands separator from a decimal comma), clamped to
+ * that range; null when the text is not a number.
  *
  * @param {string} text
  * @param {{min: number, max: number}} range
  * @returns {number|null}
  */
 export function parseBound(text, { min, max }) {
-  const value = parseDecimalText(text);
+  const value = parseDecimalText(text, { reaches: Math.max(-min, max) });
   if (!Number.isFinite(value)) return null;
   return Math.min(max, Math.max(min, value));
 }
@@ -112,7 +112,8 @@ const BOUND_TEXT_CHARS = 7;
  * How a number box writes a bound: its shortest round-trip decimal when that
  * fits the box (`BOUND_TEXT_CHARS`; a slider's bound is short by
  * construction), else as many significant figures as fit ("5.65685" of
- * 5.656854249492381, "1.23e-7", "1.23e11"; `formatSignificant`), so the box never cuts its number. The box's
+ * 5.656854249492381, "1.23e-7", "1.23e11"; `formatSignificant`), so the box never cuts its number. Its thousands
+ * are not set apart by a comma, which a box may read as a decimal comma (`parseBound`). The box's
  * title holds the exact value; a bound typed in the box is applied as typed.
  *
  * @param {number} value
@@ -123,8 +124,8 @@ export function boundText(value) {
   if (exact.length <= BOUND_TEXT_CHARS) return exact;
   // The figures of the filter list's bound (`formatBound`), as many as fit.
   for (let figures = BOUND_FIGURES; figures > 1; figures--) {
-    const text = formatSignificant(value, figures);
+    const text = formatSignificant(value, figures, { grouped: false });
     if (text.length <= BOUND_TEXT_CHARS) return text;
   }
-  return formatSignificant(value, 1);
+  return formatSignificant(value, 1, { grouped: false });
 }

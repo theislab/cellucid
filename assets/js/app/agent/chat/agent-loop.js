@@ -31,6 +31,10 @@
  *   every call made.
  * - **A conversation too long** for the model is summarised (`context.js`)
  *   and the call made again.
+ * - **Reasoning refused.** A model's reasoning is bound to the account and
+ *   the conversation it was made in; when its provider refuses it (the
+ *   person's key is another account's now), the call is made again without
+ *   the reasoning so far, and the chat goes on.
  * - Calls run one after the other, in the order the model made them: two
  *   changes never race, and each result is the state after it.
  * - **Figures.** A picture a tool returns is numbered by the conversation
@@ -38,9 +42,17 @@
  *   and the model is told its id after the result's content, so its reply
  *   can show it (`![…](figure:f3)`); the result's own content is what any
  *   agent receives.
+ * - **A tool found by words** (`bridge/find-tools.js`): the model's list holds
+ *   the everyday tools; `cellucid_find_tools` is answered here, from every
+ *   tool there is, and `cellucid_call` is read as the call of the tool it
+ *   names as it comes, so what follows (its card, its step, its figure, the
+ *   switch, a question to the person) is that tool's own.
  * - **A question with choices** (`ask.js`, the chat's own tool): the call
  *   is answered at once and the turn ends after that reply's calls; the
  *   person's answer is their next message.
+ * - **A declined reply** (the provider's safety check stopped it) ends the
+ *   turn: none of its calls is run, and the turn is left out of what is sent
+ *   next (`conversation.js`).
  * - **Never silence.** A turn always ends with words for the person: the
  *   reply, a question with choices, or a note (stopped, an error, a
  *   refusal, the longest answer reached, the budget spent, or a reply with
@@ -49,22 +61,19 @@
  * @module app/agent/chat/agent-loop
  */
 
-import { appendMessage, modelMessages, summarize, usageOf } from './conversation.js';
+import { addTokens, appendMessage, firstLineOf, keepEpoch, modelMessages, newEpoch, summarize, usageOf } from './conversation.js';
 import { formatCount } from '../../../utils/format-units.js';
 import { SUMMARY_SYSTEM, nextPromptTokens, overflows, summaryInputOf } from './context.js';
 import { runToolCall } from '../bridge/tool-call.js';
 import { ASKED_TEXT, ASK_TOOL, askOf } from './ask.js';
+import { CALL_TOOL, FIND_TOOL, callMade, foundAnswer } from '../bridge/find-tools.js';
+import { toolErrorOf } from '../bridge/mcp-content.js';
+import { toolTitle } from './tools.js';
 import { earlierResultContent } from '../bridge/data-guard.js';
 import { dataScopeNow } from '../data-scope.js';
 import { ProviderError, isRetryable } from '../providers/contract.js';
 import { awaitWithSignal, isCancellation, throwIfAborted } from '../../../utils/abort.js';
 import { backoffDelayMs } from '../../../utils/backoff.js';
-
-/** What a turn was asked: the person's message's first line, its white space folded. */
-function turnLabelOf(text) {
-  const line = String(text ?? '').split('\n').map(part => part.trim()).find(part => part.length > 0) ?? '';
-  return line.length === 0 ? null : line.replace(/\s+/gu, ' ');
-}
 
 /** First wait before a call is tried again; each failure doubles it. */
 const RETRY_FIRST_MS = 1_000;
@@ -97,24 +106,29 @@ function waitFor(ms, signal, win) {
 /** The chat's budget is spent: no more calls this turn. */
 class BudgetSpent extends Error {}
 
-/** No tokens yet. */
-function noUsage() {
-  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, calls: 0 };
+/** No tokens yet, of calls to the turn's model. */
+function noUsage(provider, model) {
+  return { provider: provider.id, model: model?.id ?? null, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, calls: 0 };
+}
+
+/** Count one more call in `spent`, with the tokens it reported (none for one that said nothing). */
+function countCall(spent, usage) {
+  addTokens(spent, usage);
+  if (usage?.cacheWriteLong) spent.cacheWriteLong = (spent.cacheWriteLong ?? 0) + usage.cacheWriteLong;
+  spent.calls += 1;
 }
 
 /**
- * Call the model, trying again what may go through later. `onEvent` hears
- * each event; `onFailed` that an attempt failed (its events are void; its
- * tokens are the caller's to count); `beforeRetry` is asked before another
- * try (it throws to give up: the chat's budget).
+ * What `ask` answers, asked of a provider again while it may go through
+ * later. `onFailed` hears that an attempt failed; `beforeRetry` is asked
+ * before another try (it throws to give up: the chat's budget).
  */
-async function callModel({ provider, request, signal, setStatus, win, random, onFailed, onEvent, beforeRetry }) {
+async function askProvider(ask, { signal, setStatus, win, random, onFailed, beforeRetry }) {
   let unreadable = 0;
   for (let attempt = 0; ; attempt++) {
     throwIfAborted(signal);
     try {
-      for await (const event of provider.stream({ ...request, signal })) onEvent(event);
-      return;
+      return await ask();
     } catch (error) {
       if (isCancellation(error) || signal?.aborted) {
         throwIfAborted(signal);
@@ -136,6 +150,17 @@ async function callModel({ provider, request, signal, setStatus, win, random, on
   }
 }
 
+/**
+ * Call the model, trying again what may go through later. `onEvent` hears
+ * each event; the events of an attempt that failed are void, and its tokens
+ * the caller's to count.
+ */
+async function callModel({ provider, request, onEvent, ...asking }) {
+  await askProvider(async () => {
+    for await (const event of provider.stream({ ...request, signal: asking.signal })) onEvent(event);
+  }, asking);
+}
+
 /** Ever smaller shares of each tool result the summarizer is sent, until the text fits. */
 const SUMMARY_SHARE_FLOOR = 2 ** -20;
 
@@ -143,17 +168,17 @@ const SUMMARY_SHARE_FLOOR = 2 ** -20;
  * Summarize the conversation before `before` with the turn's model. Each
  * call's tokens (the failed tries' too) are added to `spent`.
  */
-async function writeSummary({ conversation, before, provider, key, model, signal, setStatus, win, random, spent, beforeRetry }) {
+async function writeSummary({ conversation, before, contentOf, provider, key, model, signal, setStatus, win, random, spent, beforeRetry }) {
   setStatus({ phase: 'summarizing' });
   for (let share = 1; ; share /= 2) {
     let text = '';
+    let declined = false;
     /** The tokens the call in progress reported (a later report replaces an earlier one). */
     let attempt = null;
     /** Count the call in progress; a try refused before any answer (nothing reported) cost nothing. */
     const count = (answered = false) => {
       if (attempt === null && !answered) return;
-      for (const field of ['input', 'output', 'cacheRead', 'cacheWrite']) spent[field] += attempt?.[field] ?? 0;
-      spent.calls += 1;
+      countCall(spent, attempt);
       attempt = null;
     };
     try {
@@ -161,7 +186,9 @@ async function writeSummary({ conversation, before, provider, key, model, signal
         provider,
         request: {
           key, model: model.id, system: SUMMARY_SYSTEM, tools: [], outputTokens: model.outputTokens,
-          messages: [{ role: 'user', text: `${summaryInputOf(conversation, before, share)}\n\nWrite the summary now.` }],
+          messages: [{ role: 'user', text: `${summaryInputOf(conversation, before, { share, contentOf })}\n\nWrite the summary now.` }],
+          // Nothing is sent after this prompt.
+          cacheLength: null,
         },
         signal, setStatus, win, random, beforeRetry,
         onFailed: () => {
@@ -171,6 +198,7 @@ async function writeSummary({ conversation, before, provider, key, model, signal
         onEvent: event => {
           if (event.type === 'text') text += event.text;
           else if (event.type === 'usage') attempt = event;
+          else if (event.type === 'stop') declined = event.reason === 'refusal';
         },
       });
     } catch (error) {
@@ -179,18 +207,32 @@ async function writeSummary({ conversation, before, provider, key, model, signal
       throw error;
     }
     count(true);
+    // What a declined summary holds is its beginning: taken for the whole, the rest of the conversation would be lost without a word.
+    if (declined) {
+      throw new ProviderError('request', `${provider.agent}'s safety check stopped the summary this long conversation needs. Try again, choose another model, or start a new chat.`);
+    }
     if (text.trim() === '') throw new ProviderError('request', `${provider.label} wrote no summary of the conversation.`);
     summarize(conversation, text.trim(), before);
     return;
   }
 }
 
-function stoppedResult(call, toolIndex) {
+/**
+ * What the person is told of a reply the provider's safety check declined, in
+ * Cellucid's words: the provider's own explanation may be absent, or be meant
+ * for whoever wrote the app.
+ */
+const declinedText = agent => `${agent}'s safety check stopped this answer; it sometimes stops a harmless question. Try again, put it in other words, or choose another model.`;
+
+/** The answer to a call that was not begun, and why. */
+function notRunResult(call, toolIndex, why) {
   return {
-    id: call.id, name: call.name, title: call.name === ASK_TOOL.name ? ASK_TOOL.title : toolIndex.get(call.name)?.title ?? call.name,
-    content: [{ type: 'text', text: 'Not run: the person stopped this turn.' }], isError: true, step: null,
+    id: call.id, name: call.name, title: toolTitle(call.name, toolIndex.get(call.name)),
+    content: [{ type: 'text', text: `Not run: ${why}.` }], isError: true, step: null,
   };
 }
+
+/** @typedef {{id: string, contextTokens: number|null, outputTokens: number|null, effort?: string|null}} TurnModel */
 
 /**
  * Run one turn: the person's message (with `turn`) is in the conversation.
@@ -199,12 +241,12 @@ function stoppedResult(call, toolIndex) {
  *   conversation: object,
  *   provider: object,
  *   key: string|null,
- *   model: {id: string, contextTokens: number|null, outputTokens: number|null},
- *   effort?: string|null,
+ *   model: TurnModel|(() => Promise<TurnModel>),
  *   cacheLength?: string,
  *   budget?: number|null,
  *   system: string,
- *   tools: object[],
+ *   tools: ReadonlyArray<object>,
+ *   everyTool?: ReadonlyArray<object>,
  *   toolIndex: Map<string, object>,
  *   actions: {dispatch: Function},
  *   turn: string,
@@ -214,29 +256,33 @@ function stoppedResult(call, toolIndex) {
  *   win?: object|null,
  *   random?: () => number,
  *   scopeOf?: () => {summariesOnly: boolean},
+ *   interrupted?: () => boolean,
  *   figures?: {before: () => Record<string, string>|null,
  *     take: (call: {definition: object|null, args: object, result: object, before: Record<string, string>|null}) => Promise<{id: string, note: string}|null>}|null,
- * }} options - `lastUsage`: the prompt the conversation's last call reported, after how many
- *   model messages (the context estimate's starting point; null before the first call); `figures`:
+ * }} options - `model`: what is called (its `effort` null for its own), or what finds it, asked again as a call is; `tools`: what the model is given; `everyTool`: what its search finds in (`chat/tools.js`); `lastUsage`: the prompt the conversation's last call reported, after how many
+ *   model messages (the context estimate's starting point; null before the first call); `interrupted`:
+ *   whether the person has said something more since the turn began: it ends once the call under way is done,
+ *   the calls after it answered as not run, so the person's words are the next thing the model reads; `figures`:
  *   the state shown as a call begins (`before`) and the numbering of a picture it returned (`take`)
- * @returns {Promise<{ended: 'end'|'asked'|'stopped'|'error'|'refusal'|'max-tokens'|'empty'|'budget', error?: Error,
+ * @returns {Promise<{ended: 'end'|'asked'|'interrupted'|'stopped'|'error'|'refusal'|'max-tokens'|'empty'|'budget', error?: Error,
  *   usage: {input: number, output: number, cacheRead: number, cacheWrite: number, calls: number},
  *   lastUsage: {input: number, count: number}|null}>} `usage`: every call of the turn (`usageOf`)
  */
 export async function runAgentTurn({
-  conversation, provider, key, model, effort = null, cacheLength = '5m', budget = null, system, tools, toolIndex, actions, turn, signal, onChange,
-  lastUsage = null, win = globalThis.window ?? null, random = Math.random, scopeOf = dataScopeNow, figures = null,
+  conversation, provider, key, model: modelOrFinder, cacheLength = '5m', budget = null, system, tools, everyTool = tools, toolIndex, actions, turn, signal, onChange,
+  lastUsage = null, win = globalThis.window ?? null, random = Math.random, scopeOf = dataScopeNow, interrupted = () => false, figures = null,
 }) {
   const userIndex = conversation.messages.findLastIndex(message => message.role === 'user' && message.turn === turn);
   if (userIndex === -1) throw new RangeError('A turn begins with the person\'s message in the conversation');
   const agent = provider.agent;
+  let model = typeof modelOrFinder === 'function' ? null : modelOrFinder;
   let known = lastUsage;
   /** The reply being streamed, until it is added. */
   let current = null;
   /** The tokens the call in progress reported (a later report replaces an earlier one). */
   let attempt = null;
   /** Calls of this turn not on a message yet (failed or stopped tries, the summarizer's): the next message or note carries them. */
-  let unrecorded = noUsage();
+  let unrecorded = noUsage(provider, model);
   /** The calls of the reply added last, until their results are: {calls, results}. */
   let unanswered = null;
   let lastStatus = null;
@@ -249,7 +295,7 @@ export async function runAgentTurn({
   const add = message => {
     if ((message.role === 'assistant' || message.role === 'note') && unrecorded.calls > 0) {
       message.otherCalls = unrecorded;
-      unrecorded = noUsage();
+      unrecorded = noUsage(provider, model);
     }
     appendMessage(conversation, message);
     onChange({ kind: 'message', message });
@@ -260,10 +306,11 @@ export async function runAgentTurn({
    */
   const countAttempt = () => {
     if (attempt === null) return;
-    for (const field of ['input', 'output', 'cacheRead', 'cacheWrite']) unrecorded[field] += attempt?.[field] ?? 0;
-    unrecorded.calls += 1;
+    countCall(unrecorded, attempt);
     attempt = null;
   };
+  /** What an earlier result is sent as now: under the dataset's switch, without what it held of cells. */
+  const contentNow = () => (scopeOf().summariesOnly ? result => earlierResultContent(toolIndex.get(result.name) ?? null, result) : null);
   /** The tokens of this chat so far, the calls not on a message yet included. */
   const spentNow = () => {
     const recorded = usageOf(conversation);
@@ -271,7 +318,7 @@ export async function runAgentTurn({
   };
   /** The prompt the next call would send (the context estimate's, `nextPromptTokens`). */
   const nextPrompt = () => nextPromptTokens({
-    conversation, lastInput: known?.input ?? null, lastCount: known?.count ?? 0, system, tools,
+    conversation, lastInput: known?.input ?? null, lastCount: known?.count ?? 0, system, tools, contentOf: contentNow(),
   });
   /**
    * Whether the next call would pass the chat's budget: it is not made. The
@@ -287,7 +334,7 @@ export async function runAgentTurn({
   const ended = (how, extra = {}) => ({ ended: how, ...extra, usage: usageOf(conversation, turn), lastUsage: known });
 
   async function summarizeBefore(before) {
-    await writeSummary({ conversation, before, provider, key, model, signal, setStatus, win, random, spent: unrecorded, beforeRetry });
+    await writeSummary({ conversation, before, contentOf: contentNow(), provider, key, model, signal, setStatus, win, random, spent: unrecorded, beforeRetry });
     known = null;
     add({
       role: 'note', turn, kind: 'summary',
@@ -300,15 +347,19 @@ export async function runAgentTurn({
     const next = spent >= budget ? '' : `, and its next call would read about ${formatCount(nextPrompt())} more`;
     add({
       role: 'note', turn, kind: 'limit',
-      text: `This chat used ${formatCount(spent)} tokens, its budget is ${formatCount(budget)}${next}; raise it in the chat settings to go on.`,
+      text: `This chat used ${formatCount(spent)} tokens, its spending limit is ${formatCount(budget)}${next}; raise it in the chat settings to go on.`,
     });
     return ended('budget');
   }
 
   try {
+    if (typeof modelOrFinder === 'function') {
+      model = await askProvider(() => awaitWithSignal(modelOrFinder(), signal), { signal, setStatus, win, random, onFailed: () => {}, beforeRetry });
+      unrecorded = noUsage(provider, model);
+    }
     // A conversation that would not fit is summarised before the person's message.
     if (userIndex > (conversation.summary?.before ?? 0) && overflows({
-      conversation, window: model.contextTokens, lastInput: known?.input ?? null, lastCount: known?.count ?? 0, system, tools,
+      conversation, window: model.contextTokens, lastInput: known?.input ?? null, lastCount: known?.count ?? 0, system, tools, contentOf: contentNow(),
     })) {
       await summarizeBefore(userIndex);
     }
@@ -319,20 +370,20 @@ export async function runAgentTurn({
       setStatus({ phase: 'thinking' });
       current = {
         role: 'assistant', turn, provider: provider.id, agent, model: model.id, parts: [], at: Date.now(),
-        epoch: conversation.epoch, stop: null,
+        epoch: null, stop: null,
       };
       const message = current;
       let sentCount = 0;
-      for (let summarised = false; ;) {
+      for (let summarised = false, forgot = false; ;) {
         try {
-          // Under the dataset's switch, what earlier results held of cells is not sent again.
-          const messages = modelMessages(conversation, {
-            contentOf: scopeOf().summariesOnly ? result => earlierResultContent(toolIndex.get(result.name) ?? null, result) : null,
-          });
+          const contentOf = contentNow();
+          keepEpoch(conversation, contentOf);
+          message.epoch = conversation.epoch;
+          const messages = modelMessages(conversation, { contentOf });
           sentCount = messages.length;
           await callModel({
             provider,
-            request: { key, model: model.id, system, messages, tools, outputTokens: model.outputTokens, effort, cacheLength },
+            request: { key, model: model.id, system, messages, tools, outputTokens: model.outputTokens, effort: model.effort ?? null, cacheLength },
             signal, setStatus, win, random, beforeRetry,
             onFailed: () => {
               message.parts = [];
@@ -356,9 +407,12 @@ export async function runAgentTurn({
                   else message.parts.push({ type: 'progress', text: event.text });
                   onChange({ kind: 'text', message });
                   break;
-                case 'tool-call':
-                  message.parts.push({ type: 'tool-call', id: event.id, name: event.name, args: event.args });
+                case 'tool-call': {
+                  // What is wrong with a call that names no tool is said when it is answered: the message keeps the call alone.
+                  const { problem: _problem, ...made } = callMade(event.name, event.args);
+                  message.parts.push({ type: 'tool-call', id: event.id, ...made });
                   break;
+                }
                 case 'opaque':
                   message.parts.push({ type: 'opaque', provider: provider.id, value: event.value });
                   break;
@@ -367,7 +421,6 @@ export async function runAgentTurn({
                   break;
                 case 'stop':
                   message.stop = event.reason;
-                  if (event.detail) message.detail = event.detail;
                   break;
                 default:
               }
@@ -375,6 +428,11 @@ export async function runAgentTurn({
           });
           break;
         } catch (error) {
+          if (error instanceof ProviderError && error.kind === 'reasoning' && !forgot) {
+            forgot = true;
+            newEpoch(conversation);
+            continue;
+          }
           if (!(error instanceof ProviderError) || error.kind !== 'too-long' || summarised) throw error;
           // Too long: summarize what came before this turn (or, inside a turn
           // that alone grew too long, everything so far) and call again.
@@ -384,7 +442,6 @@ export async function runAgentTurn({
           const before = userIndex > from ? userIndex : conversation.messages.length;
           if (before <= from) throw error;
           await summarizeBefore(before);
-          message.epoch = conversation.epoch;
         }
       }
       current = null;
@@ -393,13 +450,17 @@ export async function runAgentTurn({
         known = { input: attempt.input, count: sentCount };
         attempt = null;
       }
+      if (message.stop === 'refusal') {
+        // A declined reply is unfinished whatever it holds: its calls are not run, and the words already shown stay for the person alone.
+        add({ ...message, parts: message.parts.filter(part => part.type === 'text' || part.type === 'progress') });
+        add({ role: 'note', turn, kind: 'refusal', text: declinedText(agent) });
+        // What is sent next leaves this turn out (`modelMessages`): the prompt just reported is not its beginning.
+        known = null;
+        return ended('refusal');
+      }
       add(message);
       const calls = message.parts.filter(part => part.type === 'tool-call');
       if (calls.length === 0) {
-        if (message.stop === 'refusal') {
-          add({ role: 'note', turn, kind: 'refusal', text: message.detail ? `${agent} declined to go on: ${message.detail}` : `${agent} declined to go on.` });
-          return ended('refusal');
-        }
         if (message.stop === 'max-tokens') {
           add({ role: 'note', turn, kind: 'limit', text: `The reply reached the longest answer ${model.id} gives at once; ask it to go on.` });
           return ended('max-tokens');
@@ -424,8 +485,8 @@ export async function runAgentTurn({
       unanswered = { calls, results, answers };
       let asked = false;
       for (const call of calls) {
-        if (signal.aborted) {
-          answered(stoppedResult(call, toolIndex));
+        if (signal.aborted || interrupted()) {
+          answered(notRunResult(call, toolIndex, signal.aborted ? 'the person stopped this turn' : 'the person has said something more, which comes next'));
           continue;
         }
         if (call.name === ASK_TOOL.name) {
@@ -439,8 +500,14 @@ export async function runAgentTurn({
           });
           continue;
         }
-        const title = toolIndex.get(call.name)?.title ?? call.name;
+        const title = toolTitle(call.name, toolIndex.get(call.name));
         setStatus({ phase: 'tool', tool: title });
+        if (call.name === FIND_TOOL.name || call.name === CALL_TOOL.name) {
+          const { text, isError } = call.name === FIND_TOOL.name ? foundAnswer(everyTool, call.args)
+            : { text: callMade(call.name, call.args).problem, isError: true };
+          answered({ id: call.id, name: call.name, title, step: null, ...(isError ? toolErrorOf(text) : { content: [{ type: 'text', text }], isError }) });
+          continue;
+        }
         // The state shown as the call begins: a picture drawn while it moved keeps none (`figures.js`).
         const before = figures?.before() ?? null;
         const { result, definition, step, summariesOnly, code } = await runToolCall({
@@ -450,7 +517,7 @@ export async function runAgentTurn({
           // The history's turn record: the model, the chat and the message that asked.
           turnMeta: {
             model: model.id, conversation: conversation.id, message: turn,
-            turnLabel: turnLabelOf(conversation.messages[userIndex].text),
+            turnLabel: firstLineOf(conversation.messages[userIndex].text),
           },
         });
         // A picture: numbered, and its id told after the result (never inside it).
@@ -468,6 +535,7 @@ export async function runAgentTurn({
       unanswered = null;
       throwIfAborted(signal);
       if (asked) return ended('asked');
+      if (interrupted()) return ended('interrupted');
     }
   } catch (error) {
     if (isCancellation(error) || signal.aborted) {
@@ -486,7 +554,7 @@ export async function runAgentTurn({
       unanswered = null;
       const reason = error?.message ?? String(error);
       answers.results = calls.map(call => results.find(result => result.id === call.id) ?? {
-        id: call.id, name: call.name, title: toolIndex.get(call.name)?.title ?? call.name, isError: true, step: null,
+        id: call.id, name: call.name, title: toolTitle(call.name, toolIndex.get(call.name)), isError: true, step: null,
         content: [{ type: 'text', text: `Not run: the turn failed (${reason}).` }],
       });
       onChange({ kind: 'message', message: answers });

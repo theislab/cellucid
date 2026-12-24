@@ -67,7 +67,7 @@ test('an array no shown state uses moves to storage; get refuses it, its shape i
   assert.equal(pool.byteLength(), 4000, 'only the shown value\'s array is in memory');
   assert.equal(pool.inUseBytes(), 4000);
   assert.deepEqual(pool.get(a).cells, cells(1000, 1));
-  assert.throws(() => pool.get(b), /load it before it is read/);
+  assert.throws(() => pool.get(b), { code: 'value-pool-not-loaded' });
   assert.equal(pool.has(b), true);
 
   const shape = pool.shape(b);
@@ -108,7 +108,7 @@ test('nothing leaves memory before its write is confirmed; a refused write keeps
   open();
   gate = null;
   await pool.settled();
-  assert.throws(() => pool.get(a), /load it before/);
+  assert.throws(() => pool.get(a), { code: 'value-pool-not-loaded' });
   assert.equal(pool.byteLength(), 0);
 
   // No room: the transaction is refused whole, the array stays, and nothing more is tried.
@@ -144,7 +144,7 @@ test('nothing leaves memory before its write is confirmed; a refused write keeps
   fail = false;
   pool2.trim(0);
   await pool2.settled();
-  assert.throws(() => pool2.get(d), /load it before/);
+  assert.throws(() => pool2.get(d), { code: 'value-pool-not-loaded' });
 });
 
 test('what shown state uses stays: a shown value, an array it shares with an earlier one, and a value loaded for a move', async () => {
@@ -156,7 +156,7 @@ test('what shown state uses stays: a shown value, an array it shares with an ear
   shown.add(now);
   await pool.settled();
   assert.equal(pool.byteLength(), 6400, 'the array only the earlier value names is out; the one both name is in');
-  assert.throws(() => pool.get(earlier), /load it before/);
+  assert.throws(() => pool.get(earlier), { code: 'value-pool-not-loaded' });
   assert.equal(pool.get(now).groups[0].cells, shared);
 
   const done = await pool.load([earlier]);
@@ -208,7 +208,7 @@ test('an array storage lost refuses the read that needs it, once said, and nothi
   await pool.settled();
   // The browser's stored data is cleared under the open page.
   here.database.stores.get('arrays').clear();
-  await assert.rejects(pool.load([a]), error => error instanceof HistoryValueUnreadable && error.lost === true && /no longer in this browser's storage/.test(error.message));
+  await assert.rejects(pool.load([a]), error => error instanceof HistoryValueUnreadable && error.lost === true && error.code === 'history-values-lost');
   await assert.rejects(pool.read(b), HistoryValueUnreadable);
   assert.equal(said.length, 1);
   assert.equal(pool.has(a), true, 'the step keeps naming its value');
@@ -303,13 +303,13 @@ test('a step\'s parameters name their arrays and the pool holds them: kept, move
   const [named] = await other.keepParams([JSON.parse(JSON.stringify(kept))]);
   assert.equal(other.byteLength(), 0);
   assert.deepEqual(await other.fillParams(named), params);
-  await assert.rejects(other.keepParams([{ cells: { $array: `Uint32Array:5:${'0'.repeat(64)}` } }]), /does not hold an array/);
+  await assert.rejects(other.keepParams([{ cells: { $array: `Uint32Array:5:${'0'.repeat(64)}` } }]), { code: 'value-saved-params-array-missing' });
 
   // A value's own object may not look like a named array.
-  await assert.rejects(pool.keepParams([{ a: { $array: 1, more: true } }]), /reserved key/);
+  await assert.rejects(pool.keepParams([{ a: { $array: 1, more: true } }]), { code: 'value-reserved-key' });
 
   pool.prune(new Set(), new Set([kept.cells.$array]));
-  await assert.rejects(pool.fillParams(kept), /has no array/);
+  await assert.rejects(pool.fillParams(kept), { code: 'value-pool-no-array' });
   assert.deepEqual(await pool.fillParams({ cells: kept.cells }), { cells: cells(600, 1) });
 });
 
@@ -463,8 +463,8 @@ test('a long day: memory beyond shown state stays within the budget, and every s
 
   // A session written now reads every array once and holds the history whole while it does.
   const held = await history.readWhole();
-  for (const tracker of held.snapshot.trackers) {
-    for (const each of tracker.steps) {
+  for (const history of held.snapshot.histories) {
+    for (const each of history.steps) {
       if (each.type === 'day.push') assert.ok(each.params.values instanceof Float32Array);
       for (const hash of Object.values(each.after)) held.valueOf(hash);
     }
@@ -509,7 +509,7 @@ test('a move whose values storage lost is refused in words, what was shown stays
   await pool.settled();
   // The first step's cells are in storage only; the browser's stored data is cleared.
   here.database.stores.get('arrays').clear();
-  await assert.rejects(history.jump(first.id), error => error.name === 'ActionRefused' && /no longer in this browser's storage/.test(error.message));
+  await assert.rejects(history.jump(first.id), { code: 'history-value-unreadable' });
   assert.equal(history.active.headId, third.id, 'the head did not move');
   assert.deepEqual(shownOf(page).selected, Array.from(cells(N, 3).subarray(0, 3)));
   // A step whose values are still in memory is reached as before.

@@ -61,8 +61,8 @@ test('a published positions array is proven finite once: a switch back to it sca
   // A new array is scanned.
   assert.throws(
     () => assertFiniteFloat32Array(new Float32Array([0, Number.POSITIVE_INFINITY]), 2, 'Positions'),
-    /value 1 must be finite/,
+    { code: 'float32-array-finite' },
   );
   // The length contract is still checked every time.
-  assert.throws(() => assertFiniteFloat32Array(positions, 9, 'Positions'), /exactly 9 values/);
+  assert.throws(() => assertFiniteFloat32Array(positions, 9, 'Positions'), { code: 'float32-array-length' });
 });

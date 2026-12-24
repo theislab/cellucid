@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 /**
  * Installs the Linux libraries a Playwright engine needs, on a CI runner
- * (`node scripts/install-linux-engine-libraries.mjs <chromium|firefox|webkit>`).
+ * (`node scripts/install-linux-engine-libraries.mjs <chromium|firefox|webkit>`),
+ * or the packages named (`--packages <name>...`): the ones pak would ask apt
+ * for, which `scripts/r-system-packages.R` names before pak runs.
  *
  * Why not `npx playwright install-deps <engine>`: that runs `apt-get install`,
  * and apt cannot leave a slow connection. Its only stall guard
@@ -12,7 +14,7 @@
  * mirror at MB/s seconds earlier and other runners fetch the same packages in
  * seconds. Such a connection holds a job to its 10-minute step bound, whatever
  * retries and timeouts apt was given (measured:
- * 38_decisions_testing_and_hosted_runners.md).
+ * 38_decisions_testing_and_hosted_runners/03_hosted_runners_and_engines.md).
  *
  * So the download is taken from apt and apt only installs:
  *
@@ -35,7 +37,8 @@
  *    (`mirror+file:` in its sources) when the URI is one of that list's. Size
  *    and hash are checked before a file is kept.
  * 5. `apt-get install --no-download` installs from those files alone.
- * 6. `install-deps --dry-run <engine>` must then report nothing missing.
+ * 6. `install-deps --dry-run <engine>` must then report nothing missing; for
+ *    packages named, apt must have nothing left to fetch.
  *
  * The contract test is `tests/linux-engine-libraries-contract.test.mjs`.
  */
@@ -43,10 +46,12 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+
+import { wasStarted } from './lib/started.mjs';
 
 export const FLOOR_BYTES_PER_SECOND = 200_000;
 export const WINDOW_MS = 10_000;
@@ -106,7 +111,7 @@ function sourceEntries(fileName, text) {
 /** The distribution's own domain: the host of `/etc/os-release`'s `HOME_URL` without `www.` (`ubuntu.com`, `debian.org`). */
 function distributionDomain(osRelease) {
   const homeUrl = /^HOME_URL=["']?([^"'\n]+)/m.exec(osRelease)?.[1];
-  if (!homeUrl) throw new Error('/etc/os-release names no HOME_URL, so the distribution\'s own apt hosts are unknown');
+  if (!homeUrl) throw Object.assign(new Error('/etc/os-release names no HOME_URL, so the distribution\'s own apt hosts are unknown'), { code: 'os-release-home-url' });
   return new URL(homeUrl).hostname.replace(/^www\./, '');
 }
 
@@ -135,7 +140,7 @@ function isDistributionUri(uri, domain, readList) {
 export function checkDistributionSources({ root = '/' } = {}) {
   const at = (file) => path.join(root, file);
   const osRelease = ['/etc/os-release', '/usr/lib/os-release'].find((file) => existsSync(at(file)));
-  if (!osRelease) throw new Error(`no os-release under ${root}, so the distribution's own apt hosts are unknown`);
+  if (!osRelease) throw Object.assign(new Error(`no os-release under ${root}, so the distribution's own apt hosts are unknown`), { code: 'os-release-missing' });
   const domain = distributionDomain(readFileSync(at(osRelease), 'utf8'));
   const readList = (file) => (existsSync(at(file)) ? readFileSync(at(file), 'utf8') : '');
   const files = [];
@@ -147,12 +152,12 @@ export function checkDistributionSources({ root = '/' } = {}) {
   const entries = files.flatMap((file, index) => sourceEntries(file, texts[index]).map((entry) => ({ ...entry, file })));
   const foreign = entries.flatMap((entry) => entry.uris.filter((uri) => !isDistributionUri(uri, domain, readList)).map((uri) => `${uri} (${entry.file})`));
   if (foreign.length) {
-    throw new Error(`apt names sources outside the distribution (hosts under ${domain}): ${foreign.join(', ')}. `
+    throw Object.assign(new Error(`apt names sources outside the distribution (hosts under ${domain}): ${foreign.join(', ')}. `
       + 'The workflow step "Keep apt to the distribution\'s own sources" (.github/workflows/test.yml) moves them aside before this script runs: '
-      + 'the engine libraries come from the distribution\'s archive, and apt fails when any source it names fails.');
+      + 'the engine libraries come from the distribution\'s archive, and apt fails when any source it names fails.'), { code: 'apt-foreign-source' });
   }
   if (entries.length === 0) {
-    throw new Error(`no apt source of the distribution (hosts under ${domain}) in ${files.join(', ') || 'no sources file'}: the engine libraries come from its archive`);
+    throw Object.assign(new Error(`no apt source of the distribution (hosts under ${domain}) in ${files.join(', ') || 'no sources file'}: the engine libraries come from its archive`), { code: 'apt-no-distribution-source' });
   }
   return texts.join('\n');
 }
@@ -168,7 +173,7 @@ export function candidateUris(uri, mirrorLists) {
       return [own, ...bases.filter((base) => base !== own)].map((base) => base + rest);
     }
   }
-  if (uri.startsWith('mirror+')) throw new Error(`${uri} names a mirror list the apt sources do not`);
+  if (uri.startsWith('mirror+')) throw Object.assign(new Error(`${uri} names a mirror list the apt sources do not`), { code: 'apt-mirror-list-unlisted' });
   return [uri];
 }
 
@@ -179,7 +184,7 @@ export function parsePrintUris(text) {
     const match = /^'([^']+)' (\S+) (\d+)(?: (\w+):([0-9a-f]+))?\s*$/.exec(line.trim());
     if (!match) continue;
     const [, uri, file, size, hashType, hash] = match;
-    if (hashType && !HASHES[hashType]) throw new Error(`${file}: unknown hash type ${hashType}`);
+    if (hashType && !HASHES[hashType]) throw Object.assign(new Error(`${file}: unknown hash type ${hashType}`), { code: 'apt-hash-type' });
     packages.push({ uri, file, size: Number(size), hash: hashType ? { algorithm: HASHES[hashType], hex: hash } : null });
   }
   return packages;
@@ -189,16 +194,19 @@ export function parsePrintUris(text) {
 export function parseMissingPackages(output, status) {
   if (status === 0 && /All system dependencies are installed\./.test(output)) return [];
   const header = /Missing system dependencies \((\d+)\):\n((?: {2}\S+\n?)+)/.exec(output);
-  if (status !== 1 || !header) throw new Error(`playwright install-deps --dry-run exited ${status}:\n${output}`);
+  if (status !== 1 || !header) throw Object.assign(new Error(`playwright install-deps --dry-run exited ${status}:\n${output}`), { code: 'apt-dry-run-exit' });
   const packages = header[2].split('\n').map((line) => line.trim()).filter(Boolean);
-  if (packages.length !== Number(header[1])) throw new Error(`dry run counted ${header[1]} packages and listed ${packages.length}`);
+  if (packages.length !== Number(header[1])) throw Object.assign(new Error(`dry run counted ${header[1]} packages and listed ${packages.length}`), { code: 'apt-dry-run-count' });
   return packages;
 }
 
 /**
  * Fetches `uri` to `target`, dropping the transfer when the response does not
  * start within `windowMs` or brings fewer than `floor` bytes a second over the
- * last `windowMs`. Resolves to the bytes written; rejects naming why.
+ * last `windowMs`. Resolves to the bytes written; rejects naming why, each
+ * cause under its own code: the speed floor (`apt-fetch-slow`), the server's
+ * answer (`apt-fetch-status`), the link (`apt-fetch-connection`), the bytes
+ * (`apt-fetch-hash`) and this disk (`apt-fetch-write`).
  *
  * The rate is the link's only while this process kept reading: a process that
  * did not run for a while (a loaded machine, a long pause of its own) counts
@@ -244,7 +252,7 @@ export async function fetchWithFloor(uri, target, { floor = FLOOR_BYTES_PER_SECO
   });
   try {
     const response = await fetch(uri, { signal: controller.signal });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { code: 'apt-fetch-status' });
     for await (const chunk of response.body) {
       received += chunk.length;
       digest?.update(chunk);
@@ -252,12 +260,20 @@ export async function fetchWithFloor(uri, target, { floor = FLOOR_BYTES_PER_SECO
       // disk) ends the transfer instead of waiting for a 'drain' never sent.
       if (!out.write(chunk)) await once(out, 'drain');
     }
-    await new Promise((resolve, reject) => out.end((error) => (error ? reject(error) : resolve())));
-    if (digest && digest.digest('hex') !== hash.hex) throw new Error(`${hash.algorithm} differs from the index`);
+    await new Promise((resolve, reject) => out.end((error) => {
+      if (!error) return resolve();
+      writeError ??= error;
+      return reject(error);
+    }));
+    if (digest && digest.digest('hex') !== hash.hex) throw Object.assign(new Error(`${hash.algorithm} differs from the index`), { code: 'apt-fetch-hash' });
     return received;
   } catch (error) {
     out.destroy();
-    throw new Error(reason ?? writeError?.message ?? error.message);
+    // The watchdog and a failed write end the transfer by aborting it, so what `fetch` threw then says only that.
+    if (reason) throw Object.assign(new Error(reason), { code: 'apt-fetch-slow' });
+    if (writeError) throw Object.assign(new Error(writeError.message), { code: 'apt-fetch-write' });
+    if (String(error.code).startsWith('apt-fetch-')) throw error;
+    throw Object.assign(new Error(error.cause?.message || error.message), { code: 'apt-fetch-connection' });
   } finally {
     clearInterval(watchdog);
   }
@@ -271,7 +287,7 @@ export async function fetchPackage(pkg, candidates, dir, { attempts = ATTEMPTS, 
     const uri = candidates[attempt % candidates.length];
     try {
       const bytes = await fetchWithFloor(uri, partial, { ...options, hash: pkg.hash });
-      if (bytes !== pkg.size) throw new Error(`${bytes} bytes, the index says ${pkg.size}`);
+      if (bytes !== pkg.size) throw Object.assign(new Error(`${bytes} bytes, the index says ${pkg.size}`), { code: 'apt-fetch-size' });
       renameSync(partial, path.join(dir, pkg.file));
       return uri;
     } catch (error) {
@@ -280,7 +296,18 @@ export async function fetchPackage(pkg, candidates, dir, { attempts = ATTEMPTS, 
       log(`${pkg.file}: attempt ${attempt + 1} of ${attempts} dropped (${uri}: ${error.message})`);
     }
   }
-  throw new Error(`${pkg.file} could not be fetched:\n  ${failures.join('\n  ')}`);
+  throw Object.assign(new Error(`${pkg.file} could not be fetched:\n  ${failures.join('\n  ')}`), { code: 'apt-fetch-failed' });
+}
+
+/**
+ * A folder under `root` for one run's packages. Each run has its own: apt
+ * takes the folder it installs from, and its `partial` is then its own
+ * user's, which no later run of a job may read.
+ */
+export function packageFolder(root = process.env.RUNNER_TEMP ?? tmpdir()) {
+  const dir = mkdtempSync(path.join(root, 'cellucid-engine-libraries-'));
+  chmodSync(dir, 0o755);
+  return dir;
 }
 
 /** Fetches every package, `parallel` at a time. */
@@ -302,7 +329,7 @@ function run(command, args, { timeout, capture = false } = {}) {
     maxBuffer: 64 * 1024 * 1024,
     stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
   });
-  if (result.error) throw new Error(`${command} ${args.join(' ')}: ${result.error.message}`);
+  if (result.error) throw Object.assign(new Error(`${command} ${args.join(' ')}: ${result.error.message}`), { code: 'apt-command-start' });
   return result;
 }
 
@@ -324,37 +351,57 @@ function refreshIndex() {
     failures.push(result.signal ? `attempt ${attempt} took over ${INDEX_ATTEMPT_MS / 1000} s` : `attempt ${attempt} exited ${result.status}`);
     console.log(`apt-get update: ${failures.at(-1)}`);
   }
-  throw new Error(`apt-get update failed: ${failures.join('; ')}`);
+  throw Object.assign(new Error(`apt-get update failed: ${failures.join('; ')}`), { code: 'apt-update-failed' });
 }
 
-async function main(engine) {
-  if (!ENGINES.has(engine)) throw new Error(`usage: install-linux-engine-libraries.mjs <${[...ENGINES].join('|')}>`);
+/** What apt would fetch to install `wanted`. */
+function toFetch(wanted) {
+  const uris = sudo(['apt-get', 'install', '--print-uris', '-qq', '-y', ...wanted], { capture: true });
+  if (uris.status !== 0) throw Object.assign(new Error(`apt-get install --print-uris exited ${uris.status}:\n${uris.stderr}`), { code: 'apt-print-uris-exit' });
+  return parsePrintUris(uris.stdout);
+}
+
+/**
+ * What a command line asks for: `what`, as the log calls it; `missing()`, the
+ * packages to install now; `options`, apt's for them; `left()`, what is still
+ * missing after the install.
+ */
+export function asked([first, ...names]) {
+  if (first === '--packages') {
+    return { what: 'the packages named', options: [], missing: () => names, left: () => toFetch(names).map(({ file }) => file) };
+  }
+  if (!ENGINES.has(first) || names.length > 0) {
+    throw Object.assign(new Error(`usage: install-linux-engine-libraries.mjs <${[...ENGINES].join('|')}> | --packages <name>...`), { code: 'install-usage' });
+  }
+  return { what: first, options: ['--no-install-recommends'], missing: () => playwrightDryRun(first), left: () => playwrightDryRun(first) };
+}
+
+async function main(args) {
+  const { what, options, missing: missingNow, left } = asked(args);
   const started = Date.now();
   const sources = checkDistributionSources();
   refreshIndex();
-  const missing = playwrightDryRun(engine);
+  const missing = missingNow();
   if (missing.length === 0) {
-    console.log(`Every library ${engine} needs is installed.`);
+    console.log(`Nothing to install for ${what}.`);
     return;
   }
-  const uris = sudo(['apt-get', 'install', '--print-uris', '-qq', '-y', '--no-install-recommends', ...missing], { capture: true });
-  if (uris.status !== 0) throw new Error(`apt-get install --print-uris exited ${uris.status}:\n${uris.stderr}`);
-  const packages = parsePrintUris(uris.stdout);
+  const packages = toFetch([...options, ...missing]);
   const mirrorLists = mirrorListsFrom(sources, (file) => readFileSync(file, 'utf8'));
-  const dir = path.join(process.env.RUNNER_TEMP ?? tmpdir(), 'cellucid-engine-libraries');
+  const dir = packageFolder();
   const megabytes = (packages.reduce((sum, pkg) => sum + pkg.size, 0) / 1e6).toFixed(1);
-  console.log(`${engine}: ${missing.length} packages missing, ${packages.length} to fetch (${megabytes} MB); first URI ${packages[0]?.uri}; candidates ${candidateUris(packages[0]?.uri ?? '', mirrorLists).length}`);
+  console.log(`${what}: ${missing.length} packages asked for, ${packages.length} to fetch (${megabytes} MB); first URI ${packages[0]?.uri}; candidates ${candidateUris(packages[0]?.uri ?? '', mirrorLists).length}`);
   await fetchPackages(packages, mirrorLists, dir, { log: (line) => console.log(line) });
   console.log(`Fetched in ${((Date.now() - started) / 1000).toFixed(1)} s.`);
-  const install = sudo(['apt-get', 'install', '-y', '--no-install-recommends', '--no-download', '-o', `Dir::Cache::Archives=${dir}/`, ...missing]);
-  if (install.status !== 0) throw new Error(`apt-get install --no-download exited ${install.status}`);
-  const still = playwrightDryRun(engine);
-  if (still.length) throw new Error(`still missing after the install: ${still.join(' ')}`);
-  console.log(`Every library ${engine} needs is installed (${((Date.now() - started) / 1000).toFixed(1)} s).`);
+  const install = sudo(['apt-get', 'install', '-y', ...options, '--no-download', '-o', `Dir::Cache::Archives=${dir}/`, ...missing]);
+  if (install.status !== 0) throw Object.assign(new Error(`apt-get install --no-download exited ${install.status}`), { code: 'apt-install-exit' });
+  const still = left();
+  if (still.length) throw Object.assign(new Error(`still missing after the install: ${still.join(' ')}`), { code: 'apt-still-missing' });
+  console.log(`Everything is installed for ${what} (${((Date.now() - started) / 1000).toFixed(1)} s).`);
 }
 
-if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
-  main(process.argv[2]).catch((error) => {
+if (wasStarted(import.meta)) {
+  main(process.argv.slice(2)).catch((error) => {
     console.error(error.message);
     process.exit(1);
   });

@@ -136,7 +136,7 @@ test('in-memory dimensions publish one exact cached coordinate generation', asyn
   assert.equal(candidate.dimensionManager.getLayout('2d').path, null);
   await assert.rejects(
     candidate.dimensionManager.loadLayout('2d'),
-    /exist only in memory/
+    { code: 'layout-in-memory-only' }
   );
 
   assert.throws(
@@ -144,21 +144,21 @@ test('in-memory dimensions publish one exact cached coordinate generation', asyn
       positions: new Float32Array([0, Number.NaN, 0, 0]),
       dimension: 2
     }),
-    /position 1 must be finite/
+    { code: 'position-not-finite' }
   );
   assert.throws(
     () => createInMemoryDimensionManager({
       positions: new Float32Array(6 + 1),
       dimension: 2
     }),
-    /2 values per cell/
+    { code: 'in-memory-positions' }
   );
   assert.throws(
     () => createInMemoryDimensionManager({
       positions: candidate.positions,
       dimension: '2'
     }),
-    /must be exactly 1, 2, or 3/
+    { code: 'layout-dimension' }
   );
 });
 
@@ -238,7 +238,7 @@ test('rejected synthetic staging leaves the previous complete state untouched', 
 
   assert.throws(
     () => state.initSyntheticScene(candidate),
-    /dataset-length Uint8 RGBA/
+    { code: 'synthetic-scene-colors' }
   );
   assert.equal(state.pointCount, previous.pointCount);
   assert.equal(state.positionsArray, previous.positions);

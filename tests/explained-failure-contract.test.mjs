@@ -7,10 +7,12 @@ import { resolveCellSubset } from '../assets/js/data/anndata/subsample-plan.js';
 
 import {
   DataSourceError,
-  DataSourceErrorCode,
+  DataSourceErrorKind,
+  dataSourceCodeOf,
   explainedFailure,
   isExplainedFailure,
 } from '../assets/js/data/data-source.js';
+import { EmbeddingLoadError } from '../assets/js/data/data-mapping-candidates.js';
 import { toWire } from '../assets/js/utils/error-wire.js';
 import { rebuildReaderError } from '../assets/js/data/anndata-reader-client.js';
 import {
@@ -24,10 +26,30 @@ import { ZarrUnsupportedError, memoryStore, openZarr } from '../assets/js/format
 import { BYTE_SOURCE_FAILURES, ByteSourceError, bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 
+
+test('a data source failure names the rule it broke, and its kind is the rule\'s', () => {
+  const missing = new DataSourceError('Resource not found: https://h/x', 'fetch-no-such-resource', 'link');
+  assert.equal(missing.code, 'fetch-no-such-resource');
+  assert.equal(missing.kind, DataSourceErrorKind.NOT_FOUND);
+  // A failure whose cause is told as it is has no kind.
+  assert.equal(new DataSourceError('Failed to open x: no', 'link-open-failed', 'link').kind, null);
+  // A kind is not a rule: the class refuses it, as it refuses a code of no rule.
+  for (const code of [DataSourceErrorKind.NOT_FOUND, 'no-such-rule', undefined]) {
+    assert.throws(() => new DataSourceError('x', code, 'link'), { name: 'ContractError', code: 'data-source-error-code' });
+  }
+  // Raised again in other words, a failure keeps the rule its cause broke; any other cause takes the code given.
+  assert.equal(dataSourceCodeOf(missing, 'link-open-failed'), 'fetch-no-such-resource');
+  assert.equal(dataSourceCodeOf(Object.assign(new Error('x'), { code: 'ERR_X' }), 'link-open-failed'), 'link-open-failed');
+  // A plain refusal for size crosses a worker with its kind, and is rebuilt as the data source's.
+  const refused = Object.assign(new RangeError('Positions needs 9 PB'), { code: 'allocation-refused', kind: 'TOO_LARGE', bytes: 9 });
+  const rebuilt = rebuildReaderError(toWire(refused));
+  assert.equal(rebuilt instanceof DataSourceError, true);
+  assert.deepEqual([rebuilt.code, rebuilt.kind], ['allocation-refused', DataSourceErrorKind.TOO_LARGE]);
+});
 test('a failure written for the person is shown as it is, never replaced by a generic cause', () => {
   const explained = explainedFailure(
     'Zenodo record 1 has 2 files Cellucid opens. Open one of them: zenodo:1/a.h5ad, zenodo:1/b.h5ad.',
-    DataSourceErrorCode.VALIDATION_ERROR,
+    'server-answer-contract',
     'link'
   );
   assert.equal(isExplainedFailure(explained), true);
@@ -40,7 +62,7 @@ test('a failure written for the person is shown as it is, never replaced by a ge
   assert.equal(isExplainedFailure(new AggregateError([explained, new Error('x')])), true);
 
   // A technical failure keeps the generic, classified sentence.
-  const technical = new DataSourceError('Resource not found: https://h/x', DataSourceErrorCode.NOT_FOUND, 'link');
+  const technical = new DataSourceError('Resource not found: https://h/x', 'fetch-no-such-resource', 'link');
   assert.equal(isExplainedFailure(technical), false);
   assert.match(
     describeDataSourceFailure('The linked data', 'could not be opened', technical),
@@ -78,6 +100,10 @@ test('an AnnData refusal stays explained across the reader worker', async () => 
   const rebuilt = rebuildReaderError(structuredClone(toWire(original)));
   assert.equal(isExplainedFailure(rebuilt), true);
   assert.equal(rebuilt.message, original.message);
+  // The opening's embedding, refused for its values (one cell, every cell at one point).
+  const refused = rebuildReaderError(structuredClone(toWire(new EmbeddingLoadError('X_umap', [0, 1], 'no coordinate variation'))));
+  assert.equal(isExplainedFailure(refused), true);
+  assert.equal(refused.message, "Embedding 'X_umap' cannot be plotted: no coordinate variation.");
 });
 
 test('a compression the browser cannot decode is refused by name, before a read faults', async () => {
@@ -116,7 +142,7 @@ test('a failed opening over the empty viewer says the reason itself, and whether
   // embedding) is said as it is: trying again meets it again.
   const refusal = explainedFailure(
     'This 10x Cell Ranger .h5 file holds counts but no embedding. Open its outs/ folder, or compute a UMAP and save it with the counts.',
-    DataSourceErrorCode.UNSUPPORTED,
+    'link-format-refused',
     'link'
   );
   assert.deepEqual(describeOpeningFailure(sentence, refusal, { withoutLink: true }), {
@@ -129,12 +155,12 @@ test('a failed opening over the empty viewer says the reason itself, and whether
   });
   // A classified failure: the sentence, its cause and what to do; an
   // address with nothing there is settled, a server's own problem is not.
-  const absent = new DataSourceError('Resource not found: https://h/x.h5ad', DataSourceErrorCode.NOT_FOUND, 'link');
+  const absent = new DataSourceError('Resource not found: https://h/x.h5ad', 'fetch-no-such-resource', 'link');
   const said = describeOpeningFailure(sentence, absent, { withoutLink: true });
   assert.equal(said.settled, true);
   assert.match(said.summary, /^Cellucid could not read the data this link points to: nothing is published at that address/);
   assert.doesNotMatch(said.summary, /https:\/\/h/);
-  const busy = new DataSourceError('HTTP 503', DataSourceErrorCode.NETWORK_ERROR, 'link', { status: 503 });
+  const busy = new DataSourceError('HTTP 503', 'fetch-failed', 'link', { status: 503 });
   assert.equal(describeOpeningFailure(sentence, busy, { withoutLink: true }).settled, false);
   // Nothing classified: the sentence and the ways on.
   assert.deepEqual(describeOpeningFailure(sentence, new Error('boom'), { withoutLink: true }), {
@@ -146,7 +172,7 @@ test('a failed opening over the empty viewer says the reason itself, and whether
     `${sentence} Try again, or open other data.`
   );
   // Written for the person but passing ("limited downloads for now").
-  const limited = explainedFailure('Google has limited downloads of this file for now. Try again later.', DataSourceErrorCode.NETWORK_ERROR, 'link');
+  const limited = explainedFailure('Google has limited downloads of this file for now. Try again later.', 'fetch-failed', 'link');
   assert.deepEqual(describeOpeningFailure(sentence, limited, { withoutLink: true }), { summary: limited.message, settled: false });
   // A read the provider holds back for now says the provider's sentence, and may pass.
   const held = new ByteSourceError(BYTE_SOURCE_FAILURES.UNREADABLE, 'pancreas.rds: Google is holding this file back. Try again in a few minutes.', { explained: true });
@@ -161,7 +187,7 @@ test('a failed opening over the empty viewer says the reason itself, and whether
 
 test('an explained failure is said with the caller\'s own verb', () => {
   // The samples' listing, offline, must not say "Sample datasets could not be opened".
-  const explained = explainedFailure('The AnnData reader could not start.', DataSourceErrorCode.NETWORK_ERROR, 'local-demo');
+  const explained = explainedFailure('The AnnData reader could not start.', 'fetch-failed', 'local-demo');
   assert.equal(
     describeDataSourceFailure('Sample datasets', 'could not be loaded', explained),
     'Sample datasets could not be loaded: The AnnData reader could not start.'
@@ -172,7 +198,7 @@ test('a subsample this dataset cannot be read with is a settled refusal said in 
   const { isSettledDataSourceFailure, classifyDataSourceFailure } = await import('../assets/js/app/ui/modules/dataset-connections.js');
   const refused = explainedFailure(
     "A spatial subsample needs the embedding obsm['X_sparse'], which this dataset does not have as a dense array.",
-    DataSourceErrorCode.UNSUPPORTED
+    'link-format-refused'
   );
   // Across the reader worker's wire, as the reading again meets it.
   const rebuilt = rebuildReaderError(toWire(refused));
@@ -183,10 +209,10 @@ test('a subsample this dataset cannot be read with is a settled refusal said in 
     assert.equal(isSettledDataSourceFailure(error), true);
   }
   // A link that did not answer may pass; a 404 does not.
-  const offline = new DataSourceError('Network error', DataSourceErrorCode.NETWORK_ERROR, 'link');
+  const offline = new DataSourceError('Network error', 'fetch-failed', 'link');
   assert.equal(classifyDataSourceFailure(offline), 'unreachable');
   assert.equal(isSettledDataSourceFailure(offline), false);
-  assert.equal(isSettledDataSourceFailure(new DataSourceError('gone', DataSourceErrorCode.NOT_FOUND, 'link')), true);
+  assert.equal(isSettledDataSourceFailure(new DataSourceError('gone', 'fetch-no-such-resource', 'link')), true);
 });
 
 test('every request a dataset cannot meet is refused by the subsample plan as a settled refusal in its own words', async () => {

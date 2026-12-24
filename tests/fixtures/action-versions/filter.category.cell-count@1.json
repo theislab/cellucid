@@ -1,15 +1,4 @@
 {
-  "examples": [
-    {
-      "category": "T cells",
-      "count": 0,
-      "field": {
-        "key": "x",
-        "source": "obs"
-      },
-      "seed": 0
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

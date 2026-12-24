@@ -94,11 +94,11 @@ test('draw-graph: its recipe records the forces, θ, the tree and the start, and
   assert.deepEqual([spectral.start_block, spectral.start_degree, spectral.start_rounds, spectral.start_small_segment], [8, 20, 10, 160]);
   const paga = resolve({ init_pos: 'paga', n_components: 3 }).params;
   assert.deepEqual([paga.paga_iterations, paga.paga_threshold, paga.dimensions], [500, 0.01, undefined]);
-  assert.throws(() => resolve({ init_pos: 'random' }), /starts from pca, spectral, paga/);
-  assert.throws(() => resolve({ n_components: 4 }), /2 or 3 dimensions/);
-  assert.throws(() => resolve({ maxiter: 0 }), /iterations is 0/);
-  assert.throws(() => resolve({ scaling_ratio: 0 }), /scaling is 0/);
-  assert.throws(() => resolve({ theta: -1 }), /theta is -1/);
+  assert.throws(() => resolve({ init_pos: 'random' }), { code: 'layout-start-unknown' });
+  assert.throws(() => resolve({ n_components: 4 }), { code: 'forceatlas2-dimensions' });
+  assert.throws(() => resolve({ maxiter: 0 }), { code: 'forceatlas2-iterations' });
+  assert.throws(() => resolve({ scaling_ratio: 0 }), { code: 'forceatlas2-scaling' });
+  assert.throws(() => resolve({ theta: -1 }), { code: 'forceatlas2-theta' });
   // The forces scanpy fixes are options with scanpy's values; θ's default is this method's (developer doc 40, ForceAtlas2).
   assert.deepEqual([DEFAULTS.scaling_ratio, DEFAULTS.gravity, DEFAULTS.theta, DEFAULTS.maxiter], [2, 1, 0.7, 500]);
 });

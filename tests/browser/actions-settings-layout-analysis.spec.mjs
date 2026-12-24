@@ -14,16 +14,23 @@
  * - each read returns the exact JSON the fixture implies, and a picture of a
  *   view is a PNG of the size asked for, with nothing downloaded;
  * - apply → undo → the state's fingerprint is back, for each of these
- *   actions (runs with the page's state domains, `app/state/domains/`).
+ *   actions (runs with the page's state domains, `app/state/domains/`),
+ *   the layout's recorded (History settings › Panels and theme on).
  */
 import { expect, test } from './helpers/test.mjs';
-import { applyUndoRedo, waitForHistory } from './helpers/state-history.mjs';
+import { applyUndoRedo, recordLayoutSteps, waitForHistory } from './helpers/state-history.mjs';
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { waitForDatasetReady, waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
+import { resultFacts, resultLine } from './helpers/result-line.mjs';
+import { ANALYSIS_MODES } from '../../assets/js/app/analysis/options/analysis-modes.js';
+
+// Every action here is proved a step that undo puts back, the layout's (sections, windows, the theme) among them:
+// History settings › Panels and theme is on (off by default).
+test.beforeEach(({ page }) => recordLayoutSteps(page));
 
 const DATASET = 'b3-actions';
 const ROOT = appUrl('/tests/browser/fixtures/generated-b3-actions/');
@@ -108,13 +115,13 @@ async function read(page, type, params = {}) {
 }
 
 /**
- * The page's own history, on a tracker of its own started from what is shown
+ * The page's own history, on a history of its own started from what is shown
  * now, for the specs that check what a person's change records: every step
  * after its opening one is the spec's.
  */
 async function startHistory(page) {
   await waitForHistory(page);
-  await page.evaluate(() => window._cellucidHistories.current().startTracker({ start: 'shown' }));
+  await page.evaluate(() => window._cellucidHistories.current().startHistory({ start: 'shown' }));
 }
 
 /** The page's history: undo once. */
@@ -122,7 +129,7 @@ function undo(page) {
   return page.evaluate(() => window._cellucidHistories.current().undo());
 }
 
-/** The steps the tracker in use holds, its opening one included. */
+/** The steps the history in use holds, its opening one included. */
 function stepCount(page) {
   return page.evaluate(() => window._cellucidHistories.current().active.steps.size);
 }
@@ -146,17 +153,22 @@ test('what an agent reads and sets: each read is the exact JSON of the fixture a
     const downloads = [];
     page.on('download', download => downloads.push(download.suggestedFilename()));
 
-    const summary = await read(page, 'dataset.summary');
+    const summary = await read(page, 'dataset.summary', { when_open: true });
     expect(summary).toEqual({
       name: 'B3 actions fixture', id: DATASET, source: summary.source, description: null, citation: null,
-      cells: { total: CELLS, open: CELLS, share: 1, subsample: null, digest: summary.cells.digest },
-      genes: { count: GENES.length, modalities: null, modality: null, read_for: null, values: summary.genes.values },
+      cells: { total: CELLS, open: CELLS, share: 1, subsample: null, opening: null, digest: summary.cells.digest },
+      genes: {
+        count: GENES.length, modalities: null, modality: null, matrix: 'X', matrices: [{ name: 'X', counts: true }], named: { by: 'index', columns: [], example: GENES.slice(0, 3) },
+        read_for: null, values: summary.genes.values,
+      },
       embeddings: summary.embeddings,
       // The fixture shows an embedding, so the mapping has nothing to say.
       mapping_notes: [],
       vector_fields: [],
       // The two columns of X_umap are fields too, counted apart from the columns of obs.
       fields: { categorical: 1, continuous: 1, user_defined: 0, obsm_columns: 2 },
+      not_read: [],
+      defaults_not_used: [],
     });
     // The Expression values the genes are shown in: as stored by default.
     expect(summary.genes.values).toMatchObject({ normalize: false, log1p: false });
@@ -175,7 +187,7 @@ test('what an agent reads and sets: each read is the exact JSON of the fixture a
     const umapColumns = { obsm: 'X_umap', kind: 'continuous', count: 2, columns: '0-1' };
     expect(listed.obsm_columns).toEqual([umapColumns]);
     expect(await read(page, 'fields.list', { kind: 'continuous' })).toEqual({
-      fields: [{ key: 'score', kind: 'continuous', user_defined: false }], obsm_columns: [umapColumns],
+      fields: [{ key: 'score', kind: 'continuous', user_defined: false }], obsm_columns: [umapColumns], deleted: [],
     });
 
     const categories = await read(page, 'field.categories', { field: { source: 'obs', key: 'cell_type' } });
@@ -188,7 +200,8 @@ test('what an agent reads and sets: each read is the exact JSON of the fixture a
     expect(byKey(await read(page, 'fields.list'))[0]).toEqual({ key: 'cell_type', kind: 'categorical', categories: 3, user_defined: false });
 
     expect(await read(page, 'genes.search', { query: 'cd3' })).toEqual({ genes: ['CD3E', 'CD3D'], matches: 2, total: GENES.length });
-    expect(await read(page, 'genes.search', { query: 'cd', limit: 1 })).toEqual({ genes: ['CD3E'], matches: 2, total: GENES.length });
+    // MS4A1 too, by the name people use for it, CD20.
+    expect(await read(page, 'genes.search', { query: 'cd', limit: 1 })).toEqual({ genes: ['CD3E'], matches: 3, total: GENES.length });
 
     const cells = [0, 1, 5, 59];
     expect(await read(page, 'cells.values', {
@@ -204,12 +217,12 @@ test('what an agent reads and sets: each read is the exact JSON of the fixture a
       // The genes' values as shown (Data mapping › Expression values: as stored by default).
       gene_values: 'raw counts as stored, not normalized',
     });
-    expect((await dispatch(page, 'cells.values', { cells: [60], fields: [{ source: 'obs', key: 'score' }] })).error)
-      .toBe('Cell 60 is not a cell of this dataset: it has 60 cells, numbered from 0.');
-    expect((await dispatch(page, 'cells.values', { cells: [0], fields: [{ source: 'var', key: 'cd3e' }] })).error)
-      .toBe('"cd3e" is not a gene in this dataset. Names are exact: did you mean "CD3E"?');
-    expect((await dispatch(page, 'field.categories', { field: { source: 'obs', key: 'cell' } })).error)
-      .toBe('There is no field "cell"; fields like it: "cell_type".');
+    expect((await dispatch(page, 'cells.values', { cells: [60], fields: [{ source: 'obs', key: 'score' }] })))
+      .toEqual({ code: 'cells-not-in-dataset', error: 'Cell 60 is not a cell of this dataset: it has 60 cells, numbered from 0.' });
+    expect((await dispatch(page, 'cells.values', { cells: [0], fields: [{ source: 'var', key: 'cd3e' }] })))
+      .toEqual({ code: 'no-such-gene', error: '"cd3e" is not a gene in this dataset. Names are exact: did you mean "CD3E"?' });
+    expect((await dispatch(page, 'field.categories', { field: { source: 'obs', key: 'cell' } })))
+      .toEqual({ code: 'no-such-field', error: 'There is no field "cell"; fields like it: "cell_type".' });
 
     const expected = TYPES.map((label, type) => {
       const values = Array.from({ length: CELLS }, (_, cell) => cell).filter(cell => typeOf(cell) === type).map(scoreOf).sort((a, b) => a - b);
@@ -220,7 +233,7 @@ test('what an agent reads and sets: each read is the exact JSON of the fixture a
         above_zero: values.filter(value => value > 0).length / m,
       };
     });
-    const byType = await read(page, 'field.summary', { field: { source: 'obs', key: 'score' }, by: { source: 'obs', key: 'cell_type' } });
+    const { summaries: [byType] } = await read(page, 'field.summary', { fields: [{ source: 'obs', key: 'score' }], by: { source: 'obs', key: 'cell_type' } });
     expect(byType.field).toEqual({ source: 'obs', key: 'score', kind: 'continuous' });
     expect(byType.read_for).toBeNull();
     expect(byType.groups.map(group => group.label)).toEqual([...TYPES]);
@@ -241,14 +254,20 @@ test('what an agent reads and sets: each read is the exact JSON of the fixture a
     expect(views.highlights).toEqual({ active_page: expect.any(String), pages: [{ name: expect.any(String), cells: 0, groups: [] }] });
 
     // The size asked for is the box the plot fits in (as in a figure export):
-    // the plot keeps the view's shape inside it; the picture says its own size
-    // and the plot's exactly.
+    // the plot keeps, inside it, the shape of the view beside the sidebar; the
+    // picture says its own size and the plot's exactly.
+    const seen = await page.evaluate(() => {
+      const viewer = window._cellucidViewer;
+      const pane = viewer.getPresentedLayout().panes.find(each => each.viewId === viewer.getFocusedViewId());
+      return pane.visibleCssWidth / pane.visibleCssHeight;
+    });
     const picture = await read(page, 'view.picture', { width: 320, height: 200 });
     // One side fills the box, the other fits inside it.
     expect(picture.plot.width).toBeLessThanOrEqual(320);
     expect(picture.plot.height).toBeLessThanOrEqual(200);
     expect(picture.plot.width === 320 || picture.plot.height === 200).toBe(true);
     const aspect = picture.plot.width / picture.plot.height;
+    expect(Math.abs(aspect - seen)).toBeLessThan(0.01);
     expect(picture.view).toBe('View 1');
     expect(picture.notes).toEqual([]);
     const png = Buffer.from(picture.png, 'base64');
@@ -264,15 +283,14 @@ test('what an agent reads and sets: each read is the exact JSON of the fixture a
     expect(larger.width - picture.width).toBeCloseTo(larger.plot.width - picture.plot.width, 0);
     expect(Math.abs(larger.height - picture.height - (larger.plot.height - picture.plot.height))).toBeLessThanOrEqual(1);
     // A box of another shape around the same fitted plot draws the same picture.
-    const taller = await read(page, 'view.picture', { width: 320, height: 400 });
-    expect(picture.plot.width).toBe(320); // the view is wider than the 320 × 200 box
-    expect([taller.width, taller.height]).toEqual([picture.width, picture.height]);
+    const roomier = await read(page, 'view.picture', picture.plot.height === 200 ? { width: 500, height: 200 } : { width: 320, height: 400 });
+    expect([roomier.width, roomier.height]).toEqual([picture.width, picture.height]);
     const largerDecoded = decodePng(Buffer.from(larger.png, 'base64'));
     expect([largerDecoded.width, largerDecoded.height]).toEqual([larger.width, larger.height]);
     // Without the legend, the picture is only the plot and its margins.
     const bare = await read(page, 'view.picture', { width: 320, height: 200, legend: false });
     expect(bare.width).toBeLessThan(picture.width);
-    expect((await dispatch(page, 'view.picture', { view: 'View 9' })).error).toBe('There is no View 9: 1 view is open (View 1).');
+    expect((await dispatch(page, 'view.picture', { view: 'View 9' })).code).toBe('no-such-view');
     // The download path ends in `downloadBlob`, which a picture never reaches.
     expect(downloads).toEqual([]);
     expect(errors).toEqual([]);
@@ -313,6 +331,7 @@ test('what an agent reads and sets: each read is the exact JSON of the fixture a
       const applied = await dispatch(page, 'setting.set', { setting: setting.id, value: other });
       if (applied.error !== undefined) {
         // Switched off by another setting, or kept by its owner until its data is there: said in words.
+        expect(applied.code, setting.id).toBe('setting-value');
         expect(applied.error, setting.id).toMatch(/^".+" cannot be changed now: /);
         // With the reason its owner gave (app/utils/control-availability.js), never a guess.
         expect(applied.error, setting.id).not.toMatch(/it is not ready yet$|switched off by another setting/);
@@ -329,15 +348,39 @@ test('what an agent reads and sets: each read is the exact JSON of the fixture a
     // What could not be changed (off, or waiting for data this fixture has not) is the few.
     expect(refused.length, `refused: ${refused.join(', ')}`).toBeLessThan(changed.length / 2);
 
-    expect((await dispatch(page, 'setting.set', { setting: 'point-size', value: 1000 })).error)
-      .toBe('"Point size" goes from -24 to 100; 1000 is outside');
-    expect((await dispatch(page, 'setting.set', { setting: 'point-size', value: 3.3 })).error)
-      .toBe('"Point size" moves in steps of 0.5 from -24; 3.3 is between two steps');
-    expect((await dispatch(page, 'setting.set', { setting: 'point-sise', value: 3 })).error)
-      .toMatch(/^There is no setting "point-sise"; did you mean point-size \(Point size\)/);
-    expect((await dispatch(page, 'setting.set', { setting: 'highlight-mode', value: 'highlight-mode-lasso' })).error)
-      .toMatch(/^There is no setting "highlight-mode"/);
-    expect((await dispatch(page, 'settings.list', { section: 'Nowhere' })).error).toMatch(/^No settings are in a section "Nowhere"/);
+    // A value the control does not take is refused in the control's own words.
+    expect(await dispatch(page, 'setting.set', { setting: 'point-size', value: 1000 }))
+      .toEqual({ code: 'setting-value', error: '"Point size" goes from -24 to 100; 1000 is outside' });
+    expect(await dispatch(page, 'setting.set', { setting: 'point-size', value: 3.3 }))
+      .toEqual({ code: 'setting-value', error: '"Point size" moves in steps of 0.5 from -24; 3.3 is between two steps' });
+    // A setting misspelled is refused naming the nearest.
+    expect(await dispatch(page, 'setting.set', { setting: 'point-sise', value: 3 }))
+      .toEqual({ code: 'no-such-setting', error: expect.stringContaining('did you mean point-size (Point size)') });
+    expect((await dispatch(page, 'setting.set', { setting: 'highlight-mode', value: 'highlight-mode-lasso' })).code).toBe('no-such-setting');
+    expect((await dispatch(page, 'settings.list', { section: 'Nowhere' })).code).toBe('no-such-setting-section');
+    expect(errors).toEqual([]);
+  });
+
+  await test.step('a view the single layout does not show has the picture it has once shown, by its own camera', async () => {
+    const done = async (type, params) => expect((await dispatch(page, type, params)).error, type).toBeUndefined();
+    await done('view.keep', {});
+    await done('view.cameras.link', { linked: false });
+    await done('color.by', { field: { source: 'obs', key: 'score' }, view: 'View 2' });
+    const { groups: [near] } = await read(page, 'camera.framing', { view: 'View 2', field: { source: 'obs', key: 'cell_type' }, categories: [TYPES[0]] });
+    await done('camera.set', { view: 'View 2', camera: near.camera });
+    await done('view.layout.set', { layout: 'single' });
+    await done('view.focus', { view: 'View 1' });
+    const size = { width: 320, height: 200 };
+    const [first, second] = [await read(page, 'view.picture', size), await read(page, 'view.picture', { view: 'View 2', ...size })];
+    expect([first.view, second.view]).toEqual(['View 1', 'View 2']);
+    // By their pixels: a picture's file says when it was made.
+    const pixels = ({ png }) => decodePng(Buffer.from(png, 'base64'));
+    expect(pixels(second)).not.toEqual(pixels(first));
+    // Of the screen there is none, and the refusal names the views as a person does.
+    expect(await dispatch(page, 'view.picture', { view: 'View 2', source: 'screen' }))
+      .toEqual({ code: 'view-not-on-screen', error: expect.stringMatching(/^View 2 is not on the screen now \(the layout shows View 1\)/) });
+    await done('view.focus', { view: 'View 2' });
+    expect(pixels(await read(page, 'view.picture', size))).toEqual(pixels(second));
     expect(errors).toEqual([]);
   });
 });
@@ -413,12 +456,15 @@ test('sections float, move, dock and open, the sidebar hides and the theme chang
   expect(await panel('navigation-section')).toMatchObject({ left: 420, top: 140, width: 340, height: 280 });
   expect((await dispatch(page, 'layout.panel.dock', { panel: 'Navigation' })).outcome).toEqual({ panel: 'Navigation' });
   expect((await panel('navigation-section')).floating).toBe(false);
-  expect((await dispatch(page, 'layout.panel.place', { panel: 'Navigation', left: 1, top: 1, width: 300, height: 300 })).error)
-    .toBe('Navigation is docked in the sidebar; undock it first (layout.panel.float).');
-  expect((await dispatch(page, 'layout.panel.float', { panel: 'Nowhere' })).error).toMatch(/^There is no sidebar section "Nowhere"; the sections are Session, State, Agents, Visualization/);
+  expect((await dispatch(page, 'layout.panel.place', { panel: 'Navigation', left: 1, top: 1, width: 300, height: 300 })).code)
+    .toBe('section-docked');
+  // The refusal lists the sections in the sidebar's order.
+  expect(await dispatch(page, 'layout.panel.float', { panel: 'Nowhere' })).toEqual({
+    code: 'no-such-section', error: expect.stringContaining('the sections are Session, Coloring & filtering, State, Agents, Visualization'),
+  });
 
-  // The section as its steps name it (`data-step-label`: Compare views is "Views" in the history).
-  expect((await dispatch(page, 'layout.section.open', { section: 'Compare views', open: false })).outcome).toEqual({ panel: 'Views' });
+  // The section as its header names it (`sectionStepName`).
+  expect((await dispatch(page, 'layout.section.open', { section: 'Compare views', open: false })).outcome).toEqual({ panel: 'Compare views' });
   await expect(page.locator('#compare-views-section')).not.toHaveAttribute('open', '');
   expect((await dispatch(page, 'layout.theme.set', { theme: 'dark' })).outcome).toEqual({ theme: 'dark' });
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
@@ -454,7 +500,7 @@ test('an analysis is opened, set, run and read by action; its result is stale ex
   expect(ran.error).toBeUndefined();
   expect(ran.outcome.rows).toBeGreaterThan(0);
   const result = await read(page, 'analysis.result', { analysis: 'markers', top: 2 });
-  expect(result.columns).toEqual(['group', 'rank', 'gene', 'score', 'log2_fold_change', 'p_adjusted', 'percent_in_group', 'percent_rest', 'auroc']);
+  expect(result.columns).toEqual(['group', 'rank', 'gene', 'score', 'log2_fold_change', 'fold_change', 'p_adjusted', 'percent_in_group', 'percent_rest', 'auroc']);
   expect([...result.rows.map(row => row[0])].sort()).toEqual(['B cell', 'B cell', 'Monocyte', 'Monocyte', 'T cell', 'T cell']);
   // Each type's top marker is a gene high in it.
   for (const [type, label] of TYPES.entries()) {
@@ -463,7 +509,7 @@ test('an analysis is opened, set, run and read by action; its result is stale ex
   }
   expect(result.stale).toBe(false);
   expect(result.computed_on).toMatchObject({
-    dataset: DATASET, cells: { open: CELLS, of: CELLS, share: 1, method: null, seed: null }, genes_read_for: null, pages: [], visible_only: false,
+    dataset: DATASET, cells: { open: CELLS, of: CELLS, share: 1, method: null, seed: null }, genes_read_for: null, pages: [], visible_cells: null,
   });
   // A deciding option changed: stale, and current again when it is set back (by content, not by a counter).
   const groupBy = options.options.groupBy;
@@ -478,25 +524,47 @@ test('an analysis is opened, set, run and read by action; its result is stale ex
     expect(list.analyses.find(entry => entry.analysis === 'markers')).toMatchObject({ stale: false, stale_reasons: [] });
   }
   expect(groupBy === 'cell_type' || typeof groupBy === 'string').toBe(true);
+  // One another version of Cellucid made is shown as it was saved and says so; its file is written, saying so; Run makes it with this one.
+  await page.evaluate(async () => {
+    const ui = window._comparisonModule.getPanelUI('genesPanel');
+    const saved = structuredClone(ui.exportResult());
+    saved.provenance.code = `markers:${'0'.repeat(16)}`;
+    await ui.importResult(saved);
+  });
+  const byAnother = 'Made with Marker genes of another version of Cellucid: Run again makes it with this one.';
+  const panel = page.locator('#analysis-panel-genesPanel');
+  await expect(resultLine(panel)).toHaveAttribute('data-stale', 'true');
+  const said = await resultFacts(page, panel);
+  expect(said.facts['Out of date']).toContain(byAnother);
+  await said.close();
+  expect((await read(page, 'analysis.result', { analysis: 'markers', top: 2 })).rows).toEqual(result.rows);
+  const file = page.waitForEvent('download');
+  expect((await dispatch(page, 'analysis.export', { analysis: 'markers', format: 'csv' })).outcome).toMatchObject({ made_with: byAnother });
+  await file;
+  expect((await dispatch(page, 'analysis.run', { analysis: 'markers' })).error).toBeUndefined();
+  await expect(resultLine(panel)).toHaveAttribute('data-stale', 'false');
   // Saved with what it was computed on, a result restored where that differs is stale.
   const restored = await page.evaluate(async () => {
     const ui = window._comparisonModule.getPanelUI('genesPanel');
     const saved = structuredClone(ui.exportResult());
     saved.provenance.cells = { ...saved.provenance.cells, digest: 'another-cell-set', open: 30 };
     await ui.importResult(saved);
-    const reasons = await ui.getStaleReasons();
+    const { reasons } = await ui.getStanding();
     return { stale: reasons.length > 0, reasons };
   });
   expect(restored).toEqual({ stale: true, reasons: [`The open cells changed since this result (30 cells then, ${CELLS} cells now).`] });
   // A window: opened, moved and closed by action.
   const opened = await dispatch(page, 'analysis.open', { analysis: 'markers', window: true });
   expect(opened.outcome).toEqual({ window: 1 });
+  // No wider than the sidebar its form is docked in, as a copy by hand is: it leaves the plot in sight.
+  const width = selector => page.locator(selector).first().evaluate(element => element.getBoundingClientRect().width);
+  expect(await width('.analysis-window-frame')).toBeLessThanOrEqual(await width('#sidebar'));
   expect((await dispatch(page, 'analysis.window.place', { window: 1, left: 500, top: 100, width: 420, height: 360 })).error).toBeUndefined();
   expect((await read(page, 'analysis.list')).analyses.filter(entry => entry.in === 1).map(entry => entry.analysis)).toEqual(['markers']);
   expect((await dispatch(page, 'analysis.window.close', { window: 1 })).outcome).toEqual({ title: 'Marker genes' });
-  expect((await dispatch(page, 'analysis.window.close', { window: 1 })).error).toBe('There is no analysis window 1: none is open.');
-  expect((await dispatch(page, 'analysis.result', { analysis: 'differential' })).error)
-    .toBe('Differential expression has no result yet; run it first (analysis.run).');
+  expect((await dispatch(page, 'analysis.window.close', { window: 1 })).code).toBe('no-such-analysis-window');
+  expect((await dispatch(page, 'analysis.result', { analysis: 'differential' })).code)
+    .toBe('analysis-no-result');
   expect(errors).toEqual([]);
 });
 
@@ -533,13 +601,15 @@ test('how an analysis is shown, and an analysis sent another\'s genes, are steps
     ['analysis.view.set', { analysis: 'markers', view: { groups: ['test', 'filters'] } }],
     ['analysis.view.set', { analysis: 'markers', view: { show: 'list' } }],
     ['analysis.view.set', { analysis: 'markers', view: { group: 'B cell' } }],
-    ['analysis.view.set', { analysis: 'markers', view: { heatmap: { colorscale: 'Viridis', clusterRows: false } } }],
+    ['analysis.view.set', { analysis: 'markers', view: { heatmap: { colorscale: 'Viridis', clusterGenes: false } } }],
     ['analysis.signature.set', { options: { geneSets: [{ name: 'T', genes: ['CD3E', 'CD3D'] }] }, show: true }],
     ['analysis.open', { analysis: 'markers', window: true }],
     ['analysis.window.collapse', { window: 1, collapsed: true }],
     ['analysis.open', { analysis: 'quick' }],
     ['analysis.quick.set', { categorical: ['cell_type'], continuous: ['score'] }],
     ['analysis.open', { analysis: 'detailed' }],
+    ['analysis.detailed.set', { variable: { type: 'continuous_obs', key: 'score' }, options: { groupBy: 'cell_type' } }],
+    ['analysis.detailed.set', { options: { groupBy: '' } }],
     ['analysis.detailed.set', { variable: { type: 'categorical_obs', key: 'cell_type' } }],
     ['analysis.detailed.set', { plot: 'pieplot', plot_options: [{ option: 'maxCategories', value: 5 }] }],
     ['analysis.size.set', { analysis: 'markers', expanded: { width: 900, height: 600, optionsWidth: 260, footerHeight: 180, statsWidth: 320 } }],
@@ -558,7 +628,7 @@ test('how an analysis is shown, and an analysis sent another\'s genes, are steps
   })).toEqual({
     view: {
       more: true, groups: ['test', 'filters'], show: 'list', group: 'B cell',
-      heatmap: { transform: 'zscore', colorscale: 'Viridis', clusterRows: false, clusterCols: true, distance: 'correlation', linkage: 'average' },
+      heatmap: { transform: 'auto', colorscale: 'Viridis', clusterGenes: false, clusterGroups: true, distance: 'correlation', linkage: 'average' },
     },
     open: 'detailed',
   });
@@ -572,19 +642,19 @@ test('how an analysis is shown, and an analysis sent another\'s genes, are steps
     quick: [['cell_type'], ['score']],
     detailed: { type: 'categorical_obs', variable: 'cell_type', plot: 'pieplot', maxCategories: 5 },
   });
-  expect((await dispatch(page, 'analysis.quick.set', { categorical: ['batch'] })).error)
-    .toBe('There is no categorical field "batch"; the choices are "cell_type".');
-  expect((await dispatch(page, 'analysis.detailed.set', { plot: 'histogram' })).error)
-    .toMatch(/^Detailed cannot draw "histogram" for this variable; it draws /);
+  expect((await dispatch(page, 'analysis.quick.set', { categorical: ['batch'] })))
+    .toEqual({ code: 'analysis-no-such-field', error: 'There is no categorical field "batch"; the choices are "cell_type".' });
+  expect((await dispatch(page, 'analysis.detailed.set', { plot: 'histogram' })))
+    .toEqual({ code: 'analysis-value-not-taken', error: expect.stringMatching(/^Detailed cannot draw "histogram" for this variable; it draws /) });
   // Refused in one sentence, nothing changed.
-  expect((await dispatch(page, 'analysis.view.set', { analysis: 'markers', view: { set: 'T' } })).error)
-    .toBe('Marker genes has no view "set"; it takes "more", "groups", "plot", "show", "group" and "heatmap".');
-  expect((await dispatch(page, 'analysis.view.set', { analysis: 'markers', view: { group: 'NK cell' } })).error)
-    .toBe('There is no tested group "NK cell" in the marker genes result; its groups are "T cell", "B cell" and "Monocyte".');
-  expect((await dispatch(page, 'analysis.view.set', { analysis: 'signature', view: { set: 'B' } })).error)
-    .toBe('Gene signature has no result yet: run it, then choose the set it shows.');
-  expect((await dispatch(page, 'analysis.signature.set', { in: 1, options: {}, show: true })).error)
-    .toBe('"show" opens Gene signature in the panel (in "panel"); analysis window 1 shows its own.');
+  expect((await dispatch(page, 'analysis.view.set', { analysis: 'markers', view: { set: 'T' } })))
+    .toEqual({ code: 'analysis-no-such-view', error: 'Marker genes has no view "set"; it takes "more", "groups", "plot", "show", "group" and "heatmap".' });
+  expect((await dispatch(page, 'analysis.view.set', { analysis: 'markers', view: { group: 'NK cell' } })))
+    .toEqual({ code: 'analysis-value-not-taken', error: 'There is no tested group "NK cell" in the marker genes result; its groups are "T cell", "B cell" and "Monocyte".' });
+  expect((await dispatch(page, 'analysis.view.set', { analysis: 'signature', view: { set: 'B' } })))
+    .toEqual({ code: 'analysis-no-result', error: 'Gene signature has no result yet: run it, then choose the set it shows.' });
+  expect((await dispatch(page, 'analysis.signature.set', { in: 1, options: {}, show: true })))
+    .toEqual({ code: 'analysis-show-in-window', error: '"show" opens Gene signature in the panel (in "panel"); analysis window 1 shows its own.' });
 
   // A person's clicks: the same actions, one step each.
   await dispatch(page, 'analysis.open', { analysis: 'markers' });
@@ -596,12 +666,58 @@ test('how an analysis is shown, and an analysis sent another\'s genes, are steps
   const before = await headStep(page);
   await panel.getByRole('button', { name: 'Score as signature', exact: true }).click();
   const sent = await headStep(page);
-  expect(sent).toMatchObject({ type: 'analysis.signature.set', params: { in: 'panel', show: true }, label: 'Opened Signature' });
+  expect(sent).toMatchObject({ type: 'analysis.signature.set', params: { in: 'panel', show: true }, label: 'Opened Gene signature' });
   expect(sent.params.options.geneSets.length, 'the markers of each group, one set each').toBeGreaterThan(0);
+  expect(sent.params.options.groupBy, 'scored by the field they are of').toBe('cell_type');
   expect(await page.evaluate(() => window._comparisonModule.getOpenMode())).toBe('signature');
   await page.evaluate(() => window._cellucidHistories.current().undo());
   expect((await headStep(page)).id, 'one click, one step').toBe(before.id);
   expect(await page.evaluate(() => window._comparisonModule.getOpenMode())).toBe('genesPanel');
+
+  // Detailed by the categories of a field: one box a category, standing in the axes, named by the axis and by no legend.
+  await dispatch(page, 'analysis.open', { analysis: 'detailed' });
+  await dispatch(page, 'analysis.detailed.set', { variable: { type: 'continuous_obs', key: 'score' }, plot: 'boxplot' });
+  const detailed = page.locator('#analysis-panel-detailed');
+  await detailed.getByLabel('Group by', { exact: true }).selectOption({ label: 'cell_type' });
+  expect(await headStep(page)).toMatchObject({ type: 'analysis.detailed.set', params: { in: 'panel', options: { groupBy: 'cell_type' } }, origin: 'user', label: 'Group by: cell_type' });
+  // A plot whose kind of trace changes is drawn anew: it holds no data until it is.
+  const grouped = detailed.locator('.js-plotly-plot').filter({ visible: true });
+  await expect.poll(() => grouped.evaluateAll(plots => plots.flatMap(plot => (plot.data ?? []).map(trace => trace.name)))).toEqual(['T cell', 'B cell', 'Monocyte']);
+  await expect(grouped.locator('.legend')).toHaveCount(0);
+  expect(await grouped.evaluate(plot => {
+    const axes = plot.querySelector('.gridlayer').getBoundingClientRect();
+    return [...plot.querySelectorAll('.boxlayer .trace path.box')].map(box => {
+      const at = box.getBoundingClientRect();
+      return at.width > 0 && at.left >= axes.left - 1 && at.right <= axes.right + 1;
+    });
+  })).toEqual([true, true, true]);
+
+  // Split by a second field: each group's parts are compared inside it, one row a group, and each part has its row of statistics.
+  expect((await dispatch(page, 'field.push', {
+    key: 'half', kind: 'categorical', categories: ['early', 'late'], n_obs: CELLS, cells: null, values: Array.from({ length: CELLS }, (_, cell) => (cell < CELLS / 2 ? 0 : 1)),
+  })).error).toBeUndefined();
+  await detailed.getByLabel('Split by', { exact: true }).selectOption({ label: 'half' });
+  await expect.poll(() => grouped.evaluateAll(plots => plots.flatMap(plot => (plot.data ?? []).map(trace => trace.name)))).toEqual(['early', 'late'].flatMap(half => TYPES.map(() => half)));
+  await detailed.getByRole('button', { name: 'Expand', exact: true }).click();
+  const expanded = page.locator('.analysis-modal');
+  const rowsOf = name => expanded.getByRole('table', { name, exact: true }).locator('tr').evaluateAll(rows => rows.map(row => [...row.children].map(cell => cell.textContent)));
+  await expect(expanded.getByRole('table', { name: 'Test inside each group', exact: true })).toBeVisible();
+  // Ten cells a part, every one of the first, the reference, below every one of the second: r is 1, and p 2 in the 184,756 ways to deal them.
+  expect(await rowsOf('Test inside each group')).toEqual([
+    ['Group', 'Effect', 'Adj. p', 'p'], ...TYPES.map(type => [type, '1.000', '1.1e-5 ***', '1.1e-5']),
+  ]);
+  const statistics = await rowsOf('Statistics of each group');
+  expect(statistics[0]).toEqual(['cell_type', 'half', 'Cells', 'Mean', 'Median', 'Min', 'Max', 'Pop. SD']);
+  expect(statistics.slice(1).map(row => row.slice(0, 3))).toEqual(TYPES.flatMap(type => ['early', 'late'].map(half => [type, half, '10'])));
+  await page.keyboard.press('Escape');
+  await expect(expanded).toHaveCount(0);
+
+  // The clustered heatmap with one axis clustered draws that axis's tree alone (the genes' above, the groups' beside).
+  for (const [heatmap, trees] of [[{ clusterGenes: true, clusterGroups: false }, ['x2']], [{ clusterGenes: false, clusterGroups: true }, ['x3']], [{ clusterGenes: true, clusterGroups: true }, ['x2', 'x3']]]) {
+    expect((await dispatch(page, 'analysis.view.set', { analysis: 'markers', view: { show: 'clustered', heatmap } })).error, JSON.stringify(heatmap)).toBeUndefined();
+    expect(await panel.locator('.js-plotly-plot').filter({ visible: true }).evaluateAll(plots => plots.flatMap(plot => plot.data
+      .filter(trace => trace.mode === 'lines').map(trace => trace.xaxis))), JSON.stringify(heatmap)).toEqual(trees);
+  }
   expect(errors).toEqual([]);
 });
 
@@ -652,7 +768,7 @@ test("on the page's own history: an analysis's page choice survives a redraw and
     const keptGone = () => page.evaluate(() => {
       const there = new Set(window._cellucidState.getHighlightPages().map(each => each.id));
       return Object.entries(window._comparisonModule.exportSessionState().modes).flatMap(([mode, { settings }]) => (
-        [...settings.selectedPages, ...(settings.pageSelectorState?.selectedPages ?? [])].filter(id => !there.has(id)).map(id => `${mode}: ${id}`)
+        (settings.selectedPages ?? []).filter(id => !there.has(id)).map(id => `${mode}: ${id}`)
       ));
     });
     const ran = {};
@@ -698,10 +814,10 @@ test("on the page's own history: an analysis's page choice survives a redraw and
       ['layout.sidebar.show', { shown: false }],
       ['layout.theme.set', { theme: 'dark' }],
       ['analysis.open', { analysis: 'composition' }],
-      ['analysis.markers.set', { options: { groupBy: 'cell_type' } }],
+      ['analysis.markers.set', { options: { direction: 'down' } }],
       ['figure-export.set', { width: 120, include_axes: false }],
       ['figure-export.set', { auto_text_size: false }],
-      ['figure-export.set', { title_follows_dataset: false, title: 'Figure 1' }],
+      ['figure-export.set', { title: 'Figure 1' }],
       ['figure-export.set', { preview: { enabled: true, colorblind_mode: 'deuteranopia' } }],
     ]);
     for (const outcome of report) {
@@ -786,7 +902,7 @@ test('reading an analysis makes no state: get, set, undo returns every domain ex
     await history.undo();
     const afterCopy = differingDomains(beforeCopy, await atRest());
     return { out, afterReads, copied, afterCopy, windowsLeft: windows.getWindowCount() };
-  }, ['markers', 'differential', 'dotplot', 'signature', 'composition', 'correlation']);
+  }, ANALYSIS_MODES.filter(mode => mode.options !== null).map(mode => mode.name));
   expect(report.afterReads, 'analysis.result, analysis.cancel and the run\'s estimate change no state').toEqual([]);
   expect(report.copied).toBe('analysis.open');
   expect(report.afterCopy, 'the copy button\'s check leaves nothing but its window, which undo takes back').toEqual([]);
@@ -798,7 +914,7 @@ test('reading an analysis makes no state: get, set, undo returns every domain ex
     expect(entry.afterUndo, `analysis.${entry.name}: get, set (${entry.set}), undo returns every domain to where it started`).toEqual([]);
   }
   // A window's actions with no window open are refused in one sentence, changing nothing.
-  expect((await dispatch(page, 'analysis.window.close', { window: 1 })).error).toBe('There is no analysis window 1: none is open.');
+  expect((await dispatch(page, 'analysis.window.close', { window: 1 })).code).toBe('no-such-analysis-window');
   expect(errors).toEqual([]);
 });
 
@@ -843,6 +959,7 @@ test('a figure export option a person changes is one figure-export.set step, as 
   // The width in millimetres: a width alone that is no preset's makes the preset custom.
   const agent = await dispatch(page, 'figure-export.set', { width: 150, legend_position: 'bottom' }, { origin: 'agent', agent: 'Claude' });
   expect(agent.step).toMatchObject({ type: 'figure-export.set', origin: 'agent', label: 'Figure: 2 settings' });
+  expect(agent.outcome.changed.split(', ').sort()).toEqual(['legend_position', 'size_preset', 'width']);
   expect((await figureExport()).width).toBe(150);
   expect((await figureExport()).sizePreset).toBe('custom');
   await expect(page.locator('#figure-export-width')).toHaveValue('150');
@@ -860,7 +977,7 @@ test('a figure export option a person changes is one figure-export.set step, as 
     frame: { lock_aspect: false, rect: { x: 0, y: 0, width: 0.5, height: 0.5 } },
     preview: { enabled: false, colorblind_mode: 'none' },
   });
-  expect(refused.code).toBe('bad-value');
+  expect(refused.code).toBe('figure-settings-conflict');
   expect(refused.error).toMatch(/^These figure export settings do not go together: frame requires preview\.enabled/);
   expect((await figureExport()).frame).toBeNull();
   expect(errors).toEqual([]);

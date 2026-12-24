@@ -121,7 +121,7 @@ for (const [layout, viewport] of [
       // The guess turns the narrow arrays on, the 3-column t-SNE as the 3D
       // default; the view opens on the UMAP in 2D.
       await expect(page.locator('#data-mapping-disclosure > .disclosure-header-row .disclosure-desc'))
-        .toHaveText('5 on · t-SNE scale0 latents 3D · UMAP scale0 latents 2D · guessed');
+        .toHaveText('5 on · defaults 3D, 2D · guessed');
       // Every array can change its dimension; every editor starts closed.
       await expect(page.locator('.data-mapping-edit')).toHaveCount(12);
       await expect(page.locator('.data-mapping-editor:visible')).toHaveCount(0);
@@ -337,7 +337,7 @@ test('a 3-column array in 2D and a 2-column one in 1D: views, highlight, figure 
   await page.locator('#figure-export-section > summary').click();
   await page.getByRole('button', { name: /^Download\b/ }).click();
   await page.getByLabel('Download format').selectOption('svg');
-  await page.getByLabel('SVG point strategy').selectOption('full-vector');
+  await page.getByLabel('Vector point strategy').selectOption('full-vector');
   await page.getByLabel(/Export all views/).check();
   const figureDownload = page.waitForEvent('download');
   await page.locator('#figure-export-btn').click();

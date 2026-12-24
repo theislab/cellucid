@@ -9,13 +9,20 @@
 //   `package-lock.json` locks with its integrity: Inter 4.001, the release
 //   Google Fonts builds `inter-latin.woff2` from. WOFF2 is read and written by
 //   `woff2-encoder` (Google's woff2, pinned alike). Nothing is fetched.
-// - It is subset with fontTools (`CELLUCID_PYTHON`, else the workspace's
-//   Python environment, else `python3`) to exactly the characters
+// - It is subset with fontTools at the exact version `FONTTOOLS_VERSION`
+//   names (the first of `CELLUCID_PYTHON`, the workspace's Python environment
+//   and `python3` that holds it) to exactly the characters
 //   `interfaceCharacters` finds outside the Latin face, its optical size
 //   fixed at 14 as the Latin face's is (that face has only the weight axis),
 //   and its Windows ascent and descent set to the Latin face's; its other
 //   vertical metrics must already equal the Latin face's, or the build
 //   refuses (a line holding a symbol would stand taller than one without).
+//   The bytes are fontTools' work and its defaults', which change between
+//   its releases (the naming records a subset keeps did): the same version,
+//   inputs and options give the same bytes on every host, another version
+//   other bytes, so a Python with another one is passed over. The options
+//   the face depends on are set here rather than left to that version's
+//   defaults.
 // - A character Inter holds no glyph of refuses the build, naming where the
 //   interface writes it: draw it as a shape (`components/_shapes.css`).
 // - The face's `unicode-range` in `assets/css/base/_fonts.css` is written
@@ -30,10 +37,12 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
 
 import {
   FONT_FACES_CSS, interfaceCharacters, interfaceFontFaces, unicodeRangeOf, woff2CodePoints, woff2Tables,
 } from './interface-text.mjs';
+import { wasStarted } from './lib/started.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -42,6 +51,8 @@ export const SYMBOLS_FACE = 'assets/fonts/inter-symbols.woff2';
 /** The pinned packages it is made with: the font and the WOFF2 codec. */
 export const FONT_PACKAGE = 'inter-ui';
 export const WOFF2_PACKAGE = 'woff2-encoder';
+/** The fontTools release the face is built with (the workspace's Python environment holds it). */
+export const FONTTOOLS_VERSION = '4.69.1';
 const SOURCE_FILE = 'variable/InterVariable.woff2';
 /** The optical size the Latin face is an instance at (Inter's default). */
 const OPTICAL_SIZE = 14;
@@ -56,6 +67,9 @@ source, target, wanted = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
 font = TTFont(source, recalcTimestamp=False, lazy=False)
 options = subset.Options()
 options.recalc_timestamp = False
+# The naming records 0 to 6 (copyright, family, style, identifier, full name, version, PostScript name); the subsetter
+# keeps besides them every record the font's axes and instances name.
+options.name_IDs = [0, 1, 2, 3, 4, 5, 6]
 subsetter = subset.Subsetter(options)
 subsetter.populate(unicodes=wanted["codes"])
 subsetter.subset(font)
@@ -89,11 +103,12 @@ function pinnedPackage(root, name) {
 
 /**
  * The Python this build runs fontTools with: the first of `CELLUCID_PYTHON`,
- * the workspace's Python environment and `python3` that imports it, or null
- * when none does; `passedOver` says why each one before it was not taken
- * (not there, or no fontTools in it). Only those two answers pass a
- * candidate over: any other failure to ask it (no child process can be
- * started here, a signal) is thrown, never taken for "no fontTools".
+ * the workspace's Python environment and `python3` that imports fontTools at
+ * `FONTTOOLS_VERSION`, or null when none does; `passedOver` says why each one
+ * before it was not taken (not there, no fontTools in it, or another version
+ * of it). Only those answers pass a candidate over: any other failure to ask
+ * it (no child process can be started here, a signal) is thrown, never taken
+ * for "no fontTools".
  *
  * @returns {{python: string|null, passedOver: string[]}}
  */
@@ -106,15 +121,21 @@ export function findFontToolsPython(root = ROOT) {
       passedOver.push(`${candidate}: not there`);
       continue;
     }
-    const run = spawnSync(candidate, ['-c', 'import fontTools.subset, fontTools.varLib.instancer'], { stdio: 'ignore' });
+    const run = spawnSync(candidate, ['-c', 'import fontTools, fontTools.subset, fontTools.varLib.instancer; print(fontTools.version)'],
+      { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8' });
     if (/** @type {NodeJS.ErrnoException | undefined} */ (run.error)?.code === 'ENOENT') {
       passedOver.push(`${candidate}: not found`);
       continue;
     }
     if (run.error !== undefined) throw new Error(`${candidate} could not be asked whether it holds fontTools: ${run.error.message}`);
     if (run.signal !== null) throw new Error(`${candidate} ended on ${run.signal} when asked whether it holds fontTools`);
-    if (run.status === 0) return { python: candidate, passedOver };
-    passedOver.push(`${candidate}: no fontTools`);
+    if (run.status !== 0) {
+      passedOver.push(`${candidate}: no fontTools`);
+      continue;
+    }
+    const version = run.stdout.trim();
+    if (version === FONTTOOLS_VERSION) return { python: candidate, passedOver };
+    passedOver.push(`${candidate}: fontTools ${version}, not ${FONTTOOLS_VERSION}`);
   }
   return { python: null, passedOver };
 }
@@ -157,7 +178,7 @@ export async function buildSymbolsFace(root = ROOT) {
   const fontFolder = pinnedPackage(root, FONT_PACKAGE);
   const codec = await import(pathToFileURL(join(pinnedPackage(root, WOFF2_PACKAGE), 'dist', 'index.js')).href);
   const { python, passedOver } = findFontToolsPython(root);
-  if (python === null) throw new Error(`No Python with fontTools (${passedOver.join('; ')}): set CELLUCID_PYTHON to one.`);
+  if (python === null) throw new Error(`No Python with fontTools ${FONTTOOLS_VERSION} (${passedOver.join('; ')}): set CELLUCID_PYTHON to one.`);
   const { latin, wanted } = symbolsWanted(root);
   const scratch = mkdtempSync(join(tmpdir(), 'cellucid-font-'));
   try {
@@ -189,7 +210,8 @@ export function withSymbolsRange(css, range) {
 }
 
 async function main() {
-  const check = process.argv.includes('--check');
+  // Strict: an argument it does not know stops it, where a misspelt --check would write.
+  const { check } = parseArgs({ options: { check: { type: 'boolean' } } }).values;
   const { bytes, unicodeRange } = await buildSymbolsFace();
   const facePath = join(ROOT, ...SYMBOLS_FACE.split('/'));
   const cssPath = join(ROOT, ...FONT_FACES_CSS.split('/'));
@@ -209,7 +231,7 @@ async function main() {
   console.log(`${SYMBOLS_FACE}: ${bytes.length} bytes, ${unicodeRange}`);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (wasStarted(import.meta)) {
   main().catch(error => {
     console.error(error.message);
     process.exit(1);

@@ -54,7 +54,7 @@ function scene({ dimension, groups, hidden = [] }) {
     // Every view shows a layout (a file with no embedding is another test's).
     hasLayout: () => true,
     getCameraParams: () => ({ fov: FOV }),
-    getPresentedLayout: () => ({ panes: [{ viewId: 'live', visibleCssWidth: 1200, visibleCssHeight: 800 }] }),
+    getRestingLayout: () => ({ panes: [{ viewId: 'live', visibleCssWidth: 1200, visibleCssHeight: 800 }] }),
     getViewCameraState: () => ({ navigationMode: dimension === 3 ? 'orbit' : 'planar', orbit: { theta: Math.PI / 4, phi: Math.PI / 4, radius: 3, targetRadius: 3, target: [0, 0, 0] } }),
     withBorrowedViewData: (viewId, callback) => callback({ positions: Float32Array.from(positions), transparency, pointCount, dimensionLevel: dimension }),
     getSnapshotViews: () => [],
@@ -133,11 +133,11 @@ test('categories named are framed each and together; hidden ones are said, never
   assert.deepEqual(result.direction, { azimuth: 45, elevation: 45 });
   await assert.rejects(
     reads.framing({ field: { source: 'obs', key: 'cell_type' }, categories: ['Delta'], fill: 0.8 }, { signal: null }),
-    { name: 'ActionRefused', message: /has no cells shown in View 1/ }
+    { code: 'framing-categories-not-shown' }
   );
   await assert.rejects(
     reads.framing({ categories: ['Beta'], fill: 0.8 }, { signal: null }),
-    { name: 'ActionRefused', message: 'Categories are named with the field they belong to: give field too.' }
+    { code: 'framing-category-without-field' }
   );
 });
 
@@ -145,7 +145,7 @@ test('with no dataset, or a view that places no cell, framing is refused with th
   const { state, viewer } = scene({ dimension: 2, groups: [{ label: 'a', center: [0, 0, 0], spread: [1, 1, 0], n: 50 }] });
   for (const [pointCount, layout, message] of [[0, false, noDatasetOpenTo('frame cells')], [50, false, noEmbeddingTo('frame cells')]]) {
     const reads = createFramingReads({ state: { ...state, pointCount }, viewer: { ...viewer, hasLayout: () => layout } });
-    await assert.rejects(reads.framing({}, {}), { name: 'ActionRefused', code: 'unavailable', message });
+    await assert.rejects(reads.framing({}, {}), { name: 'ActionRefused', code: 'no-positions', message });
   }
 });
 

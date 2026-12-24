@@ -28,6 +28,7 @@
  */
 
 import { requireExactKeys } from '../../utils/exact-record.js';
+import { ContractError } from '../../utils/errors.js';
 
 
 const KEYS_BY_KIND = Object.freeze({
@@ -40,7 +41,7 @@ const KEYS_BY_KIND = Object.freeze({
 function requireText(value, label) {
   if (typeof value !== 'string' || value.length === 0 || value !== value.trim() ||
       /[\u0000-\u001f\u007f]/.test(value)) {
-    throw new TypeError(`${label} must be a non-empty, unpadded string.`);
+    throw new ContractError('session-source-text', `${label} must be a non-empty, unpadded string.`);
   }
   return value;
 }
@@ -57,16 +58,17 @@ export function assertDatasetSourceRecord(value, context) {
   const kind = value?.kind;
   const keys = Object.hasOwn(KEYS_BY_KIND, kind) ? KEYS_BY_KIND[kind] : null;
   if (keys === null) {
-    throw new TypeError(`${context} kind must be "sample", "link", "remote" or "file".`);
+    throw new ContractError('session-source-kind', `${context} kind must be "sample", "link", "remote" or "file".`);
   }
   requireExactKeys(value, [...keys], context);
   requireText(value.dataset, `${context} dataset`);
   if (kind === 'link') requireText(value.locator, `${context} locator`);
   if (kind === 'file') requireText(value.name, `${context} name`);
   if (kind === 'remote') {
-    const url = new URL(requireText(value.url, `${context} url`));
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-      throw new TypeError(`${context} url must be an http(s) address.`);
+    const text = requireText(value.url, `${context} url`);
+    const url = URL.canParse(text) ? new URL(text) : null;
+    if (url === null || (url.protocol !== 'https:' && url.protocol !== 'http:')) {
+      throw new ContractError('session-source-url', `${context} url must be an http(s) address.`);
     }
   }
   return value;

@@ -24,7 +24,7 @@ const AUTO_PULL_STORAGE_KEY =
 export function readAutoPullPreferences() {
   const kept = webStorage('localStorage');
   if (kept === null) {
-    throw new Error('Auto-pull preferences require localStorage');
+    throw Object.assign(new Error('Auto-pull preferences require localStorage'), { code: 'local-storage-unavailable' });
   }
   return parseAutoPullPreferences(
     kept.getItem(AUTO_PULL_STORAGE_KEY)
@@ -34,7 +34,7 @@ export function readAutoPullPreferences() {
 export function writeAutoPullPreferences(prefs) {
   const kept = webStorage('localStorage');
   if (kept === null) {
-    throw new Error('Auto-pull preferences require localStorage');
+    throw Object.assign(new Error('Auto-pull preferences require localStorage'), { code: 'local-storage-unavailable' });
   }
   kept.setItem(
     AUTO_PULL_STORAGE_KEY,

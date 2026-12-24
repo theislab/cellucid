@@ -265,6 +265,142 @@ test('a file opened again from its first description is asked for its version fi
   await assert.rejects(confirmFileVersion({ ...file, downloaded: new Blob([BYTES]) }, { environment: disk.environment, fetch: head('"v9"') }), { code: 'changed' });
 });
 
+test('only an answer that is the file\'s names another version of it: no answer, a refusal, a file gone and a web page forget nothing kept', async t => {
+  const disk = opfsOnDisk();
+  t.after(() => disk.cleanup());
+  disk.environment.navigator.locks = createLocks();
+  host(t);
+  const file = { ...remoteFile('written:65536 modified:Tue, 27 Oct 2026 10:00:00 GMT'), etag: undefined, lastModified: 'Tue, 27 Oct 2026 10:00:00 GMT' };
+  const parts = keptPartsOf(file, { environment: disk.environment, tab: 'tab' });
+  await createByteReader(withKeptParts(httpByteSource(file), parts)).read(0, 1000);
+  await parts.close();
+  const kept = async () => (await keptCatalog(disk.environment).list()).length;
+  assert.equal(await kept(), 1);
+  const page = { 'Content-Type': 'text/html; charset=utf-8', 'Last-Modified': 'Fri, 30 Oct 2026 08:00:00 GMT', ETag: '"page"' };
+  const PAGE = '<!DOCTYPE html><html><body>Sign in to this network</body></html>';
+  const answers = {
+    'no answer': () => { throw new TypeError('Failed to fetch'); },
+    'a sign-in asked for': () => new Response(null, { status: 401 }),
+    'a network refused': () => new Response(null, { status: 403 }),
+    'a file gone': () => new Response(null, { status: 404 }),
+    'a file gone for good': () => new Response(null, { status: 410 }),
+    'a server failing': () => new Response(null, { status: 503 }),
+    'a network that wants a sign-in': () => new Response(null, { status: 511 }),
+    'a portal\'s page': method => new Response(method === 'HEAD' ? null : PAGE, { status: 200, headers: page }),
+  };
+  let told = 0;
+  const environment = disk.environment;
+  for (const [what, answer] of Object.entries(answers)) {
+    // A file its host serves only whole: its download is checked by a HEAD.
+    await assert.rejects(
+      confirmFileVersion({ ...file, downloaded: new Blob([BYTES]) }, { environment, fetch: async (url, init) => answer(init.method ?? 'GET'), onChanged: () => told++ }),
+      error => error.code !== 'changed',
+      what
+    );
+    assert.equal(await kept(), 1, what);
+  }
+  // A file read in parts, answered with the page (its other answers are asked again as every read's are).
+  await assert.rejects(
+    confirmFileVersion(file, { environment, fetch: async (url, init) => answers['a portal\'s page'](init.method ?? 'GET'), onChanged: () => told++ }),
+    { code: 'unreadable' }
+  );
+  // A provider that could not be asked; and one whose revision is not found: the person is told, nothing is forgotten.
+  await assert.rejects(
+    confirmFileVersion(file, { environment, access: { confirmVersion: async () => { throw new TypeError('Failed to fetch'); }, target: async () => ({ url: file.url }) }, onChanged: () => told++ }),
+    TypeError
+  );
+  const gone = { target: async () => ({ url: file.url }), isChanged: status => status === 404 };
+  await assert.rejects(
+    confirmFileVersion(file, { environment, access: gone, fetch: async () => new Response(null, { status: 404 }), onChanged: () => told++ }),
+    error => error.code === 'changed' && /was replaced on its host since it was opened; open it again/.test(error.message)
+  );
+  assert.deepEqual([await kept(), told], [1, 0]);
+  // The file itself, of another date: another version.
+  const moved = async () => new Response(null, { status: 200, headers: { 'Last-Modified': 'Fri, 30 Oct 2026 08:00:00 GMT' } });
+  await assert.rejects(confirmFileVersion({ ...file, downloaded: new Blob([BYTES]) }, { environment, fetch: moved, onChanged: () => told++ }), { code: 'changed' });
+  assert.deepEqual([await kept(), told], [0, 1]);
+});
+
+test('a provider that cannot be asked whether the version holds loses nothing: what it confirmed before stays, and what was read since is kept once it answers', async t => {
+  const disk = opfsOnDisk();
+  t.after(() => disk.cleanup());
+  disk.environment.navigator.locks = createLocks();
+  const asked = countingHost(t);
+  let online = true;
+  let changed = 0;
+  const file = remoteFile('md5:aa:4096');
+  const confirm = async () => {
+    if (!online) throw new TypeError('Failed to fetch');
+    return true;
+  };
+  const opened = () => {
+    const parts = keptPartsOf(file, { environment: disk.environment, tab: 'tab', confirm, onChanged: () => changed++ });
+    parts.measuredBy(NEVER_QUIET);
+    return { parts, reader: createByteReader(withKeptParts(httpByteSource(file), parts)) };
+  };
+  const first = opened();
+  await first.reader.read(0, 1000);
+  await first.parts.close();
+  // The next visit reads on, and its network goes before the page is hidden.
+  disk.environment.navigator.locks = createLocks();
+  const second = opened();
+  await second.reader.read(8000, 1000);
+  online = false;
+  await flushKeptParts();
+  assert.equal(changed, 0, 'no answer names no other version');
+  // Back online: the same pieces are confirmed when it is hidden again.
+  online = true;
+  await flushKeptParts();
+  disk.environment.navigator.locks = createLocks();
+  const third = opened();
+  const before = asked.length;
+  await third.reader.read(0, 1000);
+  await third.reader.read(8000, 1000);
+  assert.deepEqual(asked.slice(before), [], 'both visits\' bytes are kept');
+  // A visit that ends offline leaves what was confirmed, and nothing of what was not.
+  await third.reader.read(20_000, 1000);
+  online = false;
+  await third.parts.close();
+  assert.equal(changed, 0);
+  assert.equal(await journalBytes(disk, 2000), 2000);
+  online = true;
+  await second.parts.close();
+});
+
+test('a reader closed before the provider confirmed what it read last is answered all the same, and leaves', async t => {
+  const { createInProcessAnnDataReaderWorker } = await import('./helpers/anndata-reader-in-process.mjs');
+  const { AnnDataReaderClient, setAnnDataReaderWorkerFactory } = await import('../assets/js/data/anndata-reader-client.js');
+  const { registerSourceAccess, releaseSourceAccess } = await import('../assets/js/data/sources/access.js');
+  const disk = opfsOnDisk();
+  t.after(() => disk.cleanup());
+  disk.environment.navigator.locks = createLocks();
+  t.after(disk.installAsGlobal());
+  const fixture = new Uint8Array(readFileSync(new URL('./fixtures/gene-read/cellxgene-shaped.h5ad', import.meta.url)));
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async (input, init = {}) => {
+    const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(new Headers(init.headers ?? {}).get('Range')).map(Number);
+    const last = Math.min(end, fixture.length - 1);
+    return new Response(fixture.slice(start, last + 1), { status: 206, headers: { 'Content-Range': `bytes ${start}-${last}/${fixture.length}` } });
+  };
+  let worker = null;
+  setAnnDataReaderWorkerFactory(() => (worker = createInProcessAnnDataReaderWorker()));
+  t.after(() => setAnnDataReaderWorkerFactory(() => createInProcessAnnDataReaderWorker()));
+  for (const released of [false, true]) {
+    let checks = 0;
+    const access = registerSourceAccess({
+      provider: 'gdrive', target: async () => ({ url: 'https://host.test/data/drive.h5ad' }), version: { confirm: async () => { checks++; return true; } },
+    });
+    const client = new AnnDataReaderClient();
+    await client.open({ file: { url: 'https://host.test/data/drive.h5ad', size: fixture.length, name: 'drive.h5ad', access, identity: { kind: 'remote', key: `gdrive:${released}`, version: 'md5:aa' } } });
+    checks = 0;
+    client.close();
+    if (released) releaseSourceAccess(access);
+    await until(() => worker.terminated, 'the reader worker left');
+    assert.equal(checks, released ? 0 : 1);
+  }
+});
+
 test('a reader opened again from an earlier description reads its held bytes from memory first: the old head\'s timing measures nothing', async t => {
   const { openDatasetStore } = await import('../assets/js/data/anndata/open.js');
   const fixture = new Uint8Array(readFileSync(new URL('./fixtures/gene-read/cellxgene-shaped.h5ad', import.meta.url)));

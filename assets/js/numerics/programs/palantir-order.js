@@ -83,9 +83,20 @@ const cellFirst = u => u * CELLS_A_UNIT;
 /** Past the last cell of unit `u`. @param {{n: number}} S @param {number} u */
 const cellEnd = (S, u) => Math.min(S.n, (u + 1) * CELLS_A_UNIT);
 
+/**
+ * Where unit `u`'s first cell's `width` elements are in the worker's owned buffer `name`, which holds from element
+ * `c.from[name]` on (its own units' parts, or 0 where it is whole: `../program.js` `ownedOf`).
+ *
+ * @param {import('../program.js').UnitContext} c
+ * @param {string} name
+ * @param {number} u
+ * @param {number} width
+ */
+const ownAt = (c, name, u, width) => u * CELLS_A_UNIT * width - c.from[name];
+
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'palantir-order': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'palantir-order': ${words}`), { code });
 }
 
 /**
@@ -124,9 +135,9 @@ export const PALANTIR_ORDER = defineProgram({
 
   shape(params, lengths, { D }) {
     const { maxIterations } = params;
-    if (!Number.isSafeInteger(maxIterations) || maxIterations < 1) refuse(`maxIterations is 1 or more, not ${String(maxIterations)}.`);
-    if (lengths.sources !== D.rows) refuse(`sources names ${formatCountOf(lengths.sources ?? 0, 'waypoint')}, and D holds ${formatCountOf(D.rows, 'row')}: one a waypoint.`);
-    if (D.rows === 0) refuse('D holds no row: the start is its first.');
+    if (!Number.isSafeInteger(maxIterations) || maxIterations < 1) refuse('palantir-order-max-iterations', `maxIterations is 1 or more, not ${String(maxIterations)}.`);
+    if (lengths.sources !== D.rows) refuse('palantir-order-sources-length', `sources names ${formatCountOf(lengths.sources ?? 0, 'waypoint')}, and D holds ${formatCountOf(D.rows, 'row')}: one a waypoint.`);
+    if (D.rows === 0) refuse('palantir-order-no-row', 'D holds no row: the start is its first.');
     const n = D.row;
     return { n, rows: D.rows, blocks: D.blocks, blockRows: D.blockRows, units: Math.ceil(n / CELLS_A_UNIT) };
   },
@@ -151,6 +162,7 @@ export const PALANTIR_ORDER = defineProgram({
     // Block a[0] of the first traversal: each cell's nearest waypoint and its distances' moments; the start's row, τ⁽⁰⁾.
     scan: {
       stream: 'D',
+      reads: (S, a, u, P, into) => into.minors(cellFirst(u), cellEnd(S, u)),
       owns: ['near', 'moments'],
       units: S => S.units,
       scratch: [],
@@ -161,15 +173,15 @@ export const PALANTIR_ORDER = defineProgram({
         if (a[0] === 0) into.write('tau0', cellFirst(u), cellEnd(S, u));
       },
       run(c, u, a) {
-        const { n } = c.S;
         const { DHead, DRows, near, moments, tau0 } = c.v;
         const first = cellFirst(u);
         const end = cellEnd(c.S, u);
-        const own = u * CELLS_A_UNIT;
+        const own = ownAt(c, 'near', u, 1);
+        const ownMoments = ownAt(c, 'moments', u, MOMENTS);
         if (a[0] === 0) {
           for (let i = first; i < end; i++) {
             near[own + i - first] = Infinity;
-            const at = (own + i - first) * MOMENTS;
+            const at = ownMoments + (i - first) * MOMENTS;
             moments[at] = 0;
             moments[at + 1] = 0;
             moments[at + 2] = 0;
@@ -177,14 +189,14 @@ export const PALANTIR_ORDER = defineProgram({
         }
         const top = DHead[0];
         for (let r = top, stop = DHead[1]; r < stop; r++) {
-          const row = (r - top) * n;
+          const row = (r - top) * c.row.DRows - c.from.DRows;
           for (let i = first; i < end; i++) {
             const d = DRows[row + i];
             if (r === 0) tau0[i] = d < Infinity ? d : NaN;
             if (!(d < Infinity)) continue;
             const mine = own + i - first;
             if (d < near[mine]) near[mine] = d;
-            const at = mine * MOMENTS;
+            const at = ownMoments + (i - first) * MOMENTS;
             moments[at]++;
             moments[at + 1] += d;
             moments[at + 2] += d * d;
@@ -203,9 +215,9 @@ export const PALANTIR_ORDER = defineProgram({
       partial: MOMENTS,
       run(c, u) {
         const { moments } = c.v;
-        const own = u * CELLS_A_UNIT;
+        const own = ownAt(c, 'moments', u, MOMENTS);
         for (let i = cellFirst(u), end = cellEnd(c.S, u); i < end; i++) {
-          const at = (own + i - cellFirst(u)) * MOMENTS;
+          const at = own + (i - cellFirst(u)) * MOMENTS;
           c.part[0] += moments[at];
           c.part[1] += moments[at + 1];
           c.part[2] += moments[at + 2];
@@ -217,23 +229,25 @@ export const PALANTIR_ORDER = defineProgram({
     // a[1] is the bandwidth, a[2] which τ is the one refined (0: tau0).
     update: {
       stream: 'D',
+      reads: (S, a, u, P, into) => into.minors(cellFirst(u), cellEnd(S, u)),
       owns: ['acc', 'near'],
       units: S => S.units,
       scratch: [],
       sends: () => 0,
       writes: (S, a, u, P, into) => into.write('acc', u * CELLS_A_UNIT * ACC, (u + 1) * CELLS_A_UNIT * ACC),
       run(c, u, a) {
-        const { n, blocks } = c.S;
+        const { blocks } = c.S;
         const { DHead, DRows, sources, near, acc } = c.v;
         const tau = a[2] === 0 ? c.v.tau0 : c.v.tau1;
         const h = 0.5 / (a[1] * a[1]);
         const first = cellFirst(u);
         const end = cellEnd(c.S, u);
-        const own = u * CELLS_A_UNIT;
-        if (a[0] % blocks === 0) acc.fill(0, own * ACC, (own + end - first) * ACC);
+        const own = ownAt(c, 'near', u, 1);
+        const ownAcc = ownAt(c, 'acc', u, ACC);
+        if (a[0] % blocks === 0) acc.fill(0, ownAcc, ownAcc + (end - first) * ACC);
         const top = DHead[0];
         for (let r = top, stop = DHead[1]; r < stop; r++) {
-          const row = (r - top) * n;
+          const row = (r - top) * c.row.DRows - c.from.DRows;
           // The start's perspective is from 0, and adds its distance to every cell.
           const start = r === 0;
           const tw = start ? 0 : tau[sources[r]];
@@ -241,10 +255,9 @@ export const PALANTIR_ORDER = defineProgram({
             const d = DRows[row + i];
             const ti = tau[i];
             if (!(d < Infinity) || !(ti - ti === 0)) continue;
-            const mine = own + i - first;
-            const e = palantirWeight(d, near[mine], h);
+            const e = palantirWeight(d, near[own + i - first], h);
             if (e === 0) continue;
-            const at = mine * ACC;
+            const at = ownAcc + (i - first) * ACC;
             acc[at] += e;
             acc[at + 1] += e * (!start && ti < tw ? tw - d : tw + d);
           }
@@ -266,9 +279,9 @@ export const PALANTIR_ORDER = defineProgram({
         const before = a[0] === 0 ? c.v.tau0 : c.v.tau1;
         const after = a[0] === 0 ? c.v.tau1 : c.v.tau0;
         const first = cellFirst(u);
-        const own = u * CELLS_A_UNIT;
+        const own = ownAt(c, 'acc', u, ACC);
         for (let i = first, end = cellEnd(c.S, u); i < end; i++) {
-          const at = (own + i - first) * ACC;
+          const at = own + (i - first) * ACC;
           const weight = acc[at];
           const value = weight > 0 ? acc[at + 1] / weight : NaN;
           after[i] = value;
@@ -290,11 +303,14 @@ export const PALANTIR_ORDER = defineProgram({
       run(c, u, a) {
         const before = a[0] === 0 ? c.v.tau0 : c.v.tau1;
         const after = a[0] === 0 ? c.v.tau1 : c.v.tau0;
+        // Read once a unit: a call's arguments are a frozen array, which JavaScriptCore reads far slower than a local.
+        const meanBefore = a[1];
+        const meanAfter = a[2];
         for (let i = cellFirst(u), end = cellEnd(c.S, u); i < end; i++) {
           const y = after[i];
           if (!(y - y === 0)) continue;
-          const dx = before[i] - a[1];
-          const dy = y - a[2];
+          const dx = before[i] - meanBefore;
+          const dy = y - meanAfter;
           c.part[0] += dx * dy;
           c.part[1] += dx * dx;
           c.part[2] += dy * dy;
@@ -350,7 +366,7 @@ export const PALANTIR_ORDER = defineProgram({
         const least = a[1];
         const span = a[2];
         const first = cellFirst(u);
-        const own = u * CELLS_A_UNIT;
+        const own = ownAt(c, 'near', u, 1);
         for (let i = first, end = cellEnd(c.S, u); i < end; i++) {
           const value = tau[i];
           pseudotime[i] = value - value === 0 ? Math.fround(span > 0 ? (value - least) / span : 0) : NaN;
@@ -371,6 +387,7 @@ export const PALANTIR_ORDER = defineProgram({
     let converged = 0;
     let correlation = NaN;
     for (let t = 1; t < params.maxIterations; t++) {
+      yield ['round', t];
       for (let b = 0; b < blocks; b++) yield ['update', t * blocks + b, bandwidth, refined];
       // A call's answer is the plan's until its next call: what the plan keeps of it is read now.
       const sums = yield ['step', refined];
@@ -419,6 +436,8 @@ export const PALANTIR_ORDER = defineProgram({
     shared: { scan: 7, moments: 27.8, update: 13.3, step: 27.7, correlate: 54.6, range: 2.7, finish: 11.8 },
     handed: { scan: 7.9, moments: 42.5, update: 30, step: 34, correlate: 121, range: 17.1, finish: 20.7 },
   },
+
+  rounds: { word: 'refinement', most: (S, params) => Math.max(0, params.maxIterations - 1), atMost: true },
 
   examples: [
     {

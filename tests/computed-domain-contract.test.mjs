@@ -44,21 +44,24 @@ import { ACTION_DEFINITIONS } from '../assets/js/app/actions/definitions/index.j
 import { createActionCatalog } from '../assets/js/app/actions/catalog.js';
 import { createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { FIELD, VISIBLE_CELLS_READS, visibleCellsFollow } from '../assets/js/app/actions/definitions/params.js';
-import { createHistory } from '../assets/js/app/history/history.js';
+import { createHistoryController } from '../assets/js/app/history/history.js';
 import { arraysNamed } from '../assets/js/app/actions/param-names.js';
+import { forCallers } from '../assets/js/app/actions/schema.js';
 import { createComputedRefs } from '../assets/js/app/compute/refs.js';
 import { createViewCarry } from '../assets/js/app/session/view-carry.js';
+import { viewsSteady } from '../assets/js/app/state/managers/views-change.js';
 import { leavingOf, mappingWithout } from '../assets/js/app/compute/computed-data.js';
 import { canonicalEmbeddingId } from '../assets/js/data/data-mapping.js';
 import {
-  EMPTY_COMPUTED, arraysMadeBy, computedHolds, computedPart, computedPartMade, computedPartRead, dependantsOf, describeComputed, elementKey, mountRequestsOf, resultsMadeBy, unionOf,
+  EMPTY_COMPUTED, arraysMadeBy, computedHolds, computedPart, computedPartMade, computedPartRead, dependantsOf, describeComputed, elementKey, indexOf, mountRequestsOf, resultsMadeBy, unionOf,
   withResult, withoutResults,
 } from '../assets/js/app/compute/computed-value.js';
 import { hashValue } from '../assets/js/app/history/value-pool.js';
-import { analysisPart, analysisPartMade } from '../assets/js/app/state/domains/analysis.js';
+import { ANALYSIS_PARTS, analysisPart } from '../assets/js/app/state/domains/analysis.js';
 import { installAnalysisActions } from '../assets/js/app/analysis/actions.js';
 import { rowsOf } from '../assets/js/app/analysis/options/analysis-rows.js';
 import { ACCORDION_SECTIONS } from '../assets/js/app/compute/rows.js';
+import { visibleCellsNow } from '../assets/js/app/analysis/shared/cells-taken.js';
 import { decodeAnalysisResult } from '../assets/js/app/analysis/shared/analysis-result-codec.js';
 import { createResultEnvelope } from '../assets/js/app/analysis/shared/analysis-result-session.js';
 import { createComputedDomain } from '../assets/js/app/state/domains/computed.js';
@@ -75,22 +78,26 @@ import { promiseWithResolvers } from '../assets/js/utils/promise-resolvers.js';
 import { MAPPING_ROLES, createMappingDomain, mappingPart, mappingPartRead } from '../assets/js/app/state/domains/mapping.js';
 import { RECORDS } from '../assets/js/app/state/domains/records.js';
 import { readRecordShape } from '../assets/js/app/state/domains/record-keys.js';
+import { createCandidateAnnDataBinding } from '../assets/js/data/anndata-provider.js';
 import { AnnDataReaderClient } from '../assets/js/data/anndata-reader-client.js';
 import { BaseAnnDataAdapter } from '../assets/js/data/base-anndata-adapter.js';
 import { keptCatalog } from '../assets/js/data/kept/catalog.js';
 import { removeComputedResults } from '../assets/js/data/kept/computed-results.js';
 import { COMPUTED_NOT_MADE } from '../assets/js/data/kept/not-made.js';
+import { resultCode } from '../assets/js/data/kept/result-code.js';
 import { array, categorical, dense, mapping, minimalAnnData } from './helpers/anndata-store.mjs';
 import { clustering, embedding, graph, latent, openComputedPage, score } from './helpers/computed-page.mjs';
 import { pickedFolder } from './helpers/mounted-twins.mjs';
 import { canonicalJson } from '../assets/js/data/anndata/transcode/kept-format.js';
 import { sha256Hex } from '../assets/js/utils/sha256.js';
-import { openComputePage } from './helpers/compute-page.mjs';
+import { loadFieldsOf, openComputePage } from './helpers/compute-page.mjs';
 import { openCountsPage } from './helpers/compute-counts.mjs';
 import { makePage } from './history-fake-page.mjs';
 import { SAVE_DEFAULTS, writeSharedHistory } from '../assets/js/app/session/share-scope.js';
 import { readHistoryFileManifest, staleOf } from '../assets/js/app/session/history-file.js';
-import { validateDataMapping } from '../assets/js/data/data-mapping.js';
+import { compareEmbeddingRefs, validateDataMapping } from '../assets/js/data/data-mapping.js';
+import { LANDS_AT_ONCE } from './helpers/lands-at-once.mjs';
+import { runStages } from './helpers/run-form.mjs';
 
 const viewer = { getSnapshotViews: () => [] };
 const ownerOf = page => createComputedDomain({ computed: page.computed, viewer });
@@ -142,9 +149,10 @@ test('the value: a result joins last, takes the keys it is made under, and keeps
   assert.deepEqual(dependantsOf(value, [pca.id]), [neighbors.id, leiden.id]);
   assert.deepEqual(dependantsOf(value, [leiden.id]), []);
 
-  // What two values mount between them: the second, then what the first presents under no key of it.
+  // What two values mount between them: the second, then what the first presents under no key of it, a result that gave
+  // up one key with the others it has.
   assert.deepEqual(unionOf(value, replaced).results.map(result => [result.id, result.elements.map(elementKey)]), [
-    ...replaced.results.map(result => [result.id, result.elements.map(elementKey)]),
+    ...replaced.results.map(result => [result.id, result.elements.map(elementKey)]), [leiden.id, ['obs/leiden_modularity']],
   ], 'the key both hold is the target\'s');
   assert.deepEqual(unionOf(replaced, EMPTY_COMPUTED).results.map(result => result.id), replaced.results.map(result => result.id));
   assert.equal(unionOf(EMPTY_COMPUTED, value), value);
@@ -152,7 +160,7 @@ test('the value: a result joins last, takes the keys it is made under, and keeps
   assert.deepEqual(mountRequestsOf(replaced).map(request => [request.id, request.scope, request.elements.map(({ form, ...rest }) => [form, Object.keys(rest).sort()])]), replaced.results.map(result => [
     result.id, { digest: null }, result.elements.map(element => [{ obs: 'column', obsm: 'array', obsp: 'sparse' }[element.slot], ['about', 'key', 'modality', 'slot']]),
   ]));
-  assert.throws(() => mountRequestsOf(withResult(EMPTY_COMPUTED, { ...again, elements: [{ ...again.elements[0], structure: 'no-such-structure' }] })), /a structure the table holds, not 'no-such-structure'/);
+  assert.throws(() => mountRequestsOf(withResult(EMPTY_COMPUTED, { ...again, elements: [{ ...again.elements[0], structure: 'no-such-structure' }] })), { code: 'computed-structure-unknown' });
 
   // In words, an element a line.
   assert.deepEqual(describeComputed(EMPTY_COMPUTED, value, (count, noun) => `${count} ${noun}s`), [
@@ -220,7 +228,7 @@ test('capture and restore are inverse: a move adds what the state it goes to nam
   assert.equal(owner.capture(), EMPTY_COMPUTED);
   await owner.restore({ results: [], inputs: {} });
   await owner.settle();
-  await assert.rejects(owner.restore(first), /belongs to a dataset, and none is open/);
+  await assert.rejects(owner.restore(first), { code: 'computed-no-dataset' });
 });
 
 test('the cells read again: the reader has another adapter and the same results, the state\'s set stays, and another dataset starts with none', async t => {
@@ -289,11 +297,18 @@ test('a view carried over a reading of other cells settles what it put back: the
   await computed.land({ results: [leiden] });
   // What the carry holds of the computed data: the state's set as it is now (the other domains are their owners').
   const carried = { computed: owner.capture() };
+  const whole = [];
+  const { restore } = owner;
+  owner.restore = (...asked) => {
+    whole.push(viewsSteady() === null);
+    return restore.apply(owner, asked);
+  };
   await computed.land({ results: [umap] });
   assert.deepEqual(await presented(page), ['obs/leiden', 'obsm/X_new']);
 
   // The carry names the clusters alone: put back, the reader presents them alone, as after a move of the history.
   assert.deepEqual(await carry.restore(carried), []);
+  assert.deepEqual([whole, viewsSteady()], [[false], null], 'no view is whole while it is put back');
   assert.equal(owner.capture(), carried.computed);
   assert.equal(computed.mounted(), carried.computed);
   assert.deepEqual(await presented(page), ['obs/leiden']);
@@ -331,10 +346,55 @@ test('a landing says its result is shown, unasked, when the view in focus shows 
   shows = () => canonicalEmbeddingId('X_new', [0, 1], { width: 2 });
   assert.equal(await shown(umap), true);
   assert.equal(await shown(leiden), false, 'a result that wrote no embedding the view shows');
-  shows = () => { throw new RangeError('Layout state is not published for view "live".'); };
+  shows = () => { throw Object.assign(new RangeError('Layout state is not published for view "live".'), { code: 'layout-state-unpublished' }); };
   assert.equal(await shown(umap), false, 'a view with no layout published shows nothing');
   shows = () => { throw new Error('Published layout state is invalid.'); };
   await assert.rejects(computed.land({ results: [umap] }), /invalid/);
+});
+
+test('an embedding run again under its key: a category is marked at the center of its cells as they lie now', async t => {
+  const page = await openComputedPage(t);
+  const { adapter, computed, manager, state, n } = page;
+  manager.loadLayout = async layoutKey => {
+    const { path, dimension } = manager.getLayout(layoutKey);
+    const { positions, transform } = await adapter.getEmbeddingPayload(path, dimension);
+    manager.loadedTransformCache.set(layoutKey, transform);
+    return positions;
+  };
+  loadFieldsOf(t, page);
+  const index = state.obsData.fields.findIndex(field => field.kind === 'category');
+  await state.ensureFieldLoaded(index);
+  const field = state.obsData.fields[index];
+  const layoutKey = canonicalEmbeddingId('X_new', [0, 1], { width: 2 });
+  const placed = embedding(n, 'X_new');
+  const upsideDown = { ...placed, array: { ...placed.array, values: placed.array.values.map((value, at) => (at % 2 === 0 ? value : -value)) } };
+  /** The center of the field's first category at the shown positions, and where its mark stands. */
+  const centers = async () => {
+    const positions = await manager.getPositions(layoutKey);
+    state.buildCentroidsForField(field, { viewId: 'live', layoutKey });
+    const [marked] = field.centroidsByLayout.get(layoutKey);
+    const code = field.categories.indexOf(marked.category);
+    const cells = Array.from(field.codes.keys()).filter(cell => field.codes[cell] === code);
+    return { marked: marked.position, cells: [0, 1].map(axis => cells.reduce((sum, cell) => sum + positions[cell * 2 + axis], 0) / cells.length) };
+  };
+  const near = ({ marked, cells }) => marked.every((value, axis) => Math.abs(value - cells[axis]) < 1e-5);
+
+  await computed.land({ results: [await page.result(page.recipe('umap'), [placed])] });
+  const own = state.getDataMapping();
+  state.rebindMappedArrays = async () => {};
+  const enabled = [...own.embeddings.enabled, { key: 'X_new', columns: [0, 1] }].sort(compareEmbeddingRefs);
+  await state.applyDataMapping({ ...own, embeddings: { ...own.embeddings, enabled } }, { origin: 'user' });
+  const first = await centers();
+  assert.ok(near(first) && Math.abs(first.marked[1]) > 1e-3);
+
+  // The reader has the new one before the view draws it: no view is whole until it does.
+  const whole = [];
+  state.rebindMappedArrays = async () => { whole.push(viewsSteady() === null); };
+  await computed.land({ results: [await page.result(page.recipe('umap', { params: { min_dist: 0.1 } }), [upsideDown])] });
+  assert.deepEqual([whole, viewsSteady()], [[false], null]);
+  const second = await centers();
+  assert.ok(Math.abs(second.cells[1] + first.cells[1]) < 1e-5, 'the cells lie the other way up');
+  assert.ok(near(second), 'and so does the mark of their category');
 });
 
 test('a key another result is under: the move to each state shows that state\'s column, and the column is another field', async t => {
@@ -348,7 +408,7 @@ test('a key another result is under: the move to each state shows that state\'s 
   const coarseField = state.obsData.fields.find(field => field.key === 'leiden');
   assert.deepEqual((await page.client.getObsFieldInfo('leiden')).categories, ['a', 'b']);
 
-  assert.deepEqual(await computed.land({ results: [fine] }), { results: [{ result: fine.id, replaced: ['obs/leiden'] }], notes: [], shown: false });
+  assert.deepEqual(await computed.land({ results: [fine] }), { results: [{ result: fine.id, replaced: ['obs/leiden'] }], notes: [], shown: false, nextReads: null, column: null });
   const after = owner.capture();
   assert.deepEqual(after.results.map(result => result.id), [fine.id]);
   const fineField = state.obsData.fields.find(field => field.key === 'leiden');
@@ -367,6 +427,72 @@ test('a key another result is under: the move to each state shows that state\'s 
   assert.equal(state.obsData.fields.filter(field => field.key === 'leiden').length, 1);
 });
 
+test('a result that leaves takes what named it off its arrays, whatever has it leave: replaced under one key of several, removed, undone; one of another method is never replaced, and a view that shows no embedding keeps none', async t => {
+  const page = await openComputedPage(t);
+  const { computed, state, n } = page;
+  const owner = ownerOf(page);
+  const mapped = () => state.getDataMapping();
+  // The mapped graph and the highly variable genes are bound by loaders this page has none of: the embeddings are.
+  state.rebindMappedArrays = async () => {};
+  const own = mapped();
+  /** Enable the embedding `key` beside the file's, as its landing does. */
+  const map = async key => {
+    const enabled = [...own.embeddings.enabled, { key, columns: [0, 1] }].sort(compareEmbeddingRefs);
+    await state.applyDataMapping({ ...own, embeddings: { ...own.embeddings, enabled } }, { origin: 'user' });
+  };
+  // One method's result written twice, the second placing the cells in another embedding beside the same labels.
+  const placed = async (key, params) => page.result(page.recipe('ingest', { params }), [clustering(n, 'mapped'), embedding(n, key)]);
+  const first = await placed('X_first', {});
+  const second = await placed('X_second', { embedding: 'X_second' });
+  await computed.land({ results: [first] });
+  await map('X_first');
+  const before = owner.capture();
+  await computed.land({ results: [second] });
+  assert.deepEqual([await presented(page), mapped()], [['obs/mapped', 'obsm/X_second'], own], 'replaced');
+  // Undone, with the second one's embedding enabled: it is there until the data mapping of before is put back.
+  await map('X_second');
+  await owner.restore(before);
+  assert.deepEqual(await presented(page), ['obs/mapped', 'obsm/X_first', 'obsm/X_second']);
+  assert.equal(indexOf(computed.mounted()).byKey.get('obs/mapped').result.id, first.id, 'the key both hold is that of the state it goes to');
+  await owner.settle();
+  assert.deepEqual([await presented(page), mapped()], [['obs/mapped', 'obsm/X_first'], own], 'undone');
+  await computed.land({ results: [second] });
+  await computed.remove([second.id]);
+  await computed.land({ results: [first] });
+  await map('X_first');
+  await computed.remove([first.id]);
+  assert.deepEqual([await presented(page), mapped()], [[], own], 'removed');
+  await owner.restore(before);
+  await owner.settle();
+  await map('X_first');
+  await owner.restore(EMPTY_COMPUTED);
+  await owner.settle();
+  assert.deepEqual([await presented(page), mapped()], [[], own], 'a move to a state without it');
+
+  // Another method's result under one of its keys: nothing lands, and what is there stays, mapped.
+  await computed.land({ results: [first] });
+  await map('X_first');
+  const other = await page.result(page.recipe('leiden'), [clustering(n, 'mapped')]);
+  await assert.rejects(computed.land({ results: [other] }), error => error.code === 'compute-key-taken' && /reference mapping/.test(error.message));
+  // Nor one a run was asked to keep.
+  await assert.rejects(computed.land({ results: [{ ...second, asked: { ...second.asked, params: { if_exists: 'keep' } } }] }), { code: 'compute-key-taken' });
+  assert.deepEqual([await presented(page), mapped().embeddings.enabled.some(ref => ref.key === 'X_first')], [['obs/mapped', 'obsm/X_first'], true]);
+
+  // Every embedding switched off, as a person may choose: what lands, is replaced, removed or undone switches none on.
+  const off = { ...own, embeddings: { enabled: [], defaults: { '1d': null, '2d': null, '3d': null } }, vectorFields: [] };
+  await state.applyDataMapping(off, { origin: 'user' });
+  const third = await page.result(page.recipe('neighbors'), [graph(n, 'connectivities_new')]);
+  const embeddings = [];
+  for (const move of [
+    () => computed.land({ results: [third] }), () => computed.land({ results: [second] }), () => computed.remove([third.id]),
+    async () => { await owner.restore(before); await owner.settle(); },
+  ]) {
+    await move();
+    embeddings.push(mapped().embeddings);
+  }
+  assert.deepEqual(embeddings, embeddings.map(() => off.embeddings));
+});
+
 test('a step that lands several results (a ladder\'s rungs): one mount, each under its own keys, one shown, and the part it made is every one', async t => {
   const page = await openComputedPage(t);
   const { computed, adapter, n } = page;
@@ -378,22 +504,23 @@ test('a step that lands several results (a ladder\'s rungs): one mount, each und
   let mounts = 0;
   const mount = adapter.mount.bind(adapter);
   adapter.mount = (...args) => { mounts++; return mount(...args); };
-  // What each landing is asked: only the result shown is asked to show; each says the keys it took.
+  // What each landing is asked: only the result shown is asked to show; each says the keys it took, and one what the
+  // next steps read now.
   const asked = [];
   computed.provide({ lands: async (result, { show, replaced }) => {
     asked.push([result.id, show, replaced]);
-    return { notes: show ? ['shown'] : [], shown: show };
+    return { notes: show ? ['shown'] : [], shown: show, nextReads: result.id === usual.id ? 'The next steps read it.' : null, column: show ? { label: 'a', of: 2 } : null };
   } });
-  await assert.rejects(computed.land({ results: [coarse, fine] }, { showResult: usual.id }), /none of those that land/);
+  await assert.rejects(computed.land({ results: [coarse, fine] }, { showResult: usual.id }), { code: 'computed-shown-not-landing' });
   assert.deepEqual(await computed.land({ results: [coarse, usual, fine] }, { show: true, showResult: usual.id }), {
     results: [{ result: coarse.id, replaced: [] }, { result: usual.id, replaced: [] }, { result: fine.id, replaced: ['obs/leiden_r2'] }],
-    notes: ['shown'], shown: true,
+    notes: ['shown'], shown: true, nextReads: 'The next steps read it.', column: { label: 'a', of: 2 },
   });
   assert.equal(mounts, 1, 'the results land in one mount');
   assert.deepEqual(asked, [[coarse.id, false, []], [usual.id, true, []], [fine.id, false, ['obs/leiden_r2']]]);
   assert.deepEqual(computed.value().results.map(result => result.id), [coarse.id, usual.id, fine.id], 'in order, the one under a key of theirs gone');
   assert.deepEqual((await adapter.getObsFieldData('leiden_r2')).categories, ['x', 'y', 'z']);
-  await assert.rejects(computed.land({ results: [] }), /Results land each with its id/);
+  await assert.rejects(computed.land({ results: [] }), { code: 'computed-results-landing' });
 
   // What a ladder's step made: every rung, in order, read through one pair of functions; one run's alike.
   const rungOf = (result, resolution) => ({ resolution, result: result.id, name: result.elements[0].key, arrays: [{ slot: 'obs', key: result.elements[0].key }], clusters: 2 });
@@ -435,7 +562,7 @@ test('a result this browser does not hold is presented all the same; a move neve
   await owner.restore(named);
   await owner.settle();
   assert.equal(owner.capture(), named);
-  assert.deepEqual(computed.statusOf(leiden.id), { made: false, reason: 'evicted', bytes: 0, digests: { 'obs/leiden': null } });
+  assert.deepEqual(computed.statusOf(leiden.id), { made: false, code: null, reason: 'evicted', bytes: 0, noRoom: false, againMs: 0, digests: { 'obs/leiden': null } });
   assert.ok(fieldKeys(state).includes('leiden'), 'it is listed as any other column');
   assert.deepEqual((await page.client.getObsFieldInfo('leiden')).categories, ['a', 'b', 'c', 'd'], 'with its categories, from what the value says of it');
   assert.deepEqual(asked, [], 'neither the restore nor the settle had anything made');
@@ -465,6 +592,50 @@ test('a result this browser does not hold is presented all the same; a move neve
   const refused = await adapter.getObsFieldData('leiden').then(() => null, error => error);
   assert.equal(refused?.code, COMPUTED_NOT_MADE);
 });
+
+for (const [road, leave] of [
+  ['kept in this browser as another version lays results out', async (page, id) => {
+    const catalog = keptCatalog(page.disk.environment);
+    await catalog.update((await catalog.list()).find(record => record.id === id).path, kept => ({ ...kept, format: 'other code' }));
+  }],
+  ['carried by a session as its recipe', forget],
+]) {
+  test(`a result ${road} is made again with other values than the state names: the reads of a column and an embedding that had it made go on with them`, async t => {
+    const page = await openComputedPage(t);
+    const { computed, state, manager, adapter, n } = page;
+    const owner = ownerOf(page);
+    loadFieldsOf(t, page);
+    manager.baseUrl = 'anndata://smoke/';
+    manager.candidateAnnDataBinding = createCandidateAnnDataBinding(manager.baseUrl, { datasetId: 'smoke', getType: () => 'anndata', getAdapter: () => adapter });
+    // Each by its recipe, with what other code made of it and what is made of it here: one cluster more, say.
+    const made = [[page.recipe('leiden'), clustering(n), clustering(n, 'leiden', { categories: ['a', 'b', 'c', 'd', 'e'] })], [page.recipe('umap'), embedding(n, 'X_new'), embedding(n, 'X_new', 2)]];
+    const results = [];
+    for (const [of, before] of made) results.push(await page.result(of, [before]));
+    for (const result of results) await computed.land({ results: [result] });
+    const named = owner.capture();
+    await owner.restore(EMPTY_COMPUTED);
+    await owner.settle();
+    for (const { id } of results) await leave(page, id);
+    computed.provide({ make: async ({ id }) => { const at = results.findIndex(result => result.id === id); await page.make(made[at][0], [made[at][2]]); } });
+
+    await owner.restore(named);
+    await owner.settle();
+    assert.deepEqual(results.map(({ id }) => computed.statusOf(id).made), [false, false]);
+    const index = state.obsData.fields.findIndex(field => field.key === 'leiden');
+    const listed = state.obsData.fields[index];
+    const layout = manager.resolveProvenanceLayout('X_new', [0, 1]);
+    const [, positions] = await Promise.all([state.ensureFieldLoaded(index), manager.getPositions(layout)]);
+    assert.equal(state.obsData.fields[index], listed, 'the column it was');
+    assert.deepEqual(listed.categories, made[0][2].column.categories);
+    assert.deepEqual(Array.from(listed.codes), Array.from(made[0][2].column.codes));
+    assert.ok(positions.length >= 2 * n);
+    for (const [at, result] of results.entries()) {
+      const { made: here, digests } = computed.statusOf(result.id);
+      assert.equal(here, true);
+      assert.notEqual(digests[elementKey(result.elements[0])], result.elements[0].digest, `${made[at][0].method}: other values than the state names`);
+    }
+  });
+}
 
 test('a result made from another names it in its recipe: the maker is given the recipes of what is mounted no more', async t => {
   const page = await openComputedPage(t);
@@ -765,14 +936,14 @@ test('the mapping is compared by the roles a step followed, in one order however
   };
   const of = followed => ({
     type: 'compute.leiden', params: {}, outcome: followed === undefined ? { result: 'r' } : { result: 'r', followed }, views: undefined, before: undefined, after: undefined,
-    found: () => undefined, genes: [],
+    found: () => undefined, genes: [], captures: [],
   });
   assert.deepEqual(mappingPartRead(of('latent knn')), { roles: ['knn', 'latent'] });
   assert.deepEqual(mappingPartRead(of('knn latent')), mappingPartRead(of('latent  knn')), 'the same part, so one comparison is kept for both');
   assert.equal(mappingPartRead(of(undefined)), undefined, 'a step that names no role is compared by the whole mapping');
   assert.equal(mappingPartRead(of('')), undefined);
   assert.equal(mappingPartRead({ ...of('knn'), outcome: null }), undefined);
-  assert.throws(() => mappingPartRead(of('knn graph')), /which a data mapping does not have/);
+  assert.throws(() => mappingPartRead(of('knn graph')), { code: 'mapping-step-part-unknown' });
   for (const role of MAPPING_ROLES) assert.ok(role === 'modality' || Object.hasOwn(mapping, role), `${role} is a key of a data mapping`);
 
   const read = mappingPartRead(of('latent knn'));
@@ -839,7 +1010,9 @@ test('the visible cells are read through what the view\'s filters hide cells by,
   assert.equal(part(renamed), part(value), 'renamed and recolored: the same part');
   assert.notEqual(part({ ...value, deletedFields: [{ source: 'obs', key: 'cell_type', purged: false }] }), part(value), 'a field of the file deleted');
   assert.notEqual(part({ ...value, userFields: value.userFields.map(item => (item.id === 'user_cat_1' ? { ...item, codes: codes('b') } : item)) }), part(value), 'a user field\'s codes');
-  assert.notEqual(part({ ...value, userFields: value.userFields.map(item => (item.id === 'user_obs_2' ? { ...item, values: codes('t') } : item)) }), part(value), 'the values a copy reads');
+  assert.equal(part({ ...value, userFields: value.userFields.map(item => (item.id === 'user_obs_2' ? { ...item, values: codes('t') } : item)) }), part(value), 'a field pushed since under the name of the column copied is another one');
+  const own = values => ({ ...value, userFields: value.userFields.map(item => (item.id === 'user_obs_3' ? { ...item, sourceField: null, values: codes(values) } : item)) });
+  assert.notEqual(part(own('c')), part(own('d')), 'the numbers a copy holds of its own');
   assert.notEqual(part({ ...value, userFields: value.userFields.slice(1) }), part(value), 'a user field gone');
   // What a step read: the columns it names, by the name it found them under, and the fields its visible cells'
   // filters hide cells by; none for a step that took no visible cells.
@@ -847,9 +1020,10 @@ test('the visible cells are read through what the view\'s filters hide cells by,
     'field-overlays': overlays, ...(filters === null ? {} : { views: { focus: 0 }, filters: { views: [filters] }, visibility: { views: [] } }),
   })[domain];
   const arrays = [{ slot: 'obs', key: 'kind' }, { slot: 'obs', key: 'clusters' }, { slot: 'obsm', key: 'X_pca' }];
-  assert.deepEqual(owner.partRead({ found: foundIn(renamed), arrays }), { fields: [cellType, groups] });
-  assert.deepEqual(owner.partRead({ found: foundIn(value, [{ field: geneCopy, range: { min: 0, max: 1 } }]), arrays: [] }), { fields: [geneCopy] });
-  assert.deepEqual(owner.partRead({ found: foundIn(value), arrays: [] }), { fields: [] });
+  assert.deepEqual(owner.partRead({ left: () => undefined, found: foundIn(renamed), arrays, captures: [] }), { fields: [cellType, groups] });
+  assert.deepEqual(owner.partRead({ left: () => undefined, found: foundIn(value, [{ field: geneCopy, range: { min: 0, max: 1 } }]), arrays: [], captures: [] }), { fields: [geneCopy] });
+  assert.deepEqual(owner.partRead({ left: () => undefined, found: foundIn(value, [{ field: geneCopy, range: { min: 0, max: 1 } }]), arrays: [], captures: ['filters', 'visibility', 'views'] }), { fields: [] }, 'none for a step whose result holds the visible cells it took');
+  assert.deepEqual(owner.partRead({ left: () => undefined, found: foundIn(value), arrays: [], captures: [] }), { fields: [] });
   assert.equal(owner.partRead({ found: () => undefined, arrays }), undefined, 'a step that found no value reads it whole');
 });
 
@@ -859,7 +1033,7 @@ test('the data mapping without the arrays that leave: each group takes the datas
     kind: 'anndata', embeddings: { enabled: [ref('X_umap')], defaults: { '1d': null, '2d': ref('X_umap'), '3d': null } },
     knn: 'connectivities', geneNames: 'index', expression: 'X', log1p: {}, highlyVariable: 'highly_variable', latent: 'X_pca', vectorFields: [],
   };
-  const none = { obs: [], obsm: [], obsp: [], var: [] };
+  const none = { obs: [], obsm: [], obsp: [], var: [], layers: [] };
   assert.equal(mappingWithout(defaults, defaults, { ...none, obsm: ['X_new'], obsp: ['graph_new'] }), null, 'a mapping that names none of them is left as it is');
 
   // A computed embedding enabled and the default, a computed graph, latent space and gene column mapped.
@@ -869,7 +1043,7 @@ test('the data mapping without the arrays that leave: each group takes the datas
     knn: 'graph_new', latent: 'X_latent_new', highlyVariable: 'hvg_new',
     vectorFields: [{ key: 'velocity_new', embedding: ref('X_umap') }, { key: 'velocity', embedding: ref('X_new') }, { key: 'velocity', embedding: ref('X_umap') }],
   };
-  const leaving = { obs: ['leiden'], obsm: ['X_new', 'X_new3', 'X_latent_new', 'velocity_new'], obsp: ['graph_new'], var: [{ slot: 'var', key: 'hvg_new', modality: null }] };
+  const leaving = { obs: ['leiden'], obsm: ['X_new', 'X_new3', 'X_latent_new', 'velocity_new'], obsp: ['graph_new'], var: [{ slot: 'var', key: 'hvg_new', modality: null }], layers: [] };
   assert.deepEqual(mappingWithout(mapping, defaults, leaving), {
     ...defaults,
     embeddings: { enabled: [ref('X_other'), ref('X_umap')], defaults: { '1d': null, '2d': ref('X_umap'), '3d': null } },
@@ -886,6 +1060,14 @@ test('the data mapping without the arrays that leave: each group takes the datas
   // The dataset's own column is of X's genes, not of raw's: none.
   assert.deepEqual(mappingWithout(onRaw, defaults, { ...none, var: [{ slot: 'raw.var', key: 'hvg_new', modality: null }] }), { ...onRaw, highlyVariable: null });
   assert.deepEqual(mappingWithout(onRaw, { ...defaults, expression: 'raw' }, { ...none, var: [{ slot: 'raw.var', key: 'hvg_new', modality: null }] }), { ...onRaw, highlyVariable: 'highly_variable' });
+  // A computed matrix gives way to the one it is made of, whose genes it has; one of another modality, or a stored one, is not it.
+  const corrected = { ...mapping, expression: 'layer:corrected', modality: 'rna' };
+  const layer = { expression: 'layer:corrected', modality: 'rna', of: 'layer:counts' };
+  assert.deepEqual(mappingWithout(corrected, defaults, { ...none, layers: [layer] }), { ...corrected, expression: 'layer:counts' });
+  assert.equal(mappingWithout(corrected, defaults, { ...none, layers: [{ ...layer, modality: null }] }), null);
+  assert.equal(mappingWithout(mapping, defaults, { ...none, layers: [layer] }), null);
+  // One a saved file no longer has, which says nothing of what it was made of: the dataset's own.
+  assert.deepEqual(mappingWithout(corrected, defaults, { ...none, layers: [{ ...layer, of: null }] }), { ...corrected, expression: 'X' });
   // The dataset has no default of the dimension: the first embedding still enabled of it.
   assert.deepEqual(
     mappingWithout({ ...defaults, embeddings: { enabled: [ref('X_a'), ref('X_b'), ref('X_c', [0, 1, 2])], defaults: { '1d': null, '2d': ref('X_a'), '3d': ref('X_c', [0, 1, 2]) } } },
@@ -897,15 +1079,27 @@ test('the data mapping without the arrays that leave: each group takes the datas
   assert.deepEqual(mappingWithout(only, defaults, { ...none, obsm: ['X_new'] }).embeddings, defaults.embeddings);
   const stores = { ...defaults, embeddings: { enabled: [], defaults: { '1d': null, '2d': null, '3d': null } } };
   assert.deepEqual(mappingWithout(only, stores, { ...none, obsm: ['X_new'] }).embeddings, stores.embeddings);
+  // Every embedding switched off: it stays so, whether something else it names leaves or nothing does.
+  const off = { ...mapping, embeddings: stores.embeddings, vectorFields: [] };
+  assert.equal(mappingWithout(off, defaults, none), null);
+  assert.deepEqual(mappingWithout(off, defaults, { ...none, obsm: ['X_new'], obsp: ['graph_new'] }), { ...off, knn: 'connectivities' });
+  // The one it showed leaves, and what is still enabled is no default: the dataset's own, else what is enabled.
+  const flat = { ...defaults, embeddings: { enabled: [ref('X_deep', [0, 1, 2]), ref('X_new')], defaults: { '1d': null, '2d': ref('X_new'), '3d': null } } };
+  assert.deepEqual(mappingWithout(flat, defaults, { ...none, obsm: ['X_new'] }).embeddings,
+    { enabled: [ref('X_deep', [0, 1, 2]), ref('X_umap')], defaults: { '1d': null, '2d': ref('X_umap'), '3d': null } });
+  assert.deepEqual(mappingWithout(flat, stores, { ...none, obsm: ['X_new'] }).embeddings,
+    { enabled: [ref('X_deep', [0, 1, 2])], defaults: { '1d': null, '2d': null, '3d': ref('X_deep', [0, 1, 2]) } });
 
   // What a mount of one value after another drops, by slot: a key another result is under is not dropped.
   // A modality's own per-cell element by the name the cells are shown it under, a gene column with its axis and modality.
   const element = (slot, key, digest, modality = slot === 'obsp' ? null : 'rna') => ({ slot, key, modality, role: 'final', structure: 's', digest, about: {} });
   const result = (id, elements) => ({ id, method: 'm', asked: { type: 't', v: 1, params: {} }, recipe: { inputs: [] }, elements, summary: null });
-  const from = { results: [result('a', [element('obs', 'leiden', '1'), element('obsm', 'X_new', '2')]), result('b', [element('obsp', 'g', '3'), element('var', 'hvg', '4'), element('raw.var', 'hvg', '6'), element('uns', 'u', '5')])], inputs: {} };
+  const from = { results: [result('a', [element('obs', 'leiden', '1'), element('obsm', 'X_new', '2')]), result('b', [element('obsp', 'g', '3'), element('var', 'hvg', '4'), element('raw.var', 'hvg', '6'), element('uns', 'u', '5'),
+    { ...element('layers', 'c', '7'), about: { value: { of: { slot: 'layers', key: 'counts' }, share: 's', groups: 'g', ratio: 'r' } } }])], inputs: {} };
   const to = { results: [result('c', [element('obs', 'leiden', '9')])], inputs: {} };
-  assert.deepEqual(leavingOf(from, to), { obs: [], obsm: ['rna:X_new'], obsp: ['g'], var: [{ slot: 'var', key: 'hvg', modality: 'rna' }, { slot: 'raw.var', key: 'hvg', modality: 'rna' }] });
-  assert.deepEqual(leavingOf(to, from), { obs: [], obsm: [], obsp: [], var: [] });
+  assert.deepEqual(leavingOf(from, to), { obs: [], obsm: ['rna:X_new'], obsp: ['g'], var: [{ slot: 'var', key: 'hvg', modality: 'rna' }, { slot: 'raw.var', key: 'hvg', modality: 'rna' }],
+    layers: [{ expression: 'layer:c', modality: 'rna', of: 'layer:counts' }] });
+  assert.deepEqual(leavingOf(to, from), { obs: [], obsm: [], obsp: [], var: [], layers: [] });
 });
 
 /** Toy actions over the real domain: a result lands as a computation's does, and one is removed. */
@@ -1014,7 +1208,7 @@ test('a holder names, with its results, the scopes they are computed on: once ea
   let shown = 'h1';
   let hear = () => {};
   const history = {
-    destroyed: false, pool: values, allTrackers: () => [], shownHashes: () => ({ computed: shown }),
+    destroyed: false, pool: values, allHistories: () => [], shownHashes: () => ({ computed: shown }),
     subscribe: listener => { hear = listener; return () => {}; },
   };
   const told = [];
@@ -1039,8 +1233,8 @@ test('a history loaded puts the computed data back to its head and the mapping o
   const savedTree = () => {
     const saved = history.snapshot();
     const values = new Map();
-    for (const tracker of saved.trackers) {
-      for (const step of tracker.steps) for (const hash of [...Object.values(step.before), ...Object.values(step.after)]) values.set(hash, history.pool.get(hash));
+    for (const tree of saved.histories) {
+      for (const step of tree.steps) for (const hash of [...Object.values(step.before), ...Object.values(step.after)]) values.set(hash, history.pool.get(hash));
     }
     return { saved, values };
   };
@@ -1051,7 +1245,7 @@ test('a history loaded puts the computed data back to its head and the mapping o
   await page.act('compute.leiden', {});
   assert.deepEqual([names(), page.state.getDataMapping().knn], [['obsp/connectivities', 'obs/leiden'], 'connectivities']);
   const withResults = savedTree();
-  assert.deepEqual(await history.load(home.saved, { values: home.values }), { unrestored: [] });
+  assert.deepEqual(await history.load(home.saved, { values: home.values }), { unrestored: [], leftOut: [] });
   assert.deepEqual([names(), page.state.getDataMapping().knn, await presented(page)], [[], null, []]);
   assert.deepEqual(history.shownHashes(), shown);
   // And the tree that holds them loaded again: presented from what is kept, nothing computed.
@@ -1128,13 +1322,13 @@ test('a step that names a computed array reads that part of the computed data: e
   domains.provide('computed', { capture: () => value, restore: () => {}, partMade: computedPartMade, partRead: computedPartRead, part: computedPart, holds: computedHolds });
   for (const id of domains.missing()) domains.provide(id, { capture: () => null, restore: () => {} });
   const catalog = createActionCatalog([...ACTION_DEFINITIONS]);
-  const history = createHistory({ dispatcher: createActionDispatcher({ catalog }), domains, dataset: { id: 'd', name: 'D', cellOrder: null }, newTrackerId: () => 't-00000000-0000-4000-8000-000000000001' });
-  await history.startTracker();
+  const history = createHistoryController({ dispatcher: createActionDispatcher({ catalog }), domains, dataset: { id: 'd', name: 'D', cellOrder: null }, newHistoryId: () => 't-00000000-0000-4000-8000-000000000001' });
+  await history.startHistory();
   const meta = { origin: 'user', turn: null, rewrite: null };
 
   const walked = [];
   for (const definition of ACTION_DEFINITIONS) {
-    for (const { path, form } of arrayParameters(definition.params)) {
+    for (const { path, form } of arrayParameters(forCallers(definition.params))) {
       const where = `${definition.type} ${path.join('.')}`;
       const slots = form === 'slot/key' ? ['obs', 'obsm', 'obsp'] : [slotOf(form)];
       for (const slot of slots) {
@@ -1157,6 +1351,20 @@ test('a step that names a computed array reads that part of the computed data: e
       walked.push(`${definition.type} ${form}`);
     }
   }
+  // An expression matrix is named by an option's value, a layer among them: by a computation, an analysis's options and
+  // the data mapping, of the modality mapped. `X`, `raw`, and what leaves it to the mapping name no array.
+  const mappedOn = expression => domain => (domain === 'mapping' ? { expression, modality: 'rna' } : undefined);
+  for (const [type, paramsOf] of [
+    ['compute.scrublet', matrix => ({ matrix })], ['analysis.dotplot.set', matrix => ({ options: { matrix } })], ['mapping.set', expression => ({ expression })],
+  ]) {
+    const definition = catalog.get(type);
+    assert.deepEqual(arraysNamed(definition, paramsOf('layer:computed_layers'), mappedOn('X')), [{ slot: 'layers', key: 'computed_layers', modality: 'rna' }], type);
+    for (const matrix of ['X', 'raw']) assert.deepEqual(arraysNamed(definition, paramsOf(matrix), mappedOn('X')), [], type);
+  }
+  assert.deepEqual(arraysNamed(catalog.get('analysis.dotplot.set'), { options: { matrix: 'mapped' } }, mappedOn('layer:computed_layers')), []);
+  // One of another modality by the name behind that modality's, and each of a method that reads two.
+  assert.deepEqual(arraysNamed(catalog.get('compute.scrublet'), { matrix: 'prot:layer:computed_layers' }, mappedOn('X')), [{ slot: 'layers', key: 'computed_layers', modality: 'prot' }]);
+  assert.deepEqual(arraysNamed(catalog.get('compute.velocity'), { matrix: 'layer:spliced', unspliced: 'layer:computed_layers' }, mappedOn('X')), ['spliced', 'computed_layers'].map(key => ({ slot: 'layers', key, modality: 'rna' })));
   // A coloring, a filter, a view's embedding, the mapping's graph and latent space, a method's input and the
   // cells it runs on (the categories of a column) and a result named by its array are among them.
   for (const [type, form] of [
@@ -1171,7 +1379,7 @@ test('a step that names a computed array reads that part of the computed data: e
   // gene axis and of the modality it reads, from the settings and the mapping it finds.
   const run = ACTION_DEFINITIONS.find(definition => definition.type === 'analysis.run');
   const markers = (onlyGenes, mapping) => domain => (domain === 'analysis'
-    ? { windows: [], docked: { openMode: 'genesPanel', modes: { genesPanel: { settings: { options: { groupBy: 'cell_type', onlyGenes } } } } } }
+    ? { windows: [], docked: { modes: { genesPanel: { settings: { options: { groupBy: 'cell_type', onlyGenes } } } } } }
     : domain === 'mapping' ? mapping : undefined);
   assert.deepEqual(arraysNamed(run, { analysis: 'markers' }, markers('hvg', { expression: 'X', modality: null, highlyVariable: 'highly_variable' })),
     [{ slot: 'obs', key: 'cell_type' }, { slot: 'var', key: 'highly_variable' }]);
@@ -1246,11 +1454,12 @@ test('a state that names a result the open file holds finds it in the file: noth
   // The clusters as the session's state names them, and as the copy of the dataset recorded them when it was saved.
   const recipe = { method: 'leiden', params: {}, inputs: [], scope: { cells: null, n }, seed: 0, keys: {} };
   const id = await sha256Hex(new TextEncoder().encode(canonicalJson(recipe)));
-  const record = [{ id, method: 'leiden', recipe, keys: ['obs/leiden'] }];
+  const code = resultCode('leiden');
+  const record = [{ id, code, method: 'leiden', recipe, keys: ['obs/leiden'] }];
   const page = await openComputedPage(t, { source: copyWithClusters(n, record) });
   const { computed, state, adapter } = page;
   const owner = ownerOf(page);
-  assert.deepEqual(adapter.getFileMetadata().computed, [{ id, keys: ['obs/leiden'] }]);
+  assert.deepEqual(adapter.getFileMetadata().computed, [{ id, code, keys: ['obs/leiden'] }]);
   const about = { encoding: 'categorical', dtype: '|i1', shape: [n], categories: ['0', '1'], ordered: false, sizes: [n / 2, n / 2], missing: 0 };
   const clusters = await page.result(recipe, [clustering(n)], { store: false, described: [{ slot: 'obs', key: 'leiden', digest: 'as-the-session-names-it', about }] });
   assert.equal(clusters.id, id);
@@ -1266,7 +1475,7 @@ test('a state that names a result the open file holds finds it in the file: noth
   await owner.settle();
   assert.equal(owner.capture(), named, 'the state names both results, as the session does');
   assert.deepEqual(await presented(page), ['obsm/X_new'], 'the reader presents what the file does not hold');
-  assert.deepEqual(computed.statusOf(id), { made: true, reason: null, bytes: null, digests: {}, stored: true });
+  assert.deepEqual(computed.statusOf(id), { made: true, code, reason: null, bytes: null, noRoom: false, againMs: 0, digests: {}, stored: true });
   assert.equal(computed.statusOf(umap.id).made, true);
   assert.deepEqual(fieldKeys(state), [...fields, 'X_new[0]', 'X_new[1]'], 'no second column under the key; the layout\'s columns are fields');
   assert.deepEqual((await adapter.getObsFieldData('leiden')).categories, ['0', '1'], 'its values are the file\'s');
@@ -1297,7 +1506,7 @@ test('a state that names a result the open file holds finds it in the file: noth
 
   // A file that stores the key and records no such result: its column is its own, and no computed one takes its key.
   const other = await openComputedPage(t, { source: copyWithClusters(n, null) });
-  await assert.rejects(ownerOf(other).restore(withResult(EMPTY_COMPUTED, clusters)), /a computed element never takes a stored one's key/);
+  await assert.rejects(ownerOf(other).restore(withResult(EMPTY_COMPUTED, clusters)), { code: 'stored-key' });
 });
 
 test('an analysis that follows its settings reads the computed columns they name: when it is set, opened and given pages', async t => {
@@ -1308,16 +1517,21 @@ test('an analysis that follows its settings reads the computed columns they name
     extra: ['analysis.quick.set', 'analysis.detailed.set', 'analysis.markers.set', 'analysis.open', 'analysis.pages.set'].map(real),
     provide: dispatcher => {
       // The fake page's analyses start as a number: nothing opened.
-      const now = () => (typeof fake.state.c === 'object' ? fake.state.c : { windows: [], docked: { openMode: null, modes: {} } });
-      const put = (mode, settings, openMode = now().docked.openMode) => {
-        fake.state.c = { windows: [], docked: { openMode, modes: { ...now().docked.modes, [mode]: { settings: { ...now().docked.modes[mode]?.settings, ...settings }, result: null } } } };
+      const now = () => (typeof fake.state.c === 'object' ? fake.state.c : { windows: [], docked: { modes: {} } });
+      const put = (mode, settings) => {
+        fake.state.c = { ...now(), docked: { modes: { ...now().docked.modes, [mode]: { settings: { ...now().docked.modes[mode]?.settings, ...settings }, result: null } } } };
       };
-      dispatcher.provide('analysis.quick.set', ({ categorical = [], continuous = [] }) => put('simple', { selectedCategoricalObsKeys: categorical, selectedContinuousObsKeys: continuous, selectedPages: [] }));
-      dispatcher.provide('analysis.detailed.set', ({ variable }) => put('detailed', { config: { dataSource: { type: variable?.type ?? '', variable: variable?.key ?? '' } }, selectedPages: [] }));
+      dispatcher.provide('analysis.quick.set', ({ categorical = [], continuous = [] }) => put('simple', { selectedCategoricalObsKeys: categorical, selectedContinuousObsKeys: continuous, selectedPages: null }));
+      dispatcher.provide('analysis.detailed.set', ({ variable }) => put('detailed', { config: { dataSource: { type: variable?.type ?? '', variable: variable?.key ?? '' } }, options: { groupBy: '' }, selectedPages: null }));
       dispatcher.provide('analysis.markers.set', ({ options }) => put('genesPanel', { options }));
       const ids = { quick: 'simple', detailed: 'detailed', markers: 'genesPanel' };
-      dispatcher.provide('analysis.open', ({ analysis }) => put(ids[analysis], {}, ids[analysis]));
-      dispatcher.provide('analysis.pages.set', ({ analysis, pages }) => put(ids[analysis], { selectedPages: pages }));
+      // In a window of its own, with the panel's settings, as an opening makes one.
+      dispatcher.provide('analysis.open', ({ analysis }) => {
+        const modeId = ids[analysis];
+        fake.state.c = { ...now(), windows: [...now().windows, { modeId, headerTitle: analysis, settings: now().docked.modes[modeId]?.settings ?? {}, result: null }] };
+        return { window: fake.state.c.windows.length };
+      });
+      dispatcher.provide('analysis.pages.set', ({ analysis, pages }) => put(ids[analysis], { selectedPages: pages.length === 0 ? null : pages }));
     },
   });
   fake = page.fake;
@@ -1327,18 +1541,18 @@ test('an analysis that follows its settings reads the computed columns they name
 
   // Set to a column of the file: nothing of the computed data is read, by the set or by what makes it compute.
   assert.equal(readsComputed(await page.step('analysis.quick.set', { categorical: ['cell_type'] })), false);
-  assert.equal(readsComputed(await page.step('analysis.open', { analysis: 'quick' })), false);
+  assert.equal(readsComputed(await page.step('analysis.open', { analysis: 'quick', window: true })), false);
   // Set to the computed clusters: the set names them in its parameters; opening it and giving it pages name them
   // in the settings they find.
   assert.equal(readsComputed(await page.step('analysis.quick.set', { categorical: ['cell_type', 'leiden'] })), true);
   assert.equal(readsComputed(await page.step('analysis.pages.set', { analysis: 'quick', pages: ['Page 1'] })), true);
   assert.equal(readsComputed(await page.step('analysis.detailed.set', { variable: { type: 'categorical_obs', key: 'leiden' } })), true);
-  assert.equal(readsComputed(await page.step('analysis.open', { analysis: 'detailed' })), true);
-  assert.equal(readsComputed(await page.step('analysis.open', { analysis: 'quick' })), true);
+  assert.equal(readsComputed(await page.step('analysis.open', { analysis: 'detailed', window: true })), true);
+  assert.equal(readsComputed(await page.step('analysis.open', { analysis: 'quick', window: true })), true);
   // A gene is no stored array, and an analysis with a Run button computes nothing when it is opened.
   assert.equal(readsComputed(await page.step('analysis.detailed.set', { variable: { type: 'gene_expression', key: 'gene-a' } })), false);
   assert.equal(readsComputed(await page.step('analysis.markers.set', { options: { groupBy: 'leiden' } })), true);
-  assert.equal(readsComputed(await page.step('analysis.open', { analysis: 'markers' })), false);
+  assert.equal(readsComputed(await page.step('analysis.open', { analysis: 'markers', window: true })), false);
 
   // The step that last made Quick compute on the clusters is out of date once other clusters are under the key,
   // from the step that put them there.
@@ -1356,11 +1570,11 @@ test('a run stays compared by the result it made: out of date once other cluster
   let runs = 0;
   const page = await openComputePage(t, {
     extra: ['analysis.markers.set', 'analysis.composition.set', 'analysis.run'].map(real),
-    owners: { analysis: { partMade: analysisPartMade, part: analysisPart } },
+    owners: { analysis: ANALYSIS_PARTS },
     provide: dispatcher => {
-      const now = () => (typeof fake.state.c === 'object' ? fake.state.c : { windows: [], docked: { openMode: null, modes: {} } });
+      const now = () => (typeof fake.state.c === 'object' ? fake.state.c : { windows: [], docked: { modes: {} } });
       const put = (mode, record) => {
-        fake.state.c = { windows: [], docked: { openMode: mode, modes: { ...now().docked.modes, [mode]: { ...now().docked.modes[mode], ...record } } } };
+        fake.state.c = { windows: [], docked: { modes: { ...now().docked.modes, [mode]: { ...now().docked.modes[mode], ...record } } } };
       };
       const optionsOf = mode => now().docked.modes[mode]?.settings?.options ?? {};
       // Marker genes keep how the result is drawn beside what it computed: a display option (`topN`) redraws it.
@@ -1373,9 +1587,9 @@ test('a run stays compared by the result it made: out of date once other cluster
       dispatcher.provide('analysis.composition.set', ({ options }) => put('composition', { settings: { options: { ...optionsOf('composition'), ...options } }, result: null }));
       dispatcher.provide('analysis.run', ({ analysis }) => {
         runs += 1;
-        if (analysis === 'markers') put('genesPanel', { result: markers(`run ${runs}`, optionsOf('genesPanel').topN ?? 10) });
-        else put('composition', { result: createResultEnvelope('composition', { composition: { computed: `run ${runs}` }, data: {} }) });
-      });
+        if (analysis === 'markers') put('genesPanel', { result: markers(runs, optionsOf('genesPanel').topN ?? 10) });
+        else put('composition', { result: createResultEnvelope('composition', { composition: { computed: runs }, data: {} }) });
+      }, LANDS_AT_ONCE);
     },
   });
   fake = page.fake;
@@ -1404,17 +1618,40 @@ test('a run stays compared by the result it made: out of date once other cluster
   assert.deepEqual(stale(), [[rerun.id, removed.id, ['computed']]]);
 });
 
+test('a result shown unchanged is compared by the same part at every step that asks, whatever else of the analyses changed', () => {
+  // The history compares a run's part at each step that may have changed it (`history/parts.js` `same`); a result
+  // is never changed after capture, so its part is told once and compared by identity from then on, not written out
+  // again (a marker run of Suo's 68 types over every gene, at every step).
+  const genes = Float64Array.from({ length: 64 }, (_, index) => index / 7);
+  const result = createResultEnvelope('markers', { stats: { computed: { scores: genes, groups: ['a', 'b'] }, durationMs: 12 }, metadata: { display: { topN: 10 } } });
+  const analyses = (options, held) => ({ windows: [], docked: { modes: { genesPanel: { settings: { options }, result: held } } } });
+  const which = { analysis: 'markers', in: 'panel' };
+  const first = analysisPart(analyses({ topN: 10 }), which);
+  // Another step: the same result beside other settings, in another value of the analyses.
+  const later = analysisPart(analyses({ topN: 7, groupBy: 'leiden' }, result), which);
+  const told = analysisPart(analyses({ topN: 10 }, result), which);
+  assert.deepEqual(told.computed.map(([key]) => key), ['stats']);
+  assert.equal(later.computed[0][1], told.computed[0][1], 'the same result is the same part');
+  assert.equal(analysisPart(analyses({ topN: 10 }, result), which).computed[0][1], told.computed[0][1]);
+  // A run that made another result is compared by its own part, equal where it computed the same.
+  const again = analysisPart(analyses({ topN: 10 }, createResultEnvelope('markers', { stats: { computed: { scores: genes, groups: ['a', 'b'] }, durationMs: 40 }, metadata: { display: { topN: 10 } } })), which);
+  assert.notEqual(again.computed[0][1], told.computed[0][1]);
+  assert.deepEqual(again, told, 'a run\'s records (its duration) are no part of what it computed');
+  assert.equal(first, undefined, 'no result, no part');
+});
+
 test('an analysis set and run on computed clusters reads them: its run is out of date once other clusters are under the key, or none, and not when another result lands', async t => {
   // The real definitions of the two actions, over a page whose analyses are one value a toy handler writes.
   const real = type => ACTION_DEFINITIONS.find(definition => definition.type === type);
   let fake = null;
   const page = await openComputePage(t, {
     extra: [real('analysis.markers.set'), real('analysis.run')],
+    owners: { analysis: ANALYSIS_PARTS },
     provide: dispatcher => {
       const settingsOf = () => fake.state.c?.docked?.modes?.genesPanel?.settings?.options ?? {};
-      const analyses = (options, result) => ({ windows: [], docked: { openMode: 'genesPanel', modes: { genesPanel: { settings: { options }, result } } } });
+      const analyses = (options, result) => ({ windows: [], docked: { modes: { genesPanel: { settings: { options }, result } } } });
       dispatcher.provide('analysis.markers.set', ({ options }) => { fake.state.c = analyses({ ...settingsOf(), ...options }, null); });
-      dispatcher.provide('analysis.run', () => { fake.state.c = analyses(settingsOf(), { ran: (fake.state.c?.docked?.modes?.genesPanel?.result?.ran ?? 0) + 1 }); });
+      dispatcher.provide('analysis.run', () => { fake.state.c = analyses(settingsOf(), { ran: (fake.state.c?.docked?.modes?.genesPanel?.result?.ran ?? 0) + 1 }); }, LANDS_AT_ONCE);
     },
   });
   fake = page.fake;
@@ -1445,6 +1682,38 @@ test('an analysis set and run on computed clusters reads them: its run is out of
   assert.deepEqual(stale(), [[run.id, removed.id, ['computed']]]);
 });
 
+test('a run of an analysis nobody chose anything in reads the computed clusters it opened with, and is out of date once others are there', async t => {
+  // The analyses hold nothing of a row as it opened (`ComparisonModule.exportSessionState`), so the state the run
+  // finds does not say what it is grouped by; what it leaves does, and the run's step says it.
+  const real = type => ACTION_DEFINITIONS.find(definition => definition.type === type);
+  let fake = null;
+  let opensWith = 'leiden';
+  const analyses = modes => ({ windows: [], docked: { modes } });
+  const ran = () => { fake.state.c = analyses({ genesPanel: { settings: { options: { groupBy: opensWith } }, result: { ran: (fake.state.c?.docked?.modes?.genesPanel?.result?.ran ?? 0) + 1 } } }); };
+  const page = await openComputePage(t, {
+    extra: [real('analysis.run')],
+    owners: { analysis: ANALYSIS_PARTS },
+    provide: dispatcher => { dispatcher.provide('analysis.run', ran, LANDS_AT_ONCE); },
+  });
+  fake = page.fake;
+  const { history } = page;
+  const stale = () => history.stale().map(entry => [entry.step.id, entry.cause?.id ?? null, entry.inputs]);
+  await page.act('compute.leiden', {});
+  fake.state.c = analyses({});
+  const held = history.shownHashes().computed;
+  const run = await page.step('analysis.run', { analysis: 'markers' });
+  assert.equal(run.reads.computed, held);
+  assert.deepEqual(run.params, { analysis: 'markers', in: 'panel', opened: { markers: { groupBy: 'leiden' } } });
+  assert.deepEqual(stale(), []);
+  const again = await page.step('compute.leiden', { resolution: 2, key_added: 'leiden' });
+  assert.deepEqual(stale(), [[run.id, again.id, ['computed']]]);
+  await history.undo();
+  await history.undo();
+  // Opened with a column of the file, it reads nothing of the computed data.
+  opensWith = 'cell_type';
+  assert.equal(Object.hasOwn((await page.step('analysis.run', { analysis: 'markers' })).reads, 'computed'), false);
+});
+
 /**
  * A page of counts (`compute-counts.mjs`) whose history holds the data mapping (its own domain, over the page's
  * state), one view in focus with its filters and highlight pages (toy values), and the real definitions of Marker
@@ -1461,7 +1730,7 @@ async function openMarkersOnCounts(t, { fields = false } = {}) {
   // One view, in focus.
   const toys = {
     views: { focus: 0, views: [{}] }, highlights: { active: null, pages: [] },
-    expression: { normalize: false, log1p: false, target: { rule: 'fixed', sum: 10000, cells: null } },
+    expression: { normalize: false, log1p: false, target: { rule: 'fixed', sum: 10000, cells: null }, proteins: 'raw' },
   };
   const held = domain => ({ capture: () => structuredClone(toys[domain]), restore: value => { toys[domain] = structuredClone(value); } });
   // The page's state, which the history's owners are made over before the page has opened it.
@@ -1499,7 +1768,7 @@ async function openMarkersOnCounts(t, { fields = false } = {}) {
       TOY_EXPRESSION, TOY_PAGE, ...(fields ? FIELD_ACTIONS.map(real) : []),
     ],
     owners: {
-      mapping: { ...createMappingDomain({ state: { getDataMapping: () => counts.state.getDataMapping() }, refreshUi: () => {} }), restore: async value => counts.state.applyDataMapping(value, { origin: 'session' }) },
+      mapping: { ...createMappingDomain({ state: { getDataMapping: () => counts.state.getDataMapping(), getLog1pSaid: () => ({}), log1pReadings: said => said }, refreshUi: () => {} }), restore: async value => counts.state.applyDataMapping(value, { origin: 'session' }) },
       filters, views: held('views'),
       highlights: { ...held('highlights'), ...partsOf(createHighlightsDomain({ state: late, refreshUi() {} })) },
       expression: { ...held('expression'), ...partsOf(createExpressionDomain({ state: late, refreshUi() {} })) },
@@ -1540,34 +1809,44 @@ async function openMarkersOnCounts(t, { fields = false } = {}) {
       });
       counts = computedPage;
       const settingsOf = () => fake.state.c?.docked?.modes?.genesPanel?.settings?.options ?? {};
-      const analyses = (options, result) => ({ windows: [], docked: { openMode: 'genesPanel', modes: { genesPanel: { settings: { options }, result } } } });
+      const analyses = (options, result) => ({ windows: [], docked: { modes: { genesPanel: { settings: { options }, result } } } });
       dispatcher.provide('analysis.markers.set', ({ options }) => { fake.state.c = analyses({ ...settingsOf(), ...options }, null); });
       // Opened: the panel shows it (once more), and computes nothing.
       dispatcher.provide('analysis.open', () => { fake.state.c = { ...fake.state.c, opened: (fake.state.c?.opened ?? 0) + 1 }; });
       const panel = {
         isShown: () => true,
         getOptions: () => structuredClone(settingsOf()),
-        runNow: async () => { fake.state.c = analyses(settingsOf(), { ran: (fake.state.c?.docked?.modes?.genesPanel?.result?.ran ?? 0) + 1 }); return true; },
+        getOptionsNotRead: () => [],
+        getPlotOptions: () => [],
+        // Its result says the highlight page it was computed on, as every analysis's does (`analysis/shared/result-provenance.js`).
+        ...runStages(() => {}, () => {
+          const on = toys.highlights.pages.filter(each => settingsOf().cells === `page:${each.id}`).map(({ name }) => ({ name }));
+          fake.state.c = analyses(settingsOf(), { ran: (fake.state.c?.docked?.modes?.genesPanel?.result?.ran ?? 0) + 1, provenance: { pages: on } });
+        }, () => ({ pages: [], visible: settingsOf().cells === 'visible' ? visibleCellsNow(computedPage.state) : null })),
+        describeRun: () => null,
         describeResult: () => ({ columns: [], rows: [], total: 1 }),
       };
-      let productRun = null;
       installAnalysisActions({
-        actions: { provide: (type, run) => { if (type === 'analysis.run') productRun = run; }, provideEstimate() {} },
+        actions: { provide: (type, run, how) => { if (type === 'analysis.run') dispatcher.provide(type, run, how); }, provideEstimate() {} },
         comparisonModule: {
           dataLayer: { state: computedPage.state },
           getAnalysisWindowManager: () => ({ listWindows: () => [] }),
           getPanelUI: () => panel,
+          readPanelUI: (_id, read) => read(panel),
+          isUntouched: () => false,
+          locateUI: () => ({ modeId: 'genesPanel', where: 'panel' }),
           getOpenMode: () => 'genesPanel',
           setChangeRecorder() {},
           setRunRequester() {},
+          setFigureAdder() {},
           setComputedResults() {},
           setOpenDatasetDescriber() {},
+          setHistoryReader() {},
         },
         dockable: { place() {} },
         section: null,
         describeOpenDataset: () => null,
       });
-      dispatcher.provide('analysis.run', (params, context) => productRun(params, context));
       dispatcher.provide(TOY_MAPPED_GENES.type, ({ key }) => counts.state.applyDataMapping({ ...counts.state.getDataMapping(), highlyVariable: key }));
       dispatcher.provide(TOY_MAPPED_LATENT.type, ({ key }) => counts.state.applyDataMapping({ ...counts.state.getDataMapping(), latent: key }, { origin: 'user' }));
     },
@@ -1579,15 +1858,15 @@ async function openMarkersOnCounts(t, { fields = false } = {}) {
 
 /**
  * The steps a session file of the page's history says are stale at its head
- * (`manifest.stale`), as Share › Steps only writes it (the page's Save,
- * `writeSharedHistory`, over `history.readWhole()` and `history.staleAt`): `[step, cause, inputs]`
+ * (`manifest.stale`), as Save… › Steps only writes it (the page's Save,
+ * `writeSharedHistory`, over `history.readWhole()`): `[step, cause, inputs]`
  * each.
  */
 async function savedStale(page) {
   const whole = await page.history.readWhole();
   try {
     const { blob } = await writeSharedHistory({
-      snapshot: whole.snapshot, shown: page.history.shownHashes(), valueOf: whole.valueOf, staleAt: page.history.staleAt,
+      snapshot: whole.snapshot, shown: whole.shown, valueOf: whole.valueOf, staleAt: whole.staleAt,
       choice: { ...SAVE_DEFAULTS, content: 'steps' }, catalog: page.dispatcher.catalog, version: '0.0.0',
       header: {
         createdAt: '2026-11-21T00:00:00.000Z', source: null, requires: { obs: [], var: [] },
@@ -1596,7 +1875,7 @@ async function savedStale(page) {
           cellOrder: { embedding: null, dimension: null, digest: '0123456789abcdef' }, dataMapping: validateDataMapping(page.state.getDataMapping()),
         },
       },
-      newTrackerId: () => 't-00000000-0000-4000-8000-0000000000aa', now: 0,
+      newHistoryId: () => 't-00000000-0000-4000-8000-0000000000aa', now: 0,
     });
     return staleOf(await readHistoryFileManifest(blob)).map(entry => [entry.step, entry.cause, entry.inputs.map(input => input.input)]);
   } finally {
@@ -1609,10 +1888,10 @@ const FIELD_ACTIONS = Object.freeze([
   'field.rename', 'field.delete', 'field.push', 'category.rename', 'category.merge', 'category.delete', 'filter.category.visibility',
 ]);
 
-/** A toy action that turns the expression values' switches (`expression.transform.set`'s, without its reads). */
+/** A toy action that sets the expression values' switches and target (`expression.transform.set`'s, without its reads). */
 const TOY_EXPRESSION = defineAction({
   type: 'toy.expression', title: 'Expression', summary: 'The expression values.', group: 'T',
-  params: { type: 'object', additionalProperties: false, properties: { normalize: { type: 'boolean' }, log1p: { type: 'boolean' } } },
+  params: { type: 'object', additionalProperties: false, properties: { normalize: { type: 'boolean' }, log1p: { type: 'boolean' }, target: { type: 'object', additionalProperties: false, properties: { rule: { type: 'string' }, sum: { type: 'number' }, cells: { type: 'integer' } } } } },
   touches: ['expression'], reads: [], effect: 'state', describe: () => 'expression', code: () => 'expression()',
 });
 
@@ -1696,7 +1975,7 @@ test('a run kept to the highly variable genes reads the computed column the data
   assert.ok(!stale().some(([id]) => id === onStored.id));
 });
 
-test('a run on the visible cells and a highlight of them read the latent space the data mapping names while an outlier filter of the view hides cells by it: out of date once another is computed under its key or mapped, and never without that filter or on every cell', async t => {
+test('a highlight of the visible cells reads the latent space the data mapping names while an outlier filter of the view hides cells by it, and is out of date once another is computed under its key; an analysis of them keeps the cells it ran on, whatever they were hidden by', async t => {
   const page = await openMarkersOnCounts(t);
   const { history } = page;
   const stale = () => history.stale().map(entry => [entry.step.id, entry.cause?.id ?? null, entry.inputs]);
@@ -1706,17 +1985,19 @@ test('a run on the visible cells and a highlight of them read the latent space t
   const outliers = { outlier: 0.9 };
   const readsComputed = step => Object.hasOwn(step.reads, 'computed');
 
-  // The visible cells, no filter by the latent space: nothing of the computed data is read.
   await page.step('analysis.markers.set', { options: { groupBy: 'cell_type', cells: 'visible' } });
-  const unfiltered = await page.step('analysis.run', { analysis: 'markers' });
+  // The visible cells, no filter by the latent space: nothing of the computed data is read.
+  const unfiltered = await page.step('highlight.category', { field: { source: 'obs', key: 'cell_type' }, categories: ['alpha'] });
   assert.equal(readsComputed(unfiltered), false);
-  // An outlier filter of the view hides cells by their place in it: the run reads it.
+  // An outlier filter of the view hides cells by their place in it: a highlight of the cells shown reads it.
   await page.step(TOY_VIEW_FILTERS.type, outliers);
-  // A highlight of the cells shown and a run on them (the run last: it reads the pages).
   const highlighted = await page.step('highlight.category', { field: { source: 'obs', key: 'cell_type' }, categories: ['alpha'] });
   assert.ok(readsComputed(highlighted), 'the highlight of the cells shown read the computed latent space');
+  // A run on them holds the cells themselves: it reads which the view showed, not what hid the others.
   const run = await page.step('analysis.run', { analysis: 'markers' });
-  assert.ok(readsComputed(run), 'the run read it too');
+  assert.equal(readsComputed(run), false);
+  assert.ok(Object.hasOwn(run.reads, 'filters'), 'the step says it took the cells the view showed');
+  assert.ok(!(run.outcome.followed ?? '').split(' ').includes('latent'), run.outcome.followed);
   const ofThem = () => stale().filter(([id]) => [highlighted.id, run.id].includes(id));
   // Another result lands: up to date.
   await page.act('compute.highly-variable-genes', { flavor: 'deviance', n_top_genes: 3, min_cells: 0 });
@@ -1724,95 +2005,48 @@ test('a run on the visible cells and a highlight of them read the latent space t
   // Another latent space under the key: out of date from the step that computed it; up to date once it is undone.
   const again = await page.step('compute.pca', { ...latent, n_comps: 2 });
   assert.ok(again.outcome.arrays.some(array => `${array.slot}/${array.key}` === 'obsm/X_pca'), 'it is under the key');
-  assert.deepEqual(ofThem(), [highlighted, run].map(step => [step.id, again.id, ['computed']]));
+  assert.deepEqual(ofThem(), [[highlighted.id, again.id, ['computed']]]);
   await history.undo();
   assert.deepEqual(ofThem(), []);
 
-  // Another latent space mapped: the run follows the mapping's latent space while the outlier filter measures cells
-  // in it, so it is out of date from the step that mapped it; up to date once that is undone.
-  const followed = step => (step.outcome.followed ?? '').split(' ');
-  assert.ok(followed(run).includes('latent'), run.outcome.followed);
+  // Another latent space mapped, and the filter switched off: the run stays the one it is.
   await page.act('compute.pca', { ...latent, key_added: 'X_other' });
-  const remapped = await page.step(TOY_MAPPED_LATENT.type, { key: 'X_other' });
-  assert.deepEqual(stale().filter(([id]) => id === run.id), [[run.id, remapped.id, ['mapping']]]);
-  await history.undo();
-  assert.deepEqual(stale().filter(([id]) => id === run.id), []);
-
-  // The outlier filter switched off, and every cell: neither reads the latent space, and a run made so does not
-  // follow the mapping's: another latent space mapped since leaves it up to date.
-  await page.step(TOY_VIEW_FILTERS.type, { ...outliers, off: true });
-  const unmeasured = await page.step('analysis.run', { analysis: 'markers' });
-  assert.equal(readsComputed(unmeasured), false);
-  assert.ok(!followed(unmeasured).includes('latent'), unmeasured.outcome.followed);
   await page.step(TOY_MAPPED_LATENT.type, { key: 'X_other' });
-  assert.deepEqual(stale().filter(([id]) => id === unmeasured.id), []);
-  await history.undo();
-  await page.step(TOY_VIEW_FILTERS.type, outliers);
-  await page.step('analysis.markers.set', { options: { cells: 'all' } });
-  assert.equal(readsComputed(await page.step('analysis.run', { analysis: 'markers' })), false);
+  await page.step(TOY_VIEW_FILTERS.type, { ...outliers, off: true });
+  assert.deepEqual(stale().filter(([id]) => id === run.id), []);
 });
 
-test('a computation on the visible cells reads what they are read through: the latent space an outlier filter of the view hides cells by, out of date once another is computed under its key, and a gene\'s values by the mapping\'s roles; on every cell, neither', async t => {
+test('a computation on the visible cells holds the cells it ran on: its step says it took what the view showed, and nothing that hides or shows cells since puts it out of date', async t => {
   const page = await openMarkersOnCounts(t);
   const { history } = page;
   const staleOf = step => history.stale().filter(entry => entry.step.id === step.id).map(entry => [entry.cause?.id ?? null, entry.inputs]);
-  const roles = step => (step.outcome.followed ?? '').split(' ');
-  const readsComputed = step => Object.hasOwn(step.reads, 'computed');
-  const geneRoles = ['modality', 'geneNames', 'expression', 'log1p'];
+  const shownReads = step => ['filters', 'visibility', 'views'].filter(domain => Object.hasOwn(step.reads, domain));
   const latent = { n_comps: 3 };
   await page.act('compute.pca', latent);
   assert.equal(page.state.getDataMapping().latent, 'X_pca', 'PCA is the mapped latent space');
   const qc = { qc_vars: [] };
 
   // Every cell: what the view shows is not read.
-  const all = await page.step('compute.qc-metrics', qc);
-  assert.equal(readsComputed(all), false);
-  assert.ok(!roles(all).includes('latent'));
-  assert.ok(!Object.hasOwn(all.reads, 'filters'));
+  assert.deepEqual(shownReads(await page.step('compute.qc-metrics', qc)), []);
 
   // An outlier filter of the view hides cells by their place in the latent space, and a gene's range filter by its
-  // values: a run on the visible cells reads what every action that takes them reads, the computed latent space, and
-  // follows the mapping's latent space and the roles a gene's values are read through.
+  // values: the step says it took the cells the view showed, and follows nothing they were hidden by.
   const gene = { min: 1, max: 3 };
   await page.step(TOY_VIEW_FILTERS.type, { outlier: 0.9, gene });
   const visible = await page.step('compute.qc-metrics', { ...qc, cells: 'visible' });
-  assert.ok(['filters', 'visibility', 'views', 'expression', 'field-overlays', 'computed'].every(domain => Object.hasOwn(visible.reads, domain)), Object.keys(visible.reads).join(' '));
-  assert.deepEqual(['latent', ...geneRoles].filter(role => !roles(visible).includes(role)), []);
-  // Another result lands: up to date.
-  await page.act('compute.highly-variable-genes', { flavor: 'deviance', n_top_genes: 3, min_cells: 0 });
-  assert.deepEqual(staleOf(visible), []);
-  // Another latent space under the key: out of date from the step that computed it; up to date once it is undone.
-  const again = await page.step('compute.pca', { ...latent, n_comps: 2 });
-  assert.ok(again.outcome.arrays.some(array => `${array.slot}/${array.key}` === 'obsm/X_pca'), 'it is under the key');
-  assert.deepEqual(staleOf(visible), [[again.id, ['computed']]]);
-  await history.undo();
-  assert.deepEqual(staleOf(visible), []);
-  // The gene's range keeps the cells by the values the gene is shown in: a switch of the expression values turned
-  // moves them, so the run is out of date; up to date once it is undone.
-  const log1p = await page.step(TOY_EXPRESSION.type, { log1p: true });
-  assert.deepEqual(staleOf(visible), [[log1p.id, ['expression']]]);
-  await history.undo();
-  assert.deepEqual(staleOf(visible), []);
-
-  // The outlier filter switched off: the visible cells follow a gene's values alone, and another latent space under
-  // the key leaves the run up to date (it reads the computed data only for the result its keys replaced).
-  await page.step(TOY_VIEW_FILTERS.type, { outlier: 0.9, off: true, gene });
-  const off = await page.step('compute.qc-metrics', { ...qc, cells: 'visible' });
-  assert.ok(!roles(off).includes('latent'));
-  assert.deepEqual(geneRoles.filter(role => !roles(off).includes(role)), []);
+  assert.deepEqual(shownReads(visible), ['filters', 'visibility', 'views']);
+  assert.deepEqual(['expression', 'field-overlays'].filter(domain => Object.hasOwn(visible.reads, domain)), []);
+  assert.ok(!(visible.outcome.followed ?? '').split(' ').includes('latent'), visible.outcome.followed);
+  // Another latent space under the key, the gene's values switched, the filters gone: the result is of its cells still.
   await page.step('compute.pca', { ...latent, n_comps: 2 });
-  assert.deepEqual(staleOf(off), []);
-
-  // The outlier filter alone: no gene's values decide the cells shown (and QC metrics normalise nothing), so the run
-  // does not read the expression values, and a switch turned leaves it up to date.
-  await page.step(TOY_VIEW_FILTERS.type, { outlier: 0.9 });
-  const byOutliers = await page.step('compute.qc-metrics', { ...qc, cells: 'visible' });
-  assert.equal(Object.hasOwn(byOutliers.reads, 'expression'), false);
-  await page.step(TOY_EXPRESSION.type, { normalize: true });
-  assert.deepEqual(staleOf(byOutliers), []);
+  assert.deepEqual(staleOf(visible), []);
+  await page.step(TOY_EXPRESSION.type, { log1p: true });
+  assert.deepEqual(staleOf(visible), []);
+  await page.step(TOY_VIEW_FILTERS.type, { outlier: 0.9, off: true });
+  assert.deepEqual(staleOf(visible), []);
 });
 
-test('a computation, a highlight and an analysis of the visible cells stay up to date through renames of fields and categories, shown or hidden, and through a field no filter names; each is out of date once the cells a filter hides by a field move: its values, a category merged or deleted in it, the field deleted', async t => {
+test('a computation, a highlight and an analysis of the visible cells stay up to date through renames of fields and categories, shown or hidden, and through a field no filter names; once the cells a filter hides by a field move (its values, a category merged or deleted in it, the field deleted) the highlight is out of date and the two that hold their cells are not', async t => {
   const page = await openMarkersOnCounts(t, { fields: true });
   const { history, n } = page;
   // A user field of three groups, its first hidden, and a category of the file's cell_type hidden.
@@ -1828,7 +2062,6 @@ test('a computation, a highlight and an analysis of the visible cells stay up to
   const shownBefore = shown();
   assert.ok(shownBefore.includes('0') && shownBefore.includes('1'));
   const computed = await page.step('compute.qc-metrics', { qc_vars: [], cells: 'visible' });
-  assert.ok(Object.hasOwn(computed.reads, 'field-overlays'), 'a computation on the visible cells reads the fields a filter hides cells by');
   const highlighted = await page.step('highlight.category', { field: { source: 'obs', key: 'cell_type' }, categories: ['alpha'] });
   await page.step('analysis.markers.set', { options: { groupBy: 'cell_type', cells: 'visible' } });
   const analysed = await page.step('analysis.run', { analysis: 'markers' });
@@ -1852,23 +2085,29 @@ test('a computation, a highlight and an analysis of the visible cells stay up to
   await groups(Array.from({ length: n }, () => 0), 'other');
   await groups(Array.from({ length: n }, () => 1), 'other');
   assert.deepEqual(ofThem(), [], 'another field');
-  // The expression values switched: no gene's values decide the cells the computation and the highlight took, so both
-  // stay up to date; the analysis computed on the genes' values shown in them, so it is out of date until it is undone.
-  const switched = await page.step(TOY_EXPRESSION.type, { log1p: true });
-  assert.deepEqual(ofThem(), [[analysed.id, switched.id, ['expression']]]);
+  // The expression values switched: no gene's values decide the cells the three took, and Marker genes tests counts
+  // normalized and log1p whatever is shown, so all stay up to date. Another target is another test: the analysis is out
+  // of date until it is undone.
+  await page.step(TOY_EXPRESSION.type, { normalize: true, log1p: true });
+  assert.deepEqual(ofThem(), []);
+  assert.deepEqual(await savedOfThem(), []);
+  const median = await page.step(TOY_EXPRESSION.type, { target: { rule: 'median', sum: 2471.5, cells: n } });
+  assert.deepEqual(ofThem(), [[analysed.id, median.id, ['expression']]]);
+  await history.undo();
   await history.undo();
   assert.deepEqual(ofThem(), []);
 
-  // What a filter hides cells by moves: each is out of date from the step that moved it, up to date when it is undone.
-  const outOfDate = async (act, why, inputs = ['field-overlays'], saved = false) => {
+  // What a filter hides cells by moves: the highlight is out of date from the step that moved it, up to date when it
+  // is undone. The analysis groups by a field one of them deletes, so that one puts it out of date too.
+  const outOfDate = async (act, why, inputs = ['field-overlays'], { saved = false, follow = [highlighted] } = {}) => {
     const step = await act();
     assert.notEqual(shown(), shownBefore, `${why}: the cells shown move`);
-    assert.deepEqual(ofThem(), steps.map(each => [each.id, step.id, inputs]), why);
-    if (saved) assert.deepEqual(await savedOfThem(), steps.map(each => [each.id, step.id, inputs]), `${why}, as the saved session says`);
+    assert.deepEqual(ofThem(), follow.map(each => [each.id, step.id, inputs]), why);
+    if (saved) assert.deepEqual(await savedOfThem(), follow.map(each => [each.id, step.id, inputs]), `${why}, as the saved session says`);
     await history.undo();
     assert.deepEqual(ofThem(), [], `${why}, undone`);
   };
-  await outOfDate(() => groups(Array.from({ length: n }, (_, cell) => (cell + 1) % 3), 'clusters', ['X', 'Y', 'z']), 'its values', ['field-overlays'], true);
+  await outOfDate(() => groups(Array.from({ length: n }, (_, cell) => (cell % 2) + 1), 'clusters', ['X', 'Y', 'z']), 'its values', ['field-overlays'], { saved: true });
   await outOfDate(() => page.step('category.merge', { field: { source: 'obs', key: 'clusters' }, category: 'X', into: 'z' }), 'a category merged in it', ['field-overlays', 'filters']);
   await outOfDate(() => page.step('category.delete', { field: { source: 'obs', key: 'clusters' }, category: 'X' }), 'a category deleted in it', ['field-overlays', 'filters']);
   // A field of the file a filter hides cells by, deleted: the filters are as they were, and its filter hides no cell.
@@ -1877,7 +2116,7 @@ test('a computation, a highlight and an analysis of the visible cells stay up to
     const deleted = await page.step('field.delete', { field: { source: 'obs', key: 'kind' } });
     assert.equal(history.shownHashes().filters, filtersBefore);
     return deleted;
-  }, 'the field deleted');
+  }, 'the field deleted', ['field-overlays'], { follow: [highlighted, analysed] });
 });
 
 test('a delete applies again only the steps whose part of what they read it changed: a run on every cell is kept through a filter taken out, a highlight of the visible cells is made again, also when the values of a field its filter hides cells by go back', async t => {
@@ -1906,7 +2145,7 @@ test('a delete applies again only the steps whose part of what they read it chan
   assert.deepEqual((await two.history.deleteStep(two.pushedAgain.id)).reapplied, [two.hid.id, two.highlighted.id]);
 });
 
-test('an analysis records what the view in focus shows only when its settings take the visible cells: one on every cell stays up to date through a filter, one on the visible cells does not', async t => {
+test('an analysis records what the view in focus shows only when its settings take the visible cells, and stays up to date through a filter either way: a result keeps the cells it ran on, and a filter taken out of the history leaves it', async t => {
   const page = await openMarkersOnCounts(t, { fields: true });
   const { history } = page;
   const shownReads = step => ['filters', 'visibility', 'views'].filter(domain => Object.hasOwn(step.reads, domain));
@@ -1920,63 +2159,71 @@ test('an analysis records what the view in focus shows only when its settings ta
   await hide();
   assert.deepEqual(staleOf(everyCell), [], 'a filter decides none of the cells of a run on every cell');
   await history.undo();
+  const hid = await hide();
   await page.step('analysis.markers.set', { options: { cells: 'visible' } });
   const visible = await page.step('analysis.run', { analysis: 'markers' });
   assert.deepEqual(shownReads(visible), ['filters', 'visibility', 'views']);
-  const hid = await hide();
-  assert.deepEqual(staleOf(visible), [[hid.id, ['filters']]]);
+  await page.step('filter.category.visibility', { field: { source: 'obs', key: 'cell_type' }, categories: ['alpha', 'beta'], visible: false });
+  assert.deepEqual(staleOf(visible), []);
+  // The filter it ran under deleted from the history: the result is of the cells it was, and is not made again.
+  const ranOn = history.shownHashes().analysis;
+  assert.ok(!(await history.deleteStep(hid.id)).reapplied.includes(visible.id));
+  assert.equal(history.shownHashes().analysis, ranOn);
 });
 
-test('opening a row of Compute takes no input, so nothing changed later puts it out of date; opening an analysis takes its opening settings', async t => {
+test('opening a row of the panel takes no input, so nothing changed later puts it out of date; opening an analysis in a window takes its opening settings', async t => {
   const page = await openMarkersOnCounts(t);
   const { history } = page;
   const staleOf = step => history.stale().filter(entry => entry.step.id === step.id).map(entry => [entry.cause?.id ?? null, entry.inputs]);
-  // Every row of Compute the panel draws (a family's form, the list of what was computed), whatever families there are.
-  const computeRows = rowsOf(ACCORDION_SECTIONS).filter(row => row.kind !== 'analysis');
-  assert.ok(computeRows.some(row => row.kind === 'family') && computeRows.some(row => row.kind === 'computed'));
+  // Every row the panel draws (an analysis, a family's form, the list of what was computed), whatever there are.
+  const panelRows = rowsOf(ACCORDION_SECTIONS);
+  assert.deepEqual([...new Set(panelRows.map(row => row.kind))].sort(), ['analysis', 'computed', 'family']);
   const declared = ACTION_DEFINITIONS.find(definition => definition.type === 'analysis.open').reads;
   const opened = [];
-  for (const row of computeRows) {
+  for (const row of panelRows) {
     const step = await page.step('analysis.open', { analysis: row.name });
     assert.deepEqual(declared.filter(input => Object.hasOwn(step.reads, input)), [], `opening ${row.name} records no input`);
     opened.push(step);
   }
-  const analysis = await page.step('analysis.open', { analysis: 'markers' });
-  // The data mapping and the expression values change, then the pages: the analysis opened follows each.
+  const analysis = await page.step('analysis.open', { analysis: 'markers', window: true });
+  // The data mapping and the pages change: the analysis opened takes its opening settings from them. The expression
+  // values change none of those, and nothing it computes, until it runs.
   const mapped = await page.step(TOY_MAPPED_LATENT.type, { key: 'X_umap_2d' });
   await page.step(TOY_EXPRESSION.type, { log1p: true });
   await page.step('highlight.category', { field: { source: 'obs', key: 'cell_type' }, categories: ['alpha'] });
   for (const step of opened) assert.deepEqual(staleOf(step), [], `${step.label} stays up to date`);
-  assert.deepEqual(staleOf(analysis), [[mapped.id, ['mapping', 'expression', 'highlights']]]);
+  assert.deepEqual(staleOf(analysis), [[mapped.id, ['mapping', 'highlights']]]);
 });
 
-test('a filter is compared by the categories it hides, not their labels: one that hides another category under the label it hid is out of date', async t => {
+test('a filter is compared by the categories it hides, not their labels: a highlight of the visible cells is out of date once it hides another category under the label it hid', async t => {
   const page = await openMarkersOnCounts(t, { fields: true });
   const { history } = page;
   const field = { source: 'obs', key: 'cell_type' };
   await page.step('filter.category.visibility', { field, categories: ['gamma'], visible: false });
-  const computed = await page.step('compute.qc-metrics', { qc_vars: [], cells: 'visible' });
-  const filtersRead = computed.reads.filters;
+  const highlighted = await page.step('highlight.category', { field, categories: ['alpha'] });
+  const filtersRead = highlighted.reads.filters;
   // gamma renamed away, delta renamed to gamma, and the filter moved to it: the value holds the label it held.
   await page.step('category.rename', { field, category: 'gamma', name: 'G' });
   await page.step('category.rename', { field, category: 'delta', name: 'gamma' });
   // Out of date since the category it hid was shown again (the first step after which its part differs).
   const shown = await page.step('filter.category.visibility', { field, categories: ['G'], visible: true });
   await page.step('filter.category.visibility', { field, categories: ['gamma'], visible: false });
-  assert.equal(history.shownHashes().filters, filtersRead, 'the filters hold what the computation read');
-  assert.deepEqual(history.stale().filter(entry => entry.step.id === computed.id).map(entry => [entry.cause?.id ?? null, entry.inputs]), [[shown.id, ['filters']]]);
+  assert.equal(history.shownHashes().filters, filtersRead, 'the filters hold what the highlight read');
+  assert.deepEqual(history.stale().filter(entry => entry.step.id === highlighted.id).map(entry => [entry.cause?.id ?? null, entry.inputs]), [[shown.id, ['filters']]]);
 });
 
-test('a step of the highlight pages\' cells stays up to date when a page is renamed or recolored, and is out of date once a page\'s cells change', async t => {
+test('an analysis on a page\'s cells stays up to date when the page is renamed or recolored or another page changes, and is out of date once its own cells change', async t => {
   const page = await openMarkersOnCounts(t);
   const { history } = page;
   await page.step('highlight.category', { field: { source: 'obs', key: 'cell_type' }, categories: ['alpha'] });
-  await page.step('analysis.markers.set', { options: { groupBy: 'cell_type' } });
+  await page.step('analysis.markers.set', { options: { groupBy: 'cell_type', cells: 'page:page_1' } });
   const run = await page.step('analysis.run', { analysis: 'markers' });
   assert.ok(Object.hasOwn(run.reads, 'highlights'));
   const staleOf = () => history.stale().filter(entry => entry.step.id === run.id).map(entry => [entry.cause?.id ?? null, entry.inputs]);
   await page.step(TOY_PAGE.type, { page: 0, name: 'Alpha' });
   await page.step(TOY_PAGE.type, { page: 0, color: '#377eb8' });
+  await page.step('highlight.category', { field: { source: 'obs', key: 'cell_type' }, categories: ['beta'] });
+  await page.step(TOY_PAGE.type, { page: 1, cells: [3, 4] });
   assert.deepEqual(staleOf(), []);
   const moved = await page.step(TOY_PAGE.type, { page: 0, cells: [1, 2] });
   assert.deepEqual(staleOf(), [[moved.id, ['highlights']]]);

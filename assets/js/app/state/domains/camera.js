@@ -16,26 +16,36 @@
  * `cameraStatesHaveSamePose`); a view that does not is named in the failure.
  * Whether cameras are linked is the `views` domain's.
  *
+ * Two values are compared by their views' poses (`cameraPoseOf`): the half a
+ * mode does not drive is worked out from the other, and another browser works
+ * it out to other last digits.
+ *
+ * While a camera path plays, the path has the camera: where it is then is
+ * the film's, not a change to keep (`passing`), and its step is made where
+ * the film comes to rest (`ui/modules/camera-controls.js` `setCameraPathPlaying`).
+ *
  * @module app/state/domains/camera
  */
 
-import { cameraStatesHaveSamePose, cloneCameraState } from '../../../rendering/camera-state-contract.js';
+import { cameraPoseOf, cameraStatesHaveSamePose, cloneCameraState } from '../../../rendering/camera-state-contract.js';
 import { requireViewsFit, viewIdsOf, viewPart, viewPartRead } from './view-list.js';
 import { viewNameInValue } from '../../actions/targets/views.js';
 
 const MODE_NAMES = Object.freeze({ orbit: 'orbit', planar: 'planar', free: 'free-fly' });
 
 /**
- * @param {{viewer: object, refreshUi: () => void}} options
+ * @param {{viewer: object, refreshUi: () => void, cinematicCamera?: object|null}} options
  */
-export function createCameraDomain({ viewer, refreshUi }) {
+export function createCameraDomain({ viewer, refreshUi, cinematicCamera = null }) {
   return {
+    passing: () => cinematicCamera !== null && cinematicCamera.getPlaybackController().getState() === 'PLAYING',
     // A step read the view it acted in: staleness compares that view's part alone.
     partRead: viewPartRead,
     part: viewPart,
     capture() {
       return { views: viewIdsOf(viewer).map(id => cloneCameraState(viewer.getViewCameraState(id), `Camera of view "${id}"`)) };
     },
+    canonical: value => ({ views: value.views.map(view => cameraPoseOf(view)) }),
     restore(value) {
       const ids = viewIdsOf(viewer);
       requireViewsFit(value, ids, 'cameras');
@@ -61,7 +71,7 @@ export function createCameraDomain({ viewer, refreshUi }) {
         cameraStatesHaveSamePose(viewer.getViewCameraState(id), wantedCameras[index]) ? [] : [viewNameInValue(index, liveHidden)]
       ));
       if (missing.length > 0) {
-        throw new Error(`The camera of ${missing.join(', ')} could not be put back where it was.`);
+        throw Object.assign(new Error(`The camera of ${missing.join(', ')} could not be put back where it was.`), { code: 'camera-not-restored' });
       }
     },
     /** `context.liveHidden`: the live view is hidden at the later value (`views` domain), so the list numbers the kept views from 1; `context.viewLabels`: the views' names there (`viewLabelsInValue`). */

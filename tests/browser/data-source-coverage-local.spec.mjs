@@ -21,6 +21,7 @@ import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { whenActionsDone } from './helpers/dataset-ready.mjs';
+import { expectMapOf } from './helpers/shown-map.mjs';
 
 const fixturesDirectory = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -97,9 +98,7 @@ async function expectRenderedDataset(page, dataset) {
     `Showing all ${dataset.cells} cells`,
   );
   // The representation the view opens on is of the dataset's default dimension.
-  await expect(page.locator('#view-representation-select option:checked')).toHaveText(
-    new RegExp(` · ${dataset.dimension}D$`),
-  );
+  await expectMapOf(page, dataset.dimension);
   await expect(page.locator('#navigation-mode')).toHaveValue(
     dataset.navigation,
   );

@@ -30,7 +30,7 @@
 import { CancellableJob } from '../jobs/cancellable-job.js';
 import { getOpeningProgress } from '../../data/opening-progress.js';
 import { cancel, cancelled, isCancellation, onAbort } from '../../utils/abort.js';
-import { formatPercent } from '../../utils/format-units.js';
+import { markReported } from '../../utils/errors.js';
 import { createListenerSet } from '../../utils/listener-set.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
 import { upperFirst } from '../../utils/text-case.js';
@@ -42,11 +42,41 @@ const PROGRESS_EVERY_MS = 200;
 const STEP_MOST = 0.99;
 
 /**
+ * The share of the rounds' work behind from which their time says what is left: before it a gang's code warms up and
+ * the starts that ended are the short ones, so the price says it better.
+ */
+const ROUNDS_TELL = 0.1;
+
+/**
+ * What is left of the rounds of a program under way, by the time they took
+ * so far: `left(round)`, handed each round it says (`numerics/engine/gang.js`
+ * `Progress`), answers the milliseconds left of them where a new round
+ * begins, and null where it says nothing new: within a round, before a
+ * tenth of their work is behind (`ROUNDS_TELL`), and of a program whose
+ * rounds do not say how much of it is.
+ *
+ * @param {() => number} [now]
+ * @returns {(round: import('../../numerics/engine/gang.js').Progress['round']) => number|null}
+ */
+export function roundsLeft(now = () => performance.now()) {
+  /** The first round told of: what was behind it, and when. */
+  let first = null;
+  let last = null;
+  return round => {
+    if (round === null || round.behind === null || round.at === last) return null;
+    last = round.at;
+    const at = { behind: round.behind, ms: now() };
+    first ??= at;
+    return at.behind - first.behind >= ROUNDS_TELL ? ((at.ms - first.ms) / (at.behind - first.behind)) * (1 - at.behind) : null;
+  };
+}
+
+/**
  * @typedef {Object} RunStep - One method of a run, as the queue shows it
  * @property {string} method
  * @property {string} title
- * @property {'asked'|'needs'|'out of date'} why
- * @property {number|null} ms - Its priced time (null: not known)
+ * @property {'asked'|'needs'|'other cells'|'out of date'} why
+ * @property {number|null} ms - The time it is expected to take (`price-said.js` `expectedMs`; null: not known)
  * @property {boolean} [reuse] - Its result is kept: it computes nothing
  */
 
@@ -86,36 +116,46 @@ export function createComputeQueue({ now = () => performance.now(), makeJob = op
       steps: Object.freeze(ticket.steps.map(step => Object.freeze({ method: step.method, title: step.title, why: step.why, state: step.state }))),
       step: ticket.step,
       phase: ticket.phase,
+      round: ticket.round,
       progress,
       remainingMs,
       price: ticket.price,
     });
   }
 
-  /** How far a ticket has come by its steps' prices, and what is left. */
+  /**
+   * How far a ticket has come by its steps' times, and what is left: a step
+   * waiting takes its price, one under way what its run last said is left of
+   * it (`say`, `left`), its price until then. One that has outlasted that
+   * says nothing of what is left of it.
+   */
   function progressOf(ticket) {
     if (!ticket.running) return { progress: null, remainingMs: null };
     let total = 0;
     let done = 0;
+    let outlasted = false;
     for (const [index, step] of ticket.steps.entries()) {
       if (step.state === 'reused') continue;
       if (step.ms === null) return { progress: null, remainingMs: null };
       total += step.ms;
       if (step.state === 'done') done += step.ms;
-      else if (index === ticket.step && ticket.stepStartedAt !== null) done += Math.min(now() - ticket.stepStartedAt, step.ms * STEP_MOST);
+      else if (index === ticket.step && ticket.stepStartedAt !== null) {
+        const spent = now() - ticket.stepStartedAt;
+        outlasted = spent > step.ms;
+        done += Math.min(spent, step.ms * STEP_MOST);
+      }
     }
     if (!(total > 0)) return { progress: null, remainingMs: null };
-    return { progress: Math.min(1, done / total), remainingMs: Math.max(0, total - done) };
+    return { progress: Math.min(1, done / total), remainingMs: outlasted ? null : Math.max(0, total - done) };
   }
 
   function tick() {
     const running = tickets[0];
     if (running === undefined || !running.running) return;
-    const { progress } = progressOf(running);
-    if (running.job !== null) {
-      const words = running.phase ?? upperFirst(running.steps[running.step ?? 0]?.title ?? running.method.title);
-      running.job.step(progress === null ? words : `${words} · ${formatPercent(progress * 100)}`);
-    }
+    const { progress, remainingMs } = progressOf(running);
+    const doing = running.phase ?? upperFirst(running.steps[running.step ?? 0]?.title ?? running.method.title);
+    running.job?.step(running.round === null ? doing : `${doing} · ${running.round}`)
+      .reached(progress === null ? null : progress * 100, remainingMs);
     changed('progress', running);
   }
 
@@ -130,21 +170,20 @@ export function createComputeQueue({ now = () => performance.now(), makeJob = op
     if (next.running) return;
     next.running = true;
     next.job = makeJob({
-      // A search computes nothing to keep: its title says what it finds (`finding …`).
-      title: next.kind === 'search' ? upperFirst(next.method.title) : `Computing ${next.method.title}`,
+      title: upperFirst(next.method.title),
       plan: next.price?.words ?? null,
       // Whoever asked for the run is told why it failed (its action's refusal): the job adds no notice of its own.
       failureNotice: false,
       // Cancel on the job's notification is the run's Cancel.
-      onCancel: () => next.cancel(),
+      onCancel: () => next.cancel({ pressed: true }),
     });
     timer ??= setInterval(tick, PROGRESS_EVERY_MS);
     changed('started', next);
     next.turn.resolve();
   }
 
-  /** A ticket leaves the queue, with how it ended. */
-  function leave(ticket, outcome, message) {
+  /** A ticket leaves the queue, with how it ended: failed, by what `error`, where one was thrown. */
+  function leave(ticket, outcome, message, error = null) {
     const at = tickets.indexOf(ticket);
     if (at < 0) return;
     const described = { ...describe(ticket) };
@@ -155,17 +194,22 @@ export function createComputeQueue({ now = () => performance.now(), makeJob = op
       if (outcome === 'done' && ticket.kind === 'search') {
         ticket.job.succeed();
       } else if (outcome === 'done') {
-        const offered = ticket.job.succeed(`${upperFirst(ticket.method.title)} computed`, ticket.offer === null ? {} : { action: ticket.offer });
+        const { sentence, line } = ticket.told ?? { sentence: `${upperFirst(ticket.method.title)} computed`, line: null };
+        const offered = ticket.job.succeed(sentence, { line, action: ticket.offer, notice: ticket.told !== null });
         // What it offers is about the dataset shown: the next one opened withdraws it.
-        if (offered !== null) getOpeningProgress().untilNextOpening(offered);
+        if (offered !== null) {
+          const { job } = ticket;
+          getOpeningProgress().untilNextOpening(offered);
+          ticket.told?.whileTrue?.(() => job.withdraw(offered));
+        }
       }
-      else if (outcome === 'cancelled') ticket.job.cancel();
+      else if (outcome === 'cancelled') ticket.job.cancel({ pressed: ticket.pressed });
       else ticket.job.fail(new Error(message ?? 'The computation failed.'), message ?? undefined);
     }
     // One that never ran is told it never will.
     ticket.turn.reject(ticket.controller.signal.reason ?? cancelled('user', 'The computation was stopped.'));
     snapshot = null;
-    listeners.notify({ kind: 'ended', run: Object.freeze({ ...described, place: null }), outcome, ...(outcome === 'failed' ? { message: message ?? 'The computation failed.' } : {}) });
+    listeners.notify({ kind: 'ended', run: Object.freeze({ ...described, place: null }), outcome, ...(outcome === 'failed' ? { message: message ?? 'The computation failed.', error } : {}) });
     start();
   }
 
@@ -178,7 +222,7 @@ export function createComputeQueue({ now = () => performance.now(), makeJob = op
      * @param {unknown} run.key - What the steps of one run share (an action chain's record), or null for a run of one step
      * @param {'action'|'make'|'search'} run.kind
      * @param {{id: string, title: string, family: string}} run.method - The method asked for (a search's title: what it
-     *   finds, `finding …`)
+     *   is, `resolution search`)
      * @param {string} run.origin
      * @param {RunStep[]} run.steps
      * @param {object|null} run.price
@@ -193,16 +237,29 @@ export function createComputeQueue({ now = () => performance.now(), makeJob = op
       const ticket = {
         id: `run-${nextId++}`, key, kind, method, origin, price,
         steps: stepsOf(steps),
-        step: null, phase: null, stepStartedAt: null, running: false, job: null, ended: null, offer: null,
+        step: null, phase: null, round: null, stepStartedAt: null, running: false, job: null, ended: null, offer: null, told: null,
+        /** Whether Cancel was asked of the run: its card then says it was canceled, where one whose dataset closed just goes. */
+        pressed: false,
         controller, turn, removeAbort: () => {}, handle: null,
-        cancel: () => {
+        cancel: ({ pressed = false } = {}) => {
           if (ticket.ended !== null || controller.signal.aborted) return false;
+          ticket.pressed = pressed;
           cancel(controller, 'user', 'The computation was stopped.');
           return true;
         },
       };
       // A run stopped while it waits leaves at once; a running one leaves when its work has ended (its owner says so).
       ticket.removeAbort = onAbort(controller.signal, () => { if (!ticket.running) leave(ticket, 'cancelled'); });
+      const failing = error => {
+        if (ticket.job?.showsCard === true && !isCancellation(error)) markReported(error);
+      };
+      /** The step under way has `ms` left from now; answers whether there is one, and `ms` is known. */
+      const setLeft = ms => {
+        const step = ticket.ended === null && ticket.step !== null ? ticket.steps[ticket.step] : null;
+        if (step === null || ms === null || ticket.stepStartedAt === null) return false;
+        step.ms = now() - ticket.stepStartedAt + ms;
+        return true;
+      };
       ticket.handle = Object.freeze({
         id: ticket.id,
         /** Aborts when the run is cancelled. */
@@ -220,6 +277,7 @@ export function createComputeQueue({ now = () => performance.now(), makeJob = op
           ticket.step = index;
           ticket.steps[index].state = 'running';
           ticket.phase = phase;
+          ticket.round = null;
           changed('progress', ticket);
         },
         /** The steps before `index` that never ran had their results already: the run starts at `index`. */
@@ -240,11 +298,25 @@ export function createComputeQueue({ now = () => performance.now(), makeJob = op
           ticket.job?.setPlan(price?.words ?? null);
           changed('progress', ticket);
         },
-        /** What is being done now, a few words. */
-        say(phase) {
-          if (ticket.ended !== null || ticket.phase === phase) return;
+        /**
+         * What is being done now, a few words, and which of its rounds it is in (`iteration 4 of 10`), where it goes in
+         * rounds, with what is left of the step where its rounds say it (`roundsLeft`). A new round alone is told
+         * with the run's progress (`tick`), however many pass in between.
+         */
+        say(phase, round = null, leftMs = null) {
+          if (ticket.ended !== null) return;
+          ticket.round = round;
+          setLeft(leftMs);
+          if (ticket.phase === phase) return;
           ticket.phase = phase;
           changed('progress', ticket);
+        },
+        /**
+         * What is left of the step under way, once its run knows it: a method whose first part sizes its second
+         * was priced before either was known (`price.js` `secondPartOf`).
+         */
+        left(ms) {
+          if (setLeft(ms)) changed('progress', ticket);
         },
         /** The step `index` is done (`reused`: its result was found kept). */
         done(index, { reused = false } = {}) {
@@ -254,6 +326,7 @@ export function createComputeQueue({ now = () => performance.now(), makeJob = op
             ticket.step = null;
             ticket.stepStartedAt = null;
             ticket.phase = null;
+            ticket.round = null;
           }
           changed('progress', ticket);
         },
@@ -264,15 +337,37 @@ export function createComputeQueue({ now = () => performance.now(), makeJob = op
         offer(action) {
           if (ticket.ended === null) ticket.offer = action;
         },
+        /**
+         * What came of the run that a person must hear of once it is done (a correction: what the next steps read
+         * now), however short the run was: `line`, the one line its notification shows, in a few words, and `sentence`,
+         * all of it, behind the card's (i) and to a screen reader. The last step says it: null takes back what a step
+         * before it said. `whileTrue(withdraw)`: called once its card stands with a button (which nothing else
+         * closes), to call `withdraw` when what it says stops being so.
+         *
+         * @param {{sentence: string, line: string, whileTrue?: ((withdraw: () => void) => void)|null}|null} told
+         */
+        tell(told) {
+          if (ticket.ended === null) ticket.told = told;
+        },
+        /** Stop the run; `pressed` when its Cancel was asked for, not when whoever asked for the run went away. */
         cancel: ticket.cancel,
+        /**
+         * It has failed, and ends (`fail`) once its workers are free: whoever asked for it hears the error before that,
+         * and does not say it again where its card is going to.
+         */
+        failing,
         /** The run is over: it leaves the queue and the next one starts. Ending twice is ending once. */
         end(outcome, message = null) {
           leave(ticket, outcome, message);
         },
         /** Ends the run as its error says: stopped, or failed with one sentence. */
         fail(error) {
-          if (isCancellation(error)) leave(ticket, 'cancelled');
-          else leave(ticket, 'failed', error?.marked ?? error?.message ?? String(error));
+          if (isCancellation(error)) {
+            leave(ticket, 'cancelled');
+            return;
+          }
+          failing(error);
+          leave(ticket, 'failed', error?.marked ?? error?.message ?? String(error), error);
         },
         get ended() { return ticket.ended !== null; },
       });
@@ -286,19 +381,19 @@ export function createComputeQueue({ now = () => performance.now(), makeJob = op
       snapshot ??= Object.freeze({ runs: Object.freeze(tickets.map(describe)) });
       return snapshot;
     },
-    /** Be told after every change: `{kind: 'queued'|'started'|'progress'|'ended', run, outcome?, message?}`. */
+    /** Be told after every change: `{kind: 'queued'|'started'|'progress'|'ended', run, outcome?, message?, error?}`. */
     subscribe(listener) {
       return listeners.add(listener);
     },
-    /** Stop the run at `place` (1 is the running one; null: the running one). False when none is there. */
+    /** Cancel of the run at `place` (1 is the running one; null: the running one). False when none is there. */
     cancel(place = null) {
       const ticket = tickets[(place ?? 1) - 1];
-      return ticket === undefined ? false : ticket.cancel();
+      return ticket === undefined ? false : ticket.cancel({ pressed: true });
     },
-    /** Stop the run `id`. False when it is not in the queue. */
+    /** Cancel of the run `id`. False when it is not in the queue. */
     cancelRun(id) {
       const ticket = tickets.find(each => each.id === id);
-      return ticket === undefined ? false : ticket.cancel();
+      return ticket === undefined ? false : ticket.cancel({ pressed: true });
     },
     /** Resolves once nothing runs or waits. */
     whenIdle() {

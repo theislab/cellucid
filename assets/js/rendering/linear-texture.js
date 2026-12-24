@@ -54,13 +54,13 @@ function floorLog2(value) {
  */
 export function planLinearTexture(itemCount, maxTextureSize, maxArrayLayers) {
   if (!Number.isSafeInteger(itemCount) || itemCount < 0) {
-    throw new RangeError(`Linear texture item count must be a non-negative safe integer, not ${itemCount}.`);
+    throw Object.assign(new RangeError(`Linear texture item count must be a non-negative safe integer, not ${itemCount}.`), { code: 'linear-texture-item-count' });
   }
   if (!Number.isSafeInteger(maxTextureSize) || maxTextureSize <= 0) {
-    throw new RangeError('Linear texture needs a positive MAX_TEXTURE_SIZE.');
+    throw Object.assign(new RangeError('Linear texture needs a positive MAX_TEXTURE_SIZE.'), { code: 'linear-texture-max-size' });
   }
   if (!Number.isSafeInteger(maxArrayLayers) || maxArrayLayers <= 0) {
-    throw new RangeError('Linear texture needs a positive MAX_ARRAY_TEXTURE_LAYERS.');
+    throw Object.assign(new RangeError('Linear texture needs a positive MAX_ARRAY_TEXTURE_LAYERS.'), { code: 'linear-texture-max-layers' });
   }
   const count = Math.max(1, itemCount);
   const maxShift = floorLog2(maxTextureSize);
@@ -71,14 +71,14 @@ export function planLinearTexture(itemCount, maxTextureSize, maxArrayLayers) {
   const width = rows === 1 ? count : 2 ** widthShift;
   const layers = Math.ceil(rows / maxTextureSize);
   if (layers > maxArrayLayers) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `${formatCountOf(itemCount, 'item')} need ${layers} texture layers; this GPU allows ${maxArrayLayers}.`
-    );
+    ), { code: 'linear-texture-layers-exceeded' });
   }
   const rowsPerLayer = Math.ceil(rows / layers);
   // Shader indices are signed 32-bit integers.
   if (count > 2 ** 31 - 1) {
-    throw new RangeError(`${formatCountOf(itemCount, 'item')} exceed the shader's integer index range.`);
+    throw Object.assign(new RangeError(`${formatCountOf(itemCount, 'item')} exceed the shader's integer index range.`), { code: 'linear-texture-index-range' });
   }
   return Object.freeze({
     itemCount,
@@ -103,7 +103,7 @@ export function planLinearTexture(itemCount, maxTextureSize, maxArrayLayers) {
  */
 export function resizedLinearPlan(plan, itemCount) {
   if (!Number.isSafeInteger(itemCount) || itemCount < 0 || itemCount > plan.texels) {
-    throw new RangeError(`A linear texture of ${formatCountOf(plan.texels, 'texel')} cannot hold ${Number.isSafeInteger(itemCount) ? formatCountOf(itemCount, 'item') : String(itemCount)}.`);
+    throw Object.assign(new RangeError(`A linear texture of ${formatCountOf(plan.texels, 'texel')} cannot hold ${Number.isSafeInteger(itemCount) ? formatCountOf(itemCount, 'item') : String(itemCount)}.`), { code: 'linear-texture-capacity' });
   }
   return Object.freeze({ ...plan, itemCount, rows: Math.ceil(Math.max(1, itemCount) / plan.width) });
 }
@@ -221,10 +221,10 @@ export function writeLinearTextureRows(
  */
 export function writeLinearTextureItems(gl, plan, format, type, data, componentsPerTexel, first, end, dataFirst = 0) {
   if (!(Number.isSafeInteger(first) && Number.isSafeInteger(end) && first >= 0 && end >= first && end <= plan.itemCount)) {
-    throw new RangeError(`Linear texture items [${first}, ${end}) are outside its ${plan.itemCount}.`);
+    throw Object.assign(new RangeError(`Linear texture items [${first}, ${end}) are outside its ${plan.itemCount}.`), { code: 'linear-texture-range' });
   }
   if (!(Number.isSafeInteger(dataFirst) && dataFirst >= 0 && dataFirst <= first && (end - dataFirst) * componentsPerTexel <= data.length)) {
-    throw new RangeError(`Linear texture items [${first}, ${end}) are not all in data holding items from ${dataFirst}.`);
+    throw Object.assign(new RangeError(`Linear texture items [${first}, ${end}) are not all in data holding items from ${dataFirst}.`), { code: 'linear-texture-data-range' });
   }
   const width = plan.width;
   let bytes = 0;

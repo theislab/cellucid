@@ -10,6 +10,40 @@ import { readFile } from 'node:fs/promises';
 import { expect } from './test.mjs';
 
 /**
+ * The next "Save AnnData with this state…" `page` starts, armed before it
+ * starts (a person's choice of the menu item, an agent's or a host's call):
+ * `ended()` resolves once that save's dispatch has ended, after its job told
+ * the outcome on its card ("Saved …", or why not), with null when it was
+ * done and its failure's words when it failed. A save takes as long as
+ * reading and writing what it saves takes on this machine (a copy is every
+ * byte of the dataset), so the save's own end is what a spec waits for, as a
+ * person waits for its card, never a fixed time.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @returns {Promise<() => Promise<string|null>>}
+ */
+export async function nextSaveEnd(page) {
+  await page.evaluate(() => {
+    // The page's own registry, which a page running its bundle (a deployed site) has too.
+    const actions = window._cellucidActions;
+    let started = null;
+    window.__cellucidSaveEnded = new Promise(resolve => {
+      const off = actions.subscribe(event => {
+        if (event.type !== 'history.anndata.save') return;
+        if (started === null) {
+          if (event.kind === 'start') started = event.meta;
+          return;
+        }
+        if (event.meta !== started || (event.kind !== 'done' && event.kind !== 'failed')) return;
+        off();
+        resolve(event.kind === 'done' ? null : String(event.error?.message ?? event.error));
+      });
+    });
+  });
+  return () => page.evaluate(() => window.__cellucidSaveEnded);
+}
+
+/**
  * @param {import('@playwright/test').Page} page - a page whose dataset is open and at rest
  * @param {string} browserName
  * @returns {Promise<Buffer>} the `.zarr.zip`
@@ -27,6 +61,7 @@ export async function saveAnnDataCopy(page, browserName) {
     });
   }
   const downloaded = dialog ? null : page.waitForEvent('download');
+  const ended = await nextSaveEnd(page);
   const button = page.locator('#history-menu-btn');
   await expect(button).toBeEnabled();
   await button.focus();
@@ -40,6 +75,7 @@ export async function saveAnnDataCopy(page, browserName) {
   await expect(where.getByRole('radio', { name: 'As a new file (.zarr.zip)' })).toBeChecked();
   await expect(where.getByRole('button', { name: 'Save', exact: true })).toBeFocused();
   await page.keyboard.press('Enter');
+  expect(await ended(), 'the save ended without a failure').toBeNull();
   await expect(page.locator('.notification', { hasText: /Saved .*\.zarr\.zip/ })).toHaveCount(1);
   if (!dialog) return readFile(await (await downloaded).path());
   const base64 = await page.evaluate(async () => {

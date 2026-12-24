@@ -24,12 +24,56 @@
  * (one of a session opened as recipes, one removed for room) can be made
  * for as long as its history is there.
  *
+ * The steps that made a result (`stepsThatMade`) are also where what it was
+ * computed from is found again: the labels of a field of the person's own as
+ * a step read them (`labelsKeptOf`), an array a step pushed (`pushes.js`).
+ *
  * @module app/compute/refs
  */
 
+import { everyStep } from '../history/step-records.js';
 import { valuesAt } from '../history/tree.js';
+import { resultsMadeBy } from './computed-value.js';
+import { ownLabelsIn } from './own-fields.js';
 
 const COMPUTED = 'computed';
+
+/**
+ * The steps of the open history whose outcome names the result `id`, in any
+ * branch and in what was recently deleted.
+ *
+ * @param {{allHistories: () => object[]}|null|undefined} history
+ * @param {string} id
+ * @returns {Generator<any, void>}
+ */
+export function* stepsThatMade(history, id) {
+  for (const tree of history?.allHistories() ?? []) {
+    for (const step of everyStep(tree)) if (resultsMadeBy(step.outcome).includes(id)) yield step;
+  }
+}
+
+/**
+ * What the field of the person's own shown under `name` said of the cells
+ * for each step that made the result `id`, as the History keeps it: the
+ * `field-overlays` value the step read (`own-fields.js` `ownLabelsIn`), its
+ * arrays brought back from storage where they are out of memory. A step
+ * whose value holds no such field is passed over.
+ *
+ * @param {{pool: object, allHistories: () => object[]}|null|undefined} history
+ * @param {string} id
+ * @param {string} name
+ * @returns {AsyncGenerator<import('./own-fields.js').OwnLabels, void>}
+ */
+export async function* labelsKeptOf(history, id, name) {
+  const seen = new Set();
+  for (const step of stepsThatMade(history, id)) {
+    const hash = step.reads['field-overlays'];
+    if (typeof hash !== 'string' || seen.has(hash) || !history.pool.has(hash)) continue;
+    seen.add(hash);
+    const labels = ownLabelsIn(await history.pool.read(hash), name);
+    if (labels !== null) yield labels;
+  }
+}
 
 /**
  * The results of other datasets the recipes of `history` read (a basis made
@@ -38,7 +82,7 @@ const COMPUTED = 'computed';
  * themselves, sorted. A reference's store keeps those it holds for the
  * dataset open (`reference-source.js` `referenceHolder`).
  *
- * @param {{pool: object, allTrackers: () => object[], shownHashes: () => Record<string, string>}|null} history
+ * @param {{pool: object, allHistories: () => object[], shownHashes: () => Record<string, string>}|null} history
  * @returns {string[]}
  */
 export function referenceResultsOf(history) {
@@ -53,9 +97,9 @@ export function referenceResultsOf(history) {
     }
   };
   look(history.shownHashes()[COMPUTED]);
-  for (const tracker of history.allTrackers()) {
-    look(tracker.rootValues?.[COMPUTED]);
-    for (const step of tracker.steps.values()) {
+  for (const tree of history.allHistories()) {
+    look(tree.rootValues?.[COMPUTED]);
+    for (const step of tree.steps.values()) {
       look(step.before[COMPUTED]);
       look(step.after[COMPUTED]);
     }
@@ -99,11 +143,11 @@ export function createComputedRefs({ refer, forget, onError = () => {} }) {
   }
 
   /**
-   * The results the trackers of `history` name: `tab`, every one a step of
-   * any tracker names (what was recently deleted and a paused draft
+   * The results the histories of `history` name: `tab`, every one a step of
+   * any history names (what was recently deleted and a paused draft
    * included); `kept`, what a saved state of it keeps.
    *
-   * @param {{pool: object, allTrackers: () => object[], shownHashes: () => Record<string, string>}} history
+   * @param {{pool: object, allHistories: () => object[], shownHashes: () => Record<string, string>}} history
    * @returns {{tab: string[], kept: string[], scopes: Map<string, string|null>}} `scopes`: the scope of each result named
    */
   function resultsOf(history) {
@@ -124,27 +168,27 @@ export function createComputedRefs({ refer, forget, onError = () => {} }) {
       for (const [id, scope] of ids.scopes) scopes.set(id, scope);
     };
     whole(history.shownHashes()[COMPUTED]);
-    for (const tracker of history.allTrackers()) {
-      whole(tracker.rootValues?.[COMPUTED]);
-      whole(tracker.paused?.draft?.[COMPUTED]);
-      for (const step of tracker.steps.values()) {
+    for (const tree of history.allHistories()) {
+      whole(tree.rootValues?.[COMPUTED]);
+      whole(tree.paused?.draft?.[COMPUTED]);
+      for (const step of tree.steps.values()) {
         whole(step.before[COMPUTED]);
         whole(step.after[COMPUTED]);
       }
-      for (const entry of tracker.journal) {
+      for (const entry of tree.journal) {
         if (entry.purged) continue;
         for (const step of [...entry.before.steps, ...entry.after.steps]) {
           whole(step.before[COMPUTED]);
           whole(step.after[COMPUTED]);
         }
       }
-      if (tracker.removed !== null) continue;
-      keep(tracker.rootValues?.[COMPUTED], false);
-      for (const step of tracker.steps.values()) {
+      if (tree.removed !== null) continue;
+      keep(tree.rootValues?.[COMPUTED], false);
+      for (const step of tree.steps.values()) {
         keep(step.before[COMPUTED], false);
         keep(step.after[COMPUTED], false);
         // Where work goes on from: a branch's tip, and the head, with everything the state there names.
-        if (step.children.length === 0 || step.id === tracker.headId) keep(valuesAt(tracker, step.id)[COMPUTED], true);
+        if (step.children.length === 0 || step.id === tree.headId) keep(valuesAt(tree, step.id)[COMPUTED], true);
       }
     }
     return { tab: [...tab].sort(), kept: [...kept].sort(), scopes };
@@ -175,7 +219,7 @@ export function createComputedRefs({ refer, forget, onError = () => {} }) {
      * history is written into once it is listed among the saved states, or
      * null while there is none.
      *
-     * @param {object} history - `createHistory`'s
+     * @param {object} history - `createHistoryController`'s
      * @param {{savedId?: () => string|null|Promise<string|null>}} [options]
      * @returns {{sync: () => Promise<unknown>, stop: () => void}} `sync`: tell now (the saved state was first written)
      */
@@ -188,16 +232,16 @@ export function createComputedRefs({ refer, forget, onError = () => {} }) {
         const id = await savedId();
         await (id === null || history.destroyed ? tabTold : tell({ kind: 'history', id }, kept, scopes));
       };
-      const touches = (tracker, ids) => (ids ?? []).some(id => {
-        const step = tracker?.steps.get(id);
+      const touches = (history, ids) => (ids ?? []).some(id => {
+        const step = history?.steps.get(id);
         return step !== undefined && (step.before[COMPUTED] !== undefined || step.after[COMPUTED] !== undefined);
       });
       const stop = history.subscribe(event => {
         if (event.kind === 'step') {
           // A step that did not touch the domain names what its parent names.
-          const tracker = history.allTrackers().find(each => each.id === event.tracker);
-          if (!touches(tracker, event.steps ?? [event.step])) return;
-        } else if (!['edited', 'replayed', 'loaded', 'tracker'].includes(event.kind)) {
+          const tree = history.allHistories().find(each => each.id === event.history);
+          if (!touches(tree, event.steps ?? [event.step])) return;
+        } else if (!['edited', 'replayed', 'loaded', 'history'].includes(event.kind)) {
           return;
         }
         void sync().catch(onError);

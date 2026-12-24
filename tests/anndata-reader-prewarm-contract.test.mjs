@@ -53,7 +53,7 @@ test('the next client adopts the spare worker, wired as its own, and one spare e
   const client = new AnnDataReaderClient();
   t.after(() => client.close());
   // Any call starts the worker; the reader answers that nothing is open.
-  await assert.rejects(client._call('getDatasetMetadata'), /No AnnData file is open/);
+  await assert.rejects(client._call('getDatasetMetadata'), { code: 'reader-no-file-open' });
   assert.equal(made.length, 1, 'no second worker was made');
   assert.equal(typeof made[0].onmessage, 'function');
   assert.equal(typeof made[0].onerror, 'function');
@@ -65,6 +65,32 @@ test('the next client adopts the spare worker, wired as its own, and one spare e
   prewarmAnnDataReaderWorker();
   assert.equal(made.length, 2);
   releaseSpareAnnDataReaderWorker();
+});
+
+test('what waits for the reader\'s code hears when it runs, when it does not arrive, and when an opening takes it over', async t => {
+  const made = [];
+  setAnnDataReaderWorkerFactory(() => {
+    const worker = Object.assign(new EventTarget(), { postMessage() {}, terminate() {} });
+    made.push(worker);
+    return worker;
+  });
+  t.after(() => setAnnDataReaderWorkerFactory(() => createInProcessAnnDataReaderWorker()));
+  const ends = [
+    () => made.at(-1).dispatchEvent(new MessageEvent('message', { data: { event: 'started' } })),
+    () => made.at(-1).dispatchEvent(new Event('error')),
+    () => new AnnDataReaderClient().close(),
+  ];
+  for (const end of ends) {
+    let here = false;
+    const code = prewarmAnnDataReaderWorker();
+    assert.equal(prewarmAnnDataReaderWorker(), code, 'one spare, one wait');
+    void code.then(() => { here = true; });
+    await new Promise(setImmediate);
+    assert.equal(here, false);
+    end();
+    await code;
+    releaseSpareAnnDataReaderWorker();
+  }
 });
 
 test('a spare nothing adopts ends when the page is left, or when the open it was for is abandoned', t => {

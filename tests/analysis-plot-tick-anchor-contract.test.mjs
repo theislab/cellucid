@@ -14,7 +14,9 @@
  * least three labels survive. A fixture that cannot reach the branch proves
  * nothing about it.
  *
- * The published pancreas dataset reaches it exactly. `cell_type` and `clusters`
+ * A name that does not fit upright is turned first (`tickangle`), so the floor
+ * is reached in a box too narrow for a line of text a name, or too short for a
+ * row each. Upright, the published pancreas dataset reaches it exactly. `cell_type` and `clusters`
  * each hold eight categories - one short of the rotation threshold - so the axis
  * is drawn upright, and the longest name, `Pre-endocrine`, needs
  * 13 x 11 x 0.58 + 6 = 89 px of slot. The sidebar preview is 224 px wide
@@ -29,9 +31,12 @@
  * compromise here; it is three times the room the pair needs.
  */
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { after } from 'node:test';
 
 import { PlotFactory } from '../assets/js/app/analysis/plots/plot-factory.js';
+import { useTextCanvas } from './helpers/text-canvas.mjs';
+
+useTextCanvas({ after });
 
 // The Pancreas sample dataset's obs fields `clusters` and `cell_type` (scVelo pancreas).
 const PANCREAS_CELL_TYPES = [
@@ -39,7 +44,7 @@ const PANCREAS_CELL_TYPES = [
   'Beta', 'Alpha', 'Delta', 'Epsilon',
 ];
 
-const SIDEBAR = { clientWidth: 224, clientHeight: 180 };
+const SIDEBAR = { width: 224, height: 180 };
 
 /** What `barplot.buildLayout` produces for these eight categories. */
 function pancreasBarLayout() {
@@ -71,7 +76,7 @@ test('the pancreas bar plot really does reach a capacity of one', () => {
   assert.equal(layout.xaxis.tickangle, 0, 'eight categories are drawn upright');
   assert.equal(
     PlotFactory.horizontalTickCapacity({
-      available: SIDEBAR.clientWidth - layout.margin.l - layout.margin.r,
+      available: SIDEBAR.width - layout.margin.l - layout.margin.r,
       labels: PANCREAS_CELL_TYPES,
       fontSize: 11,
       tickangle: layout.xaxis.tickangle,
@@ -81,9 +86,16 @@ test('the pancreas bar plot really does reach a capacity of one', () => {
   );
 });
 
-test('a capacity of one still anchors both ends of the axis', () => {
+test('eight names that do not fit upright are turned, and every one is drawn', () => {
   const layout = pancreasBarLayout();
   PlotFactory.fitCategoricalTickLabels(layout, pancreasBarTraces(), SIDEBAR);
+  assert.equal(layout.xaxis.tickangle, -90);
+  assert.deepEqual(layout.xaxis.tickvals ?? PANCREAS_CELL_TYPES, PANCREAS_CELL_TYPES);
+});
+
+test('a capacity of one still anchors both ends of the axis', () => {
+  const layout = pancreasBarLayout();
+  PlotFactory.fitCategoricalTickLabels(layout, pancreasBarTraces(), { width: 95, height: 400 });
 
   assert.equal(layout.xaxis.tickmode, 'array');
   assert.equal(
@@ -115,7 +127,7 @@ test('a categorical y axis crushed to one row keeps both ends too', () => {
   PlotFactory.fitCategoricalTickLabels(
     layout,
     [{ type: 'heatmap', y: rows }],
-    { clientWidth: 224, clientHeight: 78 },
+    { width: 224, height: 78 },
   );
 
   assert.equal(layout.yaxis.tickmode, 'array');

@@ -13,9 +13,9 @@
  * @module data/sources/providers/dropbox
  */
 
-import { DataSourceError, DataSourceErrorCode } from '../../data-source.js';
+import { DataSourceError } from '../../data-source.js';
 import { describeRemoteFile } from '../remote-file.js';
-import { fileNameOfUrl } from './http.js';
+import { fileNameOfUrl } from '../../../formats/io/link-text.js';
 import { publicLink } from '../../../formats/io/link-credentials.js';
 import { openableNamesText } from '../../input-formats.js';
 
@@ -82,7 +82,7 @@ export default Object.freeze({
     if (parsed === null) {
       throw new DataSourceError(
         `"${value}" is not a Dropbox file link.`,
-        DataSourceErrorCode.INVALID_FORMAT,
+        'dropbox-link-form',
         'link',
         { input: value }
       );
@@ -92,7 +92,7 @@ export default Object.freeze({
         'A Dropbox folder link can only be read with a Dropbox sign-in. Share ' +
         `the file itself (${openableNamesText({ layouts: ['file', 'zip'] })}) and ` +
         'paste that link.',
-        DataSourceErrorCode.UNSUPPORTED,
+        'dropbox-folder',
         'link',
         { input: value }
       );

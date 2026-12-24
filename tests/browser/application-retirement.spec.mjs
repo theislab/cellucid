@@ -60,13 +60,12 @@ test('a persisted pagehide keeps the application, an ordinary one retires it who
       } catch (error) {
         guardedError = {
           name: error?.name ?? null,
-          message: error?.message ?? String(error),
+          code: error?.code ?? null,
         };
       }
       return { guardedError };
     });
-    expect(proof.guardedError?.name).toMatch(/Error/);
-    expect(proof.guardedError?.message).toMatch(/dispose\(\)/i);
+    expect(proof.guardedError).toEqual({ name: 'ViewerDisposedError', code: 'viewer-disposed' });
   });
 
   await test.step('what the start-up wired outside the viewer is withdrawn with it', async () => {

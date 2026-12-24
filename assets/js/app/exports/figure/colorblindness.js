@@ -15,6 +15,8 @@
  * @module app/exports/figure/colorblindness
  */
 
+import { srgbToLinear } from '../../../rendering/shade-math.js';
+
 /**
  * @typedef {'none'|'deuteranopia'|'protanopia'|'tritanopia'} ColorblindMode
  */
@@ -41,8 +43,7 @@ const MATRICES = /** @type {Record<Exclude<ColorblindMode,'none'>, number[][]>} 
 /** sRGB byte → linear light, for every byte. */
 const TO_LINEAR = new Float32Array(256);
 for (let v = 0; v < 256; v++) {
-  const c = v / 255;
-  TO_LINEAR[v] = c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  TO_LINEAR[v] = srgbToLinear(v / 255);
 }
 
 /** Linear light in 1/4096 steps → sRGB byte (finer than a byte's step anywhere). */

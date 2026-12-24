@@ -14,9 +14,11 @@
  */
 
 import { FOG_GLSL } from './fog-shaders.js';
+import { UNREAD_ALPHA_BYTE } from '../alpha-visibility.js';
 import { LINEAR_TEXEL_GLSL } from '../linear-texture.js';
 import { UNPLACED_GLSL } from '../unplaced-positions.js';
 import { POINT_RIM_GLSL, POINT_SPRITE_GLSL, pointScaleFor } from '../point-sprite.js';
+import { srgbToLinear } from '../shade-math.js';
 
 // ============================================================================
 // WEBGL2 SHADERS (GLSL ES 3.0)
@@ -42,6 +44,41 @@ export const NO_DEPTH_MAX_DIMENSION = 2;
 export const FULL_LIGHTING = Object.freeze({ ambient: 0.5, diffuse: 0.5 });
 const FULL_AMBIENT_GLSL = FULL_LIGHTING.ambient.toFixed(2);
 const FULL_DIFFUSE_GLSL = FULL_LIGHTING.diffuse.toFixed(2);
+
+/**
+ * The share of the way to the background every cell's color is mixed while
+ * a highlight is shown in its view (`viewer.setHighlightTint`): the rest of the
+ * map keeps its hues, light, and the highlighted cells, drawn over in their
+ * dot and ring, stand out against any coloring. One value for the screen's
+ * point and ink passes and every figure format (decision record:
+ * 28_decisions_rendering_layers.md).
+ */
+export const HIGHLIGHT_TINT = 0.75;
+
+/**
+ * The tint of a pass: `u_tint.rgb` the background, `u_tint.a` the share of
+ * the way to it (0 draws the colors as they are, as a pass that never sets
+ * it does). Mixed into the color before lighting, as a figure bakes it into
+ * the colors (`tintedChannel`).
+ */
+const POINT_TINT_GLSL = `// The tint while a highlight is shown (HIGHLIGHT_TINT): every color mixed
+// toward u_tint.rgb, the background, by u_tint.a.
+uniform vec4 u_tint;`;
+
+/**
+ * One channel of a color (a byte) mixed toward the background's (0..1) by
+ * `share`, rounded to a byte: the tint a figure bakes into its colors
+ * (the vector points, the raster's packed colors), as the point shaders mix
+ * it (`HIGHLIGHT_TINT`).
+ *
+ * @param {number} channel - 0..255
+ * @param {number} background - 0..1
+ * @param {number} share - 0..1
+ * @returns {number}
+ */
+export function tintedChannel(channel, background, share) {
+  return Math.round(channel + (background * 255 - channel) * share);
+}
 
 /**
  * Uniforms every point vertex shader shares, derived once per draw on the CPU
@@ -98,11 +135,11 @@ uniform int u_orderedSlots;
 uniform int u_slotBase;
 // Which cells this pass draws, by the layer their color's alpha byte names
 // (alpha-visibility.js): 0 every one; 1 the grey beneath the colored cells
-// (BENEATH_ALPHA_BYTE, 254); 2 the colored cells (255); 3 the cells not read
-// (UNREAD_ALPHA_BYTE, 253). A field with lower layers is drawn a layer a
-// pass, bottom first (3, 1, 2), so each lies over the one before in 2-D
-// blending and wins depth ties in 3-D, at every level of detail and culled
-// range.
+// (BENEATH_ALPHA_BYTE, 254); 2 the colored cells (any other byte); 3 the
+// cells not read (UNREAD_ALPHA_BYTE, 253). A field with several layers is
+// drawn a layer a pass, bottom first (3, 1, 2), so each lies over the one
+// before in 2-D blending and wins depth ties in 3-D, at every level of
+// detail and culled range.
 uniform int u_drawPass;
 // The color of a cell not read: the background's, faded toward the grey
 // for 0 (rendering/read-cell-layer.js, unreadCellColor). Its own RGB bytes
@@ -112,11 +149,13 @@ uniform vec3 u_unreadColor;
 // from the background (rendering/read-cell-layer.js, zeroCellColor). Their
 // own RGB bytes are not drawn.
 uniform vec3 u_zeroColor;
-// The cells of this draw lie beneath the others (pass 1, or a figure's first
-// range): with depth tested, each yields to any cell up to one drawn point
-// diameter behind it, so an expressing cell on the same surface as the grey
-// around it shows in 3-D too, while a cell well in front still occludes.
-uniform bool u_yieldDepth;
+// How many drawn point diameters behind its place the depth of this draw's
+// cells is taken (cellLayerYield, alpha-visibility.js): with depth tested,
+// the cells of a lower layer yield to those of an upper one on the same
+// surface, so an expressing cell shows among the grey around it in 3-D too,
+// while a cell well in front still occludes.
+uniform float u_yieldDepth;
+${POINT_TINT_GLSL}
 ${LINEAR_TEXEL_GLSL}
 ${UNPLACED_GLSL}
 
@@ -145,7 +184,8 @@ void main() {
       : slot;
     alpha = texelFetch(u_alphaTex, linearTexel(origIdx, u_alphaLayout), 0).r;
   } else {
-    alpha = a_color.a;
+    // A layer's byte is not an opacity: a pass of layers draws every cell shown.
+    alpha = u_drawPass == 0 ? a_color.a : 1.0;
   }
 
   // The sprite: perspective size and the cap (rendering/point-sprite.js).
@@ -159,17 +199,17 @@ void main() {
   // throws it away. Moving the vertex outside the clip volume rejects it up
   // front, which is what makes hiding cells cheaper than showing them instead
   // of more expensive. The size is still zeroed as a second line of defence.
-  if (u_yieldDepth) {
+  if (u_yieldDepth > 0.0) {
     // One drawn diameter in eye units at this depth (u_pointScale: pixels
     // per world unit at unit depth, over 100), the depth moved back by it.
     float diameter = gl_PointSize * eyeDepth / max(100.0 * u_pointScale, 1e-6);
-    vec4 yielded = u_projectionMatrix * vec4(eyePos.xy, eyePos.z - diameter, 1.0);
+    vec4 yielded = u_projectionMatrix * vec4(eyePos.xy, eyePos.z - u_yieldDepth * diameter, 1.0);
     gl_Position.z = clamp(yielded.z / yielded.w, -1.0, 1.0) * gl_Position.w;
   }
   // The layer byte, exact: a normalized byte is k / 255.
   int layer = int(a_color.a * 255.0 + 0.5);
   if (alpha < 0.01 || isUnplacedPosition(a_position)
-    || (u_drawPass == 1 && layer != 254) || (u_drawPass == 2 && layer != 255) || (u_drawPass == 3 && layer != 253)) {
+    || (u_drawPass == 1 && layer != 254) || (u_drawPass == 2 && (layer == 254 || layer == 253)) || (u_drawPass == 3 && layer != 253)) {
     gl_PointSize = 0.0;
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
   }
@@ -179,7 +219,7 @@ void main() {
 
   // The passes of the lower layers draw them in their own colors (a
   // figure's raster bakes those into the colors and draws in pass 0).
-  v_color = u_drawPass == 3 ? u_unreadColor : (u_drawPass == 1 ? u_zeroColor : a_color.rgb);
+  v_color = mix(u_drawPass == 3 ? u_unreadColor : (u_drawPass == 1 ? u_zeroColor : a_color.rgb), u_tint.rgb, u_tint.a);
   v_alpha = alpha;
   // Sprite radius in pixels, for the antialiased rim of the no-depth fragment
   // shaders (see HP_FS_FULL_NO_DEPTH).
@@ -313,11 +353,11 @@ uniform int u_orderedSlots;
 uniform int u_slotBase;
 // Which cells this pass draws, by the layer their color's alpha byte names
 // (alpha-visibility.js): 0 every one; 1 the grey beneath the colored cells
-// (BENEATH_ALPHA_BYTE, 254); 2 the colored cells (255); 3 the cells not read
-// (UNREAD_ALPHA_BYTE, 253). A field with lower layers is drawn a layer a
-// pass, bottom first (3, 1, 2), so each lies over the one before in 2-D
-// blending and wins depth ties in 3-D, at every level of detail and culled
-// range.
+// (BENEATH_ALPHA_BYTE, 254); 2 the colored cells (any other byte); 3 the
+// cells not read (UNREAD_ALPHA_BYTE, 253). A field with several layers is
+// drawn a layer a pass, bottom first (3, 1, 2), so each lies over the one
+// before in 2-D blending and wins depth ties in 3-D, at every level of
+// detail and culled range.
 uniform int u_drawPass;
 // The color of a cell not read: the background's, faded toward the grey
 // for 0 (rendering/read-cell-layer.js, unreadCellColor). Its own RGB bytes
@@ -327,11 +367,13 @@ uniform vec3 u_unreadColor;
 // from the background (rendering/read-cell-layer.js, zeroCellColor). Their
 // own RGB bytes are not drawn.
 uniform vec3 u_zeroColor;
-// The cells of this draw lie beneath the others (pass 1, or a figure's first
-// range): with depth tested, each yields to any cell up to one drawn point
-// diameter behind it, so an expressing cell on the same surface as the grey
-// around it shows in 3-D too, while a cell well in front still occludes.
-uniform bool u_yieldDepth;
+// How many drawn point diameters behind its place the depth of this draw's
+// cells is taken (cellLayerYield, alpha-visibility.js): with depth tested,
+// the cells of a lower layer yield to those of an upper one on the same
+// surface, so an expressing cell shows among the grey around it in 3-D too,
+// while a cell well in front still occludes.
+uniform float u_yieldDepth;
+${POINT_TINT_GLSL}
 ${LINEAR_TEXEL_GLSL}
 ${UNPLACED_GLSL}
 
@@ -358,7 +400,8 @@ void main() {
       : slot;
     alpha = texelFetch(u_alphaTex, linearTexel(origIdx, u_alphaLayout), 0).r;
   } else {
-    alpha = a_color.a;
+    // A layer's byte is not an opacity: a pass of layers draws every cell shown.
+    alpha = u_drawPass == 0 ? a_color.a : 1.0;
   }
 
   // The same sprite as HP_VS_FULL and HP_VS_HIGHLIGHT (one GLSL function,
@@ -373,24 +416,24 @@ void main() {
   // also backs the ultralight program, whose fragment shader does not discard,
   // so without the clip rejection a hidden point still writes depth and
   // occludes the visible points behind it.
-  if (u_yieldDepth) {
+  if (u_yieldDepth > 0.0) {
     // One drawn diameter in eye units at this depth (u_pointScale: pixels
     // per world unit at unit depth, over 100), the depth moved back by it.
     float diameter = gl_PointSize * eyeDepth / max(100.0 * u_pointScale, 1e-6);
-    vec4 yielded = u_projectionMatrix * vec4(eyePos.xy, eyePos.z - diameter, 1.0);
+    vec4 yielded = u_projectionMatrix * vec4(eyePos.xy, eyePos.z - u_yieldDepth * diameter, 1.0);
     gl_Position.z = clamp(yielded.z / yielded.w, -1.0, 1.0) * gl_Position.w;
   }
   // The layer byte, exact: a normalized byte is k / 255.
   int layer = int(a_color.a * 255.0 + 0.5);
   if (alpha < 0.01 || isUnplacedPosition(a_position)
-    || (u_drawPass == 1 && layer != 254) || (u_drawPass == 2 && layer != 255) || (u_drawPass == 3 && layer != 253)) {
+    || (u_drawPass == 1 && layer != 254) || (u_drawPass == 2 && (layer == 254 || layer == 253)) || (u_drawPass == 3 && layer != 253)) {
     gl_PointSize = 0.0;
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
   }
 
   // The passes of the lower layers draw them in their own colors (a
   // figure's raster bakes those into the colors and draws in pass 0).
-  v_color = u_drawPass == 3 ? u_unreadColor : (u_drawPass == 1 ? u_zeroColor : a_color.rgb);
+  v_color = mix(u_drawPass == 3 ? u_unreadColor : (u_drawPass == 1 ? u_zeroColor : a_color.rgb), u_tint.rgb, u_tint.a);
   v_alpha = alpha;
   // Sprite radius in pixels, for the antialiased rim of the no-depth fragment
   // shaders (see HP_FS_FULL_NO_DEPTH).
@@ -720,12 +763,12 @@ export function writePointShaderFrame(
  * a highlight never makes the ink redraw.
  */
 export const HIGHLIGHT_STYLES_BY_QUALITY = Object.freeze({
-  full: Object.freeze({ scale: 1.75, ringWidth: 0.42, haloStrength: 0.65, haloShape: 0.0, ringStyle: 0.0, animated: true }),
-  sculpted: Object.freeze({ scale: 1.75, ringWidth: 0.42, haloStrength: 0.65, haloShape: 0.0, ringStyle: 0.0, animated: false }),
-  light: Object.freeze({ scale: 1.70, ringWidth: 0.44, haloStrength: 0.60, haloShape: 0.0, ringStyle: 1.0, animated: false }),
-  ultralight: Object.freeze({ scale: 1.65, ringWidth: 0.46, haloStrength: 0.55, haloShape: 0.35, ringStyle: 2.0, animated: false }),
+  full: Object.freeze({ scale: 1.75, ringWidth: 0.42, ringStyle: 0.0, animated: true }),
+  sculpted: Object.freeze({ scale: 1.75, ringWidth: 0.42, ringStyle: 0.0, animated: false }),
+  light: Object.freeze({ scale: 1.70, ringWidth: 0.44, ringStyle: 1.0, animated: false }),
+  ultralight: Object.freeze({ scale: 1.65, ringWidth: 0.46, ringStyle: 2.0, animated: false }),
   // The density ink has no lighting: the flat circle of `light`, still.
-  ink: Object.freeze({ scale: 1.70, ringWidth: 0.44, haloStrength: 0.60, haloShape: 0.0, ringStyle: 1.0, animated: false }),
+  ink: Object.freeze({ scale: 1.70, ringWidth: 0.44, ringStyle: 1.0, animated: false }),
 });
 
 /**
@@ -733,14 +776,13 @@ export const HIGHLIGHT_STYLES_BY_QUALITY = Object.freeze({
  * figure alike: the viewer's highlight renderer, the figure's point raster and
  * its vector points, and the figure legend's entry for the highlighted cells
  * all read it here. Each highlighted cell is a dot of this color inside
- * a ring of `highlightRingColorFor(HIGHLIGHT_COLOR)` (`HIGHLIGHT_RING_COLOR`).
+ * a ring of `highlightRingColorFor(HIGHLIGHT_COLOR)` (`HIGHLIGHT_RING_COLOR`),
+ * wherever a ring has room (`highlightRingOpacityAt`).
  */
 export const HIGHLIGHT_COLOR = Object.freeze([0.4, 0.85, 1.0]);
 
 const HIGHLIGHT_RING_BLACK = Object.freeze(/** @type {[number, number, number]} */ ([0, 0, 0]));
 const HIGHLIGHT_RING_WHITE = Object.freeze(/** @type {[number, number, number]} */ ([1, 1, 1]));
-
-const linearChannel = channel => (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
 
 /**
  * The ring a highlighted cell's dot is drawn inside: black or white, whichever
@@ -762,9 +804,9 @@ const linearChannel = channel => (channel <= 0.04045 ? channel / 12.92 : ((chann
  */
 export function highlightRingColorFor(dotColor) {
   const luminance =
-    0.2126 * linearChannel(dotColor[0]) +
-    0.7152 * linearChannel(dotColor[1]) +
-    0.0722 * linearChannel(dotColor[2]);
+    0.2126 * srgbToLinear(dotColor[0]) +
+    0.7152 * srgbToLinear(dotColor[1]) +
+    0.0722 * srgbToLinear(dotColor[2]);
   // Contrast with black (L + 0.05) / 0.05 against white 1.05 / (L + 0.05).
   return (luminance + 0.05) ** 2 >= 0.05 * 1.05 ? HIGHLIGHT_RING_BLACK : HIGHLIGHT_RING_WHITE;
 }
@@ -800,6 +842,25 @@ export function highlightRingRadii({ scale, ringWidth }) {
   return { inner: inner * scale, outer: outer * scale };
 }
 
+/** The dot's diameter, in CSS pixels, up to which a highlighted cell has no ring, and from which its ring is whole. */
+const HIGHLIGHT_RING_FROM_PX = 2;
+const HIGHLIGHT_RING_WHOLE_PX = 4;
+
+/**
+ * How much of the ring around a dot `dotPx` CSS pixels wide on screen is drawn:
+ * none at 2 pixels and below, all of it from 4. A ring is a third of its dot's
+ * radius: around a smaller dot it is less than a pixel wide and lies on the
+ * dots beside it, so where cells crowd the ring's color is all that is left of
+ * the highlight. Without it the dot alone marks the cell, among cells tinted
+ * toward the background. HP_VS_HIGHLIGHT is the same rule.
+ *
+ * @param {number} dotPx
+ * @returns {number} 0 to 1
+ */
+export function highlightRingOpacityAt(dotPx) {
+  return Math.min(1, Math.max(0, (dotPx - HIGHLIGHT_RING_FROM_PX) / (HIGHLIGHT_RING_WHOLE_PX - HIGHLIGHT_RING_FROM_PX)));
+}
+
 /**
  * The highlight pulse at `timeSeconds`: 0 is the resting look (it matches an
  * unhighlighted cell), 1 the full glow. HP_FS_HIGHLIGHT reads it as `u_glow`;
@@ -821,25 +882,34 @@ export function highlightGlowAt(timeSeconds) {
  * Highlight vertex shader - renders highlighted points with a ring effect
  * Reads the highlight renderer's own compact records: Float32 XYZ at offset 0
  * and RGBA8 at offset 12 of each 16-byte record, on the same attribute
- * locations as the point shaders
+ * locations as the point shaders, and the cell's layer, which says the size
+ * its dot is drawn at
  */
 export const HP_VS_HIGHLIGHT = `#version 300 es
 precision highp float;
 
 layout(location = 0) in vec3 a_position;
 layout(location = 1) in vec4 a_color; // RGBA packed - we only use alpha for visibility
+// The cell's layer, the alpha byte of its own color (rendering/alpha-visibility.js);
+// not bound while every cell is read.
+layout(location = 2) in float a_cellLayer;
 
 uniform mat4 u_modelViewMatrix;
 uniform mat4 u_projectionMatrix;
 ${POINT_SPRITE_GLSL}
+// The point size of a cell not read; u_pointSize is that of the others, larger while some are not.
+uniform float u_unreadPointSize;
 uniform float u_highlightScale; // How much larger the highlight ring is (e.g., 1.5)
 // The GPU's largest point (ALIASED_POINT_SIZE_RANGE[1]), in the pixels drawn into.
 uniform float u_gpuPointSizeMax;
+// Pixels drawn into for one pixel of the screen: 1 on it, a figure's raster scale.
+uniform float u_pixelsPerScreenPixel;
 
 ${FOG_GLSL}
 ${UNPLACED_GLSL}
 flat out float v_alpha;
 flat out float v_fogOpacity; // The opacity fog leaves this ring (fog-shaders.js)
+flat out float v_ringOpacity; // How much of the ring is drawn (highlightRingOpacityAt)
 
 void main() {
   vec4 eyePos = u_modelViewMatrix * vec4(a_position, 1.0);
@@ -849,11 +919,17 @@ void main() {
 
   // The dot's own sprite (rendering/point-sprite.js: the same function as
   // the point shaders), so the ring sits on the dot at every depth.
-  float dotSize = pointSpriteSize(eyeDepth);
+  bool unread = int(a_cellLayer * 255.0 + 0.5) == ${UNREAD_ALPHA_BYTE};
+  float dotSize = pointSpriteSizeOf(unread ? u_unreadPointSize : u_pointSize, eyeDepth);
 
   // The ring is a constant multiple of the dot, within the GPU's largest
   // point (u_gpuPointSizeMax: asking for more is undefined, not clamped).
   gl_PointSize = clamp(dotSize * u_highlightScale, 1.0, u_gpuPointSizeMax);
+  v_ringOpacity = clamp(
+    (dotSize / (u_pointPixelRatio * u_pixelsPerScreenPixel) - ${HIGHLIGHT_RING_FROM_PX.toFixed(1)}) / ${(HIGHLIGHT_RING_WHOLE_PX - HIGHLIGHT_RING_FROM_PX).toFixed(1)},
+    0.0,
+    1.0
+  );
 
   v_fogOpacity = fogOpacity(fogTransmittance(length(eyePos.xyz)));
 
@@ -890,14 +966,13 @@ precision highp float;
 
 flat in float v_alpha;
 flat in float v_fogOpacity; // The opacity fog leaves this ring (HP_VS_HIGHLIGHT)
+flat in float v_ringOpacity; // How much of the ring is drawn (HP_VS_HIGHLIGHT)
 
 uniform vec3 u_highlightColor; // The dot (HIGHLIGHT_COLOR)
 // The ring around it (highlightRingColorFor(u_highlightColor)): black around
 // a light dot, so the pair reads against any coloring.
 uniform vec3 u_highlightRingColor;
 uniform float u_ringWidth;
-uniform float u_haloStrength;
-uniform float u_haloShape; // 0 = circle, 1 = square
 uniform float u_highlightScale;
 uniform float u_ringStyle; // 0 = 3D torus, 1 = flat circle, 2 = flat square
 uniform float u_time; // For the ring shimmer
@@ -919,9 +994,8 @@ void main() {
   float rCircle = length(coord);
   float rSquare = max(abs(coord.x), abs(coord.y));
   float baseR = (u_ringStyle > 1.5) ? rSquare : rCircle;
-  float shapeR = (u_ringStyle > 1.5) ? rSquare : mix(rCircle, rSquare, u_haloShape);
 
-  if (shapeR > 1.0) discard;
+  if (baseR > 1.0) discard;
 
   // === CONSTANT MULTIPLIER RING GEOMETRY ===
   // Inner radius = where the dot ends (1/highlightScale) with small gap
@@ -1088,7 +1162,7 @@ void main() {
       bool withinTube = distFromRing <= tubeRadius;
 
       finalColor = ringColor;
-      finalAlpha = withinTube ? (0.95 * v_alpha) : 0.0;
+      finalAlpha = withinTube ? (0.95 * v_alpha * v_ringOpacity) : 0.0;
     }
 
     if (finalAlpha < 0.01) discard;
@@ -1121,9 +1195,12 @@ void main() {
     return;
   }
 
-  // RING AREA - flat fill in the ring color
-  if (baseR <= outerRadius) {
-    fragColor = vec4(u_highlightRingColor, v_alpha * 0.95);
+  // RING AREA - flat fill in the ring color,
+  // no fainter than the torus is drawn: at the size where the ring ends, a
+  // GPU's rounding may leave a trace of it.
+  float ringAlpha = v_alpha * 0.95 * v_ringOpacity;
+  if (baseR <= outerRadius && ringAlpha >= 0.01) {
+    fragColor = vec4(u_highlightRingColor, ringAlpha);
     return;
   }
 

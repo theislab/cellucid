@@ -804,8 +804,10 @@ test(
   async (t) => {
     const doc = installDom(t);
     const { sidebar, panels } = buildSidebar(doc, ['alpha', 'beta']);
+    panels.get('alpha').summary.textContent = 'Camera path';
     const dockable = initDockableAccordions({ sidebar, actions: freshActions() });
     const layout = layoutOf(sidebar, dockable);
+    const docked = await layout.capture();
 
     dockable.float(panels.get('alpha').details, {
       left: 480,
@@ -827,6 +829,10 @@ test(
     const second = (await layout.capture());
 
     assert.deepEqual(second, first);
+    // What changed is said by the panels' titles, and one is one.
+    const oneWindow = { ...docked, analysis: { ...docked.analysis, windows: [{}] } };
+    assert.deepEqual(layout.describe(docked, first), ['Camera path panel floated', 'beta panel floated']);
+    assert.deepEqual(layout.describe(docked, oneWindow), ['1 analysis window placed (was 0)']);
   },
 );
 
@@ -855,8 +861,9 @@ test(
     dispatch(summary, 'pointercancel', { clientX: 800, clientY: 260 });
 
     // The user now clicks the header to collapse the panel.
+    // The press keeps its default, which focuses the header.
     const press = dispatch(summary, 'pointerdown', { clientX: 720, clientY: 210 });
-    assert.equal(press.defaultPrevented, true);
+    assert.equal(press.defaultPrevented, false);
     const click = dispatch(summary, 'click', { clientX: 720, clientY: 210 });
 
     assert.equal(
@@ -1318,5 +1325,52 @@ test(
     doc.defaultView.resizeTo(1600, 700);
     for (const frame of doc.frames.splice(0)) frame();
     assert.equal(area(), '700px');
+  },
+);
+
+test(
+  'the open chat is no room for a window: beside it as a column, above it as a bar, and the whole screen again once it is closed',
+  async (t) => {
+    const doc = installDom(t, { viewportWidth: 1440, viewportHeight: 900 });
+    let watched = null;
+    globalThis.ResizeObserver = class {
+      constructor(callback) { this.callback = callback; }
+      observe(element) { if (element === chat) watched = this.callback; }
+    };
+    t.after(() => { delete globalThis.ResizeObserver; });
+    const chat = new FakeHTMLElement(doc, 'section');
+    chat.id = 'agent-dock';
+    chat.getClientRects = () => [chat.layoutRect];
+    const stand = (dataset, layoutRect) => {
+      Object.assign(chat.dataset, dataset);
+      chat.layoutRect = layoutRect;
+      watched?.();
+      for (const frame of doc.frames.splice(0)) frame();
+    };
+    stand({ chatOpen: 'false', layout: 'bar' }, { left: 700, top: 850, width: 120, height: 34 });
+    doc.body.appendChild(chat);
+    const { sidebar, panels } = buildSidebar(doc, ['alpha']);
+    const dockable = initDockableAccordions({ sidebar, actions: freshActions() });
+    const area = () => ['width', 'height'].map(name => dockable.floatingRoot.style.getPropertyValue(`--floating-area-${name}`));
+    assert.deepEqual(area(), ['1440px', '900px'], 'the closed chat is a button a window may stand on');
+    await restorePanels(layoutOf(sidebar, dockable), [
+      panelAt('alpha', { left: 1000, top: 500, width: 320, height: 300 }),
+    ]);
+    const details = panels.get('alpha').details;
+    const at = () => [pixels(details, '--pos-x'), pixels(details, '--pos-y')];
+
+    stand({ chatOpen: 'true', layout: 'side' }, { left: 1040, top: 0, width: 400, height: 900 });
+    assert.deepEqual(area(), ['1040px', '900px']);
+    assert.deepEqual(at(), [1040 - 320 - 8, 500]);
+
+    stand({ layout: 'bar' }, { left: 400, top: 560, width: 640, height: 340 });
+    assert.deepEqual(area(), ['1440px', '560px']);
+    assert.deepEqual(at(), [1040 - 320 - 8, 560 - 300 - 8]);
+
+    stand({}, { left: 400, top: 60, width: 640, height: 840 });
+    assert.deepEqual(area(), ['1440px', '450px'], 'a chat as tall as the window leaves the windows half of it');
+
+    stand({ chatOpen: 'false' }, { left: 700, top: 850, width: 120, height: 34 });
+    assert.deepEqual(area(), ['1440px', '900px']);
   },
 );

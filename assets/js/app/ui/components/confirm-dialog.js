@@ -5,9 +5,9 @@
  * stacking over any dialog already open and the return of focus.
  */
 
-import { escapeHtml } from '../utils.js';
-import { wireAppDialog } from './app-dialog.js';
+import { createDialogHead, wireAppDialog } from './app-dialog.js';
 import { createDomId } from '../../utils/dom-id.js';
+import { escapeHtml } from '../../utils/dom-utils.js';
 
 /** The open question's cancel: a new question replaces it. */
 let activeCancel = null;
@@ -23,6 +23,14 @@ let activeCancel = null;
  * `alternativeText` adds a second way to go on, between Cancel and the
  * confirm button (`onAlternative`): a choice of two (undo only an agent's
  * steps, or everything since its turn began).
+ *
+ * A question the person did not ask for (what a sign-out leaves behind) says
+ * what its cancel does (`cancelText`: "Keep"); `opener`: where focus goes once
+ * it is answered (`wireAppDialog` `open`), when what was focused is gone from
+ * the page.
+ *
+ * A question about the dataset shown (`ofDataset`: a computed result, a step
+ * of its history) closes as a cancel when another dataset is shown.
  *
  * What will happen can be said as a sentence and a list (`details`); an
  * `option` is one checkbox, and `describe(checked)` words the sentence and
@@ -47,6 +55,9 @@ export function showConfirmDialog({
   describe = null,
   validate = null,
   alternativeText = null,
+  cancelText = 'Cancel',
+  opener = null,
+  ofDataset = false,
   onConfirm,
   onAlternative,
   onCancel
@@ -61,15 +72,13 @@ export function showConfirmDialog({
 
   const dialog = document.createElement('dialog');
   dialog.className = 'app-dialog confirm-dialog';
-  const titleId = createDomId('confirm-dialog-title');
   const inputId = createDomId('confirm-dialog-input');
-  dialog.setAttribute('aria-labelledby', titleId);
 
   const wantsInput = Boolean(inputLabel || inputPlaceholder);
   const lengthLimit = inputMaxLength === null ? '' : `maxlength="${escapeHtml(String(inputMaxLength))}"`;
   const inputBlock = wantsInput && inputKind === 'line'
     ? `
-      <div class="confirm-dialog-input">
+      <div>
         ${inputLabel ? `<label for="${escapeHtml(inputId)}">${escapeHtml(inputLabel)}</label>` : ''}
         <input type="text" id="${escapeHtml(inputId)}" class="obs-select confirm-dialog-textarea" autocomplete="off" spellcheck="false" ${lengthLimit}
           placeholder="${escapeHtml(inputPlaceholder || '')}" value="${escapeHtml(inputDefaultValue || '')}"
@@ -78,7 +87,7 @@ export function showConfirmDialog({
     `
     : wantsInput
     ? `
-      <div class="confirm-dialog-input">
+      <div>
         ${inputLabel ? `<label for="${escapeHtml(inputId)}">${escapeHtml(inputLabel)}</label>` : ''}
         <div class="confirm-dialog-textarea-wrap">
           <textarea
@@ -96,27 +105,26 @@ export function showConfirmDialog({
     : '';
 
   dialog.innerHTML = `
-    <div class="confirm-dialog-header">
-      <span class="confirm-dialog-title" id="${escapeHtml(titleId)}">${escapeHtml(title || 'Confirm')}</span>
-    </div>
-    <div class="confirm-dialog-body">
+    <div class="app-dialog-body">
       <p class="confirm-dialog-message"></p>
       <ul class="confirm-dialog-list" hidden></ul>
       ${inputBlock}
       <p class="confirm-dialog-problem status-line" data-tone="danger" role="alert" hidden></p>
       ${option === null ? '' : `<label class="checkbox-inline confirm-dialog-option"><input type="checkbox" ${option.checked ? 'checked' : ''} /> ${escapeHtml(option.label)}</label>`}
-    </div>
-    <div class="confirm-dialog-actions">
-      <button type="button" class="btn confirm-dialog-cancel">Cancel</button>
-      ${alternativeText === null ? '' : `<button type="button" class="btn confirm-dialog-alternative">${escapeHtml(alternativeText)}</button>`}
-      <button type="button" class="btn ${tone === 'danger' ? 'btn-danger' : 'btn-primary'} confirm-dialog-confirm">${escapeHtml(confirmText)}</button>
+      <div class="app-dialog-actions">
+        <button type="button" class="btn btn-compact confirm-dialog-cancel">${escapeHtml(cancelText)}</button>
+        ${alternativeText === null ? '' : `<button type="button" class="btn btn-compact confirm-dialog-alternative">${escapeHtml(alternativeText)}</button>`}
+        <button type="button" class="btn btn-compact ${tone === 'danger' ? 'btn-danger' : 'btn-primary'} confirm-dialog-confirm">${escapeHtml(confirmText)}</button>
+      </div>
     </div>
   `;
+  dialog.prepend(createDialogHead(dialog, { title: title || 'Confirm' }).head);
 
   // How the question was answered; null until a button answers it, so a
   // close by Escape, the backdrop or a newer question is a cancel.
   let answered = false;
   const owner = wireAppDialog(dialog, {
+    ofDataset,
     onClose: () => {
       dialog.remove();
       if (activeCancel === cancel) activeCancel = null;
@@ -192,7 +200,8 @@ export function showConfirmDialog({
 
   document.body.append(dialog);
   try {
-    owner.open(null, { focus: wantsInput ? textarea : confirmBtn });
+    // What takes something away is not one Enter from its question: it opens on Cancel.
+    owner.open(opener, { focus: wantsInput ? textarea : tone === 'danger' ? cancelBtn : confirmBtn });
   } catch (error) {
     dialog.remove();
     throw error;

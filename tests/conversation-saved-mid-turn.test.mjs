@@ -164,23 +164,23 @@ test('a save and a share keep a conversation taken during a turn as saved (share
   const { SAVE_DEFAULTS, shareHistory } = await import('../assets/js/app/session/share-scope.js');
   const { valuesAtStep } = await import('../assets/js/app/session/history-file.js');
   const session = await goldenSession();
-  const active = session.trackers.find(tracker => tracker.id === session.activeTracker);
+  const active = session.histories.find(history => history.id === session.activeHistory);
   const running = transcript([
     { role: 'user', text: 'Share it', turn: 't9', at: 3 },
     { role: 'assistant', turn: 't9', parts: [call('c9', 'history_share')], epoch: null },
   ]);
-  const trackers = session.trackers.map(tracker => (tracker === active ? { ...tracker, chats: [...tracker.chats, ['chat-running', running]] } : tracker));
+  const histories = session.histories.map(history => (history === active ? { ...history, chats: [...history.chats, ['chat-running', running]] } : history));
   const shared = await shareHistory({
-    snapshot: { dataset: active.dataset, activeTracker: session.activeTracker, trackers },
+    snapshot: { dataset: active.dataset, activeHistory: session.activeHistory, histories },
     shown: valuesAtStep(active.steps, active.headId), choice: { ...SAVE_DEFAULTS, chats: true }, valueOf: hash => session.values.get(hash),
-    catalog: session.catalog, newTrackerId: () => 't-77777777-7777-4777-8777-777777777777', now: Date.UTC(2026, 10, 4),
+    catalog: session.catalog, newHistoryId: () => 't-77777777-7777-4777-8777-777777777777', now: Date.UTC(2026, 10, 4),
   });
-  const kept = shared.history.trackers.find(tracker => tracker.id === active.id).chats.find(([id]) => id === 'chat-running')[1];
+  const kept = shared.history.histories.find(history => history.id === active.id).chats.find(([id]) => id === 'chat-running')[1];
   assert.equal(kept.messages.at(-1).text, SAVED_MID_TURN_TEXT);
   assert.equal(kept.messages.at(-2).results[0].content[0].text, SAVED_BY_CALL_TEXT);
   assert.deepEqual(kept.received, ['t9']);
   // The other conversations, whole, are kept as they were, their turns received.
-  for (const [id, transcriptKept] of shared.history.trackers.find(tracker => tracker.id === active.id).chats) {
+  for (const [id, transcriptKept] of shared.history.histories.find(history => history.id === active.id).chats) {
     if (id === 'chat-running') continue;
     const { received, ...rest } = transcriptKept;
     const before = active.chats.find(([other]) => other === id)[1];

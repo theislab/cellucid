@@ -57,6 +57,7 @@
 
 .welcome-header > a {
   display: inline-block;
+  vertical-align: top;
 }
 
 .welcome-logo {
@@ -235,48 +236,6 @@
   overflow-wrap: anywhere;
 }
 
-/* =========================================================================
-   The welcome dialog's closing quote
-   ========================================================================= */
-
-.welcome-quote {
-  margin: var(--space-3) 0 0;
-  padding-top: var(--space-3);
-  border-top: var(--border-width-1) solid var(--color-border-light);
-  font-style: italic;
-  font-size: var(--type-body);
-  color: var(--color-text-secondary);
-  text-align: center;
-}
-
-.welcome-quote-explanation {
-  display: block;
-  font-style: normal;
-  font-size: var(--type-compact);
-  font-weight: var(--font-weight-medium);
-  /* The quieter text token, not a faded one: secondary text at 60% fell to
-     2.87:1 on the light card. */
-  color: var(--color-text-tertiary);
-  margin-bottom: var(--space-1);
-}
-
-.welcome-quote-text {
-  display: block;
-  opacity: var(--opacity-80);
-}
-
-.welcome-quote-attr {
-  display: block;
-  font-style: normal;
-  font-size: var(--type-hint);
-  margin-top: var(--space-1);
-  color: var(--color-text-tertiary);
-}
-
-.welcome-quote-book {
-  font-style: italic;
-}
-
 /* A phone: the card keeps a gutter and a smaller wordmark. */
 @media (max-width: 480px) {
   .welcome-modal .welcome-content {
@@ -302,7 +261,7 @@
    one line from 360 px at 130% (277 CSS px across) up. */
 @media (max-width: 340px) {
   .welcome-modal {
-    padding: var(--space-3);
+    padding: var(--space-3) var(--space-3) var(--dialog-foot-room);
   }
 
   .welcome-modal .welcome-content {
@@ -328,6 +287,8 @@
    so the intro and both choices are on screen together; the quote below
    them is reached by scrolling the card. */
 @media (max-height: 480px) {
+  /* The room beside the card, not under it, holds the notification cards'
+     line here (ui/components/beside-dialog.js). */
   .welcome-modal {
     padding: var(--space-2);
   }

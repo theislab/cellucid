@@ -106,22 +106,24 @@ test('every mapping agrees with the original position of each open cell', () => 
 
 test('a column that does not fit the dataset is refused, not misplaced', () => {
   const identity = createCellIdentity({ nObs: 5, kept: Uint32Array.of(1, 3), openOrder: Uint32Array.of(3, 1) });
-  assert.throws(() => identity.openValues({ cells: null, values: new Float32Array(4) }, Float32Array, NaN), /does not cover the 5 cells/);
-  assert.throws(() => identity.openValues({ cells: Uint32Array.of(1), values: new Float32Array(2) }, Float32Array, NaN), /names 1 cell with 2 values/);
-  assert.throws(() => identity.openPositionsOf([5]), /outside the 5 cells/);
-  assert.throws(() => identity.originalValues([2], null), /outside the 2 open cells/);
-  assert.throws(() => identity.originalValues(null, new Float32Array(3)), /3 values for the 2 open cells/);
+  assert.throws(() => identity.openValues({ cells: null, values: new Float32Array(4) }, Float32Array, NaN), { code: 'cell-column-length' });
+  assert.throws(() => identity.openValues({ cells: Uint32Array.of(1), values: new Float32Array(2) }, Float32Array, NaN), { code: 'cell-column-names' });
+  assert.throws(() => identity.openPositionsOf([5]), { code: 'cell-position-outside-dataset' });
+  assert.throws(() => identity.originalValues([2], null), { code: 'cell-position-outside-open' });
+  assert.throws(() => identity.originalValues(null, new Float32Array(3)), { code: 'cell-values-open' });
 });
 
 test('an open order that is not the open cells, each once, is refused', () => {
   const kept = Uint32Array.of(1, 3, 40, 63, 64);
-  const refused = /A cell order must list exactly the open cells, each once/;
+  const refused = { code: 'cell-order-each-once' };
   // A cell twice (and so one missing), a cell not open, a cell past the dataset.
   assert.throws(() => createCellIdentity({ nObs: 70, kept, openOrder: Uint32Array.of(3, 1, 40, 63, 3) }), refused);
   assert.throws(() => createCellIdentity({ nObs: 70, kept, openOrder: Uint32Array.of(3, 1, 40, 62, 64) }), refused);
   assert.throws(() => createCellIdentity({ nObs: 70, openOrder: Uint32Array.from({ length: 70 }, (_, i) => (i === 5 ? 70 : i)) }), refused);
   assert.throws(() => createCellIdentity({ nObs: 70, openOrder: Uint32Array.from({ length: 70 }, (_, i) => (i === 5 ? 6 : i)) }), refused);
-  assert.throws(() => createCellIdentity({ nObs: 70, kept, openOrder: Uint32Array.of(1, 3) }), /A cell order must be a Uint32Array of the 5 open cells/);
+  assert.throws(() => createCellIdentity({ nObs: 70, kept, openOrder: Uint32Array.of(1, 3) }), { code: 'cell-order-type' });
+  // Held to the cells where they were opened, it is taken as it is.
+  assert.equal(createCellIdentity({ nObs: 70, kept, openOrder: Uint32Array.of(3, 1, 40, 63, 3), orderProven: true }).n, 5);
   // The same cells in another order are accepted, and placed.
   const identity = createCellIdentity({ nObs: 70, kept, openOrder: Uint32Array.of(64, 1, 63, 40, 3) });
   assert.deepEqual([...identity.openPositionsOf(Uint32Array.of(1, 3, 40, 63, 64, 2))], [1, 4, 3, 2, 0, -1]);

@@ -13,7 +13,7 @@
  * @module utils/memory-database
  */
 
-import { READ_AFTER_WRITE } from './indexed-db-database.js';
+import { readAfterWrite } from './indexed-db-database.js';
 
 /** IndexedDB's key order: numbers, then strings, then arrays, arrays part by part. */
 function compareKeys(a, b) {
@@ -59,21 +59,22 @@ export function memoryDatabase(stores) {
   /** The last transaction, settled either way: the next one starts after it. @type {Promise<unknown>} */
   let tail = Promise.resolve();
   return {
+    answered: async () => {},
     transaction(names, mode, work) {
       const run = tail.then(async () => {
-        for (const name of names) if (!held.has(name)) throw new Error(`There is no object store '${name}'.`);
+        for (const name of names) if (!held.has(name)) throw Object.assign(new Error(`There is no object store '${name}'.`), { code: 'storage-no-such-store' });
         /** The writes of this transaction, in order: applied together, or not at all. */
         const writes = [];
         let wrote = false;
         const read = answer => {
-          if (wrote) throw new Error(READ_AFTER_WRITE);
+          if (wrote) throw readAfterWrite();
           return answer();
         };
         const selected = (name, range) => [...held.get(name).values()]
           .filter(record => selects(range, record.key))
           .sort((a, b) => compareKeys(a.key, b.key));
         const write = change => {
-          if (mode !== 'readwrite') throw new Error('A read-only storage transaction was asked to write.');
+          if (mode !== 'readwrite') throw Object.assign(new Error('A read-only storage transaction was asked to write.'), { code: 'storage-read-only' });
           wrote = true;
           writes.push(change);
         };

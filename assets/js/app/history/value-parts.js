@@ -33,6 +33,7 @@
 import { ARRAY_KEY, NUMBER_KEY, PART_KEY, arrayNamed, requireUnreservedKeys, specialNumberName, typedArrayDigest } from './value-pool.js';
 import { sha256Hex } from '../../utils/sha256.js';
 import { formatCountOf } from '../../utils/format-units.js';
+import { ContractError } from '../../utils/errors.js';
 
 /**
  * The skeleton text, in characters, from which an object or a list is stored
@@ -49,7 +50,8 @@ const PART_PATTERN = /^[0-9a-f]{64}$/;
  * The longest skeleton text one value may expand to: V8's longest string
  * (2^29 - 24 characters), past which a value can be neither hashed nor
  * written as text. A file that names more (parts that repeat parts) is
- * refused before it is expanded.
+ * refused before it is expanded. The Python and R readers refuse the same:
+ * their tests read this value.
  */
 export const MAX_VALUE_TEXT = 2 ** 29 - 24;
 
@@ -139,7 +141,7 @@ export async function splitValue(value, arrays, parts = null) {
       return [out, parts === null ? '' : JSON.stringify(out)];
     }
     if (ArrayBuffer.isView(node)) {
-      if (!isStorableArray(node)) throw new TypeError(`A state value holds a ${node.constructor.name} at ${path}, which cannot be stored`);
+      if (!isStorableArray(node)) throw new ContractError('value-array-unstorable', `A state value holds a ${node.constructor.name} at ${path}, which cannot be stored`);
       const digest = digests.get(node);
       if (!arrays.has(digest)) arrays.set(digest, node);
       const out = { [ARRAY_KEY]: digest };
@@ -151,7 +153,7 @@ export async function splitValue(value, arrays, parts = null) {
       out = [];
       const texts = [];
       for (let i = 0; i < node.length; i++) {
-        if (!Object.hasOwn(node, i) || node[i] === undefined) throw new TypeError(`A state value has a hole at ${path}[${i}]`);
+        if (!Object.hasOwn(node, i) || node[i] === undefined) throw new ContractError('value-hole', `A state value has a hole at ${path}[${i}]`);
         const [child, childText] = visit(node[i], `${path}[${i}]`, false);
         out.push(child);
         if (parts !== null) texts.push(childText);
@@ -159,7 +161,7 @@ export async function splitValue(value, arrays, parts = null) {
       if (parts !== null) text = `[${texts.join(',')}]`;
     } else if (typeof node === 'object') {
       if (!isPlainObject(node)) {
-        throw new TypeError(`A state value holds a ${Object.getPrototypeOf(node)?.constructor?.name ?? 'non-plain'} object at ${path}`);
+        throw new ContractError('value-object-not-plain', `A state value holds a ${Object.getPrototypeOf(node)?.constructor?.name ?? 'non-plain'} object at ${path}`);
       }
       const named = arrayNamed(node);
       if (named !== null) {
@@ -179,7 +181,7 @@ export async function splitValue(value, arrays, parts = null) {
       }
       if (parts !== null) text = `{${texts.join(',')}}`;
     } else {
-      throw new TypeError(`A state value holds a ${typeof node} at ${path}`);
+      throw new ContractError('value-type', `A state value holds a ${typeof node} at ${path}`);
     }
     if (parts === null || root || text.length < PART_MIN_CHARS) return [out, text];
     const ref = { [PART_KEY]: pendingName(pending.length) };
@@ -217,19 +219,19 @@ export function joinValue(skeleton, arrayOf, partOf = null) {
   function visit(node, path) {
     if (node === null || typeof node === 'boolean' || typeof node === 'string') return node;
     if (typeof node === 'number') {
-      if (!Number.isFinite(node)) throw new TypeError(`A stored value has a non-finite number at ${path}`);
+      if (!Number.isFinite(node)) throw new ContractError('value-number-not-finite', `A stored value has a non-finite number at ${path}`);
       return node;
     }
     if (Array.isArray(node)) return node.map((item, i) => visit(item, `${path}[${i}]`));
-    if (typeof node !== 'object' || !isPlainObject(node)) throw new TypeError(`A stored value is not JSON at ${path}`);
+    if (typeof node !== 'object' || !isPlainObject(node)) throw new ContractError('value-not-json', `A stored value is not JSON at ${path}`);
     const reserved = placeholderKey(node, path);
     if (reserved !== null) {
       if (reserved === ARRAY_KEY) return arrayOf(node[ARRAY_KEY]);
       if (reserved === PART_KEY) {
-        if (partOf === null) throw new TypeError(`A stored value names a part where none may be at ${path}`);
+        if (partOf === null) throw new ContractError('value-part-not-allowed', `A stored value names a part where none may be at ${path}`);
         return partOf(node[PART_KEY]);
       }
-      if (!Object.hasOwn(SPECIAL_NUMBERS, node[NUMBER_KEY])) throw new TypeError(`A stored value has an unknown number at ${path}`);
+      if (!Object.hasOwn(SPECIAL_NUMBERS, node[NUMBER_KEY])) throw new ContractError('value-number-unknown', `A stored value has an unknown number at ${path}`);
       return SPECIAL_NUMBERS[node[NUMBER_KEY]];
     }
     const out = {};
@@ -243,10 +245,10 @@ export function joinValue(skeleton, arrayOf, partOf = null) {
 function placeholderKey(node, path) {
   const key = [ARRAY_KEY, NUMBER_KEY, PART_KEY].find(candidate => Object.hasOwn(node, candidate));
   if (key === undefined) return null;
-  if (Object.keys(node).length !== 1) throw new TypeError(`A stored value has a malformed placeholder at ${path}`);
-  if (key === ARRAY_KEY && typeof node[ARRAY_KEY] !== 'string') throw new TypeError(`A stored value names an array wrongly at ${path}`);
+  if (Object.keys(node).length !== 1) throw new ContractError('value-placeholder', `A stored value has a malformed placeholder at ${path}`);
+  if (key === ARRAY_KEY && typeof node[ARRAY_KEY] !== 'string') throw new ContractError('value-array-name', `A stored value names an array wrongly at ${path}`);
   if (key === PART_KEY && (typeof node[PART_KEY] !== 'string' || !PART_PATTERN.test(node[PART_KEY]))) {
-    throw new TypeError(`A stored value names a part wrongly at ${path}`);
+    throw new ContractError('value-part-name', `A stored value names a part wrongly at ${path}`);
   }
   return key;
 }
@@ -269,7 +271,7 @@ export function partJoiner({ skeletonOf, arrayOf }) {
 
   function partLength(name) {
     if (lengths.has(name)) return lengths.get(name);
-    if (visiting.has(name)) throw new TypeError('A stored value names a part inside itself');
+    if (visiting.has(name)) throw new ContractError('value-part-cycle', 'A stored value names a part inside itself');
     visiting.add(name);
     const length = textLength(skeletonOf(name));
     visiting.delete(name);
@@ -312,7 +314,10 @@ export function partJoiner({ skeletonOf, arrayOf }) {
     expandedLength(skeleton) {
       const length = textLength(skeleton);
       if (length > MAX_VALUE_TEXT) {
-        throw new RangeError(`A stored value expands to ${formatCountOf(length, 'character')} of text, more than a page can hold (${MAX_VALUE_TEXT})`);
+        throw Object.assign(
+          new RangeError(`A stored value expands to ${formatCountOf(length, 'character')} of text, more than a page can hold (${MAX_VALUE_TEXT})`),
+          { code: 'value-text-too-long' },
+        );
       }
       return length;
     },
@@ -389,7 +394,7 @@ export function parseArrayDigest(digest) {
   const match = typeof digest === 'string' ? DIGEST_PATTERN.exec(digest) : null;
   const type = match === null ? undefined : ARRAY_TYPES[match[1]];
   if (match === null || type === undefined || !Number.isSafeInteger(Number(match[2]))) {
-    throw new TypeError(`"${String(digest).slice(0, 80)}" is not the digest of an array a state value may hold`);
+    throw new ContractError('value-array-digest', `"${String(digest).slice(0, 80)}" is not the digest of an array a state value may hold`);
   }
   return { type, length: Number(match[2]), sha256: match[3] };
 }
@@ -406,6 +411,6 @@ export function parseArrayDigest(digest) {
 export async function verifyArray(array, digest) {
   const { type, length } = parseArrayDigest(digest);
   if (!(array instanceof type) || array.length !== length || await typedArrayDigest(array) !== digest) {
-    throw new RangeError(`A stored array does not match its digest ${digest.slice(0, 40)}…`);
+    throw Object.assign(new RangeError(`A stored array does not match its digest ${digest.slice(0, 40)}…`), { code: 'value-array-mismatch' });
   }
 }

@@ -1,14 +1,15 @@
 /**
- * Bytes of remote files kept for the page's reader workers: the page side
- * of `formats/io/range-cache.js`.
+ * Bytes of remote files kept for the page's reader workers: the cache that
+ * `formats/io/range-cache.js` asks.
  *
- * Every reader worker the page starts is handed a port to one cache
- * (`byteRangeCachePort`). A worker reading a remote file asks it for the
- * bytes it holds of a range, fetches the rest, and hands what it fetched
- * back. So a reader of the same file in a new worker (another cell subset,
- * opened as a new dataset generation while the old one stays shown) fetches
- * nothing the old one fetched: the file's structure, its chunk indexes, the
- * chunks both subsets hold.
+ * The page keeps one, in a worker of its own (`byte-range-cache-worker.js`,
+ * started by `byte-range-cache-client.js`), and every reader worker that
+ * opens a host's files is handed a port to it. A worker reading a remote
+ * file asks it for the bytes it holds of a range, fetches the rest, and
+ * hands what it fetched back. So a reader of the same file in a new worker
+ * (another cell subset, opened as a new dataset generation while the old one
+ * stays shown) fetches nothing the old one fetched: the file's structure,
+ * its chunk indexes, the chunks both subsets hold.
  *
  * What is kept is bounded by the page's share of memory for it
  * (`residencyBudgetBytes('fetchedRanges')`, `memory-budget.js`, as it is
@@ -19,7 +20,8 @@
  * under its address (the same file whatever its version: `rangeCacheAddress`):
  * opening a version of a file drops what is kept of its other versions, and
  * a file that changed on its host while open drops every version
- * (`forgetVersions`). A store whose every object is a file of its own (a
+ * (`forgetVersions`); the ranges a reader found broken go alone
+ * (`forgetRange`, `formats/io/anew.js`). A store whose every object is a file of its own (a
  * Zarr folder on a web host) is kept object by object under a prefix naming
  * the store's version (`storeObjectsKey`), and a worker asks once a store
  * which of its objects are held (`holds` by prefix), not once an object.
@@ -27,15 +29,15 @@
  * @module data/byte-range-cache
  */
 
-import { registerResidentHolder, residencyBudgetBytes } from './memory-budget.js';
-
 /**
  * A cache of byte ranges by file key, within `budgetBytes`.
  *
- * @param {{budgetBytes: number|(() => number)}} options - A fixed budget, or
- *   a function read whenever a range is kept
+ * @param {{budgetBytes: number|(() => number), onChange?: () => void}} options -
+ *   A fixed budget, or a function read whenever a range is kept; `onChange`
+ *   is called whenever the bytes kept change (the cache's worker reports them
+ *   to the page's memory model, `noteMemoryChanged`)
  */
-export function createByteRangeCache({ budgetBytes: budget }) {
+export function createByteRangeCache({ budgetBytes: budget, onChange = () => {} }) {
   if (typeof budget !== 'function' && (!Number.isSafeInteger(budget) || budget < 0)) throw new TypeError('A byte range cache budget is a whole number of bytes.');
   const budgetBytes = typeof budget === 'function' ? budget : () => budget;
   /** key -> ranges `{key, start, end, bytes}`, sorted by start. */
@@ -43,8 +45,18 @@ export function createByteRangeCache({ budgetBytes: budget }) {
   /** Every range, least recently used first. */
   const order = new Set();
   let bytesKept = 0;
-  /** Channels to reader workers not yet ended. */
-  let channels = 0;
+  /** Ports of the reader workers whose channels have not ended. */
+  const ports = new Set();
+  /** Ranges let go of that the readers have not been told of yet, each `[key, start, end]`. */
+  let dropped = [];
+
+  /** Tell every reader what was let go of, so none asks for it (`formats/io/range-cache.js`). */
+  function tellDropped() {
+    if (dropped.length === 0) return;
+    const told = dropped;
+    dropped = [];
+    for (const port of ports) port.postMessage({ dropped: told });
+  }
 
   /**
    * The index of the first range of `ranges` that starts at or after
@@ -64,7 +76,8 @@ export function createByteRangeCache({ budgetBytes: budget }) {
     return low;
   }
 
-  function drop(range) {
+  /** Let a range go; `replaced`: by one that holds it whole, so its bytes are kept still. */
+  function drop(range, { replaced = false } = {}) {
     const ranges = files.get(range.key);
     if (ranges === undefined) return;
     const index = firstFrom(ranges, range.start);
@@ -75,6 +88,8 @@ export function createByteRangeCache({ budgetBytes: budget }) {
     }
     order.delete(range);
     bytesKept -= range.bytes.length;
+    if (!replaced) dropped.push([range.key, range.start, range.end]);
+    onChange();
   }
 
   function touch(range) {
@@ -114,6 +129,24 @@ export function createByteRangeCache({ budgetBytes: budget }) {
       addresses.delete(key);
       for (const range of (files.get(key) ?? []).slice()) drop(range);
     }
+    tellDropped();
+  }
+
+  /**
+   * Let go of the bytes `[start, end)` of `key` (end null: to its end), found
+   * broken by the reader on `asker`; what is kept around them stays. The
+   * other readers are told. The asker let go of them as it asked, and may
+   * have kept those that took their place since: told, it would forget these.
+   */
+  function forgetRange(key, start, end, asker) {
+    const stop = end ?? Infinity;
+    const address = addresses.get(key) ?? null;
+    for (const range of (files.get(key) ?? []).filter(kept => kept.end > start && kept.start < stop)) {
+      drop(range, { replaced: true });
+      if (range.start < start) keep(key, range.start, range.bytes.slice(0, start - range.start), address);
+      if (range.end > stop) keep(key, stop, range.bytes.slice(stop - range.start), address);
+    }
+    for (const port of ports) if (port !== asker) port.postMessage({ dropped: [[key, start, stop]] });
   }
 
   /** Keep `bytes` of `key` at `start`, unless ranges kept already hold them. */
@@ -139,7 +172,7 @@ export function createByteRangeCache({ budgetBytes: budget }) {
     }
     let past = at;
     while (past < ranges.length && ranges[past].end <= end) past++;
-    for (const held of ranges.slice(at, past)) drop(held);
+    for (const held of ranges.slice(at, past)) drop(held, { replaced: true });
     ranges = files.get(key) ?? [];
     if (!files.has(key)) files.set(key, ranges);
     // (Dropping a file's last range forgets its address: told again.)
@@ -149,6 +182,7 @@ export function createByteRangeCache({ budgetBytes: budget }) {
     ranges.splice(at, 0, range);
     order.add(range);
     bytesKept += bytes.length;
+    onChange();
     trim(limit);
   }
 
@@ -159,6 +193,7 @@ export function createByteRangeCache({ budgetBytes: budget }) {
       if (bytesKept <= target) break;
       drop(oldest);
     }
+    tellDropped();
     return bytesKept < before ? 'fetched bytes of remote files' : null;
   }
 
@@ -168,7 +203,9 @@ export function createByteRangeCache({ budgetBytes: budget }) {
     trim,
     /**
      * Answer one reader worker through `port` until the returned function
-     * is called (the worker ended): it closes the port.
+     * is called (the worker ended): it closes the port. The reader is told
+     * first that the cache runs (`{running: true}`): one connected while the
+     * cache's worker still started asks nothing before.
      */
     connect(port) {
       port.onmessage = event => {
@@ -184,7 +221,9 @@ export function createByteRangeCache({ budgetBytes: budget }) {
           return;
         }
         if (message.forget !== undefined) {
-          forgetVersions(message.forget.address, message.forget.keep ?? null);
+          const { key, start, end, address, keep: version = null } = message.forget;
+          if (key !== undefined) forgetRange(key, start, end, port);
+          else forgetVersions(address, version);
           return;
         }
         if (message.holds !== undefined) {
@@ -211,56 +250,25 @@ export function createByteRangeCache({ budgetBytes: budget }) {
         }
       };
       port.start?.();
+      port.postMessage({ running: true });
       // As in a browser, where a port keeps nothing alive (its worker is what
       // holds resources, and the reader closes the channel with it): Node's
       // ports would otherwise keep a process running past its last reader.
       port.unref?.();
-      channels++;
+      ports.add(port);
       let open = true;
       const close = () => {
         if (!open) return;
         open = false;
-        channels--;
+        ports.delete(port);
         port.onmessage = null;
         port.close();
       };
       return close;
     },
-    stats: () => ({ bytes: bytesKept, ranges: order.size, files: files.size, channels }),
+    stats: () => ({ bytes: bytesKept, ranges: order.size, files: files.size, channels: ports.size }),
     clear() {
-      files.clear();
-      addresses.clear();
-      order.clear();
-      bytesKept = 0;
+      trim(0);
     },
   });
-}
-
-/** @type {ReturnType<typeof createByteRangeCache>|null} */
-let shared = null;
-
-/** The page's cache, made on first use and counted by the memory model. */
-export function pageByteRangeCache() {
-  if (shared === null) {
-    const cache = createByteRangeCache({ budgetBytes: () => residencyBudgetBytes('fetchedRanges') });
-    registerResidentHolder('fetchedRanges', { label: 'fetched bytes', bytes: () => cache.stats().bytes, trim: cache.trim });
-    shared = cache;
-  }
-  return shared;
-}
-
-/**
- * A channel to the page's cache for one reader worker, or null where this
- * realm has no `MessageChannel`: `port` is posted to the worker (and adopted
- * there with `adoptRangeCachePort`), and `close()` ends the channel when the
- * worker ends (`AnnDataReaderClient` closes it with the worker), so no port
- * outlives its worker.
- *
- * @returns {{port: MessagePort, close: () => void}|null}
- */
-export function byteRangeCachePort() {
-  if (typeof MessageChannel !== 'function') return null;
-  const { port1, port2 } = new MessageChannel();
-  const close = pageByteRangeCache().connect(port1);
-  return { port: port2, close };
 }

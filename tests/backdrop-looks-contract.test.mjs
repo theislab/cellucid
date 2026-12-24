@@ -19,6 +19,8 @@ import {
   linearLuminance,
   shapeBackdropTint,
 } from '../assets/js/rendering/backdrops/backdrop-looks.js';
+import { createFakeWebGl2 } from './helpers/fake-webgl2.mjs';
+import { viewerInNode } from './helpers/viewer-in-node.mjs';
 import { BACKDROP_LOOK_PROGRAMS } from '../assets/js/rendering/backdrops/backdrop-look-shaders.js';
 import { prefersReducedMotion } from '../assets/js/utils/reduced-motion.js';
 import { createBackdropLookRenderer } from '../assets/js/rendering/backdrops/backdrop-look-renderer.js';
@@ -28,8 +30,8 @@ import { LOOK_VIEWER_BACKGROUNDS } from '../assets/js/rendering/viewer-backgroun
 import { getCategoryColor } from '../assets/js/data/palettes.js';
 import {
   figureDrawsBackdropLook,
-  resolveBackdropLookPlacement,
 } from '../assets/js/app/ui/modules/figure-export/components/backdrop-look-export.js';
+import { createPlotPlacement, figureSourceRect, paneNdcTransform } from '../assets/js/app/ui/modules/figure-export/utils/plot-fit.js';
 
 /** Large areas of a dark look stay at or below this CIE L*, those of a light look at or above the other. */
 const DARK_BAND_MAX_LSTAR = 24;
@@ -114,31 +116,23 @@ test('every draw program declares the uniforms the renderer binds', () => {
   }
 });
 
-test('figure export maps every plot pixel to the pane NDC it shows', () => {
-  // A 200 × 100 pane on a 300 × 150 plot at (10, 20): the plot has the pane's
-  // aspect and the pane fills it, as the points do.
-  const renderState = { viewportWidth: 200, viewportHeight: 100 };
-  const plotRect = { x: 10, y: 20, width: 300, height: 150 };
-  const { ndcTransform: [sx, sy, ox, oy], viewportPerPlot } = resolveBackdropLookPlacement({ renderState, plotRect });
-  assert.ok(Math.abs(viewportPerPlot - 200 / 300) < 1e-12);
-  const pane = (cx, cy) => [cx * sx + ox, cy * sy + oy];
-  // Every plot edge is the pane's own edge: nothing past it, no band.
-  assert.deepEqual(pane(-1, 0).map((v) => +v.toFixed(9)), [-1, 0]);
-  assert.deepEqual(pane(1, 0).map((v) => +v.toFixed(9)), [1, 0]);
-  assert.deepEqual(pane(0, 1).map((v) => +v.toFixed(9)), [0, 1]);
-  assert.deepEqual(pane(0, -1).map((v) => +v.toFixed(9)), [0, -1]);
+test('figure export maps every raster pixel to the pane NDC it shows', () => {
+  // A 200 × 100 pane drawn whole: every raster edge is the pane's own edge, nothing past it, no band.
+  const renderState = { viewportWidth: 200, coveredLeft: 0, viewportHeight: 100 };
+  const paneOf = (crop, cx, cy) => {
+    const [sx, sy, ox, oy] = paneNdcTransform(figureSourceRect({ renderState, crop }));
+    return [cx * sx + ox, cy * sy + oy];
+  };
+  assert.deepEqual(paneNdcTransform(figureSourceRect({ renderState })), [1, 1, 0, 0]);
+  // A crop: the right half's lower three quarters. The pane's y is down in a crop and up in NDC.
+  const crop = { enabled: true, x: 0.5, y: 0.25, width: 0.5, height: 0.75 };
+  assert.deepEqual(paneOf(crop, -1, 1), [0, 0.5], 'the raster\'s top left');
+  assert.deepEqual(paneOf(crop, 1, -1), [1, -1], 'the raster\'s bottom right');
   // A plot of another aspect is a caller error: a figure is never letterboxed.
   assert.throws(
-    () => resolveBackdropLookPlacement({ renderState, plotRect: { x: 0, y: 0, width: 300, height: 300 } }),
-    /aspect/
+    () => createPlotPlacement({ renderState, plotRect: { x: 0, y: 0, width: 300, height: 300 } }),
+    { code: 'plot-fit-aspect' }
   );
-
-  // A crop: the right half of the pane (100 × 100) fills a square plot.
-  const crop = { enabled: true, x: 0.5, y: 0, width: 0.5, height: 1 };
-  const cropped = resolveBackdropLookPlacement({ renderState, plotRect: { x: 0, y: 0, width: 100, height: 100 }, crop });
-  const [csx, , cox] = cropped.ndcTransform;
-  assert.ok(Math.abs(-csx + cox - 0) < 1e-9, 'the plot\'s left edge is the pane centre');
-  assert.ok(Math.abs(csx + cox - 1) < 1e-9, 'the plot\'s right edge is the pane edge');
 });
 
 test('a figure draws the look only on the viewer\'s own paper', () => {
@@ -373,21 +367,29 @@ test('a look fades in for its time on any renderer: frames slower than the camer
 
 /**
  * A WebGL2 context that draws nothing: each constant is a number of its own,
- * each call answers as a working context does (programs link with no
- * uniforms, a fence has passed), so the renderer runs its CPU bakes in Node.
+ * each call answers as a working context does (programs link with the
+ * uniforms named, none unless told, a fence has passed), so the renderer runs
+ * its CPU bakes in Node.
+ *
+ * @param {{ pointSizeMax?: number, uniforms?: string[], set?: Map<string, number> }} [options]
+ *   `pointSizeMax`: the GPU's largest point; `set`: takes the last value each
+ *   scalar uniform named is given.
  */
-function quietGl() {
+function quietGl({ pointSizeMax = 64, uniforms = [], set = new Map() } = {}) {
   const constants = new Map();
   const answers = {
     getExtension: () => null,
     getParameter: name => {
-      if (name === gl.ALIASED_POINT_SIZE_RANGE) return [1, 64];
+      if (name === gl.ALIASED_POINT_SIZE_RANGE) return [1, pointSizeMax];
       if (name === gl.VIEWPORT || name === gl.SCISSOR_BOX) return [0, 0, 1, 1];
       if (name === gl.COLOR_WRITEMASK) return [true, true, true, true];
       if (name === gl.COLOR_CLEAR_VALUE) return [0, 0, 0, 0];
       return 0;
     },
-    getProgramParameter: (_program, name) => (name === gl.ACTIVE_UNIFORMS ? 0 : true),
+    getProgramParameter: (_program, name) => (name === gl.ACTIVE_UNIFORMS ? uniforms.length : true),
+    getActiveUniform: (_program, index) => ({ name: uniforms[index], size: 1 }),
+    getUniformLocation: (_program, name) => ({ name }),
+    uniform1f: (location, value) => { if (location !== undefined) set.set(location.name, value); },
     getShaderParameter: () => true,
     clientWaitSync: () => gl.ALREADY_SIGNALED,
     isEnabled: () => false,
@@ -411,6 +413,34 @@ function quietGl() {
   });
   return gl;
 }
+
+test('a mote of the Abyss is at most 64 CSS pixels wide at every pixel ratio, within the GPU\'s largest point, and a figure is drawn no larger than its motes fit', async () => {
+  for (const [pointSizeMax, caps, scales] of [
+    [1024, [[1, 64], [1.5, 96], [2, 128], [3, 192]], [[1, 16], [2, 8]]],
+    // A GPU whose largest point is under the cap draws that, and its figures at the pane's own size.
+    [100, [[1, 64], [2, 100]], [[1, 100 / 64], [2, 1]]],
+  ]) {
+    const set = new Map();
+    const renderer = createBackdropLookRenderer(quietGl({ pointSizeMax, uniforms: ['u_maxPointSize'], set }), {
+      invalidate() {}, requestFrame() {}, prefersReducedMotion: () => true, readViewSource: () => null,
+    });
+    try {
+      renderer.setLook('abyss');
+      await renderer.whenReady();
+      renderer.advance(BACKDROP_LOOK_FADE_SECONDS);
+      for (const [pixelRatio, cap] of caps) {
+        assert.equal(renderer.draw({ ...paneOf({ min: [-1, -1, -1], max: [1, 1, 1] }, 3), pixelRatio }), true);
+        assert.equal(set.get('u_maxPointSize'), cap, `ratio ${pixelRatio} on a GPU of ${pointSizeMax} px`);
+      }
+      for (const [pixelRatio, scale] of scales) {
+        assert.equal(renderer.spriteScaleLimit('abyss', pixelRatio), scale, `ratio ${pixelRatio} on a GPU of ${pointSizeMax} px`);
+        assert.equal(renderer.spriteScaleLimit('nebula', pixelRatio), Infinity, 'a look without motes draws no sprite');
+      }
+    } finally {
+      renderer.dispose();
+    }
+  }
+});
 
 /**
  * The Atelier contact shadow a pane of these cells bakes (`bakeShadow`): its
@@ -482,4 +512,136 @@ test('the contact shadow\'s map is centered on the stage and holds the whole sha
       assert.equal(cut, 0, `${what}: texels of its shadow in the faded band`);
     }
   }
+});
+
+/**
+ * A viewer with a look, and the raster a figure draws it with on a canvas and
+ * a GPU of its own (`own`). `background()` draws one, the look's programs
+ * linking and its bakes made on the page's frames and timers.
+ */
+async function figureBackgrounds(t) {
+  const harness = await viewerInNode(t);
+  const { viewer } = harness;
+  harness.publishCells(100, 3);
+  viewer.setBackground('abyss-dark');
+  viewer.start();
+  for (let frame = 0; frame < 60; frame++) {
+    harness.frame();
+    await harness.tasks();
+  }
+  let own = null;
+  const createElement = document.createElement;
+  document.createElement = tag => {
+    const element = createElement(tag);
+    if (tag !== 'canvas' || own !== null) return element;
+    own = { canvas: element, ...createFakeWebGl2(element) };
+    element.getContext = () => own.gl;
+    return element;
+  };
+  // The raster keeps its context for the page's life: this page's own.
+  const { renderBackdropLookRaster } = await import(`../assets/js/rendering/backdrops/backdrop-look-raster.js?page=${t.name}`);
+  const { renderState } = viewer.getPresentedViewState('live');
+  const background = async ({ width = 3000, height = 2000, state = renderState, signal = null } = {}) => {
+    let ended = false;
+    const raster = renderBackdropLookRaster({ renderState: state, width, height, ndcTransform: [1, 1, 0, 0], pixelScale: 1, signal })
+      .finally(() => { ended = true; });
+    raster.catch(() => {});
+    for (let frame = 0; frame < 200 && !ended; frame++) {
+      harness.frame();
+      await harness.tasks();
+    }
+    assert.equal(ended, true, 'the background is drawn or refused');
+    return raster;
+  };
+  return { background, renderState, own: () => own };
+}
+
+test('a figure\'s background the GPU has no memory for is refused in words, and none leaves a figure-sized buffer', async t => {
+  const { background, own } = await figureBackgrounds(t);
+  const drawn = await background();
+  const { canvas, gl } = own();
+  assert.deepEqual([drawn.width, drawn.height], [3000, 2000]);
+  assert.deepEqual([canvas.width, canvas.height], [1, 1], 'its buffer goes with its picture');
+  // The browser gives the buffer it asks for, and the GPU raises for it.
+  const errors = [gl.OUT_OF_MEMORY];
+  gl.getError = () => errors.shift() ?? gl.NO_ERROR;
+  await assert.rejects(background(), { code: 'backdrop-look-memory' });
+  assert.deepEqual([canvas.width, canvas.height], [1, 1]);
+  // Or gives a smaller one, and raises nothing.
+  Object.defineProperty(gl, 'drawingBufferWidth', { configurable: true, get: () => Math.min(canvas.width, 1024) });
+  await assert.rejects(background(), { code: 'backdrop-look-memory' });
+  assert.equal((await background({ width: 1000, height: 800 })).width, 1000, 'a smaller figure is drawn');
+});
+
+test('a figure\'s background whose look cannot be made is refused in words, never waited for, and made afresh by the next figure', async t => {
+  const logged = t.mock.method(console, 'error', () => {});
+  const { background, renderState, own } = await figureBackgrounds(t);
+  assert.equal((await background({ width: 100, height: 80 })).width, 100);
+  const { gl } = own();
+  const aurora = { ...renderState, backdrop: { ...renderState.backdrop, look: { ...renderState.backdrop.look, id: 'aurora-dark' } } };
+  const { getProgramParameter, drawArrays } = gl;
+  // A program the driver does not link, then a bake that throws part way.
+  gl.getProgramParameter = (program, pname) => (pname === gl.LINK_STATUS ? false : Reflect.apply(getProgramParameter, gl, [program, pname]));
+  await assert.rejects(background({ state: aurora }), error => error.code === 'backdrop-look-failed' && error.cause?.code === 'backdrop-look-program');
+  gl.getProgramParameter = getProgramParameter;
+  let draws = 0;
+  gl.drawArrays = (...args) => {
+    draws += 1;
+    if (draws > 3) throw new Error('the GPU refused the bake');
+    return Reflect.apply(drawArrays, gl, args);
+  };
+  await assert.rejects(background({ state: aurora }), { code: 'backdrop-look-failed' });
+  gl.drawArrays = drawArrays;
+  assert.ok(logged.mock.callCount() > 0);
+  assert.equal((await background({ width: 120, height: 80, state: aurora })).width, 120);
+  // Cancelled while its look is made: the figure ends at once.
+  const cancel = new AbortController();
+  const cancelledPicture = background({ signal: cancel.signal });
+  cancel.abort(new DOMException('Cancelled.', 'AbortError'));
+  await assert.rejects(cancelledPicture, { name: 'AbortError' });
+});
+
+test('a background the screen cannot draw is told once with why; choosing it again tries again', async t => {
+  t.mock.method(console, 'error', () => {});
+  const harness = await viewerInNode(t);
+  const { viewer, gl } = harness;
+  harness.publishCells(100, 3);
+  const told = [];
+  viewer.setBackdropLookFailureHandler(error => told.push(error.code));
+  const frames = async () => {
+    for (let frame = 0; frame < 120; frame++) {
+      harness.frame();
+      await harness.tasks();
+    }
+  };
+  const { getProgramParameter } = gl;
+  gl.getProgramParameter = (program, pname) => (pname === gl.LINK_STATUS ? false : Reflect.apply(getProgramParameter, gl, [program, pname]));
+  viewer.setBackground('aurora-dark');
+  viewer.start();
+  await frames();
+  assert.deepEqual(told, ['backdrop-look-program']);
+  gl.getProgramParameter = getProgramParameter;
+  viewer.setBackground('white');
+  viewer.setBackground('aurora-dark');
+  await frames();
+  assert.deepEqual(told, ['backdrop-look-program']);
+  assert.equal(viewer.getBackdropLookDiagnostics().families.aurora.ready, true);
+});
+
+test('two backgrounds asked for at once are each drawn in their own look', async t => {
+  const { background, renderState, own } = await figureBackgrounds(t);
+  const looked = id => ({ ...renderState, backdrop: { ...renderState.backdrop, look: { ...renderState.backdrop.look, id } } });
+  await Promise.all([
+    background({ width: 100, height: 80, state: looked('abyss-dark') }),
+    background({ width: 200, height: 80, state: looked('aurora-dark') }),
+  ]);
+  const { calls, draws } = own();
+  const sourceOf = new Map(calls.filter(([name]) => name === 'shaderSource').map(([, shader, source]) => [shader, source]));
+  const drawnWith = width => {
+    // Into the canvas (a bake is drawn into a framebuffer), at the picture's size.
+    const draw = draws.find(each => each.framebuffer === null && each.viewport[2] === width);
+    const shaders = calls.filter(([name, program]) => name === 'attachShader' && program === draw.program).map(([, , shader]) => sourceOf.get(shader));
+    return Object.keys(BACKDROP_LOOK_PROGRAMS).find(key => shaders.includes(BACKDROP_LOOK_PROGRAMS[key].fs));
+  };
+  assert.deepEqual([drawnWith(100), drawnWith(200)], ['draw:abyss', 'draw:aurora']);
 });

@@ -11,14 +11,14 @@
  * | `meta.data` | `obs` columns |
  * | `active.ident` | `obs['active_ident']`, when not a column already |
  * | `meta.data` column `<key>_<assay>`, several assays | the assay's modality `obs['<key>']` (`r-homes.js` `modalityColumns`), but Seurat's own `nCount_<assay>`, `nFeature_<assay>` |
- * | `reductions$<r>@cell.embeddings` | `obsm['X_<r>']` (column-major, read in place); one already named `X_<r>` as itself; one an apply wrote under its key (`sce.js` `reductionKey`, `recordedReductionKeys`), a modality's in that modality's `obsm`; a frame of the names in its `misc$columns`; two read as one key, the first |
+ * | `reductions$<r>@cell.embeddings` | `obsm['X_<r>']` (column-major, read in place); scater's names (`UMAP`, which `as.Seurat()` keeps) as scanpy's keys, as a reducedDim's; one already named `X_<r>` as itself; one an apply wrote under its key (`sce.js` `reductionKey`, `recordedReductionKeys`), a modality's in that modality's `obsm`; a frame of the names in its `misc$columns`; two read as one key, the first |
  * | `reductions$<r>@feature.loadings` | `varm['<key>']` the object's record lists with the reduction (`varm/PCs` with `obsm/X_pca`), every gene a row (`r-homes.js`) |
  * | `graphs$<g>` | `obsp['<g>']` (`csc_matrix`, exact) |
- * | `images` (Visium, FOV) | `obsm['spatial']` (pixel coordinates) |
+ * | `images` (Visium, FOV) | `obsm['spatial']` (pixel coordinates; `placeTissue`), and a picture's `uns['spatial']` (`r-tissue.js`) |
  * | each assay | a modality, `active.assay` first (several assays: MuData layout) |
  * | assay `data` (else `counts`) | `X`; the other of the two is a layer |
  * | `meta.features` / `Assay5@meta.data` | `var`; `var.features` → `var['highly_variable']` |
- * | `misc$cellucid` | `uns['cellucid']` (cellucid-r's records as JSON text, `sce.js` `annDataCellucidRecord`) |
+ * | `misc$cellucid` | `uns['cellucid']` (cellucid-r's records as JSON text, `sce.js` `annDataCellucidRecord`; the columns it names as shown, `r-homes.js` `recordAsShown`) |
  * | `misc$<key>` | `uns['<key>']` (`r-uns.js`); a modality's (`<modality>:uns/<key>` in the record) in its `uns`; a gene table the record lists as `varm['<key>']` in `varm` (`r-homes.js`) |
  * | `project.name` | `uns['title']`, unless the default `SeuratProject` |
  * | `scale.data`, `commands`, `tools`, `neighbors`, projected loadings, models | not read |
@@ -27,15 +27,15 @@
  * (`LogMap`s: which cells and features each layer holds); split layers
  * (`counts.1`, `data.ctrl`, made by `split()` and `merge()`) are joined.
  * `scale.data` layers are given back while the file streams
- * (`isDroppedSeuratLayer`, the pass's `dropByName`). Layers kept outside the file (BPCells, `SaveSeuratRds(move = TRUE)`) are
- * refused with the R line that brings them in.
+ * (`isDroppedSeuratLayer`, the pass's `dropByName`). An active assay whose layers are all kept outside the file
+ * (BPCells, `SaveSeuratRds(move = TRUE)`) is refused with the R line that brings them in; another one is left out, and
+ * the opening's notes say so.
  *
  * @module data/anndata/transcode/seurat
  */
 
 import {
   attribute,
-  classesOf,
   dataFrameOf,
   dimOf,
   dimnamesOf,
@@ -45,19 +45,21 @@ import {
   plainValue,
   scalarString,
   strings,
+  vectorNumbers,
   vectorValues,
 } from './r-values.js';
-import { assembleColumns, cellsByFeatures, describeMatrix } from './r-matrices.js';
-import { modalityColumns, modalityReductions, recordHomes, recordedElements } from './r-homes.js';
-import { RObjectRefusal } from './refusals.js';
-import { annDataCellucidRecord, positionalColumnNames, recordedReductionKeys, reductionKey } from './sce.js';
+import { assembleColumns, cellsByFeatures, describeMatrix, storedEntries } from './r-matrices.js';
+import { modalityColumns, modalityReductions, recordAsShown, recordHomes, recordedElements } from './r-homes.js';
+import { placeTissue, seuratPositions, seuratSections } from './r-tissue.js';
+import { RObjectRefusal, orLeftOut } from './refusals.js';
+import { annDataCellucidRecord, recordedReductionKeys, reductionKey } from './sce.js';
 import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import { StringIndex } from '../../../utils/string-index.js';
 
 /** Slots passed over while the file streams: never read, never kept. */
 export const SEURAT_DROPPED_SLOTS = Object.freeze([
   '@commands', '@neighbors', '@feature.loadings.projected', '@jackstraw',
-  '@scale.data', '@SCTModel.list', '@image', '@fragments', '@motifs', '@positionEnrichment', '@links',
+  '@scale.data', '@SCTModel.list', '@fragments', '@motifs', '@positionEnrichment', '@links',
 ]);
 
 /** Seurat's own counts of an assay's molecules and features in each cell (`nCount_RNA`, `nFeature_ADT`): the object's columns. */
@@ -100,7 +102,10 @@ async function readAssay(name, assay, context, notes) {
   if (!present(primary)) return null;
   const features = primary.rownames ?? strings(item(attribute(assay, 'meta.features'), 'names'));
   const cells = primary.colnames;
-  if (features === null || cells === null) throw new RObjectRefusal(`The assay ${name} has no feature or cell names.`, { slot: where });
+  if (features === null || cells === null) {
+    notes.push(`${where} has no feature or cell names and was not read.`);
+    throw new RObjectRefusal(`The assay ${name} has no feature or cell names. In R: make it again from a matrix with row and column names (SeuratObject::CreateAssay5Object(counts)), then saveRDS(seu, file).`, { slot: where, reason: 'no-names' });
+  }
   const layers = [];
   for (const [layer, matrix] of [['data', data], ['counts', counts]]) {
     if (!present(matrix)) continue;
@@ -112,7 +117,7 @@ async function readAssay(name, assay, context, notes) {
       notes.push(`${where}@${layer} is ${matrix.nrow} × ${matrix.ncol}, not the assay's ${features.length} × ${cells.length}, and was not read.`);
       continue;
     }
-    layers.push({ name: layer, build: () => cellsByFeatures(matrix, context) });
+    layers.push({ name: layer, entries: storedEntries(matrix), build: () => cellsByFeatures(matrix, context) });
   }
   if (layers.length === 0) {
     refuseExternal(name, [data, counts]);
@@ -142,9 +147,12 @@ async function readAssay5(name, assay, context, notes) {
   const where = `assays$${name}`;
   const cells = await logMap(attribute(assay, 'cells'), context);
   const features = await logMap(attribute(assay, 'features'), context);
-  if (cells === null || features === null) throw new RObjectRefusal(`The Seurat v5 assay ${name} has no cell or feature map.`, { slot: where });
+  if (cells === null || features === null) {
+    notes.push(`${where} has no cell or feature map and was not read.`);
+    throw new RObjectRefusal(`The Seurat v5 assay ${name} has no cell or feature map. In R: make it again from a matrix with row and column names (SeuratObject::CreateAssay5Object(counts)), then saveRDS(seu, file).`, { slot: where, reason: 'no-names' });
+  }
   const layers = namedItems(attribute(assay, 'layers'));
-  if (layers.length === 0) refuseMoved(name, context.root);
+  if (layers.length === 0) refuseMoved(name, context.root, notes);
   // Layers by kind: `counts`, `data`, and their split pieces `counts.<group>`.
   const groups = new Map();
   for (const { name: layer, value } of layers) {
@@ -173,7 +181,7 @@ async function readAssay5(name, assay, context, notes) {
   }
   if (built.length === 0) {
     if (external.length > 0) refuseExternal(name, external.map(({ matrix }) => matrix));
-    refuseMoved(name, context.root);
+    refuseMoved(name, context.root, notes);
   }
   const allCells = cells.rows;
   const allFeatures = features.rows;
@@ -184,7 +192,7 @@ async function readAssay5(name, assay, context, notes) {
       (features.byColumn.get(matrices[0].layer)?.length ?? -1) === allFeatures.length;
     if (whole && (matrices[0].matrix.kind !== 'csc' || matrices[0].matrix.nrow === allFeatures.length)) {
       const { matrix } = matrices[0];
-      layersOut.push({ name: kind, build: () => cellsByFeatures(matrix, context) });
+      layersOut.push({ name: kind, entries: storedEntries(matrix), build: () => cellsByFeatures(matrix, context) });
       continue;
     }
     if (matrices.some(({ matrix }) => matrix.kind !== 'csc')) {
@@ -193,6 +201,7 @@ async function readAssay5(name, assay, context, notes) {
     }
     layersOut.push({
       name: kind,
+      entries: matrices.reduce((sum, { matrix }) => sum + storedEntries(matrix), 0),
       build: () => assembleColumns(matrices.map(({ layer, matrix }) => ({
         matrix,
         cells: cells.byColumn.get(layer) ?? new Int32Array(0),
@@ -226,13 +235,15 @@ function refuseExternal(name, matrices) {
 }
 
 /** Refuse an assay whose layers `SaveSeuratRds(move = TRUE)` moved out. */
-function refuseMoved(name, root) {
+function refuseMoved(name, root, notes) {
   const saved = item(attribute(root, 'tools'), 'SaveSeuratRds');
   const paths = saved === null ? [] : (strings(item(saved, 'path')) ?? []);
+  const moved = paths.length > 0 ? ` (SaveSeuratRds() moved them to ${paths.join(', ')})` : '';
+  notes.push(`assays$${name} has no layers in the file${moved} and was not read.`);
   throw new RObjectRefusal(
-    `This Seurat object's ${name} assay has no layers in the file` +
-    (paths.length > 0 ? ` (SaveSeuratRds() moved them to ${paths.join(', ')})` : '') +
-    '. In R: seu <- LoadSeuratRds(file) (or readRDS), then seu[["RNA"]] <- as(seu[["RNA"]], "Assay5") with its layers ' +
+    `This Seurat object's ${name} assay has no layers in the file${moved}` +
+    '. In R: seu <- LoadSeuratRds(file) (or readRDS), then ' +
+    `seu[["${name}"]] <- as(seu[["${name}"]], "Assay5") with its layers ` +
     'as dgCMatrix, and saveRDS(seu, file); or open it with cellucid::cellucid_view(seu).',
     { slot: `assays$${name}`, reason: 'external-matrix' }
   );
@@ -240,7 +251,7 @@ function refuseMoved(name, root) {
 
 /** Embedding rows placed in the obs order (by cell name), NaN where absent. */
 async function placedRows(matrix, cellIndex, nObs, context) {
-  const values = await vectorValues(matrix.values, context);
+  const values = await vectorNumbers(matrix.values, context);
   const [rows, columns] = [matrix.nrow, matrix.ncol];
   const out = allocateTypedArray(Float64Array, nObs * columns, 'A reduction placed by cell name').fill(NaN);
   const names = matrix.rownames;
@@ -259,6 +270,29 @@ function sameNames(a, b) {
 }
 
 /**
+ * The names of a Seurat object's cells: its cell table's row names, which
+ * hold every cell where an assay holds a part of them (a sketch), when they
+ * name a cell of an assay. A table written over with other row names (`1`,
+ * `2`, or a sample's own) keeps the cells' order and not their names: those
+ * are the first assay's that has as many cells. An assay's own cells where
+ * neither says. cellucid-r reads an object by the same rule
+ * (`.seurat_cells`).
+ *
+ * @param {string[]|null} rowNames - Of `meta.data`
+ * @param {number} rows - Of `meta.data`, 0 without it
+ * @param {ReadonlyArray<{cells: string[]}>} assays - The active one first
+ * @returns {string[]}
+ */
+function seuratCells(rowNames, rows, assays) {
+  if (rowNames !== null && rows > 0) {
+    if (assays.some(({ cells }) => sameNames(cells, rowNames))) return rowNames;
+    const named = StringIndex.of(rowNames);
+    if (assays.some(({ cells }) => cells.some(cell => named.get(cell) !== undefined))) return rowNames;
+  }
+  return (assays.find(({ cells }) => cells.length === rows) ?? assays[0]).cells;
+}
+
+/**
  * The AnnData model of one parsed Seurat object.
  *
  * @param {Object} root
@@ -270,20 +304,20 @@ export async function seuratModel(root, context) {
   const scoped = { ...context, root };
   const activeAssay = scalarString(attribute(root, 'active.assay'));
   const assayEntries = namedItems(attribute(root, 'assays')).filter(entry => entry.name !== null);
-  if (assayEntries.length === 0) throw new RObjectRefusal('This Seurat object has no assays.', { slot: 'assays' });
+  if (assayEntries.length === 0) throw new RObjectRefusal('This Seurat object has no assays, so no matrix to show. In R: seu <- Seurat::CreateSeuratObject(counts), then saveRDS(seu, file).', { slot: 'assays', reason: 'no-assay' });
   assayEntries.sort((a, b) => (a.name === activeAssay ? -1 : b.name === activeAssay ? 1 : 0));
   const assays = [];
   for (const { name, value } of assayEntries) {
     if (value?.kind !== 'S4') continue;
-    const read = await readAssay(name, value, scoped, notes);
-    if (read !== null) assays.push(read);
+    const read = () => readAssay(name, value, scoped, notes);
+    // The active assay comes first. Without one read, the refusal says how to bring its counts in.
+    const assay = assays.length === 0 ? await read() : await orLeftOut(read);
+    if (assay !== null) assays.push(assay);
   }
-  if (assays.length === 0) throw new RObjectRefusal('This Seurat object has no assay with counts or data in the file.', { slot: 'assays' });
+  if (assays.length === 0) throw new RObjectRefusal('This Seurat object has no assay with counts or data in the file. In R: seu <- Seurat::CreateSeuratObject(counts), then saveRDS(seu, file).', { slot: 'assays', reason: 'no-assay' });
 
   const meta = await dataFrameOf(attribute(root, 'meta.data'), scoped);
-  const obsNames = meta?.rowNames && meta.rowNames.length === assays[0].cells.length && !/^\d+$/.test(meta.rowNames[0] ?? '')
-    ? meta.rowNames
-    : assays[0].cells;
+  const obsNames = seuratCells(meta?.rowNames ?? null, meta?.rows ?? 0, assays);
   const nObs = obsNames.length;
   // Names to cells without a Map (refused past 2^24 entries): a Seurat
   // object of tens of millions of cells places its rows by name too.
@@ -299,8 +333,15 @@ export async function seuratModel(root, context) {
   const cellucid = item(misc, 'cellucid');
   const record = cellucid !== null ? await plainValue(cellucid, scoped) : null;
   const recorded = recordedReductionKeys(record, 'seurat', activeAssay);
-  // Several assays: a modality's own elements go to it when each of its cells is a cell of obs.
-  const placeable = assays.length < 2 ? [] : assays.filter(assay => assay.cells.every(cell => cellIndex.get(cell) !== undefined)).map(assay => assay.name);
+  // Several assays, or one of part of the cells: a modality's own elements go to it when each of its cells is a cell of obs.
+  const placeable = assays.length < 2 && sameNames(assays[0].cells, obsNames) ? []
+    : assays.filter(assay => assay.cells.every(cell => cellIndex.get(cell) !== undefined)).map(assay => assay.name);
+  // What was computed on an assay of part of the cells is that modality's: SketchData() keeps the reductions and the
+  // graphs of its sketch beside those of every cell, each naming its assay.
+  const ofPart = (node, cells) => {
+    const assay = assays.find(({ name }) => name === scalarString(attribute(node, 'assay.used')));
+    return assay !== undefined && assay.cells.length < nObs && placeable.includes(assay.name) && sameNames(cells, assay.cells) ? assay.name : null;
+  };
   const placed = placeable.length > 0 ? modalityReductions(recordedElements(record), 'seurat', activeAssay) : new Map();
 
   const obsm = [];
@@ -318,15 +359,15 @@ export async function seuratModel(root, context) {
       continue;
     }
     const own = placed.get(name);
-    const key = own !== undefined && placeable.includes(own.modality) ? own.key : reductionKey(name, 'seurat', recorded);
-    const into = own !== undefined && placeable.includes(own.modality) ? own.modality : null;
+    const key = own !== undefined && placeable.includes(own.modality) ? own.key : reductionKey(name, recorded);
+    const into = own !== undefined && placeable.includes(own.modality) ? own.modality : ofPart(value, embedding.rownames);
     if (into === null && readAs.has(key)) {
       notes.push(`reductions$${name} is read as obsm['${key}'], as reductions$${readAs.get(key)} is, and was not read.`);
       continue;
     }
-    // Seurat names an embedding's columns by its key; a table's own names are in the reduction's misc.
+    // Seurat names an embedding's columns by its key: a table's own names, and only a table's, are in the reduction's misc.
     const columns = strings(item(attribute(value, 'misc'), 'columns'));
-    const names = columns !== null && columns.length === embedding.ncol && !positionalColumnNames(columns) ? { names: columns } : {};
+    const names = columns !== null && columns.length === embedding.ncol ? { names: columns } : {};
     let entry;
     if (embedding.nrow === nObs && (embedding.rownames === null || sameNames(embedding.rownames, obsNames))) {
       entry = { name: key, rows: nObs, columns: embedding.ncol, node: embedding.values, ...names };
@@ -343,13 +384,19 @@ export async function seuratModel(root, context) {
       modalityObsm.get(into).push(entry);
     }
   }
-  const spatial = await spatialOf(root, cellIndex, nObs, scoped, notes);
-  if (spatial !== null && !obsm.some(entry => entry.name === 'spatial')) obsm.push(spatial);
+  placeTissue(obsm, await seuratPositions(root, cellIndex, nObs, scoped, notes), assays.map(({ name }) => name));
 
   const obsp = [];
+  const modalityObsp = new Map();
   for (const { name, value } of namedItems(attribute(root, 'graphs'))) {
     if (name === null) continue;
     const graph = describeMatrix(value);
+    const part = graph.kind === 'csc' && graph.nrow === graph.ncol ? ofPart(value, graph.colnames) : null;
+    if (part !== null) {
+      if (!modalityObsp.has(part)) modalityObsp.set(part, []);
+      modalityObsp.get(part).push({ name, matrix: { ...await cellsByFeatures(graph, scoped), format: 'csc', shape: [graph.nrow, graph.nrow] } });
+      continue;
+    }
     if (graph.kind !== 'csc' || graph.nrow !== nObs || graph.ncol !== nObs) {
       notes.push(`graphs$${name} is not a ${nObs} × ${nObs} sparse matrix and was not read.`);
       continue;
@@ -364,6 +411,7 @@ export async function seuratModel(root, context) {
   }
 
   const shownLoadings = new Set();
+  const { own, byModality } = modalityColumns(obsColumns, placeable, isAssayCount);
   const homes = await recordHomes({
     kind: 'seurat',
     record,
@@ -372,12 +420,13 @@ export async function seuratModel(root, context) {
     features: new Map(assays.map(assay => [assay.name, assay.features])),
     loadingsOf: name => {
       // The reduction read as the key's (one named `X_pca`, as anndataR names it, as well as Seurat's `pca`).
-      const held = readAs.get(reductionKey(name, 'seurat', recorded)) ?? name;
+      const held = readAs.get(reductionKey(name, recorded)) ?? name;
       const loadings = attribute(reductionByName.get(held) ?? null, 'feature.loadings');
       if (loadings !== null) shownLoadings.add(held);
       return loadings;
     },
     tables: new Map(),
+    columns: byModality,
   }, scoped, notes);
   // Loadings no record names as a gene table are read and not shown: listed with the parts passed over.
   const unread = new Set([...reductionByName].filter(([name]) => !shownLoadings.has(name))
@@ -386,9 +435,10 @@ export async function seuratModel(root, context) {
   const project = scalarString(attribute(root, 'project.name'));
   if (project !== null && project !== 'SeuratProject') uns.title = project;
   Object.assign(uns, homes.uns.get(null));
-  if (record !== null) uns.cellucid = annDataCellucidRecord(record);
+  const sections = await seuratSections(root, scoped);
+  if (Object.keys(sections).length > 0) uns.spatial = sections;
+  if (record !== null) uns.cellucid = recordAsShown(annDataCellucidRecord(record), byModality);
 
-  const { own, byModality } = modalityColumns(obsColumns, placeable, isAssayCount);
   const modalities = assays.map(assay => ({
     name: assay.name,
     features: assay.features,
@@ -398,6 +448,7 @@ export async function seuratModel(root, context) {
     layers: assay.layers,
     obs: byModality.get(assay.name) ?? [],
     obsm: modalityObsm.get(assay.name) ?? [],
+    obsp: modalityObsp.get(assay.name) ?? [],
     uns: homes.uns.get(assay.name) ?? {},
     varm: homes.varm.get(assay.name) ?? [],
     cellRows: homes.cellRows.get(assay.name) ?? new Set(),
@@ -415,51 +466,4 @@ export async function seuratModel(root, context) {
     notes,
     unread,
   };
-}
-
-/**
- * Spot and cell positions of the images (Visium v1 `coordinates`, Visium v2
- * and FOV centroids), placed by cell name: `obsm['spatial']`, or null.
- */
-async function spatialOf(root, cellIndex, nObs, context, notes) {
-  const images = namedItems(attribute(root, 'images'));
-  if (images.length === 0) return null;
-  const out = allocateTypedArray(Float64Array, nObs * 2, 'Image spot positions').fill(NaN);
-  let found = false;
-  for (const { name, value } of images) {
-    const coordinates = await dataFrameOf(attribute(value, 'coordinates'), context);
-    if (coordinates !== null && coordinates.rowNames !== null) {
-      const x = coordinates.columns.find(column => column.name === 'imagecol')?.node;
-      const y = coordinates.columns.find(column => column.name === 'imagerow')?.node;
-      if (x && y) {
-        const xs = await vectorValues(x, context);
-        const ys = await vectorValues(y, context);
-        coordinates.rowNames.forEach((cell, index) => {
-          const at = cellIndex.get(cell);
-          if (at === undefined) return;
-          out[at] = xs[index];
-          out[nObs + at] = ys[index];
-          found = true;
-        });
-        continue;
-      }
-    }
-    const centroids = item(attribute(value, 'boundaries'), 'centroids');
-    const coords = attribute(centroids, 'coords');
-    const cells = strings(attribute(centroids, 'cells'));
-    if (coords !== null && cells !== null) {
-      const values = await vectorValues(coords, context);
-      const rows = dimOf(coords)?.[0] ?? 0;
-      cells.forEach((cell, index) => {
-        const at = cellIndex.get(cell);
-        if (at === undefined || index >= rows) return;
-        out[at] = values[index];
-        out[nObs + at] = values[rows + index];
-        found = true;
-      });
-      continue;
-    }
-    notes.push(`images$${name} (${classesOf(value)[0] ?? 'image'}) holds no positions Cellucid reads.`);
-  }
-  return found ? { name: 'spatial', rows: nObs, columns: 2, values: out } : null;
 }

@@ -1,9 +1,9 @@
 /**
- * History hunt: session files. A history with branches and two trackers is
- * saved, then loaded in a fresh browser profile: every step of every tracker
+ * History hunt: session files. A history with branches and two histories is
+ * saved, then loaded in a fresh browser profile: every step of every history
  * must give back the state fingerprint it had where it was made. Damaged,
  * truncated and hand-edited files must be refused with nothing changed: the
- * state shown, the trackers and their steps stay as they were.
+ * state shown, the histories and their steps stay as they were.
  */
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -12,10 +12,11 @@ import { closeContextWithApplicationRetirement, expect, test } from './helpers/t
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
-import { waitForHistory } from './helpers/state-history.mjs';
+import { recordLayoutSteps, waitForHistory } from './helpers/state-history.mjs';
 import { mixedRun, observeProductErrors, recordRun } from './helpers/history-hunt.mjs';
 import { readWholeSession, writeWholeSession } from './helpers/history-hunt-files.mjs';
 import { clickLoadSession } from './helpers/session-buttons.mjs';
+import { notificationsMark, notificationsShown } from './helpers/what-pages-said.mjs';
 
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=history-hunt-sessions`;
 const RESTORED = 'Session fully restored.';
@@ -23,6 +24,8 @@ const RESTORED = 'Session fully restored.';
 const KEEP = process.env.CELLUCID_HUNT_OUT ?? null;
 
 async function open(page) {
+  // The run's steps span every domain, the layout's among them (its theme): each is restored exactly.
+  await recordLayoutSteps(page);
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
   await openCollapsedPanels(page);
@@ -31,8 +34,8 @@ async function open(page) {
 }
 
 /**
- * Share… › Save file with every tracker and every branch ticked (the dialog
- * opens with the tracker shown, its main and shown branches): the whole
+ * Save… › Save file with every history and every branch ticked (the dialog
+ * opens with the history shown, its main and shown branches): the whole
  * history this file measures.
  */
 async function save(page, testInfo, name) {
@@ -66,30 +69,19 @@ async function load(page, name, bytes) {
   await (await chooserPromise).setFiles({ name, mimeType: 'application/octet-stream', buffer: bytes });
 }
 
-/** Once a load has said its outcome: no notification of it is still loading. */
+/** Once a load has said its outcome: no notification of it is still under way. */
 async function settled(page) {
   await expect.poll(() => page.evaluate(() => document.querySelectorAll(
     '.notification[data-type="progress"], .notification[data-type="loading"]',
   ).length)).toBe(0);
 }
 
-/**
- * The notifications said since `markSaid` (a count of those shown would not do: a notification
- * shown before goes away on its own while a load runs).
- */
-function messages(page) {
-  return page.evaluate(() => [...document.querySelectorAll('.notification-message:not([data-hunt-said])')]
-    .map(element => element.textContent.trim()));
+/** What the notifications published since `since` (a `notificationsMark`) say now. */
+async function messages(page, since = null) {
+  return (await notificationsShown(page, { since })).map(notice => notice.message);
 }
 
-/** Mark every notification shown now as said before. */
-function markSaid(page) {
-  return page.evaluate(() => {
-    for (const element of document.querySelectorAll('.notification-message')) element.dataset.huntSaid = '1';
-  });
-}
-
-/** Every tracker's steps with their branch names, head and tip, and the fingerprint shown, once idle. */
+/** Every history's steps with their branch names, head and tip, and the fingerprint shown, once idle. */
 function wholeHistory(page) {
   return page.evaluate(async () => {
     const { getStateDomains } = await import('/assets/js/app/actions/index.js');
@@ -98,7 +90,7 @@ function wholeHistory(page) {
     await history.idle();
     return {
       active: history.active.name,
-      trackers: history.trackers().map(tree => ({
+      histories: history.histories().map(tree => ({
         name: tree.name, head: tree.headId, activeBranch: tree.activeBranch, branches: [...tree.branches.values()].map(branch => `${branch.id}:${branch.name}:${branch.tip}`).sort(),
         steps: [...tree.steps.values()].map(step => `${step.id}<${step.parent}:${step.label}:${step.status}`),
       })),
@@ -107,7 +99,7 @@ function wholeHistory(page) {
   });
 }
 
-/** Jump to every step of every tracker; the fingerprint of each, by `tracker/step`. */
+/** Jump to every step of every history; the fingerprint of each, by `history/step`. */
 function fingerprintsOfEveryStep(page) {
   return page.evaluate(async () => {
     const { getStateDomains } = await import('/assets/js/app/actions/index.js');
@@ -116,10 +108,10 @@ function fingerprintsOfEveryStep(page) {
     const domains = getStateDomains();
     const back = history.active.id;
     const out = {};
-    for (const tree of history.trackers()) {
-      await history.useTracker(tree.id);
+    for (const tree of history.histories()) {
+      await history.useHistory(tree.id);
       const head = tree.headId;
-      // Each step from the one before it in the tracker's order, so every jump is a short one
+      // Each step from the one before it in the history's order, so every jump is a short one
       // (a long jump can fail on its own: history-hunt-exact-restore.spec.mjs).
       for (const id of tree.steps.keys()) {
         try {
@@ -133,18 +125,18 @@ function fingerprintsOfEveryStep(page) {
       }
       await history.jump(head);
     }
-    await history.useTracker(back);
+    await history.useHistory(back);
     await history.idle();
     return out;
   });
 }
 
 async function buildHistory(page) {
-  // The mixed run's first 18 steps, kept views included (a long jump over a kept view and a rename:
+  // The mixed run's first 19 steps, kept views included (a long jump over a kept view and a rename:
   // history-hunt-exact-restore.spec.mjs).
-  const run = await recordRun(page, (await mixedRun(page)).slice(0, 18));
+  const run = await recordRun(page, (await mixedRun(page)).slice(0, 19));
   expect(run.after.filter(entry => entry.refused !== null)).toEqual([]);
-  // A branch from the middle, a second tracker with its own labels, and Main shown again.
+  // A branch from the middle, a second history with its own labels, and Main shown again.
   await page.evaluate(async () => {
     const { getActions } = await import('/assets/js/app/actions/index.js');
     const history = window._cellucidHistories.current();
@@ -156,15 +148,15 @@ async function buildHistory(page) {
     await getActions().dispatch('setting.set', { setting: 'point-size', value: 44 });
     await getActions().dispatch('history.branch.rename', { branch: tree.activeBranch, name: 'Side' });
     const main = tree.id;
-    await history.startTracker({ name: 'Second' });
+    await history.startHistory({ name: 'Second' });
     await getActions().dispatch('category.rename', { field: { source: 'obs', key: 'cell_type' }, category: 'gamma', name: 'G2' });
-    await history.useTracker(main);
+    await history.useHistory(main);
     await history.jump(path.at(-1));
     await history.idle();
   });
 }
 
-test('saved and opened in a fresh profile: every step of every tracker gives its state back exactly', async ({ page, browser }, testInfo) => {
+test('saved and opened in a fresh profile: every step of every history gives its state back exactly', async ({ page, browser }, testInfo) => {
   test.setTimeout(300_000);
   const errors = observeProductErrors(page);
   await open(page);
@@ -179,13 +171,13 @@ test('saved and opened in a fresh profile: every step of every tracker gives its
   try {
     await open(other);
     await load(other, 'hunt-mixed.cellucid-session', bytes);
-    await expect.poll(() => messages(other), { timeout: 60_000 }).toContain(RESTORED);
-    // Loaded beside the fresh page's own tracker, each named apart where its name was taken.
+    await expect.poll(() => messages(other), { timeout: 60_000 }).toContainEqual(expect.stringContaining(RESTORED));
+    // Loaded beside the fresh page's own history, each named apart where its name was taken.
     const loaded = await wholeHistory(other);
-    const own = loaded.trackers.length - where.trackers.length;
+    const own = loaded.histories.length - where.histories.length;
     expect(own).toBe(1);
     const unsuffixed = name => name.replace(/ \(shared\)$/, '');
-    expect({ ...loaded, active: unsuffixed(loaded.active), trackers: loaded.trackers.slice(own).map(tree => ({ ...tree, name: unsuffixed(tree.name) })) }).toEqual(where);
+    expect({ ...loaded, active: unsuffixed(loaded.active), histories: loaded.histories.slice(own).map(tree => ({ ...tree, name: unsuffixed(tree.name) })) }).toEqual(where);
     const got = Object.fromEntries(Object.entries(await fingerprintsOfEveryStep(other)).map(([key, value]) => [key.replace(/ \(shared\)\//, '/'), value]));
     const differs = [];
     for (const [key, domains] of Object.entries(expected)) {
@@ -222,13 +214,13 @@ test('saved and opened in a fresh profile: every step of every tracker gives its
       const whole = await readWholeSession(bytes);
       await edit(whole);
       const edited = await writeWholeSession(whole);
-      await markSaid(page);
+      const since = await notificationsMark(page);
       await load(page, `${label}.cellucid-session`, edited);
-      await expect.poll(async () => (await messages(page)).length).toBeGreaterThan(0);
+      await expect.poll(async () => (await messages(page, since)).length).toBeGreaterThan(0);
       await settled(page);
-      const said = await messages(page);
+      const said = await messages(page, since);
       const named = new RegExp(`^Session restored but for 1 part\\. ${part} could not be restored: .+ It is left as it was shown\\.$`);
-      outcomes.push({ label, restored: said.includes(RESTORED), named: said.some(text => named.test(text)), said });
+      outcomes.push({ label, restored: said.some(text => text.includes(RESTORED)), named: said.some(text => named.test(text)), said });
     }
     expect(outcomes.filter(outcome => outcome.restored || !outcome.named)).toEqual([]);
   });
@@ -237,18 +229,18 @@ test('saved and opened in a fresh profile: every step of every tracker gives its
 /** Change, on a copy, the value one domain shows at the active head, wherever a step holds it. */
 async function editShown(whole, domain, edit) {
   const { hashValue } = await import('../../assets/js/app/history/value-pool.js');
-  const tracker = whole.history.trackers.find(candidate => candidate.id === whole.history.activeTracker);
-  const byId = new Map(tracker.steps.map(step => [step.id, step]));
+  const history = whole.history.histories.find(candidate => candidate.id === whole.history.activeHistory);
+  const byId = new Map(history.steps.map(step => [step.id, step]));
   const hashes = {};
   const path = [];
-  for (let step = byId.get(tracker.headId); step; step = step.parent === null ? undefined : byId.get(step.parent)) path.unshift(step);
+  for (let step = byId.get(history.headId); step; step = step.parent === null ? undefined : byId.get(step.parent)) path.unshift(step);
   for (const step of path) Object.assign(hashes, step.after);
   const before = hashes[domain];
   const value = structuredClone(whole.values.get(before));
   edit(value);
   const after = await hashValue(value);
   whole.values.set(after, value);
-  for (const each of whole.history.trackers) {
+  for (const each of whole.history.histories) {
     for (const step of each.steps) for (const record of [step.before, step.after]) if (record[domain] === before) record[domain] = after;
   }
 }

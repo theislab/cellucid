@@ -2,7 +2,7 @@
  * VariableSelectorComponent - Shared Variable Selection Component
  *
  * Provides a reusable variable selector with a two-step selection flow:
- * 1. First dropdown: Choose the variable type (Categorical obs, Continuous obs, Gene expression)
+ * 1. First dropdown: Choose the variable type (categorical fields, numeric fields, gene expression)
  * 2. Second dropdown: Choose the specific variable based on the selected type
  *
  * Features:
@@ -33,11 +33,15 @@ import {
   createStatusLine
 } from '../../../ui/components/controls.js';
 import { NONE_VALUE } from '../../shared/dom-utils.js';
+import { geneIdentities } from '../../shared/gene-sets.js';
 import {
   createVariableSelector,
   createGeneExpressionSelector
 } from '../components/selectors.js';
 import { joinFailure, sayFailure } from '../../../../utils/errors.js';
+import { isQuietFailure, reportActionFailure } from '../../../actions/control-dispatch.js';
+import { VARIABLE_TYPE_LABELS } from '../../../../words/data-names.js';
+import { readCommonNames } from '../../../../data/library/dataset-common-names.js';
 
 /**
  * Variable type constants
@@ -48,14 +52,10 @@ const VariableType = {
   GENE_EXPRESSION: 'gene_expression'
 };
 
-/**
- * Type labels for display
- */
-const TYPE_LABELS = {
-  categorical: 'Categorical obs',
-  continuous: 'Continuous obs',
-  gene: 'Gene expression'
-};
+/** The type each choice of the first list is of. */
+const TYPES = Object.freeze({
+  categorical: VariableType.CATEGORICAL_OBS, continuous: VariableType.CONTINUOUS_OBS, gene: VariableType.GENE_EXPRESSION
+});
 
 /**
  * VariableSelectorComponent Class
@@ -70,9 +70,10 @@ class VariableSelectorComponent {
    * @param {Function} [options.onVariableChange] - Callback when selection changes (receives type, variable)
    * @param {string[]} [options.allowedTypes] - Which types to show: ['categorical', 'continuous', 'gene']
    * @param {Object} [options.initialSelection] - Initial selection { type, variable }
-   * @param {Object} [options.labels] - Custom labels for each type
    * @param {string} [options.typeLabel] - Custom label for the type selector (default: 'Variable type')
    * @param {string} [options.idPrefix='var-selector'] - Prefix used to generate unique element IDs
+   * @param {((gene: string, signal: AbortSignal) => Promise<unknown>)|null} [options.prefetchGene] - Loads a gene about
+   *   to be chosen (default: one of the gene list; null: none is loaded before it is chosen)
    */
   constructor(options) {
     this.dataLayer = options.dataLayer;
@@ -83,11 +84,14 @@ class VariableSelectorComponent {
     this.allowedTypes = options.allowedTypes || ['categorical', 'continuous', 'gene'];
     this.idPrefix = options.idPrefix || 'var-selector';
     this.typeLabel = options.typeLabel ?? 'Variable type';
-    this.labels = {
-      categorical: options.labels?.categorical ?? 'Categorical obs',
-      continuous: options.labels?.continuous ?? 'Continuous obs',
-      gene: options.labels?.gene ?? 'Gene expression'
-    };
+    // A feature of another modality is made a field of the gene list once it is chosen, not as the pointer passes it.
+    this.prefetchGene = options.prefetchGene === undefined
+      ? async (gene, signal) => (this.dataLayer.getVariableInfo('gene_expression', gene) === null ? null
+        : this.dataLayer.ensureGeneExpressionLoaded(gene, { signal, priority: 'low' }))
+      : options.prefetchGene;
+    /** The gene list shown, while one is. @type {ReturnType<typeof createGeneExpressionSelector>|null} */
+    this._geneList = null;
+    this._destroyed = false;
 
     // State
     this._selectedType = ''; // 'categorical', 'continuous', or 'gene'
@@ -101,10 +105,6 @@ class VariableSelectorComponent {
       this._selectedType = this._getShortType(this._currentSelection.type);
     }
 
-    // DOM references
-    this._typeSelect = null;
-    this._variableSelect = null;
-    this._geneExpressionContainer = null;
     /** @type {(() => void)|null} Waits for the genes of a dataset just shown. */
     this._unsubscribeGenesListed = null;
 
@@ -127,6 +127,7 @@ class VariableSelectorComponent {
    */
   render() {
     this.container.innerHTML = '';
+    this._geneList = null;
 
     try {
       // Step 1: Type selector
@@ -165,7 +166,7 @@ class VariableSelectorComponent {
     for (const shortType of this.allowedTypes) {
       const option = document.createElement('option');
       option.value = shortType;
-      option.textContent = TYPE_LABELS[shortType] || shortType;
+      option.textContent = this._labelOf(shortType);
       if (this._selectedType === shortType) {
         option.selected = true;
       }
@@ -181,7 +182,12 @@ class VariableSelectorComponent {
       control: select,
       className: 'field-select'
     }));
-    this._typeSelect = select;
+  }
+
+  /** What a kind of variable is called: the genes of a dataset that measured proteins too are listed with them. */
+  _labelOf(shortType) {
+    const measured = shortType === 'gene' && this.dataLayer.state?.measuresProteins?.() === true;
+    return measured ? 'Gene or protein' : VARIABLE_TYPE_LABELS[TYPES[shortType]];
   }
 
   /**
@@ -214,13 +220,12 @@ class VariableSelectorComponent {
       // The visible caption is the type dropdown above; the list is named
       // by the type it lists.
       label: '',
-      ariaLabel: this.labels.categorical,
+      ariaLabel: VARIABLE_TYPE_LABELS.categorical_obs,
       id: `${this.idPrefix}-categorical`,
       onChange: (variable) => this._handleVariableChange(VariableType.CATEGORICAL_OBS, variable)
     });
 
     this.container.appendChild(selector);
-    this._variableSelect = selector.querySelector('select');
   }
 
   /**
@@ -239,20 +244,20 @@ class VariableSelectorComponent {
       // The visible caption is the type dropdown above; the list is named
       // by the type it lists.
       label: '',
-      ariaLabel: this.labels.continuous,
+      ariaLabel: VARIABLE_TYPE_LABELS.continuous_obs,
       id: `${this.idPrefix}-continuous`,
       onChange: (variable) => this._handleVariableChange(VariableType.CONTINUOUS_OBS, variable)
     });
 
     this.container.appendChild(selector);
-    this._variableSelect = selector.querySelector('select');
   }
 
   /**
    * Render gene expression selector (no label - type already shown above)
    */
   _renderGeneSelector() {
-    const geneVars = this.dataLayer.getAvailableVariables('gene_expression');
+    const { entries: geneVars, features, read } = this.dataLayer.geneChoices();
+    if (!read) this._readOtherModalities();
 
     if (geneVars.length === 0) {
       const state = this.dataLayer.state;
@@ -281,20 +286,35 @@ class VariableSelectorComponent {
       ? this._currentSelection.variable
       : '';
 
-    const selector = createGeneExpressionSelector({
+    this._geneList = createGeneExpressionSelector({
       genes: geneVars,
+      features,
+      identities: geneIdentities(this.dataLayer.state?.varData),
       selectedValue,
       label: '', // No label needed - type already shown in first dropdown
+      ariaLabel: this._labelOf('gene'),
       id: `${this.idPrefix}-gene`,
       onChange: (variable) => this._handleVariableChange(VariableType.GENE_EXPRESSION, variable),
-      prefetch: (gene, signal) => this.dataLayer.ensureGeneExpressionLoaded(
-        gene,
-        { signal, priority: 'low' }
-      )
+      prefetch: this.prefetchGene,
+      findNames: (names, options) => this.dataLayer.state.findGeneNamesChoice(names, options),
+      readNames: readCommonNames
     });
 
-    this.container.appendChild(selector);
-    this._geneExpressionContainer = selector;
+    this.container.appendChild(this._geneList.root);
+  }
+
+  /**
+   * Read the names of the other modalities' features, which the gene list
+   * holds from then on: a search under way in it goes on.
+   */
+  _readOtherModalities() {
+    this.dataLayer.state.otherFeatures().then(() => {
+      if (this._destroyed || this._selectedType !== 'gene') return;
+      if (this._geneList === null) this.render();
+      else this._geneList.list(this.dataLayer.geneChoices());
+    }, error => {
+      if (!isQuietFailure(error)) reportActionFailure(error, { category: 'analysis' });
+    });
   }
 
   // ===========================================================================
@@ -385,13 +405,11 @@ class VariableSelectorComponent {
    * Destroy and cleanup
    */
   destroy() {
+    this._destroyed = true;
     this._unsubscribeGenesListed?.();
     this._unsubscribeGenesListed = null;
     this._selectedType = '';
     this._currentSelection = { type: '', variable: '' };
-    this._typeSelect = null;
-    this._variableSelect = null;
-    this._geneExpressionContainer = null;
     this.container.innerHTML = '';
   }
 }
@@ -403,4 +421,44 @@ class VariableSelectorComponent {
  */
 export function createVariableSelectorComponent(options) {
   return new VariableSelectorComponent(options);
+}
+
+/**
+ * The control of an option of kind `variable` (`render-options-form.js`
+ * `createVariableControl`): what kind of value it is, then which one.
+ *
+ * @param {Object} of
+ * @param {Object} of.dataLayer
+ * @param {{key: string, label: string, types: ReadonlyArray<string>}} of.entry
+ * @param {{type: string, key: string}|null} of.value
+ * @param {(value: {type: string, key: string}|null) => void} of.onChange
+ * @param {string} of.idPrefix
+ * @param {((gene: string, signal: AbortSignal) => Promise<unknown>)|null} [of.prefetchGene]
+ * @param {string} [of.startType] - The kind it opens on, before a value is chosen (default: none)
+ * @returns {{root: HTMLElement, set: (value: {type: string, key: string}|null) => void, refresh: () => void, destroy: () => void}}
+ */
+export function createVariableControl({ dataLayer, entry, value, onChange, idPrefix, prefetchGene, startType = null }) {
+  const root = document.createElement('div');
+  root.className = 'control-block';
+  const kinds = { categorical_obs: 'categorical', continuous_obs: 'continuous', gene_expression: 'gene' };
+  const selector = createVariableSelectorComponent({
+    dataLayer,
+    container: root,
+    allowedTypes: entry.types.map(type => kinds[type]),
+    idPrefix,
+    typeLabel: entry.label,
+    prefetchGene,
+    onVariableChange: () => {
+      const selected = selector.getSelectedVariable();
+      onChange(selected.type && selected.variable ? { type: selected.type, key: selected.variable } : null);
+    },
+  });
+  /** @param {{type: string, key: string}|null} next */
+  const set = next => {
+    if (next === null && startType === null) selector.clear();
+    else if (next === null) selector.setSelectedVariable(startType, '');
+    else selector.setSelectedVariable(next.type, next.key);
+  };
+  set(value);
+  return { root, set, refresh: () => selector.refresh(), destroy: () => selector.destroy() };
 }

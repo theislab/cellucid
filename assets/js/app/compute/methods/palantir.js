@@ -9,12 +9,11 @@
 
 import { PLAIN_QUOTE, quoteName } from '../../actions/targets/names.js';
 import { categoriesInSentence } from '../../actions/definitions/params.js';
-import { RECALL_BAR } from '../../../numerics/programs/neighbor-search.js';
-import { countNoun, formatCount, formatCountOf, formatPercent } from '../../../utils/format-units.js';
-import { PALANTIR_KERNEL } from '../kernels/palantir.js';
+import { countNoun, formatCount, formatCountOf, formatNames } from '../../../utils/format-units.js';
 import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
-import { cellsCode, firstCode, rootCode, rootWords } from './lines.js';
-import { SEED_OPTION } from './shared.js';
+import { asTextCode, cellsCode, firstCode, rootCode, rootWords } from './lines.js';
+import { GRAPH_REFUSALS, NEIGHBOR_REFUSALS, SEED_OPTION, recallShortWords } from './shared.js';
+import { RECALL_BAR } from '../../../numerics/facts/neighbor-search.js';
 
 /** What it stands for: Palantir's own run. */
 const REFERENCE = Object.freeze({ package: 'palantir', function: 'core.run_palantir' });
@@ -97,16 +96,18 @@ export const PALANTIR = defineMethod({
     // Its lineages are its fates: gene trends along it follow each (`define-method.js`, an output's `lineages`).
     { role: 'pseudotime', structure: 'obs.numbers', final: true, lineages: 'fates' },
     { role: 'entropy', structure: 'obs.numbers', final: true },
-    { role: 'fates', structure: 'obsm.table', final: true },
+    { role: 'fates', structure: 'obsm.table', final: true, groups: 'names' },
     { role: 'waypoints', structure: 'uns.cells', final: true },
   ],
   name: { form: 'set', keys: { ...PALANTIR_KEYS } },
-  kernel: PALANTIR_KERNEL,
+  mostWhy: 'how many waypoints it finds and how often it refines the order',
   refusals: {
+    ...NEIGHBOR_REFUSALS,
+    ...GRAPH_REFUSALS,
     'terminal-is-root': ({ category, field }) => `${quoteName(category)} (${quoteName(field)}) is the root's category, where the process starts: it is no terminal state of it.`,
     'root-unplaced': () => 'The root has no coordinates in Palantir\'s diffusion maps: it has no edge in their graph (its row of them is not a number), or the maps hold no component of its connected part. Choose another root; for the second, make the maps with more components (Components).',
     'root-part-at-one-point': ({ cells }) => `The root's connected part of the diffusion maps (${formatCountOf(cells, 'cell')}) lies at one point of the multiscale space: the maps hold none of its diffusion components. Make Palantir's diffusion maps with more components (Components).`,
-    'no-space': ({ components }) => `Palantir's diffusion maps here (${formatCountOf(components, 'component')}) hold no diffusion component: their multiscale space has no column to order the cells in. Either their graph has no edge (a scope of one cell, or of copies of one cell), or it holds only the stationary component of each of its connected parts; for the second, make them with more components (Components) than the graph has connected parts.`,
+    'no-space': ({ components }) => `Palantir's diffusion maps here (${formatCountOf(components, 'component')}) hold only the stationary one of each of their graph's connected parts, so their multiscale space has no column to order the cells in: make them with more components (Components) than the graph has connected parts.`,
   },
   recorded: {
     metric: 'Distance',
@@ -163,7 +164,7 @@ export const PALANTIR = defineMethod({
     if (summary.no_fate > 0) notes.push(`${formatCountOf(summary.no_fate, 'cell')} reached from the start ${summary.no_fate === 1 ? 'reaches' : 'reach'} no terminal state, and ${summary.no_fate === 1 ? 'has' : 'have'} no fate.`);
     if (!summary.converged && summary.iterations > 0) notes.push(`The pseudotime was refined ${formatCountOf(summary.iterations, 'time')} and had not settled: raise Refinements at most for one that has.`);
     if (summary.recall_mean < RECALL_BAR.mean || (summary.recall_p01 !== null && summary.recall_p01 < RECALL_BAR.firstPercentile)) {
-      notes.push(`The neighbor search found ${formatPercent(summary.recall_mean * 100, 1)} of the true neighbors on average${summary.recall_p01 === null ? '' : ` and ${formatPercent(summary.recall_p01 * 100, 1)} for the hardest hundredth of the cells`}, under what it aims for (${formatPercent(RECALL_BAR.mean * 100)} and ${formatPercent(RECALL_BAR.firstPercentile * 100)}).`);
+      notes.push(`The neighbor search found ${recallShortWords(summary.recall_mean, summary.recall_p01)}.`);
     }
     return notes;
   },
@@ -176,7 +177,10 @@ export const PALANTIR = defineMethod({
     const ends = params.terminal_states === null || params.terminal_states === undefined
       ? '' : ` to ${categoriesInSentence(params.terminal_states.categories, quote)} of ${quote.bare(params.terminal_states.field)}`;
     const found = typeof outcome?.terminal_states === 'number' ? `: ${formatCountOf(outcome.terminal_states, 'terminal state')}` : '';
-    return `Computed Palantir${rootWords(params.root, outcome, quote)}${ends}${cellsWords(params.cells, quote)}${found}`;
+    // Palantir's map of a space is what it orders the cells in: the sentence names the space.
+    const space = outcome?.reads?.diffusion?.of;
+    const over = space === undefined ? '' : ` over the diffusion maps of ${formatNames(space.map(key => quote.bare(key)))}`;
+    return `Computed Palantir${rootWords(params.root, outcome, quote)}${over}${ends}${cellsWords(params.cells, quote)}${found}`;
   },
   code: (params, read = {}) => {
     const { before, data } = cellsCode(params.cells);
@@ -191,7 +195,8 @@ export const PALANTIR = defineMethod({
     const args = [ORDERED, 'early_cell', `num_waypoints=${params.num_waypoints}`, `knn=${params.knn}`, `max_iterations=${params.max_iterations}`, `use_early_cell_as_start=${pythonLiteral(params.use_early_cell_as_start)}`, ...space, `seed=${params.random_state}`];
     if (params.terminal_states !== null && params.terminal_states !== undefined) {
       const { field, categories } = params.terminal_states;
-      lines.push(`terminal_states = palantir.utils.find_terminal_states(${[ORDERED, pythonLiteral(categories), pythonLiteral(field), ...space].join(', ')})`);
+      const ends = asTextCode(params.terminal_states, ORDERED, 'Palantir') ?? { before: [], field: pythonLiteral(field), categories: pythonLiteral(categories) };
+      lines.push(...ends.before, `terminal_states = palantir.utils.find_terminal_states(${[ORDERED, ends.categories, ends.field, ...space].join(', ')})`);
       args.splice(2, 0, 'terminal_states=terminal_states');
     }
     const [pseudotime, entropy, fates, waypoints] = ['pseudotime', 'entropy', 'fates', 'waypoints'].map(role => pythonLiteral(PALANTIR_KEYS[role]));

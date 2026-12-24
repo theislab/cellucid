@@ -12,11 +12,11 @@ test('category codes are proven per array and category count', () => {
   // A smaller inventory is proven afresh, not trusted from the earlier proof.
   assert.throws(
     () => requireCategoryCodesInInventory(codes, 2, i => `bad ${i}`),
-    /bad 1/
+    { code: 'category-code-outside' }
   );
   assert.throws(
     () => requireCategoryCodesInInventory(Uint16Array.from([0, 65_534]), 3, i => `bad ${i}`),
-    /bad 1/
+    { code: 'category-code-outside' }
   );
   assert.doesNotThrow(
     () => requireCategoryCodesInInventory(Uint16Array.from([0, 65_535]), 1, i => `bad ${i}`)
@@ -24,7 +24,8 @@ test('category codes are proven per array and category count', () => {
 });
 
 // Every color is opaque: a hidden category is hidden by the transparency
-// (`computeGlobalVisibility`), never by the colors.
+// (`computeGlobalVisibility`), never by the colors, and gray only while its
+// filter is off, when its cells are drawn.
 function referenceColors(field, n, missingCode) {
   const colors = new Uint8Array(n * 4);
   for (let i = 0; i < n; i++) {
@@ -35,7 +36,7 @@ function referenceColors(field, n, missingCode) {
       rgb = [NEUTRAL_GRAY_UINT8, NEUTRAL_GRAY_UINT8, NEUTRAL_GRAY_UINT8];
       // A missing value's gray is drawn beneath the categorized cells.
       layer = 254;
-    } else if (field._categoryVisible[code] === 0) {
+    } else if (field._categoryVisible[code] === 0 && !field._categoryFilterEnabled) {
       rgb = [128, 128, 128];
     } else {
       rgb = Array.from(field._categoryColors.subarray(code * 3, code * 3 + 3));
@@ -49,8 +50,8 @@ for (const [Codes, missingCode] of [
   [Uint8Array, 0xff],
   [Uint16Array, 0xffff],
   [Uint32Array, 0xffffffff],
-]) for (const aligned of [true, false]) {
-  test(`table-driven category colors match the per-cell rule (${Codes.name}, ${aligned ? 'aligned' : 'unaligned'} buffer)`, () => {
+]) for (const aligned of [true, false]) for (const filtered of [true, false]) {
+  test(`table-driven category colors match the per-cell rule (${Codes.name}, ${aligned ? 'aligned' : 'unaligned'} buffer, filter ${filtered ? 'on' : 'off'})`, () => {
     const n = 1_000;
     const codes = new Codes(n);
     for (let i = 0; i < n; i++) codes[i] = i % 7 === 6 ? missingCode : (i * 7919) % 5;
@@ -62,6 +63,7 @@ for (const [Codes, missingCode] of [
         [0.1, 0.2, 0.3], [0.9, 0.05, 0.5], [0.333, 0.666, 0.999], [0, 0, 0], [1, 1, 1],
       ]),
       _categoryVisible: visibleOf([true, false, true, true, false]),
+      _categoryFilterEnabled: filtered,
     };
     const buffer = new ArrayBuffer(n * 4 + 1);
     const state = {

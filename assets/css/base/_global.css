@@ -77,6 +77,16 @@ body.dock-resizing * {
   user-select: none !important;
 }
 
+/* The plot's landmark: a name for a reader to go to, as tall as the body, so
+   the canvas in it is laid out as in the body itself. It keeps its box:
+   without one (`display: contents`) WebKit does not hold it to the page's
+   `user-select`, a drag of the sidebar's edge selects the canvas, and the
+   next one carries the selection away instead of the edge. Its class is no
+   class of Plotly's ("plot" is the group of a plot's marks). */
+.plot-landmark {
+  height: 100%;
+}
+
 /* Canvas (scene). The agents' side panel takes its width from the plot's
    right (app/agent/dock.js publishes --agent-panel-inline-size; 0 when the
    chat is closed or a bar), so the viewer lays its views out beside it. */

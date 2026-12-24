@@ -18,9 +18,14 @@
  * Each case here takes a field change in one view with a kept view present
  * (kept before or after the change), restores the values from before
  * through the domain owners from either view, focuses every view, and
- * compares the fingerprint (every restored domain and each view's fields as
+ * compares the fingerprint (every restored domain, each view's fields as
  * drawn: categories, originals, centroid labels and positions, colors,
- * visibility) exactly; then restores the changed values and compares again.
+ * visibility, and the colors and cells each view draws) exactly; then restores
+ * the changed values and compares again. Focusing every view after a change
+ * or a restore must change nothing: a view that catches up only when it is
+ * focused was drawn, and recorded, as something that is not so (colored by a
+ * deleted field, which nothing can restore; hiding cells by a filter that no
+ * longer applies).
  */
 
 import assert from 'node:assert/strict';
@@ -40,6 +45,8 @@ import { sceneOf } from './helpers/scene.mjs';
 const POINTS = 9;
 const LAYOUT = 'X_umap_2d';
 const CELL_TYPE = 0;
+const BATCH = 1;
+const INS1 = 0;
 const RED = [1, 0, 0];
 
 function rawPositions() {
@@ -84,7 +91,8 @@ async function createScene() {
   });
   const state = createDataState({ viewer, labelLayer: null });
   state.setDimensionManager(manager);
-  state.initVarData({ fields: [] });
+  state.initVarData({ fields: [{ key: 'Ins1', kind: 'continuous' }] });
+  state.setVarFieldLoader(async () => ({ loaded: true, values: Float32Array.from([0, 1, 2, 3, 4, 5, 6, 7, 8]) }));
   manager.setViewLayout('live', LAYOUT);
   state.initScene(sceneOf(state, manager.getResidentPositions(LAYOUT)), {
     fields: [{
@@ -93,8 +101,15 @@ async function createScene() {
       categories: ['alpha', 'beta', 'gamma'],
       codes: Uint8Array.from([0, 0, 0, 1, 1, 1, 2, 2, 2]),
       loaded: true,
+    }, {
+      key: 'batch',
+      kind: 'category',
+      categories: ['one', 'two'],
+      codes: Uint8Array.from([0, 1, 0, 1, 0, 1, 0, 1, 0]),
+      loaded: true,
     }],
   });
+  await state.ensureVarFieldLoaded(INS1, { silent: true });
   state.setActiveField(CELL_TYPE);
   const options = { state, viewer, refreshUi() {} };
   // In domain order (`app/actions/domains.js`).
@@ -145,13 +160,42 @@ function viewFields(scene) {
   })));
 }
 
-/** The restored domains' values and each view's fields, and their fingerprint. */
+/** The colors and the cells each view draws. */
+function viewDrawn({ state, viewer }) {
+  return viewIdsOf(viewer).map(id => {
+    const { colorsArray, categoryTransparency } = viewOwner(state, id);
+    return { colors: [...colorsArray], shown: [...categoryTransparency] };
+  });
+}
+
+/** The restored domains' values, each view's fields and what it draws, and their fingerprint. */
 async function fingerprint(scene) {
   const values = {};
   for (const [id, owner] of scene.domains) values[id] = await owner.capture();
+  const drawn = viewDrawn(scene);
   const fields = viewFields(scene);
-  return { values, fields, digest: await hashValue({ values, fields }) };
+  return { values, drawn, fields, digest: await hashValue({ values, drawn, fields }) };
 }
+
+/** Focus every view, which changes nothing a view records or draws; the fingerprint then. */
+async function settledFingerprint(scene, label) {
+  const { values, drawn } = await fingerprint(scene);
+  focusEveryView(scene);
+  const settled = await fingerprint(scene);
+  assert.deepEqual(settled.values, values, `${label}: focusing every view records nothing else`);
+  assert.deepEqual(settled.drawn, drawn, `${label}: focusing every view draws nothing else`);
+  return settled;
+}
+
+/** Run `task` in the live view, then focus the view that was. */
+function inLiveView(state, task) {
+  const focused = state.getActiveViewId();
+  state.setActiveView('live');
+  task();
+  state.setActiveView(focused);
+}
+
+const hide = (state, fieldIndex, category) => state.setVisibilityForCategory(state.obsData.fields[fieldIndex], category, false);
 
 async function restore(scene, values) {
   for (const [id, owner] of scene.domains) await owner.restore(values[id]);
@@ -159,6 +203,7 @@ async function restore(scene, values) {
 
 const fieldAt = (state, key) => state.obsData.fields.findIndex(field => field.key === key);
 
+/** Each a change, or a change and what every view is `prepare`d with before it. */
 const CHANGES = {
   'rename a category': ({ state }) => state.renameCategory('obs', CELL_TYPE, 0, 'Alpha cells'),
   'rename two categories': ({ state }) => {
@@ -186,60 +231,93 @@ const CHANGES = {
     state.mergeCategoriesToNewField(newFieldIndex, 0, 1, { editInPlace: true });
     state.setActiveField(fieldAt(state, state.obsData.fields[newFieldIndex].key));
   },
+  'delete the field': ({ state }) => state.deleteField('obs', CELL_TYPE),
+  'delete a field that hides cells, colored by another': {
+    prepare: ({ state }) => { hide(state, CELL_TYPE, 1); state.setActiveField(BATCH); },
+    change: ({ state }) => state.deleteField('obs', CELL_TYPE),
+  },
+  'delete a field that hides cells in the live view': {
+    prepare: ({ state }) => inLiveView(state, () => { hide(state, CELL_TYPE, 1); state.setActiveField(BATCH); }),
+    change: ({ state }) => state.deleteField('obs', CELL_TYPE),
+  },
+  'delete a gene that hides cells, colored by another field': {
+    prepare: ({ state }) => {
+      state.setActiveVarField(INS1);
+      state.applyContinuousFilter(state.varData.fields[INS1], 2, 6);
+      state.setActiveField(BATCH);
+    },
+    change: ({ state }) => state.deleteField('var', INS1),
+  },
+  'merge two categories where the live view hides one and colors another': {
+    prepare: ({ state }) => inLiveView(state, () => {
+      hide(state, CELL_TYPE, 2);
+      state.setColorForCategory(state.obsData.fields[CELL_TYPE], 2, RED);
+    }),
+    change: ({ state }) => state.mergeCategoriesToNewField(CELL_TYPE, 0, 1, { editInPlace: false }),
+  },
+  'group categories, hide cells by the new field, color by another': {
+    prepare: ({ state }) => state.setActiveField(BATCH),
+    change: ({ state }) => {
+      const { newFieldIndex } = state.groupCategoriesToNewField(CELL_TYPE, {
+        groups: [{ label: 'endocrine', members: [0, 1] }], restLabel: null, newKey: 'lineage',
+      });
+      hide(state, newFieldIndex, 0);
+      state.setActiveField(BATCH);
+    },
+  },
 };
 
 function assertSame(actual, expected, label) {
+  assert.deepEqual(actual.drawn, expected.drawn, `${label}: what each view draws`);
   assert.deepEqual(actual.fields, expected.fields, `${label}: each view's fields`);
   assert.deepEqual(actual.values, expected.values, `${label}: domain values`);
   assert.equal(actual.digest, expected.digest, `${label}: fingerprint`);
 }
 
-for (const [name, change] of Object.entries(CHANGES)) {
+for (const [name, entry] of Object.entries(CHANGES)) {
+  const { prepare = () => {}, change } = typeof entry === 'function' ? { change: entry } : entry;
   for (const restoreFrom of ['the kept view', 'the live view']) {
     test(`keep a view, ${name}, restore from ${restoreFrom}: every view as it was, and back`, async () => {
       const scene = await createScene();
       keepView(scene);
-      const before = await fingerprint(scene);
+      prepare(scene);
+      const before = await settledFingerprint(scene, 'before');
       change(scene);
-      focusEveryView(scene);
-      const after = await fingerprint(scene);
+      const after = await settledFingerprint(scene, 'changed');
       assert.notEqual(after.digest, before.digest, 'the change changed something');
 
       scene.state.setActiveView(restoreFrom === 'the live view' ? 'live' : 'snap_1');
       await restore(scene, before.values);
-      focusEveryView(scene);
       scene.state.setActiveView('snap_1');
-      assertSame(await fingerprint(scene), before, 'undone');
+      assertSame(await settledFingerprint(scene, 'undone'), before, 'undone');
 
       await restore(scene, after.values);
-      focusEveryView(scene);
       scene.state.setActiveView('snap_1');
-      assertSame(await fingerprint(scene), after, 'redone');
+      assertSame(await settledFingerprint(scene, 'redone'), after, 'redone');
     });
 
     test(`${name}, keep a view, restore from ${restoreFrom}: every view as if the change was never made, and back`, async () => {
       // The same two views with no change made: what restoring gives back.
       const reference = await createScene();
+      prepare(reference);
       keepView(reference);
       const unchanged = await fingerprint(reference);
 
       const scene = await createScene();
+      prepare(scene);
       change(scene);
       keepView(scene);
-      focusEveryView(scene);
-      const after = await fingerprint(scene);
+      const after = await settledFingerprint(scene, 'changed');
       assert.notEqual(after.digest, unchanged.digest, 'the change changed something');
 
       scene.state.setActiveView(restoreFrom === 'the live view' ? 'live' : 'snap_1');
       await restore(scene, unchanged.values);
-      focusEveryView(scene);
       scene.state.setActiveView('snap_1');
-      assertSame(await fingerprint(scene), unchanged, 'undone');
+      assertSame(await settledFingerprint(scene, 'undone'), unchanged, 'undone');
 
       await restore(scene, after.values);
-      focusEveryView(scene);
       scene.state.setActiveView('snap_1');
-      assertSame(await fingerprint(scene), after, 'redone');
+      assertSame(await settledFingerprint(scene, 'redone'), after, 'redone');
     });
   }
 }
@@ -269,4 +347,41 @@ test('a category rename writes no list or centroid record another view holds', a
   // Positions stay shared with the normalization record that describes them.
   assert.equal(kept.centroidsByLayout.get(LAYOUT)[1], records[1], 'an unchanged record is kept');
   assert.equal(kept.centroidsByLayout.get(LAYOUT)[0].position, records[0].position);
+});
+
+test('a file\'s column edited beside a view that never showed it has one color a category in both', async () => {
+  const scene = await createScene();
+  const { state } = scene;
+  keepView(scene);
+  state.setActiveView('live');
+  // The kept view's copy of `batch` was never colored by; the live view's is, and is edited.
+  state.setActiveField(BATCH);
+  const { newFieldIndex } = state.deleteCategoryToUnassigned(BATCH, 0, { editInPlace: false, unassignedLabel: 'unassigned' });
+  const own = state.obsData.fields[newFieldIndex];
+  const kept = viewOwner(state, 'snap_1').obsData.fields.find(field => field._userDefinedId === own._userDefinedId);
+  assert.deepEqual(kept.categories, ['two', 'unassigned']);
+  assert.deepEqual([...kept._categoryColors], [...own._categoryColors]);
+  assert.deepEqual([...kept._categoryVisible], [1, 1]);
+});
+
+test('a field\'s filter hides cells in a view while the field is not deleted, whatever colors the view', async () => {
+  const scene = await createScene();
+  const { state } = scene;
+  hide(state, CELL_TYPE, 1);
+  state.setActiveVarField(INS1);
+  state.applyContinuousFilter(state.varData.fields[INS1], 1, 7);
+  state.setActiveField(BATCH);
+  keepView(scene);
+  const shown = () => viewDrawn(scene).map(view => view.shown.join(''));
+  const both = '011000110';
+  assert.deepEqual(shown(), [both, both]);
+  for (const [source, index, without] of [['obs', CELL_TYPE, '011111110'], ['var', INS1, '111000111']]) {
+    state.deleteField(source, index);
+    assert.deepEqual(shown(), [without, without], `${source} deleted`);
+    state.restoreField(source, index);
+    assert.deepEqual(shown(), [both, both], `${source} restored`);
+  }
+  // The gene's values are still there for the next change of a filter.
+  hide(state, BATCH, 0);
+  assert.deepEqual(shown(), ['010000010', both].reverse());
 });

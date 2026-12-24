@@ -10,7 +10,8 @@ import {
 } from './helpers/origins.mjs';
 import { sceneQuietness } from './helpers/frame-scheduling.mjs';
 import { waitForPageAtRest, whenActionsShown } from './helpers/dataset-ready.mjs';
-import { expectWelcomeShown } from './helpers/welcome.mjs';
+import { clickOnEdge } from './helpers/split-clicks.mjs';
+import { dismissWelcome } from './helpers/welcome.mjs';
 
 const PREPARED_DATASET_URL =
   `${APP_ORIGIN}/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=reduced-motion-camera-path-ci`;
@@ -82,9 +83,7 @@ async function settle(page) {
  */
 async function preparePath(page) {
   await page.goto(PREPARED_DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await expectWelcomeShown(page);
-  await page.keyboard.press('Escape');
-  await expect(page.locator('#welcome-modal')).toBeHidden();
+  await dismissWelcome(page);
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture'
   );
@@ -96,7 +95,7 @@ async function preparePath(page) {
     element.open = true;
   });
 
-  // The opening is over and the section's opening is a step in the History.
+  // The opening is over and the section is drawn open.
   await settle(page);
   await page.locator('#cinematic-save-btn').click();
   await page.evaluate(() => {
@@ -163,7 +162,8 @@ async function playAndMeasure(page, reducedMotion) {
   // Keep the auto-hiding transport bar interactive.
   await page.mouse.move(VIEWPORT.width - 120, VIEWPORT.height / 2);
   await expect(playButton).toBeEnabled();
-  await playButton.click();
+  // Play takes a click on its bottom edge: its hover lifts its look, never its box.
+  await clickOnEdge(page, playButton, 'bottom');
   // Reduced motion completes synchronously and never enters the playback
   // frame loop. Ordinary playback must remain active here. Assert that
   // semantic state separately from pixels, then wait until the synchronous
@@ -239,7 +239,7 @@ for (const scenario of PREFERENCE_CASES) {
     // below waits for a presented frame, and the scene draws a settle window
     // after each camera change. On
     // hosted macOS Firefox a frame takes seconds, a click and a screenshot several
-    // times that (measured: 38_decisions_testing_and_hosted_runners.md). The
+    // times that (measured: 38_decisions_testing_and_hosted_runners/measurements.md). The
     // budget is the frame-driven WebGL specs' own, as in
     // presented-layout and studio-background.
     test.setTimeout(240_000);

@@ -9,11 +9,10 @@
  */
 
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
-import { formatCountOf } from '../../../utils/format-units.js';
-import { SCRUBLET_KERNEL } from '../kernels/scrublet.js';
-import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
+import { countNoun, formatCount, formatCountOf, formatPercent, formatSignificant } from '../../../utils/format-units.js';
+import { cellsWords, defineMethod, matrixWords, pythonLiteral } from './define-method.js';
 import { matrixCode } from './lines.js';
-import { MATRIX_OPTION, SEED_OPTION } from './shared.js';
+import { ESTIMATED_RECORDED, MATRIX_OPTION, SEED_OPTION, TOTALS_REFUSALS } from './shared.js';
 
 /** scanpy's defaults. */
 const USUAL_RATE = 0.05;
@@ -25,7 +24,8 @@ const samplesAre = count => `${formatCountOf(count, 'sample')} ${count === 1 ? '
 
 export const SCRUBLET = defineMethod({
   id: 'scrublet',
-  family: 'quality',
+  version: 2,
+  family: 'prepare',
   scanpy: 'pp.scrublet',
   title: 'doublets',
   does: 'how likely each cell is two cells read as one (a doublet), by Scrublet, each sample on its own',
@@ -79,12 +79,13 @@ export const SCRUBLET = defineMethod({
   ],
   outputs: [
     { role: 'score', structure: 'obs.numbers', final: true },
-    { role: 'predicted', structure: 'obs.flags', final: true },
+    { role: 'predicted', structure: 'obs.flags', final: true, marksOut: 'predicted' },
     { role: 'record', structure: 'uns.record', final: true },
   ],
   name: { form: 'set', keys: { score: 'doublet_score', predicted: 'predicted_doublet', record: 'scrublet' } },
-  kernel: SCRUBLET_KERNEL,
+  mostWhy: 'how many genes each sample selects',
   refusals: {
+    ...TOTALS_REFUSALS,
     'needs-samples': () => 'Doublets are scored sample by sample: choose the sample field, or One sample when the cells are of one capture.',
     'needs-counts': () => 'Doublets are simulated from counts, and this matrix holds values that are not counts: choose a matrix of counts.',
     rate: ({ rate }) => `The expected doublet rate is a share of the cells below 1, not ${rate}.`,
@@ -99,6 +100,7 @@ export const SCRUBLET = defineMethod({
     min_disp: 'Least dispersion of a gene selected',
     n_bins: 'Bins of the mean',
     profile_total: 'Profiles normalized to',
+    ...ESTIMATED_RECORDED,
   },
   summary: [
     { key: 'cells', label: 'Cells', type: 'integer' },
@@ -110,6 +112,7 @@ export const SCRUBLET = defineMethod({
     { key: 'simulated', label: 'Doublets simulated', type: 'integer' },
     { key: 'predicted', label: 'Cells predicted doublets', type: 'integer' },
     { key: 'predicted_share', label: 'Share of the cells scored predicted', type: 'number' },
+    { key: 'renamed_samples', label: 'Samples keyed otherwise than their category', type: 'integer' },
   ],
   notes: summary => [
     summary.samples_left_out > 0
@@ -119,6 +122,9 @@ export const SCRUBLET = defineMethod({
       ? `${formatCountOf(summary.no_threshold, 'sample')} found no threshold between the two modes of its simulated doublets' scores: its cells have no call. Set a threshold to call them.`
       : null,
     summary.unscored > 0 ? `${formatCountOf(summary.unscored, 'cell')} ${summary.unscored === 1 ? 'has' : 'have'} no score: in no sample, with values in fewer than 3 genes, or of a sample left out.` : null,
+    summary.renamed_samples > 0
+      ? `${formatCount(summary.renamed_samples)} ${countNoun(summary.renamed_samples, 'sample is', 'samples are')} in uns scrublet otherwise than ${summary.renamed_samples === 1 ? 'its category is' : 'their categories are'} called, as a store can name a key: / \\ : * ? " < > | become _ (NK/T is NK_T). scanpy's plot of the scores looks for the category and does not find it: rename the category, and the record follows.`
+      : null,
   ].filter(sentence => sentence !== null),
   diagnostics: [
     { id: 'score-distribution', title: 'Doublet scores by sample', plot: 'histogram', reads: { elements: ['score', 'predicted', 'record'], inputs: ['samples'] } },
@@ -128,7 +134,9 @@ export const SCRUBLET = defineMethod({
     const by = params.batch_key === false || params.batch_key === null || params.batch_key === undefined ? ' as one sample' : ` by ${quote.bare(params.batch_key)}`;
     const made = typeof outcome?.predicted === 'number' && typeof outcome?.scored === 'number'
       ? `: ${formatCountOf(outcome.predicted, 'cell')} of ${formatCountOf(outcome.scored, 'cell')} predicted` : '';
-    return `Scored doublets${by}${cellsWords(params.cells, quote)}${made}`;
+    const threshold = typeof params.threshold === 'number' ? `, threshold ${formatSignificant(params.threshold)}` : '';
+    const rate = ` (expected rate ${formatPercent(100 * (params.expected_doublet_rate ?? USUAL_RATE), { figures: 3 })}${threshold})`;
+    return `Scored doublets${by}${rate}${matrixWords(params.matrix, quote)}${cellsWords(params.cells, quote)}${made}`;
   },
   // scanpy's call with the options the recipe holds (its neighbors as scanpy finds them by default: `differsFromReference`).
   code: (params, read = {}) => {

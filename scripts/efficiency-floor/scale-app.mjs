@@ -599,7 +599,7 @@ async function figure(format) {
   await page.getByLabel('Download format').selectOption(format);
   // An SVG asks how its points are drawn: raster points under vector text
   // (`hybrid`, the choice for millions of cells); nothing is exported until one is chosen.
-  if (format === 'svg') await page.getByLabel('SVG point strategy').selectOption('hybrid');
+  if (format === 'svg') await page.getByLabel('Vector point strategy').selectOption('hybrid');
   const download = page.waitForEvent('download', { timeout: 1_800_000 });
   const blocked = page.locator('.figure-export-modal[aria-label="Export blocked"]').waitFor({ state: 'visible', timeout: 1_800_000 })
     .then(async () => { throw new Error(`figure export blocked: ${(await page.locator('.figure-export-modal').innerText()).replace(/\s+/g, ' ').slice(0, 400)}`); });

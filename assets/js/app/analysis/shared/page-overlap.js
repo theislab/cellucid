@@ -14,6 +14,7 @@
  */
 
 import { formatCountOf } from '../../../utils/format-units.js';
+import { cellsOfPage } from '../stats/sample-means.js';
 
 /**
  * How many cells two cell lists (ascending, each cell once) share: one merge
@@ -77,12 +78,12 @@ function isAscending(list) {
  * in one sentence; null when they share none or a page's cells are not
  * known.
  *
- * @param {Array<{cellIndices?: ArrayLike<number>|null}>} pages
+ * @param {Array<{cellIndices?: ArrayLike<number>|null, samples?: import('../stats/sample-means.js').PageSamples}>} pages
  * @returns {string|null}
  */
 export function sharedCellsReason(pages) {
   if (!Array.isArray(pages) || pages.length < 2) return null;
-  const lists = pages.map(page => page?.cellIndices ?? null);
+  const lists = pages.map(page => cellsOfPage(page) ?? null);
   if (lists.some(list => list === null || typeof list !== 'object')) return null;
   const shared = cellsInSeveral(lists);
   if (shared === 0) return null;

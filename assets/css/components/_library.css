@@ -21,10 +21,12 @@
   font-weight: var(--font-weight-medium);
 }
 
-/* A dataset's item: its name over where it comes from and when, so the
-   name takes the menu's whole width; a name longer still is cut, its whole
-   text the item's title. */
-.my-datasets-menu .open-menu-item {
+/* An item of two lines: a dataset's name over where it comes from and when, a
+   new field's over what it holds. The name takes the menu's whole width; a
+   dataset's longer still is cut, and shows whole where it is pointed at
+   (full-text-reveal.js). */
+.my-datasets-menu .open-menu-item,
+.new-field-menu .open-menu-item {
   flex-direction: column;
   align-items: stretch;
   gap: 0;
@@ -37,6 +39,19 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   text-align: left;
+}
+
+.new-field-menu .open-menu-item-hint {
+  text-align: left;
+}
+
+/* What cannot be made now is dimmed; why it cannot is read as well as the rest. */
+.new-field-menu .open-menu-item[aria-disabled="true"]:not([aria-current="true"]) {
+  opacity: 1;
+}
+
+.new-field-menu .open-menu-item[aria-disabled="true"] > .open-menu-item-label {
+  opacity: var(--control-disabled-opacity);
 }
 
 /* ------------------------------------------------------------------------
@@ -207,7 +222,7 @@
 .library-row-actions {
   display: flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: var(--control-icon-gap);
 }
 
 .library-row-details,
@@ -224,6 +239,21 @@
 .library-row-details {
   padding-top: var(--space-1);
   border-top: var(--border-width-1) solid var(--color-border-light);
+}
+
+/* Another place the dataset opens from: where, and Open from there. */
+.library-row-place {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding-top: var(--space-1);
+  font-size: var(--type-hint);
+}
+
+.library-row-place > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* Forget is asked in the row: what goes, what stays, then the answers. */

@@ -179,6 +179,17 @@ test('the hover card in one pane: off it shows nothing; on it names the category
     // categorical field shown before, and no category count.
     await expect(card).not.toContainText('cell_type');
     await expect(card.locator('.cell-info-count')).toBeHidden();
+    // The scale's two ends stay two numbers when they are the card's widest line.
+    const between = await card.locator('.cell-info-scale-ends').evaluate(ends => {
+      const [low, high] = ends.children;
+      const kept = [low.textContent, high.textContent];
+      low.textContent = '-7.48e-7'.repeat(3);
+      high.textContent = '2.07e6'.repeat(3);
+      const gap = high.getBoundingClientRect().left - low.getBoundingClientRect().right;
+      [low.textContent, high.textContent] = kept;
+      return gap;
+    });
+    expect(between).toBeGreaterThanOrEqual(4);
 
     // Show recent fields, when asked for, lists the loaded categorical field too.
     await page.locator('#cell-info-categories-toggle').check();
@@ -369,7 +380,7 @@ async function hoverAndRest(page, cell) {
 }
 
 // One opening: each step finds its cell again, since drags and held keys move the camera.
-test('the card comes back after a press the selection tool handled, a drag ending off the plot, a held shortcut, a focus change and a lost release', async ({ page }) => {
+test('the card comes back after a press the selection tool handled, a drag ending off the plot, a held shortcut, a focus change, a lost release and a captured pointer', async ({ page }) => {
   await openDataset(page);
 
   await test.step('the card comes back after a selection tool has handled a press', async () => {
@@ -448,6 +459,29 @@ test('the card comes back after a press the selection tool handled, a drag endin
     }, { x: cell.x + 8, y: cell.y + 5 });
     await expect.poll(inMotion).toBe(false);
     await page.mouse.up();
+    await rest();
+
+    // The pointer captured (free-fly's Capture pointer) and let go. The browser's answer is given here: headless
+    // browsers differ in whether they grant the capture.
+    const captured = on => page.evaluate(isOn => {
+      Object.defineProperty(document, 'pointerLockElement', { configurable: true, get: () => (isOn ? document.getElementById('glcanvas') : null) });
+      document.dispatchEvent(new Event('pointerlockchange'));
+    }, on);
+    const card = page.locator('#cell-info-card');
+    await expect(card).toBeVisible();
+    await captured(true);
+    await expect(card).toBeHidden();
+    // Its moves carry the place it was captured at; the plot is under no pointer.
+    await page.mouse.move(cell.x + 40, cell.y + 40);
+    await page.mouse.move(cell.x, cell.y);
+    await outlastCardTimer(page, REST_MS);
+    await expect(card).toBeHidden();
+    // Let go, and the plot drawn anew: no card until the pointer is on the plot again.
+    await captured(false);
+    await page.locator('#continuous-field').selectOption({ label: 'score' });
+    await outlastCardTimer(page, REST_MS);
+    await expect(card).toBeHidden();
+    await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
     await rest();
   });
 });

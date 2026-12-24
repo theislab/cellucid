@@ -10,6 +10,9 @@
  * - the control keeps the open subsample's exact count until the share is
  *   edited: the percentage it shows is rounded for display
  *   (`subsample-control.js`);
+ * - the control offers what the cells can be stratified by before any is
+ *   open, the file's own columns, by their names in the file;
+ * - a column of true and false is stratified by as one of text is;
  * - auto-fit counts every modality's expression index by the share of the
  *   cells it measures, a matrix presented twice once (`autoFitCount`).
  */
@@ -19,7 +22,7 @@ import test from 'node:test';
 import { prepareUrlForDatasetSelection } from '../assets/js/app/url-state.js';
 import { resolveCellSubset, autoFitCount } from '../assets/js/data/anndata/subsample-plan.js';
 import { columnIndexResidentBytes } from '../assets/js/data/anndata/matrix-access.js';
-import { annData, dataFrame, dense, mapping, strings, openStore } from './helpers/anndata-store.mjs';
+import { annData, array, dataFrame, dense, mapping, nullable, strings, openStore } from './helpers/anndata-store.mjs';
 
 function installBrowser(href) {
   const previous = globalThis.window;
@@ -153,6 +156,10 @@ function element(extra = {}) {
     appendChild(node) { this.children.push(node); },
     addEventListener(type, handler) { listeners.set(type, handler); },
     fire(type) { listeners.get(type)?.(); },
+    // What is said on a refused box, and how often it was shown.
+    said: '', shown: 0, validity: { valid: true, badInput: false },
+    setCustomValidity(message) { this.said = message; },
+    reportValidity() { this.shown += 1; },
     ...extra,
   };
 }
@@ -176,7 +183,7 @@ test('the control keeps the open subsample\'s exact count until the share is edi
     };
     const dom = Object.fromEntries(['root', 'slider', 'percent', 'count', 'settings', 'method', 'seed', 'fieldRow',
       'field', 'balanced', 'embeddingRow', 'embedding', 'actions', 'apply', 'notice', 'details', 'detailsList', 'openAll', 'copyLink', 'useBlocks'].map(key => [key, element()]));
-    const state = { pointCount: k, obsData: { fields: [] }, cellIdentity: { digest: '0123456789abcdef', n: k, kept: subset.kept, toOriginal: positions => positions }, getMappingCandidates: () => null };
+    const state = { pointCount: k, obsData: { fields: [] }, cellIdentity: { digest: '0123456789abcdef', n: k, kept: subset.kept, toOriginal: positions => positions }, followersBehind: () => new Map(), getMappingCandidates: () => null };
     let reopened = 0;
     let asked = null;
     const control = initSubsampleControl({ dom, state, getCellSubset: () => subset, reopen: async cellSubset => { reopened++; asked = cellSubset; return { shown: false, inPlace: false }; } });
@@ -231,13 +238,14 @@ test('the control is the person\'s again once the new cells are open, while what
       'field', 'balanced', 'embeddingRow', 'embedding', 'actions', 'apply', 'notice', 'details', 'detailsList', 'openAll', 'copyLink', 'useBlocks'].map(key => [key, element()]));
     const identity = { digest: '0123456789abcdef', n, kept: null, toOriginal: positions => positions, fromOriginal: positions => ({ positions }) };
     const state = {
-      pointCount: n, obsData: { fields: [] }, varData: { fields: [] }, cellIdentity: identity, getMappingCandidates: () => null,
+      pointCount: n, obsData: { fields: [] }, varData: { fields: [] }, cellIdentity: identity, followersBehind: () => new Map(), getMappingCandidates: () => null,
       getHighlightPages: () => [], getActivePageId: () => null, ensureHighlightPage: () => {}, cellVisibilityMask: null,
+      getUserDefinedFieldsRegistry: () => ({ getAllFields: () => [] }), takeInNewlyOpenCells: () => ({ fields: 0, groups: 0 }),
     };
     const restores = [];
     const viewCarry = {
       capture: () => ({}),
-      restore: () => new Promise(resolve => restores.push(resolve)),
+      giveBack: () => ({ first: async () => {}, rest: () => new Promise(resolve => restores.push(resolve)) }),
     };
     const notes = [];
     const asked = [];
@@ -296,7 +304,7 @@ test('auto-fit never fits a dataset to fewer than two cells, and the plan refuse
     [{ mode: 'subsample', method: 'uniform', percent: '0.01', seed: 0 }, '0.01% of 1,000 cells (1 cell)'],
   ]) {
     await assert.rejects(resolveCellSubset(root, request, {}),
-      new RegExp(`^RangeError: A subsample of ${asked.replace(/[.()]/g, '\\$&')} cannot open: one cell has no coordinate variation to draw, so at least 2 cells open\\.$`));
+      { code: 'subsample-share-too-small', message: `A subsample of ${asked} cannot open: ${FEWEST_OPEN_CELLS_REASON}, so at least 2 cells open.` });
   }
   assert.equal((await resolveCellSubset(root, { mode: 'subsample', method: 'uniform', percent: '0.2', seed: 0 }, {})).kept.length, 2);
   const fit = autoFitCount(root, 1000, { valuesOnDemand: true, decodedChunkBytes: 1e9, allowanceBytes: 1, columnIndexBytes: 1e12 });
@@ -311,12 +319,12 @@ test('the control does not offer a share of fewer than two cells, and says why',
   try {
     const { initSubsampleControl, describeShare } = await import('../assets/js/app/ui/modules/subsample-control.js');
     assert.equal(describeShare(0.1, 1000), '1 of 1,000 cells: one cell has no coordinate variation to draw, so at least 2 cells open.');
-    assert.equal(describeShare(0, 1000), '0 of 1,000 cells: one cell has no coordinate variation to draw, so at least 2 cells open.');
+    assert.equal(describeShare(0, 1000), '0 of 1,000 cells: at least 2 cells open.');
     assert.equal(describeShare(0.2, 1000), '2 of 1,000 cells');
     const subset = { nObs: 1000, kept: null, spec: null, prioritySeed: 0, autoFit: null, reproduced: null };
     const dom = Object.fromEntries(['root', 'slider', 'percent', 'count', 'settings', 'method', 'seed', 'fieldRow',
       'field', 'balanced', 'embeddingRow', 'embedding', 'actions', 'apply', 'notice', 'details', 'detailsList', 'openAll', 'copyLink', 'useBlocks'].map(key => [key, element()]));
-    const state = { pointCount: 1000, obsData: { fields: [] }, cellIdentity: { digest: '0123456789abcdef', n: 1000, kept: null }, getMappingCandidates: () => null };
+    const state = { pointCount: 1000, obsData: { fields: [] }, cellIdentity: { digest: '0123456789abcdef', n: 1000, kept: null }, followersBehind: () => new Map(), getMappingCandidates: () => null };
     let reopened = 0;
     const control = initSubsampleControl({ dom, state, getCellSubset: () => subset, reopen: async () => { reopened++; return { shown: false, inPlace: false }; } });
     for (const [percent, disabled] of [['0.1', true], ['0.04', true], ['0', true], ['0.2', false]]) {
@@ -325,6 +333,20 @@ test('the control does not offer a share of fewer than two cells, and says why',
       assert.equal(dom.apply.disabled, disabled, `${percent} %`);
       assert.equal(dom.count.textContent, describeShare(Number(percent), 1000));
     }
+    // Apply opens nothing while a box holds what it cannot take: the box says why, and the last share is not taken for it.
+    for (const typed of ['1O', '120', '1.5.2']) {
+      dom.percent.value = typed;
+      dom.apply.fire('click');
+      assert.deepEqual([dom.percent.said, dom.percent.shown], ['The share must be a number from 0 to 100.', 1], typed);
+      dom.percent.fire('input');
+      dom.percent.shown = 0;
+    }
+    dom.percent.value = '50';
+    dom.percent.fire('input');
+    dom.seed.max = '4294967295';
+    dom.seed.validity = { valid: false, badInput: true };
+    dom.apply.fire('click');
+    assert.deepEqual([dom.seed.said, dom.seed.shown], ['The seed must be a whole number from 0 to 4,294,967,295.', 1]);
     assert.equal(reopened, 0);
     control.destroy();
   } finally {
@@ -406,7 +428,7 @@ test('the control says one short line, and every fact behind it is a row of its 
     const dom = Object.fromEntries(['root', 'slider', 'percent', 'count', 'settings', 'method', 'seed', 'fieldRow',
       'field', 'balanced', 'embeddingRow', 'embedding', 'actions', 'apply', 'notice', 'details', 'detailsList', 'openAll', 'copyLink', 'useBlocks'].map(key => [key, element()]));
     dom.details.querySelector = () => header;
-    const state = { pointCount: k, obsData: { fields: [] }, cellIdentity: { digest: '7afd1496cb085c35', n: k, kept: fitted.kept }, getMappingCandidates: () => null };
+    const state = { pointCount: k, obsData: { fields: [] }, cellIdentity: { digest: '7afd1496cb085c35', n: k, kept: fitted.kept }, followersBehind: () => new Map(), getMappingCandidates: () => null };
     let asked = 0;
     const control = initSubsampleControl({
       dom, state, getCellSubset: () => fitted, reopen: async () => ({ shown: false, inPlace: false }),
@@ -433,16 +455,106 @@ test('the control says one short line, and every fact behind it is a row of its 
   }
 });
 
-test('a share is read as typed in any locale: a decimal point or comma, never a thousands separator', async () => {
+test('a subsample is stratified and judged by a column of the file, by the name the page shows it by', async () => {
+  const browser = installBrowser('https://www.cellucid.com/');
+  const previousOption = globalThis.Option;
+  globalThis.Option = class { constructor(text, value, _default, selected) { Object.assign(this, { text, value, selected }); } };
+  try {
+    const { initSubsampleControl } = await import('../assets/js/app/ui/modules/subsample-control.js');
+    const k = 100;
+    let subset = { nObs: 1000, kept: new Uint32Array(k), spec: { method: 'stratified', nObs: 1000, k, seed: 0, field: 'leiden', allocation: 'proportional', specVersion: 1 }, prioritySeed: null, prefix: null, autoFit: null, reproduced: null, note: null, matrixChunkShare: null };
+    // The names of two columns exchanged, a third deleted; a label of the person's.
+    const fields = [
+      { key: 'leiden', _originalKey: 'cell_type', kind: 'category', categories: ['T'] },
+      { key: 'cell_type', _originalKey: 'leiden', kind: 'category', categories: ['Monocytes', '1'], _originalCategories: ['0', '1'] },
+      { key: 'batch', kind: 'category', categories: ['x'], _isDeleted: true },
+      { key: 'mine', kind: 'category', categories: ['a'], _isUserDefined: true, _userDefinedId: 'user_1' },
+      { key: 'score', kind: 'continuous' },
+      // What the reader does not have among the columns of the cells: one computed here, one of a table.
+      { key: 'leiden_2', kind: 'category', categories: ['0'] },
+      { key: 'table[lineage]', kind: 'category', categories: ['l'], obsm: { key: 'table' } },
+    ];
+    const listeners = new Map();
+    const state = {
+      pointCount: k, obsData: { fields }, cellIdentity: { digest: '7afd1496cb085c35', n: k, kept: subset.kept, toOriginal: cells => cells }, cellVisibilityMask: null,
+      getFields: () => fields, getVarFields: () => [], followersBehind: () => new Map(), getMappingCandidates: () => null, isComputedField: field => field.key === 'leiden_2',
+      on: (event, listener) => { listeners.set(event, listener); }, off: () => {},
+    };
+    const dom = Object.fromEntries(['root', 'slider', 'percent', 'count', 'settings', 'method', 'seed', 'fieldRow',
+      'field', 'balanced', 'embeddingRow', 'embedding', 'actions', 'apply', 'notice', 'details', 'detailsList', 'openAll', 'copyLink', 'useBlocks'].map(key => [key, element()]));
+    const stratified = { value: 'stratified' };
+    dom.method.options.push(stratified);
+    const judged = [];
+    const asked = [];
+    const control = initSubsampleControl({
+      dom, state, getCellSubset: () => subset,
+      reopen: async request => { asked.push(request); return { shown: false, inPlace: false, failure: 'Not in this test.' }; },
+      representation: async key => { judged.push(key); return { field: key, largestDeviation: 0.03, category: '0' }; },
+    });
+    const { getActions } = await import('../assets/js/app/actions/index.js');
+    await new Promise(resolve => { setTimeout(resolve, 0); });
+
+    const offered = () => dom.field.children.map(option => [option.text, option.value, option.selected === true]);
+    assert.deepEqual(offered(), [['leiden', 'cell_type', false], ['cell_type', 'leiden', true]], 'none deleted, made here or computed, nor one of a table');
+    assert.deepEqual(judged, ['leiden']);
+    const said = () => dom.detailsList.children.map(node => node.textContent).join(' | ');
+    assert.match(said(), /stratified by cell_type/);
+    assert.match(said(), /cell_type: within 3\.0 percentage points \(Monocytes\)/);
+
+    // By the name shown, the reader is asked for the dataset's own.
+    const open = async field => {
+      asked.length = 0;
+      const { ok, error } = await getActions().dispatch('cells.open', { mode: 'subsample', count: 50, method: 'stratified', field }).then(() => ({ ok: true }), failure => ({ ok: false, error: failure }));
+      return ok ? null : [error.code, error.missing ?? null, asked[0]?.field ?? null];
+    };
+    assert.deepEqual(await open('cell_type'), ['cells-not-reopened', null, 'leiden']);
+    assert.deepEqual(await open('leiden'), ['cells-not-reopened', null, 'cell_type']);
+    for (const field of ['leiden_2', 'mine', 'table[lineage]', 'score', 'no such']) assert.deepEqual(await open(field), ['subsample-stratified-column', null, null], field);
+
+    // Renamed while the menu is open: it follows, and what was chosen in it stays.
+    dom.field.value = 'cell_type';
+    dom.field.fire('change');
+    fields[0].key = 'Cell type';
+    fields[2]._isDeleted = false;
+    listeners.get('field:changed')({});
+    assert.deepEqual(offered(), [['Cell type', 'cell_type', true], ['cell_type', 'leiden', false], ['batch', 'batch', false]]);
+
+    // Judged, with no stratifying column, by the one shown.
+    subset = { ...subset, spec: { method: 'uniform', nObs: 1000, k, seed: 0, specVersion: 1 } };
+    Object.assign(state, { activeFieldSource: 'obs', activeFieldIndex: 0 });
+    judged.length = 0;
+    control.refresh();
+    assert.deepEqual(judged, ['cell_type']);
+    await new Promise(resolve => { setTimeout(resolve, 0); });
+    // With no such column left, the method says why it is off.
+    fields.splice(0, 3);
+    listeners.get('field:changed')({});
+    assert.deepEqual([stratified.disabled, stratified.title.length > 0], [true, true]);
+    control.destroy();
+  } finally {
+    globalThis.Option = previousOption;
+    browser.restore();
+  }
+});
+
+test('a number is read as typed in any locale: a decimal point or comma, and thousands where what the box holds tells them from a decimal', async () => {
   const { parseDecimalText } = await import('../assets/js/utils/format-units.js');
   assert.equal(parseDecimalText('12.5'), 12.5);
   assert.equal(parseDecimalText('12,5'), 12.5, 'a German or Turkish decimal comma');
-  assert.equal(parseDecimalText('9,969'), 9.969, 'never nine thousand');
+  assert.equal(parseDecimalText('9,969', { reaches: 100 }), 9.969, 'a share is never nine thousand');
+  assert.equal(parseDecimalText('9,969', { reaches: 11_520 }), 9969, 'a count is never nine');
+  assert.ok(Number.isNaN(parseDecimalText('9,969')), 'either, where nothing bounds it: not read');
+  for (const reaches of [100, 1e7, undefined]) {
+    assert.equal(parseDecimalText('1,234,567', { reaches }), 1_234_567, 'two groups are thousands');
+    assert.equal(parseDecimalText('1,000.5', { reaches }), 1000.5, 'so is a group before a point');
+    assert.equal(parseDecimalText('0,125', { reaches }), 0.125, 'no thousands start with a zero');
+    assert.equal(parseDecimalText('1,25', { reaches }), 1.25);
+  }
   assert.equal(parseDecimalText(' 40% '), 40);
   assert.equal(parseDecimalText('12,'), 12, 'half typed');
   assert.equal(parseDecimalText(',5'), 0.5);
   assert.equal(parseDecimalText('2e-7'), 2e-7, 'as the box writes a tiny share');
-  for (const text of ['', ' ', '1,000.5', '1.000,5', '1.2.3', '12,5,1', 'ten', '%', '.']) {
+  for (const text of ['', ' ', '1.000,5', '1.2.3', '12,5,1', 'ten', '%', '.']) {
     assert.ok(Number.isNaN(parseDecimalText(text)), text);
   }
 });
@@ -475,7 +587,7 @@ test('a subsample a few cells short of every cell is never "All", and Apply open
     };
     const dom = Object.fromEntries(['root', 'slider', 'percent', 'count', 'settings', 'method', 'seed', 'fieldRow',
       'field', 'balanced', 'embeddingRow', 'embedding', 'actions', 'apply', 'notice', 'details', 'detailsList', 'openAll', 'copyLink', 'useBlocks'].map(key => [key, element()]));
-    const state = { pointCount: k, obsData: { fields: [] }, cellIdentity: { digest: '0123456789abcdef', n: k, kept: subset.kept, toOriginal: positions => positions }, getMappingCandidates: () => null };
+    const state = { pointCount: k, obsData: { fields: [] }, cellIdentity: { digest: '0123456789abcdef', n: k, kept: subset.kept, toOriginal: positions => positions }, followersBehind: () => new Map(), getMappingCandidates: () => null };
     let asked = null;
     const control = initSubsampleControl({ dom, state, getCellSubset: () => subset, reopen: async cellSubset => { asked = cellSubset; return { shown: false, inPlace: false }; } });
     assert.equal(dom.percent.value, '99.999');
@@ -495,4 +607,22 @@ test('a subsample a few cells short of every cell is never "All", and Apply open
     globalThis.Option = previousOption;
     browser.restore();
   }
+});
+
+test('a column of true and false is stratified by as the column of text of the same values is', async () => {
+  const n = 600;
+  const values = Array.from({ length: n }, (_, cell) => cell % 7 === 0);
+  const missing = Array.from({ length: n }, (_, cell) => cell % 11 === 0);
+  const text = isMissing => values.map((value, cell) => (isMissing[cell] ? null : String(value)));
+  const kept = async column => {
+    const tree = annData({ obs: dataFrame({ _index: strings(values.map((_, cell) => `c${cell}`)), flag: column }), var: dataFrame({ _index: strings(['g0']) }) });
+    const request = { mode: 'subsample', method: 'stratified', field: 'flag', allocation: 'balanced', k: 80, seed: 3, strict: true };
+    return (await resolveCellSubset((await openStore(tree)).root, request, {})).kept;
+  };
+  const chosen = await kept(array(values, { dtype: '|b1' }));
+  assert.equal([...chosen].filter(cell => values[cell]).length, 40);
+  assert.deepEqual(chosen, await kept(strings(text([]))));
+  const nullableChosen = await kept(nullable('nullable-boolean', values, missing));
+  assert.deepEqual(nullableChosen, await kept(nullable('nullable-string-array', text(missing).map(value => value ?? ''), missing)));
+  await assert.rejects(kept(array(Float32Array.from(values), { dtype: '<f4' })), { code: 'subsample-field-not-categorical' });
 });

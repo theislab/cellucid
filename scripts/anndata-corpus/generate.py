@@ -12,14 +12,14 @@ of every file and writes the index (postprocess.py).
     python scripts/anndata-corpus/generate.py --verify    # write, then run verify_with_python.py
 
 The venvs live in $ANNDATA_CORPUS_VENVS (default: ./.anndata-corpus-venvs next to
-the repository). Interpreters are looked up as python3.X on PATH, then in
-~/.pyenv/versions; override with ANNDATA_CORPUS_PYTHON_3_10=/path/to/python etc.
+the repository). Interpreters are looked up as python3.X on PATH; a version that
+is not there is made once with micromamba from conda-forge, as python-3.X beside
+the venvs. ANNDATA_CORPUS_PYTHON_3_10=/path/to/python (and so on) chooses one.
 """
 
 from __future__ import annotations
 
 import argparse
-import glob
 import os
 import shutil
 import subprocess
@@ -30,8 +30,8 @@ REPOSITORY_ROOT = HERE.parents[1]
 FIXTURES = REPOSITORY_ROOT / "tests" / "fixtures" / "anndata"
 DEFAULT_VENVS = REPOSITORY_ROOT.parent / ".anndata-corpus-venvs"
 
-# key, python, pins. Every pin installs from wheels on macOS arm64 except asciitree,
-# a pure-Python sdist that zarr 2 depends on.
+# key, python, pins. Every pin installs from a wheel on linux-64 and macOS arm64 except
+# asciitree, a pure-Python sdist that zarr 2 depends on.
 WRITERS = [
     ("0.12", "3.12", ["anndata==0.12.19", "numpy==2.5.1", "pandas==2.3.3", "h5py==3.16.0", "zarr==3.3.0",
                       "numcodecs==0.16.5", "scipy==1.18.0", "awkward==2.14.0"]),
@@ -65,16 +65,22 @@ def venv_python(key: str) -> Path:
 
 
 def find_python(version: str) -> str:
-    override = os.environ.get("ANNDATA_CORPUS_PYTHON_" + version.replace(".", "_"))
+    variable = "ANNDATA_CORPUS_PYTHON_" + version.replace(".", "_")
+    override = os.environ.get(variable)
     if override:
         return override
     found = shutil.which("python" + version)
     if found:
         return found
-    candidates = sorted(glob.glob(os.path.expanduser("~/.pyenv/versions/%s.*/bin/python" % version)))
-    if candidates:
-        return candidates[-1]
-    raise SystemExit("No Python %s found; set ANNDATA_CORPUS_PYTHON_%s." % (version, version.replace(".", "_")))
+    prefix = venv_root() / ("python-" + version)
+    python = prefix / "bin" / ("python" + version)
+    if not python.exists():
+        micromamba = shutil.which("micromamba")
+        if micromamba is None:
+            raise SystemExit("No Python %s on PATH and no micromamba to make one; set %s." % (version, variable))
+        subprocess.run([micromamba, "create", "--yes", "--quiet", "--prefix", str(prefix), "--override-channels",
+                        "--channel", "conda-forge", "python=" + version], check=True)
+    return str(python)
 
 
 def setup(keys) -> None:
@@ -82,14 +88,19 @@ def setup(keys) -> None:
         if keys and key not in keys:
             continue
         target = venv_root() / ("ad-" + key)
-        if target.exists():
+        # What the venv was made of, written once pip has ended: a venv without it was left half made, and one of
+        # other pins is another writer's.
+        made = target / "made-of.txt"
+        wanted = "\n".join(["python==" + python] + pins) + "\n"
+        if made.exists() and made.read_text(encoding="utf-8") == wanted:
             print("exists  ", target)
             continue
-        subprocess.run([find_python(python), "-m", "venv", str(target)], check=True)
+        subprocess.run([find_python(python), "-m", "venv", "--clear", str(target)], check=True)
         pip = [str(target / "bin" / "python"), "-m", "pip", "install", "-q", "--disable-pip-version-check"]
         if any(p.startswith("zarr==2") for p in pins):
             subprocess.run(pip + ["asciitree==0.3.3"], check=True)
         subprocess.run(pip + ["--only-binary", ":all:"] + pins, check=True)
+        made.write_text(wanted, encoding="utf-8")
         print("created ", target)
 
 
@@ -102,7 +113,7 @@ def run(python: Path, script: str, *args: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--setup", action="store_true", help="create the writer venvs and stop")
-    parser.add_argument("--writer", action="append", help="only this writer key (repeatable), e.g. 0.12")
+    parser.add_argument("--writer", action="append", choices=[key for key, _, _ in WRITERS], help="only this writer key (repeatable), e.g. 0.12")
     parser.add_argument("--verify", action="store_true", help="run verify_with_python.py afterwards")
     parser.add_argument("variants", nargs="*", help="only these variants (with --writer)")
     args = parser.parse_args()

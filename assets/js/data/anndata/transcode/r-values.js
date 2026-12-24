@@ -2,12 +2,14 @@
  * Reading R values out of a parsed R object (`formats/rds/parse.js` nodes):
  * classes, slots, names, data frames, factors, and the vectors behind them,
  * whether held, a compact sequence, or a region kept in the transcode space
- * or in the file itself.
+ * or in the file itself; and a data frame's columns as the store's writer takes
+ * them.
  *
  * @module data/anndata/transcode/r-values
  */
 
 import { NA_INTEGER, hostValues } from '../../../formats/rds/index.js';
+import { folderKey, portableElementName } from '../write/names.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { allocateTypedArray } from '../../../utils/large-arrays.js';
 
@@ -107,6 +109,29 @@ export async function vectorValues(node, { readRegion }) {
     return hostValues(node.kind, await readRegion(node.region), node.length, true);
   }
   return null;
+}
+
+/** Whether a vector's missing element is `NA_INTEGER`: R's integers and logicals are both stored so. */
+export const holdsNaInteger = node => node.kind === 'integer' || node.kind === 'logical';
+
+/**
+ * Stored elements of an integer or a logical vector as numbers of
+ * `ArrayType`, its NA as NaN, as a double's is.
+ *
+ * @template {Float32ArrayConstructor|Float64ArrayConstructor} T
+ * @param {T} ArrayType
+ * @param {ArrayLike<number>} stored
+ */
+export function numbersWithMissing(ArrayType, stored) {
+  const out = allocateTypedArray(ArrayType, stored.length, 'Numbers with missing ones');
+  for (let i = 0; i < stored.length; i++) out[i] = stored[i] === NA_INTEGER ? NaN : stored[i];
+  return out;
+}
+
+/** `vectorValues` as the numbers they are: with NaN where an element is NA, as stored where none is. */
+export async function vectorNumbers(node, context) {
+  const values = await vectorValues(node, context);
+  return values !== null && holdsNaInteger(node) && values.includes(NA_INTEGER) ? numbersWithMissing(Float64Array, values) : values;
 }
 
 /** Bytes of one element of an atomic vector. */
@@ -211,6 +236,34 @@ function codesOf(count, length) {
 }
 
 /**
+ * Dates or times as the categories of their ISO 8601 text, in time order:
+ * a date `2024-01-02`, a time in UTC, `2024-01-02T09:30:00Z`, with its
+ * milliseconds where it holds some. A value that is NA, or no moment a
+ * calendar names, is missing.
+ *
+ * @param {Int32Array|Float64Array} values - Since 1970, as R counts them
+ * @param {number} rows
+ * @param {number} unit - Milliseconds of one
+ * @param {number} [length] - Characters of the text kept (a date's 10)
+ */
+function momentsOf(values, rows, unit, length) {
+  const textOf = value => {
+    const text = new Date(Math.round(value * unit)).toISOString();
+    return length === undefined ? text.replace('.000Z', 'Z') : text.slice(0, text.length - 24 + length);
+  };
+  const LAST = 8.64e15; // The last millisecond a Date holds.
+  const missing = values instanceof Int32Array ? NA_INTEGER : NaN;
+  const isMoment = value => value !== missing && Math.abs(value * unit) <= LAST;
+  const distinct = Float64Array.from(new Set(values.filter(isMoment))).sort();
+  const categories = [...new Set(Array.from(distinct, textOf))];
+  const position = new Map(categories.map((text, index) => [text, index]));
+  const codeOf = new Map(Array.from(distinct, value => [value, position.get(textOf(value))]));
+  const codes = codesOf(categories.length, rows);
+  for (let i = 0; i < rows; i++) codes[i] = codeOf.get(values[i]) ?? -1;
+  return { kind: 'categorical', codes, categories, ordered: false };
+}
+
+/**
  * One R vector as a dataframe column (`zarr-writer.js` `column()`), or null
  * with why when it cannot be one (`{skip: reason}`).
  *
@@ -218,8 +271,12 @@ function codesOf(count, length) {
  * - character → categorical of its distinct values, sorted (NA kept);
  * - logical → booleans, nullable when it has NA;
  * - integer → int32, nullable when it has NA;
- * - double (dates and times included) → float64; `integer64` → int64,
- *   nullable when it has NA (identifiers past 2^53 then read as text);
+ * - double → float64; `integer64` → int64, nullable when it has NA
+ *   (identifiers past 2^53 then read as text);
+ * - `Date` and `POSIXct` → categorical of their ISO 8601 text, in time
+ *   order: as numbers they are days or seconds since 1970, which name no
+ *   date, and the seconds are past what a float32 holds exactly;
+ * - a list, a data frame, any other S4 object, raw or complex → skipped;
  * - an `Rle` (S4Vectors run-length column) → its expansion, as above.
  *
  * @param {Object} node
@@ -234,7 +291,9 @@ export async function columnOf(node, rows, context) {
     if (values === null || lengths === null) return { skip: 'an empty run-length column' };
     return columnOf(expandRuns(values, lengths, await vectorValues(values, context)), rows, context);
   }
-  if (node === null || node === undefined || node.kind === 'skipped') return { skip: 'not kept' };
+  if (node === null || node === undefined || node.kind === 'skipped' || node.skipped === true) return { skip: 'not kept' };
+  // A list, a data frame, an S4 object: nothing of one value a row.
+  if (typeof node.length !== 'number') return { skip: `a ${classesOf(node)[0] ?? node.kind} column` };
   if (node.length !== rows) return { skip: `${formatCountOf(node.length, 'value')} for ${formatCountOf(rows, 'row')}` };
   if (hasClass(node, 'factor')) {
     const levels = strings(attribute(node, 'levels')) ?? [];
@@ -243,6 +302,8 @@ export async function columnOf(node, rows, context) {
     for (let i = 0; i < rows; i++) codes[i] = values[i] === NA_INTEGER ? -1 : values[i] - 1;
     return { kind: 'categorical', codes, categories: levels.map(level => level ?? 'NA'), ordered: hasClass(node, 'ordered') };
   }
+  if (hasClass(node, 'Date')) return momentsOf(await vectorValues(node, context), rows, 86_400_000, 10);
+  if (hasClass(node, 'POSIXct')) return momentsOf(await vectorValues(node, context), rows, 1000);
   switch (node.kind) {
     case 'string': {
       const values = node.values ?? [];
@@ -308,6 +369,36 @@ export async function columnOf(node, rows, context) {
     default:
       return { skip: `a ${node.kind} column` };
   }
+}
+
+/**
+ * The columns of a data frame as its writer takes them, each under a name
+ * the store can hold (`portableElementName`): a name with `/`, an empty or
+ * repeated one, one too long for a file name under its portable form. What
+ * is renamed or left out is said in `notes`.
+ *
+ * @param {Array<{name: string, node?: Object, column?: Object}>} columns - R nodes, or ready columns
+ * @param {number} rows
+ * @param {Object} context
+ * @param {string[]} notes
+ * @param {string} what - The frame, as a note begins
+ * @param {(node: Object, rows: number, context: Object) => Promise<Object>} [read]
+ * @returns {Promise<Array<{name: string, column: Object}>>}
+ */
+export async function frameColumnsOf(columns, rows, context, notes, what, read = columnOf) {
+  const out = [];
+  const taken = new Set([folderKey('_index')]);
+  for (const entry of columns) {
+    const column = entry.column ?? await read(entry.node, rows, context);
+    if (column.skip !== undefined) {
+      notes.push(`${what} column '${entry.name}' was not read: ${column.skip}.`);
+      continue;
+    }
+    const name = portableElementName(entry.name, taken);
+    if (name !== entry.name) notes.push(`${what} column '${entry.name}' is named '${name}' here: a store cannot name a column as it is.`);
+    out.push({ name, column });
+  }
+  return out;
 }
 
 /** An `Rle`'s runs as one vector node of its values' kind. */

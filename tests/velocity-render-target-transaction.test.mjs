@@ -3,8 +3,8 @@ import test from 'node:test';
 
 import {
   computeVelocityRenderTargetLayout,
-  VelocityOverlay,
-} from '../assets/js/rendering/overlays/velocity/velocity-overlay.js';
+} from '../assets/js/rendering/overlays/velocity/velocity-render-targets.js';
+import { VelocityOverlay } from '../assets/js/rendering/overlays/velocity/velocity-overlay.js';
 
 function createRenderTargetGl({ nullTextureAt = -1 } = {}) {
   const nullTextureCreates = new Set(
@@ -271,6 +271,7 @@ test('velocity render-target layout preserves aspect, caps hardware limits, and 
     maxTextureSize: 4096,
     maxViewportHeight: 4096,
     maxViewportWidth: 4096,
+    pixelRatio: 1,
     resolution: 2,
     viewportHeight: 2160,
     viewportWidth: 3840,
@@ -278,9 +279,11 @@ test('velocity render-target layout preserves aspect, caps hardware limits, and 
 
   assert.deepEqual(layout, {
     bloomEnabled: true,
-    bloomHeight: 1152,
-    bloomWidth: 2048,
-    bytes: 188_743_680n,
+    // Half the pane's CSS pixels, not half the finer trail.
+    bloomHeight: 1080,
+    bloomTaps: 2,
+    bloomWidth: 1920,
+    bytes: 184_172_544n,
     height: 2304,
     rasterScale: 2304 / 2160,
     width: 4096,
@@ -296,6 +299,7 @@ test('4K velocity targets cap exact float+bloom residency to the byte budget', (
     maxTextureSize: 16_384,
     maxViewportHeight: 16_384,
     maxViewportWidth: 16_384,
+    pixelRatio: 1,
     resolution: 2,
     viewportHeight: 2160,
     viewportWidth: 3840,
@@ -308,6 +312,51 @@ test('4K velocity targets cap exact float+bloom residency to the byte budget', (
   );
 });
 
+test('the glow\'s targets are the pane\'s CSS pixels halved, at every pixel ratio and trail resolution, within the budget', () => {
+  const pane = { width: 960, height: 600 };
+  const layoutAt = ({ pixelRatio, resolution = 1, byteBudget = 256 * 1024 * 1024 }) => computeVelocityRenderTargetLayout({
+    bloomEnabled: true,
+    byteBudget,
+    bytesPerPixel: 8,
+    maxTextureSize: 16_384,
+    maxViewportHeight: 16_384,
+    maxViewportWidth: 16_384,
+    pixelRatio,
+    resolution,
+    viewportHeight: pane.height * pixelRatio,
+    viewportWidth: pane.width * pixelRatio,
+  });
+  for (const pixelRatio of [1, 1.25, 1.5, 2, 3]) {
+    const { bloomHeight, bloomTaps, bloomWidth, height, width } = layoutAt({ pixelRatio });
+    assert.deepEqual([width, height], [pane.width * pixelRatio, pane.height * pixelRatio], `the trail at ratio ${pixelRatio}`);
+    assert.deepEqual([bloomWidth, bloomHeight], [pane.width / 2, pane.height / 2], `the glow at ratio ${pixelRatio}`);
+    // Each sample is the mean of 2 × 2 trail texels: together they read every one under a texel of the glow.
+    assert.equal(bloomTaps, Math.ceil(pixelRatio), `the samples at ratio ${pixelRatio}`);
+  }
+  // A finer trail does not make the glow finer; one coarser than CSS pixels is halved.
+  assert.deepEqual([layoutAt({ pixelRatio: 1, resolution: 2 }).bloomWidth, layoutAt({ pixelRatio: 2, resolution: 0.25 }).bloomWidth],
+    [pane.width / 2, pane.width / 4]);
+  // Whatever the ratio, a small budget is filled and never passed.
+  for (const pixelRatio of [0.5, 1, 2, 3]) {
+    for (const byteBudget of [1_000_000, 4_000_000, 7_000_000, 12_000_000]) {
+      const { bytes, rasterScale } = layoutAt({ pixelRatio, byteBudget, resolution: 2 });
+      assert.ok(bytes <= BigInt(byteBudget), `${bytes} of ${byteBudget} bytes at ratio ${pixelRatio}`);
+      assert.ok(rasterScale === 2 || bytes > BigInt(Math.floor(byteBudget * 0.98)), `${bytes} of ${byteBudget} bytes at ratio ${pixelRatio}`);
+    }
+  }
+});
+
+test('a pane moved to a screen of another ratio keeps its glow\'s width: the ratio the targets are drawn at is the pane\'s', () => {
+  const fixture = createRenderTargetGl();
+  const overlay = createOverlay(fixture.gl);
+  const at1 = overlay._ensureFBOs('live', 640, 480, 1);
+  assert.deepEqual([at1.pixelRatio, at1.bloomWidth, at1.bloomHeight, at1.bloomTaps], [1, 320, 240, 1]);
+  // The same drawn pixels at ratio 2 are half the CSS pixels each way.
+  const at2 = overlay._ensureFBOs('live', 640, 480, 2);
+  assert.deepEqual([at2.pixelRatio, at2.bloomWidth, at2.bloomHeight, at2.bloomTaps], [2, 160, 120, 2]);
+  assert.equal(overlay._ensureFBOs('live', 640, 480, 2), at2, 'an unchanged pane keeps its targets');
+});
+
 test('velocity render-target budget is exact, bounded, and configurable without GPU churn', () => {
   const defaultOverlay = new VelocityOverlay({});
   assert.equal(
@@ -318,13 +367,13 @@ test('velocity render-target budget is exact, bounded, and configurable without 
     () => new VelocityOverlay({}, {
       renderTargetByteBudget: (1024 * 1024) - 1,
     }),
-    /renderTargetByteBudget must be between/,
+    { code: 'velocity-number-range' },
   );
   assert.throws(
     () => new VelocityOverlay({}, {
       renderTargetByteBudget: (2 * 1024 * 1024) + 0.5,
     }),
-    /exact integer number/,
+    { code: 'velocity-number-kind' },
   );
 });
 
@@ -336,8 +385,8 @@ test('multiview velocity targets receive deterministic equal byte shares and exp
   overlay.config.trailResolution = 2;
   overlay.prepareFrame(['live', 'snap_1']);
 
-  const live = overlay._ensureFBOs('live', 3840, 2160);
-  const snapshot = overlay._ensureFBOs('snap_1', 3840, 2160);
+  const live = overlay._ensureFBOs('live', 3840, 2160, 1);
+  const snapshot = overlay._ensureFBOs('snap_1', 3840, 2160, 1);
 
   assert.equal(live.targetByteBudget, byteBudget / 2);
   assert.equal(snapshot.targetByteBudget, byteBudget / 2);
@@ -356,7 +405,7 @@ test('velocity stages immutable complete targets and restores hostile caller sta
   const overlay = createOverlay(fixture.gl);
   const before = fixture.readState();
 
-  const generation = overlay._ensureFBOs('live', 640, 480);
+  const generation = overlay._ensureFBOs('live', 640, 480, 1);
 
   assert.deepEqual(fixture.readState(), before);
   assert.equal(fixture.attachments.length, 4);
@@ -378,12 +427,12 @@ test('velocity stages immutable complete targets and restores hostile caller sta
 test('steady velocity targets bypass layout allocation and WebGL state queries', () => {
   const fixture = createRenderTargetGl();
   const overlay = createOverlay(fixture.gl);
-  const generation = overlay._ensureFBOs('live', 640, 480);
+  const generation = overlay._ensureFBOs('live', 640, 480, 1);
   const attachmentCount = fixture.attachments.length;
   const clearCount = fixture.clears.length;
   const before = fixture.readState();
 
-  const reused = overlay._ensureFBOs('live', 640, 480);
+  const reused = overlay._ensureFBOs('live', 640, 480, 1);
 
   assert.equal(reused, generation);
   assert.equal(fixture.attachments.length, attachmentCount);
@@ -403,7 +452,7 @@ test('steady velocity targets bypass layout allocation and WebGL state queries',
 test('hot velocity config input coalesces one trail clear without target deletion or allocation', () => {
   const fixture = createRenderTargetGl();
   const overlay = createOverlay(fixture.gl);
-  const generation = overlay._ensureFBOs('live', 640, 480);
+  const generation = overlay._ensureFBOs('live', 640, 480, 1);
   const attachmentCount = fixture.attachments.length;
   const residentBytes = overlay._residentFBOBytes;
   const particle = {
@@ -461,14 +510,14 @@ test('hot velocity config input coalesces one trail clear without target deletio
 test('cap-preserving viewport resize refreshes particle raster scale without reallocating targets', () => {
   const fixture = createRenderTargetGl();
   const overlay = createOverlay(fixture.gl);
-  const generation = overlay._ensureFBOs('live', 8192, 4096);
+  const generation = overlay._ensureFBOs('live', 8192, 4096, 1);
   const attachmentCount = fixture.attachments.length;
 
   assert.equal(generation.width, 4096);
   assert.equal(generation.height, 2048);
   assert.equal(generation.rasterScale, 0.5);
 
-  const reused = overlay._ensureFBOs('live', 16_384, 8192);
+  const reused = overlay._ensureFBOs('live', 16_384, 8192, 1);
 
   assert.equal(reused, generation);
   assert.equal(reused.width, 4096);
@@ -487,7 +536,7 @@ test('velocity allocation failure stages a lower-cost target and reports its act
   overlay._residentFBOBytes = old.bytes;
   const before = fixture.readState();
 
-  const replacement = overlay._ensureFBOs('live', 640, 480);
+  const replacement = overlay._ensureFBOs('live', 640, 480, 1);
 
   assert.equal(overlay._fboByView.get('live'), replacement);
   assert.notEqual(replacement, old);
@@ -527,8 +576,8 @@ test('exhausted velocity quality tiers preserve the published target and caller 
   const before = fixture.readState();
 
   assert.throws(
-    () => overlay._ensureFBOs('live', 640, 480),
-    /render-target allocation, restoration, or cleanup was incomplete/,
+    () => overlay._ensureFBOs('live', 640, 480, 1),
+    { code: 'velocity-render-target-cleanup' },
   );
 
   assert.equal(overlay._fboByView.get('live'), old);
@@ -562,8 +611,8 @@ test('failed partial target cleanup retains exact candidate bytes and retries ow
   };
 
   assert.throws(
-    () => overlay._ensureFBOs('live', 640, 480),
-    /render-target allocation, restoration, or cleanup was incomplete/,
+    () => overlay._ensureFBOs('live', 640, 480, 1),
+    { code: 'velocity-render-target-cleanup' },
   );
 
   assert.equal(overlay._fboByView.size, 0);
@@ -676,7 +725,7 @@ test('failed old-target retirement leaves the replacement published and accounts
   overlay._residentFBOBytes = old.bytes;
 
   assert.throws(
-    () => overlay._ensureFBOs('live', 640, 480),
+    () => overlay._ensureFBOs('live', 640, 480, 1),
     /synthetic replaced texture retirement failure/,
   );
 

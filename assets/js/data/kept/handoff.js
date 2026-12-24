@@ -51,7 +51,7 @@ export async function readSource(source, onPiece, { signal = null, row = 1 } = {
   let next = 0;
   return receiveArray(source.port, async piece => {
     // What a run hands back comes in order; only an input's rows may come in another.
-    if (piece.rows !== undefined || piece.offset !== next) throw new RangeError('An array handed over to be stored arrives in order, each piece after the one before it.');
+    if (piece.rows !== undefined || piece.offset !== next) throw Object.assign(new RangeError('An array handed over to be stored arrives in order, each piece after the one before it.'), { code: 'kept-handoff-order' });
     next += piece.values.length;
     await onPiece(piece.values, piece.offset);
   }, signal);
@@ -86,7 +86,7 @@ export function openTarget(target, signal = null) {
   const row = target.row ?? 1;
   const fits = (offset, values) => {
     if (!(values instanceof Type) || offset < 0 || offset + values.length > target.length || values.length % row !== 0) {
-      throw new RangeError(`A piece of ${formatCountOf(values.length, 'element')} at ${offset} is not whole rows of a ${Type.name} of ${formatCountOf(target.length, 'element')}.`);
+      throw Object.assign(new RangeError(`A piece of ${formatCountOf(values.length, 'element')} at ${offset} is not whole rows of a ${Type.name} of ${formatCountOf(target.length, 'element')}.`), { code: 'kept-handoff-rows' });
     }
   };
   requireSignal(signal, 'The signal an array is filled over a port under');

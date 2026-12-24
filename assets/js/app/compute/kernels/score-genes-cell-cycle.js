@@ -23,9 +23,14 @@
  *   `g2m_genes_missing`), the control size, the bins and the values read.
  *   A run where either list has no gene in the matrix is refused, saying
  *   the genes found of each.
+ * - **How sure a phase is.** The controls are drawn `PHASE_DRAWS` times in
+ *   the one read, by the seed and by each of the seeds after it. The scores
+ *   and the phase are the seed's own; `obs['phase_agreement']` is the share
+ *   of the draws that give the cell its phase, so a run by any of those
+ *   seeds gives the phases it counts.
  * - **What it writes**: `obs['S_score']`, `obs['G2M_score']` (float32),
- *   `obs['phase']` (`G1`, `G2M`, `S`; none where a cell has no score) and
- *   `uns['cell_cycle']`, its record: the parameters and, of each list, the
+ *   `obs['phase']` (`G1`, `G2M`, `S`; none where a cell has no score),
+ *   `obs['phase_agreement']` (float32) and `uns['cell_cycle']`, its record: the parameters and, of each list, the
  *   genes scored, the control genes, the genes missing, by name.
  *
  * @module app/compute/kernels/score-genes-cell-cycle
@@ -37,9 +42,11 @@ import { CELL_PHASE, PHASES } from '../../../numerics/programs/cell-phase.js';
 import { GENE_SCORE } from '../../../numerics/programs/gene-score.js';
 import { MATRIX_TOTALS } from '../../../numerics/programs/matrix-totals.js';
 import { KernelRefusal } from '../../../numerics/refusal.js';
+import { totalsStep } from './cell-totals.js';
 import {
-  TOTALS_STEP, heldEntriesOf, listPart, listRecipe, listRecord, missingKey, recordParams, scoreStep, scoreValues, storedTotals, summedTotals,
+  heldEntriesOf, listPart, listRecipe, listRecord, missingKey, recordParams, scoreStep, scoreValues, storedTotals, summedTotals,
 } from './scores.js';
+import { PHASE_DRAWS } from './facts/score-genes-cell-cycle.js';
 
 /** The two lists, each by its option and the input that reads it, in the order they are scored. */
 const LISTS = Object.freeze([
@@ -62,7 +69,7 @@ export const SCORE_GENES_CELL_CYCLE_KERNEL = Object.freeze({
   /**
    * @param {{s_genes: {name: string, genes: string[]}, g2m_genes: {name: string, genes: string[]}, n_bins: number,
    *   values: string, random_state: number}} params - The method's options
-   * @param {{cells: number, expression: {genes: number, entries: number, holdsCounts: boolean|null}, transform?: {normalize: boolean, log1p: boolean},
+   * @param {{cells: number, expression: {genes: number, entries: number, holdsCounts: boolean|null},
    *   target_sum?: number, totals?: {source: string, key?: string}, geneLists?: Record<string, {genes: string[], missing: string[], entries: number}>}} shape
    * @returns {{params: Object, seed: number, columns: {}}}
    */
@@ -70,9 +77,9 @@ export const SCORE_GENES_CELL_CYCLE_KERNEL = Object.freeze({
     const said = {};
     for (const { option, role, automatic } of LISTS) {
       // Left to Automatic, Tirosh et al. 2016's list of the phase (the option's `automatic`).
-      const { list, missing } = listRecipe(params, option, shape.geneLists?.[role], automatic);
+      const { list, noted } = listRecipe(params, option, shape.geneLists?.[role], automatic);
       said[option] = /** @type {{name: string, genes: string[]}} */ (list);
-      said[missingKey(option)] = missing;
+      Object.assign(said, noted);
     }
     // Each list must find a gene: scanpy fails on an empty one. The refusal says what each list found: how many of how
     // many given, and the first of them by name.
@@ -96,22 +103,25 @@ export const SCORE_GENES_CELL_CYCLE_KERNEL = Object.freeze({
   chain(resolved, shape) {
     const { params } = resolved;
     const steps = [];
-    if (summedTotals(params)) steps.push(TOTALS_STEP);
+    if (summedTotals(params)) steps.push(totalsStep(params.totals));
     const totals = steps.length === 0 ? null : { step: 0, output: 'total' };
     const takes = {};
     const scored = {};
     for (const { option, role } of LISTS) {
       scored[role] = steps.length;
       const list = { role, genes: params[option].genes.length, entries: heldEntriesOf(shape, role) };
-      steps.push(scoreStep(params, { flavor: FLAVOR, ctrlSize: params.ctrl_size, nBins: params.n_bins, seed: resolved.seed }, list, { cells: shape.cells, totals }));
+      steps.push(scoreStep(params, { flavor: FLAVOR, ctrlSize: params.ctrl_size, nBins: params.n_bins, seed: resolved.seed, draws: PHASE_DRAWS }, list, { cells: shape.cells, totals }));
       takes[role] = { step: scored[role], parts: { [listPart(FLAVOR)]: 'setGenes' }, optional: {} };
     }
     // A stored total is read from the cells' obs field the recipe names, beside the matrix, by each score.
     if (storedTotals(params)) takes.matrix = LISTS.map(({ role }) => ({ step: scored[role], parts: { totals: 'totals' }, optional: {} }));
     const phase = steps.length;
     steps.push({
-      program: CELL_PHASE, params: {}, inputLengths: {},
-      links: { s: { step: scored.s, output: 'score' }, g2m: { step: scored.g2m, output: 'score' } },
+      program: CELL_PHASE, params: { draws: PHASE_DRAWS }, inputLengths: {},
+      links: {
+        s: { step: scored.s, output: 'score' }, g2m: { step: scored.g2m, output: 'score' },
+        sDraws: { step: scored.s, output: 'drawScore' }, g2mDraws: { step: scored.g2m, output: 'drawScore' },
+      },
     });
     return {
       steps,
@@ -120,6 +130,7 @@ export const SCORE_GENES_CELL_CYCLE_KERNEL = Object.freeze({
         s_score: { step: scored.s, parts: { values: 'score' } },
         g2m_score: { step: scored.g2m, parts: { values: 'score' } },
         phase: { step: phase, parts: { codes: 'phase' } },
+        agreement: { step: phase, parts: { values: 'agreement' } },
       },
       reads: {
         s_controls: { step: scored.s, output: 'controls' }, s_constant: { step: scored.s, output: 'constant' },
@@ -136,7 +147,7 @@ export const SCORE_GENES_CELL_CYCLE_KERNEL = Object.freeze({
    */
   elements({ resolved, arrays, read, filled }) {
     const { params } = resolved;
-    const record = { params: recordParams(params, resolved.seed) };
+    const record = { params: { ...recordParams(params, resolved.seed), phase_draws: PHASE_DRAWS } };
     for (const { option, role } of LISTS) {
       record[option] = listRecord(params[option], params[missingKey(option)], { controls: read[`${role}_controls`], constant: read[`${role}_constant`] },
         filled[role]?.listed?.names ?? null);
@@ -145,6 +156,7 @@ export const SCORE_GENES_CELL_CYCLE_KERNEL = Object.freeze({
       s_score: { column: { kind: 'numbers', values: arrays.s_score.values } },
       g2m_score: { column: { kind: 'numbers', values: arrays.g2m_score.values } },
       phase: { column: { kind: 'categorical', codes: arrays.phase.codes, categories: [...PHASES], ordered: false } },
+      agreement: { column: { kind: 'numbers', values: arrays.agreement.values } },
       record: { value: record },
     };
   },
@@ -167,6 +179,11 @@ export const SCORE_GENES_CELL_CYCLE_KERNEL = Object.freeze({
       g1: phases.g1,
       s: phases.s,
       g2m: phases.g2m,
+      s_least: phases.s_least,
+      s_most: phases.s_most,
+      g2m_least: phases.g2m_least,
+      g2m_most: phases.g2m_most,
+      unsure: phases.unsure,
       unscored: phases.none,
     };
   },

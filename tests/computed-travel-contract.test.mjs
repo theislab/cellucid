@@ -30,13 +30,16 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 
 import { HISTORY_GOLDEN_EXPECTED_PATH, goldenSession } from '../scripts/generate-history-golden.mjs';
-import { createBy, createTracker } from '../assets/js/app/history/model.js';
+import { GENES } from '../scripts/history-golden-dataset.mjs';
+import { createBy, createHistory } from '../assets/js/app/history/model.js';
 import { hashValue } from '../assets/js/app/history/value-pool.js';
 import { EMPTY_COMPUTED, withResult } from '../assets/js/app/compute/computed-value.js';
 import { recipeId } from '../assets/js/app/compute/recipe.js';
 import { outputsOf } from '../assets/js/app/compute/methods/define-method.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
+import { STRUCTURES } from '../assets/js/app/compute/structures.js';
 import { DOMAIN_IDS } from '../assets/js/app/actions/domains.js';
+import { resultCode } from '../assets/js/data/kept/result-code.js';
 import { readBundle } from '../assets/js/app/session/bundle/reader.js';
 import { writeBundle } from '../assets/js/app/session/bundle/writer.js';
 import { namedComputed, openHistoryFile, readHistoryFile, readHistoryFileManifest, staleOf, valuesAtStep, writeHistoryFile } from '../assets/js/app/session/history-file.js';
@@ -44,6 +47,8 @@ import { computedSource, keepCarried } from '../assets/js/app/session/session-se
 import { SAVE_DEFAULTS, SHARE_DEFAULTS, STATE_DEFAULTS, carriedComputed, shareHistory } from '../assets/js/app/session/share-scope.js';
 import { createAnnDataReaderHandler } from '../assets/js/data/anndata-reader-worker.js';
 import { cellSetDigest } from '../assets/js/data/cell-identity.js';
+import { geneOrderDigest } from '../assets/js/data/anndata/var-axes.js';
+import { CARRY_BOTH, sessionOf } from './helpers/computed-session.mjs';
 import { describeTwins, pickedFolder } from './helpers/mounted-twins.mjs';
 import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
 import './helpers/anndata-reader-in-process.mjs';
@@ -54,7 +59,7 @@ const expected = JSON.parse(readFileSync(HISTORY_GOLDEN_EXPECTED_PATH, 'utf8'));
 /** The golden history written as its generator writes it. */
 async function goldenFile() {
   const session = await goldenSession();
-  const history = { activeTracker: session.activeTracker, trackers: session.trackers };
+  const history = { activeHistory: session.activeHistory, histories: session.histories };
   const blob = await writeHistoryFile({
     header: session.header, app: session.app, actions: session.actions, scope: session.scope, history, stale: session.stale,
     valueOf: hash => session.values.get(hash), computed: session.computed,
@@ -67,6 +72,7 @@ test('a file lists every computed result its values mount; the values it carries
   const manifest = await readHistoryFileManifest(blob);
   const { results, scopes } = manifest.computed;
   assert.deepEqual(results.map(result => result.id), [...results.map(result => result.id)].sort(), 'by id');
+  assert.deepEqual(new Map(results.map(result => [result.id, result.code])), new Map(expected.computed.results.map(result => [result.id, result.code])), 'each by the code its state names');
   const carried = results.filter(result => result.elements[0].arrays !== null);
   const recipes = results.filter(result => result.elements[0].arrays === null);
   // The golden's results: each carried, but those the writing store did not hold (the second clustering of the branch
@@ -124,10 +130,10 @@ test('a file lists every computed result its values mount; the values it carries
     header: session.header, app: session.app, actions: session.actions, scope: session.scope, history, stale: staleOf(manifest), valueOf: hash => values.get(hash),
     computed: {
       results: results.map(result => ({
-        id: result.id, scope: result.scope, shown: false, carry: result.elements[0].arrays !== null,
+        id: result.id, code: result.code, scope: result.scope, shown: false, carry: result.elements[0].arrays !== null,
         elements: result.elements.map(({ slot, key, modality, role }) => ({ slot, key, modality, role })),
       })),
-      scopes: Object.fromEntries(eager.computed.scopes),
+      scopes: Object.fromEntries(eager.computed.scopes), genes: rest.computed.genes,
       read: async (id, element) => {
         const held = read.get(id).get(`${element.slot}/${element.key}`);
         return { parts: held.parts, literals: held.literals };
@@ -135,15 +141,31 @@ test('a file lists every computed result its values mount; the values it carries
     },
   });
   assert.deepEqual(await bytesOf(again), await bytesOf(blob));
+
+  // Values stored by gene go to a dataset that lists the same genes in the same order; elsewhere the results that hold some
+  // stay their recipes, and the others go as they are.
+  assert.deepEqual(rest.computed.genes, { X: geneOrderDigest(GENES) });
+  const said = new Map([...values.values()].flatMap(value => value?.results ?? []).map(result => [result.id, { method: result.method, recipe: result.recipe, summary: result.summary }]));
+  const takenBy = async names => {
+    const taken = [];
+    const store = { geneOrder: async () => (names === null ? null : geneOrderDigest(names)), computedClaim: async id => { taken.push(id); return { record: {} }; } };
+    return [await keepCarried(store, rest.computed, said, null), taken];
+  };
+  const every = rest.computed.results.map(result => result.id);
+  const others = rest.computed.results.filter(result => !result.elements.some(element => element.slot === 'var' || element.slot === 'varm')).map(result => result.id);
+  assert.ok(others.length > 0 && others.length < every.length);
+  assert.deepEqual(await takenBy(GENES), [0, every]);
+  assert.deepEqual(await takenBy(GENES.map(name => `${name}-1`)), [0, every], 'names a writer made unique');
+  for (const names of [[...GENES].reverse(), GENES.slice(1), null]) assert.deepEqual(await takenBy(names), [every.length - others.length, others]);
 });
 
 test('Results decides the results a person asked for, Intermediates what was computed on the way; steps only name none', async () => {
   const session = await goldenSession();
-  const active = session.trackers.find(tracker => tracker.id === session.activeTracker);
-  const snapshot = { dataset: active.dataset, activeTracker: session.activeTracker, trackers: session.trackers };
+  const active = session.histories.find(history => history.id === session.activeHistory);
+  const snapshot = { dataset: active.dataset, activeHistory: session.activeHistory, histories: session.histories };
   const share = async (choice, shown = valuesAtStep(active.steps, active.headId)) => shareHistory({
     snapshot, shown, choice, valueOf: hash => session.values.get(hash), catalog: session.catalog,
-    newTrackerId: () => 't-77777777-7777-4777-8777-777777777777', now: Date.UTC(2026, 10, 4),
+    newHistoryId: () => 't-77777777-7777-4777-8777-777777777777', now: Date.UTC(2026, 10, 4),
   });
   const recipeOf = new Map();
   for (const value of session.values.values()) for (const result of value?.results ?? []) recipeOf.set(result.id, result);
@@ -177,21 +199,21 @@ test('Results decides the results a person asked for, Intermediates what was com
   // The browser holds every result but the first UMAP.
   const missing = expected.computed.results.find(result => result.keys.includes('obsm/X_umap_2')).id;
   const kept = await carriedComputed((await share(SAVE_DEFAULTS)).computed, {
-    record: async id => (id === missing ? null : { elements: [{ slot: 'obs', key: 'k', modality: null, role: 'final' }] }),
+    record: async (id, code) => (id === missing ? null : { code, elements: [{ slot: 'obs', key: 'k', modality: null, role: 'final' }] }),
     read: async () => { throw new Error('read for nothing'); },
     scopeCells: async () => Uint32Array.of(1, 2),
   });
   assert.deepEqual(kept.results.map(result => [result.id, result.carry]).sort(), expected.computed.results.map(result => [result.id, result.id !== missing]).sort());
   assert.deepEqual(kept.results.find(result => result.id === missing).elements.map(element => element.key), ['X_umap_2', 'umap_2']);
   // A history that names a result needs somewhere to read its scope from; one that names none needs nothing.
-  await assert.rejects(carriedComputed((await share(SAVE_DEFAULTS)).computed, null), /their dataset is not open/);
-  await assert.rejects(carriedComputed((await share(SAVE_DEFAULTS)).computed, { record: async () => null, read: null, scopeCells: async () => null }), /no longer known in this browser/);
-  assert.deepEqual(await carriedComputed({ results: [], scopes: [] }, null), { results: [], scopes: {}, read: null });
+  await assert.rejects(carriedComputed((await share(SAVE_DEFAULTS)).computed, null), { code: 'share-computed-dataset-closed' });
+  await assert.rejects(carriedComputed((await share(SAVE_DEFAULTS)).computed, { record: async () => null, read: null, scopeCells: async () => null }), { code: 'share-computed-cells-unknown' });
+  assert.deepEqual(await carriedComputed({ results: [], scopes: [] }, null), { results: [], scopes: {}, genes: {}, read: null });
 });
 
 test('an array a notebook pushed travels with its values whatever is chosen, since nothing computes it again; steps only name none', async () => {
   const result = (method, slot, key, role) => ({
-    id: `${method}-${key}`.padEnd(64, '0'), method, asked: null, summary: { cells: 4 },
+    id: `${method}-${key}`.padEnd(64, '0'), code: resultCode(method), method, asked: null, summary: { cells: 4 },
     recipe: { method, params: {}, inputs: [], scope: { cells: null, n: 4 }, seed: null, keys: {} },
     elements: [{ slot, key, modality: null, role, structure: `${slot}.x`, digest: 'd'.repeat(64), about: {} }],
   });
@@ -203,11 +225,11 @@ test('an array a notebook pushed travels with its values whatever is chosen, sin
     roots[domain] = await hashValue(domain === 'computed' ? value : null);
     values.set(roots[domain], domain === 'computed' ? value : null);
   }
-  const tracker = createTracker({
+  const tree = createHistory({
     id: 't-22222222-2222-4222-8222-222222222222', name: 'Pushed', dataset: { id: 'd', name: 'D', cellOrder: null },
     createdAt: Date.UTC(2026, 10, 4), by: createBy({ origin: 'user' }), rootValues: roots,
   });
-  const history = { activeTracker: tracker.id, trackers: [tracker] };
+  const history = { activeHistory: tree.id, histories: [tree] };
   const carried = scope => Object.fromEntries(namedComputed(history, hash => values.get(hash), scope).results.map(each => [each.elements[0].key, each.carry]));
   assert.deepEqual(carried({ content: 'history', results: 'include', intermediates: 'include' }), { X_given: true, given_graph: true, X_umap: true, distances: true });
   assert.deepEqual(carried({ content: 'history', results: 'recompute', intermediates: 'recompute' }), { X_given: true, given_graph: true, X_umap: false, distances: false });
@@ -283,13 +305,15 @@ function worker(t) {
   t.after(close);
   // As `BaseAnnDataAdapter` forwards them to its reader; an element put is copied to the worker, as a message is.
   const adapter = {
-    computedClaim: id => call('computedClaim', id),
+    computedClaim: (id, code) => call('computedClaim', id, code),
     computedPut: (write, spec) => call('computedPut', write, structuredClone(spec)),
     computedFinish: (write, said) => call('computedFinish', write, said),
     computedAbort: write => call('computedAbort', write),
-    computedRead: (id, element) => call('computedRead', id, element),
+    computedRead: (id, element, { code = null } = {}) => call('computedRead', id, element, { code }),
+    computedRecord: (id, code = null) => call('computedRecord', id, code),
     defineScope: cells => call('defineScope', cells),
     scopeCells: digest => call('scopeCells', digest),
+    geneOrder: async axis => geneOrderDigest((await call('readVarNames', axis, null)).index),
   };
   return { call, adapter, close };
 }
@@ -321,17 +345,18 @@ async function computeTwo(call, twins) {
   const { digest } = await call('defineScope', twins.scope);
   let value = EMPTY_COMPUTED;
   const made = [];
-  for (const [method, keys] of [['clusters', ['leiden', 'X_umap']], ['graph', ['neighbors_graph', 'zneighbors']]]) {
+  for (const [method, keys] of [['clusters', ['leiden', 'X_umap', 'zz_pairs']], ['graph', ['neighbors_graph', 'zneighbors']]]) {
     const recipe = { method, params: { n: 1 }, inputs: [], scope: { cells: digest, n: twins.scope.length }, seed: 0, keys: Object.fromEntries(keys.map(key => [key, key])) };
     const id = await recipeId(recipe);
-    const claim = await call('computedClaim', id);
+    const code = resultCode(method);
+    const claim = await call('computedClaim', id, code);
     const elements = [];
     for (const element of twins.elements.filter(candidate => keys.includes(candidate.key))) elements.push({ ...await call('computedPut', claim.write, structuredClone(element)) });
     const summary = { cells: twins.scope.length };
     await call('computedFinish', claim.write, { recipe, method, summary });
     const result = {
-      id, method, asked: { type: `compute.${method}`, v: 1, params: {} }, recipe, summary,
-      elements: elements.map(({ slot, key, modality, role, digest: of, about }) => ({ slot, key, modality, role, structure: `${slot}.x`, digest: of, about })),
+      id, code, method, asked: { type: `compute.${method}`, v: 1, params: {} }, recipe, summary,
+      elements: elements.map(({ slot, key, modality, role, digest: of, about }) => ({ slot, key, modality, role, structure: key === 'zz_pairs' ? 'uns.table' : `${slot}.x`, digest: of, about })),
     };
     value = withResult(value, result);
     made.push(result);
@@ -339,42 +364,9 @@ async function computeTwo(call, twins) {
   return { value, made, digest };
 }
 
-/** A session of one tracker whose opening state mounts `value`, written with what `choice` carries from `source`. */
-async function sessionOf(value, choice, source) {
-  const values = new Map();
-  const roots = {};
-  for (const domain of DOMAIN_IDS) {
-    const held = domain === 'computed' ? value : null;
-    roots[domain] = await hashValue(held);
-    values.set(roots[domain], held);
-  }
-  const tracker = createTracker({
-    id: 't-11111111-1111-4111-8111-111111111111', name: 'Computed', dataset: { id: 'twins', name: 'Twins', cellOrder: null },
-    createdAt: Date.UTC(2026, 10, 4), by: createBy({ origin: 'user' }), rootValues: roots,
-  });
-  const history = { activeTracker: tracker.id, trackers: [tracker] };
-  const scope = {
-    trackers: [tracker.id], branches: [{ tracker: tracker.id, branches: ['b0'] }], content: 'history', notes: true, chats: false, journal: true,
-    times: 'exact', source: 'name', ...choice,
-  };
-  const blob = await writeHistoryFile({
-    header: {
-      createdAt: '2026-11-04T12:00:00.000Z', source: null, requires: { obs: [], var: [] },
-      datasetFingerprint: {
-        datasetId: 'twins', name: 'Twins', cellCount: N, varCount: 6,
-        cellOrder: { embedding: { key: 'X_draw', columns: [0, 1] }, dimension: 2, digest: '0'.repeat(16) },
-        dataMapping: (await goldenSession()).header.datasetFingerprint.dataMapping,
-      },
-    },
-    // One root: no step that read anything.
-    app: { version: '0.9.7', catalog: 'c'.repeat(64) }, actions: [], scope, history, stale: [], valueOf: hash => values.get(hash),
-    computed: await carriedComputed(namedComputed(history, hash => values.get(hash), scope), source),
-  });
-  return { blob, values, history };
-}
-
 const mountRequests = value => value.results.map(result => ({
-  id: result.id, scope: { digest: result.recipe.scope.cells }, elements: result.elements.map(({ slot, key, modality, about }) => ({ slot, key, modality, about })),
+  id: result.id, code: result.code, scope: { digest: result.recipe.scope.cells },
+  elements: result.elements.map(({ slot, key, modality, structure, about }) => ({ slot, key, modality, form: STRUCTURES[structure]?.form, about })),
 }));
 
 test('two browsers: results are read from one dataset\'s computed store and put into another\'s before they are mounted, with the same values and the same file again', async t => {
@@ -384,9 +376,8 @@ test('two browsers: results are read from one dataset\'s computed store and put 
   await first.call('open', { source: pickedFolder(twins.base, 'computed.zarr') });
   const { value, made, digest } = await computeTwo(first.call, twins);
   const said = new Map(made.map(result => [result.id, { method: result.method, recipe: result.recipe, summary: result.summary }]));
-  const both = { results: 'include', intermediates: 'include' };
-  const written = await sessionOf(value, both, computedSource(first.adapter));
-  const shared = await sessionOf(value, { results: 'include', intermediates: 'recompute' }, computedSource(first.adapter));
+  const written = await sessionOf(value, CARRY_BOTH, computedSource(first.adapter), { n: N });
+  const shared = await sessionOf(value, { results: 'include', intermediates: 'recompute' }, computedSource(first.adapter), { n: N });
   const originals = new Map();
   for (const result of made) for (const element of result.elements) originals.set(`${result.id}/${element.key}`, await first.call('computedRead', result.id, element));
   const manifest = await readHistoryFileManifest(written.blob);
@@ -420,12 +411,12 @@ test('two browsers: results are read from one dataset\'s computed store and put 
     }
   }
   // Saved again here: the same bytes. Put again: nothing changes (each is kept already).
-  const again = await sessionOf(value, both, computedSource(second.adapter));
+  const again = await sessionOf(value, CARRY_BOTH, computedSource(second.adapter), { n: N });
   assert.deepEqual(await bytesOf(again.blob), await bytesOf(written.blob));
   await keepCarried(second.adapter, eager.computed, said, null);
   // A result under an id that is not its recipe's is refused before anything of it is stored.
   const forged = new Map([...said].map(([id, of]) => [id, { ...of, recipe: { ...of.recipe, params: { n: 2 } } }]));
-  await assert.rejects(keepCarried(second.adapter, { results: eager.computed.results }, forged, null), /under an id that is not its recipe's/);
+  await assert.rejects(keepCarried(second.adapter, { results: eager.computed.results }, forged, null), { code: 'session-computed-recipe-id' });
   await second.close();
   leaveSecond();
 
@@ -442,6 +433,6 @@ test('two browsers: results are read from one dataset\'s computed store and put 
   const partly = await third.call('mount', mountRequests(value));
   assert.deepEqual(partly.results.map(result => [result.id, result.made, result.reason]), made.map(result => [result.id, result !== graph, result === graph ? 'never' : null]));
   // A save from here carries what is here: the graph's recipe, whatever is chosen.
-  const fromThird = await readHistoryFileManifest((await sessionOf(value, both, computedSource(third.adapter))).blob);
+  const fromThird = await readHistoryFileManifest((await sessionOf(value, CARRY_BOTH, computedSource(third.adapter), { n: N })).blob);
   assert.deepEqual(fromThird.computed.results.find(result => result.id === graph.id).elements.map(element => element.arrays), graph.elements.map(() => null));
 });

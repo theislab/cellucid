@@ -1,22 +1,25 @@
 {
-  "schema": 4,
+  "schema": 5,
   "forms": {
     "column": "A column of a frame: one value a row of its axis.",
     "array": "A dense array: one value or one row of numbers a row of its axis.",
     "frame": "A data frame: named columns, one row a row of its axis, indexed by the object's names on that axis.",
     "sparse": "A sparse matrix in rows, its axis by its axis.",
     "value": "An `uns` value: a record, or an array.",
+    "table": "A table: a data frame of rows of its own, counted from 0, on neither the cells nor the genes.",
     "cell": "One cell, written as its row on the object, counted from 0.",
-    "cells": "Cells, written as the object's names of them, in their order."
+    "cells": "Cells, written as the object's names of them, in their order.",
+    "matrix": "An expression matrix, cells by genes, each value worked out from the same entry of the matrix it is made of."
   },
   "encodings": {
     "categorical": "A categorical column: one code a cell, and the categories in order.",
     "array": "A dense array: a column of numbers or booleans, or rows of float32, one a cell or a gene; or an array of numbers in uns.",
-    "dataframe": "A data frame: named columns of float32, one row a cell or a gene, its index the object's names of them.",
+    "dataframe": "A data frame. On the cells or the genes: named columns of float32, one row each, its index the object's names of them. In uns: rows of its own, its index their count from 0, its columns numbers or text.",
     "csr_matrix": "A sparse matrix in rows, cells by cells, with float32 values.",
     "dict": "A record of parameters and names: text, numbers, booleans, arrays and records of them.",
     "numeric-scalar": "A whole number: one cell's row on the object, counted from 0.",
     "string-array": "An array of text: the object's names of cells.",
+    "matrix": "An expression matrix, cells by genes, with float32 values: in the encoding of the matrix it is made of (csr_matrix, csc_matrix or array), or an array where a count of 0 has a value of its own.",
     "nullable-integer": "A column of whole numbers with a mask: a masked row holds none.",
     "nullable-boolean": "A column of booleans with a mask: a masked row holds none."
   },
@@ -31,16 +34,20 @@
     "nan": "Not a number: a statistic not defined for that gene."
   },
   "lands": {
-    "color": "A field of the cells; when asked to show it, the view in focus is colored by it.",
+    "color": "A field of the cells (a table: a field a column); when asked to show it, the view in focus is colored by it (a table: by its first column).",
     "embedding": "Enabled in the data mapping as an embedding; when asked to show it (or when the dataset shows none), the view in focus shows it.",
     "latent": "The data mapping's latent space when it names none.",
     "graph": "The data mapping's neighbor graph when it names none, or when asked to show it.",
     "genes": "The data mapping's highly variable genes when it names none on this gene axis, or when asked to show.",
+    "gene": "When asked to show it, the view in focus is colored by the gene that is highest in it, where the data mapping reads these genes.",
     "components": "When asked to show it, enabled in the data mapping as an embedding of its components from the second on (the first is the stationary one), and the view in focus shows it.",
-    "overlay": "Offered as the PAGA overlay; when asked to show it, the view in focus draws it."
+    "overlay": "Offered as the PAGA overlay; when asked to show it, the view in focus draws it.",
+    "vectors": "A vector field of the data mapping, bound to the embedding it was drawn on; when asked to show it, the view in focus shows that embedding with the arrows over it, and keeps its colors.",
+    "matrix": "Offered as the data mapping's expression matrix, which only choosing it makes it.",
+    "proteins": "Offered as the values the surface proteins are shown in, which only choosing it makes them."
   },
   "follows": {
-    "labeling": "The categories of the labeling its result read, in order: written only where that column, as the apply leaves the object, has exactly those categories (a renamed category counting as itself)."
+    "labeling": "The categories of the labeling its result read, in order: written only where that column, as the apply leaves the object, has exactly those categories (a renamed category counting as itself). A table's own columns name each as that column does."
   },
   "structures": {
     "obs.labels": {
@@ -235,6 +242,45 @@
       "outside": null,
       "unused": "nan",
       "lands": null,
+      "with": null,
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "features",
+          "also": null
+        },
+        "sce": {
+          "home": "rowData",
+          "also": null
+        },
+        "se": {
+          "home": "rowData",
+          "also": null
+        }
+      },
+      "consumers": {
+        "scanpy": [
+          {
+            "call": "get.var_df(keys=)",
+            "key": null
+          }
+        ],
+        "seurat": [
+          {
+            "call": "assay[[]]",
+            "key": null
+          }
+        ]
+      }
+    },
+    "var.ranking": {
+      "slot": "var",
+      "form": "column",
+      "axis": "genes",
+      "encoding": "array",
+      "outside": null,
+      "unused": "nan",
+      "lands": "gene",
       "with": null,
       "follows": null,
       "r": {
@@ -516,6 +562,42 @@
         ]
       }
     },
+    "obsm.vectors": {
+      "slot": "obsm",
+      "form": "array",
+      "axis": "cells",
+      "encoding": "array",
+      "outside": "nan",
+      "unused": null,
+      "lands": "vectors",
+      "with": null,
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "reduction",
+          "also": null
+        },
+        "sce": {
+          "home": "reducedDim",
+          "also": null
+        },
+        "se": null
+      },
+      "consumers": {
+        "scanpy": [
+          {
+            "call": "get.obs_df(obsm_keys=)",
+            "key": null
+          }
+        ],
+        "seurat": [
+          {
+            "call": "Embeddings(reduction=)",
+            "key": null
+          }
+        ]
+      }
+    },
     "obsm.table": {
       "slot": "obsm",
       "form": "frame",
@@ -523,7 +605,7 @@
       "encoding": "dataframe",
       "outside": "nan",
       "unused": null,
-      "lands": null,
+      "lands": "color",
       "with": null,
       "follows": null,
       "r": {
@@ -706,6 +788,117 @@
         "seurat": [
           {
             "call": "Graphs()",
+            "key": null
+          }
+        ]
+      }
+    },
+    "obsp.adjacency": {
+      "slot": "obsp",
+      "form": "sparse",
+      "axis": "cells",
+      "encoding": "csr_matrix",
+      "outside": "no-edge",
+      "unused": null,
+      "lands": null,
+      "with": null,
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "graphs",
+          "also": null
+        },
+        "sce": {
+          "home": "colPair",
+          "also": null
+        },
+        "se": null
+      },
+      "consumers": {
+        "scanpy": {
+          "none": "Which cells of a tissue lie beside which: scanpy reads graphs of which cells are alike; squidpy's statistics (sq.gr.nhood_enrichment, sq.gr.spatial_autocorr) read this one."
+        },
+        "seurat": [
+          {
+            "call": "Graphs()",
+            "key": null
+          }
+        ]
+      }
+    },
+    "layers.corrected": {
+      "slot": "layers",
+      "form": "matrix",
+      "axis": null,
+      "encoding": "matrix",
+      "outside": null,
+      "unused": null,
+      "lands": "matrix",
+      "with": null,
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "assay.layer",
+          "also": null
+        },
+        "sce": {
+          "home": "assay",
+          "also": null
+        },
+        "se": {
+          "home": "assay",
+          "also": null
+        }
+      },
+      "consumers": {
+        "scanpy": [
+          {
+            "call": "get.obs_df(layer=)",
+            "key": null
+          }
+        ],
+        "seurat": [
+          {
+            "call": "FetchData(layer=)",
+            "key": null
+          }
+        ]
+      }
+    },
+    "layers.normalized": {
+      "slot": "layers",
+      "form": "matrix",
+      "axis": null,
+      "encoding": "matrix",
+      "outside": null,
+      "unused": null,
+      "lands": "proteins",
+      "with": null,
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "assay.layer",
+          "also": null
+        },
+        "sce": {
+          "home": "assay",
+          "also": null
+        },
+        "se": {
+          "home": "assay",
+          "also": null
+        }
+      },
+      "consumers": {
+        "scanpy": [
+          {
+            "call": "get.obs_df(layer=)",
+            "key": null
+          }
+        ],
+        "seurat": [
+          {
+            "call": "FetchData(layer=)",
             "key": null
           }
         ]
@@ -1017,6 +1210,78 @@
           }
         ]
       }
+    },
+    "uns.pairs": {
+      "slot": "uns",
+      "form": "value",
+      "axis": null,
+      "encoding": "dict",
+      "outside": null,
+      "unused": null,
+      "lands": null,
+      "with": null,
+      "follows": "labeling",
+      "r": {
+        "seurat": {
+          "home": "misc",
+          "also": null
+        },
+        "sce": {
+          "home": "metadata",
+          "also": null
+        },
+        "se": {
+          "home": "metadata",
+          "also": null
+        }
+      },
+      "consumers": {
+        "scanpy": {
+          "none": "Types by types of a tissue, in the order of their field's categories: squidpy's plots (sq.pl.nhood_enrichment) read it by the field's name."
+        },
+        "seurat": [
+          {
+            "call": "Misc(slot=)",
+            "key": null
+          }
+        ]
+      }
+    },
+    "uns.table": {
+      "slot": "uns",
+      "form": "table",
+      "axis": null,
+      "encoding": "dataframe",
+      "outside": null,
+      "unused": null,
+      "lands": null,
+      "with": null,
+      "follows": "labeling",
+      "r": {
+        "seurat": {
+          "home": "misc",
+          "also": null
+        },
+        "sce": {
+          "home": "metadata",
+          "also": null
+        },
+        "se": {
+          "home": "metadata",
+          "also": null
+        }
+      },
+      "consumers": {
+        "scanpy": {
+          "none": "A table on neither the cells nor the genes: no scanpy call reads one; the package whose method wrote it does (LIANA's plots read uns['liana_res'])."
+        },
+        "seurat": [
+          {
+            "call": "Misc(slot=)",
+            "key": null
+          }
+        ]
+      }
     }
   },
   "rHomes": {
@@ -1029,6 +1294,7 @@
       "reduction.loadings": "The feature.loadings of the reduction of the latent space it is written with.",
       "reduction.stdev": "The stdev of the reduction of the latent space it is written with.",
       "graphs": "graphs$<key>: a Graph of the cells.",
+      "assay.layer": "A layer <key> of the assay of its modality, where the assay is an Assay5.",
       "misc": "misc$<key> of the object."
     },
     "sce": {
@@ -1038,6 +1304,7 @@
       "reducedDim.rotation": "The \"rotation\" attribute of the reducedDim of the latent space it is written with.",
       "reducedDim.percentVar": "The \"percentVar\" attribute of the reducedDim of the latent space it is written with.",
       "colPair": "colPair(x, \"<key>\"): a graph of the cells.",
+      "assay": "assay(x, \"<key>\") (of the altExp of its modality).",
       "metadata": "metadata(x)$<key>.",
       "rowData.matrix": "A matrix column <key> of rowData, genes by the table's columns."
     }
@@ -1053,6 +1320,7 @@
       "pl.embedding(basis=)": "sc.pl.embedding draws the cells at the embedding's first two columns.",
       "pp.neighbors(use_rep=)": "sc.pp.neighbors finds each cell's neighbors in the representation.",
       "get.var_df(varm_keys=)": "sc.get.var_df reads the columns of the varm element.",
+      "get.obs_df(layer=)": "sc.get.obs_df reads genes of the cells from the layer.",
       "Neighbors(neighbors_key=)": "sc.Neighbors reads the graph through its record in uns (connectivities_key, distances_key).",
       "tl.umap(neighbors_key=)": "sc.tl.umap lays out the cells by the graph its record in uns names.",
       "pl.paga": "sc.pl.paga draws the graph of groups uns['paga'] holds.",
@@ -1078,6 +1346,7 @@
       "FindClusters(graph.name=)": "FindClusters clusters the cells on the Graph.",
       "RunUMAP(graph=)": "RunUMAP lays out the cells by the Graph.",
       "Graphs()": "Graphs names every Graph the object holds; [[ ]] reads one.",
+      "FetchData(layer=)": "FetchData reads features of the cells from the layer.",
       "Misc(slot=)": "Misc reads the record misc holds under the key."
     }
   },
@@ -1089,6 +1358,7 @@
         "get.rank_genes_groups_df(key=)"
       ],
       "key": null,
+      "of": "obs",
       "names": [
         [
           "params",
@@ -1099,6 +1369,119 @@
         [
           "names"
         ]
+      ],
+      "categories": [
+        {
+          "path": [
+            "names"
+          ],
+          "as": "fields",
+          "except": null
+        },
+        {
+          "path": [
+            "scores"
+          ],
+          "as": "fields",
+          "except": null
+        },
+        {
+          "path": [
+            "logfoldchanges"
+          ],
+          "as": "fields",
+          "except": null
+        },
+        {
+          "path": [
+            "pvals"
+          ],
+          "as": "fields",
+          "except": null
+        },
+        {
+          "path": [
+            "pvals_adj"
+          ],
+          "as": "fields",
+          "except": null
+        },
+        {
+          "path": [
+            "pts"
+          ],
+          "as": "columns",
+          "except": null
+        },
+        {
+          "path": [
+            "pts_rest"
+          ],
+          "as": "columns",
+          "except": null
+        },
+        {
+          "path": [
+            "params",
+            "reference"
+          ],
+          "as": "text",
+          "except": "rest"
+        }
+      ]
+    },
+    "enrichment": {
+      "title": "enrichment",
+      "calls": [],
+      "key": null,
+      "of": "obs",
+      "names": [
+        [
+          "params",
+          "groupby"
+        ]
+      ],
+      "holds": [
+        [
+          "table"
+        ]
+      ],
+      "categories": [
+        {
+          "path": [
+            "table",
+            "group"
+          ],
+          "as": "list",
+          "except": null
+        }
+      ]
+    },
+    "enrichment_of_programs": {
+      "title": "enrichment",
+      "calls": [],
+      "key": null,
+      "of": "obsm",
+      "names": [
+        [
+          "params",
+          "programs"
+        ]
+      ],
+      "holds": [
+        [
+          "table"
+        ]
+      ],
+      "categories": [
+        {
+          "path": [
+            "table",
+            "group"
+          ],
+          "as": "list",
+          "except": null
+        }
       ]
     },
     "dendrogram": {
@@ -1107,6 +1490,7 @@
         "pl.dendrogram(groupby=)"
       ],
       "key": "dendrogram_<column>",
+      "of": "obs",
       "names": [
         [
           "groupby"
@@ -1116,6 +1500,23 @@
         [
           "linkage"
         ]
+      ],
+      "categories": [
+        {
+          "path": [
+            "categories_ordered"
+          ],
+          "as": "list",
+          "except": null
+        },
+        {
+          "path": [
+            "dendrogram_info",
+            "ivl"
+          ],
+          "as": "list",
+          "except": null
+        }
       ]
     },
     "paga": {
@@ -1124,6 +1525,7 @@
         "pl.paga"
       ],
       "key": null,
+      "of": "obs",
       "names": [
         [
           "groups"
@@ -1133,7 +1535,8 @@
         [
           "connectivities"
         ]
-      ]
+      ],
+      "categories": []
     },
     "paga_sizes": {
       "title": "PAGA",
@@ -1141,8 +1544,19 @@
         "pl.paga"
       ],
       "key": "<column>_sizes",
+      "of": "obs",
       "names": [],
-      "holds": []
+      "holds": [],
+      "categories": []
+    },
+    "nhood_enrichment": {
+      "title": "neighborhood enrichment",
+      "calls": [],
+      "key": "<column>_nhood_enrichment",
+      "of": "obs",
+      "names": [],
+      "holds": [],
+      "categories": []
     },
     "embedding_density": {
       "title": "embedding density",
@@ -1150,6 +1564,7 @@
         "pl.embedding_density(key=)"
       ],
       "key": null,
+      "of": "obs",
       "names": [
         [
           "covariate"
@@ -1159,7 +1574,8 @@
         [
           "components"
         ]
-      ]
+      ],
+      "categories": []
     },
     "scrublet": {
       "title": "doublet scores",
@@ -1167,6 +1583,7 @@
         "pl.scrublet_score_distribution"
       ],
       "key": null,
+      "of": "obs",
       "names": [
         [
           "batched_by"
@@ -1176,6 +1593,15 @@
         [
           "batches"
         ]
+      ],
+      "categories": [
+        {
+          "path": [
+            "batches"
+          ],
+          "as": "keys",
+          "except": null
+        }
       ]
     }
   }

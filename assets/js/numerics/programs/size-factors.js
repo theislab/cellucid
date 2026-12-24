@@ -7,7 +7,9 @@
  *
  * A cell's factor is its total divided by the target in float64, rounded
  * once to float32; a total that is not a number gives none (NaN), and a
- * total of 0 a factor of 0 (scanpy's division leaves such a cell at 0).
+ * total of 0 a factor of 0 (scanpy's division leaves such a cell at 0). Where
+ * no cell has a total over 0 there is nothing to normalize: refused from the
+ * plan (`no-totals`).
  * One unit a grain of cells, so the summary's counts are the same however
  * many workers run it.
  *
@@ -21,6 +23,8 @@
 
 import { grainEnd, grainFirst, grainsOf } from '../pass/grain.js';
 import { defineProgram } from '../program.js';
+import { KernelRefusal } from '../refusal.js';
+import { ContractError } from '../../utils/errors.js';
 
 export const SIZE_FACTORS = defineProgram({
   id: 'size-factors',
@@ -28,7 +32,7 @@ export const SIZE_FACTORS = defineProgram({
 
   shape(params, lengths) {
     if (!(params.targetSum > 0 && Number.isFinite(params.targetSum))) {
-      throw new TypeError(`Program 'size-factors': targetSum is the total every cell is normalized to, a positive number, not ${String(params.targetSum)}.`);
+      throw new ContractError('size-factors-target-sum', `Program 'size-factors': targetSum is the total every cell is normalized to, a positive number, not ${String(params.targetSum)}.`);
     }
     return { n: lengths.total, grains: grainsOf(lengths.total) };
   },
@@ -61,12 +65,12 @@ export const SIZE_FACTORS = defineProgram({
   },
 
   *plan(S) {
-    if (S.n === 0) return { summary: { cells: 0, zero: 0, unknown: 0 } };
     const [zero, unknown] = yield ['divide'];
+    if (zero + unknown === S.n) throw new KernelRefusal('no-totals', { cells: S.n });
     return { summary: { cells: S.n, zero, unknown } };
   },
 
-  work: S => [{ phase: 'divide', count: S.n, calls: S.n === 0 ? 0 : 1 }],
+  work: S => [{ phase: 'divide', count: S.n, calls: 1 }],
 
   // One worker's nanoseconds a cell, for a price before this machine has run it: a read, a division and a write,
   // as `codes-at`'s pick (developer doc 40, the Prepare methods). The first run's own rates take their place.
@@ -87,11 +91,6 @@ export const SIZE_FACTORS = defineProgram({
       name: 'a median target, totals that are not whole',
       params: { targetSum: 2471.5 },
       inputs: rng => ({ total: Float64Array.from({ length: 23 }, () => rng.unit() * 5000) }),
-    },
-    {
-      name: 'no cell',
-      params: { targetSum: 1e4 },
-      inputs: () => ({ total: new Float64Array(0) }),
     },
   ],
 });

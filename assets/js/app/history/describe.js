@@ -1,28 +1,30 @@
 /**
  * @fileoverview The history as an agent, a notebook or the docs read it:
- * `history.summary` (the whole tracker at a glance, without its steps: a
+ * `history.summary` (the whole history at a glance, without its steps: a
  * size that grows with branches, groups and turns, never with steps),
  * `history.get` (one branch's path, a page at a time, so every answer stays
  * under the connector's result limit), and `history.step` (one step in
- * full). Pure: it reads the live trackers (`tree.js`), never changes them.
+ * full). Pure: it reads the live histories (`tree.js`), never changes them.
  *
  * **Said for its reader.** An agent while the dataset is set to names and
- * summaries only reads the history through `trackerAsSent`: every step as
+ * summaries only reads the history through `historyAsSent`: every step as
  * the data guard lets it out (`agent/bridge/data-guard.js` `stepAsSent`:
  * its label said again from its outcome without a number that is one
  * cell's own value or a median target). A step's label is said for a
  * person once, when it is recorded, and every history text is built from
- * it, so each read for such a reader is built from that tracker instead.
+ * it, so each read for such a reader is built from that history instead.
  *
  * @module app/history/describe
  */
 
-import { idNumber } from './model.js';
+import { asComputed, idNumber } from './model.js';
 import { depthOf, isOnPath, pathTo, stepOf } from './tree.js';
 import { staleReasons } from './provenance.js';
 import { parameterFacts } from './exports/step-text.js';
 
-import { HISTORY_PAGE_STEPS as DEFAULT_PAGE_STEPS } from '../actions/definitions/history.js';
+import { journalEntries } from './journal.js';
+import { HISTORY_PAGE_STEPS as DEFAULT_PAGE_STEPS, HISTORY_SUMMARY_DELETED as DEFAULT_DELETED } from '../actions/definitions/history.js';
+import { ActionRefused } from '../actions/dispatcher.js';
 import { stepAsSent } from '../agent/bridge/data-guard.js';
 
 const idName = record => ({ id: record.id, name: record.name });
@@ -42,22 +44,22 @@ export function stepOfReader(step, catalog) {
 }
 
 /**
- * A tracker as an agent under names and summaries only reads it: each step
+ * A history as an agent under names and summaries only reads it: each step
  * as `stepOfReader` says it, its branches, groups and notes shared; the
- * tracker itself when no step holds anything withheld. A live tracker (its
- * steps a Map, `tree.js`) or a record (an array, `trackerRecord`), the same
+ * history itself when no step holds anything withheld. A live history (its
+ * steps a Map, `tree.js`) or a record (an array, `historyRecord`), the same
  * form back.
  *
- * @template {{steps: Map<string, object>|object[]}} Tracker
- * @param {Tracker} tracker
+ * @template {{steps: Map<string, object>|object[]}} History
+ * @param {History} history
  * @param {{has: (type: string) => boolean, get: (type: string) => object}} catalog
- * @returns {Tracker}
+ * @returns {History}
  */
-export function trackerAsSent(tracker, catalog) {
-  const listed = tracker.steps instanceof Map ? [...tracker.steps.values()] : tracker.steps;
+export function historyAsSent(history, catalog) {
+  const listed = history.steps instanceof Map ? [...history.steps.values()] : history.steps;
   const sent = listed.map(step => stepOfReader(step, catalog));
-  if (sent.every((step, index) => step === listed[index])) return tracker;
-  return { ...tracker, steps: tracker.steps instanceof Map ? new Map(sent.map(step => [step.id, step])) : sent };
+  if (sent.every((step, index) => step === listed[index])) return history;
+  return { ...history, steps: history.steps instanceof Map ? new Map(sent.map(step => [step.id, step])) : sent };
 }
 
 /**
@@ -89,19 +91,22 @@ function noteResult(note) {
 }
 
 /**
- * `history.summary`: trackers, branches (fork step, tip, own steps, flags),
+ * `history.summary`: histories, branches (fork step, tip, own steps, flags),
  * groups, bookmarks, turns, the recording switch, the pending branch, stale
- * results and Recently deleted, without the steps; the notes on the tracker,
+ * results and Recently deleted, without the steps; the notes on the history,
  * each branch, group and turn in full (a turn's first is its summary), not
  * only counted: an agent told "notes: 1" with no way to read the text could
- * report as not recorded what the note says was done.
+ * report as not recorded what the note says was done. Of Recently deleted the
+ * newest `deleted` entries of the histories `restorable`, each as
+ * `history.journal.undo` takes it, and how many there are.
  */
-export function historySummary(tracker, { trackers, active, pending, stale }) {
-  const own = new Map([...tracker.branches.keys()].map(id => [id, 0]));
-  const groups = new Map([...tracker.groups.keys()].map(id => [id, { first: null, last: null, steps: 0, branch: null }]));
+export function historySummary(history, { histories, active, pending, stale, restorable, deleted = DEFAULT_DELETED }) {
+  const entries = journalEntries(restorable);
+  const own = new Map([...history.branches.keys()].map(id => [id, 0]));
+  const groups = new Map([...history.groups.keys()].map(id => [id, { first: null, last: null, steps: 0, branch: null }]));
   const turnSteps = new Map();
   const bookmarks = [];
-  for (const step of tracker.steps.values()) {
+  for (const step of history.steps.values()) {
     own.set(step.branch, (own.get(step.branch) ?? 0) + 1);
     if (step.group !== null) {
       const facts = groups.get(step.group);
@@ -116,33 +121,36 @@ export function historySummary(tracker, { trackers, active, pending, stale }) {
     for (const name of step.squashed?.carried.bookmarks ?? []) bookmarks.push({ name, step: step.id });
   }
   return {
-    tracker: idName(tracker),
-    notes: tracker.notes.map(noteResult),
-    trackers: trackers.map(each => ({
+    history: idName(history),
+    notes: history.notes.map(noteResult),
+    histories: histories.map(each => ({
       id: each.id, name: each.name, active: each === active, steps: each.steps.size, start: each.start.kind,
     })),
-    head: tracker.headId,
-    active_branch: tracker.activeBranch,
-    main_branch: tracker.mainBranch,
-    recording: { on: tracker.paused === null, since: tracker.paused?.at ?? null },
-    pending: pending === null || tracker !== active ? null : { name: pending.name, from: pending.from },
-    steps: tracker.steps.size,
-    branches: [...tracker.branches.values()].sort((a, b) => idNumber(a.id) - idNumber(b.id)).map(branch => ({
+    head: history.headId,
+    active_branch: history.activeBranch,
+    main_branch: history.mainBranch,
+    recording: { on: history.paused === null, since: history.paused?.at ?? null },
+    pending: pending === null || history !== active ? null : { name: pending.name, from: pending.from },
+    steps: history.steps.size,
+    branches: [...history.branches.values()].sort((a, b) => idNumber(a.id) - idNumber(b.id)).map(branch => ({
       id: branch.id, name: branch.name, base: branch.base, tip: branch.tip, steps: own.get(branch.id) ?? 0,
-      main: branch.id === tracker.mainBranch, locked: branch.locked, archived: branch.archived,
-      active: branch.id === tracker.activeBranch, notes: branch.notes.map(noteResult),
+      main: branch.id === history.mainBranch, locked: branch.locked, archived: branch.archived,
+      active: branch.id === history.activeBranch, notes: branch.notes.map(noteResult),
     })),
-    groups: [...tracker.groups.values()].sort((a, b) => idNumber(a.id) - idNumber(b.id)).map(group => {
+    groups: [...history.groups.values()].sort((a, b) => idNumber(a.id) - idNumber(b.id)).map(group => {
       const facts = groups.get(group.id);
       return { id: group.id, name: group.name, branch: facts.branch, first: facts.first, last: facts.last, steps: facts.steps, notes: group.notes.map(noteResult) };
     }),
     bookmarks: bookmarks.sort((a, b) => idNumber(a.step) - idNumber(b.step)),
-    turns: [...tracker.turns.values()].map(turn => ({
+    turns: [...history.turns.values()].map(turn => ({
       id: turn.id, label: turn.label, by: byResult(turn.by), steps: turnSteps.get(turn.id) ?? 0, branch: turn.branch,
       notes: turn.notes.map(noteResult),
     })),
     stale,
-    recently_deleted: tracker.journal.filter(entry => !entry.purged).length,
+    recently_deleted: {
+      total: entries.length,
+      entries: entries.slice(0, deleted).map(each => ({ entry: each.entry.id, history: each.history.id, label: each.entry.label, at: each.entry.at })),
+    },
   };
 }
 
@@ -163,6 +171,7 @@ function stepRow(step, shown) {
     host: step.by.host,
     turn: step.by.turn,
     at: step.at,
+    read_at: step.readAt,
     status: step.status,
     note: step.reason,
     touches: [...step.touches],
@@ -171,12 +180,12 @@ function stepRow(step, shown) {
   };
 }
 
-/** Every step of a tracker, root first, parents before children (oldest child first), without recursion. */
-function stepsInOrder(tracker) {
+/** Every step of a history, root first, parents before children (oldest child first), without recursion. */
+function stepsInOrder(history) {
   const out = [];
-  const pending = [tracker.rootId];
+  const pending = [history.rootId];
   while (pending.length > 0) {
-    const step = stepOf(tracker, pending.pop());
+    const step = stepOf(history, pending.pop());
     out.push(step);
     for (let index = step.children.length - 1; index >= 0; index--) pending.push(step.children[index]);
   }
@@ -184,36 +193,39 @@ function stepsInOrder(tracker) {
 }
 
 /**
- * `history.get`: one page of steps of `tracker`: the path to the step shown,
- * to a branch's tip (`branch`) or every branch (`all_branches`); only those
+ * `history.get`: one page of steps of `history`: the path to the step shown,
+ * to a branch's tip (`branch`), in the order the work was computed (`model.js`
+ * `asComputed`), or every branch (`all_branches`), as recorded; only those
  * recorded at or after `since`; from `cursor`, `limit` of them; each with
- * the `fields` asked for (params in words, notes, bookmark).
+ * the `fields` asked for (params in words, notes, bookmark). `now` is the
+ * clock the steps' `at` are of: a model has none, and "an hour ago" needs it.
  */
-export function historyPage(tracker, {
+export function historyPage(history, {
   branch = null, all_branches: allBranches = false, since = undefined, limit = DEFAULT_PAGE_STEPS, cursor = undefined, fields = [],
-}, { trackers, active, catalog = null }) {
-  if (branch !== null && allBranches) throw new RangeError('Name a branch or ask for every branch, not both.');
+}, { histories, active, now, catalog = null }) {
+  if (branch !== null && allBranches) throw new ActionRefused('Name a branch or ask for every branch, not both.', { code: 'history-branch-or-all', type: 'history.get' });
   const along = branch === null ? null : branch.tip;
-  let listed = allBranches ? stepsInOrder(tracker) : pathTo(tracker, along ?? tracker.headId);
+  let listed = allBranches ? stepsInOrder(history) : asComputed(pathTo(history, along ?? history.headId));
   if (since !== undefined) listed = listed.filter(step => step.at !== null && step.at >= since);
   let start = 0;
   if (cursor !== undefined) {
     const at = listed.findIndex(step => step.id === cursor);
-    if (at < 0) throw new RangeError(`There is no step "${cursor}" ${allBranches ? 'in the tracker' : `on the path to ${along === null ? 'the step shown' : `the tip of "${branch.name}"`}`}${since === undefined ? '' : ' since then'}; start again without a cursor.`);
+    if (at < 0) throw new ActionRefused(`There is no step "${cursor}" ${allBranches ? 'in the history' : `on the path to ${along === null ? 'the step shown' : `the tip of "${branch.name}"`}`}${since === undefined ? '' : ' since then'}; start again without a cursor.`, { code: 'no-such-step', type: 'history.get' });
     start = at + 1;
   }
   const page = listed.slice(start, start + limit);
-  const headDepth = depthOf(tracker, tracker.headId);
+  const headDepth = depthOf(history, history.headId);
   const last = start + page.length;
   const wanted = new Set(fields);
   return {
-    tracker: idName(tracker),
-    trackers: trackers.map(each => ({ id: each.id, name: each.name, active: each === active })),
-    head: tracker.headId,
-    branches: [...tracker.branches.values()].map(each => ({ name: each.name, tip: each.tip, active: each.id === tracker.activeBranch })),
+    history: idName(history),
+    histories: histories.map(each => ({ id: each.id, name: each.name, active: each === active })),
+    head: history.headId,
+    now,
+    branches: [...history.branches.values()].map(each => ({ name: each.name, tip: each.tip, active: each.id === history.activeBranch })),
     steps: page.map(step => {
-      const depth = depthOf(tracker, step.id);
-      const shown = (along === null && !allBranches) || (depth <= headDepth && isOnPath(tracker, step.id, tracker.headId));
+      const depth = depthOf(history, step.id);
+      const shown = (along === null && !allBranches) || (depth <= headDepth && isOnPath(history, step.id, history.headId));
       const row = stepRow(step, shown);
       if (wanted.has('params')) {
         const schema = step.type !== null && catalog?.has?.(step.type) ? catalog.get(step.type).params : null;
@@ -229,12 +241,12 @@ export function historyPage(tracker, {
 }
 
 /** `history.step`: one step in full, with why it is stale. */
-export function describeStep(tracker, step, { catalog, stale, onPath }) {
+export function describeStep(history, step, { catalog, stale, onPath }) {
   const schema = step.type !== null && catalog?.has?.(step.type) ? catalog.get(step.type).params : null;
-  const branch = tracker.branches.get(step.branch);
-  const group = step.group === null ? null : tracker.groups.get(step.group);
+  const branch = history.branches.get(step.branch);
+  const group = step.group === null ? null : history.groups.get(step.group);
   return {
-    tracker: idName(tracker),
+    history: idName(history),
     id: step.id,
     parent: step.parent,
     children: [...step.children],
@@ -254,6 +266,7 @@ export function describeStep(tracker, step, { catalog, stale, onPath }) {
     touches: [...step.touches],
     views: [...(step.views ?? [])],
     reads: Object.keys(step.reads),
+    read_at: step.readAt,
     status: step.status,
     reason: step.reason,
     squashed: step.squashed === null ? null : {
@@ -263,7 +276,7 @@ export function describeStep(tracker, step, { catalog, stale, onPath }) {
     notes: step.notes.map(noteResult),
     bookmark: step.bookmark,
     group: group === undefined || group === null ? null : idName(group),
-    replay_of: step.replayOf === null ? null : { tracker: step.replayOf.tracker, step: step.replayOf.step },
+    replay_of: step.replayOf === null ? null : { history: step.replayOf.history, step: step.replayOf.step },
     stale: stale === null ? null : {
       cause: stale.cause === null ? null : { step: stale.cause.id, label: stale.cause.label },
       reasons: staleReasons(stale),

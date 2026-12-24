@@ -6,12 +6,12 @@
  * the same sums the same way.
  *
  *   const ink = new InkPass(gl);
- *   ink.resize(width, height);  // the frame's size, inside the caller's GPU accounting
+ *   ink.resize(width, height, pixelRatio);  // the frame's size, inside the caller's GPU accounting
  *   // for each pane, with the pane's viewport set:
  *   ink.begin();                // the targets bound and cleared in the pane, additive blending
  *   //   ... draw the points with INK_VS / INK_FS (`ink-shaders.js`), u_inkWeight per pass,
  *   //   ... in the one draw order the look has (sums are order-exact only to the last bit)
- *   ink.end({ strength, readShare, zeroColor, unreadColor, neutralInk, mix, colorMap });
+ *   ink.end({ strength, readShare, zeroColor, unreadColor, neutralInk, mix, colorMap, tint });
  *   // the pane's ink is composited over the frame; the caller's state is as before begin()
  *
  * fp32 targets, not half-float: half-float sums lose small additions from
@@ -27,28 +27,31 @@ import { missingFloatAccumulation } from '../density/float-accumulation.js';
 import { FullPaneTriangle, FULL_PANE_VS } from '../density/full-pane.js';
 import { capturePipelineState, restorePipelineState } from '../density/pipeline-state.js';
 import { ReductionChain, ReductionLevels, reductionLevelsBytes } from '../density/reduce.js';
-import { INK_BLOCK, INK_BLOCK_FS, INK_MIXES, INK_RESOLVE_FS } from './ink-shaders.js';
+import { ContractError } from '../../utils/errors.js';
+import { INK_BLOCK_FS, INK_MIXES, INK_RESOLVE_FS, inkBlockTexels } from './ink-shaders.js';
 
 /** Bytes per texel of the two accumulation targets: RGBA32F and RG32F. */
 const TARGET_BYTES_PER_TEXEL = 16 + 8;
 /** Bytes per texel of the block statistics (RG32F). */
 const BLOCK_BYTES_PER_TEXEL = 8;
 /**
- * The GPU bytes the targets of a frame of `width` × `height` pixels hold
- * (`InkPass.resize`): the two accumulation targets, the block statistics
+ * The GPU bytes the targets of a frame of `width` × `height` pixels, at
+ * `pixelRatio` of them per CSS pixel, hold (`InkPass.resize`): the two accumulation targets, the block statistics
  * and their reduction's levels. Known before they are made, so a refusal
  * names the bytes it could not get, and counted from here once they are.
  *
  * @param {number} width
  * @param {number} height
+ * @param {number} pixelRatio
  * @returns {number}
  */
-export function inkTargetBytes(width, height) {
+export function inkTargetBytes(width, height, pixelRatio) {
   if (!Number.isInteger(width) || width < 1 || !Number.isInteger(height) || height < 1) {
     throw new RangeError(`The ink's targets are a whole number of pixels each way, not ${width}×${height}.`);
   }
-  const blockWidth = Math.ceil(width / INK_BLOCK);
-  const blockHeight = Math.ceil(height / INK_BLOCK);
+  const block = inkBlockTexels(pixelRatio);
+  const blockWidth = Math.ceil(width / block);
+  const blockHeight = Math.ceil(height / block);
   return width * height * TARGET_BYTES_PER_TEXEL + blockWidth * blockHeight * BLOCK_BYTES_PER_TEXEL
     + reductionLevelsBytes(blockWidth, blockHeight, 'RG32F');
 }
@@ -76,6 +79,9 @@ const COLOR_MAP_UNIT = 3;
  * @property {ArrayLike<ArrayLike<number>>|null} colorMap - For the mix of
  *   values, the colour map's stops (sRGB, 0..1, at least two, evenly spaced
  *   from 0 to 1, as `data/palettes.js` holds them); null for colours.
+ * @property {ArrayLike<number>} tint - The tint while a highlight is shown
+ *   (`HIGHLIGHT_TINT`): the background (sRGB, 0..1) and the share of the way
+ *   to it every layer's colour is mixed, 0 for none; four numbers.
  */
 
 /**
@@ -136,6 +142,7 @@ function floatTexture(gl, internalFormat, width, height) {
  * @typedef {object} InkTargets
  * @property {number} width
  * @property {number} height
+ * @property {number} pixelRatio
  * @property {WebGLTexture} coloured
  * @property {WebGLTexture} lower
  * @property {WebGLFramebuffer} accumulation
@@ -172,16 +179,18 @@ export class InkPass {
     this._fullPane = null;
     /** @type {ReductionChain|null} */
     this._sums = null;
-    /** The colour map's texture and the stops it holds (`_colorMapFor`). */
-    /** @type {WebGLTexture|null} */
+    /**
+     * The colour map's texture and the stops it holds (`_colorMapFor`).
+     * @type {WebGLTexture|null}
+     */
     this._colorMap = null;
     this._colorMapStops = new Float32Array(0);
     try {
       this._blockProgram = createProgram(gl, FULL_PANE_VS, INK_BLOCK_FS);
-      this._blockUniforms = requireUniforms(gl, this._blockProgram, ['u_coloured', 'u_lower', 'u_region', 'u_readShare']);
+      this._blockUniforms = requireUniforms(gl, this._blockProgram, ['u_coloured', 'u_lower', 'u_region', 'u_readShare', 'u_blockTexels']);
       this._resolveProgram = createProgram(gl, FULL_PANE_VS, INK_RESOLVE_FS);
       this._resolveUniforms = requireUniforms(gl, this._resolveProgram, [
-        'u_coloured', 'u_lower', 'u_typical', 'u_strength', 'u_zeroColor', 'u_unreadColor', 'u_neutral', 'u_neutralInk',
+        'u_coloured', 'u_lower', 'u_typical', 'u_strength', 'u_zeroColor', 'u_unreadColor', 'u_neutral', 'u_neutralInk', 'u_tint',
         'u_inkMix', 'u_colorMap',
       ]);
       this._fullPane = new FullPaneTriangle(gl);
@@ -196,7 +205,7 @@ export class InkPass {
   get bytes() {
     const targets = this._targets;
     const colorMap = (this._colorMapStops.length / 4) * STOP_BYTES;
-    return targets === null ? colorMap : inkTargetBytes(targets.width, targets.height) + colorMap;
+    return targets === null ? colorMap : inkTargetBytes(targets.width, targets.height, targets.pixelRatio) + colorMap;
   }
 
   /**
@@ -235,7 +244,8 @@ export class InkPass {
 
   /**
    * Size the targets for a frame of `width` × `height` pixels (the
-   * framebuffer the points are drawn for); nothing is made again at the size
+   * framebuffer the points are drawn for) at `pixelRatio` drawn pixels per CSS
+   * pixel, which sizes the blocks; nothing is made again at the size and ratio
    * they have. It asks the context nothing: the caller reads its answer, at
    * once (a figure, the look entered) or once the GPU has run the frame that
    * made them (`framebuffers`, `deferFramebufferCheck`). Their formats are
@@ -245,25 +255,28 @@ export class InkPass {
    *
    * @param {number} width
    * @param {number} height
+   * @param {number} pixelRatio
    */
-  resize(width, height) {
+  resize(width, height, pixelRatio) {
     if (!Number.isInteger(width) || width < 1 || !Number.isInteger(height) || height < 1) {
       throw new RangeError(`The ink's targets are a whole number of pixels each way, not ${width}×${height}.`);
     }
     if (this._outside !== null) throw new Error('The ink cannot be resized between begin() and end().');
-    if (this._targets !== null && this._targets.width === width && this._targets.height === height) return;
+    const block = inkBlockTexels(pixelRatio);
+    const held = this._targets;
+    if (held !== null && held.width === width && held.height === height && held.pixelRatio === pixelRatio) return;
     this._deleteTargets();
     const gl = this.gl;
     const previousTexture = gl.getParameter(gl.TEXTURE_BINDING_2D);
     const previousFramebuffer = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
     /** @type {Partial<InkTargets>} */
-    const made = { width, height };
+    const made = { width, height, pixelRatio };
     try {
       made.coloured = floatTexture(gl, gl.RGBA32F, width, height);
       made.lower = floatTexture(gl, gl.RG32F, width, height);
       made.accumulation = this._framebuffer([made.coloured, made.lower]);
-      const blockWidth = Math.ceil(width / INK_BLOCK);
-      const blockHeight = Math.ceil(height / INK_BLOCK);
+      const blockWidth = Math.ceil(width / block);
+      const blockHeight = Math.ceil(height / block);
       made.blocks = floatTexture(gl, gl.RG32F, blockWidth, blockHeight);
       made.blockFramebuffer = this._framebuffer([made.blocks]);
       made.levels = new ReductionLevels(gl, blockWidth, blockHeight, 'RG32F');
@@ -347,7 +360,7 @@ export class InkPass {
    *
    * @param {InkResolve} resolve
    */
-  end({ strength, readShare, zeroColor, unreadColor, neutralInk, mix, colorMap }) {
+  end({ strength, readShare, zeroColor, unreadColor, neutralInk, mix, colorMap, tint }) {
     const outside = this._outside;
     const targets = this._targets;
     if (outside === null || targets === null) throw new Error('The ink ended a pane it did not begin.');
@@ -360,6 +373,10 @@ export class InkPass {
     requireRgb(zeroColor, 'grey for 0');
     requireRgb(unreadColor, 'colour of cells not read');
     if (neutralInk !== null) requireRgb(neutralInk, 'neutral ink');
+    if (tint === null || typeof tint !== 'object' || tint.length !== 4
+      || !(tint[0] >= 0 && tint[0] <= 1 && tint[1] >= 0 && tint[1] <= 1 && tint[2] >= 0 && tint[2] <= 1 && tint[3] >= 0 && tint[3] <= 1)) {
+      throw new ContractError('ink-tint', 'The ink\'s tint is the background\'s three channels and a share, each from 0 to 1.');
+    }
     if (!Object.hasOwn(INK_MIXES, mix)) {
       throw new RangeError(`The ink mixes ${Object.keys(INK_MIXES).join(' or ')}, not ${mix}.`);
     }
@@ -377,8 +394,9 @@ export class InkPass {
       for (let unit = 0; unit <= COLOR_MAP_UNIT; unit++) gl.bindSampler(unit, null);
 
       // The pane's blocks, then their sums folded to one texel.
-      const blockWidth = Math.ceil(width / INK_BLOCK);
-      const blockHeight = Math.ceil(height / INK_BLOCK);
+      const blockTexels = inkBlockTexels(targets.pixelRatio);
+      const blockWidth = Math.ceil(width / blockTexels);
+      const blockHeight = Math.ceil(height / blockTexels);
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, targets.blockFramebuffer);
       gl.viewport(0, 0, blockWidth, blockHeight);
       gl.useProgram(this._blockProgram);
@@ -391,6 +409,7 @@ export class InkPass {
       gl.uniform1i(block.u_lower, 1);
       gl.uniform4i(block.u_region, x, y, width, height);
       gl.uniform1f(block.u_readShare, readShare);
+      gl.uniform1i(block.u_blockTexels, blockTexels);
       fullPane.draw();
       const typical = /** @type {ReductionChain} */ (this._sums).reduce(targets.levels, targets.blocks, blockWidth, blockHeight);
 
@@ -419,6 +438,7 @@ export class InkPass {
       gl.uniform1i(uniforms.u_neutral, neutralInk === null ? 0 : 1);
       const neutral = neutralInk ?? zeroColor;
       gl.uniform3f(uniforms.u_neutralInk, neutral[0], neutral[1], neutral[2]);
+      gl.uniform4f(uniforms.u_tint, tint[0], tint[1], tint[2], tint[3]);
       gl.enable(gl.BLEND);
       gl.blendEquation(gl.FUNC_ADD);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);

@@ -21,9 +21,9 @@ function requireNoiseResolution(value, owner) {
     || value < MIN_SMOKE_NOISE_RESOLUTION
     || value > MAX_SMOKE_NOISE_RESOLUTION
   ) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `Smoke noise ${owner} must be an integer between ${MIN_SMOKE_NOISE_RESOLUTION} and ${MAX_SMOKE_NOISE_RESOLUTION}.`
-    );
+    ), { code: 'smoke-noise-resolution' });
   }
   return value;
 }

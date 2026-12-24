@@ -5,8 +5,8 @@
  * (`cellucid.history.pseudocode_text`) and R (`cellucid_pseudocode`) write
  * the same text, pinned by the golden history's `expected.pseudocode`.
  *
- * - The lines follow the branch's path from the root to its tip (or to the
- *   step asked for).
+ * - The lines follow the path the export covers (`step-text.js`
+ *   `branchPath`): what the history shows, or a branch named, to its tip.
  * - A step taken by an agent or a notebook says so in a trailing comment.
  * - A run of steps in a group opens with `# --- QC ---` and closes with
  *   `# --- end of QC ---`.
@@ -27,6 +27,7 @@ import {
 } from './step-text.js';
 import { idNumber } from '../model.js';
 import { formatCountOf } from '../../../utils/format-units.js';
+import { ContractError } from '../../../utils/errors.js';
 
 function commentText(text) {
   return String(text).replace(/\s+/g, ' ').trim();
@@ -43,24 +44,24 @@ function stepLine(step) {
 
 /**
  * @param {object} options
- * @param {object} options.tracker - A `Tracker` record (`model.js`)
- * @param {string|null} [options.branch] - The branch (id or name); the tracker's main branch when null
- * @param {string|null} [options.to] - The last step covered (on the branch's path); its tip when null
+ * @param {object} options.history - A `History` record (`model.js`)
+ * @param {string|null} [options.branch] - The branch (id or name), to its tip; what the history shows when null (`branchPath`)
+ * @param {string|null} [options.to] - The last step covered, on the branch's path
  * @param {{name?: string|null}} [options.dataset]
  * @param {string|null} [options.version] - The Cellucid version
  * @returns {string}
  */
-export function historyPseudocode({ tracker, branch = null, to = null, dataset = {}, version = null }) {
-  if (tracker === null || typeof tracker !== 'object') throw new TypeError('Pseudocode needs the tracker');
-  const path = branchPath(tracker, { branch, to });
+export function historyPseudocode({ history, branch = null, to = null, dataset = {}, version = null }) {
+  if (history === null || typeof history !== 'object') throw new ContractError('export-history', 'Pseudocode needs the history');
+  const path = branchPath(history, { branch, to });
   const taken = path.steps.filter(step => step.kind !== 'root');
   const app = version ? `Cellucid ${version}` : 'Cellucid';
   const upTo = path.to === null ? '' : ` up to step ${idNumber(path.to)}`;
   const lines = [
     `# ${app}${dataset?.name ? ` · ${commentText(dataset.name)}` : ''}`,
-    `# Tracker "${commentText(tracker.name)}", branch "${commentText(path.branch.name)}"${upTo}: ${formatCountOf(taken.length, 'step')}`,
+    `# History "${commentText(history.name)}", branch "${commentText(path.branch.name)}"${upTo}: ${formatCountOf(taken.length, 'step')}`,
   ];
-  for (const run of groupRuns(taken, tracker)) {
+  for (const run of groupRuns(taken, history)) {
     const name = run.group === null ? null : commentText(run.group.name);
     if (name !== null) lines.push(`# --- ${name} ---`);
     for (const step of run.steps) {

@@ -188,11 +188,11 @@ test('the ink is the background\'s: dark on a light surface, light on a dark one
 });
 
 test('a record not aligned with its field, a centroid of no category, a style out of range and a kind the record lacks are refused', () => {
-  assert.throws(() => plan({ categories: CATEGORIES.slice(0, 4) }), /aligned/);
-  assert.throws(() => plan({ centroids: [{ category: 'Alpha', position: [0, 0], n_points: 3 }] }), /does not hold/);
-  assert.throws(() => plan({ centroids: [...centroids(), centroids()[0]] }), /Two centroids/);
-  assert.throws(() => plan({ centroids: centroids([0], 3) }), /2-dimensional view has 2 numbers/);
-  assert.throws(() => plan({ centroids: [{ category: 'Beta', position: [Number.NaN, 0], n_points: 3 }] }), /finite position/);
+  assert.throws(() => plan({ categories: CATEGORIES.slice(0, 4) }), { code: 'paga-categories-count' });
+  assert.throws(() => plan({ centroids: [{ category: 'Alpha', position: [0, 0], n_points: 3 }] }), { code: 'paga-centroid-category' });
+  assert.throws(() => plan({ centroids: [...centroids(), centroids()[0]] }), { code: 'paga-centroid-twice' });
+  assert.throws(() => plan({ centroids: centroids([0], 3) }), { code: 'paga-centroid-dimensions' });
+  assert.throws(() => plan({ centroids: [{ category: 'Beta', position: [Number.NaN, 0], n_points: 3 }] }), { code: 'paga-centroid-position' });
   assert.throws(() => plan({ sizes: [1, 2, 3] }), RangeError);
   assert.throws(() => plan({ visibleCounts: [1, 2, 3, 4, -1] }), RangeError);
   assert.throws(() => plan({ colors: COLORS.slice(1) }), RangeError);
@@ -203,8 +203,8 @@ test('a record not aligned with its field, a centroid of no category, a style ou
     assert.throws(() => plan({ style: { ...PAGA_DEFAULT_STYLE, ...style } }), RangeError, JSON.stringify(style));
   }
   const bare = { ...record(), tree: null, transitions: null };
-  assert.throws(() => plan({ record: bare, style: { ...PAGA_DEFAULT_STYLE, edges: 'tree' } }), /no tree/);
-  assert.throws(() => plan({ record: bare, style: { ...PAGA_DEFAULT_STYLE, edges: 'transitions' } }), /no transitions/);
+  assert.throws(() => plan({ record: bare, style: { ...PAGA_DEFAULT_STYLE, edges: 'tree' } }), { code: 'paga-no-tree' });
+  assert.throws(() => plan({ record: bare, style: { ...PAGA_DEFAULT_STYLE, edges: 'transitions' } }), { code: 'paga-no-transitions' });
   assert.throws(() => plan({ dimension: 4 }), RangeError);
   assert.throws(() => plan({ layoutKey: '' }), TypeError);
   // Only a plan the function made is a plan.

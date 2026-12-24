@@ -63,7 +63,7 @@ export function diskOperations({ crashAt = null, fail = null } = {}) {
       count++;
       if (crashAt !== null && count === crashAt) {
         dead = true;
-        throw domError('AbortError', `Crashed at operation ${count} (${what}).`);
+        throw Object.assign(domError('AbortError', `Crashed at operation ${count} (${what}).`), { crashedAt: count });
       }
       this.fail?.(kind, name);
     },

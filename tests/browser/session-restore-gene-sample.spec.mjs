@@ -18,10 +18,12 @@ import { readFile } from 'node:fs/promises';
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL, SAMPLE_ORIGIN } from './helpers/origins.mjs';
 import { anndataZarrZip } from './helpers/anndata-zarr-zip.mjs';
+import { whenStartupCodeLoaded } from './helpers/dataset-ready.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
 import { notificationsShown } from './helpers/what-pages-said.mjs';
 import { runForItsResult } from './helpers/analysis-run.mjs';
+import { whenHistoryKept } from './helpers/state-history.mjs';
 
 // Cells to open, Genes read for and the data mapping are in the Session
 // panel's sections, collapsed by default: open, as a viewer who opened them.
@@ -177,6 +179,7 @@ async function applyShare(page, percent, cells) {
 /** Open an analysis in the docked panel with `preset`, press Run, and wait for its result. */
 async function runAnalysis(page, modeId, preset, runLabel) {
   await page.evaluate(() => { document.getElementById('page-analysis-section').open = true; });
+  await whenStartupCodeLoaded(page);
   await page.evaluate(({ modeId, preset }) => window._comparisonModule.openAnalysis(modeId, preset), { modeId, preset });
   const panel = page.locator(`#analysis-panel-${modeId}`);
   await expect(panel).toBeVisible();
@@ -242,7 +245,7 @@ test('a session saved on a gene sample after a share round trip restores to the 
   const chooserPromise = page.waitForEvent('filechooser');
   await clickLoadSession(page);
   await (await chooserPromise).setFiles({ name: 'gene-sample.cellucid-session', mimeType: 'application/octet-stream', buffer: bytes });
-  await expect.poll(() => messages(page), { timeout: 120_000 }).toContain(RESTORED);
+  await expect.poll(() => messages(page), { timeout: 120_000 }).toContainEqual(expect.stringContaining(RESTORED));
   expect(await page.evaluate(() => ({ field: window._cellucidState.getActiveField()?.key ?? null, highlighted: window._cellucidState.getTotalHighlightedCellCount() }))).toEqual(saved);
   // Every analysis has its result back, the ones in closed rows (nothing
   // drawn there yet) as well as the open one.
@@ -260,7 +263,7 @@ test('a session saved on a gene sample after a share round trip restores to the 
   // The loaded history (with the gene picked since) is kept in this browser,
   // and a reload offers to continue it: reloaded once that is written (a
   // change is written moments after it is made, `app/history/autosave.js`).
-  await page.evaluate(() => window._cellucidHistories.flush());
+  await whenHistoryKept(page);
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect.poll(() => page.evaluate(() => window._cellucidState?.pointCount ?? 0), { timeout: 120_000 }).toBe(CELLS);
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.startupPhase), { timeout: 120_000 }).toBe('ready');

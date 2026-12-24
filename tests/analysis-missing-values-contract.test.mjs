@@ -2,10 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { adoptCategoryCounts, categoryCounts } from '../assets/js/app/analysis/shared/category-counts.js';
 
-import {
-  DataLayer,
-  excludeMissingCategoricalValues,
-} from '../assets/js/app/analysis/data/data-layer.js';
+import { DataLayer } from '../assets/js/app/analysis/data/data-layer.js';
+import { excludeMissingCategoricalValues } from '../assets/js/app/analysis/data/page-values.js';
 import { PlotHelpers } from '../assets/js/app/analysis/core/plugin-contract.js';
 import { runStatisticalTests } from '../assets/js/app/analysis/stats/statistical-tests.js';
 
@@ -163,8 +161,7 @@ test('Quick Insights composition excludes missing cells from the counts and the 
       categories: ['T', 'B'],
       codes: Uint16Array.of(0, 0, 65_535, 65_535, 65_535, 1),
     },
-    ['page-1'],
-    { 'page-1': { cellIndices: Uint32Array.of(0, 1, 2, 3, 4, 5) } },
+    [{ cellIndices: Uint32Array.of(0, 1, 2, 3, 4, 5) }],
   );
   assert.equal(summary.total, 3);
   assert.deepEqual(
@@ -176,8 +173,7 @@ test('Quick Insights composition excludes missing cells from the counts and the 
     await insights._summarizeCategoricalAcrossPages(
       'cell_type',
       { categories: ['T'], codes: Uint16Array.of(65_535) },
-      ['page-1'],
-      { 'page-1': { cellIndices: Uint32Array.of(0) } },
+      [{ cellIndices: Uint32Array.of(0) }],
     ),
     null,
   );

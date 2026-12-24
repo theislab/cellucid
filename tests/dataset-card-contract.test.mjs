@@ -8,6 +8,7 @@ import test from 'node:test';
 
 import {
   describeConversion,
+  describeCopy,
   describeDetails,
   describeGraph,
   describeOrigin,
@@ -80,7 +81,7 @@ function element(ownerDocument, tag = 'div') {
 /** No host is paced, and nothing is forgotten. */
 const NO_PACE = { now: () => null, watch: () => () => {}, forget() {} };
 
-function makeCard({ storage = null, mapping = null, log = new TransferLog({ console: null }), view = fakeView(), pace = NO_PACE } = {}) {
+function makeCard({ storage = null, mapping = null, log = new TransferLog({ console: null }), view = fakeView(), pace = NO_PACE, copyOf = () => null, openNewVersion = () => {} } = {}) {
   const documentOwner = fakeDocument(view);
   const make = () => element(documentOwner);
   const dom = {
@@ -90,11 +91,19 @@ function makeCard({ storage = null, mapping = null, log = new TransferLog({ cons
     summary: make(),
     cells: make(),
     genes: make(),
+    maps: make(),
     origin: make(),
     conversion: make(),
+    leftOut: make(),
+    leftOutText: make(),
+    leftOutNotes: make(),
     descriptionBlock: make(),
     description: make(),
     descriptionToggle: make(),
+    copy: make(),
+    copyText: make(),
+    copyButton: make(),
+    copyFacts: make(),
     read: make(),
     pace: make(),
     paceText: make(),
@@ -105,22 +114,29 @@ function makeCard({ storage = null, mapping = null, log = new TransferLog({ cons
   const content = make();
   content.appendChild(dom.detailsList);
   const notices = [];
+  const dismissed = [];
   const card = initDatasetCard({
     dom,
     describeStorage: () => storage,
     describeMapping: () => mapping,
     log,
     pace,
+    copyOf,
+    openNewVersion,
     notifications: {
       info: message => {
         notices.push(message);
         return `notice-${notices.length}`;
       },
-      dismiss() {},
+      warning(message, options) {
+        notices.push({ message, options });
+        return `notice-${notices.length}`;
+      },
+      dismiss: notice => dismissed.push(notice),
     },
     opening: { active: false },
   });
-  return { card, dom, notices, log };
+  return { card, dom, notices, dismissed, log };
 }
 
 function identity(name, overrides = {}) {
@@ -129,8 +145,8 @@ function identity(name, overrides = {}) {
     name,
     description: '',
     stats: {
-      n_cells: 561947,
-      n_genes: 5103,
+      n_cells: 560646,
+      n_genes: 1800,
       n_obs_fields: 16,
       n_categorical_fields: 14,
       n_continuous_fields: 2,
@@ -207,9 +223,9 @@ test('details list what the reader knows, links where there is an address', () =
     }),
     ZARR_FOLDER,
     {
-      genes: 5103,
+      genes: 1800,
       graph: { edges: null },
-      embeddings: { shown: ['UMAP 2D', 'UMAP 3D'], arrays: 5 },
+      embeddings: { shown: ['UMAP 2D', 'UMAP 3D'], dimensions: [2, 3], arrays: 5 },
       layers: [],
       raw: false,
       latent: 'scanvi',
@@ -226,12 +242,23 @@ test('details list what the reader knows, links where there is an address', () =
   assert.equal(byLabel.Citation.href, 'https://doi.org/10.1126/science.abo0510');
   assert.equal(byLabel.File.href, ZARR_FOLDER.url);
   assert.equal(byLabel.Format.value, 'AnnData, Zarr v2 folder');
-  assert.equal(byLabel.Cells.value, '561,947');
+  assert.equal(byLabel.Cells.value, '560,646');
   assert.equal(byLabel['Obs fields'].value, '16 (14 categorical, 2 continuous)');
   assert.equal(byLabel.Embeddings.value, 'UMAP 2D, UMAP 3D (2 of 5 obsm arrays)');
   assert.equal(byLabel['Neighbor graph'].value, '2M edges');
   assert.equal(byLabel['Latent space'].value, 'scanvi');
   assert.equal(byLabel['Vector fields'].value, 'None');
+});
+
+test('details name the modality genes are read of, then the others, each with its cells where it does not hold every one', () => {
+  const row = (modality, modalities) => describeDetails(identity('cells'), LOCAL_H5AD, {
+    genes: 400, graph: null, embeddings: { shown: ['UMAP 2D'], arrays: 1 }, modality, modalities, layers: [], raw: false, latent: null, vectorFields: [],
+  }).find(({ label }) => label === 'Modality')?.value;
+  const sketch = { name: 'sketch', share: '300 of 2,000 cells' };
+  const rna = { name: 'RNA', share: null };
+  assert.equal(row('RNA', [sketch, rna]), 'RNA; also sketch (300 of 2,000 cells)');
+  assert.equal(row('sketch', [sketch]), 'sketch (300 of 2,000 cells)');
+  assert.equal(row(null, []), undefined, 'one feature space has none');
 });
 
 test('a file opened without a source of its own names no generic source', () => {
@@ -252,7 +279,7 @@ test('every show rewrites the box: nothing of an earlier dataset stays', () => {
 
   card.show(identity('Developing human immune system (Suo)', { description: 'Mapping the developing human immune system across organs' }), 'local-demo');
   assert.equal(dom.root.dataset.state, 'ready');
-  assert.equal(dom.cells.textContent, '562K');
+  assert.equal(dom.cells.textContent, '561K');
   assert.equal(dom.origin.textContent, 'Zarr v2 folder · theislab.github.io');
   assert.equal(dom.read.hidden, false);
   assert.match(dom.read.textContent, /(^|… )5\.5 MB read in 43 requests$/);
@@ -333,6 +360,90 @@ test('while the requests to the dataset\'s host are spaced apart the box says so
   assert.equal(local.dom.pace.hidden, true);
 });
 
+/** A copy as the box reads it (`data/link-copy.js` `UncheckedCopy`), whose host answers as a test says. */
+function uncheckedCopy(more = {}) {
+  const listeners = new Set();
+  return {
+    name: 'Atlas', host: 'zenodo.org', checkedAt: Date.now() - 3 * 86_400_000,
+    state: 'unchecked', why: 'offline', refusal: null, checking: false, asked: 0,
+    /** @type {Object} */ answer: {},
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    now(change) { Object.assign(this, change); for (const listener of [...listeners]) listener(); },
+    async check() {
+      this.asked++;
+      this.now({ checking: true });
+      await null;
+      this.now({ checking: false, ...this.answer });
+    },
+    ...more,
+    listeners,
+  };
+}
+
+test('a dataset opened from this browser\'s copy says in one line that it was not checked against its host, with Check; once it is the same version the line goes and keeps its room', async () => {
+  let copy = uncheckedCopy();
+  const { card, dom, notices } = makeCard({ copyOf: () => copy });
+  card.show(identity('Atlas'), 'link');
+  assert.equal(dom.copy.hidden, false);
+  assert.equal(dom.copyText.textContent, 'Not checked against zenodo.org');
+  assert.equal(dom.copyButton.textContent, 'Check');
+  // When it was checked last, and why it is not now, is behind the (i).
+  assert.match(dom.copyFacts.textContent, /^This computer is offline, so this browser's copy is open: the version zenodo\.org had 3 days ago\./);
+  assert.equal(dom.copy.title, dom.copyFacts.textContent);
+  // Nothing was heard to a person's Check: it is answered, not left looking unpressed.
+  dom.copyButton.click();
+  assert.deepEqual([dom.copyButton.textContent, dom.copyButton.disabled], ['Checking…', true]);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual([dom.copyButton.textContent, dom.copyButton.disabled], ['Check', false]);
+  assert.deepEqual(notices, ['This computer is offline. This browser\'s copy stays open.']);
+  // The host refuses it now: said behind the (i), with the host's own sentence.
+  copy.now({ why: 'answer', refusal: new Error('zenodo.org has nothing at this address any more.') });
+  assert.match(dom.copyFacts.textContent, /zenodo\.org has nothing at this address any more\./);
+  assert.equal(dom.copyText.textContent, 'Not checked against zenodo.org');
+  // The same version: nothing left to say, in silence.
+  copy.now({ state: 'same' });
+  assert.deepEqual([dom.copy.hidden, dom.copy.dataset.idle, dom.copyFacts.textContent, notices.length], [false, 'true', '', 1]);
+  // Another dataset starts without the line, and the copy before is not heard any more.
+  const before = copy;
+  copy = null;
+  card.show(identity('Other'), 'link');
+  assert.deepEqual([dom.copy.hidden, dom.copyFacts.textContent, before.listeners.size], [true, '', 0]);
+});
+
+test('a host\'s new version is told once, and opened only when the person says so', () => {
+  const copy = uncheckedCopy();
+  let opened = 0;
+  let shown = copy;
+  const { card, dom, notices, dismissed } = makeCard({ copyOf: () => shown, openNewVersion: () => { opened++; } });
+  card.show(identity('Atlas'), 'link');
+  copy.now({ state: 'changed' });
+  assert.equal(dom.copyText.textContent, 'Changed at zenodo.org');
+  assert.equal(dom.copyButton.textContent, 'Open new version');
+  assert.match(dom.copyFacts.textContent, /^zenodo\.org has another version now\. What is open, and all that is computed on it, is of this browser's copy/);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].message, 'Atlas changed at zenodo.org since this browser kept it. The earlier version stays open.');
+  assert.equal(opened, 0);
+  dom.copyButton.click();
+  notices[0].options.action.run();
+  assert.deepEqual([opened, copy.asked], [2, 0]);
+  // Shown again (its facts refreshed), it is not told again; with another dataset shown, the notice goes.
+  card.show(identity('Atlas'), 'link');
+  assert.equal(notices.length, 1);
+  shown = null;
+  card.show(identity('Other'), 'link');
+  assert.deepEqual(dismissed, ['notice-1']);
+});
+
+test('the copy\'s line stays in one row: where the host\'s name does not fit, the line says it without', () => {
+  const copy = uncheckedCopy({ host: 'cellxgene-census-public-us-west-2.s3.amazonaws.com' });
+  const { card, dom } = makeCard({ copyOf: () => copy });
+  Object.defineProperties(dom.copy, { clientWidth: { value: 30 }, scrollWidth: { get: () => dom.copyText.textContent.length } });
+  card.show(identity('Atlas'), 'link');
+  assert.equal(dom.copyText.textContent, 'Kept copy, not checked');
+  assert.match(dom.copy.title, /cellxgene-census-public-us-west-2\.s3\.amazonaws\.com/);
+  assert.ok([copy, { ...copy, state: 'changed' }].every(each => describeCopy(each).short.length <= 22));
+});
+
 test('a long description folds to two lines with More', () => {
   const { card, dom } = makeCard({ storage: LOCAL_H5AD });
   card.show(identity('Atlas', { description: 'x '.repeat(100) }), 'local-user');
@@ -343,18 +454,16 @@ test('a long description folds to two lines with More', () => {
   assert.equal(dom.descriptionToggle.textContent, 'Less');
 });
 
-test('a dataset read once into this browser says it was read whole, where it is kept and how much was not read, in one line', () => {
+test('a dataset read once into this browser says it was read whole and where it is kept, in one line', () => {
   assert.equal(describeConversion(null), '');
   assert.equal(describeConversion(LOCAL_H5AD), '', 'an AnnData file has no such line');
-  assert.equal(describeConversion(LOCAL_RDS), "Read whole once (it cannot be read in parts), kept in this browser's storage for next time · 2 parts not read");
-  const one = { ...LOCAL_RDS, conversion: { ...LOCAL_RDS.conversion, notes: NOT_READ.slice(0, 1) } };
-  assert.equal(describeConversion(one), "Read whole once (it cannot be read in parts), kept in this browser's storage for next time · 1 part not read");
+  assert.equal(describeConversion(LOCAL_RDS), "Read whole once (it cannot be read in parts), kept in this browser's storage for next time");
   const tab = { ...LOCAL_RDS, conversion: { kept: 'opfs', persistent: false, whole: true, reused: false, notes: [] } };
   assert.equal(describeConversion(tab), "Read whole once (it cannot be read in parts), into this browser's storage for this tab");
   const reused = { ...LOCAL_RDS, conversion: { kept: 'opfs', persistent: true, whole: true, reused: true, notes: [] } };
   assert.equal(describeConversion(reused), "Opened from this browser's storage, read whole on an earlier open");
   const memory = { ...LOCAL_RDS, conversion: { kept: 'memory', persistent: false, whole: true, reused: false, notes: NOT_READ } };
-  assert.equal(describeConversion(memory), 'Read whole once (it cannot be read in parts), into memory for this tab · 2 parts not read');
+  assert.equal(describeConversion(memory), 'Read whole once (it cannot be read in parts), into memory for this tab');
   const structure = { ...LOCAL_RDS, conversion: { kept: 'opfs', persistent: true, whole: false, reused: false, notes: [] } };
   assert.equal(describeConversion(structure), "Structure read once (arrays read in place), kept in this browser's storage for next time");
   // The format is named as it is; the line above says how it was read.
@@ -362,16 +471,14 @@ test('a dataset read once into this browser says it was read whole, where it is 
   assert.equal(describeOrigin(LOCAL_RDS), 'R object (.rds) · this computer');
 });
 
-test('the details of a converted dataset say how it was read, where it is kept, what reads in parts, and each part not read', () => {
+test('the details of a converted dataset say how it was read, where it is kept and what reads in parts', () => {
   const rows = describeDetails(identity('pbmc_small', { source: { name: 'R object (.rds)', filename: 'pbmc_small.rds' } }), LOCAL_RDS, null);
   const byLabel = Object.fromEntries(rows.map(row => [row.label, row]));
-  assert.deepEqual(Object.keys(byLabel).slice(0, 7), ['File', 'Format', 'Size', 'Read', 'Kept', 'Read in parts', 'Not read']);
+  assert.deepEqual(Object.keys(byLabel).slice(0, 7), ['File', 'Format', 'Size', 'Read', 'Kept', 'Read in parts', 'Cells']);
   assert.equal(byLabel.Format.value, 'R object (.rds)');
   assert.equal(byLabel.Read.value, 'Whole, once, from start to end (it cannot be read in parts), from this computer; nothing is uploaded');
   assert.equal(byLabel.Kept.value, "In this browser's storage (the origin-private file system) until it is removed (Session › Stored › Manage…) or the browser needs the room");
   assert.equal(byLabel['Read in parts'].value, READ_IN_PARTS_INSTEAD);
-  assert.deepEqual(byLabel['Not read'].lines, NOT_READ);
-  assert.equal(byLabel['Not read'].value, NOT_READ.join('\n'));
 
   const remote = { ...LOCAL_RDS, remote: true, url: 'https://ftp.ncbi.nlm.nih.gov/geo/series/pbmc_small.rds' };
   const remoteRows = describeDetails(identity('pbmc_small'), remote, null);
@@ -379,13 +486,16 @@ test('the details of a converted dataset say how it was read, where it is kept, 
 
   const reused = describeDetails(identity('pbmc_small'), { ...LOCAL_RDS, conversion: { kept: 'opfs', persistent: true, whole: true, reused: true, notes: [] } }, null);
   assert.equal(reused.find(row => row.label === 'Kept').value, "In this browser's storage (the origin-private file system) until it is removed (Session › Stored › Manage…) or the browser needs the room; read when it was first opened, not again");
-  assert.equal(reused.some(row => row.label === 'Not read'), false, 'nothing left out, no row');
 
   const tab = describeDetails(identity('pbmc_small'), { ...LOCAL_RDS, conversion: { kept: 'opfs', persistent: false, whole: true, reused: false, notes: [] } }, null);
   assert.equal(tab.find(row => row.label === 'Kept').value, "In this browser's storage (the origin-private file system) until this tab closes");
 
   const memory = describeDetails(identity('pbmc_small'), { ...LOCAL_RDS, conversion: { kept: 'memory', persistent: false, whole: true, reused: false, notes: [] } }, null);
-  assert.equal(memory.find(row => row.label === 'Kept').value, 'In memory until this tab closes: this browser gives this page no storage (as in a private window)');
+  assert.equal(memory.find(row => row.label === 'Kept').value, 'In memory until this tab closes: this browser gives this page no storage (as in a private window), or its storage gave no answer in time');
+
+  // A folder of several matrices: which file each one is of, as Data mapping names it.
+  const several = describeDetails(identity('study'), { ...LOCAL_RDS, conversion: { ...LOCAL_RDS.conversion, matrices: [{ matrix: 'X', file: 'x.matrix.mtx' }, { matrix: 'layer:raw', file: 'x.raw.mtx' }] } }, null);
+  assert.equal(several.find(row => row.label === 'Matrices').value, "X is x.matrix.mtx; layers['raw'] is x.raw.mtx");
 
   // An uncompressed R file: its structure read, its arrays in place; nothing to read in parts instead.
   const structure = describeDetails(identity('pbmc_small'), { ...LOCAL_RDS, conversion: { kept: 'opfs', persistent: true, whole: false, reused: false, notes: [] } }, null);
@@ -394,21 +504,18 @@ test('the details of a converted dataset say how it was read, where it is kept, 
 
   // An AnnData file has none of these rows.
   const plain = describeDetails(identity('cells'), LOCAL_H5AD, null);
-  assert.equal(plain.some(row => row.label === 'Kept' || row.label === 'Not read' || row.label === 'Read in parts'), false);
+  assert.equal(plain.some(row => ['Kept', 'Read in parts', 'Matrices'].includes(row.label)), false);
 });
 
-test('the box shows the conversion line and one Details line per part not read, and drops both for the next dataset', () => {
+test('the box shows the conversion line, and how much was not read with each part and its reason behind the (i), and drops both for the next dataset', () => {
   const harness = makeCard({ storage: LOCAL_RDS });
   const { card, dom } = harness;
   card.show(identity('pbmc_small'), 'local-user');
   assert.equal(dom.conversion.hidden, false);
-  assert.equal(dom.conversion.textContent, "Read whole once (it cannot be read in parts), kept in this browser's storage for next time · 2 parts not read");
+  assert.equal(dom.conversion.textContent, "Read whole once (it cannot be read in parts), kept in this browser's storage for next time");
   assert.equal(dom.origin.textContent, 'R object (.rds) · this computer');
-  const terms = dom.detailsList.children;
-  const index = terms.findIndex(node => node.tagName === 'DT' && node.textContent === 'Not read');
-  assert.ok(index >= 0, 'a Not read row');
-  const value = terms[index + 1];
-  assert.deepEqual(value.children.map(line => [line.tagName, line.textContent]), NOT_READ.map(note => ['DIV', note]));
+  const leftOut = () => [dom.leftOut.hidden, dom.leftOutText.textContent, dom.leftOutNotes.children.map(line => [line.tagName, line.textContent])];
+  assert.deepEqual(leftOut(), [false, '2 parts not read', NOT_READ.map(note => ['LI', note])]);
 
   // Where it is kept, on the line's attributes (what tests and tools read, whatever the words).
   assert.deepEqual({ ...dom.conversion.dataset }, { kept: 'opfs', persistent: 'true', reused: 'false' });
@@ -417,6 +524,7 @@ test('the box shows the conversion line and one Details line per part not read, 
   assert.equal(dom.conversion.hidden, true);
   assert.equal(dom.conversion.textContent, '');
   assert.deepEqual({ ...dom.conversion.dataset }, {});
+  assert.deepEqual(leftOut(), [true, '', []]);
 });
 
 test('a dataset kept in memory for its tab says so on the line\'s attributes', () => {

@@ -72,8 +72,8 @@ import { MATRIX_TOTALS } from '../../../numerics/programs/matrix-totals.js';
 import { PCA_KRYLOV, groupedKrylovSizes, krylovSizes } from '../../../numerics/programs/pca-krylov.js';
 import { SCRUBLET_FACTS, SCRUBLET_SCORES, simulatedOf } from '../../../numerics/programs/scrublet-scores.js';
 import { KernelRefusal } from '../../../numerics/refusal.js';
-import { portableNames } from '../../../data/anndata/write/names.js';
-import { notCountsOf } from './counts.js';
+import { estimatedOf, notCountsOf } from './counts.js';
+import { sampleKeysOf } from './facts/scrublet.js';
 
 /** scanpy's `filter_cells(min_genes=3)`: a cell scored holds a value in at least this many genes. */
 export const MIN_GENES = 3;
@@ -140,13 +140,15 @@ export function samplesScored(cells, genes, ratio) {
 function boundsOf(resolved, shape) {
   const S = samplesOf(resolved, shape);
   const sized = shape.sized ?? null;
-  if (sized === null || sized.cells.length !== S || !(sized.scope > 0)) return Array.from({ length: S }, () => Math.ceil(shape.cells / S));
-  return Array.from(sized.cells, cells => Math.ceil((cells * shape.cells) / sized.scope));
+  if (sized === null || sized.cells.length !== S) return Array.from({ length: S }, () => Math.ceil(shape.cells / S));
+  const { sizedCells = shape.cells } = shape;
+  return Array.from(sized.cells, cells => Math.ceil((cells * shape.cells) / sizedCells));
 }
 
 /** The params of the PCA by sample, of each scored sample's cells and genes. */
 const pcaParams = (resolved, cellsOf, genesOf) => ({
   values: 'norm', targetSum: SIM_TARGET_SUM, seed: resolved.seed, zeroCenter: resolved.params.mean_center, scale: resolved.params.normalize_variance,
+  estimated: resolved.params.estimated === true,
   ...groupedKrylovSizes({ components: resolved.params.n_prin_comps, cellsOf, genesOf }),
 });
 
@@ -210,8 +212,12 @@ function factsOf(facts, sample) {
   return Object.fromEntries(SCRUBLET_FACTS.map((name, at) => [name, facts[sample * SCRUBLET_FACTS.length + at]]));
 }
 
-/** The names of a run's samples as keys of `uns['scrublet']['batches']`: its field's categories, each a name a store holds. */
-export const sampleKeysOf = categories => portableNames(categories.map(String), new Set());
+/** How many of the samples scored are keyed otherwise than their category is called (`sampleKeysOf`). */
+function renamedSamples(scored, filled) {
+  const categories = filled.samples?.codes?.categories ?? [];
+  const keys = sampleKeysOf(categories);
+  return scored.filter(sample => sample < keys.length && keys[sample] !== String(categories[sample])).length;
+}
 
 export const SCRUBLET_KERNEL = Object.freeze({
   programs: Object.freeze([MATRIX_TOTALS, GROUP_MEDIANS, HVG_PASS, HVG_SELECT, PCA_KRYLOV, SCRUBLET_SCORES]),
@@ -233,7 +239,7 @@ export const SCRUBLET_KERNEL = Object.freeze({
         sim_doublet_ratio: params.sim_doublet_ratio, n_neighbors: params.n_neighbors, n_prin_comps: params.n_prin_comps,
         mean_center: params.mean_center, normalize_variance: params.normalize_variance,
         min_genes: MIN_GENES, min_cells: MIN_CELLS, min_mean: SELECTION.min_mean, max_mean: SELECTION.max_mean, min_disp: SELECTION.min_disp,
-        n_bins: SELECTION.n_bins, profile_total: SIM_TARGET_SUM,
+        n_bins: SELECTION.n_bins, profile_total: SIM_TARGET_SUM, ...estimatedOf(shape.expression),
       },
       seed: params.random_state,
       columns: {},
@@ -250,10 +256,10 @@ export const SCRUBLET_KERNEL = Object.freeze({
     /**
      * @param {{cells: number, labelings: {samples: {categories: number}|null}}} shape
      * @param {{samples: Int32Array|null}} read - In the scope's order
-     * @returns {Generator<undefined, {scope: number, cells: number[]}, void>}
+     * @returns {Generator<undefined, {cells: number[]}, void>}
      */
     *sizes(shape, read) {
-      if (read.samples === null) return { scope: shape.cells, cells: [shape.cells] };
+      if (read.samples === null) return { cells: [shape.cells] };
       const cells = new Array(Math.max(1, shape.labelings.samples?.categories ?? 1)).fill(0);
       const codes = read.samples;
       for (let from = 0; from < codes.length; from += SIZING_CELLS) {
@@ -261,7 +267,7 @@ export const SCRUBLET_KERNEL = Object.freeze({
         for (let cell = from; cell < to; cell++) if (codes[cell] >= 0 && codes[cell] < cells.length) cells[codes[cell]]++;
         if (to < codes.length) yield;
       }
-      return { scope: shape.cells, cells };
+      return { cells };
     },
     /** One series: the codes read and counted, a few nanoseconds a cell (developer doc 40, doublets). */
     measured: () => ({ series: 'samples', cellNs: SIZING_CELL_NS }),
@@ -269,7 +275,7 @@ export const SCRUBLET_KERNEL = Object.freeze({
 
   /**
    * @param {{params: Object, seed: number}} resolved
-   * @param {{cells: number, expression: {genes: number}, labelings: {samples: {categories: number}|null}, sized?: {scope: number, cells: number[]}|null}} shape
+   * @param {{cells: number, expression: {genes: number}, labelings: {samples: {categories: number}|null}, sized?: {cells: number[]}|null, sizedCells?: number}} shape
    */
   chain(resolved, shape) {
     const { params } = resolved;
@@ -291,7 +297,7 @@ export const SCRUBLET_KERNEL = Object.freeze({
       { program: GROUP_MEDIANS, params: { groups: S, least: MIN_GENES }, inputLengths: { groupOf: n }, links: { values: { step: TOTALS, output: 'total' }, count: { step: TOTALS, output: 'nonzero' } } },
       {
         program: HVG_PASS,
-        params: { flavor: SELECTION.flavor, values: 'norm', batches: S, targetSum: null, logBase: null, span: null, theta: null, clip: null },
+        params: { flavor: SELECTION.flavor, values: 'norm', batches: S, targetSum: null, logBase: null, span: null, theta: null, clip: null, estimated: params.estimated === true },
         inputLengths: {},
         links: { totals: { step: TOTALS, output: 'total' }, batchOf: { step: MEDIANS, output: 'kept' }, batchTarget: { step: MEDIANS, output: 'median' } },
         streams: stream,
@@ -390,9 +396,9 @@ export const SCRUBLET_KERNEL = Object.freeze({
   },
 
   /**
-   * @param {{resolved: {params: Object}, read: Record<string, any>, summaries: Array<Record<string, number>>}} made
+   * @param {{resolved: {params: Object}, read: Record<string, any>, summaries: Array<Record<string, number>>, filled: Record<string, Record<string, any>>}} made
    */
-  summary({ resolved, read, summaries }) {
+  summary({ resolved, read, summaries, filled }) {
     const scores = summaries[summaries.length - 1];
     const { scored, leftOut } = samplesScored(read.cells, read.selected, resolved.params.sim_doublet_ratio);
     return {
@@ -404,6 +410,7 @@ export const SCRUBLET_KERNEL = Object.freeze({
       no_threshold: scores.noThreshold,
       simulated: scores.simulated,
       predicted: scores.called,
+      renamed_samples: resolved.params.batch_key === false ? 0 : renamedSamples(scored, filled),
       predicted_share: scores.scored === 0 ? 0 : scores.called / scores.scored,
     };
   },
@@ -411,11 +418,10 @@ export const SCRUBLET_KERNEL = Object.freeze({
   /**
    * The values it read as counts that are not counts (`counts.js`), or null.
    *
-   * @param {{summaries: Array<Record<string, number>>, filled: Record<string, Record<string, any>>}} made
+   * @param {{resolved: {params: Object}, summaries: Array<Record<string, number>>, filled: Record<string, Record<string, any>>}} made
    */
-  ended({ summaries, filled }) {
-    const { nonFinite, negative, nonInteger } = summaries[TOTALS];
-    return notCountsOf({ nonFinite, negative, nonInteger }, filled.matrix?.matrix, true);
+  ended({ resolved, summaries, filled }) {
+    return notCountsOf(summaries[TOTALS], filled.matrix?.matrix, true, resolved.params.estimated);
   },
 
   examples: Object.freeze([

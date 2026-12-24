@@ -21,7 +21,7 @@ import { mcpToolsOf, toolIndexOf } from '../assets/js/app/agent/bridge/mcp-tools
 import { catalogDocument, createActionCatalog, defineAction } from '../assets/js/app/actions/catalog.js';
 import { createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { historyActions } from '../assets/js/app/actions/definitions/history.js';
-import { createHistory } from '../assets/js/app/history/history.js';
+import { createHistoryController } from '../assets/js/app/history/history.js';
 import { hashShape } from '../assets/js/app/history/value-pool.js';
 import { pageKey } from '../assets/js/app/compute/computed-value.js';
 import { page as fixturePage } from './helpers/history-fixtures.mjs';
@@ -78,11 +78,11 @@ async function picturePage() {
   dispatcher.provide('color.by', ({ field }) => { state.colors = { ...state.colors, by: field }; });
   let n = 0;
   let t = 1000;
-  const history = createHistory({
+  const history = createHistoryController({
     dispatcher, domains, dataset: { id: 'demo', name: 'Demo', cellOrder: null },
-    newTrackerId: () => `t-00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`, now: () => ++t,
+    newHistoryId: () => `t-00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`, now: () => ++t,
   });
-  await history.startTracker({ name: 'Main' });
+  await history.startHistory({ name: 'Main' });
   return { state, dispatcher, history, drawn };
 }
 
@@ -143,7 +143,7 @@ test('a picture a tool returns is numbered by the conversation, in order; its id
   assert.deepEqual(recipe.params, { width: 320, height: 240 });
   assert.deepEqual({ tool: recipe.tool, kind: recipe.kind, size: recipe.size, at: recipe.at }, { tool: 'view.picture', kind: 'view', size: { width: 320, height: 240 }, at: 77 });
   assert.deepEqual(recipe.step, { id: head, label: page.history.active.steps.get(head).label });
-  assert.equal(recipe.tracker, page.history.active.id);
+  assert.equal(recipe.history, page.history.active.id);
   assert.ok(Object.keys(recipe.state).length > 0);
   assert.ok(Object.keys(recipe.state).every(domain => FIGURE_KINDS.view.domains.includes(domain)));
   assert.equal(recipe.state.colors, page.history.shownHashes().colors);
@@ -187,9 +187,11 @@ test('a picture taken while the state it shows moved keeps no state to compare; 
   assert.equal(conversation.figures[1].recipe.state, null);
   assert.equal(await figureStanding(page.history, conversation.figures[1].recipe), 'unsettled');
 
-  // Its step gone from the tracker; another tracker shown.
+  // Its step gone from the history; another history shown.
   assert.equal(await figureStanding(page.history, { ...recipe, step: { id: 's999', label: 'x' } }), 'gone');
-  await page.history.startTracker({ name: 'Other' });
+  // A load shows its history while it still puts back its head: what is shown is on its way, so nothing is compared.
+  assert.equal(await figureStanding(Object.create(page.history, { loading: { value: true } }), recipe), 'loading');
+  await page.history.startHistory({ name: 'Other' });
   assert.equal(await figureStanding(page.history, recipe), 'elsewhere');
   assert.equal(await figureStanding(null, recipe), 'elsewhere');
 });
@@ -222,7 +224,7 @@ test('an analysis\'s figure is compared at its own window, a diagnostic\'s at it
   const element = (key, digest) => ({ slot: 'obs', key, modality: null, role: 'values', structure: 'column', digest, about: null });
   const result = (id, key, digest) => ({ id, method: 'leiden', asked: { type: 'compute.leiden', v: 1, params: {} }, recipe: { inputs: [] }, elements: [element(key, digest)], summary: null });
   const shapes = {
-    analysis: { windows: [markers(['CD3E'], 'viridis'), markers(['MS4A1'], 'viridis')], docked: { openMode: 'genesPanel', modes: { genesPanel: { settings: { colorScale: 'viridis' }, result: null } } } },
+    analysis: { windows: [markers(['CD3E'], 'viridis'), markers(['MS4A1'], 'viridis')], docked: { modes: { genesPanel: { settings: { colorScale: 'viridis' }, result: null } } } },
     computed: { results: [result('r1', 'leiden', 'd1'), result('r2', 'louvain', 'd2')], inputs: {} },
   };
   const history = {
@@ -236,7 +238,7 @@ test('an analysis\'s figure is compared at its own window, a diagnostic\'s at it
   shapes.analysis = { ...shapes.analysis, windows: [shapes.analysis.windows[0], markers(['CD79A'], 'magma')] };
   assert.deepEqual(await figureStateNow(history, 'analysis', window1), atWindow1);
   assert.notDeepEqual(await figureStateNow(history, 'analysis', { analysis: 'markers', in: 2 }), atWindow1);
-  shapes.analysis = { ...shapes.analysis, docked: { openMode: 'genesPanel', modes: { genesPanel: { settings: { colorScale: 'magma' }, result: null } } } };
+  shapes.analysis = { ...shapes.analysis, docked: { modes: { genesPanel: { settings: { colorScale: 'magma' }, result: null } } } };
   assert.deepEqual(await figureStateNow(history, 'analysis', window1), atWindow1);
   assert.notDeepEqual(await figureStateNow(history, 'analysis', { analysis: 'markers', in: 'panel' }), inPanel);
   // Its own window: a setting it is drawn with, its result, or another analysis shown there.
@@ -273,7 +275,7 @@ test('a figure of a plot is of what its read names: an analysis\'s window, Detai
     await takeFigure({ conversation, definition, args, result: { isError: false, content }, history: null, before: null, store: null });
     return conversation.figures[0].recipe;
   };
-  const markers = await take({ analysis: 'markers' }, { kind: 'analysis', analysis: 'markers', in: 2, pages: ['Page 1'], fields: [], label: 'Markers' });
+  const markers = await take({ analysis: 'markers' }, { kind: 'analysis', analysis: 'markers', in: 2, shows: null, pages: ['Page 1'], fields: [], label: 'Markers' });
   assert.deepEqual({ kind: markers.kind, params: markers.params, title: markers.title }, { kind: 'analysis', params: { analysis: 'markers', in: 2 }, title: 'T' });
   assert.equal((await take({ analysis: 'detailed' }, { kind: 'analysis', analysis: 'detailed', in: 'panel', label: 'Detailed' })).kind, 'detailed');
   const pick = [{ key: 'metric', value: 'total_counts' }];
@@ -281,7 +283,7 @@ test('a figure of a plot is of what its read names: an analysis\'s window, Detai
   // The picks it was drawn with are kept; what the read only says (the method, the pages, the fields) is not a parameter.
   assert.deepEqual({ kind: diagnostic.kind, params: diagnostic.params }, { kind: 'diagnostic', params: { result: 'obsm/X_pca', diagnostic: 'variance', pick } });
   // With no history it keeps no step and no state.
-  assert.deepEqual({ step: diagnostic.step, state: diagnostic.state, tracker: diagnostic.tracker }, { step: null, state: null, tracker: null });
+  assert.deepEqual({ step: diagnostic.step, state: diagnostic.state, history: diagnostic.history }, { step: null, state: null, history: null });
 });
 
 test('a picture left out (refused, too large or under the switch) is no figure', async () => {
@@ -342,7 +344,7 @@ test('a transcript keeps the figures as recipes, never the pictures; it is refus
   for (const figures of [
     [{ id: 'f2', recipe: {} }], [{ id: 'f1', recipe: null }], [{ id: 'f1', recipe: {} }, { id: 'f3', recipe: {} }], undefined,
   ]) assert.throws(() => conversationFrom({ ...transcript, figures }), TypeError, JSON.stringify(figures));
-  assert.throws(() => conversationFrom({ ...transcript, figures: [] }), /names a figure/);
+  assert.throws(() => conversationFrom({ ...transcript, figures: [] }), { code: 'conversation-figure-missing' });
 });
 
 /** Whether a schema (an action's result) holds an image's bytes anywhere, as `mcp-content.js` lifts pictures. */
@@ -387,11 +389,11 @@ test('a recipe from a file that names anything but its kind\'s picture read is r
   ];
   for (const recipe of forged) {
     const figures = [{ id: 'f1', recipe }];
-    assert.throws(() => conversationFrom({ ...transcript, figures }), /not the picture read of its kind/, JSON.stringify(recipe));
-    await assert.rejects(drawFigure(actions, recipe), /not the picture read of its kind/, JSON.stringify(recipe));
+    assert.throws(() => conversationFrom({ ...transcript, figures }), { code: 'conversation-figure-recipe' }, JSON.stringify(recipe));
+    await assert.rejects(drawFigure(actions, recipe), { code: 'conversation-figure-recipe' }, JSON.stringify(recipe));
     // A share writes the pictures of the conversations the history keeps, as it keeps them.
     const pictures = createFigurePictures({ store: createFigureStore(fakeMemory()), actions, history: () => page.history, shown: () => null });
-    assert.deepEqual(await pictures.picturesOf([{ tracker: page.history.active.id, conversation: 'chat-1', transcript: { ...transcript, figures } }]), []);
+    assert.deepEqual(await pictures.picturesOf([{ history: page.history.active.id, conversation: 'chat-1', transcript: { ...transcript, figures } }]), []);
   }
   assert.deepEqual(dispatched, []);
   assert.equal(page.state.colors.by, 'cell_type');

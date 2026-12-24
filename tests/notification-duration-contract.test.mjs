@@ -11,117 +11,45 @@
  * error reaches it through `error()`. Nothing about the two messages
  * justifies 4000 against 6000; only the call site would.
  *
- * An error is published without a timer at all. A notification cannot be
- * re-opened once dismissed, and an error names something the user has to do, so
- * a timer can only remove the message before it has been read. The cap on
- * simultaneous notifications is what keeps that bounded: an ERROR is not an
- * active type, so `_evictNonActiveUntil` retires it under pressure exactly like
- * a success.
+ * An error has no timer at all, whatever time its publisher names. A
+ * notification cannot be re-opened once dismissed, and an error names something
+ * the user has to do, so a timer can only remove the message before it has been
+ * read: one said while the page still opens would go before anyone looks. Two
+ * things keep that bounded. An error that comes again in the same words keeps
+ * its one card. And an ERROR is not an active type, so under the cap on
+ * simultaneous notifications `_evictNonActiveUntil` retires it exactly like a
+ * success.
+ *
+ * A card a person is reading stays: one whose Details or whose (i) is open is
+ * passed by its timer and by the cap until it is closed, and no card's time
+ * runs out while the pointer is over the stack or the keyboard focus is in
+ * it. A card with Details stays until dismissed, whoever publishes it: which
+ * settings a restore could not use, or why a step no longer applies, is only
+ * under Details, which a timer would take away before they are opened.
  */
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  NotificationCenter,
-  NotificationType,
-} from '../assets/js/app/notification-center.js';
-
-/** The parts of a published notification `_updateNotification` writes into. */
-const PRESENT_PARTS = new Set([
-  '.notification-content',
-  '.notification-icon',
-  '.notification-message',
-  '.notification-title',
-]);
-
-class FakeElement {
-  constructor(tagName = 'div') {
-    this.tagName = tagName;
-    this.className = '';
-    this.dataset = {};
-    this.children = [];
-    this.textContent = '';
-    this.attributes = new Map();
-    this.classList = { add() {}, remove() {} };
-    this._parts = new Map();
-  }
-
-  /**
-   * A freshly published notification has its content, icon, message and title
-   * nodes and nothing else — no progress bar, no speed line, no dismiss button
-   * yet — which is exactly the shape the terminal transition has to cope with.
-   */
-  querySelector(selector) {
-    if (!PRESENT_PARTS.has(selector)) return null;
-    let part = this._parts.get(selector);
-    if (part === undefined) {
-      part = new FakeElement('div');
-      this._parts.set(selector, part);
-    }
-    return part;
-  }
-
-  appendChild(child) {
-    this.children.push(child);
-    return child;
-  }
-
-  prepend(child) {
-    this.children.unshift(child);
-    return child;
-  }
-
-  append(...children) {
-    this.children.push(...children);
-  }
-
-  replaceChildren(...children) {
-    this.children = children;
-  }
-
-  addEventListener() {}
-
-  remove() {}
-
-  setAttribute(name, value) {
-    this.attributes.set(name, value);
-  }
-
-  removeAttribute(name) {
-    this.attributes.delete(name);
-  }
-
-  addEventListener() {}
-
-  remove() {}
-}
+import { getNotificationCenter, NotificationCenter } from '../assets/js/app/notification-center.js';
+import { NotificationType } from '../assets/js/app/notification-center/constants.js';
+import { reportUnreadSettings } from '../assets/js/app/state/domains/unread-settings.js';
+import { cardDocument } from './helpers/card-dom.mjs';
 
 /**
  * A center whose only stubbed part is the DOM, so every duration decision runs
  * for real and is recorded as the schedule request it produces.
  */
 function createRecordingCenter(t) {
-  const hadRaf = Object.hasOwn(globalThis, 'requestAnimationFrame');
-  const originalRaf = globalThis.requestAnimationFrame;
-  const hadDocument = Object.hasOwn(globalThis, 'document');
-  const originalDocument = globalThis.document;
-  globalThis.requestAnimationFrame = () => 0;
-  globalThis.document = { createElement: tag => new FakeElement(tag) };
+  const dom = cardDocument(t);
   const center = new NotificationCenter();
-  t.after(() => {
-    // Work still in progress holds a timer to show its card: it ends with the test.
-    center.dismissAll();
-    if (hadRaf) globalThis.requestAnimationFrame = originalRaf;
-    else delete globalThis.requestAnimationFrame;
-    if (hadDocument) globalThis.document = originalDocument;
-    else delete globalThis.document;
-  });
+  // Work still in progress holds a timer to show its card: it ends with the test.
+  t.after(() => center.dismissAll());
 
   const scheduled = [];
   center.initialized = true;
-  center.container = new FakeElement();
-  center._createNotificationElement = () => new FakeElement();
+  center.container = dom.createElement('div');
+  dom.body.append(center.container);
   center._scheduleDismiss = (id, notification, duration) => {
     scheduled.push({ id, duration });
   };
@@ -214,28 +142,47 @@ test('the types that are safe to time out keep the times they had', t => {
   assert.equal(resolvedDuration(scheduled, active), 4000);
 });
 
-test('an explicit duration still outranks the type default, in both directions', t => {
+test('an explicit duration outranks the type default in both directions, but never puts a time on an error', t => {
   const { center, scheduled } = createRecordingCenter(t);
 
-  const pinned = center.error('Connection recovery blocked.', {
-    category: 'connectivity',
-    duration: 0,
-    title: 'Connection recovery blocked',
-  });
-  assert.equal(resolvedDuration(scheduled, pinned), 0);
+  const pinned = center.warning('Opened on a best guess.', { category: 'data', duration: 0 });
+  assert.equal(resolvedDuration(scheduled, pinned), 0, 'a caller that names a duration owns it');
 
-  const timed = center.error('Cancel failed: handler rejected.', {
-    category: 'default',
+  const refused = center.error('GitHub sign-in did not finish: access was denied.', {
+    category: 'annotation',
     duration: 8000,
   });
-  assert.equal(
-    resolvedDuration(scheduled, timed),
-    8000,
-    'a caller that names a duration owns it'
-  );
+  assert.equal(resolvedDuration(scheduled, refused), 0, 'an error stays until dismissed');
 
   const briefInfo = center.info('Copied.', { duration: 1500 });
   assert.equal(resolvedDuration(scheduled, briefInfo), 1500);
+});
+
+test('an error said again in the same words keeps its one card, and is said anew once that card was dismissed', t => {
+  const { center } = createRecordingCenter(t);
+  center.maxNotifications = 2;
+  const unreached = () => center.error('GitHub could not be reached.', { category: 'annotation' });
+  const first = unreached();
+  assert.equal(unreached(), first);
+  assert.deepEqual([...center.notifications.keys()], [first]);
+
+  // Other words, other Details or another title are another error; one with something to press is for its own work.
+  const more = [
+    center.error('GitHub could not be reached.', { category: 'annotation', details: 'HTTP 502' }),
+    center.error('GitHub could not be reached.', { category: 'annotation', title: 'Publish' }),
+    ...[1, 2].map(() => center.error('The read failed.', { category: 'data', action: { label: 'Retry', run: () => {} } })),
+  ];
+  assert.equal(new Set([first, ...more]).size, 5);
+
+  // Retired to the earlier messages to make room, it comes back from there: said in one place.
+  assert.equal(center.hasNotification(first), false);
+  const listed = () => center.overflowMessages.filter(({ message, details, title }) => message === 'GitHub could not be reached.' && !details && !title).length;
+  assert.equal(listed(), 1);
+  const back = unreached();
+  assert.deepEqual([center.hasNotification(back), listed()], [true, 0]);
+
+  center.dismiss(back);
+  assert.equal(center.hasNotification(unreached()), true);
 });
 
 test('a repeating failure cannot fill the screen, sticky or not', t => {
@@ -287,4 +234,154 @@ test('work in progress is never evicted to make room for a sticky error', t => {
     true,
     'an error that stays until dismissed must not displace running work'
   );
+});
+
+/** `center` on a document of its own, its timers the test's own clock. */
+function placeOnClock(t, center) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const dom = cardDocument(t);
+  center.initialized = true;
+  center.container = dom.createElement('div');
+  dom.body.append(center.container);
+  t.after(() => center.dismissAll());
+  return center;
+}
+
+test('a card being read stays past its time and is not retired to make room: a notice\'s Details or a job\'s (i) open', t => {
+  const center = placeOnClock(t, new NotificationCenter());
+  const detailsOf = id => center.notifications.get(id).element.querySelector('.notification-details');
+  const infoOf = id => center.notifications.get(id).card.head.querySelector('button');
+
+  const notice = center.warning('2 saved settings could not be used and stay as shown', {
+    category: 'session',
+    details: 'Render mode: the option "volume" is not available\nPoint size: no such control',
+  });
+  const job = center.loading('Saving a copy', { category: 'session' });
+  center.reveal(job);
+  center.complete(job, 'Saved copy.zarr.zip.');
+  const unopened = center.warning('Loading directly from Zarr.', { category: 'data' });
+  // A person opens the Details of one and the (i) of the other.
+  detailsOf(notice).open = true;
+  infoOf(job).setAttribute('aria-expanded', 'true');
+
+  t.mock.timers.tick(5000);
+  assert.equal(center.hasNotification(unopened), false, 'a card nobody opened goes at its time');
+  t.mock.timers.tick(60_000);
+  assert.equal(center.hasNotification(notice), true, 'open Details keep the card');
+  assert.equal(center.hasNotification(job), true, 'an open (i) keeps the card');
+
+  // The cap passes them by: the oldest card nobody is reading retires to make room.
+  center.maxNotifications = 3;
+  const first = center.info('Session saved.', { category: 'session' });
+  center.info('Copied.', { category: 'session' });
+  assert.equal(center.hasNotification(first), false);
+  assert.equal(center.hasNotification(notice), true);
+  assert.equal(center.hasNotification(job), true);
+
+  // Its (i) closed, the job's card goes when its time next comes round; the notice has Details, so it stays.
+  detailsOf(notice).open = false;
+  infoOf(job).setAttribute('aria-expanded', 'false');
+  t.mock.timers.tick(5000);
+  assert.equal(center.hasNotification(job), false);
+  assert.equal(center.hasNotification(notice), true);
+});
+
+test('the settings a restore could not use are said until dismissed, each under Details', t => {
+  const center = placeOnClock(t, getNotificationCenter());
+  const { warn } = console;
+  console.warn = () => {};
+  t.after(() => { console.warn = warn; });
+
+  reportUnreadSettings([
+    { label: 'Render mode', reason: 'the option "volume" is not available' },
+    { label: 'control-of-a-later-version', reason: 'this version of Cellucid has no such control' },
+  ]);
+  const [[id, card]] = [...center.notifications];
+  assert.equal(card.options.type, NotificationType.WARNING);
+  assert.match(card.element.querySelector('.notification-details-text').textContent, /^Render mode: .+\ncontrol-of-a-later-version: .+$/);
+  // Longer than any timed card lives, unopened: the person has not read which settings yet.
+  t.mock.timers.tick(10 * 60_000);
+  assert.equal(center.hasNotification(id), true);
+  center.dismiss(id);
+  assert.equal(center.hasNotification(id), false);
+});
+
+test('a card with Details stays until dismissed, whoever publishes it and whatever time it names', t => {
+  const center = placeOnClock(t, new NotificationCenter());
+  center.maxNotifications = 10;
+  // As the agent's undo says a step that no longer applies, and Community annotation's pull the files it left out.
+  const notice = center.warning('Undid Claude\'s 2 steps (to Recently deleted); 1 step no longer applies.', {
+    category: 'session', details: '"Color by cell_type": the field is gone.',
+  });
+  const job = center.loading('Saving a copy', { category: 'session' });
+  center.reveal(job);
+  center.complete(job, 'Saved copy.zarr.zip (1 MB).', { details: 'Left out:\n• Colors' });
+  const later = center.info('Reading the catalog.', { category: 'data' });
+  // Shown again under its id with Details, it stays from then on.
+  center.show({ id: later, message: 'The catalog has no default dataset.', details: 'datasets.json names none.' });
+  const plain = center.info('Copied.', { category: 'session' });
+  // A publisher that names a time and, only when the failure has words of its own, Details.
+  const partly = words => center.warning('Exported without its legend.', { category: 'render', duration: 6000, ...words });
+  const timed = partly({});
+  const both = partly({ details: 'the frame is not a rectangle' });
+
+  t.mock.timers.tick(10 * 60_000);
+  for (const id of [plain, timed]) assert.equal(center.hasNotification(id), false, 'a card without Details goes at its time');
+  for (const id of [notice, job, later, both]) assert.equal(center.hasNotification(id), true);
+});
+
+test('no card\'s time runs out while the pointer is over the stack, and it goes once the pointer leaves', t => {
+  const center = placeOnClock(t, new NotificationCenter());
+  // The stack hears the pointer, as `_init` has it do on the page.
+  center._holdStackUnderPointer();
+  const timed = center.info('Session saved.', { category: 'session' });
+  // A person moves to the card to press its Dismiss, and reads it a while.
+  center.container.pointer('enter');
+  t.mock.timers.tick(60_000);
+  assert.equal(center.hasNotification(timed), true, 'its time ran out under the pointer');
+
+  center.container.pointer('leave');
+  t.mock.timers.tick(4000);
+  assert.equal(center.hasNotification(timed), false);
+});
+
+test('a card folded beside a dialog keeps its time until it shows, and takes no place under the cap', t => {
+  const center = placeOnClock(t, new NotificationCenter());
+  center.maxNotifications = 1;
+  const folded = center.info('Session saved.', { category: 'session' });
+  center._foldCards(new Set([center.notifications.get(folded).element]));
+  const shown = center.info('Copied.', { category: 'session', duration: 0 });
+  t.mock.timers.tick(60_000);
+  assert.equal(center.hasNotification(folded), true, 'its time ran out unseen');
+  assert.equal(center.overflowMessages.length, 0);
+  assert.equal(center.hasNotification(shown), true);
+
+  center._foldCards(new Set());
+  t.mock.timers.tick(3999);
+  assert.equal(center.hasNotification(folded), true);
+  t.mock.timers.tick(1);
+  assert.equal(center.hasNotification(folded), false);
+});
+
+test('no card\'s time runs out while the keyboard focus is in the stack', t => {
+  const center = placeOnClock(t, new NotificationCenter());
+  const focused = center.info('Session saved.', { category: 'session' });
+  const beside = center.success('Copied.', { category: 'session' });
+  // A person tabs to the first card's Dismiss.
+  center.notifications.get(focused).element.querySelector('.notification-dismiss').focus();
+
+  t.mock.timers.tick(60_000);
+  assert.equal(center.hasNotification(focused), true);
+  assert.equal(center.hasNotification(beside), true, 'the focus holds the whole stack, as the pointer does');
+
+  center.container.ownerDocument.activeElement.blur();
+  t.mock.timers.tick(4000);
+  assert.equal(center.hasNotification(focused), false);
+  assert.equal(center.hasNotification(beside), false);
+
+  // A press of the pointer leaves its focus behind: the person is where the pointer is.
+  const pressed = center.info('Session saved.', { category: 'session' });
+  center.notifications.get(pressed).element.querySelector('.notification-dismiss').focus({ focusVisible: false });
+  t.mock.timers.tick(60_000);
+  assert.equal(center.hasNotification(pressed), false);
 });

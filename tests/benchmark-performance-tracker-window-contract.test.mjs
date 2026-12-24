@@ -3,16 +3,16 @@ import test from 'node:test';
 
 import { PerformanceTracker } from '../assets/js/app/ui/modules/benchmark/performance-tracker.js';
 
-function drive(tracker, frameTimes) {
+function drive(tracker, frameTimes, drawn = () => true) {
   const originalNow = performance.now;
   let clock = 1000;
   performance.now = () => clock;
   try {
     tracker.start();
     let stats = null;
-    for (const frameTime of frameTimes) {
+    for (const [index, frameTime] of frameTimes.entries()) {
       clock += frameTime;
-      stats = tracker.recordFrame();
+      stats = tracker.recordFrame({ drawn: drawn(index) });
     }
     return stats;
   } finally {
@@ -26,6 +26,14 @@ test('over-budget percentage covers the rolling sample window', () => {
   assert.equal(stats.samples, 120);
   assert.equal(stats.overBudgetFrames, 120);
   assert.equal(stats.overBudgetPercent, 100);
+});
+
+test('an animation frame left undrawn is no frame of its own: the next one lasts from the last drawn', () => {
+  const tracker = new PerformanceTracker({ maxSamples: 120, warmupFrames: 0 });
+  const stats = drive(tracker, Array.from({ length: 80 }, (_, index) => (index % 2 === 0 ? 16 : 100)), index => index % 2 === 1);
+  assert.equal(stats.samples, 40);
+  assert.equal(stats.minFrameTime, 116);
+  assert.equal(stats.maxFrameTime, 116);
 });
 
 test('jank percentage covers the rolling sample window', () => {

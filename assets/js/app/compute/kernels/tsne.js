@@ -51,6 +51,7 @@ import { NEIGHBOR_GRAPH_WEIGHTS } from '../../../numerics/programs/neighbor-weig
 import { ORDERED_GRAPH } from '../../../numerics/programs/ordered-graph.js';
 import { TSNE_LAYOUT } from '../../../numerics/programs/tsne-layout.js';
 import { LATENT_START_PROGRAMS, checkLatentStart, latentStartSteps } from './layout-start.js';
+import { KEPT_NEIGHBORS, divergenceIterations, perplexityNeighbors } from './facts/tsne.js';
 
 /** The dimensions of a t-SNE: two (FIt-SNE's grid in three is about 50 times the work, and neither openTSNE nor FIt-SNE offers it). */
 const DIMENSIONS = 2;
@@ -62,9 +63,6 @@ const DIMENSIONS = 2;
  * the divergence estimated every 50 iterations.
  */
 const TSNE_FIXED = Object.freeze({ momentum: 0.8, startStd: 1e-4, boxesLeast: 50, boxWidth: 1, klEvery: 50 });
-
-/** The neighbors a cell's kept share counts, in the latent and in the layout. */
-export const KEPT_NEIGHBORS = 15;
 
 /** What the kept share counts: the share alone, of the layout's 15 nearest. */
 const KEPT_SHARE_PARAMS = Object.freeze({ k: KEPT_NEIGHBORS, dim: DIMENSIONS, split: false });
@@ -83,16 +81,6 @@ export function perplexityOn(perplexity, cells) {
   const read = perplexityNeighbors(perplexity, cells) - 1;
   return perplexity > read ? read / 3 : perplexity;
 }
-
-/**
- * The neighbors (`n_neighbors`, the cell counted) read at `perplexity` on
- * `cells` cells: ⌊3 · perplexity⌋ + 1, at most the cells (openTSNE's `k`,
- * and the cell); from the perplexity asked.
- *
- * @param {number} perplexity
- * @param {number} cells
- */
-export const perplexityNeighbors = (perplexity, cells) => Math.min(cells, Math.floor(3 * perplexity) + 1);
 
 /**
  * The grid's room, a rule of the cells and the iterations after the
@@ -149,15 +137,6 @@ const boxesMostOf = (params, shape) => shape.room?.boxes ?? gridRoom(shape.cells
 function layoutAt(params, shape) {
   const boxesMost = boxesMostOf(params, shape);
   return layoutOf(params, boxesMost, boxesPricedOf(params, shape, boxesMost));
-}
-
-/** The iterations at which the divergence is estimated: every `kl_every`, and the last. */
-export function divergenceIterations(params) {
-  const iterations = params.early_exaggeration_iter + params.n_iter;
-  const at = [];
-  for (let iteration = params.kl_every; iteration < iterations; iteration += params.kl_every) at.push(iteration);
-  at.push(iterations);
-  return at;
 }
 
 export const TSNE_KERNEL = Object.freeze({
@@ -323,7 +302,7 @@ export const TSNE_KERNEL = Object.freeze({
   summary({ resolved, shape, summaries, read }) {
     const { params } = resolved;
     const [weights, , , layout, , kept] = summaries.slice(-6);
-    // The estimate at each iteration it was made; none where no two cells are placed, which is a divergence of 0.
+    // The estimate at each iteration it was made.
     const estimated = new Map();
     for (let at = 0; at + 1 < read.kl.length; at += 2) estimated.set(read.kl[at], read.kl[at + 1]);
     const iterations = divergenceIterations(params);
@@ -335,8 +314,8 @@ export const TSNE_KERNEL = Object.freeze({
       perplexity_lowered: params.perplexity_used < params.perplexity,
       kl: layout.kl,
       kl_iterations: iterations,
-      kl_by_iteration: iterations.map(iteration => estimated.get(iteration) ?? 0),
-      kept_share: kept.listed > 0 ? kept.kept / kept.listed : null,
+      kl_by_iteration: iterations.map(iteration => estimated.get(iteration)),
+      kept_share: kept.kept / kept.listed,
       cells_few_neighbors: weights.cellsFewNeighbors,
       cells_tied_nearest: weights.cellsTiedNearest,
       grid_boxes: layout.boxesWidest,

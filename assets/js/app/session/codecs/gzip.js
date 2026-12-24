@@ -23,6 +23,19 @@ import { createSlicedInputStream } from '../../../formats/io/inflate.js';
 import { requireExactKeys } from '../../../utils/exact-record.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { throwIfAborted, requireSignalOrNull } from '../../../utils/abort.js';
+import { ContractError, markDamaged } from '../../../utils/errors.js';
+
+/**
+ * A stored chunk that is not the one gzip member its manifest declares, by
+ * the rule `code`: the file that holds it is damaged. The packages' codecs
+ * refuse the same chunk by the same code.
+ */
+function damagedGzip(code, message, options) {
+  return markDamaged(new ContractError(code, message, options));
+}
+
+/** The output checks' own refusals, said as they are rather than as a malformed member. */
+const OUTPUT_CODES = new Set(['gzip-output-over', 'gzip-output-short', 'gzip-output-allocation']);
 
 const GZIP_FIXED_HEADER_BYTES = 10;
 const GZIP_TRAILER_BYTES = 8;
@@ -53,18 +66,16 @@ function readUint32LE(bytes, offset) {
  */
 function requireSingleMemberEnvelope(compressed, exactOutputBytes) {
   if (compressed.byteLength < GZIP_FIXED_HEADER_BYTES + GZIP_TRAILER_BYTES) {
-    throw new Error('Gzip member is truncated before its header and trailer.');
+    throw damagedGzip('gzip-truncated', 'Gzip member is truncated before its header and trailer.');
   }
   if (compressed[0] !== 0x1f || compressed[1] !== 0x8b) {
-    throw new Error('Gzip member has an invalid magic number.');
+    throw damagedGzip('gzip-magic', 'Gzip member has an invalid magic number.');
   }
   if (compressed[2] !== 8) {
-    throw new Error(
-      `Gzip member uses unsupported compression method ${compressed[2]}.`,
-    );
+    throw damagedGzip('gzip-method', `Gzip member uses unsupported compression method ${compressed[2]}.`);
   }
   if ((compressed[3] & 0xe0) !== 0) {
-    throw new Error('Gzip member sets reserved header flag bits.');
+    throw damagedGzip('gzip-flags', 'Gzip member sets reserved header flag bits.');
   }
   const declaredSize = readUint32LE(
     compressed,
@@ -72,7 +83,8 @@ function requireSingleMemberEnvelope(compressed, exactOutputBytes) {
   );
   const expectedSize = exactOutputBytes % UINT32_MODULUS;
   if (declaredSize !== expectedSize) {
-    throw new Error(
+    throw damagedGzip(
+      'gzip-isize',
       `Gzip ISIZE ${declaredSize} does not match `
       + `the exact ${exactOutputBytes}-byte contract modulo 2^32.`,
     );
@@ -98,7 +110,7 @@ async function streamToUint8Array(stream, options) {
     || typeof stream !== 'object'
     || typeof stream.getReader !== 'function'
   ) {
-    throw new TypeError('Gzip output must be a readable byte stream.');
+    throw new ContractError('gzip-stream', 'Gzip output must be a readable byte stream.');
   }
   const maxBytes = options.maxBytes === null
     ? null
@@ -119,14 +131,14 @@ async function streamToUint8Array(stream, options) {
       const { value, done } = await reader.read();
       if (done) break;
       if (!(value instanceof Uint8Array)) {
-        throw new TypeError('Gzip byte stream must yield Uint8Array chunks.');
+        throw new ContractError('gzip-stream', 'Gzip byte stream must yield Uint8Array chunks.');
       }
       const chunk = value;
       if (!chunk.byteLength) continue;
 
       total += chunk.byteLength;
       if (maxBytes != null && total > maxBytes) {
-        throw new Error(`Decompressed data exceeds limit (${total} > ${formatCountOf(maxBytes, 'byte')}).`);
+        throw damagedGzip('gzip-output-over', `Decompressed data exceeds limit (${total} > ${formatCountOf(maxBytes, 'byte')}).`);
       }
 
       if (maxBytes === null) {
@@ -140,10 +152,10 @@ async function streamToUint8Array(stream, options) {
           } catch (allocationError) {
             if (!(allocationError instanceof RangeError)) throw allocationError;
             // Out of memory, not a malformed stream: keep it a RangeError.
-            throw new RangeError(
+            throw Object.assign(new RangeError(
               `Decompressed data needs ${formatCountOf(maxBytes, 'byte')}; the browser could not allocate them.`,
               { cause: allocationError },
-            );
+            ), { code: 'gzip-output-allocation' });
           }
           boundedOutput.set(firstBoundedChunk, 0);
           boundedOffset = firstBoundedChunk.byteLength;
@@ -163,25 +175,22 @@ async function streamToUint8Array(stream, options) {
   if (maxBytes !== null) {
     if (boundedOutput !== null) {
       if (boundedOffset !== maxBytes) {
-        throw new Error(
-          `Decompressed data produced ${formatCountOf(boundedOffset, 'byte')}; expected exactly ${maxBytes}.`
-        );
+        throw damagedGzip('gzip-output-short', `Decompressed data produced ${formatCountOf(boundedOffset, 'byte')}; expected exactly ${maxBytes}.`);
       }
       return boundedOutput;
     }
     if (firstBoundedChunk !== null) {
       if (firstBoundedChunk.byteLength !== maxBytes) {
-        throw new Error(
+        throw damagedGzip(
+          'gzip-output-short',
           `Decompressed data produced ${formatCountOf(firstBoundedChunk.byteLength, 'byte')}; `
-          + `expected exactly ${maxBytes}.`
+          + `expected exactly ${maxBytes}.`,
         );
       }
       return firstBoundedChunk;
     }
     if (maxBytes !== 0) {
-      throw new Error(
-        `Decompressed data produced 0 bytes; expected exactly ${maxBytes}.`
-      );
+      throw damagedGzip('gzip-output-short', `Decompressed data produced 0 bytes; expected exactly ${maxBytes}.`);
     }
     return new Uint8Array(0);
   }
@@ -212,7 +221,7 @@ async function streamToUint8Array(stream, options) {
  */
 export async function gzipDecompress(compressed, options) {
   if (!(compressed instanceof Uint8Array)) {
-    throw new TypeError('Gzip compressed input must be a Uint8Array.');
+    throw new ContractError('gzip-input', 'Gzip compressed input must be a Uint8Array.');
   }
   requireExactKeys(
     options,
@@ -230,7 +239,7 @@ export async function gzipDecompress(compressed, options) {
   requireSingleMemberEnvelope(compressed, maxOutputBytes);
 
   if (typeof DecompressionStream === 'undefined') {
-    throw new Error('Gzip decompression requires DecompressionStream.');
+    throw Object.assign(new Error('Gzip decompression requires DecompressionStream.'), { code: 'gzip-unsupported' });
   }
 
   const decompressedStream = createSlicedInputStream([compressed])
@@ -242,10 +251,9 @@ export async function gzipDecompress(compressed, options) {
     });
   } catch (error) {
     throwIfAborted(signal);
-    if (error instanceof Error && /^Decompressed data /.test(error.message)) {
-      throw error;
-    }
-    throw new Error(
+    if (OUTPUT_CODES.has(error?.code)) throw error;
+    throw damagedGzip(
+      'gzip-member',
       'Gzip input is not exactly one well-formed member: '
       + `${error instanceof Error && error.message ? error.message : String(error)}`,
       { cause: error },
@@ -262,14 +270,14 @@ export async function gzipDecompress(compressed, options) {
  */
 export async function gzipCompress(uncompressed, options) {
   if (!(uncompressed instanceof Uint8Array)) {
-    throw new TypeError('Gzip uncompressed input must be a Uint8Array.');
+    throw new ContractError('gzip-input', 'Gzip uncompressed input must be a Uint8Array.');
   }
   requireExactKeys(options, ['signal'], 'Gzip compression options');
   const signal = requireSignalOrNull(options.signal, 'Gzip compression signal');
   throwIfAborted(signal);
 
   if (typeof CompressionStream === 'undefined') {
-    throw new Error('Gzip compression requires CompressionStream.');
+    throw Object.assign(new Error('Gzip compression requires CompressionStream.'), { code: 'gzip-unsupported' });
   }
 
   // In slices that hand the thread back (`createSlicedInputStream`): a

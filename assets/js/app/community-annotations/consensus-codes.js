@@ -23,6 +23,7 @@
 
 import { categoricalStorageForCount, isCategoricalCodes, missingCategoryCode } from '../../data/categorical-storage-contract.js';
 import { exactLabelForCompare } from './wire-contract.js';
+import { ContractError } from '../../utils/errors.js';
 
 /** The categories a status is shown as, unless an agreed label already has that name. */
 const CONSENSUS_STATUS_NAMES = Object.freeze({ disputed: 'Disputed', pending: 'Pending' });
@@ -49,7 +50,7 @@ export function statusCategoryName(status, labels) {
  */
 export function consensusColumnOf({ outcomes, codes }) {
   if (!Array.isArray(outcomes) || codes === null || typeof codes?.length !== 'number') {
-    throw new TypeError('A consensus column needs the outcome of each category and the codes of the cells');
+    throw new ContractError('consensus-column-input', 'A consensus column needs the outcome of each category and the codes of the cells');
   }
   const k = outcomes.length;
   const missingSourceCode = isCategoricalCodes(codes) ? missingCategoryCode(codes) : null;
@@ -100,7 +101,7 @@ export function consensusColumnOf({ outcomes, codes }) {
       continue;
     }
     if (!Number.isInteger(code) || code < 0 || code >= k) {
-      throw new RangeError(`The code of cell ${i} is outside the annotated column's categories`);
+      throw Object.assign(new RangeError(`The code of cell ${i} is outside the annotated column's categories`), { code: 'consensus-code-outside' });
     }
     out[i] = map[code];
   }

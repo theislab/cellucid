@@ -13,6 +13,7 @@ import { appUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { installMultiDimensionFixture } from './helpers/multi-dimension-fixture.mjs';
+import { showMap } from './helpers/shown-map.mjs';
 
 const HARNESS_URL = '/tests/browser/fixtures/webgl-harness.html';
 const ROOT = appUrl('/tests/browser/fixtures/generated-multi-dimension/');
@@ -28,6 +29,8 @@ test('a 1D or 2D position stream draws and splats exactly what its zero-padded X
     const { HighPerfRenderer } = await import(
       '/assets/js/rendering/high-perf-renderer.js'
     );
+    const { mapDrawOrder } = await import('/assets/js/rendering/high-perf/draw-order.js');
+    const { OPEN_ORDER_PRIORITY } = await import('/assets/js/data/cell-priority.js');
     const { buildDensityTextureGPU, disposeDensityPipelineResources } =
       await import('/assets/js/rendering/smoke-cloud/smoke-density.js');
     const canvas = document.createElement('canvas');
@@ -63,6 +66,7 @@ test('a 1D or 2D position stream draws and splats exactly what its zero-padded X
       cameraDistance: 3,
       // The sprite cap (rendering/point-sprite.js).
       pointSizeMax: 160,
+      pixelRatio: 1,
       cameraPosition: Float32Array.from([0, 0, 3]),
       dimensionLevel,
       fogColor: Float32Array.from([0, 0, 0]),
@@ -87,6 +91,7 @@ test('a 1D or 2D position stream draws and splats exactly what its zero-padded X
       renderer.loadData(positions, colors, {
         dimensionLevel,
       });
+      renderer.setCellPriority(OPEN_ORDER_PRIORITY);
       gl.viewport(0, 0, 128, 128);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
@@ -126,11 +131,15 @@ test('a 1D or 2D position stream draws and splats exactly what its zero-padded X
       USE_LOD: false,
     });
     for (const dimension of [1, 2]) {
+      // The cells open in the order their map is drawn in: the padded stream is drawn as its cells are open, so where
+      // dots overlap the same one lies on top in both.
+      const placed = Float32Array.from({ length: pointCount * dimension }, () => random() * 1.8 - 0.9);
+      const { indices } = mapDrawOrder(placed, dimension, OPEN_ORDER_PRIORITY);
       const compact = new Float32Array(pointCount * dimension);
       const padded = new Float32Array(pointCount * 3);
       for (let index = 0; index < pointCount; index++) {
         for (let axis = 0; axis < dimension; axis++) {
-          const value = random() * 1.8 - 0.9;
+          const value = placed[indices[index] * dimension + axis];
           compact[index * dimension + axis] = value;
           padded[index * 3 + axis] = value;
         }
@@ -217,7 +226,7 @@ test('a 1D or 2D position stream draws and splats exactly what its zero-padded X
 async function exportFigure(page, format) {
   await page.getByLabel('Download format').selectOption(format);
   if (format === 'svg') {
-    await page.getByLabel('SVG point strategy').selectOption('full-vector');
+    await page.getByLabel('Vector point strategy').selectOption('full-vector');
   }
   const downloadPromise = page.waitForEvent('download');
   // A double click is one press: its second click never cancels the export the first started (the button is
@@ -299,6 +308,27 @@ test('1D, 2D and 3D views each keep their own layout through switching, kept vie
     };
   });
 
+  // Of three maps of equal rank, the dataset opens on the flat one.
+  const opened = await describeViews();
+  expect(opened.pointCount).toBe(CELL_COUNT);
+  expect(opened.described.live).toMatchObject({
+    dimension: 2,
+    rendererDimension: 2,
+    positionLength: CELL_COUNT * 2,
+    matchesEmbedding: true,
+  });
+
+  // The line "Map" shows that there is a 3D one, whose positions are read when it is asked for.
+  const positionsOf3d = () => page.evaluate(() => {
+    const state = window._cellucidState;
+    const { layoutKey } = state.getEnabledRepresentations().find(item => item.dimension === 3);
+    return state.dimensionManager.getResidentPositions(layoutKey)?.length ?? null;
+  });
+  await expect(page.locator('#map-2d')).toHaveAttribute('aria-pressed', 'true');
+  expect(await positionsOf3d()).toBeNull();
+  await showMap(page, 3);
+  await expect(page.locator('#map-2d')).toHaveAttribute('aria-pressed', 'false');
+  expect(await positionsOf3d()).toBe(CELL_COUNT * 3);
   const initial = await describeViews();
   expect(initial.pointCount).toBe(CELL_COUNT);
   expect(initial.described.live).toMatchObject({
@@ -444,7 +474,7 @@ test('1D, 2D and 3D views each keep their own layout through switching, kept vie
     await frames(2);
     const memory = viewer.getConnectivityMemoryStats();
     const edgePanes = Object.fromEntries(
-      memory.panes.map(pane => [pane.viewId, pane.shownCount > 0 && pane.gpuBytes === pane.shownCount * 40]),
+      memory.panes.map(pane => [pane.viewId, pane.shownCount > 0 && pane.gpuBytes === pane.shownCount * 124]),
     );
     viewer.setShowConnectivity(false);
     viewer.clearEdgesV2();

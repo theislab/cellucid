@@ -35,10 +35,8 @@ import { shapeOf } from '../../../numerics/program.js';
 import { exampleGraph } from '../../../numerics/programs/graph-input.js';
 import { CODES_SUBSET } from '../../../numerics/programs/codes-subset.js';
 import { LABEL_SPREADING } from '../../../numerics/programs/label-spreading.js';
-import { classesOf, labelingOf } from './labeling.js';
-
-/** scikit-learn's `LabelSpreading` stop: its `tol` and `max_iter`, every recipe alike. */
-export const SPREADING = Object.freeze({ tol: 1e-3, maxIter: 30 });
+import { chosenNames, classesOf, labelingOf } from './labeling.js';
+import { SPREADING } from './facts/label-propagation.js';
 
 /**
  * The categories read as no label, as the plan placed them on the
@@ -70,7 +68,7 @@ function programParams(params, classes) {
 /** The codes of the categories a recipe reads as no label, ascending, by the labeling's categories as the run read them. */
 function codesOf(recipe, categories) {
   if (recipe === null) return [];
-  return recipe.categories.map(category => categories.indexOf(category)).sort((a, b) => a - b);
+  return chosenNames(recipe).map(name => categories.indexOf(name)).sort((a, b) => a - b);
 }
 
 export const LABEL_PROPAGATION_KERNEL = Object.freeze({

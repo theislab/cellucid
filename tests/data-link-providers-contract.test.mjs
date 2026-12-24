@@ -14,14 +14,15 @@ import geo, {
   geoSupplementaryUrl,
   parseGeoListing,
 } from '../assets/js/data/sources/providers/geo.js';
-import http, { fileNameOfUrl } from '../assets/js/data/sources/providers/http.js';
+import http from '../assets/js/data/sources/providers/http.js';
+import { fileNameOfUrl } from '../assets/js/formats/io/link-text.js';
 import huggingface from '../assets/js/data/sources/providers/huggingface.js';
 import zenodo from '../assets/js/data/sources/providers/zenodo.js';
 import dropbox from '../assets/js/data/sources/providers/dropbox.js';
 import github from '../assets/js/data/sources/providers/github.js';
-import { downloadRemoteFile } from '../assets/js/data/sources/remote-file.js';
+import { downloadRemoteFile, titleOfRecordFile } from '../assets/js/data/sources/remote-file.js';
 import { fileFormatOfName } from '../assets/js/data/input-formats.js';
-import { DataSourceErrorCode, describeHostFault, fetchCatalogFile, fetchJson, fetchWhenNotBusy } from '../assets/js/data/data-source.js';
+import { DataSourceErrorKind, describeHostFault, fetchCatalogFile, fetchJson, fetchWhenNotBusy } from '../assets/js/data/data-source.js';
 import { realmHosts } from '../assets/js/formats/io/hosts.js';
 import { isUnanswered, RETRY_AT_LEAST, RETRY_FOR_MS } from '../assets/js/formats/io/byte-source.js';
 import { ResponseClock } from '../assets/js/formats/io/link.js';
@@ -77,11 +78,11 @@ test('every built-in provider meets the contract and no id repeats', () => {
   assert.deepEqual(ids, ['cellxgene', 'geo', 'zenodo', 'figshare', 'hf', 'gdrive', 'onedrive', 'dropbox', 'gh', 'url']);
   assert.throws(
     () => new ProviderRegistry([http, http]),
-    /already registered/
+    { code: 'source-provider-twice' }
   );
   assert.throws(
     () => requireProvider({ ...http, capabilities: { ...http.capabilities, private: 'sign-in' } }),
-    /sign-in provider needs auth/
+    { code: 'source-provider-invalid' }
   );
   for (const provider of DEFAULT_PROVIDERS) {
     // Google Drive and OneDrive read private files behind a sign-in.
@@ -93,7 +94,7 @@ test('every built-in provider meets the contract and no id repeats', () => {
   }
   assert.throws(
     () => requireProvider({ ...http, capabilities: { folders: false, private: 'none', versions: false, write: false } }),
-    /capabilities must state folders, private, public, versions and write/
+    { code: 'source-provider-invalid' }
   );
 });
 
@@ -150,13 +151,13 @@ test('pasted text and ?data= values resolve to one canonical locator', () => {
     assert.equal(registry.resolve(input).locator, locator, input);
     assert.equal(registry.resolve(locator).locator, locator, `${locator} round trip`);
   }
-  assert.throws(() => registry.resolve('not a link'), /does not recognize/);
+  assert.throws(() => registry.resolve('not a link'), { code: 'link-unrecognized' });
   // Ambiguous short forms belong to a provider only after its scheme: a bare
   // number is not a Zenodo record, `user/repo` stays GitHub's shorthand.
-  assert.throws(() => registry.resolve('123'), /does not recognize/);
+  assert.throws(() => registry.resolve('123'), { code: 'link-unrecognized' });
   assert.equal(registry.resolve('lab/atlas').locator, 'gh:lab/atlas');
-  assert.throws(() => registry.resolve('   '), /Paste a link/);
-  assert.throws(() => registry.resolve('geo:not-an-accession'), /not a valid NCBI GEO reference/);
+  assert.throws(() => registry.resolve('   '), { code: 'link-empty' });
+  assert.throws(() => registry.resolve('geo:not-an-accession'), { code: 'link-provider-reference-form' });
 });
 
 test('the forms a link is pasted in are the link they mean, or refused with why', () => {
@@ -205,18 +206,18 @@ test('the forms a link is pasted in are the link they mean, or refused with why'
   // An account never holds a dot or an @: no host, address or clone URL is
   // read as GitHub's shorthand, `gh:example.org/atlas.h5ad` included.
   for (const text of ['gh:example.org/atlas.h5ad', 'gh:me@host/repo', 'gh:-owner/repo', 'gh:owner/re po']) {
-    assert.throws(() => registry.resolve(text), /not a valid GitHub reference/, text);
+    assert.throws(() => registry.resolve(text), { code: 'link-provider-reference-form' }, text);
   }
   // A DOI is no address without its scheme.
   assert.equal(registry.resolve('10.5281/zenodo.123').locator, 'zenodo:123');
   // A file on this computer, and a protocol no page can read, are refused
   // with what to do, never "does not recognize".
   for (const text of ['/Users/me/atlas.h5ad', '~/atlas.h5ad', 'C:\\data\\atlas.h5ad', 'file:///Users/me/atlas.h5ad']) {
-    assert.throws(() => registry.resolve(text), /is a file on a computer, not a web address: open it with Open… › File…/, text);
+    assert.throws(() => registry.resolve(text), { code: 'link-not-web-address' }, text);
   }
   assert.throws(
     () => registry.resolve('ftp://ftp.example.org/pub/atlas.h5ad'),
-    /^DataSourceError: A web page cannot read ftp:\/\/ addresses, so "ftp:\/\/ftp\.example\.org\/pub\/atlas\.h5ad" cannot be opened\. Paste the https:\/\/ address/
+    { code: 'link-not-web-address' }
   );
   // GEO's FTP address is its HTTPS one.
   assert.equal(
@@ -228,6 +229,14 @@ test('the forms a link is pasted in are the link they mean, or refused with why'
 test('file names and formats are read from the URL, Zenodo-style /content included', () => {
   assert.equal(fileNameOfUrl(new URL('https://zenodo.org/api/records/1/files/x.h5ad/content')), 'x.h5ad');
   assert.equal(fileNameOfUrl(new URL('https://h.org/a/My%20Atlas.h5ad?dl=1')), 'My Atlas.h5ad');
+  // A percent sign written as itself encodes nothing, and is the name's.
+  assert.equal(fileNameOfUrl(new URL('https://h.org/a/top 10%.h5ad')), 'top 10%.h5ad');
+  for (const [address, locator] of [
+    ['https://zenodo.org/records/7/files/10%.h5ad', 'zenodo:7/10%.h5ad'],
+    ['https://ftp.ncbi.nlm.nih.gov/geo/series/GSE351nnn/GSE351300/suppl/10%.h5ad', 'geo:GSE351300/10%.h5ad'],
+    ['https://huggingface.co/datasets/lab/atlas/resolve/main/10%.h5ad', 'hf:lab/atlas/10%.h5ad'],
+    ['s3://my-bucket/10%.h5ad', 'https://my-bucket.s3.amazonaws.com/10%25.h5ad'],
+  ]) assert.equal(getProviderRegistry().resolve(address).locator, locator);
   assert.deepEqual(fileFormatOfName('a.rds'), { format: 'rds', layout: 'file' });
   assert.equal(fileFormatOfName('a.qs'), null);
 });
@@ -249,7 +258,7 @@ test('a web address opens a dataset catalog folder or one AnnData file', async t
 
   await assert.rejects(
     http.open('https://example.org/data/atlas.qs'),
-    /not a file Cellucid opens from a link/
+    { code: 'link-file-not-openable' }
   );
 });
 
@@ -347,9 +356,9 @@ test('CELLxGENE opens the Census copy of a dataset at the latest release', async
 
 test('CELLxGENE says why a dataset or link cannot be opened', async t => {
   installFetch(t, url => (url.endsWith('/cell-census/release.json') ? censusRelease() : null));
-  await assert.rejects(cellxgene.open(ID), /not in the Census release 2025-11-10/);
-  await assert.rejects(cellxgene.open(`collection/${ID}`), /choose a dataset/);
-  await assert.rejects(cellxgene.open(`version/${ID}`), /"Explore" link/);
+  await assert.rejects(cellxgene.open(ID), { code: 'cellxgene-not-in-census' });
+  await assert.rejects(cellxgene.open(`collection/${ID}`), { code: 'cellxgene-collection' });
+  await assert.rejects(cellxgene.open(`version/${ID}`), { code: 'cellxgene-version-link' });
 });
 
 const GEO_LISTING = `<html><body>
@@ -376,7 +385,7 @@ test('GEO lists a series and opens its one .h5ad, or names the choices', async t
   assert.equal(opened.file.resource.size, 287709670);
 
   listing = GEO_LISTING.replace('</body>', '<a href="GSE351300_b.h5ad">b</a></body>');
-  await assert.rejects(geo.open('GSE351300'), /has 2 datasets Cellucid opens.*geo:GSE351300\/GSE351300_counts\.h5ad/);
+  await assert.rejects(geo.open('GSE351300'), { code: 'geo-several-datasets' });
   // A gzip-compressed copy, as GEO ships many: opened, read whole once.
   listing = '<a href="GSE351300_x.h5ad.gz">x</a>';
   const compressed = await geo.open('GSE351300');
@@ -384,7 +393,7 @@ test('GEO lists a series and opens its one .h5ad, or names the choices', async t
   assert.deepEqual(compressed.file.format, { format: 'h5ad', layout: 'file', compression: 'gzip' });
   assert.equal(compressed.file.title, 'GSE351300 GSE351300_x');
   listing = '<a href="GSE351300_RAW.tar">x</a>';
-  await assert.rejects(geo.open('GSE351300'), /no supplementary file Cellucid opens \(it has: GSE351300_RAW\.tar\)/);
+  await assert.rejects(geo.open('GSE351300'), { code: 'geo-nothing-openable' });
 });
 
 test('GEO asks whether NCBI fails through the one transport: a README that never answers ends, the refusal is said', async t => {
@@ -401,7 +410,7 @@ test('GEO asks whether NCBI fails through the one transport: a README that never
     globalThis.fetch = original;
   });
   const started = performance.now();
-  await assert.rejects(geo.open('GSE351300'), /no supplementary file Cellucid opens \(it has: GSE351300_RAW\.tar\)/);
+  await assert.rejects(geo.open('GSE351300'), { code: 'geo-nothing-openable' });
   assert.ok(performance.now() - started < 15_000, 'ended as stalled within the link\'s patience');
 });
 
@@ -431,7 +440,11 @@ test('Zenodo opens the one openable file of a record, with the listing\'s size a
   assert.equal(opened.file.resource.identity.version, 'zenodo:9:md5:bb');
   assert.equal(opened.file.attribution.citation, 'doi:10.5281/zenodo.9');
   assert.equal(calls.length, 1, 'one request: the record listing');
-  await assert.rejects(zenodo.open('7/missing.h5ad'), /no file named missing\.h5ad/);
+  await assert.rejects(zenodo.open('7/missing.h5ad'), { code: 'link-folder-no-such-file' });
+  // A record of one dataset names it; of several, each is named by its file.
+  assert.equal(opened.title, 'Atlas');
+  assert.equal(titleOfRecordFile('Atlas', 'b.h5ad', ['a.h5ad', 'b.h5ad']), 'b');
+  assert.equal(titleOfRecordFile('Atlas', 'a.h5ad', ['a.h5ad', 'a.h5ad.gz', 'notes.txt']), 'Atlas');
 });
 
 /**
@@ -501,13 +514,13 @@ test('Hugging Face pins the commit and opens a catalog, a file, or names the cho
   assert.equal(file.file.resource.url, `https://huggingface.co/datasets/lab/atlas/resolve/${commit}/one.h5ad`);
   assert.equal(file.file.resource.size, 2048);
   assert.equal(file.file.attribution.licence, 'cc-by-4.0');
-  await assert.rejects(huggingface.open('lab/atlas'), /2 files Cellucid opens.*hf:lab\/atlas\/one\.h5ad, hf:lab\/atlas\/two\.zip/);
+  await assert.rejects(huggingface.open('lab/atlas'), { code: 'link-folder-several-openable' });
   // Only the path asked for, never the repository's listing; a file opens in one round trip.
   assert.ok(calls.every(call => !call.url.includes('blobs=true')), 'no whole-repository listing');
   calls.length = 0;
   await huggingface.open('lab/atlas/one.h5ad');
   assert.deepEqual(calls.map(call => call.method).sort(), ['GET', 'POST'], 'the commit and the path, together');
-  await assert.rejects(huggingface.open('lab/atlas/missing.h5ad'), /has no missing\.h5ad/);
+  await assert.rejects(huggingface.open('lab/atlas/missing.h5ad'), { code: 'huggingface-no-such-file' });
 });
 
 /** GitHub's API naming the commit that last wrote a path on a ref (`commits?sha=&path=&per_page=1`). */
@@ -522,9 +535,12 @@ function lastCommitRoute(commits) {
 
 test('GitHub opens a catalog folder, or one file in place at the commit that last wrote it, from LFS when it is stored there', async t => {
   const folder = await github.open('owner/repo/catalog');
-  assert.deepEqual(folder.catalog, {
+  // What is below the folder is listed only when it holds no catalog (`link-source-contract`).
+  const { elsewhere, ...catalog } = folder.catalog;
+  assert.deepEqual(catalog, {
     baseUrl: 'https://raw.githubusercontent.com/owner/repo/HEAD/catalog/',
   });
+  assert.equal(typeof elsewhere, 'function');
 
   const plainCommit = '1'.repeat(40);
   const bigCommit = '2'.repeat(40);
@@ -596,7 +612,7 @@ test('GitHub opens a catalog folder, or one file in place at the commit that las
   // A file a branch does not hold is named, with what to check.
   await assert.rejects(
     github.open('owner/repo@dev/data/missing.h5ad'),
-    error => error.code === 'NOT_FOUND' && /missing\.h5ad was not found at raw\.githubusercontent\.com \(HTTP 404\)/.test(error.message)
+    { code: 'github-no-such-item' }
   );
 });
 
@@ -607,6 +623,7 @@ test('a GitHub Zarr folder is read at the commit that last wrote below it: that 
   assert.equal(folder.store.url, `https://raw.githubusercontent.com/owner/repo/${commit}/data/atlas.zarr/`);
   assert.equal(folder.store.version, `commit:${commit}`, 'what it holds there never changes: kept across visits');
   assert.equal(folder.store.key, folder.store.id, 'filed under the link\'s address, so another commit\'s kept objects are stale');
+  assert.equal(github.keyOf('owner/repo/data/atlas.zarr'), folder.store.key, 'known without a request');
   assert.deepEqual(calls.map(call => new URL(call.url).host), ['api.github.com'], 'one request, before the store\'s metadata');
   // GitHub's API refuses (its hourly limit): read at its ref, with no version (kept for this tab only).
   installFetch(t, url => (new URL(url).host === 'api.github.com' ? { status: 403, json: { message: 'API rate limit exceeded' } } : null));
@@ -709,7 +726,7 @@ test('a busy host is asked again, then answered as it is: catalog files included
   assert.equal(onceCalls.length, 1, 'one request, answered as it is');
   await assert.rejects(
     fetchCatalogFile('https://owner.github.io/repo/catalog/datasets.json', undefined, { askOnce: 'yes' }),
-    /askOnce must be a boolean/
+    { code: 'ask-once-flag' }
   );
 
   // Still busy once asked again three times (RFC 1122's R1, a few seconds on
@@ -754,7 +771,7 @@ test('a person\'s "Try again" of a catalog file is one request through the one t
   );
   await assert.rejects(
     fetchJson(silent, 'link', { askOnce: true }),
-    error => error.code === DataSourceErrorCode.NETWORK_ERROR && isUnanswered(error.details.cause)
+    error => error.kind === DataSourceErrorKind.NETWORK_ERROR && isUnanswered(error.details.cause)
   );
   // This computer offline: the catalog's failure says so (Try again, once connected).
   const navigatorOwn = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
@@ -773,7 +790,7 @@ test('Dropbox reads a file link from its content host and refuses a folder link'
   // The share key reads the file; where it is said to come from (figure
   // provenance, the dataset card) is the share link without it.
   assert.equal(opened.file.attribution.url, 'https://www.dropbox.com/scl/fi/abc/atlas.h5ad');
-  await assert.rejects(dropbox.open('folder:https://www.dropbox.com/scl/fo/abc/x'), /folder link/);
+  await assert.rejects(dropbox.open('folder:https://www.dropbox.com/scl/fo/abc/x'), { code: 'dropbox-folder' });
 });
 
 test('a Zarr store folder opens as a store from a web address, GitHub or Hugging Face', async t => {
@@ -808,6 +825,8 @@ test('a Zarr store folder opens as a store from a web address, GitHub or Hugging
   const fromHub = await huggingface.open('lab/atlas/stores/pbmc.zarr');
   assert.equal(fromHub.store.url, `https://huggingface.co/datasets/lab/atlas/resolve/${commit}/stores/pbmc.zarr/`, 'pinned to the commit');
   assert.equal(fromHub.store.id, `hf:${encodeURIComponent('lab/atlas@main/stores/pbmc.zarr')}`);
+  assert.equal(fromHub.store.key, fromHub.store.id, 'filed under the link\'s address, so another commit\'s kept objects are stale');
+  assert.equal(huggingface.keyOf('lab/atlas/stores/pbmc.zarr'), fromHub.store.key, 'known without a request');
   assert.match(fromHub.store.version ?? '', /^hf-tree:[0-9a-f]{40}$/, 'named by its git tree, its files\' content names: its objects are kept under it');
   hub.files.push({ path: 'stores/other.zarr/zarr.json', size: 5, oid: '4'.repeat(40) });
   assert.equal((await huggingface.open('lab/atlas/stores/pbmc.zarr')).store.version, fromHub.store.version, 'a commit elsewhere keeps the folder\'s version');
@@ -1031,8 +1050,9 @@ test('a Zenodo record refused (403) is Zenodo refusing this network for now, not
 test('the CELLxGENE Census release list refused (403) is its host refusing this network for now', async t => {
   installFetch(t, url => (url.endsWith('/cell-census/release.json') ? { status: 403, text: 'AccessDenied' } : null));
   await assert.rejects(cellxgene.open(ID), error => {
-    assert.equal(error.details.hostFault.kind, 'refusing');
-    assert.match(error.message, /^CELLxGENE \(cellxgene-census-public-us-west-2\.s3\.us-west-2\.amazonaws\.com\) is refusing requests from this network for now \(HTTP 403, forbidden\) for the Census release list/);
+    assert.equal(error.code, 'host-refusing');
+    const { service, status, what } = error.details.hostFault;
+    assert.deepEqual({ service, status, what }, { service: 'CELLxGENE', status: 403, what: 'the Census release list' });
     return true;
   });
 });

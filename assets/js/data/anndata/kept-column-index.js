@@ -40,6 +40,14 @@
  * later step of its growth, or the share itself, takes the runs its earlier
  * steps kept (the same first rows).
  *
+ * **It gives way to what a person made** (`../kept/room.js` `writeMade`): a
+ * run asked for is let go of at once by whoever holds it. One being written
+ * ends, and its bytes go; one a matrix's index reads is held whole in memory
+ * from then on where memory holds it, else the index is built again from the
+ * file at the next gene (`sparse-column-index.js`). Either way nothing more
+ * is kept of the dataset in that opening (`onAsked`): it would meet the same
+ * end of the storage.
+ *
  * **What a run is checked against before it is used** (`findKeptRuns`):
  *
  * - its manifest is whole (`space.js`: stamped with the code fingerprint
@@ -86,9 +94,10 @@
  */
 
 import { PieceChecksums, checksumOf, matchesChecksum } from '../../formats/io/page-checks.js';
-import { findKeptStores, forgetKeptCopy, openTranscodeSpace } from './transcode/space.js';
+import { forgetKeptCopy, keptStoresInTime, onDirectoryAskedFor, openTranscodeSpace } from './transcode/space.js';
 import { OPTIONAL_COPY_RANK, makeRoom } from '../kept/room.js';
 import { identityDigest, keptAbout } from './transcode/kept-format.js';
+import { awaitWithSignal, cancel, isCancellation } from '../../utils/abort.js';
 import { allocateTypedArray, copyTypedArray } from '../../utils/large-arrays.js';
 import { INDEX_SLICE_MS } from '../sparse-column-index.js';
 
@@ -225,13 +234,15 @@ function wellFormed(manifest, nCols) {
  *   opening has no rows in store order (every row in file order): a run kept
  *   in store order is then another opening's
  * @param {string} opening.label
- * @param {{environment?: Object, tab?: string}} [where]
+ * @param {{environment?: Object, tab?: string, onStore?: ((store: {directory: string, state: string}) => (void|Promise<void>))|null,
+ *   onAsked?: () => void}} [where] - `onStore`: told `replaced` once a run asked for is let go of here (the page's hold goes
+ *   then); `onAsked`: told as one is asked for
  * @returns {Promise<KeptRun[]>}
  */
-export async function findKeptRuns(group, { nRows, nCols, fileRows, pointers, storeOrder = null, within = nRows, label }, { environment = globalThis, tab } = {}) {
+export async function findKeptRuns(group, { nRows, nCols, fileRows, pointers, storeOrder = null, within = nRows, label }, { environment = globalThis, tab, onStore = null, onAsked = () => {} } = {}) {
   let found;
   try {
-    found = await findKeptStores(group, environment, tab === undefined ? {} : { tab });
+    found = await keptStoresInTime(group, environment, tab === undefined ? {} : { tab });
   } catch {
     return [];
   }
@@ -249,8 +260,9 @@ export async function findKeptRuns(group, { nRows, nCols, fileRows, pointers, st
       (pointers === null) === (manifest.layout === 'dense') &&
       (pointers === null || manifest.start + Math.min(manifest.nRows, nRows - manifest.start) <= within);
     const run = usable
-      ? await checkedRun(candidate, { nRows, fileRows, pointers, storeOrder, label }).catch(() => {
-        candidate.damaged = true;
+      ? await checkedRun(candidate, { nRows, fileRows, pointers, storeOrder, label, environment, onStore, onAsked }).catch(error => {
+        // A check the reader's closing stopped found nothing wrong.
+        if (!isCancellation(error)) candidate.damaged = true;
         return null;
       })
       : null;
@@ -292,7 +304,7 @@ export async function findKeptRuns(group, { nRows, nCols, fileRows, pointers, st
 export async function keptIndexPrefix(group, { environment = globalThis, tab } = {}) {
   let found;
   try {
-    found = await findKeptStores(group, environment, tab === undefined ? {} : { tab });
+    found = await keptStoresInTime(group, environment, tab === undefined ? {} : { tab });
   } catch {
     return { rows: 0, ends: [], values: true };
   }
@@ -314,7 +326,7 @@ export async function keptIndexPrefix(group, { environment = globalThis, tab } =
 }
 
 /** One kept run checked against the opening's rows and the file, as a `KeptRun`; null when it is not this opening's. */
-async function checkedRun(candidate, { nRows, fileRows, pointers, storeOrder, label }) {
+async function checkedRun(candidate, { nRows, fileRows, pointers, storeOrder, label, environment, onStore, onAsked }) {
   const { manifest, blobs } = candidate;
   const { start, layout, nCols, nnz, arrays } = manifest;
   const open = Math.min(manifest.nRows, nRows - start);
@@ -364,6 +376,15 @@ async function checkedRun(candidate, { nRows, fileRows, pointers, storeOrder, la
       read: (offset, length) => blobs.get(entry.region.store).read(entry.region.offset + offset, length),
     };
   }
+  const { directory } = candidate;
+  /** What this opening does when the run is asked for: what whoever has it now said (`whenAsked`). */
+  let give = candidate.release;
+  const hearNoMore = onDirectoryAskedFor(directory, async () => {
+    hearNoMore();
+    onAsked();
+    await give();
+    await onStore?.({ directory, state: 'replaced' });
+  }, environment);
   return {
     start,
     rows: open,
@@ -378,7 +399,11 @@ async function checkedRun(candidate, { nRows, fileRows, pointers, storeOrder, la
       arrays: named,
       checks,
       label,
-      release: candidate.release,
+      release: () => {
+        hearNoMore();
+        candidate.release();
+      },
+      whenAsked: said => { give = said; },
       discard: () => { void candidate.discard(); },
     },
   };
@@ -420,7 +445,8 @@ function geneChecks(elementStart, nCols, bytesPerElement) {
  * while that frees anything. Resolves to its directory once it is kept
  * (then the run it `replaces`, kept before of the same rows, is forgotten),
  * or to null when it is not (this browser gives the reader no storage it
- * can write, or room could not be made). Never throws.
+ * can write, room could not be made, or it was asked for while it was
+ * written). Never throws.
  *
  * The writer's hold on the run is let go only once `onStore` (told the run
  * is complete) resolves: the page holds it by then for its tab's life, so
@@ -432,21 +458,29 @@ function geneChecks(elementStart, nCols, bytesPerElement) {
  *   `storeOrder`: its rows are open rows `[start, …)` in store order, `fileRows` ascending
  * @param {{file: Object, about?: {name: string|null, host: string|null}|null, environment?: Object, tab?: string,
  *   onStore?: ((store: {directory: string, state: string}) => (void|Promise<void>))|null,
- *   yieldControl?: () => Promise<void>, replaces?: string|null}} where -
+ *   yieldControl?: () => Promise<void>, replaces?: string|null, onAsked?: () => void}} where -
  *   `about`: what the file is (`space.js` `keptAbout`: its name and host,
  *   never a link), kept in the manifest with the matrix and the cells'
  *   order for the Session panel's list of what is kept; `replaces`: the
  *   directory of a run of the same rows this one supersedes (one kept
- *   before its values were held)
+ *   before its values were held); `onAsked`: told as the run is asked for
+ *   once it is kept, whoever holds it then
  * @returns {Promise<string|null>}
  */
 export async function keepRun(group, run, where) {
-  const { environment = globalThis, replaces = null } = where;
+  const { environment = globalThis, replaces = null, onAsked = null } = where;
   for (;;) {
     const outcome = await keepOnce(group, run, where);
     if (outcome.kept) {
       if (replaces !== null && replaces !== outcome.directory) await forgetKeptCopy(replaces, environment);
-      return outcome.directory;
+      const { directory } = outcome;
+      const hearNoMore = onDirectoryAskedFor(directory, () => {
+        hearNoMore();
+        onAsked?.();
+        // Nothing here reads it: the page's hold is what is left.
+        void where.onStore?.({ directory, state: 'replaced' });
+      }, environment);
+      return directory;
     }
     // Refused for the quota: other kept index runs nobody holds make room, and it is tried again.
     if (!outcome.full || await makeRoom(environment, Math.max(1, outcome.written), { upTo: OPTIONAL_COPY_RANK }) === 0) return null;
@@ -475,6 +509,9 @@ async function keepOnce(group, { start, fileRows, storeOrder = false, rowPointer
     await space.discard();
     return { kept: false, full: false, written: 0 };
   }
+  // Asked for, it ends at its next piece, whatever its turn waits for.
+  const asked = new AbortController();
+  const hearNoMore = onDirectoryAskedFor(space.directory, () => cancel(asked, 'released', 'What is kept of the gene index gives way to what a person made.'), environment);
   let written = 0;
   // The bytes of one piece, measured so that making it, its checksums and
   // its write take about `INDEX_SLICE_MS` of this thread (the first piece's
@@ -501,7 +538,7 @@ async function keepOnce(group, { start, fileRows, storeOrder = false, rowPointer
         if (region === null) region = { ...placed };
         else if (placed.store !== region.store || placed.offset !== region.offset + region.byteLength) throw new Error('A kept array must be one region.');
         else region.byteLength += placed.byteLength;
-        await yieldControl?.();
+        await awaitWithSignal(yieldControl?.(), asked.signal);
       }
       arrays[name] = { type, length, region: region ?? { store: 'd.bin', offset: 0, byteLength: 0 }, ...(whole ? { crc } : {}) };
     };
@@ -536,14 +573,20 @@ async function keepOnce(group, { start, fileRows, storeOrder = false, rowPointer
       arrays,
     }, new Set(['d.bin']));
   } catch (error) {
+    hearNoMore();
     await space.discard();
     return { kept: false, full: storageFull(error), written };
   }
   // Handed over: whoever keeps it for the tab (the page) holds it before
-  // this writer lets go; from then on whoever opens it holds it too.
+  // this writer lets go; from then on whoever opens it holds it too. Asked
+  // for meanwhile, it is let go at once: the page's hold waits behind whoever asks.
   try {
-    await onStore?.({ directory: space.directory, state: 'complete' });
+    await awaitWithSignal(onStore?.({ directory: space.directory, state: 'complete' }), asked.signal);
+  } catch (error) {
+    if (!asked.signal.aborted) throw error;
+    return { kept: false, full: false, written };
   } finally {
+    hearNoMore();
     space.release();
   }
   return { kept: true, directory: space.directory };

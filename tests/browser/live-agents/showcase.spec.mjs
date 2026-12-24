@@ -19,8 +19,8 @@ import {
 } from './live-harness.mjs';
 
 const RUNS = [
-  { provider: 'anthropic', model: 'claude-opus-5-5', agent: 'Claude' },
-  { provider: 'openai', model: 'gpt-6-luna', agent: 'ChatGPT' },
+  { provider: 'anthropic', line: 'opus', agent: 'Claude' },
+  { provider: 'openai', line: 'luna', agent: 'ChatGPT' },
 ];
 const CELL_TYPE = Object.freeze({ source: 'obs', key: 'cell_type' });
 
@@ -41,7 +41,7 @@ async function obsFields(page) {
 test.use(LIVE_USE);
 
 for (const run of RUNS) {
-  test.describe(`live showcase: ${run.provider} ${run.model}`, () => {
+  test.describe(`live showcase: ${run.provider} ${run.line}`, () => {
     const ledger = createLedger();
     test.skip(() => liveSkipReason(run.provider) !== null, liveSkipReason(run.provider) ?? '');
     test.afterAll(() => {

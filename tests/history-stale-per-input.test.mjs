@@ -16,7 +16,7 @@ import { createActionCatalog, defineAction } from '../assets/js/app/actions/cata
 import { createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { createDomainRegistry } from '../assets/js/app/actions/domains.js';
 import { historyActions } from '../assets/js/app/actions/definitions/history.js';
-import { createHistory } from '../assets/js/app/history/history.js';
+import { createHistoryController } from '../assets/js/app/history/history.js';
 import { staleReasons } from '../assets/js/app/history/provenance.js';
 import { viewPart, viewPartRead } from '../assets/js/app/state/domains/view-list.js';
 import { createFiltersDomain } from '../assets/js/app/state/domains/filters.js';
@@ -25,6 +25,7 @@ import { createActiveFieldDomain } from '../assets/js/app/state/domains/active-f
 import { createViewsDomain } from '../assets/js/app/state/domains/views.js';
 import { createColorsDomain } from '../assets/js/app/state/domains/colors.js';
 import { createCameraDomain } from '../assets/js/app/state/domains/camera.js';
+import { createHighlightsDomain } from '../assets/js/app/state/domains/highlights.js';
 
 /** A state or viewer every method of which answers null: the owners' parts read neither. */
 const STUB = new Proxy({}, { get: () => () => null });
@@ -32,13 +33,14 @@ const object = (required, properties) => ({ type: 'object', additionalProperties
 const INT = object(['v'], { v: { type: 'integer' } });
 const VIEW = object(['view', 'v'], { view: { type: 'integer' }, v: { type: 'integer' } });
 
-async function page() {
+/** @param {{defs?: object[], provide?: (dispatcher: object, state: object) => void, highlights?: unknown, parts?: object}} [more] - More actions, and highlights in their own shape with their owner's parts */
+async function page({ defs: more = [], provide = () => {}, highlights = 0, parts = {} } = {}) {
   // Per-view values shaped as the real ones: one entry per view, live first.
   const state = {
     views: { layout: 'grid', focus: 0, views: [{ embedding: { key: 'X_umap', columns: [0, 1] } }] },
     filters: { views: [[]] },
     visibility: { views: [Uint32Array.of()] },
-    highlights: 0,
+    highlights,
     test: 0,
   };
   const perView = id => ({
@@ -53,9 +55,9 @@ async function page() {
   domains.provide('views', { ...perView('views'), partRead: viewsOwner.partRead, part: viewsOwner.part });
   domains.provide('filters', perView('filters'));
   domains.provide('visibility', perView('visibility'));
-  domains.provide('highlights', { capture: () => state.highlights, restore: value => { state.highlights = value; } });
+  domains.provide('highlights', { capture: () => state.highlights, restore: value => { state.highlights = value; }, ...parts });
   domains.provide('analysis', { capture: () => state.test, restore: value => { state.test = value; } });
-  for (const id of domains.missing()) domains.provide(id, { capture: () => null, restore: () => {} });
+  for (const id of domains.missing()) domains.provide(id, { capture: () => state[id] ?? null, restore: value => { state[id] = value; } });
   const defs = [
     // As a differential test: it reads the cells the view in focus shows and the highlights.
     defineAction({ type: 'test.run', title: 't', summary: 'x', group: 'T', params: object([], {}), touches: ['analysis'], reads: ['filters', 'visibility', 'views', 'highlights'], effect: 'state', describe: () => 'Ran the test', code: () => 't()' }),
@@ -66,7 +68,8 @@ async function page() {
     defineAction({ type: 'cells.hide', title: 'c', summary: 'x', group: 'T', params: VIEW, touches: ['visibility'], reads: [], effect: 'state', describe: p => `Hid cell ${p.v}`, code: () => 'c()' }),
     defineAction({ type: 'page.set', title: 'p', summary: 'x', group: 'T', params: INT, touches: ['highlights'], reads: [], effect: 'state', describe: p => `Highlighted ${p.v}`, code: () => 'p()' }),
   ];
-  const dispatcher = createActionDispatcher({ catalog: createActionCatalog([...defs, ...historyActions]) });
+  const dispatcher = createActionDispatcher({ catalog: createActionCatalog([...defs, ...more, ...historyActions]) });
+  provide(dispatcher, state);
   dispatcher.provide('test.run', () => { state.test += 1; });
   dispatcher.provide('view.keep', () => {
     // Keep view: a new view copies the live one's state, and every per-view value gains its entry.
@@ -86,11 +89,11 @@ async function page() {
   });
   dispatcher.provide('page.set', ({ v }) => { state.highlights = v; });
   let n = 0;
-  const history = createHistory({
+  const history = createHistoryController({
     dispatcher, domains, dataset: { id: 'd', name: 'D', cellOrder: null },
-    newTrackerId: () => `t-00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`,
+    newHistoryId: () => `t-00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`,
   });
-  await history.startTracker();
+  await history.startHistory();
   const step = async (type, params = {}) => (await dispatcher.dispatch(type, params)).step;
   const stale = async () => (await dispatcher.dispatch('history.stale', {})).outcome.stale;
   return { history, step, stale, dispatcher };
@@ -177,6 +180,65 @@ test('a delete applies a result again only when the deleted step changed the vie
   assert.deepEqual([first.reapplied, runs], [[own.id], 0]);
   const second = (await dispatcher.dispatch('history.step.delete', { step: own.id })).outcome;
   assert.deepEqual([second.reapplied, runs], [[ran.id], 1]);
+});
+
+test('a step reads the highlight pages it took and no other: a page beside them makes nothing stale and applies nothing again', async () => {
+  const owner = createHighlightsDomain({ state: STUB, refreshUi: () => {} });
+  const parts = { canonical: owner.canonical, partRead: owner.partRead, part: owner.part, canonicalPart: owner.canonicalPart };
+  const NAMES = { type: 'array', items: { type: 'string' } };
+  const reading = (type, params, touches) => defineAction({ type, title: 't', summary: 'x', group: 'T', params, touches, reads: ['highlights'], effect: 'state', describe: () => type, code: () => 'x()' });
+  const touching = (type, params) => defineAction({ type, title: 't', summary: 'x', group: 'T', params, touches: ['highlights'], reads: [], effect: 'state', describe: () => type, code: () => 'x()' });
+  const defs = [
+    touching('page.make', object(['name', 'cells'], { name: { type: 'string' }, cells: { type: 'array', items: { type: 'integer' } } })),
+    touching('page.rename', object(['name', 'to'], { name: { type: 'string' }, to: { type: 'string' } })),
+    touching('page.add', object(['name', 'v'], { name: { type: 'string' }, v: { type: 'integer' } })),
+    reading('field.create-from-pages', object(['pages'], { pages: { type: 'array', items: object(['page'], { page: { type: 'string' } }) } }), ['field-overlays']),
+    reading('compute.score', object(['cells'], { cells: { type: 'string' } }), ['computed']),
+    reading('analysis.run', object(['analysis', 'pages'], { analysis: { type: 'string' }, pages: NAMES }), ['analysis']),
+    reading('analysis.differential.set', object([], {}), ['analysis']),
+  ];
+  let n = 0;
+  const made = { 'field-overlays': null, computed: null, 'gene-sets': null };
+  const { history, step, stale } = await page({
+    defs, parts, highlights: { active: null, pages: [] },
+    provide(dispatcher, state) {
+      const edit = (name, change) => { state.highlights = { ...state.highlights, pages: state.highlights.pages.map(each => (each.name === name ? change(each) : each)) }; };
+      const group = cells => ({ id: `highlight_${++n}`, type: 'lasso', label: 'g', enabled: true, cells: Uint32Array.from(cells) });
+      dispatcher.provide('page.make', ({ name, cells }) => { state.highlights = { active: null, pages: [...state.highlights.pages, { id: `page_${++n}`, name, color: '#000000', groups: [group(cells)] }] }; });
+      dispatcher.provide('page.rename', ({ name, to }) => { edit(name, each => ({ ...each, name: to })); });
+      dispatcher.provide('page.add', ({ name, v }) => { edit(name, each => ({ ...each, groups: [...each.groups, group([v])] })); });
+      dispatcher.provide('field.create-from-pages', () => { state['field-overlays'] = { userFields: [] }; });
+      dispatcher.provide('compute.score', () => { state.computed = { score: 1 }; });
+      const idOf = name => state.highlights.pages.find(each => each.name === name).id;
+      dispatcher.provide('analysis.run', ({ pages }) => {
+        const result = { kind: 'differential', provenance: { pages: pages.map(name => ({ name, cells: 1, digest: 'd' })) } };
+        state.test = { windows: [], docked: { modes: { differential: { settings: { options: {} }, result } } } };
+      });
+      dispatcher.provide('analysis.differential.set', () => {
+        state.test = { windows: [], docked: { modes: { differential: { settings: { options: { pageA: idOf('Alphas'), pageB: `restof__${idOf('Alphas')}` } }, result: null } } } };
+      });
+    },
+  });
+  await step('page.make', { name: 'A', cells: [1] });
+  await step('page.make', { name: 'B', cells: [2] });
+  const beside = await step('page.make', { name: 'Beside', cells: [3] });
+  const field = await step('field.create-from-pages', { pages: [{ page: 'A' }, { page: 'B' }] });
+  const scored = await step('compute.score', { cells: 'page:A' });
+  const ran = await step('analysis.run', { analysis: 'differential', pages: ['A', 'Rest of B'] });
+  const staleIds = async () => (await stale()).map(each => each.step);
+  await step('page.make', { name: 'Third', cells: [4] });
+  await step('page.rename', { name: 'A', to: 'Alphas' });
+  await step('page.add', { name: 'Beside', v: 5 });
+  assert.deepEqual(await staleIds(), [], 'a page made, renamed, and changed beside those the steps took');
+  assert.equal(history.deletePlan(beside.id).reapply.some(id => [field.id, scored.id, ran.id].includes(id)), false, 'nor does a delete of one apply them again');
+  await step('page.add', { name: 'B', v: 6 });
+  assert.deepEqual(await staleIds(), [field.id, ran.id], 'the cells of a page two of them took');
+  await step('page.add', { name: 'Alphas', v: 7 });
+  assert.deepEqual(await staleIds(), [field.id, scored.id, ran.id]);
+  // Options chosen, nothing computed on them: they follow which pages there are, not what these hold.
+  const options = await step('analysis.differential.set');
+  await step('page.add', { name: 'Alphas', v: 8 });
+  assert.equal((await staleIds()).includes(options.id), false);
 });
 
 test('the real per-view owners compare the view a step acted in', () => {

@@ -38,6 +38,6 @@ test('every plot type says what one of its marks stands for', async () => {
   }
 });
 
-test('an unknown plot type is refused by name', async () => {
-  await assert.rejects(marksOf('radar'), new RangeError('Unknown analysis plot type: radar'));
+test('an unknown plot type is refused', async () => {
+  await assert.rejects(marksOf('radar'), { name: 'RangeError', code: 'analysis-plot-type-unknown' });
 });

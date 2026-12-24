@@ -12,6 +12,7 @@
  * `(renderer, getTerminalState)` pair it is called with.
  */
 
+import { ContractError } from '../../utils/errors.js';
 import { copyLargeArray } from '../../utils/large-arrays.js';
 
 function createViewerDisposedError(methodName) {
@@ -20,16 +21,16 @@ function createViewerDisposedError(methodName) {
     'create a new viewer instance.'
   );
   error.name = 'ViewerDisposedError';
-  return error;
+  return Object.assign(error, { code: 'viewer-disposed' });
 }
 
 function createViewerContextLostError(ownerName) {
   const error = new Error(
-    `${ownerName} is unavailable after WebGL context loss; ` +
-    'reload Cellucid to create a new renderer.'
+    `The browser reset the page's graphics, and they are not back yet (${ownerName}). ` +
+    'Ask again once they are; if they do not come back, reload the page.'
   );
   error.name = 'ViewerContextLostError';
-  return error;
+  return Object.assign(error, { code: 'webgl-context-lost' });
 }
 
 function isReaderMethodName(property) {
@@ -42,7 +43,7 @@ function createRendererDisposedError(ownerName) {
     'create a new viewer instance.'
   );
   error.name = 'ViewerDisposedError';
-  return error;
+  return Object.assign(error, { code: 'viewer-disposed' });
 }
 
 /**
@@ -58,7 +59,7 @@ export function createViewerRendererFacade(
   onMutation
 ) {
   if (typeof onMutation !== 'function') {
-    throw new TypeError('Renderer facade requires a mutation observer.');
+    throw new ContractError('facade-mutation-observer', 'Renderer facade requires a mutation observer.');
   }
   const methodFacades = new Map();
   const restorationMethods = new WeakMap();
@@ -226,7 +227,7 @@ export function createViewerRendererFacade(
     property
   ) => {
     assertMutable(`${ownerName} "${String(property)}"`);
-    throw new TypeError(
+    throw new ContractError('facade-private-method',
       `Private renderer callable "${String(property)}" is unavailable through the viewer facade.`
     );
   };
@@ -491,7 +492,7 @@ export function createViewerRendererFacade(
                         assertMutable(
                           `${ownerName} property "${String(property)}" getter`
                         );
-                        throw new TypeError(
+                        throw new ContractError('facade-non-configurable-accessor',
                           `${ownerName} has a non-configurable accessor that ` +
                           'is unavailable through the read-only renderer facade.'
                         );
@@ -549,7 +550,7 @@ export function createViewerRendererFacade(
           // This can occur only if the raw owner acquired a new invariant
           // after its facade was cached. Throw before executing or disclosing
           // it; a Proxy is otherwise required to return the exact raw value.
-          throw new TypeError(
+          throw new ContractError('facade-unsafe-property',
             `${ownerName} acquired an unsafe non-configurable property.`
           );
         }
@@ -621,7 +622,7 @@ export function createViewerRendererFacade(
                     nativeSlotPolicy?.mutates === true
                   )
                 ) {
-                  throw new TypeError(`${ownerName} is read-only.`);
+                  throw new ContractError('facade-read-only', `${ownerName} is read-only.`);
                 }
                 // Mutable renderer owners and exact native collection
                 // intrinsics consume their underlying identities. User code
@@ -705,7 +706,7 @@ export function createViewerRendererFacade(
         );
         if (guardedReadOnlyTargets.has(target)) {
           if (receiver === valueProxy || receiver === target) {
-            throw new TypeError(`${ownerName} is read-only.`);
+            throw new ContractError('facade-read-only', `${ownerName} is read-only.`);
           }
           // A read-only projection may legitimately be the prototype of a
           // newly constructed result. Preserve ordinary inherited writable
@@ -741,10 +742,10 @@ export function createViewerRendererFacade(
           `${ownerName} property "${String(property)}"`
         );
         if (guardedReadOnlyTargets.has(target)) {
-          throw new TypeError(`${ownerName} is read-only.`);
+          throw new ContractError('facade-read-only', `${ownerName} is read-only.`);
         }
         if (descriptor.configurable !== true) {
-          throw new TypeError(
+          throw new ContractError('facade-non-configurable-property',
             `${ownerName} cannot publish a non-configurable facade property.`
           );
         }
@@ -765,7 +766,7 @@ export function createViewerRendererFacade(
           `${ownerName} property "${String(property)}"`
         );
         if (guardedReadOnlyTargets.has(target)) {
-          throw new TypeError(`${ownerName} is read-only.`);
+          throw new ContractError('facade-read-only', `${ownerName} is read-only.`);
         }
         return Reflect.deleteProperty(target, property);
       },
@@ -785,7 +786,7 @@ export function createViewerRendererFacade(
           ) {
             // Initial invariant hazards are detached before proxy creation.
             // A later raw mutation cannot be projected compatibly.
-            throw new TypeError(
+            throw new ContractError('facade-unsafe-property',
               `${ownerName} acquired an unsafe non-configurable property.`
             );
           }
@@ -847,7 +848,7 @@ export function createViewerRendererFacade(
                     `${ownerName} property "${String(property)}" setter`
                   );
                   if (targetIsReadOnly) {
-                    throw new TypeError(`${ownerName} is read-only.`);
+                    throw new ContractError('facade-read-only', `${ownerName} is read-only.`);
                   }
                   return Reflect.apply(
                     descriptor.set,
@@ -879,7 +880,7 @@ export function createViewerRendererFacade(
       },
       setPrototypeOf(target, prototype) {
         assertMutable(`${ownerName} prototype`);
-        throw new TypeError(
+        throw new ContractError('facade-prototype',
           `${ownerName} prototype mutation is unavailable through the renderer facade.`
         );
       },
@@ -895,7 +896,7 @@ export function createViewerRendererFacade(
       },
       preventExtensions(target) {
         assertMutable(`${ownerName} extensibility`);
-        throw new TypeError(
+        throw new ContractError('facade-non-extensible',
           `${ownerName} cannot be made non-extensible through the renderer facade.`
         );
       },
@@ -1000,7 +1001,7 @@ export function createViewerRendererFacade(
         const methodFacade = isPrivateMethod
           ? function unavailablePrivateRendererMethod() {
               assertMutable(`Renderer method "${String(property)}"`);
-              throw new TypeError(
+              throw new ContractError('facade-private-method',
                 `Private renderer method "${String(property)}" is unavailable through the viewer facade.`
               );
             }
@@ -1043,7 +1044,7 @@ export function createViewerRendererFacade(
       assertMutable(`Renderer property "${String(property)}"`);
       onMutation();
       if (isReadOnlyRendererOwner(property)) {
-        throw new TypeError(
+        throw new ContractError('facade-read-only',
           `Renderer property "${String(property)}" is read-only.`
         );
       }
@@ -1059,12 +1060,12 @@ export function createViewerRendererFacade(
       assertMutable(`Renderer property "${String(property)}"`);
       onMutation();
       if (isReadOnlyRendererOwner(property)) {
-        throw new TypeError(
+        throw new ContractError('facade-read-only',
           `Renderer property "${String(property)}" is read-only.`
         );
       }
       if (descriptor.configurable !== true) {
-        throw new TypeError(
+        throw new ContractError('facade-non-configurable-property',
           'Renderer cannot publish a non-configurable facade property.'
         );
       }
@@ -1072,7 +1073,7 @@ export function createViewerRendererFacade(
         Object.hasOwn(descriptor, 'get') ||
         Object.hasOwn(descriptor, 'set')
       ) {
-        throw new TypeError(
+        throw new ContractError('facade-accessor-publication',
           'Renderer accessor publication is unavailable through its facade.'
         );
       }
@@ -1099,7 +1100,7 @@ export function createViewerRendererFacade(
       assertMutable(`Renderer property "${String(property)}"`);
       onMutation();
       if (isReadOnlyRendererOwner(property)) {
-        throw new TypeError(
+        throw new ContractError('facade-read-only',
           `Renderer property "${String(property)}" is read-only.`
         );
       }
@@ -1170,7 +1171,7 @@ export function createViewerRendererFacade(
                   `Renderer property "${String(property)}" setter`
                 );
                 if (isReadOnlyRendererOwner(property)) {
-                  throw new TypeError(
+                  throw new ContractError('facade-read-only',
                     `Renderer property "${String(property)}" is read-only.`
                   );
                 }
@@ -1203,7 +1204,7 @@ export function createViewerRendererFacade(
     },
     setPrototypeOf(target, prototype) {
       assertMutable('Renderer prototype');
-      throw new TypeError(
+      throw new ContractError('facade-prototype',
         'Renderer prototype mutation is unavailable through its facade.'
       );
     },
@@ -1219,7 +1220,7 @@ export function createViewerRendererFacade(
     },
     preventExtensions(target) {
       assertMutable('Renderer extensibility');
-      throw new TypeError(
+      throw new ContractError('facade-non-extensible',
         'Renderer cannot be made non-extensible through its facade.'
       );
     },

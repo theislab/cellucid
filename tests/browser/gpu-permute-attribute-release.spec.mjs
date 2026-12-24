@@ -128,7 +128,7 @@ test('a gather pass that fails throws an error naming its call and segment', asy
         run();
         return null;
       } catch (error) {
-        return error.message;
+        return { code: error.code, message: error.message };
       }
     };
     const results = {};
@@ -157,15 +157,21 @@ test('a gather pass that fails throws an error naming its call and segment', asy
     return results;
   });
   for (const [chunkPoints, outcome] of Object.entries(result)) {
-    expect(outcome.refused, `chunks of ${chunkPoints}`).toMatch(
-      /^GPU permute write of 10,000 points \(1 word a point\): (beginTransformFeedback|drawArrays) in the w1 pass writing slots \[8192, 10000\) \(segment 3, bytes 0-7232\) raised WebGL error 0x502 \(INVALID_OPERATION\)\.$/
-    );
+    expect(outcome.refused, `chunks of ${chunkPoints}`).toEqual({
+      code: 'webgl-error',
+      message: expect.stringMatching(
+        /^GPU permute write of 10,000 points \(1 word a point\): (beginTransformFeedback|drawArrays) in the w1 pass writing slots \[8192, 10000\) \(segment 3, bytes 0-7232\) raised WebGL error 0x502 \(INVALID_OPERATION\)\.$/
+      ),
+    });
     expect(outcome.queueAfterRefusal, `chunks of ${chunkPoints}`).toBe(0);
     expect(outcome.retried, `chunks of ${chunkPoints}`).toBeNull();
     expect(outcome.retriedExact, `chunks of ${chunkPoints}`).toBe(true);
-    expect(outcome.pending, `chunks of ${chunkPoints}`).toMatch(
-      /raised WebGL error 0x500 \(INVALID_ENUM\), and run again with every call checked none raised it: an earlier call left it pending\.$/
-    );
+    expect(outcome.pending, `chunks of ${chunkPoints}`).toEqual({
+      code: 'webgl-error',
+      message: expect.stringMatching(
+        /raised WebGL error 0x500 \(INVALID_ENUM\), and run again with every call checked none raised it: an earlier call left it pending\.$/
+      ),
+    });
     expect(outcome.queue, `chunks of ${chunkPoints}`).toBe(0);
   }
 });
@@ -207,7 +213,7 @@ test('a deferred check waits for nothing, and reports a failed pass in a later f
       return getError();
     };
     const errors = [];
-    const onError = error => errors.push(error.message);
+    const onError = error => errors.push({ code: error.code, message: error.message });
     // Frames until a deferred check reports (its fence passes when the GPU
     // has run the pass, however many frames that takes).
     const reported = async () => {
@@ -252,7 +258,7 @@ test('a deferred check waits for nothing, and reports a failed pass in a later f
     try {
       permuter.writeWords(other, source, order, 1);
     } catch (error) {
-      syncError = error.message;
+      syncError = { code: error.code, message: error.message };
     }
     gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, null);
     const claimed = errors.splice(0);
@@ -271,16 +277,22 @@ test('a deferred check waits for nothing, and reports a failed pass in a later f
   expect(result.readsByFailedWrite).toBe(0);
   expect(result.errorsRightAfter).toBe(0);
   expect(result.deferred).toHaveLength(1);
-  expect(result.deferred[0]).toMatch(
-    /^GPU highlight words of 10,000 slots: (beginTransformFeedback|drawArrays) in the highlight pass writing slots \[8192, 10000\) \(segment 3, bytes 0-7232\) raised WebGL error 0x502 \(INVALID_OPERATION\)\. \(found by a deferred check after GPU highlight words of 10,000 slots\)\.$/
-  );
+  expect(result.deferred[0]).toEqual({
+    code: 'webgl-error',
+    message: expect.stringMatching(
+      /^GPU highlight words of 10,000 slots: (beginTransformFeedback|drawArrays) in the highlight pass writing slots \[8192, 10000\) \(segment 3, bytes 0-7232\) raised WebGL error 0x502 \(INVALID_OPERATION\)\. \(found by a deferred check after GPU highlight words of 10,000 slots\)\.$/
+    ),
+  });
   expect(result.band).toHaveLength(1);
-  expect(result.band[0]).toMatch(
-    /^GPU permute write of slots \[0, 4096\) \(1 word a point\): (beginTransformFeedback|drawArrays) in the w1 pass writing slots \[0, 4096\) \(segment 1, bytes 0-16384\) raised WebGL error 0x502 \(INVALID_OPERATION\)\. \(found by a deferred check after GPU permute write of slots \[0, 4096\) \(1 word a point\)\)\.$/
-  );
+  expect(result.band[0]).toEqual({
+    code: 'webgl-error',
+    message: expect.stringMatching(
+      /^GPU permute write of slots \[0, 4096\) \(1 word a point\): (beginTransformFeedback|drawArrays) in the w1 pass writing slots \[0, 4096\) \(segment 1, bytes 0-16384\) raised WebGL error 0x502 \(INVALID_OPERATION\)\. \(found by a deferred check after GPU permute write of slots \[0, 4096\) \(1 word a point\)\)\.$/
+    ),
+  });
   expect(result.syncError).toBeNull();
   expect(result.claimed).toHaveLength(1);
-  expect(result.claimed[0]).toMatch(/^GPU highlight words of 10,000 slots: .* \(found by a deferred check after GPU highlight words of 10,000 slots\)\.$/);
+  expect(result.claimed[0]).toEqual({ code: 'webgl-error', message: expect.stringMatching(/^GPU highlight words of 10,000 slots: .* \(found by a deferred check after GPU highlight words of 10,000 slots\)\.$/) });
   expect(result.late).toEqual([]);
   expect(result.queue).toBe(0);
 });

@@ -35,7 +35,7 @@ test('profile identifiers accept only their exact current representation', () =>
     ' 0000-0002-1825-0097',
     '0000-0002-1825-0098',
   ]) {
-    assert.throws(() => assertExactOrcidId(alias), /ORCID/);
+    assert.throws(() => assertExactOrcidId(alias), { code: 'annotation-orcid' });
   }
   for (const alias of [
     '@researcher-42',
@@ -44,14 +44,14 @@ test('profile identifiers accept only their exact current representation', () =>
     ' researcher-42',
     'ab',
   ]) {
-    assert.throws(() => assertExactLinkedInHandle(alias), /LinkedIn/);
+    assert.throws(() => assertExactLinkedInHandle(alias), { code: 'annotation-linkedin' });
   }
   // The contract's whitespace class, not only ECMAScript's \s: U+0085 and
   // U+001C-U+001F are whitespace in the repository validator too.
   for (const untidy of [' Alice Smith', 'Alice Smith\n', 'Alice\u0085', '\u001cAlice', '\ufeffAlice', '   ']) {
     assert.throws(
       () => assertExactOptionalProfileText(untidy, 'Name'),
-      /Name must be text without leading or trailing whitespace/
+      { code: 'annotation-exact-text' }
     );
   }
 });
@@ -86,7 +86,7 @@ test('ORCID person lookup uses only the documented current name fields', () => {
     }),
     null
   );
-  assert.throws(() => parseOrcidPersonName(null), /ORCID person response/);
+  assert.throws(() => parseOrcidPersonName(null), { code: 'record-type' });
 });
 
 test('a direct ORCID lookup of an untidy record still names the person', () => {
@@ -149,12 +149,12 @@ test('ORCID expanded search reads only documented fields and the requested rows'
     () => parseOrcidExpandedSearch({
       'expanded-result': Array.from({ length: 9 }, () => ({ ...JOSIAH })),
     }, ROWS),
-    /more than the requested 8/
+    { code: 'orcid-search-too-many' }
   );
   // The caller states the rows it asked for; there is no default.
-  assert.throws(() => parseOrcidExpandedSearch({ 'expanded-result': [] }, {}), /maximumResults/);
-  assert.throws(() => parseOrcidExpandedSearch({}, ROWS), /expanded-result must be an array or null/);
-  assert.throws(() => parseOrcidExpandedSearch({ 'expanded-result': {} }, ROWS), /expanded-result/);
+  assert.throws(() => parseOrcidExpandedSearch({ 'expanded-result': [] }, {}), { code: 'orcid-search-maximum' });
+  assert.throws(() => parseOrcidExpandedSearch({}, ROWS), { code: 'orcid-search-response' });
+  assert.throws(() => parseOrcidExpandedSearch({ 'expanded-result': {} }, ROWS), { code: 'orcid-search-response' });
 });
 
 test('one untidy or malformed ORCID record never empties a search', () => {

@@ -1,6 +1,6 @@
 /**
  * @fileoverview Turns: one agent's or one notebook's turn as a record of
- * its tracker. A turn is made with its first
+ * its history. A turn is made with its first
  * step (the dispatch's meta names it: `turn`, `turnLabel`, `agent`, `model`,
  * `conversation`, `message`), acts on one branch (where it started, or
  * where the agent switched to), and is undone as one: back to before it when
@@ -31,17 +31,17 @@ export function byOfMeta(meta, person = null) {
  * agent's step started (the head was not its branch's tip) is no move of the
  * person's: `personMovedSince(turnId)` says whether the person moved since
  * the turn's last step (or since its own undo or move).
- * @param {object} tracker
+ * @param {object} history
  * @param {{origin: string, turn: string|null}} meta
  * @param {(turnId: string) => boolean} [personMovedSince]
  */
-export function bindingRefusal(tracker, meta, personMovedSince = () => true) {
+export function bindingRefusal(history, meta, personMovedSince = () => true) {
   if (meta.origin !== 'agent' || meta.turn === null) return null;
-  const turn = tracker.turns.get(meta.turn);
-  if (turn === undefined || turn.branch === tracker.activeBranch || !tracker.branches.has(turn.branch)) return null;
+  const turn = history.turns.get(meta.turn);
+  if (turn === undefined || turn.branch === history.activeBranch || !history.branches.has(turn.branch)) return null;
   if (!personMovedSince(turn.id)) return null;
-  const now = branchOf(tracker, tracker.activeBranch);
-  return new ActionRefused(HISTORY_SENTENCES.moved({ name: now.name }), { code: 'moved' });
+  const now = branchOf(history, history.activeBranch);
+  return new ActionRefused(HISTORY_SENTENCES.moved({ name: now.name }), { code: 'turn-moved' });
 }
 
 /**
@@ -50,15 +50,15 @@ export function bindingRefusal(tracker, meta, personMovedSince = () => true) {
  * branch where the step went.
  * @returns {object|null} the turn record, null for a step of no turn
  */
-export function noteTurnStep(tracker, step, meta) {
+export function noteTurnStep(history, step, meta) {
   if (step.by.turn === null) return null;
-  let turn = tracker.turns.get(step.by.turn);
+  let turn = history.turns.get(step.by.turn);
   if (turn === undefined) {
     turn = createTurn({
       id: step.by.turn, by: { ...step.by }, label: meta.turnLabel ?? step.label,
       conversation: meta.conversation ?? null, message: meta.message ?? null, startedAt: step.at, branch: step.branch,
     });
-    tracker.turns.set(turn.id, turn);
+    history.turns.set(turn.id, turn);
   } else {
     turn.endedAt = step.until ?? step.at;
     turn.branch = step.branch;
@@ -72,21 +72,21 @@ export function noteTurnStep(tracker, step, meta) {
  * Keep what a turn did outside the state (an act that records no step and
  * that no undo takes back: a vote published, a file written) in its record,
  * the turn made with it when it has no step yet (on the branch shown).
- * @param {object} tracker
+ * @param {object} history
  * @param {{type: string, label: string, at: number|null}} act
  * @param {object} meta - the dispatch's meta (`by`: `byOfMeta`)
  * @param {object} by
  * @returns {object|null} the turn record, null for a dispatch of no turn
  */
-export function noteTurnOutside(tracker, act, meta, by) {
+export function noteTurnOutside(history, act, meta, by) {
   if (by.turn === null) return null;
-  let turn = tracker.turns.get(by.turn);
+  let turn = history.turns.get(by.turn);
   if (turn === undefined) {
     turn = createTurn({
       id: by.turn, by: { ...by }, label: meta.turnLabel ?? act.label,
-      conversation: meta.conversation ?? null, message: meta.message ?? null, startedAt: act.at, branch: tracker.activeBranch,
+      conversation: meta.conversation ?? null, message: meta.message ?? null, startedAt: act.at, branch: history.activeBranch,
     });
-    tracker.turns.set(turn.id, turn);
+    history.turns.set(turn.id, turn);
   } else if (act.at !== null && (turn.endedAt === null || act.at > turn.endedAt)) {
     turn.endedAt = act.at;
   }
@@ -103,19 +103,19 @@ export function noteTurnOutside(tracker, act, meta, by) {
  * @returns {{turn: object, first: string|null, own: string[], since: number, contiguous: boolean,
  *   otherBranches: Array<{id: string, name: string}>}}
  */
-export function turnUndoPlan(tracker, turnId) {
-  const turn = tracker.turns.get(turnId);
+export function turnUndoPlan(history, turnId) {
+  const turn = history.turns.get(turnId);
   if (turn === undefined) {
-    throw new ActionRefused(HISTORY_SENTENCES.noTurn({ turn: turnId, tracker: tracker.name, then: 'nothing to undo' }), { code: 'no-target' });
+    throw new ActionRefused(HISTORY_SENTENCES.noTurn({ turn: turnId, history: history.name, then: 'nothing to undo' }), { code: 'no-such-turn' });
   }
-  const path = pathTo(tracker, tracker.headId);
+  const path = pathTo(history, history.headId);
   const at = path.findIndex(step => step.by.turn === turnId);
   const own = at === -1 ? [] : path.slice(at).filter(step => step.by.turn === turnId).map(step => step.id);
   const onPath = new Set(path.map(step => step.id));
   const others = new Map();
-  for (const step of tracker.steps.values()) {
+  for (const step of history.steps.values()) {
     if (step.by.turn !== turnId || onPath.has(step.id)) continue;
-    const branch = tracker.branches.get(step.branch);
+    const branch = history.branches.get(step.branch);
     if (branch !== undefined) others.set(branch.id, { id: branch.id, name: branch.name });
   }
   return {
@@ -129,18 +129,18 @@ export function turnUndoPlan(tracker, turnId) {
 }
 
 /** The steps of each turn, `{inTree, onPath, last}`, read from the records (the chat's turn chips). */
-export function turnFacts(tracker) {
+export function turnFacts(history) {
   const out = new Map();
-  if (!tracker) return out;
-  for (const turn of tracker.turns.values()) out.set(turn.id, { inTree: 0, onPath: 0, last: null });
-  for (const step of tracker.steps.values()) {
+  if (!history) return out;
+  for (const turn of history.turns.values()) out.set(turn.id, { inTree: 0, onPath: 0, last: null });
+  for (const step of history.steps.values()) {
     const facts = step.by.turn === null ? undefined : out.get(step.by.turn);
     if (facts === undefined) continue;
     facts.inTree += 1;
     facts.last ??= step.id;
   }
   const seen = new Set();
-  for (let step = stepOf(tracker, tracker.headId); ; step = stepOf(tracker, step.parent)) {
+  for (let step = stepOf(history, history.headId); ; step = stepOf(history, step.parent)) {
     const facts = step.by.turn === null ? undefined : out.get(step.by.turn);
     if (facts !== undefined) {
       facts.onPath += 1;

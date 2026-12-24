@@ -65,6 +65,7 @@ import { finalSignInFailure, getSignInSteps } from './sign-in.js';
 import { readSignInRecord, removeSignIn, setSignInExpiry, writeSignInRecord } from './token-store.js';
 import { pageEnd } from './window-link.js';
 import { abortReason } from '../../../utils/abort.js';
+import { createOpaqueId } from '../../../utils/opaque-id.js';
 
 const GRAPH = 'https://graph.microsoft.com';
 const FILES_READ = `${GRAPH}/Files.Read`;
@@ -80,17 +81,18 @@ const SPA_REFRESH_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const STORE_NAME = 'microsoft';
 
 /** What is stored for the tab: the short-lived access token only, never the refresh token. */
-const STORED_KEYS = Object.freeze(['accessToken', 'expiresAt', 'scope']);
+const STORED_KEYS = Object.freeze(['accessToken', 'connection', 'expiresAt', 'scope']);
 
 function validRecord(record) {
   return Object.keys(record).sort().join(',') === STORED_KEYS.join(',') &&
     typeof record.accessToken === 'string' && record.accessToken !== '' &&
-    Number.isFinite(record.expiresAt) && typeof record.scope === 'string';
+    Number.isFinite(record.expiresAt) && typeof record.scope === 'string' &&
+    typeof record.connection === 'string' && record.connection !== '';
 }
 
 /** The stored part of a sign-in. */
 function storedRecord(session) {
-  return { accessToken: session.accessToken, expiresAt: session.expiresAt, scope: session.scope };
+  return { accessToken: session.accessToken, connection: session.connection, expiresAt: session.expiresAt, scope: session.scope };
 }
 
 /** A sign-in read back from the tab's store: no refresh token, which was never stored. */
@@ -183,7 +185,7 @@ function describeMicrosoftError(error, description = '', subcode = null) {
       '(the Cellucid documentation, "Work and school accounts: administrator approval", says how), or ' +
       'sign in with a personal Microsoft account.' +
       (code === 90095 ? ' If you sent Microsoft\'s approval request, sign in again once it is approved.' : ''),
-      'ADMIN_APPROVAL',
+      'sign-in-admin-approval',
       { retryAction: OTHER_ACCOUNT, help: MICROSOFT_ADMIN_HELP, prompt: 'select_account' }
     );
   }
@@ -191,7 +193,7 @@ function describeMicrosoftError(error, description = '', subcode = null) {
     return failure(
       `${yours} lets only the people it assigned use Cellucid, and this account is not one of them. Ask your ` +
       'IT administrator to assign you, or sign in with a personal Microsoft account.',
-      'NOT_ASSIGNED',
+      'sign-in-not-assigned',
       { retryAction: OTHER_ACCOUNT, help: MICROSOFT_ADMIN_HELP, prompt: 'select_account' }
     );
   }
@@ -199,7 +201,7 @@ function describeMicrosoftError(error, description = '', subcode = null) {
     return failure(
       `${yours}'s sign-in policy does not let this browser or device sign in to Cellucid. Ask your IT ` +
       'administrator, or sign in with a personal Microsoft account.',
-      'POLICY',
+      'sign-in-policy',
       { retryAction: OTHER_ACCOUNT, help: MICROSOFT_ADMIN_HELP, prompt: 'select_account' }
     );
   }
@@ -207,7 +209,7 @@ function describeMicrosoftError(error, description = '', subcode = null) {
     return failure(
       `Microsoft does not accept this site's sign-in (${Number.isFinite(code) ? `AADSTS${code}` : error}). The ` +
       'problem is the site\'s, not your account\'s: open Cellucid at www.cellucid.com.',
-      'NOT_AVAILABLE',
+      'sign-in-site-refused',
       { final: true }
     );
   }
@@ -217,14 +219,14 @@ function describeMicrosoftError(error, description = '', subcode = null) {
       'If Microsoft said "Need admin approval", your organization lets only an administrator approve ' +
       'Cellucid: ask your IT administrator (the Cellucid documentation, "Work and school accounts: ' +
       'administrator approval", says how), or sign in with a personal Microsoft account.',
-      'DECLINED',
+      'sign-in-declined',
       { retryAction: 'Sign in again', help: MICROSOFT_ADMIN_HELP, prompt: 'select_account' }
     );
   }
   if (TRANSIENT_CODES.has(code) || error === 'temporarily_unavailable' || error === 'server_error') {
-    return failure(`Microsoft could not finish the sign-in just now (${Number.isFinite(code) ? `AADSTS${code}` : error}). Try again.`, 'FAILED');
+    return failure(`Microsoft could not finish the sign-in just now (${Number.isFinite(code) ? `AADSTS${code}` : error}). Try again.`, 'sign-in-failed');
   }
-  return failure(`Microsoft sign-in did not finish (${Number.isFinite(code) ? `AADSTS${code}` : error}).`, 'FAILED');
+  return failure(`Microsoft sign-in did not finish (${Number.isFinite(code) ? `AADSTS${code}` : error}).`, 'sign-in-failed');
 }
 
 /**
@@ -263,7 +265,7 @@ export function createMicrosoftAuth({
 
   function adopt(answer, askedAt, previous = null) {
     if (typeof answer?.access_token !== 'string' || !Number.isFinite(Number(answer.expires_in))) {
-      throw new MicrosoftSignInError('Microsoft did not return a sign-in.', 'NO_TOKEN');
+      throw new MicrosoftSignInError('Microsoft did not return a sign-in.', 'sign-in-no-token');
     }
     session = {
       accessToken: answer.access_token,
@@ -272,6 +274,8 @@ export function createMicrosoftAuth({
       refreshToken: typeof answer.refresh_token === 'string' ? answer.refresh_token : null,
       // A renewal keeps the first sign-in's end: the 24 hours are not extended.
       refreshExpiresAt: previous?.refreshExpiresAt ?? askedAt + SPA_REFRESH_LIFETIME_MS,
+      // A renewal is the same sign-in.
+      connection: previous?.connection ?? createOpaqueId(),
     };
     writeSignInRecord(STORE_NAME, storedRecord(session));
     setSignInExpiry(STORE_NAME, signedInUntil(session), now);
@@ -290,7 +294,7 @@ export function createMicrosoftAuth({
         body: new URLSearchParams({ client_id: config.clientId, ...fields }).toString(),
       });
     } catch {
-      throw new MicrosoftSignInError('Microsoft\'s sign-in service could not be reached.', 'NETWORK');
+      throw new MicrosoftSignInError('Microsoft\'s sign-in service could not be reached.', 'sign-in-unreachable');
     }
     let answer = null;
     try {
@@ -375,7 +379,7 @@ export function createMicrosoftAuth({
     if (popup === null || popup === undefined || popup.closed === true) {
       return Promise.reject(new MicrosoftSignInError(
         'The browser blocked Microsoft\'s sign-in window. Allow pop-ups for this site, then click the button again.',
-        'POPUP_BLOCKED'
+        'sign-in-popup-blocked'
       ));
     }
     // The window of an earlier attempt, still open, comes to the front.
@@ -432,7 +436,7 @@ export function createMicrosoftAuth({
     const token = await silentToken({ more });
     if (token !== null) return token;
     const refusal = whyNoSignIn();
-    if (refusal !== null) throw new MicrosoftSignInError(refusal, 'NOT_AVAILABLE');
+    if (refusal !== null) throw new MicrosoftSignInError(refusal, 'sign-in-not-offered');
     return steps.request({
       account: 'microsoft',
       kind,
@@ -473,6 +477,11 @@ export function createMicrosoftAuth({
     return Promise.resolve(!hadToken);
   }
 
+  /** Signed in now: a token that has not expired, or one that can be renewed. */
+  function signedIn() {
+    return session !== null && now() < signedInUntil(session);
+  }
+
   return Object.freeze({
     whyNoSignIn,
     silentToken,
@@ -480,7 +489,9 @@ export function createMicrosoftAuth({
     hasWideAccess,
     refused,
     signOut,
-    signedIn: () => session !== null && now() < signedInUntil(session),
+    signedIn,
+    /** A name of this sign-in's own, kept as it is renewed; null when not signed in now. */
+    connection: () => (signedIn() ? session.connection : null),
   });
 }
 

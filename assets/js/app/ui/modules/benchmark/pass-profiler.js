@@ -44,10 +44,11 @@
 export const PASS_SIGNATURES = Object.freeze([
   Object.freeze(['highlight', Object.freeze(['u_highlightScale', 'u_ringWidth'])]),
   Object.freeze(['points', Object.freeze(['u_lodIndexTex', 'u_drawPass'])]),
+  // Before `edges`: its hairlines take the pane's size as an edge does.
+  Object.freeze(['orbit-anchor', Object.freeze(['u_partMatrix'])]),
   Object.freeze(['edges', Object.freeze(['u_lineWidth', 'u_viewportSize'])]),
   Object.freeze(['grid', Object.freeze(['u_gridSpacing', 'u_gridLineWidth'])]),
   Object.freeze(['studio', Object.freeze(['u_floorWeight', 'u_backdropWeight'])]),
-  Object.freeze(['orbit-anchor', Object.freeze(['u_partMatrix'])]),
   Object.freeze(['velocity-sim', Object.freeze(['u_spawnTableTex', 'u_dropChanceFast'])]),
   Object.freeze(['velocity-particles', Object.freeze(['u_particleSize'])]),
   Object.freeze([
@@ -57,7 +58,7 @@ export const PASS_SIGNATURES = Object.freeze([
       'u_trailTex',
       'u_threshold',
       'u_anamorphicRatio',
-      'u_direction'
+      'u_blurStep'
     ])
   ]),
   // The density ink's own passes after its point draw (which is `points`):

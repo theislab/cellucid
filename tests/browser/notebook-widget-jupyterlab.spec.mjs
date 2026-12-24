@@ -4,8 +4,8 @@
  * IRkernel), the widget's output frames this site's app (another origin than
  * JupyterLab's), the app reads the dataset and talks to the kernel only
  * through the widget (no data server, no port), it renders, a lasso drawn in
- * the frame reaches the kernel as a selection, and a command from the kernel
- * reaches the viewer.
+ * the frame reaches the kernel as a selection, what a hook prints of it is
+ * shown under the viewer, and a command from the kernel reaches the viewer.
  *
  * Needs CELLUCID_PYTHON set to an interpreter with JupyterLab, anywidget and
  * cellucid's dependencies; without it the file is skipped, as the other live-
@@ -25,6 +25,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { runChild } from '../helpers/sync-child.mjs';
+import { readyForGesture } from './helpers/selection-gesture.mjs';
 import { expect, test } from './helpers/test.mjs';
 import { viewerInterpreter } from './helpers/viewer-interpreters.mjs';
 
@@ -67,7 +68,10 @@ function pythonNotebook(appUrl) {
     cells: [
       code([
         'import cellucid\n',
-        `viewer = cellucid.show_anndata("demo.h5ad", dataset_name="Demo", dataset_id="demo", web_source_url=${JSON.stringify(appUrl)}, height=640)`,
+        `viewer = cellucid.show_anndata("demo.h5ad", dataset_name="Demo", dataset_id="demo", web_source_url=${JSON.stringify(appUrl)}, height=640)\n`,
+        '@viewer.on_selection\n',
+        'def report(event):\n',
+        '    print("HOOK", len(event["cells"]), event["source"])',
       ]),
       code([
         'selection = viewer.state.selection\n',
@@ -87,7 +91,8 @@ function rNotebook(appUrl) {
     cells: [
       code([
         `pkgload::load_all(${JSON.stringify(R_SOURCE)}, quiet = TRUE)\n`,
-        `viewer <- cellucid_view("demo.h5ad", dataset_id = "demo", dataset_name = "Demo", web_source_url = ${JSON.stringify(appUrl)})`,
+        `viewer <- cellucid_view("demo.h5ad", dataset_id = "demo", dataset_name = "Demo", web_source_url = ${JSON.stringify(appUrl)})\n`,
+        'invisible(cellucid_on(viewer, "selection", function(event) cat("HOOK", length(event$cells), event$source, "\\n")))',
       ]),
       code([
         'selection <- cellucid_selection(viewer)\n',
@@ -227,31 +232,33 @@ async function exerciseNotebook(page, url, appOrigin, label) {
   expect(found).toBeGreaterThan(100);
 
   // A lasso over the canvas's visible part, confirmed: a saved selection,
-  // sent to the kernel.
+  // sent to the kernel. It is drawn once, when the lasso is the tool in use
+  // and the viewer is at rest (`readyForGesture`).
   await app.locator('.highlight-mode-btn[data-mode="lasso"]').click();
   await app.locator('#glcanvas').scrollIntoViewIfNeeded();
+  await readyForGesture(appFrame);
   const box = await app.locator('#glcanvas').boundingBox();
   const viewport = page.viewportSize();
   const top = Math.max(box.y, 0) + 10;
   const bottom = Math.min(box.y + box.height, viewport.height) - 10;
-  // The sidebar floats over the canvas's left part.
-  const sidebar = await app.locator('#sidebar').boundingBox();
-  const left = Math.max(box.x, sidebar === null ? box.x : sidebar.x + sidebar.width) + 10;
+  // The sidebar and its toggle float over the canvas's top left, shown or
+  // hidden: the lasso starts clear of both. A start on the toggle's edge is
+  // a press on the toggle, and the gesture's release there clicks it.
+  const floating = [await app.locator('#sidebar').boundingBox(), await app.locator('#sidebar-toggle').boundingBox()];
+  const left = Math.max(box.x, ...floating.filter(part => part !== null).map(part => part.x + part.width)) + 10;
   const right = Math.min(box.x + box.width, viewport.width) - 10;
   const corners = [[left, top], [right, top], [right, bottom], [left, bottom], [left, top]];
-  // A gesture can land before the tool is armed; it is drawn again until the
-  // lasso's step controls appear, as highlight-selection-feedback.spec does.
-  const controls = app.locator('#lasso-step-controls');
-  for (let attempt = 0; attempt < 8; attempt++) {
-    await page.mouse.move(corners[0][0], corners[0][1]);
-    await page.keyboard.down('Alt');
-    await page.mouse.down();
-    for (const [x, y] of corners.slice(1)) await page.mouse.move(x, y, { steps: 4 });
-    await page.mouse.up();
-    await page.keyboard.up('Alt');
-    const armed = await controls.waitFor({ state: 'attached', timeout: 5_000 }).then(() => true, () => false);
-    if (armed) break;
-  }
+  const frameBox = await frameElement.boundingBox();
+  const startsOn = await appFrame.evaluate(([x, y]) => document.elementFromPoint(x, y)?.id ?? null,
+    [corners[0][0] - frameBox.x, corners[0][1] - frameBox.y]);
+  expect(startsOn, 'the lasso starts on the canvas').toBe('glcanvas');
+  await page.mouse.move(corners[0][0], corners[0][1]);
+  await page.keyboard.down('Alt');
+  await page.mouse.down();
+  for (const [x, y] of corners.slice(1)) await page.mouse.move(x, y, { steps: 4 });
+  await page.mouse.up();
+  await page.keyboard.up('Alt');
+  await expect(app.locator('#lasso-step-controls')).toBeAttached();
   // Confirmed by its button's click; where the select bar lands in the
   // output, JupyterLab's own side panel may cover it.
   await app.locator('#lasso-confirm-btn').dispatchEvent('click');
@@ -263,6 +270,9 @@ async function exerciseNotebook(page, url, appOrigin, label) {
   await expect(lassoRow).toBeVisible();
   const lassoed = Number((await lassoRow.textContent()).match(/Lasso\s*([\d,]+)/)[1].replace(/,/g, ''));
   expect(lassoed).toBeGreaterThan(0);
+
+  // The hook ran between the cells: what it printed is under the viewer, where it was made.
+  await expect(page.locator('.jp-Notebook .jp-Cell').first().locator('.cellucid-widget-printed')).toHaveText(`HOOK ${lassoed} lasso`);
 
   // The next cell reads what reached the kernel between the cells.
   await runCell(page, 1);

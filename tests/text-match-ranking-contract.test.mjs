@@ -1,8 +1,8 @@
 /**
  * A search box whose Enter takes the first match lists the match the reader
  * most likely meant first (`app/utils/text-match.js`): the name itself, then
- * names starting with the query, then names containing it, each in list
- * order. A gene search taking the first substring match in file order would
+ * names whose first word it is, then names starting with the query, then names containing it, the shorter name
+ * first in each and names of one length in list order. A gene search taking the first substring match in file order would
  * color `TNF` + Enter by whichever of `C1QTNF1`, `TNFAIP3` or `TNF` came
  * first in the file. Each search box is driven as a person types in it.
  */
@@ -15,11 +15,16 @@ import { createGeneExpressionSelector } from '../assets/js/app/analysis/ui/compo
 import { createGeneSetEditor } from '../assets/js/app/analysis/ui/components/gene-set-editor.js';
 import { createFakeDocument, exportedGenes, mountGeneSelector, search } from './helpers/gene-selector-harness.mjs';
 
-test('the name itself first, then prefixes, then substrings, each in list order', () => {
+test('the name itself first, then names whose first word it is, then prefixes, then substrings, the shorter first, one length in list order', () => {
   const keys = ['c1qtnf1', 'tnfaip3', 'litaf', 'tnf', 'tnfrsf1a', 'atnf'];
   assert.deepEqual(rankedMatchIndices(keys, 'tnf').map(index => keys[index]), [
-    'tnf', 'tnfaip3', 'tnfrsf1a', 'c1qtnf1', 'atnf',
+    'tnf', 'tnfaip3', 'tnfrsf1a', 'atnf', 'c1qtnf1',
   ]);
+  const cd = ['cd300a', 'cd38', 'cd3g', 'cd33', 'cd3d', 'cd3e', 'cd3eap'];
+  assert.deepEqual(rankedMatchIndices(cd, 'cd3').map(index => cd[index]), ['cd38', 'cd3g', 'cd33', 'cd3d', 'cd3e', 'cd300a', 'cd3eap']);
+  // An antibody's name with its label after it, before the genes that go on with other letters.
+  const proteins = ['cd36', 'cd3e', 'cd34_totalseqb', 'cd3_totalseqb', 'cd3-1', 'acd3'];
+  assert.deepEqual(rankedMatchIndices(proteins, 'cd3').map(index => proteins[index]), ['cd3-1', 'cd3_totalseqb', 'cd36', 'cd3e', 'cd34_totalseqb', 'acd3']);
   assert.deepEqual(rankedMatchIndices(keys, 'zz'), []);
 });
 
@@ -31,7 +36,7 @@ test('the gene index keeps the names in file order with their lower case', () =>
 
 // The genes in file order, the name itself last among those holding the query.
 const FILE_ORDER = ['C1QTNF1', 'TNFAIP3', 'LITAF', 'TNF', 'TNFRSF1A', 'ATNF'];
-const RANKED = ['TNF', 'TNFAIP3', 'TNFRSF1A', 'C1QTNF1', 'ATNF'];
+const RANKED = ['TNF', 'TNFAIP3', 'TNFRSF1A', 'ATNF', 'C1QTNF1'];
 
 test('every gene search box lists the name itself first, then prefixes, then substrings, and Enter takes the first', async t => {
   // The sidebar's gene search.
@@ -53,7 +58,7 @@ test('every gene search box lists the name itself first, then prefixes, then sub
   // An analysis's gene picker: None, then the matches.
   const chosen = [];
   const picker = createGeneExpressionSelector({ genes: FILE_ORDER.map(key => ({ key })), onChange: gene => chosen.push(gene), label: '' });
-  const [input, dropdown] = picker.children[0].children;
+  const [input, dropdown] = picker.root.children[0].children;
   type(input, 'tnf');
   assert.deepEqual(listed(dropdown), ['None', ...RANKED], 'the analysis gene picker');
   enter(input);

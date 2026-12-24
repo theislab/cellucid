@@ -10,6 +10,7 @@
 // esbuild builds the bundles in a child process of its own.
 import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import { join, posix, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,6 +31,7 @@ import {
 import { contentTypeForAssetPath } from '../scripts/generate-web-asset-inventory.mjs';
 import * as scripts from '../assets/workers/scripts.js';
 import {
+  SOURCES_MARK,
   onWorkerScriptFailure,
   startWorker,
   startsFromBundles,
@@ -137,6 +139,32 @@ function relativeUrls(code) {
   return found;
 }
 
+/** What a `Blob` and a `Response` read themselves whole with; the last two are also the names of other things' own. */
+const OWN_READERS = ['arrayBuffer', 'text', 'json', 'formData', 'blob', 'bytes'];
+
+/**
+ * Where `code` has a `Blob` or a `Response` read itself, as `name:line`
+ * strings: a call of one of `OWN_READERS` without arguments; of `blob` and
+ * `bytes`, one whose answer is waited for.
+ */
+function ownReads(code) {
+  const source = ts.createSourceFile('worker.js', code, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const found = [];
+  const waitedFor = node => ts.isAwaitExpression(node.parent)
+    || (ts.isPropertyAccessExpression(node.parent) && ['then', 'catch', 'finally'].includes(node.parent.name.text));
+  const visit = node => {
+    if (ts.isCallExpression(node) && node.arguments.length === 0 && ts.isPropertyAccessExpression(node.expression)) {
+      const name = node.expression.name.text;
+      if (OWN_READERS.includes(name) && ((name !== 'blob' && name !== 'bytes') || waitedFor(node))) {
+        found.push(`${name}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1}`);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return found;
+}
+
 /**
  * The page's notices and dialogs: the channel every layer publishes to
  * (`utils/notices.js`, which refuses a notice in a realm with no cards), the
@@ -230,6 +258,36 @@ test('the relative-URL detector finds a URL a worker would resolve against its o
   }
 });
 
+test('the detector of a file or a body that reads itself finds those and nothing else', () => {
+  for (const code of [
+    'export const bytes = async blob => new Uint8Array(await blob.arrayBuffer());',
+    'export const read = blob => blob.slice(0, 4).arrayBuffer();',
+    'export const said = async response => response.text();',
+    'export const said = async response => (await fetch(response.url)).json();',
+    'export const size = async response => (await response.blob()).size;',
+    'export const bytes = response => response.bytes().then(all => all.length);',
+  ]) {
+    assert.notEqual(ownReads(code).length, 0, code);
+  }
+  for (const code of [
+    'export const bytes = async reader => await reader.bytes(8);',
+    'export const held = entry => entry.bytes();',
+    'export const file = writer => writer.blob();',
+    'export const said = field => field.text;',
+    '// blob.arrayBuffer()\nexport const text = "blob.arrayBuffer()";',
+  ]) {
+    assert.deepEqual(ownReads(code), [], code);
+  }
+});
+
+// In Firefox a file or a body that reads itself in a worker waits for the page's thread; `whole-bytes.js` reads both without it.
+test('a worker reads whole files and bodies only as formats/io/whole-bytes.js does, never through the page\'s thread', () => {
+  const modules = new Set(built.bundles.flatMap(({ inputs }) => inputs));
+  modules.delete('assets/js/formats/io/whole-bytes.js');
+  const found = [...modules].flatMap(module => ownReads(readFileSync(join(ROOT, ...module.split('/')), 'utf8')).map(where => `${module} ${where}`));
+  assert.deepEqual(found, []);
+});
+
 test('the code a worker runs names no global only a page has', () => {
   for (const { source, path } of built.bundles) {
     assert.deepEqual(pageGlobals(built.files.get(path).toString('utf8')), [], `${source} (${path})`);
@@ -270,11 +328,36 @@ test('a bundle is named by its bytes and holds every module of its worker', asyn
     assert.ok(match, `${path} is not a bundle name`);
     assert.equal(match[1], posix.basename(source, '.js'));
     assert.ok(inputs.includes(source));
+    // A worker (not a module a decode worker runs a task of) holds the lock by which its starter hears it end (`startWorker`).
+    if (source.endsWith('-worker.js')) assert.ok(inputs.includes('assets/js/workers/worker-script.js'), `${source} holds its lock`);
     const code = built.files.get(path).toString('utf8');
     // One file: no import or re-export of another module is left in it.
-    assert.doesNotMatch(code, /^\s*import\s*[\w{*'"]/m, `${path} imports a module`);
-    assert.doesNotMatch(code, /^\s*export\s*(?:\*|\{[^}]*\})\s*from\b/m, `${path} re-exports a module`);
+    const { statements } = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
+    assert.ok(!statements.some(ts.isImportDeclaration), `${path} imports a module`);
+    assert.ok(!statements.some(statement => ts.isExportDeclaration(statement) && statement.moduleSpecifier !== undefined), `${path} re-exports a module`);
+    // One character wider than a byte and WebKit holds, copies and reads the whole script at two bytes a character.
+    assert.doesNotMatch(code, /[^\x00-\x7f]/, `${path} is ASCII`);
     assert.ok(code.endsWith(`\n//# sourceMappingURL=${file}.map\n`), `${path} names its source map`);
+  }
+});
+
+test('a class or function has in a bundle the name its source gives it, which messages print', () => {
+  /** The names a message can print of `code`: its classes' and its functions'. */
+  const namesIn = code => {
+    const names = new Set();
+    const visit = node => {
+      if ((ts.isClassLike(node) || ts.isFunctionDeclaration(node)) && node.name !== undefined) names.add(node.name.text);
+      ts.forEachChild(node, visit);
+    };
+    visit(ts.createSourceFile('module.js', code, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS));
+    return names;
+  };
+  for (const { path, inputs } of built.bundles) {
+    const given = new Set(inputs.filter(input => input !== WORKER_SCRIPTS_PATH).flatMap(input => [...namesIn(readFileSync(join(ROOT, ...input.split('/')), 'utf8'))]));
+    // Bundling alone numbers the later of two modules' functions of one name (`name2`), and marks a class that names
+    // itself (`_Name`).
+    const named = [...namesIn(built.files.get(path).toString('utf8'))];
+    assert.deepEqual(named.filter(name => ![name, name.replace(/\d+$/, ''), name.replace(/^_/, '')].some(one => given.has(one))), [], path);
   }
 });
 
@@ -301,8 +384,6 @@ test('every worker is started, and every worker module named, through the genera
   for (const path of await shippedScripts()) {
     // The one place a worker is constructed.
     if (path === 'assets/js/workers/worker-script.js') continue;
-    // The Cloudflare Worker of community annotations is not a web worker.
-    if (path === 'assets/js/app/community-annotations/_worker-code.js') continue;
     const code = codeOf(await readFile(join(ROOT, ...path.split('/')), 'utf8'));
     assert.doesNotMatch(
       code,
@@ -325,15 +406,34 @@ test('every worker is started, and every worker module named, through the genera
   assert.deepEqual([...used].sort(), [...names].sort(), 'every entry is started or imported somewhere');
 });
 
-test('workers start from their bundles on a deployed site, from their sources on this machine', () => {
-  for (const hostname of ['www.cellucid.com', 'theislab.github.io', 'deployed.localhost', 'hub.example.org']) {
-    assert.equal(startsFromBundles({ location: { hostname } }), true, hostname);
+test('workers start the way their page\'s code was loaded: from their sources on a page its working tree\'s server marked as its own, from their bundles on any other', () => {
+  // The page names its workers through `assets/workers/scripts.js` at its own address, whichever way it runs.
+  const scriptsAddress = origin => `${origin}/assets/workers/scripts.js?v=0123456789ab`;
+  const page = (origin, mark) => ({
+    location: { origin },
+    document: {
+      querySelector: selector => (mark !== undefined && selector === `meta[name="${SOURCES_MARK}"]`
+        ? { getAttribute: name => (name === 'content' ? mark : null) }
+        : null),
+    },
+  });
+  const local = 'http://127.0.0.1:4173';
+  assert.equal(startsFromBundles(scriptsAddress(local), page(local, local)), false, 'the working tree\'s page');
+  for (const [origin, mark] of [
+    ['https://www.cellucid.com', undefined],
+    ['http://deployed.localhost:4173', undefined],
+    // A package's viewer, and its copy of a working tree's page (its web cache filled from that server).
+    ['http://127.0.0.1:8765', undefined],
+    ['http://127.0.0.1:8765', local],
+    ['http://127.0.0.1:8765', ''],
+  ]) {
+    assert.equal(startsFromBundles(scriptsAddress(origin), page(origin, mark)), true, `${origin}, marked ${mark}`);
   }
-  for (const hostname of ['localhost', '127.0.0.1', '[::1]']) {
-    assert.equal(startsFromBundles({ location: { hostname } }), false, hostname);
-  }
-  // Node has no page address: its tests run the sources.
-  assert.equal(startsFromBundles({}), false);
+  // A worker starts the workers it names the way it was started: one started from its bundle names them through
+  // the copy of scripts.js in that bundle, one started from its source through scripts.js itself.
+  assert.equal(startsFromBundles('http://127.0.0.1:8765/assets/workers/pool-worker.0123456789ab.js', {}), true);
+  assert.equal(startsFromBundles(`${local}/assets/workers/scripts.js`, {}), false);
+  // Node has no page: its tests run the sources.
   for (const [name, script] of Object.entries(scripts)) {
     const entry = WORKER_ENTRIES.find(candidate => `${candidate.name}Script` === name);
     if (entry === undefined) continue;
@@ -366,6 +466,8 @@ test('a worker whose script fails to load is reported to whoever listens', () =>
       this.script = script;
       this.options = options;
     }
+
+    terminate() {}
   }
   globalThis.Worker = FailingWorker;
   const heard = [];

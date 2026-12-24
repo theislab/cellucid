@@ -5,8 +5,11 @@
  *
  * The work is not kept when the history shown holds steps (notes,
  * conversations, changes while paused) made since it was last saved and this
- * browser is not keeping them: Autosave switched off, no storage, or no room
- * (`dataset-history.js` `unkept`). Then:
+ * browser is not keeping them: Autosave switched off, no storage, no room, a
+ * write that failed, or none possible yet (`dataset-history.js` `unkept`).
+ * A storage that gives no answer yet is none of these: the work of a dataset
+ * replaced is written once it answers, so nobody is asked, and only leaving
+ * the page would lose it (`unkeptIfLeft`). Then:
  *
  * - **Opening another dataset** (the sample list, My datasets, a file, a
  *   link, a server, a catalog, a saved state or session file of another
@@ -15,13 +18,15 @@
  *   benchmark's `benchmark-controls.js`): **Save…** (the
  *   history's Save file dialog; the opening waits for you to open it again),
  *   **Open anyway** or **Cancel**. Declined, the opening ends as cancelled and
- *   the dataset shown stays.
+ *   the dataset shown stays. Once a write keeps the work after all, the
+ *   question is taken back and the opening goes on.
  * - **An agent's opening** is asked about through the app's one consent path
  *   (the dispatcher's confirmer, `ctx.confirm`: the person's card), not a
  *   dialog of its own (`app/ui/modules/dataset-open-action.js` sets
  *   `setAgentReplacementAsk`).
  * - **Reloading or closing the tab** gets the browser's leave-page question
- *   (`beforeunload`), in the same condition and only then.
+ *   (`beforeunload`), in the same condition or while the storage gives no
+ *   answer yet, and only then.
  *
  * Reading the same dataset again on other cells (Cells to open) keeps its
  * history and asks nothing.
@@ -29,16 +34,18 @@
  * @module app/unkept-work-guard
  */
 
-import { cancelled } from '../utils/abort.js';
+import { cancel, cancelled } from '../utils/abort.js';
 import { formatCountOf } from '../utils/format-units.js';
-import { plainSentence, quoteName } from './actions/targets/names.js';
+import { listNames, plainSentence, quoteName } from './actions/targets/names.js';
+import { ContractError } from '../utils/errors.js';
 
 /**
  * Who asks for the agent's opening under way, or null when no agent is
  * opening a dataset: resolves to ask through the agent's consent path
- * (`text` → resolves to go on, throws when declined).
+ * (`text` → resolves to go on, throws when declined; `signal` takes the
+ * question back).
  *
- * @type {(() => ((text: string) => Promise<void>)|null)|null}
+ * @type {(() => ((text: string, signal: AbortSignal) => Promise<void>)|null)|null}
  */
 let agentAsk = null;
 
@@ -46,49 +53,87 @@ let agentAsk = null;
  * Set who asks when the opening is an agent's (one at a time); returns the
  * remover, which removes only this one.
  *
- * @param {() => ((text: string) => Promise<void>)|null} ask
+ * @param {() => ((text: string, signal: AbortSignal) => Promise<void>)|null} ask
  * @returns {() => void}
  */
 export function setAgentReplacementAsk(ask) {
-  if (typeof ask !== 'function') throw new TypeError('An agent replacement ask is a function.');
-  if (agentAsk !== null) throw new Error('An agent replacement ask is set already.');
+  if (typeof ask !== 'function') throw new ContractError('replacement-ask-function', 'An agent replacement ask is a function.');
+  if (agentAsk !== null) throw Object.assign(new Error('An agent replacement ask is set already.'), { code: 'replacement-ask-twice' });
   agentAsk = ask;
   return () => {
     if (agentAsk === ask) agentAsk = null;
   };
 }
 
+/** @type {Readonly<Record<Exclude<import('./history/autosave.js').NotKeeping, 'silent'>, string>>} */
 const WHY = Object.freeze({
   off: 'Autosave in this browser is off',
   unavailable: 'this browser keeps nothing for this site',
   room: 'this browser has no room left to keep it',
+  failed: 'the last write to this browser\'s storage failed',
+  starting: 'this browser has not begun to keep the history yet',
+  frame: 'inside another site\'s page, Cellucid keeps nothing of a linked session (Save… writes it to a file)',
 });
+
+/** @typedef {import('./history/dataset-history.js').UnkeptWork} UnkeptWork */
 
 /**
  * The sentence that says what would be lost, its names marked as data
  * (`quoteName`): "The 4 steps on "Pancreas" are not kept: Autosave in this
- * browser is off."
+ * browser is off." After a save that left some of them out, with what it
+ * left out: "…is off, and your last save left out "Branch 2"." Where no step
+ * was made since the last save, but a note or a conversation: "The last
+ * changes on "Pancreas" are not kept: …"
  *
- * @param {{dataset: string|null, steps: number, why: 'off'|'unavailable'|'room'}} unkept
+ * @param {UnkeptWork} unkept
  */
 export function unkeptWorkSentence(unkept) {
   const on = unkept.dataset === null ? '' : ` on ${quoteName(unkept.dataset)}`;
-  const steps = unkept.steps === 1 ? 'The step' : `The ${formatCountOf(unkept.steps, 'step')}`;
-  return `${steps}${on} ${unkept.steps === 1 ? 'is' : 'are'} not kept: ${WHY[unkept.why]}.`;
+  const steps = unkept.steps === 0 ? 'The last changes' : unkept.steps === 1 ? 'The step' : `The ${formatCountOf(unkept.steps, 'step')}`;
+  const leftOut = unkept.leftOut.length === 0 ? '' : `, and your last save left out ${listNames(unkept.leftOut)}`;
+  return `${steps}${on} ${unkept.steps === 1 ? 'is' : 'are'} not kept: ${WHY[unkept.why]}${leftOut}.`;
 }
 
 /**
  * The guard, for `app/main.js`.
  *
  * @param {{
- *   unkept: () => ({dataset: string|null, steps: number, why: 'off'|'unavailable'|'room'}|null),
- *   ask: (question: {title: string, message: string}) => Promise<'save'|'open'|'cancel'>,
+ *   unkept: () => (UnkeptWork|null),
+ *   unkeptIfLeft: () => (UnkeptWork|null),
+ *   onKept: (listener: () => void) => () => void,
+ *   ask: (question: {title: string, message: string, signal: AbortSignal}) => Promise<'save'|'open'|'cancel'>,
  *   save: () => void,
- * }} options - `unkept`: the work not kept now (`DatasetHistories.unkept`);
- *   `ask`: the person's question (Save…, Open anyway, Cancel); `save`: open
- *   the history's Save file dialog
+ * }} options - `unkept`, `unkeptIfLeft`: the work that replacing the dataset,
+ *   or leaving the page, would lose now, and `onKept`, told when a write may
+ *   have changed that (`DatasetHistories`); `ask`: the person's question
+ *   (Save…, Open anyway, Cancel), closed when `signal` takes it back; `save`:
+ *   open the history's Save file dialog
  */
-export function createUnkeptWorkGuard({ unkept, ask, save }) {
+export function createUnkeptWorkGuard({ unkept, unkeptIfLeft, onKept, ask, save }) {
+  /**
+   * What `question` answers, or `kept` where the work was kept before it was answered: the question is taken back then.
+   *
+   * @template T, K
+   * @param {(signal: AbortSignal) => Promise<T>} question
+   * @param {K} kept
+   * @returns {Promise<T|K>}
+   */
+  async function unlessKept(question, kept) {
+    const takeBack = new AbortController();
+    const stop = onKept(() => {
+      if (unkept() === null) cancel(takeBack, 'superseded', 'This browser keeps the work after all: nobody needs to be asked.');
+    });
+    try {
+      const answer = await question(takeBack.signal);
+      return takeBack.signal.aborted ? kept : answer;
+    } catch (error) {
+      if (takeBack.signal.aborted) return kept;
+      throw error;
+    } finally {
+      stop();
+    }
+  }
+
   return Object.freeze({
     /**
      * Before the dataset shown is replaced by `to` (its name, null when no
@@ -106,16 +151,17 @@ export function createUnkeptWorkGuard({ unkept, ask, save }) {
       const agent = agentAsk?.() ?? null;
       if (agent !== null) {
         try {
-          await agent(`${what} replaces the dataset shown. ${lost}`);
+          await unlessKept(signal => agent(`${what} replaces the dataset shown. ${lost}`, signal), undefined);
         } catch (error) {
           throw cancelled('user', 'The person kept the dataset shown: its work is not kept.', error);
         }
         return;
       }
-      const answer = await ask({
+      const answer = await unlessKept(signal => ask({
         title: 'Your work is not kept',
         message: plainSentence(`${lost} ${what} replaces it.`),
-      });
+        signal,
+      }), 'open');
       if (answer === 'open') return;
       if (answer === 'save') save();
       throw cancelled('user', answer === 'save'
@@ -124,7 +170,7 @@ export function createUnkeptWorkGuard({ unkept, ask, save }) {
     },
     /** The page is being left (`beforeunload`): ask the browser's question when work would be lost. */
     onBeforeUnload(event) {
-      if (unkept() === null) return;
+      if (unkeptIfLeft() === null) return;
       event.preventDefault();
       // Older engines show their question only when this is set.
       event.returnValue = '';

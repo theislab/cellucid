@@ -1,5 +1,5 @@
 /**
- * Session format 4 (`assets/js/app/session/history-file.js`): a history in
+ * Session format 5 (`assets/js/app/session/history-file.js`): a history in
  * one file, in the history model's shape (`app/session/README.md`, "The file").
  *
  * - The golden history (every kind of record the model has) round-trips
@@ -14,10 +14,13 @@
  * - JSON chunks are cut into bounded pieces; a chunk is gzip'd only where
  *   that pays; a sub-value values share is stored once (parts).
  * - Damaged, forged, bombed, truncated and foreign files are refused before
- *   anything is applied; a file of a newer Cellucid says so, naming what it
- *   does not know.
+ *   anything is applied, by the code of the rule they break; a file of a
+ *   newer Cellucid says so, naming what it does not know.
+ * - The damaged files of `fixtures/session-refusal-conformance.json`, which
+ *   Python and R read too, are refused by the code each names.
  */
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { goldenSession } from '../scripts/generate-history-golden.mjs';
@@ -26,7 +29,9 @@ import { computedOf,
   writeHistoryFile,
 } from '../assets/js/app/session/history-file.js';
 import { foreignActions } from '../assets/js/app/session/app-stamp.js';
-import { MAX_VALUE_TEXT, PART_MIN_CHARS, joinValue, partJoiner, splitValue } from '../assets/js/app/history/value-parts.js';
+import { SAVED_STATE_SCHEMA } from '../assets/js/app/history/autosave-store.js';
+import { LIBRARY_SIGNATURE } from '../assets/js/app/library/library-file.js';
+import { PART_MIN_CHARS, joinValue, partJoiner, splitValue } from '../assets/js/app/history/value-parts.js';
 import { hashValue } from '../assets/js/app/history/value-pool.js';
 import { readBundle } from '../assets/js/app/session/bundle/reader.js';
 import { writeBundle } from '../assets/js/app/session/bundle/writer.js';
@@ -39,7 +44,7 @@ async function golden() {
   const session = await goldenSession();
   const write = (overrides = {}) => writeHistoryFile({
     header: session.header, app: session.app, actions: session.actions, scope: session.scope,
-    history: { activeTracker: session.activeTracker, trackers: session.trackers }, stale: session.stale, valueOf: hash => session.values.get(hash),
+    history: { activeHistory: session.activeHistory, histories: session.histories }, stale: session.stale, valueOf: hash => session.values.get(hash),
     figures: session.figures,
     ...overrides,
   });
@@ -75,13 +80,13 @@ async function replaceChunk(manifest, chunks, id, payload) {
   return reframe(changed, chunks.map((chunk, i) => (i === index ? stored : chunk.bytes)));
 }
 
-test('the golden history round-trips exactly: every tracker, step, journal entry, conversation, figure and value', async () => {
+test('the golden history round-trips exactly: every history, step, journal entry, conversation, figure and value', async () => {
   const session = await golden();
   const read = await readHistoryFile(await session.write());
-  assert.deepEqual(read.history.trackers, session.trackers);
+  assert.deepEqual(read.history.histories, session.histories);
   assert.ok(session.figures.length > 0, 'the golden carries a figure\'s picture');
   assert.deepEqual(read.figures, session.figures);
-  assert.equal(read.history.activeTracker, session.activeTracker);
+  assert.equal(read.history.activeHistory, session.activeHistory);
   for (const [hash, value] of read.values) {
     assert.equal(await hashValue(value), hash);
     assert.equal(await hashValue(session.values.get(hash)), hash);
@@ -98,14 +103,14 @@ test('the active head is eager; the rest, the journal, the conversations and the
   assert.deepEqual(order, [
     'eager:steps', 'eager:parts', 'eager:array', 'eager:values', 'lazy:parts', 'lazy:array', 'lazy:values', 'lazy:journal', 'lazy:chat', 'lazy:figure',
   ]);
-  assert.deepEqual(manifest.chunks.filter(chunk => chunk.kind === 'figure').map(({ id, tracker, conversation, figure, mimeType }) => ({ id, tracker, conversation, figure, mimeType })),
-    [{ id: 'figure/0/0/f1', tracker: session.activeTracker, conversation: 'conv-1', figure: 'f1', mimeType: 'image/jpeg' }]);
+  assert.deepEqual(manifest.chunks.filter(chunk => chunk.kind === 'figure').map(({ id, history, conversation, figure, mimeType }) => ({ id, history, conversation, figure, mimeType })),
+    [{ id: 'figure/0/0/f1', history: session.activeHistory, conversation: 'conv-1', figure: 'f1', mimeType: 'image/jpeg' }]);
   const file = await openHistoryFile(blob, { signal: null, onProgress: null });
   const eager = await file.readEager();
-  assert.ok(eager.history.trackers.every(tracker => tracker.journal.length === 0 && tracker.chats.length === 0));
+  assert.ok(eager.history.histories.every(history => history.journal.length === 0 && history.chats.length === 0));
   const rest = await file.readRest();
-  assert.deepEqual(rest.journals.map(entry => entry.tracker), session.trackers.filter(tracker => tracker.journal.length > 0).map(tracker => tracker.id));
-  assert.deepEqual(assembleHistory(eager, rest).history.trackers, session.trackers);
+  assert.deepEqual(rest.journals.map(entry => entry.history), session.histories.filter(history => history.journal.length > 0).map(history => history.id));
+  assert.deepEqual(assembleHistory(eager, rest).history.histories, session.histories);
   assert.deepEqual(rest.figures, session.figures);
 });
 
@@ -114,88 +119,87 @@ test('a figure\'s picture is of a conversation the file holds, of one of its fig
   const [picture] = session.figures;
   // The writer takes only what the reader accepts.
   const writes = [
-    [{ ...picture, conversation: 'conv-9' }, /of a conversation the file does not hold/],
-    [{ ...picture, figure: 'f2' }, /is of figure f2, which its conversation does not keep/],
-    [{ ...picture, mimeType: 'image/png' }, /is of type image\/png; a file carries image\/jpeg/],
-    [{ ...picture, bytes: Uint8Array.of(0x89, 0x50, 0x4e, 0x47) }, /is not an image of type image\/jpeg/],
+    [{ ...picture, conversation: 'conv-9' }, 'session-figure-no-conversation'],
+    [{ ...picture, figure: 'f2' }, 'session-figure-not-kept'],
+    [{ ...picture, mimeType: 'image/png' }, 'session-figure-type'],
+    [{ ...picture, bytes: Uint8Array.of(0x89, 0x50, 0x4e, 0x47) }, 'session-figure-image'],
   ];
-  for (const [figure, pattern] of writes) await assert.rejects(session.write({ figures: [figure] }), pattern, String(pattern));
-  await assert.rejects(session.write({ figures: [picture, picture] }), /is given twice/);
+  for (const [figure, code] of writes) await assert.rejects(session.write({ figures: [figure] }), { code }, code);
+  await assert.rejects(session.write({ figures: [picture, picture] }), { code: 'session-figure-twice' });
   // Without its conversations a file carries no picture of them.
-  const without = session.trackers.map(tracker => ({ ...tracker, chats: [] }));
-  await assert.rejects(session.write({ history: { activeTracker: session.activeTracker, trackers: without } }), /a conversation the file does not hold/);
+  const without = session.histories.map(history => ({ ...history, chats: [] }));
+  await assert.rejects(session.write({ history: { activeHistory: session.activeHistory, histories: without } }), { code: 'session-figure-no-conversation' });
 
   // The reader refuses a file that breaks any of it, before or once its conversation is read.
   const { manifest, chunks } = await chunksOf(await session.write());
   const at = manifest.chunks.findIndex(chunk => chunk.kind === 'figure');
   const cases = [
-    [m => { m.chunks[at].conversation = 'conv-9'; }, /is a figure of a conversation it does not hold/],
-    [m => { m.chunks[at].tracker = m.trackers[1].id; }, /is a figure of a conversation it does not hold/],
-    [m => { m.chunks[at].figure = 'figure-1'; }, /figure must be a figure id/],
-    [m => { m.chunks[at].mimeType = 'image/png'; }, /mimeType must be one of image\/jpeg/],
-    [m => { m.chunks[at].priority = 'eager'; }, /out of order|is read last/],
-    [m => { m.chunks[at].figure = 'f2'; }, /is of figure f2, which its conversation does not keep/],
-    [(m, list) => { m.chunks.push({ ...m.chunks[at], id: 'figure/0/0/again' }); list.push(list[at]); }, /holds the picture of figure f1 of a conversation twice/],
+    [m => { m.chunks[at].conversation = 'conv-9'; }, 'session-figure-no-conversation'],
+    [m => { m.chunks[at].history = m.histories[1].id; }, 'session-figure-no-conversation'],
+    [m => { m.chunks[at].figure = 'figure-1'; }, 'session-figure-id'],
+    [m => { m.chunks[at].mimeType = 'image/png'; }, 'session-figure-type'],
+    [m => { m.chunks[at].priority = 'eager'; }, 'session-chunk-lazy'],
+    [m => { m.chunks[at].figure = 'f2'; }, 'session-figure-not-kept'],
+    [(m, list) => { m.chunks.push({ ...m.chunks[at], id: 'figure/0/0/again' }); list.push(list[at]); }, 'session-figure-twice'],
   ];
-  for (const [mutate, pattern] of cases) {
+  for (const [mutate, code] of cases) {
     const changed = structuredClone(manifest);
     const list = [...chunks];
     mutate(changed, list);
-    assert.match((await refusal(reframe(changed, list))).message, pattern, String(mutate));
+    assert.equal((await refusal(reframe(changed, list))).code, code, String(mutate));
   }
   const notAnImage = structuredClone(manifest);
   notAnImage.chunks[at] = { ...notAnImage.chunks[at], codec: 'none', storedBytes: 16, uncompressedBytes: 16 };
-  assert.match((await refusal(reframe(notAnImage, chunks.map((chunk, i) => (i === at ? new Uint8Array(16) : chunk.bytes))))).message,
-    /its chunk "figure\/0\/0\/f1" is not an image of type image\/jpeg/);
+  assert.equal((await refusal(reframe(notAnImage, chunks.map((chunk, i) => (i === at ? new Uint8Array(16) : chunk.bytes))))).code, 'session-figure-image');
 });
 
 test('a step whose parameters name an array only the lazy chunks hold comes joined with the rest', async () => {
   const session = await golden();
   // A brush whose cells no value shows at the head: its parameters' array is lazy.
-  const tracker = structuredClone(session.trackers[0]);
+  const history = structuredClone(session.histories[0]);
   const cells = Uint32Array.from({ length: 5000 }, (_, i) => i * 3);
-  const step = tracker.steps.find(candidate => candidate.kind === 'action' && candidate.id !== tracker.headId);
+  const step = history.steps.find(candidate => candidate.kind === 'action' && candidate.id !== history.headId);
   step.params = { ...step.params, extra: cells };
-  const trackers = [tracker, ...session.trackers.slice(1)];
-  const blob = await session.write({ history: { activeTracker: session.activeTracker, trackers } });
+  const histories = [history, ...session.histories.slice(1)];
+  const blob = await session.write({ history: { activeHistory: session.activeHistory, histories } });
   const file = await openHistoryFile(blob, { signal: null, onProgress: null });
   const eager = await file.readEager();
-  const late = eager.history.trackers[0].steps.find(candidate => candidate.id === step.id);
+  const late = eager.history.histories[0].steps.find(candidate => candidate.id === step.id);
   assert.ok(Object.hasOwn(late.params.extra, '$array'), 'still a skeleton before the rest is read');
   const rest = await file.readRest();
   const joined = rest.params.find(entry => entry.step === step.id);
   assert.deepEqual(joined.params.extra, cells);
-  assert.deepEqual(assembleHistory(eager, rest).history.trackers[0], tracker);
+  assert.deepEqual(assembleHistory(eager, rest).history.histories[0], history);
 });
 
 test('JSON chunks are cut into bounded pieces and read back as one', async () => {
   const session = await golden();
-  // Steps long enough to pass one piece: a tracker of many steps, each with a long label.
-  const tracker = structuredClone(session.trackers[0]);
+  // Steps long enough to pass one piece: a history of many steps, each with a long label.
+  const history = structuredClone(session.histories[0]);
   const long = 'x'.repeat(4096);
-  for (const step of tracker.steps) step.label = `${step.label} ${long}`;
-  const pieces = Math.ceil((tracker.steps.length * long.length) / CHUNK_TEXT_CHARS);
+  for (const step of history.steps) step.label = `${step.label} ${long}`;
+  const pieces = Math.ceil((history.steps.length * long.length) / CHUNK_TEXT_CHARS);
   assert.ok(pieces >= 1);
-  const blob = await session.write({ history: { activeTracker: session.activeTracker, trackers: [tracker, ...session.trackers.slice(1)] } });
+  const blob = await session.write({ history: { activeHistory: session.activeHistory, histories: [history, ...session.histories.slice(1)] } });
   const read = await readHistoryFile(blob);
-  assert.deepEqual(read.history.trackers[0], tracker);
+  assert.deepEqual(read.history.histories[0], history);
   // The writer's cut, forced small: a steps list across chunks, as a reader must take it.
   const { manifest, chunks } = await chunksOf(blob);
-  const id = manifest.trackers[0].steps[0];
+  const id = manifest.histories[0].steps[0];
   const index = manifest.chunks.findIndex(chunk => chunk.id === id);
   const all = JSON.parse(new TextDecoder().decode(await (await import('../assets/js/app/session/codecs/gzip.js')).gzipDecompress(chunks[index].bytes, { maxOutputBytes: manifest.chunks[index].uncompressedBytes, signal: null })));
   const halves = [all.slice(0, 5), all.slice(5)].map(list => new TextEncoder().encode(JSON.stringify(list)));
   const split = structuredClone(manifest);
   const metas = halves.map((payload, k) => ({ ...manifest.chunks[index], id: `${id}-${k}`, codec: 'none', storedBytes: payload.byteLength, uncompressedBytes: payload.byteLength }));
   split.chunks.splice(index, 1, ...metas);
-  split.trackers[0].steps = metas.map(meta => meta.id);
+  split.histories[0].steps = metas.map(meta => meta.id);
   const list = chunks.map(chunk => chunk.bytes);
   list.splice(index, 1, ...halves);
-  assert.deepEqual((await readHistoryFile(reframe(split, list))).history.trackers[0], tracker);
+  assert.deepEqual((await readHistoryFile(reframe(split, list))).history.histories[0], history);
   // Named in another order than the file holds them: refused, never read as another list.
   const swapped = structuredClone(split);
-  swapped.trackers[0].steps.reverse();
-  assert.match((await refusal(reframe(swapped, list))).message, /names its steps chunks in another order than the file holds them/);
+  swapped.histories[0].steps.reverse();
+  assert.equal((await refusal(reframe(swapped, list))).code, 'session-history-steps-order');
 });
 
 test('a chunk is gzip\'d only where that saves a sixteenth; stored as it is it reads the same', async () => {
@@ -226,18 +230,18 @@ test('a sub-value values share is a part stored once; a part that names itself o
   const q = 'b'.repeat(64);
   const cyclic = new Map([[p, [{ $part: q }]], [q, [{ $part: p }]]]);
   const loop = partJoiner({ skeletonOf: name => cyclic.get(name), arrayOf: () => null });
-  assert.throws(() => loop.join({ $part: p }), /part inside itself/);
+  assert.throws(() => loop.join({ $part: p }), { code: 'value-part-cycle' });
   // Parts that double each level: 2^40 copies of a short list, refused before anything is expanded.
   const bomb = new Map();
   const names = Array.from({ length: 41 }, (_, i) => i.toString(16).padStart(64, '0'));
   bomb.set(names[0], ['x'.repeat(100)]);
   for (let i = 1; i < names.length; i++) bomb.set(names[i], [{ $part: names[i - 1] }, { $part: names[i - 1] }]);
   const bombed = partJoiner({ skeletonOf: name => bomb.get(name), arrayOf: () => null });
-  assert.throws(() => bombed.join({ $part: names[40] }), new RegExp(`more than a page can hold \\(${MAX_VALUE_TEXT}\\)`));
-  await assert.rejects(splitValue({ $part: p }, new Map(), new Map()), /reserved key .*"\$part"/);
+  assert.throws(() => bombed.join({ $part: names[40] }), { code: 'value-text-too-long' });
+  await assert.rejects(splitValue({ $part: p }, new Map(), new Map()), { code: 'value-reserved-key' });
   // A malformed part is said as malformed, before anything is looked for.
-  assert.throws(() => partJoiner({ skeletonOf: () => { throw new Error('looked for'); }, arrayOf: () => null }).join({ a: { $part: 'x' } }), /names a part wrongly/);
-  assert.throws(() => joinValue({ $part: p }, () => null), /names a part where none may be/);
+  assert.throws(() => partJoiner({ skeletonOf: () => { throw new Error('looked for'); }, arrayOf: () => null }).join({ a: { $part: 'x' } }), { code: 'value-part-name' });
+  assert.throws(() => joinValue({ $part: p }, () => null), { code: 'value-part-not-allowed' });
 });
 
 test('a part is named by the SHA-256 of its text with the names of the parts inside it; any own key round-trips', async () => {
@@ -269,11 +273,11 @@ test('a part nothing refers to, a value no step refers to and a step whose value
   const record = JSON.parse(text);
   record['f'.repeat(64)] = ['an orphan'];
   const orphan = await replaceChunk(manifest, chunks, lazyParts.id, new TextEncoder().encode(JSON.stringify(record)));
-  assert.match((await refusal(orphan)).message, /a part nothing refers to/);
+  assert.equal((await refusal(orphan)).code, 'session-part-unused');
   const lazyValues = manifest.chunks.findIndex(chunk => chunk.kind === 'values' && chunk.priority === 'lazy');
   const dropped = structuredClone(manifest);
   dropped.chunks.splice(lazyValues, 1);
-  assert.match((await refusal(reframe(dropped, chunks.filter((_, i) => i !== lazyValues)))).message, /refers to a value the file does not hold/);
+  assert.equal((await refusal(reframe(dropped, chunks.filter((_, i) => i !== lazyValues)))).code, 'session-value-missing');
 });
 
 test('a forged value, a forged array and a chunk that inflates past its size are refused', async () => {
@@ -290,14 +294,15 @@ test('a forged value, a forged array and a chunk that inflates past its size are
   for (const [hash, value] of eager.values) forged[hash] = await splitValue(value, arrays);
   const [first] = Object.keys(forged);
   forged[first] = { forged: true };
-  assert.match((await refusal(await replaceChunk(manifest, chunks, eagerValues.id, new TextEncoder().encode(JSON.stringify(forged))))).message, /does not match its hash/);
+  assert.equal((await refusal(await replaceChunk(manifest, chunks, eagerValues.id, new TextEncoder().encode(JSON.stringify(forged))))).code, 'session-value-hash');
   const raw = manifest.chunks.find(chunk => chunk.kind === 'array' && chunk.encoding === 'raw' && chunk.uncompressedBytes > 8);
-  assert.match((await refusal(await replaceChunk(manifest, chunks, raw.id, new Uint8Array(raw.uncompressedBytes).fill(7)))).message, /does not match its digest/);
+  assert.equal((await refusal(await replaceChunk(manifest, chunks, raw.id, new Uint8Array(raw.uncompressedBytes).fill(7)))).code, 'session-array-digest');
   const bomb = await gzipCompress(new Uint8Array(1 << 20), { signal: null });
   const bombed = structuredClone(manifest);
   const at = bombed.chunks.findIndex(chunk => chunk.id === eagerValues.id);
   bombed.chunks[at] = { ...bombed.chunks[at], codec: 'gzip', storedBytes: bomb.byteLength, uncompressedBytes: 64 };
-  assert.ok(await refusal(reframe(bombed, chunks.map((chunk, i) => (i === at ? bomb : chunk.bytes)))));
+  // Its trailer says how much it inflates to, which is refused before anything is inflated.
+  assert.equal((await refusal(reframe(bombed, chunks.map((chunk, i) => (i === at ? bomb : chunk.bytes))))).code, 'gzip-isize');
   assert.equal(parts.size, 0);
   assert.ok(read.values.size > 0);
 });
@@ -306,32 +311,37 @@ test('a manifest that is not exactly a history is refused before any chunk is re
   const session = await golden();
   const { manifest, chunks } = await chunksOf(await session.write());
   const cases = [
-    [m => { m.activeTracker = m.trackers[1].id.replace(/.$/, '0'); }, /active tracker is not one it holds/],
-    [m => { m.trackers.push(structuredClone(m.trackers[0])); }, /holds the tracker .* twice/],
-    [m => { m.trackers = []; }, /holds no tracker/],
-    [m => { m.trackers[0].steps = m.trackers[1].steps; }, /names a steps chunk that is not its own/],
-    [(m, list) => { m.chunks.reverse(); list.reverse(); }, /out of order/],
-    [m => { m.chunks.find(c => c.kind === 'chat').priority = 'eager'; }, /out of order|is read last/],
-    [m => { m.chunks.find(c => c.kind === 'values').kind = 'pictures'; }, /kind must be one of/],
-    [m => { m.chunks.find(c => c.kind === 'array').encoding = 'zip'; }, /encoding must be raw/],
-    [m => { m.trackers[0].extra = true; }, /must contain exactly/],
-    [m => { m.extra = true; }, /must contain exactly/],
-    [m => { m.chunks.find(c => c.kind === 'array').digest = 'Map:1:00'; }, /is not the digest of an array/],
-    [m => { const chunk = m.chunks.find(c => c.codec === 'none'); chunk.uncompressedBytes += 1; }, /stored as it is, at another size/],
+    [m => { m.activeHistory = m.histories[1].id.replace(/.$/, '0'); }, 'session-active-history'],
+    [m => { m.histories.push(structuredClone(m.histories[0])); }, 'session-history-twice'],
+    [m => { m.histories = []; }, 'session-no-histories'],
+    [m => { m.histories[0].steps = m.histories[1].steps; }, 'session-history-steps-chunk'],
+    [(m, list) => { m.chunks.reverse(); list.reverse(); }, 'session-chunk-order'],
+    [m => { m.chunks.find(c => c.kind === 'chat').priority = 'eager'; }, 'session-chunk-lazy'],
+    [m => { m.chunks.find(c => c.kind === 'values').kind = 'pictures'; }, 'session-chunk-kind'],
+    [m => { m.chunks.find(c => c.kind === 'array').encoding = 'zip'; }, 'session-chunk-array-encoding'],
+    [m => { m.histories[0].extra = true; }, 'record-keys'],
+    [m => { m.extra = true; }, 'record-keys'],
+    [m => { m.fieldValues = {}; }, 'session-field-values'],
+    [m => { m.fieldValues[0].kind = 'text'; }, 'session-field-values'],
+    [m => { m.fieldValues[0].digest = 'abc'; }, 'session-digest'],
+    [m => { m.fieldValues.push(m.fieldValues[0]); }, 'session-field-keys-order'],
+    [m => { m.citation = ''; }, 'session-text-empty'],
+    [m => { m.chunks.find(c => c.kind === 'array').digest = 'Map:1:00'; }, 'value-array-digest'],
+    [m => { const chunk = m.chunks.find(c => c.codec === 'none'); chunk.uncompressedBytes += 1; }, 'session-chunk-raw-size'],
   ];
-  for (const [mutate, pattern] of cases) {
+  for (const [mutate, code] of cases) {
     const changed = structuredClone(manifest);
     const list = [...chunks];
     mutate(changed, list);
-    assert.match((await refusal(reframe(changed, list))).message, pattern, String(mutate));
+    assert.equal((await refusal(reframe(changed, list))).code, code, String(mutate));
   }
   assert.deepEqual(assertHistoryManifest(structuredClone(manifest)), manifest);
   assert.deepEqual(await readHistoryFileManifest(await session.write()), manifest);
   // Written here with no computed result named: the file holds no `computed`, as a file did before computed
   // results existed, and reads as naming none; one that says so in full reads the same.
   assert.equal(Object.hasOwn(manifest, 'computed'), false);
-  assert.deepEqual(computedOf(manifest), { results: [], scopes: {} });
-  assertHistoryManifest({ ...structuredClone(manifest), computed: { results: [], scopes: {} } });
+  assert.deepEqual(computedOf(manifest), { results: [], scopes: {}, genes: {} });
+  assertHistoryManifest({ ...structuredClone(manifest), computed: { results: [], scopes: {}, genes: {} } });
   // A file written before a share chose its intermediates says nothing of them, and is a session all the same.
   const { intermediates: _left, ...before } = manifest.scope;
   assertHistoryManifest({ ...structuredClone(manifest), scope: before });
@@ -340,19 +350,19 @@ test('a manifest that is not exactly a history is refused before any chunk is re
 test('the model\'s rules are the writer\'s and the reader\'s: a broken tree is refused, naming the rule', async () => {
   const session = await golden();
   const cases = [
-    [t => { t[0].headId = 's999'; }, /head/],
-    [t => { t[0].steps[1].parent = 's7'; }, /disagree|numbered before its parent/],
-    [t => { t[0].branches[1].name = t[0].branches[0].name; }, /share the name/],
-    [t => { t[0].nextStep = 2; }, /numbered past nextStep/],
+    [t => { t[0].headId = 's999'; }, 'history-head-step'],
+    [t => { t[0].steps[1].parent = 's7'; }, 'history-step-parent-order'],
+    [t => { t[0].branches[1].name = t[0].branches[0].name; }, 'history-name-shared'],
+    [t => { t[0].nextStep = 2; }, 'history-id-past-next'],
   ];
-  for (const [mutate, pattern] of cases) {
-    const trackers = structuredClone(session.trackers);
-    mutate(trackers);
-    await assert.rejects(session.write({ history: { activeTracker: session.activeTracker, trackers } }), pattern);
+  for (const [mutate, code] of cases) {
+    const histories = structuredClone(session.histories);
+    mutate(histories);
+    await assert.rejects(session.write({ history: { activeHistory: session.activeHistory, histories } }), { code }, code);
   }
 });
 
-test('a file of another Cellucid is read part by part: a state part or a tracker this version lacks is left for the history to leave out', async () => {
+test('a file of another Cellucid is read part by part: a state part or a history this version lacks is left for the history to leave out', async () => {
   const session = await golden();
   const { manifest, chunks } = await chunksOf(await session.write());
   const { gzipDecompress } = await import('../assets/js/app/session/codecs/gzip.js');
@@ -363,7 +373,7 @@ test('a file of another Cellucid is read part by part: a state part or a tracker
   const newer = structuredClone(manifest);
   newer.app.version = '0.9.9';
   // A state domain this version does not have, holding values the file holds: read, kept on the step as written.
-  const id = manifest.trackers[1].steps[0];
+  const id = manifest.histories[1].steps[0];
   const index = manifest.chunks.findIndex(chunk => chunk.id === id);
   const steps = await stepsOf(index);
   const held = steps[1].after[steps[1].touches[0]];
@@ -371,26 +381,26 @@ test('a file of another Cellucid is read part by part: a state part or a tracker
   steps[1].before.holograms = held;
   steps[1].after.holograms = held;
   const read = await readHistoryFile(await replaceChunk(newer, chunks, id, new TextEncoder().encode(JSON.stringify(steps))));
-  const step = read.history.trackers[1].steps[1];
+  const step = read.history.histories[1].steps[1];
   assert.equal(step.after.holograms, held, 'the history leaves the part out, naming it (history.js readSaved)');
-  // A tracker whose records this version refuses (a field it does not know): the others are read, it is kept for the history to name.
-  const other = manifest.trackers.find(tracker => tracker.id !== manifest.activeTracker);
+  // A history whose records this version refuses (a field it does not know): the others are read, it is kept for the history to name.
+  const other = manifest.histories.find(history => history.id !== manifest.activeHistory);
   const otherId = other.steps[0];
   const otherIndex = manifest.chunks.findIndex(chunk => chunk.id === otherId);
   const otherSteps = await stepsOf(otherIndex);
   otherSteps[1].sparkle = true;
   const partly = await readHistoryFile(await replaceChunk(newer, chunks, otherId, new TextEncoder().encode(JSON.stringify(otherSteps))));
-  assert.equal(partly.history.trackers.length, manifest.trackers.length);
-  assert.equal(partly.history.trackers.find(tracker => tracker.id === other.id).steps[1].sparkle, true);
-  // The header and how the trackers agree are checked whole: the scope naming a tracker the file lacks refuses it.
+  assert.equal(partly.history.histories.length, manifest.histories.length);
+  assert.equal(partly.history.histories.find(history => history.id === other.id).steps[1].sparkle, true);
+  // The header and how the histories agree are checked whole: the scope naming a history the file lacks refuses it.
   const scoped = structuredClone(newer);
-  scoped.scope.trackers = [...scoped.scope.trackers, 't-00000000-0000-4000-8000-0000000000aa'];
-  assert.match((await refusal(await replaceChunk(scoped, chunks, otherId, new TextEncoder().encode(JSON.stringify(otherSteps))))).message, /scope must name exactly the trackers it holds/);
+  scoped.scope.histories = [...scoped.scope.histories, 't-00000000-0000-4000-8000-0000000000aa'];
+  assert.equal((await refusal(await replaceChunk(scoped, chunks, otherId, new TextEncoder().encode(JSON.stringify(otherSteps))))).code, 'history-scope-histories');
 });
 
 test('steps of an action this catalogue lacks, or of parameters it cannot upgrade, are shown and not replayable', async () => {
   const session = await golden();
-  const steps = session.trackers.flatMap(tracker => tracker.steps);
+  const steps = session.histories.flatMap(history => history.steps);
   const named = foreign => steps.filter(step => foreign(step) !== null).map(step => [step.type, step.v, foreign(step)]);
   assert.deepEqual(named(await foreignActions({ app: session.app, actions: session.actions }, session.catalog)), []);
   const [stamp] = session.actions;
@@ -414,27 +424,45 @@ test('steps of an action this catalogue lacks, or of parameters it cannot upgrad
   assert.equal(unstamped({ type: 'hologram.show', v: 1 }), 'Recorded with another version (0.9.6): shown, not replayable.');
 });
 
+test('the session format, a saved state\'s layout and the library file\'s format move together', () => {
+  // One shape in a file, in this browser and in a library file: a number left behind lets another release's values in,
+  // or calls its file damaged. Session formats 4 and 5 went with 2 and 3, and with 1 and 2.
+  const library = Number(/\/(\d+)\n$/.exec(new TextDecoder().decode(LIBRARY_SIGNATURE.bytes))[1]);
+  assert.deepEqual({ savedState: SAVED_STATE_SCHEMA, library }, { savedState: SESSION_FORMAT_VERSION - 2, library: SESSION_FORMAT_VERSION - 3 },
+    'Raise SESSION_FORMAT_VERSION, SAVED_STATE_SCHEMA and LIBRARY_FORMAT_VERSION each by one (app/session/bundle/format.js says when).');
+});
+
 test('other formats, other files, truncation, trailing bytes and cancellation', async () => {
-  assert.equal(SESSION_FORMAT_VERSION, 4);
-  for (const version of [1, 2, 3]) {
+  assert.equal(SESSION_FORMAT_VERSION, 5);
+  for (const version of [1, 2, 3, 4]) {
     const bytes = new TextEncoder().encode(`CELLUCID_SESSION/${version}\n${'{"chunks":[]}'.padEnd(40)}`);
-    assert.equal((await refusal(new Blob([bytes]))).message, otherSessionFormatMessage(version));
+    const refused = await refusal(new Blob([bytes]));
+    assert.equal(refused.code, 'bundle-other-format');
+    assert.equal(refused.message, otherSessionFormatMessage(version));
   }
   for (const text of ['', 'PNG', 'CELLUCID_SESSION\n not a version, long enough']) {
-    assert.equal((await refusal(new Blob([new TextEncoder().encode(text)]))).message, NOT_A_SESSION_FILE_MESSAGE);
+    const refused = await refusal(new Blob([new TextEncoder().encode(text)]));
+    assert.equal(refused.code, 'bundle-signature');
+    assert.equal(refused.message, NOT_A_SESSION_FILE_MESSAGE);
   }
   const session = await golden();
   const blob = await session.write();
   const bytes = new Uint8Array(await blob.arrayBuffer());
-  assert.match((await refusal(new Blob([bytes.subarray(0, bytes.byteLength - 7)]))).message, /truncated|Unexpected end/);
-  assert.match((await refusal(new Blob([bytes, Uint8Array.of(0)]))).message, /trailing bytes/);
+  // A file of another length than it says is refused by its header's reader too: its dataset is never opened in place of the one shown.
+  for (const [damaged, code] of [[bytes.subarray(0, bytes.byteLength - 7), 'bundle-chunk-truncated'], [[...bytes, 0], 'bundle-trailing-bytes']]) {
+    const file = new Blob([Uint8Array.from(damaged)]);
+    const refused = await refusal(file);
+    assert.equal(refused.code, code);
+    await assert.rejects(readHistoryFileManifest(file), { code, message: refused.message });
+  }
   const longManifest = new Uint8Array(bytes);
   new DataView(longManifest.buffer).setUint32(SESSION_BUNDLE_MAGIC_BYTES.byteLength, 0x7fff_ffff, true);
-  assert.match((await refusal(new Blob([longManifest]))).message, /more than the session file holds/);
+  assert.equal((await refusal(new Blob([longManifest]))).code, 'bundle-manifest-truncated');
   const controller = new AbortController();
   const file = await openHistoryFile(blob, { signal: controller.signal, onProgress: null });
-  controller.abort(new Error('stop'));
-  await assert.rejects(file.readEager(), /stop/);
+  const stop = new Error('stop');
+  controller.abort(stop);
+  await assert.rejects(file.readEager(), error => error === stop);
   const progress = [];
   const again = await openHistoryFile(blob, { signal: null, onProgress: loaded => progress.push(loaded) });
   await again.readEager();
@@ -442,12 +470,86 @@ test('other formats, other files, truncation, trailing bytes and cancellation', 
   assert.equal(progress.at(-1), blob.size);
 });
 
+/** RFC 6902 JSON Patch (add, remove, replace, copy, move) applied to a copy of `document`. */
+function applyPatch(document, operations) {
+  const root = { document: structuredClone(document) };
+  const locate = pointer => {
+    const keys = ['document', ...pointer.split('/').slice(1).map(key => key.replaceAll('~1', '/').replaceAll('~0', '~'))];
+    const key = keys.pop();
+    return [keys.reduce((node, each) => node[each], root), key];
+  };
+  const remove = pointer => {
+    const [parent, key] = locate(pointer);
+    assert.ok(Object.hasOwn(parent, key), `nothing at ${pointer}`);
+    const value = parent[key];
+    if (Array.isArray(parent)) parent.splice(Number(key), 1);
+    else delete parent[key];
+    return value;
+  };
+  const add = (pointer, value) => {
+    const [parent, key] = locate(pointer);
+    if (Array.isArray(parent)) parent.splice(key === '-' ? parent.length : Number(key), 0, value);
+    else parent[key] = value;
+  };
+  for (const { op, path, from, value } of operations) {
+    if (op === 'add') add(path, structuredClone(value));
+    else if (op === 'remove') remove(path);
+    else if (op === 'replace') { remove(path); add(path, structuredClone(value)); }
+    else if (op === 'copy') { const [parent, key] = locate(from); add(path, structuredClone(parent[key])); }
+    else if (op === 'move') add(path, remove(from));
+    else throw new Error(`JSON Patch has no operation "${op}".`);
+  }
+  return root.document;
+}
+
+/** A session file framed from its parts: signature, manifest, then each chunk, each after its length. */
+function framed(signature, manifestBytes, chunks) {
+  const length = count => { const bytes = new Uint8Array(4); new DataView(bytes.buffer).setUint32(0, count, true); return bytes; };
+  return new Blob([signature, length(manifestBytes.byteLength), manifestBytes, ...chunks.flatMap(chunk => [length(chunk.byteLength), chunk])]);
+}
+
+test('the damaged sessions Python and R read too are refused by the code of the rule each breaks', async () => {
+  const text = await readFile(new URL('./fixtures/session-refusal-conformance.json', import.meta.url), 'utf8');
+  const bytes = new Uint8Array(await readFile(new URL(`./fixtures/${JSON.parse(text).session}`, import.meta.url)));
+  const { manifest, chunks } = await chunksOf(new Blob([bytes]));
+  // The corpus names a chunk by its kind and its place among those of it, and a computed result by an element it
+  // writes: here, its position in the golden session.
+  const placed = { end: [manifest.chunks.length], result: {} };
+  manifest.chunks.forEach(({ kind }, index) => (placed[kind] ??= []).push(index));
+  manifest.computed.results.forEach(({ elements }, index) => { for (const { slot, key } of elements) placed.result[`${slot}/${key}`] = index; });
+  const corpus = JSON.parse(text.replace(/\{([a-z]+)(?::([^{}]+))?\}/g, (_, kind, which = 0) => String(placed[kind][which])));
+  const signature = bytes.subarray(0, SESSION_BUNDLE_MAGIC_BYTES.byteLength);
+  const encode = text => new TextEncoder().encode(text);
+  assert.equal((await readHistoryFile(framed(signature, encode(JSON.stringify(manifest)), chunks.map(chunk => chunk.bytes)))).history.histories.length, manifest.histories.length);
+  const names = new Set();
+  for (const entry of corpus.cases) {
+    assert.ok(!names.has(entry.name), entry.name);
+    names.add(entry.name);
+    let file;
+    if (entry.signature !== undefined) file = new Blob([encode(entry.signature), bytes.subarray(signature.byteLength)]);
+    else if (entry.append !== undefined) file = new Blob([bytes, Uint8Array.from(entry.append)]);
+    else if (entry.truncate !== undefined) file = new Blob([bytes.subarray(0, bytes.byteLength - entry.truncate)]);
+    else {
+      const manifestBytes = entry.manifestText !== undefined ? encode(entry.manifestText) : encode(JSON.stringify(applyPatch(manifest, entry.manifest ?? [])));
+      const stored = applyPatch(chunks.map((_, index) => index), entry.chunks ?? []).map(index => chunks[index].bytes);
+      file = framed(signature, manifestBytes, stored);
+    }
+    assert.equal((await refusal(file)).code, entry.code, entry.name);
+  }
+});
+
 test('the page chrome outside the history is checked: a map of pressed-button groups to their pressed button', async () => {
   const { assertPageChrome, NO_PAGE_CHROME } = await import('../assets/js/app/session/history-file.js');
   assert.deepEqual(assertPageChrome({ pressed: { 'highlight-mode': 'highlight-mode-lasso' } }), { pressed: { 'highlight-mode': 'highlight-mode-lasso' } });
   assert.deepEqual(NO_PAGE_CHROME, { pressed: {} });
-  for (const bad of [null, [], { pressed: [] }, { pressed: {}, extra: 1 }, { pressed: { '': 'x' } }, { pressed: { g: '' } }, { pressed: { g: 3 } }, { pressed: { g: ' b' } }, { pressed: { ' g': 'b' } }]) {
-    assert.throws(() => assertPageChrome(bad), /This session file is damaged: its page chrome/, JSON.stringify(bad));
+  for (const [bad, code] of [
+    [null, 'session-chrome-keys'], [[], 'session-chrome-keys'], [{ pressed: {}, extra: 1 }, 'session-chrome-keys'],
+    [{ pressed: [] }, 'session-chrome-pressed'],
+    [{ pressed: { '': 'x' } }, 'session-chrome-button-id'], [{ pressed: { g: '' } }, 'session-chrome-button-id'],
+    [{ pressed: { g: 3 } }, 'session-chrome-button-id'], [{ pressed: { g: ' b' } }, 'session-chrome-button-id'],
+    [{ pressed: { ' g': 'b' } }, 'session-chrome-button-id'],
+  ]) {
+    assert.throws(() => assertPageChrome(bad), { code }, JSON.stringify(bad));
   }
   const session = await golden();
   const blob = await session.write({ chrome: { pressed: { 'highlight-mode': 'highlight-mode-polygon' } } });

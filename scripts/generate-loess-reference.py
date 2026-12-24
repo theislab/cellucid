@@ -29,6 +29,9 @@ The cases:
 ``weighted-ties``
     Prior weights on x drawn from a few levels, some 0: span 0.4, degree 2.
 
+It runs only on the references' platform (``scripts/lib/reference_platform.py``
+says which, why, and what to do on another machine).
+
 Runs in the reference environment (``.environments/compute-references``,
 built from ``scripts/compute-references.lock``), offline; nothing at test time
 imports it. Run from the repository root::
@@ -48,6 +51,8 @@ from pathlib import Path
 import numpy as np
 import scanpy as sc
 from skmisc.loess import loess
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import reference_platform  # noqa: E402  (the one platform these bytes hold on)
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = ROOT / "tests" / "fixtures" / "numerics" / "loess-reference.json"
@@ -129,6 +134,7 @@ def text() -> str:
 
 
 def main() -> int:
+    reference_platform.hold(__file__)
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--check", action="store_true", help="compare with the committed reference, write nothing")
     args = parser.parse_args()

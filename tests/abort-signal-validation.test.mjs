@@ -24,15 +24,15 @@ test('a real signal is one; a look-alike, a prototype or a primitive is not', ()
 test('requireSignal and requireSignalOrNull name what was given wrongly', () => {
   const { signal } = new AbortController();
   assert.equal(requireSignal(signal, 'Gene load signal'), signal);
-  assert.throws(() => requireSignal(null, 'Gene load signal'), { name: 'TypeError', message: 'Gene load signal must be an AbortSignal.' });
+  assert.throws(() => requireSignal(null, 'Gene load signal'), { code: 'abort-signal' });
   assert.equal(requireSignalOrNull(null, 'Download signal'), null);
   assert.equal(requireSignalOrNull(signal, 'Download signal'), signal);
-  assert.throws(() => requireSignalOrNull(undefined, 'Download signal'), { message: 'Download signal must be an AbortSignal or null.' });
+  assert.throws(() => requireSignalOrNull(undefined, 'Download signal'), { code: 'abort-signal-or-null' });
   assert.throws(() => requireSignalOrNull(lookAlike, 'Download signal'), TypeError);
 });
 
 test('a module that took a look-alike for a signal refuses it now (gzip checked only `aborted`)', async () => {
-  await assert.rejects(gzipCompress(new Uint8Array([1, 2, 3]), { signal: { aborted: false } }), /Gzip compression signal must be an AbortSignal or null/);
+  await assert.rejects(gzipCompress(new Uint8Array([1, 2, 3]), { signal: { aborted: false } }), { code: 'abort-signal-or-null' });
   const packed = await gzipCompress(new Uint8Array([1, 2, 3]), { signal: null });
   assert.ok(packed.length > 0);
 });

@@ -599,5 +599,98 @@
         }
       ]
     }
+  ],
+  "nameLists": [
+    {
+      "key": "palantir_fate_probabilities",
+      "lists": [
+        "palantir_fate_probabilities_columns"
+      ]
+    },
+    {
+      "key": "X_pca",
+      "lists": [
+        "X_pca_columns",
+        "pca_columns"
+      ]
+    },
+    {
+      "key": "protein_expression",
+      "lists": [
+        "protein_expression_columns",
+        "protein_names"
+      ]
+    },
+    {
+      "key": "denoised_proteins",
+      "lists": [
+        "denoised_proteins_columns",
+        "totalVI_proteins",
+        "protein_names"
+      ]
+    },
+    {
+      "key": "denoised_genes",
+      "lists": [
+        "denoised_genes_columns",
+        "totalVI_genes"
+      ]
+    },
+    {
+      "key": "X_protein_expression",
+      "lists": [
+        "X_protein_expression_columns",
+        "protein_expression_columns",
+        "protein_names"
+      ]
+    },
+    {
+      "key": "protein_expression_raw",
+      "lists": [
+        "protein_expression_raw_columns"
+      ]
+    }
+  ],
+  "names": [
+    {
+      "list": [
+        "CD3",
+        "CD19"
+      ],
+      "width": 2,
+      "names": [
+        "CD3",
+        "CD19"
+      ]
+    },
+    {
+      "list": [
+        "CD3",
+        "CD19"
+      ],
+      "width": 3,
+      "names": null
+    },
+    {
+      "list": [
+        "CD3",
+        "CD3"
+      ],
+      "width": 2,
+      "names": null
+    },
+    {
+      "list": [
+        "CD3",
+        ""
+      ],
+      "width": 2,
+      "names": null
+    },
+    {
+      "list": [],
+      "width": 0,
+      "names": null
+    }
   ]
 }

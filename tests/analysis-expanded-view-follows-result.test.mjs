@@ -20,26 +20,29 @@ import test from 'node:test';
 import {
   FormBasedAnalysisUI,
 } from '../assets/js/app/analysis/ui/analysis-types/base/form-based-analysis.js';
+import { SIGNATURE_OPTIONS } from '../assets/js/app/analysis/options/signature-options.js';
 import { DetailedAnalysisUI } from '../assets/js/app/analysis/ui/analysis-types/detailed-analysis-ui.js';
 import { closeModal } from '../assets/js/app/analysis/ui/components/modal.js';
 import { PlotRegistry } from '../assets/js/app/analysis/shared/plot-registry-utils.js';
 import { settleMicrotasks, waitFor, withControlledTimers, withFakeDOM } from './helpers/fake-analysis-modal-dom.mjs';
+import { noticeCards } from './helpers/recorded-notices.mjs';
 
 const ANALYSIS_TYPES_DIR = new URL(
   '../assets/js/app/analysis/ui/analysis-types/',
   import.meta.url,
 );
 
-/** A FormBasedAnalysisUI with only the state `_publishAnalysisResult` reads. */
+/** A FormBasedAnalysisUI of Gene signature's options, with only the state `_publishAnalysisResult` reads. */
 function publisher() {
   const ui = Object.create(FormBasedAnalysisUI.prototype);
+  ui._getOptionsSchema = () => SIGNATURE_OPTIONS;
   ui._isDestroyed = false;
   ui._modal = null;
   ui._lastResult = null;
   ui._currentPageData = null;
   ui._requestedPlotOptions = null;
   ui._activeAnalysisRequestId = null;
-  ui._notifications = { error() {}, success() {} };
+  ui._notifications = noticeCards();
   ui._plotPanel = ui._createPlotPanel();
   ui.renders = [];
   ui._renderExpandedViewContent = async (modal, result) => {
@@ -47,6 +50,17 @@ function publisher() {
     return true;
   };
   return ui;
+}
+
+/** What loading Plotly asks of the page (`plotly-hints.js`), until the test ends: Plotly itself is the fake DOM's. */
+function observeNoMutations(t) {
+  const hadMutationObserver = 'MutationObserver' in globalThis;
+  const mutationObserver = globalThis.MutationObserver;
+  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  t.after(() => {
+    if (hadMutationObserver) globalThis.MutationObserver = mutationObserver;
+    else delete globalThis.MutationObserver;
+  });
 }
 
 const RESULT_A = Object.freeze({
@@ -117,11 +131,11 @@ test('a failed overlay refresh closes the overlay rather than leaving it stale',
   // reporting, not about modal teardown, which has its own coverage.
   const modal = { id: 'overlay', _cleanupDone: true };
   ui._modal = modal;
-  ui._notifications = {
+  ui._notifications = noticeCards({
     error(message) {
       errors.push(message);
     },
-  };
+  });
   ui._renderExpandedViewContent = async () => {
     throw new Error('injected overlay render failure');
   };
@@ -169,6 +183,40 @@ test('a newer result published during the first draw owns the overlay; the super
       assert.equal(modal._body.getAttribute('aria-busy'), null, 'the overlay is not left busy');
 
       const closing = closeModal(modal);
+      await settleMicrotasks();
+      runAllTimers();
+      await closing;
+    });
+  });
+});
+
+test('an option of the plot chosen while the overlay is drawn draws it, and the draw under way gives way', { concurrency: false }, async t => {
+  observeNoMutations(t);
+  await withControlledTimers(async ({ runAllTimers }) => {
+    await withFakeDOM(async ({ document }) => {
+      document.head = document.createElement('head');
+      document.getElementById = () => null;
+      const ui = publisher();
+      delete ui._renderExpandedViewContent;
+      ui._lastResult = RESULT_A;
+      ui._optionRenderRevision = 0;
+      ui._renderModalOptions = () => {};
+      const beside = [];
+      ui._renderModalStats = () => { beside.push('stats'); };
+      ui._renderModalAnnotations = () => { beside.push('annotations'); };
+      const current = [];
+      ui._renderModalPlot = async (_container, { isCurrent }) => {
+        current.push(isCurrent());
+        ui._optionRenderRevision += 1;
+        current.push(isCurrent());
+      };
+      const opening = ui._openExpandedView();
+      await settleMicrotasks();
+      runAllTimers();
+      await opening;
+      assert.deepEqual([current, beside], [[true, false], []]);
+      assert.equal(ui._modal === null, false, 'the overlay stays open');
+      const closing = closeModal(ui._modal);
       await settleMicrotasks();
       runAllTimers();
       await closing;
@@ -227,7 +275,7 @@ test('Detailed analysis draws its expanded view from the committed snapshot, not
       };
       // The plot options panel is not what is checked: the heading is drawn without it.
       const renderHeading = ui._renderModalHeading.bind(ui);
-      ui._renderModalHeading = (modal, config, pageData) => renderHeading({ _title: modal._title }, config, pageData);
+      ui._renderModalHeading = (modal, pageData) => renderHeading({ _title: modal._title }, pageData);
       let drawnWith = null;
       ui._drawExpandedView = async (modal, committed) => {
         drawnWith = {
@@ -241,7 +289,7 @@ test('Detailed analysis draws its expanded view from the committed snapshot, not
       const modal = ui._modal;
 
       assert.deepEqual(drawnWith, { busy: 'true', sameConfig: true, sameData: true });
-      assert.equal(modal._title.textContent, 'Comparing: cell_type');
+      assert.equal(modal._title.textContent, 'Detailed analysis: cell_type');
       assert.equal(modal._body.getAttribute('aria-busy'), null);
 
       const closing = closeModal(modal);
@@ -300,16 +348,9 @@ test('an overlay closed while it opens draws nothing into the dialog its close t
 
 test('Detailed analysis makes no plot in an overlay closed while Plotly loaded', { concurrency: false }, async t => {
   const plotType = 'closed-while-loading';
-  assert.equal(PlotRegistry.register({ id: plotType, name: 'A plot', supportedTypes: ['categorical_obs'], render: () => {} }), true);
+  assert.equal(PlotRegistry.register({ id: plotType, name: 'A plot', supportedTypes: ['categorical_obs'], render: () => {}, exportCSV: () => ({ rows: [], columns: [] }) }), true);
   t.after(() => PlotRegistry.unregister(plotType));
-  // What loading Plotly asks of the page (`plotly-hints.js`): Plotly itself is the fake DOM's.
-  const hadMutationObserver = 'MutationObserver' in globalThis;
-  const mutationObserver = globalThis.MutationObserver;
-  globalThis.MutationObserver = class { observe() {} disconnect() {} };
-  t.after(() => {
-    if (hadMutationObserver) globalThis.MutationObserver = mutationObserver;
-    else delete globalThis.MutationObserver;
-  });
+  observeNoMutations(t);
   await withControlledTimers(async () => {
     await withFakeDOM(async ({ document }) => {
       document.head = document.createElement('head');

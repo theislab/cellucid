@@ -118,7 +118,7 @@ test('a mapping that keeps the shown value while its matrix moves to another axi
   );
   await assert.rejects(
     state.applyDataMapping({ ...onX, expression: 'raw' }, { origin: 'user' }),
-    /highly variable genes, which this dataset does not have/
+    { code: 'data-mapping-refused' }
   );
   assert.equal(state.getDataMapping(), onX);
 });

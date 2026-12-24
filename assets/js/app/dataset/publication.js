@@ -25,10 +25,10 @@ import {
   getEmbeddingsMetadata,
   loadCompleteMappingCandidates,
   loadDatasetGeneration,
-  loadMappingCandidates,
-  varLoaderMappingOf
+  loadMappingCandidates
 } from '../../data/data-loaders.js';
 import { anndataCellIdentity, anndataCellPriority } from '../../data/anndata-provider.js';
+import { DEFAULT_CELL_PRIORITY } from '../../data/cell-priority.js';
 import { readersStarting } from '../../data/anndata-reader-client.js';
 import { opensOnBestGuess } from '../../data/data-mapping.js';
 import { MAPPING_CANDIDATES_ROUTE, resolveAnnDataMapping } from '../../data/dataset-mapping.js';
@@ -38,7 +38,7 @@ import { getTransferLog } from '../../data/transfer-log.js';
 import { createVectorFieldManager, resolveVectorFields } from '../../data/vector-field-manager.js';
 import { abortReason, cancelled, isAbortSignal, isCancellation, onAbort, requireSignal } from '../../utils/abort.js';
 import { debug } from '../../utils/debug.js';
-import { failureDetails, joinFailure, sayFailure } from '../../utils/errors.js';
+import { ContractError, failureDetails, failureText, joinFailure, sayFailure, throwCombined } from '../../utils/errors.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import {
   createDatasetRuntimeRetirementOwner,
@@ -61,6 +61,7 @@ function getConnectivityUrl(baseUrl) { return `${baseUrl}obsp`; }
  *   viewerHostSource: Object|null, shownAnnDataSource: () => Object|null,
  *   initializeConnectivityControls: (graph: Object) => Object,
  *   getUi: () => Object|null, getDatasetHistories: () => Object|null,
+ *   getViewCarry: () => {end: () => void}|null,
  *   getViewerHostResults: () => Object|null, getComparisonModule: () => Object|null,
  *   initializePagaOverlayControls: () => {publishDataset: (abstractions: ReadonlyArray<Object>) => void},
  *   refreshEmptyViewer: () => void,
@@ -83,12 +84,13 @@ export function createDatasetPublication({
   initializeConnectivityControls,
   getUi,
   getDatasetHistories,
+  getViewCarry,
   getViewerHostResults,
   getComparisonModule,
   initializePagaOverlayControls,
   refreshEmptyViewer
 }) {
-  if (typeof refreshEmptyViewer !== 'function') throw new TypeError('A dataset publication needs refreshEmptyViewer().');
+  if (typeof refreshEmptyViewer !== 'function') throw new ContractError('publication-empty-viewer', 'A dataset publication needs refreshEmptyViewer().');
   // The base URL of the dataset shown (`anndata://<id>/`):
   // the data loaders address its parts under it.
   let DATASET_BASE_URL = '';
@@ -106,12 +108,12 @@ export function createDatasetPublication({
   // synthetic benchmark publishes the stage that carries its cells.
   function publicationHasCells(publication) {
     if (publication === null || typeof publication !== 'object') {
-      throw new TypeError('Cell presence requires one runtime publication.');
+      throw new ContractError('publication-runtime', 'Cell presence requires one runtime publication.');
     }
     const runtimeKind = publication.stage?.runtimeKind
       ?? publication.runtimeKind;
     if (!['dataset', 'empty', 'synthetic'].includes(runtimeKind)) {
-      throw new TypeError(
+      throw new ContractError('publication-runtime-kind',
         `Runtime publication has unknown kind "${runtimeKind}".`
       );
     }
@@ -154,9 +156,9 @@ export function createDatasetPublication({
       activeDatasetPublication !== expectedPublication ||
       expectedPublication.isCurrent() !== true
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Runtime restoration requires its exact current publication continuation.'
-      );
+      ), { code: 'publication-restoration-current' });
     }
     return expectedPublication;
   }
@@ -187,14 +189,7 @@ export function createDatasetPublication({
         failures.push(error);
       }
     }
-    const exactFailures = [...new Set(failures)];
-    if (exactFailures.length === 1) throw exactFailures[0];
-    if (exactFailures.length > 1) {
-      throw new AggregateError(
-        exactFailures,
-        'Dataset replacement failed to retire every in-progress highlight selection.'
-      );
-    }
+    throwCombined(failures, 'Dataset replacement failed to retire every in-progress highlight selection.');
   }
 
   // Everything that shows or acts on the shown cells outside the live
@@ -205,13 +200,16 @@ export function createDatasetPublication({
   // (its autosave finishes writing what changed). The same dataset read
   // again on other cells (`keepHistory`: Cells to open, or a history step
   // shown that reads them) keeps its history: the reading is a step of it,
-  // or one of its steps shown. Kept views go next, so the live view is the
+  // or one of its steps shown. What an earlier reading was still giving back
+  // stops: on other cells of the dataset the newer reading gives it back
+  // (`session/view-carry.js`). Kept views go next, so the live view is the
   // focused one when the rest retire. The viewer drops its edge graph when
   // new points are loaded, so an edge owner retired any later still answers
   // the replacement's first visibility notification and asks the viewer
   // about a graph it no longer has.
   function retireDatasetInteractions({ keepHistory = false } = {}) {
     if (!keepHistory) void getDatasetHistories()?.retire();
+    getViewCarry()?.end();
     retireKeptViews();
     retireInProgressHighlightSelection();
     getUi()?.prepareDatasetReplacement?.();
@@ -225,7 +223,7 @@ export function createDatasetPublication({
       restorationPublication !== null &&
       typeof restorationPublication !== 'object'
     ) {
-      throw new TypeError(
+      throw new ContractError('publication-restoration-optional',
         'Empty dataset runtime publication takes an optional restoration publication.'
       );
     }
@@ -361,7 +359,7 @@ export function createDatasetPublication({
       typeof transaction.isCurrent !== 'function' ||
       typeof transaction.isLatest !== 'function'
     ) {
-      throw new TypeError(
+      throw new ContractError('publication-transaction',
         'A dataset change requires the transaction its caller began.'
       );
     }
@@ -436,21 +434,21 @@ export function createDatasetPublication({
       baseUrl.length === 0 ||
       !baseUrl.endsWith('/')
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Selected dataset base URL must be a non-empty string ending in "/".'
-      );
+      ), { code: 'dataset-base-url' });
     }
     if (
       typeof expectedIdentityId !== 'string' ||
       expectedIdentityId.length === 0
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Selected dataset identity id must be a non-empty string.'
-      );
+      ), { code: 'publication-dataset-id' });
     }
     requireSignal(signal, 'Dataset runtime staging signal');
     if (datasetSource === null || typeof datasetSource !== 'object') {
-      throw new TypeError(
+      throw new ContractError('publication-source',
         'Dataset runtime staging requires the source the dataset is staged from.'
       );
     }
@@ -498,6 +496,13 @@ export function createDatasetPublication({
         dimensionManager: candidateDimensionManager,
         signal
       });
+      // The order the cells are drawn in is made beside the rest (what of it
+      // needs no positions has begun, `main.js`); the publication waits for
+      // what is left of it (`stores-ahead.js`).
+      const cellPriority = anndataCellPriority(baseUrl, candidateAnnDataBinding) ?? DEFAULT_CELL_PRIORITY;
+      if (positionStage.positions !== null) {
+        void viewer.prepareDrawOrder(positionStage.positions, positionStage.defaultDimension, cellPriority);
+      }
 
       // Every obs and var field is one value per cell, and the generation
       // has already proved both field lists declare exactly stats.n_cells
@@ -517,9 +522,9 @@ export function createDatasetPublication({
             getGeneListUrl(baseUrl),
             {
               pointCount: generation.identity.stats.n_cells,
-              // How its genes' values are transformed and which are highly
-              // variable, as the mapping it opens with says.
-              mapping: varLoaderMappingOf(mapping.mapping),
+              // The column that marks its highly variable genes, as the
+              // mapping it opens with says.
+              highlyVariable: mapping.mapping.highlyVariable,
             }
           )
         : null;
@@ -549,8 +554,9 @@ export function createDatasetPublication({
         // Which of the dataset's cells were opened (a subsample's, or
         // every cell): published with the scene.
         cellIdentity: anndataCellIdentity(baseUrl, candidateAnnDataBinding),
-        // The order levels of detail and progressive analyses take them in.
-        cellPriority: anndataCellPriority(baseUrl, candidateAnnDataBinding),
+        // The order levels of detail and progressive analyses take them in,
+        // and that says which of two at one place is seen.
+        cellPriority,
         runtimeKind: 'dataset',
         defaultDimension: positionStage.defaultDimension,
         varFieldLoader,
@@ -597,7 +603,7 @@ export function createDatasetPublication({
     // The vector fields one mapping uses, for the dataset that is shown.
     createVectorFieldManager: mapping => {
       if (activeRuntimeStage === null) {
-        throw new Error('No dataset is shown to draw vector fields for.');
+        throw Object.assign(new Error('No dataset is shown to draw vector fields for.'), { code: 'no-dataset-open' });
       }
       const shownDimensionManager = state.getDimensionManager();
       return createVectorFieldManager({
@@ -613,14 +619,19 @@ export function createDatasetPublication({
     },
     getConnectivityGraph: connectivityRuntimeOwner.getConnectivityGraph,
     replaceConnectivityGraph: connectivityRuntimeOwner.replaceConnectivityGraph,
-    // Results computed from the previous gene list are not kept: analysis
-    // windows close and their caches clear, as for a new dataset.
-    resetGeneAnalysis: () => {
-      if (getComparisonModule() === null) return;
-      void getComparisonModule().resetForDatasetReload({ reason: 'var-axis' })
-        .catch(error => {
-          console.error('[Main] Analysis reset after a gene-list change failed:', error);
-        });
+    // Results computed from the previous gene list are not kept; the change
+    // ends once the analyses stand again with their settings, so its step
+    // holds them so. One that fails is no failure of the gene list, which is
+    // shown by then. Answers how many results went, for the line that says so.
+    resetGeneAnalysis: async () => {
+      const analyses = getComparisonModule();
+      const closed = analyses?.resultsShown() ?? 0;
+      try {
+        await analyses?.resetForGeneListChange();
+      } catch (error) {
+        console.error('[Main] Analysis reset after a gene-list change failed:', error);
+      }
+      return closed;
     }
   });
   if (
@@ -629,7 +640,7 @@ export function createDatasetPublication({
     typeof connectivityRuntimeOwner.synchronizeDatasetPublication !==
     'function'
   ) {
-    throw new TypeError(
+    throw new ContractError('publication-connectivity-owner',
       'Dataset runtime requires one initialized connectivity owner.'
     );
   }
@@ -643,7 +654,7 @@ export function createDatasetPublication({
       typeof stage !== 'object' ||
       stage.runtimeKind !== 'dataset'
     ) {
-      throw new TypeError(
+      throw new ContractError('publication-staged-generation',
         'Dataset runtime publication requires one exact staged generation.'
       );
     }
@@ -651,7 +662,7 @@ export function createDatasetPublication({
       restorationPublication !== null &&
       typeof restorationPublication !== 'object'
     ) {
-      throw new TypeError(
+      throw new ContractError('publication-restoration-optional',
         'Dataset runtime restoration publication must be an object or null.'
       );
     }
@@ -687,7 +698,7 @@ export function createDatasetPublication({
       stage.generation.obsFields
     );
     if (stage.cellIdentity !== null) state.setCellIdentity(stage.cellIdentity);
-    if (stage.cellPriority !== null) state.setCellPriority(stage.cellPriority);
+    state.setCellPriority(stage.cellPriority);
     state.clearActiveField();
     state.clearActivePageHighlights();
     state.setVectorFieldManager(stage.vectorFieldManager);
@@ -703,6 +714,18 @@ export function createDatasetPublication({
   }
 
   /**
+   * Whether a read of `stage` that ended with `error` is said: a failure,
+   * while `stage` is the one shown and its publication is live. A newer
+   * stage ends both, and so does the application's end (its teardown, which
+   * leaving the page starts, retires the publication first: `main.js`); a
+   * read stopped by either is said nowhere, and a cancellation never is
+   * (`utils/abort.js`).
+   */
+  function saysReadFailure(stage, error) {
+    return !isCancellation(error) && activeRuntimeStage === stage && activeDatasetPublication?.isCurrent() === true;
+  }
+
+  /**
    * Read the gene list of a dataset just published (a new one, or one
    * restored after a failed change; `DataState.listPublishedGenes`).
    * Everything the first view draws is in place already: nothing it needs
@@ -712,8 +735,8 @@ export function createDatasetPublication({
   function listPublishedGenes(stage) {
     if (!state.areGenesPending()) return;
     void state.listPublishedGenes().catch(error => {
-      if (activeRuntimeStage !== stage) return;
-      console.error('[Main] The gene list could not be read:', error);
+      if (!saysReadFailure(stage, error)) return;
+      console.error(`[Main] The gene list could not be read: ${failureText(error)}`, error);
       notifications.error(
         `${joinFailure(`The dataset is open, but its gene names could not be read`, sayFailure(error))}`,
         { ...failureDetails(error), category: 'data' }
@@ -743,8 +766,8 @@ export function createDatasetPublication({
       completion.adopt(candidates);
     }).catch(error => {
       completion.fail(error);
-      if (activeRuntimeStage !== stage) return;
-      console.warn('[Main] Whether the expression matrices hold counts could not be read:', error);
+      if (!saysReadFailure(stage, error)) return;
+      console.warn(`[Main] Whether the expression matrices hold counts could not be read: ${failureText(error)}`, error);
     });
   }
 
@@ -759,7 +782,7 @@ export function createDatasetPublication({
       !(stage.positions instanceof Float32Array) ||
       !(stage.colors instanceof Uint8Array)
     ) {
-      throw new TypeError(
+      throw new ContractError('publication-staged-scene',
         'Synthetic runtime publication requires one exact staged scene.'
       );
     }
@@ -767,7 +790,7 @@ export function createDatasetPublication({
       restorationPublication !== null &&
       typeof restorationPublication !== 'object'
     ) {
-      throw new TypeError(
+      throw new ContractError('publication-restoration-optional',
         'Synthetic runtime restoration publication must be an object or null.'
       );
     }
@@ -783,8 +806,8 @@ export function createDatasetPublication({
       dimensionLevel: stage.dimensionLevel,
       dimensionManager: stage.dimensionManager
     });
-    // The opening point size and the antialiasing decision are derived from
-    // how many points are being drawn, and a synthetic publication replaces
+    // The opening point size, lighting and antialiasing are derived from
+    // how many points are drawn and in what dimension, and a synthetic publication replaces
     // the whole cloud. They are derived here too, not only where a dataset
     // *identity* is published: a synthetic cloud would otherwise be drawn at
     // the size chosen for the previous dataset's count. The count is
@@ -830,7 +853,7 @@ export function createDatasetPublication({
       typeof publication.isCurrent !== 'function' ||
       typeof publication.assertCurrent !== 'function'
     ) {
-      throw new TypeError(
+      throw new ContractError('publication-token',
         'Dataset continuation requires one exact publication token.'
       );
     }
@@ -851,7 +874,7 @@ export function createDatasetPublication({
   function retireKeptViews() {
     const hadSnapshots = viewer.hasSnapshots();
     if (typeof hadSnapshots !== 'boolean') {
-      throw new TypeError(
+      throw new ContractError('publication-snapshot-inventory',
         'Dataset view retirement requires an exact viewer snapshot inventory.'
       );
     }
@@ -891,9 +914,9 @@ export function createDatasetPublication({
       layout.liveViewHidden !== false
     ) {
       retirementFailures.push(
-        new Error(
+        Object.assign(new Error(
           'Kept-view retirement did not restore the visible live view.'
-        )
+        ), { code: 'publication-live-view' })
       );
     }
     if (retirementFailures.length === 1) {
@@ -909,14 +932,15 @@ export function createDatasetPublication({
 
   async function synchronizePublishedDatasetUi(
     activeMetadata,
-    publication
+    publication,
+    { keepHistory = false } = {}
   ) {
     if (
       publication === null ||
       typeof publication !== 'object' ||
       publication.stage?.runtimeKind !== 'dataset'
     ) {
-      throw new TypeError(
+      throw new ContractError('publication-dataset',
         'Published dataset UI synchronization requires one dataset publication.'
       );
     }
@@ -965,15 +989,16 @@ export function createDatasetPublication({
             console.error('[Main] Sending the results of the opened dataset to the host failed:', error);
           });
         }
-        // The cell count is the one thing a sensible opening point size
-        // depends on, and it is known here for the first time. Applied before
+        // The cell count (the opening point size's) and the dimension it
+        // opens in (the lighting's) are known here for the first time. Applied before
         // `restoreAdvertisedDatasetState`, so a saved session or a published
-        // preset still overrides it. A progressive opening's first view is
+        // preset still overrides them. A progressive opening's first view is
         // drawn as the cells it grows to will be (`open-cells-resize.js`).
         getUi().applyDatasetRenderDefaults(
           shownAnnDataSource()?.getCellSubset?.()?.growth?.target
             ?? publication.stage.generation.identity.stats.n_cells,
-          publication.stage.generation.identity.embeddings.default_dimension
+          publication.stage.generation.identity.embeddings.default_dimension,
+          { reread: keepHistory }
         );
       },
       finalize: () => {

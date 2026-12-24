@@ -213,8 +213,8 @@ test('a column whose form was noted is colored and scanned from the form', () =>
   assert.deepEqual(asColumn, fromForm);
   assert.deepEqual(scanContinuousColumn(form), referenceScan(truth));
   // A form must be of the column's length, its entries below readRows.
-  assert.throws(() => noteColumnForm(new Float32Array(10), form), /sparse form/);
-  assert.throws(() => noteColumnForm(new Float32Array(10), { length: 10, indices: Uint32Array.of(8), values: Float32Array.of(1), readRows: 5 }), /below 5/);
+  assert.throws(() => noteColumnForm(new Float32Array(10), form), { code: 'sparse-form' });
+  assert.throws(() => noteColumnForm(new Float32Array(10), { length: 10, indices: Uint32Array.of(8), values: Float32Array.of(1), readRows: 5 }), { code: 'sparse-form-order' });
 });
 
 const N_OBS = 2400;
@@ -339,7 +339,32 @@ test('a gene shown on the cells read so far is colored from its form exactly as 
   // The cells not read are the bottom layer (not read), not the no-value
   // gray; a form of another length is refused.
   assert.deepEqual(Array.from(fromColumn.subarray(2000 * 4, 2000 * 4 + 4)), [NEUTRAL_GRAY_UINT8, NEUTRAL_GRAY_UINT8, NEUTRAL_GRAY_UINT8, UNREAD_ALPHA_BYTE]);
-  assert.throws(() => state.showPartialVarField(0, sparseFormOf(truth.subarray(0, 2000), 1000)), /sparse form/);
+  assert.throws(() => state.showPartialVarField(0, sparseFormOf(truth.subarray(0, 2000), 1000)), { code: 'sparse-form' });
+});
+
+test('a gene of counts is gray where it is zero, and on a log scale where it is not, from its first cells on, as it is once read whole', async () => {
+  const n = 3000;
+  const whole = Float32Array.from({ length: n }, (_, i) => (i % 13 === 0 ? 1 + (i % 11) : 0));
+  const { state, pushed } = await geneScene(n);
+  state.mappingMatrixHoldsCounts = () => true;
+  const soFar = whole.slice().fill(Number.NaN, 1200);
+  const zeroCell = 1;
+  // A cell between the lowest and the highest count, colored apart on a linear scale.
+  const middle = whole.findIndex(count => count === 4);
+  const colorOf = cell => Array.from(pushed.at(-1).subarray(cell * 4, cell * 4 + 4));
+  // Where no cell read so far expresses it, there is nothing a log scale colors.
+  assert.equal(state.showPartialVarField(0, new Float32Array(n).fill(Number.NaN, 500)), true);
+  assert.deepEqual(colorOf(zeroCell).slice(0, 3), [NEUTRAL_GRAY_UINT8, NEUTRAL_GRAY_UINT8, NEUTRAL_GRAY_UINT8]);
+  state.showPartialVarField(0, soFar);
+  const partial = [zeroCell, middle].map(colorOf);
+  state.setVarFieldLoader(async () => ({ loaded: true, values: whole }));
+  await state.ensureVarFieldLoaded(0, { silent: true });
+  state.setActiveVarField(0);
+  assert.deepEqual(colorOf(zeroCell).slice(0, 3), [NEUTRAL_GRAY_UINT8, NEUTRAL_GRAY_UINT8, NEUTRAL_GRAY_UINT8]);
+  assert.deepEqual(partial, [zeroCell, middle].map(colorOf));
+  assert.equal(state.getLegendModel(state.getActiveField()).logEnabled, true);
+  state.setContinuousLogScale(0, false);
+  assert.notDeepEqual(colorOf(middle), partial[1]);
 });
 
 test('a gene grown or cut in place keeps its form, exactly the resized column\'s', () => {
@@ -431,11 +456,11 @@ test('a categorical grown in place proves only the codes of the cells added', as
   // A code added outside the inventory is not carried; the full check finds it.
   const bad = resizedCellArray(before, 1000, 1100, { added: new Uint8Array(100).fill(7) });
   carryCategoryCodesProof(before, bad, 1000, 5);
-  assert.throws(() => requireCategoryCodesInInventory(bad, 5, describe), /bad code at 1000/);
+  assert.throws(() => requireCategoryCodesInInventory(bad, 5, describe), { code: 'category-code-outside' });
   // Another dtype, or a proof for more categories than now: nothing carried.
   const wide = Uint16Array.from(grownCodes);
   carryCategoryCodesProof(before, wide, 1000, 5);
-  assert.throws(() => requireCategoryCodesInInventory(wide, 5, describe), /bad code at 3/);
+  assert.throws(() => requireCategoryCodesInInventory(wide, 5, describe), { code: 'category-code-outside' });
 });
 
 test('unsigned 32-bit values sort in linear time to exactly what the comparison sort gives', async () => {

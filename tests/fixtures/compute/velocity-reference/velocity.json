@@ -1,0 +1,309 @@
+{
+ "versions": {
+  "scvelo": "0.3.4",
+  "cellrank": "2.3.3",
+  "scanpy": "1.11.5",
+  "scipy": "1.16.3",
+  "numpy": "2.3.5"
+ },
+ "cells": 740,
+ "genes": 400,
+ "neighbors": 30,
+ "spliced": {
+  "indptr": {
+   "file": "spliced.indptr.i32",
+   "type": "i32",
+   "shape": [
+    741
+   ]
+  },
+  "indices": {
+   "file": "spliced.indices.u16",
+   "type": "u16",
+   "shape": [
+    86419
+   ]
+  },
+  "data": {
+   "file": "spliced.data.u16",
+   "type": "u16",
+   "shape": [
+    86419
+   ]
+  }
+ },
+ "unspliced": {
+  "indptr": {
+   "file": "unspliced.indptr.i32",
+   "type": "i32",
+   "shape": [
+    741
+   ]
+  },
+  "indices": {
+   "file": "unspliced.indices.u16",
+   "type": "u16",
+   "shape": [
+    33392
+   ]
+  },
+  "data": {
+   "file": "unspliced.data.u16",
+   "type": "u16",
+   "shape": [
+    33392
+   ]
+  }
+ },
+ "umap": {
+  "file": "umap.f32",
+  "type": "f32",
+  "shape": [
+   740,
+   2
+  ]
+ },
+ "pca": {
+  "file": "pca.f32",
+  "type": "f32",
+  "shape": [
+   740,
+   50
+  ]
+ },
+ "clusters": {
+  "categories": [
+   "Ductal",
+   "Ngn3 low EP",
+   "Ngn3 high EP",
+   "Pre-endocrine",
+   "Beta",
+   "Alpha",
+   "Delta",
+   "Epsilon"
+  ],
+  "codes": {
+   "file": "clusters.i32",
+   "type": "i32",
+   "shape": [
+    740
+   ]
+  }
+ },
+ "connectivities": {
+  "cells": 740,
+  "entries": 28898,
+  "indptr": {
+   "file": "connectivities.indptr.i32",
+   "type": "i32",
+   "shape": [
+    741
+   ]
+  },
+  "indices": {
+   "file": "connectivities.indices.u16",
+   "type": "u16",
+   "shape": [
+    28898
+   ]
+  },
+  "data": {
+   "file": "connectivities.data.f32",
+   "type": "f32",
+   "shape": [
+    28898
+   ]
+  }
+ },
+ "distances": {
+  "cells": 740,
+  "entries": 21460,
+  "indptr": {
+   "file": "distances.indptr.i32",
+   "type": "i32",
+   "shape": [
+    741
+   ]
+  },
+  "indices": {
+   "file": "distances.indices.u16",
+   "type": "u16",
+   "shape": [
+    21460
+   ]
+  },
+  "data": {
+   "file": "distances.data.f32",
+   "type": "f32",
+   "shape": [
+    21460
+   ]
+  }
+ },
+ "moments": {
+  "genes": {
+   "file": "moments.genes.u16",
+   "type": "u16",
+   "shape": [
+    3
+   ]
+  },
+  "spliced": {
+   "file": "moments.spliced.f32",
+   "type": "f32",
+   "shape": [
+    740,
+    3
+   ]
+  },
+  "unspliced": {
+   "file": "moments.unspliced.f32",
+   "type": "f32",
+   "shape": [
+    740,
+    3
+   ]
+  }
+ },
+ "stochastic": {
+  "velocity_genes": {
+   "file": "stochastic.genes.u16",
+   "type": "u16",
+   "shape": [
+    305
+   ]
+  },
+  "gamma": {
+   "file": "stochastic.gamma.f64",
+   "type": "f64",
+   "shape": [
+    400
+   ]
+  },
+  "r2": {
+   "file": "stochastic.r2.f64",
+   "type": "f64",
+   "shape": [
+    400
+   ]
+  },
+  "arrows": {
+   "file": "stochastic.arrows.f64",
+   "type": "f64",
+   "shape": [
+    740,
+    2
+   ]
+  },
+  "confidence": {
+   "file": "stochastic.confidence.f64",
+   "type": "f64",
+   "shape": [
+    740
+   ]
+  },
+  "length": {
+   "file": "stochastic.length.f64",
+   "type": "f64",
+   "shape": [
+    740
+   ]
+  }
+ },
+ "steady_state": {
+  "velocity_genes": {
+   "file": "steady_state.genes.u16",
+   "type": "u16",
+   "shape": [
+    305
+   ]
+  },
+  "gamma": {
+   "file": "steady_state.gamma.f64",
+   "type": "f64",
+   "shape": [
+    400
+   ]
+  },
+  "r2": {
+   "file": "steady_state.r2.f64",
+   "type": "f64",
+   "shape": [
+    400
+   ]
+  },
+  "arrows": {
+   "file": "steady_state.arrows.f64",
+   "type": "f64",
+   "shape": [
+    740,
+    2
+   ]
+  },
+  "confidence": {
+   "file": "steady_state.confidence.f64",
+   "type": "f64",
+   "shape": [
+    740
+   ]
+  },
+  "length": {
+   "file": "steady_state.length.f64",
+   "type": "f64",
+   "shape": [
+    740
+   ]
+  }
+ },
+ "fates": {
+  "ends": [
+   "Alpha",
+   "Beta",
+   "Delta",
+   "Epsilon"
+  ],
+  "end_cells": 98,
+  "connectivity_weight": 0.2,
+  "fates": {
+   "file": "fates.f64",
+   "type": "f64",
+   "shape": [
+    740,
+    4
+   ]
+  }
+ },
+ "files": [
+  "clusters.i32",
+  "connectivities.data.f32",
+  "connectivities.indices.u16",
+  "connectivities.indptr.i32",
+  "distances.data.f32",
+  "distances.indices.u16",
+  "distances.indptr.i32",
+  "fates.f64",
+  "moments.genes.u16",
+  "moments.spliced.f32",
+  "moments.unspliced.f32",
+  "pca.f32",
+  "spliced.data.u16",
+  "spliced.indices.u16",
+  "spliced.indptr.i32",
+  "steady_state.arrows.f64",
+  "steady_state.confidence.f64",
+  "steady_state.gamma.f64",
+  "steady_state.genes.u16",
+  "steady_state.length.f64",
+  "steady_state.r2.f64",
+  "stochastic.arrows.f64",
+  "stochastic.confidence.f64",
+  "stochastic.gamma.f64",
+  "stochastic.genes.u16",
+  "stochastic.length.f64",
+  "stochastic.r2.f64",
+  "umap.f32",
+  "unspliced.data.u16",
+  "unspliced.indices.u16",
+  "unspliced.indptr.i32"
+ ]
+}

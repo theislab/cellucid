@@ -49,13 +49,22 @@ function checkoutOf(repository) {
 // a test waits for what the widget sends (`until`), or for the widget to have
 // heard the page (`quiet`), never for a pause.
 
-/** A notebook output with the widget rendered in it, and its page connected. */
-async function renderedWidget(t, source, state = {}) {
+/**
+ * A notebook output with the widget rendered in it, before its page said
+ * anything: its frame (`posted`: what the widget posted it), what it sent the
+ * kernel, the kernel's messages to it, and its window's `message` listener.
+ */
+async function renderWidget(t, source, state = {}) {
   const { default: widget } = await import(source.href);
   const frames = [];
+  const made = [];
   globalThis.document = {
     createElement(tag) {
-      const element = { tag, style: {}, append() {}, setAttribute() {}, addEventListener() {} };
+      const element = {
+        tag, style: {}, text: '', append(...parts) { element.text += parts.filter(part => typeof part === 'string').join(''); },
+        setAttribute() {}, addEventListener() {},
+      };
+      made.push(element);
       if (tag === 'iframe') {
         element.posted = [];
         element.contentWindow = { postMessage: (message, origin, transfer) => element.posted.push({ message, origin, transfer }) };
@@ -79,19 +88,32 @@ async function renderedWidget(t, source, state = {}) {
   };
   const end = widget.render({ model, el: { append() {} } });
   const view = sent.find(message => message.t === 'attach').v;
-  const fromKernel = message => kernelListeners.forEach(listener => listener({ ...message, v: view }, []));
-  fromKernel({ t: 'credentials', viewerId: 'v', viewerToken: 't' });
-  const frame = frames[0];
-  windowListeners.get('message')({ source: frame.contentWindow, origin: APP, data: { cellucidViewerEmbed: 'ready' } });
-  const page = frame.posted.at(-1).transfer[0];
-  const answers = [];
-  page.onmessage = event => answers.push(event.data);
   t.after(() => {
     end();
-    page.close();
     delete globalThis.document;
     delete globalThis.window;
   });
+  return {
+    frame: frames[0],
+    sent,
+    /** What the output says over the frame, or null while it says nothing. */
+    said: () => made.filter(element => element.className === 'cellucid-widget-status').map(element => (element.hidden ? null : element.textContent))[0],
+    /** The lines under the frame, or null while there are none. */
+    printed: () => made.filter(element => element.className === 'cellucid-widget-printed').map(element => (element.hidden ? null : element.text))[0],
+    fromKernel: message => kernelListeners.forEach(listener => listener({ ...message, v: view }, [])),
+    toWindow: event => windowListeners.get('message')(event),
+  };
+}
+
+/** A notebook output with the widget rendered in it, and its page connected. */
+async function renderedWidget(t, source, state = {}) {
+  const { frame, sent, fromKernel, toWindow } = await renderWidget(t, source, state);
+  fromKernel({ t: 'credentials', viewerId: 'v', viewerToken: 't' });
+  toWindow({ source: frame.contentWindow, origin: APP, data: { cellucidViewerEmbed: 'ready' } });
+  const page = frame.posted.at(-1).transfer[0];
+  const answers = [];
+  page.onmessage = event => answers.push(event.data);
+  t.after(() => page.close());
   let probes = 0;
   return {
     frame,
@@ -111,6 +133,35 @@ async function renderedWidget(t, source, state = {}) {
     batches: () => sent.filter(message => message.t === 'fetch').map(message => message.requests.map(request => request.id)),
     answer: ids => fromKernel({ t: 'answers', answers: ids.map(id => ({ id, status: 404, headers: {}, buffer: -1 })) }),
   };
+}
+
+for (const { repository, file } of COPIES) {
+  test(`${repository}: an output whose kernel does not answer says when it will and that an exported page has none, and opens when it answers`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { frame, fromKernel, toWindow, said } = await renderWidget(t, file);
+    toWindow({ source: frame.contentWindow, origin: APP, data: { cellucidViewerEmbed: 'ready' } });
+    const waiting = said();
+    t.mock.timers.tick(60_000);
+    assert.notEqual(said(), waiting, 'a long wait says what it may mean');
+    assert.match(said(), /exported/);
+    // The cell that ran has ended: the viewer opens all the same.
+    fromKernel({ t: 'credentials', viewerId: 'v', viewerToken: 't' });
+    assert.equal(said(), null);
+    assert.equal(frame.posted.at(-1).message.viewerId, 'v');
+    frame.posted.at(-1).transfer[0].close();
+    t.mock.timers.tick(60_000);
+    assert.equal(said(), null, 'nothing is said once the viewer is open');
+  });
+}
+
+for (const { repository, file } of COPIES) {
+  test(`${repository}: what a hook prints is shown under the viewer, line after line`, async t => {
+    const { fromKernel, printed } = await renderWidget(t, file);
+    assert.equal(printed(), null, 'no room is taken before a hook prints');
+    fromKernel({ t: 'printed', text: 'selected 3 cells\n' });
+    fromKernel({ t: 'printed', text: 'selected 5 cells\n' });
+    assert.equal(printed(), 'selected 3 cells\nselected 5 cells\n');
+  });
 }
 
 test('the Python and R packages ship the same widget front end', () => {
@@ -133,6 +184,40 @@ for (const { repository, file } of COPIES) {
     // A frame is isolated only when the page around it is and allows it this
     // feature; without the word the app in an isolated notebook page has no shared memory.
     assert.equal(frame.allow.split(';').map(feature => feature.trim()).includes('cross-origin-isolated'), true);
+  });
+
+  test(`${repository}: the viewer's token goes only to the app's own frame at the app's origin, once that frame says it is ready, and is kept nowhere else`, async t => {
+    const said = [];
+    for (const method of ['log', 'info', 'warn', 'error', 'debug']) {
+      t.mock.method(console, method, (...args) => { said.push(args.map(String).join(' ')); });
+    }
+    const stored = [];
+    for (const name of ['localStorage', 'sessionStorage']) {
+      const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+      Object.defineProperty(globalThis, name, {
+        configurable: true,
+        value: { setItem: (key, value) => stored.push([name, key, value]), getItem: () => null, removeItem() {}, clear() {} },
+      });
+      t.after(() => (previous === undefined ? delete globalThis[name] : Object.defineProperty(globalThis, name, previous)));
+    }
+    const { frame, sent, fromKernel, toWindow } = await renderWidget(t, file);
+    fromKernel({ t: 'credentials', viewerId: 'viewer-1', viewerToken: 'the-secret-token' });
+    const ready = { cellucidViewerEmbed: 'ready' };
+    // Another window, and the app's frame showing another origin, are told nothing.
+    toWindow({ source: {}, origin: APP, data: ready });
+    toWindow({ source: frame.contentWindow, origin: 'https://another.example', data: ready });
+    assert.deepEqual(frame.posted, [], 'nothing is posted before the app\'s own frame says it is ready');
+    toWindow({ source: frame.contentWindow, origin: APP, data: ready });
+    assert.equal(frame.posted.length, 1);
+    const [{ message, origin, transfer }] = frame.posted;
+    assert.deepEqual(message, { cellucidViewerEmbed: 'connect', viewerId: 'viewer-1', viewerToken: 'the-secret-token' });
+    assert.equal(origin, APP, 'posted to the app\'s exact origin, never to any');
+    assert.equal(transfer.length, 1, 'with the one port everything after travels on');
+    transfer[0].close();
+    assert.deepEqual(stored, [], 'kept in no storage');
+    assert.equal(said.some(line => line.includes('the-secret-token')), false, 'written to no log');
+    assert.equal(JSON.stringify(sent).includes('the-secret-token'), false, 'never sent back to the kernel');
+    assert.equal(String(frame.src ?? '').includes('the-secret-token'), false, 'not in the frame\'s address');
   });
 
   test(`${repository}: requests of one task go to the kernel as one message at once, whatever is still unanswered; one withdrawn before it went is never sent`, async t => {

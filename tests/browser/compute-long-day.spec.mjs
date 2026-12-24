@@ -67,11 +67,11 @@ import { chooseFiles } from './helpers/file-input.mjs';
 import { keptCollected, workersKeepFiles } from './helpers/origin-storage.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
-import { waitForHistory } from './helpers/state-history.mjs';
+import { waitForHistory, whenHistoryKept } from './helpers/state-history.mjs';
 import { PREPARE_CELLS, PREPARE_FIXTURE } from './helpers/compute-rows.mjs';
 import { readsKept, serveVersioned } from './helpers/versioned-host.mjs';
 import { openZarrFolder } from './helpers/dataset-drop.mjs';
-import { serveDatasets, skipWithoutSample } from './helpers/datasets-host.mjs';
+import { serveDatasets, skipWithoutSample, stopServing } from './helpers/datasets-host.mjs';
 
 // A file a person picks (300 cells, a latent space of 10 columns, three graphs): its results are kept for later visits.
 const FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'data-mapping-full.h5ad');
@@ -217,7 +217,7 @@ test('a long day of runs, replaced keys, moves and removals leaves the page\'s m
   expect(branch.refused, branch.refused).toBeUndefined();
   // A result removed with what was computed from it.
   const refused = await act(page, 'compute.remove', { result: `obsp/${graph}` });
-  expect(refused.code).toBe('has-dependents');
+  expect(refused.code).toBe('result-has-dependents');
   const removed = await act(page, 'compute.remove', { result: `obsp/${graph}`, with_dependents: true });
   expect(removed.removed).toBe(3);
   expect(await names(page)).toEqual(['obs/day']);
@@ -248,7 +248,7 @@ test('a long day of runs, replaced keys, moves and removals leaves the page\'s m
   // A run on one cell type alone that is refused once its cells were named (the key is one the file stores):
   // nothing of it is left.
   const never = await act(page, 'compute.leiden', { graph, cells: { field: 'cell_type', categories: types.slice(0, 1) }, key_added: 'cell_type' });
-  expect(never.code).toBe('key-taken');
+  expect(never.code).toBe('compute-key-taken');
 
   // The end of the day, the dataset still open: the queue is empty and nothing of a run is counted
   // (the cells told for runs are handed back once no run prepares).
@@ -266,7 +266,7 @@ test('a long day of runs, replaced keys, moves and removals leaves the page\'s m
   for (const record of Object.values(held)) expect(record.final).toBe(record.method !== 'neighbors');
 
   // The tab gone and the page opened again: what the dataset's kept history refers to stays, the rest is removed.
-  await page.evaluate(() => window._cellucidHistories.flush());
+  await whenHistoryKept(page);
   const again = await context.newPage();
   await closePageWithApplicationRetirement(page);
   await openApp(again);
@@ -495,7 +495,7 @@ test('what a pass reads of a remote file is kept as the file\'s parts: a later v
   expect(await keptOf(page, 'parts', name)).toEqual(parts);
 
   // A later visit: its pass (another key, over the same counts) downloads none of what the first visit's read.
-  await page.evaluate(() => window._cellucidHistories.flush());
+  await whenHistoryKept(page);
   const later = await context.newPage();
   await closePageWithApplicationRetirement(page);
   await openLink(later);
@@ -582,7 +582,7 @@ test('a MatrixMarket folder\'s matrix share, which a pass reads in place of the 
   expect(await keptOf(page, 'converted', name)).toEqual(converted);
 
   // The tab gone, nothing reads them: room made for new work removes them like any kept transcode.
-  await page.evaluate(() => window._cellucidHistories.flush());
+  await whenHistoryKept(page);
   const later = await context.newPage();
   await closePageWithApplicationRetirement(page);
   await openApp(later);
@@ -730,7 +730,6 @@ test('a Palantir run whose shortest paths are kept aside: one stopped while it k
     await expect.poll(() => computing(page), { timeout: 60_000 }).toEqual({ parts: [], queue: 0 });
     expect((await names(page)).length).toBe(results + 1);
   } finally {
-    server.closeAllConnections();
-    await new Promise(resolve => server.close(resolve));
+    await stopServing(server);
   }
 });

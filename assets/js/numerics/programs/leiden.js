@@ -42,7 +42,8 @@
  *   label a vertex of the subset, in its order.
  * - **A vertex with no edge** inside what is clustered is in no cluster: its
  *   label is −1, and the summary counts such vertices. (In a subset it
- *   keeps whatever it was; the caller says what that is.)
+ *   keeps whatever it was; the caller says what that is.) Where no vertex has
+ *   one there is nothing to cluster: refused from the plan (`no-neighbors`).
  * - **A vertex's own weight** (the input `selfWeight`: a graph's diagonal,
  *   handed over apart from its rows) counts in the vertex's strength and in
  *   the quality, and no move is made for it.
@@ -58,6 +59,7 @@
 import { formatCountOf } from '../../utils/format-units.js';
 import { exp } from '../det-math.js';
 import { AGAIN, defineProgram } from '../program.js';
+import { KernelRefusal } from '../refusal.js';
 import { below, draw, fmix32, key3, unit } from '../rng.js';
 import { exampleGraph, graphBuffers, graphShapeOf } from './graph-input.js';
 
@@ -65,7 +67,32 @@ import { exampleGraph, graphBuffers, graphShapeOf } from './graph-input.js';
 export const CLUSTERING_STATS = 3;
 
 /** `iterate`'s stated rate (`../program.js` `StatedRate`): a worker alone, and what each other worker of a ladder beside it adds. */
-const ITERATE_NS = Object.freeze({ alone: 210, perOther: 21 });
+const ITERATE_NS = Object.freeze({ alone: 205, perOther: 26 });
+
+/** The bytes a processor's last cache holds, as the measured ones have it. */
+const CACHE_BYTES = 2 ** 25;
+/** What an iteration reads and writes of a vertex beside its row's entries: its places in the level's arrays. */
+const VERTEX_BYTES = 134;
+/** A graph's entry: a neighbor and its weight. */
+const ENTRY_BYTES = 8;
+/** How much longer than one in the cache an entry whose neighbor is found in memory takes. */
+const FAR_ENTRY = 0.8;
+
+/**
+ * The entries an iteration walks, each counted as what it takes: the
+ * vertices are visited in a random order and their neighbors lie anywhere,
+ * so of a graph the processor's cache does not hold with its working memory
+ * (`CACHE_BYTES`), the share of them past it is read from memory, each
+ * `FAR_ENTRY` longer. Developer doc 40, the ladder, has the measurement.
+ *
+ * @param {number} entries - Of the vertices clustered
+ * @param {number} vertices
+ * @returns {number}
+ */
+export function walkedEntries(entries, vertices) {
+  const bytes = entries * ENTRY_BYTES + vertices * VERTEX_BYTES;
+  return entries * (1 + FAR_ENTRY * Math.max(0, 1 - CACHE_BYTES / bytes));
+}
 
 /**
  * Where an iteration (`iterate`) stands between its steps, in its scratch
@@ -96,8 +123,8 @@ const REFINE = 1;
 const LEVEL_UP = 2;
 
 /** @returns {never} */
-function refuse(id, words) {
-  throw new RangeError(`Program '${id}': ${words}`);
+function refuse(id, code, words) {
+  throw Object.assign(new RangeError(`Program '${id}': ${words}`), { code });
 }
 
 const BITS = new DataView(new ArrayBuffer(8));
@@ -408,14 +435,14 @@ function totalStrengthOf(c, count) {
  */
 export function clusteringShapeOf(id, params, lengths, units) {
   const { iterations, randomness, seed, subset } = params;
-  if (!Number.isSafeInteger(iterations) || iterations < 1) refuse(id, `iterations is ${String(iterations)}, not a whole number of 1 or more.`);
-  if (!(randomness > 0) || !Number.isFinite(randomness)) refuse(id, `randomness is ${String(randomness)}, not a number above 0.`);
-  if (!Number.isSafeInteger(seed) || seed < 0) refuse(id, `seed is ${String(seed)}, not a whole number of 0 or more.`);
-  if (typeof subset !== 'boolean') refuse(id, 'subset says whether the clusters are of a subset of the vertices: true or false.');
+  if (!Number.isSafeInteger(iterations) || iterations < 1) refuse(id, 'leiden-iterations', `iterations is ${String(iterations)}, not a whole number of 1 or more.`);
+  if (!(randomness > 0) || !Number.isFinite(randomness)) refuse(id, 'leiden-randomness', `randomness is ${String(randomness)}, not a number above 0.`);
+  if (!Number.isSafeInteger(seed) || seed < 0) refuse(id, 'leiden-seed', `seed is ${String(seed)}, not a whole number of 0 or more.`);
+  if (typeof subset !== 'boolean') refuse(id, 'leiden-subset-flag', 'subset says whether the clusters are of a subset of the vertices: true or false.');
   const { n, entriesMost } = graphShapeOf(id, lengths);
-  if (lengths.selfWeight !== 0 && lengths.selfWeight !== n) refuse(id, `selfWeight holds ${formatCountOf(lengths.selfWeight, 'value')}: one a vertex (${n}), or none.`);
-  if (!subset && lengths.subset !== 0) refuse(id, `subset holds ${formatCountOf(lengths.subset, 'vertex', 'vertices')}, and the parameters say every vertex is clustered.`);
-  if (lengths.subset > n) refuse(id, `subset holds ${formatCountOf(lengths.subset, 'vertex', 'vertices')} of a graph of ${n}.`);
+  if (lengths.selfWeight !== 0 && lengths.selfWeight !== n) refuse(id, 'leiden-self-weight-length', `selfWeight holds ${formatCountOf(lengths.selfWeight, 'value')}: one a vertex (${n}), or none.`);
+  if (!subset && lengths.subset !== 0) refuse(id, 'leiden-subset-length', `subset holds ${formatCountOf(lengths.subset, 'vertex', 'vertices')}, and the parameters say every vertex is clustered.`);
+  if (lengths.subset > n) refuse(id, 'leiden-subset-outside', `subset holds ${formatCountOf(lengths.subset, 'vertex', 'vertices')} of a graph of ${n}.`);
   return {
     n, entriesMost, iterations,
     resolutions: units,
@@ -676,7 +703,7 @@ export const LEIDEN = defineProgram({
   shape(params, lengths) {
     const { resolutions } = params;
     if (!Array.isArray(resolutions) || resolutions.length === 0 || !resolutions.every(value => value > 0 && Number.isFinite(value))) {
-      refuse('leiden', 'resolutions is a list of one or more numbers above 0.');
+      refuse('leiden', 'leiden-resolutions', 'resolutions is a list of one or more numbers above 0.');
     }
     return clusteringShapeOf('leiden', params, lengths, resolutions.length);
   },
@@ -703,7 +730,10 @@ export const LEIDEN = defineProgram({
   },
 
   *plan(S) {
-    for (let iteration = 0; iteration < S.iterations; iteration++) yield ['iterate', iteration];
+    for (let iteration = 0; iteration < S.iterations; iteration++) {
+      yield ['round', iteration + 1];
+      yield ['iterate', iteration];
+    }
     yield ['finish'];
     /** @type {Record<string, number>} */
     const summary = { vertices: S.m, iterations: S.iterations, resolutions: S.resolutions, edgeless: 0 };
@@ -713,18 +743,19 @@ export const LEIDEN = defineProgram({
       summary[`quality${resolution}`] = quality;
       summary.edgeless = edgeless;
     }
+    if (summary.edgeless === S.m) throw new KernelRefusal('no-neighbors', { cells: S.m });
     return { summary };
   },
 
   // A resolution is one worker's work from its first move to its last: more workers than resolutions would wait.
   workers: (transport, poolSize, S) => Math.min(poolSize, S.resolutions),
 
-  // In graph entries: each iteration of each resolution walks those of its scope a few times. How many
-  // entries a subset holds is known only once it is read: its share of the vertices is taken for it.
+  // In graph entries: each iteration of each resolution walks those of its scope a few times (`walkedEntries`). How
+  // many entries a subset holds is known only once it is read: its share of the vertices is taken for it.
   work: S => {
     const entries = S.n === 0 ? 0 : (S.entriesMost * S.m) / S.n;
     return [
-      { phase: 'iterate', count: S.iterations * S.resolutions * entries, calls: S.iterations },
+      { phase: 'iterate', count: S.iterations * S.resolutions * walkedEntries(entries, S.m), calls: S.iterations },
       { phase: 'finish', count: S.resolutions * entries, calls: 1 },
       { phase: 'report', count: S.resolutions * S.m, calls: S.resolutions },
 
@@ -735,15 +766,18 @@ export const LEIDEN = defineProgram({
   // program: the geometric mean of what Suo and the PBMC, the datasets of workflow 1 at either end of its sizes,
   // measured in Chromium, so the first price of either is off by the same factor at most; a phase only one of them
   // reaches, its own (developer doc 40, the numeric library). The first run's own rates take their place.
-  // A ladder's resolutions run at once, one a worker, and each walks its graph through memory the others walk too:
-  // `iterate` is stated alone and slowed by each other worker beside it, by what a ladder of Suo took a rung against
-  // one resolution alone in the same page (developer doc 40, the ladder).
+  // `iterate` is stated for an entry in the processor's cache (`walkedEntries` counts the longer one past it), in the
+  // middle between the processors measured. A ladder's resolutions run at once, one a worker, and each walks its graph
+  // through memory the others walk too: it is stated alone and slowed by each other worker beside it (developer doc
+  // 40, the ladder).
   // A resolution runs on one worker, so the transport changes nothing of it: `report`, under the handed-over
   // worker's clock step on the PBMC, is stated as on shared memory.
   rates: {
     shared: { iterate: ITERATE_NS, finish: 11, report: 0.7 },
     handed: { iterate: ITERATE_NS, finish: 11, report: 0.7 },
   },
+
+  rounds: { word: 'iteration', most: S => S.iterations },
 
   examples: [
     {
@@ -764,21 +798,6 @@ export const LEIDEN = defineProgram({
       name: 'vertices with no edge, three iterations, one resolution',
       params: { resolutions: [1], iterations: 3, randomness: 0.01, seed: 11, subset: false },
       inputs: rng => ({ ...exampleGraph(rng, { n: 150, groups: 2, degree: 4, alone: 9, weightMost: 12 }), selfWeight: new Float32Array(0), subset: new Int32Array(0) }),
-    },
-    {
-      name: 'a subset of no vertex',
-      params: { resolutions: [1], iterations: 2, randomness: 0.01, seed: 0, subset: true },
-      inputs: rng => ({ ...exampleGraph(rng, { n: 20, groups: 2, degree: 3 }), selfWeight: new Float32Array(0), subset: new Int32Array(0) }),
-    },
-    {
-      name: 'one vertex',
-      params: { resolutions: [1, 2], iterations: 2, randomness: 0.01, seed: 0, subset: false },
-      inputs: () => ({ indptr: new Int32Array(2), indices: new Int32Array(0), data: new Float32Array(0), selfWeight: Float32Array.of(2), subset: new Int32Array(0) }),
-    },
-    {
-      name: 'no vertex',
-      params: { resolutions: [1], iterations: 2, randomness: 0.01, seed: 0, subset: false },
-      inputs: () => ({ indptr: new Int32Array(1), indices: new Int32Array(0), data: new Float32Array(0), selfWeight: new Float32Array(0), subset: new Int32Array(0) }),
     },
   ],
 });

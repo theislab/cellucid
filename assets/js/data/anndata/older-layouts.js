@@ -229,7 +229,8 @@ function compoundMapping(compound) {
 }
 
 /**
- * The current-layout view of an older AnnData store root. The store is
+ * An AnnData store root in the current layout: itself where it is written
+ * so, else a view of the older one it is. An older store is
  * loaded whole first (`formats/store.js`, `Group.load`): an older layout
  * names its parts in other places (a column's categories under
  * `__categories` or in `uns`, raw as root entries), which the view looks up
@@ -240,6 +241,7 @@ function compoundMapping(compound) {
  * @returns {Promise<Object>} A store root group in the current layout
  */
 export async function currentLayoutView(root, options = {}) {
+  if (!isOlderAnnDataLayout(root)) return root;
   await root.load([''], options);
   const uns = root.has('uns') ? root.get('uns') : null;
   // anndata 0.6 keeps a categorical column's categories in uns.

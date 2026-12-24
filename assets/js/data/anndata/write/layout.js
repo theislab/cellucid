@@ -8,7 +8,7 @@
  *
  * | Role | Arrays | Chunk |
  * | --- | --- | --- |
- * | `gene-entries` | `data` and `indices` of a gene-major expression matrix (a gene's range, or its first values) | 2^14 values |
+ * | `gene-entries` | `data` and `indices` of a gene-major expression matrix (a gene's range, or its first values) | 2^16 values |
  * | `cell` | every array with one value per cell: obs columns and index, categorical codes, nullable values and masks, stored outlier quantiles, MuData cell maps | 2^16 values |
  * | `cell-rows` | `obsm` arrays, read by rows | `[2^16 / columns, columns]` |
  * | `whole` | read whole: `indptr`, var columns and index, categories, graphs, `uns`, `varm` | 2^18 values (a 2-D array by rows, every later dimension whole) |
@@ -27,9 +27,10 @@
 import { DEFLATE_LEVEL, v2Codecs } from '../../../formats/zarr/writer.js';
 import { itemSizeOf } from '../../../formats/zarr/format-v2.js';
 import { PREFIX_COUNTS_KEY } from '../reserved-names.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /** Values of a chunk of an expression matrix's entries (cellucid-python `SLICED_CHUNK_ELEMENTS`). */
-export const GENE_ENTRY_CHUNK = 2 ** 14;
+export const GENE_ENTRY_CHUNK = 2 ** 16;
 /** Values of a chunk of an array with one value per cell (`CELL_CHUNK_ELEMENTS`). */
 export const CELL_CHUNK = 2 ** 16;
 /** Values of a chunk of an array read whole (`WHOLE_CHUNK_ELEMENTS`). */
@@ -55,7 +56,7 @@ function rowsPerChunk(length, rowValues, target) {
  * @returns {number[]}
  */
 export function chunkShapeOf(role, shape, { maxRows = Infinity } = {}) {
-  if (!ROLES.includes(role)) throw new TypeError(`'${role}' is not an array role (${ROLES.join(', ')}).`);
+  if (!ROLES.includes(role)) throw new ContractError('array-role', `'${role}' is not an array role (${ROLES.join(', ')}).`);
   if (shape.length === 0) return [];
   if (role === 'columns' && shape.length === 2) return [Math.max(1, Math.min(shape[0], WHOLE_CHUNK)), 1];
   if (role === 'gene-strips' && shape.length === 2) {

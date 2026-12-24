@@ -107,7 +107,7 @@ test('ORCID JSON rejects duplicate keys before projection', async () => {
     () => assert.rejects(
       () => fetchOrcidExpandedSearch('duplicate keys'),
       error =>
-        error?.code === 'ORCID_RESPONSE_INVALID' &&
+        error?.code === 'orcid-answer-json' &&
         /duplicate JSON object key/.test(error?.message ?? '')
     )
   );
@@ -132,7 +132,7 @@ test('ORCID search rejects more than eight projected records', async () => {
     }), { status: 200 }),
     () => assert.rejects(
       () => fetchOrcidExpandedSearch('too many records'),
-      /more than the requested 8 results/
+      { code: 'orcid-search-too-many' }
     )
   );
 });
@@ -144,19 +144,19 @@ test('an ORCID response above the ceiling is refused', async () => {
   ));
   await assert.rejects(
     () => fetchOrcidExpandedSearch('oversized', { transport }),
-    error => error?.code === 'ORCID_RESPONSE_TOO_LARGE'
+    error => error?.code === 'orcid-answer-too-large'
   );
 });
 
 test('invalid UTF-8 and a UTF-8 BOM are refused, not decoded leniently', async () => {
-  for (const bytes of [
-    new Uint8Array([0x7b, 0xff, 0x7d]),
-    new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode('{"expanded-result":[]}')]),
+  for (const [bytes, code] of [
+    [new Uint8Array([0x7b, 0xff, 0x7d]), 'orcid-answer-not-text'],
+    [new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode('{"expanded-result":[]}')]), 'orcid-answer-json'],
   ]) {
     const { transport } = virtualTransport(async () => new Response(bytes, { status: 200 }));
     await assert.rejects(
       () => fetchOrcidExpandedSearch('bad bytes', { transport }),
-      error => error?.code === 'ORCID_RESPONSE_INVALID'
+      { code }
     );
   }
 });
@@ -177,7 +177,7 @@ test('a busy ORCID is asked again; a refusal is reported once', async () => {
   });
   await assert.rejects(
     () => fetchOrcidPerson('0000-0001-5109-3700', { transport: refusing.transport }),
-    /ORCID lookup failed \(HTTP 404\)/
+    { code: 'orcid-http-error' }
   );
   assert.equal(calls, 1);
 });

@@ -17,13 +17,14 @@ import {
   planLegend,
   renderSvgLegend,
 } from '../assets/js/app/ui/modules/figure-export/components/legend-builder.js';
-import { estimateTextWidth } from '../assets/js/app/ui/modules/figure-export/utils/text-measure.js';
+import { estimateTextWidth } from '../assets/js/utils/text-measure.js';
 
 const model = {
   kind: 'category',
   categories: ['Ductal', 'Ngn3 low EP', 'Beta'],
   colors: new Uint8Array(9).fill(90),
   visible: Uint8Array.from([1, 0, 1]),
+  order: [0, 1, 2],
   picker: [],
   counts: null,
 };

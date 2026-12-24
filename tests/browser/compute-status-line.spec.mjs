@@ -6,11 +6,14 @@
  * branch can hold: the title of every method a run can make first (needed,
  * made again, the step a stored latent space would spare), a chain
  * counted, the most cells, the most a pass fetches, and each form of the
- * time (under a second, seconds, minutes, hours, each an estimate and a
- * ceiling; not known, which the line leaves out); the line of a form that needs an option chosen first ("Needs
+ * time (under a second, seconds, minutes, hours, each an estimate, a
+ * ceiling and the least; not known, which the line leaves out); the line of a form that needs an option chosen first ("Needs
  * a root"), for every option a method needs, of every method and of the
- * example method (whichever method first has one); and the line
- * of a run under way or waiting, for every method. And every line the
+ * example method (whichever method first has one); a refusal's few words, of
+ * every method that has some, at the most cells and batches; the line of
+ * batches another field matches; and the line
+ * of a run under way or waiting, for every method. The line over it, how many of the open cells a run takes
+ * (`cells-line.js`), at the most cells. And every line the
  * reference field of a method that reads another dataset can say
  * (`referenceStatus`): each kind of name opening, the most cells open or kept open (with Let go), not
  * open, and the line that offers Pick… beside it. Each is set in a copy of
@@ -28,22 +31,30 @@ import { whenRecorded } from './helpers/dataset-ready.mjs';
 
 test('every line a price, a run or the reference field can say fits its status line at the narrowest sidebar', async ({ page }) => {
   const { header, region } = await openRows(page, 'compute-status-line');
-  // One row is open at a time: the reference row, whose own status line and reference field's line are both laid out.
-  await header('reference').click();
-  await expect(region('reference').locator('.compute-status')).not.toHaveText('');
-  await expect(region('reference').locator('.reference-field .status-line-row')).toHaveCount(1);
+  // One row is open at a time: Cell types at Reference mapping, whose own status line and reference field's line are both laid out.
+  await header('cell-types').click();
+  await region('cell-types').getByRole('combobox', { name: 'Method', exact: true }).selectOption('ingest');
+  await expect(region('cell-types').locator('.compute-status')).not.toHaveText('');
+  await expect(region('cell-types').locator('.reference-field .status-line-row')).toHaveCount(1);
   // The width is set by script and put back: only once the row's opening is recorded, so no step reads it.
   await whenRecorded(page);
   const { overflowing, widest } = await page.evaluate(async () => {
     const { SIDEBAR_MIN_WIDTH_PX } = await import('/assets/js/app/sidebar-metrics.js');
-    const { REFERENCE_KIND_WORDS, neededOption, priceLine, queueLine, referenceStatus } = await import('/assets/js/app/compute/ui/family-row.js');
+    const { PRICING_LINE, REFERENCE_KIND_WORDS, neededOption, priceLine, queueLine, referenceStatus } = await import('/assets/js/app/compute/ui/family-row.js');
+    const { BATCHES_ALIKE_LINE } = await import('/assets/js/app/compute/batches-alike.js');
+    const { cellsLines, cellsOfOpen } = await import('/assets/js/app/analysis/shared/cells-taken.js');
+    const { createCellsLine } = await import('/assets/js/app/analysis/ui/components/cells-line.js');
     const { METHODS } = await import('/assets/js/app/compute/methods/index.js');
-    const { defineMethod } = await import('/assets/js/app/compute/methods/define-method.js');
+    const { inputApart } = await import('/assets/js/app/compute/input-cells.js');
+    const { REFUSED_VALUE_LINE } = await import('/assets/js/app/analysis/ui/components/render-options-form.js');
+    const { INPUT_KINDS, refusalLine } = await import('/assets/js/app/compute/methods/define-method.js');
+    const { defineExample } = await import('/tests/helpers/define-example.mjs');
     const { EXAMPLE_SPEC } = await import('/tests/helpers/compute-example-method.mjs');
+    const { factOf } = await import('/tests/helpers/refusal-facts.mjs');
     document.documentElement.style.setProperty('--sidebar-user-width', `${SIDEBAR_MIN_WIDTH_PX}px`);
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     // A copy of the row's line, beside it: the row's own line follows its price and is left alone.
-    const row = document.querySelector('#analysis-panel-reference .compute-status-row');
+    const row = document.querySelector('#analysis-panel-cell-types .compute-status-row');
     const copy = row.cloneNode(true);
     row.after(copy);
     const line = copy.querySelector('.compute-status');
@@ -57,12 +68,25 @@ test('every line a price, a run or the reference field can say fits its status l
       .map(id => METHODS.find(method => method.id === id));
     const times = [null, 999, 9_949, 59_949, 59 * 60_000 + 59_000, 9.94 * 3_600_000, 99.4 * 3_600_000];
     const prices = [];
-    // Each time an estimate, and a ceiling ("up to": a run whose work the data decide).
-    for (const [ms, upTo] of times.flatMap(each => [[each, false], [each, true]])) {
-      const base = { ms, upTo, limit: null, cells: 99_999_999, fetchBytes: 0, passedOver: [] };
+    // Each time an estimate, a ceiling ("up to": a run whose work the data decide), what most runs take of one, and the
+    // least ("from": a run whose size its first part finds).
+    const kinds = [
+      ms => ({ ms, upTo: false, atLeast: false }), ms => ({ ms, upTo: true, atLeast: false }), ms => ({ ms: ms === null ? null : 9 * ms, usualMs: ms, upTo: true, atLeast: false }),
+      ms => ({ ms, upTo: false, atLeast: true }),
+    ];
+    for (const time of times.flatMap(each => kinds.map(kind => kind(each)))) {
+      const base = { ...time, limit: null, cells: 99_999_999, fetchBytes: 0, passedOver: [], inputsApart: [], inputsStale: [] };
       prices.push({ ...base, steps: [asked] });
       prices.push({ ...base, steps: [asked], fetchBytes: 999.9 * 1024 ** 3 });
+      // Some of the genes the result rests on missing, of as many as a genome's (a result computed already says its
+      // cells); few held, which takes the line of what is made first; and of a file not downloaded yet.
+      const genes = held => ({ held, of: 59_999, from: 'Immune cells, coarse' });
+      prices.push({ ...base, steps: [asked], geneOverlap: genes(59_998) });
+      prices.push({ ...base, steps: [step(METHODS[0], 'needs'), asked], geneOverlap: genes(29_999) });
+      prices.push({ ...base, steps: [asked], geneOverlap: genes(null) });
       prices.push({ ...base, steps: [...Array.from({ length: 12 }, () => step(METHODS[0], 'needs')), asked] });
+      // Something it reads made on other cells, of each kind of input.
+      for (const kind of Object.keys(INPUT_KINDS)) prices.push({ ...base, steps: [asked], inputsApart: [inputApart({ role: 'read', kind, key: 'read', made: 2, cells: 1 })] });
       for (const method of makers()) {
         prices.push({ ...base, steps: [step(method, 'needs'), asked] });
         prices.push({ ...base, steps: [step(method, 'out of date'), asked] });
@@ -71,13 +95,17 @@ test('every line a price, a run or the reference field can say fits its status l
         prices.push({ ...base, steps: [step(method, 'needs'), asked], passedOver: [{ method: 'asked', instead: [method.id] }] });
       }
     }
-    prices.push({ ms: 1, limit: { what: 'memory', words: '' }, cells: 1, steps: [asked], passedOver: [] });
-    prices.push({ ms: 1, limit: null, cells: 99_999_999, steps: [{ ...asked, reuse: true }], passedOver: [] });
+    prices.push({ ms: 1, limit: { what: 'memory', words: '' }, cells: 1, steps: [asked], passedOver: [], inputsApart: [], inputsStale: [] });
+    prices.push({ ms: 1, limit: null, cells: 99_999_999, steps: [{ ...asked, reuse: true }], passedOver: [], inputsApart: [], inputsStale: [] });
+    prices.push({ ms: 1, limit: null, cells: 1, geneOverlap: { held: 59_998, of: 59_999, from: null }, steps: [{ ...asked, reuse: true }], passedOver: [], inputsApart: [], inputsStale: [] });
 
-    const lines = prices.map(price => priceLine(price));
+    // With its cells said by the line over it, and by itself.
+    const lines = prices.flatMap(price => [priceLine(price), priceLine(price, { cellsSaid: true })]);
+    // A clustering there already, by its clusters.
+    lines.push(priceLine({ ms: 1, limit: null, cells: 1, steps: [{ ...asked, reuse: true }], passedOver: [], inputsApart: [], inputsStale: [] }, { made: '99,999 clusters' }));
     // A form that needs something chosen first: each option a method needs, left unchosen, and a pseudotime where
     // the data holds none.
-    for (const method of [...METHODS, defineMethod(EXAMPLE_SPEC)]) {
+    for (const method of [...METHODS, defineExample(EXAMPLE_SPEC)]) {
       const none = { pseudotimeChoices: () => ({ reads: null }) };
       for (const entry of method.options.entries.filter(each => each.required === true)) {
         lines.push(neededOption(method, { ...method.options.defaults(), [entry.key]: null }, none).line);
@@ -87,12 +115,18 @@ test('every line a price, a run or the reference field can say fits its status l
         lines.push(neededOption(method, { ...method.options.defaults(), ...chosen }, none).line);
       }
     }
+    // What a method cannot run on, in its own few words, each fact at its largest and one of each list.
+    lines.push(BATCHES_ALIKE_LINE, PRICING_LINE, REFUSED_VALUE_LINE);
+    for (const method of METHODS) {
+      const facts = new Proxy({}, { get: (_, key) => factOf(String(key), 99_999_999) });
+      for (const code of Object.keys(method.refusalLines)) lines.push(refusalLine(method, { code, facts }));
+    }
     // A run under way or waiting: each method's title, its place, its share and the time left at the widest of each
     // unit, and a run doing something before its share is known (what it does, which can name an array, is behind
     // the (i)).
     const left = [null, 59_000, 59_949, 59 * 60_000, 59 * 60_000 + 59_000, 9.94 * 3_600_000, 99.4 * 3_600_000];
     for (const method of METHODS) {
-      const run = { title: method.title, place: 99, remainingMs: null, phase: null };
+      const run = { method: method.id, title: method.title, place: 99, remainingMs: null, phase: null };
       lines.push(queueLine({ ...run, state: 'queued', progress: null }));
       for (const remainingMs of left) lines.push(queueLine({ ...run, state: 'running', progress: 0.99, remainingMs }));
       for (const phase of [method.title, 'Storing the result', 'Reading an array whose key is long enough to fill the panel twice over']) {
@@ -118,10 +152,28 @@ test('every line a price, a run or the reference field can say fits its status l
     };
     measure(line, lines);
     copy.remove();
+    // The line over it is hidden while every cell is shown and taken: a copy of it, shown.
+    const cells = document.querySelector('#analysis-panel-cell-types .cells-line').cloneNode(true);
+    cells.hidden = false;
+    row.before(cells);
+    measure(cells, [cellsOfOpen(99_999_999, 99_999_999)]);
+    // Of a page or categories it says the fullest words that fit: at the most cells, and with the longest name, none of
+    // them runs out of the panel; a short name is said.
+    const ofPart = createCellsLine();
+    row.before(ofPart.root);
+    const partSaid = [];
+    for (const [most, kind, name] of [[99_999_999, 'page', 'CD14 Monocytes'], [99_999_999, 'pages', null], [99_999_999, 'category', 'M'.repeat(200)], [99_999_999, 'categories', null], [1_530, 'category', 'T cells']]) {
+      ofPart.set(cellsLines({ cells: most - 1, group: { cells: most, kind, name } }, window._cellucidState));
+      partSaid.push(ofPart.root.textContent);
+      if (ofPart.root.clientWidth === 0 || ofPart.root.scrollWidth > ofPart.root.clientWidth) out.push(`${ofPart.root.textContent} (${ofPart.root.scrollWidth} of ${ofPart.root.clientWidth} px)`);
+    }
+    if (partSaid.at(-1) !== '1,529 of 1,530 shown in T cells') out.push(`${partSaid.at(-1)} (the name of a short category is left out)`);
+    ofPart.root.remove();
+    cells.remove();
 
     // The reference field's line, in a copy of its row with its (i) shown, and Pick… or Let go beside the line that
     // offers it.
-    const referenceRow = document.querySelector('#analysis-panel-reference .reference-field .status-line-row');
+    const referenceRow = document.querySelector('#analysis-panel-cell-types .reference-field .status-line-row');
     const referenceCopy = referenceRow.cloneNode(true);
     referenceRow.after(referenceCopy);
     referenceCopy.querySelector('.info-btn').hidden = false;

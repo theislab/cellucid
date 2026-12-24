@@ -1,28 +1,42 @@
 /**
  * Volcano Plot for Differential Expression Analysis
  *
- * Visualizes differential expression results with:
- * - X-axis: log2 fold change
- * - Y-axis: -log10 p-value (or adjusted p-value)
- * - Color-coded points by significance
- * - Interactive gene labels
- * - Threshold lines
- * Refactored to use BasePlot utilities for consistency.
+ * Each gene at its change (`changeWords`: a log2 fold change, or the change
+ * with a number) and -log10 (adjusted) p-value, colored by the side it is
+ * higher on when it passes both thresholds; one color where the change has no
+ * side (any difference among several groups), right of 0 alone. The genes a person
+ * names and the strongest ones are named beside their points
+ * (`utils/label-places.js`).
+ *
+ * The x axis is as wide as the genes past the thresholds need, or as asked
+ * (`xLimit`): a gene hardly detected in one group has a fold change of 2^20
+ * that says little and would press every other gene into the middle. A gene
+ * past the axis stands at its end, the axis's title counts them, and its hover
+ * has its own fold change.
  */
 
 import { fitToSize } from '../size-fit.js';
-import { PlotRegistry, BasePlot, COMMON_HOVER_STYLE, createMinimalPlotly, getPlotlyConfig } from '../plot-factory.js';
-import { PLOTLY_2D_SCATTER_TRACE_TYPE } from '../plotly-loader.js';
-import { getFiniteMinMax, isFiniteNumber } from '../../shared/number-utils.js';
+import { PlotRegistry } from '../../shared/plot-registry-utils.js';
+import { BasePlot, hoverStyle } from '../plot-base.js';
+import { isFiniteNumber } from '../../../utils/number-utils.js';
+import { PLOTLY_2D_SCATTER_TRACE_TYPE, createMinimalPlotly, getPlotlyConfig } from '../plotly-loader.js';
+import { getFiniteMinMax } from '../../shared/number-utils.js';
 import { applyLegendPosition } from '../../shared/legend-utils.js';
-import { getPlotTheme } from '../../shared/plot-theme.js';
+import { SIDE_PLOT_COLORS, getPlotTheme, inThemeOf } from '../../shared/plot-theme.js';
 import { escapeHtml } from '../../../utils/dom-utils.js';
 import { POINT_LAYER, plottedWithPoints } from '../point-layer.js';
+import { onPlot } from '../plot-calls.js';
+import { keepView } from '../plot-view.js';
 import { scatterExtent } from '../point-layout.js';
+import { nameAnnotations, namesNote } from '../gene-names.js';
+import { boxOfPlot, titleOver } from '../plot-names.js';
+import { cutToRoom, namesWithin, textWidth } from '../text-measure.js';
 import { niceNumbers } from '../../../../utils/nice-ticks.js';
-import { formatSignificant } from '../../../../utils/format-units.js';
+import { formatCount, formatCountOf, formatSignificant } from '../../../../utils/format-units.js';
+import { changeWords } from '../../stats/differential-words.js';
 import { log10 } from '../../../../numerics/det-math.js';
 import { yieldToMacrotask } from '../../../../utils/yield-macrotask.js';
+import { ContractError } from '../../../../utils/errors.js';
 
 /**
  * Precomputed, columnar volcano-plot data for a single DE result set.
@@ -32,7 +46,7 @@ import { yieldToMacrotask } from '../../../../utils/yield-macrotask.js';
  *
  * @typedef {Object} VolcanoPrecomputed
  * @property {string[]} genes
- * @property {Float32Array} log2FoldChange
+ * @property {Float64Array} log2FoldChange
  * @property {Float64Array} pValue
  * @property {Float64Array} adjustedPValue
  * @property {Float64Array} negLog10PRaw
@@ -42,16 +56,13 @@ import { yieldToMacrotask } from '../../../../utils/yield-macrotask.js';
 /** @type {WeakMap<Object[], VolcanoPrecomputed>} */
 const VOLCANO_CACHE = new WeakMap();
 
-const VOLCANO_LABEL_FONT_SIZE = 10;
-const VOLCANO_LABEL_CHARACTER_WIDTH = 6;
-const VOLCANO_LABEL_HORIZONTAL_PADDING = 10;
-const VOLCANO_LABEL_ROW_HEIGHT = 20;
-const VOLCANO_LABEL_STATUS_HEIGHT = 24;
-const VOLCANO_LABEL_TOP_PADDING = 8;
-const VOLCANO_LABEL_HORIZONTAL_GAP = 6;
+/** The room above the marks, in px: on the page its toolbar and the line that counts the labels stand there. */
+const VOLCANO_MARGIN_TOP = Object.freeze({ page: 30, paper: 10 });
 const VOLCANO_MIN_PLOT_HEIGHT = 120;
 const VOLCANO_MARGIN_LEFT = 60;
 const VOLCANO_MARGIN_RIGHT = 20;
+/** The x axis past its limit, for the marks that stand at it. */
+const VOLCANO_X_ROOM = 1.05;
 
 // The band below the x axis, budgeted rather than guessed.
 //
@@ -67,13 +78,18 @@ const VOLCANO_TICK_LABEL_HEIGHT = 14;
 const VOLCANO_AXIS_TITLE_STANDOFF = 6;
 const VOLCANO_AXIS_TITLE_HEIGHT = 16;
 const VOLCANO_LEGEND_GAP = 10;
-const VOLCANO_LEGEND_ROW_HEIGHT = 18;
+// As Plotly draws a legend of 10 px text: a row, the room around the rows, and an entry's swatch and gaps.
+const VOLCANO_LEGEND_ROW_HEIGHT = 19;
 const VOLCANO_LEGEND_PADDING = 12;
-const VOLCANO_LEGEND_ENTRY_PADDING = 28;
-const VOLCANO_LEGEND_CHARACTER_WIDTH = 5.5;
-const VOLCANO_AXIS_BAND_HEIGHT = VOLCANO_TICK_LABEL_HEIGHT +
-  VOLCANO_AXIS_TITLE_STANDOFF +
-  VOLCANO_AXIS_TITLE_HEIGHT;
+const VOLCANO_LEGEND_ENTRY_PADDING = 45;
+const VOLCANO_LEGEND_FONT_SIZE = 10;
+/** The line under the axis title that counts the genes past the axis. */
+const VOLCANO_PAST_LINE = Object.freeze({ height: 14, size: 10 });
+
+/** The height of the tick labels and the axis title. */
+const VOLCANO_AXIS_BAND_HEIGHT = VOLCANO_TICK_LABEL_HEIGHT + VOLCANO_AXIS_TITLE_STANDOFF + VOLCANO_AXIS_TITLE_HEIGHT;
+
+const marginTopOf = ({ onPaper }) => (onPaper ? VOLCANO_MARGIN_TOP.paper : VOLCANO_MARGIN_TOP.page);
 
 /**
  * Lay out the band below the x axis for one viewport.
@@ -85,11 +101,12 @@ const VOLCANO_AXIS_BAND_HEIGHT = VOLCANO_TICK_LABEL_HEIGHT +
  * top of the title — and it is only dropped from the automatic placement, so
  * choosing a legend position explicitly still shows it.
  *
- * @param {{width: number, height: number}} viewport
+ * @param {{width: number, height: number, onPaper: boolean}} viewport
  * @param {string[]} legendLabels - The legend entry texts, longest first or not.
+ * @param {boolean} past - Whether genes past the axis are counted under its title.
  * @returns {{marginBottom: number, legendOffset: number|null, showLegend: boolean}}
  */
-function resolveVolcanoAxisBand(viewport, legendLabels) {
+function resolveVolcanoAxisBand(viewport, legendLabels, past) {
   const legendWidth = viewport.width -
     VOLCANO_MARGIN_LEFT -
     VOLCANO_MARGIN_RIGHT;
@@ -97,8 +114,7 @@ function resolveVolcanoAxisBand(viewport, legendLabels) {
   let rows = 1;
   let usedInRow = 0;
   for (const label of legendLabels) {
-    const entryWidth = (label.length * VOLCANO_LEGEND_CHARACTER_WIDTH) +
-      VOLCANO_LEGEND_ENTRY_PADDING;
+    const entryWidth = textWidth(label, { size: VOLCANO_LEGEND_FONT_SIZE, family: getPlotTheme().fontFamily }) + VOLCANO_LEGEND_ENTRY_PADDING;
     if (usedInRow > 0 && usedInRow + entryWidth > legendWidth) {
       rows++;
       usedInRow = entryWidth;
@@ -109,22 +125,15 @@ function resolveVolcanoAxisBand(viewport, legendLabels) {
 
   const legendHeight = (rows * VOLCANO_LEGEND_ROW_HEIGHT) +
     VOLCANO_LEGEND_PADDING;
-  const legendOffset = VOLCANO_AXIS_BAND_HEIGHT + VOLCANO_LEGEND_GAP;
+  const axisBand = VOLCANO_AXIS_BAND_HEIGHT + (past ? VOLCANO_PAST_LINE.height : 0);
+  const legendOffset = axisBand + VOLCANO_LEGEND_GAP;
   const withLegend = legendOffset + legendHeight;
 
-  // The smallest top margin the gene-label band can occupy: the status line
-  // with no label rows under it. Deciding here rather than after the labels are
-  // placed is what breaks the circle — the label placer needs this band's
-  // height to know how many rows it may use.
-  const smallestMarginTop = VOLCANO_LABEL_STATUS_HEIGHT +
-    VOLCANO_LABEL_TOP_PADDING;
-  const fits = (
-    viewport.height - smallestMarginTop - withLegend >= VOLCANO_MIN_PLOT_HEIGHT
-  );
+  const fits = viewport.height - marginTopOf(viewport) - withLegend >= VOLCANO_MIN_PLOT_HEIGHT;
 
   return fits
     ? { marginBottom: withLegend, legendOffset, showLegend: true }
-    : { marginBottom: VOLCANO_AXIS_BAND_HEIGHT, legendOffset: null, showLegend: false };
+    : { marginBottom: axisBand, legendOffset: null, showLegend: false };
 }
 
 /**
@@ -139,7 +148,7 @@ function requireDEResults(deResults) {
     Array.isArray(deResults) ||
     !Array.isArray(deResults.results)
   ) {
-    throw new TypeError(
+    throw new ContractError('volcano-results',
       'Volcano plot data must be an object with a results array'
     );
   }
@@ -149,28 +158,21 @@ function requireDEResults(deResults) {
 /**
  * Require real rendered dimensions so label capacity is based on actual space.
  * @param {HTMLElement} container
- * @returns {{width: number, height: number}}
+ * @param {Object} options - The plot's: its title takes its room, and it says how the axes are named
+ * @returns {ReturnType<typeof boxOfPlot>}
  */
-function requireVolcanoViewport(container) {
+function requireVolcanoViewport(container, options) {
   const width = container?.clientWidth;
   const height = container?.clientHeight;
   if (!isFiniteNumber(width) || width <= 0) {
-    throw new RangeError('Volcano plot container clientWidth must be positive');
+    throw Object.assign(new RangeError('Volcano plot container clientWidth must be positive'), { code: 'volcano-container-size' });
   }
   if (!isFiniteNumber(height) || height <= 0) {
-    throw new RangeError('Volcano plot container clientHeight must be positive');
+    throw Object.assign(new RangeError('Volcano plot container clientHeight must be positive'), { code: 'volcano-container-size' });
   }
-  return { width, height };
+  return boxOfPlot(container, options);
 }
 
-/**
- * Read an optional result that is already a finite number.
- * NaN/null/undefined are the explicit unavailable representations.
- * @param {*} value
- * @param {string} field
- * @param {string} gene
- * @returns {number}
- */
 /**
  * A gene's test statistic, as its test wrote it: a number, infinite for a
  * gene its groups separate without spread (a pseudobulk t with no variance),
@@ -181,7 +183,7 @@ function requireVolcanoViewport(container) {
  */
 function readOptionalScore(value, gene) {
   if (value === null || value === undefined || Number.isNaN(value)) return NaN;
-  if (typeof value !== 'number') throw new TypeError(`score for ${gene} must be a number or unavailable`);
+  if (typeof value !== 'number') throw new ContractError('volcano-score', `score for ${gene} must be a number or unavailable`);
   return value;
 }
 
@@ -197,12 +199,20 @@ function strongerStatisticFirst(statisticA, statisticB) {
   return statisticB > statisticA ? 1 : -1;
 }
 
+/**
+ * Read an optional result that is already a finite number.
+ * NaN/null/undefined are the explicit unavailable representations.
+ * @param {*} value
+ * @param {string} field
+ * @param {string} gene
+ * @returns {number}
+ */
 function readOptionalFiniteNumber(value, field, gene) {
   if (value === null || value === undefined || Number.isNaN(value)) {
     return NaN;
   }
   if (!isFiniteNumber(value)) {
-    throw new TypeError(`${field} for ${gene} must be a finite number or unavailable`);
+    throw new ContractError('volcano-value', `${field} for ${gene} must be a finite number or unavailable`);
   }
   return value;
 }
@@ -218,7 +228,7 @@ function readProbability(value, field, gene) {
   const probability = readOptionalFiniteNumber(value, field, gene);
   if (Number.isNaN(probability)) return NaN;
   if (probability < 0 || probability > 1) {
-    throw new RangeError(`${field} for ${gene} must be between 0 and 1`);
+    throw Object.assign(new RangeError(`${field} for ${gene} must be between 0 and 1`), { code: 'volcano-p-value' });
   }
   return probability;
 }
@@ -241,36 +251,39 @@ function negativeLog10Probability(probability) {
  */
 function requireVolcanoOptions(options) {
   if (options === null || typeof options !== 'object' || Array.isArray(options)) {
-    throw new TypeError('Volcano plot options must be an object');
+    throw new ContractError('volcano-options', 'Volcano plot options must be an object');
   }
   if (
     !isFiniteNumber(options.pValueThreshold) ||
     options.pValueThreshold <= 0 ||
     options.pValueThreshold > 1
   ) {
-    throw new RangeError('Volcano pValueThreshold must be greater than 0 and at most 1');
+    throw Object.assign(new RangeError('Volcano pValueThreshold must be greater than 0 and at most 1'), { code: 'volcano-p-threshold' });
   }
   if (
     !isFiniteNumber(options.foldChangeThreshold) ||
     options.foldChangeThreshold < 0
   ) {
-    throw new RangeError('Volcano foldChangeThreshold must be non-negative');
+    throw Object.assign(new RangeError('Volcano foldChangeThreshold must be non-negative'), { code: 'volcano-fold-threshold' });
   }
   if (typeof options.useAdjustedPValue !== 'boolean') {
-    throw new TypeError('Volcano useAdjustedPValue must be boolean');
+    throw new ContractError('volcano-adjusted-flag', 'Volcano useAdjustedPValue must be boolean');
   }
-  if (!Number.isInteger(options.labelTopN) || options.labelTopN < 0 || options.labelTopN > 50) {
-    throw new RangeError('Volcano labelTopN must be an integer between 0 and 50');
+  if (!Number.isInteger(options.labelTopN) || options.labelTopN < 0) {
+    throw Object.assign(new RangeError('Volcano labelTopN must be a whole number, 0 or more'), { code: 'volcano-label-count' });
   }
   if (!isFiniteNumber(options.pointSize) || options.pointSize <= 0) {
-    throw new RangeError('Volcano pointSize must be positive');
+    throw Object.assign(new RangeError('Volcano pointSize must be positive'), { code: 'volcano-point-size' });
+  }
+  if (!isFiniteNumber(options.xLimit) || options.xLimit < 0) {
+    throw Object.assign(new RangeError('Volcano xLimit must be a fold change above 0, or 0 for the genes\' own'), { code: 'volcano-x-limit' });
   }
   if (typeof options.showThresholdLines !== 'boolean') {
-    throw new TypeError('Volcano showThresholdLines must be boolean');
+    throw new ContractError('volcano-threshold-lines-flag', 'Volcano showThresholdLines must be boolean');
   }
   if (!Array.isArray(options.highlightGenes) ||
       options.highlightGenes.some(gene => typeof gene !== 'string' || gene.length === 0)) {
-    throw new TypeError('Volcano highlightGenes must be an array of non-empty strings');
+    throw new ContractError('volcano-highlight-genes', 'Volcano highlightGenes must be an array of non-empty strings');
   }
   return options;
 }
@@ -286,7 +299,7 @@ function getVolcanoPrecomputed(results) {
 
   const n = results.length;
   const genes = new Array(n);
-  const log2FoldChange = new Float32Array(n);
+  const log2FoldChange = new Float64Array(n);
   const pValue = new Float64Array(n);
   const adjustedPValue = new Float64Array(n);
   // The test statistic, when the result has one (a DE's): what ranks genes whose p-values are tied
@@ -298,10 +311,10 @@ function getVolcanoPrecomputed(results) {
   for (let i = 0; i < n; i++) {
     const row = results[i];
     if (row === null || typeof row !== 'object' || Array.isArray(row)) {
-      throw new TypeError(`Volcano result at index ${i} must be an object`);
+      throw new ContractError('volcano-result-record', `Volcano result at index ${i} must be an object`);
     }
     if (typeof row.gene !== 'string' || row.gene.length === 0) {
-      throw new TypeError(`Volcano result at index ${i} must have a non-empty gene`);
+      throw new ContractError('volcano-result-gene', `Volcano result at index ${i} must have a non-empty gene`);
     }
     genes[i] = row.gene;
 
@@ -333,13 +346,14 @@ function getVolcanoPrecomputed(results) {
 
 function getVolcanoColors(colorScheme) {
   const colorSchemes = {
-    default: { up: '#dc2626', down: '#2563eb', ns: '#9ca3af' },
+    // One meaning for a color in every plot: the higher side red, the lower blue (`SIDE_PLOT_COLORS`).
+    default: { ...SIDE_PLOT_COLORS, ns: '#9ca3af' },
     warm: { up: '#ea580c', down: '#7c3aed', ns: '#9ca3af' },
     nature: { up: '#16a34a', down: '#db2777', ns: '#9ca3af' }
   };
   const colors = colorSchemes[colorScheme];
   if (!colors) {
-    throw new RangeError(`Unsupported volcano color scheme: ${colorScheme}`);
+    throw Object.assign(new RangeError(`Unsupported volcano color scheme: ${colorScheme}`), { code: 'volcano-color-scheme' });
   }
   return colors;
 }
@@ -352,9 +366,11 @@ function getVolcanoColors(colorScheme) {
  * - 1: downregulated significant
  * - 2: upregulated significant
  *
+ * A gene with no p-value was never tested: it is in no count but `untested`.
+ *
  * @param {VolcanoPrecomputed} pre
  * @param {Object} options
- * @returns {{ codes: Uint8Array, up: number, down: number, ns: number }}
+ * @returns {{ codes: Uint8Array, up: number, down: number, ns: number, untested: number }}
  */
 function computeVolcanoCategoryCodes(pre, options) {
   const { pValueThreshold, foldChangeThreshold, useAdjustedPValue } = options;
@@ -366,20 +382,23 @@ function computeVolcanoCategoryCodes(pre, options) {
   let up = 0;
   let down = 0;
   let ns = 0;
+  let untested = 0;
 
   for (let i = 0; i < n; i++) {
     const p = pVals[i];
     const fc = pre.log2FoldChange[i];
+    if (!isFiniteNumber(p)) {
+      untested++;
+      continue;
+    }
 
     // Inclusive, matching the Benjamini-Hochberg step-up rule and every other
     // significance decision in the analysis module.
-    const significant = isFiniteNumber(p) &&
-      isFiniteNumber(fc) &&
+    const significant = isFiniteNumber(fc) &&
       p <= pValueThreshold &&
       Math.abs(fc) >= foldChangeThreshold;
 
     if (!significant) {
-      codes[i] = 0;
       ns++;
       continue;
     }
@@ -393,60 +412,25 @@ function computeVolcanoCategoryCodes(pre, options) {
     }
   }
 
-  return { codes, up, down, ns };
+  return { codes, up, down, ns, untested };
 }
 
 /**
- * Build deterministic label annotations for significant genes.
+ * The genes to name, the ones to place first, first: those a person names,
+ * past the thresholds or not, then the strongest past them.
+ *
  * @param {VolcanoPrecomputed} pre
  * @param {Uint8Array} codes
  * @param {Float64Array} mathematicalYValues
- * @param {Float64Array} displayYValues
- * @param {Object} options
- * @param {{width: number, height: number}} viewport
- * @param {[number, number]} xRange
- * @param {[number, number]} yRange
- * @returns {{
- *   annotations: Object[],
- *   marginTop: number,
- *   requested: number,
- *   displayed: number
- * }}
+ * @param {{labelTopN: number, highlightGenes: string[]}} options
+ * @returns {number[]}
  */
-function buildVolcanoAnnotations(
-  pre,
-  codes,
-  mathematicalYValues,
-  displayYValues,
-  options,
-  viewport,
-  xRange,
-  yRange,
-  marginBottom
-) {
-  const { labelTopN, highlightGenes } = options;
-  const theme = getPlotTheme();
-  const highlightSet = new Set(highlightGenes);
-
-  /** @type {number[]} */
-  const significantIndices = [];
-  for (let i = 0; i < codes.length; i++) {
-    const score = mathematicalYValues[i];
-    if (
-      codes[i] !== 0 &&
-      isFiniteNumber(pre.log2FoldChange[i]) &&
-      (isFiniteNumber(score) || score === Number.POSITIVE_INFINITY)
-    ) {
-      significantIndices.push(i);
-    }
-  }
-
-  significantIndices.sort((a, b) => {
+function genesToName(pre, codes, mathematicalYValues, { labelTopN, highlightGenes }) {
+  const drawn = index => isFiniteNumber(pre.log2FoldChange[index]) && !Number.isNaN(mathematicalYValues[index]);
+  const strongerFirst = (a, b) => {
     const scoreA = mathematicalYValues[a];
     const scoreB = mathematicalYValues[b];
-    if (scoreA === Number.POSITIVE_INFINITY && scoreB !== Number.POSITIVE_INFINITY) return -1;
-    if (scoreB === Number.POSITIVE_INFINITY && scoreA !== Number.POSITIVE_INFINITY) return 1;
-    if (scoreA !== scoreB) return scoreB - scoreA;
+    if (scoreA !== scoreB) return scoreB > scoreA ? 1 : -1;
 
     // Tied significance (p-values that underflowed to 0 above all): the stronger test statistic first.
     const byStatistic = strongerStatisticFirst(Math.abs(pre.testScore[a]), Math.abs(pre.testScore[b]));
@@ -461,159 +445,70 @@ function buildVolcanoAnnotations(
     if (geneA < geneB) return -1;
     if (geneA > geneB) return 1;
     return a - b;
-  });
-
-  const highlightedIndices = significantIndices.filter(
-    index => highlightSet.has(pre.genes[index])
-  );
-  if (highlightedIndices.length > labelTopN) {
-    throw new RangeError(
-      `Volcano labelTopN ${labelTopN} cannot display ${highlightedIndices.length} highlighted genes`
-    );
-  }
-
-  const selectedIndices = [...highlightedIndices];
-  const selectedSet = new Set(selectedIndices);
-  for (const index of significantIndices) {
-    if (selectedIndices.length >= labelTopN) break;
-    if (!selectedSet.has(index)) {
-      selectedIndices.push(index);
-      selectedSet.add(index);
-    }
-  }
-
-  const plotWidth = viewport.width - VOLCANO_MARGIN_LEFT - VOLCANO_MARGIN_RIGHT;
-  if (plotWidth <= 0) {
-    throw new RangeError('Volcano plot width is too small for its axes');
-  }
-
-  const availableLabelHeight = viewport.height -
-    marginBottom -
-    VOLCANO_MIN_PLOT_HEIGHT -
-    VOLCANO_LABEL_STATUS_HEIGHT -
-    VOLCANO_LABEL_TOP_PADDING;
-  const maxRows = Math.max(
-    1,
-    Math.floor(availableLabelHeight / VOLCANO_LABEL_ROW_HEIGHT)
-  );
-  const xSpan = xRange[1] - xRange[0];
-
-  /** @type {Array<Array<{left: number, right: number}>>} */
-  const rowIntervals = Array.from({ length: maxRows }, () => []);
-  /** @type {Array<{index: number, row: number, centerX: number}>} */
-  const placements = [];
-
-  for (const index of selectedIndices) {
-    const x = pre.log2FoldChange[index];
-    const gene = pre.genes[index];
-    const pointX = VOLCANO_MARGIN_LEFT +
-      ((x - xRange[0]) / xSpan) * plotWidth;
-    const estimatedWidth = (
-      gene.length * VOLCANO_LABEL_CHARACTER_WIDTH
-    ) + VOLCANO_LABEL_HORIZONTAL_PADDING;
-    const halfWidth = estimatedWidth / 2;
-    const centerX = Math.min(
-      viewport.width - VOLCANO_MARGIN_RIGHT - halfWidth,
-      Math.max(VOLCANO_MARGIN_LEFT + halfWidth, pointX)
-    );
-    const interval = {
-      left: centerX - halfWidth,
-      right: centerX + halfWidth
-    };
-
-    let selectedRow = -1;
-    for (let row = 0; row < rowIntervals.length; row++) {
-      const collides = rowIntervals[row].some(existing =>
-        interval.left < existing.right + VOLCANO_LABEL_HORIZONTAL_GAP &&
-        interval.right > existing.left - VOLCANO_LABEL_HORIZONTAL_GAP
-      );
-      if (!collides) {
-        selectedRow = row;
-        break;
-      }
-    }
-
-    if (selectedRow === -1) continue;
-    rowIntervals[selectedRow].push(interval);
-    placements.push({ index, row: selectedRow, centerX });
-  }
-
-  const rowCount = placements.length === 0
-    ? 0
-    : Math.max(...placements.map(placement => placement.row)) + 1;
-  const marginTop = VOLCANO_LABEL_STATUS_HEIGHT +
-    (rowCount * VOLCANO_LABEL_ROW_HEIGHT) +
-    VOLCANO_LABEL_TOP_PADDING;
-  const plotHeight = viewport.height - marginTop - marginBottom;
-
-  const annotations = placements.map(({ index, row, centerX }) => {
-    const x = pre.log2FoldChange[index];
-    const y = displayYValues[index];
-    const pointX = VOLCANO_MARGIN_LEFT +
-      ((x - xRange[0]) / xSpan) * plotWidth;
-    const pointY = marginTop +
-      (1 - ((y - yRange[0]) / (yRange[1] - yRange[0]))) * plotHeight;
-    const labelY = VOLCANO_LABEL_STATUS_HEIGHT +
-      (row * VOLCANO_LABEL_ROW_HEIGHT) +
-      (VOLCANO_LABEL_ROW_HEIGHT / 2);
-
-    return {
-      x,
-      y,
-      xref: 'x',
-      yref: 'y',
-      text: escapeHtml(pre.genes[index]),
-      showarrow: true,
-      arrowhead: 0,
-      arrowsize: 0.5,
-      arrowwidth: 1,
-      arrowcolor: theme.textMuted,
-      ax: centerX - pointX,
-      ay: labelY - pointY,
-      font: {
-        family: theme.fontFamily,
-        size: VOLCANO_LABEL_FONT_SIZE,
-        color: theme.text
-      },
-      bgcolor: theme.legend.bg,
-      bordercolor: theme.legend.border,
-      borderwidth: 1,
-      borderpad: 2
-    };
-  });
-
-  annotations.push({
-    x: 0,
-    y: 1,
-    xref: 'paper',
-    yref: 'paper',
-    xanchor: 'left',
-    yanchor: 'middle',
-    yshift: marginTop - (VOLCANO_LABEL_STATUS_HEIGHT / 2),
-    text: `${placements.length} of ${labelTopN} gene labels shown`,
-    showarrow: false,
-    font: {
-      family: theme.fontFamily,
-      size: 10,
-      color: placements.length === labelTopN ? theme.textMuted : theme.text
-    }
-  });
-
-  return {
-    annotations,
-    marginTop,
-    requested: labelTopN,
-    displayed: placements.length
   };
+
+  const asked = new Set(highlightGenes);
+  const named = [];
+  const significant = [];
+  for (let index = 0; index < codes.length; index++) {
+    if (!drawn(index)) continue;
+    if (asked.has(pre.genes[index])) named.push(index);
+    else if (codes[index] !== 0) significant.push(index);
+  }
+  return [...named.sort(strongerFirst), ...significant.sort(strongerFirst).slice(0, labelTopN)];
+}
+
+/** What a gene table without a summary is of: two groups and their fold changes. */
+const TWO_GROUPS = Object.freeze({ question: 'groups', number: null, foldChange: Object.freeze({ mode: 'stored' }) });
+
+/**
+ * The axis title, centered under the axis: the change, and of two groups or two responses what it compares. The
+ * change is said by its short name where the full one leaves the names too little room, and names longer than that
+ * are cut to it.
+ */
+function changeTitle({ groupAName = null, groupBName = null, responses = null }, { axis, short }, room) {
+  const theme = getPlotTheme();
+  const font = { family: theme.fontFamily, size: 12 };
+  const [a, b] = responses === null ? [groupAName, groupBName] : responses.categories;
+  if (a === null || b === null) return escapeHtml(axis);
+  const against = responses === null ? 'vs' : 'less';
+  const what = textWidth(`${axis}, ${a} ${against} ${b}`, font) <= room ? axis : short;
+  const free = room - textWidth(`${what},  ${against} `, font);
+  const half = free / 2;
+  const [wide, narrow] = [textWidth(a, font), textWidth(b, font)];
+  const [first, second] = namesWithin([a, b], font, [Math.max(half, free - narrow), Math.max(half, free - wide)]);
+  return `${escapeHtml(what)}, ${escapeHtml(first)} ${against} ${escapeHtml(second)}`;
+}
+
+/** About the log2 ratio of two neighboring float32 values: a smaller fold change is the rounding of the means, no change of a gene. */
+const FOLD_CHANGE_ROUNDING = 2 ** -23;
+
+/**
+ * Where the x axis ends on both sides: as asked, else past every gene that
+ * passes the thresholds; past every gene when none does; and where no gene
+ * changes at all, past the thresholds, which are then the only scale there is.
+ */
+function xLimitOf(foldChanges, codes, { xLimit, foldChangeThreshold }) {
+  if (xLimit > 0) return xLimit;
+  let all = 0;
+  let significant = 0;
+  for (let index = 0; index < foldChanges.length; index++) {
+    const size = Math.abs(foldChanges[index]);
+    if (!Number.isFinite(size)) continue;
+    if (size > all) all = size;
+    if (codes[index] !== 0 && size > significant) significant = size;
+  }
+  if (all < FOLD_CHANGE_ROUNDING) return (2 * foldChangeThreshold || 1) * 1.05;
+  return (significant > 0 ? Math.min(all, Math.max(significant, 2 * foldChangeThreshold)) : all) * 1.05;
 }
 
 /**
  * Build traces/layout/config for a volcano plot without touching the DOM.
  * This avoids creating throwaway Plotly figures during updates (which can leak WebGL memory).
  *
- * @param {{results: Object[]}} deResults
+ * @param {{results: Object[], summary?: Object}} deResults - `summary`: what was compared, for its words (`changeWords`)
  * @param {Object} options
- * @param {{width: number, height: number}} viewport
+ * @param {{width: number, height: number, onPaper: boolean}} viewport
  * @returns {{traces: Object[], layout: Object, config: Object}}
  */
 export function buildVolcanoFigure(deResults, options, viewport) {
@@ -684,12 +579,22 @@ export function buildVolcanoFigure(deResults, options, viewport) {
     }
   }
 
-  // Calculate exact data domains before assigning the explicit p=0 display boundary.
-  const { min: rawMinX, max: rawMaxX } = getFiniteMinMax(pre.log2FoldChange);
-  const minX = Number.isFinite(rawMinX) ? Math.min(rawMinX, 0) : 0;
-  const maxX = Number.isFinite(rawMaxX) ? Math.max(rawMaxX, 0) : 0;
-  const xMax = Math.max(Math.abs(minX), Math.abs(maxX), Number.EPSILON);
-  const xRange = [-(xMax * 1.1), xMax * 1.1];
+  const summary = deResults.summary ?? TWO_GROUPS;
+  const words = changeWords(summary);
+  // A change for one more of a number is as small as its unit: said to its own digits.
+  const digits = summary.number === null ? ':.2f' : ':.3~g';
+  const responses = summary.responses?.categories ?? [];
+  const changeHover = `${words.short}: %{customdata[0]${digits}}<br>${responses.map((name, at) => `${escapeHtml(name)}: %{customdata[${2 + at}]${digits}}<br>`).join('')}`;
+  const xLimit = xLimitOf(pre.log2FoldChange, codes, options);
+  // A change with no side is 0 or more: no left half to draw.
+  const xRange = [-xLimit * (words.down === null ? VOLCANO_X_ROOM - 1 : VOLCANO_X_ROOM), xLimit * VOLCANO_X_ROOM];
+  // A gene past the axis stands at its end.
+  let past = 0;
+  const shownX = Float32Array.from(pre.log2FoldChange, value => {
+    if (!(Math.abs(value) > xLimit)) return value;
+    past++;
+    return Math.sign(value) * xLimit;
+  });
 
   const { max: rawFiniteYMax } = getFiniteMinMax(displayYValues);
   const pThresholdY = -log10(pValueThreshold);
@@ -699,7 +604,7 @@ export function buildVolcanoFigure(deResults, options, viewport) {
     ? finiteDomainTop * 1.08
     : NaN;
   const yAxisTop = zeroProbabilityIndices.length > 0
-    ? infinityBoundaryY * 1.08
+    ? infinityBoundaryY * 1.14
     : finiteDomainTop * 1.1;
   const yRange = [0, yAxisTop];
 
@@ -710,6 +615,8 @@ export function buildVolcanoFigure(deResults, options, viewport) {
     labelDisplayYValues[index] = infinityBoundaryY;
   }
 
+  // A gene's own fold change, wherever it stands, and its p-value; of two responses the change in each.
+  const hoverFacts = Array.from(selectedPValues, (p, index) => [pre.log2FoldChange[index], p, ...(responses.length === 0 ? [] : [results[index].changeFirst, results[index].changeSecond])]);
   const colorscale = [
     [0.0, colors.ns],
     [0.5, colors.down],
@@ -720,7 +627,7 @@ export function buildVolcanoFigure(deResults, options, viewport) {
   // `pointLayer`): Plotly holds the two ends of each axis' finite values only, and each gene's name, p-value and
   // code at its place, which its hover reads and the layer paints from. A gene with no finite position (p = 0 is
   // drawn by the trace below) has no marker.
-  const extent = scatterExtent({ x: pre.log2FoldChange, y: displayYValues, color: null, logX: false, logY: false });
+  const extent = scatterExtent({ x: shownX, y: displayYValues, color: null, logX: false, logY: false });
   /** @type {Object[]} */
   const traces = [{
     type: PLOTLY_2D_SCATTER_TRACE_TYPE,
@@ -729,10 +636,10 @@ export function buildVolcanoFigure(deResults, options, viewport) {
     x: extent.count === 0 ? [] : extent.x,
     y: extent.count === 0 ? [] : extent.y,
     text: safeGenes,
-    customdata: selectedPValues,
-    meta: { cellucid: 'volcano', version: 4 },
+    customdata: hoverFacts,
+    meta: { cellucid: 'volcano', version: 5 },
     _cellucidPointLayer: POINT_LAYER,
-    _cellucidPoints: { x: pre.log2FoldChange, y: displayYValues },
+    _cellucidPoints: { x: shownX, y: displayYValues },
     marker: {
       // Encode categories as numeric codes to avoid allocating large color-string arrays.
       color: codes,
@@ -745,56 +652,50 @@ export function buildVolcanoFigure(deResults, options, viewport) {
       line: { width: 0 }
     },
     hovertemplate: '<b>%{text}</b><br>' +
-      'log₂FC: %{x:.2f}<br>' +
-      'p: %{customdata}<br>' +
-      '-log₁₀(p): %{y:.2f}<extra></extra>',
-    hoverlabel: COMMON_HOVER_STYLE,
+      changeHover +
+      'p: %{customdata[1]}<br>' +
+      '−log10 p: %{y:.2f}<extra></extra>',
+    hoverlabel: hoverStyle(),
     showlegend: false
   }];
 
-  // Legend-only traces so users can read the category colors without splitting the main trace.
-  const legendMarkerSize = pointSize;
-  const legendLabels = [
-    `Up (${up})`,
-    `Down (${down})`,
-    `Not significant (${ns})`
+  // The legend's entries: a trace of no point each, as the genes are one trace. None can be switched off, as no entry
+  // is a trace of its genes.
+  const legendEntries = [
+    [`${words.up} (${formatCount(up)})`, colors.up],
+    ...(words.down === null ? [] : [[`${words.down} (${formatCount(down)})`, colors.down]]),
+    [`Not significant (${formatCount(ns)})`, colors.ns],
   ];
-  const axisBand = resolveVolcanoAxisBand(viewport, legendLabels);
-  traces.push({
-    type: PLOTLY_2D_SCATTER_TRACE_TYPE,
-    mode: 'markers',
-    name: legendLabels[0],
-    x: [0],
-    y: [0],
-    marker: { color: colors.up, size: legendMarkerSize, opacity: 0.85, line: { width: 0 } },
-    visible: 'legendonly',
-    hoverinfo: 'skip'
-  });
-  traces.push({
-    type: PLOTLY_2D_SCATTER_TRACE_TYPE,
-    mode: 'markers',
-    name: legendLabels[1],
-    x: [0],
-    y: [0],
-    marker: { color: colors.down, size: legendMarkerSize, opacity: 0.85, line: { width: 0 } },
-    visible: 'legendonly',
-    hoverinfo: 'skip'
-  });
-  traces.push({
-    type: PLOTLY_2D_SCATTER_TRACE_TYPE,
-    mode: 'markers',
-    name: legendLabels[2],
-    x: [0],
-    y: [0],
-    marker: { color: colors.ns, size: legendMarkerSize, opacity: 0.85, line: { width: 0 } },
-    visible: 'legendonly',
-    hoverinfo: 'skip'
-  });
+  for (const [name, color] of legendEntries) {
+    traces.push({
+      type: PLOTLY_2D_SCATTER_TRACE_TYPE,
+      mode: 'markers',
+      name,
+      // Each entry its own group: Plotly then breaks the rows by each one's width, not by the widest's.
+      legendgroup: name,
+      x: [null],
+      y: [null],
+      marker: { color, size: pointSize, opacity: 0.85, line: { width: 0 } },
+      hoverinfo: 'skip'
+    });
+  }
+  const plotWidth = viewport.width - VOLCANO_MARGIN_LEFT - VOLCANO_MARGIN_RIGHT;
+  if (plotWidth <= 0) {
+    throw Object.assign(new RangeError('Volcano plot width is too small for its axes'), { code: 'volcano-too-narrow' });
+  }
+  const axisBand = resolveVolcanoAxisBand(viewport, legendEntries.map(([name]) => name), past > 0);
+  const marginTop = marginTopOf(viewport);
+  const plotHeight = viewport.height - marginTop - axisBand.marginBottom;
+  // One line each: the band under the plot and the margin beside it are of one.
+  const axisTitleFont = { family: theme.fontFamily, size: 12, color: theme.text };
+  const xTitleRoom = plotWidth + 2 * VOLCANO_MARGIN_RIGHT - 4;
+  const yTitleRoom = plotHeight + 2 * Math.min(marginTop, axisBand.marginBottom) - 4;
+  const { x: xNamed = '', y: yNamed = '' } = viewport.axisNames ?? {};
 
-  const infinityX = zeroProbabilityIndices.map(index => pre.log2FoldChange[index]);
+  const infinityX = zeroProbabilityIndices.map(index => shownX[index]);
   const infinityY = zeroProbabilityIndices.map(() => infinityBoundaryY);
   const infinityText = zeroProbabilityIndices.map(index => safeGenes[index]);
-  const infinityPValues = zeroProbabilityIndices.map(index => selectedPValues[index]);
+  const infinityFacts = zeroProbabilityIndices.map(index => hoverFacts[index]);
   const infinityCodes = Uint8Array.from(
     zeroProbabilityIndices,
     index => codes[index]
@@ -802,11 +703,11 @@ export function buildVolcanoFigure(deResults, options, viewport) {
   traces.push({
     type: PLOTLY_2D_SCATTER_TRACE_TYPE,
     mode: 'markers',
-    name: `p = 0 (+∞ significance) (${zeroProbabilityIndices.length})`,
+    name: 'p = 0, at +∞',
     x: infinityX,
     y: infinityY,
     text: infinityText,
-    customdata: infinityPValues,
+    customdata: infinityFacts,
     marker: {
       color: infinityCodes,
       cmin: 0,
@@ -816,14 +717,15 @@ export function buildVolcanoFigure(deResults, options, viewport) {
       symbol: 'triangle-up',
       size: pointSize + 2,
       opacity: 1,
-      line: { color: theme.axisLine, width: 1 }
+      line: { width: 1, color: theme.axisLine }
     },
     hovertemplate: '<b>%{text}</b><br>' +
-      'log₂FC: %{x:.2f}<br>' +
+      changeHover +
       'p: 0<br>' +
-      '-log₁₀(p): +∞<extra></extra>',
-    hoverlabel: COMMON_HOVER_STYLE,
-    showlegend: zeroProbabilityIndices.length > 0
+      '−log10 p: +∞<extra></extra>',
+    hoverlabel: hoverStyle(),
+    // The axis says where they stand, and the entries of the two sides count them.
+    showlegend: false
   });
 
   // Build layout using BasePlot utility
@@ -833,8 +735,8 @@ export function buildVolcanoFigure(deResults, options, viewport) {
 
   layout.xaxis = {
     title: {
-      text: 'log₂ Fold Change',
-      font: { family: theme.fontFamily, size: 12, color: theme.text },
+      text: xNamed === '' ? changeTitle(summary, words, xTitleRoom) : escapeHtml(cutToRoom(xNamed, axisTitleFont, xTitleRoom)),
+      font: axisTitleFont,
       // Pinned so the title sits a known distance under the tick labels rather
       // than wherever the bottom margin leaves it. `resolveVolcanoAxisBand`
       // budgets the band from this same number, and the legend is placed below
@@ -853,8 +755,8 @@ export function buildVolcanoFigure(deResults, options, viewport) {
 
   layout.yaxis = {
     title: {
-      text: useAdjustedPValue ? '-log₁₀ (adjusted p-value)' : '-log₁₀ (p-value)',
-      font: { family: theme.fontFamily, size: 12, color: theme.text }
+      text: escapeHtml(cutToRoom(yNamed || (useAdjustedPValue ? '−log10 adjusted p' : '−log10 p'), axisTitleFont, yTitleRoom)),
+      font: axisTitleFont
     },
     zeroline: false,
     range: yRange,
@@ -874,54 +776,59 @@ export function buildVolcanoFigure(deResults, options, viewport) {
     layout.yaxis.ticktext = tickValues.map((value, index) => (index === tickValues.length - 1 ? '+∞' : formatSignificant(value)));
   }
 
-  const labelLayout = buildVolcanoAnnotations(
-    pre,
-    codes,
-    mathematicalYValues,
-    labelDisplayYValues,
-    { labelTopN, highlightGenes },
-    viewport,
-    xRange,
-    yRange,
-    axisBand.marginBottom
+  const names = genesToName(pre, codes, mathematicalYValues, { labelTopN, highlightGenes });
+  layout.annotations = nameAnnotations(
+    { genes: pre.genes, names, x: shownX, y: labelDisplayYValues, muted: index => codes[index] === 0, radius: pointSize / 2 },
+    { xRange, yRange, width: plotWidth, height: plotHeight }
   );
-  layout.annotations = labelLayout.annotations;
-  layout.meta = {
-    cellucidVolcanoLabels: {
-      requested: labelLayout.requested,
-      displayed: labelLayout.displayed
+  // Names with no place, and those of a gene the plot does not draw (none of the dataset's, not tested, filtered out),
+  // are said over the plot on the page, and by what saves its file (`plot-file.js`).
+  const genesDrawn = new Set(highlightGenes.length === 0 ? [] : names.map(index => pre.genes[index]));
+  const note = namesNote(
+    { named: layout.annotations.length, asked: names.length, absent: highlightGenes.filter(gene => !genesDrawn.has(gene)) },
+    { family: theme.fontFamily, size: 10 },
+    viewport.width - 16
+  );
+  if (note !== '') {
+    layout.meta = { cellucidNote: note };
+    if (!viewport.onPaper) {
+      layout.annotations.push({
+        x: 0,
+        y: 1,
+        xref: 'paper',
+        yref: 'paper',
+        xanchor: 'left',
+        yanchor: 'middle',
+        xshift: 8 - VOLCANO_MARGIN_LEFT,
+        yshift: marginTop / 2,
+        text: escapeHtml(note),
+        showarrow: false,
+        font: { family: theme.fontFamily, size: 10, color: theme.textMuted }
+      });
     }
-  };
+  }
 
-  // Add threshold lines as shapes
+  if (past > 0) {
+    layout.annotations.push({
+      x: 0.5,
+      y: 0,
+      xref: 'paper',
+      yref: 'paper',
+      xanchor: 'center',
+      yanchor: 'middle',
+      yshift: -(VOLCANO_AXIS_BAND_HEIGHT + VOLCANO_PAST_LINE.height / 2),
+      text: `${formatCountOf(past, 'gene')} past ±${formatSignificant(xLimit)}, at the ends`,
+      showarrow: false,
+      font: { family: theme.fontFamily, size: VOLCANO_PAST_LINE.size, color: theme.textMuted }
+    });
+  }
+
   if (showThresholdLines) {
+    const threshold = (x0, x1, y0, y1) => ({ type: 'line', x0, x1, y0, y1, line: { width: 1, dash: 'dash', color: theme.textMuted } });
     layout.shapes = [
-      // Horizontal p-value threshold
-      {
-        type: 'line',
-        x0: -(xMax * 1.1),
-        x1: xMax * 1.1,
-        y0: pThresholdY,
-        y1: pThresholdY,
-        line: { color: theme.textMuted, width: 1, dash: 'dash' }
-      },
-      // Vertical fold change thresholds
-      {
-        type: 'line',
-        x0: -foldChangeThreshold,
-        x1: -foldChangeThreshold,
-        y0: 0,
-        y1: yAxisTop,
-        line: { color: theme.textMuted, width: 1, dash: 'dash' }
-      },
-      {
-        type: 'line',
-        x0: foldChangeThreshold,
-        x1: foldChangeThreshold,
-        y0: 0,
-        y1: yAxisTop,
-        line: { color: theme.textMuted, width: 1, dash: 'dash' }
-      }
+      threshold(xRange[0], xRange[1], pThresholdY, pThresholdY),
+      // Of the change, where a size is asked for.
+      ...(foldChangeThreshold === 0 ? [] : words.down === null ? [foldChangeThreshold] : [-foldChangeThreshold, foldChangeThreshold]).map(at => threshold(at, at, 0, yAxisTop)),
     ];
   }
 
@@ -930,7 +837,6 @@ export function buildVolcanoFigure(deResults, options, viewport) {
   // `legend.y` is in paper units — a fraction of the plot area's height — so
   // the pixel offset the band reserved is converted with the plot height this
   // layout actually produces: one origin, one budget.
-  const plotHeight = viewport.height - labelLayout.marginTop - axisBand.marginBottom;
   layout.showlegend = axisBand.showLegend;
   if (axisBand.showLegend) {
     layout.legend = {
@@ -942,19 +848,31 @@ export function buildVolcanoFigure(deResults, options, viewport) {
       bgcolor: theme.legend.bg,
       bordercolor: theme.legend.border,
       borderwidth: 1,
-      font: { size: 10 }
+      font: { size: VOLCANO_LEGEND_FONT_SIZE },
+      tracegroupgap: 0,
+      itemclick: false,
+      itemdoubleclick: false
     };
   }
 
   layout.margin = {
     l: VOLCANO_MARGIN_LEFT,
     r: VOLCANO_MARGIN_RIGHT,
-    t: labelLayout.marginTop,
+    t: marginTop,
     b: axisBand.marginBottom
   };
   applyLegendPosition(layout, options.legendPosition);
 
   return { traces, layout, config };
+}
+
+/** The figure for the element it is drawn in: at its size, in its theme, the title written on it over it. */
+function volcanoIn(element, deResults, options) {
+  return inThemeOf(element, () => {
+    const figure = buildVolcanoFigure(deResults, options, requireVolcanoViewport(element, options));
+    titleOver(figure.layout, options, element);
+    return figure;
+  });
 }
 
 const volcanoPlotDefinition = {
@@ -966,6 +884,10 @@ const volcanoPlotDefinition = {
   marks: 'groups',
   supportedLayouts: ['single'],
 
+  // What a person can write of its axes (`plot-name-options.js`).
+  axes: { x: 'name', y: 'name' },
+  writesAxisNames: () => true,
+
   defaultOptions: {
     pValueThreshold: 0.05,
     foldChangeThreshold: 1.0,
@@ -973,12 +895,15 @@ const volcanoPlotDefinition = {
     labelTopN: 10,
     pointSize: 6,
     showThresholdLines: true,
-    colorScheme: 'default', // 'default', 'red-blue', 'green-purple'
-    highlightGenes: [] // Specific genes to always label
+    colorScheme: 'default',
+    // Where the x axis ends on both sides; 0: past the genes that pass the thresholds.
+    xLimit: 0,
+    // The genes named whatever their p, beside the strongest.
+    highlightGenes: []
   },
 
-  // The significance and fold-change thresholds and the labels are the
-  // analysis's options (Differential expression's Filters and Labels), drawn
+  // The significance and fold-change thresholds, the names and the axis are the
+  // analysis's options (Differential expression's Filters and Volcano plot), drawn
   // in the expanded view by the analysis, not here.
   optionSchema: {
     pointSize: {
@@ -996,7 +921,7 @@ const volcanoPlotDefinition = {
       type: 'select',
       label: 'Color scheme',
       options: [
-        { value: 'default', label: 'Blue/Gray/Red' },
+        { value: 'default', label: 'Red/Gray/Blue' },
         { value: 'warm', label: 'Orange/Gray/Purple' },
         { value: 'nature', label: 'Green/Gray/Magenta' }
       ]
@@ -1010,15 +935,18 @@ const volcanoPlotDefinition = {
    * @param {HTMLElement} container - Container element
    * @returns {Promise<Object>} Plotly figure reference
    */
-  async render(deResults, options, container) {
-    const viewport = requireVolcanoViewport(container);
-    const Plotly = await createMinimalPlotly();
-    const figure = buildVolcanoFigure(deResults, options, viewport);
-    // Built in one task, drawn in the next: the genes' figure and its draw would otherwise hold the page as one.
-    await yieldToMacrotask();
-    const plot = await plottedWithPoints(container, () => Plotly.newPlot(container, figure.traces, figure.layout, figure.config));
-    // Its bands are laid out for this size, and again for each new one.
-    return fitToSize(plot, () => this.update(plot, deResults, options));
+  render(deResults, options, container) {
+    // Built and drawn as one call on the plot (`plot-calls.js`), at the size the container has then; its bands are
+    // laid out again for each new size by the draw asked last, from when it is asked, as for `update`.
+    const drawn = onPlot(container, async () => {
+      const Plotly = await createMinimalPlotly();
+      const figure = volcanoIn(container, deResults, options);
+      // Built in one task, drawn in the next: the genes' figure and its draw would otherwise hold the page as one.
+      await yieldToMacrotask();
+      return await plottedWithPoints(container, () => Plotly.newPlot(container, figure.traces, figure.layout, figure.config));
+    });
+    fitToSize(container, () => this.update(container, deResults, options));
+    return drawn;
   },
 
   /**
@@ -1028,31 +956,38 @@ const volcanoPlotDefinition = {
    * @param {Object} options - Plot options
    * @returns {Promise<Object>} Updated Plotly figure
    */
-  async update(figure, deResults, options) {
-    const viewport = requireVolcanoViewport(figure);
-    const Plotly = await createMinimalPlotly();
-    const nextFigure = buildVolcanoFigure(deResults, options, viewport);
-
-    const hasExpectedTrace = (
-      figure?.data?.[0]?.meta?.cellucid === 'volcano' &&
-      figure?.data?.[0]?.meta?.version === 4
-    );
-    if (!hasExpectedTrace) {
-      throw new TypeError(
-        'Volcano plot update requires the current version 4 figure contract'
-      );
-    }
-    if (typeof Plotly.react !== 'function') {
-      throw new TypeError('Volcano plot update requires Plotly.react');
-    }
+  update(figure, deResults, options) {
+    // What a resize lays out again is the update asked last; its call on the plot (`plot-calls.js`) runs after the
+    // calls asked before it, built at the size the plot has then.
     fitToSize(figure, () => this.update(figure, deResults, options));
+    return onPlot(figure, async () => {
+      const Plotly = await createMinimalPlotly();
+      const nextFigure = volcanoIn(figure, deResults, options);
 
-    return await plottedWithPoints(figure, () => Plotly.react(
-      figure,
-      nextFigure.traces,
-      nextFigure.layout,
-      nextFigure.config
-    ));
+      const hasExpectedTrace = (
+        figure?.data?.[0]?.meta?.cellucid === 'volcano' &&
+        figure?.data?.[0]?.meta?.version === 5
+      );
+      if (!hasExpectedTrace) {
+        throw new ContractError('volcano-figure-contract',
+          'Volcano plot update requires the current version 5 figure contract'
+        );
+      }
+      if (typeof Plotly.react !== 'function') {
+        throw new ContractError('plotly-react-missing', 'Volcano plot update requires Plotly.react');
+      }
+      // Built in one task, drawn in the next, as `render` draws.
+      await yieldToMacrotask();
+      const drawn = keepView(figure, nextFigure);
+      const again = await plottedWithPoints(figure, () => Plotly.react(
+        figure,
+        nextFigure.traces,
+        nextFigure.layout,
+        nextFigure.config
+      ));
+      drawn();
+      return again;
+    });
   },
 
   /**
@@ -1085,10 +1020,10 @@ const volcanoPlotDefinition = {
     for (let index = 0; index < results.length; index++) {
       const result = results[index];
       if (result === null || typeof result !== 'object' || Array.isArray(result)) {
-        throw new TypeError(`Volcano result at index ${index} must be an object`);
+        throw new ContractError('volcano-result-record', `Volcano result at index ${index} must be an object`);
       }
       if (typeof result.gene !== 'string' || result.gene.length === 0) {
-        throw new TypeError(`Volcano result at index ${index} must have a non-empty gene`);
+        throw new ContractError('volcano-result-gene', `Volcano result at index ${index} must have a non-empty gene`);
       }
 
       const rawPValue = readProbability(result.pValue, 'pValue', result.gene);
@@ -1130,7 +1065,7 @@ const volcanoPlotDefinition = {
           pValue: isFiniteNumber(rawPValue) ? rawPValue : '',
           adjustedPValue: isFiniteNumber(adjustedPValue) ? adjustedPValue : '',
           negLog10P: pVal === 0
-            ? '+Infinity'
+            ? Infinity
             : (isFiniteNumber(pVal) ? -log10(pVal) : ''),
           meanA: isFiniteNumber(meanA) ? meanA : '',
           meanB: isFiniteNumber(meanB) ? meanB : '',
@@ -1185,61 +1120,15 @@ const volcanoPlotDefinition = {
    */
   getSummary(deResults, options) {
     requireVolcanoOptions(options);
-    const { pValueThreshold, foldChangeThreshold, useAdjustedPValue } = options;
     const results = requireDEResults(deResults);
-
-    let upregulated = 0;
-    let downregulated = 0;
-    let notSignificant = 0;
-    let untestable = 0;
-
-    for (let index = 0; index < results.length; index++) {
-      const result = results[index];
-      if (result === null || typeof result !== 'object' || Array.isArray(result)) {
-        throw new TypeError(`Volcano result at index ${index} must be an object`);
-      }
-      if (typeof result.gene !== 'string' || result.gene.length === 0) {
-        throw new TypeError(`Volcano result at index ${index} must have a non-empty gene`);
-      }
-      const pVal = useAdjustedPValue
-        ? readProbability(result.adjustedPValue, 'adjustedPValue', result.gene)
-        : readProbability(result.pValue, 'pValue', result.gene);
-      const foldChange = readOptionalFiniteNumber(
-        result.log2FoldChange,
-        'log2FoldChange',
-        result.gene
-      );
-
-      if (!isFiniteNumber(pVal)) {
-        untestable++;
-        continue;
-      }
-      if (!isFiniteNumber(foldChange)) {
-        notSignificant++;
-        continue;
-      }
-
-      const isSignificant = pVal <= pValueThreshold;
-      const hasLargeFoldChange = Math.abs(foldChange) >= foldChangeThreshold;
-
-      if (isSignificant && hasLargeFoldChange) {
-        if (foldChange > 0) {
-          upregulated++;
-        } else {
-          downregulated++;
-        }
-      } else {
-        notSignificant++;
-      }
-    }
-
+    const { up, down, ns, untested } = computeVolcanoCategoryCodes(getVolcanoPrecomputed(results), options);
     return {
       total: results.length,
-      upregulated,
-      downregulated,
-      notSignificant,
-      untestable,
-      significantTotal: upregulated + downregulated
+      upregulated: up,
+      downregulated: down,
+      notSignificant: ns,
+      untestable: untested,
+      significantTotal: up + down
     };
   }
 };

@@ -22,6 +22,7 @@ import { differingViews, inEachView, requireViewsFit, viewIdsOf, viewOwner, view
 import { viewNameInValue } from '../../actions/targets/views.js';
 import { cellVisibilityMaskWrites, isAllShownCellVisibilityMask } from '../managers/per-cell-array-ownership.js';
 import { formatCountOf } from '../../../utils/format-units.js';
+import { sameCells } from '../../../data/anndata/positions.js';
 
 const NONE = new Uint32Array(0);
 /** mask → {writes, identity, cells}. */
@@ -45,13 +46,6 @@ function captureViewHidden(owner, identity) {
   }
   CAPTURED.set(mask, { writes, identity, cells });
   return cells;
-}
-
-function sameCells(a, b) {
-  if (a === b) return true;
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return true;
 }
 
 /**

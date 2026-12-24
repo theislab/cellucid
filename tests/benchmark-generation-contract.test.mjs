@@ -12,6 +12,11 @@ import {
   MIN_SYNTHETIC_COUNT,
   SYNTHETIC_PATTERNS
 } from '../assets/js/app/ui/modules/benchmark/generation-contract.js';
+import { generateSyntheticDataOffThread } from '../assets/js/app/ui/modules/benchmark/generation.js';
+import { createInMemoryDimensionManager } from '../assets/js/data/dimension-manager.js';
+import { readPositionBounds } from '../assets/js/data/position-layout.js';
+import { unplacedCountOf } from '../assets/js/data/unplaced-cells.js';
+import { createNodeDecodeWorker } from './helpers/node-decode-worker.mjs';
 import { parsePage } from './helpers/parsed-page.mjs';
 
 function validResponse(count, overrides = {}) {
@@ -21,6 +26,7 @@ function validResponse(count, overrides = {}) {
     positions: new Float32Array(count * 3),
     colors: new Uint8Array(count * 4),
     dimensionLevel: 3,
+    bounds: { min: [0, 0, 0], max: [0, 0, 0] },
     elapsedMs: 12.5,
     ...overrides
   };
@@ -44,7 +50,7 @@ test('a fetched pattern must carry an absolute URL across the boundary', () => {
   for (const pattern of FETCHED_PATTERNS) {
     assert.throws(
       () => assertGenerationRequest({ requestId: 0, pattern, count: 10 }),
-      /requires one absolute sourceUrl/
+      { code: 'generation-source-url' }
     );
     const request = assertGenerationRequest({
       requestId: 0,
@@ -62,7 +68,7 @@ test('a fetched pattern must carry an absolute URL across the boundary', () => {
     for (const sourceUrl of ['assets/img/kemal-inecik.glb', '/assets/img/kemal-inecik.glb', '../kemal-inecik.glb', 'not a url', '']) {
       assert.throws(
         () => assertGenerationRequest({ requestId: 0, pattern, count: 10, sourceUrl }),
-        /requires one absolute sourceUrl/,
+        { code: 'generation-source-url' },
         sourceUrl
       );
     }
@@ -78,28 +84,28 @@ test('a computed pattern refuses a source URL it would ignore', () => {
         count: 10,
         sourceUrl: 'http://127.0.0.1:4173/anything'
       }),
-    /is computed and takes no sourceUrl/
+    { code: 'generation-computed-source-url' }
   );
 });
 
 test('a request is refused before a worker is spawned for it', () => {
-  assert.throws(() => assertGenerationRequest(null), /plain object/);
+  assert.throws(() => assertGenerationRequest(null), { code: 'generation-request-record' });
   assert.throws(
     () => assertGenerationRequest({ requestId: -1, pattern: 'atlas', count: 1 }),
-    /non-negative safe integer/
+    { code: 'generation-request-id' }
   );
   assert.throws(
     () => assertGenerationRequest({ requestId: 0, pattern: 'nope', count: 1 }),
-    /Synthetic pattern must be one of/
+    { code: 'synthetic-pattern' }
   );
   assert.throws(
     () => assertGenerationRequest({ requestId: 0, pattern: 'atlas', count: 0 }),
-    /must be one integer between 1 and 250000000/
+    { code: 'synthetic-count' }
   );
-  assert.throws(() => assertSyntheticPattern('spiral'), /Synthetic pattern/);
+  assert.throws(() => assertSyntheticPattern('spiral'), { code: 'synthetic-pattern' });
   assert.throws(
     () => assertSyntheticCount(1.5),
-    /must be one integer between 1 and 250000000/
+    { code: 'synthetic-count' }
   );
 });
 
@@ -114,11 +120,11 @@ test('the point-count control and both validators enforce one rule', async () =>
   assert.equal(assertSyntheticCount(MAX_SYNTHETIC_COUNT), MAX_SYNTHETIC_COUNT);
   assert.throws(
     () => assertSyntheticCount(MIN_SYNTHETIC_COUNT - 1),
-    /must be one integer between/
+    { code: 'synthetic-count' }
   );
   assert.throws(
     () => assertSyntheticCount(MAX_SYNTHETIC_COUNT + 1),
-    /must be one integer between/
+    { code: 'synthetic-count' }
   );
   assert.throws(
     () =>
@@ -127,7 +133,7 @@ test('the point-count control and both validators enforce one rule', async () =>
         pattern: 'atlas',
         count: MAX_SYNTHETIC_COUNT + 1
       }),
-    /must be one integer between/
+    { code: 'synthetic-count' }
   );
 
   const indexHtml = await readFile(
@@ -175,18 +181,18 @@ test('every generator entry point is held to the same rule', async () => {
     for (const invalid of [0, -1, 1.5, MAX_SYNTHETIC_COUNT + 1]) {
       assert.throws(
         () => SyntheticDataGenerator[name](invalid),
-        /must be one integer between 1 and 250000000/,
+        { code: 'synthetic-count' },
         `${name}(${invalid}) must be refused at the boundary`
       );
     }
   }
   await assert.rejects(
     SyntheticDataGenerator.fromGLBUrl(MAX_SYNTHETIC_COUNT + 1),
-    /must be one integer between 1 and 250000000/
+    { code: 'synthetic-count' }
   );
   assert.throws(
     () => SyntheticDataGenerator.fromGLB(0, new ArrayBuffer(8)),
-    /must be one integer between 1 and 250000000/
+    { code: 'synthetic-count' }
   );
 });
 
@@ -205,7 +211,7 @@ test('a response is checked against the exact lengths publication demands', () =
         validResponse(count, { positions: new Float32Array(count * 2) }),
         count
       ),
-    /3000 Float32 position components/
+    { code: 'generation-response-positions' }
   );
   assert.throws(
     () =>
@@ -213,16 +219,20 @@ test('a response is checked against the exact lengths publication demands', () =
         validResponse(count, { colors: new Uint8Array(count * 3) }),
         count
       ),
-    /4000 Uint8 color components/
+    { code: 'generation-response-colors' }
   );
   assert.throws(
     () =>
       assertGenerationResponse(validResponse(count, { dimensionLevel: 4 }), count),
-    /exactly 1, 2, or 3/
+    { code: 'generation-response-dimension' }
   );
   assert.throws(
     () => assertGenerationResponse(validResponse(count, { ok: false }), count),
-    /ok === true/
+    { code: 'generation-response-ok' }
+  );
+  assert.throws(
+    () => assertGenerationResponse(validResponse(count, { bounds: { min: [0, 0], max: [0, 0] } }), count),
+    { code: 'generation-response-bounds' }
   );
   assert.throws(
     () =>
@@ -230,11 +240,11 @@ test('a response is checked against the exact lengths publication demands', () =
         validResponse(count, { elapsedMs: Number.NaN }),
         count
       ),
-    /finite non-negative elapsedMs/
+    { code: 'generation-response-elapsed' }
   );
   assert.throws(
     () => assertGenerationResponse(null, count),
-    /plain object/
+    { code: 'generation-response-record' }
   );
 });
 
@@ -251,6 +261,22 @@ test('the two-dimensional pattern keeps its own dimension level and layout', () 
       validResponse(4, { dimensionLevel: 2 }),
       4
     ),
-    /8 Float32 position components/
+    { code: 'generation-response-positions' }
   );
+});
+
+test('generated cells are checked and bounded in their own thread: the page that shows them walks them for neither', async t => {
+  const { Worker } = globalThis;
+  t.after(() => {
+    if (Worker === undefined) delete globalThis.Worker;
+    else globalThis.Worker = Worker;
+  });
+  globalThis.Worker = function NodeWorker(url) { return createNodeDecodeWorker({ url: String(url) }); };
+  const { positions, dimensionLevel } = await generateSyntheticDataOffThread({ pattern: 'clusters', count: 500 });
+  const bounds = readPositionBounds(positions.slice(), dimensionLevel);
+  // A value a walk over the array would meet: whoever still walked it would refuse it, or count it.
+  positions[4] = Number.NaN;
+  assert.deepEqual(readPositionBounds(positions, dimensionLevel), bounds);
+  assert.equal(unplacedCountOf(positions, dimensionLevel), 0);
+  assert.equal(createInMemoryDimensionManager({ positions, dimension: dimensionLevel }).getDefaultDimension(), dimensionLevel);
 });

@@ -2,10 +2,12 @@
    Responsive adjustments (fill as needed).
 */
 
-/* Reduce sidebar footprint on smaller screens. */
+/* On smaller screens the sidebar takes the least width it can be drawn at
+   (`SIDEBAR_MIN_WIDTH_PX`, app/sidebar-metrics.js): its one-line texts are
+   measured for it. */
 @media (max-width: 900px) {
   :root {
-    --sidebar-width: 260px;
+    --sidebar-width: 280px;
   }
 
   #sidebar-resize-handle {
@@ -14,23 +16,12 @@
 }
 
 /* A touch tablet gets a wider sidebar than a mouse would at this width: its
-   controls are 44px (see the coarse-pointer rules below), and in 260px a
+   controls are 44px (see the coarse-pointer rules below), and in 280px a
    field select or a legend label was squeezed to two or three letters. */
 @media (max-width: 900px) and (min-width: 721px) and (pointer: coarse) {
   :root {
     --sidebar-width: 340px;
   }
-}
-
-/* How far up from the bottom of the viewport the notification cards reach
-   (app/notification-center.js publishes it on `.sidebar-scroll`, its one
-   reader, below). It does not inherit: the cards come and go while the page
-   works, and an inherited property would have every element under its
-   reader compute its style again each time. */
-@property --notification-stack-block-size {
-  syntax: "<length>";
-  inherits: false;
-  initial-value: 0px;
 }
 
 /* Mobile layout: pin sidebar to the viewport edges for maximum usable space. */
@@ -52,22 +43,18 @@
     bottom: 0;
     max-height: 100vh;
     border-radius: var(--radius-none);
-    /* The strip the close control sits in, so it covers no sidebar content.
-       It is part of the sheet and is painted as one: left transparent, it
-       showed a band of the live plot above the menu. */
-    padding-top: var(--sidebar-toggle-height);
+    /* The strip the close control sits in, so it covers no sidebar content,
+       with the line that stands for the notices beside it
+       (ui/components/phone-fill.js). It is part of the sheet and is painted
+       as one: left transparent, it showed a band of the live plot above the
+       menu. */
+    padding-top: max(var(--sidebar-toggle-height), var(--dialog-foot-room));
     background-color: var(--menu-paper);
   }
 
   #sidebar-toggle {
     top: 0;
     left: 0;
-  }
-
-  /* Notification cards lie over the bottom of the full-screen menu; its
-     scroll end grows by their height so the last controls scroll clear. */
-  .sidebar-scroll {
-    padding-bottom: calc(var(--space-2-5) + var(--notification-stack-block-size, 0px));
   }
 
   /* The plot comes first: the panel waits as a bar at the foot of the screen
@@ -127,6 +114,13 @@
     display: none;
   }
 
+  /* With neither the panel nor its toggle there, a view's name may begin at
+     the plot's own edge. */
+  :root[data-phone-sheet="peek"] #view-title-layer,
+  :root[data-sidebar="hidden"] #view-title-layer {
+    --view-title-safe-left: var(--space-2);
+  }
+
   .phone-sheet-handle {
     flex-shrink: 0;
     width: var(--space-6);
@@ -149,8 +143,10 @@
     color: var(--color-text-secondary);
   }
 
-  /* The notification cards and the selection bar stand above the bar. */
-  .notification-center,
+  /* The notification cards and the selection bar stand above the bar. Beside
+     an open dialog the cards stand where the dialog leaves room
+     (ui/components/beside-dialog.js), over the bar the dialog covers. */
+  .notification-center:not([data-beside-dialog]),
   .select-bar {
     margin-bottom: var(--phone-bar-space, 0px);
   }
@@ -180,10 +176,11 @@
      overlaps its neighbor. A one-line field cannot carry a pseudo-element,
      so its border box grows by the same 3px above and below in transparent
      border and its frame is drawn inset (components/_controls.css);
-   - option rows (a checkbox and its text, a switch) are drawn
-     --control-row-min (36px) tall and carry the same 3px extension, and
-     stacked rows keep 6px between them; a disclosure header is a full-width
-     36px row whose neighbors are rows of the same list;
+   - option rows (a checkbox and its text, a switch) are drawn as tall and
+     carry the same 3px extension, and stacked rows keep 6px between them;
+   - a row with the next one against it (a disclosure header, a row of a list,
+     of a menu, of a field's list, a line of a kept view) has no room for an
+     extension, so it is drawn --control-row-min (40px) tall;
    - the type scale moves up one step, so text stays readable at arm's length
      and keeps its flat shape (title one step above the base, secondary text
      one step below).
@@ -205,9 +202,14 @@
     --sidebar-toggle-width: var(--space-11);
     --sidebar-toggle-height: var(--space-11);
     --control-target-min: var(--space-9);
-    --control-row-min: var(--space-9);
+    --control-row-min: var(--space-10);
     --control-hit-extend: 3px;
+    /* Two rows leave room for the hit areas of both. */
+    --control-row-gap: calc(2 * var(--control-hit-extend));
     --control-icon-button-size: var(--space-9);
+    --control-icon-gap: var(--space-0-5);
+    --control-icon-hit: 0px;
+    --control-compact-hit: 0px;
     --control-check-size: var(--space-4);
 
     --type-title: var(--text-xl);
@@ -235,8 +237,7 @@
 
   /* Panel header controls take their size from the frame, which keeps the
      summary's slot for them the same size. */
-  .accordion-panel,
-  .accordion-panel.analysis-window-frame {
+  .accordion-panel {
     --panel-action-size: var(--space-9);
   }
 
@@ -287,6 +288,12 @@
     .field-selector-row > .searchable-dropdown {
       flex-basis: 100%;
     }
+
+    /* The field fills the row, with the actions under it: its list opens at
+       the field. */
+    .field-selector-row > .searchable-dropdown {
+      position: relative;
+    }
   }
 }
 
@@ -296,9 +303,9 @@
    a hover gives them. */
 @media (hover: none) {
   .disclosure-header-row > .accordion-copy-btn,
-  .analysis-window-frame > .accordion-panel-actions > .accordion-copy-btn,
-  .analysis-window-frame > .accordion-panel-actions > .accordion-maximize-btn,
-  .analysis-window-frame > .accordion-panel-actions > .accordion-close-btn {
+  .window-frame > .accordion-panel-actions > .accordion-copy-btn,
+  .window-frame > .accordion-panel-actions > .accordion-maximize-btn,
+  .window-frame > .accordion-panel-actions > .accordion-close-btn {
     opacity: var(--opacity-90);
   }
 

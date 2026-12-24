@@ -1,6 +1,8 @@
 /**
  * The ambient frame pacer (`rendering/ambient-frame-pacing.js`): its rules on
- * a fake clock, then the viewer's loop on a simulated browser.
+ * a fake clock, then the viewer's loop on a simulated browser, with the
+ * frames a hand asks for on a renderer slower than the display
+ * (`rendering/frame-rest.js`).
  *
  * The simulation is a browser's main thread and its GPU: one task or one
  * rendering update at a time, timers that queue a task when they fire,
@@ -22,6 +24,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { createAmbientFramePacer } from '../assets/js/rendering/ambient-frame-pacing.js';
+import { createFrameRest } from '../assets/js/rendering/frame-rest.js';
 import { deleteFence, FENCE_POLL_SPACING_DIVISOR, fenceHasPassed, placeFence } from '../assets/js/rendering/gl-utils.js';
 
 const VSYNC_MS = 1000 / 60;
@@ -403,7 +406,7 @@ test('the pacer refuses clocks, timers and wakes that are not functions', () => 
 /**
  * A browser on a virtual clock, running the viewer's frame decision
  * (`render()` in `rendering/viewer.js`) for a scene whose only cause is an
- * ambient animation. The GPU is read as the viewer reads it: a fence after
+ * ambient animation, or a hand (`gesture`). The GPU is read as the viewer reads it: a fence after
  * each drawn frame, through `placeFence`, `fenceHasPassed` and `deleteFence`
  * on a fake context whose sync passes once the GPU has run every frame
  * issued before it, so a fence replaced after its polls passes with every
@@ -425,6 +428,10 @@ test('the pacer refuses clocks, timers and wakes that are not functions', () => 
  *   a task queued at `at` that holds the main thread `ms`
  * @param {Array<number>} [options.invalidations] - Times a change asks for
  *   a frame (drawn at once, whatever the pacing)
+ * @param {{from: number, until: number}} [options.gesture] - When a hand
+ *   moves the view: every animation frame has input to draw
+ * @param {boolean} [options.rests] - Whether the loop rests after a frame
+ *   that held the page
  * @param {number} [options.pulseEndsAt] - When the animation ends
  * @param {{from: number, until: number}} [options.hidden] - When the browser
  *   runs no animation frames (a hidden page)
@@ -439,6 +446,8 @@ function simulate({
   untilMs,
   tasks = [],
   invalidations = [],
+  gesture = null,
+  rests = true,
   pulseEndsAt = Infinity,
   hidden = null,
 }) {
@@ -514,6 +523,9 @@ function simulate({
   let nextHandle = 1;
   let armedByLastFrame = null;
   let invalidated = false;
+  const rest = createFrameRest();
+  let lastStartedAt = -Infinity;
+  let drewLast = false;
   const arm = () => {
     if (armed !== null) return;
     armed = nextHandle++;
@@ -524,7 +536,11 @@ function simulate({
     armedByLastFrame = null;
     armed = null;
     pacer.frameStarted(timestamp, timed);
+    rest.frameStarted(timed && drewLast ? clock - lastStartedAt : null);
+    lastStartedAt = clock;
+    drewLast = false;
     const animating = clock < pulseEndsAt;
+    if (gesture !== null && clock >= gesture.from && clock < gesture.until) invalidated = true;
     const cause = invalidated ? 'invalidated' : animating ? 'ambient' : null;
     if (cause === 'ambient' && !pacer.isDue(clock)) {
       if (pacer.watchesNextFrame(clock)) {
@@ -533,6 +549,11 @@ function simulate({
       } else {
         pacer.wakeWhenDue(arm);
       }
+      return;
+    }
+    if (cause === 'invalidated' && rests && rest.isOwed()) {
+      arm();
+      armedByLastFrame = armed;
       return;
     }
     if (cause === null) {
@@ -547,6 +568,7 @@ function simulate({
     hold(frameMs, cause);
     gpuFreeAt = Math.max(gpuFreeAt, clock) + gpuMsAt(clock);
     gpu.push(gpuFreeAt);
+    drewLast = true;
     fences.push({ fence: placeFence(gl, { presented: true }), startedAt: frames.at(-1).start, waitingSince: frames.at(-1).start, polledAt: -Infinity });
   }
   function hold(ms, what) {
@@ -828,3 +850,38 @@ test('without the GPU rule a slow GPU keeps the page late most of the time (what
   }
   assert.ok(lateness(pageFrames, 1000, 10_000) > 0.6);
 });
+
+/** The frames a hand asked for once `from` has passed, and the longest wait from one to the next. */
+function follow(options, from) {
+  const until = Math.max(4000, 4 * from);
+  const { frames, pageFrames } = simulate({ gesture: { from: 0, until }, pulseEndsAt: 0, invalidations: [0], untilMs: until, ...options });
+  const drawn = frames.filter(frame => frame.start >= from);
+  return { drawn, pageFrames, still: Math.max(...drawn.slice(1).map((frame, index) => frame.start - drawn[index].start)) };
+}
+
+for (const renderFirst of [false, true]) {
+  const order = renderFirst ? 'animation frames before tasks' : 'tasks before animation frames';
+
+  test(`where a drawn frame holds the page, the animation frame after it is left to the page's input, ${order}`, () => {
+    for (const scene of [{ gpuMs: 45, pipeline: 1 }, { gpuMs: 67, pipeline: 1 }, { gpuMs: 180, pipeline: 1 }, { frameMs: 120 }, { frameMs: 2300 }]) {
+      const from = 6 * (scene.frameMs ?? scene.gpuMs);
+      const { drawn, pageFrames, still } = follow({ ...scene, renderFirst }, from);
+      const back = follow({ ...scene, renderFirst, rests: false }, from);
+      const between = frames => frames.drawn.slice(1).map((frame, index) => frames.pageFrames.filter(at => at > frames.drawn[index].start && at < frame.start).length);
+      assert.equal(Math.max(...between(back)), 0, 'drawn back to back without the rest');
+      assert.equal(Math.min(...between({ drawn, pageFrames })), 1, `${JSON.stringify(scene)}: one animation frame between two drawn`);
+      assert.ok(still <= back.still + VSYNC_MS + 1e-6, `it costs one display frame: ${still} ms, ${back.still} ms without`);
+    }
+  });
+
+  test(`a machine that keeps the view moving rests after no frame, nor after one stall, ${order}`, () => {
+    for (const scene of [
+      { gpuMs: 5 }, { gpuMs: 25, pipeline: 1 }, { frameMs: 30 },
+      { gpuMs: at => (at >= 1000 && at < 1017 ? 400 : 5), pipeline: 1 }, { gpuMs: 5, tasks: [{ at: 1000, ms: 300 }] },
+    ]) {
+      const { drawn } = follow({ ...scene, renderFirst }, 0);
+      const back = follow({ ...scene, renderFirst, rests: false }, 0);
+      assert.equal(drawn.length, back.drawn.length, JSON.stringify(scene));
+    }
+  });
+}

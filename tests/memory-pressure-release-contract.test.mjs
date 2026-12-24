@@ -126,12 +126,13 @@ test('a reader\'s gene indexes and the CSR row pointers they are built from coun
     _keptRuns: new Map(),
     _storeOrdered: new Map(),
     _restricted: new Map(),
-    _releaseRows() {},
+    _rows: { element: 'X', rows: Promise.resolve({}) },
   });
   assert.equal(reader.residentBytes(), 1000 + 500 + 808 + 88);
   // Trimmed: the row pointers first (one array to read again), then the
   // indexes least recently read first; the one read last stays above 0.
   assert.deepEqual(reader.trimResident(1500), ['row pointers']);
+  assert.equal(reader._rows, null, 'the row access reads by them: it goes with them');
   assert.equal(reader.residentBytes(), 1500);
   assert.deepEqual(reader.trimResident(600), ['a gene index']);
   assert.deepEqual([...reader._matrices.keys()], ['raw/X']);
@@ -234,9 +235,7 @@ test('a reader read outlived by its generation is a cancellation', () => {
   reader._closed = false;
   reader._generation = 2;
   reader._format = { file: 'H5AD' };
-  assert.throws(() => reader._assertGeneration(1, 'loading gene column 3 of X'), error => (
-    isCancellation(error) && /the request was superseded/.test(error.message)
-  ));
+  assert.throws(() => reader._assertGeneration(1, 'loading gene column 3 of X'), { name: 'AbortError', kind: 'released' });
 });
 
 test('the read cache release levels reach every holder registered on the page', () => {

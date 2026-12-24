@@ -87,8 +87,8 @@ const TWO_53 = 2 ** 53;
 const HIGH_BITS = 0x1fffff;
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'scrublet-scores': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'scrublet-scores': ${words}`), { code });
 }
 
 /** The doublets a sample of `cells` simulates: scanpy's `int(n_obs * sim_doublet_ratio)`. */
@@ -240,15 +240,15 @@ export const SCRUBLET_SCORES = defineProgram({
 
   shape(params, lengths) {
     const { d, groups, ratio, nNeighbors, expectedRate, seed, threshold } = params;
-    if (!Number.isSafeInteger(d) || d < 1) refuse(`d is ${String(d)}, not a whole number of 1 or more.`);
-    if (!Array.isArray(groups) || groups.length === 0) refuse('groups gives each sample its cells and components, one sample or more.');
-    if (!(ratio > 0 && ratio < Infinity)) refuse(`ratio is a number above 0, not ${String(ratio)}.`);
-    if (nNeighbors !== null && !(Number.isSafeInteger(nNeighbors) && nNeighbors >= 1)) refuse(`nNeighbors is null or a whole number of 1 or more, not ${String(nNeighbors)}.`);
-    if (!(expectedRate > 0 && expectedRate < 1)) refuse(`expectedRate is a number between 0 and 1, not ${String(expectedRate)}.`);
-    if (!Number.isSafeInteger(seed)) refuse(`seed is ${String(seed)}, not an integer.`);
-    if (threshold !== null && !Number.isFinite(threshold)) refuse(`threshold is null or a number, not ${String(threshold)}.`);
+    if (!Number.isSafeInteger(d) || d < 1) refuse('scrublet-scores-d', `d is ${String(d)}, not a whole number of 1 or more.`);
+    if (!Array.isArray(groups) || groups.length === 0) refuse('scrublet-scores-groups', 'groups gives each sample its cells and components, one sample or more.');
+    if (!(ratio > 0 && ratio < Infinity)) refuse('scrublet-scores-ratio', `ratio is a number above 0, not ${String(ratio)}.`);
+    if (nNeighbors !== null && !(Number.isSafeInteger(nNeighbors) && nNeighbors >= 1)) refuse('scrublet-scores-n-neighbors', `nNeighbors is null or a whole number of 1 or more, not ${String(nNeighbors)}.`);
+    if (!(expectedRate > 0 && expectedRate < 1)) refuse('scrublet-scores-expected-rate', `expectedRate is a number between 0 and 1, not ${String(expectedRate)}.`);
+    if (!Number.isSafeInteger(seed)) refuse('scrublet-scores-seed', `seed is ${String(seed)}, not an integer.`);
+    if (threshold !== null && !Number.isFinite(threshold)) refuse('scrublet-scores-threshold', `threshold is null or a number, not ${String(threshold)}.`);
     const n = lengths.totals;
-    if (lengths.scores !== n * d || lengths.groupOf !== n) refuse(`scores, totals and groupOf hold ${d}, 1 and 1 numbers a cell: ${formatCountOf(lengths.scores, 'value')}, ${lengths.totals} and ${lengths.groupOf}.`);
+    if (lengths.scores !== n * d || lengths.groupOf !== n) refuse('scrublet-scores-lengths', `scores, totals and groupOf hold ${d}, 1 and 1 numbers a cell: ${formatCountOf(lengths.scores, 'value')}, ${lengths.totals} and ${lengths.groupOf}.`);
     let scored = 0;
     let pairSum = 0;
     let pairMost = 0;
@@ -257,15 +257,15 @@ export const SCRUBLET_SCORES = defineProgram({
     let listMost = 0;
     for (const [g, group] of groups.entries()) {
       const { cells, components } = group ?? {};
-      if (!Number.isSafeInteger(cells) || cells < 0) refuse(`sample ${g}'s cells are a whole number, not ${String(cells)}.`);
-      if (!Number.isSafeInteger(components) || components < 1 || components > d) refuse(`sample ${g}'s components are a whole number from 1 to ${d}, not ${String(components)}.`);
+      if (!Number.isSafeInteger(cells) || cells < 0) refuse('scrublet-scores-sample-cells', `sample ${g}'s cells are a whole number, not ${String(cells)}.`);
+      if (!Number.isSafeInteger(components) || components < 1 || components > d) refuse('scrublet-scores-sample-components', `sample ${g}'s components are a whole number from 1 to ${d}, not ${String(components)}.`);
       if (cells === 0) continue;
       const simulated = simulatedOf(cells, ratio);
       // Pairs are keys of the cells² grid, integers a float64 holds exactly: a real limit, past 94 million cells a sample.
-      if (cells * cells > TWO_53) refuse(`sample ${g}'s ${formatCountOf(cells, 'cell')} make more pairs than a float64 counts exactly.`);
-      if (simulated < 1 || simulated > cells * cells) refuse(`sample ${g} simulates ${formatCountOf(simulated, 'doublet')} from ${formatCountOf(cells * cells, 'pair')} of its cells: from 1 to every pair.`);
+      if (cells * cells > TWO_53) refuse('scrublet-scores-sample-pairs', `sample ${g}'s ${formatCountOf(cells, 'cell')} make more pairs than a float64 counts exactly.`);
+      if (simulated < 1 || simulated > cells * cells) refuse('scrublet-scores-sample-simulated', `sample ${g} simulates ${formatCountOf(simulated, 'doublet')} from ${formatCountOf(cells * cells, 'pair')} of its cells: from 1 to every pair.`);
       const kAdj = adjustedOf(cells, ratio, nNeighbors);
-      if (kAdj < 1) refuse(`sample ${g}'s lists hold no point (k ${neighborsOf(cells, nNeighbors)}).`);
+      if (kAdj < 1) refuse('scrublet-scores-sample-no-point', `sample ${g}'s lists hold no point (k ${neighborsOf(cells, nNeighbors)}).`);
       scored += cells;
       pairSum += simulated;
       pairMost = Math.max(pairMost, simulated);
@@ -393,9 +393,11 @@ export const SCRUBLET_SCORES = defineProgram({
     },
 
     // A sample's points (`a`: the sample, its first cell, its cells, its first pair, its doublets, its components):
-    // its cells' rows, then each doublet's, `POINT_ROWS` points a unit; and whether each is finite.
+    // its cells' rows, then each doublet's, `POINT_ROWS` points a unit; and whether each is finite. A unit weighs the
+    // points it makes: past a smaller sample's points it makes none, so handed over its sample's are split evenly.
     points: {
       units: S => S.pointUnits,
+      weight: (S, a, u) => Math.max(0, Math.min(POINT_ROWS, a[2] + a[4] - u * POINT_ROWS)),
       scratch: [],
       sends: S => 4 * S.pointsMost + S.pointRowsMost,
       partial: 1,
@@ -444,9 +446,12 @@ export const SCRUBLET_SCORES = defineProgram({
 
     // A sample's lists and scores (`a`: the sample, its points, its cells, the others a list holds, its components,
     // its first cell, its first pair, its list): `QUERY_ROWS` query points a unit, every point searched a stretch a
-    // step, then each query's simulated neighbours counted and scored.
+    // step, then each query's simulated neighbours counted and scored. A unit weighs its queries, each searching every
+    // point of its sample: the units are the largest sample's, so past a smaller one's points they weigh nothing, and
+    // handed over (units assigned by weight, `engine/share.js`) the members share each sample's queries evenly.
     search: {
       units: S => S.searchUnits,
+      weight: (S, a, u) => Math.max(0, Math.min(QUERY_ROWS, a[1] - u * QUERY_ROWS)),
       scratch: ['count', 'head', 'rowsD', 'rowsI'],
       sends: S => 8 * S.pointRowsMost,
       writes: (S, a, u, P, into) => {
@@ -561,7 +566,7 @@ export const SCRUBLET_SCORES = defineProgram({
   *plan(S, params) {
     const [differ, outside] = yield ['census'];
     if (differ > 0 || outside > 0) {
-      refuse(`groupOf and groups differ on the cells of ${formatCountOf(differ, 'sample')}, and ${formatCountOf(outside, 'cell')} of groupOf hold a code past the ${formatCountOf(S.groups, 'sample')}.`);
+      refuse('scrublet-scores-groups-differ', `groupOf and groups differ on the cells of ${formatCountOf(differ, 'sample')}, and ${formatCountOf(outside, 'cell')} of groupOf hold a code past the ${formatCountOf(S.groups, 'sample')}.`);
     }
     let nonFinite = 0;
     for (const call of sampleCalls(params)) yield ['pairs', call.g, call.pairFirst, call.simulated, call.cells];

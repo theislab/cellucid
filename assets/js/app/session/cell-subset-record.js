@@ -45,6 +45,7 @@ import { requireCellOrder } from '../../data/anndata/subsample-plan.js';
 import { requireExactKeys, requirePlainRecord } from '../../utils/exact-record.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { base64OfBytes, bytesOfBase64 } from '../../utils/byte-text.js';
+import { ContractError } from '../../utils/errors.js';
 
 /**
  * The record of the open dataset's cells, or null when every cell is open
@@ -82,19 +83,33 @@ export function decodeCellSubsetRecord(value, context) {
   requireExactKeys(value, ['spec', 'kept', 'digest'], context);
   const spec = requireSubsampleSpec(value.spec);
   if (typeof value.kept !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(value.kept)) {
-    throw new TypeError(`${context} kept must be base64 text.`);
+    throw new ContractError('session-cells-kept', `${context} kept must be base64 text.`);
   }
   if (typeof value.digest !== 'string' || !/^[0-9a-f]{16}$/.test(value.digest)) {
-    throw new TypeError(`${context} digest must be 16 lowercase hex digits.`);
+    throw new ContractError('session-digest-format', `${context} digest must be 16 lowercase hex digits.`);
   }
   const identity = decodeCellSet(bytesOfBase64(value.kept), spec.nObs);
   if (identity.n !== spec.k) {
-    throw new TypeError(`${context} lists ${formatCountOf(identity.n, 'cell')}; its specification keeps ${spec.k}.`);
+    throw new ContractError('session-cells-kept-count', `${context} lists ${formatCountOf(identity.n, 'cell')}; its specification keeps ${spec.k}.`);
   }
   if (cellSetDigest(spec.nObs, identity.kept) !== value.digest) {
-    throw new TypeError(`${context} digest does not match its cells.`);
+    throw new ContractError('session-cells-digest', `${context} digest does not match its cells.`);
   }
   return { spec, kept: identity.kept, digest: value.digest };
+}
+
+/**
+ * The cells a session manifest (or a saved state's header) says it was saved
+ * on: how many the file has, and which were open.
+ *
+ * @param {{datasetFingerprint: {cellCount: number}, cells?: unknown}} header
+ * @returns {{nObs: number, kept: Uint32Array|null, digest: string|null}} `kept`: their original positions, ascending,
+ *   and `digest`, their cell-set digest; both null where every cell was open
+ */
+export function recordedCells(header) {
+  if (!Object.hasOwn(header, 'cells')) return { nObs: header.datasetFingerprint.cellCount, kept: null, digest: null };
+  const { spec, kept, digest } = decodeCellSubsetRecord(header.cells, 'Session manifest cells');
+  return { nObs: spec.nObs, kept, digest };
 }
 
 /** The open dataset's AnnData source's cell subset, or null. */
@@ -158,7 +173,7 @@ export function decodeGeneSampleRecord(value, cellCount, context) {
   requirePlainRecord(value, context);
   requireExactKeys(value, ['cells', 'order', 'digest'], context);
   if (!Number.isSafeInteger(value.cells) || value.cells < 1 || value.cells >= cellCount) {
-    throw new TypeError(`${context} cells must be a count of open cells from 1 to ${cellCount - 1}.`);
+    throw new ContractError('session-genes-cells', `${context} cells must be a count of open cells from 1 to ${cellCount - 1}.`);
   }
   let order = null;
   if (value.order !== null) {
@@ -167,7 +182,7 @@ export function decodeGeneSampleRecord(value, cellCount, context) {
     order = requireCellOrder(value.order);
   }
   if (typeof value.digest !== 'string' || !/^[0-9a-f]{16}$/.test(value.digest)) {
-    throw new TypeError(`${context} digest must be 16 lowercase hex digits.`);
+    throw new ContractError('session-digest-format', `${context} digest must be 16 lowercase hex digits.`);
   }
   return { cells: value.cells, order, digest: value.digest };
 }

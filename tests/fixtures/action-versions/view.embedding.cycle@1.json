@@ -1,10 +1,4 @@
 {
-  "examples": [
-    {
-      "dimension": 1,
-      "view": "View 1"
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

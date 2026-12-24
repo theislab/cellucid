@@ -45,6 +45,9 @@ import { bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { openHdf5 } from '../assets/js/formats/hdf5/index.js';
 import { FILTER, reviveHdf5Error, unfilter } from '../assets/js/formats/hdf5/filters.js';
+import { explainFormatError } from '../assets/js/data/anndata/open.js';
+import { toWire } from '../assets/js/utils/error-wire.js';
+import { ANSWER_NOT_MOVED, refusedForSize } from '../assets/js/utils/large-arrays.js';
 import { directoryStore, openZarr } from '../assets/js/formats/zarr/index.js';
 import { decodeWithCodecs, reviveZarrError } from '../assets/js/formats/zarr/codecs/pipeline.js';
 import { lz4DecodeBlocks } from '../assets/js/formats/zarr/codecs/lz4.js';
@@ -304,7 +307,7 @@ test('a chunk smaller than the threshold is decoded in this thread, a larger one
   configureDecodePool();
 });
 
-test('without a Worker constructor, or when a worker cannot start, every chunk is decoded in this thread', async () => {
+test('without a Worker constructor, or when a worker cannot start, every chunk is decoded in this thread; one the browser ended after it started is replaced', async () => {
   const data = floats(32 * 1024, 3);
   const frame = new Uint8Array(zstdCompressSync(data));
   inThreadOnly();
@@ -326,6 +329,37 @@ test('without a Worker constructor, or when a worker cannot start, every chunk i
   assert.equal(decodePoolStats().inThreadOnly, true);
   assert.ok(counts.made >= 1);
   assert.deepEqual(await decodeChunkBytes(zstdTask(frame, data.length)), data);
+
+  // A worker the browser ends (for memory) before it answered anything, as `startWorker` tells it
+  // (`workerEndedUnheard`): it had started, so its chunks are decoded here and the next go to a new worker.
+  const live = countingWorkers();
+  let ended = 0;
+  configureDecodePool({
+    createWorker: () => {
+      const worker = live.createWorker();
+      if (live.counts.made > 1) return worker;
+      const failures = [];
+      return {
+        ...worker,
+        addEventListener(type, listener) {
+          if (type === 'error') failures.push(listener);
+          return worker.addEventListener(type, listener);
+        },
+        postMessage() {
+          ended++;
+          const error = Object.assign(new Error('it stopped without a word'), { code: 'worker-ended' });
+          queueMicrotask(() => { for (const listener of failures) listener({ message: error.message, error, preventDefault() {} }); });
+        },
+      };
+    },
+    size: 1,
+    minBytes: 0,
+  });
+  assert.deepEqual(await decodeChunkBytes(zstdTask(frame, data.length)), data);
+  assert.ok(ended > 0, 'the first worker was sent the chunk');
+  assert.deepEqual(await decodeChunkBytes(zstdTask(frame, data.length)), data);
+  assert.equal(decodePoolStats().inThreadOnly, false, 'workers still run here');
+  assert.equal(live.counts.made, 2, 'the next chunk went to a new worker');
   configureDecodePool();
 });
 
@@ -405,6 +439,64 @@ test('a damaged chunk fails with the same error class and message on a worker as
   configureDecodePool();
 });
 
+test('a chunk its worker cannot hand over for its size is refused as the file\'s layout, naming the size; memory that was short is not', async () => {
+  // A decoded chunk larger than the engine moves between threads: the worker's answer is the engine's refusal of it.
+  configureDecodePool({
+    createWorker: () => {
+      const heard = [];
+      return {
+        addEventListener: (type, listener) => { if (type === 'message') heard.push(listener); },
+        postMessage: message => queueMicrotask(() => {
+          const error = { ...toWire(new RangeError('The ArrayBuffer/ArrayBufferView size exceeds the supported range.')), code: ANSWER_NOT_MOVED };
+          for (const listener of heard) listener({ data: { id: message.id, error } });
+        }),
+        terminate: () => {},
+      };
+    },
+    size: 1,
+    minBytes: 0,
+  });
+  const bytes = new Uint8Array(readFileSync(path.join(HERE, 'fixtures', 'hdf5', 'default-format.h5')));
+  const hdf5 = await openHdf5(createByteReader(bytesByteSource(bytes, { name: 'default-format.h5' })), { load: ['fletcher32'] });
+  const zarr = await openZarrFolder('v2/cases.zarr');
+  for (const [array, name, format] of [[hdf5.get('fletcher32/le_i4'), 'Hdf5UnsupportedError', '10x-h5'], [zarr.get('codecs/zlib'), 'ZarrUnsupportedError', 'zarr']]) {
+    const refused = await array.read().then(() => null, error => error);
+    assert.deepEqual([refused?.name, refused?.feature, refused?.cause?.code], [name, 'chunk-size', ANSWER_NOT_MOVED]);
+    assert.match(refused.message, / is stored in chunks of [\d,.]+ [kKMG]?B, more than this browser holds in one piece\.$/);
+    // Said to the person with what to do: it is the file's layout, not a passing fault.
+    assert.match(explainFormatError(refused, format).message, /uses something the browser cannot read: .* in one piece\. .*(save|write)/i);
+  }
+  hdf5.close?.();
+  configureDecodePool();
+  // The engine is asked again: only what it still refuses is refused for its size. (A length past every engine's
+  // limit: Node ends a thread whose allocation is tried and refused.)
+  const short = new RangeError('Array buffer allocation failed');
+  assert.deepEqual([refusedForSize(short, 1024), refusedForSize(short, 2 ** 53), refusedForSize(new Error('damaged'), 2 ** 53)], [false, true, false]);
+});
+
+test('a chunk whose bytes cannot be copied for its worker fails at once, and the pool goes on', async () => {
+  const data = floats(16 * 1024, 4);
+  const frame = new Uint8Array(zstdCompressSync(data));
+  // The engine without memory for the copy: of a large chunk alone, and of small ones sent together.
+  const refusing = bytes => {
+    const input = bytes.slice();
+    Object.defineProperty(input, 'slice', { value: () => { throw new RangeError('Array buffer allocation failed'); } });
+    return input;
+  };
+  const live = countingWorkers();
+  configureDecodePool({ createWorker: live.createWorker, size: 1, minBytes: 0 });
+  await assert.rejects(decodeChunkBytes({ ...zstdTask(frame, data.length), input: refusing(frame) }), { name: 'RangeError', message: 'Array buffer allocation failed' });
+  assert.equal(decodePoolStats().running, 0, 'no worker is counted busy with it');
+  assert.deepEqual(await decodeChunkBytes(zstdTask(frame, data.length)), data);
+  // Its copy kept to measure decoders on is the pool's own wish: without memory for it the read goes on.
+  configureDecodePool({ createWorker: live.createWorker, size: 1, minBytes: 0 });
+  const once = frame.slice();
+  let copies = 0;
+  Object.defineProperty(once, 'slice', { value: () => { if (++copies > 1) throw new RangeError('Array buffer allocation failed'); return frame.slice(); } });
+  assert.deepEqual(await decodeChunkBytes({ ...zstdTask(frame, data.length), family: 'zstd', input: once }), data);
+  configureDecodePool();
+});
+
 // ---------------------------------------------------------------------------
 // Cancellation and lifetime.
 
@@ -437,7 +529,7 @@ test('a cancelled decode stops waiting at once; a waiting one is never sent; the
   running.abort(new DOMException('Gone.', 'AbortError'));
   await settle();
   assert.ok(firstSettled, 'the cancelled read did not wait for the worker');
-  await assert.rejects(first, { name: 'AbortError', message: 'Gone.' });
+  await assert.rejects(first, error => error === running.signal.reason);
   let secondSettled = false;
   second.then(() => { secondSettled = true; }, () => { secondSettled = true; });
   await settle();
@@ -547,12 +639,24 @@ test('a chunk\'s rate is its decoder\'s own time on its worker: never the wait b
   for (const [i, result] of (await Promise.all(decoded)).entries()) assert.deepEqual(result, i < 4 ? large : small);
   // Each chunk's own time, as its worker measured it, in the order the pool noted them: the rate is theirs alone
   // (timed from the hand-off, the first two chunks would count the time their answers were held).
-  const timed = replies.flatMap(reply => (reply.results ?? [reply]).map(item => ({ bytes: item.output.length, ms: item.ms })));
+  const timed = replies.flatMap(reply => (reply.results ?? [reply]).map(item => ({ bytes: item.output.length, ms: item.ms, ready: item.ready })));
   assert.equal(timed.length, decoded.length);
   for (const { ms } of timed) assert.ok(ms > 0, `a chunk decoded in ${ms} ms of its worker`);
-  let expected = null;
-  for (const { bytes, ms } of timed) expected = expected === null ? bytes / ms : 0.875 * expected + 0.125 * (bytes / ms);
-  assert.equal(decodePoolStats().decodedBytesPerMs, expected);
+  // The worker's two first chunks began before its decoder had decoded one, so their time holds its start:
+  // they say no rate once a later chunk does.
+  assert.deepEqual(timed.map(({ ready }) => ready), timed.map((_, i) => i >= 2));
+  const last = { bytes: 0, ms: 0 };
+  for (const { bytes, ms } of timed.filter(({ ready }) => ready)) {
+    const kept = Math.exp(-bytes / 2 ** 21);
+    last.bytes = last.bytes * kept + bytes;
+    last.ms = last.ms * kept + ms;
+  }
+  assert.equal(decodePoolStats().decodedBytesPerMs, last.bytes / last.ms);
+  // A small chunk alone is decoded in this thread, in a time that holds the thread's other work: the workers' rate stands.
+  const sent = replies.length;
+  assert.deepEqual(await decodeChunkBytes(zstdTask(new Uint8Array(zstdCompressSync(small.subarray(0, 64))), 64)), small.slice(0, 64));
+  assert.equal(replies.length, sent, 'decoded in this thread');
+  assert.equal(decodePoolStats().decodedBytesPerMs, last.bytes / last.ms);
   configureDecodePool();
 });
 
@@ -753,7 +857,7 @@ test('LZ4 blocks decode exactly into any part of one output, beside blocks store
       assert.deepEqual(output.subarray(start), expected, `seed ${seed}, start ${start}`);
     }
     // A block that does not fill its bytes exactly is refused.
-    await assert.rejects(lz4DecodeBlocks(block, [{ at: 0, stored: block.length, start: 0, size: expected.length + 1 }], expected.length + 1), /LZ4 data is corrupt/);
+    await assert.rejects(lz4DecodeBlocks(block, [{ at: 0, stored: block.length, start: 0, size: expected.length + 1 }], expected.length + 1), { code: 'lz4-block-size' });
   }
 });
 

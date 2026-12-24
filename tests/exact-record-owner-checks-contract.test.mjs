@@ -67,5 +67,5 @@ test('the real state class passes the owner checks and fails the plain ones', ()
   assert.equal(isObjectRecord(state), true);
   assert.equal(requireObjectRecord(state, 'state'), state);
   assert.equal(isPlainRecord(state), false);
-  assert.throws(() => requirePlainRecord(state, 'state'), /state must be a plain object; got a DataState/);
+  assert.throws(() => requirePlainRecord(state, 'state'), { code: 'record-type' });
 });

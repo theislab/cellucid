@@ -11,7 +11,14 @@ import { parseRangeInput } from '../core/numeric-input-contract.js';
 import { formatMultiplier, formatWithUnit } from '../components/display-format.js';
 import { defineControlReadout } from '../../utils/control-readout.js';
 
-/** Slider position → viewer value and readout, for each speed slider. */
+/** The planar keyboard pan speed at the slider's right end, the viewer's multiplier. */
+const PLANAR_PAN_FASTEST = 0.0075;
+
+/**
+ * Slider position → viewer value and readout, for each speed slider. The two
+ * Keyboard speed readouts are on one scale, the share of their mode's fastest
+ * (1.00× at the right end), whatever multiplier each mode's viewer takes.
+ */
 const SLIDERS = Object.freeze({
   orbitKeySpeed: {
     minimum: 1,
@@ -28,8 +35,8 @@ const SLIDERS = Object.freeze({
     label: 'planar keyboard pan speed',
     read(raw) {
       const t = (raw - 1) / 99;
-      const value = 0.001 + t * (0.0075 - 0.001);
-      return { value, text: formatMultiplier(value, 4) };
+      const value = 0.001 + t * (PLANAR_PAN_FASTEST - 0.001);
+      return { value, text: formatMultiplier(value / PLANAR_PAN_FASTEST, 2) };
     }
   },
   lookSensitivity: {

@@ -8,6 +8,8 @@
  * @module utils/byte-text
  */
 
+import { ContractError } from './errors.js';
+
 /** Each byte's two lowercase hex digits. */
 const HEX = Array.from({ length: 256 }, (_unused, byte) => byte.toString(16).padStart(2, '0'));
 
@@ -27,7 +29,7 @@ export function hexOfByteArray(bytes) {
   for (let index = 0; index < bytes.length; index++) {
     const digits = HEX[bytes[index]];
     if (digits === undefined) {
-      throw new TypeError(`A byte must be an integer from 0 through 255, not ${bytes[index]}.`);
+      throw new ContractError('byte-value', `A byte must be an integer from 0 through 255, not ${bytes[index]}.`);
     }
     text += digits;
   }
@@ -53,7 +55,7 @@ export function randomHex(byteCount) {
 export function randomBytes(byteCount) {
   const source = globalThis.crypto;
   if (!source || typeof source.getRandomValues !== 'function') {
-    throw new TypeError('Random bytes need crypto.getRandomValues(), which this browser does not have.');
+    throw new ContractError('random-bytes-unavailable', 'Random bytes need crypto.getRandomValues(), which this browser does not have.');
   }
   return source.getRandomValues(new Uint8Array(byteCount));
 }
@@ -73,7 +75,7 @@ function binaryOf(bytes) {
  * @returns {string}
  */
 export function base64OfBytes(bytes) {
-  if (!(bytes instanceof Uint8Array)) throw new TypeError('Base64 input must be a Uint8Array.');
+  if (!(bytes instanceof Uint8Array)) throw new ContractError('base64-input', 'Base64 input must be a Uint8Array.');
   return btoa(binaryOf(bytes));
 }
 

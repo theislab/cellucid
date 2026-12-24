@@ -10,17 +10,22 @@ import {
   BROWSER_TEST_SAMPLE_PORT_VARIABLE,
   ISOLATION_HEADERS,
   answersIsolated,
+  deployedBuild,
   describePortInUse,
   resolveBrowserTestPorts,
+  servesSources,
 } from './browser-test-ports.mjs';
+import { workingTreePage } from './lib/working-tree-page.mjs';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // `npm run serve` (`--published-catalog`): the app as a developer runs it on
 // this machine, the page naming the published sample catalog as deployed.
 // Without it, the browser tests' page, naming the suite's own catalog. Either
-// way every answer is `Cache-Control: no-store`, so an edited module is the
-// one the next reload runs (a server without cache headers, such as
-// `python -m http.server`, lets the browser keep a module it guessed fresh).
+// way the page asked for under this machine's own names runs its sources
+// (`servedIndexPage`), and every answer is `Cache-Control: no-store`, so an
+// edited module is the one the next reload runs (a server without cache
+// headers, such as `python -m http.server`, lets the browser keep a module it
+// guessed fresh; and the page it serves, unmarked, runs the page bundle).
 //
 // How the application port answers is the run's, or one browser's
 // (`hostHeaders`): under the isolation headers a host may send, or without
@@ -71,6 +76,8 @@ const contentTypes = new Map([
   ['.bin', 'application/octet-stream'],
   ['.css', 'text/css; charset=utf-8'],
   ['.glb', 'model/gltf-binary'],
+  // A file of the library: compressed as published, never as a transfer's encoding.
+  ['.gz', 'application/gzip'],
   ['.h5ad', 'application/x-hdf5'],
   ['.htm', 'text/html; charset=utf-8'],
   ['.html', 'text/html; charset=utf-8'],
@@ -89,6 +96,7 @@ const contentTypes = new Map([
   ['.webmanifest', 'application/manifest+json; charset=utf-8'],
   ['.webp', 'image/webp'],
   ['.woff', 'font/woff'],
+  ['.ttf', 'font/ttf'],
   ['.woff2', 'font/woff2'],
   ['.xml', 'application/xml; charset=utf-8'],
   ['.zip', 'application/zip'],
@@ -150,19 +158,40 @@ function sendBytes(request, response, bytes, contentType, common) {
   response.end(request.method === 'HEAD' ? undefined : bytes);
 }
 
-// The page as deployed names the published sample catalog, and so does
-// `npm run serve`. For the browser tests it names the suite's own: a spec's page never depends on the published site by opening
-// the app (`tests/browser/helpers/outside-requests.mjs`), whatever its
-// address, and a spec about another catalog still names it (`?sampleCatalog=`).
+// Under this machine's own names (`servesSources`) the page is the working
+// tree's, marked to run its sources (`scripts/lib/working-tree-page.mjs`);
+// under any other (`deployed.localhost`) it is the page as deployed, which
+// runs the page bundle.
+//
+// The page as deployed names the published sample catalog and library, and so
+// does `npm run serve`. For the browser tests it names the suite's own: a
+// spec's page never depends on a published site by opening the app or a method
+// (`tests/browser/helpers/outside-requests.mjs`), whatever its address, and a
+// spec about another catalog still names it (`?sampleCatalog=`).
+//
+// A browser whose cookie deploys another build (`deployedBuild`) is served the
+// page as that later deploy of the same files: it names that build id.
+/** The sites the page names, each by its meta element, and the folder of the suite's own in its place. */
+const SUITE_SITES = Object.freeze([
+  ['cellucid-sample-catalog', 'tests/browser/fixtures/catalog/'],
+  ['cellucid-library', 'tests/fixtures/library/'],
+]);
+
 async function servedIndexPage(request) {
-  const html = await readFile(path.join(repositoryRoot, 'index.html'), 'utf8');
+  const built = await readFile(path.join(repositoryRoot, 'index.html'), 'utf8');
+  const build = deployedBuild(request.headers.cookie);
+  const buildId = /(<meta name="cellucid-web-build-id" content=")[^"]*(")/;
+  if (build !== null && !buildId.test(built)) throw new Error('index.html names no build id to deploy another in');
+  const file = build === null ? built : built.replace(buildId, (_, before, after) => before + build + after);
+  const origin = new URL(`http://${request.headers.host}`).origin;
+  const html = servesSources(new URL(origin).hostname) ? workingTreePage(file, origin) : file;
   if (publishedCatalog) return Buffer.from(html);
-  const catalog = `http://${request.headers.host}/tests/browser/fixtures/catalog/`;
-  const page = html.replace(
-    /(<meta name="cellucid-sample-catalog" content=")[^"]*(")/,
-    (_, before, after) => before + catalog + after
-  );
-  if (page === html) throw new Error('index.html names no sample catalog to serve the suite\'s own in');
+  let page = html;
+  for (const [name, folder] of SUITE_SITES) {
+    const named = page.replace(new RegExp(`(<meta name="${name}" content=")[^"]*(")`), (_, before, after) => `${before}${origin}/${folder}${after}`);
+    if (named === page) throw new Error(`index.html names no ${name} to serve the suite's own in`);
+    page = named;
+  }
   return Buffer.from(page);
 }
 
@@ -282,7 +311,7 @@ async function serve(request, response) {
     'Content-Type': contentType,
     ...(range === null ? {} : { 'Content-Range': `bytes ${start}-${end}/${metadata.size}` }),
   });
-  // An empty file (a shipped `.gitkeep`) has no byte to stream: a read
+  // An empty file has no byte to stream: a read
   // stream refuses `end: -1`, and the connection would drop unanswered.
   if (request.method === 'HEAD' || metadata.size === 0) {
     response.end();
@@ -368,7 +397,7 @@ function reportListenFailure(error, role, listenPort, variable) {
   // process ends with status 1 once nothing holds it. Not process.exit():
   // Node can deadlock there, joining a V8 background thread that waits for a
   // garbage collection only the exiting main thread could run (measured:
-  // 38_decisions_testing_and_hosted_runners.md).
+  // 38_decisions_testing_and_hosted_runners/01_contract_suite.md).
   bindFailed = true;
   process.exitCode = 1;
   for (const activeServer of [server, sampleServer]) {

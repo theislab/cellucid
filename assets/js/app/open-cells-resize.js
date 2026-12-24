@@ -59,7 +59,10 @@
  * step by step, to them, in the background; each step is a sample of the
  * cells asked for, so every view, filter and analysis meanwhile is one. A
  * step waits for the work under way on the cells open now (step 0); Apply,
- * another dataset or a session's cells stop the growth.
+ * another dataset or a session's cells stop the growth. From its start until
+ * the last step it is said in one place (`data/opening-rest.js`), where what
+ * needs every cell waits for its end; one that failed is said there too, with
+ * why, until the cells are read again.
  *
  * Every reading names its own cells (a cell subset request,
  * `cell-subset-policy.js`): a step, an Apply and the earlier cells read back
@@ -72,10 +75,16 @@ import { requestOfOpenCells } from '../data/cell-subset-policy.js';
 import { cellPriorityOf, requireCellPriority } from '../data/cell-priority.js';
 import { EmbeddingLoadError } from '../data/data-mapping-candidates.js';
 import { beginCellsChangeOnceSettled } from '../data/open-cells-work.js';
+import { setOpeningGrowth } from '../data/opening-rest.js';
 import { formatCount, formatCountOf } from '../utils/format-units.js';
-import { cancel, isCancellation, throwIfAborted } from '../utils/abort.js';
+import { cancel, isCancellation, onAbort, throwIfAborted } from '../utils/abort.js';
 import { failureDetails, joinFailure, sayFailure } from '../utils/errors.js';
 import { isChangedOnHost } from '../data/data-source.js';
+import { untilGraphicsBack } from '../rendering/graphics-return.js';
+import { genesRead } from './state/managers/field/genes-read.js';
+import { resetRangesWords } from './state/managers/carried-choices.js';
+import { beginViewsChange } from './state/managers/views-change.js';
+import { fieldIdentity, isDatasetField, isModalityFeature } from './utils/field-identity.js';
 
 /**
  * Where each open cell of `after` was open in `before` (the same cells in
@@ -86,13 +95,13 @@ import { isChangedOnHost } from '../data/data-source.js';
  */
 export function reorderOf(before, after) {
   const n = after.n;
-  if (before.n !== n || before.digest !== after.digest) throw new Error('The cells read again are not the cells shown.');
+  if (before.n !== n || before.digest !== after.digest) throw Object.assign(new Error('The cells read again are not the cells shown.'), { code: 'resize-other-cells' });
   const originals = new Uint32Array(n);
   for (let j = 0; j < n; j++) originals[j] = after.originalAt(j);
   const earlier = before.openPositionsOf(originals);
   const order = new Uint32Array(n);
   for (let j = 0; j < n; j++) {
-    if (earlier[j] < 0) throw new Error('The cells read again are not the cells shown.');
+    if (earlier[j] < 0) throw Object.assign(new Error('The cells read again are not the cells shown.'), { code: 'resize-other-cells' });
     order[j] = earlier[j];
   }
   return order;
@@ -107,14 +116,14 @@ function requireAddedRows(read, added, dimensionOf) {
   for (const [layoutKey, { positions }] of read.positions) {
     const want = added * dimensionOf(layoutKey);
     if (!(positions instanceof Float32Array) || positions.length !== want) {
-      throw new RangeError(`The cells added to embedding "${layoutKey}" hold ${formatCountOf(positions?.length ?? 0, 'value')}, not ${formatCount(want)}.`);
+      throw Object.assign(new RangeError(`The cells added to embedding "${layoutKey}" hold ${formatCountOf(positions?.length ?? 0, 'value')}, not ${formatCount(want)}.`), { code: 'resize-embedding-length' });
     }
   }
   for (const [label, rows] of [['field', read.obs], ['gene', read.genes]]) {
     for (const [key, row] of rows) {
       const array = row.codes ?? row.values;
       if (!ArrayBuffer.isView(array) || array.length !== added) {
-        throw new RangeError(`The cells added to ${label} "${key}" hold ${formatCountOf(array?.length ?? 0, 'value')}, not ${formatCount(added)}.`);
+        throw Object.assign(new RangeError(`The cells added to ${label} "${key}" hold ${formatCountOf(array?.length ?? 0, 'value')}, not ${formatCount(added)}.`), { code: 'resize-values-length' });
       }
     }
   }
@@ -185,7 +194,7 @@ export function createOpenCellsResize({ state, viewer, runtime, notify = () => {
     const obsFields = state.obsData?.fields ?? [];
     obsFields.forEach((field, index) => {
       if (field?._isUserDefined === true || field?.loaded !== true) return;
-      const key = field._originalKey || field.key || String(index);
+      const key = fieldIdentity(field);
       // Codes are read under the categories the file names (its dictionary,
       // or the ones a text column's first load found), never the names
       // shown (a category may have been renamed).
@@ -202,10 +211,16 @@ export function createOpenCellsResize({ state, viewer, runtime, notify = () => {
           : { values: result.values });
       }));
     });
-    const varFields = state.varData?.fields ?? [];
-    varFields.forEach((field, index) => {
-      if (field?._isUserDefined === true || field?.loaded !== true || state.varFieldLoader === null) return;
-      const key = field._originalKey || field.key || String(index);
+    genesRead(state.varData).forEach(({ field, index }) => {
+      if (field?.loaded !== true) return;
+      const key = fieldIdentity(field);
+      if (isModalityFeature(field)) {
+        reads.push(state.readingOfFeature(field)
+          .then(({ loader, descriptor }) => loader.readRows(descriptor, rows, { signal }))
+          .then(values => genes.set(key, { values })));
+        return;
+      }
+      if (!isDatasetField(field) || state.varFieldLoader === null) return;
       const descriptor = state._varFieldDescriptors?.[index] ?? field;
       reads.push(state.varFieldLoader.readRows(descriptor, rows, { signal }).then(values => genes.set(key, { values })));
     });
@@ -224,38 +239,46 @@ export function createOpenCellsResize({ state, viewer, runtime, notify = () => {
    */
   async function resizeOnce({ annData, cellSubset, signal = null, quiet = false, step = undefined, growing = false, capacity = null }) {
     const stage = runtime.stage();
-    if (stage === null || stage.runtimeKind !== 'dataset') throw new Error('No dataset is shown to read again.');
+    if (stage === null || stage.runtimeKind !== 'dataset') throw Object.assign(new Error('No dataset is shown to read again.'), { code: 'resize-no-dataset' });
     // Step 0: the work under way on the open cells ends on them (a session
     // being saved, an export: `useOpenCells`); from here until the commit,
     // work about to start waits for it.
     const end = await beginCellsChangeOnceSettled(signal);
-    let change;
+    // From the commit until its coloring, its edges and the kept views are back, a view is not whole.
+    let endViewsChange = () => {};
+    const committing = () => { endViewsChange = beginViewsChange(); };
     try {
-      change = await readAndCommit({ stage, annData, cellSubset, signal, quiet, step, growing, capacity });
+      let change;
+      try {
+        change = await readAndCommit({ stage, annData, cellSubset, signal, quiet, step, growing, capacity, committing });
+      } finally {
+        end();
+      }
+      if (change.inPlace !== true) return change;
+      return await finish(change, signal, endViewsChange);
     } finally {
-      end();
+      endViewsChange();
     }
-    if (change.inPlace !== true) return change;
-    return finish(change, signal);
   }
 
-  /** Steps 1 and 2 (module doc). @private */
-  async function readAndCommit({ stage, annData, cellSubset, signal, quiet, step, growing, capacity }) {
+  /** Steps 1 and 2 (module doc); `committing` is called as step 2 begins. @private */
+  async function readAndCommit({ stage, annData, cellSubset, signal, quiet, step, growing, capacity, committing }) {
     // The earlier cells, read back when this reading does not land: their
     // own request, never the caller's.
     const previous = requestOfOpenCells(annData.getCellSubset());
     const restore = () => annData.reopenCells({ cellSubset: previous, quiet: true }).catch(restoreFailure => {
-      console.error('[OpenCellsResize] The cells open before could not be read again:', restoreFailure);
+      // Stopped (the page left, the dataset closed), it has nothing to put back.
+      if (!isCancellation(restoreFailure)) console.error('[OpenCellsResize] The cells open before could not be read again:', restoreFailure);
     });
     const before = annData.getCellIdentity();
     const { metadata, resized, reordered } = await annData.reopenCells({ cellSubset, signal, quiet, ...(step === undefined ? {} : { step }) });
-    if (reordered === true) return reorder({ stage, annData, metadata, before, signal, restore });
+    if (reordered === true) return reorder({ stage, annData, metadata, before, signal, restore, committing });
     if (resized === null) {
       // Other cells: shown as a new reading by the caller; a progressive
       // opening's step must grow what is shown.
       if (!growing) return { inPlace: false };
       await restore();
-      throw new Error('A progressive opening step read other cells than the ones shown and more.');
+      throw Object.assign(new Error('A progressive opening step read other cells than the ones shown and more.'), { code: 'resize-step-other-cells' });
     }
     const { from, to } = resized;
     const started = performance.now();
@@ -266,10 +289,14 @@ export function createOpenCellsResize({ state, viewer, runtime, notify = () => {
     let candidates;
     let identity;
     let priority;
+    // The live map's positions, made before the commit: the order its cells
+    // are drawn in is made of them.
+    const made = new Map();
     try {
       if (from !== state.pointCount) {
-        throw new Error(`The dataset shows ${formatCountOf(state.pointCount, 'cell')}, not the ${formatCount(from)} its reader grew from.`);
+        throw Object.assign(new Error(`The dataset shows ${formatCountOf(state.pointCount, 'cell')}, not the ${formatCount(from)} its reader grew from.`), { code: 'resize-state-count' });
       }
+      priority = requireCellPriority(cellPriorityOf(annData.getCellSubset()), to);
       [read, generation, candidates] = await Promise.all([
         to > from
           ? readAddedRows(from, to, signal)
@@ -277,24 +304,27 @@ export function createOpenCellsResize({ state, viewer, runtime, notify = () => {
         runtime.loadGeneration({ expectedIdentityId: stage.generation.identity.id, signal }),
         runtime.loadMappingCandidates(signal),
       ]);
+      await untilGraphicsBack(signal);
       throwIfAborted(signal);
       // Everything the commit needs, checked before it changes anything.
       identity = annData.getCellIdentity();
-      if (identity?.n !== to) throw new Error(`The reader opened ${formatCountOf(identity?.n ?? 0, 'cell')}, not the ${formatCount(to)} it grew to.`);
-      priority = requireCellPriority(cellPriorityOf(annData.getCellSubset()), to);
+      if (identity?.n !== to) throw Object.assign(new Error(`The reader opened ${formatCountOf(identity?.n ?? 0, 'cell')}, not the ${formatCount(to)} it grew to.`), { code: 'resize-reader-count' });
       if (read.unusable.has(liveLayout)) {
         const why = `the embedding shown, "${liveLayout}", ${read.unusable.get(liveLayout)} among the cells added`;
         // An opening of these cells refuses that embedding and shows
         // another: Apply shows them as a new reading.
         if (!growing) return { inPlace: false };
-        throw new Error(why);
+        throw Object.assign(new Error(why), { code: 'resize-views-refused' });
       }
       // With no layout shown, the cells have no positions to resize.
       const held = liveLayout === null || (to > from
         ? read.positions.has(liveLayout)
         : dimensionManager.residentLayouts().some(layout => layout.layoutKey === liveLayout));
-      if (!held) throw new Error(`The live view's embedding "${liveLayout}" is not loaded.`);
+      if (!held) throw Object.assign(new Error(`The live view's embedding "${liveLayout}" is not loaded.`), { code: 'resize-layout-not-loaded' });
       requireAddedRows(read, to - from, layoutKey => dimensionManager.getLayout(layoutKey).dimension);
+      if (liveLayout !== null) {
+        await putInDrawOrder(liveLayout, dimensionManager.resizedPositions(liveLayout, to, read.positions.get(liveLayout) ?? null), priority, signal, made);
+      }
     } catch (error) {
       // The dataset on screen stays: its reader opens its cells again (what
       // they share is carried, nothing is fetched).
@@ -304,7 +334,8 @@ export function createOpenCellsResize({ state, viewer, runtime, notify = () => {
     const readMs = performance.now() - started;
 
     // Step 2, the commit: one synchronous step.
-    const committing = performance.now();
+    const committedAt = performance.now();
+    committing();
     const keptViews = viewer.hasSnapshots() && runtime.keptViews !== null ? runtime.keptViews.capture() : null;
     if (viewer.hasSnapshots()) runtime.retireKeptViews();
     // A selection under way names cells of the earlier count: growing keeps
@@ -316,7 +347,7 @@ export function createOpenCellsResize({ state, viewer, runtime, notify = () => {
     // (the person's choices stay; the graph is read again in step 3).
     runtime.connectivity.retireGraphKeepingChoices();
     viewer.resetVectorFieldOverlay?.();
-    const layouts = dimensionManager.resizeCells(to, read.positions);
+    const layouts = dimensionManager.resizeCells(to, read.positions, made);
     const positions = liveLayout === null ? null : layouts.get(liveLayout);
     const outcome = state.resizeOpenCells({
       n: to,
@@ -332,6 +363,7 @@ export function createOpenCellsResize({ state, viewer, runtime, notify = () => {
     const varFieldLoader = state.varFieldLoader === null ? null : state.varFieldLoader.resized(to);
     state.setFieldLoader(fieldLoader);
     state.setVarFieldLoader(varFieldLoader);
+    state.resizeFeatureLists(to);
     runtime.adoptStage(Object.freeze({
       ...stage,
       generation,
@@ -348,7 +380,7 @@ export function createOpenCellsResize({ state, viewer, runtime, notify = () => {
     state.adoptMappingCandidates(candidates);
     runtime.completeMappingCandidates();
     runtime.adoptMetadata(metadata);
-    const commitMs = performance.now() - committing;
+    const commitMs = performance.now() - committedAt;
     // Not a measure of what showing a cell costs on an opening
     // (`data/opening-cost.js`): the GPU keeps the cells kept and takes only
     // those added, while their colors and filters are made again for every
@@ -358,12 +390,24 @@ export function createOpenCellsResize({ state, viewer, runtime, notify = () => {
   }
 
   /**
+   * Wait for the order the live map's cells are drawn in once they are the
+   * ones at `positions`, and keep those for the commit (`made`): the commit
+   * shows the cells in it at once. @private
+   */
+  async function putInDrawOrder(layoutKey, positions, priority, signal, made) {
+    await viewer.prepareDrawOrder(positions, state.getDimensionManager().getLayout(layoutKey).dimension, priority);
+    await untilGraphicsBack(signal);
+    throwIfAborted(signal);
+    made.set(layoutKey, positions);
+  }
+
+  /**
    * The same cells in another order (a subsample grown from few chunks put
    * in priority order, `progressive-open.js`): nothing is read; every
    * per-cell array moves with its cell (`DimensionManager.reorderCells`,
    * `DataState.reorderOpenCells`), checked whole first. @private
    */
-  async function reorder({ stage, annData, metadata, before, signal, restore }) {
+  async function reorder({ stage, annData, metadata, before, signal, restore, committing }) {
     const started = performance.now();
     const dimensionManager = state.getDimensionManager();
     const liveLayout = state.getViewLayoutKey('live');
@@ -373,25 +417,30 @@ export function createOpenCellsResize({ state, viewer, runtime, notify = () => {
     let order;
     let generation;
     let candidates;
+    // As in a resize.
+    const made = new Map();
     try {
       [generation, candidates] = await Promise.all([
         runtime.loadGeneration({ expectedIdentityId: stage.generation.identity.id, signal }),
         runtime.loadMappingCandidates(signal),
       ]);
+      await untilGraphicsBack(signal);
       throwIfAborted(signal);
       identity = annData.getCellIdentity();
-      if (identity?.n !== n || before?.n !== n) throw new Error(`The reader reopened ${formatCountOf(identity?.n ?? 0, 'cell')}, and ${formatCount(n)} are shown.`);
+      if (identity?.n !== n || before?.n !== n) throw Object.assign(new Error(`The reader reopened ${formatCountOf(identity?.n ?? 0, 'cell')}, and ${formatCount(n)} are shown.`), { code: 'resize-reopened-count' });
       priority = requireCellPriority(cellPriorityOf(annData.getCellSubset()), n);
       order = reorderOf(before, identity);
       if (liveLayout !== null && !dimensionManager.residentLayouts().some(layout => layout.layoutKey === liveLayout)) {
-        throw new Error(`The live view's embedding "${liveLayout}" is not loaded.`);
+        throw Object.assign(new Error(`The live view's embedding "${liveLayout}" is not loaded.`), { code: 'resize-layout-not-loaded' });
       }
+      if (liveLayout !== null) await putInDrawOrder(liveLayout, dimensionManager.reorderedPositions(liveLayout, order), priority, signal, made);
     } catch (error) {
       await restore();
       throw error;
     }
     const readMs = performance.now() - started;
-    const committing = performance.now();
+    const committedAt = performance.now();
+    committing();
     const keptViews = viewer.hasSnapshots() && runtime.keptViews !== null ? runtime.keptViews.capture() : null;
     if (viewer.hasSnapshots()) runtime.retireKeptViews();
     // A selection under way names cells at their earlier positions.
@@ -400,7 +449,7 @@ export function createOpenCellsResize({ state, viewer, runtime, notify = () => {
     // As in a resize: the graph goes with the cells' earlier order.
     runtime.connectivity.retireGraphKeepingChoices();
     viewer.resetVectorFieldOverlay?.();
-    const reordered = dimensionManager.reorderCells(order);
+    const reordered = dimensionManager.reorderCells(order, made);
     const positions = liveLayout === null ? null : reordered.get(liveLayout);
     const outcome = state.reorderOpenCells({ identity, priority, positions, order });
     runtime.adoptStage(Object.freeze({ ...stage, generation, positions, cellIdentity: identity, cellPriority: state.cellPriority }));
@@ -409,13 +458,13 @@ export function createOpenCellsResize({ state, viewer, runtime, notify = () => {
     state.adoptMappingCandidates(candidates);
     runtime.completeMappingCandidates();
     runtime.adoptMetadata(metadata);
-    const commitMs = performance.now() - committing;
+    const commitMs = performance.now() - committedAt;
     console.log(`[OpenCellsResize] ${formatCountOf(n, 'cell')} put in priority order in place: ${commitMs.toFixed(0)} ms`);
     return { inPlace: true, from: n, to: n, readMs, commitMs, outcome, graph, keptViews, unusable: new Map() };
   }
 
-  /** Step 3 (module doc). @private */
-  async function finish({ from, to, readMs, commitMs, outcome, graph, keptViews, unusable }, signal) {
+  /** Step 3 (module doc); `endViewsChange` is called once the views show all they showed. @private */
+  async function finish({ from, to, readMs, commitMs, outcome, graph, keptViews, unusable }, signal, endViewsChange) {
     const followUps = [];
     if (graph.url !== null) {
       followUps.push(runtime.connectivity.loadSummary(graph.url, signal).then(
@@ -428,13 +477,13 @@ export function createOpenCellsResize({ state, viewer, runtime, notify = () => {
     // (`velocity-overlay-controls.js`); its load is work on the open cells
     // a next change waits for.
     state.emit('vectorFields:cells-changed');
-    followUps.push(runtime.afterResize().catch(error => console.error('[OpenCellsResize] Refreshing after the resize failed:', error)));
+    const refreshed = runtime.afterResize().catch(error => console.error('[OpenCellsResize] Refreshing after the resize failed:', error));
     if (keptViews !== null) {
       followUps.push(runtime.keptViews.restore(keptViews).then(lost => {
-        for (const reason of lost) notify(`Not kept after the cells changed — ${reason}`);
+        for (const reason of lost ?? []) notify(`Not kept after the cells changed — ${reason}`);
       }));
     }
-    await Promise.all(followUps).finally(() => runtime.refreshView());
+    await Promise.all([Promise.all(followUps).finally(endViewsChange), refreshed]).finally(() => runtime.refreshView());
     for (const [layoutKey, reason] of unusable) {
       notify(`The embedding "${layoutKey}" ${reason} among the cells added: it cannot be shown on the cells open now.`);
     }
@@ -462,7 +511,13 @@ export function createOpenCellsResize({ state, viewer, runtime, notify = () => {
   function stopGrowth() {
     if (growth === null) return;
     cancel(growth.controller, 'superseded', 'The open cells were changed.');
+    growthEnded();
+  }
+
+  /** The growth is over: `stopped`, why it ended before the cells asked for were open. @private */
+  function growthEnded(stopped = null) {
     growth = null;
+    setOpeningGrowth(stopped);
     onProgress(null);
   }
 
@@ -482,6 +537,7 @@ export function createOpenCellsResize({ state, viewer, runtime, notify = () => {
     const controller = new AbortController();
     const stop = AbortSignal.any([signal, controller.signal]);
     growth = { controller };
+    setOpeningGrowth({ to: plan.target, stopped: null });
     // A step's request: the cells of the first k of priority order, or,
     // grown from few chunks, the cells of the chunks that hold the first k
     // of chunk order (then put in priority order: `plan.final`).
@@ -521,21 +577,21 @@ export function createOpenCellsResize({ state, viewer, runtime, notify = () => {
     })();
     return run.then(
       () => {
-        if (growth?.controller === controller) {
-          growth = null;
-          onProgress(null);
-        }
+        if (growth?.controller === controller) growthEnded();
       },
       error => {
+        const failed = !isCancellation(error) && !stop.aborted;
+        const why = failed ? sayFailure(error).replace(/\.$/, '') : null;
         if (growth?.controller === controller) {
-          growth = null;
-          onProgress(null);
+          growthEnded(failed ? { to: plan.target, stopped: `${why}.` } : null);
+          // Said until the cells are read again, or another dataset is open.
+          if (failed) onAbort(signal, () => { if (growth === null) setOpeningGrowth(null); });
         }
-        if (!isCancellation(error) && !stop.aborted) {
+        if (failed) {
           console.error('[OpenCellsResize] Progressive opening stopped:', error);
           // The view is left incomplete: a warning, with the way to go on.
           // A store changed on its host gives the same answer however often it is asked.
-          notify(`Reading the rest of the cells stopped: ${sayFailure(error).replace(/\.$/, '')}. ${formatCountOf(state.pointCount, 'cell')} are open.`, {
+          notify(`Reading the rest of the cells stopped: ${why}. ${formatCountOf(state.pointCount, 'cell')} are open.`, {
             level: 'warning',
             ...failureDetails(error),
             ...(isChangedOnHost(error) ? {} : { action: { label: 'Read the rest', run: () => void grow(annData, signal) } }),
@@ -553,9 +609,12 @@ export function createOpenCellsResize({ state, viewer, runtime, notify = () => {
      *
      * @param {{annData: object, cellSubset: Object, signal?: AbortSignal|null}} options
      */
-    resize({ annData, cellSubset, signal = null }) {
+    async resize({ annData, cellSubset, signal = null }) {
       stopGrowth();
-      return serialized(() => resizeOnce({ annData, cellSubset, signal }));
+      const resized = await serialized(() => resizeOnce({ annData, cellSubset, signal }));
+      // The cells open are those asked for now, whatever stopped an earlier growth.
+      if (resized.inPlace === true && growth === null) setOpeningGrowth(null);
+      return resized;
     },
     grow,
     /** Whether a progressive opening is growing. */
@@ -568,18 +627,13 @@ export function createOpenCellsResize({ state, viewer, runtime, notify = () => {
 /**
  * What a resize could not keep as it was, in sentences, or ''.
  *
- * @param {{extended: string[], droppedGroups: string[], resetRanges: string[], resetFilters?: string[]}} outcome
+ * @param {{extended: string[], resetRanges: string[], resetFilters?: string[]}} outcome
  * @returns {string}
  */
-export function describeOutcome({ droppedGroups, resetRanges, resetFilters = [], extended }) {
+export function describeOutcome({ resetRanges, resetFilters = [], extended }) {
   const parts = [];
-  if (droppedGroups.length > 0) {
-    parts.push(droppedGroups.length === 1
-      ? `The highlight group "${droppedGroups[0]}" has no cell open now and was removed.`
-      : `${formatCountOf(droppedGroups.length, 'highlight group')} have no cell open now and were removed: ${droppedGroups.map(label => `"${label}"`).join(', ')}.`);
-  }
   if (resetRanges.length > 0) {
-    parts.push(`No cell open now lies in ${resetRanges.join(', ')}: ${resetRanges.length === 1 ? 'it was' : 'they were'} reset.`);
+    parts.push(resetRangesWords(resetRanges));
   }
   if (resetFilters.length > 0) {
     parts.push(`The filter of ${resetFilters.map(key => `"${key}"`).join(', ')} could not be kept on the cells added and shows every category again.`);

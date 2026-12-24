@@ -20,17 +20,20 @@
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 
 import { pythonDocsRoot } from './shared-files.mjs';
 import { toolNameOf } from '../assets/js/app/actions/catalog.js';
-import { optionValuesWords } from '../assets/js/app/analysis/options/option-schema.js';
-import { METHODS, METHOD_FAMILIES, methodOf, referenceWords, requiresSentence } from '../assets/js/app/compute/methods/index.js';
+import { categoriesOfValue, optionValuesWords } from '../assets/js/app/analysis/options/option-schema.js';
+import { cellsTaken } from '../assets/js/app/analysis/shared/cells-taken.js';
+import '../assets/js/app/compute/kernels/index.js';
+import { METHODS, METHOD_FAMILIES, SHARED_OPTIONS_HEADING, methodOf, referenceWords, requiresSentence } from '../assets/js/app/compute/methods/index.js';
 import {
-  ADVANCED_GROUP, INPUT_KINDS, follower, instanceRole, isSharedOption, keysAt, parameterGrid, referenceLanguage, referenceName, referenceOf, supersetOf,
+  ADVANCED_GROUP, INPUT_KINDS, SHOW_OPTION, findsControl, follower, instanceRole, isSharedOption, keysAt, parameterGrid, referenceLanguage, referenceName, referenceOf, supersetOf,
 } from '../assets/js/app/compute/methods/define-method.js';
 import { LANDINGS, OUTSIDE_RULES, STRUCTURES, STRUCTURE_ENCODINGS } from '../assets/js/app/compute/structures.js';
 import { upperFirst } from '../assets/js/utils/text-case.js';
+import { wasStarted } from './lib/started.mjs';
 
 /** Where the page is, inside the docs tree. */
 export const COMPUTE_REFERENCE_PAGE = path.join('user_guide', 'web_app', 'h_analysis', '15_compute_method_reference.md');
@@ -59,6 +62,8 @@ export const STATED_SHAPES = Object.freeze([
 const STATED_CELLS = 10_000;
 const STATED_GENES = 20_000;
 const STATED_LATENT = 50;
+/** The view of it: every cell shown. */
+const STATED_VIEW = Object.freeze({ getFilteredCount: () => ({ shown: STATED_CELLS, total: STATED_CELLS }) });
 
 /** The layout of 2 dimensions a stated shape holds, and its other dimension. */
 const STATED_LAYOUT = Object.freeze({ key: 'X_umap', dims: 2 });
@@ -89,13 +94,14 @@ const STATED_LABELING = Object.freeze({ key: 'clusters', categories: 2 });
  * The labelings a plan of `method` reads at the options `asked`, by its
  * inputs' roles (`shape.labelings`): `labeling` for each, none for one whose
  * option says none (`false`) or is hidden at `asked`; a list of labelings
- * one a key it names (its Automatic one), by its instance's role
- * (`labels.0`), and nothing where it says none. What the method
- * contract and the data guard's checks hand a kernel too.
+ * one a key it names (its Automatic one, unless Automatic is none), by its
+ * instance's role (`labels.0`), and nothing where it says none or there is
+ * no labeling. What the method contract and the data guard's checks hand a
+ * kernel too.
  *
- * @param {{inputs: ReadonlyArray<{role: string, kind: string, option: string|null}>, options: {isVisible: Function}}} method
+ * @param {{inputs: ReadonlyArray<{role: string, kind: string, option: string|null}>, options: {isVisible: Function, entry: Function}}} method
  * @param {Object} asked
- * @param {{key: string, categories: number|null}} [labeling]
+ * @param {{key: string, categories: number|null}|null} [labeling]
  * @param {'open'|'reference'} [source] - The dataset whose inputs they are: the one open, or the reference
  * @returns {Record<string, {key: string, categories: number|null}|null>}
  */
@@ -104,10 +110,65 @@ export function labelingsRead(method, asked, labeling = STATED_LABELING, source 
     .flatMap(input => {
       const none = asked[input.option] === false || !method.options.isVisible(input.option, asked);
       if (input.kind === 'labeling') return [[input.role, none ? null : labeling]];
-      if (none) return [];
-      const keys = asked[input.option] ?? [labeling.key];
+      if (none || labeling === null) return [];
+      const keys = asked[input.option] ?? (method.options.entry(input.option).automatic === 'none' ? [] : [labeling.key]);
       return keys.map((key, at) => [instanceRole(input.role, at), { ...labeling, key }]);
     }));
+}
+
+/**
+ * What each input of a value a cell reads where a run is asked `asked`, as a
+ * plan hands it to a kernel (`shape.values`): a gene's values as stored,
+ * nothing said of a number of the cells.
+ *
+ * @param {{inputs: ReadonlyArray<{role: string, kind: string, option: string|null}>}} method
+ * @param {Object} asked
+ * @returns {Record<string, {record?: null}>}
+ */
+export function valuesRead(method, asked) {
+  return Object.fromEntries(method.inputs.filter(input => input.kind === 'value').map(input => [input.role, asked[input.option]?.type === 'gene_expression' ? { record: null } : {}]));
+}
+
+/**
+ * The latent spaces of one modality each that a plan of `method` reads at
+ * the options `asked`, by their inputs' roles (`shape.latents`): the one an
+ * option names, else its modality's usual one, `width` columns each. Empty
+ * for a method that reads one latent space of whatever was measured
+ * (`shape.width`).
+ *
+ * @param {{inputs: ReadonlyArray<{role: string, kind: string, option: string|null, measures?: string|null}>}} method
+ * @param {Object} asked
+ * @param {number} [width]
+ * @returns {{latents?: Record<string, {key: string, width: number}>}}
+ */
+export function latentsRead(method, asked, width = STATED_LATENT) {
+  const read = method.inputs.filter(input => input.kind === 'latent' && (input.measures ?? null) !== null);
+  if (read.length === 0) return {};
+  return { latents: Object.fromEntries(read.map(input => [input.role, { key: asked[input.option] ?? (input.measures === 'proteins' ? 'prot:X_pca' : 'X_pca'), width }])) };
+}
+
+/** The control Automatic finds in a stated shape: one category of three. */
+const STATED_CONTROL = Object.freeze({ field: 'gene_target', categories: Object.freeze(['NT']) });
+
+/**
+ * The categories a plan of `method` reads, as it places them on the cells
+ * (`shape.categories`): those `asked` names, else the control Automatic
+ * finds by its name (`automatic: 'control'`); in a field that holds two more,
+ * an even share of the `cells` each. Nothing where none are read. What the
+ * contracts of the methods and the data guard's checks hand a kernel too.
+ *
+ * @param {{inputs: ReadonlyArray<{kind: string, option: string|null}>, options: Object}} method
+ * @param {Object} asked
+ * @param {number} [cells]
+ * @returns {{categories?: {field: string, categories: string[], codes: number[], cells: number[], all: string[]}}}
+ */
+export function categoriesRead(method, asked, cells = STATED_CELLS) {
+  const input = method.inputs.find(each => each.kind === 'categories');
+  const read = input === undefined ? null : asked[input.option] ?? (findsControl(method, input.option) ? STATED_CONTROL : null);
+  if (read === null) return {};
+  const categories = categoriesOfValue(read);
+  const all = [...categories, 'STAT1', 'JAK2'];
+  return { categories: { field: read.field, categories, codes: categories.map((_, at) => at), cells: categories.map(() => Math.floor(cells / all.length)), all } };
 }
 
 /** The decomposition a stated reference's latent space is of: scanpy's PCA of every gene, its record keeping no means. */
@@ -156,13 +217,28 @@ export function referenceRead(method, asked, shape, { labeling = STATED_LABELING
 }
 
 /**
+ * The names of the features of a stated shape's matrix, as a plan hands them
+ * to a kernel that finds what it reads by them (`readsNames`): those of a
+ * modality of what the matrix is of. Nothing for any other.
+ *
+ * @param {{inputs: ReadonlyArray<{kind: string, measures?: string|null}>, kernel: {readsNames?: boolean}}} method
+ * @param {number} genes
+ * @returns {{genes?: {ids: ReadonlyArray<string>, names: null, role: string|null}}}
+ */
+export function namesRead(method, genes) {
+  if (method.kernel.readsNames !== true) return {};
+  return { genes: { ids: statedGenes(genes), names: null, role: method.inputs.find(input => input.kind === 'expression')?.measures ?? null } };
+}
+
+/**
  * What a plan hands a kernel of the data (`resolve.js`) at a stated shape:
  * a matrix by cells, every gene selected, normalised to 10,000 by totals
  * summed from it, a latent space, each embedding `method` reads at `asked`
  * (`embeddingsRead`; their rows not read: no sizes), a graph with its
- * distances, and each labeling it reads a batch field of two
- * (`labelingsRead`); of a method that reads another dataset, that dataset
- * (`referenceRead`).
+ * distances, each labeling it reads a batch field of two
+ * (`labelingsRead`), each value a cell it reads (`valuesRead`) and the
+ * categories it reads (`categoriesRead`); of a method that reads another dataset, that dataset
+ * (`referenceRead`), and of one that finds its features by name, their names (`namesRead`).
  *
  * @param {{holdsCounts: boolean}} stated - Of `STATED_SHAPES`
  * @param {{inputs: ReadonlyArray<{role: string, kind: string, option: string|null}>}} method
@@ -171,11 +247,14 @@ export function referenceRead(method, asked, shape, { labeling = STATED_LABELING
 export function statedShape({ holdsCounts }, method, asked) {
   const shape = {
     cells: STATED_CELLS, width: STATED_LATENT, embeddings: embeddingsRead(method, asked), sized: null, entriesMost: STATED_CELLS * 15, distances: true,
-    labelings: labelingsRead(method, asked), log1p: null,
+    labelings: labelingsRead(method, asked), values: valuesRead(method, asked), ...categoriesRead(method, asked), log1p: null,
     target_sum: 10_000, totals: { source: 'summed' }, genesSelected: STATED_GENES,
     expression: { genes: STATED_GENES, selected: STATED_GENES, entries: STATED_CELLS * 2_000, orientation: 'cells', holdsCounts, varAxis: 'var' },
   };
-  return { ...shape, ...referenceRead(method, asked, shape) };
+  // A library file a run always reads is one of the run's, whatever it holds: only a kernel that may do without one asks.
+  const files = method.inputs.filter(input => input.kind === 'library' && method.options.entry(input.option).automatic === 'beside' && method.options.entry(input.option).explicitNone === undefined);
+  const libraries = files.length === 0 ? {} : { libraries: Object.fromEntries(files.map(input => [input.role, {}])) };
+  return { ...shape, ...libraries, ...latentsRead(method, asked), ...namesRead(method, STATED_GENES), ...referenceRead(method, asked, shape) };
 }
 
 /**
@@ -183,7 +262,7 @@ export function statedShape({ holdsCounts }, method, asked) {
  * kernel's, over the asked), or null where such a run is refused (a flavour
  * that models counts, on a matrix of none). Only a recipe is written: what a
  * method stands for and its lines are of what a run resolved, never of an
- * Automatic choice.
+ * Automatic choice: its cells are those of a view that hides none.
  *
  * @param {Object} method
  * @param {Object} asked
@@ -198,7 +277,7 @@ export function recipeAt(method, asked, shape) {
     if (error instanceof RangeError) return null;
     throw error;
   }
-  return { ...asked, ...resolved.params };
+  return { ...asked, cells: cellsTaken(asked.cells, STATED_VIEW), ...resolved.params };
 }
 
 
@@ -351,7 +430,7 @@ function methodSection(method) {
     ...OPTION_HEAD,
     ...optionRows(method, method.options.entries.filter(entry => !isSharedOption(entry))),
     '',
-    `It also takes the options every method has ({ref}\`compute-reference-shared\`).`,
+    `It also takes the options methods share ({ref}\`compute-reference-shared\`)${method.options.keys.includes(SHOW_OPTION) ? '' : `, but ${code(SHOW_OPTION)}: no view draws what it writes`}.`,
     '',
     '**Reads**',
     '',
@@ -386,7 +465,7 @@ function methodSection(method) {
     '',
     '| Number | Meaning | Type |',
     '|---|---|---|',
-    ...method.summary.map(entry => `| ${code(entry.key)} | ${cell(entry.label)}${entry.unit === null ? '' : ` (${cell(entry.unit)})`} | ${entry.type === 'numbers' ? 'list of numbers' : entry.type}${entry.when === null ? '' : ', for some options'} |`),
+    ...method.summary.map(entry => `| ${code(entry.key)} | ${cell(entry.label)}${entry.unit === null ? '' : ` (${cell(entry.unit)})`} | ${entry.type === 'numbers' ? 'list of numbers' : entry.type === 'names' ? 'list of names' : entry.type}${entry.when === null ? '' : ', for some options'} |`),
     '',
     ...(method.diagnostics.length === 0 ? [] : [
       '**Diagnostics** in its details, each a plot with its numbers:',
@@ -402,10 +481,7 @@ function methodSection(method) {
     '',
     ...method.differsFromReference.map(sentence => `- ${sentence}`),
     '',
-    '**Cite**',
-    '',
-    ...method.cite.map(entry => `- ${entry.text} [doi:${entry.doi}](https://doi.org/${entry.doi})`),
-    '',
+    ...(method.cite.length === 0 ? [] : ['**Cite**', '', ...method.cite.map(entry => `- ${entry.text} [doi:${entry.doi}](https://doi.org/${entry.doi})`), '']),
   ];
   return lines;
 }
@@ -413,7 +489,8 @@ function methodSection(method) {
 /** The page's text, as this checkout's registry makes it. */
 export function renderComputeReference(methods = METHODS) {
   const families = METHOD_FAMILIES.filter(family => methods.some(method => method.family === family.id));
-  const first = methods[0];
+  // The method the shared options are written as: one that has them all.
+  const every = methods.find(method => method.options.keys.includes(SHOW_OPTION)) ?? methods[0];
   const lines = [
     '# Compute: method reference',
     '',
@@ -438,10 +515,12 @@ export function renderComputeReference(methods = METHODS) {
       .map(method => `| ${cell(family.title)} | {ref}\`${upperFirst(method.title)} <${referenceTarget(method.id)}>\` | ${cell(usualWords(method))} | ${code(method.action)} |`)),
     '',
     '(compute-reference-shared)=',
-    '## Options every method has',
+    `## ${SHARED_OPTIONS_HEADING}`,
+    '',
+    `Every method has each of these, but ${code(SHOW_OPTION)}: a method that writes nothing a view shows has no use for it.`,
     '',
     ...OPTION_HEAD,
-    ...optionRows(first, first.options.entries.filter(isSharedOption)),
+    ...optionRows(every, every.options.entries.filter(isSharedOption)),
     '',
     '(compute-reference-structures)=',
     '## What a method writes',
@@ -468,9 +547,9 @@ export function renderComputeReference(methods = METHODS) {
 }
 
 async function main(argv) {
-  const check = argv.includes('--check');
-  const outIndex = argv.indexOf('--out');
-  const target = outIndex >= 0 ? path.resolve(argv[outIndex + 1] ?? '') : computeReferencePath();
+  // Strict: an argument it does not know stops it, where a misspelt --check would write.
+  const { check, out } = parseArgs({ args: argv, options: { check: { type: 'boolean' }, out: { type: 'string' } } }).values;
+  const target = out === undefined ? computeReferencePath() : path.resolve(out);
   const text = renderComputeReference();
   if (check) {
     const current = await readFile(target, 'utf8').catch(() => null);
@@ -487,6 +566,6 @@ async function main(argv) {
   console.log(`Wrote ${target}.`);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (wasStarted(import.meta)) {
   await main(process.argv.slice(2));
 }

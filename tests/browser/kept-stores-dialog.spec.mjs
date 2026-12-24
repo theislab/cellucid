@@ -1,10 +1,14 @@
 /**
- * Session › Open data › Stored and its dialog (`ui/modules/kept-stores-line.js`,
+ * Session › Stored and its dialog (`ui/modules/kept-stores-line.js`,
  * `ui/modules/kept-stores-dialog.js`).
  *
+ * - The row is there before anything is kept: "Nothing stored yet", with
+ *   Manage… off; what is kept later changes its words and moves nothing under
+ *   it.
  * - The row sums up what is kept ("2 datasets · … kept"); Manage… opens the
  *   dialog, which lists each dataset by its file's name and host with a row
- *   per kind kept; a row an open tab uses cannot be ticked.
+ *   per kind kept; a row an open tab uses can be ticked like any other, goes
+ *   once that tab lets it go, and is listed as removed until then.
  * - Downloaded parts say what they save the next opening. The connection
  *   speeds remembered per host are one row with its own Remove, and Remove
  *   all forgets them too.
@@ -17,26 +21,37 @@
  *   back to Manage….
  * - Where it's kept names this site's private storage, the browser's figures
  *   and whether it keeps it when space is low.
- * - My datasets (the dataset the address opened is listed) is one row, never
- *   a row per dataset (`my-datasets.spec.mjs`); Remove all forgets it too.
+ * - My datasets is one row, never a row per dataset
+ *   (`my-datasets.spec.mjs`); Remove all forgets it too.
  * - What other code kept (a directory stamped with another code fingerprint)
  *   is never listed or counted, and the app removes it, of every kind, when
  *   its page idles after it starts; what this code kept stays.
  * - A dataset's computed data is one row; Results under it opens the table
  *   of its results, each removed on its own or with the row.
+ * - A catalog on a web host: each dataset is named as the catalog names it,
+ *   its file's name beside its host. What its listing read of a dataset not
+ *   opened (the picker's counts) is "only listed", not counted on the row,
+ *   and in use by no tab once the listing ends; the open one is.
+ *
+ * - While the browser's storage gives no answer, the dataset opens, and the
+ *   Stored row, its dialog, My datasets and Open… say so, never that nothing
+ *   is kept; each shows what is kept once the storage answers.
  *
  * What is kept is written as the keepers write it (`transcode/space.js`: a
  * directory with its manifest, and its record in the catalog of kept data,
  * `data/kept/catalog.js`), so the spec needs no large file.
  */
 
-import { expect, test } from './helpers/test.mjs';
+import { closePageWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
-import { keptCollected, keptStoreDirectories } from './helpers/origin-storage.mjs';
+import { databasesAnswer, keptCollected, keptStoreDirectories, silenceDatabases, workersKeepFiles } from './helpers/origin-storage.mjs';
+import { anndataZarrZip } from './helpers/anndata-zarr-zip.mjs';
+import { readsKept, serveVersioned } from './helpers/versioned-host.mjs';
 import { act } from './helpers/compute-rows.mjs';
+import { addImportedDataset } from './helpers/my-datasets.mjs';
 import { lookAt } from './helpers/walk.mjs';
-import { waitForHistory } from './helpers/state-history.mjs';
+import { takeSteps, waitForHistory, whenHistoryKept } from './helpers/state-history.mjs';
 
 const START_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=kept-stores-dialog`;
 
@@ -133,13 +148,16 @@ async function keepItems(page) {
         postMessage('failed: ' + error.message);
       }
     `], { type: 'text/javascript' })), { type: 'module' });
+    // Held by the page while it waits for storage (`helpers/origin-storage.mjs` `workersKeepFiles`).
+    window.__keeper = keeper;
     const kept = await new Promise(resolve => {
       keeper.onmessage = event => resolve(event.data);
     });
     keeper.terminate();
     if (String(kept).startsWith('failed')) throw new Error(`The parts were not kept: ${kept}`);
-    // The gene index is in use by this tab: the row hears it.
+    // The gene index is read by this tab: the row hears it.
     await space.holdTranscodedStore('k3');
+    space.noteRead('k3');
   });
 }
 
@@ -160,7 +178,7 @@ test('a host whose requests a visit starts spaced apart is a row of its own: the
   // The Stored row counts it, so Manage… is there for it (a window whose storage does not last says that instead).
   await expect(page.locator('#kept-stores-line')).toBeVisible();
   const lasts = await page.evaluate(async () => (await (await import('/assets/js/data/anndata/transcode/space.js')).keptStoragePlace()).available);
-  await expect(page.locator('#kept-stores-text')).toHaveAttribute('title', lasts ? /2 request spacings/ : 'Kept for this tab only');
+  await expect(page.locator('#kept-stores-text')).toHaveAttribute('title', lasts ? /2 request spacings/ : '');
   await lookAtStored(page, testInfo, 'stored-row-counts-spacing', '#kept-stores-line');
   const manage = page.locator('#kept-stores-manage-btn');
   await manage.click();
@@ -173,7 +191,7 @@ test('a host whose requests a visit starts spaced apart is a row of its own: the
   // row, and the connection speeds, stay.
   const listed = (await act(page, 'stored.list')).request_spacing;
   expect(listed.map(each => each.host)).toEqual(await pace.locator('.kept-dataset-facts').evaluateAll(rows => rows.map(row => row.textContent.split(' · ')[0])));
-  expect((await act(page, 'stored.remove', { request_spacing: ['nowhere.example.org'] })).refused).toBe('no-target');
+  expect((await act(page, 'stored.remove', { request_spacing: ['nowhere.example.org'] })).refused).toBe('stored-no-such-spacing');
   await expect(pace).toHaveCount(2);
   const forgotten = await act(page, 'stored.remove', { request_spacing: ['mirror.example.org'] });
   expect(forgotten).toMatchObject({ request_spacing: 1, connection_speeds: 0, removed: 0 });
@@ -199,7 +217,7 @@ test('a host whose requests a visit starts spaced apart is a row of its own: the
   await expect(pace).toHaveCount(0);
   expect(await page.evaluate(() => localStorage.getItem('cellucid:host-pace:v1'))).toBeNull();
   await lookAtStored(page, testInfo, 'stored-dialog-after-forget', '#kept-stores-dialog');
-  // Remove all forgets one kept since (found by a later visit: nothing else is kept, so the row was gone).
+  // Remove all forgets one kept since (found by a later visit), with the sample of My datasets, for which it asks.
   await page.keyboard.press('Escape');
   await page.evaluate(() => localStorage.setItem('cellucid:host-pace:v1', JSON.stringify({ 'https://datasets.example.org': { paceMs: 700, at: Date.now() } })));
   await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
@@ -209,6 +227,7 @@ test('a host whose requests a visit starts spaced apart is a row of its own: the
   await manage.click();
   await expect(pace).toHaveCount(1);
   await page.locator('#kept-stores-remove-all').click();
+  await page.getByRole('dialog', { name: /My datasets/ }).getByRole('button', { name: 'Remove', exact: true }).click();
   await expect(page.locator('#kept-stores-status')).toContainText('Forgot the request spacing of 1 host.');
   await expect(pace).toHaveCount(0);
   expect(await page.evaluate(() => localStorage.getItem('cellucid:host-pace:v1'))).toBeNull();
@@ -221,38 +240,59 @@ test.describe('in a window whose storage lasts', () => {
 
   test('the Stored row sums up what is kept, and its dialog lists it by dataset and removes what is chosen', async ({ page }) => {
     const errors = collectBrowserErrors(page);
+    // The dataset's file waits until the row was looked at: nothing is kept yet, not even the speed its opening measures.
+    const held = [];
+    let holding = true;
+    const DATASET_FILE = '**/fixtures/catalog/current-ui.h5ad';
+    await page.route(DATASET_FILE, route => (holding ? held.push(route) : route.continue()));
     await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
     await dismissWelcome(page);
+    const line = page.locator('#kept-stores-line');
+    const text = page.locator('#kept-stores-text');
+    const manage = page.locator('#kept-stores-manage-btn');
+    // Where the section under the row starts, from the row's top: the row keeps its height whatever it says.
+    const below = () => page.evaluate(() => document.getElementById('reading-section').getBoundingClientRect().top - document.getElementById('kept-stores-line').getBoundingClientRect().top);
+    // Nothing kept: the row is there from the start, says so, and Manage… has nothing to list.
+    await expect(line).toBeVisible();
+    await expect(text).toHaveText('Nothing stored yet');
+    // Off, Manage… says why: the line beside it.
+    await expect(manage).toHaveAccessibleDescription('Nothing stored yet');
+    await expect(manage).toBeDisabled();
+    const gap = await below();
+    holding = false;
+    for (const route of held.splice(0)) await route.continue();
+    await page.unroute(DATASET_FILE);
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     expect(await pageWritesStorage(page), 'a window whose storage lasts gives the page storage it can write').toBe(true);
-    // Nothing kept yet: the row is hidden, or names only the speed opening the sample measured of its host.
-    const measured = await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('cellucid:host-link:v1') ?? '{}')).length);
-    if (measured === 0) await expect(page.locator('#kept-stores-line')).toBeHidden();
-    else await expect(page.locator('#kept-stores-text')).toHaveText(`${measured} connection speed${measured === 1 ? '' : 's'}`);
+    // Opened, no result is stored: the speed opening the sample may have measured of its host, and the decoder
+    // choices it may have made, are none.
+    await expect(text).toHaveText(/^(Nothing stored yet|No results stored)$/);
+    expect(await below()).toBe(gap);
     await rememberHosts(page);
     // Written by hand below, without their keepers' locks: once the page's own idle collection has run.
     await keptCollected(page);
     await keepItems(page);
-    await expect(page.locator('#kept-stores-line')).toBeVisible();
-    // One line beside Manage… naming the datasets; every kind in its title.
-    await expect(page.locator('#kept-stores-text')).toHaveText('2 datasets · 11 MB kept');
-    await expect(page.locator('#kept-stores-text')).toHaveAttribute('title', '2 datasets · 11 MB · 2 connection speeds');
-    expect(await page.locator('#kept-stores-text').evaluate(text => text.getClientRects().length)).toBe(1);
+    await addImportedDataset(page);
+    // One line beside Manage… naming the datasets; every kind in its title. Nothing under it moved.
+    await expect(text).toHaveText('2 datasets · 11 MB kept');
+    await expect(text).toHaveAttribute('title', '2 datasets · 11 MB · 2 connection speeds');
+    expect(await text.evaluate(node => node.getClientRects().length)).toBe(1);
+    expect(await below()).toBe(gap);
 
-    const manage = page.locator('#kept-stores-manage-btn');
+    await expect(manage).toBeEnabled();
     await manage.click();
     const dialog = page.locator('#kept-stores-dialog');
     await expect(dialog).toBeVisible();
     const sections = dialog.locator('.kept-dataset:not(.kept-hosts):not(.kept-library):not(.kept-pace)');
     await expect(sections).toHaveCount(2);
     await expect(dialog).not.toContainText('kept-by-other-code.rds');
-    await expect(dialog.locator('.kept-library .kept-dataset-facts')).toHaveText('1 dataset opened in this browser');
+    await expect(dialog.locator('.kept-library .kept-dataset-facts')).toHaveText('2 datasets opened in this browser');
     const atlas = sections.filter({ hasText: 'atlas.h5ad' });
     await expect(atlas.locator('.kept-dataset-facts')).toHaveText('example.org · 8.0 MB');
     await expect(atlas.locator('.select-item-name')).toHaveText(['Downloaded parts', 'Gene index (X, every cell)', 'Whole download']);
     await expect(atlas.locator('[data-item-id^="parts:"]')).toContainText('saves 2.0 MB next open');
     const indexRow = atlas.locator('[data-item-id^="gene-index:"]');
-    await expect(indexRow.locator('input')).toBeDisabled();
+    await expect(indexRow.locator('input')).toBeEnabled();
     await expect(indexRow).toContainText('in use by this tab');
     await expect(sections.filter({ hasText: 'pbmc3k.rds' }).locator('.kept-dataset-facts')).toHaveText('this computer · 3.0 MB');
 
@@ -270,9 +310,9 @@ test.describe('in a window whose storage lasts', () => {
     const where = page.locator('#kept-stores-where');
     const host = await page.evaluate(() => location.host);
     await expect(where.locator('dt:text-is("Place") + dd')).toHaveText(`this browser's private storage for ${host}`);
-    await expect(where.locator('dt:text-is("Removed by") + dd')).toHaveText("this dialog, or the browser's Clear site data");
+    await expect(where.locator('dt:text-is("Removed by") + dd')).toHaveText('this dialog, Clear site data, or the browser by itself');
 
-    // Ticked rows go; the row in use stays.
+    // Ticked rows go; the others stay.
     await expect(page.locator('#kept-stores-remove-selected')).toBeDisabled();
     await atlas.locator('[data-item-id]').filter({ hasText: 'Whole download' }).locator('input').check();
     await page.locator('#kept-stores-remove-selected').click();
@@ -282,13 +322,15 @@ test.describe('in a window whose storage lasts', () => {
     // One dataset's whole.
     await sections.filter({ hasText: 'pbmc3k.rds' }).getByRole('button', { name: 'Remove what is kept of pbmc3k.rds' }).click();
     await expect(sections).toHaveCount(1);
-    // Remove all: everything no tab uses, and the connection speeds remembered since.
+    // Remove all: everything, what a tab uses once that tab lets it go, and the connection speeds remembered since.
     await rememberHosts(page);
     await page.keyboard.press('Escape');
     await manage.click();
     await expect(hosts).toHaveCount(1);
+    // My datasets goes with it, which nothing makes again: asked first.
     await page.locator('#kept-stores-remove-all').click();
-    await expect(page.locator('#kept-stores-status')).toHaveText('Removed 1 item. Forgot 1 dataset of My datasets. Forgot the connection speeds of 2 hosts. 1 item in use by an open tab stays until that tab closes.');
+    await page.getByRole('dialog', { name: /My datasets/ }).getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect(page.locator('#kept-stores-status')).toHaveText('Removed 1 item. Forgot 2 datasets of My datasets. Forgot the connection speeds of 2 hosts. 1 item in use by an open tab stays until that tab closes.');
     await expect(dialog.locator('.kept-library')).toHaveCount(0);
     await expect(hosts).toHaveCount(0);
     await expect(atlas.locator('[data-item-id]')).toHaveCount(1);
@@ -325,11 +367,148 @@ test.describe('in a window whose storage lasts', () => {
     await expect(page.locator('#kept-stores-where dt:text-is("Holds") + dd')).toHaveText('files, saved states, My datasets, connection speeds');
     await row.locator('input').check();
     await page.locator('#kept-stores-remove-selected').click();
+    await page.getByRole('dialog', { name: /1 saved state/ }).getByRole('button', { name: 'Remove', exact: true }).click();
     await expect(page.locator('#kept-stores-status')).toHaveText('Removed 1 item.');
     await expect(saved).toHaveCount(0);
     expect(await page.evaluate(async () => (await import('/assets/js/app/history/autosave.js')).listSavedStates().then(list => list.length))).toBe(0);
     await expect(page.locator('#kept-stores-text')).not.toHaveAttribute('title', /saved state/);
     expect(errors).toEqual([]);
+  });
+
+  test('a storage that gives no answer holds up no dataset, and no list says that nothing is kept; each shows what is once it answers', async ({ page }) => {
+    const errors = collectBrowserErrors(page);
+    await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
+    await dismissWelcome(page);
+    await waitForHistory(page);
+    await page.evaluate(() => window._cellucidHistories.savedStates.saveAs('Probe'));
+    await addImportedDataset(page);
+
+    await silenceDatabases(page);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await dismissWelcome(page);
+    await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+    const row = page.locator('#kept-stores-text');
+    await expect(row).toHaveText('No answer from storage');
+    await expect(page.locator('#my-datasets-status')).toHaveText('No answer from storage');
+
+    const NO_LIST = /^This browser's storage gives no answer, so what it keeps cannot be listed\./;
+    // Manage reads what is kept and then opens: its list is told of a dialog still closed, which no Escape closes.
+    const dialog = page.locator('#kept-stores-dialog');
+    await page.locator('#kept-stores-manage-btn').click();
+    await expect(dialog).toBeVisible();
+    await expect(page.locator('#kept-stores-where dt:text-is("Place") + dd')).toHaveText('This browser\'s storage gives no answer');
+    // The rows of what did answer are not all, and Remove all, which asks first about the saved states it lists, waits.
+    const allListed = page.locator('#kept-stores-empty');
+    const removeAll = page.locator('#kept-stores-remove-all');
+    await expect(page.locator('#kept-stores-list')).toContainText('Connection speeds remembered');
+    await expect(allListed).toHaveText('This browser\'s storage gives no answer, so not all it keeps is listed.');
+    await expect(removeAll).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await page.locator('#my-datasets-btn').click();
+    await page.locator('[data-my-datasets-all]').click();
+    await expect(page.locator('#my-datasets-dialog')).toBeVisible();
+    await expect(page.locator('#my-datasets-dialog-status')).toHaveText(NO_LIST);
+    await expect(page.locator('#my-datasets-empty')).toBeHidden();
+    await page.keyboard.press('Escape');
+    await page.locator('#history-load-btn').click();
+    await expect(page.locator('#saved-states-dialog')).toBeVisible();
+    await expect(page.locator('#saved-states-status')).toHaveText(NO_LIST);
+    await expect(page.locator('#saved-states-empty')).toBeHidden();
+
+    await databasesAnswer(page);
+    // The dialog open now shows the list it asked for, with no press of its own.
+    await expect(page.locator('#saved-states-list .saved-state-name')).toHaveText(['Probe']);
+    await expect(page.locator('#saved-states-status')).toBeHidden();
+    await page.keyboard.press('Escape');
+    await expect(row).toHaveAttribute('title', /1 saved state/);
+    await page.locator('#kept-stores-manage-btn').click();
+    await expect(dialog).toBeVisible();
+    await expect(dialog.locator('.kept-saved-states [data-item-id^="saved:"]')).toHaveCount(1);
+    await expect(allListed).toBeHidden();
+    await expect(removeAll).toBeEnabled();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#my-datasets-status')).toBeHidden();
+    await page.locator('#my-datasets-btn').click();
+    await expect(page.locator('#my-datasets-menu')).toContainText('Imported atlas');
+    expect(errors).toEqual([]);
+  });
+
+  test('Remove all takes the history an open tab keeps too, once that tab closes; the next visit offers what was done there since, and nothing of what was removed', async ({ page, context }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    const savedStates = tab => tab.evaluate(async () => (await import('/assets/js/app/history/autosave.js')).listSavedStates());
+    const colorBy = key => takeSteps(page, [['color.by', { field: { source: 'obs', key } }]]);
+    await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
+    await dismissWelcome(page);
+    await waitForHistory(page);
+    // The fixture opens colored by cell_type: score is a step.
+    await colorBy('score');
+    // The tab's autosave is written.
+    await whenHistoryKept(page);
+    await expect.poll(async () => (await savedStates(page)).map(state => [state.kind, state.steps])).toEqual([['autosave', 1]]);
+    const other = await context.newPage();
+    const errorsOfOther = collectBrowserErrors(other);
+    await other.goto(START_URL, { waitUntil: 'domcontentloaded' });
+    await dismissWelcome(other);
+    await waitForHistory(other);
+    let leaving = 0;
+    for (const [tab, held] of [[other, 'in use by another tab'], [page, 'in use by this tab']]) {
+      // The tab a person works in is the one in front; an engine may draw no frame of one behind it.
+      await tab.bringToFront();
+      // Beside it, a named save no tab writes.
+      await page.evaluate(() => window._cellucidHistories.savedStates.saveAs('Probe'));
+      await tab.locator('#kept-stores-manage-btn').click();
+      const rows = tab.locator('#kept-stores-dialog .kept-saved-states [data-item-id^="saved:"]');
+      await expect(rows).toHaveCount(leaving + 2);
+      const autosave = rows.filter({ hasText: held });
+      await expect(autosave).toHaveCount(1);
+      await expect(autosave.locator('input')).toBeEnabled();
+      await expect(rows.filter({ hasText: '"Probe"' }).locator('input')).toBeEnabled();
+      await lookAtStored(tab, testInfo, `saved-state-${held.replaceAll(' ', '-')}`, '#kept-stores-dialog');
+      // They go only once the person agrees: by the group's Remove as by Remove all.
+      const question = tab.getByRole('dialog', { name: /2 saved states/ });
+      for (const button of [tab.getByRole('button', { name: 'Remove 2 saved states' }), tab.locator('#kept-stores-remove-all')]) {
+        await button.click();
+        await expect(question).toContainText('"Probe"');
+        await question.getByRole('button', { name: 'Cancel' }).click();
+        await expect(question).toHaveCount(0);
+        await expect(rows).toHaveCount(leaving + 2);
+      }
+      await tab.locator('#kept-stores-remove-all').click();
+      await lookAt(tab, testInfo, `saved-state-asked-${held.replaceAll(' ', '-')}`, { subject: 'dialog.confirm-dialog', box: 'dialog.confirm-dialog', widths: 'as-is' });
+      await question.getByRole('button', { name: 'Remove', exact: true }).click();
+      await expect(tab.locator('#kept-stores-status')).toContainText(/in use by an open tab stays? until that tab closes/);
+      leaving += 1;
+      // What its tab still holds is listed, and cannot be removed again.
+      await expect(rows).toHaveCount(leaving);
+      await expect(rows.locator('input:enabled')).toHaveCount(0);
+      await expect(tab.getByRole('button', { name: `Remove ${leaving} saved state` })).toBeDisabled();
+      await lookAtStored(tab, testInfo, `saved-state-removed-${held.replaceAll(' ', '-')}`, '#kept-stores-dialog');
+      await tab.keyboard.press('Escape');
+      // The tab whose history it was says so, and keeps what is done there from here on, on its own.
+      const told = page.locator('.notification:not(.notification-exit)').filter({ hasText: 'Recently deleted until this tab closes' });
+      await expect(told).toHaveCount(1);
+      await lookAt(page, testInfo, `saved-state-told-${held.replaceAll(' ', '-')}`, { subject: '.notification', box: '.notification', widths: 'as-is' });
+      await told.locator('.notification-dismiss').click();
+      await expect(told).toHaveCount(0);
+      await colorBy(tab === other ? 'cell_type' : 'score');
+      await whenHistoryKept(page);
+      await expect.poll(async () => (await savedStates(page)).map(state => state.steps)).toEqual([1]);
+    }
+    await closePageWithApplicationRetirement(other);
+    await closePageWithApplicationRetirement(page);
+    // The next visit offers what the first tab did after the last removal, and holds nothing else.
+    const next = await context.newPage();
+    const errorsOfNext = collectBrowserErrors(next);
+    await next.goto(START_URL, { waitUntil: 'domcontentloaded' });
+    await dismissWelcome(next);
+    await waitForHistory(next);
+    const offer = next.locator('.notification:not(.notification-exit)').filter({ hasText: 'Continue where you left off?' });
+    await expect(offer).toContainText('1 step');
+    expect((await savedStates(next)).map(state => state.steps)).toEqual([1]);
+    await next.locator('#kept-stores-manage-btn').click();
+    await expect(next.locator('#kept-stores-dialog .kept-saved-states [data-item-id^="saved:"]')).toHaveCount(1);
+    await closePageWithApplicationRetirement(next);
+    expect([...errors, ...errorsOfOther, ...errorsOfNext]).toEqual([]);
   });
 
   test('what other code kept is removed when the page idles after the app starts, of every kind; what this code kept stays', async ({ page }) => {
@@ -390,9 +569,10 @@ async function keepComputedResults(page) {
       try {
         const { createComputedStore } = await import('${location.origin}/assets/js/data/kept/computed-store.js');
         const { keptCatalog } = await import('${location.origin}/assets/js/data/kept/catalog.js');
+        const { resultCode } = await import('${location.origin}/assets/js/data/kept/result-code.js');
         const store = createComputedStore({ identity: { kind: 'file', name: 'tissue.h5ad', size: 10, lastModified: 5 }, opening: 'spec', about: { name: 'tissue.h5ad', host: null } });
         const make = async (id, method, element) => {
-          const claim = await store.claim(id);
+          const claim = await store.claim(id, resultCode(method));
           await store.put(claim.write, element);
           return store.finish(claim.write, { recipe: { method }, method, made: { ms: 100 } });
         };
@@ -408,6 +588,8 @@ async function keepComputedResults(page) {
         postMessage('failed: ' + error.message);
       }
     `], { type: 'text/javascript' })), { type: 'module' });
+    // Held by the page while it waits for storage (`helpers/origin-storage.mjs` `workersKeepFiles`).
+    window.__keeper = keeper;
     const kept = await new Promise(resolve => {
       keeper.onmessage = event => resolve(event.data);
     });
@@ -442,7 +624,7 @@ test.describe('computed results, in a window whose storage lasts', () => {
     await keptCollected(page);
     const kept = await keepComputedResults(page);
     expect(kept, 'a window whose storage lasts gives a worker storage that lasts').not.toBeNull();
-    expect(await computedFiles(page)).toEqual([`${'a'.repeat(32)}.bin`]);
+    expect(await computedFiles(page)).toEqual([kept.umap.path.split('/').at(-1)]);
 
     await page.locator('#kept-stores-manage-btn').click();
     const dialog = page.locator('#kept-stores-dialog');
@@ -470,12 +652,96 @@ test.describe('computed results, in a window whose storage lasts', () => {
     await expect(results).toHaveCount(1);
     await expect(item.locator('.select-item-name')).toHaveText(/1 result/);
     await expect(header).toHaveAttribute('aria-expanded', 'true');
-    expect(await computedFiles(page)).toEqual([`${'a'.repeat(32)}.bin`]);
+    expect(await computedFiles(page)).toEqual([kept.umap.path.split('/').at(-1)]);
     // The row: every result of the dataset, and the file of the one that had one.
     await item.locator('input').first().check();
     await page.locator('#kept-stores-remove-selected').click();
     await expect(section).toHaveCount(0);
     expect(await computedFiles(page)).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+});
+
+test.describe('a linked catalog, in a window whose storage lasts', () => {
+  test.use({ persistentStorage: true });
+
+  /** The catalog's host: a remote one, so what is read of its files is kept (`helpers/versioned-host.mjs`). */
+  const CATALOG = 'https://data.kept-stores.test/catalog/';
+  const DATASETS = [
+    { id: 'heart', name: 'Developing heart (A)' },
+    { id: 'lung', name: 'Developing lung (B)' },
+  ];
+
+  /**
+   * Serve the catalog and its two files, each a `.zarr.zip` that states its version, of about 1 MB: a listing reads
+   * the last 256 KiB of one, so an opening always fetches bytes of its own and keeps them. Of a file the listing
+   * read whole, an opening that begins before the listing's copy is closed reads the page's memory and keeps nothing.
+   */
+  async function serveCatalog(page) {
+    const cells = 30_000;
+    const files = new Map(DATASETS.map(({ id, name }) => [`${id}.zarr.zip`, anndataZarrZip({
+      cells,
+      genes: ['g0', 'g1', 'g2'],
+      obsm: { X_umap: { data: Float32Array.from({ length: 2 * cells }, (_, i) => Math.sin(i) * 10), columns: 2 } },
+      uns: { cellucid: { schema: 1, id, name } },
+    })]));
+    const catalog = JSON.stringify({ schema: 2, default: 'heart', datasets: DATASETS.map(({ id, name }) => ({ id, name, path: `${id}.zarr.zip` })) });
+    const counter = { heads: 0, gets: 0, bytes: 0 };
+    await page.route(`${CATALOG}**`, route => {
+      const relative = new URL(route.request().url()).pathname.slice(new URL(CATALOG).pathname.length);
+      if (relative === 'datasets.json') {
+        return route.fulfill({ status: 200, headers: { 'Access-Control-Allow-Origin': '*' }, contentType: 'application/json; charset=utf-8', body: catalog });
+      }
+      const bytes = files.get(relative);
+      if (bytes !== undefined) return serveVersioned(route, bytes, counter);
+      return route.fulfill({ status: 404, headers: { 'Access-Control-Allow-Origin': '*' }, contentType: 'text/plain', body: `Unexpected request: ${relative}\n` });
+    });
+  }
+
+  test('each dataset is named as the catalog names it; what the listing read of the one not opened is only listed, uncounted and in use by no tab', async ({ page }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    await serveCatalog(page);
+    await page.goto(`/?data=${encodeURIComponent(CATALOG)}&dataset=heart`, { waitUntil: 'domcontentloaded' });
+    await dismissWelcome(page);
+    await expect(page.locator('#dataset-name')).toHaveText('Developing heart (A)');
+    const keeps = await workersKeepFiles(page);
+    await readsKept(page);
+    // The listing read the other dataset's file for the picker's counts; once it ends, no tab holds what it kept.
+    const parts = () => page.evaluate(async () => {
+      const { listKeptStores } = await import('/assets/js/data/anndata/transcode/space.js');
+      return (await listKeptStores()).filter(item => item.kind === 'parts').map(item => `${item.name}: ${item.title} · ${item.listed ? 'listed' : 'opened'} · ${item.held}`).sort();
+    });
+    if (!keeps) {
+      // No storage the reader worker can write: nothing of the files is kept.
+      expect(await parts()).toEqual([]);
+      expect(errors).toEqual([]);
+      return;
+    }
+    await expect.poll(parts, { timeout: 60_000 }).toEqual([
+      'heart.zarr.zip: Developing heart (A) · opened · this-tab',
+      'lung.zarr.zip: Developing lung (B) · listed · none',
+    ]);
+
+    // The row counts the dataset opened; the one only listed is named in its title.
+    const text = page.locator('#kept-stores-text');
+    await expect(text).toHaveText(/^1 dataset · .+ kept$/);
+    await expect(text).toHaveAttribute('title', /^1 dataset · [^·]+ · 1 dataset only listed( · |$)/);
+    await lookAtStored(page, testInfo, 'catalog-stored-row', '#kept-stores-line');
+
+    await page.locator('#kept-stores-manage-btn').click();
+    const dialog = page.locator('#kept-stores-dialog');
+    await expect(dialog).toBeVisible();
+    const heart = dialog.locator('.kept-dataset').filter({ hasText: 'Developing heart (A)' });
+    const lung = dialog.locator('.kept-dataset').filter({ hasText: 'Developing lung (B)' });
+    await expect(heart).toContainText('heart.zarr.zip · data.kept-stores.test');
+    await expect(lung).toContainText('lung.zarr.zip · data.kept-stores.test');
+    await expect(heart.locator('.select-item-meta')).toContainText('in use by this tab');
+    await expect(heart.locator('.select-item-meta')).not.toContainText('only listed');
+    await expect(lung.locator('.select-item-meta')).toHaveText(/^only listed · /);
+    await expect(lung.locator('.select-item-meta')).not.toContainText('in use');
+    // Not in use, so it can be chosen and removed.
+    await expect(lung.locator('input[type="checkbox"]')).toBeEnabled();
+    await lookAtStored(page, testInfo, 'catalog-stored-dialog', '#kept-stores-dialog');
     expect(errors).toEqual([]);
   });
 });

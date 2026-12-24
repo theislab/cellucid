@@ -5,6 +5,7 @@ import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { sceneQuietness } from './helpers/frame-scheduling.mjs';
 import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
+import { decodePng } from './helpers/png-pixels.mjs';
 import {
   VECTOR_DATASET,
   expectVelocityBuilt,
@@ -30,6 +31,25 @@ async function installReadPixelsAudit(page) {
       },
     });
   });
+}
+
+/**
+ * The plot's pixels as a person sees them, without what may stand over it:
+ * the part of the presented area (beside the sidebar) above and left of the
+ * notifications' corner, which holds the fixture's cells.
+ */
+async function plotPixels(page) {
+  const clip = await page.evaluate(() => {
+    const area = window._cellucidViewer.getPresentedLayout().presentedArea;
+    const rect = document.getElementById('glcanvas').getBoundingClientRect();
+    return {
+      x: Math.ceil(rect.left + area.cssLeft),
+      y: Math.ceil(rect.top + area.cssTop),
+      width: Math.floor(area.cssWidth * 0.7),
+      height: Math.floor(area.cssHeight * 0.6),
+    };
+  });
+  return decodePng(await page.screenshot({ clip })).pixels;
 }
 
 // One page walks smoke mode in the order a person can: leave it while its
@@ -97,12 +117,7 @@ test('smoke mode on one page: cancelled, completed, left, and with an empty filt
     input.value = '0';
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
-  await page.locator('#noise-resolution').evaluate(input => {
-    input.value = '0';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
   await expect(page.locator('#smoke-grid-display')).toHaveText('32³');
-  await expect(page.locator('#noise-resolution-display')).toHaveText('32³');
 
   const clearColorBefore = await page.locator('#glcanvas').evaluate(canvas => {
     const gl = canvas.getContext('webgl2');
@@ -112,11 +127,24 @@ test('smoke mode on one page: cancelled, completed, left, and with an empty filt
   await expect(renderMode).toHaveValue('points');
   let building = 0;
 
-  await test.step('render-mode switch cancels one pending noise transaction and restarts cleanly', async () => {
+  await test.step('while the cloud is prepared the cells stay drawn; the switch back cancels it and smoke restarts cleanly', async () => {
+    // While the noise is made, however long the GPU takes, a frame shows the
+    // cells exactly as Points does, never a blank plot. Its first program
+    // links until the wait has been read (`held-links.mjs`).
+    await waitForPageAtRest(page);
+    const pointsFrame = await plotPixels(page);
+    const links = await page.evaluateHandle(async () => {
+      const { holdProgramLinks } = await import('/tests/browser/helpers/held-links.mjs');
+      return holdProgramLinks();
+    });
     await renderMode.selectOption('smoke');
     await page.waitForFunction(() =>
       window._cellucidViewer?.hasPendingSmokeNoiseGeneration() === true
     );
+    await page.evaluate(() => new Promise(resolve => {
+      requestAnimationFrame(() => requestAnimationFrame(resolve));
+    }));
+    const preparingFrame = await plotPixels(page);
     expect(await page.evaluate(() => ({
       pending:
         window._cellucidViewer.hasPendingSmokeNoiseGeneration(),
@@ -125,9 +153,15 @@ test('smoke mode on one page: cancelled, completed, left, and with an empty filt
       pending: true,
       textures: false,
     });
+    expect(Buffer.compare(preparingFrame, pointsFrame)).toBe(0);
+    // The line under Render mode says how far the cloud is.
+    const preparation = page.locator('#render-mode-status');
+    await expect(preparation).toBeVisible();
+    await expect(preparation).toHaveText(/^Preparing the smoke… \d{1,2}%$/);
 
     await renderMode.selectOption('points');
     await expect(renderMode).toHaveValue('points');
+    await expect(preparation).toBeHidden();
     await page.evaluate(() => new Promise(resolve => {
       requestAnimationFrame(() => requestAnimationFrame(resolve));
     }));
@@ -140,7 +174,19 @@ test('smoke mode on one page: cancelled, completed, left, and with an empty filt
       textures: false,
     });
     expect(noiseReadyPublications).toBe(0);
+    // The link ends: the program it was for is deleted in the next frame, and the browser answers for the next ones.
+    await links.evaluate(held => held.release());
+    await page.evaluate(() => new Promise(resolve => {
+      requestAnimationFrame(() => requestAnimationFrame(resolve));
+    }));
+    await links.evaluate(held => held.restore());
 
+    // The rest of the walk draws the cloud: the smallest noise keeps it short.
+    await page.locator('#noise-resolution').evaluate(input => {
+      input.value = '0';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await expect(page.locator('#noise-resolution-display')).toHaveText('32³');
     building = Date.now();
     await renderMode.selectOption('smoke');
     await Promise.all([
@@ -156,6 +202,7 @@ test('smoke mode on one page: cancelled, completed, left, and with an empty filt
       textures: true,
     });
     expect(noiseReadyPublications).toBe(1);
+    await expect(page.locator('#render-mode-status')).toBeHidden();
     expect(browserErrors).toEqual([]);
   });
 
@@ -163,7 +210,8 @@ test('smoke mode on one page: cancelled, completed, left, and with an empty filt
     await expect(renderMode).toHaveValue('smoke');
     await Promise.all([densityReady, noiseReady]);
     // What follows draws smoke frames on the same GPU: the budget follows what the
-    // volume and noise took here (measured: 38_decisions_testing_and_hosted_runners.md).
+    // volume and noise took here (measured:
+    // 38_decisions_testing_and_hosted_runners/measurements.md).
     test.setTimeout(test.info().timeout + 2 * (Date.now() - building));
     await page.evaluate(() => new Promise(resolve => {
       requestAnimationFrame(() => requestAnimationFrame(resolve));
@@ -185,17 +233,6 @@ test('smoke mode on one page: cancelled, completed, left, and with an empty filt
       error: 0,
       framebufferIsDefault: true,
     });
-    // Figure export draws the point layer only: with smoke on screen an export
-    // is refused, naming the mode, as the person's dialog would block it.
-    const exportRefusal = await page.evaluate(async () => {
-      try {
-        await window._cellucidActions.dispatch('figure.export', {});
-        return null;
-      } catch (error) {
-        return error.message;
-      }
-    });
-    expect(exportRefusal).toMatch(/Volumetric smoke cloud render mode not exported: .*Set "Render mode" to Points/);
     await renderMode.selectOption('points');
     await page.evaluate(() => new Promise(resolve => {
       requestAnimationFrame(() => requestAnimationFrame(resolve));
@@ -221,7 +258,7 @@ test('smoke mode on one page: cancelled, completed, left, and with an empty filt
     const warningsBefore = warnings.length;
     await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
 
-    const legend = page.locator('#legend');
+    const legend = page.locator('#display-options-container');
     await legend.getByRole('button', { name: 'Hide all', exact: true }).click();
     await expect(page.locator('#filter-count')).toHaveText(
       'Showing 0 of 120 cells',
@@ -406,17 +443,19 @@ test('smoke noise resolution remains isolated between renderer instances', async
   });
 });
 
-test('a still smoke frame is reproducible and every live control reaches the shader', async ({
+test('a still smoke frame is reproducible, a figure\'s still is that frame, and every live control reaches the shader', async ({
   page,
 }) => {
   await page.goto(WEBGL_HARNESS);
   const proof = await page.evaluate(async timeout => {
     const [
       { createProgram },
+      { createSceneMsaaTarget },
       { SmokeRenderer },
       { untilSame, rendererOf },
     ] = await Promise.all([
       import('/assets/js/rendering/gl-utils.js'),
+      import('/assets/js/rendering/scene-msaa-target.js'),
       import('/assets/js/rendering/smoke-cloud/smoke-renderer.js'),
       import('/tests/browser/helpers/settled-frame.mjs'),
     ]);
@@ -528,6 +567,17 @@ test('a still smoke frame is reproducible and every live control reaches the sha
         gl.NEAREST,
       );
 
+      // Before its noise is made the screen draws the cells as points: there
+      // is no still of the cloud to give a figure.
+      let stillBeforeNoise = null;
+      try {
+        renderer.drawStill({
+          eye: [0, 0, 2], height: 8, invViewProjMatrix: new Float32Array(16), lightDir: [1, 0, 0],
+          multisample: false, ndcTransform: [1, 1, 0, 0], paper: null, picture: renderer.getPicture(), time: 0, width: 8,
+        });
+      } catch (error) {
+        stillBeforeNoise = error.code ?? String(error);
+      }
       renderer.textureInfo = {
         gridSize: 8,
         is3D: true,
@@ -595,7 +645,57 @@ test('a still smoke frame is reproducible and every live control reaches the sha
         timeout,
         renderer: rendererOf(gl),
       });
+      // A figure's still is the frame the screen draws at the same time, byte
+      // for byte: at full resolution (marched straight into its target) and
+      // at half (marched into the private target and upsampled), each over
+      // nothing, both multisampled, as the viewer draws a frame with
+      // antialiasing on; the screen's time and bindings are left as they were.
+      const samples = createSceneMsaaTarget(gl);
+      samples.setEnabled(true);
+      const drawScreenFrame = () => {
+        samples.beginFrame(64, 64);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        renderer.render({ ...renderArgs, sceneFramebuffer: samples.getSceneFramebuffer() });
+        samples.resolveFrame(64, 64, null);
+        const pixels = new Uint8Array(64 * 64 * 4);
+        gl.readPixels(0, 0, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        return pixels;
+      };
+      const stillArgs = { ...renderArgs, multisample: true, ndcTransform: [1, 1, 0, 0], paper: null, time: renderer.animationTime };
+      const stillMatchesScreen = async () => (await untilSame({
+        draw: () => [drawScreenFrame(), renderer.drawStill({ ...stillArgs, picture: renderer.getPicture() })],
+        compare: ([screen, figure]) => {
+          const differing = differingBytes(screen, figure);
+          return differing === 0 ? null : `a figure's still and the screen's frame: ${differing} bytes differ`;
+        },
+        timeout,
+        renderer: rendererOf(gl),
+      })).verdict;
+      const stillIsScreen = await stillMatchesScreen();
+      renderer.setResolutionScale(0.5);
+      const halfStillIsScreen = await stillMatchesScreen();
+      renderer.setResolutionScale(1);
+      const timeBeforeStill = renderer.animationTime;
+      gl.viewport(0, 0, 7, 9);
+      const picture = renderer.getPicture();
+      const smallStill = renderer.drawStill({ ...stillArgs, picture, multisample: false, paper: [1, 1, 1], width: 16, height: 8 });
+      const stillLeftState = {
+        bytes: smallStill.length,
+        framebuffer: gl.getParameter(gl.FRAMEBUFFER_BINDING),
+        time: renderer.animationTime === timeBeforeStill,
+        viewport: Array.from(gl.getParameter(gl.VIEWPORT)),
+      };
+      const stillOverPaper = smallStill.every((value, index) => index % 4 !== 3 || value === 255);
+      samples.dispose();
       const moreSamples = draw({ stepMultiplier: 2 });
+      // A still asked for before the cloud's settings changed is another cloud's.
+      let stillOfOutdated = null;
+      try {
+        renderer.drawStill({ ...stillArgs, picture });
+      } catch (error) {
+        stillOfOutdated = error.code ?? String(error);
+      }
       const unshadowed = draw({ stepMultiplier: 1, lightAbsorption: 0 });
       const noKeyLight = draw({ lightAbsorption: 2, directLightIntensity: 0 });
       // Procedural time advances only while the smoke animates.
@@ -613,6 +713,12 @@ test('a still smoke frame is reproducible and every live control reaches the sha
         shadowDifference: differingBytes(still, unshadowed),
         keyLightDifference: differingBytes(still, noKeyLight),
         stillTimeAdvanced: timeBeforeAnimation !== 0,
+        stillBeforeNoise,
+        stillOfOutdated,
+        stillOverPaper,
+        stillIsScreen,
+        halfStillIsScreen,
+        stillLeftState,
         animatedTimeAdvanced: renderer.animationTime > timeBeforeAnimation,
         continuousWhileAnimated: renderer.needsContinuousFrames(),
       };
@@ -630,6 +736,12 @@ test('a still smoke frame is reproducible and every live control reaches the sha
 
   expect(proof.painted).toBe(true);
   expect(proof.repeated).toBeNull();
+  expect(proof.stillBeforeNoise).toBe('smoke-not-ready');
+  expect(proof.stillOfOutdated).toBe('smoke-still-outdated');
+  expect(proof.stillOverPaper, 'over a paper, every pixel opaque').toBe(true);
+  expect(proof.stillIsScreen).toBeNull();
+  expect(proof.halfStillIsScreen).toBeNull();
+  expect(proof.stillLeftState).toEqual({ bytes: 16 * 8 * 4, framebuffer: null, time: true, viewport: [0, 0, 7, 9] });
   expect(proof.stepDifference).toBeGreaterThan(0);
   expect(proof.shadowDifference).toBeGreaterThan(0);
   expect(proof.keyLightDifference).toBeGreaterThan(0);
@@ -1088,10 +1200,7 @@ test('a smoke target past the largest texture side is refused before anything is
     try {
       renderer.ensureRenderTarget(maximumTextureSize + 1, 1);
     } catch (error) {
-      failure = {
-        message: error.message,
-        name: error.name,
-      };
+      failure = { code: error.code };
     }
     const state = {
       activeTexturePreserved:
@@ -1139,10 +1248,7 @@ test('a smoke target past the largest texture side is refused before anything is
     return { failure, state, success };
   });
 
-  expect(proof.failure.name).toBe('RangeError');
-  expect(proof.failure.message).toMatch(
-    /target is past this GPU's largest texture side/,
-  );
+  expect(proof.failure).toEqual({ code: 'smoke-target-too-large' });
   expect(proof.state).toEqual({
     activeTexturePreserved: true,
     drawFramebufferPreserved: true,
@@ -2238,7 +2344,7 @@ test('spatial-index construction failures settle every owned notification', asyn
     // handed to it.
     const originalPostMessage = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function (message, ...rest) {
-      if (message?.kind === 'positions') {
+      if (message?.kind === 'values') {
         throw new Error('synthetic spatial-index construction failure');
       }
       return Reflect.apply(originalPostMessage, this, [message, ...rest]);
@@ -2258,9 +2364,9 @@ test('spatial-index construction failures settle every owned notification', asyn
       'Projectile preparation failed: synthetic spatial-index construction failure',
   });
   await expect(page.locator('.notification-loading')).toHaveCount(0);
-  await expect(page.locator('.notification-error')).toContainText(
-    'Cellucid could not prepare drawing and cell lookup: synthetic spatial-index construction failure',
-  );
+  const failed = page.locator('.notification-error');
+  await expect(failed.locator('.job-card-title')).toHaveText('Preparing drawing and cell lookup');
+  await expect(failed.locator('.job-card-facts')).toContainText(/synthetic spatial-index construction failure/i);
   const webglError = await page.locator('#glcanvas').evaluate(canvas => (
     canvas.getContext('webgl2').getError()
   ));

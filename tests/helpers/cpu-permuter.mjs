@@ -48,8 +48,11 @@ export function createCpuPermuter(gl) {
   const permuter = {
     /** Writes by words a point: 1 (colors, 1D positions), 2, 3. */
     wordWrites: { 1: 0, 2: 0, 3: 0 },
-    writeWords(target, source, order, wordsPerPoint) {
+    /** The failure handler the last whole write was given (`onError`), or null: it is checked at once. */
+    lastOnError: null,
+    writeWords(target, source, order, wordsPerPoint, { onError = null } = {}) {
       requireOrder(order);
+      permuter.lastOnError = onError;
       // Source words in page memory, or the first `words` words of a store
       // (the store itself for a gather in place), read as they are now.
       const array = ArrayBuffer.isView(source)
@@ -88,6 +91,7 @@ export function createCpuPermuter(gl) {
     releaseRangeSource() {},
     // Nothing to compile on the CPU.
     prewarm() {},
+    ready() {},
     dispose() {},
     abandon() {},
   };

@@ -36,5 +36,5 @@ test('every double is written as repr(float) writes it, and reads back as itself
 });
 
 test('a value that is not a number is refused, not written', () => {
-  for (const value of ['1', null, undefined, 1n]) assert.throws(() => pythonFloatText(/** @type {any} */ (value)), /A float is a number/);
+  for (const value of ['1', null, undefined, 1n]) assert.throws(() => pythonFloatText(/** @type {any} */ (value)), { code: 'float-value' });
 });

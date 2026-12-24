@@ -1,5 +1,5 @@
 /**
- * @fileoverview A history as a printable report: the tracker's abstract and
+ * @fileoverview A history as a printable report: the history's abstract and
  * notes, the dataset and the software, the methods text, every step of one
  * branch (by group, each group under its name with its notes) with who took
  * it, when, its bookmark, its sentence, its parameters, what it changed, its notes and,
@@ -29,6 +29,7 @@ import { historyPseudocode } from './pseudocode.js';
 import { idNumber } from '../model.js';
 import { formatCount, formatCountOf } from '../../../utils/format-units.js';
 import { escapeHtml } from '../../utils/dom-utils.js';
+import { ContractError } from '../../../utils/errors.js';
 
 
 /** A date and time as the person's locale writes it (the report is read by people). */
@@ -45,14 +46,14 @@ export function formatWhen(ms, locale = undefined) {
  * included) and the last step of each group, on the path the report
  * covers, in path order.
  *
- * @param {object} tracker - A `Tracker` record
+ * @param {object} history - A `History` record
  * @param {{branch?: string|null, to?: string|null}} [options] - As `reportDocument` takes them
  * @returns {string[]} Step ids
  */
-export function reportPictureDefaults(tracker, { branch = null, to = null } = {}) {
-  const taken = branchPath(tracker, { branch, to }).steps.filter(step => step.kind !== 'root');
+export function reportPictureDefaults(history, { branch = null, to = null } = {}) {
+  const taken = branchPath(history, { branch, to }).steps.filter(step => step.kind !== 'root');
   const picked = new Set(taken.filter(step => bookmarksOf(step).length > 0).map(step => step.id));
-  for (const run of groupRuns(taken, tracker)) if (run.group !== null) picked.add(run.steps[run.steps.length - 1].id);
+  for (const run of groupRuns(taken, history)) if (run.group !== null) picked.add(run.steps[run.steps.length - 1].id);
   return taken.filter(step => picked.has(step.id)).map(step => step.id);
 }
 
@@ -72,7 +73,7 @@ function stepFlag(step) {
  * the parts of the state changed, its flag and its notes.
  *
  * @param {object} options
- * @param {object} options.tracker - A `Tracker` record
+ * @param {object} options.history - A `History` record
  * @param {string|null} [options.branch]
  * @param {string|null} [options.to]
  * @param {{has: (type: string) => boolean, get: (type: string) => object}} options.catalog
@@ -82,13 +83,13 @@ function stepFlag(step) {
  *   notes: Array<{text: string, by: string, at: number|null, carried: boolean}>}>}>} `carried`: kept by a
  *   squashed step from the steps it replaced
  */
-export function reportEntries({ tracker, branch = null, to = null, catalog }) {
+export function reportEntries({ history, branch = null, to = null, catalog }) {
   if (typeof catalog?.has !== 'function' || typeof catalog?.get !== 'function') {
-    throw new TypeError('A report needs the action catalog');
+    throw new ContractError('export-catalog', 'A report needs the action catalog');
   }
-  const taken = branchPath(tracker, { branch, to }).steps.filter(step => step.kind !== 'root');
+  const taken = branchPath(history, { branch, to }).steps.filter(step => step.kind !== 'root');
   const numberOf = new Map(taken.map((step, index) => [step.id, index + 1]));
-  const runs = groupRuns(taken, tracker);
+  const runs = groupRuns(taken, history);
   const headings = runHeadings(runs);
   return runs.map((run, index) => ({
     heading: headings[index],
@@ -159,7 +160,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 9pt/1.4 ui-monospace
   border: 0.2mm solid GrayText; padding: 3mm; margin: 0; }
 .note { font-size: 9pt; color: GrayText; }
 footer { margin-top: 8mm; font-size: 8.5pt; color: GrayText; }
-@media print { body { padding: 0; } .no-print { display: none; } }
+@media print { body { padding: 0; } }
 `;
 
 function factRows(rows) {
@@ -189,13 +190,13 @@ function stepItem(entry, picture, locale) {
 }
 
 /**
- * The report of one branch of a tracker (its main branch unless named), up
- * to its tip or to `to`.
+ * The report of what a history shows, or of a branch named, to its tip or to
+ * `to` (`step-text.js` `branchPath`).
  *
  * @param {object} options
- * @param {object} options.tracker - A `Tracker` record (`model.js`)
- * @param {string|null} [options.branch] - The branch (id or name); the tracker's main branch when null
- * @param {string|null} [options.to] - The last step covered (on the branch's path); its tip when null
+ * @param {object} options.history - A `History` record (`model.js`)
+ * @param {string|null} [options.branch] - The branch (id or name), to its tip; what the history shows when null (`branchPath`)
+ * @param {string|null} [options.to] - The last step covered, on the branch's path
  * @param {{has: (type: string) => boolean, get: (type: string) => object}} options.catalog
  * @param {number} options.generatedAt
  * @param {string} [options.title]
@@ -210,15 +211,15 @@ function stepItem(entry, picture, locale) {
  * @returns {string} A whole HTML document
  */
 export function reportDocument({
-  tracker, branch = null, to = null, catalog, generatedAt, title = 'History report', version = null, cellucidCitation = null,
+  history, branch = null, to = null, catalog, generatedAt, title = 'History report', version = null, cellucidCitation = null,
   dataset = {}, pictures = new Map(), picturesNote = null, locale = undefined,
 }) {
-  if (tracker === null || typeof tracker !== 'object') throw new TypeError('A report needs the tracker');
-  const path = branchPath(tracker, { branch, to });
-  const sections = reportEntries({ tracker, branch, to, catalog });
+  if (history === null || typeof history !== 'object') throw new ContractError('export-history', 'A report needs the history');
+  const path = branchPath(history, { branch, to });
+  const sections = reportEntries({ history, branch, to, catalog });
   const count = sections.reduce((sum, section) => sum + section.entries.length, 0);
-  const methods = methodsParts({ tracker, branch, to, dataset, version, cellucidCitation });
-  const pseudocode = historyPseudocode({ tracker, branch, to, dataset, version });
+  const methods = methodsParts({ history, branch, to, dataset, version, cellucidCitation, catalog });
+  const pseudocode = historyPseudocode({ history, branch, to, dataset, version });
 
   const datasetRows = [];
   if (dataset?.name) datasetRows.push({ label: 'Dataset', value: dataset.name });
@@ -230,13 +231,13 @@ export function reportDocument({
     datasetRows.push({ label: 'Cells open', value: `${formatCount(open.open)} of ${formatCount(open.of)}` });
   }
   if (dataset?.citation) datasetRows.push({ label: 'Citation', value: dataset.citation });
-  datasetRows.push({ label: 'Tracker', value: tracker.name });
+  datasetRows.push({ label: 'History', value: history.name });
   datasetRows.push({ label: 'Branch', value: path.to === null ? path.branch.name : `${path.branch.name}, up to step ${idNumber(path.to)}` });
   datasetRows.push({ label: 'Steps', value: formatCountOf(count, 'step') });
   datasetRows.push({ label: 'Software', value: version ? `Cellucid ${version}` : 'Cellucid' });
 
   const otherNotes = [
-    ...tracker.notes.slice(1).map(note => ({ text: note.text, by: originOf(note.by).name, at: note.at })),
+    ...history.notes.slice(1).map(note => ({ text: note.text, by: originOf(note.by).name, at: note.at })),
     ...path.branch.notes.map(note => ({ text: note.text, by: originOf(note.by).name, at: note.at })),
   ];
   const methodsHtml = methods.paragraphs

@@ -6,6 +6,7 @@ import { initRenderControls } from '../assets/js/app/ui/modules/render-controls.
 import {
   SmokeDensityBuildError,
 } from '../assets/js/rendering/smoke-cloud/smoke-density-contract.js';
+import { FOLLOWS_DIMENSION } from '../assets/js/rendering/opening-depth-cues.js';
 import { POINT_SPRITE_MAX_PX } from '../assets/js/rendering/point-sprite.js';
 import { inkViewerMethods, renderControlsDom, renderControlsState } from './helpers/render-controls-harness.mjs';
 import {
@@ -24,8 +25,12 @@ class FakeElement {
     step = '',
     checked = null,
     hidden = false,
+    dataset = {},
   } = {}) {
     this.value = value;
+    this.dataset = { ...dataset };
+    // The markup's own value, as `HTMLInputElement.defaultValue` reflects it.
+    this.defaultValue = value;
     this.hidden = hidden;
     this.min = min;
     this.max = max;
@@ -187,7 +192,7 @@ function makeViewer({
     reportFullDetailFrameCost(milliseconds, { cullable = true } = {}) {
       const frame = boundsOf(milliseconds);
       for (const listener of [...viewer.frameCostListeners]) {
-        listener({ kind: 'too-slow', opening: viewer.opening, frame, gpu: frame, budgetMilliseconds: 1000 / 30, cullable });
+        listener({ kind: 'too-slow', opening: viewer.opening, frame, budgetMilliseconds: 1000 / 30, cullable });
       }
     },
     /** As the viewer does when nothing the page could turn on draws fewer cells. */
@@ -196,10 +201,14 @@ function makeViewer({
         listener({ kind: 'nothing-fewer', opening: viewer.opening });
       }
     },
-    /** As the viewer does once the frames drawn with the choice are measured. */
-    reportVerified(verdict, milliseconds, fullMilliseconds) {
+    /** As the viewer does once the frames drawn with the choice are measured (`kind` 'known': were, before). */
+    reportVerified(verdict, milliseconds, fullMilliseconds, { kind = 'verified', hopeless = false, tried = true } = {}) {
+      if (kind === 'known') viewer.opening += 1;
       for (const listener of [...viewer.frameCostListeners]) {
-        listener({ kind: 'verified', opening: viewer.opening, verdict, frame: boundsOf(milliseconds), fullFrame: boundsOf(fullMilliseconds) });
+        listener({
+          kind, opening: viewer.opening, verdict, frame: boundsOf(milliseconds), fullFrame: boundsOf(fullMilliseconds),
+          budgetMilliseconds: 1000 / 30, cullable: true, hopeless, tried,
+        });
       }
     },
     presentedListeners: new Set(),
@@ -213,6 +222,16 @@ function makeViewer({
     hasSnapshots() {
       calls.push(['hasSnapshots']);
       return hasSnapshots;
+    },
+    graphicsResetListeners: new Set(),
+    onGraphicsReset(listener) {
+      viewer.graphicsResetListeners.add(listener);
+      return () => viewer.graphicsResetListeners.delete(listener);
+    },
+    // How far the smoke's noise is made: null when made, as the viewer says.
+    smokeNoisePreparation: null,
+    getSmokeNoisePreparation() {
+      return viewer.smokeNoisePreparation;
     },
     setAntialiasing(value) {
       calls.push(['setAntialiasing', value]);
@@ -238,6 +257,7 @@ function installDocument(background = 'grid', storage = null) {
     value: {
       documentElement: {
         dataset: {
+          theme: 'light',
           viewerBackground: background,
         },
       },
@@ -289,7 +309,7 @@ test('render controls reject obsolete or open initialization options before muta
       smoke,
       legacyMode: true,
     }),
-    /unexpected.*legacyMode|exact.*keys/i,
+    { code: 'record-keys' },
   );
   assert.deepEqual(viewer.calls, []);
 });
@@ -302,7 +322,7 @@ test('render controls preflight every range before any viewer mutation', t => {
 
   assert.throws(
     () => initRenderControls({ viewer, dom, smoke, state }),
-    /direct light.*exact finite decimal/i,
+    { code: 'number-input-decimal' },
   );
   assert.deepEqual(viewer.calls, []);
 });
@@ -314,7 +334,7 @@ test('render controls require the validated bootstrap background exactly', t => 
 
   assert.throws(
     () => initRenderControls({ viewer, dom, smoke, state }),
-    /viewer background must be exactly one of "white", "grid", "studio", "atelier", "abyss", "aurora", "black", "grid-dark", "studio-dark", "nebula", "abyss-dark", "aurora-dark"/i,
+    { code: 'viewer-background' },
   );
   assert.deepEqual(viewer.calls, []);
 });
@@ -327,7 +347,7 @@ test('render controls reject unknown initial render mode instead of choosing poi
 
   assert.throws(
     () => initRenderControls({ viewer, dom, smoke, state }),
-    /render mode.*points.*smoke/i,
+    { code: 'render-mode' },
   );
   assert.deepEqual(viewer.calls, []);
 });
@@ -342,7 +362,7 @@ test('range event failures propagate without publishing substituted values', t =
   dom.fogInput.value = '101';
   assert.throws(
     () => dom.fogInput.dispatch('input'),
-    /fog.*between 0 and 100/i,
+    { code: 'number-input-outside' },
   );
   assert.equal(viewer.calls.length, callsBefore);
 });
@@ -382,11 +402,11 @@ test('public point-size conversion rejects out-of-contract values', t => {
 
   assert.throws(
     () => controls.pointSizeToSlider(0),
-    /point size.*between 0\.053 and 160/i,
+    { code: 'point-size-range' },
   );
   assert.throws(
     () => controls.pointSizeToSlider(Number.NaN),
-    /point size.*finite number/i,
+    { code: 'point-size-number' },
   );
 
   // The slider's zero position is the curve's anchor, not its minimum: every
@@ -421,20 +441,24 @@ test('a dataset opens at the point size its cell count wants', t => {
   const { viewer, dom, smoke, state } = makeOptions();
   const controls = initRenderControls({ viewer, dom, smoke, state });
 
-  // Total drawn area is cellCount * diameter^2, so four times the cells is half
-  // the dot. One shipped constant cannot serve a 3,696-cell trajectory and an
-  // 18-million-cell atlas at once.
+  // The cells' discs, summed, cover the data's square once: a point of size p
+  // is p/100 world units wide, the positions' square is 2 by 2. Four times the
+  // cells is half the dot, so one constant cannot serve a 3,696-cell
+  // trajectory and an 18-million-cell atlas at once.
   const sizeFor = cellCount => sliderPositionToPointSize(
     controls.pointSizeSliderPositionForCellCount(cellCount),
   );
-  const trajectory = sizeFor(3_696);
-  const atlas = sizeFor(18_142_044);
-  assert.ok(trajectory > 4, `${trajectory} is not large enough for 3,696 cells`);
-  assert.ok(atlas < 0.15, `${atlas} is not small enough for 18.1M cells`);
-  assert.ok(
-    Math.abs(sizeFor(400_000) - 0.75) < 0.03,
-    'around 400,000 cells must reproduce the size this control shipped with',
-  );
+  const coverage = cellCount => (cellCount * (Math.PI / 4) * (sizeFor(cellCount) / 100) ** 2) / 4;
+  for (const cellCount of [1_000, 3_696, 7_405, 100_000, 400_000, 5_000_000]) {
+    // Within half a slider step (a size factor of 640^0.005).
+    assert.ok(
+      Math.abs(coverage(cellCount) - 1) < 0.035,
+      `${cellCount} cells cover the data's square ${coverage(cellCount).toFixed(3)} times`,
+    );
+  }
+  assert.ok(sizeFor(18_142_044) < 0.15, `${sizeFor(18_142_044)} is not small enough for 18.1M cells`);
+  // A toy dataset is bounded: 120 cells would ask for 20.6.
+  assert.ok(sizeFor(120) <= 8, `${sizeFor(120)} is above the automatic ceiling for 120 cells`);
   for (const cellCount of [1, 1_000, 10_000, 1_000_000, 500_000_000]) {
     const position = controls.pointSizeSliderPositionForCellCount(cellCount);
     assert.ok(position >= POINT_SIZE_SLIDER_MINIMUM && position <= 100);
@@ -446,11 +470,9 @@ test('a dataset opens at the point size its cell count wants', t => {
   }
   assert.throws(
     () => controls.pointSizeSliderPositionForCellCount(0),
-    /positive safe integer cell count/i,
+    { code: 'cell-count' },
   );
 
-  // Publication goes through the control's own input event, so every other
-  // owner of that slider sees it the way it sees a drag.
   viewer.calls.length = 0;
   const published = controls.applyAutomaticPointSize(18_142_044);
   const publishedPosition = Number(dom.pointSizeInput.value);
@@ -466,7 +488,143 @@ test('a dataset opens at the point size its cell count wants', t => {
     [['setPointSize', published]],
   );
   assert.equal(dom.pointSizeDisplay.textContent, formatPointSize(published));
+
+  // The size the page gave is no choice: the setting stays `automatic`. A
+  // position a person moves the slider to is one, at any end of its range,
+  // until `automatic` is restored: then the size of the cells open now.
+  const preference = () => dom.pointSizeInput.dataset.sessionPreference;
+  const restorePreference = value => {
+    dom.pointSizeInput.dataset.sessionPreference = value;
+    dom.pointSizeInput.dispatch('session-preference', { isTrusted: false });
+  };
+  assert.ok(publishedPosition < 0, 'a dataset of millions opens below zero');
+  assert.equal(preference(), 'automatic');
+  for (const position of [String(POINT_SIZE_SLIDER_MINIMUM), '-12', '16.5', '100']) {
+    dom.pointSizeInput.value = position;
+    dom.pointSizeInput.dispatch('input');
+    assert.equal(preference(), position);
+    assert.equal(controls.getPointSizePreference(), position);
+  }
+  restorePreference('automatic');
+  assert.equal(preference(), 'automatic');
+  assert.equal(dom.pointSizeInput.value, String(publishedPosition));
+  restorePreference('7');
+  assert.equal(dom.pointSizeInput.value, '7');
+  assert.deepEqual(viewer.calls.at(-1), ['setPointSize', sliderPositionToPointSize(7)]);
+  // Another dataset opens with none chosen, at its own size.
+  controls.applyAutomaticPointSize(3_696);
+  assert.equal(preference(), 'automatic');
+  assert.notEqual(dom.pointSizeInput.value, '7');
+
+  // While a view shows a tissue whose spots have a width, they are drawn so
+  // wide, to the slider's step; a chosen size stays, and holds until it is let go.
+  const counted = dom.pointSizeInput.value;
+  const drawn = () => viewer.calls.filter(([method]) => method === 'setPointSize').at(-1)[1] / 100;
+  state.spotWidth = 0.0193;
+  state.emit('tissue:changed');
+  assert.equal(preference(), 'automatic');
+  assert.ok(Math.abs(drawn() / 0.0193 - 1) < 0.02, `${drawn()}`);
+  restorePreference('7');
+  state.spotWidth = 0.04;
+  state.emit('view:representation-changed');
+  assert.equal(dom.pointSizeInput.value, '7');
+  restorePreference('automatic');
+  assert.ok(Math.abs(drawn() / 0.04 - 1) < 0.02, `${drawn()}`);
+  state.spotWidth = null;
+  state.emit('view:removed');
+  assert.equal(dom.pointSizeInput.value, counted);
+  state.spotWidth = 50;
+  state.emit('tissue:changed');
+  assert.equal(dom.pointSizeInput.value, '100', 'no wider than the slider reaches');
 });
+
+/** The two depth cues that follow a view's dimension until someone sets them: the slider in 3-D, and what drives it. */
+const DEPTH_CUES = Object.freeze([
+  { name: 'lighting', input: 'lightingInput', display: 'lightingDisplay', method: 'setLightingStrength', get: 'getLightingPreference', in3d: '60' },
+  { name: 'fog', input: 'fogInput', display: 'fogDisplay', method: 'setFogDensity', get: 'getFogPreference', in3d: '50' },
+]);
+
+for (const cue of DEPTH_CUES) {
+  test(`until a ${cue.name} is set each view has the one its dimension opens with, and the slider shows the view worked in`, t => {
+    const restore = installDocument();
+    t.after(restore);
+    const { viewer, dom, smoke, state } = makeOptions();
+    const controls = initRenderControls({ viewer, dom, smoke, state });
+    const calls = () => viewer.calls.filter(([method]) => method === cue.method).map(([, value]) => value);
+    const preference = () => dom[cue.input].dataset.sessionPreference;
+    const shown = () => [dom[cue.input].value, dom[cue.display].textContent];
+    assert.deepEqual(calls(), [null], 'the viewer draws each view as its dimension opens');
+    assert.equal(preference(), FOLLOWS_DIMENSION);
+
+    // A dataset opens so whatever the one before was given.
+    dom[cue.input].value = '35';
+    dom[cue.input].dispatch('input');
+    assert.equal(preference(), '35');
+    for (const [dimension, slider] of [[2, '0'], [3, cue.in3d], [1, '0'], [null, '0'], [3, cue.in3d]]) {
+      viewer.calls.length = 0;
+      assert.equal(controls.applyDatasetDepthCues(dimension)[cue.name], Number(slider) / 100);
+      assert.deepEqual(shown(), [slider, slider], `a dataset opened in ${dimension ?? 'no'} dimension`);
+      assert.deepEqual(calls(), [null]);
+      assert.equal(preference(), FOLLOWS_DIMENSION);
+    }
+    assert.throws(() => controls.applyDatasetDepthCues(4), RangeError);
+
+    // The view switched, or another taken up: the slider follows, and nothing
+    // is set, so the switch stays the one step it is.
+    viewer.calls.length = 0;
+    for (const [dimension, slider] of [[2, '0'], [3, cue.in3d], [1, '0'], [3, cue.in3d]]) {
+      assert.equal(controls.applyViewDimension(dimension)[cue.name], Number(slider) / 100);
+      assert.deepEqual(shown(), [slider, slider], `the view worked in went to ${dimension}-D`);
+      assert.equal(preference(), FOLLOWS_DIMENSION);
+    }
+    assert.deepEqual(calls(), []);
+
+    // Set, even to what the view opened with, it is the person's in every view.
+    dom[cue.input].dispatch('input');
+    assert.equal(preference(), cue.in3d);
+    assert.deepEqual(calls(), [Number(cue.in3d) / 100]);
+    controls.applyViewDimension(2);
+    assert.deepEqual(shown(), [cue.in3d, cue.in3d]);
+    assert.equal(preference(), cue.in3d);
+    assert.deepEqual(calls(), [Number(cue.in3d) / 100]);
+  });
+
+  test(`a restored ${cue.name} preference is drawn as it means now, and one the viewer refuses changes nothing`, t => {
+    const restore = installDocument();
+    t.after(restore);
+    const { viewer, dom, smoke, state } = makeOptions();
+    const controls = initRenderControls({ viewer, dom, smoke, state });
+    controls.applyDatasetDepthCues(3);
+    // A restore (undo, a session, `setting.set`) as `ui-controls.js` does it.
+    const restorePreference = value => {
+      dom[cue.input].dataset.sessionPreference = value;
+      dom[cue.input].dispatchEvent({ type: 'session-preference' });
+    };
+
+    restorePreference('45');
+    assert.equal(controls[cue.get](), '45');
+    assert.equal(dom[cue.display].textContent, '45');
+    assert.deepEqual(viewer.calls.at(-1), [cue.method, 0.45]);
+
+    // Undone in a view switched since: its own dimension's.
+    controls.applyViewDimension(2);
+    assert.equal(dom[cue.input].value, '45');
+    restorePreference(FOLLOWS_DIMENSION);
+    assert.deepEqual(viewer.calls.at(-1), [cue.method, null]);
+    assert.equal(dom[cue.input].value, '0');
+
+    const set = viewer[cue.method];
+    const refusal = new Error(`The viewer refuses the ${cue.name}.`);
+    viewer[cue.method] = () => { throw refusal; };
+    assert.throws(() => restorePreference('70'), error => error === refusal);
+    viewer[cue.method] = set;
+    assert.equal(controls[cue.get](), FOLLOWS_DIMENSION);
+    assert.equal(dom[cue.input].dataset.sessionPreference, FOLLOWS_DIMENSION);
+    assert.equal(dom[cue.input].value, '0');
+    assert.throws(() => restorePreference('101'), RangeError);
+    assert.equal(dom[cue.input].value, '0');
+  });
+}
 
 test('level of detail and culling turn on when a full-detail frame is measured too slow; a person\'s choice stands; the next dataset is measured afresh', t => {
   const restore = installDocument();
@@ -508,6 +666,74 @@ test('level of detail and culling turn on when a full-detail frame is measured t
   assert.equal(viewer.frameCostListeners.size, 0);
 });
 
+test('what the page turned on is recorded as automatic; a choice is recorded, and automatic again measures afresh', t => {
+  const restore = installDocument();
+  t.after(restore);
+  const { viewer, dom, smoke, state } = makeOptions();
+  const controls = initRenderControls({ viewer, dom, smoke, state });
+  const [levels, culling, force] = [dom.hpLodEnabledCheckbox, dom.hpFrustumCullingCheckbox, dom.hpLodForceInput];
+  const recorded = () => [levels.dataset.sessionPreference, culling.dataset.sessionPreference];
+  const shown = () => [levels.checked, culling.checked];
+  const measured = () => viewer.calls.filter(([method]) => method === 'measureFullDetailFrameCost').length;
+  const restorePreference = (box, value) => {
+    box.dataset.sessionPreference = value;
+    box.dispatch('session-preference', { isTrusted: false });
+  };
+  const turnOn = () => {
+    viewer.reportMeasuring();
+    viewer.reportFullDetailFrameCost(120);
+    viewer.reportVerified('faster', 40, 120);
+  };
+  turnOn();
+  assert.deepEqual(shown(), [true, true]);
+  assert.deepEqual(recorded(), ['automatic', 'automatic']);
+
+  // Restored on where the page had it on: chosen now, and no measurement undoes it.
+  restorePreference(levels, 'on');
+  viewer.reportMeasuring();
+  assert.deepEqual(shown(), [true, true]);
+  assert.deepEqual(recorded(), ['on', 'automatic']);
+
+  // Restored off, then to automatic: measured only once neither is chosen, from every cell.
+  restorePreference(levels, 'off');
+  restorePreference(culling, 'off');
+  assert.deepEqual(shown(), [false, false]);
+  viewer.calls.length = 0;
+  restorePreference(culling, 'automatic');
+  assert.equal(measured(), 0);
+  restorePreference(levels, 'automatic');
+  assert.equal(measured(), 1);
+  turnOn();
+  assert.deepEqual(shown(), [true, true]);
+  assert.deepEqual(recorded(), ['automatic', 'automatic']);
+
+  // A box changed by hand is chosen; the other, as the page has it, is not.
+  culling.checked = false;
+  culling.dispatch('change');
+  assert.deepEqual(recorded(), ['automatic', 'off']);
+  restorePreference(culling, 'automatic');
+  turnOn();
+
+  // A level forced is a choice of the levels it is one of.
+  viewer.lodLevelCount = 9;
+  force.max = '8';
+  force.value = '3';
+  force.dispatch('input');
+  assert.deepEqual(recorded(), ['on', 'automatic']);
+
+  // Refused by the viewer: the preference before stands.
+  const accept = viewer.setFrustumCulling;
+  const originalError = console.error;
+  console.error = () => {};
+  viewer.setFrustumCulling = () => { throw new Error('refused'); };
+  restorePreference(culling, 'off');
+  viewer.setFrustumCulling = accept;
+  console.error = originalError;
+  assert.deepEqual(recorded(), ['on', 'automatic']);
+  assert.equal(culling.checked, true);
+  controls.destroy();
+});
+
 test('an automatic choice measured no faster is turned off again, and the next framing is measured afresh', t => {
   const restore = installDocument();
   t.after(restore);
@@ -540,6 +766,24 @@ test('an automatic choice measured no faster is turned off again, and the next f
   viewer.reportVerified('faster', 90, 300);
   assert.deepEqual(toggles(), [['setAdaptiveLOD', true], ['setFrustumCulling', true]]);
   assert.equal(dom.hpFrustumCullingCheckbox.checked, true);
+
+  // Another embedding of the same cells, measured before: its answer applies
+  // at once, with nothing turned off and on again to measure it.
+  viewer.calls.length = 0;
+  viewer.reportVerified('faster', 90, 300, { kind: 'known' });
+  assert.deepEqual(viewer.calls, [], 'on where it was on');
+  // One where every cell is drawn, and no framing could change that.
+  viewer.reportVerified('too-little', 96, 105, { kind: 'known', hopeless: true });
+  assert.deepEqual(viewer.calls, [['setAdaptiveLOD', false], ['setFrustumCulling', false]]);
+  assert.equal(dom.hpPerformanceStatus.textContent, 'Every cell drawn: level of detail and frustum culling measured 96 ms a frame against 105 ms without, not enough faster to leave cells out.');
+  // Other cells, in frames that take nearly as long whatever they draw: not tried, and said so.
+  viewer.reportVerified('too-little', 52.4, 61, { kind: 'known', hopeless: true, tried: false });
+  assert.equal(dom.hpPerformanceStatus.textContent, 'Every cell drawn: a frame takes 61 ms on this device, and at least 52 ms however few cells it draws.');
+  // And back.
+  viewer.calls.length = 0;
+  viewer.reportVerified('faster', 90, 300, { kind: 'known' });
+  assert.deepEqual(toggles(), [['setAdaptiveLOD', true], ['setFrustumCulling', true]]);
+  assert.match(dom.hpPerformanceStatus.textContent, /^Turned on for this dataset: .*300 ms.*90 ms with level of detail and frustum culling/);
   controls.destroy();
   assert.equal(viewer.presentedListeners.size, 0);
 });
@@ -736,7 +980,7 @@ test('smoke conflicts notify and roll back the selector while the public owner r
 
   assert.throws(
     () => controls.applyRenderMode('smoke'),
-    /smoke render mode.*snapshots/i,
+    { code: 'smoke-with-snapshots' },
   );
 });
 
@@ -801,15 +1045,15 @@ test('public smoke rebuild requires one explicit exact grid size', t => {
 
   assert.throws(
     () => controls.rebuildSmokeDensity(),
-    /grid size.*integer.*8 through 128/i,
+    { code: 'smoke-grid-size' },
   );
   assert.throws(
     () => controls.rebuildSmokeDensity('128'),
-    /grid size.*integer.*8 through 128/i,
+    { code: 'smoke-grid-size' },
   );
   assert.throws(
     () => controls.rebuildSmokeDensity(129),
-    /grid size.*integer.*8 through 128/i,
+    { code: 'smoke-grid-size' },
   );
   controls.rebuildSmokeDensity(128);
   assert.deepEqual(smokeCalls, [128]);
@@ -859,7 +1103,7 @@ test('late-bound render-mode observer covers programmatic and DOM publications e
 
   assert.throws(
     () => controls.setRenderModeChangeHandler(null),
-    /render-mode change handler.*exact function/i,
+    { code: 'render-control-function' },
   );
   controls.setRenderModeChangeHandler(mode => {
     observed.push([mode, dom.renderModeSelect.value]);
@@ -1063,6 +1307,14 @@ test('committed smoke changes coalesce and rebuild after one paint generation', 
   assert.equal(frameCallbacks.length, 1);
   frameCallbacks.shift()(2);
   assert.deepEqual(smokeCalls, [currentGridSize]);
+
+  // A figure asked before those frames draws the cloud of the cells shown now; the frames build it no second time.
+  controls.markSmokeDirty();
+  controls.settleSmoke();
+  assert.deepEqual(smokeCalls, [currentGridSize, currentGridSize]);
+  while (frameCallbacks.length > 0) frameCallbacks.shift()(3);
+  controls.settleSmoke();
+  assert.deepEqual(smokeCalls, [currentGridSize, currentGridSize]);
 });
 
 test('render-control destroy cancels and fences debounce and first-frame owners', t => {
@@ -1308,7 +1560,101 @@ test('the maturity tag names the selected mode, not the control', t => {
   assert.equal(dom.renderModeMaturityTag.hidden, true);
 });
 
-test('culling is tried only where a cell may lie outside the view, and a framing where nothing could be drawn fewer is not measured', t => {
+test('the line under Render mode says how far the smoke is prepared, once a frame, and goes with the cloud', t => {
+  const restore = installDocument();
+  t.after(restore);
+  const prior = Object.getOwnPropertyDescriptor(globalThis, 'requestAnimationFrame');
+  const priorCancel = Object.getOwnPropertyDescriptor(globalThis, 'cancelAnimationFrame');
+  const frames = new Map();
+  let nextFrame = 1;
+  Object.defineProperty(globalThis, 'requestAnimationFrame', {
+    configurable: true, writable: true, value(callback) { frames.set(nextFrame, callback); return nextFrame++; },
+  });
+  Object.defineProperty(globalThis, 'cancelAnimationFrame', {
+    configurable: true, writable: true, value(id) { frames.delete(id); },
+  });
+  t.after(() => {
+    for (const [name, descriptor] of [['requestAnimationFrame', prior], ['cancelAnimationFrame', priorCancel]]) {
+      if (descriptor === undefined) delete globalThis[name]; else Object.defineProperty(globalThis, name, descriptor);
+    }
+  });
+  const frame = () => {
+    const pending = [...frames.values()];
+    frames.clear();
+    for (const callback of pending) callback(0);
+  };
+  const { viewer, dom, smoke, state } = makeOptions();
+  const controls = initRenderControls({ viewer, dom, smoke, state });
+  const line = () => (dom.renderModeStatus.hidden ? null : dom.renderModeStatus.textContent);
+
+  // Points: no line, and nothing is read a frame.
+  assert.equal(line(), null);
+  assert.equal(frames.size, 0);
+
+  // Smoke chosen: the noise is not started until the first smoke frame (0),
+  // then made over many frames; the line follows it, one read a frame.
+  viewer.smokeNoisePreparation = 0;
+  assert.equal(controls.applyRenderMode('smoke'), true);
+  assert.equal(line(), 'Preparing the smoke… 0%');
+  assert.equal(frames.size, 1);
+  // Every slice drawn, the cloud's first frame still to come: no 100 %.
+  for (const [made, said] of [[0.004, 'Preparing the smoke… 0%'], [0.42, 'Preparing the smoke… 42%'],
+    [0.999, 'Preparing the smoke… 99%'], [1, 'Drawing the smoke…']]) {
+    viewer.smokeNoisePreparation = made;
+    frame();
+    assert.equal(line(), said);
+    assert.equal(frames.size, 1);
+  }
+  // Made: the line goes, and nothing more is read.
+  viewer.smokeNoisePreparation = null;
+  frame();
+  assert.equal(line(), null);
+  assert.equal(frames.size, 0);
+
+  // A lost graphics context took the noise with it: on the restored one it is
+  // made again, and the line says so.
+  const graphics = phase => { for (const listener of [...viewer.graphicsResetListeners]) listener(phase); };
+  graphics('lost');
+  viewer.smokeNoisePreparation = 0;
+  graphics('restored');
+  assert.equal(line(), 'Preparing the smoke… 0%');
+  viewer.smokeNoisePreparation = null;
+  frame();
+  assert.equal(line(), null);
+  assert.equal(frames.size, 0);
+
+  // A new noise resolution makes the noise again, and the line says so;
+  // leaving smoke takes the line away at once.
+  viewer.smokeNoisePreparation = 0.1;
+  controls.updateNoiseResolutionSlider();
+  assert.equal(line(), 'Preparing the smoke… 10%');
+  assert.equal(controls.applyRenderMode('points'), true);
+  assert.equal(line(), null);
+  assert.equal(frames.size, 0);
+
+  // A smoke failure while preparing settles in Points without the line.
+  viewer.smokeNoisePreparation = 0.3;
+  controls.applyRenderMode('smoke');
+  assert.equal(line(), 'Preparing the smoke… 30%');
+  const notificationCenter = getNotificationCenter();
+  const originalError = notificationCenter.error;
+  notificationCenter.error = () => {};
+  t.after(() => { notificationCenter.error = originalError; });
+  controls.settleSmokeRenderFailure(new Error('synthetic smoke failure'));
+  assert.equal(line(), null);
+  assert.equal(frames.size, 0);
+
+  // Destroyed while preparing: no frame is left asking.
+  viewer.smokeNoisePreparation = 0.5;
+  controls.applyRenderMode('smoke');
+  assert.equal(frames.size, 1);
+  controls.destroy();
+  assert.equal(frames.size, 0);
+  assert.equal(line(), null);
+  assert.equal(viewer.graphicsResetListeners.size, 0);
+});
+
+test('culling is tried with level of detail, and alone only where a cell may lie outside the view; a framing where nothing could be drawn fewer is not measured', t => {
   const restore = installDocument();
   t.after(restore);
   const { viewer, dom, smoke, state } = makeOptions();
@@ -1316,12 +1662,24 @@ test('culling is tried only where a cell may lie outside the view, and a framing
   const toggles = () => viewer.calls.filter(([method]) => method === 'setAdaptiveLOD' || method === 'setFrustumCulling');
   const measured = () => viewer.calls.filter(([method]) => method === 'measureFullDetailFrameCost');
 
-  // Too slow with every cell in view: level of detail alone is tried.
+  // Too slow with every cell in view: both are tried, so a view moved into later is culled.
   viewer.calls.length = 0;
   viewer.reportFullDetailFrameCost(120, { cullable: false });
-  assert.deepEqual(toggles(), [['setAdaptiveLOD', true]]);
-  assert.match(dom.hpPerformanceStatus.textContent, /120 ms here; measuring level of detail\.$/);
+  assert.deepEqual(toggles(), [['setAdaptiveLOD', true], ['setFrustumCulling', true]]);
+  assert.match(dom.hpPerformanceStatus.textContent, /120 ms here; measuring level of detail and frustum culling\.$/);
   viewer.reportVerified('not-faster', 118, 120);
+
+  // No reduced level for its cells: culling alone, and only where a cell may lie outside.
+  const levels = viewer.lodLevelCount;
+  viewer.lodLevelCount = 1;
+  for (const cullable of [false, true]) {
+    viewer.reportMeasuring();
+    viewer.calls.length = 0;
+    viewer.reportFullDetailFrameCost(120, { cullable });
+    assert.deepEqual(toggles(), cullable ? [['setFrustumCulling', true]] : []);
+  }
+  viewer.reportVerified('not-faster', 118, 120);
+  viewer.lodLevelCount = levels;
 
   // Nothing could be drawn fewer: nothing is turned on, and the next
   // framing (a zoom that leaves cells out) is measured afresh.
@@ -1356,7 +1714,7 @@ test('frames the browser cannot time apart are not kept, and the tip says so, wi
   controls.destroy();
 });
 
-test('a background never chosen follows the theme to its twin; a chosen one stays', t => {
+test('a background never chosen follows the theme and stays the setting "theme"; a pick is the setting, kept', t => {
   let stored = null;
   const restore = installDocument('studio', {
     getItem: () => stored,
@@ -1364,6 +1722,7 @@ test('a background never chosen follows the theme to its twin; a chosen one stay
       stored = value;
     },
     removeItem() {
+      stored = null;
     },
   });
   t.after(restore);
@@ -1372,21 +1731,27 @@ test('a background never chosen follows the theme to its twin; a chosen one stay
   dom.backgroundSelect.ownerDocument = { defaultView: page };
   initRenderControls({ viewer, dom, smoke, state });
   const themeChange = theme => {
+    globalThis.document.documentElement.dataset.theme = theme;
     for (const listener of page.listeners.get('cellucid:theme-change') ?? []) {
       listener({ detail: { theme } });
     }
   };
+  // What a session and a history step record of the Background.
+  const preference = () => dom.backgroundSelect.dataset.sessionPreference;
 
+  assert.equal(preference(), 'theme');
   themeChange('dark');
   assert.equal(dom.backgroundSelect.value, 'studio-dark');
   assert.equal(globalThis.document.documentElement.dataset.viewerBackground, 'studio-dark');
   assert.deepEqual(viewer.calls.at(-1), ['setBackground', 'studio-dark']);
+  assert.equal(preference(), 'theme', 'a theme change is no change of the setting');
   assert.equal(stored, null, 'following the theme is not a choice and is not kept');
   themeChange('light');
   assert.equal(dom.backgroundSelect.value, 'studio');
 
   dom.backgroundSelect.value = 'atelier';
   dom.backgroundSelect.dispatch('change');
+  assert.equal(preference(), 'atelier');
   assert.equal(stored, 'atelier');
   const callsBefore = viewer.calls.length;
   themeChange('dark');
@@ -1394,24 +1759,57 @@ test('a background never chosen follows the theme to its twin; a chosen one stay
   assert.equal(viewer.calls.length, callsBefore);
 });
 
-test('a background put back by a restore or an action is shown, not kept as the person\'s pick', t => {
+test('a restored preference shows what it means now and keeps nothing; a kept pick is the preference a page starts with', t => {
   let stored = null;
   const restore = installDocument('studio', {
     getItem: () => stored,
     setItem: (key, value) => { stored = value; },
-    removeItem() {},
+    removeItem() { stored = null; },
   });
   t.after(restore);
   const { viewer, dom, smoke, state } = makeOptions();
-  initRenderControls({ viewer, dom, smoke, state });
-  dom.backgroundSelect.value = 'studio-dark';
-  dom.backgroundSelect.dispatch('change', { isTrusted: false });
-  assert.deepEqual(viewer.calls.at(-1), ['setBackground', 'studio-dark']);
-  assert.equal(globalThis.document.documentElement.dataset.viewerBackground, 'studio-dark');
-  assert.equal(stored, null, 'an undo of a theme step kept the background it put back');
-  dom.backgroundSelect.value = 'nebula';
+  const page = new FakeElement();
+  dom.backgroundSelect.ownerDocument = { defaultView: page };
+  const controls = initRenderControls({ viewer, dom, smoke, state });
+  // A restore (undo, a session, `setting.set`) as `ui-controls.js` does it.
+  const restorePreference = value => {
+    dom.backgroundSelect.dataset.sessionPreference = value;
+    dom.backgroundSelect.dispatchEvent({ type: 'session-preference' });
+  };
+
+  restorePreference('nebula');
+  assert.deepEqual(viewer.calls.at(-1), ['setBackground', 'nebula']);
+  assert.equal(globalThis.document.documentElement.dataset.viewerBackground, 'nebula');
+  assert.equal(controls.getBackgroundPreference(), 'nebula');
+  assert.equal(stored, null, 'a restore is not this browser\'s pick');
+  for (const listener of page.listeners.get('cellucid:theme-change') ?? []) listener({ detail: { theme: 'light' } });
+  assert.equal(dom.backgroundSelect.value, 'nebula', 'a chosen background stays whatever the theme');
+
+  // The theme's own, under the theme shown now.
+  globalThis.document.documentElement.dataset.theme = 'dark';
+  restorePreference('theme');
+  assert.equal(dom.backgroundSelect.value, 'studio-dark');
+  assert.equal(controls.getBackgroundPreference(), 'theme');
+
+  // A preference the viewer refuses puts the one before back.
+  const setBackground = viewer.setBackground;
+  const refusal = new Error('The viewer refuses the background.');
+  viewer.setBackground = () => { throw refusal; };
+  assert.throws(() => restorePreference('white'), error => error === refusal);
+  viewer.setBackground = setBackground;
+  assert.equal(dom.backgroundSelect.dataset.sessionPreference, 'theme');
+  assert.equal(dom.backgroundSelect.value, 'studio-dark');
+
+  // A pick is kept; the next page starts with it as its preference.
+  dom.backgroundSelect.value = 'grid-dark';
   dom.backgroundSelect.dispatch('change');
-  assert.equal(stored, 'nebula', 'a person\'s own pick is kept');
+  assert.equal(stored, 'grid-dark');
+  controls.destroy();
+  const next = makeOptions();
+  globalThis.document.documentElement.dataset.viewerBackground = 'grid-dark';
+  const nextControls = initRenderControls({ viewer: next.viewer, dom: next.dom, smoke: next.smoke, state: next.state });
+  assert.equal(next.dom.backgroundSelect.dataset.sessionPreference, 'grid-dark');
+  nextControls.destroy();
 });
 
 test('density ink: its rows show only in that look, the mix only for a continuous field, and both reach the viewer', t => {
@@ -1463,6 +1861,31 @@ test('density ink: its rows show only in that look, the mix only for a continuou
   assert.equal(dom.inkControls.hidden, true);
   assert.equal(dom.inkMixRow.hidden, true);
   assert.equal(dom.hpInkMixSelect.value, 'colors');
+
+  // The viewer left the look, whose targets the GPU refused at the frame's
+  // size, for the one before it: the select shows that look, the rows go,
+  // and the refusal is said once.
+  dom.hpShaderQualitySelect.value = 'ink';
+  dom.hpShaderQualitySelect.dispatch('change');
+  const notificationCenter = getNotificationCenter();
+  const originalError = notificationCenter.error;
+  const said = [];
+  notificationCenter.error = (message, options) => said.push([message, options.title]);
+  t.after(() => {
+    notificationCenter.error = originalError;
+  });
+  t.mock.method(console, 'warn', () => {});
+  const refusal = new RangeError("The density ink's targets for 310×400 pixels (2.84 MB) could not be allocated on the GPU (out of memory).");
+  controls.settleInkRenderFailure(refusal, 'light');
+  assert.equal(dom.hpShaderQualitySelect.value, 'light');
+  assert.equal(dom.inkControls.hidden, true);
+  assert.equal(said.length, 1);
+  assert.ok(said[0][0].includes('310×400'), 'in the refusal\'s words');
+  // A background the GPU could not make is said the same way; the select keeps what was chosen.
+  const background = dom.backgroundSelect.value;
+  controls.sayBackdropLookFailure(new RangeError('The GPU gave no room for it.'));
+  assert.match(said[1][0], /plain color.*The GPU gave no room for it\./s);
+  assert.equal(dom.backgroundSelect.value, background);
 
   controls.destroy();
   assert.equal(state.listenerCount('visibility:changed'), 0, 'destroy stops following the state');

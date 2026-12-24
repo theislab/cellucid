@@ -208,8 +208,10 @@ test('the sidebar control standard holds on one open sidebar', async ({ page }) 
       for (const input of document.querySelectorAll('input[type="range"]')) {
         const readout = input.closest('.slider-row')?.querySelector('.slider-value') ?? null;
         if (readout === null) continue;
-        // A preference slider (Max edges) records and shows the person's preference, not the thumb.
-        const value = input.dataset.sessionPreference ?? input.value;
+        // A preference slider (Max edges) records and shows the person's preference, not the thumb;
+        // while its preference is the word for none chosen (3D lighting), it shows the thumb's value.
+        const { sessionPreference, sessionPreferenceUnchosen } = input.dataset;
+        const value = sessionPreference === sessionPreferenceUnchosen ? input.value : sessionPreference;
         const atMin = controlReadout(input, input.min);
         const atMax = controlReadout(input, input.max);
         rows.push({

@@ -33,6 +33,7 @@
   font-weight: var(--font-weight-medium);
   line-height: var(--leading-tight);
   text-align: center;
+  text-decoration: none; /* a button that leads elsewhere is a link */
   border-radius: var(--radius-full);
   padding: var(--control-button-padding-y) var(--control-button-padding-x);
   border: var(--border-control);
@@ -76,6 +77,17 @@
   /* Measured from the padding box, so the border is added back. */
   inset: calc(-1 * (var(--control-hit-extend) + var(--border-width-1)))
     calc(-1 * var(--border-width-1));
+}
+
+/* What is drawn small is pressed large with a mouse too, as the (i) is: a
+   compact button above and below, an icon button all round. */
+.btn-compact::after {
+  inset-block: calc(-1 * (max(var(--control-compact-hit), var(--control-hit-extend)) + var(--border-width-1)));
+}
+
+.icon-btn::after {
+  inset: calc(-1 * (max(var(--control-icon-hit), var(--control-hit-extend)) + var(--border-width-1)))
+    calc(-1 * (var(--control-icon-hit) + var(--border-width-1)));
 }
 
 .btn-primary,
@@ -249,16 +261,17 @@
   color: var(--color-text-secondary);
 }
 
-/* The whole text of a row cut to one line, on a click or a tap
-   (ui/components/full-text-reveal.js): the info tooltip's surface, one short
-   paragraph. */
+/* The whole text of what its box cuts, pointed at or with the focus
+   (ui/components/full-text-reveal.js): the info tooltip's surface, a line
+   for each text. */
 .full-text-popover {
   position: fixed;
-  z-index: calc(var(--z-notification) + 1);
+  inset: auto;
+  margin: 0;
   background: var(--color-surface-elevated);
   border: var(--border-default);
   box-shadow: var(--shadow-lg);
-  max-width: min(300px, calc(100vw - var(--space-4)));
+  max-width: min(420px, calc(100vw - var(--space-4)));
   max-height: calc(100vh - var(--space-4));
   overflow: auto;
   box-sizing: border-box;
@@ -267,6 +280,14 @@
   line-height: var(--leading-relaxed);
   color: var(--color-text-primary);
   overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+/* The text of a select, laid out to ask how wide it is: never seen. */
+.full-text-probe {
+  position: fixed;
+  visibility: hidden;
+  white-space: pre;
 }
 
 /* A tip: a title row with its close button, short paragraphs or a list, and
@@ -331,9 +352,10 @@
   margin: 0;
 }
 
-/* A live line of the component the tip belongs to: what it is doing now. */
+/* A live line of the component the tip belongs to: what it is doing now, each thing on a line where it says several. */
 .info-tip-now {
   margin: 0;
+  white-space: pre-line;
   color: var(--color-text-primary);
 }
 

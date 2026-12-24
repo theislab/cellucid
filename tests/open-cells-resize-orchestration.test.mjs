@@ -9,7 +9,9 @@
  * of them would; a step that cannot grow what is shown leaves the cells as
  * they were; growing keeps a selection under way; the view's surfaces are
  * drawn once the resize has colored the view again; a resize records no cost
- * of showing a cell (only openings do, `opening-cost.test.mjs`).
+ * of showing a cell (only openings do, `opening-cost.test.mjs`); a growth is
+ * said to who waits for it from its start until its end, or with why it
+ * stopped until the cells are read again.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -17,7 +19,9 @@ import test from 'node:test';
 import { createOpenCellsResize } from '../assets/js/app/open-cells-resize.js';
 import { createCellIdentity } from '../assets/js/data/cell-identity.js';
 import { EmbeddingLoadError } from '../assets/js/data/data-mapping-candidates.js';
+import { openingAtRest, openingOf } from '../assets/js/data/opening-rest.js';
 import { cellsSteady, cellWorkRunning, trackCellWork } from '../assets/js/data/open-cells-work.js';
+import { viewsSteady } from '../assets/js/app/state/managers/views-change.js';
 import { resetShownCells, shownMsPerCell } from '../assets/js/data/opening-cost.js';
 import { settle } from './helpers/virtual-time.mjs';
 
@@ -84,7 +88,8 @@ function fakeState(n0, { live = 'X_umap' } = {}) {
     getDimensionManager: () => ({
       residentLayouts: () => [...resident].map(([layoutKey, dimension]) => ({ layoutKey, dimension, path: `obsm/${layoutKey}` })),
       getLayout: key => ({ dimension: resident.get(key) ?? 2 }),
-      resizeCells(n, added) {
+      resizedPositions: (key, n) => new Float32Array(n * resident.get(key)),
+      resizeCells(n, added, made) {
         calls.resizeCells.push({ n, added: [...added.keys()] });
         const out = new Map();
         for (const [key, dimension] of [...resident]) {
@@ -92,7 +97,7 @@ function fakeState(n0, { live = 'X_umap' } = {}) {
             resident.delete(key);
             continue;
           }
-          out.set(key, new Float32Array(n * dimension));
+          out.set(key, made.get(key) ?? new Float32Array(n * dimension));
         }
         return out;
       },
@@ -101,10 +106,11 @@ function fakeState(n0, { live = 'X_umap' } = {}) {
       calls.resizeOpenCells.push(change);
       state.pointCount = change.n;
       state.cellPriority = change.priority;
-      return { from: 0, to: change.n, released: [], extended: [], droppedGroups: [], resetRanges: [], resumeActive: null };
+      return { from: 0, to: change.n, released: [], extended: [], resetRanges: [], resumeActive: null };
     },
     setFieldLoader() {},
     setVarFieldLoader() {},
+    resizeFeatureLists() {},
     publishResizedCells(options) { calls.publish.push(options); },
     adoptMappingCandidates() {},
     emit(event) { calls.events.push(event); },
@@ -113,17 +119,26 @@ function fakeState(n0, { live = 'X_umap' } = {}) {
   return state;
 }
 
-/** The app around the resize. `rows(path, rows)` answers a positions read. */
-function harness(n0, { growth = null, live = 'X_umap', rows = null } = {}) {
+/** The app around the resize. `rows(path, rows)` answers a positions read, `order()` holds the making of an order. */
+function harness(n0, { growth = null, live = 'X_umap', rows = null, order = null } = {}) {
   const source = fakeSource(n0, growth);
   const state = fakeState(n0, { live });
   const said = [];
   const counts = { retireSelections: 0, adoptStage: 0 };
   /** What colors the view and what draws its surfaces, in order. */
   const drawn = [];
+  /** What was asked of the orders the cells are drawn in. */
+  const ordered = [];
   const resizer = createOpenCellsResize({
     state,
-    viewer: { hasSnapshots: () => false, resetVectorFieldOverlay() {} },
+    viewer: {
+      hasSnapshots: () => false,
+      resetVectorFieldOverlay() {},
+      prepareDrawOrder: async positions => {
+        ordered.push(positions);
+        await order?.();
+      },
+    },
     notify: text => said.push(text),
     runtime: {
       readPositionRows: async ({ path, dimension, rows: range, signal }) => {
@@ -146,7 +161,7 @@ function harness(n0, { growth = null, live = 'X_umap', rows = null } = {}) {
       refreshView: () => drawn.push('surfaces'),
     },
   });
-  return { source, state, said, counts, drawn, resizer };
+  return { source, state, said, counts, drawn, ordered, resizer };
 }
 
 const GROWTH = Object.freeze({
@@ -154,6 +169,26 @@ const GROWTH = Object.freeze({
   steps: Object.freeze([200, 1000]),
   step: Object.freeze({ mode: 'subsample', method: 'uniform', seed: 1, strict: true }),
   final: Object.freeze({ mode: 'all' }),
+});
+
+test('cells added are shown once the order they are drawn in is there, made of the very positions shown; none is made without a map', async () => {
+  let land;
+  const landed = new Promise(resolve => { land = resolve; });
+  const { source, state, ordered, resizer } = harness(100, { order: () => landed });
+  const resizing = resizer.resize({ annData: source, cellSubset: { mode: 'subsample', method: 'uniform', seed: 1, k: 300 } });
+  while (ordered.length < 1) await new Promise(resolve => setImmediate(resolve));
+  for (let turn = 0; turn < 5; turn++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(state.calls.resizeOpenCells.length, 0);
+  assert.equal(state.pointCount, 100);
+  land();
+  assert.equal((await resizing).inPlace, true);
+  assert.equal(state.pointCount, 300);
+  assert.strictEqual(state.calls.resizeOpenCells[0].positions, ordered[0]);
+
+  const none = harness(100, { live: null });
+  await none.resizer.resize({ annData: none.source, cellSubset: { mode: 'subsample', method: 'uniform', seed: 1, k: 300 } });
+  assert.equal(none.state.pointCount, 300);
+  assert.deepEqual(none.ordered, []);
 });
 
 test('Apply while a step reads its cells opens Apply\'s cells; the step never takes or gives another\'s request', async () => {
@@ -200,7 +235,7 @@ test('Apply while a step reads the added rows: the step reads the cells before b
 test('the commit is checked whole before anything changes', async () => {
   // The live view's embedding is not resident: nothing changes, the cells before are read back.
   const { source, state, resizer } = harness(100, { live: 'X_tsne' });
-  await assert.rejects(resizer.resize({ annData: source, cellSubset: { mode: 'subsample', method: 'uniform', seed: 1, k: 300 } }), /X_tsne/);
+  await assert.rejects(resizer.resize({ annData: source, cellSubset: { mode: 'subsample', method: 'uniform', seed: 1, k: 300 } }), { code: 'resize-layout-not-loaded' });
   assert.equal(state.pointCount, 100);
   assert.equal(state.calls.resizeCells.length, 0);
   assert.equal(state.calls.resizeOpenCells.length, 0);
@@ -210,7 +245,7 @@ test('the commit is checked whole before anything changes', async () => {
   const shortRows = harness(100);
   const manager = shortRows.state.getDimensionManager();
   shortRows.state.getDimensionManager = () => ({ ...manager, getLayout: () => ({ dimension: 3 }) });
-  await assert.rejects(shortRows.resizer.resize({ annData: shortRows.source, cellSubset: { mode: 'subsample', method: 'uniform', seed: 1, k: 300 } }), /hold/);
+  await assert.rejects(shortRows.resizer.resize({ annData: shortRows.source, cellSubset: { mode: 'subsample', method: 'uniform', seed: 1, k: 300 } }), { code: 'resize-embedding-length' });
   assert.equal(shortRows.state.pointCount, 100);
   assert.equal(shortRows.state.calls.resizeCells.length, 0);
 });
@@ -304,11 +339,16 @@ test('the view\'s legend and Color by menu are drawn once the resize has colored
   const resize = state.resizeOpenCells;
   state.resizeOpenCells = change => ({ ...resize(change), resumeActive: { source: 'obs', index: 0 } });
   state.activeFieldSource = null;
-  // A field read that answers on a later task: the colors wait for it, then the surfaces.
+  // A field read that answers on a later task: the colors wait for it, then the surfaces. No view is whole until then.
   state.ensureFieldLoaded = async () => { await new Promise(resolve => setImmediate(resolve)); };
-  state.setActiveField = index => drawn.push(`colored by ${index}`);
+  const whole = [];
+  state.setActiveField = index => {
+    whole.push(viewsSteady() === null);
+    drawn.push(`colored by ${index}`);
+  };
   await resizer.resize({ annData: source, cellSubset: { mode: 'subsample', method: 'uniform', seed: 1, k: 800 } });
   assert.deepEqual(drawn, ['colored by 0', 'surfaces']);
+  assert.deepEqual([whole, viewsSteady()], [[false], null]);
 });
 
 test('a resize is not an opening: it records no cost of showing a cell', async () => {
@@ -325,15 +365,15 @@ test('a resize is not an opening: it records no cost of showing a cell', async (
 
 test('what could not stay is said once, by what happened to it', async () => {
   const { describeOutcome } = await import('../assets/js/app/open-cells-resize.js');
-  assert.equal(describeOutcome({ droppedGroups: [], resetRanges: [], extended: [] }), '');
+  assert.equal(describeOutcome({ resetRanges: [], extended: [] }), '');
   assert.equal(
-    describeOutcome({ droppedGroups: ['late'], resetRanges: ['the filter of score'], extended: ['label'] }),
-    'The highlight group "late" has no cell open now and was removed. No cell open now lies in the filter of score: it was reset. '
+    describeOutcome({ resetRanges: ['the filter of score'], extended: ['label'] }),
+    'No cell open now lies in the filter of score: it was reset. '
       + 'The cells added hold categories "label" had not shown: shown beside the others, which keep their colors.'
   );
   assert.equal(
-    describeOutcome({ droppedGroups: ['a', 'b'], resetRanges: [], extended: ['x', 'y'] }),
-    '2 highlight groups have no cell open now and were removed: "a", "b". The cells added hold categories "x", "y" had not shown: shown beside the others, which keep their colors.'
+    describeOutcome({ resetRanges: [], extended: ['x', 'y'] }),
+    'The cells added hold categories "x", "y" had not shown: shown beside the others, which keep their colors.'
   );
 });
 
@@ -356,7 +396,7 @@ test('a subsample grown from few chunks grows in chunk order, then is put in pri
     final: { mode: 'kept', spec: { method: 'blocks', seed: 1, k: 300 }, kept: Uint32Array.from({ length: 300 }, (_, i) => i) },
     chunked: true,
   };
-  const { state, said, resizer } = harness(100);
+  const { state, said, ordered, resizer } = harness(100);
   let subset = { ...subsetOf(100, false), growth: plan };
   const requests = [];
   const source = {
@@ -374,19 +414,49 @@ test('a subsample grown from few chunks grows in chunk order, then is put in pri
   const reorders = [];
   state.getDimensionManager = (() => {
     const manager = state.getDimensionManager();
-    return () => ({ ...manager, reorderCells: order => { reorders.push(order); return new Map([['X_umap', new Float32Array(order.length * 2)]]); } });
+    return () => ({
+      ...manager,
+      reorderedPositions: (key, order) => new Float32Array(order.length * 2),
+      reorderCells: (order, made) => { reorders.push(order); return made; },
+    });
   })();
   state.reorderOpenCells = change => {
-    state.calls.resizeOpenCells.push({ reorder: change.order });
-    return { from: 300, to: 300, released: [], extended: [], droppedGroups: [], resetRanges: [], resumeActive: null };
+    state.calls.resizeOpenCells.push({ reorder: change.order, positions: change.positions });
+    return { from: 300, to: 300, released: [], extended: [], resetRanges: [], resumeActive: null };
   };
   await resizer.grow(source, new AbortController().signal);
   assert.deepEqual(requests.map(request => request.mode === 'chunks' ? request.chunks.cells : request.mode), [200, 300, 'kept']);
   assert.equal(state.pointCount, 300);
   assert.equal(reorders.length, 1);
+  // Each step's cells, and the same cells in their last order, were shown at the positions their drawing order was made of.
+  assert.deepEqual(state.calls.resizeOpenCells.map(({ positions }) => positions), ordered);
   // Open cell j (row 299 - j) was open cell 299 - j in chunk order.
   assert.deepEqual(Array.from(reorders[0].subarray(0, 3)), [299, 298, 297]);
   assert.deepEqual(said, []);
+});
+
+test('a growth is said from its start until its last step; one that fails says why until the cells are read again or another dataset is open', async () => {
+  const grown = harness(100, { growth: GROWTH });
+  const seen = [];
+  grown.source.hold = () => { seen.push(openingOf()); };
+  const growing = grown.resizer.grow(grown.source, new AbortController().signal);
+  assert.deepEqual(openingOf(), { to: 1000, stopped: null }, 'in the turn it begins in');
+  await openingAtRest();
+  assert.equal(grown.state.pointCount, N_OBS, 'every step is done');
+  assert.deepEqual(seen, [{ to: 1000, stopped: null }, { to: 1000, stopped: null }]);
+  assert.equal(openingOf(), null);
+  await growing;
+  for (const again of ['read', 'replaced']) {
+    const failing = harness(100, { growth: GROWTH });
+    failing.source.hold = request => { if (request.mode === 'all') throw new Error('The host closed the connection'); };
+    const publication = new AbortController();
+    await failing.resizer.grow(failing.source, publication.signal);
+    assert.deepEqual(openingOf(), { to: 1000, stopped: 'The host closed the connection.' });
+    await openingAtRest();
+    if (again === 'read') await failing.resizer.resize({ annData: failing.source, cellSubset: { mode: 'subsample', method: 'uniform', seed: 1, k: 300 } });
+    else publication.abort(new Error('Another dataset was published'));
+    assert.equal(openingOf(), null, again);
+  }
 });
 
 test('a growth step publishes the cells it grows to, so the GPU stores are made for them once; Apply names none', async () => {

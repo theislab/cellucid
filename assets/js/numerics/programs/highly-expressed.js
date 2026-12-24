@@ -42,6 +42,7 @@ import {
   blockOf, geneRunReads, geneUnitEnd, geneUnitFirst, geneUnitReads, geneUnitsOf, grainOf, grainReads, rowUnitReads, scopeRowOf, streamBuffers, streamShape,
 } from '../pass/stream.js';
 import { defineProgram } from '../program.js';
+import { ContractError } from '../../utils/errors.js';
 
 /** Whether `value` is more than the share `limit` of its cell's total allows: never where either is not a number. */
 const overLimit = (value, limit) => value - value === 0 && value > limit;
@@ -51,12 +52,12 @@ export const HIGHLY_EXPRESSED = defineProgram({
   wasm: false,
   streams: { X: { traversals: () => 2 } },
   shape: (params, lengths, { X }) => {
-    const refuse = message => {
-      throw new TypeError(`Program 'highly-expressed': ${message}`);
+    const refuse = (code, message) => {
+      throw new ContractError(code, `Program 'highly-expressed': ${message}`);
     };
     const pass = streamShape(X, lengths, refuse);
-    if (lengths.total !== X.rows) refuse(`total holds ${formatCountOf(lengths.total ?? 0, 'value')}: one a cell (${X.rows}).`);
-    if (!(params.maxFraction >= 0 && params.maxFraction <= 1)) refuse(`maxFraction is a share of a cell's total, from 0 to 1, not ${String(params.maxFraction)}.`);
+    if (lengths.total !== X.rows) refuse('highly-expressed-total-length', `total holds ${formatCountOf(lengths.total ?? 0, 'value')}: one a cell (${X.rows}).`);
+    if (!(params.maxFraction >= 0 && params.maxFraction <= 1)) refuse('highly-expressed-max-fraction', `maxFraction is a share of a cell's total, from 0 to 1, not ${String(params.maxFraction)}.`);
     return { ...pass, grains: grainsOf(X.rows) };
   },
   buffers: S => ({
@@ -64,8 +65,8 @@ export const HIGHLY_EXPRESSED = defineProgram({
     total: { type: 'f64', length: S.n, role: 'input' },
     // By the stream's gene: 1 where it is marked.
     marked: { type: 'u8', length: S.G, role: 'state' },
-    // By pass row. By genes, row unit u owns its part; by cells, a grain's unit writes its rows once.
-    cellKept: { type: 'f64', length: S.rowUnits * S.rowUnit, role: 'state', owned: { by: S.rowUnits, row: S.rowUnit } },
+    // By pass row. By genes, row unit u owns its part; by cells, a grain's unit writes its rows once, which makes it state.
+    cellKept: { type: 'f64', length: S.rowUnits * S.rowUnit, role: 'state', ...(S.orientation === BY_GENES ? { owned: { by: S.rowUnits, row: S.rowUnit } } : {}) },
     kept: { type: 'f64', length: S.n, role: 'output' },
     excluded: { type: 'u8', length: S.G, role: 'output' },
   }),
@@ -167,13 +168,14 @@ export const HIGHLY_EXPRESSED = defineProgram({
         const { head, ptr, minor, val, marked, cellKept } = c.v;
         const from = rowUnitFirst(c.S, u);
         const to = rowUnitEnd(c.S, u);
+        const held = c.from.cellKept;
         for (let gene = 0; gene < head[1] - head[0]; gene++) {
           if (marked[head[0] + gene] === 1) continue;
           const low = firstAtOrAfter(minor, ptr[gene], ptr[gene + 1], from);
           const high = firstAtOrAfter(minor, low, ptr[gene + 1], to);
           for (let e = low; e < high; e++) {
             const value = val[e];
-            if (value - value === 0 && value !== 0) cellKept[minor[e]] += value;
+            if (value - value === 0 && value !== 0) cellKept[minor[e] - held] += value;
           }
         }
       },
@@ -202,7 +204,8 @@ export const HIGHLY_EXPRESSED = defineProgram({
     const [mark, sum] = S.orientation === BY_CELLS ? ['markRuns', 'keptRows'] : ['markGenes', 'keptCells'];
     for (let j = 0; j < S.blocks; j++) yield [mark, j];
     for (let j = 0; j < S.blocks; j++) yield [sum, S.blocks + j];
-    yield ['gather', 'cellKept'];
+    // By genes the sums are each row unit's own: the first worker, which places them, takes every part.
+    if (S.orientation === BY_GENES) yield ['gather', 'cellKept'];
     const [excluded] = yield ['place'];
     return { summary: { cells: S.n, genes: S.G, excluded } };
   },
@@ -210,7 +213,8 @@ export const HIGHLY_EXPRESSED = defineProgram({
     { phase: S.orientation === BY_GENES ? 'markGenes' : 'markRuns', count: S.entries, calls: S.blocks },
     { phase: S.orientation === BY_GENES ? 'keptCells' : 'keptRows', count: S.entries, calls: S.blocks },
     { phase: 'place', count: S.n + S.G, calls: 1 },
-    { exchange: 'gather', buffer: 'cellKept', count: 1 },
+    // By cells the sums are state, which no gather moves.
+    ...(S.orientation === BY_GENES ? [{ exchange: 'gather', buffer: 'cellKept', count: 1 }] : []),
   ],
   // One worker's nanoseconds for one count of each phase's work, for a price before this machine has run the program:
   // each phase walks an entry as `matrix-totals`' phases of the same walk do (a run of genes over every row, a gene

@@ -24,15 +24,16 @@
 // compared with a stored value: a file is one run's record, made again by
 // the next run.
 //
-//   node scripts/compare-determinism.mjs [file.json ...]
+//   node scripts/compare-determinism.mjs file.json ...
 //
-// With no file, every `.json` of `test-results-determinism/`; a record is
-// the files of one engine. It exits 1 when a record's parts or two records
-// differ.
+// A record is the files of one engine. It exits 1 when a record's parts or
+// two records differ, and when no file is named: the folder keeps what
+// earlier runs wrote, so which runs are compared is the caller's to say.
 
-import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+
+import { wasStarted } from './lib/started.mjs';
 
 /** Where the specs write each engine's record, from the repository's folder. */
 export const DETERMINISM_RECORDS_DIR = 'test-results-determinism';
@@ -55,8 +56,8 @@ const FILE_NAME = new RegExp(`^(.+?)\\.(${DETERMINISM_SECTIONS.join('|')})(?:\\.
  * @param {string|null} [part]
  */
 export function determinismFileName(engine, section, part = null) {
-  if (!DETERMINISM_SECTIONS.includes(section)) throw new RangeError(`A record's sections are ${DETERMINISM_SECTIONS.join(', ')}, not '${section}'.`);
-  if (part !== null && !new RegExp(`^${PART}$`).test(part)) throw new RangeError(`A part's name holds no dot or slash, as '${part}' does.`);
+  if (!DETERMINISM_SECTIONS.includes(section)) throw Object.assign(new RangeError(`A record's sections are ${DETERMINISM_SECTIONS.join(', ')}, not '${section}'.`), { code: 'determinism-section' });
+  if (part !== null && !new RegExp(`^${PART}$`).test(part)) throw Object.assign(new RangeError(`A part's name holds no dot or slash, as '${part}' does.`), { code: 'determinism-part-name' });
   return `${engine}.${section}${part === null ? '' : `.${part}`}.json`;
 }
 
@@ -74,7 +75,7 @@ export function recordsOf(files, read) {
   const records = new Map();
   for (const file of files) {
     const match = FILE_NAME.exec(path.basename(file));
-    if (match === null) throw new RangeError(`${file} is no record's section (<engine>.<${DETERMINISM_SECTIONS.join('|')}>[.<part>].json).`);
+    if (match === null) throw Object.assign(new RangeError(`${file} is no record's section (<engine>.<${DETERMINISM_SECTIONS.join('|')}>[.<part>].json).`), { code: 'determinism-file-name' });
     const [, name, section, part] = match;
     if (!records.has(name)) records.set(name, { name, parts: {} });
     const record = records.get(name);
@@ -139,17 +140,14 @@ export function determinismDifferences(records) {
   return differences;
 }
 
-if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-  const root = fileURLToPath(new URL('..', import.meta.url));
-  const folder = path.join(root, DETERMINISM_RECORDS_DIR);
-  const files = process.argv.length > 2
-    ? process.argv.slice(2)
-    : (existsSync(folder) ? readdirSync(folder).filter(name => name.endsWith('.json')).sort().map(name => path.join(folder, name)) : []);
-  const records = recordsOf(files, file => readFileSync(file, 'utf8'));
-  if (records.length === 0) {
-    console.error(`No record to compare (${DETERMINISM_RECORDS_DIR}/<engine>.<section>[.<part>].json, written by tests/browser/compute-determinism-*.spec.mjs).`);
+if (wasStarted(import.meta)) {
+  const files = process.argv.slice(2);
+  if (files.length === 0) {
+    console.error(`Name the records to compare: node scripts/compare-determinism.mjs ${DETERMINISM_RECORDS_DIR}/*.json `
+      + '(tests/browser/compute-determinism-*.spec.mjs write them; remove the folder before they run, for it keeps earlier runs\' records).');
     process.exit(1);
   }
+  const records = recordsOf(files, file => readFileSync(file, 'utf8'));
   const differences = determinismDifferences(records);
   for (const difference of differences) console.error(difference);
   if (differences.length > 0) process.exit(1);

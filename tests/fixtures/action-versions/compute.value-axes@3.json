@@ -1,0 +1,134 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "cells": {
+        "default": "auto",
+        "oneOf": [
+          {
+            "pattern": "^(auto|all|visible|((all|visible):)?page:.+)$",
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "among": {
+                "enum": [
+                  "all",
+                  "visible"
+                ]
+              },
+              "categories": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              "field": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "field",
+              "categories"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "if_exists": {
+        "default": "replace",
+        "enum": [
+          "replace",
+          "keep"
+        ],
+        "type": "string"
+      },
+      "key_added": {
+        "default": null,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "scale": {
+        "default": "values",
+        "enum": [
+          "values",
+          "unit"
+        ],
+        "type": "string"
+      },
+      "show": {
+        "default": false,
+        "type": "boolean"
+      },
+      "x": {
+        "default": null,
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "gene_expression",
+                  "continuous_obs"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "key"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "y": {
+        "default": null,
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "gene_expression",
+                  "continuous_obs"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "key"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "type": "object"
+  },
+  "type": "compute.value-axes",
+  "version": 3
+}

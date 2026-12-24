@@ -11,6 +11,7 @@
  * typed-array guards, and the payload/snapshot records assembled from them.
  */
 
+import { ContractError } from '../../utils/errors.js';
 import { cloneCameraState } from '../camera-state-contract.js';
 import { requireExactKeys } from '../../utils/exact-record.js';
 import { isProvenFiniteFloat32Array, markProvenFiniteFloat32Array } from '../../data/position-layout.js';
@@ -34,7 +35,7 @@ const VALID_RENDER_MODES = new Set(['points', 'smoke']);
  */
 export function getDefaultNavigationMode(dimensionLevel) {
   if (!VALID_DIMENSION_LEVELS.has(dimensionLevel)) {
-    throw new RangeError(
+    throw new ContractError('camera-dimension',
       `Camera dimension must be exactly 1, 2, or 3; received ${String(dimensionLevel)}.`
     );
   }
@@ -43,41 +44,41 @@ export function getDefaultNavigationMode(dimensionLevel) {
 
 function assertViewId(viewId) {
   if (typeof viewId !== 'string' || viewId.length === 0) {
-    throw new TypeError('Renderer view id must be a non-empty string.');
+    throw new ContractError('renderer-view-id', 'Renderer view id must be a non-empty string.');
   }
   return viewId;
 }
 
 function assertExactBoolean(value, label) {
   if (typeof value !== 'boolean') {
-    throw new TypeError(`${label} state must be an exact boolean.`);
+    throw new ContractError('exact-boolean', `${label} state must be an exact boolean.`);
   }
   return value;
 }
 
 function assertFiniteNumberInRange(value, min, max, label) {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
-    throw new TypeError(`${label} must be one finite number.`);
+    throw new ContractError('finite-number', `${label} must be one finite number.`);
   }
   if (value < min || value > max) {
-    throw new RangeError(`${label} must be between ${min} and ${max}.`);
+    throw new ContractError('number-range', `${label} must be between ${min} and ${max}.`);
   }
   return value;
 }
 
 function assertIntegerInRange(value, min, max, label) {
   if (!Number.isSafeInteger(value)) {
-    throw new TypeError(`${label} must be one safe integer.`);
+    throw new ContractError('safe-integer', `${label} must be one safe integer.`);
   }
   if (value < min || value > max) {
-    throw new RangeError(`${label} must be between ${min} and ${max}.`);
+    throw new ContractError('integer-range', `${label} must be between ${min} and ${max}.`);
   }
   return value;
 }
 
 function assertExactFunction(value, label) {
   if (typeof value !== 'function') {
-    throw new TypeError(`${label} must be one function.`);
+    throw new ContractError('exact-function', `${label} must be one function.`);
   }
   return value;
 }
@@ -88,7 +89,7 @@ function assertNonEmptyTrimmedString(value, label) {
     value.length === 0 ||
     value !== value.trim()
   ) {
-    throw new TypeError(
+    throw new ContractError('exact-text',
       `${label} must be one non-empty string without leading or trailing whitespace.`
     );
   }
@@ -97,10 +98,10 @@ function assertNonEmptyTrimmedString(value, label) {
 
 function assertExactFloat32Array(value, expectedLength, label) {
   if (!(value instanceof Float32Array)) {
-    throw new TypeError(`${label} must be a Float32Array.`);
+    throw new ContractError('float32-array', `${label} must be a Float32Array.`);
   }
   if (value.length !== expectedLength) {
-    throw new RangeError(
+    throw new ContractError('float32-array-length',
       `${label} must contain exactly ${formatCountOf(expectedLength, 'value')}; received ${value.length}.`
     );
   }
@@ -117,7 +118,7 @@ function assertFiniteFloat32Array(value, expectedLength, label) {
   if (isProvenFiniteFloat32Array(exact)) return exact;
   for (let index = 0; index < exact.length; index += 1) {
     if (!Number.isFinite(exact[index])) {
-      throw new RangeError(`${label} value ${index} must be finite.`);
+      throw new ContractError('float32-array-finite', `${label} value ${index} must be finite.`);
     }
   }
   markProvenFiniteFloat32Array(exact);
@@ -142,10 +143,10 @@ function assertCellPositions(value, expectedLength, dimension, label) {
 
 function assertExactUint8Array(value, expectedLength, label) {
   if (!(value instanceof Uint8Array)) {
-    throw new TypeError(`${label} must be a Uint8Array.`);
+    throw new ContractError('uint8-array', `${label} must be a Uint8Array.`);
   }
   if (value.length !== expectedLength) {
-    throw new RangeError(
+    throw new ContractError('uint8-array-length',
       `${label} must contain exactly ${formatCountOf(expectedLength, 'byte')}; received ${value.length}.`
     );
   }
@@ -160,7 +161,7 @@ function assertTransparencyArray(value, expectedLength, label) {
   const exact = assertExactUint8Array(value, expectedLength, label);
   const index = firstNonBinaryByte(exact);
   if (index >= 0) {
-    throw new RangeError(
+    throw new ContractError('binary-bytes',
       `${label} value ${index} must be exactly 0 or 1.`
     );
   }
@@ -181,7 +182,7 @@ function assertViewLayoutKey(layoutKey, label) {
     layoutKey !== null &&
     (typeof layoutKey !== 'string' || layoutKey.length === 0)
   ) {
-    throw new TypeError(
+    throw new ContractError('layout-key',
       `${label} layoutKey must be a non-empty string or exact null.`
     );
   }
@@ -222,12 +223,12 @@ function assertViewerDataPayload(payload) {
   );
   const pointCount = exact.pointCount;
   if (!Number.isSafeInteger(pointCount) || pointCount < 0) {
-    throw new TypeError('Viewer data pointCount must be a safe integer of at least 0.');
+    throw new ContractError('viewer-point-count', 'Viewer data pointCount must be a safe integer of at least 0.');
   }
   const layoutKey = assertViewLayoutKey(exact.layoutKey, 'Viewer data');
   const dimensionLevel = exact.dimensionLevel;
   if ((exact.positions === null) !== (layoutKey === null) || (dimensionLevel === null) !== (layoutKey === null)) {
-    throw new TypeError(
+    throw new ContractError('viewer-positions-together',
       'Viewer data names positions, their layout and their dimension together, or none of them.'
     );
   }
@@ -268,7 +269,7 @@ function assertCentroidPayload(payload) {
     !(exact.positions instanceof Float32Array) ||
     exact.positions.length % 3 !== 0
   ) {
-    throw new TypeError(
+    throw new ContractError('centroid-positions',
       'Centroid positions must be a Float32Array with exactly three values per centroid.'
     );
   }
@@ -301,7 +302,7 @@ function cloneSnapshotMeta(value, label = 'Snapshot metadata') {
         entry.trim() !== entry
     )
   ) {
-    throw new TypeError(
+    throw new ContractError('snapshot-filters-text',
       `${label} filtersText must be an array of non-empty trimmed strings.`
     );
   }
@@ -311,15 +312,18 @@ function cloneSnapshotMeta(value, label = 'Snapshot metadata') {
 function assertSnapshotFieldDescriptor(fieldKey, fieldKind) {
   if (fieldKey === null || fieldKind === null) {
     if (fieldKey !== null || fieldKind !== null) {
-      throw new TypeError(
+      throw new ContractError('snapshot-field-pair',
         'Snapshot fieldKey and fieldKind must both be null or both be present.'
       );
     }
     return;
   }
-  assertNonEmptyTrimmedString(fieldKey, 'Snapshot field key');
+  // The field's own name, white space at an end included.
+  if (typeof fieldKey !== 'string' || fieldKey.length === 0) {
+    throw new ContractError('exact-text', 'Snapshot field key must be one non-empty string.');
+  }
   if (fieldKind !== 'category' && fieldKind !== 'continuous') {
-    throw new RangeError(
+    throw new ContractError('snapshot-field-kind',
       'Snapshot field kind must be exactly "category", "continuous", or null.'
     );
   }
@@ -364,7 +368,7 @@ function assertSnapshotConfig(config, sourcePointCount) {
     !allCentroidsNull &&
     centroidArrays.some((value) => value === null)
   ) {
-    throw new TypeError(
+    throw new ContractError('snapshot-centroids-together',
       'Snapshot centroid positions and colors must be published together.'
     );
   }
@@ -374,7 +378,7 @@ function assertSnapshotConfig(config, sourcePointCount) {
       !(exact.centroidPositions instanceof Float32Array) ||
       exact.centroidPositions.length % 3 !== 0
     ) {
-      throw new TypeError(
+      throw new ContractError('snapshot-centroid-positions',
         'Snapshot centroid positions must contain complete Float32 XYZ triples.'
       );
     }
@@ -422,23 +426,15 @@ function assertSnapshotConfig(config, sourcePointCount) {
 
 function assertCentroidLabelEntries(labels) {
   if (!Array.isArray(labels)) {
-    throw new TypeError('Centroid labels must be an array.');
+    throw new ContractError('centroid-labels', 'Centroid labels must be an array.');
   }
   for (const [index, item] of labels.entries()) {
-    const keys = (
-      item !== null &&
-      typeof item === 'object' &&
-      !Array.isArray(item)
-    )
-      ? Object.keys(item).sort().join(',')
-      : '';
-    const hasAlpha = keys === 'alpha,el,position';
+    const isRecord = item !== null && typeof item === 'object' && Object.getPrototypeOf(item) === Object.prototype;
+    const hasAlpha = isRecord && Object.hasOwn(item, 'alpha');
+    const hasCells = isRecord && Object.hasOwn(item, 'cells');
     if (
-      item === null ||
-      typeof item !== 'object' ||
-      Array.isArray(item) ||
-      Object.getPrototypeOf(item) !== Object.prototype ||
-      (keys !== 'el,position' && !hasAlpha) ||
+      !isRecord ||
+      Object.keys(item).length !== 2 + Number(hasAlpha) + Number(hasCells) ||
       !(item.el instanceof HTMLElement) ||
       !Array.isArray(item.position) ||
       item.position.length !== 3 ||
@@ -453,10 +449,11 @@ function assertCentroidLabelEntries(labels) {
           item.alpha < 0 ||
           item.alpha > 1
         )
-      )
+      ) ||
+      (hasCells && (!Number.isInteger(item.cells) || item.cells < 0))
     ) {
-      throw new TypeError(
-        `Centroid label ${index} must be an exact element/finite-3D-position record with optional finite alpha from 0 through 1.`
+      throw new ContractError('centroid-label',
+        `Centroid label ${index} must be an exact element/finite-3D-position record with optional finite alpha from 0 through 1 and optional count of cells.`
       );
     }
   }
@@ -465,14 +462,14 @@ function assertCentroidLabelEntries(labels) {
 
 function assertViewerBackground(mode) {
   if (!isViewerBackground(mode)) {
-    throw new TypeError(VIEWER_BACKGROUND_ERROR_MESSAGE);
+    throw new ContractError('viewer-background', VIEWER_BACKGROUND_ERROR_MESSAGE);
   }
   return mode;
 }
 
 function assertRenderMode(mode) {
   if (!VALID_RENDER_MODES.has(mode)) {
-    throw new TypeError('Render mode must be exactly "points" or "smoke".');
+    throw new ContractError('render-mode', 'Render mode must be exactly "points" or "smoke".');
   }
   return mode;
 }

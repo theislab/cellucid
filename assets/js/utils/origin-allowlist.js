@@ -3,7 +3,7 @@
  * origins, and plain HTTP only on a loopback host a browser trusts
  * (`utils/loopback.js` `isSecureContextLoopbackHost`: never `0.0.0.0`).
  *
- * The community-annotation Worker (`app/community-annotations/_worker-code.js`)
+ * The community-annotation Worker (`annotation-worker/worker.js`)
  * imports this module. The agent relay (`relay/http.js`) keeps its own copy
  * of both rules (it imports nothing outside its folder), which
  * `tests/community-annotation-worker-duplication-contract.test.mjs` holds to

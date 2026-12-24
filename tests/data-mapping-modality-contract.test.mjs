@@ -147,7 +147,7 @@ test('a file of one feature space has no modality, and its mapping may name none
     assert.equal(Object.hasOwn(mapping, 'modality'), false);
     assert.throws(
       () => requireMappingModality({ ...mapping, modality: 'rna' }, null),
-      error => error instanceof DataMappingError && error.code === 'modality_unexpected'
+      error => error instanceof DataMappingError && error.code === 'mapping-modality-unexpected'
     );
     assert.equal(expressionAxisRoute(candidates, 'X'), 'X');
     assert.equal(expressionAxisRoute(candidates, 'X', 'rna'), null);
@@ -173,7 +173,7 @@ test('a catalog of several modalities must state the one its mapping reads', () 
     },
   };
   const identity = { embeddings: { items: { umap: { source: { key: 'X_umap', columns: [0, 1] } } }, defaults: { '2d': 'umap' } } };
-  assert.throws(() => resolveAnnDataMapping(candidates, identity), error => error.code === 'modality_missing');
+  assert.throws(() => resolveAnnDataMapping(candidates, identity), error => error.code === 'mapping-modality-missing');
   assert.equal(
     resolveAnnDataMapping({ ...candidates, defaults: { ...candidates.defaults, modality: 'prot' } }, identity).modality,
     'prot'

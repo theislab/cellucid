@@ -11,15 +11,19 @@
  *
  * The bytes are exactly those of joining the rows with "\n": a header, then
  * one row per value, no trailing line break; numbers are written with
- * `String(number)`, a non-finite number or a missing value as an empty cell,
- * and text is quoted when it holds a quote, comma or line break.
+ * `String(number)` (an endless one as `Inf`: `endlessWord`), a missing value
+ * (NaN) as an empty cell, and text is quoted when it holds a quote, comma or
+ * line break.
  *
  * @module compute/csv-export
  */
 
+import { ContractError } from '../../../utils/errors.js';
+import { endlessWord } from '../../../utils/format-units.js';
+
 /**
  * Convert a value to a safe CSV cell.
- * - Numbers: finite numbers only; non-finite -> empty
+ * - Numbers: `String(number)`; an endless one -> `Inf` or `-Inf`; NaN -> empty
  * - Strings/others: quoted if needed; quotes are escaped by doubling
  *
  * @param {*} value
@@ -29,22 +33,63 @@ export function toCSVCell(value) {
   if (value === null || value === undefined) return '';
 
   if (typeof value === 'number') {
-    return Number.isFinite(value) ? String(value) : '';
+    if (Number.isNaN(value)) return '';
+    return Number.isFinite(value) ? String(value) : endlessWord(value);
   }
 
   return csvText(String(value));
 }
 
 /**
- * Text as one CSV cell, the one quoting rule of every CSV the app writes:
- * quoted when it holds a quote, a comma or a line break (`\n` or `\r`), each
- * quote doubled.
+ * A text a spreadsheet would run as a formula that reaches beyond its cell:
+ * it begins as one, and holds a call, a program's name or another sheet's.
+ * One that has the apostrophe of `csvText` already is one too, so that
+ * taking an apostrophe away gives back every text as it was.
+ */
+const FORMULA = /^'*\s*[=+\-@][^]*[(|!]/;
+
+/**
+ * Text as one CSV cell, the one rule of every CSV the app writes: quoted
+ * when it holds a quote, a comma or a line break (`\n` or `\r`), each quote
+ * doubled. A name may come from somebody else's file, and a spreadsheet runs
+ * a cell that is written as a formula: such a text gets an apostrophe before
+ * it, which makes it text there. The packages take it away again
+ * (`_results.py` `_csv_text`, `round-trip.R` `.csv_text`).
  *
  * @param {string} text
  * @returns {string}
  */
 export function csvText(text) {
-  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  const plain = FORMULA.test(text) ? `'${text}` : text;
+  return /[",\n\r]/.test(plain) ? `"${plain.replace(/"/g, '""')}"` : plain;
+}
+
+/** The lines a Blob part of `creditedCsvSteps` holds. */
+const LINES_A_PART = 1000;
+
+/**
+ * Lines as CSV, in steps: first whose data it is, a line each behind a `#`
+ * (pandas `comment='#'`, R `comment.char="#"`), then the header, then the
+ * lines.
+ *
+ * @param {ReadonlyArray<string>} credit
+ * @param {ReadonlyArray<string>} header
+ * @param {Iterable<ReadonlyArray<string|number>>} lines - Each its cells, as they stand in the file
+ * @returns {Generator<void, Blob, void>}
+ */
+export function* creditedCsvSteps(credit, header, lines) {
+  const parts = [`${credit.map(line => `# ${line.replace(/[\n\r]+/g, ' ')}\n`).join('')}${header.map(csvText).join(',')}\n`];
+  let held = [];
+  for (const line of lines) {
+    held.push(`${line.join(',')}\n`);
+    if (held.length === LINES_A_PART) {
+      parts.push(held.join(''));
+      held = [];
+    }
+    yield;
+  }
+  parts.push(held.join(''));
+  return new Blob(parts, { type: 'text/csv' });
 }
 
 /** Characters gathered before a batch is encoded into a Blob part. */
@@ -98,7 +143,7 @@ function pageValueReader(page) {
 
 function requirePages(pages) {
   if (!Array.isArray(pages)) {
-    throw new TypeError('CSV export pages must be an array');
+    throw new ContractError('csv-pages-list', 'CSV export pages must be an array');
   }
   for (const page of pages) {
     if (
@@ -106,10 +151,10 @@ function requirePages(pages) {
       typeof page.pageName !== 'string' ||
       !page.values || !Number.isSafeInteger(page.values.length)
     ) {
-      throw new TypeError('Each CSV export page needs a name and values');
+      throw new ContractError('csv-page', 'Each CSV export page needs a name and values');
     }
     if (page.categories !== undefined && page.categories !== null && !Array.isArray(page.categories)) {
-      throw new TypeError('CSV export page categories must be an array of labels');
+      throw new ContractError('csv-page-categories', 'CSV export page categories must be an array of labels');
     }
   }
 }
@@ -133,57 +178,94 @@ function requirePages(pages) {
  */
 export function pageInOriginalOrder(page, identity) {
   if (typeof identity?.originalValues !== 'function') {
-    throw new TypeError("A per-cell CSV needs the open dataset's cell identity");
+    throw new ContractError('csv-cell-identity', "A per-cell CSV needs the open dataset's cell identity");
   }
   const { cells, values } = identity.originalValues(page.cellIndices ?? null, page.values);
   return { ...page, values, cellIndices: cells };
 }
 
+/** The layouts of one value a cell, with the columns that say which cells: a page, a field's group, or a group and its part of a split. */
+const VALUE_LAYOUTS = Object.freeze({ 'page-data': 'page', 'group-data': 'group', 'split-data': 'group,split' });
+
 /**
  * The header line of a per-cell CSV layout.
  *
- * @param {'page-data'|'signature-scores'} layout
- * @param {string} [column] - 'page-data': the value column (a variable's
- *   name); 'signature-scores': what the cells are scored per, `page` (the
+ * @param {'page-data'|'group-data'|'split-data'|'signature-scores'} layout
+ * @param {string} [column] - 'page-data', 'group-data' and 'split-data': the
+ *   value column (a variable's name); 'signature-scores': what the cells are scored per, `page` (the
  *   highlight pages chosen) or `group` (the categories of a Group by field),
  *   as the result's table names its rows
  * @returns {string}
  */
 export function perCellCSVHeader(layout, column) {
-  if (layout === 'page-data') {
+  const [names, value] = columnsAroundCell(layout, column);
+  return `${names},cell_index,${value}`;
+}
+
+/** The columns before the one that says whose value a row is, and the value's. */
+function columnsAroundCell(layout, column) {
+  if (Object.hasOwn(VALUE_LAYOUTS, layout)) {
     if (typeof column !== 'string') {
-      throw new TypeError('A page-data CSV needs its variable name');
+      throw new ContractError('csv-variable-name', 'A page-data CSV needs its variable name');
     }
-    return `page,cell_index,${toCSVCell(column)}`;
+    return [VALUE_LAYOUTS[layout], toCSVCell(column)];
   }
   if (layout === 'signature-scores') {
     if (column !== 'page' && column !== 'group') {
-      throw new TypeError('A signature-scores CSV is per page or per group');
+      throw new ContractError('csv-signature-layout', 'A signature-scores CSV is per page or per group');
     }
-    return `${column},set,cell_index,score`;
+    return [`${column},set`, 'score'];
   }
-  throw new RangeError(`Unknown CSV export layout: ${String(layout)}`);
+  throw Object.assign(new RangeError(`Unknown CSV export layout: ${String(layout)}`), { code: 'csv-layout' });
+}
+
+/**
+ * The CSV of one value a sample (`stats/sample-means.js`), a row a sample of
+ * a page or a group: the per-cell file's names, whose value it is in place of
+ * the cell, and how many cells it is the mean of.
+ *
+ * @param {'page-data'|'group-data'|'split-data'|'signature-scores'} layout
+ * @param {Array<{pageName: string, series?: string, setName?: string, values: ArrayLike<number>, samples: import('../stats/sample-means.js').PageSamples}>} pages
+ * @param {string} column - As `perCellCSVHeader` takes it
+ * @returns {string}
+ */
+export function sampleMeansCSV(layout, pages, column) {
+  const [names, value] = columnsAroundCell(layout, column);
+  // The field that names the samples may be called as another of the columns.
+  const { field } = pages[0].samples;
+  const sample = [...names.split(','), 'cells', value].includes(toCSVCell(field)) ? `${field}_sample` : field;
+  return [
+    `${names},${toCSVCell(sample)},cells,${layout === 'signature-scores' ? 'mean_score' : value}`,
+    ...pages.flatMap(({ pageName, series, setName, values, samples }) => (
+      // As their field lists them, so that two groups' rows can be laid side by side.
+      [...samples.names.keys()].sort((a, b) => samples.codes[a] - samples.codes[b]).map(i => (
+        [pageName, ...(layout === 'split-data' ? [series] : layout === 'signature-scores' ? [setName] : []), samples.names[i], samples.cells[i], values[i]].map(toCSVCell).join(',')
+      ))
+    )),
+  ].join('\n');
 }
 
 /**
  * The data lines of a per-cell CSV, joined by line breaks, without the header
  * and without a trailing break (an empty Blob when there is no line):
  * - 'page-data': `page,cell_index,value`, one line per value; a page without
- *   cell indices numbers its rows from `firstRow` (0 by default);
+ *   cell indices numbers its rows from `firstRow` (0 by default); 'group-data'
+ *   as it, `group` for `page`; 'split-data' `group,split,cell_index,value`,
+ *   the split's part the page's `series`;
  * - 'signature-scores': `page|group,set,cell_index,score`, one line per
  *   finite score (`pageName` names the page or group, `setName` the gene set).
  * A file split into row ranges is these Blobs joined by line breaks.
  *
- * @param {'page-data'|'signature-scores'} layout
- * @param {Array<{pageName: string, cellIndices?: ArrayLike<number>|null, values: ArrayLike<unknown>, categories?: string[]|null, missingCode?: number|null, firstRow?: number}>} pages
+ * @param {'page-data'|'group-data'|'split-data'|'signature-scores'} layout
+ * @param {Array<{pageName: string, series?: string|null, cellIndices?: ArrayLike<number>|null, values: ArrayLike<unknown>, categories?: string[]|null, missingCode?: number|null, firstRow?: number}>} pages
  * @returns {Blob}
  */
 export function perCellCSVRows(layout, pages) {
   requirePages(pages);
   const writer = new CsvBlobWriter();
-  if (layout === 'page-data') {
+  if (Object.hasOwn(VALUE_LAYOUTS, layout)) {
     for (const page of pages) {
-      const pageName = toCSVCell(page.pageName);
+      const pageName = layout === 'split-data' ? `${toCSVCell(page.pageName)},${toCSVCell(page.series)}` : toCSVCell(page.pageName);
       const valueAt = pageValueReader(page);
       const cells = page.cellIndices ?? null;
       const firstRow = page.firstRow ?? 0;
@@ -206,7 +288,7 @@ export function perCellCSVRows(layout, pages) {
       }
     }
   } else {
-    throw new RangeError(`Unknown CSV export layout: ${String(layout)}`);
+    throw Object.assign(new RangeError(`Unknown CSV export layout: ${String(layout)}`), { code: 'csv-layout' });
   }
   return writer.blob();
 }
@@ -240,7 +322,7 @@ export function joinPerCellCSV(header, rowParts) {
 export function splitPerCellRows(pages, parts) {
   requirePages(pages);
   if (!Number.isSafeInteger(parts) || parts < 1) {
-    throw new RangeError('CSV row range count must be a positive integer');
+    throw Object.assign(new RangeError('CSV row range count must be a positive integer'), { code: 'csv-row-range' });
   }
   const total = pages.reduce((sum, page) => sum + page.values.length, 0);
   const size = Math.max(1, Math.ceil(total / parts));
@@ -253,6 +335,7 @@ export function splitPerCellRows(pages, parts) {
       const to = Math.min(page.values.length, from + (size - filled));
       current.push({
         pageName: page.pageName,
+        series: page.series ?? null,
         values: page.values.slice(from, to),
         cellIndices: page.cellIndices ? page.cellIndices.slice(from, to) : null,
         setName: page.setName ?? null,
@@ -285,7 +368,7 @@ export function splitPerCellRows(pages, parts) {
  * @returns {{header: string, cells: (index: number) => string}}
  */
 export function geneNameColumns(genes, ids) {
-  if (ids.length !== genes.length) throw new RangeError('Every gene of an analysis table needs its identifier');
+  if (ids.length !== genes.length) throw Object.assign(new RangeError('Every gene of an analysis table needs its identifier'), { code: 'csv-gene-identifier' });
   const symbols = ids.some((id, i) => String(id) !== String(genes[i]));
   return {
     header: symbols ? 'names,symbols' : 'names',
@@ -300,15 +383,18 @@ export function geneNameColumns(genes, ids) {
  * group's genes are in the run's gene order, named by `geneNameColumns`.
  *
  * @param {{genes: string[], ids: string[], groups: Array<{name: string, tested: boolean, small: boolean}>,
- *   scores: Float32Array[], logfoldchanges: Float32Array[], pvals: Float64Array[],
- *   pvalsAdj: Float64Array[], pctIn: Float32Array[], pctRef: Float32Array[], auroc: Float32Array[]}} markers
+ *   scores: Float32Array[], change: {name: string, values: Float32Array[]}, pvals: Float64Array[],
+ *   pvalsAdj: Float64Array[], pctIn: Float32Array[], pctRef: Float32Array[], auroc: Float32Array[], groupsTested: string|null}} markers -
+ *   `change`: `logfoldchanges`, or what else the run's change is (`stats/differential-words.js` `changeNames`); `groupsTested`: of how many
+ *   groups the run is, last in every line, where it is without some (null: of every one)
  * @returns {Blob} With its header line
  */
 export function markerStatisticsCSV(markers) {
-  const { genes, ids, groups, scores, logfoldchanges, pvals, pvalsAdj, pctIn, pctRef, auroc } = markers;
+  const { genes, ids, groups, scores, change, pvals, pvalsAdj, pctIn, pctRef, auroc, groupsTested } = markers;
+  const last = groupsTested === null ? '' : `,${toCSVCell(groupsTested)}`;
   const writer = new CsvBlobWriter();
   const columns = geneNameColumns(genes, ids);
-  writer.line(`group,${columns.header},scores,logfoldchanges,pvals,pvals_adj,pct_nz_group,pct_nz_reference,auroc,small_group,tested`);
+  writer.line(`group,${columns.header},scores,${change.name},pvals,pvals_adj,pct_nz_group,pct_nz_reference,auroc,small_group,tested${groupsTested === null ? '' : ',groups_tested'}`);
   const names = genes.map((_, i) => columns.cells(i));
   groups.forEach((group, g) => {
     const groupCell = toCSVCell(group.name);
@@ -319,7 +405,7 @@ export function markerStatisticsCSV(markers) {
         groupCell,
         names[i],
         toCSVCell(scores[g][i]),
-        toCSVCell(logfoldchanges[g][i]),
+        toCSVCell(change.values[g][i]),
         toCSVCell(pvals[g][i]),
         toCSVCell(pvalsAdj[g][i]),
         toCSVCell(pctIn[g][i] / 100),
@@ -327,7 +413,7 @@ export function markerStatisticsCSV(markers) {
         toCSVCell(auroc[g][i]),
         small,
         tested
-      ].join(','));
+      ].join(',') + last);
     }
   });
   return writer.blob();

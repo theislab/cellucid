@@ -39,17 +39,17 @@ import { setControlAvailability } from '../../utils/control-availability.js';
 import { defineControlReadout } from '../../utils/control-readout.js';
 import { PLACES } from '../../../words/place-names.js';
 import { representationOptionText } from '../../../data/representation-names.js';
-import { failureDetails, joinFailure, sayFailure } from '../../../utils/errors.js';
+import { ContractError, failureDetails, joinFailure, sayFailure } from '../../../utils/errors.js';
 import { promiseWithResolvers } from '../../../utils/promise-resolvers.js';
+
+/** "UMAP · 2D", or "one of UMAP · 2D, t-SNE · 2D". */
+const oneOf = names => (names.length === 1 ? names[0] : `one of ${names.join(', ')}`);
 
 /**
  * Why `Show overlay` (and the Vector field select) cannot be used now, in the
  * words the control says (`setControlAvailability`): each names the cause
  * and what to do.
  */
-/** "UMAP · 2D", or "one of UMAP · 2D, t-SNE · 2D". */
-const oneOf = names => (names.length === 1 ? names[0] : `one of ${names.join(', ')}`);
-
 export const SWITCH_UNAVAILABLE = Object.freeze({
   noField: 'this dataset has no vector field (a per-cell vector array in obsm, '
     + 'bound to an embedding); open a dataset with one',
@@ -347,13 +347,13 @@ const REQUIRED_DOM_KEYS = Object.freeze([
 function parseVelocityInput(dom, name) {
   const contract = VELOCITY_NUMERIC_INPUTS[name];
   if (!contract) {
-    throw new Error(`Unknown vector field overlay numeric input "${String(name)}".`);
+    throw Object.assign(new Error(`Unknown vector field overlay numeric input "${String(name)}".`), { code: 'velocity-control-unknown' });
   }
   const input = dom[contract.domKey];
   if (!input || typeof input.value !== 'string') {
-    throw new Error(
+    throw Object.assign(new Error(
       `Vector field overlay is missing its required ${contract.label} input.`
-    );
+    ), { code: 'velocity-control-missing' });
   }
   const options = {
     minimum: contract.minimum,
@@ -372,22 +372,22 @@ function assertVelocityOverlayContract(options) {
     Array.isArray(options) ||
     Object.keys(options).sort().join(',') !== 'dom,state,viewer'
   ) {
-    throw new TypeError(
+    throw new ContractError('velocity-control-options',
       'Vector field overlay initialization requires exactly dom, state, and viewer.'
     );
   }
   const { state, viewer, dom } = options;
   if (!dom || typeof dom !== 'object' || Array.isArray(dom)) {
-    throw new TypeError('Vector field overlay dom must be an object.');
+    throw new ContractError('velocity-control-dom', 'Vector field overlay dom must be an object.');
   }
   for (const key of REQUIRED_DOM_KEYS) {
     if (!dom[key]) {
-      throw new Error(`Vector field overlay is missing required DOM owner "${key}".`);
+      throw Object.assign(new Error(`Vector field overlay is missing required DOM owner "${key}".`), { code: 'velocity-control-missing' });
     }
   }
   for (const key of ['velocityEnabledCheckbox', 'velocitySyncLodCheckbox']) {
     if (typeof dom[key].checked !== 'boolean') {
-      throw new TypeError(`Vector field overlay "${key}" must expose a boolean checked state.`);
+      throw new ContractError('velocity-control-checked', `Vector field overlay "${key}" must expose a boolean checked state.`);
     }
   }
   for (const method of [
@@ -401,11 +401,11 @@ function assertVelocityOverlayContract(options) {
     'off'
   ]) {
     if (!state || typeof state[method] !== 'function') {
-      throw new TypeError(`Vector field overlay state requires ${method}().`);
+      throw new ContractError('velocity-control-state-method', `Vector field overlay state requires ${method}().`);
     }
   }
   if (!(state.viewContexts instanceof Map)) {
-    throw new TypeError('Vector field overlay state requires its viewContexts Map.');
+    throw new ContractError('velocity-control-contexts', 'Vector field overlay state requires its viewContexts Map.');
   }
   for (const method of [
     'setVectorFieldOverlayEnabled',
@@ -413,7 +413,7 @@ function assertVelocityOverlayContract(options) {
     'setActiveVectorField'
   ]) {
     if (!viewer || typeof viewer[method] !== 'function') {
-      throw new TypeError(`Vector field overlay viewer requires ${method}().`);
+      throw new ContractError('velocity-control-viewer-method', `Vector field overlay viewer requires ${method}().`);
     }
   }
   for (const name of Object.keys(VELOCITY_NUMERIC_INPUTS)) {
@@ -458,6 +458,9 @@ export function initVelocityOverlayControls(options) {
   let destructionPromise = null;
   const activeOperations = new Set();
   const domLifecycle = new AbortController();
+
+  /** The draw under way, by what resolves as it ends or is given up. @type {{promise: Promise<void>, resolve: () => void}|null} */
+  let drawing = null;
 
   function acquireOperationOwner() {
     if (destroyed) return null;
@@ -529,7 +532,7 @@ export function initVelocityOverlayControls(options) {
   const getAllFields = () => {
     const fields = state.getAvailableVectorFields();
     if (!Array.isArray(fields)) {
-      throw new TypeError('Available vector fields must be an array.');
+      throw new ContractError('vector-fields-list', 'Available vector fields must be an array.');
     }
     const ids = new Set();
     for (const field of fields) {
@@ -544,7 +547,7 @@ export function initVelocityOverlayControls(options) {
         !Array.isArray(field.layoutKeys) ||
         field.layoutKeys.length === 0
       ) {
-        throw new TypeError('Each available vector field must expose one complete current descriptor.');
+        throw new ContractError('vector-field-descriptor', 'Each available vector field must expose one complete current descriptor.');
       }
       const layoutKeys = new Set();
       for (const layoutKey of field.layoutKeys) {
@@ -553,14 +556,14 @@ export function initVelocityOverlayControls(options) {
           layoutKey.length === 0 ||
           layoutKeys.has(layoutKey)
         ) {
-          throw new TypeError(
+          throw new ContractError('vector-field-bindings',
             `Vector field "${field.id}" must be bound to distinct embedding ids.`
           );
         }
         layoutKeys.add(layoutKey);
       }
       if (ids.has(field.id)) {
-        throw new TypeError(`Vector field id "${field.id}" is duplicated.`);
+        throw new ContractError('vector-field-twice', `Vector field id "${field.id}" is duplicated.`);
       }
       ids.add(field.id);
     }
@@ -572,7 +575,7 @@ export function initVelocityOverlayControls(options) {
   const getActiveLayoutKey = () => state.getViewLayoutKey(state.getActiveViewId());
 
   /**
-   * The embeddings of `layoutKeys` as the **View N shows** picker names them
+   * The embeddings of `layoutKeys` as the menu of the line **Map** names them
    * ("UMAP · 2D", "t-SNE · 2D"), higher dimensions first: the place the
    * person shows one. Two embeddings named alike there ("UMAP · 2D" of two
    * arrays) add their array key ("UMAP · 2D (X_umap_raw)").
@@ -601,10 +604,10 @@ export function initVelocityOverlayControls(options) {
     const id = state.getDefaultVectorFieldId();
     if (id === null) return null;
     if (typeof id !== 'string' || id.length === 0) {
-      throw new TypeError('The default vector field id must be a non-empty string or null.');
+      throw new ContractError('vector-field-default-type', 'The default vector field id must be a non-empty string or null.');
     }
     if (!getAllFields().some((field) => field.id === id)) {
-      throw new Error(`Default vector field "${id}" is not declared.`);
+      throw Object.assign(new Error(`Default vector field "${id}" is not declared.`), { code: 'vector-field-default-unknown' });
     }
     return id;
   };
@@ -639,15 +642,16 @@ export function initVelocityOverlayControls(options) {
    */
   function setInfo(message, reason) {
     if (typeof message !== 'string') {
-      throw new TypeError('Vector field overlay information must be a string.');
+      throw new ContractError('velocity-control-information', 'Vector field overlay information must be a string.');
     }
-    if (!OVERLAY_INFO_REASONS.has(reason)) throw new RangeError(`Unknown overlay information "${String(reason)}".`);
+    if (!OVERLAY_INFO_REASONS.has(reason)) throw Object.assign(new RangeError(`Unknown overlay information "${String(reason)}".`), { code: 'velocity-control-information-unknown' });
     infoEl.textContent = message;
     infoEl.dataset.reason = reason;
   }
 
   /** Stop drawing: the overlay is off in the viewer, and the settings stay as they are set. */
   function stopDrawing() {
+    drawing?.resolve();
     drawn = false;
     viewer.setVectorFieldOverlayEnabled(false);
   }
@@ -788,6 +792,8 @@ export function initVelocityOverlayControls(options) {
    * @param {{id: string, label: string, layoutKeys: string[]}} field
    */
   async function drawField(owner, field) {
+    drawing?.resolve();
+    const own = drawing = promiseWithResolvers();
     loadingOwner = owner;
     failure = null;
     setSwitchUnavailable(SWITCH_UNAVAILABLE.loading);
@@ -812,6 +818,7 @@ export function initVelocityOverlayControls(options) {
         loadingOwner = null;
         syncAvailability();
       }
+      own.resolve();
     }
   }
 
@@ -961,6 +968,30 @@ export function initVelocityOverlayControls(options) {
   }
 
   return {
+    /** Once the draw under way has ended, or the one that took its place: what a figure draws of the field is what the settings say. */
+    async whenDrawn() {
+      while (isLoading()) await drawing.promise;
+    },
+    /**
+     * Draw the vector field `id`: the select set to it and the switch on, as
+     * a restore sets them, so the change is in the step that asked (computed
+     * arrows landed with Show when done, `app/compute/landing.js`). Resolves
+     * when it is drawn, or the line says why not.
+     *
+     * @param {string} id - One of the dataset's vector fields
+     */
+    async show(id) {
+      if (destroyed) return;
+      if (!getAllFields().some(field => field.id === id)) throw Object.assign(new RangeError(`"${id}" is not among the vector fields of the dataset shown.`), { code: 'vector-field-unknown' });
+      suppressFieldChange = true;
+      try {
+        fieldSelect.value = id;
+      } finally {
+        suppressFieldChange = false;
+      }
+      enabledCheckbox.checked = true;
+      await trackOperation(redrawAsSet());
+    },
     /**
      * Draw the field shown again (a restored graphics context made a new
      * overlay without it), as after a representation change.
@@ -980,7 +1011,7 @@ export function initVelocityOverlayControls(options) {
      */
     settleRenderFailure(error) {
       if (!(error instanceof Error) || error.message.length === 0) {
-        throw new TypeError(
+        throw new ContractError('velocity-failure-error',
           'Velocity render failure settlement requires a non-empty Error.'
         );
       }
@@ -988,7 +1019,7 @@ export function initVelocityOverlayControls(options) {
       const secondaryFailures = [];
       const collectFailure = (value, defaultMessage) => {
         secondaryFailures.push(
-          value instanceof Error ? value : new Error(defaultMessage)
+          value instanceof Error ? value : Object.assign(new Error(defaultMessage), { code: 'velocity-render-failed' })
         );
       };
 

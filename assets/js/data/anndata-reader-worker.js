@@ -10,6 +10,8 @@
  *   (`resumed`: again, from the description of an earlier opening, after the
  *   page ended its reader: the source is asked for its version before
  *   anything kept of it is used, `kept-parts.js` `confirmFileVersion`)
+ *   (`storageMs`: what the page left of the time an opening waits for this
+ *   browser's storage, `utils/storage-wait.js`; `describe` takes it too)
  *   (`openDatasetStore` in `anndata/open.js`): `source` is one file
  *   `{file}` (a `File` or a remote file `{url, size, name, identity}`), a
  *   picked folder `{files: Map<path, File>, rootName}` (or remote files that
@@ -39,6 +41,10 @@
  * - `{id, method: 'describe', args: [{source, expect}]}` reads what a catalog
  *   lists about one store (`describeAnnDataStore`) without opening it as the
  *   dataset: `{nObs, nVars, hasExpressionMatrix, title, cellucid}`.
+ * - `{id, method: 'readDroplets', args: [{source, ofSlide}]}` reads what a matrix of
+ *   every droplet of a capture says of its soup (`anndata/droplets.js`),
+ *   beside the open dataset as `describe` does; `{event: 'partial', id,
+ *   done}` tells the part of it read so far, 0 to 1.
  * - `{id, method: 'latentOutlierQuantiles', args: [key, width, fields,
  *   minPoints]}` computes the latent-space outlier quantiles of several
  *   categorical fields (`fields`: `[{codes, nCategories}]`) here, in the same
@@ -46,22 +52,26 @@
  *   `readStoredOutlierQuantiles` reads the ones a file stores for one field;
  *   `describeLatentOutliers` says what computing them costs (whether the
  *   latent space is kept already, its stored and value bytes).
- * - `{id, method: 'readEmbedding', args: [key, columns, normalize, rows?]}`
+ * - `{id, method: 'readEmbedding', args: [key, columns, normalize, turned, rows?]}`
  *   answers one embedding's display coordinates, its display transform and
  *   bounds; `{id, method: 'readVectorField', args: [key, columns, {key,
- *   columns}, normalize, rows?]}` a vector field scaled by that embedding's
+ *   columns}, normalize, turned, rows?]}` a vector field scaled by that embedding's
  *   transform, with its largest magnitude (`embedding-payload.js`). `rows`
  *   (`[start, end)` of the open cells) reads only those cells: what an
  *   opening grown in place appends, in the frame its cells are shown in.
- *   `{id, method: 'readCellOrderDigest', args: [key, columns]}` answers the
+ *   `{id, method: 'readCellOrderDigest', args: [key, columns, of?]}` answers the
  *   embedding's cell-order digest over the open cells (`cell-order-digest.js`);
- *   with `key` and `columns` null, the digest over the open cells' obs names
- *   (`reader/names.js`).
+ *   with `key` and `columns` null, the digest over their obs names
+ *   (`reader/names.js`); with `of` (`{kept}`), over those cells of the file
+ *   instead, open or not (`reader/stored-cell-order.js`).
  * - `getConnectivityEdges` answers a graph's edges as their forward
  *   adjacency with render strengths (`ConnectivityEdges`,
  *   `connectivity-edges.js`), its arrays transferred;
  *   `getConnectivityRows(key, cells)` some open cells' neighbors read from
  *   the file by row (the k-NN tool's frontier).
+ * - `{id, method: 'sumObsField', args: [part, first]}` answers what a part of
+ *   a column the page holds, its open cells from `first` on, adds to the
+ *   sums of the column's digest (`field-digest.js`).
  * - `getObsField` answers a categorical field with its codes already narrowed
  *   to the storage the page keeps (`narrowCategoricalCodes`), and a text or
  *   boolean column coded by the reader as one (`discovered`: under the
@@ -94,14 +104,17 @@
  *   to its worker. Each answers only the bytes it sent (`{bytes}`, one
  *   number per gene for columns): the genes never reach the page.
  * - Computed results (`kept/computed-store.js`, whose one writer this
- *   reader is): `computedClaim(id)` answers `{record}` of the result kept,
- *   or `{write}` to write it; `computedPut(write, spec)` stores one element
+ *   reader is): `computedClaim(id, code)` answers `{record}` of its values of
+ *   that code kept (`kept/result-code.js`),
+ *   or `{write}` to write them; `computedPut(write, spec)` stores one element
  *   from arrays in hand or handed over by a kernel run (a handoff's port
  *   transferred) and answers its digest; `computedFinish(write, {recipe,
  *   method, summary, made})` its record; `computedAbort(write)` drops it;
- *   `computedRecord(id)` answers `{id, method}` of a kept result or null, with no claim;
- *   `computedRead(id, {slot, key, modality})` answers one element whole
- *   (`{parts, literals}`, the arrays transferred); `computedRefer(holder,
+ *   `computedRecord(id, code)` answers `{id, code, method, elements}` of a kept result, each element with the digest
+ *   of its values, or null, with no claim;
+ *   `computedRead(id, {slot, key, modality}, {code, columns, rows})` answers one
+ *   element whole, or some columns or rows of a table (`{parts, literals}`,
+ *   the arrays transferred); `computedRefer(holder,
  *   ids, scopes)` says which results a tab or a saved state refers to, and
  *   the scopes they are computed on. A run's scratch (a spilled output
  *   stream, `computed-store.js` `spill`): `computedSpill(handoff)` keeps the
@@ -127,7 +140,8 @@
  *   owner})` a var column's flags, `varFlagCount(key, {modality, axis})` how
  *   many genes it marks; `fillVarmRows(key, {modality, axis, target,
  *   owner})` a varm array whole, a row a gene; `fillGeneFamilies({modality, axis, names, patterns,
- *   target, owner})` the families of each gene; `modalityCells(name)` the
+ *   target, owner})` the families of each gene; `cellBarcodes()` the code of
+ *   the barcode in each cell's name; `modalityCells(name)` the
  *   cells a modality measured; `storedKeys(slot, {modality})` the keys a
  *   group of the file holds;
  *   `fillObsmRows(key, {scope, columns, target, owner})` fills an array the
@@ -141,23 +155,29 @@
  *   the link once;
  *   `readUns(path, {modality})` an `uns` record with its arrays;
  *   `listAbstractions()` the graphs of groups `uns` holds, from their
- *   metadata, and `readPaga(key, {modality, sizes})` one of them as edges;
+ *   metadata, and `readPaga(key, {modality, sizes, grouping})` one of them as edges;
  *   `storedRoot({key, modality})` the root a file stores for a pseudotime;
  *   `storedElementFits(ref, structure)` whether a stored element is the
  *   shape a result's role is.
- * - The matrix pass (`anndata/reader/matrix-pass.js`): `matrixPassFacts(element,
+ * - The matrix pass (`anndata/reader/matrix-pass.js`): `measureLinkAtRest()`
+ *   the round trip to a host on this machine, by a few small requests while
+ *   the page rests, where the next pass is priced at it, `matrixPassFacts(element,
  *   {scope, genes})` what a run is planned and priced by,
  *   `matrixPassMajors(element, {scope, genes})` the entries of each major
  *   its cut is made from, `fillPassOrder(element, {scope, target, owner})`
  *   the scope row of each pass row, and `streamMatrix(element, {scope,
- *   genes, plan, traversals, storeKey, target, owner})` the
+ *   genes, plan, traversals, storeKey, hold, target, owner})` the
  *   blocks of the run's stream (`target`, the stream's wire): posted before
  *   the reply in pieces
  *   (`{event: 'partial', id, stream, block, part, offset, values}`, `values`
  *   transferred, then `{event: 'partial', id, stream, block, whole: true,
  *   head}`) for the page to pass to the gang. `streamFree(id, upTo)` is the
  *   gang's release, which lets the fill write the slots it freed, and
- *   `streamLanded(id, upTo)` says which blocks reached their last slot. A
+ *   `streamLanded(id, upTo)` says which blocks reached their last slot,
+ *   and `streamKept(id, blocks)` how many blocks of a traversal the run
+ *   keeps, which no later one is filled with;
+ *   `heldPassWithin(name, bytes)` holds a pass held for the run (`hold`,
+ *   `anndata/reader/held-passes.js`) in fewer bytes, or lets it go (0). A
  *   MatrixMarket folder whose matrix is read after its map is read through
  *   a store held for the call that holds the scope's rows
  *   (`MatrixStream.hold`), never by swapping the open dataset's reader.
@@ -236,8 +256,8 @@
  *   `EMBEDDED_HOST_ORIGIN` go through the page (`formats/io/host-fetch.js`).
  *   Nothing replies to it.
  * - `{event: 'link', latencyMs, loadedLatencyMs, bytesPerMs, backgroundConcurrency, protocol, passRequestMs, ...}`
- *   whenever the measured link of the open dataset changes
- *   (`linkMeasurementOf`: a local source reports latency 0 and its decode
+ *   when the measured link of the open dataset changed, at most every
+ *   `ACTIVITY_INTERVAL_MS` (`linkMeasurementOf`: a local source reports latency 0 and its decode
  *   rate); the client keeps the latest (`linkMeasurement()`) and keeps a
  *   remote host's for its next visits (`host-link-memory.js`
  *   `rememberHostLink`).
@@ -245,7 +265,8 @@
  *   opening says it waits for the reader to start (`anndata-reader-client.js`),
  *   and an `error` before it is a reader that could not start.
  * - Events: `{event: 'transfer', url, bytes, reads, ms}` with a remote file's running
- *   totals, `{event: 'transfer', url, arriving: true}` while bytes of a
+ *   totals, at most every `ACTIVITY_INTERVAL_MS` and before a reply its reads
+ *   ended in, `{event: 'transfer', url, arriving: true}` while bytes of a
  *   request still under way arrive (at most every 250 ms), and
  *   `{event: 'transfer', url, retrying}` when a request is made again after
  *   a transient failure (`retrying` says why, naming the request's URL),
@@ -263,10 +284,11 @@
  *   (`space.js` `letGoTranscodedStore`); the page answers a
  *   complete one with `{storeHeld: directory}` once it holds it, and a gene
  *   index run kept in this browser (`anndata/kept-column-index.js`) keeps
- *   the worker's hold until then. A file holding several
- *   objects asks the page which to open with `{event: 'choose', request,
- *   question, options}`, answered `{choice: request, index}` or
- *   `{choice: request, error}`.
+ *   the worker's hold until then.
+ * - A file holding several objects, or every droplet of a capture, asks the
+ *   page what of it to open with `{event: 'choose', request, question,
+ *   options, amount, preferred, facts}` (`opening-progress.js` `OpeningQuestion`), answered
+ *   `{choice: request, answer}` or `{choice: request, error}`.
  * - A remote file behind a sign-in or an expiring link (Google Drive,
  *   OneDrive) names its access, `{provider, ref, stale, changed, unreadable,
  *   limited, versioned}` (`sources/access.js`); the page owns it.
@@ -280,14 +302,16 @@
  *   What is kept of a file whose access is `versioned` is filed under its
  *   version once the page confirms the version still holds,
  *   `{event: 'source-version', request, provider, ref}`, answered
- *   `{sourceVersion: request, holds}` (a boolean).
+ *   `{sourceVersion: request, holds}` (a boolean) or
+ *   `{sourceVersion: request, error}` (it could not be asked).
  *   `{sourceAccessRevoked: ref}` (a
  *   sign-out) drops the target it holds. Targets live in this worker's memory
  *   only and are never posted back, logged or put in an error.
  * - `{flushKeptParts: true}` (the page was hidden) has every write of what
  *   the readers keep of their files made and held by the disk (each piece
  *   is kept as it arrives); `{leave: true}` (the reader closed, or the page
- *   left) stops every read, does the same, answers `{event: 'left'}` and
+ *   left) stops every read and every gene index still being kept (what was
+ *   written of it is removed), does the same, answers `{event: 'left'}` and
  *   ends the worker.
  * - Memory (`memory-budget.js`): the page's state comes first,
  *   `{memoryState}` (the device, the allowance, the working set), and again
@@ -306,20 +330,28 @@
  * @module data/anndata-reader-worker
  */
 
+// Holds the lock by which its starter hears it end unheard (`startWorker`).
+import '../workers/worker-script.js';
+import { postAnswer } from '../workers/worker-answer.js';
 import { AnnDataReader } from './anndata/reader.js';
 import {
-  defineScope, fillGeneFamilies, fillGraph, fillObsValues, fillObsmRows, fillVarFlags, fillVarmRows, graphReadAhead, graphShape, listAbstractions, modalityCells, readPaga, readUns,
+  cellBarcodes, defineScope, fillGeneFamilies, fillGraph, fillObsValues, fillObsmRows, fillVarFlags, fillVarmRows, graphReadAhead, graphShape, listAbstractions, modalityCells, readPaga, readUns,
   releaseScopes, scopeCells, storedElementFits, storedKeys, storedReadBytes, storedRoot, varFlagCount,
 } from './anndata/reader/compute-reads.js';
-import { fillPassOrder, matrixPassFacts, matrixPassMajors, streamFree, streamLanded, streamMatrix } from './anndata/reader/matrix-pass.js';
+import { storedCellOrderDigest } from './anndata/reader/stored-cell-order.js';
+import { fillPassOrder, matrixPassFacts, matrixPassMajors, measureLinkAtRest, streamFree, streamKept, streamLanded, streamMatrix } from './anndata/reader/matrix-pass.js';
+import { namedTotalsAgree } from './anndata/reader/named-totals.js';
+import { heldPassWithin } from './anndata/reader/held-passes.js';
 import { describeAnnDataStore } from './anndata/probe.js';
+import { readDroplets } from './anndata/droplets.js';
 import { keptAbout } from './anndata/transcode/kept-format.js';
 import { createComputedStore } from './kept/computed-store.js';
 import { createOpaqueId } from '../utils/opaque-id.js';
 import { linkIdentity } from '../formats/io/link-credentials.js';
-import { explainFormatError, openDatasetStore, openTranscodedStore, refreshFolderStore } from './anndata/open.js';
+import { breaksFormat, explainFormatError, letGoOfBrokenCopies, letGoOfCopies, openDatasetStore, openDropletMatrix, openTranscodedStore, refreshFolderStore } from './anndata/open.js';
 import { embeddingHintOf } from './anndata/views/refusal.js';
-import { folderFormatOfName } from './input-formats.js';
+import { folderFormatOfName, isWrittenInPlace } from './input-formats.js';
+import { requireOpenOrder } from './cell-identity.js';
 import { requestOfOpenCells } from './cell-subset-policy.js';
 import { STREAM_PIECE_BYTES } from '../formats/rds/stream.js';
 import { ReadActivity } from '../formats/io/activity.js';
@@ -327,6 +359,7 @@ import { adoptHostRequesterPort } from '../formats/io/host-fetch.js';
 import { realmHosts } from '../formats/io/hosts.js';
 import { adoptRangeCachePort, endRangeCachePort, rangeCacheChannel, rangeCacheKey } from '../formats/io/range-cache.js';
 import { flushKeptParts, keepsFile } from './kept/kept-parts.js';
+import { locksLetGo } from './kept/locks.js';
 import { LatentOutlierReader } from './latent-outliers-stream.js';
 import { writeAnnDataCopy } from './anndata/write/copy.js';
 import { IN_PLACE_JOURNAL, inPlaceKey, removeInterruptedRecord, writeInPlace } from './anndata/write/in-place.js';
@@ -345,19 +378,25 @@ import { heldDecodedBytes, trimDecodedChunks } from '../formats/io/decoded-budge
 import { configureByteReaders, heldReaderBytes, trimReaderBytes } from '../formats/io/byte-reader.js';
 import { narrowCategoricalCodes } from './categorical-storage-contract.js';
 import { sparseFormOf } from './column-forms.js';
-import { PieceSender, canTransfer, isMemoryBacked, placeArrays } from '../utils/large-arrays.js';
+import { PieceSender, canTransfer, crossesInPieces, placeArrays } from '../utils/large-arrays.js';
 import { requireRunDelivery, subsetRun } from './gene-delivery.js';
 import { abortReason, awaitWithSignal, cancel, cancelled, isCancellation } from '../utils/abort.js';
 import { fromWire, toWire, withFolderChanges } from '../utils/error-wire.js';
+import { ContractError } from '../utils/errors.js';
+import { atMostEvery } from '../utils/at-most-every.js';
+import { askStorage, storageWaitOf } from '../utils/storage-wait.js';
 
-/** The input formats a save into the folder writes into (`data/input-formats.js`), each as a folder. */
-const IN_PLACE_FORMATS = Object.freeze(['zarr', 'mudata-zarr']);
-
-/** How often a running activity is reported, at most. */
+/** How often a running activity, and the running totals of what was read, are reported, at most. */
 const ACTIVITY_INTERVAL_MS = 250;
 
 /** This thread, as a failure it raises names it on the page (`utils/error-wire.js`). */
 const READER_THREAD = 'the AnnData reader worker';
+
+/** The requests that open a store of their own, whatever dataset is open. */
+const OPENS_ITS_OWN = new Set(['open', 'describe', 'readDroplets']);
+
+/** The requests answered with no dataset open. */
+const WITH_NO_DATASET = new Set([...OPENS_ITS_OWN, 'close', 'clearCache', 'closeRoute']);
 
 /** A gene column as the page is handed it: with its sparse form when that is smaller (`column-forms.js`). */
 function withForm(column) {
@@ -382,8 +421,8 @@ function partialColumn(values, cells) {
 export function ownedBuffers(value, depth = 0) {
   if (value === null || typeof value !== 'object' || depth > 4) return value;
   if (ArrayBuffer.isView(value)) {
-    // A memory's array crosses in pieces (`placeArrays`), never copied whole.
-    if (isMemoryBacked(value)) return value;
+    // An array that crosses in pieces (`placeArrays`) is never copied whole.
+    if (crossesInPieces(value)) return value;
     const whole = value.byteOffset === 0 && value.byteLength === value.buffer.byteLength;
     return whole || value instanceof DataView || !(value.buffer instanceof ArrayBuffer) ? value : value.slice();
   }
@@ -460,6 +499,18 @@ function cellSubsetOf(reader) {
 }
 
 /**
+ * The cells an opening presents, their open order held to them here
+ * (`requireOpenOrder`), so the page that names cells by it does not wait for
+ * that (`orderProven`, `cell-identity.js`).
+ */
+function openedCellsOf(reader) {
+  const subset = cellSubsetOf(reader);
+  if (subset === null || subset.openOrder === null) return subset;
+  requireOpenOrder(subset);
+  return { ...subset, orderProven: true };
+}
+
+/**
  * How many reads of a source run at once without queueing behind each other:
  * a local file (a `File`, a picked folder, a ZIP) has no host connections to
  * share, a remote one its link's background concurrency
@@ -500,7 +551,7 @@ function sourceKey(source) {
       if (key === null) return null;
       keys.push([path, key]);
     }
-    return JSON.stringify(['files', source.rootName ?? '', keys]);
+    return JSON.stringify(['files', source.rootName ?? '', keys, source.beside ?? []]);
   }
   // A store folder on a web host read at a version naming its content (a
   // GitHub folder at a commit, `source.version`): the same bytes for the
@@ -538,7 +589,7 @@ function openingSourceKey(source, opening) {
     : null);
   if (source?.files instanceof Map) {
     const files = [...source.files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([path, file]) => [path, fileOf(file)]);
-    return files.length > 0 && files.every(([, file]) => file !== null) ? JSON.stringify(['opening', opening, source.rootName ?? '', files]) : null;
+    return files.length > 0 && files.every(([, file]) => file !== null) ? JSON.stringify(['opening', opening, source.rootName ?? '', files, source.beside ?? []]) : null;
   }
   const file = fileOf(source?.file ?? null);
   return file === null ? null : JSON.stringify(['opening', opening, file]);
@@ -578,13 +629,14 @@ function folderUrlOf(source) {
 /**
  * What a source is, for the Session panel's list of what is kept in this
  * browser (`space.js` `keptAbout`): its file or folder name and its host
- * (none for a file on this computer), never a link.
+ * (none for a file on this computer), never a link, and the name it is
+ * opened under (`title`, null when none was given).
  */
-function keptAboutOf(source, name) {
+function keptAboutOf(source, name, title = null) {
   const url = source?.files instanceof Map
     ? source.files.values().next().value?.url
     : source?.file?.url ?? source?.url;
-  return keptAbout({ name: source?.file?.name ?? source?.rootName ?? source?.name ?? name, url: typeof url === 'string' ? url : null });
+  return keptAbout({ name: source?.file?.name ?? source?.rootName ?? source?.name ?? name, url: typeof url === 'string' ? url : null, title });
 }
 
 /** The name a source is shown by: its file name, folder or URL. */
@@ -594,7 +646,8 @@ function sourceName(source) {
 
 /**
  * Activities whose updates are posted: live, at most every
- * `ACTIVITY_INTERVAL_MS` while running, and always when they end. A change
+ * `ACTIVITY_INTERVAL_MS` while running, and always when they end (`onReport`
+ * hears each post). A change
  * made within the interval is posted when it is over, so the last bytes
  * counted are shown even when nothing changes after them (a whole read that
  * arrives at once and is then parsed, a read waiting on a held request).
@@ -688,6 +741,13 @@ function forComputation(reader, methods) {
   }]));
 }
 
+/** The requests that read values of a matrix or a network, whose missing parts are asked for again first (`lookAgain`). */
+const READS_PARTS = new Set([
+  'getMatrixColumn', 'getMatrixColumns', 'getMatrixColumnsSparse', 'getMatrixCellSubset', 'readMatrixRows', 'prepareMatrix', 'growGeneSample',
+  'deliverColumns', 'deliverCellSubset', 'matrixPassFacts', 'streamMatrix', 'graphShape', 'fillGraph', 'getConnectivityEdges', 'getConnectivityRows',
+  'writeAnnDataCopy', 'writeInPlace', 'askForMissing',
+]);
+
 /**
  * Create the message handler of one reader worker.
  *
@@ -710,7 +770,21 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     lastMeasurement = measurement;
     post({ event: 'link', ...measurement });
   };
-  const createActivity = activityReporter(post, postLink);
+  /** The running totals of each file read since they were told last, by URL (`tellTotals`). @type {Map<string, () => Object>} */
+  const untold = new Map();
+  /**
+   * Tell the page what the reads came to: each file's running totals
+   * (`{event: 'transfer'}`) and the link's measurement. Both change with
+   * every request, and a matrix read makes tens of thousands of them; they
+   * are totals, so the last stands for all before it.
+   */
+  const tellTotals = atMostEvery(() => {
+    const files = [...untold.values()];
+    untold.clear();
+    for (const totals of files) post({ event: 'transfer', ...totals() });
+    postLink();
+  }, ACTIVITY_INTERVAL_MS);
+  const createActivity = activityReporter(post, tellTotals);
 
   // The access of each remote file that names one, by its page-side `ref`.
   const accesses = new Map();
@@ -719,7 +793,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
   const sourceAccess = descriptor => {
     const ref = descriptor?.ref;
     if (typeof ref !== 'string' || ref === '' || typeof descriptor.provider !== 'string') {
-      throw new TypeError('A remote file access names its provider and ref.');
+      throw new ContractError('reader-remote-access', 'A remote file access names its provider and ref.');
     }
     const stale = new Set(Array.isArray(descriptor.stale) ? descriptor.stale : []);
     const changed = new Set(Array.isArray(descriptor.changed) ? descriptor.changed : []);
@@ -766,25 +840,43 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
    * answers it no more, so nothing it keeps waits for the page's hold.
    */
   let leaving = false;
+  /** Aborts as the worker leaves: what nobody waits for and only spares later work ends unfinished. */
+  const leave = new AbortController();
+  /**
+   * What every reader this worker opened keeps of gene indexes
+   * (`AnnDataReader.open`, `keptIndexes`): the runs being kept or let go
+   * now, and whether this browser has no room for any.
+   * @type {{works: Set<Promise<void>>, noRoom: boolean}}
+   */
+  const keepingIndexes = { works: new Set(), noRoom: false };
   /** This reader's channel to the page's range cache (`rangeCacheChannel`), ended as it leaves. */
   let ownRangeChannel = null;
   const transcoding = {
     createActivity,
-    onStore: ({ directory, state }) => {
-      post({ event: 'transcoded', directory, state });
+    // `listing`: written by a catalog's listing (`describe`), which the page
+    // holds only while it reads; the page cannot tell by when it is told,
+    // as a parts journal begins with a write that may outlast the listing's answer.
+    onStore: ({ directory, state, listing = false }) => {
+      post({ event: 'transcoded', directory, state, ...(listing ? { listing: true } : {}) });
       if (state !== 'complete' || leaving) return undefined;
       return new Promise(resolve => heldByPage.set(directory, resolve));
     },
     // Said up front: the file cannot be read in parts (`data/whole-read-notice.js`).
     onWholeRead: read => post({ event: 'whole-read', ...read }),
-    choose: ({ question, options }) => new Promise((resolve, reject) => {
+    choose: ({ question, options, amount = null, preferred = null, facts = [] }) => new Promise((resolve, reject) => {
       const request = nextChoice++;
       choices.set(request, { resolve, reject });
-      post({ event: 'choose', request, question, options });
+      post({ event: 'choose', request, question, options, amount, preferred, facts });
     }),
   };
   let reader = null;
   let latent = null;
+  /**
+   * The readers another took the place of with the same cells, once more of their matrix was here (`swapOnto`): what was
+   * being read through one is read through the reader there now (`handleMessage`).
+   * @type {WeakSet<AnnDataReader>}
+   */
+  const replaced = new WeakSet();
   /**
    * The open dataset's gene indexes (with the row pointers they are built
    * from) and latent hold, counted by the memory model (`memory-budget.js`)
@@ -817,6 +909,75 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
   };
   /** The input format id of the open dataset, for the messages of its later reads. */
   let format = null;
+  /** The readers and the store the open source is read through (`open.js` `OpenedStore`). */
+  let reading = [];
+  /**
+   * The reads of the open source that found it to break its format, as
+   * asked (`askedAs`). The bytes may have been changed on their way and kept
+   * so: the same read asked again doubts every copy (`doubtCopies`), and
+   * what its host holds takes their place. The source opened again by the
+   * person (its structure may be what was changed) reads every byte anew.
+   */
+  const broken = new Set();
+  /** What names a read however often it is asked: its method and arguments, less the id each stream has of its own. */
+  const askedAs = message => JSON.stringify([message.method, message.args], (key, value) => (key === 'id' ? undefined : value));
+  /**
+   * Read past every copy of the open source, what was decoded of them let go
+   * of, until the function returned is called. The matrix a read failed on is
+   * let go of as it fails (`reader/matrices.js`), and the other reads under
+   * way go on.
+   */
+  /** The parts the open store lacks, as its reads found them (`anndata/missing-parts.js`); null for a container that has none to lack. @type {import('./anndata/missing-parts.js').MissingParts|null} */
+  let missing = null;
+  /** Whether what is missing changed since the page was told. */
+  let missingUntold = false;
+  /** Asking for missing parts again, shared by the reads that wait for it. @type {Promise<void>|null} */
+  let lookingAgain = null;
+  /** The requests that read a matrix or a network now (`READS_PARTS`). */
+  let readingParts = 0;
+  /** The parts missing from the store opened from here on are `next`'s. */
+  const missingAre = next => {
+    if (missing !== null && missing !== next) missing.onChange = null;
+    missing = next;
+    missingUntold = false;
+    if (missing !== null) missing.onChange = () => { missingUntold = true; };
+  };
+  /** Tell the page what is missing, before it hears what was read of it. `mended`: parts found again, and what was read without them let go of. */
+  const tellMissing = (mended = false) => {
+    if (!missingUntold) return;
+    missingUntold = false;
+    post({ event: 'missing-parts', missing: missing.said(), mended });
+  };
+  /**
+   * Before a request reads a matrix or a network of a store that lacks parts:
+   * missing ones are asked for again, and once one is there what was read
+   * without it (indexes, decoded values) is let go of, so this request and
+   * every one after it reads it. While something else reads, or a
+   * computation runs, what it reads is left as it is: the next request lets
+   * it go.
+   */
+  const lookAgain = async signal => {
+    const lacking = missing;
+    if (lacking === null || lacking.none || readingParts > 0 || runs.size > 0 || routes.size > 0) return;
+    if (lookingAgain === null) {
+      const looking = lacking.askAgain(measured === null ? 1 : requestConcurrencyOf(measured.source, measured.link), { signal: leave.signal })
+        .finally(() => { if (lookingAgain === looking) lookingAgain = null; });
+      lookingAgain = looking;
+    }
+    await awaitWithSignal(lookingAgain, signal);
+    if (!lacking.back || missing !== lacking || readingParts > 0 || runs.size > 0 || routes.size > 0) return;
+    latent?.clear();
+    reader.clearCache();
+    lacking.clear();
+    tellMissing(true);
+  };
+
+  const doubtCopies = () => {
+    reader?.letGoOfDecoded();
+    held?.opened.decodedBudget?.releaseAll();
+    const ends = reading.map(each => each.doubtCopies?.());
+    return () => { for (const end of ends) end?.(); };
+  };
   /**
    * The opened store of the open dataset and what identifies its bytes
    * (`sourceKey`): opening the same bytes again (another cell subset of
@@ -858,6 +1019,22 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     matrixShare = null;
   };
   /**
+   * The matrices of the open dataset that are read when one of their values
+   * is first asked for (`anndata/transcode/later-matrix.js`), by element,
+   * and the stop of the passes the page's asks began.
+   * @type {{matrices: Map<string, import('./anndata/transcode/later-matrix.js').LaterMatrix>|null, stop: AbortController}}
+   */
+  let later = { matrices: null, stop: new AbortController() };
+  const setLaterMatrices = (matrices, kind) => {
+    if (later.matrices === matrices) return;
+    cancel(later.stop, kind, 'The matrix of the dataset is no longer read.');
+    later = { matrices, stop: new AbortController() };
+  };
+  /** Read `matrix` whole, unless it is read: outside any reader, which a swap may close meanwhile. */
+  const ensureLater = async (matrix, stop, signal) => {
+    if (!matrix.read) await matrix.ensure({ signal: signal === null ? stop.signal : AbortSignal.any([signal, stop.signal]) });
+  };
+  /**
    * The rows a store a matrix stream made holds, for the reader
    * (`AnnDataReader.open`'s `held`): null when every one does.
    */
@@ -869,7 +1046,8 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
   /**
    * The open cells read again on the store the stream holds now: the same
    * cells in the same order (`requestOfOpenCells`), genes read for as far
-   * as the store holds, the reader before it let go. The page is told.
+   * as the store holds, what is mounted taken over, the reader before it let
+   * go. The page is told.
    * One swap serves every caller asking while it runs; it reads only
    * what this browser keeps, under the share's own stop (a caller that
    * stops waiting leaves it to the others). Resolves to whether the open
@@ -907,10 +1085,14 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
         link: opened.link,
         activity,
         cellSubset: cells,
+        // The same cells of the same store but for its X: the results computed meanwhile stay mounted.
+        carry: previous,
+        carryMatrices: false,
         held: heldRowsOf(share.stream, rows),
         hostLink: share.hostLink,
         signal,
       });
+      next.setOwnFieldKeys(previous.ownFieldKeys);
       if (reader !== previous || matrixShare !== share) {
         // Another opening came meanwhile: it reads the store as it is now.
         next.close();
@@ -922,6 +1104,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       reader = next;
       runsHold(next);
       latent = new LatentOutlierReader(next);
+      replaced.add(previous);
       previous.releaseStore();
       previous.close();
       activity.finish();
@@ -930,6 +1113,8 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       return true;
     } catch (error) {
       activity.finish(error);
+      // Another opening took over while this one read.
+      if (isCancellation(error) && !signal.aborted) return false;
       throw error;
     }
   };
@@ -961,19 +1146,22 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     return swapOntoShare(share, stop);
   };
   /**
-   * Before a read of the genes of `element`: when it is the matrix read
-   * after its map and the open dataset holds the matrix rows of no open cell
+   * Before a read of the genes of `element`: a matrix read when it is first
+   * asked for is read (`later`), and when it is the one read after its map
+   * and the open dataset holds the matrix rows of no open cell
    * yet (the map's X has no entry: every gene would answer "not read" on
    * every cell), the read waits for the pass the opening began
    * (`ensureMatrixShare`, the share sized to this device; a progressive
    * step's opening goes on with it) and reads from the reader it swaps onto
    * (each handler takes `reader` after this). A gene asked for meanwhile is
-   * thus read with its values, never refused as having none. A modality's
+   * thus read with its values, never refused as having none. Any other
    * matrix is read with its map; `signal` stops this wait only, never the
    * pass, which others share.
    */
   const awaitHeldGenes = async (element, signal) => {
-    while (matrixShare !== null && reader !== null && !String(element).startsWith('mod/') && reader.heldOpenCells() === 0) {
+    const matrix = later.matrices?.get(element);
+    if (matrix !== undefined) await ensureLater(matrix, later.stop, signal);
+    while (matrixShare !== null && reader !== null && reader.heldOpenCells(element) === 0) {
       if (!(await ensureMatrixShare(null, { signal }))) return;
     }
   };
@@ -1003,7 +1191,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
   let computedOf = null;
   let computed = null;
   const computedStore = () => {
-    if (computedOf === null) throw new Error('No AnnData file is open in the reader.');
+    if (computedOf === null) throw Object.assign(new Error('No AnnData file is open in the reader.'), { code: 'reader-no-file-open' });
     // Between the pieces of an array being stored, what the page waits for is read.
     computed ??= createComputedStore({ ...computedOf, betweenPieces: () => reader?.yieldToForeground() ?? Promise.resolve() });
     // What the reader presents of the computed results, it opens from this store.
@@ -1020,13 +1208,31 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
    * (`reader/matrix-pass.js` `MatrixRows`): the stream's facts, and a hold of
    * a store whose first `rows` rows hold their matrix rows (one more pass
    * over the matrix's text when the stream holds fewer), opened as a second
-   * root and held until the pass releases it. Null for every other dataset.
+   * root and held until the pass releases it. A matrix read when it is first
+   * asked for has them until it is read. Null for every other matrix.
    */
-  const passRows = () => {
+  const passRows = async element => {
+    const { matrices, stop } = later;
+    const matrix = matrices?.get(element);
+    if (matrix !== undefined) {
+      if (await matrix.look()) return null;
+      return {
+        nObs: matrix.nObs,
+        held: 0,
+        bytes: matrix.bytes,
+        entries: matrix.entries,
+        whole: true,
+        async hold(_rows, { signal = null } = {}) {
+          await ensureLater(matrix, stop, signal);
+          return { root: null, storeKey: 'stored', release: () => {} };
+        },
+      };
+    }
     const share = matrixShare;
-    if (share === null) return null;
+    if (share === null || element !== 'X') return null;
     const { stream } = share;
     return {
+      whole: false,
       nObs: stream.nObs,
       held: stream.held,
       bytes: stream.bytes,
@@ -1039,7 +1245,6 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
           const { root } = await openTranscodedStore(hold.store, { name: share.opened.name, layout: share.opened.layout, signal, decodedBudget: share.opened.decodedBudget });
           return {
             root,
-            held: hold.held,
             storeKey: hold.key,
             release: () => {
               root.close?.();
@@ -1079,8 +1284,9 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
   const referred = new Map();
   /**
    * The results among `ids` that the open file holds whole: every element
-   * of the result's kept record is under a key the file's own record lists
-   * for it (`uns['cellucid']['computed']`). Its values are the file's, so no
+   * of every record kept of the result is under a key the file's own record
+   * lists for it by the same code (`uns['cellucid']['computed']`). Its
+   * values are the file's, so no
    * holder keeps its bytes in the store (`refer`): a step that names it
    * finds it in the file, and one whose element a later save replaced makes
    * it again from its recipe.
@@ -1092,13 +1298,14 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     } catch {
       return new Set();
     }
-    const keysOf = new Map(computed.map(({ id, keys }) => [id, new Set(keys)]));
+    const listed = new Set(computed.map(({ id }) => id));
+    const inFile = record => computed.some(({ id, code, keys }) => id === record.id && code === record.code
+      && record.elements.every(element => keys.includes(inPlaceKey(element))));
     const whole = new Set();
     for (const id of ids) {
-      const keys = keysOf.get(id);
-      if (keys === undefined) continue;
-      const record = await computedStore().record(id);
-      if (record !== null && record.elements.every(element => keys.has(inPlaceKey(element)))) whole.add(id);
+      if (!listed.has(id)) continue;
+      const records = await computedStore().records(id);
+      if (records.length > 0 && records.every(inFile)) whole.add(id);
     }
     return whole;
   };
@@ -1109,6 +1316,9 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     return computedStore().refer(holder, whole.size === 0 ? ids : ids.filter(id => !whole.has(id)), scopes);
   };
 
+  /** The computed stores closed so far, until each holds nothing. @type {Promise<unknown>} */
+  let computedClosing = Promise.resolve();
+
   /** The open dataset is another, or none: its computed results are let go (a write under way stops, and its hold). */
   const closeComputed = () => {
     const store = computed;
@@ -1116,7 +1326,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     computedOf = null;
     referred.clear();
     for (const write of [...runs.keys()]) letGoRun(write);
-    void store?.close();
+    if (store !== null) computedClosing = Promise.allSettled([computedClosing, store.close()]);
   };
 
   /**
@@ -1127,7 +1337,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
   const routes = new Map();
   const requireRoute = id => {
     const route = routes.get(id);
-    if (route === undefined) throw new Error(`No gene route '${String(id)}' is open in the reader.`);
+    if (route === undefined) throw Object.assign(new Error(`No gene route '${String(id)}' is open in the reader.`), { code: 'gene-route-not-open' });
     return route;
   };
   /**
@@ -1136,7 +1346,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
    * are read again by its run).
    */
   const deliverTo = (route, worker, generation, message) => {
-    if (worker >= route.ports.length) throw new RangeError(`A gene route has no worker ${worker}.`);
+    if (worker >= route.ports.length) throw Object.assign(new RangeError(`A gene route has no worker ${worker}.`), { code: 'gene-route-worker' });
     if (route.generations[worker] !== generation) return;
     const owned = ownedBuffers(message);
     route.ports[worker].postMessage(owned, [...transferables(owned)]);
@@ -1171,8 +1381,8 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
   // built index being kept) waits meanwhile, so a run waits for its own work
   // alone and its price can say what it takes.
   const computation = forComputation(() => reader, {
-    computedClaim: async (_context, id) => {
-      const claim = await computedStore().claim(id);
+    computedClaim: async (_context, id, code) => {
+      const claim = await computedStore().claim(id, code);
       if (claim.write !== undefined && reader !== null) runs.set(claim.write, reader._holdComputation());
       return claim;
     },
@@ -1191,14 +1401,17 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
         letGoRun(write);
       }
     },
-    computedRead: ({ signal }, id, element) => computedStore().read(id, element, { signal }),
+    computedRead: ({ signal }, id, element, { code = null, columns = null, rows = null } = {}) => computedStore().read(id, element, { code, signal, columns, rows }),
     computedSpill: ({ signal }, handoff) => computedStore().spill(handoff, { signal }),
     computedStreamSpill: ({ signal, partial }, id, { cut, target }) => computedStore().streamSpill(id, { cut, wire: target, post: message => partial(message), signal }),
     computedDropSpill: (_context, id) => computedStore().dropSpill(id),
-    // Whether a result is kept, asked with no claim: nothing is held, locked or written.
-    computedRecord: async (_context, id) => {
-      const record = await computedStore().record(id);
-      return record === null ? null : { id: record.id, method: record.method };
+    // Whether the values of a code of a result (without one, any) are kept, asked with no claim: nothing is held,
+    // locked or written.
+    computedRecord: async (_context, id, code) => {
+      const record = await computedStore().record(id, code);
+      return record === null ? null : {
+        id: record.id, code: record.code, method: record.method, elements: record.elements.map(({ slot, key, modality = null, digest }) => ({ slot, key, modality, digest })),
+      };
     },
     computedRefer: (_context, holder, ids, scopes) => refer(holder, [...ids], [...(scopes ?? [])]),
     async mount({ signal }, requests) {
@@ -1218,6 +1431,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     fillVarmRows: ({ signal }, key, options) => fillVarmRows(readerWithStore(), key, { ...options, signal }),
     varFlagCount: ({ signal }, key, options) => varFlagCount(reader, key, { ...options, signal }),
     fillGeneFamilies: ({ signal }, options) => fillGeneFamilies(reader, { ...options, signal }),
+    cellBarcodes: ({ signal }) => cellBarcodes(reader, { signal }),
     modalityCells: ({ signal }, name) => modalityCells(reader, name, { signal }),
     storedKeys: ({ signal }, slot, options) => storedKeys(reader, slot, { ...options, signal }),
     storedReadBytes: ({ signal }, refs, options) => storedReadBytes(readerWithStore(), refs, { ...options, signal }),
@@ -1229,12 +1443,23 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     readPaga: ({ signal }, key, options) => readPaga(reader, key, { ...options, signal }),
     storedRoot: ({ signal }, options) => storedRoot(reader, { ...options, signal }),
     storedElementFits: ({ signal }, ref, structure) => storedElementFits(reader, ref, structure, { signal }),
-    matrixPassFacts: ({ signal }, element, options) => matrixPassFacts(readerWithStore(), element, { ...options, signal, matrixRows: passRows(), repeats: passRepeats() }),
-    matrixPassMajors: ({ signal }, element, options) => matrixPassMajors(readerWithStore(), element, { ...options, signal, matrixRows: passRows() }),
+    /** Ask for the parts the open store lacks again, which every request of `READS_PARTS` does first: all there is to this one. */
+    askForMissing: async () => null,
+    measureLinkAtRest: ({ signal }) => measureLinkAtRest(reader, { signal }),
+    matrixPassFacts: async ({ signal }, element, options) => {
+      const matrixRows = await passRows(element);
+      return matrixPassFacts(readerWithStore(), element, { ...options, signal, matrixRows, repeats: passRepeats() });
+    },
+    matrixPassMajors: async ({ signal }, element, options) => {
+      const matrixRows = await passRows(element);
+      return matrixPassMajors(readerWithStore(), element, { ...options, signal, matrixRows });
+    },
     fillPassOrder: ({ signal }, element, options) => fillPassOrder(readerWithStore(), element, { ...options, signal }),
-    streamMatrix: ({ signal, partial }, element, options) => streamMatrix(readerWithStore(), element, {
-      ...options, signal, matrixRows: passRows(), post: message => partial(message),
-    }),
+    streamMatrix: async ({ signal, partial }, element, options) => {
+      const matrixRows = await passRows(element);
+      return streamMatrix(readerWithStore(), element, { ...options, signal, matrixRows, post: message => partial(message) });
+    },
+    heldPassWithin: (_context, name, bytes) => heldPassWithin(reader, name, bytes),
     // A stream is filled from the matrix or from a run's scratch (only where a store is open): its release and landings go to whichever fills it.
     streamFree: (_context, id, upTo) => {
       streamFree(id, upTo);
@@ -1244,6 +1469,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       streamLanded(id, upTo);
       computed?.spillStreamLanded(id, upTo);
     },
+    streamKept: (_context, id, blocks) => streamKept(id, blocks),
   });
 
   /**
@@ -1264,7 +1490,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     const opened = held.opened;
     const changes = { files: result.files, removed: result.gone };
     const { opened: now, files } = await refreshFolderStore(opened, openSource.files, changes);
-    const mount = await reader.adoptFolderChanges(now.root, { written: result.written, removed: result.removed, replaced: result.replaced });
+    const mount = await reader.adoptFolderChanges(now.root, { written: result.written, removed: result.removed, replaced: result.replaced, gone: result.gone });
     // The store kept of the folder as it was, before the dataset is filed under what it is now.
     const store = computedOf === null ? null : computedStore();
     openSource = { ...openSource, files };
@@ -1272,7 +1498,8 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     if (computedOf !== null) computedOf = { ...computedOf, identity: now.identity };
     if (opened.identity != null && now.identity != null) {
       const rekey = await reader.keptIdentityChanged(now.identity);
-      await refileKept(opened.identity, now.identity, { rekey });
+      // Filed anew once the storage answers: the save itself is done, and nobody waits for more than that.
+      await askStorage(globalThis, () => refileKept(opened.identity, now.identity, { rekey }), 0);
       await store?.refile(now.identity);
     }
     for (const { holder, ids, scopes } of [...referred.values()]) await refer(holder, ids, scopes).catch(() => {});
@@ -1282,14 +1509,18 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
   // Every method takes the request's context (`signal`, aborted by a cancel
   // message) first, then the arguments the client sent.
   const methods = {
-    async open({ signal: requestSignal }, { source: sent = null, heldSource = false, expect = null, fromLink = false, cellSubset = null, tab = null, reopen = false, hostLink = null, resumed = false }) {
+    async open({ signal: requestSignal }, {
+      source: sent = null, heldSource = false, expect = null, fromLink = false, cellSubset = null, tab = null, reopen = false, hostLink = null,
+      resumed = false, title = null, handed = [], storageMs = null, droplets = null,
+    }) {
+      if (storageMs !== null) storageWaitOf().startFrom(storageMs);
       // Read again with other cells (`AnnDataReaderClient.reopenCells`): the
       // source is the one this worker holds, not a copy of it sent again. A
       // file picked from this computer, copied to this worker a second
       // time, reads as empty in Linux WebKit ("WebKit encountered an internal
       // error"), where the copy the worker holds reads on.
       if (heldSource && (!reopen || openSource === null)) {
-        throw new Error('The reader holds no dataset to read again with other cells.');
+        throw Object.assign(new Error('The reader holds no dataset to read again with other cells.'), { code: 'reader-nothing-to-reopen' });
       }
       const source = heldSource ? openSource : sent;
       // Only the newest opening is kept: one asked for before it stops now.
@@ -1339,19 +1570,25 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       folderUnchanged?.then(same => {
         if (!same) changed.abort(cancelled('superseded', 'The store folder changed on its host: it is opened anew.'));
       }, () => {});
-      let reuse = reader !== null && held !== null && (key !== null ? held.key === key : sameFolder);
+      // Of a file of every droplet, the same droplets: opened anew, the person is asked again (`droplet-choice.js`).
+      const sameDroplets = (held?.opened.droplets ?? null) === null || (droplets !== null && droplets === (held.opened.droplets.atLeast ?? 'every'));
+      let reuse = reader !== null && held !== null && sameDroplets && (key !== null ? held.key === key : sameFolder);
+      if (broken.size > 0 && !reopen && (key !== null ? held?.key === key : held?.folder?.url === folderUrlOf(source))) {
+        reuse = false;
+        await letGoOfCopies(reading);
+      }
       // A remote source's running totals carry how many requests its link
       // answers at once now, which the page's download scheduler follows.
       let link = null;
       const onTransfer = ({ url, bytes, requests, ms, arriving = false, retrying = null, waiting }) => {
-        if (waiting !== undefined) {
-          post({ event: 'transfer', url, waiting });
+        if (waiting !== undefined || arriving || retrying !== null) {
+          // What came in before this word is told before it: totals told after a wait or a retry say it is over.
+          tellTotals.flush();
+          post(waiting !== undefined ? { event: 'transfer', url, waiting } : { event: 'transfer', url, arriving, retrying });
           return;
         }
-        post(arriving || retrying !== null
-          ? { event: 'transfer', url, arriving, retrying }
-          : { event: 'transfer', url, bytes, reads: requests, ms, requestConcurrency: requestConcurrencyOf(source, link) });
-        if (!arriving && retrying === null) postLink();
+        untold.set(url, () => ({ url, bytes, reads: requests, ms, requestConcurrency: requestConcurrencyOf(source, link) }));
+        tellTotals();
       };
       try {
         // At most twice: a step taken over from a store folder found changed
@@ -1359,7 +1596,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
         for (;;) {
           // The step taken over from a folder stops once the folder is found changed.
           const stepSignal = reuse && folderUnchanged !== null ? AbortSignal.any([signal, changed.signal]) : signal;
-          opened = reuse ? held.opened : withHeldRows(await openDatasetStore({ source, expect, fromLink }, {
+          opened = reuse ? held.opened : withHeldRows(await openDatasetStore({ source, expect, fromLink, droplets }, {
             // The share as it is whenever a chunk is kept (it follows the allowance).
             decodedChunkCacheBytes: () => residencyBudgetBytes('decodedBlocks'),
             onTransfer,
@@ -1368,7 +1605,10 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
             // Opened again from its first opening's description (the reader
             // was ended): its source is asked for its version first.
             confirmVersion: resumed,
-            transcoding: { ...transcoding, tab: keptTab },
+            // What is kept of it is named by the name it is opened under
+            // (`keptAbout`); `handed`: what this page's listings converted in
+            // memory, where nothing is kept in the storage (`space.js` `handedStore`).
+            transcoding: { ...transcoding, tab: keptTab, said: { title }, handed },
             signal,
           }));
           link = opened.link ?? null;
@@ -1394,15 +1634,18 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
               // reader read that the new cells keep is taken over, not read
               // again (`AnnDataReader.open`, `carry`).
               carry: reuse ? reader : null,
+              // Its matrices are read again where one lacks parts, which may be there now.
+              carryMatrices: opened.missing?.none !== false,
               // Gene indexes of cell-major matrices kept in this browser, under
               // what the bytes are (`anndata/kept-column-index.js`); the page
               // holds what is kept for the tab's life, as a transcoded store.
-              keptIndexes: opened.identity == null ? null : { identity: opened.identity, about: keptAboutOf(source, opened.name), tab: keptTab, onStore: transcoding.onStore },
+              keptIndexes: opened.identity == null ? null : { identity: opened.identity, about: keptAboutOf(source, opened.name, title), tab: keptTab, onStore: transcoding.onStore, keeping: keepingIndexes, signal: leave.signal },
               // What the host delivered on earlier visits (`host-link-memory.js`): sizing's link until this one measures more.
               hostLink,
               // A matrix read after its map: the rows its store holds (the
               // stream's may hold more by now: a swap reads them).
               held: heldRowsOf(opened.matrixStream, opened.heldRows),
+              missing: opened.missing ?? null,
               signal: stepSignal,
             });
           } catch (error) {
@@ -1418,7 +1661,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
               reuse = false;
               continue;
             }
-            throw explainFormatError(error, opened.format);
+            throw await letGoOfBrokenCopies(explainFormatError(error, opened.format), opened.reading);
           }
           // Taken over from a folder: kept only once it is known unchanged.
           if (stepSignal !== signal && !(await folderUnchanged)) {
@@ -1452,6 +1695,9 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       runsHold(next);
       openingTab = keptTab;
       format = opened.format;
+      reading = opened.reading;
+      missingAre(opened.missing ?? null);
+      if (!reuse) broken.clear();
       latent = new LatentOutlierReader(next);
       countHeld();
       // The store goes on to the new reader: the previous one lets it go
@@ -1462,12 +1708,13 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       openSource = source;
       if (!reuse) {
         closeComputed();
-        computedOf = { identity: opened.identity ?? null, opening: keptTab, about: keptAboutOf(source, opened.name) };
+        computedOf = { identity: opened.identity ?? null, opening: keptTab, about: keptAboutOf(source, opened.name, title) };
       }
       // A matrix read after its map: the share sized to this device is read
       // now, in the background, for the cells a progressive opening grows
       // to (`AnnDataReader.shareRows`): its steps, readings again of the
       // same bytes, go on with the pass under way or read the share kept.
+      setLaterMatrices(opened.laterMatrices ?? null, 'superseded');
       if (opened.matrixStream == null) {
         stopMatrixShare('superseded');
       } else {
@@ -1486,6 +1733,8 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       return {
         ...snapshotOf(reader),
         name: opened.name,
+        // Which of the several datasets of a store it is (a SpatialData store's table), or null.
+        dataset: opened.dataset ?? null,
         format: opened.format,
         layout: opened.layout,
         zarrVersion: opened.zarrVersion,
@@ -1494,7 +1743,9 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
         // What the source is filed under (`anndata/open.js`): what names its
         // bytes, which a reference's holder records (`app/compute/reference.js`).
         identity: opened.identity ?? null,
-        cellSubset: cellSubsetOf(reader),
+        cellSubset: openedCellsOf(reader),
+        // What its first reads found missing (`missing-parts.js`).
+        missing: missing?.said() ?? null,
         // Whether this reading took over the store of the reading before it:
         // the same version of the same bytes, so the cells both show may stay
         // shown (`AnnDataFileSource.reopenCells`). Otherwise what is shown is
@@ -1504,7 +1755,11 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
         // with nothing drawn when the file holds none: from what was opened
         // alone, so a converted store kept in this browser gets the same
         // sentence on every visit.
-        embeddingHint: embeddingHintOf({ format: opened.format, fromLink, matrixPath: opened.matrixPath ?? null }),
+        embeddingHint: embeddingHintOf({ format: opened.format, fromLink, matrixPath: opened.matrixPath ?? null, samples: opened.samples ?? 1 }),
+        // The files of every droplet of the dataset's capture, by their paths, or null.
+        rawDroplets: opened.rawDroplets ?? null,
+        // Which droplets of a file of every droplet are open (`droplet-choice.js`), or null.
+        droplets: opened.droplets ?? null,
         // A save into this folder that did not finish left its journal: the next save finishes it.
         interruptedSave: source?.files instanceof Map && opened.layout === 'folder' &&
           [...source.files.keys()].some(key => key === IN_PLACE_JOURNAL || key.endsWith(`/${IN_PLACE_JOURNAL}`)),
@@ -1515,9 +1770,10 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
      * metadata and `uns` only. The store is closed again; the open dataset,
      * if any, is untouched.
      */
-    async describe({ signal }, { source, expect = null, tab = null }) {
+    async describe({ signal }, { source, expect = null, tab = null, title = null, opensAs = null, storageMs = null }) {
+      if (storageMs !== null) storageWaitOf().startFrom(storageMs);
       // A catalog's files are on a web host: its refusals advise as a link's.
-      const opened = await openDatasetStore({ source, expect, fromLink: true }, {
+      const opened = await openDatasetStore({ source, expect, fromLink: true, droplets: 'every' }, {
         decodedChunkCacheBytes: 0,
         sourceAccess,
         onTransfer: ({ url, bytes, requests, ms, arriving = false, retrying = null, waiting }) => post(
@@ -1529,14 +1785,38 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
         signal,
         // A catalog listing has no one to ask: a file of several objects is
         // described by its first, and kept for the opening that follows.
-        transcoding: { onStore: transcoding.onStore, onWholeRead: transcoding.onWholeRead, tab, choose: () => Promise.resolve(0) },
+        transcoding: {
+          onStore: store => transcoding.onStore({ ...store, listing: true }),
+          // Converted in memory (nothing is kept in the storage here): handed
+          // to the page for the opening that follows, which reads the file no more.
+          onHanded: store => post({ event: 'listed-in-memory', store }),
+          onWholeRead: transcoding.onWholeRead,
+          tab,
+          choose: () => Promise.resolve(0),
+          said: { title, listing: true, opensAs },
+        },
       });
       try {
         return await describeAnnDataStore(opened.root, { format: opened.readerFormat }, { signal });
       } catch (error) {
-        throw explainFormatError(error, opened.format);
+        throw await letGoOfBrokenCopies(explainFormatError(error, opened.format), opened.reading);
       } finally {
         opened.root.close?.();
+      }
+    },
+    /**
+     * What the matrix of every droplet of a capture says of its soup
+     * (`anndata/droplets.js`): files of this computer, read once beside the
+     * open dataset, which is untouched, and closed.
+     */
+    async readDroplets({ signal, partial }, { source, ofSlide }) {
+      const { matrix, name, format, close } = await openDropletMatrix(source, { ofSlide, signal });
+      try {
+        return await readDroplets(matrix, { name, onProgress: done => partial({ done }) });
+      } catch (error) {
+        throw explainFormatError(error, format);
+      } finally {
+        close();
       }
     },
     probeMapping: ({ signal }, options = {}) => reader.probeMapping({ ...options, signal }),
@@ -1547,15 +1827,21 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     subsampleGraphShare: (_context, key) => reader.subsampleGraphShare(key),
     // Display coordinates and bound vectors, checked and scaled here
     // (`embedding-payload.js`): the page draws them as they arrive.
-    readEmbedding: ({ signal, pieces }, key, columns, normalize, rows = null) => reader.readEmbedding(key, columns, normalize, { signal, rows, pieces }),
-    readVectorField: ({ signal, pieces }, key, columns, embedding, normalize, rows = null) =>
-      reader.readVectorField(key, columns, embedding, normalize, { signal, rows, pieces }),
+    readEmbedding: ({ signal, pieces }, key, columns, normalize, turned, rows = null) => reader.readEmbedding(key, columns, normalize, { signal, rows, pieces, turned }),
+    // What a file says of its tissue: the length of a unit, the images of its
+    // sections, and their pixels (`reader/tissue.js`).
+    readTissue: ({ signal }) => reader.readTissue({ signal }),
+    readTissueImage: ({ signal }, image, window) => reader.readTissueImage(image, window, { signal }),
+    readVectorField: ({ signal, pieces }, key, columns, embedding, normalize, turned, rows = null) =>
+      reader.readVectorField(key, columns, embedding, normalize, { signal, rows, pieces, turned }),
     // The cell-order digest a session records (`cell-order-digest.js`):
     // summed as the embedding was read, the rows not read yet read now; over
-    // the obs names (no key) when no stored embedding is shown.
-    readCellOrderDigest: ({ signal }, key, columns) => (key === null
-      ? reader.readCellOrderNameDigest({ signal })
-      : reader.readCellOrderDigest(key, columns, { signal })),
+    // the obs names (no key) when no stored embedding is shown. Of cells that
+    // need not be open (`of`), it is read from the file (`reader/stored-cell-order.js`).
+    readCellOrderDigest: ({ signal }, key, columns, of = null) => {
+      if (of !== null) return storedCellOrderDigest(reader, key, columns, of.kept, { signal });
+      return key === null ? reader.readCellOrderNameDigest({ signal }) : reader.readCellOrderDigest(key, columns, { signal });
+    },
     latentOutlierQuantiles: ({ signal }, key, width, fields, minPoints) =>
       latent.quantiles(key, width, fields, minPoints, { signal }),
     readStoredOutlierQuantiles: ({ signal }, fieldKey) => reader.readStoredOutlierQuantiles(fieldKey, { signal }),
@@ -1566,20 +1852,26 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       return { held, kept: held || latent.wouldHold(width), ...cost };
     },
     readVarNames: (_context, axis, column) => reader.readVarNames(axis, column),
+    findVarNames: ({ signal }, axis, sources, names) => reader.findVarNames(axis, sources, names, { signal }),
     readObsNames: (_context, rows = null, cells = null) => reader.readObsNames({ rows, cells }),
     findObsNames: (_context, names) => reader.findObsNames(names),
     readObsmColumns: ({ signal }, key, columns, rows = null, cells = null) => reader.readObsmColumns(key, columns, { signal, rows, cells, reason: 'export' }),
     readVarFlags: (_context, axis, column) => reader.readVarFlags(axis, column),
     readVarColumn: (_context, axis, column) => reader.readVarColumn(axis, column),
     geneReadPlan: (_context, element) => reader.geneReadPlan(element),
+    countedGeneEntries: (_context, element, genes) => reader.countedGeneEntries(element, genes),
     geneSampleNow: () => reader.geneSample,
-    geneSampleOf: (_context, element) => reader.geneSampleOf(element),
+    // `held`: once the matrix rows of some open cell are, as a gene asked for waits.
+    geneSampleOf: async ({ signal }, element, held = false) => {
+      if (held) await awaitHeldGenes(element, signal);
+      return reader.geneSampleOf(element);
+    },
     // Past what a matrix read after its map holds: a pass over the matrix
     // (its bytes, at the link's rate as measured); none when the stream
     // holds those rows already (a swap onto its store reads nothing).
     geneSampleCost: async (_context, element, target, options = {}) => {
       const cost = await reader.geneSampleCost(element, target, options);
-      if (cost === null || matrixShare === null || reader.heldOpenCells() >= Math.min(target, reader.nObs) ||
+      if (cost === null || matrixShare === null || reader.heldOpenCells(element) >= Math.min(target, reader.nObs) ||
         matrixShare.stream.held >= reader.rowsForOpenCells(target)) return cost;
       const bytes = matrixShare.stream.bytes;
       const rate = linkMeasurementOf(measured?.source ?? null, matrixShare.opened.link)?.bytesPerMs ?? null;
@@ -1588,7 +1880,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     // Each segment built posts the gene sample now (`{event: 'partial', id, sample, cells}`);
     // past what a matrix read after its map holds, a pass keeps more of it first.
     growGeneSample: async ({ signal, partial }, element, target, gene = 0, topUp = false) => {
-      if (matrixShare !== null && reader.heldOpenCells() < Math.min(target, reader.nObs) && await ensureMatrixShare(target, { signal })) {
+      if (matrixShare !== null && reader.heldOpenCells(element) < Math.min(target, reader.nObs) && await ensureMatrixShare(target, { signal })) {
         partial({ sample: reader.geneSample, cells: reader.geneSample?.cells ?? reader.nObs });
       }
       return reader.growGeneSample(element, target, { signal, gene, topUp, onStep: (sample, cells) => partial({ sample, cells }) });
@@ -1626,6 +1918,10 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       return reader.readMatrixRows(element, cells, { signal, onPart: part => partial(part) });
     },
     matrixRowsCost: (_context, element, cells) => reader.matrixRowsCost(element, cells),
+    namedTotalsAgree: async ({ signal }, element, key) => {
+      await awaitHeldGenes(element, signal);
+      return namedTotalsAgree(reader, element, key, { signal });
+    },
     // A copy of the whole dataset as a Cellucid-ready AnnData `.zarr.zip`
     // (`anndata/write/copy.js`), its bytes posted to the page in batches the
     // page answers once written (`anndata/write/acknowledged-sink.js`:
@@ -1693,8 +1989,12 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     // reader (`adoptSaved`).
     writeInPlace: async ({ signal }, folder, save, owner = null, without = null) => {
       const opened = held?.opened ?? null;
-      if (opened === null || !(openSource?.files instanceof Map) || opened.layout !== 'folder' || !IN_PLACE_FORMATS.includes(opened.format)) {
-        throw new Error('Only a Zarr folder opened from this computer can be added to.');
+      if (opened === null || !(openSource?.files instanceof Map) || opened.layout !== 'folder' || !isWrittenInPlace(opened.format)) {
+        throw Object.assign(new Error('Only an AnnData Zarr folder opened from this computer can be added to.'), { code: 'save-folder-only' });
+      }
+      // Its elements are presented where the folder does not keep them (`anndata/views/feature-tables.js`).
+      if (opened.format === 'zarr' && Array.isArray(opened.root.modalities)) {
+        throw Object.assign(new Error('An AnnData whose proteins or hashtags are a table is saved as a copy, not into its folder.'), { code: 'save-folder-tables' });
       }
       const root = reader.storedRoot({ without });
       // The files as the reader read them, by key below the store's root.
@@ -1732,7 +2032,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
         try {
           adopted = await adoptSaved(result);
         } catch (error) {
-          throw new Error(`The save into the folder is done, but the open dataset could not take what it wrote (${error?.message ?? error}): open the folder again.`, { cause: error });
+          throw Object.assign(new Error(`The save into the folder is done, but the open dataset could not take what it wrote (${error?.message ?? error}): open the folder again.`, { cause: error }), { code: 'save-folder-open-again' });
         }
         return {
           written: result.written,
@@ -1760,7 +2060,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     removeInterruptedRecord: async (_context, folder) => {
       const opened = held?.opened ?? null;
       if (opened === null || !(openSource?.files instanceof Map) || opened.layout !== 'folder') {
-        throw new Error('Only a Zarr folder opened from this computer holds the record of a save into it.');
+        throw Object.assign(new Error('Only an AnnData Zarr folder opened from this computer holds the record of a save into it.'), { code: 'save-folder-only' });
       }
       const prefix = storeRootPrefix(openSource.files.keys()) ?? '';
       const read = new Map();
@@ -1773,10 +2073,10 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     },
     openRoute(_context, id, ports) {
       if (typeof id !== 'string' || id.length === 0 || routes.has(id)) {
-        throw new TypeError(`A gene route needs a new id; '${String(id)}' is not one.`);
+        throw new ContractError('gene-route-id', `A gene route needs a new id; '${String(id)}' is not one.`);
       }
       if (!Array.isArray(ports) || ports.length === 0 || ports.some(port => !(port instanceof MessagePort))) {
-        throw new TypeError('A gene route takes one MessagePort per analysis worker.');
+        throw new ContractError('gene-route-ports', 'A gene route takes one MessagePort per analysis worker.');
       }
       routes.set(id, { ports, generations: ports.map(() => 0) });
     },
@@ -1784,7 +2084,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       const route = requireRoute(id);
       if (!(port instanceof MessagePort) || !Number.isSafeInteger(worker) || worker < 0 || worker >= route.ports.length ||
           !Number.isSafeInteger(generation) || generation <= route.generations[worker]) {
-        throw new TypeError('A replaced gene route port names its worker, the port, and a newer generation.');
+        throw new ContractError('gene-route-port-replaced', 'A replaced gene route port names its worker, the port, and a newer generation.');
       }
       route.ports[worker].close();
       route.ports[worker] = port;
@@ -1827,6 +2127,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     prepareMatrix: (_context, element) => reader.prepareMatrix(element),
     getObsFieldInfo: (_context, key) => reader.getObsFieldInfo(key),
     getObsFieldKind: (_context, key) => reader.getObsFieldKind(key),
+    sumObsField: (_context, part, first) => reader.sumObsField(part, first),
     async getObsField({ signal }, key, rows = null, categories = null, integers = 'decide') {
       const field = await reader.getObsField(key, { signal, rows, categories, integers });
       // The payload is transferred to the caller, which owns it from now on;
@@ -1869,9 +2170,12 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     close() {
       const current = reader;
       stopMatrixShare('closed');
+      setLaterMatrices(null, 'closed');
       reader = null;
       latent = null;
       held = null;
+      reading = [];
+      missingAre(null);
       openSource = null;
       closeComputed();
       stopCounting?.();
@@ -1887,7 +2191,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       const waiting = choices.get(message.choice);
       choices.delete(message.choice);
       if (waiting !== undefined) {
-        if (message.error === undefined) waiting.resolve(message.index);
+        if (message.error === undefined) waiting.resolve(message.answer);
         else waiting.reject(fromWire(message.error));
       }
       return null;
@@ -1919,7 +2223,10 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     if (message?.sourceVersion !== undefined) {
       const waiting = accessRequests.get(message.sourceVersion);
       accessRequests.delete(message.sourceVersion);
-      waiting?.resolve(message.holds === true);
+      if (waiting !== undefined) {
+        if (message.error === undefined) waiting.resolve(message.holds === true);
+        else waiting.reject(fromWire(message.error));
+      }
       return null;
     }
     if (message?.sourceAccessRevoked !== undefined) {
@@ -1948,8 +2255,11 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       // of what was fetched are made, then the worker ends itself (the page
       // does not end it from outside, which would lose the piece being written).
       leaving = true;
+      tellTotals.cancel();
+      cancel(leave, 'closed', 'The reader was closed.');
       for (const controller of running.values()) controller.abort(cancelled('closed', 'The reader was closed.'));
       stopMatrixShare('page-left');
+      setLaterMatrices(null, 'page-left');
       // Reads that answer no request (an index being kept on disk, a check
       // beside the reads) stop too: the reader closes its store now, which
       // stops every read made through it, not when the worker ends.
@@ -1958,9 +2268,12 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       // (`holdTranscodedStore`); none is waited for here.
       for (const resolve of heldByPage.values()) resolve();
       heldByPage.clear();
+      // It has left once nothing of what it read is locked and nothing is
+      // half written: whoever waits for it (`anndata-reader-client.js`
+      // `readersLeft`) may remove it all.
       // The page closes its end of this reader's range channel once it has
       // every range the reader told it to keep (`endRangeCachePort`).
-      void flushKeptParts().finally(() => {
+      void Promise.allSettled([flushKeptParts(), computedClosing, ...keepingIndexes.works]).then(locksLetGo).finally(() => {
         endRangeCachePort(ownRangeChannel);
         post({ event: 'left' });
         globalThis.close?.();
@@ -1974,21 +2287,24 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     }
     if (message?.rangeCachePort !== undefined) {
       // The page's bytes of remote files (`formats/io/range-cache.js`).
-      adoptRangeCachePort(message.rangeCachePort);
+      adoptRangeCachePort(message.rangeCachePort, { running: message.rangeCacheRunning });
       ownRangeChannel = rangeCacheChannel();
       return null;
     }
     const id = message?.id;
     const controller = new AbortController();
     running.set(id, controller);
+    let trustAgain = () => {};
+    let readsParts = false;
     try {
+      if (broken.size > 0 && broken.delete(askedAs(message))) trustAgain = doubtCopies();
       const method = methods[message?.method];
       if (typeof method !== 'function') {
-        throw new TypeError(`Unknown AnnData reader method '${String(message?.method)}'`);
+        throw new ContractError('reader-method-unknown', `Unknown AnnData reader method '${String(message?.method)}'`);
       }
-      if (message.method !== 'open' && message.method !== 'describe' && message.method !== 'close' &&
-          message.method !== 'clearCache' && message.method !== 'closeRoute' && reader === null) {
-        throw new Error('No AnnData file is open in the reader.');
+      const reads = !WITH_NO_DATASET.has(message.method);
+      if (reads && reader === null) {
+        throw Object.assign(new Error('No AnnData file is open in the reader.'), { code: 'reader-no-file-open' });
       }
       // What a request posts before its reply (a gene on more cells: `partial`).
       // Arrays posted in pieces before the reply or partial answer that
@@ -1997,24 +2313,54 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       const sender = new PieceSender((piece, transfer) => {
         if (!controller.signal.aborted) post({ event: 'piece', id, ...piece }, transfer);
       });
+      // Whether the page has part of the answer: what gave it cannot be asked again.
+      let begun = false;
       const partial = payload => {
+        begun = true;
         if (controller.signal.aborted) return;
         const placed = placeArrays(payload, view => sender.send(view));
         post({ event: 'partial', id, ...placed }, [...transferables(placed)]);
       };
-      const pieces = (ArrayType, length) => sender.begin(ArrayType, length);
-      const answer = await method({ signal: controller.signal, partial, pieces }, ...(Array.isArray(message.args) ? message.args : []));
+      const pieces = (ArrayType, length) => {
+        begun = true;
+        return sender.begin(ArrayType, length);
+      };
+      if (READS_PARTS.has(message.method)) {
+        await lookAgain(controller.signal);
+        readsParts = true;
+        readingParts++;
+      }
+      const ask = () => method({ signal: controller.signal, partial, pieces }, ...(Array.isArray(message.args) ? message.args : []));
+      const answered = async () => {
+        for (;;) {
+          const asked = reader;
+          try {
+            return await ask();
+          } catch (error) {
+            // Stopped with its reader, whose place another has with the same cells: read through that one.
+            if (!reads || begun || controller.signal.aborted || !isCancellation(error) || reader === null || !replaced.has(asked)) throw error;
+          }
+        }
+      };
+      const answer = await answered();
       const result = placeArrays(ownedBuffers(answer), view => sender.send(view));
       return { reply: { id, result }, transfer: [...transferables(result)] };
     } catch (error) {
-      // Opening explains its own failures (`openDatasetStore`); a later
-      // read is explained in the words of the format that is open.
-      const shown = message?.method === 'open' || message?.method === 'describe'
-        ? error
-        : explainFormatError(error, format);
+      // A request that opens a store of its own explains its failures
+      // (`openDatasetStore`); a read of the dataset open is explained in the
+      // words of its format.
+      const shown = OPENS_ITS_OWN.has(message?.method) ? error : explainFormatError(error, format);
+      if (shown !== error && breaksFormat(shown) && message.method !== 'open' && message.method !== 'describe') {
+        broken.add(askedAs(message));
+      }
       return { reply: { id, error: toWire(shown, { thread: READER_THREAD, request: typeof message?.method === 'string' ? message.method : undefined }) }, transfer: [] };
     } finally {
+      trustAgain();
+      if (readsParts) readingParts--;
       if (running.get(id) === controller) running.delete(id);
+      tellMissing();
+      // The totals a reply's reads came to are on the page before the reply.
+      tellTotals.flush();
       // What the caches keep may have changed: the page hears of it soon.
       noteMemoryChanged();
     }
@@ -2051,7 +2397,11 @@ if (
     // The page's memory state, or a release it asks for (`memory-budget.js`).
     if (receiveMemoryMessage(event.data)) return;
     const answer = await handle(event.data);
-    if (answer !== null) self.postMessage(answer.reply, answer.transfer);
+    if (answer === null) return;
+    postAnswer(
+      (message, transfer = []) => self.postMessage(message, transfer), answer.reply, answer.transfer,
+      refusal => ({ id: answer.reply.id, error: toWire(refusal, { thread: READER_THREAD, request: event.data?.method }) })
+    );
   };
   // Its code runs: the page tells a reader that started from one whose
   // script never arrived, which no event of the browser says.

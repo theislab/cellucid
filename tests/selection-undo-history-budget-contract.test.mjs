@@ -55,6 +55,6 @@ test('the largest tool history pays for another tool\'s new step', () => {
 test('an unknown history name is refused', () => {
   assert.throws(
     () => pushHistoryStep(createHighlightSelectionState(), 'redo', { candidates: null, step: 0 }),
-    /Unknown selection history/,
+    { code: 'selection-history-unknown' },
   );
 });

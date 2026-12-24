@@ -96,7 +96,7 @@ export class RelayPairing {
   constructor(ctx, env) {
     this.ctx = ctx;
     this.env = env;
-    /** @type {Map<string, {tab: string, grant: string|null, rpcId: unknown, socket: WebSocket, settle: (answer: object) => void}>} */
+    /** @type {Map<string, {tab: string, grant: string|null, rpcId: unknown, socket: WebSocket, onProgress: ((message: string) => void)|null, settle: (answer: object) => void}>} */
     this.pending = new Map();
     /** When the last open tab of this browser closed (0: none closed while this object was awake). */
     this.lastTabGoneAt = 0;
@@ -117,7 +117,7 @@ export class RelayPairing {
       case '/grant/create': return json(await this.createGrant(body));
       case '/grant/rotate': return json(await this.rotateGrant(body));
       case '/list': return json(await this.list(body));
-      case '/call': return json(await this.call(body));
+      case '/call': return body.progress === true ? this.followed(body) : json(await this.call(body));
       case '/status': return json(await this.status(body));
       case '/cancel': return json(this.cancel(body));
       default: return json({ error: 'unknown' }, 404);
@@ -198,7 +198,7 @@ export class RelayPairing {
   }
 
   /** Send `message` to `socket` and wait for the tab's answer (`settle`d by its id). */
-  ask(socket, message, waitMs, { grant = null, rpcId = null } = {}) {
+  ask(socket, message, waitMs, { grant = null, rpcId = null, onProgress = null } = {}) {
     const { tab } = socket.deserializeAttachment();
     return new Promise(resolve => {
       const timer = setTimeout(() => {
@@ -216,7 +216,7 @@ export class RelayPairing {
         resolve({ outcome: 'timeout' });
       }, waitMs);
       this.pending.set(message.id, {
-        tab, grant, rpcId, socket, asking: null,
+        tab, grant, rpcId, socket, onProgress, asking: null,
         settle: answer => {
           clearTimeout(timer);
           this.pending.delete(message.id);
@@ -340,7 +340,24 @@ export class RelayPairing {
     return answer.outcome === 'tools' ? answer : { outcome: 'no-answer' };
   }
 
-  async call({ grant, callId, rpcId, tool, args }) {
+  /**
+   * A call whose app shows how far it is: its answer as lines of JSON,
+   * `{progress}` for each word the tab says of it and `{answer}`, which ends
+   * them. A Worker gone meanwhile hears nothing more; its call is stopped as
+   * any whose caller left is (`cancel`).
+   */
+  followed(body) {
+    const { readable, writable } = new TransformStream();
+    const writer = writable.getWriter();
+    const encoder = new TextEncoder();
+    const say = line => writer.write(encoder.encode(`${JSON.stringify(line)}\n`));
+    this.call(body, message => { say({ progress: message }).catch(() => {}); })
+      .then(async answer => { await say({ answer }); await writer.close(); })
+      .catch(error => writer.abort(error).catch(() => {}));
+    return new Response(readable, { headers: { 'Content-Type': 'application/x-ndjson' } });
+  }
+
+  async call({ grant, callId, rpcId, tool, args }, onProgress = null) {
     const record = await this.grant(grant);
     if (record === null) return { outcome: 'revoked' };
     await this.touch(grant, record);
@@ -351,7 +368,8 @@ export class RelayPairing {
     return this.ask(socket, {
       type: 'call', id: callId, tool, args, agent: record.agent, grant,
       client: record.clientName ?? null, host: record.clientHost ?? null, known: record.known === true,
-    }, TAB_CALL_WAIT_MS, { grant, rpcId });
+      progress: onProgress !== null,
+    }, TAB_CALL_WAIT_MS, { grant, rpcId, onProgress });
   }
 
   async status({ grant }) {
@@ -458,6 +476,15 @@ export class RelayPairing {
         if (entry === undefined || entry.tab !== attachment.tab) return;
         // The sentence is passed on in a tool result: bounded by what one carries.
         entry.asking = data.type === 'asking' ? { detail: displayText(data.detail, PROTOCOL.resultTextChars) } : null;
+        if (entry.asking !== null) entry.onProgress?.(`Cellucid asks the person in their tab whether to go ahead${entry.asking.detail === null ? '' : ` (${entry.asking.detail})`}`);
+        return;
+      }
+      case 'progress': {
+        // What a call is doing, for the app that shows it: bounded as every text passed on.
+        const entry = this.pending.get(data.id);
+        if (entry === undefined || entry.tab !== attachment.tab) return;
+        const words = displayText(data.message, PROTOCOL.resultTextChars);
+        if (words !== null) entry.onProgress?.(words);
         return;
       }
       case 'tools': {

@@ -22,7 +22,7 @@ import {
   computeGridFigureLayout,
   computeSingleViewLayout,
 } from '../assets/js/app/ui/modules/figure-export/utils/layout.js';
-import { estimateTextWidth } from '../assets/js/app/ui/modules/figure-export/utils/text-measure.js';
+import { estimateTextWidth } from '../assets/js/utils/text-measure.js';
 import { FIGURE_EXPORT_SETTING_RANGES } from '../assets/js/app/exports/figure/session-settings.js';
 
 /** How far a glyph reaches above and below its baseline, in font sizes. */
@@ -119,7 +119,7 @@ test('the margins grow with the text: nothing is cut at the figure\'s edge, noth
       const layout = computeSingleViewLayout({
         width: 600, height: 400, plotAspect: 1.5, title: 'A title', titleFontSizePx: 20,
         axes: axesAt(tickFontPx, labelFontPx), includeLegend: true, legendPosition,
-        legendModel: { kind: 'category', categories: ['Alpha', 'Beta'], colors: new Uint8Array(6) },
+        legendModel: { kind: 'category', categories: ['Alpha', 'Beta'], colors: new Uint8Array(6), order: [0, 1] },
         legendFieldKey: 'cluster', measureText: estimateTextWidth,
       });
       const { plotRect, axes, legendRect, titleRect } = layout;
@@ -229,5 +229,5 @@ test('the PNG and the SVG draw one axes plan: every line and text at the same pl
   }
   // A plan is drawn only on the plot it was planned for.
   const axes = planFigureAxes({ bounds: BOUNDS, plotWidth: 600, plotHeight: 400, tickFontPx: 12, measureText: estimateTextWidth });
-  assert.throws(() => renderSvgAxes({ plotRect: { x: 0, y: 0, width: 601, height: 400 }, axes }), /planned for/);
+  assert.throws(() => renderSvgAxes({ plotRect: { x: 0, y: 0, width: 601, height: 400 }, axes }), { code: 'figure-axes-other-plot' });
 });

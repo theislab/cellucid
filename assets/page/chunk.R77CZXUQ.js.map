@@ -1,0 +1,6 @@
+{
+  "version": 3,
+  "sources": ["../js/app/utils/same-json.js"],
+  "mappings": "wCAeO,SAASA,EAASC,EAAMC,EAAO,CACpC,OAAO,KAAK,UAAUD,CAAI,IAAM,KAAK,UAAUC,CAAK,CACtD,CAFgBC,EAAAH,EAAA",
+  "names": ["sameJson", "left", "right", "__name"]
+}

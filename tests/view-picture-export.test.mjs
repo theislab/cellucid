@@ -14,6 +14,7 @@ import { createViewReads } from '../assets/js/app/reads/views.js';
 import { getActionCatalog } from '../assets/js/app/actions/index.js';
 import { noEmbeddingTo } from '../assets/js/app/compute/no-embedding.js';
 import { noDatasetOpenTo } from '../assets/js/words/no-dataset.js';
+import { figureFrame, keptFrames } from './helpers/picture-frames.mjs';
 
 function pngBytes(width, height) {
   const bytes = new Uint8Array(33);
@@ -23,7 +24,7 @@ function pngBytes(width, height) {
   return bytes;
 }
 
-function setUp({ figure = { width: 1572, height: 1199 }, plot = null, renderExportPicture = undefined } = {}) {
+function setUp({ figure = { width: 1572, height: 1199 }, plot = null, renderExportPicture = undefined, columns = 1, views = [] } = {}) {
   const drawn = [];
   const calls = [];
   const documentRef = {
@@ -51,17 +52,20 @@ function setUp({ figure = { width: 1572, height: 1199 }, plot = null, renderExpo
     getViewName: id => (id === 'v2' ? 'Sox9 (ductal)' : null),
     getShowConnectivity: () => false,
     hasConnectivityData: () => false,
+    getPresentedSmoke: () => null,
+    getPresentedTissueImages: () => null,
+    getRestingLayout: () => ({ cols: columns }),
   };
   const state = { pointCount: 3696, getActiveViewId: () => 'live' };
   const figureExport = {
     renderFigure: async () => { throw new Error('an export picture is not a plain figure picture'); },
     renderExportPicture: renderExportPicture ?? (async how => {
       calls.push(how);
-      // The panel's figure fills the width it asks (figure pixels), a PNG download at 300 dpi.
-      return { blob: new Blob([pngBytes(figure.width, figure.height)]), notes: [], plot, asked: { width: figure.width }, dpi: 300 };
+      // The panel's figure fills the width it asks (figure pixels) at its own height, a PNG download at 300 dpi.
+      return { blob: new Blob([pngBytes(figure.width, figure.height)]), notes: [], plot, frame: plot === null ? null : figureFrame(plot, { x: 40, y: 10 }), asked: { width: figure.width, height: null }, dpi: 300, metadata: { views: views.map(id => ({ id })) } };
     }),
   };
-  const reads = createViewReads({ state, viewer, documentRef, getFigureExport: () => figureExport, shownCaption: () => null });
+  const reads = createViewReads({ state, viewer, documentRef, getFigureExport: () => figureExport, shownCaption: () => null, boxes: keptFrames() });
   return { reads, drawn, calls };
 }
 
@@ -90,9 +94,10 @@ test('source "export" is the figure Export would write, scaled down into the box
   assert.equal(out.notes[0], 'The figure is 416 × 317 mm as printed (its text at its point sizes); a PNG at 300 dpi is 4913 × 3747 px, an SVG the same size in millimetres.');
   assert.match(out.notes[1], /^Its height follows from its plots' shapes/);
   assert.equal(out.notes[2], 'The picture is the figure at 96 dpi (1572 × 1199 px), shown at 51% (800 × 610).');
-  // Every view composed: no single view or plot.
+  // Every view composed: no single view or plot, and no number a box could be drawn on.
   assert.equal(out.view, null);
   assert.equal(out.plot, null);
+  assert.equal(out.picture, null);
 });
 
 test('a figure smaller than the box is returned as drawn, never enlarged', async () => {
@@ -102,6 +107,7 @@ test('a figure smaller than the box is returned as drawn, never enlarged', async
   assert.equal(out.height, 500);
   assert.deepEqual(out.plot, { width: 600, height: 480 });
   assert.equal(out.view, 'View 1');
+  assert.equal(out.picture, 1, 'one view\'s figure: a box can be drawn on it');
   assert.equal(out.notes[2], 'The picture is the figure at 96 dpi (700 × 500 px).');
   assert.equal(drawn.length, 1);
 });
@@ -110,7 +116,7 @@ test('a view named with source "export" is refused with what to do; no export, n
   const { reads, calls } = setUp();
   await assert.rejects(
     reads.picture({ source: 'export', view: 'View 2', width: 640, height: 480, legend: true }, { signal: new AbortController().signal }),
-    /draws what Export would download.*leave view out/,
+    { code: 'picture-export-source' },
   );
   assert.equal(calls.length, 0);
 });
@@ -122,17 +128,17 @@ test('the figure\'s own refusals and notes reach the agent', async () => {
     /not valid: Width/,
   );
   const noted = setUp({
-    renderExportPicture: async () => ({ blob: new Blob([pngBytes(640, 480)]), notes: ['Velocity overlay not exported: …'], plot: { width: 600, height: 450 }, asked: { width: 640 }, dpi: 300 }),
+    renderExportPicture: async () => ({ blob: new Blob([pngBytes(640, 480)]), notes: ['Velocity overlay not exported: …'], plot: { width: 600, height: 450 }, frame: figureFrame({ width: 600, height: 450 }), asked: { width: 640, height: null }, dpi: 300 }),
   });
   const out = await noted.reads.picture({ source: 'export', width: 640, height: 480, legend: true }, { signal: new AbortController().signal });
   // After the size (two notes) and the picture's own.
   assert.deepEqual(out.notes.slice(3), ['Velocity overlay not exported: …']);
 });
 
-test('the figure says its printed size, and when it is wider than the width asked, why', async () => {
+test('the figure says its printed size, and when it is larger than the size asked, why', async () => {
   const signal = new AbortController().signal;
-  const picture = async (figure, askedWidth) => (await setUp({
-    renderExportPicture: async () => ({ blob: new Blob([pngBytes(figure.width, figure.height)]), notes: [], plot: null, asked: { width: askedWidth }, dpi: 300 }),
+  const picture = async (figure, askedWidth, askedHeight = null) => (await setUp({
+    renderExportPicture: async () => ({ blob: new Blob([pngBytes(figure.width, figure.height)]), notes: [], plot: null, asked: { width: askedWidth, height: askedHeight }, dpi: 300 }),
   }).reads.picture({ source: 'export', width: 4000, height: 4000, legend: true }, { signal })).notes;
   // 180 mm asked (680 figure pixels, 1/96 inch): the figure fills it; its height is its plots'.
   const filled = await picture({ width: 680, height: 584 }, 680);
@@ -142,20 +148,32 @@ test('the figure says its printed size, and when it is wider than the width aske
   const wider = await picture({ width: 954, height: 841 }, 680);
   assert.match(wider[0], /^The figure is 252 × 223 mm as printed/);
   assert.match(wider[1], /^It is wider than the 180 mm asked: its plots' least readable size, a title or a legend needs more\./);
+  // A height asked: held, or why not.
+  const held = await picture({ width: 680, height: 227 }, 680, 227);
+  assert.match(held[1], /^Its plots keep their views' shapes, as large as the size holds; what is left free is at its right and its foot/);
+  const higher = await picture({ width: 680, height: 300 }, 680, 227);
+  assert.match(higher[1], /^It is higher than the 60 mm asked: its plots' least readable size, a title or a legend needs more\.$/);
   // A legend asked beside the plot that stands below it to keep to the width is said.
   const moved = (await setUp({
-    renderExportPicture: async () => ({ blob: new Blob([pngBytes(336, 300)]), notes: [], plot: null, asked: { width: 336 }, dpi: 300, legendMovedBelow: true }),
+    renderExportPicture: async () => ({ blob: new Blob([pngBytes(336, 300)]), notes: [], plot: null, asked: { width: 336, height: null }, dpi: 300, legendMovedBelow: true }),
   }).reads.picture({ source: 'export', width: 4000, height: 4000, legend: true }, { signal })).notes;
-  assert.ok(moved.includes('Its legend stands below the plot: beside it, the figure would be wider than asked.'));
+  assert.ok(moved.includes('Its legend stands below the plot: beside it, the figure would be larger than asked.'));
   assert.equal(filled.some(note => /legend stands below/.test(note)), false);
+});
+
+test('a figure of several views says how they stand, which is the screen\'s way, and where another is chosen', async () => {
+  const said = async options => (await setUp(options).reads.picture({ source: 'export', width: 1000, height: 1000 }, {})).notes.filter(note => note.includes('stand as on the screen'));
+  assert.deepEqual(await said({ views: ['live', 'v2'] }), ['Its 2 views stand as on the screen, one above the other: the figure page (figure_panel_add with row) puts them where you say.']);
+  assert.match((await said({ views: ['live', 'v2'], columns: 2 }))[0], /, 2 side by side: /);
+  assert.deepEqual(await said({ views: ['live'], columns: 2 }), []);
 });
 
 test('with the preview\'s color-vision simulation on, the export picture is drawn as that reader sees it', async () => {
   const signal = new AbortController().signal;
-  const { reads, drawn } = setUp({ renderExportPicture: async () => ({ blob: new Blob([pngBytes(400, 300)]), notes: [], plot: null, asked: { width: 400 }, dpi: 300, colorblindMode: 'deuteranopia' }) });
+  const { reads, drawn } = setUp({ renderExportPicture: async () => ({ blob: new Blob([pngBytes(400, 300)]), notes: [], plot: null, asked: { width: 400, height: null }, dpi: 300, colorblindMode: 'deuteranopia' }) });
   const out = await reads.picture({ source: 'export', width: 800, height: 800, legend: true }, { signal });
   assert.ok(out.notes.includes('Drawn as a reader with deuteranopia sees it (the preview\'s color-vision simulation); Export writes the true colors.'));
-  const plain = setUp({ renderExportPicture: async () => ({ blob: new Blob([pngBytes(400, 300)]), notes: [], plot: null, asked: { width: 400 }, dpi: 300, colorblindMode: 'none' }) });
+  const plain = setUp({ renderExportPicture: async () => ({ blob: new Blob([pngBytes(400, 300)]), notes: [], plot: null, asked: { width: 400, height: null }, dpi: 300, colorblindMode: 'none' }) });
   const shown = await plain.reads.picture({ source: 'export', width: 800, height: 800, legend: true }, { signal });
   assert.equal(shown.notes.some(note => /color-vision/.test(note)), false);
   assert.ok(drawn.some(entry => entry[0] === 'put'), 'the simulated pixels are what is encoded');
@@ -183,10 +201,11 @@ test('no dataset, or no view showing an embedding yet: every source of a picture
       documentRef: { getElementById: () => null },
       getFigureExport: () => { throw new Error('nothing is drawn for a picture of no positions'); },
       shownCaption: () => null,
+      boxes: keptFrames(),
     });
     for (const source of ['figure', 'screen', 'export']) {
       await assert.rejects(refusing.picture({ source, width: 800, height: 800, legend: true }, { signal }), {
-        name: 'ActionRefused', code: 'unavailable', message,
+        name: 'ActionRefused', code: 'no-positions', message,
       });
     }
   }

@@ -1,8 +1,10 @@
 /**
  * @fileoverview Highlight selection UI wiring.
  *
- * Encapsulates the highlight mode toolbelt (annotation/lasso/proximity/knn),
- * highlight page tabs, and selection preview plumbing with the viewer, and
+ * Encapsulates the highlight mode toolbelt (annotation/lasso/box/proximity/knn),
+ * highlight page tabs, the switch that tints the other cells while a page
+ * highlights some (`viewer.setHighlightTint`; a setting the settings domain
+ * saves and `setting.set` sets), and selection preview plumbing with the viewer, and
  * provides the highlight actions (`highlight/highlight-actions.js`) while it
  * is up: every change to highlight pages and groups is one of them.
  *
@@ -24,6 +26,7 @@ import {
   pickSelectModeDom,
 } from './highlight/exact-contract.js';
 import { requireExactKeys } from '../../../utils/exact-record.js';
+import { throwCombined } from '../../../utils/errors.js';
 
 const REQUIRED_STATE_METHODS = Object.freeze([
   'getActiveField',
@@ -72,6 +75,7 @@ const REQUIRED_VIEWER_METHODS = Object.freeze([
   'getUnifiedSelectionState',
   'cancelUnifiedSelection',
   'setLassoEnabled',
+  'setLassoShape',
   'setLassoCallback',
   'setLassoPreviewCallback',
   'setLassoStepCallback',
@@ -93,6 +97,7 @@ const REQUIRED_VIEWER_METHODS = Object.freeze([
   'confirmKnnSelection',
   'cancelKnnSelection',
   'updateHighlight',
+  'setHighlightTint',
   'onLodChanged'
 ]);
 
@@ -116,6 +121,7 @@ export function initHighlightControls(options) {
       'addPageBtn',
       'modeButtons',
       'modeDescription',
+      'tintCheckbox',
       ...SELECT_MODE_DOM_KEYS
     ],
     'Highlight DOM'
@@ -125,7 +131,8 @@ export function initHighlightControls(options) {
     pagesTabsEl: highlightPagesTabsEl,
     addPageBtn: addHighlightPageBtn,
     modeButtons: highlightModeButtons,
-    modeDescription: highlightModeDescription
+    modeDescription: highlightModeDescription,
+    tintCheckbox
   } = dom;
   requireDomElement(
     highlightedGroupsEl,
@@ -143,6 +150,11 @@ export function initHighlightControls(options) {
     ['addEventListener']
   );
   requireModeButtons(highlightModeButtons);
+  requireDomElement(
+    tintCheckbox,
+    'Tint the other cells checkbox',
+    ['addEventListener', 'removeEventListener']
+  );
   requireDomElement(
     highlightModeDescription,
     'Highlight mode description element'
@@ -203,6 +215,12 @@ export function initHighlightControls(options) {
     viewId => annotationFieldKindForPane(state, viewId)
   );
 
+  // The switch as it stands (a restored session sets it and fires its
+  // change), drawn by the viewer from now on.
+  const publishTint = () => viewer.setHighlightTint(tintCheckbox.checked === true);
+  tintCheckbox.addEventListener('change', publishTint);
+  publishTint();
+
   function destroy() {
     if (destructionPromise !== null) return destructionPromise;
     const failures = [];
@@ -215,6 +233,7 @@ export function initHighlightControls(options) {
           viewer.setViewFieldKindSource(() => 'none');
         }
       },
+      () => tintCheckbox.removeEventListener('change', publishTint),
       () => selectionTools.destroy(),
       () => pagesUi.destroy(),
       () => summaryUi.destroy(),
@@ -237,14 +256,7 @@ export function initHighlightControls(options) {
       for (const outcome of outcomes) {
         if (outcome.status === 'rejected') failures.push(outcome.reason);
       }
-      const exactFailures = [...new Set(failures)];
-      if (exactFailures.length === 1) throw exactFailures[0];
-      if (exactFailures.length > 1) {
-        throw new AggregateError(
-          exactFailures,
-          'Highlight controls failed to release every owned resource.'
-        );
-      }
+      throwCombined(failures, 'Highlight controls failed to release every owned resource.');
     });
     return destructionPromise;
   }

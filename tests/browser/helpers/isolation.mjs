@@ -13,12 +13,14 @@
 // browser that has already visited.
 
 import { ISOLATION_COOKIE } from '../../../scripts/browser-test-ports.mjs';
+import { holdNextNavigations } from './navigation-hold.mjs';
 import { APP_ORIGIN, DEPLOYED_APP_ORIGIN } from './origins.mjs';
 
 /**
  * From now on, serve `context`'s browser the application under the isolation
  * headers (`isolated` true) or without them, at each name the app is opened
- * at.
+ * at. Each open page's next navigation may cross from one to the other, so
+ * WebKit holds it (`navigation-hold.mjs`).
  *
  * @param {import('@playwright/test').BrowserContext} context
  * @param {boolean} isolated
@@ -30,4 +32,5 @@ export async function serveIsolated(context, isolated) {
     value: isolated ? '1' : '0',
     url,
   })));
+  holdNextNavigations(context);
 }

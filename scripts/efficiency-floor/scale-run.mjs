@@ -50,10 +50,13 @@ const sampler = setInterval(() => { peakArrayBuffers = Math.max(peakArrayBuffers
 
 const worker = await import(pathToFileURL(path.join(root, 'assets/js/data/anndata-reader-worker.js')).href);
 const { PieceReceiver } = await import(pathToFileURL(path.join(root, 'assets/js/utils/large-arrays.js')).href);
-const { byteRangeCachePort } = await import(pathToFileURL(path.join(root, 'assets/js/data/byte-range-cache.js')).href);
+const { createByteRangeCache } = await import(pathToFileURL(path.join(root, 'assets/js/data/byte-range-cache.js')).href);
+const { residencyBudgetBytes } = await import(pathToFileURL(path.join(root, 'assets/js/data/memory-budget.js')).href);
 const { adoptRangeCachePort } = await import(pathToFileURL(path.join(root, 'assets/js/formats/io/range-cache.js')).href);
-const rangeCache = byteRangeCachePort();
-adoptRangeCachePort(rangeCache.port);
+// The page's byte range cache, here in this process: the reader runs in it too.
+const rangeChannel = new MessageChannel();
+const closeRangeCache = createByteRangeCache({ budgetBytes: () => residencyBudgetBytes('fetchedRanges') }).connect(rangeChannel.port1);
+adoptRangeCachePort(rangeChannel.port2);
 // Arrays posted in pieces before a reply (`utils/large-arrays.js`), by request.
 const pieces = new Map();
 const handle = worker.createAnnDataReaderHandler({
@@ -156,6 +159,6 @@ result.totalRequests = recorder.requests;
 local?.close();
 remote?.close();
 adoptRangeCachePort(null);
-rangeCache.close();
+closeRangeCache();
 process.stdout.write(`${JSON.stringify(result)}\n`);
 process.exit(0);

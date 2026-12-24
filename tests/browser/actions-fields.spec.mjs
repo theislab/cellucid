@@ -15,6 +15,7 @@ import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { applyUndoRedo, waitForHistory } from './helpers/state-history.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { whenActionsDone } from './helpers/dataset-ready.mjs';
+import { newFieldFrom } from './helpers/new-field.mjs';
 import { rankOf } from '../../assets/js/data/subsample.js';
 
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=actions-fields-ci`;
@@ -53,7 +54,7 @@ function takeDispatched(page) {
   })));
 }
 
-/** Dispatch an action in the page (origin as given) and return its outcome, or the refusal's words. */
+/** Dispatch an action in the page (origin as given) and return its outcome, or the refusal's words and its code. */
 function dispatch(page, type, params, meta = {}) {
   return page.evaluate(async ({ type, params, meta }) => {
     const { getActions } = await import('/assets/js/app/actions/index.js');
@@ -61,7 +62,7 @@ function dispatch(page, type, params, meta = {}) {
       const { outcome } = await getActions().dispatch(type, params, meta);
       return { outcome };
     } catch (error) {
-      return { refused: `${error.name}: ${error.message}` };
+      return { refused: `${error.name}: ${error.message}`, code: error.code ?? null };
     }
   }, { type, params, meta });
 }
@@ -114,6 +115,22 @@ function legendRow(page, label) {
   return page.locator('.legend-item', { has: page.locator('.legend-label-main', { hasText: new RegExp(`^${label}$`) }) });
 }
 
+/** One of a legend row's count and actions, shown as a person reaches it: the pointer over the row. */
+async function legendTool(page, label, selector) {
+  await legendRow(page, label).hover();
+  return legendRow(page, label).locator(selector);
+}
+
+/** The field shown renamed in its menu's place, as a person does. */
+async function renameField(page, button, menu, name) {
+  await page.locator(button).click();
+  const editor = page.locator('.inline-rename-input');
+  await editor.fill(name);
+  await editor.press('Enter');
+  // A field of the file under another name is marked with a star.
+  await expect(page.locator(`${menu} option:checked`)).toHaveText(new RegExp(`^${name}( \\*)?$`));
+}
+
 test('every control of the area dispatches the action it stands for, naming what it changes', async ({ page }) => {
   const productErrors = observeProductErrors(page);
   await openFixture(page);
@@ -140,8 +157,8 @@ test('every control of the area dispatches the action it stands for, naming what
   // The count keeps 10 of beta's 40 cells: typed in place of the count.
   const betaCount = legendRow(page, 'beta').locator('.legend-count');
   await expect(betaCount).toHaveText('40 cells');
-  await betaCount.click();
-  const editor = legendRow(page, 'beta').locator('input.inline-rename-input');
+  await (await legendTool(page, 'beta', '.legend-count')).click();
+  const editor = legendRow(page, 'beta').getByRole('textbox', { name: 'Cells of beta to keep shown: a number, or all', exact: true });
   await expect(editor).toHaveValue('all');
   await editor.fill('10');
   await editor.press('Enter');
@@ -154,15 +171,25 @@ test('every control of the area dispatches the action it stands for, naming what
   await expect(betaCount).toHaveAttribute('title', 'Keeps a random 10 cells of beta (seed 0); click to change, or type all');
   await expect(page.locator('#active-filters')).toContainText('cell_type: hiding alpha; keeping 10 of beta');
   expect(await cellsOf(page, 1)).toEqual(await expectedBetaSample(page, 10, 0));
-  // "all" shows every cell of it again.
-  await betaCount.click();
-  await legendRow(page, 'beta').locator('input.inline-rename-input').fill('all');
-  await legendRow(page, 'beta').locator('input.inline-rename-input').press('Enter');
+  // "all" shows every cell of it again, by the keyboard alone: with no pointer on the row, its tools show only while
+  // it has the focus, so the box must have it before the count it stands for goes, and give it back.
+  await page.mouse.move(0, 0);
+  await legendRow(page, 'beta').locator('.legend-label').focus();
+  await page.keyboard.press('Tab');
+  await expect(betaCount).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(editor).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(betaCount).toBeFocused();
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('all');
+  await page.keyboard.press('Enter');
   await expect(page.locator('#filter-count')).toHaveText('Showing 80 of 120 cells');
   expect(await takeDispatched(page)).toEqual([{
     type: 'filter.category.cell-count', params: { field: CELL_TYPE, category: 'beta', count: null, seed: 0 }, origin: 'user',
   }]);
   await expect(betaCount).not.toHaveClass(/is-limited/);
+  await expect(betaCount).toBeFocused();
 
   // Show all: one step, every category.
   await page.getByRole('button', { name: 'Show all' }).click();
@@ -171,10 +198,14 @@ test('every control of the area dispatches the action it stands for, naming what
   await expect(legendRow(page, 'alpha').locator('.legend-checkbox')).toBeChecked();
 
   // A category renamed in place.
-  await legendRow(page, 'gamma').locator('.legend-rename-btn').click();
-  const rename = page.locator('#legend input.inline-rename-input');
-  await rename.fill('Gamma cells');
-  await rename.press('Enter');
+  await (await legendTool(page, 'gamma', '.legend-rename-btn')).click();
+  const rename = name => page.locator('#legend').getByRole('textbox', { name: `Rename ${name}`, exact: true });
+  expect(await rename('gamma').evaluate(box => {
+    const { right, top, height } = box.getBoundingClientRect();
+    return document.elementFromPoint(right - 6, top + height / 2) === box;
+  }), 'nothing lies over the end of the box, where a longer name is typed').toBe(true);
+  await rename('gamma').fill('Gamma cells');
+  await rename('gamma').press('Enter');
   await expect(legendRow(page, 'Gamma cells')).toHaveCount(1);
   expect(await takeDispatched(page)).toEqual([{
     type: 'category.rename', params: { field: CELL_TYPE, category: 'gamma', name: 'Gamma cells' }, origin: 'user',
@@ -182,23 +213,38 @@ test('every control of the area dispatches the action it stands for, naming what
   // The field's own category order, whatever the labels: a rename
   // keeps a category in its place, as the Group dialog and the figure legend.
   await expect(page.locator('#legend .legend-label-main')).toHaveText(['alpha', 'beta', 'Gamma cells']);
-  await legendRow(page, 'Gamma cells').locator('.legend-rename-btn').click();
-  await rename.fill('beta 10');
-  await rename.press('Enter');
-  await legendRow(page, 'alpha').locator('.legend-rename-btn').click();
-  await rename.fill('beta 9');
-  await rename.press('Enter');
+  await (await legendTool(page, 'Gamma cells', '.legend-rename-btn')).click();
+  await rename('Gamma cells').fill('beta 10');
+  await rename('Gamma cells').press('Enter');
+  await (await legendTool(page, 'alpha', '.legend-rename-btn')).click();
+  await rename('alpha').fill('beta 9');
+  await rename('alpha').press('Enter');
   await expect(page.locator('#legend .legend-label-main')).toHaveText(['beta 9', 'beta', 'beta 10']);
   for (const [from, to] of [['beta 9', 'alpha'], ['beta 10', 'Gamma cells']]) {
-    await legendRow(page, from).locator('.legend-rename-btn').click();
-    await rename.fill(to);
-    await rename.press('Enter');
+    await (await legendTool(page, from, '.legend-rename-btn')).click();
+    await rename(from).fill(to);
+    await rename(from).press('Enter');
     await expect(legendRow(page, to)).toHaveCount(1);
   }
   await takeDispatched(page);
 
+  // The field renamed: its legend stays as it is, and names the field as it is called now.
+  await renameField(page, '#rename-categorical-field', '#categorical-field', 'cell types');
+  await legendRow(page, 'alpha').locator('.legend-checkbox').uncheck();
+  await expect(page.locator('#filter-count')).toHaveText('Showing 80 of 120 cells');
+  await page.getByRole('button', { name: 'Show all' }).click();
+  await expect(page.locator('#filter-count')).toHaveText('Showing all 120 cells');
+  await renameField(page, '#rename-categorical-field', '#categorical-field', 'cell_type');
+  const renamedCellType = { source: 'obs', key: 'cell types' };
+  expect(await takeDispatched(page)).toEqual([
+    { type: 'field.rename', params: { field: CELL_TYPE, name: 'cell types' }, origin: 'user' },
+    { type: 'filter.category.visibility', params: { field: renamedCellType, categories: ['alpha'], visible: false }, origin: 'user' },
+    { type: 'filter.category.all', params: { field: renamedCellType, visible: true }, origin: 'user' },
+    { type: 'field.rename', params: { field: renamedCellType, name: 'cell_type' }, origin: 'user' },
+  ]);
+
   // Group categories: one row a category, a group typed for each; Group is one action, one step.
-  await page.locator('#group-categorical-field').click();
+  await newFieldFrom(page, 'categorical', 'Group categories');
   const groupDialog = page.locator('#group-categories-dialog');
   await expect(groupDialog).toBeVisible();
   await expect(groupDialog.locator('.group-categories-row')).toHaveCount(3);
@@ -245,6 +291,27 @@ test('every control of the area dispatches the action it stands for, naming what
     return state.getColorForCategory(state.getActiveField(), 0);
   })).toEqual([0, 1, 0]);
 
+  // A palette chosen in the legend: one action, every category in its colors
+  // (Okabe–Ito's first three), the one picked by hand too; Default gives back
+  // the colors the field opens with.
+  const palette = page.getByLabel('Palette', { exact: true });
+  await expect(palette).toHaveValue('default');
+  const swatches = () => page.locator('#legend .legend-color-input').evaluateAll(inputs => inputs.map(input => input.value));
+  const opening = await swatches();
+  await palette.selectOption({ label: 'Okabe–Ito' });
+  await whenActionsDone(page);
+  expect(await takeDispatched(page)).toEqual([{ type: 'color.category.palette', params: { field: CELL_TYPE, palette: 'okabe-ito' }, origin: 'user' }]);
+  await expect.poll(swatches).toEqual(['#e69f00', '#56b4e9', '#009e73']);
+  await palette.selectOption({ label: 'Default' });
+  await whenActionsDone(page);
+  expect(await takeDispatched(page)).toEqual([{ type: 'color.category.palette', params: { field: CELL_TYPE, palette: 'default' }, origin: 'user' }]);
+  expect(opening[0]).toBe('#00ff00');
+  await expect.poll(swatches).toEqual([(await page.evaluate(async () => {
+    const { defaultCategoryColor } = await import('/assets/js/data/palettes.js');
+    const { hexOfRgb01 } = await import('/assets/js/utils/hex-color.js');
+    return hexOfRgb01(defaultCategoryColor(window._cellucidState.getActiveField(), 0));
+  })), ...opening.slice(1)]);
+
   // A continuous field: the range typed, the log switch, Reset.
   await page.locator('#continuous-field').selectOption({ label: 'score' });
   await expect(page.locator('#legend .slider-row input[type="range"]')).toHaveCount(2);
@@ -263,6 +330,108 @@ test('every control of the area dispatches the action it stands for, naming what
   await page.locator('#legend').getByRole('button', { name: 'Reset' }).click();
   await expect(page.locator('#active-filters')).not.toContainText('score:');
   expect((await takeDispatched(page)).map(entry => entry.type)).toEqual(['filter.continuous.reset']);
+  await renameField(page, '#rename-continuous-field', '#continuous-field', 'quality');
+  await page.getByRole('switch', { name: 'Log color scale' }).click();
+  await expect.poll(() => page.evaluate(() => window._cellucidState.getActiveField()._useLogScale)).toBe(false);
+  await renameField(page, '#rename-continuous-field', '#continuous-field', 'score');
+  expect((await takeDispatched(page))[1]).toEqual({
+    type: 'color.continuous.log', params: { field: { source: 'obs', key: 'quality' }, enabled: false }, origin: 'user',
+  });
+
+  // Cut into ranges: what each range will hold is shown before it is made, and Cut is one action.
+  const scores = await page.evaluate(() => Array.from(window._cellucidState.getActiveField().values));
+  await newFieldFrom(page, 'continuous', 'Cut into ranges');
+  const cutDialog = page.getByRole('dialog', { name: 'Cut into ranges' });
+  const cutStatus = page.locator('#cut-field-status');
+  const rangeCells = cutDialog.locator('.order-categories-cells');
+  await expect(cutStatus).toHaveText('Type the values to cut at, a space between them.');
+  await expect(page.locator('#cut-field-apply')).toBeDisabled();
+  await cutDialog.getByRole('combobox', { name: 'Cut' }).selectOption({ label: 'into quantiles' });
+  await expect(cutStatus).toHaveText('4 ranges.');
+  await expect(rangeCells).toHaveText(['30', '30', '30', '30']);
+  await cutDialog.getByRole('combobox', { name: 'Cut' }).selectOption({ label: 'at the values' });
+  const cutValues = cutDialog.getByRole('textbox', { name: 'The values to cut at' });
+  // What is no number is refused on its box once it is left, until it is typed in again.
+  await cutValues.fill('0,75 high');
+  await cutValues.blur();
+  await expect(cutValues).toHaveAttribute('aria-invalid', 'true');
+  await expect(cutValues).toHaveValue('0,75 high');
+  // Alone, a comma can be a decimal comma or part two values: both ways to type it are said, neither is taken.
+  await cutValues.fill('0,75');
+  await expect(cutStatus).toHaveText(/0\.75 or 0 75/);
+  await expect(page.locator('#cut-field-apply')).toBeDisabled();
+  await cutValues.fill('0,75 0.25');
+  await expect(cutValues).not.toHaveAttribute('aria-invalid');
+  await expect(cutStatus).toHaveText('3 ranges.');
+  const held = [score => score <= 0.25, score => score > 0.25 && score <= 0.75, score => score > 0.75].map(within => scores.filter(within).length);
+  await expect(rangeCells).toHaveText(held.map(String));
+  // The label boxes stand in one line, though the counts before them differ in length.
+  await cutValues.fill('0.05 0.75');
+  await expect(rangeCells).toHaveCount(3);
+  expect(new Set((await rangeCells.allTextContents()).map(count => count.length)).size).toBeGreaterThan(1);
+  const boxes = await cutDialog.locator('#cut-field-rows input').evaluateAll(inputs => inputs.map(input => Math.round(input.getBoundingClientRect().left)));
+  expect(new Set(boxes).size).toBe(1);
+  await cutValues.fill('0,75 0.25');
+  await expect(rangeCells).toHaveText(held.map(String));
+  await cutDialog.getByRole('textbox', { name: 'The label of ≤ 0.25' }).fill('low');
+  // A name a field has is refused in the dialog, which stays open.
+  const cutName = cutDialog.getByRole('textbox', { name: 'New field' });
+  await expect(cutName).toHaveValue('score (cut)');
+  await cutName.fill('cell_type');
+  await page.locator('#cut-field-apply').click();
+  await expect(cutStatus).toContainText('cell_type');
+  await expect(cutDialog).toBeVisible();
+  await cutName.fill('score level');
+  await takeDispatched(page);
+  await page.locator('#cut-field-apply').press('Enter');
+  await expect(cutDialog).toBeHidden();
+  expect(await takeDispatched(page)).toEqual([{
+    type: 'field.cut', params: { field: SCORE, edges: [0.25, 0.75], labels: ['low', '> 0.25 to 0.75', '> 0.75'], name: 'score level' }, origin: 'user',
+  }]);
+  // The view is colored by the new field: Cut has nothing to act on, and the keyboard goes on from the field made.
+  await expect(page.locator('#categorical-field option:checked')).toHaveText('score level');
+  await expect(page.locator('#new-field-from-continuous')).toBeDisabled();
+  await expect(page.locator('#categorical-field')).toBeFocused();
+  await expect(page.locator('#legend .legend-label-main')).toHaveText(['low', '> 0.25 to 0.75', '> 0.75']);
+
+  // Combine: what cells have in this field and in another is shown with their number, then made by one action.
+  const pairs = await page.evaluate(() => {
+    const fields = window._cellucidState.getFields();
+    const [level, type] = ['score level', 'cell_type'].map(key => fields.find(field => field.key === key));
+    const cells = new Map();
+    for (const levelName of level.categories) for (const typeName of type.categories) cells.set(`${levelName} · ${typeName}`, 0);
+    level.codes.forEach((code, cell) => {
+      const name = `${level.categories[code]} · ${type.categories[type.codes[cell]]}`;
+      cells.set(name, cells.get(name) + 1);
+    });
+    return [...cells].filter(([, count]) => count > 0);
+  });
+  await newFieldFrom(page, 'categorical', 'Combine with another field');
+  const combineDialog = page.getByRole('dialog', { name: 'Combine categories' });
+  const combineName = combineDialog.getByRole('textbox', { name: 'New field' });
+  await expect(page.locator('#combine-fields-status')).toHaveText('Choose a field to combine with.');
+  await expect(page.locator('#combine-fields-apply')).toBeDisabled();
+  await combineDialog.getByRole('combobox', { name: 'Combine with' }).selectOption({ label: 'cell_type' });
+  await expect(page.locator('#combine-fields-status')).toHaveText(`${pairs.length} categories.`);
+  await expect(combineDialog.locator('.group-categories-category')).toHaveText(pairs.map(([name]) => name));
+  await expect(combineDialog.locator('.order-categories-cells')).toHaveText(pairs.map(([, count]) => String(count)));
+  await expect(combineName).toHaveValue('score level · cell_type');
+  await combineName.fill('cell_type');
+  await page.locator('#combine-fields-apply').click();
+  await expect(page.locator('#combine-fields-status')).toContainText('cell_type');
+  await expect(combineDialog).toBeVisible();
+  await combineName.fill('level and type');
+  await takeDispatched(page);
+  await combineName.press('Enter');
+  await expect(combineDialog).toBeHidden();
+  expect(await takeDispatched(page)).toEqual([{
+    type: 'field.combine', params: { fields: [{ source: 'obs', key: 'score level' }, CELL_TYPE], name: 'level and type' }, origin: 'user',
+  }]);
+  await expect(page.locator('#categorical-field option:checked')).toHaveText('level and type');
+  await expect(page.locator('#legend .legend-label-main')).toHaveText(pairs.map(([name]) => name));
+  await page.locator('#continuous-field').selectOption({ label: 'score' });
+  await whenActionsDone(page);
+  await takeDispatched(page);
 
   // The filter list removes cell_type's... none left; clear the coloring.
   await page.locator('#clear-continuous-field').click();
@@ -275,8 +444,16 @@ test('every control of the area dispatches the action it stands for, naming what
   await expect.poll(async () => (await shown(page)).active).toEqual({ source: 'var', key: 'CD3E' });
   expect(await takeDispatched(page)).toEqual([{ type: 'color.by', params: { field: { source: 'var', key: 'CD3E' } }, origin: 'user' }]);
 
+  // The gene's Cut starts at 0: the cells that express it, and those that do not.
+  const geneButton = await newFieldFrom(page, 'gene', 'Cut into ranges');
+  await expect(cutDialog.getByRole('textbox', { name: 'The values to cut at' })).toHaveValue('0');
+  await expect(cutDialog.locator('.group-categories-category').first()).toHaveText('≤ 0');
+  await page.keyboard.press('Escape');
+  await expect(cutDialog).toBeHidden();
+  await expect(geneButton).toBeFocused();
+
   // The gene's Duplicate: field.duplicate of that gene, and the copy colors the view.
-  await page.locator('#copy-gene-expression').click();
+  await newFieldFrom(page, 'gene', 'Duplicate');
   await expect.poll(async () => (await shown(page)).active?.key ?? null).not.toBe('CD3E');
   await whenActionsDone(page);
   expect(await takeDispatched(page)).toEqual([{ type: 'field.duplicate', params: { field: { source: 'var', key: 'CD3E' } }, origin: 'user' }]);
@@ -292,15 +469,15 @@ test('each action dispatched directly changes exactly what it names, and the con
   expect((await dispatch(page, 'color.by', { field: CELL_TYPE })).outcome).toEqual({ field: 'cell_type', source: 'obs', kind: 'category' });
   await expect(page.locator('#categorical-field option:checked')).toHaveText('cell_type');
   await expect(page.locator('.legend-item')).toHaveCount(3);
-  expect((await dispatch(page, 'color.by', { field: { source: 'obs', key: 'nope' } })).refused)
-    .toBe('ActionRefused: There is no field "nope"; the fields are "score" and "cell_type", and the columns of obsm "X_umap_2d" and "latent_space" as <element>[<column>].');
+  expect((await dispatch(page, 'color.by', { field: { source: 'obs', key: 'nope' } })).code)
+    .toBe('no-such-field');
 
   // Categories by label; the legend's boxes follow.
   await dispatch(page, 'filter.category.visibility', { field: CELL_TYPE, categories: ['alpha', 'gamma'], visible: false });
   expect(await shown(page)).toMatchObject({ visible: [0, 1, 0], shown: 40 });
   await expect(legendRow(page, 'alpha').locator('.legend-checkbox')).not.toBeChecked();
-  expect((await dispatch(page, 'filter.category.visibility', { field: CELL_TYPE, categories: ['delta'], visible: false })).refused)
-    .toBe('ActionRefused: There is no category "delta" in "cell_type"; the categories are "alpha", "beta" and "gamma".');
+  expect((await dispatch(page, 'filter.category.visibility', { field: CELL_TYPE, categories: ['delta'], visible: false })).code)
+    .toBe('no-such-category');
   await dispatch(page, 'filter.category.all', { field: CELL_TYPE, visible: true });
   expect(await shown(page)).toMatchObject({ visible: [1, 1, 1], shown: 120 });
   await dispatch(page, 'filter.category.missing', { field: CELL_TYPE, visible: false });
@@ -329,13 +506,30 @@ test('each action dispatched directly changes exactly what it names, and the con
   // A category's color; the legend's swatch follows (no visibility change).
   await dispatch(page, 'color.category', { field: CELL_TYPE, category: 'beta', color: '#ff0000' });
   await expect(legendRow(page, 'beta').locator('.legend-color-input')).toHaveValue('#ff0000');
+  // A palette by its id; the legend's menu and swatches follow. The same
+  // palette again changes nothing; a palette no one has is refused, and so is a field of numbers.
+  expect((await dispatch(page, 'color.category.palette', { field: CELL_TYPE, palette: 'tol-bright' })).outcome).toEqual({ palette: 'tol-bright' });
+  await expect(page.getByLabel('Palette', { exact: true })).toHaveValue('tol-bright');
+  await expect(legendRow(page, 'beta').locator('.legend-color-input')).toHaveValue('#ee6677');
+  expect((await dispatch(page, 'color.category.palette', { field: CELL_TYPE, palette: 'tol-bright' })).outcome).toBe(null);
+  expect((await dispatch(page, 'color.category.palette', { field: CELL_TYPE, palette: 'viridis' })).code).toBe('param-not-listed');
+  expect((await dispatch(page, 'color.category.palette', { field: SCORE, palette: 'tol-bright' })).code).toBe('field-not-categorical');
+  // Small groups on top, asked for and asked for again; the legend's switch follows.
+  const smallOnTop = page.getByRole('switch', { name: 'Small groups on top' });
+  await expect(smallOnTop).toHaveAttribute('aria-checked', 'false');
+  expect((await dispatch(page, 'color.category.small-on-top', { field: CELL_TYPE, enabled: true })).outcome).toEqual({ enabled: true });
+  await expect(smallOnTop).toHaveAttribute('aria-checked', 'true');
+  expect((await dispatch(page, 'color.category.small-on-top', { field: CELL_TYPE, enabled: true })).outcome).toBe(null);
+  expect((await dispatch(page, 'color.category.small-on-top', { field: SCORE, enabled: true })).code).toBe('field-not-categorical');
+  await dispatch(page, 'color.category.small-on-top', { field: CELL_TYPE, enabled: false });
+  await dispatch(page, 'color.category', { field: CELL_TYPE, category: 'beta', color: '#ff0000' });
 
   // Labels: rename, merge, delete into unassigned, by label.
   await dispatch(page, 'category.rename', { field: CELL_TYPE, category: 'alpha', name: 'A' });
   expect((await shown(page)).categories).toEqual(['A', 'beta', 'gamma']);
   await expect(legendRow(page, 'A')).toHaveCount(1);
-  expect((await dispatch(page, 'category.rename', { field: CELL_TYPE, category: 'beta', name: 'gamma' })).refused)
-    .toBe('ActionRefused: "cell_type" has a category "gamma" already; choose another label.');
+  expect((await dispatch(page, 'category.rename', { field: CELL_TYPE, category: 'beta', name: 'gamma' })).code)
+    .toBe('category-name-taken');
 
   // Fields: rename and its revert, duplicate (colored by the copy), delete, restore, purge.
   await dispatch(page, 'field.rename', { field: SCORE, name: 'quality' });
@@ -373,12 +567,12 @@ test('each action dispatched directly changes exactly what it names, and the con
   expect((await shown(page)).active).toEqual({ source: 'obs', key: 'cell_type_v2' });
   await expect(page.locator('#categorical-field option:checked')).toHaveText('cell_type_v2');
   await dispatch(page, 'category.merge', { field: { source: 'obs', key: 'cell_type_v2' }, category: 'beta', into: 'gamma' });
-  expect(await page.evaluate(() => [...window._cellucidState.getActiveField().categories].sort())).toEqual(['A', 'merged beta + gamma']);
+  expect(await page.evaluate(() => [...window._cellucidState.getActiveField().categories].sort())).toEqual(['A', 'beta + gamma']);
   // A label names the merged category: "into A" keeps A; a name another category holds is refused.
-  expect((await dispatch(page, 'category.merge', { field: { source: 'obs', key: 'cell_type_v2' }, category: 'merged beta + gamma', into: 'A', label: 'merged beta + gamma ' })).refused)
-    .toBe('ActionRefused: "merged beta + gamma " cannot be a category label: it starts or ends with a space; give it without.');
-  expect((await dispatch(page, 'category.merge', { field: { source: 'obs', key: 'cell_type_v2' }, category: 'merged beta + gamma', into: 'A', label: 'A' })).outcome)
-    .toMatchObject({ merged: 'A', in_place: true });
+  expect((await dispatch(page, 'category.merge', { field: { source: 'obs', key: 'cell_type_v2' }, category: 'beta + gamma', into: 'A', label: 'beta + gamma ' })).code)
+    .toBe('category-label-form');
+  expect((await dispatch(page, 'category.merge', { field: { source: 'obs', key: 'cell_type_v2' }, category: 'beta + gamma', into: 'A', label: 'A' })).outcome)
+    .toMatchObject({ merged: 'A', in_place: true, cells: 120 });
   expect(await page.evaluate(() => window._cellucidState.getActiveField().categories)).toEqual(['A']);
   // Grouped into a new field: its codes by group, the field it is made from untouched, shown at once.
   const before = await page.evaluate(() => {
@@ -386,7 +580,7 @@ test('each action dispatched directly changes exactly what it names, and the con
     return { categories: [...field.categories], codes: [...field.codes] };
   });
   expect((await dispatch(page, 'field.group', { field: { source: 'obs', key: 'cell_type_v2' }, groups: [{ label: 'All of it', categories: ['A'] }], name: 'grouped v2' })).outcome)
-    .toEqual({ name: 'grouped v2', categories: 1, kept: 0 });
+    .toEqual({ name: 'grouped v2', categories: 1, kept: 0, cells: { 'All of it': 120 } });
   const grouped = await page.evaluate(() => {
     const state = window._cellucidState;
     const field = state.getFields().find(each => each.key === 'grouped v2');
@@ -405,13 +599,13 @@ test('each action dispatched directly changes exactly what it names, and the con
   expect((await shown(page)).fields).toEqual(['score', 'cell_type', 'cell_type_v2']);
   await dispatch(page, 'field.delete', { field: { source: 'obs', key: 'cell_type_v2' } });
   await dispatch(page, 'field.purge', { field: { source: 'obs', key: 'cell_type_v2' } });
-  expect((await dispatch(page, 'field.restore', { field: { source: 'obs', key: 'cell_type_v2' } })).refused)
-    .toMatch(/^ActionRefused: There is no deleted field "cell_type_v2"/);
+  expect((await dispatch(page, 'field.restore', { field: { source: 'obs', key: 'cell_type_v2' } })).code)
+    .toBe('no-such-deleted-field');
 
   // A continuous field's colors and range, on the field shown.
   await dispatch(page, 'color.by', { field: SCORE });
-  expect((await dispatch(page, 'color.category', { field: SCORE, category: 'x', color: '#000000' })).refused)
-    .toBe('ActionRefused: "score" is a continuous field, not a categorical one.');
+  expect((await dispatch(page, 'color.category', { field: SCORE, category: 'x', color: '#000000' })).code)
+    .toBe('field-not-categorical');
   await dispatch(page, 'color.continuous.colormap', { field: SCORE, colormap: 'magma' });
   await dispatch(page, 'color.continuous.log', { field: SCORE, enabled: true });
   await dispatch(page, 'color.continuous.rescale', { field: SCORE, enabled: true });
@@ -425,8 +619,8 @@ test('each action dispatched directly changes exactly what it names, and the con
   await expect(page.locator('#legend .legend-range-bounds input[type="text"]').first()).toHaveValue('0.25');
   await dispatch(page, 'filter.continuous.reset', { field: SCORE });
   expect((await shown(page)).shown).toBe(120);
-  expect((await dispatch(page, 'color.continuous.log', { field: CELL_TYPE, enabled: true })).refused)
-    .toBe('ActionRefused: "cell_type" is a categorical field, not a continuous one.');
+  expect((await dispatch(page, 'color.continuous.log', { field: CELL_TYPE, enabled: true })).code)
+    .toBe('field-not-numeric');
 
   // Cells hidden one by one, by original position.
   expect((await dispatch(page, 'cells.visibility.set', { cells: [0, 1, 2], visible: false })).outcome).toEqual({ cells: 3, not_open: 0 });
@@ -446,8 +640,24 @@ test('each action dispatched directly changes exactly what it names, and the con
   });
   expect(pushed).toEqual({ outcome: { name: 'pseudotime', kind: 'continuous' }, last: Math.fround(119 / 120) });
   // A color setting names the field it is for: another than the one shown is refused.
-  expect((await dispatch(page, 'color.continuous.log', { field: { source: 'obs', key: 'pseudotime' }, enabled: true })).refused)
-    .toBe('ActionRefused: The view in focus is colored by "score", not by "pseudotime"; color it by "pseudotime" first.');
+  expect((await dispatch(page, 'color.continuous.log', { field: { source: 'obs', key: 'pseudotime' }, enabled: true })).code)
+    .toBe('field-not-colored');
+  // A range filter of a field or gene the view is not colored by applies to it; the view keeps its colors and legend.
+  const colorsNow = () => page.evaluate(() => {
+    const state = window._cellucidState;
+    return { active: state.getActiveField().key, colors: Array.from(state.colorsArray), legend: document.querySelector('#legend .legend-range-bounds input[type="text"]')?.value ?? null };
+  });
+  const colored = await colorsNow();
+  expect((await dispatch(page, 'filter.continuous.range', { field: { source: 'obs', key: 'pseudotime' }, min: 0, max: 0.5 })).outcome)
+    .toEqual({ min: 0, max: 0.5, at_end: 'min', shown: 61, hid: 59 });
+  expect(await colorsNow()).toEqual(colored);
+  const gene = await dispatch(page, 'filter.continuous.range', { field: { source: 'var', key: 'CD3E' }, min: 1e-6, max: 1e9 });
+  expect(gene.refused).toBeUndefined();
+  expect(gene.outcome.shown).toBeLessThan(61);
+  expect(await colorsNow()).toEqual(colored);
+  expect((await dispatch(page, 'filter.continuous.reset', { field: { source: 'var', key: 'CD3E' } })).outcome).toEqual({ shown: 61 });
+  expect((await dispatch(page, 'filter.continuous.reset', { field: { source: 'obs', key: 'pseudotime' } })).outcome).toEqual({ shown: 120 });
+  expect(await colorsNow()).toEqual(colored);
   expect((await dispatch(page, 'gene-set.save', { name: 'T cells', genes: ['CD3E'] }, { origin: 'host', host: 'r' })).outcome)
     .toMatchObject({ name: 'T cells', genes: 1 });
 
@@ -466,6 +676,75 @@ test('each action dispatched directly changes exactly what it names, and the con
   // No gene sample here (genes read for every open cell): nothing to read.
   expect((await dispatch(page, 'cells.read-genes', { cells: 120 })).outcome).toBe(null);
 
+  expect(productErrors).toEqual([]);
+});
+
+test('the categories are put in order from the legend: by a rule, by hand with the pointer or the keys, or as text; a shown plot follows', async ({ page }) => {
+  const productErrors = observeProductErrors(page);
+  await openFixture(page);
+  const rows = page.locator('#legend .legend-label-main');
+  const menu = page.locator('#legend').getByLabel('Order', { exact: true });
+  const dialog = page.locator('#order-categories-dialog');
+  const listed = dialog.locator('.order-categories-row .group-categories-category');
+  const steps = () => takeDispatched(page).then(done => done.filter(({ type }) => type === 'category.order').map(({ params }) => params.order));
+  await expect(rows).toHaveText(['alpha', 'beta', 'gamma']);
+  await expect(menu).toHaveValue('default');
+
+  // A dot plot over the field, drawn before.
+  await dispatch(page, 'analysis.dotplot.set', { options: { groupBy: 'cell_type', groups: { mode: 'all' }, geneSets: [{ name: 'Set', genes: ['CD3E'] }] } });
+  const ran = await dispatch(page, 'analysis.run', { analysis: 'dotplot' });
+  expect(ran.refused).toBeUndefined();
+  const groups = () => page.evaluate(async () => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    const { outcome } = await getActions().dispatch('analysis.result', { analysis: 'dotplot' });
+    const at = outcome.columns.indexOf('group');
+    return [...new Set(outcome.rows.map(row => row[at]))];
+  });
+  expect(await groups()).toEqual(['alpha', 'beta', 'gamma']);
+
+  // By hand: the last dragged onto the first, then the second past its neighbor by its grip's keys.
+  await menu.selectOption('choose');
+  await expect(dialog).toBeVisible();
+  await expect(listed).toHaveText(['alpha', 'beta', 'gamma']);
+  // Beside each name its color, as the legend draws it.
+  const swatches = place => place.evaluateAll(all => all.map(each => ({ color: getComputedStyle(each).backgroundColor, shown: each.getBoundingClientRect().width > 0 })));
+  expect(await swatches(dialog.locator('.order-categories-row .group-swatch'))).toEqual(await swatches(page.locator('#legend .legend-swatch')));
+  await dialog.locator('.order-categories-row').nth(2).dragTo(dialog.locator('.order-categories-row').nth(0));
+  await expect(listed).toHaveText(['gamma', 'alpha', 'beta']);
+  await dialog.getByRole('button', { name: 'Move alpha' }).focus();
+  for (const key of ['Enter', 'Enter']) await page.keyboard.press(key);
+  await expect(listed).toHaveText(['gamma', 'beta', 'alpha']);
+  await dialog.getByRole('button', { name: 'Apply' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(rows).toHaveText(['gamma', 'beta', 'alpha']);
+  await expect(menu).toBeFocused();
+  expect(await steps()).toEqual([['gamma', 'beta', 'alpha']]);
+  await expect(menu).toHaveValue('hand');
+  await expect.poll(groups).toEqual(['gamma', 'beta', 'alpha']);
+  // Each row is its own category still: the same color, the same cells.
+  await legendRow(page, 'gamma').locator('.legend-checkbox').uncheck();
+  expect((await shown(page)).visible).toEqual([1, 1, 0]);
+
+  // As text: a name the field does not have is said, those left out follow as they stood.
+  await menu.selectOption('choose');
+  await dialog.getByRole('button', { name: 'As text' }).click();
+  await dialog.getByRole('textbox').fill('alpha\ndelta');
+  await expect(dialog.locator('#order-categories-status')).toHaveText('Not in "cell_type": "delta".');
+  await expect(dialog.getByRole('button', { name: 'Apply' })).toBeDisabled();
+  await dialog.getByRole('textbox').fill('alpha');
+  await dialog.getByRole('button', { name: 'Apply' }).click();
+  await expect(rows).toHaveText(['alpha', 'gamma', 'beta']);
+
+  // By name, which is this file's own order, as the menu says; and one step back.
+  await menu.selectOption('name');
+  await expect(rows).toHaveText(['alpha', 'beta', 'gamma']);
+  await expect(menu).toHaveValue('default');
+  expect(await steps()).toEqual([['alpha', 'gamma', 'beta'], 'name']);
+  await dispatch(page, 'history.undo', {});
+  await expect(rows).toHaveText(['alpha', 'gamma', 'beta']);
+  await expect.poll(groups).toEqual(['alpha', 'gamma', 'beta']);
+  await menu.selectOption('default');
+  await expect(rows).toHaveText(['alpha', 'beta', 'gamma']);
   expect(productErrors).toEqual([]);
 });
 
@@ -557,6 +836,8 @@ test('apply then undo puts every state domain back exactly, action by action, on
     ['filter.remove', { field, kind: 'category' }],
     ['filter.category.all', { field, visible: false }],
     ['color.category', { field, category: 'gamma', color: '#123456' }],
+    ['color.category.palette', { field, palette: 'tol-muted' }],
+    ['color.category.small-on-top', { field, enabled: true }],
     ['category.rename', { field, category: 'alpha', name: 'A' }],
     // By name: alpha shows as "A" now; gamma, left out, is pending.
     ['field.consensus', {
@@ -574,7 +855,7 @@ test('apply then undo puts every state domain back exactly, action by action, on
     ['field.group', { field, groups: [{ label: 'AB', categories: ['A', 'beta'] }] }],
     ['field.group', { field, groups: [{ label: 'G', categories: ['gamma'] }], rest: 'Other', name: 'lineage' }],
     ['category.merge', { field: { source: 'obs', key: 'copy' }, category: 'beta', into: 'gamma' }],
-    // The merge made "merged beta + gamma"; alpha, renamed "A" before the copy, is still its own.
+    // The merge made "beta + gamma"; alpha, renamed "A" before the copy, is still its own.
     ['category.delete', { field: { source: 'obs', key: 'copy' }, category: 'A' }],
     ['field.delete', { field: { source: 'obs', key: 'copy' } }],
     ['cells.visibility.set', { cells: [5, 6], visible: false }],

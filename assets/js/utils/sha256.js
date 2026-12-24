@@ -25,6 +25,7 @@
  */
 
 import { hexOfByteArray } from './byte-text.js';
+import { ContractError } from './errors.js';
 
 /** The first 32 bits of the fractional parts of the cube roots of the first 64 primes. */
 const ROUND_CONSTANTS = new Uint32Array([
@@ -171,6 +172,6 @@ export function sha256HexWithoutWebCrypto(bytes) {
 
 function requireBytes(bytes) {
   if (!(bytes instanceof Uint8Array)) {
-    throw new TypeError('SHA-256 input must be a Uint8Array.');
+    throw new ContractError('sha256-input', 'SHA-256 input must be a Uint8Array.');
   }
 }

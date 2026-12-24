@@ -254,7 +254,7 @@ export function primeGlState(gl) {
 }
 
 /** The limits the renderers size targets and textures by, read where the context is made. */
-const READ_AT_CREATION = Object.freeze(['MAX_TEXTURE_SIZE', 'MAX_ARRAY_TEXTURE_LAYERS', 'MAX_3D_TEXTURE_SIZE', 'MAX_VIEWPORT_DIMS']);
+const READ_AT_CREATION = Object.freeze(['MAX_TEXTURE_SIZE', 'MAX_RENDERBUFFER_SIZE', 'MAX_ARRAY_TEXTURE_LAYERS', 'MAX_3D_TEXTURE_SIZE', 'MAX_VIEWPORT_DIMS']);
 
 /**
  * The state shadow of `gl`, installed on first use (see the module overview).

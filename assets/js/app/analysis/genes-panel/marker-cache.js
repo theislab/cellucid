@@ -21,6 +21,7 @@
  */
 
 import { registerResidentHolder, residencyBudgetBytes } from '../../../data/memory-budget.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /** Share of the analysis budget cached runs may hold. */
 const CACHE_SHARE = 1 / 4;
@@ -34,7 +35,7 @@ function requireCacheIdentity(identity) {
     typeof identity.key !== 'string' ||
     identity.key.trim().length === 0
   ) {
-    throw new TypeError('MarkerCache dataset identity is required as exactly { key: non-empty string }');
+    throw new ContractError('marker-cache-dataset', 'MarkerCache dataset identity is required as exactly { key: non-empty string }');
   }
   return identity;
 }

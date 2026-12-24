@@ -22,10 +22,12 @@
  * so a control skipped while it is focused would keep showing a value the
  * state no longer holds once the state moves on.
  *
- * When an edit ends, `onEnd` is told after the event's own listeners have run
- * (a microtask later), so the control is written from the state that commit
- * left: a commit refused, or the state moved by something else meanwhile, is
- * shown at once.
+ * When an edit ends, `onEnd` is told once the event is over (a task later), so
+ * the control is written from the state that commit left: a commit refused, or
+ * the state moved by something else meanwhile, is shown at once. Not in a
+ * microtask: a browser runs those between two listeners of one event, and a
+ * commit heard on `root` itself after this one would read the control already
+ * written back.
  *
  * @module ui/components/edits
  */
@@ -53,9 +55,9 @@ export function watchEdits(root, { signal, onEnd = () => {} }) {
   const editing = new WeakSet();
   const end = input => {
     if (!editing.delete(input)) return;
-    queueMicrotask(() => {
+    setTimeout(() => {
       if (!signal.aborted) onEnd(input);
-    });
+    }, 0);
   };
   const options = { signal };
   root.addEventListener('input', event => {

@@ -72,6 +72,32 @@ export async function forEachLine(pieces, onLine) {
   }
 }
 
+/**
+ * Call `onLines(lines)` for the lines of the pieces as texts, those that end
+ * in one piece at a time, cut as `forEachLine` cuts them. A piece is decoded
+ * at once: of millions of short lines (the names of a capture's droplets)
+ * that takes a tenth of what decoding each does. A line kept keeps its whole
+ * piece alive (`ownText`).
+ *
+ * @param {AsyncIterable<Uint8Array>} pieces
+ * @param {(lines: string[]) => void} onLines
+ */
+export async function forEachLines(pieces, onLines) {
+  const decoder = new TextDecoder('utf-8');
+  let carry = '';
+  const give = (/** @type {string[]} */ lines, /** @type {boolean} */ returns) => {
+    if (lines.length > 0) onLines(returns ? lines.map(line => (line.endsWith('\r') ? line.slice(0, -1) : line)) : lines);
+  };
+  for await (const piece of pieces) {
+    const text = carry + decoder.decode(piece, { stream: true });
+    const lines = text.split('\n');
+    carry = /** @type {string} */ (lines.pop());
+    give(lines, text.includes('\r'));
+  }
+  carry += decoder.decode();
+  if (carry !== '') give([carry], carry.includes('\r'));
+}
+
 const UTF8 = new TextDecoder('utf-8');
 const UTF8_ENCODER = new TextEncoder();
 let ownTextBytes = new Uint8Array(1024);

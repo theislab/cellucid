@@ -71,8 +71,9 @@ import { allowRealHost } from '${REAL_NETWORK}';
 
 test('fetch', async () => {
   await assert.rejects(fetch('https://data.example.org/atlas.h5ad', { method: 'HEAD' }), error => {
-    assert.ok(error instanceof TypeError);
     // A refused connection, as code that tells network failures apart sees one.
+    assert.ok(error instanceof TypeError);
+    assert.equal(error.code, 'ECONNREFUSED');
     assert.match(error.message, /^fetch failed: .*https:\\/\\/data\\.example\\.org\\/atlas\\.h5ad is not this machine/);
     return true;
   });
@@ -93,7 +94,7 @@ test('opt-in', async t => {
     allowRealHost(st, 'real-host.invalid');
     await assert.rejects(fetch('http://real-host.invalid/', { signal: stopped }), { name: 'AbortError' });
   });
-  await assert.rejects(fetch('http://real-host.invalid/', { signal: stopped }), /not this machine/);
+  await assert.rejects(fetch('http://real-host.invalid/', { signal: stopped }), { code: 'ECONNREFUSED' });
 });
 `,
   });

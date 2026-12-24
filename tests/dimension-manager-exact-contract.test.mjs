@@ -115,12 +115,12 @@ test('invalid view layouts reject without substituting or mutating state', () =>
 
   assert.throws(
     () => manager.setViewLayout('main', 'X_umap_3d'),
-    /layout "X_umap_3d" is not registered/i
+    { code: 'layout-not-registered' }
   );
   // A dimension name is not a layout key: the layout key is the embedding id.
   assert.throws(
     () => manager.setViewLayout('main', '2d'),
-    /layout "2d" is not registered/i
+    { code: 'layout-not-registered' }
   );
   // No 3D representation is enabled: there is none to open on, and no
   // reference names one.
@@ -128,7 +128,7 @@ test('invalid view layouts reject without substituting or mutating state', () =>
   assert.equal(manager.hasDimension(3), false);
   assert.throws(
     () => manager.resolveRepresentation({ key: 'X_umap_3d', columns: [0, 1, 2] }),
-    /cannot plot obsm\['X_umap_3d'\] columns \[0, 1, 2\]/i
+    { code: 'layout-columns-unplottable' }
   );
   assert.equal(manager.getViewLayout('main'), 'X_umap');
   assert.equal(manager.getViewDimension('main'), 2);
@@ -146,7 +146,7 @@ test('dimension metadata and configuration reject coercive normalization', () =>
         },
       },
     }),
-    /exactly default_dimension, defaults, and items/i
+    { code: 'embeddings-metadata-keys' }
   );
   // Slots are listed ascending, exactly one per dimension the items cover.
   const twoDimensions = embeddings(
@@ -161,13 +161,13 @@ test('dimension metadata and configuration reject coercive normalization', () =>
         defaults: { '3d': 'X_umap_3d', '2d': 'X_umap' },
       },
     }),
-    /defaults must name exactly one embedding per dimension/i
+    { code: 'embeddings-metadata-defaults-slots' }
   );
   assert.throws(
     () => new DimensionManager({
       embeddingsMetadata: { ...twoDimensions, defaults: { '3d': 'X_umap_3d' } },
     }),
-    /defaults must name exactly one embedding per dimension/i
+    { code: 'embeddings-metadata-defaults-slots' }
   );
   assert.throws(
     () => new DimensionManager({
@@ -176,7 +176,7 @@ test('dimension metadata and configuration reject coercive normalization', () =>
         defaults: { '2d': 'X_umap_3d', '3d': 'X_umap_3d' },
       },
     }),
-    /default for 2D must name a 2D embedding item/i
+    { code: 'embeddings-metadata-default-item' }
   );
   assert.throws(
     () => new DimensionManager({
@@ -185,61 +185,52 @@ test('dimension metadata and configuration reject coercive normalization', () =>
         defaults: { '2d': 'X_missing', '3d': 'X_umap_3d' },
       },
     }),
-    /default for 2D must name a 2D embedding item/i
+    { code: 'embeddings-metadata-default-item' }
   );
   assert.throws(
     () => new DimensionManager({
       embeddingsMetadata: { ...twoDimensions, default_dimension: 1 },
     }),
-    /default_dimension must be a dimension the embeddings defaults name/i
+    { code: 'embeddings-metadata-default-dimension' }
   );
   assert.throws(
     () => new DimensionManager({
       embeddingsMetadata: { ...twoDimensions, default_dimension: '3' },
     }),
-    /default_dimension must be a dimension the embeddings defaults name/i
+    { code: 'embeddings-metadata-default-dimension' }
   );
   // No item: a default or a default dimension left over is refused.
   assert.throws(
     () => new DimensionManager({
       embeddingsMetadata: { ...metadata(), items: {} },
     }),
-    /defaults must name exactly one embedding per dimension/i
+    { code: 'embeddings-metadata-defaults-slots' }
   );
   assert.throws(
     () => new DimensionManager({ embeddingsMetadata: { items: {}, defaults: {}, default_dimension: 2 } }),
-    /default_dimension must be null when there is no embedding/i
+    { code: 'embeddings-metadata-default-dimension-null' }
   );
   assert.throws(
     () => new DimensionManager({ embeddingsMetadata: { items: [], defaults: {}, default_dimension: null } }),
-    /items must be an object/i
+    { code: 'embeddings-metadata-items' }
   );
   const item = metadata().items.X_umap;
-  for (const rejected of [
-    { ...item, basis: 'umap' },
-    { label: item.label, dimension: item.dimension, path: item.path },
-    { ...item, source: { key: 'X_umap' } },
-    { ...item, source: { ...item.source, extra: true } },
+  for (const [rejected, code] of [
+    [{ ...item, basis: 'umap' }, 'embeddings-metadata-item-keys'],
+    [{ label: item.label, dimension: item.dimension, path: item.path }, 'embeddings-metadata-item-keys'],
+    [{ ...item, source: { key: 'X_umap' } }, 'embeddings-metadata-source'],
+    [{ ...item, source: { ...item.source, extra: true } }, 'embeddings-metadata-source'],
+    [{ ...item, dimension: 4 }, 'layout-dimension'],
+    [{ ...item, label: '' }, 'layout-text'],
+    [{ ...item, source: { key: 'X_umap', columns: [0] } }, 'embeddings-metadata-source-columns'],
+    [{ ...item, source: { key: 'X_umap', columns: [1, 1] } }, 'embeddings-metadata-source-columns'],
+    [{ ...item, source: { key: '', columns: [0, 1] } }, 'embeddings-metadata-source-key'],
   ]) {
     assert.throws(
       () => new DimensionManager({
         embeddingsMetadata: { ...metadata(), items: { X_umap: rejected } },
       }),
-      /exactly label, dimension, path, and source|source must be exactly \{ key, columns \}/
-    );
-  }
-  for (const rejected of [
-    { ...item, dimension: 4 },
-    { ...item, label: '' },
-    { ...item, file: '' },
-    { ...item, source: { key: 'X_umap', columns: [0] } },
-    { ...item, source: { key: 'X_umap', columns: [1, 1] } },
-    { ...item, source: { key: '', columns: [0, 1] } },
-  ]) {
-    assert.throws(
-      () => new DimensionManager({
-        embeddingsMetadata: { ...metadata(), items: { X_umap: rejected } },
-      })
+      { code }
     );
   }
 
@@ -248,11 +239,11 @@ test('dimension metadata and configuration reject coercive normalization', () =>
   });
   assert.throws(
     () => manager.setViewLayout('', 'X_umap'),
-    /view.*id.*non-empty/i
+    { code: 'layout-view-id' }
   );
   assert.throws(
     () => manager.getViewLayout(''),
-    /view.*id.*non-empty/i
+    { code: 'layout-view-id' }
   );
   assert.equal(manager.viewLayouts.size, 0);
 });
@@ -264,15 +255,15 @@ test('per-view layout lookup requires an explicitly published view', () => {
 
   assert.throws(
     () => manager.getViewLayout('missing'),
-    /layout.*not published.*missing/i,
+    { code: 'layout-state-unpublished' },
   );
   assert.throws(
     () => manager.getViewDimension('missing'),
-    /layout.*not published.*missing/i,
+    { code: 'layout-state-unpublished' },
   );
   assert.throws(
     () => manager.copyViewLayout('missing', 'snapshot'),
-    /layout.*not published.*missing/i,
+    { code: 'layout-state-unpublished' },
   );
   assert.equal(manager.viewLayouts.size, 0);
 });
@@ -357,7 +348,7 @@ test('an embedding reference resolves by embedding id or by provenance, never by
   for (const key of ['X_pca', 'X_pca_23', 'X_umap_3d', 'X_missing']) {
     assert.throws(
       () => manager.resolveRepresentation({ key, columns: null }),
-      new RegExp(`reference to obsm\\['${key}'\\] must list the columns it plots`),
+      { code: 'layout-reference-columns-missing' },
     );
   }
 
@@ -370,17 +361,17 @@ test('an embedding reference resolves by embedding id or by provenance, never by
   assert.equal(manager.findLayoutByProvenance('X_pca', [1, 0]), null);
   assert.throws(
     () => manager.resolveRepresentation({ key: 'X_pca', columns: [1, 0] }),
-    /cannot plot obsm\['X_pca'\] columns \[1, 0\]/,
+    { code: 'layout-columns-unplottable' },
   );
   // An embedding id is not a provenance key: X_pca_23 was read from X_pca.
   assert.throws(
     () => manager.resolveRepresentation({ key: 'X_pca_23', columns: [2, 3] }),
-    /cannot plot obsm\['X_pca_23'\] columns \[2, 3\]/,
+    { code: 'layout-columns-unplottable' },
   );
   assert.equal(manager.findLayoutByProvenance('X_umap_3d', [0, 1, 2]), 'X_umap_3d');
   assert.throws(
     () => manager.resolveRepresentation({ key: 'X_missing', columns: [0, 1] }),
-    /cannot plot obsm\['X_missing'\] columns \[0, 1\]/,
+    { code: 'layout-columns-unplottable' },
   );
   for (const malformed of [
     { key: 'X_pca' },
@@ -415,17 +406,17 @@ test('layout registration validates the whole batch before publishing any', () =
     provenance: { key: 'X_tsne', columns: [0, 1] },
     origin: 'mapping',
   };
-  for (const rejected of [
-    [valid, { ...valid }],
-    [valid, { ...valid, layoutKey: 'X_umap' }],
-    [valid, { ...valid, layoutKey: 'x', dimension: 4 }],
-    [valid, { ...valid, layoutKey: 'x', origin: 'guess' }],
-    [valid, { ...valid, layoutKey: 'x', provenance: { key: 'X', columns: [0] } }],
-    [valid, { ...valid, layoutKey: 'x', provenance: { key: 'X', columns: [1, 1] } }],
-    [valid, { ...valid, layoutKey: 'x', extra: true }],
-    null,
+  for (const [rejected, code] of [
+    [[valid, { ...valid }], 'layout-registered-twice'],
+    [[valid, { ...valid, layoutKey: 'X_umap' }], 'layout-registered-twice'],
+    [[valid, { ...valid, layoutKey: 'x', dimension: 4 }], 'layout-dimension'],
+    [[valid, { ...valid, layoutKey: 'x', origin: 'guess' }], 'layout-origin'],
+    [[valid, { ...valid, layoutKey: 'x', provenance: { key: 'X', columns: [0] } }], 'layout-provenance-columns'],
+    [[valid, { ...valid, layoutKey: 'x', provenance: { key: 'X', columns: [1, 1] } }], 'layout-provenance-columns'],
+    [[valid, { ...valid, layoutKey: 'x', extra: true }], 'layout-descriptor-keys'],
+    [null, 'layout-registration-list'],
   ]) {
-    assert.throws(() => manager.registerLayouts(rejected));
+    assert.throws(() => manager.registerLayouts(rejected), { code });
     assert.equal(manager.hasLayout('tsne'), false);
   }
   assert.deepEqual(manager.registerLayouts([]), [], 'an empty batch registers nothing');
@@ -440,7 +431,7 @@ test('layout registration validates the whole batch before publishing any', () =
   assert.equal(manager.getDefaultLayout(2), 'X_umap');
   assert.throws(
     () => manager.setRepresentations(['X_umap', 'tsne'], new Map([[3, 'tsne']])),
-    /2D and cannot be the 3D default/,
+    { code: 'representation-default-dimension' },
   );
   manager.setRepresentations(['X_umap', 'tsne'], new Map([[2, 'tsne']]));
   assert.equal(manager.isEnabled('tsne'), true);
@@ -467,18 +458,18 @@ test('a reference names exactly one registered layout', () => {
   for (const key of ['X_umap', 'X_tsne', 'tsne', 'missing']) {
     assert.throws(
       () => manager.resolveRepresentation({ key, columns: null }),
-      /must list the columns it plots/,
+      { code: 'layout-reference-columns-missing' },
     );
   }
   assert.equal(manager.isEnabled('tsne'), false);
   // A layout key is not an obsm key.
   assert.throws(
     () => manager.resolveRepresentation({ key: 'tsne', columns: [0, 1] }),
-    /cannot plot obsm\['tsne'\] columns \[0, 1\]/,
+    { code: 'layout-columns-unplottable' },
   );
   assert.throws(
     () => manager.resolveRepresentation({ key: 'tsne' }),
-    /exactly \{ key, columns \}/,
+    { code: 'layout-reference' },
   );
 });
 
@@ -498,7 +489,7 @@ test('the cell axis is published through one validating seam', () => {
   ]) {
     assert.throws(
       () => manager.publishCellCount(rejected),
-      /positive safe integer/,
+      { code: 'cell-axis-count' },
       `publishing ${String(rejected)} must be refused`
     );
     assert.equal(manager.nCells, 0, 'a refused axis must not be stored');
@@ -512,7 +503,7 @@ test('the cell axis is published through one validating seam', () => {
   // A second dataset's axis must not overwrite the first one's silently.
   assert.throws(
     () => manager.publishCellCount(121),
-    /already 120/
+    { code: 'cell-axis-republished' }
   );
   assert.equal(manager.nCells, 120);
 
@@ -532,7 +523,7 @@ test('publishing the cell axis before the metadata is refused, not discarded', (
   manager.publishCellCount(120);
   assert.throws(
     () => manager.initFromMetadata(metadata()),
-    /must be installed before the cell axis is published/
+    { code: 'cell-axis-before-metadata' }
   );
   assert.equal(manager.nCells, 120, 'the refused call must not clear');
 
@@ -726,7 +717,7 @@ test('a layout provider registers an AnnData reference once, as a mapping layout
   assert.equal(manager.resolveProvenanceLayout('X_df', [0, 1]), null);
   assert.throws(
     () => manager.resolveRepresentation({ key: 'X_df', columns: [0, 1] }),
-    /cannot plot obsm\['X_df'\] columns \[0, 1\]/
+    { code: 'layout-columns-unplottable' }
   );
 
   // A provider that describes anything but the requested reference is a bug.
@@ -738,11 +729,11 @@ test('a layout provider registers an AnnData reference once, as a mapping layout
     manager.setLayoutProvider(wrong);
     assert.throws(
       () => manager.resolveProvenanceLayout('X_tsne', [0, 1]),
-      /describe exactly the requested reference/
+      { code: 'layout-provider-answer' }
     );
   }
   assert.equal(manager.hasLayout('w1') || manager.hasLayout('w2') || manager.hasLayout('w3'), false);
-  assert.throws(() => manager.setLayoutProvider('nope'), /function or null/);
+  assert.throws(() => manager.setLayoutProvider('nope'), { code: 'layout-provider-function' });
 
   // Installing new metadata drops the provider of the previous dataset.
   manager.initFromMetadata(metadata());
@@ -757,18 +748,18 @@ test('representations are published as one validated replacement', () => {
   });
   const original = before();
 
-  for (const [enabled, defaults, pattern] of [
-    [[], new Map([[2, 'X_umap']]), /2D default "X_umap" is not enabled/],
-    ['X_umap', new Map([[2, 'X_umap']]), /must be an array of layout keys/],
-    [['X_umap', 'X_umap'], new Map([[2, 'X_umap']]), /enabled twice/],
-    [['X_umap', 'nope'], new Map([[2, 'X_umap']]), /"nope" is not registered/],
-    [['X_umap'], new Map(), /needs a default to open on/],
-    [['X_umap'], { 2: 'X_umap' }, /a Map of dimension to layout/],
-    [['X_umap'], new Map([[2, 'X_pca']]), /2D default "X_pca" is not enabled/],
-    [['X_umap', 'X_umap_3d'], new Map([[3, 'X_umap']]), /2D and cannot be the 3D default/],
-    [['X_umap'], new Map([[4, 'X_umap']]), /dimension/i],
+  for (const [enabled, defaults, refusal] of [
+    [[], new Map([[2, 'X_umap']]), { code: 'representation-default-not-enabled' }],
+    ['X_umap', new Map([[2, 'X_umap']]), { code: 'representations-enabled-list' }],
+    [['X_umap', 'X_umap'], new Map([[2, 'X_umap']]), { code: 'representation-enabled-twice' }],
+    [['X_umap', 'nope'], new Map([[2, 'X_umap']]), { code: 'layout-not-registered' }],
+    [['X_umap'], new Map(), { code: 'representation-no-default' }],
+    [['X_umap'], { 2: 'X_umap' }, { code: 'representation-defaults-map' }],
+    [['X_umap'], new Map([[2, 'X_pca']]), { code: 'representation-default-not-enabled' }],
+    [['X_umap', 'X_umap_3d'], new Map([[3, 'X_umap']]), { code: 'representation-default-dimension' }],
+    [['X_umap'], new Map([[4, 'X_umap']]), { code: 'layout-dimension' }],
   ]) {
-    assert.throws(() => manager.setRepresentations(enabled, defaults), pattern);
+    assert.throws(() => manager.setRepresentations(enabled, defaults), refusal);
     assert.deepEqual(before(), original, 'a refused replacement changes nothing');
   }
 
@@ -786,8 +777,8 @@ test('representations are published as one validated replacement', () => {
   assert.equal(manager.getDefaultDimension(), 3);
 
   // The identity opens on 3D; while 3D has no default the dataset opens on
-  // the highest dimension that has one, and returns to 3D when it has one
-  // again.
+  // the first of 2D, 3D and 1D that has one, and returns to 3D when it has
+  // one again.
   manager.setRepresentations(['X_pca', 'X_umap_3d'], new Map([[2, 'X_pca']]));
   assert.equal(manager.getDefaultDimension(), 2);
   assert.equal(manager.getDefaultLayoutKey(), 'X_pca');
@@ -827,8 +818,8 @@ test('a dataset that stores no embedding has no layout, no default, and a live v
   manager.setViewLayout('live', null);
   assert.equal(manager.getViewLayout('live'), null);
   assert.equal(manager.getViewDimension('live'), null);
-  assert.throws(() => manager.setViewLayout('snapshot-1', null), /Only the live view can show no layout/);
-  assert.throws(() => manager.copyViewLayout('live', 'snapshot-1'), /Only the live view can show no layout/);
+  assert.throws(() => manager.setViewLayout('snapshot-1', null), { code: 'layout-none-live-only' });
+  assert.throws(() => manager.copyViewLayout('live', 'snapshot-1'), { code: 'layout-none-live-only' });
   // The first embedding: registered, enabled and the default, then shown.
   manager.registerLayouts([{ layoutKey: 'X_umap', dimension: 2, label: 'X_umap', path: 'obsm/0/0-1', provenance: { key: 'X_umap', columns: [0, 1] }, origin: 'mapping' }]);
   manager.setRepresentations(['X_umap'], new Map([[2, 'X_umap']]));

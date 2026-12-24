@@ -10,7 +10,7 @@ this script computes, offline, with scanpy, pandas and scipy, into
     scanpy's ``tl.dendrogram`` of two labelings on their latents: Pancreas'
     ``clusters`` on ``X_pca`` (every column, and the first 10 as ``n_pcs``),
     read by the test from the same folder, and Suo's ``cell_type`` on
-    ``scanvi`` (561,947 cells, which no test reads: its groups' means are
+    ``scanvi`` (560,646 cells, which no test reads: its groups' means are
     written here, and the test links them). For each: the categories, each
     one's cells, the groups' means as pandas makes them (float32, written
     exactly), and for each correlation (``pearson``, ``spearman``,
@@ -32,6 +32,9 @@ cell by: pandas sums a float32 mean in the order of its rows, so the order
 is part of the reference. Every float is written exactly (Python's shortest
 repr of the double).
 
+It runs only on the references' platform (``scripts/lib/reference_platform.py``
+says which, why, and what to do on another machine).
+
 Runs in the reference environment (``.environments/compute-references``,
 built from ``scripts/compute-references.lock``), offline; nothing at test time
 imports it. Run from the repository root::
@@ -44,24 +47,21 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from importlib.metadata import version
 from pathlib import Path
 
-for _name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "NUMBA_NUM_THREADS"):
-    os.environ[_name] = "1"
-
-import anndata as ad  # noqa: E402
-import numpy as np  # noqa: E402
-import pandas as pd  # noqa: E402
-import scanpy as sc  # noqa: E402
-import zarr  # noqa: E402
-from scipy.cluster import hierarchy as sch  # noqa: E402
+import anndata as ad
+import numpy as np
+import pandas as pd
+import scanpy as sc
+import zarr
+from scipy.cluster import hierarchy as sch
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import reference_platform  # noqa: E402  (the one platform these bytes hold on)
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = ROOT / "tests" / "fixtures" / "compute" / "dendrogram-reference.json"
-DATASETS = Path(os.environ.get("CELLUCID_DATASETS_ROOT", ROOT.parent / "cellucid-datasets"))
 
 ORIGINAL_POSITION = "cellucid_original_position"
 CORRELATIONS = ("pearson", "spearman", "kendall")
@@ -97,7 +97,7 @@ def info_of(info: dict) -> dict:
 
 
 def labeling_case(folder: str, groupby: str, rep: str, n_pcs: int | None) -> dict:
-    store = zarr.open(DATASETS / "anndata" / folder, mode="r")
+    store = zarr.open(reference_platform.store(folder.removesuffix(".zarr")), mode="r")
     obs = ad.io.read_elem(store["obs"])
     # The rows in the app's order: by original position where the file is stored in another.
     order = np.argsort(obs[ORIGINAL_POSITION].to_numpy()) if ORIGINAL_POSITION in obs else np.arange(obs.shape[0])
@@ -168,6 +168,7 @@ def reference() -> dict:
 
 
 def main() -> None:
+    reference_platform.hold(__file__)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="compare with the fixture, write nothing")
     args = parser.parse_args()

@@ -26,13 +26,16 @@ import {
   HOST_FAULTS,
   fetchOnce,
   hostFaultOfStatus,
+  httpByteSource,
   hostFaultSentence,
   isHostSideStatus,
+  ownFaultOf,
   transientStatusError,
   withRetries,
 } from '../assets/js/formats/io/byte-source.js';
 import {
-  DataSourceErrorCode,
+  DataSourceErrorKind,
+  fetchJson,
   hostFaultFailure,
   hostFaultOf,
   hostFaultOfResponse,
@@ -40,6 +43,8 @@ import {
 } from '../assets/js/data/data-source.js';
 import { describeOpeningFailure } from '../assets/js/app/ui/modules/dataset-connections.js';
 import { getNotificationCenter } from '../assets/js/app/notification-center.js';
+import { RemoteDataSource } from '../assets/js/data/remote-source.js';
+import { httpStore } from '../assets/js/formats/zarr/stores/http.js';
 import { LinkDataSource } from '../assets/js/data/link-source.js';
 import { ResponseClock } from '../assets/js/formats/io/link.js';
 import { createHostBook } from '../assets/js/formats/io/hosts.js';
@@ -107,7 +112,7 @@ test('each host fault is one sentence: who is at fault, the status, what to do',
   assert.equal(hostFaultOfStatus(429), 'limiting');
   for (const status of [200, 206, 400, 401, 403, 404, 410, 416, null, '500']) assert.equal(hostFaultOfStatus(status), null, String(status));
   for (const status of [500, 503, 408, 429]) assert.equal(isHostSideStatus(status), true);
-  assert.deepEqual(HOST_FAULTS, ['failing', 'limiting', 'refusing', 'silent', 'refused', 'missing', 'offline', 'connection']);
+  assert.deepEqual(HOST_FAULTS, ['failing', 'limiting', 'refusing', 'silent', 'refused', 'missing', 'own', 'offline', 'connection']);
 
   const say = fault => hostFaultSentence({ host: 'zenodo.org', service: 'Zenodo', what: 'record 1', ...fault });
   assert.equal(say({ kind: 'failing', status: 503 }),
@@ -143,7 +148,7 @@ test('each host fault is one sentence: who is at fault, the status, what to do',
     refused: ['PERMISSION_DENIED', true], missing: ['NOT_FOUND', true], offline: ['NETWORK_ERROR', false] };
   for (const [kind, [code, settled]] of Object.entries(expected)) {
     const failure = hostFaultFailure({ kind, host: 'h.test', status: kind === 'offline' || kind === 'silent' ? null : 403, what: 'a.h5ad' });
-    assert.equal(failure.code, DataSourceErrorCode[code], kind);
+    assert.equal(failure.kind, DataSourceErrorKind[code], kind);
     assert.equal(isExplainedFailure(failure), true, kind);
     assert.equal(describeOpeningFailure('x.', failure, { withoutLink: true }).settled, settled, kind);
     assert.equal(describeOpeningFailure('x.', failure, { withoutLink: true }).summary, failure.message, kind);
@@ -194,6 +199,7 @@ test('a read whose host keeps failing or limiting is said as the host\'s, its re
     throw new ByteSourceError(BYTE_SOURCE_FAILURES.NETWORK, 'https://h.test/a: no answer this page may read', { phase: 'answer', host: 'h.test' });
   }, { clock, random: () => 0 }), error => {
     assert.equal(error.details.hostFault, undefined);
+    assert.equal(error.code, BYTE_SOURCE_FAILURES.NETWORK);
     assert.match(error.message, /no answer this page may read.*Asked 2 times\./);
     return true;
   });
@@ -203,6 +209,7 @@ test('GEO: a listing NCBI answers while its file service fails is never taken fo
   // A series with a _RAW.tar: its filelist.txt answers 500, said at once.
   const calls = installFetch(t, ncbiOutage());
   await assert.rejects(geo.open('GSE328433'), error => {
+    assert.equal(error.code, 'host-failing');
     assert.equal(error.message, 'ftp.ncbi.nlm.nih.gov is not answering (HTTP 500, a server error) for the file list of ' +
       `GSE328433 (its folder listed no files): a problem on ftp.ncbi.nlm.nih.gov's side, ${NOT_OURS}`);
     assert.equal(error.details.hostFault.kind, 'failing');
@@ -218,6 +225,7 @@ test('GEO: a listing NCBI answers while its file service fails is never taken fo
   ]) {
     const seen = installFetch(t, (url, init) => (url.endsWith('/filelist.txt') ? { status: 404, text: 'Not Found' } : ncbiOutage()(url, init)));
     await assert.rejects(geo.open(value), error => {
+      assert.equal(error.code, 'host-failing');
       assert.match(error.message, new RegExp(`^ftp\\.ncbi\\.nlm\\.nih\\.gov is not answering \\(HTTP 500, a server error\\) for its own geo/README\\.txt, asked because the folder of ${value.split('/')[0]} listed ${esc(missing)}:`));
       return true;
     });
@@ -228,7 +236,7 @@ test('GEO: a listing NCBI answers while its file service fails is never taken fo
 
   // The folder listing itself failing.
   installFetch(t, () => ({ status: 500, text: NCBI_ERROR }));
-  await assert.rejects(geo.open('GSE1'), { message: `ftp.ncbi.nlm.nih.gov is not answering (HTTP 500, a server error) for the file list of GSE1: a problem on ftp.ncbi.nlm.nih.gov's side, ${NOT_OURS}` });
+  await assert.rejects(geo.open('GSE1'), { code: 'host-failing' });
 });
 
 test('GEO: while NCBI answers, a listing without the file is the series\' own answer, as before', async t => {
@@ -237,8 +245,8 @@ test('GEO: while NCBI answers, a listing without the file is the series\' own an
     if (url.endsWith('/geo/README.txt')) return { status: 206, text: 'G' };
     return null;
   });
-  await assert.rejects(geo.open('GSE1'), { message: 'GEO GSE1 has no supplementary file Cellucid opens (it has: GSE1_RAW.tar).' });
-  await assert.rejects(geo.open('GSE1/GSM1_matrix.mtx.gz'), { message: 'GEO GSE1 has no file named GSM1_matrix.mtx.gz.' });
+  await assert.rejects(geo.open('GSE1'), { code: 'geo-nothing-openable' });
+  await assert.rejects(geo.open('GSE1/GSM1_matrix.mtx.gz'), { code: 'geo-no-such-file' });
 });
 
 /**
@@ -263,6 +271,7 @@ test('every provider says a host failing on its side as that host\'s, named with
     installFetch(t, () => ({ status: 500, text: NCBI_ERROR }));
     await assert.rejects(source.connect(link), error => {
       const where = service === null ? host : `${service} (${host})`;
+      assert.equal(error.details.hostFault.kind, 'failing', link);
       assert.equal(error.message, `${where} is not answering (HTTP 500, a server error) for ${what}: a problem on ${service ?? host}'s side, ${NOT_OURS}`, link);
       assert.equal(error.details.hostFault.kind, 'failing', link);
       assert.equal(describeOpeningFailure('x.', error, { withoutLink: true }).settled, false, link);
@@ -276,24 +285,50 @@ test('a refusal is the link\'s permissions, except from a provider whose files a
   const source = new LinkDataSource();
   // GEO and the Census serve only public files: a 403 is their host refusing this network.
   installFetch(t, () => ({ status: 403, text: 'Forbidden' }));
-  await assert.rejects(source.connect('geo:GSE350831/GSE350831_Flex.h5ad'), error => {
-    assert.match(error.message, /^NCBI GEO \(ftp\.ncbi\.nlm\.nih\.gov\) is refusing requests from this network for now \(HTTP 403, forbidden\) for GSE350831_Flex\.h5ad, which it gives everyone: a problem on NCBI GEO's side/);
-    assert.equal(describeOpeningFailure('x.', error, { withoutLink: true }).settled, false);
-    return true;
-  });
+  await assert.rejects(source.connect('geo:GSE350831/GSE350831_Flex.h5ad'),
+    error => error.code === 'host-refusing' && describeOpeningFailure('x.', error, { withoutLink: true }).settled === false);
   // A web address that refuses: the link's permissions, settled.
-  await assert.rejects(source.connect('https://private.example.net/lab/atlas.h5ad'), error => {
-    assert.match(error.message, /^private\.example\.net refused atlas\.h5ad \(HTTP 403, forbidden\): it is private or deleted, or the link has expired\. This is the link's permissions/);
-    assert.equal(error.code, 'PERMISSION_DENIED');
-    assert.equal(describeOpeningFailure('x.', error, { withoutLink: true }).settled, true);
-    return true;
-  });
+  await assert.rejects(source.connect('https://private.example.net/lab/atlas.h5ad'),
+    error => error.code === 'host-refused' && describeOpeningFailure('x.', error, { withoutLink: true }).settled === true);
   installFetch(t, () => ({ status: 404, text: 'Not Found' }));
-  await assert.rejects(source.connect('https://www.dropbox.com/s/abc/atlas.h5ad?dl=1'), error => {
-    assert.match(error.message, /^atlas\.h5ad was not found at Dropbox \(dl\.dropboxusercontent\.com\) \(HTTP 404, not found\): the link or record does not exist/);
-    assert.equal(error.code, 'NOT_FOUND');
-    return true;
-  });
+  await assert.rejects(source.connect('https://www.dropbox.com/s/abc/atlas.h5ad?dl=1'), { code: 'host-no-such-file' });
+});
+
+test('a Cellucid server that refuses is said in its own words, whatever was read; any other host\'s error is not', async t => {
+  silenceNotifications(t);
+  const WORDS = 'X could not be laid out for the viewer: 25.1 MB are needed in the temporary folder /tmp, which has no room ' +
+    'for them. Free some space there, or set TMPDIR to a folder with more and start Python again.';
+  const SERVED = 'http://127.0.0.1:8765';
+  const fetch = (...asked) => globalThis.fetch(...asked);
+  const reads = {
+    'a chunk of a served store': () => httpStore(`${SERVED}/_cellucid/anndata/pbmc.zarr/`, { fetch }).get('X/indptr/0'),
+    'a range of a served file': () => httpByteSource({ url: `${SERVED}/_cellucid/anndata/pbmc.h5ad`, size: 5000 }, { fetch }).read(0, 100),
+    'the connection to a server': () => new RemoteDataSource().connect({ url: SERVED }),
+    'a file by its link': () => new LinkDataSource().connect('https://data.example.org/pbmc.h5ad'),
+    'a document': () => fetchJson(`${SERVED}/_cellucid/datasets`),
+  };
+  for (const [name, read] of Object.entries(reads)) {
+    for (const status of [500, 410]) {
+      installFetch(t, () => ({ status, text: WORDS, headers: { 'Content-Type': 'text/plain', 'Cellucid-Refusal': 'viewer-layout-failed' } }));
+      await assert.rejects(read(), error => {
+        assert.equal(error.message, WORDS, `${name}, ${status}`);
+        const { kind, code, status: answered } = error.details.hostFault;
+        assert.deepEqual([kind, code, answered], ['own', 'viewer-layout-failed', status], name);
+        // Try again is offered: it helps once what the server says was done.
+        assert.deepEqual(describeOpeningFailure('x.', error, { withoutLink: true }), { summary: WORDS, settled: false }, name);
+        return true;
+      });
+    }
+    // The same answer without the rule's code is a host's that is not Cellucid's.
+    installFetch(t, () => ({ status: 500, text: WORDS, headers: { 'Content-Type': 'text/plain' } }));
+    await assert.rejects(read(), error => {
+      assert.match(describeOpeningFailure('x.', error, { withoutLink: true }).summary, / is not answering \(HTTP 500, a server error\)/, name);
+      return true;
+    });
+  }
+  // An answer without a body (a `HEAD`) still says whose it is.
+  const fault = ownFaultOf(new Response(null, { status: 500, headers: { 'Cellucid-Refusal': 'viewer-fault' } }), null, `${SERVED}/_cellucid/anndata/pbmc.h5ad`);
+  assert.match(hostFaultSentence(fault), /^The Cellucid server at 127\.0\.0\.1:8765 could not give pbmc\.h5ad\. /);
 });
 
 test('a provider host that gives no answer, while this computer is offline, is said as this side\'s connection', async t => {
@@ -312,36 +347,30 @@ test('a provider host that gives no answer, while this computer is offline, is s
     globalThis.fetch = realFetch;
   });
   const source = new LinkDataSource();
-  await assert.rejects(source.connect('zenodo:7/atlas.h5ad'), error => {
-    assert.match(error.message, /^This computer is offline, so it cannot be read from Zenodo \(zenodo\.org\): the connection on this side, not Zenodo or Cellucid\./);
-    assert.equal(error.details.hostFault.kind, 'offline');
+  const offline = (service, host) => error => {
+    assert.equal(error.code, 'host-offline');
+    assert.deepEqual([error.details.hostFault.service, error.details.hostFault.host], [service, host]);
     return true;
-  });
-  await assert.rejects(source.connect('https://data.example.org/lab/atlas.h5ad'), error => {
-    assert.match(error.message, /^This computer is offline, so atlas\.h5ad cannot be read from data\.example\.org: the connection on this side/);
-    return true;
-  });
+  };
+  await assert.rejects(source.connect('zenodo:7/atlas.h5ad'), offline('Zenodo', 'zenodo.org'));
+  await assert.rejects(source.connect('https://data.example.org/lab/atlas.h5ad'), offline(null, 'data.example.org'));
 });
 
 test('a link whose host fails names the provider, and keeps the requests under Details', async t => {
   silenceNotifications(t);
   installFetch(t, ncbiOutage());
   const source = new LinkDataSource();
-  await assert.rejects(source.connect('geo:GSE350831/GSE350831_Flex_pilot_paper_annotated_bbknn.h5ad'), error => {
-    assert.equal(error.message,
-      'NCBI GEO (ftp.ncbi.nlm.nih.gov) is not answering (HTTP 500, a server error) for ' +
-      `GSE350831_Flex_pilot_paper_annotated_bbknn.h5ad: a problem on NCBI GEO's side, ${NOT_OURS}`);
+  const failing = (what, requests) => error => {
+    assert.equal(error.code, 'host-failing');
     assert.equal(error.details.hostFault.service, 'NCBI GEO');
-    assert.match(error.details.cause.message, /GSE350831_Flex_pilot_paper_annotated_bbknn\.h5ad: the host could not answer \(HTTP 500\)\. Asked 2 times\./);
+    assert.ok(error.details.hostFault.what.startsWith(what), error.details.hostFault.what);
+    assert.match(error.details.cause.message, requests);
     return true;
-  });
-  await assert.rejects(source.connect('geo:GSE328433'), error => {
-    assert.match(error.message, /^NCBI GEO \(ftp\.ncbi\.nlm\.nih\.gov\) is not answering \(HTTP 500, a server error\) for the file list of GSE328433/);
-    assert.equal(error.details.cause.message,
-      'https://ftp.ncbi.nlm.nih.gov/geo/series/GSE328nnn/GSE328433/suppl/filelist.txt: HTTP 500; ' +
-      'https://ftp.ncbi.nlm.nih.gov/geo/series/GSE328nnn/GSE328433/suppl/ listed no files.');
-    return true;
-  });
+  };
+  await assert.rejects(source.connect('geo:GSE350831/GSE350831_Flex_pilot_paper_annotated_bbknn.h5ad'),
+    failing('GSE350831_Flex_pilot_paper_annotated_bbknn.h5ad', /_bbknn\.h5ad: .*HTTP 500.* Asked 2 times\./));
+  await assert.rejects(source.connect('geo:GSE328433'),
+    failing('the file list of GSE328433', /\/GSE328433\/suppl\/filelist\.txt: HTTP 500; .*\/GSE328433\/suppl\/ /));
 });
 
 test('a Retry-After on a successful answer is a budget header, never a wait (Zenodo sends one on every 200)', async () => {

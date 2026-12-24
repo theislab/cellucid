@@ -7,10 +7,11 @@ pseudocode line), the parameter schema subset (`schema.js`), the state domain li
 registry (`domains.js`, with the domains the methods text reports), and the dispatcher
 (`dispatcher.js`: checks, orders, passes every change of an agent to the person's permissions
 (the confirmer, with the estimate its implementation provides of its work), records through the history, rolls a
-failed action back), an outcome as the JSON an agent's tool result
+failed action back), the rules an action is refused by (`refusal-codes.js`: each refusal's `code`, with the
+`kind` a reader acts on), an outcome as the JSON an agent's tool result
 and a host's answer carry (`outcome.js`), and what an action's parameters name, read from its
-schema (`param-names.js`: a field, a gene, an embedding, a category, a stored array by its
-`x-array`; `namesMapped` for a replay's names, `arraysNamed` for the stored arrays a step names,
+schema (`param-names.js`: a field, a gene, an embedding, a category beside its field or by its
+`x-category-of`, a stored array by its `x-array`; `namesMapped` for a replay's names, `arraysNamed` for the stored arrays a step names,
 with a definition's own `names(params, before)` for what it runs on beyond its parameters; an
 `x-array: 'var'` parameter names a column of the gene axis the step reads, `geneAxisSlot`:
 `raw.var` for a step on `raw.X`, in the modality `geneAxisModality` names; `mappedGeneSlot`, the
@@ -18,13 +19,15 @@ slot of the gene columns of the matrix a data mapping maps, which a step with no
 reads). `schema.js`:
 `ARRAY_SLOTS` (with `raw.var` and `raw.varm`) and `RESULT_NAME_PATTERN`, how a computed result
 is named (`slot/key`, a modality's own element with its modality first: `rna:var/highly_variable`).
+`genes-named.js` puts the genes a notebook's or an agent's action names otherwise than the data do
+(`PD-1`) as the data's own, before it is asked about, run and recorded, and says so (`setNamer`).
 
 **Entry points:** `defineAction`, `createActionCatalog`, `catalogDocument` (the language-neutral
-catalog Python, R, the agent tools and the docs are generated from), `upgradeParams` (parameters
-recorded with an earlier `version` of an action, brought to its version now by its `upgrade`
-functions, one version at a time); `createActionDispatcher`
-(`dispatch`, `provide` (`provide(type, handler, {requires, plan, prepare})`: the implementation, and the stages below), `recordObserved`, `subscribe` (every dispatch, reads included, as it starts and ends),
-`stop` (the work of one agent turn, from its dispatch on: its estimate, a question to the person, the gate, what it requires, its plan and long work, running), `preparing` and `whenPrepared` (the long work under way, and its end), `closePlanned` (the work planned and not yet landing ends: the history it was planned in was replaced), `addSettler` and `settle` (a gesture recorded once it settles, a camera
+catalog Python, R, the agent tools and the docs are generated from), `stepOfAnotherVersion` (why
+a step recorded with another `version` of its action is shown and not applied again);
+`createActionDispatcher`
+(`dispatch`, `provide` (`provide(type, handler, {requires, load, aim, plan, prepare})`: the implementation, and the stages below), `provideLater` (actions whose code comes later: one dispatched before waits for it), `recordObserved`, `subscribe` (every dispatch, reads included, as it starts and ends),
+`stop` (the work of one agent turn, from its dispatch on: its estimate, a question to the person, the gate, its turn behind another action, what it requires, its load, its plan and long work, running), `preparing` and `whenPrepared` (the long work under way, and its end), `whenLanded` (no change still to land, one loading its data included: what takes the state whole outside any dispatch waits for), `closePlanned` (the work planned and not yet landing ends: the history it was planned in was replaced), `addSettler` and `settle` (a gesture recorded once it settles, a camera
 drag, is ended at once when the history moves, so a move never starts before it is a step), `retire` (the application's
 teardown: every dispatch under way ends as a cancellation before the state's owners go, and later ones are refused), `running` (the changes a move
 waits for), `setConfirmer` (asked of every change of an agent:
@@ -40,7 +43,7 @@ one phrase an action of a type would take, from what the page measured: `analysi
 `cells.read-genes`, `cells.open`; and `requires`, the actions its run applies first, whose own
 estimates the dispatcher adds)); `createDomainRegistry` (`provide`, `owner`, `settle`);
 `dispatchFromControl`, `createLatestDispatch`, `reportActionFailure` (`control-dispatch.js`: a control's dispatch, its refusal said in a
-notification).
+notification); `installWaitCards` (`wait-cards.js`: the card of an action waiting for the changes before it, with Cancel).
 
 **Meta** of a dispatch: `origin`, `agent`, `connection`, `host`, `turn`, and for a turn the
 history's turn record keeps: `model` (an agent's), `conversation`, `message` and `turnLabel`
@@ -57,12 +60,42 @@ implementation's `plan` reads what the work needs in order with the other action
 takes a reading of its inputs then), its `prepare` works outside every order (`idle` and every
 move of the history pass it), and its handler lands the result with `ctx.planned` and
 `ctx.prepared`; the step holds the inputs as planned, so one changed meanwhile makes it stale.
-The order and its reasons: developer docs 29 ("Required actions, and results prepared by long
-work") and 33.
+An implementation whose handler works on a field's data reads it first (`load(params, ctx)`, its
+answer the handler's `ctx.loaded`): after the gate, holding no domain, so the person's other
+actions and the history's moves pass it while `idle` waits for it; a newer choice of the person or
+of the same caller ends it, and it records nothing until it lands (`color.by`, `field.duplicate`,
+the category filters and edits, through `targets/fields.js` `loadField`). The open cells do not
+change between the two, and a load during which the history took a turn runs again after it.
+What an action is asked for (`aim(params)`, answering `{id, name}`: the view of a coloring) is read
+once, before anything waits, and handed to both as `ctx.aim`: the person may select another view
+meanwhile. A choice for one view replaces none for another, and `ctx.stepWith(params)` names the
+view in the step when it is not the one in focus as the action lands.
+A notebook's or an agent's commands act as if each had ended before the next began: one waits for
+that caller's own earlier ones that touch what it touches or reads, however long their data takes.
+A definition with `awaitsLoads: true` takes the state whole (Save to a file or in this browser,
+Save AnnData, Keep view): after its go-ahead it begins once the changes asked for before it have
+landed or ended, one still loading its data included, holding nothing meanwhile (a save waits for
+every change under way, a kept view for those before it). Subscribers hear `waiting` (the labels of
+what it waits for, and `stop`) and `waited`; `wait-cards.js` shows them as a card whose Cancel ends
+the action having done nothing.
+A definition with `setsViews: true` says which view is in focus (Keep view, Split, a view removed,
+all cleared, one selected). From the press on, what the person asks of the view in focus is of the
+view they are about to see: it begins once the views are set, in the order asked, each a step, and an
+undo takes back the last of them. A control that names the view in focus gives its parameters as a
+function (`targets/views.js` `ofViewInFocus`; a row's, of its own view, `ofView`), which the dispatcher
+reads then. What names its view, or is of no view, waits for nothing. An act that is no dispatch waits
+with `whenViewsSet()`.
+A definition with `recordedAs` names what it acts on in terms only this page resolves (a box on a
+picture the page took, `highlight.box`): its handler answers the parameters of the action it is
+recorded as, read in order with the actions on what that one touches, and the dispatcher
+dispatches that action in its place, asked about, ordered and recorded as itself, so the step is
+that action's (`highlight.cells`, as a person's Box records it) and replays without the picture.
+The order and its reasons: developer docs 29 ("Required actions, data loaded first, and results
+prepared by long work") and 33.
 
 **Names → current objects** (`targets/`, every action and read resolves through these, never a copy
 of its own): `fields.js` (a field or gene by `{source, key}`, a category by its label, a deleted
-field, a new field name; the refusal of an edit to an obsm column field, `obsmColumnRefusal`), `pages.js` (a highlight page by its name, a group by its label),
+field, a new field name; the refusal of an edit to a field that is only read is `readOnlyFieldRefusal`, `definitions/fields.js`), `pages.js` (a highlight page by its name, a group by its label),
 `views.js`, the one owner of view names (a view is `"View N"` as the Compare views list numbers its
 rows, the live view View 1 while it is shown, in params, step labels, refusals, comparison lines,
 reads and the views list alike), `datasets.js` (a dataset to open: a sample by its id or name, a
@@ -73,7 +106,7 @@ one sentence that says what there is.
 
 **Definitions** (`definitions/`, one pure module per area, listed in `definitions/index.js`):
 `params.js` (the parameter schemas several areas name things with: a field, a category, a color,
-cells, a view, an embedding, a highlight page, the cells an opening reads); `history.js` (every operation on the history: its reads, moves (the recording switch among them), edits kept in its journal (groups, squash, clear), deletes asked about with `deletes-saved`, replay and verify, a session file to share (`writes-file`) and a saved state, each as the history, the state only or the steps only, a new AnnData file of the dataset with the state shown applied (`history.anndata.save`, `writes-file`), the printable report and the guided tour, provided by the history (`app/history/history.js`), for what writes it down or reads it out by its persistence (`app/history/persistence-actions.js`, `app/history/anndata-copy-save.js`), and for the tour and the report by the State panel); `fields.js`, `coloring.js`,
+cells, a view, an embedding, a highlight page, the cells an opening reads); `option-words.js` (a method's or an analysis's options in the words of a step: every one named, none counted); `history.js` (every operation on the history: its reads, moves (the recording switch among them), edits kept in its journal (groups, squash, clear), deletes asked about with `deletes-saved`, replay and verify, a session file to share (`writes-file`) and a saved state, each as the history, the state only or the steps only, a new AnnData file of the dataset with the state shown applied (`history.anndata.save`, `writes-file`), the printable report and the guided tour, provided by the history (`app/history/history.js`), for what writes it down or reads it out by its persistence (`app/history/persistence-actions.js`, `app/history/anndata-copy-save.js`), and for the tour and the report by the State panel); `fields.js`, `coloring.js`,
 `filters.js`, `mapping.js` (fields, labels, colors, filters, the data mapping, the open cells);
 `highlights.js`; `views.js` (kept views, layout, selected view, linked cameras, embeddings, cell
 visibility); `camera.js` (cameras, navigation mode, resets, camera path); `settings.js`; `layout.js`;
@@ -82,7 +115,8 @@ visibility); `camera.js` (cameras, navigation mode, resets, camera path); `setti
 computation would cost, and the stop of one under way); `reads.js` (what an agent reads); `datasets.js` (`datasets.list`, and `dataset.open`:
 effect `dataset`, it replaces the open dataset and records no step, with the cells to open `cells.open` takes; a whole-file download is
 asked about by its implementation, `confirmAt: 'handler'`, once the link says how big it is;
-`my-datasets.forget` and `dataset.share-link`); `stored.js` (what this browser keeps, listed and
+`my-datasets.forget` and `dataset.share-link`); `library.js` (the reference data a method can read,
+listed); `stored.js` (what this browser keeps, listed and
 removed as the Stored dialog does); `exports.js` (the figure, the highlighted cells and a field as
 files); `annotation.js` (community annotation: the suggestions, a vote published).
 
@@ -93,9 +127,13 @@ what it changed.
 
 **Acts outside the state** (effect `outside`: a file the person receives, a publication, what this
 browser keeps for later visits, removed or saved) record no step and touch no domain, and the
-history cannot take them back, so each but `history.save` names its `confirm`. Every one is
+history cannot take them back, so each names its `confirm` unless nothing leaves this browser and
+nothing is lost (`history.save`; `dataset.share-link`, which only answers the link;
+`analysis.redraw`, which draws Quick or Detailed again of the cells shown and changes no setting). Every one is
 classified by name in `app/agent/bridge/data-guard.js` (`OUTSIDE_RESULTS`): its result is names,
-sizes, counts and links, never a value of a cell. A feature that needs a gesture of the person the
+sizes, counts and links, never a value of a cell. A change is not: it says itself what each member
+of its answer holds (its definition's `outcome`, `catalog.js` `OUTCOME_KINDS`), and one that says
+nothing is refused to an agent under names and summaries only. A feature that needs a gesture of the person the
 browser requires (a window opened, a sign-in) takes the path an agent can take instead (Print
 report: an `.html` file downloaded, or its text) or is refused with one sentence saying what the
 person does first (community annotation before its repository is connected and the person signed
@@ -120,13 +158,9 @@ data controls (`ui/modules/dataset-open-action.js`: `datasets.list`, `dataset.op
 calls the same function its controls call.
 
 **Versions of parameters**: an action whose steps are recorded (effect `state`,
-`view`, `layout`) has a `version` (1 when left out) and `upgrade: {<from>: params => params}` for each
-earlier version; a read or a move of the history has none (`version: null`). A step records the
-version (`Step.v`); a replay upgrades a copy of its params before it dispatches (`upgradeParams`).
-An earlier version whose params hold nothing the next can be made from has the upgrader
-`valuesOnlyUpgrade(reason)` (`field.consensus` version 1: one code per cell, where version 2 names
-each category's outcome): its steps are put back by their values on the dataset they were recorded
-on and flagged with `reason` on another. A step whose params name cells by original position
+`view`, `layout`) has a `version` (1 when left out); a read or a move of the history has none
+(`version: null`). A step records the version (`Step.v`); a step of another version is shown,
+flagged and never dispatched again (`stepOfAnotherVersion`). A step whose params name cells by original position
 (`x-cells`, `x-values`: `field.push`, a selection) is applied again only on the dataset it was
 recorded on (`history/replay.js` `namesCells`): a cell count equal elsewhere says nothing of the order.
 One cell named beside its category (`x-cell`: a root's `cell`) does not keep its step to its
@@ -136,12 +170,17 @@ category, which it maps as any category (`withoutCellsElsewhere`), and the repor
 A parameter with a default may say `x-tool: false` (a computation's tuning): the agents' tool
 leaves it out (`agent/bridge/mcp-tools.js`), a call that names it still runs, and like `x-doc` it
 is a word of the schema, not of its shape (`catalog.js` `SCHEMA_WORDS`), so no version moves.
-Every version keeps its shape and examples (`tests/fixtures/action-versions/<type>@<version>.json`:
-`actionParamsShape` of its params schema, and `examplesOf` it: every property, every `oneOf`
-branch), written once by `scripts/generate-action-versions.mjs`;
-`tests/action-versions-contract.test.mjs` fails on a shape that changed without a version bump and
-an upgrader (rewording does not count), on an older example that no longer upgrades to valid
-parameters, and on a file whose bytes are not the pinned ones.
+A parameter that says `x-step: true` is one a recorded step alone holds: no caller is offered it or
+may give it (`schema.js` `forCallers`), the definition's `completes(params, found, left)` works it
+out as the step is written down, and a step applied again gives it back to the handler (`opened`:
+what an analysis had opened with, `definitions/analysis.js` `openedWith`). One the handler has no
+use for is for a replay alone: `of` says the field of the categories a step names, where an earlier
+step chose it (`fieldsOf`), and the replay sets that field with them (`history/replay.js`).
+Each recorded action keeps the shape of its version (`tests/fixtures/action-versions/<type>@<version>.json`:
+`actionParamsShape` of its params schema), written once by `scripts/generate-action-versions.mjs`,
+which replaces the file when the version moves; `tests/action-versions-contract.test.mjs` fails on
+a shape that changed without a version bump (rewording does not count) and on a file of another
+version or of no recorded action.
 
 **Confirm kinds** (`ACTION_CONFIRMS`, each a permission kind of `app/agent/presence/permissions.js`):
 `writes-file`, `deletes-saved`, `large-download`, `publishes`, and `pauses-recording`
@@ -166,7 +205,7 @@ and finds it writes into the dataset's own folder (`history.anndata.save` with `
   known only once its work ends (a scrub let go, recorded once the view shows the rung) is
   observed at its event with that work as `after`, never recorded after awaiting it, so
   `history.idle` covers it from the event on. An action on its domains, or one that reads them, waits for it before it changes
-  anything, and a move waits for it (`history.js` `observedRecorded`); the recorder is given the
+  anything, and a move waits for it (`app/history/history.js` `observedRecorded`); the recorder is given the
   dispatch's signal, so a Stop ends that wait.
 - Actions name their targets (fields, categories, genes, views) by name, never by position, so a
   step replays on another dataset.
@@ -216,8 +255,9 @@ each result input (`app/history/model.js` `Step.reads`): a step whose result inp
 stale (`app/history/provenance.js`), and a rename or a focus change stales nothing. Shared sets are
 named once in `definitions/params.js` (`VISIBLE_CELLS_READS`, `SHOWN_FIELD_READS`, and what the visible
 cells are read through, `visibleCellsFollow`: the fields and genes a filter hides cells by, the roles of the
-data mapping, its arrays named by `arraysOfVisibleCells`, and the domains those are in; whether a step took
-them, `tookVisibleCells`) and an analysis's in `definitions/analysis.js`. An action whose steps take only some
+data mapping, its arrays named by `arraysOfVisibleCells`, and the domains those are in; whether a step's
+result follows them, `followsVisibleCells`; and what alone says which they are, `VIEW_SHOWN`, which a
+computation and an analysis **capture** (`captures`: their results hold the cells they ran on)) and an analysis's in `definitions/analysis.js`. An action whose steps take only some
 of what it declares says which (`reading(params, before)`, as a prepared action's plan narrows them): a step
 records those alone, so an analysis on every cell reads nothing of what the view in focus shows. A step is
 compared by what of each input decides what it took (the owners' parts, `app/state/domains/README.md`). `rerun: true` marks the actions whose same params dispatched again

@@ -92,6 +92,13 @@ const PLAYBACK_NAMES = Object.freeze({
   speed: 'Path speed',
 });
 
+/** A choice of the Camera path menus as the panel names it (`index.html`), so its step reads as the panel does. */
+const PLAYBACK_CHOICES = Object.freeze({
+  position_interpolation: Object.freeze({ 'catmull-rom': 'smooth curve', linear: 'straight', bezier: 'Bezier' }),
+  rotation_interpolation: Object.freeze({ slerp: 'smooth', linear: 'direct' }),
+  easing: Object.freeze({ linear: 'linear', 'ease-in-out': 'ease in-out', 'ease-in': 'ease in', 'ease-out': 'ease out' }),
+});
+
 /** A keyframe's hold: the seconds the camera rests there before moving on. */
 const HOLD = Object.freeze({
   type: 'number', minimum: 0,
@@ -113,6 +120,7 @@ export const cameraActions = Object.freeze([
     reads: [],
     context: ['views'],
     effect: 'view',
+    outcome: { view: 'name', label: 'name' },
     // One gesture, and the gestures that follow on the same view, are one step.
     coalesce: params => params.view,
     describe: () => 'Moved the camera',
@@ -121,7 +129,7 @@ export const cameraActions = Object.freeze([
   defineAction({
     type: 'camera.reset',
     title: 'Reset the camera',
-    summary: 'Put a view\'s camera back to its starting place, keeping its navigation mode (the R key).',
+    summary: 'Put a view\'s camera back to the camera the dataset opened with (its session\'s or preset\'s), or to the default framing where it had none or in a dimension it did not open in (in 3D every open cell is in the picture, from any side), keeping its navigation mode (the Reset camera button and the R key). The display stays as it is.',
     group: CAMERA,
     params: {
       type: 'object', additionalProperties: false, required: ['view'],
@@ -131,6 +139,7 @@ export const cameraActions = Object.freeze([
     reads: [],
     context: ['views'],
     effect: 'view',
+    outcome: { view: 'name', label: 'name' },
     describe: () => 'Reset the camera',
     code: params => `reset_camera(${JSON.stringify(params.view)})`,
   }),
@@ -147,19 +156,21 @@ export const cameraActions = Object.freeze([
     reads: [],
     context: ['views'],
     effect: 'view',
+    outcome: { view: 'name', label: 'name', mode: 'setting' },
     describe: params => `Navigation: ${{ orbit: 'orbit', planar: 'planar', free: 'free-fly' }[params.mode]}`,
     code: params => `set_navigation_mode(${JSON.stringify(params.view)}, ${JSON.stringify(params.mode)})`,
   }),
   defineAction({
     type: 'display.reset',
     title: 'Reset the camera and display',
-    summary: 'The Reset camera button: the selected view\'s camera, its dimension\'s navigation mode, the background, the render mode and the smoke resolutions back to their defaults.',
+    summary: 'The selected view\'s camera back as `camera.reset` puts it, its dimension\'s navigation mode, and the point size, background, lighting, render mode and smoke back to what the dataset opened with.',
     group: CAMERA,
     params: { type: 'object', additionalProperties: false, properties: {} },
     touches: ['camera', 'settings'],
     reads: [],
     context: ['views'],
     effect: 'view',
+    outcome: {},
     describe: () => 'Reset the display',
     code: () => 'reset_display()',
   }),
@@ -168,9 +179,7 @@ export const cameraActions = Object.freeze([
     title: 'Add a camera path keyframe',
     summary: 'Save a camera as the next keyframe of the camera path (before the return to start, when there is one), optionally with a hold: seconds the camera rests there.',
     group: PATH,
-    // Version 2 adds the hold; a version 1 keyframe held none, which is a hold of 0.
     version: 2,
-    upgrade: { 1: params => params },
     params: {
       type: 'object', additionalProperties: false,
       properties: {
@@ -190,6 +199,7 @@ export const cameraActions = Object.freeze([
     captures: ['camera'],
     context: ['views'],
     effect: 'view',
+    outcome: { keyframe: 'name' },
     describe: (params, outcome, quote = PLAIN_QUOTE) => ((outcome?.keyframe ?? params.label) === undefined ? 'Saved a keyframe' : `Saved keyframe ${quote.bare(outcome?.keyframe ?? params.label)}`),
     code: params => `add_keyframe(${[
       ...(params.label === undefined ? [] : [JSON.stringify(params.label)]),
@@ -208,6 +218,7 @@ export const cameraActions = Object.freeze([
     touches: ['camera-path'],
     reads: [],
     effect: 'view',
+    outcome: { keyframe: 'name' },
     describe: (params, outcome, quote = PLAIN_QUOTE) => `Deleted ${quote.bare(params.keyframe)}`,
     code: params => `remove_keyframe(${JSON.stringify(params.keyframe)})`,
   }),
@@ -226,6 +237,7 @@ export const cameraActions = Object.freeze([
     touches: ['camera-path'],
     reads: [],
     effect: 'view',
+    outcome: { keyframe: 'name' },
     describe: (params, outcome, quote = PLAIN_QUOTE) => `Moved ${quote.bare(params.keyframe)} ${params.direction === 'up' ? 'earlier' : 'later'}`,
     code: params => `move_keyframe(${JSON.stringify(params.keyframe)}, ${JSON.stringify(params.direction)})`,
   }),
@@ -241,6 +253,7 @@ export const cameraActions = Object.freeze([
     touches: ['camera-path'],
     reads: [],
     effect: 'view',
+    outcome: { keyframe: 'name' },
     describe: (params, outcome, quote = PLAIN_QUOTE) => `Renamed: ${quote.bare(params.label)}`,
     code: params => `rename_keyframe(${JSON.stringify(params.keyframe)}, ${JSON.stringify(params.label)})`,
   }),
@@ -259,6 +272,7 @@ export const cameraActions = Object.freeze([
     touches: ['camera-path'],
     reads: [],
     effect: 'view',
+    outcome: { keyframe: 'name', keyframes: 'count' },
     describe: params => `Transition: ${secondsText(params.seconds)}`,
     code: params => `set_keyframe_duration(${params.keyframe === undefined ? 'None' : JSON.stringify(params.keyframe)}, ${params.seconds === null ? 'None' : params.seconds})`,
   }),
@@ -277,6 +291,7 @@ export const cameraActions = Object.freeze([
     touches: ['camera-path'],
     reads: [],
     effect: 'view',
+    outcome: { keyframe: 'name', keyframes: 'count' },
     describe: params => (params.seconds === 0 ? 'Hold: none' : `Hold: ${secondsText(params.seconds)}`),
     code: params => `set_keyframe_hold(${params.keyframe === undefined ? 'None' : JSON.stringify(params.keyframe)}, ${params.seconds})`,
   }),
@@ -292,6 +307,7 @@ export const cameraActions = Object.freeze([
     touches: ['camera-path'],
     reads: [],
     effect: 'view',
+    outcome: {},
     describe: params => `Return to start: ${params.enabled ? 'on' : 'off'}`,
     code: params => `set_keyframe_loop_back(${params.enabled ? 'True' : 'False'})`,
   }),
@@ -304,6 +320,7 @@ export const cameraActions = Object.freeze([
     touches: ['camera-path'],
     reads: [],
     effect: 'view',
+    outcome: { keyframes: 'count' },
     describe: () => 'Cleared keyframes',
     code: () => 'clear_camera_path()',
   }),
@@ -312,14 +329,12 @@ export const cameraActions = Object.freeze([
     title: 'Set camera path playback',
     summary: 'Set how the camera path plays: interpolation, easing, speed of automatic transitions, loop, autoplay and captions.',
     group: PATH,
-    // Version 2 adds `captions`; a version 1 step names none.
     version: 2,
-    upgrade: { 1: params => params },
     params: {
       type: 'object', additionalProperties: false,
       properties: {
-        position_interpolation: { enum: ['catmull-rom', 'linear', 'bezier'], description: 'How positions between keyframes are drawn: catmull-rom is the smooth one (no jolt or overshoot at a keyframe; a keyframe repeated is a hold).' },
-        rotation_interpolation: { enum: ['slerp', 'linear'], description: 'How the view direction turns between keyframes.' },
+        position_interpolation: { enum: ['catmull-rom', 'linear', 'bezier'], description: 'Path shape, how positions between keyframes are drawn: catmull-rom (Smooth curve) is the smooth one (no jolt or overshoot at a keyframe; a keyframe repeated is a hold), linear (Straight) straight segments, bezier a cubic Bézier.' },
+        rotation_interpolation: { enum: ['slerp', 'linear'], description: 'Turning, how the view direction turns between keyframes: slerp (Smooth) at an even rate along the shortest arc, linear (Direct) each angle on its own.' },
         easing: { enum: ['linear', 'ease-in-out', 'ease-in', 'ease-out'], description: 'How the path starts and ends: from rest and to rest (ease-in-out), from rest (ease-in), to rest (ease-out), or moving (linear); every transition keeps its own time.' },
         speed: { type: 'integer', minimum: 1, maximum: 100, description: 'Speed of automatic transitions, 1 (very slow) to 100 (very fast).' },
         loop: { type: 'boolean', description: 'Play the path again from its start when it ends.' },
@@ -330,15 +345,17 @@ export const cameraActions = Object.freeze([
     touches: ['camera-path'],
     reads: [],
     effect: 'view',
+    outcome: {},
     // A speed slider drag is one step; each setting coalesces with itself.
     coalesce: params => Object.keys(params).sort().join(','),
-    // One setting by its short name and value ("Loop: on", "Path: catmull-rom"; a switch reads on or off, as the
-    // panel says it); several counted.
+    // One setting by its short name and value ("Loop: on", "Path: smooth curve"; a switch reads on or off and
+    // a menu's choice as the panel says it); several counted.
     describe: (params, outcome, quote = PLAIN_QUOTE) => {
       const entries = Object.entries(params);
       if (entries.length !== 1) return `Playback: ${entries.length === 0 ? 'unchanged' : formatCountOf(entries.length, 'setting')}`;
       const [[key, value]] = entries;
-      return `${PLAYBACK_NAMES[key] ?? key}: ${value === true ? 'on' : value === false ? 'off' : typeof value === 'string' ? quote.bare(value) : value}`;
+      const choice = PLAYBACK_CHOICES[key]?.[value];
+      return `${PLAYBACK_NAMES[key] ?? key}: ${value === true ? 'on' : value === false ? 'off' : choice ?? (typeof value === 'string' ? quote.bare(value) : value)}`;
     },
     code: params => `set_camera_path_playback(${Object.entries(params).map(([key, value]) => `${key}=${typeof value === 'string' ? JSON.stringify(value) : value === true ? 'True' : value === false ? 'False' : value}`).join(', ')})`,
   }),
@@ -354,6 +371,7 @@ export const cameraActions = Object.freeze([
     captures: ['camera-path'],
     context: ['views'],
     effect: 'view',
+    outcome: { seconds: 'setting', keyframes: 'count', ended: 'setting' },
     // The person's Stop of the turn stops the film where it is, as a pause
     // does, and the step keeps that camera.
     keepsWhenStopped: true,

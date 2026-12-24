@@ -53,10 +53,11 @@
  */
 
 import { formatCountOf } from '../utils/format-units.js';
-import { fmix32, unfmix32 } from './cell-identity.js';
+import { fmix32, unfmix32 } from '../numerics/rng.js';
 import { pow } from '../numerics/det-math.js';
 import { allocateLargeArray, allocateTypedArray } from '../utils/large-arrays.js';
 import { sortUint32 } from '../utils/radix-order.js';
+import { ContractError } from '../utils/errors.js';
 
 /** The subsampling methods, in the order the interface offers them. */
 export const SUBSAMPLE_METHODS = Object.freeze(['uniform', 'blocks', 'stratified', 'spatial']);
@@ -93,14 +94,14 @@ const MAX_CELLS = 0xffffffff;
 
 function requireUint32(value, label) {
   if (!Number.isSafeInteger(value) || value < 0 || value > MAX_CELLS) {
-    throw new RangeError(`${label} must be an integer in [0, 2^32 - 1]; got ${String(value)}.`);
+    throw Object.assign(new RangeError(`${label} must be an integer in [0, 2^32 - 1]; got ${String(value)}.`), { code: 'subsample-uint32' });
   }
   return value;
 }
 
 function requirePositiveInteger(value, label) {
   if (!Number.isSafeInteger(value) || value < 1 || value > MAX_CELLS) {
-    throw new RangeError(`${label} must be an integer in [1, 2^32 - 1]; got ${String(value)}.`);
+    throw Object.assign(new RangeError(`${label} must be an integer in [1, 2^32 - 1]; got ${String(value)}.`), { code: 'subsample-positive-integer' });
   }
   return value;
 }
@@ -157,7 +158,7 @@ export function countFromShare(share, nObs, { percent = false } = {}) {
   const [P, Q] = rational ?? [0n, 1n];
   const scale = percent ? 100n : 1n;
   if (rational === null || P === 0n || P > Q * scale || (typeof share === 'number' && !Number.isFinite(share))) {
-    throw new RangeError(`A subsample ${percent ? 'percentage must be in (0, 100]' : 'fraction must be in (0, 1]'}; got ${String(share)}.`);
+    throw Object.assign(new RangeError(`A subsample ${percent ? 'percentage must be in (0, 100]' : 'fraction must be in (0, 1]'}; got ${String(share)}.`), { code: 'subsample-share' });
   }
   const k = Number((2n * BigInt(nObs) * P + Q * scale) / (2n * Q * scale));
   return Math.min(nObs, Math.max(1, k));
@@ -296,7 +297,7 @@ class RankedItems {
   ensure(q) {
     const want = Math.min(q, this.count);
     while (this.order.length < want) {
-      if (!this.scannable) throw new Error('A stratum let go of its cells holds too few of them in rank order.');
+      if (!this.scannable) throw Object.assign(new Error('A stratum let go of its cells holds too few of them in rank order.'), { code: 'subsample-stratum-order' });
       this._collect(want);
     }
     return this.order;
@@ -304,7 +305,7 @@ class RankedItems {
 
   /** Every item, in rank order, held from now on (`priorityPositions`' computed order of a priority-ordered file). */
   adopt(order) {
-    if (order.length !== this.count) throw new RangeError(`A rank order of ${formatCountOf(order.length, 'item')} is not one of ${formatCountOf(this.count, 'item')}.`);
+    if (order.length !== this.count) throw Object.assign(new RangeError(`A rank order of ${formatCountOf(order.length, 'item')} is not one of ${formatCountOf(this.count, 'item')}.`), { code: 'subsample-rank-order-length' });
     this.order = order;
     this.limit = RANK_SPACE;
   }
@@ -409,7 +410,7 @@ export function allocate(capacity, total, allocation) {
   if (total === 0 || strata === 0) return out;
   let sum = 0;
   for (let s = 0; s < strata; s++) sum += capacity[s];
-  if (total > sum) throw new RangeError(`Cannot allocate ${formatCountOf(total, 'cell')} over ${sum}.`);
+  if (total > sum) throw Object.assign(new RangeError(`Cannot allocate ${formatCountOf(total, 'cell')} over ${sum}.`), { code: 'subsample-allocation-total' });
   if (allocation === 'proportional') {
     const remainder = allocateTypedArray(Float64Array, strata, 'Subsample quota remainders');
     let given = 0;
@@ -424,7 +425,7 @@ export function allocate(capacity, total, allocation) {
     for (let i = 0; i < total - given; i++) out[order[i]]++;
     return out;
   }
-  if (allocation !== 'balanced') throw new RangeError(`Unknown allocation '${String(allocation)}'.`);
+  if (allocation !== 'balanced') throw Object.assign(new RangeError(`Unknown allocation '${String(allocation)}'.`), { code: 'subsample-allocation-unknown' });
   // Water-filling: raise the level through the sorted capacities.
   const sorted = Float64Array.from(capacity).sort();
   let level = 0;
@@ -506,7 +507,7 @@ function categoryStrata(codes, nCategories) {
     const code = codes[cell];
     const stratum = code >= 0 && code < nCategories ? code : nCategories;
     if (!(Number.isInteger(code) || Number.isNaN(code)) || code >= nCategories) {
-      throw new RangeError(`Category code ${String(code)} of cell ${cell} is outside the ${formatCountOf(nCategories, 'category', 'categories')}.`);
+      throw Object.assign(new RangeError(`Category code ${String(code)} of cell ${cell} is outside the ${formatCountOf(nCategories, 'category', 'categories')}.`), { code: 'subsample-category-code' });
     }
     strata[cell] = stratum;
     sizes[stratum]++;
@@ -528,9 +529,9 @@ function stratumQuotas(sizes, k, allocation, minimum) {
     floor += base[i];
   });
   if (floor > k) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `A subsample of ${formatCountOf(k, 'cell')} cannot hold ${formatCountOf(minimum, 'cell')} of each of ${formatCountOf(occupied.length, 'category', 'categories')} (${formatCountOf(floor, 'cell')}).`
-    );
+    ), { code: 'subsample-minimum-per-category' });
   }
   const extra = allocate(capacity.filter(c => c > 0), k - floor, allocation);
   const quota = allocateTypedArray(Float64Array, sizes.length, 'Subsample quotas');
@@ -554,10 +555,10 @@ function stratumQuotas(sizes, k, allocation, minimum) {
  * @returns {{boxes: Float64Array, nBoxes: number}}
  */
 function gridBoxes(coordinates, dimensions, gridSize) {
-  if (![1, 2, 3].includes(dimensions)) throw new RangeError('A spatial subsample needs a 1-, 2- or 3-dimensional embedding.');
+  if (![1, 2, 3].includes(dimensions)) throw Object.assign(new RangeError('A spatial subsample needs a 1-, 2- or 3-dimensional embedding.'), { code: 'subsample-spatial-dimension' });
   requirePositiveInteger(gridSize, 'A grid size');
-  if (pow(gridSize, dimensions) >= 2 ** 53) throw new RangeError(`A grid of ${gridSize} boxes per axis has more boxes than are numbered exactly.`);
-  if (coordinates.length % dimensions !== 0) throw new RangeError('Embedding coordinates must be whole rows.');
+  if (pow(gridSize, dimensions) >= 2 ** 53) throw Object.assign(new RangeError(`A grid of ${gridSize} boxes per axis has more boxes than are numbered exactly.`), { code: 'subsample-grid-size' });
+  if (coordinates.length % dimensions !== 0) throw Object.assign(new RangeError('Embedding coordinates must be whole rows.'), { code: 'subsample-embedding-rows' });
   const n = coordinates.length / dimensions;
   const values = coordinates instanceof Float32Array ? coordinates : allocateLargeArray(Float32Array, coordinates.length);
   if (values !== coordinates) values.set(coordinates);
@@ -949,7 +950,7 @@ class SubsampleCache {
     requirePositiveInteger(k, 'A subsample size');
     requireUint32(nCategories, 'A category count');
     requireUint32(minPerCategory, 'A minimum per category');
-    if (!STRATIFIED_ALLOCATIONS.includes(allocation)) throw new RangeError(`Unknown allocation '${String(allocation)}'.`);
+    if (!STRATIFIED_ALLOCATIONS.includes(allocation)) throw Object.assign(new RangeError(`Unknown allocation '${String(allocation)}'.`), { code: 'subsample-allocation-unknown' });
     if (k >= nObs) return null;
     const { strata, sizes } = categoryStrata(codes, nCategories);
     return this._strataSelection(name, strata, sizes, k, seed, allocation, minPerCategory);
@@ -1036,31 +1037,31 @@ const SPEC_KEYS = {
  * @returns {Readonly<SubsampleSpec>}
  */
 export function requireSubsampleSpec(spec) {
-  if (spec === null || typeof spec !== 'object' || Array.isArray(spec)) throw new TypeError('A subsample specification must be an object.');
+  if (spec === null || typeof spec !== 'object' || Array.isArray(spec)) throw new ContractError('subsample-spec-object', 'A subsample specification must be an object.');
   const method = spec.method;
-  if (!SUBSAMPLE_METHODS.includes(method)) throw new RangeError(`Unknown subsample method '${String(method)}'.`);
+  if (!SUBSAMPLE_METHODS.includes(method)) throw Object.assign(new RangeError(`Unknown subsample method '${String(method)}'.`), { code: 'subsample-method-unknown' });
   const allowed = ['method', 'nObs', 'k', 'seed', ...SPEC_KEYS[method]];
   for (const key of Object.keys(spec)) {
-    if (!allowed.includes(key)) throw new TypeError(`A '${method}' subsample has no '${key}'.`);
+    if (!allowed.includes(key)) throw new ContractError('subsample-spec-key-extra', `A '${method}' subsample has no '${key}'.`);
   }
   for (const key of allowed) {
-    if (!Object.hasOwn(spec, key)) throw new TypeError(`A '${method}' subsample needs '${key}'.`);
+    if (!Object.hasOwn(spec, key)) throw new ContractError('subsample-spec-key-missing', `A '${method}' subsample needs '${key}'.`);
   }
   const out = { method, nObs: requireUint32(spec.nObs, 'A subsample cell count'), k: requirePositiveInteger(spec.k, 'A subsample size'), seed: requireUint32(spec.seed, 'A subsample seed') };
-  if (out.k >= out.nObs) throw new RangeError(`A subsample of ${out.k} of ${formatCountOf(out.nObs, 'cell')} keeps every cell; it is no subsample.`);
+  if (out.k >= out.nObs) throw Object.assign(new RangeError(`A subsample of ${out.k} of ${formatCountOf(out.nObs, 'cell')} keeps every cell; it is no subsample.`), { code: 'subsample-keeps-every-cell' });
   if (method === 'blocks') out.blockSize = requirePositiveInteger(spec.blockSize, 'A block size');
   if (method === 'stratified') {
-    if (typeof spec.field !== 'string' || spec.field === '') throw new TypeError('A stratified subsample names its obs field.');
-    if (!STRATIFIED_ALLOCATIONS.includes(spec.allocation)) throw new RangeError(`Unknown allocation '${String(spec.allocation)}'.`);
+    if (typeof spec.field !== 'string' || spec.field === '') throw new ContractError('subsample-stratified-field', 'A stratified subsample names its obs field.');
+    if (!STRATIFIED_ALLOCATIONS.includes(spec.allocation)) throw Object.assign(new RangeError(`Unknown allocation '${String(spec.allocation)}'.`), { code: 'subsample-allocation-unknown' });
     out.field = spec.field;
     out.allocation = spec.allocation;
     out.minPerCategory = requireUint32(spec.minPerCategory, 'A minimum per category');
   }
   if (method === 'spatial') {
-    if (typeof spec.embedding !== 'string' || spec.embedding === '') throw new TypeError('A spatial subsample names its embedding.');
+    if (typeof spec.embedding !== 'string' || spec.embedding === '') throw new ContractError('subsample-spatial-embedding', 'A spatial subsample names its embedding.');
     if (!Array.isArray(spec.columns) || spec.columns.length < 1 || spec.columns.length > 3 ||
         !spec.columns.every(c => Number.isSafeInteger(c) && c >= 0)) {
-      throw new TypeError('A spatial subsample names one to three embedding columns.');
+      throw new ContractError('subsample-spatial-columns', 'A spatial subsample names one to three embedding columns.');
     }
     out.embedding = spec.embedding;
     out.columns = Object.freeze([...spec.columns]);

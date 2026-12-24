@@ -7,31 +7,39 @@ import { openCollapsedPanels } from './helpers/panels.mjs';
 import { setSimulatedGpu } from './helpers/device.mjs';
 import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { expectPerformance, performanceState, recordFrameCost } from './helpers/frame-cost-log.mjs';
+import { pageRenderer } from './helpers/settled-frame.mjs';
+import { classifyRasterizer } from '../../assets/js/rendering/renderer-identity.js';
 
 /**
- * Level of detail and frustum culling turn on when the GPU's share of a
- * frame of every cell is measured too slow for interaction, and stay on
- * only if the frames drawn with them are measured faster
+ * Level of detail and frustum culling turn on when a frame of every cell is
+ * measured too slow for interaction, and stay on only if the frames drawn
+ * with them are measured faster
  * (`rendering/full-detail-frame-cost.js`, `render-controls.js`), end to end:
  * the viewer arms the measurement when it publishes cells, samples frames
  * drawn with both off, the render controls turn on what can draw fewer
  * cells, and the frames drawn with them decide.
  *
  * The GPU is the fixture's (`helpers/device.mjs`): its timer reports each
- * frame's GPU time exactly, whatever the runner's own GPU takes. A flat
- * time (every frame `GPU_MS`) gains nothing from drawing fewer cells; a
+ * frame's GPU time exactly, whatever the runner's own GPU takes, and the
+ * page's share is held at 0, so a frame lasts exactly that. A flat time
+ * (every frame `GPU_MS`) gains nothing from drawing fewer cells; a
  * time that follows the cells the live view drew (`perThousandCellsMs`)
  * does. Every verdict is therefore exact, the same on every runner: with
  * fences that signal at a simulated time, the runner's software GL and late
  * polls would decide (a frame measured 150 ms faster called no faster; a flat
  * 60 ms measured faster on Linux and not on a Mac;
- * measured: 38_decisions_testing_and_hosted_runners.md).
+ * measured: 38_decisions_testing_and_hosted_runners/02_waiting_and_fixed_device.md).
+ *
+ * The last test is of the runner's own renderer, a software one: a million
+ * cells are far too slow for it, wherever it draws them. Chromium's
+ * SwiftShader holds the page's thread while it draws, so every fence is found
+ * passed late (`full-detail-frame-cost.js`, "A wait"); WebKit on Linux draws
+ * within the page's own calls, so the drawing is the page's share of the
+ * frame.
  */
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=full-detail-frame-cost-ci`;
-// Far above any frame's own script on any runner, so a frame lasts its GPU
-// time exactly (a frame lasts the longer of the two, `full-detail-frame-cost.js`).
 const GPU_MS = 500;
 
 test.describe(`on a GPU that takes ${GPU_MS} ms a frame`, () => {
@@ -110,7 +118,7 @@ test('level of detail turned on by a caller ends the opening\'s measurement; the
   await expectPerformance(page, {
     lod: false,
     culling: false,
-    tip: `Every cell drawn: level of detail and frustum culling measured ${GPU_MS} ms a frame against ${GPU_MS} ms without, no faster here. Measured again when the view moves.`,
+    tip: `Every cell drawn: level of detail and frustum culling measured ${GPU_MS} ms a frame against ${GPU_MS} ms without, no faster here.`,
   });
 });
 
@@ -131,5 +139,50 @@ test.describe('on a GPU whose time follows the cells drawn', () => {
       culling: true,
       tip: expect.stringMatching(/^Turned on for this dataset: a frame of every cell took 1010 ms on this device, over the 33 ms that keeps moving the view smooth, and \d+ ms with level of detail and frustum culling\. Turn either off to draw every cell\.$/),
     }, { timeout: 120_000 });
+
+    // What the page chose for this device is no choice of the person's: the settings, which a session holds, say automatic.
+    const chosen = () => page.evaluate(async () => {
+      const { getActions } = await import('/assets/js/app/actions/index.js');
+      const { outcome: { settings } } = await getActions().dispatch('settings.list', {});
+      return ['hp-lod-enabled', 'hp-frustum-culling'].map(id => settings.find(setting => setting.id === id).value);
+    });
+    expect(await chosen()).toEqual(['automatic', 'automatic']);
+    // The person's own click is; set back to automatic, the page measures and chooses again.
+    await openCollapsedPanels(page);
+    await page.locator('#hp-frustum-culling').uncheck();
+    expect(await chosen()).toEqual(['automatic', false]);
+    await page.evaluate(async () => {
+      const { getActions } = await import('/assets/js/app/actions/index.js');
+      await getActions().dispatch('setting.set', { setting: 'hp-frustum-culling', value: 'automatic' });
+    });
+    await expectPerformance(page, { lod: true, culling: true }, { timeout: 120_000 });
+    expect(await chosen()).toEqual(['automatic', 'automatic']);
+  });
+});
+
+test.describe('on the runner\'s own renderer', () => {
+  test.use({ device: { gpu: 'real', framePageMs: 'measured' } });
+
+  test('a software renderer drawing a million cells measures their frames too slow, and faster with level of detail and culling, which stay on where that is worth the cells left out', async ({ page }) => {
+    test.setTimeout(600_000);
+    const reports = await recordFrameCost(page);
+    await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
+    await dismissWelcome(page);
+    const rasterizer = classifyRasterizer(await pageRenderer(page));
+    test.skip(rasterizer.kind === 'hardware', `the subject is a software renderer; ${rasterizer.reason}`);
+    await loadSyntheticDataset(page, { pointCount: 1_000_000, pattern: 'atlas' });
+    // How much faster is the renderer's: about twice on some, which is where the page's rule parts
+    // (`verdictOf`, held by its contract test). What the boxes and the tip say is the verdict's.
+    const verdict = async () => (await reports()).findLast(report => report.kind === 'verified')?.verdict ?? '';
+    await expect.poll(verdict, { timeout: 480_000 }).toMatch(/^(faster|too-little)$/);
+    expect((await reports()).map(report => report.kind)).toContain('too-slow');
+    const kept = await verdict() === 'faster';
+    await expectPerformance(page, {
+      lod: kept,
+      culling: kept,
+      tip: expect.stringMatching(kept
+        ? /^Turned on for this dataset: a frame of every cell took \d+(?:–\d+)? ms on this device, over the 33 ms that keeps moving the view smooth, and \d+(?:–\d+)? ms with level of detail and frustum culling\. Turn either off to draw every cell\.$/
+        : /^Every cell drawn: level of detail and frustum culling measured \d+(?:–\d+)? ms a frame against \d+(?:–\d+)? ms without, not enough faster to leave cells out\.( Measured again when the view moves\.)?$/),
+    });
   });
 });

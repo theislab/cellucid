@@ -1,6 +1,6 @@
 /**
- * Workflow 4 with a real model in the chat bar, once each on Haiku, Sonnet
- * and Opus 5.5 (never Fable): on the He sample, from its stored scVI latent,
+ * Workflow 4 with a real model in the chat bar, once each on the newest
+ * Haiku, Sonnet and Opus (never Fable): on the He sample, from its stored scVI latent,
  * the person asks the agent to cluster the atlas, find each cluster's
  * markers and how the clusters connect, and to show them. The scripted
  * walk of the same workflow is `tests/browser/agent-workflow4.spec.mjs`.
@@ -17,14 +17,14 @@
  * and its model calls, tokens and cost after.
  *
  * Local only, with the owner's key (`live-harness.mjs`); skipped otherwise.
- * One model a run: `-g "claude-haiku-5-5"`.
+ * One model a run: `-g "haiku"`.
  */
 import { expect, test } from '../helpers/test.mjs';
-import { SAMPLES, serveDatasets, skipWithoutSample } from '../helpers/datasets-host.mjs';
+import { SAMPLES, serveDatasets, skipWithoutSample, stopServing } from '../helpers/datasets-host.mjs';
 import { whenActionsDone } from '../helpers/dataset-ready.mjs';
 import { LIVE_USE, createLedger, liveSkipReason, liveTurn, openLiveChat, stepsOfTurn } from './live-harness.mjs';
 
-const MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'];
+const LINES = ['haiku', 'sonnet', 'opus'];
 const HE_CELLS = 71_650;
 /** The person's message, as the scripted walk sends it. */
 const ASK = 'Cluster this atlas from its scVI latent, find each cluster\'s markers and how the clusters connect; show me.';
@@ -62,21 +62,21 @@ const figuresOfChat = page => page.evaluate(() => {
   };
 });
 
-for (const model of MODELS) {
-  test.describe(`live workflow 4: ${model}`, () => {
+for (const line of LINES) {
+  test.describe(`live workflow 4: ${line}`, () => {
     skipWithoutSample(test, 'he');
     test.skip(() => liveSkipReason('anthropic') !== null, liveSkipReason('anthropic') ?? '');
     const ledger = createLedger();
     test.afterAll(() => {
-      console.log(ledger.report(`Live workflow 4, ${model}`));
+      console.log(ledger.report(`Live workflow 4, ${line}`));
     });
 
-    test(`${model}: clusters He from scVI, finds markers and PAGA, and shows a view and a diagnostic as cards`, async ({ page }) => {
+    test(`${line}: clusters He from scVI, finds markers and PAGA, and shows a view and a diagnostic as cards`, async ({ page }) => {
       test.setTimeout(30 * 60_000);
       const server = await serveDatasets({ held: [SAMPLES.he] });
       try {
         await openLiveChat(page, {
-          provider: 'anthropic', model,
+          provider: 'anthropic', line,
           url: `/?sampleCatalog=${encodeURIComponent(`http://127.0.0.1:${server.address().port}/`)}&dataset=he&acceptance=live-workflow4`,
         });
         await expect.poll(() => page.evaluate(() => window._cellucidState?.pointCount ?? 0), { timeout: 120_000 }).toBe(HE_CELLS);
@@ -84,7 +84,7 @@ for (const model of MODELS) {
         const turn = await liveTurn(page, ASK, { timeout: 25 * 60_000 });
         for (const usage of turn.usage) ledger.add(usage.model, usage);
         ledger.addProgress('workflow 4', turn.progress, turn.usage);
-        console.log(`[live workflow 4] ${model}: calls ${turn.calls.map(call => `${call.name}${call.isError ? ` (refused${call.code ? ` ${call.code}` : ''})` : ''}`).join(', ')}; questions answered ${turn.answered}`);
+        console.log(`[live workflow 4] ${line}: calls ${turn.calls.map(call => `${call.name}${call.isError ? ` (refused${call.code ? ` ${call.code}` : ''})` : ''}`).join(', ')}; questions answered ${turn.answered}`);
         expect(turn.notes.filter(note => ['error', 'refusal', 'empty', 'limit'].includes(note.kind)), 'the turn ended with no error').toEqual([]);
         expect(turn.replied, 'the agent replied').toBe(true);
 
@@ -93,8 +93,8 @@ for (const model of MODELS) {
         const made = await madeHere(page);
         const graphs = await graphsFollowed(page, made);
         const figures = await figuresOfChat(page);
-        console.log(`[live workflow 4] ${model}: results ${JSON.stringify(made.map(row => [row.method, row.state]))}; graphs followed ${JSON.stringify(graphs)}`);
-        console.log(`[live workflow 4] ${model}: figures given ${JSON.stringify(figures.given)}; named ${figures.named.join(', ')}`);
+        console.log(`[live workflow 4] ${line}: results ${JSON.stringify(made.map(row => [row.method, row.state]))}; graphs followed ${JSON.stringify(graphs)}`);
+        console.log(`[live workflow 4] ${line}: figures given ${JSON.stringify(figures.given)}; named ${figures.named.join(', ')}`);
 
         // The chain asked for: a graph of the scVI latent, clusters, their markers and PAGA, each step the agent's.
         // (An embedding is the atlas's own: He stores UMAPs, and the person did not ask for another.)
@@ -113,8 +113,7 @@ for (const model of MODELS) {
         expect.soft(shown.some(figure => figure.kind === 'diagnostic'), 'a diagnostic shown as a card').toBe(true);
         for (const id of figures.named.filter(each => given.has(each))) await expect.soft(page.locator(`#agent-chat-log figure.chat-figure[data-figure="${id}"]`).first()).toBeVisible();
       } finally {
-        server.closeAllConnections();
-        await new Promise(resolve => server.close(resolve));
+        await stopServing(server);
       }
     });
   });

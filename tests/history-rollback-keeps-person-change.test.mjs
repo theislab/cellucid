@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { defineAction } from '../assets/js/app/actions/catalog.js';
-import { deferred, makePage, NONE } from './history-fake-page.mjs';
+import { beforeInvariantBreaks, deferred, historyProblem, makePage, NONE } from './history-fake-page.mjs';
 
 const extra = [
   defineAction({ type: 'w.run', title: 'Run', summary: 'A long run.', group: 'T', params: NONE, touches: ['analysis'], reads: [], effect: 'state', describe: () => 'Ran', code: () => 'run()' }),
@@ -73,4 +73,46 @@ test('work the action set off (observed without person) is still the action\'s: 
   assert.equal(await observed, null, 'joined to the running action');
   assert.equal(page.state.c, shownBefore, 'put back whole');
   assert.deepEqual(labels(history), before);
+});
+
+test('an analysis opens the row it draws in: the opening is part of its step while the layout is recorded, goes back when it fails, and is no part of anything while it is not', async () => {
+  let recorded = true;
+  let fails = false;
+  const page = await makePage({
+    extra, offDomains: () => (recorded ? [] : ['layout']),
+    provide: (dispatcher, fake) => {
+      dispatcher.provide('w.run', () => {
+        fake.state.theme = `row ${fake.state.c}`;
+        fake.state.c += 1;
+        if (fails) throw new Error('Marker genes could not run.');
+      });
+    },
+  });
+  const { page: { state }, history, step } = page;
+  const first = history.active.steps.get((await step('w.run')).id);
+  assert.deepEqual(first.touches, ['analysis', 'layout']);
+  assert.deepEqual([state.c, state.theme], [1, 'row 0']);
+  await history.undo();
+  assert.deepEqual([state.c, state.theme], [0, 'light'], 'undo puts the row back with what the action did');
+  await history.redo();
+  assert.deepEqual([state.c, state.theme], [1, 'row 0']);
+
+  // A person's press that does the same is one step too.
+  state.c = 5;
+  state.theme = 'row by hand';
+  const pressed = await page.dispatcher.recordObserved('w.run', {}, {}, null, { person: true });
+  assert.deepEqual(history.active.steps.get(pressed.id).touches, ['analysis', 'layout']);
+  await history.undo();
+  assert.deepEqual([state.c, state.theme], [1, 'row 0']);
+
+  fails = true;
+  await assert.rejects(page.dispatcher.dispatch('w.run', {}), /could not run/);
+  assert.deepEqual([state.c, state.theme], [1, 'row 0'], 'failed, nothing is left half done');
+  fails = false;
+
+  recorded = false;
+  await step('w.run');
+  await history.undo();
+  assert.deepEqual([state.c, state.theme], [1, 'row 1'], 'the row stays where the person sees it');
+  assert.deepEqual([labels(history).filter(label => label !== 'Ran'), beforeInvariantBreaks(history.active), historyProblem(history)], [[labels(history)[0]], [], null], 'no change is kept as one made outside the history');
 });

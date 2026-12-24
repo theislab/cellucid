@@ -39,7 +39,7 @@ test('precomputed box statistics draw exactly the raw-value box', async ({ page 
       }
       return kept;
     };
-    const { createMinimalPlotly, getPlotlyConfig } = await import('/assets/js/app/analysis/plots/plot-base.js');
+    const { createMinimalPlotly, getPlotlyConfig } = await import('/assets/js/app/analysis/plots/plotly-loader.js');
     const Plotly = await createMinimalPlotly();
 
     let state = 2024;

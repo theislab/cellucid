@@ -286,10 +286,14 @@ test('over a gene route a marker task names its delivery and runs on the worker 
       return { bytes: genes.map(() => 32) };
     },
     async readGeneColumn() { throw new Error('a delivered gene is never read here'); },
-    runValues: async () => ({ transform: { normalize: false, log1p: false }, sizes: null, key: 'raw', record: null }),
+    runValues: async (matrix, asked) => (valuesAsked.push(asked), { transform: { normalize: false, log1p: false }, sizes: null, key: 'raw', record: null }),
   };
   const engine = new MarkerDiscoveryEngine({ dataLayer });
   const { options } = createDiscovery();
+  // The run's job: its id owns the reads, and it takes the time the whole genes were being read.
+  const readingTimes = [];
+  const valuesAsked = [];
+  const job = { id: 'job-7', step() {}, items() {}, addReadingTime: ms => readingTimes.push(ms) };
   const broadcasts = [];
   const onWorker = [];
   const closed = deferred();
@@ -309,7 +313,7 @@ test('over a gene route a marker task names its delivery and runs on the worker 
       return workerResult();
     },
   }, async () => {
-    const stats = await engine.discoverMarkers({ ...options, readOwner: 'job-7' });
+    const stats = await engine.discoverMarkers({ ...options, job });
     assert.equal(stats.genesTestedByGroup[0], 1);
     await closed.promise;
   });
@@ -318,7 +322,11 @@ test('over a gene route a marker task names its delivery and runs on the worker 
   assert.equal(open.execution.retainAs, open.payloads[0].route, 'a replaced worker gets a port again');
   assert.equal(delivered.length, 1);
   assert.deepEqual(delivered[0].genes, ['GENE']);
-  assert.equal(delivered[0].options.owner, 'job-7');
+  assert.deepEqual(valuesAsked.map(({ job: asking, test }) => ({ job: asking, test })), [{ job, test: true }],
+    'the run\'s values are read for its job, as a test\'s');
+  assert.equal(delivered[0].options.owner, 'job-7', 'a delivered gene is read for the run\'s job');
+  assert.equal(readingTimes.length, 1, 'the run\'s time reading whole genes goes to its job once');
+  assert.ok(readingTimes[0] >= 0);
   assert.equal(delivered[0].delivery.route, open.payloads[0].route);
   assert.equal(onWorker.length, 1);
   assert.equal(onWorker[0].type, 'MARKERS_COMPUTE_GENES');

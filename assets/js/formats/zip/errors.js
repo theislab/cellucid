@@ -12,9 +12,16 @@
 
 /** The archive is damaged or contradicts itself. */
 export class ZipFormatError extends Error {
-  constructor(message, options) {
+  /**
+   * @param {string} code - The rule of the format the archive breaks (`zip-…`), or why its DEFLATE data could
+   *   not be read (`inflate-…`), what a test of it asserts
+   * @param {string} message
+   * @param {ErrorOptions} [options]
+   */
+  constructor(code, message, options) {
     super(message, options);
     this.name = 'ZipFormatError';
+    this.code = code;
   }
 }
 

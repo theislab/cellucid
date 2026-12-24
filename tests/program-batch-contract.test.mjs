@@ -71,7 +71,7 @@ test('a failed link rolls back the whole batch and names the program', () => {
       { label: 'first', vs: 'VS', fs: 'FS1' },
       { label: 'second', vs: 'VS', fs: 'FS2' },
     ]),
-    /Could not link the second program/,
+    { code: 'gpu-program-link' },
   );
   assert.equal(live.programs.size, 0);
   assert.equal(live.shaders.size, 0);
@@ -110,7 +110,7 @@ function assertOneBatch(context, vertexSources, programCount) {
 
 test('the viewer and the velocity overlay each link their programs as one batch', async t => {
   const harness = await viewerInNode(t);
-  assertOneBatch(harness.context, [GRID_VS_SOURCE, STUDIO_VS_SOURCE, CENTROID_VS], 3);
+  assertOneBatch(harness.context, [GRID_VS_SOURCE, STUDIO_VS_SOURCE, CENTROID_VS], 5);
   const overlay = new VelocityOverlay(harness.gl);
   const from = harness.context.calls.length;
   overlay.init();

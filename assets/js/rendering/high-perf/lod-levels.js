@@ -5,11 +5,11 @@
  *
  * Two owners publish levels. A spatial tree (`spatial-index.js`) publishes
  * them in its draw order, with frustum culling, once its store holds that
- * order. Before that, a store whose slots are in rank order
- * (`store-order.js`) is drawn by `RankLevels`: a level of `m` cells is the
- * store's first `m` slots, so nothing is built and nothing is gathered. A
- * level holds the same cells either way; only the order they are drawn in
- * differs.
+ * order. Before that, a store whose first `m` slots are the first `m` cells of
+ * the priority order (its slots are in rank order, `store-order.js`, or it
+ * holds the order made without a tree, `map-orders.js`) is drawn by `RankLevels`:
+ * nothing is built and nothing is gathered. A level holds the same cells
+ * either way.
  *
  * @module rendering/high-perf/lod-levels
  */
@@ -78,8 +78,9 @@ export function adaptiveMinimumLevel(levels, pointCount) {
  * a reduction from 1 (near) to `FARTHEST_REDUCTION` (far) on a log scale;
  * the level is the ladder position of that count, fractional between two
  * levels. Hysteresis keeps the previous level until the asked position is
- * more than 0.7 of a level away, then moves one level a frame. The answer
- * is never coarser than `minimumLevel`.
+ * more than 0.7 of a level away, then takes the nearest one, however far:
+ * a camera that jumps (a reset, a view opened) is drawn at its level in its
+ * first frame. The answer is never coarser than `minimumLevel`.
  *
  * @param {ReadonlyArray<{pointCount: number}>} levels - Coarse to fine.
  * @param {number} minimumLevel
@@ -118,15 +119,9 @@ export function selectLodLevel(levels, minimumLevel, bounds, distance, previousL
   const targetLevel = ladderPosition(levels, wanted);
 
   const HYSTERESIS = 0.7;
-  const currentLevel = previousLevel >= 0 ? Math.min(previousLevel, numLevels - 1) : Math.round(targetLevel);
-  let newLevel = currentLevel;
-  if (targetLevel > currentLevel + HYSTERESIS && currentLevel < numLevels - 1) {
-    newLevel = currentLevel + 1;
-  } else if (targetLevel < currentLevel - HYSTERESIS && currentLevel > 0) {
-    newLevel = currentLevel - 1;
-  }
+  const keeps = previousLevel >= 0 && Math.abs(targetLevel - previousLevel) <= HYSTERESIS;
   const floorLevel = Math.min(numLevels - 1, Math.max(0, minimumLevel));
-  return Math.max(floorLevel, Math.min(numLevels - 1, newLevel));
+  return Math.max(floorLevel, Math.min(numLevels - 1, keeps ? previousLevel : Math.round(targetLevel)));
 }
 
 /** The fractional ladder position of `count` cells (log scale between two levels). */
@@ -143,9 +138,11 @@ function ladderPosition(levels, count) {
 }
 
 /**
- * The levels of a store whose slots are in rank order (`store-order.js`,
- * `ranked`): level `j` is the store's first `lodLadder(n)[j]` slots, drawn as
- * one prefix, with no tree and no permutation. A store holds the cells of
+ * The levels of a store as it is, with no tree: level `j` is its first
+ * `lodLadder(n)[j]` slots, drawn as one prefix.
+ *
+ * Where the slots are in rank order (`store-order.js`, `ranked`) nothing is
+ * looked up and no permutation is needed: a store holds the cells of
  * ranks `[a, b)` in slots `[a, b)` for every band, whatever order it holds
  * them in, and a cell's rank is its open position, so a level is the cells
  * `[0, count)` and its membership record says just that
@@ -153,15 +150,22 @@ function ladderPosition(levels, count) {
  * cell is built, and the records do not change while the store changes order
  * band by band. A consumer that iterates a level's cells in the order they
  * are drawn reads the store's order (`HighPerfRenderer#getViewDrawOrder`).
+ *
+ * Where the cells are not open by rank, the levels are those of the draw order
+ * the store holds, which says of each cell the first that admits it
+ * (`draw-order.js`, `DrawOrder`).
  */
 export class RankLevels {
   /**
    * @param {number} pointCount
    * @param {number} dimensionLevel
    * @param {{minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number}} bounds
+   * @param {import('./draw-order.js').DrawOrder|null} [drawOrder] - The order the store holds,
+   *   where the cells are not open by rank.
    */
-  constructor(pointCount, dimensionLevel, bounds) {
+  constructor(pointCount, dimensionLevel, bounds, drawOrder = null) {
     this.pointCount = pointCount;
+    this.drawOrder = drawOrder;
     this.dimensionLevel = requireDimensionLevel(dimensionLevel, 'RankLevels dimensionLevel');
     this.bounds = bounds;
     const ladder = lodLadder(pointCount);
@@ -179,18 +183,18 @@ export class RankLevels {
     const generationToken = Object.freeze({});
     this._memberships = Object.freeze(this.lodLevels.map((level, lodLevel) => (
       level.isFullDetail ? null : Object.freeze({
-        admissionLevels: null,
+        admissionLevels: drawOrder === null ? null : drawOrder.admissionLevels,
         count: level.pointCount,
         dimensionLevel: this.dimensionLevel,
         generationToken,
-        indices: null,
+        indices: drawOrder === null ? null : drawOrder.indices.subarray(0, level.pointCount),
         lodLevel,
         pointCount,
       })
     )));
     this._adaptiveMinimumLevel = adaptiveMinimumLevel(this.lodLevels, pointCount);
     console.log(
-      `[RankLevels] ${formatCountOf(this.lodLevels.length, 'level')} of detail in rank order over ${formatCountOf(pointCount, 'cell')} `
+      `[RankLevels] ${formatCountOf(this.lodLevels.length, 'level')} of detail over ${formatCountOf(pointCount, 'cell')} `
         + `(from ${formatCount(Math.min(LOD_LADDER_FIRST_COUNT, pointCount))}; adaptive floor: level ${this._adaptiveMinimumLevel})`
     );
   }

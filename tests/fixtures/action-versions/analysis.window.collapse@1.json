@@ -1,10 +1,4 @@
 {
-  "examples": [
-    {
-      "collapsed": false,
-      "window": 1
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

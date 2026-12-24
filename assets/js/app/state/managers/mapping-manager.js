@@ -45,6 +45,8 @@
 import {
   ANNDATA_KIND,
   DIMENSION_SLOTS,
+  DataMappingError,
+  compareCodePoints,
   compareEmbeddingRefs,
   slotDimension,
   validateDataMapping,
@@ -52,18 +54,47 @@ import {
 } from '../../../data/data-mapping.js';
 import {
   MappingLoadError,
+  defaultLog1pOf,
+  log1pAsSaid,
+  log1pOnceRead,
+  log1pReadings,
+  matrixLog1p,
   mappingLayoutDescriptor,
+  modalityNames,
+  modalityScope,
   obsmWidth,
   resolveCandidateRef,
+  storedEmbeddingToShow,
 } from '../../../data/data-mapping-candidates.js';
-import { describeEmbeddingRef, layoutEmbeddingRef } from '../../../data/dataset-mapping.js';
-import { representationName } from '../../../data/representation-names.js';
+import { ownRef } from '../../../data/anndata/element-slots.js';
+import { notices } from '../../../utils/notices.js';
+import { unplacedCellsText } from '../../unplaced-cells-notice.js';
+import { describeEmbeddingRef, describeLog1pSaid, layoutEmbeddingRef } from '../../../data/dataset-mapping.js';
+import { representationComponentNames, representationName } from '../../../data/representation-names.js';
 import { cellsSteady, trackCellWork } from '../../../data/open-cells-work.js';
 import { sameJson } from '../../utils/same-json.js';
+import { datasetKeyOf, isDatasetField } from '../../utils/field-identity.js';
 import { awaitWithSignal, cancelled, isCancellation, throwIfAborted } from '../../../utils/abort.js';
-import { RAW_VALUES } from '../../../data/expression-transform.js';
+import { STORED_SETTING } from '../../../data/expression-transform.js';
 import { NO_DATASET_OPEN } from '../../../words/no-dataset.js';
 import { promiseWithResolvers } from '../../../utils/promise-resolvers.js';
+import { ContractError } from '../../../utils/errors.js';
+import { sayLosses } from './carried-choices.js';
+import { untilGraphicsBack } from '../../../rendering/graphics-return.js';
+import { beginViewsChange } from './views-change.js';
+
+/** What `defaultLog1pOf` says of no catalog. */
+const NO_DEFAULT_LOG1P = Object.freeze({ log1p: {}, refuted: [], shown: [], assumed: [], likeCounts: [] });
+
+/** Nothing said of how the matrices are read (`getLog1pSaid`). */
+const NOTHING_SAID = Object.freeze({});
+
+/** The matrices `next` reads otherwise than `from` does, as said so (`Log1pSaid`). */
+const saidOtherwise = (next, from) => Object.fromEntries([...new Set([...Object.keys(next), ...Object.keys(from)])]
+  .filter(matrix => !sameJson(next[matrix] ?? null, from[matrix] ?? null))
+  .sort(compareCodePoints).map(matrix => [matrix, next[matrix] ?? false]));
+
+/** @typedef {import('../../../data/data-mapping-candidates.js').Log1pSaid} Log1pSaid */
 
 /** Where the current mapping came from. */
 export const MAPPING_ORIGINS = Object.freeze(['default', 'best_guess', 'session', 'user', 'notebook']);
@@ -72,7 +103,7 @@ export const MAPPING_ORIGINS = Object.freeze(['default', 'best_guess', 'session'
 
 function requireOrigin(origin) {
   if (!MAPPING_ORIGINS.includes(origin)) {
-    throw new TypeError(`Data mapping origin must be one of ${MAPPING_ORIGINS.join(', ')}.`);
+    throw new ContractError('mapping-origin', `Data mapping origin must be one of ${MAPPING_ORIGINS.join(', ')}.`);
   }
   return origin;
 }
@@ -105,7 +136,7 @@ function resolveMappingRepresentations(dimensionManager, mapping) {
     const layoutKey = dimensionManager.resolveRepresentation(ref);
     const dimension = slotDimension(slot);
     if (dimensionManager.getLayout(layoutKey).dimension !== dimension) {
-      throw new RangeError(`The ${dimension}D default '${ref.key}' is not ${dimension}D.`);
+      throw Object.assign(new RangeError(`The ${dimension}D default '${ref.key}' is not ${dimension}D.`), { code: 'mapping-default-dimension' });
     }
     defaults.set(dimension, layoutKey);
   }
@@ -134,14 +165,13 @@ export class DataStateMappingMethods {
     // Each publication is another dataset (or none): a change asked of the
     // one before never lands on it (`applyDataMapping`).
     this._mappingPublication = (this._mappingPublication ?? 0) + 1;
-    // What a computation made is mounted after the dataset is shown (`adoptComputedArrays`).
-    this._computedArrays = null;
+    this._log1pSaid = NOTHING_SAID;
     // Its catalog is its own: a completion of the one before settles, adopting nothing (`beginMappingCompletion`).
     this._endMappingCompletion();
     // A dataset opens with its values as stored (its gene loader is the
     // matrix's own, `setVarFieldLoader`); one read again with other cells
     // gets its transform back with every other domain (`session/view-carry.js`).
-    this._expressionTransform = RAW_VALUES;
+    this._expressionTransform = STORED_SETTING;
     // Its matrices' cells' totals are its own (`expression-values.js`).
     this.resetCellTotals();
     if (mapping === null) {
@@ -151,27 +181,69 @@ export class DataStateMappingMethods {
       this._mappingPublicationOrigin = null;
       this._unusableEmbeddings = new Map();
       this._resetMappingGroups();
+      this.tellUnplacedCells();
       return;
     }
     const canonical = Object.freeze(
       validateDataMapping(mapping, { label: 'Dataset data mapping' })
     );
     if (candidates !== null && candidates.kind !== ANNDATA_KIND) {
-      throw new TypeError('A data-mapping candidate catalog must be of kind "anndata".');
+      throw new ContractError('mapping-catalog-kind', 'A data-mapping candidate catalog must be of kind "anndata".');
     }
     requireOrigin(origin);
     const dimensionManager = this.dimensionManager;
     if (dimensionManager === null) {
-      throw new Error('A data mapping is published after its dimension manager.');
+      throw Object.assign(new Error('A data mapping is published after its dimension manager.'), { code: 'mapping-before-dimension-manager' });
     }
     const { enabled, defaults } = resolveMappingRepresentations(dimensionManager, canonical);
     dimensionManager.setRepresentations(enabled, defaults);
     this.dataMapping = canonical;
     this._mappingCandidates = candidates;
+    this._log1pSaid = Object.freeze(saidOtherwise(canonical.log1p, this._defaultLog1p(canonical.modality ?? null).log1p));
     this._mappingOrigin = origin;
     this._mappingPublicationOrigin = origin;
     this._unusableEmbeddings = new Map();
     this._resetMappingGroups();
+    this.tellUnplacedCells();
+  }
+
+  /**
+   * Say which cells an embedding does not place, once each, the first of
+   * them named; views of it leave them out. Called when the dataset's
+   * mapping is published (`publishDatasetMapping`): why a cell is left out
+   * is told by its catalog, and what was counted of the opening's embedding
+   * before waits for this (`DimensionManager.setUnplacedCellsListener`).
+   *
+   * @this {import('../core/data-state.js').DataState}
+   */
+  tellUnplacedCells() {
+    const manager = this.dimensionManager;
+    if (typeof manager?.setUnplacedCellsListener !== 'function') return;
+    manager.setUnplacedCellsListener(({ layoutKey, label, count, names, added }) => {
+      const layout = manager.getLayout(layoutKey);
+      const key = layout.provenance?.key;
+      const computed = typeof key === 'string' && this.isComputedArray('obsm', key);
+      notices.info(unplacedCellsText({
+        kind: 'layout', label, count, names, added, computed, modality: this.partialModalityOf(layout),
+      }), { category: 'dimension' });
+    });
+  }
+
+  /**
+   * The modality whose array a layout plots, where it holds a part of the
+   * open cells, and how many it is without: they have no row in it. Null for
+   * an array of every cell. The vector notice asks it too (`view-manager.js`).
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {{provenance: {key: string}|null}} layout
+   * @returns {{name: string, without: number}|null}
+   */
+  partialModalityOf({ provenance }) {
+    const candidates = this.getMappingCandidates();
+    if (candidates === null || provenance === null) return null;
+    const { modality } = ownRef({ slot: 'obsm', key: provenance.key }, modalityNames(candidates));
+    const without = modality === null ? 0 : candidates.n_obs - candidates.modalities.find(item => item.name === modality).n_cells;
+    return without > 0 ? { name: modality, without } : null;
   }
 
   /**
@@ -181,16 +253,21 @@ export class DataStateMappingMethods {
    * the catalog completed after the first view with what the matrices'
    * values tell (whether each holds counts: `app/dataset/publication.js`
    * `completePublishedMapping`). The mapping in use and what was found
-   * unusable stay; a choice made or restored is never changed by it.
+   * unusable stay; a choice made or restored is never changed by it. Where the
+   * matrix mapped is now known to hold counts, or no longer is, the views
+   * colored by its genes are drawn and described as such
+   * (`redrawForCountsKnown`).
    *
-   * One default follows what the values tell: a matrix the mapping reads as
-   * log1p only because the file records `uns['log1p']` (the default, not
-   * chosen nor restored) whose stored values refute the record
-   * (`log1pRefuted`, `defaultLog1p`) is read as stored from then on, as a
-   * person setting Values to As stored would (`applyDataMapping`). A catalog
-   * that has not read the values (a resize's, before it is completed) never
-   * sets it back. Resolves once that change has settled (at once when there
-   * is none), so what waits for the completion reads the mapping it leaves.
+   * One default follows what the values tell: how a matrix is read (log1p or
+   * as stored), where nobody said it (`getLog1pSaid`), is what the
+   * rule makes of its values from then on (`defaultLog1p`), as a person
+   * setting Values would (`applyDataMapping`):
+   * values that refute `uns['log1p']` are as stored, values that show a
+   * log1p the file does not record are log1p, and so are those of which
+   * neither says anything. A catalog that has not read the values (a
+   * resize's, before it is completed) never sets it back. Resolves once that
+   * change has settled (at once when there is none), so what waits for the
+   * completion reads the mapping it leaves.
    *
    * @this {import('../core/data-state.js').DataState}
    * @param {Object} candidates
@@ -199,28 +276,146 @@ export class DataStateMappingMethods {
   adoptMappingCandidates(candidates) {
     if (this.dataMapping === null) return Promise.resolve();
     if (candidates === null || candidates.kind !== ANNDATA_KIND) {
-      throw new TypeError('A data-mapping candidate catalog must be of kind "anndata".');
+      throw new ContractError('mapping-catalog-kind', 'A data-mapping candidate catalog must be of kind "anndata".');
     }
-    const before = this._mappingCandidates;
+    // Not known is drawn as not counts, so only a matrix that starts or stops holding them is drawn again.
+    const holdsCounts = () => this.mappingMatrixHoldsCounts(this.dataMapping) === true;
+    const heldCounts = holdsCounts();
     this._mappingCandidates = candidates;
-    const origin = this._mappingOrigin;
-    const refuted = (candidates.log1pRefuted ?? []).map(entry => entry.matrix).filter(matrix => Object.hasOwn(this.dataMapping.log1p, matrix));
-    let follows = Promise.resolve();
-    if (refuted.length > 0 && (origin === 'default' || origin === 'best_guess') && before != null && sameJson(this.dataMapping.log1p, before.defaults.log1p)) {
-      const log1p = Object.fromEntries(Object.entries(this.dataMapping.log1p).filter(([matrix]) => !refuted.includes(matrix)));
-      follows = this.applyDataMapping({ ...this.dataMapping, log1p }, { origin }).then(() => {}, error => {
-        if (!isCancellation(error)) console.warn('[DataState] The expression matrices could not be read as stored:', error);
-      });
-    }
+    if (holdsCounts() !== heldCounts) this.redrawForCountsKnown();
+    const follows = this._followLog1pOfValues().catch(error => {
+      if (!isCancellation(error)) console.warn('[DataState] The expression matrices could not be read as their values show:', error);
+    });
     this.emit('mapping:choices-changed');
     return follows;
+  }
+
+  /**
+   * Read the matrices nobody spoke of as the rule makes of their values. A
+   * change of the mapping asked before this one is made first, and this one
+   * then of the mapping it leaves.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @private
+   */
+  async _followLog1pOfValues() {
+    for (;;) {
+      const mapping = this.dataMapping;
+      const said = this._log1pSaid;
+      const scope = mapping === null ? null : modalityScope(this._mappingCandidates, mapping.modality ?? null)?.scope ?? null;
+      if (scope === null) return;
+      const log1p = log1pAsSaid(log1pOnceRead(mapping.log1p, scope), said);
+      if (sameJson(log1p, mapping.log1p)) return;
+      const { changed } = await this.applyDataMapping({ ...mapping, log1p }, { origin: this._mappingOrigin, followsValuesOf: { mapping, said } });
+      if (changed) return;
+    }
+  }
+
+  /**
+   * What somebody said of how the matrices of the modality in use are read,
+   * by matrix: chosen, or put back from a state where it was. Of the others
+   * nobody did: they are read as the rule makes of the file
+   * (`defaultLog1p`), and follow what their values tell once they are read
+   * (`adoptMappingCandidates`).
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @returns {Readonly<Log1pSaid>}
+   */
+  getLog1pSaid() {
+    return this._log1pSaid;
+  }
+
+  /**
+   * What is said of the matrices of `modality` once `words` are: each in
+   * place of what was said of its matrix before, null taking that back.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {Record<string, {base: number|null}|false|null>} words
+   * @param {string|null} modality
+   * @returns {Log1pSaid}
+   */
+  log1pSaidWith(words, modality) {
+    const before = modality === (this.dataMapping.modality ?? null) ? this._log1pSaid : NOTHING_SAID;
+    return Object.fromEntries(Object.entries({ ...before, ...words }).filter(([, word]) => word !== null).sort(([a], [b]) => compareCodePoints(a, b)));
+  }
+
+  /**
+   * How the matrices of `modality` are read (a mapping's `log1p`) with
+   * `said` said of them: those nobody spoke of as they are read now where
+   * that is so already, else as the rule makes of them (`defaultLog1p`).
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {Log1pSaid} said
+   * @param {string|null} modality
+   * @returns {Record<string, {base: number|null}>}
+   */
+  log1pAsSaid(said, modality) {
+    const known = this._defaultLog1p(modality).log1p;
+    if (modality !== (this.dataMapping.modality ?? null)) return log1pAsSaid(known, said);
+    const unsaid = { ...this.dataMapping.log1p };
+    for (const matrix of Object.keys(this._log1pSaid)) {
+      delete unsaid[matrix];
+      if (known[matrix] !== undefined) unsaid[matrix] = known[matrix];
+    }
+    return log1pAsSaid(unsaid, said);
+  }
+
+  /**
+   * `mapping` with `words` said of its modality's matrices, and all that is
+   * then said of them (`log1pSaidWith`): what the panel's menus stage and
+   * `mapping.set` applies.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {Object} mapping
+   * @param {Record<string, {base: number|null}|false|null>} words
+   * @returns {{mapping: Object, said: Log1pSaid}}
+   */
+  withLog1pSaid(mapping, words) {
+    const modality = mapping.modality ?? null;
+    const said = this.log1pSaidWith(words, modality);
+    return { mapping: { ...mapping, log1p: this.log1pAsSaid(said, modality) }, said };
+  }
+
+  /**
+   * How the values of each matrix of `modality` are written with `said` said
+   * of them (`log1pReadings`): what a computation takes them for, whoever or
+   * whatever says it.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {Log1pSaid} said
+   * @param {string|null} modality
+   */
+  log1pReadings(said, modality) {
+    return log1pReadings(this.getMappingCandidates(), { modality, said });
+  }
+
+  /** What the rule makes of the matrices of `modality`, as far as the catalog knows them (`defaultLog1pOf`). @private */
+  _defaultLog1p(modality) {
+    const candidates = this.getMappingCandidates();
+    const scope = candidates === null ? null : modalityScope(candidates, modality)?.scope ?? null;
+    return scope === null ? NO_DEFAULT_LOG1P : defaultLog1pOf(scope);
+  }
+
+  /**
+   * What is said of the matrices `next` reads once it is the mapping in use:
+   * what was said already, and what `next` reads otherwise than `asked`, the
+   * mapping it was made of. Another modality's matrices are others: said is
+   * what it reads otherwise than the rule makes of them.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @private
+   */
+  _log1pSaidBy(next, asked) {
+    const modality = next.modality ?? null;
+    if ([asked, this.dataMapping].some(each => (each.modality ?? null) !== modality)) return saidOtherwise(next.log1p, this._defaultLog1p(modality).log1p);
+    return this.log1pSaidWith(saidOtherwise(next.log1p, asked.log1p), modality);
   }
 
   /**
    * A completion of the catalog of the dataset shown starts
    * (`app/dataset/publication.js` `completePublishedMapping`): until it
    * settles, what a matrix's values tell (whether it holds counts, whether
-   * they refute the file's `uns['log1p']`) is not known yet, and a reading
+   * they are log1p) is not known yet, and a reading
    * that depends on it waits (`whenMappingCompleted`). Its handle settles
    * it once, either way: `adopt(candidates)` adopts the completed catalog
    * (`adoptMappingCandidates`, with the mapping change its values call
@@ -273,6 +468,17 @@ export class DataStateMappingMethods {
   }
 
   /**
+   * Whether a completion of the catalog shown is under way: what its matrices
+   * hold is not known yet (`whenMappingCompleted`).
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @returns {boolean}
+   */
+  mappingCompletes() {
+    return this._mappingCompletion !== null;
+  }
+
+  /**
    * Once no completion of the catalog shown is under way: what it tells is
    * then the catalog's (each matrix's counts, or not known when it failed:
    * `mappingCompletionFailure`). At once when none is. Refused as closed
@@ -311,13 +517,31 @@ export class DataStateMappingMethods {
    *
    * An obs column a computation made is listed by the key the page lists it
    * under; it is never taken as the cells' totals the expression values are
-   * normalized by (`expression-values.js` `libraryTotalCandidates`).
+   * normalized by, unless it is of the matrix a result made with it
+   * (`expression-values.js` `libraryTotalCandidates`).
    *
    * @this {import('../core/data-state.js').DataState}
-   * @param {{obs: Iterable<string>, obsm: Iterable<string>, obsp: Iterable<string>}} arrays
+   * @param {{obs: Iterable<string>, obsm: Iterable<string>, obsp: Iterable<string>, vectors?: Iterable<string>, axes?: Iterable<[string, ReadonlyArray<string>]>}} arrays -
+   *   `vectors`: those of `obsm` that are a vector field (`getVectorFieldKeys`); `axes`: what each column of an `obsm`
+   *   array is, of those that are values of their own (`componentNamesOf`)
    */
-  adoptComputedArrays({ obs, obsm, obsp }) {
-    this._computedArrays = Object.freeze({ obs: new Set(obs), obsm: new Set(obsm), obsp: new Set(obsp) });
+  adoptComputedArrays({ obs, obsm, obsp, vectors = [], axes = [] }) {
+    this._computedArrays = Object.freeze({ obs: new Set(obs), obsm: new Set(obsm), obsp: new Set(obsp), vectors: new Set(vectors), axes: new Map(axes) });
+  }
+
+  /**
+   * The vector fields among the arrays of `obsm`, by key, each with the
+   * embedding it is drawn over. Of what the file stores the name says it
+   * (`velocity_umap` beside `X_umap`, `vectorFieldKeys`); of what a
+   * computation made, the computation: a PCA written as `own_pca` is none.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @returns {Map<string, {field: string, basis: string, embeddingKey: string}>}
+   */
+  getVectorFieldKeys() {
+    const fields = vectorFieldKeys((this.getMappingCandidates()?.obsm ?? []).map(item => item.key));
+    for (const key of fields.keys()) if (this.isComputedArray('obsm', key) && !this._computedArrays.vectors.has(key)) fields.delete(key);
+    return fields;
   }
 
   /**
@@ -334,18 +558,53 @@ export class DataStateMappingMethods {
   }
 
   /**
-   * The matrices whose stored values refute the file's `uns['log1p']`, each
-   * read as stored for it (`log1pRefuted`: the matrix, the largest value
-   * read, its dtype and the cell total its log1p undone implies), while the
-   * mapping takes the default log1p; [] otherwise.
+   * Whether a computation made `field`, a field of the cells (a column of
+   * its own, or of an embedding it made), not the file.
    *
    * @this {import('../core/data-state.js').DataState}
-   * @returns {Array<{matrix: string, value: number, dtype: string, total: number|null}>}
+   * @param {object} field
+   * @returns {boolean}
    */
-  getLog1pRefuted() {
-    const candidates = this.getMappingCandidates();
-    if (candidates === null || this.dataMapping === null) return [];
-    return sameJson(this.dataMapping.log1p, candidates.defaults.log1p) ? (candidates.log1pRefuted ?? []) : [];
+  isComputedField(field) {
+    if (!isDatasetField(field)) return false;
+    const element = field.obsm?.key ?? null;
+    return element === null ? this.isComputedArray('obs', datasetKeyOf(field)) : this.isComputedArray('obsm', element);
+  }
+
+  /**
+   * What the matrices' stored values decided of the default log1p, while the
+   * mapping takes it (none otherwise): `refuted`, those read as stored
+   * although the file records `uns['log1p']`, with what refutes it (the
+   * largest value read and the cell total its log1p undone implies; `value`
+   * null where the values show they are not log1p); `shown`, those read as
+   * log1p by what their values show, not by the record; `assumed`, those
+   * read as log1p though neither says it (`readingOfLog1p`); and `likeCounts`,
+   * those taken for counts by first values that a log1p of small counts could
+   * have too (`countsForSure`).
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @returns {{refuted: Array<{matrix: string, value: number|null, total: number|null}>, shown: Array<{matrix: string, base: number|null}>, assumed: ReadonlyArray<string>, likeCounts: ReadonlyArray<string>}}
+   */
+  getLog1pOfValues() {
+    const { refuted, shown, assumed, likeCounts } = this.dataMapping === null ? NO_DEFAULT_LOG1P : this._defaultLog1p(this.dataMapping.modality ?? null);
+    const unsaid = matrix => !Object.hasOwn(this._log1pSaid, matrix);
+    return { refuted: refuted.filter(({ matrix }) => unsaid(matrix)), shown: shown.filter(({ matrix }) => unsaid(matrix)), assumed: assumed.filter(unsaid), likeCounts: likeCounts.filter(unsaid) };
+  }
+
+  /**
+   * How the values of one matrix of the modality `mapping` reads are written,
+   * and what says so (`matrixLog1p`): what a fold change of them undoes.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {{mapping?: Object|null, expression?: string|null}} [of] - The mapping in use by default; `expression`: `X`,
+   *   `raw` or `layer:<key>`, the matrix it maps by default
+   * @returns {import('../../../data/data-mapping.js').Log1pReading}
+   */
+  getLog1pReading({ mapping = this.dataMapping, expression = mapping?.expression ?? null } = {}) {
+    if (mapping === null || expression === null) return { log1p: null, by: null };
+    const modality = mapping.modality ?? null;
+    const said = modality === (this.dataMapping.modality ?? null) ? this._log1pSaid : NOTHING_SAID;
+    return matrixLog1p(this.getMappingCandidates(), mapping, { modality, expression, said });
   }
 
   /**
@@ -354,6 +613,20 @@ export class DataStateMappingMethods {
    */
   getDataMapping() {
     return this.dataMapping;
+  }
+
+  /**
+   * The embedding the file stores that a view with nothing drawn offers to
+   * show (`storedEmbeddingToShow`), or null: some embedding is on, or the
+   * file stores none.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @returns {{key: string, columns: number[]}|null}
+   */
+  getStoredEmbeddingToShow() {
+    const candidates = this.getMappingCandidates();
+    if (candidates === null || this.dataMapping === null || this.dataMapping.embeddings.enabled.length > 0) return null;
+    return storedEmbeddingToShow(candidates, { isComputed: key => this.isComputedArray('obsm', key) });
   }
 
   /**
@@ -379,7 +652,7 @@ export class DataStateMappingMethods {
     const enabled = this.dataMapping.embeddings.enabled.length;
     const vectorKeys = candidates === null
       ? null
-      : vectorFieldKeys(candidates.obsm.map(item => item.key));
+      : this.getVectorFieldKeys();
     const count = candidates !== null && this.canMapAnyEmbedding()
       ? candidates.obsm.filter(item => item.usable && !vectorKeys.has(item.key)).length
       : enabled;
@@ -406,6 +679,20 @@ export class DataStateMappingMethods {
   }
 
   /**
+   * What the axes of one representation are, as a figure titles them: the
+   * two values of a map of two values (`CD4`, `CD8a`), else its components
+   * (`UMAP 1`: `representationComponentNames`).
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {{label: string, dimension: number, provenance: {key: string, columns: readonly number[]|null}|null}} layout
+   * @returns {string[]}
+   */
+  componentNamesOf(layout) {
+    const named = this._computedArrays?.axes.get(layout.provenance?.key);
+    return named === undefined ? representationComponentNames(layout) : (layout.provenance.columns ?? named.map((_, column) => column)).map(column => named[column]);
+  }
+
+  /**
    * The AnnData candidate catalog of the loaded dataset, or null when none
    * is loaded.
    *
@@ -419,8 +706,8 @@ export class DataStateMappingMethods {
   /**
    * The groups the current mapping took from the best guess and still shows:
    * embedding slots (`'embeddings.2d'`), for a file without `X` the
-   * `'expression'` matrix chosen in its place, the matrices' `'log1p'` (read
-   * from Scanpy's `uns['log1p']`) and the `'highlyVariable'` column, each until
+   * `'expression'` matrix chosen in its place, the matrices' `'log1p'`
+   * (`defaultLog1p`) and the `'highlyVariable'` column, each until
    * it is changed.
    *
    * @this {import('../core/data-state.js').DataState}
@@ -430,7 +717,9 @@ export class DataStateMappingMethods {
     const candidates = this.getMappingCandidates();
     if (candidates === null || this.dataMapping === null) return [];
     return candidates.guessed.filter(group => {
-      if (group === 'expression' || group === 'log1p' || group === 'highlyVariable') {
+      // Said of the matrix in use, it is no guess.
+      if (group === 'log1p') return !Object.hasOwn(this._log1pSaid, this.dataMapping.expression ?? '');
+      if (group === 'expression' || group === 'highlyVariable') {
         return sameJson(this.dataMapping[group], candidates.defaults[group]);
       }
       const slot = group.replace(/^embeddings\./, '');
@@ -578,7 +867,7 @@ export class DataStateMappingMethods {
     }
     const choices = [];
     const wideChoices = [];
-    const vectorKeys = vectorFieldKeys(candidates.obsm.map(item => item.key));
+    const vectorKeys = this.getVectorFieldKeys();
     for (const item of candidates.obsm) {
       if (vectorKeys.has(item.key)) continue;
       const width = item.usable ? obsmWidth(item) : null;
@@ -693,7 +982,7 @@ export class DataStateMappingMethods {
     try {
       this.dimensionManager.resolveRepresentation(ref);
     } catch (error) {
-      if (error instanceof RangeError) return 'this dataset does not have';
+      if (error?.code === 'layout-columns-unplottable') return 'this dataset does not have';
       throw error;
     }
     const unusable = this.getEmbeddingUnusableReason(ref.key);
@@ -702,18 +991,26 @@ export class DataStateMappingMethods {
 
   /**
    * Explain why one mapping cannot be applied to the loaded dataset, or return
-   * null when it can: every group this viewer cannot change must equal the
-   * current mapping, and every enabled embedding must be one this dataset can
-   * plot. Layouts the embeddings name are registered (metadata only); nothing
-   * is loaded.
+   * null when it can: it must be one `validateDataMapping` accepts, every
+   * group this viewer cannot change must equal the current mapping, and every
+   * enabled embedding must be one this dataset can plot. Layouts the
+   * embeddings name are registered (metadata only); nothing is loaded.
    *
    * @this {import('../core/data-state.js').DataState}
-   * @param {Object} next - A canonical DataMapping.
+   * @param {Object} next - A DataMapping.
    * @returns {string|null}
    */
   describeDataMappingRefusal(next) {
     const current = this.dataMapping;
     if (current === null) return NO_DATASET_OPEN;
+    // What the validator refuses is refused here first, so a mapping this
+    // accepts is one `previewRepresentationMoves` and Apply accept too.
+    try {
+      validateDataMapping(next, { label: 'This data mapping' });
+    } catch (error) {
+      if (!(error instanceof DataMappingError)) throw error;
+      return error.message;
+    }
     const groupRefusal = this.describeMappingGroupRefusal(current, next);
     if (groupRefusal !== null) return groupRefusal;
     for (const ref of next.embeddings.enabled) {
@@ -757,14 +1054,8 @@ export class DataStateMappingMethods {
     const openingFor = dimension => next.defaults.get(dimension)
       ?? next.enabled.find(key => dimensionManager.getLayout(key).dimension === dimension)
       ?? null;
-    // The opening the dataset's preferred dimension names, else the highest
-    // dimension's; none when `next` names no default.
-    const datasetOpening = (() => {
-      if (next.defaults.size === 0) return null;
-      const preferred = dimensionManager.getDefaultDimension();
-      if (preferred !== null && next.defaults.has(preferred)) return next.defaults.get(preferred);
-      return next.defaults.get(Math.max(...next.defaults.keys()));
-    })();
+    // What the dataset opens on with these defaults; none when `next` names no default.
+    const datasetOpening = next.defaults.get(dimensionManager.getDefaultDimension(next.defaults)) ?? null;
     const moves = [];
     for (const viewId of this.viewContexts.keys()) {
       const from = dimensionManager.getViewLayout(viewId);
@@ -811,8 +1102,10 @@ export class DataStateMappingMethods {
    * changed group staged (`mapping-groups.js`), before anything is published
    * (enabling alone loads nothing); then the enabled set and defaults are
    * published, the views move (see `planRepresentationMoves`) and the other
-   * groups are committed. A failure restores the previous set, every view
-   * already moved and every committed group.
+   * groups are committed under the new mapping, which what they redraw reads.
+   * A failure restores the previous mapping, set, every view already moved
+   * and every committed group; `mapping:changed` tells only a change that
+   * holds.
    *
    * The transaction belongs to the dataset it was asked of. Once another
    * dataset (or none) is published, at any await, it stops with the
@@ -834,14 +1127,24 @@ export class DataStateMappingMethods {
    * @param {Object} next - A DataMapping of the loaded dataset's kind.
    * @param {{origin: 'session'|'user'|'notebook', heavy?: ((estimate: Object) => Promise<void>)|null,
    *   expression?: import('../../../data/expression-transform.js').ExpressionTransform,
-   *   signal?: AbortSignal|null}} options - `signal`: the action's or the history move's
+   *   signal?: AbortSignal|null, log1pSaid?: Log1pSaid, followsValuesOf?: {mapping: Object, said: Log1pSaid}|null}} options -
+   *   `signal`: the action's or the history move's
    *   Stop: every wait and read ends with it, nothing is published once it
-   *   aborts, and a commit under way is rolled back
-   * @returns {Promise<boolean>} Whether anything changed.
+   *   aborts, and a commit under way is rolled back; `log1pSaid`: what is said
+   *   of the matrices with it (`getLog1pSaid`), all of it, so that a word that
+   *   agrees with how they are read already is one too; by default what was
+   *   said, and what `next` reads otherwise than the mapping in use;
+   *   `followsValuesOf`: the mapping `next` only reads as its matrices' values
+   *   show, and what was said of them (`_followLog1pOfValues`), nothing being
+   *   changed once either is another
+   * @returns {Promise<{changed: boolean, dropped: import('./carried-choices.js').DroppedChoice[], closed: number}>} Whether
+   *   anything changed, what was chosen for genes that the change could not keep, and how many analysis results it
+   *   closed: said in one line, unless `origin` is `session` (a state put back, whose own filters, colors and results follow)
    */
-  async applyDataMapping(next, { origin, heavy = null, expression = undefined, signal = null }) {
+  async applyDataMapping(next, { origin, heavy = null, expression = undefined, signal = null, log1pSaid = undefined, followsValuesOf = null }) {
     requireOrigin(origin);
     const canonical = validateDataMapping(next, { label: 'Requested data mapping' });
+    const asked = this.dataMapping;
     // The dataset it was asked of: one published meanwhile supersedes it.
     const publication = this._mappingPublication;
     const requirePublished = () => {
@@ -855,7 +1158,11 @@ export class DataStateMappingMethods {
     }), signal);
     requirePublished();
     const refusal = this.describeDataMappingRefusal(canonical);
-    if (refusal !== null) throw new RangeError(refusal);
+    if (refusal !== null) throw Object.assign(new RangeError(refusal), { code: 'data-mapping-refused' });
+    // A matrix said to be as stored is not in the mapping, which was refused above for the others.
+    const stored = Object.fromEntries(Object.entries(log1pSaid ?? {}).filter(([, word]) => word === false));
+    const unknown = Object.keys(stored).length === 0 ? null : this.describeMappingChoiceRefusal('log1p', stored, canonical);
+    if (unknown !== null) throw Object.assign(new RangeError(`This mapping reads ${describeLog1pSaid(stored)}, which ${unknown}.`), { code: 'data-mapping-refused' });
 
     // A change reads what the cells open now hold (positions, a gene list,
     // a graph): it is work on the open cells (`data/open-cells-work.js`). It
@@ -880,7 +1187,12 @@ export class DataStateMappingMethods {
     };
     const { promise: lock, resolve: unlock } = promiseWithResolvers();
     this._mappingChangeLock = lock;
-    return trackCellWork(this._applyLockedDataMapping(canonical, origin, requireCurrent, unlock, { heavy, expression, signal }));
+    // What is said of the matrices once it is made. The others are read as they are now: their values may have been read since it was asked.
+    const said = followsValuesOf !== null ? this._log1pSaid : Object.freeze(log1pSaid ?? this._log1pSaidBy(canonical, asked));
+    return trackCellWork(this._applyLockedDataMapping(
+      followsValuesOf !== null ? canonical : { ...canonical, log1p: this.log1pAsSaid(said, canonical.modality ?? null) },
+      origin, requireCurrent, unlock, { heavy, expression, signal, said, followsValuesOf },
+    ));
   }
 
   /**
@@ -889,7 +1201,7 @@ export class DataStateMappingMethods {
    * @this {import('../core/data-state.js').DataState}
    * @private
    */
-  async _applyLockedDataMapping(canonical, origin, requireCurrent, unlock, { heavy, expression, signal = null }) {
+  async _applyLockedDataMapping(canonical, origin, requireCurrent, unlock, { heavy, expression, signal, said, followsValuesOf }) {
     // Stopped: nothing more is read or published (a commit under way is rolled back below).
     const requireLive = () => {
       requireCurrent();
@@ -899,6 +1211,9 @@ export class DataStateMappingMethods {
     try {
       const dimensionManager = this.dimensionManager;
       const current = this.dataMapping;
+      const currentSaid = this._log1pSaid;
+      if (followsValuesOf !== null && (current !== followsValuesOf.mapping || currentSaid !== followsValuesOf.said)) return { changed: false, dropped: [] };
+      const currentOrigin = this._mappingOrigin;
       const embeddingsChanged = !sameJson(canonical.embeddings, current.embeddings);
 
       const previous = {
@@ -931,7 +1246,13 @@ export class DataStateMappingMethods {
       // loaded and checked before anything is published.
       const groups = await this._stageMappingGroups(current, canonical, { requireCurrent: requireLive, heavy, expression, signal });
       throwIfAborted(signal);
-      if (!embeddingsChanged && !groups.changed) return false;
+      if (!embeddingsChanged && !groups.changed) {
+        if (sameJson(said, currentSaid)) return { changed: false, dropped: [] };
+        // The matrices are read as they were, and somebody says so now, or no more: what names whose word it is follows.
+        this._log1pSaid = said;
+        this.emit('mapping:changed', { mapping: current, cause: 'apply', origin });
+        return { changed: true, dropped: [] };
+      }
 
       // Commit: publish the representations, then move the views, then the
       // other groups. A view leaving a disabled layout moves while that
@@ -941,7 +1262,14 @@ export class DataStateMappingMethods {
       // once everything that can fail has: the kept views are retired (the
       // step's `views` value holds them, for Undo) and the live view shows
       // no layout.
+      // The plot's graphics may be reset while it reads or between two steps:
+      // each step begins with them here.
+      await untilGraphicsBack(signal);
+      requireLive();
+      // From here until the last group is in, a view is of both mappings.
+      releases.push(beginViewsChange());
       const moved = [];
+      let closed = 0;
       const emptied = moves.some(move => move.to === null);
       dimensionManager.setRepresentations(planned.enabled, planned.defaults);
       try {
@@ -955,14 +1283,24 @@ export class DataStateMappingMethods {
           moved.push({ ...move, followed });
           requireLive();
         }
-        await groups.commit();
+        // The groups recolor the views and refresh what reads the genes, by
+        // the mapping they belong to (gray for zero, the legend's raw counts).
+        this.dataMapping = Object.freeze(canonical);
+        this._mappingOrigin = origin;
+        this._log1pSaid = said;
+        closed = await groups.commit();
         // Stopped as the last group committed: put back like any failure.
         throwIfAborted(signal);
         if (emptied) await this.clearViewRepresentation('live');
       } catch (error) {
         requireCurrent();
+        // The groups are put back under the mapping they belong to.
+        this.dataMapping = current;
+        this._mappingOrigin = currentOrigin;
+        this._log1pSaid = currentSaid;
         const restoreErrors = await groups.rollback();
         try {
+          await untilGraphicsBack();
           dimensionManager.setRepresentations(previous.enabled, previous.defaults);
         } catch (restoreError) {
           restoreErrors.push(restoreError);
@@ -989,11 +1327,10 @@ export class DataStateMappingMethods {
         throw error;
       }
 
-      this.dataMapping = Object.freeze(canonical);
-      this._mappingOrigin = origin;
       this.emit('mapping:changed', { mapping: this.dataMapping, cause: 'apply', origin });
       this.emit('representations:changed', { enabled: this.getEnabledRepresentations() });
-      return true;
+      if (origin !== 'session') sayLosses(groups.dropped, closed);
+      return { changed: true, dropped: groups.dropped, closed };
     } finally {
       for (const release of releases) release();
       unlock();

@@ -56,7 +56,7 @@ test('session-control destroy fences late publication and drains active work', a
         settled: true,
         whenSettled: async () => {},
       },
-      currentDatasetIdentityId: () => null,
+      isDatasetShown: async () => false,
       localFiles: { kept: async () => null, reopen: async () => false },
       currentCellIdentity: () => null,
       reopenDataset: async () => ({ shown: false, inPlace: false }),
@@ -102,3 +102,4 @@ test('session-control destroy fences late publication and drains active work', a
     notifications.error = originalError;
   }
 });
+

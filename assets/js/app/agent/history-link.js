@@ -4,7 +4,7 @@
  *
  * - **A turn's steps** (`turnSteps`): read from the history's
  *   turn records (`app/history/turns.js` `turnFacts`): how many steps each
- *   turn made in the tracker shown, how many are on the path to the step
+ *   turn made in the history shown, how many are on the path to the step
  *   shown, and its latest.
  * - **From a message to its steps** (`revealStep`): the chat asks the
  *   history's panel to show one step (the State panel registers how,
@@ -40,6 +40,9 @@
  *   another dataset) is said as which one, where from, and its latest
  *   steps. What an agent saw is kept with its conversation (chat) or
  *   for its connection (`bridge/agent-calls.js`). Steps only, never data.
+ * - **Which tab answers** (`answeringTabSentence`): an agent outside the tab
+ *   is told the history and the dataset of the tab that answers it, and that
+ *   it is another tab than the one that answered last.
  *
  * @module app/agent/history-link
  */
@@ -60,11 +63,11 @@ let turnLink = null;
 const turnListeners = createListenerSet('the chat\'s turns shown');
 
 /**
- * The steps of each turn of the tracker `tree` shows: `{inTree, onPath, last,
+ * The steps of each turn of the history `tree` shows: `{inTree, onPath, last,
  * deleted}` (`last`: its latest step on the path shown, else in the tree;
  * `deleted`: its steps an Undo turn of only its own steps moved to Recently
  * deleted, not emptied from there since).
- * @param {object|null} tree - a live tracker
+ * @param {object|null} tree - a live history
  * @returns {Map<string, {inTree: number, onPath: number, last: string|null, deleted: number}>}
  */
 export function turnSteps(tree) {
@@ -152,7 +155,7 @@ function pathShown(tree) {
  * `elsewhere`, how many of its steps are on another branch (they stay);
  * `agent`, who took it. Null when none of its steps is on the path shown.
  *
- * @param {object|null} tree - a live tracker
+ * @param {object|null} tree - a live history
  * @param {string} turn
  * @returns {{agent: string, own: object[], others: object[], elsewhere: number, othersWho: string}|null}
  *   `othersWho`: whose the others are, in a few words (the dialog's)
@@ -256,7 +259,7 @@ function tellInNotification(note) {
 }
 
 /**
- * Undo `turn` in the tracker shown (the module comment says how).
+ * Undo `turn` in the history shown (the module comment says how).
  *
  * @param {{active: object|null, undoTurn: (turn: string, options?: {onlyOwn?: boolean}) => Promise<object>}} history
  * @param {string} turn
@@ -307,30 +310,30 @@ export async function undoAgentTurn(history, turn, { ask, run = task => task(), 
 }
 
 /**
- * What a conversation knows of the history as its turn ends: the tracker
+ * What a conversation knows of the history as its turn ends: the history
  * and branch shown, each step in effect (on the path to the step shown, the
  * opening left out) with what it did (`toldStep`) and its author, so a step
- * removed later is still said, and the tracker's next step number (the
- * steps made since, anywhere). Null without a tracker.
+ * removed later is still said, and the history's next step number (the
+ * steps made since, anywhere). Null without a history.
  *
  * A step someone else took while the turn ran (the person coloring
- * mid-turn: numbered from `from`, the tracker's next step number as the
+ * mid-turn: numbered from `from`, the history's next step number as the
  * turn began, and not of `ownTurns`) is not something the agent saw: it is
  * left out of the steps seen and listed in `during`, so the next message
  * tells it (in the snapshot it would never be "new").
  * The record is plain data, kept with the conversation (`chat/conversation.js`
  * `transcriptOf`: a reload, a saved state or a shared session keeps what its
  * agent last saw) and by an outside agent's connection (`bridge/agent-calls.js`);
- * `isHistorySeen` checks one read back. It names the tracker (id, name) and its
+ * `isHistorySeen` checks one read back. It names the history (id, name) and its
  * dataset, so the next message can say the history shown is another one
  * (a session loaded beside, another dataset opened).
- * @param {object|null} tree - the tracker shown
+ * @param {object|null} tree - the history shown
  * @param {{from?: number|null, ownTurns?: Set<string>, conversation?: string|null}} [turn] - `from`: the
- *   tracker's next step number as the turn began (null: none known, every
+ *   history's next step number as the turn began (null: none known, every
  *   step in effect counts as seen); `ownTurns`: the turns of the conversation;
  *   `conversation`: the chat's conversation of that turn (a chat that follows
- *   the tracker shown carries the record into the conversation it shows next)
- * @returns {{tracker: string, name: string, dataset: {id: string|null, name: string|null},
+ *   the history shown carries the record into the conversation it shows next)
+ * @returns {{history: string, name: string, dataset: {id: string|null, name: string|null},
  *   branch: {id: string, name: string}|null, next: number,
  *   steps: Array<{id: string, sentence: string, by: object}>, during: string[]}|null}
  */
@@ -341,7 +344,7 @@ export function historySeen(tree, { from = null, ownTurns = new Set(), conversat
   const tookDuring = step => from !== null && stepNumber(step.id) >= from && !(step.by.turn !== null && ownTurns.has(step.by.turn));
   const branch = tree.branches?.get?.(tree.activeBranch) ?? null;
   return {
-    tracker: tree.id,
+    history: tree.id,
     name: typeof tree.name === 'string' ? tree.name : '',
     dataset: { id: tree.dataset?.id ?? null, name: tree.dataset?.name ?? null },
     branch: branch === null ? null : { id: branch.id, name: branch.name },
@@ -352,7 +355,7 @@ export function historySeen(tree, { from = null, ownTurns = new Set(), conversat
   };
 }
 
-const SEEN_KEYS = new Set(['tracker', 'name', 'dataset', 'branch', 'next', 'steps', 'during', 'conversation']);
+const SEEN_KEYS = new Set(['history', 'name', 'dataset', 'branch', 'next', 'steps', 'during', 'conversation']);
 const isText = value => typeof value === 'string';
 const isTextOrNull = value => value === null || typeof value === 'string';
 
@@ -364,9 +367,9 @@ const isTextOrNull = value => value === null || typeof value === 'string';
  */
 export function isHistorySeen(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
-  const { tracker, name, dataset, branch, next, steps, during, conversation } = value;
+  const { history, name, dataset, branch, next, steps, during, conversation } = value;
   const isBy = by => by !== null && typeof by === 'object' && isText(by.origin) && isTextOrNull(by.agent) && isTextOrNull(by.turn);
-  return isText(tracker) && tracker.length > 0 && isText(name)
+  return isText(history) && history.length > 0 && isText(name)
     && dataset !== null && typeof dataset === 'object' && isTextOrNull(dataset.id) && isTextOrNull(dataset.name)
     && (branch === null || (typeof branch === 'object' && isText(branch.id) && isText(branch.name)))
     && Number.isInteger(next) && next >= 0
@@ -436,23 +439,38 @@ function byAuthor(steps, ownTurns) {
 /** How many of the steps in effect a switch says (the latest ones). */
 const SWITCH_STEPS = 5;
 
-/** A tracker and its dataset, as the model is told them. */
-function trackerWords(name, dataset, otherDataset) {
-  const named = quoteName(name === '' ? 'Tracker' : name);
+/** A history and its dataset, as the model is told them. */
+function historyWords(name, dataset, otherDataset) {
+  const named = quoteName(name === '' ? 'History' : name);
   return dataset !== null && dataset !== otherDataset ? `${named} of the dataset ${quoteName(dataset)}` : named;
 }
 
-/** Where a tracker came from, as the model is told it (a session file loaded, a replay), or null. */
+/**
+ * Which history and dataset the tab that answers an agent from outside it
+ * shows, as one sentence: with the agent's first answer, and, with `another`,
+ * with the first after another tab answered it (the person went to this one).
+ * @param {object} tree - the history shown
+ * @param {{another: boolean}} which
+ * @returns {string}
+ */
+export function answeringTabSentence(tree, { another }) {
+  const shows = `shows the history ${historyWords(typeof tree.name === 'string' ? tree.name : '', tree.dataset?.name ?? null, null)}`;
+  return another
+    ? `This answer is from another tab than your last one: this tab ${shows}. The person went to it since. What you read or changed before is in the other tab; if your work belongs there, ask them to go back to it.`
+    : `The Cellucid tab that answers you ${shows}.`;
+}
+
+/** Where a history came from, as the model is told it (a session file loaded, a replay), or null. */
 function startWords(tree) {
   const start = tree.start ?? null;
   if (start?.kind === 'import' && typeof start.from?.file === 'string') return `loaded from the session file ${quoteName(start.from.file)}`;
-  if (start?.kind === 'replay' && typeof start.from?.tracker?.name === 'string') return `a replay of ${quoteName(start.from.tracker.name)}`;
+  if (start?.kind === 'replay' && typeof start.from?.history?.name === 'string') return `a replay of ${quoteName(start.from.history.name)}`;
   return null;
 }
 
 /**
- * The history shown is another tracker than the one `seen` names (a session
- * file loaded beside, a saved state opened, another dataset or tracker
+ * The history shown is another history than the one `seen` names (a session
+ * file loaded beside, a saved state opened, another dataset or history
  * shown): which one, where it came from, and its steps in effect, compactly
  * (a count by author, the latest steps), so the model never takes the
  * history before for this one (a "same questions please" would read as a
@@ -460,10 +478,10 @@ function startWords(tree) {
  */
 function switchSentence(tree, seen, ownTurns, { conversation = null } = {}) {
   const now = historySeen(tree);
-  const parts = [`the history shown is now ${trackerWords(now.name, now.dataset.name, seen.dataset?.name ?? null)}`];
+  const parts = [`the history shown is now ${historyWords(now.name, now.dataset.name, seen.dataset?.name ?? null)}`];
   const from = startWords(tree);
   if (from !== null) parts[0] += `, ${from}`;
-  parts[0] += ` (it was ${trackerWords(seen.name ?? '', seen.dataset?.name ?? null, now.dataset.name)})`;
+  parts[0] += ` (it was ${historyWords(seen.name ?? '', seen.dataset?.name ?? null, now.dataset.name)})`;
   if (now.steps.length === 0) {
     parts.push('no step is in effect there yet');
   } else {
@@ -473,7 +491,7 @@ function switchSentence(tree, seen, ownTurns, { conversation = null } = {}) {
       + `the ${latest.length === now.steps.length ? countNoun(latest.length, 'step', 'steps') : `latest ${latest.length}`}: ${sentenceList(latest)}`);
   }
   if (conversation !== null && seen.conversation !== undefined && seen.conversation !== conversation) {
-    parts.push(`this conversation is not the one of your last turn: that one stays with ${trackerWords(seen.name ?? '', seen.dataset?.name ?? null, now.dataset.name)}`);
+    parts.push(`this conversation is not the one of your last turn: that one stays with ${historyWords(seen.name ?? '', seen.dataset?.name ?? null, now.dataset.name)}`);
   }
   return `Since your last turn the person changed what is shown: ${parts.join('; ')}. Read this history before relying on it; it is not the one your earlier replies spoke of.`;
 }
@@ -481,13 +499,13 @@ function switchSentence(tree, seen, ownTurns, { conversation = null } = {}) {
 /**
  * What changed in the history since `seen` (`historySeen` as the agent's last
  * turn ended), as one sentence for the model, or null when nothing did. On
- * the same tracker: its steps undone, removed, taken by others (each by what it did);
- * another tracker shown (a session loaded beside, a saved state, another
+ * the same history: its steps undone, removed, taken by others (each by what it did);
+ * another history shown (a session loaded beside, a saved state, another
  * dataset): which, where from, and its steps in effect (`switchSentence`).
  * `ownTurns`: the turns of the agent's conversation (or connection);
  * `conversation`: the conversation this message is in, when `seen` was
- * carried from another one (the chat followed the tracker shown).
- * @param {object|null} tree - the tracker shown now
+ * carried from another one (the chat followed the history shown).
+ * @param {object|null} tree - the history shown now
  * @param {ReturnType<typeof historySeen>} seen
  * @param {Set<string>} ownTurns
  * @param {{conversation?: string|null}} [options]
@@ -495,7 +513,7 @@ function switchSentence(tree, seen, ownTurns, { conversation = null } = {}) {
  */
 export function historySinceSentence(tree, seen, ownTurns, options = {}) {
   if (!tree || !seen) return null;
-  if (seen.tracker !== tree.id) return switchSentence(tree, seen, ownTurns, options);
+  if (seen.history !== tree.id) return switchSentence(tree, seen, ownTurns, options);
   const nowSeen = historySeen(tree);
   const now = nowSeen.steps;
   const nowIds = new Set(now.map(step => step.id));

@@ -5,7 +5,7 @@
  *
  * Each is a disclosure under a section heading, collapsed by default, whose
  * header says what it holds in one line while collapsed (`setSummary`), so
- * nothing is hidden silently: "100% cells · genes 6%", "3 embeddings ·
+ * nothing is hidden silently: "100% cells · genes read for 6%", "3 embeddings ·
  * UMAP 2D". Whether each is open is this viewer's preference, kept in this
  * browser (`localStorage`, every access guarded: a window that keeps nothing
  * starts collapsed) and never in a session or the address.
@@ -20,6 +20,7 @@
 import { bindDisclosure } from '../components/controls.js';
 import { formatShare, formatCompactCount } from '../../../utils/format-units.js';
 import { webStorage } from '../../../utils/web-storage.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /** The sections, by name: their header button and summary ids. */
 export const SESSION_SECTIONS = Object.freeze({
@@ -55,8 +56,9 @@ function storageOf(ownerDocument) {
 
 /**
  * The Subsampling summary: the share of the dataset's cells open, and, when
- * genes are read for a sample of them, its share of the open cells ("100%
- * cells · genes 0.17%"); "" with no dataset.
+ * genes are read for a sample of them, its share of the open cells, as
+ * the control Genes read for names it ("100% cells · genes read for 0.17%");
+ * "" with no dataset.
  *
  * @param {{nObs: number, kept: ArrayLike<number>|null}|null} subset - The open cells (`getCellSubset`)
  * @param {{cells: number, of: number}|null} genes - The gene sample (`DataState.getGeneSample`)
@@ -75,7 +77,7 @@ export function subsamplingSummary(subset, genes, growth = null, opening = null)
   const open = subset.kept === null ? subset.nObs : subset.kept.length;
   const cells = `${formatShare(open, subset.nObs)} cells`;
   if (growth !== null && growth !== undefined) return `${cells} · reading genes ${formatCompactCount(growth.cells)}`;
-  return genes === null || genes === undefined ? cells : `${cells} · genes ${formatShare(genes.cells, genes.of)}`;
+  return genes === null || genes === undefined ? cells : `${cells} · genes read for ${formatShare(genes.cells, genes.of)}`;
 }
 
 /**
@@ -89,7 +91,7 @@ export function subsamplingSummary(subset, genes, growth = null, opening = null)
  */
 export function expandSessionSection(ownerDocument, name) {
   const section = SESSION_SECTIONS[name];
-  if (section === undefined) throw new RangeError(`No Session section "${String(name)}".`);
+  if (section === undefined) throw Object.assign(new RangeError(`No Session section "${String(name)}".`), { code: 'session-section-unknown' });
   const panel = ownerDocument.getElementById('session-section');
   if (panel !== null && 'open' in panel && !panel.open) panel.open = true;
   const header = ownerDocument.getElementById(section.toggle);
@@ -111,7 +113,7 @@ export function initSessionSections(ownerDocument) {
   const open = readOpen(storage);
   for (const [name, section] of Object.entries(SESSION_SECTIONS)) {
     const header = ownerDocument.getElementById(section.toggle);
-    if (header === null) throw new TypeError(`The Session section "${name}" needs its header #${section.toggle}.`);
+    if (header === null) throw new ContractError('session-section-header', `The Session section "${name}" needs its header #${section.toggle}.`);
     const content = ownerDocument.getElementById(header.getAttribute('aria-controls'));
     bindDisclosure({
       header,
@@ -124,12 +126,9 @@ export function initSessionSections(ownerDocument) {
   return {
     setSummary(name, text) {
       const section = SESSION_SECTIONS[name];
-      if (section === undefined) throw new RangeError(`No Session section "${String(name)}".`);
+      if (section === undefined) throw Object.assign(new RangeError(`No Session section "${String(name)}".`), { code: 'session-section-unknown' });
       const summary = ownerDocument.getElementById(section.summary);
-      if (summary !== null && summary.textContent !== text) {
-        summary.textContent = text;
-        summary.title = text;
-      }
+      if (summary !== null && summary.textContent !== text) summary.textContent = text;
     },
     destroy() {
       lifecycle.abort();

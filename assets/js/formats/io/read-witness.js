@@ -62,6 +62,13 @@ export class ReadWitness {
     return this._reads.has(key);
   }
 
+  /** The reads of `key` within `[start, end)` are evidence no more: their bytes were damaged on their way (`anew.js`). */
+  forget(key, start, end) {
+    const ranges = this._reads.get(key);
+    for (const [name, read] of ranges ?? []) if (read.start < end && read.start + read.length > start) ranges.delete(name);
+    if (ranges?.size === 0) this._reads.delete(key);
+  }
+
   /** What `bytes` read of `key` at `start` are, from now on what that range holds. */
   note(key, start, bytes) {
     const firstBytes = Math.min(bytes.length, WITNESS_BYTES);

@@ -4,12 +4,19 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { createBackdropLookRenderer } from '../assets/js/rendering/backdrops/backdrop-look-renderer.js';
 import {
+  createProgramBatch,
   deleteGlObject,
   deleteProgramReleasingUse,
   deleteTextureTracked,
+  enableParallelCompile,
+  forgetHeldPrograms,
   restorableTexture,
+  startLink,
 } from '../assets/js/rendering/gl-utils.js';
+import { createPulseSampleMask } from '../assets/js/rendering/pulse-sample-mask.js';
+import { createFakeWebGl2 } from './helpers/fake-webgl2.mjs';
 
 /**
  * Re-binding a deleted object raises INVALID_OPERATION (0x502), and nothing
@@ -55,6 +62,132 @@ test('deleting another program leaves the current one in use', () => {
   deleteProgramReleasingUse(gl, other);
   deleteProgramReleasingUse(gl, null);
   assert.deepEqual(gl.calls, [['deleteProgram', other]]);
+});
+
+/**
+ * A context whose GPU links until the test says it has (`link`), with the
+ * programs deleted so far and the statuses read; `parallel` says whether the
+ * browser offers KHR_parallel_shader_compile.
+ */
+function linkingContext({ parallel = true } = {}) {
+  const context = createFakeWebGl2({ width: 8, height: 8 }, parallel ? { extensions: ['KHR_parallel_shader_compile'] } : {});
+  const { gl } = context;
+  let linked = false;
+  let lost = false;
+  const answer = gl.getProgramParameter;
+  const statuses = [];
+  gl.getProgramParameter = function (program, pname) {
+    statuses.push(pname);
+    return pname === 0x91b1 ? linked : Reflect.apply(answer, this, [program, pname]);
+  };
+  gl.isContextLost = () => lost;
+  const deleted = () => context.calls.filter(([name]) => name === 'deleteProgram').map(([, program]) => program);
+  return { gl, deleted, statuses, link: () => { linked = true; }, lose: () => { lost = true; } };
+}
+
+test('a program the GPU still links is deleted in the frame that finds its link complete, with no wait for it', t => {
+  // Deleted at once, Chromium leaves INVALID_VALUE (0x501) in the error queue
+  // for the next owner that reads it.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { gl, deleted, statuses, link } = linkingContext();
+  enableParallelCompile(gl);
+  const program = gl.createProgram();
+  startLink(gl, program);
+  deleteProgramReleasingUse(gl, program);
+  deleteProgramReleasingUse(gl, program);
+  t.mock.timers.tick(16);
+  assert.deepEqual(deleted(), []);
+  link();
+  t.mock.timers.tick(16);
+  assert.deepEqual(deleted(), [program], 'once, whoever let go of it twice');
+  assert.equal(statuses.includes(gl.LINK_STATUS), false, 'reading the status would wait for the link');
+  const asked = statuses.length;
+  t.mock.timers.tick(160);
+  assert.equal(statuses.length, asked, 'nothing is asked once none is held');
+});
+
+test('a program is deleted at once where its link cannot still be asked for, and forgotten with a lost context', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const enabled of [true, false]) {
+    const { gl, deleted } = linkingContext({ parallel: enabled === false });
+    if (enabled) enableParallelCompile(gl);
+    const program = gl.createProgram();
+    startLink(gl, program);
+    deleteProgramReleasingUse(gl, program);
+    assert.deepEqual(deleted(), [program], enabled ? 'the browser offers no extension' : 'no owner enabled it');
+  }
+  for (const drop of ['in the next frame', 'before a restored context is asked']) {
+    const { gl, deleted, statuses, lose, link } = linkingContext();
+    enableParallelCompile(gl);
+    const program = gl.createProgram();
+    startLink(gl, program);
+    deleteProgramReleasingUse(gl, program);
+    if (drop === 'in the next frame') lose();
+    else forgetHeldPrograms(gl);
+    link();
+    const asked = statuses.length;
+    t.mock.timers.tick(160);
+    assert.deepEqual([deleted(), statuses.length], [[], asked], drop);
+  }
+  // A restored context lets go of a program before the frame that would have
+  // checked the forgotten ones: that frame checks it, once, and so does each
+  // frame after it until it is deleted.
+  const { gl, deleted, statuses, link } = linkingContext();
+  enableParallelCompile(gl);
+  const forgotten = gl.createProgram();
+  startLink(gl, forgotten);
+  deleteProgramReleasingUse(gl, forgotten);
+  forgetHeldPrograms(gl);
+  const program = gl.createProgram();
+  startLink(gl, program);
+  deleteProgramReleasingUse(gl, program);
+  const askedPerFrame = [];
+  for (let frame = 0; frame < 3; frame += 1) {
+    const asked = statuses.length;
+    t.mock.timers.tick(16);
+    askedPerFrame.push(statuses.length - asked);
+  }
+  assert.deepEqual(askedPerFrame, [1, 1, 1], 'one check a frame');
+  link();
+  t.mock.timers.tick(16);
+  assert.deepEqual(deleted(), [program]);
+});
+
+test('the pulse mask, the backdrop looks and a failed batch let go of a program that links only once it has', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const owners = {
+    'the pulse mask': gl => {
+      const mask = createPulseSampleMask(gl);
+      mask.prepare();
+      mask.dispose();
+    },
+    'the backdrop looks': gl => {
+      const looks = createBackdropLookRenderer(gl, {
+        invalidate() {}, requestFrame() {}, prefersReducedMotion: () => true, readViewSource: () => null,
+      });
+      looks.setLook('atelier');
+      t.mock.timers.tick(100);
+      looks.dispose();
+    },
+    'a batch whose second program cannot be made': gl => {
+      enableParallelCompile(gl);
+      const createProgram = gl.createProgram;
+      let made = 0;
+      gl.createProgram = function () { return ++made === 2 ? null : Reflect.apply(createProgram, this, []); };
+      const spec = { label: 'a', vs: 'VS', fs: 'FS' };
+      assert.throws(() => createProgramBatch(gl, [spec, spec]), { code: 'gl-program-allocation' });
+    },
+  };
+  for (const [name, letGo] of Object.entries(owners)) {
+    const { gl, deleted, statuses, link } = linkingContext();
+    letGo(gl);
+    t.mock.timers.tick(16);
+    assert.deepEqual(deleted(), [], `${name}: none is deleted while it links`);
+    assert.equal(statuses.includes(gl.LINK_STATUS), false, `${name}: none is waited for`);
+    link();
+    t.mock.timers.tick(16);
+    assert.ok(deleted().length > 0, `${name}: deleted once linked`);
+  }
 });
 
 test('a saved binding of a deleted texture is not restored', () => {
@@ -113,15 +246,10 @@ test('renderers delete programs and textures only through the helpers', () => {
   const direct = [];
   for (const file of files) {
     const relative = path.relative(root, file);
-    // gl-utils owns both deletions (and deletes programs it has just created
-    // and never used); the point renderer unbinds its own programs before
-    // retiring them (`_markProgramUnbindIfOwned`).
+    // gl-utils owns both deletions.
     if (relative === 'gl-utils.js') continue;
     const source = readFileSync(file, 'utf8');
-    const pattern = relative === 'high-perf-renderer.js'
-      ? /\bgl\.deleteTexture\(/g
-      : /\bgl\.delete(?:Program|Texture)\(/g;
-    for (const match of source.matchAll(pattern)) {
+    for (const match of source.matchAll(/\bgl\.delete(?:Program|Texture)\(/g)) {
       const line = source.slice(0, match.index).split('\n').length;
       direct.push(`${relative}:${line}`);
     }

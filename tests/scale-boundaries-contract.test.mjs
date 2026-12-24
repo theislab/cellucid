@@ -39,7 +39,7 @@ test('orderByKey is the stable ascending order of 32-bit keys', () => {
     const expected = Array.from({ length: n }, (_, i) => i).sort((a, b) => keys[a] - keys[b] || a - b);
     assert.deepEqual([...order], expected, `${n} keys below ${spread}`);
   }
-  assert.throws(() => orderByKey([3, 1]), /Uint32Array/);
+  assert.throws(() => orderByKey([3, 1]), { code: 'radix-keys' });
 });
 
 test('an export orders more cells than a Map holds by original position, in linear time', () => {
@@ -165,7 +165,7 @@ test('an export stops at its signal between batches', async () => {
     signal: controller.signal,
     onProgress: () => controller.abort(new DOMException('stop', 'AbortError')),
   });
-  await assert.rejects(pending, /stop/);
+  await assert.rejects(pending, error => error === controller.signal.reason);
   // The batch written, and the two read ahead of it then the one asked as
   // it was taken: never the other six.
   assert.ok(adapter.reads <= 4, `${adapter.reads} batches read`);
@@ -194,8 +194,8 @@ test('a boolean column is one byte a cell and codes as its values would, past a 
     assert.equal(typed.added, plain.added);
   }
   // Only false and true (or 0 and 1) are booleans.
-  assert.throws(() => decodeAnnDataBooleanFlags(Uint8Array.of(0, 2), null, 'not a boolean'), /not a boolean/);
-  assert.throws(() => decodeAnnDataBooleanFlags([true, 'yes'], null, 'not a boolean'), /not a boolean/);
+  assert.throws(() => decodeAnnDataBooleanFlags(Uint8Array.of(0, 2), null, 'not a boolean'), { code: 'anndata-boolean-value' });
+  assert.throws(() => decodeAnnDataBooleanFlags([true, 'yes'], null, 'not a boolean'), { code: 'anndata-boolean-value' });
   assert.deepEqual([...decodeAnnDataBooleanFlags([true, false, 1n, 0], null, 'x')], [1, 0, 1, 0]);
 });
 
@@ -204,8 +204,10 @@ function rowChunksRowByRow(rows, elementOf, chunkElements, extra = 0, held = nul
   let chunks = 0;
   let runs = 0;
   let kept = 0;
+  let keptRuns = 0;
   let last = -2;
   let lastFetched = -2;
+  let lastKept = -2;
   for (let i = 0; i < rows.length; i++) {
     const start = elementOf(rows[i]);
     const end = elementOf(rows[i] + 1) + extra;
@@ -215,14 +217,19 @@ function rowChunksRowByRow(rows, elementOf, chunkElements, extra = 0, held = nul
     if (first <= last) first = last + 1;
     if (stop < first) continue;
     for (let chunk = first; chunk <= stop; chunk++) {
-      if (held !== null && held(chunk)) { kept++; continue; }
+      if (held !== null && held(chunk)) {
+        if (chunk !== lastKept + 1) keptRuns++;
+        kept++;
+        lastKept = chunk;
+        continue;
+      }
       if (chunk !== lastFetched + 1) runs++;
       chunks++;
       lastFetched = chunk;
     }
     last = stop;
   }
-  return { chunks, runs, kept, gaps: 0 };
+  return { chunks, runs, kept, keptRuns, gaps: 0 };
 }
 
 /** The share of index chunks the rows touch, row by row: the definition of `keptChunkShare`. */
@@ -269,7 +276,7 @@ test('pricing the chunks of a gene read walks runs of rows, with the row-by-row 
   // Every row of a file past 2^24 rows: a handful of runs, priced at once.
   const every = new Uint32Array(PAST_SET_LIMIT);
   for (let i = 0; i < every.length; i++) every[i] = i;
-  assert.deepEqual(rowChunks(every, row => row * 4, 65536), { chunks: Math.ceil(PAST_SET_LIMIT * 4 / 65536), runs: 1, kept: 0, gaps: 0 });
+  assert.deepEqual(rowChunks(every, row => row * 4, 65536), { chunks: Math.ceil(PAST_SET_LIMIT * 4 / 65536), runs: 1, kept: 0, keptRuns: 0, gaps: 0 });
 });
 
 test('a string index answers as a Map of the names would, without a Map', async () => {
@@ -297,25 +304,26 @@ test('a cell table is read typed in one pass and matched to its cells by name', 
     const bytes = new TextEncoder().encode(text);
     return { size: bytes.length, read: async (offset, length) => bytes.subarray(offset, offset + length) };
   };
-  // Rows out of order, a cell named twice (the later row wins), one unknown,
+  // Rows out of order, a cell named twice (neither row is its own), one unknown,
   // a quoted text field, missing values, a byte-order mark, CRLF lines.
   const csv = '﻿cell,UMAP_1,UMAP_2,leiden,score,donor\r\n' +
-    'c2,0.5,1,3,NA,"d,1"\r\nc0,1.5,2,10,0.25,d2\r\nzz,9,9,1,1,d3\r\nc2,2.5,3,3,1e2,d2\r\n\r\nc1,,4,,7,\r\n';
-  const table = await readTable(reader(csv), { cells: ['c0', 'c1', 'c2'] });
+    'c2,0.5,1,3,NA,"d,1"\r\nc0,1.5,2,10,0.25,d2\r\nzz,9,9,1,1,d3\r\nc2,2.5,3,3,1e2,d3\r\n\r\nc1,,4,,7,\r\nc3,2.5,3,3,1e2,d2\r\n';
+  const table = await readTable(reader(csv), { cells: ['c0', 'c1', 'c2', 'c3'] });
   assert.deepEqual(table.names, ['cell', 'UMAP_1', 'UMAP_2', 'leiden', 'score', 'donor']);
-  assert.equal(table.rows, 5);
-  assert.deepEqual([...table.rowOf], [2, 0, -1, 2, 1]);
+  assert.equal(table.rows, 6);
+  assert.deepEqual([...table.rowOf], [-1, 0, -1, -1, 1, 3]);
+  assert.deepEqual(table.unplaced, { uneven: 1, unordered: 0 });
   assert.equal(table.ragged, null);
-  const joined = joinTable(table, 3);
-  assert.equal(joined.matched, 4);
+  const joined = joinTable(table, 4);
+  assert.equal(joined.matched, 3);
   assert.deepEqual(joined.obsm.map(entry => entry.name), ['X_umap']);
-  assert.deepEqual([...joined.obsm[0].values], [1.5, NaN, 2.5, 2, 4, 3]);
+  assert.deepEqual([...joined.obsm[0].values], [1.5, NaN, NaN, 2.5, 2, 4, NaN, 3]);
   const byName = Object.fromEntries(joined.columns.map(entry => [entry.name, entry.column]));
   assert.deepEqual(byName.leiden.categories, ['3', '10'], 'a clustering of numbers in numeric order');
-  assert.deepEqual([...byName.leiden.codes], [1, -1, 0]);
-  assert.deepEqual([...byName.score.values], [0.25, 7, 100]);
-  assert.deepEqual(byName.donor.categories, ['d2'], 'only labels the cells keep (row 1 was replaced; zz is no cell)');
-  assert.deepEqual([...byName.donor.codes], [0, -1, 0]);
+  assert.deepEqual([...byName.leiden.codes], [1, -1, -1, 0]);
+  assert.deepEqual([...byName.score.values], [0.25, 7, NaN, 100]);
+  assert.deepEqual(byName.donor.categories, ['d2'], 'only labels the cells keep (c2 has two rows; zz is no cell)');
+  assert.deepEqual([...byName.donor.codes], [0, -1, -1, 0]);
   // A header-less table names its columns; a ragged one says where.
   const plain = await readTable(reader('c0\t1\t2\nc1\t3\t4\n'), { cells: ['c0', 'c1'] });
   assert.deepEqual(plain.names, ['column_1', 'column_2', 'column_3']);

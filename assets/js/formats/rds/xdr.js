@@ -26,6 +26,7 @@
 import { RdsFormatError } from './errors.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { allocateTypedArray } from '../../utils/large-arrays.js';
+import { ContractError } from '../../utils/errors.js';
 
 const EMPTY = new Uint8Array(0);
 
@@ -71,7 +72,7 @@ export class XdrReader {
       for (;;) {
         const { value, done } = await iterator.next();
         if (done) return null;
-        if (!(value instanceof Uint8Array)) throw new TypeError('An R stream piece must be a Uint8Array.');
+        if (!(value instanceof Uint8Array)) throw new ContractError('rds-stream-piece', 'An R stream piece must be a Uint8Array.');
         if (value.length === 0) continue;
         const piece = { bytes: value, start };
         start += value.length;
@@ -93,7 +94,7 @@ export class XdrReader {
       if (next >= file.size) return null;
       const length = Math.min(windowBytes, file.size - next);
       const bytes = await file.read(next, length);
-      if (bytes.length !== length) throw new RdsFormatError(`A read of ${formatCountOf(length, 'byte')} at ${next} returned ${bytes.length}.`);
+      if (bytes.length !== length) throw new RdsFormatError('read-short', `A read of ${formatCountOf(length, 'byte')} at ${next} returned ${bytes.length}.`);
       const piece = { bytes, start: next };
       next += length;
       return piece;
@@ -130,7 +131,7 @@ export class XdrReader {
   }
 
   _ended(missing) {
-    return new RdsFormatError(
+    return new RdsFormatError('rds-truncated',
       `The R stream ends ${formatCountOf(missing, 'byte')} before the item being read; the file is truncated or damaged.`
     );
   }
@@ -152,7 +153,7 @@ export class XdrReader {
         continue;
       }
       if (piece.start !== this.base + this.buf.length) {
-        throw new RdsFormatError('The R stream reader lost its place between two pieces.');
+        throw new RdsFormatError('rds-position-lost', 'The R stream reader lost its place between two pieces.');
       }
       const take = Math.min(piece.bytes.length, n - remainder);
       const joined = allocateTypedArray(Uint8Array, remainder + take, 'An R value');
@@ -207,7 +208,7 @@ export class XdrReader {
    */
   async transfer(n, write) {
     if (this.size !== null && this.position + n > this.size) {
-      throw new RdsFormatError(`An item declares ${formatCountOf(n, 'byte')} at offset ${this.position}, past the end of the ${this.size}-byte stream.`);
+      throw new RdsFormatError('rds-item-past-end', `An item declares ${formatCountOf(n, 'byte')} at offset ${this.position}, past the end of the ${this.size}-byte stream.`);
     }
     let left = n;
     if (write === null && this._jump !== null && left > this.available) {

@@ -177,7 +177,7 @@ async function expectRejectedBeforeNative(compressed, maxOutputBytes, expected) 
   );
 }
 
-const MALFORMED_MEMBER = /Gzip input is not exactly one well-formed member/;
+const MALFORMED_MEMBER = { code: 'gzip-member' };
 
 test('gzip decode restores stored, fixed, and dynamic DEFLATE exactly', async t => {
   const fixtures = [
@@ -222,7 +222,7 @@ test('gzip decode restores stored, fixed, and dynamic DEFLATE exactly', async t 
       await expectRejectedBeforeNative(
         compressed,
         fixture.input.byteLength - 1,
-        /ISIZE \d+ does not match the exact \d+-byte contract/,
+        { code: 'gzip-isize' },
       );
     });
   }
@@ -291,7 +291,7 @@ test('gzip decode accepts optional header fields and rejects a bad FHCRC', async
   await expectRejectedBeforeNative(
     reservedFlags,
     input.byteLength,
-    /reserved header flag/i,
+    { code: 'gzip-flags' },
   );
 });
 
@@ -303,7 +303,7 @@ test('honest oversized gzip bombs are rejected before native construction', asyn
   await expectRejectedBeforeNative(
     compressed,
     64 * 1024,
-    /ISIZE 131072 does not match the exact 65536-byte contract/,
+    { code: 'gzip-isize' },
   );
 });
 
@@ -313,20 +313,23 @@ test('over-declared gzip output is rejected before native construction', async (
   await expectRejectedBeforeNative(
     compressed,
     input.byteLength + 1,
-    /ISIZE \d+ does not match the exact \d+-byte contract/,
+    { code: 'gzip-isize' },
   );
 });
 
 test('a forged ISIZE cannot pass an under- or over-producing member', async () => {
   const input = encoder.encode('forged trailer '.repeat(200));
   const compressed = new Uint8Array(gzipSync(input));
+  // The same member with its own ISIZE written back is whole: what is refused below is the size alone.
+  const honest = await gzipDecompress(withIsize(compressed, input.byteLength), { maxOutputBytes: input.byteLength, signal: null });
+  assert.deepEqual(honest, new Uint8Array(input));
   for (const declared of [input.byteLength - 1, input.byteLength + 1]) {
     await assert.rejects(
       gzipDecompress(withIsize(compressed, declared), {
         maxOutputBytes: declared,
         signal: null,
       }),
-      /Decompressed data (exceeds limit|produced \d+ bytes; expected exactly)|not exactly one well-formed member/,
+      error => error.code === 'gzip-member' && error.cause instanceof TypeError,
     );
   }
 });
@@ -375,17 +378,17 @@ test('gzip decode rejects malformed DEFLATE streams', async () => {
   await expectRejectedBeforeNative(
     Uint8Array.of(0x1f, 0x8b, 8),
     0,
-    /truncated before its header and trailer/i,
+    { code: 'gzip-truncated' },
   );
   await expectRejectedBeforeNative(
     concatBytes(Uint8Array.of(0x1f, 0x8c, 8, 0), new Uint8Array(14)),
     0,
-    /invalid magic number/i,
+    { code: 'gzip-magic' },
   );
   await expectRejectedBeforeNative(
     concatBytes(Uint8Array.of(0x1f, 0x8b, 7, 0), new Uint8Array(14)),
     0,
-    /unsupported compression method 7/i,
+    { code: 'gzip-method' },
   );
 
   const truncatedSource = encoder.encode('truncated deflate stream');
@@ -455,7 +458,7 @@ test('sliced input streams every part in bounded slices and in order', async () 
   assert.deepEqual(concatBytes(...slices), concatBytes(first, second));
   assert.throws(
     () => createSlicedInputStream([new ArrayBuffer(1)]),
-    /Uint8Array parts/,
+    { code: 'inflate-input-parts' },
   );
 });
 

@@ -22,6 +22,7 @@ import {
   assertExactFunction,
   assertViewId
 } from './viewer-contracts.js';
+import { ContractError } from '../../utils/errors.js';
 
 /** The field of view of a presented area this wide and tall (CSS px); a degenerate one keeps the base. */
 function paneFieldOfView(width, height) {
@@ -80,7 +81,7 @@ export function runSynchronousBorrowedViewDataCallback(
       typeof result.then === 'function'
     );
     if (thenable) {
-      resultBoundaryError = new TypeError(
+      resultBoundaryError = new ContractError('borrowed-view-sync',
         'Borrowed-view-data callback must complete synchronously and must not return a Promise or thenable.'
       );
     }
@@ -107,7 +108,7 @@ export function runSynchronousBorrowedViewDataCallback(
 
 function assertPositiveFinite(value, label) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-    throw new TypeError(`${label} must be one positive finite number.`);
+    throw new ContractError('presented-positive-number', `${label} must be one positive finite number.`);
   }
   return value;
 }
@@ -129,7 +130,7 @@ function assertPositiveFinite(value, label) {
  */
 export function getPresentedGridColumns(viewCount, areaWidth, areaHeight) {
   if (!Number.isSafeInteger(viewCount) || viewCount <= 0) {
-    throw new RangeError('Presented grid view count must be a positive safe integer.');
+    throw Object.assign(new RangeError('Presented grid view count must be a positive safe integer.'), { code: 'presented-grid-count' });
   }
   assertPositiveFinite(areaWidth, 'Presented grid area width');
   assertPositiveFinite(areaHeight, 'Presented grid area height');
@@ -187,7 +188,7 @@ export function resolvePresentedLayout(options) {
     typeof options !== 'object' ||
     Array.isArray(options)
   ) {
-    throw new TypeError(
+    throw new ContractError('presented-layout-options',
       'Presented layout requires one exact options object.'
     );
   }
@@ -204,7 +205,7 @@ export function resolvePresentedLayout(options) {
     !Number.isSafeInteger(canvasHeight) ||
     canvasHeight <= 0
   ) {
-    throw new TypeError(
+    throw new ContractError('presented-canvas-size',
       'Presented-view canvas dimensions must be positive safe integers.'
     );
   }
@@ -215,12 +216,12 @@ export function resolvePresentedLayout(options) {
     typeof leftOcclusionRatio !== 'number' ||
     !(leftOcclusionRatio >= 0 && leftOcclusionRatio <= 1)
   ) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'Presented left occlusion ratio must be a number between 0 and 1.'
-    );
+    ), { code: 'presented-occlusion-ratio' });
   }
   if (mode !== 'single' && mode !== 'grid') {
-    throw new TypeError(
+    throw new ContractError('presented-layout-mode',
       'Presented-view layout mode must be exactly "single" or "grid".'
     );
   }
@@ -231,7 +232,7 @@ export function resolvePresentedLayout(options) {
     viewIds.some((id) => typeof id !== 'string' || id.length === 0) ||
     new Set(viewIds).size !== viewIds.length
   ) {
-    throw new TypeError(
+    throw new ContractError('presented-view-ids',
       'Presented-view inventory must contain unique non-empty view IDs.'
     );
   }
@@ -257,9 +258,9 @@ export function resolvePresentedLayout(options) {
   // narrow panes instead of an invalid layout.
   const maximumLeft = canvasWidth - cols;
   if (maximumLeft < 0 || canvasHeight < rows) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'Presented-view grid panes must have positive framebuffer dimensions.'
-    );
+    ), { code: 'presented-pane-size' });
   }
 
   const panes = [];
@@ -267,9 +268,9 @@ export function resolvePresentedLayout(options) {
   if (!gridMultiview) {
     const viewIndex = viewIds.indexOf(exactFocusedViewId);
     if (viewIndex < 0) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `Focused view "${exactFocusedViewId}" is absent from the presented render inventory.`
-      );
+      ), { code: 'presented-focused-view-absent' });
     }
     // NDC x of the presented area's center inside the full-canvas pane: the
     // center of [ratio, 1] in [0, 1] maps to NDC `ratio`.
@@ -383,14 +384,14 @@ export function getPresentedPane(layout, viewId) {
     typeof layout !== 'object' ||
     !Array.isArray(layout.panes)
   ) {
-    throw new TypeError('Presented pane lookup requires one resolved layout.');
+    throw new ContractError('presented-layout-unresolved', 'Presented pane lookup requires one resolved layout.');
   }
   for (const pane of layout.panes) {
     if (pane.viewId === exactViewId) return pane;
   }
-  throw new RangeError(
+  throw Object.assign(new RangeError(
     `View "${exactViewId}" is not presented in the current ${layout.layoutMode} layout.`
-  );
+  ), { code: 'presented-view-absent' });
 }
 
 /**
@@ -407,7 +408,7 @@ export function getPresentedPane(layout, viewId) {
  */
 export function getPresentedPaneAtCssPoint(layout, cssX, cssY) {
   if (!Number.isFinite(cssX) || !Number.isFinite(cssY)) {
-    throw new TypeError('Presented pane hit testing requires a finite point.');
+    throw new ContractError('presented-hit-point', 'Presented pane hit testing requires a finite point.');
   }
   if (!layout.gridMultiview) return layout.panes[0];
   const first = layout.panes[0];
@@ -426,15 +427,13 @@ export function getPresentedPaneAtCssPoint(layout, cssX, cssY) {
 }
 
 /**
- * Select the camera owner used by the actual point render for one pane.
- * The focused pane, and every pane linked to its camera (same representation,
- * cameras linked), consumes the current global camera; any other grid pane
- * consumes its stored per-view camera.
+ * Select the camera one view is drawn with. The focused view, and every view
+ * linked to its camera (same representation, cameras linked), takes the
+ * current global camera; any other view takes its own stored one.
  *
  * @param {{
  *   followsFocusedCamera: boolean,
  *   globalCameraState: Object,
- *   gridMultiview: boolean,
  *   storedCameraState: Object|null,
  *   viewId: string
  * }} options
@@ -446,7 +445,7 @@ export function selectPresentedCameraState(options) {
     typeof options !== 'object' ||
     Array.isArray(options)
   ) {
-    throw new TypeError(
+    throw new ContractError('presented-camera-options',
       'Presented-view camera selection requires one exact options object.'
     );
   }
@@ -455,14 +454,9 @@ export function selectPresentedCameraState(options) {
     options.followsFocusedCamera,
     'Presented-view camera following'
   );
-  const gridMultiview = assertExactBoolean(
-    options.gridMultiview,
-    'Presented-view grid ownership'
-  );
-  const useStored = gridMultiview && !follows;
-  const selected = useStored
-    ? options.storedCameraState
-    : options.globalCameraState;
+  const selected = follows
+    ? options.globalCameraState
+    : options.storedCameraState;
   return cloneCameraState(
     selected,
     `Presented camera state for view "${exactViewId}"`

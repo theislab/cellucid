@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { MAX_ELEMENT_NAME_BYTES, folderKey, portableColumnNames, portableElementName, requireElementKey } from '../assets/js/data/anndata/write/names.js';
+import { MAX_ELEMENT_NAME_BYTES, folderKey, portableColumnNames, portableElementName, portableNames, requireElementKey } from '../assets/js/data/anndata/write/names.js';
 import { openDatasetStore } from '../assets/js/data/anndata/open.js';
 import { writeAnnDataCopy } from '../assets/js/data/anndata/write/copy.js';
 import { attributeValue } from '../assets/js/data/anndata/elements.js';
@@ -23,9 +23,9 @@ const encoder = new TextEncoder();
 test('a name longer than 255 bytes in UTF-8 is refused with the rule\'s sentence', () => {
   assert.equal(MAX_ELEMENT_NAME_BYTES, 255);
   assert.equal(requireElementKey('L'.repeat(255), 'The obs column'), 'L'.repeat(255));
-  assert.throws(() => requireElementKey('L'.repeat(256), 'The obs column'), /is 256 bytes long in UTF-8, longer than the 255 a file name may be/);
+  assert.throws(() => requireElementKey('L'.repeat(256), 'The obs column'), { code: 'store-name-path' });
   // 86 CJK characters are 258 bytes: within 255 characters, past 255 bytes.
-  assert.throws(() => requireElementKey('细'.repeat(86), 'The obs column'), /is 258 bytes long in UTF-8/);
+  assert.throws(() => requireElementKey('细'.repeat(86), 'The obs column'), { code: 'store-name-path' });
 });
 
 test('a name a writer did not choose is written under its portable form, distinct from the others', () => {
@@ -45,6 +45,12 @@ test('a name a writer did not choose is written under its portable form, distinc
   const composed = new Set();
   assert.equal(portableElementName('café', composed), 'café');
   assert.equal(portableElementName('café', composed), 'café_2');
+});
+
+test('names side by side are each written under a name a store holds, the one that is one as it is', () => {
+  // The same names as cellucid-python's and cellucid-r's tests of theirs (`portable_names`, `.portable_names`).
+  const names = ['CD4/CD8', 'CD4_CD8', 'cd4_cd8', '', '..', '.zattrs', 'CON', 'v1.', 'a:b?', 'ok', 'é'.repeat(200)];
+  assert.deepEqual(portableNames(names, new Set()), ['CD4_CD8_2', 'CD4_CD8', 'cd4_cd8_3', '_', '__', '_.zattrs', '_CON', 'v1_', 'a_b_', 'ok', 'é'.repeat(127)]);
 });
 
 test('a name a computation makes of the data keeps its suffix whole, and a frame\'s columns of the data are each a column a store holds once', () => {

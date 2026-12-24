@@ -1,5 +1,5 @@
 /**
- * edgeR's quasi-likelihood test as Milo calls it (`numerics/linear-models/
+ * edgeR's quasi-likelihood test of a design's last columns (`numerics/linear-models/
  * edger-ql.js`, with `nb-glm.js`, `nb-dispersion.js`, `limma-robust.js` and
  * `../lowess.js`), held to R 4.5.3, edgeR 4.10.7 and limma 3.68.5
  * (`tests/fixtures/numerics/edger-ql-reference.json`, written by
@@ -19,15 +19,20 @@
  *   is the difference of two deviances near 10); residual degrees of
  *   freedom exactly.
  * - a design fitted by Levenberg's damping (a covariate beside the
- *   condition, or donors): edgeR stops a fit once a step lowers the
- *   deviance by less than 1e-6, so its coefficients are as near the maximum
- *   as that leaves, and a group whose counts are all 0 stops where its
- *   fitted values are near 1e-7 (the Cox–Reid term of the profile
- *   likelihood then depends on where, and so does the dispersion trend);
- *   no description fixes edgeR's path, so the two agree as far as their
- *   stopping points allow. Measured: dispersions within 5e-3, log fold
- *   change within 5e-4 absolute, F within 1e-2 absolute, p within 6e-4
- *   absolute or 5e-3 relative. Bars about twice those.
+ *   condition, or donors): edgeR stops a fit near its maximum, by a rule on
+ *   its last step, and the two take the same steps, so what is left is one
+ *   step more or less where that rule falls within rounding, and the
+ *   fold changes' own fits. The dispersions agree as a one-way design's
+ *   do only while a row's fitted zeros stay out of its likelihood, which the
+ *   pairs of small counts hold, in two orders of the donors. Measured:
+ *   dispersions within 7e-8 and quasi-dispersions within 3e-7 relative,
+ *   deviances within 5e-7, F within 2e-6, log fold change within 2.1e-4 and
+ *   p within 7e-5 (where F is near 0) absolute. Bars about twice those.
+ * - the one such design where a fit of edgeR's stops short (`SHORT`): at the
+ *   grid's smallest dispersion the profile likelihood of one of its rows is
+ *   1.1e-3 below that of the maximum, which Newton's method finds and these
+ *   fits do to 1e-8. The common dispersion follows it, and everything else
+ *   that. Measured: 1.5e-5 relative at most. Bars about twice that.
  * The robust moderation and R's lowess are held on their own too.
  */
 import assert from 'node:assert/strict';
@@ -48,10 +53,10 @@ const FIXTURE = JSON.parse(readFileSync(new URL('./fixtures/numerics/edger-ql-re
 const number = v => (v === null ? NaN : v === 'Infinity' ? Infinity : v === '-Infinity' ? -Infinity : v);
 
 /** The arrays of a run over `rows` rows, each longer than it needs and filled with `fill`. */
-function arraysOf(rows, samples, columns, extra = 0, fill = 0) {
+function arraysOf({ rows, samples, columns, tested }, extra = 0, fill = 0) {
   const { order, keys } = ascendingOrderScratch(rows);
   const made = {
-    state: new Float64Array(qlStateLength(rows, samples, columns) + extra),
+    state: new Float64Array(qlStateLength(rows, samples, columns, tested) + extra),
     whole: new Float64Array(qlWholeScratchLength(rows, samples, columns) + extra),
     range: new Float64Array(qlRangeScratchLength(samples, columns) + extra),
     moment: new Float64Array(qlMomentLength(rows) + extra),
@@ -66,17 +71,21 @@ function arraysOf(rows, samples, columns, extra = 0, fill = 0) {
 
 /** The five steps in turn, the two range steps split in blocks of `block` rows. */
 function runSteps(input, a, block = Infinity) {
-  const { rows, samples, columns, coefficient, counts, design } = input;
+  const { rows, samples, columns, tested, counts, design } = input;
   const libraries = input.libraries.map(number);
   tmmNormFactors(counts, rows, samples, libraries, a.factors, a.tmm, a.order, a.keys);
-  const kept = qlPrepare(counts, rows, samples, libraries, a.factors, design.map(number), columns, coefficient, a.state, a.whole);
-  for (let from = 0; from < kept; from += Math.min(block, kept)) qlProfiles(counts, rows, samples, columns, from, Math.min(kept, from + block), a.state, a.range);
-  qlTrend(counts, rows, samples, columns, a.state, a.whole, a.order, a.keys);
-  for (let from = 0; from < rows; from += Math.min(block, rows)) qlFits(counts, rows, samples, columns, from, Math.min(rows, from + block), a.state, a.range);
-  qlTest(counts, rows, samples, columns, a.state, a.whole, a.moment, a.order, a.keys);
+  const kept = qlPrepare(counts, rows, samples, libraries, a.factors, design.map(number), columns, tested, a.state, a.whole);
+  for (let from = 0; from < kept; from += Math.min(block, kept)) qlProfiles(counts, rows, samples, columns, tested, from, Math.min(kept, from + block), a.state, a.range);
+  qlTrend(counts, rows, samples, columns, tested, a.state, a.whole, a.order, a.keys);
+  for (let from = 0; from < rows; from += Math.min(block, rows)) qlFits(counts, rows, samples, columns, tested, from, Math.min(rows, from + block), a.state, a.range);
+  qlTest(counts, rows, samples, columns, tested, a.state, a.whole, a.moment, a.order, a.keys);
 }
 
-const rowOf = (a, name, rows) => Array.from(a.state.subarray(qlRowAt(QL_ROW[name], rows), qlRowAt(QL_ROW[name], rows) + rows));
+/** An answer of every row; the log fold changes a tested column after the other, as the reference holds them. */
+const rowOf = (a, name, { rows, tested }) => Array.from(a.state.subarray(qlRowAt(QL_ROW[name], rows), qlRowAt(QL_ROW[name], rows) + rows * (name === 'logFC' ? tested : 1)));
+
+/** The case one of whose fits edgeR leaves short of its maximum. */
+const SHORT = 'design: two groups, adjusted for a site and an age one sample lacks';
 
 /** The bars of a design's fits, by quantity: [absolute, relative] (within either). */
 const BARS = {
@@ -86,9 +95,14 @@ const BARS = {
     F: [1e-8, 1e-6], pValue: [0, 1e-6],
   },
   levenberg: {
-    normFactors: [0, 1e-12], logCPM: [5e-5, 0], dispersion: [0, 1e-2], commonDispersion: [0, 1e-2], deviance: [5e-2, 5e-3],
-    dfZeros: [0, 0], s2Prior: [0, 2e-3], s2Post: [0, 2e-3], dfPrior: [0, 1e-6], dfTotal: [0, 2e-3], logFC: [1.2e-3, 0],
-    F: [2e-2, 0], pValue: [1.2e-3, 1e-2],
+    normFactors: [0, 1e-12], logCPM: [1e-9, 0], dispersion: [0, 1.5e-7], commonDispersion: [0, 1e-7], deviance: [1e-6, 0],
+    dfZeros: [0, 0], s2Prior: [0, 6e-7], s2Post: [0, 6e-7], dfPrior: [0, 1e-6], dfTotal: [0, 1e-6], logFC: [4e-4, 0],
+    F: [3e-6, 0], pValue: [1.5e-4, 0],
+  },
+  short: {
+    normFactors: [0, 1e-12], logCPM: [1e-6, 0], dispersion: [0, 3e-5], commonDispersion: [0, 3e-5], deviance: [1e-6, 3e-5],
+    dfZeros: [0, 0], s2Prior: [0, 3e-5], s2Post: [0, 3e-5], dfPrior: [0, 1e-5], dfTotal: [0, 1e-5], logFC: [4e-4, 0],
+    F: [5e-6, 3e-5], pValue: [1.5e-4, 0],
   },
 };
 
@@ -102,45 +116,47 @@ function assertNear(actual, expected, [absolute, relative], what) {
   }
 }
 
-test('the quasi-likelihood test is edgeR\'s, as Milo calls it, within the bars its arithmetic leaves', () => {
+test('the quasi-likelihood test of a design\'s last columns, one or several, is edgeR\'s within the bars its arithmetic leaves', () => {
+  assert.ok(FIXTURE.cases.some(({ name }) => name === SHORT), 'the case held to bars of its own is one of the reference');
   for (const { name, input, expected } of FIXTURE.cases) {
-    const a = arraysOf(input.rows, input.samples, input.columns);
+    const a = arraysOf(input);
     runSteps(input, a);
-    const bars = BARS[expected.oneWay ? 'oneWay' : 'levenberg'];
-    assert.equal(a.state[qlValueAt(QL_VALUE.oneWay, input.rows)], expected.oneWay ? 1 : 0, `${name}: the layout`);
+    const bars = BARS[expected.oneWay ? 'oneWay' : name === SHORT ? 'short' : 'levenberg'];
+    assert.equal(a.state[qlValueAt(QL_VALUE.oneWay, input.rows, input.tested)], expected.oneWay ? 1 : 0, `${name}: the layout`);
     assertNear(a.factors, expected.normFactors, bars.normFactors, `${name}: normFactors`);
-    assertNear([a.state[qlValueAt(QL_VALUE.commonDispersion, input.rows)]], [expected.commonDispersion], bars.commonDispersion, `${name}: commonDispersion`);
-    for (const key of ['logCPM', 'dispersion', 'deviance', 'dfZeros', 's2Prior', 's2Post', 'dfPrior', 'dfTotal', 'logFC', 'F', 'pValue']) {
-      assertNear(rowOf(a, key, input.rows), expected[key], bars[key], `${name}: ${key}`);
+    assertNear([a.state[qlValueAt(QL_VALUE.commonDispersion, input.rows, input.tested)]], [expected.commonDispersion], bars.commonDispersion, `${name}: commonDispersion`);
+    for (const key of ['logCPM', 'dispersion', 'deviance', 'dfZeros', 'logFC', 's2Prior', 's2Post', 'dfPrior', 'dfTotal', 'F', 'pValue']) {
+      assertNear(rowOf(a, key, input), expected[key], bars[key], `${name}: ${key}`);
     }
   }
 });
 
 test('the range steps split in blocks, and longer arrays holding another run\'s leftovers, give the same bits', () => {
   for (const { input } of FIXTURE.cases.filter((_, i) => i % 3 === 0)) {
-    const whole = arraysOf(input.rows, input.samples, input.columns);
+    const whole = arraysOf(input);
     runSteps(input, whole);
-    const split = arraysOf(input.rows, input.samples, input.columns, 37, 1.5e300);
+    const split = arraysOf(input, 37, 1.5e300);
     runSteps(input, split, 97);
     // The answers: every row and the fit's numbers.
-    const answers = qlValueAt(QL_VALUE.commonDispersion, input.rows) + 1;
+    const answers = qlValueAt(QL_VALUE.commonDispersion, input.rows, input.tested) + 1;
     assert.deepEqual(new Uint8Array(split.state.buffer, 0, 8 * answers), new Uint8Array(whole.state.buffer, 0, 8 * answers));
   }
 });
 
-test('no step makes an array, a view or an iterator', () => {
-  const { input } = FIXTURE.cases.find(({ name }) => name.startsWith('planted'));
-  const a = arraysOf(input.rows, input.samples, input.columns);
-  const libraries = input.libraries.map(number);
-  const design = input.design.map(number);
-  tmmNormFactors(input.counts, input.rows, input.samples, libraries, a.factors, a.tmm, a.order, a.keys);
-  const { rows, samples, columns, coefficient, counts } = input;
-  let kept = 0;
-  assert.deepEqual(madeWhile(() => 'qlPrepare', () => { kept = qlPrepare(counts, rows, samples, libraries, a.factors, design, columns, coefficient, a.state, a.whole); }), {});
-  assert.deepEqual(madeWhile(() => 'qlProfiles', () => qlProfiles(counts, rows, samples, columns, 0, kept, a.state, a.range)), {});
-  assert.deepEqual(madeWhile(() => 'qlTrend', () => qlTrend(counts, rows, samples, columns, a.state, a.whole, a.order, a.keys)), {});
-  assert.deepEqual(madeWhile(() => 'qlFits', () => qlFits(counts, rows, samples, columns, 0, rows, a.state, a.range)), {});
-  assert.deepEqual(madeWhile(() => 'qlTest', () => qlTest(counts, rows, samples, columns, a.state, a.whole, a.moment, a.order, a.keys)), {});
+test('no step makes an array, a view or an iterator: a one-way design, and one with a term for each donor', () => {
+  for (const { name, input } of ['planted', 'pairs of small counts'].map(start => FIXTURE.cases.find(held => held.name.startsWith(start)))) {
+    const a = arraysOf(input);
+    const libraries = input.libraries.map(number);
+    const design = input.design.map(number);
+    tmmNormFactors(input.counts, input.rows, input.samples, libraries, a.factors, a.tmm, a.order, a.keys);
+    const { rows, samples, columns, tested, counts } = input;
+    let kept = 0;
+    assert.deepEqual(madeWhile(() => 'qlPrepare', () => { kept = qlPrepare(counts, rows, samples, libraries, a.factors, design, columns, tested, a.state, a.whole); }), {}, name);
+    assert.deepEqual(madeWhile(() => 'qlProfiles', () => qlProfiles(counts, rows, samples, columns, tested, 0, kept, a.state, a.range)), {}, name);
+    assert.deepEqual(madeWhile(() => 'qlTrend', () => qlTrend(counts, rows, samples, columns, tested, a.state, a.whole, a.order, a.keys)), {}, name);
+    assert.deepEqual(madeWhile(() => 'qlFits', () => qlFits(counts, rows, samples, columns, tested, 0, rows, a.state, a.range)), {}, name);
+    assert.deepEqual(madeWhile(() => 'qlTest', () => qlTest(counts, rows, samples, columns, tested, a.state, a.whole, a.moment, a.order, a.keys)), {}, name);
+  }
 });
 
 test('limma\'s robust moderation is limma\'s through each of its branches', () => {

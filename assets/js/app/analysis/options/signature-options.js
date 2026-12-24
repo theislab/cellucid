@@ -3,14 +3,16 @@
  *
  * Context (`GeneSignatureUI._getOptionsContext`):
  *   getGenes()       the dataset's gene names (matching and autocomplete)
+ *   findGeneNames(names)  where names no gene has are in the file
  *   getMarkerSets()  one set per group of the last marker genes result, or null
- *   categoricalFields  [{key}] with two or more categories ("Group by")
+ *   categoricalFields  [{key}] with two or more categories ("Group by", "Samples")
  *   groupsFor(entry, record)  the categories of `record.groupBy`
  *   pages            [{id, name}] (the "Cells" choice)
  *
- * The cells scored: the highlight pages chosen above the options (Group by
- * empty), or each category of a field (Group by a field: its categories in
- * the chosen cells, "Groups to score" of them), as Marker genes and the dot
+ * The cells compared: the highlight pages chosen above the options (Group by
+ * empty: every cell of them or the visible ones, by "Cells"), or each
+ * category of a field (Group by a field: its categories in the chosen
+ * cells, "Groups to score" of them), as Marker genes and the dot
  * plot group, so scoring a program per cell type takes one run, not a
  * highlight page per type.
  *
@@ -27,8 +29,10 @@
  */
 
 import { SCORE_GENES } from '../../compute/methods/score-genes.js';
-import { CELL_SCOPE_MEANS, defineOptions } from './option-schema.js';
-import { cellScopeChoices } from './marker-options.js';
+import { defineOptions } from './option-schema.js';
+import { WHOLE_SCOPE_CHOICES, cellScopeChoices, cellsOption } from './cells-option.js';
+import { PAGES } from '../../../words/data-names.js';
+import { samplesOption } from './samples-option.js';
 
 /** The action each set is scored by. */
 const SIGNATURE_SCORE_ACTION = SCORE_GENES.action;
@@ -52,23 +56,21 @@ export const SIGNATURE_OPTIONS = defineOptions({
       default: '',
       defaultText: 'Pages (the highlight pages chosen)',
       choices: context => [
-        { value: '', label: 'Pages' },
+        { value: '', label: PAGES },
         ...(context?.categoricalFields ?? []).map(field => ({ value: field.key, label: field.key })),
       ],
     },
     {
-      key: 'groups', kind: 'groups', label: 'Groups to score', stepLabel: 'Groups', tip: 'signature-group-by', group: 'cells',
+      key: 'groups', kind: 'groups', categoryOf: 'groupBy', label: 'Groups to score', stepLabel: 'Groups', tip: 'signature-group-by', group: 'cells',
       default: { mode: 'all' },
       when: record => record.groupBy !== '',
     },
-    {
-      key: 'cells', kind: 'select', label: 'Cells', tip: 'signature-group-by', group: 'cells',
-      means: CELL_SCOPE_MEANS,
-      default: 'all',
-      defaultText: 'All cells',
-      choices: cellScopeChoices,
-      when: record => record.groupBy !== '',
-    },
+    samplesOption({ group: 'cells', taken: ({ groupBy = '' }) => [groupBy] }),
+    cellsOption({
+      tip: 'signature-cells', group: 'cells',
+      // Of the pages compared, every cell or the visible ones: one of them is chosen above.
+      choices: (context, record) => (record?.groupBy === '' ? WHOLE_SCOPE_CHOICES : cellScopeChoices(context)),
+    }),
     {
       key: 'method', kind: 'select', label: 'Method', tip: 'signature-methods', group: 'scoring',
       means: 'mean, median or mean_z (each gene z-scored) of the set\'s genes; module: scanpy\'s score_genes (minus binned control genes); ucell: rank-based',
@@ -134,13 +136,16 @@ export const SIGNATURE_DISPLAY_KEYS = Object.freeze(['plotType', 'rescale', 'lay
  * cell, under the set's name (a field named after the set, replaced when
  * the set is scored again), not shown. `scored` says which sets are scored:
  * a set of which the dataset holds no gene is named by the result, not
- * scored.
+ * scored. `values` are the values a flavour but UCell scores (the method's
+ * `values` option): a test's, counts normalized and log1p
+ * (`DataLayer.testTransformOf`, `normalized_log1p`), else as stored.
  *
  * @param {Object} options - The analysis's options record
  * @param {(set: {name: string, genes: string[]}) => boolean} [scored]
+ * @param {'normalized_log1p'|'stored'} [values]
  * @returns {Array<{type: string, params: Object}>}
  */
-export function signatureComputes(options, scored = () => true) {
+export function signatureComputes(options, scored = () => true, values = 'stored') {
   const { method } = options;
   return options.geneSets.filter(scored).map(set => ({
     type: SIGNATURE_SCORE_ACTION,
@@ -148,7 +153,7 @@ export function signatureComputes(options, scored = () => true) {
       gene_list: { name: set.name, genes: [...set.genes] },
       flavor: method,
       ...(method === 'module' ? { ctrl_size: options.controlSize, n_bins: options.bins, random_state: options.seed } : {}),
-      ...(method === 'ucell' ? { max_rank: options.maxRank } : {}),
+      ...(method === 'ucell' ? { max_rank: options.maxRank } : { values }),
       cells: 'all',
       key_added: null,
       if_exists: 'replace',

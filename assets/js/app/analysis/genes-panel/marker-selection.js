@@ -14,8 +14,12 @@
  *   negative first; Both: largest magnitude first; adjusted p: smallest
  *   first); ties by gene order in the dataset.
  *
+ * A gene somebody names is read whatever the filters (`namedMarkerRows`).
+ *
  * @module genes-panel/marker-selection
  */
+
+import { jsonNumber } from '../../../utils/format-units.js';
 
 export const RANK_KEYS = Object.freeze(['score', 'padj', 'log2fc', 'auroc', 'pct_diff']);
 export const DIRECTIONS = Object.freeze(['up', 'down', 'both']);
@@ -73,7 +77,8 @@ function passingGenes(stats, g, display, scratch = null) {
     if (!(pctIn[i] >= minPctIn)) continue;
     if (!(pctRef[i] <= maxPctRef)) continue;
     let key = rankValue(rankBy, stats, g, i);
-    if (!Number.isFinite(key)) key = rankBy === 'padj' ? Infinity : 0;
+    // A gene with no such number ranks as one with no difference; an endless score (a t of cells that do not vary) ranks first.
+    if (Number.isNaN(key)) key = 0;
     if (rankBy === 'padj') {
       keys[i] = key;
     } else if (direction === 'up') {
@@ -159,19 +164,21 @@ export function topGroupGenes(stats, g, display, topN, scratch = null) {
  *
  * @param {Object} stats - MarkerStatistics (with `groups`)
  * @param {MarkerDisplay} display
+ * @param {ReadonlyArray<number>} [listed] - The groups' places in the order they are shown; as the run numbered them unless given
  * @returns {{groups: Array<{group: Object, passing: number, markers: Object[]}>, shownGenes: string[]}}
  */
-export function selectMarkers(stats, display) {
+export function selectMarkers(stats, display, listed = stats.groups.map((_, index) => index)) {
   const { topN } = display;
   if (!Number.isSafeInteger(topN) || topN < 1) throw new RangeError('Top genes per group must be a positive integer');
   const out = [];
   const shown = new Set();
   const geneCount = stats.genes.length;
   const scratch = { keep: new Uint32Array(geneCount), keys: new Float64Array(geneCount) };
-  stats.groups.forEach((group, g) => {
+  for (const g of listed) {
+    const group = stats.groups[g];
     if (!group.tested) {
       out.push({ group, passing: 0, markers: [] });
-      return;
+      continue;
     }
     const { passing, top } = topGroupGenes(stats, g, display, topN, scratch);
     const markers = [];
@@ -194,7 +201,7 @@ export function selectMarkers(stats, display) {
       });
     }
     out.push({ group, passing, markers });
-  });
+  }
   return { groups: out, shownGenes: [...shown] };
 }
 
@@ -206,4 +213,33 @@ export const MARKER_DISPLAY_KEYS = Object.freeze([
 /** The display options of an options record. */
 export function markerDisplayOf(options) {
   return Object.fromEntries(MARKER_DISPLAY_KEYS.map(key => [key, options[key]]));
+}
+
+/**
+ * The columns of `namedMarkerRows`, as an agent's table of markers names them.
+ *
+ * @param {string} change - What the run's change is called there (`stats/differential-words.js` `changeNames`)
+ * @returns {string[]}
+ */
+export const namedMarkerColumns = change => ['gene', 'group', change, 'score', 'p', 'p_adjusted', 'percent_in_group', 'percent_rest', 'auroc', 'not_tested_because'];
+
+/**
+ * The rows of named genes in every group tested, whatever the filters show:
+ * a gene not tested has its row too, with why.
+ *
+ * @param {import('./constants.js').MarkerStatistics} stats
+ * @param {ReadonlyArray<string>} genes - By the names the run has
+ * @returns {Array<Array<string|number|null>>} `namedMarkerColumns`
+ */
+export function namedMarkerRows(stats, genes) {
+  const placeOf = new Map(stats.genes.map((gene, place) => [gene, place]));
+  const lanes = [
+    stats.log2FoldChangeByGroup, stats.scoresByGroup, stats.pValuesByGroup, stats.adjustedPValuesByGroup, stats.pctInByGroup, stats.pctRefByGroup, stats.aurocByGroup,
+  ];
+  return genes.flatMap(gene => stats.groups.flatMap(({ groupName, tested }, group) => {
+    if (!tested) return [];
+    const place = placeOf.get(gene);
+    const why = place === undefined ? 'Not among the genes this run tested' : Number.isNaN(stats.pValuesByGroup[group][place]) ? 'Too few measured cells' : null;
+    return [[gene, String(groupName), ...lanes.map(lane => (place === undefined ? null : jsonNumber(lane[group][place]))), why]];
+  }));
 }

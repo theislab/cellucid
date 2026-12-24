@@ -26,20 +26,8 @@
 
 import { executeOperation } from './operation-handlers.js';
 import { transformedTask } from './task-values.js';
-import { LOG2_FOLD_CHANGE_PSEUDOCOUNT } from './math-utils.js';
-import {
-  P_CONVENTIONS,
-  TEST_METHODS,
-  createGroupingContext,
-  geneSampleOf,
-  groupMarkers,
-  isGeneSample
-} from './gene-statistics.js';
-import {
-  isCategoricalCodes,
-  missingCategoryCode
-} from '../../../data/categorical-storage-contract.js';
-
+import { markerContextOf, markerStatistics } from './marker-tests.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /**
  * A worker's analysis tasks, with the state its runs keep between them (gene
@@ -64,7 +52,7 @@ export function createWorkerTasks() {
     const { route, generation, port } = payload ?? {};
     if (typeof route !== 'string' || route.length === 0 || !Number.isSafeInteger(generation) || generation < 0 ||
         !(port instanceof MessagePort)) {
-      throw new TypeError('GENE_ROUTE_OPEN: payload must be {route, generation, port}');
+      throw new ContractError('gene-route-payload', 'GENE_ROUTE_OPEN: payload must be {route, generation, port}');
     }
     closeGeneRoute({ route });
     const inbox = { generation, port, delivered: new Map(), waiting: new Map() };
@@ -90,7 +78,7 @@ export function createWorkerTasks() {
     geneRoutes.delete(route);
     inbox.port.close();
     for (const { reject } of inbox.waiting.values()) {
-      reject(new Error(`The gene route '${route}' was closed before its genes arrived`));
+      reject(Object.assign(new Error(`The gene route '${route}' was closed before its genes arrived`), { code: 'gene-route-closed' }));
     }
     return { released: true };
   }
@@ -106,7 +94,7 @@ export function createWorkerTasks() {
     const { route, id, generation } = delivery ?? {};
     const inbox = geneRoutes.get(route);
     if (inbox === undefined) {
-      return Promise.reject(new Error(`No gene route '${String(route)}' is open in this worker`));
+      return Promise.reject(Object.assign(new Error(`No gene route '${String(route)}' is open in this worker`), { code: 'gene-route-not-open' }));
     }
     if (generation !== inbox.generation) return Promise.resolve(null);
     const data = inbox.delivered.get(id);
@@ -122,195 +110,18 @@ export function createWorkerTasks() {
   // ============================================================================
 
   /**
-   * Marker computation context stored per worker: each cell's group, every
-   * group's size, which groups are tested, the reference (the rest or one
-   * group), and the reusable tables of the marker kernel
-   * (operations/gene-statistics.js). It avoids re-sending the per-cell categorical
-   * codes for every gene. Set by MARKERS_SET_CONTEXT, released by
-   * MARKERS_CLEAR_CONTEXT when the run ends however it ends.
+   * Marker computation context stored per worker (`marker-tests.js`): it
+   * avoids re-sending the per-cell categorical codes for every gene. Set by
+   * MARKERS_SET_CONTEXT, released by MARKERS_CLEAR_CONTEXT when the run ends
+   * however it ends.
    *
-   * @type {ReturnType<typeof createGroupingContext>|null}
+   * @type {ReturnType<typeof markerContextOf>|null}
    */
   let markerContext = null;
 
   function setMarkerContext(payload) {
-    if (
-      payload === null ||
-      typeof payload !== 'object' ||
-      Array.isArray(payload)
-    ) {
-      throw new TypeError('MARKERS_SET_CONTEXT: payload must be an object');
-    }
-    const { codes, codeToGroupIndex, groupCount, tested, reference } = payload;
-    if (!(tested instanceof Uint8Array) || tested.length !== groupCount) {
-      throw new TypeError('MARKERS_SET_CONTEXT: tested must be a Uint8Array of one flag per group');
-    }
-    if (!Number.isSafeInteger(reference) || reference < -1 || reference >= groupCount) {
-      throw new RangeError('MARKERS_SET_CONTEXT: reference must be -1 or a group index');
-    }
-
-    if (!isCategoricalCodes(codes) || codes.length === 0) {
-      throw new TypeError(
-        'MARKERS_SET_CONTEXT: codes must be non-empty categorical codes'
-      );
-    }
-    if (
-      !(codeToGroupIndex instanceof Int32Array) ||
-      codeToGroupIndex.length === 0
-    ) {
-      throw new TypeError(
-        'MARKERS_SET_CONTEXT: codeToGroupIndex must be a non-empty Int32Array'
-      );
-    }
-    if (!Number.isSafeInteger(groupCount) || groupCount <= 0) {
-      throw new RangeError(
-        'MARKERS_SET_CONTEXT: groupCount must be a positive integer'
-      );
-    }
-    for (let i = 0; i < codeToGroupIndex.length; i++) {
-      const groupIndex = codeToGroupIndex[i];
-      if (groupIndex < -1 || groupIndex >= groupCount) {
-        throw new RangeError(
-          `MARKERS_SET_CONTEXT: code ${i} maps outside groupCount`
-        );
-      }
-    }
-
-    // Build per-cell group index lookup (-1 for invalid/missing). It is two
-    // bytes per cell while the group indices fit, four past 32,767 groups.
-    const nCells = codes.length;
-    const cellGroupIndex = groupCount <= 0x7fff
-      ? new Int16Array(nCells)
-      : new Int32Array(nCells);
-    cellGroupIndex.fill(-1);
-
-    const missingCode = missingCategoryCode(codes);
-    const mapLen = codeToGroupIndex.length;
-    for (let i = 0; i < nCells; i++) {
-      const code = codes[i];
-      if (code !== missingCode && code < mapLen) {
-        const gi = codeToGroupIndex[code];
-        cellGroupIndex[i] = gi;
-      }
-    }
-
-    markerContext = createGroupingContext(cellGroupIndex, groupCount, { tested, reference });
-
-    return { ok: true, cells: nCells, groups: groupCount };
-  }
-
-  /**
-   * Statistics of a batch of genes for every tested group of the marker
-   * context against its reference (`groupMarkers`), packed gene-major: gene
-   * `k`'s value for group `g` is at `k * groupCount + g`, and `nAll` holds
-   * each gene's measured grouped cells.
-   *
-   * `columns` are the genes in every cell: dense Float32Arrays, or samples of
-   * their non-zero entries `{length, indices, values}`. Either way the kernel
-   * walks the non-zero entries only.
-   *
-   * Results carry the score (rank-sum z or Welch t, scanpy's `scores`) and
-   * AUROC rather than U itself: Mann-Whitney U reaches n1*n2 (20,250,000 for
-   * two sides of 4,500 cells), past what Float32 holds exactly, and no reader
-   * needs it.
-   */
-  function computeMarkerGenes(payload) {
-    if (!markerContext?.cellGroupIndex) {
-      throw new Error('MARKERS_COMPUTE_GENES: marker context not set');
-    }
-
-    if (
-      payload === null ||
-      typeof payload !== 'object' ||
-      Array.isArray(payload)
-    ) {
-      throw new TypeError('MARKERS_COMPUTE_GENES: payload must be an object');
-    }
-    const {
-      columns,
-      method,
-      minCells,
-      pConvention,
-      foldChange
-    } = payload;
-
-    if (!Array.isArray(columns) || columns.length === 0) {
-      throw new TypeError('MARKERS_COMPUTE_GENES: columns must be a non-empty array');
-    }
-    for (const values of columns) {
-      if (!(values instanceof Float32Array) && !isGeneSample(values)) {
-        throw new TypeError(
-          'MARKERS_COMPUTE_GENES: each column must be a Float32Array or a sample {length, indices, values}'
-        );
-      }
-      if (values.length !== markerContext.cellGroupIndex.length) {
-        throw new RangeError(
-          'MARKERS_COMPUTE_GENES: column length must exactly match marker context'
-        );
-      }
-    }
-    if (!TEST_METHODS.includes(method)) {
-      throw new RangeError(
-        `MARKERS_COMPUTE_GENES: method must be one of ${TEST_METHODS.join(', ')}`
-      );
-    }
-    if (!P_CONVENTIONS.includes(pConvention)) {
-      throw new RangeError(
-        `MARKERS_COMPUTE_GENES: pConvention must be one of ${P_CONVENTIONS.join(', ')}`
-      );
-    }
-    if (
-      foldChange === null ||
-      typeof foldChange !== 'object' ||
-      (foldChange.mode !== 'stored' && foldChange.mode !== 'log1p')
-    ) {
-      throw new TypeError('MARKERS_COMPUTE_GENES: foldChange must name a mode, stored or log1p');
-    }
-    if (!Number.isSafeInteger(minCells) || minCells <= 0) {
-      throw new RangeError(
-        'MARKERS_COMPUTE_GENES: minCells must be a positive integer'
-      );
-    }
-
-    const genes = columns.length;
-    const { groupCount } = markerContext;
-    const packed = {
-      genes,
-      groupCount,
-      pValues: new Float64Array(genes * groupCount),
-      scores: new Float32Array(genes * groupCount),
-      auroc: new Float32Array(genes * groupCount),
-      log2FoldChange: new Float32Array(genes * groupCount),
-      meanInGroup: new Float32Array(genes * groupCount),
-      meanOutGroup: new Float32Array(genes * groupCount),
-      percentInGroup: new Float32Array(genes * groupCount),
-      percentOutGroup: new Float32Array(genes * groupCount),
-      nIn: new Uint32Array(genes * groupCount),
-      nOut: new Uint32Array(genes * groupCount),
-      nAll: new Uint32Array(genes),
-    };
-    const options = {
-      method,
-      minCells,
-      pConvention,
-      foldChange: { pseudocount: LOG2_FOLD_CHANGE_PSEUDOCOUNT, ...foldChange }
-    };
-    for (let gene = 0; gene < genes; gene++) {
-      const result = groupMarkers(geneSampleOf(columns[gene], 0), markerContext, options);
-      const at = gene * groupCount;
-      packed.pValues.set(result.pValues, at);
-      packed.scores.set(result.scores, at);
-      packed.auroc.set(result.auroc, at);
-      packed.log2FoldChange.set(result.log2FoldChange, at);
-      packed.meanInGroup.set(result.meanInGroup, at);
-      packed.meanOutGroup.set(result.meanOutGroup, at);
-      packed.percentInGroup.set(result.percentInGroup, at);
-      packed.percentOutGroup.set(result.percentOutGroup, at);
-      packed.nIn.set(result.nIn, at);
-      packed.nOut.set(result.nOut, at);
-      packed.nAll[gene] = result.nAll;
-    }
-    return packed;
+    markerContext = markerContextOf(payload);
+    return { ok: true, cells: markerContext.cellGroupIndex.length, groups: markerContext.groupCount };
   }
 
   /**
@@ -340,7 +151,7 @@ export function createWorkerTasks() {
         return { released };
       }
       case 'MARKERS_COMPUTE_GENES':
-        return computeMarkerGenes(payload);
+        return markerStatistics(markerContext, payload);
       default:
         // Use the shared operation handler
         return executeOperation(type, payload);

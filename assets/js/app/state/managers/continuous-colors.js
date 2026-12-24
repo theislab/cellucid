@@ -35,6 +35,7 @@ import {
   recordNonFiniteValue,
 } from '../../../data/continuous-payload-diagnosis.js';
 import { log10 } from '../../../numerics/det-math.js';
+import { ContractError } from '../../../utils/errors.js';
 
 const word = (r, g, b, a) => new Uint32Array(Uint8Array.of(r, g, b, a).buffer)[0];
 
@@ -86,7 +87,7 @@ function requireSparseColumn(column) {
     || column.indices.length !== column.values.length
     || (column.readRows !== undefined && (!Number.isSafeInteger(column.readRows) || column.readRows < 0 || column.readRows > column.length))
   ) {
-    throw new TypeError(
+    throw new ContractError('continuous-column-form',
       'A continuous column must be a Float32Array, a Float64Array, or {length, indices: Uint32Array, values, readRows?}.'
     );
   }
@@ -96,9 +97,9 @@ function requireSparseColumn(column) {
   for (let k = 0; k < indices.length; k++) {
     const cell = indices[k];
     if (cell <= previous || cell >= read) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `Sparse column index ${k} must increase strictly and stay below ${read}.`
-      );
+      ), { code: 'continuous-column-index-order' });
     }
     previous = cell;
   }
@@ -195,6 +196,101 @@ function continuousPositionRule(domain) {
 }
 
 /**
+ * How many whole numbers from 0 on keep their word once one cell has it
+ * (`writeCountWords`): any that 16 bits hold.
+ */
+const KEPT_WHOLE_NUMBERS = 65_536;
+
+/**
+ * Write the RGBA word of a gene's counts on a log scale, from the first value
+ * to the first that is no small whole number (a fraction, a count too large
+ * to keep; a missing value is passed over), which is where the caller goes
+ * on. Counts are the same few numbers over and over, so each number's word is
+ * found once and kept: a logarithm for a number, not for a cell.
+ *
+ * @param {Uint32Array} words
+ * @param {Float32Array|Float64Array} values
+ * @param {number} count
+ * @param {Uint32Array|null} cells The cell of each value; null where the values are the cells'
+ * @param {(value: number) => number} wordAt
+ * @returns {number} How many of the values are written.
+ */
+function writeCountWords(words, values, count, cells, wordAt) {
+  // 0 is no word yet: the alpha byte of a word is never 0.
+  const kept = new Uint32Array(KEPT_WHOLE_NUMBERS);
+  for (let k = 0; k < count; k++) {
+    const value = values[k];
+    const whole = value | 0;
+    let rgba = MISSING_WORD;
+    if (whole === value && whole >= 0 && whole < KEPT_WHOLE_NUMBERS) {
+      rgba = kept[whole];
+      if (rgba === 0) {
+        rgba = wordAt(value);
+        kept[whole] = rgba;
+      }
+    } else if (value === value) {
+      return k;
+    }
+    words[cells === null ? k : cells[k]] = rgba;
+  }
+  return count;
+}
+
+/**
+ * Write the RGBA word of a dense column's cells from `from` to `cells`, each
+ * asked for (`wordAt`). Neighboring cells often share a value (a gene's
+ * zeros, a rounded covariate): the word of the cell before is used again.
+ *
+ * @param {Uint32Array} words
+ * @param {Float32Array|Float64Array} column
+ * @param {number} from
+ * @param {number} cells
+ * @param {(value: number) => number} wordAt
+ */
+function writeEachWord(words, column, from, cells, wordAt) {
+  let previous = NaN;
+  let previousWord = MISSING_WORD;
+  for (let cell = from; cell < cells; cell++) {
+    const value = column[cell];
+    if (value !== previous) {
+      previousWord = wordAt(value);
+      previous = value;
+    }
+    words[cell] = previousWord;
+  }
+}
+
+/**
+ * Write the RGBA word of a dense column's first `cells` cells on a linear
+ * scale that spans a range: `wordAt` of every value, without a call for a
+ * cell unless its bucket of the table asks for the exact sample.
+ *
+ * @param {Uint32Array} words
+ * @param {Float32Array|Float64Array} column
+ * @param {number} cells
+ * @param {{min: number, max: number, neutralAtOrBelow?: number|null}} domain
+ * @param {Uint32Array} table The colormap's bytes, a word a bucket.
+ * @param {(value: number) => number} wordAt
+ */
+function writeLinearWords(words, column, cells, domain, table, wordAt) {
+  const min = domain.min;
+  const denom = domain.max - min;
+  // NaN never compares: no neutral floor.
+  const neutralAtOrBelow = domain.neutralAtOrBelow ?? NaN;
+  const last = COLORMAP_TABLE_BUCKETS;
+  for (let cell = 0; cell < cells; cell++) {
+    const value = column[cell];
+    if (value !== value || value <= neutralAtOrBelow) {
+      words[cell] = MISSING_WORD;
+      continue;
+    }
+    const x = (value - min) / denom * last;
+    const rgb = table[x <= 0 ? 0 : x >= last ? last : x | 0];
+    words[cell] = (rgb & EXACT_SAMPLE_MASK) === 0 ? rgb | OPAQUE : wordAt(value);
+  }
+}
+
+/**
  * Write every cell's RGBA word for a continuous column.
  *
  * Exactly the bytes of the per-cell rule: a missing value is neutral gray; a
@@ -223,7 +319,7 @@ export function writeContinuousColors(colors, column, domain, colormap) {
     || colors.length !== n * 4
     || colors.byteOffset % 4 !== 0
   ) {
-    throw new TypeError(
+    throw new ContractError('continuous-colors-alignment',
       'Continuous coloring requires word-aligned colors for every cell.'
     );
   }
@@ -249,39 +345,37 @@ export function writeContinuousColors(colors, column, domain, colormap) {
   // The cells read: the domain's sample, and a sparse column's own read cells.
   const sampled = domain.readRows ?? n;
   if (!Number.isSafeInteger(sampled) || sampled < 0 || sampled > n) {
-    throw new RangeError(`A continuous coloring's cells read must be a whole number from 0 to ${n}.`);
+    throw Object.assign(new RangeError(`A continuous coloring's cells read must be a whole number from 0 to ${n}.`), { code: 'continuous-cells-read' });
   }
   // `rgbOf` answers whole words: a colormap entry made opaque here, the
   // no-value gray with its own alpha byte.
-  const wordOf = rgb => (rgb === MISSING_WORD ? rgb : rgb | OPAQUE);
-  const writeCell = (cell, rgb) => {
-    words[cell] = wordOf(rgb);
+  const wordAt = (value) => {
+    const rgb = rgbOf(value);
+    return rgb === MISSING_WORD ? rgb : rgb | OPAQUE;
   };
 
   if (isDenseColumn(source)) {
-    // Neighboring cells often share a value (a gene's zeros, a rounded
-    // covariate); the previous cell's word is reused without any arithmetic.
-    let previous = NaN;
-    let previousWord = MISSING_WORD;
     words.fill(UNREAD_WORD, sampled);
-    for (let cell = 0; cell < sampled; cell++) {
-      const value = column[cell];
-      if (value !== previous) {
-        previousWord = wordOf(rgbOf(value));
-        previous = value;
-      }
-      words[cell] = previousWord;
+    if (domain.scale !== 'log' && domain.min !== domain.max) {
+      writeLinearWords(words, column, sampled, domain, table, wordAt);
+      return;
     }
+    const from = domain.scale === 'log' ? writeCountWords(words, column, sampled, null, wordAt) : 0;
+    writeEachWord(words, column, from, sampled, wordAt);
     return;
   }
 
   // A sparse column, or a dense one's noted form: the cells read hold 0 but
   // for their entries, the others are not read (the bottom layer).
   const read = Math.min(readRowsOf(source), sampled);
-  words.fill(wordOf(rgbOf(0)), 0, read);
+  words.fill(wordAt(0), 0, read);
   words.fill(UNREAD_WORD, read);
   const { indices, values } = source;
-  for (let k = 0; k < values.length && indices[k] < read; k++) writeCell(indices[k], rgbOf(values[k]));
+  let entries = values.length;
+  while (entries > 0 && indices[entries - 1] >= read) entries--;
+  for (let k = domain.scale === 'log' ? writeCountWords(words, values, entries, indices, wordAt) : 0; k < entries; k++) {
+    words[indices[k]] = wordAt(values[k]);
+  }
 }
 
 /**
@@ -298,11 +392,11 @@ export function writeContinuousColors(colors, column, domain, colormap) {
 export function writeContinuousPositions(positions, column, domain) {
   const n = continuousColumnLength(column);
   if (!(positions instanceof Float32Array) || positions.length !== n) {
-    throw new TypeError('Continuous positions are one float for every cell.');
+    throw new ContractError('continuous-positions-length', 'Continuous positions are one float for every cell.');
   }
   const sampled = domain.readRows ?? n;
   if (!Number.isSafeInteger(sampled) || sampled < 0 || sampled > n) {
-    throw new RangeError(`A continuous coloring's cells read must be a whole number from 0 to ${n}.`);
+    throw Object.assign(new RangeError(`A continuous coloring's cells read must be a whole number from 0 to ${n}.`), { code: 'continuous-cells-read' });
   }
   const rule = continuousPositionRule(domain);
   const positionOf = (value) => {

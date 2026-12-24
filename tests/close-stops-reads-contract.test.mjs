@@ -174,7 +174,7 @@ test('a read of a Zarr store over HTTP with no signal of its own stops when the 
   const root = await openZarr(httpStore(prefix, { fetch: globalThis.fetch }));
   root.close();
   const started = host.started;
-  await assert.rejects(root.get('X/indptr').read(), /closed/);
+  await assert.rejects(root.get('X/indptr').read(), { code: 'zarr-store-closed' });
   assert.equal(host.started, started);
 });
 
@@ -284,7 +284,7 @@ test('a link whose opening fails leaves none of the requests it asked for beside
   });
   const source = new LinkDataSource();
   undoLater(t, () => source.disconnect());
-  await assert.rejects(source.connect('hf:user/repo'), /does not exist or is not public/);
+  await assert.rejects(source.connect('hf:user/repo'), { code: 'huggingface-no-such-dataset' });
   await until(() => host.open === 0, 'the held paths-info request ended');
   assert.equal(host.ended, 1);
   assert.equal(host.unstoppable, 0, 'every request carries a signal');

@@ -14,16 +14,21 @@
 
 import { notices } from '../../../../utils/notices.js';
 import { isChangedOnHost, isExplainedFailure } from '../../../../data/data-source.js';
-import { getReadActivityLog } from '../../../../data/read-activity-log.js';
+import { getReadActivityLog, readPartsOf, showReadsOn } from '../../../../data/read-activity-log.js';
 import { factsText, geneReadPlanFacts } from '../../../../data/gene-read-plan.js';
-import { formatCount, formatCountOf, formatRemaining } from '../../../../utils/format-units.js';
+import { formatCount, formatCountOf } from '../../../../utils/format-units.js';
 import { abortReason, awaitWithSignal, cancel, cancelled, cancellationKind, isCancellation, onAbort, requireSignalOrNull } from '../../../../utils/abort.js';
 import { cellsSteady, trackCellWork } from '../../../../data/open-cells-work.js';
-import { isColumnForm, requireColumnForm, unreadTailOf } from '../../../../data/column-forms.js';
+import { isColumnForm, noteCellsRead, requireColumnForm, unreadTailOf } from '../../../../data/column-forms.js';
+import { UndrawableContinuousPayloadError } from '../../../../data/continuous-payload-diagnosis.js';
 import { FieldKind, FieldSource } from '../../../utils/field-constants.js';
+import { datasetFieldIndex, fieldIdentity, isModalityFeature } from '../../../utils/field-identity.js';
 import { getFieldRegistry } from '../../../utils/field-registry.js';
 import { adoptScientificFieldDescriptors } from './descriptor-ownership.js';
 import { growFieldCategories } from './category-growth.js';
+import { readDatasetGeneration } from './field-checks.js';
+import { forgetGeneRead, noteGeneRead } from './genes-read.js';
+import { resetRangesWords } from '../carried-choices.js';
 import { requireOutlierQuantiles } from '../color-outliers.js';
 import {
   FetchScheduler,
@@ -31,10 +36,11 @@ import {
 } from '../../../../data/fetch-scheduler.js';
 import {
   compactedColumn,
+  hasFilterState,
   releaseInactiveFieldsOverBudget,
   touchFieldResidency,
 } from './residency.js';
-import { markReported } from '../../../../utils/errors.js';
+import { ContractError, markReported } from '../../../../utils/errors.js';
 import { createListenerSet } from '../../../../utils/listener-set.js';
 
 /**
@@ -62,6 +68,27 @@ function announceLoadFailure(notifications, what, error, again) {
       ...(isChangedOnHost(error) ? {} : { action: { label: 'Try again', run: again } })
     }
   );
+}
+
+/**
+ * A field's values are in again after they were let go of. What it kept from
+ * before, its statistics and the ranges set within them, is of the cells
+ * read then, which may be others now: its statistics are measured over these
+ * values and its ranges carried (`carriedRange`). A column with no value to
+ * draw is loaded all the same: picking it says why.
+ *
+ * @param {import('../../core/data-state.js').DataState} state
+ * @param {Object} field
+ */
+function measureAgain(state, field) {
+  if (field._continuousStats === undefined) return;
+  const resetRanges = [];
+  try {
+    state._carryContinuousRanges(field, state.pointCount, { resetRanges });
+  } catch (error) {
+    if (!(error instanceof UndrawableContinuousPayloadError)) throw error;
+  }
+  if (resetRanges.length > 0) notices.info(resetRangesWords(resetRanges), { category: 'data' });
 }
 
 const sharedLoadOwners = new WeakMap();
@@ -93,7 +120,7 @@ function requireOpenMatrix(state, matrix) {
     matrix === null || typeof matrix !== 'object' ||
     !Array.isArray(matrix.fields) || typeof matrix.loader?.readSparseColumn !== 'function'
   ) {
-    throw new TypeError('An expression matrix is read through its openExpressionMatrix() handle.');
+    throw new ContractError('expression-matrix-handle', 'An expression matrix is read through its openExpressionMatrix() handle.');
   }
   if (matrix.generation !== readDatasetGeneration(state)) throw cancelled('superseded', 'Field loading was superseded by a replacement dataset generation.');
   return matrix;
@@ -103,19 +130,9 @@ function requireOpenMatrix(state, matrix) {
 function matrixDescriptors(matrix, genes) {
   return genes.map(gene => {
     const descriptor = matrix.fields[gene];
-    if (descriptor === undefined) throw new RangeError(`${matrix.expression} has no gene ${gene}.`);
+    if (descriptor === undefined) throw Object.assign(new RangeError(`${matrix.expression} has no gene ${gene}.`), { code: 'matrix-gene-missing' });
     return descriptor;
   });
-}
-
-function readDatasetGeneration(state) {
-  const generation = state._datasetGeneration ?? 0;
-  if (!Number.isSafeInteger(generation) || generation < 0) {
-    throw new TypeError(
-      'DataState dataset generation must be a non-negative safe integer.'
-    );
-  }
-  return generation;
 }
 
 /** Each shared load's key: its reads carry it, so a job joining the load adopts them. */
@@ -140,7 +157,7 @@ function subscribeToSharedLoad(owner, signal) {
     || !(owner.controller instanceof AbortController)
     || owner.task === null
   ) {
-    throw new TypeError('Shared field load owner is invalid.');
+    throw new ContractError('field-load-owner', 'Shared field load owner is invalid.');
   }
   const lease = {};
   let released = false;
@@ -219,24 +236,37 @@ function captureLoadOwner(
   });
 }
 
+/**
+ * Whether an open view lists `owner`'s field at its position: every view holds
+ * field objects of its own, and the focus may have moved since.
+ */
+function isListedInAView(state, owner) {
+  const lists = owner.source === FieldSource.OBS ? 'obsData' : 'varData';
+  return [state, ...(state.viewContexts?.values() ?? [])]
+    .some(view => view[lists]?.fields?.[owner.fieldIndex] === owner.field);
+}
+
+/**
+ * Whether what a load reads is still what its field holds. A field read from
+ * the dataset is judged by its descriptor and its reader, not by the view in
+ * focus: the person may select another view while it is read, and its values
+ * are every view's (the value caches).
+ */
 function isCurrentLoadOwner(state, owner) {
   const isObservation = owner.source === FieldSource.OBS;
-  const fields = isObservation
-    ? state.obsData?.fields
-    : state.varData?.fields;
   const descriptors = isObservation
     ? state._obsFieldDescriptors
     : state._varFieldDescriptors;
   const loader = isObservation
     ? state.fieldLoader
-    : state.varFieldLoader;
+    : isModalityFeature(owner.field) ? state.featureLoaderNow(owner.field) : state.varFieldLoader;
   return (
     readDatasetGeneration(state) === owner.datasetGeneration
     && state.pointCount === owner.pointCount
-    && fields?.[owner.fieldIndex] === owner.field
     && (
       owner.descriptor === null
-      || descriptors?.[owner.fieldIndex] === owner.descriptor
+        ? isListedInAView(state, owner)
+        : descriptors?.[owner.fieldIndex] === owner.descriptor
     )
     && (
       owner.loader === null
@@ -257,8 +287,14 @@ function validateLoadedLength(values, pointCount, message) {
     && values !== undefined
     && values.length !== pointCount
   ) {
-    throw new Error(`${message} (${values.length} vs ${pointCount}).`);
+    throw Object.assign(new Error(`${message} (${values.length} vs ${pointCount}).`), { code: 'field-values-length' });
   }
+}
+
+/** Every view's copy of the obs field at `fieldIndex`, each once: the state's own list first, then the views' lists. */
+function viewCopiesOf(state, fieldIndex) {
+  const lists = [state.obsData?.fields, ...[...(state.viewContexts?.values() ?? [])].map(context => context?.obsData?.fields)];
+  return [...new Set(lists.filter(Array.isArray))].map(fields => fields[fieldIndex]).filter(Boolean);
 }
 
 /**
@@ -273,11 +309,16 @@ function validateLoadedLength(values, pointCount, message) {
  * a text column's (and a categorical coded by the categories its open cells
  * hold) growing by label when cells opened since hold labels it had not
  * shown (`category-growth.js`).
+ *
+ * The centroids cached per layout are one Map the views' copies share, and
+ * name categories as they are shown, so a copy given its categories takes the
+ * cache of a copy that has them already: before, what the cache names is
+ * unknown to it (renamed while another view showed the field).
  */
-function adoptFoundCategories(state, field, categories, palette = null, storedCategoryCount = undefined) {
+function adoptFoundCategories(state, fieldIndex, field, categories, palette = null, storedCategoryCount = undefined) {
   if (categories === undefined) return;
   if (!Array.isArray(categories)) {
-    throw new TypeError(`Field "${field.key}" found categories must be an array.`);
+    throw new ContractError('field-found-categories', `Field "${field.key}" found categories must be an array.`);
   }
   if (storedCategoryCount !== undefined) {
     // More categories stored than cells open: its categories are the ones
@@ -293,8 +334,15 @@ function adoptFoundCategories(state, field, categories, palette = null, storedCa
     return;
   }
   if (Array.isArray(palette) && palette.length === categories.length) field.palette = palette;
+  const known = viewCopiesOf(state, fieldIndex).find(copy => copy !== field && Array.isArray(copy.categories));
+  field.centroidsByLayout = new Map();
+  field._normalizedLayouts = new Set();
   field.categories = [...categories];
   state._applyCategoryOverlay(field, owner.source, owner.originalKey, owner.label);
+  if (known !== undefined) {
+    field.centroidsByLayout = known.centroidsByLayout;
+    field._normalizedLayouts = known._normalizedLayouts;
+  }
 }
 
 /**
@@ -310,18 +358,18 @@ function adoptTextColumn(state, fieldIndex, descriptor, asText) {
   const descriptors = [...(state._obsFieldDescriptors ?? [])];
   descriptors[fieldIndex] = descriptor;
   state._obsFieldDescriptors = Object.freeze(descriptors);
-  const lists = [state.obsData?.fields, ...[...(state.viewContexts?.values() ?? [])].map(context => context?.obsData?.fields)];
   // A categorical field's centroids, cached per layout: one Map every view's
   // copy shares, as a field listed categorical has (`view-context-viewer-sync.js`).
   const centroidsByLayout = new Map();
-  for (const fields of new Set(lists.filter(Array.isArray))) {
-    const copy = fields[fieldIndex];
-    if (!copy || copy.kind === FieldKind.CATEGORY) continue;
+  for (const copy of viewCopiesOf(state, fieldIndex)) {
+    if (copy.kind === FieldKind.CATEGORY) continue;
     copy.kind = FieldKind.CATEGORY;
     copy.centroidsByLayout = centroidsByLayout;
     for (const key of ['categories', 'categoryCount', 'codesDtype', 'codesMissingValue', 'palette', 'discovered', 'outlierQuantilesPath']) copy[key] = descriptor[key];
     delete copy.values;
     delete copy.outlierQuantiles;
+    // A color map is a continuous field's; a categorical's id names a palette.
+    delete copy._colormapId;
     copy.asText = asText;
     copy.loaded = false;
   }
@@ -396,13 +444,32 @@ export class FieldLoadingMethods {
       _loadingPromise: null,
       _loadingSignal: null
     }));
-    this.varData = { ...geneList, fields: normalizedFields };
+    // The modality whose genes these are, by which a name may call them (`prot:CD3`, `geneIdentities`).
+    this.varData = { ...geneList, fields: normalizedFields, modality: this.dataMapping?.modality ?? null };
     // The list as read: the expression transform shows it again under
     // another loader (`expression-values.js`).
     this._varGeneList = geneList;
     this._varFieldDataCache.clear();
     // The genes listed: the open cells they are read for (`gene-sample.js`).
     void this.refreshGeneSample();
+  }
+
+  /**
+   * Where the column of the file, or the gene, that a copy of a numeric field
+   * names (`_sourceField`) is in its source's list, or -1. A copy of any
+   * other field holds its own values: what a notebook pushed and what a
+   * computation made can be replaced or go (`overlay-public.js`
+   * `duplicateField`), so a name never finds those here.
+   *
+   * @this {import('../../core/data-state.js').DataState}
+   * @param {object} field
+   * @returns {number}
+   */
+  copiedFieldIndex(field) {
+    const gene = field._fieldSource === FieldSource.VAR;
+    const fields = (gene ? this.varData : this.obsData)?.fields ?? [];
+    const index = datasetFieldIndex(fields, field._sourceField.sourceKey);
+    return index >= 0 && !gene && this.isComputedField(fields[index]) ? -1 : index;
   }
 
   /**
@@ -425,8 +492,8 @@ export class FieldLoadingMethods {
     const steady = cellsSteady();
     if (steady !== null) await awaitWithSignal(steady, signal);
     const field = this.obsData?.fields?.[fieldIndex];
-    if (!field) throw new Error(`Obs field ${fieldIndex} is not available.`);
-    const cacheKey = field._originalKey || field.key || String(fieldIndex);
+    if (!field) throw Object.assign(new Error(`Obs field ${fieldIndex} is not available.`), { code: 'obs-field-unavailable' });
+    const cacheKey = fieldIdentity(field);
 
     // A field that holds its own values (a pushed column) has nothing to
     // read: its values come with it, or with its session chunk.
@@ -436,10 +503,10 @@ export class FieldLoadingMethods {
       field.kind === FieldKind.CONTINUOUS &&
       field._sourceField === null
     ) {
-      throw new Error(`The values of "${field.key}" were not restored with the session.`);
+      throw Object.assign(new Error(`The values of "${field.key}" were not restored with the session.`), { code: 'field-values-not-restored' });
     }
 
-    // User-defined continuous aliases are materialized by copying from their source field.
+    // A copy of a column of the file reads that column's values.
     if (
       field.loaded !== true &&
       field._isUserDefined === true &&
@@ -447,10 +514,10 @@ export class FieldLoadingMethods {
       field.kind === FieldKind.CONTINUOUS &&
       field._sourceField?.sourceKey
     ) {
-      const sourceKey = String(field._sourceField.sourceKey || '').trim();
-      const sourceIndex = sourceKey ? getFieldRegistry().getIndexByKey(FieldSource.OBS, sourceKey) : -1;
+      const { sourceKey } = field._sourceField;
+      const sourceIndex = this.copiedFieldIndex(field);
       if (sourceIndex < 0) {
-        throw new Error(`Source field not found for "${field.key}" (sourceKey="${sourceKey}")`);
+        throw Object.assign(new Error(`"${field.key}" copies "${sourceKey}", which is no column of this file, and holds no numbers of its own.`), { code: 'field-copy-source-missing' });
       }
 
       const aliasOwner = captureLoadOwner(this, {
@@ -468,15 +535,14 @@ export class FieldLoadingMethods {
       }
       const values = sourceField?.values;
       if (!values || typeof values.length !== 'number') {
-        throw new Error(`Source field "${sourceKey}" has no values to copy`);
+        throw Object.assign(new Error(`Source field "${sourceKey}" has no values to copy`), { code: 'field-copy-source-unread' });
       }
 
-      // IMPORTANT (large datasets): do not copy value arrays for aliases.
-      // User-defined continuous "copies" are read-only aliases, so sharing the
-      // underlying typed array avoids O(n) allocation and ~2× memory overhead.
+      // The one array of both: a field's values are never written in place.
       field.values = values;
       if (sourceField?.outlierQuantiles) field.outlierQuantiles = sourceField.outlierQuantiles;
       field.loaded = true;
+      measureAgain(this, field);
       field._loadingPromise = null;
       this._fieldDataCache.set(cacheKey, { values: field.values, outlierQuantiles: field.outlierQuantiles });
       touchFieldResidency(this, FieldSource.OBS, cacheKey);
@@ -506,24 +572,25 @@ export class FieldLoadingMethods {
         return awaitWithSignal(field._loadingPromise, signal);
       }
     }
-    if (!this.fieldLoader) throw new Error(`No loader configured for field "${field.key}".`);
+    if (!this.fieldLoader) throw Object.assign(new Error(`No loader configured for field "${field.key}".`), { code: 'field-loader-missing' });
 
     const cached = this._fieldDataCache.get(cacheKey);
     if (cached) {
       if (cached.values) field.values = cached.values;
       if (cached.codes) field.codes = cached.codes;
       if (cached.outlierQuantiles) field.outlierQuantiles = cached.outlierQuantiles;
-      adoptFoundCategories(this, field, cached.categories, cached.palette, cached.storedCategoryCount);
+      adoptFoundCategories(this, fieldIndex, field, cached.categories, cached.palette, cached.storedCategoryCount);
       field.loaded = true;
+      measureAgain(this, field);
       touchFieldResidency(this, FieldSource.OBS, cacheKey);
       return field;
     }
 
     const loaderField = this._obsFieldDescriptors?.[fieldIndex];
     if (!loaderField) {
-      throw new Error(
+      throw Object.assign(new Error(
         `No immutable scientific descriptor is available for obs field "${field.key}".`
-      );
+      ), { code: 'field-descriptor-missing' });
     }
     const loader = this.fieldLoader;
     const owner = captureLoadOwner(this, {
@@ -539,9 +606,17 @@ export class FieldLoadingMethods {
     // Its notification (unless silent, batch operations) can stop it, as a
     // gene's can: at 10M cells a field is a long read too.
     const notifications = notices;
-    const notifId = silent ? null : notifications.loading(`Loading field: ${field.key}`, {
+    const notifId = silent ? null : notifications.loading(`Load field: ${field.key}`, {
+      shortTitle: 'Load a field',
       category: 'data',
       onCancel: () => cancel(sharedOwner.controller, 'user', `Loading "${field.key}" was canceled.`)
+    });
+    // Its card shows the column's read itself, how far and how fast, so the read gets no card of its own beside it.
+    const stopReadNotice = notifId === null ? () => {} : showReadsOn(`field-notification-${notifId}`, {
+      owns: activity => activity.kind === 'field' && activity.label.includes(`obs['${loaderField.key}']`),
+      show: ({ share, ...parts }) => {
+        if (notifications.hasNotification(notifId)) notifications.updateProgress(notifId, share, parts);
+      },
     });
     let task;
     task = Promise.resolve()
@@ -596,13 +671,14 @@ export class FieldLoadingMethods {
         // The categories a column has are found by its first load when its
         // field list could not state them (data-loaders.js).
         const foundCategories = loadedData?.categories;
-        adoptFoundCategories(this, field, foundCategories, loadedData?.palette ?? null, loadedData?.storedCategoryCount);
+        adoptFoundCategories(this, fieldIndex, field, foundCategories, loadedData?.palette ?? null, loadedData?.storedCategoryCount);
         if (nextValues !== undefined) field.values = nextValues;
         if (nextCodes !== undefined) field.codes = nextCodes;
         if (nextOutlierQuantiles !== undefined) {
           field.outlierQuantiles = nextOutlierQuantiles;
         }
         field.loaded = true;
+        measureAgain(this, field);
         if (becameText) {
           getFieldRegistry().invalidate();
           this._notifyFieldChange?.(FieldSource.OBS, fieldIndex, 'kind');
@@ -630,7 +706,7 @@ export class FieldLoadingMethods {
         }
         if (notifId) {
           if (cancellationKind(sharedSignal.reason) === 'user' || cancellationKind(err) === 'user') {
-            notifications.complete(notifId, `Stopped loading field: ${field.key}`);
+            notifications.cancelled(notifId);
           } else if (sharedSignal.aborted || isCancellation(err)) {
             // Superseded, or its dataset's caches released under it: never a failure.
             notifications.dismiss(notifId);
@@ -649,6 +725,7 @@ export class FieldLoadingMethods {
     sharedOwner.task = task;
     sharedLoadOwners.set(field, sharedOwner);
     observeSharedLoad(field, sharedOwner);
+    task.then(stopReadNotice, stopReadNotice);
     field._loadingPromise = trackCellWork(task);
     field._loadingSignal = sharedSignal;
     return subscribeToSharedLoad(sharedOwner, signal);
@@ -692,21 +769,25 @@ export class FieldLoadingMethods {
     const steady = cellsSteady();
     if (steady !== null) await awaitWithSignal(steady, signal);
     const field = this.varData?.fields?.[fieldIndex];
-    if (!field) throw new Error(`Var field ${fieldIndex} is not available.`);
-    const cacheKey = field._originalKey || field.key || String(fieldIndex);
+    if (!field) throw Object.assign(new Error(`Var field ${fieldIndex} is not available.`), { code: 'gene-unavailable' });
+    noteGeneRead(this, fieldIndex);
+    const cacheKey = fieldIdentity(field);
 
-    // User-defined continuous aliases (gene copies) are materialized by copying from their source gene.
+    // A copy of a gene reads that gene's values.
     if (
       field.loaded !== true &&
       field._isUserDefined === true &&
       field._userDefinedId &&
       field.kind === FieldKind.CONTINUOUS &&
-      field._sourceField?.sourceKey
+      field._sourceField?.sourceKey &&
+      !isModalityFeature(field)
     ) {
-      const sourceKey = String(field._sourceField.sourceKey || '').trim();
-      const sourceIndex = sourceKey ? getFieldRegistry().getIndexByKey(FieldSource.VAR, sourceKey) : -1;
+      const { sourceKey } = field._sourceField;
+      // A copy of a feature of another modality made in an earlier session: the feature is a field again first.
+      await this.openFeatures([sourceKey], { signal });
+      const sourceIndex = this.copiedFieldIndex(field);
       if (sourceIndex < 0) {
-        throw new Error(`Source gene not found for "${field.key}" (sourceKey="${sourceKey}")`);
+        throw Object.assign(new Error(`"${field.key}" copies the gene "${sourceKey}", which is not among the genes shown.`), { code: 'gene-copy-source-missing' });
       }
 
       const aliasOwner = captureLoadOwner(this, {
@@ -724,17 +805,23 @@ export class FieldLoadingMethods {
       }
       const values = sourceField?.values;
       if (!values || typeof values.length !== 'number') {
-        throw new Error(`Source gene "${sourceKey}" has no values to copy`);
+        throw Object.assign(new Error(`Source gene "${sourceKey}" has no values to copy`), { code: 'gene-copy-source-unread' });
       }
 
-      // See note above: aliases share the underlying values array to avoid
-      // duplicating large Float32Array gene-expression buffers.
+      // The one array of both, as above.
       field.values = values;
       field.loaded = true;
+      measureAgain(this, field);
       field._loadingPromise = null;
       this._varFieldDataCache.set(cacheKey, { values: field.values });
       touchFieldResidency(this, FieldSource.VAR, cacheKey);
       return field;
+    }
+
+    // A feature of another modality is read by its own modality's loader (`modality-features.js`).
+    const feature = isModalityFeature(field) && field.loaded !== true ? await awaitWithSignal(this.readingOfFeature(field), signal) : null;
+    if (feature !== null && this.varData?.fields?.[fieldIndex] !== field) {
+      throw cancelled('superseded', 'Field loading was superseded by a replacement dataset generation.');
     }
 
     if (field.loaded) {
@@ -742,6 +829,7 @@ export class FieldLoadingMethods {
         this._varFieldDataCache.set(cacheKey, { values: field.values });
       }
       touchFieldResidency(this, FieldSource.VAR, cacheKey);
+      await this.completeGene?.(field, signal);
       return field;
     }
     if (field._loadingPromise) {
@@ -763,7 +851,7 @@ export class FieldLoadingMethods {
         return awaitWithSignal(field._loadingPromise, signal);
       }
     }
-    if (!this.varFieldLoader) throw new Error(`No loader configured for var field "${field.key}".`);
+    if (feature === null && !this.varFieldLoader) throw Object.assign(new Error(`No loader configured for var field "${field.key}".`), { code: 'gene-loader-missing' });
 
     const cached = this._varFieldDataCache.get(cacheKey);
     if (cached) {
@@ -776,19 +864,21 @@ export class FieldLoadingMethods {
         this._varFieldDataCache.set(cacheKey, { values: field.values });
       }
       field.loaded = true;
+      measureAgain(this, field);
       touchFieldResidency(this, FieldSource.VAR, cacheKey);
+      await this.completeGene?.(field, signal);
       return field;
     }
 
-    const loaderField = this._varFieldDescriptors?.[fieldIndex];
+    const loaderField = feature === null ? this._varFieldDescriptors?.[fieldIndex] : feature.descriptor;
     if (!loaderField) {
-      throw new Error(
+      throw Object.assign(new Error(
         `No immutable scientific descriptor is available for var field "${field.key}".`
-      );
+      ), { code: 'gene-descriptor-missing' });
     }
-    const loader = this.varFieldLoader;
+    const loader = feature === null ? this.varFieldLoader : feature.loader;
     const owner = captureLoadOwner(this, {
-      descriptor: loaderField,
+      descriptor: feature === null ? loaderField : null,
       field,
       fieldIndex,
       loader,
@@ -809,46 +899,60 @@ export class FieldLoadingMethods {
     // batch operations), with Cancel: a gene of a matrix stored cell by cell
     // may read the whole matrix, and the person who waits decides.
     const notifications = notices;
-    const notifId = silent ? null : notifications.loading(`Loading gene: ${field.key}`, {
+    const notifId = silent ? null : notifications.loading(`Load gene: ${field.key}`, {
+      shortTitle: 'Load a gene',
       category: 'data',
       onCancel: () => sharedOwner.controller.abort(cancelled('user', `Loading \"${field.key}\" was canceled.`))
     });
-    // This notification shows the gene's reads (and their waits, below): the read
-    // notifications leave them out (`read-progress-notifications.js`), so a wait is said once.
+    // What its card says: its reads (how far, how fast, a wait its host named),
+    // the cells colored so far, and what the read costs, behind the (i).
+    /** @type {{read: Object|null, colored: {share: number, remainingMs: number|null, amount: string}|null, cost: string|null}} */
+    const said = { read: null, colored: null, cost: null };
+    const showGeneRead = () => {
+      if (notifId === null || sharedOwner.settled || !notifications.hasNotification(notifId)) return;
+      const { share = null, rate = null, remainingMs = null, amount = null, state = null, notes = null } = said.read ?? {};
+      notifications.updateProgress(notifId, said.colored === null ? share : said.colored.share, {
+        rate,
+        remainingMs: said.colored === null ? remainingMs : said.colored.remainingMs,
+        amount: [said.colored?.amount, amount].filter(Boolean).join(' · ') || null,
+        state,
+        notes: [notes, said.cost].filter(Boolean).join('\n') || null,
+      });
+    };
+    // This card shows the gene's reads: the read notifications leave them out
+    // (`read-progress-notifications.js`), so a wait is said once.
     if (notifId !== null) getReadActivityLog().adopt(sharedOwner.readKey, `gene-notification-${notifId}`);
     // What the read costs is said before it runs, when it is the whole matrix.
     if (notifId !== null && typeof loader.readPlan === 'function') {
       Promise.resolve()
         .then(() => loader.readPlan(loaderField))
         .then((plan) => {
-          // One short line; why (from the file's layout) and what follows in its details.
+          // What it reads and how long, then why (from the file's layout) and what follows.
           const facts = geneReadPlanFacts(plan);
-          if (facts === null || sharedOwner.settled || !notifications.hasNotification(notifId)) return;
-          notifications.loading(`Reading gene ${field.key}: ${facts.summary}`, { id: notifId, category: 'data', details: factsText(facts.rows) });
+          if (facts === null) return;
+          said.cost = `${facts.summary}\n${factsText(facts.rows)}`;
+          showGeneRead();
         })
         .catch((error) => {
-          // The read itself reports what failed; the plan only describes it.
-          console.warn(`Could not tell what loading gene "${field.key}" costs:`, error);
+          // The read itself reports what failed; the plan only describes it,
+          // and a plan stopped with its read is no failure.
+          if (!isCancellation(error)) console.warn(`Could not tell what loading gene "${field.key}" costs:`, error);
         });
     }
     // A wait its host named (a served store laying the matrix out, a host's
-    // request budget, `formats/io/byte-source.js`): said on the notification,
-    // in the host's own words, until the gene's bytes come. Not a failure.
-    let saidWaiting = false;
-    const stopWaitingNotice = notifId === null ? () => {} : getReadActivityLog().subscribe((activity) => {
-      if (sharedOwner.settled || !activity.keys?.includes(sharedOwner.readKey) || !notifications.hasNotification(notifId)) return;
-      if (activity.waiting) {
-        saidWaiting = true;
-        notifications.loading(`Reading gene ${field.key}: ${activity.waiting.text}`, { id: notifId, category: 'data' });
-      } else if (saidWaiting) {
-        saidWaiting = false;
-        notifications.loading(`Loading gene: ${field.key}`, { id: notifId, category: 'data' });
-      }
+    // request budget, `formats/io/byte-source.js`) is said in the host's own
+    // words, until the gene's bytes come. Not a failure.
+    const stopReadNotice = notifId === null ? () => {} : getReadActivityLog().subscribe((activity) => {
+      if (activity.status !== 'running' || !activity.keys?.includes(sharedOwner.readKey)) return;
+      said.read = readPartsOf(activity);
+      showGeneRead();
     });
     // The first partial answer (`onPartial`): when, and on how many cells.
     let partialsSeen = null;
     let task;
-    task = Promise.resolve()
+    // What the values shown need beside the gene (`shownVarLoader`'s `prepare`), before the gene takes its turn.
+    const prepared = typeof loader.prepare === 'function' ? awaitWithSignal(loader.prepare({ signal: sharedSignal }), sharedSignal) : undefined;
+    task = Promise.resolve(prepared)
       .then(() => {
         if (sharedSignal.aborted) throw abortReason(sharedSignal);
         // One download scheduler for every gene load (data/fetch-scheduler.js):
@@ -859,9 +963,10 @@ export class FieldLoadingMethods {
             key: sharedOwner,
             priority,
             signal: sharedSignal,
-            start: (downloadSignal, startPriority) => loader(loaderField, {
+            start: (downloadSignal, startPriority, aside) => loader(loaderField, {
               signal: downloadSignal,
               priority: startPriority,
+              aside,
               owner: readOwner,
               key: sharedOwner.readKey,
               // The gene on more cells as they are read: said on its
@@ -874,16 +979,17 @@ export class FieldLoadingMethods {
                   // time goes with the cells, `geneLayoutReason`). A gene read
                   // for a sample of the open cells (`gene-sample.js`) is read
                   // for those only: they are its whole.
-                  const readFor = Math.min(owner.pointCount, this.getGeneSample?.()?.cells ?? owner.pointCount);
+                  const readFor = Math.min(owner.pointCount, this.geneSampleOfField(field)?.cells ?? owner.pointCount);
                   const now = performance.now();
                   partialsSeen ??= { at: now, cells };
                   const rate = cells > partialsSeen.cells ? (cells - partialsSeen.cells) / (now - partialsSeen.at) : null;
-                  const left = rate === null ? '' : ` · ${formatRemaining(Math.max(0, readFor - cells) / rate)} left`;
-                  // A sample of the cells; the others show as missing until read (said in the details).
-                  notifications.loading(
-                    `Reading gene ${field.key}: ${formatCount(cells)} of ${formatCountOf(readFor, 'cell')} colored${left}`,
-                    { id: notifId, category: 'data' }
-                  );
+                  // A sample of the cells; the others show as missing until read (said behind the (i)).
+                  said.colored = {
+                    share: Math.min(100, (100 * cells) / readFor),
+                    remainingMs: rate === null ? null : Math.max(0, readFor - cells) / rate,
+                    amount: `${formatCount(cells)} of ${formatCountOf(readFor, 'cell')} colored`,
+                  };
+                  showGeneRead();
                 }
                 sharedOwner.partials.notify(column, cells);
               }
@@ -892,28 +998,44 @@ export class FieldLoadingMethods {
           sharedSignal
         );
       })
-      .then((loadedData) => {
-        if (sharedSignal.aborted) throw abortReason(sharedSignal);
-        requireCurrentSharedLoad(field, task);
-        assertCurrentLoadOwner(this, owner);
-        const nextValues = loadedData?.values ?? field.values;
+      .then(async (loadedData) => {
+        const requireCurrent = () => {
+          if (sharedSignal.aborted) throw abortReason(sharedSignal);
+          requireCurrentSharedLoad(field, task);
+          assertCurrentLoadOwner(this, owner);
+        };
+        requireCurrent();
+        let nextValues = loadedData?.values ?? field.values;
         validateLoadedLength(
           nextValues,
           owner.pointCount,
           `Var field "${field.key}" values length mismatch`
         );
-        if (sharedSignal.aborted) throw abortReason(sharedSignal);
-        requireCurrentSharedLoad(field, task);
-        assertCurrentLoadOwner(this, owner);
+        requireCurrent();
+        // The open cells its values were read for (`gene-sample.js`): all of them, or a sample. Where genes were read
+        // for more meanwhile, it is read on as far as the others before it lands.
+        const says = loadedData !== null && typeof loadedData === 'object' && Object.hasOwn(loadedData, 'geneSample');
+        let geneSample = says ? loadedData.geneSample : null;
+        if ((says || feature !== null) && nextValues !== undefined) {
+          let cells = geneSample?.cells ?? owner.pointCount;
+          for (let to = this.geneFilledPast?.(loader, cells) ?? null; to !== null; to = this.geneFilledPast(loader, cells)) {
+            nextValues = await this.geneReadTo(loaderField, nextValues, cells, to, { loader, signal: sharedSignal });
+            requireCurrent();
+            cells = to;
+            geneSample = to >= owner.pointCount ? null : { ...geneSample, cells: to };
+          }
+          noteCellsRead(nextValues, cells);
+        }
         if (nextValues !== undefined) field.values = nextValues;
         field.loaded = true;
-        // The open cells its values were read for (`gene-sample.js`).
-        if (loadedData !== null && typeof loadedData === 'object' && Object.hasOwn(loadedData, 'geneSample')) {
-          this.noteGeneSample(loadedData.geneSample);
+        measureAgain(this, field);
+        // A feature's cells read are its own matrix's: its values say them.
+        if (says && feature === null) {
+          this.noteGeneSample(geneSample);
           // The sample's first gene read its rows: the rest of the gene time
           // reads genes for more cells (once per sample; later genes read
           // the index).
-          if (loadedData.geneSample !== null) void this.topUpGeneSample?.(performance.now() - startedAt);
+          if (geneSample !== null) void this.topUpGeneSample?.(performance.now() - startedAt);
         }
         if (field._loadingPromise === task) {
           field._loadingPromise = null;
@@ -937,7 +1059,7 @@ export class FieldLoadingMethods {
         const stoppedByPerson = personsReason !== null || cancellationKind(err) === 'user';
         if (notifId && notifications.hasNotification(notifId)) {
           if (stoppedByPerson) {
-            notifications.complete(notifId, `Stopped loading gene: ${field.key}`);
+            notifications.cancelled(notifId);
           } else if (
             sharedSignal.aborted
             // Superseded, or its dataset's caches released under it: never a failure.
@@ -959,7 +1081,7 @@ export class FieldLoadingMethods {
     sharedOwner.task = task;
     sharedLoadOwners.set(field, sharedOwner);
     observeSharedLoad(field, sharedOwner);
-    task.then(stopWaitingNotice, stopWaitingNotice);
+    task.then(stopReadNotice, stopReadNotice);
     task.then(resumeTopUp, resumeTopUp);
     field._loadingPromise = trackCellWork(task);
     field._loadingSignal = sharedSignal;
@@ -1017,7 +1139,7 @@ export class FieldLoadingMethods {
     const signal = requireSignalOrNull(options.signal ?? null, 'Field loading signal');
     if (signal?.aborted) throw abortReason(signal);
     const descriptor = requireOpenMatrix(this, matrix).fields[gene];
-    if (descriptor === undefined) throw new RangeError(`${matrix.expression} has no gene ${gene}.`);
+    if (descriptor === undefined) throw Object.assign(new RangeError(`${matrix.expression} has no gene ${gene}.`), { code: 'matrix-gene-missing' });
     return fetchSchedulerOf(this).run({
       key: {},
       priority: options.priority ?? 'normal',
@@ -1046,7 +1168,7 @@ export class FieldLoadingMethods {
     const { fields } = requireOpenMatrix(this, matrix);
     const descriptors = genes.map(gene => {
       const descriptor = fields[gene];
-      if (descriptor === undefined) throw new RangeError(`${matrix.expression} has no gene ${gene}.`);
+      if (descriptor === undefined) throw Object.assign(new RangeError(`${matrix.expression} has no gene ${gene}.`), { code: 'matrix-gene-missing' });
       return descriptor;
     });
     return fetchSchedulerOf(this).run({
@@ -1135,7 +1257,7 @@ export class FieldLoadingMethods {
    * @returns {Promise<void>}
    */
   openGeneRoute(id, ports) {
-    if (!this.deliversGenes()) throw new Error('This dataset cannot deliver genes to analysis workers.');
+    if (!this.deliversGenes()) throw Object.assign(new Error('This dataset cannot deliver genes to analysis workers.'), { code: 'gene-delivery-unavailable' });
     return this.varFieldLoader.openGeneRoute(id, ports);
   }
 
@@ -1146,7 +1268,7 @@ export class FieldLoadingMethods {
    * @returns {Promise<void>}
    */
   replaceGeneRoutePort(id, worker, port, generation) {
-    if (!this.deliversGenes()) throw new Error('This dataset cannot deliver genes to analysis workers.');
+    if (!this.deliversGenes()) throw Object.assign(new Error('This dataset cannot deliver genes to analysis workers.'), { code: 'gene-delivery-unavailable' });
     return this.varFieldLoader.replaceGeneRoutePort(id, worker, port, generation);
   }
 
@@ -1233,7 +1355,7 @@ export class FieldLoadingMethods {
   _deliverableDescriptors(fieldIndices) {
     return fieldIndices.map(index => {
       if (!this.isVarFieldDeliverable(index)) {
-        throw new RangeError(`Var field ${index} has no payload of its own to deliver.`);
+        throw Object.assign(new RangeError(`Var field ${index} has no payload of its own to deliver.`), { code: 'gene-payload-missing' });
       }
       return this._varFieldDescriptors[index];
     });
@@ -1242,7 +1364,7 @@ export class FieldLoadingMethods {
   /** One delivery, through the download scheduler. @this {import('../../core/data-state.js').DataState} @private */
   _deliverWith(loader, descriptors, options, signal, start) {
     if (typeof loader?.deliverSparseColumns !== 'function') {
-      throw new Error('This dataset cannot deliver genes to analysis workers.');
+      throw Object.assign(new Error('This dataset cannot deliver genes to analysis workers.'), { code: 'gene-delivery-unavailable' });
     }
     return fetchSchedulerOf(this).run({
       key: {},
@@ -1261,7 +1383,9 @@ export class FieldLoadingMethods {
    * @this {import('../../core/data-state.js').DataState}
    * @param {number} fieldIndex - Index of the field in varData.fields
    * @param {Object} [options]
-   * @param {boolean} [options.preserveActive=true] - If true, do not unload an active gene field
+   * @param {boolean} [options.preserveActive=true] - If true, do not unload a gene a view
+   *   colors by or filters by: a filter reads its values whatever is colored, a
+   *   deleted gene's again when the gene is restored
    * @returns {boolean} True if unloaded
    */
   unloadVarField(fieldIndex, options = {}) {
@@ -1272,24 +1396,27 @@ export class FieldLoadingMethods {
     const isActiveInCurrent =
       this.activeFieldSource === 'var' && this.activeVarFieldIndex === fieldIndex;
 
-    if (preserveActive && isActiveInCurrent) {
+    const shown = this.varData?.fields?.[fieldIndex];
+    if (preserveActive && (isActiveInCurrent || (shown && hasFilterState(shown)))) {
       return false;
     }
 
-    // If this field is active in any saved view context, optionally preserve it too.
+    // The same in every other view.
     if (preserveActive) {
       for (const ctx of this.viewContexts.values()) {
         if (!ctx) continue;
         if (ctx.activeFieldSource === 'var' && ctx.activeVarFieldIndex === fieldIndex) {
           return false;
         }
+        const own = ctx.varData?.fields?.[fieldIndex];
+        if (own && hasFilterState(own)) return false;
       }
     }
 
     const field = this.varData?.fields?.[fieldIndex];
     if (!field) return false;
 
-    const cacheKey = field._originalKey || field.key || String(fieldIndex);
+    const cacheKey = fieldIdentity(field);
 
     // Clear LRU reference first so it doesn't keep the ArrayBuffer alive.
     this._varFieldDataCache?.delete?.(cacheKey);
@@ -1313,10 +1440,9 @@ export class FieldLoadingMethods {
     for (const ctx of this.viewContexts.values()) {
       const ctxField = ctx?.varData?.fields?.[fieldIndex];
       if (!ctxField) continue;
-      if ((ctxField.key || String(fieldIndex)) === cacheKey) {
-        clearFieldState(ctxField);
-      }
+      if (fieldIdentity(ctxField) === cacheKey) clearFieldState(ctxField);
     }
+    forgetGeneRead(this, fieldIndex);
 
     // If the gene was active and we were asked to unload anyway, reset active state.
     if (isActiveInCurrent && !preserveActive && typeof this.clearActiveField === 'function') {
@@ -1337,7 +1463,7 @@ export class FieldLoadingMethods {
     const field = nextField;
     // Refused before anything changes: the view stays what it shows.
     if (!field.loaded) {
-      throw new Error(`Field "${field.key}" not loaded yet.`);
+      throw Object.assign(new Error(`Field "${field.key}" not loaded yet.`), { code: 'field-not-loaded' });
     }
     // A column with nothing to draw is refused here too, before the active
     // field changes (`ensureContinuousMetadata`): not after, leaving the
@@ -1393,7 +1519,7 @@ export class FieldLoadingMethods {
     const field = nextField;
     // Refused before anything changes: the view stays what it shows.
     if (!field.loaded) {
-      throw new Error(`Var field "${field.key}" not loaded yet.`);
+      throw Object.assign(new Error(`Var field "${field.key}" not loaded yet.`), { code: 'gene-not-loaded' });
     }
     // A gene with nothing to draw is refused here too, before the active
     // gene changes (`ensureContinuousMetadata`): not after, leaving the
@@ -1444,7 +1570,12 @@ export class FieldLoadingMethods {
     else if (!(column instanceof Float32Array) || column.length !== this.pointCount) return false;
     // A form says which cells it read; a column's NaN tail is its cells not read.
     const readRows = isColumnForm(column) ? column.readRows : unreadTailOf(column);
-    this.updateColorsContinuous({ ...field, values: column }, { expression: true, readRows });
+    // The values stand in for the field's own, so what the gene list says of the gene is asked of the field itself.
+    const soFar = { ...field, values: column, _zeroGray: this._zeroGrayOn(field), _useLogScale: false };
+    const { positiveStats } = this.ensureContinuousMetadata(soFar);
+    // A log scale has nothing to color until a cell read has a value above 0.
+    soFar._useLogScale = positiveStats !== null && this._logScaleOn(field, positiveStats);
+    this.updateColorsContinuous(soFar, { expression: true, readRows });
     this._pushColorsToViewer();
     return true;
   }

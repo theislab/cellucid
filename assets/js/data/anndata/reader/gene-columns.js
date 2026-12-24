@@ -11,14 +11,37 @@
  */
 
 import { allocateTypedArray } from '../../../utils/large-arrays.js';
-import { sparseColumnOf, sparseColumnOfDense } from '../../sparse-column-index.js';
+import { sparseColumnOf } from '../../sparse-column-index.js';
 import { AnnDataFormatError } from '../elements.js';
-import { readPrefixCounts, requirePrefixRows } from '../priority-layout.js';
+import { columnsBelowLevel, readPrefixCounts, requirePrefixRows } from '../priority-layout.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { requirePositions } from '../positions.js';
 import { placeColumn, placeSparseColumn, denseOfSparse } from '../cell-maps.js';
 
 export class AnnDataReaderGeneColumnMethods {
+  /**
+   * The entries genes of one matrix hold, every stored row's, as far as the
+   * reader knows without a read: a gene-major matrix's once its pointers
+   * are read (with its first gene), a cell-major one's once its gene index
+   * has counted them; null for a gene it does not know, or of a dense
+   * matrix.
+   *
+   * @this {import('../reader.js').AnnDataReader}
+   * @param {string} element
+   * @param {ReadonlyArray<number>} genes - Positions on the matrix's gene axis
+   * @returns {Array<number|null>}
+   */
+  countedGeneEntries(element, genes) {
+    this._ensureOpen();
+    const matrix = this._requireMatrixElement(element);
+    const columns = this._matrices.get(matrix.key)?.columns ?? null;
+    return genes.map(index => {
+      const gene = matrix.start + index;
+      if (typeof columns?.entryStart === 'function') return columns.entryStart(gene + 1) - columns.entryStart(gene);
+      return columns?.countedEntries?.(gene) ?? null;
+    });
+  }
+
   /**
    * One column of one expression matrix -- one gene's value in every cell --
    * as float32. `element` is `X`, `layers/<name>` or `raw/X`, or one of a
@@ -38,6 +61,9 @@ export class AnnDataReaderGeneColumnMethods {
    */
   async getMatrixColumn(element, index, { signal = null, owner = null, keys = null, onPartial = null, rows = null } = {}) {
     this._ensureOpen();
+    if (this._madeMatrixAt(element) !== null) {
+      return (await this.getMatrixColumns(element, [index], { signal, owner, keys, rows, onPartial: onPartial === null ? null : (_position, values, cells) => onPartial(values, cells) }))[0];
+    }
     const generation = this._generation;
     const ready = this._readyGeneRows(element, { signal });
     if (ready !== null) {
@@ -47,7 +73,7 @@ export class AnnDataReaderGeneColumnMethods {
     const matrix = this._requireMatrixElement(element);
     const { label, nVars } = matrix;
     if (!Number.isSafeInteger(index) || index < 0 || index >= nVars) {
-      throw new RangeError(`${label} has no gene column ${String(index)}`);
+      throw Object.assign(new RangeError(`${label} has no gene column ${String(index)}`), { code: 'gene-column-missing' });
     }
     const range = this._rowRange(rows, label);
     if (range !== null) {
@@ -89,6 +115,10 @@ export class AnnDataReaderGeneColumnMethods {
    */
   async getMatrixColumns(element, genes, { signal = null, owner = null, keys = null, onPartial = null, rows = null } = {}) {
     this._ensureOpen();
+    const corrected = this._correctedMatrix(element);
+    if (corrected !== null) return this._correctedColumns(corrected, genes, { signal, owner, keys, onPartial, rows });
+    const normalized = this._normalizedMatrix(element);
+    if (normalized !== null) return this._normalizedColumns(normalized, genes, { signal, owner, keys, onPartial, rows });
     const generation = this._generation;
     const ready = this._readyGeneRows(element, { signal });
     if (ready !== null) {
@@ -153,43 +183,32 @@ export class AnnDataReaderGeneColumnMethods {
   }
 
   /**
-   * Rows `[start, end)` of one gene as its entries there (`SparseColumn`,
-   * rows renumbered from `start`), the values `_placedColumnRows` gives bit
-   * for bit: from the segments of a cell-major matrix indexed in parts (each
-   * segment's entries), or from a priority-ordered file's gene-major X (the
-   * entries between its prefix counts); else the gene's column, kept as its
-   * entries. What it holds is the gene's entries, not a value of every row.
+   * Rows `[0, end)` of one gene of a cell-major matrix indexed in segments
+   * as its entries there (`SparseColumn`), from the segments those rows lie
+   * in: the values `_placedColumnRows` gives bit for bit. What it holds is
+   * the gene's entries, not a value of every row.
    * @this {import('../reader.js').AnnDataReader}
    */
-  async _sparseColumnRows(matrix, columns, gene, { start, end }, readOptions) {
+  async _sparseColumnRows(columns, gene, end, readOptions) {
     const { onPartial: _onPartial, ...options } = readOptions;
-    if (Array.isArray(columns.segments)) {
-      const touched = columns.segments.filter(segment => segment.start < end && segment.start + segment.rows > start);
-      const parts = await Promise.all(touched.map(segment => segment.access.sparseColumn(gene, options)));
-      let count = 0;
-      const inRange = (segment, part, visit) => {
-        for (let e = 0; e < part.indices.length; e++) {
-          const row = segment.start + part.indices[e];
-          if (row >= start && row < end) visit(row - start, part.values[e]);
-        }
-      };
-      touched.forEach((segment, s) => inRange(segment, parts[s], () => { count++; }));
-      const indices = allocateTypedArray(Uint32Array, count, 'Gene column cells');
-      const values = allocateTypedArray(Float32Array, count, 'Gene column values');
-      let at = 0;
-      touched.forEach((segment, s) => inRange(segment, parts[s], (row, value) => {
-        indices[at] = row;
-        values[at++] = value;
-      }));
-      return { length: end - start, indices, values };
-    }
-    const subset = this._cellSubset;
-    const fileRowsAreOpenRows = subset?.prioritySeed != null && (subset.fileRows === null || subset.prefix !== null);
-    if (matrix.key === 'X' && fileRowsAreOpenRows && columns.readEntries !== undefined) {
-      const rows = await this._prefixEntryRows(matrix, columns, gene, start, end, readOptions);
-      if (rows !== null) return rows;
-    }
-    return sparseColumnOfDense((await this._placedColumn(matrix, columns, null, gene, options)).subarray(start, end));
+    const touched = columns.segments.filter(segment => segment.start < end);
+    const parts = await Promise.all(touched.map(segment => segment.access.sparseColumn(gene, options)));
+    const inRange = (segment, part, visit) => {
+      for (let e = 0; e < part.indices.length; e++) {
+        const row = segment.start + part.indices[e];
+        if (row < end) visit(row, part.values[e]);
+      }
+    };
+    let count = 0;
+    touched.forEach((segment, s) => inRange(segment, parts[s], () => { count++; }));
+    const indices = allocateTypedArray(Uint32Array, count, 'Gene column cells');
+    const values = allocateTypedArray(Float32Array, count, 'Gene column values');
+    let at = 0;
+    touched.forEach((segment, s) => inRange(segment, parts[s], (row, value) => {
+      indices[at] = row;
+      values[at++] = value;
+    }));
+    return { length: end, indices, values };
   }
 
   /**
@@ -208,23 +227,33 @@ export class AnnDataReaderGeneColumnMethods {
   }
 
   /**
-   * Whether reading rows `[0, end)` of a gene (`_sparseColumnRows`) reads
-   * fewer of its rows than its whole column: the segments those rows lie in
-   * end before the last one (`columns.segments`), or a priority-ordered
-   * file's prefix counts bound them below every row (the smallest level
-   * holding `end`). Otherwise the rows read are the column's, and a read
-   * of them is no cheaper than the gene's column.
+   * Whether reading rows `[0, end)` of a gene through a gene index in
+   * segments (`_sparseColumnRows`) reads fewer of its rows than its whole
+   * column: the segments those rows lie in end before the last one.
+   * Otherwise the rows read are the column's, and a read of them is no
+   * cheaper than the gene's column.
    * @this {import('../reader.js').AnnDataReader}
    */
-  _readsFewerColumnRows(matrix, columns, end) {
-    if (!this._readsColumnRows(matrix, columns)) return false;
-    if (Array.isArray(columns.segments)) {
-      const last = columns.segments.at(-1);
-      return last !== undefined && end <= last.start;
-    }
-    const levels = this._cellSubset.levels;
+  _readsFewerColumnRows(columns, end) {
+    const last = Array.isArray(columns.segments) ? columns.segments.at(-1) : undefined;
+    return last !== undefined && end <= last.start;
+  }
+
+  /**
+   * The column access of rows `[0, end)` of a priority-ordered file's
+   * gene-major X (`columnsBelowLevel`): each gene's counted entries below
+   * the smallest level holding `end`. Null when that spares nothing (no
+   * level below every open row holds them), when the file has no counts, and
+   * for any other matrix.
+   * @this {import('../reader.js').AnnDataReader}
+   */
+  async _columnsOfFirstRows(matrix, columns, end, readOptions) {
+    if (columns.readEntries === undefined || !this._readsColumnRows(matrix, columns)) return null;
+    const { levels } = this._cellSubset;
     const above = levels.findIndex(size => size >= end);
-    return above >= 0 && levels[above] < this._nObs;
+    if (above < 0 || levels[above] >= this._nObs) return null;
+    const counts = await this._prefixLevelCounts(matrix, above, readOptions);
+    return counts === null ? null : columnsBelowLevel(columns, counts, levels[above], matrix.label);
   }
 
   /**
@@ -252,7 +281,7 @@ export class AnnDataReaderGeneColumnMethods {
     const held = columns.entryCount(gene);
     for (const [counts, level] of [[upper, above], [lower, below]]) {
       if (counts !== null && counts[gene] > held) {
-        throw new AnnDataFormatError(`varm['cellucid_prefix_counts'] of ${matrix.label} counts ${formatCountOf(counts[gene], 'value')} of gene ${gene} at level ${level}, which holds ${held}; the file is damaged`);
+        throw new AnnDataFormatError('anndata-prefix-counts-past-held', `varm['cellucid_prefix_counts'] of ${matrix.label} counts ${formatCountOf(counts[gene], 'value')} of gene ${gene} at level ${level}, which holds ${held}; the file is damaged`);
       }
     }
     const from = first + (lower === null ? 0 : lower[gene]);
@@ -266,7 +295,7 @@ export class AnnDataReaderGeneColumnMethods {
       requirePrefixRows(checked.rows, checked.count, upper[gene] - (lower === null ? 0 : lower[gene]), levels[above], gene);
     }
     if (lower !== null && checked.count > 0 && checked.rows[0] < levels[below]) {
-      throw new AnnDataFormatError(`varm['cellucid_prefix_counts'] of ${matrix.label} counts ${formatCountOf(lower[gene], 'value')} of gene ${gene} below ${formatCountOf(levels[below], 'row')}, and the next is at row ${checked.rows[0]}; the file is damaged`);
+      throw new AnnDataFormatError('anndata-prefix-counts-rows', `varm['cellucid_prefix_counts'] of ${matrix.label} counts ${formatCountOf(lower[gene], 'value')} of gene ${gene} below ${formatCountOf(levels[below], 'row')}, and the next is at row ${checked.rows[0]}; the file is damaged`);
     }
     // The entries of rows `[start, end)` (ascending), renumbered from
     // `start`, as a whole column holds them (duplicates summed in float32,
@@ -329,6 +358,10 @@ export class AnnDataReaderGeneColumnMethods {
    */
   async getMatrixColumnsSparse(element, genes, { signal = null, owner = null } = {}) {
     this._ensureOpen();
+    const corrected = this._correctedMatrix(element);
+    if (corrected !== null) return this._correctedColumnsSparse(corrected, genes, { signal, owner });
+    const normalized = this._normalizedMatrix(element);
+    if (normalized !== null) return this._normalizedColumnsSparse(normalized, genes, { signal, owner });
     const generation = this._generation;
     const ready = this._readyGeneRows(element, { signal });
     if (ready !== null) {

@@ -184,9 +184,11 @@ test('renders the exact payload in a connected, hidden, measurable candidate', a
 
 test('zero-size hosts wait for an observed positive box without guessed dimensions', async () => {
   const harness = createZeroSizeObserverHarness();
-  const result = harness.slot.render({ name: 'positive-box' });
+  let told = 0;
+  const result = harness.slot.render({ name: 'positive-box' }, { onWaiting: () => { told += 1; } });
   await harness.observerReady.promise;
 
+  assert.equal(told, 1, 'the caller is told that the request waits');
   assert.equal(harness.renderCount, 0);
   assert.equal(harness.disconnectCount, 0);
   assert.equal(harness.host.children[0].style.visibility, 'hidden');
@@ -355,7 +357,7 @@ test('external ownership can make a successful render stale before commit', asyn
   assert.equal(harness.removeCounts.get(1), 1);
   await assert.rejects(
     harness.slot.withCommittedPlot(() => {}),
-    /no committed plot/
+    { code: 'plot-slot-no-plot' }
   );
 });
 
@@ -679,6 +681,6 @@ test('destroy invalidates pending work and waits to retire a running candidate',
   assert.equal(harness.purgeCounts.get(runningCandidate.serial), 1);
   assert.equal(harness.removeCounts.get(runningCandidate.serial), 1);
   await harness.slot.destroy();
-  await assert.rejects(harness.slot.render({ name: 'late' }), /destroyed/);
-  await assert.rejects(harness.slot.withCommittedPlot(() => {}), /destroyed/);
+  await assert.rejects(harness.slot.render({ name: 'late' }), { code: 'plot-slot-destroyed' });
+  await assert.rejects(harness.slot.withCommittedPlot(() => {}), { code: 'plot-slot-destroyed' });
 });

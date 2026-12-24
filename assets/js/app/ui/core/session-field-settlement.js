@@ -5,9 +5,12 @@
  * A dataset just shown reads its genes after its first view
  * (`DataState.listPublishedGenes`): a session records them (its mapping's
  * gene names, its gene count, its gene colorings), so a save or a load waits
- * for the gene list first, then holds the field interactions
- * (`modules/field-selector.js`): a save waits for the choice under way and
- * keeps the next one waiting; a load retires the choice under way.
+ * for the gene list first. A load then holds the field interactions while it
+ * puts values back, and retires the choice under way
+ * (`modules/field-selector.js`); a save holds
+ * none: it began once the choices made before it were shown (`awaitsLoads`,
+ * `app/actions/dispatcher.js`), and one made while it is written is shown and
+ * is not in it, as any other change.
  *
  * @module ui/core/session-field-settlement
  */
@@ -20,7 +23,7 @@ import { ContractError } from '../../../utils/errors.js';
  * @param {{
  *   sessionSerializer: {setCaptureSettlement: Function, setRestoreSettlement: Function},
  *   state: {whenGenesListed: () => Promise<void>},
- *   fieldSelector: {acquireSessionCaptureOperation: () => Promise<Function>, acquireSessionRestoreOperation: () => Promise<Function>},
+ *   fieldSelector: {acquireSessionRestoreOperation: () => Promise<Function>},
  * }} owners
  */
 export function settleSessionsOnFields({ sessionSerializer, state, fieldSelector }) {
@@ -30,10 +33,7 @@ export function settleSessionsOnFields({ sessionSerializer, state, fieldSelector
   ) {
     throw new ContractError('session-settlement-owner', 'Session serializer must implement capture and restore settlement.');
   }
-  sessionSerializer.setCaptureSettlement(async () => {
-    await state.whenGenesListed();
-    return fieldSelector.acquireSessionCaptureOperation();
-  });
+  sessionSerializer.setCaptureSettlement(async () => { await state.whenGenesListed(); });
   sessionSerializer.setRestoreSettlement(async () => {
     await state.whenGenesListed();
     return fieldSelector.acquireSessionRestoreOperation();

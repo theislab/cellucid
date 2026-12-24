@@ -5,6 +5,7 @@
  */
 import { expect, test } from './helpers/test.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
+import { selectAllText } from './helpers/select-all.mjs';
 import { installScriptedModel, observeProductErrors, openAgentDataset, openChat, queueReplies, say, COLOR_BY_SCORE } from './helpers/agent-chat.mjs';
 
 const WIDE = { width: 1440, height: 900 };
@@ -41,7 +42,49 @@ test.beforeEach(async ({ page }) => {
 // again on a narrow window and ends wide, with the chat open for the third.
 test('the chat on a wide window, on a narrow one, and its prompt cache setting', async ({ page }) => {
   const errors = observeProductErrors(page);
+  // Where the chat's button stands and what it is called, at every frame it is shown from the page's first.
+  await page.addInitScript(() => {
+    const frames = [];
+    window.__chatButtonFrames = frames;
+    const look = () => {
+      const button = document.getElementById('agent-chat-toggle');
+      if (button !== null && button.checkVisibility({ visibilityProperty: true })) {
+        frames.push({ left: Math.round(button.getBoundingClientRect().left), label: button.textContent.trim() });
+      }
+      if (frames.length < 600) requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+  });
   await openAgentDataset(page);
+
+  await test.step('the chat button appears once, where it stays, with the name it keeps', async () => {
+    // The dock is shown once it is placed, which may come after the dataset is open: its first frame is waited for.
+    await expect.poll(() => page.evaluate(() => window.__chatButtonFrames.length)).toBeGreaterThan(0);
+    const frames = await page.evaluate(() => window.__chatButtonFrames.slice());
+    const now = await page.locator('#agent-chat-toggle').evaluate(button => ({
+      left: Math.round(button.getBoundingClientRect().left), label: button.textContent.trim(),
+    }));
+    expect(now.label).toBe('Ask Claude');
+    expect(frames.filter(frame => frame.left !== now.left || frame.label !== now.label)).toEqual([]);
+  });
+
+  await test.step('the labels and the view titles of the plot lie under the button', async () => {
+    // Both let the pointer through: made to take it, what is painted on top is what a press would meet.
+    const met = await page.evaluate(() => {
+      const button = document.getElementById('agent-chat-toggle');
+      const at = button.getBoundingClientRect();
+      return ['label-layer', 'view-title-layer'].map(id => {
+        const layer = document.getElementById(id);
+        const { cssText } = layer.style;
+        layer.style.display = 'block';
+        layer.style.pointerEvents = 'auto';
+        const top = document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2);
+        layer.style.cssText = cssText;
+        return [id, button.contains(top)];
+      });
+    });
+    expect(met).toEqual([['label-layer', true], ['view-title-layer', true]]);
+  });
 
   await test.step('on a wide window the open chat is a full-height side panel the plot leaves room for; collapsed, the plot has the window again', async () => {
     const closed = await geometry(page);
@@ -88,8 +131,50 @@ test('the chat on a wide window, on a narrow one, and its prompt cache setting',
     expect(narrow.layout).toBe('bar');
     expect(narrow.inset).toBe(0);
     await expect(page.locator('#agent-dock-grip')).toBeHidden();
+    // Without the sidebar there is room for a plot beside the panel; with it there is not, however it slides in.
+    await page.locator('#sidebar-toggle').click();
+    await expect.poll(async () => (await geometry(page)).layout).toBe('side');
+    await page.locator('#sidebar-toggle').click();
+    await expect.poll(async () => (await geometry(page)).layout).toBe('bar');
+    // In a low window (a phone on its side) the bar reaches the top: it ends below the sidebar's button there.
+    await page.setViewportSize({ width: 900, height: 390 });
+    await expect.poll(async () => (await geometry(page)).windowHeight).toBe(390);
+    const button = await page.locator('#sidebar-toggle').boundingBox();
+    expect((await geometry(page)).panelTop).toBeGreaterThanOrEqual(button.y + button.height);
     await page.setViewportSize(WIDE);
     await expect.poll(async () => (await geometry(page)).layout).toBe('side');
+    expect(errors).toEqual([]);
+  });
+
+  await test.step('a window open where the chat opens makes room for it, beside it and above it', async () => {
+    const frame = page.locator('.figure-page-frame');
+    const apart = () => page.evaluate(() => {
+      const box = document.querySelector('.figure-page-frame').getBoundingClientRect();
+      const dock = document.querySelector('#agent-dock').getBoundingClientRect();
+      const field = document.querySelector('#agent-chat-input').getBoundingClientRect();
+      const seen = document.elementFromPoint((field.left + field.right) / 2, (field.top + field.bottom) / 2);
+      return {
+        apart: box.right <= dock.left || box.bottom <= dock.top,
+        reached: seen !== null && document.querySelector('#agent-dock').contains(seen),
+        inside: box.left >= 0 && box.top >= 0,
+      };
+    });
+    await page.locator('#agent-chat-collapse').click();
+    await page.evaluate(() => { document.querySelector('#figure-export-section').open = true; });
+    await page.locator('#figure-page-open').click();
+    await expect(frame).toBeVisible();
+    const width = () => frame.evaluate(node => node.offsetWidth);
+    const alone = await width();
+    await page.locator('#agent-chat-toggle').click();
+    await expect.poll(apart).toEqual({ apart: true, reached: true, inside: true });
+    await page.setViewportSize({ width: 900, height: 900 });
+    await expect.poll(async () => (await geometry(page)).layout).toBe('bar');
+    await expect.poll(apart).toEqual({ apart: true, reached: true, inside: true });
+    await page.setViewportSize(WIDE);
+    await page.locator('#agent-chat-collapse').click();
+    await expect.poll(width, 'the size it was given is back').toBe(alone);
+    await frame.getByRole('button', { name: 'Close the figure page' }).click();
+    await page.locator('#agent-chat-toggle').click();
     expect(errors).toEqual([]);
   });
 
@@ -117,8 +202,9 @@ test('the panel\'s edge sets its width: by keys and by dragging (taken on releas
   await expect.poll(async () => (await geometry(page)).inset).toBe(448);
   await expect(grip).toHaveAttribute('aria-valuenow', '448');
 
-  // A drag moves a guide; the panel and the canvas change once, on release.
+  // A drag moves a guide; the panel and the canvas change once, on release. The page's text is selected under it.
   const box = await grip.boundingBox();
+  await selectAllText(page);
   await page.mouse.move(box.x + box.width / 2, 450);
   await page.mouse.down();
   await page.mouse.move(WIDE.width - 600, 450, { steps: 6 });

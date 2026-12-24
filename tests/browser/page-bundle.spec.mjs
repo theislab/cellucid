@@ -6,10 +6,14 @@
  * startup are asked for at once from the head, the parts the app imports on
  * demand come from the bundle as well, and no module of the sources is
  * requested but the few that read their own address (`PAGE_EXTERNALS`) and
- * the classic scripts the head names. A page on this machine runs the
- * sources and asks for nothing of the bundle. The page is a deployed site
- * when it is not served from this machine's own name, so those tests open it
- * at `deployed.localhost`, which every engine resolves to the same server.
+ * the classic scripts the head names. The page its working tree's server
+ * marks as its own (`scripts/lib/working-tree-page.mjs`) runs the sources and
+ * asks for nothing of the bundle. The test server marks it under this
+ * machine's own names and serves the page as deployed under any other, so
+ * the deployed page's tests open it at `deployed.localhost`, which every
+ * engine resolves to the same server. (A package's viewer, which serves a
+ * published build as it is, runs the bundle: `r-viewer-channel.spec.mjs`,
+ * `mcp-local.spec.mjs`.)
  */
 import { readFileSync } from 'node:fs';
 
@@ -41,17 +45,29 @@ function observeScripts(page) {
   return requests;
 }
 
-test('a deployed page runs the page bundle: its startup files at once, nothing of the sources', async ({ page }) => {
+test('a deployed page runs the page bundle: its startup files at once, nothing of the sources; until they are in it stands painted and cannot be pressed', async ({ page }) => {
   expect(STARTUP_FILES.length).toBeGreaterThan(1);
   const scripts = observeScripts(page);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
+  let arrive;
+  const arrived = new Promise(resolve => { arrive = resolve; });
+  await page.route(`**${STARTUP_FILES.at(-1)}`, async route => {
+    await arrived;
+    await route.continue();
+  });
   await page.goto(DEPLOYED_DATASET_URL, { waitUntil: 'domcontentloaded' });
+  const sidebar = page.locator('#sidebar');
+  const inert = () => sidebar.evaluate(element => element.inert);
+  await expect(sidebar).toBeVisible();
+  expect(await inert(), 'a control with no listener yet cannot be pressed').toBe(true);
   // Preloaded from the head: every startup file is asked for before the
   // document has finished loading.
   await expect.poll(() => page.evaluate(() => [...document.querySelectorAll('link[rel="modulepreload"]')]
     .map(link => new URL(link.href).pathname))).toEqual(STARTUP_FILES);
+  arrive();
   await dismissWelcome(page);
+  await expect.poll(inert).toBe(false);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await expect(page.locator('html')).toHaveAttribute('data-code-started', 'true');
   expect(scripts.map(({ path }) => path)).toEqual(expect.arrayContaining(STARTUP_FILES));
@@ -68,7 +84,7 @@ test('a deployed page runs the page bundle: its startup files at once, nothing o
   expect(errors).toEqual([]);
 });
 
-test('a page on this machine runs its sources and asks for nothing of the page bundle', async ({ page }) => {
+test('the page its working tree\'s server marks as its own runs its sources and asks for nothing of the page bundle', async ({ page }) => {
   const scripts = observeScripts(page);
   await page.goto(LOCAL_DATASET_URL, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);

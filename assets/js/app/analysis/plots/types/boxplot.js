@@ -7,16 +7,23 @@
  * The boxes stand in the pages' order. A caller may outline some of them,
  * `emphasis: [pageName]` (a pseudotime's root group): drawn in the text's
  * ink with a heavier line. Without it every box draws as it always has.
+ *
+ * Several boxes may stand at one name, in series side by side
+ * (`PlotFactory.createDistributionTraces`).
  */
 
 import { getPlotTheme } from '../../shared/plot-theme.js';
 
-import { PlotFactory, PlotRegistry } from '../plot-factory.js';
+import { PlotFactory } from '../plot-factory.js';
+import { PlotRegistry } from '../../shared/plot-registry-utils.js';
 import { adoptFiniteNumbers, finiteNumbers } from '../../shared/number-utils.js';
 import { finishEachInSlices } from '../../shared/concurrency-utils.js';
 import { plotlyBoxCalc, plotlyBoxCalcSteps } from '../plotly-box-statistics.js';
 import { getComputeManager } from '../../operations/compute-manager.js';
 import { OperationType } from '../../operations/operations.js';
+import { ContractError } from '../../../../utils/errors.js';
+import { BRACKET_DEFAULTS, BRACKET_OPTIONS, bracketed } from '../sample-brackets.js';
+import { AXES_BY_ORIENTATION } from '../../shared/plot-name-options.js';
 
 /**
  * Finite values from which a page's box is computed by an analysis worker.
@@ -113,20 +120,27 @@ const boxplotDefinition = {
   name: 'Box plot',
   description: 'Compare continuous value distributions across pages',
   supportedTypes: ['continuous'],
-  // What one mark stands for (`plot-picture.js` `marksOf`): a whisker's end and an outlier are single cells' values.
+  // What one mark stands for (`plot-picture.js` `marksOf`): a whisker's end and an outlier are single cells' values, unless each is a sample's.
   marks: 'cells',
+  // The parts a group is split into stand side by side, each in its own color (`PlotFactory.createDistributionTraces`).
+  drawsSeries: true,
   supportedLayouts: ['side-by-side', 'grouped', 'overlay'],
+
+  // What a person can write of its axes (`plot-name-options.js`).
+  axes: AXES_BY_ORIENTATION,
+  ...bracketed('box'),
 
   defaultOptions: {
     orientation: 'vertical',
-    showPoints: 'outliers',
+    showPoints: 'auto',
     jitter: 30,
     markerSize: 4,
     notched: false,
     showMean: false,
     logScale: false,
     showGrid: true,
-    boxWidth: 60
+    boxWidth: 60,
+    ...BRACKET_DEFAULTS
   },
 
   optionSchema: {
@@ -142,6 +156,7 @@ const boxplotDefinition = {
       type: 'select',
       label: 'Points',
       options: [
+        { value: 'auto', label: 'Auto' },
         { value: 'none', label: 'None' },
         { value: 'outliers', label: 'Outliers' },
         { value: 'all', label: 'All' }
@@ -173,29 +188,24 @@ const boxplotDefinition = {
     logScale: { type: 'checkbox', label: 'Log scale' },
     notched: { type: 'checkbox', label: 'Notches' },
     showMean: { type: 'checkbox', label: 'Show mean ± SD' },
-    showGrid: { type: 'checkbox', label: 'Grid lines' }
+    showGrid: { type: 'checkbox', label: 'Grid lines' },
+    ...BRACKET_OPTIONS
   },
 
   buildTraces(pageData, options, layoutEngine) {
     const emphasis = options.emphasis ?? [];
     if (!Array.isArray(emphasis) || emphasis.some(name => typeof name !== 'string')) {
-      throw new TypeError('A box plot\'s emphasis is a list of page names');
+      throw new ContractError('box-plot-emphasis', 'A box plot\'s emphasis is a list of page names');
     }
     const ink = emphasis.length === 0 ? null : getPlotTheme().text;
-    return PlotFactory.createTraces({
+    return PlotFactory.createDistributionTraces({
       pageData,
       options,
       layoutEngine,
       filterNumeric: true,
       minValues: 1,
       traceBuilder: (pd, color, i, opts) => {
-        const trace = PlotFactory.buildDistributionTrace({
-          type: 'box',
-          pd,
-          color,
-          options: opts,
-          boxCalc: boxCalcOf(pageData[i].values)
-        });
+        const trace = PlotFactory.buildDistributionTrace({ type: 'box', pd, color, options: opts, boxCalc: boxCalcOf(pageData[i].values) });
         return emphasis.includes(pd.pageName) ? { ...trace, line: { color: ink, width: 3 } } : trace;
       }
     });
@@ -215,11 +225,6 @@ const boxplotDefinition = {
   async render(pageData, options, container, layoutEngine, run = {}) {
     await ensureBoxCalcs(pageData, run.signal ?? null);
     return PlotFactory.render({ definition: this, pageData, options, container, layoutEngine });
-  },
-
-  async update(figure, pageData, options, layoutEngine) {
-    await ensureBoxCalcs(pageData);
-    return PlotFactory.update({ definition: this, figure, pageData, options, layoutEngine });
   },
 
   exportCSV(pageData, options) {

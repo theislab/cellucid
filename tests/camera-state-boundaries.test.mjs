@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { DEFAULT_TISSUE_SETTINGS } from '../assets/js/data/tissue.js';
 
 const {
   assertCameraState,
@@ -96,6 +97,7 @@ test('the camera and views domains hold each view\'s camera and representation a
       assert.equal(viewId, 'live');
       return 'X_pca_3d';
     },
+    getTissueSettings: () => DEFAULT_TISSUE_SETTINGS,
     dimensionManager: {
       viewLayouts: new Map([['live', 'X_pca_3d']]),
       getLayout(layoutKey) {
@@ -114,7 +116,7 @@ test('the camera and views domains hold each view\'s camera and representation a
     () => createCameraDomain({ viewer, refreshUi() {} }).restore({
       views: [{ ...currentCamera, freefly: { ...currentCamera.freefly, position: [1, 2] } }]
     }),
-    /Camera to restore for View 1 must contain an exact navigationMode plus complete orbit and freefly state/
+    { code: 'camera-state' }
   );
   assert.deepEqual(set, [], 'an incomplete camera is refused before it is set');
 
@@ -131,7 +133,8 @@ test('the camera and views domains hold each view\'s camera and representation a
       embedding: { key: 'X_pca', columns: [0, 2, 1] },
       followsDefault: true,
       centroids: { points: true, labels: false }
-    }]
+    }],
+    tissue: DEFAULT_TISSUE_SETTINGS
   });
   assert.notStrictEqual(views.views[0].embedding.columns, provenance.columns);
   assert.equal(Object.isFrozen(views.views[0].embedding.columns), false);
@@ -162,7 +165,7 @@ test('the current camera-state contract requires both synchronized representatio
     }
   ]) {
     assert.equal(isExactCameraState(invalid), false);
-    assert.throws(() => assertCameraState(invalid), /camera state/i);
+    assert.throws(() => assertCameraState(invalid), { code: 'camera-state' });
   }
 });
 
@@ -204,11 +207,11 @@ test('camera-path interpolation rejects incomplete state and unsupported setting
   const missingOrbit = { ...first, orbit: null };
   assert.throws(
     () => resolvePathTiming([missingOrbit, second], 1),
-    /keyframe 0/i
+    { code: 'keyframe-schema' }
   );
   assert.throws(
     () => resolvePathTiming([first, second], undefined),
-    /autoPaceSpeed/i
+    { code: 'camera-path-auto-pace' }
   );
   assert.throws(
     () => interpolateCameraState(
@@ -216,7 +219,7 @@ test('camera-path interpolation rejects incomplete state and unsupported setting
       0.5,
       { ...options, positionMethod: 'legacy-linear' }
     ),
-    /position method/i
+    { code: 'camera-path-position-method' }
   );
   assert.throws(
     () => interpolateCameraState(
@@ -224,12 +227,12 @@ test('camera-path interpolation rejects incomplete state and unsupported setting
       0.5,
       { ...options, easing: undefined }
     ),
-    /easing/i
+    { code: 'camera-path-easing' }
   );
   const { loop: _loop, ...missingLoop } = options;
   assert.throws(
     () => interpolateCameraState([first, second], 0.5, missingLoop),
-    /loop/i
+    { code: 'camera-path-options-keys' }
   );
   assert.throws(
     () => interpolateCameraState(
@@ -237,15 +240,15 @@ test('camera-path interpolation rejects incomplete state and unsupported setting
       0.5,
       { ...options, legacyPositionMethod: 'linear' }
     ),
-    /exactly/i
+    { code: 'camera-path-options-keys' }
   );
   assert.throws(
     () => interpolateCameraState([first, second], -0.01, options),
-    /from 0 through 1/i
+    { code: 'camera-path-progress' }
   );
   assert.throws(
     () => interpolateCameraState([first, second], 1.01, options),
-    /from 0 through 1/i
+    { code: 'camera-path-progress' }
   );
 
   const zoomRadii = [0.001, 0.001, 0.001, 0.1];

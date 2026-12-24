@@ -1,8 +1,8 @@
 /**
  * `analysis.export` writes, through the browser's download, an analysis's
  * whole result table as the file its expanded view's CSV button writes
- * (`tableFile`), its plot as the PNG or SVG its plot's buttons write (drawn
- * from its drawing at their size), and a computed result's diagnostic as its
+ * (`tableFile`), its plot as the PNG, SVG or PDF its plot's buttons write (from its
+ * drawing, at their printed size or the one asked for), and a computed result's diagnostic as its
  * Computed details' buttons write it (its table as CSV, its plot as an
  * image), so an agent asked to "export that table" or "save that plot" can.
  * Refused, saying why, with no result, with an out-of-date one, for `all` on
@@ -13,10 +13,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { createActionCatalog } from '../assets/js/app/actions/catalog.js';
-import { createActionDispatcher, ActionRefused } from '../assets/js/app/actions/dispatcher.js';
+import { createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { ACTION_DEFINITIONS } from '../assets/js/app/actions/definitions/index.js';
 import { installAnalysisActions } from '../assets/js/app/analysis/actions.js';
-import { IMAGE_FILE_SIZE } from '../assets/js/app/analysis/plots/plotly-loader.js';
+import { plotFileSize } from '../assets/js/app/analysis/shared/plot-file-size.js';
 
 // The download: an anchor clicked on a stand-in page; the files written are kept here.
 const written = [];
@@ -30,22 +30,29 @@ globalThis.document ??= {
 /** The plots' picture engine: what it was asked to draw. */
 const drawn = [];
 const pictures = {
-  draw: async (drawing, options) => {
+  file: async (drawing, options) => {
     drawn.push({ drawing, options });
-    return new Blob([`${options.format} of ${drawing.plotType}`], { type: options.format === 'svg' ? 'image/svg+xml' : 'image/png' });
+    const image = new Blob([`${options.format} of ${drawing.plotType}`], { type: options.format === 'svg' ? 'image/svg+xml' : 'image/png' });
+    // Its names need 95 mm down.
+    return { image, width: options.size.width, height: Math.max(95, options.size.height), larger: options.size.height < 95, note: options.format === 'svg' ? '9 of 15 gene names fit' : null };
   },
 };
 
-function page({ result = true, stale = [], tables = {}, figure = true, table = true, diagnosticTarget = () => null } = {}) {
+function page({ result = true, stale = [], other = null, tables = {}, figure = true, table = true, compute = null } = {}) {
   const ui = {
     isShown: () => true,
     getLastResult: () => (result ? {} : null),
     getResultProvenance: () => null,
     isRunning: () => false,
-    getStaleReasons: async () => stale,
+    getStanding: async () => ({ reasons: other === null ? stale : [other.reason, ...stale], changes: stale, another: stale.length > 0 }),
+    otherVersion: () => other,
     ...(table ? { tableFile: async choice => tables[choice?.all ? 'all' : 'shown'] ?? null } : {}),
-    getSelectedPages: () => [],
+    pagesCompared: () => [],
+    getView: () => ({ group: null }),
+    colorsDrawn: () => [],
     plotFileName: () => 'differential_expression_page_1',
+    resultNeeded: () => 'Differential expression has no result yet; run it first (analysis_run).',
+    runAgainWords: () => 'Run it again',
     ...(figure ? { figure: () => ({ plotType: 'volcanoplot', pageData: [], options: {} }) } : {}),
   };
   const comparisonModule = {
@@ -60,19 +67,17 @@ function page({ result = true, stale = [], tables = {}, figure = true, table = t
     locateUI: () => null,
     setChangeRecorder() {},
     setRunRequester() {},
+    setFigureAdder() {},
     setComputedResults() {},
     setOpenDatasetDescriber() {},
+    setHistoryReader() {},
   };
   const actions = createActionDispatcher({ catalog: createActionCatalog(ACTION_DEFINITIONS) });
-  const remove = installAnalysisActions({ actions, comparisonModule, dockable: { place() {} }, section: null, describeOpenDataset: () => null, pictures, diagnosticTarget });
+  const remove = installAnalysisActions({ actions, comparisonModule, dockable: { place() {} }, section: null, describeOpenDataset: () => null, pictures, compute });
   return { actions, remove };
 }
 
-const refusal = pattern => error => {
-  assert.ok(error instanceof ActionRefused, String(error));
-  assert.match(error.message, pattern);
-  return true;
-};
+const refusal = code => ({ name: 'ActionRefused', code });
 
 test('the result table is written as the expanded view\'s CSV writes it, and the agent is told its name and size', async () => {
   written.length = 0;
@@ -96,8 +101,8 @@ test('marker genes with all write every gene of every group; all on another anal
   try {
     const done = await markers.actions.dispatch('analysis.export', { analysis: 'markers', all: true });
     assert.deepEqual(done.outcome, { analysis: 'markers', result: null, format: 'csv', file: 'marker_genes_all.csv', bytes: all.size });
-    await assert.rejects(markers.actions.dispatch('analysis.export', { analysis: 'dotplot', all: true }), refusal(/^"all" exports every gene of marker genes; Dot plot has one table\.$/));
-    await assert.rejects(markers.actions.dispatch('analysis.export', { analysis: 'markers', all: true, format: 'png' }), refusal(/^"all" exports every gene/));
+    await assert.rejects(markers.actions.dispatch('analysis.export', { analysis: 'dotplot', all: true }), refusal('analysis-export-all-marker-only'));
+    await assert.rejects(markers.actions.dispatch('analysis.export', { analysis: 'markers', all: true, format: 'png' }), refusal('analysis-export-all-format'));
   } finally {
     markers.remove();
   }
@@ -107,31 +112,36 @@ test('no result, or an out-of-date one, is refused saying why; nothing is writte
   written.length = 0;
   const none = page({ result: false });
   try {
-    await assert.rejects(none.actions.dispatch('analysis.export', { analysis: 'composition' }), refusal(/^Composition has no result yet; run it first/));
+    await assert.rejects(none.actions.dispatch('analysis.export', { analysis: 'composition' }), refusal('analysis-no-result'));
   } finally {
     none.remove();
   }
   const stale = page({ stale: ['The cells changed since this result.'], tables: { shown: { name: 'dot_plot', csv: 'x' } } });
   try {
-    await assert.rejects(stale.actions.dispatch('analysis.export', { analysis: 'dotplot' }), refusal(/out of date: The cells changed since this result\./));
+    await assert.rejects(stale.actions.dispatch('analysis.export', { analysis: 'dotplot' }), refusal('analysis-result-stale'));
   } finally {
     stale.remove();
   }
   assert.equal(written.length, 0);
 });
 
-test('a plot is written as its PNG or SVG button writes it: its drawing at their size, under the name they give it', async () => {
+test('a plot is written as its PNG, SVG or PDF button writes it: its drawing at their size, under the name they give it', async () => {
   written.length = 0;
   drawn.length = 0;
   const { actions, remove } = page();
   try {
     for (const format of ['png', 'svg']) {
       const done = await actions.dispatch('analysis.export', { analysis: 'differential', format });
-      assert.deepEqual(done.outcome, { analysis: 'differential', result: null, format, file: `differential_expression_page_1.${format}`, bytes: written.at(-1).blob.size });
+      const { width, height } = plotFileSize();
+      assert.deepEqual(done.outcome, { analysis: 'differential', result: null, format, file: `differential_expression_page_1.${format}`, bytes: written.at(-1).blob.size, width, height, ...(format === 'svg' ? { note: '9 of 15 gene names fit' } : {}) });
       assert.equal(written.at(-1).name, `differential_expression_page_1.${format}`);
     }
-    assert.deepEqual(drawn.map(each => [each.drawing.plotType, each.options.width, each.options.height, each.options.format]),
-      [['volcanoplot', IMAGE_FILE_SIZE.width, IMAGE_FILE_SIZE.height, 'png'], ['volcanoplot', IMAGE_FILE_SIZE.width, IMAGE_FILE_SIZE.height, 'svg']]);
+    const { outcome } = await actions.dispatch('analysis.export', { analysis: 'differential', format: 'png', width: 89, height: 60, dpi: 600 });
+    assert.deepEqual([outcome.width, outcome.height], [89, 95], 'the size the file has, larger than asked');
+    const set = plotFileSize();
+    assert.deepEqual(drawn.map(each => [each.drawing.plotType, each.options.format, each.options.size]),
+      [['volcanoplot', 'png', set], ['volcanoplot', 'svg', set], ['volcanoplot', 'png', { width: 89, height: 60, dpi: 600 }]]);
+    await assert.rejects(actions.dispatch('analysis.export', { analysis: 'differential', width: 89 }), refusal('analysis-export-size-of-table'));
   } finally {
     remove();
   }
@@ -139,8 +149,8 @@ test('a plot is written as its PNG or SVG button writes it: its drawing at their
   const stale = page({ stale: ['The cells changed since this result.'] });
   const none = page({ figure: false });
   try {
-    await assert.rejects(stale.actions.dispatch('analysis.export', { analysis: 'differential', format: 'png' }), refusal(/out of date: The cells changed since this result\. Run it again/));
-    await assert.rejects(none.actions.dispatch('analysis.export', { analysis: 'differential', format: 'svg' }), refusal(/draws no plot/));
+    await assert.rejects(stale.actions.dispatch('analysis.export', { analysis: 'differential', format: 'png' }), refusal('analysis-result-stale'));
+    await assert.rejects(none.actions.dispatch('analysis.export', { analysis: 'differential', format: 'svg' }), refusal('analysis-draws-no-plot'));
   } finally {
     stale.remove();
     none.remove();
@@ -148,7 +158,7 @@ test('a plot is written as its PNG or SVG button writes it: its drawing at their
   // An analysis with neither (Quick) says what reads its numbers.
   const quick = page({ figure: false, table: false });
   try {
-    await assert.rejects(quick.actions.dispatch('analysis.export', { analysis: 'quick' }), refusal(/no table to export; field_summary/));
+    await assert.rejects(quick.actions.dispatch('analysis.export', { analysis: 'quick' }), refusal('analysis-no-table'));
   } finally {
     quick.remove();
   }
@@ -158,15 +168,15 @@ test('a computed result\'s diagnostic is written as its Computed details write i
   written.length = 0;
   drawn.length = 0;
   const asked = [];
-  const diagnosticTarget = () => async (params, options) => {
+  const diagnosticTarget = async (params, options) => {
     asked.push(params);
     return {
       title: 'Cells per cluster', of: { kind: 'diagnostic', result: params.result, method: 'leiden', diagnostic: params.diagnostic ?? 'sizes', pick: [], fields: ['leiden'], pages: [], label: 'x' },
-      stale: false, reasons: [], notes: [], marks: 'groups', numbers: 'compute_result', file: 'leiden_sizes',
+      stale: false, reasons: [], otherVersion: null, notes: [], marks: 'groups', numbers: 'compute_result', file: 'leiden_sizes',
       drawing: async () => ({ drawing: { plotType: 'barplot', pageData: [], options: {} }, table: params.diagnostic === 'none' ? null : { columns: ['cluster', 'cells'], rows: [['0', 12], ['1, a', 3]] } }),
     };
   };
-  const { actions, remove } = page({ diagnosticTarget });
+  const { actions, remove } = page({ compute: { diagnosticTarget } });
   try {
     const csv = await actions.dispatch('analysis.export', { result: 'obs/leiden', diagnostic: 'sizes', pick: [{ key: 'order', value: 'size' }] });
     assert.deepEqual(csv.outcome, { analysis: null, result: 'obs/leiden', format: 'csv', file: 'leiden_sizes.csv', bytes: written.at(-1).blob.size });
@@ -175,9 +185,27 @@ test('a computed result\'s diagnostic is written as its Computed details write i
     const png = await actions.dispatch('analysis.export', { result: 'obs/leiden', format: 'png' });
     assert.equal(png.outcome.file, 'leiden_sizes.png');
     assert.deepEqual(drawn.map(each => each.options.format), ['png']);
-    await assert.rejects(actions.dispatch('analysis.export', { result: 'obs/leiden', diagnostic: 'none' }), refusal(/has no table to export; its plot exports as png or svg/));
-    await assert.rejects(actions.dispatch('analysis.export', { result: 'obs/leiden', all: true }), refusal(/^"all" exports every gene/));
-    await assert.rejects(actions.dispatch('analysis.export', { result: 'obs/leiden', in: 'panel' }), error => error.code === 'bad-target');
+    await assert.rejects(actions.dispatch('analysis.export', { result: 'obs/leiden', diagnostic: 'none' }), refusal('analysis-no-table'));
+    await assert.rejects(actions.dispatch('analysis.export', { result: 'obs/leiden', all: true }), refusal('analysis-export-all-format'));
+    await assert.rejects(actions.dispatch('analysis.export', { result: 'obs/leiden', in: 'panel' }), error => error.code === 'picture-target-mixed');
+  } finally {
+    remove();
+  }
+});
+
+test('a result of another version of Cellucid is written as it was made: the agent is told, and a plot\'s file is asked to say it', async () => {
+  written.length = 0;
+  drawn.length = 0;
+  const other = { words: 'Made with Differential expression of another version of Cellucid', reason: 'Made with Differential expression of another version of Cellucid: Run again makes it with this one.' };
+  const { actions, remove } = page({ other, tables: { shown: { name: 'differential_expression', csv: 'gene' } } });
+  try {
+    const { outcome } = await actions.dispatch('analysis.export', { analysis: 'differential' });
+    assert.deepEqual([outcome.file, outcome.made_with], ['differential_expression.csv', other.reason]);
+    for (const format of ['svg', 'png']) {
+      const plot = await actions.dispatch('analysis.export', { analysis: 'differential', format });
+      assert.deepEqual([plot.outcome.file, plot.outcome.made_with], [`differential_expression_page_1.${format}`, other.reason]);
+      assert.equal(drawn.at(-1).options.otherVersion, other);
+    }
   } finally {
     remove();
   }

@@ -6,14 +6,11 @@ import {
 } from '../assets/js/rendering/high-perf-renderer.js';
 import { SpatialIndex } from '../assets/js/rendering/high-perf/spatial-index.js';
 import { requireLodMembership } from '../assets/js/rendering/high-perf/renderer-contracts.js';
-import {
-  HighlightRenderer,
-  HighlightTools,
-} from '../assets/js/rendering/highlight-renderer.js';
+import { HighlightRenderer } from '../assets/js/rendering/highlight-renderer.js';
+import { HighlightTools } from '../assets/js/rendering/highlight-tools.js';
 import { extractConnectivityEdges } from '../assets/js/data/connectivity-edges.js';
 
 const FULL_DETAIL_ADMISSION = 0xff;
-const PROJECTED_POINT_COUNT = 30_000_000;
 
 function makeNestedSpatialIndex({
   dimensionLevel = 2,
@@ -36,13 +33,18 @@ function makeNestedSpatialIndex({
     colors,
     dimensionLevel,
     pointCount,
-    1,
-    { buildLOD: false },
+    1
   );
   // The levels are prefixes of the draw order (here an explicit fixture
-  // order, so membership is checked against known sets).
+  // order, so membership is checked against known sets), and the order comes
+  // with the first level that admits each cell (`dealToUnits`).
   const hierarchicalOrder = Uint32Array.from(order);
-  spatialIndex.drawOrder = Object.freeze({ indices: hierarchicalOrder, pointCount });
+  spatialIndex.drawOrder = Object.freeze({
+    indices: hierarchicalOrder,
+    pointCount,
+    ranked: false,
+    admissionLevels: expectedAdmissionLevels(pointCount, order.slice(0, 2), order.slice(0, 5)),
+  });
   spatialIndex.lodLevels = [
     {
       depth: 0,
@@ -66,7 +68,6 @@ function makeNestedSpatialIndex({
       colors,
     },
   ];
-  spatialIndex._buildLOD = true;
   return spatialIndex;
 }
 
@@ -140,19 +141,10 @@ function assertExactMembershipDescriptor(
   );
 }
 
-test('LOD membership publishes one lazy compact admission owner shared by every reduced level', () => {
+test('every reduced level shares the admission table the draw order came with', () => {
   const spatialIndex = makeNestedSpatialIndex();
   const pointCount = spatialIndex.pointCount;
 
-  assert.equal(
-    collectReachableTypedViews(spatialIndex).some(
-      view =>
-        view instanceof Uint8Array &&
-        view.length === pointCount,
-    ),
-    false,
-    'construction must not eagerly allocate point-count LOD membership',
-  );
   assert.equal(spatialIndex.getLodMembership(-1), null);
 
   const levelZero = spatialIndex.getLodMembership(0);
@@ -162,14 +154,14 @@ test('LOD membership publishes one lazy compact admission owner shared by every 
   assert.equal(spatialIndex.getLodMembership(2), null);
 
   assertExactMembershipDescriptor(levelZero, {
-    admissionLevels: levelZero.admissionLevels,
+    admissionLevels: spatialIndex.drawOrder.admissionLevels,
     dimensionLevel: 2,
     indices: spatialIndex.lodLevels[0].indices,
     lodLevel: 0,
     pointCount,
   });
   assertExactMembershipDescriptor(levelOne, {
-    admissionLevels: levelZero.admissionLevels,
+    admissionLevels: spatialIndex.drawOrder.admissionLevels,
     dimensionLevel: 2,
     indices: spatialIndex.lodLevels[1].indices,
     lodLevel: 1,
@@ -179,15 +171,6 @@ test('LOD membership publishes one lazy compact admission owner shared by every 
     levelOne.generationToken,
     levelZero.generationToken,
   );
-  assert.deepEqual(
-    levelZero.admissionLevels,
-    expectedAdmissionLevels(
-      pointCount,
-      spatialIndex.lodLevels[0].indices,
-      spatialIndex.lodLevels[1].indices,
-    ),
-  );
-
   for (
     let lodLevel = 0;
     lodLevel < spatialIndex.lodLevels.length - 1;
@@ -205,22 +188,11 @@ test('LOD membership publishes one lazy compact admission owner shared by every 
       );
     }
   }
-
-  assert.equal(levelZero.admissionLevels.byteLength, pointCount);
-  const projectedSharedBytes =
-    levelZero.admissionLevels.BYTES_PER_ELEMENT *
-    PROJECTED_POINT_COUNT;
-  const retiredFourPaneDenseBytes =
-    Float32Array.BYTES_PER_ELEMENT *
-    PROJECTED_POINT_COUNT *
-    4;
-  assert.equal(projectedSharedBytes, 30_000_000);
-  assert.equal(retiredFourPaneDenseBytes, 480_000_000);
 });
 
 test('a ranked tree (cells in priority order) publishes its levels by count, with no admission bytes', () => {
   const spatialIndex = makeNestedSpatialIndex({ order: [1, 0, 4, 2, 3, 7, 5, 6] });
-  spatialIndex.drawOrder = Object.freeze({ ...spatialIndex.drawOrder, ranked: true });
+  spatialIndex.drawOrder = Object.freeze({ ...spatialIndex.drawOrder, ranked: true, admissionLevels: null });
   const pointCount = spatialIndex.pointCount;
   const levelZero = spatialIndex.getLodMembership(0);
   const levelOne = spatialIndex.getLodMembership(1);
@@ -240,90 +212,17 @@ test('a ranked tree (cells in priority order) publishes its levels by count, wit
   );
 });
 
-test('hostile LOD membership construction is atomic and retryable', async t => {
-  const hostileCases = [
-    {
-      label: 'non-prefix level',
-      detachedIndices: [5, 4, 7, 0, 3],
-      order: [5, 1, 7, 0, 3, 6, 2, 4],
-      pattern: /prefix|nested|membership/i,
-    },
-    {
-      label: 'duplicate source id',
-      order: [5, 1, 7, 7, 3, 6, 2, 4],
-      pattern: /duplicate|repeat/i,
-    },
-    {
-      label: 'out-of-range source id',
-      order: [5, 1, 7, 8, 3, 6, 2, 4],
-      pattern: /outside|range/i,
-    },
-    {
-      label: 'duplicate source id in full-detail tail',
-      order: [5, 1, 7, 0, 3, 6, 2, 6],
-      pattern: /duplicate|repeat|tail/i,
-    },
-    {
-      label: 'out-of-range source id in full-detail tail',
-      order: [5, 1, 7, 0, 3, 6, 2, 8],
-      pattern: /outside|range|tail/i,
-    },
-  ];
-
-  for (const hostile of hostileCases) {
-    await t.test(hostile.label, () => {
-      const spatialIndex = makeNestedSpatialIndex({
-        order: hostile.order,
-      });
-      if (hostile.detachedIndices) {
-        spatialIndex.lodLevels[1] = {
-          ...spatialIndex.lodLevels[1],
-          indices: Uint32Array.from(hostile.detachedIndices),
-        };
-      }
-
-      assert.throws(
-        () => spatialIndex.getLodMembership(1),
-        hostile.pattern,
-      );
-      assert.equal(
-        collectReachableTypedViews(spatialIndex).some(
-          view =>
-            view instanceof Uint8Array &&
-            view.length === spatialIndex.pointCount,
-        ),
-        false,
-        'a rejected candidate must not become reachable',
-      );
-
-      const repairedOrder = Uint32Array.from([
-        5, 1, 7, 0, 3, 6, 2, 4,
-      ]);
-      spatialIndex.drawOrder = Object.freeze({
-        indices: repairedOrder,
-        pointCount: spatialIndex.pointCount,
-      });
-      spatialIndex.lodLevels[0] = {
-        ...spatialIndex.lodLevels[0],
-        indices: repairedOrder.subarray(0, 2),
-        pointCount: 2,
-      };
-      spatialIndex.lodLevels[1] = {
-        ...spatialIndex.lodLevels[1],
-        indices: repairedOrder.subarray(0, 5),
-        pointCount: 5,
-      };
-      const retried = spatialIndex.getLodMembership(1);
-      assert.deepEqual(
-        retried.admissionLevels,
-        expectedAdmissionLevels(
-          spatialIndex.pointCount,
-          spatialIndex.lodLevels[0].indices,
-          spatialIndex.lodLevels[1].indices,
-        ),
-      );
-    });
-  }
+test('levels that are not prefixes of the order, or an order without its table, have no membership until mended', () => {
+  const spatialIndex = makeNestedSpatialIndex();
+  const [, prefix] = spatialIndex.lodLevels;
+  const order = spatialIndex.drawOrder;
+  spatialIndex.lodLevels[1] = { ...prefix, indices: Uint32Array.from(prefix.indices) };
+  assert.throws(() => spatialIndex.getLodMembership(1), { code: 'spatial-lod-prefix-owner' });
+  spatialIndex.lodLevels[1] = prefix;
+  spatialIndex.drawOrder = Object.freeze({ ...order, admissionLevels: null });
+  assert.throws(() => spatialIndex.getLodMembership(1), { code: 'spatial-lod-admission' });
+  spatialIndex.drawOrder = order;
+  assert.equal(spatialIndex.getLodMembership(1).admissionLevels, order.admissionLevels);
 });
 
 test('renderer resolves shared and custom LOD membership from exact geometry owners without per-view masks', () => {
@@ -1253,7 +1152,7 @@ test('highlight upload sizes the store, then fills it, and configures its VAO on
   );
   assert.deepEqual(
     initialConfiguration.map(call => call[0]),
-    ['enable', 'pointer', 'enable', 'pointer'],
+    ['enable', 'pointer', 'enable', 'pointer', 'enable', 'pointer'],
   );
   assert.equal(fixture.uploadContracts.length, 2);
   for (const upload of fixture.uploadContracts) {
@@ -1286,7 +1185,7 @@ test('hostile highlight VAO allocation or configuration retires the complete unp
       bufferAllocationFailure.renderer,
       1
     ),
-    /0x505/,
+    { code: 'webgl-error', message: /0x505/ },
   );
   const bufferAllocationRecord =
     bufferAllocationFailure.renderer._viewBuffers.get('live');
@@ -1306,7 +1205,7 @@ test('hostile highlight VAO allocation or configuration retires the complete unp
   allocationFailure.failNextVertexArrayCreation();
   assert.throws(
     () => publishSingleHighlight(allocationFailure.renderer, 1),
-    /0x505/,
+    { code: 'webgl-error', message: /0x505/ },
   );
   const allocationRecord =
     allocationFailure.renderer._viewBuffers.get('live');
@@ -1502,4 +1401,28 @@ test('highlight republication allocates no client store proportional to the sele
   const accepted = fixture.renderer._viewBuffers.get('live');
   assert.equal(accepted.geometryGeneration, 2);
   assert.equal(accepted.failedPublication, null);
+});
+
+test('of highlighted cells that lie over each other on a flat map, the one named on top is the one drawn last', () => {
+  const fixture = makeHighlightPublicationFixture();
+  const { highlightRenderer } = fixture.tools;
+  // The view draws in the order of its level's cells; a highlight of its own records goes by row.
+  let viewOrder = null;
+  highlightRenderer.hpRenderer = { getLastDrawn: () => cells => viewOrder.findLast(cell => cells.includes(cell)) };
+  const level = admittedIds => makeMembershipDescriptor({ admittedIds, dimensionLevel: 2, label: `level ${admittedIds}`, pointCount: fixture.pointCount });
+  for (const [membership, order, byRow] of [
+    // Every cell; a level of more cells than are highlighted; one of fewer.
+    [null, [4, 3, 1], true],
+    [level([9, 4, 8, 3, 1, 7]), [9, 4, 8, 3, 1, 7], true],
+    [level([4, 1]), [4, 1], false],
+  ]) {
+    viewOrder = order;
+    highlightRenderer.rebuildBuffer(
+      fixture.tools.highlightArray, fixture.positions2D, membership, 'live', fixture.transparency, fixture.generation, 2, 0,
+    );
+    // Each packed cell's x is its row.
+    const drawn = fixture.uploads.pop().map(([x]) => x);
+    assert.equal(drawn.at(-1), byRow ? 4 : 1);
+    assert.equal(highlightRenderer.getLastDrawn('live')([...drawn].sort((a, b) => a - b)), drawn.at(-1));
+  }
 });

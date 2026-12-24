@@ -1,0 +1,17 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "panel": {
+        "pattern": "^[a-z][a-z0-9_-]*$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "panel"
+    ],
+    "type": "object"
+  },
+  "type": "figure.panel.remove",
+  "version": 1
+}

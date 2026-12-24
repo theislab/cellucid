@@ -38,6 +38,15 @@ test('CellSet behaves as a Set of cell indices, iterating ascending', () => {
   assert.throws(() => new CellSet(undefined), RangeError);
 });
 
+test('the list a CellSet makes is a cell list by how it is made: no reader looks at its order again', () => {
+  const list = CellSet.from([7, 2, 90], 100).toUint32Array();
+  // Written against the rule that a list handed on is not: only what does not look says nothing.
+  list[0] = 50;
+  list[1] = 40;
+  assert.equal(requireCellList(list, 100, 'T'), list);
+  assert.throws(() => requireCellList(Uint32Array.from(list), 100, 'T'), { code: 'cells-ascending' });
+});
+
 test('CellSet algebra matches Set algebra and keeps the count exact', () => {
   let seed = 9;
   const random = () => {
@@ -79,10 +88,10 @@ test('a cell list is checked in one pass, with no Set', () => {
   const list = Uint32Array.of(0, 2, 5);
   assert.equal(requireCellList(list, 6, 'cells'), list);
   assert.deepEqual(Array.from(CellSet.fromCellList(list, 6)), [0, 2, 5]);
-  assert.throws(() => requireCellList([0, 2, 5], 6, 'cells'), /Uint32Array/);
-  assert.throws(() => requireCellList(Uint32Array.of(0, 5, 2), 6, 'cells'), /ascending/);
-  assert.throws(() => requireCellList(Uint32Array.of(0, 2, 2), 6, 'cells'), /ascending/);
-  assert.throws(() => requireCellList(Uint32Array.of(0, 6), 6, 'cells'), /inside the current dataset of 6/);
+  assert.throws(() => requireCellList([0, 2, 5], 6, 'cells'), { code: 'cells-ascending' });
+  assert.throws(() => requireCellList(Uint32Array.of(0, 5, 2), 6, 'cells'), { code: 'cells-ascending' });
+  assert.throws(() => requireCellList(Uint32Array.of(0, 2, 2), 6, 'cells'), { code: 'cells-ascending' });
+  assert.throws(() => requireCellList(Uint32Array.of(0, 6), 6, 'cells'), { code: 'cells-outside-dataset' });
   assert.equal(requireCellList(new Uint32Array(0), 0, 'cells').length, 0);
   assert.equal(cellListsEqual(Uint32Array.of(1, 4), Uint32Array.of(1, 4)), true);
   assert.equal(cellListsEqual(Uint32Array.of(1, 4), Uint32Array.of(1, 5)), false);
@@ -111,7 +120,7 @@ test('annotation candidates combine as CellSets', () => {
     () => combineAnnotationCandidates({
       candidates: new Set([1]), cellIndices: new Uint32Array(0), mode: 'union', fieldKind: 'continuous', cellCount,
     }),
-    /CellSet or null/,
+    { code: 'annotation-combine-cells' },
   );
 });
 
@@ -192,7 +201,7 @@ test('a cell list is proven once; its dataset bound is checked on every use', as
   const list = Uint32Array.of(2, 5, 9);
   assert.equal(requireCellList(list, 10, 'L'), list);
   assert.equal(isCellList(list, 10), true);
-  assert.throws(() => requireCellList(list, 9, 'L'), /inside the current dataset of 9 cells/);
+  assert.throws(() => requireCellList(list, 9, 'L'), { code: 'cells-outside-dataset' });
   assert.equal(isCellList(list, 9), false);
   const copy = copyCellList(list);
   assert.notEqual(copy, list);
@@ -200,5 +209,5 @@ test('a cell list is proven once; its dataset bound is checked on every use', as
   assert.equal(isCellList(copy, 10), true);
   assert.equal(isCellList(Uint32Array.of(3, 3), 10), false);
   assert.equal(isCellList([1, 2], 10), false);
-  assert.throws(() => requireCellList(Uint32Array.of(4, 1), 10, 'L'), /unique cell indices in ascending order/);
+  assert.throws(() => requireCellList(Uint32Array.of(4, 1), 10, 'L'), { code: 'cells-ascending' });
 });

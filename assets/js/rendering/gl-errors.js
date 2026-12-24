@@ -1,5 +1,6 @@
-import { countNoun } from '../utils/format-units.js';
-import { deleteFence, fenceHasPassed, placeFence } from './gl-utils.js';
+import { countNoun, formatCount } from '../utils/format-units.js';
+import { deleteFence, fenceHasPassed, onNextFrame, placeFence } from './gl-utils.js';
+import { ContractError } from '../utils/errors.js';
 /**
  * The one WebGL error boundary every renderer uses.
  *
@@ -49,7 +50,7 @@ const CONTEXT_REFUSED_ERROR_NAME = 'WebGLContextRefusedError';
  * @returns {Error}
  */
 export function contextRefusedError(owner) {
-  const error = new Error(`${owner} got no WebGL2 context from the browser.`);
+  const error = Object.assign(new Error(`${owner} got no WebGL2 context from the browser.`), { code: 'webgl-context-refused' });
   error.name = CONTEXT_REFUSED_ERROR_NAME;
   return error;
 }
@@ -64,9 +65,9 @@ export function isContextRefusedError(error) {
  * @returns {Error} The recognizable refusal for `owner`.
  */
 export function contextLostError(owner) {
-  const error = new Error(
+  const error = Object.assign(new Error(
     `${owner} cannot continue after its WebGL context was lost.`
-  );
+  ), { code: 'webgl-context-lost' });
   error.name = CONTEXT_LOST_ERROR_NAME;
   return error;
 }
@@ -104,22 +105,21 @@ export function drainWebGLErrors(gl) {
 }
 
 /**
- * Require an operational context with an empty error queue.
- *
- * Throws the recognizable context-loss refusal when the context is gone, and an
- * ordinary error naming every pending code otherwise.
+ * Read the error queue empty: the codes it held, earliest first. Throws the
+ * recognizable context-loss refusal when the context is gone.
  *
  * @param {WebGL2RenderingContext} gl
  * @param {string} owner - Names the operation in the error.
+ * @returns {number[]}
  */
-export function requireCleanWebGLState(gl, owner) {
+function takePendingWebGLErrors(gl, owner) {
   if (
     gl === null ||
     typeof gl !== 'object' ||
     typeof gl.getError !== 'function' ||
     !Number.isInteger(gl.NO_ERROR)
   ) {
-    throw new TypeError(`${owner} requires a complete WebGL error boundary.`);
+    throw new ContractError('webgl-error-boundary', `${owner} requires a complete WebGL error boundary.`);
   }
   if (typeof gl.isContextLost === 'function' && gl.isContextLost()) {
     throw contextLostError(owner);
@@ -132,17 +132,117 @@ export function requireCleanWebGLState(gl, owner) {
     if (code === gl.NO_ERROR || codes.includes(code)) break;
     codes.push(code);
   }
-  if (codes.length === 0) return;
   const contextLostCode = typeof gl.CONTEXT_LOST_WEBGL === 'number'
     ? gl.CONTEXT_LOST_WEBGL
     : CONTEXT_LOST_WEBGL;
   if (codes.includes(contextLostCode)) throw contextLostError(owner);
-  throw new Error(
+  return codes;
+}
+
+/**
+ * Begin work whose own checks read the error queue, with the queue empty, so
+ * an error they find is one the work raised.
+ *
+ * An error already there was left by an earlier call. It does not stop the
+ * work: the work has made no call yet, and refusing it would take it from the
+ * person for a fault that is not its own and that refusing does not undo. It
+ * is not silent either: it goes to the deferred checks still outstanding,
+ * which run again and name the call, and with none outstanding it is said
+ * once, naming the work that found it. Only a lost context stops the work.
+ *
+ * @param {WebGL2RenderingContext} gl
+ * @param {string} owner - Names the work that begins.
+ */
+export function settleEarlierWebGLErrors(gl, owner) {
+  settleEarlierCodes(gl, owner, takePendingWebGLErrors(gl, owner));
+}
+
+/**
+ * Read, once the GPU has run them, whether it had no memory for allocations
+ * `owner` asked for without reading the queue. The queue does not say whose
+ * refusal it holds, so `true` asks the owner to make them again, each read on
+ * its own. Any other error is an earlier call's.
+ *
+ * @param {WebGL2RenderingContext} gl
+ * @param {string} owner - Names the work in an error of an earlier call.
+ * @returns {boolean}
+ */
+export function takeRefusedMemory(gl, owner) {
+  const codes = takePendingWebGLErrors(gl, owner);
+  if (!codes.includes(gl.OUT_OF_MEMORY)) {
+    settleEarlierCodes(gl, owner, codes);
+    return false;
+  }
+  return true;
+}
+
+/** Errors found pending as `owner`'s work begins go to who can name them. */
+function settleEarlierCodes(gl, owner, codes) {
+  if (codes.length === 0 || claimWebGLErrorForDeferredChecks(gl, codes[0])) return;
+  reportUnattributedWebGLError(
+    `WebGL ${countNoun(codes.length, 'error')} ${codes.map(code => describeWebGLError(gl, code)).join(', ')} `
+      + `was pending when ${owner} began: a call made before it did.`
+  );
+}
+
+/**
+ * Require an operational context with an empty error queue.
+ *
+ * Throws the recognizable context-loss refusal when the context is gone, and an
+ * ordinary error naming every pending code otherwise. For the end of work; its
+ * beginning uses `settleEarlierWebGLErrors`.
+ *
+ * @param {WebGL2RenderingContext} gl
+ * @param {string} owner - Names the operation in the error.
+ */
+export function requireCleanWebGLState(gl, owner) {
+  const codes = takePendingWebGLErrors(gl, owner);
+  if (codes.length > 0) throw webGLErrorFailure(gl, owner, codes);
+}
+
+/** The failure of `owner`, whose calls left `codes` in the error queue. */
+function webGLErrorFailure(gl, owner, codes) {
+  return Object.assign(new Error(
     `${owner} encountered WebGL ${countNoun(codes.length, 'error')} `
       + codes.map(code => `0x${code.toString(16)}`).join(', ')
       + '.'
       + outstandingDeferredChecksNote(gl)
-  );
+  ), { code: 'webgl-error' });
+}
+
+/**
+ * The refusal of a picture this GPU has no memory for, said to the person who
+ * asked for it: its size and what to do.
+ *
+ * @param {{picture: string, width: number, height: number, code: string}} refused -
+ *   `picture` begins the sentence ("The figure's smoke cloud"); the size is in drawn pixels
+ * @returns {RangeError & {code: string}}
+ */
+export function pictureMemoryRefusal({ picture, width, height, code }) {
+  return Object.assign(new RangeError(
+    `${picture} is ${formatCount(width)}×${formatCount(height)} px, more than this graphics card has memory for; `
+      + 'choose a smaller size or a lower DPI.'
+  ), { code });
+}
+
+/**
+ * Require that a picture drawn and read back in one turn was drawn: the end
+ * of work whose pixels leave the GPU before a deferred check could find that
+ * the GPU refused a target (`deferFramebufferCheck`). A refused target reads
+ * back as zeros, a blank picture with nothing said. Reading the queue waits
+ * for the GPU, as the pixels' reader just did.
+ *
+ * @param {WebGL2RenderingContext} gl
+ * @param {Parameters<typeof pictureMemoryRefusal>[0]} drawn - as the refusal says it, and its code
+ */
+export function requirePictureDrawn(gl, drawn) {
+  const codes = takePendingWebGLErrors(gl, drawn.picture);
+  if (codes.length === 0) return;
+  // A target the GPU has no memory for says so where it is made, and refuses each draw into it.
+  if (codes.some(code => code === gl.OUT_OF_MEMORY || code === gl.INVALID_FRAMEBUFFER_OPERATION)) {
+    throw pictureMemoryRefusal(drawn);
+  }
+  throw webGLErrorFailure(gl, drawn.picture, codes);
 }
 
 /**
@@ -211,7 +311,7 @@ const deferredChecks = new WeakMap();
  */
 export function deferWebGLErrorCheck(gl, batch) {
   if (typeof batch?.onError !== 'function' || typeof batch.label !== 'string') {
-    throw new TypeError('A deferred WebGL error check needs a label and an onError.');
+    throw new ContractError('webgl-deferred-check', 'A deferred WebGL error check needs a label and an onError.');
   }
   const fence = placeFence(gl);
   if (fence === null) {
@@ -301,7 +401,7 @@ export function deferFramebufferCheck(gl, { label, owner, framebuffers, onError 
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, draw);
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, read);
       if (status !== gl.FRAMEBUFFER_COMPLETE) {
-        throw new Error(`${label} is incomplete (status 0x${status.toString(16)})`);
+        throw Object.assign(new Error(`${label} is incomplete (status 0x${status.toString(16)})`), { code: 'gpu-framebuffer-incomplete' });
       }
     },
   });
@@ -354,8 +454,7 @@ function scheduleDeferredPoll(gl, state) {
   if (state.scheduled) return;
   state.scheduled = true;
   const poll = () => pollDeferredChecks(gl, state);
-  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(poll);
-  else setTimeout(poll, 16);
+  onNextFrame(poll);
 }
 
 function pollDeferredChecks(gl, state) {
@@ -386,6 +485,23 @@ export function readDeferredWebGLErrorChecks(gl) {
  */
 export function hasDeferredWebGLErrorChecks(gl) {
   return (deferredChecks.get(gl)?.batches.length ?? 0) > 0;
+}
+
+/**
+ * The deferred checks of `gl` not read yet, for diagnostics: each one's
+ * label, earliest first, and whether a poll of their own is armed to read
+ * them (with none armed, only a frame's start reads them). Reading changes
+ * nothing.
+ *
+ * @param {WebGL2RenderingContext} gl
+ * @returns {Readonly<{labels: readonly string[], pollArmed: boolean}>}
+ */
+export function describeDeferredWebGLErrorChecks(gl) {
+  const state = deferredChecks.get(gl);
+  return Object.freeze({
+    labels: Object.freeze((state?.batches ?? []).map(batch => batch.label)),
+    pollArmed: state?.scheduled ?? false,
+  });
 }
 
 /** Read what can be read without waiting; answers whether checks remain. */
@@ -446,7 +562,7 @@ function reportDeferredFailure(gl, batches, code) {
   if (culprit !== null) {
     // The read code is named only when the call found again does not already name it.
     const read = named.webglError === code ? '' : `, which read WebGL error ${describeWebGLError(gl, code)}`;
-    const error = new Error(`${named.message} (found by ${covers}${read}).`, { cause: named });
+    const error = Object.assign(new Error(`${named.message} (found by ${covers}${read}).`, { cause: named }), { code: named.code ?? 'webgl-error' });
     if (named.name === CONTEXT_LOST_ERROR_NAME) error.name = CONTEXT_LOST_ERROR_NAME;
     culprit.onError(error);
     return;
@@ -469,7 +585,7 @@ function reportDeferredFailure(gl, batches, code) {
   // A batch that cannot run again cannot be cleared: the first of them is
   // the one suspect left.
   const suspect = batches.find(batch => notRun.includes(batch.label)) ?? batches[0];
-  suspect.onError(new Error(`${message}.`));
+  suspect.onError(Object.assign(new Error(`${message}.`), { code: 'webgl-error' }));
 }
 
 /** WebGL errors no checked batch raised, said once a page. */
@@ -492,7 +608,7 @@ let sayUnattributedWebGLError = null;
  * @param {(text: string) => void} say
  */
 export function sayUnattributedWebGLErrorWith(say) {
-  if (typeof say !== 'function') throw new TypeError('sayUnattributedWebGLErrorWith takes a function');
+  if (typeof say !== 'function') throw new ContractError('webgl-error-notice', 'sayUnattributedWebGLErrorWith takes a function');
   sayUnattributedWebGLError = say;
 }
 

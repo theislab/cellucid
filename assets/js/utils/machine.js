@@ -16,7 +16,7 @@
  * reader, which then reads genes for a sample in another order, so a larger
  * share is read anew where it is shown in place at rest
  * (`tests/browser/held-machine.spec.mjs`; measured:
- * 38_decisions_testing_and_hosted_runners.md).
+ * 38_decisions_testing_and_hosted_runners/02_waiting_and_fixed_device.md).
  * Nothing can be asserted of a plan whose inputs the runner chooses. Held,
  * each input is a number a test or a benchmark names:
  * `holdMachine({decodeBytesPerMs: 1e6})`.
@@ -44,12 +44,15 @@
  * | `keptReadBytesPerMs` | bytes a millisecond a kept gene index is read at, or null: not measured | `data/sparse-column-index.js` `keptReadMs` |
  * | `keptWriteBytesPerMs` | bytes a millisecond a piece fetched of a versioned remote file is written through to its kept parts at, or null: not measured | `data/kept/kept-parts.js` `keptWriteBytesPerMs`, read by the reader's facts of a pass (`data/anndata/reader/matrix-pass.js`) |
  * | `indexPassMs` | `{index, view, placeWhole, placeOwn}`, milliseconds an entry (each a number or left out), or null: none measured | `data/anndata/prefix-column-index.js` `PassRates` |
+ * | `framePageMs` | milliseconds of a drawn frame the page's own code takes, from the frame's start to its last command: its share of the frame beside the GPU's | `rendering/full-detail-frame-cost.js`, from the clock |
  * | `shownCellMs` | milliseconds showing a cell adds to an opening, or null: not measured | `data/opening-cost.js` `shownMsPerCell` |
  * | `gangWorkers` | the most workers a kernel program runs on, as the page's frames taught, or null: not lowered | `app/worker-pool/frame-watch.js` `taughtGangWorkers`, read by `app/worker-pool/kernel-run.js` |
  * | `kernelRuns` | `{'<program>.<phase>@<workers>': [[calls, count, ms], …]}`: runs of a kernel program's phase on that many workers, each the calls and the count its work states and the milliseconds it took (an exchange of owned state: the times it was made, the bytes it moved), or null: none measured | `app/worker-pool/kernel-run.js` `measuredKernelRuns`, from each run's phase times |
+ * | `kernelPace` | how long this machine takes over what the kernel programs and their engine state (1: as stated), or null: no program ran, and none was measured (`worker-pool/pace-measure.js`), in this browser on these cores (a price takes the stated time). Held, it is the pace of every phase, those that read a stream too | `app/worker-pool/kernel-run.js` `kernelPace`, from the short measure and each phase run here against its stated time, by its work, kept with the runs |
  * | `workerStartMs` | milliseconds starting a worker of the pool takes, or null: none measured (a price takes the stated one) | `app/worker-pool/worker-pool.js` `workerStartMs`, from each start of the pool's workers |
  * | `passEntryNs` | the nanoseconds the thread that fills a pass's stream spends on an entry (its filter, its canonical form, its copy into a block), held for passes by cells and by genes alike, or null: none measured (a price takes the stated one) | `app/worker-pool/kernel-run.js` `passEntryNs`, from what each stream's fill read and how long its reader took, by how the pass reads |
  * | `passIntakeNs` | the nanoseconds the thread that fills a pass's stream spends on a decoded byte it takes in (handing chunks to decoders and taking them back, placing and converting them, posting the blocks), or null: none measured (a price takes the stated one) | `app/worker-pool/kernel-run.js` `passIntakeNs`, from what each stream's fill took in and the time its reader counted on it (`formats/io/activity.js` `spent`) |
+ * | `heldPassNs` | `{pack, again}`, the nanoseconds the thread that fills a pass's stream spends on an entry it packs to hold, and on one it hands over again from what it holds (unpacking and posting it), or null: none measured (a price takes the stated ones) | `app/worker-pool/kernel-run.js` `heldPassNs`, from what each stream's fill packed and handed over again |
  * | `cores` | the cores a pool is sized by | `navigator.hardwareConcurrency`, read by `formats/io/decode-pool.js`, `formats/zarr/open.js`, `data/anndata/write/pool-encoder.js`, `formats/io/decoder-memory.js`, `app/analysis/shared/performance-config.js` |
  *
  * A new rate that feeds a plan gets a name here and is read with
@@ -62,6 +65,7 @@
  */
 
 import { handToWorkers, handedByStarter } from '../workers/worker-script.js';
+import { ContractError } from './errors.js';
 
 const finite = value => typeof value === 'number' && Number.isFinite(value);
 const positive = value => finite(value) && value > 0;
@@ -90,6 +94,7 @@ const MEASURES = Object.freeze({
       && Object.keys(value).every(key => INDEX_PASS_KINDS.includes(key) && positive(value[key]))),
     is: `null, or milliseconds an entry above 0 under any of ${INDEX_PASS_KINDS.join(', ')}`,
   }),
+  framePageMs: Object.freeze({ holds: notNegative, is: '0 or more milliseconds a frame' }),
   shownCellMs: Object.freeze({ holds: value => value === null || notNegative(value), is: '0 or more milliseconds a cell, or null' }),
   gangWorkers: Object.freeze({ holds: value => value === null || (Number.isInteger(value) && value >= 1), is: 'a whole number of workers, 1 or more, or null' }),
   kernelRuns: Object.freeze({
@@ -97,9 +102,11 @@ const MEASURES = Object.freeze({
       && runs.every(run => Array.isArray(run) && run.length === 3 && run.every(notNegative) && run[0] + run[1] > 0))),
     is: 'null, or by program, phase and workers a list of runs [calls, count, ms], each 0 or more, calls and count not both 0',
   }),
+  kernelPace: Object.freeze({ holds: value => value === null || positive(value), is: 'a number of times the stated time above 0, or null' }),
   workerStartMs: Object.freeze({ holds: value => value === null || positive(value), is: 'milliseconds a worker above 0, or null' }),
   passEntryNs: Object.freeze({ holds: value => value === null || positive(value), is: 'nanoseconds an entry above 0, or null' }),
   passIntakeNs: Object.freeze({ holds: value => value === null || positive(value), is: 'nanoseconds a decoded byte above 0, or null' }),
+  heldPassNs: Object.freeze({ holds: value => value === null || (typeof value === 'object' && positive(value.pack) && positive(value.again)), is: '{pack, again}, nanoseconds an entry above 0, or null' }),
   cores: Object.freeze({ holds: value => Number.isInteger(value) && value >= 1, is: 'a whole number of cores, 1 or more' }),
 });
 
@@ -111,12 +118,12 @@ const HANDED_KEY = 'machine';
 
 function checked(measures) {
   if (measures === null || measures === undefined) return null;
-  if (typeof measures !== 'object' || Array.isArray(measures)) throw new TypeError('A held machine is an object of measures, or null.');
+  if (typeof measures !== 'object' || Array.isArray(measures)) throw new ContractError('machine-record', 'A held machine is an object of measures, or null.');
   const held = {};
   for (const [name, value] of Object.entries(measures)) {
     const measure = MEASURES[name];
-    if (measure === undefined) throw new TypeError(`Unknown machine measure "${name}" (the measures: ${MACHINE_MEASURES.join(', ')}).`);
-    if (!measure.holds(value)) throw new RangeError(`A held ${name} is ${measure.is} (got ${JSON.stringify(value) ?? String(value)}).`);
+    if (measure === undefined) throw new ContractError('machine-measure-unknown', `Unknown machine measure "${name}" (the measures: ${MACHINE_MEASURES.join(', ')}).`);
+    if (!measure.holds(value)) throw Object.assign(new RangeError(`A held ${name} is ${measure.is} (got ${JSON.stringify(value) ?? String(value)}).`), { code: 'machine-measure-value' });
     held[name] = value !== null && typeof value === 'object' ? Object.freeze({ ...value }) : value;
   }
   return Object.keys(held).length === 0 ? null : Object.freeze(held);
@@ -153,7 +160,7 @@ export function heldMachine() {
 
 /** Whether the measure `name` is held in this realm. */
 export function isHeld(name) {
-  if (MEASURES[name] === undefined) throw new TypeError(`Unknown machine measure "${String(name)}".`);
+  if (MEASURES[name] === undefined) throw new ContractError('machine-measure-unknown', `Unknown machine measure "${String(name)}".`);
   return holds !== null && Object.hasOwn(holds, name);
 }
 

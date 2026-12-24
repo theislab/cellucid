@@ -38,5 +38,5 @@ test('a slider, a checkbox or a button focused leaves the shortcuts working', ()
     assert.equal(isShortcutPress(press({ target: input(type) })), true, `${type} input`);
   }
   assert.equal(isShortcutPress(press({ target: { tagName: 'BUTTON', closest: () => null } })), true);
-  assert.equal(isShortcutPress(press({ target: { tagName: 'BUTTON', closest: () => ({}) } })), false, 'in a dialog or a menu');
+  assert.equal(isShortcutPress(press({ target: { tagName: 'BUTTON', closest: () => ({ checkVisibility: () => true }) } })), false, 'in a shown dialog or menu');
 });

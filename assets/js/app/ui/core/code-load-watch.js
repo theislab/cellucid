@@ -4,8 +4,9 @@
  * The application is one ES-module graph rooted at `main.js`, and every
  * startup failure surface lives inside that graph. The page's boot script
  * (index.html, CELLUCID_PAGE_BOOT) imports the graph's entry once the
- * document is parsed: the sources on this machine, the page bundle anywhere
- * else. The import fails when one of the graph's files fails to download (a
+ * document is parsed: the sources on a page a server of the working tree
+ * marked as its own, the page bundle on any other. The import fails when one
+ * of the graph's files fails to download (a
  * dropped connection, a proxy refusal), to parse, to link (an import of an
  * export its dependency does not have: the shape of files from two deploys
  * meeting in one page), or when one throws while it is evaluated; nothing of
@@ -139,6 +140,8 @@
       status.setAttribute('role', 'alert');
       status.textContent = message.status;
     }
+    // As `startup-phase.js` `fail` says it, for a program that holds the page.
+    root.dataset.startupFailure = message.status;
     showFailureScreen(kind, message, detail);
   }
 
@@ -209,7 +212,8 @@
     const card = make('div', 'welcome-content');
     const header = make('div', 'welcome-header');
     const logo = make('img', 'welcome-logo');
-    logo.src = 'assets/img/cellucid-logo.svg';
+    // The page's own, at the address that names its bytes (kept for a page opened with no network), once it is parsed.
+    logo.src = document.querySelector('.welcome-logo')?.src ?? 'assets/img/cellucid-logo.svg';
     logo.alt = 'Cellucid';
     logo.width = 260;
     logo.height = 80;
@@ -249,6 +253,7 @@
     surface.append(card);
     for (const sibling of Array.from(document.body.children)) sibling.inert = true;
     document.body.append(surface);
-    surface.focus();
+    // In a frame, never the focus of the page around it (`startup-failure.js`).
+    if (window.top === window || document.hasFocus()) surface.focus();
   }
 })();

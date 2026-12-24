@@ -36,6 +36,13 @@
    "refusal": null
   },
   {
+   "path": "loompy-3.0.8/scenic.loom",
+   "expected": "loompy-3.0.8/scenic.loom.expected.json",
+   "layout": "file",
+   "format": "loom",
+   "refusal": null
+  },
+  {
    "path": "loompy-3.0.8/scope.loom",
    "expected": "loompy-3.0.8/scope.loom.expected.json",
    "layout": "file",

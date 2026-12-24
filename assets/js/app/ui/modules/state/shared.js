@@ -9,6 +9,7 @@
 
 import { showConfirmDialog } from '../../components/confirm-dialog.js';
 import { notices } from '../../../../utils/notices.js';
+import { cancellationKind } from '../../../../utils/abort.js';
 import { failureDetails, isReported, sayFailure } from '../../../../utils/errors.js';
 import { ActionRefused } from '../../../actions/dispatcher.js';
 
@@ -103,6 +104,7 @@ export function askHistory({ title, lines, input = null, option = null, answers 
   return new Promise(resolve => {
     showConfirmDialog({
       title,
+      ofDataset: true,
       describe: checked => {
         const [message = '', ...details] = linesOf(checked);
         return { message, details };
@@ -151,12 +153,14 @@ export function toastEdit(text, undo) {
  * in the console. A refusal (`ActionRefused`: the action
  * said why it cannot be done) is the answer, not a fault of the page: it is
  * told and not logged as an error, as every control's refusal is
- * (`actions/control-dispatch.js`).
+ * (`actions/control-dispatch.js`). What the person stopped themselves (a
+ * save canceled while it waited) is not said: they know.
  *
  * @param {string} what - What was being done ("Undo", "Deleting the step")
  * @param {unknown} error
  */
 export function reportHistoryFailure(what, error) {
+  if (cancellationKind(error) === 'user') return;
   if (!(error instanceof ActionRefused)) console.error(`[state] ${what} failed`, error);
   if (isReported(error)) return;
   // A refusal that says a problem inside Cellucid in its sentence (a replayed step's, its `reason`)

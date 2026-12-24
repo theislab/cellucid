@@ -1,11 +1,20 @@
 import { StyleManager } from '../../../utils/style-manager.js';
 import { bytesOfHex } from '../../../utils/hex-color.js';
+import { withAlpha } from './color-utils.js';
+import { InternalError } from '../../../utils/errors.js';
+import { isOnPaper } from '../plots/plot-paper.js';
 
 /**
- * A Plotly container (`div.js-plotly-plot`): the element, with the layout it
- * was given and the one Plotly computed, which Plotly attaches once it draws.
+ * The colors and fonts a plot is drawn in.
  *
- * @typedef {HTMLElement & {layout?: any, _fullLayout?: any}} PlotlyElement
+ * A plot takes them from one place, `getPlotTheme`, while it is built
+ * (`inThemeOf`): the app's theme on the page, white paper for its file.
+ * Nothing changes them on a drawn plot: when the app's theme changes, each
+ * plot on the page is drawn again in it and shown once it is whole
+ * (`plotly-render-slot.js`), so what a plot takes from the theme is said in
+ * its drawing alone.
+ *
+ * @module analysis/shared/plot-theme
  */
 
 /**
@@ -53,8 +62,92 @@ const HEADLESS_PLOT_THEME = /** @type {PlotTheme} */ ({
   modeBarColor: '#9ca3af',
 });
 
-let cachedTheme = /** @type {PlotTheme | null} */ (null);
-let cachedThemeKey = '';
+/**
+ * The theme of a plot on paper (`plots/plot-file.js`): white, black text and
+ * the font a figure opens with, whatever the app's theme. The rest of it is
+ * drawn on the screen only (hover, mode bar).
+ */
+export const PAPER_PLOT_THEME = /** @type {PlotTheme} */ (Object.freeze({
+  ...HEADLESS_PLOT_THEME,
+  fontFamily: 'Arial, Helvetica, sans-serif',
+  plotBg: '#ffffff',
+  textStrong: '#111111',
+  text: '#111111',
+  textMuted: '#374151',
+  axisLine: '#9ca3af',
+  grid: '#eceef1',
+  legend: { bg: 'rgba(255, 255, 255, 0.85)', border: 'rgba(255, 255, 255, 0)', text: '#111111' },
+}));
+
+/**
+ * The analysis plots' color scales by the name a plot's options give, each
+ * from the lowest value to the highest as a figure on white is read
+ * (matplotlib's, where scanpy's defaults come from): a sequential scale light
+ * to dark (Viridis dark to bright), the diverging `RdBu` blue through a
+ * neutral middle to red (matplotlib's `RdBu_r`). A plot passes the stops
+ * `plotColorScale` gives, never a Plotly name: Plotly's own Blues, Greens and
+ * YlOrRd run dark to light.
+ */
+const PLOT_COLOR_SCALES = Object.freeze({
+  Reds: [[0, '#fff5f0'], [0.25, '#fcbba1'], [0.5, '#fb6a4a'], [0.75, '#cb181d'], [1, '#67000d']],
+  Blues: [[0, '#f7fbff'], [0.25, '#c6dbef'], [0.5, '#6baed6'], [0.75, '#2171b5'], [1, '#08306b']],
+  Greens: [[0, '#f7fcf5'], [0.25, '#c7e9c0'], [0.5, '#74c476'], [0.75, '#238b45'], [1, '#00441b']],
+  YlOrRd: [[0, '#ffffcc'], [0.25, '#fed976'], [0.5, '#fd8d3c'], [0.75, '#e31a1c'], [1, '#800026']],
+  Viridis: [[0, '#440154'], [0.25, '#3b528b'], [0.5, '#21918c'], [0.75, '#5ec962'], [1, '#fde725']],
+  RdBu: [[0, '#053061'], [0.1, '#2166ac'], [0.2, '#4393c3'], [0.3, '#92c5de'], [0.4, '#d1e5f0'], [0.5, '#f7f7f7'],
+    [0.6, '#fddbc7'], [0.7, '#f4a582'], [0.8, '#d6604d'], [0.9, '#b2182b'], [1, '#67001f']],
+});
+
+/**
+ * A line, a bar or a mark of one side of the diverging scale: the steps of it that stand out (3:1) of the light
+ * theme's surface and the dark one's alike, where its ends sink into one of them.
+ */
+export const SIDE_PLOT_COLORS = Object.freeze({ up: '#d6604d', down: '#4393c3' });
+
+/** The scales of `PLOT_COLOR_SCALES` whose middle is a neutral value (0 of a z-score or a correlation). */
+export const DIVERGING_PLOT_COLOR_SCALES = Object.freeze(new Set(['RdBu']));
+
+/**
+ * The diverging scale on a dark plot, whose middle, null, is the plot's own background: each side goes from dark to
+ * bright and ends while it still is blue or red.
+ */
+const DIVERGING_ON_DARK = Object.freeze({
+  RdBu: [[0, '#92c5de'], [0.15, '#4393c3'], [0.3, '#2166ac'], [0.5, null], [0.7, '#b2182b'], [0.85, '#d6604d'], [1, '#f4a582']],
+});
+
+/** The mean of a color's red, green and blue, 0 to 255. */
+const brightnessOf = (/** @type {string} */ color) => {
+  const [r, g, b] = bytesOfHex(color) ?? [255, 255, 255];
+  return (r + g + b) / 3;
+};
+
+/**
+ * The stops of a color scale named by a plot's options, in the theme the plot is built in. "Nothing" is the plot's own
+ * background, and the more there is, the further a color stands from it: where the background is dark, a scale that
+ * begins near white is turned around and begins at the background. Paper is white, so a file keeps the scale's own
+ * stops whatever the app's theme.
+ *
+ * @param {string} name - A key of `PLOT_COLOR_SCALES`
+ * @returns {ReadonlyArray<[number, string]>}
+ */
+export function plotColorScale(name) {
+  if (!Object.hasOwn(PLOT_COLOR_SCALES, name)) throw new RangeError(`Unknown plot color scale: ${String(name)}`);
+  const stops = PLOT_COLOR_SCALES[name];
+  const { plotBg } = getPlotTheme();
+  if (brightnessOf(plotBg) > 127) return stops;
+  if (Object.hasOwn(DIVERGING_ON_DARK, name)) return DIVERGING_ON_DARK[name].map(([at, color]) => [at, color ?? plotBg]);
+  if (brightnessOf(stops[0][1]) < 127) return stops;
+  return stops.map(([at], step) => [at, step === 0 ? plotBg : stops[stops.length - 1 - step][1]]);
+}
+
+/** The app's themes read so far, each one object: two plots are in one theme when theirs is the same. @type {Map<string, PlotTheme>} */
+const appThemes = new Map();
+
+/** The theme each plot is drawn in, by the element it is drawn in. @type {WeakMap<HTMLElement, PlotTheme>} */
+const plotThemes = new WeakMap();
+
+/** The theme the plot under way is built in; null outside a build. */
+let building = /** @type {PlotTheme | null} */ (null);
 
 /**
  * @param {string} value
@@ -90,53 +183,6 @@ function requireResolvedVariable(root, token) {
 }
 
 /**
- * @param {string} color
- * @param {number} alpha
- * @returns {string}
- */
-function withAlpha(color, alpha) {
-  if (typeof color !== 'string' || color.length === 0) {
-    throw new TypeError('Plot theme color must be a non-empty string');
-  }
-  if (!Number.isFinite(alpha) || alpha < 0 || alpha > 1) {
-    throw new RangeError('Plot theme alpha must be between zero and one');
-  }
-
-  const rgbaMatch = color.match(/^rgba?\(([^)]+)\)$/i);
-  if (rgbaMatch) {
-    const parts = rgbaMatch[1].split(',').map((p) => p.trim());
-    const expectedParts = color.toLowerCase().startsWith('rgba(') ? 4 : 3;
-    if (parts.length !== expectedParts) {
-      throw new TypeError(`Unsupported Plot theme color: ${color}`);
-    }
-    const numericPattern = /^(?:0|[1-9]\d*)(?:\.\d+)?$/;
-    if (!parts.slice(0, 3).every(part => numericPattern.test(part))) {
-      throw new TypeError(`Unsupported Plot theme color: ${color}`);
-    }
-    const [r, g, b] = parts.slice(0, 3).map(Number);
-    if (![r, g, b].every(channel => Number.isFinite(channel) && channel >= 0 && channel <= 255)) {
-      throw new RangeError(`Plot theme RGB channels must be between zero and 255: ${color}`);
-    }
-    if (
-      expectedParts === 4 &&
-      (!/^(?:0(?:\.\d+)?|1(?:\.0+)?)$/.test(parts[3]) || Number(parts[3]) > 1)
-    ) {
-      throw new RangeError(`Plot theme source alpha must be between zero and one: ${color}`);
-    }
-    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-  }
-
-  const hex = color.trim();
-  // `#rgb` or `#rrggbb` (a theme's colors carry no alpha of their own).
-  const bytes = hex.length === 9 ? null : bytesOfHex(hex);
-  if (bytes === null) {
-    throw new TypeError(`Unsupported Plot theme color: ${color}`);
-  }
-  const [r, g, b] = bytes;
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
-
-/**
  * @returns {HTMLElement | null}
  */
 function getRootElement() {
@@ -145,16 +191,19 @@ function getRootElement() {
 }
 
 /**
+ * The app's theme now.
+ *
  * @returns {PlotTheme}
  */
-export function getPlotTheme() {
+function appTheme() {
   const root = getRootElement();
   if (!root) return HEADLESS_PLOT_THEME;
 
   const themeKey = root.dataset.theme === undefined
     ? 'css-defined-theme'
     : root.dataset.theme;
-  if (cachedTheme && cachedThemeKey === themeKey) return cachedTheme;
+  const read = appThemes.get(themeKey);
+  if (read !== undefined) return read;
 
   const fontFamily = requireResolvedVariable(root, '--font-sans');
   const textSm = requireResolvedVariable(root, '--text-sm');
@@ -187,7 +236,7 @@ export function getPlotTheme() {
 
   const modeBarColor = textMuted;
 
-  cachedTheme = {
+  const theme = {
     fontFamily,
     fontSize,
     tickFontSize,
@@ -208,156 +257,68 @@ export function getPlotTheme() {
     legend: { bg: legendBg, border: legendBorder, text },
     modeBarColor,
   };
-  cachedThemeKey = themeKey;
-
-  return cachedTheme;
+  appThemes.set(themeKey, theme);
+  return theme;
 }
 
 /**
- * Clear the cached theme (useful after a theme change).
- */
-export function invalidatePlotThemeCache() {
-  cachedTheme = null;
-  cachedThemeKey = '';
-}
-
-/**
- * Build a Plotly `relayout` update map that applies the current CSS theme.
- * Includes all x/y axes present on the plot element.
+ * The theme a plot takes its colors and fonts from: the one it is built in
+ * (`inThemeOf`), else the app's now.
  *
- * @param {PlotlyElement} plotElement - A Plotly container (div.js-plotly-plot)
- * @param {PlotTheme} [theme]
- * @returns {Record<string, any>}
+ * @returns {PlotTheme}
  */
-function buildPlotlyThemeRelayout(plotElement, theme = getPlotTheme()) {
-  const update = /** @type {Record<string, any>} */ ({
-    plot_bgcolor: theme.plotBg,
-    paper_bgcolor: 'transparent',
-    'font.family': theme.fontFamily,
-    'font.color': theme.text,
-    'legend.font.color': theme.legend.text,
-    'legend.bgcolor': theme.legend.bg,
-    'legend.bordercolor': theme.legend.border,
-    'legend.borderwidth': 1,
-    'hoverlabel.bgcolor': theme.hover.bg,
-    'hoverlabel.bordercolor': theme.hover.border,
-    'hoverlabel.font.family': theme.fontFamily,
-    'hoverlabel.font.color': theme.hover.text,
-  });
+export const getPlotTheme = () => building ?? appTheme();
 
-  if (!plotElement || typeof plotElement !== 'object') {
-    throw new TypeError('A rendered Plotly element is required');
+/** The theme of a new plot in an element: paper's for its file (`plot-paper.js`), else the app's now. */
+const themeFor = element => (isOnPaper(element) ? PAPER_PLOT_THEME : appTheme());
+
+/**
+ * What `build` makes in a theme: every color and font it reads
+ * (`getPlotTheme`) is that theme's. It is one task without a wait, so a
+ * file's plot and the page's, drawn side by side, never take each other's.
+ *
+ * @template T
+ * @param {PlotTheme} theme
+ * @param {() => T} build
+ * @returns {T}
+ */
+function builtIn(theme, build) {
+  const before = building;
+  building = theme;
+  try {
+    const built = build();
+    if (typeof (/** @type {any} */ (built)?.then) === 'function') throw new InternalError('plot-build-waits', 'A plot is built in its theme without a wait');
+    return built;
+  } finally {
+    building = before;
   }
-  // Plotly owns its rendered axis set on `_fullLayout`.
-  const layout = plotElement._fullLayout;
-  if (!layout || typeof layout !== 'object' || Array.isArray(layout)) {
-    throw new TypeError('Rendered Plotly element._fullLayout is required');
-  }
-
-  for (const key of Object.keys(layout)) {
-    if (!/^xaxis\d*$/.test(key) && !/^yaxis\d*$/.test(key)) continue;
-    update[`${key}.gridcolor`] = theme.grid;
-    update[`${key}.linecolor`] = theme.axisLine;
-    update[`${key}.tickfont.color`] = theme.textMuted;
-    update[`${key}.title.font.color`] = theme.text;
-    update[`${key}.zerolinecolor`] = theme.axisLine;
-  }
-
-  // Update annotations created by plot definitions to match the active theme.
-  const baseAnnotations = plotElement?.layout?.annotations;
-  if (Array.isArray(baseAnnotations) && baseAnnotations.length > 0) {
-    update.annotations = baseAnnotations.map((ann) => {
-      if (!ann || typeof ann !== 'object') return ann;
-      const next = { ...ann };
-      const font = ann.font && typeof ann.font === 'object' ? { ...ann.font } : null;
-
-      if (font) {
-        font.family = theme.fontFamily;
-        const hasBoldText = typeof ann.text === 'string' && ann.text.includes('<b>');
-        const currentColor = typeof font.color === 'string' ? font.color : '';
-        const borderColor = typeof ann.bordercolor === 'string' ? ann.bordercolor : '';
-        if (borderColor && currentColor && borderColor === currentColor) {
-          // Keep page-specific colored annotations (e.g., correlation boxes).
-        } else if (hasBoldText) {
-          font.color = theme.textStrong;
-        } else {
-          font.color = theme.text;
-        }
-        next.font = font;
-      }
-
-      if (typeof ann.bgcolor === 'string') next.bgcolor = theme.legend.bg;
-      if (typeof ann.arrowcolor === 'string') next.arrowcolor = theme.textMuted;
-      return next;
-    });
-  }
-
-  // Update dashed guide/threshold lines (common across plots) to match the theme.
-  const baseShapes = plotElement?.layout?.shapes;
-  if (Array.isArray(baseShapes) && baseShapes.length > 0) {
-    update.shapes = baseShapes.map((shape) => {
-      if (!shape || typeof shape !== 'object') return shape;
-      const line = shape.line && typeof shape.line === 'object' ? { ...shape.line } : null;
-      if (line && line.dash === 'dash') {
-        line.color = theme.textMuted;
-        return { ...shape, line };
-      }
-      return shape;
-    });
-  }
-
-  return update;
 }
 
 /**
- * Apply the current Plotly theme to a rendered plot element.
- * Safe no-op if Plotly is not loaded.
+ * Build the plot of an element, or a part of it, in the plot's theme: the
+ * first build takes the theme of the element's place, and every later one,
+ * a resize's, that same theme, so a plot is in one theme as long as it is
+ * shown.
  *
- * @param {PlotlyElement} plotElement
- * @returns {Promise<void>}
+ * @template T
+ * @param {HTMLElement} element - The element the plot is drawn in
+ * @param {() => T} build
+ * @returns {T}
  */
-async function applyThemeToPlotlyPlot(plotElement) {
-  if (!plotElement || typeof plotElement !== 'object') {
-    throw new TypeError('A rendered Plotly element is required');
-  }
-  if (typeof window === 'undefined' || !window.Plotly) return;
-  if (
-    typeof window.Plotly.relayout !== 'function' ||
-    typeof window.Plotly.restyle !== 'function'
-  ) {
-    throw new TypeError('Plotly.relayout and Plotly.restyle are required for theme updates');
-  }
-  const theme = getPlotTheme();
-  const update = buildPlotlyThemeRelayout(plotElement, theme);
-  await window.Plotly.relayout(plotElement, update);
-  await window.Plotly.restyle(plotElement, {
-    'colorbar.tickfont.family': theme.fontFamily,
-    'colorbar.tickfont.color': theme.textMuted,
-    'colorbar.title.font.family': theme.fontFamily,
-    'colorbar.title.font.color': theme.text,
-    'marker.line.color': theme.plotBg,
-  });
+export function inThemeOf(element, build) {
+  const theme = plotThemes.get(element) ?? themeFor(element);
+  plotThemes.set(element, theme);
+  return builtIn(theme, build);
 }
 
 /**
- * Apply theme to all plots currently in the DOM.
+ * Measure a plot as its file draws it.
  *
- * @param {ParentNode} [root=document]
- * @returns {Promise<void>}
+ * @template T
+ * @param {() => T} build
+ * @returns {T}
  */
-export async function applyThemeToAllPlots(root) {
-  if (typeof document === 'undefined') return;
-  const queryRoot = root === undefined ? document : root;
-  if (!queryRoot || typeof queryRoot.querySelectorAll !== 'function') {
-    throw new TypeError('Theme application root must support querySelectorAll');
-  }
+export const inPaperTheme = build => builtIn(PAPER_PLOT_THEME, build);
 
-  // Plotly marks plot divs with this class.
-  const plots = Array.from(/** @type {NodeListOf<PlotlyElement>} */ (queryRoot.querySelectorAll('.js-plotly-plot')));
-  if (plots.length === 0) return;
-
-  // Run sequentially to avoid spamming relayout; plots are typically few.
-  for (const el of plots) {
-    await applyThemeToPlotlyPlot(el);
-  }
-}
+/** Whether the plot of an element is in the theme a new one there would take; so is an element without a plot. */
+export const isInItsTheme = element => (plotThemes.get(element) ?? null) === null || plotThemes.get(element) === themeFor(element);

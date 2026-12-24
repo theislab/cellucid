@@ -64,6 +64,7 @@ import { formatCountOf } from '../../utils/format-units.js';
 import { residencyBudgetBytes } from '../memory-budget.js';
 import { canonicalInto } from '../../numerics/pass/entries.js';
 import { orderByKey, sortByKeyWithValues } from '../../utils/radix-order.js';
+import { ContractError } from '../../utils/errors.js';
 
 /** The kernel of a cell subset read by gene, for a decode worker to load. */
 const SUBSET_ENTRIES_MODULE = subsetEntriesScript().href;
@@ -242,7 +243,7 @@ function checkedColumnEntries(rows, values, from, to, start, nObs) {
   for (let entry = from; entry < to; entry++) {
     const row = rows[entry];
     if (!(row >= 0 && row < nObs) || !Number.isInteger(row)) {
-      throw new AnnDataFormatError(
+      throw new AnnDataFormatError('anndata-sparse-row-range',
         `Sparse column row index ${row} at entry ${start + entry} is outside its ${nObs}-row shape`
       );
     }
@@ -631,7 +632,7 @@ export async function openMatrixColumns(matrix, { format, label, nObs, nVars, de
   if (isGroup(matrix)) {
     const sparse = sparseContract(matrix, format, `Sparse ${label}`);
     if (sparse.shape[0] !== nObs || sparse.shape[1] !== nVars) {
-      throw new AnnDataFormatError(
+      throw new AnnDataFormatError('anndata-matrix-shape',
         `Sparse ${label} shape ${sparse.shape[0]}×${sparse.shape[1]} does not match ${formatCountOf(nObs, 'cell')} and ${formatCountOf(nVars, 'gene')}`
       );
     }
@@ -680,7 +681,7 @@ export async function openMatrixColumns(matrix, { format, label, nObs, nVars, de
         for (let entry = 0; entry < stored.length; entry++) {
           const row = Number(stored[entry]);
           if (!(row >= 0 && row < nObs) || !Number.isInteger(row)) {
-            throw new AnnDataFormatError(`Sparse column row index ${row} at entry ${start + entry} is outside its ${nObs}-row shape`);
+            throw new AnnDataFormatError('anndata-sparse-row-range', `Sparse column row index ${row} at entry ${start + entry} is outside its ${nObs}-row shape`);
           }
           // Rows stored out of order: the walk starts again.
           if (row < lastRow) position = 0;
@@ -708,7 +709,7 @@ export async function openMatrixColumns(matrix, { format, label, nObs, nVars, de
           for (let entry = 0; entry < rows.length; entry++) {
             const row = rows[entry];
             if (!(row >= 0 && row < nObs) || !Number.isInteger(row)) {
-              throw new AnnDataFormatError(
+              throw new AnnDataFormatError('anndata-sparse-row-range',
                 `Sparse column row index ${row} at entry ${start + entry} is outside its ${nObs}-row shape`
               );
             }
@@ -777,11 +778,11 @@ export async function openMatrixColumns(matrix, { format, label, nObs, nVars, de
   validateArrayEncoding(matrix, format, `Dense ${label}`, 'array');
   const shape = shapeOf(matrix, `Dense ${label}`, 2);
   if (shape[0] !== nObs || shape[1] !== nVars) {
-    throw new AnnDataFormatError(`Dense ${label} shape ${shape[0]}×${shape[1]} does not match ${formatCountOf(nObs, 'cell')} and ${formatCountOf(nVars, 'gene')}`);
+    throw new AnnDataFormatError('anndata-matrix-shape', `Dense ${label} shape ${shape[0]}×${shape[1]} does not match ${formatCountOf(nObs, 'cell')} and ${formatCountOf(nVars, 'gene')}`);
   }
   // A boolean matrix (a mask, a detection call) reads as 0 and 1.
   if (!isAnnDataMatrixDataKind(valueKind(matrix))) {
-    throw new AnnDataFormatError(`Dense ${label} must use a numeric or boolean dtype`);
+    throw new AnnDataFormatError('anndata-dense-dtype', `Dense ${label} must use a numeric or boolean dtype`);
   }
   const bytes = elementBytes(matrix);
   if (!readsThroughRowIndex(matrix, { nObs, nVars, decodedChunkBytes, columnIndexBytes })) {
@@ -790,7 +791,7 @@ export async function openMatrixColumns(matrix, { format, label, nObs, nVars, de
     const column = async (gene, options = {}) => {
       const values = await matrix.read([[0, nObs], [gene, gene + 1]], options);
       if (!values || values.length !== nObs) {
-        throw new Error(`Dense ${label} column payload length does not match the cell count`);
+        throw Object.assign(new Error(`Dense ${label} column payload length does not match the cell count`), { code: 'payload-length' });
       }
       if (values instanceof Float32Array) return wholeBuffer(values);
       const result = allocateTypedArray(Float32Array, nObs, `Dense ${label}`);
@@ -826,7 +827,7 @@ export async function openMatrixColumns(matrix, { format, label, nObs, nVars, de
     readRows: async (rowStart, rowEnd, { signal = null } = {}) => {
       const block = await matrix.read([[rowStart, rowEnd], [0, nVars]], { ...indexReadOptions, signal });
       if (!ArrayBuffer.isView(block) || block.length !== (rowEnd - rowStart) * nVars) {
-        throw new Error(`Dense ${label} row slab does not match its selection`);
+        throw Object.assign(new Error(`Dense ${label} row slab does not match its selection`), { code: 'payload-length' });
       }
       if (block instanceof Float32Array) return block;
       const values = allocateTypedArray(Float32Array, block.length, `Dense ${label}`);
@@ -855,7 +856,7 @@ function sparseRowFrom(genes, values, nVars, label) {
   for (let entry = 0; entry < count; entry++) {
     const gene = genes[entry];
     if (!(gene >= 0 && gene < nVars) || !Number.isInteger(gene)) {
-      throw new AnnDataFormatError(`${label} gene index ${gene} is outside its ${nVars}-gene shape`);
+      throw new AnnDataFormatError('anndata-gene-index-range', `${label} gene index ${gene} is outside its ${nVars}-gene shape`);
     }
   }
   const outGenes = allocateTypedArray(Int32Array, count, 'Cell row genes');
@@ -1321,7 +1322,7 @@ async function subsetByColumns(columns, cells, genes, { nObs, label, inFlightEnt
   for (let g = 0; g < genes.length; g++) pointers[g + 1] = pointers[g] + countOf[g];
   const total = pointers[genes.length];
   if (into !== null && total > into.positions.length) {
-    throw new RangeError(`${label}: ${formatCountOf(total, 'entry', 'entries')} of ${formatCountOf(genes.length, 'gene')} do not fit the ${formatCountOf(into.positions.length, 'entry', 'entries')} given for them.`);
+    throw Object.assign(new RangeError(`${label}: ${formatCountOf(total, 'entry', 'entries')} of ${formatCountOf(genes.length, 'gene')} do not fit the ${formatCountOf(into.positions.length, 'entry', 'entries')} given for them.`), { code: 'handoff-length' });
   }
   const cellIndex = into === null ? allocateTypedArray(Int32Array, total, `${label} cell subset`) : into.positions.subarray(0, total);
   const values = into === null ? allocateTypedArray(Float32Array, total, `${label} cell subset`) : into.values.subarray(0, total);
@@ -1393,7 +1394,7 @@ export function retainPassRows(storedRows, nObs) {
  *   does not hold; `busyMs`: the time this thread spent on the genes' entries, their reads and the decode workers' work aside
  */
 export async function passGenes(columns, genes, out, { nObs, label, inFlightEntries, readOptions, link = null, retained }) {
-  if (columns.readEntries === undefined) throw new TypeError(`${label} is read by gene in a pass only when it is stored by gene (CSC).`);
+  if (columns.readEntries === undefined) throw new ContractError('pass-gene-order', `${label} is read by gene in a pass only when it is stored by gene (CSC).`);
   const tally = columns.integerValues === true ? { rounded: 0 } : null;
   const block = await subsetByColumns(columns, null, genes, {
     nObs, label, inFlightEntries, readOptions, link, retained, tally, into: { positions: out.minor, values: out.val },
@@ -1429,7 +1430,7 @@ export async function openMatrixRows(matrix, { format, label, nObs, nVars, index
   if (isGroup(matrix)) {
     const sparse = sparseContract(matrix, format, `Sparse ${label}`);
     if (sparse.shape[0] !== nObs || sparse.shape[1] !== nVars) {
-      throw new AnnDataFormatError(
+      throw new AnnDataFormatError('anndata-matrix-shape',
         `Sparse ${label} shape ${sparse.shape[0]}×${sparse.shape[1]} does not match ${formatCountOf(nObs, 'cell')} and ${formatCountOf(nVars, 'gene')}`
       );
     }
@@ -1439,7 +1440,7 @@ export async function openMatrixRows(matrix, { format, label, nObs, nVars, index
     if (sparse.format === 'csr') {
       const raw = heldPointers ?? await readIntegers(sparse.indptrArray, 0, nObs + 1, pointerLabel, readOptions);
       const pointers = raw instanceof Float64Array ? raw : copyTypedArray(Float64Array, raw, pointerLabel);
-      if (pointers.length !== nObs + 1) throw new AnnDataFormatError(`Sparse ${label} has ${formatCountOf(pointers.length, 'row pointer')} for ${formatCountOf(nObs, 'row')}`);
+      if (pointers.length !== nObs + 1) throw new AnnDataFormatError('anndata-row-pointers-count', `Sparse ${label} has ${formatCountOf(pointers.length, 'row pointer')} for ${formatCountOf(nObs, 'row')}`);
       checkPointers(pointers, sparse.dataLength, `Sparse ${label}`);
       // Rows this close in the file are read as one range: a chunk is decoded
       // whole, so the gap between them costs nothing more, and a gap the
@@ -1558,7 +1559,7 @@ export async function openMatrixRows(matrix, { format, label, nObs, nVars, index
               for (let entry = from; entry < to; entry++) {
                 // A gene outside the matrix, or not a whole number, has no slot.
                 const slot = slotOf[genes[entry]];
-                if (slot === undefined) throw new AnnDataFormatError(`Sparse ${label} gene index ${genes[entry]} is outside its ${nVars}-gene shape`);
+                if (slot === undefined) throw new AnnDataFormatError('anndata-gene-index-range', `Sparse ${label} gene index ${genes[entry]} is outside its ${nVars}-gene shape`);
                 if (slot < 0) continue;
                 const value = values[entry];
                 if (integers && Math.fround(value) !== value) rounded++;
@@ -1566,7 +1567,7 @@ export async function openMatrixRows(matrix, { format, label, nObs, nVars, index
                 stored[taken] = value;
                 taken++;
               }
-              if (at + taken > out.minor.length) throw new RangeError(`A block of ${label} holds more entries than its slot (${out.minor.length}): its cut was made for other rows.`);
+              if (at + taken > out.minor.length) throw Object.assign(new RangeError(`A block of ${label} holds more entries than its slot (${out.minor.length}): its cut was made for other rows.`), { code: 'pass-block-slot' });
               at = canonicalInto(minor, stored, 0, taken, out.minor, out.val, at);
               out.ptr[k + 1] = at;
             }
@@ -1593,7 +1594,7 @@ export async function openMatrixRows(matrix, { format, label, nObs, nVars, index
               for (let entry = pointers[cell] - read.start; entry < to; entry++) {
                 const gene = geneIndex[entry];
                 if (!(gene >= 0 && gene < nVars) || !Number.isInteger(gene)) {
-                  throw new AnnDataFormatError(`Sparse ${label} gene index ${gene} is outside its ${nVars}-gene shape`);
+                  throw new AnnDataFormatError('anndata-gene-index-range', `Sparse ${label} gene index ${gene} is outside its ${nVars}-gene shape`);
                 }
                 const g = slot[gene];
                 if (g >= 0) entries.add(g, position, values[entry]);
@@ -1607,16 +1608,16 @@ export async function openMatrixRows(matrix, { format, label, nObs, nVars, index
     // A gene-major matrix lists a row's entries in every gene: its rows are
     // read as a cell subset of every gene (`AnnDataReader.readMatrixRows`),
     // never through an index of every stored row built here.
-    throw new Error(`Sparse ${label} is stored by gene (CSC): its rows are read by gene, not by row`);
+    throw Object.assign(new Error(`Sparse ${label} is stored by gene (CSC): its rows are read by gene, not by row`), { code: 'matrix-by-gene-rows' });
   }
   validateArrayEncoding(matrix, format, `Dense ${label}`, 'array');
   const shape = shapeOf(matrix, `Dense ${label}`, 2);
   if (shape[0] !== nObs || shape[1] !== nVars) {
-    throw new AnnDataFormatError(`Dense ${label} shape ${shape[0]}×${shape[1]} does not match ${formatCountOf(nObs, 'cell')} and ${formatCountOf(nVars, 'gene')}`);
+    throw new AnnDataFormatError('anndata-matrix-shape', `Dense ${label} shape ${shape[0]}×${shape[1]} does not match ${formatCountOf(nObs, 'cell')} and ${formatCountOf(nVars, 'gene')}`);
   }
   // A boolean matrix (a mask, a detection call) reads as 0 and 1.
   if (!isAnnDataMatrixDataKind(valueKind(matrix))) {
-    throw new AnnDataFormatError(`Dense ${label} must use a numeric or boolean dtype`);
+    throw new AnnDataFormatError('anndata-dense-dtype', `Dense ${label} must use a numeric or boolean dtype`);
   }
   const bytes = elementBytes(matrix);
   const chunks = Array.isArray(matrix.chunks) ? matrix.chunks : null;
@@ -1660,7 +1661,7 @@ export async function openMatrixRows(matrix, { format, label, nObs, nVars, index
     async row(cell, options = {}) {
       const values = await matrix.read([[cell, cell + 1], [0, nVars]], options);
       if (!values || values.length !== nVars) {
-        throw new Error(`Dense ${label} row payload length does not match the gene count`);
+        throw Object.assign(new Error(`Dense ${label} row payload length does not match the gene count`), { code: 'payload-length' });
       }
       return sparseRowFromDense(denseRow(values, 0));
     },
@@ -1685,7 +1686,7 @@ export async function openMatrixRows(matrix, { format, label, nObs, nVars, index
         read => matrix.read([[read.rowStart, read.rowEnd], [0, nVars]], options),
         (read, block) => {
           if (!block || block.length !== (read.rowEnd - read.rowStart) * nVars) {
-            throw new Error(`Dense ${label} row payload length does not match the gene count`);
+            throw Object.assign(new Error(`Dense ${label} row payload length does not match the gene count`), { code: 'payload-length' });
           }
           for (let k = read.from; k < read.to; k++) {
             result[order[k]] = sparseRowFromDense(denseRow(block, cells[order[k]] - read.rowStart));
@@ -1731,13 +1732,13 @@ export async function openMatrixRows(matrix, { format, label, nObs, nVars, index
         read => matrix.read([[read.rowStart, read.rowEnd], [0, nVars]], options),
         (read, block) => {
           if (!block || block.length !== (read.rowEnd - read.rowStart) * nVars) {
-            throw new Error(`Dense ${label} row payload length does not match the gene count`);
+            throw Object.assign(new Error(`Dense ${label} row payload length does not match the gene count`), { code: 'payload-length' });
           }
           const started = performance.now();
           for (let k = read.from; k < read.to; k++) {
             const base = (fileRows[k] - read.rowStart) * nVars;
             if (at + selected.length > out.minor.length) {
-              throw new RangeError(`A block of ${label} holds more entries than its slot (${out.minor.length}): its cut was made for other rows.`);
+              throw Object.assign(new RangeError(`A block of ${label} holds more entries than its slot (${out.minor.length}): its cut was made for other rows.`), { code: 'pass-block-slot' });
             }
             for (const gene of selected) {
               const stored = block[base + gene];
@@ -1766,7 +1767,7 @@ export async function openMatrixRows(matrix, { format, label, nObs, nVars, index
         read => matrix.read([[read.rowStart, read.rowEnd], [0, nVars]], options),
         (read, block) => {
           if (!block || block.length !== (read.rowEnd - read.rowStart) * nVars) {
-            throw new Error(`Dense ${label} row payload length does not match the gene count`);
+            throw Object.assign(new Error(`Dense ${label} row payload length does not match the gene count`), { code: 'payload-length' });
           }
           for (let k = read.from; k < read.to; k++) {
             const position = order[k];

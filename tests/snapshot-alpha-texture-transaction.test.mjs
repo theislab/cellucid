@@ -850,7 +850,7 @@ test('alpha-only updates perform one R8 upload without color, position, VAO, or 
   invalid[3] = 2;
   assert.throws(
     () => renderer.updateSnapshotAlphas('snap_1', invalid),
-    /alpha.*index 3|index 3.*alpha/i,
+    { code: 'render-alpha-binary' },
   );
   assert.equal(
     gl._state.textureUploadCount,
@@ -1164,10 +1164,7 @@ test('snapshot alpha retirement survives hostile cleanup and disposal retry', as
 
     assert.throws(
       () => renderer.deleteSnapshotBuffer('snap_1'),
-      error => (
-        error instanceof AggregateError &&
-        /retirement remains pending/i.test(error.message)
-      ),
+      { code: 'snapshot-retirement-pending' },
     );
     assert.equal(renderer.snapshotBuffers.size, 0);
     assert.equal(colorOwner.refCount, 3);
@@ -1226,10 +1223,7 @@ test('snapshot alpha retirement survives hostile cleanup and disposal retry', as
 
     assert.throws(
       () => renderer.deleteSnapshotBuffer('snap_1'),
-      error => (
-        error instanceof AggregateError &&
-        /retirement remains pending/i.test(error.message)
-      ),
+      { code: 'snapshot-retirement-pending' },
     );
     assert.equal(renderer.snapshotBuffers.has('snap_1'), false);
     assert.equal(gl._state.live.textures.has(alphaTexture), true);
@@ -1261,10 +1255,7 @@ test('snapshot alpha retirement survives hostile cleanup and disposal retry', as
 
     assert.throws(
       () => renderer.dispose(),
-      error => (
-        error instanceof AggregateError &&
-        /disposal retains/i.test(error.message)
-      ),
+      { code: 'renderer-disposal-pending' },
     );
     assert.equal(renderer.snapshotBuffers.size, 0);
     assert.equal(gl._state.live.textures.has(alphaTexture), true);
@@ -1314,7 +1305,7 @@ test('live point-count replacement is rejected before GL work while snapshots ar
       new Uint8Array(12),
       { dimensionLevel: 3 },
     ),
-    /while snapshot views remain published/i,
+    { code: 'render-points-while-kept' },
   );
 });
 
@@ -1438,7 +1429,7 @@ test('a kept view adopts its own transparency owner, so a caller array rewritten
   assert.strictEqual(snapshot.alphas, own);
   assert.throws(
     () => renderer._adoptSnapshotAlphasOwner('snap_1', new Uint8Array(renderer.pointCount + 1)),
-    /one exact Uint8 point array/,
+    { code: 'render-alpha-owner' },
   );
   assert.strictEqual(snapshot.alphas, own);
 

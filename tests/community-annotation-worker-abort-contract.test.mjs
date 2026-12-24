@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import worker from '../assets/js/app/community-annotations/_worker-code.js';
+import worker from '../annotation-worker/worker.js';
 import { parseExactJson } from '../assets/js/app/community-annotations/wire-contract.js';
 import { withMockedFetch } from './helpers/worker-fetch.mjs';
+import { until } from './helpers/until.mjs';
 
 const ENV = Object.freeze({
   ALLOWED_ORIGINS: 'https://app.example,http://localhost:8000',
@@ -333,15 +334,6 @@ function createOpenChunkedFetchHarness(chunks) {
     pulls: () => pulls,
     signal: () => upstreamSignal,
   };
-}
-
-/** Let queued work run until `condition` holds (a bounded number of macrotasks, never a clock). */
-async function until(condition, label) {
-  for (let turn = 0; turn < 100; turn += 1) {
-    if (condition()) return;
-    await new Promise(resolve => setImmediate(resolve));
-  }
-  assert.fail(`never reached: ${label}`);
 }
 
 async function settleBeforeImmediate(promise) {

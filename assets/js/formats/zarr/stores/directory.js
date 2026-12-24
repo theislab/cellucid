@@ -6,8 +6,8 @@
  * picked folder's own name (`pbmc.zarr/obs/.zattrs`), that folder is the
  * store root and its name is dropped from the keys. Nothing is read until a
  * key is asked for; reads of many files run many at a time (a view's ahead
- * of background work's, `createLimiter`), each a `File.slice().arrayBuffer()`
- * of only the bytes needed. Every read measures the folder's link
+ * of background work's, `createLimiter`), each a slice of only
+ * the bytes needed. Every read measures the folder's link
  * (`formats/io/link.js`): what one more read costs, in bytes, is its merge
  * gap. Ranges of one file asked for in the same task, by any number of reads
  * (the inner chunks of a shard, the few counted entries of many genes in one
@@ -21,7 +21,7 @@
  * `data/anndata/write/in-place.js`), never by listing the folder again. A
  * read the browser refuses (the file deleted, moved or changed by anything
  * else since) fails naming the file by its path in the folder, and asks for
- * the folder to be opened again (`byte-source.js` `unreadableFile`).
+ * the folder to be opened again (`byte-source.js` `readFileRange`).
  *
  * @module formats/zarr/stores/directory
  */
@@ -30,8 +30,8 @@ import { ZarrFormatError } from '../errors.js';
 import { isMacOSMetadata } from '../../zip/names.js';
 import { LOCAL_MERGED_READ_BYTES, batchedRanges, createLimiter, normalizeKey, storeRootPrefix } from './common.js';
 import { LinkMeter } from '../../io/link.js';
-import { LOCAL_POLICY, unreadableFile } from '../../io/byte-source.js';
-import { isRefusedFileRead } from '../../io/refused-reads.js';
+import { LOCAL_POLICY, readFileRange } from '../../io/byte-source.js';
+import { wholeBytes } from '../../io/whole-bytes.js';
 
 /**
  * Local file reads in flight at once: enough that chunk files arrive faster
@@ -41,7 +41,7 @@ import { isRefusedFileRead } from '../../io/refused-reads.js';
  */
 const LOCAL_CONCURRENCY = 16;
 
-/** What the person does when the browser refuses to read a file of the folder (`byte-source.js` `unreadableFile`). */
+/** What the person does when the browser refuses to read a file of the folder (`byte-source.js` `readFileRange`). */
 const OPEN_FOLDER_AGAIN = 'Open the folder again.';
 
 /**
@@ -77,18 +77,18 @@ export function folderFilesAfter(files, changes) {
 /**
  * @param {Map<string, Blob>|Iterable<File>} files
  * @param {{name?: string, concurrency?: number, maxReadBytes?: number, link?: LinkMeter|null,
- *          readBlob?: (blob: Blob) => Promise<ArrayBuffer>}} [options]
+ *          readBlob?: (blob: Blob) => Promise<Uint8Array>}} [options]
  *   `maxReadBytes` is the longest slice ranges are merged into (a single
  *   range longer than it is read as it is); `link` measures every read (a
  *   local file's, `LOCAL_POLICY`, by default); `readBlob` reads one file or
- *   slice (default `blob.arrayBuffer()`).
+ *   slice.
  */
 export function directoryStore(files, {
   name,
   concurrency = LOCAL_CONCURRENCY,
   maxReadBytes = LOCAL_MERGED_READ_BYTES,
   link = null,
-  readBlob = blob => blob.arrayBuffer(),
+  readBlob = wholeBytes,
 } = {}) {
   const meter = link ?? new LinkMeter(LOCAL_POLICY);
   const raw = new Map();
@@ -100,7 +100,7 @@ export function directoryStore(files, {
   for (const key of [...raw.keys()]) if (key === '' || isMacOSMetadata(key)) raw.delete(key);
   const prefix = storeRootPrefix(raw.keys());
   if (prefix === null) {
-    throw new ZarrFormatError('The selected folder does not hold a Zarr store: it has no zarr.json, .zgroup, .zarray or .zmetadata at its top. Select the .zarr folder itself.');
+    throw new ZarrFormatError('zarr-not-a-store', 'The selected folder does not hold a Zarr store: it has no zarr.json, .zgroup, .zarray or .zmetadata at its top. Select the .zarr folder itself.');
   }
   const map = new Map();
   for (const [key, file] of raw) if (key.startsWith(prefix)) map.set(key.slice(prefix.length), file);
@@ -114,15 +114,14 @@ export function directoryStore(files, {
       const begun = meter.begin();
       let bytes;
       try {
-        bytes = new Uint8Array(await readBlob(start === 0 && end === file.size ? file : file.slice(start, end)));
+        bytes = await readFileRange(file, start, end, { path: () => `${storeName}/${keyOfFile(file)}`, again: OPEN_FOLDER_AGAIN, readBlob });
       } catch (error) {
         meter.end(begun, null);
-        if (!isRefusedFileRead(error)) throw error;
-        throw unreadableFile(`${storeName}/${keyOfFile(file)}`, error, { again: OPEN_FOLDER_AGAIN });
+        throw error;
       }
       meter.end(begun, bytes.length);
       if (bytes.length !== end - start) {
-        throw new ZarrFormatError(`${storeName}: a file changed while the store was open; open it again.`);
+        throw new ZarrFormatError('zarr-folder-changed', `${storeName}: a file changed while the store was open; open it again.`);
       }
       stats.requests++;
       stats.bytes += bytes.length;
@@ -184,11 +183,12 @@ export function directoryStore(files, {
       return Promise.all(ranges.map(range => {
         const start = range.suffix !== undefined ? Math.max(0, file.size - range.suffix) : range.offset;
         const end = range.suffix !== undefined ? file.size : range.offset + range.length;
-        if (start < 0 || end > file.size) throw new ZarrFormatError(`${storeName}: '${key}' is shorter than its index says.`);
+        if (start < 0 || end > file.size) throw new ZarrFormatError('zarr-key-truncated', `${storeName}: '${key}' is shorter than its index says.`);
         return ranged(file, start, end - start, options);
       }));
     },
     mergeGapBytes,
+    fileSize: async key => fileOf(key)?.size ?? null,
     storedSize: key => fileOf(key)?.size ?? 0,
     list: () => [...map.keys()],
     stats: () => ({ ...stats }),

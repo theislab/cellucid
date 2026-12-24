@@ -86,7 +86,7 @@ test('the reader delivers a task\'s genes to its worker and answers only their b
 
   assert.equal((await call('closeRoute', 'route-1')).reply.error, undefined);
   const closed = await call('deliverColumns', 'X', [1], null, { route: 'route-1', runs: [{ id: 11, worker: 0, generation: 0, first: 0, last: 1 }] });
-  assert.match(closed.reply.error.message, /No gene route 'route-1'/);
+  assert.equal(closed.reply.error.code, 'gene-route-not-open');
   for (const channel of [...channels, replacement]) channel.port2.close();
 });
 
@@ -113,11 +113,11 @@ test('a cell subset delivery gives each run its worker', async () => {
 });
 
 test('a delivery names where it goes, and its runs cover its genes in order', () => {
-  assert.throws(() => requireRunDelivery({ route: 'r', id: 1 }, 1), /runs/);
-  assert.throws(() => requireRunDelivery({ route: '', runs: [{ id: 1, worker: 0, generation: 0, first: 0, last: 1 }] }, 1), /route/);
+  assert.throws(() => requireRunDelivery({ route: 'r', id: 1 }, 1), { code: 'gene-delivery-form' });
+  assert.throws(() => requireRunDelivery({ route: '', runs: [{ id: 1, worker: 0, generation: 0, first: 0, last: 1 }] }, 1), { code: 'gene-delivery-text' });
   assert.ok(requireRunDelivery({ route: 'r', runs: [{ id: 1, worker: 0, generation: 2, first: 0, last: 1 }] }, 1));
-  assert.throws(() => requireRunDelivery({ route: 'r', runs: [{ id: 1, worker: 0, generation: 0, first: 0, last: 2 }] }, 3), /cover/);
-  assert.throws(() => requireRunDelivery({ route: 'r', runs: [{ id: 1, worker: 0, generation: 0, first: 1, last: 3 }] }, 3), /cover/);
+  assert.throws(() => requireRunDelivery({ route: 'r', runs: [{ id: 1, worker: 0, generation: 0, first: 0, last: 2 }] }, 3), { code: 'gene-delivery-runs' });
+  assert.throws(() => requireRunDelivery({ route: 'r', runs: [{ id: 1, worker: 0, generation: 0, first: 1, last: 3 }] }, 3), { code: 'gene-delivery-runs' });
   assert.ok(requireRunDelivery({ route: 'r', runs: [{ id: 1, worker: 0, generation: 0, first: 0, last: 3 }] }, 3));
 });
 
@@ -190,9 +190,9 @@ test('the analysis worker runs a task on its delivery, whichever arrives first',
   assert.deepEqual(closed.result, { released: true });
   const failed = await waiting;
   assert.equal(failed.success, false);
-  assert.match(failed.error.message, /closed before its genes arrived/);
+  assert.equal(failed.error.code, 'gene-route-closed');
   const unknown = await worker.send('MARKERS_COMPUTE_GENES', { ...base, delivery: { route: 'r', id: 5, generation: 1 } });
-  assert.match(unknown.error.message, /No gene route 'r'/);
+  assert.equal(unknown.error.code, 'gene-route-not-open');
   channel.port1.close();
   replacement.port1.close();
 });

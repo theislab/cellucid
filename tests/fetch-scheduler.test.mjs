@@ -49,6 +49,58 @@ test('foreground downloads start at once and hold new background ones back', asy
   assert.deepEqual(scheduler.stats, { queued: 0, running: 0, foregroundInFlight: 0, backgroundInFlight: 0 });
 });
 
+test('a download that needs others first waits for them aside, without a place, and takes its place again', async () => {
+  const scheduler = new FetchScheduler({ backgroundConcurrency: 2 });
+  const { started, start } = manual();
+  // Two of a run and one the person waits for: each needs the same background read first.
+  let needed = null;
+  const needs = async (_signal, _priority, aside) => {
+    await aside(() => (needed ??= scheduler.run({ key: 'needed', priority: 'bulk', start: start('needed') })));
+    return scheduler.stats;
+  };
+  const waiting = ['bulk', 'bulk', 'high'].map((priority, k) => scheduler.run({ key: `w${k}`, priority, start: needs }));
+  await tick();
+  assert.deepEqual(started.map(s => s.key), ['needed']);
+  assert.deepEqual(scheduler.stats, { queued: 0, running: 4, foregroundInFlight: 0, backgroundInFlight: 1 });
+  // One a person chooses meanwhile holds no place either.
+  scheduler.raise('w0', 'high');
+  assert.equal(scheduler.stats.foregroundInFlight, 0);
+  started[0].resolve('read');
+  const after = await Promise.all(waiting);
+  assert.deepEqual(after.map(s => [s.foregroundInFlight > 0, s.queued]), [[true, 0], [true, 0], [true, 0]], 'its place again while it reads on');
+  assert.deepEqual(scheduler.stats, { queued: 0, running: 0, foregroundInFlight: 0, backgroundInFlight: 0 });
+
+});
+
+test('a download canceled or closed while it waits aside ends at once, and what it would read next never starts', async () => {
+  for (const [how, heeds] of [['canceled', true], ['canceled', false], ['closed', true], ['closed', false]]) {
+    const scheduler = new FetchScheduler({ backgroundConcurrency: 2 });
+    const left = new AbortController();
+    let end;
+    let next = 0;
+    // What it waits for ends with it, or goes on for others.
+    const wait = signal => new Promise((resolve, reject) => {
+      end = resolve;
+      if (heeds) signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+    const gene = scheduler.run({ key: 'gene', priority: 'high', signal: left.signal, start: async (signal, _priority, aside) => {
+      await aside(() => wait(signal));
+      next += 1;
+    } });
+    let ended = null;
+    gene.catch(error => { ended = error.message; });
+    await tick();
+    if (how === 'canceled') left.abort(new Error(how));
+    else scheduler.close(new Error(how));
+    await tick();
+    assert.equal(ended, how, 'at once');
+    end('read');
+    await tick();
+    assert.equal(next, 0, `${how}, its wait ${heeds ? 'ended with it' : 'going on'}`);
+    assert.deepEqual(scheduler.stats, { queued: 0, running: 0, foregroundInFlight: 0, backgroundInFlight: 0 });
+  }
+});
+
 test('a request for a payload in flight joins it and raises its priority', async () => {
   const scheduler = new FetchScheduler();
   const { started, start } = manual();
@@ -122,8 +174,8 @@ test('priorities are exact', () => {
   for (const priority of ['high', 'normal', 'bulk', 'low']) {
     assert.equal(requirePriority(priority), priority);
   }
-  assert.throws(() => requirePriority('urgent'), /exactly/);
-  assert.throws(() => new FetchScheduler().run({ key: 'k', priority: 'high', start: null }), /start function/);
+  assert.throws(() => requirePriority('urgent'), { code: 'download-priority' });
+  assert.throws(() => new FetchScheduler().run({ key: 'k', priority: 'high', start: null }), { code: 'download-start' });
 });
 
 test('raise promotes a queued download without joining it', async () => {
@@ -141,7 +193,7 @@ test('raise promotes a queued download without joining it', async () => {
   started[1].resolve('v');
   started[0].resolve('w');
   assert.deepEqual(await Promise.all([queued, hold]), ['v', 'w']);
-  assert.throws(() => scheduler.run({ key: '', priority: 'high', start: () => {} }), /key/);
+  assert.throws(() => scheduler.run({ key: '', priority: 'high', start: () => {} }), { code: 'download-key' });
 });
 
 test('closing ends every download, queued or running, and refuses new ones', async () => {
@@ -189,7 +241,7 @@ test('background downloads run no more at once than requests a browser keeps ope
   assert.equal(started.length, 40);
   assert.deepEqual(started.slice(0, 20).map(s => s.priority), Array(20).fill('bulk'));
   assert.deepEqual(await Promise.all(runs), Array.from({ length: 40 }, (_, i) => started.findIndex(s => s.key === `g${i}`)));
-  assert.throws(() => new FetchScheduler({ backgroundConcurrency: 0 }), /positive/);
+  assert.throws(() => new FetchScheduler({ backgroundConcurrency: 0 }), { code: 'download-background-concurrency' });
 });
 
 test('one waiting signal shared by thousands of downloads carries one abort listener, and still cancels each at once', async () => {
@@ -222,7 +274,7 @@ test('background downloads follow the requests the source answers at once, as it
     // Reads that cost no request (a local file): nothing waits but for the foreground.
     setSourceRequestConcurrency(Infinity);
     assert.equal(started.length, 300);
-    assert.throws(() => setSourceRequestConcurrency(0), /positive/);
+    assert.throws(() => setSourceRequestConcurrency(0), { code: 'download-background-concurrency' });
     for (const entry of started) entry.resolve(entry.key);
     await Promise.all(runs);
     // A scheduler with its own bound keeps it.

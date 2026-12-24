@@ -50,7 +50,7 @@ import {
 import { keptCatalog } from '../assets/js/data/kept/catalog.js';
 import { collectKept, makeRoom } from '../assets/js/data/kept/room.js';
 import { KEPT_CODE_FINGERPRINTS } from '../assets/js/data/anndata/transcode/kept-code-fingerprints.js';
-import { identityDigest, keptAbout } from '../assets/js/data/anndata/transcode/kept-format.js';
+import { fileFields, identityDigest, keptAbout } from '../assets/js/data/anndata/transcode/kept-format.js';
 import { persistsAcrossVisits } from '../assets/js/formats/io/identity.js';
 import { CHECK_PAGE_BYTES, KeptCopyDamage, pageChecksumsOf } from '../assets/js/formats/io/page-checks.js';
 import { READ_IN_PARTS_INSTEAD, wholeDownloadNote, wholeReadNote } from '../assets/js/data/whole-read-notice.js';
@@ -60,6 +60,7 @@ import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { blobByteSource, bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { openZipArchive } from '../assets/js/formats/zip/index.js';
 import { createLocks, opfsOnDisk } from './helpers/opfs-on-disk.mjs';
+import { undoLater } from './helpers/teardown.mjs';
 import { until } from './helpers/until.mjs';
 import { virtualTime } from './helpers/virtual-time.mjs';
 
@@ -417,7 +418,7 @@ test('a write the browser refuses for its quota is said as storage full; the kep
   const quota = withRealQuota(disk, needs / 2);
   await assert.rejects(
     TRANSCODERS.rds.transcode({ file }, { byteReaderOf: counted().byteReaderOf, environment: disk.environment }),
-    error => error.details?.reason === 'storage-full' && /storage for this site is full after .* \(a private window gives a site little\)/.test(error.message)
+    error => error.code === 'storage-full' && error.details.reason === 'storage-full'
   );
   assert.deepEqual(directories(disk.root), []);
 
@@ -479,7 +480,7 @@ test('the kept items are listed by name, size, last use and use, and removed as 
     bytes: 2048, saves: null, used: 7, createdAt: 7, cost: { ms: 90 }, rank: 0, item: 'computed:f', file: 'f', about: { name: 'atlas.h5ad', host: 'example.org' },
   });
   const other = (await listKeptStores(disk.environment)).find(item => item.kind === 'computed');
-  assert.deepEqual(other, { id: 'computed:f', kind: 'computed', file: 'f', name: 'atlas.h5ad', host: 'example.org', matrix: null, order: null, bytes: 2048, count: 1, used: 7, held: 'none' });
+  assert.deepEqual(other, { id: 'computed:f', kind: 'computed', file: 'f', address: null, name: 'atlas.h5ad', title: null, listed: false, host: 'example.org', matrix: null, order: null, what: null, bytes: 2048, count: 1, used: 7, held: 'none', leaving: false });
   await keptCatalog(disk.environment).remove([other === undefined ? '' : 'cellucid-computed/abc/result-1.bin']);
   await keptCatalog(disk.environment).settled(['cellucid-computed/abc/result-1.bin']);
 
@@ -487,11 +488,78 @@ test('the kept items are listed by name, size, last use and use, and removed as 
   const byName = name => items.find(item => item.name === name).id;
   assert.deepEqual(await removeKeptStores([byName('b.rds'), byName('a.rds')], disk.environment), { removed: 1, held: 1 });
   assert.deepEqual((await listKeptStores(disk.environment)).map(item => item.name).sort(), ['a.rds', 'c.rds']);
-  // Everything nobody holds.
+  // Everything nobody holds; one a tab is still writing is no item yet, and is whole for that tab.
+  const catalog = keptCatalog(disk.environment);
+  const writing = `${TRANSCODED_DIRECTORY}/${'d'.repeat(64)}`;
+  await holdAsAnotherTab(disk, 'd'.repeat(64));
+  await catalog.begin({ path: writing });
   assert.deepEqual(await removeKeptStores(null, disk.environment), { removed: 1, held: 1 });
   assert.deepEqual(directories(disk.root), [held], 'the store a tab holds stays until it closes');
+  assert.deepEqual((await catalog.pending()).map(intent => [intent.path, intent.op, intent.leaving === true]).sort(), [
+    [`${TRANSCODED_DIRECTORY}/${held}`, 'remove', false],
+    [writing, 'write', true],
+  ].sort(), 'both go once their tab lets go of them');
   assert.deepEqual(await listKeptStores({ navigator: {} }), []);
   assert.deepEqual(await removeKeptStores(null, { navigator: {} }), { removed: 0, held: 0 });
+});
+
+test('a file a catalog\'s listing converted is only listed, by the catalog\'s name, until an opening opens it; a download is kept by the name it is opened under', async t => {
+  const disk = opfsOnDisk();
+  t.after(disk.cleanup);
+  const file = await fileOf('seurat5_gzip.rds');
+  const convert = async said => {
+    const read = counted();
+    await TRANSCODERS.rds.transcode({ file }, { byteReaderOf: read.byteReaderOf, environment: disk.environment, said });
+    newVisit(disk);
+    return read.reads.bytes;
+  };
+  const kept = async () => (await listKeptStores(disk.environment)).map(item => [item.kind, item.title, item.listed]);
+  assert.ok(await convert({ title: 'Lung atlas', listing: true }) > 0);
+  assert.deepEqual(await kept(), [['converted', 'Lung atlas', true]]);
+  assert.match(summarizeKeptStores(await listKeptStores(disk.environment)).text, /1 dataset only listed/);
+  await convert({ title: 'Lung atlas', listing: true });
+  assert.deepEqual(await kept(), [['converted', 'Lung atlas', true]], 'listed again');
+  const [listed] = await listKeptStores(disk.environment);
+  assert.equal(await convert({ title: 'Lung' }), 0, 'the opening converts nothing again');
+  assert.deepEqual(await kept(), [['converted', 'Lung', false]]);
+  // Its record and its manifest agree, on what it takes too: a record made again from the directory says the same.
+  const [opened] = await listKeptStores(disk.environment);
+  const [directory] = directories(disk.root);
+  assert.deepEqual(manifestOf(disk.root, directory).about, { name: 'seurat5_gzip.rds', host: null, title: 'Lung' });
+  assert.equal(opened.bytes, usage(path.join(disk.root, TRANSCODED_DIRECTORY, directory)));
+  assert.notEqual(opened.bytes, listed.bytes);
+  await convert({ title: 'Lung atlas', listing: true });
+  assert.deepEqual(await kept(), [['converted', 'Lung', false]], 'listed after it was opened: still a dataset opened');
+
+  const identity = Object.freeze({ kind: 'remote', key: 'geo:GSE1/seu.h5ad', version: '"etag-7"' });
+  await keepDownload(identity, piecesOf(new Uint8Array(64), 32), { name: 'seu.h5ad', title: 'Seurat lung', size: 64, environment: disk.environment });
+  assert.deepEqual((await kept()).filter(([kind]) => kind === 'download'), [['download', 'Seurat lung', false]]);
+});
+
+test('what a listing kept of a dataset its provider files elsewhere counts for that dataset once it is opened, and goes with it', async t => {
+  const disk = opfsOnDisk();
+  t.after(disk.cleanup);
+  // Each learns a version of its own, so neither may use what the other kept.
+  const listing = Object.freeze({ kind: 'remote', key: 'url:https%3A%2F%2Fhub.test%2Fresolve%2Flung.h5ad', version: 'written:4096 etag:"xet"' });
+  const opening = Object.freeze({ kind: 'remote', key: 'hf:lab%2Fatlas%40main%2Flung.h5ad', version: 'hf:sha' });
+  const keep = async (identity, said) => {
+    const journal = await openKeptJournal({ parts: identity, size: 4096 }, {
+      environment: disk.environment, tab: 'tab', manifest: { kind: 'parts', size: 4096, about: keptAbout({ name: 'lung.h5ad', ...said }) },
+    });
+    await journal.appendRange('', 0, new Uint8Array(1000));
+    await journal.close();
+    journal.release();
+    newVisit(disk);
+  };
+  const { address: opensAs } = await fileFields({ kind: 'remote', key: opening.key });
+  await keep(listing, { title: 'Lung atlas', listing: true, opensAs });
+  assert.equal(summarizeKeptStores(await listKeptStores(disk.environment)).text, '1 dataset only listed');
+  await keep(opening, { title: 'Lung atlas' });
+  const items = await listKeptStores(disk.environment);
+  assert.deepEqual(items.map(item => [item.kind, item.title, item.listed, item.count]), [['parts', 'Lung atlas', false, 2]], 'one dataset, opened');
+  assert.equal(items[0].bytes, directories(disk.root).reduce((sum, directory) => sum + usage(path.join(disk.root, TRANSCODED_DIRECTORY, directory)), 0));
+  assert.deepEqual(await removeKeptStores([items[0].id], disk.environment), { removed: 1, held: 0 });
+  assert.deepEqual(directories(disk.root), [], 'removed whole');
 });
 
 test('what is kept names its file and host, never its link', () => {
@@ -583,7 +651,7 @@ test('a converted store read back from this browser is checked page by page: dam
   flipByte(path.join(parentOf(disk.root), directory, largest[0]), Math.floor(largest[1] / 2));
   newVisit(disk);
   const damaged = await TRANSCODERS.rds.transcode({ file }, { byteReaderOf: counted().byteReaderOf, environment: disk.environment });
-  await assert.rejects(damaged.store.getMany(keys), error => error instanceof KeptCopyDamage && /kept in this browser is damaged/.test(error.message));
+  await assert.rejects(damaged.store.getMany(keys), KeptCopyDamage);
   // Forgotten: removed once nobody holds it, and the file is read again.
   newVisit(disk);
   await collectKept(disk.environment);
@@ -704,4 +772,140 @@ test('a file downloaded whole and stamped by other code is not read: it is remov
   const fresh = await keepDownload(identity, piecesOf(bytes, 7000), { name: 'whole.h5ad', size: bytes.length, environment: disk.environment });
   assert.deepEqual(new Uint8Array(await fresh.file.arrayBuffer()), bytes, 'downloaded again, exact');
   assert.equal(manifestOf(disk.root, fresh.checks.directory).codeFingerprint, KEPT_CODE_FINGERPRINTS.download);
+});
+
+test('a store a listing read whole is the first read of the opening that finds it, whenever its worker says the listing kept it', async t => {
+  const { AnnDataReaderClient, setAnnDataReaderWorkerFactory } = await import('../assets/js/data/anndata-reader-client.js');
+  const { createInProcessAnnDataReaderWorker } = await import('./helpers/anndata-reader-in-process.mjs');
+  // Workers that say what the test says: a viewer host's listing reads the
+  // file in one, the opening finds its store in the next.
+  const workers = [];
+  setAnnDataReaderWorkerFactory(() => {
+    const worker = { onmessage: null, onerror: null, posted: [], terminate() {}, postMessage(message) { worker.posted.push(message); } };
+    workers.push(worker);
+    return worker;
+  });
+  undoLater(t, () => setAnnDataReaderWorkerFactory(createInProcessAnnDataReaderWorker));
+  const say = (worker, data) => worker.onmessage({ data });
+  const answer = async (worker, method, result) => {
+    await until(() => worker.posted.some(message => message?.method === method), `the ${method} request`);
+    say(worker, { id: worker.posted.find(message => message?.method === method).id, result });
+  };
+  const directory = 'listed-r-object';
+  const source = { file: { url: 'http://127.0.0.1:9/_cellucid/anndata/sce.rds', size: 19_414, name: 'sce.rds' } };
+  const snapshot = { name: 'sce.rds', format: 'rds', layout: 'file', zarrVersion: null, obsKeys: [], conversion: { reused: true, place: 'kept' } };
+  /** The reader `start` makes for a new client: the worker the factory made for it. */
+  const readerOf = async start => {
+    const made = workers.length;
+    const call = start();
+    await until(() => workers.length > made, 'a reader for the new client');
+    return { call, worker: workers.at(-1) };
+  };
+  const opening = async () => {
+    const client = new AnnDataReaderClient();
+    undoLater(t, () => client.close());
+    const { call: opened, worker } = await readerOf(() => client.open(source));
+    say(worker, { event: 'started' });
+    say(worker, { event: 'transcoded', directory, state: 'complete' });
+    await answer(worker, 'open', snapshot);
+    return (await opened).conversion;
+  };
+
+  // The listing answers before its worker says the store it wrote is whole
+  // (a parts journal's write can outlast the answer): it is still the listing's.
+  const lister = new AnnDataReaderClient();
+  undoLater(t, () => lister.close());
+  const { call: described, worker: listing } = await readerOf(() => lister.describe(source));
+  say(listing, { event: 'started' });
+  say(listing, { event: 'transcoded', directory, state: 'writing', listing: true });
+  await answer(listing, 'describe', { nObs: 120 });
+  await described;
+  say(listing, { event: 'transcoded', directory, state: 'complete', listing: true });
+  assert.equal((await opening()).reused, false, 'the first opening says the listing\'s read as its own');
+  // The next opening of it opens what was kept, and says so.
+  assert.equal((await opening()).reused, true);
+
+  // A listing that found the store kept read nothing: the opening after it opens what was kept.
+  const again = new AnnDataReaderClient();
+  undoLater(t, () => again.close());
+  const { call: listedAgain, worker: listingWorker } = await readerOf(() => again.describe(source));
+  say(listingWorker, { event: 'started' });
+  say(listingWorker, { event: 'transcoded', directory, state: 'complete', listing: true });
+  await answer(listingWorker, 'describe', { nObs: 120 });
+  await listedAgain;
+  assert.equal((await opening()).reused, true);
+});
+
+test('where nothing is kept in the storage, the store a listing converted in memory is the next opening\'s own read: the file is read once', async t => {
+  const file = await fileOf('seurat5_gzip.rds');
+  // A private window: no origin-private file system, no catalog that lasts.
+  const noStorage = { navigator: {} };
+  // The listing (`describe`) converts the file to count it, with nowhere to
+  // keep the store: it hands it over, as its worker posts it to the page.
+  const handed = [];
+  const listing = await TRANSCODERS.rds.transcode({ file }, { byteReaderOf: counted().byteReaderOf, environment: noStorage, onHanded: store => handed.push(store) });
+  assert.equal(listing.conversion.kept, 'memory');
+  assert.equal(handed.length, 1);
+  // What crosses to the page and on to the opening's worker.
+  const [store] = structuredClone(handed);
+  const read = counted();
+  const said = [];
+  const opened = await TRANSCODERS.rds.transcode({ file }, { byteReaderOf: read.byteReaderOf, environment: noStorage, handed: [store], onWholeRead: note => said.push(note) });
+  assert.equal(read.reads.bytes, 0, 'no byte of the file is read again');
+  assert.deepEqual({ ...opened.conversion, notes: [] }, { kept: 'memory', persistent: false, whole: true, reused: false, notes: [] });
+  assert.deepEqual(said.map(({ kept, reused }) => ({ kept, reused })), [{ kept: 'memory', reused: false }], 'said as this opening\'s read');
+  const keys = [...listing.entries.keys()];
+  assert.deepEqual(await opened.store.getMany(keys), await listing.store.getMany(keys), 'the store the listing made');
+  // Another file (another modification time) is read, not opened from it.
+  const other = counted();
+  await TRANSCODERS.rds.transcode({ file: await fileOf('seurat5_gzip.rds', 2) }, { byteReaderOf: other.byteReaderOf, environment: noStorage, handed: [store] });
+  assert.ok(other.reads.bytes >= file.size);
+
+  // The page holds what its listings handed over until its next opening
+  // takes it, once; a reference's opening is not that opening.
+  const { AnnDataReaderClient, setAnnDataReaderWorkerFactory } = await import('../assets/js/data/anndata-reader-client.js');
+  const { createInProcessAnnDataReaderWorker } = await import('./helpers/anndata-reader-in-process.mjs');
+  const workers = [];
+  setAnnDataReaderWorkerFactory(() => {
+    const worker = { onmessage: null, onerror: null, posted: [], terminate() {}, postMessage(message) { worker.posted.push(message); } };
+    workers.push(worker);
+    return worker;
+  });
+  undoLater(t, () => setAnnDataReaderWorkerFactory(createInProcessAnnDataReaderWorker));
+  const say = (worker, data) => worker.onmessage({ data });
+  const request = async (worker, method) => {
+    await until(() => worker.posted.some(message => message?.method === method), `the ${method} request`);
+    return worker.posted.find(message => message?.method === method);
+  };
+  const source = { file: { url: 'http://127.0.0.1:9/_cellucid/anndata/seurat.rds', size: file.size, name: 'seurat.rds' } };
+  const snapshot = { name: 'seurat.rds', format: 'rds', layout: 'file', zarrVersion: null, obsKeys: [], conversion: null };
+  const handedTo = async (open, client) => {
+    const made = workers.length;
+    const opened = open(client);
+    await until(() => workers.length > made, 'a reader for the opening');
+    const worker = workers.at(-1);
+    say(worker, { event: 'started' });
+    const sent = await request(worker, 'open');
+    say(worker, { id: sent.id, result: snapshot });
+    await opened;
+    return sent.args[0].handed;
+  };
+  const lister = new AnnDataReaderClient();
+  undoLater(t, () => lister.close());
+  const described = lister.describe(source);
+  await until(() => workers.length > 0, 'the listing\'s reader');
+  say(workers[0], { event: 'started' });
+  say(workers[0], { event: 'listed-in-memory', store });
+  say(workers[0], { id: (await request(workers[0], 'describe')).id, result: { nObs: 80 } });
+  await described;
+  lister.close();
+  const reference = new AnnDataReaderClient();
+  undoLater(t, () => reference.close());
+  assert.deepEqual(await handedTo(client => client.open(source, { reference: { cellSubset: { mode: 'all' } } }), reference), [], 'a reference takes none');
+  const page = new AnnDataReaderClient();
+  undoLater(t, () => page.close());
+  assert.deepEqual((await handedTo(client => client.open(source), page)).map(entry => entry.key), [store.key], 'the page\'s next opening takes it');
+  const next = new AnnDataReaderClient();
+  undoLater(t, () => next.close());
+  assert.deepEqual(await handedTo(client => client.open(source), next), [], 'and it is let go');
 });

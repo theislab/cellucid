@@ -1,17 +1,24 @@
 /**
  * The Connect panel's words (`app/agent/connect/model.js`): one short status
  * line per state of the relay client, with the whole sentence beside it;
- * a connection's row; the approval's sentences and warnings. And what an
+ * a connection's row; the approval's sentences and warnings. The AI apps a
+ * person can use Cellucid from (`ai-apps.js`): what each takes, the same
+ * list in the panel and in the guide. And what an
  * agent receives as a picture (`app/agent/bridge/mcp-content.js`): a
  * result's base64 image, marked so by its schema, as image content; one
  * larger than a chat takes, left out with a sentence.
  */
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import test from 'node:test';
 
+import { pythonDocsRoot, skipAbsentSibling } from '../scripts/shared-files.mjs';
+import { AI_APPS, APP_KINDS, SETUP_REQUEST, aiAppOf, appOfConnection, firstQuestion } from '../assets/js/app/agent/connect/ai-apps.js';
 import { appName, describeApproval, describeConnection, describeConnectStatus } from '../assets/js/app/agent/connect/model.js';
 import { hasPendingConnectCode, takeConnectCode } from '../assets/js/app/agent/bridge/connect-code.js';
-import { pngSides, resultDataOf, toolResultOf } from '../assets/js/app/agent/bridge/mcp-content.js';
+import { pngSides, resultValueOf, toolResultOf } from '../assets/js/app/agent/bridge/mcp-content.js';
 import { RESULT_IMAGE_MAX_BYTES, RESULT_IMAGE_MAX_SIDE, VIEW_APP } from '../assets/js/app/agent/bridge/relay-protocol.js';
 import { getActionCatalog } from '../assets/js/app/actions/index.js';
 import { catalogDocument } from '../assets/js/app/actions/catalog.js';
@@ -24,7 +31,7 @@ test('one short line per state, the whole sentence beside it', () => {
   const at = (s, context = {}) => describeConnectStatus(s, { paired: true, connections: null, now, ...context });
   assert.deepEqual(at(status('off'), { paired: false }), {
     text: 'Not connected yet',
-    detail: 'Not connected. Add the connector address to Claude or ChatGPT, then approve the connection here.',
+    detail: 'Not connected. Add Cellucid to your Claude or ChatGPT, then approve the connection here.',
     tone: 'muted',
   });
   assert.equal(at(status('off')).text, 'Off');
@@ -44,6 +51,58 @@ test('one short line per state, the whole sentence beside it', () => {
   // One line in the sidebar: every short text stays short.
   for (const state of ['off', 'connecting', 'connected', 'retrying', 'refused', 'unavailable']) {
     assert.ok(at(status(state, { retryAt: now + 3_600_000 })).text.length <= 34, state);
+  }
+});
+
+const RELAY = 'https://relay.example';
+
+test('every AI app takes Cellucid by one press, which carries the whole request or the connector\'s address', () => {
+  for (const app of AI_APPS) {
+    assert.ok(app.open !== null || app.copy !== null, app.name);
+    assert.ok(APP_KINDS.some(kind => kind.works === app.works), app.name);
+    const opened = app.open?.address(RELAY) ?? null;
+    const given = app.copy?.text(RELAY) ?? null;
+    if (app.works === 'tab') {
+      const carried = given ?? new URL(opened).searchParams.get('connectorUrl');
+      assert.equal(carried, RELAY, `${app.name} is given this page's relay`);
+    } else if (given !== null) {
+      assert.equal(given, SETUP_REQUEST, app.name);
+      // The app's own link holds the request in its one parameter, as the app reads it.
+      if (opened !== null) assert.deepEqual([...new URL(opened).searchParams.values()], [SETUP_REQUEST], app.name);
+    }
+    // One line in the sidebar.
+    for (const press of [app.open, app.copy]) assert.ok((press?.next.length ?? 0) <= 52, `${app.name}: ${press?.next}`);
+  }
+  assert.equal(aiAppOf(null), AI_APPS[0]);
+  assert.equal(aiAppOf('an app no longer listed'), AI_APPS[0]);
+});
+
+test('the question names the open file only to an app that opens files', () => {
+  const [tab, files] = ['tab', 'files'].map(works => AI_APPS.find(app => app.works === works));
+  assert.match(firstQuestion(files, 'pbmc.h5ad'), /pbmc\.h5ad/);
+  assert.match(firstQuestion(files, null), /my file/);
+  assert.equal(firstQuestion(tab, 'pbmc.h5ad'), firstQuestion(tab, null));
+});
+
+test('a connection is shown with the app that asks for it', () => {
+  const desktop = aiAppOf('claude-desktop');
+  const chatgpt = aiAppOf('chatgpt');
+  assert.equal(appOfConnection(desktop, 'ChatGPT'), chatgpt);
+  assert.equal(appOfConnection(chatgpt, 'Claude').agent, 'Claude');
+  // An app no host vouches for: whatever shows the connection, the one chosen where it does.
+  assert.equal(appOfConnection(chatgpt, 'notes.example'), chatgpt);
+  assert.equal(appOfConnection(desktop, 'notes.example').works, 'tab');
+});
+
+test('the guide lists the apps of the panel by the same names, with the same buttons', async t => {
+  const guide = path.join(pythonDocsRoot(), 'user_guide/web_app/g_agents/02_use_cellucid_in_your_ai_app.md');
+  if (skipAbsentSibling(t, existsSync(guide), `no guide at ${guide}`)) return;
+  const rows = (await readFile(guide, 'utf8'))
+    .split('\n').filter(line => line.startsWith('| ')).map(line => line.split('|').map(cell => cell.trim()));
+  for (const app of AI_APPS) {
+    const row = rows.find(([, name]) => name === app.name);
+    assert.ok(row, `${app.name} has a row`);
+    assert.ok(row[2].includes(`**${(app.open ?? app.copy).label}**`), `${app.name}: ${row[2]}`);
   }
 });
 
@@ -120,7 +179,7 @@ test('a picture read reaches an agent as an image, not as text, and the text say
   assert.equal(result.isError, false);
   assert.equal(result.content.length, 2);
   assert.deepEqual(result.content[1], { type: 'image', data: png, mimeType: 'image/png' });
-  const body = JSON.parse(resultDataOf(result.content[0].text));
+  const body = resultValueOf(result.content[0].text);
   assert.deepEqual(body.png, { image: 1, mimeType: 'image/png', bytes: 333 });
   assert.equal(body.view, 'live');
   assert.ok(!result.content[0].text.includes(png));
@@ -150,7 +209,7 @@ test('the view card draws tools the catalogue has, and only those tools name it'
   const names = new Set(tools.map(tool => tool.name));
   assert.ok(names.has(VIEW_APP.pictureTool));
   for (const name of VIEW_APP.tools) assert.ok(names.has(name), `${name} is a tool of the catalogue`);
-  assert.deepEqual(tools.filter(tool => tool._meta !== undefined).map(tool => tool.name).sort(), [...VIEW_APP.tools].sort());
+  assert.deepEqual(tools.filter(tool => tool._meta?.ui !== undefined).map(tool => tool.name).sort(), [...VIEW_APP.tools].sort());
 });
 
 test('a page opened with a connect code knows it before the code is taken (no welcome over the question)', () => {

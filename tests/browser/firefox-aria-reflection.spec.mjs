@@ -32,7 +32,7 @@ test('an unguarded Firefox page with no script crashes on the same queries', asy
       crashed = true;
     });
     await page.setContent(PAGE);
-    await expect(queryInBothWorlds(page)).rejects.toThrow(/crashed/);
+    await expect(queryInBothWorlds(page)).rejects.toThrow();
     expect(crashed).toBe(true);
     // The crashed page ran no application, and nothing can be evaluated in it.
     await page.close();

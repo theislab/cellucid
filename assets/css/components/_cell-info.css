@@ -54,7 +54,7 @@
   opacity: 1;
 }
 
-/* Color dot, value, and (for a category) its visible count. The card is
+/* Color, value, and (for a category) its visible count. The card is
    aria-hidden and takes no pointer, so nothing on it can be revealed later:
    a long label or field name wraps (inside its 240 px column) instead of
    being cut with an ellipsis. */
@@ -64,18 +64,9 @@
   gap: var(--space-1-5);
 }
 
-.cell-info-swatch {
-  flex: none;
-  /* Centered on the value's first line. */
-  margin-top: calc((var(--type-label) * var(--leading-tight) - var(--space-2)) / 2);
-  width: var(--space-2);
-  height: var(--space-2);
-  border-radius: var(--radius-full);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-text-primary) 18%, transparent);
-}
-
-.cell-info-swatch[hidden] {
-  display: none;
+/* Centered on the value's first line. */
+:is(.cell-info-head, .cell-info-rows dd) > .group-swatch {
+  margin-top: calc((var(--type-label) * var(--leading-tight) - var(--space-2-5)) / 2);
 }
 
 .cell-info-value {
@@ -87,7 +78,8 @@
   overflow-wrap: anywhere;
 }
 
-.cell-info-field {
+.cell-info-field,
+.cell-info-prediction {
   margin-top: var(--space-0-5);
   color: var(--color-text-secondary);
   font-size: var(--type-hint);
@@ -133,6 +125,8 @@
 .cell-info-scale-ends {
   display: flex;
   justify-content: space-between;
+  /* Two long ends stay two numbers: 7.48e-7 and 2.07e6 side by side read as one. */
+  gap: var(--space-2);
   margin-top: var(--space-0-5);
   color: var(--color-text-tertiary);
   font-size: var(--type-readout);
@@ -190,14 +184,6 @@
   text-align: right;
   justify-content: flex-end;
   overflow-wrap: anywhere;
-}
-
-.cell-info-dot {
-  flex: none;
-  margin-top: calc((var(--type-label) * var(--leading-tight) - var(--space-2)) / 2);
-  width: var(--space-2);
-  height: var(--space-2);
-  border-radius: var(--radius-full);
 }
 
 .cell-info-count[hidden] {

@@ -56,8 +56,11 @@ function createFakeDocument() {
     }
   });
   const body = makeElement('body');
+  // The logo the page shows, at the address the build wrote.
+  const logo = { getAttribute: name => (name === 'src' ? 'assets/img/cellucid-logo.svg?v=0123456789ab' : null) };
   return {
     body,
+    querySelector: selector => (selector === '.welcome-logo' ? logo : null),
     location: { pathname: '/', search: '?dataset=missing' },
     createElement: makeElement,
     getElementById(id) {
@@ -65,6 +68,9 @@ function createFakeDocument() {
     }
   };
 }
+
+/** The refusal of a link whose `name` parameter is written wrongly. */
+const refusedParameter = name => error => error.code === 'launch-link-parameter' && error.details.parameter === name;
 
 test('startup parameters reject duplicates, empty values, and boolean coercion', () => {
   assert.equal(
@@ -83,21 +89,21 @@ test('startup parameters reject duplicates, empty values, and boolean coercion',
       new URLSearchParams('remote=a&remote=b'),
       'remote'
     ),
-    /This link names "remote" 2 times; a link names it once\./
+    refusedParameter('remote')
   );
   assert.throws(
     () => readOptionalExactUrlParameter(
       new URLSearchParams('remote='),
       'remote'
     ),
-    /This link's "remote" has no value\./
+    refusedParameter('remote')
   );
   assert.throws(
     () => readOptionalExactUrlParameter(
       new URLSearchParams('remote=%20server'),
       'remote'
     ),
-    /This link's "remote" has spaces around its value \(" server"\); remove them\./
+    refusedParameter('remote')
   );
   assert.equal(
     readExactTrueUrlFlag(
@@ -111,7 +117,7 @@ test('startup parameters reject duplicates, empty values, and boolean coercion',
       new URLSearchParams('anndata=1'),
       'anndata'
     ),
-    /This link's "anndata" is "1"; it can only be "true"\./
+    refusedParameter('anndata')
   );
 });
 
@@ -124,9 +130,7 @@ test('welcome policy is exact for catalog and user-served startup intents', asyn
 
   for (const [name, search] of [
     ['bare catalog', ''],
-    ['configured catalog', 'sampleCatalog=https%3A%2F%2Fdata.test%2Fanndata%2F'],
-    ['explicit Suo sample', 'dataset=suo'],
-    ['explicit local-demo sample', 'source=local-demo&dataset=suo'],
+    ['the samples of this site', 'source=local-demo'],
     ['remote lookalike', 'remotely=https%3A%2F%2Fserver.test'],
     ['data link lookalike', 'dataset_link=gh%3Aowner%2Frepo'],
     ['Viewer host lookalike', 'viewerHostMode=true'],
@@ -146,6 +150,9 @@ test('welcome policy is exact for catalog and user-served startup intents', asyn
       'remote=http%3A%2F%2F127.0.0.1%3A8765',
       null
     ],
+    ['a catalog of its own', 'sampleCatalog=https%3A%2F%2Fdata.test%2Fanndata%2F', null],
+    ['explicit Suo sample', 'dataset=suo', null],
+    ['explicit local-demo sample', 'source=local-demo&dataset=suo', null],
     ['same-origin prepared server', 'source=remote', null],
     ['same-origin AnnData server', 'anndata=true', null],
     [
@@ -181,31 +188,36 @@ test('welcome policy is exact for catalog and user-served startup intents', asyn
         ),
         true
       ),
-      /viewer host evidence/
+      { code: 'startup-host-evidence' }
     );
   });
 
   await t.test('a link Cellucid cannot read is refused as the link\'s, before anything is presented', () => {
     // Refused as the link's (said on its opening card, Cellucid running),
     // never as Cellucid failing to start.
-    for (const [search, said] of [
-      ['remote=http%3A%2F%2Fserver.test&source=local-demo', /names a Cellucid server \("remote"\) but its "source" is "local-demo"; remove "source"\./],
-      ['remote=http%3A%2F%2Fserver.test&data=x', /names both a Cellucid server \("remote"\) and data \("data"\)/],
-      ['data=x&source=local-demo', /"data" names where its data is; remove "source"\./],
+    for (const [search, code, parameter] of [
+      ['remote=http%3A%2F%2Fserver.test&source=local-demo', 'launch-link-conflict'],
+      ['remote=http%3A%2F%2Fserver.test&data=x', 'launch-link-conflict'],
+      ['data=x&source=local-demo', 'launch-link-conflict'],
       // The pair's own reason, before "an unknown source".
-      ['data=x&source=link', /"data" names where its data is; remove "source"\./],
-      ['anndata=true&source=local-demo', /"anndata=true" names a Cellucid server, but its "source" is "local-demo"/],
-      ['source=foo', /"source" is "foo"; a link's source is "local-demo" \(a sample dataset\) or "remote"/],
-      ['source=jupyter', /"source" is "jupyter"/],
-      ['dataset=a&dataset=b', /names "dataset" 2 times/],
+      ['data=x&source=link', 'launch-link-conflict'],
+      ['anndata=true&source=local-demo', 'launch-link-conflict'],
+      ['source=foo', 'launch-link-parameter', 'source'],
+      ['source=jupyter', 'launch-link-parameter', 'source'],
+      ['dataset=a&dataset=b', 'launch-link-parameter', 'dataset'],
     ]) {
       assert.throws(
         () => resolveStartupUrlIntent(new URLSearchParams(search), null),
-        error => said.test(error.message) && isRefusedLaunchLink(error) && isExplainedFailure(error)
+        error => error.code === code && error.details.parameter === parameter && isRefusedLaunchLink(error) && isExplainedFailure(error)
           && isSettledDataSourceFailure(error),
         search
       );
     }
+    // The address of a viewer a program opened, with other data added to it.
+    assert.throws(
+      () => resolveStartupUrlIntent(new URLSearchParams('viewer=true&viewerId=viewer-1&viewerToken=token-1&data=x'), viewerHostConfig),
+      { code: 'launch-link-viewer' }
+    );
   });
 });
 
@@ -225,7 +237,7 @@ test('same-origin health advertisement has exact static and server identities', 
       type: 'exported',
       version: '1.2.3'
     }),
-    /no current server or static identity/
+    { code: 'startup-health-identity' }
   );
   assert.equal(
     classifySameOriginHealthAdvertisement({
@@ -244,14 +256,14 @@ test('same-origin health advertisement has exact static and server identities', 
       type: 'web',
       message: 'old marker'
     }),
-    /does not match the current contract/
+    { code: 'startup-health-static' }
   );
   assert.throws(
     () => classifySameOriginHealthAdvertisement({
       status: 'ok',
       type: 'other'
     }),
-    /no current server or static identity/
+    { code: 'startup-health-identity' }
   );
 });
 
@@ -263,13 +275,11 @@ test('explicit source selection never substitutes the first dataset', () => {
   );
   assert.throws(
     () => selectIntentDatasetId(datasets, null, 'The server this link names'),
-    error => isRefusedLaunchLink(error) && error.message ===
-      'The server this link names holds 2 datasets ("alpha" and "beta"), and this link does not say which to open: add "dataset=" with one of them.'
+    { code: 'launch-link-dataset' }
   );
   assert.throws(
     () => selectIntentDatasetId(datasets, 'missing', 'The server this link names'),
-    error => isRefusedLaunchLink(error) && error.message ===
-      'This link names the dataset "missing", which the server this link names does not hold; it holds "alpha" and "beta".'
+    { code: 'launch-link-dataset' }
   );
   assert.throws(
     () => selectIntentDatasetId(
@@ -277,11 +287,11 @@ test('explicit source selection never substitutes the first dataset', () => {
       'alpha',
       'Remote source'
     ),
-    /unique non-empty exact id/
+    { code: 'startup-dataset-id-unique' }
   );
   assert.throws(
     () => selectIntentDatasetId([], null, 'Remote source'),
-    /holds no dataset/
+    { code: 'launch-link-no-data' }
   );
   assert.equal(
     selectIntentDatasetId([{ id: 'only' }], null, 'Remote source'),
@@ -321,7 +331,7 @@ test('same-origin served catalogs auto-select only an exact unique dataset', () 
       'missing',
       'This Cellucid server'
     ),
-    /names the dataset "missing", which this Cellucid server does not hold/
+    { code: 'launch-link-dataset' }
   );
 });
 
@@ -355,7 +365,7 @@ test('terminal startup failure has one persistent accessible visible owner', () 
   const [card] = surface.children;
   assert.equal(card.className, 'welcome-content');
   const [header, body] = card.children;
-  assert.equal(header.children[0].attributes.get('src'), 'assets/img/cellucid-logo.svg');
+  assert.equal(header.children[0].attributes.get('src'), 'assets/img/cellucid-logo.svg?v=0123456789ab', 'the page\'s own logo, which this browser keeps');
   const [title, sentence, actions, details, links] = body.children;
   // What happened and what to do, for a person; the technical message only
   // under Details.
@@ -390,14 +400,14 @@ test('terminal startup failure has one persistent accessible visible owner', () 
       error,
       statsElement
     }),
-    /already has a visible owner/
+    { code: 'startup-failure-shown' }
   );
 });
 
 test('a failed start is described by what failed, never by its technical message', () => {
   const withLink = { webgl2Available: true, hasLaunchSettings: true };
   const message = 'Failed to open 10.6084/x: https://ndownloader.example/files/1: the host answered HTTP 202.';
-  const dataFailure = describeStartupFailure(new DataSourceError(message, 'NETWORK_ERROR', 'link'), withLink);
+  const dataFailure = describeStartupFailure(new DataSourceError(message, 'fetch-failed', 'link'), withLink);
   assert.equal(dataFailure.kind, 'data');
   assert.equal(dataFailure.title, 'The data could not be opened');
   assert.equal(dataFailure.offerWithoutSettings, true);
@@ -413,7 +423,7 @@ test('a failed start is described by what failed, never by its technical message
 
   // No WebGL2 is the browser, whatever was thrown, and a link cannot help.
   const browser = describeStartupFailure(
-    new DataSourceError('WebGL2 is required but not supported in this browser.', 'X', 'link'),
+    new DataSourceError('WebGL2 is required but not supported in this browser.', 'link-open-failed', 'link'),
     { webgl2Available: false, hasLaunchSettings: true }
   );
   assert.equal(browser.kind, 'browser');
@@ -454,7 +464,7 @@ test('startup thrown values normalize to one Error contract', () => {
 });
 
 function createManagerSource(type, {
-  onDeactivate = null
+  suspend = null
 } = {}) {
   const source = {
     async getMetadata(datasetId) {
@@ -493,9 +503,7 @@ function createManagerSource(type, {
       return type;
     }
   };
-  if (onDeactivate !== null) {
-    source.onDeactivate = onDeactivate;
-  }
+  if (suspend !== null) source.getAnnDataSource = () => ({ suspend });
   return source;
 }
 
@@ -532,11 +540,11 @@ test('DataSourceManager publishes exact source identity; a failing listener is r
   };
   assert.throws(
     () => manager.getCurrentSourceType(),
-    /non-empty trimmed string/
+    { code: 'source-get-type-value' }
   );
   assert.throws(
     () => manager.onDatasetChange(null),
-    /must be a function/
+    { code: 'source-manager-function' }
   );
 });
 
@@ -546,7 +554,7 @@ test('DataSourceManager cleanup failure retains the published new selection', as
   manager.registerSource(
     'alpha',
     createManagerSource('alpha', {
-      onDeactivate() {
+      suspend() {
         throw deactivationFailure;
       }
     })

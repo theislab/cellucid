@@ -1,0 +1,232 @@
+{
+  "schema": 1,
+  "about": "A tool found by what it does (cellucid_find_tools) and called by its name (cellucid_call): the ranking and the reading of a call that the web app (app/agent/bridge/find-tools.js), cellucid-python (_agent_find.py, _mcp_core.py) and cellucid-r (R/mcp.R) share. first: the tool a search puts first, null when none fits; more: those it names below the five it answers whole. named: the tools of some names, and for a name there is not the nearest. A call: the tool it runs and with what, or what is wrong with it.",
+  "tools": [
+    {
+      "name": "analysis_markers_set",
+      "title": "Set the marker genes",
+      "description": "Which groups are tested, and how: the genes that mark each group of a field."
+    },
+    {
+      "name": "analysis_run",
+      "title": "Run an analysis",
+      "description": "Run an analysis with its options and wait for its result."
+    },
+    {
+      "name": "compute_leiden",
+      "title": "Leiden clusters",
+      "description": "Cluster the cells on the neighbor graph."
+    },
+    {
+      "name": "compute_normalize_total",
+      "title": "Normalize the counts",
+      "description": "Divide each cell by its total."
+    },
+    {
+      "name": "compute_umap",
+      "title": "UMAP",
+      "description": "A layout of the neighbor graph of the cells."
+    },
+    {
+      "name": "genes_search",
+      "title": "Search the genes",
+      "description": "Gene names matching what is typed."
+    },
+    {
+      "name": "highlight_cells",
+      "title": "Highlight cells",
+      "description": "Add cells to a page of highlights."
+    },
+    {
+      "name": "history_undo",
+      "title": "Undo",
+      "description": "Take back the step shown."
+    },
+    {
+      "name": "history_share",
+      "title": "Share the history as a file",
+      "description": "Write a session file."
+    },
+    {
+      "name": "view_remove",
+      "title": "Remove a view",
+      "description": "Remove (close) a view: its cells stay in the dataset."
+    },
+    {
+      "name": "filter_reset",
+      "title": "Show everything",
+      "description": "Clear every filter: all cells are shown."
+    }
+  ],
+  "searches": [
+    {
+      "words": "the marker genes of each cluster",
+      "first": "analysis_markers_set",
+      "more": ["highlight_cells", "history_share", "history_undo", "view_remove"]
+    },
+    {
+      "words": "Leiden clustering",
+      "first": "compute_leiden"
+    },
+    {
+      "words": "normal counts",
+      "first": "compute_normalize_total"
+    },
+    {
+      "words": "save a session",
+      "first": "history_share"
+    },
+    {
+      "words": "cells",
+      "first": "highlight_cells",
+      "more": ["filter_reset"]
+    },
+    {
+      "words": "UNDO!",
+      "first": "history_undo"
+    },
+    {
+      "words": "zzz",
+      "first": null
+    }
+  ],
+  "named": [
+    {
+      "names": [
+        "compute_umap",
+        "leiden_clusters"
+      ],
+      "found": [
+        "compute_umap"
+      ],
+      "near": {
+        "leiden_clusters": [
+          "compute_leiden"
+        ]
+      }
+    },
+    {
+      "names": [
+        "history_undo",
+        "analysis_run"
+      ],
+      "found": [
+        "history_undo",
+        "analysis_run"
+      ],
+      "near": {}
+    },
+    {
+      "names": [
+        "highlight_cell",
+        "zzz"
+      ],
+      "found": [],
+      "near": {
+        "highlight_cell": [
+          "highlight_cells",
+          "compute_leiden",
+          "compute_normalize_total"
+        ],
+        "zzz": []
+      }
+    }
+  ],
+  "calls": [
+    {
+      "args": {
+        "name": "compute_leiden",
+        "arguments": {
+          "resolution": 1.5
+        }
+      },
+      "tool": "compute_leiden",
+      "arguments": {
+        "resolution": 1.5
+      }
+    },
+    {
+      "args": {
+        "name": "history_undo"
+      },
+      "tool": "history_undo",
+      "arguments": {}
+    },
+    {
+      "args": {
+        "name": "history_undo",
+        "arguments": null
+      },
+      "tool": "history_undo",
+      "arguments": {}
+    },
+    {
+      "args": {
+        "name": "compute_leiden",
+        "arguments": "{\"resolution\": 1.5}"
+      },
+      "tool": "compute_leiden",
+      "arguments": {
+        "resolution": 1.5
+      }
+    },
+    {
+      "args": {},
+      "problem": "cellucid_call takes the tool's name as name, as cellucid_find_tools lists it."
+    },
+    {
+      "args": {
+        "name": "",
+        "arguments": {}
+      },
+      "problem": "cellucid_call takes the tool's name as name, as cellucid_find_tools lists it."
+    },
+    {
+      "args": {
+        "name": 3
+      },
+      "problem": "cellucid_call takes the tool's name as name, as cellucid_find_tools lists it."
+    },
+    {
+      "args": {
+        "arguments": {
+          "resolution": 1.5
+        }
+      },
+      "problem": "cellucid_call takes the tool's name as name, as cellucid_find_tools lists it."
+    },
+    {
+      "args": {
+        "name": "cellucid_call",
+        "arguments": {
+          "name": "history_undo"
+        }
+      },
+      "problem": "cellucid_call takes the tool's name as name, as cellucid_find_tools lists it."
+    },
+    {
+      "args": {
+        "name": "compute_leiden",
+        "resolution": 1.5
+      },
+      "problem": "cellucid_call takes the tool's arguments as an object: arguments."
+    },
+    {
+      "args": {
+        "name": "compute_leiden",
+        "arguments": "fine"
+      },
+      "problem": "cellucid_call takes the tool's arguments as an object: arguments."
+    },
+    {
+      "args": {
+        "name": "compute_leiden",
+        "arguments": [
+          "resolution",
+          1.5
+        ]
+      },
+      "problem": "cellucid_call takes the tool's arguments as an object: arguments."
+    }
+  ]
+}

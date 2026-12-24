@@ -18,7 +18,8 @@
  *   open cells over several turns -- saving a session, the notebook's
  *   session request, a cell export -- runs as work once no change is under
  *   way, so a growth step or Apply waits for it and it never sees two sets
- *   of cells. Work never waits for a change while it runs (a change cannot
+ *   of cells. An action that reads its data before its turn holds them until
+ *   it is applied (`leaseOpenCells`). Work never waits for a change while it runs (a change cannot
  *   begin under it), so what it awaits inside may be work too.
  *
  * @module data/open-cells-work
@@ -73,16 +74,29 @@ export function cellWorkRunning() {
  *
  * @template T
  * @param {() => Promise<T>|T} task
- * @param {AbortSignal|null} [signal] - Stops waiting for a change to end
+ * @param {AbortSignal|null} [signal] - Stops waiting for a change to end, at once
  * @returns {Promise<T>}
  */
 export async function useOpenCells(task, signal = null) {
   for (let steady = cellsSteady(); steady !== null; steady = cellsSteady()) {
     throwIfAborted(signal);
-    await steady;
+    await awaitWithSignal(steady, signal);
   }
   throwIfAborted(signal);
   return trackCellWork(Promise.resolve().then(task));
+}
+
+/**
+ * Hold the open cells as they are, as work (`trackCellWork`), until the
+ * returned function is called: what was read for them is still to be shown
+ * (an action that reads its data before its turn, `app/actions/dispatcher.js`).
+ *
+ * @returns {() => void} Let them go
+ */
+export function leaseOpenCells() {
+  const { promise, resolve } = promiseWithResolvers();
+  trackCellWork(promise);
+  return () => resolve();
 }
 
 /**

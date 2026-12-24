@@ -534,7 +534,24 @@ test('a run reading genes of the same cells by rows reads their rows once, then 
   reader.trimResident(0);
   const other = await reader.getMatrixCellSubset('X', [0, 1], [2]);
   assert.equal(other.pointers.length, 2);
-  await assert.rejects(reader.getMatrixCellSubset('X', [0, 1], [2, 3], { runGenes: 1 }), /run genes/);
+  await assert.rejects(reader.getMatrixCellSubset('X', [0, 1], [2, 3], { runGenes: 1 }), { code: 'cell-subset-run-genes' });
+});
+
+test('the row pointers a cell\'s row is read by are kept once, counted, and let go with the others', async () => {
+  const nObs = 60;
+  const X = sparse({ format: 'csr', ...randomCsr(nObs, 40, 5), shape: [nObs, 40], chunks: 8 });
+  const { reader, reads } = await openReader(treeWithX(X, nObs, 40));
+  const row = async () => { await reader.readMatrixRows('X', [7], { onPart() {} }); };
+  await row();
+  assert.equal(reader.residentBytes(), (nObs + 1) * 8);
+  reads.length = 0;
+  await reader._openRowPointers(reader._root.get('X'));
+  assert.deepEqual(reads, [], 'what else reads by them takes the same ones');
+  assert.deepEqual(reader.trimResident(0), ['row pointers']);
+  assert.equal(reader.residentBytes(), 0);
+  assert.equal(reader._rows, null, 'no row access holds them on');
+  await row();
+  assert.equal(reader.residentBytes(), (nObs + 1) * 8);
 });
 
 test('a run over a cell subset reads the matrix\'s entries once whatever its batches; reads on their own decode the rows each time', async () => {

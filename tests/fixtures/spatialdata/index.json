@@ -1,0 +1,67 @@
+{
+ "fixtures": [
+  {
+   "path": "spatialdata-0.9.1/bins.zarr.zip",
+   "expected": "spatialdata-0.9.1/bins.zarr.expected.json",
+   "layout": "zip",
+   "format": "spatialdata",
+   "refusal": null
+  },
+  {
+   "path": "spatialdata-0.9.1/cells-geoarrow.zarr.zip",
+   "expected": "spatialdata-0.9.1/cells-geoarrow.zarr.expected.json",
+   "layout": "zip",
+   "format": "spatialdata",
+   "refusal": null
+  },
+  {
+   "path": "spatialdata-0.9.1/cells.zarr.zip",
+   "expected": "spatialdata-0.9.1/cells.zarr.expected.json",
+   "layout": "zip",
+   "format": "spatialdata",
+   "refusal": null
+  },
+  {
+   "path": "spatialdata-0.9.1/fields.zarr.zip",
+   "expected": "spatialdata-0.9.1/fields.zarr.expected.json",
+   "layout": "zip",
+   "format": "spatialdata",
+   "refusal": null
+  },
+  {
+   "path": "spatialdata-0.9.1/no-table.zarr.zip",
+   "expected": "spatialdata-0.9.1/no-table.zarr.expected.json",
+   "layout": "zip",
+   "format": "spatialdata",
+   "refusal": "no-tables"
+  },
+  {
+   "path": "spatialdata-0.9.1/nuclei-geoarrow.zarr.zip",
+   "expected": "spatialdata-0.9.1/nuclei-geoarrow.zarr.expected.json",
+   "layout": "zip",
+   "format": "spatialdata",
+   "refusal": null
+  },
+  {
+   "path": "spatialdata-0.9.1/nuclei.zarr.zip",
+   "expected": "spatialdata-0.9.1/nuclei.zarr.expected.json",
+   "layout": "zip",
+   "format": "spatialdata",
+   "refusal": null
+  },
+  {
+   "path": "spatialdata-0.9.1/slides-v2.zarr.zip",
+   "expected": "spatialdata-0.9.1/slides-v2.zarr.expected.json",
+   "layout": "zip",
+   "format": "spatialdata",
+   "refusal": null
+  },
+  {
+   "path": "spatialdata-0.9.1/slides.zarr.zip",
+   "expected": "spatialdata-0.9.1/slides.zarr.expected.json",
+   "layout": "zip",
+   "format": "spatialdata",
+   "refusal": null
+  }
+ ]
+}

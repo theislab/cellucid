@@ -32,9 +32,11 @@ import { assertActionSchema, schemaProblem } from '../assets/js/app/actions/sche
 import { ANALYSIS_MODES } from '../assets/js/app/analysis/options/analysis-modes.js';
 import { followedParamSchema, optionParamSchema } from '../assets/js/app/actions/definitions/analysis.js';
 import { arraysNamed, namesMapped } from '../assets/js/app/actions/param-names.js';
+import { quoteName } from '../assets/js/app/actions/targets/names.js';
 import { mapParams } from '../assets/js/app/history/replay.js';
 import { METHODS } from '../assets/js/app/compute/methods/index.js';
-import { defineMethod, parameterGrid } from '../assets/js/app/compute/methods/define-method.js';
+import { parameterGrid } from '../assets/js/app/compute/methods/define-method.js';
+import { defineExample } from './helpers/define-example.mjs';
 import { EXAMPLE_SPEC } from './helpers/compute-example-method.mjs';
 import { MARKER_OPTIONS } from '../assets/js/app/analysis/options/marker-options.js';
 import { DE_OPTIONS } from '../assets/js/app/analysis/options/de-options.js';
@@ -42,14 +44,22 @@ import { SIGNATURE_OPTIONS } from '../assets/js/app/analysis/options/signature-o
 import { CORRELATION_OPTIONS } from '../assets/js/app/analysis/options/correlation-options.js';
 import { dotplotOptions } from '../assets/js/app/analysis/options/dotplot-options.js';
 import { compositionOptions } from '../assets/js/app/analysis/options/composition-options.js';
+import { CLONES_OPTIONS } from '../assets/js/app/analysis/options/clones-options.js';
+import { ENRICHMENT_OPTIONS } from '../assets/js/app/analysis/options/enrichment-options.js';
+import { COMMUNICATION_OPTIONS } from '../assets/js/app/analysis/options/communication-options.js';
+import { GENOME_HEATMAP_OPTIONS } from '../assets/js/app/analysis/options/genome-heatmap-options.js';
 
 const SCHEMAS = [
   MARKER_OPTIONS,
   DE_OPTIONS,
+  ENRICHMENT_OPTIONS,
   SIGNATURE_OPTIONS,
   CORRELATION_OPTIONS,
   dotplotOptions,
   compositionOptions,
+  CLONES_OPTIONS,
+  COMMUNICATION_OPTIONS,
+  GENOME_HEATMAP_OPTIONS,
 ];
 
 /** What a dataset offers, enough for every data-dependent default. */
@@ -67,7 +77,7 @@ const CONTEXT = Object.freeze({
 test('the schema ids are the analysis mode ids the docs tables are keyed by', () => {
   assert.deepEqual(
     SCHEMAS.map(schema => schema.id),
-    ['genesPanel', 'differential', 'signature', 'correlation', 'dotplot', 'composition'],
+    ['genesPanel', 'differential', 'enrichment', 'signature', 'correlation', 'dotplot', 'composition', 'clones', 'communication', 'genomeHeatmap'],
   );
 });
 
@@ -92,7 +102,7 @@ for (const schema of SCHEMAS) {
     const checked = schema.validate(defaults, CONTEXT);
     assert.deepEqual(checked.errors, []);
     assert.deepEqual(schema.normalize(defaults, CONTEXT), defaults);
-    assert.deepEqual(schema.validate(defaults).errors, [], 'a record is valid without a context too');
+    assert.deepEqual(schema.validate(defaults, undefined, null, { draft: true }).errors, [], 'a record being filled is valid without a context too');
 
     const unknown = schema.validate({ ...defaults, notAnOption: 1 }, CONTEXT);
     assert.equal(unknown.valid, false);
@@ -212,6 +222,7 @@ test('an option that names a column of the cells, an embedding or a graph says s
     // More fields than one analysis takes: an option that offers the fields the others left still has one to offer.
     categoricalFields: ['cluster', 'sample', 'condition', 'batch'].map(name => ({ key: probe(name), name: probe(name), categoryCount: 3 })),
     continuousFields: [{ key: probe('score'), name: probe('score') }],
+    numberFields: [{ key: probe('score') }],
     colorField: null,
   };
   const fromData = value => typeof value === 'string' && value.startsWith('probe_');
@@ -220,7 +231,7 @@ test('an option that names a column of the cells, an embedding or a graph says s
     ...ANALYSIS_MODES.filter(mode => mode.options !== null).map(mode => ({ of: `the ${mode.title} analysis`, options: mode.options })),
     ...METHODS.map(method => ({ of: `the ${method.title} method`, options: method.options })),
     // Every kind a method's option can be (a root, terminal states, a pseudotime too), whichever method first has it.
-    { of: 'the example method', options: defineMethod(EXAMPLE_SPEC).options },
+    { of: 'the example method', options: defineExample(EXAMPLE_SPEC).options },
   ];
   let named = 0;
   for (const { of, options } of owners) {
@@ -248,6 +259,11 @@ test('an option that names a column of the cells, an embedding or a graph says s
         assert.deepEqual(finds({ type, key: probe('score') }), [{ slot: 'obs', key: probe('score') }], where);
         if (entry.types.includes('gene_expression')) assert.deepEqual(finds({ type: 'gene_expression', key: probe('score') }), [], `${where}: a gene is no array`);
         named++;
+      } else if (entry.kind === 'fields') {
+        assert.deepEqual(finds([probe('score'), probe('n')]), [{ slot: 'obs', key: probe('score') }, { slot: 'obs', key: probe('n') }], where);
+        assert.deepEqual(replayed([probe('cluster'), probe('n')]), [probe('group'), probe('n')], where);
+        assert.deepEqual(finds([]), [], where);
+        named++;
       } else if (entry.kind === 'cells') {
         assert.deepEqual(finds({ field: probe('cluster'), categories: ['a'] }), [{ slot: 'obs', key: probe('cluster') }], where);
         assert.deepEqual(finds('visible'), [], where);
@@ -259,6 +275,12 @@ test('an option that names a column of the cells, an embedding or a graph says s
         assert.deepEqual(finds(value), [{ slot: 'obs', key: probe('cluster') }], where);
         assert.deepEqual(finds(null), [], where);
         assert.deepEqual(replayed(value), entry.kind === 'cell' ? { field: probe('group'), category: 'A', cell: 3 } : { field: probe('group'), categories: ['A'] }, where);
+        named++;
+      } else if (entry.kind === 'comparison') {
+        assert.deepEqual(finds({ field: probe('cluster'), reference: 'b', test: 'a' }), [{ slot: 'obs', key: probe('cluster') }], where);
+        assert.deepEqual(finds(null), [], where);
+        // Each side stays what it is, whatever its category is called there.
+        assert.deepEqual(replayed({ field: probe('cluster'), reference: 'b', test: 'a' }), { field: probe('group'), reference: 'b', test: 'A' }, where);
         named++;
       } else if ((entry.kind === 'latent' || entry.kind === 'graph') && entry.source !== 'reference') {
         // An array of another dataset (a reference's) names nothing of the dataset a step replays on.
@@ -284,6 +306,11 @@ test('an option that names a column of the cells, an embedding or a graph says s
       if (entry.kind === 'fields') {
         assert.deepEqual(finds([probe('cluster'), probe('batch')]), [{ slot: 'obs', key: probe('cluster') }, { slot: 'obs', key: probe('batch') }], where);
         assert.deepEqual(finds([]), [], where);
+      } else if (entry.kind === 'options') {
+        const names = entry.schema.entries.filter(option => option.names === 'obs').map(option => option.key);
+        assert.ok(names.length > 0, where);
+        for (const name of names) assert.deepEqual(finds({ [name]: probe('cluster') }), [{ slot: 'obs', key: probe('cluster') }], `${where} (${name})`);
+        assert.deepEqual(finds({ [names[0]]: '' }), [], where);
       } else {
         assert.equal(entry.kind, 'variable', where);
         assert.deepEqual(finds({ type: 'categorical_obs', key: probe('cluster') }), [{ slot: 'obs', key: probe('cluster') }], where);
@@ -292,6 +319,14 @@ test('an option that names a column of the cells, an embedding or a graph says s
       }
     }
   }
+});
+
+test('a variable the dataset has not got is refused by what it was to be: a categorical field asked for as a number is there, and is no number', () => {
+  const context = { ...CONTEXT, variableExists: (type, key) => type === 'continuous_obs' && key === 'n_counts' };
+  const refused = variableX => CORRELATION_OPTIONS.validate({ ...CORRELATION_OPTIONS.defaults(context), variableX }, context).errors.find(error => error.startsWith('X axis'));
+  assert.equal(refused({ type: 'continuous_obs', key: 'cell_type' }), 'X axis: this dataset has no numeric field "cell_type"');
+  assert.equal(refused({ type: 'gene_expression', key: 'n_counts' }), 'X axis: this dataset has no gene "n_counts"');
+  assert.equal(refused({ type: 'continuous_obs', key: 'n_counts' }), undefined);
 });
 
 // ---------------------------------------------------------------------------
@@ -415,10 +450,12 @@ test('a required option may be null in a draft and never in a record that runs; 
   // Only an option whose null means nothing chosen, defaulting to it, is required.
   const declare = entry => defineOptions({ id: 'x', groups: [], options: [{ key: 'k', label: 'K', tip: 'compute-cells', group: 'essentials', ...entry }] });
   assert.doesNotThrow(() => declare({ kind: 'variable', types: ['continuous_obs'], default: null, required: true }));
-  assert.throws(() => declare({ kind: 'cell', default: null, required: 'yes' }), TypeError);
-  assert.throws(() => declare({ kind: 'cell', default: { field: 'clusters', category: 'Ductal', cell: null }, required: true }), TypeError);
+  assert.throws(() => declare({ kind: 'cell', default: null, required: 'yes' }), { code: 'option-required' });
+  assert.throws(() => declare({ kind: 'cell', default: { field: 'clusters', category: 'Ductal', cell: null }, required: true }), { code: 'option-required' });
   for (const kind of ['latent', 'graph', 'labeling', 'result']) {
-    assert.throws(() => declare({ kind, default: null, required: true, ...(kind === 'labeling' ? { automatic: 'none' } : {}) }), TypeError, `${kind}: its null is a choice`);
+    // A labeling's null is a choice by what its Automatic reads, which a required one does not have.
+    const code = kind === 'labeling' ? 'option-automatic-labeling' : 'option-required';
+    assert.throws(() => declare({ kind, default: null, required: true, ...(kind === 'labeling' ? { automatic: 'none' } : {}) }), { code }, `${kind}: its null is a choice`);
   }
   // Categories a person must name (a condition and the two compared): null is none named yet, refused in a record that
   // runs, said as not chosen; ones a method may find for itself keep their null a choice.
@@ -428,6 +465,32 @@ test('a required option may be null in a draft and never in a record that runs; 
   assert.deepEqual(compared.validate({ k: { field: 'sex', categories: ['F', 'M'] } }).errors, []);
   assert.equal(describeValue(compared.entry('k'), null), 'Not chosen');
   assert.equal(describeValue(declare({ kind: 'categories', default: null, defaultText: 'Found automatically' }).entry('k'), null), 'Found automatically');
+  // Categories found by their names (a screen's control): Automatic is the control's alone, and stands where null is a
+  // choice.
+  const control = declare({ kind: 'categories', automatic: 'control', default: null });
+  assert.deepEqual(control.validate({ k: null }).errors, []);
+  assert.equal(describeValue(control.entry('k'), null), 'Found automatically');
+  assert.throws(() => declare({ kind: 'categories', automatic: 'sample', default: null }), { code: 'option-automatic-categories' });
+  assert.throws(() => declare({ kind: 'categories', automatic: 'control', default: null, required: true }), { code: 'option-automatic-categories' });
+  // Two categories compared, each under what it is: no list has an order to say it by.
+  const pair = declare({ kind: 'comparison', default: null, required: true });
+  assert.match(pair.validate({ k: null }).errors[0], /^K is needed: a categorical field and two of its categories, the reference and the test/);
+  assert.deepEqual(pair.normalize({ k: { test: 'after', field: 'time', reference: 'before' } }), { k: { field: 'time', reference: 'before', test: 'after' } });
+  for (const k of [{ field: 'time', reference: 'before', test: 'before' }, { field: 'time', reference: 'before' }, { field: 'time', categories: ['before', 'after'] }]) {
+    assert.match(pair.validate({ k }).errors[0], /^K must be \{ field, reference, test \}/);
+  }
+  assert.equal(describeValue(pair.entry('k'), null), 'Not chosen');
+  assert.equal(describeValue(pair.entry('k'), { field: 'time', reference: 'before', test: 'after' }), 'after against before (time)');
+  // Fields a person must name (the batches a correction reads), one or more: as a labeling they must name, null is none
+  // chosen yet, and no Automatic stands for it.
+  const batches = declare({ kind: 'labelings', label: 'Batch fields', default: null, required: true });
+  assert.equal(batches.validate({ k: null }, undefined, null, { draft: true }).valid, true);
+  assert.deepEqual(batches.validate({ k: null }).errors, ['Batch fields are needed: one categorical field or more']);
+  for (const k of [['donor'], ['donor', 'tech']]) assert.deepEqual(batches.validate({ k }).errors, []);
+  assert.equal(describeValue(batches.entry('k'), null), 'Not chosen');
+  assert.doesNotMatch(optionValuesWords(batches.entry('k')), /null/);
+  assert.match(optionValuesWords(declare({ kind: 'labelings', automatic: 'cluster', default: null }).entry('k'), { none: 'null' }), /null/);
+  assert.throws(() => declare({ kind: 'labelings', automatic: 'sample', default: null, required: true }), { code: 'option-automatic-labeling' });
 });
 
 test('a cell and categories in words: each form its own, never a raw value', () => {
@@ -500,8 +563,8 @@ test('a dataset is named as Open names one and refused as the context says; an o
   assert.equal(describeValue(schema.entry('reference'), 'pancreas'), 'pancreas');
   // Only the kinds of an array say whose they are; the reference's dataset is chosen by its name alone.
   const declare = entry => defineOptions({ id: 'x', groups: [], options: [{ key: 'k', label: 'K', tip: 'compute-cells', group: 'essentials', default: null, ...entry }] });
-  assert.throws(() => declare({ kind: 'dataset', source: 'reference' }), TypeError);
-  assert.throws(() => declare({ kind: 'labeling', automatic: 'none', source: 'open' }), TypeError);
+  assert.throws(() => declare({ kind: 'dataset', source: 'reference' }), { code: 'option-source' });
+  assert.throws(() => declare({ kind: 'labeling', automatic: 'none', source: 'open' }), { code: 'option-source' });
 });
 
 // ---------------------------------------------------------------------------
@@ -566,17 +629,26 @@ test('a labeling\'s explicit none is false, a value of its own: chosen apart fro
   const none = { label: 'One sample', means: 'the cells are one sample' };
   assert.doesNotThrow(() => declare({ kind: 'labeling', required: true }));
   assert.doesNotThrow(() => declare({ kind: 'labeling', automatic: 'cluster', explicitNone: none }));
-  assert.throws(() => declare({ kind: 'labeling', required: true, automatic: 'sample' }), /automatic says what a labeling left to Automatic is .* a required one has none/);
-  assert.throws(() => declare({ kind: 'labeling' }), /automatic says what a labeling left to Automatic is/);
-  assert.throws(() => declare({ kind: 'labeling', automatic: 'none', explicitNone: none }), /explicitNone says no field, which its null left to Automatic reads already/);
-  assert.throws(() => declare({ kind: 'pseudotime', explicitNone: none }), /explicitNone is \{ label, means \} on a labeling/);
+  assert.throws(() => declare({ kind: 'labeling', required: true, automatic: 'sample' }), { code: 'option-automatic-labeling' });
+  assert.throws(() => declare({ kind: 'labeling' }), { code: 'option-automatic-labeling' });
+  assert.throws(() => declare({ kind: 'labeling', automatic: 'none', explicitNone: none }), { code: 'option-explicit-none-automatic' });
+  // What the names of a tissue's sections are counted within is said of the option that reads the sections.
+  const sections = (within, of = 'section') => defineOptions({
+    id: 'x', groups: [],
+    options: [['s', of], ['w', { withinSectionsOf: within }]].map(([key, automatic]) => ({ key, kind: 'labeling', label: key.toUpperCase(), tip: 'compute-cells', group: 'essentials', default: null, automatic })),
+  });
+  assert.doesNotThrow(() => sections('s'));
+  assert.throws(() => sections('missing'), { code: 'option-within-sections-missing' });
+  assert.throws(() => sections('s', 'sample'), { code: 'option-within-sections-missing' });
+  assert.throws(() => sections('w'), { code: 'option-automatic-labeling' }, 'itself');
+  assert.throws(() => declare({ kind: 'pseudotime', explicitNone: none }), { code: 'option-explicit-none' });
   for (const odd of [{ label: 'one sample', means: 'the cells' }, { label: 'One sample' }, { label: 'One sample', means: '' }, { ...none, value: false }, 'One sample']) {
-    assert.throws(() => declare({ kind: 'labeling', required: true, explicitNone: odd }), /explicitNone is \{ label, means \}/, JSON.stringify(odd));
+    assert.throws(() => declare({ kind: 'labeling', required: true, explicitNone: odd }), { code: 'option-explicit-none' }, JSON.stringify(odd));
   }
-  assert.throws(() => declare({ kind: 'genes', automatic: 'sample' }), /automatic says what a labeling, an embedding or a matrix left to Automatic is, on those only/);
+  assert.throws(() => declare({ kind: 'genes', automatic: 'sample' }), { code: 'option-automatic-kind' });
   // A matrix says what its null reads: the counts (left out) or the mapped matrix.
   assert.doesNotThrow(() => declare({ kind: 'expression', automatic: 'mapped' }));
-  assert.throws(() => declare({ kind: 'expression', automatic: 'sample' }), /automatic says what a matrix left to Automatic is \(counts or mapped\)/);
+  assert.throws(() => declare({ kind: 'expression', automatic: 'sample' }), { code: 'option-automatic-matrix' });
 });
 
 test('an embedding may be none in so many words and left to the other dimension of another: false apart from null, said and taken as such', () => {
@@ -617,13 +689,66 @@ test('an embedding may be none in so many words and left to the other dimension 
   assert.deepEqual(arraysNamed(definition, { basis2: false }), []);
   const replayed = value => mapParams(definition, { basis2: value }, { fields: [], categories: [], genes: [], arrays: [{ slot: 'obsm', from: 'X_umap_3d', to: 'X_umap_3d_2' }] }).basis2;
   assert.deepEqual([replayed('X_umap_3d'), replayed(false), replayed(null)], ['X_umap_3d_2', false, null]);
+  // A latent space to compare with may be none the same way; one that is always read, and a graph, may not.
+  const latent = { kind: 'latent', key: 'compare_to', label: 'Compare with', tip: 'compute-cells', group: 'essentials', default: null };
+  const spaces = defineOptions({ id: 'x', groups: [], options: [{ ...latent, explicitNone: none }, { ...latent, key: 'use_rep', label: 'Latent space' }] });
+  const holds = { latentRefusal: key => (key === 'X_pca' ? null : `there is no latent space "${key}"`) };
+  for (const value of [false, null, 'X_pca']) assert.equal(spaces.refuse('compare_to', value, spaces.defaults(), holds), null, JSON.stringify(value));
+  assert.match(spaces.refuse('compare_to', 'X_gone', spaces.defaults(), holds), /Compare with: there is no latent space "X_gone"/);
+  assert.match(spaces.refuse('compare_to', 3, spaces.defaults(), holds), /a latent space \(an obsm key\).*the first layout alone.*Automatic/);
+  assert.match(spaces.refuse('use_rep', false, spaces.defaults(), holds), /a latent space \(an obsm key\)/);
+  const compare = spaces.entry('compare_to');
+  assert.deepEqual([describeValue(compare, false), describeValue(compare, null), describeValue(compare, 'X_pca')], ['None', 'Automatic', 'X_pca']);
+  assert.deepEqual(optionParamSchema(compare).oneOf, [{ type: 'boolean', const: false }, { type: ['string', 'null'], minLength: 1, 'x-array': 'obsm' }]);
+  assert.ok(optionValuesWords(compare, { none: 'null' }).includes('false (None: the first layout alone)'), optionValuesWords(compare, { none: 'null' }));
+  assert.throws(() => defineOptions({ id: 'x', groups: [], options: [{ ...latent, kind: 'graph', explicitNone: none }] }), { code: 'option-explicit-none' });
   // Declared only as it means something: the other dimension of another embedding option, never of itself.
   assert.doesNotThrow(() => declare({ automatic: { otherDimensionOf: 'basis' } }, {}));
-  for (const odd of [{ otherDimensionOf: 'basis2' }, { otherDimensionOf: 3 }, { otherDimensionOf: 'basis', also: 1 }, 'basis']) {
-    assert.throws(() => declare({ automatic: odd }), /automatic is \{ otherDimensionOf: '<another embedding option>' \}/, JSON.stringify(odd));
+  assert.doesNotThrow(() => declare({ automatic: { beforeSections: true } }, {}));
+  assert.doesNotThrow(() => declare({ automatic: { tissue: true } }, {}));
+  for (const odd of [{ tissue: false }, { tissue: true, beforeSections: true }, { otherDimensionOf: 'basis2' }, { otherDimensionOf: 3 }, { otherDimensionOf: 'basis', also: 1 }, 'basis', {}, { beforeSections: false }, { beforeSections: true, otherDimensionOf: 'basis' }]) {
+    assert.throws(() => declare({ automatic: odd }), { code: 'option-automatic-embedding' }, JSON.stringify(odd));
   }
-  assert.throws(() => declare({ automatic: { otherDimensionOf: 'missing' } }), /reads the other dimension of the embedding "missing" reads, which is no embedding option of "x"/);
-  assert.throws(() => declare({ automatic: { otherDimensionOf: 'basis' } }, { kind: 'latent' }), /which is no embedding option of "x"/);
+  assert.throws(() => declare({ automatic: { otherDimensionOf: 'missing' } }), { code: 'option-other-dimension-missing' });
+  assert.throws(() => declare({ automatic: { otherDimensionOf: 'basis' } }, { kind: 'latent' }), { code: 'option-other-dimension-missing' });
+});
+
+test('the order of a labeling\'s categories: those that come first, of that labeling\'s field; null, what its legend lists; a replay maps the names', () => {
+  const labeling = { key: 'section_key', kind: 'labeling', automatic: 'none', label: 'Section', tip: 'compute-cells', group: 'essentials', default: null };
+  const order = { key: 'section_order', kind: 'order', orderOf: 'section_key', label: 'Order', tip: 'compute-cells', group: 'essentials', default: null, defaultText: 'As the legend lists them' };
+  const declare = (more = {}) => defineOptions({ id: 'x', groups: [], options: [labeling, { ...order, ...more }] });
+  const options = declare();
+  const record = { ...options.defaults(), section_key: 'slice' };
+  const first = (...categories) => ({ field: 'slice', categories });
+  for (const value of [null, first(), first('two'), first('two', 'one')]) assert.equal(options.refuse('section_order', value, record), null, JSON.stringify(value));
+  for (const value of ['two', ['two'], first('two', 'two'), first(''), { field: 'slice' }]) assert.match(options.refuse('section_order', value, record), /^Order must be \{ field, categories \}/, JSON.stringify(value));
+  assert.match(options.refuse('section_order', { field: 'donor', categories: ['a'] }, record), /"donor", which is not the field it is of$/);
+  const entry = options.entry('section_order');
+  assert.deepEqual([null, first(), first('two')].map(value => describeValue(entry, value)), ['As the legend lists them', 'As the dataset stores them', 'two, then the others as the dataset stores them']);
+  // Of a labeling option of the same schema, with what null means said.
+  for (const [more, code] of [[{ orderOf: undefined }, 'option-order-of'], [{ defaultText: undefined }, 'option-order-of'], [{ default: first() }, 'option-order-of'], [{ orderOf: 'missing' }, 'option-order-of-missing'], [{ orderOf: 'section_order' }, 'option-order-of-missing']]) {
+    assert.throws(() => declare(more), { code }, JSON.stringify(more));
+  }
+  const definition = { params: { type: 'object', additionalProperties: false, properties: Object.fromEntries(options.entries.map(each => [each.key, optionParamSchema(each)])) } };
+  assertActionSchema(definition.params);
+  for (const value of [null, first(), first('two')]) assert.equal(schemaProblem(definition.params, { section_order: value }), null, JSON.stringify(value));
+  assert.deepEqual(namesMapped(definition, { section_key: 'slice', section_order: first('two') }, { mapArray: () => 'section', mapGene: () => null, mapCategory: (field, label) => `${field}:${label}` }),
+    { section_key: 'section', section_order: { field: 'section', categories: ['slice:two'] } });
+});
+
+test('a choice there is not is refused with the ones there are, as data for an agent and plainly for a person', () => {
+  const schema = defineOptions({
+    id: 'x', groups: [], options: [
+      { key: 'field', kind: 'select', names: 'obs', label: 'Cell types', tip: 'compute-cells', group: 'essentials', default: '', choices: context => [{ value: '', label: 'None' }, ...(context?.fields ?? []).map(value => ({ value, label: value }))] },
+    ],
+  });
+  const context = { fields: ['donor', 'cell_type'] };
+  assert.equal(schema.refuse('field', 'cell_type', {}, context), null);
+  const plain = 'Cell types has no choice "NK cell"; its choices are "donor" and "cell_type"';
+  assert.equal(schema.refuse('field', 'NK cell', {}, context), plain);
+  assert.deepEqual(schema.validate({ field: 'NK cell' }, context), { valid: false, errors: [plain] });
+  assert.throws(() => schema.normalize({ field: 'NK cell' }, context), error => error.code === 'options-refused' && error.message === plain
+    && error.marked === `Cell types has no choice ${quoteName('NK cell')}; its choices are ${quoteName('donor')} and ${quoteName('cell_type')}`);
 });
 
 test('a gene-sets option of one set holds one {name, genes}, a person names it before it runs, and says it by its name and size', () => {
@@ -644,9 +769,9 @@ test('a gene-sets option of one set holds one {name, genes}, a person names it b
   assert.equal(describeValue(one.entry('k'), null), 'None');
   // A default is a value of its kind; only one set can be required, and a list keeps its rules.
   assert.doesNotThrow(() => declare({ single: true, default: set }));
-  assert.throws(() => declare({ single: true, default: [set] }), /has a default of its kind: one set \{ name, genes \}, or null/);
-  assert.throws(() => declare({ required: true, default: [] }), /required is true on a/);
-  assert.throws(() => declare({ kind: 'text', single: true, default: '' }), /single is true on a gene-sets option of one set/);
+  assert.throws(() => declare({ single: true, default: [set] }), { code: 'option-gene-sets-default' });
+  assert.throws(() => declare({ required: true, default: [] }), { code: 'option-required' });
+  assert.throws(() => declare({ kind: 'text', single: true, default: '' }), { code: 'option-single' });
   // Left to Automatic, one set the option names reads it: said by its name and size, a run of it needs nothing chosen.
   const tirosh = { name: 'S phase', genes: ['MCM5', 'PCNA'] };
   const automatic = declare({ single: true, default: null, automatic: tirosh });
@@ -657,11 +782,52 @@ test('a gene-sets option of one set holds one {name, genes}, a person names it b
   assert.ok(optionValuesWords(automatic.entry('k'), { none: NOTHING }).endsWith(NOTHING));
   assert.ok(!optionValuesWords(one.entry('k'), { none: NOTHING }).includes(NOTHING));
   for (const odd of [{ single: true, default: null, automatic: { name: 'S', genes: [] } }, { single: true, default: tirosh, automatic: tirosh }, { default: [], automatic: tirosh }]) {
-    assert.throws(() => declare(odd), /automatic is the gene set \{ name, genes \} its null reads/, JSON.stringify(odd));
+    assert.throws(() => declare(odd), { code: 'option-automatic-gene-set' }, JSON.stringify(odd));
   }
   const list = declare({ default: [] });
   assert.equal(list.refuse('k', [set, { ...set, name: 'B' }], {}), null);
   assert.match(list.refuse('k', set, {}), /must be a list of gene sets/);
+});
+
+test('an option of a library file holds its full name; an action may name it by id, by version, as an opened file or as sets of its own', () => {
+  const declare = entry => defineOptions({ id: 'x', groups: [], options: [{ key: 'k', label: 'Gene sets', tip: 'compute-cells', group: 'essentials', kind: 'library', accepts: 'gene-sets', required: true, default: null, ...entry }] });
+  const sets = declare({});
+  const entry = { entry: 'reactome-human', version: '96', sha256: 'a'.repeat(64) };
+  const own = { file: 'mine.gmt', sha256: 'b'.repeat(64) };
+  for (const value of [entry, own]) assert.equal(sets.refuse('k', value, {}), null);
+  assert.match(sets.refuse('k', null, {}), /Gene sets/);
+  assert.equal(sets.refuse('k', null, {}, undefined, { draft: true }), null);
+  // A record never holds a short name: the version it would mean changes with the library.
+  for (const short of ['reactome-human', { entry: 'reactome-human' }, { entry: 'reactome-human', version: '96' }, { file: 'mine.gmt' }, { ...own, extra: 1 }]) {
+    assert.match(sets.refuse('k', short, {}), /by its full name/, JSON.stringify(short));
+  }
+  assert.equal(describeValue(sets.entry('k'), entry), 'reactome-human 96');
+  assert.equal(describeValue(sets.entry('k'), own), 'mine.gmt');
+  assert.ok(sameOptionValue(entry, { ...entry }));
+
+  const schema = optionParamSchema(sets.entry('k'));
+  assertActionSchema({ type: 'object', additionalProperties: false, properties: { k: schema } });
+  const given = { name: 'My sets', sets: [{ name: 'T cells', genes: ['CD3E'] }] };
+  for (const value of [entry, own, null, 'reactome-human', { entry: 'reactome-human' }, { entry: 'reactome-human', version: '96' }, given]) {
+    assert.equal(schemaProblem(schema, value), null, JSON.stringify(value));
+  }
+  for (const value of ['', 4, {}, { version: '96' }, { file: 'mine.gmt' }, { name: 'My sets', sets: [] }, { name: 'My sets', edges: [] }]) assert.notEqual(schemaProblem(schema, value), null, JSON.stringify(value));
+  // One's own contents are of the option's kind.
+  const network = optionParamSchema(declare({ accepts: 'network' }).entry('k'));
+  assert.equal(schemaProblem(network, { name: 'Mine', edges: [{ source: 'MYC', target: 'CD3E', weight: 1 }] }), null);
+  assert.notEqual(schemaProblem(network, given), null);
+
+  assert.throws(() => declare({ accepts: 'recipes' }), { code: 'option-accepts' });
+  assert.throws(() => declare({ kind: 'text', required: undefined, default: '' }), { code: 'option-accepts' });
+  assert.throws(() => declare({ default: entry }), { code: 'option-library-default' });
+  // What null reads by the data's organism, on an option a person need not choose: the record keeps null.
+  const automatic = { human: 'hallmark-human', mouse: 'hallmark-mouse' };
+  const found = declare({ required: undefined, automatic });
+  assert.equal(found.refuse('k', null, {}), null);
+  assert.match(optionValuesWords(found.entry('k'), { none: 'null' }), /null \(hallmark-human, or hallmark-mouse for mouse data\)$/);
+  for (const odd of [{ automatic }, { required: undefined, automatic: { human: 'hallmark-human' } }, { required: undefined, automatic: { ...automatic, mouse: 'Hallmark, mouse' } }]) {
+    assert.throws(() => declare(odd), { code: 'option-automatic-library' }, JSON.stringify(odd));
+  }
 });
 
 test('the action parameter of a labeling with an explicit none takes false beside a field and null; a replay maps the field and leaves false', () => {
@@ -681,7 +847,16 @@ test('the action parameter of a labeling with an explicit none takes false besid
   assert.deepEqual(optionParamSchema(SAMPLES.entry('groupby'), { labelled: false }), { type: ['string', 'null'], minLength: 1, 'x-array': 'obs' });
 
   // Every recipe check of a method walks it: a method's grid holds its explicit none, and a required labeling named.
-  const example = defineMethod(EXAMPLE_SPEC);
+  const example = defineExample(EXAMPLE_SPEC);
   assert.ok(parameterGrid(example).some(params => params.groupby === false));
   assert.equal(schemaProblem(optionParamSchema(example.options.entry('groupby')), false), null);
+});
+
+test('composition orders its cell types by their change only where a test can say one', () => {
+  const context = {};
+  const record = { ...compositionOptions.defaults(context), samples: 'donor', condition: 'disease' };
+  assert.equal(compositionOptions.refuse('order', 'change', record, context), null);
+  for (const without of [{ samples: '' }, { condition: '' }]) {
+    assert.match(compositionOptions.refuse('order', 'change', { ...record, ...without }, context), /needs samples and a condition/);
+  }
 });

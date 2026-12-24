@@ -13,19 +13,31 @@ import {
   httpByteSource,
   REMOTE_POLICY,
   probeHttpResource,
+  readFileRange,
 } from '../assets/js/formats/io/byte-source.js';
 import { LinkMeter, ResponseClock } from '../assets/js/formats/io/link.js';
+import { isRefusedFileRead } from '../assets/js/formats/io/refused-reads.js';
 import { createHostBook } from '../assets/js/formats/io/hosts.js';
 import { SURPLUS_IDLE_MS, createByteReader, holdReaderIdle, planMergeGap } from '../assets/js/formats/io/byte-reader.js';
 import { InflateError, inflate } from '../assets/js/formats/io/inflate.js';
+import { wholeBytes } from '../assets/js/formats/io/whole-bytes.js';
 import { equivalentS3Urls } from '../assets/js/formats/io/s3.js';
 
 import { onClock, onTimers, settle, virtualTime } from './helpers/virtual-time.mjs';
+import { heldPage } from './helpers/held-page.mjs';
+import { installPoolWorkers } from './helpers/node-pool-workers.mjs';
 
 function pattern(size) {
   const bytes = new Uint8Array(size);
   for (let i = 0; i < size; i++) bytes[i] = (i * 31 + (i >> 8)) & 0xff;
   return bytes;
+}
+
+/** What times the reads of a link whose host answered in 40 ms: it may stay silent for a second. */
+function answeredClock(options = {}) {
+  const clock = new ResponseClock(options);
+  clock.answered(40);
+  return clock;
 }
 
 /** A memory source that records every read and can hold them open. */
@@ -241,6 +253,40 @@ test('blob sources read slices without copying the file', async () => {
   assert.deepEqual(await source.read(123, 456), bytes.subarray(123, 579));
 });
 
+test('a file read refused for want of memory is no changed file: read in pieces where there is room for it, else said to be too large for the memory', async () => {
+  const refusal = () => Promise.reject(new DOMException('The requested file could not be read.', 'NotReadableError'));
+  const bytes = pattern(3 * 1024 * 1024 + 17);
+  const blob = new Blob([bytes]);
+  const file = { path: 'atlas.h5ad', again: 'Open it again.' };
+
+  // Refused in one piece, and only so: every byte comes, in pieces.
+  const read = [];
+  const short = part => { read.push(part.size); return part.size > 2 * 1024 * 1024 ? refusal() : wholeBytes(part); };
+  assert.deepEqual(await readFileRange(blob, 11, bytes.length, { ...file, readBlob: short }), bytes.subarray(11));
+  assert.equal(read[1], 1, 'one byte says the file is as it was');
+  assert.equal(read.slice(2).reduce((sum, size) => sum + size, 0), bytes.length - 11, 'then each byte once');
+
+  // No memory for the pieces either: that is what is said, and it is no refusal of the file (a kept copy is not let go
+  // for it). A range no memory is granted for is said by `allocateTypedArray` itself (`large-arrays-contract`).
+  const oneByte = part => (part.size > 1 ? refusal() : Promise.resolve(new Uint8Array(1)));
+  await assert.rejects(readFileRange(blob, 0, bytes.length, { ...file, readBlob: oneByte }), error => {
+    assert.equal(error.code, 'allocation-refused');
+    assert.match(error.message, /^Reading "atlas\.h5ad" needs .* more memory than the browser could allocate\.$/);
+    assert.equal(isRefusedFileRead(error), false);
+    return true;
+  });
+
+  // Changed since: one byte is refused as well, and the file is named (asked for its path only then).
+  let tries = 0;
+  await assert.rejects(readFileRange(blob, 0, bytes.length, { ...file, path: () => 'folder/atlas.h5ad', readBlob: () => { tries += 1; return refusal(); } }), error => {
+    assert.equal(error.code, BYTE_SOURCE_FAILURES.UNREADABLE);
+    assert.equal(error.path, 'folder/atlas.h5ad');
+    assert.equal(error.cause.name, 'NotReadableError');
+    return true;
+  });
+  assert.equal(tries, 2);
+});
+
 /** A fetch stand-in serving `bytes` with HTTP semantics chosen per test. */
 function fakeHost(bytes, behave = () => null) {
   const requests = [];
@@ -273,8 +319,8 @@ test('http sources are named and identified by their URL, and refuse what they c
   const source = httpByteSource({ url: 'https://example.org/data/file.h5ad', size: 100 }, { fetch: fakeHost(bytes).fetch });
   assert.equal(source.name, 'file.h5ad');
   assert.deepEqual(source.identity, { kind: 'url', url: 'https://example.org/data/file.h5ad', size: 100 });
-  assert.throws(() => httpByteSource({ url: 'ftp://example.org/x', size: 1 }), /http\(s\) URLs only/);
-  assert.throws(() => httpByteSource({ url: 'https://example.org/x' }), /exact size/);
+  assert.throws(() => httpByteSource({ url: 'ftp://example.org/x', size: 1 }), { code: 'http-source-scheme' });
+  assert.throws(() => httpByteSource({ url: 'https://example.org/x' }), { code: 'http-source-size' });
   // A host that keeps refusing for load, naming no wait, is named as such
   // once the repeats are spent (on a virtual clock: over 100 s).
   const time = virtualTime();
@@ -433,8 +479,8 @@ test('mirrors spread requests over their hosts, six connections to each, and one
   assert.ok(!third.includes('c.example'), 'unreachable twice in a row: dropped');
   assert.ok(third.includes('d.example'), 'busy twice, then answering: kept');
 
-  assert.throws(() => httpByteSource({ url: urls[0], size: 10, mirrors: ['ftp://x/y'] }), /mirrors/);
-  assert.throws(() => httpByteSource({ url: urls[0], size: 10, mirrors: [urls[1]] }, { access: { target: async () => ({ url: urls[0] }) } }), /without mirrors/);
+  assert.throws(() => httpByteSource({ url: urls[0], size: 10, mirrors: ['ftp://x/y'] }), { code: 'http-source-mirror-url' });
+  assert.throws(() => httpByteSource({ url: urls[0], size: 10, mirrors: [urls[1]] }, { access: { target: async () => ({ url: urls[0] }) } }), { code: 'http-source-access-mirrors' });
 });
 
 test('http sources refuse a short answer', async () => {
@@ -562,7 +608,7 @@ test('probeHttpResource takes the size from a ranged HEAD, else from a one-byte 
     if (init.method === 'HEAD') {
       return { ok: true, status: 200, headers: headers({ 'Content-Length': '4096', ETag: '"abc"' }) };
     }
-    return { ok: true, status: 206, url, headers: headers({}), arrayBuffer: async () => new ArrayBuffer(1) };
+    return { ok: true, status: 206, url, headers: headers({}), body: new Blob([new Uint8Array(1)]).stream() };
   };
   assert.deepEqual(await probeHttpResource('https://example.org/f.h5ad', { fetchImpl }), {
     url: 'https://example.org/f.h5ad',
@@ -576,18 +622,18 @@ test('probeHttpResource takes the size from a ranged HEAD, else from a one-byte 
   assert.deepEqual(calls, ['HEAD', 'GET']);
   const noHead = async (url, init = {}) => {
     if (init.method === 'HEAD') throw new TypeError('blocked');
-    return { ok: true, status: 206, url, headers: headers({ 'Content-Range': 'bytes 0-0/777' }), arrayBuffer: async () => new ArrayBuffer(1) };
+    return { ok: true, status: 206, url, headers: headers({ 'Content-Range': 'bytes 0-0/777' }), body: new Blob([new Uint8Array(1)]).stream() };
   };
   assert.equal((await probeHttpResource('https://example.org/f', { fetchImpl: noHead })).size, 777);
   const hidden = async (url, init = {}) => {
     if (init.method === 'HEAD') throw new TypeError('blocked');
-    return { ok: true, status: 206, url, headers: headers({}), arrayBuffer: async () => new ArrayBuffer(1) };
+    return { ok: true, status: 206, url, headers: headers({}), body: new Blob([new Uint8Array(1)]).stream() };
   };
   await assert.rejects(
     probeHttpResource('https://example.org/f', { fetchImpl: hidden }),
     error => error.code === BYTE_SOURCE_FAILURES.SIZE_UNKNOWN
   );
-  const missing = async (url, init = {}) => ({ ok: false, status: 404, url, headers: headers({}), arrayBuffer: async () => new ArrayBuffer(0) });
+  const missing = async (url, init = {}) => ({ ok: false, status: 404, url, headers: headers({}), body: new Blob([]).stream() });
   await assert.rejects(
     probeHttpResource('https://example.org/f', { fetchImpl: missing }),
     error => error.code === BYTE_SOURCE_FAILURES.HTTP && error.status === 404
@@ -607,7 +653,7 @@ test('probeHttpResource tells a host that content-codes a file even in ranges, a
     if (init.method === 'HEAD') return { ok: true, status: 206, url, headers: headers({ 'Content-Range': 'bytes 0-999/1000', 'Content-Length': '1000' }) };
     if (init.headers?.Range) {
       if (rangeFailure === 'network') throw new TypeError('Failed to fetch');
-      return { ok: true, status: 206, url, headers: headers({ 'Content-Range': 'bytes 0-0/1000' }), arrayBuffer: async () => new ArrayBuffer(0) };
+      return { ok: true, status: 206, url, headers: headers({ 'Content-Range': 'bytes 0-0/1000' }), body: new Blob([]).stream() };
     }
     return new Response(decoded, { status: 200 });
   };
@@ -631,7 +677,7 @@ test('probeHttpResource tells a host that content-codes a file even in ranges, a
   const ranged = async (url, init = {}) => {
     asked.push(init.method ?? 'GET');
     if (init.method === 'HEAD') return { ok: true, status: 206, url, headers: headers({ 'Content-Range': 'bytes 0-999/1000' }) };
-    return { ok: true, status: 206, url, headers: headers({ 'Content-Range': 'bytes 0-0/1000' }), arrayBuffer: async () => new ArrayBuffer(1) };
+    return { ok: true, status: 206, url, headers: headers({ 'Content-Range': 'bytes 0-0/1000' }), body: new Blob([new Uint8Array(1)]).stream() };
   };
   const plain = await probe('https://example.org/x.rds', { fetchImpl: ranged, checkRange: true });
   assert.equal(plain.contentCoded, false);
@@ -659,7 +705,7 @@ test('probeHttpResource reads a file\'s head in the same round trip as its size'
       ok: true,
       status: 206,
       headers: headers({ ETag: '"v1"', ...(exposeRange ? { 'Content-Range': `bytes ${start}-${start + body.length - 1}/3000` } : {}) }),
-      arrayBuffer: async () => body.buffer,
+      body: new Blob([body]).stream(),
     };
   };
   // Both requests are on the wire before either is answered.
@@ -704,8 +750,7 @@ test('probeHttpResource reads a file\'s head in the same round trip as its size'
           ok: true,
           status: 200,
           headers: headers({ 'Content-Length': '3000' }),
-          body: { cancel: async () => { cancelled++; } },
-          arrayBuffer: async () => assert.fail('a whole response is never read'),
+          body: { cancel: async () => { cancelled++; }, getReader: () => assert.fail('a whole response is never read') },
         }),
   });
   assert.equal(ignoring.rangeSupported, false);
@@ -797,15 +842,22 @@ test('an activity knows how much is left: requests count when planned and when t
   let now = 5000;
   const streaming = new ReadActivity({ kind: 'index', label: 'X, indexed by gene', clock: () => now });
   streaming.expect(1_000_000);
-  now += 2000;
-  streaming.fetched(250_000);
+  now += 1000;
+  streaming.fetched(125_000);
+  assert.equal(streaming.snapshot().remainingMs, null, 'one part is no pace');
+  now += 1000;
+  streaming.fetched(125_000);
   let estimate = streaming.snapshot();
   assert.equal(estimate.bytesTotal, 1_000_000);
   assert.equal(estimate.elapsedMs, 2000);
   assert.equal(estimate.remainingMs, 6000, 'bytes: 3/4 left at the measured rate');
-  streaming.progress(50, 100);
+  streaming.progress(0, 100);
+  for (const done of [25, 50]) {
+    now += 1000;
+    streaming.progress(done, 100);
+  }
   estimate = streaming.snapshot();
-  assert.equal(estimate.remainingMs, 2000, 'steps: half done in 2 s');
+  assert.equal(estimate.remainingMs, 2000, 'steps: half done in 2 s, from where they began');
   // A wait its host named counts down on the same clock.
   streaming.waiting({ text: 'the host is busy', untilMs: 1500 });
   now += 500;
@@ -815,8 +867,83 @@ test('an activity knows how much is left: requests count when planned and when t
   now += 1000;
   estimate = streaming.snapshot();
   assert.equal(estimate.remainingMs, null, 'nothing is left once it ends');
-  assert.equal(estimate.elapsedMs, 2500, 'its time stops when it ends');
+  assert.equal(estimate.elapsedMs, 4500, 'its time stops when it ends');
+  // An operation that plans as it goes (a copy, slab by slab): once all it planned has arrived and it goes on,
+  // its bytes say nothing of what is left; its steps still do.
+  const copying = new ReadActivity({ kind: 'cells', label: 'a copy', clock: () => now });
+  copying.planned(4000);
+  now += 1000;
+  copying.fetched(4000);
+  assert.equal(copying.snapshot().bytesTotal, 4000);
+  assert.equal(copying.snapshot().remainingMs, null, 'not none left: unknown');
+  copying.progress(1, 4);
+  now += 1000;
+  copying.progress(2, 4);
+  assert.equal(copying.snapshot().remainingMs, 2000, 'steps: half done in 2 s');
   assert.throws(() => new ReadActivity({ kind: 'index', label: 'a read', clock: 0 }), TypeError);
+});
+
+test('a time left is said once its pace holds, and a read that goes over its bytes again counts that too', async () => {
+  const { ReadActivity } = await import('../assets/js/formats/io/activity.js');
+  const { readPartsOf } = await import('../assets/js/data/read-activity-log.js');
+  let now = 0;
+  const clock = () => now;
+  /** `count` parts of `amount`, one every `ms`. */
+  const every = (ms, count, step) => {
+    for (let k = 0; k < count; k++) {
+      now += ms;
+      step(k);
+    }
+  };
+  // A link that speeds up: no time while its pace changes, then the pace it came to.
+  const link = new ReadActivity({ kind: 'genes', label: 'a gene', clock });
+  link.expect(100_000);
+  every(100, 9, () => link.fetched(100));
+  assert.equal(link.snapshot().remainingMs, null, 'under a second is no pace');
+  every(100, 9, () => link.fetched(1000));
+  assert.equal(link.snapshot().remainingMs, null, 'ten times faster than it began');
+  every(100, 60, () => link.fetched(1000));
+  const left = link.snapshot().remainingMs;
+  assert.ok(Math.abs(left - 3010) < 150, `3 s at the pace it came to, not ${left} ms`);
+  now += 20_000;
+  assert.equal(link.snapshot().remainingMs, null, 'nothing arrives any more: no time is said');
+
+  // A matrix read in 2 s, then gone over four times, each pass 3 s.
+  const matrix = new ReadActivity({ kind: 'transcode', label: 'matrix.mtx.gz', clock });
+  const said = [];
+  const say = () => said.push({ at: now, ...readPartsOf(matrix.snapshot()) });
+  const began = now;
+  matrix.expect(20_000);
+  const sorting = matrix.follow(20_000, 2, 'Sorting it by cell');
+  const laying = matrix.follow(20_000, 2, 'Laying it out by gene');
+  every(100, 20, () => { matrix.fetched(1000); say(); });
+  assert.deepEqual([said.at(-1).share, said.at(-1).step, said.at(-1).amount], [20, null, '20 KB read'], 'read whole, a fifth of the work done');
+  assert.ok(said.at(-1).rate > 0);
+  assert.ok(said.every(({ remainingMs }) => remainingMs === null), 'how long the passes take is not known while it reads');
+  matrix.arrived();
+  every(300, 20, () => { sorting.passed(0.1); say(); });
+  assert.equal(said.at(-1).step, 'Sorting it by cell');
+  assert.equal(said.at(-1).rate, null, 'nothing arrives while it sorts');
+  sorting.end();
+  every(300, 20, () => { laying.passed(0.1); say(); });
+  laying.end();
+  assert.equal(said.at(-1).step, 'Laying it out by gene');
+  assert.ok(said.every(({ share }, k) => k === 0 || share === null || share >= said[k - 1].share), 'the share never falls');
+  const timed = said.filter(({ remainingMs }) => remainingMs !== null);
+  assert.ok(timed.length > 30, 'a time once the first pass has a pace');
+  const ends = began + 14_000;
+  for (const { at, remainingMs } of timed) assert.ok(Math.abs(at + remainingMs - ends) < 1000, `${remainingMs} ms left of ${ends - at}`);
+
+  // Passes that were not needed: the share goes on from there, never back.
+  const inOrder = new ReadActivity({ kind: 'transcode', label: 'matrix.mtx.gz', clock });
+  inOrder.expect(1000);
+  const unneeded = inOrder.follow(1000, 2, 'Sorting it by cell');
+  inOrder.follow(1000, 2, 'Laying it out by gene');
+  inOrder.fetched(600);
+  inOrder.arrived();
+  assert.equal(readPartsOf(inOrder.snapshot()).share, 100 * 600 / 4600, 'the rest of the file was not needed');
+  unneeded.end();
+  assert.equal(readPartsOf(inOrder.snapshot()).share, 100 * 600 / 2600);
 });
 
 test('a planned request cancelled before it is sent no longer counts as left to read', async () => {
@@ -1536,14 +1663,13 @@ test('a source read through the page range cache fetches only what the page does
   const key = rangeCacheKey({ url: 'https://example.org/a', size: 100_000, identity: { kind: 'remote', key: 'a', version: '"v1"' } });
   assert.equal(rangeCacheKey({ url: 'https://example.org/a', size: 100_000, identity: { kind: 'remote', key: 'a', version: 'size:100000' } }), null,
     'a file known by its size alone may change under it: nothing is kept');
-  // The page is asked for no longer than the link's round trip, on a timer: on the virtual clock, which moves only once
+  // The page is waited for on a timer: on the virtual clock, which moves only once
   // every message under way between the ports is delivered (`settle`), its answer comes first however busy the machine is.
   const clock = virtualTime();
   await onTimers(clock, async () => {
     const source = recordingSource(bytes, POLICY);
     const cached = withRangeCache(source, key);
-    // A link measured at a 1 s round trip: the page is asked for up to that long.
-    const link = { latencyMs: 1000 };
+    const link = { latencyMs: 1000, responses: answeredClock() };
     assert.deepEqual(await cached.read(10_000, 5000, { link }), bytes.subarray(10_000, 15_000));
     // Held in part: only the rest is fetched, and the read says it was held.
     // (What the read handed the page reaches it before the next read's
@@ -1589,11 +1715,11 @@ test('a read through the page range cache fetches small held pieces again with t
     port1.close();
   });
   // A measured HTTP/1.1 link: 150 ms, 5 MB/s, six requests at once.
-  const slow = { measured: true, latencyMs: 150, bytesPerMs: 5000, pricingBytesPerMs: 5000, concurrencies: [6], mergeGapBytes: 125_000, maxRequestBytes: 8 << 20 };
+  const slow = { measured: true, responses: answeredClock(), latencyMs: 150, bytesPerMs: 5000, pricingBytesPerMs: 5000, concurrencies: [6], mergeGapBytes: 125_000, maxRequestBytes: 8 << 20 };
   const source = recordingSource(bytes, POLICY);
   const cached = withRangeCache(source, 'scattered');
   // Ten chunks of a gene read before, 100 bytes each, 1,000 apart.
-  for (let at = 500; at < 10_000; at += 1000) await cached.read(at, 100, { link: { latencyMs: 1000 } });
+  for (let at = 500; at < 10_000; at += 1000) await cached.read(at, 100, { link: { responses: answeredClock() } });
   source.calls.length = 0;
   let held = false;
   assert.deepEqual(await cached.read(0, 10_000, { link: slow, onHeld: () => { held = true; } }), bytes.subarray(0, 10_000));
@@ -1601,27 +1727,65 @@ test('a read through the page range cache fetches small held pieces again with t
   assert.deepEqual(source.calls, [[0, 10_000]], 'one request, not eleven: 900 held bytes fetched again save ten round trips');
   // A held piece that costs more to fetch again than a request: kept, read
   // around. (A link of a 1 s round trip at 1 byte/ms: the 40,000 held bytes
-  // cost 40 s to fetch again, a request a sixth of a second. The page is
-  // given a round trip of the link to answer, so its round trip is not
-  // what is short: a page slower than the round trip of a 1 ms link must
-  // still get time, or the whole range is fetched.)
-  const dear = { measured: true, latencyMs: 1000, bytesPerMs: 1, pricingBytesPerMs: 1, concurrencies: [6], mergeGapBytes: 1, maxRequestBytes: 8 << 20 };
-  await cached.read(120_000, 40_000, { link: { latencyMs: 1000 } });
+  // cost 40 s to fetch again, a request a sixth of a second.)
+  const dear = { measured: true, responses: answeredClock(), latencyMs: 1000, bytesPerMs: 1, pricingBytesPerMs: 1, concurrencies: [6], mergeGapBytes: 1, maxRequestBytes: 8 << 20 };
+  await cached.read(120_000, 40_000, { link: { responses: answeredClock() } });
   source.calls.length = 0;
   assert.deepEqual(await cached.read(100_000, 80_000, { link: dear }), bytes.subarray(100_000, 180_000));
   assert.deepEqual(source.calls, [[100_000, 20_000], [160_000, 20_000]]);
 });
 
-test('a page that does not answer holds a read for at most one round trip of the link, once a file; a cancelled read stops waiting at once', async t => {
+test('bytes read anew take the place of the broken ones in the page range cache: their reader finds them there, and another reader no longer asks for the broken ones', async t => {
+  const { createByteRangeCache } = await import('../assets/js/data/byte-range-cache.js');
+  const { adoptRangeCachePort, withRangeCache } = await import('../assets/js/formats/io/range-cache.js');
+  const right = pattern(10_000);
+  const cache = createByteRangeCache({ budgetBytes: 1_000_000 });
+  const { port1, port2 } = new MessageChannel();
+  cache.connect(port1);
+  // Another reader of the same file, told what is let go of.
+  const other = new MessageChannel();
+  cache.connect(other.port1);
+  const told = [];
+  other.port2.onmessage = ({ data }) => { if (data.dropped !== undefined) told.push(...data.dropped); };
+  adoptRangeCachePort(port2);
+  t.after(() => {
+    adoptRangeCachePort(null);
+    for (const port of [port1, other.port1, other.port2]) port.close();
+  });
+  const source = recordingSource(right, POLICY);
+  const broken = Uint8Array.from(right, (byte, at) => (at === 2_100 ? byte ^ 0xff : byte));
+  const cached = withRangeCache({
+    ...source,
+    read: async (offset, length, options) => (await source.read(offset, length, options), broken.slice(offset, offset + length)),
+    readAnew: source.read,
+  }, 'changed on its way');
+  const options = () => ({ link: { responses: answeredClock() } });
+  await cached.read(1_000, 3_000, options());
+  assert.deepEqual(await cached.readAnew(2_000, 500, options()), right.slice(2_000, 2_500));
+  // What the cache says of it is delivered before the next read.
+  const { port1: last, port2: heard } = new MessageChannel();
+  for (let i = 0; i < 3; i++) await new Promise(resolve => { heard.once('message', resolve); last.postMessage(null); });
+  last.close();
+  const before = source.calls.length;
+  assert.deepEqual(await cached.read(2_000, 500, options()), right.slice(2_000, 2_500), 'the piece alone, as it is asked for again');
+  assert.deepEqual(await cached.read(1_000, 3_000, options()), right.slice(1_000, 4_000), 'the broken bytes replaced, those around them kept');
+  assert.equal(source.calls.length, before, 'nothing is fetched again');
+  assert.deepEqual(told, [['changed on its way', 2_000, 2_500]]);
+});
+
+test('a cache that stays silent holds a reader for as long as a host may stay silent, once, and is asked again when it speaks; a cancelled read stops waiting at once', async t => {
   const { adoptRangeCachePort, withRangeCache } = await import('../assets/js/formats/io/range-cache.js');
   const { port1, port2 } = new MessageChannel();
   const asked = [];
-  // What each question to the page was given to answer: the length of the timer set as it is asked.
+  // Each timer set: a question to the cache that waits sets one.
   const givenMs = [];
-  const setTimer = globalThis.setTimeout;
-  t.mock.method(globalThis, 'setTimeout', (run, ms, ...rest) => {
-    givenMs.push(ms);
-    return setTimer(run, ms, ...rest);
+  const time = virtualTime();
+  const clock = answeredClock({
+    clock: time.now,
+    after(ms, run) {
+      givenMs.push(ms);
+      return time.after(ms, run);
+    },
   });
   adoptRangeCachePort(port2);
   t.after(() => {
@@ -1631,35 +1795,86 @@ test('a page that does not answer holds a read for at most one round trip of the
   const bytes = pattern(1000);
   const source = recordingSource(bytes, POLICY);
   const cached = withRangeCache(source, 'key');
-  const answered = new Promise(resolve => {
-    port1.onmessage = event => {
-      asked.push(event.data);
-      resolve();
-    };
-  });
-  assert.deepEqual(await cached.read(0, 10, { link: { latencyMs: 40 } }), bytes.subarray(0, 10));
-  // The page is given one round trip of the link, and the read then goes to the host.
-  assert.deepEqual(givenMs, [40], 'a page that never answers holds the read for one round trip of the link');
-  assert.deepEqual(source.calls, [[0, 10]]);
-  await answered;
-  assert.equal(asked.length, 1);
-  // What the page holds of a file is asked once: a read of ranges it is not
-  // known to hold goes to the host at once.
-  await cached.read(30, 10, { link: { latencyMs: 40 } });
-  assert.deepEqual(givenMs, [40], 'no second wait for the page');
-  // Without a link the page is not asked at all.
-  await cached.read(10, 10, {});
-  assert.deepEqual(givenMs, [40], 'no wait without a link');
-  assert.equal(asked.length, 1);
-  assert.deepEqual(source.calls, [[0, 10], [30, 10], [10, 10]]);
-  // Canceled while it waits for the page (a wait of an hour): stops at once.
+  port1.onmessage = event => { asked.push(event.data); };
+  // A link of a 40 ms round trip, whose host may stay silent for a second.
+  const link = { latencyMs: 40, responses: clock };
+  // Two reads of two files, both waiting for the one answer that never comes.
+  assert.deepEqual(await Promise.all([cached.read(0, 10, { link }), withRangeCache(source, 'second').read(20, 10, { link })]),
+    [bytes.subarray(0, 10), bytes.subarray(20, 30)]);
+  assert.equal(time.now(), 1000, 'the silence a host is allowed');
+  await settle();
+  assert.deepEqual(asked.filter(message => message.holds).map(message => message.holds.key), ['key', 'second']);
+  // Found silent, the cache holds up no other read: of this file, or of one not read before.
+  givenMs.length = 0;
+  await cached.read(30, 10, { link });
+  await withRangeCache(source, 'third').read(40, 10, { link });
+  assert.deepEqual(givenMs, [], 'no second wait for it');
+  assert.deepEqual(source.calls, [[0, 10], [20, 10], [30, 10], [40, 10]]);
+  await settle();
+  assert.deepEqual(asked.filter(message => message.keep), [], 'what is fetched is not copied for a cache that may be gone');
+  // It speaks: it is asked again, and answers, and is handed what is fetched.
+  const kept = [];
+  port1.onmessage = ({ data }) => {
+    if (data.keep) kept.push(data.keep.key);
+    if (data.holds) port1.postMessage({ id: data.id, held: [[500, 600]] });
+    if (data.lookup) port1.postMessage({ id: data.id, pieces: [{ start: 500, bytes: bytes.slice(500, 510) }] });
+  };
+  const heard = new Promise(resolve => { port2.addEventListener('message', resolve, { once: true }); });
+  port1.postMessage({ running: true });
+  await heard;
+  assert.deepEqual(await withRangeCache(source, 'fourth').read(500, 10, { link }), bytes.subarray(500, 510));
+  assert.equal(source.calls.length, 4, 'what it holds is not fetched');
+  // Without a link the cache is not asked at all.
+  givenMs.length = 0;
+  await withRangeCache(source, 'fifth').read(10, 10, {});
+  assert.deepEqual(givenMs, [], 'no wait without a link');
+  await settle();
+  assert.deepEqual(kept, ['fifth']);
+  // Canceled while it waits for the cache: stops at once.
+  port1.onmessage = null;
   const controller = new AbortController();
-  const reading = withRangeCache(source, 'another key').read(20, 10, { link: { latencyMs: 3_600_000 }, signal: controller.signal });
+  const before = time.now();
+  const reading = withRangeCache(source, 'sixth').read(20, 10, { link, signal: controller.signal });
   queueMicrotask(() => controller.abort(new DOMException('stop', 'AbortError')));
-  await assert.rejects(reading, /stop/);
+  await assert.rejects(reading, error => error === controller.signal.reason);
+  assert.equal(time.now(), before);
 });
 
-test('a reader asks the page only for ranges the page holds of the file: what it holds, then what the reader hands it', async t => {
+test('a page that holds a worker\'s messages and requests alike (WebKit) is waited for, however long and whenever it lets them go', async () => {
+  const { adoptRangeCachePort, withRangeCache } = await import('../assets/js/formats/io/range-cache.js');
+  const bytes = pattern(1000);
+  const ROUND_TRIP_MS = 40;
+  const SILENT_MS = 1000;
+  // Holds of the page's thread around the round trip of the link and around the silence its host is allowed: let go
+  // just before, just after and long after each.
+  for (const holdMs of [ROUND_TRIP_MS + 5, 3 * ROUND_TRIP_MS, SILENT_MS - 5, SILENT_MS + 5, 5 * SILENT_MS]) {
+    const time = virtualTime();
+    const { port1, port2 } = new MessageChannel();
+    adoptRangeCachePort(port2);
+    // The page draws as the read asks what is held, and again as it asks for its bytes. An answer of the cache comes
+    // 3 ms after the page let the question go: it passes the page's thread more often than an echo.
+    let page = heldPage(time);
+    const clock = answeredClock({ clock: time.now, after: time.after, echo: callback => page.echo(callback) });
+    port1.onmessage = async ({ data }) => {
+      page = heldPage(time, [[0, holdMs]]);
+      await page.passes();
+      await time.sleep(3);
+      port1.postMessage(data.holds ? { id: data.id, held: [[0, 1000]] } : { id: data.id, pieces: [{ start: 100, bytes: bytes.slice(100, 110) }] });
+    };
+    try {
+      const source = recordingSource(bytes, POLICY);
+      const link = { latencyMs: ROUND_TRIP_MS, responses: clock };
+      assert.equal(clock.timeoutMs, SILENT_MS);
+      assert.deepEqual(await withRangeCache(source, 'key').read(100, 10, { link }), bytes.subarray(100, 110));
+      assert.deepEqual(source.calls, [], `held ${holdMs} ms: nothing the page holds is fetched again`);
+    } finally {
+      adoptRangeCachePort(null);
+      port1.close();
+    }
+  }
+});
+
+test('a reader asks the page only for ranges the page holds of the file: what it holds, then what the reader hands it, until the page lets it go', async t => {
   const { createByteRangeCache } = await import('../assets/js/data/byte-range-cache.js');
   const { adoptRangeCachePort, withRangeCache } = await import('../assets/js/formats/io/range-cache.js');
   const bytes = pattern(50_000);
@@ -1680,7 +1895,7 @@ test('a reader asks the page only for ranges the page holds of the file: what it
   });
   const source = recordingSource(bytes, POLICY);
   const cached = withRangeCache(source, 'file');
-  const link = { latencyMs: 1000 };
+  const link = { responses: answeredClock() };
   // Held by the page from before: asked for and taken.
   assert.deepEqual(await cached.read(1000, 1000, { link }), bytes.subarray(1000, 2000));
   assert.deepEqual(source.calls, []);
@@ -1690,6 +1905,141 @@ test('a reader asks the page only for ranges the page holds of the file: what it
   assert.deepEqual(await cached.read(10_000, 1000, { link }), bytes.subarray(10_000, 11_000));
   assert.deepEqual(source.calls, [[10_000, 1000]]);
   assert.deepEqual(asked.filter(name => name !== 'keep'), ['holds', 'lookup', 'lookup'], 'the holds once; a lookup only for held ranges');
+  // What a read would find there is known without asking (what prices one).
+  assert.deepEqual([cached.keepsInMemory(), cached.inMemory(10_200, 10_800), cached.inMemory(10_200, 11_001)], [true, true, false]);
+  // Let go of by the page (its share shrank, or a newer range took the room), it is known as gone: fetched, not asked for.
+  cache.trim(1000);
+  await settle();
+  assert.deepEqual([cached.inMemory(1000, 2000), cached.inMemory(10_000, 11_000)], [false, true], 'the least recently read went');
+  assert.deepEqual(await cached.read(1000, 1000, { link }), bytes.subarray(1000, 2000));
+  assert.deepEqual(source.calls, [[10_000, 1000], [1000, 1000]]);
+  assert.deepEqual(asked.filter(name => name !== 'keep'), ['holds', 'lookup', 'lookup']);
+});
+
+test('the page\'s byte cache answers a reader while the page\'s thread is held: it runs on a thread of its own', async t => {
+  // Real threads (`node-pool-workers.mjs`): the cache's worker as the page starts it (`byte-range-cache-client.js`),
+  // and two reader workers reading one file through it (`range-cache-reader-thread.mjs`).
+  installPoolWorkers(t);
+  const { connectByteRangeCache, setByteRangeCacheWorkerFactory } = await import('../assets/js/data/byte-range-cache-client.js');
+  const readerScript = new URL('./helpers/range-cache-reader-thread.mjs', import.meta.url);
+  const readers = [new Worker(readerScript, { type: 'module' }), new Worker(readerScript, { type: 'module' })];
+  const closers = readers.map(reader => connectByteRangeCache((port, running) => reader.postMessage({ rangeCachePort: port, rangeCacheRunning: running }, [port])));
+  t.after(() => {
+    for (const close of closers) close?.();
+    for (const reader of readers) reader.terminate();
+    // The cache's worker ends: no reader is connected, so none starts after it.
+    setByteRangeCacheWorkerFactory(() => {
+      throw new Error('No cache after this test.');
+    });
+  });
+  assert.ok(closers.every(close => typeof close === 'function'), 'each reader reaches the cache');
+  const read = (reader, { offset = 20_000, length = 10_000, done = null } = {}) => {
+    const answered = new Promise(resolve => reader.addEventListener('message', event => resolve(event.data), { once: true }));
+    reader.postMessage({ read: { offset, length, done } });
+    return answered;
+  };
+  // The first reader fetches the range and hands it to the cache; read again, it is the cache's (what it handed
+  // arrived first, on the same port).
+  assert.deepEqual(await read(readers[0]), { fetched: [[20_000, 10_000]], same: true });
+  // (Read until the cache's worker has started and said so to the reader: before, it is asked nothing.)
+  const answeredByCache = async (reader, range) => {
+    let answer;
+    do answer = await read(reader, range); while (answer.fetched.length > 0);
+    assert.equal(answer.same, true);
+  };
+  await answeredByCache(readers[0]);
+  await answeredByCache(readers[1], { offset: 0, length: 100 });
+  // The second reader reads it while the page's thread is held, until it has read: nothing on the page's thread can
+  // answer it meanwhile, and with a cache there it would never have read.
+  const done = new Int32Array(new SharedArrayBuffer(4));
+  const answered = read(readers[1], { done });
+  // (`not-equal`: it had read before this thread came to wait, which ran nothing else in between.)
+  assert.notEqual(Atomics.wait(done, 0, 0, 60_000), 'timed-out', 'the second reader read while the page was held');
+  assert.deepEqual(await answered, { fetched: [], same: true }, 'the second reader fetched nothing the cache held');
+});
+
+test('a cache worker the browser ended is started anew and hands every reader still connected a channel; one that did not load is let go, its readers told, until the next reader', async t => {
+  const { createInProcessByteRangeCacheWorker, inProcessByteRangeCache } = await import('./helpers/byte-range-cache-in-process.mjs');
+  const { connectByteRangeCache, setByteRangeCacheWorkerFactory } = await import('../assets/js/data/byte-range-cache-client.js');
+  const started = [];
+  let mayStart = true;
+  setByteRangeCacheWorkerFactory(() => {
+    if (!mayStart) throw new Error('No worker starts here.');
+    const worker = createInProcessByteRangeCacheWorker();
+    started.push(worker);
+    return worker;
+  });
+  /** What each reader was handed, a port a channel (null: it reaches no cache). */
+  const handed = [];
+  const connect = () => {
+    const ports = [];
+    handed.push(ports);
+    return connectByteRangeCache((port, running) => { ports.push(port === null ? null : Object.assign(port, { running })); });
+  };
+  const closers = [connect(), connect()];
+  t.after(() => {
+    for (const close of closers) close?.();
+    for (const port of handed.flat()) port?.close();
+    setByteRangeCacheWorkerFactory(() => {
+      throw new Error('No cache after this test.');
+    });
+  });
+  assert.equal(started.length, 1, 'one cache a page');
+  // Its worker has not spoken yet: its script is still on its way, and nothing is kept. A read asks its host at once.
+  assert.deepEqual(handed.map(ports => ports[0].running), [false, false]);
+  const { adoptRangeCachePort, withRangeCache } = await import('../assets/js/formats/io/range-cache.js');
+  {
+    const { port1, port2 } = new MessageChannel();
+    adoptRangeCachePort(port2, { running: false });
+    const asked = [];
+    port1.onmessage = ({ data }) => {
+      if (!data.keep) asked.push(data);
+      if (data.holds) port1.postMessage({ id: data.id, held: [[0, 100]] });
+      if (data.lookup) port1.postMessage({ id: data.id, pieces: [{ start: 0, bytes: pattern(100) }] });
+    };
+    const source = recordingSource(pattern(100), POLICY);
+    const link = { responses: answeredClock() };
+    await withRangeCache(source, 'a file').read(0, 100, { link });
+    assert.deepEqual(source.calls, [[0, 100]]);
+    // It runs, and says so: it is asked from then on.
+    const heard = new Promise(resolve => { port2.addEventListener('message', resolve, { once: true }); });
+    port1.postMessage({ running: true });
+    await heard;
+    assert.deepEqual(asked, [], 'a cache still starting is asked nothing');
+    assert.deepEqual(await withRangeCache(source, 'another file').read(0, 100, { link }), pattern(100));
+    assert.deepEqual([source.calls.length, asked.length], [1, 2], 'what it holds is asked for, and not fetched');
+    adoptRangeCachePort(null);
+    port1.close();
+  }
+  // Once it has spoken, a reader is told that it runs.
+  started[0].dispatchEvent(Object.assign(new Event('message'), { data: { event: 'none' } }));
+  const third = connect();
+  assert.equal(handed[2][0].running, true);
+  third();
+  handed.pop();
+  // The second reader leaves; then the browser ends the cache's worker for memory, as `startWorker` tells it
+  // (`workerEndedUnheard`).
+  closers[1]();
+  const ended = Object.assign(new Event('error', { cancelable: true }), { error: Object.assign(new Error('It ended.'), { code: 'worker-ended' }) });
+  started[0].dispatchEvent(ended);
+  assert.equal(started.length, 2);
+  assert.deepEqual(handed.map(ports => ports.length), [2, 1], 'the reader still connected is handed a channel to the new one');
+  assert.equal(inProcessByteRangeCache().stats().channels, 1);
+  // An error before it ever spoke: its script did not load. Its reader reads from the host, and no worker starts for it.
+  started[1].dispatchEvent(new Event('error', { cancelable: true }));
+  assert.equal(started.length, 2);
+  assert.equal(inProcessByteRangeCache(), null);
+  assert.deepEqual(handed.map(ports => ports.at(-1) === null), [true, false], 'the reader it served is told, and copies nothing more for it');
+  // The next reader starts another.
+  closers.push(connect());
+  assert.equal(started.length, 3);
+  assert.equal(inProcessByteRangeCache().stats().channels, 1);
+  // That one runs, then ends where no worker can start: its reader is told too.
+  started[2].dispatchEvent(Object.assign(new Event('message'), { data: { event: 'none' } }));
+  mayStart = false;
+  started[2].dispatchEvent(Object.assign(new Event('error', { cancelable: true }), { error: ended.error }));
+  assert.equal(inProcessByteRangeCache(), null);
+  assert.deepEqual(handed[2].map(port => port === null), [false, true]);
 });
 
 test('a file described from an ETag-less host is refused when its first read says it changed since, and its description carries what the host said', async t => {

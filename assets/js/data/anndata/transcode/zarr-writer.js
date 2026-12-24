@@ -24,7 +24,7 @@ import { AnnDataElementWriter, encodingAttributes as encoding } from '../write/e
 import { VLEN_UTF8, defaultFillOf, jsonBytes, itemSizeOf, v2ArrayDocument, vlenUtf8Chunk, zarrV2Dtype } from '../../../formats/zarr/format-v2.js';
 
 /** Bytes of one chunk. */
-const CHUNK_BYTES = 4 * 1024 * 1024;
+export const CHUNK_BYTES = 4 * 1024 * 1024;
 
 /** Arrays up to this many bytes are held in the store; larger ones go to the space. */
 const HELD_BYTES = 64 * 1024;
@@ -125,9 +125,10 @@ export class AnnDataStoreWriter extends AnnDataElementWriter {
       }
       return;
     }
-    if (dims.length !== 2) throw new TypeError('The writer writes arrays of one or two dimensions.');
-    const [rows, columns] = dims;
+    const [rows, ...rest] = dims;
     if (order === 'F') {
+      if (dims.length !== 2) throw new TypeError('The writer writes a column-major array of two dimensions.');
+      const [columns] = rest;
       this._arrayMeta(path, { shape: dims, chunks: [Math.max(1, rows), 1], dtype: type, order: 'F', fill }, attrs);
       const columnBytes = rows * itemSize;
       if (columnBytes === 0) return;
@@ -136,13 +137,13 @@ export class AnnDataStoreWriter extends AnnDataElementWriter {
       }
       return;
     }
-    const rowBytes = columns * itemSize;
+    const rowBytes = rest.reduce((product, extent) => product * extent, itemSize);
     const rowsPer = Math.max(1, Math.min(rows, Math.floor(this.chunkBytes / Math.max(1, rowBytes))));
-    this._arrayMeta(path, { shape: dims, chunks: [rowsPer, Math.max(1, columns)], dtype: type, fill }, attrs);
+    this._arrayMeta(path, { shape: dims, chunks: [rowsPer, ...rest.map(extent => Math.max(1, extent))], dtype: type, fill }, attrs);
     const chunkBytes = rowsPer * rowBytes;
     if (chunkBytes === 0) return;
     for (let index = 0, offset = 0; offset < rows * rowBytes; index++, offset += chunkBytes) {
-      this._chunk(path, `${index}.0`, source, offset, Math.min(chunkBytes, rows * rowBytes - offset), chunkBytes);
+      this._chunk(path, [index, ...rest.map(() => 0)].join('.'), source, offset, Math.min(chunkBytes, rows * rowBytes - offset), chunkBytes);
     }
   }
 
@@ -190,10 +191,10 @@ export class AnnDataStoreWriter extends AnnDataElementWriter {
    * a store opened before its entries arrive (`matrix-market.js`).
    *
    * @param {string} path
-   * @param {{format: 'csr'|'csc', shape: [number, number]}} matrix
+   * @param {{format: 'csr'|'csc', shape: [number, number], attrs?: Object}} matrix - `attrs`: what its group says beside its shape
    */
-  emptySparse(path, { format, shape }) {
-    this.group(path, { shape, ...encoding(`${format}_matrix`, '0.1.0') });
+  emptySparse(path, { format, shape, attrs = {} }) {
+    this.group(path, { shape, ...encoding(`${format}_matrix`, '0.1.0'), ...attrs });
     const pointers = (format === 'csr' ? shape[0] : shape[1]) + 1;
     this._arrayMeta(`${path}/data`, { shape: [0], chunks: [1], dtype: '<f4', fill: 0 }, {});
     this._arrayMeta(`${path}/indices`, { shape: [0], chunks: [1], dtype: '<i4', fill: 0 }, {});

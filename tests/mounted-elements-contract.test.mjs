@@ -54,6 +54,7 @@ import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
 import { MUDATA_ZARR_FORMAT, muDataView } from '../assets/js/data/anndata/views/mudata.js';
 import { ZARR_FORMAT } from '../assets/js/data/anndata/elements.js';
 import { isGroup } from '../assets/js/formats/store.js';
+import { resultCode } from '../assets/js/data/kept/result-code.js';
 import { openReader, openStore } from './helpers/anndata-store.mjs';
 import { CLUSTERS, GENES, describeTwins, pickedFolder } from './helpers/mounted-twins.mjs';
 import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
@@ -90,7 +91,7 @@ const scopeOf = twins => (twins.scope === null ? { digest: null } : { digest: ce
 async function compute(call, twins, { method = 'twin', keep = () => true } = {}) {
   const recipe = { method, params: {}, inputs: [], scope: { cells: scopeOf(twins).digest, n: twins.scope?.length ?? twins.n }, seed: 0, keys: {} };
   const id = await idOf(recipe);
-  const claim = await call('computedClaim', id);
+  const claim = await call('computedClaim', id, resultCode(method));
   let elements;
   if (claim.record !== undefined) elements = claim.record.elements;
   else {
@@ -98,7 +99,7 @@ async function compute(call, twins, { method = 'twin', keep = () => true } = {})
     for (const element of twins.elements.filter(keep)) elements.push(await call('computedPut', claim.write, structuredClone(element)));
     await call('computedFinish', claim.write, { recipe, method });
   }
-  return { id, scope: scopeOf(twins), elements: elements.map(({ slot, key, modality, form, about }) => ({ slot, key, modality, form, about })) };
+  return { id, code: resultCode(method), scope: scopeOf(twins), elements: elements.map(({ slot, key, modality, form, about }) => ({ slot, key, modality, form, about })) };
 }
 
 /** The two twins opened in workers of their own, the computed one with its elements mounted. */
@@ -153,9 +154,13 @@ const REQUESTS = {
   computedStreamSpill: 'reads a run\'s scratch back from the computed store, which is no element of the dataset',
   computedDropSpill: 'lets a run\'s scratch go, which is no element of the dataset',
   computedRecord: 'asks the computed store whether a result is kept, and reads no element',
+  readTissue: 'reads the scale factors and the sizes of the images the file keeps in `uns[\'spatial\']`, which no result writes',
+  readTissueImage: 'reads an image the file keeps in `uns[\'spatial\']`, which no result writes',
+  measureLinkAtRest: 'times a host\'s answers to a few bytes of a stored matrix, for a price',
   storedReadBytes: 'prices what reads of the file\'s own elements fetch from its store; a plan asks it of no computed element',
   computedRefer: 'records who refers to results',
   graphReadAhead: 'judges the link, and reads no element',
+  askForMissing: 'asks the file\'s store again for the parts it lacked, which a computed element has none of',
   mount: 'is the mount',
   mounted: 'answers the mount',
   openRoute: 'opens a gene route',
@@ -171,6 +176,7 @@ const REQUESTS = {
   getMatrixColumnsSparse: 'reads genes, as getMatrixColumn does',
   readMatrixRows: 'reads cells\' genes',
   matrixRowsCost: 'prices cells\' genes',
+  namedTotalsAgree: 'asks a column the file stores and a matrix; no computed column is a total by its name',
   getMatrixCellSubset: 'reads cells\' genes',
   deliverColumns: 'delivers genes over a route',
   deliverCellSubset: 'delivers cells\' genes over a route',
@@ -182,7 +188,9 @@ const REQUESTS = {
   removeInterruptedRecord: 'removes the record an interrupted save left in the folder, which reads no element (anndata-in-place-contract holds it)',
   // A gene is read the same with elements mounted beside the matrix.
   getMatrixColumn: { calls: () => [['X', 1], ['X', 4]] },
+  countedGeneEntries: { calls: () => [['X', [1, 4]]] },
   readVarNames: { calls: ({ axis }) => [[axis, null]] },
+  findVarNames: { calls: ({ axis }) => [[axis, [null], ['g1', 'no such gene']]] },
   readObsNames: { calls: ({ n }) => [[null], [[0, Math.min(n, 12)]]] },
   // The twins name their cells `cell-<original position>`.
   findObsNames: { calls: () => [[['cell-0', 'cell-7', 'no such cell']]] },
@@ -190,6 +198,7 @@ const REQUESTS = {
   getDatasetMetadata: { calls: () => [[]] },
   getObsFieldKind: { calls: ({ at }) => obsFields(at).map(key => [key]) },
   getObsFieldInfo: { calls: ({ at }) => obsFields(at).map(key => [key]) },
+  sumObsField: 'sums a column the page holds, and reads none',
   getObsField: { calls: ({ n, at }) => obsFields(at).flatMap(key => [[key], [key, [Math.floor(n / 5), Math.floor(n / 2)]]]) },
   // Which obsm columns are fields, with the person's own fields told to the reader.
   setOwnFieldKeys: { calls: ({ at }) => [[[]], [[`${at('X_zpca')}[1]`, 'mine']], [[]]] },
@@ -235,7 +244,7 @@ const REQUESTS = {
       return filled;
     },
   },
-  readUns: { calls: ({ own }) => [['zneighbors'], [['zneighbors', 'params']], ['absent'], ['zroot'], ['zwaypoints']].map(args => (own === null ? args : [...args, { modality: own }])) },
+  readUns: { calls: ({ own }) => [['zneighbors'], [['zneighbors', 'params']], ['absent'], ['zroot'], ['zwaypoints'], ['zz_pairs']].map(args => (own === null ? args : [...args, { modality: own }])) },
   // A record of uns that is no graph of groups is read as one, with why it is none; paga-record-contract holds a graph's twins.
   // A computed one names the cells it was computed on (its scope), which a stored one does not know: all else is alike.
   readPaga: {
@@ -282,12 +291,16 @@ const REQUESTS = {
     },
   },
   modalityCells: 'answers the cells a modality measured, which are no element',
+  cellBarcodes: 'answers the barcode in each cell\'s name, which are no element (compute-library-inputs-contract finds samples by them)',
+  readDroplets: 'reads a file of raw droplets a person brought, never the open dataset (compute-library-inputs-contract holds it to what the file was made of)',
   // The matrix pass (`reader/matrix-pass.js`) reads an expression matrix, which a computation never mounts.
   matrixPassFacts: 'prices a pass over an expression matrix, which is never mounted',
   matrixPassMajors: 'plans a pass over an expression matrix, which is never mounted',
   fillPassOrder: 'orders a pass over an expression matrix by its scope, which reads no element',
+  heldPassWithin: 'bounds or lets go of a matrix pass held for a run, which is no element of the dataset',
   streamMatrix: 'reads an expression matrix into a stream, which is never mounted (compute-reads-contract holds it to scipy\'s)',
   streamFree: 'frees the slots of a stream, which reads no element',
+  streamKept: 'says which blocks of a stream the run keeps, so that they are read no more, which reads no element',
   streamLanded: 'says which blocks of a stream reached the gang, which reads no element',
   storedKeys: 'answers the keys the file stores, which a mounted element is never among (compute-reads-contract holds them to anndata\'s)',
   storedElementFits: 'answers what an element the file stores is, which a mounted element is never among (paga-record-contract holds it)',
@@ -441,9 +454,9 @@ test('a mount names the whole set: the reader applies the difference, the file\'
   // Refused whole, before anything changes: a key the file has, a key two results name, an unknown slot.
   const file = { ...first, elements: [{ slot: 'obs', key: 'batch', modality: null, about: {} }] };
   await assert.rejects(call('mount', [file]), error => error.code === 'stored-key');
-  await assert.rejects(call('mount', [first, { ...other, id: other.id }]), /obsm\['X_umap'\] is named by two results/);
-  await assert.rejects(call('mount', [{ ...first, elements: [{ slot: 'layers', key: 'x', about: {} }] }]), /'layers'/);
-  await assert.rejects(call('mount', [{ ...first, scope: { digest: 'f'.repeat(16) } }]), /cells of the scope f{16} are not known here/);
+  await assert.rejects(call('mount', [first, { ...other, id: other.id }]), { code: 'mount-element-twice' });
+  await assert.rejects(call('mount', [{ ...first, elements: [{ slot: 'varp', key: 'x', about: {} }] }]), { code: 'mount-slot' });
+  await assert.rejects(call('mount', [{ ...first, scope: { digest: 'f'.repeat(16) } }]), { code: 'scope-cells-unknown' });
   assert.deepEqual((await call('mounted')).results, [], 'a refused mount changed nothing');
 });
 
@@ -460,26 +473,26 @@ test('a mount refuses whole, before anything changes, an element that cannot be 
   await anndata('open', { source: pickedFolder(describeTwins({ n: N }).base, 'computed.zarr') });
   await refusedAll(anndata, [
     // A name Cellucid or anndata writes for itself, in any letter case.
-    [standIn({ slot: 'obs', key: '_INDEX', about: { encoding: 'array', dtype: '<f4', shape: [N] } }), /_INDEX/],
-    [standIn({ slot: 'obs', key: 'cellucid_original_position', about: { encoding: 'array', dtype: '<u4', shape: [N] } }), /cellucid_original_position/],
-    [standIn({ slot: 'uns', key: 'Cellucid', about: { encoding: 'dict' } }), /Cellucid/],
+    [standIn({ slot: 'obs', key: '_INDEX', about: { encoding: 'array', dtype: '<f4', shape: [N] } }), { code: 'frame-index' }],
+    [standIn({ slot: 'obs', key: 'cellucid_original_position', about: { encoding: 'array', dtype: '<u4', shape: [N] } }), { code: 'reserved' }],
+    [standIn({ slot: 'uns', key: 'Cellucid', about: { encoding: 'dict' } }), { code: 'reserved' }],
     // A gene-axis element of another gene count than its frame's.
-    [standIn({ slot: 'var', key: 'z_variable', about: { encoding: 'array', dtype: '|b1', shape: [GENES.length + 1] } }), /z_variable/],
-    [standIn({ slot: 'varm', key: 'zPCs', about: { encoding: 'array', dtype: '<f4', shape: [GENES.length - 1, 2] } }), /zPCs/],
+    [standIn({ slot: 'var', key: 'z_variable', about: { encoding: 'array', dtype: '|b1', shape: [GENES.length + 1] } }), { code: 'mount-genes-differ' }],
+    [standIn({ slot: 'varm', key: 'zPCs', about: { encoding: 'array', dtype: '<f4', shape: [GENES.length - 1, 2] } }), { code: 'mount-genes-differ' }],
     // A modality on a dataset of one feature space, and on a slot no modality holds its own of.
-    [standIn({ slot: 'obs', key: 'leiden', modality: 'rna', about: { encoding: 'array', dtype: '<f4', shape: [N] } }), /'rna'/],
+    [standIn({ slot: 'obs', key: 'leiden', modality: 'rna', about: { encoding: 'array', dtype: '<f4', shape: [N] } }), { code: 'mount-modality' }],
   ]);
   const mudata = worker(t);
   await mudata('open', { source: pickedFolder(describeTwins({ n: N, modalities: true, own: 'prot' }).stored, 'stored.zarr') });
   const odd = Uint32Array.of(0, 1, 2);
   await refusedAll(mudata, [
-    [standIn({ slot: 'obsp', key: 'graph', modality: 'rna', about: { encoding: 'csr_matrix', dtype: '<f4', shape: [N, N], nnz: 0 } }), /'rna'/],
+    [standIn({ slot: 'obsp', key: 'graph', modality: 'rna', about: { encoding: 'csr_matrix', dtype: '<f4', shape: [N, N], nnz: 0 } }), { code: 'mount-modality' }],
     // A key the cells are shown a stored modality column under (`prot:leiden`), and one its modality stores.
-    [standIn({ slot: 'obs', key: 'leiden', modality: 'prot', about: { encoding: 'array', dtype: '<f4', shape: [N / 2] } }), /prot:leiden/],
+    [standIn({ slot: 'obs', key: 'leiden', modality: 'prot', about: { encoding: 'array', dtype: '<f4', shape: [N / 2] } }), { code: 'stored-key' }],
     // A modality's gene-axis element of another feature count than the modality's.
-    [standIn({ slot: 'var', key: 'marked', modality: 'prot', about: { encoding: 'array', dtype: '|b1', shape: [GENES.length] } }), /marked/],
+    [standIn({ slot: 'var', key: 'marked', modality: 'prot', about: { encoding: 'array', dtype: '|b1', shape: [GENES.length] } }), { code: 'mount-genes-differ' }],
     // A modality's element computed on a cell the modality did not measure (cell 1).
-    [standIn({ slot: 'obs', key: 'score', modality: 'prot', about: { encoding: 'array', dtype: '<f4', shape: [odd.length] } }, { digest: cellSetDigest(N, odd), cells: odd }), /'prot'/],
+    [standIn({ slot: 'obs', key: 'score', modality: 'prot', about: { encoding: 'array', dtype: '<f4', shape: [odd.length] } }, { digest: cellSetDigest(N, odd), cells: odd }), { code: 'modality-cells-not-measured' }],
   ]);
 });
 
@@ -606,7 +619,7 @@ test('a result whose values are not here stands in from what is said of it, refu
   const elsewhere = worker(t);
   await elsewhere('open', { source: pickedFolder(twins.base, 'computed.zarr') });
   const request = await compute(elsewhere, twins);
-  const record = (await elsewhere('computedClaim', request.id)).record;
+  const record = (await elsewhere('computedClaim', request.id, request.code)).record;
   await elsewhere('close');
   assert.deepEqual(await removeComputedResults([`result:${record.path}`], disk.environment), { removed: 1, held: 0 });
 
@@ -621,6 +634,8 @@ test('a result whose values are not here stands in from what is said of it, refu
     ['getObsFieldKind', 'zfates[Beta cells]'], ['getObsFieldKind', 'X_zpca[1]'],
     // A cell is said whole by its record: placed on the file's rows while its result is not here.
     ['readUns', 'zroot'],
+    // A table says it is one, whatever of it is here.
+    ['readUns', 'zz_pairs'],
   ]) {
     assert.deepEqual(await mounted(method, ...args), await stored(method, ...args), method);
   }
@@ -655,7 +670,7 @@ test('a result whose values are not here stands in from what is said of it, refu
   // Made again, and a page of it damaged: the read that meets it refuses, and it stands in from then on.
   const again = await compute(mounted, twins);
   await mounted('mount', []);
-  const file = path.join(disk.root, (await mounted('computedClaim', again.id)).record.path);
+  const file = path.join(disk.root, (await mounted('computedClaim', again.id, again.code)).record.path);
   const fd = openSync(file, 'r+');
   writeSync(fd, Uint8Array.of(0xff, 0xff, 0xff), 0, 3, 20);
   closeSync(fd);
@@ -693,7 +708,7 @@ test('a cell and cells are kept as original positions and read as the rows and n
   const opened = worker(t);
   await opened('open', { source: pickedFolder(mudata.base, 'computed.zarr') });
   const recipe = { method: 'cells', params: {}, inputs: [], scope: { cells: null, n: N }, seed: 0, keys: {} };
-  const claim = await opened('computedClaim', await idOf(recipe));
+  const claim = await opened('computedClaim', await idOf(recipe), resultCode('cells'));
   const elements = [];
   for (const element of [
     { slot: 'uns', key: 'measured_root', modality: 'prot', role: 'final', cell: 6 },
@@ -702,7 +717,7 @@ test('a cell and cells are kept as original positions and read as the rows and n
     { slot: 'uns', key: 'past_the_cells', role: 'final', cell: N },
   ]) elements.push(await opened('computedPut', claim.write, element));
   await opened('computedFinish', claim.write, { recipe, method: 'cells' });
-  await opened('mount', [{ id: await idOf(recipe), scope: { digest: null }, elements: elements.map(({ slot, key, modality, form, about }) => ({ slot, key, modality, form, about })) }]);
+  await opened('mount', [{ id: await idOf(recipe), code: resultCode(recipe.method), scope: { digest: null }, elements: elements.map(({ slot, key, modality, form, about }) => ({ slot, key, modality, form, about })) }]);
   // The proteins are measured on every other cell: the cell at position 6 is their row 3.
   assert.equal(Number(await opened('readUns', 'measured_root', { modality: 'prot' })), 3);
   const refused = (...args) => opened('readUns', ...args).then(() => assert.fail('answered'), error => error.message);
@@ -712,7 +727,7 @@ test('a cell and cells are kept as original positions and read as the rows and n
 
   // A request that says another form than the result kept is refused before anything changes.
   const misnamed = elements.map(({ slot, key, modality, form, about }) => ({ slot, key, modality, form: key === 'measured_root' ? 'value' : form, about }));
-  await assert.rejects(opened('mount', [{ id: await idOf(recipe), scope: { digest: null }, elements: misnamed }]), /is kept as a cell by the computed result [0-9a-f]{12}, and is mounted as a value/);
+  await assert.rejects(opened('mount', [{ id: await idOf(recipe), code: resultCode(recipe.method), scope: { digest: null }, elements: misnamed }]), { code: 'mount-form-differs' });
   assert.equal(Number(await opened('readUns', 'measured_root', { modality: 'prot' })), 3, 'the mount before it stands');
 });
 
@@ -797,6 +812,29 @@ test('a data frame is presented on the open cells as its stored twin is: its row
   }
 });
 
+test('a mount says how long each result takes to make again once the opening ends, and nothing of one that is kept', async t => {
+  const disk = storage(t);
+  const twins = describeTwins({ n: N });
+  for (const [identity, again] of [
+    [{ kind: 'file', name: 'kept.zarr', size: 1, lastModified: 1 }, 0],
+    [{ kind: 'url', url: 'https://host.example/cells.zarr/', version: null }, 7],
+    [null, 7],
+  ]) {
+    const { reader } = await openTwin(twins.base, 'computed.zarr', false);
+    t.after(() => reader.close());
+    const store = createComputedStore({ identity, opening: 'again', environment: disk.environment });
+    t.after(() => store.close());
+    reader.computed = store;
+    const own = {
+      computedClaim: (...args) => store.claim(...args),
+      computedPut: (...args) => store.put(...args),
+      computedFinish: (write, said) => store.finish(write, { ...said, made: { ms: 7 } }),
+    };
+    const { results } = await reader.mount([await compute((method, ...args) => own[method](...args), twins)]);
+    assert.deepEqual(results.map(({ made, againMs }) => [made, againMs]), [[true, again]], JSON.stringify(identity));
+  }
+});
+
 test('the copy of a dataset with mounted elements is the copy of its stored twin', async t => {
   const disk = storage(t);
   for (const described of [
@@ -851,14 +889,14 @@ async function openClient(t) {
 async function computeWith(client, method, elements) {
   const recipe = { method, params: {}, inputs: [], scope: { cells: null, n: client.nObs }, seed: 0, keys: {} };
   const id = await idOf(recipe);
-  const claim = await client.computedClaim(id);
+  const claim = await client.computedClaim(id, resultCode(method));
   let stored = claim.record?.elements;
   if (stored === undefined) {
     stored = [];
     for (const element of elements) stored.push(await client.computedPut(claim.write, element));
     await client.computedFinish(claim.write, { recipe, method });
   }
-  return { id, scope: { digest: null }, elements: stored.map(({ slot, key, modality, form, about }) => ({ slot, key, modality, form, about })) };
+  return { id, code: resultCode(method), scope: { digest: null }, elements: stored.map(({ slot, key, modality, form, about }) => ({ slot, key, modality, form, about })) };
 }
 
 const clustering = n => ({ slot: 'obs', key: 'leiden', role: 'final', column: { kind: 'categorical', codes: Int32Array.from({ length: n }, (_, i) => i % 4), categories: ['a', 'b', 'c', 'd'], ordered: false } });
@@ -868,7 +906,7 @@ test('an array a run hands over is stored while the run\'s workers hold it: ende
   storage(t);
   const client = await openClient(t);
   const n = client.nObs;
-  const claim = await client.computedClaim(await idOf({ method: 'ended', params: {}, inputs: [], scope: { cells: null, n }, seed: 0, keys: {} }));
+  const claim = await client.computedClaim(await idOf({ method: 'ended', params: {}, inputs: [], scope: { cells: null, n }, seed: 0, keys: {} }), resultCode('ended'));
   // A sender whose worker is gone: its end of the port says nothing.
   const { port1, port2 } = new MessageChannel();
   const life = new AbortController();
@@ -1022,7 +1060,7 @@ test('the page\'s side of a mount: the catalog, the fields and the layouts follo
   assert.deepEqual(afterDrop.changed.obsm, { added: [], removed: ['X_other'], replaced: [] });
   assert.deepEqual(afterDrop.changed.fields, { added: [], removed: ['X_other[0]', 'X_other[1]'], replaced: [] }, 'its columns leave with it');
   const dropped = { provider: createMappingLayoutProvider(adapter.getMappingCandidates()), pathOf: pathOf(adapter.getMappingCandidates()), dropped: afterDrop.changed.obsm.removed, replaced: afterDrop.changed.obsm.replaced };
-  assert.throws(() => manager.rebind(dropped), /plots obsm\['X_other'\], which is no longer part of the dataset, and is still shown by view "view-1"/);
+  assert.throws(() => manager.rebind(dropped), { code: 'layout-source-removed' });
   assert.equal(manager.getLayout(layoutNew).path, `obsm/${before.obsm.length + 1}/0-1`, 'nothing moved');
   // Once the view is off it, the layout goes and the one after it takes its array's new position.
   manager.setViewLayout('view-1', 'opening');

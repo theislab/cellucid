@@ -21,11 +21,11 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import {
   PACKAGE_SHARED_FILES, ROOT, SHARED_FILES, copyPaths, homePath, siblingsRequired,
 } from './shared-files.mjs';
+import { wasStarted } from './lib/started.mjs';
 
 /** Every shared file whose copies this script writes: this repository's, then those only the two packages share. */
 const EVERY_SHARED_FILE = Object.freeze([...SHARED_FILES, ...PACKAGE_SHARED_FILES]);
@@ -101,4 +101,4 @@ function main() {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) main();
+if (wasStarted(import.meta)) main();

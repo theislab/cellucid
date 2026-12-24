@@ -13,11 +13,11 @@
 import { getGitHubWorkerOrigin } from './github-auth.js';
 import { parseExactJson } from './wire-contract.js';
 import { WORKER_CONTRACT_VERSION } from './worker-contract.js';
-import { defaultWorkerTransport, requestWorker } from './worker-request.js';
+import { WORKER_INCOMPATIBLE, defaultWorkerTransport, requestWorker } from './worker-request.js';
 import { requireExactObjectKeys, requireObjectKeys } from '../../utils/exact-record.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { cancelled, isCancellation, requireSignalOrNull } from '../../utils/abort.js';
-import { toCleanString } from '../../utils/clean-string.js';
+import { toCleanString, exceedsCodePointLimit } from '../../utils/clean-string.js';
 
 const CAP_REQUEST_BODY_MAX_BYTES = 4 * 1024;
 /**
@@ -52,47 +52,36 @@ const LOOKUP_RESULT_KEYS = [
   'synonyms',
 ];
 
-function exceedsCodePointLimit(value, maximum) {
-  if (value.length <= maximum) return false;
-  if (value.length > maximum * 2) return true;
-  let count = 0;
-  for (const _character of value) {
-    count += 1;
-    if (count > maximum) return true;
-  }
-  return false;
-}
-
 function assertBoundedString(value, label, maxCodePoints, {
   nullable = false,
   nonblank = true,
 } = {}) {
   if (nullable && value === null) return null;
   if (typeof value !== 'string') {
-    throw new Error(`${label} must be ${nullable ? 'a string or null' : 'a string'}`);
+    throw Object.assign(new Error(`${label} must be ${nullable ? 'a string or null' : 'a string'}`), { code: 'cap-text-type' });
   }
   if (
     (nonblank && (!value || /^\s|\s$/.test(value) || !/\S/.test(value))) ||
     exceedsCodePointLimit(value, maxCodePoints)
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       `${label} must be ${nonblank ? 'an exact nonblank ' : 'an exact '}string of at most ` +
       `${maxCodePoints} Unicode code points`
-    );
+    ), { code: 'cap-text-length' });
   }
   return value;
 }
 
 function assertNonnegativeSafeInteger(value, label) {
   if (!Number.isSafeInteger(value) || value < 0) {
-    throw new Error(`${label} must be a nonnegative safe integer`);
+    throw Object.assign(new Error(`${label} must be a nonnegative safe integer`), { code: 'cap-count' });
   }
   return value;
 }
 
 function assertExactStringArray(value, label) {
   if (!Array.isArray(value)) {
-    throw new Error(`${label} must be an array of strings`);
+    throw Object.assign(new Error(`${label} must be an array of strings`), { code: 'cap-text-list' });
   }
   return value.map((entry, index) => (
     assertBoundedString(entry, `${label}[${index}]`, CAP_RESULT_UNBOUNDED)
@@ -138,7 +127,7 @@ function createCapError(message, code, cause = undefined) {
  * (`worker-request.js`): a stall timeout from the measured link instead of a
  * fixed deadline, the request budget the Worker states, and retries of busy
  * answers. A request the Worker never answered throws its
- * `GITHUB_WORKER_UNREACHABLE` failure; one the caller stopped throws the
+ * `github-worker-unreachable` failure; one the caller stopped throws the
  * caller's reason.
  */
 async function executeLookupProxy(body, { signal = null, transport = null } = {}) {
@@ -149,7 +138,7 @@ async function executeLookupProxy(body, { signal = null, transport = null } = {}
   if (new TextEncoder().encode(requestBody).byteLength > CAP_REQUEST_BODY_MAX_BYTES) {
     throw createCapError(
       `CAP proxy request exceeds ${CAP_REQUEST_BODY_MAX_BYTES} bytes`,
-      'CAP_REQUEST_TOO_LARGE'
+      'cap-request-too-large'
     );
   }
   const origin = getGitHubWorkerOrigin();
@@ -175,10 +164,10 @@ async function executeLookupProxy(body, { signal = null, transport = null } = {}
 
   if (!response.ok) {
     if (response.status === 404) {
-      throw createCapError(
+      throw Object.assign(createCapError(
         'CAP proxy route is unavailable; deploy the matching Cellucid Worker source',
-        'GITHUB_WORKER_INCOMPATIBLE'
-      );
+        'github-worker-route-missing'
+      ), { kind: WORKER_INCOMPATIBLE });
     }
     let detail = `HTTP ${response.status}`;
     if (text) {
@@ -192,17 +181,17 @@ async function executeLookupProxy(body, { signal = null, transport = null } = {}
         // An untrusted non-success body cannot replace its HTTP outcome.
       }
     }
-    const error = new Error(`CAP proxy error: ${detail}`);
+    const error = Object.assign(new Error(`CAP proxy error: ${detail}`), { code: 'cap-http-error' });
     error.status = response.status;
     throw error;
   }
 
   let document;
   try {
-    if (!text) throw new Error('empty response body');
+    if (!text) throw Object.assign(new Error('empty response body'), { code: 'answer-empty' });
     document = parseExactJson(text, { path: `CAP proxy ${CAP_LOOKUP_PATH} response` });
   } catch (cause) {
-    throw createCapError(`CAP proxy returned invalid JSON: ${cause?.message || cause}`, 'CAP_RESPONSE_INVALID', cause);
+    throw createCapError(`CAP proxy returned invalid JSON: ${cause?.message || cause}`, 'cap-answer-json', cause);
   }
   return requireExactObjectKeys(
     document,
@@ -220,7 +209,7 @@ function validateLookupResult(value, index) {
   const idk = assertNonnegativeSafeInteger(scores.idk, `${path}.scores.idk`);
   const scoreTotal = agree + disagree + idk;
   if (!Number.isSafeInteger(scoreTotal)) {
-    throw new Error(`${path}.scores total must be a safe integer`);
+    throw Object.assign(new Error(`${path}.scores total must be a safe integer`), { code: 'cap-score-total' });
   }
   return {
     id: assertBoundedString(item.id, `${path}.id`, CAP_RESULT_UNBOUNDED),
@@ -255,20 +244,21 @@ function validateLookupResult(value, index) {
 
 function validateEnvelope(document, validator, label, maxResults) {
   if (document.contractVersion !== WORKER_CONTRACT_VERSION) {
-    const older = Number.isSafeInteger(document.contractVersion) && document.contractVersion < WORKER_CONTRACT_VERSION;
-    throw createCapError(
+    const versioned = Number.isSafeInteger(document.contractVersion);
+    const older = versioned && document.contractVersion < WORKER_CONTRACT_VERSION;
+    throw Object.assign(createCapError(
       older
         ? `The community-annotation service runs an older version (contract ${document.contractVersion}) ` +
           `than this Cellucid (contract ${WORKER_CONTRACT_VERSION}); its owner must redeploy the Worker.`
         : `${label}.contractVersion does not match this Cellucid client (contract ${WORKER_CONTRACT_VERSION}); reload Cellucid.`,
-      older ? 'GITHUB_WORKER_OUTDATED' : 'GITHUB_WORKER_INCOMPATIBLE'
-    );
+      older ? 'github-worker-outdated' : versioned ? 'github-worker-newer' : 'github-worker-foreign'
+    ), { kind: WORKER_INCOMPATIBLE });
   }
   if (
     !Array.isArray(document.results) ||
     document.results.length > maxResults
   ) {
-    throw new Error(`${label}.results must be an array of at most ${formatCountOf(maxResults, 'item')}`);
+    throw Object.assign(new Error(`${label}.results must be an array of at most ${formatCountOf(maxResults, 'item')}`), { code: 'cap-results-list' });
   }
   const omittedInvalidCount = assertNonnegativeSafeInteger(
     document.omittedInvalidCount,
@@ -279,9 +269,9 @@ function validateEnvelope(document, validator, label, maxResults) {
     !Number.isSafeInteger(projectedCount) ||
     projectedCount > maxResults
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       `${label} results plus omittedInvalidCount must not exceed ${maxResults}`
-    );
+    ), { code: 'cap-omitted-count' });
   }
   return {
     results: document.results.map((entry, index) => validator(entry, index)),
@@ -362,10 +352,10 @@ function normalizeMarkerKey(value) {
 function normalizeMarkerSearchInput(markerGenes) {
   if (markerGenes === null) return [];
   if (!Array.isArray(markerGenes)) {
-    throw new Error('CAP markerGenes must be an array or null');
+    throw Object.assign(new Error('CAP markerGenes must be an array or null'), { code: 'cap-marker-genes-list' });
   }
   if (markerGenes.length > 50) {
-    throw new Error('CAP markerGenes must contain at most 50 items');
+    throw Object.assign(new Error('CAP markerGenes must contain at most 50 items'), { code: 'cap-marker-genes-too-many' });
   }
   const seen = new Set();
   const output = [];
@@ -484,14 +474,14 @@ function rankAndDedupe(results, searchTerm, markerGenes, limit) {
 
 function assertLookupKind(kind) {
   if (!LOOKUP_KINDS.has(kind)) {
-    throw new Error('CAP lookup kind must equal name, ontology, or marker');
+    throw Object.assign(new Error('CAP lookup kind must equal name, ontology, or marker'), { code: 'cap-lookup-kind' });
   }
   return kind;
 }
 
 function assertSearchTerm(value, kind) {
   if (typeof value !== 'string') {
-    throw new Error('CAP search term must be a string');
+    throw Object.assign(new Error('CAP search term must be a string'), { code: 'cap-term-type' });
   }
   const term = value.trim();
   if (!term) return '';
@@ -499,14 +489,14 @@ function assertSearchTerm(value, kind) {
     ? CAP_MARKER_TERM_MAX_CODEPOINTS
     : CAP_TERM_MAX_CODEPOINTS;
   if (exceedsCodePointLimit(term, maximum)) {
-    throw new Error(`CAP ${kind} term must be at most ${maximum} Unicode code points`);
+    throw Object.assign(new Error(`CAP ${kind} term must be at most ${maximum} Unicode code points`), { code: 'cap-term-length' });
   }
   return term;
 }
 
 function assertLimit(value, maximum, label) {
   if (!Number.isSafeInteger(value) || value < 1 || value > maximum) {
-    throw new Error(`${label} must be an integer from 1 to ${maximum}`);
+    throw Object.assign(new Error(`${label} must be an integer from 1 to ${maximum}`), { code: 'cap-limit' });
   }
   return value;
 }

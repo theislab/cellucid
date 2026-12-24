@@ -22,9 +22,9 @@ export class AnnDataReaderStoredOutlierMethods {
     const label = `uns['cellucid']['outlierQuantiles']['fields']['${fieldKey}']`;
     const fields = child(child(child(child(this._root, 'uns'), 'cellucid'), 'outlierQuantiles'), 'fields');
     const array = fields === null ? null : child(fields, fieldKey);
-    if (array?.kind !== 'array') throw new Error(`${label} does not exist in this file`);
+    if (array?.kind !== 'array') throw Object.assign(new Error(`${label} does not exist in this file`), { code: 'stored-outliers-missing' });
     if (valueKind(array) !== 'float' || array.dtype?.bytes !== 4 || array.shape.length !== 1 || array.shape[0] !== this._nObs) {
-      throw new AnnDataFormatError(`${label} must be ${this._nObs} float32 values, one per cell`);
+      throw new AnnDataFormatError('anndata-outliers-length', `${label} must be ${this._nObs} float32 values, one per cell`);
     }
     return { array, label };
   }
@@ -47,7 +47,7 @@ export class AnnDataReaderStoredOutlierMethods {
       const values = await array.read(undefined, readOptions);
       this._assertGeneration(generation, `reading ${label}`);
       if (!(values instanceof Float32Array) || values.length !== this._nObs) {
-        throw new Error(`${label} did not read as ${this._nObs} float32 values`);
+        throw Object.assign(new Error(`${label} did not read as ${this._nObs} float32 values`), { code: 'payload-length' });
       }
       return values;
     }, signal);

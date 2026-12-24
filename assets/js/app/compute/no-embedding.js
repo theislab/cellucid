@@ -13,18 +13,29 @@
  * @module app/compute/no-embedding
  */
 
-import { METHODS } from './methods/index.js';
+import { METHODS, methodOf } from './methods/index.js';
 import { STRUCTURES } from './structures.js';
+import { NO_MAP_YET } from '../../words/dimension-names.js';
 import { PLACES, placePath } from '../../words/place-names.js';
 
 /** The empty view's line. */
-export const NO_EMBEDDING_YET = 'No embedding yet';
+export const NO_EMBEDDING_YET = NO_MAP_YET;
 
-/** Its button: opens the row that computes one. */
-export const COMPUTE_ONE = 'Compute one';
+/** The line while the file stores one that can be shown (`state.getStoredEmbeddingToShow`). */
+export const NO_EMBEDDING_ON = 'No map on';
 
 /**
- * The method Compute one shows, and the row of the Analysis panel it is in
+ * The button beside it that shows the one the file stores: "Show coords".
+ *
+ * @param {string} key - Its `obsm` key
+ * @returns {string}
+ */
+export function showStored(key) {
+  return `Show ${key}`;
+}
+
+/**
+ * The method that button shows, and the row of the Analysis panel it is in
  * (its family's): the first of `methods` that writes a layout (an element
  * that lands as an embedding, `./structures.js`), whose line says
  * what it needs first.
@@ -34,15 +45,17 @@ export const COMPUTE_ONE = 'Compute one';
  */
 export function layoutOfferOf(methods) {
   const method = methods.find(each => each.superset.some(output => STRUCTURES[output.structure].lands === 'embedding'));
-  if (method === undefined) throw new RangeError('No method writes a layout for Compute one to offer.');
+  if (method === undefined) throw new RangeError('No method writes a layout for an empty view to offer.');
   return { row: method.family, method: method.id };
 }
 
 const OFFER = layoutOfferOf(METHODS);
 /** Where an embedding is computed: the row of the Analysis panel, by its id (its method family's). */
 export const EMBEDDING_ROW = OFFER.row;
-/** The method of that row Compute one shows. */
+/** The method of that row the button shows. */
 export const EMBEDDING_METHOD = OFFER.method;
+/** The empty view's button, which opens that row: "Make a UMAP". */
+export const MAKE_ONE = `Make a ${methodOf(EMBEDDING_METHOD).title}`;
 /** Where in the interface an embedding is computed, as a person reads the way there. */
 export const EMBEDDING_PLACE = placePath(PLACES.analysis, PLACES.compute, PLACES.embeddingsRow);
 

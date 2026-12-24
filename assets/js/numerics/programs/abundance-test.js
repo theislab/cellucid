@@ -7,18 +7,23 @@
  *
  * **The test** (`mode: 'test'`), on the counts of `nhood-counts.js`
  * (neighbourhoods × samples) and a design of the samples (`design`,
- * samples × `columns`, the coefficient tested `coefficient`):
+ * samples × `columns`, its last column the one tested):
  * 1. Each sample's library size is its column's sum over every
  *    neighbourhood (miloR's and pertpy's); a sample whose library is 0, or
  *    whose design row holds NaN (a sample the design leaves out: pertpy's
- *    design of the samples of the conditions compared), is left out, then a
- *    neighbourhood with no cell in the samples kept.
+ *    design of the samples of the conditions compared, or a sample of one
+ *    condition in a paired design), is left out, then a neighbourhood with
+ *    no cell in the samples kept. A column of the design that is then a
+ *    combination of those before it (a covariate's value, or a donor, whose
+ *    every sample is left out) is left out as R's `qr` finds it
+ *    (`linear-models/limma.js` `designRank`): the fits need a design of full
+ *    column rank, and it says nothing of the samples kept.
  * 2. edgeR's TMM factors of the kept counts (`linear-models/edger.js`),
- *    then its quasi-likelihood test of the coefficient
+ *    then its quasi-likelihood test of that column
  *    (`linear-models/edger-ql.js`: `estimateDisp`, `glmQLFit(robust = TRUE)`
  *    in its edgeR 3 form, `glmQLFTest`): each neighbourhood's log2 fold change,
  *    average log-CPM, F and p.
- * 3. **Spatial FDR** (Milo's weighted Benjamini–Hochberg, pertpy's
+ * 3. **Spatial FDR** (Milo's weighted Benjamini-Hochberg, pertpy's
  *    `_weighted_bh`): over the neighbourhoods with a p, each weighs
  *    `w = 1 / kth` (0 where that is infinite: a kth distance of 0); in
  *    ascending p (ties in neighbourhood order),
@@ -26,10 +31,11 @@
  *    weights summed in neighbourhood order. A prefix of weight 0 adjusts to
  *    1.
  * A side of the test is the samples whose design holds a value other than
- * 0 in the coefficient's column (the test condition) and those holding 0
+ * 0 in the column tested (the test condition) and those holding 0
  * (the reference).
  *
- * The test runs in six phases: the `census` of what is kept; `collect`, the
+ * The test runs in six phases: the `census` of what is kept, and whether
+ * the column tested is still among the design's columns; `collect`, the
  * kept counts, TMM and the quasi-likelihood's preparation (one unit);
  * `profiles`, the dispersion trend's rows' profile likelihoods (a block of
  * rows a unit); `trend` (one unit); `fits`, each kept neighbourhood's fits
@@ -45,7 +51,9 @@
  * Refused from the plan (`KernelRefusal`): fewer than 3 neighbourhoods
  * (`neighbourhoods-too-few`, `{neighbourhoods, least}`); in the test, a side
  * with fewer than 2 samples kept (`samples-too-few`, `{side, samples,
- * least}`, `side` `test` or `reference`). The fit refuses with
+ * least}`, `side` `test` or `reference`) or a tested column that is a
+ * combination of the design's other columns on the samples kept
+ * (`coefficient-not-estimable`). The fit refuses with
  * `TMM_REFUSALS` (`{sample}`: a kept sample's place among the kept),
  * `DISPERSION_REFUSALS` (`{least}`: no neighbourhood holds that many cells)
  * and `LIMMA_REFUSALS.noPriorVariance` (no neighbourhood has a residual
@@ -55,15 +63,15 @@
  * step declared it), `nhoods` (i32, one: how many rows of `counts` are
  * neighbourhoods), `kth` (f32, one a neighbourhood), `totals` (u32,
  * `groups`), `design` (f64, `groups × columns`; none in the ratio). Params:
- * `mode`, `groups` (samples, or 2 in the ratio), `columns` and
- * `coefficient` (in the test). Outputs, one a neighbourhood, NaN where not
+ * `mode`, `groups` (samples, or 2 in the ratio) and `columns` (in the
+ * test). Outputs, one a neighbourhood, NaN where not
  * tested: `logFC`, `logCPM`, `F`, `pValue`, `spatialFdr` (f64). Summary:
  * `nhoods`, `kept`, `tested`, `samples` (kept), `testSamples`,
- * `referenceSamples`, `tmmReference` (the kept sample TMM took as
- * reference, −1 none), `commonDispersion`, `trendRows` (the neighbourhoods
- * the dispersion trend is estimated from), `dfPrior` (the quasi-dispersions'
- * common prior degrees of freedom; Infinity: they spread no more than
- * chance).
+ * `referenceSamples`, `columns` (the design's columns kept), `tmmReference`
+ * (the kept sample TMM took as reference, −1 none), `commonDispersion`,
+ * `trendRows` (the neighbourhoods the dispersion trend is estimated from),
+ * `dfPrior` (the quasi-dispersions' common prior degrees of freedom;
+ * Infinity: they spread no more than chance).
  *
  * @module numerics/programs/abundance-test
  */
@@ -71,10 +79,11 @@
 import { formatCountOf } from '../../utils/format-units.js';
 import { log2 } from '../det-math.js';
 import {
-  QL_FITS_ROWS, QL_ROW, QL_VALUE, qlFits, qlMomentLength, qlPrepare, qlPreparedAt, qlProfiles, qlProfilesAt, qlRangeScratchLength, qlRowAt,
+  QL_ROW, QL_VALUE, qlFits, qlFitsRows, qlMomentLength, qlPrepare, qlPreparedAt, qlProfiles, qlProfilesAt, qlRangeScratchLength, qlRowAt,
   qlStateLength, qlTest, qlTrend, qlValueAt, qlWholeScratchLength
 } from '../linear-models/edger-ql.js';
 import { tmmNormFactors, tmmWorkLength } from '../linear-models/edger.js';
+import { designRank, designRankColumnsAt, designRankLength, designRankMatrixAt } from '../linear-models/limma.js';
 import { DISPERSION_GRID } from '../linear-models/nb-dispersion.js';
 import { ascendingOrderInto, ascendingOrderScratch } from '../numeric-order.js';
 import { defineProgram } from '../program.js';
@@ -91,10 +100,29 @@ const SIDE_SAMPLES_LEAST = 2;
 const ROWS_A_UNIT = 512;
 const unitFirst = u => u * ROWS_A_UNIT;
 const unitEnd = (u, count) => Math.min(count, (u + 1) * ROWS_A_UNIT);
+/**
+ * A unit of `profiles` or `fits` weighs the rows it fits of the call's `count`: the units are the counts' rows', so past
+ * the trend's rows (or the kept ones) they weigh nothing, and handed over (units assigned by weight,
+ * `engine/share.js`) the members share the call's rows.
+ */
+const unitRows = (u, count) => Math.max(0, unitEnd(u, count) - unitFirst(u));
+
+/**
+ * The work of a row's fit, counted in the samples of a one-way one (a
+ * condition alone: each side's mean by scoring). A design of more columns is
+ * fitted by Levenberg's steps, more of them, each over every sample and
+ * solving a system of its columns, so a design of a column a donor costs
+ * many times a condition alone (developer doc 40, condition enrichment).
+ */
+const fitWork = (samples, columns) => (columns <= 2 ? samples : 4 * samples + 5 * columns ** 2 + 0.2 * columns ** 3);
+/** The share of such a fit's work that one takes when it starts from the row's fit at the dispersion before, as the profiles' do. */
+const RESUMED_SHARE = 0.65;
+/** The share of the rows whose p is bounded by a Poisson fit's, two fits a row, in a design of more columns than two. */
+const BOUNDED_SHARE = 1 / 3;
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'abundance-test': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'abundance-test': ${words}`), { code });
 }
 
 /** The neighbourhoods `nhoods[0]` says, within the `m` the counts hold. */
@@ -104,6 +132,23 @@ const nhoodsOf = (nhoods, m) => Math.max(0, Math.min(m, nhoods[0] | 0));
 function inDesign(design, s, columns) {
   for (let k = 0; k < columns; k++) if (design[s * columns + k] !== design[s * columns + k]) return false;
   return true;
+}
+
+/**
+ * Which columns of the design the samples `work` marks (`work[s]` above 0)
+ * tell apart: the rank of their rows, found in `work` from `groups` on.
+ * `designRankColumnsAt(groups)` then holds that many columns, ascending,
+ * each no combination of those before it.
+ */
+function columnsKept(design, groups, columns, samples, work) {
+  const matrix = designRankMatrixAt(groups, columns);
+  let row = 0;
+  for (let s = 0; s < groups; s++) {
+    if (!(work[s] > 0)) continue;
+    for (let k = 0; k < columns; k++) work[matrix + k * samples + row] = design[s * columns + k];
+    row++;
+  }
+  return designRank(work, groups, samples, columns);
 }
 
 /** A weight of the spatial FDR: the inverse of a kth distance, 0 where that is infinite. */
@@ -141,12 +186,19 @@ function spatialFdrInto(work, pAt, rows, rowNhood, kth, order, keys, raw, rawAt,
   return tested;
 }
 
+/** The design's last columns tested: the condition's one. */
+const TESTED = 1;
+
+/** The rows of the quasi-likelihood's state a row's fits write. */
+const FITS_ROWS = Object.freeze(qlFitsRows(TESTED));
+
 /** The rows of the quasi-likelihood's state the test writes. */
 const TEST_ROWS = Object.freeze([QL_ROW.F, QL_ROW.pValue, QL_ROW.s2Prior, QL_ROW.s2Post, QL_ROW.dfPrior, QL_ROW.dfTotal]);
 
-/** The kept neighbourhoods' and samples' counts from a call's arguments, as integers. */
+/** The kept neighbourhoods', samples' and design columns' counts from a call's arguments, as integers. */
 const keptRows = a => a[0] | 0;
 const keptSamples = a => a[1] | 0;
+const keptColumns = a => a[2] | 0;
 
 export const ABUNDANCE_TEST = defineProgram({
   id: 'abundance-test',
@@ -154,31 +206,29 @@ export const ABUNDANCE_TEST = defineProgram({
 
   shape(params, lengths) {
     const mode = MODES[params.mode];
-    if (mode === undefined) refuse(`mode is ${String(params.mode)}, not 'test' or 'ratio'.`);
+    if (mode === undefined) refuse('abundance-test-mode', `mode is ${String(params.mode)}, not 'test' or 'ratio'.`);
     const { groups } = params;
-    if (!Number.isSafeInteger(groups) || groups < 1) refuse(`groups is ${String(groups)}, not a whole number of 1 or more.`);
-    if (mode === MODES.ratio && groups !== 2) refuse(`the log-ratio reads two conditions, the reference and the test, not ${formatCountOf(groups, 'group')}.`);
+    if (!Number.isSafeInteger(groups) || groups < 1) refuse('abundance-test-groups', `groups is ${String(groups)}, not a whole number of 1 or more.`);
+    if (mode === MODES.ratio && groups !== 2) refuse('abundance-test-log-ratio-groups', `the log-ratio reads two conditions, the reference and the test, not ${formatCountOf(groups, 'group')}.`);
     const columns = mode === MODES.test ? params.columns : 0;
-    const coefficient = mode === MODES.test ? params.coefficient : 0;
-    if (mode === MODES.test) {
-      if (!Number.isSafeInteger(columns) || columns < 2) refuse(`columns is ${String(columns)}, not a whole number of 2 or more.`);
-      if (!Number.isSafeInteger(coefficient) || coefficient < 0 || coefficient >= columns) refuse(`coefficient is ${String(coefficient)}, not a column of the design's ${columns}.`);
+    if (mode === MODES.test && (!Number.isSafeInteger(columns) || columns < 2)) {
+      refuse('abundance-test-columns', `columns is ${String(columns)}, not a whole number of 2 or more.`);
     }
-    if (lengths.counts % groups !== 0) refuse(`the counts hold ${formatCountOf(lengths.counts ?? 0, 'number')}, no whole number of rows of ${groups}.`);
+    if (lengths.counts % groups !== 0) refuse('abundance-test-counts-length', `the counts hold ${formatCountOf(lengths.counts ?? 0, 'number')}, no whole number of rows of ${groups}.`);
     const m = lengths.counts / groups;
-    if (lengths.nhoods !== 1) refuse(`nhoods holds ${formatCountOf(lengths.nhoods ?? 0, 'number')}, not the one count of the neighbourhoods.`);
-    if (lengths.kth !== m) refuse(`kth holds ${formatCountOf(lengths.kth ?? 0, 'distance')}, not one for each of the counts' ${formatCountOf(m, 'row')}.`);
-    if (lengths.totals !== groups) refuse(`totals holds ${formatCountOf(lengths.totals ?? 0, 'count')}, not one for each of the ${formatCountOf(groups, 'group')}.`);
-    if (lengths.design !== groups * columns) refuse(`the design holds ${formatCountOf(lengths.design ?? 0, 'value')}, not ${columns} for each of the ${formatCountOf(groups, 'sample')}.`);
+    if (lengths.nhoods !== 1) refuse('abundance-test-nhoods-length', `nhoods holds ${formatCountOf(lengths.nhoods ?? 0, 'number')}, not the one count of the neighbourhoods.`);
+    if (lengths.kth !== m) refuse('abundance-test-kth-length', `kth holds ${formatCountOf(lengths.kth ?? 0, 'distance')}, not one for each of the counts' ${formatCountOf(m, 'row')}.`);
+    if (lengths.totals !== groups) refuse('abundance-test-totals-length', `totals holds ${formatCountOf(lengths.totals ?? 0, 'count')}, not one for each of the ${formatCountOf(groups, 'group')}.`);
+    if (lengths.design !== groups * columns) refuse('abundance-test-design-length', `the design holds ${formatCountOf(lengths.design ?? 0, 'value')}, not ${columns} for each of the ${formatCountOf(groups, 'sample')}.`);
     const test = mode === MODES.test ? 1 : 0;
     const order = ascendingOrderScratch(m);
     return {
-      mode, groups, columns, coefficient, m, test,
+      mode, groups, columns, m, test,
       units: test * Math.max(1, Math.ceil(m / ROWS_A_UNIT)),
       // The test's state and scratch; none in the ratio.
-      values: test * m * groups, ql: test * qlStateLength(m, groups, columns), samples: test * groups, rows: test * m,
+      values: test * m * groups, ql: test * qlStateLength(m, groups, columns, TESTED), samples: test * groups, rows: test * m,
       range: test * qlRangeScratchLength(groups, columns),
-      whole: test * Math.max(qlWholeScratchLength(m, groups, columns), tmmWorkLength(m, groups), m),
+      whole: test * Math.max(qlWholeScratchLength(m, groups, columns), tmmWorkLength(m, groups), m, groups + designRankLength(groups, columns)),
       moment: test * qlMomentLength(m), order: test * order.order, keys: test * order.keys,
     };
   },
@@ -202,8 +252,8 @@ export const ABUNDANCE_TEST = defineProgram({
     factors: { type: 'f64', length: S.samples, role: 'state' },
     keptDesign: { type: 'f64', length: S.samples * S.columns, role: 'state' },
     ql: { type: 'f64', length: S.ql, role: 'state' },
-    // A range phase's scratch; a whole phase's (TMM's work, then the quasi-likelihood's, then the FDR's raw
-    // adjustments), the moment estimate's, and an order's.
+    // A range phase's scratch; a whole phase's (the design's rank, TMM's work, then the quasi-likelihood's, then the
+    // FDR's raw adjustments), the moment estimate's, and an order's.
     range: { type: 'f64', length: S.range, role: 'scratch' },
     whole: { type: 'f64', length: S.whole, role: 'scratch' },
     moment: { type: 'f64', length: S.moment, role: 'scratch' },
@@ -212,17 +262,18 @@ export const ABUNDANCE_TEST = defineProgram({
   }),
 
   phases: {
-    // What the fit would be made of: the neighbourhoods, the samples kept (each side's) and the neighbourhoods kept.
-    // One unit: a scan of the counts.
+    // What the fit would be made of: the neighbourhoods, the samples kept (each side's), the neighbourhoods kept, the
+    // design's columns the samples kept tell apart, and whether the column tested is one. One unit: a scan of the
+    // counts.
     census: {
       units: () => 1,
       scratch: ['whole'],
       sends: () => 0,
       writes: () => {},
-      partial: 5,
+      partial: 7,
       run(c) {
         const { counts, nhoods, design, whole } = c.v;
-        const { groups, columns, coefficient, m, mode } = c.S;
+        const { groups, columns, m, mode } = c.S;
         const rows = nhoodsOf(nhoods, m);
         c.part[0] = rows;
         if (mode !== MODES.test) return;
@@ -235,7 +286,7 @@ export const ABUNDANCE_TEST = defineProgram({
         let reference = 0;
         for (let s = 0; s < groups; s++) {
           if (whole[s] === 0) continue;
-          if (design[s * columns + coefficient] !== 0) tested++;
+          if (design[s * columns + columns - 1] !== 0) tested++;
           else reference++;
         }
         let kept = 0;
@@ -248,6 +299,9 @@ export const ABUNDANCE_TEST = defineProgram({
         c.part[2] = tested;
         c.part[3] = reference;
         c.part[4] = kept;
+        const rank = columnsKept(design, groups, columns, tested + reference, whole);
+        c.part[5] = rank;
+        if (whole[designRankColumnsAt(groups) + rank - 1] === columns - 1) c.part[6] = 1;
       },
     },
 
@@ -256,7 +310,7 @@ export const ABUNDANCE_TEST = defineProgram({
     collect: {
       units: () => 1,
       scratch: ['whole', 'order', 'keys'],
-      sends: (S, b) => b.values + b.rowNhood + b.libraries + b.factors + b.keptDesign + 8 * S.test * (qlProfilesAt(S.m, S.groups, S.columns, 0) - qlPreparedAt(S.m)),
+      sends: (S, b) => b.values + b.rowNhood + b.libraries + b.factors + b.keptDesign + 8 * S.test * (qlProfilesAt(S.m, S.groups, S.columns, TESTED, 0) - qlPreparedAt(S.m, TESTED)),
       partial: 2,
       writes(S, a, u, P, into) {
         const rows = keptRows(a);
@@ -265,23 +319,29 @@ export const ABUNDANCE_TEST = defineProgram({
         into.write('rowNhood', 0, rows);
         into.write('libraries', 0, samples);
         into.write('factors', 0, samples);
-        into.write('keptDesign', 0, samples * S.columns);
-        into.write('ql', qlPreparedAt(rows), qlProfilesAt(rows, samples, S.columns, 0));
+        into.write('keptDesign', 0, samples * keptColumns(a));
+        into.write('ql', qlPreparedAt(rows, TESTED), qlProfilesAt(rows, samples, keptColumns(a), TESTED, 0));
       },
       run(c, u, a) {
         const { counts, nhoods, design, values, rowNhood, libraries, factors, keptDesign, ql, whole, order, keys } = c.v;
-        const { groups, columns, coefficient, m } = c.S;
+        const { groups, m } = c.S;
+        const columns = keptColumns(a);
         const rows = nhoodsOf(nhoods, m);
+        // Each sample's library in `whole`, 0 where it is left out, and the design's columns those kept tell apart.
+        for (let s = 0; s < groups; s++) {
+          whole[s] = 0;
+          if (!inDesign(design, s, c.S.columns)) continue;
+          for (let h = 0; h < rows; h++) whole[s] += counts[h * groups + s];
+        }
+        columnsKept(design, groups, c.S.columns, keptSamples(a), whole);
         // The samples kept (in sample order), their libraries and design rows; `whole` holds which sample each is.
         let samples = 0;
         for (let s = 0; s < groups; s++) {
-          let library = 0;
-          for (let h = 0; h < rows; h++) library += counts[h * groups + s];
-          if (library === 0 || !inDesign(design, s, columns)) continue;
-          whole[samples] = s;
+          const library = whole[s];
+          if (library === 0) continue;
           libraries[samples] = library;
-          for (let k = 0; k < columns; k++) keptDesign[samples * columns + k] = design[s * columns + k];
-          samples++;
+          for (let k = 0; k < columns; k++) keptDesign[samples * columns + k] = design[s * c.S.columns + whole[designRankColumnsAt(groups) + k]];
+          whole[samples++] = s;
         }
         // The neighbourhoods kept, their counts on the kept samples.
         let kept = 0;
@@ -293,30 +353,32 @@ export const ABUNDANCE_TEST = defineProgram({
           rowNhood[kept++] = h;
         }
         c.part[0] = tmmNormFactors(values, kept, samples, libraries, factors, whole, order, keys);
-        c.part[1] = qlPrepare(values, kept, samples, libraries, factors, keptDesign, columns, coefficient, ql, whole);
+        c.part[1] = qlPrepare(values, kept, samples, libraries, factors, keptDesign, columns, TESTED, ql, whole);
       },
     },
 
     // The profile likelihoods of a block of the dispersion trend's rows.
     profiles: {
       units: S => S.units,
+      weight: (S, a, u) => unitRows(u, a[3] | 0),
       scratch: ['range'],
       sends: S => 8 * S.test * DISPERSION_GRID * S.m,
       partial: 0,
       writes(S, a, u, P, into) {
         const rows = keptRows(a);
         const samples = keptSamples(a);
-        const trendRows = a[2] | 0;
+        const columns = keptColumns(a);
+        const trendRows = a[3] | 0;
         const from = Math.min(unitFirst(u), trendRows);
-        into.write('ql', qlProfilesAt(rows, samples, S.columns, from), qlProfilesAt(rows, samples, S.columns, unitEnd(u, trendRows)));
+        into.write('ql', qlProfilesAt(rows, samples, columns, TESTED, from), qlProfilesAt(rows, samples, columns, TESTED, unitEnd(u, trendRows)));
       },
       run(c, u, a) {
         const rows = keptRows(a);
         const samples = keptSamples(a);
-        const trendRows = a[2] | 0;
+        const trendRows = a[3] | 0;
         const from = unitFirst(u);
         if (from >= trendRows) return;
-        qlProfiles(c.v.values, rows, samples, c.S.columns, from, unitEnd(u, trendRows), c.v.ql, c.v.range);
+        qlProfiles(c.v.values, rows, samples, keptColumns(a), TESTED, from, unitEnd(u, trendRows), c.v.ql, c.v.range);
       },
     },
 
@@ -331,32 +393,33 @@ export const ABUNDANCE_TEST = defineProgram({
         const rows = keptRows(a);
         into.write('ql', qlRowAt(QL_ROW.logCPM, rows), qlRowAt(QL_ROW.logCPM, rows) + rows);
         into.write('ql', qlRowAt(QL_ROW.dispersion, rows), qlRowAt(QL_ROW.dispersion, rows) + rows);
-        into.write('ql', qlValueAt(QL_VALUE.commonDispersion, rows), qlValueAt(QL_VALUE.commonDispersion, rows) + 1);
+        into.write('ql', qlValueAt(QL_VALUE.commonDispersion, rows, TESTED), qlValueAt(QL_VALUE.commonDispersion, rows, TESTED) + 1);
       },
       run(c, u, a) {
         const rows = keptRows(a);
-        qlTrend(c.v.values, rows, keptSamples(a), c.S.columns, c.v.ql, c.v.whole, c.v.order, c.v.keys);
-        c.part[0] = c.v.ql[qlValueAt(QL_VALUE.commonDispersion, rows)];
+        qlTrend(c.v.values, rows, keptSamples(a), keptColumns(a), TESTED, c.v.ql, c.v.whole, c.v.order, c.v.keys);
+        c.part[0] = c.v.ql[qlValueAt(QL_VALUE.commonDispersion, rows, TESTED)];
       },
     },
 
     // A block of kept neighbourhoods' fits at their trended dispersion.
     fits: {
       units: S => S.units,
+      weight: (S, a, u) => unitRows(u, keptRows(a)),
       scratch: ['range'],
-      sends: S => 8 * S.test * QL_FITS_ROWS.length * S.m,
+      sends: S => 8 * S.test * FITS_ROWS.length * S.m,
       partial: 0,
       writes(S, a, u, P, into) {
         const rows = keptRows(a);
         const from = Math.min(unitFirst(u), rows);
         const to = unitEnd(u, rows);
-        for (let i = 0; i < QL_FITS_ROWS.length; i++) into.write('ql', qlRowAt(QL_FITS_ROWS[i], rows) + from, qlRowAt(QL_FITS_ROWS[i], rows) + to);
+        for (let i = 0; i < FITS_ROWS.length; i++) into.write('ql', qlRowAt(FITS_ROWS[i], rows) + from, qlRowAt(FITS_ROWS[i], rows) + to);
       },
       run(c, u, a) {
         const rows = keptRows(a);
         const from = unitFirst(u);
         if (from >= rows) return;
-        qlFits(c.v.values, rows, keptSamples(a), c.S.columns, from, unitEnd(u, rows), c.v.ql, c.v.range);
+        qlFits(c.v.values, rows, keptSamples(a), keptColumns(a), TESTED, from, unitEnd(u, rows), c.v.ql, c.v.range);
       },
     },
 
@@ -370,7 +433,7 @@ export const ABUNDANCE_TEST = defineProgram({
       writes(S, a, u, P, into) {
         const rows = keptRows(a);
         for (let i = 0; i < TEST_ROWS.length; i++) into.write('ql', qlRowAt(TEST_ROWS[i], rows), qlRowAt(TEST_ROWS[i], rows) + rows);
-        into.write('ql', qlValueAt(QL_VALUE.dfPrior, rows), qlValueAt(QL_VALUE.dfPrior, rows) + 1);
+        into.write('ql', qlValueAt(QL_VALUE.dfPrior, rows, TESTED), qlValueAt(QL_VALUE.dfPrior, rows, TESTED) + 1);
         into.write('logFC', 0, S.m);
         into.write('logCPM', 0, S.m);
         into.write('F', 0, S.m);
@@ -385,7 +448,7 @@ export const ABUNDANCE_TEST = defineProgram({
         F.fill(NaN);
         pValue.fill(NaN);
         spatialFdr.fill(NaN);
-        qlTest(values, rows, keptSamples(a), c.S.columns, ql, whole, moment, order, keys);
+        qlTest(values, rows, keptSamples(a), keptColumns(a), TESTED, ql, whole, moment, order, keys);
         const fcAt = qlRowAt(QL_ROW.logFC, rows);
         const cpmAt = qlRowAt(QL_ROW.logCPM, rows);
         const fAt = qlRowAt(QL_ROW.F, rows);
@@ -398,7 +461,7 @@ export const ABUNDANCE_TEST = defineProgram({
           pValue[h] = ql[pAt + r];
         }
         c.part[0] = spatialFdrInto(ql, pAt, rows, rowNhood, kth, order, keys, whole, 0, spatialFdr);
-        c.part[1] = ql[qlValueAt(QL_VALUE.dfPrior, rows)];
+        c.part[1] = ql[qlValueAt(QL_VALUE.dfPrior, rows, TESTED)];
       },
     },
 
@@ -431,22 +494,23 @@ export const ABUNDANCE_TEST = defineProgram({
   },
 
   *plan(S) {
-    const [nhoods, samples, testSamples, referenceSamples, kept] = yield ['census'];
+    const [nhoods, samples, testSamples, referenceSamples, kept, columns, estimable] = yield ['census'];
     if (nhoods < NHOODS_LEAST) throw new KernelRefusal('neighbourhoods-too-few', { neighbourhoods: nhoods, least: NHOODS_LEAST });
     const lengths = { logFC: nhoods, logCPM: nhoods, F: nhoods, pValue: nhoods, spatialFdr: nhoods };
     if (S.mode === MODES.ratio) {
       yield ['ratio'];
-      const summary = { nhoods, kept: nhoods, tested: 0, samples: 0, testSamples: 0, referenceSamples: 0, tmmReference: -1, commonDispersion: 0, trendRows: 0, dfPrior: 0 };
+      const summary = { nhoods, kept: nhoods, tested: 0, samples: 0, testSamples: 0, referenceSamples: 0, columns: 0, tmmReference: -1, commonDispersion: 0, trendRows: 0, dfPrior: 0 };
       return { summary, lengths };
     }
     if (testSamples < SIDE_SAMPLES_LEAST) throw new KernelRefusal('samples-too-few', { side: 'test', samples: testSamples, least: SIDE_SAMPLES_LEAST });
     if (referenceSamples < SIDE_SAMPLES_LEAST) throw new KernelRefusal('samples-too-few', { side: 'reference', samples: referenceSamples, least: SIDE_SAMPLES_LEAST });
-    const [tmmReference, trendRows] = yield ['collect', kept, samples];
-    yield ['profiles', kept, samples, trendRows];
-    const [commonDispersion] = yield ['trend', kept, samples];
-    yield ['fits', kept, samples];
-    const [tested, dfPrior] = yield ['test', kept, samples];
-    const summary = { nhoods, kept, tested, samples, testSamples, referenceSamples, tmmReference, commonDispersion, trendRows, dfPrior };
+    if (estimable === 0) throw new KernelRefusal('coefficient-not-estimable');
+    const [tmmReference, trendRows] = yield ['collect', kept, samples, columns];
+    yield ['profiles', kept, samples, columns, trendRows];
+    const [commonDispersion] = yield ['trend', kept, samples, columns];
+    yield ['fits', kept, samples, columns];
+    const [tested, dfPrior] = yield ['test', kept, samples, columns];
+    const summary = { nhoods, kept, tested, samples, testSamples, referenceSamples, columns, tmmReference, commonDispersion, trendRows, dfPrior };
     return { summary, lengths };
   },
 
@@ -455,14 +519,16 @@ export const ABUNDANCE_TEST = defineProgram({
       { phase: 'census', count: 2 * S.m * S.groups, calls: 1 },
       // TMM's sort of each sample's column and the preparation.
       { phase: 'collect', count: S.m * S.groups, calls: 1 },
-      // 21 fits and profile likelihoods of each trend row, a fit a sample's term.
-      { phase: 'profiles', count: DISPERSION_GRID * S.m * S.groups, calls: 1 },
+      // 21 fits and profile likelihoods of each trend row.
+      { phase: 'profiles', count: DISPERSION_GRID * S.m * fitWork(S.groups, S.columns) * (S.columns > 2 ? RESUMED_SHARE : 1), calls: 1 },
       // The average log-CPM of each row, locfit's fit points' sums of the 21 columns and each row's spline.
       { phase: 'trend', count: S.m * (S.groups + DISPERSION_GRID), calls: 1 },
       // Three fits a row.
-      { phase: 'fits', count: 3 * S.m * S.groups, calls: 1 },
-      // The moderation's sorts and lowess, each row's F tail, the FDR's sort.
+      { phase: 'fits', count: 3 * S.m * fitWork(S.groups, S.columns), calls: 1 },
+      // The moderation's sorts and lowess, each row's F tail, the FDR's sort; and the Poisson fits of the rows bounded
+      // by them, which a one-way design makes in the time of its row.
       { phase: 'test', count: S.m, calls: 1 },
+      ...(S.columns > 2 ? [{ phase: 'fits', count: 2 * BOUNDED_SHARE * S.m * fitWork(S.groups, S.columns), by: 'test' }] : []),
     ]
     : [
       { phase: 'census', count: 1, calls: 1 },
@@ -480,17 +546,22 @@ export const ABUNDANCE_TEST = defineProgram({
   examples: [
     {
       name: 'eight samples, a planted shift, a covariate, a sample with no cell, empty neighbourhoods, kth of 0, rows past the count',
-      params: { mode: 'test', groups: 9, columns: 3, coefficient: 2 },
+      params: { mode: 'test', groups: 9, columns: 3 },
       inputs: rng => abundanceExample(rng, { m: 160, nhoods: 140, groups: 9, columns: 3 }),
     },
     {
       name: 'two samples a side and one with no cell, few neighbourhoods',
-      params: { mode: 'test', groups: 5, columns: 2, coefficient: 1 },
+      params: { mode: 'test', groups: 5, columns: 2 },
       inputs: rng => abundanceExample(rng, { m: 12, nhoods: 12, groups: 5, columns: 2 }),
     },
     {
+      name: 'a covariate\'s value held only by the sample with no cell, its column left out of the design',
+      params: { mode: 'test', groups: 9, columns: 4 },
+      inputs: rng => abundanceExample(rng, { m: 90, nhoods: 80, groups: 9, columns: 4, lone: true }),
+    },
+    {
       name: 'more neighbourhoods than a unit takes, on a one-way design',
-      params: { mode: 'test', groups: 6, columns: 2, coefficient: 1 },
+      params: { mode: 'test', groups: 6, columns: 2 },
       inputs: rng => abundanceExample(rng, { m: 1300, nhoods: 1290, groups: 6, columns: 2 }),
     },
     {
@@ -508,18 +579,20 @@ export const ABUNDANCE_TEST = defineProgram({
 /**
  * Counts by neighbourhood and sample for an example of the test: samples
  * alternately of the test and the reference (the design's last column),
- * the first `columns − 2` others a covariate of two values, the last
- * sample with no cell, some neighbourhoods with none, the test's samples
+ * the first `columns − 2` others a covariate of two values (`lone`: the
+ * one before the last a value of the last sample's alone), the last sample
+ * with no cell, some neighbourhoods with none, the test's samples
  * holding three times the cells of a third of the neighbourhoods; `kth`
  * holding zeros; rows past `nhoods` holding counts no program may read.
  */
-function abundanceExample(rng, { m, nhoods, groups, columns }) {
+function abundanceExample(rng, { m, nhoods, groups, columns, lone = false }) {
   const counts = new Uint32Array(m * groups);
   const kth = new Float32Array(m);
   const design = new Float64Array(groups * columns);
   for (let s = 0; s < groups; s++) {
     design[s * columns] = 1;
     for (let k = 1; k < columns - 1; k++) design[s * columns + k] = (s >> 1) % 2;
+    if (lone) design[s * columns + columns - 2] = s === groups - 1 ? 1 : 0;
     design[s * columns + columns - 1] = s % 2;
   }
   for (let h = 0; h < m; h++) {

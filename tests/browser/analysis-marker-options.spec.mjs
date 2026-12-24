@@ -19,6 +19,7 @@ import { act, look } from './helpers/compute-rows.mjs';
 import { linesUnderRun, resultFacts, resultLine } from './helpers/result-line.mjs';
 import { runForItsResult } from './helpers/analysis-run.mjs';
 import { emptyAreas } from './helpers/expanded-view.mjs';
+import { labelOfTheMiddleSquare, shownPlot } from './helpers/shown-plot.mjs';
 
 const DATASET = 'analysis-markers';
 const ROOT = appUrl('/tests/browser/fixtures/generated-analysis-markers/');
@@ -107,17 +108,10 @@ async function openMarkers(page, options = {}) {
 }
 
 /** Set options as the form does (the record merged, then validated). */
-/** Puts back every option the panel opened with (kept on the page by the test). */
-function resetOptions(page) {
-  return page.evaluate(() => {
-    window._comparisonModule.getUI('genesPanel')._setOptions(structuredClone(window.__openedWith));
-  });
-}
-
 function setOptions(page, patch) {
   return page.evaluate(next => {
     const ui = window._comparisonModule.getUI('genesPanel');
-    ui._setOptions({ ...ui._options, ...next });
+    ui.setOptions(next);
   }, patch);
 }
 
@@ -144,204 +138,261 @@ async function run(panel) {
   await expect(panel.locator('.analysis-result-header')).toBeVisible();
 }
 
-// One opening, the runs in turn. A step starts from the options the panel opened with.
-test('marker gene options: small groups said on one line with each group and why behind its (i), a subset against a reference with display filters, the all-genes CSV, a cached run, and the lines it says', async ({ page }, testInfo) => {
+test('marker genes, small groups: skipped by default, pooled, or tested and flagged, each on one line with the groups and why behind its (i)', async ({ page }, testInfo) => {
   const errors = observeProductErrors(page);
   const panel = await openMarkers(page);
-  await page.evaluate(() => { window.__openedWith = structuredClone(window._comparisonModule.getUI('genesPanel')._options); });
+  await setOptions(page, { groupBy: 'cluster' });
+  await run(panel);
 
-  await test.step('small groups: skipped by default, pooled, or tested and flagged, each on one line with the groups and why behind its (i)', async () => {
-    await setOptions(page, { groupBy: 'cluster' });
-    await run(panel);
+  let result = await shown(page);
+  expect(result.tested).toEqual(['A', REFERENCE, 'C', 'D']);
+  expect(result.skipped.sort()).toEqual(['small', 'tiny']);
+  // One line under Run says the groups tested of all, in amber; one click on its (i) names each group left out,
+  // its cells, the minimum it is under and what tests it.
+  const line = resultLine(panel);
+  await expect(line).toHaveText('4 of 6 groups tested');
+  await expect(line).toHaveAttribute('data-tone', 'warning');
+  expect(await linesUnderRun(panel)).toEqual(['4 of 6 groups tested']);
+  let { facts, close } = await resultFacts(page, panel);
+  expect(facts['Not tested']).toMatch(/tiny \(4 cells\)/);
+  expect(facts['Not tested']).toMatch(/small \(9 cells\)/);
+  expect(facts['Not tested']).toMatch(/at least 10 cells/);
+  expect(facts['Not tested']).toMatch(/Pool into one group/);
+  expect(facts.Cells).toMatch(/all cells of its groups/);
+  await look(page, testInfo, 'markers-not-tested-detail', 'genesPanel', { with: '.info-tooltip:not([hidden])' });
+  await close();
+  // Each tested group's markers are its own two genes, best first.
+  expect(result.markers.A.slice(0, 2).sort()).toEqual(['G0', 'G1']);
+  expect(result.markers.D.slice(0, 2).sort()).toEqual(['G6', 'G7']);
 
-    let result = await shown(page);
-    expect(result.tested).toEqual(['A', REFERENCE, 'C', 'D']);
-    expect(result.skipped.sort()).toEqual(['small', 'tiny']);
-    // One line under Run says the groups tested of all, in amber; one click on its (i) names each group left out,
-    // its cells, the minimum it is under and what tests it.
-    const line = resultLine(panel);
-    await expect(line).toHaveText('4 of 6 groups tested');
-    await expect(line).toHaveAttribute('data-tone', 'warning');
-    expect(await linesUnderRun(panel)).toEqual(['4 of 6 groups tested']);
-    let { facts, close } = await resultFacts(page, panel);
-    expect(facts['Not tested']).toMatch(/tiny \(4 cells\)/);
-    expect(facts['Not tested']).toMatch(/small \(9 cells\)/);
-    expect(facts['Not tested']).toMatch(/at least 10 cells/);
-    expect(facts['Not tested']).toMatch(/Pool into one group/);
-    expect(facts.Cells).toMatch(/all cells of its groups/);
-    await look(page, testInfo, 'markers-not-tested-detail', 'genesPanel', { with: '.info-tooltip:not([hidden])' });
-    await close();
-    // Each tested group's markers are its own two genes, best first.
-    expect(result.markers.A.slice(0, 2).sort()).toEqual(['G0', 'G1']);
-    expect(result.markers.D.slice(0, 2).sort()).toEqual(['G6', 'G7']);
+  // A test option leaves the result out of date until Run: its line says so, and why behind its (i).
+  await setOptions(page, { smallGroups: 'pool' });
+  await expect(line).toHaveAttribute('data-stale', 'true');
+  ({ facts, close } = await resultFacts(page, panel));
+  expect(Object.keys(facts)[0]).toBe('Out of date');
+  await close();
+  await run(panel);
+  result = await shown(page);
+  expect(result.pooled.sort()).toEqual(['small', 'tiny']);
+  expect(result.tested).toHaveLength(5);
+  await expect(line).toHaveText('5 groups vs the rest');
+  ({ facts, close } = await resultFacts(page, panel));
+  expect(facts.Pooled).toMatch(/tiny \(4 cells\)/);
+  await close();
 
-    // A test option leaves the result out of date until Run: its line says so, and why behind its (i).
-    await setOptions(page, { smallGroups: 'pool' });
-    await expect(line).toHaveAttribute('data-stale', 'true');
-    ({ facts, close } = await resultFacts(page, panel));
-    expect(Object.keys(facts)[0]).toBe('Out of date');
-    await close();
-    await run(panel);
-    result = await shown(page);
-    expect(result.pooled.sort()).toEqual(['small', 'tiny']);
-    expect(result.tested).toHaveLength(5);
-    await expect(line).toHaveText('5 groups vs the rest');
-    ({ facts, close } = await resultFacts(page, panel));
-    expect(facts.Pooled).toMatch(/tiny \(4 cells\)/);
-    await close();
+  await setOptions(page, { smallGroups: 'test' });
+  await run(panel);
+  result = await shown(page);
+  // Groups are listed largest first.
+  expect(result.tested).toEqual(['A', REFERENCE, 'C', 'D', 'small', 'tiny']);
+  expect(result.lowN.sort()).toEqual(['small', 'tiny']);
+  await expect(line).toHaveText('6 groups vs the rest');
+  await expect(line).toHaveAttribute('data-tone', 'warning');
+  ({ facts, close } = await resultFacts(page, panel));
+  expect(facts['Few cells']).toMatch(/small \(9 cells\) and tiny \(4 cells\)|tiny \(4 cells\) and small \(9 cells\)/);
+  await close();
+  expect(await errorsSaid(page, errors)).toEqual([]);
+});
 
-    await setOptions(page, { smallGroups: 'test' });
-    await run(panel);
-    result = await shown(page);
-    // Groups are listed largest first.
-    expect(result.tested).toEqual(['A', REFERENCE, 'C', 'D', 'small', 'tiny']);
-    expect(result.lowN.sort()).toEqual(['small', 'tiny']);
-    await expect(line).toHaveText('6 groups vs the rest');
-    await expect(line).toHaveAttribute('data-tone', 'warning');
-    ({ facts, close } = await resultFacts(page, panel));
-    expect(facts['Few cells']).toMatch(/small \(9 cells\) and tiny \(4 cells\)|tiny \(4 cells\) and small \(9 cells\)/);
-    await close();
-    expect(await errorsSaid(page, errors)).toEqual([]);
+test('marker genes of a subset against one reference group, then filters re-applied without testing again', async ({ page }) => {
+  const errors = observeProductErrors(page);
+  const panel = await openMarkers(page);
+  await setOptions(page, {
+    groupBy: 'cluster',
+    compareAgainst: 'group',
+    referenceGroup: REFERENCE,
+    testGroups: { mode: 'subset', ids: ['A', 'C'] },
   });
+  await run(panel);
+  let result = await shown(page);
+  expect(result.tested).toEqual(['A', 'C']);
+  expect(result.reference).toEqual([REFERENCE]);
 
-  await test.step('a subset against one reference group, then filters re-applied without testing again', async () => {
-    // Every option back to what the panel opened with: the step sets its own in full.
-    await resetOptions(page);
-    await setOptions(page, {
-      groupBy: 'cluster',
-      compareAgainst: 'group',
-      referenceGroup: REFERENCE,
-      testGroups: { mode: 'subset', ids: ['A', 'C'] },
-    });
-    await run(panel);
-    let result = await shown(page);
-    expect(result.tested).toEqual(['A', 'C']);
-    expect(result.reference).toEqual([REFERENCE]);
-
-    // Display options: the same statistics object, no stale chip, new markers. The redraw lands as a new result
-    // (`_redrawForDisplay` publishes it): waited for as that, since the markers shown before may already be three
-    // or fewer.
-    await page.evaluate(() => {
-      const ui = window._comparisonModule.getUI('genesPanel');
-      window.__markerStats = ui._lastResult.stats;
-      window.__shownBefore = ui._lastResult;
-    });
-    await setOptions(page, { direction: 'down', topN: 3 });
-    await expect.poll(() => page.evaluate(() => window._comparisonModule.getUI('genesPanel')._lastResult !== window.__shownBefore)).toBe(true);
-    result = await shown(page);
-    expect(result.markers.A.length).toBeLessThanOrEqual(3);
-    expect(result.markers.A).not.toContain('G0');
-    expect(await page.evaluate(() => window._comparisonModule.getUI('genesPanel')._lastResult.stats === window.__markerStats)).toBe(true);
-    await expect(resultLine(panel)).toHaveText('2 groups vs a reference');
-
-    // The strictest filters leave nothing: the empty state offers to relax them.
-    await panel.locator('.analysis-result-controls').getByRole('button', { name: 'List', exact: true }).click();
-    await setOptions(page, { direction: 'up', minLog2FC: 100 });
-    await expect(panel.locator('.marker-ranked-preview .empty-state')).toContainText('No genes pass the filters');
-    // The expanded view says it the same way, with the count of genes tested.
-    await panel.getByRole('button', { name: /Expand/ }).click();
-    const modal = page.locator('.analysis-modal.open');
-    await expect(modal.locator('.empty-state')).toContainText(/^No genes pass the filters \(\d+ genes? tested in 2 groups\)\./);
-    // The reference's name, which the result's line leaves out, is in the table.
-    await expect(modal.locator('.analysis-stats-table tr', { hasText: 'Compared against' })).toContainText(REFERENCE);
-    await modal.getByRole('button', { name: 'Relax filters' }).click();
-    await expect.poll(async () => (await shown(page)).markers.A.length).toBeGreaterThan(0);
-    // The view follows: it stays open and draws the markers the relaxed filters pass.
-    await expect(modal.locator('.analysis-modal-plot .js-plotly-plot')).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(modal).toHaveCount(0);
-    await setOptions(page, { direction: 'up', minLog2FC: 100 });
-    await expect(panel.locator('.marker-ranked-preview .empty-state')).toContainText('No genes pass the filters');
-    await panel.getByRole('button', { name: 'Relax filters' }).click();
-    await expect.poll(async () => (await shown(page)).markers.A.length).toBeGreaterThan(0);
-    expect(await errorsSaid(page, errors)).toEqual([]);
+  // Display options: the same statistics object, no stale chip, new markers. The redraw lands as a new result
+  // (`_redrawForDisplay` publishes it): waited for as that, since the markers shown before may already be three
+  // or fewer.
+  await page.evaluate(() => {
+    const ui = window._comparisonModule.getUI('genesPanel');
+    window.__markerStats = ui._lastResult.stats;
+    window.__shownBefore = ui._lastResult;
   });
+  await setOptions(page, { direction: 'down', topN: 3 });
+  await expect.poll(() => page.evaluate(() => window._comparisonModule.getUI('genesPanel')._lastResult !== window.__shownBefore)).toBe(true);
+  result = await shown(page);
+  expect(result.markers.A.length).toBeLessThanOrEqual(3);
+  expect(result.markers.A).not.toContain('G0');
+  expect(await page.evaluate(() => window._comparisonModule.getUI('genesPanel')._lastResult.stats === window.__markerStats)).toBe(true);
+  await expect(resultLine(panel)).toHaveText('2 groups vs a reference');
 
-  await test.step('the all-genes CSV uses scanpy names; a cached run offers Recompute', async () => {
-    // Every option back to what the panel opened with: the step sets its own in full.
-    await resetOptions(page);
-    await setOptions(page, { groupBy: 'cluster' });
-    await run(panel);
+  // The strictest filters leave nothing: the empty state offers to relax them.
+  await panel.locator('.analysis-result-controls').getByRole('button', { name: 'List', exact: true }).click();
+  await setOptions(page, { direction: 'up', minLog2FC: 100 });
+  await expect(panel.locator('.marker-ranked-preview .empty-state')).toContainText('No genes pass the filters');
+  // The expanded view says it the same way, with the count of genes tested.
+  await panel.getByRole('button', { name: /Expand/ }).click();
+  const modal = page.locator('.analysis-modal.open');
+  await expect(modal.locator('.empty-state')).toContainText(/^No genes pass the filters \(\d+ genes? tested in 2 groups\)\./);
+  // The reference's name, which the result's line leaves out, is in the table.
+  await expect(modal.locator('.fact-list dt', { hasText: 'Compared against' }).locator('+ dd')).toHaveText(REFERENCE);
+  await modal.getByRole('button', { name: 'Relax filters' }).click();
+  await expect.poll(async () => (await shown(page)).markers.A.length).toBeGreaterThan(0);
+  // The view follows: it stays open and draws the markers the relaxed filters pass.
+  await expect(modal.locator('.analysis-modal-plot .js-plotly-plot')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(modal).toHaveCount(0);
+  await setOptions(page, { direction: 'up', minLog2FC: 100 });
+  await expect(panel.locator('.marker-ranked-preview .empty-state')).toContainText('No genes pass the filters');
+  await panel.getByRole('button', { name: 'Relax filters' }).click();
+  await expect.poll(async () => (await shown(page)).markers.A.length).toBeGreaterThan(0);
+  // The panel shows the list, not a plot: colors changed in the full view are the result's, and its plot's again when it shows one.
+  await panel.getByRole('button', { name: /Expand/ }).click();
+  await modal.getByRole('combobox', { name: 'Colors', exact: true }).selectOption({ label: 'Viridis' });
+  await expect.poll(() => page.evaluate(() => window._comparisonModule.getUI('genesPanel')._lastResult.options.colorscale)).toBe('Viridis');
+  await page.keyboard.press('Escape');
+  await expect(modal).toHaveCount(0);
+  await expect(shownPlot(panel)).toHaveCount(0);
+  await panel.locator('.analysis-result-controls').getByRole('button', { name: 'Heatmap', exact: true }).click();
+  await expect(shownPlot(panel)).toHaveCount(1);
+  expect(await errorsSaid(page, errors)).toEqual([]);
+});
 
-    await panel.getByRole('button', { name: /Expand/ }).click();
-    const modal = page.locator('.analysis-modal.open');
-    await expect(modal).toBeVisible();
-    await expect.poll(() => emptyAreas(modal)).toEqual([]);
-    await look(page, testInfo, 'markers-expanded', 'genesPanel', { with: '.analysis-modal' });
-    // Every control of a group's genes table stands inside its pane.
-    const outside = await modal.evaluate(view => {
-      const pane = view.querySelector('.analysis-modal-annotations-panel').getBoundingClientRect();
-      return [...view.querySelectorAll('.de-modal-genes-header > *')].filter(control => control.getBoundingClientRect().right > pane.right + 1).map(control => control.textContent);
-    });
-    expect(outside).toEqual([]);
-    const download = page.waitForEvent('download');
-    await modal.getByRole('button', { name: 'All genes CSV' }).click();
-    const file = await download;
-    await expectDownloadNamed(file, /^marker_genes_all.*\.csv$/);
-    const text = await (await file.createReadStream()).toArray().then(chunks => Buffer.concat(chunks).toString('utf8'));
-    const lines = text.trim().split('\n');
-    expect(lines[0]).toBe('group,names,scores,logfoldchanges,pvals,pvals_adj,pct_nz_group,pct_nz_reference,auroc,small_group,tested');
-    // Every gene of every group, tested or skipped.
-    expect(lines).toHaveLength(1 + GROUPS.length * GENES.length);
-    await page.keyboard.press('Escape');
-    await expect(modal).toHaveCount(0);
+test('marker genes: the all-genes CSV uses scanpy names, and a cached run offers Recompute', async ({ page }, testInfo) => {
+  const errors = observeProductErrors(page);
+  const panel = await openMarkers(page);
+  await setOptions(page, { groupBy: 'cluster' });
+  await run(panel);
 
-    // The same run again is answered from memory, and Recompute behind the line's (i) tests again.
-    await run(panel);
-    expect((await shown(page)).cached).toBe(true);
-    const { facts, tip } = await resultFacts(page, panel);
-    expect(Object.keys(facts)).toContain('From memory');
-    await tip.getByRole('button', { name: 'Recompute' }).click();
-    // The (i) closes: what Recompute started is said on the line.
-    await expect(tip).toBeHidden();
-    await expect.poll(async () => (await shown(page)).cached).toBe(false);
-    expect(await errorsSaid(page, errors)).toEqual([]);
+  await panel.getByRole('button', { name: /Expand/ }).click();
+  const modal = page.locator('.analysis-modal.open');
+  await expect(modal).toBeVisible();
+  await expect.poll(() => emptyAreas(modal)).toEqual([]);
+  await look(page, testInfo, 'markers-expanded', 'genesPanel', { with: '.analysis-modal' });
+  // A square pointed at says its gene's numbers in its group, and still does once other colors drew the plot again.
+  const said = await labelOfTheMiddleSquare(page, shownPlot(modal));
+  const colorsOf = plot => plot.evaluate(graph => JSON.stringify(graph._fullData?.find(({ type }) => type === 'heatmap').colorscale ?? null));
+  const before = await colorsOf(shownPlot(modal));
+  await modal.getByRole('combobox', { name: 'Colors', exact: true }).selectOption({ label: 'Blues' });
+  await expect.poll(async () => ['null', before].includes(await colorsOf(shownPlot(modal)))).toBe(false);
+  expect(await labelOfTheMiddleSquare(page, shownPlot(modal))).toEqual(said);
+  // Every control of a group's genes table stands inside its pane.
+  const outside = await modal.evaluate(view => {
+    const pane = view.querySelector('.analysis-modal-annotations-panel').getBoundingClientRect();
+    return [...view.querySelectorAll('.data-table-tools > *')].filter(control => control.getBoundingClientRect().right > pane.right + 1).map(control => control.textContent);
   });
-
-  await test.step('the values, the cells used and what was compared are one line each at the narrowest and widest sidebar, the rest behind the (i)', async () => {
-    // The values at their longest: normalized to the median of the cells' totals, then log1p.
-    expect((await act(page, 'expression.transform.set', { normalize: true, log1p: true, target: 'median' })).refused).toBeUndefined();
-    const median = await page.evaluate(async () => {
-      const { targetSumWords } = await import('/assets/js/data/expression-transform.js');
-      return targetSumWords(window._cellucidState.getExpressionTransform().target.sum);
-    });
-    await resetOptions(page);
-    await setOptions(page, { groupBy: 'cluster', compareAgainst: 'group', referenceGroup: REFERENCE });
-    await run(panel);
-    await look(page, testInfo, 'markers-against-a-group', 'genesPanel');
-    // The median's number is in the values line's (i), not in the line.
-    const values = panel.locator('.analysis-values-line');
-    await expect(values).toHaveText(/\S/);
-    await expect(values).not.toContainText(median);
-    await panel.getByRole('button', { name: 'About the values the genes are read in' }).click();
-    const valuesTip = page.getByRole('dialog', { name: 'About the values the genes are read in' });
-    await expect(valuesTip.locator('.status-line-detail')).toContainText(median);
-    await look(page, testInfo, 'markers-values-detail', 'genesPanel', { with: '.info-tooltip:not([hidden])' });
-    await page.keyboard.press('Escape');
-    await expect(valuesTip).toBeHidden();
-    // The open cells' count and the reference's name are in the result line's (i), not in the line.
-    const cells = String(await page.evaluate(() => window._cellucidState.pointCount));
-    const used = resultLine(panel);
-    await expect(used).toHaveAttribute('data-cells-used', 'all');
-    await expect(used).not.toContainText(cells);
-    await expect(used).not.toContainText(REFERENCE);
-    const { facts, close } = await resultFacts(page, panel);
-    expect(facts.Cells).toContain(cells);
-    expect(facts.Compared).toContain(REFERENCE);
-    await close();
-
-    // A first pass under way and one stopped before every cell, on a sample of the least share a first pass takes
-    // (the square root of the open cells: `firstPassSize`), whose share is written with the most figures.
-    for (const state of ['refining', 'stopped']) {
-      await page.evaluate(([n, pass]) => {
-        window._comparisonModule.getUI('genesPanel')._showCellsUsed({ m: Math.ceil(Math.sqrt(n)), n }, n, pass);
-      }, [Number(cells), state]);
-      await expect(used).toHaveAttribute('data-cells-used', 'sample');
-      await look(page, testInfo, `markers-first-pass-${state}`, 'genesPanel');
+  expect(outside).toEqual([]);
+  // They are one row, with the room of what they say.
+  const tools = await modal.locator('.data-table-tools > *').evaluateAll(controls => controls.map(control => { const { top, bottom } = control.getBoundingClientRect(); return (top + bottom) / 2; }));
+  expect(Math.max(...tools) - Math.min(...tools)).toBeLessThan(2);
+  // A gene of the table colors the cells the view hides, and that row says so.
+  const link = modal.locator('.data-table tbody .analysis-gene-link').first();
+  const linked = await link.textContent();
+  await link.click();
+  await expect(modal.locator('.data-table-tools .press-answer .status-line')).toHaveText(`Map colored by ${linked}`);
+  expect(await page.evaluate(() => window._cellucidState.getActiveField()?.key)).toBe(linked);
+  // Its actions (Copy genes, the CSV, GMT) speak at the size of the table they act on.
+  const sizes = await modal.evaluate(view => Object.fromEntries(['.data-table-tools button', '.data-table td'].map(selector => [
+    selector, [...new Set([...view.querySelectorAll(selector)].filter(element => element.checkVisibility()).map(element => getComputedStyle(element).fontSize))],
+  ])));
+  expect(sizes['.data-table td']).toHaveLength(1);
+  expect(sizes['.data-table-tools button']).toEqual(sizes['.data-table td']);
+  // Each value of the table is one line ("< 1e-300"), the pane at its narrowest too: a
+  // pane narrower than the numbers scrolls the table sideways.
+  const wrapped = () => modal.evaluate(view => [...view.querySelectorAll('.data-table tbody :is(th, td)')].filter(cell => {
+    const tops = new Set();
+    const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+    for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) {
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      for (const rect of range.getClientRects()) if (rect.width > 0) tops.add(Math.round(rect.top));
     }
-    await page.evaluate(n => window._comparisonModule.getUI('genesPanel')._showCellsUsed(null, n, null, true), Number(cells));
-    expect(await errorsSaid(page, errors)).toEqual([]);
+    return tops.size > 1;
+  }).map(cell => cell.textContent));
+  expect(await wrapped()).toEqual([]);
+  await modal.evaluate(view => { view.querySelector('.analysis-modal-annotations-panel').style.flex = '0 0 200px'; });
+  expect(await wrapped()).toEqual([]);
+  await modal.evaluate(view => { view.querySelector('.analysis-modal-annotations-panel').style.flex = ''; });
+  const download = page.waitForEvent('download');
+  await modal.getByRole('button', { name: 'All genes CSV' }).click();
+  const file = await download;
+  await expectDownloadNamed(file, /^Marker genes, .*, all genes\.csv$/);
+  const text = await (await file.createReadStream()).toArray().then(chunks => Buffer.concat(chunks).toString('utf8'));
+  const lines = text.trim().split('\n');
+  expect(lines[0]).toBe('group,names,scores,logfoldchanges,pvals,pvals_adj,pct_nz_group,pct_nz_reference,auroc,small_group,tested');
+  // Every gene of every group, tested or skipped.
+  expect(lines).toHaveLength(1 + GROUPS.length * GENES.length);
+  // The label's numbers are the file's of that gene in that group.
+  const [gene, group] = [said[0], said[1].replace('Group: ', '')];
+  const [, , , change, p, adjusted, share, others] = lines.map(line => line.split(',')).find(([ofGroup, name]) => ofGroup === group && name === gene);
+  const figures = value => Number(value).toExponential(1);
+  const number = at => said[at].split(': ')[1];
+  expect(said.map(line => line.split(':')[0])).toEqual([gene, 'Group', 'Value', 'log2FC', 'Adj. p', 'p', 'Expressing', 'In the rest']);
+  expect(number(3)).toBe(Number(change).toFixed(2));
+  expect([figures(number(4)), figures(number(5))]).toEqual([figures(adjusted), figures(p)]);
+  expect([number(6), number(7)]).toEqual([share, others].map(part => `${Math.round(100 * part)}%`));
+  const sets = page.waitForEvent('download');
+  await modal.getByRole('button', { name: 'GMT' }).click();
+  expect(`${(await expectDownloadNamed(await sets, /^Marker genes, .*\.gmt$/)).slice(0, -'.gmt'.length)}, all genes.csv`).toBe(await expectDownloadNamed(file, /\.csv$/));
+  await page.keyboard.press('Escape');
+  await expect(modal).toHaveCount(0);
+  // The panel's own plot was drawn again by the colors too, and says the same.
+  expect(await labelOfTheMiddleSquare(page, shownPlot(panel))).toHaveLength(said.length);
+
+  // The same run again is answered from memory, and Recompute behind the line's (i) tests again.
+  await run(panel);
+  expect((await shown(page)).cached).toBe(true);
+  const { facts, tip } = await resultFacts(page, panel);
+  expect(Object.keys(facts)).toContain('From memory');
+  await tip.getByRole('button', { name: 'Recompute' }).click();
+  // The (i) closes: what Recompute started is said on the line.
+  await expect(tip).toBeHidden();
+  await expect.poll(async () => (await shown(page)).cached).toBe(false);
+  expect(await errorsSaid(page, errors)).toEqual([]);
+});
+
+test('marker genes: the values, the cells used and what was compared are one line each at the narrowest and widest sidebar, the rest behind the (i)', async ({ page }, testInfo) => {
+  const errors = observeProductErrors(page);
+  const panel = await openMarkers(page);
+  // The values at their longest: normalized to the median of the cells' totals, then log1p.
+  expect((await act(page, 'expression.transform.set', { normalize: true, log1p: true, target: 'median' })).refused).toBeUndefined();
+  const median = await page.evaluate(async () => {
+    const { targetSumWords } = await import('/assets/js/data/expression-words.js');
+    return targetSumWords(window._cellucidState.getExpressionTransform().target.sum);
   });
+  await setOptions(page, { groupBy: 'cluster', compareAgainst: 'group', referenceGroup: REFERENCE });
+  await run(panel);
+  await look(page, testInfo, 'markers-against-a-group', 'genesPanel');
+  // The median's number is in the values line's (i), not in the line.
+  const values = panel.locator('.analysis-values-line');
+  await expect(values).toHaveText(/\S/);
+  await expect(values).not.toContainText(median);
+  await panel.getByRole('button', { name: 'About the values the genes are read in' }).click();
+  const valuesTip = page.getByRole('dialog', { name: 'About the values the genes are read in' });
+  await expect(valuesTip.locator('.status-line-detail')).toContainText(median);
+  await look(page, testInfo, 'markers-values-detail', 'genesPanel', { with: '.info-tooltip:not([hidden])' });
+  await page.keyboard.press('Escape');
+  await expect(valuesTip).toBeHidden();
+  // The open cells' count and the reference's name are in the result line's (i), not in the line.
+  const cells = String(await page.evaluate(() => window._cellucidState.pointCount));
+  const used = resultLine(panel);
+  await expect(used).toHaveAttribute('data-cells-used', 'all');
+  await expect(used).not.toContainText(cells);
+  await expect(used).not.toContainText(REFERENCE);
+  const { facts, close } = await resultFacts(page, panel);
+  expect(facts.Cells).toContain(cells);
+  expect(facts.Compared).toContain(REFERENCE);
+  await close();
+
+  // A first pass under way and one stopped before every cell, on a sample of the least share a first pass takes
+  // (the square root of the open cells: `firstPassSize`), whose share is written with the most figures.
+  for (const state of ['refining', 'stopped']) {
+    await page.evaluate(([n, pass]) => {
+      window._comparisonModule.getUI('genesPanel')._showCellsUsed({ m: Math.ceil(Math.sqrt(n)), n }, n, pass);
+    }, [Number(cells), state]);
+    await expect(used).toHaveAttribute('data-cells-used', 'sample');
+    await look(page, testInfo, `markers-first-pass-${state}`, 'genesPanel');
+  }
+  await page.evaluate(n => window._comparisonModule.getUI('genesPanel')._showCellsUsed(null, n, null, true), Number(cells));
+  expect(await errorsSaid(page, errors)).toEqual([]);
 });
 
 // The file's colors and Cellucid's own: each is what the view draws a group's cells in.
@@ -382,10 +433,21 @@ for (const colors of [['#e41a1c', '#377eb8', '#4daf4a', '#984ea3', '#ff7f00', '#
     await expect(sheet.locator('.group-picker-row')).toHaveCount(GROUPS.length);
     const picked = Object.fromEntries(await sheet.locator('.group-picker-row').evaluateAll(rows => rows.map(row => [
       row.querySelector('.group-picker-name').textContent,
-      getComputedStyle(row.querySelector('.group-picker-swatch')).backgroundColor,
+      getComputedStyle(row.querySelector('.group-swatch')).backgroundColor,
     ])));
     expect(GROUPS.map(group => picked[group])).toEqual(drawn);
     await sheet.getByRole('button', { name: 'Done' }).click();
+
+    // In a low window the list gives way: the whole panel stays in it, its last button too.
+    const { width, height } = page.viewportSize();
+    await page.setViewportSize({ width, height: 260 });
+    await toggle.scrollIntoViewIfNeeded();
+    await toggle.click();
+    const low = await sheet.boundingBox();
+    expect([low.y >= 0, low.y + low.height <= 260]).toEqual([true, true]);
+    await expect(sheet.getByRole('button', { name: 'Done' })).toBeInViewport({ ratio: 1 });
+    await sheet.getByRole('button', { name: 'Done' }).click();
+    await page.setViewportSize({ width, height });
 
     // The result's groups (its heatmap's group bars).
     await run(panel);
@@ -399,7 +461,7 @@ for (const colors of [['#e41a1c', '#377eb8', '#4daf4a', '#984ea3', '#ff7f00', '#
     // Dot plot's "Groups to show", read as its picker lists them.
     await page.locator('#analysis-header-dotplot').click();
     const dotplotGroups = await page.waitForFunction(() => {
-      const groups = window._comparisonModule.getUI('dotplot')?._fieldGroups?.groups('cluster') ?? [];
+      const groups = window._comparisonModule.getUI('dotplot')?._fieldGroups?.groups('cluster', null) ?? [];
       return groups.length === 0 ? null : groups.map(group => [group.name, group.color]);
     });
     const dotplotColors = Object.fromEntries(await dotplotGroups.jsonValue());

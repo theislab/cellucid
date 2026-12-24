@@ -1,3 +1,5 @@
+import { ContractError } from '../utils/errors.js';
+
 const DEFAULT_SETTLE_MILLISECONDS = 120;
 const MINIMUM_UNCHANGED_FRAMES = 2;
 const MAXIMUM_UNCHANGED_FRAMES = 12;
@@ -47,22 +49,22 @@ export class PresentedCameraSettlementTracker {
    */
   observeFrame(changed, now, burstEligible, held) {
     if (typeof changed !== 'boolean') {
-      throw new TypeError(
+      throw new ContractError('camera-frame-changed',
         'Presented camera frame change state must be an exact boolean.',
       );
     }
     if (!Number.isFinite(now) || now < 0) {
-      throw new TypeError(
+      throw new ContractError('camera-frame-time',
         'Presented camera frame time must be a finite non-negative number.',
       );
     }
     if (typeof burstEligible !== 'boolean') {
-      throw new TypeError(
+      throw new ContractError('camera-burst-eligible',
         'Presented camera burst eligibility must be an exact boolean.',
       );
     }
     if (typeof held !== 'boolean') {
-      throw new TypeError(
+      throw new ContractError('camera-gesture-held',
         'Presented camera held gesture state must be an exact boolean.',
       );
     }

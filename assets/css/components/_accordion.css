@@ -146,10 +146,14 @@
   box-shadow: var(--shadow-md);
 }
 
-/* The summary: the panel's title row. */
+/* The summary: the panel's title row. A press on it is a control's: it
+   focuses the header and may drag the panel, never selecting the title
+   (`dockable-accordions/interactions.js`). */
 .accordion-section summary {
   list-style: none;
   cursor: grab;
+  -webkit-user-select: none;
+  user-select: none;
   padding: var(--control-panel-summary-padding-y) var(--control-panel-summary-padding-x);
   font-weight: var(--font-weight-semibold);
   font-size: var(--type-title);
@@ -161,6 +165,12 @@
   border-bottom: var(--border-width-1) solid transparent;
   color: var(--color-text-primary);
   transition: var(--transition-colors);
+}
+
+/* The section's name is a heading, so a reader goes from section to section. */
+.accordion-section > summary > h2 {
+  margin: 0;
+  font: inherit;
 }
 
 .accordion-panel.dragging summary {
@@ -265,12 +275,13 @@
 .accordion-panel.accordion-floating {
   pointer-events: auto;
   position: fixed;
-  /* A panel keeps the size it was given; a smaller viewport only clips it
-     to itself, so widening the window again gives the size back. */
-  max-width: calc(100vw - var(--space-4));
-  /* The area windows may use: the visible screen below the sidebar's
-     toggle and above a phone's bar and keyboard (`--floating-area-height`,
-     set by the dockable owner from the measure its clamp places them by). */
+  /* A panel keeps the size it was given; a smaller area only clips it to
+     itself, so a wider window, or the chat closed, gives the size back. The
+     area windows may use: the visible screen below the sidebar's toggle,
+     above a phone's bar and keyboard, and beside the open chat
+     (`--floating-area-width` and `-height`, set by the dockable owner from
+     the measure its clamp places them by). */
+  max-width: calc(var(--floating-area-width, 100vw) - var(--space-4));
   max-height: calc(var(--floating-area-height, 100dvh) - var(--space-4));
   /* Use flex column so the card fills the window */
   display: flex;
@@ -306,6 +317,9 @@
   flex: 0 0 auto;
   /* A finger on a floating header moves the panel; nothing behind it scrolls. */
   touch-action: none;
+  /* Two clicks on it make the panel large: they mark no text. */
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 /* REDESIGNED: Floating panel content with explicit scroll containment */
@@ -817,7 +831,7 @@ body.dock-dragging .accordion-panel:not(.accordion-floating) > .accordion-sectio
 
 /* Four short lines: who made it and the contact address; docs, citing,
    source, privacy and terms; the license and accessibility; the build. Each
-   fits the narrowest sidebar (260px) on one line. */
+   fits the narrowest sidebar (280px) on one line. */
 #copyright p {
   margin: 0;
   line-height: var(--leading-normal);

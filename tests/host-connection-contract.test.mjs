@@ -12,9 +12,9 @@ import assert from 'node:assert/strict';
 import nodeTest from 'node:test';
 
 import { createHostBook } from '../assets/js/formats/io/hosts.js';
-import { describeOpeningFailure } from '../assets/js/app/ui/modules/dataset-connections.js';
 import { getNotificationCenter } from '../assets/js/app/notification-center.js';
 import { LinkDataSource } from '../assets/js/data/link-source.js';
+import { describeOpeningFailure } from '../assets/js/app/ui/modules/dataset-connections.js';
 import { onVirtualTimeEach } from './helpers/virtual-time.mjs';
 
 // A request that gets no answer, or a busy one, is asked again after the
@@ -81,6 +81,35 @@ test('unrelated hosts all silent at once is said as this computer\'s connection,
   assert.equal(hosts.connectionDown('https://typo-host.invalid/a'), false);
 });
 
+test('the book says since when an answer is owed, and that all is lost while this computer is offline', () => {
+  let at = 1_000;
+  let online = true;
+  const hosts = createHostBook({ now: () => at, online: () => online });
+  assert.equal(hosts.heardAt(), 1_000, 'nothing was asked');
+  const first = hosts.admit('https://zenodo.org/api/records/7');
+  at = 2_000;
+  const second = hosts.admit('https://huggingface.co/x');
+  assert.equal(hosts.heardAt(), 1_000, 'since the first request nobody answered');
+  // One answered: the other is owed from then on.
+  at = 3_000;
+  first(new Response('ok'));
+  at = 4_000;
+  assert.deepEqual([hosts.heardAt(), hosts.lostOffline()], [3_000, false]);
+  // Lost, it was not answered; asked again, that request is on its way.
+  second(null, { lost: true });
+  online = false;
+  assert.deepEqual([hosts.heardAt(), hosts.lostOffline()], [3_000, true]);
+  const again = hosts.admit('https://huggingface.co/x');
+  assert.equal(hosts.lostOffline(), false);
+  again(new Response('', { status: 503 }));
+  at = 9_000;
+  assert.deepEqual([hosts.heardAt(), hosts.lostOffline()], [9_000, false], 'a failing host answered');
+  // A request canceled is owed nothing.
+  hosts.admit('https://zenodo.org/api/records/8')(null);
+  at = 10_000;
+  assert.equal(hosts.heardAt(), 10_000);
+});
+
 test('a link whose provider host gives no answer while other sites that answered are silent too says this side\'s connection', async t => {
   silenceNotifications(t);
   const realFetch = globalThis.fetch;
@@ -97,15 +126,11 @@ test('a link whose provider host gives no answer while other sites that answered
     throw new TypeError('Failed to fetch');
   };
   // The first silent site is said as that provider's.
-  await assert.rejects(source.connect('figshare:22577536'), error => {
-    assert.match(error.message, /^Figshare \(api\.figshare\.com\) is not answering this site: no answer arrived\./);
-    return true;
-  });
+  await assert.rejects(source.connect('figshare:22577536'), { code: 'link-host-silent' });
   // A second, unrelated one within the minute, with nothing answering: this side.
   await assert.rejects(source.connect('hf:user/repo'), error => {
-    assert.match(error.message, /^Hugging Face \(huggingface\.co\) gave no answer for it, and neither did the other hosts asked in the last minute: most likely this computer's connection/);
-    assert.equal(error.details.hostFault.kind, 'connection');
-    assert.equal(describeOpeningFailure('x.', error, { withoutLink: true }).settled, false);
+    assert.equal(error.code, 'host-connection');
+    assert.equal(describeOpeningFailure('x.', error, { withoutLink: true }).settled, false, 'trying again may help');
     return true;
   });
 });

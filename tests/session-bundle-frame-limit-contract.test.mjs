@@ -15,7 +15,7 @@ import { readBundle } from '../assets/js/app/session/bundle/reader.js';
 
 test('the frame length is the format limit', () => {
   assert.equal(MAX_FRAME_BYTES, 0xffff_ffff);
-  assert.throws(() => u32ToBytesLE(MAX_FRAME_BYTES + 1), /unsigned 32-bit/);
+  assert.throws(() => u32ToBytesLE(MAX_FRAME_BYTES + 1), { code: 'bundle-u32' });
 });
 
 test('a manifest length past the end of the file is refused as truncated', async () => {
@@ -27,7 +27,7 @@ test('a manifest length past the end of the file is refused as truncated', async
   ]);
   await assert.rejects(
     readBundle(new Blob([bytes]), { signal: null, onProgress: null }),
-    /more than the session file holds/
+    { code: 'bundle-manifest-truncated' }
   );
 });
 

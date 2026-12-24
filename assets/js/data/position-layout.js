@@ -16,7 +16,8 @@
  */
 
 import { formatCountOf } from '../utils/format-units.js';
-import { markProvenCellRows } from './unplaced-cells.js';
+import { displayTransform } from './display-transform.js';
+import { markProvenCellRows, publishUnplacedCount } from './unplaced-cells.js';
 
 const POSITION_BYTES_PER_COMPONENT = Float32Array.BYTES_PER_ELEMENT;
 
@@ -99,7 +100,7 @@ const POSITION_BOUNDS = new WeakMap();
 
 /**
  * Float32 arrays already proven finite in every value (`assertFiniteFloat32Array`
- * of the viewer contracts: centroids): scanned once. Cell positions and
+ * of the viewer contracts: centroids; `requireFinitePositions`: generated cells): scanned once. Cell positions and
  * vectors may hold an unplaced cell's NaN row and carry their own proof
  * (`isProvenCellRows`, `unplaced-positions.js`).
  */
@@ -113,6 +114,46 @@ export function isProvenFiniteFloat32Array(array) {
 /** Record a Float32 array as proven finite (it is never written after publication). */
 export function markProvenFiniteFloat32Array(array) {
   PROVEN_FINITE_FLOAT32_ARRAYS.add(array);
+}
+
+/** @param {Float32Array} positions - Proven finite: every cell is placed. */
+function markFinitePositions(positions) {
+  markProvenFiniteFloat32Array(positions);
+  markProvenCellRows(positions);
+  publishUnplacedCount(positions, 0);
+}
+
+/**
+ * Require positions that place every cell (generated ones): each value
+ * finite. An array is scanned once, by its first owner to ask.
+ *
+ * @param {Float32Array} positions
+ * @param {string} label
+ * @returns {Float32Array}
+ */
+export function requireFinitePositions(positions, label) {
+  if (isProvenFiniteFloat32Array(positions)) return positions;
+  for (let index = 0; index < positions.length; index += 1) {
+    if (!Number.isFinite(positions[index])) {
+      throw Object.assign(new RangeError(`${label} value ${index} must be finite.`), { code: 'position-not-finite' });
+    }
+  }
+  markFinitePositions(positions);
+  return positions;
+}
+
+/**
+ * Publish positions whose maker proved them finite and bounded them in its own
+ * thread (`requireFinitePositions`, `readPositionBounds`), so the page scans
+ * them for neither.
+ *
+ * @param {Float32Array} positions
+ * @param {number} dimension
+ * @param {{min: ArrayLike<number>, max: ArrayLike<number>}} bounds - Three components each
+ */
+export function publishFinitePositions(positions, dimension, bounds) {
+  publishPositionBounds(positions, dimension, bounds);
+  markFinitePositions(positions);
 }
 
 /**
@@ -186,6 +227,34 @@ export function readPositionBounds(positions, dimension) {
   return bounds;
 }
 
+/** Positions array -> its reach, read once like its bounds. */
+const POSITION_REACH = new WeakMap();
+
+/**
+ * How far from the origin a positions array reaches: the largest distance of
+ * a cell the embedding places, the radius of the ball around the origin that
+ * holds every one. 0 when it places none.
+ *
+ * @param {Float32Array} positions - `dimension` components a point
+ * @param {number} dimension
+ * @returns {number}
+ */
+export function readPositionReach(positions, dimension) {
+  requirePositionArray(positions, dimension, 'Reach positions', { allowEmpty: true });
+  const known = POSITION_REACH.get(positions);
+  if (known !== undefined && known.dimension === dimension) return known.reach;
+  let farthest = 0;
+  for (let at = 0; at < positions.length; at += dimension) {
+    let squared = 0;
+    for (let axis = 0; axis < dimension; axis++) squared += positions[at + axis] * positions[at + axis];
+    // A cell the embedding does not place is NaN, which fails the comparison.
+    if (squared > farthest) farthest = squared;
+  }
+  const reach = Math.sqrt(farthest);
+  POSITION_REACH.set(positions, { dimension, reach });
+  return reach;
+}
+
 /**
  * Bytes one position store of `pointCount` cells occupies.
  *
@@ -206,17 +275,14 @@ export function positionByteLength(pointCount, dimension) {
  *
  * @param {Float32Array} positions
  * @param {1|2|3} [dimension=3]
- * @returns {{ center: [number, number, number], scale: number }}
+ * @returns {import('./display-transform.js').DisplayTransform}
  */
 export function normalizePositions(positions, dimension = 3) {
   if (dimension !== 1 && dimension !== 2 && dimension !== 3) {
     throw new RangeError('normalizePositions dimension must be exactly 1, 2, or 3.');
   }
   if (!positions || positions.length === 0) {
-    return {
-      center: [0, 0, 0],
-      scale: 1
-    };
+    return displayTransform([0, 0, 0], 1);
   }
   if (positions.length % dimension !== 0) {
     throw new RangeError(
@@ -260,8 +326,5 @@ export function normalizePositions(positions, dimension = 3) {
     }
   }
 
-  return {
-    center,
-    scale
-  };
+  return displayTransform(center, scale);
 }

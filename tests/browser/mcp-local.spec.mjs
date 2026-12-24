@@ -6,7 +6,7 @@
  * A notebook-like Python process serves a small dataset and publishes its
  * viewer to agents on this computer (agent access is on: the spec's agents
  * folder exists, as after `cellucid mcp` first ran, so a viewer opened before
- * the server is published); `python -m cellucid.cli mcp` (another
+ * the server is published); `python -m cellucid mcp` (another
  * process, as Claude Code would start it) finds it in the agents folder and
  * speaks MCP over stdio with this spec, which plays the app:
  *
@@ -18,18 +18,25 @@
  * - the tool list is the same whatever the person's settings (nothing says it
  *   changed); the agent is told the settings after its first result and again
  *   after a result once they changed;
+ * - an analysis's run answers with the head of its result and with what the
+ *   page says to know before it is trusted;
  * - a change the settings ask about: the page's confirm card, and the app's
  *   own MCP elicitation; the app's Decline answers the card, and the agent
  *   reads that the person declined; the app giving up on a call while it
  *   waits withdraws the card; "This connection" in the card allows the next
  *   ones too;
+ * - labels pushed from the notebook are a field its computations take
+ *   (`compute_paga`), and the session the notebook applies brings the graph
+ *   back by that field, under the names the person has given it since;
  * - `cellucid mcp --open` serves a file itself, and its viewer stops with it.
+ *   The page it serves runs the page bundle, as a deployed site does, though
+ *   it is a copy of the test server's page, which runs its sources.
  *
- * Needs CELLUCID_PYTHON set to an interpreter with cellucid's dependencies and
- * the MCP SDK (`pip install 'cellucid[mcp]'`); without it the file is skipped,
- * as the other live-server specs are, and CELLUCID_REQUIRE_VIEWERS=1 (set by
- * the CI job that runs this spec) makes that a failure. Both processes run the
- * cellucid-python checkout beside this repository (or CELLUCID_PYTHON_ROOT).
+ * Needs CELLUCID_PYTHON set to an interpreter with cellucid's dependencies;
+ * without it the file is skipped, as the other live-server specs are, and
+ * CELLUCID_REQUIRE_VIEWERS=1 (set by the CI job that runs this spec) makes
+ * that a failure. Both processes run the cellucid-python checkout beside this
+ * repository (or CELLUCID_PYTHON_ROOT).
  */
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -54,24 +61,45 @@ const PYTHON_SOURCE = path.join(
 // The notebook side: a viewer of 60 cells in three clusters (a script's
 // AnnDataViewer, its page this checkout's app), published to agents. It
 // serves on a port the system picks, so no other run holds it; its address is
-// its one JSON line among whatever the viewer prints for the person.
+// the first JSON line among whatever the viewer prints for the person. Each
+// line it is sent names what to run next in the notebook, and it answers with
+// what that said, as one JSON line.
 const HOST = `
 import json, sys
-import anndata as ad, numpy as np, pandas as pd
+import anndata as ad, numpy as np, pandas as pd, scipy.sparse as sp
 import cellucid.jupyter as jupyter
 
 rng = np.random.default_rng(7)
 adata = ad.AnnData(
-    X=rng.random((60, 3), dtype=np.float32),
-    obs=pd.DataFrame({"leiden": pd.Categorical([str(i % 3) for i in range(60)])}, index=[f"c{i}" for i in range(60)]),
+    # Counts: of a gene that tells the first cluster, of one that tells the time, and of one alike in all.
+    X=rng.poisson(2 + 8 * np.stack([np.arange(60) % 3 == 0, np.arange(60) < 30, np.ones(60)], axis=1)).astype(np.float32),
+    # A donor's cells are of one time point, and of every cluster.
+    obs=pd.DataFrame({"leiden": pd.Categorical([str(i % 3) for i in range(60)]), "donor": pd.Categorical([f"d{i // 15}" for i in range(60)]),
+                      "time": pd.Categorical(["before" if i < 30 else "after" for i in range(60)])}, index=[f"c{i}" for i in range(60)]),
     var=pd.DataFrame(index=["g1", "g2", "g3"]),
     obsm={"X_umap": rng.random((60, 2), dtype=np.float32)},
+    # Each cell joined to the next three.
+    obsp={"connectivities": sum(sp.csr_matrix(np.roll(np.eye(60, dtype=np.float32), at, axis=1)) for at in (-3, -2, -1, 1, 2, 3))},
 )
 viewer = jupyter.AnnDataViewer(adata, port=0, auto_open=False, dataset_name="Local agents", dataset_id="local-agents",
                                web_source_url=sys.argv[1], web_cache_dir=sys.argv[2])
 print(json.dumps({"url": viewer.viewer_url}), flush=True)
+
+def push():
+    halves = pd.Categorical.from_codes(np.arange(60) // 30, ["low", "high"])
+    viewer.push(pd.Series(halves, index=adata.obs_names), key="Halves").result(60)
+    return {}
+
+def apply():
+    held = adata.copy()
+    report = viewer.apply_session_to_anndata(held, viewer.request_session(), dry_run=False)
+    rows = {row.name: [row.status, row.note] for row in report.plan.rows if row.kind == "computed"}
+    return {"rows": rows, "groups": held.uns["paga"]["groups"], "sizes": held.uns["Sides_sizes"].tolist(),
+            "categories": list(held.obs["Sides"].cat.categories)}
+
 try:
-    sys.stdin.readline()
+    for line in sys.stdin:
+        print(json.dumps({"push": push, "apply": apply}[line.strip()]()), flush=True)
 finally:
     viewer.stop()
 `;
@@ -109,6 +137,12 @@ function start(args, env, { console = false } = {}) {
     const index = waiters.findIndex(waiter => waiter.match(message));
     if (index === -1) messages.push(message);
     else waiters.splice(index, 1)[0].resolve(message);
+  });
+  // A process that has ended sends nothing more: every wait fails now, saying how it ended, instead of at its timeout.
+  child.once('close', (code, signal) => {
+    if (broken !== null) return;
+    broken = new Error(`it ended (${signal ?? `exit ${code}`}) before the message; printed: ${JSON.stringify(printed)}; stderr: ${stderr}`);
+    for (const waiter of waiters.splice(0)) waiter.reject(broken);
   });
   return {
     child,
@@ -151,7 +185,7 @@ test('an agent app drives a notebook viewer through cellucid mcp: steps, Undo tu
     await expect(page.locator('#dataset-name')).toHaveText('Local agents', { timeout: 60_000 });
     await waitForHistory(page);
 
-    app = start(['-m', 'cellucid.cli', 'mcp'], env);
+    app = start(['-m', 'cellucid', 'mcp'], env);
     let id = 0;
     const request = (method, params = {}) => {
       id += 1;
@@ -241,9 +275,75 @@ test('an agent app drives a notebook viewer through cellucid mcp: steps, Undo tu
     expect((await call('color_by', { field: { source: 'var', key: 'g2' } })).isError).toBe(false);
     await expect(card).toHaveCount(0);
     expect((await steps()).map(entry => entry.agent)).toEqual(['Claude Code']);
+
+    // An analysis's run answers with its result's head, and with what the page warns of: groups of different donors.
+    const cautionsOf = async groupBy => {
+      expect((await call('analysis_markers_set', { options: { groupBy } })).isError).toBe(false);
+      const ran = await call('analysis_run', { analysis: 'markers' });
+      expect(ran.isError, JSON.stringify(ran)).toBe(false);
+      const { head } = resultJson(ran.content[0].text);
+      expect(head.rows.length).toBeGreaterThan(0);
+      expect(head.total_rows).toBe(head.rows.length);
+      return head.about.cautions ?? [];
+    };
+    expect(await cautionsOf('time')).toEqual([expect.stringMatching(/^Cells as replicates: .*\(donor\)/)]);
+    expect(await cautionsOf('leiden')).toEqual([]);
     expect(errors).toEqual([]);
   } finally {
     // Both end when their stdin closes (the app ends cellucid mcp; the host stops its viewer).
+    const ended = child => (child.exitCode !== null ? Promise.resolve() : new Promise(resolve => child.once('exit', resolve)));
+    app?.child.stdin.end();
+    host.child.stdin.end();
+    await Promise.all([app === null ? null : ended(app.child), ended(host.child)]);
+    rmSync(agents, { recursive: true, force: true });
+  }
+});
+
+test('labels pushed from the notebook are what an agent app\'s compute_paga groups by, and the session applied brings the graph back by them, as they are called now', async ({ page }) => {
+  test.setTimeout(240_000);
+  const errors = observeProductErrors(page);
+  const agents = mkdtempSync(path.join(tmpdir(), 'cellucid-agents-'));
+  const env = {
+    ...process.env,
+    CELLUCID_AGENTS_DIR: agents,
+    PYTHONPATH: [PYTHON_SOURCE, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
+  };
+  const host = start(['-c', HOST, APP_ORIGIN, path.join(agents, 'web')], env, { console: true });
+  let app = null;
+  try {
+    const { url } = await host.next(() => true, 120_000);
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await waitForHistory(page);
+    const notebook = async what => {
+      host.child.stdin.write(`${what}\n`);
+      return host.next(() => true, 120_000);
+    };
+    await notebook('push');
+
+    app = start(['-m', 'cellucid', 'mcp'], env);
+    let id = 0;
+    const request = (method, params = {}) => {
+      id += 1;
+      const own = id;
+      app.send({ jsonrpc: '2.0', id: own, method, params });
+      return app.next(message => message.id === own && !('method' in message), 120_000);
+    };
+    const call = async (name, args) => {
+      const { result } = await request('tools/call', { name, arguments: args });
+      expect(result.isError, JSON.stringify(result.content)).toBe(false);
+      return resultJson(result.content[0].text);
+    };
+    await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: '2' } });
+    app.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+    await call('compute_paga', { groups: 'Halves' });
+    await call('field_rename', { field: { source: 'obs', key: 'Halves' }, name: 'Sides' });
+    await call('category_rename', { field: { source: 'obs', key: 'Sides' }, category: 'low', name: 'left' });
+
+    expect(await notebook('apply')).toEqual({
+      rows: { 'uns/paga': ['write', null], 'uns/Halves_sizes': ['write', null] }, groups: 'Sides', sizes: [30, 30], categories: ['left', 'high'],
+    });
+    expect(errors).toEqual([]);
+  } finally {
     const ended = child => (child.exitCode !== null ? Promise.resolve() : new Promise(resolve => child.once('exit', resolve)));
     app?.child.stdin.end();
     host.child.stdin.end();
@@ -262,7 +362,9 @@ test('cellucid mcp --open serves a file in a viewer of its own and drives it; th
     PYTHONPATH: [PYTHON_SOURCE, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
   };
   const file = fileURLToPath(new URL('./fixtures/catalog/current-ui.h5ad', import.meta.url));
-  const app = start(['-m', 'cellucid.cli', 'mcp', '--open', file, '--no-browser', '--web-source-url', APP_ORIGIN, '--web-cache-dir', path.join(agents, 'web')], env);
+  // Its viewer serves on a port the system picks, as the notebook side's does: a fixed one (8765, or the next free)
+  // is taken by another run's viewer on this machine once this one stops, and would answer for it below.
+  const app = start(['-m', 'cellucid', 'mcp', '--open', file, '--port', '0', '--no-browser', '--web-source-url', APP_ORIGIN, '--web-cache-dir', path.join(agents, 'web')], env);
   let url = null;
   try {
     let id = 0;
@@ -274,13 +376,23 @@ test('cellucid mcp --open serves a file in a viewer of its own and drives it; th
     };
     await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'cursor-vscode', version: '1' } });
     app.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
-    // Its address is said on stderr; stdout carries only the protocol.
-    await expect.poll(() => /Cellucid viewer: (\S+)/.exec(app.stderr())?.[1] ?? null, { timeout: 120_000 }).not.toBeNull();
-    url = /Cellucid viewer: (\S+)/.exec(app.stderr())[1];
+    // Its address is said on stderr, or why its viewer could not open (the server stays up); stdout carries only
+    // the protocol.
+    const said = () => /Cellucid viewer: (\S+)|The Cellucid viewer of .* could not open: .*/.exec(app.stderr());
+    await expect.poll(() => said()?.[0] ?? null, { timeout: 120_000 }).not.toBeNull();
+    expect(said()[0], 'what cellucid mcp --open said of its viewer').toMatch(/^Cellucid viewer: /);
+    url = said()[1];
+    const scripts = [];
+    page.context().on('request', asked => {
+      const { pathname } = new URL(asked.url());
+      if (pathname.endsWith('.js')) scripts.push(pathname);
+    });
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     await waitForHistory(page);
     // The app is the package's own to serve here, so it is served isolated.
     expect(await page.evaluate(() => globalThis.crossOriginIsolated)).toBe(true);
+    expect(scripts.filter(script => script.startsWith('/assets/page/')).length).toBeGreaterThan(0);
+    expect(scripts).not.toContain('/assets/js/app/main.js');
     await expect.poll(async () => resultJson((await request('tools/call', { name: 'cellucid_status', arguments: {} })).result.content[0].text).connected, { timeout: 60_000 }).toBe(true);
     const field = await fieldNotShown(page);
     const colored = (await request('tools/call', { name: 'color_by', arguments: { field: { source: 'obs', key: field } } })).result;

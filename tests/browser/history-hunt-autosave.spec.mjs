@@ -9,8 +9,9 @@
 import { closePageAsCrash, closePageWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { continueWhereLeftOff, dismissWelcome } from './helpers/welcome.mjs';
-import { takeSteps, waitForHistory } from './helpers/state-history.mjs';
+import { savedStatesOnceSaid, stepsKept, takeSteps, waitForHistory, whenHistoryKept } from './helpers/state-history.mjs';
 import { observeProductErrors } from './helpers/history-hunt.mjs';
+import { notificationsShown } from './helpers/what-pages-said.mjs';
 
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=history-hunt-autosave`;
 const CELL_TYPE = Object.freeze({ source: 'obs', key: 'cell_type' });
@@ -25,18 +26,6 @@ async function open(page) {
   await waitForHistory(page);
 }
 
-
-function savedStates(page) {
-  return page.evaluate(() => window._cellucidHistories.savedStates.list());
-}
-
-function ownSteps(page) {
-  return page.evaluate(async () => {
-    const list = await window._cellucidHistories.savedStates.list();
-    return list.find(state => state.current)?.steps ?? 0;
-  });
-}
-
 test('a page killed while it writes leaves a saved state that reopens as it was at one of its steps', async ({ page, context }) => {
   test.setTimeout(180_000);
   await open(page);
@@ -44,7 +33,7 @@ test('a page killed while it writes leaves a saved state that reopens as it was 
   const steps = [];
   for (let i = 0; i < 60; i++) steps.push(i % 2 === 0 ? hide(['gamma']) : show(['gamma']), ['setting.set', { setting: 'point-size', value: 10 + i }]);
   await takeSteps(page, steps.slice(0, 20));
-  await expect.poll(() => ownSteps(page)).toBe(20);
+  await expect.poll(() => stepsKept(page)).toBe(20);
   await page.evaluate(async list => {
     const { getActions } = await import('/assets/js/app/actions/index.js');
     for (const [type, params] of list) await getActions().dispatch(type, params);
@@ -57,8 +46,8 @@ test('a page killed while it writes leaves a saved state that reopens as it was 
   const errors = observeProductErrors(reopened);
   await open(reopened);
   await continueWhereLeftOff(reopened);
-  await expect.poll(() => reopened.evaluate(() => [...document.querySelectorAll('.notification-message')].map(e => e.textContent.trim())), { timeout: 60_000 })
-    .toContain('Session fully restored.');
+  await expect.poll(async () => (await notificationsShown(reopened)).map(notice => notice.message), { timeout: 60_000 })
+    .toContainEqual(expect.stringContaining('Session fully restored.'));
   // Whole: every step reachable, and the state shown is what its head recorded.
   const facts = await reopened.evaluate(async () => {
     const { getStateDomains } = await import('/assets/js/app/actions/index.js');
@@ -80,7 +69,7 @@ test('two tabs continuing one saved state: it reopens as the history of one of t
   await open(page);
   // The fixture opens colored by cell_type (its first coloring): score is the step.
   await takeSteps(page, [['color.by', { field: SCORE }]]);
-  await expect.poll(() => ownSteps(page)).toBe(1);
+  await expect.poll(() => stepsKept(page)).toBe(1);
   // A second tab on the same dataset continues it while the first is still open.
   const second = await context.newPage();
   await open(second);
@@ -91,8 +80,8 @@ test('two tabs continuing one saved state: it reopens as the history of one of t
   // Each tab goes on with its own work.
   await takeSteps(page, [hide(['gamma']), hide(['alpha'])]);
   await takeSteps(second, [hide(['beta'])]);
-  await page.evaluate(() => window._cellucidHistories.flush());
-  await second.evaluate(() => window._cellucidHistories.flush());
+  await whenHistoryKept(page);
+  await whenHistoryKept(second);
   const tabs = {};
   for (const [name, each] of [['first', page], ['second', second]]) {
     tabs[name] = await each.evaluate(() => {
@@ -100,7 +89,7 @@ test('two tabs continuing one saved state: it reopens as the history of one of t
       return [...tree.steps.values()].map(step => `${step.id}<${step.parent}:${step.label}`).sort();
     });
   }
-  const states = (await savedStates(page)).filter(state => state.kind === 'autosave');
+  const states = (await savedStatesOnceSaid(page)).filter(state => state.kind === 'autosave');
   // A third tab opens what this browser kept.
   const third = await context.newPage();
   await open(third);
@@ -110,7 +99,7 @@ test('two tabs continuing one saved state: it reopens as the history of one of t
       try {
         const source = await window._cellucidHistories.savedStates.read(id);
         const { history } = await source.readEager();
-        out.push(history.trackers.flatMap(tracker => tracker.steps.map(step => `${step.id}<${step.parent}:${step.label}`)).sort());
+        out.push(history.histories.flatMap(history => history.steps.map(step => `${step.id}<${step.parent}:${step.label}`)).sort());
       } catch (error) {
         out.push(`unreadable: ${error.message}`);
       }

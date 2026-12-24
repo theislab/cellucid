@@ -16,6 +16,7 @@ import {
   buildShareUrl,
   embedHtml,
 } from '../assets/js/app/ui/modules/share-dialog.js';
+import { dataLinkLeavesOutAccess, sharedSessionOf } from '../assets/js/app/url-state.js';
 
 const page = query => `http://127.0.0.1:8765/?${query}`;
 
@@ -56,6 +57,20 @@ test('a file, a notebook and a server on this computer have no link', () => {
     'a file on this computer',
   );
   assert.equal(buildShareUrl('local-demo', page('source=local-demo')), null, 'no dataset');
+});
+
+test('a link with a session names its file beside the data, and no subsample: the session says which cells are open', () => {
+  const session = 'https://example.org/a.cellucid-session';
+  assert.equal(
+    buildShareUrl('link', page('data=gh%3Aowner%2Frepo%2Fexports&dataset=atlas&cells=10%25&seed=7'), session),
+    `${PUBLIC_APP_URL}?dataset=atlas&data=gh%3Aowner%2Frepo%2Fexports&session=${encodeURIComponent(session)}`,
+  );
+  // The page's own session is not carried unless it is asked for, and one of data nobody else can open makes no link.
+  const own = page(`data=gh%3Aowner%2Frepo&session=${encodeURIComponent(`${session}?token=secret`)}`);
+  assert.equal(buildShareUrl('link', own), `${PUBLIC_APP_URL}?data=gh%3Aowner%2Frepo`);
+  assert.equal(sharedSessionOf(own), session);
+  assert.equal(dataLinkLeavesOutAccess(own, 'session'), true);
+  assert.equal(buildShareUrl('local-user', page(''), session), null);
 });
 
 test('the badge and the embed carry exactly the link', () => {

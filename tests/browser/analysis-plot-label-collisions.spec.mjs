@@ -9,7 +9,7 @@
  * What this pins down is the collision a constant that works in one box
  * causes in the other:
  *
- * 1. The volcano plot's x-axis title `log₂ Fold Change` clears the `Down (n)`
+ * 1. The volcano plot's x-axis title clears the `Down (n)`
  *    entry of its own legend, in the sidebar preview and in the expanded
  *    overlay alike. The legend is not at `y: -0.14` (a fraction of the plot
  *    area's height) because Plotly places a bottom axis title within the
@@ -25,12 +25,41 @@
  *    preview, its dots do not run into each other in the expanded view, and
  *    its gene names do not where the panel is narrow: the legends are not
  *    placed in fractions of a plot area whose height the preview does not
- *    fix.
+ *    fix. A gene set's name longer than its genes' columns ends inside the
+ *    plot.
  *
- * 4. The correlation plot's per-page R² boxes are stacked more than one box
+ * 4. The enrichment plot names 20 groups in the sidebar at its narrowest
+ *    without a scroll, and its row of legend dots ends inside the plot.
+ *
+ * 5. The correlation plot's per-page R² boxes are stacked more than one box
  *    is tall apart (not 15% of the plot's height), so the second does not
  *    cover the first in the two-page preview or in the expanded view, nor
  *    run under the legend in a narrow panel.
+ *
+ * 6. A legend of several rows above a plot ends above its marks and begins
+ *    under the plot's toolbar at every size:
+ *    on the page it is left out where the plot would have no room under it,
+ *    and in a file never, which is as high as it needs. A pie's own title
+ *    stands clear between the legend and the pie.
+ *
+ * 7. An axis's title ends inside the figure: one longer than the sidebar
+ *    preview leaves it (a field's own key, a value's long name) stands on two
+ *    lines there, whole, and on one in the expanded view.
+ *
+ * 7. Composition's bars by sample name every condition once under its bars,
+ *    whole where its bars are wide enough, and every sample above them.
+ *
+ * 8. The samples' map of a study with many fields and samples keeps its two
+ *    tables apart in a box lower than their rows, saying how many it shows,
+ *    writes a number only in a cell that holds it, and ends the key of its
+ *    colors inside the map.
+ *
+ * 9. What a person writes on a plot (its title, its axes' names) stands over it
+ *    and at its axes, clear of all the plot says itself, on the page and in
+ *    its file; an axis whose ends they wrote is drawn from one to the other.
+ *
+ * 10. The title over a color bar that lies stands clear of the bar in a font
+ *    whose lines are taller than the interface's.
  *
  * Every plot laid out for its size is laid out again when it is resized
  * (`plots/size-fit.js`), so the checks also resize a drawn plot.
@@ -42,6 +71,8 @@
  * demand a thinning far more aggressive than the glyphs need.
  */
 import { expect, test } from './helpers/test.mjs';
+import { drawnAlone, drawnBeside } from '../helpers/dotplot-blocks.mjs';
+import { CASES, drawInPanel } from './helpers/plot-drawings.mjs';
 import { openPlotHarness } from './helpers/plot-harness.mjs';
 
 
@@ -95,6 +126,7 @@ const VOLCANO_OPTIONS = Object.freeze({
   pointSize: 6,
   showThresholdLines: true,
   highlightGenes: [],
+  xLimit: 0,
   colorScheme: 'default',
   legendPosition: 'auto',
 });
@@ -379,7 +411,8 @@ test.describe('analysis plot label collisions', () => {
         `the ${surface.name} surface must keep several category labels`,
       ).toBeGreaterThanOrEqual(3);
       const drawn = measured.ticks.map(tick => tick.text);
-      expect(drawn).toContain('Erythroid progenitor');
+      // A name longer than its share of the box is cut, never left out.
+      expect(drawn.some(text => text === 'Erythroid progenitor' || /^Eryth.*…/.test(text)), drawn.join(', ')).toBe(true);
       expect(drawn).toContain('Mast cell');
 
       const collisions = [];
@@ -428,7 +461,7 @@ test.describe('analysis plot label collisions', () => {
       expect(drawn, `both ends named at ${width} px`).toEqual(expect.arrayContaining(['PC1', 'PC50']));
       for (let i = 0; i < measured.ticks.length; i++) {
         for (let j = i + 1; j < measured.ticks.length; j++) {
-          if (quadsOverlap(measured.ticks[i].corners, measured.ticks[j].corners)) found.push(`${width} px: ${drawn[i]} × ${drawn[j]}`);
+          if (quadsOverlap(measured.ticks[i].corners, measured.ticks[j].corners)) found.push(`${width} px: ${drawn[i]} ${describeQuad(measured.ticks[i].corners)} × ${drawn[j]} ${describeQuad(measured.ticks[j].corners)}`);
         }
       }
     }
@@ -437,19 +470,45 @@ test.describe('analysis plot label collisions', () => {
 
   for (const surface of [...SURFACES, Object.freeze({ name: 'narrow sidebar', width: 200, height: 316 })]) {
     test(`dot plot names and legends never overprint (${surface.name})`, async ({ page }) => {
-      const found = await measureLabels(page, {
-        modulePath: '/assets/js/app/analysis/plots/types/dotplot.js',
-        data: dotplotData(),
-        width: surface.width,
-        height: Math.max(surface.height, 316),
-        minimumWidth: true,
-      });
-      expect(found.items.some(item => item.key.startsWith('colorbar'))).toBe(true);
-      expect(found.items.filter(item => item.key.startsWith('dot ')).length).toBe(5);
-      expect(found.overlaps, `overlapping labels in the ${surface.name} dot plot`).toEqual([]);
-      expect(found.outside, `labels past the edge of the ${surface.name} dot plot`).toEqual([]);
+      // With a bracket over a gene set's columns and without: the plot, and the color bar beside it, begin lower. A
+      // matrix has no size legend under the color bar. Proteins beside the genes have a color bar of their own.
+      const { genes } = dotplotData();
+      const beside = { ...drawnBeside(genes.slice(0, 5), ['CD3', 'CD19', 'CD45RA']), geneSets: [{ name: 'rna', start: 0, end: 5 }, { name: 'prot', start: 5, end: 8 }] };
+      for (const [kind, parts] of [['with a gene set', {}], ['without', { geneSets: [] }], ['a matrix', { geneSets: [], layout: 'matrix' }], ['proteins beside', beside]]) {
+        const found = await measureLabels(page, {
+          modulePath: '/assets/js/app/analysis/plots/types/dotplot.js',
+          data: { ...dotplotData(), ...parts },
+          width: surface.width,
+          height: Math.max(surface.height, 316),
+          minimumWidth: true,
+        });
+        expect(found.items.some(item => item.key.startsWith('colorbar')), kind).toBe(true);
+        // Two color bars beside a plot as low as this one leave its key of sizes the room of three.
+        expect(found.items.filter(item => item.key.startsWith('dot ')).length, kind).toBe(kind === 'a matrix' ? 0 : kind === 'proteins beside' && surface.name === 'expanded' ? 3 : 5);
+        expect(found.overlaps, `overlapping labels in the ${surface.name} dot plot, ${kind}`).toEqual([]);
+        expect(found.outside, `labels past the edge of the ${surface.name} dot plot, ${kind}`).toEqual([]);
+        // The color bar's title is whole, on as many lines as it takes.
+        const titles = await page.evaluate(() => [...document.querySelectorAll('#plot-host .cbtitle text')].map(({ textContent }) => textContent));
+        expect(titles.map(title => title.replaceAll(' ', '')).sort(), kind).toEqual((parts.scales ?? dotplotData().scales).map(({ label }) => label.replaceAll(' ', '')).sort());
+      }
     });
   }
+
+  test('an enrichment of 20 groups names every one in the sidebar at its narrowest, the sets over their marks, and in the expanded view', async ({ page }) => {
+    const modulePath = '/assets/js/app/analysis/plots/types/enrichment-plot.js';
+    const data = enrichmentData(20);
+    // The narrowest: `sidebar-metrics.js` `SIDEBAR_MIN_WIDTH_PX` less what stands left and right of a plot in the panel.
+    for (const width of [210, 490, 720]) {
+      const { minWidth, height } = await page.evaluate(async ([path, drawn, at]) => (await import(path)).default.panelRoom(drawn, { width: at }), [modulePath, data, width]);
+      expect(minWidth, `the width 20 groups need of ${width} px`).toBeLessThanOrEqual(width);
+      const found = await measureLabels(page, { modulePath, data, width, height });
+      expect(found.items.filter(item => /^label T cell \d+$/.test(item.key)).length, `groups named at ${width} px`).toBe(20);
+      expect(found.items.filter(item => data.sets.some(({ label }) => item.key.endsWith(` ${label}`))).length, `sets named whole at ${width} px`).toBe(data.sets.length);
+      expect(found.items.filter(item => item.key.startsWith('dot ')).length).toBe(5);
+      expect(found.overlaps, `overlapping labels at ${width} px`).toEqual([]);
+      expect(found.outside, `labels past the edge at ${width} px`).toEqual([]);
+    }
+  });
 
   for (const surface of [...SURFACES, Object.freeze({ name: 'narrow sidebar', width: 200, height: 180 })]) {
     test(`correlation statistics never overprint each other or the legend (${surface.name})`, async ({ page }) => {
@@ -466,6 +525,26 @@ test.describe('analysis plot label collisions', () => {
     });
   }
 
+  test('the samples\' map of 49 fields and 25 samples keeps its tables, their numbers and its key apart, from the sidebar to the expanded view', async ({ page }) => {
+    const data = samplesMapData();
+    for (const { width, height, view = 'all' } of [
+      { width: 320, height: 1200 }, { width: 800, height: 600 }, { width: 1200, height: 640 }, { width: 1200, height: 1900 }, { width: 800, height: 600, view: 'alike' },
+    ]) {
+      const box = `${view} at ${width} × ${height}`;
+      const { items, overlaps, outside } = await measureLabels(page, { modulePath: '/assets/js/app/analysis/plots/types/samples-map.js', data, options: { view }, width, height });
+      expect(overlaps, box).toEqual([]);
+      expect(outside, box).toEqual([]);
+      const said = items.map(({ key }) => /· (\d+) of 49/.exec(key)?.[1]).filter(shown => shown !== undefined);
+      const rows = items.filter(({ key }) => /^label field_/.test(key)).length;
+      expect(rows, box).toBeGreaterThan(0);
+      if (height > 1800) expect(said, box).toEqual([]);
+      else for (const shown of said) expect(rows, box).toBe(said.length * Number(shown) - (view === 'alike' ? 1 : said.length - 1));
+      // Its keys stand under the dots, within the map.
+      const right = Math.max(...items.filter(({ key }) => key === 'legend').map(({ right: end }) => end), 0);
+      if (view === 'all' && width > 520) expect(right, box).toBeLessThan(width / 2);
+    }
+  });
+
   test('the expanded correlation keeps one framed box per page', async ({ page }) => {
     const found = await measureLabels(page, {
       modulePath: '/assets/js/app/analysis/plots/types/scatterplot.js',
@@ -475,11 +554,269 @@ test.describe('analysis plot label collisions', () => {
       height: 380,
     });
     expect(found.items.filter(item => item.key.includes('R²')).map(item => item.key)).toEqual([
-      'annotation Page 1R² = 0.090**r = 0.300n = 300',
-      'annotation Rest of Page 1R² = 0.160***r = 0.400n = 300',
+      'annotation Page 1R² = 0.090r = 0.300n = 300',
+      'annotation Rest of Page 1R² = 0.160r = 0.400n = 300',
     ]);
     expect(found.items.some(item => item.key === 'legend')).toBe(true);
   });
+
+  const TYPES = ['Cardiomyocytes', 'Endothelial', 'Fibroblasts', 'Interstitial <cells>', 'Lymphoid cells', 'Mesothelial cells', 'Myeloid cells', 'Neuronal', 'Neuronal and glial progenitors', 'Smooth muscle', 'MEM'];
+  const COLORS = TYPES.map((_, at) => `hsl(${at * 32}, 70%, 50%)`);
+  const SAMPLES = Array.from({ length: 10 }, (_, at) => ({ label: `C${at + 82}_Kanemaru_et_al`, group: at < 6 ? 'F' : 'M' }));
+  for (const [name, plotType, options, data] of [
+    ['composition bars', 'composition-bars', {}, {
+      bars: { types: TYPES, typeColors: COLORS, bars: SAMPLES, among: '', proportions: true, values: new Array(TYPES.length * SAMPLES.length).fill(1 / TYPES.length) },
+      strips: null,
+    }],
+    ['violins side by side', 'violinplot', {}, ['F', 'M'].flatMap(pageName => TYPES.map((series, at) => (
+      { pageName, series, color: COLORS[at], values: Array.from({ length: 40 }, (_, cell) => Math.sin(cell + at) * 3 + at), variableInfo: { name: 'n_genes', kind: 'continuous' } }
+    )))],
+    ['the pies of two pages', 'pieplot', { maxCategories: TYPES.length }, ['Selected', 'Aged group'].map((pageName, page) => ({
+      pageName, values: TYPES.flatMap((type, at) => new Array(20 + ((at + page * 4) % TYPES.length) * 9).fill(type)),
+      categoryKey: TYPES.map((type, at) => ({ value: type, name: type, color: COLORS[at] })),
+    }))],
+  ]) {
+    test(`a legend of ${TYPES.length} rows above ${name} ends above the marks at every size, and a file has the room for it`, async ({ page }) => {
+      /** Where the legend ends and the plot area begins, the names it says, and how high the plot area is. */
+      const drawn = await page.evaluate(async ({ plotType: type, options: chosen, data: pageData }) => {
+        const [{ plotTypeOf }, { plotFileOf }] = await Promise.all([import('/assets/js/app/analysis/plots/plot-picture.js'), import('/assets/js/app/analysis/plots/plot-file.js')]);
+        const definition = await plotTypeOf(type);
+        const host = document.getElementById('plot-host');
+        const read = root => {
+          // Its background: what of it is cut stands past it.
+          const legend = root.querySelector('.legend .bg');
+          const names = [...root.querySelectorAll('.legendtext')];
+          const area = root.querySelector('.cartesianlayer .plot, .barlayer, .violinlayer, .pielayer');
+          const marks = [...area.querySelectorAll('path')].map(mark => mark.getBoundingClientRect()).filter(box => box.height > 0);
+          const titles = [...area.querySelectorAll('g.titletext')].map(title => title.getBoundingClientRect());
+          // What of the legend the toolbar would take the press of.
+          const buttons = [...root.querySelectorAll('.modebar-btn')].map(button => button.getBoundingClientRect()).filter(({ width }) => width > 0);
+          const covered = [...root.querySelectorAll('.legend .traces')].filter(entry => {
+            const box = entry.querySelector('.legendtoggle').getBoundingClientRect();
+            return buttons.some(button => box.left < button.right && box.right > button.left && box.top < button.bottom && box.bottom > button.top);
+          }).map(entry => entry.textContent);
+          return {
+            covered, titles: titles.map(({ top, bottom }) => ({ top, bottom })),
+            names: legend === null ? null : names.map(node => node.textContent),
+            legendEnds: legend?.getBoundingClientRect().bottom ?? null, namesEnd: Math.max(...names.map(node => node.getBoundingClientRect().bottom)),
+            marksBegin: Math.min(...marks.map(box => box.top)), legendBegins: legend === null ? null : legend.getBoundingClientRect().top - root.getBoundingClientRect().top,
+          };
+        };
+        const found = [];
+        // Its toolbar stands where the expanded view has it.
+        host.classList.add('analysis-modal-plot');
+        for (const [width, height] of [[210, 260], [336, 227], [454, 302], [454, 360], [720, 380], [1100, 600]]) {
+          Object.assign(host.style, { width: `${width}px`, height: `${height}px` });
+          host.replaceChildren();
+          await definition.render(pageData, { ...definition.defaultOptions, ...chosen }, host);
+          found.push({ at: `${width} x ${height} px on the page`, file: false, ...read(host) });
+        }
+        for (const [width, height] of [[89, 40], [89, 60], [120, 80], [183, 100]]) {
+          const file = await plotFileOf({ plotType: type, pageData, options: chosen }, { format: 'svg', size: { width, height, dpi: 300 }, title: 'A plot', otherVersion: null });
+          host.innerHTML = await file.image.text();
+          found.push({ at: `a file of ${width} x ${height} mm`, file: true, height, given: file.height, larger: file.larger, ...read(host.firstElementChild) });
+        }
+        return found;
+      }, { plotType, options, data });
+      for (const { at, file, names, covered, titles, namesEnd, legendEnds, legendBegins, marksBegin, height, given, larger } of drawn) {
+        if (file) expect(names, `the legend of ${at}`).not.toBeNull();
+        expect(titles.length, `the titles of ${at}`).toBe(plotType === 'pieplot' ? data.length : 0);
+        for (const { bottom } of titles) expect(marksBegin - bottom, `the room under a pie's title in ${at}`).toBeGreaterThan(2);
+        if (names === null) continue;
+        expect(covered, `names under the toolbar in ${at}`).toEqual([]);
+        for (const { top } of titles) expect(top, `where a pie's title begins in ${at}`).toBeGreaterThanOrEqual(legendEnds);
+        expect([...names].sort(), at).toEqual([...TYPES].sort());
+        expect(legendBegins, `where the legend begins in ${at}`).toBeGreaterThanOrEqual(0);
+        expect(namesEnd, `where the last name ends in the legend of ${at}`).toBeLessThanOrEqual(legendEnds);
+        expect(legendEnds, `where the legend ends in ${at}`).toBeLessThanOrEqual(marksBegin + 1);
+        if (file) expect(larger, `${at} is ${given} mm high`).toBe(given > height);
+      }
+      const shown = new Map(drawn.map(one => [one.at, one.names !== null]));
+      expect(shown.get('210 x 260 px on the page'), 'the sidebar is too low for it').toBe(false);
+      expect(shown.get('1100 x 600 px on the page'), 'the expanded view has the room').toBe(true);
+    });
+  }
+
+  test('a pie says the names of three categories in the sidebar\'s preview, where a plot with axes leaves its legend out', async ({ page }) => {
+    const names = await page.evaluate(async (types) => {
+      const { plotTypeOf } = await import('/assets/js/app/analysis/plots/plot-picture.js');
+      const drawnAs = async (type, data) => {
+        const definition = await plotTypeOf(type);
+        const host = document.createElement('div');
+        Object.assign(host.style, { width: '200px', height: '180px' });
+        document.getElementById('plot-host').replaceChildren(host);
+        await definition.render(data, { ...definition.defaultOptions }, host);
+        return [...host.querySelectorAll('.legendtext')].map(node => node.textContent);
+      };
+      const categoryKey = types.map((name, at) => ({ value: name, name, color: `hsl(${at * 90}, 70%, 50%)` }));
+      return {
+        pie: await drawnAs('pieplot', [{ pageName: 'Selected', values: types.flatMap((type, at) => new Array(3 - at).fill(type)), categoryKey }]),
+        histogram: await drawnAs('histogram', types.map(pageName => ({ pageName, values: [1, 2, 2, 3, 3, 3], variableInfo: { name: 'n_genes', kind: 'continuous' } }))),
+      };
+    }, TYPES.slice(0, 3));
+    expect(names).toEqual({ pie: TYPES.slice(0, 3), histogram: [] });
+  });
+
+  const LONG_TITLE = 'Share of the cells <moved> by it';
+  const cells = Array.from({ length: 400 }, (_, index) => Math.sin(index) * 3 + (index % 7));
+  const batches = ['P1', 'P2', 'P3'];
+  for (const [name, axes, data] of [
+    ['barplot', ['y'], [{ pageName: 'Batches', categories: batches, heights: [0.2, 0.5, 0.3], heightsLabel: LONG_TITLE, variableInfo: { name: LONG_TITLE } }]],
+    ['histogram', ['x'], [{ pageName: 'Cells', values: cells, variableInfo: { name: 'percent_of_the_counts_in_mitochondrial_genes' } }]],
+    ['violinplot', ['y'], batches.map(pageName => ({ pageName, values: cells, variableInfo: { name: 'percent_counts_mitochondrial' } }))],
+    ['scatterplot', ['x', 'y'], [{ ...correlationData()[0], xLabel: 'percent_of_the_counts_in_mitochondrial_genes', yLabel: 'percent_counts_mitochondrial', colorValues: undefined, colorVariable: undefined }]],
+  ]) {
+    test(`the ${name}'s axis titles end inside the figure, whole: on two lines where one is too long`, async ({ page }) => {
+      const modulePath = `/assets/js/app/analysis/plots/types/${name}.js`;
+      /** The titles as they are read, by axis, and how many lines each is drawn on. */
+      const titles = () => page.evaluate(which => Object.fromEntries(which.map(axis => {
+        const text = document.querySelector(`#plot-host .g-${axis}title text`);
+        const lines = [...text.querySelectorAll('tspan.line')];
+        return [axis, { lines: Math.max(1, lines.length), text: text.textContent }];
+      })), axes);
+      const drawnOn = async (width, height, resizeTo = null) => {
+        const { outside, overlaps } = await measureLabels(page, { modulePath, data, width, height, resizeTo });
+        expect({ outside, overlaps }, `${name} at ${resizeTo ?? width} x ${height}`).toEqual({ outside: [], overlaps: [] });
+        return titles();
+      };
+      const expanded = await drawnOn(720, 380);
+      const preview = await drawnOn(224, 180);
+      const { yLabel, xLabel, heightsLabel, variableInfo } = data[0];
+      for (const axis of axes) {
+        const whole = (axis === 'x' ? xLabel : yLabel ?? heightsLabel) ?? variableInfo.name;
+        expect(expanded[axis], `${axis}, expanded`).toEqual({ lines: 1, text: whole });
+        // The space a line is broken at is not drawn.
+        expect(preview[axis].lines, `${axis}, preview`).toBe(2);
+        expect(whole.replaceAll(' ', '')).toBe(preview[axis].text.replaceAll(' ', ''));
+      }
+      // Wider, a horizontal axis's title is whole again on one line.
+      if (axes.includes('x')) expect((await drawnOn(224, 180, 720)).x.lines).toBe(1);
+      if (axes.includes('x')) expect((await drawnOn(720, 180, 224)).x.lines).toBe(2);
+    });
+  }
+
+  for (const [name, conditions, samples] of [
+    ['two conditions of the same thirteen donors', ['Healthy', 'Severe COVID-19'], Array.from({ length: 13 }, (_, donor) => `D${donor + 1}`)],
+    ['six conditions of long names', ['Healthy control', 'Mild COVID-19', 'Moderate COVID-19', 'Severe COVID-19, day 0 to 10', 'Severe COVID-19, day 11 to 20', 'Influenza A'], ['S1', 'S2', 'S3']],
+    ['a condition of one sample beside one of ten', ['Pancreatic ductal adenocarcinoma', 'Normal'], null],
+  ]) {
+    test(`composition bars name every condition under its samples: ${name}`, async ({ page }) => {
+      const modulePath = '/assets/js/app/analysis/plots/types/composition-bars.js';
+      const bars = conditions.flatMap((group, at) => (samples ?? (at === 0 ? ['P1'] : Array.from({ length: 10 }, (_, i) => `N${i + 1}`))).map(label => ({ label, group })));
+      const types = ['B cell', 'T cell', 'Monocyte'];
+      const data = { bars: { types, typeColors: ['#4e79a7', '#f28e2b', '#59a14f'], bars, values: Float64Array.from({ length: types.length * bars.length }, () => 1 / types.length), among: '', proportions: true }, strips: null };
+      for (const [width, height, resizeTo] of [[224, 260, null], [380, 260, null], [820, 420, null], [820, 260, 224], [224, 260, 820]]) {
+        const where = `${resizeTo ?? width} x ${height}`;
+        const found = await measureLabels(page, { modulePath, data, width, height, resizeTo });
+        expect({ outside: found.outside, overlaps: found.overlaps }, where).toEqual({ outside: [], overlaps: [] });
+        const named = found.items.filter(item => item.key.startsWith('annotation ')).sort((a, b) => a.left - b.left);
+        // A name its bars are not wide for runs down and may be cut, never so that two read alike; what stands of it stands as in the whole.
+        const written = named.map(item => item.key.slice('annotation '.length));
+        expect(new Set(written).size, `${where}: ${written.join(' | ')}`).toBe(conditions.length);
+        written.forEach((name, at) => {
+          const whole = conditions[at].replaceAll(' ', '');
+          const stretches = name.replaceAll(' ', '').split('…');
+          let from = 0;
+          for (const stretch of stretches) {
+            const found = whole.indexOf(stretch, from);
+            expect(found, `${where}: ${name}`).toBeGreaterThanOrEqual(from);
+            from = found + stretch.length;
+          }
+          expect(stretches.join('').length, `${where}: ${name}`).toBeGreaterThan(3);
+        });
+        // Under the names of the samples.
+        const ticks = found.items.filter(item => item.key.startsWith('label ') && bars.some(({ label }) => item.key === `label ${label}`));
+        expect(Math.min(...named.map(item => item.top)), where).toBeGreaterThan(Math.max(...ticks.map(item => item.bottom)) - 0.5);
+      }
+    });
+  }
+
+  test('a title over a color bar stands clear of it in a font of taller lines, on every plot type', async ({ page }) => {
+    // Engines round a font's lines to whole pixels, some up: the interface's own font, its lines higher and deeper by
+    // more than that (WebKit draws it as it is).
+    await page.addStyleTag({ content: `@font-face { font-family: 'Inter'; font-weight: 100 900; src: url('/assets/fonts/inter-latin.woff2') format('woff2'); ascent-override: 110%; descent-override: 45%; }` });
+    await page.evaluate(() => document.fonts.load('10px Inter'));
+    const under = [];
+    for (const { name, type, data, options } of CASES) {
+      await drawInPanel(page, { type, data, options });
+      for (const { width, height } of [{ width: 224, height: 400 }, { width: 720, height: 460 }]) {
+        const { overlaps } = await measureLabels(page, { options, width, height });
+        expect(overlaps.filter(found => found.endsWith('× its title')), `${name} at ${width} px`).toEqual([]);
+        if (await page.evaluate(() => [...document.querySelectorAll('#plot-host .colorbar')].some(bar => bar.querySelector('.cbtitle text') !== null && bar.querySelector('.cbfills').getBBox().width > bar.querySelector('.cbfills').getBBox().height))) under.push(`${type} at ${width}`);
+      }
+    }
+    expect(new Set(under).size, `titles over a bar that lies: ${under.join(', ')}`).toBeGreaterThan(3);
+  });
+
+  const WRITTEN = { title: 'What the cells of <these> groups hold', xName: 'Across & along', yName: 'Upwards' };
+  // Four plots a test: one page draws them all.
+  for (let first = 0; first < CASES.length; first += 4) {
+    const four = CASES.slice(first, first + 4);
+    test(`what is written on a plot stands over it and at its axes, on the page and in its file: ${four.map(({ name }) => name).join(', ')}`, async ({ page }) => {
+      for (const { name, type, data, options } of four) {
+        await test.step(name, async () => {
+          await drawInPanel(page, { type, data, options });
+          /** What of it the plot takes, and with it the ends of its axes of numbers: a tenth of what each shows further in. */
+          const { written, ends } = await page.evaluate(async words => {
+            const { PlotRegistry } = await import('/assets/js/app/analysis/shared/plot-registry-utils.js');
+            const { plotType, options: own } = window.__pictureDrawing;
+            const drawnWith = PlotRegistry.mergeOptions(plotType, own);
+            const taken = Object.entries(PlotRegistry.get(plotType).optionSchema).filter(([, { group, showWhen }]) => group === 'names' && (showWhen?.(drawnWith) ?? true)).map(([option]) => option);
+            const full = document.querySelector('#plot-host .js-plotly-plot')._fullLayout;
+            const limits = {};
+            for (const side of ['x', 'y'].filter(each => taken.includes(`${each}From`))) {
+              const { range: [from, to], tickformat, type: scale } = full[`${side}axis`];
+              const read = value => (scale === 'log' ? 10 ** value : value) * (tickformat?.endsWith('%') ? 100 : 1);
+              limits[side] = [from + (to - from) / 10, to - (to - from) / 10].map(read);
+            }
+            return { written: Object.fromEntries(Object.entries(words).filter(([option]) => taken.includes(option))), ends: limits };
+          }, WRITTEN);
+          const limits = Object.fromEntries(Object.entries(ends).flatMap(([side, [from, to]]) => [[`${side}From`, from], [`${side}To`, to]]));
+          const names = Object.values(written);
+          // In the sidebar a plot that says its room has it, with its title's: one its names need wider scrolls.
+          const preview = await page.evaluate(async chosen => {
+            const { previewRoom } = await import('/assets/js/app/analysis/ui/components/plot-room.js');
+            const { plotType, pageData, options: own } = window.__pictureDrawing;
+            const panel = document.createElement('div');
+            panel.style.width = '224px';
+            const inPanel = panel.appendChild(document.createElement('div'));
+            document.body.append(panel);
+            const room = previewRoom(inPanel, { plotType, pageData, options: { ...own, ...chosen } });
+            panel.remove();
+            return { width: Math.max(224, room?.minWidth ?? 0), height: room?.height ?? 300 };
+          }, { ...written, ...limits });
+          for (const { width, height } of [{ width: 720, height: 460 }, preview]) {
+            const at = `${width} x ${height}`;
+            const bare = await measureLabels(page, { options: { ...options, ...limits }, width, height });
+            const drawn = await measureLabels(page, { options: { ...options, ...written, ...limits }, width, height });
+            const isNew = found => !bare.overlaps.includes(found) && !bare.outside.includes(found);
+            expect({ overlaps: drawn.overlaps.filter(isNew), outside: drawn.outside.filter(isNew) }, at).toEqual({ overlaps: [], outside: [] });
+            if (width === 720) expect(names.filter(words => !drawn.items.some(({ key }) => key.endsWith(` ${words}`))), `not drawn at ${at}`).toEqual([]);
+            const title = drawn.items.find(({ key }) => key.startsWith('title '));
+            const over = drawn.items.filter(item => item !== title && item.top < title.bottom - 0.5).map(({ key }) => key);
+            expect(over, `not under the title at ${at}`).toEqual([]);
+            for (const [side, range] of Object.entries(ends)) {
+              for (const [end, value] of range.entries()) expect(drawn.ranges[side][end], `${side}, end ${end}, at ${at}`).toBeCloseTo(value, 6);
+            }
+          }
+          // The file is the plot it was in the panel: every word of it, and no tick past the ends written.
+          const file = await page.evaluate(async chosen => {
+            const { plotFileOf } = await import('/assets/js/app/analysis/plots/plot-file.js');
+            const drawing = window.__pictureDrawing;
+            const { image } = await plotFileOf({ ...drawing, options: { ...drawing.options, ...chosen } }, { format: 'svg', size: { width: 183, height: 120, dpi: 300 }, title: 'A plot', otherVersion: null });
+            const svg = new DOMParser().parseFromString(await image.text(), 'image/svg+xml');
+            const ticks = side => [...svg.querySelectorAll(`.${side}tick text`)].map(node => Number.parseFloat(node.textContent.replace('−', '-'))).filter(Number.isFinite);
+            return { texts: [...svg.querySelectorAll('text')].map(node => node.textContent), ticks: { x: ticks('x'), y: ticks('y') } };
+          }, { ...written, ...limits });
+          expect(names.filter(words => !file.texts.includes(words)), 'not in the file').toEqual([]);
+          for (const [side, [from, to]] of Object.entries(ends)) {
+            expect(file.ticks[side].length, `the ticks of ${side} in the file`).toBeGreaterThan(0);
+            for (const tick of file.ticks[side]) expect(tick >= from - 1e-9 && tick <= to + 1e-9, `${tick} on ${side}, written from ${from} to ${to}`).toBe(true);
+          }
+        });
+      }
+    });
+  }
 
   for (const modulePath of [
     '/assets/js/app/analysis/plots/types/dotplot.js',
@@ -508,8 +845,10 @@ function dotplotData() {
   const n = genes.length * groups.length;
   const color = Array.from({ length: n }, (_, index) => (index * 37) % 100);
   return {
-    genes,
-    geneSets: [{ name: 'Set 1', start: 0, end: genes.length }],
+    // What the colors are, with the units of its values, as the dot plot's form says it (`dotplot-blocks.js`).
+    ...drawnAlone(genes, { label: 'Mean in expressing cells · log1p(norm.)' }),
+    // The first is wider than its three genes, and than the room left of them.
+    geneSets: [{ name: 'Ducts and the first endocrine progenitors', start: 0, end: 3 }, { name: 'Set 2', start: 3, end: genes.length }],
     groups,
     cellCounts: groups.map(() => 400),
     color,
@@ -517,12 +856,9 @@ function dotplotData() {
     // Every cell of a group holds a value of every gene.
     measured: Array.from({ length: n }, () => 400),
     mean: color,
-    colorLabel: 'Mean expression',
-    colorMap: 'Reds',
     maxDotSize: 'auto',
-    cellSizePx: 21,
     layout: 'dot',
-    swap: false,
+    swap: false, splits: null,
   };
 }
 
@@ -557,8 +893,38 @@ function correlationData() {
       yLabel: 'G2M_score',
       colorValues,
       colorVariable: 'cell_type',
+      // The legend's key of the cell types (`DataLayer.categoryKeyOf`), in the pancreas palette's first colors.
+      categoryKey: types.map((type, index) => ({ value: type, name: type, color: ['#ff9900', '#0077c8', '#ad50e0', '#ffe500', '#00b783', '#e61977', '#4cafee', '#d15f00'][index] })),
     };
   });
+}
+
+/** An enrichment's strongest sets in `groups` groups, the strongest dot as strong as a dot can say (`enrichment-table.js` `EnrichmentPicture`). */
+/** A study of 49 fields and 25 samples, colored by the sample. */
+function samplesMapData() {
+  const samples = Array.from({ length: 25 }, (_, i) => `S${i + 20}`);
+  const fields = Array.from({ length: 49 }, (_, i) => `field_${i}_${'of_the_study'.slice(0, (i * 5) % 13)}`);
+  return {
+    name: 'T cells', components: [0.5, 0.2, 0.1, 0.05, 0.02],
+    points: { names: samples, x: samples.map((_, i) => Math.sin(i * 1.3) * 9), y: samples.map((_, i) => Math.cos(i * 2.1) * 6), far: samples.map((_, i) => i === 0), hover: samples },
+    color: { field: 'sample', values: null, categories: samples, colors: samples.map((_, i) => `hsl(${(i * 137) % 360} 60% 50%)`), ofPoints: samples.map((_, i) => i) },
+    rows: fields.map((name, at) => ({ name, title: name, told: Array.from({ length: 5 }, (_, component) => Math.abs(Math.sin(at + component))) })),
+    alike: Array.from({ length: fields.length ** 2 }, (_, i) => Math.abs(Math.cos(i))),
+  };
+}
+
+function enrichmentData(groups) {
+  const sets = ['TNFA SIGNALING VIA NFKB', 'EPITHELIAL MESENCHYMAL TRANSITION', 'INTERFERON ALPHA RESPONSE', 'MYC TARGETS V1', 'APOPTOSIS', 'COMPLEMENT'];
+  const n = sets.length * groups;
+  return {
+    layout: 'dots', effectLabel: 'NES', signed: true, credit: '', strengthLabel: 'Adjusted p', strengthShort: 'adj. p', absentText: 'not tested', emptyText: 'No set to show',
+    sets: sets.map(label => ({ name: `HALLMARK_${label.replaceAll(' ', '_')}`, label })),
+    columns: Array.from({ length: groups }, (_, at) => ({ name: `T cell ${at}`, color: null })),
+    effect: Array.from({ length: n }, (_, at) => ((at * 37) % 40) / 10 - 2),
+    strength: Array.from({ length: n }, (_, at) => 10 ** -((at * 7) % 12)),
+    facts: Array.from({ length: n }, () => []),
+    pending: Array.from({ length: n }, () => 0),
+  };
 }
 
 /**
@@ -568,17 +934,18 @@ function correlationData() {
  * the size legend's dots and the tick labels. Returns the labels, every pair
  * that overlaps and every label past the host's edge.
  */
-async function measureLabels(page, { modulePath, data, options = {}, width, height, minimumWidth = false, resizeTo = null }) {
+async function measureLabels(page, { modulePath = null, data = null, options = {}, width, height, minimumWidth = false, resizeTo = null }) {
   return await page.evaluate(async args => {
     const host = document.getElementById('plot-host');
     host.replaceChildren();
-    const plotModule = await import(args.modulePath);
-    const definition = plotModule.default;
+    const { plotTypeOf } = await import('/assets/js/app/analysis/plots/plot-picture.js');
+    const definition = args.modulePath === null ? await plotTypeOf(window.__pictureDrawing.plotType) : (await import(args.modulePath)).default;
+    args.data ??= window.__pictureDrawing.pageData;
     let drawnWidth = args.width;
-    if (args.minimumWidth) drawnWidth = Math.max(drawnWidth, plotModule.dotplotMinimumWidth(args.data, args.height));
+    if (args.minimumWidth) drawnWidth = definition.leastSize(args.data, { width: args.width, height: args.height }).width;
     host.style.width = `${drawnWidth}px`;
     host.style.height = `${args.height}px`;
-    const { PlotRegistry } = await import('/assets/js/app/analysis/plots/plot-factory.js');
+    const { PlotRegistry } = await import('/assets/js/app/analysis/shared/plot-registry-utils.js');
     const { loadPlotly } = await import('/assets/js/app/analysis/plots/plotly-loader.js');
     const Plotly = await loadPlotly();
     const figure = await definition.render(args.data, PlotRegistry.mergeOptions(definition.id, args.options), host, null);
@@ -590,43 +957,14 @@ async function measureLabels(page, { modulePath, data, options = {}, width, heig
       await Plotly.Plots.resize(figure);
       await refitToSize(figure);
     }
+    // What is drawn, in host pixels. Text is measured by its glyphs' cells,
+    // not by its client rectangle or `getBBox`, which Firefox pads; Plotly
+    // frames an annotation by that padded box, so an annotation is measured
+    // by its frame only where the frame is drawn.
+    const { around, glyphCells, onPage } = await import('/tests/browser/helpers/drawn-text.mjs');
     const hostBox = host.getBoundingClientRect();
-    const union = boxes => ({
-      left: Math.min(...boxes.map(box => box.left)),
-      top: Math.min(...boxes.map(box => box.top)),
-      right: Math.max(...boxes.map(box => box.right)),
-      bottom: Math.max(...boxes.map(box => box.bottom)),
-    });
-    // What is drawn, in host pixels: a box in an element's own coordinates
-    // carried through its transform to the page (`getScreenCTM`, the space
-    // `getBoundingClientRect` reports). Text is measured by its glyph cells
-    // (`getExtentOfChar`: each character's advance and the font's height),
-    // not by its client rectangle or `getBBox`: Firefox pads both past the
-    // glyphs (a 7 px name turned to run down is wider in its client
-    // rectangle and in its box than its advance), and
-    // Plotly frames an annotation by that padded box, so an annotation is
-    // measured by its frame only where the frame is drawn.
-    const toHost = (element, box) => {
-      const matrix = element.getScreenCTM();
-      const corners = [[box.x, box.y], [box.x + box.width, box.y], [box.x, box.y + box.height], [box.x + box.width, box.y + box.height]]
-        .map(([x, y]) => ({ x: matrix.a * x + matrix.c * y + matrix.e - hostBox.left, y: matrix.b * x + matrix.d * y + matrix.f - hostBox.top }));
-      return {
-        left: Math.min(...corners.map(corner => corner.x)),
-        top: Math.min(...corners.map(corner => corner.y)),
-        right: Math.max(...corners.map(corner => corner.x)),
-        bottom: Math.max(...corners.map(corner => corner.y)),
-      };
-    };
-    const glyphBoxes = element => {
-      const texts = element instanceof SVGTextElement ? [element] : [...element.querySelectorAll('text')];
-      const boxes = [];
-      for (const text of texts) {
-        for (let index = 0; index < text.getNumberOfChars(); index++) {
-          boxes.push(toHost(text, text.getExtentOfChar(index)));
-        }
-      }
-      return boxes;
-    };
+    const inHost = ({ left, top, right, bottom }) => ({ left: left - hostBox.left, top: top - hostBox.top, right: right - hostBox.left, bottom: bottom - hostBox.top });
+    const toHost = (element, box) => inHost(onPage(element, box));
     const drawnFrame = element => {
       const frame = element.querySelector('rect.bg');
       if (frame === null) return null;
@@ -637,31 +975,34 @@ async function measureLabels(page, { modulePath, data, options = {}, width, heig
     };
     const boxOf = element => {
       if (element instanceof SVGTextElement || (element instanceof SVGGElement && element.querySelector('text') !== null)) {
-        const parts = glyphBoxes(element);
+        const parts = glyphCells(element).map(inHost);
         const frame = drawnFrame(element);
         if (frame !== null) parts.push(frame);
-        if (parts.length > 0) return union(parts);
+        if (parts.length > 0) return around(parts);
       }
       return toHost(element, element.getBBox());
     };
     const items = [];
+    const overlaps = [];
     host.querySelectorAll('.infolayer .annotation').forEach(element => {
       items.push({ key: `annotation ${element.textContent}`, ...boxOf(element) });
     });
     host.querySelectorAll('.infolayer .legend rect.bg').forEach(element => items.push({ key: 'legend', ...boxOf(element) }));
     host.querySelectorAll('.infolayer .colorbar').forEach((element, index) => {
       const parts = [...element.querySelectorAll('.cbfills, .cbaxis text, .cbtitle text')].map(boxOf);
-      if (parts.length > 0) items.push({ key: `colorbar ${index}`, ...union(parts) });
+      if (parts.length > 0) items.push({ key: `colorbar ${index}`, ...around(parts) });
+      const [bar, title] = ['.cbfills', '.cbtitle text'].map(part => element.querySelector(part)).map(part => (part === null ? null : boxOf(part)));
+      if (bar !== null && title !== null && title.left < bar.right && bar.left < title.right && title.top < bar.bottom - 0.5 && bar.top < title.bottom - 0.5) overlaps.push(`colorbar ${index} × its title`);
     });
     // The size legend's dots: the round shapes.
     host.querySelectorAll('.shapelayer path').forEach((element, index) => {
       const box = element.getBBox();
       if (box.width > 0 && Math.abs(box.width - box.height) < 1) items.push({ key: `dot ${index}`, ...boxOf(element) });
     });
-    host.querySelectorAll('.xtick text, .ytick text, .g-xtitle, .g-ytitle').forEach(element => {
+    host.querySelectorAll('.g-gtitle').forEach(element => items.push({ key: `title ${element.textContent}`, ...boxOf(element) }));
+    host.querySelectorAll('.xtick text, .ytick text, .x2tick text, .y2tick text, .y3tick text, .g-xtitle, .g-ytitle, .heatmap-label text').forEach(element => {
       if (element.textContent) items.push({ key: `label ${element.textContent}`, ...boxOf(element) });
     });
-    const overlaps = [];
     for (let i = 0; i < items.length; i++) {
       for (let j = i + 1; j < items.length; j++) {
         const a = items[i];
@@ -675,7 +1016,12 @@ async function measureLabels(page, { modulePath, data, options = {}, width, heig
     const outside = items
       .filter(item => item.left < -0.5 || item.top < -0.5 || item.right > drawnWidth + 0.5 || item.bottom > args.height + 0.5)
       .map(item => item.key);
-    return { items, overlaps, outside };
+    // The ends of the axes of numbers, as their ticks say them.
+    const ranges = Object.fromEntries(['x', 'y'].map(side => {
+      const { range = [], type, tickformat } = figure._fullLayout[`${side}axis`] ?? {};
+      return [side, range.map(value => (type === 'log' ? 10 ** value : value) * (tickformat?.endsWith('%') ? 100 : 1))];
+    }));
+    return { items, overlaps, outside, ranges };
   }, { modulePath, data, options, width, height, minimumWidth, resizeTo });
 }
 

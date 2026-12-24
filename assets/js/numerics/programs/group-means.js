@@ -15,8 +15,9 @@
  * - **The link** (one unit): the means as doubles, their correlation
  *   (`correlation`: 0 Pearson, 1 Spearman, 2 Kendall), the distances
  *   `1 − r`, the linkage (`linkage`: 0 average, 1 complete, 2 single), its
- *   leaves and its drawing, each update of a sum fused as pandas' and
- *   scipy's arm64 builds compute them, scanpy's reference.
+ *   leaves and its drawing, each update of a sum rounded twice as pandas'
+ *   and scipy's x86-64 builds compute them, scanpy's reference
+ *   (`../hierarchy.js`).
  *
  * Inputs (at scope rows): `rows` (f32, `d` a cell: the latent's columns
  * read), `codes` (i32, −1 for a cell of no group). Params: `groups` (the
@@ -45,16 +46,14 @@ import {
 import { grainEnd, grainFirst, grainsOf } from '../pass/grain.js';
 import { defineProgram } from '../program.js';
 import { KernelRefusal } from '../refusal.js';
+import { ContractError } from '../../utils/errors.js';
 
 /** Columns of the latent one unit of `sums` adds up: the unit of the means' work, a scheduling choice only. */
 const MEAN_COLUMNS = 4;
 
-/** Each update of a sum fused into one rounding, as scanpy's reference build computes it (`hierarchy.js`). */
-const ROUNDED_ONCE = true;
-
 /** @returns {never} */
-function refuse(words) {
-  throw new TypeError(`Program 'group-means': ${words}`);
+function refuse(code, words) {
+  throw new ContractError(code, `Program 'group-means': ${words}`);
 }
 
 export const GROUP_MEANS = defineProgram({
@@ -63,12 +62,12 @@ export const GROUP_MEANS = defineProgram({
 
   shape(params, lengths) {
     const { groups, d, correlation, linkage } = params;
-    if (!Number.isSafeInteger(groups) || groups < 1) refuse(`groups is how many categories the labeling has, 1 or more, not ${String(groups)}.`);
-    if (!Number.isSafeInteger(d) || d < 1) refuse(`d is how many columns of the latent are read, 1 or more, not ${String(d)}.`);
-    if (!Number.isSafeInteger(correlation) || correlation < 0 || correlation >= CORRELATION_METHODS.length) refuse(`correlation is ${CORRELATION_METHODS.map((name, at) => `${at} (${name})`).join(', ')}, not ${String(correlation)}.`);
-    if (!Number.isSafeInteger(linkage) || linkage < 0 || linkage >= LINKAGE_METHODS.length) refuse(`linkage is ${LINKAGE_METHODS.map((name, at) => `${at} (${name})`).join(', ')}, not ${String(linkage)}.`);
+    if (!Number.isSafeInteger(groups) || groups < 1) refuse('group-means-groups', `groups is how many categories the labeling has, 1 or more, not ${String(groups)}.`);
+    if (!Number.isSafeInteger(d) || d < 1) refuse('group-means-d', `d is how many columns of the latent are read, 1 or more, not ${String(d)}.`);
+    if (!Number.isSafeInteger(correlation) || correlation < 0 || correlation >= CORRELATION_METHODS.length) refuse('group-means-correlation', `correlation is ${CORRELATION_METHODS.map((name, at) => `${at} (${name})`).join(', ')}, not ${String(correlation)}.`);
+    if (!Number.isSafeInteger(linkage) || linkage < 0 || linkage >= LINKAGE_METHODS.length) refuse('group-means-linkage', `linkage is ${LINKAGE_METHODS.map((name, at) => `${at} (${name})`).join(', ')}, not ${String(linkage)}.`);
     const n = lengths.codes;
-    if (lengths.rows !== n * d) refuse(`rows hold ${formatCountOf(d, 'value')} a cell of the ${formatCountOf(n, 'code')}: ${formatCountOf(n * d, 'value')}, not ${lengths.rows}.`);
+    if (lengths.rows !== n * d) refuse('group-means-rows-length', `rows hold ${formatCountOf(d, 'value')} a cell of the ${formatCountOf(n, 'code')}: ${formatCountOf(n * d, 'value')}, not ${lengths.rows}.`);
     // A linkage of one group has no merge: its buffers are laid out for two, and the plan refuses it before any is used.
     const k = Math.max(groups, 2);
     return { n, d, groups, k, correlation, linkage, grains: grainsOf(n), columnUnits: Math.ceil(d / MEAN_COLUMNS) };
@@ -195,11 +194,12 @@ export const GROUP_MEANS = defineProgram({
         }
       },
     },
-    // The means, their correlation, linkage and dendrogram. Answers the last merge's height.
+    // The means, their correlation, linkage and dendrogram. Answers the last merge's height, and whether every group has
+    // one mean.
     link: {
       units: () => 1,
       scratch: ['means', 'terms', 'order', 'square', 'condensed', 'merges', 'linkWork', 'linkDoubles'],
-      partial: 1,
+      partial: 2,
       sends: (S, b) => b.correlation + b.linkage + b.icoord + b.dcoord + b.leaves + b.colors + b.leafColors,
       writes: (S, a, u, P, into) => {
         into.write('correlation', 0, S.k * S.k);
@@ -219,10 +219,12 @@ export const GROUP_MEANS = defineProgram({
           const groupCount = Math.fround(count[g]);
           for (let column = 0; column < d; column++) means[g * d + column] = Math.fround(sum[column * k + g] / groupCount);
         }
-        correlationsInto(means, k, d, CORRELATION_METHODS[S.correlation], square, terms, order, ROUNDED_ONCE);
+        c.part[1] = 1;
+        for (let at = d; at < k * d; at++) if (means[at] !== means[at - d]) c.part[1] = 0;
+        correlationsInto(means, k, d, CORRELATION_METHODS[S.correlation], square, terms, order);
         for (let at = 0; at < k * k; at++) v.correlation[at] = square[at];
         correlationDistancesInto(square, k, condensed);
-        linkageInto(null, null, condensed, k, LINKAGE_METHODS[S.linkage], ROUNDED_ONCE, merges, linkWork, linkDoubles);
+        linkageInto(null, null, condensed, k, LINKAGE_METHODS[S.linkage], merges, linkWork, linkDoubles);
         for (let at = 0; at < 4 * (k - 1); at++) v.linkage[at] = merges[at];
         dendrogramInto(merges, k, v.icoord, v.dcoord, v.leaves, v.colors, v.leafColors, linkWork, linkDoubles);
         c.part[0] = merges[4 * (k - 2) + 2];
@@ -236,7 +238,8 @@ export const GROUP_MEANS = defineProgram({
     const [counted, empty, first] = yield ['census'];
     if (empty > 0) throw new KernelRefusal('groups-without-cells', { empty, first, groups: S.groups });
     yield ['sums'];
-    const [height] = yield ['link'];
+    const [height, alike] = yield ['link'];
+    if (alike === 1) throw new KernelRefusal('groups-alike', { groups: S.groups });
     return { summary: { cells: counted, groups: S.groups, nonFinite, height } };
   },
 
@@ -244,16 +247,17 @@ export const GROUP_MEANS = defineProgram({
     { phase: 'keep', count: S.n * S.d, calls: 1 },
     { phase: 'census', count: S.n + S.k, calls: 1 },
     { phase: 'sums', count: S.n * S.d, calls: 1 },
-    // The fused dot products of every pair, over the columns, dominate the link.
+    // The dot products of every pair, over the columns, dominate the link.
     { phase: 'link', count: S.k * S.k * S.d, calls: 1 },
   ],
 
   // One worker's nanoseconds for one count of each phase's work, for a price before this machine has run the program:
-  // measured on one V8 thread at Suo's 561,947 cells, 24 columns and 69 groups (developer doc 40, the dendrogram); what a call writes
-  // is a few numbers a group, so the transport changes nothing. The first run's own rates take their place.
+  // measured on one V8 thread at Suo's 561,947 cells, 24 columns and 69 groups, the link's for updates rounded twice
+  // (developer doc 40, the dendrogram); what a call writes is a few numbers a group, so the transport changes
+  // nothing. The first run's own rates take their place.
   rates: {
-    shared: { keep: 1.7, census: 1.9, sums: 5, link: 17 },
-    handed: { keep: 1.7, census: 1.9, sums: 5, link: 17 },
+    shared: { keep: 1.7, census: 1.9, sums: 5, link: 1.3 },
+    handed: { keep: 1.7, census: 1.9, sums: 5, link: 1.3 },
   },
 
   examples: [

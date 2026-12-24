@@ -33,7 +33,6 @@ merges them into the JSON. The composition and dot plot block is
 
 from __future__ import annotations
 
-import hashlib
 import json
 import sys
 import warnings
@@ -150,9 +149,10 @@ def rank_genes_references(adata) -> dict:
 
 
 def mannwhitney_references(adata) -> dict:
-    """SciPy ``mannwhitneyu`` two-sided, as Cellucid's default convention
-    applies it: exact when both sides are under 50 cells and untied, else
-    the normal approximation with tie and continuity correction."""
+    """SciPy ``mannwhitneyu`` two-sided: exact when both sides are under 50
+    cells and untied (``method='exact'`` leaves ties out), else the normal
+    approximation with tie and continuity correction. ``method`` names the
+    one taken."""
     X = np.asarray(adata.X, dtype=np.float64)
     groups = adata.obs['group'].to_numpy()
     out = []
@@ -253,6 +253,7 @@ def main() -> None:
 
 
 DOTPLOT_GENES = ['Gene00', 'Gene01', 'Gene02', 'Gene03', 'Gene10', 'Gene11', 'Gene12', 'MT-CO1']
+DOTPLOT_FIELDS = ['total', 'difference']
 DOTPLOT_SETS = [{'name': 'Set A', 'start': 0, 'end': 4}, {'name': 'Set B', 'start': 4, 'end': 8}]
 
 
@@ -264,13 +265,10 @@ def composition_and_dotplot_references(adata) -> dict:
     case, a condition per cell and whether samples are used; the expected
     cell counts per type and unit (units in sample, then condition order;
     a sample in two conditions is two units), and per type SciPy on the
-    per-unit values: Welch's t (``ttest_ind(equal_var=False)``) or one-way
-    ANOVA (``f_oneway``) on logit pseudo-proportions as propeller takes them
-    (``(count + 0.5) / rowSums(count + 0.5)``: the total plus 0.5 a type)
-    and on CLR (pseudocount 0.5); Wilcoxon (``mannwhitneyu``: exact when both
-    sides are under 50 and untied, else asymptotic with continuity
-    correction, as R) or ``kruskal`` on proportions; BH
-    (``false_discovery_control``) and Bonferroni. Without samples, one unit
+    units' proportions: Wilcoxon (``mannwhitneyu`` over every arrangement of
+    the samples, ties and all) or ``kruskal``; BH
+    (``false_discovery_control``) and Bonferroni (the linear model of the
+    proportions: ``generate-propeller-reference.R``). Without samples, one unit
     per condition: ``chi2_contingency`` of type x condition, and per type of
     that type against the rest (Yates on 2 x 2; ``fisher_exact`` for a 2 x 2
     table with an expected count below 5).
@@ -279,7 +277,12 @@ def composition_and_dotplot_references(adata) -> dict:
     ``pl.dotplot(..., return_fig=True)`` ``dot_color_df`` and
     ``dot_size_df`` for ``DOTPLOT_GENES`` by ``group``: plain,
     ``standard_scale='var'``, ``mean_only_expressed=True``,
-    ``expression_cutoff=1.5`` and on ``layers['scaled']`` (negative values).
+    ``expression_cutoff=1.5`` and on ``layers['scaled']`` (negative values);
+    and under ``fields`` two genes beside the ``obs`` columns
+    ``DOTPLOT_FIELDS`` (a cell's sum of ``X``, and the difference of two
+    genes, which is negative in some cells), plain and scaled per row; and
+    under ``split`` the genes by ``group`` and ``condition``
+    (``groupby=['group', 'condition']``), one row for each pair with cells.
     """
     obs = adata.obs
     types = list(obs['group'].cat.categories)
@@ -311,55 +314,34 @@ def composition_and_dotplot_references(adata) -> dict:
             counts[t, column[key]] += 1
         return counts, (keys % len(names)).astype(int), (keys // len(names)).astype(int)
 
-    def transformed(counts, method):
-        totals = counts.sum(axis=0)
-        if method == 'logit':
-            # propeller (speckle getTransformedProps): over the types with cells.
-            present = int((counts.sum(axis=1) > 0).sum())
-            p = (counts + 0.5) / (totals + 0.5 * present)
-            return np.log(p / (1 - p))
-        if method == 'clr':
-            logs = np.log(counts + 0.5)
-            return logs - logs.mean(axis=0)
-        return counts / totals
-
-    def per_type(values, unit_condition, k, method):
+    def per_type(values, unit_condition, k):
         out = []
         for row in values:
             groups = [row[unit_condition == c] for c in range(k)]
-            if method == 'rank' and k == 2:
-                pooled = np.concatenate(groups)
-                exact = np.unique(pooled).size == pooled.size and all(len(g) < 50 for g in groups)
+            if k == 2:
                 r = stats.mannwhitneyu(groups[0], groups[1], alternative='two-sided',
-                                       method='exact' if exact else 'asymptotic', use_continuity=True)
-            elif method == 'rank':
-                r = stats.kruskal(*groups)
-            elif k == 2:
-                r = stats.ttest_ind(groups[0], groups[1], equal_var=False)
+                                       method=stats.PermutationMethod(n_resamples=np.inf))
             else:
-                r = stats.f_oneway(*groups)
+                r = stats.kruskal(*groups)
             out.append((float(r.statistic), float(r.pvalue)))
         return out
 
     cases = []
     for name, (condition, names) in variants.items():
         counts, unit_condition, unit_sample = table(condition, names, True)
-        k = len(names)
-        tests = {}
-        for method in ('logit', 'clr', 'rank'):
-            rows = per_type(transformed(counts, method), unit_condition, k, method)
-            p = np.array([row[1] for row in rows])
-            tests[method] = {
-                'statistic': _floats([row[0] for row in rows]),
-                'pvalue': _floats(p),
-                'bh': _floats(stats.false_discovery_control(p, method='bh')),
-                'bonferroni': _floats(np.minimum(1, p * p.size)),
-            }
+        rows = per_type(counts / counts.sum(axis=0), unit_condition, len(names))
+        p = np.array([row[1] for row in rows])
+        ranks = {
+            'statistic': _floats([row[0] for row in rows]),
+            'pvalue': _floats(p),
+            'bh': _floats(stats.false_discovery_control(p, method='bh')),
+            'bonferroni': _floats(np.minimum(1, p * p.size)),
+        }
         cases.append({
             'name': name, 'samples': True, 'condition': list(map(str, condition)),
             'conditionNames': names, 'counts': counts.tolist(),
             'unitCondition': unit_condition.tolist(), 'unitSample': unit_sample.tolist(),
-            'tests': tests,
+            'ranks': ranks,
         })
         if name == 'split':
             continue
@@ -394,9 +376,30 @@ def composition_and_dotplot_references(adata) -> dict:
             'color': [_floats(row) for row in fig.dot_color_df.loc[types, DOTPLOT_GENES].to_numpy()],
             'size': [_floats(row) for row in fig.dot_size_df.loc[types, DOTPLOT_GENES].to_numpy()],
         }
+    beside = adata.copy()
+    values = np.asarray(beside.X)
+    beside.obs['total'] = values.sum(axis=1)
+    beside.obs['difference'] = values[:, beside.var_names.get_loc('Gene00')] - values[:, beside.var_names.get_loc('Gene01')]
+    rows = ['Gene00', 'Gene10', *DOTPLOT_FIELDS]
+    field_cases = {}
+    for name, kwargs in {'plain': {}, 'var': {'standard_scale': 'var'}}.items():
+        fig = sc.pl.dotplot(beside, rows, groupby='group', return_fig=True, **kwargs)
+        field_cases[name] = {
+            'color': [_floats(row) for row in fig.dot_color_df.loc[types, rows].to_numpy()],
+            'size': [_floats(row) for row in fig.dot_size_df.loc[types, rows].to_numpy()],
+        }
+    pairs = sc.pl.dotplot(adata, DOTPLOT_GENES, groupby=['group', 'condition'], return_fig=True)
+    split_case = {
+        'field': 'condition',
+        'rows': [str(row).rsplit('_', 1) for row in pairs.dot_color_df.index],
+        'color': [_floats(row) for row in pairs.dot_color_df[DOTPLOT_GENES].to_numpy()],
+        'size': [_floats(row) for row in pairs.dot_size_df[DOTPLOT_GENES].to_numpy()],
+    }
     return {
         'composition': {'types': types, 'samples': samples, 'cases': cases},
-        'dotplot': {'groups': types, 'genes': DOTPLOT_GENES, 'geneSets': DOTPLOT_SETS, 'cases': dot_cases},
+        'dotplot': {'groups': types, 'genes': DOTPLOT_GENES, 'geneSets': DOTPLOT_SETS, 'cases': dot_cases,
+                    'fields': {'genes': rows[:2], 'fields': DOTPLOT_FIELDS, 'cases': field_cases},
+                    'split': split_case},
     }
 
 

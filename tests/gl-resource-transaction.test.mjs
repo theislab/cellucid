@@ -167,7 +167,7 @@ test('shared shader helpers reject null allocation and release every partial res
   const nullShaderGl = createShaderGl({ failShaderAllocationAt: 1 });
   assert.throws(
     () => createShader(nullShaderGl, nullShaderGl.VERTEX_SHADER, 'void main(){}'),
-    /shader allocation/i,
+    { code: 'gpu-shader-creation' },
   );
   assert.equal(nullShaderGl._state.shaders.size, 0);
 
@@ -176,7 +176,7 @@ test('shared shader helpers reject null allocation and release every partial res
   });
   assert.throws(
     () => createProgram(fragmentFailureGl, 'vertex', 'fragment'),
-    /compile shader/i,
+    { code: 'gpu-shader-compile' },
   );
   assert.equal(fragmentFailureGl._state.shaders.size, 0);
   assert.equal(fragmentFailureGl._state.programs.size, 0);
@@ -185,7 +185,7 @@ test('shared shader helpers reject null allocation and release every partial res
   const linkFailureGl = createShaderGl({ failProgramLinkAt: 1 });
   assert.throws(
     () => createProgram(linkFailureGl, 'vertex', 'fragment'),
-    /link program/i,
+    { code: 'gpu-program-link' },
   );
   assert.equal(linkFailureGl._state.shaders.size, 0);
   assert.equal(linkFailureGl._state.programs.size, 0);
@@ -202,7 +202,7 @@ test('transform-feedback program failure releases both compiled shaders', () => 
       'fragment',
       ['v_position'],
     ),
-    /link transform feedback program/i,
+    { code: 'gpu-program-link' },
   );
   assert.equal(gl._state.shaders.size, 0);
   assert.equal(gl._state.programs.size, 0);
@@ -228,19 +228,6 @@ test('SmokeRenderer construction is GL-silent and program publication rolls back
     0x0501,
     'construction must not even inspect WebGL state',
   );
-
-  const preflightFailureGl = createShaderGl({
-    initialWebGLError: 0x0501,
-  });
-  assert.throws(
-    publish(preflightFailureGl, createProgram),
-    /program preflight.*0x501/i,
-  );
-  assert.equal(preflightFailureGl._state.shaders.size, 0);
-  assert.equal(preflightFailureGl._state.programs.size, 0);
-  assert.equal(preflightFailureGl._state.buffers.size, 0);
-  assert.equal(preflightFailureGl._state.vertexArrays.size, 0);
-  assert.equal(preflightFailureGl.getError(), preflightFailureGl.NO_ERROR);
 
   const secondProgramFailureGl = createShaderGl();
   const stagedPrograms = [];
@@ -271,7 +258,7 @@ test('SmokeRenderer construction is GL-silent and program publication rolls back
       bufferFailureGl,
       () => programsBeforeBuffer[programIndex++],
     ),
-    /fullscreen-buffer allocation failed/,
+    { code: 'gpu-buffer-creation' },
   );
   assert.deepEqual(
     bufferFailureGl._state.deletedPrograms,
@@ -293,7 +280,7 @@ test('SmokeRenderer construction is GL-silent and program publication rolls back
       uniformFailureGl,
       () => programsBeforeUniform[programIndex++],
     ),
-    /smoke shader.*densityTex3D uniform/i,
+    { code: 'gpu-uniform-missing' },
   );
   assert.deepEqual(
     uniformFailureGl._state.deletedPrograms,
@@ -307,7 +294,7 @@ test('SmokeRenderer construction is GL-silent and program publication rolls back
   });
   assert.throws(
     publish(uploadFailureGl, createProgram),
-    /candidate program publication.*0x505/i,
+    { code: 'webgl-error' },
   );
   assert.equal(uploadFailureGl._state.shaders.size, 0);
   assert.equal(uploadFailureGl._state.programs.size, 0);
@@ -317,7 +304,8 @@ test('SmokeRenderer construction is GL-silent and program publication rolls back
 });
 
 test('steady smoke rendering uses owned VAOs without synchronous state queries', () => {
-  const source = SmokeRenderer.prototype.render.toString();
+  // A frame, and the draw a frame and a figure's still share.
+  const source = ['render', '_drawCloud'].map(name => SmokeRenderer.prototype[name].toString()).join('\n');
   assert.doesNotMatch(
     source,
     /\.getParameter\s*\(|\.getError\s*\(|\.isEnabled\s*\(/,
@@ -416,15 +404,15 @@ test('SmokeRenderer disposal retains and retries only exact failed owners', () =
   );
   assert.throws(
     () => renderer.setParams({ density: 1 }),
-    /after disposal has started/,
+    { code: 'smoke-disposed' },
   );
   assert.throws(
     () => renderer.clearVolume(),
-    /after disposal has started/,
+    { code: 'smoke-disposed' },
   );
   assert.throws(
     () => renderer.ensureRenderTarget(32, 32),
-    /after disposal has started/,
+    { code: 'smoke-disposed' },
   );
 
   assert.equal(renderer.dispose(), true);
@@ -640,7 +628,7 @@ test('SmokeRenderer context loss invalidates terminal owners without GL deletion
   assert.equal(renderer.handleContextLost(), false);
   assert.throws(
     () => renderer.setParams({ density: 1 }),
-    /after WebGL context loss/,
+    { code: 'smoke-context-lost' },
   );
   assert.equal(renderer.dispose(), true);
   assert.equal(renderer.disposed, true);

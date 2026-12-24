@@ -23,6 +23,7 @@
      "hoverlabel": {
       "bgcolor": "#111827",
       "bordercolor": "#111827",
+      "align": "left",
       "font": {
        "family": "Inter, system-ui, -apple-system, sans-serif",
        "size": 12,
@@ -32,7 +33,7 @@
      "xbins": {
       "start": 2.018633720090804,
       "end": 8,
-      "size": 0.2990683139954598
+      "size": 0.29906831401079664
      },
      "x": {
       "typed": "Float64Array",
@@ -91,10 +92,8 @@
        7.586697755016395,
        7.428830345059254,
        7.6842651800857595,
-       7.744565164973515,
-       7.707297724791886,
-       7.962732559818392,
-       8
+       8,
+       7.707297724791886
       ]
      },
      "y": {
@@ -154,10 +153,8 @@
        10,
        0,
        0,
-       10,
-       0,
-       0,
-       1
+       11,
+       0
       ]
      },
      "histfunc": "sum"
@@ -171,7 +168,7 @@
      "t": 40,
      "b": 55
     },
-    "paper_bgcolor": "transparent",
+    "paper_bgcolor": "#ffffff",
     "plot_bgcolor": "#ffffff",
     "font": {
      "family": "Inter, system-ui, -apple-system, sans-serif",
@@ -206,6 +203,7 @@
     "hoverlabel": {
      "bgcolor": "#111827",
      "bordercolor": "#111827",
+     "align": "left",
      "font": {
       "family": "Inter, system-ui, -apple-system, sans-serif",
       "size": 12,
@@ -318,6 +316,7 @@
      "hoverlabel": {
       "bgcolor": "#111827",
       "bordercolor": "#111827",
+      "align": "left",
       "font": {
        "family": "Inter, system-ui, -apple-system, sans-serif",
        "size": 12,
@@ -334,7 +333,7 @@
      "t": 30,
      "b": 50
     },
-    "paper_bgcolor": "transparent",
+    "paper_bgcolor": "#ffffff",
     "plot_bgcolor": "#ffffff",
     "font": {
      "family": "Inter, system-ui, -apple-system, sans-serif",
@@ -393,6 +392,7 @@
     "hoverlabel": {
      "bgcolor": "#111827",
      "bordercolor": "#111827",
+     "align": "left",
      "font": {
       "family": "Inter, system-ui, -apple-system, sans-serif",
       "size": 12,
@@ -1894,7 +1894,7 @@
      "t": 30,
      "b": 50
     },
-    "paper_bgcolor": "transparent",
+    "paper_bgcolor": "#ffffff",
     "plot_bgcolor": "#ffffff",
     "font": {
      "family": "Inter, system-ui, -apple-system, sans-serif",
@@ -1953,6 +1953,7 @@
     "hoverlabel": {
      "bgcolor": "#111827",
      "bordercolor": "#111827",
+     "align": "left",
      "font": {
       "family": "Inter, system-ui, -apple-system, sans-serif",
       "size": 12,
@@ -1975,10 +1976,16 @@
        "width": 0.5
       }
      },
-     "hovertemplate": "A<br>%{x}: %{y:,}<extra></extra>",
+     "customdata": [
+      "T",
+      "B",
+      "NK"
+     ],
+     "hovertemplate": "A<br>%{customdata}: %{y:,}<extra></extra>",
      "hoverlabel": {
       "bgcolor": "#111827",
       "bordercolor": "#111827",
+      "align": "left",
       "font": {
        "family": "Inter, system-ui, -apple-system, sans-serif",
        "size": 12,
@@ -2006,10 +2013,16 @@
        "width": 0.5
       }
      },
-     "hovertemplate": "B<br>%{x}: %{y:,}<extra></extra>",
+     "customdata": [
+      "T",
+      "B",
+      "NK"
+     ],
+     "hovertemplate": "B<br>%{customdata}: %{y:,}<extra></extra>",
      "hoverlabel": {
       "bgcolor": "#111827",
       "bordercolor": "#111827",
+      "align": "left",
       "font": {
        "family": "Inter, system-ui, -apple-system, sans-serif",
        "size": 12,
@@ -2036,7 +2049,7 @@
      "t": 40,
      "b": 55
     },
-    "paper_bgcolor": "transparent",
+    "paper_bgcolor": "#ffffff",
     "plot_bgcolor": "#ffffff",
     "font": {
      "family": "Inter, system-ui, -apple-system, sans-serif",
@@ -2071,6 +2084,7 @@
     "hoverlabel": {
      "bgcolor": "#111827",
      "bordercolor": "#111827",
+     "align": "left",
      "font": {
       "family": "Inter, system-ui, -apple-system, sans-serif",
       "size": 12,
@@ -2535,11 +2549,12 @@
       "color": "#2563eb",
       "width": 2
      },
-     "fillcolor": "#2563eb25",
+     "fillcolor": "rgba(37, 99, 235, 0.1450980392156863)",
      "hoverinfo": "y+name",
      "hoverlabel": {
       "bgcolor": "#111827",
       "bordercolor": "#111827",
+      "align": "left",
       "font": {
        "family": "Inter, system-ui, -apple-system, sans-serif",
        "size": 12,
@@ -2707,11 +2722,12 @@
       "color": "#dc2626",
       "width": 2
      },
-     "fillcolor": "#dc262625",
+     "fillcolor": "rgba(220, 38, 38, 0.1450980392156863)",
      "hoverinfo": "y+name",
      "hoverlabel": {
       "bgcolor": "#111827",
       "bordercolor": "#111827",
+      "align": "left",
       "font": {
        "family": "Inter, system-ui, -apple-system, sans-serif",
        "size": 12,
@@ -2732,17 +2748,17 @@
     "margin": {
      "l": 55,
      "r": 20,
-     "t": 40,
+     "t": 12,
      "b": 55
     },
-    "paper_bgcolor": "transparent",
+    "paper_bgcolor": "#ffffff",
     "plot_bgcolor": "#ffffff",
     "font": {
      "family": "Inter, system-ui, -apple-system, sans-serif",
      "size": 11,
      "color": "#374151"
     },
-    "showlegend": true,
+    "showlegend": false,
     "legend": {
      "orientation": "h",
      "yanchor": "bottom",
@@ -2760,6 +2776,11 @@
     "xaxis": {
      "title": "",
      "type": "category",
+     "categoryorder": "array",
+     "categoryarray": [
+      "Cells",
+      "Other"
+     ],
      "automargin": true,
      "showgrid": false
     },
@@ -2773,6 +2794,7 @@
     "hoverlabel": {
      "bgcolor": "#111827",
      "bordercolor": "#111827",
+     "align": "left",
      "font": {
       "family": "Inter, system-ui, -apple-system, sans-serif",
       "size": 12,
@@ -2818,25 +2840,73 @@
       "Beta",
       "Delta"
      ],
-     "colorscale": "RdBu",
-     "reversescale": true,
+     "colorscale": [
+      [
+       0,
+       "#053061"
+      ],
+      [
+       0.1,
+       "#2166ac"
+      ],
+      [
+       0.2,
+       "#4393c3"
+      ],
+      [
+       0.3,
+       "#92c5de"
+      ],
+      [
+       0.4,
+       "#d1e5f0"
+      ],
+      [
+       0.5,
+       "#f7f7f7"
+      ],
+      [
+       0.6,
+       "#fddbc7"
+      ],
+      [
+       0.7,
+       "#f4a582"
+      ],
+      [
+       0.8,
+       "#d6604d"
+      ],
+      [
+       0.9,
+       "#b2182b"
+      ],
+      [
+       1,
+       "#67001f"
+      ]
+     ],
+     "reversescale": false,
      "zauto": true,
+     "zmid": 0,
      "showscale": true,
      "colorbar": {
-      "orientation": "h",
       "thickness": 10,
-      "len": 0.9,
-      "x": 0.5,
-      "xanchor": "center",
-      "y": -0.25,
-      "yanchor": "top",
-      "tickangle": 0,
-      "nticks": 4,
+      "lenmode": "pixels",
+      "outlinewidth": 0,
       "tickfont": {
        "family": "Inter, system-ui, -apple-system, sans-serif",
        "size": 9,
        "color": "#6b7280"
       },
+      "orientation": "v",
+      "len": 158,
+      "x": 1.0128410914927768,
+      "xanchor": "left",
+      "xpad": 2,
+      "y": 1,
+      "yanchor": "top",
+      "ypad": 0,
       "title": {
        "text": "z-score",
        "side": "top",
@@ -2845,12 +2915,24 @@
         "size": 10,
         "color": "#374151"
        }
-      }
+      },
+      "tickmode": "array",
+      "tickvals": [
+       -1.9074285714285715,
+       0,
+       1.9074285714285715
+      ],
+      "ticktext": [
+       "−2",
+       "0",
+       "2"
+      ]
      },
      "hovertemplate": "<b>%{x}</b><br>Group: %{y}<br>Value: %{z:.2f}<extra></extra>",
      "hoverlabel": {
       "bgcolor": "#111827",
       "bordercolor": "#111827",
+      "align": "left",
       "font": {
        "family": "Inter, system-ui, -apple-system, sans-serif",
        "size": 12,
@@ -2862,12 +2944,14 @@
    "layout": {
     "autosize": true,
     "margin": {
-     "l": 60,
-     "r": 20,
+     "l": 41,
+     "r": 56,
      "t": 30,
-     "b": 110
+     "b": 24,
+     "pad": 0,
+     "autoexpand": false
     },
-    "paper_bgcolor": "transparent",
+    "paper_bgcolor": "#ffffff",
     "plot_bgcolor": "#ffffff",
     "font": {
      "family": "Inter, system-ui, -apple-system, sans-serif",
@@ -2892,19 +2976,22 @@
     "xaxis": {
      "title": "",
      "type": "category",
+     "automargin": false,
+     "fixedrange": false,
+     "showgrid": false,
+     "zeroline": false,
+     "domain": [
+      0,
+      1
+     ],
+     "ticks": "outside",
+     "ticklen": 3,
      "tickangle": 0,
-     "automargin": true,
      "tickfont": {
       "family": "Inter, system-ui, -apple-system, sans-serif",
       "size": 10,
       "color": "#374151"
      },
-     "side": "bottom",
-     "fixedrange": false,
-     "domain": [
-      0,
-      1
-     ],
      "tickmode": "array",
      "tickvals": [
       "Ins1",
@@ -2922,22 +3009,39 @@
     "yaxis": {
      "title": "",
      "type": "category",
-     "automargin": true,
+     "automargin": false,
+     "fixedrange": false,
+     "showgrid": false,
+     "zeroline": false,
+     "domain": [
+      0,
+      1
+     ],
+     "ticks": "outside",
+     "ticklen": 3,
+     "tickangle": 0,
      "tickfont": {
       "family": "Inter, system-ui, -apple-system, sans-serif",
       "size": 10,
       "color": "#374151"
      },
-     "autorange": "reversed",
-     "fixedrange": false,
-     "domain": [
-      0,
-      1
-     ]
+     "tickmode": "array",
+     "tickvals": [
+      "Alpha",
+      "Beta",
+      "Delta"
+     ],
+     "ticktext": [
+      "Alpha",
+      "Beta",
+      "Delta"
+     ],
+     "autorange": "reversed"
     },
     "hoverlabel": {
      "bgcolor": "#111827",
      "bordercolor": "#111827",
+     "align": "left",
      "font": {
       "family": "Inter, system-ui, -apple-system, sans-serif",
       "size": 12,

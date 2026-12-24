@@ -1,6 +1,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
+import { tabKey } from './helpers/dialog-keys.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 
 const CATALOG_DATASET_URL =
@@ -47,7 +48,7 @@ async function openGeneSearch(page) {
 }
 
 test('the gene search\'s empty state: live status, fit, keyboard, themes', async ({
-  page,
+  browserName, page,
 }) => {
   const productErrors = observeProductErrors(page);
   await openGeneSearch(page);
@@ -191,6 +192,9 @@ test('the gene search\'s empty state: live status, fit, keyboard, themes', async
     await palette.focus();
     await page.keyboard.press('Enter');
     await expect(palette).toHaveAttribute('aria-expanded', 'true');
+    // The palettes follow the bar: Tab goes on into them.
+    await page.keyboard.press(tabKey(browserName));
+    await expect(page.locator(`[id="${await palette.getAttribute('aria-controls')}"] .colormap-option`).first()).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(palette).toHaveAttribute('aria-expanded', 'false');
     await expect(palette).toBeFocused();
@@ -203,6 +207,16 @@ test('the gene search\'s empty state: live status, fit, keyboard, themes', async
     const rebuilt = page.locator('.colorbar-gradient');
     await expect(rebuilt).toBeFocused();
     await expect(rebuilt).not.toHaveAttribute('aria-label', before);
+
+    // The gene cleared, the × has nothing left to act on: the box has the keyboard and its list stays shut until it is asked for.
+    await page.locator('#clear-gene-expression').click();
+    await expect(search).toBeFocused();
+    await expect(search).toHaveValue('');
+    await expect(search).toHaveAttribute('aria-expanded', 'false');
+    await search.click();
+    await expect(search).toHaveAttribute('aria-expanded', 'true');
+    await page.keyboard.press('Escape');
+    await expect(search).toHaveAttribute('aria-expanded', 'false');
     expect(productErrors).toEqual([]);
   });
 

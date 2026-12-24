@@ -25,11 +25,11 @@ import { isPlainRecord, requireKeys } from '../utils/exact-record.js';
 import { formatCountOf } from '../utils/format-units.js';
 import { cellsSteady, trackCellWork } from './open-cells-work.js';
 import { cancelled, throwIfAborted } from '../utils/abort.js';
-import { InternalError } from '../utils/errors.js';
+import { ContractError, InternalError } from '../utils/errors.js';
 
 function requireNonEmptyString(value, label) {
   if (typeof value !== 'string' || value.length === 0) {
-    throw new TypeError(`${label} must be a non-empty string.`);
+    throw new ContractError('vector-field-text', `${label} must be a non-empty string.`);
   }
   return value;
 }
@@ -54,22 +54,22 @@ function requireNonEmptyString(value, label) {
  */
 export function resolveVectorFields({ mapping, candidates, dimensionManager, defaultField = null }) {
   if (mapping.kind !== ANNDATA_KIND) {
-    throw new TypeError('Vector fields are resolved from an AnnData data mapping.');
+    throw new ContractError('vector-field-mapping', 'Vector fields are resolved from an AnnData data mapping.');
   }
   const byField = new Map();
   for (const binding of mapping.vectorFields) {
     const resolved = resolveVectorBinding(candidates, binding);
     if (!resolved.ok) {
-      throw new RangeError(`Vector field obsm['${binding.key}'] cannot be drawn: ${resolved.reason}.`);
+      throw Object.assign(new RangeError(`Vector field obsm['${binding.key}'] cannot be drawn: ${resolved.reason}.`), { code: 'vector-field-unusable' });
     }
     const layoutKey = dimensionManager.resolveProvenanceLayout(
       binding.embedding.key,
       [...binding.embedding.columns]
     );
     if (layoutKey === null) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `Vector field obsm['${binding.key}'] is bound to obsm['${binding.embedding.key}'], which cannot be plotted.`
-      );
+      ), { code: 'vector-field-embedding-unplottable' });
     }
     let files = byField.get(resolved.fieldId);
     if (files === undefined) {
@@ -77,9 +77,9 @@ export function resolveVectorFields({ mapping, candidates, dimensionManager, def
       byField.set(resolved.fieldId, files);
     }
     if (Object.hasOwn(files, layoutKey)) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `Two vector arrays are the vector field "${resolved.fieldId}" of ${layoutKey}; bind only one.`
-      );
+      ), { code: 'vector-field-bound-twice' });
     }
     files[layoutKey] = resolved.path;
   }
@@ -104,7 +104,7 @@ function requireManagerOptions(options) {
   );
   const baseUrl = requireNonEmptyString(options.baseUrl, 'VectorFieldManager baseUrl');
   if (!baseUrl.endsWith('/')) {
-    throw new TypeError(
+    throw new ContractError('vector-field-base-url',
       'VectorFieldManager baseUrl must be an explicit directory URL ending in "/".'
     );
   }
@@ -117,7 +117,7 @@ function requireManagerOptions(options) {
     typeof dimensionManager.getLayout !== 'function' ||
     typeof dimensionManager.hasLayout !== 'function'
   ) {
-    throw new TypeError(
+    throw new ContractError('vector-field-dimension-manager',
       'VectorFieldManager dimensionManager must provide getPositions(), getNormTransform(), getLayout(), and hasLayout().'
     );
   }
@@ -127,7 +127,7 @@ function requireManagerOptions(options) {
     !(vectorFields.fields instanceof Map) ||
     (vectorFields.defaultField !== null && !vectorFields.fields.has(vectorFields.defaultField))
   ) {
-    throw new TypeError('VectorFieldManager vectorFields must come from resolveVectorFields().');
+    throw new ContractError('vector-field-list', 'VectorFieldManager vectorFields must come from resolveVectorFields().');
   }
   return {
     baseUrl,
@@ -157,10 +157,10 @@ export class VectorFieldManager {
       const bound = new Map();
       for (const layoutKey of Object.keys(entry.files)) {
         if (!this.dimensionManager.hasLayout(layoutKey)) {
-          throw new Error(
+          throw Object.assign(new Error(
             `Vector field "${fieldId}" is bound to embedding "${layoutKey}", ` +
             'which the dimension manager has not registered.'
-          );
+          ), { code: 'vector-field-layout-unregistered' });
         }
         bound.set(layoutKey, this.dimensionManager.getLayout(layoutKey).dimension);
       }
@@ -266,11 +266,11 @@ export class VectorFieldManager {
     throwIfAborted(this._lifetime.signal);
     const entry = this._fields.get(id);
     if (entry === undefined) {
-      throw new InternalError(`VectorFieldManager.loadField: unknown field "${id}".`);
+      throw new InternalError('vector-field-unknown', `VectorFieldManager.loadField: unknown field "${id}".`);
     }
     const dim = this._bindings.get(id).get(key);
     if (dim === undefined) {
-      throw new InternalError(
+      throw new InternalError('vector-field-unbound',
         `VectorFieldManager.loadField: field "${id}" declares no data for layout "${key}".`
       );
     }
@@ -302,7 +302,7 @@ export class VectorFieldManager {
   async _loadExactField(id, entry, layoutKey, dimension) {
     const filename = entry.files[layoutKey];
     if (!isAnnDataUrl(this.baseUrl)) {
-      throw new TypeError('VectorFieldManager reads an AnnData dataset by its anndata:// base.');
+      throw new ContractError('vector-field-anndata-base', 'VectorFieldManager reads an AnnData dataset by its anndata:// base.');
     }
     // An anndata:// dataset id is not a URL host, so the payload
     // path is resolved textually; its adapter answers the mapping route.
@@ -331,30 +331,30 @@ export class VectorFieldManager {
       positions.length === 0 ||
       positions.length % dimension !== 0
     ) {
-      throw new InternalError(
+      throw new InternalError('vector-field-positions',
         `VectorFieldManager.loadField: getPositions() must return a non-empty Float32Array with ${formatCountOf(dimension, 'component')} per cell.`
       );
     }
     const cellCount = positions.length / dimension;
     const { vectors, maxMagnitude, unplacedCount, unplacedNames } = payload ?? {};
     if (!(vectors instanceof Float32Array)) {
-      throw new InternalError(
+      throw new InternalError('vector-field-payload-type',
         'VectorFieldManager.loadField: an AnnData vector payload must be a Float32Array.'
       );
     }
     const expectedLength = cellCount * dimension;
     if (vectors.length !== expectedLength) {
-      throw new InternalError(
+      throw new InternalError('vector-field-payload-length',
         `VectorFieldManager.loadField: vectors length ${vectors.length} does not equal expected length ${expectedLength}.`
       );
     }
     if (!Number.isFinite(maxMagnitude) || maxMagnitude < 0) {
-      throw new InternalError(
+      throw new InternalError('vector-field-magnitude',
         `VectorFieldManager.loadField: field "${id}" must carry a finite non-negative largest magnitude.`
       );
     }
     if (!Number.isSafeInteger(unplacedCount) || unplacedCount < 0 || !Array.isArray(unplacedNames)) {
-      throw new InternalError(
+      throw new InternalError('vector-field-unplaced-cells',
         `VectorFieldManager.loadField: field "${id}" must state the cells it has no vector for.`
       );
     }

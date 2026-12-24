@@ -8,7 +8,8 @@
  * Google. Every recorded event is validated against the schema in Node, and
  * the scripted session must produce exactly the expected sequence.
  *
- * On a local origin the same session must not produce any analytics at all.
+ * On a local origin the same session must not produce any analytics at all,
+ * nor may a viewer page or an embed of the public site.
  */
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -22,6 +23,7 @@ import {
   validateEvent,
   validateUserProperties,
 } from '../../assets/js/analytics/schema.js';
+import { embedHtml } from '../../assets/js/app/ui/modules/share-dialog.js';
 import { chooseFiles } from './helpers/file-input.mjs';
 
 const PRODUCTION_ORIGIN = 'https://www.cellucid.com';
@@ -293,18 +295,31 @@ test('a local origin runs the same session without any analytics', async ({
   expect(pageErrors).toEqual([]);
 });
 
-test('a viewer page on the production host never loads analytics', async ({ page, context }) => {
+test('an embed and a viewer page of the public site never load analytics', async ({ page, context }) => {
   // A notebook widget frames the hosted app as `?viewer=embedded`; a Python
   // or R browser-tab viewer is `?viewer=true…`. Neither ever reports.
   const google = await routeProduction(context);
+  const analyticsOf = target => target.evaluate(() => ({
+    enabled: window.cellucidAnalyticsEnabled,
+    gtag: Object.hasOwn(window, 'gtag'),
+    dataLayer: Object.hasOwn(window, 'dataLayer'),
+  }));
+  const none = { enabled: false, gtag: false, dataLayer: false };
   for (const search of ['?viewer=embedded', '?viewer=true&viewerId=v1&viewerToken=t1']) {
     await page.goto(`${PRODUCTION_ORIGIN}/${search}`, { waitUntil: 'domcontentloaded' });
-    expect(await page.evaluate(() => ({
-      enabled: window.cellucidAnalyticsEnabled,
-      gtag: Object.hasOwn(window, 'gtag'),
-      dataLayer: Object.hasOwn(window, 'dataLayer'),
-      preconnect: [...document.querySelectorAll('link[rel="preconnect"]')].map(link => link.href),
-    }))).toEqual({ enabled: false, gtag: false, dataLayer: false, preconnect: [] });
+    expect(await analyticsOf(page)).toEqual(none);
+    expect(await page.evaluate(() => (
+      [...document.querySelectorAll('link[rel="preconnect"]')].map(link => link.href)
+    ))).toEqual([]);
   }
+  // The Share dialog's snippet in a page of another site: that page's visitors are not the site's.
+  const embedding = 'https://lab.example/';
+  await context.route(embedding, route => route.fulfill({
+    contentType: 'text/html', body: embedHtml(sessionUrl(PRODUCTION_ORIGIN), 'an atlas'),
+  }));
+  await page.goto(embedding, { waitUntil: 'domcontentloaded' });
+  const embed = page.frameLocator('iframe').locator('html');
+  await expect(embed).toHaveAttribute('data-startup-phase', 'ready');
+  expect(await analyticsOf(embed)).toEqual(none);
   expect(google).toEqual([]);
 });

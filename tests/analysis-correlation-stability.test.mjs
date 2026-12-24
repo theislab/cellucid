@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { computeCorrelation } from '../assets/js/app/analysis/operations/operation-handlers.js';
+import { computeCorrelation } from '../assets/js/app/analysis/operations/correlation.js';
+import { MultiVariableAnalysis } from '../assets/js/app/analysis/stats/multi-variable-analysis.js';
 import { pairwiseDistanceRows } from '../assets/js/numerics/hierarchy.js';
+import { pagesCompared } from './helpers/held-cells.mjs';
 
 const ramp = Float32Array.from({ length: 100 }, (_, index) => index);
 
@@ -77,17 +79,32 @@ test('correlation distance treats a constant row as uncorrelated, never NaN', ()
 });
 
 test('Spearman ranks values wider than float32 exactly whether or not a pair is missing', async () => {
-  const { computeCorrelation: correlate } = await import('../assets/js/app/analysis/operations/operation-handlers.js');
   // Integers past 2^24 (a float64 count field) and a scrambled second field.
   const n = 2000;
   const x = Float64Array.from({ length: n }, (_, i) => 16777216 + i);
   const y = Float64Array.from({ length: n }, (_, i) => (i * 7919) % n);
   const withMissing = y.slice();
   withMissing[n - 1] = NaN;
-  const missing = correlate({ xValues: x, yValues: withMissing, method: 'spearman' });
-  const without = correlate({ xValues: x.slice(0, n - 1), yValues: y.slice(0, n - 1), method: 'spearman' });
+  const missing = computeCorrelation({ xValues: x, yValues: withMissing, method: 'spearman' });
+  const without = computeCorrelation({ xValues: x.slice(0, n - 1), yValues: y.slice(0, n - 1), method: 'spearman' });
   assert.equal(missing.r, without.r);
   assert.equal(missing.n, n - 1);
   // SciPy spearmanr on the 1,999 pairs: -0.009238792068707027.
   assert.ok(Math.abs(missing.r - -0.009238792068707027) < 1e-14, `r ${missing.r}`);
+
+  // A page's correlation is of the same numbers: the pairs it takes out of the page, tests, draws and keeps are the field's own,
+  // in 32 bits where these hold them.
+  const analysis = Object.create(MultiVariableAnalysis.prototype);
+  analysis.dataLayer = {
+    getDataForPages: async ({ variableKey, cellGroups }) => [{
+      pageId: cellGroups.groups[0].id, pageName: 'Page A', variableInfo: { name: variableKey, kind: 'continuous' },
+      values: variableKey === 'n_counts' ? x : withMissing, cellIndices: Uint32Array.from(x, (_, cell) => cell), cellCount: n,
+    }],
+  };
+  analysis._computeManager = { async init() {}, execute: async (_operation, payload) => computeCorrelation(payload) };
+  const [page] = await analysis.correlationAnalysis({
+    varX: { type: 'continuous_obs', key: 'n_counts' }, varY: { type: 'continuous_obs', key: 'score' }, pages: pagesCompared('page-A'), method: 'spearman',
+  });
+  assert.equal(page.r, without.r);
+  assert.deepEqual([page.xValues, page.yValues], [x.slice(0, n - 1), Float32Array.from(y.slice(0, n - 1))]);
 });

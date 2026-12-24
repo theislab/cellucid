@@ -1,0 +1,120 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "alpha": {
+        "default": 0.2,
+        "exclusiveMinimum": 0,
+        "type": "number"
+      },
+      "cells": {
+        "default": "auto",
+        "oneOf": [
+          {
+            "pattern": "^(auto|all|visible|((all|visible):)?page:.+)$",
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "among": {
+                "enum": [
+                  "all",
+                  "visible"
+                ]
+              },
+              "categories": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              "field": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "field",
+              "categories"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "graph": {
+        "default": null,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "if_exists": {
+        "default": "replace",
+        "enum": [
+          "replace",
+          "keep"
+        ],
+        "type": "string"
+      },
+      "keep_labels": {
+        "default": true,
+        "type": "boolean"
+      },
+      "key_added": {
+        "default": null,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "labels": {
+        "default": null,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "show": {
+        "default": false,
+        "type": "boolean"
+      },
+      "unlabeled": {
+        "additionalProperties": false,
+        "default": null,
+        "properties": {
+          "categories": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "field": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "categories"
+        ],
+        "type": [
+          "object",
+          "null"
+        ]
+      }
+    },
+    "type": "object"
+  },
+  "type": "compute.label-propagation",
+  "version": 3
+}

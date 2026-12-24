@@ -9,6 +9,7 @@ import { ENCODED_SAMPLE_CATALOG_URL, appUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
+import { expectMapOf } from './helpers/shown-map.mjs';
 
 const FORMS_CATALOG_URL = appUrl('/tests/browser/fixtures/forms-catalog/');
 const catalogPath = path.join(
@@ -23,7 +24,7 @@ async function expectPlanarCurrentDataset(page, name) {
   await expect(page.locator('#dataset-cells')).toHaveText('120');
   await expect(page.locator('#dataset-genes')).toHaveText('6');
   await expect(page.locator('#filter-count')).toHaveText('Showing all 120 cells');
-  await expect(page.locator('#view-representation-select option:checked')).toHaveText(/ · 2D$/);
+  await expectMapOf(page, 2);
   await expect(page.locator('#navigation-mode')).toHaveValue('planar');
   await expect(page.locator('.cinematic-transport-bar')).toHaveCount(0);
 }
@@ -306,8 +307,9 @@ test(
     // (`DataState.listPublishedGenes`), and its arrival refreshes the menus
     // (`genes:listed`). It can land while a categorical choice is
     // read, and the menu then says None until the read ends.
-    // The choice under way is the dataset's first coloring (`stage`, its
-    // one categorical field: `first-coloring.js`), read as it opens.
+    // The choice under way is `stage`, the dataset's one categorical field,
+    // picked while it is read for the first coloring, which chooses nothing
+    // before it is read (`first-coloring.js`).
     const geneNames = await holdRequests(`${FORMS_CATALOG_URL}forms-zarr.zarr/var/_index/0`);
     const codes = await holdRequests(`${FORMS_CATALOG_URL}forms-zarr.zarr/obs/stage/codes/0`);
     await page.goto(
@@ -315,7 +317,7 @@ test(
       { waitUntil: 'domcontentloaded' },
     );
     await dismissWelcome(page);
-    // The opening's first coloring is held above: its history begins once the codes are let go.
+    // The read of the first coloring is held above: the opening's history begins once the codes are let go.
     await openCollapsedPanels(page, { opening: 'held' });
     await expect(page.locator('#dataset-cells')).toHaveText('48');
     await expect.poll(() => geneNames.requests).toBeGreaterThan(0);
@@ -325,6 +327,8 @@ test(
     const categorical = page.locator('#categorical-field');
     const continuous = page.locator('#continuous-field');
     await expect.poll(() => codes.requests).toBeGreaterThan(0);
+    await expect(categorical.locator('option:checked')).toHaveText('None');
+    await categorical.selectOption({ label: 'stage' });
     await expect(categorical.locator('option:checked')).toHaveText('stage');
     await expect(categorical).toBeDisabled();
 
@@ -517,9 +521,9 @@ test('the viewer refuses what it cannot hold', async ({ page }) => {
       const makeConfig = sourceViewId => keptViewConfig(payload, viewer, { sourceViewId, cameraState: liveCameraState });
       const attempt = operation => {
         try {
-          return { name: null, message: null, value: operation() };
+          return { code: null, value: operation() };
         } catch (error) {
-          return { name: error.name, message: error.message, value: null };
+          return { code: error.code ?? error.message, value: null };
         }
       };
 
@@ -565,22 +569,14 @@ test('the viewer refuses what it cannot hold', async ({ page }) => {
       };
     });
 
-    expect(outcome.snapshotWhileSmoke.name).toBe('RangeError');
-    expect(outcome.snapshotWhileSmoke.message).toMatch(
-      /snapshot.*unavailable.*smoke render mode/i,
-    );
+    expect(outcome.snapshotWhileSmoke.code).toBe('snapshot-with-smoke');
     expect(outcome.countAfterSmokeConflict).toBe(0);
-    expect(outcome.invalidSource.name).toBe('RangeError');
-    expect(outcome.invalidSource.message).toMatch(
-      /unknown renderer view.*missing-view/i,
-    );
+    expect(outcome.invalidSource.code).toBe('view-unknown');
     expect(outcome.countAfterInvalidSource).toBe(0);
-    expect(outcome.invalidIdentity.name).toBe('TypeError');
-    expect(outcome.invalidIdentity.message).toMatch(/view id.*non-empty string/i);
-    expect(outcome.invalidIdentityPublication.name).toBe('RangeError');
+    expect(outcome.invalidIdentity.code).toBe('renderer-view-id');
+    expect(outcome.invalidIdentityPublication.code).toBe('view-unknown');
     expect(outcome.created.map(({ id }) => id)).toEqual(['snap_1', 'snap_2', 'snap_3', 'snap_4']);
-    expect(outcome.smokeConflict.name).toBe('RangeError');
-    expect(outcome.smokeConflict.message).toMatch(/smoke render mode.*snapshots/i);
+    expect(outcome.smokeConflict.code).toBe('smoke-with-snapshots');
     expect(outcome.finalSnapshotCount).toBe(4);
     await expect(page.locator('#render-mode')).toHaveValue('points');
   });
@@ -597,7 +593,7 @@ test('the viewer refuses what it cannot hold', async ({ page }) => {
           operation();
           return null;
         } catch (error) {
-          return error.message;
+          return error.code ?? error.message;
         }
       };
       const failures = {
@@ -625,14 +621,14 @@ test('the viewer refuses what it cannot hold', async ({ page }) => {
       };
     });
 
-    expect(outcome.failures.background).toMatch(
-      /exactly one of "white", "grid", "studio", "atelier", "abyss", "aurora", "black", "grid-dark", "studio-dark", "nebula", "abyss-dark", "aurora-dark"/i
-    );
-    expect(outcome.failures.renderMode).toMatch(/exactly.*points.*smoke/i);
-    expect(outcome.failures.pointSize).toMatch(/finite number/i);
-    expect(outcome.failures.lighting).toMatch(/finite number/i);
-    expect(outcome.failures.fog).toMatch(/finite number/i);
-    expect(outcome.failures.sizeAttenuation).toMatch(/finite number/i);
+    expect(outcome.failures).toEqual({
+      background: 'viewer-background',
+      renderMode: 'render-mode',
+      pointSize: 'finite-number',
+      lighting: 'finite-number',
+      fog: 'finite-number',
+      sizeAttenuation: 'finite-number',
+    });
     expect(outcome.preserved).toEqual({
       stored: true,
       dataset: true,

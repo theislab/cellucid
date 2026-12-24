@@ -49,7 +49,7 @@ import { fileURLToPath } from 'node:url';
  *  - `CENTROID_VS`'s branch is **live**. `state/managers/field/summary.js` sets
  *    a centroid's alpha to 0 for every category with no visible cells, so an
  *    ordinary filter drives it, and the centroid pass draws on the renderer's
- *    `depthMask(true)` (`viewer.js`, `drawCentroids`). One `discard` in another
+ *    `depthMask(true)` (`centroid-points.js`). One `discard` in another
  *    file is the whole of the protection.
  *  - `HP_VS_HIGHLIGHT`'s branch is **dead**. `MIN_VISIBLE_ALPHA_BYTE` is 3, and
  *    3/255 = 0.01176 > 0.01, so no vertex either producer packs can satisfy

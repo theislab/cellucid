@@ -21,7 +21,7 @@ import {
   HISTORY_MODEL_PATH,
   renderHistoryModel,
 } from '../scripts/generate-history-model.mjs';
-import { highlightColumn, historyModelDocument, sameNumbers, uniqueColumnName, validateRecord } from '../assets/js/app/history/model.js';
+import { asComputed, highlightColumn, historyModelDocument, sameNumbers, uniqueColumnName, validateRecord } from '../assets/js/app/history/model.js';
 import { ELEMENT_SLOT_NAMES } from '../assets/js/data/anndata/element-slots.js';
 
 const REGENERATE = 'Run node scripts/generate-history-model.mjs (it writes the three copies) '
@@ -51,10 +51,19 @@ test('a computed element is in a slot of the slot table, a modality\'s own or th
   assert.deepEqual($defs.ComputedElement.properties.slot.enum, [...ELEMENT_SLOT_NAMES]);
   assert.deepEqual($defs.ComputedElement.properties.modality.type, ['string', 'null']);
   assert.ok($defs.ApplyPlanRow.properties.kind.enum.includes('analysis-result'));
-  assert.deepEqual($defs.AppliedAnalysis.required, ['kind', 'key', 'provenance']);
-  const applied = { kind: 'markers', key: 'rank_genes_groups_2', provenance: { cells: 12000, scope: null, gene_sample: true } };
+  assert.deepEqual($defs.AppliedAnalysis.required, ['kind', 'key', 'code', 'provenance']);
+  const values = { normalize: true, log1p: true, target: { rule: 'fixed', sum: 10_000, cells: null }, totals: 'total_counts' };
+  const provenance = { cells: 12000, scope: null, gene_sample: true, matrix: 'layer:counts', modality: 'rna', values, fold_change: { mode: 'log1p', base: null, by: 'run' } };
+  const applied = { kind: 'markers', key: 'rank_genes_groups_2', code: `markers:${'0'.repeat(16)}`, provenance };
   assert.equal(validateRecord('AppliedAnalysis', applied), applied);
-  assert.throws(() => validateRecord('AppliedAnalysis', { ...applied, kind: 'umap' }), /appliedAnalysis\.kind must be one of "markers"/);
+  const stored = { ...applied, provenance: { ...provenance, modality: null, values: null } };
+  assert.equal(validateRecord('AppliedAnalysis', stored), stored);
+  const { values: _, ...unsaid } = provenance;
+  assert.throws(() => validateRecord('AppliedAnalysis', { ...applied, provenance: unsaid }), { code: 'history-missing-field' }, 'it says the values it was computed from');
+  const { fold_change: __, ...unnamed } = provenance;
+  assert.throws(() => validateRecord('AppliedAnalysis', { ...applied, provenance: unnamed }), { code: 'history-missing-field' }, 'and what its fold changes are made of');
+  assert.throws(() => validateRecord('AppliedAnalysis', { ...applied, kind: 'umap' }), { code: 'history-value' });
+  assert.throws(() => validateRecord('AppliedAnalysis', { ...applied, code: 'markers' }), { code: 'history-value' }, 'a method with its fingerprint');
 });
 
 test('a cell order is over a stored embedding, or over the obs names with neither an embedding nor a dimension', () => {
@@ -62,8 +71,8 @@ test('a cell order is over a stored embedding, or over the obs names with neithe
   const dataset = cellOrder => ({ id: 'd', name: 'D', cellOrder });
   validateRecord('DatasetIdentity', dataset({ embedding: { key: 'X_umap', columns: [0, 1] }, dimension: 2, digest }));
   validateRecord('DatasetIdentity', dataset({ embedding: null, dimension: null, digest }));
-  assert.throws(() => validateRecord('DatasetIdentity', dataset({ embedding: null, dimension: 2, digest })), /cellOrder names an embedding and its dimension, or neither/);
-  assert.throws(() => validateRecord('DatasetIdentity', dataset({ embedding: { key: 'X_umap', columns: [0, 1] }, dimension: null, digest })), /or neither/);
+  assert.throws(() => validateRecord('DatasetIdentity', dataset({ embedding: null, dimension: 2, digest })), { code: 'history-cell-order' });
+  assert.throws(() => validateRecord('DatasetIdentity', dataset({ embedding: { key: 'X_umap', columns: [0, 1] }, dimension: null, digest })), { code: 'history-cell-order' });
 });
 
 test('a highlight group\'s column is its page\'s name and its label, as the document\'s examples say for the packages', () => {
@@ -77,6 +86,14 @@ test('a highlight group\'s column is its page\'s name and its label, as the docu
   assert.deepEqual(['a', 'a', 'a_2', 'a'].map(name => uniqueColumnName(name, taken)), ['a', 'a_2', 'a_2_2', 'a_3']);
   const { examples } = JSON.parse(readFileSync(HISTORY_MODEL_PATH, 'utf8'))['x-highlightColumns'];
   for (const [group, column] of examples) assert.equal(highlightColumn(...group), column);
+});
+
+test('the steps of a path stand in the order the work was computed, as the document\'s examples say', () => {
+  const { examples } = JSON.parse(readFileSync(HISTORY_MODEL_PATH, 'utf8'))['x-stepOrder'];
+  assert.ok(examples.length > 0);
+  for (const [path, order] of examples) {
+    assert.deepEqual(asComputed(path.map(([id, readAt, kind, touches]) => ({ id, readAt, kind, touches }))).map(step => step.id), order);
+  }
 });
 
 test('two lists of numbers are the same at any width of one kind, as the document\'s examples say', () => {

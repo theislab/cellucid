@@ -13,6 +13,11 @@
  *
  * This module centralizes the derivation so all callers agree on the same rules.
  *
+ * Who draws or guards asks (`isAnnotationOpen`, `getCommunityAnnotationCacheContext`)
+ * and changes nothing by asking. Only the annotation controls move the session to
+ * a scope (`syncCommunityAnnotationCacheContext`): when the dataset, the connected
+ * repository or the signed-in person changes.
+ *
  * Notes
  * -----
  * - This module is UI-agnostic (no DOM writes).
@@ -23,7 +28,7 @@
  */
 
 import { getCommunityAnnotationSession } from './session.js';
-import { isSimulateRepoConnectedEnabled } from './access-store.js';
+import { isAnnotationRepoConnected, isSimulateRepoConnectedEnabled } from './access-store.js';
 import { getAnnotationRepoForDataset } from './repo-store.js';
 import { getGitHubAuthSession, toGitHubUserKey } from './github-auth.js';
 import { toCacheScopeKey } from './cache-scope.js';
@@ -44,7 +49,7 @@ import { createListenerSet } from '../../utils/listener-set.js';
 export const ANNOTATION_PAUSED_HERE = 'Open in another tab — annotation paused here';
 
 /** What the scope lock refuses because another tab holds the scope. */
-const HELD_ELSEWHERE = new Set(['LOCK_HELD', 'LOCK_VERIFY_FAILED', 'LOCK_LOST']);
+const HELD_ELSEWHERE = new Set(['annotation-lock-held', 'annotation-lock-not-verified', 'annotation-lock-lost']);
 
 /** Scope keys paused in this tab. */
 const pausedScopes = new Set();
@@ -99,7 +104,7 @@ export function useAnnotationScopeHere({ dataSourceManager = null, datasetId = u
   const taken = getCommunityAnnotationScopeLock().takeOver(pause.scopeKey);
   if (!taken?.ok) {
     const error = new Error(taken?.message || 'Annotation could not be taken over from the other tab');
-    error.code = taken?.code || 'LOCK_TAKEOVER_FAILED';
+    error.code = taken?.code || 'annotation-lock-not-taken-over';
     throw error;
   }
   pausedScopes.delete(pause.scopeKey);
@@ -163,7 +168,6 @@ export function getCommunityAnnotationCacheContext({ dataSourceManager = null, d
   const ctx = computeContext({ dataSourceManager, datasetId });
   const scopeKey = toCacheScopeKey(ctx);
   // Paused here (another tab annotates the scope): unscoped, so this tab
-  // reads and writes nothing of it.
   // reads and writes nothing of it (`annotationPauseOf` says so).
   if (scopeKey !== null && pausedScopes.has(scopeKey)) return { ...ctx, repoRef: null };
   return ctx;
@@ -185,9 +189,9 @@ function computeContext({ dataSourceManager, datasetId }) {
       /^\s|\s$/.test(rawDatasetId) ||
       Array.from(rawDatasetId).length > 256
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Community annotation datasetId must be an exact nonblank string or null'
-      );
+      ), { code: 'annotation-dataset-id' });
     }
     did = rawDatasetId;
   }
@@ -201,9 +205,9 @@ function computeContext({ dataSourceManager, datasetId }) {
       ? null
       : parseGitHubUserIdFromKey(authedKey);
   if (authId !== userId) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Authenticated GitHub identity does not match its exact cache key'
-    );
+    ), { code: 'annotation-cache-identity' });
   }
 
   const repoRef = did && authedKey
@@ -214,7 +218,29 @@ function computeContext({ dataSourceManager, datasetId }) {
 }
 
 /**
+ * Whether the dataset shown is annotated here now: a repository is connected
+ * to it, and the session holds that repository's scope. A Pull that connects a
+ * repository scopes the session to it before the connection is kept, so the
+ * two differ while it runs, and the answer is no until both agree.
+ *
+ * @param {object} [options]
+ * @param {import('../../data/data-source-manager.js').DataSourceManager|null} [options.dataSourceManager]
+ * @param {string|null} [options.datasetId]
+ * @returns {boolean}
+ */
+export function isAnnotationOpen({ dataSourceManager = null, datasetId = undefined } = {}) {
+  const ctx = getCommunityAnnotationCacheContext({ dataSourceManager, datasetId });
+  if (!isAnnotationRepoConnected(ctx.datasetId, ctx.userKey)) return false;
+  const session = getCommunityAnnotationSession();
+  return session.getDatasetId() === ctx.datasetId
+    && session.getRepoRef() === ctx.repoRef
+    && session.getCacheUserId() === ctx.userId;
+}
+
+/**
  * Apply the computed cache context to the session (idempotent if unchanged).
+ * For the annotation controls alone, which decide when the scope moves;
+ * whoever only asks calls `isAnnotationOpen`.
  *
  * @param {object} [options]
  * @param {import('../../data/data-source-manager.js').DataSourceManager|null} [options.dataSourceManager]

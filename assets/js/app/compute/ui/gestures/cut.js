@@ -49,7 +49,8 @@ export const CUT_REFINE_RUNGS = 8;
 /**
  * @typedef {object} Labeling - The labeling a pane is colored by, as the gestures read it (`draw-mode.js` `labelingOf`)
  * @property {string} name - The field as the page shows it
- * @property {string|null} runKey - The key a run names it by (`candidates.js` `labelingCandidates`); null for a field made in the app
+ * @property {string|null} runKey - The key a run names it by (`candidates.js` `labelingCandidates`); null for one a run reads no
+ *   labeling of (a column of an obsm table)
  * @property {ArrayLike<number>} codes - A category code an open cell
  * @property {number} missing - The code of a cell of no category
  * @property {ReadonlyArray<unknown>} categories

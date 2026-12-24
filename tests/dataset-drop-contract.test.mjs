@@ -78,13 +78,45 @@ test('one H5AD file, one Zarr ZIP or one Zarr folder is opened by its own reader
 test('anything else is refused with a message that says what can be dropped', () => {
   for (const [items, pattern] of [
     [[], /Nothing that can be opened was dropped/],
-    [[fileItem('a.h5ad'), fileItem('b.h5ad')], /2 items were dropped/],
-    [[fileItem('notes.txt')], /"notes\.txt" is not a file Cellucid can open\. Drop one \.h5ad file, one \.loom file, .*one \.zarr folder, one Cell Ranger outs\/ folder, .*or one \.zarr\.zip archive\./],
+    [[fileItem('a.h5ad'), fileItem('b.loom')], /^2 items were dropped, and they do not open together\. Drop one of them\.$/],
+    [[fileItem('a.rds'), fileItem('b.rds')], /do not open together\. Drop one of them\.$/],
+    [[fileItem('a.h5ad'), fileItem('notes.docx')], /do not open together\. Drop a\.h5ad alone\.$/],
+    [[fileItem('a.zarr', directoryEntry('a.zarr', [])), fileItem('b.h5ad')], /do not open together\. Drop one of them\.$/],
+    [[fileItem('patients.xlsx')], /It is a spreadsheet\..*"Add facts from a table…" in Analysis › Samples, then copy the rows in Excel and paste them there/],
+    [[fileItem('notes.docx')], /"notes\.docx" is not a file Cellucid can open\. Drop one \.h5ad file, one \.loom file, .*one \.zarr folder, .*one Cell Ranger outs\/ folder, .*or one \.zarr\.zip archive\./],
+    // A name that says what the file is says what to do with it.
+    [[fileItem('GSE1_RAW.tar')], /"GSE1_RAW\.tar" is not a file Cellucid can open\. It is an archive: unpack it, then open the file it holds, or the folder/],
+    [[fileItem('matrix.mtx.gz')], /put the three files in one folder and choose Folder…\.$/],
+    [[fileItem('patients.csv'), fileItem('a.h5ad')], /do not open together\. Drop a\.h5ad alone\.$/],
   ]) {
     const drop = describeDatasetDrop(transfer(items));
     assert.equal(drop.kind, 'refused');
     assert.match(drop.message, pattern);
   }
+  // A small table may hold facts about the dataset shown: it goes there first, with what is said when it holds none.
+  for (const [name, pattern] of [['notes.txt', /"notes\.txt" is not a file Cellucid can open\. If it holds counts, sc\.read_text\(path\)/], ['patients.csv', /It is a table\. To add facts about donors .*"Add facts from a table…" in Analysis › Samples\. If it holds counts, sc\.read_csv\(path\)/],
+    ['counts.csv.gz', /It is a table\. To add facts about donors .* If it holds counts, sc\.read_csv\(path\)\.write_h5ad\(new_path\)/], ['dge.txt.gz', /It is a table\. .* If it holds counts, sc\.read_text\(path\)/]]) {
+    const { kind, files, refused } = describeDatasetDrop(transfer([fileItem(name)]));
+    assert.deepEqual([kind, files.map(file => file.name), refused.kind], ['table', [name], 'refused']);
+    assert.match(refused.message, pattern);
+  }
+  // The receptors of a study are a table a sample: they go there together.
+  const { kind, files, refused } = describeDatasetDrop(transfer(['S1_contigs.csv.gz', 'S2_contigs.csv.gz'].map(fileItem)));
+  assert.deepEqual([kind, files.map(file => file.name), refused.message], ['table', ['S1_contigs.csv.gz', 'S2_contigs.csv.gz'], '2 items were dropped, and they do not open together. Drop one of them.']);
+});
+
+test('samples, or a matrix with its lists, dropped at once are the folder they would lie in', async () => {
+  const pathsOf = async items => {
+    const drop = describeDatasetDrop(transfer(items));
+    return [drop.kind, drop.label, drop.handle, (await drop.readFiles()).map(file => file.webkitRelativePath)];
+  };
+  assert.deepEqual(await pathsOf([fileItem('control.h5ad'), fileItem('treated.h5ad')]), ['folder', 'control + treated', null, ['control + treated/control.h5ad', 'control + treated/treated.h5ad']]);
+  // A folder among them: its files say what it is, and a file beside it is one more answer of the question.
+  const sample = name => fileItem(name, directoryEntry(name, [fileEntry('matrix.mtx.gz'), fileEntry('barcodes.tsv.gz')]));
+  assert.deepEqual(await pathsOf([sample('S1'), sample('S2'), fileItem('atlas.h5ad')]), ['folder', 'S1 + 2 more', null, [
+    'S1/barcodes.tsv.gz', 'S1/matrix.mtx.gz', 'S2/barcodes.tsv.gz', 'S2/matrix.mtx.gz', 'atlas.h5ad',
+  ].map(path => `S1 + 2 more/${path}`)]);
+  assert.deepEqual((await pathsOf(['matrix.mtx.gz', 'features.tsv.gz', 'barcodes.tsv.gz'].map(name => fileItem(name))))[1], 'matrix');
 });
 
 test('a folder is listed across every batch its reader answers', async () => {

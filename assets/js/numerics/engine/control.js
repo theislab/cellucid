@@ -29,6 +29,8 @@
  *   stream's pieces and copies them into the slots, stores `b + 1` once
  *   block `b` is whole and wakes whoever waits; any other worker waits for
  *   it in short timed waits, looking at failure and lending between them.
+ * - **The room taken** of the buffer a stream's entries are kept in
+ *   (`keep.js`), in grains of `KEEP_GRAIN`.
  * - **The partials**, one row a unit, written by the worker that ran the
  *   unit, and what the last call answered.
  *
@@ -46,6 +48,7 @@ const ARRIVED = 1;
 const NEXT_UNIT = 2;
 const FAILURE = 3;
 const LEAVE = 4;
+const KEPT = 5;
 const HEADER_WORDS = 8;
 
 /** A unit threw in one of the workers. */
@@ -97,6 +100,9 @@ export function makeControl(program, S, members) {
 export function storeLent(control, member, waiting) {
   Atomics.store(new Int32Array(control, 0, HEADER_WORDS + member + 1), HEADER_WORDS + member, waiting ? 1 : 0);
 }
+
+/** The elements room for kept entries is counted in (`Control.takeRoom`): a 32-bit word of them reaches past any arena. */
+const KEEP_GRAIN = 16;
 
 /**
  * One worker's end of a control block.
@@ -181,6 +187,26 @@ export class Control {
   readyBlock(name, block) {
     Atomics.store(this.words, this.ready[name], block + 1);
     Atomics.notify(this.words, this.ready[name]);
+  }
+
+  /**
+   * Room for `count` elements of the `length` the gang keeps a stream's
+   * entries in, taken for this worker's unit alone: its first, or -1 where
+   * less is left.
+   *
+   * @param {number} count
+   * @param {number} length
+   * @returns {number}
+   */
+  takeRoom(count, length) {
+    const { words } = this;
+    const grains = Math.ceil(count / KEEP_GRAIN);
+    for (let taken = Atomics.load(words, KEPT); (taken + grains) * KEEP_GRAIN <= length;) {
+      const found = Atomics.compareExchange(words, KEPT, taken, taken + grains);
+      if (found === taken) return taken * KEEP_GRAIN;
+      taken = found;
+    }
+    return -1;
   }
 
   /** This worker's unit threw. */

@@ -1,13 +1,4 @@
 {
-  "examples": [
-    {
-      "field": {
-        "key": "x",
-        "source": "obs"
-      },
-      "kind": "category"
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

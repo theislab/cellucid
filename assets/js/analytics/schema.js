@@ -40,7 +40,11 @@
  *   - `startup_phase` (enum STARTUP_PHASES): where startup stopped.
  *   - `source_type` (enum SOURCE_TYPES): which source the page URL asked for.
  *   - `error_code` (enum ERROR_CODES), `error_name` (enum ERROR_NAMES),
- *     `http_status` (int, optional).
+ *     `http_status` (int, optional). `error_code` is the error's kind
+ *     (`describeError`): a failure that names its rule but has no listed kind
+ *     counts as `other`; `none` is one that names no rule, or whose kind is
+ *     null. Up to 0.9.8 most rules had no name and counted as `none`, so
+ *     neither count compares with the later one.
  *   Example: `{startup_phase: 'catalog', source_type: 'remote',
  *     error_code: 'NETWORK_ERROR', error_name: 'DataSourceError'}`
  *
@@ -108,8 +112,8 @@
 
 import { DATA_LOAD_METHODS } from '../app/data-load-methods.js';
 import { INPUT_FORMATS } from '../data/input-formats.js';
-import { DataSourceErrorCode } from '../data/data-source.js';
-import { STARTUP_STALL_CODE } from '../app/startup-phase.js';
+import { DataSourceErrorKind } from '../data/data-source.js';
+import { STARTUP_STALL_KIND } from '../app/startup-phase.js';
 import { formatCountOf } from '../utils/format-units.js';
 
 /** GA4 collection limits (https://support.google.com/analytics/answer/9267744). */
@@ -158,18 +162,27 @@ const STARTUP_PHASES = Object.freeze([
   'positions', 'ui', 'session', 'ready',
 ]);
 
-/** Stable codes the loaders publish on `error.code`; anything else is `other`. */
+/**
+ * What `error_code` publishes: a failure's kind (`error.kind`, the category
+ * of the rule its `code` names); any other kind is `other`.
+ */
 const ERROR_CODES = Object.freeze([
-  ...Object.values(DataSourceErrorCode),
-  STARTUP_STALL_CODE,
+  ...Object.values(DataSourceErrorKind),
+  STARTUP_STALL_KIND,
   'CODE_LOAD_FAILED',
   'none',
   'other',
 ]);
 
-/** Error constructor / DOMException names; anything else is `other`. */
+/**
+ * Error constructor / DOMException names; anything else is `other`. A class
+ * of Cellucid's own is named here when it reaches a failure event:
+ * `ContractError` and `InternalError` (`utils/errors.js`), the checks of
+ * the code's own contracts and its broken invariants.
+ */
 const ERROR_NAMES = Object.freeze([
   'Error', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError',
+  'ContractError', 'InternalError',
   'DataSourceError', 'ConfigurationError', 'TimeoutError', 'AbortError',
   'NotFoundError', 'NotReadableError', 'NotAllowedError', 'SecurityError',
   'QuotaExceededError', 'NetworkError', 'EncodingError', 'InvalidStateError',
@@ -218,7 +231,7 @@ export const FEATURES = Object.freeze({
   color_by_continuous: null,
   color_by_gene: null,
   filter: Object.freeze(['category', 'outlier']),
-  highlight_tool: Object.freeze(['lasso', 'proximity', 'knn', 'annotation']),
+  highlight_tool: Object.freeze(['lasso', 'box', 'proximity', 'knn', 'annotation']),
   highlight_selection: null,
   highlight_page: Object.freeze(['add', 'delete']),
   legend_highlight: null,
@@ -230,7 +243,8 @@ export const FEATURES = Object.freeze({
   vector_field: null,
   analysis: Object.freeze([
     'simple', 'detailed', 'correlation', 'differential', 'signature',
-    'genes_panel', 'dotplot', 'composition',
+    'genes_panel', 'dotplot', 'samples', 'composition', 'clones', 'enrichment', 'communication', 'compare',
+    'genome_heatmap',
   ]),
   figure_export: null,
   camera_path: null,
@@ -361,11 +375,12 @@ export const GA4_CUSTOM_DEFINITIONS = Object.freeze({
   userDimensions: Object.freeze(Object.keys(USER_PROPERTIES)),
 });
 
-/** A payload that violates this schema. */
+/** A payload that violates this schema: `code` names the rule. */
 class AnalyticsSchemaError extends TypeError {
-  constructor(message) {
+  constructor(code, message) {
     super(message);
     this.name = 'AnalyticsSchemaError';
+    this.code = code;
   }
 }
 
@@ -378,6 +393,7 @@ function checkName(name, kind, maxLength) {
     RESERVED_PREFIXES.some(prefix => name.startsWith(prefix))
   ) {
     throw new AnalyticsSchemaError(
+      'analytics-name-form',
       `${kind} ${JSON.stringify(name)} must be snake_case, at most ` +
       `${formatCountOf(maxLength, 'character')}, without a reserved prefix.`
     );
@@ -390,6 +406,7 @@ function checkValue(eventName, paramName, type, value, params) {
     case 'enum':
       if (!type.values.includes(value)) {
         throw new AnalyticsSchemaError(
+          'analytics-value-not-listed',
           `${where} must be one of ${type.values.join(', ')}; ` +
           `received ${JSON.stringify(value)}.`
         );
@@ -399,6 +416,7 @@ function checkValue(eventName, paramName, type, value, params) {
       const variants = FEATURES[params.feature];
       if (!Array.isArray(variants) || !variants.includes(value)) {
         throw new AnalyticsSchemaError(
+          'analytics-variant-undeclared',
           `${where} ${JSON.stringify(value)} is not a declared variant of ` +
           `${JSON.stringify(params.feature)}.`
         );
@@ -408,6 +426,7 @@ function checkValue(eventName, paramName, type, value, params) {
     case 'int':
       if (!Number.isSafeInteger(value) || value < type.min || value > type.max) {
         throw new AnalyticsSchemaError(
+          'analytics-value-integer',
           `${where} must be an integer in [${type.min}, ${type.max}]; ` +
           `received ${JSON.stringify(value)}.`
         );
@@ -416,6 +435,7 @@ function checkValue(eventName, paramName, type, value, params) {
     case 'number':
       if (!Number.isFinite(value) || value < type.min || value > type.max) {
         throw new AnalyticsSchemaError(
+          'analytics-value-number',
           `${where} must be a finite number in [${type.min}, ${type.max}].`
         );
       }
@@ -423,13 +443,14 @@ function checkValue(eventName, paramName, type, value, params) {
     case 'pattern':
       if (typeof value !== 'string' || !type.pattern.test(value)) {
         throw new AnalyticsSchemaError(
+          'analytics-value-pattern',
           `${where} must match ${type.pattern}; received ` +
           `${JSON.stringify(String(value).slice(0, 40))}.`
         );
       }
       return value;
     default:
-      throw new AnalyticsSchemaError(`${where} has an unknown type.`);
+      throw new AnalyticsSchemaError('analytics-type-unknown', `${where} has an unknown type.`);
   }
 }
 
@@ -448,11 +469,11 @@ function checkValue(eventName, paramName, type, value, params) {
 export function validateEvent(name, params) {
   checkName(name, 'Event name', GA4_LIMITS.eventNameLength);
   if (RESERVED_EVENT_NAMES.has(name)) {
-    throw new AnalyticsSchemaError(`Event name ${name} is reserved by GA4.`);
+    throw new AnalyticsSchemaError('analytics-event-reserved', `Event name ${name} is reserved by GA4.`);
   }
   const definition = Object.hasOwn(EVENTS, name) ? EVENTS[name] : null;
   if (definition === null) {
-    throw new AnalyticsSchemaError(`Event ${name} is not declared.`);
+    throw new AnalyticsSchemaError('analytics-event-undeclared', `Event ${name} is not declared.`);
   }
   if (
     params === null ||
@@ -460,7 +481,7 @@ export function validateEvent(name, params) {
     Array.isArray(params) ||
     Object.getPrototypeOf(params) !== Object.prototype
   ) {
-    throw new AnalyticsSchemaError(`Event ${name} params must be a plain object.`);
+    throw new AnalyticsSchemaError('analytics-params-object', `Event ${name} params must be a plain object.`);
   }
   const out = {};
   for (const [paramName, value] of Object.entries(params)) {
@@ -468,6 +489,7 @@ export function validateEvent(name, params) {
     checkName(paramName, `Parameter of ${name}`, GA4_LIMITS.paramNameLength);
     if (!Object.hasOwn(definition.params, paramName)) {
       throw new AnalyticsSchemaError(
+        'analytics-param-undeclared',
         `Parameter ${name}.${paramName} is not declared.`
       );
     }
@@ -483,6 +505,7 @@ export function validateEvent(name, params) {
       checked.length > GA4_LIMITS.paramValueLength
     ) {
       throw new AnalyticsSchemaError(
+        'analytics-value-length',
         `${name}.${paramName} exceeds ${GA4_LIMITS.paramValueLength} characters.`
       );
     }
@@ -490,7 +513,7 @@ export function validateEvent(name, params) {
   }
   for (const required of definition.required) {
     if (!Object.hasOwn(out, required)) {
-      throw new AnalyticsSchemaError(`${name}.${required} is required.`);
+      throw new AnalyticsSchemaError('analytics-param-missing', `${name}.${required} is required.`);
     }
   }
   if (
@@ -499,11 +522,13 @@ export function validateEvent(name, params) {
     !Object.hasOwn(out, 'variant')
   ) {
     throw new AnalyticsSchemaError(
+      'analytics-variant-missing',
       `feature_used ${out.feature} requires one of its variants.`
     );
   }
   if (Object.keys(out).length > GA4_LIMITS.paramsPerEvent) {
     throw new AnalyticsSchemaError(
+      'analytics-params-count',
       `${name} exceeds ${GA4_LIMITS.paramsPerEvent} parameters.`
     );
   }
@@ -523,32 +548,33 @@ export function validateUserProperties(properties) {
     typeof properties !== 'object' ||
     Object.getPrototypeOf(properties) !== Object.prototype
   ) {
-    throw new AnalyticsSchemaError('User properties must be a plain object.');
+    throw new AnalyticsSchemaError('analytics-properties-object', 'User properties must be a plain object.');
   }
   const out = {};
   for (const [name, value] of Object.entries(properties)) {
     checkName(name, 'User property', GA4_LIMITS.userPropertyNameLength);
     if (RESERVED_USER_PROPERTIES.has(name)) {
-      throw new AnalyticsSchemaError(`User property ${name} is reserved.`);
+      throw new AnalyticsSchemaError('analytics-property-reserved', `User property ${name} is reserved.`);
     }
     const allowed = Object.hasOwn(USER_PROPERTIES, name)
       ? USER_PROPERTIES[name]
       : null;
     if (allowed === null) {
-      throw new AnalyticsSchemaError(`User property ${name} is not declared.`);
+      throw new AnalyticsSchemaError('analytics-property-undeclared', `User property ${name} is not declared.`);
     }
     if (!allowed.includes(value)) {
       throw new AnalyticsSchemaError(
+        'analytics-value-not-listed',
         `User property ${name} must be one of ${allowed.join(', ')}.`
       );
     }
     if (value.length > GA4_LIMITS.userPropertyValueLength) {
-      throw new AnalyticsSchemaError(`User property ${name} is too long.`);
+      throw new AnalyticsSchemaError('analytics-value-length', `User property ${name} is too long.`);
     }
     out[name] = value;
   }
   if (Object.keys(USER_PROPERTIES).length > GA4_LIMITS.userProperties) {
-    throw new AnalyticsSchemaError('Too many user properties are declared.');
+    throw new AnalyticsSchemaError('analytics-properties-count', 'Too many user properties are declared.');
   }
   return Object.freeze(out);
 }
@@ -648,8 +674,11 @@ function firstCause(error) {
 }
 
 /**
- * The stable, non-identifying description of an error: its published `code`,
- * its constructor name, and an HTTP status when the loader recorded one.
+ * The stable, non-identifying description of an error: its kind as
+ * `error_code`, its constructor name, and an HTTP status when the loader
+ * recorded one. A kind of ERROR_CODES is said as it is; any other kind, or a
+ * `code` without a kind, is `other`; an error with neither, or whose kind is
+ * null (its rule has none), is `none`.
  * The message is never read - it can carry file names and URLs.
  *
  * @param {unknown} error
@@ -657,15 +686,16 @@ function firstCause(error) {
  */
 export function describeError(error) {
   const cause = firstCause(error);
+  const kind = cause !== null && typeof cause === 'object' ? cause.kind : undefined;
   const code = cause !== null && typeof cause === 'object' ? cause.code : undefined;
   const name = cause !== null && typeof cause === 'object' ? cause.name : undefined;
   const status = cause !== null && typeof cause === 'object'
     ? (cause.details?.status ?? cause.status)
     : undefined;
   return {
-    error_code: typeof code === 'string'
-      ? (ERROR_CODES.includes(code) ? code : 'other')
-      : 'none',
+    error_code: typeof kind === 'string'
+      ? (ERROR_CODES.includes(kind) ? kind : 'other')
+      : kind === undefined && typeof code === 'string' ? 'other' : 'none',
     error_name: typeof name === 'string' && ERROR_NAMES.includes(name)
       ? name
       : 'other',

@@ -46,6 +46,7 @@ import { catalogDocument, createActionCatalog } from '../assets/js/app/actions/c
 import { ACTION_DEFINITIONS } from '../assets/js/app/actions/definitions/index.js';
 import { mcpToolsDocument } from '../assets/js/app/agent/bridge/local-agents.js';
 import { copyPaths, sharedFile } from './shared-files.mjs';
+import { wasStarted } from './lib/started.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const ACTION_CATALOG_PATH = path.join(ROOT, 'tests', 'fixtures', 'action-catalog.json');
@@ -131,6 +132,6 @@ async function main() {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (wasStarted(import.meta)) {
   await main();
 }

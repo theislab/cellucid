@@ -2,8 +2,8 @@
  * What Compute costs every agent turn: the tools an agent is sent with each
  * request, in characters.
  *
- * A method's tool is lean: the options of its form's essentials, the four
- * every method has, and each of More options that tells an agent what it
+ * A method's tool is lean: the options of its form's essentials, those
+ * methods share, and each of More options that tells an agent what it
  * means (what a result is computed from, a start, a count whose null has a
  * rule); the rest of More options (a seed, a solver's tuning) keep their
  * defaults unless a call names one that `compute_options` lists, and the
@@ -12,14 +12,14 @@
  * the `compute_*` tools, and the tools that push an embedding or a graph)
  * against a ceiling stated here. The ceiling is the measured number: it is
  * raised on purpose, in the change that adds a method or an option, by what
- * that change measured. The four options every method has cost their schema
+ * that change measured. The options methods share cost their schema
  * alone in each tool: their words are said once, in the agents' instructions.
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { instructionsFor } from '../assets/js/app/agent/instructions.js';
+import { INSTRUCTION_SURFACES, instructionsFor } from '../assets/js/app/agent/instructions.js';
 import { SHARED_OPTIONS } from '../assets/js/app/compute/methods/define-method.js';
 import { METHODS } from '../assets/js/app/compute/methods/index.js';
 import { toolNameOf } from '../assets/js/app/actions/catalog.js';
@@ -27,7 +27,7 @@ import { getActionCatalog } from '../assets/js/app/actions/index.js';
 import { schemaProblem } from '../assets/js/app/actions/schema.js';
 
 /** The most characters the Compute tools take, all together, as compact JSON: what they measure now. */
-const CEILING = 59828;
+const CEILING = 122700;
 
 const TOOLS = JSON.parse(readFileSync(new URL('./fixtures/mcp-tools.json', import.meta.url), 'utf8')).tools;
 const isComputeTool = name => name.startsWith('compute_') || name === 'embedding_push' || name === 'graph_push';
@@ -50,7 +50,7 @@ test('the Compute tools fit their ceiling', t => {
   assert.ok(total <= CEILING, `The Compute tools take ${total} characters, over the ceiling of ${CEILING}: ${tools.map(tool => `${tool.name} ${sizeOf(tool)}`).join(', ')}. Shorten what was added, or raise the ceiling to what this change measured.`);
 });
 
-test('a method\'s tool takes its essentials, the options every method has and the options it tells an agent of; the rest keep their defaults and stay in its action', () => {
+test('a method\'s tool takes its essentials, the options methods share and the options it tells an agent of; the rest keep their defaults and stay in its action', () => {
   const catalog = getActionCatalog();
   let leftOut = 0;
   for (const method of METHODS) {
@@ -75,15 +75,15 @@ test('a method\'s tool takes its essentials, the options every method has and th
   assert.ok(leftOut > 0, 'some tuning is left to its defaults');
 });
 
-test('the options every method has carry no words in a tool: the instructions say them once', () => {
+test('the options methods share carry no words in a tool: the instructions say them once', () => {
   for (const method of METHODS) {
     const tool = toolOf(method);
-    for (const { key } of SHARED_OPTIONS) {
+    for (const { key } of SHARED_OPTIONS.filter(option => method.options.keys.includes(option.key))) {
       assert.ok(Object.hasOwn(tool.inputSchema.properties, key), `${tool.name} takes ${key}`);
       assert.equal(tool.inputSchema.properties[key].description, undefined, `${tool.name}: ${key} is said in the instructions, not in each tool`);
     }
   }
-  for (const surface of ['connector', 'local', 'chat']) {
+  for (const surface of INSTRUCTION_SURFACES) {
     const text = instructionsFor(surface);
     for (const { key } of SHARED_OPTIONS) assert.ok(text.includes(key), `the ${surface} instructions say ${key}`);
   }

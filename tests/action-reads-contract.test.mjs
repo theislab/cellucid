@@ -26,6 +26,8 @@ import test from 'node:test';
 
 import { getActionCatalog } from '../assets/js/app/actions/index.js';
 import { ACTION_READ_INPUTS, catalogDocument, defineAction, isSteplessEffect } from '../assets/js/app/actions/catalog.js';
+import { inputsOfRun } from '../assets/js/app/actions/definitions/analysis.js';
+import { ANALYSIS_MODES } from '../assets/js/app/analysis/options/analysis-modes.js';
 import { SHOWN_FIELD_READS, VISIBLE_CELLS_READS } from '../assets/js/app/actions/definitions/params.js';
 import { DOMAIN_IDS } from '../assets/js/app/actions/domains.js';
 
@@ -42,7 +44,7 @@ test('every action declares its inputs: distinct, known, empty for one that reco
   }
 });
 
-test('an action never declares a domain it touches, unless it prepares its result: the step keeps its before-value already', () => {
+test('an action never declares a domain it touches, unless it prepares its result or reads another part of it than it makes: the step keeps its before-value already', () => {
   // A touched domain's value before the step is part of the step, so the
   // re-apply after a delete sees it changed through `touches`; declared as
   // read too, it would differ from the step's own after-value and every
@@ -53,6 +55,10 @@ test('an action never declares a domain it touches, unless it prepares its resul
   // between: an input it also changes is compared with the step's own
   // before-value, so it is a reason only when it changed while the work ran
   // (`app/history/provenance.js`; `tests/history-v2-stale.test.mjs`).
+  //
+  // A run of an analysis reads its settings, and Enrichment another analysis's
+  // result, and makes a result: the domain says which part each is
+  // (`state/domains/analysis.js`), so its own result is no change of what it read.
   const prepared = [];
   for (const definition of definitions) {
     const both = definition.reads.filter(input => definition.touches.includes(input));
@@ -63,7 +69,7 @@ test('an action never declares a domain it touches, unless it prepares its resul
     assert.deepEqual(both, [], `${definition.type} touches and reads ${both.join(', ')}`);
   }
   // The computations read the results, the mapping and the views they also change.
-  assert.ok(prepared.length > 0 && prepared.every(type => type.startsWith('compute.')), `only the computations read a domain they touch (${prepared.join(', ')})`);
+  assert.ok(prepared.includes('analysis.run') && prepared.every(type => type === 'analysis.run' || type.startsWith('compute.')), `only what computes reads a domain it touches (${prepared.join(', ')})`);
 });
 
 test('the inputs ACTION_READ_INPUTS names are the domains and the history, and the shared sets use them', () => {
@@ -135,26 +141,26 @@ test('defineAction refuses a missing, unknown, repeated or stepless input', () =
     params: { type: 'object', additionalProperties: false, properties: {} },
     touches: ['filters'], effect: 'state', describe: () => 'Did a thing', code: () => 'thing()',
   };
-  assert.throws(() => defineAction(base), /reads must list distinct inputs/);
-  assert.throws(() => defineAction({ ...base, reads: null }), /reads must list distinct inputs/);
-  assert.throws(() => defineAction({ ...base, reads: ['cells', 'cells'] }), /distinct/);
-  assert.throws(() => defineAction({ ...base, reads: ['weather'] }), /unknown input "weather"/);
+  assert.throws(() => defineAction(base), { code: 'action-reads-distinct' });
+  assert.throws(() => defineAction({ ...base, reads: null }), { code: 'action-reads-distinct' });
+  assert.throws(() => defineAction({ ...base, reads: ['cells', 'cells'] }), { code: 'action-reads-distinct' });
+  assert.throws(() => defineAction({ ...base, reads: ['weather'] }), { code: 'action-reads-input' });
   assert.throws(
     () => defineAction({ ...base, touches: [], effect: 'read', result: { type: 'object' }, reads: ['cells'] }),
-    /records no step/,
+    { code: 'action-reads-stepless' },
   );
   assert.deepEqual(defineAction({ ...base, reads: [] }).reads, []);
   assert.deepEqual(defineAction({ ...base, reads: ['history', 'cells'] }).reads, ['history', 'cells']);
   // The name context: distinct, known, never an input it reads or touches, none for a stepless action.
   assert.deepEqual(defineAction({ ...base, reads: [] }).context, []);
   assert.deepEqual(defineAction({ ...base, reads: ['cells'], context: ['views'] }).context, ['views']);
-  assert.throws(() => defineAction({ ...base, reads: [], context: ['views', 'views'] }), /context must list distinct/);
-  assert.throws(() => defineAction({ ...base, reads: [], context: ['weather'] }), /unknown input "weather"/);
-  assert.throws(() => defineAction({ ...base, reads: ['views'], context: ['views'] }), /as context and as an input/);
-  assert.throws(() => defineAction({ ...base, reads: [], context: ['filters'] }), /as context and as an input/);
+  assert.throws(() => defineAction({ ...base, reads: [], context: ['views', 'views'] }), { code: 'action-context-distinct' });
+  assert.throws(() => defineAction({ ...base, reads: [], context: ['weather'] }), { code: 'action-context-input' });
+  assert.throws(() => defineAction({ ...base, reads: ['views'], context: ['views'] }), { code: 'action-context-twice' });
+  assert.throws(() => defineAction({ ...base, reads: [], context: ['filters'] }), { code: 'action-context-twice' });
   assert.throws(
     () => defineAction({ ...base, touches: [], effect: 'read', result: { type: 'object' }, reads: [], context: ['views'] }),
-    /no name context/,
+    { code: 'action-context-stepless' },
   );
 });
 
@@ -167,10 +173,33 @@ test('a result input is what a result is computed from; a name it only resolves 
   assert.deepEqual(resultOf('color.by'), []);
   assert.deepEqual(resultOf('highlight.category'), [...VISIBLE_CELLS_READS], 'the cells the view shows decide the highlight');
   // An analysis that runs on Compute's results (Gene signature's scores) reads them: another score makes its step stale.
-  assert.deepEqual(resultOf('analysis.run').sort(), [...VISIBLE_CELLS_READS, 'highlights', 'computed'].sort());
-  const run = catalog.get('analysis.run');
-  assert.ok(run.reading({ analysis: 'signature', in: 'panel' }, () => null).includes('computed'));
-  assert.ok(!run.reading({ analysis: 'markers', in: 'panel' }, () => null).includes('computed'));
+  assert.deepEqual(resultOf('analysis.run').sort(), [...VISIBLE_CELLS_READS, 'highlights', 'computed', 'analysis'].sort());
+  // Its plan says which of them it took: the scores where it runs on them, what the view shows where it took the visible cells.
+  const took = (name, visible, options = {}) => inputsOfRun(ANALYSIS_MODES.find(mode => mode.name === name), { visible, options });
+  assert.deepEqual([took('signature', false).includes('computed'), took('markers', false).includes('computed')], [true, false]);
+  assert.deepEqual([took('markers', true).includes('visibility'), took('markers', false).includes('visibility')], [true, false]);
+  // Enrichment of gene programs reads a result of Compute, and of an analysis none.
+  assert.deepEqual(['programs', 'markers'].map(source => took('enrichment', false, { source }).includes('computed')), [true, false]);
+  // Its own settings, and what Enrichment takes of another analysis's result.
+  assert.ok(took('markers', false).includes('analysis') && took('enrichment', false).includes('analysis'));
+  // A window's copy of an analysis with options takes them and the pages, and no result; one of Quick or Detailed computes.
+  const copied = modeId => catalog.get('analysis.window.copy').reading({ window: 1 }, domain => (domain === 'analysis' ? { windows: [{ modeId }] } : null));
+  assert.deepEqual([copied('genesPanel'), copied('differential')], [[], []]);
+  assert.ok(copied('simple').includes('cells') && copied('detailed').includes('highlights'));
+  // Quick and Detailed compute as they are set: on the cells the view shows while it hides any, unless every one is asked for.
+  const found = { views: { focus: 0 }, visibility: { views: [new Uint32Array([3, 5])] }, analysis: { docked: { modes: {} }, windows: [{ modeId: 'simple' }] } };
+  const readsTheView = (type, params, hidden) => catalog.get(type).reading(params, domain => (domain === 'visibility' && !hidden ? { views: [new Uint32Array(0)] } : found[domain] ?? null)).includes('visibility');
+  const byGroup = cells => ({ in: 'panel', options: { groupBy: 'cell_type', ...(cells === undefined ? {} : { cells }) } });
+  for (const [type, params, taken] of [
+    ['analysis.quick.set', { in: 'panel', categorical: ['cell_type'] }, true],
+    ['analysis.pages.set', { analysis: 'quick', in: 'panel', pages: [] }, true],
+    ['analysis.pages.set', { analysis: 'markers', in: 'panel', pages: [] }, false],
+    ['analysis.open', { analysis: 'detailed', window: true }, true], ['analysis.window.copy', { window: 1 }, true],
+    ['analysis.detailed.set', byGroup(), true], ['analysis.detailed.set', byGroup('page:p1'), true],
+    ['analysis.detailed.set', byGroup('all'), false], ['analysis.detailed.set', { in: 'panel', plot: 'violinplot' }, false],
+  ]) {
+    assert.deepEqual([readsTheView(type, params, true), readsTheView(type, params, false)], [taken, false], `${type} ${JSON.stringify(params)}`);
+  }
   assert.deepEqual(resultOf('field.create-from-pages').sort(), ['cells', 'highlights']);
   assert.deepEqual(resultOf('view.keep'), ['history']);
   assert.deepEqual(contextOf('history.step.revert'), ['history']);

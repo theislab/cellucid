@@ -116,9 +116,9 @@ test('the view card is an MCP App: listed, read as HTML with its wishes to the h
   // The tools that draw it name it, in the bundled list (and so in what a tab lists).
   for (const name of view.tools) {
     const tool = RELAY_BUNDLE.tools.find(each => each.name === name);
-    assert.deepEqual(tool._meta, { ui: { resourceUri: view.uri }, 'ui/resourceUri': view.uri }, name);
+    assert.deepEqual([tool._meta.ui, tool._meta['ui/resourceUri']], [{ resourceUri: view.uri }, view.uri], name);
   }
-  assert.equal(RELAY_BUNDLE.tools.filter(tool => tool._meta !== undefined).length, view.tools.length);
+  assert.equal(RELAY_BUNDLE.tools.filter(tool => tool._meta?.ui !== undefined).length, view.tools.length);
 });
 
 test('a result passes its _meta to the card; a picture over a chat\'s bound is refused by name', async () => {
@@ -183,6 +183,49 @@ test('tools/call reaches the tab as the connection\'s agent and returns the tab\
   assert.equal(missingName.body.error.code, -32602);
   const badArgs = await rpc(env, token, { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'history_get', arguments: [1] } });
   assert.equal(badArgs.body.error.code, -32602);
+});
+
+test('a call of an app that shows how far one is: JSON while the tab says nothing of it, else a stream of its words that ends with the result; the app leaving stops it', async () => {
+  const { env, token, tab } = await connected();
+  const calls = [];
+  tab.socket.addEventListener('message', event => { const message = JSON.parse(event.data); if (message.type === 'call' || message.type === 'cancel') calls.push(message); });
+  const nextCall = async count => { while (calls.length < count) await new Promise(resolve => setImmediate(resolve)); return calls.at(-1); };
+  const ask = (id, meta = { progressToken: 'p1' }) => mcp(worker, env, token, { jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'fields_list', arguments: {}, _meta: meta } });
+  const result = { content: [{ type: 'text', text: 'done' }], isError: false };
+
+  const quick = ask(1);
+  const first = await nextCall(1);
+  assert.equal(first.progress, true);
+  tab.socket.send(JSON.stringify({ type: 'result', id: first.id, result }));
+  assert.deepEqual(await (await quick).json(), { jsonrpc: '2.0', id: 1, result });
+
+  const long = ask(2);
+  const second = await nextCall(2);
+  for (const message of ['Reading genes, 10%', 'Reading genes, 60%']) tab.socket.send(JSON.stringify({ type: 'progress', id: second.id, message }));
+  const stream = await long;
+  assert.equal(stream.headers.get('Content-Type'), 'text/event-stream');
+  tab.socket.send(JSON.stringify({ type: 'result', id: second.id, result }));
+  const events = (await stream.text()).trim().split('\n\n').map(event => JSON.parse(event.slice(event.indexOf('data: ') + 6)));
+  assert.deepEqual(events, [
+    ...['Reading genes, 10%', 'Reading genes, 60%'].map((message, index) => ({
+      jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: 'p1', progress: index + 1, message },
+    })),
+    { jsonrpc: '2.0', id: 2, result },
+  ]);
+
+  // It stops reading.
+  const left = ask(3);
+  const third = await nextCall(3);
+  tab.socket.send(JSON.stringify({ type: 'progress', id: third.id, message: 'Reading genes, 10%' }));
+  await (await left).body.cancel();
+  assert.deepEqual(await nextCall(4), { type: 'cancel', id: third.id });
+
+  // One that gave no token hears nothing of it: its tab is not asked to say it.
+  const plain = ask(4, {});
+  const fourth = await nextCall(5);
+  assert.equal(fourth.progress, false);
+  tab.socket.send(JSON.stringify({ type: 'result', id: fourth.id, result }));
+  assert.deepEqual((await (await plain).json()).result, result);
 });
 
 test('tools/call without a tab says how to connect one; an unknown tool is a protocol error with or without a tab', async t => {
@@ -466,11 +509,21 @@ test('2026-07-28 requests: metadata in the body, mirrored in headers; mismatches
   assert.equal(found.body.result.instructions, RELAY_BUNDLE.instructions);
   assert.equal(found.body.result._meta['io.modelcontextprotocol/serverInfo'].name, 'cellucid');
 
-  const list = modern('tools/list');
-  const listed = await rpc(env, token, list.message, list.headers);
-  assert.equal(listed.body.result.resultType, 'complete');
-  assert.equal(listed.body.result.cacheScope, 'private');
-  assert.ok(Number.isSafeInteger(listed.body.result.ttlMs) && listed.body.result.ttlMs >= 0);
+  // What an app may keep says for how long and for whom: one that reads the protocol strictly drops an answer without it.
+  const { uri } = RELAY_BUNDLE.protocol.viewApp;
+  for (const [method, scope, params, options] of [
+    ['server/discover', 'public'],
+    ['tools/list', 'private'],
+    ['resources/list', 'public'],
+    ['resources/templates/list', 'public'],
+    ['resources/read', 'public', { uri }, { name: uri }],
+  ]) {
+    const asked = modern(method, params, options);
+    const { result } = (await rpc(env, token, asked.message, asked.headers)).body;
+    assert.equal(result.resultType, 'complete', method);
+    assert.equal(result.cacheScope, scope, method);
+    assert.ok(Number.isSafeInteger(result.ttlMs) && result.ttlMs >= 0, method);
+  }
 
   const call = modern('tools/call', { name: 'history_get', arguments: {} }, { name: 'history_get' });
   const called = await rpc(env, token, call.message, call.headers);
@@ -542,7 +595,7 @@ test('malformed messages, batches, other methods and content types are refused w
   assert.equal((await parse.json()).error.code, -32700);
   const batch = await raw(JSON.stringify([{ jsonrpc: '2.0', id: 1, method: 'ping' }]));
   assert.equal(batch.status, 400);
-  assert.match((await batch.json()).error.message, /batches are not supported/);
+  assert.equal((await batch.json()).error.code, -32600);
   assert.equal((await (await raw(JSON.stringify({ jsonrpc: '1.0', id: 1, method: 'ping' }))).json()).error.code, -32600);
   assert.equal((await raw(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }))).status, 400);
   assert.equal((await raw(JSON.stringify({ jsonrpc: '2.0', id: null, method: 'ping' }))).status, 400);

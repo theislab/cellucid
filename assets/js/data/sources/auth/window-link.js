@@ -74,11 +74,11 @@ export function linkChannelName(nonce) {
 }
 
 function requireNonce(nonce) {
-  if (!isLinkNonce(nonce)) throw new TypeError('A sign-in window\'s link is named by a nonce of at least 128 random bits.');
+  if (!isLinkNonce(nonce)) throw Object.assign(new TypeError('A sign-in window\'s link is named by a nonce of at least 128 random bits.'), { code: 'sign-in-link-nonce' });
 }
 
 function requireRoute(route) {
-  if (!LINK_ROUTES.includes(route)) throw new RangeError(`A sign-in window's link takes the route 'channel' or 'opener', not '${String(route)}'.`);
+  if (!LINK_ROUTES.includes(route)) throw Object.assign(new RangeError(`A sign-in window's link takes the route 'channel' or 'opener', not '${String(route)}'.`), { code: 'sign-in-link-route' });
 }
 
 const FROM_WINDOW = Object.freeze(['hello', 'answer']);
@@ -216,9 +216,9 @@ export function pageEnd({ win, nonce, route }) {
  */
 export function windowEnd({ win, nonce, routes, serve, closed = null }) {
   requireNonce(nonce);
-  if (!Array.isArray(routes) || routes.length === 0) throw new TypeError('A sign-in window speaks on at least one route.');
+  if (!Array.isArray(routes) || routes.length === 0) throw Object.assign(new TypeError('A sign-in window speaks on at least one route.'), { code: 'sign-in-link-routes' });
   routes.forEach(requireRoute);
-  if (typeof serve !== 'function') throw new TypeError('A sign-in window answers its requests with serve().');
+  if (typeof serve !== 'function') throw Object.assign(new TypeError('A sign-in window answers its requests with serve().'), { code: 'sign-in-link-serve' });
   const origin = win.location.origin;
   let open = true;
   /** @type {'channel'|'opener'|null} */

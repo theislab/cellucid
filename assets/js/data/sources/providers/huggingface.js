@@ -22,9 +22,10 @@
  * @module data/sources/providers/huggingface
  */
 
-import { DataSourceError, DataSourceErrorCode, fetchWhenNotBusy, hostFaultOfResponse } from '../../data-source.js';
+import { decodedPart } from '../../../formats/io/link-text.js';
+import { DataSourceError, fetchWhenNotBusy, hostFaultOfResponse } from '../../data-source.js';
 import { chooseOpenableFile, describeRemoteFile } from '../remote-file.js';
-import { folderFormatOfName, storeFolderOfPath, titleOfName } from '../../input-formats.js';
+import { CATALOG_FILENAME, folderFormatOfName, storeFolderOfPath, titleOfName } from '../../input-formats.js';
 
 const HUB = 'https://huggingface.co';
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -56,7 +57,7 @@ function parseHf(input, explicit = true) {
   if (url !== null) {
     // `hf.co` is the Hub's short address (it redirects to huggingface.co).
     if (!['huggingface.co', 'www.huggingface.co', 'hf.co'].includes(url.hostname.toLowerCase())) return null;
-    const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+    const parts = url.pathname.split('/').filter(Boolean).map(decodedPart);
     if (parts[0] !== 'datasets' || parts.length < 3) return null;
     [, user, repo] = parts;
     if (parts.length > 3) {
@@ -82,6 +83,15 @@ function canonical({ user, repo, revision, path }) {
   return `${user}/${repo}${revision === 'main' ? '' : `@${revision}`}${path ? `/${path}` : ''}`;
 }
 
+/**
+ * What a file or a store folder of the Hub is filed under, whatever its
+ * version: the repository, the revision the link names (two revisions are
+ * two datasets) and the path. Without "/", as it becomes `anndata://<id>/`.
+ */
+function datasetIdOf({ user, repo, revision, path }) {
+  return `hf:${encodeURIComponent(`${user}/${repo}@${revision}/${path}`)}`;
+}
+
 /** One file's content name from the Hub's answer: its LFS object's SHA-256, else its git blob id; null when it names neither. */
 function contentVersion(entry) {
   const oid = entry?.lfs?.oid ?? entry?.oid ?? null;
@@ -102,8 +112,8 @@ async function hubAnswer(url, init, signal, { repoId, revision }) {
         ? `Hugging Face dataset ${repoId}@${revision} does not exist or is not public.`
         : `Hugging Face dataset ${repoId} could not be read (HTTP ${response.status}).`,
       response.status === 401 || response.status === 404
-        ? DataSourceErrorCode.NOT_FOUND
-        : DataSourceErrorCode.NETWORK_ERROR,
+        ? 'huggingface-no-such-dataset'
+        : 'huggingface-unreachable',
       'link',
       { repoId, revision, status: response.status }
     );
@@ -137,6 +147,9 @@ export default Object.freeze({
     const parsed = parseHf(input, explicit);
     return parsed === null ? null : canonical(parsed);
   },
+  keyOf(value) {
+    return datasetIdOf(parseHf(value));
+  },
   /** A value carries nothing that grants access: it is shown as it is. */
   publicValue(value) {
     return value;
@@ -146,7 +159,7 @@ export default Object.freeze({
     if (parsed === null) {
       throw new DataSourceError(
         `"${value}" is not a Hugging Face dataset repository or file.`,
-        DataSourceErrorCode.INVALID_FORMAT,
+        'huggingface-link-form',
         'link',
         { input: value }
       );
@@ -167,7 +180,7 @@ export default Object.freeze({
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams([
           ...(path === '' ? [] : [['paths', path]]),
-          ...['datasets.json', '.zmetadata', 'zarr.json'].map(name => ['paths', `${prefix}${name}`]),
+          ...[CATALOG_FILENAME, '.zmetadata', 'zarr.json'].map(name => ['paths', `${prefix}${name}`]),
           ['expand', 'true'],
         ]).toString(),
       }, signal, names),
@@ -177,7 +190,7 @@ export default Object.freeze({
     if (typeof head !== 'string' || !/^[0-9a-f]{40}$/.test(head)) {
       throw new DataSourceError(
         `Hugging Face dataset ${repoId} names no commit for ${revision}.`,
-        DataSourceErrorCode.INVALID_FORMAT,
+        'huggingface-no-commit',
         'link',
         { repoId }
       );
@@ -186,7 +199,7 @@ export default Object.freeze({
     if (entry === null) {
       throw new DataSourceError(
         `Hugging Face dataset ${repoId}@${revision} has no ${path}.`,
-        DataSourceErrorCode.NOT_FOUND,
+        'huggingface-no-such-file',
         'link',
         { repoId, revision, path }
       );
@@ -203,7 +216,7 @@ export default Object.freeze({
       const size = file?.lfs?.size ?? file?.size ?? null;
       const described = await describeRemoteFile({
         url: resolve(filePath),
-        id: `hf:${encodeURIComponent(`${repoId}@${revision}/${filePath}`)}`,
+        id: datasetIdOf({ ...parsed, path: filePath }),
         name: filePath.split('/').pop(),
         size: Number.isSafeInteger(size) ? size : null,
         // The file's own content name (its LFS object's SHA-256, else its git
@@ -226,10 +239,10 @@ export default Object.freeze({
           url: resolve(prefix),
           name,
           title: titleOfName(name),
-          // Without "/", as it becomes `anndata://<id>/`: the repository,
-          // the revision the link names and the path (two revisions are two
-          // datasets).
-          id: `hf:${encodeURIComponent(`${repoId}@${revision}/${path}`)}`,
+          // Where it is whatever its version (the revision the link names,
+          // not the commit read): what is kept of another version is stale.
+          id: datasetIdOf(parsed),
+          key: datasetIdOf(parsed),
           // What names the folder's content: its git tree (a hash of every
           // file below it by its own content name), so a commit that changes
           // other files of the repository keeps what is kept of it.

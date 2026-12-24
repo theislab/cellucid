@@ -10,8 +10,8 @@ import assert from 'node:assert/strict';
 import { createActionCatalog, defineAction, catalogDocument, toolNameOf } from '../assets/js/app/actions/catalog.js';
 import { createActionDispatcher, ActionRefused } from '../assets/js/app/actions/dispatcher.js';
 import { createDomainRegistry } from '../assets/js/app/actions/domains.js';
-import { schemaProblem, withDefaults, exampleOf, assertActionSchema } from '../assets/js/app/actions/schema.js';
-import { createHistory } from '../assets/js/app/history/history.js';
+import { schemaProblem, withDefaults, exampleOf, assertActionSchema, forCallers } from '../assets/js/app/actions/schema.js';
+import { createHistoryController } from '../assets/js/app/history/history.js';
 import { hashValue, createValuePool } from '../assets/js/app/history/value-pool.js';
 import { pathTo } from '../assets/js/app/history/tree.js';
 import { historyActions } from '../assets/js/app/actions/definitions/history.js';
@@ -29,13 +29,14 @@ function fakePage() {
   const state = { labels: { a: 'A', b: 'B' }, color: 'red', camera: 0, settings: { size: 1 } };
   const domains = createDomainRegistry();
   const restores = [];
-  const page = { state, domains, restores, onCapture: null };
+  const page = { state, domains, restores, onCapture: null, filming: false };
   for (const id of ['field-overlays', 'colors', 'camera', 'settings']) {
     const key = { 'field-overlays': 'labels', colors: 'color', camera: 'camera', settings: 'settings' }[id];
     domains.provide(id, {
       capture: () => { page.onCapture?.(id); return structuredClone(state[key]); },
       restore: value => { restores.push(id); state[key] = structuredClone(value); },
       describe: (a, b) => [`${JSON.stringify(a)} → ${JSON.stringify(b)}`],
+      ...(id === 'camera' ? { passing: () => page.filming } : {}),
     });
   }
   for (const id of domains.missing()) domains.provide(id, { capture: () => null, restore: () => {} });
@@ -104,7 +105,7 @@ function setup({ withHistoryActions = false } = {}) {
   const catalog = createActionCatalog(withHistoryActions ? [...definitions, ...historyActions] : definitions);
   const dispatcher = createActionDispatcher({ catalog });
   dispatcher.provide('category.rename', ({ from, to }) => {
-    if (!(from in invertLabels(page.state.labels))) throw new ActionRefused(`There is no category "${from}"`);
+    if (!(from in invertLabels(page.state.labels))) throw new ActionRefused(`There is no category "${from}"`, { code: 'no-such-category' });
     const key = invertLabels(page.state.labels)[from];
     page.state.labels = { ...page.state.labels, [key]: to };
     return { renamed: 1 };
@@ -129,9 +130,9 @@ function setup({ withHistoryActions = false } = {}) {
     prepare: labels => labels.join(' '),
   });
   let n = 0;
-  const history = createHistory({
+  const history = createHistoryController({
     dispatcher, domains: page.domains, dataset: { id: 'd1', name: 'Demo', cellOrder: null },
-    newTrackerId: () => `t-00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`, now: (() => { let t = 0; return () => ++t; })(),
+    newHistoryId: () => `t-00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`, now: (() => { let t = 0; return () => ++t; })(),
     nextTask: fn => { pendingTaskEnds.push(fn); },
   });
   /** The page's task ends (the events of one gesture are in one task; the next gesture's in the next). */
@@ -150,42 +151,49 @@ function invertLabels(labels) {
 }
 
 test('schemas: a closed subset, checked when an action is defined', () => {
-  assert.throws(() => assertActionSchema({ type: 'object', properties: {} }), /additionalProperties: false/);
-  assert.throws(() => assertActionSchema({ type: 'string', format: 'email' }), /unsupported keyword "format"/);
-  assert.throws(() => assertActionSchema({ type: 'array' }), /arrays must declare items/);
-  assert.throws(() => assertActionSchema({ type: 'integer', default: 'x' }), /default does not match/);
+  assert.throws(() => assertActionSchema({ type: 'object', properties: {} }), { code: 'schema-additional-properties' });
+  assert.throws(() => assertActionSchema({ type: 'string', format: 'email' }), { code: 'schema-keyword' });
+  assert.throws(() => assertActionSchema({ type: 'array' }), { code: 'schema-items' });
+  assert.throws(() => assertActionSchema({ type: 'integer', default: 'x' }), { code: 'schema-default' });
   const schema = definitions[0].params;
   assert.equal(schemaProblem(schema, { from: 'A', to: 'B' }), null);
-  assert.match(schemaProblem(schema, { from: 'A', too: 'B' }), /has no parameter "too" \(known: from, to\)/);
-  assert.match(schemaProblem(schema, { from: 'A' }), /params\.to is required/);
-  assert.match(schemaProblem(definitions[1].params, { color: 'pink' }), /must be one of "red", "green", "blue"/);
+  assert.equal(schemaProblem(schema, { from: 'A', too: 'B' })?.code, 'param-unknown');
+  assert.equal(schemaProblem(schema, { from: 'A' })?.code, 'param-missing');
+  assert.equal(schemaProblem(definitions[1].params, { color: 'pink' })?.code, 'param-not-listed');
   assert.deepEqual(withDefaults(definitions[1].params, { color: 'red' }), { color: 'red', slow: false });
   assert.deepEqual(exampleOf(schema), { from: 'x', to: 'x' });
   const cells = { type: 'array', items: { type: 'integer', minimum: 0 }, 'x-cells': true, minItems: 1 };
   assert.equal(schemaProblem(cells, new Uint32Array([1, 2])), null);
-  assert.match(schemaProblem(cells, new Uint32Array(0)), /at least 1 cell/);
-  assert.match(schemaProblem(cells, [1, -1]), /\[1\] must be at least 0/);
+  assert.equal(schemaProblem(cells, new Uint32Array(0))?.code, 'param-too-few');
+  assert.equal(schemaProblem(cells, [1, -1])?.code, 'param-too-small');
+  // A parameter a step alone holds is never asked for, so it is never required and has no default.
+  const held = { type: 'object', additionalProperties: false, properties: { by: { type: 'string', 'x-step': true }, v: { type: 'integer' } } };
+  assertActionSchema(held);
+  assert.deepEqual(Object.keys(forCallers(held).properties), ['v']);
+  assert.throws(() => assertActionSchema({ ...held, required: ['by'] }), { code: 'schema-x-step' });
+  assert.throws(() => assertActionSchema({ ...held, properties: { by: { type: 'string', 'x-step': true, default: 'x' } } }), { code: 'schema-x-step' });
+  assert.throws(() => assertActionSchema({ ...held, properties: { by: { type: 'string', 'x-step': false } } }), { code: 'schema-x-step' });
 });
 
 test('definitions: dotted names, known domains, reads touch nothing', () => {
   const base = { title: 't', summary: 's', group: 'g', params: { type: 'object', additionalProperties: false, properties: {} }, describe: () => '', code: () => '' };
-  assert.throws(() => defineAction({ ...base, type: 'Bad', touches: ['colors'], reads: [], effect: 'view' }), /dotted lowercase/);
-  assert.throws(() => defineAction({ ...base, type: 'a.b', touches: ['nope'], reads: [], effect: 'view' }), /unknown domain "nope"/);
-  assert.throws(() => defineAction({ ...base, type: 'a.b', touches: ['colors'], reads: [], effect: 'read' }), /a read or a history move touches no domain/);
-  assert.throws(() => defineAction({ ...base, type: 'a.b', reads: [], effect: 'view' }), /every other action touches one/);
+  assert.throws(() => defineAction({ ...base, type: 'Bad', touches: ['colors'], reads: [], effect: 'view' }), { code: 'action-type' });
+  assert.throws(() => defineAction({ ...base, type: 'a.b', touches: ['nope'], reads: [], effect: 'view' }), { code: 'action-touches-domain' });
+  assert.throws(() => defineAction({ ...base, type: 'a.b', touches: ['colors'], reads: [], effect: 'read' }), { code: 'action-touches-effect' });
+  assert.throws(() => defineAction({ ...base, type: 'a.b', reads: [], effect: 'view' }), { code: 'action-touches-effect' });
   // A move of the history shows another step and records none: it touches no domain.
-  assert.throws(() => defineAction({ ...base, type: 'a.b', touches: ['colors'], reads: [], effect: 'history' }), /a read or a history move touches no domain/);
+  assert.throws(() => defineAction({ ...base, type: 'a.b', touches: ['colors'], reads: [], effect: 'history' }), { code: 'action-touches-effect' });
   assert.equal(defineAction({ ...base, type: 'a.b', reads: [], effect: 'history' }).touches.length, 0);
-  assert.throws(() => defineAction({ ...base, type: 'a.b', reads: [], effect: 'undo' }), /effect must be one of state, view, layout, read, control, history, dataset, outside/);
-  assert.throws(() => defineAction({ ...base, type: 'a.b', touches: ['colors'], reads: [], effect: 'view', extra: 1 }), /unknown field "extra"/);
+  assert.throws(() => defineAction({ ...base, type: 'a.b', reads: [], effect: 'undo' }), { code: 'action-effect' });
+  assert.throws(() => defineAction({ ...base, type: 'a.b', touches: ['colors'], reads: [], effect: 'view', extra: 1 }), { code: 'action-unknown-field' });
   // What a step took of its inputs: said by an action that reads some and prepares nothing (its plan says it then).
   assert.equal(typeof defineAction({ ...base, type: 'a.b', touches: ['colors'], reads: ['filters'], effect: 'view', reading: () => [] }).reading, 'function');
   for (const reading of [[], 'filters']) {
-    assert.throws(() => defineAction({ ...base, type: 'a.b', touches: ['colors'], reads: ['filters'], effect: 'view', reading }), /reading is a function/);
+    assert.throws(() => defineAction({ ...base, type: 'a.b', touches: ['colors'], reads: ['filters'], effect: 'view', reading }), { code: 'action-reading' });
   }
-  assert.throws(() => defineAction({ ...base, type: 'a.b', touches: ['colors'], reads: [], effect: 'view', reading: () => [] }), /reading is a function/);
-  assert.throws(() => defineAction({ ...base, type: 'a.b', touches: ['colors'], reads: ['filters'], effect: 'view', prepares: true, reading: () => [] }), /reading is a function/);
-  assert.throws(() => createActionCatalog([definitions[0], definitions[0]]), /defined twice/);
+  assert.throws(() => defineAction({ ...base, type: 'a.b', touches: ['colors'], reads: [], effect: 'view', reading: () => [] }), { code: 'action-reading' });
+  assert.throws(() => defineAction({ ...base, type: 'a.b', touches: ['colors'], reads: ['filters'], effect: 'view', prepares: true, reading: () => [] }), { code: 'action-reading' });
+  assert.throws(() => createActionCatalog([definitions[0], definitions[0]]), { code: 'action-twice' });
   assert.equal(toolNameOf('filter.category-visibility'), 'filter_category_visibility');
   const doc = catalogDocument(createActionCatalog(definitions));
   assert.deepEqual(doc.actions.map(a => a.type), [...definitions.map(d => d.type)].sort());
@@ -197,7 +205,7 @@ test('value hashes: by content, typed arrays by bytes, NaN, ±Infinity and -0 by
   assert.notEqual(await hashValue({ a: 1 }), await hashValue({ a: 2 }));
   assert.equal(await hashValue({ c: new Uint32Array([1, 2]) }), await hashValue({ c: new Uint32Array([1, 2]) }));
   assert.notEqual(await hashValue({ c: new Uint32Array([1, 2]) }), await hashValue({ c: new Int32Array([1, 2]) }));
-  await assert.rejects(hashValue({ m: new Map() }), /holds a Map object at value\.m/);
+  await assert.rejects(hashValue({ m: new Map() }), { code: 'value-object-not-plain' });
   // A number JSON cannot hold has a typed form of its own, never the text it prints as.
   for (const [special, text] of [[Number.NaN, 'NaN'], [Infinity, 'Infinity'], [-Infinity, '-Infinity']]) {
     assert.notEqual(await hashValue({ v: special }), await hashValue({ v: text }), `${text} is not the text "${text}"`);
@@ -207,8 +215,8 @@ test('value hashes: by content, typed arrays by bytes, NaN, ±Infinity and -0 by
   assert.notEqual(await hashValue({ v: -0 }), await hashValue({ v: '-0' }));
   assert.notEqual(await hashValue(Number.NaN), await hashValue(Infinity));
   // The typed forms are those of the stored skeleton, so an object may not pose as one.
-  await assert.rejects(hashValue({ v: { $number: 'NaN' } }), /reserved key "\$array", "\$number" or "\$part" at value\.v/);
-  await assert.rejects(hashValue({ $array: 'Uint8Array:1:00' }), /reserved key/);
+  await assert.rejects(hashValue({ v: { $number: 'NaN' } }), { code: 'value-reserved-key' });
+  await assert.rejects(hashValue({ $array: 'Uint8Array:1:00' }), { code: 'value-reserved-key' });
   const pool = createValuePool();
   const h = await pool.put({ x: new Uint8Array(10) });
   assert.equal(await pool.put({ x: new Uint8Array(10) }), h);
@@ -218,7 +226,7 @@ test('value hashes: by content, typed arrays by bytes, NaN, ±Infinity and -0 by
 
 test('dispatch records one step per change, with origin; undo and redo restore exactly', async () => {
   const { page, dispatcher, history } = setup();
-  await history.startTracker();
+  await history.startHistory();
   const { step } = await dispatcher.dispatch('category.rename', { from: 'A', to: 'T cells' });
   assert.equal(step.label, 'Renamed A to T cells');
   assert.equal(step.by.origin, 'user');
@@ -240,7 +248,7 @@ test('dispatch records one step per change, with origin; undo and redo restore e
 
 test('a no-op is no step; a read is no step and returns its result', async () => {
   const { dispatcher, history } = setup();
-  await history.startTracker();
+  await history.startHistory();
   const { step, unrecorded } = await dispatcher.dispatch('color.set', { color: 'red' });
   assert.deepEqual([step, unrecorded], [null, 'unchanged'], 'a no-op says why it made no step');
   const read = await dispatcher.dispatch('labels.read', {});
@@ -250,7 +258,7 @@ test('a no-op is no step; a read is no step and returns its result', async () =>
 
 test('consecutive coalescing steps merge into one; another action in between ends the merge', async () => {
   const { page, dispatcher, history } = setup();
-  await history.startTracker();
+  await history.startHistory();
   for (const at of [1, 2, 3]) await dispatcher.dispatch('camera.set', { at });
   assert.equal(history.active.steps.size, 2);
   await dispatcher.dispatch('color.set', { color: 'green' });
@@ -265,7 +273,7 @@ test('consecutive coalescing steps merge into one; another action in between end
 
 test('a merge is shared by its author: a turn parts an agent\'s or a notebook\'s changes, never a person\'s', async () => {
   const { page, dispatcher, history } = setup();
-  await history.startTracker();
+  await history.startHistory();
   // A person's `turn` is not recorded (`byOfMeta`): their gestures on one view are one step.
   for (const at of [1, 2, 3]) await dispatcher.dispatch('camera.set', { at }, { turn: `cell-${at}` });
   assert.equal(history.active.steps.size, 2);
@@ -274,16 +282,16 @@ test('a merge is shared by its author: a turn parts an agent\'s or a notebook\'s
   assert.equal(history.active.steps.size, 4);
   // A host naming a language the history cannot record is refused before its handler runs.
   await assert.rejects(dispatcher.dispatch('camera.set', { at: 6 }, { origin: 'host', host: 'julia', turn: 'cell-6' }),
-    /^TypeError: A host action names its language: one of python, r$/);
+    { code: 'dispatch-host-language' });
   await assert.rejects(dispatcher.dispatch('camera.set', { at: 6 }, { origin: 'host', turn: 'cell-6' }),
-    /^TypeError: A host action names its language: one of python, r$/);
+    { code: 'dispatch-host-language' });
   assert.equal(page.state.camera, 5);
   assert.equal(history.active.steps.size, 4);
 });
 
 test('a handler that fails after changing something leaves no half-state and no step', async () => {
   const { page, dispatcher, history } = setup();
-  await history.startTracker();
+  await history.startHistory();
   await assert.rejects(dispatcher.dispatch('broken.half', {}), /boom/);
   assert.equal(page.state.color, 'red');
   assert.equal(history.active.steps.size, 1);
@@ -291,7 +299,7 @@ test('a handler that fails after changing something leaves no half-state and no 
 
 test('a retired dispatcher ends the dispatch under way as a cancellation, records nothing, and refuses later ones', async () => {
   const { page, dispatcher, history, slowRunning } = setup();
-  await history.startTracker();
+  await history.startHistory();
   const steps = history.active.steps.size;
   const restores = page.restores.length;
   // Its handler is running when the application retires (the teardown withdraws the state's owners next).
@@ -308,23 +316,23 @@ test('a retired dispatcher ends the dispatch under way as a cancellation, record
 
 test('wrong parameters and unknown categories are refused with a sentence; nothing is recorded', async () => {
   const { dispatcher, history } = setup();
-  await history.startTracker();
-  await assert.rejects(dispatcher.dispatch('color.set', { colour: 'red' }), /has no parameter "colour"/);
-  await assert.rejects(dispatcher.dispatch('category.rename', { from: 'Z', to: 'Y' }), /There is no category "Z"/);
-  await assert.rejects(dispatcher.dispatch('nope.nope', {}), /There is no action "nope.nope"/);
+  await history.startHistory();
+  await assert.rejects(dispatcher.dispatch('color.set', { colour: 'red' }), { code: 'param-unknown' });
+  await assert.rejects(dispatcher.dispatch('category.rename', { from: 'Z', to: 'Y' }), { code: 'no-such-category' });
+  await assert.rejects(dispatcher.dispatch('nope.nope', {}), { code: 'action-unknown' });
   assert.equal(history.active.steps.size, 1);
 });
 
 test('an agent asks before a confirm action; a person does not', async () => {
   const { page, dispatcher, history } = setup();
-  await history.startTracker();
+  await history.startHistory();
   await assert.rejects(
     dispatcher.dispatch('file.write', {}, { origin: 'agent', agent: 'Claude' }),
     error => error.code === 'needs-confirmation',
   );
   const asked = [];
   dispatcher.setConfirmer(({ definition }) => { asked.push(definition.type); return asked.length > 1; });
-  await assert.rejects(dispatcher.dispatch('file.write', {}, { origin: 'agent', agent: 'Claude' }), /declined/);
+  await assert.rejects(dispatcher.dispatch('file.write', {}, { origin: 'agent', agent: 'Claude' }), { code: 'action-declined' });
   assert.equal(page.state.settings.wrote, undefined);
   await dispatcher.dispatch('file.write', {}, { origin: 'agent', agent: 'Claude' });
   assert.equal(page.state.settings.wrote, true);
@@ -332,7 +340,7 @@ test('an agent asks before a confirm action; a person does not', async () => {
   assert.deepEqual(asked, ['file.write', 'file.write']);
 });
 
-test('what an action fetches is asked by its origin alone, in a dispatch and in its work outside one: the person never, an agent always, a session\'s work too; outside one, under the signal of the work that asks', async () => {
+test('what an action fetches is asked by its origin alone, in a dispatch and in its work outside one: the person never, an agent always, a session\'s work too, a replayed step for an address; outside one, under the signal of the work that asks', async () => {
   const catalog = createActionCatalog([defineAction({
     type: 'result.make', title: 'Make a result', summary: 'Make a result from its recipe.', group: 'Data',
     params: { type: 'object', additionalProperties: false, required: ['result'], properties: { result: { type: 'string' } } },
@@ -364,7 +372,9 @@ test('what an action fetches is asked by its origin alone, in a dispatch and in 
       await confirm('It downloads the whole file reference.h5ad.', { signal: work.signal });
     });
     assert.deepEqual(outside, viaDispatch, `${name}: the same questions outside a dispatch`);
-    assert.deepEqual(viaDispatch, name === 'agent' || name === 'session' ? [`${name} unseen-link`, `${name} large-download`] : [], name);
+    assert.deepEqual(viaDispatch, {
+      user: [], agent: ['agent unseen-link', 'agent large-download'], session: ['session unseen-link', 'session large-download'], replay: ['replay unseen-link'],
+    }[name], name);
     assert.ok(signals.every(signal => signal === work.signal), `${name}: asked under the signal of the work that asks`);
   }
   const { confirmLink } = dispatcher.askersOf('result.make', { result: 'obs/leiden' }, origins.session);
@@ -378,12 +388,12 @@ test('what an action fetches is asked by its origin alone, in a dispatch and in 
   await assert.rejects(pending, error => isCancellation(error));
   // Declined outside a dispatch: the refusal.
   dispatcher.setConfirmer(() => false);
-  await assert.rejects(confirmLink('https://example.org/x', { signal: new AbortController().signal }), error => error instanceof ActionRefused && error.code === 'declined');
+  await assert.rejects(confirmLink('https://example.org/x', { signal: new AbortController().signal }), error => error instanceof ActionRefused && error.code === 'action-declined');
 });
 
 test('acting after an undo starts a branch; both branches stay and can be shown', async () => {
   const { page, dispatcher, history } = setup({ withHistoryActions: true });
-  await history.startTracker();
+  await history.startHistory();
   await dispatcher.dispatch('color.set', { color: 'green' });
   const greenTip = history.active.headId;
   await history.undo();
@@ -408,18 +418,17 @@ test('acting after an undo starts a branch; both branches stay and can be shown'
   assert.equal(history.tipNamed('Blue idea'), blueTip);
   assert.equal(history.tipNamed('blue IDEA'), blueTip);
   assert.equal(history.tipNamed('Main'), greenTip);
-  assert.throws(() => history.tipNamed('Red'), error => error instanceof ActionRefused
-    && error.message === 'There is no branch "Red"; the branches are "Main" and "Blue idea".');
+  assert.throws(() => history.tipNamed('Red'), { code: 'no-such-branch' });
   // Names are unique: a clash is refused, naming the other.
   await assert.rejects(
     dispatcher.dispatch('history.branch.rename', { branch: 'Main', name: 'blue idea' }),
-    error => error.code === 'name-taken' && /A branch is already called "Blue idea" \(from step 0\)/.test(error.message),
+    { code: 'branch-name-taken' },
   );
 });
 
 test('jumps restore only the domains that differ', async () => {
   const { page, dispatcher, history } = setup();
-  await history.startTracker();
+  await history.startHistory();
   await dispatcher.dispatch('category.rename', { from: 'A', to: 'Q' });
   const first = history.active.headId;
   await dispatcher.dispatch('color.set', { color: 'green' });
@@ -430,7 +439,7 @@ test('jumps restore only the domains that differ', async () => {
 
 test('deleting a step re-applies what came after; a step that depended on it is flagged, not dropped', async () => {
   const { page, dispatcher, history } = setup();
-  await history.startTracker();
+  await history.startHistory();
   await dispatcher.dispatch('category.rename', { from: 'A', to: 'T' });
   const renameA = history.active.headId;
   await dispatcher.dispatch('category.rename', { from: 'T', to: 'T cells' });
@@ -446,7 +455,7 @@ test('deleting a step re-applies what came after; a step that depended on it is 
 
 test('deleting the last step of the branch shown (the head, the tip) shows the step before it; the branch ends there', async () => {
   const { page, dispatcher, history } = setup();
-  await history.startTracker();
+  await history.startHistory();
   const colorBefore = page.state.color;
   await dispatcher.dispatch('category.rename', { from: 'A', to: 'T' });
   const renamed = history.active.headId;
@@ -469,7 +478,7 @@ test('deleting the last step of the branch shown (the head, the tip) shows the s
 
 test('changes made outside an action are kept as their own step, so undo still lands where it was', async () => {
   const { page, dispatcher, history } = setup();
-  await history.startTracker();
+  await history.startHistory();
   page.state.color = 'green';
   await dispatcher.dispatch('color.set', { color: 'blue' });
   const labels = pathTo(history.active, history.active.headId).map(s => s.label);
@@ -478,9 +487,33 @@ test('changes made outside an action are kept as their own step, so undo still l
   assert.equal(page.state.color, 'green');
 });
 
+test('a camera a film moves is no change made outside the history: a save keeps the steps, and where the film rests is one', async () => {
+  const { page, dispatcher, history } = setup();
+  await history.startHistory();
+  await dispatcher.dispatch('camera.set', { at: 1 });
+  const labels = () => pathTo(history.active, history.active.headId).map(s => s.label);
+  page.filming = true;
+  page.state.camera = 4;
+  await history.reconcile();
+  assert.deepEqual(labels(), ['Opened', 'Camera at 1']);
+  // The film ends while the save reads the page: its last frame is the film's too.
+  page.onCapture = id => { if (id === 'settings') page.filming = false; };
+  await history.reconcile();
+  page.onCapture = null;
+  assert.deepEqual(labels(), ['Opened', 'Camera at 1']);
+  // Another change of the page is still kept, and at rest the camera's is.
+  page.filming = true;
+  page.state.color = 'green';
+  await history.reconcile();
+  assert.deepEqual(history.active.steps.get(history.active.headId).touches, ['colors']);
+  page.filming = false;
+  await history.reconcile();
+  assert.deepEqual(history.active.steps.get(history.active.headId).touches, ['camera']);
+});
+
 test('observed changes record a step; the change events a restore causes do not', async () => {
   const { page, dispatcher, history } = setup();
-  await history.startTracker();
+  await history.startHistory();
   page.state.camera = 5;
   await dispatcher.recordObserved('camera.set', { at: 5 });
   assert.equal(history.active.steps.size, 2);
@@ -496,7 +529,7 @@ test('changes observed in quick succession that merge into one step leave it nam
   // effects settle, and its record's turn uses that reading once a later
   // change of the same domain came: the merged step shows and names the last.
   const { page, dispatcher, history, endTask } = setup();
-  await history.startTracker();
+  await history.startHistory();
   const records = [];
   for (const at of [1, 2, 3, 4]) {
     page.state.camera = at;
@@ -522,7 +555,7 @@ test('two quick changes of one domain that do not merge are two steps, each hold
   // The second change happens before the first one's record runs; the first is read as its effects
   // settled, so it never takes in the second, and the second is not dropped as "nothing changed".
   const { page, dispatcher, history, endTask } = setup();
-  await history.startTracker();
+  await history.startHistory();
   page.state.labels = { a: 'X', b: 'B' };
   const first = dispatcher.recordObserved('category.rename', { from: 'A', to: 'X' });
   endTask();
@@ -540,7 +573,7 @@ test('changes observed in one task are one gesture: the step holds all of it, th
   // A select fires `input`, then `change`, whose own listener sets what the choice names (a size
   // preset sets the sizes): both events are observed in one task, one gesture, one step.
   const { page, dispatcher, history } = setup();
-  await history.startTracker();
+  await history.startHistory();
   page.state.labels = { a: 'X', b: 'B' };
   const first = dispatcher.recordObserved('category.rename', { from: 'A', to: 'X' });
   page.state.labels = { a: 'X', b: 'Y' };
@@ -556,7 +589,7 @@ test('an observed change alone is read when its turn comes, holding effects that
   // A change whose effects finish after the event (a camera settling on a pane, a size preset laying
   // out): with no later change of its domains, the record reads the state when its turn comes.
   const { page, dispatcher, history } = setup();
-  await history.startTracker();
+  await history.startHistory();
   page.state.camera = 1;
   const recorded = dispatcher.recordObserved('camera.set', { at: 2 });
   page.state.camera = 2; // the effect lands after the event, before the record's turn
@@ -575,8 +608,8 @@ test('a change observed while an action on the same domain applies is part of th
     return new Promise(resolve => { release = resolve; }).then(() => { page.state.color = 'green'; });
   });
   dispatcher.provide('camera.set', ({ at }) => { page.state.camera = at; });
-  const history = createHistory({ dispatcher, domains: page.domains, dataset: { id: 'd', name: 'D', cellOrder: null }, newTrackerId: () => 't-00000000-0000-4000-8000-000000000001' });
-  await history.startTracker();
+  const history = createHistoryController({ dispatcher, domains: page.domains, dataset: { id: 'd', name: 'D', cellOrder: null }, newHistoryId: () => 't-00000000-0000-4000-8000-000000000001' });
+  await history.startHistory();
   const running = dispatcher.dispatch('broken.half', {});
   await applying;
   // A camera-settled the action itself caused (not a color action: another domain) is still its own step.
@@ -610,8 +643,8 @@ test('showing a step that reads other cells captures every domain again before t
   const dispatcher = createActionDispatcher({ catalog });
   dispatcher.provide('cells.open', ({ share }) => { state.cells = share; state.camera = 0; });
   dispatcher.provide('camera.set', ({ at }) => { state.camera = at; });
-  const history = createHistory({ dispatcher, domains, dataset: { id: 'd', name: 'D', cellOrder: null }, newTrackerId: () => 't-00000000-0000-4000-8000-000000000001' });
-  await history.startTracker();
+  const history = createHistoryController({ dispatcher, domains, dataset: { id: 'd', name: 'D', cellOrder: null }, newHistoryId: () => 't-00000000-0000-4000-8000-000000000001' });
+  await history.startHistory();
   await dispatcher.dispatch('cells.open', { share: 50 });
   await dispatcher.dispatch('camera.set', { at: 3 });
   assert.deepEqual(state, { cells: 50, camera: 3 });
@@ -625,9 +658,11 @@ test('showing a step that reads other cells captures every domain again before t
 test('undo, redo and jumps are actions: no step, the head moves and the state follows', async () => {
   const { page, dispatcher, history, slowRunning, releaseSlow } = setup({ withHistoryActions: true });
   const host = { origin: 'host', host: 'python' };
-  // Before the dataset's first tracker there is nothing to move.
-  await assert.rejects(dispatcher.dispatch('history.undo', {}, host), /^ActionRefused: The history starts once a dataset is open\.$/);
-  await history.startTracker();
+  // Before the dataset's first history there is nothing to move, and nothing out of date; an action that lists what is says why it cannot.
+  await assert.rejects(dispatcher.dispatch('history.undo', {}, host), { code: 'history-not-started' });
+  assert.deepEqual(history.stale(), []);
+  await assert.rejects(dispatcher.dispatch('history.stale', {}, host), { code: 'history-not-started' });
+  await history.startHistory();
   await dispatcher.dispatch('category.rename', { from: 'A', to: 'T cells' });
   await dispatcher.dispatch('camera.set', { at: 2 });
   const tree = history.active;
@@ -650,7 +685,7 @@ test('undo, redo and jumps are actions: no step, the head moves and the state fo
 
   await assert.rejects(
     dispatcher.dispatch('history.jump', { step: 's9' }, host),
-    /^ActionRefused: There is no step "s9" in the tracker "Tracker 1"; history_get lists its steps\.$/,
+    { code: 'no-such-step' },
   );
   await assert.rejects(dispatcher.dispatch('history.jump', { step: 'step 1' }, host), TypeError);
   assert.equal(tree.headId, 's1');
@@ -677,7 +712,7 @@ test('undo, redo and jumps are actions: no step, the head moves and the state fo
 
 test('one agent turn undoes in one click', async () => {
   const { page, dispatcher, history } = setup();
-  await history.startTracker();
+  await history.startHistory();
   await dispatcher.dispatch('camera.set', { at: 1 });
   const meta = { origin: 'agent', agent: 'ChatGPT', turn: 'turn-7' };
   await dispatcher.dispatch('category.rename', { from: 'A', to: 'X' }, meta);
@@ -692,7 +727,7 @@ test('one agent turn undoes in one click', async () => {
 
 test('actions on overlapping domains run in order; a jump waits for running actions and holds new ones', async () => {
   const { page, dispatcher, history, slowRunning, releaseSlow } = setup();
-  await history.startTracker();
+  await history.startHistory();
   const slow = dispatcher.dispatch('color.set', { color: 'green', slow: true });
   const fast = dispatcher.dispatch('color.set', { color: 'blue' });
   await slowRunning();
@@ -710,18 +745,18 @@ test('actions on overlapping domains run in order; a jump waits for running acti
   assert.equal(page.state.camera, 4);
 });
 
-test('trackers: independent trees on one dataset; save and load restore every tracker at its head', async () => {
+test('histories: independent trees on one dataset; save and load restore every history at its head', async () => {
   const { page, dispatcher, history } = setup();
-  const first = await history.startTracker({ name: 'Annotation' });
+  const first = await history.startHistory({ name: 'Annotation' });
   await dispatcher.dispatch('category.rename', { from: 'A', to: 'T cells' });
-  const second = await history.startTracker({ name: 'Exploration', start: 'shown' });
+  const second = await history.startHistory({ name: 'Exploration', start: 'shown' });
   await dispatcher.dispatch('color.set', { color: 'green' });
   assert.equal(first.steps.size, 2);
   assert.equal(second.steps.size, 2);
   assert.equal(second.steps.get(second.rootId).after['field-overlays'], first.steps.get(first.headId).after['field-overlays'],
-    'a tracker starts from what was shown');
-  await history.useTracker(first.id);
-  assert.equal(page.state.color, 'red', 'each tracker shows its own state');
+    'a history starts from what was shown');
+  await history.useHistory(first.id);
+  assert.equal(page.state.color, 'red', 'each history shows its own state');
   assert.deepEqual(page.state.labels, { a: 'T cells', b: 'B' });
   const saved = structuredClone(history.snapshot());
   const values = Object.fromEntries(history.pool.hashes().map(h => [h, history.pool.get(h)]));
@@ -729,7 +764,7 @@ test('trackers: independent trees on one dataset; save and load restore every tr
   const fresh = setup();
   for (const [hash, value] of Object.entries(values)) fresh.history.pool.adopt(hash, value);
   await fresh.history.load(saved);
-  assert.deepEqual(fresh.history.trackers().map(t => t.name), ['Annotation', 'Exploration']);
+  assert.deepEqual(fresh.history.histories().map(t => t.name), ['Annotation', 'Exploration']);
   assert.deepEqual(fresh.page.state, page.state);
   await fresh.history.undo();
   assert.deepEqual(fresh.page.state.labels, { a: 'A', b: 'B' });
@@ -737,7 +772,7 @@ test('trackers: independent trees on one dataset; save and load restore every tr
 
 test('deleting the step shown at the end of its branch shows its parent and ends the branch there', async () => {
   const { page, dispatcher, history } = setup();
-  await history.startTracker();
+  await history.startHistory();
   const { step: first } = await dispatcher.dispatch('color.set', { color: 'blue' });
   const { step: second } = await dispatcher.dispatch('camera.set', { at: 4 });
   assert.equal(history.active.headId, second.id);
@@ -765,7 +800,7 @@ test('deleting the step shown at the end of its branch shows its parent and ends
 
 test('idle resolves once no action, history operation or observed change is under way, those started meanwhile included', async () => {
   const { page, dispatcher, history, slowRunning, releaseSlow } = setup();
-  await history.startTracker();
+  await history.startHistory();
   const order = [];
   // A slow action, an observed change recorded behind it and an undo queued after both.
   const slow = dispatcher.dispatch('color.set', { color: 'blue', slow: true }).then(() => order.push('action'));
@@ -883,10 +918,40 @@ test('idle does not wait for a question an implementation asks, one a dispatch i
   stopListening();
 });
 
+test('an action recorded as another is one dispatch with it: idle and whenLanded pass both while the person is asked, and a Stop ends one', async () => {
+  const definition = (type, extra = {}) => defineAction({
+    type, title: type, summary: 'A change.', group: 'Test',
+    params: { type: 'object', additionalProperties: false, properties: {} },
+    touches: ['settings'], reads: [], effect: 'state', describe: () => type, code: () => `${type}()`, ...extra,
+  });
+  const dispatcher = createActionDispatcher({ catalog: createActionCatalog([
+    definition('cells.mark', { sentence: () => 'Marked.' }),
+    definition('cells.box', { recordedAs: 'cells.mark' }),
+  ]) });
+  let marked = 0;
+  dispatcher.provide('cells.box', () => ({}));
+  dispatcher.provide('cells.mark', () => { marked += 1; });
+  dispatcher.setConfirmer(({ asking, signal }) => new Promise((resolve, reject) => {
+    asking();
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  }));
+  const agent = { origin: 'agent', agent: 'Claude', turn: 'turn-1' };
+  const boxed = dispatcher.dispatch('cells.box', {}, agent);
+  const ended = assert.rejects(boxed, error => isCancellation(error));
+  const passed = [];
+  dispatcher.idle().then(() => passed.push('idle'));
+  dispatcher.whenLanded().then(() => passed.push('whenLanded'));
+  await settle();
+  assert.deepEqual(passed.sort(), ['idle', 'whenLanded'], 'both pass a dispatch whose part waits for the person');
+  assert.equal(dispatcher.stop({ turn: agent.turn }, cancelled('user', 'The person stopped Claude.')), 1);
+  await ended;
+  assert.equal(marked, 0);
+});
+
 for (const ends of ['finishes', 'fails']) {
   test(`a change observed with the work it set off is recorded once that work ${ends}, as one step holding both; idle waits for it`, async () => {
     const { page, dispatcher, history } = setup();
-    await history.startTracker();
+    await history.startHistory();
     let endWork;
     const work = new Promise((resolve, reject) => { endWork = ends === 'finishes' ? resolve : () => reject(new Error('the run failed')); });
     // A person's choice changes the labels now; the work it set off (a run after a delay) changes them again later.
@@ -910,7 +975,7 @@ for (const ends of ['finishes', 'fails']) {
 
 test('a change observed with work that answers it never came to be records nothing, and idle waits for that answer; the newer change is the step', async () => {
   const { page, dispatcher, history } = setup();
-  await history.startTracker();
+  await history.startHistory();
   let answer;
   const work = new Promise(resolve => { answer = resolve; });
   // A slider let go on one value, then moved on before its work showed it: that let-go's work answers that its value
@@ -937,7 +1002,7 @@ test('a change observed with work that answers it never came to be records nothi
 
 test('an action on what a person\'s change still settling touches is recorded after it, and neither is a change made outside the history', async () => {
   const { page, dispatcher, history } = setup();
-  await history.startTracker();
+  await history.startHistory();
   let finishWork;
   const work = new Promise(resolve => { finishWork = resolve; });
   // A person's rename whose work is still settling (a window copied, waiting for its window to settle)...
@@ -956,7 +1021,7 @@ test('an action on what a person\'s change still settling touches is recorded af
 
 test('an action that reads what a person\'s change still settling touches reads it once that change is recorded, whether it reads at once or at its plan', async () => {
   const { page, dispatcher, history } = setup();
-  await history.startTracker();
+  await history.startHistory();
   let finishWork;
   const work = new Promise(resolve => { finishWork = resolve; });
   page.state.labels = { ...page.state.labels, a: 'slow' };
@@ -979,12 +1044,12 @@ test('an action that reads what a person\'s change still settling touches reads 
   for (const { step } of others) {
     assert.equal(step.reads['field-overlays'], renamed.after['field-overlays'], `${step.label}: read the labels as the person left them`);
   }
-  assert.deepEqual(history.staleAt(history.active.id, history.active.headId), [], 'no step reads an input changed after it');
+  assert.deepEqual(history.stale(), [], 'no step reads an input changed after it');
 });
 
 test('a change observed while an action captures what it changes is recorded before it, not as a change made outside the history', async () => {
   const { page, dispatcher, history } = setup();
-  await history.startTracker();
+  await history.startHistory();
   let dragged = null;
   // The person's camera drag settles while the action's capture has read the colors and not yet the camera.
   page.onCapture = id => {
@@ -1004,7 +1069,7 @@ test('a change observed while an action captures what it changes is recorded bef
 
 test('work still under way holds back only its own record; a move waits for it, so it never moves away from an unrecorded change', async () => {
   const { page, dispatcher, history } = setup();
-  await history.startTracker();
+  await history.startHistory();
   let finishWork;
   const work = new Promise(resolve => { finishWork = resolve; });
   page.state.labels = { ...page.state.labels, a: 'slow' };

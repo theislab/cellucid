@@ -36,6 +36,9 @@ a transition from ``j`` to ``i``, the arrow ``sc.pl.paga`` draws), ``pos``,
 the groups' sizes, the column's categories, the stored root's row and name,
 and whether the record aligns with its column.
 
+It runs only on the references' platform (``scripts/lib/reference_platform.py``
+says which, why, and what to do on another machine).
+
 Runs in the environment of the references that run GPL software
 (``.environments/palantir-ref``, built from ``scripts/palantir-reference.lock``),
 because ``tl.paga`` needs igraph; offline, and nothing at test time imports
@@ -61,6 +64,8 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import reference_platform  # noqa: E402  (the one platform these bytes hold on)
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = ROOT / "tests" / "fixtures" / "paga-records"
@@ -268,6 +273,7 @@ def check(target: Path) -> int:
 
 
 def main() -> int:
+    reference_platform.hold(__file__)
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--check", action="store_true", help="compare with the committed files, write nothing")
     if parser.parse_args().check:

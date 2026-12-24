@@ -213,13 +213,13 @@ test('a run of an uncompressed chunk is read as its own bytes, when that saves m
 
 /**
  * Foreign formats served by path (`serve_anndata('x.loom')`, `cellucid serve
- * outs/`): cellucid-python presents a Loom file, a Cell Ranger `outs/` folder
- * and a MuData file as the browser's own layout views present them
+ * outs/`): cellucid-python presents a Loom file, a Cell Ranger `outs/` folder,
+ * a Xenium one and a MuData file as the browser's own layout views present them
  * (`cellucid._served_formats`), with the cells in priority order. Both are
  * opened here as the app opens them (`openDatasetStore`: the file through
  * its view, the served store as a Zarr folder), every cell open: every
  * field, embedding and gene of the served store is the source's, at the
- * position `obs['cellucid_original_position']` names.
+ * position `obs['cellucid_original_position']` names, and so is its tissue.
  */
 async function openSource(files, name) {
   const { openDatasetStore } = await import('../assets/js/data/anndata/open.js');
@@ -235,7 +235,7 @@ function fieldValues(field) {
   return field.codes === undefined ? Array.from(field.values) : Array.from(field.codes, code => (code < 0 ? null : field.categories[code]));
 }
 
-for (const name of ['loom.json', 'outs.json', 'h5mu.json']) {
+for (const name of ['loom.json', 'outs.json', 'xenium.json', 'h5mu.json']) {
   test(`the ${name.slice(0, -5)} source served in priority order presents what the browser presents from the source`, async () => {
     const fixture = JSON.parse(readFileSync(new URL(name, FIXTURES), 'utf8'));
     const decodeAll = record => new Map(Object.entries(record).map(([key, value]) => [key, new Uint8Array(Buffer.from(value, 'base64'))]));
@@ -267,6 +267,16 @@ for (const name of ['loom.json', 'outs.json', 'h5mu.json']) {
       const want = await source.getMatrixColumns(element, genes);
       const got = await served.getMatrixColumns(element, genes);
       genes.forEach(g => sameValues(got[g], Float32Array.from(open, p => want[g][p]), `${element} gene ${g}`));
+    }
+    const tissue = await source.readTissue();
+    assert.equal(tissue.sections.length, compare.source === 'outs' ? 1 : 0);
+    if (compare.source === 'region') assert.equal(tissue.micrometers, 1);
+    assert.deepEqual(await served.readTissue(), tissue, 'the same slide');
+    for (const { name: section, modality, images } of tissue.sections) {
+      for (const { name: image, width, height } of images) {
+        const pixels = reader => reader.readTissueImage({ section, modality, name: image, reduce: 1 }, [0, 0, width, height]);
+        assert.deepEqual(await pixels(served), await pixels(source), `the slide's picture ${image}`);
+      }
     }
     source.close();
     served.close();

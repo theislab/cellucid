@@ -8,10 +8,10 @@
 
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
 import { formatCountOf } from '../../../utils/format-units.js';
-import { PAGA_KERNEL, PAGA_LAYOUT } from '../kernels/paga.js';
 import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
 import { cellsCode, graphCode } from './lines.js';
-import { GRAPH_INPUT, SEED_OPTION, graphOption } from './shared.js';
+import { GRAPH_INPUT, LABELING_REFUSALS, SEED_OPTION, graphOption, graphWords } from './shared.js';
+import { PAGA_LAYOUT } from '../kernels/facts/paga.js';
 
 /** scanpy's key of the record, which `tl.paga` takes no name for. */
 const RECORD_KEY = 'paga';
@@ -48,7 +48,7 @@ export const PAGA_METHOD = defineMethod({
     // scanpy's keys: the record, and each group's cells under the groups' key.
     keys: { paga: RECORD_KEY, sizes: { from: params => `${params.groups}_sizes` } },
   },
-  kernel: PAGA_KERNEL,
+  refusals: LABELING_REFUSALS,
   recorded: {
     model: 'Model', counted: 'Graph counted', threshold: 'Edge threshold', layout: 'Layout', dimensions: 'Layout dimensions', iterations: 'Layout iterations',
   },
@@ -70,12 +70,12 @@ export const PAGA_METHOD = defineMethod({
   sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const groups = typeof params.groups === 'string' ? ` by ${quote.bare(params.groups)}` : '';
     const made = typeof outcome?.groups === 'number' ? `: ${formatCountOf(outcome.groups, 'group')}, ${formatCountOf(outcome.edges, 'edge')}` : '';
-    return `Computed PAGA${groups}${cellsWords(params.cells, quote)}${made}`;
+    return `Computed PAGA${groups}${graphWords(params, outcome, quote, { lead: 'from' })}${cellsWords(params.cells, quote)}${made}`;
   },
   code: (params, read = {}) => {
     const { before, data } = cellsCode(params.cells);
     const graph = graphCode(params, read, data, { distances: true });
-    const args = [data, `groups=${pythonLiteral(params.groups)}`, ...graph.args];
+    const args = [data, `groups=${pythonLiteral(read.groups?.key ?? params.groups)}`, ...graph.args];
     // scanpy's tl.paga writes the record and the sizes; pl.paga lays the groups out and adds pos.
     const layout = [data, `threshold=${PAGA_LAYOUT.threshold}`, `layout=${pythonLiteral(PAGA_LAYOUT.layout)}`, `random_state=${params.random_state}`, 'show=False'];
     return [...before, ...graph.before, `sc.tl.paga(${args.join(', ')})`, `sc.pl.paga(${layout.join(', ')})`].join('\n');

@@ -35,7 +35,9 @@
  *   0's release (`{ stream, at }`: every block before `at` is free) goes to
  *   the target's `free`; each member a block is delivered to says when its
  *   part of it is in its slot (`{ stream, landed }`), and once every one of
- *   them has, the block goes to the target's `landed`.
+ *   them has, the block goes to the target's `landed`. Of a stream whose
+ *   entries the run keeps (`../program.js` `keptOf`), member 0 says how many
+ *   blocks it kept (`{ stream, kept }`), which goes to the target's `kept`.
  * - **Shared memory** (`transport: 'shared'`): the members meet in a control
  *   block made here (`control.js`).
  * - **Handed over** (`transport: 'handed'`): what one member posts for
@@ -56,11 +58,50 @@
  */
 
 import { abortReason, onAbort } from '../../utils/abort.js';
-import { InternalError } from '../../utils/errors.js';
+import { ContractError, InternalError } from '../../utils/errors.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
+import { callsKernels } from '../program.js';
 import { makeControl } from './control.js';
 
 let nextRun = 1;
+
+/**
+ * How far a run under way is.
+ *
+ * @typedef {Object} Progress
+ * @property {string} phase - The phase called last
+ * @property {{word: string, at: number, most: number, atMost: boolean, behind: number|null}|null} round - The round it
+ *   is in now, `at` of `most` (`atMost`: it may stop sooner), one in the program's word, and the share of the rounds'
+ *   work done when it began where the program says it (`../program.js` `Rounds`); null before the first and for a
+ *   program that says none
+ */
+
+/**
+ * The most the gang held at once of a stream: its members' shares together,
+ * each member at a block at most `slots` before the newest any has reached
+ * (a slot takes its next block once every member has passed the one it
+ * held), so members that take turns at a stream's blocks are not counted as
+ * if each held its most at the same moment.
+ *
+ * @param {number[][]} byMember - By member, the most it held as each block came (`member.js` `held.streams`); none for a
+ *   block that is not read again, its entries kept (`../program.js` `keptOf`)
+ * @param {number} slots - The stream's
+ * @returns {number}
+ */
+function heldAtOnce(byMember, slots) {
+  const blocks = byMember.reduce((most, each) => Math.max(most, each.length), 0);
+  const mostOf = (each, from, to) => {
+    let most = 0;
+    for (let block = from; block < Math.min(to, each.length); block++) most = Math.max(most, each[block] ?? 0);
+    return most;
+  };
+  let most = 0;
+  // Slots for every block: each member holds more until the last one came.
+  for (let newest = slots >= blocks ? blocks - 1 : 0; newest < blocks; newest++) {
+    most = Math.max(most, byMember.reduce((sum, each) => sum + mostOf(each, Math.max(0, newest - slots), newest + 1), 0));
+  }
+  return most;
+}
 
 /**
  * Run `program` on a gang.
@@ -89,15 +130,15 @@ let nextRun = 1;
  * @param {Record<string, MessagePort>} [run.spills] - By output stream: the port its rows go to as each block is whole
  *   (`member.js`), one for every output stream the run spills (its slots hold fewer blocks than it has)
  * @param {Readonly<Record<string, Readonly<import('../program.js').StreamRun>>>} [run.streams] - The cut of each stream the program reads
- * @param {Record<string, {free?: (upTo: number) => void, landed?: (upTo: number) => void, deliver?: (message: Object, transfer: Transferable[]) => void}>} [run.targets] -
- *   By stream: what fills it hears of the gang (`free`, `landed`) and how its pieces reach member 0 (`deliver`, set here)
+ * @param {Record<string, {free?: (upTo: number) => void, landed?: (upTo: number) => void, kept?: (blocks: number) => void, deliver?: (message: Object, transfer: Transferable[]) => void}>} [run.targets] -
+ *   By stream: what fills it hears of the gang (`free`, `landed`, `kept`) and how its pieces reach member 0 (`deliver`, set here)
  * @param {AbortSignal|null} [run.signal]
- * @param {((progress: {phase: string, a: number[], calls: number}) => void)|null} [run.onProgress]
+ * @param {((progress: Progress) => void)|null} [run.onProgress]
  * @returns {Promise<{summary: Record<string, number>, lengths: Record<string, number>, phaseMs: Record<string, number>, waitMs: Record<string, number>, exchanges: Record<string, {count: number, ms: number}>, held: {arena: number, scratch: number, streams: number, calls: number, feeds: number, rows: number}}>}
  *   Member 0's answer: `phaseMs` its time on each phase once a call's block was whole, `waitMs` its time waiting for
  *   each stream's blocks, `exchanges` each exchange of owned state it made (`<exchange>:<buffer>`) and its time on
  *   them; and `held`, what the gang's members held as they held it, summed: the arenas they made for this run, the
- *   scratch they made, the most each held at once of its streams' shares, the arrays each held for its calls, and the
+ *   scratch they made, the most they held at once of its streams' shares, the arrays each held for its calls, and the
  *   largest piece of an input one was fed, and the most each held by rows beside its arena (`member.js`): what a plan
  *   counts of them (`chain.js`)
  */
@@ -106,19 +147,21 @@ export async function runGang(program, {
   feeds = {}, links = [], drains = {}, keep = [], spills = {}, streams = {}, targets = {}, signal = null, onProgress = null,
 }) {
   const members = ends.length;
-  if (members < 1) throw new RangeError('A gang has at least one member.');
-  if (transport !== 'shared' && transport !== 'handed') throw new TypeError(`A gang runs 'shared' or 'handed', not '${String(transport)}'.`);
-  if (program.wasm && !(module instanceof WebAssembly.Module)) throw new TypeError(`Program '${program.id}' runs with the WebAssembly kernels' module.`);
-  if (typeof restart !== 'function') throw new TypeError('A gang is stopped, and its arena given back, by ending its workers: it is handed how.');
+  if (members < 1) throw Object.assign(new RangeError('A gang has at least one member.'), { code: 'gang-size' });
+  if (transport !== 'shared' && transport !== 'handed') throw new ContractError('gang-transport', `A gang runs 'shared' or 'handed', not '${String(transport)}'.`);
+  if (callsKernels(program) && !(module instanceof WebAssembly.Module)) throw new ContractError('program-needs-wasm', `Program '${program.id}' runs with the WebAssembly kernels' module.`);
+  if (typeof restart !== 'function') throw new ContractError('gang-restart', 'A gang is stopped, and its arena given back, by ending its workers: it is handed how.');
   const shared = transport === 'shared';
   // A block of an output stream the run spills leaves its slot for the next: it goes somewhere, or the run is wrong.
   for (const [name, { source, held }] of Object.entries(layout.streams)) {
-    if (source === 'output' && !held && spills[name] === undefined) throw new TypeError(`Program '${program.id}' spills its output stream '${name}' (its slots hold fewer blocks than it has), and is handed no port its blocks go to.`);
+    if (source === 'output' && !held && spills[name] === undefined) throw new ContractError('gang-spill-port', `Program '${program.id}' spills its output stream '${name}' (its slots hold fewer blocks than it has), and is handed no port its blocks go to.`);
   }
 
   // Every member is told what the chain keeps: member 0 its outputs to hand out, each member its windows of outputs held by rows.
   const base = { run: nextRun++, program: program.id, params, S, layout, zero, members, transport, module, step, streams, memory: kind.memory, wide: kind.wide, chain, keep };
   const control = shared ? makeControl(program, S, members) : null;
+  const { word = '', atMost = false } = program.rounds ?? {};
+  const most = program.rounds?.most(S, params) ?? 0;
   /** Whether a member's message for another, or a stream's piece, is still passed on: until the run is over. */
   let passing = true;
   /** By stream: the last block each member it is delivered to said landed, and the last said to its target. */
@@ -145,9 +188,12 @@ export async function runGang(program, {
     if (event?.to !== undefined) {
       if (passing) ends[event.to].pass({ run: base.run, from: member, message: event.message }, event.transfer);
     } else if (event?.progress !== undefined) {
-      if (onProgress !== null) onProgress(event.progress);
+      const { phase, round: at, behind } = event.progress;
+      if (onProgress !== null) onProgress({ phase, round: at === null ? null : { word, at, most, atMost, behind } });
     } else if (event?.landed !== undefined) {
       land(event.stream, member, event.landed);
+    } else if (event?.kept !== undefined) {
+      targets[event.stream]?.kept?.(event.kept);
     } else if (event?.stream !== undefined) {
       targets[event.stream]?.free?.(event.at - 1);
     }
@@ -184,16 +230,16 @@ export async function runGang(program, {
     throw outcome.error;
   }
   // A member leaves its run early only when a unit failed in another, whose run then fails.
-  if (outcome.answers.some(answer => answer.stopped === true)) throw new InternalError(`The gang of program '${program.id}' stopped though no member failed.`);
+  if (outcome.answers.some(answer => answer.stopped === true)) throw new InternalError('gang-stopped-without-failure', `The gang of program '${program.id}' stopped though no member failed.`);
   // What the gang held, as its members held it: summed over them.
   const held = { arena: 0, scratch: 0, streams: 0, calls: 0, feeds: 0, rows: 0 };
   for (const answer of outcome.answers) {
     held.arena += answer.held.arena;
     held.scratch += answer.held.scratch;
-    held.streams += answer.held.streams;
     held.calls += answer.held.calls;
     held.feeds = Math.max(held.feeds, answer.held.feeds);
     held.rows += answer.held.rows;
   }
+  for (const [name, { slots }] of Object.entries(layout.streams)) held.streams += heldAtOnce(outcome.answers.map(answer => answer.held.streams[name] ?? []), slots);
   return /** @type {any} */ ({ ...outcome.answers[0], held });
 }

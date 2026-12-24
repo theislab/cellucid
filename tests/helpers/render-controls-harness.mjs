@@ -15,8 +15,8 @@ import { POINT_SIZE_SLIDER_MINIMUM } from '../../assets/js/rendering/point-size-
 /** Every slider render controls read, by inventory key: [id, value, step, min]. */
 const SLIDERS = Object.freeze({
   pointSizeInput: ['point-size', '16.5', '0.5', String(POINT_SIZE_SLIDER_MINIMUM)],
-  lightingInput: ['lighting-strength', '60', '1'],
-  fogInput: ['fog-density', '50', '1'],
+  lightingInput: ['lighting-strength', '0', '1'],
+  fogInput: ['fog-density', '0', '1'],
   sizeAttenuationInput: ['size-attenuation', '80', '1'],
   hpInkStrengthInput: ['hp-ink-strength', '50', '1'],
   smokeGridInput: ['smoke-grid', '80', '1'],
@@ -31,6 +31,19 @@ const SLIDERS = Object.freeze({
   smokeDirectLightInput: ['smoke-direct-light', '3', '1'],
   cloudResolutionInput: ['cloud-resolution', '15', '1'],
   noiseResolutionInput: ['noise-resolution', '58', '1'],
+});
+
+/** A control the page sets itself until someone chooses, as the markup ships it (`data-session-preference`). */
+const AUTOMATIC = Object.freeze({ sessionPreference: 'automatic', sessionPreferenceUnchosen: 'automatic', sessionPreferenceUnchosenLabel: 'Automatic' });
+
+/** A depth cue's slider, which follows the view's dimension until someone sets it. */
+const DIMENSION = Object.freeze({ sessionPreference: 'dimension', sessionPreferenceUnchosen: 'dimension', sessionPreferenceUnchosenLabel: 'Automatic' });
+
+/** What a preference slider keeps besides its value (`data-session-preference`): none chosen, as the markup ships it. */
+const PREFERENCES = Object.freeze({
+  pointSizeInput: AUTOMATIC,
+  lightingInput: DIMENSION,
+  fogInput: DIMENSION,
 });
 
 /** The readout beside each slider. */
@@ -57,7 +70,7 @@ const DISPLAYS = Object.freeze([
 /**
  * The render controls' DOM inventory (`ui/core/dom-cache.js` `render`), each
  * element made by `makeElement` from its spec: `{id, tagName, type, value,
- * checked, min, max, step, options, hidden}` as the markup has it.
+ * checked, min, max, step, options, hidden, dataset}` as the markup has it.
  *
  * @template T
  * @param {(spec: object) => T} makeElement
@@ -65,9 +78,14 @@ const DISPLAYS = Object.freeze([
  */
 export function renderControlsDom(makeElement) {
   const dom = {
-    backgroundSelect: makeElement({ id: 'background-select', tagName: 'SELECT', value: 'grid' }),
+    // A preference select (`data-session-preference`): `theme` while no background is chosen.
+    backgroundSelect: makeElement({
+      id: 'background-select', tagName: 'SELECT', value: 'grid',
+      dataset: { sessionPreference: 'theme', sessionPreferenceUnchosen: 'theme', sessionPreferenceUnchosenLabel: 'Automatic' },
+    }),
     renderModeSelect: makeElement({ id: 'render-mode', tagName: 'SELECT', value: 'points', options: ['points', 'smoke'] }),
     renderModeMaturityTag: makeElement({ hidden: true }),
+    renderModeStatus: makeElement({ hidden: true }),
     depthControls: makeElement({}),
     rendererControls: makeElement({}),
     pointsControls: makeElement({}),
@@ -79,8 +97,8 @@ export function renderControlsDom(makeElement) {
     inkControls: makeElement({ hidden: true }),
     inkMixRow: makeElement({ hidden: true }),
     hpInkMixSelect: makeElement({ id: 'hp-ink-mix', tagName: 'SELECT', value: 'values', options: ['values', 'colors'] }),
-    hpLodEnabledCheckbox: makeElement({ id: 'hp-lod-enabled', type: 'checkbox', checked: false }),
-    hpFrustumCullingCheckbox: makeElement({ id: 'hp-frustum-culling', type: 'checkbox', checked: false }),
+    hpLodEnabledCheckbox: makeElement({ id: 'hp-lod-enabled', type: 'checkbox', checked: false, dataset: { ...AUTOMATIC } }),
+    hpFrustumCullingCheckbox: makeElement({ id: 'hp-frustum-culling', type: 'checkbox', checked: false, dataset: { ...AUTOMATIC } }),
     hpLodForceInput: makeElement({ id: 'hp-lod-force', type: 'range', value: '-1', min: '-1', max: '0', step: '1' }),
     hpLodForceContainer: makeElement({ id: 'lod-force-container' }),
     hpLodForceDisplay: makeElement({ id: 'hp-lod-force-label' }),
@@ -90,7 +108,8 @@ export function renderControlsDom(makeElement) {
     hpPerformanceStatus: makeElement({ id: 'hp-performance-status' }),
   };
   for (const [key, [id, value, step, min = '0']] of Object.entries(SLIDERS)) {
-    dom[key] = makeElement({ id, type: 'range', value, min, max: '100', step });
+    const dataset = Object.hasOwn(PREFERENCES, key) ? { dataset: { ...PREFERENCES[key] } } : {};
+    dom[key] = makeElement({ id, type: 'range', value, min, max: '100', step, ...dataset });
   }
   for (const key of DISPLAYS) dom[key] = makeElement({});
   return dom;
@@ -98,11 +117,14 @@ export function renderControlsDom(makeElement) {
 
 /**
  * The data state's events as render controls follow them (`on`, `off`), with
- * `emit` to say one and `listenerCount` to see who still listens.
+ * `emit` to say one and `listenerCount` to see who still listens; `spotWidth`
+ * is how wide the shown tissue's spots are.
  */
 export function renderControlsState() {
   const listeners = new Map();
   return {
+    spotWidth: null,
+    getSpotWidth() { return this.spotWidth; },
     on(type, listener) {
       listeners.set(type, [...(listeners.get(type) ?? []), listener]);
     },

@@ -1,10 +1,4 @@
 {
-  "examples": [
-    {
-      "open": false,
-      "section": "Visualization"
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

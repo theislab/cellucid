@@ -9,6 +9,11 @@
  *   one column, `<key>[0]`.
  * - A data frame's column is `<key>[<name>]`, by its name, as pandas
  *   indexes (`adata.obsm['palantir_fate_probabilities']['Beta']`).
+ * - An array whose columns the file names in `uns` is a table of named
+ *   columns too (`denoised_proteins[CD3]`): some tools write a plain array
+ *   and keep its columns' names beside it (`obsmNameLists` says where), and
+ *   the names say what a column is, where its number says nothing. A list
+ *   that is not one name a column, each once (`obsmColumnNames`), names none.
  * - A key of that form held by an `obs` column (stored, computed, pulled
  *   from a modality, or a person's own field) is that column: the obsm
  *   column is not offered under it, as MuData leaves out a modality column
@@ -27,7 +32,7 @@
  *
  * An entry is what the rule knows of one `obsm` element: `{key, kind:
  * 'array', width}` (a one-dimensional array has width 1) or `{key, kind:
- * 'frame', columns}`.
+ * 'frame', columns}`, a data frame or an array of named columns.
  *
  * @module data/obsm-column-fields
  */
@@ -50,6 +55,71 @@ const ARRAY_COLUMN = /^(?:0|[1-9][0-9]*)$/;
  */
 export function obsmColumnKey(key, column) {
   return `${key}[${column}]`;
+}
+
+/**
+ * The name a table's column is shown under: its own, or the one a person
+ * gave it (a numbered column's, `obsmColumnRenamed`); an array's, its number.
+ *
+ * @param {{key: string, obsm: {key: string, column: number|string}}} field - `key`: as the field is shown
+ * @returns {number|string}
+ */
+export function obsmColumnName({ key, obsm }) {
+  return typeof obsm.column === 'number' ? obsm.column : key.slice(obsm.key.length + 1, -1);
+}
+
+/**
+ * The key of the field once its column is named `name`: given as the
+ * column's name alone, or as a key of the same element whole.
+ *
+ * @param {{obsm: {key: string}}} field
+ * @param {string} name
+ * @returns {string}
+ */
+export function obsmColumnRenamed({ obsm }, name) {
+  return name.startsWith(`${obsm.key}[`) && name.endsWith(']') ? name : obsmColumnKey(obsm.key, name);
+}
+
+/**
+ * The `uns` lists scvi-tools' totalVI keeps the columns' names of its arrays
+ * in, by the array's name.
+ */
+const TOTALVI_NAME_LISTS = Object.freeze({
+  protein_expression: Object.freeze(['protein_names']),
+  denoised_proteins: Object.freeze(['totalVI_proteins', 'protein_names']),
+  denoised_genes: Object.freeze(['totalVI_genes']),
+});
+
+/**
+ * The `uns` keys that may name the columns of the `obsm` array `key` (a
+ * modality's as its own `obsm` names it), the first that does (`obsmColumnNames`) being the one:
+ * `<key>_columns`, where Palantir keeps the names of a table it stores as an
+ * array, then totalVI's. An R object holds the array under its name with
+ * `X_` (`X_protein_expression`), so a key with that prefix is asked for by
+ * its name without it as well.
+ *
+ * @param {string} key
+ * @returns {string[]}
+ */
+export function obsmNameLists(key) {
+  const bare = key.startsWith('X_') ? key.slice('X_'.length) : key;
+  const totalvi = Object.hasOwn(TOTALVI_NAME_LISTS, bare) ? TOTALVI_NAME_LISTS[bare] : [];
+  return [...new Set([`${key}_columns`, `${bare}_columns`, ...totalvi])];
+}
+
+/**
+ * The names a list gives an array of `width` columns: the list itself when
+ * it holds one text a column, none empty and each once; null otherwise, and
+ * the columns are then named by their numbers.
+ *
+ * @param {ReadonlyArray<unknown>|null} list
+ * @param {number} width
+ * @returns {string[]|null}
+ */
+export function obsmColumnNames(list, width) {
+  if (!Array.isArray(list) || list.length !== width || width === 0) return null;
+  if (list.some(name => typeof name !== 'string' || name === '') || new Set(list).size !== width) return null;
+  return [...list];
 }
 
 /** One entry, checked. @param {any} entry @param {number} index @returns {ObsmColumnEntry} */

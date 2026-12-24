@@ -60,9 +60,10 @@
  * @typedef {Object} PlotlyConfig
  * @property {boolean} [displayModeBar] - Show mode bar
  * @property {boolean} [displaylogo] - Show Plotly logo
- * @property {boolean} [responsive] - Responsive sizing
+ * @property {boolean} [responsive] - Plotly's own window-resize handler
+ * @property {typeof onPlot} [cellucidOnPlot] - The plot's order of calls, which Plotly's own calls go through
+ * @property {typeof rectInView} [cellucidInView] - The part of the plot in view, which its labels at the pointer stay in
  * @property {string[]} [modeBarButtonsToRemove] - Buttons to remove
- * @property {Object} [toImageButtonOptions] - Image export options
  */
 
 /**
@@ -74,17 +75,27 @@
 
 import { attachPlotlyHints, hidePlotlyNativeHints } from './plotly-hints.js';
 import { failedLoad } from '../../app-code.js';
+import { pngOfSvg } from '../../exports/figure/svg-png.js';
 import { isCancellation } from '../../../utils/abort.js';
 import { versionedAssetUrl } from '../../asset-url.js';
 import { yieldToMacrotask } from '../../../utils/yield-macrotask.js';
-import { applyThemeToAllPlots, getPlotTheme, invalidatePlotThemeCache } from '../shared/plot-theme.js';
+import { onPlot } from './plot-calls.js';
+import { rectInView } from '../../utils/dom-utils.js';
+import { getPlotTheme } from '../shared/plot-theme.js';
 
-// Keep Plotly charts in sync with the active CSS theme.
+/**
+ * One finger that lands on a plot in a panel scrolls the panel: the plot is as
+ * wide as the panel on a phone, so nothing beside it could be swiped. Plotly
+ * takes every touch it hears as its own drag (a zoom) and cancels the scroll;
+ * stopped here, before it, the touch is the browser's, whose tap still reaches
+ * the plot as a click. The enlarged view, a dialog, is the plot's own room:
+ * there a finger drags in it.
+ */
 if (typeof window !== 'undefined') {
-  window.addEventListener('cellucid:theme-change', () => {
-    invalidatePlotThemeCache();
-    void applyThemeToAllPlots();
-  });
+  window.addEventListener('touchstart', event => {
+    const plot = /** @type {Element} */ (event.target).closest('.js-plotly-plot');
+    if (plot !== null && event.touches.length === 1 && plot.closest('dialog[open]') === null) event.stopPropagation();
+  }, { capture: true, passive: true });
 }
 
 let plotlyLoadPromise = null;
@@ -199,57 +210,30 @@ export function purgePlot(container) {
 }
 
 /**
- * The size a plot's image file is drawn at, in CSS px: the plot panel's PNG
- * and SVG downloads and an agent's export of a plot (`analysis.export`), the
- * plot laid out again at it.
+ * A drawn plot as its image is copied from it: the plot itself, its traces
+ * without what they say under the pointer (`hovertext`), which no image has.
+ * Plotly copies every value it is given, so it would ask for all the words of
+ * a heatmap that makes them as the pointer reaches them (`types/gene-heatmap.js`).
+ *
+ * @param {HTMLElement & {data?: Object[]}} container
+ * @returns {HTMLElement}
  */
-export const IMAGE_FILE_SIZE = Object.freeze({ width: 1200, height: 800 });
+const withoutPointerWords = container => Object.create(container, {
+  data: { value: container.data.map(({ hovertext: _, ...drawn }) => drawn) },
+});
 
 /** The image formats a plot is taken in, with the type of each one's file. */
 const IMAGE_TYPES = Object.freeze({ png: 'image/png', svg: 'image/svg+xml;charset=utf-8' });
 
 /**
- * A plot's SVG made a PNG as Plotly's own `svgToImg` makes it (a canvas of
- * `scale` device pixels per CSS px, read back frequently, the SVG drawn over
- * it whole, encoded as a PNG by the canvas's own encoder), with the SVG
- * loaded from a data URL, the way Plotly loads it in Safari. Plotly loads it
- * from a Blob URL in other engines, and Firefox parses an SVG image from a
- * Blob URL on the page's thread, past a frame for a plot carrying a point
- * layer's PNG (developer doc 40, a plot's picture). One way, every engine. The PNG is taken as
- * a Blob (`toBlob`): the bytes Plotly's data URL holds, with no base64 text
- * made and read back, and encoded off the page's thread where the engine
- * can.
- *
- * @param {string} svg
- * @param {number} width - CSS px
- * @param {number} height - CSS px
- * @param {number} scale
- * @returns {Promise<Blob>} The PNG
- */
-async function pngOfSvg(svg, width, height, scale) {
-  const image = new Image();
-  const loaded = new Promise((resolve, reject) => {
-    image.onload = resolve;
-    image.onerror = () => reject(new Error('The plot\'s SVG did not load as an image'));
-  });
-  image.src = `data:image/svg+xml,${encodeURIComponent(svg)}`;
-  await loaded;
-  const canvas = document.createElement('canvas');
-  canvas.width = scale * width;
-  canvas.height = scale * height;
-  canvas.getContext('2d', { willReadFrequently: true }).drawImage(image, 0, 0, canvas.width, canvas.height);
-  return new Promise((resolve, reject) => {
-    canvas.toBlob(png => (png === null ? reject(new Error('The plot\'s picture did not encode as a PNG')) : resolve(png)), 'image/png');
-  });
-}
-
-/**
  * A plot as an image file: `Plotly.toImage` lays the plot out again at
  * `width` × `height` CSS px on a copy of its own (the plot shown is left as it
  * is), waits for what it draws (the point layer's images, `gd._promises`),
- * and serializes it; a PNG is that SVG rasterized at `scale` device pixels
- * per CSS px (`pngOfSvg`). The bytes are the ones Plotly's own download
- * writes (its `imageDataOnly` answer, as its file saver makes a file of it).
+ * and serializes it; what is an image in it (its points) is drawn at `scale`
+ * device pixels per CSS px, and a PNG is that SVG rasterized at it
+ * (`exports/figure/svg-png.js`). The drawing is the one Plotly's own download
+ * writes (its `imageDataOnly` answer, as its file saver makes a file of it),
+ * its lines as wide as the drawing says at any scale.
  *
  * @param {HTMLElement} container - A drawn plot (its graph div)
  * @param {{format: 'png'|'svg', width: number, height: number, scale?: number}} options
@@ -262,18 +246,26 @@ export async function imageOf(container, { format, width, height, scale = 1 }) {
     if (!Number.isFinite(value) || value <= 0) throw new RangeError(`A plot's image ${name} must be a positive number`);
   }
   const Plotly = await loadPlotly();
+  // What is an image in the plot (its points, `point-layer.js`) is drawn at the file's resolution, an SVG's too.
+  container._context.plotGlPixelRatio = scale;
   // The copy is a draw of its own: the thread is handed back first, so it is not one task with whatever came just
-  // before (a picture's draw of the same plot).
+  // before (a picture's draw of the same plot). It is a call on the plot (`plot-calls.js`): it copies the plot as
+  // the draw under way on it leaves it.
   await yieldToMacrotask();
-  if (format === 'svg') {
-    return new Blob([await Plotly.toImage(container, { format, width, height, scale, imageDataOnly: true })], { type });
-  }
-  const svg = await Plotly.toImage(container, { format: 'svg', width, height, imageDataOnly: true });
-  return pngOfSvg(svg, width, height, scale);
+  const drawn = await onPlot(container, () => Plotly.toImage(withoutPointerWords(container), { format: 'svg', width, height, imageDataOnly: true }));
+  // Plotly gives the box inside a violin lines of the screen's width, which stay so where the drawing is scaled: thin in a PNG, thick in an SVG a browser opens.
+  const svg = drawn.replaceAll('vector-effect: non-scaling-stroke', 'vector-effect: none');
+  return format === 'svg' ? new Blob([svg], { type }) : pngOfSvg(svg, { width: Math.round(scale * width), height: Math.round(scale * height) });
 }
 
 /**
- * Get minimal Plotly config for clean, responsive charts
+ * The Plotly config every plot is drawn with. The render slot lays a plot out
+ * again at its host's size (`shared/plotly-render-slot.js`), so Plotly's own
+ * window-resize handler is off (`responsive: false`); what a person does on
+ * the plot (a drag, a wheel, the mode bar) calls Plotly in the plot's order of
+ * calls (`cellucidOnPlot`, the bundle's patch `gui-calls.mjs`), and a label at
+ * the pointer stays in the part of a larger plot that is scrolled into view
+ * (`cellucidInView`, `labels-in-view.mjs`).
  * @returns {Object}
  */
 export function getPlotlyConfig() {
@@ -281,10 +273,14 @@ export function getPlotlyConfig() {
   return {
     displayModeBar: true, // CSS handles hover visibility
     displaylogo: false,
-    responsive: true,
+    responsive: false,
+    cellucidOnPlot: onPlot,
+    cellucidInView: rectInView,
     modeBarBackgroundColor: 'transparent',
     modeBarColor: theme.modeBarColor,
     modeBarButtonsToRemove: [
+      // A plot is saved one way, at its printed size (`plot-file.js`).
+      'toImage',
       'sendDataToCloud',
       'lasso2d',
       'select2d',
@@ -293,14 +289,7 @@ export function getPlotlyConfig() {
       'hoverCompareCartesian',
       'toggleSpikelines'
     ],
-    modeBarButtonsToAdd: [],
-    toImageButtonOptions: {
-      format: 'png',
-      filename: 'plot',
-      height: 800,
-      width: 1200,
-      scale: 2
-    }
+    modeBarButtonsToAdd: []
   };
 }
 

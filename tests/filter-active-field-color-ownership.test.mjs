@@ -4,6 +4,7 @@ import test from 'node:test';
 import { DataStateColorMethods } from '../assets/js/app/state/managers/color-manager.js';
 import { DataStateFilterMethods } from '../assets/js/app/state/managers/filter-manager.js';
 import { DataStateViewMethods } from '../assets/js/app/state/managers/view-manager.js';
+import { viewContextViewerSyncMethods } from '../assets/js/app/state/managers/view-context-viewer-sync.js';
 import { colorsOf, visibleOf } from './helpers/category-state.mjs';
 
 const POINT_COUNT = 4;
@@ -44,9 +45,9 @@ function createState() {
     getActiveField() {
       return this.obsData.fields[this.activeFieldIndex];
     },
-    _pushColorsToViewer() {
-      pushes.push(Array.from(this.colorsArray));
-    },
+    _isLiveView: () => true,
+    viewer: { updateColors(colors) { pushes.push(Array.from(colors)); } },
+    _pushColorsToViewer: viewContextViewerSyncMethods._pushColorsToViewer,
     _pushTransparencyToViewer() {},
     _pushCentroidsToViewer() {},
     _syncActiveContext() {},
@@ -67,6 +68,7 @@ function createState() {
   state.endBatch = DataStateViewMethods.prototype.endBatch;
   state._updateActiveCategoryCounts = () => false;
   state.updateColorsCategorical(active);
+  state._pushColorsToViewer();
   state.computeGlobalVisibility();
   return { state, other, pushes };
 }
@@ -109,4 +111,58 @@ test('editing the active field still repaints it', () => {
     rgbPerCell(state),
     [[255, 0, 0], [255, 0, 0], [0, 0, 255], [0, 0, 255]],
   );
+});
+
+test('what a legend click hides changes no color: none is written or given to the viewer', () => {
+  const { state, pushes } = createState();
+  const field = state.getActiveField();
+  state.removeFilter('obs-category-1');
+  assert.equal(pushes.length, 1);
+  const colors = state.colorsArray;
+
+  state.setVisibilityForCategory(field, 0, false);
+  assert.deepEqual(Array.from(state.categoryTransparency), [0, 0, 1, 1]);
+  state.showOnlyCategory(field, 1);
+  state.hideAllCategories(field);
+  state.showAllCategories(field);
+  state.beginBatch();
+  state.setVisibilityForCategory(field, 1, false);
+  state.endBatch();
+  assert.deepEqual(Array.from(state.categoryTransparency), [1, 1, 0, 0]);
+  assert.deepEqual(rgbPerCell(state), ACTIVE_RGB);
+  assert.strictEqual(state.colorsArray, colors);
+  assert.equal(pushes.length, 1);
+});
+
+test('with the filter off the categories left out are drawn in gray, and take their color back with it', () => {
+  const { state, pushes } = createState();
+  const field = state.getActiveField();
+  state.removeFilter('obs-category-1');
+  state.setVisibilityForCategory(field, 0, false);
+  const gray = [[128, 128, 128], [128, 128, 128], [0, 255, 0], [0, 255, 0]];
+
+  state.toggleFilterEnabled('obs-category-0', false);
+  assert.deepEqual(rgbPerCell(state), gray);
+  assert.deepEqual(Array.from(state.categoryTransparency), [1, 1, 1, 1]);
+  // Unchecked while its filter is off, a category turns gray at once.
+  state.setVisibilityForCategory(field, 1, false);
+  assert.deepEqual(rgbPerCell(state), Array(4).fill([128, 128, 128]));
+  state.setVisibilityForCategory(field, 1, true);
+  state.toggleFilterEnabled('obs-category-0', true);
+  assert.deepEqual(rgbPerCell(state), ACTIVE_RGB);
+  assert.deepEqual(Array.from(state.categoryTransparency), [0, 0, 1, 1]);
+  assert.equal(pushes.length, 5);
+});
+
+test('colors written and not yet given to the viewer are given by the next change', () => {
+  const { state, pushes } = createState();
+  const field = state.getActiveField();
+  state.removeFilter('obs-category-1');
+  const { updateColors } = state.viewer;
+  state.viewer.updateColors = () => { throw new Error('refused'); };
+  assert.throws(() => state.setColorForCategory(field, 1, [0, 0, 1]), /refused/);
+  state.viewer.updateColors = updateColors;
+  state.setVisibilityForCategory(field, 0, false);
+  assert.equal(pushes.length, 2);
+  assert.deepEqual(rgbPerCell(state)[2], [0, 0, 255]);
 });

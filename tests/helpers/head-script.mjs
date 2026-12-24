@@ -37,7 +37,7 @@ export function pageAt(href, { framed = false, state = { kept: true } } = {}) {
   const address = new URL(href);
   const location = {};
   const show = url => Object.assign(location, {
-    href: url.href, origin: url.origin, pathname: url.pathname, search: url.search, hash: url.hash,
+    href: url.href, origin: url.origin, hostname: url.hostname, pathname: url.pathname, search: url.search, hash: url.hash,
   });
   show(address);
   const window = {
@@ -52,4 +52,24 @@ export function pageAt(href, { framed = false, state = { kept: true } } = {}) {
   };
   window.top = framed ? {} : window;
   return { window, replaced };
+}
+
+/**
+ * Run the analytics bootstrap (`app/ui/core/ga-init.js`) on a page opened at
+ * `href`, and answer the page's `window` and the addresses of the scripts it
+ * asked for.
+ *
+ * @param {string} href
+ * @param {{ referrer?: string, framed?: boolean }} [options]
+ */
+export function runAnalyticsBootstrap(href, { referrer = '', framed = false } = {}) {
+  const { window } = pageAt(href, { framed });
+  const scripts = [];
+  runHeadScript('app/ui/core/ga-init.js', {
+    URL,
+    URLSearchParams,
+    window,
+    document: { referrer, createElement: () => ({}), head: { appendChild: ({ src, async }) => scripts.push({ src, async }) } },
+  });
+  return { window, scripts };
 }

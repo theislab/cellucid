@@ -1,6 +1,6 @@
 /**
  * Analysis results left out of a shared file are computed again on open
- * (Share › Results "compute again on open"), in the
+ * (Save… › Results "compute again on open"), in the
  * page, through the one share action (`history.share`) and Load:
  *
  * - the file leaves the result out and marks it so (kind and what it was
@@ -99,14 +99,14 @@ async function share(page, params) {
   return readFile(await download.path());
 }
 
-/** Load… › Open a session file…, then wait until what it set off has settled. */
+/** Open… › Open a session file…, then wait until what it set off has settled. */
 async function load(page, name, bytes) {
   const chooserPromise = page.waitForEvent('filechooser');
   await clickLoadSession(page);
   await (await chooserPromise).setFiles({ name, mimeType: 'application/octet-stream', buffer: bytes });
 }
 
-/** The tracker shown: its head, each step's type, origin, label, and the markers result each holds at the panel. */
+/** The history shown: its head, each step's type, origin, label, and the markers result each holds at the panel. */
 function shown(page) {
   return page.evaluate(async () => {
     const history = window._cellucidHistories.current();
@@ -150,6 +150,18 @@ test('a result left out of a shared file is computed again on open, as one step,
   const before = await shown(page);
   expect(before.steps.at(-1)).toMatchObject({ type: 'analysis.run', result: { payload: true } });
 
+  // The Save dialog counts the results the file will carry: one, though the steps since the run hold it too.
+  for (const topN of [7, 8]) expect((await dispatch(page, 'analysis.markers.set', { options: { topN } })).error).toBeUndefined();
+  const dialog = page.locator('#history-share-dialog');
+  const summary = page.locator('#history-share-summary');
+  await page.locator('#history-share-btn').click();
+  await expect(summary).toHaveText(/ · 1 result$/);
+  await dialog.getByRole('group', { name: 'Keep' }).getByRole('button', { name: 'Steps only' }).click();
+  await expect(summary).not.toHaveText(/result/);
+  await dialog.getByRole('group', { name: 'Keep' }).getByRole('button', { name: 'Current state' }).click();
+  await expect(summary).toHaveText(/ · 1 result$/);
+  await dialog.locator('.app-dialog-close').click();
+
   // The file leaves the result out, and says so.
   const bytes = await share(page, { results: 'recompute' });
   expect((await sessionManifest(bytes)).scope).toMatchObject({ content: 'history', results: 'recompute' });
@@ -161,7 +173,7 @@ test('a result left out of a shared file is computed again on open, as one step,
   // Every shared step holds the result as left out; the step after the shared head runs it again here.
   const shared = opened.steps.slice(0, -1);
   expect(shared.find(step => step.type === 'analysis.run').result).toEqual({ leftOut: true, kind: 'markers', provenance: true });
-  expect(opened.steps.at(-1)).toMatchObject({ type: 'analysis.run', origin: 'session', label: 'Ran Markers', result: { payload: true } });
+  expect(opened.steps.at(-1)).toMatchObject({ type: 'analysis.run', origin: 'session', label: 'Ran Marker genes', result: { payload: true } });
   expect(opened.head).toBe(opened.steps.at(-1).id);
   expect(opened.steps.filter(step => step.kind === 'outside')).toEqual([]);
   expect(await markers(page)).toMatchObject({ has_result: true, stale: false });

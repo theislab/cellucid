@@ -12,7 +12,7 @@ export const ANNOTATION_CONNECTION_CHANGED_EVENT = 'cellucid:annotation-connecti
 export function dispatchAnnotationConnectionChanged(detail = null) {
   if (typeof window === 'undefined') return false;
   if (typeof window.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') {
-    throw new Error('CustomEvent dispatch is required for annotation connection updates');
+    throw Object.assign(new Error('CustomEvent dispatch is required for annotation connection updates'), { code: 'custom-event-unavailable' });
   }
   window.dispatchEvent(
     new CustomEvent(ANNOTATION_CONNECTION_CHANGED_EVENT, { detail })

@@ -64,7 +64,7 @@ async function writeAndCompare(page, name, sourceBase64, cells) {
   return page.evaluate(async ({ name, sourceBase64, cells }) => {
     const { getDataSourceManager } = await import('/assets/js/data/data-source-manager.js');
     const { openDatasetStore } = await import('/assets/js/data/anndata/open.js');
-    const { currentLayoutView, isOlderAnnDataLayout } = await import('/assets/js/data/anndata/older-layouts.js');
+    const { currentLayoutView } = await import('/assets/js/data/anndata/older-layouts.js');
     const { openFileWritable } = await import('/assets/js/utils/file-writable.js');
     const manager = getDataSourceManager();
     const adapter = manager.getSource(manager.getCurrentSourceType()).getAnnDataSource(manager.getCurrentDatasetId()).getAdapter();
@@ -108,7 +108,7 @@ async function writeAndCompare(page, name, sourceBase64, cells) {
     const sourceBytes = Uint8Array.from(atob(sourceBase64), character => character.charCodeAt(0));
     const source = await openDatasetStore({ source: { file: new File([sourceBytes], name) } }, { decodedChunkCacheBytes: 64 * 1024 * 1024 });
     const copy = await openDatasetStore({ source: { file: new File([copyFile], 'copy.zarr.zip') } }, { decodedChunkCacheBytes: 64 * 1024 * 1024 });
-    const from = isOlderAnnDataLayout(source.root) ? await currentLayoutView(source.root) : source.root;
+    const from = await currentLayoutView(source.root);
     await from.load();
     await copy.root.load();
     const bits = values => Array.from(new Uint8Array(values.buffer, values.byteOffset, values.byteLength));

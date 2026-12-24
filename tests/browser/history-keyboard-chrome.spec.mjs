@@ -17,6 +17,9 @@
  *   fingerprint covers changes. Undo pressed inside the sheet never closes
  *   it, even when it undoes a step that hid the sidebar.
  *
+ * The shortcuts that hide the sidebar and open the help are layout steps:
+ * History settings › "Panels and theme" is on here (off by default).
+ *
  * After every key the page is waited on until it is still (the dispatcher
  * and the history idle, the camera at rest, the fingerprint and the history
  * agreeing twice, two frames apart), never for a time.
@@ -25,7 +28,7 @@ import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
-import { waitForHistory } from './helpers/state-history.mjs';
+import { recordLayoutSteps, waitForHistory } from './helpers/state-history.mjs';
 
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui`;
 
@@ -41,6 +44,7 @@ function productErrors(page) {
 }
 
 async function openDataset(page) {
+  await recordLayoutSteps(page);
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
@@ -58,9 +62,9 @@ function settle(page) {
   return page.evaluate(async () => {
     const { getActions, getStateDomains } = await import('/assets/js/app/actions/index.js');
     const { stateFingerprint } = await import('/assets/js/app/state/domains/fingerprint.js');
+    const { createStillness } = await import('/tests/browser/helpers/stillness.mjs');
     const frame = () => new Promise(resolve => requestAnimationFrame(() => resolve()));
-    let last = null;
-    let agreed = 0;
+    const stillness = createStillness();
     for (let round = 0; round < 600; round++) {
       const history = window._cellucidHistories.current();
       await getActions().idle();
@@ -75,13 +79,9 @@ function settle(page) {
         head: tree.headId,
         headAfter: JSON.stringify(tree.steps.get(tree.headId).after),
       };
-      const moving = window._cellucidViewer.isCameraInMotion();
-      const key = JSON.stringify(facts);
-      agreed = !moving && key === last ? agreed + 1 : 0;
-      if (agreed >= 2) return facts;
-      last = key;
+      if (stillness.take({ underWay: window._cellucidViewer.isCameraInMotion() ? ['the camera'] : [], facts }) >= 2) return facts;
     }
-    throw new Error('the page never stood still');
+    throw new Error(`the page never stood still, ${stillness.words()}`);
   });
 }
 

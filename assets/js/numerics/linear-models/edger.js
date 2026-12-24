@@ -50,7 +50,7 @@ export const TMM_REFUSALS = Object.freeze({
 });
 
 /** edgeR's prior count of `cpm(log = TRUE)`. */
-const LOG_CPM_PRIOR_COUNT = 2;
+export const LOG_CPM_PRIOR_COUNT = 2;
 
 /** edgeR's `logratioTrim`: the share of log-ratios trimmed from each end. */
 const LOGRATIO_TRIM = 0.3;
@@ -169,10 +169,10 @@ function tmmFactor(counts, samples, sample, reference, libraryOf, referenceLibra
  * @throws {KernelRefusal} `TMM_REFUSALS`
  */
 export function tmmNormFactors(counts, rows, samples, librarySizes, factors, work, order, keys) {
-  if (counts.length < rows * samples) throw new RangeError('TMM counts are rows × samples');
-  if (librarySizes.length < samples) throw new RangeError('TMM needs one library size a sample');
+  if (counts.length < rows * samples) throw Object.assign(new RangeError('TMM counts are rows × samples'), { code: 'tmm-counts-shape' });
+  if (librarySizes.length < samples) throw Object.assign(new RangeError('TMM needs one library size a sample'), { code: 'tmm-library-sizes' });
   if (work.length < tmmWorkLength(rows, samples) || order.length < 2 * rows || keys.length < 3 * rows) {
-    throw new RangeError('The TMM work or order scratch is too short for its rows and samples');
+    throw Object.assign(new RangeError('The TMM work or order scratch is too short for its rows and samples'), { code: 'tmm-scratch-length' });
   }
   for (let i = 0; i < rows * samples; i++) {
     if (!(counts[i] >= 0) || counts[i] === Infinity) throw new KernelRefusal(TMM_REFUSALS.notCounts);
@@ -251,8 +251,8 @@ export const logCpmWorkLength = samples => 2 * samples;
  * @param {number} [priorCount=LOG_CPM_PRIOR_COUNT]
  */
 export function logCpm(counts, rows, samples, librarySizes, factors, out, work, priorCount = LOG_CPM_PRIOR_COUNT) {
-  if (counts.length < rows * samples || out.length < rows * samples) throw new RangeError('log-CPM counts are rows × samples');
-  if (work.length < logCpmWorkLength(samples)) throw new RangeError('The log-CPM work is too short for its samples');
+  if (counts.length < rows * samples || out.length < rows * samples) throw Object.assign(new RangeError('log-CPM counts are rows × samples'), { code: 'log-cpm-counts-shape' });
+  if (work.length < logCpmWorkLength(samples)) throw Object.assign(new RangeError('The log-CPM work is too short for its samples'), { code: 'log-cpm-work-length' });
   // Each sample's effective library, its prior, then the augmented library's logarithm, made once.
   for (let s = 0; s < samples; s++) work[samples + s] = librarySizes[s] * factors[s];
   scaledPriorCountsInto(work, samples, samples, priorCount, work, 0);

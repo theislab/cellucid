@@ -1,24 +1,4 @@
 {
-  "examples": [
-    {
-      "categorical": [
-        "x"
-      ],
-      "continuous": [
-        "x"
-      ],
-      "in": "panel"
-    },
-    {
-      "categorical": [
-        "x"
-      ],
-      "continuous": [
-        "x"
-      ],
-      "in": "panel"
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

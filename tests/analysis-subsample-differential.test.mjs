@@ -74,7 +74,7 @@ import {
   groupMarkers,
   twoSampleDifferential,
 } from '../assets/js/app/analysis/operations/gene-statistics.js';
-import { computeCorrelation } from '../assets/js/app/analysis/operations/operation-handlers.js';
+import { computeCorrelation } from '../assets/js/app/analysis/operations/correlation.js';
 import { runInline } from '../assets/js/numerics/engine/inline.js';
 import { blocksOf, inMemoryMatrix } from '../assets/js/numerics/pass/blocks.js';
 import { GENE_SCORE } from '../assets/js/numerics/programs/gene-score.js';
@@ -204,7 +204,7 @@ for (const opening of REFERENCE.openings.filter(entry => !entry.name.endsWith('-
       // (docs: Data mapping, "no coordinate variation"). So the control
       // and the link never ask for it (`FEWEST_OPEN_CELLS`;
       // subsample-url-contract, subsample-address-and-control).
-      await assert.rejects(open(t, opening), /no coordinate variation/);
+      await assert.rejects(open(t, opening), { code: 'subsample-share-too-small' });
       return;
     }
     await checkOpening(await open(t, opening), opening, { label, stored: !opening.file.startsWith('served') });
@@ -279,7 +279,7 @@ async function checkOpening(view, opening, { label, stored, allCategories = true
       const sideA = Float32Array.from(values.filter((_, cell) => a[cell] === 1));
       const sideB = Float32Array.from(values.filter((_, cell) => b[cell] === 1));
       const gl = `${label}: DE ${pair.a} vs ${pair.b} ${want.gene}`;
-      const wilcox = twoSampleDifferential(geneSampleOf(sideA, 0), geneSampleOf(sideB, 1), 'wilcox', { pConvention: 'exact', foldChange: LOG1P });
+      const wilcox = twoSampleDifferential(geneSampleOf(sideA, 0), geneSampleOf(sideB, 1), 'wilcox', { pConvention: 'normal_tie', foldChange: LOG1P });
       assert.equal(wilcox.nA, want.nA, `${gl} nA`);
       assert.equal(wilcox.nB, want.nB, `${gl} nB`);
       ulps(wilcox.pctA, want.pctA, 2, `${gl} % A`);
@@ -301,7 +301,7 @@ async function checkOpening(view, opening, { label, stored, allCategories = true
         assert.equal(new Set([...sideA, ...sideB]).size, 1, `${gl}: SciPy has no p only when every value is tied`);
         assert.equal(wilcox.pValue, 1, `${gl}: p of a tied gene`);
       } else {
-        close(wilcox.pValue, want.pWilcox, 1e-12, `${gl} Wilcoxon p (${want.wilcoxMethod})`);
+        close(wilcox.pValue, want.pWilcox, 1e-12, `${gl} Wilcoxon p`);
       }
       const welch = twoSampleDifferential(geneSampleOf(sideA, 0), geneSampleOf(sideB, 1), 'ttest', { foldChange: LOG1P });
       if (want.t !== undefined) {

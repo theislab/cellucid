@@ -139,9 +139,10 @@ export async function openCollapsedPanels(page, { opening = 'ended' } = {}) {
       section.open = true;
       return toggled;
     }));
-    // Each section opened is a step of the history, drawn as a row of the History panel a frame after it is
-    // recorded; the row moves every panel below it, so the helper ends once it is drawn (as `whenRecorded`, then
-    // `whenActionsShown`'s two frames, `dataset-ready.mjs`): a click right after would land on a moving panel.
+    // Where History settings record panels (off by default), each section opened is a step of the history, drawn
+    // as a row of the History panel a frame after it is recorded; the row moves every panel below it, so the helper
+    // ends once it is drawn (as `whenRecorded`, then `whenActionsShown`'s two frames, `dataset-ready.mjs`): a click
+    // right after would land on a moving panel.
     await window._cellucidHistories?.current()?.idle();
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   }, [COLLAPSED_BY_DEFAULT, opening === 'ended']);

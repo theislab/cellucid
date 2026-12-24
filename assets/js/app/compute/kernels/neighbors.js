@@ -37,8 +37,9 @@ import { KernelRefusal } from '../../../numerics/refusal.js';
 import { shapeOf } from '../../../numerics/program.js';
 import { LATENT_COLUMNS } from '../../../numerics/programs/latent-columns.js';
 import { NEIGHBOR_EXACT, exampleLatent } from '../../../numerics/programs/neighbor-exact.js';
-import { EXACT_BELOW_CELLS, NEIGHBOR_SEARCH, RECALL_BAR, neighborProgramFor, neighborSearchParams } from '../../../numerics/programs/neighbor-search.js';
+import { EXACT_BELOW_CELLS, NEIGHBOR_SEARCH, neighborProgramFor, neighborSearchParams } from '../../../numerics/programs/neighbor-search.js';
 import { NEIGHBOR_WEIGHTS } from '../../../numerics/programs/neighbor-weights.js';
+import { RECALL_BAR } from '../../../numerics/facts/neighbor-search.js';
 
 /** The distance cells are compared by, and how the lists are weighed: the one choice of each this method has. */
 const METRIC = 'euclidean';

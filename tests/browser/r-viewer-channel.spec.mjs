@@ -11,7 +11,10 @@
  *   binary frames, the cells R named, 0-based, in its order; a selection the page makes
  *   reaches R whole; stopping the viewer ends the page's channel.
  * - The app R serves itself (`serve_web_ui = TRUE`) is cross-origin isolated:
- *   R's server sends the isolation headers with every file of the app.
+ *   R's server sends the isolation headers with every file of the app. It
+ *   runs the page bundle, as a deployed site does: R serves a published
+ *   build as it is, here a copy of the test server's page, whose sources
+ *   mark names the test server's origin, not R's.
  *
  * Needs CELLUCID_RSCRIPT set to an Rscript whose library (R_LIBS) has cellucid
  * and SingleCellExperiment installed; without it the file is skipped, as the
@@ -168,6 +171,7 @@ test('the R viewer serves its object uncompressed and talks binary frames on the
       // The served dataset is the one shown.
       source.setShownDatasetProvider(() => 'r-channel');
       source.acceptCommands();
+      source.acceptDatasetCommands();
     }, config);
     giveTurn();
     await expect.poll(() => page.evaluate(() => window.__channel.highlights))
@@ -213,7 +217,7 @@ while (!file.exists(file.path(arguments[[1L]], "stop"))) later::run_now(0.02)
 cellucid_stop(v)
 `;
 
-test('the app R serves itself is cross-origin isolated, and opens R\'s object', async ({ page }) => {
+test('the app R serves itself runs the page bundle, is cross-origin isolated, and opens R\'s object', async ({ page }) => {
   test.setTimeout(240_000);
   const control = mkdtempSync(path.join(os.tmpdir(), 'cellucid-r-app-'));
   const script = path.join(control, 'server.R');
@@ -227,6 +231,11 @@ test('the app R serves itself is cross-origin isolated, and opens R\'s object', 
     if (line.done) throw new Error(`the R server exited: ${stderr}`);
     const { url } = JSON.parse(line.value);
     expect(new URL(url).origin).not.toBe(APP_ORIGIN);
+    const scripts = [];
+    page.context().on('request', request => {
+      const { pathname } = new URL(request.url());
+      if (pathname.endsWith('.js')) scripts.push(pathname);
+    });
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => {
       const failure = document.getElementById('cellucid-startup-failure');
@@ -236,6 +245,8 @@ test('the app R serves itself is cross-origin isolated, and opens R\'s object', 
     }, null, { timeout: 120_000 });
     expect(await page.evaluate(() => window._cellucidViewer.getPointCount())).toBe(400);
     expect(await page.evaluate(() => globalThis.crossOriginIsolated)).toBe(true);
+    expect(scripts.filter(script => script.startsWith('/assets/page/')).length).toBeGreaterThan(0);
+    expect(scripts).not.toContain('/assets/js/app/main.js');
   } finally {
     writeFileSync(path.join(control, 'stop'), '');
     await (child.exitCode !== null ? Promise.resolve() : new Promise(resolve => child.once('exit', resolve)));

@@ -14,6 +14,9 @@
   flex-direction: column-reverse;
   gap: var(--space-2);
   pointer-events: none;
+  /* A card's least width: the least room a card takes beside an open dialog
+     (ui/components/beside-dialog.js `roomsBeside`). */
+  min-width: 240px;
   max-width: 360px;
   max-height: calc(100vh - var(--space-8));
   /* Clipped, never scrolled: a card sliding in reaches past the stack's edge,
@@ -27,26 +30,78 @@
   will-change: contents;
 }
 
-/* The welcome dialog is the one thing to act on at first start. On a short
-   screen it fills the height, so startup notifications landed on its buttons;
-   there they wait beneath its card (the cards live inside an open dialog,
-   ui/components/app-dialog.js) and are seen once it closes. */
-@media (max-height: 500px) {
-  .welcome-modal > .notification-center {
-    z-index: 0;
-  }
+/* Over an open dialog the stack stands in the room beside its card
+   (components/_modals.css, `--beside-dialog-*`), against the window's edge
+   there, never over the card: at the room's foot, or at the window's top
+   above the card. What the room is too small for is folded into the line
+   that lists the earlier messages (ui/components/beside-dialog.js). */
+.notification-center[data-beside-dialog] {
+  left: auto;
+  right: var(--beside-dialog-right);
+  bottom: var(--beside-dialog-bottom);
+  width: min(360px, var(--beside-dialog-width));
+  max-height: var(--beside-dialog-height);
+}
 
-  .welcome-modal > .welcome-content {
-    z-index: 1;
-  }
+.notification-center[data-beside-dialog="left"] {
+  left: var(--beside-dialog-left);
+  right: auto;
+}
 
-  /* A short screen (a phone on its side) holds two cards. The stack is
-     clipped at its top, where the newest card sits, so the older cards step
-     aside instead of the newest being cut off. They were announced when
-     they arrived. */
-  .notification-center > .notification:not(:nth-last-child(-n + 2)) {
-    display: none;
-  }
+.notification-center[data-beside-dialog="above"] {
+  top: var(--beside-dialog-top);
+  bottom: auto;
+  /* The line at the window's edge, as at its foot. */
+  flex-direction: column;
+}
+
+/* Out of the flow at the stack's width: how high it is stays known, so it
+   shows again as soon as the room holds it. */
+.notification-center > [data-folded] {
+  position: absolute;
+  inset-inline: 0;
+  visibility: hidden;
+}
+
+/* The line alone, where no card fits: as wide as its words, at the edge. */
+.notification-center[data-line-alone]:not([data-opened]) {
+  width: var(--beside-dialog-width);
+  min-width: 0;
+  max-width: none;
+}
+
+.notification-center[data-line-alone]:not([data-opened]) > .notification-overflow {
+  align-self: flex-end;
+}
+
+.notification-center[data-line-alone]:not([data-opened]) > :is(.notification-exit, .notification-spacer) {
+  display: none;
+}
+
+/* Opened by the person, the stack stands over the dialog, as a menu does,
+   and scrolls where the window is too short for it. Opened from a header it
+   is wider than its room: it moves off its edge only as far as the window
+   holds it. */
+.notification-center[data-opened] {
+  right: min(var(--beside-dialog-right), max(var(--space-1), calc(100vw - 360px - var(--space-1))));
+  width: min(360px, calc(100vw - 2 * var(--space-1)));
+  max-height: calc(100dvh - var(--beside-dialog-bottom) - var(--space-4));
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  pointer-events: auto;
+}
+
+.notification-center[data-opened][data-beside-dialog="above"] {
+  max-height: calc(100dvh - var(--beside-dialog-top) - var(--space-4));
+}
+
+/* A card neither shrinks nor slides in a stack that scrolls. */
+.notification-center[data-opened] > * {
+  flex: none;
+}
+
+.notification-center[data-opened] > .notification {
+  transform: none;
 }
 
 /* Individual notification - newspaper-inspired card */
@@ -197,56 +252,10 @@
   border-left: 3px solid var(--color-text-tertiary); /* Muted - in progress */
 }
 
-/* Progress bar container */
-.notification-progress-container {
-  width: 100%;
-  height: var(--space-1);
-  background: var(--color-border-light);
-  border-radius: var(--radius-sm);
-  /* Clipped, never scrolled, as the stack is: the running bar reaches past it. */
-  overflow: clip;
-  margin-top: var(--space-0-5);
-}
-
-/* Progress bar fill */
-.notification-progress-bar {
-  height: 100%;
-  background: var(--color-text-primary);
-  border-radius: var(--radius-sm);
-  transition: width var(--duration-fast) var(--easing-out);
-  /* GPU acceleration */
-  transform: translateZ(0);
-  will-change: width;
-}
-
-/* Indeterminate animation */
-.notification-progress-bar.indeterminate {
-  width: 30% !important;
-  animation: progress-indeterminate 1.2s ease-in-out infinite;
-}
-
-@keyframes progress-indeterminate {
-  0% {
-    transform: translateX(-100%) translateZ(0);
-  }
-  50% {
-    transform: translateX(233%) translateZ(0);
-  }
-  100% {
-    transform: translateX(-100%) translateZ(0);
-  }
-}
-
-/* Progress text and speed */
-.notification-progress-text,
-.notification-speed {
-  font-variant-numeric: tabular-nums;
-  font-size: var(--type-readout);
-  color: var(--color-text-secondary);
-}
-
-.notification-speed {
-  color: var(--color-text-secondary);
+/* A job's card (`_jobs.css` draws its parts) keeps one width while its line
+   changes under it; only a title that needs more widens it. */
+.notification-job {
+  min-width: 300px;
 }
 
 /* Dismiss button */
@@ -287,11 +296,11 @@
   animation: spin var(--duration-spin) linear infinite;
 }
 
-/* On a touch screen, and in the phone layout where the menu fills the screen,
-   a card's body lets the pointer through to what lies beneath it, so a swipe
-   that starts on a card still scrolls the sidebar menu and the controls under
-   a card stay reachable: the cards span the width of a phone where a thumb
-   swipes. Only its buttons take the press. Elsewhere a mouse keeps the card
+/* On a touch screen, and in the phone layout, a card's body lets the pointer
+   through to what lies beneath it, so a swipe that starts on a card still
+   turns the plot or scrolls a panel, and the controls under a card stay
+   reachable: the cards span the width of a phone where a thumb swipes. Only
+   its buttons take the press. Elsewhere a mouse keeps the card
    itself, so its text can still be selected and copied. */
 @media (pointer: coarse), (max-width: 720px) {
   .notification {
@@ -301,39 +310,46 @@
   .notification button {
     pointer-events: auto;
   }
+
+  /* Opened over a dialog, the stack is what a finger scrolls. */
+  .notification-center[data-opened] > .notification {
+    pointer-events: auto;
+  }
 }
 
 /* Responsive adjustments */
 @media (max-width: 480px) {
-  /* A phone's community annotation dialog fills the screen and keeps its
-     form at the bottom, where the cards stack: inside the dialog (they are
-     kept above dialogs, ui/components/app-dialog.js) they wait beneath its
-     card and are seen once it closes (they were announced when they
-     arrived). */
-  .community-annotation-dialog > .notification-center {
-    z-index: 0;
-  }
-
-  .community-annotation-dialog > .community-annotation-modal {
-    position: relative;
-    z-index: 1;
-  }
-
   .notification-center {
     left: var(--space-2);
     right: var(--space-2);
-    bottom: calc(var(--space-2) + var(--select-bar-block-size, 0px));
+    bottom: calc(var(--space-2) + max(var(--select-bar-block-size, 0px), var(--agent-dock-block-size, 0px)));
     max-width: none;
   }
 
-  .notification {
+  /* Across its room beside a dialog, as across the screen. */
+  .notification-center[data-beside-dialog]:not([data-opened]) {
+    left: var(--beside-dialog-left);
+    right: var(--beside-dialog-right);
+    width: auto;
+  }
+
+  .notification,
+  .notification-job {
     min-width: 0;
     max-width: none;
   }
 }
 
-/* Messages retired early to keep the stack at five cards: a control under the
-   stack names how many, and opens the list of every one of them. */
+/* A press held that began elsewhere passes through the stack: a card that
+   comes up under the pointer does not take its release
+   (notification-center.js). */
+.notification-center[data-pressed-elsewhere] :is(.notification, .notification-overflow, button) {
+  pointer-events: none;
+}
+
+/* Messages retired early to keep the stack at five cards, and cards folded
+   beside an open dialog: a control under the stack names how many, and opens
+   every one of them. */
 .notification-overflow {
   pointer-events: auto;
   min-width: 240px;
@@ -350,6 +366,21 @@
   justify-content: space-between;
   gap: var(--space-2);
   padding: var(--space-1-5) var(--space-2);
+}
+
+/* Beside a dialog the line is one compact control high, which every dialog
+   leaves room for under it (`--dialog-foot-room`, components/_modals.css),
+   and keeps to one line of words (`_writeOverflowWords`). */
+.notification-center[data-beside-dialog] > .notification-overflow {
+  min-width: 0;
+}
+
+.notification-center[data-beside-dialog] .notification-overflow-bar {
+  padding: var(--space-0-5);
+}
+
+.notification-center[data-beside-dialog] .notification-overflow-toggle {
+  white-space: nowrap;
 }
 
 .notification-overflow-list {

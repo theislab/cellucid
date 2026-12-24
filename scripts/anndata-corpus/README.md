@@ -67,8 +67,9 @@ python scripts/anndata-corpus/generate.py --writer 0.12 x_csr_float32   # one wr
 ```
 
 Venvs go to `$ANNDATA_CORPUS_VENVS` (default `../.anndata-corpus-venvs`
-beside the repository). Interpreters are found as `python3.X` on `PATH` or
-under `~/.pyenv/versions`; set `ANNDATA_CORPUS_PYTHON_3_10=/path/to/python`
+beside the repository). Interpreters are found as `python3.X` on `PATH`; a
+version that is not there is made once with `micromamba` from conda-forge, as
+`python-3.X` beside the venvs. Set `ANNDATA_CORPUS_PYTHON_3_10=/path/to/python`
 (and so on) to choose one.
 
 - `write_corpus.py` runs inside each writer's venv. It builds each variant

@@ -27,6 +27,11 @@
  *   Pull deletes the marker before it writes its first record, so a marker
  *   always describes exactly the records kept.
  *
+ * Everything kept is on GitHub too. So records that are damaged are dropped
+ * and read again (`throughDamage`), and a storage that is not there costs a
+ * Pull, never the repository's connection: it is asked again by the next one
+ * (`ready`).
+ *
  * Content lives in IndexedDB only (no localStorage index). No token is
  * stored; nothing here touches the DOM.
  */
@@ -34,7 +39,9 @@
 import { toCacheScopeKey } from './cache-scope.js';
 import { assertMergesDocument, assertUserDocument } from './wire-contract.js';
 import { abortReason, onAbort, throwIfAborted, requireSignalOrNull } from '../../utils/abort.js';
-import { openIndexedDb } from '../../utils/indexed-db-open.js';
+import { committed, indexedDbConnection, saysWhatToDo, storageSilent } from '../../utils/indexed-db-open.js';
+import { askDatabase, askOnPress } from '../../utils/storage-wait.js';
+import { ContractError, failureText, joinFailure } from '../../utils/errors.js';
 
 const DB_NAME = 'cellucid_community_annotation_file_cache';
 /** Version 2: records keyed by blob id, with quarantine verdicts and Pull markers. */
@@ -46,16 +53,25 @@ export const ANNOTATION_MERGES_PATH = 'annotations/moderation/merges.json';
 const USER_FILE_PATH = /^annotations\/users\/ghid_[1-9][0-9]*\.json$/;
 const GIT_OID = /^[0-9a-f]{40}$/;
 
-function cacheUnavailable(message, cause = null) {
-  const error = new Error(message);
-  error.code = 'LOCAL_RAW_CACHE_UNAVAILABLE';
+/** What a failure of this cache is told apart by (`kind`); its `code` names the rule. */
+export const ANNOTATION_CACHE_UNAVAILABLE = 'annotation-cache-unavailable';
+export const ANNOTATION_CACHE_CORRUPT = 'annotation-cache-corrupt';
+
+function cacheUnavailable(code, message, cause = null) {
+  const error = Object.assign(new Error(message), { code, kind: ANNOTATION_CACHE_UNAVAILABLE });
   if (cause) error.cause = cause;
   return error;
 }
 
-function cacheCorrupt(message, cause = undefined) {
-  const error = new Error(message);
-  error.code = 'LOCAL_RAW_CACHE_CORRUPT';
+/** Why the database is not open, in the words of what refused it. */
+const notOpened = cause => cacheUnavailable(
+  'annotation-cache-not-opened',
+  saysWhatToDo(cause) ? cause.message : joinFailure(`This browser's storage could not be opened (${DB_NAME})`, failureText(cause)),
+  cause,
+);
+
+function cacheCorrupt(code, message, cause = undefined) {
+  const error = Object.assign(new Error(message), { code, kind: ANNOTATION_CACHE_CORRUPT });
   if (cause !== undefined) error.cause = cause;
   return error;
 }
@@ -64,7 +80,7 @@ function abortTransactionAfterFailure(transaction, primaryError, context) {
   let cleanupError = null;
   try {
     if (!transaction || typeof transaction.abort !== 'function') {
-      throw new TypeError(`${context} transaction must expose abort()`);
+      throw new ContractError('annotation-cache-transaction', `${context} transaction must expose abort()`);
     }
     transaction.abort();
   } catch (error) {
@@ -77,27 +93,27 @@ function abortTransactionAfterFailure(transaction, primaryError, context) {
   );
 }
 
-export function isCachedAnnotationPath(value) {
+function isCachedAnnotationPath(value) {
   return value === ANNOTATION_MERGES_PATH || (typeof value === 'string' && USER_FILE_PATH.test(value));
 }
 
 function assertCachePath(value) {
   if (!isCachedAnnotationPath(value)) {
-    throw new Error(`Unsupported community annotation cache path ${JSON.stringify(value)}`);
+    throw Object.assign(new Error(`Unsupported community annotation cache path ${JSON.stringify(value)}`), { code: 'annotation-cache-path' });
   }
   return value;
 }
 
 function assertCacheSha(value) {
   if (typeof value !== 'string' || !GIT_OID.test(value)) {
-    throw new Error('Community annotation cache SHA must be exactly 40 lowercase hexadecimal characters');
+    throw Object.assign(new Error('Community annotation cache SHA must be exactly 40 lowercase hexadecimal characters'), { code: 'annotation-cache-sha' });
   }
   return value;
 }
 
 function assertExactText(value, label) {
   if (typeof value !== 'string' || value.length === 0) {
-    throw new Error(`${label} must be a nonempty string`);
+    throw Object.assign(new Error(`${label} must be a nonempty string`), { code: 'annotation-cache-text' });
   }
   return value;
 }
@@ -111,7 +127,7 @@ function assertRejection(value, label) {
     !Object.hasOwn(value, 'code') ||
     !Object.hasOwn(value, 'message')
   ) {
-    throw new Error(`${label} must contain exactly code and message`);
+    throw Object.assign(new Error(`${label} must contain exactly code and message`), { code: 'annotation-cache-rejection-keys' });
   }
   assertExactText(value.code, `${label}.code`);
   assertExactText(value.message, `${label}.message`);
@@ -130,13 +146,13 @@ function assertCachedView(path, view) {
 /** One file's record as a caller gives it: `{path, sha, view}` or `{path, sha, rejection}`. */
 function exactInputRecord(record, index) {
   if (record === null || typeof record !== 'object' || Array.isArray(record)) {
-    throw new Error(`Community annotation cache record ${index} must be an object`);
+    throw Object.assign(new Error(`Community annotation cache record ${index} must be an object`), { code: 'annotation-cache-record' });
   }
   const keys = Object.keys(record).sort().join(',');
   if (keys !== 'path,sha,view' && keys !== 'path,rejection,sha') {
-    throw new Error(
+    throw Object.assign(new Error(
       `Community annotation cache record ${index} must contain exactly path, sha and either view or rejection`
-    );
+    ), { code: 'annotation-cache-record-keys' });
   }
   const path = assertCachePath(record.path);
   const sha = assertCacheSha(record.sha);
@@ -159,20 +175,20 @@ function exactStoredRecord(record, scopeKey) {
     Array.isArray(record) ||
     Object.keys(record).sort().join(',') !== 'path,rejection,scopeKey,sha,storedAt,view'
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Community annotation IndexedDB record must contain exactly scopeKey, path, sha, view, rejection and storedAt'
-    );
+    ), { code: 'annotation-cache-stored-keys' });
   }
   if (record.scopeKey !== scopeKey) {
-    throw new Error('Community annotation IndexedDB record belongs to another cache scope');
+    throw Object.assign(new Error('Community annotation IndexedDB record belongs to another cache scope'), { code: 'annotation-cache-stored-scope' });
   }
   const path = assertCachePath(record.path);
   const sha = assertCacheSha(record.sha);
   if (!Number.isSafeInteger(record.storedAt) || record.storedAt < 0) {
-    throw new Error('Community annotation IndexedDB record storedAt must be a nonnegative safe integer');
+    throw Object.assign(new Error('Community annotation IndexedDB record storedAt must be a nonnegative safe integer'), { code: 'annotation-cache-stored-time' });
   }
   if ((record.view === null) === (record.rejection === null)) {
-    throw new Error('Community annotation IndexedDB record holds exactly one of view and rejection');
+    throw Object.assign(new Error('Community annotation IndexedDB record holds exactly one of view and rejection'), { code: 'annotation-cache-view-or-rejection' });
   }
   return {
     path,
@@ -183,7 +199,7 @@ function exactStoredRecord(record, scopeKey) {
 }
 
 function assertIgnoredList(value, label) {
-  if (!Array.isArray(value)) throw new Error(`${label} must be an array`);
+  if (!Array.isArray(value)) throw Object.assign(new Error(`${label} must be an array`), { code: 'annotation-cache-ignored-list' });
   return value.map((entry, index) => {
     if (
       entry === null ||
@@ -191,7 +207,7 @@ function assertIgnoredList(value, label) {
       Array.isArray(entry) ||
       Object.keys(entry).sort().join(',') !== 'path,reason'
     ) {
-      throw new Error(`${label}[${index}] must contain exactly path and reason`);
+      throw Object.assign(new Error(`${label}[${index}] must contain exactly path and reason`), { code: 'annotation-cache-ignored-keys' });
     }
     return {
       path: assertExactText(entry.path, `${label}[${index}].path`),
@@ -210,13 +226,13 @@ function exactMarker(value, scopeKey) {
     Object.keys(value).sort().join(',') !== MARKER_KEYS ||
     value.scopeKey !== scopeKey
   ) {
-    throw new Error('Community annotation Pull marker must contain exactly its scope, commit, tree ids, ignored paths and completion time');
+    throw Object.assign(new Error('Community annotation Pull marker must contain exactly its scope, commit, tree ids, ignored paths and completion time'), { code: 'annotation-pull-marker-keys' });
   }
   assertCacheSha(value.commitOid);
   assertCacheSha(value.annotationsOid);
   assertCacheSha(value.usersOid);
   if (!Number.isSafeInteger(value.completedAt) || value.completedAt < 0) {
-    throw new Error('Community annotation Pull marker completedAt must be a nonnegative safe integer');
+    throw Object.assign(new Error('Community annotation Pull marker completedAt must be a nonnegative safe integer'), { code: 'annotation-pull-marker-time' });
   }
   return {
     commitOid: value.commitOid,
@@ -243,61 +259,87 @@ export class CommunityAnnotationFileCache {
    *   their own)
    */
   constructor({ indexedDB: factory = null, keyRange = null } = {}) {
-    /** @type {IDBDatabase|null} */
-    this._db = null;
-    this._factory = factory ?? (typeof indexedDB === 'undefined' ? null : indexedDB);
+    const databases = factory ?? (typeof indexedDB === 'undefined' ? null : indexedDB);
+    this._databases = databases;
     this._keyRange = keyRange ?? (typeof IDBKeyRange === 'undefined' ? null : IDBKeyRange);
-    this._initPromise = null;
-  }
-
-  /** Open the database (idempotent). */
-  async init() {
-    if (this._db) return;
-    if (this._factory === null || this._keyRange === null) {
-      throw cacheUnavailable('IndexedDB is required for the community annotation file cache');
-    }
-    if (this._initPromise) return this._initPromise;
-    this._initPromise = this._openDatabase()
-      .then((db) => {
-        this._db = db;
-      })
-      .catch((cause) => {
-        throw cacheUnavailable('Unable to open the community annotation IndexedDB cache', cause);
-      })
-      .finally(() => {
-        this._initPromise = null;
-      });
-    return this._initPromise;
-  }
-
-  getCacheMode() {
-    if (this._db) return 'indexeddb';
-    if (this._factory === null) return 'unavailable';
-    return 'unknown';
-  }
-
-  _openDatabase() {
     // Closed when a newer version asks or the browser closes it: the next operation opens again (`init`).
-    const forget = (db) => {
-      if (this._db === db) this._db = null;
-    };
-    let opened = null;
-    return openIndexedDb(this._factory, DB_NAME, DB_VERSION, (db) => {
+    this._connection = databases === null ? null : indexedDbConnection(databases, DB_NAME, DB_VERSION, (db) => {
       // A cache, regenerated by the next Pull: an earlier layout is
       // dropped whole, never read.
       for (const name of Array.from(db.objectStoreNames)) db.deleteObjectStore(name);
       db.createObjectStore(FILES, { keyPath: ['scopeKey', 'path', 'sha'] });
       db.createObjectStore(PULLS, { keyPath: 'scopeKey' });
-    }, { onClose: () => forget(opened) }).then((db) => {
-      opened = db;
-      return db;
     });
+  }
+
+  _requireConnection() {
+    if (this._connection === null || this._keyRange === null) {
+      throw cacheUnavailable('annotation-cache-no-indexeddb', 'IndexedDB is required for the community annotation file cache');
+    }
+    return this._connection;
+  }
+
+  /** Open the database (idempotent). */
+  async init() {
+    const connection = this._requireConnection();
+    try {
+      await connection.open();
+    } catch (cause) {
+      throw notOpened(cause);
+    }
+  }
+
+  /**
+   * Open the database and hear it answer: what a person's own use of the
+   * cache starts with (a Pull, the last Pull shown again, a clear). Where the
+   * storage gives no answer within the time it is waited for
+   * (`utils/storage-wait.js`) this fails as `init` does, and `late` is called
+   * once it answers after all. `pressed`: for a press of the person's (a Pull,
+   * a clear), which waits anew each time.
+   *
+   * @param {{late?: (() => void)|null, pressed?: boolean}} [options]
+   */
+  async ready({ late = null, pressed = false } = {}) {
+    const connection = this._requireConnection();
+    const answer = async () => {
+      try {
+        await connection.answered();
+      } catch (cause) {
+        throw notOpened(cause);
+      }
+      await this._transaction([PULLS], 'readonly', (stores) => resultOf(stores[PULLS].count()), { label: 'Community annotation cache question' });
+      return true;
+    };
+    const answers = await (pressed ? askOnPress(answer, false)
+      : askDatabase({ indexedDB: this._databases }, answer, false, late === null ? null : () => late()));
+    if (!answers) throw notOpened(storageSilent(DB_NAME));
+  }
+
+  /**
+   * What `read` gives of a scope, read once more from GitHub where its
+   * records are damaged (`ANNOTATION_CACHE_CORRUPT`): the scope is emptied
+   * first, so that `read` finds nothing kept.
+   *
+   * @template T
+   * @param {{datasetId: string, repoRef: string, userId: number}} scope
+   * @param {() => Promise<T>} read
+   * @returns {Promise<T>}
+   */
+  async throughDamage(scope, read) {
+    try {
+      return await read();
+    } catch (error) {
+      if (error?.kind !== ANNOTATION_CACHE_CORRUPT) throw error;
+      console.warn('[CommunityAnnotation] The files kept of the last Pull are damaged; they are read again from GitHub.', error);
+      await this.clearRepo(scope);
+      return read();
+    }
   }
 
   _scopeKey(scope) {
     const scopeKey = toCacheScopeKey(scope);
-    if (!scopeKey) throw new Error('Community annotation cache scope is incomplete');
-    if (!this._db) throw cacheUnavailable('Community annotation file cache is not initialized');
+    if (!scopeKey) throw Object.assign(new Error('Community annotation cache scope is incomplete'), { code: 'annotation-cache-scope' });
+    if (this._connection?.opened !== true) throw cacheUnavailable('annotation-cache-not-started', 'Community annotation file cache is not initialized');
     return scopeKey;
   }
 
@@ -311,10 +353,10 @@ export class CommunityAnnotationFileCache {
   }
 
   /** Run `work(stores)` in one transaction; resolves with its result once it commits. */
-  _transaction(names, mode, work, { signal = null, label }) {
+  async _transaction(names, mode, work, { signal = null, label }) {
+    const tx = await this._connection.begin(names, mode);
     return new Promise((resolve, reject) => {
       let settled = false;
-      let tx = null;
       let result;
       let stopWaiting = () => {};
       const settle = (callback, value) => {
@@ -324,28 +366,22 @@ export class CommunityAnnotationFileCache {
         callback(value);
       };
       try {
-        tx = this._db.transaction(names, mode);
         const stores = Object.fromEntries(names.map((name) => [name, tx.objectStore(name)]));
-        tx.oncomplete = () => settle(resolve, result);
-        tx.onerror = () => settle(
-          reject,
-          abortTransactionAfterFailure(tx, tx.error || new Error(`${label} failed`), label)
-        );
-        tx.onabort = () => settle(
-          reject,
-          signal?.aborted ? abortReason(signal) : (tx.error || new Error(`${label} aborted`))
-        );
+        committed(tx).then(() => settle(resolve, result), (error) => settle(reject, error));
         result = work(stores, (error) => settle(reject, abortTransactionAfterFailure(tx, error, label)));
         // Already aborted: the transaction is aborted at once, before it commits.
+        // The caller hears it now: a storage that gives no answer says nothing of the abort either.
         stopWaiting = onAbort(signal, () => {
+          settle(reject, abortReason(signal));
           try {
             tx.abort();
-          } catch {
-            settle(reject, abortReason(signal));
+          } catch (error) {
+            // It has committed or failed already.
+            if (error?.name !== 'InvalidStateError') throw error;
           }
         });
       } catch (error) {
-        settle(reject, tx === null ? error : abortTransactionAfterFailure(tx, error, label));
+        settle(reject, abortTransactionAfterFailure(tx, error, label));
       }
     });
   }
@@ -353,27 +389,30 @@ export class CommunityAnnotationFileCache {
   /**
    * The blob id of every file the scope keeps (one `getAllKeys`, no record
    * bodies): `Map<path, sha>`.
+   *
+   * @param {{datasetId: string, repoRef: string, userId: number}} scope
+   * @param {{signal?: AbortSignal|null}} [options]
    */
-  async getKnownShas(scope) {
+  async getKnownShas(scope, { signal = null } = {}) {
     await this.init();
     const scopeKey = this._scopeKey(scope);
     const keys = await this._transaction([FILES], 'readonly', (stores) =>
       resultOf(stores[FILES].getAllKeys(this._scopeRange(scopeKey))),
-    { label: 'Community annotation cache key read' });
+    { signal, label: 'Community annotation cache key read' });
     const known = new Map();
     for (const key of keys.value ?? []) {
       if (!Array.isArray(key) || key.length !== 3 || key[0] !== scopeKey) {
-        throw cacheCorrupt('Community annotation IndexedDB cache holds a key of another shape');
+        throw cacheCorrupt('annotation-cache-key-shape', 'Community annotation IndexedDB cache holds a key of another shape');
       }
       const [, path, sha] = key;
       try {
         assertCachePath(path);
         assertCacheSha(sha);
       } catch (cause) {
-        throw cacheCorrupt('Community annotation IndexedDB cache holds an invalid key', cause);
+        throw cacheCorrupt('annotation-cache-key', 'Community annotation IndexedDB cache holds an invalid key', cause);
       }
       if (known.has(path)) {
-        throw cacheCorrupt(`Community annotation IndexedDB cache holds two versions of ${JSON.stringify(path)}`);
+        throw cacheCorrupt('annotation-cache-two-versions', `Community annotation IndexedDB cache holds two versions of ${JSON.stringify(path)}`);
       }
       known.set(path, sha);
     }
@@ -394,14 +433,14 @@ export class CommunityAnnotationFileCache {
     throwIfAborted(ownerSignal);
     await this.init();
     throwIfAborted(ownerSignal);
-    if (!Array.isArray(records)) throw new TypeError('Community annotation cache records must be an array');
+    if (!Array.isArray(records)) throw new ContractError('annotation-cache-records-list', 'Community annotation cache records must be an array');
     const scopeKey = this._scopeKey(scope);
     const seen = new Set();
     const storedAt = Date.now();
     const exact = records.map((record, index) => {
       const checked = exactInputRecord(record, index);
       if (seen.has(checked.path)) {
-        throw new Error(`Community annotation cache batch path ${JSON.stringify(checked.path)} is duplicated`);
+        throw Object.assign(new Error(`Community annotation cache batch path ${JSON.stringify(checked.path)} is duplicated`), { code: 'annotation-cache-path-twice' });
       }
       seen.add(checked.path);
       return { scopeKey, ...checked, storedAt };
@@ -419,22 +458,25 @@ export class CommunityAnnotationFileCache {
   /**
    * One file's record, or null.
    *
+   * @param {{datasetId: string, repoRef: string, userId: number}} scope
+   * @param {string} path
+   * @param {{signal?: AbortSignal|null}} [options]
    * @returns {Promise<{path: string, sha: string, view: object|null, rejection: object|null}|null>}
    */
-  async getRecord(scope, path) {
+  async getRecord(scope, path, { signal = null } = {}) {
     await this.init();
     const scopeKey = this._scopeKey(scope);
     const p = assertCachePath(path);
     const holder = await this._transaction([FILES], 'readonly', (stores) =>
       resultOf(stores[FILES].getAll(this._pathRange(scopeKey, p))),
-    { label: 'Community annotation cache record read' });
+    { signal, label: 'Community annotation cache record read' });
     const records = holder.value ?? [];
-    if (records.length > 1) throw cacheCorrupt(`Community annotation IndexedDB cache holds two versions of ${JSON.stringify(p)}`);
+    if (records.length > 1) throw cacheCorrupt('annotation-cache-two-versions', `Community annotation IndexedDB cache holds two versions of ${JSON.stringify(p)}`);
     if (records.length === 0) return null;
     try {
       return exactStoredRecord(records[0], scopeKey);
     } catch (cause) {
-      throw cacheCorrupt(`Community annotation cache record ${JSON.stringify(p)} is invalid`, cause);
+      throw cacheCorrupt('annotation-cache-stored-record', `Community annotation cache record ${JSON.stringify(p)} is invalid`, cause);
     }
   }
 
@@ -446,10 +488,11 @@ export class CommunityAnnotationFileCache {
    *
    * @param {{datasetId: string, repoRef: string, userId: number}} scope
    * @param {(record: {path: string, sha: string, view: object|null, rejection: object|null}) => void} onRecord
+   * @param {{signal?: AbortSignal|null}} [options]
    * @returns {Promise<number>} how many records were handed on
    */
-  async forEachRecord(scope, onRecord) {
-    if (typeof onRecord !== 'function') throw new TypeError('Community annotation cache scan requires onRecord');
+  async forEachRecord(scope, onRecord, { signal = null } = {}) {
+    if (typeof onRecord !== 'function') throw new ContractError('annotation-cache-scan-callback', 'Community annotation cache scan requires onRecord');
     await this.init();
     const scopeKey = this._scopeKey(scope);
     let count = 0;
@@ -464,10 +507,10 @@ export class CommunityAnnotationFileCache {
           try {
             record = exactStoredRecord(cursor.value, scopeKey);
           } catch (cause) {
-            throw cacheCorrupt('Community annotation IndexedDB cache contains an invalid record', cause);
+            throw cacheCorrupt('annotation-cache-stored-record', 'Community annotation IndexedDB cache contains an invalid record', cause);
           }
           if (record.path === previousPath) {
-            throw cacheCorrupt(`Community annotation IndexedDB cache holds two versions of ${JSON.stringify(record.path)}`);
+            throw cacheCorrupt('annotation-cache-two-versions', `Community annotation IndexedDB cache holds two versions of ${JSON.stringify(record.path)}`);
           }
           previousPath = record.path;
           count += 1;
@@ -477,17 +520,17 @@ export class CommunityAnnotationFileCache {
           fail(error);
         }
       };
-    }, { label: 'Community annotation cache scan' });
+    }, { signal, label: 'Community annotation cache scan' });
     return count;
   }
 
   /** Remove every file of a scope whose path is not in `keepPaths`. */
   async pruneToPaths(scope, keepPaths, { signal = null } = {}) {
-    if (!(keepPaths instanceof Set)) throw new Error('Community annotation cache keepPaths must be a Set');
+    if (!(keepPaths instanceof Set)) throw Object.assign(new Error('Community annotation cache keepPaths must be a Set'), { code: 'annotation-cache-keep-paths' });
     const ownerSignal = requireSignalOrNull(signal, 'Community annotation cache signal');
     await this.init();
     const scopeKey = this._scopeKey(scope);
-    const known = await this.getKnownShas(scope);
+    const known = await this.getKnownShas(scope, { signal: ownerSignal });
     const stale = [...known.keys()].filter((path) => !keepPaths.has(path));
     if (stale.length === 0) return 0;
     await this._transaction([FILES], 'readwrite', (stores) => {
@@ -497,17 +540,17 @@ export class CommunityAnnotationFileCache {
   }
 
   /** The last completed Pull of a scope, or null. */
-  async getPullMarker(scope) {
+  async getPullMarker(scope, { signal = null } = {}) {
     await this.init();
     const scopeKey = this._scopeKey(scope);
     const holder = await this._transaction([PULLS], 'readonly', (stores) =>
       resultOf(stores[PULLS].get(scopeKey)),
-    { label: 'Community annotation Pull marker read' });
+    { signal, label: 'Community annotation Pull marker read' });
     if (holder.value === undefined || holder.value === null) return null;
     try {
       return exactMarker(holder.value, scopeKey);
     } catch (cause) {
-      throw cacheCorrupt('Community annotation Pull marker is invalid', cause);
+      throw cacheCorrupt('annotation-cache-pull-marker', 'Community annotation Pull marker is invalid', cause);
     }
   }
 
@@ -541,7 +584,7 @@ export class CommunityAnnotationFileCache {
 
   /** Remove everything a scope keeps: its marker first, then its files. */
   async clearRepo(scope) {
-    await this.init();
+    await this.ready({ pressed: true });
     const scopeKey = this._scopeKey(scope);
     await this._transaction([PULLS, FILES], 'readwrite', (stores) => {
       stores[PULLS].delete(scopeKey);

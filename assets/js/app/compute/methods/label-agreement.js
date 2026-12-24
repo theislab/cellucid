@@ -11,7 +11,6 @@
 
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
 import { countNoun, formatCountOf, formatSignificant } from '../../../utils/format-units.js';
-import { LABEL_AGREEMENT_KERNEL } from '../kernels/label-agreement.js';
 import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
 import { cellsCode } from './lines.js';
 
@@ -27,7 +26,7 @@ export const LABEL_AGREEMENT_METHOD = defineMethod({
   scanpy: null,
   reference: () => ({ package: 'sklearn', function: 'metrics.adjusted_rand_score' }),
   title: 'agreement',
-  does: 'how well two labelings of the same cells agree: the adjusted Rand index, the normalised mutual information, each category\'s match and each cell\'s agreement',
+  does: 'how well two labelings of the same cells agree: the adjusted Rand index, the normalized mutual information, each category\'s match and each cell\'s agreement',
   writes: 'obs <labels>_vs_<reference>_agreement, uns <labels>_vs_<reference>_agreement',
   tip: 'Compares two labelings of the same cells, a clustering against cell types, two annotations: the adjusted Rand index and the normalized mutual information say how alike they are (1 the same grouping, about 0 no more than chance), each category of the first is matched to a category of the reference, and each cell is flagged where its reference category is its category\'s match. Color by the flag to see where two annotations disagree.',
   options: [
@@ -61,8 +60,10 @@ export const LABEL_AGREEMENT_METHOD = defineMethod({
     form: 'set',
     keys: { agreement: { from: keyOf }, record: { from: keyOf } },
   },
-  kernel: LABEL_AGREEMENT_KERNEL,
-  refusals: {},
+  refusals: {
+    'no-cell-of-both': ({ cells }) => `None of the cells here (${formatCountOf(cells, 'cell')}) has both labels, so there is nothing to compare: choose another labeling, or other cells (Cells).`,
+    'one-group': ({ cells }) => `The ${formatCountOf(cells, 'cell')} with both labels ${countNoun(cells, 'is', 'are')} of one category of each, so the scores would be 1 whatever the labels are: choose labelings of two categories or more, or more cells (Cells).`,
+  },
   recorded: {},
   summary: [
     { key: 'cells', label: 'Cells with both labels', type: 'integer' },
@@ -77,7 +78,6 @@ export const LABEL_AGREEMENT_METHOD = defineMethod({
   notes: summary => {
     const alone = summary.labels_alone + summary.reference_alone;
     return [
-      summary.cells === 0 ? 'No cell has both labels: the scores compare nothing.' : null,
       alone > 0 ? `${formatCountOf(alone, 'cell')} ${countNoun(alone, 'lacks', 'lack')} one of the two labels: ${countNoun(alone, 'it is', 'they are')} in no score, and ${countNoun(alone, 'its', 'their')} flag is missing.` : null,
     ].filter(note => note !== null);
   },

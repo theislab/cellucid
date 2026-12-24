@@ -57,11 +57,11 @@ export function crc32c(bytes) {
  * @returns {Uint8Array} A view of `input` without its checksum
  */
 export function crc32cDecode(input) {
-  if (input.length < 4) throw new ZarrFormatError('A CRC-32C checksum is truncated.');
+  if (input.length < 4) throw new ZarrFormatError('zarr-crc32c-truncated', 'A CRC-32C checksum is truncated.');
   const end = input.length - 4;
   const stored = (input[end] | (input[end + 1] << 8) | (input[end + 2] << 16) | (input[end + 3] << 24)) >>> 0;
   if (crc32c(input.subarray(0, end)) !== stored) {
-    throw new ZarrFormatError('A chunk is damaged: its CRC-32C checksum does not match.');
+    throw new ZarrFormatError('zarr-crc32c-mismatch', 'A chunk is damaged: its CRC-32C checksum does not match.');
   }
   return input.subarray(0, end);
 }

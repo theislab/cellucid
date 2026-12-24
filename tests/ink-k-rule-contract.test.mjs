@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { INK_BLOCK, TYPICAL_INK } from '../assets/js/rendering/ink/ink-shaders.js';
+import { INK_BLOCK_CSS_PX, TYPICAL_INK } from '../assets/js/rendering/ink/ink-shaders.js';
 import { colorMapAt, displayOf, inkTypicalDensity, linearOf, resolveInk } from './helpers/ink-reference.mjs';
 
 const close = (actual, expected, label) => {
@@ -71,14 +71,14 @@ test('the typical cell inks TYPICAL_INK at strength 1, and 1 - (1 - TYPICAL_INK)
 
 test('the typical density is taken over blocks: a field lumpy within a block reads as its block mean', () => {
   // A checkerboard of 0 and 2: every block's mean is 1, every lit pixel's density 2.
-  const field = emptyField([0, 0, 2 * INK_BLOCK, 2 * INK_BLOCK]);
+  const field = emptyField([0, 0, 2 * INK_BLOCK_CSS_PX, 2 * INK_BLOCK_CSS_PX]);
   fillRegion(field, (x, y) => ((x + y) % 2 === 0 ? 2 : 0));
   close(inkTypicalDensity(field), 1, 'typical density of a checkerboard');
 });
 
 test('a block cut by the pane\'s edge is the mean of its texels inside the pane', () => {
   // 10 × 11 texels: blocks of 8×8, 2×8, 8×3 and 2×3, each uniform at 5.
-  const field = emptyField([7, 2, INK_BLOCK + 2, INK_BLOCK + 3]);
+  const field = emptyField([7, 2, INK_BLOCK_CSS_PX + 2, INK_BLOCK_CSS_PX + 3]);
   fillRegion(field, () => 5);
   close(inkTypicalDensity(field), 5, 'typical density of a pane cut into partial blocks');
   // Texels outside the pane add nothing.
@@ -89,8 +89,8 @@ test('a block cut by the pane\'s edge is the mean of its texels inside the pane'
 test('the typical density is the blocks\' geometric mean weighted by their cells', () => {
   // Two blocks: one at density 1, one at 9 (every texel). Its cells sit nine
   // to one in the dense block: exp((64·1·ln 1 + 64·9·ln 9) / (64·10)) = 9^0.9.
-  const field = emptyField([0, 0, 2 * INK_BLOCK, INK_BLOCK]);
-  fillRegion(field, x => (x < INK_BLOCK ? 1 : 9));
+  const field = emptyField([0, 0, 2 * INK_BLOCK_CSS_PX, INK_BLOCK_CSS_PX]);
+  fillRegion(field, x => (x < INK_BLOCK_CSS_PX ? 1 : 9));
   close(inkTypicalDensity(field), 9 ** 0.9, 'typical density of two blocks');
 });
 
@@ -106,7 +106,7 @@ test('the ink does not depend on the scale of the weights', () => {
 
 test('read cells count at their read share and cells not read whole; each layer inks under the next', () => {
   // Every texel: coloured 3, beneath 1, not read 2; read share 0.25.
-  const field = emptyField([0, 0, INK_BLOCK, INK_BLOCK], 0.25);
+  const field = emptyField([0, 0, INK_BLOCK_CSS_PX, INK_BLOCK_CSS_PX], 0.25);
   fillRegion(field, () => 3);
   for (let at = 0; at < WIDTH * HEIGHT; at++) {
     field.lower[at * 2] = 1;

@@ -29,7 +29,6 @@
  * @module rendering/overlays/velocity/velocity-overlay
  */
 
-import { glStateOf } from '../../gl-state-shadow.js';
 import { OverlayBase } from '../overlay-base.js';
 import { writeFogUniforms } from '../../shaders/fog-shaders.js';
 import {
@@ -53,44 +52,25 @@ import {
   THRESHOLD_FS,
   ANAMORPHIC_BLUR_FS
 } from './velocity-shaders.js';
-import {
-  createOrUpdatePackedFloatTexture,
-  createOrUpdatePackedUintTexture,
-  createOrUpdatePackedVisibilityTexture,
-  packedTextureFits,
-} from '../shared/packed-texture.js';
+import { createOrUpdatePackedFloatTexture } from '../shared/packed-texture.js';
 import { setLinearLayoutUniform } from '../../linear-texture.js';
-import { POINT_VISIBILITY_THRESHOLD } from '../../alpha-visibility.js';
-import { cancelDeferredWebGLErrorChecks, deferFramebufferCheck, deferWebGLErrorCheck, requireLiveContext } from '../../gl-errors.js';
-import {
-  isProvenCellRows,
-  isUnplacedCell,
-  requirePlacedOrUnplacedRows,
-  unplacedCountOf,
-} from '../../../data/unplaced-cells.js';
+import { cancelDeferredWebGLErrorChecks, deferWebGLErrorCheck, requireLiveContext } from '../../gl-errors.js';
+import { isProvenCellRows, requirePlacedOrUnplacedRows } from '../../../data/unplaced-cells.js';
 import { positionsForGpu, vectorsForGpu } from '../../unplaced-positions.js';
 import { formatCountOf } from '../../../utils/format-units.js';
-import { requireLodMembership } from '../../high-perf/renderer-contracts.js';
-import { InternalError, failureDetails, sayFailure } from '../../../utils/errors.js';
-
-/**
- * The cells particles may spawn from at a view's level of detail
- * (`LodMembership`): every cell at full detail, else the level's cells, in
- * the order the level draws them (`indices`) or as its first `count` cells.
- * Candidate `k` is cell `lodIndices[k]`, or cell `k` when `lodIndices` is null.
- *
- * @param {import('../../high-perf/renderer-contracts.js').LodMembership|null} lodMembership
- * @param {number} cellCount
- * @returns {{lodIndices: Uint32Array|null, candidateCount: number}}
- */
-function spawnCandidatesOf(lodMembership, cellCount) {
-  const membership = requireLodMembership(lodMembership, {
-    pointCount: cellCount,
-    owner: 'VelocityOverlay LOD spawn candidates',
-  });
-  if (membership === null) return { lodIndices: null, candidateCount: cellCount };
-  return { lodIndices: membership.indices, candidateCount: membership.count };
-}
+import { ContractError, InternalError } from '../../../utils/errors.js';
+import { VelocityRenderTargetMethods } from './velocity-render-targets.js';
+import { VelocitySpawnTableMethods } from './velocity-spawn-table.js';
+import {
+  TRANSPARENT_BLACK,
+  requireNumber,
+  appendFailure,
+  throwCollectedFailures,
+  requirePositiveSafeInteger,
+  requireBoolean,
+  requireViewId,
+} from './velocity-contracts.js';
+import { applyMixin } from '../../../utils/apply-mixin.js';
 
 // =============================================================================
 // CONFIGURATION
@@ -137,7 +117,7 @@ const CONFIG = Object.freeze({
   bloomEnabled: true,
   bloomStrength: 0.08,         // VERY subtle bloom
   bloomThreshold: 0.75,        // Higher threshold - only brightest pixels bloom
-  bloomBlurSize: 4.0,
+  bloomBlurSize: 8.0,          // CSS pixels between the glow's blur samples
   bloomKnee: 0.3,
   anamorphicRatio: 1.2,
   exposure: 0.5,               // LOW exposure - key fix for washout
@@ -172,12 +152,6 @@ export const DEFAULT_VELOCITY_PARTICLE_CAPACITY = CONFIG.particleCapacity;
 // = 3 + 3 + 1 + 1 = 8 floats worth (28 bytes with padding)
 const FLOATS_PER_PARTICLE = 8;
 const BYTES_PER_PARTICLE = FLOATS_PER_PARTICLE * 4;
-const TRANSPARENT_BLACK = new Float32Array([0, 0, 0, 0]);
-const SPAWN_BUILD_BATCH_ITEMS = 2_048;
-const SPAWN_BUILD_MIN_ITEMS_PER_SLICE = 4_096;
-const SPAWN_BUILD_MAX_ITEMS_PER_SLICE = 65_536;
-const SPAWN_BUILD_TIME_BUDGET_MS = 4;
-const SPAWN_BUILD_IDLE_FLOOR_MS = 1;
 const VELOCITY_PROGRAM_KEYS = Object.freeze([
   '_programUpdate',
   '_programRender',
@@ -196,48 +170,6 @@ const VELOCITY_UNIFORM_KEYS = Object.freeze([
   '_uniformsAnamorphic',
   '_uniformsComposite',
 ]);
-
-// =============================================================================
-// UTILITY FUNCTIONS
-// =============================================================================
-
-function requireNumber(value, key, min, max, integer = false) {
-  if (
-    typeof value !== 'number' ||
-    !Number.isFinite(value) ||
-    (integer && !Number.isInteger(value))
-  ) {
-    const numberKind = integer ? 'integer number' : 'number';
-    throw new TypeError(`VelocityOverlay ${key} must be an exact ${numberKind}.`);
-  }
-  if (value < min || value > max) {
-    throw new RangeError(
-      `VelocityOverlay ${key} must be between ${min} and ${max}; received ${value}.`
-    );
-  }
-  return value;
-}
-
-function appendFailure(failures, error) {
-  if (failures === null) return [error];
-  failures.push(error);
-  return failures;
-}
-
-function throwCollectedFailures(failures, message) {
-  if (failures === null) return;
-  if (failures.length === 1) throw failures[0];
-  throw new AggregateError(failures, message);
-}
-
-function requirePositiveSafeInteger(value, key) {
-  if (!Number.isSafeInteger(value) || value <= 0) {
-    throw new RangeError(
-      `VelocityOverlay ${key} must be a positive safe integer.`
-    );
-  }
-  return value;
-}
 
 function getVelocityFrameScale(dt, key) {
   requireNumber(dt, key, 0, Number.MAX_VALUE);
@@ -317,9 +249,9 @@ function nextParticleCapacity(requested, maximum) {
   requirePositiveSafeInteger(requested, 'requested particle capacity');
   requirePositiveSafeInteger(maximum, 'maximum particle capacity');
   if (requested > maximum) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `VelocityOverlay requested particle capacity ${requested} exceeds ${maximum}.`
-    );
+    ), { code: 'velocity-particle-capacity' });
   }
   let capacity = 1;
   while (capacity < requested && capacity < maximum) {
@@ -328,116 +260,9 @@ function nextParticleCapacity(requested, maximum) {
   return Math.min(capacity, maximum);
 }
 
-/**
- * Compute the exact bounded render-target geometry and retained byte count.
- * The aspect ratio is preserved when a requested resolution exceeds either
- * the texture or viewport limits exposed by the current WebGL2 device.
- */
-export function computeVelocityRenderTargetLayout(options) {
-  if (
-    options === null ||
-    typeof options !== 'object' ||
-    Array.isArray(options) ||
-    Object.getPrototypeOf(options) !== Object.prototype ||
-    Object.keys(options).sort().join(',') !==
-      'bloomEnabled,byteBudget,bytesPerPixel,maxTextureSize,maxViewportHeight,maxViewportWidth,resolution,viewportHeight,viewportWidth'
-  ) {
-    throw new TypeError(
-      'Velocity render-target layout options must contain exactly bloomEnabled, byteBudget, bytesPerPixel, maxTextureSize, maxViewportHeight, maxViewportWidth, resolution, viewportHeight, and viewportWidth.'
-    );
-  }
-  const viewportWidth = requirePositiveSafeInteger(
-    options.viewportWidth,
-    'viewportWidth'
-  );
-  const viewportHeight = requirePositiveSafeInteger(
-    options.viewportHeight,
-    'viewportHeight'
-  );
-  const maxTextureSize = requirePositiveSafeInteger(
-    options.maxTextureSize,
-    'MAX_TEXTURE_SIZE'
-  );
-  const maxViewportWidth = requirePositiveSafeInteger(
-    options.maxViewportWidth,
-    'MAX_VIEWPORT_DIMS width'
-  );
-  const maxViewportHeight = requirePositiveSafeInteger(
-    options.maxViewportHeight,
-    'MAX_VIEWPORT_DIMS height'
-  );
-  const bytesPerPixel = requirePositiveSafeInteger(
-    options.bytesPerPixel,
-    'render-target bytes per pixel'
-  );
-  const byteBudget = requirePositiveSafeInteger(
-    options.byteBudget,
-    'render-target byte budget'
-  );
-  const resolution = requireNumber(
-    options.resolution,
-    'trailResolution',
-    0.25,
-    2
-  );
-  const bloomEnabled = requireBoolean(
-    options.bloomEnabled,
-    'render-target bloomEnabled'
-  );
-  // Two trail targets plus, when requested, two half-resolution bloom targets.
-  // The continuous upper bound is conservative because the allocated integer
-  // dimensions are floored below.
-  const targetPixelFactor = bloomEnabled ? 2.5 : 2;
-  const budgetScale = Math.sqrt(
-    byteBudget /
-      (viewportWidth * viewportHeight * bytesPerPixel * targetPixelFactor)
-  );
-  const effectiveScale = Math.min(
-    resolution,
-    budgetScale,
-    maxTextureSize / viewportWidth,
-    maxTextureSize / viewportHeight,
-    maxViewportWidth / viewportWidth,
-    maxViewportHeight / viewportHeight
-  );
-  if (!Number.isFinite(effectiveScale) || effectiveScale <= 0) {
-    throw new InternalError('VelocityOverlay could not derive a renderable target scale.');
-  }
-  const width = Math.max(1, Math.floor(viewportWidth * effectiveScale));
-  const height = Math.max(1, Math.floor(viewportHeight * effectiveScale));
-  const bloomWidth = bloomEnabled ? Math.max(1, Math.floor(width / 2)) : 0;
-  const bloomHeight = bloomEnabled ? Math.max(1, Math.floor(height / 2)) : 0;
-  const trailPixels = 2n * BigInt(width) * BigInt(height);
-  const bloomPixels = bloomEnabled
-    ? 2n * BigInt(bloomWidth) * BigInt(bloomHeight)
-    : 0n;
-  const bytes = (trailPixels + bloomPixels) * BigInt(bytesPerPixel);
-  if (bytes > BigInt(byteBudget)) {
-    throw new RangeError(
-      'VelocityOverlay render-target byte budget is too small for the minimum target layout.'
-    );
-  }
-  return Object.freeze({
-    bloomEnabled,
-    bloomHeight,
-    bloomWidth,
-    bytes,
-    height,
-    rasterScale: height / viewportHeight,
-    width,
-  });
-}
-
 function readNumberOption(options, key, min, max, integer = false) {
   if (!Object.hasOwn(options, key)) return CONFIG[key];
   return requireNumber(options[key], key, min, max, integer);
-}
-
-function requireBoolean(value, key) {
-  if (typeof value !== 'boolean') {
-    throw new TypeError(`VelocityOverlay ${key} must be an exact boolean.`);
-  }
-  return value;
 }
 
 function readBooleanOption(options, key) {
@@ -447,7 +272,7 @@ function readBooleanOption(options, key) {
 
 function requireColorTint(value) {
   if (!Array.isArray(value) || value.length !== 3) {
-    throw new TypeError(
+    throw new ContractError('velocity-color-tint',
       'VelocityOverlay colorTint must be an exact three-number array.'
     );
   }
@@ -469,7 +294,7 @@ function requireNonEmptyString(value, key) {
     value.length === 0 ||
     value.trim() !== value
   ) {
-    throw new TypeError(
+    throw new ContractError('velocity-text',
       `VelocityOverlay ${key} must be an exact non-empty trimmed string.`
     );
   }
@@ -570,7 +395,7 @@ export function validateVelocityOverlayConfig(
       exactValue = requireNumber(value, exactKey, 0, 1);
       break;
     case 'bloomBlurSize':
-      exactValue = requireNumber(value, exactKey, 1, 16);
+      exactValue = requireNumber(value, exactKey, 2, 32);
       break;
     case 'anamorphicRatio':
       exactValue = requireNumber(value, exactKey, 1, 3);
@@ -611,9 +436,9 @@ export function validateVelocityOverlayConfig(
     case 'colormapId': {
       exactValue = requireNonEmptyString(value, exactKey);
       if (getColormap(exactValue).id !== exactValue) {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           `VelocityOverlay colormapId "${exactValue}" is unknown.`
-        );
+        ), { code: 'velocity-colormap-unknown' });
       }
       break;
     }
@@ -624,9 +449,9 @@ export function validateVelocityOverlayConfig(
       exactValue = requireBoolean(value, exactKey);
       break;
     default:
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `VelocityOverlay configuration key "${exactKey}" is unknown.`
-      );
+      ), { code: 'velocity-config-key-unknown' });
   }
   return { key: exactKey, value: exactValue };
 }
@@ -654,7 +479,7 @@ function validateVelocityFieldData(
   ) {
     // The fields read below are checked, not the set of keys: a producer
     // may carry more than the overlay reads.
-    throw new TypeError(
+    throw new ContractError('velocity-field-data',
       'VelocityOverlay fieldData must be an object of cellCount, components, maxMagnitude, and vectors.'
     );
   }
@@ -665,18 +490,18 @@ function validateVelocityFieldData(
     maxMagnitude
   } = fieldData;
   if (!(vectors instanceof Float32Array)) {
-    throw new TypeError('VelocityOverlay vectors must be a Float32Array.');
+    throw new ContractError('velocity-vectors-type', 'VelocityOverlay vectors must be a Float32Array.');
   }
   if (components !== 1 && components !== 2 && components !== 3) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'VelocityOverlay components must be exactly 1, 2, or 3.'
-    );
+    ), { code: 'velocity-components' });
   }
   requireNumber(cellCount, 'cellCount', 1, Number.MAX_SAFE_INTEGER, true);
   if (vectors.length !== cellCount * components) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `VelocityOverlay vectors must contain exactly ${formatCountOf(cellCount * components, 'value')}; received ${vectors.length}.`
-    );
+    ), { code: 'velocity-vectors-length' });
   }
   // Vectors the reader worker checked arrive proven finite; any other is
   // scanned once. A cell with no vector (or no position) in this embedding
@@ -703,7 +528,7 @@ function readStringOption(options, key) {
 
 function requireLayoutKey(value) {
   if (typeof value !== 'string' || value.length === 0) {
-    throw new TypeError(
+    throw new ContractError('velocity-layout-key',
       'VelocityOverlay layoutKey must be a non-empty string.'
     );
   }
@@ -712,37 +537,11 @@ function requireLayoutKey(value) {
 
 function requireDimensionLevel(value) {
   if (!Number.isInteger(value) || value < 1 || value > 3) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `VelocityOverlay dimensionLevel must be exactly 1, 2, or 3; received ${String(value)}.`
-    );
+    ), { code: 'velocity-dimension' });
   }
   return value;
-}
-
-function requireViewId(value) {
-  if (typeof value !== 'string' || value.length === 0) {
-    throw new TypeError('VelocityOverlay viewId must be a non-empty string.');
-  }
-  return value;
-}
-
-/**
- * The step of the order spawn candidates are visited in: candidate
- * `(start + j * step) mod count` for j = 0, 1, ... (the spawn-table build's
- * `build.position += build.stride`).
- * Coprime with the count, so the order visits every candidate once a cycle;
- * near the golden ratio of the count, so consecutive candidates lie far
- * apart and any run of them spreads evenly over the cells.
- *
- * @param {number} count
- * @returns {number}
- */
-function spawnStrideOf(count) {
-  if (count <= 2) return 1;
-  let step = Math.max(1, Math.round(count * 0.6180339887498949));
-  const gcd = (a, b) => { while (b !== 0) [a, b] = [b, a % b]; return a; };
-  while (gcd(step, count) !== 1) step++;
-  return step % count;
 }
 
 // =============================================================================
@@ -756,9 +555,9 @@ export class VelocityOverlay extends OverlayBase {
    */
   constructor(gl, options = {}) {
     if (!options || typeof options !== 'object' || Array.isArray(options)) {
-      throw new TypeError('VelocityOverlay options must be an object.');
+      throw new ContractError('velocity-options-object', 'VelocityOverlay options must be an object.');
     }
-    super(gl, { id: 'velocity', priority: 30, ...options });
+    super(gl, { id: 'velocity', layer: 'vector-field' });
 
     // Configuration
     const particleCapacity = readNumberOption(
@@ -813,7 +612,7 @@ export class VelocityOverlay extends OverlayBase {
       bloomEnabled: readBooleanOption(options, 'bloomEnabled'),
       bloomStrength: readNumberOption(options, 'bloomStrength', 0, 2),
       bloomThreshold: readNumberOption(options, 'bloomThreshold', 0, 1),
-      bloomBlurSize: readNumberOption(options, 'bloomBlurSize', 1, 16),
+      bloomBlurSize: readNumberOption(options, 'bloomBlurSize', 2, 32),
       bloomKnee: readNumberOption(options, 'bloomKnee', 0, 1),
       anamorphicRatio: readNumberOption(options, 'anamorphicRatio', 1, 3),
       exposure: readNumberOption(options, 'exposure', 0.1, 4),
@@ -841,9 +640,9 @@ export class VelocityOverlay extends OverlayBase {
       syncWithLOD: readBooleanOption(options, 'syncWithLOD')
     };
     if (config.minSize > config.maxSize) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         'VelocityOverlay minSize must be less than or equal to maxSize.'
-      );
+      ), { code: 'velocity-size-order' });
     }
     this.config = config;
 
@@ -988,6 +787,7 @@ export class VelocityOverlay extends OverlayBase {
       }
     }
     throwCollectedFailures(
+      'velocity-active-field',
       failures,
       'VelocityOverlay active-field transition was incomplete.'
     );
@@ -996,7 +796,7 @@ export class VelocityOverlay extends OverlayBase {
   setFailureHandler(handler) {
     this._assertMutableLifecycle('set a failure handler');
     if (typeof handler !== 'function') {
-      throw new TypeError(
+      throw new ContractError('velocity-failure-handler',
         'VelocityOverlay failure handler must be an exact function.'
       );
     }
@@ -1058,10 +858,10 @@ export class VelocityOverlay extends OverlayBase {
           }
         }
         if (cleanupFailures !== null) {
-          throw new AggregateError(
+          throw Object.assign(new AggregateError(
             [error, ...cleanupFailures],
             'VelocityOverlay field staging and cleanup were incomplete.'
-          );
+          ), { code: 'velocity-field-staging-cleanup' });
         }
         throw error;
       }
@@ -1099,6 +899,7 @@ export class VelocityOverlay extends OverlayBase {
         }
       }
       this._reportDerivedRetirementFailures(
+        'velocity-layout-retirement',
         retirementFailures,
         `VelocityOverlay field "${validated.id}" layout "${validated.layoutKey}" retirement was incomplete.`
       );
@@ -1171,6 +972,7 @@ export class VelocityOverlay extends OverlayBase {
       // The view now shows other positions; the texture of these stays
       // pooled while the renderer holds their geometry.
       this._reportDerivedRetirementFailures(
+        'velocity-position-retirement',
         this._releasePositionTexture(positionEntry),
         `VelocityOverlay view "${key}" position retirement was incomplete.`
       );
@@ -1192,7 +994,7 @@ export class VelocityOverlay extends OverlayBase {
       this._disposed ||
       this._disposePending
     ) {
-      throw new InternalError(
+      throw new InternalError('velocity-disposed',
         'VelocityOverlay cannot change enabled state while disposal-pending or disposed.'
       );
     }
@@ -1209,7 +1011,7 @@ export class VelocityOverlay extends OverlayBase {
       return;
     }
     if (this._disposed || this._disposePending) {
-      throw new InternalError(
+      throw new InternalError('velocity-disposed',
         'VelocityOverlay cannot enable a disposed or disposal-pending instance.'
       );
     }
@@ -1222,7 +1024,7 @@ export class VelocityOverlay extends OverlayBase {
       throw error;
     }
     if (!this._initialized) {
-      throw new InternalError(
+      throw new InternalError('velocity-not-ready',
         'VelocityOverlay initialization did not publish a ready instance.'
       );
     }
@@ -1250,14 +1052,14 @@ export class VelocityOverlay extends OverlayBase {
       return;
     }
     if (!Array.isArray(viewIds)) {
-      throw new TypeError(
+      throw new ContractError('velocity-view-ids',
         'VelocityOverlay prepareFrame requires an exact array of view IDs.'
       );
     }
     for (let index = 0; index < viewIds.length; index++) {
       requireViewId(viewIds[index]);
       if (viewIds.indexOf(viewIds[index]) !== index) {
-        throw new InternalError(
+        throw new InternalError('velocity-view-ids',
           `VelocityOverlay prepareFrame received duplicate view "${viewIds[index]}".`
         );
       }
@@ -1284,6 +1086,7 @@ export class VelocityOverlay extends OverlayBase {
       }
     }
     throwCollectedFailures(
+      'velocity-dormant-view-retirement',
       failures,
       'VelocityOverlay dormant view retirement was incomplete.'
     );
@@ -1321,7 +1124,7 @@ export class VelocityOverlay extends OverlayBase {
       }
       const spawn = this._spawnByView.get(viewId);
       // A table serves frames only while its view wants particles (a field
-      // for the layout, particles on at this level of detail): one being
+      // for the layout, a particle count above 0): one being
       // built, one to rebuild, or one just published whose particles the
       // next update creates.
       if (spawn === undefined || !(spawn.targetCount > 0)) continue;
@@ -1418,6 +1221,7 @@ export class VelocityOverlay extends OverlayBase {
     this._residentFBOBytes = 0n;
     this.gl = null;
     throwCollectedFailures(
+      'velocity-context-loss-cleanup',
       failures,
       'VelocityOverlay context-loss notification cleanup was incomplete.'
     );
@@ -1489,6 +1293,7 @@ export class VelocityOverlay extends OverlayBase {
     attempt(() => this._disposeParticleState(key));
     attempt(() => this._disposeFBOs(key));
     throwCollectedFailures(
+      'velocity-view-disposal',
       failures,
       `VelocityOverlay view "${key}" disposal was incomplete.`
     );
@@ -1505,17 +1310,17 @@ export class VelocityOverlay extends OverlayBase {
       validated.key === 'minSize' &&
       validated.value > this.config.maxSize
     ) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         'VelocityOverlay minSize must be less than or equal to maxSize.'
-      );
+      ), { code: 'velocity-size-order' });
     }
     if (
       validated.key === 'maxSize' &&
       validated.value < this.config.minSize
     ) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         'VelocityOverlay maxSize must be greater than or equal to minSize.'
-      );
+      ), { code: 'velocity-size-order' });
     }
     this.init();
 
@@ -1527,6 +1332,7 @@ export class VelocityOverlay extends OverlayBase {
         this._getPendingColormapTextureDeletes().size > 0
       ) {
         this._reportDerivedRetirementFailures(
+          'velocity-colormap-retirement',
           this._flushPendingColormapTextureDeletes(),
           'VelocityOverlay pending colormap retirement was incomplete.'
         );
@@ -1622,7 +1428,7 @@ export class VelocityOverlay extends OverlayBase {
 
       this._transformFeedback = gl.createTransformFeedback();
       if (this._transformFeedback === null) {
-        throw new InternalError(
+        throw new InternalError('gpu-transform-feedback-creation',
           'VelocityOverlay could not allocate transform-feedback ownership.'
         );
       }
@@ -1634,10 +1440,10 @@ export class VelocityOverlay extends OverlayBase {
       try {
         this._releaseInitializationResources();
       } catch (cleanupError) {
-        throw new AggregateError(
+        throw Object.assign(new AggregateError(
           [error, cleanupError],
           'VelocityOverlay initialization and cleanup were incomplete.'
-        );
+        ), { code: 'velocity-init-cleanup' });
       }
       throw error;
     }
@@ -1645,16 +1451,16 @@ export class VelocityOverlay extends OverlayBase {
 
   _doUpdate(dt, ctx) {
     if (!ctx || typeof ctx !== 'object') {
-      throw new TypeError('VelocityOverlay update context is required.');
+      throw new ContractError('velocity-update-context', 'VelocityOverlay update context is required.');
     }
     requireNumber(dt, 'update delta', 0, Number.MAX_VALUE);
     if (this._contextLost) return;
     const viewId = requireViewId(ctx.viewId);
     const frameId = ctx.frameId;
     if (!Number.isSafeInteger(frameId) || frameId < 0) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         'VelocityOverlay context frameId must be a non-negative safe integer.'
-      );
+      ), { code: 'velocity-frame-id' });
     }
     const dim = requireDimensionLevel(ctx.dimensionLevel);
     // Reduced motion: the flow is a still picture (`stillFlowTrace`).
@@ -1678,43 +1484,37 @@ export class VelocityOverlay extends OverlayBase {
     let targetCount = this.config.particleCount;
     if (this.config.syncWithLOD) {
       if (typeof ctx.getLodLevel !== 'function') {
-        throw new TypeError('VelocityOverlay context getLodLevel() is required.');
+        throw new ContractError('velocity-context-method', 'VelocityOverlay context getLodLevel() is required.');
       }
       const lod = ctx.getLodLevel();
       if (!Number.isInteger(lod) || lod < -1) {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           'VelocityOverlay context LOD level must be an integer greater than or equal to -1.'
-        );
+        ), { code: 'velocity-lod-level' });
       }
       if (lod >= 0) {
-        // Coarseness is measured from full detail, not from zero. LOD level 0 is
-        // the *coarsest* level and the last level is full detail, so comparing
-        // the raw level against ascending thresholds would read the ladder
-        // backwards: the full particle count would go to the coarsest level
-        // and the overlay would be disposed at full detail, the inverse of the
-        // documented behavior ("the flow vanishes with the camera zoomed out").
+        // Coarseness is measured from full detail, not from zero: LOD level 0
+        // is the coarsest level and the last level is full detail. The least is
+        // a quarter: a flow that was asked for is always drawn, since where the
+        // level is chosen by the page nothing would say why there is none.
         if (typeof ctx.getLodLevelCount !== 'function') {
-          throw new TypeError(
+          throw new ContractError('velocity-context-method',
             'VelocityOverlay context getLodLevelCount() is required.'
           );
         }
         const levelCount = ctx.getLodLevelCount();
         if (!Number.isInteger(levelCount) || levelCount < 1) {
-          throw new RangeError(
+          throw Object.assign(new RangeError(
             'VelocityOverlay context LOD level count must be a positive integer.'
-          );
+          ), { code: 'velocity-lod-level-count' });
         }
         const stepsBelowFullDetail = levelCount - 1 - lod;
-        const factor = stepsBelowFullDetail >= 6
-          ? 0
-          : stepsBelowFullDetail >= 3
-            ? 0.25
-            : stepsBelowFullDetail >= 1 ? 0.5 : 1.0;
-        targetCount = Math.floor(targetCount * factor);
+        const factor = stepsBelowFullDetail >= 3 ? 0.25 : stepsBelowFullDetail >= 1 ? 0.5 : 1.0;
+        targetCount = Math.ceil(targetCount * factor);
       }
     }
-    if (targetCount <= 0) {
-      // Particles off at this level of detail.
+    if (targetCount === 0) {
+      // A particle count of 0.
       const idleSpawn = this._spawnByView.get(viewId);
       if (idleSpawn !== undefined) idleSpawn.targetCount = 0;
       this._disposeParticleState(viewId);
@@ -1723,7 +1523,7 @@ export class VelocityOverlay extends OverlayBase {
     }
 
     if (typeof ctx.getViewPositions !== 'function') {
-      throw new TypeError('VelocityOverlay context getViewPositions() is required.');
+      throw new ContractError('velocity-context-method', 'VelocityOverlay context getViewPositions() is required.');
     }
     // A view's positions carry exactly its dimension's components per cell.
     const positions = ctx.getViewPositions();
@@ -1731,7 +1531,7 @@ export class VelocityOverlay extends OverlayBase {
       !(positions instanceof Float32Array) ||
       positions.length !== field.cellCount * dim
     ) {
-      throw new TypeError(
+      throw new ContractError('velocity-positions',
         `VelocityOverlay positions for view "${viewId}" must be a Float32Array with exactly ${formatCountOf(dim, 'value')} for each field cell.`
       );
     }
@@ -1817,7 +1617,7 @@ export class VelocityOverlay extends OverlayBase {
 
   _doRender(ctx) {
     if (!ctx || typeof ctx !== 'object') {
-      throw new TypeError('VelocityOverlay render context is required.');
+      throw new ContractError('velocity-render-context', 'VelocityOverlay render context is required.');
     }
     if (this._contextLost) return;
     const viewId = requireViewId(ctx.viewId);
@@ -1871,10 +1671,10 @@ export class VelocityOverlay extends OverlayBase {
           } catch (inspectionError) {
             failures = appendFailure(
               failures,
-              new AggregateError(
+              Object.assign(new AggregateError(
                 [error, inspectionError],
                 'VelocityOverlay colormap texture retirement state could not be determined.'
-              )
+              ), { code: 'velocity-colormap-retirement-unknown' })
             );
             continue;
           }
@@ -1939,6 +1739,7 @@ export class VelocityOverlay extends OverlayBase {
     for (const name of VELOCITY_UNIFORM_KEYS) this[name] = null;
 
     throwCollectedFailures(
+      'velocity-init-resource-retirement',
       failures,
       'VelocityOverlay initialization-resource retirement was incomplete.'
     );
@@ -2083,6 +1884,7 @@ export class VelocityOverlay extends OverlayBase {
     }
 
     throwCollectedFailures(
+      'velocity-disposal',
       failures,
       'VelocityOverlay disposal was incomplete.'
     );
@@ -2104,7 +1906,7 @@ export class VelocityOverlay extends OverlayBase {
       this._fullscreenVAO !== null ||
       this._fullscreenAttrib0Buffer !== null
     ) {
-      throw new InternalError(
+      throw new InternalError('velocity-fullscreen-twice',
         'VelocityOverlay fullscreen geometry is already initialized.'
       );
     }
@@ -2114,14 +1916,14 @@ export class VelocityOverlay extends OverlayBase {
 
     const vao = gl.createVertexArray();
     if (vao === null) {
-      throw new InternalError(
+      throw new InternalError('gpu-vertex-array-creation',
         'VelocityOverlay could not allocate the fullscreen vertex array.'
       );
     }
     this._fullscreenVAO = vao;
     const buffer = gl.createBuffer();
     if (buffer === null) {
-      throw new InternalError(
+      throw new InternalError('gpu-buffer-creation',
         'VelocityOverlay could not allocate the fullscreen attribute-zero buffer.'
       );
     }
@@ -2156,6 +1958,7 @@ export class VelocityOverlay extends OverlayBase {
       }
     }
     throwCollectedFailures(
+      'velocity-fullscreen-geometry',
       failures,
       'VelocityOverlay fullscreen geometry setup or state restoration was incomplete.'
     );
@@ -2166,7 +1969,7 @@ export class VelocityOverlay extends OverlayBase {
     requirePositiveSafeInteger(capacity, 'particle buffer capacity');
     const bufferSize = capacity * BYTES_PER_PARTICLE;
     if (!Number.isSafeInteger(bufferSize) || bufferSize <= 0) {
-      throw new RangeError('VelocityOverlay particle buffer size is invalid.');
+      throw Object.assign(new RangeError('VelocityOverlay particle buffer size is invalid.'), { code: 'velocity-particle-buffer' });
     }
 
     const previousVAO = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
@@ -2204,7 +2007,7 @@ export class VelocityOverlay extends OverlayBase {
       for (let index = 0; index < 2; index++) {
         const buffer = gl.createBuffer();
         if (buffer === null) {
-          throw new InternalError(
+          throw new InternalError('gpu-buffer-creation',
             `VelocityOverlay could not allocate particle buffer ${index}.`
           );
         }
@@ -2217,7 +2020,7 @@ export class VelocityOverlay extends OverlayBase {
 
         const vao = gl.createVertexArray();
         if (vao === null) {
-          throw new InternalError(
+          throw new InternalError('gpu-vertex-array-creation',
             `VelocityOverlay could not allocate particle vertex array ${index}.`
           );
         }
@@ -2269,10 +2072,10 @@ export class VelocityOverlay extends OverlayBase {
         this._retainFailedParticleCandidate(candidate);
       }
       if (failures.length === 1) throw failures[0];
-      throw new AggregateError(
+      throw Object.assign(new AggregateError(
         failures,
         'VelocityOverlay particle allocation and cleanup were incomplete.'
-      );
+      ), { code: 'velocity-particles-cleanup' });
     }
 
     candidate.bytes = 2n * BigInt(bufferSize);
@@ -2327,6 +2130,7 @@ export class VelocityOverlay extends OverlayBase {
       }
     }
     throwCollectedFailures(
+      'velocity-particle-retirement',
       failures,
       'VelocityOverlay particle generation retirement was incomplete.'
     );
@@ -2359,6 +2163,7 @@ export class VelocityOverlay extends OverlayBase {
       }
     }
     throwCollectedFailures(
+      'velocity-particle-retirement',
       failures,
       'VelocityOverlay pending particle retirement was incomplete.'
     );
@@ -2497,10 +2302,10 @@ export class VelocityOverlay extends OverlayBase {
 
     if (simulationFailure !== undefined) {
       if (restorationFailures !== null) {
-        throw new AggregateError(
+        throw Object.assign(new AggregateError(
           [simulationFailure, ...restorationFailures],
           'Velocity simulation failed and WebGL state restoration was incomplete.'
-        );
+        ), { code: 'velocity-simulation-state-restore' });
       }
       throw simulationFailure;
     }
@@ -2508,10 +2313,10 @@ export class VelocityOverlay extends OverlayBase {
       throw restorationFailures[0];
     }
     if (restorationFailures !== null) {
-      throw new AggregateError(
+      throw Object.assign(new AggregateError(
         restorationFailures,
         'Velocity simulation WebGL state restoration was incomplete.'
-      );
+      ), { code: 'velocity-simulation-state-restore' });
     }
 
     particleState.currentBuffer = writeIdx;
@@ -2537,7 +2342,8 @@ export class VelocityOverlay extends OverlayBase {
       fbos = this._ensureFBOs(
         viewId,
         ctx.viewportWidth,
-        ctx.viewportHeight
+        ctx.viewportHeight,
+        ctx.devicePixelRatio
       );
       // Under reduced motion the trail holds a still picture, traced again
       // only when what it shows changed (the camera, the table, the look).
@@ -2618,14 +2424,15 @@ export class VelocityOverlay extends OverlayBase {
 
     if (flowFailure !== undefined) {
       if (restorationFailures !== null) {
-        throw new AggregateError(
+        throw Object.assign(new AggregateError(
           [flowFailure, ...restorationFailures],
           'Velocity flow failed and WebGL state restoration was incomplete.'
-        );
+        ), { code: 'velocity-flow-state-restore' });
       }
       throw flowFailure;
     }
     throwCollectedFailures(
+      'velocity-flow-state-restore',
       restorationFailures,
       'Velocity flow WebGL state restoration was incomplete.'
     );
@@ -2723,7 +2530,7 @@ export class VelocityOverlay extends OverlayBase {
   _traceStillFlow(ctx, field, fbos, writeIdx, particleState, spawnState) {
     const posTexture = particleState.positionTexture;
     if (posTexture === null || typeof posTexture !== 'object') {
-      throw new InternalError(
+      throw new InternalError('velocity-still-flow-texture',
         'VelocityOverlay still flow requires the position texture of its update.'
       );
     }
@@ -2916,9 +2723,10 @@ export class VelocityOverlay extends OverlayBase {
     gl.uniform1f(u.u_rasterScale, fbos.rasterScale);
 
     // Particle appearance
-    gl.uniform1f(u.u_particleSize, this.config.particleSize * ctx.devicePixelRatio);
+    gl.uniform1f(u.u_particleSize, this.config.particleSize);
     gl.uniform1f(u.u_minSize, this.config.minSize);
     gl.uniform1f(u.u_maxSize, this.config.maxSize);
+    gl.uniform1f(u.u_pointPixelRatio, ctx.devicePixelRatio);
     gl.uniform1f(u.u_intensity, this.config.intensity);
     gl.uniform1f(u.u_glowAmount, this.config.glowAmount);
     gl.uniform1f(u.u_coreSharpness, this.config.coreSharpness);
@@ -2968,8 +2776,18 @@ export class VelocityOverlay extends OverlayBase {
     gl.bindVertexArray(null);
   }
 
+  /**
+   * The glow: the trail's bright parts, blurred. Every length here is in CSS
+   * pixels, handed to the shaders as a share of the pane (`stepX`, `stepY`),
+   * so the glow is as wide on a 2× screen as on a 1× one, at any resolution of
+   * the trail. The two targets take turns; `fbos.glowIdx` is the one that
+   * holds the finished glow.
+   */
   _passBloom(fbos, trailIdx) {
     const gl = this.gl;
+    const step = this.config.bloomBlurSize * fbos.pixelRatio;
+    const stepX = step / fbos.sourceViewportWidth;
+    const stepY = step / fbos.sourceViewportHeight;
 
     // Extract bright areas with soft knee threshold
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbos.bloomFramebuffers[0]);
@@ -2980,6 +2798,12 @@ export class VelocityOverlay extends OverlayBase {
     gl.uniform1f(this._uniformsThreshold.u_threshold, this.config.bloomThreshold);
     gl.uniform1f(this._uniformsThreshold.u_softness, 0.1);
     gl.uniform1f(this._uniformsThreshold.u_knee, this.config.bloomKnee);
+    gl.uniform1f(this._uniformsThreshold.u_taps, fbos.bloomTaps);
+    gl.uniform2f(
+      this._uniformsThreshold.u_texel,
+      1 / fbos.bloomWidth,
+      1 / fbos.bloomHeight
+    );
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, fbos.trail[trailIdx]);
@@ -2992,8 +2816,7 @@ export class VelocityOverlay extends OverlayBase {
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbos.bloomFramebuffers[1]);
 
     gl.useProgram(this._programBlur);
-    gl.uniform2f(this._uniformsBlur.u_direction, 1.0, 0.0);
-    gl.uniform1f(this._uniformsBlur.u_blurSize, this.config.bloomBlurSize);
+    gl.uniform2f(this._uniformsBlur.u_blurStep, stepX, 0.0);
 
     gl.bindTexture(gl.TEXTURE_2D, fbos.bloom[0]);
     gl.uniform1i(this._uniformsBlur.u_source, 0);
@@ -3003,10 +2826,11 @@ export class VelocityOverlay extends OverlayBase {
     // Vertical blur
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbos.bloomFramebuffers[0]);
 
-    gl.uniform2f(this._uniformsBlur.u_direction, 0.0, 1.0);
+    gl.uniform2f(this._uniformsBlur.u_blurStep, 0.0, stepY);
     gl.bindTexture(gl.TEXTURE_2D, fbos.bloom[1]);
 
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    fbos.glowIdx = 0;
 
     // Anamorphic pass for cinematic horizontal stretch
     if (this.config.anamorphicRatio > 1.0) {
@@ -3014,22 +2838,13 @@ export class VelocityOverlay extends OverlayBase {
 
       gl.useProgram(this._programAnamorphic);
       gl.uniform1f(this._uniformsAnamorphic.u_anamorphicRatio, this.config.anamorphicRatio);
-      gl.uniform1f(this._uniformsAnamorphic.u_blurSize, this.config.bloomBlurSize * 0.5);
+      gl.uniform2f(this._uniformsAnamorphic.u_blurStep, stepX * 0.5, stepY * 0.5);
 
       gl.bindTexture(gl.TEXTURE_2D, fbos.bloom[0]);
       gl.uniform1i(this._uniformsAnamorphic.u_source, 0);
 
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-
-      // Copy back to bloom[0]
-      gl.bindFramebuffer(gl.FRAMEBUFFER, fbos.bloomFramebuffers[0]);
-
-      gl.useProgram(this._programBlur);
-      gl.uniform2f(this._uniformsBlur.u_direction, 0.0, 0.0);
-      gl.uniform1f(this._uniformsBlur.u_blurSize, 0.0);
-
-      gl.bindTexture(gl.TEXTURE_2D, fbos.bloom[1]);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      fbos.glowIdx = 1;
     }
 
     gl.bindVertexArray(null);
@@ -3069,6 +2884,12 @@ export class VelocityOverlay extends OverlayBase {
     // Cinematic effects
     gl.uniform1f(u.u_vignette, this.config.vignette);
     gl.uniform1f(u.u_filmGrain, this.config.filmGrain);
+    // One grain a CSS pixel.
+    gl.uniform2f(
+      u.u_grainCells,
+      ctx.viewportWidth / ctx.devicePixelRatio,
+      ctx.viewportHeight / ctx.devicePixelRatio
+    );
     gl.uniform1f(u.u_chromaticAberration, this.config.chromaticAberration);
 
     gl.activeTexture(gl.TEXTURE0);
@@ -3078,7 +2899,7 @@ export class VelocityOverlay extends OverlayBase {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(
       gl.TEXTURE_2D,
-      fbos.bloomEnabled ? fbos.bloom[0] : null
+      fbos.bloomEnabled ? fbos.bloom[fbos.glowIdx] : null
     );
     gl.uniform1i(u.u_bloomTex, 1);
 
@@ -3087,571 +2908,6 @@ export class VelocityOverlay extends OverlayBase {
     gl.bindVertexArray(null);
 
     gl.depthMask(true);
-  }
-
-  // ===========================================================================
-  // FBO MANAGEMENT
-  // ===========================================================================
-
-  _captureRenderTargetState() {
-    const gl = this.gl;
-    // Bindings from the context; the rest from its state shadow
-    // (`gl-state-shadow.js`), which asking the context would wait on the GPU
-    // for in Firefox and WebKit.
-    const shadow = glStateOf(gl);
-    const viewport = shadow.viewport;
-    const scissorBox = shadow.scissorBox;
-    return {
-      activeTexture: shadow.activeTexture,
-      colorMask: shadow.colorMask,
-      drawFramebuffer: gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING),
-      pixelUnpackBuffer: gl.getParameter(gl.PIXEL_UNPACK_BUFFER_BINDING),
-      readFramebuffer: gl.getParameter(gl.READ_FRAMEBUFFER_BINDING),
-      scissorBox: Array.from(scissorBox),
-      scissorEnabled: shadow.isEnabled(gl.SCISSOR_TEST),
-      texture: gl.getParameter(gl.TEXTURE_BINDING_2D),
-      viewport: Array.from(viewport),
-    };
-  }
-
-  _restoreRenderTargetState(state, replacements = null) {
-    const gl = this.gl;
-    const replace = value => (
-      replacements?.has(value) ? replacements.get(value) : value
-    );
-    let failures = null;
-    for (const restore of [
-      () => gl.activeTexture(state.activeTexture),
-      () => gl.bindTexture(gl.TEXTURE_2D, restorableTexture(replace(state.texture))),
-      () => gl.bindBuffer(
-        gl.PIXEL_UNPACK_BUFFER,
-        state.pixelUnpackBuffer
-      ),
-      () => gl.bindFramebuffer(
-        gl.DRAW_FRAMEBUFFER,
-        replace(state.drawFramebuffer)
-      ),
-      () => gl.bindFramebuffer(
-        gl.READ_FRAMEBUFFER,
-        replace(state.readFramebuffer)
-      ),
-      () => gl.viewport(...state.viewport),
-      () => {
-        if (state.scissorEnabled) {
-          gl.enable(gl.SCISSOR_TEST);
-          gl.scissor(...state.scissorBox);
-        } else {
-          gl.disable(gl.SCISSOR_TEST);
-        }
-      },
-      () => gl.colorMask(...state.colorMask),
-    ]) {
-      try {
-        restore();
-      } catch (error) {
-        failures = appendFailure(failures, error);
-      }
-    }
-    return failures;
-  }
-
-  _deleteRenderTargetGeneration(generation) {
-    const gl = this.gl;
-    let failures = null;
-    for (const framebuffers of [
-      generation.trailFramebuffers,
-      generation.bloomFramebuffers,
-    ]) {
-      for (let index = 0; index < framebuffers.length; index++) {
-        const framebuffer = framebuffers[index];
-        if (!framebuffer) continue;
-        try {
-          gl.deleteFramebuffer(framebuffer);
-          framebuffers[index] = null;
-        } catch (error) {
-          failures = appendFailure(failures, error);
-        }
-      }
-    }
-    for (const [textures, textureBytes] of [
-      [generation.trail, generation.trailTextureBytes],
-      [generation.bloom, generation.bloomTextureBytes],
-    ]) {
-      for (let index = 0; index < textures.length; index++) {
-        const texture = textures[index];
-        if (!texture) continue;
-        try {
-          deleteTextureTracked(gl, texture);
-          textures[index] = null;
-          if (Array.isArray(textureBytes)) {
-            textureBytes[index] = 0n;
-          }
-        } catch (error) {
-          failures = appendFailure(failures, error);
-        }
-      }
-    }
-    throwCollectedFailures(
-      failures,
-      'VelocityOverlay render-target retirement was incomplete.'
-    );
-  }
-
-  _retainFailedRenderTargetCandidate(generation) {
-    if (!(this._pendingFBORetirements instanceof Set)) {
-      this._pendingFBORetirements = new Set();
-    }
-    if (typeof this._residentFBOBytes !== 'bigint') {
-      this._residentFBOBytes = 0n;
-    }
-    if (this._pendingFBORetirements.has(generation)) return;
-    const bytesPerPixel = requirePositiveSafeInteger(
-      generation.textureFormat.bytesPerPixel,
-      'render-target bytes per pixel'
-    );
-    let bytes = 0n;
-    for (let index = 0; index < generation.trail.length; index++) {
-      const texture = generation.trail[index];
-      if (texture) {
-        bytes += Array.isArray(generation.trailTextureBytes)
-          ? generation.trailTextureBytes[index]
-          : (
-              BigInt(generation.width) *
-              BigInt(generation.height) *
-              BigInt(bytesPerPixel)
-            );
-      }
-    }
-    for (let index = 0; index < generation.bloom.length; index++) {
-      const texture = generation.bloom[index];
-      if (texture) {
-        bytes += Array.isArray(generation.bloomTextureBytes)
-          ? generation.bloomTextureBytes[index]
-          : (
-              BigInt(generation.bloomWidth) *
-              BigInt(generation.bloomHeight) *
-              BigInt(bytesPerPixel)
-            );
-      }
-    }
-    // This candidate was never published or accounted. Retain only the exact
-    // storage whose deletion did not complete; framebuffer handles carry no
-    // separately measurable texture-storage bytes.
-    generation.bytes = bytes;
-    this._pendingFBORetirements.add(generation);
-    this._residentFBOBytes += bytes;
-  }
-
-  /**
-   * The trail and bloom targets' format, from the extensions alone: half
-   * float where float targets can be drawn into, filtered and blended
-   * (EXT_color_buffer_float, OES_texture_float_linear, EXT_float_blend), else
-   * RGBA8. Nothing is made to try it: a probe target's answer is read back
-   * while the person waits for the overlay to show. A target the GPU refuses
-   * all the same is found by the targets' deferred check, and the next tier,
-   * RGBA8, is made instead (`_checkRenderTargetsLater`;
-   * 28_decisions_rendering_layers.md).
-   */
-  _detectTextureFormat() {
-    if (this._textureFormat) return this._textureFormat;
-    const gl = this.gl;
-    // Each is asked for: asking is what enables it on the context.
-    const colorBufferFloat = gl.getExtension('EXT_color_buffer_float') !== null;
-    const textureFloatLinear = gl.getExtension('OES_texture_float_linear') !== null;
-    const floatBlend = gl.getExtension('EXT_float_blend') !== null;
-    this._textureFormat = Object.freeze(
-      colorBufferFloat && textureFloatLinear && floatBlend
-        ? { internal: gl.RGBA16F, format: gl.RGBA, type: gl.HALF_FLOAT, bytesPerPixel: 8 }
-        : { internal: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE, bytesPerPixel: 4 }
-    );
-    return this._textureFormat;
-  }
-
-  _getPerViewRenderTargetByteBudget() {
-    const activeViewCount = requirePositiveSafeInteger(
-      this._activeRenderViewCount,
-      'active render view count'
-    );
-    const byteBudget = requirePositiveSafeInteger(
-      this.config.renderTargetByteBudget,
-      'renderTargetByteBudget'
-    );
-    const perViewBudget = Math.floor(byteBudget / activeViewCount);
-    if (perViewBudget < 64) {
-      throw new RangeError(
-        'VelocityOverlay render-target byte budget cannot provide the minimum target for every active view.'
-      );
-    }
-    return perViewBudget;
-  }
-
-  _buildRenderTargetQualityTiers(
-    preferredFormat,
-    wantsBloom,
-    perViewBudget,
-    vpWidth,
-    vpHeight
-  ) {
-    const gl = this.gl;
-    const tiers = [];
-    const signatures = new Set();
-    const addTier = (textureFormat, bloomEnabled, byteBudget) => {
-      const layout = computeVelocityRenderTargetLayout({
-        bloomEnabled,
-        byteBudget,
-        bytesPerPixel: textureFormat.bytesPerPixel,
-        maxTextureSize: this._renderTargetLimits.maxTextureSize,
-        maxViewportHeight: this._renderTargetLimits.maxViewportHeight,
-        maxViewportWidth: this._renderTargetLimits.maxViewportWidth,
-        resolution: this.config.trailResolution,
-        viewportHeight: vpHeight,
-        viewportWidth: vpWidth,
-      });
-      const signature = [
-        textureFormat.internal,
-        textureFormat.bytesPerPixel,
-        layout.bloomEnabled,
-        layout.width,
-        layout.height,
-      ].join(':');
-      if (signatures.has(signature)) return;
-      signatures.add(signature);
-      tiers.push({
-        allocationByteBudget: byteBudget,
-        layout,
-        qualityTier: tiers.length,
-        signature,
-        textureFormat,
-      });
-    };
-
-    addTier(preferredFormat, wantsBloom, perViewBudget);
-    const primary = tiers[0].layout;
-    let noBloomBudget = perViewBudget;
-    if (wantsBloom) {
-      noBloomBudget = Math.max(
-        32,
-        Math.min(
-          perViewBudget,
-          Number(
-            2n *
-            BigInt(primary.width) *
-            BigInt(primary.height) *
-            BigInt(preferredFormat.bytesPerPixel)
-          )
-        )
-      );
-      addTier(preferredFormat, false, noBloomBudget);
-    }
-
-    const rgba8Format =
-      preferredFormat.internal === gl.RGBA8 &&
-      preferredFormat.bytesPerPixel === 4
-        ? preferredFormat
-        : Object.freeze({
-            bytesPerPixel: 4,
-            format: gl.RGBA,
-            internal: gl.RGBA8,
-            type: gl.UNSIGNED_BYTE,
-          });
-    const rgba8Budget = Math.max(
-      8,
-      Math.min(
-        perViewBudget,
-        Number(
-          2n *
-          BigInt(primary.width) *
-          BigInt(primary.height) *
-          4n
-        )
-      )
-    );
-    addTier(rgba8Format, false, rgba8Budget);
-    addTier(
-      rgba8Format,
-      false,
-      Math.max(8, Math.floor(rgba8Budget / 4))
-    );
-    return tiers;
-  }
-
-  _ensureFBOs(viewId, vpWidth, vpHeight) {
-    const gl = this.gl;
-    const key = requireViewId(viewId);
-    requirePositiveSafeInteger(vpWidth, 'viewportWidth');
-    requirePositiveSafeInteger(vpHeight, 'viewportHeight');
-    const wantsBloom =
-      this.config.bloomEnabled && this.config.bloomStrength > 0;
-    const targetByteBudget = this._getPerViewRenderTargetByteBudget();
-    const existing = this._fboByView.get(key);
-    if (
-      existing &&
-      existing.sourceViewportWidth === vpWidth &&
-      existing.sourceViewportHeight === vpHeight &&
-      existing.requestedResolution === this.config.trailResolution &&
-      existing.requestedBloomEnabled === wantsBloom &&
-      existing.targetByteBudget === targetByteBudget
-    ) {
-      return existing;
-    }
-
-    if (this._renderTargetLimits === null) {
-      // Read once a context (`glStateOf(gl).limit`): showing the overlay
-      // again asks the context nothing.
-      const maxTextureSize = glStateOf(gl).limit(gl.MAX_TEXTURE_SIZE);
-      const maxViewportDims = glStateOf(gl).limit(gl.MAX_VIEWPORT_DIMS);
-      if (
-        (!Array.isArray(maxViewportDims) &&
-          !(maxViewportDims instanceof Int32Array)) ||
-        maxViewportDims.length !== 2
-      ) {
-        throw new InternalError(
-          'VelocityOverlay requires exact two-value MAX_VIEWPORT_DIMS.'
-        );
-      }
-      this._renderTargetLimits = Object.freeze({
-        maxTextureSize: requirePositiveSafeInteger(
-          maxTextureSize,
-          'MAX_TEXTURE_SIZE'
-        ),
-        maxViewportHeight: requirePositiveSafeInteger(
-          maxViewportDims[1],
-          'MAX_VIEWPORT_DIMS height'
-        ),
-        maxViewportWidth: requirePositiveSafeInteger(
-          maxViewportDims[0],
-          'MAX_VIEWPORT_DIMS width'
-        ),
-      });
-    }
-    const preferredFormat = this._detectTextureFormat();
-    // A tier the GPU refused (found in a later frame) is passed over; with
-    // every tier refused the overlay cannot draw here, and its frame fails.
-    const qualityTiers = this._buildRenderTargetQualityTiers(
-      preferredFormat,
-      wantsBloom,
-      targetByteBudget,
-      vpWidth,
-      vpHeight
-    ).filter(tier => !this._refusedRenderTargetTiers.has(tier.signature));
-    if (qualityTiers.length === 0) {
-      throw new InternalError(
-        `VelocityOverlay render targets for view "${key}" at ${vpWidth}×${vpHeight} were refused by the GPU at every quality.`
-      );
-    }
-    const primaryTier = qualityTiers[0];
-    if (
-      existing &&
-      existing.width === primaryTier.layout.width &&
-      existing.height === primaryTier.layout.height &&
-      existing.bloomEnabled === primaryTier.layout.bloomEnabled &&
-      existing.textureFormat.internal === preferredFormat.internal &&
-      existing.textureFormat.bytesPerPixel === preferredFormat.bytesPerPixel
-    ) {
-      existing.requestedBloomEnabled = wantsBloom;
-      existing.requestedResolution = this.config.trailResolution;
-      existing.rasterScale = primaryTier.layout.rasterScale;
-      existing.sourceViewportHeight = vpHeight;
-      existing.sourceViewportWidth = vpWidth;
-      existing.targetByteBudget = targetByteBudget;
-      existing.trailClearPending = true;
-      return existing;
-    }
-
-    requireLiveContext(gl, 'VelocityOverlay render-target allocation');
-    const savedState = this._captureRenderTargetState();
-    const allocationFailures = [];
-    let candidate = null;
-
-    for (const tier of qualityTiers) {
-      const layout = tier.layout;
-      const textureFormat = tier.textureFormat;
-      const trail = [null, null];
-      const trailFramebuffers = [null, null];
-      const trailTextureBytes = [0n, 0n];
-      const bloom = [null, null];
-      const bloomFramebuffers = [null, null];
-      const bloomTextureBytes = [0n, 0n];
-      const attempted = {
-        ...layout,
-        allocationByteBudget: tier.allocationByteBudget,
-        bloom,
-        bloomFramebuffers,
-        bloomTextureBytes,
-        qualityTier: tier.qualityTier,
-        requestedBloomEnabled: wantsBloom,
-        requestedResolution: this.config.trailResolution,
-        signature: tier.signature,
-        sourceViewportHeight: vpHeight,
-        sourceViewportWidth: vpWidth,
-        targetByteBudget,
-        textureFormat,
-        trail,
-        trailClearPending: false,
-        trailFramebuffers,
-        trailIdx: 0,
-        // The still picture the trail holds (reduced motion), or null.
-        stillPicture: null,
-        trailTextureBytes,
-      };
-      let allocationFailure;
-      try {
-        const allocatePair = (
-          textures,
-          framebuffers,
-          textureBytes,
-          index,
-          width,
-          height,
-          label
-        ) => {
-          const texture = gl.createTexture();
-          if (texture === null) {
-            throw new InternalError(
-              `VelocityOverlay could not allocate ${label} texture ${index} for view "${key}".`
-            );
-          }
-          textures[index] = texture;
-          const framebuffer = gl.createFramebuffer();
-          if (framebuffer === null) {
-            throw new InternalError(
-              `VelocityOverlay could not allocate ${label} framebuffer ${index} for view "${key}".`
-            );
-          }
-          framebuffers[index] = framebuffer;
-          gl.bindTexture(gl.TEXTURE_2D, texture);
-          gl.texStorage2D(
-            gl.TEXTURE_2D,
-            1,
-            textureFormat.internal,
-            width,
-            height
-          );
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-          textureBytes[index] =
-            BigInt(width) *
-            BigInt(height) *
-            BigInt(textureFormat.bytesPerPixel);
-          gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-          gl.framebufferTexture2D(
-            gl.FRAMEBUFFER,
-            gl.COLOR_ATTACHMENT0,
-            gl.TEXTURE_2D,
-            texture,
-            0
-          );
-          gl.viewport(0, 0, width, height);
-          gl.disable(gl.SCISSOR_TEST);
-          gl.colorMask(true, true, true, true);
-          // The format is one the context draws into (`_detectTextureFormat`),
-          // so only memory can refuse the target, and the clear allocates
-          // nothing: whether memory held it is read once the GPU has run the
-          // frame (`_checkRenderTargetsLater`).
-          gl.clearBufferfv(gl.COLOR, 0, TRANSPARENT_BLACK);
-          requireLiveContext(gl, `VelocityOverlay ${label} target ${index} clear`);
-        };
-        for (let index = 0; index < 2; index++) {
-          allocatePair(
-            trail,
-            trailFramebuffers,
-            trailTextureBytes,
-            index,
-            layout.width,
-            layout.height,
-            'trail'
-          );
-        }
-        if (layout.bloomEnabled) {
-          for (let index = 0; index < 2; index++) {
-            allocatePair(
-              bloom,
-              bloomFramebuffers,
-              bloomTextureBytes,
-              index,
-              layout.bloomWidth,
-              layout.bloomHeight,
-              'bloom'
-            );
-          }
-        }
-      } catch (error) {
-        allocationFailure = error;
-      }
-
-      if (allocationFailure === undefined) {
-        candidate = attempted;
-        break;
-      }
-      allocationFailures.push(allocationFailure);
-      try {
-        this._deleteRenderTargetGeneration(attempted);
-      } catch (cleanupError) {
-        allocationFailures.push(cleanupError);
-        this._retainFailedRenderTargetCandidate(attempted);
-        break;
-      }
-    }
-
-    const replacements = new Map();
-    if (candidate && existing) {
-      for (let index = 0; index < 2; index++) {
-        replacements.set(existing.trail[index], candidate.trail[index]);
-        replacements.set(
-          existing.trailFramebuffers[index],
-          candidate.trailFramebuffers[index]
-        );
-        if (existing.bloom[index]) {
-          replacements.set(existing.bloom[index], candidate.bloom[index]);
-        }
-        if (existing.bloomFramebuffers[index]) {
-          replacements.set(
-            existing.bloomFramebuffers[index],
-            candidate.bloomFramebuffers[index]
-          );
-        }
-      }
-    }
-    const restorationFailures = this._restoreRenderTargetState(
-      savedState,
-      candidate ? replacements : null
-    );
-    if (candidate === null || restorationFailures !== null) {
-      let cleanupFailure;
-      if (candidate) {
-        try {
-          this._deleteRenderTargetGeneration(candidate);
-        } catch (error) {
-          cleanupFailure = error;
-          this._retainFailedRenderTargetCandidate(candidate);
-        }
-      }
-      const failures = allocationFailures.slice();
-      if (restorationFailures !== null) failures.push(...restorationFailures);
-      if (cleanupFailure !== undefined) failures.push(cleanupFailure);
-      if (failures.length === 1) throw failures[0];
-      throw new AggregateError(
-        failures,
-        'VelocityOverlay render-target allocation, restoration, or cleanup was incomplete.'
-      );
-    }
-
-    this._fboByView.set(key, candidate);
-    this._residentFBOBytes += candidate.bytes;
-    if (existing) {
-      this._pendingFBORetirements.add(existing);
-      this._flushPendingFBORetirements();
-    }
-    this._checkRenderTargetsLater(key, candidate);
-    // A context with no fences reads the check at once (`deferWebGLErrorCheck`),
-    // and targets refused there are gone already: the next frame makes the
-    // next quality.
-    if (this._fboByView.get(key) !== candidate) {
-      throw new InternalError(`VelocityOverlay render targets for view "${key}" were refused by the GPU.`);
-    }
-    return candidate;
   }
 
   /**
@@ -3674,71 +2930,11 @@ export class VelocityOverlay extends OverlayBase {
       owner: this,
       onError: error => {
         if (this.gl !== gl || this._disposePending) return;
-        const failure = new Error(`${label} could not be held on the graphics card (${error.message})`, { cause: error });
+        const failure = Object.assign(new Error(`${label} could not be held on the graphics card (${error.message})`, { cause: error }), { code: 'gpu-allocation-refused' });
         if (typeof this._failureHandler === 'function') this._failureHandler(failure);
         else queueMicrotask(() => { throw failure; });
       },
     });
-  }
-
-  /**
-   * Check a view's trail and bloom targets once the GPU has run the frame
-   * that made them (`deferFramebufferCheck`): making them asked the context
-   * nothing, which a synchronous check at every change of the canvas's size
-   * would (28_decisions_rendering_layers.md). Refused, the targets go and
-   * their tier is passed over: the next frame makes the next tier.
-   *
-   * @param {string} key
-   * @param {{signature: string, width: number, height: number, trailFramebuffers: (WebGLFramebuffer|null)[], bloomFramebuffers: (WebGLFramebuffer|null)[]}} generation
-   */
-  _checkRenderTargetsLater(key, generation) {
-    const gl = this.gl;
-    const held = () => this.gl === gl && this._fboByView.get(key) === generation;
-    deferFramebufferCheck(gl, {
-      label: `The velocity overlay's ${generation.width}×${generation.height} trail targets of view "${key}"`,
-      owner: this,
-      framebuffers: () => (held()
-        ? [...generation.trailFramebuffers, ...generation.bloomFramebuffers].filter(framebuffer => framebuffer !== null)
-        : []),
-      onError: error => {
-        if (!held()) return;
-        this._refusedRenderTargetTiers.add(generation.signature);
-        this._fboByView.delete(key);
-        this._pendingFBORetirements.add(generation);
-        try {
-          this._flushPendingFBORetirements();
-        } catch (cleanupError) {
-          console.error(cleanupError);
-        }
-        console.warn('[VelocityOverlay] Trail targets refused; the next quality is drawn:', error);
-      },
-    });
-  }
-
-  _flushPendingFBORetirements() {
-    let failures = null;
-    for (const generation of this._pendingFBORetirements) {
-      try {
-        this._deleteRenderTargetGeneration(generation);
-        this._pendingFBORetirements.delete(generation);
-        this._residentFBOBytes -= generation.bytes;
-      } catch (error) {
-        failures = appendFailure(failures, error);
-      }
-    }
-    throwCollectedFailures(
-      failures,
-      'VelocityOverlay pending render-target retirement was incomplete.'
-    );
-  }
-
-  _disposeFBOs(viewId) {
-    const key = requireViewId(viewId);
-    const fbos = this._fboByView.get(key);
-    if (!fbos) return;
-    this._fboByView.delete(key);
-    this._pendingFBORetirements.add(fbos);
-    this._flushPendingFBORetirements();
   }
 
   // ===========================================================================
@@ -3755,7 +2951,7 @@ export class VelocityOverlay extends OverlayBase {
       !Number.isSafeInteger(bytesPerPixel) ||
       bytesPerPixel <= 0
     ) {
-      throw new InternalError(
+      throw new InternalError('velocity-texture-ownership',
         'VelocityOverlay derived texture byte ownership is invalid.'
       );
     }
@@ -3785,11 +2981,11 @@ export class VelocityOverlay extends OverlayBase {
     return failures;
   }
 
-  _reportDerivedRetirementFailures(failures, message) {
+  _reportDerivedRetirementFailures(code, failures, message) {
     if (failures === null) return;
     const diagnostic = failures.length === 1
       ? failures[0]
-      : new AggregateError(failures, message);
+      : Object.assign(new AggregateError(failures, message), { code });
     // The replacement/visibility generation has already committed. Preserve
     // the retry queue as authoritative ownership and report cleanup separately
     // instead of making callers roll the published generation back.
@@ -3881,6 +3077,7 @@ export class VelocityOverlay extends OverlayBase {
       }
     }
     throwCollectedFailures(
+      'velocity-view-texture-retirement',
       failures,
       'VelocityOverlay derived view-texture retirement was incomplete.'
     );
@@ -3899,6 +3096,7 @@ export class VelocityOverlay extends OverlayBase {
       failures = appendFailure(failures, error);
     }
     throwCollectedFailures(
+      'velocity-disabled-resource-retirement',
       failures,
       'VelocityOverlay disabled-resource retirement was incomplete.'
     );
@@ -3933,6 +3131,7 @@ export class VelocityOverlay extends OverlayBase {
       }
     }
     throwCollectedFailures(
+      'velocity-field-invalidation',
       failures,
       `VelocityOverlay layout "${key}" field publication invalidation was incomplete.`
     );
@@ -3989,6 +3188,7 @@ export class VelocityOverlay extends OverlayBase {
       }
     }
     throwCollectedFailures(
+      'velocity-view-invalidation',
       failures,
       'VelocityOverlay view-generation invalidation was incomplete.'
     );
@@ -4021,6 +3221,7 @@ export class VelocityOverlay extends OverlayBase {
       failures = appendFailure(failures, error);
     }
     throwCollectedFailures(
+      'velocity-render-resource-release',
       failures,
       'VelocityOverlay render-resource release was incomplete.'
     );
@@ -4069,6 +3270,7 @@ export class VelocityOverlay extends OverlayBase {
       u_particleSize: gl.getUniformLocation(this._programRender, 'u_particleSize'),
       u_minSize: gl.getUniformLocation(this._programRender, 'u_minSize'),
       u_maxSize: gl.getUniformLocation(this._programRender, 'u_maxSize'),
+      u_pointPixelRatio: gl.getUniformLocation(this._programRender, 'u_pointPixelRatio'),
       u_intensity: gl.getUniformLocation(this._programRender, 'u_intensity'),
       u_glowAmount: gl.getUniformLocation(this._programRender, 'u_glowAmount'),
       u_coreSharpness: gl.getUniformLocation(this._programRender, 'u_coreSharpness'),
@@ -4096,19 +3298,20 @@ export class VelocityOverlay extends OverlayBase {
       u_source: gl.getUniformLocation(this._programThreshold, 'u_source'),
       u_threshold: gl.getUniformLocation(this._programThreshold, 'u_threshold'),
       u_softness: gl.getUniformLocation(this._programThreshold, 'u_softness'),
-      u_knee: gl.getUniformLocation(this._programThreshold, 'u_knee')
+      u_knee: gl.getUniformLocation(this._programThreshold, 'u_knee'),
+      u_taps: gl.getUniformLocation(this._programThreshold, 'u_taps'),
+      u_texel: gl.getUniformLocation(this._programThreshold, 'u_texel')
     };
 
     this._uniformsBlur = {
       u_source: gl.getUniformLocation(this._programBlur, 'u_source'),
-      u_direction: gl.getUniformLocation(this._programBlur, 'u_direction'),
-      u_blurSize: gl.getUniformLocation(this._programBlur, 'u_blurSize')
+      u_blurStep: gl.getUniformLocation(this._programBlur, 'u_blurStep')
     };
 
     this._uniformsAnamorphic = {
       u_source: gl.getUniformLocation(this._programAnamorphic, 'u_source'),
       u_anamorphicRatio: gl.getUniformLocation(this._programAnamorphic, 'u_anamorphicRatio'),
-      u_blurSize: gl.getUniformLocation(this._programAnamorphic, 'u_blurSize')
+      u_blurStep: gl.getUniformLocation(this._programAnamorphic, 'u_blurStep')
     };
 
     this._uniformsComposite = {
@@ -4123,6 +3326,7 @@ export class VelocityOverlay extends OverlayBase {
       u_time: gl.getUniformLocation(this._programComposite, 'u_time'),
       u_vignette: gl.getUniformLocation(this._programComposite, 'u_vignette'),
       u_filmGrain: gl.getUniformLocation(this._programComposite, 'u_filmGrain'),
+      u_grainCells: gl.getUniformLocation(this._programComposite, 'u_grainCells'),
       u_chromaticAberration: gl.getUniformLocation(this._programComposite, 'u_chromaticAberration'),
       u_colorTint: gl.getUniformLocation(this._programComposite, 'u_colorTint'),
       u_highlights: gl.getUniformLocation(this._programComposite, 'u_highlights'),
@@ -4154,10 +3358,10 @@ export class VelocityOverlay extends OverlayBase {
     }
     if (setupFailure !== undefined) {
       if (restorationFailure !== undefined) {
-        throw new AggregateError(
+        throw Object.assign(new AggregateError(
           [setupFailure, restorationFailure],
           'VelocityOverlay sampler setup and program restoration were incomplete.'
-        );
+        ), { code: 'velocity-sampler-restore' });
       }
       throw setupFailure;
     }
@@ -4259,7 +3463,7 @@ export class VelocityOverlay extends OverlayBase {
     );
     const candidate = gl.createTexture();
     if (candidate === null) {
-      throw new InternalError(
+      throw new InternalError('gpu-texture-creation',
         'VelocityOverlay could not allocate its colormap texture.'
       );
     }
@@ -4326,10 +3530,10 @@ export class VelocityOverlay extends OverlayBase {
         }
       }
       if (cleanupFailures !== null) {
-        throw new AggregateError(
+        throw Object.assign(new AggregateError(
           [error, ...cleanupFailures],
           'VelocityOverlay colormap upload and cleanup were incomplete.'
-        );
+        ), { code: 'velocity-colormap-cleanup' });
       }
       throw error;
     }
@@ -4339,6 +3543,7 @@ export class VelocityOverlay extends OverlayBase {
     if (existing !== null) {
       this._getPendingColormapTextureDeletes().add(existing);
       this._reportDerivedRetirementFailures(
+        'velocity-colormap-retirement',
         this._flushPendingColormapTextureDeletes(),
         'VelocityOverlay replaced-colormap retirement was incomplete.'
       );
@@ -4356,7 +3561,7 @@ export class VelocityOverlay extends OverlayBase {
 
     if (prev?.source === positions) {
       if (!prev.textureInfo) {
-        throw new InternalError(
+        throw new InternalError('velocity-texture-ownership',
           `VelocityOverlay position texture ownership is invalid for view "${key}".`
         );
       }
@@ -4379,6 +3584,7 @@ export class VelocityOverlay extends OverlayBase {
     entry.refs++;
     if (prev) {
       this._reportDerivedRetirementFailures(
+        'velocity-position-retirement',
         this._releasePositionTexture(prev),
         `VelocityOverlay view "${key}" replaced-position retirement was incomplete.`
       );
@@ -4394,7 +3600,7 @@ export class VelocityOverlay extends OverlayBase {
       !Number.isSafeInteger(entry.refs) ||
       entry.refs <= 0
     ) {
-      throw new InternalError(
+      throw new InternalError('velocity-texture-ownership',
         'VelocityOverlay position texture reference ownership is invalid.'
       );
     }
@@ -4425,7 +3631,7 @@ export class VelocityOverlay extends OverlayBase {
    */
   setPositionRetention(retained) {
     if (typeof retained !== 'function') {
-      throw new TypeError('VelocityOverlay position retention must be a function.');
+      throw new ContractError('velocity-position-retention', 'VelocityOverlay position retention must be a function.');
     }
     this._positionRetained = retained;
   }
@@ -4445,733 +3651,7 @@ export class VelocityOverlay extends OverlayBase {
       }
     }
   }
-
-
-  /**
-   * A spawn-table build: the next `spawnTableSize` visible, placed candidates
-   * (the level's cells, or every cell) in the visiting order
-   * (`spawnStrideOf`) from position `start`. A view's table is refilled each
-   * respawn epoch from where the last one stopped (`reseed`: the same
-   * inputs, already validated), so over successive epochs every visible
-   * cell is a spawn source, each once a cycle; when one build visits every
-   * candidate it holds every visible cell and is not refilled. A build that
-   * is not a refill first checks every transparency value.
-   *
-   * @param {Uint8Array} transparency
-   * @param {number} cellCount
-   * @param {object|null} lodMembership
-   * @param {{positions: Float32Array, dimension: number}|null} placement -
-   *   The view's positions when some cells are unplaced (they never spawn).
-   * @param {number} [start] - The first position visited
-   * @param {boolean} [reseed] - A refill of the same inputs
-   * @private
-   */
-  _createSpawnTableBuild(transparency, cellCount, lodMembership, placement, start = 0, reseed = false) {
-    if (
-      !(transparency instanceof Uint8Array) ||
-      !Number.isSafeInteger(cellCount) ||
-      cellCount < 0 ||
-      transparency.length !== cellCount
-    ) {
-      throw new TypeError(
-        'VelocityOverlay spawn sampling requires exactly one Uint8 transparency value per cell.'
-      );
-    }
-    const { lodIndices, candidateCount } = spawnCandidatesOf(lodMembership, cellCount);
-    const maxSize = Math.min(this.config.spawnTableSize, candidateCount);
-    return {
-      candidateCount,
-      cellCount,
-      filled: 0,
-      lodIndices,
-      // The visiting order: position `position`, then `+ stride` mod count.
-      position: candidateCount === 0 ? 0 : start % candidateCount,
-      // Where this build's visits began (the table's `tableStart`).
-      start: candidateCount === 0 ? 0 : start % candidateCount,
-      stride: spawnStrideOf(candidateCount),
-      visited: 0,
-      // Whether the build visited every candidate (its table is every visible cell).
-      coversAll: false,
-      phase: reseed ? 'sample' : 'validate',
-      reseed,
-      // Textures allocated for this build's tables, awaiting the error read
-      // that publishes them (`runBuildSlice`).
-      staged: null,
-      table: new Uint32Array(maxSize),
-      transparency,
-      placement,
-      validationIndex: 0,
-    };
-  }
-
-  /**
-   * Advance one bounded portion of an asynchronous spawn-table build
-   * (`_createSpawnTableBuild`): the transparency check, then the visits.
-   *
-   * @param {object} build
-   * @param {IdleDeadline|null|undefined} idleDeadline
-   * @returns {boolean} true once the complete table is ready
-   */
-  _advanceSpawnTableBuild(build, idleDeadline) {
-    const startedAt = (
-      typeof performance === 'object' &&
-      performance !== null &&
-      typeof performance.now === 'function'
-    ) ? performance.now() : Date.now();
-    let processed = 0;
-
-    const shouldYield = () => {
-      if (processed >= SPAWN_BUILD_MAX_ITEMS_PER_SLICE) return true;
-      if (processed < SPAWN_BUILD_MIN_ITEMS_PER_SLICE) return false;
-
-      const now = (
-        typeof performance === 'object' &&
-        performance !== null &&
-        typeof performance.now === 'function'
-      ) ? performance.now() : Date.now();
-      if (now - startedAt >= SPAWN_BUILD_TIME_BUDGET_MS) return true;
-
-      if (
-        idleDeadline?.didTimeout !== true &&
-        typeof idleDeadline?.timeRemaining === 'function' &&
-        idleDeadline.timeRemaining() <= SPAWN_BUILD_IDLE_FLOOR_MS
-      ) {
-        return true;
-      }
-      return false;
-    };
-
-    while (build.phase !== 'complete') {
-      const remainingCapacity =
-        SPAWN_BUILD_MAX_ITEMS_PER_SLICE - processed;
-      const batchSize = Math.min(
-        SPAWN_BUILD_BATCH_ITEMS,
-        remainingCapacity
-      );
-
-      if (build.phase === 'validate') {
-        const start = build.validationIndex;
-        const end = Math.min(
-          build.transparency.length,
-          build.validationIndex + batchSize
-        );
-        for (; build.validationIndex < end; build.validationIndex++) {
-          const alpha = build.transparency[build.validationIndex];
-          if (!Number.isFinite(alpha) || alpha < 0 || alpha > 1) {
-            throw new RangeError(
-              `VelocityOverlay transparency value ${build.validationIndex} must be finite and between 0 and 1.`
-            );
-          }
-        }
-        processed += end - start;
-        if (build.validationIndex === build.transparency.length) {
-          build.phase = 'sample';
-        }
-      } else {
-        const start = build.visited;
-        const end = Math.min(build.candidateCount, build.visited + batchSize);
-        for (; build.visited < end && build.filled < build.table.length; build.visited++) {
-          const position = build.position;
-          build.position += build.stride;
-          if (build.position >= build.candidateCount) build.position -= build.candidateCount;
-          const idx = build.lodIndices ? build.lodIndices[position] : position;
-          if (idx >= build.cellCount) {
-            throw new RangeError(
-              `VelocityOverlay LOD spawn index ${idx} exceeds the ${build.cellCount}-cell field.`
-            );
-          }
-          if (build.transparency[idx] < POINT_VISIBILITY_THRESHOLD) continue;
-          // A cell its embedding does not place: no particle starts there.
-          if (build.placement !== null && isUnplacedCell(build.placement.positions, build.placement.dimension, idx)) {
-            continue;
-          }
-          build.table[build.filled++] = idx;
-        }
-        processed += build.visited - start;
-        if (build.visited === build.candidateCount || build.filled === build.table.length) {
-          build.coversAll = build.visited === build.candidateCount;
-          build.phase = 'complete';
-        }
-      }
-
-      if (build.phase !== 'complete' && shouldYield()) return false;
-    }
-    return true;
-  }
-
-  /**
-   * Delete the textures a build allocated and has not published. Returns the
-   * deletion failures (their textures stay queued for retry), or null.
-   *
-   * @param {object|null} build
-   * @param {object} state - The view's spawn state (its published textures
-   *   are never deleted here).
-   * @returns {Error[]|null}
-   */
-  _releaseStagedSpawnTextures(build, state) {
-    const staged = build?.staged ?? null;
-    if (staged === null) return null;
-    build.staged = null;
-    // A lost context has already invalidated them.
-    if (this._contextLost || this.gl === null) return null;
-    let failures = null;
-    for (const [info, published, bytesPerPixel] of [
-      [staged.visibilityTextureInfo, state.visibilityTextureInfo, 1],
-      [staged.textureInfo, state.textureInfo, 4],
-    ]) {
-      if (!info?.texture || info === published) continue;
-      try {
-        this._queueDerivedTextureDelete(info, bytesPerPixel);
-      } catch (error) {
-        failures = appendFailure(failures, error);
-      }
-    }
-    const deletionFailures = this._flushPendingDerivedTextureDeletes();
-    if (deletionFailures !== null) {
-      for (const error of deletionFailures) {
-        failures = appendFailure(failures, error);
-      }
-    }
-    return failures;
-  }
-
-  /** Release a build's unpublished textures, then throw `error`. */
-  _discardStagedSpawnTextures(build, state, key, error) {
-    const cleanupFailures = this._releaseStagedSpawnTextures(build, state);
-    if (cleanupFailures !== null) {
-      throw new AggregateError(
-        [error, ...cleanupFailures],
-        `VelocityOverlay view "${key}" spawn-table allocation and cleanup both failed.`
-      );
-    }
-    throw error;
-  }
-
-  _finishSpawnTableBuild(build) {
-    if (build.phase !== 'complete') {
-      throw new InternalError(
-        'VelocityOverlay cannot publish an incomplete spawn-table build.'
-      );
-    }
-    // A view of the filled entries (the build is dropped once its table is
-    // uploaded, so nothing else reads the rest), in cell order: the visiting
-    // order says which cells, not where in the table.
-    const table = build.filled === build.table.length
-      ? build.table
-      : build.table.subarray(0, build.filled);
-    return table.sort();
-  }
-
-  /**
-   * @param {string} viewId
-   * @param {object} ctx
-   * @param {number} cellCount
-   * @param {Float32Array} positions - The view's positions: a cell its
-   *   embedding does not place (NaN, `unplaced-positions.js`) never spawns.
-   * @param {number} dimension
-   * @private
-   */
-  _ensureSpawnTable(viewId, ctx, cellCount, positions, dimension) {
-    const key = requireViewId(viewId);
-    let state = this._spawnByView.get(key);
-
-    if (!state) {
-      state = {
-        dirty: true,
-        version: 0,
-        building: false,
-        buildToken: null,
-        notificationId: null,
-        textureInfo: null,
-        visibilityTextureInfo: null,
-        tableSize: 0,
-        lastLod: null,
-        ready: false,
-        generation: -1,
-        cellCount: null,
-        layoutKey: null,
-        placement: null,
-        // The respawn epoch (`_createSpawnTableBuild`): where the next refill
-        // starts, whether the table holds every visible cell, and when the
-        // table was published (overlay time, s).
-        spawnNext: 0,
-        coversAll: true,
-        epochStartedAt: -Infinity,
-        // Where the published table's visits began, and a count of the
-        // tables published (a refill keeps the generation): a still picture
-        // is of one table (`_renderFlow`).
-        tableStart: 0,
-        tableEpoch: 0,
-      };
-      this._spawnByView.set(key, state);
-    }
-    // Positions with unplaced cells are a table of their own; between
-    // positions that place every cell the table is kept.
-    const placement = unplacedCountOf(positions, dimension) > 0 ? { positions, dimension } : null;
-    const previousPlacement = state.placement ?? null;
-    if (previousPlacement === null ? placement !== null : previousPlacement.positions !== placement?.positions) {
-      state.placement = placement;
-      state.dirty = true;
-      state.version++;
-      state.ready = false;
-      this._invalidateViewGeneration(key);
-    }
-    if (typeof ctx.layoutKey === 'string' && ctx.layoutKey.length > 0) {
-      state.layoutKey = ctx.layoutKey;
-    }
-
-    // Check LOD change
-    if (typeof ctx.getLodLevel !== 'function') {
-      throw new TypeError('VelocityOverlay context getLodLevel() is required.');
-    }
-    const lod = ctx.getLodLevel();
-    if (this.config.syncWithLOD && state.lastLod !== null && lod !== state.lastLod) {
-      state.dirty = true;
-      state.version++;
-      state.ready = false;
-      this._invalidateViewGeneration(key);
-    }
-    state.lastLod = lod;
-
-    // A respawn epoch over (one particle lifetime): the table is refilled
-    // from where the last one stopped, so every visible cell becomes a spawn
-    // source in turn, unless it already holds every one. The table drawn
-    // stays until the refill lands. A still picture (reduced motion) has no
-    // epochs: it is drawn from the table that begins the visiting order, so
-    // it is the same picture whenever it is drawn.
-    if (
-      !state.dirty && !state.building && state.ready && state.coversAll === false
-    ) {
-      if (ctx.reducedMotion === true) {
-        if (state.tableStart !== 0) {
-          state.spawnNext = 0;
-          state.dirty = true;
-        }
-      } else if (
-        Number.isFinite(ctx.time)
-        && ctx.time - state.epochStartedAt >= this.config.lifetime
-      ) {
-        state.dirty = true;
-      }
-    }
-
-    if (!state.dirty || state.building) return state;
-
-    const scheduledVersion = state.version;
-    const buildToken = {};
-    state.building = true;
-    state.buildToken = buildToken;
-
-    const notifications = notices;
-    const showNotif = !state.textureInfo;
-    const notifId = showNotif ? notifications.loading('Preparing velocity overlay…', { category: 'render' }) : null;
-    state.notificationId = notifId;
-
-    const schedule = typeof requestIdleCallback === 'function'
-      ? fn => requestIdleCallback(fn, { timeout: 100 })
-      : fn => setTimeout(
-          () => fn({ didTimeout: true, timeRemaining: () => 0 }),
-          0
-        );
-    let build = null;
-
-    const ownsBuild = () => (
-      this._spawnByView.get(key) === state &&
-      state.buildToken === buildToken
-    );
-
-    const settle = success => {
-      if (ownsBuild()) {
-        state.building = false;
-        state.buildToken = null;
-        state.dirty = !(success && state.version === scheduledVersion);
-        state.ready = success && state.version === scheduledVersion;
-      }
-
-      let notificationFailure;
-      try {
-        // Disabling the overlay fences a failed build and dismisses its active
-        // notification. Only publish a terminal transition while this exact
-        // build still owns that notification; NotificationCenter deliberately
-        // rejects updates for IDs evicted under pressure or manually dismissed.
-        if (
-          notifId !== null &&
-          state.notificationId === notifId &&
-          notifications.hasNotification(notifId)
-        ) {
-          if (success) {
-            // The particles appearing say a quick build ended; with no
-            // visible cell nothing appears, so that outcome is said even
-            // when the build was too quick for its card to show.
-            notifications.complete(
-              notifId,
-              state.tableSize > 0
-                ? 'Velocity overlay ready'
-                : 'Velocity overlay ready (no visible cells)',
-              { announce: state.tableSize === 0 }
-            );
-          } else {
-            notifications.fail(notifId, 'Velocity overlay unavailable');
-          }
-        }
-      } catch (error) {
-        notificationFailure = error instanceof Error
-          ? error
-          : new Error(
-            'Velocity overlay terminal notification failed with a non-Error value.'
-          );
-      } finally {
-        if (state.notificationId === notifId) {
-          state.notificationId = null;
-        }
-        build = null;
-      }
-      if (notificationFailure !== undefined) {
-        // Spawn/visibility publication is authoritative; optional UI delivery
-        // must not roll a ready generation back or disable rendering.
-        try {
-          console.error(notificationFailure);
-        } catch {
-          // Optional diagnostics cannot replace the resource outcome.
-        }
-      }
-    };
-
-    const abortStaleBuild = () => {
-      this._reportDerivedRetirementFailures(
-        this._releaseStagedSpawnTextures(build, state),
-        `VelocityOverlay view "${key}" stale spawn-table cleanup was incomplete.`
-      );
-      if (ownsBuild()) {
-        state.building = false;
-        state.buildToken = null;
-        state.dirty = true;
-      }
-      let notificationFailure;
-      try {
-        if (state.notificationId === notifId && notifId !== null) {
-          notifications.dismiss(notifId);
-        }
-      } catch (error) {
-        notificationFailure = error instanceof Error
-          ? error
-          : new Error(
-              'Velocity overlay stale-build notification dismissal failed with a non-Error value.'
-            );
-      } finally {
-        if (state.notificationId === notifId) {
-          state.notificationId = null;
-        }
-        build = null;
-      }
-      if (notificationFailure !== undefined) {
-        // Cancellation is already authoritative. A notification observer must
-        // not escape its idle callback and become an uncaught page error.
-        try {
-          console.error(notificationFailure);
-        } catch {
-          // Optional diagnostics cannot reopen a fenced build.
-        }
-      }
-    };
-
-    const reportFailure = err => {
-      this._reportDerivedRetirementFailures(
-        this._releaseStagedSpawnTextures(build, state),
-        `VelocityOverlay view "${key}" failed spawn-table cleanup was incomplete.`
-      );
-      try {
-        if (this._failureHandler !== null) {
-          // The owner turns the overlay off, the one way that says which views
-          // stop drawing it (`viewer.js` `settleVelocityRenderFailure`).
-          try {
-            this._failureHandler(err);
-          } catch (observerError) {
-            queueMicrotask(() => {
-              throw observerError;
-            });
-          }
-        } else {
-          try {
-            this.setEnabled(false);
-          } catch (cleanupError) {
-            try {
-              console.error(
-                new AggregateError(
-                  [err, cleanupError],
-                  'Velocity overlay preparation and shutdown both failed.'
-                )
-              );
-            } catch {
-              // Cleanup ownership is preserved by setEnabled(); diagnostics are
-              // optional and must not prevent the build from settling below.
-            }
-          }
-          notifications.error(
-            `Velocity overlay preparation failed: ${sayFailure(err)}`,
-            { ...failureDetails(err), category: 'render' }
-          );
-        }
-      } finally {
-        settle(false);
-      }
-    };
-
-    const runBuildSlice = idleDeadline => {
-      if (
-        this._disposed ||
-        this._contextLost ||
-        this.enabled === false ||
-        !ownsBuild() ||
-        state.version !== scheduledVersion
-      ) {
-        abortStaleBuild();
-        return;
-      }
-
-      try {
-        if (build === null) {
-          if (typeof ctx.getViewTransparency !== 'function') {
-            throw new TypeError(
-              'VelocityOverlay context getViewTransparency() is required.'
-            );
-          }
-          const transparency = ctx.getViewTransparency();
-          if (
-            !(transparency instanceof Uint8Array) ||
-            transparency.length !== cellCount
-          ) {
-            throw new TypeError(
-              `VelocityOverlay transparency for view "${key}" must contain exactly one Uint8 value per field cell.`
-            );
-          }
-
-          if (typeof ctx.getLodMembership !== 'function') {
-            throw new TypeError(
-              'VelocityOverlay context getLodMembership() is required.'
-            );
-          }
-          const lodMembership =
-            this.config.syncWithLOD ? ctx.getLodMembership() : null;
-          // A refill of the table published for these inputs (an epoch's).
-          const reseed = state.ready && state.generation === scheduledVersion;
-          build = this._createSpawnTableBuild(
-            transparency,
-            cellCount,
-            lodMembership,
-            state.placement ?? null,
-            reseed ? state.spawnNext : 0,
-            reseed
-          );
-        }
-
-        if (!this._advanceSpawnTableBuild(build, idleDeadline)) {
-          schedule(runBuildSlice);
-          return;
-        }
-
-        const table = this._finishSpawnTableBuild(build);
-        if (table.length <= 0) {
-          const previousTextureInfo = state.textureInfo;
-          const previousVisibilityTextureInfo =
-            state.visibilityTextureInfo;
-          state.tableSize = 0;
-          state.textureInfo = null;
-          state.visibilityTextureInfo = null;
-          state.generation = scheduledVersion;
-          state.cellCount = cellCount;
-          state.ready = true;
-          state.coversAll = true;
-
-          let retirementFailures = null;
-          if (previousTextureInfo?.texture) {
-            try {
-              this._queueDerivedTextureDelete(
-                previousTextureInfo,
-                4
-              );
-            } catch (error) {
-              retirementFailures = appendFailure(
-                retirementFailures,
-                error
-              );
-            }
-          }
-          if (previousVisibilityTextureInfo?.texture) {
-            try {
-              this._queueDerivedTextureDelete(
-                previousVisibilityTextureInfo,
-                1
-              );
-            } catch (error) {
-              retirementFailures = appendFailure(
-                retirementFailures,
-                error
-              );
-            }
-          }
-          const deletionFailures =
-            this._flushPendingDerivedTextureDeletes();
-          if (deletionFailures !== null) {
-            for (const error of deletionFailures) {
-              retirementFailures = appendFailure(
-                retirementFailures,
-                error
-              );
-            }
-          }
-          this._reportDerivedRetirementFailures(
-            retirementFailures,
-            `VelocityOverlay view "${key}" empty-generation retirement was incomplete.`
-          );
-        } else {
-          // A view's tables keep their storage across rebuilds: rows are
-          // rewritten in place (no allocation, no GPU round trip), and only a
-          // new shape -- the first build, another cell count or level of
-          // detail -- allocates. The table texture is shaped for the build's
-          // capacity, so a refill with fewer visible cells keeps it too. New
-          // storage is allocated in one slice and published in the next, and
-          // checked once the GPU has run it and every frame
-          // (`_checkWritesLater`): a read now waits for every frame queued
-          // before it (28_decisions_rendering_layers.md).
-          const previousTextureInfo = state.textureInfo;
-          const previousVisibilityTextureInfo =
-            state.visibilityTextureInfo;
-          if (build.staged === null) {
-            // A refill keeps the visibility texture: its inputs are the same.
-            const visibilityFits = build.reseed || packedTextureFits(
-              this.gl, previousVisibilityTextureInfo, cellCount, 1
-            );
-            const tableFits = packedTextureFits(
-              this.gl, previousTextureInfo, build.table.length, 1
-            );
-            build.staged = {
-              visibilityTextureInfo: visibilityFits ? previousVisibilityTextureInfo : null,
-              textureInfo: tableFits ? previousTextureInfo : null,
-            };
-            if (!visibilityFits || !tableFits) {
-              try {
-                if (!visibilityFits) {
-                  build.staged.visibilityTextureInfo =
-                    createOrUpdatePackedVisibilityTexture(this.gl, {
-                      texture: null,
-                      data: build.transparency,
-                      itemCount: cellCount,
-                    });
-                }
-                if (!tableFits) {
-                  build.staged.textureInfo = createOrUpdatePackedUintTexture(this.gl, {
-                    texture: null,
-                    data: table,
-                    itemCount: table.length,
-                    capacity: build.table.length,
-                  });
-                }
-              } catch (error) {
-                this._discardStagedSpawnTextures(build, state, key, error);
-              }
-              schedule(runBuildSlice);
-              return;
-            }
-          } else {
-            this._checkWritesLater(`The particle spawn table of view "${key}"`);
-          }
-          // Storage that already had the shape takes its rows now, as the
-          // generation is published.
-          const visibilityTextureInfo =
-            build.reseed
-              ? previousVisibilityTextureInfo
-              : build.staged.visibilityTextureInfo === previousVisibilityTextureInfo
-              ? createOrUpdatePackedVisibilityTexture(this.gl, {
-                texture: previousVisibilityTextureInfo,
-                data: build.transparency,
-                itemCount: cellCount,
-              })
-              : build.staged.visibilityTextureInfo;
-          const textureInfo =
-            build.staged.textureInfo === previousTextureInfo
-              ? createOrUpdatePackedUintTexture(this.gl, {
-                texture: previousTextureInfo,
-                data: table,
-                itemCount: table.length,
-                capacity: build.table.length,
-              })
-              : build.staged.textureInfo;
-          build.staged = null;
-
-          state.textureInfo = textureInfo;
-          state.visibilityTextureInfo = visibilityTextureInfo;
-          state.tableSize = table.length;
-          state.generation = scheduledVersion;
-          state.cellCount = cellCount;
-          state.ready = true;
-          state.spawnNext = build.position;
-          state.coversAll = build.coversAll;
-          state.epochStartedAt = ctx.time;
-          state.tableStart = build.start;
-          state.tableEpoch += 1;
-
-          let retirementFailures = null;
-          if (
-            previousTextureInfo?.texture &&
-            previousTextureInfo !== textureInfo
-          ) {
-            try {
-              this._queueDerivedTextureDelete(
-                previousTextureInfo,
-                4
-              );
-            } catch (error) {
-              retirementFailures = appendFailure(
-                retirementFailures,
-                error
-              );
-            }
-          }
-          if (
-            previousVisibilityTextureInfo?.texture &&
-            previousVisibilityTextureInfo !== visibilityTextureInfo
-          ) {
-            try {
-              this._queueDerivedTextureDelete(
-                previousVisibilityTextureInfo,
-                1
-              );
-            } catch (error) {
-              retirementFailures = appendFailure(
-                retirementFailures,
-                error
-              );
-            }
-          }
-          const deletionFailures =
-            this._flushPendingDerivedTextureDeletes();
-          if (deletionFailures !== null) {
-            for (const error of deletionFailures) {
-              retirementFailures = appendFailure(
-                retirementFailures,
-                error
-              );
-            }
-          }
-          this._reportDerivedRetirementFailures(
-            retirementFailures,
-            `VelocityOverlay view "${key}" replaced-generation retirement was incomplete.`
-          );
-        }
-      } catch (err) {
-        reportFailure(err);
-        return;
-      }
-      settle(true);
-    };
-
-    try {
-      schedule(runBuildSlice);
-    } catch (error) {
-      reportFailure(error);
-    }
-
-    return state;
-  }
 }
+
+applyMixin(VelocityOverlay.prototype, VelocityRenderTargetMethods.prototype);
+applyMixin(VelocityOverlay.prototype, VelocitySpawnTableMethods.prototype);

@@ -1,9 +1,29 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
-import { BottleneckAnalyzer } from '../assets/js/dev/benchmark.js';
+import { ADVISED_CONTROLS, BottleneckAnalyzer } from '../assets/js/dev/benchmark.js';
 
-function createAnalyzer({ hostPaused = false, failPhase = null } = {}) {
+/**
+ * A page whose frames take a known time: `frameMs(params)` is the time of the frame drawn with `params`, and the
+ * page's clock moves by it from one frame callback to the next. Every phase of the analysis runs as it is.
+ *
+ * @param {import('node:test').TestContext} t
+ * @param {(params: object, renderer: object) => number} [frameMs]
+ * @param {{ hostPaused?: boolean, gpuMs?: number | null, drawMs?: number, levels?: number[] }} [options] `gpuMs`: what a GPU timer reads
+ *   of a frame, or null where the browser has none; `drawMs`: how much of a frame drawing holds the main thread;
+ *   `levels`: how many cells each level of detail draws.
+ */
+function createAnalyzer(t, frameMs = () => 1000 / 60, { hostPaused = false, gpuMs = null, drawMs = 0, levels = [1_000, 50_000, 400_000, 1_000_000] } = {}) {
+  let now = 1000;
+  let last = 1000 / 60;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(console, 'log', () => {});
+  t.mock.method(console, 'warn', () => {});
+  const previous = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = callback => queueMicrotask(() => { now += last; callback(now); });
+  t.after(() => { globalThis.requestAnimationFrame = previous; });
+
   const events = [];
   let paused = hostPaused;
   const host = {
@@ -12,80 +32,164 @@ function createAnalyzer({ hostPaused = false, failPhase = null } = {}) {
     isPaused() { return paused; },
   };
   const renderer = {
+    pointCount: levels.at(-1),
+    activeQuality: 'full',
+    useAdaptiveLOD: false,
+    useFrustumCulling: false,
+    forceLODLevel: -1,
+    drawn: levels.at(-1),
+    getViewPositionDimension: () => 3,
+    getLODLevelCount: () => levels.length,
+    setAdaptiveLOD(on) { this.useAdaptiveLOD = on; },
+    setFrustumCulling(on) { this.useFrustumCulling = on; },
+    setForceLOD(level) { this.forceLODLevel = level; },
+    render(params) {
+      events.push(paused ? 'drawn paused' : 'drawn running');
+      this.drawn = levels.at(params.forceLOD);
+      last = frameMs(params, this) - drawMs;
+      now += drawMs;
+    },
+    getStats() { return { visiblePoints: this.drawn, lodLevel: 0, drawCalls: 1, gpuMemoryMB: 12 }; },
     clearViewState(viewId) { events.push(`clear:${viewId}`); },
   };
-  const analyzer = new BottleneckAnalyzer(null, renderer, host);
-  const phase = (name, value) => async () => {
-    events.push(`${name}:${paused ? 'paused' : 'running'}`);
-    if (failPhase === name) throw new Error(`synthetic ${name} failure`);
-    return value;
-  };
-  Object.assign(analyzer, {
-    _runBaselineMeasurement: phase('baseline', { rawFrameTimes: [] }),
-    _runCPUPhaseAnalysis: phase('cpu', {}),
-    _runGPUAnalysis: phase('gpu', {}),
-    _runBoundAnalysis: phase('bound', {}),
-    _analyzeMemory: () => ({}),
-    _analyzeThermal: () => ({}),
-    _analyzeJank: () => ({}),
-    _analyzeJSPressure: () => ({}),
-    _determineBottleneckType: () => ({}),
-    _generateRecommendations: () => [],
-    _generateSummary: () => ({}),
-  });
-  return { analyzer, events, host };
+  const analyzer = new BottleneckAnalyzer(createGl(), renderer, host, { pointSizeMax: 160, pixelRatio: 1 });
+  if (gpuMs !== null) {
+    analyzer.gpuTimer = { begin: () => ({}), end() {}, reset() {}, poll: () => [{ gpuTimeMs: gpuMs }] };
+  }
+  return { analyzer, events, host, renderer };
 }
 
-test('analysis runs with the viewer paused and resumes it after releasing the benchmark view', async () => {
-  const { analyzer, events, host } = createAnalyzer();
-  await analyzer.runAnalysis({ warmupFrames: 1, testFrames: 1 });
-  assert.deepEqual(events, [
-    'pause',
-    'baseline:paused',
-    'cpu:paused',
-    'gpu:paused',
-    'bound:paused',
-    'clear:benchmark',
-    'resume',
-  ]);
+/** `events` with the frames drawn one after the other told once. */
+const told = events => events.filter((event, at) => event !== events[at - 1]);
+
+/** As the panel runs it. */
+const RUN = { warmupFrames: 30, testFrames: 100 };
+
+test('analysis runs with the viewer paused and resumes it after releasing the benchmark view', async t => {
+  const { analyzer, events, host, renderer } = createAnalyzer(t);
+  await analyzer.runAnalysis(RUN);
+  assert.deepEqual(told(events), ['pause', 'drawn paused', 'clear:benchmark', 'resume']);
   assert.equal(host.isPaused(), false);
+  assert.deepEqual([renderer.useAdaptiveLOD, renderer.useFrustumCulling, renderer.forceLODLevel], [false, false, -1]);
 });
 
-test('a viewer that was already paused stays paused', async () => {
-  const { analyzer, events, host } = createAnalyzer({ hostPaused: true });
-  await analyzer.runAnalysis({ warmupFrames: 1, testFrames: 1 });
-  assert.equal(events.includes('pause'), false);
-  assert.equal(events.includes('resume'), false);
-  assert.equal(events.at(-1), 'clear:benchmark');
+test('a viewer that was already paused stays paused', async t => {
+  const { analyzer, events, host } = createAnalyzer(t, undefined, { hostPaused: true });
+  await analyzer.runAnalysis(RUN);
+  assert.deepEqual(told(events), ['drawn paused', 'clear:benchmark']);
   assert.equal(host.isPaused(), true);
 });
 
-test('a failed phase still releases the benchmark view and resumes the viewer', async () => {
-  const { analyzer, events, host } = createAnalyzer({ failPhase: 'gpu' });
-  await assert.rejects(
-    analyzer.runAnalysis({ warmupFrames: 1, testFrames: 1 }),
-    /synthetic gpu failure/,
-  );
-  assert.deepEqual(events.slice(-2), ['clear:benchmark', 'resume']);
-  assert.equal(host.isPaused(), false);
+const advice = results => results.recommendations.recommendations.map(({ title }) => title);
+
+test('frames at the refresh: nothing limits them and nothing is advised, timed by the GPU or not', async t => {
+  for (const gpuMs of [null, 0.4, 14]) {
+    await t.test(`GPU timer: ${gpuMs}`, async t => {
+      const { analyzer } = createAnalyzer(t, undefined, { gpuMs });
+      const results = await analyzer.runAnalysis(RUN);
+      assert.equal(Math.round(results.summary.performance.fps), 60);
+      assert.equal(results.jankAnalysis.hasJank, false);
+      assert.equal(results.memoryAnalysis.totalEstimatedMB, 12);
+      assert.deepEqual(results.bottleneckType.contributing, []);
+      assert.deepEqual(advice(results), []);
+    });
+  }
 });
 
-// The thermal and main-thread analyses read the baseline this run measured:
-// `results` is reset when the analysis starts, so a read of it there sees
-// nothing, and a slowing, blocked baseline would be called fine.
-test('the thermal and main-thread analyses read the baseline this run measured', async () => {
-  const { analyzer } = createAnalyzer();
-  // 40 frames slowing from 120 to 159 ms: the last quarter over 20 % slower than the first.
-  const rawFrameTimes = Array.from({ length: 40 }, (_, frame) => 120 + frame);
-  const avgFrameTime = rawFrameTimes.reduce((sum, ms) => sum + ms, 0) / rawFrameTimes.length;
-  analyzer._runBaselineMeasurement = async () => ({ rawFrameTimes, avgFrameTime });
-  delete analyzer._analyzeThermal;
-  delete analyzer._analyzeJSPressure;
-  const results = await analyzer.runAnalysis({ warmupFrames: 1, testFrames: 1 });
-  assert.equal(results.thermalAnalysis.detected, true);
-  assert.equal(results.thermalAnalysis.severity, 'severe');
-  assert.equal(results.thermalAnalysis.quarterAvgs.length, 4);
-  assert.equal(results.jsAnalysis.mainThreadBlocked, true);
+test('slow frames: the cause is named where it was measured, and never guessed', async t => {
+  const cases = {
+    // No GPU timer, frames that follow the size of the points.
+    fill: [({ pointSize }) => 20 + 5 * pointSize, null, null, ['Fragment/Fill Rate'], ['Cover fewer pixels']],
+    // No GPU timer, frames that follow the number of points.
+    points: [(params, { drawn }) => 20 + drawn / 25_000, null, null, ['Vertex Processing'], ['Draw fewer cells']],
+    // No GPU timer, and nothing the sweeps change matters.
+    neither: [() => 40, null, null, [], ['Draw less in each frame']],
+    // Drawing is given out in no time on this clock, so the timed GPU is what the frames wait for.
+    gpu: [() => 40, 35, 'GPU', [], ['Give the GPU less to draw']],
+  };
+  for (const [name, [frameMs, gpuMs, primary, contributing, titles]] of Object.entries(cases)) {
+    await t.test(name, async t => {
+      const { analyzer } = createAnalyzer(t, frameMs, { gpuMs });
+      const results = await analyzer.runAnalysis(RUN);
+      assert.equal(results.bottleneckType.primary?.type ?? null, primary);
+      assert.deepEqual(results.bottleneckType.contributing.map(({ type }) => type), contributing);
+      assert.deepEqual(advice(results), titles);
+    });
+  }
+});
+
+test('where no two levels draw a different number of cells, the rest is measured and told', async t => {
+  // A dataset of one level, and a view whose cells are all outside it.
+  for (const levels of [[120], [0, 0, 0, 0]]) {
+    await t.test(`levels of ${levels.join(', ')} cells`, async t => {
+      const { analyzer } = createAnalyzer(t, ({ pointSize }) => 20 + 5 * pointSize, { levels });
+      const { boundAnalysis, bottleneckType } = await analyzer.runAnalysis(RUN);
+      assert.equal(boundAnalysis.lodScaling, null);
+      assert.deepEqual(bottleneckType.contributing.map(({ type }) => type), ['Fragment/Fill Rate']);
+    });
+  }
+});
+
+test('frames of a second and more are measured like any other: slow, not stuttering', async t => {
+  const { analyzer } = createAnalyzer(t, () => 1500);
+  const results = await analyzer.runAnalysis(RUN);
+  assert.equal(results.baseline.avgFrameTime, 1500);
+  assert.equal(results.jankAnalysis.hasJank, false);
+  assert.equal(results.jsAnalysis.mainThreadBlocked, false);
+  assert.equal(results.bottleneckType.primary, null);
+});
+
+test('slow frames are measured as long as frames at 20 a second are, never as many', async t => {
+  const lasted = async frameMs => {
+    const { analyzer, events } = createAnalyzer(t, () => frameMs);
+    const start = performance.now();
+    const { baseline } = await analyzer.runAnalysis(RUN);
+    return { ms: performance.now() - start, drawn: events.filter(event => event === 'drawn paused').length, frames: baseline.frameCount };
+  };
+  const smooth = await lasted(1000 / 60);
+  const paced = await lasted(50);
+  const slow = await lasted(170);
+  assert.equal(smooth.frames, RUN.testFrames - 1);
+  assert.equal(paced.drawn, smooth.drawn, 'down to 20 frames a second every frame is drawn');
+  assert.ok(slow.ms < 1.5 * paced.ms, `${slow.ms} ms, against ${paced.ms} ms at 20 frames a second`);
+  assert.ok(slow.frames >= RUN.testFrames / 4 - 1, `${slow.frames} frames of a baseline`);
+});
+
+test('a few long frames among short ones are a stutter', async t => {
+  let frame = 0;
+  const { analyzer } = createAnalyzer(t, () => (frame++ % 8 === 0 ? 90 : 1000 / 60));
+  const { jankAnalysis, bottleneckType } = await analyzer.runAnalysis(RUN);
+  assert.deepEqual([jankAnalysis.hasJank, jankAnalysis.severity], [true, 'severe']);
+  assert.equal(bottleneckType.primary.type, 'Frame Stuttering');
+});
+
+test('the interval in which the page was hidden is no frame', async t => {
+  const page = new EventTarget();
+  Object.defineProperty(globalThis, 'document', { value: page, configurable: true });
+  t.after(() => { delete globalThis.document; });
+  let frame = 0;
+  const { analyzer } = createAnalyzer(t, () => {
+    if (frame++ !== 60) return 1000 / 60;
+    page.dispatchEvent(new Event('visibilitychange'));
+    page.dispatchEvent(new Event('visibilitychange'));
+    return 600_000;
+  });
+  const { baseline } = await analyzer.runAnalysis(RUN);
+  assert.equal(baseline.frameCount, RUN.testFrames - 2);
+  assert.equal(Math.round(baseline.maxFrameTime), 17);
+});
+
+// The thermal analysis reads the baseline this run measured: `results` is
+// reset when the analysis starts, so a read of it there sees nothing, and a
+// slowing baseline would be called fine.
+test('frames that slow down, and a main thread held by drawing, are told as such', async t => {
+  let frame = 0;
+  const { analyzer } = createAnalyzer(t, () => 120 + 2 * frame++, { drawMs: 110 });
+  const { thermalAnalysis, jsAnalysis, bottleneckType } = await analyzer.runAnalysis(RUN);
+  assert.deepEqual([thermalAnalysis.detected, thermalAnalysis.severity, thermalAnalysis.quarterAvgs.length], [true, 'severe', 4]);
+  // Drawing holds the main thread for 110 ms of each frame.
+  assert.equal(jsAnalysis.mainThreadBlocked, true);
+  assert.equal(bottleneckType.primary.type, 'Main Thread Blocked');
 });
 
 // The analyzer draws through the renderer's public `render()` with parameters
@@ -96,11 +200,17 @@ test('the thermal and main-thread analyses read the baseline this run measured',
 function createGl() {
   return {
     ALIASED_POINT_SIZE_RANGE: 0x846d,
+    MAX_TEXTURE_SIZE: 0x0d33,
+    MAX_VERTEX_ATTRIBS: 0x8869,
+    MAX_VERTEX_UNIFORM_VECTORS: 0x8dfb,
     canvas: { width: 1280, height: 720 },
     // No GPU timer: the analysis measures with the clock alone.
     getExtension: () => null,
     getParameter(name) {
       if (name === 0x846d) return new Float32Array([1, 511]);
+      if (name === 0x0d33) return 16384;
+      if (name === 0x8869) return 16;
+      if (name === 0x8dfb) return 1024;
       throw new Error(`unexpected getParameter(${name})`);
     },
   };
@@ -108,11 +218,11 @@ function createGl() {
 
 test('the parameters the analyzer draws with satisfy the renderer contract', async () => {
   const { requireRenderContract } = await import('../assets/js/rendering/high-perf/renderer-contracts.js');
-  const { pointSpriteCap } = await import('../assets/js/rendering/point-sprite.js');
+  const { gpuPointSizeMax, pointSpriteCap } = await import('../assets/js/rendering/point-sprite.js');
   const gl = createGl();
   const renderer = { activeQuality: 'full', getViewPositionDimension: () => 3 };
   // As the panel builds it (ui/modules/benchmark/benchmark-controls.js).
-  const analyzer = new BottleneckAnalyzer(gl, renderer, null, { pointSizeMax: pointSpriteCap(gl) });
+  const analyzer = new BottleneckAnalyzer(gl, renderer, null, { pointSizeMax: pointSpriteCap(gpuPointSizeMax(gl), 1), pixelRatio: 1 });
   const params = analyzer._getDefaultRenderParams();
   assert.doesNotThrow(() => requireRenderContract(params));
   assert.equal(params.pointSizeMax, 160);
@@ -137,7 +247,7 @@ test('a frame that throws ends the analysis with its error and resumes the viewe
         getStats: () => ({}),
         clearViewState() { events.push('clear'); },
       };
-      const analyzer = new BottleneckAnalyzer(createGl(), renderer, host, { pointSizeMax: 160 });
+      const analyzer = new BottleneckAnalyzer(createGl(), renderer, host, { pointSizeMax: 160, pixelRatio: 1 });
       if (phase === 'gpu') {
         const timer = { begin: () => ({}), end() {}, poll: () => [], reset() {}, getStats: () => ({}) };
         analyzer._runBaselineMeasurement = async () => ({ rawFrameTimes: [] });
@@ -178,22 +288,21 @@ test('the LOD sweep scores how frame time follows the points drawn', () => {
   assert.ok(followed.scalingFactor > 3, `frames that follow the points scored ${followed.scalingFactor}`);
 });
 
-test('frames at the refresh name no bound and no frame-time advice', () => {
-  const analyzer = new BottleneckAnalyzer(null, {}, null);
-  const sizeTests = { 1: { avg: 16.7 }, 16: { avg: 16.8 } };
-  const lodTests = { 0: { avg: 16.7, visiblePoints: 1_000 }, 32: { avg: 16.7, visiblePoints: 10_000_000 } };
-  const pointSizeScaling = analyzer._calculateScaling(sizeTests);
-  const lodScaling = analyzer._calculateLODScaling(lodTests);
-  assert.ok(pointSizeScaling.scalingFactor < 1.5 && lodScaling.scalingFactor < 1.5);
-  const recs = analyzer._generateRecommendations(
-    { fps: 60, avgFrameTime: 16.7 },
-    { lodOverhead: { overhead: 0.1 }, frustumCullingOverhead: { overhead: 0 } },
-    { available: true, boundBy: 'GPU', gpuUtilization: 90 },
-    { boundType: 'balanced', pointSizeScaling, lodScaling, analysis: {} },
-    { memoryPressure: { level: 'low' } },
-    { hasJank: false },
-    { health: 'good', issues: [] },
-  );
-  const titles = (recs.recommendations ?? recs).map(r => r.title);
-  assert.ok(!titles.includes('Reduce GPU workload'), `advised at 60 FPS: ${titles}`);
+test('the advice names controls by the labels the page writes, and only those that are off', async t => {
+  const page = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+  const labels = [...page.matchAll(/<label\b[^>]*>([\s\S]*?)<\/label>/g)].map(([, inside]) => inside.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim());
+  for (const name of Object.values(ADVISED_CONTROLS)) assert.ok(labels.includes(name), `no control is labeled "${name}"`);
+
+  const byPoints = (params, { drawn }) => 20 + drawn / 25_000;
+  for (const [on, action] of [
+    [false, 'Turn on Level of detail (LOD) and Frustum culling in Visualization › Performance, or filter to the cells you look at'],
+    [true, 'Filter to the cells you look at, or open fewer with Session › Subsampling'],
+  ]) {
+    await t.test(`both on: ${on}`, async t => {
+      const { analyzer, renderer } = createAnalyzer(t, byPoints);
+      Object.assign(renderer, { useAdaptiveLOD: on, useFrustumCulling: on });
+      const { recommendations } = await analyzer.runAnalysis(RUN);
+      assert.deepEqual(recommendations.recommendations.map(advised => advised.action), [action]);
+    });
+  }
 });

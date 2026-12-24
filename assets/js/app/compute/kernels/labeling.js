@@ -1,7 +1,9 @@
 /**
- * @fileoverview What the kernels of the methods that read one labeling over
- * a graph (`label-purity.js`, `label-propagation.js`) say alike, said once:
- * the labeling the plan resolved, and the categories a run is laid out for.
+ * @fileoverview What the kernels that read a labeling say alike, said once:
+ * of the methods that read one over a graph (`label-purity.js`,
+ * `label-propagation.js`), the labeling the plan resolved and the categories
+ * a run is laid out for; of every method asked by categories of one, how its
+ * recipe holds them and what its result calls them.
  *
  * Numbers only: each kernel imports this, so it is part of their kept code.
  *
@@ -36,3 +38,32 @@ export function labelingOf(shape) {
  * @returns {number}
  */
 export const classesOf = (labeling, cells) => labeling.categories ?? Math.max(2, Math.round(Math.sqrt(cells)));
+
+/**
+ * @typedef {{field: string, categories: ReadonlyArray<string|number|boolean>}} ChosenCategories - Categories of a field, in
+ *   the order named
+ */
+
+/**
+ * The categories a run was asked by as its recipe records them: the field's
+ * stored key and its stored categories, each as the column holds it (a
+ * number, or yes or no, of a column of those), as the plan placed them
+ * (`shape.categories`); the names asked where no plan placed them; null
+ * where none was named.
+ *
+ * @param {ChosenCategories|null|undefined} named
+ * @param {ChosenCategories|null|undefined} placed
+ */
+export function chosenRecipe(named, placed) {
+  if (named === null || named === undefined) return null;
+  return { field: placed?.field ?? named.field, categories: [...(placed?.categories ?? named.categories)] };
+}
+
+/**
+ * What a run calls the categories of its recipe wherever it names something
+ * by them: a label, a column, a category of the labeling it reads
+ * (`filled.*.codes.categories`). A name is text, whatever the column holds.
+ *
+ * @param {Pick<ChosenCategories, 'categories'>} chosen
+ */
+export const chosenNames = ({ categories }) => categories.map(String);

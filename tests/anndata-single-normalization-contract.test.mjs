@@ -5,7 +5,8 @@
  * own (centered per axis, one `2 / max(axis ranges)` scale) at the input's
  * precision and rounds to float32 once. The reader worker makes that payload
  * (`embedding-payload.js`) and the DimensionManager publishes it as it is,
- * with the identity display transform; the vectors are scaled exactly once,
+ * with that normalization as its display transform (what figure axes map the
+ * stored coordinates by); the vectors are scaled exactly once,
  * by the writer's factor, in the same worker.
  *
  * Ownership keeps it so: the payload route hands its array over to the
@@ -111,7 +112,7 @@ function formatPayload(raw, dimension) {
   for (let index = 0; index < raw.length; index++) {
     payload[index] = (raw[index] - centers[index % dimension]) * scale;
   }
-  return { payload, scale };
+  return { payload, scale, center: [0, 1, 2].map(axis => centers[axis] ?? 0) };
 }
 
 function dimensionManagerFor(baseUrl, identity) {
@@ -163,11 +164,12 @@ for (const testCase of CASES) {
     assert.deepEqual(bitsOf(payload), bitsOf(writer.payload));
 
     // The display shows that payload as it is: fitting it to the view again
-    // would change nothing, and the display transform is the identity.
+    // would change nothing, and the display transform is the writer's own
+    // centre and scale, from the stored coordinates to the ones shown.
     const expected = new Float32Array(payload);
-    const expectedTransform = { center: [0, 0, 0], scale: 1 };
+    const expectedTransform = { center: writer.center, scale: writer.scale };
     assert.deepEqual(transform, expectedTransform);
-    assert.deepEqual(normalizePositions(new Float32Array(payload), 2), expectedTransform);
+    assert.deepEqual(normalizePositions(new Float32Array(payload), 2), { center: [0, 0, 0], scale: 1 });
 
     // Direct AnnData: first load, then two reloads after evictions.
     const direct = dimensionManagerFor(baseUrl, identity);

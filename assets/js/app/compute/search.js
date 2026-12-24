@@ -30,9 +30,10 @@ import { ActionRefused } from '../actions/dispatcher.js';
 import { onAbort } from '../../utils/abort.js';
 import { METHODS } from './methods/index.js';
 import { priceOfPlans, priceWithOffer } from './price.js';
+import { expectedMs } from './price-said.js';
 
-/** What a search's place in the queue says it does. */
-const SEARCH_TITLE = 'finding the resolution';
+/** What a search is called, in the queue and on its card. */
+const SEARCH_TITLE = 'resolution search';
 
 /**
  * @typedef {Object} SearchAsked - What a search looks for (`numerics/programs/leiden-search.js`)
@@ -101,13 +102,13 @@ export function createComputeSearch({ queue, resolver, state, run }) {
     const plans = await resolver.runPlans(method, { ...method.options.defaults(), ...params }, { signal, pricing });
     const first = plans.slice(0, -1).filter(plan => !plan.reuse);
     // The step it would compute right before (one that needs others computes those in its own run).
-    if (first.length > 0) throw new ActionRefused(`Compute ${first[first.length - 1].method.title} first: a search computes nothing before it.`, { code: 'needs-first' });
+    if (first.length > 0) throw new ActionRefused(`Compute ${first[first.length - 1].method.title} first: a search computes nothing before it.`, { code: 'search-needs-first' });
     const plan = plans[plans.length - 1];
-    if (plan.sweep !== undefined) throw new ActionRefused('A search looks for one value: it is asked without a list of them.', { code: 'bad-params' });
+    if (plan.sweep !== undefined) throw new ActionRefused('A search looks for one value: it is asked without a list of them.', { code: 'search-list-given' });
     const originals = plan.shape.originals ?? null;
     const left = scopeRowsOf(state.cellIdentity, originals, sides.left);
     const right = scopeRowsOf(state.cellIdentity, originals, sides.right);
-    if (left.length === 0 || right.length === 0) throw new ActionRefused('A side holds no cell the search is computed on.', { code: 'no-cells' });
+    if (left.length === 0 || right.length === 0) throw new ActionRefused('A side holds no cell the search is computed on.', { code: 'search-side-empty' });
     return { ...plan, reuse: false, kept: false, feeds: {}, search: { ladder: [...ladder], refine, share, left, right } };
   }
 
@@ -140,7 +141,7 @@ export function createComputeSearch({ queue, resolver, state, run }) {
       const price = await priceOfPlans([await searchPlan(method, params, asked, { signal, pricing: true })], { signal });
       const ticket = queue.join({
         key: null, kind: 'search', method: { id: method.id, title: SEARCH_TITLE, family: method.family }, origin: 'user', price,
-        steps: [{ method: method.id, title: SEARCH_TITLE, why: 'asked', ms: price.ms, reuse: false }],
+        steps: [{ method: method.id, title: SEARCH_TITLE, why: 'asked', ms: expectedMs(price), reuse: false }],
       });
       const unhear = signal === null ? () => {} : onAbort(signal, () => ticket.cancel());
       try {

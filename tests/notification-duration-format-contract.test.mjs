@@ -57,8 +57,8 @@ test('one size format, with no unit rounding up into the next', () => {
   assert.equal(formatBytes(10_239), '10 KB');
   assert.equal(formatBytes(1023.6 * 1024), '1.0 MB');
   assert.equal(formatBytes(40 * 1024 * 1024), '40 MB');
-  assert.throws(() => formatBytes(-1), /bytes must be/);
-  assert.throws(() => formatBytes('1024'), /bytes must be/);
+  assert.throws(() => formatBytes(-1), { code: 'bytes-value' });
+  assert.throws(() => formatBytes('1024'), { code: 'bytes-value' });
 });
 
 const jsRoot = fileURLToPath(new URL('../assets/js/', import.meta.url));

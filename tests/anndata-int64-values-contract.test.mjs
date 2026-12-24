@@ -29,9 +29,9 @@ test('64-bit indices within int32 are kept exactly, and one outside is refused b
   writeInt32(BigInt64Array.from([5n, -2147483648n, 2147483647n, 0n]), output, 0, 'X/indices');
   assert.deepEqual([...output], [5, -2147483648, 2147483647, 0]);
   assert.throws(() => writeInt32(BigInt64Array.from([1n, 2147483648n]), new Int32Array(2), 0, 'X/indices'),
-    /X\/indices 2147483648 is outside the Int32 range/);
+    { code: 'anndata-int32-range' });
   assert.throws(() => writeInt32(BigUint64Array.from([18446744073709551615n]), new Int32Array(1), 0, 'X/indices'),
-    /X\/indices 18446744073709551615 is outside the Int32 range/);
+    { code: 'anndata-int32-range' });
 });
 
 test('64-bit pointers are exact numbers, and one past the safe range is refused by its value', async () => {
@@ -44,5 +44,5 @@ test('64-bit pointers are exact numbers, and one past the safe range is refused 
   const safe = BigInt64Array.from([0n, 4294967296n, 9007199254740991n, -9007199254740991n]);
   assert.deepEqual([...await readIntegers(array(safe), 0, 4, 'X/indptr')], [0, 4294967296, 9007199254740991, -9007199254740991]);
   await assert.rejects(readIntegers(array(BigInt64Array.from([0n, 9007199254740992n])), 0, 2, 'X/indptr'),
-    /X\/indptr 9007199254740992 is outside the safe integer range/);
+    { code: 'anndata-safe-integer-range' });
 });

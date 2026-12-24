@@ -30,8 +30,10 @@
   --control-dialog-header-padding-x: var(--space-3);
   --control-dialog-padding: var(--space-3);
 
-  /* Field boxes (selects, text and number inputs). */
-  --control-padding-y: var(--space-1);
+  /* Field boxes (selects, text and number inputs) and buttons: the padding
+     leaves one line of the control type (--leading-tight) inside the drawn
+     height of the control, so it is the height that sizes it. */
+  --control-padding-y: 3px;
   --control-padding-x: var(--space-2);
 
   /* One drawn height for a field and a button that share a row, and one for
@@ -40,9 +42,9 @@
   --control-compact-height: var(--space-5);
 
   /* Buttons. */
-  --control-button-padding-y: var(--space-1);
+  --control-button-padding-y: 3px;
   --control-button-padding-x: var(--space-2-5);
-  --control-button-compact-padding-y: var(--space-0-5);
+  --control-button-compact-padding-y: var(--space-px);
   --control-button-compact-padding-x: var(--space-2);
 
   /* Chips. */
@@ -54,9 +56,11 @@
      A coarse pointer raises rows to --control-row-min. */
   --control-list-row-height: var(--space-5);
 
-  /* Icon buttons and their glyph. */
+  /* Icon buttons, their glyph, and the room between two of them in a row: from
+     one to the next it is 24px, so each has a target of 24px of its own. */
   --control-icon-button-size: var(--space-4);
   --control-icon-size: var(--space-3);
+  --control-icon-gap: var(--space-2);
 
   /* Glyph buttons whose icon is a text character (dock, copy, close, the
      sidebar tab): small for an action inside a row or panel bar, medium for a
@@ -69,22 +73,33 @@
   --control-check-size: var(--space-3-5);
 
   /* Switch. */
-  --control-switch-track-width: 34px;
-  --control-switch-track-height: var(--space-5);
-  --control-switch-knob-size: var(--space-3-5);
+  --control-switch-track-width: 26px;
+  --control-switch-track-height: var(--space-4);
+  --control-switch-knob-size: var(--space-2-5);
   --control-switch-inset: 3px;
+
+  /* What a scroll bar drawn over a list covers of its end: the thumb and its
+     margin on macOS and in Firefox, where a bar takes no room of its own. */
+  --control-scrollbar-strip: var(--space-2);
 
   /* Range slider. */
   --control-slider-track-height: 3px;
   --control-slider-thumb-size: var(--space-3-5);
   --control-slider-hit-height: var(--space-6);
 
-  /* Touch geometry. On a mouse layout the drawn size is the target. On a
-     coarse pointer a boxed control (field, button, chip, segment) is drawn
-     --control-target-min tall and its hit area reaches past the drawn box by
-     --control-hit-extend above and below, so a fingertip gets about 44px
-     without the control looking inflated; an unboxed row (checkbox, switch,
-     disclosure) is --control-row-min tall. */
+  /* What a mouse presses past the drawn box of a small control, so that the
+     target is 24px: an icon button all round, a compact button above and
+     below. */
+  --control-icon-hit: var(--space-1);
+  --control-compact-hit: var(--space-0-5);
+
+  /* Touch geometry. On a mouse layout the drawn size of the other controls is
+     the target. On a coarse pointer a boxed control (field, button, chip,
+     segment) is drawn --control-target-min tall and its hit area reaches past
+     the drawn box by --control-hit-extend above and below, so a fingertip gets
+     about 44px without the control looking inflated, and so does an option row
+     (checkbox, switch); a row with the next one against it (a list's, a
+     menu's, a disclosure header) is --control-row-min tall. */
   --control-target-min: 0px;
   --control-row-min: 0px;
   --control-hit-extend: 0px;

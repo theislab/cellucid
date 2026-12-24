@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { FieldSummaryMethods } from '../assets/js/app/state/managers/field/summary.js';
+import { countedInSlices } from './helpers/filter-cell-counts.mjs';
 
 function continuousField({
   deleted = false,
@@ -29,11 +30,14 @@ function createCountOwner(fields, pointCount = 3) {
     },
     obsData: { fields },
     pointCount,
+    getFilteredCount: FieldSummaryMethods.prototype.getFilteredCount,
+    getFilterCellCounts: FieldSummaryMethods.prototype.getFilterCellCounts,
+    countFilterCells: FieldSummaryMethods.prototype.countFilterCells,
     varData: { fields: [] }
   };
 }
 
-test('snapshot summaries and continuous counts use the exact renderer filter boundary', () => {
+test('snapshot summaries and continuous counts use the exact renderer filter boundary', async () => {
   const nearBoundaryFilter = continuousField({
     filter: [0.0000005, 1],
     key: 'near_boundary',
@@ -60,21 +64,17 @@ test('snapshot summaries and continuous counts use the exact renderer filter bou
       owner,
       'snapshot'
     ),
-    // The bound the filter applies, in significant figures (never "0.00").
-    ['near_boundary: 5e-7 – 1']
+    // The bound the filter applies, in significant figures (never "0.00"); an end at the field's own is open.
+    ['near_boundary: from 5e-7']
   );
+  await countedInSlices(owner);
   assert.deepEqual(
-    FieldSummaryMethods.prototype._computeCountsForContinuous.call(
-      owner,
-      target,
-      'obs',
-      { ignoreSelfFilter: true }
-    ),
+    owner.getFilterCellCounts({ type: 'continuous', source: 'obs', fieldIndex: 1 }),
     { available: 2, visible: 2 }
   );
 });
 
-test('deleted observation filters cannot reduce continuous or categorical counts', () => {
+test('deleted observation filters cannot reduce continuous or categorical counts', async () => {
   const deletedFilter = continuousField({
     deleted: true,
     filter: [0.5, 1],
@@ -87,13 +87,9 @@ test('deleted observation filters cannot reduce continuous or categorical counts
   });
   const owner = createCountOwner([deletedFilter, continuousTarget]);
 
+  await countedInSlices(owner);
   assert.deepEqual(
-    FieldSummaryMethods.prototype._computeCountsForContinuous.call(
-      owner,
-      continuousTarget,
-      'obs',
-      { ignoreSelfFilter: true }
-    ),
+    owner.getFilterCellCounts({ type: 'continuous', source: 'obs', fieldIndex: 1 }),
     { available: 3, visible: 3 }
   );
 

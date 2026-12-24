@@ -6,6 +6,16 @@
  * for the committed child. A plot laid out for its size lays itself out again
  * after each resize (`plots/size-fit.js`).
  *
+ * A plot is in one theme as long as it is shown (`plot-theme.js`). When the
+ * app's theme changes, a committed plot is drawn again from its own payload,
+ * hidden behind the one shown, in the view the person made of it
+ * (`plots/plot-view.js`), and takes its place once it is whole: at no moment
+ * is a plot partly in one theme and partly in the other. That is done for a
+ * plot in sight; one closed or scrolled away is drawn again when it is next
+ * seen. The plots of a page follow one after another, and a draw the owner
+ * asks for goes before. A plot whose theme changes while it is drawn is drawn
+ * once more in the new one, and only then shown.
+ *
  * The size a candidate's plot is laid out at is the candidate's own: the
  * measurement it was rendered at (taken before it rendered), then the size of
  * each resize that completed on it, kept on its render result (`laidOutAt`).
@@ -17,14 +27,10 @@
 import { loadPlotly, purgePlot } from '../plots/plotly-loader.js';
 import { PlotRenderSlot, readHostLayoutBox } from './plot-render-slot.js';
 import { refitToSize } from '../plots/size-fit.js';
-import { InternalError } from '../../../utils/errors.js';
-
-function combineErrors(errors, message) {
-  const present = [...new Set(errors.filter(Boolean))];
-  if (present.length === 0) return null;
-  if (present.length === 1) return present[0];
-  return new AggregateError(present, message);
-}
+import { onPlot } from '../plots/plot-calls.js';
+import { showView, viewOf } from '../plots/plot-view.js';
+import { getPlotTheme, isInItsTheme } from './plot-theme.js';
+import { InternalError, combineErrors } from '../../../utils/errors.js';
 
 function requireError(error, context) {
   if (error instanceof Error) return error;
@@ -48,6 +54,28 @@ function requirePositiveMeasurement(host) {
 
 function sameMeasurement(left, right) {
   return left.width === right.width && left.height === right.height;
+}
+
+/** The slots of the page, whose plots follow the app's theme. @type {Set<PlotlyRenderSlot>} */
+const slots = new Set();
+/** The end of the last plot drawn again for the theme: each waits for the one before, so the page has its thread between them. */
+let lastFollowed = Promise.resolve();
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('cellucid:theme-change', () => {
+    for (const slot of slots) slot._followTheme();
+  });
+}
+
+/** What of a plot has the keyboard's focus: the plot itself or a button of it. */
+const FOCUSABLE = 'a, button, [tabindex]';
+
+/** Keep the keyboard's place when a plot takes another's: on the plot, or on the same button of it. */
+function keepFocus({ candidate, previous }) {
+  const focused = previous.ownerDocument?.activeElement ?? null;
+  if (focused === null || !previous.contains(focused)) return;
+  const at = [...previous.querySelectorAll(FOCUSABLE)].indexOf(focused);
+  (at === -1 ? candidate : candidate.querySelectorAll(FOCUSABLE)[at])?.focus({ preventScroll: true });
 }
 
 /**
@@ -91,11 +119,16 @@ export class PlotlyRenderSlot {
     this._onResizeError = onResizeError;
     this._committedCandidate = null;
     this._invalidations = 0;
+    this._draws = 0;
     this._resizeFrame = null;
     this._resizeLease = null;
     this._resizeAgain = false;
     this._resizeFailures = [];
     this._candidateRetirements = new WeakMap();
+    /** Waits for the plot to be in sight, where it is in another theme than the page. @type {IntersectionObserver|null} */
+    this._sight = null;
+    /** The theme the plot could not be drawn in: it is not asked again. */
+    this._refusedTheme = null;
     this._destroyed = false;
     this._destroyPromise = null;
 
@@ -105,7 +138,8 @@ export class PlotlyRenderSlot {
 
     this._slot = new PlotRenderSlot({
       host,
-      createCandidate: ({ host: candidateHost }) => {
+      onSwap: keepFocus,
+      createCandidate: ({ host: candidateHost, payload: drawing }) => {
         const ownerDocument = candidateHost.ownerDocument;
         if (
           !ownerDocument ||
@@ -120,6 +154,7 @@ export class PlotlyRenderSlot {
         candidate.style.position = 'absolute';
         candidate.style.inset = '0';
         candidate.style.boxSizing = 'border-box';
+        drawing.candidate = candidate;
         this._candidateRetirements.set(candidate, {
           cleanup: null,
           cleanupDone: false,
@@ -127,7 +162,7 @@ export class PlotlyRenderSlot {
         });
         return candidate;
       },
-      render: async ({ candidate, payload, measurement }) => {
+      render: async ({ candidate, payload: { payload, again }, measurement }) => {
         if (
           payload === null ||
           typeof payload !== 'object' ||
@@ -137,7 +172,8 @@ export class PlotlyRenderSlot {
             'PlotlyRenderSlot payload must provide render(candidate, measurement)'
           );
         }
-        const value = await payload.render(candidate, measurement);
+        const value = await (again === null ? payload : again.payload).render(candidate, measurement);
+        if (again !== null) await again.drawn(candidate);
         let cleanup = null;
         if (payload.onRendered !== undefined) {
           if (typeof payload.onRendered !== 'function') {
@@ -189,7 +225,8 @@ export class PlotlyRenderSlot {
         }
         if (!retirement.purgeDone) {
           try {
-            await purgePlot(candidate);
+            // After the calls on the plot under way, which would otherwise go on drawing a purged plot.
+            await onPlot(candidate, () => purgePlot(candidate));
             retirement.purgeDone = true;
           } catch (error) {
             errors.push(requireError(error, 'Plot candidate purge'));
@@ -215,23 +252,100 @@ export class PlotlyRenderSlot {
       );
     }
     this._resizeObserver.observe(host);
+    slots.add(this);
   }
 
   render(payload, options = {}) {
+    return this._draw({ payload, again: null, candidate: null }, options);
+  }
+
+  /**
+   * @param {{payload: Object, again: {payload: Object, drawn: (candidate: HTMLElement) => Promise<void>}|null, candidate: HTMLElement|null}} drawing -
+   *   `again`: how the committed plot of `payload` is drawn again, and what is done with it before it is shown;
+   *   `candidate`: what it is drawn in
+   * @param {{isCurrent?: Function}} options
+   */
+  _draw(drawing, options) {
     if (this._destroyed) {
-      return Promise.reject(new InternalError('PlotlyRenderSlot has been destroyed'));
+      return Promise.reject(new InternalError('plot-slot-destroyed', 'PlotlyRenderSlot has been destroyed'));
     }
     const invalidations = this._invalidations;
-    const rendering = this._slot.render(payload, options);
-    return rendering.then(candidate => {
+    const draw = ++this._draws;
+    const { isCurrent = () => true } = options;
+    // The theme changed while the plot was drawn: this one is not shown.
+    let outdated = false;
+    const rendering = this._slot.render(drawing, {
+      ...options,
+      isCurrent: () => {
+        outdated = false;
+        if (!isCurrent()) return false;
+        outdated = drawing.candidate !== null && !isInItsTheme(drawing.candidate);
+        return !outdated;
+      }
+    });
+    const drawn = rendering.then(candidate => {
+      if (outdated && draw === this._draws && invalidations === this._invalidations) {
+        return this._draw({ ...drawing, candidate: null }, options);
+      }
       // This runs after the commit: an invalidation since then has retired the candidate.
       if (candidate !== null && invalidations === this._invalidations) {
         this._committedCandidate = candidate;
+        this._refusedTheme = null;
         // The host may have changed while the candidate rendered; the resize compares it with `laidOutAt`.
         this._scheduleResize();
       }
       return candidate;
     });
+    // The theme may have changed since it was shown, and a plot left as it was may be in the last one still.
+    const follow = () => this._followTheme();
+    void drawn.then(follow, follow);
+    return drawn;
+  }
+
+  /** Draw the committed plot again once it is in sight, where the page is in another theme. */
+  _followTheme() {
+    const shown = this._committedCandidate;
+    const due = !this._destroyed && shown !== null && !isInItsTheme(shown) && getPlotTheme() !== this._refusedTheme;
+    if (due && this._sight !== null) return;
+    this._sight?.disconnect();
+    this._sight = null;
+    if (!due) return;
+    this._sight = new IntersectionObserver(entries => {
+      if (!entries.some(({ isIntersecting }) => isIntersecting)) return;
+      this._sight?.disconnect();
+      this._sight = null;
+      lastFollowed = lastFollowed.then(() => this._drawInTheme());
+    });
+    this._sight.observe(this._host);
+  }
+
+  /** The committed plot drawn again in the page's theme, in the view the person made of it. */
+  async _drawInTheme() {
+    const theme = getPlotTheme();
+    try {
+      if (!this.hasCommittedPlot()) return;
+      const { shown, payload, view } = await this._slot.withCommittedPlot((candidate, renderResult) => (
+        { shown: candidate, payload: renderResult.payload, view: viewOf(candidate) }
+      ));
+      // The owner's draw goes before, and takes the theme itself; a plot that lost its box waits to be seen.
+      if (this._slot.rendering || shown !== this._committedCandidate || isInItsTheme(shown)) return;
+      const box = requirePositiveMeasurement(this._host);
+      if (box.width === 0 || box.height === 0) {
+        this._followTheme();
+        return;
+      }
+      const again = {
+        payload: payload.withOptions?.(view.options) ?? payload,
+        drawn: candidate => showView(candidate, view)
+      };
+      // Not shown where the theme changed back, nor where the person changed the plot meanwhile: that one is drawn once more.
+      const kept = JSON.stringify(view);
+      await this._draw({ payload, again, candidate: null }, { isCurrent: () => !isInItsTheme(shown) && JSON.stringify(viewOf(shown)) === kept });
+    } catch (error) {
+      if (this._destroyed || !this.hasCommittedPlot()) return;
+      this._refusedTheme = theme;
+      console.error('[PlotlyRenderSlot] A plot could not be drawn in the new theme:', error);
+    }
   }
 
   invalidate() {
@@ -260,6 +374,9 @@ export class PlotlyRenderSlot {
   destroy() {
     if (this._destroyPromise !== null) return this._destroyPromise;
     this._destroyed = true;
+    slots.delete(this);
+    this._sight?.disconnect();
+    this._sight = null;
     this._invalidations += 1;
     this._committedCandidate = null;
     const resizeLease = this._resizeLease;
@@ -348,7 +465,9 @@ export class PlotlyRenderSlot {
           );
         }
         if (boxGone()) return;
-        await Plotly.Plots.resize(candidate);
+        // A call on the plot like any other (`plots/plot-calls.js`): a draw of its own under way (a heatmap's
+        // scrolled window) ends first, and one asked meanwhile waits for it.
+        await onPlot(candidate, () => Plotly.Plots.resize(candidate));
         if (boxGone()) return;
         await refitToSize(candidate);
         candidate.style.width = '100%';

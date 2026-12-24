@@ -5,7 +5,8 @@
  * call is answered with what became of it (here: nothing was applied), its
  * row says interrupted rather than running for ever, and the next message is
  * sent a conversation in which every call has its result (a provider refuses
- * one that has not).
+ * one that has not). The cells its agent had highlighted come back with the
+ * page and are not attached to that message as the person's selection.
  */
 import { closePageWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { continueWhereLeftOff, dismissWelcome } from './helpers/welcome.mjs';
@@ -13,6 +14,7 @@ import {
   AGENT_DATASET_URL, COLOR_BY_SCORE, agentRequests, installScriptedModel, observeProductErrors, openAgentDataset, openChat,
   queueReplies, say, stepFacts,
 } from './helpers/agent-chat.mjs';
+import { whenHistoryKept } from './helpers/state-history.mjs';
 
 /** Open the page again, by a reload or in a new tab after the first closed. */
 async function reopen(context, page, how) {
@@ -45,7 +47,7 @@ for (const how of ['reload', 'close-tab']) {
     await page.locator('#agent-chat-input').press('Enter');
     await expect(page.locator('#agent-presence .agent-confirm')).toHaveCount(1);
     // What the autosave keeps now: the call, and no result yet.
-    await page.evaluate(() => window._cellucidHistories.flush());
+    await whenHistoryKept(page);
     const stepsBefore = (await stepFacts(page)).length;
 
     const next = await reopen(context, page, how);
@@ -71,11 +73,16 @@ for (const how of ['reload', 'close-tab']) {
     expect(await stepFacts(next)).toHaveLength(stepsBefore);
     await expect(log.locator('.agent-tool[data-state="running"]')).toHaveCount(0);
 
+    // The three cells its agent highlighted are back, and known to it: no chip offers them as the person's.
+    await expect.poll(() => next.evaluate(() => window._cellucidState.getTotalHighlightedCellCount())).toBe(3);
+    await expect(next.locator('#agent-chat-tray .agent-chat-selection')).toBeHidden();
+
     // The chat goes on: every call it sends is followed by its result.
     await next.evaluate(() => window._cellucidUi.agents.presence.permissions.set({ mode: 'ask' }));
     await queueReplies(next, [{ text: 'Still here.' }]);
     await say(next, 'Are you there?');
     const sent = (await agentRequests(next)).at(-1).messages;
+    expect(sent.at(-1).text).not.toContain('attached their selection');
     sent.forEach((message, index) => {
       for (const call of (message.parts ?? []).filter(part => part.type === 'tool-call')) {
         expect(sent[index + 1]?.role, `call ${call.name} is followed by its result`).toBe('tool');

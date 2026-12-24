@@ -43,6 +43,7 @@
  */
 
 import { setControlAvailability } from '../../utils/control-availability.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /**
  * Controls the bootstrap wires only after it has blocked on something.
@@ -86,8 +87,8 @@ const ownerAvailability = new WeakMap();
  *   off now, or null
  */
 export function ownDeferredAvailability(control, unavailableReason) {
-  if (control === null || typeof control !== 'object') throw new TypeError('A deferred control must be an element.');
-  if (typeof unavailableReason !== 'function') throw new TypeError('A deferred control\'s availability must be a function.');
+  if (control === null || typeof control !== 'object') throw new ContractError('deferred-control-element', 'A deferred control must be an element.');
+  if (typeof unavailableReason !== 'function') throw new ContractError('deferred-control-availability', 'A deferred control\'s availability must be a function.');
   ownerAvailability.set(control, unavailableReason);
 }
 
@@ -106,9 +107,9 @@ export function retireDeferredControls(documentOwner) {
   for (const id of DEFERRED_CONTROL_IDS) {
     const control = documentOwner.getElementById(id);
     if (control === null) {
-      throw new Error(
+      throw Object.assign(new Error(
         `The renderer and benchmark controls require #${id}.`
-      );
+      ), { code: 'deferred-control-missing' });
     }
     if (control.disabled) continue;
     setControlAvailability(control, STARTING_REASON);
@@ -118,9 +119,9 @@ export function retireDeferredControls(documentOwner) {
   for (const selector of DEFERRED_CONTROL_SELECTORS) {
     const controls = documentOwner.querySelectorAll(selector);
     if (controls.length === 0) {
-      throw new Error(
+      throw Object.assign(new Error(
         `The renderer and benchmark controls require ${selector}.`
-      );
+      ), { code: 'deferred-control-missing' });
     }
     for (const control of controls) {
       if (control.disabled) continue;

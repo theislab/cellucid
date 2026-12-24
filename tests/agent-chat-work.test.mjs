@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 
 import { ACTION_DEFINITIONS } from '../assets/js/app/actions/definitions/index.js';
 import { createActionCatalog, toolNameOf } from '../assets/js/app/actions/catalog.js';
-import { examplesOf } from '../assets/js/app/actions/schema.js';
+import { examplesOf } from './helpers/action-examples.mjs';
 import { HISTORY_ID_PATTERNS } from '../assets/js/app/history/model.js';
 import { toolIndexOf } from '../assets/js/app/agent/bridge/mcp-tools.js';
 import { UNRECORDED_NOTES } from '../assets/js/app/agent/bridge/mcp-content.js';
@@ -67,7 +67,8 @@ test('a read row says what was read, the way a scientist asks it', () => {
   const index = toolIndexOf(createActionCatalog(ACTION_DEFINITIONS));
   const label = (name, args, result = READ) => toolRowText(namedCall({ name, args }, index.get(name)), result).label;
   assert.equal(label('field_categories', { field: { source: 'obs', key: 'cell_type' } }), 'Read the categories of cell_type');
-  assert.equal(label('field_summary', { field: { source: 'var', key: 'SOX9' }, by: { source: 'obs', key: 'cell_type' }, visible_only: true }), 'Summarized SOX9 by cell_type');
+  assert.equal(label('field_summary', { fields: [{ source: 'var', key: 'SOX9' }], by: { source: 'obs', key: 'cell_type' }, visible_only: true }), 'Summarized SOX9 by cell_type');
+  assert.equal(label('field_summary', { fields: ['SOX9', 'SOX4'].map(key => ({ source: 'var', key })), by: { source: 'obs', key: 'cell_type' } }), 'Summarized 2 fields by cell_type: SOX9, SOX4');
   const panel = Array.from({ length: 12 }, (_, at) => `G${at + 1}`);
   assert.equal(label('genes_search', { names: panel }), 'Looked up 12 gene names: G1, G2, G3 +9');
   assert.equal(label('cells_values', { cells: [0, 1, 2], fields: [{ source: 'var', key: 'Neurog3' }, { source: 'obs', key: 'clusters' }] }), 'Read 2 fields of 3 cells: Neurog3, clusters');
@@ -82,8 +83,8 @@ test('a read row says what was read, the way a scientist asks it', () => {
   assert.equal(label('color_by', { field: { source: 'var', key: 'CD3E' } }, { isError: true, step: null, content: [{ type: 'text', text: 'There is no gene "CD3E".' }] }),
     'Color the cells by a field or gene: CD3E · refused');
   // Tried again another way (a closed word added), it is the same call on the same target.
-  const first = namedCall({ name: 'field_summary', args: { field: { source: 'var', key: 'Arx' }, by: { source: 'obs', key: 'clusters' } } }, index.get('field_summary'));
-  const again = namedCall({ name: 'field_summary', args: { field: { source: 'var', key: 'Arx' }, by: { source: 'obs', key: 'clusters' }, visible_only: true } }, index.get('field_summary'));
+  const first = namedCall({ name: 'field_summary', args: { fields: [{ source: 'var', key: 'Arx' }], by: { source: 'obs', key: 'clusters' } } }, index.get('field_summary'));
+  const again = namedCall({ name: 'field_summary', args: { fields: [{ source: 'var', key: 'Arx' }], by: { source: 'obs', key: 'clusters' }, visible_only: true } }, index.get('field_summary'));
   assert.equal(again.target, first.target);
   assert.equal(again.target, 'Arx, clusters');
   // A tool no action runs (a made-up name): its name, never a throw.

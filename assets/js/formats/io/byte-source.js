@@ -8,7 +8,7 @@
  * guided by the source's `policy` (how reads to it should be shaped).
  *
  * - `blobByteSource`: a local `File` or `Blob` (file picker, drop). Reads are
- *   `blob.slice(...).arrayBuffer()`: nothing is copied into memory up front.
+ *   slices of it (`whole-bytes.js`): nothing is copied into memory up front.
  * - `httpByteSource`: a file on a web host, read with HTTP `Range` requests
  *   (through `routedFetch`, so a notebook widget's host, `host-fetch.js`, is
  *   read the same way).
@@ -23,12 +23,15 @@ import { isHostUrl, routedFetch } from './host-fetch.js';
 import { ResponseClock } from './link.js';
 import { MAX_QUIET_MS, budgetOf, HostNotAnswering, realmHosts, retryAfterMilliseconds } from './hosts.js';
 import { formatDuration, formatCountOf } from '../../utils/format-units.js';
+import { allocateTypedArray, refusedAllocation } from '../../utils/large-arrays.js';
 import { createMirrorSet } from './mirrors.js';
 import { KeptCopyDamage, checkedRead } from './page-checks.js';
 import { isRefusedFileRead, refusedReadReason } from './refused-reads.js';
 import { publicLink } from './link-credentials.js';
 import { textWithPublicLinks } from './link-text.js';
+import { streamBytes, wholeBytes } from './whole-bytes.js';
 import { fnv1a32 } from '../../utils/fnv1a.js';
+import { ContractError } from '../../utils/errors.js';
 
 /**
  * How reads to a source should be shaped. None of these limits what can be
@@ -65,6 +68,18 @@ import { fnv1a32 } from '../../utils/fnv1a.js';
  *   memory sends its request, which the link's round trip is timed from;
  *   `onWait`: told when the read waits for a wait its host named (`HostWait`,
  *   `fetchOnce`), and null once it no longer does
+ * @property {(offset: number, length: number, options?: Object) => Promise<Uint8Array>} [readAnew] - `read`
+ *   again from the file's host, past every copy kept of the bytes, which those that arrive replace (`anew.js`);
+ *   absent where the source is the file itself (this computer's)
+ * @property {() => Promise<void>|void} [letGoOfCopies] - Let go of every copy kept of the file: what was read of it broke its format
+ * @property {(start: number, end: number) => boolean} [inMemory] - Whether
+ *   this page's memory holds all of `[start, end)` as an earlier read fetched
+ *   it (`range-cache.js`; absent: it keeps none of the file)
+ * @property {() => boolean} [keepsInMemory] - Whether it keeps what is
+ *   fetched of the file
+ * @property {(options?: {signal?: AbortSignal|null, link?: import('./link.js').LinkMeter|null}) => Promise<Uint8Array>} [askHost] -
+ *   The file's first byte asked of its web host, whatever this browser and
+ *   the page keep of it (`link.js` `measureAtRest`; absent: no host serves it)
  */
 
 /** Why a read failed, as a code a caller can act on. */
@@ -129,27 +144,62 @@ export function unreadableFile(path, cause, { again = 'Open it again.' } = {}) {
   return error;
 }
 
+const KiB = 1024;
+const MiB = 1024 * KiB;
+
+/** The pieces a range refused for want of memory is read in (`readFileRange`). */
+const SHORT_MEMORY_PIECE_BYTES = MiB;
+
 /**
  * Bytes `[start, end)` of the snapshot `blob`, one read: a read the browser
  * refuses fails as `unreadableFile(path)`.
  *
+ * Chromium refuses with the same `NotReadableError` a file changed since and
+ * an answer it has no memory for. One byte of the range tells them apart: a
+ * changed file gives none. A range refused for want of memory is read again
+ * in pieces, into memory taken for all of it, and where there is none, that
+ * is the failure said (`refusedAllocation`).
+ *
  * @param {Blob} blob
  * @param {number} start
  * @param {number} end
- * @param {{path: string, again?: string}} file
+ * @param {{path: string|(() => string), again?: string, readBlob?: (blob: Blob) => Promise<Uint8Array>}} file -
+ *   `path`, or what finds it, asked only once a read fails; `readBlob` reads a file or a slice of one
  * @returns {Promise<Uint8Array>}
  */
-export async function readFileRange(blob, start, end, { path, again }) {
-  try {
-    return new Uint8Array(await (start === 0 && end === blob.size ? blob : blob.slice(start, end)).arrayBuffer());
-  } catch (cause) {
+export async function readFileRange(blob, start, end, { path, again, readBlob = wholeBytes }) {
+  const named = () => (typeof path === 'function' ? path() : path);
+  const purpose = () => `Reading "${named()}"`;
+  /** Throws `cause`, a refused read's from `at` on, as what it is, unless the memory for it was short. */
+  const unlessShort = async (at, cause) => {
     if (!isRefusedFileRead(cause)) throw cause;
-    throw unreadableFile(path, cause, { again });
+    const reads = cause?.name === 'NotReadableError' && end > start
+      && await readBlob(blob.slice(at, at + 1)).then(() => true, error => !isRefusedFileRead(error));
+    if (!reads) throw unreadableFile(named(), cause, { again });
+  };
+  try {
+    return await readBlob(start === 0 && end === blob.size ? blob : blob.slice(start, end));
+  } catch (cause) {
+    await unlessShort(start, cause);
   }
+  const bytes = allocateTypedArray(Uint8Array, end - start, purpose());
+  let at = 0;
+  while (at < bytes.length) {
+    const to = Math.min(bytes.length, at + SHORT_MEMORY_PIECE_BYTES);
+    let piece;
+    try {
+      piece = await readBlob(blob.slice(start + at, start + to));
+    } catch (cause) {
+      await unlessShort(start + at, cause);
+      throw refusedAllocation(purpose(), end - start);
+    }
+    // Shorter than asked: what the caller compares with its range.
+    if (piece.length !== to - at) return bytes.slice(0, at + piece.length);
+    bytes.set(piece, at);
+    at = to;
+  }
+  return bytes;
 }
-
-const KiB = 1024;
-const MiB = 1024 * KiB;
 
 /**
  * A file on a web host, until its link is measured: every request may cost a
@@ -206,9 +256,9 @@ function requireRange(source, offset, length) {
   if (!Number.isSafeInteger(offset) || offset < 0 ||
       !Number.isSafeInteger(length) || length < 0 ||
       offset + length > source.size) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `${source.name}: cannot read ${formatCountOf(length, 'byte')} at ${offset} of a ${source.size}-byte file.`
-    );
+    ), { code: 'read-outside-file' });
   }
 }
 
@@ -216,11 +266,11 @@ function withPolicy(policy, overrides) {
   const merged = { ...policy, ...(overrides ?? {}) };
   for (const [key, value] of Object.entries(merged)) {
     if (!Number.isSafeInteger(value) || value < 0 || (key !== 'mergeGapBytes' && key !== 'bytesPerMs' && value === 0)) {
-      throw new TypeError(`Read policy ${key} must be a positive whole number.`);
+      throw new ContractError('read-policy-value', `Read policy ${key} must be a positive whole number.`);
     }
   }
   if (merged.maxRequestBytes < merged.blockBytes) {
-    throw new TypeError('A read policy request must hold at least one block.');
+    throw new ContractError('read-policy-request', 'A read policy request must hold at least one block.');
   }
   return Object.freeze(merged);
 }
@@ -242,7 +292,7 @@ function withPolicy(policy, overrides) {
  */
 export function blobByteSource(blob, { name, identity = null, policy, checks = null, again = 'Open it again.' } = {}) {
   if (typeof Blob === 'undefined' || !(blob instanceof Blob)) {
-    throw new TypeError('blobByteSource reads a File or Blob.');
+    throw new ContractError('byte-source-blob', 'blobByteSource reads a File or Blob.');
   }
   const fileName = name ?? (typeof blob.name === 'string' ? blob.name : 'file');
   const source = {
@@ -287,6 +337,8 @@ export function blobByteSource(blob, { name, identity = null, policy, checks = n
         throw new ByteSourceError(BYTE_SOURCE_FAILURES.DAMAGED, cause.message, { cause });
       }
     };
+    // Its checksums say what was written, not that it came whole.
+    source.letGoOfCopies = () => checks.onDamage?.();
   }
   return Object.freeze(source);
 }
@@ -300,7 +352,7 @@ export function blobByteSource(blob, { name, identity = null, policy, checks = n
  */
 export function bytesByteSource(bytes, { name = 'bytes', identity = null, policy } = {}) {
   if (!(bytes instanceof Uint8Array)) {
-    throw new TypeError('bytesByteSource reads a Uint8Array.');
+    throw new ContractError('byte-source-bytes', 'bytesByteSource reads a Uint8Array.');
   }
   const source = {
     size: bytes.length,
@@ -464,12 +516,37 @@ const STATUS_WORDS = new Map([
  *   from one that answered this site before): an outage or a block;
  * - `refused`: the link's permissions (401/403): private, deleted, expired;
  * - `missing`: nothing at that address (404, 410);
+ * - `own`: a Cellucid server (`cellucid serve`, a notebook's viewer, R's
+ *   server) refused by a rule of its own, and says which and why (`words`,
+ *   `code`: `ownFaultOf`);
  * - `offline`: this computer has no connection;
  * - `connection`: the browser says it is online, but hosts of unrelated
  *   sites all stopped answering at once (`hosts.js` `connectionDown`): this
  *   computer's connection, or a network in between, most likely.
  */
-export const HOST_FAULTS = Object.freeze(['failing', 'limiting', 'refusing', 'silent', 'refused', 'missing', 'offline', 'connection']);
+export const HOST_FAULTS = Object.freeze(['failing', 'limiting', 'refusing', 'silent', 'refused', 'missing', 'own', 'offline', 'connection']);
+
+/** The header a Cellucid server names the rule in that it refuses a request by (cellucid-python's `REFUSAL_HEADER`, R's `.refusal_header`). */
+const REFUSAL_HEADER = 'Cellucid-Refusal';
+
+/**
+ * The fault of an answer a Cellucid server refused a request with, or null
+ * for any other answer (a host that is not Cellucid's, an absence, a wait it
+ * names). The server knows what failed and what to do, so its sentence
+ * (`words`, the answer's body) is what the person reads, and its `code` what
+ * a caller tells it by; `words` is null where none came (a `HEAD`).
+ *
+ * @param {Response} response
+ * @param {string|null} said - The answer's body, when read
+ * @param {string} what - The address asked, or how the failure names it
+ * @returns {{kind: 'own', host: string, status: number, what: string, code: string, words: string|null}|null}
+ */
+export function ownFaultOf(response, said, what) {
+  const code = response.headers.get(REFUSAL_HEADER);
+  if (response.status < 400 || code === null || !/^[a-z0-9]+(-[a-z0-9]+)+$/.test(code)) return null;
+  const host = hostOf(response.url) ?? hostOf(what) ?? 'this address';
+  return { kind: 'own', host, status: response.status, what: askedFor(what), code, words: wordsOf(response, said) };
+}
 
 /** The fault a status stands for, or null when it names none: any 5xx and 408 failing, 429 limiting. */
 export function hostFaultOfStatus(status) {
@@ -511,10 +588,15 @@ export function hostRetrySentence({ host, status = null, service = null, stalled
  * name, "record 1"); `retryAfterMs` the wait a limiting host named, or null.
  *
  * @param {{kind: string, host: string, status?: number|null, what: string,
- *   service?: string|null, retryAfterMs?: number|null}} fault
+ *   service?: string|null, retryAfterMs?: number|null, also?: string|null, words?: string|null}} fault - `also`: a
+ *   sentence said after it; `words`: what an `own` fault's server says
  * @returns {string}
  */
-export function hostFaultSentence({ kind, host, status = null, what, service = null, retryAfterMs = null }) {
+export function hostFaultSentence({ also = null, ...fault }) {
+  return also === null ? faultSentence(fault) : `${faultSentence(fault)} ${also}`;
+}
+
+function faultSentence({ kind, host, status = null, what, service = null, retryAfterMs = null, words: own = null }) {
   const owner = service ?? host;
   const where = service === null ? host : `${service} (${host})`;
   const words = STATUS_WORDS.get(status) ?? (status >= 500 ? 'a server error' : null);
@@ -542,6 +624,8 @@ export function hostFaultSentence({ kind, host, status = null, what, service = n
     case 'missing':
       return `${what} was not found at ${where}${answer}: the link or record does not exist, or it moved. Check ` +
         'the link, or ask its owner.';
+    case 'own':
+      return own ?? `The Cellucid server at ${host} could not give ${what}. The terminal, notebook or R session it runs in says why.`;
     case 'offline':
       return `This computer is offline, so ${what} cannot be read from ${where}: the connection on this side, not ` +
         `${owner} or Cellucid. Connect, then try again.`;
@@ -550,7 +634,7 @@ export function hostFaultSentence({ kind, host, status = null, what, service = n
         `likely this computer's connection (or a network in between), not ${owner} or Cellucid. Check the connection, ` +
         'then try again.';
     default:
-      throw new TypeError(`Unknown host fault "${kind}".`);
+      throw new ContractError('host-fault-unknown', `Unknown host fault "${kind}".`);
   }
 }
 
@@ -613,7 +697,6 @@ export function isTransientStatus(status) {
  */
 const RATE_LIMITING_REASONS = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'RATE_LIMIT_EXCEEDED']);
 
-/** The reason a JSON error body names (`{error: {errors: [{reason}]}}` or `{error: {details: [{reason}]}}`), or null. */
 /**
  * A `409` answer to a read (`said`: its plain-text body, when it sent one):
  * the file the bytes come from changed where they are served while it was
@@ -636,6 +719,7 @@ export function changedWhereServed(name, said, details = {}) {
   );
 }
 
+/** The reason a JSON error body names (`{error: {errors: [{reason}]}}` or `{error: {details: [{reason}]}}`), or null. */
 function errorReasonOf(said) {
   if (typeof said !== 'string') return null;
   let body;
@@ -740,6 +824,7 @@ export function transientStatusError(response, what, said = null) {
       // What was asked for, as a person reads it: a failure's sentence (`withRetries`).
       asked: askedFor(what),
       words,
+      own: ownFaultOf(response, said, what),
       // What a repeat of the same failure looks like (`withRetries`).
       signature: `${status}:${response.headers.get('Content-Length') ?? ''}`,
     }
@@ -750,7 +835,8 @@ export function transientStatusError(response, what, said = null) {
  * The error of an answer that is neither the bytes asked for nor transient
  * (a 404, a 416), naming what was asked. `said`: its body, when read: an
  * API's error reason, and the host's words (`text/plain`: a served store
- * says what it could not find), kept as `details.words`.
+ * says what it could not find), kept as `details.words`. A Cellucid server's
+ * refusal is its own sentence (`ownRefusal`).
  *
  * @param {Response} response
  * @param {string} what - How the failure names the request
@@ -758,6 +844,8 @@ export function transientStatusError(response, what, said = null) {
  * @returns {ByteSourceError}
  */
 export function refusedStatusError(response, what, said = null) {
+  const own = ownFaultOf(response, said, what);
+  if (own !== null) return ownRefusal(own);
   const status = response.status;
   const reason = errorReasonOf(said);
   const words = wordsOf(response, said);
@@ -766,6 +854,13 @@ export function refusedStatusError(response, what, said = null) {
     `${what}: the host answered HTTP ${status}${reason === null ? '' : ` (${reason})`}.`,
     { status, ...(reason === null ? {} : { reason }), ...(words === null ? {} : { words }) }
   );
+}
+
+/** The error of a Cellucid server's refusal (`ownFaultOf`), written for the person. */
+function ownRefusal(fault, code = BYTE_SOURCE_FAILURES.HTTP, details = {}) {
+  return new ByteSourceError(code, hostFaultSentence(fault), {
+    status: fault.status, ...details, host: fault.host, explained: true, hostFault: fault,
+  });
 }
 
 const TRANSIENT_FAILURES = new Set([
@@ -793,33 +888,6 @@ export function isUnanswered(error) {
     error.details?.phase === 'answer';
 }
 
-/** A response body, read as it arrives; `onBytes` hears of every piece. */
-async function readBody(response, onBytes) {
-  if (response.body === null || typeof response.body?.getReader !== 'function') {
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    onBytes(bytes.length);
-    return bytes;
-  }
-  const reader = response.body.getReader();
-  const pieces = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    pieces.push(value);
-    total += value.length;
-    onBytes(value.length);
-  }
-  if (pieces.length === 1) return pieces[0];
-  const bytes = new Uint8Array(total);
-  let at = 0;
-  for (const piece of pieces) {
-    bytes.set(piece, at);
-    at += piece.length;
-  }
-  return bytes;
-}
-
 /**
  * The body of an answer the caller does not read (an error), when it says
  * something a page can use: a `text/plain` or JSON body (a host's words, an
@@ -834,7 +902,7 @@ async function saidOf(response) {
     return null;
   }
   try {
-    return await response.text();
+    return new TextDecoder().decode(await streamBytes(response.body));
   } catch {
     return null;
   }
@@ -874,7 +942,8 @@ function budgetWait({ host, untilMs, limit }) {
  * request is aborted as stalled once neither it, nor its link, nor any
  * request to its host (`hosts.js`: the browser's connections to a host are
  * shared by every reader of it) has received anything for the link's
- * timeout (`ResponseClock`): a host that never answers, or stops sending a
+ * timeout (`ResponseClock`), the time a busy page held a worker's requests
+ * not counted (`silence.js`): a host that never answers, or stops sending a
  * body, fails the request with `STALLED` instead of holding it forever. A
  * connection that fails (a network error, a host's answer without CORS
  * headers, a body cut short) is `NETWORK`. Both name the URL. `signal`
@@ -913,11 +982,16 @@ function budgetWait({ host, untilMs, limit }) {
  *   `RATE_LIMITED` when the host may not be asked now; `burst`: one of a
  *   file's many range reads (`true`), or of a store folder's many object
  *   reads (the folder's root URL), counted by that address (`hosts.js`
- *   `admit`)
+ *   `admit`); `askedOnce`: a request that is never asked again (a write: given
+ *   up, whether it was made is not known), so its silence is said (`onWait`)
+ *   and it is given up only once silent for as long as a read would have been
+ *   asked again (`RETRY_FOR_MS`); a host can take seconds over a write on a
+ *   link whose reads it answers at once; `service`: the provider the host
+ *   serves ("GitHub"), named in those words
  * @returns {Promise<{response: Response, bytes: Uint8Array|null, said: string|null,
  *   pieces?: AsyncGenerator<Uint8Array, void, void>}>}
  */
-export async function fetchOnce(url, init, { fetchImpl, signal = null, clock = new ResponseClock(), wantsBody = response => response.ok, expectedBytes = 0, onBytes = null, label = url, hosts = realmHosts, onWait = null, stream = false, waits = true, burst = false }) {
+export async function fetchOnce(url, init, { fetchImpl, signal = null, clock = new ResponseClock(), wantsBody = response => response.ok, expectedBytes = 0, onBytes = null, label = url, hosts = realmHosts, onWait = null, stream = false, waits = true, burst = false, askedOnce = false, service = null }) {
   if (signal?.aborted) throw abortReason(signal);
   let answeredHost = hosts.admit(url, {
     signal,
@@ -950,56 +1024,48 @@ export async function fetchOnce(url, init, { fetchImpl, signal = null, clock = n
   };
   const controller = new AbortController();
   const stopCaller = onAbort(signal, () => controller.abort(abortReason(signal)));
-  const started = clock.now();
-  let lastAt = started;
+  let lastAt = clock.now();
   // When this request last saw its host deliver to another request.
   let hostDeliveries = hosts.deliveries(url);
   let hostAt = -Infinity;
   let silentMs = null;
-  let cancelWatch = null;
   // A notebook's kernel answers its requests one after another, and none
   // while a cell runs: a request to it is never asked again (that would
   // only queue a copy behind it), and its silence is said, not ended.
   const serial = isHostUrl(url);
-  // A silence is judged a turn after the tick that found it: what reached
-  // this realm while it could not run (a long task on its thread, a tab whose
-  // timers are held back) waits behind that tick, and is taken in first, so
-  // an answer that came in time is never aborted and asked again.
-  let silenceFound = false;
-  const watch = () => {
-    const deliveries = hosts.deliveries(url);
-    if (deliveries !== hostDeliveries) {
-      hostDeliveries = deliveries;
-      hostAt = clock.now();
-    }
-    const quietSince = Math.max(lastAt, clock.lastActivityAt, hostAt);
-    const left = quietSince + clock.patienceMs(expectedBytes) - clock.now();
-    if (left > 0) {
-      silenceFound = false;
-      cancelWatch = clock.after(left, watch);
-      return;
-    }
-    if (!silenceFound) {
-      silenceFound = true;
-      cancelWatch = clock.after(0, watch);
-      return;
-    }
-    silenceFound = false;
-    if (serial) {
-      clock.onRetry?.(new ByteSourceError(
-        BYTE_SOURCE_FAILURES.STALLED,
-        `${label}: the notebook has not answered for ${formatDuration(clock.now() - lastAt)} (its kernel answers between cells); still waiting.`,
-        { url: label, phase: 'answer' }
-      ), 1);
-      cancelWatch = clock.after(clock.patienceMs(expectedBytes), watch);
-      return;
-    }
-    cancelWatch = null;
-    silentMs = clock.now() - lastAt;
-    clock.stalled();
-    controller.abort(new DOMException('The request stalled.', 'TimeoutError'));
-  };
-  cancelWatch = clock.after(clock.patienceMs(expectedBytes), watch);
+  /** Whether `onWait` holds the words of this request's own silence (`askedOnce`). */
+  let silenceSaid = false;
+  const silence = clock.watchSilence({
+    allowedMs: () => clock.patienceMs(expectedBytes),
+    heardAt: () => {
+      const deliveries = hosts.deliveries(url);
+      if (deliveries !== hostDeliveries) {
+        hostDeliveries = deliveries;
+        hostAt = clock.now();
+      }
+      return Math.max(lastAt, clock.lastActivityAt, hostAt);
+    },
+    onSilent: ms => {
+      if (serial) {
+        clock.onRetry?.(new ByteSourceError(
+          BYTE_SOURCE_FAILURES.STALLED,
+          `${label}: the notebook has not answered for ${formatDuration(clock.now() - lastAt)} (its kernel answers between cells); still waiting.`,
+          { url: label, phase: 'answer' }
+        ), 1);
+        return true;
+      }
+      const quietMs = Math.max(ms, clock.now() - Math.max(lastAt, clock.lastActivityAt, hostAt));
+      if (askedOnce && quietMs < RETRY_FOR_MS) {
+        silenceSaid = true;
+        onWait?.({ host: hostOf(url), untilMs: null, text: `${service ?? hostOf(url)} has not answered for ${formatDuration(quietMs)}; still waiting.` });
+        return true;
+      }
+      silentMs = quietMs;
+      clock.stalled();
+      controller.abort(new DOMException('The request stalled.', 'TimeoutError'));
+      return false;
+    },
+  });
   let phase = 'answer';
   /** The failure a request that threw `cause` is, named as the read knows it. */
   const failureOf = cause => {
@@ -1017,16 +1083,23 @@ export async function fetchOnce(url, init, { fetchImpl, signal = null, clock = n
     return unansweredFailure(url, label, hosts, cause);
   };
   const finish = () => {
-    cancelWatch?.();
+    silence.stop();
     stopCaller();
+    if (silenceSaid) onWait?.(null);
+    silenceSaid = false;
   };
   // A streamed body is finished by its iterator, not here.
   let streaming = false;
   try {
     const response = await fetchImpl(url, { ...init, signal: controller.signal });
     lastAt = clock.now();
-    clock.answered(lastAt - started);
-    hosts.rememberAnswer(url, lastAt - started);
+    const waitedMs = silence.waitedMs();
+    // An answer the page held measures the page, not the host.
+    if (waitedMs === null) clock.received();
+    else {
+      clock.answered(waitedMs);
+      hosts.rememberAnswer(url, waitedMs);
+    }
     hosts.delivered(url);
     if (!wantsBody(response)) {
       const said = await saidOf(response);
@@ -1070,7 +1143,7 @@ export async function fetchOnce(url, init, { fetchImpl, signal = null, clock = n
       })();
       return { response, bytes: null, said: null, pieces };
     }
-    const bytes = await readBody(response, length => {
+    const bytes = await streamBytes(response.body, length => {
       lastAt = clock.now();
       clock.received();
       hosts.delivered(url);
@@ -1087,6 +1160,9 @@ export async function fetchOnce(url, init, { fetchImpl, signal = null, clock = n
     if (!streaming) finish();
   }
 }
+
+/** Statuses that say the host, or a gateway before it, is busy: asked again for as long as anything is. */
+const BUSY_STATUSES = new Set([408, 429, 502, 503, 504]);
 
 /**
  * Whether a transient failure is worth asking again, given the failures of
@@ -1114,9 +1190,6 @@ export async function fetchOnce(url, init, { fetchImpl, signal = null, clock = n
  * @param {ByteSourceError[]} before - The same request's earlier failures
  * @returns {boolean}
  */
-/** Statuses that say the host, or a gateway before it, is busy: asked again for as long as anything is. */
-const BUSY_STATUSES = new Set([408, 429, 502, 503, 504]);
-
 export function worthAskingAgain(error, before) {
   const { code, details = {} } = error;
   if (code === BYTE_SOURCE_FAILURES.STALLED) return true;
@@ -1148,7 +1221,8 @@ function refusesForNow(error) {
  * (`isTransientFailure`, or as `retryable` decides) that is worth asking
  * again (`worthAskingAgain`), with waits that grow from the link's
  * retransmission timeout (`retryWaitMs`), never shorter than a `Retry-After`
- * asks; a stalled request is repeated at once (its silence was the wait).
+ * asks; a stalled request is repeated at once (its silence was the wait) and
+ * doubles that timeout itself, so it is not counted among the waits.
  * The last failure is thrown once the request was asked again at least
  * `RETRY_AT_LEAST` times over at least `RETRY_FOR_MS`, or the failure is
  * known to stay, saying how many times the request was made.
@@ -1179,7 +1253,7 @@ function refusesForNow(error) {
  * attempt waits for its admission; any other (a `503` of a server
  * preparing what was asked for) holds this request only, and `onWait`
  * hears it (`HostWait`: the host's own words when it sent some, then null
- * once the request is asked again).
+ * once the request asked again settles).
  *
  * @template T
  * @param {(attempt: number) => Promise<T>} attempt
@@ -1206,40 +1280,48 @@ export async function withRetries(attempt, { signal = null, retryable = isTransi
   // the caller's `onWait`, else the link the request runs on (`clock.onWait`,
   // `anndata/open.js` publishes it to its opening).
   const tell = wait => (onWait ?? clock.onWait ?? null)?.(wait);
-  // A repeat said on the progress line (`hostRetrySentence`) until the
-  // request it repeats settles.
-  let retrySaid = false;
-  const settleRetry = () => {
-    if (!retrySaid) return;
-    retrySaid = false;
+  // A wait the host named, or a repeat (`hostRetrySentence`), is said on the
+  // progress line until the request sent after it settles: a server asked
+  // again every second (`Retry-After: 1`, how far it is) reads as one wait.
+  let said = false;
+  const say = wait => {
+    said = true;
+    tell(wait);
+  };
+  const settleSaid = () => {
+    if (!said) return;
+    said = false;
     tell(null);
   };
   // Repeats counted against the patience (RFC 1122 R1, R2), and their waits.
   let repeats = 0;
   let waited = 0;
+  // The waits taken: each next one is twice the last. A stall doubled the link's timeout, which they grow from.
+  let waits = 0;
   // Rounds a host that answered before gave nothing a page may read (`refusesForNow`).
   let refusals = 0;
   for (let n = 0; ; n++) {
     try {
       const value = await attempt(n);
-      settleRetry();
+      settleSaid();
       return value;
     } catch (error) {
-      settleRetry();
+      const repeatable = !signal?.aborted && retryable(error);
+      const named = repeatable ? error.details?.namedWaitMs ?? null : null;
+      // A wait named again takes the place of the one said.
+      if (named === null || error.details.limiting === true) settleSaid();
       if (signal?.aborted) throw abortReason(signal);
-      if (!retryable(error)) throw error;
-      const named = error.details?.namedWaitMs ?? null;
+      if (!repeatable) throw error;
       if (named !== null) {
         // The host said when: no failure. A limit's wait is its budget's.
         if (error.details.limiting !== true) {
           const host = error.details.host ?? null;
-          tell({
+          say({
             host,
             untilMs: named,
             text: error.details.words ?? `${host ?? 'The host'} asked to be asked again in ${formatDuration(named)}.`,
           });
           await sleep(named, signal, clock.after);
-          tell(null);
         }
         continue;
       }
@@ -1294,12 +1376,15 @@ export async function withRetries(attempt, { signal = null, retryable = isTransi
           // the person, wherever it is shown (an opening, a gene, an
           // analysis); the requests, under Details (its cause).
           const what = error.details.asked ?? host;
+          const cause = new ByteSourceError(error.code, asked, { ...error.details, attempts: n + 1 });
+          // A Cellucid server says itself what failed.
+          if (error.details.own != null) throw ownRefusal(error.details.own, error.code, { ...error.details, cause, attempts: n + 1 });
           const kind = error.code === BYTE_SOURCE_FAILURES.RATE_LIMITED ? 'limiting' : hostFaultOfStatus(status);
           const retryAfterMs = retryAfterMilliseconds(error.details?.retryAfter ?? null);
           const fault = { kind, host, status, what, service: null, retryAfterMs };
           throw new ByteSourceError(error.code, hostFaultSentence(fault), {
             ...error.details,
-            cause: new ByteSourceError(error.code, asked, { ...error.details, attempts: n + 1 }),
+            cause,
             attempts: n + 1,
             explained: true,
             hostFault: fault,
@@ -1320,21 +1405,21 @@ export async function withRetries(attempt, { signal = null, retryable = isTransi
       repeats++;
       const stalled = error.code === BYTE_SOURCE_FAILURES.STALLED;
       // A `Retry-After` under a second asks again no sooner than the link's own wait would.
-      const wait = stalled ? null : Math.max(retryAfterMilliseconds(error.details?.retryAfter) ?? 0, retryWaitMs(repeats - 1, clock.timeoutMs, random));
+      const wait = stalled ? null : Math.max(retryAfterMilliseconds(error.details?.retryAfter) ?? 0, retryWaitMs(waits, clock.timeoutMs, random));
       // Said on whatever progress line owns the request: a wait that is
       // really asking again never reads as plain progress.
       const host = error.details?.host ?? hostOf(error.details?.url ?? '') ?? null;
-      tell({
+      say({
         host,
         untilMs: wait,
         text: hostRetrySentence({ host, status: error.details?.status ?? null, service, stalled, waitMs: wait, attempt: n + 2 }),
       });
-      retrySaid = true;
       if (stalled) {
         waited += error.details?.silentMs ?? 0;
         continue;
       }
       waited += wait;
+      waits++;
       await sleep(wait, signal, clock.after);
     }
   }
@@ -1446,19 +1531,19 @@ export function httpByteSource({ url, size, name, identity = null, etag: knownTa
   try {
     parsed = new URL(url);
   } catch {
-    throw new TypeError('httpByteSource needs an absolute URL.');
+    throw new ContractError('http-source-url', 'httpByteSource needs an absolute URL.');
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new TypeError('httpByteSource reads http(s) URLs only.');
+    throw new ContractError('http-source-scheme', 'httpByteSource reads http(s) URLs only.');
   }
   if (!Number.isSafeInteger(size) || size < 0) {
-    throw new TypeError('httpByteSource needs the exact size of the file.');
+    throw new ContractError('http-source-size', 'httpByteSource needs the exact size of the file.');
   }
   if (typeof fetchImpl !== 'function') {
-    throw new TypeError('httpByteSource needs fetch.');
+    throw new ContractError('http-source-fetch', 'httpByteSource needs fetch.');
   }
   if (access !== null && (typeof access !== 'object' || typeof access.target !== 'function')) {
-    throw new TypeError('httpByteSource access needs target({refresh}).');
+    throw new ContractError('http-source-access-target', 'httpByteSource access needs target({refresh}).');
   }
   if (!Array.isArray(mirrors) || mirrors.some(mirror => {
     try {
@@ -1467,16 +1552,16 @@ export function httpByteSource({ url, size, name, identity = null, etag: knownTa
       return true;
     }
   })) {
-    throw new TypeError('httpByteSource mirrors are absolute http(s) URLs.');
+    throw new ContractError('http-source-mirror-url', 'httpByteSource mirrors are absolute http(s) URLs.');
   }
   if (access !== null && mirrors.length > 0) {
-    throw new TypeError('httpByteSource reads a file behind access from its target only, without mirrors.');
+    throw new ContractError('http-source-access-mirrors', 'httpByteSource reads a file behind access from its target only, without mirrors.');
   }
   const unreadableText = typeof access?.unreadable === 'string' ? access.unreadable : null;
   // What a rate-limit answer means at the provider (Google Drive's key, shared by every visitor).
   const limitedText = typeof access?.limited === 'string' ? access.limited : null;
   if (unreadableText !== null && typeof access.confirmUnreadable !== 'function') {
-    throw new TypeError('httpByteSource access that names what an unreadable answer means needs confirmUnreadable().');
+    throw new ContractError('http-source-confirm-unreadable', 'httpByteSource access that names what an unreadable answer means needs confirmUnreadable().');
   }
   const originalUrl = parsed.href;
   const fileName = name ?? (decodeURIComponent(parsed.pathname.split('/').pop() || '') || parsed.host);
@@ -1816,6 +1901,7 @@ export function httpByteSource({ url, size, name, identity = null, etag: knownTa
     policy: withPolicy(REMOTE_POLICY, { concurrency: REMOTE_POLICY.concurrency * bases.length, ...(policy ?? {}) }),
     /** What the host's request budget makes one more request cost now (`hosts.js`), for the reader's plans. */
     requestCostMs: () => hosts.requestCostMs?.(originalUrl) ?? 0,
+    askHost: (options = {}) => source.read(0, 1, options),
     async read(offset, length, { signal = null, link = null, onBytes = null, onWait = null } = {}) {
       requireRange(source, offset, length);
       if (signal?.aborted) throw abortReason(signal);
@@ -1884,6 +1970,10 @@ export function httpByteSource({ url, size, name, identity = null, etag: knownTa
         throw error;
       }
     },
+    readAnew(offset, length, options) {
+      witness.forget('', offset, offset + length);
+      return source.read(offset, length, options);
+    },
   };
   return Object.freeze(source);
 }
@@ -1908,7 +1998,7 @@ export function looksLikeWebPage(bytes) {
   if (!(bytes instanceof Uint8Array) || bytes.length === 0) return false;
   const text = new TextDecoder('utf-8', { fatal: false })
     .decode(bytes.subarray(0, WEB_PAGE_SNIFF_BYTES))
-    .replace(/^﻿/, '');
+    .replace(/^\uFEFF/, '');
   return WEB_PAGE_START.test(text);
 }
 
@@ -1927,6 +2017,27 @@ export function isWebPageAnswer(response, bytes = null) {
   const type = response?.headers?.get?.('Content-Type') ?? '';
   if (!/^\s*(?:text\/html|application\/xhtml\+xml)\s*(?:;|$)/i.test(type)) return false;
   return !(bytes instanceof Uint8Array) || bytes.length === 0 || looksLikeWebPage(bytes);
+}
+
+/**
+ * An answer must be of the file itself before anything it says of the file
+ * (its validators, its size) is believed: a web page in its place, a
+ * refusal, a file not found and a failing server are refused as what they
+ * are, never compared.
+ *
+ * @param {Response} response
+ * @param {{url: string, name?: string}} file
+ * @param {Uint8Array|null} [bytes] - Its body, when read
+ */
+export function requireFileAnswer(response, file, bytes = null) {
+  if (isTransientAnswer(response)) throw transientStatusError(response, file.url);
+  if (!response.ok) throw refusedStatusError(response, file.url);
+  if (!isWebPageAnswer(response, bytes)) return;
+  throw new ByteSourceError(
+    BYTE_SOURCE_FAILURES.UNREADABLE,
+    webPageInsteadOf(file.name ?? file.url, hostOf(file.url)),
+    { status: response.status, url: file.url, explained: true }
+  );
 }
 
 /**
@@ -1985,18 +2096,18 @@ function requireTarget(target) {
     // refused below
   }
   if (parsed === null || (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')) {
-    throw new TypeError('A byte source access target needs an absolute http(s) URL.');
+    throw new ContractError('access-target-url', 'A byte source access target needs an absolute http(s) URL.');
   }
   const headers = target.headers ?? {};
   if (headers === null || typeof headers !== 'object' ||
       Object.values(headers).some(value => typeof value !== 'string')) {
-    throw new TypeError('A byte source access target\'s headers must be strings.');
+    throw new ContractError('access-target-headers', 'A byte source access target\'s headers must be strings.');
   }
   if (target.expiresAt !== undefined && target.expiresAt !== null && !Number.isFinite(target.expiresAt)) {
-    throw new TypeError('A byte source access target\'s expiresAt must be a time in milliseconds.');
+    throw new ContractError('access-target-expires', 'A byte source access target\'s expiresAt must be a time in milliseconds.');
   }
   if (target.lane !== undefined && target.lane !== null && (typeof target.lane !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*$/.test(target.lane))) {
-    throw new TypeError('A byte source access target\'s lane is the name of a query parameter.');
+    throw new ContractError('access-target-lane', 'A byte source access target\'s lane is the name of a query parameter.');
   }
   return Object.freeze({
     url: parsed.href,
@@ -2054,7 +2165,7 @@ export function readFileHead(url, length, { signal = null, fetchImpl = routedFet
 async function readHeadOf(url, length, signal, fetchImpl, clock, once = false, onWait = null) {
   const started = clock.now();
   // Past the HTTP cache, as every range read of a file (`httpByteSource`).
-  const { response, bytes } = await withRetries(async () => {
+  const { response, bytes, said } = await withRetries(async () => {
     const answer = await fetchOnce(url, { headers: { Range: `bytes=0-${length - 1}` }, cache: 'no-store' }, {
       fetchImpl,
       signal,
@@ -2066,7 +2177,7 @@ async function readHeadOf(url, length, signal, fetchImpl, clock, once = false, o
     if (isTransientAnswer(answer.response, answer.said)) throw transientStatusError(answer.response, url, answer.said);
     return answer;
   }, { signal, clock, onWait, random: spreadOf(`${url} 0-${length}`), ...(once ? { retryable: () => false } : {}) });
-  return { response, bytes, ms: clock.now() - started };
+  return { response, bytes, said, ms: clock.now() - started };
 }
 
 /**
@@ -2096,9 +2207,16 @@ async function readHeadOf(url, length, signal, fetchImpl, clock, once = false, o
  * without CORS headers, Firefox and Safari deliver nothing or fail it. The
  * page cannot see the header. A host whose `HEAD` answered (so it lets this
  * site read it) but whose range cannot be read, while the whole file can
- * (one more request, stopped at its first bytes), content-codes it:
+ * (one more request, stopped at its first bytes), content-codes it, or
+ * answers a range with the whole file, which the page cannot tell apart:
  * `contentCoded`, read whole with `rangeSupported: false`, the browser
  * decoding it as it arrives (its size then unknown until it has arrived).
+ *
+ * A web page in the file's place (a network's sign-in, a site's own page for
+ * a path it has nothing at) is refused before its size and validators are
+ * taken for the file's: opened as another version, it would make what this
+ * browser keeps of the file stale. An answer typed as one is read for its
+ * first bytes, which decide (`requireNoWebPage`).
  *
  * @param {string} url
  * @param {{signal?: AbortSignal|null, fetchImpl?: typeof fetch, headBytes?: number, checkRange?: boolean,
@@ -2114,13 +2232,14 @@ async function readHeadOf(url, length, signal, fetchImpl, clock, once = false, o
  *   contentCoded: boolean, head: {bytes: Uint8Array, etag: string|null, ms: number}|null}>}
  */
 export async function probeHttpResource(url, options = {}) {
-  if (!Number.isSafeInteger(options.headBytes ?? 0) || (options.headBytes ?? 0) < 0) throw new TypeError('headBytes must be a whole number of bytes.');
+  if (!Number.isSafeInteger(options.headBytes ?? 0) || (options.headBytes ?? 0) < 0) throw new ContractError('http-probe-head-bytes', 'headBytes must be a whole number of bytes.');
   // The HEAD and the head read go out together: a file replaced between
   // their two answers would be named by one version and read from another.
   // It is probed again, once; two disagreements in a row are a file that
   // keeps changing.
   for (let probe = 0; ; probe++) {
-    const { disagrees, ...probed } = await probeOnce(url, options);
+    const { disagrees, page, ...probed } = await probeOnce(url, options);
+    if (page) await requireNoWebPage(url, options);
     if (!disagrees) return probed;
     if (probe > 0) {
       throw new ByteSourceError(
@@ -2146,11 +2265,18 @@ function versionsDisagree(etag, lastModified, response) {
     (lastModified !== null && modified !== null && lastModified !== modified);
 }
 
+/** Refuse a file whose answer was typed as a web page and starts as one. */
+async function requireNoWebPage(url, { signal = null, fetchImpl = routedFetch, onWait = null, clock = new ResponseClock() }) {
+  const { response, bytes } = await readHeadOf(url, WEB_PAGE_SNIFF_BYTES, signal, fetchImpl, clock, false, onWait);
+  requireFileAnswer(response, { url }, bytes);
+}
+
 async function probeOnce(url, { signal = null, fetchImpl = routedFetch, headBytes = 0, checkRange = false, onWait = null, clock = new ResponseClock() } = {}) {
   let size = null;
   let etag = null;
   let lastModified = null;
   let rangeSupported = null;
+  let page = false;
   let finalUrl = url;
   // The head goes out with the HEAD, not after it: both take one round trip.
   const headRead = headBytes > 0 || checkRange ? readHeadOf(url, Math.max(1, headBytes), signal, fetchImpl, clock, false, onWait) : null;
@@ -2166,6 +2292,7 @@ async function probeOnce(url, { signal = null, fetchImpl = routedFetch, headByte
       onWait,
     });
     if (head.ok) {
+      page = isWebPageAnswer(head);
       const length = Number(head.headers.get('Content-Length'));
       const total = /\/(\d+)\s*$/.exec(head.headers.get('Content-Range') ?? '');
       if (head.status === 206) {
@@ -2185,7 +2312,7 @@ async function probeOnce(url, { signal = null, fetchImpl = routedFetch, headByte
     if (signal?.aborted) throw error;
   }
   if (size !== null && rangeSupported === true && headRead === null) {
-    return { url: finalUrl, size, etag, lastModified, rangeSupported, contentCoded: false, head: null };
+    return { page, url: finalUrl, size, etag, lastModified, rangeSupported, contentCoded: false, head: null };
   }
   if (size !== null && rangeSupported === true) {
     let headOf = null;
@@ -2204,13 +2331,14 @@ async function probeOnce(url, { signal = null, fetchImpl = routedFetch, headByte
     if (failure?.code === BYTE_SOURCE_FAILURES.STALLED) throw failure;
     if (failure !== null || headOf.response.status !== 206 || headOf.bytes?.length !== asked) {
       if ((await wholeIsReadable(finalUrl, signal, fetchImpl)) !== null) {
-        return { url: finalUrl, size, etag, lastModified, rangeSupported: false, contentCoded: true, head: null };
+        return { page, url: finalUrl, size, etag, lastModified, rangeSupported: false, contentCoded: true, head: null };
       }
       // Neither a range nor the whole: the probe stands without the head,
       // and opening's own reads say what fails.
       headOf = null;
     }
     return {
+      page,
       url: finalUrl,
       size,
       etag,
@@ -2230,7 +2358,7 @@ async function probeOnce(url, { signal = null, fetchImpl = routedFetch, headByte
     // answered, but the whole file may (its stated length is the coded one).
     const whole = await wholeIsReadable(url, signal, fetchImpl);
     if (whole === null) throw error;
-    return { url: whole.url, size: size ?? whole.length, etag, lastModified, rangeSupported: false, contentCoded: true, head: null };
+    return { page, url: whole.url, size: size ?? whole.length, etag, lastModified, rangeSupported: false, contentCoded: true, head: null };
   }
   const { response } = read;
   if (response.status === 206) {
@@ -2240,9 +2368,7 @@ async function probeOnce(url, { signal = null, fetchImpl = routedFetch, headByte
     const length = Number(response.headers.get('Content-Length'));
     if (size === null && Number.isSafeInteger(length)) size = length;
   } else {
-    throw new ByteSourceError(BYTE_SOURCE_FAILURES.HTTP, `${url}: the host answered HTTP ${response.status}.`, {
-      status: response.status,
-    });
+    throw refusedStatusError(response, url, read.said);
   }
   if (size === null) {
     throw new ByteSourceError(
@@ -2251,10 +2377,12 @@ async function probeOnce(url, { signal = null, fetchImpl = routedFetch, headByte
     );
   }
   const disagrees = versionsDisagree(etag, lastModified, response);
+  page ||= isWebPageAnswer(response);
   etag ??= response.headers.get('ETag');
   lastModified ??= response.headers.get('Last-Modified');
   return {
     disagrees,
+    page,
     url: response.url || url,
     size,
     etag,

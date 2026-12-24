@@ -1,7 +1,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
-import { openCollapsedPanels } from './helpers/panels.mjs';
+import { openCollapsedPanels, openPhoneSheet } from './helpers/panels.mjs';
 
 const PREPARED_DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=info-popovers-ci`;
@@ -132,7 +132,7 @@ test('compact information popovers are accessible, exclusive, and viewport-safe'
   expect(await localPopover.evaluate(popover => [getComputedStyle(popover).maxHeight, window.innerHeight]))
     .toEqual([`${(await page.evaluate(() => window.innerHeight)) - margin}px`, await page.evaluate(() => window.innerHeight)]);
   await expect(localPopover).toContainText(
-    'File…: an .h5ad, .rds, .rda/.RData, .h5mu, .loom or 10x Cell Ranger .h5 file, or a .zarr.zip archive holding one AnnData or MuData Zarr store'
+    'File…: an .h5ad, .rds, .rda/.RData, .h5mu, .loom or 10x Cell Ranger .h5 file, or a .zarr.zip archive holding one AnnData, MuData or SpatialData Zarr store'
   );
   expect(
     await localPopover.evaluate(popover => popover.parentElement === document.body)
@@ -178,7 +178,7 @@ test('compact information popovers are accessible, exclusive, and viewport-safe'
   // The close button in the tip's title row dismisses it as Escape does.
   await sessionButton.click();
   const sessionPopover = page.locator('#session-state-info-tooltip');
-  await expect(sessionPopover.locator('.info-tip-title')).toHaveText('Share and Load');
+  await expect(sessionPopover.locator('.info-tip-title')).toHaveText('Save and Open');
   await sessionPopover.locator('.info-tip-close').click();
   await expect(sessionPopover).toBeHidden();
   await expect(sessionButton).toBeFocused();
@@ -236,6 +236,8 @@ test('compact information popovers are accessible, exclusive, and viewport-safe'
 
   await page.keyboard.press('Escape');
   await page.setViewportSize({ width: 390, height: 700 });
+  await expect(page.locator('#phone-sheet-bar')).toBeVisible();
+  await openPhoneSheet(page);
   await localButton.click();
   await expect(localPopover).toBeVisible();
   await expectInsideViewport(localPopover, page);

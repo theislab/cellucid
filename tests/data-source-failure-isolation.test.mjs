@@ -139,11 +139,7 @@ test('a source violating the probe contract is isolated, not propagated', async 
   const violation = results.find(
     entry => entry.sourceType === 'contract-violation'
   );
-  assert.ok(violation.error instanceof TypeError);
-  assert.match(
-    violation.error.message,
-    /isAvailable\(\) must resolve to a boolean/
-  );
+  assert.equal(violation.error.code, 'source-is-available-boolean');
   assert.deepEqual(
     results
       .filter(entry => entry.error === null)
@@ -310,14 +306,45 @@ test('a failed refresh is reported on its source, never as a reloaded list', asy
   assert.equal(listed.some(result => result.sourceType === 'gone'), false);
 });
 
+test('a retry asks again the sources that could not read everything, and no other', async () => {
+  const manager = new DataSourceManager();
+  const refreshed = [];
+  const unreadable = { id: 'b', name: 'B', error: new Error('no such file') };
+  let healed = false;
+  const partial = {
+    ...createStubSource('partial', {
+      isAvailable: async () => true,
+      listDatasets: async () => [datasetRecord('a')],
+      refresh() { refreshed.push('partial'); healed = true; },
+    }),
+    unlistedDatasets: () => (healed ? [] : [unreadable]),
+  };
+  manager.registerSource('partial', partial);
+  manager.registerSource('whole', createStubSource('whole', {
+    isAvailable: async () => true,
+    listDatasets: async () => [datasetRecord('c')],
+    refresh() { refreshed.push('whole'); },
+  }));
+  const first = await manager.getAllDatasets();
+  assert.deepEqual(first.map(({ sourceType, unlisted, error }) => [sourceType, unlisted, error]), [
+    ['partial', [unreadable], null], ['whole', [], null],
+  ]);
+  const second = await manager.getAllDatasets({ refresh: true });
+  assert.deepEqual(refreshed, ['partial']);
+  assert.deepEqual(second.map(each => each.unlisted), [[], []]);
+  // Everything is listed now: another retry asks nobody.
+  await manager.getAllDatasets({ refresh: true });
+  assert.deepEqual(refreshed, ['partial']);
+});
+
 test('getAllDatasets rejects unsupported option records', async () => {
   const manager = new DataSourceManager();
   await assert.rejects(
     manager.getAllDatasets({ refreshEverything: true }),
-    /supports only: refresh/i
+    { code: 'source-manager-keys' }
   );
   await assert.rejects(
     manager.getAllDatasets({ refresh: 'yes' }),
-    /refresh must be a boolean/i
+    { code: 'source-manager-refresh-boolean' }
   );
 });

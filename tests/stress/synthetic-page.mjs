@@ -23,12 +23,14 @@
  */
 
 import { createActionCatalog } from '../../assets/js/app/actions/catalog.js';
+import { groupsHeld } from '../../assets/js/app/state/domains/cell-positions.js';
 import { sameValue } from '../../assets/js/app/state/domains/same-value.js';
 import { createActionDispatcher } from '../../assets/js/app/actions/dispatcher.js';
 import { createDomainRegistry, DOMAIN_IDS } from '../../assets/js/app/actions/domains.js';
 import { ACTION_DEFINITIONS } from '../../assets/js/app/actions/definitions/index.js';
 import { createResultEnvelope } from '../../assets/js/app/analysis/shared/analysis-result-session.js';
 import { validateDataMapping } from '../../assets/js/data/data-mapping.js';
+import { LANDS_AT_ONCE } from '../helpers/lands-at-once.mjs';
 
 /** A seeded generator (mulberry32): the same seed builds the same history. */
 export function seededRandom(seed) {
@@ -148,11 +150,12 @@ function differentialResult(random, genes, run) {
   return {
     results,
     summary: {
+      question: 'groups', compared: null, within: null, number: null,
       genesTested: genes.length, genesUntestable: 0, minCells: 10, lowN: [], method: 'wilcox', pConvention: 'exact',
-      correction: 'bh', foldChange: { mode: 'stored', base: null }, matrix: 'mapped', matrixLabel: 'Mapped (X)',
-      replicates: null, groupAName: `Group A ${run}`, groupBName: 'Rest', groupASize: 5000, groupBSize: 7000, duration: 812.5,
+      correction: 'bh', foldChange: { mode: 'stored', base: null, by: 'values' }, matrix: 'mapped', matrixLabel: 'Mapped (X)',
+      donors: null, replicates: null, groupAName: `Group A ${run}`, groupBName: 'Rest', groupASize: 5000, groupBSize: 7000, duration: 812.5,
     },
-    metadata: { pageAName: `Group A ${run}`, pageBName: 'Rest' },
+    metadata: {},
   };
 }
 
@@ -166,7 +169,7 @@ function markersResult(random, genes, groupCount, run) {
         groupId: `category:"cell_type ${g}"`, groupName: `cell_type ${g}`, cellCount: 1000 + g, color: '#aa0000',
         tested: true, small: false, smallFate: null, reference: false,
       })),
-      method: 'wilcox', pConvention: 'exact', correction: 'bh', foldChange: { mode: 'stored', base: null },
+      method: 'wilcox', pConvention: 'exact', correction: 'bh', foldChange: { mode: 'stored', base: null, by: 'values' },
       minCellsPerSide: 10, computedAt: run, computeDuration: 900,
       pValuesByGroup: lane(Float64Array), adjustedPValuesByGroup: lane(Float64Array), scoresByGroup: lane(Float32Array),
       log2FoldChangeByGroup: lane(Float32Array), meanInGroupByGroup: lane(Float32Array), pctInByGroup: lane(Float32Array),
@@ -174,9 +177,9 @@ function markersResult(random, genes, groupCount, run) {
       genesTestedByGroup: Array.from({ length: groupCount }, () => genes.length),
     },
     metadata: {
-      groupBy: 'cell_type', matrix: 'mapped', matrixLabel: 'Mapped (X)', method: 'wilcox', pConvention: 'exact', correction: 'bh',
-      foldChange: { mode: 'stored', base: null }, minCellsPerSide: 10, geneCount: genes.length, groupCount, testedCount: groupCount,
-      skippedGroups: [], pooledGroups: [], lowNGroups: [], cached: false, durationMs: 900,
+      groupBy: 'cell_type', matrix: 'mapped', matrixLabel: 'Mapped (X)', matrixRead: { matrix: 'X', modality: null }, method: 'wilcox', pConvention: 'exact', correction: 'bh',
+      foldChange: { mode: 'stored', base: null, by: 'values' }, minCellsPerSide: 10, geneCount: genes.length, groupCount, testedCount: groupCount,
+      donors: null, unreadGroups: [], skippedGroups: [], pooledGroups: [], lowNGroups: [], cached: false, durationMs: 900,
     },
   };
 }
@@ -188,9 +191,11 @@ function correlationResult(random, cellsPerPage, run) {
     method: 'pearson', slope: random(), intercept: random(),
     xValues: Float32Array.from({ length: cellsPerPage }, () => random()),
     yValues: Float32Array.from({ length: cellsPerPage }, () => random()),
-    xVariable: 'GENE00001', yVariable: 'n_counts', xLabel: 'GENE00001', yLabel: 'n_counts', sampled: false,
+    xVariable: 'GENE00001', yVariable: 'n_counts', xLabel: 'GENE00001', yLabel: 'n_counts',
     colorValues: Array.from({ length: cellsPerPage }, (_, i) => `cell_type ${i % 30}`),
     colorVariable: 'cell_type',
+    // The legend's key of the 30 categories (`DataLayer.categoryKeyOf`).
+    categoryKey: Array.from({ length: 30 }, (_, i) => ({ value: `cell_type ${i}`, name: `cell_type ${i}`, color: `rgb(${(i * 37) % 256},${(i * 91) % 256},${(i * 53) % 256})` })),
   });
   return {
     type: 'correlation', plotType: 'scatterplot', data: [page('page_1'), page('page_2')],
@@ -221,7 +226,7 @@ export function syntheticPage({ dataset, seed = 1, markerGroups = 12, correlatio
     cells: { open: null, genes: null },
     computed: { results: [], inputs: {} },
     mapping: dataset.mapping,
-    expression: { normalize: false, log1p: false },
+    expression: { normalize: false, log1p: false, target: { rule: 'fixed', sum: 10_000, cells: null }, proteins: 'raw' },
     'field-overlays': { renamedFields: [], renamedCategories: [], deletedFields: [], userFields: [] },
     'gene-sets': { sets: [] },
     views: {
@@ -236,10 +241,11 @@ export function syntheticPage({ dataset, seed = 1, markerGroups = 12, correlatio
     camera: { views: [camera(random)] },
     'camera-path': null,
     settings: initialSettings(),
-    analysis: { windows: [], sizes: null, docked: { openMode: null, modes: {} } },
+    analysis: { windows: [], docked: { modes: {} } },
+    figure: { width: 183, letters: 'lower', rows: [] },
     layout: {
       theme: 'light', sections: Object.fromEntries(SECTIONS.map((name, i) => [name, i < 3])),
-      panels: SECTIONS.map(id => ({ id, rect: null })), sidebar: { shown: true, width: 320 },
+      panels: SECTIONS.map(id => ({ id, rect: null })), analysis: { row: null, windows: [], sizes: null }, sidebar: { shown: true, width: 320 },
     },
   };
   /** Time spent in owners' capture and restore (what the real page's owners would spend instead). */
@@ -293,10 +299,16 @@ export function syntheticPage({ dataset, seed = 1, markerGroups = 12, correlatio
   }
   function setAnalysis(kind, result) {
     const docked = state.analysis.docked;
-    const settings = { groupBy: 'cell_type', method: 'wilcox', minCells: 10, topGenes: 50 };
+    // As the analyses export them: what each takes from the page as it opens is among its options.
+    const options = {
+      markers: { groupBy: 'cell_type', method: 'wilcox' },
+      differential: { compare: 'categories', pageA: '', pageB: '', field: 'cell_type', withinField: '' },
+      correlation: {},
+    }[kind];
+    const settings = { options };
     state.analysis = {
       ...state.analysis,
-      docked: { openMode: kind, modes: { ...docked.modes, [kind]: { settings, result } } },
+      docked: { modes: { ...docked.modes, [kind]: { settings, result } } },
     };
   }
 
@@ -351,7 +363,7 @@ export function syntheticPage({ dataset, seed = 1, markerGroups = 12, correlatio
         userFields: [...overlays.userFields, {
           id: `user_${userFieldCounter}`, source: 'obs', kind: 'category', key, deleted: false, purged: false, createdAt: userFieldCounter,
           sourceField: null, operation: null, categories: [...categories], codes: { cells: allCells, values },
-          sourcePages: [], overlapStrategy: 'first', overlapLabel: null, intersectionLabels: false, uncoveredLabel: 'Unassigned', palette: null,
+          groups: groupsHeld(allCells.length, { cells: allCells, values }, categories.length), sourcePages: [], overlapStrategy: 'first', overlapLabel: null, intersectionLabels: false, uncoveredLabel: 'Unassigned', palette: null,
         }],
       };
       perView('active-field', () => ({ source: 'obs', user: `user_${userFieldCounter}` }));
@@ -370,8 +382,7 @@ export function syntheticPage({ dataset, seed = 1, markerGroups = 12, correlatio
       state.layout = { ...state.layout, sections: { ...state.layout.sections, [section]: open } };
     },
     'analysis.open': ({ analysis }) => {
-      state.analysis = { ...state.analysis, docked: { ...state.analysis.docked, openMode: analysis } };
-      state.layout = { ...state.layout, sections: { ...state.layout.sections, Analysis: true } };
+      state.layout = { ...state.layout, sections: { ...state.layout.sections, Analysis: true }, analysis: { ...state.layout.analysis, row: analysis } };
     },
     'analysis.run': ({ analysis }) => {
       analysisRun++;
@@ -395,7 +406,7 @@ export function syntheticPage({ dataset, seed = 1, markerGroups = 12, correlatio
         handlerTime.total += performance.now() - start;
         handlerTime.calls++;
       }
-    });
+    }, dispatcher.catalog.get(type).prepares ? LANDS_AT_ONCE : undefined);
   }
 
   /** Parameters for one action of `kind`, drawn from the page as it is now. */

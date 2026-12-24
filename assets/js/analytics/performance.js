@@ -61,7 +61,7 @@ function observe(type, onEntries, options = {}) {
  */
 export function initPerformanceAnalytics({ dataSourceManager }) {
   if (started) {
-    throw new Error('Performance analytics was started twice.');
+    throw Object.assign(new Error('Performance analytics was started twice.'), { code: 'analytics-performance-twice' });
   }
   started = true;
   if (typeof PerformanceObserver === 'undefined') return;

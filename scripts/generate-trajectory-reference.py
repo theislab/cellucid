@@ -65,6 +65,9 @@ What is written for each:
     scikit-learn's trustworthiness of each at 15 neighbours in the latent
     space (``X_pca``).
 
+It runs only on the references' platform (``scripts/lib/reference_platform.py``
+says which, why, and what to do on another machine).
+
 Runs in the reference environment (``.environments/compute-references``,
 built from ``scripts/compute-references.lock``), offline; nothing at test
 time imports it. ``generate-palantir-reference.py`` imports its shared rules
@@ -84,30 +87,24 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
-import os
 import sys
 import tempfile
 import warnings
 from importlib.metadata import version
 from pathlib import Path
 
-# One thread everywhere, set before numpy loads: ARPACK's products, the neighbours and the layouts then do not
-# depend on how BLAS or numba split a sum across threads.
-for _name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
-              "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS", "NUMBA_NUM_THREADS"):
-    os.environ[_name] = "1"
-
-import anndata as ad  # noqa: E402
-import numpy as np  # noqa: E402
-import scipy.sparse as sp  # noqa: E402
-from scipy.sparse.csgraph import connected_components  # noqa: E402
-from scipy.stats import spearmanr  # noqa: E402
-from sklearn.neighbors import NearestNeighbors  # noqa: E402
+import anndata as ad
+import numpy as np
+import scipy.sparse as sp
+from scipy.sparse.csgraph import connected_components
+from scipy.stats import spearmanr
+from sklearn.neighbors import NearestNeighbors
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import reference_platform  # noqa: E402  (the one platform these bytes hold on)
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = ROOT / "tests" / "fixtures" / "compute" / "trajectory-reference"
 INDEX = "trajectory.json"
-DATASETS = Path(os.environ.get("CELLUCID_DATASETS_ROOT", ROOT.parent / "cellucid-datasets"))
 
 # The defaults of the methods held here (scanpy's own, which the app's diffmap and dpt keep).
 DIFFMAP_COMPONENTS = 15
@@ -164,7 +161,7 @@ class Arrays:
 
 def pancreas():
     """Pancreas as stored, and each stored row's original position."""
-    adata = ad.read_zarr(DATASETS / "anndata" / "pancreas.zarr")
+    adata = ad.read_zarr(reference_platform.store("pancreas"))
     positions = adata.obs["cellucid_original_position"].to_numpy().astype(np.int64)
     if not np.array_equal(np.sort(positions), np.arange(adata.n_obs)):
         raise AssertionError("pancreas.zarr's original positions are not a permutation of its rows")
@@ -388,11 +385,10 @@ def pancreas_reference(arrays: Arrays) -> dict:
 def pbmc_reference(arrays: Arrays) -> dict:
     import scanpy as sc
 
-    catalog = json.loads((DATASETS / "anndata" / "datasets.json").read_text(encoding="utf-8"))
-    entry = next(entry for entry in catalog["datasets"] if entry["id"] == "pbmc10k")
+    path = reference_platform.store("pbmc10k")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        adata = sc.read_10x_h5(str(DATASETS / "anndata" / entry["path"]))
+        adata = sc.read_10x_h5(str(path))
     adata.var_names_make_unique()
     sc.pp.filter_genes(adata, min_cells=MIN_CELLS)
     sc.pp.normalize_total(adata, target_sum=TARGET_SUM)
@@ -412,7 +408,7 @@ def pbmc_reference(arrays: Arrays) -> dict:
     pseudotime = dpt(adata, root)
     print(f"  pbmc dpt: root {root}, unreached {int(np.isnan(pseudotime).sum())}", flush=True)
     return {
-        "source": f"cellucid-datasets/anndata/{entry['path']}",
+        "source": f"cellucid-datasets/anndata/{path.name}",
         "cells": int(adata.n_obs),
         "chain": {"minCells": MIN_CELLS, "targetSum": TARGET_SUM, "highlyVariable": HIGHLY_VARIABLE,
                   "flavor": "seurat", "pcaComponents": PCA_COMPONENTS, "neighbors": NEIGHBOURS,
@@ -486,6 +482,7 @@ def check(target: Path, write_into) -> int:
 
 
 def main() -> int:
+    reference_platform.hold(__file__)
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--check", action="store_true", help="compare with the committed references, write nothing")
     if parser.parse_args().check:

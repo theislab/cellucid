@@ -16,14 +16,14 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
 
 import { plainFigures } from '../tests/helpers/plot-figures.mjs';
 
-const args = process.argv.slice(2);
-const check = args.includes('--check');
-const rootAt = args.indexOf('--root');
+// Strict: an argument it does not know stops it, where a misspelt --check would write.
+const { check, root: named } = parseArgs({ options: { check: { type: 'boolean' }, root: { type: 'string' } } }).values;
 const here = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const root = rootAt === -1 ? here : path.resolve(args[rootAt + 1]);
+const root = named === undefined ? here : path.resolve(named);
 const fixture = path.join(here, 'tests/fixtures/plot-figures.json');
 
 const text = `${JSON.stringify({

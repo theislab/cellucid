@@ -15,16 +15,19 @@ card: an MCP App, `ui://cellucid/view`), `generated/bundle.js` (generated from t
 never edited by hand).
 
 **The tab's side:** `assets/js/app/agent/bridge/` (`relay-client.js`, `relay-protocol.js`,
-`tab-secret.js`, `connect-code.js`, `connect-fragment.js`, `mcp-tools.js`, `mcp-content.js`).
+`tab-secret.js`, `connect-code.js`, `connect-fragment.js`, `mcp-tools.js`, `mcp-content.js`;
+`mcp-protocol.js`: the versions of MCP, its names, error codes and sentences, which `mcp.js`
+reads from the bundle and the Python and R packages from `mcp-tools.json`).
 
 ## Routes
 
 | Route | Method | Who calls it | What it does |
 | --- | --- | --- | --- |
-| `/` | POST | Claude, ChatGPT, any MCP client, with a bearer token | The MCP endpoint. Streamable HTTP, one JSON-RPC message per POST, JSON answers: `initialize`, `ping`, `server/discover`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `resources/templates/list`, `subscriptions/listen`; GET and DELETE answer 405 (no stream, no session), with a sentence that says this is the connector address |
+| `/` | POST | Claude, ChatGPT, any MCP client, with a bearer token | The MCP endpoint. Streamable HTTP, one JSON-RPC message per POST, JSON answers (a `tools/call` with a `progressToken` that takes long: an event stream of what it is doing, its result last): `initialize`, `ping`, `server/discover`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `resources/templates/list`, `subscriptions/listen`; GET and DELETE answer 405 (no stream of the server's own, no session), with a sentence that says this is the connector address |
 | `/health` | GET | anyone | Health: `status`, `contractVersion`, the MCP address, Cellucid version, catalog digest, endpoints |
 | `/.well-known/oauth-protected-resource` | GET | MCP clients | Protected-resource metadata (RFC 9728) for the MCP endpoint; its `resource` is the bare origin |
 | `/.well-known/oauth-authorization-server` | GET | MCP clients | Authorization-server metadata (RFC 8414) |
+| `/.well-known/openai-apps-challenge` | GET | OpenAI | The word in the setting `OPENAI_APPS_CHALLENGE`, by which OpenAI's plugin directory sees that this server is its publisher's; 404 while it is not set |
 | `/oauth/register` | POST | MCP clients | Dynamic Client Registration (RFC 7591) |
 | `/oauth/authorize` | GET | the person's browser, sent by the client | Checks the request, shows the waiting page with the connect code and "Open Cellucid to approve" |
 | `/oauth/authorize/wait` | POST | the waiting page only | Long poll until the person allowed or denied in Cellucid (or cancel) |
@@ -231,17 +234,33 @@ npx --yes wrangler@4.115.0 secret put ALLOWED_ORIGINS --config wrangler.relay.js
 
 Regenerate the bundle after changing an action, the instructions, the protocol or the
 version: `node scripts/generate-relay-bundle.mjs` (`tests/relay-bundle-contract.test.mjs`
-fails until then). A local relay: `npx --yes wrangler@4.115.0 dev --config wrangler.relay.jsonc`
-with the secrets in `.dev.vars`, and on a local Cellucid page on the same loopback host name
-(`http://localhost:8000` with `http://localhost:8787`: the approver cookie ignores ports but not
-host names) `window.__CELLUCID_RELAY_ORIGIN__ = 'http://localhost:8787'` before the bridge starts;
-approve in Chromium or Firefox (Safari keeps no `Secure` cookie from `http://localhost`).
+fails until then).
+
+**A local relay.** Two lines in `.dev.vars` beside `wrangler.relay.jsonc` (git ignores the file),
+then the command, and it answers at `http://localhost:8787/health`:
+
+```text
+RELAY_SIGNING_KEY=<a line the node command above prints>
+ALLOWED_ORIGINS=http://localhost:8000
+```
+
+```text
+npx --yes wrangler@4.115.0 dev --config wrangler.relay.jsonc --host localhost:8787
+```
+
+- `--host` is the address it is reached at. Without it wrangler gives every request the public
+  address of `routes`, over http, and the relay answers all of them 400 ("over https only").
+- The Cellucid page is a local one on the same loopback host name (`http://localhost:8000`: the
+  approver cookie ignores ports but not host names), with
+  `window.__CELLUCID_RELAY_ORIGIN__ = 'http://localhost:8787'` before the bridge starts.
+- Approve in Chromium or Firefox (Safari keeps no `Secure` cookie from `http://localhost`).
 
 **Live check** (after a deploy; not in CI, it needs the network): `node scripts/relay-live-check.mjs
 [--relay https://<relay>] [--idle 90] [--port 8000] [--out results.json]` is the MCP client of the deployed
 relay and a Chromium page of this checkout is the person's tab, in the relay's site as a claim
 needs: served as `https://www.cellucid.com` (an allowed origin) for the deployed relay, or on
-`http://127.0.0.1:<port>` for a local relay (`--relay http://127.0.0.1:8787`):
+`http://127.0.0.1:<port>` for a local relay (`--relay http://127.0.0.1:8787`, the relay started with
+`--host 127.0.0.1:8787` and `ALLOWED_ORIGINS=http://127.0.0.1:8000`):
 discovery, Dynamic Client Registration, PKCE, the waiting page shown in that browser (its approver
 cookie), the approval link and a typed code approved in the tab, a link from another browser refused, both protocol eras, tool calls reaching the tab and back (a dataset opened, a coloring
 recorded as the agent's step, a picture as image content, one too large left out), the view
@@ -272,12 +291,20 @@ mcp-publisher publish relay/server.json
 ```
 
 `tests/mcp-registry-contract.test.mjs` keeps the file in the registry's shape, its remote the
-deployed address and its version the release. The Claude connector directory
-(claude.ai/directory/manage) and ChatGPT's (platform.openai.com) take a submission with the
-privacy policy (`https://www.cellucid.com/privacy.html`), the documentation
-(`https://docs.cellucid.com/en/latest/user_guide/web_app/g_agents/02_connect_claude_and_chatgpt.html`),
-a support contact and reviewer instructions; every tool already carries a title and
-`readOnlyHint`, `destructiveHint` and `openWorldHint` (`mcp-tools.js`).
+deployed address and its version the release.
+
+## The vendors' directories (owner)
+
+- **ChatGPT and Codex** (platform.openai.com/plugins) take a ZIP file: cellucid-python writes it, with
+  every text, the icon and the test cases, from the source of all the AI apps' files:
+  `python scripts/generate_agent_apps.py --openai cellucid-openai.zip`. Their form then shows a word; give it to the
+  relay and press Connect:
+  `npx --yes wrangler@4.115.0 secret put OPENAI_APPS_CHALLENGE --config wrangler.relay.jsonc`.
+- **Claude** (claude.ai/directory/manage, *MCP connector*) reads the server at its address; the name, the
+  description and the links are the ZIP's.
+
+Both read every tool with its title and its hints (`mcp-tools.js`): `destructiveHint` is true where a step of the
+history cannot take back what a tool does.
 
 **Tests:** `tests/relay-oauth.test.mjs`, `tests/relay-mcp.test.mjs` (the Worker on an
 in-memory Workers runtime, `tests/helpers/relay-runtime.mjs`),

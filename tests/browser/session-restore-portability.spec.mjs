@@ -153,7 +153,7 @@ async function beginStep(page) {
 /** Title and message, now, of every notification published since the step began. */
 async function publishedNotifications(page) {
   const notices = await notificationsShown(page, { since: stepMarks.get(page) ?? null });
-  return notices.map(({ title, message }) => ({ title, message }));
+  return notices.map(({ type, title, message }) => ({ type, title, message }));
 }
 
 async function expectAnnounced(page, predicate, count, description) {
@@ -181,8 +181,10 @@ function breakFirstSelect(value) {
   return Object.values(value).some(breakFirstSelect);
 }
 
-const restored = ({ message }) => message === RESTORED;
-const loadingFailed = ({ title }) => title === 'Loading failed';
+/** A load that put back every part: said alone, or after what it was loaded beside. */
+const restored = ({ message }) => message.endsWith(RESTORED);
+/** A session load's own card, ended in a failure. */
+const loadingFailed = ({ title, type }) => type === 'error' && title.startsWith('Load the ');
 const sampleViewUnavailable = ({ title }) => title === 'Sample view unavailable';
 
 async function readLiveOrbit(page) {
@@ -235,10 +237,10 @@ test('a session saved by another engine restores, and says so once', async ({
   );
   // Load State adds no third announcement of the same event, and the offer to undo the load
   // is not a second notice of it. One notice says how the load ended: the restore,
-  // what it added beside the trackers shown, and Undo. (The progress card, published only when the
-  // read outlasts NOTICE_AFTER_MS, gives way to it and says nothing of the outcome.)
-  expect((await publishedNotifications(page)).filter(notice => notice.title !== 'Loading')).toEqual([
-    { title: 'Loaded "Tracker 1 (shared)" beside yours', message: RESTORED },
+  // what it added beside the histories shown, and Undo. (The load's progress card, of the same title and
+  // published only when the read outlasts NOTICE_AFTER_MS, gives way to it and says nothing of the outcome.)
+  expect((await publishedNotifications(page)).filter(notice => notice.type !== 'progress' && notice.type !== 'loading')).toEqual([
+    { type: 'success', title: 'Load the session file', message: `Loaded "History 1 (shared)" beside yours. ${RESTORED}` },
   ]);
   // The kept view comes back beside the live view.
   await expect(page.locator('#split-view-badges-list .split-badge')).toHaveCount(2);
@@ -367,30 +369,50 @@ async function servePublishedDefault(page, stateBytes) {
   );
 }
 
-test('a published sample view: applied, refused, of an earlier version, of another format, and from a linked catalog', async ({
-  page,
-}, testInfo) => {
-  // One session is saved once; each step publishes a variant of it as the
-  // sample's starting view and starts the page again, which is its subject.
-  const productErrors = observeProductErrors(page);
+/** The lit view `savedLitView` saved: its session's bytes and its orbit. */
+let litView = null;
+
+/**
+ * The session the tests below publish variants of, and the orbit it holds:
+ * saved once in a worker, by the first of them that runs there.
+ */
+async function savedLitView(page, testInfo) {
+  if (litView !== null) return litView;
   await openDataset(page);
+  // The sample is 2-D: with no view of its own it opens with flat dots. The
+  // view saved here is lit, as a person may keep it.
+  await expect(page.locator('#lighting-strength')).toHaveValue('0');
+  await page.locator('#lighting-strength').fill('45');
+  await page.locator('#lighting-strength').dispatchEvent('input');
   await poseCamera(page);
   const savedOrbit = await readLiveOrbit(page);
-  const saved = await saveSession(page, testInfo, 'published.cellucid-session');
-  const publish = async stateBytes => {
-    await page.unrouteAll({ behavior: 'wait' });
-    await servePublishedDefault(page, stateBytes);
-  };
-  const reopen = async () => {
-    await page.reload({ waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
-    await openCollapsedPanels(page);
-  };
+  litView = { savedOrbit, saved: await saveSession(page, testInfo, 'published.cellucid-session') };
+  return litView;
+}
+
+/** The sample's starting view from here on: `stateBytes`. */
+async function publish(page, stateBytes) {
+  await page.unrouteAll({ behavior: 'wait' });
+  await servePublishedDefault(page, stateBytes);
+}
+
+/** The page started on the sample with `stateBytes` as its starting view. */
+async function openPublished(page, stateBytes) {
+  await publish(page, stateBytes);
+  await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
+  await dismissWelcome(page);
+  await openCollapsedPanels(page);
+}
+
+test('a published sample view: applied without a word, and one of an earlier version with what it skipped', async ({
+  page,
+}, testInfo) => {
+  const productErrors = observeProductErrors(page);
+  const { saved, savedOrbit } = await savedLitView(page, testInfo);
 
   await test.step('a published sample view saved by another engine applies, without a word', async () => {
     const errorsBefore = productErrors.length;
-    await publish(await rewriteSession(saved, moveDerivedCameraBits, { startingView: true }));
-    await reopen();
+    await openPublished(page, await rewriteSession(saved, moveDerivedCameraBits, { startingView: true }));
     await expect(page.locator('html')).toHaveAttribute(
       'data-startup-phase',
       'ready',
@@ -399,6 +421,9 @@ test('a published sample view: applied, refused, of an earlier version, of anoth
       () => readLiveOrbit(page),
       { message: 'the sample view moves the camera to its saved pose' },
     ).toEqual(savedOrbit);
+    // A saved view keeps its own lighting, drawn so.
+    await expect(page.locator('#lighting-strength')).toHaveValue('45');
+    expect(await page.evaluate(() => window._cellucidViewer.getRenderState().lightingStrength)).toBe(0.45);
     const published = await publishedNotifications(page);
     expect(
       published.filter(restored),
@@ -435,8 +460,7 @@ test('a published sample view: applied, refused, of an earlier version, of anoth
     );
     expect(rewroteSelect, 'the saved session must contain a select').not.toBeNull();
     expect(lacked, 'the saved session must contain a switch').not.toBeNull();
-    await publish(stateBytes);
-    await reopen();
+    await openPublished(page, stateBytes);
     await expect(page.locator('html')).toHaveAttribute('data-startup-phase', 'ready');
     await expect.poll(
       () => readLiveOrbit(page),
@@ -459,40 +483,51 @@ test('a published sample view: applied, refused, of an earlier version, of anoth
     expect(published.filter(loadingFailed)).toEqual([]);
     expect(productErrors.slice(errorsBefore).filter(text => !/saved setting/.test(text))).toEqual([]);
   });
+});
 
-  await test.step('a published sample view of another session format: the dataset opens on its default view, with one short line', async () => {
-    // The app and the datasets are deployed minutes apart: a new app meets an
-    // old view, or a cached app a new one. No format is read but this one, and
-    // nothing about formats reaches the person.
-    const errorsBefore = productErrors.length;
-    const signature = Buffer.from('CELLUCID_SESSION/4\n');
-    expect(saved.subarray(0, signature.length).equals(signature)).toBe(true);
-    for (const prefix of ['CELLUCID_SESSION/3\n', 'CELLUCID_SESSION/9\n']) {
-      await publish(Buffer.concat([Buffer.from(prefix), saved.subarray(signature.length)]));
-      await reopen();
-      await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
-      await expectAnnounced(
-        page,
-        ({ message }) => /starting view isn’t available right now/.test(message),
-        1,
-        `${prefix.trim()}: one short line`,
-      );
-      const published = await publishedNotifications(page);
-      expect(published.filter(sampleViewUnavailable)).toEqual([]);
-      expect(published.filter(loadingFailed)).toEqual([]);
-      expect(published.filter(({ message }) => /session format|earlier version|newer version/i.test(message))).toEqual([]);
-      await expect(page.locator('#notification-center .notification-error')).toHaveCount(0);
-      // The dataset's history starts from what is shown, after the line is said.
-      await waitForHistory(page);
-    }
-    expect(productErrors.slice(errorsBefore)).toEqual([]);
-  });
+test('a published sample view of another session format: the dataset opens on its default view, with one short line', async ({
+  page,
+}, testInfo) => {
+  const productErrors = observeProductErrors(page);
+  const { saved } = await savedLitView(page, testInfo);
+  // The app goes live after its tests and the datasets with their push: the
+  // app of before meets a new view, or a new app an old one. No format is read but this one, and
+  // nothing about formats reaches the person.
+  const signature = Buffer.from('CELLUCID_SESSION/5\n');
+  expect(saved.subarray(0, signature.length).equals(signature)).toBe(true);
+  for (const prefix of ['CELLUCID_SESSION/3\n', 'CELLUCID_SESSION/9\n']) {
+    await openPublished(page, Buffer.concat([Buffer.from(prefix), saved.subarray(signature.length)]));
+    await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+    await expectAnnounced(
+      page,
+      ({ message }) => /starting view isn’t available right now/.test(message),
+      1,
+      `${prefix.trim()}: one short line`,
+    );
+    const published = await publishedNotifications(page);
+    expect(published.filter(sampleViewUnavailable)).toEqual([]);
+    expect(published.filter(loadingFailed)).toEqual([]);
+    expect(published.filter(({ message }) => /session format|earlier version|newer version/i.test(message))).toEqual([]);
+    await expect(page.locator('#notification-center .notification-error')).toHaveCount(0);
+    // The dataset's own opening: flat dots.
+    await expect(page.locator('#lighting-strength')).toHaveValue('0');
+    // The dataset's history starts from what is shown, after the line is said.
+    await waitForHistory(page);
+  }
+  expect(productErrors).toEqual([]);
+});
+
+test('a published sample view: applied from a linked catalog, and said once when it cannot be applied', async ({
+  page,
+}, testInfo) => {
+  const productErrors = observeProductErrors(page);
+  const { saved, savedOrbit } = await savedLitView(page, testInfo);
 
   await test.step('a published sample view applies when its catalog is opened from a link', async () => {
     // datasets.json is one format however it is opened: the same catalog
     // linked with ?data= applies the default session it names.
     const errorsBefore = productErrors.length;
-    await publish(await rewriteSession(saved, {}, { startingView: true }));
+    await publish(page, await rewriteSession(saved, {}, { startingView: true }));
     const link = `${SAMPLE_ORIGIN}/tests/browser/fixtures/catalog/`;
     await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&data=${encodeURIComponent(link)}`, { waitUntil: 'domcontentloaded' });
     await openCollapsedPanels(page);
@@ -530,10 +565,7 @@ test('a published sample view: applied, refused, of an earlier version, of anoth
       { startingView: true },
     );
     expect(brokeCamera, 'the saved session must hold a camera').toBe(true);
-    await publish(stateBytes);
-    await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-    await dismissWelcome(page);
-    await openCollapsedPanels(page);
+    await openPublished(page, stateBytes);
     await expectAnnounced(
       page,
       sampleViewUnavailable,

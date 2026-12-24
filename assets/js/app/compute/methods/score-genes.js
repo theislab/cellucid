@@ -10,10 +10,9 @@
 import { PLAIN_QUOTE, quoteName } from '../../actions/targets/names.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { portableNames } from '../../../data/anndata/write/names.js';
-import { SCORE_GENES_KERNEL } from '../kernels/score-genes.js';
-import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
+import { cellsWords, defineMethod, matrixWords, pythonLiteral } from './define-method.js';
 import { matrixCode } from './lines.js';
-import { MAPPED_MATRIX_OPTION, SCORE_VALUES_OPTION, SEED_OPTION, VALUES_PLACE, scoreValuesCode } from './shared.js';
+import { MAPPED_MATRIX_OPTION, SCORE_VALUES_OPTION, SEED_OPTION, TOTALS_REFUSALS, scoreValuesCode, scoreValuesSaid, sharedNamesCode, CLR_CITE, PROTEIN_REFUSALS, featureNoun } from './shared.js';
 
 /** scanpy's name of a score when told none: the result's name when the list has none to give. */
 const USUAL_NAME = 'score';
@@ -54,6 +53,7 @@ function referenceOf(params) {
 
 export const SCORE_GENES = defineMethod({
   id: 'score-genes',
+  version: 2,
   family: 'scores',
   scanpy: 'tl.score_genes',
   reference: referenceOf,
@@ -64,8 +64,8 @@ export const SCORE_GENES = defineMethod({
   options: [
     {
       key: 'gene_list', kind: 'gene-sets', single: true, required: true, label: 'Gene list', default: null, defaultText: 'None chosen yet', scanpy: 'gene_list',
-      means: '{name, genes}: its genes matched to the matrix\'s by name, ignoring case; its name is the result\'s.',
-      help: 'The genes scored, as one named set: typed, pasted, imported from a file, taken from a marker genes result or a notebook, or a built-in list. Genes are matched to the matrix\'s gene names, ignoring case; those it does not hold are left out and listed. The set\'s name is the field\'s name unless you give another.',
+      means: '{name, genes}, or {name, library} for a published set (a pathway, a process): never its genes from memory. Matched to the matrix\'s genes by name, ignoring case; its name is the result\'s.',
+      help: 'The genes scored, as one named set: typed, pasted, imported from a file, taken from the library (Hallmark, Reactome, GO and others), a marker genes result or a notebook, or a built-in list. Genes are matched to the matrix\'s gene names, ignoring case; those it does not hold are left out and listed. The set\'s name is the field\'s name unless you give another.',
     },
     {
       key: 'flavor', kind: 'select', label: 'Score', default: 'module', scanpy: null,
@@ -96,7 +96,8 @@ export const SCORE_GENES = defineMethod({
     { role: 'genes', kind: 'geneList', option: 'gene_list' },
   ],
   outputs: [
-    { role: 'score', structure: 'obs.numbers', final: true },
+    // Less the control genes, or in standard deviations from the cells' mean: 0 says something. A mean, a median and UCell's rank have no such 0.
+    { role: 'score', structure: 'obs.numbers', final: true, signed: params => params.flavor === 'module' || params.flavor === 'mean_z' },
     { role: 'record', structure: 'uns.record', final: true },
   ],
   name: {
@@ -105,16 +106,21 @@ export const SCORE_GENES = defineMethod({
     keys: base => ({ score: base, record: base }),
     argument: 'score_name',
   },
-  kernel: SCORE_GENES_KERNEL,
   refusals: {
+    ...TOTALS_REFUSALS,
     'no-genes': ({ set, asked }) => (asked === 0
       ? `${set === null ? 'The gene list' : `The gene set ${quoteName(set)}`} names no gene: add the genes to score.`
       : `None of the ${formatCountOf(asked, 'gene')} of ${set === null ? 'the gene list' : `the gene set ${quoteName(set)}`} is a gene of the matrix it reads.`),
+    ...PROTEIN_REFUSALS,
     'needs-counts': () => 'Normalized values are made from counts, and this matrix holds values that are not counts: score them as stored, or choose a matrix of counts.',
     'max-rank': ({ maxRank, genes }) => `UCell's rank cutoff (${maxRank}, at most the genes of the matrix) must be more than half of one more than the list's ${formatCountOf(genes, 'gene')}: raise Max rank, or score fewer genes.`,
+    'no-cell-scored': ({ genes, constant }) => (constant === genes
+      ? `No gene of the list varies over the cells, so none has a z-score: score its ${FLAVORS.mean.words} instead, or another list.`
+      : 'No cell has a finite value of a gene of the list, so none has a score: choose another matrix, or another list.'),
   },
   recorded: {
     gene_list_missing: 'Genes not in the matrix',
+    gene_list_shared: 'Names of several genes (first scored)',
     target_sum: 'Normalized to',
     totals: 'Cell totals',
   },
@@ -139,15 +145,15 @@ export const SCORE_GENES = defineMethod({
     const list = params.gene_list;
     const what = list === null || list === undefined ? 'a gene list' : quote.bare(list.name);
     const how = params.flavor === 'module' || params.flavor === undefined ? '' : ` (${FLAVORS[params.flavor].words})`;
-    const made = typeof outcome?.genes === 'number' ? `: ${formatCountOf(outcome.genes, 'gene')}` : '';
+    const made = typeof outcome?.genes === 'number' ? `: ${formatCountOf(outcome.genes, featureNoun(params))}` : '';
     const name = typeof outcome?.name === 'string' ? ` as ${quote.bare(outcome.name)}` : '';
-    return `Scored ${what}${how}${cellsWords(params.cells, quote)}${name}${made}`;
+    return `Scored ${what}${how}${scoreValuesSaid(params)}${matrixWords(params.matrix, quote)}${cellsWords(params.cells, quote)}${name}${made}`;
   },
   code: (params, read = {}) => {
     const { before, data, layer, layerName } = matrixCode(params, read);
     const genes = params.gene_list?.genes ?? [];
     const name = params.key_added ?? usualName(params.gene_list);
-    const lines = [...before, ...scoreValuesCode(params, data, layer)];
+    const lines = [...before, ...sharedNamesCode(params.gene_list_shared ?? [], data), ...scoreValuesCode(params, data, layer)];
     if (params.flavor === 'module' || params.flavor === undefined) {
       const args = [data, `gene_list=${pythonLiteral(genes)}`, `ctrl_size=${params.ctrl_size ?? USUAL_CONTROLS}`, `n_bins=${params.n_bins ?? USUAL_BINS}`,
         `score_name=${pythonLiteral(name)}`, `random_state=${params.random_state ?? 0}`, 'use_raw=False', ...layer];
@@ -181,14 +187,15 @@ export const SCORE_GENES = defineMethod({
     { text: 'Satija, R., Farrell, J. A., Gennert, D., Schier, A. F. & Regev, A. Spatial reconstruction of single-cell gene expression data. Nat. Biotechnol. 33, 495-502 (2015).', doi: '10.1038/nbt.3192', when: params => params.flavor === 'module' },
     { text: 'Andreatta, M. & Carmona, S. J. UCell: robust and scalable single-cell gene signature scoring. Comput. Struct. Biotechnol. J. 19, 3796-3798 (2021).', doi: '10.1016/j.csbj.2021.06.043', when: params => params.flavor === 'ucell' },
     { text: 'Wolf, F. A., Angerer, P. & Theis, F. J. SCANPY: large-scale single-cell gene expression data analysis. Genome Biol. 19, 15 (2018).', doi: '10.1186/s13059-017-1382-0' },
+    CLR_CITE,
   ],
   differsFromReference: [
     'The module score\'s controls are drawn by Cellucid\'s own seeded stream, not numpy\'s: they are scanpy\'s where every bin a gene of the list falls in holds at most the control size, and within scanpy\'s spread across seeds where a bin holds more.',
     'A module score that finds no control gene is the list\'s mean, with a note; scanpy refuses it.',
     'The score is written in single precision (float32); scanpy writes float64.',
-    'Genes are matched to the matrix\'s names ignoring case, and a symbol renamed since a list Cellucid ships was written (MLF1IP) finds its current name (CENPU); scanpy matches names exactly.',
-    `Automatic values are those ${VALUES_PLACE} shows; scanpy reads the matrix as stored.`,
-    'The mean, the median, the mean z-score and UCell are the Gene signature analysis\'s flavours, which scanpy has not.',
+    'Genes are matched to the matrix\'s names ignoring case, and a symbol renamed since a list Cellucid ships was written (MLF1IP) finds its current name (CENPU); scanpy matches names exactly. A name the file gives to several genes is the first of them, as after scanpy\'s `var_names_make_unique`, and the result says so.',
+    'Automatic values of a matrix of counts are normalized and log1p taken; scanpy reads the matrix as stored, whatever it holds.',
+    'The mean, the median, the mean z-score and UCell are the Gene signature analysis\'s flavors, which scanpy has not.',
     'The result is the same in every browser and on any number of cores.',
   ],
 });

@@ -42,7 +42,7 @@ import { removeUnpacked, unpackedCorpus } from './helpers/formats-corpus.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { act, installComputed } from './helpers/computed.mjs';
 import { TRAJECTORY_FIXTURE, TRAJECTORY_NULLABLE_TEXT_FIXTURE, TRAJECTORY_RUNS } from './helpers/compute-first-class.mjs';
-import { copyElements, saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
+import { copyElements, nextSaveEnd, saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
 import { SKIP as PYTHON_SKIP, python } from '../helpers/anndata-copy-python.mjs';
 
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=history-anndata-copy`;
@@ -183,7 +183,9 @@ test('saved from the History menu: labels, a field, a highlight and a gene set i
   const dialog = browserName === 'chromium';
   if (dialog) await stubSaveDialog(page, { real: true });
   const downloaded = dialog ? null : page.waitForEvent('download');
+  const ended = await nextSaveEnd(page);
   await chooseSave(page);
+  expect(await ended(), 'the save ended without a failure').toBeNull();
   const saved = page.locator('.notification', { hasText: /Saved .* with this state\.zarr\.zip/ });
   await expect(saved).toHaveCount(1);
   let base64;
@@ -273,7 +275,9 @@ test('a MuData dataset is saved as a Cellucid-ready MuData, the highlight on its
     const dialog = browserName === 'chromium';
     if (dialog) await stubSaveDialog(page, { real: true });
     const downloaded = dialog ? null : page.waitForEvent('download');
+    const ended = await nextSaveEnd(page);
     await chooseSave(page);
+    expect(await ended(), 'the save ended without a failure').toBeNull();
     await expect(page.locator('.notification', { hasText: /Saved .*\.zarr\.zip/ })).toHaveCount(1);
     let base64;
     if (dialog) {

@@ -14,7 +14,8 @@
  * which Plotly never holds: each is painted where and in the color Plotly's
  * SVG point of the same value is, at its size, and hovered as Plotly hovers it
  * (`helpers/point-layer-held.mjs`); a reference line's hover answers
- * along its whole length, on a log axis and over a histogram's bars. A plot
+ * along its whole length, on a log axis and over a histogram's bars. The dots
+ * of a size key are measured beside the plot's own, from the pixels of both. A plot
  * whose point images cannot be drawn (their worker fails) fails its render
  * saying why, leaves no rejection unhandled (Plotly is never handed one), and
  * draws them on its next render.
@@ -28,7 +29,7 @@ test('the point layer draws every point where Plotly puts it, with the same hove
   const report = await page.evaluate(async () => {
     const box = (await import('/assets/js/app/analysis/plots/types/boxplot.js')).default;
     const violin = (await import('/assets/js/app/analysis/plots/types/violinplot.js')).default;
-    const { createMinimalPlotly, getPlotlyConfig } = await import('/assets/js/app/analysis/plots/plot-base.js');
+    const { createMinimalPlotly, getPlotlyConfig } = await import('/assets/js/app/analysis/plots/plotly-loader.js');
     const Plotly = await createMinimalPlotly();
 
     let state = 77;
@@ -189,7 +190,7 @@ test('the volcano paints every gene from its values where and in the color Plotl
   await openPlotHarness(page);
   const report = await page.evaluate(async () => {
     const volcano = (await import('/assets/js/app/analysis/plots/types/volcanoplot.js')).default;
-    const { createMinimalPlotly, getPlotlyConfig } = await import('/assets/js/app/analysis/plots/plot-base.js');
+    const { createMinimalPlotly, getPlotlyConfig } = await import('/assets/js/app/analysis/plots/plotly-loader.js');
     const { heldToPlotly } = await import('/tests/browser/helpers/point-layer-held.mjs');
     const Plotly = await createMinimalPlotly();
     let state = 9;
@@ -208,8 +209,6 @@ test('the volcano paints every gene from its values where and in the color Plotl
         meanB: random(),
       };
     });
-    const { getPlotTheme } = await import('/assets/js/app/analysis/shared/plot-theme.js');
-    await document.fonts.load(`10px ${getPlotTheme().fontFamily}`);
     const host = document.getElementById('plot-host');
     const divs = [0, 1].map(() => {
       const div = document.createElement('div');
@@ -253,11 +252,10 @@ test('the dot plot paints every dot at its own size, in the color and with the o
   await openPlotHarness(page);
   const report = await page.evaluate(async () => {
     const dotplot = (await import('/assets/js/app/analysis/plots/types/dotplot.js')).default;
-    const { createMinimalPlotly, getPlotlyConfig } = await import('/assets/js/app/analysis/plots/plot-base.js');
+    const { createMinimalPlotly, getPlotlyConfig } = await import('/assets/js/app/analysis/plots/plotly-loader.js');
     const { heldToPlotly } = await import('/tests/browser/helpers/point-layer-held.mjs');
-    const { getPlotTheme } = await import('/assets/js/app/analysis/shared/plot-theme.js');
+    const { drawnAlone } = await import('/tests/helpers/dotplot-blocks.mjs');
     const Plotly = await createMinimalPlotly();
-    await document.fonts.load(`10px ${getPlotTheme().fontFamily}`);
     let state = 31;
     const random = () => {
       state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
@@ -270,10 +268,10 @@ test('the dot plot paints every dot at its own size, in the color and with the o
     const fraction = Float64Array.from({ length: n }, (_, i) => (i % 17 === 0 ? 0 : random()));
     const color = Float64Array.from({ length: n }, (_, i) => (i % 19 === 0 ? Number.NaN : random() * 3 - 1));
     const data = {
-      genes, geneSets: [{ name: 'genes', start: 0, end: genes.length }], groups, cellCounts: groups.map(() => 500),
+      ...drawnAlone(genes), geneSets: [{ name: 'genes', start: 0, end: genes.length }], groups, cellCounts: groups.map(() => 500),
       measured: new Uint32Array(n).fill(500), color, fraction, mean: Float64Array.from(color, value => value + 2),
-      colorLabel: 'Mean expression', colorMap: 'Reds', maxDotSize: 'auto', cellSizePx: 40, layout: 'dot',
-      bins: 0, range: new Float64Array(0), density: new Float64Array(0), swap: false, showSingleSetName: true,
+      maxDotSize: 'auto', layout: 'dot',
+      bins: 0, range: new Float64Array(0), density: new Float64Array(0), swap: false, splits: null, showSingleSetName: true,
     };
     const host = document.getElementById('plot-host');
     const divs = [0, 1].map(() => {
@@ -299,13 +297,89 @@ test('the dot plot paints every dot at its own size, in the color and with the o
   expect(report.failures).toEqual([]);
 });
 
+/** The boxes both plots of dots are drawn in: the panel at its narrowest and at its usual width, a window, and a figure one column wide. */
+const DOT_BOXES = Object.freeze([
+  Object.freeze({ name: 'narrow panel', width: 210 }), Object.freeze({ name: 'panel', width: 336 }), Object.freeze({ name: 'window', width: 980, height: 640 }),
+  Object.freeze({ name: 'figure', file: Object.freeze({ width: 89, height: 70, dpi: 300 }) }),
+]);
+
+for (const type of ['dotplot', 'enrichment']) {
+  test(`a dot of the size key of the ${type === 'dotplot' ? 'dot plot' : 'enrichment plot'} is as large as the plot's dot of the same value, and a dot has its color on the color bar, with few groups and many, in the panel, the window and a figure one column wide`, async ({ page }) => {
+    test.setTimeout(120_000);
+    await openPlotHarness(page);
+    for (const groups of [2, 11, 24]) {
+      for (const box of DOT_BOXES) {
+        const where = `${groups} groups, ${box.name}`;
+        const drawn = await page.evaluate(async args => {
+          const { drawnDots } = await import('/tests/browser/helpers/drawn-dots.mjs');
+          const { drawnAlone } = await import('/tests/helpers/dotplot-blocks.mjs');
+          const dots = args.type === 'dotplot';
+          const plot = await import(`/assets/js/app/analysis/plots/types/${dots ? 'dotplot' : 'enrichment-plot'}.js`);
+          const rows = 6;
+          const n = rows * args.groups;
+          const names = (what, count) => Array.from({ length: count }, (_, i) => `${what} ${i + 1}`);
+          // Each mark one of the values its key may show, every one of them in the plot.
+          const steps = dots ? [0.2, 0.4, 0.6, 0.8, 1] : [0.05, 1e-2, 1e-3, 1e-5, 1e-10];
+          const values = Float64Array.from({ length: n }, (_, i) => steps[(i * 3) % steps.length]);
+          const data = dots ? {
+            ...drawnAlone(names('Gene', rows), { map: 'Viridis' }), geneSets: [{ name: 'Set 1', start: 0, end: rows }], groups: names('Group', args.groups),
+            cellCounts: Array(args.groups).fill(500), measured: new Uint32Array(n).fill(500), fraction: values,
+            // Colors a white page shows, the middle of the scale and its end.
+            color: Float64Array.from({ length: n }, (_, i) => i % 2), mean: new Float64Array(n),
+            maxDotSize: 'auto', layout: 'dot',
+            bins: 0, range: new Float64Array(0), density: new Float64Array(0), swap: false, splits: null, showSingleSetName: false,
+          } : {
+            layout: 'dots', effectLabel: 'NES', signed: true, credit: '', strengthLabel: 'Adjusted p', strengthShort: 'adj. p', absentText: 'not tested', emptyText: 'No set to show',
+            sets: names('Set', rows).map(name => ({ name, label: name })), columns: names('Group', args.groups).map(name => ({ name, color: null })),
+            effect: new Float64Array(n).fill(2), strength: values, facts: Array.from({ length: n }, () => []), pending: Array(n).fill(0),
+          };
+          const drawing = { plotType: args.type, pageData: data, options: {} };
+          // Under the smallest dot (a 20% beside 24 groups in a figure one column wide), over the specks of a letter.
+          const least = 2;
+          // The colors of the values drawn, as the color bar shows them.
+          const { PAPER_PLOT_THEME, getPlotTheme, plotColorScale } = await import('/assets/js/app/analysis/shared/plot-theme.js');
+          const { bytesOfHex } = await import('/assets/js/utils/hex-color.js');
+          const scale = plotColorScale(dots ? 'Viridis' : 'RdBu');
+          const onBar = (dots ? [scale[0], scale.at(-1)] : [scale.at(-1)]).map(([, hex]) => Array.from(bytesOfHex(hex)));
+          // The gray of a key's dots, on the page and on paper: a round letter is of the text's.
+          const keyGray = bytesOfHex((args.box.file === undefined ? getPlotTheme() : PAPER_PLOT_THEME).textMuted);
+          if (args.box.file !== undefined) {
+            const { plotFileOf } = await import('/assets/js/app/analysis/plots/plot-file.js');
+            const file = await plotFileOf(drawing, { format: 'png', size: args.box.file, title: 'Dots', otherVersion: null });
+            return { ...await drawnDots(file.image, args.box.file.dpi / 96, least), marks: n, onBar, keyGray };
+          }
+          const { pictureOfDrawing } = await import('/assets/js/app/analysis/plots/plot-picture.js');
+          // The box the panel gives the plot (`ui/components/plot-room.js`).
+          let { width, height } = args.box;
+          if (height === undefined) {
+            const room = plot.default.panelRoom(data, { width });
+            height = room.height;
+            width = Math.max(width, room.minWidth);
+          }
+          return { ...await drawnDots(await pictureOfDrawing(drawing, { width, height, scale: 3, format: 'png' }), 3, least), marks: n, onBar, keyGray };
+        }, { type, groups, box });
+        expect(drawn.colored.length, `dots drawn apart from each other (${where})`).toBe(drawn.marks);
+        const alike = (one, other) => one.every((channel, i) => Math.abs(channel - other[i]) <= 4);
+        expect(drawn.colored.filter(({ color }) => !drawn.onBar.some(bar => alike(bar, color))), `dots of a color their color bar does not give the value (${where})`).toEqual([]);
+        const [key, plot] = [drawn.gray.filter(({ color }) => alike(drawn.keyGray, color)), drawn.colored].map(marks => marks.map(({ diameter }) => diameter));
+        expect(key.length, `steps of the key (${where})`).toBeGreaterThanOrEqual(2);
+        expect(Math.abs(Math.max(...key) - Math.max(...plot)), `the key's largest dot against the plot's (${where}): ${key.map(size => size.toFixed(1))}`).toBeLessThan(0.7);
+        for (const each of key) {
+          const nearest = Math.min(...plot.map(size => Math.abs(size - each)));
+          expect(nearest, `a key's dot of ${each.toFixed(1)} px has its like in the plot (${where})`).toBeLessThan(0.7);
+        }
+      }
+    }
+  });
+}
+
 test('the scatter plot, asked, paints every point from its values where and in the color Plotly would, hovers it as Plotly would, and its reference lines hover along their length', async ({ page }) => {
   test.setTimeout(120_000);
   await openPlotHarness(page);
   const report = await page.evaluate(async () => {
     const scatter = (await import('/assets/js/app/analysis/plots/types/scatterplot.js')).default;
     const histogram = (await import('/assets/js/app/analysis/plots/types/histogram.js')).default;
-    const { createMinimalPlotly, getPlotlyConfig } = await import('/assets/js/app/analysis/plots/plot-base.js');
+    const { createMinimalPlotly, getPlotlyConfig } = await import('/assets/js/app/analysis/plots/plotly-loader.js');
     const { heldToPlotly, hoverText: hoverAt } = await import('/tests/browser/helpers/point-layer-held.mjs');
     const Plotly = await createMinimalPlotly();
     let state = 21;
@@ -334,9 +408,6 @@ test('the scatter plot, asked, paints every point from its values where and in t
     const [mine, theirs, bins] = divs;
     const failures = [];
     const hoverText = (div, xpx, ypx) => hoverAt(Plotly, div, xpx, ypx);
-    // Both plots measure their labels in the plots' font, loaded first: the color bar's width sets the x axis's length.
-    const { getPlotTheme } = await import('/assets/js/app/analysis/shared/plot-theme.js');
-    await document.fonts.load(`10px ${getPlotTheme().fontFamily}`);
     await scatter.render(
       [{ pageName: 'Cells', xLabel: 'total_counts', yLabel: 'n_genes_by_counts', xValues, yValues, pointNames }],
       {
@@ -443,7 +514,7 @@ test('a plot whose point images cannot be drawn fails its render saying why, lea
           await render(div);
           return { failure: null, images: [...div.querySelectorAll('image.cellucid-points')].map(image => (image.getAttribute('xlink:href') ?? '').slice(0, 15)) };
         } catch (error) {
-          return { failure: error.message, images: null };
+          return { failure: { code: error.code, cause: error.cause?.code, message: error.message }, images: null };
         }
       };
       const div = document.createElement('div');
@@ -462,7 +533,9 @@ test('a plot whose point images cannot be drawn fails its render saying why, lea
   }
   for (const name of ['box', 'scatter']) {
     // The render fails, and what the worker said is in its failure.
-    expect(outcome.seen[name].failed, name).toEqual({ failure: expect.stringContaining('its code threw'), images: null });
+    expect(outcome.seen[name].failed, name).toEqual({
+      failure: { code: 'plot-render-failed', cause: 'worker-failed', message: expect.stringContaining('its code threw') }, images: null,
+    });
     expect(outcome.seen[name].drawn, name).toEqual({ failure: null, images: [expect.stringMatching(/^data:image\/png/)] });
   }
   expect(outcome.unhandled).toEqual([]);

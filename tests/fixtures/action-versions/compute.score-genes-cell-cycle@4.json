@@ -1,0 +1,240 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "cells": {
+        "default": "auto",
+        "oneOf": [
+          {
+            "pattern": "^(auto|all|visible|((all|visible):)?page:.+)$",
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "among": {
+                "enum": [
+                  "all",
+                  "visible"
+                ]
+              },
+              "categories": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              "field": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "field",
+              "categories"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "g2m_genes": {
+        "additionalProperties": false,
+        "default": null,
+        "properties": {
+          "genes": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "library": {
+            "oneOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "entry": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "sha256": {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "type": "string"
+                  },
+                  "version": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "entry"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "file": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "sha256": {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file",
+                  "sha256"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "if_exists": {
+        "default": "replace",
+        "enum": [
+          "replace",
+          "keep"
+        ],
+        "type": "string"
+      },
+      "key_added": {
+        "default": null,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "matrix": {
+        "default": null,
+        "pattern": "^(?:[^:]+:)?(X|raw|layer:.+)$",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "n_bins": {
+        "default": 25,
+        "minimum": 2,
+        "type": "integer"
+      },
+      "random_state": {
+        "default": 0,
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "s_genes": {
+        "additionalProperties": false,
+        "default": null,
+        "properties": {
+          "genes": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "library": {
+            "oneOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "entry": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "sha256": {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "type": "string"
+                  },
+                  "version": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "entry"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "file": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "sha256": {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file",
+                  "sha256"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "show": {
+        "default": false,
+        "type": "boolean"
+      },
+      "values": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "stored",
+          "normalized",
+          "log1p",
+          "normalized_log1p"
+        ],
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
+  "type": "compute.score-genes-cell-cycle",
+  "version": 4
+}

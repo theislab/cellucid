@@ -74,6 +74,7 @@
 
 import { formatCountOf } from '../../utils/format-units.js';
 import { defineProgram } from '../program.js';
+import { KernelRefusal } from '../refusal.js';
 import { exampleGraph, graphByRows, graphShapeOf } from './graph-input.js';
 
 /** Rows one unit reads: a cut of the data, not of the workers, so the changes' sums are the same bits on any gang. */
@@ -87,9 +88,16 @@ const ROWS_A_UNIT = 1024;
  */
 export const SNAPSHOTS_BYTES_MOST = 2 ** 30;
 
+/**
+ * What finding a neighbor's row of `F` takes, in values of a row: the
+ * neighbors lie anywhere, and every row was written by a worker in the step
+ * before, so a step waits for the row whatever the classes it then reads.
+ */
+const FOUND_ROW = 60;
+
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'label-spreading': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'label-spreading': ${words}`), { code });
 }
 
 const unitFirst = u => u * ROWS_A_UNIT;
@@ -124,17 +132,17 @@ export const LABEL_SPREADING = defineProgram({
 
   shape(params, lengths) {
     const { classes, alpha, maxIter, tol, distribution, blockClasses, keep = false } = params;
-    if (!Number.isSafeInteger(classes) || classes < 0) refuse(`classes is how many categories the labeling has, a whole number of 0 or more, not ${String(classes)}.`);
-    if (typeof alpha !== 'number' || !(alpha > 0 && alpha < 1)) refuse(`alpha is a share between 0 and 1, both left out, not ${String(alpha)}.`);
-    if (!Number.isSafeInteger(maxIter) || maxIter < 1) refuse(`maxIter is the most steps, a whole number of 1 or more, not ${String(maxIter)}.`);
-    if (typeof tol !== 'number' || !(tol >= 0 && tol < Infinity)) refuse(`tol is a change of 0 or more, not ${String(tol)}.`);
-    if (typeof distribution !== 'boolean') refuse(`distribution is ${String(distribution)}, not true or false.`);
-    if (blockClasses !== undefined && (!Number.isSafeInteger(blockClasses) || blockClasses < 1)) refuse(`blockClasses is the classes a block holds, a whole number of 1 or more, not ${String(blockClasses)}.`);
-    if (typeof keep !== 'boolean') refuse(`keep is ${String(keep)}, not true or false.`);
+    if (!Number.isSafeInteger(classes) || classes < 0) refuse('label-spreading-classes', `classes is how many categories the labeling has, a whole number of 0 or more, not ${String(classes)}.`);
+    if (typeof alpha !== 'number' || !(alpha > 0 && alpha < 1)) refuse('label-spreading-alpha', `alpha is a share between 0 and 1, both left out, not ${String(alpha)}.`);
+    if (!Number.isSafeInteger(maxIter) || maxIter < 1) refuse('label-spreading-max-iter', `maxIter is the most steps, a whole number of 1 or more, not ${String(maxIter)}.`);
+    if (typeof tol !== 'number' || !(tol >= 0 && tol < Infinity)) refuse('label-spreading-tol', `tol is a change of 0 or more, not ${String(tol)}.`);
+    if (typeof distribution !== 'boolean') refuse('label-spreading-distribution', `distribution is ${String(distribution)}, not true or false.`);
+    if (blockClasses !== undefined && (!Number.isSafeInteger(blockClasses) || blockClasses < 1)) refuse('label-spreading-block-classes', `blockClasses is the classes a block holds, a whole number of 1 or more, not ${String(blockClasses)}.`);
+    if (typeof keep !== 'boolean') refuse('label-spreading-keep', `keep is ${String(keep)}, not true or false.`);
     const { n, entriesMost } = graphShapeOf('label-spreading', lengths);
-    if (lengths.codes !== n) refuse(`the labeling holds ${formatCountOf(lengths.codes ?? 0, 'code')}, not one for each of the graph's ${formatCountOf(n, 'cell')}.`);
+    if (lengths.codes !== n) refuse('label-spreading-codes-length', `the labeling holds ${formatCountOf(lengths.codes ?? 0, 'code')}, not one for each of the graph's ${formatCountOf(n, 'cell')}.`);
     const unlabeled = lengths.unlabeled ?? 0;
-    if (!(unlabeled >= 0 && unlabeled <= n)) refuse(`the cells read as no label are ${formatCountOf(unlabeled, 'cell')}, more than the graph's ${formatCountOf(n, 'cell')}.`);
+    if (!(unlabeled >= 0 && unlabeled <= n)) refuse('label-spreading-unlabeled-count', `the cells read as no label are ${formatCountOf(unlabeled, 'cell')}, more than the graph's ${formatCountOf(n, 'cell')}.`);
     const block = blockOf(params, n, classes);
     return {
       n, entriesMost, classes, maxIter, block,
@@ -177,12 +185,19 @@ export const LABEL_SPREADING = defineProgram({
   }),
 
   phases: {
-    // A range of rows: each cell's class where it is labelled; the labelled cells, and the codes past the
-    // labeling's categories.
+    // A range of rows: each cell's class where it is labelled; the labelled cells, the codes past the labeling's
+    // categories, and the largest class of a labelled cell and of its number from the last (0 of either: none).
     census: {
       units: S => S.units,
       scratch: [],
-      partial: 2,
+      partial: 4,
+      merged: 4,
+      merge(parts, units, out) {
+        for (let u = 0; u < units; u++) {
+          for (let t = 0; t < 2; t++) out[t] += parts[u * 4 + t];
+          for (let t = 2; t < 4; t++) out[t] = Math.max(out[t], parts[u * 4 + t]);
+        }
+      },
       sends: (S, b) => b.seed,
       writes: (S, a, u, P, into) => into.write('seed', unitFirst(u), unitEnd(S, u)),
       run(c, u) {
@@ -201,16 +216,19 @@ export const LABEL_SPREADING = defineProgram({
           else if (code >= 0 && !told) {
             seed[i] = code;
             c.part[0]++;
+            c.part[2] = Math.max(c.part[2], code + 1);
+            c.part[3] = Math.max(c.part[3], classes - code);
           }
         }
       },
     },
 
-    // A range of rows: each cell's √d, its weights summed in their stored order.
+    // A range of rows: each cell's √d, its weights summed in their stored order; the cells with an edge.
     degrees: {
       units: S => S.units,
       rows: (S, u) => [unitFirst(u), unitEnd(S, u)],
       scratch: [],
+      partial: 1,
       sends: (S, b) => b.scale,
       writes: (S, a, u, P, into) => into.write('scale', unitFirst(u), unitEnd(S, u)),
       run(c, u) {
@@ -219,6 +237,7 @@ export const LABEL_SPREADING = defineProgram({
           let degree = 0;
           for (let e = indptr[i] - c.from.indices, to = indptr[i + 1] - c.from.indices; e < to; e++) if (indices[e] !== i) degree += data[e];
           scale[i] = degree > 0 ? Math.sqrt(degree) : 1;
+          if (degree > 0) c.part[0]++;
         }
       },
     },
@@ -413,20 +432,19 @@ export const LABEL_SPREADING = defineProgram({
 
   *plan(S, params) {
     const summary = (labelled, steps, converged, change, [filled, unreached, relabelled]) => ({ cells: S.n, labelled, steps, converged, change, filled, unreached, relabelled });
-    if (S.n === 0) return { summary: summary(0, 0, 0, 0, [0, 0, 0]) };
-    const [labelled, outside] = yield ['census'];
-    if (outside > 0) refuse(`${formatCountOf(outside, 'cell')} hold a code past the labeling's ${formatCountOf(S.classes, 'category', 'categories')}.`);
+    const [labelled, outside, last, first] = yield ['census'];
+    if (outside > 0) refuse('label-spreading-code-outside', `${formatCountOf(outside, 'cell')} hold a code past the labeling's ${formatCountOf(S.classes, 'category', 'categories')}.`);
     const { maxIter, tol } = params;
-    if (labelled === 0 || S.classes === 0) {
-      // Nothing spreads: every change is 0, so the run stops at once unless tol is 0, and every cell is unreached.
-      const stops = 0 < tol;
-      return { summary: summary(labelled, stops ? 0 : maxIter, stops ? 1 : 0, 0, yield ['finish']) };
-    }
-    yield ['degrees'];
+    if (labelled === 0) throw new KernelRefusal('no-labeled-cell', { cells: S.n });
+    // Of one class alone every cell reached is of it, whatever the graph.
+    if (last - 1 === S.classes - first) throw new KernelRefusal('one-group', { cells: labelled });
+    const [joined] = yield ['degrees'];
+    if (joined === 0) throw new KernelRefusal('no-neighbors', { cells: S.n });
     // Every block but the first, to the last step whose change the stop can read.
     for (let block = S.blocks - 1; block > 0; block--) {
       yield ['start', block];
       for (let t = 0; t + 1 < maxIter; t++) {
+        yield ['round', t + 1];
         yield ['step', t, block];
         yield ['tally', t + 1, block];
       }
@@ -443,6 +461,7 @@ export const LABEL_SPREADING = defineProgram({
         converged = 1;
         break;
       }
+      yield ['round', steps + 1];
       yield ['step', steps, 0];
       // The change of the last step is never read: scikit-learn stops at maxIter without it.
       if (steps + 1 < maxIter) [change] = yield ['tally', steps + 1, 0];
@@ -452,46 +471,51 @@ export const LABEL_SPREADING = defineProgram({
     // The others again, to that step, folded in ascending class order.
     for (let block = 1; block < S.blocks; block++) {
       yield ['start', block];
-      for (let t = 0; t < steps; t++) yield ['step', t, block];
+      for (let t = 0; t < steps; t++) {
+        yield ['round', t + 1];
+        yield ['step', t, block];
+      }
       yield ['fold', steps, block];
     }
     return { summary: summary(labelled, steps, converged, read, yield ['finish']) };
   },
 
   // The most a run does (`maxIter` steps): every block but the first twice over, the first once, each step a product
-  // of the graph's entries with a block's classes. The steps the data decide (the stop), so the steps' work is the
-  // most (`atMost`); handed a run's summary (`done`), the work of the steps it took.
+  // of the graph's entries with a block's classes, each entry's row found first (`FOUND_ROW`). The steps the data
+  // decide (the stop), so the steps' work is the most (`atMost`); handed a run's summary (`done`), the work of the
+  // steps it took.
   work(S, params, done) {
-    // A run with no labelled cell or no class spreads nothing: it makes no step, nor what the steps need.
-    const spreads = done === undefined || (done.labelled > 0 && S.classes > 0);
-    const taken = done === undefined ? params.maxIter : spreads ? done.steps : 0;
-    const blocks = spreads ? S.blocks : 0;
-    const again = Math.max(0, blocks - 1);
+    const taken = done === undefined ? params.maxIter : done.steps;
+    const { blocks } = S;
+    const again = blocks - 1;
     // The other blocks run to the last step the stop can read whatever it stops at, then again to the steps taken.
     const steps = again * (params.maxIter - 1) + again * taken + taken;
     const tallies = again * (params.maxIter - 1) + Math.max(0, Math.min(taken, params.maxIter - 1));
-    const starts = blocks === 0 ? 0 : 2 * blocks - 1;
+    const starts = 2 * blocks - 1;
     const decided = done === undefined ? { atMost: true } : {};
     return [
-      { phase: 'census', count: S.n + S.unlabeled, calls: S.n === 0 ? 0 : 1 },
-      { phase: 'degrees', count: spreads ? S.n + S.entriesMost : 0, calls: S.n === 0 || !spreads ? 0 : 1 },
+      { phase: 'census', count: S.n + S.unlabeled, calls: 1 },
+      { phase: 'degrees', count: S.n + S.entriesMost, calls: 1 },
       { phase: 'start', count: starts * S.n * S.block, calls: starts },
-      { phase: 'step', count: steps * (S.entriesMost + S.n) * S.block, calls: steps, ...decided },
+      { phase: 'step', count: steps * (S.entriesMost + S.n) * (FOUND_ROW + S.block), calls: steps, ...decided },
       { phase: 'tally', count: tallies * (S.units + 1) * S.block + tallies * S.classes, calls: tallies, ...decided },
-      { phase: 'fold', count: spreads ? S.n * S.classes : 0, calls: blocks },
-      { phase: 'finish', count: S.n * (1 + S.dist * S.classes), calls: S.n === 0 ? 0 : 1 },
+      { phase: 'fold', count: S.n * S.classes, calls: blocks },
+      { phase: 'finish', count: S.n * (1 + S.dist * S.classes), calls: 1 },
     ];
   },
 
   // One worker's nanoseconds for one count of each phase, for a price before this machine has run the program:
   // measured at Suo with a tenth of its cells labelled in its 69 cell types, in Node, on 10 workers sharing memory and
-  // 4 handed over (developer doc 40, label tools: label propagation). The steps' and the tallies' are of a run of the most steps
-  // (tol 0: all 30), so a price, which is of the most steps, holds against one; a run that stops sooner takes the
-  // share of it its steps are. The first run's own rates take their place, each run measured at the steps it took.
+  // 4 handed over; the steps' in the page, in the middle of five datasets of 20 to 128 classes (developer doc 40,
+  // label tools: label propagation). The steps' and the tallies' are of a run of the most steps, so a price, which is
+  // of the most steps, holds against one; a run that stops sooner takes the share of it its steps are. The first
+  // run's own rates take their place, each run measured at the steps it took.
   rates: {
-    shared: { census: 25, degrees: 5.3, start: 7.7, step: 4, tally: 3.6, fold: 3.1, finish: 18 },
-    handed: { census: 80, degrees: 3.7, start: 4.4, step: 3.2, tally: 57, fold: 2.2, finish: 13 },
+    shared: { census: 25, degrees: 5.3, start: 7.7, step: 2.2, tally: 3.6, fold: 3.1, finish: 18 },
+    handed: { census: 80, degrees: 3.7, start: 4.4, step: 3.8, tally: 57, fold: 2.2, finish: 13 },
   },
+
+  rounds: { word: 'step', most: (S, params) => params.maxIter, atMost: true },
 
   examples: [
     {
@@ -517,20 +541,6 @@ export const LABEL_SPREADING = defineProgram({
         made.unlabeled = Int32Array.from(Array.from(made.codes).flatMap((code, i) => (code === 1 || code === 4 ? [i] : [])));
         return made;
       },
-    },
-    {
-      name: 'no cell labelled',
-      params: { classes: 3, alpha: 0.2, maxIter: 30, tol: 1e-3, distribution: true },
-      inputs: rng => {
-        const made = exampleInputs(rng, { n: 200, classes: 3, used: 3, share: 5 });
-        made.codes.fill(-1);
-        return made;
-      },
-    },
-    {
-      name: 'no cell',
-      params: { classes: 2, alpha: 0.2, maxIter: 30, tol: 1e-3, distribution: false },
-      inputs: () => ({ indptr: new Int32Array(1), indices: new Int32Array(0), data: new Float32Array(0), codes: new Int32Array(0), unlabeled: new Int32Array(0) }),
     },
   ],
 });

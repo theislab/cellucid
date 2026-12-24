@@ -270,8 +270,8 @@ test('qc-flags: a cell outside the cells the numbers were made on is masked, fla
 
 /**
  * Gene selection's two programs on `rows` (cells × genes, 0 no entry) read one way, every cell one batch or the
- * batches `codes`: what `hvg-pass` hands on and what `hvg-select` chooses. The totals are each row's sum, as the
- * `matrix-totals` step before them makes them.
+ * batches `codes`: what `hvg-pass` hands on and what `hvg-select` chooses. The totals of normalised values are each
+ * row's sum, as the `matrix-totals` step before them makes them.
  */
 function selectionOf(rows, { flavor, values = 'raw', codes = null, nTop = 2, minCells = 0, orientation = BY_CELLS, scope, slotEntries = 6, unitEntries = 3, ...params }) {
   const matrix = matrixOf(rows);
@@ -280,9 +280,9 @@ function selectionOf(rows, { flavor, values = 'raw', codes = null, nTop = 2, min
   const ordered = scope ?? Array.from({ length: rows.length }, (_, row) => row);
   const permuted = scope !== undefined && passOrderOf(scope).permuted;
   const totals = totalsOf(matrix);
-  const needsTotals = ['norm', 'lognorm'].includes(values) || ['pearson_residuals', 'deviance'].includes(flavor);
+  const needsTotals = ['norm', 'lognorm'].includes(values);
   const pass = runInline(HVG_PASS, {
-    params: { flavor, values, batches, targetSum: 1e4, logBase: null, span: 0.3, theta: 100, clip: null, ...params },
+    params: { flavor, values, batches, targetSum: 1e4, logBase: null, span: 0.3, minCells, theta: 100, clip: null, ...params },
     inputs: {
       X, scopeRow: permuted ? passOrderOf(scope).scopeRow : new Uint32Array(0),
       totals: needsTotals ? Float64Array.from(ordered, row => totals[row]) : new Float64Array(0),
@@ -303,7 +303,9 @@ const chosen = flags => [...flags].flatMap((flag, gene) => (flag ? [gene] : []))
 test('hvg: the deviance of two cells and one gene by hand, a count that is its cell\'s whole total included', () => {
   // Gene 0 holds all of cell 0's counts (y = n), and two of cell 1's four.
   const rows = [[3, 0], [2, 2]];
-  const { pass, select } = selectionOf(rows, { flavor: 'deviance', nTop: 1 });
+  // The two genes' deviances are one another's, as their counts sum to the cells' totals: one of them cannot be chosen.
+  assert.throws(() => selectionOf(rows, { flavor: 'deviance', nTop: 1 }), { code: 'genes-alike' });
+  const { pass, select } = selectionOf(rows, { flavor: 'deviance', nTop: 2 });
   const n = [3, 4];
   const N = 7;
   const pi = 5 / N;
@@ -314,6 +316,31 @@ test('hvg: the deviance of two cells and one gene by hand, a count that is its c
   const pi1 = 2 / N;
   const terms1 = 2 * (log(2) - log(4) - log(pi1)) + 2 * (log(2) - log(4) - log1p(-pi1));
   assert.equal(pass.outputs.batchStat[2], 2 * (terms1 - (N - 4) * log1p(-pi1)));
+});
+
+test('hvg: the deviance of counts and of rests at and past the end of the table of logarithms is the one of the logarithm itself, bit for bit', () => {
+  // Counts of 65,535 and 65,536, rests of the same, and a cell far past both.
+  const rows = [[65535, 1, 65535], [65536, 65535, 1], [1, 65536, 0], [900000, 7, 300], [2, 0, 65534]];
+  const totals = rows.map(row => row.reduce((sum, y) => sum + y, 0));
+  const N = totals.reduce((sum, n) => sum + n, 0);
+  for (const orientation of [BY_CELLS, BY_GENES]) {
+    const { pass } = selectionOf(rows, { flavor: 'deviance', nTop: 2, orientation });
+    for (let gene = 0; gene < 3; gene++) {
+      const share = rows.reduce((sum, row) => sum + row[gene], 0) / N;
+      let terms = 0;
+      let covered = 0;
+      rows.forEach((row, cell) => {
+        const y = row[gene];
+        const n = totals[cell];
+        if (y === 0) return;
+        let term = y * (log(y) - log(n) - log(share));
+        if (n > y) term += (n - y) * (log(n - y) - log(n) - log1p(-share));
+        terms += term;
+        covered += n;
+      });
+      assert.equal(pass.outputs.batchStat[gene * 2], 2 * (terms - (N - covered) * log1p(-share)), `gene ${gene}, ${orientation === BY_CELLS ? 'by cells' : 'by genes'}`);
+    }
+  }
 });
 
 test('hvg: Pearson residuals of a 2 × 2 by hand, a cell with no count adds 0, and the distinct totals sum as every cell does', () => {
@@ -400,13 +427,16 @@ test('hvg: seurat and cell_ranger\'s bins: a gene alone in its bin, a gene with 
   assert.equal(seurat.dispersionsNorm[3], 1, 'a gene alone in its bin is normalised to 1');
   assert.ok(Number.isNaN(seurat.dispersionsNorm[4]) && seurat.means[4] === log1p(1e-12), 'a gene with no count: mean 1e-12, no dispersion');
   assert.equal(seurat.highlyVariable[4], 0, 'a gene with no dispersion is never selected');
-  const ranger = selectionOf(rows, { flavor: 'cell_ranger', values: 'raw', nTop: 2 });
-  assert.equal(ranger.select.outputs.dispersions[4], 0, 'cell_ranger keeps a dispersion of 0');
-  assert.ok(ranger.select.summary.merged > 0, 'five genes have equal percentile edges, merged');
-  // Equal dispersions in a bin: a deviation of 0, no normalised dispersion.
+  // cell_ranger over four genes of each of three means and one of no count: genes alone in their bins have no spread to be ranked by.
+  const spreads = [[0, 0, 0, 0], [-1, 1, 0, 0], [-2, 2, 0, 0], [-1, 1, -1, 1]];
+  const several = Array.from({ length: 4 }, (_, cell) => [...[2, 5, 9].flatMap(mean => spreads.map(spread => mean + spread[cell])), 0]);
+  const ranger = selectionOf(several, { flavor: 'cell_ranger', values: 'raw', nTop: 2 });
+  assert.equal(ranger.select.outputs.dispersions[12], 0, 'cell_ranger keeps a dispersion of 0');
+  assert.ok(ranger.select.summary.merged > 0, 'genes of one mean have equal percentile edges, merged');
+  assert.throws(() => selectionOf(rows, { flavor: 'cell_ranger', values: 'raw', nTop: 2 }), { code: 'no-candidate' });
+  // Equal dispersions in a bin: a deviation of 0, no normalised dispersion, so no gene to rank.
   const flat = [[2, 2, 2], [4, 4, 4], [2, 2, 2], [4, 4, 4]];
-  const equal = selectionOf(flat, { flavor: 'seurat', values: 'raw', nTop: 1, nBins: 1 }).select.outputs;
-  assert.ok([...equal.dispersionsNorm].every(Number.isNaN));
+  assert.throws(() => selectionOf(flat, { flavor: 'seurat', values: 'raw', nTop: 1, nBins: 1 }), { code: 'no-candidate' });
 });
 
 test('hvg: exactly the genes asked, ties to the gene first in the file, in a batch too', () => {
@@ -426,16 +456,17 @@ test('hvg: exactly the genes asked, ties to the gene first in the file, in a bat
   assert.deepEqual(chosen(batched.intersection), counts.flatMap((count, gene) => (count === 2 ? [gene] : [])));
 });
 
-test('hvg: every flavour by cells and by genes, cut anywhere, over a shuffled scope in batches: the same bytes', () => {
+test('hvg: every flavour by cells and by genes, cut anywhere, over a shuffled scope in batches, some genes in too few cells: the same bytes', () => {
   const rng = makeStream(31);
-  const rows = Array.from({ length: 90 }, (_, cell) => Array.from({ length: 17 }, (_, gene) => (cell === 4 || gene === 6 ? 0 : rng.unit() < 0.45 ? 1 + rng.below(12) : 0)));
+  // Genes 11 to 13 are in few cells, which Least cells of a gene (25 here) leaves out.
+  const rows = Array.from({ length: 90 }, (_, cell) => Array.from({ length: 17 }, (_, gene) => (cell === 4 || gene === 6 ? 0 : rng.unit() < (gene >= 11 && gene <= 13 ? 0.2 : 0.45) ? 1 + rng.below(12) : 0)));
   const codes = Array.from({ length: 90 }, (_, cell) => (cell % 9 === 0 ? -1 : cell % 3));
   const scope = Int32Array.from({ length: 90 }, (_, row) => row).filter(row => row % 4 !== 1).reverse();
   for (const [flavor, values] of [['seurat', 'norm'], ['cell_ranger', 'lognorm'], ['seurat_v3', 'raw'], ['pearson_residuals', 'raw'], ['deviance', 'raw']]) {
-    const reference = selectionOf(rows, { flavor, values, codes, scope, nTop: 5, slotEntries: 1e6, unitEntries: 1e6 });
+    const reference = selectionOf(rows, { flavor, values, codes, scope, nTop: 5, minCells: 25, slotEntries: 1e6, unitEntries: 1e6 });
     for (const orientation of [BY_CELLS, BY_GENES]) {
       for (const [slotEntries, unitEntries] of [[9, 4], [80, 30]]) {
-        const { pass, select } = selectionOf(rows, { flavor, values, codes, scope, nTop: 5, orientation, slotEntries, unitEntries });
+        const { pass, select } = selectionOf(rows, { flavor, values, codes, scope, nTop: 5, minCells: 25, orientation, slotEntries, unitEntries });
         for (const [name, array] of [...Object.entries(pass.outputs), ...Object.entries(select.outputs)]) {
           const expected = pass.outputs[name] === array ? reference.pass.outputs[name] : reference.select.outputs[name];
           assert.equal(bitsOf(array), bitsOf(expected), `${flavor}, ${name}, ${orientation === BY_CELLS ? 'by cells' : 'by genes'}, slots of ${slotEntries}`);
@@ -478,12 +509,12 @@ test('hvg: each batch scaled to its own target is that batch alone at that targe
     }
   }
   // A target a batch is of normalised values, and takes the place of one target sum.
-  const refused = (changed, words) => assert.throws(() => runInline(HVG_PASS, {
+  const refused = (changed, code) => assert.throws(() => runInline(HVG_PASS, {
     params: { ...params, ...changed },
     inputs: { X: blocksOf(matrix), scopeRow: new Uint32Array(0), totals: totalsOf(matrix), batchOf: Int32Array.from(codes), batchTarget: targets },
-  }), error => error.message.includes(words), words);
-  refused({ targetSum: 1e4 }, 'targetSum is null');
-  refused({ batches: 2 }, 'one a batch');
+  }), { code });
+  refused({ targetSum: 1e4 }, 'hvg-pass-batch-target-sum');
+  refused({ batches: 2 }, 'hvg-pass-batch-target-length');
 });
 
 test('hvg: each batch its own selection: one batch with no floor selects as the run of no batch; with a floor, each batch selects as its genes in enough cells alone; the union and each gene\'s place', () => {
@@ -530,7 +561,7 @@ test('hvg: each batch its own selection: one batch with no floor selects as the 
   assert.deepEqual([...top.outputs.selectedOf], [4, 4, 4]);
   assert.ok(top.summary.selected >= 4 && top.summary.selected <= 12);
   // Each batch's own selection is of the flavours that select by dispersion.
-  assert.throws(() => selectionOf(rows, { flavor: 'deviance', nTop: 3, codes, combine: 'each' }), /dispersions/);
+  assert.throws(() => selectionOf(rows, { flavor: 'deviance', nTop: 3, codes, combine: 'each' }), { code: 'hvg-select-each-without-moments' });
 });
 
 test('matrix-totals in groups: each cell\'s total and genes over its own group\'s genes, none for a cell of no group; by cells and by genes, cut anywhere, the same bytes', () => {

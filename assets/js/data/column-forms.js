@@ -26,6 +26,7 @@
  */
 
 import { allocateTypedArray } from '../utils/large-arrays.js';
+import { ContractError } from '../utils/errors.js';
 
 /** @typedef {{length: number, indices: Uint32Array, values: Float32Array|Float64Array, readRows: number}} ColumnForm */
 
@@ -44,13 +45,13 @@ function requireForm(form, length) {
     || form.readRows < 0
     || form.readRows > length
   ) {
-    throw new TypeError(`A column's sparse form is {length: ${length}, indices: Uint32Array, values, readRows <= ${length}}.`);
+    throw new ContractError('sparse-form', `A column's sparse form is {length: ${length}, indices: Uint32Array, values, readRows <= ${length}}.`);
   }
   const { indices, readRows } = form;
   let previous = -1;
   for (let k = 0; k < indices.length; k++) {
     if (indices[k] <= previous || indices[k] >= readRows) {
-      throw new RangeError(`Sparse form index ${k} must increase strictly and stay below ${readRows}.`);
+      throw Object.assign(new RangeError(`Sparse form index ${k} must increase strictly and stay below ${readRows}.`), { code: 'sparse-form-order' });
     }
     previous = indices[k];
   }
@@ -82,14 +83,14 @@ export function unreadTailOf(column) {
  */
 export function sparseFormOf(column, readRows = undefined) {
   if (!(column instanceof Float32Array || column instanceof Float64Array)) {
-    throw new TypeError('A sparse form is made of a Float32Array or Float64Array column.');
+    throw new ContractError('sparse-form-source', 'A sparse form is made of a Float32Array or Float64Array column.');
   }
   const n = column.length;
   let read = readRows;
   if (read === undefined) {
     read = unreadTailOf(column);
   } else if (!Number.isSafeInteger(read) || read < 0 || read > n) {
-    throw new RangeError(`readRows must be a whole number from 0 to ${n}.`);
+    throw Object.assign(new RangeError(`readRows must be a whole number from 0 to ${n}.`), { code: 'sparse-form-read-rows' });
   }
   const width = column.BYTES_PER_ELEMENT;
   // Entries the form may hold and still be smaller than the column.
@@ -146,6 +147,31 @@ export function noteColumnForm(column, form) {
  */
 export function columnFormOf(column) {
   return (column !== null && typeof column === 'object' && FORMS.get(column)) || null;
+}
+
+/** How many of a gene's open cells its values were read for: a form's `readRows` cannot say it, as the last cells may have been read and hold no value. */
+const CELLS_READ = new WeakMap();
+
+/**
+ * Note that `column` was read for its first `cells` cells: the others hold no value (NaN: not read, which is not 0).
+ *
+ * @param {Float32Array|Float64Array} column
+ * @param {number} cells
+ * @returns {Float32Array|Float64Array} The column
+ */
+export function noteCellsRead(column, cells) {
+  CELLS_READ.set(column, Math.min(cells, column.length));
+  return column;
+}
+
+/**
+ * How many of `column`'s first cells were read; null when nothing says it.
+ *
+ * @param {unknown} column
+ * @returns {number|null}
+ */
+export function cellsReadOf(column) {
+  return (column !== null && typeof column === 'object' && CELLS_READ.get(column)) || null;
 }
 
 /**

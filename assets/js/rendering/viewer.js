@@ -22,10 +22,16 @@ import {
   deleteProgramReleasingUse,
   FENCE_POLL_SPACING_DIVISOR,
   fenceHasPassed,
+  forgetHeldPrograms,
   placeFence
 } from './gl-utils.js';
 import { CENTROID_VS, CENTROID_FS } from './shaders/centroid-shaders.js';
-import { STUDIO_VS_SOURCE, STUDIO_FS_SOURCE } from './shaders/studio-shaders.js';
+import { createCentroidLabels } from './centroid-labels.js';
+import { createScaleBars } from './scale-bars.js';
+import { createCentroidPoints } from './centroid-points.js';
+import { createTissueImages } from './tissue-images.js';
+import { createGridPlanes, GRID_SIZE } from './grid-planes.js';
+import { STUDIO_VS_SOURCE, STUDIO_FS_SOURCES } from './shaders/studio-shaders.js';
 import {
   STUDIO_PALETTES,
   STUDIO_STAGE,
@@ -42,11 +48,13 @@ import { backdropLookSurface01, isBackdropLook } from './backdrops/backdrop-look
 import { SmokeRenderer } from './smoke-cloud/smoke-renderer.js';
 import { HighPerfRenderer } from './high-perf-renderer.js';
 import { createFullDetailFrameCost, INTERACTIVE_FRAME_BUDGET_MS } from './full-detail-frame-cost.js';
-import { lodLadder } from './high-perf/draw-order.js';
+import { hasMapOrder, lodLadder } from './high-perf/draw-order.js';
+import { MapOrders } from './high-perf/map-orders.js';
 import { LOD_FULL_DETAIL_ADMISSION_LEVEL, requireLodMembership } from './high-perf/renderer-contracts.js';
-import { cancelDeferredWebGLErrorChecks, contextRefusedError, deferWebGLErrorCheck, hasDeferredWebGLErrorChecks, isContextLostError, readDeferredWebGLErrorChecks, requireLiveContext, sayUnattributedWebGLErrorWith, setFrameOwner } from './gl-errors.js';
+import { cancelDeferredWebGLErrorChecks, contextRefusedError, describeDeferredWebGLErrorChecks, hasDeferredWebGLErrorChecks, isContextLostError, readDeferredWebGLErrorChecks, requireLiveContext, sayUnattributedWebGLErrorWith, setFrameOwner } from './gl-errors.js';
+import { followGraphics } from './graphics-return.js';
 import { notices } from '../utils/notices.js';
-import { HighlightTools } from './highlight-renderer.js';
+import { HighlightTools } from './highlight-tools.js';
 import { OrbitAnchorRenderer } from './orbit-anchor.js';
 import { createProjectileSystem } from './projectiles.js';
 import { OverlayManager } from './overlays/overlay-manager.js';
@@ -56,7 +64,7 @@ import { PAGA_OVERLAY_ID, PagaOverlay } from './overlays/paga/paga-overlay.js';
 import { isPagaPlan, pagaInk } from './overlays/paga/paga-plan.js';
 import { createCellPickGesture } from './cell-pick-gesture.js';
 import { createStrokeGesture } from './stroke-gesture.js';
-import { highlightRingColorFor } from './shaders/high-perf-shaders.js';
+import { HIGHLIGHT_TINT, highlightRingColorFor, NO_DEPTH_MAX_DIMENSION } from './shaders/high-perf-shaders.js';
 import {
   DEFAULT_VELOCITY_PARTICLE_CAPACITY,
   VelocityOverlay,
@@ -69,11 +77,13 @@ import {
   assertNavigationMode,
   cloneCameraState
 } from './camera-state-contract.js';
-import { POINT_VISIBILITY_THRESHOLD } from './alpha-visibility.js';
 import { createSceneMsaaTarget } from './scene-msaa-target.js';
-import { createPulseLayerCache } from './pulse-layer-cache.js';
+import { PANE_LAYERS } from './pane-layers.js';
+import { createBaseLayerCache } from './base-layer-cache.js';
+import { createHeldPicture } from './held-picture.js';
 import { createPulseSampleMask } from './pulse-sample-mask.js';
 import { createAmbientFramePacer } from './ambient-frame-pacing.js';
+import { createFrameRest } from './frame-rest.js';
 import { createFrameClock } from './frame-clock.js';
 import {
   MAXIMUM_POINT_SIZE,
@@ -81,11 +91,13 @@ import {
 } from './point-size-scale.js';
 import { applyHorizontalProjectionCenter } from './viewport-center.js';
 import { findScreenSpacePick } from './picking.js';
-import { pointScaleFor, pointSpriteCap } from './point-sprite.js';
+import { openingFog, openingLighting } from './opening-depth-cues.js';
+import { gpuPointSizeMax, pointSpriteCap } from './point-sprite.js';
 import {
   DEFAULT_SHADER_QUALITY,
   SHADER_QUALITY_TRAITS,
 } from './shader-quality.js';
+import { InkTargetsRefused } from './high-perf/ink-look.js';
 import {
   CATEGORICAL_INK_COLORING,
   DEFAULT_INK_MIX,
@@ -96,6 +108,7 @@ import {
 } from './ink/ink-coloring.js';
 import {
   readPositionBounds,
+  readPositionReach,
   readPositionXYZ,
   requirePositionArray
 } from '../data/position-layout.js';
@@ -110,8 +123,6 @@ import {
   createViewerRendererFacade
 } from './viewer/renderer-facade.js';
 import {
-  assertCentroidLabelEntries,
-  assertCentroidPayload,
   assertExactBoolean,
   assertExactFunction,
   assertExactUint8Array,
@@ -131,7 +142,6 @@ import {
   cloneSnapshotMeta,
   getDefaultNavigationMode
 } from './viewer/viewer-contracts.js';
-import { formatCount, formatCountOf } from '../utils/format-units.js';
 import {
   getPresentedPane,
   getPresentedPaneAtCssPoint,
@@ -139,18 +149,31 @@ import {
   runSynchronousBorrowedViewDataCallback,
   selectPresentedCameraState
 } from './viewer/presented-view-layout.js';
+import { hexOfRgb01 } from '../utils/hex-color.js';
+import { copyLargeArray } from '../utils/large-arrays.js';
+import { DEFAULT_CELL_PRIORITY, requireCellPriority } from '../data/cell-priority.js';
+import { cellLayerColors, groundUnderCells, unreadCellColor, zeroCellColor } from './read-cell-layer.js';
+import { plotInkFor } from './plot-ink.js';
+import { StyleManager } from '../utils/style-manager.js';
+import { onReducedMotionChange, prefersReducedMotion } from '../utils/reduced-motion.js';
+import { isPageEscape, isPageKey } from '../utils/key-ownership.js';
+import { NAVIGATION_KEYS, NAVIGATION_KEY_CODES, createHeldKeys } from './navigation-keys.js';
+import { createKeyboardBox } from './keyboard-box.js';
+import { createListenerSet } from '../utils/listener-set.js';
+import { debounce } from '../utils/debounce.js';
+import { ContractError, InternalError } from '../utils/errors.js';
 
 const INITIAL_DIMENSION_LEVEL = 3;
 const VELOCITY_OVERLAY_ID = 'velocity';
 // Below this size, one direct interaction scan is cheaper than retaining a
 // tree. Large clicked panes build exactly one notified tree lazily so picking,
 // lasso previews, and proximity previews never rescan 10–30M points per move.
-const INTERACTIVE_SPATIAL_INDEX_POINT_THRESHOLD = 250_000;
+export const INTERACTIVE_SPATIAL_INDEX_POINT_THRESHOLD = 250_000;
 // A frame is drawn only when something on screen can have changed: a public
 // API mutation, viewer input, a canvas resize, or a time-driven animation.
 // Drawing continues after the last such cause until FRAME_SETTLE_MIN_FRAMES
 // frames have been drawn, and then stops. Every multi-frame convergence is a
-// named cause of its own (camera settlement, LOD hysteresis, fades, a
+// named cause of its own (camera settlement, fades, a
 // particle table being built), so the floor only has to cover the frame that
 // shows a change. There is no wall-clock window on top: it kept a fast
 // display drawing 60–120 identical frames after every change, and a slow
@@ -187,22 +210,36 @@ const AMBIENT_FRAME_CAUSES = Object.freeze(new Set([
  *   need no frame (`onPresentedViewStateChanged` needs one to read its
  *   baseline from, and asks for it itself without redrawing a pane).
  * - Work that changes nothing on screen when called: `prepareCellPicking`
- *   builds, in a worker, the index those lookups read (the store adopts its
+ *   builds, in a worker, the index those lookups read (a 3D store adopts its
  *   draw order once it lands, which asks for its own frames:
  *   `onAsyncTreeReady`, and `isPresentedGeometrySettled` is false until
- *   then); `releaseRetainedGeometry` frees
- *   geometry no view draws; `stopInertia` stops a camera that the frame
- *   already shows where it is; `setFrameInvalidationTracing` and
- *   `debugRendererStatus` are diagnostics.
+ *   then); the order a map will be drawn in is made in a worker ahead of
+ *   it (`beginDrawOrder`, `prepareDrawOrder`); `releaseRepresentationGeometry`
+ *   and `releaseRetainedGeometry` free geometry no view draws; the stores
+ *   of the next cells are made and filled, and the GPU waited for, while the
+ *   ones shown stand (`app/dataset/stores-ahead.js`); `stopInertia` stops a
+ *   camera that the frame already shows where it is;
+ *   `setFrameInvalidationTracing` and `debugRendererStatus` are diagnostics.
  * - Input preferences, read by the next gesture: look and move speeds,
  *   inverted axes, zoom to cursor.
  */
 const FRAME_NEUTRAL_VIEWER_METHODS = new Set([
   'prepareCellPicking',
+  'beginDrawOrder',
+  'prepareDrawOrder',
+  'whenGpuIdle',
+  'prepareDataStores',
+  'settlePreparedDataStores',
+  'fillPreparedDataStores',
+  'releasePreparedDataStores',
   'withBorrowedViewData',
+  // A still is drawn beside the screen, whose picture it leaves as it is.
+  'drawSmokeStill',
+  'drawTissueStill',
   'onLodChanged',
   'onPresentedLayoutChange',
   'onConnectivityVisibleCount',
+  'releaseRepresentationGeometry',
   'releaseRetainedGeometry',
   'stopInertia',
   'setFrameInvalidationTracing',
@@ -276,7 +313,11 @@ const SELF_INVALIDATING_VIEWER_METHODS = new Set([
   'setInkStrength',
   'setLiveViewLabel',
   'setPagaOverlay',
+  // Page elements over the panes as they were drawn.
+  'setScaleBars',
   'setShowConnectivity',
+  // Published at every change of what a view shows, mostly the same images.
+  'setTissueImages',
   'setViewLayout',
   'setViewportLeftOcclusionRatio',
   'updateHighlight',
@@ -284,13 +325,26 @@ const SELF_INVALIDATING_VIEWER_METHODS = new Set([
 ]);
 
 /**
- * Whether a viewer method only reads what the page holds (`get`, `has`, `is`):
- * it stays callable while the WebGL context is away, so the session can be
- * captured then (`app/graphics-reset-session.js`). Every other method waits
- * for the context to come back.
+ * What is done beside the graphics, with them or without: the order the cells
+ * of a map are drawn in is made in a worker, and geometry let go of went with
+ * the context. A map read while the graphics are away is so shown whole once
+ * they are back.
  */
-function isContextLossReadableMethodName(methodName) {
-  return /^(get|has|is)[A-Z]/.test(methodName);
+const GRAPHICS_FREE_VIEWER_METHODS = new Set([
+  'beginDrawOrder',
+  'prepareDrawOrder',
+  'releaseRepresentationGeometry',
+  'releaseRetainedGeometry',
+]);
+
+/**
+ * Whether a viewer method can be called while the WebGL context is away: it
+ * only reads what the page holds (`get`, `has`, `is`), so the session can be
+ * captured then (`app/graphics-reset-session.js`), or needs no graphics.
+ * Every other method waits for the context to come back.
+ */
+function isCallableWithoutGraphics(methodName) {
+  return /^(get|has|is)[A-Z]/.test(methodName) || GRAPHICS_FREE_VIEWER_METHODS.has(methodName);
 }
 
 const TERMINAL_SAFE_VIEWER_METHODS = new Set([
@@ -311,16 +365,6 @@ const TERMINAL_SAFE_VIEWER_METHODS = new Set([
   'start'
 ]);
 
-import { copyLargeArray } from '../utils/large-arrays.js';
-import { DEFAULT_CELL_PRIORITY, requireCellPriority } from '../data/cell-priority.js';
-import { cellLayerColors } from './read-cell-layer.js';
-import { StyleManager } from '../utils/style-manager.js';
-import { onReducedMotionChange, prefersReducedMotion } from '../utils/reduced-motion.js';
-import { isPageEscape, isPageKey } from '../utils/key-ownership.js';
-import { NAVIGATION_KEYS, NAVIGATION_KEY_CODES, createHeldKeys } from './navigation-keys.js';
-import { createListenerSet } from '../utils/listener-set.js';
-import { debounce } from '../utils/debounce.js';
-
 sayUnattributedWebGLErrorWith(text => notices.error(text, { category: 'rendering' }));
 
 /**
@@ -335,7 +379,7 @@ sayUnattributedWebGLErrorWith(text => notices.error(text, { category: 'rendering
  */
 export function retireRenderViewRecord(record) {
   if (record === null || typeof record !== 'object') {
-    throw new TypeError(
+    throw new ContractError('render-record',
       'Viewer render-record retirement requires an exact record.'
     );
   }
@@ -350,27 +394,6 @@ export function retireRenderViewRecord(record) {
   return record;
 }
 
-/**
- * Certify that one centroid VAO was built from the exact immutable snapshot
- * owners currently published by a view. Identity is the publication boundary:
- * it is complete, O(1), and detects color-only replacement without sampling
- * dataset values or allocating a per-frame fingerprint.
- */
-export function centroidSnapshotBufferOwnsData(
-  record,
-  positions,
-  colors
-) {
-  return (
-    record !== null &&
-    record !== undefined &&
-    record.positionsOwner === positions &&
-    record.colorsOwner === colors &&
-    record.count === positions.length / 3 &&
-    colors.length === record.count * 4
-  );
-}
-
 function createLodFilteredVisibilityOwner(
   transparency,
   membership
@@ -379,7 +402,7 @@ function createLodFilteredVisibilityOwner(
     !(transparency instanceof Uint8Array) ||
     transparency.length === 0
   ) {
-    throw new TypeError(
+    throw new ContractError('connectivity-transparency',
       'LOD-filtered connectivity requires one non-empty Uint8 transparency array.'
     );
   }
@@ -446,6 +469,7 @@ export function createViewer({
   canvas,
   labelLayer,
   viewTitleLayer,
+  scaleBarLayer = null,
   onViewFocus
 }) {
   // The drawing buffer is deliberately single-sampled. `antialias` as a
@@ -481,7 +505,7 @@ export function createViewer({
   primeGlState(gl);
 
   // Every target made at the drawing buffer's size (the multisample target,
-  // the pulse layers, the density ink's, the trails', the smoke's) asks the
+  // the kept base layers, the density ink's, the trails', the smoke's) asks the
   // context nothing synchronously when made, which is at every change of the
   // canvas's size: its completeness is read once the GPU has run the frame
   // that made it (`deferFramebufferCheck`). One found incomplete then lost
@@ -509,30 +533,38 @@ export function createViewer({
     },
   });
   const makeSceneMsaaTarget = () => createSceneMsaaTarget(gl);
-  // While highlights pulse, each pane's base layer is kept and only the upper
-  // layer is drawn again (pulse-layer-cache.js). The drawing buffer's depth
+  // While only what lies over the cells moves (the highlights' pulse, the
+  // flow, projectiles), each pane's base layer is kept and only the layers
+  // over it are drawn again (base-layer-cache.js). The drawing buffer's depth
   // bits are read when the cache is made, while it is the bound framebuffer.
-  const makePulseLayerCache = () => createPulseLayerCache(gl, { depthBits: gl.getParameter(gl.DEPTH_BITS) });
+  const makeBaseLayerCache = () => createBaseLayerCache(gl, { depthBits: gl.getParameter(gl.DEPTH_BITS) });
   // Starts off, with nothing allocated. `render-controls.js` is the one owner of
   // the preference and publishes it before `start()` draws the first frame, so
   // there is no value to duplicate here and no frame drawn with the wrong one.
   let sceneMsaaTarget = makeSceneMsaaTarget();
-  let pulseLayerCache = makePulseLayerCache();
-  let pulseLayerCaching = true;
-  // Per pane: what its kept base was drawn for.
-  const pulseBaseRecords = new Map();
-  let pulseBasesDrawn = 0;
-  let pulseBasesReused = 0;
+  let baseLayerCache = makeBaseLayerCache();
+  let baseLayerCaching = true;
+  // Per pane: what its base was last drawn for, whether it was kept, and
+  // whether it was another than in the frame before.
+  const keptBaseRecords = new Map();
+  let keptBasesDrawn = 0;
+  let keptBasesReused = 0;
   // Multisampled frames keep no base: a pulse frame draws again only the
   // samples the rings cover (pulse-sample-mask.js). Per pane: what its
   // samples in the scene target were last drawn for.
   let pulseSampleMask = createPulseSampleMask(gl);
+  // What the canvas shows while the automatic choice is tried (`tryChoice`).
+  let heldPicture = createHeldPicture(gl);
   pulseSampleMask.prepare();
   const maskedPaneRecords = new Map();
   let pulsePanesMasked = 0;
   // A pinned pulse phase, in seconds, or null to follow the clock
   // (`setHighlightAnimationTime`).
   let pinnedHighlightTime = null;
+  // Whether a highlight tints the other cells (`setHighlightTint`). Starts
+  // off: the Highlighting panel (`highlight-controls.js`) is the one owner
+  // of the setting and publishes it when it starts, before any highlight.
+  let highlightTintOn = false;
 
   console.log('[Viewer] Using WebGL2');
 
@@ -548,23 +580,28 @@ export function createViewer({
   // Every GPU owner below is made by a function of its own: once here, and
   // again on a context the browser restores after losing it
   // (`restoreLostGraphics`).
+  // The draw orders of the maps shown are of the cells, not of the GPU: they
+  // outlive the renderer that draws in them.
+  const mapOrders = new MapOrders();
   function createHpRendererOwner() {
     const renderer = new HighPerfRenderer(gl, {
+      mapOrders,
       USE_LOD: false,
       USE_FRUSTUM_CULLING: false
     });
     // A tree built off the main thread has landed: draw, so its view adopts it.
-    renderer.onAsyncTreeReady = () => invalidateFrame();
+    // While the choice is tried, the picture stays: a tree changes no other.
+    renderer.onAsyncTreeReady = () => tryChoice(invalidateFrame);
     return renderer;
   }
   let hpRenderer = createHpRendererOwner();
   // Whether drawing every cell is too slow for interaction here, measured
   // once per opening, and whether the levels of detail and culling turned on
-  // for it make frames faster (`full-detail-frame-cost.js`); the render
-  // controls turn them on, and off again, by what it reports
+  // for it are worth the cells they leave out (`full-detail-frame-cost.js`);
+  // the render controls turn them on, and off again, by what it reports
   // (`onFullDetailFrameCost`).
   const fullDetailFrameCostListeners = createListenerSet('the full-detail frame cost');
-  // Each opening's measurement (`armFullDetailFrameCost`) is numbered, and
+  // Each opening's measurement (`measureFrameCostAfresh`) is numbered, and
   // every report and every change of level of detail or culling names the
   // opening it belongs to (`onPerformanceSettingsChanged`): a caller that sets
   // them itself makes the opening's choice, and the render controls leave the
@@ -577,34 +614,91 @@ export function createViewer({
   const reportFullDetailFrameCost = event => {
     fullDetailFrameCostListeners.notify(Object.freeze({ ...event, opening: fullDetailOpening }));
   };
-  // What the last frame of every cell sampled could have drawn fewer of
-  // (`presentedDrawsFewer`), for the answer it is part of.
-  let lastSampledDrawsFewer = null;
   const fullDetailFrameCost = createFullDetailFrameCost({
     gl,
-    requestFrame: () => {
-      if (!disposed && !webglContextLost) invalidateFrame();
-    },
-    onTooSlow: answer => {
+    requestFrame: () => askFrameCostFrame(),
+    basisOf: () => frameCostBasis(),
+    onTooSlow: (answer, cullable) => {
       // Levels of detail turned on while the last sample was in flight: the
       // frames are no longer of every cell, and the choice is made.
       if (hpRenderer.useAdaptiveLOD) return;
-      reportFullDetailFrameCost({
+      const drawnSize = canvasResizeObserver.getSize();
+      const pictureStands = nextFrameCause(drawnSize) === null;
+      tryChoice(() => reportFullDetailFrameCost({
         kind: 'too-slow',
-        // The frame time and the GPU's share of the cheapest frame of every
-        // cell, as bounds (`full-detail-frame-cost.js`).
+        // The time of the cheapest frame of every cell, as bounds
+        // (`full-detail-frame-cost.js`).
         frame: answer.frame,
-        gpu: answer.gpu,
         budgetMilliseconds: INTERACTIVE_FRAME_BUDGET_MS,
         // Whether culling could leave out a cell of the frames measured
-        // (`presentedDrawsFewer`): only then is it worth trying.
-        cullable: lastSampledDrawsFewer?.culling === true,
-      });
+        // (`presentedDrawsFewer`): only then is it worth trying alone.
+        cullable,
+      }));
+      // Tried: every cell stays on the canvas until the answer says which it
+      // is, unless something else is about to change the picture.
+      if (pictureStands && fullDetailFrameCost.phase() === 'verify') heldPicture.keep(drawnSize.width, drawnSize.height);
     },
-    onVerified: ({ verdict, answer, full }) => {
-      reportFullDetailFrameCost({ kind: 'verified', verdict, frame: answer.frame, fullFrame: full.frame });
+    onVerified: known => {
+      reportFullDetailFrameCost(frameCostReport('verified', known));
+      // The choice stays on: its frames are what is seen from here.
+      if (heldPicture.isHeld()) invalidateFrame();
     },
+    // The frames of every cell were slow for another reason than their
+    // cells: measured again, the choice off.
+    onRefuted: () => measureFrameCostAfresh(),
+    onKnown: known => reportFullDetailFrameCost(frameCostReport('known', known)),
   });
+  /** The frame the measurement asked for and the page was not idle for yet; null when none. */
+  let frameCostAsk = null;
+  /**
+   * Draw the measurement's next frame once the page is idle (Safari says it
+   * of no page: in its next task): nobody asked for that frame, so a click,
+   * a drag and what an opening still does come before it. A frame drawn for
+   * them meanwhile is sampled in its place, and the one asked for is not drawn.
+   */
+  function askFrameCostFrame() {
+    if (frameCostAsk !== null || disposed || webglContextLost) return;
+    const draw = () => {
+      frameCostAsk = null;
+      if (disposed || webglContextLost || !fullDetailFrameCost.isArmed() || fullDetailFrameCost.isSampling()) return;
+      tryChoice(invalidateFrame);
+    };
+    frameCostAsk = typeof requestIdleCallback === 'function' ? requestIdleCallback(draw) : setTimeout(draw, 0);
+  }
+  function dropFrameCostAsk() {
+    if (frameCostAsk === null) return;
+    if (typeof cancelIdleCallback === 'function') cancelIdleCallback(frameCostAsk);
+    else clearTimeout(frameCostAsk);
+    frameCostAsk = null;
+  }
+  // Whether what asks for a frame now is the automatic choice being tried
+  // (the render controls turning it on, a tree landing, the next frame of the
+  // measurement), not a change of the scene.
+  let tryingChoice = false;
+  function tryChoice(step) {
+    const outer = tryingChoice;
+    tryingChoice = true;
+    try {
+      step();
+    } finally {
+      tryingChoice = outer;
+    }
+  }
+  /**
+   * The scene changed, or the choice is made: the picture kept while it was
+   * tried is let go, and every pane is drawn again (the canvas holds the
+   * picture, not what the panes last drew there).
+   */
+  function letHeldPictureGo() {
+    if (!heldPicture.isHeld()) return;
+    heldPicture.release();
+    retainedLayoutKey = '';
+    paneDrawRecords.clear();
+  }
+  /** What is known of the choice (`KnownFrameCost`), as a report of `kind`. */
+  function frameCostReport(kind, { verdict, answer, full, cullable, hopeless, tried }) {
+    return { kind, verdict, frame: answer.frame, fullFrame: full.frame, cullable, hopeless, tried, budgetMilliseconds: INTERACTIVE_FRAME_BUDGET_MS };
+  }
   // Terminal cleanup is an internal lifecycle capability, not a replaceable
   // facade extension point. Capture the exact implementation before callers
   // can legitimately customize other preterminal renderer methods.
@@ -625,7 +719,9 @@ export function createViewer({
     // Noise textures generate on their own schedule: the frame that shows
     // them is asked for when they land, not by drawing every frame until then.
     renderer.setNoiseSettledHandler(() => {
-      if (!disposed && !webglContextLost) invalidateFrame();
+      if (disposed || webglContextLost) return;
+      invalidateFrame();
+      publishSmokeChange();
     });
     return renderer;
   }
@@ -633,45 +729,51 @@ export function createViewer({
   // What the smoke controls set, given again to a smoke renderer made on a
   // restored context.
   const smokeSettings = { params: {}, resolutionScale: null, noiseResolution: null };
+  /** While smoke is shown, tell the readers of what a view shows (the figure's preview) that its cloud changed. */
+  function publishSmokeChange() {
+    if (renderMode === 'smoke') publishPresentedViewStateChange('style', LIVE_VIEW_ID);
+  }
   console.log('[Viewer] SmokeRenderer initialized');
 
-  // The grid, studio backdrop and centroid programs, compiled and linked in
-  // one batch (`createProgramBatch`): one wait instead of three.
+  // The uniforms of the studio backdrop's programs, each `u_<name>` in the shader.
+  const STUDIO_UNIFORMS = [
+    'invMvpMatrix', 'eye', 'pixelRatio', 'surfaceColor', 'glowColor', 'glowCenterX', 'inkColor',
+    'lineMinorAlpha', 'lineMajorAlpha', 'dotMinorAlpha', 'dotMajorAlpha', 'opacity',
+    'floorWeight', 'floorY', 'stageCenter',
+    'backdropWeight', 'backNormal', 'backOffset', 'backU', 'backV',
+    'poolCenter', 'poolInverse', 'poolStrength',
+  ];
+  // The grid and centroid programs and the studio backdrop's, one per set of
+  // surfaces it shows (`STUDIO_FS_SOURCES`) with its uniforms' locations,
+  // compiled and linked in one batch (`createProgramBatch`): one wait for all.
   function compileViewerPrograms() {
-    return createProgramBatch(gl, [
+    const shown = Object.keys(STUDIO_FS_SOURCES);
+    const [grid, centroid, ...studio] = createProgramBatch(gl, [
       { label: 'grid', vs: GRID_VS_SOURCE, fs: GRID_FS_SOURCE },
-      { label: 'studio backdrop', vs: STUDIO_VS_SOURCE, fs: STUDIO_FS_SOURCE },
       { label: 'centroid', vs: CENTROID_VS, fs: CENTROID_FS },
+      ...shown.map(surfaces => ({ label: `studio backdrop (${surfaces})`, vs: STUDIO_VS_SOURCE, fs: STUDIO_FS_SOURCES[surfaces] })),
     ]);
+    return {
+      grid,
+      centroid,
+      studio: Object.fromEntries(studio.map((program, index) => [shown[index], {
+        program,
+        locations: Object.fromEntries(STUDIO_UNIFORMS.map(name => [name, gl.getUniformLocation(program, `u_${name}`)])),
+      }])),
+    };
   }
-  const [initialGridProgram, initialStudioProgram, initialCentroidProgram] =
-    compileViewerPrograms();
+  const initialPrograms = compileViewerPrograms();
 
-  // === GRID PROGRAM ===
-  let gridProgram = initialGridProgram;
-  const gridAttribLocations = {
-    position: gl.getAttribLocation(gridProgram, 'a_position'),
-  };
-  const gridUniformLocations = {
-    mvpMatrix:    gl.getUniformLocation(gridProgram, 'u_mvpMatrix'),
-    modelMatrix:  gl.getUniformLocation(gridProgram, 'u_modelMatrix'),
-    gridColor:    gl.getUniformLocation(gridProgram, 'u_gridColor'),
-    bgColor:      gl.getUniformLocation(gridProgram, 'u_bgColor'),
-    gridSpacing:  gl.getUniformLocation(gridProgram, 'u_gridSpacing'),
-    gridLineWidth: gl.getUniformLocation(gridProgram, 'u_gridLineWidth'),
-    gridOpacity:  gl.getUniformLocation(gridProgram, 'u_gridOpacity'),
-    planeAlpha:   gl.getUniformLocation(gridProgram, 'u_planeAlpha'),
-    planeType:    gl.getUniformLocation(gridProgram, 'u_planeType'),
-    axisXColor:   gl.getUniformLocation(gridProgram, 'u_axisXColor'),
-    axisYColor:   gl.getUniformLocation(gridProgram, 'u_axisYColor'),
-    axisZColor:   gl.getUniformLocation(gridProgram, 'u_axisZColor'),
-    gridSize:     gl.getUniformLocation(gridProgram, 'u_gridSize'),
-  };
+  const gridPlanes = createGridPlanes({
+    gl,
+    program: initialPrograms.grid,
+    isContextLost: () => webglContextLost,
+  });
 
-  // === STUDIO BACKDROP PROGRAM ===
+  // === STUDIO BACKDROP ===
   // One full-pane triangle in its own vertex array, so the draw neither reads
   // nor disturbs the attribute state another pass left on the default one.
-  let studioProgram = initialStudioProgram;
+  let studioPrograms = initialPrograms.studio;
   let studioVao = null;
   let studioCornerBuffer = null;
   function createStudioQuad() {
@@ -682,7 +784,7 @@ export function createViewer({
       if (studioCornerBuffer) gl.deleteBuffer(studioCornerBuffer);
       studioVao = null;
       studioCornerBuffer = null;
-      throw new Error('Viewer could not allocate the studio backdrop quad.');
+      throw Object.assign(new Error('Viewer could not allocate the studio backdrop quad.'), { code: 'studio-backdrop-quad' });
     }
     gl.bindVertexArray(studioVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, studioCornerBuffer);
@@ -693,31 +795,6 @@ export function createViewer({
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
   }
   createStudioQuad();
-  const studioUniformLocations = {
-    invMvpMatrix:     gl.getUniformLocation(studioProgram, 'u_invMvpMatrix'),
-    eye:              gl.getUniformLocation(studioProgram, 'u_eye'),
-    pixelRatio:       gl.getUniformLocation(studioProgram, 'u_pixelRatio'),
-    surfaceColor:     gl.getUniformLocation(studioProgram, 'u_surfaceColor'),
-    glowColor:        gl.getUniformLocation(studioProgram, 'u_glowColor'),
-    glowCenterX:      gl.getUniformLocation(studioProgram, 'u_glowCenterX'),
-    inkColor:         gl.getUniformLocation(studioProgram, 'u_inkColor'),
-    lineMinorAlpha:   gl.getUniformLocation(studioProgram, 'u_lineMinorAlpha'),
-    lineMajorAlpha:   gl.getUniformLocation(studioProgram, 'u_lineMajorAlpha'),
-    dotMinorAlpha:    gl.getUniformLocation(studioProgram, 'u_dotMinorAlpha'),
-    dotMajorAlpha:    gl.getUniformLocation(studioProgram, 'u_dotMajorAlpha'),
-    opacity:          gl.getUniformLocation(studioProgram, 'u_opacity'),
-    floorWeight:      gl.getUniformLocation(studioProgram, 'u_floorWeight'),
-    floorY:           gl.getUniformLocation(studioProgram, 'u_floorY'),
-    stageCenter:      gl.getUniformLocation(studioProgram, 'u_stageCenter'),
-    backdropWeight:   gl.getUniformLocation(studioProgram, 'u_backdropWeight'),
-    backNormal:       gl.getUniformLocation(studioProgram, 'u_backNormal'),
-    backOffset:       gl.getUniformLocation(studioProgram, 'u_backOffset'),
-    backU:            gl.getUniformLocation(studioProgram, 'u_backU'),
-    backV:            gl.getUniformLocation(studioProgram, 'u_backV'),
-    poolCenter:       gl.getUniformLocation(studioProgram, 'u_poolCenter'),
-    poolInverse:      gl.getUniformLocation(studioProgram, 'u_poolInverse'),
-    poolStrength:     gl.getUniformLocation(studioProgram, 'u_poolStrength'),
-  };
 
   // === BACKDROP LOOKS ===
   // Baked procedural backgrounds; see rendering/backdrops/. Bakes run in idle
@@ -727,6 +804,8 @@ export function createViewer({
       invalidate: () => invalidateFrame(),
       requestFrame: () => ensureFrameScheduled(),
       prefersReducedMotion: () => prefersReducedMotion(),
+      // A context lost meanwhile is what stopped it: the restored one bakes the look again.
+      onBakeFailed: error => { if (!gl.isContextLost()) backdropLookFailureHandler?.(error); },
       readViewSource: (viewId) => {
         const record = viewPositionsCache.get(viewId);
         if (!(record?.positions instanceof Float32Array)) return null;
@@ -740,59 +819,40 @@ export function createViewer({
       },
     });
   }
+  // Told why the background look shown cannot be drawn; the panes keep its plain surface.
+  let backdropLookFailureHandler = null;
   let backdropLooks = createBackdropLooksOwner();
 
-  // Point sprite: the largest sprite this GPU lets every pass draw
-  // (rendering/point-sprite.js), read again on a restored context.
-  let pointSizeMax = pointSpriteCap(gl);
-
-  // === CENTROID PROGRAM (simple WebGL2 shader for small centroid count) ===
-  let centroidProgram = initialCentroidProgram;
-  const centroidAttribLocations = {
-    position: gl.getAttribLocation(centroidProgram, 'a_position'),
-    color: gl.getAttribLocation(centroidProgram, 'a_color'), // RGBA uint8 normalized
-  };
-  const centroidUniformLocations = {
-    mvpMatrix: gl.getUniformLocation(centroidProgram, 'u_mvpMatrix'),
-    viewMatrix: gl.getUniformLocation(centroidProgram, 'u_viewMatrix'),
-    modelMatrix: gl.getUniformLocation(centroidProgram, 'u_modelMatrix'),
-    pointSize: gl.getUniformLocation(centroidProgram, 'u_pointSize'),
-    sizeAttenuation: gl.getUniformLocation(centroidProgram, 'u_sizeAttenuation'),
-    // Point sprite (rendering/point-sprite.js)
-    pointScale: gl.getUniformLocation(centroidProgram, 'u_pointScale'),
-    pointSizeMax: gl.getUniformLocation(centroidProgram, 'u_pointSizeMax'),
-  };
+  // Point sprite: the largest sprite every pass draws, 160 CSS pixels at the
+  // canvas's pixel ratio within this GPU's largest point
+  // (rendering/point-sprite.js). The GPU's largest point is read once per
+  // context, here and on a restored context, so the cap each presented layout
+  // sets (`getPresentedLayout`) asks the GPU nothing in a frame.
+  let gpuPointSizeLimit = gpuPointSizeMax(gl);
+  let pointSizePixelRatio = 1;
+  let pointSizeMax = pointSpriteCap(gpuPointSizeLimit, pointSizePixelRatio);
 
   /**
    * The grid, studio and centroid programs made again on a restored
-   * context, with their locations read into the records every pass reads
-   * (each uniform is `u_<key>`), the studio quad, the centroid buffers and
-   * the grid planes.
+   * context, the studio quad, the centroid buffers and the grid planes.
    */
   function rebuildViewerGlResources() {
-    [gridProgram, studioProgram, centroidProgram] = compileViewerPrograms();
-    pointSizeMax = pointSpriteCap(gl);
-    gridAttribLocations.position = gl.getAttribLocation(gridProgram, 'a_position');
-    centroidAttribLocations.position = gl.getAttribLocation(centroidProgram, 'a_position');
-    centroidAttribLocations.color = gl.getAttribLocation(centroidProgram, 'a_color');
-    for (const [program, locations] of [
-      [gridProgram, gridUniformLocations],
-      [studioProgram, studioUniformLocations],
-      [centroidProgram, centroidUniformLocations],
-    ]) {
-      for (const key of Object.keys(locations)) {
-        locations[key] = gl.getUniformLocation(program, `u_${key}`);
-      }
-    }
+    const programs = compileViewerPrograms();
+    studioPrograms = programs.studio;
+    gpuPointSizeLimit = gpuPointSizeMax(gl);
+    pointSizeMax = pointSpriteCap(gpuPointSizeLimit, pointSizePixelRatio);
     createStudioQuad();
-    createCentroidBuffers();
-    for (const key of Object.keys(gridPlaneBuffers)) gridPlaneBuffers[key] = gl.createBuffer();
-    initGridPlanes(GRID_SIZE);
+    centroidPoints.restore(programs.centroid);
+    gridPlanes.restore(programs.grid);
   }
 
   // Highlight toolset (renderer + interactive tools)
   let highlightTools = null;
   let currentShaderQuality = DEFAULT_SHADER_QUALITY;
+  // The look the density ink was entered from: drawn again when the GPU
+  // refuses the ink's targets at a frame's size (`leaveRefusedInk`).
+  let qualityBeforeInk = DEFAULT_SHADER_QUALITY;
+  let refusedInkLeaving = false;
   // The density ink's strength and mix, and what colours each view's cells
   // as it needs it (`rendering/ink/ink-coloring.js`), kept here so a
   // renderer made again on a restored context draws them as before.
@@ -814,7 +874,7 @@ export function createViewer({
   function reportHighlightRenderFailure(value, viewId) {
     const exactError = value instanceof Error
       ? value
-      : new Error('Highlight rendering failed with a non-Error value.');
+      : Object.assign(new Error('Highlight rendering failed with a non-Error value.'), { code: 'highlight-render-failed' });
     if (highlightRenderFailureHandler === null) {
       // Highlight publication is fenced by its exact semantic generation. A
       // diagnostic here is therefore report-once without terminating the RAF
@@ -841,7 +901,7 @@ export function createViewer({
   function reportVelocityRenderFailure(value) {
     const exactError = value instanceof Error
       ? value
-      : new Error('Velocity rendering failed with a non-Error value.');
+      : Object.assign(new Error('Velocity rendering failed with a non-Error value.'), { code: 'velocity-render-failed' });
     if (velocityRenderFailureHandler === null) {
       queueMicrotask(() => {
         throw exactError;
@@ -860,7 +920,7 @@ export function createViewer({
   function settleVelocityRenderFailure(value) {
     const renderError = value instanceof Error
       ? value
-      : new Error('Velocity rendering failed with a non-Error value.');
+      : Object.assign(new Error('Velocity rendering failed with a non-Error value.'), { code: 'velocity-render-failed' });
     let reportedError = renderError;
     try {
       // Turned off as every change to it is, so each view it stops drawing in says so; inside a frame, as a level of
@@ -917,6 +977,21 @@ export function createViewer({
       if (field !== null) drawn.set(viewId, field);
     }
     return drawn;
+  }
+
+  /**
+   * Make a change to the connectivity edges. While a pane draws them, before
+   * the change or after it, each pane that holds the graph says so (an
+   * `overlay` change), as the vector field's panes do, so the figure preview
+   * draws its edges again. `change` returns false when it changed nothing.
+   */
+  function changeConnectivityEdges(change) {
+    const drawn = () => showConnectivity && useInstancedEdges && edgeLayer.hasGraph();
+    const before = drawn();
+    if (change() === false || !(before || drawn())) return;
+    for (const viewId of viewLayoutKeys.keys()) {
+      if (edgeLayer.hasView(viewId)) publishPresentedViewStateChange('overlay', viewId);
+    }
   }
 
   /**
@@ -1001,7 +1076,7 @@ export function createViewer({
   function reportPagaOverlayFailure(value) {
     const exactError = value instanceof Error
       ? value
-      : new Error('The PAGA graph failed with a non-Error value.');
+      : Object.assign(new Error('The PAGA graph failed with a non-Error value.'), { code: 'paga-render-failed' });
     if (pagaOverlayFailureHandler === null) {
       queueMicrotask(() => {
         throw exactError;
@@ -1080,7 +1155,7 @@ export function createViewer({
    */
   function lockedPickPoint() {
     const layout = getPresentedLayout();
-    const pane = layout?.panes.find(candidate => candidate.viewId === focusedViewId) ?? null;
+    const pane = layout?.panes.find(candidate => candidate.viewId === shownFocusId()) ?? null;
     if (pane === null) return null;
     const rect = canvas.getBoundingClientRect();
     return {
@@ -1112,28 +1187,15 @@ export function createViewer({
     }
   }
 
-  // === BUFFERS ===
-  // Centroid buffers (small count, separate from main points)
-  // Color buffer now stores RGBA as uint8 (alpha packed in)
-  let centroidPositionBuffer = null;
-  let centroidColorBuffer = null; // RGBA uint8
-  // The live centroid pass owns its vertex array, so its attribute state never
-  // lands on whichever vertex array another pass left bound.
-  let centroidVao = null;
-  function createCentroidBuffers() {
-    centroidPositionBuffer = gl.createBuffer();
-    centroidColorBuffer = gl.createBuffer();
-    centroidVao = gl.createVertexArray();
-    if (!centroidPositionBuffer || !centroidColorBuffer || !centroidVao) {
-      if (centroidPositionBuffer) gl.deleteBuffer(centroidPositionBuffer);
-      if (centroidColorBuffer) gl.deleteBuffer(centroidColorBuffer);
-      if (centroidVao) gl.deleteVertexArray(centroidVao);
-      throw new Error(
-        'Viewer could not allocate the required centroid buffers.'
-      );
-    }
-  }
-  createCentroidBuffers();
+  // === CENTROID POINTS ===
+  const centroidPoints = createCentroidPoints({
+    gl,
+    program: initialPrograms.centroid,
+    invalidateFrame,
+    isDisposed: () => disposed,
+    isContextLost: () => webglContextLost,
+    reportCommittedRetirementFailures,
+  });
 
   // === CONNECTIVITY EDGES ===
   // The graph, each pane's shown edges and their GPU records
@@ -1160,6 +1222,7 @@ export function createViewer({
     widthPx: 0,
     heightPx: 0,
     lineWidth: 1,
+    pixelRatio: 1,
     lineColor: new Float32Array(3),
     lineAlpha: 1,
     fogDensity: 0,
@@ -1167,112 +1230,6 @@ export function createViewer({
     fogFar: 0,
   };
 
-  // Centroid snapshot buffers - pre-uploaded GPU buffers for each snapshot view
-  // Eliminates per-frame CPU→GPU uploads in multiview mode
-  const centroidSnapshotBuffers = new Map(); // viewId -> { vao, buffer, count }
-  const pendingCentroidSnapshotRetirements = new Set();
-
-  // Grid plane buffers - 6 sides (complete box)
-  const GRID_SIZE = 2.0;
-  const gridPlaneBuffers = {
-    bottom: gl.createBuffer(),  // XZ plane at y=-s (floor)
-    top: gl.createBuffer(),     // XZ plane at y=+s (ceiling)
-    back: gl.createBuffer(),    // XY plane at z=-s
-    front: gl.createBuffer(),   // XY plane at z=+s
-    left: gl.createBuffer(),    // YZ plane at x=-s
-    right: gl.createBuffer(),   // YZ plane at x=+s
-  };
-
-  function initGridPlanes(size) {
-    const s = size || GRID_SIZE;
-
-    // Bottom floor (XZ plane at y=-s)
-    gl.bindBuffer(gl.ARRAY_BUFFER, gridPlaneBuffers.bottom);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
-      -s, -s, -s,  s, -s, -s,  s, -s, s,
-      -s, -s, -s,  s, -s, s,  -s, -s, s
-    ]), gl.STATIC_DRAW);
-
-    // Top ceiling (XZ plane at y=+s)
-    gl.bindBuffer(gl.ARRAY_BUFFER, gridPlaneBuffers.top);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
-      -s, s, -s,  s, s, -s,  s, s, s,
-      -s, s, -s,  s, s, s,  -s, s, s
-    ]), gl.STATIC_DRAW);
-
-    // Back wall (XY plane at z=-s)
-    gl.bindBuffer(gl.ARRAY_BUFFER, gridPlaneBuffers.back);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
-      -s, -s, -s,  s, -s, -s,  s, s, -s,
-      -s, -s, -s,  s, s, -s,  -s, s, -s
-    ]), gl.STATIC_DRAW);
-
-    // Front wall (XY plane at z=+s)
-    gl.bindBuffer(gl.ARRAY_BUFFER, gridPlaneBuffers.front);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
-      -s, -s, s,  s, -s, s,  s, s, s,
-      -s, -s, s,  s, s, s,  -s, s, s
-    ]), gl.STATIC_DRAW);
-
-    // Left wall (YZ plane at x=-s)
-    gl.bindBuffer(gl.ARRAY_BUFFER, gridPlaneBuffers.left);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
-      -s, -s, -s,  -s, -s, s,  -s, s, s,
-      -s, -s, -s,  -s, s, s,  -s, s, -s
-    ]), gl.STATIC_DRAW);
-
-    // Right wall (YZ plane at x=+s)
-    gl.bindBuffer(gl.ARRAY_BUFFER, gridPlaneBuffers.right);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
-      s, -s, -s,  s, -s, s,  s, s, s,
-      s, -s, -s,  s, s, s,  s, s, -s
-    ]), gl.STATIC_DRAW);
-  }
-  initGridPlanes(GRID_SIZE);
-  const gridPlaneDescriptors = Object.freeze([
-    Object.freeze({
-      bufferKey: 'bottom',
-      normalX: 0,
-      normalY: -1,
-      normalZ: 0,
-      type: 1,
-    }),
-    Object.freeze({
-      bufferKey: 'top',
-      normalX: 0,
-      normalY: 1,
-      normalZ: 0,
-      type: 1,
-    }),
-    Object.freeze({
-      bufferKey: 'back',
-      normalX: 0,
-      normalY: 0,
-      normalZ: -1,
-      type: 0,
-    }),
-    Object.freeze({
-      bufferKey: 'front',
-      normalX: 0,
-      normalY: 0,
-      normalZ: 1,
-      type: 0,
-    }),
-    Object.freeze({
-      bufferKey: 'left',
-      normalX: -1,
-      normalY: 0,
-      normalZ: 0,
-      type: 2,
-    }),
-    Object.freeze({
-      bufferKey: 'right',
-      normalX: 1,
-      normalY: 0,
-      normalZ: 0,
-      type: 2,
-    }),
-  ]);
 
   // === GL State ===
   // What the viewer sets on the context itself rather than per pass. A
@@ -1298,6 +1255,9 @@ export function createViewer({
   function setBackgroundClearColor(red, green, blue) {
     backgroundClearColor = [red, green, blue, 1];
     gl.clearColor(red, green, blue, 1);
+    // Every pane draws a new background by itself; what no pane covers (around the open sidebar) is cleared to it
+    // with the whole canvas, which the grid does only for a layout it has not drawn.
+    retainedLayoutKey = '';
   }
   // The backdrop look shown and whether it moves by itself: the look's owner
   // is made again on a restored context, and takes both from here.
@@ -1330,14 +1290,7 @@ export function createViewer({
   function drawsNoCells() {
     return pointCount === 0 || !liveShowsLayout();
   }
-  let centroidCount = 0;
-  // The live centroids last published (`setCentroids`).
-  let liveCentroidPayload = null;
 
-  /**
-   * Upload the live centroids (`setCentroids`, and again on a restored
-   * context, `restoreLostGraphics`).
-   */
   /**
    * Hand a view's ink coloring to the renderer: the live cells', or a kept
    * view's (`setSnapshotInkColoring`).
@@ -1347,158 +1300,9 @@ export function createViewer({
     else hpRenderer.setSnapshotInkColoring(viewId, coloring);
   }
 
-  function publishLiveCentroids(payload) {
-    const {
-      positions,
-      colors,
-      count: nextCentroidCount
-    } = assertCentroidPayload(payload);
-    // Kept (the arrays are small) to draw them again on a restored context.
-    liveCentroidPayload = payload;
-    // The buffers keep their storage when a field has no centroids: the next
-    // field's usually fit, and drawing reads only `centroidCount` points.
-    if (nextCentroidCount === 0) {
-      centroidCount = 0;
-      return;
-    }
-    if (
-      positions.byteLength <= centroidPositionCapacity &&
-      colors.byteLength <= centroidColorCapacity
-    ) {
-      // Writes into accepted storage allocate nothing: only a lost context
-      // refuses them, so no error is read back.
-      requireLiveContext(gl, 'Viewer centroid publication');
-      gl.bindBuffer(gl.ARRAY_BUFFER, centroidPositionBuffer);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, positions);
-      gl.bindBuffer(gl.ARRAY_BUFFER, centroidColorBuffer);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, colors);
-      gl.bindBuffer(gl.ARRAY_BUFFER, null);
-      requireLiveContext(gl, 'Viewer centroid publication');
-      centroidCount = nextCentroidCount;
-      return;
-    }
-    requireLiveContext(gl, 'Viewer centroid publication');
-    let candidatePositions = null;
-    let candidateColors = null;
-    try {
-      candidatePositions = gl.createBuffer();
-      candidateColors = gl.createBuffer();
-      if (!candidatePositions || !candidateColors) {
-        throw new Error(
-          'Viewer could not allocate candidate centroid buffers.'
-        );
-      }
-      gl.bindBuffer(gl.ARRAY_BUFFER, candidatePositions);
-      gl.bufferData(gl.ARRAY_BUFFER, positions, gl.STATIC_DRAW);
-      gl.bindBuffer(gl.ARRAY_BUFFER, candidateColors);
-      gl.bufferData(gl.ARRAY_BUFFER, colors, gl.STATIC_DRAW);
-      gl.bindBuffer(gl.ARRAY_BUFFER, null);
-    } catch (error) {
-      const rollbackFailures = [];
-      try {
-        gl.bindBuffer(gl.ARRAY_BUFFER, null);
-      } catch (rollbackError) {
-        rollbackFailures.push(rollbackError);
-      }
-      queueCentroidSnapshotRetirement({
-        buffer: candidatePositions,
-      });
-      queueCentroidSnapshotRetirement({
-        buffer: candidateColors,
-      });
-      rollbackFailures.push(
-        ...drainCentroidSnapshotRetirements()
-      );
-      if (rollbackFailures.length > 0) {
-        throw new AggregateError(
-          [error, ...rollbackFailures],
-          'Viewer centroid publication failed and rollback was incomplete.'
-        );
-      }
-      throw error;
-    }
-
-    const previousPositions = centroidPositionBuffer;
-    const previousColors = centroidColorBuffer;
-    centroidPositionBuffer = candidatePositions;
-    centroidColorBuffer = candidateColors;
-    centroidPositionCapacity = positions.byteLength;
-    centroidColorCapacity = colors.byteLength;
-    centroidCount = nextCentroidCount;
-    queueCentroidSnapshotRetirement({
-      buffer: previousPositions,
-    });
-    queueCentroidSnapshotRetirement({
-      buffer: previousColors,
-    });
-    reportCommittedRetirementFailures(
-      drainCentroidSnapshotRetirements(),
-      'Live centroid prior generation could not be fully retired.'
-    );
-    checkCentroidBuffersLater(
-      () => (centroidPositionBuffer === candidatePositions
-        ? [[candidatePositions, positions.byteLength], [candidateColors, colors.byteLength]]
-        : []),
-      () => {
-        centroidCount = 0;
-        centroidPositionCapacity = 0;
-        centroidColorCapacity = 0;
-      }
-    );
-  }
-
-  /**
-   * Check centroid buffers made for a publication once the GPU has run it
-   * (`deferWebGLErrorCheck`): a person's change of field reads nothing back,
-   * since the read waits for every frame queued before it. Asked then, a
-   * buffer the driver refused holds fewer bytes than its centroids; they are
-   * not drawn (`drop`), and the person is told.
-   *
-   * @param {() => Array<[WebGLBuffer, number]>} held - The buffers still drawn
-   *   from, each with the bytes it must hold.
-   * @param {() => void} drop
-   */
-  function checkCentroidBuffersLater(held, drop) {
-    deferWebGLErrorCheck(gl, {
-      label: 'Centroid publication',
-      diagnose() {
-        const buffers = held();
-        if (buffers.length === 0 || disposed || webglContextLost) return;
-        const bound = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
-        try {
-          for (const [buffer, bytes] of buffers) {
-            gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-            const size = gl.getBufferParameter(gl.ARRAY_BUFFER, gl.BUFFER_SIZE);
-            if (size < bytes) throw new RangeError(`The centroids were refused by the graphics card (${formatCount(size)} of ${formatCountOf(bytes, 'byte')} held)`);
-          }
-        } finally {
-          gl.bindBuffer(gl.ARRAY_BUFFER, bound);
-        }
-      },
-      onError(error) {
-        if (held().length === 0 || disposed || webglContextLost) return;
-        drop();
-        notices.error(
-          'The centroids could not be held on the graphics card, so they are not drawn. Choosing the field again tries once more.',
-          { category: 'render', details: error.message }
-        );
-        invalidateFrame();
-      },
-    });
-  }
-  // Bytes the live centroid buffers hold: a publication that fits is written
-  // in place, with no allocation and so no error read (a GPU round trip).
-  let centroidPositionCapacity = 0;
-  let centroidColorCapacity = 0;
   let defaultShowCentroidPoints = false;
   let defaultShowCentroidLabels = false;
   const viewCentroidFlags = new Map();
-  const viewCentroidLabels = new Map();
-  const hiddenCentroidLabelViews = new Set();
-  const EMPTY_CENTROID_LABELS = Object.freeze([]);
-  const centroidLabelOwners = new WeakMap();
-  const centroidLabelPresentation = new WeakMap();
-  const pendingCentroidLabelRetirements = new Map();
 
   // Small-multiples / snapshot views
   const LIVE_VIEW_ID = 'live';
@@ -1511,6 +1315,7 @@ export function createViewer({
   let nextSnapshotId = 1;
   let viewLayoutMode = 'grid';
   let focusedViewId = LIVE_VIEW_ID;
+  let focusBeforeLive = LIVE_VIEW_ID; // The view the focus last came to the live view from
   let liveViewLabel = 'View 1';
   // The name a person or an agent gave the live view (`view.rename`), or
   // null; a kept view's is its record's `name`. Only kept here: the app
@@ -1521,6 +1326,9 @@ export function createViewer({
   let navigationModeChangeHandler = null;
   let highlightRenderFailureHandler = null;
   let smokeRenderFailureHandler = null;
+  // Told `(error, quality)` once the density ink's targets at the frame's
+  // size are refused and the look before the ink, `quality`, is drawn again.
+  let inkRenderFailureHandler = null;
   // Told whenever the live view's positions or colors are republished: a
   // built smoke volume is a function of both, so its owner must rebuild it.
   let smokeSourceChangeHandler = null;
@@ -1544,7 +1352,7 @@ export function createViewer({
       exactViewId !== LIVE_VIEW_ID &&
       !snapshotViewsById.has(exactViewId)
     ) {
-      throw new RangeError(`Unknown renderer view "${exactViewId}".`);
+      throw Object.assign(new RangeError(`Unknown renderer view "${exactViewId}".`), { code: 'view-unknown' });
     }
     return exactViewId;
   }
@@ -1619,9 +1427,9 @@ export function createViewer({
 	  // viewId -> the studio backdrop's per-view record: the geometry resolved
 	  // from the positions it was derived from, and the surface crossfade.
 	  const studioPaneStates = new Map();
-	  // Per-view overlay contexts + stable builder options (avoid per-frame allocations/closures)
-	  const overlayCtxByView = new Map();     // viewId -> OverlayContext
-	  const overlayCtxOptionsByView = new Map(); // viewId -> stable buildOverlayContext options object
+	  // viewId -> what buildOverlayContext reads, the context it fills among them
+	  // (`target`): kept, so a frame makes no record and no closure.
+	  const overlayCtxOptionsByView = new Map();
 	  const lodChangeListeners = createListenerSet('the level of detail');
 	  const publishedLodCertificates = new Map();
 	  const presentedViewStateListeners = createListenerSet('the presented view state');
@@ -1653,8 +1461,6 @@ export function createViewer({
 	  // and renderer geometry checks at synchronous borrowed-data boundaries.
 	  const viewDataGenerations = new Map();
 	  let nextViewDataGeneration = 1;
-	  const presentedLodGenerationIds = new WeakMap();
-	  let nextPresentedLodGenerationId = 1;
 
 	  function publishPresentedViewStateChange(
 	    reason,
@@ -1666,13 +1472,13 @@ export function createViewer({
 	      reason.length === 0 ||
 	      reason.trim() !== reason
 	    ) {
-	      throw new TypeError(
+	      throw new ContractError('presented-change-reason',
 	        'Presented-state change reason must be a non-empty trimmed string.'
 	      );
 	    }
 	    const exactViewId = assertViewId(viewId);
 	    if (typeof resetFrameBaseline !== 'boolean') {
-	      throw new TypeError(
+	      throw new ContractError('presented-change-reset-flag',
 	        'Presented-state frame-baseline reset must be an exact boolean.'
 	      );
 	    }
@@ -1817,9 +1623,9 @@ export function createViewer({
 	      !Number.isSafeInteger(nextViewDataGeneration) ||
 	      nextViewDataGeneration <= 0
 	    ) {
-	      throw new Error(
+	      throw Object.assign(new Error(
 	        'Viewer point-data generation space is exhausted.'
-	      );
+	      ), { code: 'point-data-generations-spent' });
 	    }
 	    const generation = nextViewDataGeneration;
 	    nextViewDataGeneration += 1;
@@ -1831,37 +1637,11 @@ export function createViewer({
 	    const exactViewId = assertKnownViewId(viewId);
 	    const generation = viewDataGenerations.get(exactViewId);
 	    if (!Number.isSafeInteger(generation) || generation <= 0) {
-	      throw new Error(
+	      throw Object.assign(new Error(
 	        `Point data are not published for view "${exactViewId}".`
-	      );
+	      ), { code: 'view-point-data-missing' });
 	    }
 	    return generation;
-	  }
-
-	  function getPresentedLodGenerationId(generationToken) {
-	    if (generationToken === null) return 0;
-	    if (
-	      typeof generationToken !== 'object' ||
-	      !Object.isFrozen(generationToken)
-	    ) {
-	      throw new TypeError(
-	        'Presented LOD generation token must be null or one frozen object.'
-	      );
-	    }
-	    let id = presentedLodGenerationIds.get(generationToken);
-	    if (id !== undefined) return id;
-	    if (
-	      !Number.isSafeInteger(nextPresentedLodGenerationId) ||
-	      nextPresentedLodGenerationId <= 0
-	    ) {
-	      throw new Error(
-	        'Presented LOD generation identity space is exhausted.'
-	      );
-	    }
-	    id = nextPresentedLodGenerationId;
-	    nextPresentedLodGenerationId += 1;
-	    presentedLodGenerationIds.set(generationToken, id);
-	    return id;
 	  }
 
 	  function createLodPublicationCertificate(viewId) {
@@ -1875,17 +1655,17 @@ export function createViewer({
 	      dimensionLevel
 	    );
 	    if (!Number.isSafeInteger(lodLevel) || lodLevel < -1) {
-	      throw new Error(
+	      throw Object.assign(new Error(
 	        `Renderer published an invalid LOD level for view "${exactViewId}".`
-	      );
+	      ), { code: 'view-lod-level' });
 	    }
 	    if (
 	      !Number.isSafeInteger(geometryGeneration) ||
 	      geometryGeneration <= 0
 	    ) {
-	      throw new Error(
+	      throw Object.assign(new Error(
 	        `Renderer published an invalid geometry generation for view "${exactViewId}".`
-	      );
+	      ), { code: 'view-geometry-generation' });
 	    }
 	    return Object.freeze({
 	      dimensionLevel,
@@ -1907,17 +1687,17 @@ export function createViewer({
 	      dimensionLevel
 	    );
 	    if (!Number.isSafeInteger(lodLevel) || lodLevel < -1) {
-	      throw new Error(
+	      throw Object.assign(new Error(
 	        `Renderer published an invalid LOD level for view "${exactViewId}".`
-	      );
+	      ), { code: 'view-lod-level' });
 	    }
 	    if (
 	      !Number.isSafeInteger(geometryGeneration) ||
 	      geometryGeneration <= 0
 	    ) {
-	      throw new Error(
+	      throw Object.assign(new Error(
 	        `Renderer published an invalid geometry generation for view "${exactViewId}".`
-	      );
+	      ), { code: 'view-geometry-generation' });
 	    }
 	    const previous = publishedLodCertificates.get(exactViewId);
 	    if (
@@ -1953,25 +1733,35 @@ export function createViewer({
 
 	  function getPublishedDimensionLevel(viewId) {
 	    if (typeof viewId !== 'string' || viewId.length === 0) {
-	      throw new TypeError('Renderer view id must be a non-empty string.');
+	      throw new ContractError('renderer-view-id', 'Renderer view id must be a non-empty string.');
 	    }
 	    if (!viewDimensionLevels.has(viewId)) {
-	      throw new RangeError(
+	      throw Object.assign(new RangeError(
 	        `Dimension state is not published for view "${viewId}".`
-	      );
+	      ), { code: 'view-dimension-missing' });
 	    }
 	    const dimensionLevel = viewDimensionLevels.get(viewId);
 	    getDefaultNavigationMode(dimensionLevel);
 	    return dimensionLevel;
 	  }
 
+	  /** The 3-D lighting a view is drawn with, 0 to 1. */
+	  function lightingOf(viewId) {
+	    return givenLighting ?? openingLighting(getPublishedDimensionLevel(viewId));
+	  }
+
+	  /** The fog a view is drawn with, 0 to 1. */
+	  function fogOf(viewId) {
+	    return givenFog ?? openingFog(getPublishedDimensionLevel(viewId));
+	  }
+
 	  function getExactViewPositionRecord(viewId) {
 	    if (typeof viewId !== 'string' || viewId.length === 0) {
-	      throw new TypeError('Renderer view id must be a non-empty string.');
+	      throw new ContractError('renderer-view-id', 'Renderer view id must be a non-empty string.');
 	    }
 	    const record = viewPositionsCache.get(viewId);
 	    if (!(record?.positions instanceof Float32Array)) {
-	      throw new Error(`Positions are not published for view "${viewId}".`);
+	      throw Object.assign(new Error(`Positions are not published for view "${viewId}".`), { code: 'view-positions-missing' });
 	    }
 	    return record;
 	  }
@@ -2009,35 +1799,35 @@ export function createViewer({
 	    const exactViewId = assertKnownViewId(viewId);
 	    if (exactViewId === LIVE_VIEW_ID) {
 	      if (!(colorsArray instanceof Uint8Array)) {
-	        throw new Error('Colors are not published for view "live".');
+	        throw Object.assign(new Error('Colors are not published for view "live".'), { code: 'view-colors-missing' });
 	      }
 	      return colorsArray;
 	    }
 	    const snapshot = snapshotViewsById.get(exactViewId);
 	    if (!(snapshot?.colors instanceof Uint8Array)) {
-	      throw new Error(
+	      throw Object.assign(new Error(
 	        `Colors are not published for view "${exactViewId}".`
-	      );
+	      ), { code: 'view-colors-missing' });
 	    }
 	    return snapshot.colors;
 	  }
 
 		  function getExactViewTransparency(viewId) {
 	    if (typeof viewId !== 'string' || viewId.length === 0) {
-	      throw new TypeError('Renderer view id must be a non-empty string.');
+	      throw new ContractError('renderer-view-id', 'Renderer view id must be a non-empty string.');
 	    }
 	    if (viewId === LIVE_VIEW_ID) {
 	      if (!(transparencyArray instanceof Uint8Array)) {
-	        throw new Error('Transparency is not published for view "live".');
+	        throw Object.assign(new Error('Transparency is not published for view "live".'), { code: 'view-transparency-missing' });
 	      }
 	      return transparencyArray;
 	    }
 	    const snapshot = snapshotViewsById.get(viewId);
 	    if (!snapshot) {
-	      throw new Error(`View "${viewId}" does not exist.`);
+	      throw Object.assign(new Error(`View "${viewId}" does not exist.`), { code: 'view-unknown' });
 	    }
 	    if (!(snapshot.transparency instanceof Uint8Array)) {
-	      throw new Error(`Transparency is not published for view "${viewId}".`);
+	      throw Object.assign(new Error(`Transparency is not published for view "${viewId}".`), { code: 'view-transparency-missing' });
 	    }
 		    return snapshot.transparency;
 		  }
@@ -2062,26 +1852,14 @@ export function createViewer({
 	      colors.length !== pointCountForView * 4 ||
 	      transparency.length !== pointCountForView
 	    ) {
-	      throw new Error(
+	      throw Object.assign(new Error(
 	        `Point-data ownership is inconsistent for view "${exactViewId}".`
-	      );
+	      ), { code: 'view-point-data-owner' });
 	    }
-	    const lodLevel =
-	      hpRenderer.getCurrentLODLevel(exactViewId);
 	    const lodMembership = hpRenderer.getCurrentLodMembership(
 	      exactViewId,
 	      dimensionLevel
 	    );
-	    const lodSizeMultiplier =
-	      hpRenderer.getCurrentLODSizeMultiplier(
-	        exactViewId,
-	        dimensionLevel
-	      );
-	    // The size the cells read were drawn at (larger while some cells are
-	    // not read) and whether at every level (`rendering/read-cell-layer.js`).
-	    const drawnLayers = hpRenderer.getCurrentPointLayers(exactViewId);
-	    const readSizeMultiplier = drawnLayers?.readSizeMultiplier ?? lodSizeMultiplier;
-	    const readEveryLevel = drawnLayers?.readEveryLevel ?? lodLevel < 0;
 	    // The order the pane draws its points in at full detail (null: source
 	    // order); a reduced level draws a prefix of it.
 	    const drawOrder = hpRenderer.getViewDrawOrder(exactViewId);
@@ -2092,9 +1870,9 @@ export function createViewer({
 	      !Number.isSafeInteger(geometryGenerationAfter) ||
 	      geometryGenerationAfter <= 0
 	    ) {
-	      throw new Error(
+	      throw Object.assign(new Error(
 	        `Point-data geometry changed while reading view "${exactViewId}".`
-	      );
+	      ), { code: 'view-geometry-changed-while-read' });
 	    }
 	    return Object.freeze({
 	      colors,
@@ -2102,13 +1880,9 @@ export function createViewer({
 	      dimensionLevel,
 	      drawOrder,
 	      geometryGeneration: geometryGenerationAfter,
-	      lodLevel,
 	      lodMembership,
-	      lodSizeMultiplier,
 	      pointCount: pointCountForView,
 	      positions,
-	      readEveryLevel,
-	      readSizeMultiplier,
 	      transparency,
 	      viewId: exactViewId
 	    });
@@ -2122,10 +1896,10 @@ export function createViewer({
 	    try {
 	      current = captureExactViewDataOwnership(owner.viewId);
 	    } catch (error) {
-	      throw new Error(
+	      throw Object.assign(new Error(
 	        `${boundary} for view "${owner.viewId}" changed during capture.`,
 	        { cause: error }
-	      );
+	      ), { code: 'view-changed-while-captured' });
 	    }
 	    if (
 	      current.positions !== owner.positions ||
@@ -2135,24 +1909,19 @@ export function createViewer({
 	      current.dimensionLevel !== owner.dimensionLevel ||
 	      current.geometryGeneration !== owner.geometryGeneration ||
 	      current.dataGeneration !== owner.dataGeneration ||
-	      current.lodLevel !== owner.lodLevel ||
 	      current.lodMembership !== owner.lodMembership ||
-	      current.drawOrder !== owner.drawOrder ||
-	      current.lodSizeMultiplier !== owner.lodSizeMultiplier ||
-	      current.readSizeMultiplier !== owner.readSizeMultiplier ||
-	      current.readEveryLevel !== owner.readEveryLevel
+	      current.drawOrder !== owner.drawOrder
 	    ) {
-	      throw new Error(
+	      throw Object.assign(new Error(
 	        `${boundary} for view "${owner.viewId}" changed during capture.`
-	      );
+	      ), { code: 'view-changed-while-captured' });
 	    }
 	  }
 
 	  function createPresentedLodMembership(membership) {
 	    if (membership === null) return null;
-	    // Presentation observers need a freshness certificate, never the
-	    // renderer-owned membership arrays. The borrowed synchronous
-	    // boundary remains the only route that can clone those data.
+	    // Observers need what the level draws of how many, never the
+	    // renderer-owned membership arrays.
 	    return Object.freeze({
 	      admittedCount: membership.count,
 	      dimensionLevel: membership.dimensionLevel,
@@ -2175,7 +1944,7 @@ export function createViewer({
       ) {
         const exactViewId = assertKnownViewId(viewId);
         if (typeof requestLargeIndex !== 'boolean') {
-          throw new TypeError(
+          throw new ContractError('spatial-query-flag',
             'Spatial-query index preparation state must be an exact boolean.'
           );
         }
@@ -2184,9 +1953,9 @@ export function createViewer({
         const dimensionLevel =
           getPublishedDimensionLevel(exactViewId);
         if (getExactViewPositionDimension(exactViewId) !== dimensionLevel) {
-          throw new Error(
+          throw Object.assign(new Error(
             `Spatial-query positions for view "${exactViewId}" are not published in its ${dimensionLevel}D layout.`
-          );
+          ), { code: 'spatial-query-positions' });
         }
         const pointCountForView = publishedPositions.length / dimensionLevel;
         const resolveIndex = () => (
@@ -2219,9 +1988,9 @@ export function createViewer({
           getExactViewTransparency(exactViewId) !== transparency ||
           getPublishedDimensionLevel(exactViewId) !== dimensionLevel
         ) {
-          throw new Error(
+          throw Object.assign(new Error(
             `Spatial-query owner for view "${exactViewId}" changed during preparation.`
-          );
+          ), { code: 'spatial-query-owner' });
         }
         if (
           spatialIndex !== null &&
@@ -2229,12 +1998,12 @@ export function createViewer({
             spatialIndex.pointCount !== pointCountForView ||
             spatialIndex.dimensionLevel !== dimensionLevel ||
             typeof spatialIndex.visitRadiusCandidates !== 'function' ||
-            typeof spatialIndex.visitProjectedRectCandidates !== 'function'
+            typeof spatialIndex.visitDotCandidates !== 'function'
           )
         ) {
-          throw new Error(
+          throw Object.assign(new Error(
             `Spatial-query index does not match exact view "${exactViewId}".`
-          );
+          ), { code: 'spatial-query-index' });
         }
         // A snapshot of the current live generation owns a frozen positions
         // copy but may borrow the renderer-certified live tree. Query against
@@ -2257,16 +2026,16 @@ export function createViewer({
 		    const exactId = assertViewId(viewId);
 		    if (exactId === LIVE_VIEW_ID) return null;
 		    if (!hpRenderer.hasSnapshotBuffer(exactId)) {
-		      throw new Error(
+		      throw Object.assign(new Error(
 		        `View "${exactId}" has no published snapshot GPU buffer.`
-		      );
+		      ), { code: 'snapshot-buffer-missing' });
 		    }
 		    return exactId;
 		  }
 
 	  function getOrCreateRenderParams(viewId) {
 	    if (typeof viewId !== 'string' || viewId.length === 0) {
-	      throw new TypeError('Renderer view id must be a non-empty string.');
+	      throw new ContractError('renderer-view-id', 'Renderer view id must be a non-empty string.');
 	    }
 	    const vid = viewId;
 	    let renderParams = renderParamsByView.get(vid);
@@ -2296,7 +2065,8 @@ export function createViewer({
 	        autoFog: true,
 	        overrideBounds: null,
 	        // Point sprite (rendering/point-sprite.js): set every frame.
-	        pointSizeMax: 0
+	        pointSizeMax: 0,
+	        pixelRatio: 0
 	      };
 	      renderParamsByView.set(vid, renderParams);
 	    }
@@ -2317,11 +2087,8 @@ export function createViewer({
   const mvpMatrix = mat4.create();
   const viewProjMatrix = mat4.create();
   const invViewProjMatrix = mat4.create();
-  const tempInvViewMatrix = mat4.create();
-  // Preallocated studio backdrop scratch: one pane's inverse MVP and camera.
+  // Preallocated studio backdrop scratch: one pane's inverse MVP.
   const _studioInvMvpMatrix = mat4.create();
-  const _studioInvViewMatrix = mat4.create();
-  const _studioEye = new Float32Array(3);
   const _studioPool = {
     gate: 0,
     centerX: 0,
@@ -2347,7 +2114,31 @@ export function createViewer({
   };
   mat4.identity(modelMatrix);
 
-  const tempVec4 = vec4.create();
+  // What a pane's centroid points are drawn with, rewritten in place.
+  const centroidFrame = {
+    mvpMatrix,
+    viewMatrix,
+    modelMatrix,
+    basePointSize: 1,
+    sizeAttenuation: 0,
+    viewportHeight: 0,
+    fov: 0,
+    pointSizeMax: 0,
+    pixelRatio: 1,
+    lightingStrength: 0,
+    background: /** @type {number[]} */ ([1, 1, 1]),
+  };
+  const centroidLabels = createCentroidLabels({
+    labelLayer,
+    mvpMatrix,
+    showsLabels: shouldShowCentroidLabels,
+    isSingleLayout: () => viewLayoutMode === 'single',
+    getFocusedViewId: () => String(focusedViewId || LIVE_VIEW_ID),
+  });
+  const scaleBars = createScaleBars({ layer: scaleBarLayer, mvpMatrix, getLayoutKeys: () => viewLayoutKeys });
+  const tissueImages = createTissueImages({ gl, invalidateFrame, isContextLost: () => webglContextLost });
+  /** What one pane's tissue images are drawn with, rewritten for each. */
+  const tissueImagePane = { mvpMatrix, width: 0, height: 0 };
   const tempVec3d = vec3.create();  // Scratch for pan forward vector
   const tempVec3e = vec3.create();  // Scratch for pan camRight vector
   const tempVec3f = vec3.create();  // Scratch for pan camUp vector
@@ -2445,6 +2236,7 @@ export function createViewer({
 	    sizeAttenuation: 0,
 	    fov: 0,
 	    pointSizeMax: 0,
+	    pixelRatio: 0,
 	  };
 	  const _orbitAnchorDrawParams = {
 	    viewId: LIVE_VIEW_ID,
@@ -2461,7 +2253,10 @@ export function createViewer({
 	    fogDensity: 0,
 	    lightingStrength: 0,
 	    lightDir,
-	    navigationMode: 'orbit'
+	    navigationMode: 'orbit',
+	    viewportWidth: 0,
+	    viewportHeight: 0,
+	    pixelRatio: 0
 	  };
 
   let positionsArray = null;
@@ -2510,10 +2305,14 @@ export function createViewer({
   let fov = BASE_FIELD_OF_VIEW;
   const minOrbitRadius = 0.05;
   let viewportLeftOcclusionRatio = 0;
+  // What the sidebar covers once it stands (`getRestingLayout`).
+  let restingLeftOcclusionRatio = 0;
 
   let basePointSize = 1.0;
-  let lightingStrength = 0.6;
-  let fogDensity = 0.5;
+  // The lighting and the fog given for every view, 0 to 1; null while each
+  // view has what its dimension opens with (`lightingOf`, `fogOf`).
+  let givenLighting = null;
+  let givenFog = null;
   let sizeAttenuation = 0.65;
   // Default to a clean white background; background modes can override.
   let bgColor = [1.0, 1.0, 1.0];
@@ -2545,6 +2344,20 @@ export function createViewer({
   let axisXColor = [0.35, 0.35, 0.35];  // Neutral gray for all axes
   let axisYColor = [0.35, 0.35, 0.35];
   let axisZColor = [0.35, 0.35, 0.35];
+  // What a pane's grid is drawn with, rewritten in place.
+  const gridFrame = {
+    mvpMatrix,
+    modelMatrix,
+    viewMatrix,
+    gridColor,
+    gridBgColor,
+    gridSpacing,
+    gridLineWidth,
+    gridOpacity,
+    axisXColor,
+    axisYColor,
+    axisZColor,
+  };
 
   // Interaction
   const initialCameraPose = createDefaultCameraPose();
@@ -2636,14 +2449,14 @@ export function createViewer({
   // camera change alone: a pane whose camera did not move and whose scene
   // generation is unchanged keeps the pixels it drew (retained panes).
   let sceneGeneration = 0;
-  // The same, but not bumped by the highlight pulse alone: a pane's base layer
-  // (everything under the highlights) is kept while it is unchanged.
+  // The same, but not bumped by what moves over the cells alone: a pane's base
+  // layer (everything under the highlights) is kept while it is unchanged.
   let baseGeneration = 0;
+  // Whether the flow or projectiles move in the frame being drawn
+  // (`overlayAnimationActive`).
+  let overlaysMoveThisFrame = false;
   let lastFrameCauseTime = -Infinity;
   let framesDrawnSinceCause = 0;
-  // Whether a pane drawn in the last frame left its LOD short of the level its
-  // camera asks for (hysteresis steps one level per frame).
-  let lodConvergingInLastFrame = false;
   // What last started a settle window: 'invalidated', 'resize', or the
   // time-driven effect's name (see sceneAnimationCause). Diagnostics only.
   let lastFrameCause = null;
@@ -2704,9 +2517,16 @@ export function createViewer({
     gpuBacklogFrom: oldestFrameOnGpuStartedAt,
     gpuBacklogReplaced: oldestFrameFenceReplaced,
   });
+  // Leaves the animation frame after one that held the page undrawn.
+  const frameRest = createFrameRest();
   // The animation frame the last frame of the loop armed itself (drawn, or
   // run only to be timed), or null: only the frame it armed is timed from it.
   let frameArmedByLastFrame = null;
+  // When the last animation frame of the loop started, and whether it drew.
+  let lastFrameStartedAt = -Infinity;
+  let drewInLastFrame = false;
+  // Whether it was left undrawn though something asked for it (frame-rest.js).
+  let restedLastFrame = false;
   // Opt-in tracing of what invalidates frames (setFrameInvalidationTracing).
   let frameInvalidationTracing = false;
   let lastFrameInvalidationTrace = null;
@@ -2755,9 +2575,9 @@ export function createViewer({
     getPositionsArray: () => positionsArray,
     getColorsArray: () => colorsArray,
     getCursorPosition: () => ({ x: cursorX, y: cursorY }),
-    centroidProgram,
-    centroidAttribLocations,
-    centroidUniformLocations,
+    centroidProgram: centroidPoints.program,
+    centroidAttribLocations: centroidPoints.attribLocations,
+    centroidUniformLocations: centroidPoints.uniformLocations,
     // For charge indicator
     getLassoCtx: () => highlightTools?.getLassoCtx?.() || null,
     getPointerLockActive: () => pointerLockActive,
@@ -2896,42 +2716,27 @@ export function createViewer({
   // means to the person (`app/graphics-reset-session.js`, an app dialog). The
   // renderer builds no UI of its own.
   const graphicsResetListeners = createListenerSet('the graphics reset');
+  // What changes the plot over several turns waits while they are away.
+  const graphics = followGraphics(() => webglContextLost || gl.isContextLost());
 
-  /** Tell every graphics-reset listener `phase` (`lost`, `restored`, `failed`). */
+  /** Tell every graphics-reset listener `phase` (`lost`, `restored`, `failed`), then what waits for the graphics. */
   function publishGraphicsReset(phase) {
     graphicsResetListeners.notify(phase);
+    if (phase === 'restored') graphics.back();
+    if (phase === 'failed') graphics.gone();
   }
 
   function invalidateViewerWebGLOwnersAfterContextLoss() {
     // WebGL has already invalidated every handle. Drop those invalid owners
     // directly; routing them through ordinary retirement would itself issue
     // illegal/no-op GL calls on some browser backends.
-    centroidPositionBuffer = null;
-    centroidColorBuffer = null;
-    centroidPositionCapacity = 0;
-    centroidColorCapacity = 0;
-    centroidVao = null;
-    centroidCount = 0;
-    gridProgram = null;
-    studioProgram = null;
+    centroidPoints.abandon();
+    tissueImages.abandon();
+    gridPlanes.abandon();
+    studioPrograms = null;
     studioVao = null;
     studioCornerBuffer = null;
     backdropLooks.abandon();
-    centroidProgram = null;
-    for (const locations of [
-      gridUniformLocations,
-      studioUniformLocations,
-      centroidUniformLocations,
-    ]) {
-      for (const key of Object.keys(locations)) {
-        locations[key] = null;
-      }
-    }
-    centroidSnapshotBuffers.clear();
-    pendingCentroidSnapshotRetirements.clear();
-    for (const key of Object.keys(gridPlaneBuffers)) {
-      gridPlaneBuffers[key] = null;
-    }
 
     // The edge layer forgot its handles and handed back what it shows
     // (`suspend`); a restored context resumes it.
@@ -2980,40 +2785,18 @@ export function createViewer({
     }
   }
 
-  function retireCentroidLabelOwners() {
-    const failures = [];
-    const ownedViewIds = new Set([
-      ...viewCentroidLabels.keys(),
-      ...pendingCentroidLabelRetirements.keys(),
-    ]);
-    for (const viewId of ownedViewIds) {
-      try {
-        removeLabelsForView(viewId);
-      } catch (error) {
-        failures.push(error);
-      }
-    }
-    if (failures.length > 0) {
-      throw new AggregateError(
-        failures,
-        'Viewer centroid-label retirement was incomplete.'
-      );
-    }
-  }
-
   function retireViewerCpuCaches() {
     retireRenderViewRecord(_liveRenderViewRecord);
     cachedViewMatrices.clear();
     renderParamsByView.clear();
     studioPaneStates.clear();
-    overlayCtxByView.clear();
     overlayCtxOptionsByView.clear();
     viewDimensionLevels.clear();
     viewLayoutKeys.clear();
     viewPositionsCache.clear();
     viewDataGenerations.clear();
     viewCentroidFlags.clear();
-    hiddenCentroidLabelViews.clear();
+    centroidLabels.forgetHiddenViews();
     publishedLodCertificates.clear();
     lodChangeListeners.clear();
     presentedViewStateListeners.clear();
@@ -3035,7 +2818,7 @@ export function createViewer({
     colorsArray = null;
     transparencyArray = null;
     pointCount = 0;
-    centroidCount = 0;
+    centroidPoints.forgetLive();
     navigationModeOwnership.clear();
     viewFocusHandler = null;
     sidebarFocusPending = false;
@@ -3043,6 +2826,8 @@ export function createViewer({
     navigationModeChangeHandler = null;
     highlightRenderFailureHandler = null;
     smokeRenderFailureHandler = null;
+    inkRenderFailureHandler = null;
+    backdropLookFailureHandler = null;
     smokeSourceChangeHandler = null;
     velocityRenderFailureHandler = null;
     pagaOverlayFailureHandler = null;
@@ -3095,6 +2880,7 @@ export function createViewer({
     pausedBeforeContextLoss = renderPaused;
     webglContextLost = true;
     drawnFrameFences.length = 0;
+    forgetHeldPrograms(gl);
     renderPaused = true;
     contextLossTransitioning = true;
     if (disposed && !disposalSettled) {
@@ -3108,7 +2894,7 @@ export function createViewer({
         contextLossFailures.push(
           error instanceof Error
             ? error
-            : new Error('WebGL context-loss cleanup threw a non-Error value.')
+            : Object.assign(new Error('WebGL context-loss cleanup threw a non-Error value.'), { code: 'context-loss-cleanup-failed' })
         );
       }
     };
@@ -3138,7 +2924,10 @@ export function createViewer({
         () => sceneMsaaTarget.handleContextLost()
       );
       attemptContextLossStep(
-        () => pulseLayerCache.handleContextLost()
+        () => baseLayerCache.handleContextLost()
+      );
+      attemptContextLossStep(
+        () => heldPicture.handleContextLost()
       );
       attemptContextLossStep(
         () => pulseSampleMask.handleContextLost()
@@ -3224,6 +3013,11 @@ export function createViewer({
    * centroids, the highlights, the edges and every setting. The owners whose
    * inputs the app computes (the smoke volume, the velocity field) are told
    * their source changed (`publishSmokeSourceChange`, `onGraphicsReset`).
+   *
+   * @returns {InkTargetsRefused|null} the refusal of the density ink the view
+   *   was drawn in, where the restored context has no room for its targets: a
+   *   look the view can do without, so everything else is restored and the
+   *   caller leaves it (`leaveRefusedInk`)
    */
   function restoreLostGraphics() {
     const settings = lostGraphicsSettings;
@@ -3233,9 +3027,10 @@ export function createViewer({
     applyViewerGlState();
     sceneMsaaTarget = makeSceneMsaaTarget();
     sceneMsaaTarget.setEnabled(settings.antialiasing);
-    pulseBaseRecords.clear();
+    keptBaseRecords.clear();
     maskedPaneRecords.clear();
-    pulseLayerCache = makePulseLayerCache();
+    baseLayerCache = makeBaseLayerCache();
+    heldPicture = createHeldPicture(gl);
     pulseSampleMask = createPulseSampleMask(gl);
     pulseSampleMask.prepare();
     rebuildViewerGlResources();
@@ -3252,7 +3047,13 @@ export function createViewer({
     hpRendererFacade = createHpRendererFacade();
     hpRenderer.setInkStrength(inkStrength);
     hpRenderer.setInkMix(inkMix);
-    hpRenderer.setQuality(settings.quality);
+    let refusedInk = null;
+    try {
+      hpRenderer.setQuality(settings.quality);
+    } catch (error) {
+      if (!(error instanceof InkTargetsRefused)) throw error;
+      refusedInk = error;
+    }
     hpRenderer.setAdaptiveLOD(settings.adaptiveLOD);
     hpRenderer.setFrustumCulling(settings.frustumCulling);
     hpRenderer.setForceLOD(settings.forceLOD);
@@ -3264,7 +3065,6 @@ export function createViewer({
 
     // Every per-view record that names a lost object goes; each is made
     // again on the next frame.
-    overlayCtxByView.clear();
     overlayCtxOptionsByView.clear();
     publishedLodCertificates.clear();
 
@@ -3299,7 +3099,7 @@ export function createViewer({
           bindViewLayout(snapshot.id, viewLayoutKeys.get(snapshot.id) ?? null);
         }
         if (snapshot.centroidPositions !== null) {
-          createCentroidSnapshotBuffer(
+          centroidPoints.publishView(
             snapshot.id,
             snapshot.centroidPositions,
             snapshot.centroidColors
@@ -3307,7 +3107,7 @@ export function createViewer({
         }
       }
     }
-    if (liveCentroidPayload !== null) publishLiveCentroids(liveCentroidPayload);
+    centroidPoints.republishLive();
     // The views made again above draw their ink as before (with no cells
     // published, no kept view was made again).
     for (const [viewId, coloring] of inkColorings) {
@@ -3323,6 +3123,7 @@ export function createViewer({
     projectileSystem = createProjectileOwner();
 
     publishSmokeSourceChange();
+    return refusedInk;
   }
 
   addContextEventListenerWithCleanup(
@@ -3330,8 +3131,9 @@ export function createViewer({
     'webglcontextrestored',
     () => {
       if (!webglContextLost || disposed) return;
+      let refusedInk = null;
       try {
-        restoreLostGraphics();
+        refusedInk = restoreLostGraphics();
       } catch (error) {
         failLostGraphics(error);
         return;
@@ -3341,8 +3143,8 @@ export function createViewer({
       renderPaused = pausedBeforeContextLoss;
       // Another GPU context is measured afresh: once the viewer is usable
       // again, since the render controls turn their own choice off for it
-      // through the viewer (`armFullDetailFrameCost`).
-      armFullDetailFrameCost();
+      // through the viewer (`openFrameCostMeasurement`).
+      openFrameCostMeasurement();
       // The marks and the plans were kept through the loss: the marker and
       // the graph are made again.
       try {
@@ -3356,6 +3158,7 @@ export function createViewer({
         reportPagaOverlayFailure(error);
       }
       publishGraphicsReset('restored');
+      if (refusedInk !== null) leaveRefusedInk(refusedInk);
       if (frameLoopStarted && !renderPaused) {
         invalidateFrame();
         reconcileFramePhases();
@@ -3382,15 +3185,20 @@ export function createViewer({
     attempt(() => {
       // Whatever the attempt made on the context goes with it.
       handleHpRendererContextLost();
-      highlightTools?.handleContextLost();
-      highlightTools = null;
+      try {
+        highlightTools?.handleContextLost();
+      } finally {
+        // Its handles went with the context, released or not.
+        highlightTools = null;
+      }
       edgeLayer.abandon();
       useInstancedEdges = false;
     });
     attempt(() => retireCleanupCallbacks(eventCleanupFns, 'Viewer event-listener'));
     attempt(() => canvasResizeObserver.disconnect());
     attempt(retireViewTitleOwners);
-    attempt(retireCentroidLabelOwners);
+    attempt(centroidLabels.retire);
+    attempt(scaleBars.retire);
     attempt(retireViewerCpuCaches);
     attempt(() => publishGraphicsReset('failed'));
     if (failures.length > 0) {
@@ -3467,8 +3275,20 @@ export function createViewer({
     while (theta < 0) theta += Math.PI * 2;
   }
 
+  /**
+   * The world units one CSS pixel spans at the target's depth in the focused
+   * pane (its field of view over its height): a drag moves the cells under
+   * the pointer with it, in a pane of any size.
+   */
+  function panWorldPerCssPixel() {
+    const layout = getPresentedLayout();
+    if (layout === null) return 0;
+    const pane = getPresentedPane(layout, shownFocusId());
+    return (2 * radius * Math.tan(pane.fov / 2)) / pane.cssHeight;
+  }
+
   function panCameraByScreenDelta(dx, dy) {
-    const panSpeed = radius * 0.002;
+    const panSpeed = panWorldPerCssPixel();
     if (navigationMode === 'planar') {
       // Planar mode: pan in X and Y (camera looks down Z axis)
       const invertX = planarInvertAxes ? 1 : -1;
@@ -3522,7 +3342,7 @@ export function createViewer({
           vec3.normalize(tempVec3e, tempVec3e);
           vec3.cross(tempVec3f, tempVec3e, tempVec3d);  // camUp
           vec3.normalize(tempVec3f, tempVec3f);
-          const panSpeed = radius * 0.002 * 0.5;
+          const panSpeed = panWorldPerCssPixel() * 0.5;
           velocityPanX = -lastDx * panSpeed * tempVec3e[0] + lastDy * panSpeed * tempVec3f[0];
           velocityPanY = -lastDx * panSpeed * tempVec3e[1] + lastDy * panSpeed * tempVec3f[1];
           velocityPanZ = -lastDx * panSpeed * tempVec3e[2] + lastDy * panSpeed * tempVec3f[2];
@@ -3570,6 +3390,8 @@ export function createViewer({
   let lastMousePointerId = null;
   addPageInputListenerWithCleanup(canvas, 'pointerdown', (e) => {
     if (e.pointerType === 'mouse') lastMousePointerId = e.pointerId;
+    // The plot is the pointer's now: a box the keys draw is let go.
+    if (keyboardBox.abandon()) invalidateFrame();
   });
   function captureCameraPointer() {
     if (lastMousePointerId === null || typeof canvas.setPointerCapture !== 'function') return;
@@ -3585,16 +3407,16 @@ export function createViewer({
     // (`stroke-gesture.js`), and no press starts a selection gesture; a press
     // while one is drawn is part of it. Under a pointer lock the pointer
     // does not move on the screen, so a press there stays the camera's.
-    if (strokes.isDrawing()) {
-      e.preventDefault();
-      return;
-    }
+    // Every press keeps its default, which focuses the plot (`#glcanvas` is a
+    // control): the keys after a gesture are the plot's, and Ctrl/⌘+Z undoes
+    // it, not a field typed in before. The plot selects no text
+    // (`user-select: none`).
+    if (strokes.isDrawing()) return;
     if (
       e.button === 0 && !pointerLockActive && strokes.press({
         pointerId: lastMousePointerId ?? -1, pointerType: 'mouse', clientX: e.clientX, clientY: e.clientY,
       })
     ) {
-      e.preventDefault();
       return;
     }
     // While a cell pick is armed a press is a camera press, never a
@@ -3645,7 +3467,6 @@ export function createViewer({
       }
       canvas.classList.add('dragging');
       canvas.style.cursor = pointerLockActive ? 'none' : 'crosshair';
-      e.preventDefault();
       return;
     }
     if (navigationMode === 'planar') {
@@ -3675,7 +3496,8 @@ export function createViewer({
       if (point === null) cellPick.take(null);
       else takeCellPickAt(point.x, point.y);
     }
-    if (highlightTools && highlightTools.handlePointerUp(e.target)) {
+    // A box drawn by keys ends by a key, not by a click elsewhere on the page.
+    if (!keyboardBox.isDrawing() && highlightTools && highlightTools.handlePointerUp(e.target)) {
       invalidateFrame();
       return;
     }
@@ -3743,6 +3565,8 @@ export function createViewer({
     // only when the highlighted cells changed. A frame per move redrew every
     // pane for cells already shown, and where a frame takes a second the
     // pointer's next move waits for it.
+    // A box drawn by keys is moved by them alone.
+    if (keyboardBox.isDrawing()) return;
     if (highlightTools && highlightTools.handlePointerMove(e)) return;
 
     if (navigationMode === 'free') {
@@ -3873,6 +3697,38 @@ export function createViewer({
     e.stopPropagation();
   };
   addPageInputListenerWithCleanup(window, 'keydown', handleStrokesEscape, true);
+
+  // The Box tool by keys on the focused plot (`keyboard-box.js`): Enter
+  // presses a corner at the focused pane's centre, where the crosshair of
+  // `lockedPickPoint` sits, and the arrows keep the other corner inside the
+  // part of that pane on screen (clear of the sidebar). It runs in the
+  // capture phase, before the page's Escape (select mode's), so Esc abandons
+  // a box in flight before it cancels the selection.
+  function boxKeyStart() {
+    const point = lockedPickPoint();
+    if (point === null) return null;
+    const pane = getPresentedLayout().panes.find(candidate => candidate.viewId === shownFocusId());
+    const rect = canvas.getBoundingClientRect();
+    const left = rect.left + pane.visibleCssLeft;
+    const top = rect.top + pane.visibleCssTop;
+    return { ...point, left, top, right: left + pane.visibleCssWidth - 1, bottom: top + pane.visibleCssHeight - 1 };
+  }
+  const keyboardBox = createKeyboardBox({
+    tools: () => (highlightTools && !strokes.isArmed() && !cellPick.isArmed() ? highlightTools : null),
+    start: boxKeyStart,
+  });
+  const handleBoxKeys = (e) => {
+    if (e.target !== canvas || !isPageKey(e)) return;
+    if (!keyboardBox.handleKeyDown(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    invalidateFrame();
+  };
+  addPageInputListenerWithCleanup(window, 'keydown', handleBoxKeys, true);
+  // The focus left the plot (Tab, a click elsewhere): no key ends the box any more.
+  addPageInputListenerWithCleanup(canvas, 'blur', () => {
+    if (keyboardBox.abandon()) invalidateFrame();
+  });
 
   // Letting Alt go ends what it armed wherever focus is now: Alt pressed on
   // the canvas and released in a field would otherwise stay armed.
@@ -4396,7 +4252,7 @@ export function createViewer({
     computeViewMatrixFromState(exactState, exactViewMatrix);
     const exactCamera = getCameraFromViewMatrix(exactViewMatrix);
     if (exactCamera === null) {
-      throw new Error('Per-view camera matrix is not invertible.');
+      throw Object.assign(new Error('Per-view camera matrix is not invertible.'), { code: 'view-camera-matrix' });
     }
     return exactCamera;
   }
@@ -4415,9 +4271,9 @@ export function createViewer({
     if (cached && cached.viewMatrix) {
       const fromMatrix = getCameraFromViewMatrix(cached.viewMatrix);
       if (fromMatrix === null) {
-        throw new Error(
+        throw Object.assign(new Error(
           `Cached camera matrix for view "${vid}" is not invertible.`
-        );
+        ), { code: 'view-camera-matrix' });
       }
       return fromMatrix;
     }
@@ -4651,22 +4507,19 @@ export function createViewer({
       presentedLayoutKey.cssHeight === cssHeight &&
       presentedLayoutKey.leftOcclusionRatio === viewportLeftOcclusionRatio &&
       presentedLayoutKey.mode === viewLayoutMode &&
-      presentedLayoutKey.focusedViewId === focusedViewId
+      presentedLayoutKey.focusedViewId === shownFocusId()
     ) {
       return presentedLayout;
     }
-    const viewIds = [];
-    if (!liveViewHidden) viewIds.push(LIVE_VIEW_ID);
-    for (const snapshot of snapshotViews) viewIds.push(snapshot.id);
     const layout = resolvePresentedLayout({
       canvasHeight: height,
       canvasWidth: width,
       cssHeight,
       cssWidth,
-      focusedViewId,
+      focusedViewId: shownFocusId(),
       leftOcclusionRatio: viewportLeftOcclusionRatio,
       mode: viewLayoutMode,
-      viewIds
+      viewIds: presentedViewIds()
     });
     const area = layout.presentedArea;
     fov = area.cssWidth > 0 && area.cssHeight > 0
@@ -4679,13 +4532,15 @@ export function createViewer({
       );
     }
     presentedLayout = layout;
+    pointSizePixelRatio = width / cssWidth;
+    pointSizeMax = pointSpriteCap(gpuPointSizeLimit, pointSizePixelRatio);
     presentedLayoutKey.width = width;
     presentedLayoutKey.height = height;
     presentedLayoutKey.cssWidth = cssWidth;
     presentedLayoutKey.cssHeight = cssHeight;
     presentedLayoutKey.leftOcclusionRatio = viewportLeftOcclusionRatio;
     presentedLayoutKey.mode = viewLayoutMode;
-    presentedLayoutKey.focusedViewId = focusedViewId;
+    presentedLayoutKey.focusedViewId = shownFocusId();
     presentedLayoutKey.liveViewHidden = liveViewHidden;
     presentedLayoutKey.snapshotIds.length = 0;
     for (const snapshot of snapshotViews) {
@@ -4696,6 +4551,42 @@ export function createViewer({
     // reported without interrupting the frame that resolved the layout.
     presentedLayoutListeners.notify(layout);
     return layout;
+  }
+
+  /**
+   * The focused view as the layout shows it. A restore visits every view by focusing it, a live view the
+   * person removed too (`state/domains/view-list.js` `inEachView`), and waits there for what it reads:
+   * meanwhile the layout goes on showing the view that was in focus before.
+   */
+  function shownFocusId() {
+    if (focusedViewId !== LIVE_VIEW_ID || !liveViewHidden) return focusedViewId;
+    return snapshotViewsById.has(focusBeforeLive) ? focusBeforeLive : (snapshotViews[0]?.id ?? focusedViewId);
+  }
+
+  /** The ids of the views a layout places, in its order: the live view unless it is hidden, then the kept ones. */
+  function presentedViewIds() {
+    return [...(liveViewHidden ? [] : [LIVE_VIEW_ID]), ...snapshotViews.map(snapshot => snapshot.id)];
+  }
+
+  /**
+   * The layout a view stands in: the presented one, or, for a view the single
+   * layout does not show now, that layout as it would show the view.
+   *
+   * @param {string} viewId
+   * @param {Object} presented - The presented layout (`getPresentedLayout`)
+   */
+  function layoutShowing(viewId, presented) {
+    if (presented.panes.some(pane => pane.viewId === viewId)) return presented;
+    return resolvePresentedLayout({
+      canvasHeight: presented.canvasHeight,
+      canvasWidth: presented.canvasWidth,
+      cssHeight: presented.cssHeight,
+      cssWidth: presented.cssWidth,
+      focusedViewId: viewId,
+      leftOcclusionRatio: viewportLeftOcclusionRatio,
+      mode: 'single',
+      viewIds: presentedViewIds()
+    });
   }
 
   /** The projection one pane renders with: its aspect, its principal point. */
@@ -4714,11 +4605,11 @@ export function createViewer({
   /** The cached projection of one pane of the current presented layout. */
   function getPresentedPaneProjection(layout, paneIndex) {
     if (layout !== presentedLayout) {
-      throw new Error('Pane projection requested for a superseded presented layout.');
+      throw Object.assign(new Error('Pane projection requested for a superseded presented layout.'), { code: 'pane-layout-superseded' });
     }
     const matrix = presentedPaneProjections[paneIndex];
     if (matrix === undefined) {
-      throw new RangeError(`Presented pane ${paneIndex} does not exist.`);
+      throw Object.assign(new RangeError(`Presented pane ${paneIndex} does not exist.`), { code: 'pane-unknown' });
     }
     return matrix;
   }
@@ -4857,9 +4748,9 @@ export function createViewer({
       !Number.isSafeInteger(generationAfter) ||
       generationAfter <= 0
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Connectivity geometry certificate changed while reading view "${vid}".`
-      );
+      ), { code: 'connectivity-geometry-changed-while-read' });
     }
     if (
       !(positions instanceof Float32Array) ||
@@ -4867,9 +4758,9 @@ export function createViewer({
       ![1, 2, 3].includes(dimension) ||
       positions.length % dimension !== 0
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Renderer published invalid connectivity positions for view "${vid}".`
-      );
+      ), { code: 'connectivity-view-positions' });
     }
     const nCells = positions.length / dimension;
     if (
@@ -4877,9 +4768,9 @@ export function createViewer({
       nCells <= 0 ||
       (pointCount > 0 && nCells !== pointCount)
     ) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `Renderer connectivity geometry for view "${vid}" has an incompatible cell count.`
-      );
+      ), { code: 'connectivity-view-cells' });
     }
     return {
       dimension,
@@ -4889,80 +4780,18 @@ export function createViewer({
     };
   }
 
-		  function drawGrid() {
-		    // Allow fade-out transition to complete before stopping render
-		    if (gridOpacity <= 0) return;
-		    gl.useProgram(gridProgram);
-		    gl.uniformMatrix4fv(gridUniformLocations.mvpMatrix, false, mvpMatrix);
-		    gl.uniformMatrix4fv(gridUniformLocations.modelMatrix, false, modelMatrix);
-		    gl.uniform3fv(gridUniformLocations.gridColor, gridColor);
-		    gl.uniform3fv(gridUniformLocations.bgColor, gridBgColor);
-		    gl.uniform1f(gridUniformLocations.gridSpacing, gridSpacing);
-		    gl.uniform1f(gridUniformLocations.gridLineWidth, gridLineWidth);
-		    gl.uniform1f(gridUniformLocations.gridOpacity, gridOpacity);
-		    gl.uniform1f(gridUniformLocations.gridSize, GRID_SIZE);
-
-    // Scientific axis colors (RGB for XYZ)
-    gl.uniform3fv(gridUniformLocations.axisXColor, axisXColor);
-    gl.uniform3fv(gridUniformLocations.axisYColor, axisYColor);
-    gl.uniform3fv(gridUniformLocations.axisZColor, axisZColor);
-
-    configureStraightAlphaBlending(gl);
-
-    try {
-      gl.depthMask(false);
-
-      // Extract view direction from view matrix (works correctly in multiview unlocked camera mode)
-      // The view matrix's third row (column-major indices 2, 6, 10) gives the camera's forward axis
-      // This is the direction from camera toward target, which is what we need for plane visibility
-      const viewDirX = -viewMatrix[2];
-      const viewDirY = -viewMatrix[6];
-      const viewDirZ = -viewMatrix[10];
-      // The view matrix's rotation part is orthonormal, so viewDir is already normalized
-
-      // Plane normals (outward facing from box center) are generation-owned by
-      // gridPlaneDescriptors so multiview frames allocate no transient records.
-      // We want to show planes that are "behind" the data (facing away from camera)
-      // A plane is visible when dot(viewDir, planeNormal) > 0 (camera looking toward plane)
-
-      // Render planes with smooth alpha based on viewing angle
-      for (
-        let planeIndex = 0;
-        planeIndex < gridPlaneDescriptors.length;
-        planeIndex++
-      ) {
-        const plane = gridPlaneDescriptors[planeIndex];
-        // Dot product: positive = camera looking toward this plane (plane is visible)
-        const dot =
-          viewDirX * plane.normalX +
-          viewDirY * plane.normalY +
-          viewDirZ * plane.normalZ;
-
-        // Smooth transition: show grid planes as much as possible while behind data.
-        // Only hide when the plane clearly blocks the camera's view of the data.
-        // Negative fadeStart keeps planes visible slightly past perpendicular.
-        const fadeStart = -0.2;  // Keep showing a bit past perpendicular
-        const fadeEnd = 0.05;    // Reach full opacity quickly once facing camera
-        const alpha = smoothstep(fadeStart, fadeEnd, dot);
-
-        // Skip fully transparent planes
-        if (alpha < 0.01) continue;
-
-        gl.uniform1f(gridUniformLocations.planeAlpha, alpha);
-        gl.uniform1i(gridUniformLocations.planeType, plane.type);
-        gl.bindBuffer(
-          gl.ARRAY_BUFFER,
-          gridPlaneBuffers[plane.bufferKey]
-        );
-        gl.enableVertexAttribArray(gridAttribLocations.position);
-        gl.vertexAttribPointer(gridAttribLocations.position, 3, gl.FLOAT, false, 0, 0);
-        gl.drawArrays(gl.TRIANGLES, 0, 6);
-      }
-    } finally {
-      // Depth writes are a viewer-owned baseline even when a grid uniform,
-      // buffer publication, or draw fails partway through a pane.
-      gl.depthMask(true);
-    }
+  function drawGrid() {
+    // Allow fade-out transition to complete before stopping render
+    if (gridOpacity <= 0) return;
+    gridFrame.gridColor = gridColor;
+    gridFrame.gridBgColor = gridBgColor;
+    gridFrame.gridSpacing = gridSpacing;
+    gridFrame.gridLineWidth = gridLineWidth;
+    gridFrame.gridOpacity = gridOpacity;
+    gridFrame.axisXColor = axisXColor;
+    gridFrame.axisYColor = axisYColor;
+    gridFrame.axisZColor = axisZColor;
+    gridPlanes.draw(gridFrame);
   }
 
   /**
@@ -5003,6 +4832,28 @@ export function createViewer({
   }
 
   /**
+   * Where the camera a pane is drawn from stands: the live camera's eye for a
+   * pane that follows it, else the eye kept with the view's cached matrix.
+   * Always the eye `writeCameraView` placed, never one recovered by inverting
+   * the matrix, which rounds to another float: the fog's range is measured
+   * from it, and a figure is given the same eye (`getPresentedViewState`), so
+   * its fog is the pane's to the bit.
+   *
+   * @param {string} viewId
+   * @returns {Float32Array}
+   */
+  function paneEyeOf(viewId) {
+    if (cameraFollowers.has(viewId)) return eye;
+    const cached = cachedViewMatrices.get(viewId);
+    if (!cached) {
+      throw Object.assign(new Error(
+        `View "${viewId}" has no exact cached camera position for unlocked rendering.`
+      ), { code: 'view-camera-position-missing' });
+    }
+    return cached.cameraPosition;
+  }
+
+  /**
    * Paint one pane's studio backdrop: background, floor and dot surface in a
    * single opaque full-pane pass, drawn first with the pane's current
    * matrices. Panes crossfade between the floor and the dot surface when
@@ -5012,6 +4863,7 @@ export function createViewer({
    */
   function drawStudioBackdrop(
     viewId,
+    paneEye,
     pixelRatio,
     glowCenterX,
     paneNavigationMode
@@ -5031,23 +4883,21 @@ export function createViewer({
       if (state.planarity !== target) studioSurfaceInTransition = true;
     }
     // A singular camera has no rays to cast; the pane keeps its clear color.
-    if (
-      mat4.invert(_studioInvMvpMatrix, mvpMatrix) === null ||
-      mat4.invert(_studioInvViewMatrix, viewMatrix) === null
-    ) {
-      return;
-    }
-    // The model matrix is the identity, so the camera's world position is
-    // also its position in the model space the floor is defined in.
-    _studioEye[0] = _studioInvViewMatrix[12];
-    _studioEye[1] = _studioInvViewMatrix[13];
-    _studioEye[2] = _studioInvViewMatrix[14];
+    if (mat4.invert(_studioInvMvpMatrix, mvpMatrix) === null) return;
 
-    const locations = studioUniformLocations;
-    gl.useProgram(studioProgram);
+    const weights = resolveStudioSurfaceWeights(
+      state.planarity,
+      _studioSurfaceWeights
+    );
+    const { program, locations } = weights.backdrop === 0
+      ? studioPrograms.floor
+      : weights.floor === 0 ? studioPrograms.backdrop : studioPrograms.both;
+    gl.useProgram(program);
     gl.bindVertexArray(studioVao);
     gl.uniformMatrix4fv(locations.invMvpMatrix, false, _studioInvMvpMatrix);
-    gl.uniform3fv(locations.eye, _studioEye);
+    // The model matrix is the identity, so the camera's world position is
+    // also its position in the model space the floor is defined in.
+    gl.uniform3fv(locations.eye, paneEye);
     gl.uniform1f(locations.pixelRatio, pixelRatio);
     gl.uniform3fv(locations.surfaceColor, bgColor);
     gl.uniform3fv(locations.glowColor, studioGlowColor);
@@ -5058,10 +4908,6 @@ export function createViewer({
     gl.uniform1f(locations.dotMinorAlpha, studioPalette.dotMinorAlpha);
     gl.uniform1f(locations.dotMajorAlpha, studioPalette.dotMajorAlpha);
     gl.uniform1f(locations.opacity, studioOpacity);
-    const weights = resolveStudioSurfaceWeights(
-      state.planarity,
-      _studioSurfaceWeights
-    );
     const floorWeight = weights.floor;
     gl.uniform1f(locations.floorWeight, floorWeight);
     gl.uniform1f(locations.floorY, state.floorY);
@@ -5073,7 +4919,7 @@ export function createViewer({
     gl.uniform3f(locations.backU, plane.uX, plane.uY, plane.uZ);
     gl.uniform3f(locations.backV, plane.vX, plane.vY, plane.vZ);
     // The pool belongs to the floor and fades with it.
-    resolveStudioPool(mvpMatrix, _studioEye, state, _studioPool);
+    resolveStudioPool(mvpMatrix, paneEye, state, _studioPool);
     const poolStrength =
       _studioPool.gate * studioPalette.poolAlpha * floorWeight;
     if (poolStrength > 0) {
@@ -5103,6 +4949,7 @@ export function createViewer({
    */
   function drawBackdropLook(
     viewId,
+    paneEye,
     pixelRatio,
     glowCenterX,
     paneNavigationMode,
@@ -5111,21 +4958,13 @@ export function createViewer({
   ) {
     if (!backdropLooks.isActive()) return;
     const state = getStudioPaneState(viewId);
-    if (
-      mat4.invert(_studioInvMvpMatrix, mvpMatrix) === null ||
-      mat4.invert(_studioInvViewMatrix, viewMatrix) === null
-    ) {
-      return;
-    }
-    _studioEye[0] = _studioInvViewMatrix[12];
-    _studioEye[1] = _studioInvViewMatrix[13];
-    _studioEye[2] = _studioInvViewMatrix[14];
+    if (mat4.invert(_studioInvMvpMatrix, mvpMatrix) === null) return;
     backdropLooks.draw({
       viewId,
       invMvp: _studioInvMvpMatrix,
       mvp: mvpMatrix,
       projection: projectionMatrix,
-      eye: _studioEye,
+      eye: paneEye,
       pixelRatio,
       glowCenterX,
       viewportWidth,
@@ -5152,11 +4991,6 @@ export function createViewer({
     invalidateFrame();
   }));
 
-  // Smoothstep helper for smooth transitions
-  function smoothstep(edge0, edge1, x) {
-    const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
-    return t * t * (3 - 2 * t);
-  }
 
   function drawConnectivityLines(
     widthPx,
@@ -5174,319 +5008,25 @@ export function createViewer({
       !Number.isFinite(paneFogFar) ||
       paneFogFar < paneFogNear
     ) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `Connectivity fog range for view "${viewId}" is invalid.`
-      );
+      ), { code: 'connectivity-fog-range' });
     }
     mat4.multiply(edgeModelViewMatrix, viewMatrix, modelMatrix);
     edgeFrame.mvpMatrix = mvpMatrix;
     edgeFrame.widthPx = widthPx;
     edgeFrame.heightPx = heightPx;
+    // The width counts CSS pixels, as a point size does.
     edgeFrame.lineWidth = connectivityLineWidth;
+    edgeFrame.pixelRatio = pointSizePixelRatio;
     edgeFrame.lineColor[0] = connectivityColorBytes[0] / 255;
     edgeFrame.lineColor[1] = connectivityColorBytes[1] / 255;
     edgeFrame.lineColor[2] = connectivityColorBytes[2] / 255;
     edgeFrame.lineAlpha = connectivityAlpha;
-    edgeFrame.fogDensity = fogDensity;
+    edgeFrame.fogDensity = fogOf(viewId);
     edgeFrame.fogNear = paneFogNear;
     edgeFrame.fogFar = paneFogFar;
     edgeLayer.draw(viewId, edgeFrame);
-  }
-
-  function drawCentroids(count, viewportHeight) {
-    const numPoints = count !== undefined ? count : centroidCount;
-    if (numPoints === 0) return;
-    gl.useProgram(centroidProgram);
-    gl.uniformMatrix4fv(centroidUniformLocations.mvpMatrix, false, mvpMatrix);
-    gl.uniformMatrix4fv(centroidUniformLocations.viewMatrix, false, viewMatrix);
-    gl.uniformMatrix4fv(centroidUniformLocations.modelMatrix, false, modelMatrix);
-    // Make centroids stand out by rendering them much larger than regular points
-    gl.uniform1f(centroidUniformLocations.pointSize, basePointSize * 4.0);
-    gl.uniform1f(centroidUniformLocations.sizeAttenuation, sizeAttenuation);
-    // Point sprite: the cap of the pane's points.
-    gl.uniform1f(centroidUniformLocations.pointScale, pointScaleFor(viewportHeight, fov));
-    gl.uniform1f(centroidUniformLocations.pointSizeMax, pointSizeMax);
-
-    // The live buffers are replaced on every centroid publication, so the
-    // pointers are re-recorded into the pass's own vertex array per draw.
-    gl.bindVertexArray(centroidVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, centroidPositionBuffer);
-    gl.enableVertexAttribArray(centroidAttribLocations.position);
-    gl.vertexAttribPointer(centroidAttribLocations.position, 3, gl.FLOAT, false, 0, 0);
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, centroidColorBuffer);
-    gl.enableVertexAttribArray(centroidAttribLocations.color);
-    gl.vertexAttribPointer(centroidAttribLocations.color, 4, gl.UNSIGNED_BYTE, true, 0, 0); // RGBA uint8 normalized
-
-    configureStraightAlphaBlending(gl);
-    gl.drawArrays(gl.POINTS, 0, numPoints);
-    gl.bindVertexArray(null);
-  }
-
-  // === CENTROID SNAPSHOT BUFFER MANAGEMENT ===
-  // Pre-upload centroid data to GPU once per snapshot (eliminates per-frame uploads)
-
-  function queueCentroidSnapshotRetirement(record) {
-    const retirement = {
-      buffer: record?.buffer ?? null,
-      vao: record?.vao ?? null,
-    };
-    if (retirement.buffer !== null || retirement.vao !== null) {
-      pendingCentroidSnapshotRetirements.add(retirement);
-    }
-  }
-
-  function drainCentroidSnapshotRetirements() {
-    const failures = [];
-    for (
-      const retirement of
-      Array.from(pendingCentroidSnapshotRetirements)
-    ) {
-      if (retirement.vao !== null) {
-        try {
-          gl.deleteVertexArray(retirement.vao);
-          retirement.vao = null;
-        } catch (error) {
-          failures.push(error);
-        }
-      }
-      if (retirement.buffer !== null) {
-        try {
-          gl.deleteBuffer(retirement.buffer);
-          retirement.buffer = null;
-        } catch (error) {
-          failures.push(error);
-        }
-      }
-      if (retirement.vao === null && retirement.buffer === null) {
-        pendingCentroidSnapshotRetirements.delete(retirement);
-      }
-    }
-    return failures;
-  }
-
-  /**
-   * Create or update a centroid snapshot buffer for a view.
-   * @param {string} viewId - View identifier
-   * @param {Float32Array} positions - Centroid positions
-   * @param {Uint8Array} colors - Centroid colors (RGBA)
-   */
-  function createCentroidSnapshotBuffer(viewId, positions, colors) {
-    assertNonEmptyTrimmedString(viewId, 'Centroid snapshot view id');
-    if (
-      !(positions instanceof Float32Array) ||
-      positions.length % 3 !== 0 ||
-      !(colors instanceof Uint8Array) ||
-      colors.length !== (positions.length / 3) * 4
-    ) {
-      throw new TypeError(
-        'Centroid snapshot data requires exact Float32 XYZ positions and Uint8 RGBA colors.'
-      );
-    }
-    const count = positions.length / 3;
-    const vid = viewId;
-    if (count === 0) {
-      const previous = centroidSnapshotBuffers.get(vid) ?? null;
-      centroidSnapshotBuffers.delete(vid);
-      if (previous !== null) {
-        queueCentroidSnapshotRetirement(previous);
-      }
-      const retirementFailures =
-        drainCentroidSnapshotRetirements();
-      reportCommittedRetirementFailures(
-        retirementFailures,
-        `Empty centroid snapshot for view "${vid}" committed with pending prior-generation retirement.`
-      );
-      return true;
-    }
-
-    // Build interleaved buffer: 16 bytes per point (12 pos + 4 color)
-    const STRIDE = 16;
-    const buffer = new ArrayBuffer(count * STRIDE);
-    const posView = new Float32Array(buffer);
-    const colorView = new Uint8Array(buffer);
-
-    for (let i = 0; i < count; i++) {
-      const floatOffset = i * 4;
-      const byteOffset = i * STRIDE + 12;
-
-      posView[floatOffset] = positions[i * 3];
-      posView[floatOffset + 1] = positions[i * 3 + 1];
-      posView[floatOffset + 2] = positions[i * 3 + 2];
-
-      colorView[byteOffset] = colors[i * 4];
-      colorView[byteOffset + 1] = colors[i * 4 + 1];
-      colorView[byteOffset + 2] = colors[i * 4 + 2];
-      colorView[byteOffset + 3] = colors[i * 4 + 3];
-    }
-
-    const existing = centroidSnapshotBuffers.get(vid) ?? null;
-    if (existing !== null && buffer.byteLength <= existing.byteCapacity) {
-      // Accepted storage that holds the new centroids is written in place:
-      // no allocation, so only a lost context refuses it and no error is
-      // read back (a GPU round trip). Its vertex array still describes it.
-      requireLiveContext(gl, 'Centroid snapshot publication');
-      gl.bindBuffer(gl.ARRAY_BUFFER, existing.buffer);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, buffer);
-      gl.bindBuffer(gl.ARRAY_BUFFER, null);
-      requireLiveContext(gl, 'Centroid snapshot publication');
-      existing.count = count;
-      existing.colorsOwner = colors;
-      existing.positionsOwner = positions;
-      return true;
-    }
-
-    // Create GPU buffer (STATIC_DRAW - uploaded once)
-    requireLiveContext(gl, 'Centroid snapshot publication');
-    let glBuffer = null;
-    let vao = null;
-    try {
-      glBuffer = gl.createBuffer();
-      vao = gl.createVertexArray();
-      if (!glBuffer || !vao) {
-        throw new Error(
-          'Viewer could not allocate candidate centroid snapshot resources.'
-        );
-      }
-      gl.bindBuffer(gl.ARRAY_BUFFER, glBuffer);
-      gl.bufferData(gl.ARRAY_BUFFER, buffer, gl.STATIC_DRAW);
-      gl.bindVertexArray(vao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, glBuffer);
-      gl.enableVertexAttribArray(centroidAttribLocations.position);
-      gl.vertexAttribPointer(
-        centroidAttribLocations.position,
-        3,
-        gl.FLOAT,
-        false,
-        STRIDE,
-        0
-      );
-      gl.enableVertexAttribArray(centroidAttribLocations.color);
-      gl.vertexAttribPointer(
-        centroidAttribLocations.color,
-        4,
-        gl.UNSIGNED_BYTE,
-        true,
-        STRIDE,
-        12
-      );
-      gl.bindVertexArray(null);
-      gl.bindBuffer(gl.ARRAY_BUFFER, null);
-    } catch (error) {
-      const rollbackFailures = [];
-      for (const operation of [
-        () => gl.bindVertexArray(null),
-        () => gl.bindBuffer(gl.ARRAY_BUFFER, null),
-      ]) {
-        try {
-          operation();
-        } catch (rollbackError) {
-          rollbackFailures.push(rollbackError);
-        }
-      }
-      queueCentroidSnapshotRetirement({
-        vao,
-        buffer: glBuffer,
-      });
-      rollbackFailures.push(
-        ...drainCentroidSnapshotRetirements()
-      );
-      if (rollbackFailures.length > 0) {
-        throw new AggregateError(
-          [error, ...rollbackFailures],
-          `Centroid snapshot "${vid}" publication failed and rollback was incomplete.`
-        );
-      }
-      throw error;
-    }
-
-    const candidate = {
-      vao,
-      buffer: glBuffer,
-      byteCapacity: buffer.byteLength,
-      count,
-      colorsOwner: colors,
-      positionsOwner: positions,
-    };
-    const previous = existing;
-    centroidSnapshotBuffers.set(vid, candidate);
-    if (previous) {
-      queueCentroidSnapshotRetirement(previous);
-      const retirementFailures =
-        drainCentroidSnapshotRetirements();
-      if (retirementFailures.length > 0) {
-        reportCommittedRetirementFailures(
-          retirementFailures,
-          `Centroid snapshot prior generation for view "${vid}" could not be fully retired.`
-        );
-      }
-    }
-    checkCentroidBuffersLater(
-      () => (centroidSnapshotBuffers.get(vid) === candidate ? [[glBuffer, buffer.byteLength]] : []),
-      () => {
-        candidate.count = 0;
-        candidate.byteCapacity = 0;
-      }
-    );
-    return true;
-  }
-
-  function deleteCentroidSnapshotBuffer(viewId) {
-    const vid = String(viewId);
-    const existing = centroidSnapshotBuffers.get(vid);
-    if (existing) {
-      centroidSnapshotBuffers.delete(vid);
-      queueCentroidSnapshotRetirement(existing);
-    }
-    const failures = drainCentroidSnapshotRetirements();
-    if (failures.length > 0) {
-      throw new AggregateError(
-        failures,
-        `Centroid snapshot "${vid}" was detached with pending retirement failures.`
-      );
-    }
-  }
-
-  function hasCentroidSnapshotBuffer(viewId) {
-    return centroidSnapshotBuffers.has(String(viewId));
-  }
-
-  /**
-   * Check whether the exact immutable centroid data owners lack a matching VAO.
-   * @param {string} viewId - View identifier
-   * @param {Float32Array} positions - Exact published position owner
-   * @param {Uint8Array} colors - Exact published color owner
-   * @returns {boolean} True if buffer needs to be (re)created
-   */
-  function centroidBufferNeedsUpdate(viewId, positions, colors) {
-    const vid = String(viewId);
-    const existing = centroidSnapshotBuffers.get(vid);
-    return !centroidSnapshotBufferOwnsData(
-      existing,
-      positions,
-      colors
-    );
-  }
-
-  function drawCentroidsWithSnapshot(viewId, viewportHeight) {
-    const snapshot = centroidSnapshotBuffers.get(String(viewId));
-    if (!snapshot || snapshot.count === 0) return;
-
-    gl.useProgram(centroidProgram);
-    gl.uniformMatrix4fv(centroidUniformLocations.mvpMatrix, false, mvpMatrix);
-    gl.uniformMatrix4fv(centroidUniformLocations.viewMatrix, false, viewMatrix);
-    gl.uniformMatrix4fv(centroidUniformLocations.modelMatrix, false, modelMatrix);
-    gl.uniform1f(centroidUniformLocations.pointSize, basePointSize * 4.0);
-    gl.uniform1f(centroidUniformLocations.sizeAttenuation, sizeAttenuation);
-    // Point sprite: the cap of the pane's points.
-    gl.uniform1f(centroidUniformLocations.pointScale, pointScaleFor(viewportHeight, fov));
-    gl.uniform1f(centroidUniformLocations.pointSizeMax, pointSizeMax);
-
-    // Single VAO bind - no per-frame buffer uploads!
-    gl.bindVertexArray(snapshot.vao);
-    configureStraightAlphaBlending(gl);
-    gl.drawArrays(gl.POINTS, 0, snapshot.count);
-    gl.bindVertexArray(null);
   }
 
   // === CELL PICKING ===
@@ -5615,18 +5155,18 @@ export function createViewer({
     );
     const forwardLength = vec3.length(cameraForward);
     if (!Number.isFinite(forwardLength) || forwardLength <= 0) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Viewport camera forward vector for view "${clickedViewId}" is invalid.`
-      );
+      ), { code: 'pane-camera-forward' });
     }
     vec3.scale(cameraForward, cameraForward, 1 / forwardLength);
     if (
       !Number.isFinite(effectiveTargetRadius) ||
       effectiveTargetRadius <= 0
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Viewport camera target radius for view "${clickedViewId}" is invalid.`
-      );
+      ), { code: 'pane-camera-target-radius' });
     }
 
     return {
@@ -5693,7 +5233,7 @@ export function createViewer({
     } = viewport;
 
     // A large pane's click before its tree lands scans every point (the
-    // same exact pick, a few milliseconds a million cells); a hover read
+    // same exact pick); a hover read
     // never scans and answers that the lookup is being prepared, with the
     // promise of the tree. Either asks for the tree off the main thread, so
     // the first hover over a large pane starts it as a click would. Small
@@ -5728,6 +5268,7 @@ export function createViewer({
     const pointLayers = drawnLayers !== null && drawnLayers.colors.length === (positions.length / queryOwner.dimensionLevel) * 4
       ? {
         colors: drawnLayers.colors,
+        top: drawnLayers.top,
         readEveryLevel: drawnLayers.readEveryLevel,
         readPointSize: basePointSize * drawnLayers.readSizeMultiplier,
       }
@@ -5756,7 +5297,13 @@ export function createViewer({
       fov: viewport.fov,
       // Point sprite: the cap the pane draws with.
       pointSizeMax,
-      pointLayers
+      pointLayers,
+      highlighted: highlightTools.highlightArray,
+      // Without depth the cells asked for are all highlighted or none, and
+      // each pass knows its own order; with it every cell is drawn by the renderer.
+      lastDrawn: cells => (queryOwner.dimensionLevel <= NO_DEPTH_MAX_DIMENSION && highlightTools.highlightArray?.[cells[0]] > 0
+        ? highlightTools.highlightRenderer
+        : hpRenderer).getLastDrawn(clickedViewId, queryOwner.spatialIndex)(cells)
     });
     if (pick.cellIndex === -1) return null;
 
@@ -5847,328 +5394,6 @@ export function createViewer({
     return true;
   }
 
-  function getLabelsForView(viewId) {
-    return (
-      viewCentroidLabels.get(assertViewId(viewId)) ??
-      EMPTY_CENTROID_LABELS
-    );
-  }
-
-  function createOwnedCentroidLabel(item) {
-    const owned = {
-      el: item.el,
-      position: Object.freeze([...item.position])
-    };
-    if (Object.hasOwn(item, 'alpha')) {
-      owned.alpha = item.alpha;
-    }
-    return Object.freeze(owned);
-  }
-
-  function queueCentroidLabelRetirements(viewId, labels, excludedElements = null) {
-    const key = assertViewId(viewId);
-    const pending = pendingCentroidLabelRetirements.get(key) || [];
-    const queuedElements = new Set(pending.map(item => item.el));
-    for (const item of labels) {
-      const element = item?.el;
-      if (
-        !(element instanceof HTMLElement) ||
-        excludedElements?.has(element) ||
-        queuedElements.has(element)
-      ) {
-        continue;
-      }
-      pending.push(item);
-      queuedElements.add(element);
-      centroidLabelOwners.set(element, key);
-    }
-    if (pending.length > 0) {
-      pendingCentroidLabelRetirements.set(key, pending);
-    }
-  }
-
-  function cancelCentroidLabelRetirements(viewId, retainedElements) {
-    const key = assertViewId(viewId);
-    const pending = pendingCentroidLabelRetirements.get(key);
-    if (!pending) return;
-    const remaining = pending.filter(item => !retainedElements.has(item.el));
-    if (remaining.length > 0) {
-      pendingCentroidLabelRetirements.set(key, remaining);
-    } else {
-      pendingCentroidLabelRetirements.delete(key);
-    }
-  }
-
-  /**
-   * The elements of the labels `viewId` publishes now, as one set: a drain
-   * asks it once per retired label, so a field with tens of thousands of
-   * categories retires its labels in time linear in their number, not in
-   * its square.
-   */
-  function centroidLabelElementsOfView(viewId) {
-    const labels =
-      viewCentroidLabels.get(assertViewId(viewId)) ??
-      EMPTY_CENTROID_LABELS;
-    return new Set(labels.map(item => item.el));
-  }
-
-  function drainCentroidLabelRetirements(viewId) {
-    const key = assertViewId(viewId);
-    const pending = pendingCentroidLabelRetirements.get(key) || [];
-    pendingCentroidLabelRetirements.delete(key);
-    const failed = [];
-    const failures = [];
-    // Removing an element from the DOM does not change what the view
-    // publishes, so the set holds for the whole drain.
-    const published = pending.length === 0 ? null : centroidLabelElementsOfView(key);
-    for (const item of pending) {
-      const element = item.el;
-      let retirementError = null;
-      const parent = element.parentNode;
-      if (parent !== null) {
-        try {
-          parent.removeChild(element);
-        } catch (error) {
-          // A hostile wrapper may throw after performing the removal. The
-          // observable ownership state, rather than the exception alone,
-          // determines whether this exact element still needs retirement.
-          if (element.parentNode !== null) {
-            retirementError = error instanceof Error
-              ? error
-              : new Error(
-                'Centroid label retirement threw a non-Error value.'
-              );
-          }
-        }
-      }
-      if (element.parentNode !== null && retirementError === null) {
-        retirementError = new Error(
-          'Centroid label retirement returned without detaching its element.'
-        );
-      }
-      if (element.parentNode !== null) {
-        try {
-          element.style.display = 'none';
-        } catch (error) {
-          failures.push(
-            error instanceof Error
-              ? error
-              : new Error(
-                'Centroid label retirement hiding threw a non-Error value.'
-              )
-          );
-        }
-        failed.push(item);
-        failures.push(retirementError);
-        continue;
-      }
-      if (
-        centroidLabelOwners.get(element) === key &&
-        !published.has(element)
-      ) {
-        centroidLabelOwners.delete(element);
-      }
-    }
-    if (failed.length > 0) {
-      pendingCentroidLabelRetirements.set(key, failed);
-    }
-    return failures;
-  }
-
-  function removeLabelsForView(viewId) {
-    const key = assertViewId(viewId);
-    hiddenCentroidLabelViews.delete(key);
-    const labels =
-      viewCentroidLabels.get(key) ??
-      EMPTY_CENTROID_LABELS;
-    viewCentroidLabels.delete(key);
-    queueCentroidLabelRetirements(key, labels);
-    const failures = drainCentroidLabelRetirements(key);
-    if (failures.length > 0) {
-      // Keep an empty publication sentinel so terminal/disposal retries that
-      // enumerate published view IDs cannot lose this pending DOM owner.
-      viewCentroidLabels.set(key, []);
-      throw new AggregateError(
-        failures,
-        `Centroid labels for view "${key}" could not be fully removed.`
-      );
-    }
-  }
-
-  function captureCentroidLabelDomState(item) {
-    const element = item.el;
-    return {
-      element,
-      parent: element.parentNode,
-      nextSibling: element.nextSibling,
-      hadViewId: element.hasAttribute('data-view-id'),
-      viewId: element.getAttribute('data-view-id'),
-      domAttempted: false,
-      datasetAttempted: false,
-      domError: null,
-      datasetError: null
-    };
-  }
-
-  function restoreCentroidLabelDomStates(states, viewId) {
-    const key = assertViewId(viewId);
-    for (let index = states.length - 1; index >= 0; index -= 1) {
-      const state = states[index];
-      if (state.datasetAttempted) {
-        try {
-          if (state.hadViewId) {
-            state.element.setAttribute('data-view-id', state.viewId);
-          } else {
-            state.element.removeAttribute('data-view-id');
-          }
-        } catch (error) {
-          state.datasetError = error;
-        }
-      }
-      if (state.domAttempted) {
-        try {
-          if (state.parent === null) {
-            state.element.parentNode?.removeChild(state.element);
-          } else if (state.nextSibling?.parentNode === state.parent) {
-            state.parent.insertBefore(state.element, state.nextSibling);
-          } else {
-            state.parent.appendChild(state.element);
-          }
-        } catch (error) {
-          state.domError = error;
-        }
-      }
-    }
-
-    const failures = [];
-    for (const state of states) {
-      const datasetRestored = (
-        state.element.hasAttribute('data-view-id') === state.hadViewId &&
-        (
-          !state.hadViewId ||
-          state.element.getAttribute('data-view-id') === state.viewId
-        )
-      );
-      if (!datasetRestored) {
-        failures.push(
-          state.datasetError instanceof Error
-            ? state.datasetError
-            : new Error(
-              'Centroid label rollback could not restore data-view-id.'
-            )
-        );
-      }
-
-      const domRestored = (
-        !state.domAttempted ||
-        (
-          state.element.parentNode === state.parent &&
-          state.element.nextSibling === state.nextSibling
-        )
-      );
-      if (!domRestored) {
-        failures.push(
-          state.domError instanceof Error
-            ? state.domError
-            : new Error(
-              'Centroid label rollback could not restore DOM ownership.'
-            )
-        );
-        if (
-          state.parent !== labelLayer &&
-          state.element.parentNode === labelLayer
-        ) {
-          try {
-            state.element.style.display = 'none';
-          } catch (error) {
-            failures.push(
-              error instanceof Error
-                ? error
-                : new Error(
-                  'Centroid label rollback hiding threw a non-Error value.'
-                )
-            );
-          }
-          const rollbackLabel = Object.freeze({
-            el: state.element,
-            position: Object.freeze([0, 0, 0]),
-            alpha: 0
-          });
-          centroidLabelOwners.set(state.element, key);
-          queueCentroidLabelRetirements(key, [rollbackLabel]);
-          if (!viewCentroidLabels.has(key)) {
-            viewCentroidLabels.set(key, []);
-          }
-        }
-      }
-    }
-    return failures;
-  }
-
-  function hideLabelsForView(viewId) {
-    const key = assertViewId(viewId);
-    if (hiddenCentroidLabelViews.has(key)) return;
-    const labels = getLabelsForView(key);
-    for (const item of labels) {
-      const element = item?.el;
-      if (!element) continue;
-      let previous = centroidLabelPresentation.get(element);
-      if (!previous) {
-        previous = {
-          visible: null,
-          screenX: Number.NaN,
-          screenY: Number.NaN
-        };
-        centroidLabelPresentation.set(element, previous);
-      }
-      if (
-        previous.visible !== false ||
-        element.style.display !== 'none'
-      ) {
-        element.style.display = 'none';
-      }
-      previous.visible = false;
-    }
-    hiddenCentroidLabelViews.add(key);
-  }
-
-  function updateLabelLayerVisibility() {
-    labelLayerAnyVisible = false;
-    labelLayerSingleMode = viewLayoutMode === 'single';
-    labelLayerFocusKey = String(focusedViewId || LIVE_VIEW_ID);
-    // forEach with a hoisted callback rather than an entries() iterator: this
-    // runs on every drawn frame.
-    viewCentroidLabels.forEach(updateLabelLayerVisibilityForView);
-    if (labelLayer) {
-      const display = labelLayerAnyVisible ? 'block' : 'none';
-      if (labelLayer.style.display !== display) {
-        labelLayer.style.display = display;
-      }
-    }
-  }
-
-  let labelLayerAnyVisible = false;
-  let labelLayerSingleMode = false;
-  let labelLayerFocusKey = '';
-  function updateLabelLayerVisibilityForView(labels, viewId) {
-    // In single mode the first visible label settles the layer.
-    if (labelLayerAnyVisible && labelLayerSingleMode) return;
-    if (!shouldShowCentroidLabels(viewId) || !labels.length) return;
-    const isActiveView = String(viewId) === labelLayerFocusKey;
-    if (labelLayerSingleMode && !isActiveView) {
-      hideLabelsForView(viewId);
-      return;
-    }
-    if (labelLayerAnyVisible) return;
-    for (let index = 0; index < labels.length; index++) {
-      const item = labels[index];
-      if (item?.el && item.el.style.display !== 'none') {
-        labelLayerAnyVisible = true;
-        return;
-      }
-    }
-  }
-
   /**
    * Update view title chips: one per grid pane, centered on the top edge of
    * the pane's presented rectangle.
@@ -6176,12 +5401,12 @@ export function createViewer({
    * @param {Object} layout - The presented layout the panes belong to
    */
   // What each pane's title chip says before its field: the view's number and
-  // what it shows ("2 · PCA 2D"), published by the view controls.
+  // what it shows ("2 • PCA 2D"), published by the view controls.
   const viewTitlePrefixes = new Map();
   function viewTitleText(view) {
     const label = view.label || view.id;
     const prefix = viewTitlePrefixes.get(view.id) ?? null;
-    return prefix === null ? label : `${prefix} · ${label}`;
+    return prefix === null ? label : `${prefix} • ${label}`;
   }
 
   function updateViewTitles(views, layout) {
@@ -6307,111 +5532,43 @@ export function createViewer({
   }
 
   /**
-   * Place one pane's centroid labels. Projection maps NDC onto the pane's
-   * render rectangle; a label is shown only inside its presented part, so no
-   * label sits under the sidebar or over a neighboring grid cell.
+   * The GPU refused the density ink's targets at this frame's size, after
+   * the renderer let its kept memory go (`InkLook`), or on a restored
+   * context: no frame at that size can be drawn in the look. Once the frame
+   * (or the restore) has ended, the look the ink was entered from is drawn
+   * again and its owner is told why, once, as a smoke that stops rendering
+   * gives way to points. Panes drawn before then skip their points.
+   *
+   * @param {InkTargetsRefused} error
    */
-  function updateCentroidLabelPositions(labels, pane, viewId) {
-    hiddenCentroidLabelViews.delete(viewId);
-    // Pane rectangles are canvas-local CSS pixels resolved from the
-    // ResizeObserver-owned canvas size: no per-label layout read.
-    const vpX = pane.cssLeft;
-    const vpY = pane.cssTop;
-    const vpW = pane.cssWidth;
-    const vpH = pane.cssHeight;
-    const visibleLeft = pane.visibleCssLeft;
-    const visibleTop = pane.visibleCssTop;
-    const visibleRight = visibleLeft + pane.visibleCssWidth;
-    const visibleBottom = visibleTop + pane.visibleCssHeight;
-    // Small margin to hide labels that are partially outside (avoids text clipping at edges)
-    const margin = 5;
-
-    for (const item of labels) {
-      if (!item?.el || !item.position) continue;
-      const element = item.el;
-      let previous = centroidLabelPresentation.get(element);
-      if (!previous) {
-        previous = {
-          visible: null,
-          screenX: Number.NaN,
-          screenY: Number.NaN
-        };
-        centroidLabelPresentation.set(element, previous);
+  function leaveRefusedInk(error) {
+    if (refusedInkLeaving) return;
+    refusedInkLeaving = true;
+    queueMicrotask(() => {
+      refusedInkLeaving = false;
+      if (disposed || !SHADER_QUALITY_TRAITS[currentShaderQuality].ink) return;
+      // A context lost meanwhile may be what refused them: the restored one
+      // is asked for the look again (`restoreLostGraphics`).
+      if (gl.isContextLost()) return;
+      const quality = qualityBeforeInk;
+      try {
+        hpRenderer.setQuality(quality);
+        highlightTools.setQuality(quality);
+        currentShaderQuality = quality;
+        publishPresentedViewStateChange('style', focusedViewId);
+        invalidateFrame();
+        if (inkRenderFailureHandler === null) throw error;
+        inkRenderFailureHandler(error, quality);
+      } catch (failure) {
+        queueMicrotask(() => {
+          throw failure;
+        });
       }
-
-      let visible = !(
-        item.alpha != null &&
-        item.alpha < POINT_VISIBILITY_THRESHOLD
-      );
-      let screenX = previous.screenX;
-      let screenY = previous.screenY;
-      if (visible) {
-        vec4.set(
-          tempVec4,
-          item.position[0],
-          item.position[1],
-          item.position[2],
-          1
-        );
-        vec4.transformMat4(tempVec4, tempVec4, mvpMatrix);
-        visible = tempVec4[3] > 0;
-      }
-      if (visible) {
-        const ndcX = tempVec4[0] / tempVec4[3];
-        const ndcY = tempVec4[1] / tempVec4[3];
-        // NDC x: -1 = left, +1 = right
-        screenX = vpX + (ndcX * 0.5 + 0.5) * vpW;
-        // NDC y: -1 = bottom, +1 = top; CSS y: 0 = top
-        screenY = vpY + (0.5 - ndcY * 0.5) * vpH;
-        visible =
-          Number.isFinite(screenX) &&
-          Number.isFinite(screenY) &&
-          screenX >= visibleLeft + margin &&
-          screenX <= visibleRight - margin &&
-          screenY >= visibleTop + margin &&
-          screenY <= visibleBottom - margin;
-      }
-
-      if (!visible) {
-        if (
-          previous.visible !== false ||
-          element.style.display !== 'none'
-        ) {
-          element.style.display = 'none';
-        }
-        previous.visible = false;
-        continue;
-      }
-
-      if (
-        previous.visible !== true ||
-        element.style.display !== 'block'
-      ) {
-        element.style.display = 'block';
-        previous.visible = true;
-      }
-      if (previous.screenX !== screenX) {
-        element.style.left = `${screenX}px`;
-        previous.screenX = screenX;
-      }
-      if (previous.screenY !== screenY) {
-        element.style.top = `${screenY}px`;
-        previous.screenY = screenY;
-      }
-    }
+    });
   }
 
-  /**
-   * Draw one frame into the scene target and resolve it onto the canvas.
-   *
-   * The target is bound once here rather than at each of the four places the
-   * frame body clears and draws, and resolved in a `finally` so a pane that
-   * throws still puts its partial frame on screen instead of leaving the canvas
-   * showing the frame before it. With antialiasing off both calls are no-ops and
-   * the body draws straight to the default framebuffer, exactly as it did before
-   * the target existed.
-   */
   function invalidateFrame() {
+    if (!tryingChoice) letHeldPictureGo();
     frameInvalidated = true;
     sceneGeneration += 1;
     baseGeneration += 1;
@@ -6430,6 +5587,8 @@ export function createViewer({
   // Whether this frame changed any pixel of the scene target; a frame that
   // changed none skips the resolve (the canvas already shows it).
   let sceneTargetChangedThisFrame = true;
+  // Whether this frame kept any pane as the frame before drew it.
+  let panesKeptThisFrame = false;
   let retainedSceneTarget = null;
   let retainedLayoutKey = '';
 
@@ -6512,6 +5671,7 @@ export function createViewer({
    * keeps its pixels.
    */
   function invalidateCameraFrame() {
+    letHeldPictureGo();
     frameInvalidated = true;
     ensureFrameScheduled();
     if (frameInvalidationTracing) {
@@ -6521,9 +5681,8 @@ export function createViewer({
 
   /**
    * Whether a time-driven effect other than the camera's own motion changes
-   * the base layer of panes this frame (fades, smoke, overlays, projectiles,
-   * LOD still converging; not the highlight pulse, which changes only the
-   * layer over it).
+   * a pane's base this frame (fades, smoke, a backdrop that moves): neither a
+   * kept base nor the samples of the last frame then serve it.
    */
   function baseLayerAnimationActive() {
     return (
@@ -6531,12 +5690,18 @@ export function createViewer({
       || studioOpacity !== (showStudio ? 1 : 0)
       || studioSurfaceInTransition
       || (renderMode === 'smoke' && smokeRenderer.needsContinuousFrames())
-      || overlayManager?.needsContinuousFrames() === true
-      || projectileSystem.isAnimating()
-      || lodConvergingInLastFrame
       || backdropLooks.frameCause() !== null
       || backdropLooks.motionCause() !== null
     );
+  }
+
+  /**
+   * Whether a layer over the highlights moves by itself this frame (the
+   * flow, projectiles): a kept base serves it, the samples of the last frame
+   * do not, since only those the rings cover are marked.
+   */
+  function overlayAnimationActive() {
+    return overlayManager?.needsContinuousFrames() === true || projectileSystem.isAnimating();
   }
 
   /**
@@ -6593,7 +5758,6 @@ export function createViewer({
     // A burst settles only after its gesture is let go, so a held pause asks
     // for no frames; the release asks for the frame the settle starts from.
     if (presentedCameraSettlement.isPending() && !isCameraGestureHeld()) return 'camera-settlement';
-    if (lodConvergingInLastFrame) return 'lod';
     // Last, the animations that never end (AMBIENT_FRAME_CAUSES), so each
     // names a frame they alone ask for: the frames the ambient pacer may
     // hold back.
@@ -6628,6 +5792,14 @@ export function createViewer({
     return framesDrawnSinceCause >= FRAME_SETTLE_MIN_FRAMES;
   }
 
+  /**
+   * The frame loop's callback: draw the scene while something asks for it
+   * (`nextFrameCause`) or its settle window runs. The scene target is bound
+   * once here, before the panes, and resolved onto the canvas in a
+   * `finally`, so a pane that throws still puts its partial frame on screen
+   * rather than leaving the frame before it. With antialiasing off both do
+   * nothing and the panes are drawn straight to the canvas.
+   */
   function render(timestamp) {
     // This callback is the armed frame; it re-arms only while drawing goes on.
     // Whether the frame before armed it, so it is timed from that frame (the
@@ -6652,11 +5824,22 @@ export function createViewer({
     // the cleanup, and there is nothing to draw either way.
     if (isWebGLContextLostForAsyncCommit()) return;
     ambientFramePacer.frameStarted(timestamp, timedFromLastFrame);
+    frameRest.frameStarted(timedFromLastFrame && drewInLastFrame ? frameStartedAt - lastFrameStartedAt : null);
+    lastFrameStartedAt = frameStartedAt;
+    drewInLastFrame = false;
+    restedLastFrame = false;
     // Before this frame queues anything: the checks of what earlier tasks
     // wrote are read now if the GPU has run them and every frame.
     readDeferredWebGLErrorChecks(gl);
     // Coalesced input first, so what it changes is drawn in this frame.
     drainBeforeFramePhase();
+    if (shownFocusId() !== focusedViewId && !getPresentedLayout()?.gridMultiview) {
+      // A single view is drawn from the focused camera, which is another
+      // view's now (`shownFocusId`): the picture stays until the focus is back.
+      ensureFrameScheduled();
+      drainAfterFramePhase();
+      return;
+    }
     const frameSize = canvasResizeObserver.getSize();
     const now = performance.now();
     const frameCause = nextFrameCause(frameSize);
@@ -6679,6 +5862,22 @@ export function createViewer({
       drainAfterFramePhase();
       return;
     }
+    const cleared = frameSize.width !== lastDrawnCanvasWidth || frameSize.height !== lastDrawnCanvasHeight;
+    if (
+      !ambientFrame && !cleared
+      && (frameCause !== null || !settleWindowElapsed())
+      && frameRest.isOwed()
+    ) {
+      // The last frame held the page: what waited meanwhile is let in first,
+      // and the next animation frame draws (frame-rest.js), and runs what
+      // was queued for after a drawn frame: here nothing is drawn yet. A
+      // canvas its resize cleared is drawn at once.
+      restedLastFrame = true;
+      ensureFrameScheduled();
+      frameArmedByLastFrame = animationHandle;
+      return;
+    }
+    if (fullDetailFrameCost.phase() !== 'verify' || (frameCause !== null && frameCause !== 'invalidated')) letHeldPictureGo();
     if (frameCause !== null) {
       lastFrameCauseTime = now;
       lastFrameCause = frameCause;
@@ -6704,21 +5903,24 @@ export function createViewer({
     renderFrameId = renderFrameId === Number.MAX_SAFE_INTEGER
       ? 0
       : renderFrameId + 1;
+    const highlightsPulse = highlightTools !== null && highlightTools.isHighlightAnimating();
+    overlaysMoveThisFrame = overlayAnimationActive();
     if (baseLayerAnimationActive()) {
       sceneGeneration += 1;
       baseGeneration += 1;
-    } else if (highlightTools !== null && highlightTools.isHighlightAnimating()) {
+    } else if (highlightsPulse || overlaysMoveThisFrame) {
       sceneGeneration += 1;
     }
-    if (highlightTools === null || !highlightTools.isHighlightAnimating()) {
-      // The kept bases serve only a pulse; without one they are given back.
-      if (pulseBaseRecords.size > 0) pulseBaseRecords.clear();
-      pulseLayerCache.release();
-      if (maskedPaneRecords.size > 0) maskedPaneRecords.clear();
+    if (!highlightsPulse && !overlaysMoveThisFrame) {
+      // The kept bases serve only what moves over them; with nothing moving
+      // they are given back.
+      if (keptBaseRecords.size > 0) keptBaseRecords.clear();
+      baseLayerCache.release();
     }
+    if (!highlightsPulse && maskedPaneRecords.size > 0) maskedPaneRecords.clear();
     sceneTargetChangedThisFrame = true;
+    panesKeptThisFrame = false;
     sceneMsaaTarget.beginFrame(frameSize.width, frameSize.height);
-    lodConvergingInLastFrame = false;
     ambientFramePacer.frameDrawn(frameStartedAt, ambientFrame);
     // The opening's frame-cost measurement opens the frame before its first
     // command (the GPU timer's query begins here).
@@ -6752,7 +5954,7 @@ export function createViewer({
       renderPaused = true;
     } finally {
       if (sceneTargetChangedThisFrame) {
-        sceneMsaaTarget.resolveFrame(frameSize.width, frameSize.height);
+        sceneMsaaTarget.resolveFrame(frameSize.width, frameSize.height, null);
       } else {
         sceneMsaaTarget.endFrameUnchanged();
       }
@@ -6766,17 +5968,119 @@ export function createViewer({
     // Its last command issued: whether the GPU still runs it, and how far
     // behind, the ambient pacer reads.
     if (sceneDrawn) fenceDrawnFrame(frameStartedAt, presented);
+    drewInLastFrame = sceneDrawn;
     if (sceneDrawn && fullDetailFrameCost.isArmed()) {
       sampleFullDetailFrameCost(presented);
+      // Measured, not seen (`tryChoice`).
+      if (presented && heldPicture.isHeld()) heldPicture.show();
+    } else if (sceneDrawn && knownFrameCostSaid !== null) {
+      checkKnownFrameCost();
     }
     // What only reflects the drawn frame (readouts, observers) runs now.
     drainAfterFramePhase();
   }
 
+  // Whether the opening's measurement waits for the cells to be drawn as
+  // points again: in the smoke look a frame is no frame of every cell, and
+  // how long the cloud takes says nothing of them.
+  let frameCostAwaitsPoints = false;
+  /** The answer said again and not yet checked against a drawn frame (`checkKnownFrameCost`). */
+  let knownFrameCostSaid = null;
+
   /**
-   * Measure the opening that starts now (`full-detail-frame-cost.js`): a
-   * dataset's cells published, grown or cut, another representation, a
-   * restored context, or a new framing the render controls ask for
+   * Draw the cells as points, or the smoke cloud in their place. An opening
+   * being measured waits in the smoke look, and is measured once it is left
+   * (after the frame that left it, where the smoke failed inside one).
+   *
+   * @param {'points'|'smoke'} mode
+   */
+  function showRenderMode(mode) {
+    renderMode = mode;
+    if (mode === 'smoke') {
+      if (fullDetailFrameCost.isArmed()) {
+        fullDetailFrameCost.disarm();
+        frameCostAwaitsPoints = true;
+      }
+    } else if (frameCostAwaitsPoints) {
+      queueMicrotask(() => {
+        if (frameCostAwaitsPoints && renderMode !== 'smoke' && !disposed && !webglContextLost) measureFrameCostAfresh();
+      });
+    }
+    publishPresentedViewStateChange('style', LIVE_VIEW_ID);
+  }
+
+  /**
+   * The panes of the frame shown whose views are still there. A view can go
+   * before the next frame is drawn (a jump in the history removes a kept view,
+   * then gives the live one its embedding): it has no cells, dimension or
+   * level left to ask for.
+   */
+  function presentedPanes() {
+    return (presentedLayout?.panes ?? []).filter(({ viewId }) => viewId === LIVE_VIEW_ID || snapshotViewsById.has(viewId));
+  }
+
+  /**
+   * What the frames drawn now are made of, as the frame-cost measurement
+   * keeps its answers (`key`): each pane's dimension and cells, and what every
+   * frame draws whatever its cells; `makeup` is the same without how many
+   * cells they are. Two embeddings of one dimension are one
+   * basis. Whether they are antialiased is said beside it: automatic
+   * antialiasing follows the dimension once it is shown.
+   */
+  function frameCostBasis() {
+    const panes = presentedPanes().map(({ viewId }) => {
+      const dimension = getExactViewPositionDimension(viewId);
+      return { dimension, cells: getExactViewPositions(viewId).length / dimension };
+    });
+    const frame = [
+      lastDrawnCanvasWidth, lastDrawnCanvasHeight, currentShaderQuality,
+      showGrid, showStudio, backdropLookId, showConnectivity, vectorFieldOverlay?.enabled === true,
+    ];
+    const antialiased = sceneMsaaTarget.isEnabled();
+    return {
+      key: JSON.stringify([panes.map(({ dimension, cells }) => `${dimension}:${cells}`), ...frame]),
+      makeup: JSON.stringify([panes.map(({ dimension }) => dimension), antialiased, ...frame]),
+      antialiased,
+    };
+  }
+
+  /** Measure an opening: a dataset's cells published, grown or cut, or a restored context. */
+  function openFrameCostMeasurement() {
+    fullDetailFrameCost.forget();
+    measureFrameCostAfresh();
+  }
+
+  /**
+   * The same cells in another representation: what the choice was measured to
+   * do for frames of this make-up is said again (`kind` 'known'), and not
+   * measured again; for another dimension than before, it is measured.
+   */
+  function reopenFrameCostMeasurement() {
+    const known = renderMode === 'smoke' ? null : fullDetailFrameCost.known();
+    if (known === null) {
+      measureFrameCostAfresh();
+      return;
+    }
+    fullDetailOpening += 1;
+    fullDetailFrameCost.disarm();
+    knownFrameCostSaid = known;
+    reportFullDetailFrameCost(frameCostReport('known', known));
+  }
+
+  /**
+   * The first frame after an answer was said again (`reopenFrameCostMeasurement`)
+   * is drawn: antialiased otherwise than the frames it was measured on, it is
+   * no answer of these, and they are measured.
+   */
+  function checkKnownFrameCost() {
+    const known = knownFrameCostSaid;
+    knownFrameCostSaid = null;
+    if (known !== null && known.antialiased !== sceneMsaaTarget.isEnabled()) measureFrameCostAfresh();
+  }
+
+  /**
+   * Measure the frames drawn from now on (`full-detail-frame-cost.js`): an
+   * opening, or a new framing the render controls ask for
    * (`measureFullDetailFrameCost`). Every one changes what the last answer
    * was measured on, so it is first said (`kind` 'measuring'), and the render
    * controls turn their own automatic choice off then: the opening is
@@ -6785,19 +6089,21 @@ export function createViewer({
    * that were chosen by a person, a session or a caller: the opening is
    * theirs, and nothing is measured.
    */
-  function armFullDetailFrameCost() {
+  function measureFrameCostAfresh() {
     fullDetailOpening += 1;
+    knownFrameCostSaid = null;
     reportFullDetailFrameCost({ kind: 'measuring' });
-    if (hpRenderer.useAdaptiveLOD) {
+    frameCostAwaitsPoints = renderMode === 'smoke';
+    if (hpRenderer.useAdaptiveLOD || frameCostAwaitsPoints) {
       fullDetailFrameCost.disarm();
       return;
     }
     fullDetailFrameCost.arm();
-    // Measured now, not at whatever next draws a frame: a measurement left
+    // Asked for, not left to whatever next draws a frame: a measurement left
     // armed on a still scene (a framing asked for after the camera settled
     // draws nothing more) answered at the next hover or pulse, and turned
     // level of detail on under whatever ran then.
-    if (!disposed && !webglContextLost) invalidateFrame();
+    askFrameCostFrame();
   }
 
   /**
@@ -6818,15 +6124,15 @@ export function createViewer({
    * cells already, and a frame drawn before the levels land is no measure of
    * the choice), and every presented pane drew every cell. Culling may be on:
    * a frame of the whole view still draws every cell, and level of detail is
-   * still to decide.
+   * still to decide. A frame of a view that is gone since is no frame of what
+   * is shown.
    */
   function presentedAtFullDetail() {
     if (drawsNoCells() || presentedLayout === null) return false;
     if (hpRenderer.useAdaptiveLOD) return false;
-    for (const pane of presentedLayout.panes) {
-      if (hpRenderer.getCurrentLODLevel(pane.viewId) !== -1) return false;
-    }
-    return true;
+    const panes = presentedPanes();
+    return panes.length === presentedLayout.panes.length
+      && panes.every(({ viewId }) => hpRenderer.getCurrentLODLevel(viewId) === -1);
   }
 
   /**
@@ -6834,8 +6140,9 @@ export function createViewer({
    * answer is of frames of every cell; a verification of the automatic
    * choice, of frames drawn with it in effect (its trees built and adopted:
    * until then a frame still draws every cell).
+   *
+   * @param {boolean} presented - Whether the frame changed the page's canvas
    */
-  /** @param {boolean} presented - Whether the frame changed the page's canvas */
   function sampleFullDetailFrameCost(presented) {
     const measuringFull = fullDetailFrameCost.phase() === 'full';
     if (measuringFull && drawsNoCells()) {
@@ -6844,7 +6151,9 @@ export function createViewer({
       fullDetailFrameCost.disarm();
       return;
     }
-    const eligible = measuringFull ? presentedAtFullDetail() : hpRenderer.isPresentedGeometrySettled();
+    // A frame that kept a pane as it was did not draw its cells.
+    const eligible = !panesKeptThisFrame
+      && (measuringFull ? presentedAtFullDetail() : hpRenderer.isPresentedGeometrySettled());
     const fewer = measuringFull && eligible ? presentedDrawsFewer() : null;
     if (fewer !== null && !fewer.lod && !fewer.culling) {
       // Nothing the page could turn on would draw fewer cells of this frame
@@ -6854,12 +6163,20 @@ export function createViewer({
       // opening's time. The next framing is looked at afresh
       // (`nothing-fewer`).
       fullDetailFrameCost.disarm();
-      lastSampledDrawsFewer = null;
       reportFullDetailFrameCost({ kind: 'nothing-fewer' });
       return;
     }
-    if (fewer !== null) lastSampledDrawsFewer = fewer;
-    fullDetailFrameCost.frameEnded(eligible, { presented });
+    fullDetailFrameCost.frameEnded(eligible, { presented, cells: presentedCells, culls: fewer?.culling });
+  }
+
+  /** How many cells the frame just drawn drew over its panes, of how many they show. */
+  function presentedCells() {
+    const cells = { drawn: 0, all: 0 };
+    for (const { viewId } of presentedPanes()) {
+      if (hpRenderer.hasStats(viewId)) cells.drawn += hpRenderer.getStats(viewId).visiblePoints;
+      cells.all += getExactViewPositions(viewId).length / getExactViewPositionDimension(viewId);
+    }
+    return cells;
   }
 
   /**
@@ -6874,8 +6191,7 @@ export function createViewer({
    */
   function presentedDrawsFewer() {
     const fewer = { lod: false, culling: false };
-    if (presentedLayout === null) return fewer;
-    for (const pane of presentedLayout.panes) {
+    for (const pane of presentedPanes()) {
       const dimension = getPublishedDimensionLevel(pane.viewId);
       const positions = getExactViewPositions(pane.viewId);
       if (positions.length === 0) continue;
@@ -6919,6 +6235,43 @@ export function createViewer({
    */
   function reconcileFramePhases() {
     setFramePhaseDriver(disposed ? null : framePhaseDriver);
+  }
+
+  /**
+   * One smoke-renderer call for this frame's camera: it draws the cloud over
+   * the scene once its noise textures exist, and before that only starts or
+   * settles their build. A failure returns the view to points and reports it.
+   */
+  function renderSmokeCloud(width, height) {
+    // The inverse view-projection the smoke's ray march starts from.
+    mat4.multiply(viewProjMatrix, projectionMatrix, viewMatrix);
+    mat4.invert(invViewProjMatrix, viewProjMatrix);
+    try {
+      _smokeRenderParams.eye = eye;
+      _smokeRenderParams.width = width;
+      _smokeRenderParams.height = height;
+      _smokeRenderParams.sceneFramebuffer =
+        sceneMsaaTarget.getSceneFramebuffer();
+      smokeRenderer.render(_smokeRenderParams);
+    } catch (error) {
+      showRenderMode('points');
+      const exactError = error instanceof Error
+        ? error
+        : Object.assign(new Error('Smoke rendering failed with a non-Error value.'), { code: 'smoke-rendering-failed' });
+      if (smokeRenderFailureHandler === null) {
+        queueMicrotask(() => {
+          throw exactError;
+        });
+      } else {
+        try {
+          smokeRenderFailureHandler(exactError);
+        } catch (observerError) {
+          queueMicrotask(() => {
+            throw observerError;
+          });
+        }
+      }
+    }
   }
 
   function renderSceneFrame() {
@@ -6970,8 +6323,10 @@ export function createViewer({
     if (drawsNoCells()) {
       // What stands over the plot (the selection bar, the empty view's line)
       // is placed from the presented layout: resolved here too, so it follows
-      // the sidebar and the window while no cell is drawn.
+      // the sidebar and the window while no cell is drawn. The names of a
+      // grid's views go with the views.
       getPresentedLayout();
+      hideViewTitles();
       retainedLayoutKey = '';
       _renderVelocityViewIds.length = 0;
       prepareVelocityFrame(_renderVelocityViewIds);
@@ -6984,11 +6339,20 @@ export function createViewer({
     mat4.multiply(mvpMatrix, projectionMatrix, viewMatrix);
     mat4.multiply(mvpMatrix, mvpMatrix, modelMatrix);
 
-		    if (renderMode === 'smoke') {
+		    // The cloud's noise textures build over many frames (seconds on
+		    // software GL): until they are ready the smoke renderer only starts or
+		    // settles that build, and the cells are drawn as points below.
+		    if (renderMode === 'smoke' && !smokeRenderer.hasNoiseTextures()) {
+		      renderSmokeCloud(width, height);
+		    }
+		    if (renderMode === 'smoke' && smokeRenderer.hasNoiseTextures()) {
 		      // Smoke draws the live view alone: every kept view is dormant.
 		      _presentedViewIdsScratch.length = 1;
 		      _presentedViewIdsScratch[0] = LIVE_VIEW_ID;
 		      hpRenderer.setPresentedViews(_presentedViewIdsScratch);
+		      scaleBars.keepOnly(_presentedViewIdsScratch);
+		      tissueImages.keepOnly(_presentedViewIdsScratch);
+		      showLayerColors();
 		      retainedLayoutKey = '';
 		      _renderVelocityViewIds.length = 0;
 		      prepareVelocityFrame(_renderVelocityViewIds);
@@ -6999,12 +6363,14 @@ export function createViewer({
 		      if (smokeLayout !== null) {
 		        drawStudioBackdrop(
 		          LIVE_VIEW_ID,
+		          eye,
 		          width / smokeLayout.cssWidth,
 		          smokeLayout.presentedArea.cssLeft / smokeLayout.cssWidth,
 		          navigationMode
 		        );
 		        drawBackdropLook(
 		          LIVE_VIEW_ID,
+		          eye,
 		          width / smokeLayout.cssWidth,
 		          smokeLayout.presentedArea.cssLeft / smokeLayout.cssWidth,
 		          navigationMode,
@@ -7015,35 +6381,14 @@ export function createViewer({
 		      if (gridOpacity > 0) {
 		        drawGrid();
 		      }
-      // Compute inverse view-projection matrix for smoke ray marching
-      mat4.multiply(viewProjMatrix, projectionMatrix, viewMatrix);
-      mat4.invert(invViewProjMatrix, viewProjMatrix);
       // Render smoke with alpha blending on top of grid
-      try {
-        _smokeRenderParams.eye = eye;
-        _smokeRenderParams.width = width;
-        _smokeRenderParams.height = height;
-        _smokeRenderParams.sceneFramebuffer =
-          sceneMsaaTarget.getSceneFramebuffer();
-        smokeRenderer.render(_smokeRenderParams);
-      } catch (error) {
-        renderMode = 'points';
-        const exactError = error instanceof Error
-          ? error
-          : new Error('Smoke rendering failed with a non-Error value.');
-        if (smokeRenderFailureHandler === null) {
-          queueMicrotask(() => {
-            throw exactError;
-          });
-        } else {
-          try {
-            smokeRenderFailureHandler(exactError);
-          } catch (observerError) {
-            queueMicrotask(() => {
-              throw observerError;
-            });
-          }
-        }
+      renderSmokeCloud(width, height);
+      // One pane over the whole canvas, as a single view of points: its
+      // centroid labels stand where they do there, and follow the camera.
+      if (smokeLayout !== null) {
+        centroidLabels.placePaneLabels(LIVE_VIEW_ID, smokeLayout.panes[0]);
+        scaleBars.place(LIVE_VIEW_ID, smokeLayout.panes[0]);
+        centroidLabels.updateLayerVisibility();
       }
       return;
     }
@@ -7060,7 +6405,7 @@ export function createViewer({
       _liveRenderViewRecord.colors = colorsArray;
       _liveRenderViewRecord.transparency =
         transparencyArray;
-      _liveRenderViewRecord.centroidCount = centroidCount;
+      _liveRenderViewRecord.centroidCount = centroidPoints.count;
       _liveRenderViewRecord.cameraState = liveCameraState;
       _renderAllViews[renderViewCount++] = _liveRenderViewRecord;
     }
@@ -7090,13 +6435,16 @@ export function createViewer({
       _presentedViewIdsScratch[index] = layout.panes[index].viewId;
     }
     hpRenderer.setPresentedViews(_presentedViewIdsScratch);
+    scaleBars.keepOnly(_presentedViewIdsScratch);
+    tissueImages.keepOnly(_presentedViewIdsScratch);
+    showLayerColors();
     if (!layout.gridMultiview) {
       const pane = layout.panes[0];
       const view = _renderAllViews[pane.viewIndex];
       if (!view || view.id !== pane.viewId) {
-        throw new Error(
+        throw Object.assign(new Error(
           `Focused view "${pane.viewId}" is absent from the published render layout.`
-        );
+        ), { code: 'focused-view-missing' });
       }
       // One pane over the whole canvas: a frame that would draw exactly what
       // the scene target already holds (the settle frame after a change)
@@ -7107,6 +6455,7 @@ export function createViewer({
       if (!retainSingle) paneDrawRecords.clear();
       if (retainSingle && paneIsUnchanged(paneDrawRecords.get(view.id), mvpMatrix, pane, navigationMode)) {
         sceneTargetChangedThisFrame = false;
+        panesKeptThisFrame = true;
         return;
       }
       recordPaneDraw(view.id, mvpMatrix, pane, navigationMode);
@@ -7117,7 +6466,7 @@ export function createViewer({
       _renderVelocityViewIds[0] = view.id;
       _renderVelocityViewIds.length = 1;
       prepareVelocityFrame(_renderVelocityViewIds);
-      ensureCentroidSnapshotBuffer(view);
+      centroidPoints.ensureView(view);
 
       const snapshotId = requireSnapshotBufferId(view.id);
       renderSingleView(
@@ -7131,7 +6480,7 @@ export function createViewer({
         maskedSingle
       );
       hideViewTitles(); // No titles in single/fullscreen mode
-      updateLabelLayerVisibility();
+      centroidLabels.updateLayerVisibility();
       return;
     }
 
@@ -7139,7 +6488,7 @@ export function createViewer({
     // inside the presented area. A pane that has not changed since it was
     // drawn keeps its pixels in the scene target: orbiting one pane of four
     // redraws one pane. The whole target is cleared and every pane drawn only
-    // when the target, the layout or the inventory changed.
+    // when the target, the layout, the inventory or the background changed.
     let layoutKey = '';
     for (const pane of layout.panes) {
       layoutKey += `${pane.viewId}:${pane.viewportX},${pane.viewportY},${pane.viewportWidth},${pane.viewportHeight};`;
@@ -7155,7 +6504,7 @@ export function createViewer({
 
     const viewCount = _renderAllViews.length;
     if (viewCount !== layout.panes.length) {
-      throw new Error('The presented layout does not match the render inventory.');
+      throw Object.assign(new Error('The presented layout does not match the render inventory.'), { code: 'presented-layout-differs' });
     }
     for (let index = 0; index < viewCount; index++) {
       _renderVelocityViewIds[index] = _renderAllViews[index].id;
@@ -7182,9 +6531,9 @@ export function createViewer({
         const view = _renderAllViews[i];
         const pane = layout.panes[i];
         if (pane.viewId !== view.id) {
-          throw new Error(
+          throw Object.assign(new Error(
             `Presented pane ${i} belongs to "${pane.viewId}", not "${view.id}".`
-          );
+          ), { code: 'presented-pane-order' });
         }
 
         const followsCamera = cameraFollowers.has(view.id);
@@ -7223,6 +6572,7 @@ export function createViewer({
         mat4.multiply(mvpMatrix, mvpMatrix, modelMatrix);
 
           if (retainPanes && paneIsUnchanged(paneDrawRecords.get(view.id), mvpMatrix, pane, paneNavigationMode)) {
+            panesKeptThisFrame = true;
             continue;
           }
           panesDrawn += 1;
@@ -7251,7 +6601,7 @@ export function createViewer({
           recordPaneDraw(view.id, mvpMatrix, pane, paneNavigationMode);
 
           // Recreate only when the immutable position/color publication changes.
-          ensureCentroidSnapshotBuffer(view);
+          centroidPoints.ensureView(view);
 
           const snapshotId = requireSnapshotBufferId(view.id);
           renderSingleView(
@@ -7284,57 +6634,54 @@ export function createViewer({
     }
 
 	    // Aggregate label layer visibility once per frame (after all views render).
-	    updateLabelLayerVisibility();
+	    centroidLabels.updateLayerVisibility();
 	    if (panesDrawn === 0) sceneTargetChangedThisFrame = false;
 	  }
 
-  /** Recreate a view's centroid buffer only when its publication changed. */
-  function ensureCentroidSnapshotBuffer(view) {
-    if (
-      view.centroidPositions?.length > 0 &&
-      view.centroidColors &&
-      centroidBufferNeedsUpdate(
-        view.id,
-        view.centroidPositions,
-        view.centroidColors
-      )
-    ) {
-      createCentroidSnapshotBuffer(
-        view.id,
-        view.centroidPositions,
-        view.centroidColors
-      );
+  /**
+   * The share of the way to the background a view's cells are drawn
+   * (`renderParams.highlightTint`): `HIGHLIGHT_TINT` while the setting is
+   * on and the highlight shown has a cell the view shows (by its filtering,
+   * whatever its level of detail: the tint never moves with the camera).
+   * A view whose highlights cannot be read is drawn untinted, and said.
+   *
+   * @param {string} viewId
+   * @returns {number}
+   */
+  function highlightTintOf(viewId) {
+    if (!highlightTintOn || highlightTools === null || highlightTools.highlightArray === null) return 0;
+    return highlightTools.showsHighlightedCell(viewId, getExactViewTransparency(viewId)) ? HIGHLIGHT_TINT : 0;
+  }
+
+  function paneHighlightTint(viewId) {
+    try {
+      return highlightTintOf(viewId);
+    } catch (error) {
+      reportHighlightRenderFailure(error, viewId);
+      return 0;
     }
   }
 
   /**
-   * Draw one view into one presented pane. The caller has bound the pane's
-   * viewport (and scissor, for grid cells) and its projection.
+   * Whether this frame's panes may keep their bases (base-layer-cache.js):
+   * something over the cells moves by itself (the highlights' pulse, the
+   * flow, projectiles), and the frame is single-sampled into the drawing
+   * buffer. A frame whose cost is measured (`full-detail-frame-cost.js`)
+   * keeps none: what it is asked is how long the cells take.
    */
-  /**
-   * Whether this frame's panes are drawn in two layers (pulse-layer-cache.js):
-   * highlights are animating, the frame is single-sampled into the drawing
-   * buffer, and the kept framebuffers exist at its size.
-   */
-  function pulseLayerFrame() {
-    if (
-      !pulseLayerCaching
-      || highlightTools === null
-      || !highlightTools.isHighlightAnimating()
-      || sceneMsaaTarget.isMultisampledThisFrame()
-      || sceneMsaaTarget.getSceneFramebuffer() !== null
-    ) {
-      return false;
-    }
-    return pulseLayerCache.ensure(gl.drawingBufferWidth, gl.drawingBufferHeight);
+  function keepsBasesThisFrame() {
+    return baseLayerCaching
+      && (overlaysMoveThisFrame || (highlightTools !== null && highlightTools.isHighlightAnimating()))
+      && !fullDetailFrameCost.isArmed()
+      && !sceneMsaaTarget.isMultisampledThisFrame()
+      && sceneMsaaTarget.getSceneFramebuffer() === null;
   }
 
-  /** Whether a pane's kept base is what it would draw now. */
-  function pulseBaseIsCurrent(viewId, pane, paneNavigationMode) {
-    const record = pulseBaseRecords.get(viewId);
+  /** Whether a pane's base would be drawn now as it was last. */
+  function baseIsAsLastDrawn(viewId, pane, paneNavigationMode) {
+    const record = keptBaseRecords.get(viewId);
     if (
       record === undefined
-      || record.framebuffer !== pulseLayerCache.baseFramebuffer()
       || record.generation !== baseGeneration
       || record.navigationMode !== paneNavigationMode
       || record.x !== pane.viewportX
@@ -7350,14 +6697,19 @@ export function createViewer({
     return true;
   }
 
-  function recordPulseBase(viewId, pane, paneNavigationMode, fogNear, fogFar) {
-    let record = pulseBaseRecords.get(viewId);
+  /**
+   * @param {boolean} kept - Whether the base just drawn is the kept one, or
+   *   was drawn with the rest of the pane
+   * @param {boolean} moved - Whether it is another than in the frame before
+   */
+  function recordBase(viewId, pane, paneNavigationMode, fogNear, fogFar, kept, moved) {
+    let record = keptBaseRecords.get(viewId);
     if (record === undefined) {
       record = { mvp: new Float32Array(16) };
-      pulseBaseRecords.set(viewId, record);
+      keptBaseRecords.set(viewId, record);
     }
     record.mvp.set(mvpMatrix);
-    record.framebuffer = pulseLayerCache.baseFramebuffer();
+    record.framebuffer = kept ? baseLayerCache.baseFramebuffer() : null;
     record.generation = baseGeneration;
     record.navigationMode = paneNavigationMode;
     record.x = pane.viewportX;
@@ -7366,7 +6718,8 @@ export function createViewer({
     record.height = pane.viewportHeight;
     record.fogNear = fogNear;
     record.fogFar = fogFar;
-    pulseBasesDrawn += 1;
+    record.moved = moved;
+    if (kept) keptBasesDrawn += 1;
   }
 
   /**
@@ -7380,9 +6733,11 @@ export function createViewer({
   function maskedPulsePaneReady(viewId, pane, paneNavigationMode, retained) {
     if (
       !retained
-      || !pulseLayerCaching
+      || !baseLayerCaching
       || highlightTools === null
       || !highlightTools.isHighlightAnimating()
+      || overlaysMoveThisFrame
+      || fullDetailFrameCost.isArmed()
       || !sceneMsaaTarget.isMultisampledThisFrame()
       || !pulseSampleMask.isReady()
     ) {
@@ -7496,6 +6851,137 @@ export function createViewer({
     }
   }
 
+  /** A pane's points, from its snapshot's buffer where it has one (no data upload). */
+  function drawPaneCells(snapshotBufferId, renderParams) {
+    try {
+      if (snapshotBufferId) {
+        hpRenderer.renderWithSnapshot(snapshotBufferId, renderParams, false);
+      } else {
+        hpRenderer.render(renderParams, false);
+      }
+    } catch (error) {
+      if (!(error instanceof InkTargetsRefused)) throw error;
+      leaveRefusedInk(error);
+    }
+  }
+
+  /**
+   * Bring the overlays up to a pane's frame, each drawn later at its own
+   * place among the pane's layers, into `outputFramebuffer`. Answers what
+   * they read of the pane, or null when an update failed: they then draw
+   * nothing in this frame.
+   */
+  function updatePaneOverlays(pane, isSnapshot, renderParams, dtSeconds, timeSeconds, outputFramebuffer) {
+    const vid = pane.viewId;
+    let options = overlayCtxOptionsByView.get(vid);
+    if (options === undefined) {
+      options = {
+        gl,
+        viewId: vid,
+        hpRenderer,
+        getViewPositions: () => getExactViewPositions(vid),
+        getViewTransparency: () => getExactViewTransparency(vid),
+        target: {},
+      };
+      overlayCtxOptionsByView.set(vid, options);
+    }
+    options.frameId = renderFrameId;
+    options.renderParams = renderParams;
+    options.timeSeconds = timeSeconds;
+    options.deltaTimeSeconds = dtSeconds;
+    options.reducedMotion = prefersReducedMotion();
+    options.isSnapshot = isSnapshot;
+    options.dimensionLevel = renderParams.dimensionLevel;
+    options.layoutKey = viewLayoutKeys.get(vid) ?? null;
+    // The ratio the points are drawn at.
+    options.devicePixelRatio = pointSizePixelRatio;
+    options.viewportX = pane.viewportX;
+    options.viewportY = pane.viewportY;
+    options.scissorEnabled = pane.scissorEnabled;
+    options.outputFramebuffer = outputFramebuffer;
+    try {
+      const context = buildOverlayContext(options);
+      overlayManager.update(dtSeconds, context);
+      return context;
+    } catch (error) {
+      settleVelocityRenderFailure(error);
+      return null;
+    }
+  }
+
+  /**
+   * A pane's selection rings, from the view's own positions and visibility.
+   * Answers whether the rings marked the samples they cover for the next
+   * frame: while highlights pulse in a multisampled frame they do
+   * (pulse-sample-mask.js).
+   */
+  function drawPaneHighlights(vid, renderParams, highlightTime, masked) {
+    const positions = getExactViewPositions(vid);
+    const transparency = getExactViewTransparency(vid);
+    try {
+      highlightTools.syncHighlightBufferForLod(
+        positions,
+        vid,
+        transparency,
+        renderParams.dimensionLevel
+      );
+    } catch (error) {
+      reportHighlightRenderFailure(error, vid);
+    }
+    const marksRings = sceneMsaaTarget.isMultisampledThisFrame()
+      && baseLayerCaching
+      && highlightTools.isHighlightAnimating();
+    let ringsMarked = false;
+    try {
+      if (marksRings) pulseSampleMask.beginRingPass(masked);
+      // A failed replacement upload leaves the last accepted generation
+      // authoritative and drawable. Its draw failure boundary is independent
+      // so connectivity, centroids, projectiles, and later panes still run.
+      highlightTools.drawHighlights(renderParams, highlightTime);
+      ringsMarked = marksRings;
+    } catch (error) {
+      reportHighlightRenderFailure(error, vid);
+    } finally {
+      if (marksRings) pulseSampleMask.endRingPass(masked);
+    }
+    return ringsMarked;
+  }
+
+  /** A pane's compass, under the camera of its view (each its own while cameras are not linked). */
+  function drawPaneOrbitAnchor(vid, width, height) {
+    let viewTheta = theta;
+    let viewPhi = phi;
+    let viewTarget = target;
+    let viewRadius = radius;
+    if (!cameraFollowers.has(vid)) {
+      const camState = getViewCameraState(vid);
+      viewTheta = camState.orbit.theta;
+      viewPhi = camState.orbit.phi;
+      viewTarget = camState.orbit.target;
+      viewRadius = camState.orbit.radius;
+    }
+    _orbitAnchorDrawParams.viewId = vid;
+    _orbitAnchorDrawParams.viewTheta = viewTheta;
+    _orbitAnchorDrawParams.viewPhi = viewPhi;
+    _orbitAnchorDrawParams.viewTarget = viewTarget;
+    _orbitAnchorDrawParams.viewRadius = viewRadius;
+    _orbitAnchorDrawParams.pointBoundsRadius = projectileSystem.getPointBoundsRadius();
+    _orbitAnchorDrawParams.bgColor = bgColor;
+    _orbitAnchorDrawParams.use3D =
+      SHADER_QUALITY_TRAITS[currentShaderQuality].sphere;
+    _orbitAnchorDrawParams.fogDensity = fogOf(vid);
+    _orbitAnchorDrawParams.lightingStrength = lightingOf(vid);
+    _orbitAnchorDrawParams.navigationMode = 'orbit';
+    _orbitAnchorDrawParams.viewportWidth = width;
+    _orbitAnchorDrawParams.viewportHeight = height;
+    _orbitAnchorDrawParams.pixelRatio = pointSizePixelRatio;
+    orbitAnchorRenderer.draw(_orbitAnchorDrawParams);
+  }
+
+  /**
+   * Draw one view into one presented pane. The caller has bound the pane's
+   * viewport (and scissor, for grid cells) and its projection.
+   */
   function drawPane(
     pane,
     viewId,
@@ -7516,9 +7002,9 @@ export function createViewer({
 		      paneNavigationMode
 		    );
 		    if (pane.viewId !== vid) {
-		      throw new Error(
+		      throw Object.assign(new Error(
 		        `View "${vid}" cannot render into the pane of "${pane.viewId}".`
-		      );
+		      ), { code: 'pane-other-view' });
 		    }
 		    if (
 		      !Number.isSafeInteger(viewportX) ||
@@ -7527,12 +7013,12 @@ export function createViewer({
 		      viewportY < 0 ||
 		      typeof scissorEnabled !== 'boolean'
 		    ) {
-		      throw new TypeError(
+		      throw new ContractError('view-viewport',
 		        `Viewport ownership for view "${vid}" is invalid.`
 		      );
 		    }
 		    if (!Number.isSafeInteger(overrideCentroidCount) || overrideCentroidCount < 0) {
-		      throw new TypeError(
+		      throw new ContractError('view-centroid-count',
 		        `Centroid count for view "${vid}" must be a non-negative safe integer.`
 		      );
 		    }
@@ -7540,19 +7026,27 @@ export function createViewer({
 		      snapshotBufferId !== null &&
 		      (assertViewId(snapshotBufferId) !== vid || vid === LIVE_VIEW_ID)
 		    ) {
-		      throw new Error(
+		      throw Object.assign(new Error(
 		        `Snapshot buffer id must exactly match snapshot view "${vid}".`
-		      );
+		      ), { code: 'snapshot-buffer-view' });
 		    }
 		    const numCentroids = overrideCentroidCount;
+		    const paneEye = paneEyeOf(vid);
 
-    // While highlights pulse, the base layer (everything under them) is drawn
-    // into a kept framebuffer and reused by every frame that only moves the
-    // pulse (pulse-layer-cache.js).
-    const layered = pulseLayerFrame();
-    const reuseBase = layered && pulseBaseIsCurrent(vid, pane, exactPaneNavigationMode);
+    // While something over the cells moves by itself, the base layer
+    // (everything under the highlights) is drawn into a kept framebuffer and
+    // reused by every frame that moves nothing in it (base-layer-cache.js).
+    // A base that changed in the last frame and changes again (the camera
+    // turns) is not kept: the pane is drawn directly, without the copies.
+    const keepsBase = keepsBasesThisFrame();
+    const baseMoved = keepsBase && !baseIsAsLastDrawn(vid, pane, exactPaneNavigationMode);
+    const layered = keepsBase
+      && !(baseMoved && keptBaseRecords.get(vid)?.moved === true)
+      && baseLayerCache.ensure(gl.drawingBufferWidth, gl.drawingBufferHeight);
+    const reuseBase = layered && !baseMoved
+      && keptBaseRecords.get(vid).framebuffer === baseLayerCache.baseFramebuffer();
     if (layered && !reuseBase) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, pulseLayerCache.baseFramebuffer());
+      gl.bindFramebuffer(gl.FRAMEBUFFER, baseLayerCache.baseFramebuffer());
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     }
 
@@ -7576,12 +7070,14 @@ export function createViewer({
 			    // Draw the background layers first
 			    drawStudioBackdrop(
 			      vid,
+			      paneEye,
 			      width / pane.cssWidth,
 			      pane.projectionCenterNdcX,
 			      exactPaneNavigationMode
 			    );
 			    drawBackdropLook(
 			      vid,
+			      paneEye,
 			      width / pane.cssWidth,
 			      pane.projectionCenterNdcX,
 			      exactPaneNavigationMode,
@@ -7605,9 +7101,9 @@ export function createViewer({
 	      // Non-active view: use cached camera distance from view's camera state
 	      const cached = cachedViewMatrices.get(vid);
 	      if (!cached || !Number.isFinite(cached.cameraDistance)) {
-	        throw new Error(
+	        throw Object.assign(new Error(
 	          `View "${vid}" has no exact cached camera distance for unlocked rendering.`
-	        );
+	        ), { code: 'view-camera-distance-missing' });
 	      }
 	      camDist = cached.cameraDistance;
 	    }
@@ -7617,221 +7113,119 @@ export function createViewer({
 	    renderParams.viewportHeight = height;
 	    renderParams.viewportWidth = width;
 	    renderParams.fov = fov;
-	    renderParams.lightingStrength = lightingStrength;
-	    renderParams.fogDensity = fogDensity;
+	    renderParams.lightingStrength = lightingOf(vid);
+	    renderParams.fogDensity = fogOf(vid);
 	    renderParams.fogColor = fogColor;
 	    renderParams.cameraDistance = camDist;
 	    renderParams.dimensionLevel = dimLevel;
-	    // Point sprite: the cap (rendering/point-sprite.js).
+	    // Point sprite: the cap and the pixel ratio (rendering/point-sprite.js).
 	    renderParams.pointSizeMax = pointSizeMax;
+	    renderParams.pixelRatio = pointSizePixelRatio;
 	    renderParams.useAlphaTexture = false;
 	    renderParams.quality = currentShaderQuality;
 	    renderParams.multisampled = sceneMsaaTarget.isMultisampledThisFrame();
+	    renderParams.highlightTint = paneHighlightTint(vid);
+	    renderParams.lowerLayerColors = groundOf(vid).lowerLayerColors;
 
-	    // Camera position is used for fog/lighting; avoid per-view mat4.invert in the render loop.
-	    const cameraPosition = renderParams.cameraPosition;
-	    if (followsCamera) {
-	      cameraPosition[0] = eye[0];
-	      cameraPosition[1] = eye[1];
-	      cameraPosition[2] = eye[2];
-	    } else {
-	      const cached = cachedViewMatrices.get(vid);
-	      if (
-	        !cached ||
-	        !cached.cameraPosition ||
-	        cached.cameraPosition.length !== 3 ||
-	        !Number.isFinite(cached.cameraPosition[0]) ||
-	        !Number.isFinite(cached.cameraPosition[1]) ||
-	        !Number.isFinite(cached.cameraPosition[2])
-	      ) {
-	        throw new Error(
-	          `View "${vid}" has no exact cached camera position for unlocked rendering.`
-	        );
-	      }
-	      cameraPosition[0] = cached.cameraPosition[0];
-	      cameraPosition[1] = cached.cameraPosition[1];
-	      cameraPosition[2] = cached.cameraPosition[2];
-	    }
+	    vec3.copy(renderParams.cameraPosition, paneEye);
 
-
-	    // Render scatter points - use snapshot buffer if available (no data upload!)
-    if (reuseBase) {
-      // The kept base: the fog its points were drawn with is the fog the
-      // layer over it is drawn with.
-      const record = pulseBaseRecords.get(vid);
-      hpRenderer.restoreFogRange(record.fogNear, record.fogFar);
-      pulseBasesReused += 1;
-    } else {
-	    if (snapshotBufferId) {
-	      hpRenderer.renderWithSnapshot(snapshotBufferId, renderParams, false);
-	    } else {
-      hpRenderer.render(renderParams, false);
-    }
-    if (hpRenderer.isViewLodConverging(vid)) lodConvergingInLastFrame = true;
-    }
-	    // Capture this point pass's exact range before any overlay or later
-	    // pane can reuse the shared HighPerfRenderer fog scalars.
-	    const paneFogNear = hpRenderer.getFogNear();
-	    const paneFogFar = hpRenderer.getFogFar();
-	    publishLodLevelChange(vid);
-
-	    // Render overlays (after main points, before selection highlights).
-	    if (!reuseBase && overlayManager?.hasEnabledOverlays?.()) {
-	      let overlayCtx = overlayCtxByView.get(vid) || null;
-	      let overlayOpts = overlayCtxOptionsByView.get(vid) || null;
-	      if (!overlayOpts) {
-	        const getViewPositions = () => getExactViewPositions(vid);
-	        const getViewTransparency = () => getExactViewTransparency(vid);
-		        overlayOpts = {
-		          gl,
-		          viewId: vid,
-		          frameId: renderFrameId,
-	          renderParams,
-	          timeSeconds,
-		          deltaTimeSeconds: dtSeconds,
-		          reducedMotion: prefersReducedMotion(),
-		          isSnapshot: Boolean(snapshotBufferId),
-		          dimensionLevel: dimLevel,
-		          layoutKey: viewLayoutKeys.get(vid) ?? null,
-		          devicePixelRatio: window.devicePixelRatio,
-		          viewportX,
-		          viewportY,
-		          scissorEnabled,
-		          outputFramebuffer: layered
-		            ? pulseLayerCache.baseFramebuffer()
-		            : sceneMsaaTarget.getSceneFramebuffer(),
-		          hpRenderer,
-		          getViewPositions,
-		          getViewTransparency,
-		          target: {}
-		        };
-	        overlayCtxOptionsByView.set(vid, overlayOpts);
-	      } else {
-	        overlayOpts.frameId = renderFrameId;
-	        overlayOpts.renderParams = renderParams;
-	        overlayOpts.timeSeconds = timeSeconds;
-		        overlayOpts.deltaTimeSeconds = dtSeconds;
-		        overlayOpts.reducedMotion = prefersReducedMotion();
-		        overlayOpts.isSnapshot = Boolean(snapshotBufferId);
-		        overlayOpts.dimensionLevel = dimLevel;
-		        overlayOpts.layoutKey = viewLayoutKeys.get(vid) ?? null;
-		        overlayOpts.devicePixelRatio = window.devicePixelRatio;
-		        overlayOpts.viewportX = viewportX;
-		        overlayOpts.viewportY = viewportY;
-		        overlayOpts.scissorEnabled = scissorEnabled;
-		        overlayOpts.outputFramebuffer = layered
-		          ? pulseLayerCache.baseFramebuffer()
-		          : sceneMsaaTarget.getSceneFramebuffer();
-		        if (overlayCtx !== null) {
-		          overlayOpts.target = overlayCtx;
-		        }
-	      }
-	      try {
-	        overlayCtx = buildOverlayContext(overlayOpts);
-	        overlayCtxByView.set(vid, overlayCtx);
-	        overlayManager.update(dtSeconds, overlayCtx);
-	        overlayManager.render(overlayCtx);
-	      } catch (error) {
-	        settleVelocityRenderFailure(error);
-	      }
-	    }
-
-    if (layered) {
-      if (!reuseBase) recordPulseBase(vid, pane, exactPaneNavigationMode, paneFogNear, paneFogFar);
-      pulseLayerCache.beginUpperLayer(viewportX, viewportY, width, height);
-    }
-
-    // Draw highlights (selection rings) on top of scatter points
-    // Use view-specific positions and transparency for multi-view support
-    const viewPos = getExactViewPositions(vid);
-    const viewTransp = getExactViewTransparency(vid);
-    try {
-      highlightTools.syncHighlightBufferForLod(
-        viewPos,
-        vid,
-        viewTransp,
-        dimLevel
-      );
-    } catch (error) {
-      reportHighlightRenderFailure(error, vid);
-    }
-    // While highlights pulse in a multisampled frame, the ring pass marks
-    // the samples it covers for the next frame (pulse-sample-mask.js).
-    const marksRings = sceneMsaaTarget.isMultisampledThisFrame()
-      && pulseLayerCaching
-      && highlightTools.isHighlightAnimating();
+    // The pane's layers, from the lowest to the highest: the one order the
+    // screen and every figure draw them in (`pane-layers.js`). A frame over a
+    // kept base draws from the highlights on.
+    let paneFogNear = 0;
+    let paneFogFar = 0;
+    let overlayCtx = null;
     let ringsMarked = false;
-    try {
-      if (marksRings) pulseSampleMask.beginRingPass(masked);
-      // A failed replacement upload leaves the last accepted generation
-      // authoritative and drawable. Its draw failure boundary is independent
-      // so connectivity, centroids, projectiles, and later panes still run.
-      highlightTools.drawHighlights(renderParams, highlightTime);
-      ringsMarked = marksRings;
-    } catch (error) {
-      reportHighlightRenderFailure(error, vid);
-    } finally {
-      if (marksRings) pulseSampleMask.endRingPass(masked);
+    for (const layer of PANE_LAYERS) {
+      switch (layer) {
+        case 'tissue-image':
+          if (!reuseBase) {
+            tissueImagePane.width = width;
+            tissueImagePane.height = height;
+            tissueImages.draw(vid, viewLayoutKeys.get(vid) ?? null, tissueImagePane);
+          }
+          break;
+        case 'cells':
+          if (reuseBase) {
+            // The kept base: the fog its points were drawn with is the fog
+            // the layers over it are drawn with.
+            const record = keptBaseRecords.get(vid);
+            hpRenderer.restoreFogRange(record.fogNear, record.fogFar);
+            record.moved = false;
+            keptBasesReused += 1;
+          } else {
+            drawPaneCells(snapshotBufferId, renderParams);
+          }
+          // Capture this point pass's exact range before any overlay or later
+          // pane can reuse the shared HighPerfRenderer fog scalars.
+          paneFogNear = hpRenderer.getFogNear();
+          paneFogFar = hpRenderer.getFogFar();
+          publishLodLevelChange(vid);
+          if (overlayManager?.hasEnabledOverlays?.()) {
+            overlayCtx = updatePaneOverlays(
+              pane,
+              Boolean(snapshotBufferId),
+              renderParams,
+              dtSeconds,
+              timeSeconds,
+              layered ? baseLayerCache.upperFramebuffer() : sceneMsaaTarget.getSceneFramebuffer()
+            );
+          }
+          break;
+        case 'highlights':
+          if (keepsBase && !reuseBase) {
+            recordBase(vid, pane, exactPaneNavigationMode, paneFogNear, paneFogFar, layered, baseMoved);
+          }
+          if (layered) baseLayerCache.beginUpperLayer(viewportX, viewportY, width, height);
+          ringsMarked = drawPaneHighlights(vid, renderParams, highlightTime, masked);
+          break;
+        case 'edges':
+          drawConnectivityLines(width, height, vid, paneFogNear, paneFogFar);
+          break;
+        case 'vector-field':
+        case 'paga':
+        case 'cell-marker':
+          if (overlayCtx !== null) {
+            try {
+              overlayManager.render(layer, overlayCtx);
+            } catch (error) {
+              settleVelocityRenderFailure(error);
+            }
+          }
+          break;
+        case 'centroids':
+          if (numCentroids > 0 && shouldShowCentroidPoints(vid)) {
+            centroidFrame.basePointSize = basePointSize;
+            centroidFrame.sizeAttenuation = sizeAttenuation;
+            centroidFrame.viewportHeight = height;
+            centroidFrame.fov = fov;
+            centroidFrame.pointSizeMax = pointSizeMax;
+            centroidFrame.pixelRatio = pointSizePixelRatio;
+            centroidFrame.lightingStrength = lightingOf(vid);
+            centroidFrame.background = bgColor;
+            centroidPoints.draw(vid, numCentroids, centroidFrame);
+          }
+          break;
+        case 'projectiles':
+          _projectileDrawParams.viewportHeight = height;
+          _projectileDrawParams.basePointSize = basePointSize;
+          _projectileDrawParams.sizeAttenuation = sizeAttenuation;
+          _projectileDrawParams.fov = fov;
+          _projectileDrawParams.pointSizeMax = pointSizeMax;
+          _projectileDrawParams.pixelRatio = pointSizePixelRatio;
+          projectileSystem.draw(_projectileDrawParams);
+          break;
+        case 'orbit-anchor':
+          // Only for panes whose exact camera mode is Orbit.
+          if (exactPaneNavigationMode === 'orbit') drawPaneOrbitAnchor(vid, width, height);
+          break;
+        default:
+          throw new InternalError('pane-layer', `The screen draws no layer "${layer}".`);
+      }
     }
 
-    // Draw connectivity lines (pass viewId for per-view position/visibility textures)
-    drawConnectivityLines(
-      width,
-      height,
-      vid,
-      paneFogNear,
-      paneFogFar
-    );
-
-    // Draw centroids
-    const showCentroidPoints = shouldShowCentroidPoints(vid);
-    const showCentroidLabels = shouldShowCentroidLabels(vid);
-	    if (showCentroidPoints && numCentroids > 0) {
-	      // Use snapshot buffer if available (no per-frame upload), otherwise use live buffer
-	      if (hasCentroidSnapshotBuffer(vid)) {
-	        drawCentroidsWithSnapshot(vid, height);
-	      } else {
-	        drawCentroids(numCentroids, height);
-	      }
-	    }
-	    _projectileDrawParams.viewportHeight = height;
-	    _projectileDrawParams.basePointSize = basePointSize;
-	    _projectileDrawParams.sizeAttenuation = sizeAttenuation;
-	    _projectileDrawParams.fov = fov;
-	    _projectileDrawParams.pointSizeMax = pointSizeMax;
-	    projectileSystem.draw(_projectileDrawParams);
-
-    // Draw the orbit anchor only for panes whose exact camera mode is Orbit.
-    if (exactPaneNavigationMode === 'orbit') {
-      // Get camera state for this view (supports per-view cameras in unlocked mode)
-      let viewTheta = theta;
-      let viewPhi = phi;
-      let viewTarget = target;
-      let viewRadius = radius;
-      if (!cameraFollowers.has(vid)) {
-        const camState = getViewCameraState(vid);
-        viewTheta = camState.orbit.theta;
-        viewPhi = camState.orbit.phi;
-        viewTarget = camState.orbit.target;
-        viewRadius = camState.orbit.radius;
-      }
-	      _orbitAnchorDrawParams.viewId = vid;
-	      _orbitAnchorDrawParams.viewTheta = viewTheta;
-	      _orbitAnchorDrawParams.viewPhi = viewPhi;
-	      _orbitAnchorDrawParams.viewTarget = viewTarget;
-	      _orbitAnchorDrawParams.viewRadius = viewRadius;
-	      _orbitAnchorDrawParams.pointBoundsRadius = projectileSystem.getPointBoundsRadius();
-	      _orbitAnchorDrawParams.bgColor = bgColor;
-	      _orbitAnchorDrawParams.use3D =
-	        SHADER_QUALITY_TRAITS[currentShaderQuality].sphere;
-	      _orbitAnchorDrawParams.fogDensity = fogDensity;
-	      _orbitAnchorDrawParams.lightingStrength = lightingStrength;
-		      _orbitAnchorDrawParams.navigationMode = exactPaneNavigationMode;
-	      orbitAnchorRenderer.draw(_orbitAnchorDrawParams);
-	    }
-
     if (layered) {
-      pulseLayerCache.present(sceneMsaaTarget.getSceneFramebuffer(), viewportX, viewportY, width, height);
+      baseLayerCache.present(sceneMsaaTarget.getSceneFramebuffer(), viewportX, viewportY, width, height);
     }
     if (ringsMarked) {
       recordMaskedPane(vid, pane, exactPaneNavigationMode);
@@ -7839,16 +7233,59 @@ export function createViewer({
       maskedPaneRecords.delete(vid);
     }
 
-    // Update labels
-		    if (showCentroidLabels) {
-		      const labels = getLabelsForView(vid);
-		      if (labels.length) {
-		        updateCentroidLabelPositions(labels, pane, vid);
-		      }
-	    } else {
-	      hideLabelsForView(vid);
-	    }
+    centroidLabels.placePaneLabels(vid, pane);
+    scaleBars.place(vid, pane);
 	  }
+
+  /** The ground of views without an image, and by the image's typical color those with one (`groundOf`). */
+  let plainGround = null;
+  const imageGrounds = new WeakMap();
+
+  /**
+   * What the cells of a view lie on: the background, or the tissue's image its
+   * pane draws over it (`rendering/tissue-tone.js`); the smoke cloud has none.
+   * Every frame asks, so it is one object until the background, the image or
+   * its strength changes.
+   *
+   * @param {string} viewId
+   * @returns {{color: ArrayLike<number>, lowerLayerColors: {zero: Float32Array, unread: Float32Array}|null}}
+   *   sRGB, channels 0..1; the lower layers' colors over an image, null where
+   *   they are the background's (`HighPerfRenderer.setLayerBackground`)
+   */
+  function groundOf(viewId) {
+    const layoutKey = viewLayoutKeys.get(viewId) ?? null;
+    const images = renderMode === 'smoke' ? null : tissueImages.of(layoutKey);
+    const tone = images === null ? null : tissueImages.toneOf(layoutKey, getExactViewPositionRecord(viewId));
+    if (tone === null) {
+      if (plainGround?.color !== bgColor) plainGround = { color: bgColor, lowerLayerColors: null };
+      return plainGround;
+    }
+    const { strength } = images;
+    let ground = imageGrounds.get(tone);
+    if (ground?.background !== bgColor || ground.strength !== strength) {
+      const color = groundUnderCells(bgColor, { tone, strength });
+      ground = { background: bgColor, strength, color, lowerLayerColors: { zero: zeroCellColor(color), unread: unreadCellColor(color) } };
+      imageGrounds.set(tone, ground);
+    }
+    return ground;
+  }
+
+  /** The ground whose lower layers' colors the page shows (`showLayerColors`). */
+  let shownGround = null;
+
+  /**
+   * The page's legends show the gray of the cells with no value and the fade
+   * of the cells not read as the focused view draws them (CSS variables).
+   */
+  function showLayerColors() {
+    const ground = groundOf(focusedViewId);
+    if (ground === shownGround) return;
+    shownGround = ground;
+    const { zero, unread } = cellLayerColors(ground.color);
+    const pageRoot = canvas.ownerDocument?.documentElement ?? null;
+    StyleManager.setVariable(pageRoot, '--cell-zero-color', `rgb(${zero.join(', ')})`);
+    StyleManager.setVariable(pageRoot, '--cell-unread-color', `rgb(${unread.join(', ')})`);
+  }
 
   function setBackground(mode) {
     const exactMode = assertViewerBackground(mode);
@@ -7933,18 +7370,19 @@ export function createViewer({
         gridColor = [0.7, 0.7, 0.7];
     }
     // The gray of the cells with no value and the fade of the cells not
-    // read are made from this background (`rendering/read-cell-layer.js`),
-    // and the page's legends show them in the same colors (CSS variables).
+    // read are made from this background (`rendering/read-cell-layer.js`).
     hpRenderer.setLayerBackground(bgColor);
     if (cellMarkerOverlay !== null) {
       const { ink, halo } = cellMarkerInk();
       cellMarkerOverlay.setInk(ink, halo);
     }
     pagaOverlay?.setInk(pagaInk(bgColor));
-    const layerColors = cellLayerColors(bgColor);
+    showLayerColors();
+    // What the page writes on the plot (the categories' names, the scale
+    // bar) stands in the background's ink and halo, as a figure's does.
     const pageRoot = canvas.ownerDocument?.documentElement ?? null;
-    StyleManager.setVariable(pageRoot, '--cell-zero-color', `rgb(${layerColors.zero.join(', ')})`);
-    StyleManager.setVariable(pageRoot, '--cell-unread-color', `rgb(${layerColors.unread.join(', ')})`);
+    StyleManager.setVariable(pageRoot, '--plot-ink', plotInkFor(bgColor));
+    StyleManager.setVariable(pageRoot, '--plot-halo', hexOfRgb01(bgColor));
     publishPresentedViewStateChange(
       'background',
       focusedViewId
@@ -7965,7 +7403,7 @@ export function createViewer({
       const snap = snapshotViewsById.get(exactViewId);
       cameraState = snap?.cameraState;
       if (!cameraState) {
-        throw new TypeError(
+        throw new ContractError('view-camera-missing',
           `Camera state is missing for view "${exactViewId}".`
         );
       }
@@ -8105,6 +7543,7 @@ export function createViewer({
     );
     velocityTheta = velocityPhi = velocityPanX = velocityPanY = velocityPanZ = 0;
     vec3.set(freeflyVelocity, 0, 0, 0);
+    if (nextViewId === LIVE_VIEW_ID) focusBeforeLive = focusedViewId;
     focusedViewId = nextViewId;
     refreshCameraFollowers();
     const previousMode = navigationMode;
@@ -8241,29 +7680,33 @@ export function createViewer({
   }
 
   /**
+   * The default framing of a view: the pose its camera starts from, and the
+   * one Reset gives where no starting view put another. In 3D it holds every
+   * open cell of the layout the view shows, hidden ones too: a filter moves no
+   * camera.
+   */
+  function defaultCameraPoseOf(viewId) {
+    const shown = viewPositionsCache.get(viewId);
+    return createDefaultCameraPose(shown?.dimension === 3 ? readPositionReach(shown.positions, 3) : null);
+  }
+
+  /** `defaultCameraPoseOf` as a whole camera, navigated as `navigationMode` says. */
+  function defaultCameraStateOf(viewId, navigationMode) {
+    const { orbit, freefly } = defaultCameraPoseOf(viewId);
+    return { navigationMode, orbit: { ...orbit, targetRadius: orbit.radius }, freefly };
+  }
+
+  /**
    * Put one view's camera at the default framing, in the navigation mode its
    * dimension (or the user's choice for it there) implies. The focused view
    * and its linked followers take it through the live camera.
    */
   function resetViewCameraForDimension(viewId, dimensionLevel) {
     const exactViewId = assertKnownViewId(viewId);
-    const pose = createDefaultCameraPose();
-    const camState = {
-      navigationMode: navigationModeOwnership.choiceFor(exactViewId, dimensionLevel)
-        ?? getDefaultNavigationMode(dimensionLevel),
-      orbit: {
-        radius: pose.orbit.radius,
-        targetRadius: pose.orbit.radius,
-        theta: pose.orbit.theta,
-        phi: pose.orbit.phi,
-        target: [...pose.orbit.target],
-      },
-      freefly: {
-        position: [...pose.freefly.position],
-        yaw: pose.freefly.yaw,
-        pitch: pose.freefly.pitch,
-      },
-    };
+    const camState = defaultCameraStateOf(
+      exactViewId,
+      navigationModeOwnership.choiceFor(exactViewId, dimensionLevel) ?? getDefaultNavigationMode(dimensionLevel)
+    );
     if (cameraFollowers.has(exactViewId)) {
       velocityTheta = velocityPhi = velocityPanX = velocityPanY = velocityPanZ = 0;
       vec3.set(freeflyVelocity, 0, 0, 0);
@@ -8560,7 +8003,7 @@ export function createViewer({
       (drawn !== liveShowsLayout() ||
         (drawn && dimensionLevel !== getPublishedDimensionLevel(LIVE_VIEW_ID)))
     ) {
-      throw new RangeError('Cells added or removed in place keep the layout and the dimension the live view shows.');
+      throw Object.assign(new RangeError('Cells added or removed in place keep the layout and the dimension the live view shows.'), { code: 'cells-in-place-layout' });
     }
     // Load data into HP renderer (alpha is packed in colors as RGBA uint8)
     // Pass dimension level so the renderer can build the appropriate spatial index (BinaryTree/Quadtree/Octree).
@@ -8662,7 +8105,7 @@ export function createViewer({
     // A new opening, or its cells grown or cut: measured afresh, once
     // published. A publication that failed changed nothing, the automatic
     // choice and its measurement included.
-    armFullDetailFrameCost();
+    openFrameCostMeasurement();
   }
 
   /**
@@ -8693,7 +8136,7 @@ export function createViewer({
     applyDimensionNavigationDefault(LIVE_VIEW_ID, dimensionLevel);
     vectorFieldOverlay?.markGeometryDirty?.(LIVE_VIEW_ID);
     publishSmokeSourceChange();
-    armFullDetailFrameCost();
+    openFrameCostMeasurement();
   }
 
   // === Public API ===
@@ -8712,7 +8155,7 @@ export function createViewer({
      */
     resizeLiveCells(payload, { capacity = null } = {}) {
       if (snapshotViews.length > 0) {
-        throw new Error('Cells cannot be added or removed in place while kept views are published.');
+        throw Object.assign(new Error('Cells cannot be added or removed in place while kept views are published.'), { code: 'open-cells-views-kept' });
       }
       publishLiveData(payload, { keepView: true, capacity });
     },
@@ -8736,9 +8179,9 @@ export function createViewer({
         !(transparencyArray instanceof Uint8Array) ||
         transparencyArray.length !== pointCount
       ) {
-        throw new Error(
+        throw Object.assign(new Error(
           'Viewer live transparency has no exact prior publication.'
-        );
+        ), { code: 'live-transparency-missing' });
       }
       // Cells with no layout: kept here for their first layout.
       if (!liveShowsLayout()) {
@@ -8837,7 +8280,7 @@ export function createViewer({
       );
       if (!liveShowsLayout()) {
         if (assertViewLayoutKey(layoutKey, 'Viewer live positions') === null) {
-          throw new TypeError('The first layout of the live cells must name its layout key.');
+          throw new ContractError('live-layout-key', 'The first layout of the live cells must name its layout key.');
         }
         publishFirstLiveLayout(positions, dimensionLevel, layoutKey);
         return;
@@ -8877,9 +8320,9 @@ export function createViewer({
       publishViewDataGeneration(LIVE_VIEW_ID);
       vectorFieldOverlay?.markGeometryDirty?.(LIVE_VIEW_ID);
       publishSmokeSourceChange();
-      // Another representation costs another frame: measured afresh, once
-      // published (a publication that failed changed nothing).
-      armFullDetailFrameCost();
+      // Another representation may cost another frame: once published (a
+      // publication that failed changed nothing).
+      reopenFrameCostMeasurement();
     },
 
     /**
@@ -8915,13 +8358,13 @@ export function createViewer({
         cellIndex < 0 ||
         cellIndex >= pointCount
       ) {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           `Cell position index must be an integer in [0, ${pointCount}).`
-        );
+        ), { code: 'cell-position-index' });
       }
       const vid = assertKnownViewId(viewId);
       if ((viewLayoutKeys.get(vid) ?? null) === null) {
-        throw new Error(`View "${vid}" shows no layout: its cells have no position.`);
+        throw Object.assign(new Error(`View "${vid}" shows no layout: its cells have no position.`), { code: 'view-no-layout' });
       }
       const record = getExactViewPositionRecord(vid);
       const [x, y, z] = readPositionXYZ(
@@ -8969,7 +8412,7 @@ export function createViewer({
         Array.isArray(embedding) ||
         Object.keys(embedding).sort().join(',') !== 'dimension,layoutKey'
       ) {
-        throw new TypeError(
+        throw new ContractError('view-embedding-keys',
           'A view embedding must contain exactly dimension and layoutKey.'
         );
       }
@@ -8980,7 +8423,7 @@ export function createViewer({
         `View "${vid}" embedding`
       );
       if (layoutKey === null) {
-        throw new TypeError(
+        throw new ContractError('view-embedding-layout-key',
           `View "${vid}" embedding must name the layout of its positions.`
         );
       }
@@ -8992,9 +8435,9 @@ export function createViewer({
       // cache derived from the geometry (level of detail, culling, picking,
       // a gesture under way) to them.
       if (layoutChanged && layoutBoundPositions.has(getExactViewPositionRecord(vid))) {
-        throw new Error(
+        throw Object.assign(new Error(
           `View "${vid}" shows layout "${layoutKey}" only with its positions: publish them before naming the layout.`
-        );
+        ), { code: 'view-layout-without-positions' });
       }
       if (vid === LIVE_VIEW_ID && layoutChanged) {
         cancelPendingProjectileBuild(
@@ -9009,9 +8452,9 @@ export function createViewer({
         positionDimension !== level ||
         getExactViewPositionDimension(vid) !== level
       ) {
-        throw new Error(
+        throw Object.assign(new Error(
           `View "${vid}" publishes ${positionDimension}D positions; publish ${level}D positions before its ${level}D dimension.`
-        );
+        ), { code: 'view-dimension-without-positions' });
       }
 
       // Linked cameras group views by representation: store the live camera
@@ -9067,9 +8510,9 @@ export function createViewer({
     getViewLayoutKey(viewId) {
       const vid = assertKnownViewId(viewId);
       if (!viewLayoutKeys.has(vid)) {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           `Layout state is not published for view "${vid}".`
-        );
+        ), { code: 'layout-state-unpublished' });
       }
       return viewLayoutKeys.get(vid);
     },
@@ -9104,7 +8547,7 @@ export function createViewer({
     clearPositions() {
       if (!liveShowsLayout()) return;
       if (snapshotViews.length > 0) {
-        throw new Error('The live view leaves its last layout only once every kept view is removed.');
+        throw Object.assign(new Error('The live view leaves its last layout only once every kept view is removed.'), { code: 'live-layout-views-kept' });
       }
       liveCellPriority = hpRenderer.getCellPriority();
       liveHighlight = highlightTools.highlightArray instanceof Uint8Array &&
@@ -9262,8 +8705,11 @@ export function createViewer({
 
     /**
      * Borrow the exact renderer-facing point arrays for one synchronous
-     * calculation. The callback must treat all three arrays as read-only and
-     * must not retain them after returning. Any Promise/thenable result, or
+     * calculation, with the order the view draws them in: `drawOrder`, every
+     * cell's index in that order (null: source order), and
+     * `drawPlaceOf(cell)`, one cell's place in it, for what reads a sample.
+     * The callback must treat the arrays as read-only and must not retain
+     * anything it is handed after returning. Any Promise/thenable result, or
      * any point-data/dimension/LOD publication made from inside the callback,
      * invalidates the boundary and throws before this method returns.
      *
@@ -9274,7 +8720,7 @@ export function createViewer({
     withBorrowedViewData(viewId, callback) {
       const vid = assertKnownViewId(viewId);
       if (pointCount > 0 && (viewLayoutKeys.get(vid) ?? null) === null) {
-        throw new Error(`View "${vid}" shows no layout: its cells have no position to read.`);
+        throw Object.assign(new Error(`View "${vid}" shows no layout: its cells have no position to read.`), { code: 'view-no-layout' });
       }
       const owner = captureExactViewDataOwnership(vid);
       const payload = Object.freeze({
@@ -9284,8 +8730,9 @@ export function createViewer({
         pointCount: owner.pointCount,
         dimensionLevel: owner.dimensionLevel,
         geometryGeneration: owner.geometryGeneration,
-        lodMembership: owner.lodMembership,
-        drawOrder: owner.drawOrder
+        drawOrder: owner.drawOrder,
+        drawPlaceOf: hpRenderer.getDrawPlaces(vid, getSpatialQueryOwner(vid).spatialIndex),
+        readProbes: hpRenderer.getReadProbes(owner.colors)
       });
       return runSynchronousBorrowedViewDataCallback(
         callback,
@@ -9298,7 +8745,7 @@ export function createViewer({
       // Cells with no layout: kept for their first layout.
       if (!liveShowsLayout()) {
         if (!(highlightData instanceof Uint8Array) || highlightData.length !== pointCount) {
-          throw new RangeError(`Highlight data must hold exactly one byte per live cell (${pointCount}).`);
+          throw Object.assign(new RangeError(`Highlight data must hold exactly one byte per live cell (${pointCount}).`), { code: 'highlight-data-length' });
         }
         liveHighlight = { data: highlightData, indices: highlightedIndices };
         return;
@@ -9310,8 +8757,24 @@ export function createViewer({
       }
     },
 
-    setHighlightStyle(options = {}) {
-      highlightTools.setHighlightStyle(options);
+    /**
+     * Whether a highlight tints the other cells: while the highlight shown
+     * has a cell a view shows, every cell of that view is drawn mixed
+     * `HIGHLIGHT_TINT` of the way toward the background, and the highlighted
+     * ones are drawn over in their dot and ring. A figure draws each panel
+     * the same (the render state's `highlightTint`, `highlightTintOf`).
+     *
+     * @param {boolean} enabled
+     */
+    setHighlightTint(enabled) {
+      if (typeof enabled !== 'boolean') {
+        throw new ContractError('highlight-tint-flag', 'Whether a highlight tints the other cells is an exact boolean.');
+      }
+      if (highlightTintOn === enabled) return;
+      highlightTintOn = enabled;
+      invalidateFrame();
+      // A figure's preview draws the panes' tint (`renderState.highlightTint`).
+      publishPresentedViewStateChange('style', focusedViewId);
     },
 
     getHighlightedCount() {
@@ -9344,6 +8807,7 @@ export function createViewer({
      */
     armCellPick(callbacks) {
       strokes.end('replaced');
+      keyboardBox.abandon();
       return cellPick.arm(callbacks);
     },
 
@@ -9371,6 +8835,7 @@ export function createViewer({
      */
     armStrokes(callbacks) {
       cellPick.end('replaced');
+      keyboardBox.abandon();
       return strokes.arm(callbacks);
     },
 
@@ -9391,13 +8856,13 @@ export function createViewer({
      */
     setCellMarker(key, cell) {
       if (typeof key !== 'string' || key.length === 0) {
-        throw new TypeError('A cell marker is named by its owner: a non-empty string.');
+        throw new ContractError('cell-marker-owner', 'A cell marker is named by its owner: a non-empty string.');
       }
       if (cell === null) {
         if (!cellMarkers.delete(key)) return;
       } else {
         if (!Number.isSafeInteger(cell) || cell < 0 || cell >= pointCount) {
-          throw new RangeError(`Cell ${cell} is not one of the ${pointCount} open cells.`);
+          throw Object.assign(new RangeError(`Cell ${cell} is not one of the ${pointCount} open cells.`), { code: 'cell-marker-cell' });
         }
         if (cellMarkers.get(key) === cell) return;
         cellMarkers.set(key, cell);
@@ -9445,7 +8910,7 @@ export function createViewer({
      * byte for byte: a software renderer may round a program's first draws
      * otherwise than its later ones, so there such a reader draws both sides
      * again while they differ (`tests/browser/helpers/settled-frame.mjs`;
-     * 38_decisions_testing_and_hosted_runners.md).
+     * 38_decisions_testing_and_hosted_runners/03_hosted_runners_and_engines.md).
      */
     redrawScene() {
       vectorFieldOverlay?.forgetStillPictures();
@@ -9485,6 +8950,12 @@ export function createViewer({
         // 'verify': frames drawn with levels of detail or culling the page
         // turned on), else null.
         frameCostPhase: fullDetailFrameCost.phase(),
+        // Whether that measurement holds the scene unsettled (`frameCostOwesFrames`).
+        frameCostOwesFrames: frameCostOwesFrames(),
+        // The deferred WebGL checks not read yet, and whether a poll is armed to read them.
+        deferredWebGLChecks: describeDeferredWebGLErrorChecks(gl),
+        // Whether the loop is paused (`pause()`, a lost context): it draws nothing until resumed.
+        paused: renderPaused,
         invalidated: frameInvalidated,
         animationCause: sceneAnimationCause(),
         canvasResized:
@@ -9495,6 +8966,8 @@ export function createViewer({
         // Whether a frame callback is requested: false once the loop has
         // stopped on a settled scene, until something asks for a frame.
         frameArmed: animationHandle !== null,
+        // Whether the last animation frame was left to the page undrawn (frame-rest.js).
+        rested: restedLastFrame,
         // The pacing of ambient frames (ambient-frame-pacing.js): what the
         // last drawn frames held the main thread, whether that is still
         // being measured, how long until the main thread lets an ambient
@@ -9542,31 +9015,27 @@ export function createViewer({
     },
 
     /**
-     * Build the spatial index of every presented large pane in a worker
-     * (`prepareSpatialQueryIndices`).
+     * Keep each pane's base layer while only what lies over the cells moves
+     * (on by default; base-layer-cache.js). Off draws every frame whole, the
+     * reference the kept layers are compared with.
      */
-    /**
-     * Keep each pane's base layer while only the highlight pulse moves
-     * (on by default; pulse-layer-cache.js). Off draws every pulse frame
-     * whole, the reference the kept layers are compared with.
-     */
-    setPulseLayerCaching(enabled) {
-      pulseLayerCaching = assertExactBoolean(enabled, 'Pulse layer caching');
-      pulseBaseRecords.clear();
-      pulseLayerCache.release();
+    setBaseLayerCaching(enabled) {
+      baseLayerCaching = assertExactBoolean(enabled, 'Base layer caching');
+      keptBaseRecords.clear();
+      baseLayerCache.release();
       maskedPaneRecords.clear();
       invalidateFrame();
     },
 
     /**
-     * Pane bases drawn and reused for the pulse since the page opened, and
-     * multisampled panes drawn again only under their rings.
+     * Pane bases kept, and frames drawn over a kept one, since the page
+     * opened, and multisampled panes drawn again only under their rings.
      */
-    getPulseLayerStats() {
+    getBaseLayerStats() {
       return {
-        enabled: pulseLayerCaching,
-        basesDrawn: pulseBasesDrawn,
-        basesReused: pulseBasesReused,
+        enabled: baseLayerCaching,
+        basesDrawn: keptBasesDrawn,
+        basesReused: keptBasesReused,
         panesMasked: pulsePanesMasked,
       };
     },
@@ -9594,7 +9063,7 @@ export function createViewer({
      */
     setHighlightAnimationTime(seconds) {
       if (seconds !== null && !Number.isFinite(seconds)) {
-        throw new TypeError('Highlight animation time must be a finite number of seconds, or null.');
+        throw new ContractError('highlight-time', 'Highlight animation time must be a finite number of seconds, or null.');
       }
       pinnedHighlightTime = seconds;
       // The phase changes only what is drawn over the base layer, exactly as
@@ -9604,6 +9073,10 @@ export function createViewer({
       ensureFrameScheduled();
     },
 
+    /**
+     * Build the spatial index of every presented large pane in a worker
+     * (`prepareSpatialQueryIndices`).
+     */
     prepareCellPicking() {
       return prepareSpatialQueryIndices();
     },
@@ -9673,6 +9146,15 @@ export function createViewer({
 
     getLassoEnabled() {
       return highlightTools.getLassoEnabled();
+    },
+
+    // The lasso drawn freehand, or as a box (the Box tool).
+    setLassoShape(shape) {
+      highlightTools.setLassoShape(shape);
+    },
+
+    getLassoShape() {
+      return highlightTools.getLassoShape();
     },
 
     setLassoCallback(callback) {
@@ -9835,101 +9317,67 @@ export function createViewer({
     },
 
   setCentroids(payload) {
-    publishLiveCentroids(payload);
+    centroidPoints.publishLive(payload);
   },
 
     setCentroidLabels(labels, viewId) {
-      const targetId = assertKnownViewId(viewId);
-      const entries = [...assertCentroidLabelEntries(labels)];
-      if (entries.length > 0 && !labelLayer) {
-        throw new Error(
-          'Centroid labels require a label-layer element.'
-        );
-      }
-      const candidateElements = new Set();
-      for (const [index, item] of entries.entries()) {
-        const element = item.el;
-        if (candidateElements.has(element)) {
-          throw new TypeError(
-            `Centroid label ${index} aliases an element already present in this publication.`
-          );
-        }
-        if (
-          centroidLabelOwners.has(element) &&
-          centroidLabelOwners.get(element) !== targetId
-        ) {
-          throw new TypeError(
-            `Centroid label ${index} is already owned by view ` +
-            `"${centroidLabelOwners.get(element)}".`
-          );
-        }
-        candidateElements.add(element);
-      }
-
-      const domStates = entries.map(captureCentroidLabelDomState);
-      try {
-        for (const state of domStates) {
-          if (state.element.parentNode !== labelLayer) {
-            state.domAttempted = true;
-            labelLayer.appendChild(state.element);
-          }
-        }
-        for (const state of domStates) {
-          state.datasetAttempted = true;
-          state.element.setAttribute('data-view-id', targetId);
-        }
-      } catch (error) {
-        const rollbackFailures = restoreCentroidLabelDomStates(
-          domStates,
-          targetId
-        );
-        if (rollbackFailures.length > 0) {
-          throw new AggregateError(
-            [error, ...rollbackFailures],
-            `Centroid labels for view "${targetId}" were not published and rollback was incomplete.`
-          );
-        }
-        throw error;
-      }
-
-      const previousLabels =
-        viewCentroidLabels.get(targetId) ??
-        EMPTY_CENTROID_LABELS;
-      const ownedEntries = entries.map(createOwnedCentroidLabel);
-      cancelCentroidLabelRetirements(targetId, candidateElements);
-      viewCentroidLabels.set(targetId, ownedEntries);
-      hiddenCentroidLabelViews.delete(targetId);
-      for (const element of candidateElements) {
-        centroidLabelOwners.set(element, targetId);
-      }
-      queueCentroidLabelRetirements(
-        targetId,
-        previousLabels,
-        candidateElements
-      );
-      if (!shouldShowCentroidLabels(targetId)) {
-        hideLabelsForView(targetId);
-      }
-
-      const settlementFailures = drainCentroidLabelRetirements(targetId);
-      try {
-        updateLabelLayerVisibility();
-      } catch (error) {
-        settlementFailures.push(
-          error instanceof Error
-            ? error
-            : new Error(
-              'Centroid label visibility reconciliation threw a non-Error value.'
-            )
-        );
-      }
-      if (settlementFailures.length > 0) {
-        throw new AggregateError(
-          settlementFailures,
-          `Centroid labels for view "${targetId}" were published, but prior-generation settlement was incomplete.`
-        );
-      }
+      centroidLabels.publish(assertKnownViewId(viewId), labels);
     },
+
+    /**
+     * Which layouts are a tissue whose lengths are known: each view that
+     * shows one flat has a scale bar (`scale-bars.js`).
+     *
+     * @param {ReadonlyMap<string, number>} lengths - units of the drawn space a micrometer is, by layout key
+     */
+    setScaleBars(lengths) {
+      scaleBars.publish(lengths);
+    },
+
+    /**
+     * How long a micrometer is in the space a view draws, where its pane
+     * carries a scale bar; else null.
+     *
+     * @param {string} viewId
+     * @returns {number|null}
+     */
+    getPresentedScaleBarLength: viewId => scaleBars.lengthOf(viewLayoutKeys.get(assertKnownViewId(viewId))),
+
+    /**
+     * The images each layout's panes draw under their cells
+     * (`tissue-images.js`), whole.
+     *
+     * @param {ReadonlyMap<string, import('./tissue-images.js').ShownImages>} images - by layout key
+     */
+    setTissueImages(images) {
+      tissueImages.publish(images);
+    },
+
+    /**
+     * The tissue images a view shows, as a still of them is drawn
+     * (`drawTissueStill`), with the largest side of one and their typical
+     * color under the view's cells (`tissue-tone.js`; null before one is
+     * read); null while it shows none.
+     *
+     * @param {string} viewId
+     * @returns {Readonly<{shown: import('./tissue-images.js').ShownImages, maxSide: number, tone: readonly [number, number, number]|null}>|null}
+     */
+    getPresentedTissueImages(viewId) {
+      const layoutKey = viewLayoutKeys.get(assertKnownViewId(viewId)) ?? null;
+      const shown = renderMode === 'smoke' ? null : tissueImages.of(layoutKey);
+      if (shown === null) return null;
+      const tone = tissueImages.toneOf(layoutKey, getExactViewPositionRecord(viewId));
+      return Object.freeze({ shown, maxSide: tissueImages.maxStillSide(), tone });
+    },
+
+    /**
+     * The tissue images a view showed (`getPresentedTissueImages`) as one
+     * still for a figure (`tissue-images.js` `drawStill`).
+     *
+     * @param {import('./tissue-images.js').ShownImages} shown
+     * @param {Parameters<ReturnType<typeof createTissueImages>['drawStill']>[1]} still
+     */
+    drawTissueStill: (shown, still) => tissueImages.drawStill(shown, still),
 
     setPointSize(size) {
       const next = assertFiniteNumberInRange(
@@ -9953,18 +9401,32 @@ export function createViewer({
       sizeAttenuation = next;
       publishPresentedViewStateChange('style', focusedViewId);
     },
+    /**
+     * The 3-D lighting of the cells: one strength for every view, or null for
+     * each view lit as its dimension opens (`opening-depth-cues.js`).
+     *
+     * @param {number|null} value 0 to 1, or null
+     */
     setLightingStrength(value) {
-      const next =
-        assertFiniteNumberInRange(value, 0, 1, 'Lighting strength');
-      if (next === lightingStrength) return;
-      lightingStrength = next;
+      const next = value === null
+        ? null
+        : assertFiniteNumberInRange(value, 0, 1, 'Lighting strength');
+      if (next === givenLighting) return;
+      givenLighting = next;
       publishPresentedViewStateChange('style', focusedViewId);
     },
+    /**
+     * The fog over the cells and edges: one density for every view, or null
+     * for the one each view's dimension opens with (`opening-depth-cues.js`).
+     *
+     * @param {number|null} value 0 to 1, or null
+     */
     setFogDensity(value) {
-      const next =
-        assertFiniteNumberInRange(value, 0, 1, 'Fog density');
-      if (next === fogDensity) return;
-      fogDensity = next;
+      const next = value === null
+        ? null
+        : assertFiniteNumberInRange(value, 0, 1, 'Fog density');
+      if (next === givenFog) return;
+      givenFog = next;
       publishPresentedViewStateChange('style', focusedViewId);
     },
     setShowCentroidPoints(show, viewId) {
@@ -9979,14 +9441,29 @@ export function createViewer({
       const exactShow = assertExactBoolean(show, 'Centroid label visibility');
       const key = assertKnownViewId(viewId);
       const changed = setViewFlags(key, { labels: exactShow });
-      if (!exactShow) hideLabelsForView(key);
-      updateLabelLayerVisibility();
+      if (!exactShow) centroidLabels.hide(key);
+      centroidLabels.updateLayerVisibility();
       if (changed) {
         publishPresentedViewStateChange('overlay', key);
       }
     },
 
     getCentroidFlags(viewId) { return getViewFlags(viewId); },
+
+    /** The centroid labels the screen shows of a view now: `[{text, x, y}]`, centred on canvas CSS pixels. */
+    getPresentedCentroidLabels(viewId) { return centroidLabels.presentedLabels(assertKnownViewId(viewId)); },
+
+    /**
+     * The text size of every view's centroid labels, in CSS pixels
+     * (`centroid-labels.js` `CENTROID_LABEL_PX`). A figure's follow it
+     * (`app/exports/figure/figure-size.js` `figureLabelPt`).
+     *
+     * @param {number} px
+     */
+    setCentroidLabelSize(px) {
+      if (centroidLabels.setSize(px)) publishPresentedViewStateChange('overlay', focusedViewId);
+    },
+    getCentroidLabelSize: () => centroidLabels.getSize(),
     setBackground,
     /** Diagnostics of the backdrop looks: bakes, slices, GPU bytes. */
     getBackdropLookDiagnostics: () => backdropLooks.getDiagnostics(),
@@ -9998,12 +9475,19 @@ export function createViewer({
       backdropAmbientMotion = enabled === true;
       backdropLooks.setAmbientMotion(backdropAmbientMotion);
     },
-    setViewportLeftOcclusionRatio(value) {
+    /** `value`: what the sidebar covers of the canvas's width; `resting`: what it covers once its slide has ended. */
+    setViewportLeftOcclusionRatio(value, resting = value) {
       const exactRatio = assertFiniteNumberInRange(
         value,
         0,
         1,
         'Viewport left occlusion ratio'
+      );
+      restingLeftOcclusionRatio = assertFiniteNumberInRange(
+        resting,
+        0,
+        1,
+        'Resting viewport left occlusion ratio'
       );
       if (exactRatio === viewportLeftOcclusionRatio) return;
       viewportLeftOcclusionRatio = exactRatio;
@@ -10016,12 +9500,12 @@ export function createViewer({
     setRenderMode(mode) {
       const exactMode = assertRenderMode(mode);
       if (exactMode === 'smoke' && snapshotViews.length > 0) {
-        throw new RangeError('Smoke render mode is unavailable while snapshots exist.');
+        throw Object.assign(new RangeError('Smoke render mode is unavailable while snapshots exist.'), { code: 'smoke-with-snapshots' });
       }
       if (renderMode === 'smoke' && exactMode !== 'smoke') {
         smokeRenderer.cancelNoiseGeneration();
       }
-      renderMode = exactMode;
+      if (exactMode !== renderMode) showRenderMode(exactMode);
     },
     setHighlightRenderFailureHandler(fn) {
       highlightRenderFailureHandler = assertExactFunction(
@@ -10033,6 +9517,18 @@ export function createViewer({
       smokeRenderFailureHandler = assertExactFunction(
         fn,
         'Smoke render failure handler'
+      );
+    },
+    setInkRenderFailureHandler(fn) {
+      inkRenderFailureHandler = assertExactFunction(
+        fn,
+        'Ink render failure handler'
+      );
+    },
+    setBackdropLookFailureHandler(fn) {
+      backdropLookFailureHandler = assertExactFunction(
+        fn,
+        'Backdrop look failure handler'
       );
     },
     setSmokeSourceChangeHandler(fn) {
@@ -10127,9 +9623,9 @@ export function createViewer({
     setPointerLockEnabled(enabled) {
       const exactEnabled = assertExactBoolean(enabled, 'Pointer lock');
       if (exactEnabled && navigationMode !== 'free') {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           'Pointer lock can be enabled only in Free Fly navigation mode.'
-        );
+        ), { code: 'pointer-lock-navigation' });
       }
       if (exactEnabled) {
         if (typeof canvas.requestPointerLock !== 'function') {
@@ -10145,9 +9641,9 @@ export function createViewer({
         clearPointerLockIntent(null);
         if (wasLocked) {
           if (typeof document.exitPointerLock !== 'function') {
-            throw new Error(
+            throw Object.assign(new Error(
               'The browser cannot release its active pointer lock.'
-            );
+            ), { code: 'pointer-lock-release-unavailable' });
           }
           document.exitPointerLock();
         }
@@ -10165,7 +9661,7 @@ export function createViewer({
         ? null
         : assertExactFunction(onComplete, 'Projectile completion handler');
       if (!exactEnabled && completion !== null) {
-        throw new TypeError(
+        throw new ContractError('projectile-handler-unused',
           'Projectile completion handlers are accepted only when enabling projectiles.'
         );
       }
@@ -10248,63 +9744,162 @@ export function createViewer({
     },
 
     // Smoke renderer API (delegates to SmokeRenderer)
-    clearSmokeVolume() { smokeRenderer.clearVolume(); },
+    clearSmokeVolume() {
+      smokeRenderer.clearVolume();
+      publishSmokeChange();
+    },
     // The lower layers' colors are made from the view's background (`cellLayerColors`).
-    buildSmokeVolumeGPU(positions, options = {}) { return smokeRenderer.buildVolumeGPU(positions, { ...options, layerColors: cellLayerColors(bgColor) }); },
+    buildSmokeVolumeGPU(positions, options = {}) {
+      const built = smokeRenderer.buildVolumeGPU(positions, { ...options, layerColors: cellLayerColors(bgColor) });
+      publishSmokeChange();
+      return built;
+    },
     /**
-     * The colors the lower layers are drawn in now, from the view's
-     * background (`rendering/read-cell-layer.js` `cellLayerColors`): what a
+     * The colors the lower layers of a view are drawn in now, from what its
+     * cells lie on (`rendering/read-cell-layer.js` `cellLayerColors`): what a
      * cell's color shows as (`drawnCellRgb`).
+     *
+     * @param {string} viewId
      */
-    getCellLayerColors() { return cellLayerColors(bgColor); },
+    getCellLayerColors(viewId) { return cellLayerColors(groundOf(assertKnownViewId(viewId)).color); },
+
+    /** The background the views are drawn on, that a color scale starts on. @returns {ReadonlyArray<number>} sRGB, channels 0..1 */
+    getCellBackground() { return Object.freeze([...bgColor]); },
     hasSmokeVolume() { return smokeRenderer.hasVolume(); },
     getSmokeSupport() { return smokeRenderer.getSupport(); },
     setSmokeParams(params) {
       smokeRenderer.setParams(params);
       Object.assign(smokeSettings.params, params);
+      publishSmokeChange();
     },
     setCloudResolutionScale(scale) {
       smokeRenderer.setResolutionScale(scale);
       smokeSettings.resolutionScale = scale;
+      publishSmokeChange();
     },
     getCloudResolutionScale() { return smokeRenderer.getResolutionScale(); },
     setNoiseTextureResolution(size) {
       smokeRenderer.setNoiseTextureResolution(size);
       smokeSettings.noiseResolution = size;
+      publishSmokeChange();
     },
     getNoiseTextureResolution() { return smokeRenderer.getNoiseTextureResolution(); },
     hasPendingSmokeNoiseGeneration() {
       return smokeRenderer.hasPendingNoiseGeneration();
     },
     hasSmokeNoiseTextures() { return smokeRenderer.hasNoiseTextures(); },
+    getSmokeNoisePreparation() { return smokeRenderer.getNoisePreparation(); },
+    /**
+     * The smoke cloud the view shows, as a still of it is drawn
+     * (`drawSmokeStill`): the camera the next frame marches it from
+     * (`invViewProj`, `eye`), the procedural time the last one drew it at,
+     * whether frames are multisampled, what it is drawn from
+     * (`SmokeRenderer.getPicture`) and the largest side of a still. Null
+     * while the view shows its cells as points: Points, or the cloud's
+     * noise still being made.
+     * @returns {Readonly<import('./smoke-cloud/smoke-renderer.js').SmokeOnScreen>|null}
+     */
+    getPresentedSmoke() {
+      if (renderMode !== 'smoke' || !smokeRenderer.hasNoiseTextures()) return null;
+      const canvasSize = canvasResizeObserver.getSize();
+      updateCamera(canvasSize.width, canvasSize.height);
+      const invViewProj = mat4.multiply(new Float32Array(16), projectionMatrix, viewMatrix);
+      if (mat4.invert(invViewProj, invViewProj) === null) {
+        throw Object.assign(new Error('The smoke cloud\'s camera matrix is not invertible.'), { code: 'smoke-cloud-matrix' });
+      }
+      return Object.freeze({
+        invViewProj,
+        eye: new Float32Array(eye),
+        time: smokeRenderer.animationTime,
+        multisampled: sceneMsaaTarget.isEnabled(),
+        picture: smokeRenderer.getPicture(),
+        maxSide: smokeRenderer.maxStillSide(),
+      });
+    },
+    /**
+     * The smoke cloud the view showed (`getPresentedSmoke`) as one still for
+     * a figure, `width` x `height` pixels showing the pane's NDC rectangle
+     * `ndcTransform` ([sx, sy, ox, oy]; [1, 1, 0, 0] is the whole pane) over
+     * `paper`, or over nothing: RGBA bytes, rows from the bottom
+     * (`SmokeRenderer.drawStill`, the screen's own draw).
+     * @param {{smoke: import('./smoke-cloud/smoke-renderer.js').SmokeOnScreen, width: number, height: number, ndcTransform: number[], paper: ArrayLike<number>|null}} options
+     * @returns {Uint8Array}
+     */
+    drawSmokeStill({ smoke, width, height, ndcTransform, paper }) {
+      return smokeRenderer.drawStill({
+        picture: smoke.picture,
+        invViewProjMatrix: smoke.invViewProj,
+        ndcTransform,
+        eye: smoke.eye,
+        lightDir,
+        width,
+        height,
+        time: smoke.time,
+        multisample: smoke.multisampled,
+        paper,
+      });
+    },
 
     setShowConnectivity(show) {
       const next = assertExactBoolean(show, 'Connectivity visibility');
       if (next === showConnectivity) return;
-      showConnectivity = next;
+      changeConnectivityEdges(() => { showConnectivity = next; });
       // Edges are drawn from a published graph only (see SELF_INVALIDATING_VIEWER_METHODS).
       if (useInstancedEdges && edgeLayer.hasGraph()) invalidateFrame();
     },
     getShowConnectivity() { return showConnectivity; },
+    /** Whether a view draws connectivity edges: shown, and a graph published for it. */
+    drawsConnectivityEdges(viewId) {
+      return showConnectivity && useInstancedEdges && edgeLayer.hasView(assertViewId(viewId));
+    },
+    /**
+     * The connectivity edges a figure of a view draws
+     * (`figure-export-engine.js`): the edge layer's, between every visible
+     * cell (`connectivity-edge-layer.js` `figureEdges`; their records
+     * borrowed, to be copied before anything publishes), and the line they
+     * are drawn with: its width in CSS pixels, its colour bytes and its
+     * opacity. Null when it draws none.
+     *
+     * @param {string} viewId
+     * @param {{counted?: boolean}} [how] - false: without counting the visible edges
+     */
+    getFigureConnectivityEdges(viewId, how) {
+      if (!this.drawsConnectivityEdges(viewId)) return null;
+      const edges = edgeLayer.figureEdges(viewId, how);
+      if (edges === null || edges.shownCount === 0) return null;
+      return Object.freeze({
+        ...edges,
+        lineWidth: connectivityLineWidth,
+        color: Object.freeze(Array.from(connectivityColorBytes)),
+        alpha: connectivityAlpha,
+      });
+    },
 
     /**
      * Hear when an opening is to be measured (`kind` 'measuring', before
      * its measurement starts: the render controls turn their own choice off
-     * then); when the GPU's share of a frame drawing every cell of every
-     * presented pane is proven over the interactive budget on this device
+     * then); when a frame drawing every cell of every presented pane is
+     * proven over the interactive budget on this device
      * (`full-detail-frame-cost.js`): at most once per opening, with the
-     * frame time and GPU share measured (bounds in milliseconds), the
-     * budget, and whether culling could leave a cell out (`kind`
-     * 'too-slow', `cullable`); that nothing the render controls could turn
-     * on would draw fewer cells of the frame, so it is not measured (`kind`
-     * 'nothing-fewer'); and whether the frames drawn with the render
-     * controls' choice are faster (`kind` 'verified': `verdict` 'faster',
-     * 'not-faster' or 'unresolved', with both frame times). Each names the
-     * opening it belongs to (`opening`, as `onPerformanceSettingsChanged`).
+     * frame time measured (bounds in milliseconds), the budget, and whether
+     * culling could leave a cell out (`kind` 'too-slow', `cullable`); that
+     * no other framing could change the answer, because nothing the render
+     * controls could turn on would draw fewer cells of the frame, or because
+     * the cells are not what makes it slow (`kind` 'nothing-fewer': it is not
+     * measured); and whether the frames drawn with the render controls'
+     * choice are worth the cells left out (`kind` 'verified': `verdict`
+     * 'faster', 'too-little', 'not-faster' or 'unresolved', with both frame
+     * times, and `hopeless`, that no framing could be). The same cells in a
+     * representation whose frames were measured before are not measured
+     * again: the answer is said again (`kind` 'known', as 'verified'). So is
+     * that of other cells, where frames of this make-up take too long whatever
+     * they draw: the choice is not `tried` for them. Each
+     * names the opening it belongs to (`opening`, as
+     * `onPerformanceSettingsChanged`).
      *
-     * @param {(cost: {kind: 'measuring'|'too-slow'|'nothing-fewer'|'verified', opening: number,
-     *   frame?: {lo: number, hi: number}, gpu?: {lo: number, hi: number}, fullFrame?: {lo: number, hi: number},
-     *   verdict?: 'faster'|'not-faster'|'unresolved', budgetMilliseconds?: number, cullable?: boolean}) => void} listener
+     * @param {(cost: {kind: 'measuring'|'too-slow'|'nothing-fewer'|'verified'|'known', opening: number,
+     *   frame?: {lo: number, hi: number}, fullFrame?: {lo: number, hi: number}, hopeless?: boolean, tried?: boolean,
+     *   verdict?: 'faster'|'too-little'|'not-faster'|'unresolved', budgetMilliseconds?: number, cullable?: boolean}) => void} listener
      * @returns {() => void} Unsubscribe.
      */
     onFullDetailFrameCost(listener) {
@@ -10327,30 +9922,44 @@ export function createViewer({
       return performanceSettingsListeners.add(exactListener);
     },
     setConnectivityLineWidth(width) {
-      connectivityLineWidth = assertFiniteNumberInRange(
+      const next = assertFiniteNumberInRange(
         width,
         0.1,
         10,
         'Connectivity line width'
       );
+      changeConnectivityEdges(() => {
+        if (next === connectivityLineWidth) return false;
+        connectivityLineWidth = next;
+        return true;
+      });
     },
     getConnectivityLineWidth() { return connectivityLineWidth; },
     setConnectivityAlpha(alpha) {
-      connectivityAlpha = assertFiniteNumberInRange(
+      const next = assertFiniteNumberInRange(
         alpha,
         0.01,
         1,
         'Connectivity opacity'
       );
+      changeConnectivityEdges(() => {
+        if (next === connectivityAlpha) return false;
+        connectivityAlpha = next;
+        return true;
+      });
     },
     getConnectivityAlpha() { return connectivityAlpha; },
     setConnectivityColor(r, g, b) {
       const red = assertIntegerInRange(r, 0, 255, 'Connectivity red channel');
       const green = assertIntegerInRange(g, 0, 255, 'Connectivity green channel');
       const blue = assertIntegerInRange(b, 0, 255, 'Connectivity blue channel');
-      connectivityColorBytes[0] = red;
-      connectivityColorBytes[1] = green;
-      connectivityColorBytes[2] = blue;
+      changeConnectivityEdges(() => {
+        if (red === connectivityColorBytes[0] && green === connectivityColorBytes[1] && blue === connectivityColorBytes[2]) return false;
+        connectivityColorBytes[0] = red;
+        connectivityColorBytes[1] = green;
+        connectivityColorBytes[2] = blue;
+        return true;
+      });
     },
     // Returns byte values (0-255)
     getConnectivityColor() { return [connectivityColorBytes[0], connectivityColorBytes[1], connectivityColorBytes[2]]; },
@@ -10374,13 +9983,15 @@ export function createViewer({
         typeof edgeData !== 'object' ||
         edgeData.nCells !== pointCount
       ) {
-        throw new TypeError(
+        throw new ContractError('connectivity-edges-cells',
           'Connectivity edges must cover exactly the published cells.'
         );
       }
-      edgeLayer.setGraph(edgeData);
-      edgeLayer.addView(LIVE_VIEW_ID);
-      useInstancedEdges = true;
+      changeConnectivityEdges(() => {
+        edgeLayer.setGraph(edgeData);
+        edgeLayer.addView(LIVE_VIEW_ID);
+        useInstancedEdges = true;
+      });
       return true;
     },
 
@@ -10410,15 +10021,22 @@ export function createViewer({
      * Re-select a pane's shown edges if its visibility or the target moved,
      * and start counting its visible edges. Returns its statistics
      * (`visibleCount` is null until the count lands; see
-     * `onConnectivityVisibleCount`).
+     * `onConnectivityVisibleCount`). Drawn edges selected again say so (an
+     * `overlay` change), as every change to them does.
      */
     refreshEdgeSelectionForView(viewId) {
-      return edgeLayer.refresh(assertViewId(viewId));
+      const vid = assertViewId(viewId);
+      const before = edgeLayer.getStats(vid)?.selectionGeneration;
+      const stats = edgeLayer.refresh(vid);
+      if (stats !== null && stats.selectionGeneration !== before && showConnectivity && useInstancedEdges) {
+        publishPresentedViewStateChange('overlay', vid);
+      }
+      return stats;
     },
 
     /** Show the first `target` visible edges in every pane. */
     setEdgeVisibleTarget(target) {
-      return edgeLayer.setVisibleTarget(target);
+      changeConnectivityEdges(() => edgeLayer.setVisibleTarget(target));
     },
 
     getEdgeSelectionStatsForView(viewId) {
@@ -10432,13 +10050,15 @@ export function createViewer({
      */
     onConnectivityVisibleCount(listener) {
       if (typeof listener !== 'function') {
-        throw new TypeError('Connectivity count listener must be a function.');
+        throw new ContractError('connectivity-count-listener', 'Connectivity count listener must be a function.');
       }
       return edgeVisibleCountListeners.add(listener);
     },
 
     clearEdgesV2() {
       const drawn = showConnectivity && useInstancedEdges && edgeLayer.hasGraph();
+      // The panes that drew them say so before the graph, and its panes, go.
+      if (drawn) changeConnectivityEdges(() => {});
       edgeLayer.clear();
       useInstancedEdges = false;
       // Edges that were on screen are gone from it (see SELF_INVALIDATING_VIEWER_METHODS).
@@ -10457,11 +10077,17 @@ export function createViewer({
       return edgeLayer.describeMemory();
     },
 
+    /** The camera a view's default framing puts it at, in the mode it is navigated in. */
+    getDefaultCameraState(viewId) {
+      const exactViewId = assertKnownViewId(viewId);
+      return defaultCameraStateOf(exactViewId, getViewNavigationMode(exactViewId));
+    },
+
     resetCamera() {
       velocityTheta = velocityPhi = velocityPanX = velocityPanY = velocityPanZ = 0;
       // One pose for both modes: free-fly sits where the orbit camera sits,
       // looking at the same target, so R frames the data in either mode.
-      const pose = createDefaultCameraPose();
+      const pose = defaultCameraPoseOf(focusedViewId);
       radius = targetRadius = pose.orbit.radius;
       theta = pose.orbit.theta;
       phi = pose.orbit.phi;
@@ -10547,7 +10173,7 @@ export function createViewer({
      */
     setCamerasLocked(locked) {
       if (typeof locked !== 'boolean') {
-        throw new TypeError('Camera lock state must be an exact boolean.');
+        throw new ContractError('camera-lock-flag', 'Camera lock state must be an exact boolean.');
       }
       if (locked === camerasLocked) return;
       persistFocusedCamera();
@@ -10583,7 +10209,7 @@ export function createViewer({
 
     /**
      * Set what each pane's title chip says before the view's field, or clear
-     * it with null: the view controls publish "2 · PCA 2D" for every view
+     * it with null: the view controls publish "2 • PCA 2D" for every view
      * while several are open.
      * @param {Map<string, string|null>|Object<string, string|null>} prefixes
      */
@@ -10592,7 +10218,7 @@ export function createViewer({
       for (const [viewId, prefix] of prefixes instanceof Map ? prefixes : Object.entries(prefixes)) {
         if (prefix === null) continue;
         if (typeof prefix !== 'string' || prefix.length === 0) {
-          throw new TypeError('A view title prefix must be a non-empty string or null.');
+          throw new ContractError('view-title-prefix', 'A view title prefix must be a non-empty string or null.');
         }
         viewTitlePrefixes.set(String(viewId), prefix);
       }
@@ -10699,7 +10325,7 @@ export function createViewer({
       const exactId = assertKnownViewId(viewId);
       const nextName = name === null ? null : assertNonEmptyTrimmedString(name, 'View name');
       if (nextName !== null && /[\r\n]/.test(nextName)) {
-        throw new TypeError('A view name must be one line.');
+        throw new ContractError('view-label', 'A view name must be one line.');
       }
       const current = exactId === LIVE_VIEW_ID ? liveViewName : snapshotViewsById.get(exactId).name;
       if (current === nextName) return;
@@ -10716,9 +10342,9 @@ export function createViewer({
     // Snapshot API - stores view configs for multiview
     createSnapshotView(config) {
       if (renderMode === 'smoke') {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           'Snapshot creation is unavailable in smoke render mode.'
-        );
+        ), { code: 'snapshot-with-smoke' });
       }
       if (
         config === null ||
@@ -10726,7 +10352,7 @@ export function createViewer({
         Array.isArray(config) ||
         Object.getPrototypeOf(config) !== Object.prototype
       ) {
-        throw new TypeError('Snapshot configuration must be one exact plain object.');
+        throw new ContractError('snapshot-configuration', 'Snapshot configuration must be one exact plain object.');
       }
       const sourceViewId = assertKnownViewId(config.sourceViewId);
       const sourceRecord = getExactViewPositionRecord(sourceViewId);
@@ -10736,9 +10362,9 @@ export function createViewer({
         sourcePositions.length / sourceRecord.dimension
       );
       if (exactConfig.dimensionLevel !== sourceRecord.dimension) {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           `Snapshot dimensionLevel ${exactConfig.dimensionLevel} does not match the ${sourceRecord.dimension}D positions of source view "${sourceViewId}".`
-        );
+        ), { code: 'snapshot-dimension-differs' });
       }
       const inheritedMode = exactConfig.cameraState.navigationMode;
       const initialDimLevel = exactConfig.dimensionLevel;
@@ -10780,7 +10406,7 @@ export function createViewer({
 
         if (snapshot.centroidPositions !== null) {
           centroidBufferAttempted = true;
-          createCentroidSnapshotBuffer(
+          centroidPoints.publishView(
             id,
             snapshot.centroidPositions,
             snapshot.centroidColors
@@ -10812,7 +10438,7 @@ export function createViewer({
           rollback(() => hpRenderer.clearViewState(id));
         }
         if (centroidBufferAttempted) {
-          rollback(() => deleteCentroidSnapshotBuffer(id));
+          rollback(() => centroidPoints.deleteView(id));
         }
         if (edgeViewAttempted) {
           rollback(() => edgeLayer.deleteView(id));
@@ -10831,6 +10457,8 @@ export function createViewer({
       snapshotViewsById.set(id, snapshot);
       certifiedCameraStateOwners.add(snapshot.cameraState);
       viewDimensionLevels.set(id, initialDimLevel);
+      // A kept view shows the centroids and the names its source shows.
+      setViewFlags(id, getViewFlags(sourceViewId));
       publishViewPositions(id, snapshotPositions, initialDimLevel);
       bindViewLayout(id, viewLayoutKeys.get(sourceViewId) ?? null);
       // A kept view navigates as its source does, in every dimension.
@@ -10845,7 +10473,7 @@ export function createViewer({
     updateSnapshotAttributes(id, attrs) {
       const exactId = assertKnownViewId(id);
       if (exactId === LIVE_VIEW_ID) {
-        throw new RangeError('Live-view attributes are not snapshot attributes.');
+        throw Object.assign(new RangeError('Live-view attributes are not snapshot attributes.'), { code: 'snapshot-of-live-view' });
       }
       if (
         attrs === null ||
@@ -10853,7 +10481,7 @@ export function createViewer({
         Array.isArray(attrs) ||
         Object.getPrototypeOf(attrs) !== Object.prototype
       ) {
-        throw new TypeError('Snapshot attributes must be one exact plain object.');
+        throw new ContractError('snapshot-attributes', 'Snapshot attributes must be one exact plain object.');
       }
       const allowedKeys = new Set([
         'centroidColors',
@@ -10870,7 +10498,7 @@ export function createViewer({
         keys.length === 0 ||
         keys.some((key) => !allowedKeys.has(key))
       ) {
-        throw new TypeError(
+        throw new ContractError('snapshot-attribute-unknown',
           'Snapshot attributes must contain only current published snapshot fields.'
         );
       }
@@ -10878,7 +10506,9 @@ export function createViewer({
       const pointCountForSnapshot =
         getExactViewPositions(exactId).length /
         getExactViewPositionDimension(exactId);
-      const colorsChanged = Object.hasOwn(attrs, 'colors');
+      // Colors are kept by reference and never written once given, so the
+      // array the view holds has nothing new to send.
+      const colorsChanged = Object.hasOwn(attrs, 'colors') && attrs.colors !== snap.colors;
       const transparencyChanged = Object.hasOwn(attrs, 'transparency');
       const centroidPositionsChanged = Object.hasOwn(
         attrs,
@@ -10889,19 +10519,19 @@ export function createViewer({
         (colorsChanged || transparencyChanged) &&
         (centroidPositionsChanged || centroidColorsChanged)
       ) {
-        throw new TypeError(
+        throw new ContractError('snapshot-buffers-together',
           'Snapshot point buffers and centroid buffers must be published in separate exact updates.'
         );
       }
       if (centroidPositionsChanged !== centroidColorsChanged) {
-        throw new TypeError(
+        throw new ContractError('snapshot-centroids-separate',
           'Snapshot centroid positions and colors must be updated together.'
         );
       }
       const fieldKeyChanged = Object.hasOwn(attrs, 'fieldKey');
       const fieldKindChanged = Object.hasOwn(attrs, 'fieldKind');
       if (fieldKeyChanged !== fieldKindChanged) {
-        throw new TypeError(
+        throw new ContractError('snapshot-field-separate',
           'Snapshot fieldKey and fieldKind must be updated together.'
         );
       }
@@ -10935,7 +10565,7 @@ export function createViewer({
           !(attrs.centroidPositions instanceof Float32Array) ||
           attrs.centroidPositions.length % 3 !== 0
         ) {
-          throw new TypeError(
+          throw new ContractError('snapshot-centroid-positions',
             'Snapshot centroid positions must contain complete Float32 XYZ triples.'
           );
         }
@@ -11029,7 +10659,7 @@ export function createViewer({
       }
 
       if (centroidPositionsChanged) {
-        createCentroidSnapshotBuffer(
+        centroidPoints.publishView(
           exactId,
           nextCentroidPositions,
           nextCentroidColors
@@ -11097,13 +10727,13 @@ export function createViewer({
         retry(() => hpRenderer?.deleteSnapshotBuffer?.(exactId));
         retry(() => hpRenderer?.clearViewState?.(exactId));
         retry(() => highlightTools?.clearViewState?.(exactId));
-        retry(() => deleteCentroidSnapshotBuffer(exactId));
+        retry(() => centroidPoints.deleteView(exactId));
         retry(() => edgeLayer.deleteView(exactId));
         retry(() => orbitAnchorRenderer?.deleteViewState?.(exactId));
         retry(() => vectorFieldOverlay?.disposeView?.(exactId));
         retry(() => forgetPagaPlan(exactId));
-        if (viewCentroidLabels.has(exactId)) {
-          retry(() => removeLabelsForView(exactId));
+        if (centroidLabels.hasView(exactId)) {
+          retry(() => centroidLabels.remove(exactId));
         }
         if (retryFailures.length > 0) {
           pendingSnapshotCleanupIds.add(exactId);
@@ -11136,14 +10766,13 @@ export function createViewer({
           cleanup(() => hpRenderer.clearViewState(exactId));
         }
         cleanup(() => highlightTools.clearViewState(exactId));
-        cleanup(() => deleteCentroidSnapshotBuffer(exactId));
+        cleanup(() => centroidPoints.deleteView(exactId));
         cleanup(() => edgeLayer.deleteView(exactId));
         cleanup(() => orbitAnchorRenderer.deleteViewState(exactId));
         cachedViewMatrices.delete(exactId);
         renderParamsByView.delete(exactId);
         studioPaneStates.delete(exactId);
         backdropLooks.forgetView(exactId);
-        overlayCtxByView.delete(exactId);
         overlayCtxOptionsByView.delete(exactId);
         viewDimensionLevels.delete(exactId);
         viewLayoutKeys.delete(exactId);
@@ -11155,7 +10784,7 @@ export function createViewer({
         cleanup(() => navigationModeOwnership.deleteView(exactId));
         const key = exactId;
         if (key !== LIVE_VIEW_ID) {
-          cleanup(() => removeLabelsForView(key));
+          cleanup(() => centroidLabels.remove(key));
           viewCentroidFlags.delete(key);
         }
         if (focusedViewId === exactId) {
@@ -11165,7 +10794,7 @@ export function createViewer({
         if (snapshotViews.length === 0 && liveViewHidden) {
           liveViewHidden = false;
         }
-        cleanup(() => updateLabelLayerVisibility());
+        cleanup(() => centroidLabels.updateLayerVisibility());
         if (cleanupFailures.length > 0) {
           throw new AggregateError(
             cleanupFailures,
@@ -11211,9 +10840,9 @@ export function createViewer({
           cleanup(() => orbitAnchorRenderer.deleteViewState(viewId));
         }
       }
-      for (const id of Array.from(centroidSnapshotBuffers.keys())) {
+      for (const id of centroidPoints.getViewIds()) {
         if (String(id) !== LIVE_VIEW_ID) {
-          cleanup(() => deleteCentroidSnapshotBuffer(id));
+          cleanup(() => centroidPoints.deleteView(id));
         }
       }
       for (const id of edgeLayer.getViewIds()) {
@@ -11222,7 +10851,7 @@ export function createViewer({
         }
       }
       cleanup(() => {
-        const failures = drainCentroidSnapshotRetirements();
+        const failures = centroidPoints.drainRetirements();
         if (failures.length > 0) {
           throw new AggregateError(
             failures,
@@ -11236,7 +10865,6 @@ export function createViewer({
         renderParamsByView.delete(viewId);
         studioPaneStates.delete(viewId);
         backdropLooks.forgetView(viewId);
-        overlayCtxByView.delete(viewId);
         overlayCtxOptionsByView.delete(viewId);
         viewDimensionLevels.delete(viewId);
         viewLayoutKeys.delete(viewId);
@@ -11247,9 +10875,9 @@ export function createViewer({
         cleanup(() => forgetPagaPlan(viewId));
         cleanup(() => navigationModeOwnership.deleteView(viewId));
       }
-      for (const key of Array.from(viewCentroidLabels.keys())) {
+      for (const key of centroidLabels.getViewIds()) {
         if (String(key) !== LIVE_VIEW_ID) {
-          cleanup(() => removeLabelsForView(key));
+          cleanup(() => centroidLabels.remove(key));
         }
       }
       for (const key of Array.from(viewCentroidFlags.keys())) {
@@ -11257,7 +10885,7 @@ export function createViewer({
           viewCentroidFlags.delete(key);
         }
       }
-      cleanup(() => updateLabelLayerVisibility());
+      cleanup(() => centroidLabels.updateLayerVisibility());
       if (colorsArray) cleanup(() => hpRenderer.updateColors(colorsArray));
       if (transparencyArray) {
         cleanup(() => hpRenderer.updateAlphas(transparencyArray));
@@ -11285,7 +10913,7 @@ export function createViewer({
 
     setViewLayout(mode, activeId) {
       if (mode !== 'single' && mode !== 'grid') {
-        throw new TypeError('View layout mode must be exactly "single" or "grid".');
+        throw new ContractError('view-layout-mode', 'View layout mode must be exactly "single" or "grid".');
       }
       const exactActiveId = assertKnownViewId(activeId);
       const changesLayout = mode !== viewLayoutMode;
@@ -11296,13 +10924,13 @@ export function createViewer({
         transferViewFocus(exactActiveId, { saveOutgoing: true });
       }
       if (viewLayoutMode === 'single') {
-        for (const key of viewCentroidLabels.keys()) {
+        for (const key of centroidLabels.getViewIds()) {
           if (key !== focusedViewId) {
-            hideLabelsForView(key);
+            centroidLabels.hide(key);
           }
         }
       }
-      updateLabelLayerVisibility();
+      centroidLabels.updateLayerVisibility();
       if (changesLayout || changesFocus) {
         // The labels are page elements: the same layout and focus draw
         // nothing new (see SELF_INVALIDATING_VIEWER_METHODS).
@@ -11339,6 +10967,29 @@ export function createViewer({
     },
 
     /**
+     * The presented layout the views come to: the presented one itself, but
+     * while a hidden sidebar slides away, when the panes still keep the
+     * room beside it. For what outlives the slide: how many views stand
+     * side by side, a camera framed for a pane.
+     *
+     * @returns {Object|null}
+     */
+    getRestingLayout() {
+      const layout = getPresentedLayout();
+      if (layout === null || restingLeftOcclusionRatio === viewportLeftOcclusionRatio) return layout;
+      return resolvePresentedLayout({
+        canvasHeight: presentedLayoutKey.height,
+        canvasWidth: presentedLayoutKey.width,
+        cssHeight: presentedLayoutKey.cssHeight,
+        cssWidth: presentedLayoutKey.cssWidth,
+        focusedViewId,
+        leftOcclusionRatio: restingLeftOcclusionRatio,
+        mode: viewLayoutMode,
+        viewIds: presentedViewIds()
+      });
+    },
+
+    /**
      * Observe the presented layout. The listener receives the current layout
      * at once (when the canvas has an area) and every newly resolved layout
      * after it: one call per geometry change, never per frame. Returns the
@@ -11349,7 +11000,7 @@ export function createViewer({
      */
     onPresentedLayoutChange(listener) {
       if (typeof listener !== 'function') {
-        throw new TypeError('Presented-layout listener must be a function.');
+        throw new ContractError('presented-layout-listener', 'Presented-layout listener must be a function.');
       }
       const current = getPresentedLayout();
       const unsubscribe = presentedLayoutListeners.add(listener);
@@ -11362,17 +11013,17 @@ export function createViewer({
       if (exactHidden === liveViewHidden) return;
       if (exactHidden) {
         if (snapshotViews.length === 0) {
-          throw new Error(
+          throw Object.assign(new Error(
             'The live view cannot be hidden without a published snapshot.'
-          );
+          ), { code: 'live-view-hidden-alone' });
         }
         if (
           focusedViewId === LIVE_VIEW_ID ||
           !snapshotViewsById.has(focusedViewId)
         ) {
-          throw new Error(
+          throw Object.assign(new Error(
             'The live view can be hidden only while a published snapshot has focus.'
-          );
+          ), { code: 'live-view-hidden-focused' });
         }
       }
       liveViewHidden = exactHidden;
@@ -11421,16 +11072,67 @@ export function createViewer({
     },
 
     /**
+     * The cells a map will show are known: what of their draw order needs
+     * no map begins, off the main thread, beside the reading of the map
+     * (`rendering/high-perf/map-orders.js`), and so do the programs that put
+     * them in it on the GPU.
+     *
+     * @param {number} cells
+     * @param {Readonly<{seed: number|null, originals: Uint32Array|null}>} [priority] - The
+     *   cells' (`data/cell-priority.js`); by default the ones shown now have it.
+     */
+    beginDrawOrder(cells, priority = hpRenderer.getCellPriority()) {
+      mapOrders.begin(cells, requireCellPriority(priority, cells));
+      hpRenderer.prepareOrderPrograms(null);
+    },
+
+    /**
+     * Make the order the cells of a map about to be shown are drawn in, off
+     * the main thread; resolves once a frame can draw them in it. Whoever
+     * shows new positions waits for this first: a map drawn before its order
+     * would change under the eye when it came. At once where the cells are in
+     * their order as they are.
+     *
+     * @param {Float32Array} positions
+     * @param {number} dimension
+     * @param {Readonly<{seed: number|null, originals: Uint32Array|null}>} [priority] - As above.
+     * @returns {Promise<void>}
+     */
+    prepareDrawOrder(positions, dimension, priority = hpRenderer.getCellPriority()) {
+      if (!hasMapOrder(dimension, priority)) return Promise.resolve();
+      hpRenderer.prepareOrderPrograms(dimension);
+      return mapOrders.prepare(positions, dimension, requireCellPriority(priority, positions.length / dimension));
+    },
+
+    /**
      * Allocate the GPU stores the next dataset (`pointCount` points of
      * `dimension` components) is published into, ahead of its publication
-     * (`HighPerfRenderer.prepareDataStores`): the allocations' read-back
-     * happens in this task, and `setData` for exactly that dataset reads none.
+     * (`HighPerfRenderer.prepareDataStores`). Nothing is read back: once the
+     * GPU is idle (`whenGpuIdle`), `settlePreparedDataStores` reads whether it
+     * refused them, and `setData` for exactly that dataset reads nothing.
      *
      * @param {number} pointCount
      * @param {number} dimension
      */
     prepareDataStores(pointCount, dimension) {
       hpRenderer.prepareDataStores(pointCount, dimension);
+    },
+
+    /** Refuse, by its size, a dataset the GPU had no memory for (`HighPerfRenderer.settlePreparedDataStores`). */
+    settlePreparedDataStores() {
+      hpRenderer.settlePreparedDataStores();
+    },
+
+    /**
+     * Write the positions `setData` will publish into the prepared stores until
+     * `deadline`; answers whether any are left (`HighPerfRenderer.fillPreparedDataStores`).
+     *
+     * @param {Float32Array} positions
+     * @param {number} deadline - `performance.now()` at which to stop.
+     * @returns {boolean}
+     */
+    fillPreparedDataStores(positions, deadline) {
+      return hpRenderer.fillPreparedDataStores(positions, deadline);
     },
 
     /** Release stores `prepareDataStores` made that no `setData` took. */
@@ -11546,7 +11248,7 @@ export function createViewer({
     hasVectorFieldForLayout(fieldId, layoutKey) {
       const exactFieldId = validateVelocityFieldId(fieldId);
       if (assertViewLayoutKey(layoutKey, 'Vector field') === null) {
-        throw new TypeError('Vector field layoutKey must be a non-empty string.');
+        throw new ContractError('vector-field-layout-key', 'Vector field layoutKey must be a non-empty string.');
       }
       if (vectorFieldOverlay === null) return false;
       return vectorFieldOverlay.hasFieldForLayout(
@@ -11562,9 +11264,9 @@ export function createViewer({
       }
       const retiringOverlay = vectorFieldOverlay;
       if (overlayManager === null) {
-        throw new Error(
+        throw Object.assign(new Error(
           'Velocity overlay ownership is published without its overlay manager.'
-        );
+        ), { code: 'velocity-overlay-manager-missing' });
       }
       changeVectorFieldOverlay(() => {
         vectorFieldOverlay = null;
@@ -11591,12 +11293,12 @@ export function createViewer({
      */
     setPagaOverlay(plans) {
       if (plans !== null && !(plans instanceof Map)) {
-        throw new TypeError('The PAGA graph\'s plans are a map of view ids to plans, or null.');
+        throw new ContractError('paga-plans-map', 'The PAGA graph\'s plans are a map of view ids to plans, or null.');
       }
       const next = new Map();
       for (const [viewId, plan] of plans ?? []) {
         const exactViewId = assertViewId(viewId);
-        if (!isPagaPlan(plan)) throw new TypeError(`The PAGA graph's plan of view "${exactViewId}" is not one planPagaGraph made.`);
+        if (!isPagaPlan(plan)) throw new ContractError('paga-plan-unknown', `The PAGA graph's plan of view "${exactViewId}" is not one planPagaGraph made.`);
         next.set(exactViewId, plan);
       }
       if (next.size === pagaPlans.size && [...next].every(([viewId, plan]) => pagaPlans.get(viewId) === plan)) return;
@@ -11619,7 +11321,6 @@ export function createViewer({
       updateCamera(width, height);
       mat4.multiply(mvpMatrix, projectionMatrix, viewMatrix);
       mat4.multiply(mvpMatrix, mvpMatrix, modelMatrix);
-      mat4.invert(tempInvViewMatrix, viewMatrix);
       const cameraDistance = navigationMode === 'free'
         ? vec3.length(freeflyPosition)
         : radius;
@@ -11635,12 +11336,12 @@ export function createViewer({
         fov,
         near,
         far,
-        lightingStrength,
-        fogDensity,
+        lightingStrength: lightingOf(focusedViewId),
+        fogDensity: fogOf(focusedViewId),
         fogColor: new Float32Array(fogColor),
         bgColor: new Float32Array(bgColor),
         lightDir: new Float32Array(lightDir),
-        cameraPosition: [tempInvViewMatrix[12], tempInvViewMatrix[13], tempInvViewMatrix[14]],
+        cameraPosition: Array.from(eye),
         cameraDistance,
         shaderQuality: currentShaderQuality
       };
@@ -11680,7 +11381,7 @@ export function createViewer({
           Object.getPrototypeOf(viewport) !== Object.prototype ||
           Object.keys(viewport).sort().join(',') !== 'viewportHeight,viewportWidth'
         ) {
-          throw new TypeError(
+          throw new ContractError('render-state-viewport',
             'Per-view render-state viewport must be null or an exact viewportHeight/viewportWidth object.'
           );
         }
@@ -11693,7 +11394,7 @@ export function createViewer({
         !Number.isSafeInteger(viewportHeight) ||
         viewportHeight <= 0
       ) {
-        throw new TypeError(
+        throw new ContractError('render-state-viewport-size',
           'Per-view render-state viewport dimensions must be positive safe integers.'
         );
       }
@@ -11704,7 +11405,8 @@ export function createViewer({
         `Render camera state for view "${exactViewId}"`
       );
       const viewMtx = mat4.create();
-      computeViewMatrixFromState(camState, viewMtx);
+      const viewEye = vec3.create();
+      computeViewMatrixFromState(camState, viewMtx, viewEye);
 
       // The field of view the view is drawn with when it is drawn at this
       // size (its pane's), else the one this shape takes (`field-of-view.js`).
@@ -11718,14 +11420,6 @@ export function createViewer({
       const mvpMtx = mat4.create();
       mat4.multiply(mvpMtx, projMtx, viewMtx);
       mat4.multiply(mvpMtx, mvpMtx, modelMatrix);
-
-      // Derive camera position by inverting the view matrix.
-      const invView = mat4.create();
-      if (mat4.invert(invView, viewMtx) === null) {
-        throw new Error(
-          `Render camera matrix for view "${exactViewId}" is not invertible.`
-        );
-      }
 
       const navMode = camState.navigationMode;
       const cameraDistance = navMode === 'free'
@@ -11748,19 +11442,22 @@ export function createViewer({
         fov: viewFov,
         near,
         far,
-        lightingStrength,
-        fogDensity,
+        lightingStrength: lightingOf(exactViewId),
+        fogDensity: fogOf(exactViewId),
         fogColor: new Float32Array(fogColor),
         bgColor: new Float32Array(bgColor),
         lightDir: new Float32Array(lightDir),
-        cameraPosition: [invView[12], invView[13], invView[14]],
+        cameraPosition: Array.from(viewEye),
         cameraDistance,
         shaderQuality: currentShaderQuality
       };
     },
 
     /**
-     * Capture the exact state currently presented for one visible pane.
+     * Capture the exact state one view is presented with: its pane's, or, for
+     * a view the single layout does not show now, the one it would have there
+     * with its own camera (`layoutShowing`), so a figure or a picture of it
+     * needs no change of what is shown.
      *
      * Unlike getViewRenderState(), this derives the real framebuffer pane,
      * sidebar-aware projection, and camera owner used by the live render loop.
@@ -11774,55 +11471,36 @@ export function createViewer({
      *   dimensionLevel: number,
      *   geometryGeneration: number,
      *   lodMembership: Object|null,
-     *   lodSizeMultiplier: number,
-     *   pointLayers: {readSizeMultiplier: number, readEveryLevel: boolean},
      *   certificate: Object
      * }}
      */
     getPresentedViewState(viewId) {
       const owner = captureExactViewDataOwnership(viewId);
-      const layout = getPresentedLayout();
-      if (layout === null) {
-        throw new Error('The viewer presents no pane while its canvas has no area.');
+      const presentedNow = getPresentedLayout();
+      if (presentedNow === null) {
+        throw Object.assign(new Error('The viewer presents no pane while its canvas has no area.'), { code: 'canvas-no-area' });
       }
+      const layout = layoutShowing(owner.viewId, presentedNow);
       const pane = getPresentedPane(layout, owner.viewId);
-      const paneIndex = layout.panes.indexOf(pane);
 
       const followsFocusedCamera = cameraFollowers.has(owner.viewId);
-      const useStoredCamera = layout.gridMultiview && !followsFocusedCamera;
-      const globalCameraState = getCurrentCameraStateInternal();
-      const storedCameraState = useStoredCamera
-        ? getViewCameraState(owner.viewId)
-        : null;
       const cameraState = selectPresentedCameraState({
         followsFocusedCamera,
-        globalCameraState,
-        gridMultiview: layout.gridMultiview,
-        storedCameraState,
+        globalCameraState: getCurrentCameraStateInternal(),
+        storedCameraState: followsFocusedCamera ? null : getViewCameraState(owner.viewId),
         viewId: owner.viewId
       });
 
       const viewMtx = mat4.create();
-      computeViewMatrixFromState(cameraState, viewMtx);
-      const projMtx = mat4.clone(
-        getPresentedPaneProjection(layout, paneIndex)
-      );
+      const viewEye = vec3.create();
+      computeViewMatrixFromState(cameraState, viewMtx, viewEye);
+      const projMtx = configurePaneProjection(mat4.create(), pane);
       const projectionCenterNdcX = pane.projectionCenterNdcX;
       const mvpMtx = mat4.create();
       mat4.multiply(mvpMtx, projMtx, viewMtx);
       mat4.multiply(mvpMtx, mvpMtx, modelMatrix);
 
-      const invView = mat4.create();
-      if (mat4.invert(invView, viewMtx) === null) {
-        throw new Error(
-          `Presented camera matrix for view "${owner.viewId}" is not invertible.`
-        );
-      }
-      const cameraPosition = [
-        invView[12],
-        invView[13],
-        invView[14]
-      ];
+      const cameraPosition = Array.from(viewEye);
       const cameraDistance =
         cameraState.navigationMode === 'free'
           ? Math.sqrt(
@@ -11876,15 +11554,15 @@ export function createViewer({
       const layoutKey = JSON.stringify({
         camerasLocked,
         cameraFollowers: [...cameraFollowers],
-        focusedViewId,
+        focusedViewId: shownFocusId(),
         layout
       });
       const renderKey = JSON.stringify({
         background: bgColor,
         fogColor,
-        fogDensity,
+        fogDensity: fogOf(owner.viewId),
         fov: pane.fov,
-        lightingStrength,
+        lightingStrength: lightingOf(owner.viewId),
         lightDir: Array.from(lightDir),
         modelMatrix: Array.from(modelMatrix),
         near,
@@ -11894,24 +11572,16 @@ export function createViewer({
         shaderQuality: currentShaderQuality,
         sizeAttenuation
       });
-      const lodGenerationToken =
-        owner.lodMembership?.generationToken ?? null;
       const presentedLodMembership =
         createPresentedLodMembership(owner.lodMembership);
-      const lodGenerationId = getPresentedLodGenerationId(
-        lodGenerationToken
-      );
+      // What a figure of the pane is made of: every cell, so without the
+      // level of detail.
       const certificate = Object.freeze({
         cacheKey: [
           owner.viewId,
           owner.dataGeneration,
           owner.dimensionLevel,
           owner.geometryGeneration,
-          owner.lodLevel,
-          owner.lodSizeMultiplier,
-          owner.readSizeMultiplier,
-          owner.readEveryLevel,
-          lodGenerationId,
           cameraKey,
           layoutKey,
           renderKey
@@ -11921,10 +11591,6 @@ export function createViewer({
         dimensionLevel: owner.dimensionLevel,
         geometryGeneration: owner.geometryGeneration,
         layoutKey,
-        lodGenerationId,
-        lodGenerationToken,
-        lodLevel: owner.lodLevel,
-        lodSizeMultiplier: owner.lodSizeMultiplier,
         renderKey,
         viewId: owner.viewId
       });
@@ -11935,13 +11601,19 @@ export function createViewer({
         cameraPosition,
         canvasHeight: layout.canvasHeight,
         canvasWidth: layout.canvasWidth,
+        // The part of the viewport under the sidebar, from its left edge
+        // (viewport pixels): drawn, and never seen.
+        coveredLeft: (pane.visibleCssLeft - pane.cssLeft) * (pane.viewportWidth / pane.cssWidth),
         far,
         fogColor: new Float32Array(fogColor),
-        fogDensity,
+        fogDensity: fogOf(owner.viewId),
         fogFar: fogRange.fogFar,
         fogNear: fogRange.fogNear,
         fov: pane.fov,
-        lightingStrength,
+        // How far the pane mixes its cells toward the background while a
+        // highlight is shown in it.
+        highlightTint: highlightTintOf(owner.viewId),
+        lightingStrength: lightingOf(owner.viewId),
         lightDir: new Float32Array(lightDir),
         modelMatrix: new Float32Array(modelMatrix),
         mvpMatrix: new Float32Array(mvpMtx),
@@ -11949,6 +11621,9 @@ export function createViewer({
         // The presented pane (frozen): render and visible rectangles in
         // canvas-local CSS pixels, framebuffer viewport, principal point.
         pane,
+        // Drawn pixels per CSS pixel the point size is drawn at
+        // (rendering/point-sprite.js).
+        pixelRatio: pointSizePixelRatio,
         pointSize: basePointSize,
         pointSizeMax,
         projectionCenterNdcX,
@@ -11970,12 +11645,6 @@ export function createViewer({
         dimensionLevel: owner.dimensionLevel,
         geometryGeneration: owner.geometryGeneration,
         lodMembership: presentedLodMembership,
-        lodSizeMultiplier: owner.lodSizeMultiplier,
-        // The cells read: their size and whether drawn at every level.
-        pointLayers: Object.freeze({
-          readSizeMultiplier: owner.readSizeMultiplier,
-          readEveryLevel: owner.readEveryLevel,
-        }),
         certificate
       });
     },
@@ -11985,6 +11654,9 @@ export function createViewer({
       if (quality === currentShaderQuality) return;
       hpRenderer.setQuality(quality);
       highlightTools.setQuality(quality);
+      if (SHADER_QUALITY_TRAITS[quality].ink && !SHADER_QUALITY_TRAITS[currentShaderQuality].ink) {
+        qualityBeforeInk = currentShaderQuality;
+      }
       currentShaderQuality = quality;
       publishPresentedViewStateChange(
         'style',
@@ -12081,11 +11753,18 @@ export function createViewer({
       reportPerformanceSettings();
     },
     /**
-     * Measure the current framing afresh (`armFullDetailFrameCost`): the
+     * Measure the current framing afresh (`measureFrameCostAfresh`): the
      * render controls ask for it at the next framing after their automatic
-     * choice was measured no faster.
+     * choice was measured not worth it.
      */
     measureFullDetailFrameCost() {
+      // Frames of this make-up are slow for another reason than their cells
+      // (`full-detail-frame-cost.js`, "What the counts add"): no framing
+      // changes that, and trying would show a part of the cells for nothing.
+      if (fullDetailFrameCost.known()?.hopeless) {
+        reportFullDetailFrameCost({ kind: 'nothing-fewer' });
+        return;
+      }
       // Nothing the page could turn on would draw fewer cells of this framing
       // (`sampleFullDetailFrameCost`, from the cameras the panes were last
       // drawn with): nothing to measure, so no frame of every pane. Measuring
@@ -12098,12 +11777,12 @@ export function createViewer({
           return;
         }
       }
-      armFullDetailFrameCost();
+      measureFrameCostAfresh();
     },
     /**
      * Measure the frames drawn now, with the render controls' automatic
      * choice on, against the opening's frames of every cell: a `verified`
-     * report (`onFullDetailFrameCost`) says whether they are faster.
+     * report (`onFullDetailFrameCost`) says whether they are worth it.
      */
     verifyFullDetailFrameCost() {
       fullDetailFrameCost.verify();
@@ -12291,6 +11970,7 @@ export function createViewer({
 	      // the render guard and cannot reschedule or touch WebGL.
 	      if (!disposed) {
 	        disposed = true;
+	        graphics.end();
 	        renderPaused = true;
 	        ambientFramePacer.dispose();
 	        const scheduledAnimationHandle = animationHandle;
@@ -12340,7 +12020,7 @@ export function createViewer({
 	        retireViewTitleOwners();
 	      });
 	      attempt('centroid-label retirement', () => {
-	        retireCentroidLabelOwners();
+	        centroidLabels.retire();
 	      });
 	      attempt('overlay manager retirement', () => {
 	        if (overlayManager !== null) {
@@ -12358,54 +12038,36 @@ export function createViewer({
 	        orbitAnchorRenderer.dispose();
 	      });
 	      attempt('centroid snapshot retirement', () => {
-	        const centroidFailures = [];
-	        for (const viewId of Array.from(centroidSnapshotBuffers.keys())) {
-	          try {
-	            deleteCentroidSnapshotBuffer(viewId);
-	          } catch (error) {
-	            centroidFailures.push(error);
-	          }
-	        }
-	        centroidFailures.push(
-	          ...drainCentroidSnapshotRetirements()
-	        );
-	        if (centroidFailures.length > 0) {
-	          throw new AggregateError(
-	            centroidFailures,
-	            'Viewer centroid snapshot retirement was incomplete.'
-	          );
-	        }
+	        centroidPoints.retireViewBuffers();
 	      });
 
-	      for (const key of Object.keys(gridPlaneBuffers)) {
-	        attempt(`grid buffer ${key}`, () => {
-	          const buffer = gridPlaneBuffers[key];
-	          if (buffer !== null) {
-	            gl.deleteBuffer(buffer);
-	            gridPlaneBuffers[key] = null;
-	          }
-	        });
-	      }
 	      attempt('connectivity edge retirement', () => {
 	        edgeLayer.dispose();
 	      });
 	      attempt('full-detail frame measurement retirement', () => {
 	        if (webglContextLost) fullDetailFrameCost.handleContextLost();
 	        else fullDetailFrameCost.dispose();
+	        dropFrameCostAsk();
 	      });
 	      attempt('high-performance renderer retirement', () => {
 	        disposeHpRenderer();
 	      });
+	      attempt('draw order retirement', () => {
+	        mapOrders.dispose(new Error('The viewer was disposed before the order its cells are drawn in was made.'));
+	      });
 	      attempt('scene multisample target retirement', () => {
 	        sceneMsaaTarget.dispose();
 	      });
-	      attempt('pulse layer retirement', () => {
-	        pulseBaseRecords.clear();
-	        pulseLayerCache.release();
+	      attempt('base layer retirement', () => {
+	        keptBaseRecords.clear();
+	        baseLayerCache.release();
 	        maskedPaneRecords.clear();
 	        pulseSampleMask.dispose();
+	        heldPicture.dispose();
 	      });
 	      attempt('highlight tools retirement', () => {
+	        // Kept while an owner it could not release waits: a retried
+	        // disposal retries that owner, and the instance refuses all else.
 	        highlightTools?.dispose?.();
 	        highlightTools = null;
 	      });
@@ -12413,24 +12075,14 @@ export function createViewer({
 	        smokeRenderer.dispose();
 	      });
 
-	      attempt('grid program', () => {
-	        if (!webglContextLost && gridProgram) {
-	          deleteProgramReleasingUse(gl, gridProgram);
-	        }
-	        gridProgram = null;
-	        for (const key of Object.keys(gridUniformLocations)) {
-	          gridUniformLocations[key] = null;
-	        }
-	      });
-	      attempt('studio backdrop program', () => {
-	        if (!webglContextLost && studioProgram) {
-	          deleteProgramReleasingUse(gl, studioProgram);
-	        }
-	        studioProgram = null;
-	        for (const key of Object.keys(studioUniformLocations)) {
-	          studioUniformLocations[key] = null;
-	        }
-	      });
+	      attempt('tissue image retirement', () => tissueImages.dispose());
+	      gridPlanes.dispose(attempt);
+	      for (const [surfaces, { program }] of Object.entries(studioPrograms ?? {})) {
+	        attempt(`studio backdrop program (${surfaces})`, () => {
+	          if (!webglContextLost) deleteProgramReleasingUse(gl, program);
+	        });
+	      }
+	      studioPrograms = null;
 	      attempt('studio backdrop vertex array', () => {
 	        if (!webglContextLost && studioVao) {
 	          gl.deleteVertexArray(studioVao);
@@ -12447,35 +12099,7 @@ export function createViewer({
 	        }
 	        studioCornerBuffer = null;
 	      });
-	      attempt('centroid program', () => {
-	        if (!webglContextLost && centroidProgram) {
-	          deleteProgramReleasingUse(gl, centroidProgram);
-	        }
-	        centroidProgram = null;
-	        for (const key of Object.keys(centroidUniformLocations)) {
-	          centroidUniformLocations[key] = null;
-	        }
-	      });
-	      attempt('centroid position buffer', () => {
-	        if (centroidPositionBuffer) {
-	          gl.deleteBuffer(centroidPositionBuffer);
-	          centroidPositionBuffer = null;
-	        }
-	        centroidPositionCapacity = 0;
-	        centroidColorCapacity = 0;
-	      });
-	      attempt('centroid color buffer', () => {
-	        if (centroidColorBuffer) {
-	          gl.deleteBuffer(centroidColorBuffer);
-	          centroidColorBuffer = null;
-	        }
-	      });
-	      attempt('centroid vertex array', () => {
-	        if (centroidVao) {
-	          gl.deleteVertexArray(centroidVao);
-	          centroidVao = null;
-	        }
-	      });
+	      centroidPoints.dispose(attempt);
 	      attempt('viewer cache retirement', () => {
 	        retireViewerCpuCaches();
 	      });
@@ -12526,7 +12150,7 @@ export function createViewer({
       if (disposed) {
         throw createViewerDisposedError(methodName);
       }
-      if (webglContextLost && !isContextLossReadableMethodName(methodName)) {
+      if (webglContextLost && !isCallableWithoutGraphics(methodName)) {
         throw createViewerContextLostError(
           `Viewer method "${methodName}"`
         );

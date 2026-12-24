@@ -14,9 +14,11 @@
 import { describeStorageFormat } from '../dataset-card.js';
 import { savedStateWords } from '../state/model.js';
 import { formatWhen } from '../../../history/exports/report.js';
+import { onlyHere } from '../../../history/autosave.js';
 import { describeSubsampleMethod } from '../../../../data/subsample.js';
 import { getProviderRegistry } from '../../../../data/sources/registry.js';
 import { PLACES, placePath } from '../../../../words/place-names.js';
+import { datasetOfState } from '../../../library/my-datasets.js';
 import { formatBytes, formatCount, formatCountOf, formatAgo } from '../../../../utils/format-units.js';
 
 /** What a dataset of the list is, in one word. */
@@ -72,9 +74,9 @@ function placeOf(entry) {
 }
 
 /**
- * Where a dataset comes from, in a word or two: "Sample", a link's
- * provider ("Zenodo", "NCBI GEO") or, for a plain web address, its host,
- * "Server" and its host, "File", "Folder".
+ * Where a dataset comes from, in a word or two: a link's provider
+ * ("Zenodo", "NCBI GEO") or, for a plain web address, its host; "Server"
+ * and its host; "Sample"; "File"; "Folder".
  *
  * @param {Object} entry
  * @returns {string}
@@ -94,24 +96,27 @@ export function describeOrigin(entry) {
  * a browser that gives no handles, or one whose handle is no longer kept).
  *
  * @param {Object} entry
- * @param {{handlesAvailable: boolean, handles: ReadonlySet<string>}} local - whether this
- *   browser gives handles (`localHandlesAvailable`), and the datasets whose handle is kept
+ * @param {{handlesAvailable: boolean, handles: ReadonlySet<string>|null}} local - whether this
+ *   browser gives handles (`localHandlesAvailable`), and the datasets whose handle is kept (null while its storage has
+ *   not said: the click asks it)
  * @returns {'click'|'ask'|'choose'}
  */
 export function reopenWay(entry, { handlesAvailable, handles }) {
   if (entry.source.kind !== 'file') return 'click';
-  return handlesAvailable && handles.has(entry.source.dataset) ? 'ask' : 'choose';
+  return handlesAvailable && (handles === null || handles.has(entry.source.dataset)) ? 'ask' : 'choose';
 }
 
 /**
- * The saved states of a dataset (`listSavedStates`, keyed by its identity),
- * most recently written first.
+ * The saved states of a dataset (`listSavedStates`), most recently written
+ * first, from whichever place it was open while they were kept: each is of
+ * one dataset of the list (`datasetOfState`).
  *
- * @param {{id: string}} entry
- * @param {ReadonlyArray<{dataset: {id: string|null}, updatedAt: number}>} states
+ * @param {Object} entry
+ * @param {ReadonlyArray<{dataset: {id: string|null, ids: string[]}, updatedAt: number}>} states
+ * @param {ReadonlyArray<Object>} entries - The list `entry` is of
  */
-export function savedStatesOf(entry, states) {
-  return states.filter(state => state.dataset?.id === entry.id).sort((a, b) => b.updatedAt - a.updatedAt);
+export function savedStatesOf(entry, states, entries) {
+  return states.filter(state => datasetOfState(state, entries) === entry).sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 /**
@@ -119,27 +124,26 @@ export function savedStatesOf(entry, states) {
  * version can open, or null. The history shown now is not one to continue
  * into (it is what is shown).
  *
- * @param {{id: string}} entry
+ * @param {Object} entry
  * @param {ReadonlyArray<Object>} states
+ * @param {ReadonlyArray<Object>} entries - The list `entry` is of
  */
-export function latestSavedState(entry, states) {
-  return savedStatesOf(entry, states).find(state => state.openable !== false && state.current !== true) ?? null;
+export function latestSavedState(entry, states, entries) {
+  return savedStatesOf(entry, states, entries).find(state => state.openable !== false && state.current !== true) ?? null;
 }
 
 /**
  * What the Stored machinery keeps of a dataset (`listKeptStores`), as the
- * Stored dialog names a dataset there: its file's name and host. Null when
- * nothing is kept of it.
+ * Stored dialog names a dataset there: its file's name and host, of every
+ * place it opens from. Null when nothing is kept of it.
  *
- * @param {{storage: {name: string|null, host: string|null}|null}} entry
+ * @param {{ways: ReadonlyArray<{storage: {name: string|null, host: string|null}|null}>}} entry
  * @param {ReadonlyArray<{name: string|null, host: string|null, bytes: number, kind: string}>} items
  * @returns {{bytes: number, items: number}|null}
  */
 export function keptOf(entry, items) {
-  const name = entry.storage?.name ?? null;
-  if (name === null) return null;
-  const host = entry.storage.host ?? null;
-  const mine = items.filter(item => item.name === name && (item.host ?? null) === host);
+  const mine = items.filter(item => item.name !== null
+    && entry.ways.some(({ storage }) => storage?.name === item.name && (storage.host ?? null) === (item.host ?? null)));
   if (mine.length === 0) return null;
   return { bytes: mine.reduce((sum, item) => sum + item.bytes, 0), items: mine.length };
 }
@@ -163,10 +167,10 @@ export function describeMenuItem(entry, { now, current, way }) {
     label: entry.name,
     hint,
     title: current
-      ? `${entry.name} is open now.`
+      ? 'The dataset open now.'
       : way === 'choose'
-        ? `Choose ${entry.name} again: this browser does not let a page reopen a file by itself.`
-        : `Open ${entry.name} again (last opened ${formatAgo(entry.lastOpenedAt, now).long}).`,
+        ? 'Choose it again: this browser does not let a page reopen a file by itself.'
+        : `Open it again (last opened ${formatAgo(entry.lastOpenedAt, now).long}).`,
   };
 }
 
@@ -186,8 +190,17 @@ export function describeOpenCells(entry) {
 }
 
 /**
- * The line under a dataset's name in All…: its format, cells and genes,
- * and its saved states.
+ * What a row says a dataset is beside its name: its kind, or how many places
+ * it opens from where there are several.
+ *
+ * @param {Object} entry
+ * @returns {string}
+ */
+export const describeRowPlace = entry => (entry.ways.length === 1 ? KIND_LABELS[datasetKind(entry)] : formatCountOf(entry.ways.length, 'place'));
+
+/**
+ * The line under a dataset's name in All…: its format, cells and genes, and
+ * its saved states.
  *
  * @param {Object} entry
  * @param {ReadonlyArray<Object>} saved - `savedStatesOf`
@@ -204,24 +217,38 @@ export function describeRowMeta(entry, saved) {
 
 /**
  * A saved state of a dataset as one line of its facts: what it is, its
- * steps and trackers, when it was last written, its size.
+ * steps and histories, when it was last written, its size.
  *
- * @param {{kind: 'autosave'|'named', name: string|null, steps: number, trackers: Array<{name: string}>,
+ * @param {{kind: 'autosave'|'named', name: string|null, steps: number, histories: Array<{name: string}>,
  *   updatedAt: number, bytes: number, openable?: boolean, current?: boolean}} state
  * @param {number} now
  * @returns {string}
  */
 export function describeSavedStateLine(state, now) {
-  const trackers = state.trackers?.length ?? 0;
+  const histories = state.histories?.length ?? 0;
   return [
     savedStateWords(state),
     formatCountOf(state.steps, 'step'),
-    trackers > 1 ? `${formatCountOf(trackers, 'tracker')} (${state.trackers.map(tracker => tracker.name).join(', ')})` : null,
+    histories > 1 ? `${formatCountOf(histories, 'history', 'histories')} (${state.histories.map(history => history.name).join(', ')})` : null,
     `${state.kind === 'named' ? 'saved' : 'changed'} ${formatAgo(state.updatedAt, now).long}`,
     formatBytes(state.bytes),
     state.current ? 'the history shown now' : null,
     state.openable === false ? 'kept by another version' : null,
+    onlyHere(state),
   ].filter(Boolean).join(' · ');
+}
+
+/**
+ * Another place a dataset of All… opens from, as one line of its facts:
+ * where, its file's name, and when it was last opened from there.
+ *
+ * @param {Object} way - One of `entry.ways`
+ * @param {number} now
+ * @returns {string}
+ */
+export function describeOtherPlace(way, now) {
+  const file = way.storage?.name ?? way.source.name ?? null;
+  return [describeOrigin(way), file, `opened ${formatAgo(way.lastOpenedAt, now).long}`].filter(Boolean).join(' · ');
 }
 
 function sourceFacts(entry, way) {
@@ -249,13 +276,13 @@ function sourceFacts(entry, way) {
     case 'server':
       return [
         { label: 'Source', value: 'Cellucid server' },
-        { label: 'Address', value: source.url, title: source.url },
+        { label: 'Address', value: source.url },
         { label: 'Opens', value: 'With one click, while the server runs', title: 'The server (cellucid serve) holds the data: start it again at this address first.' },
       ];
     default:
       return [
         { label: 'Source', value: `${KIND_LABELS[kind]} on this computer` },
-        { label: 'Name', value: source.name, title: source.name },
+        { label: 'Name', value: source.name },
         way === 'ask'
           ? { label: 'Opens', value: 'With one click; the browser may ask to read it first', title: 'This browser keeps its handle (not its content): a click reads it where it is, unless it moved or changed.' }
           : { label: 'Opens', value: `Choose it again with ${choose}`, title: 'This browser does not let a page reopen a file of this computer by itself (only Chrome and Edge keep a handle).' },
@@ -289,22 +316,23 @@ export function describeEntryFacts(entry, { saved, kept, way, now }) {
       : 'It opens as this tab opens datasets (Cells to open).',
   });
   if (entry.genes !== null) rows.push({ label: 'Genes', value: formatCount(entry.genes) });
-  rows.push({ label: 'Last opened', value: `${formatWhen(entry.lastOpenedAt)} (${formatCountOf(entry.openCount, 'time')} in all)` });
-  rows.push({ label: 'First opened', value: formatWhen(entry.firstOpenedAt) });
+  const { ways } = entry;
+  rows.push({ label: 'Last opened', value: `${formatWhen(entry.lastOpenedAt)} (${formatCountOf(ways.reduce((sum, each) => sum + each.openCount, 0), 'time')} in all)` });
+  rows.push({ label: 'First opened', value: formatWhen(Math.min(...ways.map(each => each.firstOpenedAt))) });
   const savedPlace = placePath(PLACES.state, PLACES.sessionFile);
   rows.push(saved.length === 0
-    ? { label: 'Saved states', value: 'None yet', title: `Its steps are kept in this browser as you work (${savedPlace}, Load…).` }
+    ? { label: 'Saved states', value: 'None yet', title: `Its steps are kept in this browser as you work (${savedPlace}, Open…).` }
     : {
         label: 'Saved states',
         value: saved.map(state => describeSavedStateLine(state, now)).join('\n'),
         lines: saved.map(state => describeSavedStateLine(state, now)),
-        title: `Kept in this browser (${savedPlace}, Load…).`,
+        title: `Kept in this browser (${savedPlace}, Open…).`,
       });
   if (kept !== null) {
     rows.push({
       label: 'Stored',
       value: `${formatBytes(kept.bytes)} (${formatCountOf(kept.items, 'item')})`,
-      title: `Kept in this browser so it opens faster; ${placePath(PLACES.session, PLACES.openData, PLACES.stored)} › Manage… removes it.`,
+      title: `Kept in this browser so it opens faster; ${placePath(PLACES.session, PLACES.stored)} › Manage… removes it.`,
     });
   }
   return rows;
@@ -321,7 +349,7 @@ export function describeEntryFacts(entry, { saved, kept, way, now }) {
 export function matchesFilter(entry, query) {
   const words = String(query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return true;
-  const text = [entry.name, entry.storage?.name, entry.source.name, entry.source.locator, entry.source.dataset]
+  const text = entry.ways.flatMap(way => [way.name, way.storage?.name, way.source.name, way.source.locator, way.source.dataset])
     .filter(value => typeof value === 'string').join(' ').toLowerCase();
   return words.every(word => text.includes(word));
 }

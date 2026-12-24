@@ -98,8 +98,8 @@
 
 /* One line whatever it says: the card stands on the bottom of the plot, so
    a status that wrapped raised every row above it under the pointer (the
-   saved count changes on its own with the level of detail drawn). Cut, the
-   whole text is its title. */
+   saved count changes on its own with the level of detail drawn). Cut, it
+   shows whole where it is pointed at (full-text-reveal.js). */
 .select-bar-status {
   flex: 1 1 auto;
   min-width: 0;

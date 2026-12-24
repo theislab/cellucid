@@ -1,10 +1,10 @@
 /**
- * @fileoverview Notes on a step, a branch, a group, a turn or the tracker:
+ * @fileoverview Notes on a step, a branch, a group, a turn or the history:
  * each with its author and time ("edited" once edited),
  * its text in the Markdown subset (emphasis, inline code, http(s) links)
  * built from text nodes only, Edit and Remove, and "Add note". Every change is
  * a history action (`history.note.add`, `.edit`, `.remove`), kept in the
- * tracker's journal, so it is undone from the toast or Recently deleted;
+ * history's journal, so it is undone from the toast or Recently deleted;
  * Ctrl+Z stays for the state.
  *
  * The person may edit or remove any note; an agent only its own (the core
@@ -23,7 +23,7 @@ import { focusField } from '../../core/focus-field.js';
  * @param {object} options
  * @param {Document} options.doc
  * @param {object[]} options.notes - the target's `Note` records
- * @param {object} options.target - `{step}`, `{branch}`, `{group}`, `{turn}` or `{tracker}`
+ * @param {object} options.target - `{step}`, `{branch}`, `{group}`, `{turn}` or `{history}`
  * @param {(type: string, params: object) => Promise<unknown>} options.act
  * @param {() => number} options.now
  * @param {string} [options.addLabel]
@@ -66,11 +66,13 @@ function noteItem(doc, note, { act, now }) {
   const edit = createButton({ label: 'Edit', variant: 'quiet', ariaLabel: `Edit the note “${note.text}”`, className: 'history-note-edit' });
   const remove = createButton({ label: 'Remove', variant: 'quiet', ariaLabel: `Remove the note “${note.text}”`, className: 'history-note-remove' });
   edit.addEventListener('click', () => {
+    const shown = [...item.childNodes];
     item.replaceChildren(editor(doc, {
       value: note.text,
       label: 'Edit the note',
       save: next => act('history.note.edit', { note: note.id, text: next }),
-      done: () => {},
+      // The note as it was: a saved change builds the details again (`graph.js`).
+      done: () => { item.replaceChildren(...shown); edit.focus(); },
     }));
   });
   remove.addEventListener('click', () => void act('history.note.remove', { note: note.id }));

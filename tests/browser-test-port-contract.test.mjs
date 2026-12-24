@@ -31,9 +31,9 @@
 import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -141,7 +141,7 @@ test('the app can be opened under a .localhost name, as a deployed site, from th
   for (const value of ['example.com', 'localhost', 'a.b.localhost', '-x.localhost', 'X.localhost']) {
     assert.throws(
       () => resolveBrowserTestPorts({ [BROWSER_TEST_APP_HOST_VARIABLE]: value }),
-      new RegExp(BROWSER_TEST_APP_HOST_VARIABLE),
+      { code: 'test-app-host' },
       `${JSON.stringify(value)} must be refused by name`
     );
   }
@@ -154,7 +154,7 @@ test('a run is served one way, said in one variable; one browser may be served t
   // A run that says nothing is served as the module decides, and an empty variable says nothing.
   assert.equal(served(''), resolveBrowserTestPorts({}).isolated);
   for (const value of ['true', 'yes', '2', ' 1']) {
-    assert.throws(() => served(value), new RegExp(BROWSER_TEST_ISOLATED_VARIABLE), `${JSON.stringify(value)} must be refused by name`);
+    assert.throws(() => served(value), { code: 'test-isolation-flag' }, `${JSON.stringify(value)} must be refused by name`);
   }
 
   // The inventory's pages served without the headers, as it lists them.
@@ -180,7 +180,7 @@ test('an unusable address is named rather than accepted', () => {
     if (value === '') continue;
     assert.throws(
       () => resolveBrowserTestPorts({ [BROWSER_TEST_PORT_VARIABLE]: value }),
-      new RegExp(BROWSER_TEST_PORT_VARIABLE),
+      error => ['test-port-value', 'test-port-range'].includes(error.code),
       `${JSON.stringify(value)} must be refused by name`
     );
   }
@@ -188,7 +188,7 @@ test('an unusable address is named rather than accepted', () => {
   // 65535 + 1 is not a port, and the message has to say where it came from.
   assert.throws(
     () => resolveBrowserTestPorts({ [BROWSER_TEST_PORT_VARIABLE]: '65535' }),
-    /derived 65536 from CELLUCID_BROWSER_TEST_PORT=65535/
+    { code: 'test-port-range' }
   );
 
   assert.throws(
@@ -197,7 +197,7 @@ test('an unusable address is named rather than accepted', () => {
         [BROWSER_TEST_PORT_VARIABLE]: '4183',
         [BROWSER_TEST_SAMPLE_PORT_VARIABLE]: '4183',
       }),
-    /must differ from/
+    { code: 'test-ports-equal' }
   );
 
   for (const blockedPort of [4190, 5060, 5061, 10080]) {
@@ -206,14 +206,14 @@ test('an unusable address is named rather than accepted', () => {
         [BROWSER_TEST_PORT_VARIABLE]: String(blockedPort),
         [BROWSER_TEST_SAMPLE_PORT_VARIABLE]: '12000',
       }),
-      new RegExp(`browser-blocked HTTP\\(S\\) port ${blockedPort}`),
+      { code: 'test-port-blocked' },
     );
     assert.throws(
       () => resolveBrowserTestPorts({
         [BROWSER_TEST_PORT_VARIABLE]: '12000',
         [BROWSER_TEST_SAMPLE_PORT_VARIABLE]: String(blockedPort),
       }),
-      new RegExp(`browser-blocked HTTP\\(S\\) port ${blockedPort}`),
+      { code: 'test-port-blocked' },
     );
   }
 });
@@ -352,8 +352,8 @@ test('failure artifacts are per-run and inside an ignored path', async () => {
   );
 });
 
-test('a run clears what the earlier runs of its slot left but their failures, which stay whole, and nothing that is not a run\'s', async t => {
-  const { clearEarlierRuns } = await import('./browser/helpers/run-results.mjs');
+test('a run clears what it and the earlier runs of its slot left but their failures, which stay whole, and nothing that is not a run\'s', async t => {
+  const { clearEarlierRuns, clearRunOutput } = await import('./browser/helpers/run-results.mjs');
   const slot = await mkdtemp(path.join(tmpdir(), 'cellucid-run-results-'));
   t.after(() => rm(slot, { recursive: true, force: true }));
   const put = async (relative, text = 'x') => {
@@ -386,10 +386,27 @@ test('a run clears what the earlier runs of its slot left but their failures, wh
   ].sort());
   // A slot no run has used yet.
   assert.deepEqual(await clearEarlierRuns(path.join(slot, 'unused'), current), []);
+
+  // When a run ends, its own folder is cleared the same way: a passing run leaves nothing, a failure stays whole.
+  await put(`${current}/spec-f-failing-chromium/error-context.md`);
+  await clearRunOutput(path.join(slot, current));
+  assert.deepEqual(await left(current), ['spec-f-failing-chromium', 'spec-f-failing-chromium/error-context.md']);
+  // A slot whose only run passed goes with it, since the next run may be given another port.
+  const alone = await mkdtemp(path.join(tmpdir(), 'cellucid-run-slot-'));
+  t.after(() => rm(alone, { recursive: true, force: true }));
+  const passed = path.join(alone, '2026-11-20T13-00-00-000Z-14');
+  await mkdir(path.join(passed, 'spec-g-passing-webkit'), { recursive: true });
+  await writeFile(path.join(passed, 'spec-g-passing-webkit', 'picture.png'), 'x');
+  await clearRunOutput(passed);
+  assert.equal(existsSync(alone), false, 'a slot left empty is removed');
+  // A run that wrote nothing.
+  await clearRunOutput(path.join(alone, 'never-made'));
 });
 
-test('a browser run writes its scratch in a folder of its own, removed when it ends; an ended run\'s goes when the next starts', async t => {
+test('a browser run writes its scratch in a folder of its own, removed when it ends; an ended run\'s goes when the next starts, another computer\'s or container\'s stays', async t => {
   const root = mkdtempSync(path.join(tmpdir(), 'cellucid-run-scratch-'));
+  // Where a process id names one process: this computer and its process-id namespace (Linux's /proc/self/ns/pid).
+  const machine = `${hostname()}.${process.platform === 'linux' ? /[0-9]+/.exec(readlinkSync('/proc/self/ns/pid'))[0] : ''}`;
   // A runner that is still running, and one that has ended.
   const live = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 600000)'], { stdio: 'ignore' });
   t.after(() => {
@@ -397,20 +414,26 @@ test('a browser run writes its scratch in a folder of its own, removed when it e
     rmSync(root, { recursive: true, force: true });
   });
   const ended = runChild(process.execPath, ['-e', '']).pid;
-  const plant = folder => {
+  const plant = (folder, owner) => {
     mkdirSync(path.join(root, folder, 'playwright_firefoxdev_profile-x'), { recursive: true });
     writeFileSync(path.join(root, folder, 'playwright_firefoxdev_profile-x', 'cache'), 'x');
+    if (owner !== undefined) writeFileSync(path.join(root, folder, 'owner'), owner);
   };
+  plant('cellucid-pended', `${machine}.${ended}`);
+  plant('cellucid-plives', `${machine}.${live.pid}`);
+  // Another computer's, or another container's of this one (namespace 1): whether their runner runs cannot be asked.
+  plant('cellucid-paway0', `another-computer.${machine.split('.').at(-1)}.${ended}`);
+  plant('cellucid-pboxed', `${hostname()}.1.${ended}`);
+  // A folder that names no owner, as one named by a process id alone: whose it is cannot be told.
   plant(`cellucid-p${ended}`);
-  plant(`cellucid-p${live.pid}`);
   // `npm test`'s own folders are its runner's to sweep.
-  plant(`cellucid-t${ended}`);
+  plant('cellucid-tended', `${machine}.${ended}`);
   plant('cellucid-r-viewer-unowned');
 
   // Playwright's runner, in a process of its own: it names the run, runs the
   // global setup, reports what a worker would inherit, then the teardown.
   const runner = `
-    import { existsSync, readdirSync, writeFileSync } from 'node:fs';
+    import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
     import os from 'node:os';
     import path from 'node:path';
     const results = await import(${JSON.stringify(new URL('./browser/helpers/run-results.mjs', import.meta.url).href)});
@@ -418,7 +441,8 @@ test('a browser run writes its scratch in a folder of its own, removed when it e
     const scratch = results.browserTestScratch();
     const webkitHome = results.webkitEnvironment().CFFIXED_USER_HOME;
     writeFileSync(path.join(os.tmpdir(), 'made-in-the-run'), 'x');
-    const during = { scratch, tmpdir: os.tmpdir(), TEMP: process.env.TEMP, TMP: process.env.TMP, webkitHome, made: readdirSync(scratch) };
+    const owner = readFileSync(path.join(scratch, 'owner'), 'utf8');
+    const during = { scratch, tmpdir: os.tmpdir(), TEMP: process.env.TEMP, TMP: process.env.TMP, webkitHome, made: readdirSync(scratch), owner };
     await teardown();
     process.stdout.write(JSON.stringify({ ...during, left: existsSync(scratch) }));
   `;
@@ -428,13 +452,17 @@ test('a browser run writes its scratch in a folder of its own, removed when it e
   });
   assert.equal(run.status, 0, run.stderr);
   const seen = JSON.parse(run.stdout);
-  assert.equal(seen.scratch, path.join(root, `cellucid-p${run.pid}`));
+  assert.equal(path.dirname(seen.scratch), root);
+  assert.match(path.basename(seen.scratch), /^cellucid-p[0-9a-z]{5}$/);
+  assert.equal(seen.owner, `${machine}.${run.pid}`, 'the run\'s scratch names the runner as its owner');
   for (const name of ['tmpdir', 'TEMP', 'TMP']) assert.equal(seen[name], seen.scratch, `${name}: the run's scratch is its temporary folder`);
   assert.equal(path.dirname(seen.webkitHome), seen.scratch, 'WebKit keeps its website data in the run\'s scratch');
-  assert.deepEqual(seen.made, ['made-in-the-run']);
+  assert.deepEqual(seen.made.sort(), ['made-in-the-run', 'owner']);
   assert.equal(seen.left, false, 'the run\'s scratch is gone when it ends');
-  assert.deepEqual(readdirSync(root).sort(), [`cellucid-p${live.pid}`, 'cellucid-r-viewer-unowned', `cellucid-t${ended}`].sort());
-  assert.equal(existsSync(path.join(root, `cellucid-p${live.pid}`, 'playwright_firefoxdev_profile-x', 'cache')), true);
+  assert.deepEqual(readdirSync(root).sort(), [
+    'cellucid-plives', 'cellucid-paway0', 'cellucid-pboxed', `cellucid-p${ended}`, 'cellucid-tended', 'cellucid-r-viewer-unowned',
+  ].sort());
+  assert.equal(existsSync(path.join(root, 'cellucid-plives', 'playwright_firefoxdev_profile-x', 'cache')), true);
 
   // The browsers of a run take it from the config: WebKit's home is in the
   // scratch the workers inherit.

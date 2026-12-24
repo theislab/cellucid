@@ -9,10 +9,14 @@
  * Only watched, never intercepted: a catch-all route would turn off the HTTP
  * cache for every spec. A response a route fulfilled names no server address,
  * so what names one came from the real host. The specs of the live providers
- * (`npm run test:live-agents`) are about those hosts.
+ * (`npm run test:live-agents`) are about those hosts. This machine's own
+ * addresses are a spec's host too (`network-host.mjs`).
  */
+import { networkAddresses } from './network-host.mjs';
+
 const WATCHING = process.env.CELLUCID_LIVE_AGENTS !== '1';
 const LOOPBACK = /^(localhost|.*\.localhost|127(\.\d+){3}|\[::1\])$/;
+const OWN = new Set(networkAddresses());
 
 /** What the watched contexts reached, and what is still being asked: this worker runs one test at a time. */
 const reached = new Set();
@@ -25,7 +29,7 @@ function isOutside(address) {
   } catch {
     return false;
   }
-  return (url.protocol === 'http:' || url.protocol === 'https:') && !LOOPBACK.test(url.hostname);
+  return (url.protocol === 'http:' || url.protocol === 'https:') && !LOOPBACK.test(url.hostname) && !OWN.has(url.hostname);
 }
 
 export function watchOutsideRequests(context) {

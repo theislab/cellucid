@@ -9,8 +9,9 @@
  * The dropdown lists the datasets of one source: a connected catalog that
  * holds several (named in its label, "Dataset from <host>"), else the
  * samples. A dataset opened from a file, a single-dataset link or a server is
- * not a choice there, so while one is open the dropdown shows "—" and the
- * Dataset box names it. Disconnecting a catalog brings the samples back.
+ * not a choice there, so while one is open the dropdown invites a choice of
+ * its own ("Choose a sample…", as My datasets says "Choose a dataset…") and
+ * the Dataset box names it. Disconnecting a catalog brings the samples back.
  *
  * This module is UI-only and calls back into the coordinator for dataset-wide
  * refresh hooks (field dropdowns, gene search, dimension options, etc.).
@@ -21,6 +22,8 @@
 import { setControlAvailability } from '../../utils/control-availability.js';
 import {
   describeHostFault,
+  explainedSentence,
+  isExplainedFailure,
   validateDatasetIdentity,
   validateDatasetSummary
 } from '../../../data/data-source.js';
@@ -30,18 +33,24 @@ import {
   classifyDataSourceFailure,
   dataSourceFailureDetails,
   describeDataSourceFailure,
+  describeUnlistedDatasets,
+  formatNameList,
   initDatasetConnections
 } from './dataset-connections.js';
-import { requireExactKeys, requireKeys, requirePlainRecord } from '../../../utils/exact-record.js';
+import { requireExactKeys, requireKeys, requireMethod, requirePlainRecord } from '../../../utils/exact-record.js';
 import { formatOpenCells, formatCompactCount } from '../../../utils/format-units.js';
 import { awaitWithSignal, isCancellation, onAbort, settleInBackground } from '../../../utils/abort.js';
 import { isChangeStop, unaskedStopFailure } from '../../dataset-reload-outcome.js';
-import { NO_DATASET_OPEN } from '../../../words/no-dataset.js';
+import { beginOpening, getOpeningProgress } from '../../../data/opening-progress.js';
+import { dimensionsLabel } from '../../../words/dimension-names.js';
+import { SESSION_ADDRESS } from './address-routing.js';
+import { ContractError } from '../../../utils/errors.js';
 
 export const NONE_DATASET_VALUE = '__none__';
-/** What the dropdown shows while the open dataset is not one of its choices. */
+/** What the dropdown shows while the open dataset is not one of its choices: an invitation to one, by what it lists. */
 const UNLISTED_DATASET_VALUE = '__dataset_unlisted__';
-const UNLISTED_DATASET_LABEL = '—';
+const UNLISTED_SAMPLE_LABEL = 'Choose a sample…';
+const UNLISTED_CATALOG_LABEL = 'Choose a dataset…';
 const OPENING_OPTION_SUFFIX = '· opening…';
 const CLOSING_DATASET_LABEL = 'Closing the dataset…';
 const SAMPLE_PICKER_LABEL = 'Sample dataset';
@@ -92,6 +101,7 @@ const DATASET_CONTROL_KEYS = [
 const DATASET_CALLBACK_KEYS = [
   'clearGeneSelection',
   'initGeneExpressionDropdown',
+  'openSession',
   'refreshUIForActiveView',
   'renderDeletedFieldsSection',
   'renderFieldSelects',
@@ -110,7 +120,7 @@ const DATASET_EVENT_KEYS = [
 
 function requireNonEmptyString(value, name) {
   if (typeof value !== 'string' || value.length === 0) {
-    throw new TypeError(`${name} must be a non-empty string.`);
+    throw new ContractError('dataset-controls-text', `${name} must be a non-empty string.`);
   }
   return value;
 }
@@ -129,28 +139,13 @@ function sourceDisplayName(sourceType) {
     : sourceType;
 }
 
-function formatSourceList(names) {
-  if (names.length === 1) return names[0];
-  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-}
-
-function requireMethod(owner, methodName, name) {
-  if (
-    owner === null ||
-    typeof owner !== 'object' ||
-    typeof owner[methodName] !== 'function'
-  ) {
-    throw new TypeError(`${name} must implement ${methodName}().`);
-  }
-}
-
 function requireElement(element, name, methods = []) {
   if (element === null || typeof element !== 'object') {
-    throw new TypeError(`${name} must be a DOM element.`);
+    throw new ContractError('dataset-controls-element', `${name} must be a DOM element.`);
   }
   for (const method of methods) {
     if (typeof element[method] !== 'function') {
-      throw new TypeError(`${name} must implement ${method}().`);
+      throw new ContractError('dataset-controls-element-method', `${name} must implement ${method}().`);
     }
   }
   return element;
@@ -195,7 +190,7 @@ function requireDatasetEvent(event) {
     isEmpty !== (event.metadata === null) ||
     isEmpty !== (event.baseUrl === null)
   ) {
-    throw new TypeError(
+    throw new ContractError('dataset-event-half-set',
       'Dataset change event must publish either one complete dataset or the exact None state.'
     );
   }
@@ -206,7 +201,7 @@ function requireDatasetEvent(event) {
       'Dataset change event metadata'
     );
     if (event.metadata.id !== event.datasetId) {
-      throw new TypeError(
+      throw new ContractError('dataset-event-id-differs',
         'Dataset change event metadata id must equal datasetId.'
       );
     }
@@ -216,14 +211,14 @@ function requireDatasetEvent(event) {
 
 function requireCatalog(catalog) {
   if (!Array.isArray(catalog)) {
-    throw new TypeError('Dataset catalog must be an array of source records.');
+    throw new ContractError('dataset-catalog-records', 'Dataset catalog must be an array of source records.');
   }
   const seenSourceTypes = new Set();
   const seenDatasetKeys = new Set();
   const records = catalog.map((record, sourceIndex) => {
     requireExactKeys(
       record,
-      ['datasets', 'error', 'sourceType'],
+      ['datasets', 'error', 'sourceType', 'unlisted'],
       `Dataset catalog source ${sourceIndex}`
     );
     requireNonEmptyString(
@@ -231,13 +226,13 @@ function requireCatalog(catalog) {
       `Dataset catalog source ${sourceIndex} sourceType`
     );
     if (seenSourceTypes.has(record.sourceType)) {
-      throw new TypeError(
+      throw new ContractError('dataset-catalog-source-twice',
         `Dataset catalog contains source "${record.sourceType}" more than once.`
       );
     }
     seenSourceTypes.add(record.sourceType);
     if (!Array.isArray(record.datasets)) {
-      throw new TypeError(
+      throw new ContractError('dataset-catalog-source-datasets',
         `Dataset catalog source "${record.sourceType}" datasets must be an array.`
       );
     }
@@ -245,12 +240,12 @@ function requireCatalog(catalog) {
     // datasets. A source that is merely unavailable is never reported at all,
     // so these two states are already distinct before the UI sees them.
     if (record.error !== null && !(record.error instanceof Error)) {
-      throw new TypeError(
+      throw new ContractError('dataset-catalog-source-error',
         `Dataset catalog source "${record.sourceType}" error must be an Error or null.`
       );
     }
     if (record.error !== null && record.datasets.length !== 0) {
-      throw new TypeError(
+      throw new ContractError('dataset-catalog-source-both',
         `Dataset catalog source "${record.sourceType}" cannot report both datasets and a failure.`
       );
     }
@@ -265,14 +260,20 @@ function requireCatalog(catalog) {
         metadata.id
       );
       if (seenDatasetKeys.has(datasetKey)) {
-        throw new TypeError(
+        throw new ContractError('dataset-catalog-dataset-twice',
           `Dataset "${record.sourceType}/${metadata.id}" occurs more than once.`
         );
       }
       seenDatasetKeys.add(datasetKey);
       return metadata;
     });
-    return { sourceType: record.sourceType, datasets, error: record.error };
+    // Held by the source, its file unreadable: named beside the list, never offered in it.
+    if (!Array.isArray(record.unlisted) || !record.unlisted.every(each => typeof each?.name === 'string' && each.error instanceof Error)) {
+      throw new ContractError('dataset-catalog-source-unlisted',
+        `Dataset catalog source "${record.sourceType}" unlisted must be an array of names, each with its Error.`
+      );
+    }
+    return { sourceType: record.sourceType, datasets, unlisted: record.unlisted, error: record.error };
   });
   return records;
 }
@@ -281,18 +282,20 @@ function errorFromUnknown(error, context) {
   if (error instanceof Error) {
     return error;
   }
-  return new TypeError(`${context} rejected with a non-Error value.`, {
+  return new ContractError('dataset-controls-rejection', `${context} rejected with a non-Error value.`, {
     cause: error
   });
 }
 
-function datasetSelectionValue(sourceType, datasetId) {
+/** What the select's values of one source's datasets begin with. */
+function datasetSelectionPrefix(sourceType) {
   requireNonEmptyString(sourceType, 'Dataset selection source type');
+  return `dataset:${encodeURIComponent(sourceType)}:`;
+}
+
+function datasetSelectionValue(sourceType, datasetId) {
   requireNonEmptyString(datasetId, 'Dataset selection id');
-  return (
-    `dataset:${encodeURIComponent(sourceType)}:` +
-    encodeURIComponent(datasetId)
-  );
+  return datasetSelectionPrefix(sourceType) + encodeURIComponent(datasetId);
 }
 
 export function initDatasetControls(options) {
@@ -311,31 +314,30 @@ export function initDatasetControls(options) {
   requireExactKeys(callbacks, DATASET_CALLBACK_KEYS, 'Dataset control callbacks');
   for (const callbackName of DATASET_CALLBACK_KEYS) {
     if (typeof callbacks[callbackName] !== 'function') {
-      throw new TypeError(
+      throw new ContractError('dataset-controls-callback',
         `Dataset control callback ${callbackName} must be a function.`
       );
     }
   }
   if (typeof reloadDataset !== 'function') {
-    throw new TypeError('Dataset controls reloadDataset must be a function.');
+    throw new ContractError('dataset-controls-callback', 'Dataset controls reloadDataset must be a function.');
   }
   if (typeof resizeOpenCells !== 'function') {
-    throw new TypeError('Dataset controls resizeOpenCells must be a function.');
+    throw new ContractError('dataset-controls-callback', 'Dataset controls resizeOpenCells must be a function.');
   }
   if (typeof clearDataset !== 'function') {
-    throw new TypeError('Dataset controls clearDataset must be a function.');
+    throw new ContractError('dataset-controls-callback', 'Dataset controls clearDataset must be a function.');
   }
   if (
     datasetChanges === null ||
     typeof datasetChanges !== 'object' ||
     typeof datasetChanges.begin !== 'function' ||
     typeof datasetChanges.beginStartup !== 'function' ||
-    typeof datasetChanges.beginIfNoActionSince !== 'function' ||
+    typeof datasetChanges.onAction !== 'function' ||
     typeof datasetChanges.whenSettled !== 'function' ||
-    typeof datasetChanges.settled !== 'boolean' ||
-    !Number.isSafeInteger(datasetChanges.actionSequence)
+    typeof datasetChanges.settled !== 'boolean'
   ) {
-    throw new TypeError(
+    throw new ContractError('dataset-controls-coordinator',
       'Dataset controls require the dataset-change coordinator.'
     );
   }
@@ -372,6 +374,8 @@ export function initDatasetControls(options) {
     'show',
     'showLoading',
     'showNone',
+    'showSynthetic',
+    'shownName',
     'refreshFacts',
     'showLoadedConnectivityEdges'
   ]) {
@@ -383,7 +387,7 @@ export function initDatasetControls(options) {
     typeof ownerDocument !== 'object' ||
     typeof ownerDocument.createElement !== 'function'
   ) {
-    throw new TypeError('Dataset select must provide an ownerDocument.');
+    throw new ContractError('dataset-select-document', 'Dataset select must provide an ownerDocument.');
   }
   // The recovery notice explains the selector standing next to it, so it lives
   // in the selector's own control block rather than in the dataset info panel,
@@ -393,6 +397,8 @@ export function initDatasetControls(options) {
     'appendChild'
   ]);
   const datasetOptionsByKey = new Map();
+  /** What each listed option was made of (`DatasetSummary`): its label is written again as its cells change. */
+  const listedSummaries = new WeakMap();
   /**
    * The name each dataset gives itself, by `datasetSelectionValue`: what the
    * Dataset box shows for it (a file's name, a record's title, a server's
@@ -406,6 +412,8 @@ export function initDatasetControls(options) {
   const activeWork = new Set();
   let noneDatasetOption = null;
   let unlistedDatasetOption = null;
+  /** What the dropdown shows for an open dataset it does not offer (`labelPicker`). */
+  let unlistedDatasetLabel = UNLISTED_SAMPLE_LABEL;
   let catalogGeneration = 0;
   // The dataset choice these controls are presenting: the newest change the
   // user made here, while it loads. Null once it has settled.
@@ -421,22 +429,17 @@ export function initDatasetControls(options) {
   let pickerReachedFor = false;
   let datasetConnections = null;
   let catalogRetryInFlight = false;
-  // Whether the samples' files are read for the picker (their names and
-  // cell counts): from the start when no link or server is connected, else
-  // once the person reaches for the picker (`describeListedSamples`).
-  let samplesWanted = false;
-  // The samples the picker lists by their `datasets.json` entries only,
-  // while their files are not read; false once they are described.
-  let samplesListedAsEntries = false;
   // The operation the visible notice offers to repeat, or null when nothing
   // has failed. A notice without one would be an affordance that does nothing.
   let noticeRetry = null;
+  // What the last listing could not read (its notice), also while an opening's failure stands in its place.
+  let listingFailure = null;
   let destroyed = false;
   let destroyPromise = null;
 
   function assertAlive() {
     if (destroyed) {
-      throw new Error('Dataset controls are unavailable after destroy().');
+      throw Object.assign(new Error('Dataset controls are unavailable after destroy().'), { code: 'dataset-controls-destroyed' });
     }
   }
 
@@ -462,6 +465,20 @@ export function initDatasetControls(options) {
   }
 
   /**
+   * Say a failure about the dataset shown or asked for. It is withdrawn when
+   * the next dataset begins to open: beside that one it would say something
+   * no longer true.
+   *
+   * @param {string} message
+   * @param {string} details
+   * @param {Object} [card]
+   */
+  function sayDatasetFailure(message, details, card) {
+    const id = showSessionStatus(message, true, details, card);
+    if (id !== null) getOpeningProgress().untilNextOpening(id);
+  }
+
+  /**
    * Begin one dataset change for a choice the user just made. The
    * transaction is begun before any of the choice's own work, so the load in
    * flight — whoever started it — is aborted at once and can neither keep
@@ -476,26 +493,26 @@ export function initDatasetControls(options) {
     return adoptDatasetSelectionIntent(datasetChanges.begin(), pending);
   }
 
-  /**
-   * Begin the change only if the user did nothing that decides the dataset
-   * since `sequence` was read: a connection that turns out to hold one
-   * dataset replaces the loads that were running when the user clicked
-   * Connect, but never a choice made or a session applied after that.
-   */
-  function beginDatasetSelectionIntentIfNoActionSince(sequence, pending) {
-    assertAlive();
-    const transaction = datasetChanges.beginIfNoActionSince(sequence);
-    return transaction === null
-      ? null
-      : adoptDatasetSelectionIntent(transaction, pending);
-  }
-
   function adoptDatasetSelectionIntent(transaction, pending) {
     requirePendingSelection(pending);
     const intent = Object.freeze({ pending, transaction });
     activeDatasetSelectionIntent = intent;
     presentPendingSelection();
     return intent;
+  }
+
+  /** Whether the choice still loading is a dataset the picker offers from `sourceType`. */
+  function opensDatasetFrom(sourceType) {
+    const intent = datasetChoiceOpening();
+    return intent !== null && intent.pending.value?.startsWith(datasetSelectionPrefix(sourceType)) === true;
+  }
+
+  /**
+   * Stop the choice still loading when it is a dataset `sourceType` offers,
+   * as its Cancel does: its source is being closed by the person.
+   */
+  function stopOpeningFrom(sourceType) {
+    if (opensDatasetFrom(sourceType)) datasetChoiceOpening().transaction.cancel();
   }
 
   function requirePendingSelection(pending) {
@@ -572,8 +589,8 @@ export function initDatasetControls(options) {
       pendingDatasetOption.value = PENDING_DATASET_VALUE;
       pendingDatasetOption.disabled = true;
       // A file, a link or a server being opened is not a choice of the
-      // dropdown: it shows "—", and the Dataset box says what is opening.
-      pendingDatasetOption.textContent = UNLISTED_DATASET_LABEL;
+      // dropdown: it invites one, and the Dataset box says what is opening.
+      pendingDatasetOption.textContent = unlistedDatasetLabel;
       datasetSelect.appendChild(pendingDatasetOption);
       pendingDatasetOption.selected = true;
       showOptionTexts();
@@ -633,10 +650,13 @@ export function initDatasetControls(options) {
    * time: a connected catalog that holds several datasets (a link, a
    * server), else the samples. A file from this computer, or a connection
    * that holds one dataset, is never a choice there: the Dataset box names it.
+   * A connection it lists keeps its line and its Disconnect whatever is shown
+   * (`dataset-connections.js` `followPicker`).
    */
   function pickerSourcesOf(records) {
     const catalogs = records.filter(record =>
-      CONNECTION_SOURCE_TYPES.has(record.sourceType) && record.datasets.length > 1
+      CONNECTION_SOURCE_TYPES.has(record.sourceType) && record.datasets.length > 0 &&
+        record.datasets.length + record.unlisted.length > 1
     );
     if (catalogs.length > 0) return catalogs;
     return records.filter(record =>
@@ -644,11 +664,16 @@ export function initDatasetControls(options) {
     );
   }
 
-  /** Name the dropdown by what it lists: the samples, or a catalog's host. */
+  /**
+   * Name the dropdown by what it lists: the samples, or a catalog's host. The
+   * connections hear which of them it lists.
+   */
   function labelPicker(sources) {
+    datasetConnections?.followPicker(sources.map(record => record.sourceType));
+    const catalog = sources.find(record => record.sourceType !== 'local-demo');
+    unlistedDatasetLabel = catalog === undefined ? UNLISTED_SAMPLE_LABEL : UNLISTED_CATALOG_LABEL;
     const label = datasetSelect.labels?.[0] ?? null;
     if (label === null) return;
-    const catalog = sources.find(record => record.sourceType !== 'local-demo');
     const text = catalog === undefined
       ? SAMPLE_PICKER_LABEL
       : `Dataset from ${connectionName(catalog.sourceType)}`;
@@ -684,7 +709,7 @@ export function initDatasetControls(options) {
       unlistedDatasetOption = ownerDocument.createElement('option');
       unlistedDatasetOption.value = UNLISTED_DATASET_VALUE;
       unlistedDatasetOption.disabled = true;
-      unlistedDatasetOption.textContent = UNLISTED_DATASET_LABEL;
+      unlistedDatasetOption.textContent = unlistedDatasetLabel;
       datasetSelect.appendChild(unlistedDatasetOption);
     }
     return unlistedDatasetOption;
@@ -697,8 +722,8 @@ export function initDatasetControls(options) {
   }
 
   /**
-   * Show one open dataset in the dropdown: its own option, or "—" when the
-   * dropdown does not offer it.
+   * Show one open dataset in the dropdown: its own option, or the
+   * invitation to choose one when the dropdown does not offer it.
    */
   function selectDatasetOption(sourceType, datasetId) {
     const value = datasetSelectionValue(sourceType, datasetId);
@@ -706,18 +731,18 @@ export function initDatasetControls(options) {
       retireUnlistedDatasetOption();
       chooseDatasetValue(value);
       if (datasetSelect.value !== value) {
-        throw new Error(
+        throw Object.assign(new Error(
           `Dataset select could not represent "${sourceType}/${datasetId}".`
-        );
+        ), { code: 'dataset-select-choice-missing' });
       }
       return;
     }
     ensureUnlistedDatasetOption();
     chooseDatasetValue(UNLISTED_DATASET_VALUE);
     if (datasetSelect.value !== UNLISTED_DATASET_VALUE) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Dataset select could not represent "${sourceType}/${datasetId}" as unlisted.`
-      );
+      ), { code: 'dataset-select-choice-missing' });
     }
   }
 
@@ -729,21 +754,23 @@ export function initDatasetControls(options) {
       metadata.name,
       datasetOptionLabel(metadata, sourceType)
     );
-    option.dataset.cells = String(metadata.stats.n_cells);
+    listedSummaries.set(option, metadata);
     return option;
   }
 
   /**
-   * What the picker says of one described dataset: its name and cell count;
-   * while a subsample of it is open, the open cells of every cell
+   * What the picker says of one dataset: its name, its cell count and the
+   * dimensions of its maps, each where its listing says it; while a
+   * subsample of it is open, the open cells of every cell
    * (`formatOpenCells`), as every count of them is said.
    */
   function datasetOptionLabel(metadata, sourceType) {
     const subset = openSubsetOf(sourceType, metadata.id);
-    const cells = subset === null
-      ? formatOpenCells(metadata.stats.n_cells, null, formatCompactCount)
-      : formatOpenCells(subset.kept.length, subset.nObs, formatCompactCount);
-    return `${metadata.name} (${cells})`;
+    let cells = null;
+    if (subset !== null) cells = formatOpenCells(subset.kept.length, subset.nObs, formatCompactCount);
+    else if (metadata.stats.n_cells !== null) cells = formatOpenCells(metadata.stats.n_cells, null, formatCompactCount);
+    const facts = [cells, dimensionsLabel(metadata.dimensions)].filter(Boolean).join(' · ');
+    return facts === '' ? metadata.name : `${metadata.name} (${facts})`;
   }
 
   /** The open subsample of this dataset (`getCellSubset`), or null: it is not open, or every cell of it is. */
@@ -755,21 +782,16 @@ export function initDatasetControls(options) {
     return subset?.kept != null ? subset : null;
   }
 
-  /** Say each described dataset's cells again: the open cells changed, or another dataset is open. */
+  /** Say each listed dataset's cells again: the open cells changed, or another dataset is open. */
   function relabelDatasetOptions() {
     for (const option of datasetOptionsByKey.values()) {
-      if (option.dataset.cells === undefined) continue;
-      const label = datasetOptionLabel(
-        { id: option.dataset.datasetId, name: option.dataset.datasetName, stats: { n_cells: Number(option.dataset.cells) } },
-        option.dataset.sourceType
-      );
-      option.dataset.label = label;
+      option.dataset.label = datasetOptionLabel(listedSummaries.get(option), option.dataset.sourceType);
       showOptionText(option);
     }
   }
 
   /**
-   * What a listed option says: its label (name and cells), or, the one
+   * What a listed option says: its label (name, cells and maps), or, the one
    * chosen while the picker is at rest, its name alone (the Dataset card
    * above says its cells); the dataset being
    * opened says so after it. A native select's closed label is its chosen
@@ -795,23 +817,12 @@ export function initDatasetControls(options) {
     showOptionTexts();
   }
 
-  /**
-   * One entry of a catalog whose files are not described yet: its id and
-   * the name its path gives it, without counts.
-   */
-  function createCatalogEntryOption(entry, sourceType) {
-    requireExactKeys(entry, ['id', 'name'], 'Dataset catalog entry');
-    requireNonEmptyString(entry.id, 'Dataset catalog entry id');
-    requireNonEmptyString(entry.name, 'Dataset catalog entry name');
-    return createListedOption(sourceType, entry.id, entry.name, entry.name);
-  }
-
   function createListedOption(sourceType, datasetId, name, label) {
     const value = datasetSelectionValue(sourceType, datasetId);
     if (datasetOptionsByKey.has(value)) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Dataset option "${sourceType}/${datasetId}" already exists.`
-      );
+      ), { code: 'dataset-option-twice' });
     }
     const option = ownerDocument.createElement('option');
     option.value = value;
@@ -841,120 +852,6 @@ export function initDatasetControls(options) {
     noneDatasetOption = null;
     unlistedDatasetOption = null;
     openingDatasetOption = null;
-  }
-
-  /** Whether a link or a server is connected (`CONNECTION_SOURCE_TYPES`). */
-  function hasConnection() {
-    for (const sourceType of CONNECTION_SOURCE_TYPES) {
-      if (dataSourceManager.getSource(sourceType)?.isConnected?.() === true) return true;
-    }
-    return false;
-  }
-
-  /**
-   * The samples as `datasets.json` lists them, as one listing record
-   * (`{sourceType, datasets, error}`, the datasets `{id, name}` entries),
-   * or null when the page has no sample catalog.
-   */
-  async function listSampleEntries() {
-    const samples = dataSourceManager.getSource('local-demo');
-    if (typeof samples?.listCatalogEntries !== 'function') return null;
-    try {
-      const ended = lifecycleController.signal;
-      if (!(await awaitWithSignal(samples.isAvailable(), ended))) return null;
-      return { sourceType: 'local-demo', datasets: [...await awaitWithSignal(samples.listCatalogEntries(), ended)], error: null };
-    } catch (error) {
-      return { sourceType: 'local-demo', datasets: [], error: errorFromUnknown(error, 'Sample catalog') };
-    }
-  }
-
-  /**
-   * The person reached for the picker while it lists the samples by their
-   * entries: their files are read now, and each option gains its name and
-   * cell count in place (the open list stays open). From now on every
-   * listing describes them.
-   */
-  async function describeListedSamples() {
-    if (samplesWanted) return;
-    samplesWanted = true;
-    if (!samplesListedAsEntries) return;
-    const generation = catalogGeneration;
-    const samples = dataSourceManager.getSource('local-demo');
-    let datasets;
-    try {
-      // A listing never holds the teardown: it ends with these controls (a stalled link).
-      datasets = await awaitWithSignal(samples.listDatasets(), lifecycleController.signal);
-    } catch (error) {
-      if (!ownsCatalogGeneration(generation)) return;
-      setCatalogNotice(
-        describeFailedSources([{ sourceType: 'local-demo', datasets: [], error: errorFromUnknown(error, 'Sample catalog') }]),
-        retryCatalog
-      );
-      retryListingWhenOnline([error]);
-      return;
-    }
-    if (!ownsCatalogGeneration(generation)) return;
-    samplesListedAsEntries = false;
-    for (const metadata of datasets) {
-      requireDatasetSummary(metadata, 'local-demo', 'Dataset option metadata');
-      rememberDatasetName('local-demo', metadata.id, metadata.name);
-      const option = datasetOptionsByKey.get(datasetSelectionValue('local-demo', metadata.id));
-      if (option === undefined) continue;
-      const label = datasetOptionLabel(metadata, 'local-demo');
-      option.dataset.datasetName = metadata.name;
-      option.dataset.cells = String(metadata.stats.n_cells);
-      option.dataset.label = label;
-      showOptionText(option);
-    }
-  }
-
-  /**
-   * The sample catalog's files are read for the listing only once the
-   * dataset being opened has its first view, so list the entries
-   * `datasets.json` names meanwhile: the select offers them at once and says
-   * which one is opening. The full listing replaces them when it arrives.
-   */
-  async function presentCatalogEntries(generation) {
-    const samples = dataSourceManager.getSource('local-demo');
-    if (typeof samples?.listCatalogEntries !== 'function') return;
-    let entries;
-    try {
-      entries = await awaitWithSignal(samples.listCatalogEntries(), lifecycleController.signal);
-      // A connected catalog takes the picker (pickerSourcesOf).
-      for (const sourceType of CONNECTION_SOURCE_TYPES) {
-        const source = dataSourceManager.getSource(sourceType);
-        if (typeof source?.isAvailable === 'function' && await awaitWithSignal(source.isAvailable(), lifecycleController.signal)) {
-          return;
-        }
-      }
-    } catch {
-      // The full listing reports what failed.
-      return;
-    }
-    if (
-      !ownsCatalogGeneration(generation) ||
-      !catalogIsPopulating() ||
-      !Array.isArray(entries) ||
-      entries.length === 0
-    ) {
-      return;
-    }
-    labelPicker([{ sourceType: 'local-demo', datasets: entries }]);
-    datasetSelect.replaceChildren();
-    forgetDatasetOptions();
-    ensureNoneDatasetOption();
-    for (const entry of entries) {
-      datasetSelect.appendChild(createCatalogEntryOption(entry, 'local-demo'));
-    }
-    const currentId = dataSourceManager.getCurrentDatasetId();
-    const currentSourceType = dataSourceManager.getCurrentSourceType();
-    if (currentId === null) {
-      chooseDatasetValue(NONE_DATASET_VALUE);
-    } else {
-      selectDatasetOption(currentSourceType, currentId);
-    }
-    setControlAvailability(datasetSelect, null);
-    presentPendingSelection();
   }
 
   // =========================================================================
@@ -1003,7 +900,7 @@ export function initDatasetControls(options) {
   function setCatalogNotice(message, retry) {
     requireNonEmptyString(message, 'Dataset catalog notice message');
     if (typeof retry !== 'function') {
-      throw new TypeError('Dataset notice retry must be a function.');
+      throw new ContractError('dataset-notice-retry', 'Dataset notice retry must be a function.');
     }
     noticeRetry = retry;
     catalogNoticeMessageEl.textContent = message;
@@ -1020,7 +917,19 @@ export function initDatasetControls(options) {
    * the failure's explanation and retry off the screen.
    */
   function clearListingNotice() {
+    listingFailure = null;
     if (noticeRetry === null || noticeRetry === retryCatalog) clearCatalogNotice();
+  }
+
+  /**
+   * The failed opening the notice explains is over: a dataset, or None, is
+   * on screen. What the listing could not read is missing from it still, so
+   * its own notice stays, or comes back.
+   */
+  function retireOpeningNotice() {
+    if (noticeRetry === retryCatalog) return;
+    clearCatalogNotice();
+    if (listingFailure !== null) setCatalogNotice(listingFailure, retryCatalog);
   }
 
   function clearCatalogNotice() {
@@ -1046,12 +955,11 @@ export function initDatasetControls(options) {
    * diagnostics, so they are never shown; the cause the loader published on
    * the error is what reaches the user.
    *
-   * @param {{sourceType: string, error: Error|null}[]} records
+   * @param {{sourceType: string, datasets: ReadonlyArray<Object>, unlisted: ReadonlyArray<{name: string, error: Error}>, error: Error|null}[]} records
    * @returns {string|null}
    */
   function describeFailedSources(records) {
     const failed = records.filter(record => record.error !== null);
-    if (failed.length === 0) return null;
     // Sources that failed the same way belong in one sentence; sources that
     // failed differently must not be given a shared cause they do not have.
     const byCause = new Map();
@@ -1065,17 +973,38 @@ export function initDatasetControls(options) {
         group.names.push(name);
       }
     }
-    return [...byCause.values()]
-      .map(group => describeDataSourceFailure(
-        formatSourceList(group.names),
-        'could not be loaded',
-        group.error
-      ))
-      .join(' ');
+    const sentences = [...byCause.values()].map(group => describeDataSourceFailure(
+      formatNameList(group.names),
+      'could not be loaded',
+      group.error
+    ));
+    // A source that lists the rest: each dataset it could not read is named.
+    for (const { sourceType, datasets, unlisted } of records) {
+      if (unlisted.length === 0) continue;
+      sentences.push(`${hostSourceName(sourceType)}: ${describeUnlistedDatasets(unlisted, { all: datasets.length === 0 })}`);
+    }
+    return sentences.length === 0 ? null : sentences.join(' ');
   }
 
-  // Retrying the catalog is the refreshing pass: it clears the per-source
-  // failures the manager cached, which a plain re-read would keep returning.
+  /**
+   * Say beside the picker what these listings could not read, with the retry
+   * that asks for it again; nothing when they read everything. The notice of
+   * a failed opening is on screen until it is over (`retireOpeningNotice`).
+   *
+   * @returns {string|null} What was, or will be, said
+   */
+  function noticeFailedListings(records) {
+    const message = describeFailedSources(records);
+    if (message === null) return null;
+    listingFailure = message;
+    if (noticeRetry === null || noticeRetry === retryCatalog) setCatalogNotice(message, retryCatalog);
+    retryListingWhenOnline(records.flatMap(record => [record.error, ...record.unlisted.map(each => each.error)]));
+    return message;
+  }
+
+  // Retrying the catalog is the refreshing pass: it asks again for what
+  // failed, a whole source or single datasets of one, which a plain re-read
+  // would keep returning as failed.
   const retryCatalog = () => populateDatasetDropdown({ refresh: true });
 
   function handleCatalogRetryClick() {
@@ -1134,7 +1063,7 @@ export function initDatasetControls(options) {
 function updateDatasetInfo(metadata, sourceTypeOverride = null) {
   if (metadata === null) {
     if (sourceTypeOverride !== null) {
-      throw new TypeError(
+      throw new ContractError('dataset-none-source',
         'Dataset sourceTypeOverride must be null for the None state.'
       );
     }
@@ -1187,9 +1116,15 @@ function refreshOpenCells(metadata) {
 /**
  * Refresh dataset-aware UI (field dropdowns, gene search, info panel, dimension controls)
  * @param {Object|null} metadata - Dataset metadata
+ * @param {string|null} [syntheticName] - With no dataset (null metadata), the
+ *   name of the synthetic cells shown instead (the Benchmark's), which the
+ *   Dataset box names
  */
-function refreshDatasetUI(metadata) {
+function refreshDatasetUI(metadata, syntheticName = null) {
   assertAlive();
+  if (syntheticName !== null && metadata !== null) {
+    throw new ContractError('synthetic-cells-no-dataset', 'Synthetic cells are shown with no dataset open.');
+  }
   renderFieldSelects();
   renderDeletedFieldsSection();
   initGeneExpressionDropdown();
@@ -1205,7 +1140,16 @@ function refreshDatasetUI(metadata) {
   const currentSourceType = currentMetadata === null
     ? null
     : dataSourceManager.getCurrentSourceType();
-  updateDatasetInfo(currentMetadata, currentSourceType);
+  if (syntheticName === null) {
+    updateDatasetInfo(currentMetadata, currentSourceType);
+  } else {
+    // Synthetic cells are shown but are no choice of the menu: it invites
+    // one, as for a file opened, and None stays a choice that clears them.
+    ensureNoneDatasetOption();
+    ensureUnlistedDatasetOption();
+    chooseDatasetValue(UNLISTED_DATASET_VALUE);
+    datasetCard.showSynthetic(syntheticName);
+  }
   // The picker says the open cells of the dataset open now, every cell of the others.
   relabelDatasetOptions();
   // A new dataset enables its own representations.
@@ -1227,13 +1171,13 @@ async function populateDatasetDropdown(options = {}) {
     key => key !== 'refresh'
   );
   if (unsupportedOptions.length > 0) {
-    throw new TypeError(
+    throw new ContractError('dataset-catalog-options',
       'Dataset catalog population options support only: refresh.'
     );
   }
   const refresh = Object.hasOwn(options, 'refresh') ? options.refresh : false;
   if (typeof refresh !== 'boolean') {
-    throw new TypeError(
+    throw new ContractError('dataset-catalog-refresh-flag',
       'Dataset catalog population refresh must be a boolean.'
     );
   }
@@ -1256,38 +1200,18 @@ async function populateDatasetDropdown(options = {}) {
   }
 
   try {
-    // A link or a server holds the dataset on screen: the samples' files
-    // are read only once the person reaches for the picker (or retries).
-    const deferSamples = !samplesWanted && !refresh &&
-      dataSourceManager.getCurrentSourceType() !== 'local-demo' && hasConnection();
     debug.log('[UI] Calling getAllDatasets...');
     // A listing is a read the teardown cannot stop at its source (a stalled link): these controls
     // stop waiting for it when they end, so it never holds the teardown.
-    const listing = trackWork(awaitWithSignal(dataSourceManager.getAllDatasets(
-      deferSamples ? { refresh, skip: ['local-demo'] } : { refresh }
-    ), lifecycleController.signal));
-    if (!deferSamples) {
-      void trackWork(presentCatalogEntries(generation)).catch(error => {
-        console.error('[UI] Listing the catalog entries failed:', error);
-      });
-    }
-    const probed = requireCatalog(await listing);
+    const allSourceDatasets = requireCatalog(await trackWork(
+      awaitWithSignal(dataSourceManager.getAllDatasets({ refresh }), lifecycleController.signal)
+    ));
     if (!ownsCatalogGeneration(generation)) {
       return Object.freeze({ status: 'superseded' });
     }
-    // Deferred, the samples are listed by their entries when the picker
-    // lists them at all (no connected catalog of several datasets).
-    const sampleEntries = deferSamples && pickerSourcesOf(probed).length === 0
-      ? await listSampleEntries()
-      : null;
-    if (!ownsCatalogGeneration(generation)) {
-      return Object.freeze({ status: 'superseded' });
-    }
-    samplesListedAsEntries = sampleEntries !== null && sampleEntries.datasets.length > 0;
-    const allSourceDatasets = sampleEntries === null ? probed : [...probed, sampleEntries];
     // Every source's datasets, those the picker does not offer too (a link,
     // a server of one dataset, a file of this computer).
-    for (const { sourceType, datasets } of probed) {
+    for (const { sourceType, datasets } of allSourceDatasets) {
       for (const dataset of datasets) rememberDatasetName(sourceType, dataset.id, dataset.name);
     }
 
@@ -1295,13 +1219,11 @@ async function populateDatasetDropdown(options = {}) {
 
     // A failed source belongs on screen next to the selector it is missing
     // from. It never blocks the sources that answered.
-    const failureMessage = describeFailedSources(allSourceDatasets);
+    const failureMessage = noticeFailedListings(allSourceDatasets);
     if (failureMessage === null) {
       clearListingNotice();
       if (refresh) showSessionStatus('Dataset list reloaded', false);
     } else {
-      setCatalogNotice(failureMessage, retryCatalog);
-      retryListingWhenOnline(allSourceDatasets.map(record => record.error));
       if (refresh) showSessionStatus(failureMessage, true);
     }
 
@@ -1330,10 +1252,6 @@ async function populateDatasetDropdown(options = {}) {
         }
         datasetSelect.appendChild(group);
       }
-    } else if (listedSources[0] === sampleEntries) {
-      for (const entry of sampleEntries.datasets) {
-        datasetSelect.appendChild(createCatalogEntryOption(entry, 'local-demo'));
-      }
     } else {
       for (const dataset of listedSources[0].datasets) {
         datasetSelect.appendChild(
@@ -1342,8 +1260,8 @@ async function populateDatasetDropdown(options = {}) {
       }
     }
 
-    // Represent the exact active selection: its option, "—" for an open
-    // dataset the dropdown does not offer, or None.
+    // Represent the exact active selection: its option, the invitation for
+    // an open dataset the dropdown does not offer, or None.
     const currentId = dataSourceManager.getCurrentDatasetId();
     const currentSourceType = dataSourceManager.getCurrentSourceType();
     const currentMetadata = dataSourceManager.getCurrentMetadata();
@@ -1352,7 +1270,7 @@ async function populateDatasetDropdown(options = {}) {
       hasCurrentDataset !== (currentSourceType !== null) ||
       hasCurrentDataset !== (currentMetadata !== null)
     ) {
-      throw new TypeError(
+      throw new ContractError('dataset-selection-half-set',
         'Dataset manager current id, source type, and metadata must be published together.'
       );
     }
@@ -1365,21 +1283,20 @@ async function populateDatasetDropdown(options = {}) {
         'Current dataset metadata'
       );
       if (currentMetadata.id !== currentId) {
-        throw new TypeError(
+        throw new ContractError('dataset-manager-id-differs',
           'Current dataset metadata id must equal the manager dataset id.'
         );
       }
       // The dataset on screen stays shown when its source could not be
-      // listed this time (a sample file that failed to read, while the
-      // notice above offers the retry), when its source was not asked
-      // (`deferSamples`), or when it was opened while the listing was read:
-      // it is the "—" option until a listing offers it.
+      // listed this time (the notice above offers the retry), or when it was
+      // opened while the listing was read: it is the invitation until a
+      // listing offers it.
       selectDatasetOption(currentSourceType, currentId);
       updateDatasetInfo(currentMetadata, currentSourceType);
     } else {
       chooseDatasetValue(NONE_DATASET_VALUE);
       if (datasetSelect.value !== NONE_DATASET_VALUE) {
-        throw new Error('Dataset select could not represent the None state.');
+        throw Object.assign(new Error('Dataset select could not represent the None state.'), { code: 'dataset-select-none-missing' });
       }
       updateDatasetInfo(null);
     }
@@ -1405,6 +1322,7 @@ async function populateDatasetDropdown(options = {}) {
     // The whole enumeration failed, so the selector is empty and a page reload
     // would be the only way back. The notice carries the retry instead;
     // the notification is one sentence, its raw error under Details.
+    listingFailure = CATALOG_TOTAL_FAILURE_MESSAGE;
     setCatalogNotice(CATALOG_TOTAL_FAILURE_MESSAGE, retryCatalog);
     retryListingWhenOnline([exactError]);
     debug.error('[UI] The dataset list could not be loaded:', exactError);
@@ -1438,7 +1356,7 @@ async function handleDatasetChangeForIntent(
   requireNonEmptyString(sourceType, 'Selected dataset source type');
   requireNonEmptyString(loadMethod, 'Selected dataset load method');
   if (typeof startup !== 'boolean') {
-    throw new TypeError('Dataset change startup must be a boolean.');
+    throw new ContractError('dataset-startup-flag', 'Dataset change startup must be a boolean.');
   }
 
   // Choosing the dataset already on screen from its registered source ends
@@ -1466,9 +1384,9 @@ async function handleDatasetChangeForIntent(
 
     const source = sourceOverride ?? dataSourceManager.getSource(sourceType);
     if (source === null) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Dataset source "${sourceType}" is not registered or staged.`
-      );
+      ), { code: 'dataset-source-not-registered' });
     }
     const ready = await trackWork(reloadDataset({
         datasetId,
@@ -1484,9 +1402,9 @@ async function handleDatasetChangeForIntent(
       return ready === true;
     }
     if (ready !== true) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Dataset activation did not publish one ready generation.'
-      );
+      ), { code: 'dataset-not-opened' });
     }
 
     const metadata = dataSourceManager.getCurrentMetadata();
@@ -1496,15 +1414,15 @@ async function handleDatasetChangeForIntent(
       adoptedDatasetId !== datasetId ||
       adoptedSourceType !== sourceType
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Dataset manager did not publish the requested source and dataset.'
-      );
+      ), { code: 'dataset-other-opened' });
     }
     requireDatasetMetadata(metadata, sourceType, 'Selected dataset metadata');
     if (metadata.id !== datasetId) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Selected dataset metadata id does not match the requested dataset.'
-      );
+      ), { code: 'dataset-opened-id-differs' });
     }
 
     datasetReloaded = true;
@@ -1512,10 +1430,7 @@ async function handleDatasetChangeForIntent(
       return true;
     }
     updateDatasetInfo(metadata, sourceType);
-    // A dataset is on screen, so no earlier failure to show one is still
-    // true; a source the list could not read is still missing from it, and
-    // its notice keeps the retry.
-    if (noticeRetry !== retryCatalog) clearCatalogNotice();
+    retireOpeningNotice();
     // How the change went is the opening progress's to say (its outcome
     // notification): a toast here would say it twice.
     return true;
@@ -1558,9 +1473,8 @@ async function handleDatasetChangeForIntent(
     // and offers no retry.
     if (datasetReloaded) {
       debug.error('[UI] The page address could not be updated:', exactError);
-      showSessionStatus(
+      sayDatasetFailure(
         'The dataset opened, but the page address could not be updated.',
-        true,
         dataSourceFailureDetails(exactError)
       );
       return false;
@@ -1585,15 +1499,17 @@ async function handleDatasetChangeForIntent(
     );
     // The one notification of the failure: one sentence, with the raw error
     // under its Details (the console has it too). The opening only lets go.
-    // A host's answer says whose problem it is here too; only a cause
-    // nobody can name is the generic sentence.
-    const fault = describeHostFault(exactError);
-    showSessionStatus(
-      fault === null
+    // A failure written for the person is said as it is, and a host's answer
+    // says whose problem it is; only a cause nobody can name is the generic
+    // sentence.
+    const reason = isExplainedFailure(exactError) ? explainedSentence(exactError) : describeHostFault(exactError)?.sentence ?? null;
+    sayDatasetFailure(
+      reason === null
         ? `Could not open ${name === null ? 'the dataset' : `"${name}"`}.`
-        : `${name === null ? 'The dataset' : `"${name}"`} could not be opened: ${fault.sentence}`,
-      true,
-      dataSourceFailureDetails(exactError)
+        : `${name === null ? 'The dataset' : `"${name}"`} could not be opened: ${reason}`,
+      dataSourceFailureDetails(exactError),
+      // The card the opening had, as a job that failed.
+      { title: `Opening ${name ?? 'a dataset'}`, shortTitle: 'Opening a dataset', line: 'Could not be opened' }
     );
     return false;
   }
@@ -1717,9 +1633,9 @@ async function loadStartupDataset(selection) {
       );
       if (!ownsDatasetSelectionIntent(owner)) return 'superseded';
       if (ready !== true) {
-        throw new Error(
+        throw Object.assign(new Error(
           'Startup dataset activation did not publish one ready generation.'
-        );
+        ), { code: 'dataset-not-opened' });
       }
       return 'ready';
     } catch (error) {
@@ -1737,28 +1653,30 @@ async function loadStartupDataset(selection) {
 /**
  * Handle selecting the exact None state.
  *
+ * @param {Object} intentOwner
+ * @param {{asked?: boolean}} [options] - `asked`: the person was asked already about the work this loses
  * @returns {Promise<boolean>} Whether the dataset and UI were fully cleared
  */
-async function handleNoneDatasetSelectionForIntent(intentOwner) {
+async function handleNoneDatasetSelectionForIntent(intentOwner, { asked = false } = {}) {
   try {
 
-    const cleared = await trackWork(clearDataset(intentOwner.transaction));
+    const cleared = await trackWork(clearDataset(intentOwner.transaction, { asked }));
     if (!ownsDatasetSelectionIntent(intentOwner)) {
       return cleared === true;
     }
     if (cleared !== true) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Dataset clear did not publish one ready None generation.'
-      );
+      ), { code: 'dataset-not-closed' });
     }
     if (
       dataSourceManager.getCurrentDatasetId() !== null ||
       dataSourceManager.getCurrentSourceType() !== null ||
       dataSourceManager.getCurrentMetadata() !== null
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Dataset manager did not publish the exact None state.'
-      );
+      ), { code: 'dataset-not-closed' });
     }
 
     if (!ownsDatasetSelectionIntent(intentOwner)) {
@@ -1769,13 +1687,12 @@ async function handleNoneDatasetSelectionForIntent(intentOwner) {
     retireUnlistedDatasetOption();
     chooseDatasetValue(NONE_DATASET_VALUE);
     if (datasetSelect.value !== NONE_DATASET_VALUE) {
-      throw new Error('Dataset select could not represent the None state.');
+      throw Object.assign(new Error('Dataset select could not represent the None state.'), { code: 'dataset-select-none-missing' });
     }
     setControlAvailability(datasetSelect, null);
     // The user asked for no dataset and got it, so a failed switch they walked
     // away from is no longer something to retry.
-    clearCatalogNotice();
-    showSessionStatus(NO_DATASET_OPEN, false);
+    retireOpeningNotice();
     return true;
   } catch (error) {
     if (isCancellation(error)) {
@@ -1786,23 +1703,22 @@ async function handleNoneDatasetSelectionForIntent(intentOwner) {
     }
     const exactError = errorFromUnknown(error, 'Dataset clear');
     debug.error('[UI] The dataset could not be closed:', exactError);
-    showSessionStatus(
+    sayDatasetFailure(
       'The dataset could not be closed.',
-      true,
       dataSourceFailureDetails(exactError)
     );
     return false;
   }
 }
 
-async function handleNoneDatasetSelection() {
+async function handleNoneDatasetSelection(options) {
   const intent = beginDatasetSelectionIntent({
     label: CLOSING_DATASET_LABEL,
     value: NONE_DATASET_VALUE
   });
   return await runDatasetSelectionIntent(
     intent,
-    handleNoneDatasetSelectionForIntent
+    owner => handleNoneDatasetSelectionForIntent(owner, options)
   );
 }
 
@@ -1819,7 +1735,7 @@ function synchronizeDatasetEvent(rawEvent) {
     (event.previousDatasetId === null) !==
     (event.previousSourceType === null)
   ) {
-    throw new TypeError(
+    throw new ContractError('dataset-event-previous-half-set',
       'Dataset change event previous id and source type must be published together.'
     );
   }
@@ -1829,7 +1745,7 @@ function synchronizeDatasetEvent(rawEvent) {
     retireUnlistedDatasetOption();
     chooseDatasetValue(NONE_DATASET_VALUE);
     if (datasetSelect.value !== NONE_DATASET_VALUE) {
-      throw new Error('Dataset select could not represent the None state.');
+      throw Object.assign(new Error('Dataset select could not represent the None state.'), { code: 'dataset-select-none-missing' });
     }
     updateDatasetInfo(null);
     return;
@@ -1856,9 +1772,9 @@ function synchronizeDatasetSelectToCurrent() {
     activeSourceType === null &&
     activeDatasetId === null;
   if (!ownsDataset && !ownsNone) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Dataset manager published a partial active selection after reload.'
-    );
+    ), { code: 'dataset-selection-half-set' });
   }
   if (ownsDataset) {
     requireDatasetMetadata(
@@ -1867,9 +1783,9 @@ function synchronizeDatasetSelectToCurrent() {
       'Active dataset metadata after selection settlement'
     );
     if (activeMetadata.id !== activeDatasetId) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Active dataset metadata does not match its selected dataset id.'
-      );
+      ), { code: 'dataset-manager-id-differs' });
     }
     updateDatasetInfo(activeMetadata, activeSourceType);
     selectDatasetOption(activeSourceType, activeDatasetId);
@@ -1879,9 +1795,9 @@ function synchronizeDatasetSelectToCurrent() {
     updateDatasetInfo(null);
     chooseDatasetValue(NONE_DATASET_VALUE);
     if (datasetSelect.value !== NONE_DATASET_VALUE) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Dataset select cannot represent the active None state after reload.'
-      );
+      ), { code: 'dataset-select-none-missing' });
     }
   }
   setControlAvailability(datasetSelect, null);
@@ -1917,7 +1833,7 @@ async function handleDatasetSelectEventForIntent(event, intentOwner) {
       typeof event !== 'object' ||
       event.currentTarget !== datasetSelect
     ) {
-      throw new TypeError(
+      throw new ContractError('dataset-change-target',
         'Dataset change DOM event must be owned by the dataset select.'
       );
     }
@@ -1926,16 +1842,16 @@ async function handleDatasetSelectEventForIntent(event, intentOwner) {
       typeof datasetSelect.selectedOptions !== 'object' ||
       datasetSelect.selectedOptions.length !== 1
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Dataset select must publish exactly one selected option.'
-      );
+      ), { code: 'dataset-select-one-choice' });
     }
     const selectedOption = datasetSelect.selectedOptions[0];
     requireElement(selectedOption, 'Selected dataset option');
     if (selectedOption.value !== datasetSelect.value) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Selected dataset option must own the select value.'
-      );
+      ), { code: 'dataset-select-choice-value' });
     }
 
     const selectedValue = selectedOption.value;
@@ -1957,7 +1873,7 @@ async function handleDatasetSelectEventForIntent(event, intentOwner) {
       selectedValue === EMPTY_CATALOG_VALUE ||
       selectedValue === CATALOG_ERROR_VALUE
     ) {
-      throw new Error('A non-selectable dataset status option was selected.');
+      throw Object.assign(new Error('A non-selectable dataset status option was selected.'), { code: 'dataset-select-status-chosen' });
     }
 
     const sourceType = requireNonEmptyString(
@@ -1969,9 +1885,9 @@ async function handleDatasetSelectEventForIntent(event, intentOwner) {
       'Selected dataset option id'
     );
     if (selectedValue !== datasetSelectionValue(sourceType, datasetId)) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Selected dataset option value does not match its exact source and id.'
-      );
+      ), { code: 'dataset-select-choice-value' });
     }
     const ready = await handleDatasetChangeForIntent(
       datasetId,
@@ -2001,9 +1917,8 @@ async function handleDatasetSelectEventForIntent(event, intentOwner) {
     const exactError = errorFromUnknown(error, 'Dataset selection event');
     synchronizeTerminalDatasetSelectionFailure();
     debug.error('[UI] A dataset choice could not be applied:', exactError);
-    showSessionStatus(
+    sayDatasetFailure(
       'That dataset choice could not be applied.',
-      true,
       dataSourceFailureDetails(exactError)
     );
   }
@@ -2024,7 +1939,7 @@ async function handleDatasetSelectEventForIntent(event, intentOwner) {
       || initialDatasetId === null
       || initialSourceType === null
     ) {
-      throw new TypeError(
+      throw new ContractError('dataset-selection-half-set',
         'Initial dataset state must be either complete or the exact None state.'
       );
     }
@@ -2034,7 +1949,7 @@ async function handleDatasetSelectEventForIntent(event, intentOwner) {
       'Initial dataset metadata'
     );
     if (initialMetadata.id !== initialDatasetId) {
-      throw new TypeError(
+      throw new ContractError('dataset-manager-id-differs',
         'Initial dataset metadata id must equal the manager dataset id.'
       );
     }
@@ -2060,40 +1975,29 @@ async function handleDatasetSelectEventForIntent(event, intentOwner) {
     handleDatasetSelectDomEvent,
     { signal: lifecycleController.signal }
   );
-  // The chosen option's text follows the picker (`showOptionText`): left.
+  // The chosen option's text follows the picker (`showOptionText`): left, reached for.
   datasetSelect.addEventListener('blur', () => reachForPicker(false), { signal: lifecycleController.signal });
-  // Reaching for the picker (pointer, focus, keyboard) is what asks for the
-  // samples' files while a link or a server holds the dataset on screen.
-  for (const type of ['pointerdown', 'focus', 'keydown']) {
-    datasetSelect.addEventListener(
-      type,
-      () => {
-        if (type !== 'keydown') reachForPicker(true);
-        if (destroyed || samplesWanted) return;
-        void invokeTracked(() => describeListedSamples()).catch(error => {
-          console.error('[UI] Describing the sample datasets failed:', error);
-        });
-      },
-      { signal: lifecycleController.signal }
-    );
+  for (const type of ['pointerdown', 'focus']) {
+    datasetSelect.addEventListener(type, () => reachForPicker(true), { signal: lifecycleController.signal });
   }
   datasetConnections = initDatasetConnections({
     datasetIntents: Object.freeze({
       activate: (intent, ...args) =>
         invokeTracked(() => activateDatasetForIntent(intent, ...args)),
       begin: pending => beginDatasetSelectionIntent(pending),
-      beginIfNoActionSince: (sequence, pending) =>
-        beginDatasetSelectionIntentIfNoActionSince(sequence, pending),
-      actionSequence: () => datasetChanges.actionSequence,
+      onAction: listener => datasetChanges.onAction(listener),
+      opensFrom: sourceType => opensDatasetFrom(sourceType),
       owns: intent => ownsDatasetSelectionIntent(intent),
       settle: intent => settleDatasetSelectionIntent(intent),
       settled: () => datasetChanges.settled,
+      stopOpeningFrom: sourceType => stopOpeningFrom(sourceType),
       whenSettled: () => datasetChanges.whenSettled()
     }),
-    clearDataset: () =>
-      invokeTracked(() => handleNoneDatasetSelection()),
+    clearDataset: options =>
+      invokeTracked(() => handleNoneDatasetSelection(options)),
     dom,
     dataSourceManager,
+    openSession: address => callbacks.openSession(address),
     populateDatasetDropdown: () =>
       invokeTracked(() => populateDatasetDropdown()),
     noneDatasetValue: NONE_DATASET_VALUE
@@ -2162,25 +2066,31 @@ async function handleDatasetSelectEventForIntent(event, intentOwner) {
    *
    * @param {{kind: 'sample'|'link'|'remote', dataset: string,
    *   locator?: string, url?: string}} record
+   * @param {{name?: string|null}} [options] - `name`: what the recording calls the dataset: what its opening is
+   *   called, and the dataset where its source does not list it (taken out since)
    * @returns {Promise<boolean>} Whether that dataset is now open.
    */
-  async function openDatasetSource(record) {
+  async function openDatasetSource(record, { name = null } = {}) {
     const sourceType = RECORDED_SOURCE_TYPES[record.kind];
     if (sourceType === undefined) {
-      throw new TypeError(`Unknown recorded dataset source "${record.kind}".`);
+      throw new ContractError('recorded-source-unknown', `Unknown recorded dataset source "${record.kind}".`);
     }
     const isOpen = () =>
       dataSourceManager.getCurrentSourceType() === sourceType &&
       dataSourceManager.getCurrentDatasetId() === record.dataset;
     try {
-      if (sourceType !== 'local-demo') {
+      if (sourceType === 'local-demo') {
+        dataSourceManager.sampleSource();
+      } else {
         const connected = await datasetConnections.openConnection(
           sourceType,
-          sourceType === 'link' ? record.locator : record.url
+          sourceType === 'link' ? record.locator : record.url,
+          { dataset: record.dataset, title: name }
         );
         if (!connected) return false;
         if (isOpen()) return true;
       }
+      if (datasetDisplayName(sourceType, record.dataset) === null) rememberDatasetName(sourceType, record.dataset, name);
       const ready = await handleDatasetChange(
         record.dataset,
         sourceType,
@@ -2198,7 +2108,9 @@ async function handleDatasetSelectEventForIntent(event, intentOwner) {
    * accession, a Cellucid server: `dataset-connections.js`
    * `routeTypedAddress`), and show its dataset: a connection whose datasets
    * are only listed (a catalog of several while another kind of source is
-   * shown, or one connected earlier) shows its default dataset. Failures are
+   * shown, or one connected earlier) shows its default dataset, or its first
+   * where its catalog names none: who asked for the address asked to see
+   * data. Failures are
    * said where the address bar's are (the opening, the notice).
    *
    * @param {string} text
@@ -2209,6 +2121,7 @@ async function handleDatasetSelectEventForIntent(event, intentOwner) {
   async function openTypedAddress(text, { signal = null } = {}) {
     const route = await datasetConnections.routeTypedAddress(text, { signal });
     if (route.kind === 'invalid') return { shown: false, problem: route.message };
+    if (route.kind === 'session') return { shown: false, problem: SESSION_ADDRESS };
     const sourceType = route.kind;
     const connected = await datasetConnections.openConnection(sourceType, route.value);
     if (!connected) return { shown: false, problem: null };
@@ -2251,20 +2164,24 @@ async function handleDatasetSelectEventForIntent(event, intentOwner) {
     const datasetId = dataSourceManager.getCurrentDatasetId();
     const sourceType = dataSourceManager.getCurrentSourceType();
     if (typeof datasetId !== 'string' || typeof sourceType !== 'string') {
-      throw new Error('No dataset is open to read again.');
+      throw Object.assign(new Error('No dataset is open to read again.'), { code: 'no-dataset-open' });
     }
     const source = dataSourceManager.getSource(sourceType);
     const annData = typeof source?.getAnnDataSource === 'function' ? source.getAnnDataSource(datasetId) : null;
     if (typeof annData?.reopenCells !== 'function') {
-      throw new Error('This dataset is not read from a file Cellucid can read again with other cells.');
+      throw Object.assign(new Error('This dataset is not read from a file Cellucid can read again with other cells.'), { code: 'dataset-not-read-from-file' });
     }
+    const name = datasetDisplayName(sourceType, datasetId);
     const intent = beginDatasetSelectionIntent({
-      label: readingAgainLabel(datasetDisplayName(sourceType, datasetId)),
+      label: readingAgainLabel(name),
       value: datasetSelectionValue(sourceType, datasetId)
     });
     return await runDatasetSelectionIntent(intent, async owner => {
       // Registered once the reading exists (a stopped signal cancels it at once).
       const stopWithCaller = onAbort(signal, () => owner.transaction.cancel());
+      // One opening, from the reading of the file until its cells are shown: both join it, and it is said once.
+      const opening = beginOpening({ title: name ?? 'Dataset', step: 'Reading the chosen cells', onCancel: () => owner.transaction.cancel() });
+      const stopLettingGo = onAbort(owner.transaction.signal, () => opening.dismiss({ failed: true }));
       try {
         let outcome;
         try {
@@ -2280,7 +2197,6 @@ async function handleDatasetSelectEventForIntent(event, intentOwner) {
           // never only to the console (a failed read of the picked file would
           // otherwise leave Apply doing nothing the person could see).
           debug.error('[UI] The open cells could not be read again:', error);
-          const name = datasetDisplayName(sourceType, datasetId);
           // One sentence, by the one classification of read failures
           // (`describeDataSourceFailure`): the person's notice, and the
           // answer of the action or move that asked (`failure`).
@@ -2289,32 +2205,74 @@ async function handleDatasetSelectEventForIntent(event, intentOwner) {
             'could not be read again with these cells',
             error
           ) + ' The cells open before are still open.';
-          showSessionStatus(failure, true, dataSourceFailureDetails(error));
+          sayDatasetFailure(failure, dataSourceFailureDetails(error));
           return { shown: false, inPlace: false, failure };
         }
-        if (outcome.inPlace === true) return { shown: true, inPlace: true };
+        if (outcome.inPlace === true) {
+          opening.end();
+          return { shown: true, inPlace: true };
+        }
         try {
           const shown = await handleDatasetChangeForIntent(datasetId, sourceType, DATA_LOAD_METHODS.SUBSAMPLE, source, owner);
+          if (shown === true) opening.end();
           return { shown: shown === true, inPlace: false };
         } catch (error) {
           if (isCancellation(error)) return { shown: false, inPlace: false };
           throw error;
         }
       } finally {
+        // Not shown: why is said above, or by the change itself, never by the opening's card as well.
+        opening.dismiss({ failed: true });
+        stopLettingGo();
         stopWithCaller();
       }
     });
   }
 
+  /**
+   * Open the dataset shown again, as its host has it now: it changed since
+   * this browser kept the copy that is open (`data/link-copy.js`). A link is
+   * connected to anew; a sample opens from the samples listed anew. What
+   * is open stays until the new version is ready, and when it cannot be read.
+   *
+   * @returns {Promise<boolean>} Whether the new version is shown
+   */
+  async function openNewVersion() {
+    const datasetId = dataSourceManager.getCurrentDatasetId();
+    const sourceType = dataSourceManager.getCurrentSourceType();
+    const source = dataSourceManager.getSource(sourceType);
+    if (sourceType === 'link') return datasetConnections.openConnection(sourceType, source.getAddressLocator(), { again: datasetId });
+    const intent = beginDatasetSelectionIntent({ label: openingLabel(sourceType, datasetId), value: datasetSelectionValue(sourceType, datasetId) });
+    try {
+      return await runDatasetSelectionIntent(intent, owner =>
+        handleDatasetChangeForIntent(datasetId, sourceType, DATA_LOAD_METHODS.DATASET_DROPDOWN, source.again(), owner));
+    } catch (error) {
+      if (isCancellation(error)) return false;
+      throw error;
+    }
+  }
+
   return {
     catalogReady,
+    openNewVersion: () =>
+      invokeTracked(() => openNewVersion()),
     reopenOpenDataset: (cellSubset, how) =>
       invokeTracked(() => reopenOpenDataset(cellSubset, how)),
     clearDataset: () =>
       invokeTracked(() => handleNoneDatasetSelection()),
+    forgetLink: () =>
+      invokeTracked(() => datasetConnections.forgetLink()),
+    // Start over: no dataset, and no connection it came from. Resolves to
+    // whether nothing is open: the person may keep work that would be lost.
+    closeDataset: () =>
+      invokeTracked(async () => {
+        if (await handleNoneDatasetSelection() !== true) return false;
+        await datasetConnections.endConnections();
+        return true;
+      }),
     destroy,
-    openDatasetSource: record =>
-      invokeTracked(() => openDatasetSource(record)),
+    openDatasetSource: (record, options) =>
+      invokeTracked(() => openDatasetSource(record, options)),
     openTypedAddress: (text, options) =>
       invokeTracked(() => openTypedAddress(text, options)),
     // A dataset opened from this computer, reopened from the handle kept
@@ -2323,6 +2281,13 @@ async function handleDatasetSelectEventForIntent(event, intentOwner) {
       invokeTracked(() => datasetConnections.keptLocalFile(datasetId)),
     reopenLocalFile: datasetId =>
       invokeTracked(() => datasetConnections.reopenLocalFile(datasetId)),
+    // The browser's dialog for a file or a folder of this computer, inside
+    // the click that asks for it: what was chosen, or null; and its opening,
+    // which resolves whether it is the dataset open now.
+    pickLocal: kind =>
+      datasetConnections.pickLocal(kind),
+    openLocalPick: pick =>
+      invokeTracked(() => datasetConnections.openLocalPick(pick)),
     loadStartupDataset: selection =>
       invokeTracked(() => loadStartupDataset(selection)),
     populateDatasetDropdown: () =>
@@ -2330,6 +2295,8 @@ async function handleDatasetSelectEventForIntent(event, intentOwner) {
     refreshDatasetUI,
     refreshOpenCells,
     updateMappedDatasetFacts,
-    showLoadedConnectivityEdges
+    showLoadedConnectivityEdges,
+    // What the Dataset box names (`dataset-card.js` `shownName`): a figure's title and file name.
+    shownDatasetName: () => datasetCard.shownName()
   };
 }

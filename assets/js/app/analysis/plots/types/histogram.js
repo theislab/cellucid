@@ -10,10 +10,12 @@
  * and value. Without them it draws as it always has.
  */
 
-import { PlotFactory, PlotRegistry, COMMON_HOVER_STYLE } from '../plot-factory.js';
+import { BasePlot, hoverStyle } from '../plot-base.js';
+import { PlotFactory } from '../plot-factory.js';
+import { PlotRegistry } from '../../shared/plot-registry-utils.js';
 import { addReferenceLines, referenceLineTraces, requireReferenceLines } from '../reference-lines.js';
 import { escapeHtml } from '../../../utils/dom-utils.js';
-import { histogramSampleSteps, histogramSamples } from '../plotly-histogram-bins.js';
+import { histogramBins, histogramSampleSteps, histogramSamples } from '../plotly-histogram-bins.js';
 import { adoptFiniteNumbers } from '../../shared/number-utils.js';
 import { finishEachInSlices } from '../../shared/concurrency-utils.js';
 import { getComputeManager } from '../../operations/compute-manager.js';
@@ -43,6 +45,11 @@ function cachedSamples(pageData, nbins) {
     candidate.arrays.every((values, i) => values === pageData[i].values)
   ));
   return entry?.result ?? null;
+}
+
+/** The bins and samples of these pages: those computed already, or made here. */
+function samplesOf(pageData, nbins) {
+  return cachedSamples(pageData, nbins) ?? histogramSamples(pageData.map(pd => pd.values), nbins);
 }
 
 /**
@@ -105,6 +112,9 @@ function referenceLinesOf(options) {
   return requireReferenceLines(lines?.map(line => ({ axis: 'x', value: line?.x, label: line?.label })), 'histogram');
 }
 
+/** A bar's height as its hover says it, by `histnorm`: a share of 100 or of 1; the others as they are. */
+const HOVER_HEIGHTS = { percent: '%{y:.1f}%', probability: '%{y:.3~f}' };
+
 const histogramDefinition = {
   id: 'histogram',
   name: 'Histogram',
@@ -113,6 +123,9 @@ const histogramDefinition = {
   // What one mark stands for (`plot-picture.js` `marksOf`): an edge bar holds as few as one cell's value.
   marks: 'cells',
   supportedLayouts: ['side-by-side', 'overlay', 'stacked'],
+
+  // What a person can write of its axes (`plot-name-options.js`).
+  axes: { x: 'limits', y: 'limits' },
 
   defaultOptions: {
     nbins: 20,
@@ -152,8 +165,8 @@ const histogramDefinition = {
 
   buildTraces(pageData, options, layoutEngine) {
     const { nbins = 20, histnorm = '', cumulative = false, barmode = 'overlay', opacity = 0.7 } = options;
-    const { min: globalMin, max: globalMax, size: binSize, samples } =
-      cachedSamples(pageData, nbins) ?? histogramSamples(pageData.map(pd => pd.values), nbins);
+    const { min: globalMin, max: globalMax, samples } = samplesOf(pageData, nbins);
+    const xbins = histogramBins(globalMin, globalMax, nbins);
 
     const traces = PlotFactory.createTraces({
       pageData,
@@ -162,7 +175,7 @@ const histogramDefinition = {
       filterNumeric: true,
       minValues: 1,
       traceBuilder: (pd, color, i, opts) => {
-        const safePageName = escapeHtml(String(pd.pageName || ''));
+        const safePageName = escapeHtml(BasePlot.nameOfPage(pd));
         const trace = {
           type: 'histogram',
           name: safePageName,
@@ -171,13 +184,11 @@ const histogramDefinition = {
           cumulative: { enabled: cumulative },
           marker: { color, line: { color: 'rgba(0,0,0,0.1)', width: 0.5 } },
           opacity: barmode === 'overlay' ? opacity : 1,
-          hovertemplate: histnorm === 'percent' || histnorm === 'probability'
-            ? `${safePageName}<br>%{x}: %{y:.1f}%<extra></extra>`
-            : `${safePageName}<br>%{x}: %{y}<extra></extra>`,
-          hoverlabel: COMMON_HOVER_STYLE
+          hovertemplate: `${safePageName}<br>%{x}: ${HOVER_HEIGHTS[histnorm] ?? '%{y}'}<extra></extra>`,
+          hoverlabel: hoverStyle()
         };
 
-        trace.xbins = { start: globalMin, end: globalMax, size: binSize };
+        trace.xbins = { ...xbins };
 
         const sample = samples[i];
         if (sample !== null) {
@@ -215,13 +226,8 @@ const histogramDefinition = {
     return PlotFactory.render({ definition: this, pageData, options, container, layoutEngine });
   },
 
-  async update(figure, pageData, options, layoutEngine) {
-    await ensureHistogramSamples(pageData, options.nbins ?? 20);
-    return PlotFactory.update({ definition: this, figure, pageData, options, layoutEngine });
-  },
-
   exportCSV(pageData, options) {
-    return PlotFactory.exportHistogramCSV(pageData, options);
+    return PlotFactory.exportHistogramCSV(pageData, samplesOf(pageData, options.nbins ?? 20), options);
   }
 };
 

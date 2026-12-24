@@ -78,9 +78,10 @@ test.describe('in a window whose storage lasts', () => {
     test.skip(!(await workersKeepFiles(page)), 'this window gives a worker no storage that lasts');
 
     const pushed = await pushBoth(page);
-    // Each outcome says what its landing did: the embedding pushed with show was shown as asked, with nothing to note.
+    // Each outcome says what its landing did: the embedding pushed with show was shown as asked, with nothing to note; the graph
+    // is beside the one the file stores, which the next steps read.
     expect(pushed.embedding).toMatchObject({ name: 'X_pushed', arrays: [{ slot: 'obsm', key: 'X_pushed' }], cells: 300, notes: [], shown: true });
-    expect(pushed.graph).toMatchObject({ name: 'pushed_graph', arrays: [{ slot: 'obsp', key: 'pushed_graph' }], cells: 300, edges: 600, notes: [] });
+    expect(pushed.graph).toMatchObject({ name: 'pushed_graph', arrays: [{ slot: 'obsp', key: 'pushed_graph' }], cells: 300, edges: 600, notes: [expect.stringMatching(/connectivities.*pushed_graph/)] });
     expect(pushed.steps).toEqual(['Added X_pushed', 'Added pushed_graph']);
     expect(await presented(page)).toEqual([['pushed', 'obsm', 'X_pushed'], ['pushed', 'obsp', 'pushed_graph']]);
 

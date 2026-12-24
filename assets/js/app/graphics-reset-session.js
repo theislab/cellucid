@@ -7,10 +7,14 @@
  * (`viewer.onGraphicsReset`, `rendering/viewer.js`, "Lost and restored
  * graphics"); the renderer builds no UI of its own. This module shows
  * it: an app dialog (`#graphics-reset-dialog`, `wireAppDialog`) that says the
- * graphics are being restored, offers the session captured at the loss
- * (Save session) and, only once restoring failed, Reload. Nothing behind it
- * can be used meanwhile, so Escape and the backdrop leave it open; it closes
- * by itself when the graphics are back.
+ * graphics are being restored and offers the session captured at the loss
+ * (Save session) and Reload, from the start: a browser that never gives the
+ * context back sends no event to wait for, so Reload cannot wait for a
+ * failure. The words say whether a reload keeps the history (this browser
+ * keeps it unless `unkeptIfLeft` names work a reload would lose: then save
+ * first).
+ * Nothing behind it can be used meanwhile, so Escape and the backdrop leave it
+ * open; it closes by itself when the graphics are back.
  *
  * Nothing the person made lives on the GPU, so a restored context shows it
  * all again; the session is the guard for the case where it does not come
@@ -27,9 +31,11 @@ import { failureDetails, joinFailure, sayFailure } from '../utils/errors.js';
 import { cancel } from '../utils/abort.js';
 import { wireAppDialog } from './ui/components/app-dialog.js';
 
-/** What the dialog says in each phase. */
+/** What the dialog says in each phase; `lost` by whether this browser keeps the history. */
 const GRAPHICS_RESET_WORDS = Object.freeze({
   lost: 'The graphics were reset by the browser. Restoring them; your filters, selections, kept views and analyses are kept.',
+  kept: 'If they do not come back, Reload: this browser keeps the history.',
+  unkept: 'If they do not come back, save the session, then Reload: this browser is not keeping the history.',
   failed: 'The graphics could not be restored. Save the session, then reload the page to continue.',
 });
 
@@ -38,10 +44,11 @@ const GRAPHICS_RESET_WORDS = Object.freeze({
  * @param {{onGraphicsReset: Function}} options.viewer
  * @param {{createSessionBundle: (options: {choice: object}) => Promise<Blob>}} options.sessionSerializer
  * @param {import('../utils/notices.js').NoticeCards} options.notifications
+ * @param {() => object|null} options.unkeptIfLeft - The work a reload would lose now (`DatasetHistories.unkeptIfLeft`), or null
  * @param {Document} [options.ownerDocument]
  * @returns {() => void} Stop following the viewer.
  */
-export function keepSessionThroughGraphicsReset({ viewer, sessionSerializer, notifications, ownerDocument = document }) {
+export function keepSessionThroughGraphicsReset({ viewer, sessionSerializer, notifications, unkeptIfLeft, ownerDocument = document }) {
   const dialog = ownerDocument.getElementById('graphics-reset-dialog');
   const message = ownerDocument.getElementById('graphics-reset-message');
   const save = ownerDocument.getElementById('graphics-reset-save');
@@ -65,10 +72,11 @@ export function keepSessionThroughGraphicsReset({ viewer, sessionSerializer, not
     written = true;
   };
 
-  /** The dialog for `phase` (`lost`: restoring, no Reload; `failed`: Reload too). */
+  /** The dialog for `phase` (`lost`: restoring, and what a reload keeps; `failed`), Save session and Reload in each. */
   const show = phase => {
-    message.textContent = GRAPHICS_RESET_WORDS[phase];
-    reload.hidden = phase !== 'failed';
+    message.textContent = phase === 'lost'
+      ? `${GRAPHICS_RESET_WORDS.lost} ${GRAPHICS_RESET_WORDS[unkeptIfLeft() === null ? 'kept' : 'unkept']}`
+      : GRAPHICS_RESET_WORDS[phase];
     // Focus on the dialog's first offer: Save session.
     if (!dialog.open) owner.open(null, { focus: save });
   };
@@ -87,7 +95,8 @@ export function keepSessionThroughGraphicsReset({ viewer, sessionSerializer, not
   const unsubscribe = viewer.onGraphicsReset(phase => {
     if (phase === 'lost') {
       written = false;
-      // Everything, conversations included: the person's own work, kept for a reload.
+      // Everything, conversations included: the person's own work, kept for a reload. What is shown now, without
+      // waiting for a coloring still being read: offline it would not come, and the file is written before the page goes.
       captured = sessionSerializer.createSessionBundle({ choice: { ...SAVE_DEFAULTS, chats: true } }).catch(error => {
         console.error('[GraphicsReset] The session could not be captured at the graphics reset.', error);
         notifications.error(

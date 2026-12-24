@@ -531,14 +531,12 @@ test('the return-to-start keyframe does not consume a user keyframe number', asy
 
     // The list renders a "Return to Start" toggle once two keyframes exist.
     // Turning it on is a camera path action, applied once it is dispatched.
-    const [onListChange] = module.dom.keyframeList.listeners('change');
     const toggle = { checked: true };
-    onListChange({
-      target: {
-        closest: selector =>
-          (selector === '.cinematic-loopback-list-toggle' ? toggle : null)
-      }
-    });
+    const target = {
+      closest: selector =>
+        (selector === '.cinematic-loopback-list-toggle' ? toggle : null)
+    };
+    for (const listener of module.dom.keyframeList.listeners('change')) listener({ target });
     await new Promise(resolve => setTimeout(resolve, 0));
     environment.drainFrames();
 

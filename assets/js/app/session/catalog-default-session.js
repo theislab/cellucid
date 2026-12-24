@@ -3,27 +3,29 @@
  * `session` (`datasets.json`, `data/sources/anndata-catalog.js`), a
  * `.cellucid-session` file pinned by its exact byte length and SHA-256,
  * applied when the dataset is opened from the catalog. It is a starting view
- * (`published-default.js`: a format-4 session of one tracker of one root),
+ * (`published-default.js`: a format-5 session of one history of one root),
  * put back before the dataset's history starts, so the history starts from
  * it (`SessionSerializer.restorePublishedDefaultState`).
  *
  * Only a dataset of a catalog (the sample catalog, or a linked one) that
- * names a session owns one; every other dataset performs no request.
+ * names a session owns one; every other dataset performs no request. One
+ * read before is kept in this browser and asked for no more: its digest says
+ * which it is, so the dataset opens in it with no network too
+ * (`data/kept/link-copies.js`).
  *
  * @module session/catalog-default-session
  */
 
-import {
-  assertNonEmptyString,
-  requireMethod,
-} from './schema-contract.js';
+import { assertNonEmptyString } from './schema-contract.js';
 // `crypto.subtle` is secure-context only and has no non-secure counterpart, so
 // verifying a published state's advertised digest through it fails on exactly
 // the plain-HTTP LAN address the Python package is built to serve from.
 import { sha256Hex } from '../../utils/sha256.js';
-import { requireExactKeys, requirePlainRecord } from '../../utils/exact-record.js';
+import { requireExactKeys, requireMethod, requirePlainRecord } from '../../utils/exact-record.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { throwIfAborted, cancellationKind, requireSignal } from '../../utils/abort.js';
+import { ContractError } from '../../utils/errors.js';
+import { keepStartingView, keptStartingView } from '../../data/kept/link-copies.js';
 
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 const DESCRIPTOR_KEYS = Object.freeze([
@@ -46,7 +48,7 @@ export function classifyAdvertisedDatasetStateRestoreError(
     'Advertised dataset state error classification options'
   );
   if (typeof options.ownerAborted !== 'boolean') {
-    throw new TypeError(
+    throw new ContractError('default-session-owner-aborted',
       'Advertised dataset state ownerAborted must be boolean.'
     );
   }
@@ -68,7 +70,7 @@ function assertOwner(value, label) {
     || typeof value !== 'object'
     || Array.isArray(value)
   ) {
-    throw new TypeError(`${label} must be an object.`);
+    throw new ContractError('default-session-record', `${label} must be an object.`);
   }
   return value;
 }
@@ -79,7 +81,7 @@ function assertHttpUrl(value, label) {
   try {
     parsed = new URL(value);
   } catch {
-    throw new TypeError(`${label} must be an absolute HTTP(S) URL.`);
+    throw new ContractError('default-session-address', `${label} must be an absolute HTTP(S) URL.`);
   }
   if (
     (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
@@ -87,7 +89,7 @@ function assertHttpUrl(value, label) {
     || parsed.password !== ''
     || parsed.href !== value
   ) {
-    throw new TypeError(`${label} must be one canonical HTTP(S) URL.`);
+    throw new ContractError('default-session-address', `${label} must be one canonical HTTP(S) URL.`);
   }
   return parsed.href;
 }
@@ -103,7 +105,7 @@ function assertDatasetStateDescriptor(value) {
     'Dataset state identity id'
   );
   if (value.sourceType !== 'local-demo' && value.sourceType !== 'link') {
-    throw new TypeError(
+    throw new ContractError('default-session-source-type',
       'Dataset state descriptor source type must be local-demo or link.'
     );
   }
@@ -111,7 +113,7 @@ function assertDatasetStateDescriptor(value) {
     !Number.isSafeInteger(value.selectionRevision)
     || value.selectionRevision < 0
   ) {
-    throw new TypeError(
+    throw new ContractError('default-session-selection-revision',
       'Dataset state selection revision must be a non-negative safe integer.'
     );
   }
@@ -119,12 +121,12 @@ function assertDatasetStateDescriptor(value) {
     typeof value.sessionSha256 !== 'string'
     || !SHA256_PATTERN.test(value.sessionSha256)
   ) {
-    throw new TypeError(
+    throw new ContractError('default-session-sha256',
       'Dataset state SHA-256 must be one lowercase digest.'
     );
   }
   if (!Number.isSafeInteger(value.sessionBytes) || value.sessionBytes < 1) {
-    throw new TypeError(
+    throw new ContractError('default-session-byte-length',
       'Dataset state byte length must be a positive safe integer.'
     );
   }
@@ -156,9 +158,9 @@ function readCurrentDescriptor(manager) {
 function assertCurrentDescriptor(manager, expected) {
   const current = readCurrentDescriptor(manager);
   if (current === null || !descriptorsEqual(current, expected)) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Dataset generation changed before its default state restore completed.'
-    );
+    ), { code: 'default-session-dataset-changed' });
   }
 }
 
@@ -168,13 +170,13 @@ function assertResponse(response, owner) {
     || typeof response !== 'object'
     || Array.isArray(response)
   ) {
-    throw new TypeError(`${owner} response must be an object.`);
+    throw new ContractError('default-session-response', `${owner} response must be an object.`);
   }
   if (typeof response.ok !== 'boolean') {
-    throw new TypeError(`${owner} response ok must be boolean.`);
+    throw new ContractError('default-session-response', `${owner} response ok must be boolean.`);
   }
   if (!Number.isSafeInteger(response.status)) {
-    throw new TypeError(
+    throw new ContractError('default-session-response',
       `${owner} response status must be a safe integer.`
     );
   }
@@ -188,7 +190,7 @@ async function readBoundedBytes(response, signal, maxBytes, owner) {
     || typeof body !== 'object'
     || typeof body.getReader !== 'function'
   ) {
-    throw new TypeError(`${owner} response must expose a readable body.`);
+    throw new ContractError('default-session-response', `${owner} response must expose a readable body.`);
   }
   const reader = body.getReader();
   const chunks = [];
@@ -200,11 +202,11 @@ async function readBoundedBytes(response, signal, maxBytes, owner) {
       const result = await reader.read();
       requirePlainRecord(result, `${owner} stream result`);
       if (typeof result.done !== 'boolean') {
-        throw new TypeError(`${owner} stream done must be boolean.`);
+        throw new ContractError('default-session-stream', `${owner} stream done must be boolean.`);
       }
       if (result.done) break;
       if (!(result.value instanceof Uint8Array)) {
-        throw new TypeError(
+        throw new ContractError('default-session-stream',
           `${owner} stream chunks must be Uint8Array values.`
         );
       }
@@ -212,9 +214,9 @@ async function readBoundedBytes(response, signal, maxBytes, owner) {
       if (byteLength > maxBytes) {
         cancelledForSize = true;
         await reader.cancel();
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           `${owner} must not exceed ${formatCountOf(maxBytes, 'byte')}.`
-        );
+        ), { code: 'default-session-too-long' });
       }
       chunks.push(result.value);
     }
@@ -235,7 +237,7 @@ async function readBoundedBytes(response, signal, maxBytes, owner) {
 
 function assertFetchArtifact(value) {
   if (typeof value !== 'function') {
-    throw new TypeError(
+    throw new ContractError('default-session-callback',
       'Dataset state fetchArtifact must be a function.'
     );
   }
@@ -244,7 +246,7 @@ function assertFetchArtifact(value) {
 
 function assertRequestStep(value) {
   if (typeof value !== 'function') {
-    throw new TypeError(
+    throw new ContractError('default-session-callback',
       'Dataset state requestStep must be a function.'
     );
   }
@@ -282,7 +284,7 @@ async function fetchBoundedArtifact({
     );
     throwIfAborted(requestSignal);
     if (response.ok !== true) {
-      throw new Error(`${owner} request failed with HTTP ${response.status}.`);
+      throw Object.assign(new Error(`${owner} request failed with HTTP ${response.status}.`), { code: 'default-session-http-error' });
     }
     return readBoundedBytes(response, requestSignal, maxBytes, owner);
   });
@@ -313,12 +315,12 @@ export async function restoreCurrentDatasetState(options) {
     'Dataset state session serializer'
   );
   if (typeof options.getPublicationRevision !== 'function') {
-    throw new TypeError(
+    throw new ContractError('default-session-callback',
       'Dataset state getPublicationRevision must be a function.'
     );
   }
   if (typeof options.refreshUi !== 'function') {
-    throw new TypeError(
+    throw new ContractError('default-session-callback',
       'Dataset state restore refreshUi must be a function.'
     );
   }
@@ -328,15 +330,15 @@ export async function restoreCurrentDatasetState(options) {
     !Number.isSafeInteger(publicationRevision)
     || publicationRevision < 0
   ) {
-    throw new TypeError(
+    throw new ContractError('default-session-publication-revision',
       'Dataset runtime publication revision must be a non-negative safe integer.'
     );
   }
   const assertPublication = () => {
     if (options.getPublicationRevision() !== publicationRevision) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Dataset runtime changed before its default state restore completed.'
-      );
+      ), { code: 'default-session-dataset-changed' });
     }
   };
 
@@ -345,7 +347,9 @@ export async function restoreCurrentDatasetState(options) {
   if (target === null) return false;
   assertPublication();
 
-  const stateBytes = await fetchBoundedArtifact({
+  const kept = await keptStartingView(target.sessionSha256);
+  throwIfAborted(signal);
+  const stateBytes = kept ?? await fetchBoundedArtifact({
     accept: 'application/octet-stream',
     fetchArtifact,
     // The catalog declares the session's exact length (bytes) and its digest
@@ -361,17 +365,18 @@ export async function restoreCurrentDatasetState(options) {
   assertPublication();
   assertCurrentDescriptor(manager, target);
   if (stateBytes.byteLength !== target.sessionBytes) {
-    throw new Error(
+    throw Object.assign(new Error(
       `The default session is ${formatCountOf(stateBytes.byteLength, 'byte')}; the catalog declares ${target.sessionBytes}.`
-    );
+    ), { code: 'default-session-length-differs' });
   }
   const actualSha256 = await sha256Hex(stateBytes);
   throwIfAborted(signal);
   if (actualSha256 !== target.sessionSha256) {
-    throw new Error(
+    throw Object.assign(new Error(
       'The default session SHA-256 does not match the one the catalog declares.'
-    );
+    ), { code: 'default-session-sha256-differs' });
   }
+  if (kept === null) void keepStartingView({ url: target.sessionUrl, sha256: target.sessionSha256, bytes: stateBytes });
   assertPublication();
   assertCurrentDescriptor(manager, target);
 
@@ -389,7 +394,7 @@ export async function restoreCurrentDatasetState(options) {
           return;
         }
         if (phase !== 'commit') {
-          throw new TypeError(
+          throw new ContractError('default-session-refresh-phase',
             'Published dataset state UI refresh phase is invalid.'
           );
         }

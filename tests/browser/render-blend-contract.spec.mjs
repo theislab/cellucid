@@ -2,6 +2,7 @@ import { expect, test } from './helpers/test.mjs';
 
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
+import { decodePng } from './helpers/png-pixels.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=render-blend-contract-ci`;
@@ -11,7 +12,6 @@ async function installBlendBoundaryAudit(page) {
     const prototype = WebGL2RenderingContext.prototype;
     const originalDrawArrays = prototype.drawArrays;
     const originalDrawElements = prototype.drawElements;
-    const originalDrawArraysInstanced = prototype.drawArraysInstanced;
     let activeAudit = null;
 
     const snapshotBlendState = gl => ({
@@ -29,7 +29,7 @@ async function installBlendBoundaryAudit(page) {
       gl.blendEquation(gl.FUNC_REVERSE_SUBTRACT);
       gl.blendFunc(gl.ONE, gl.ZERO);
     };
-    const classify = (gl, kind, mode, count, instanceCount) => {
+    const classify = (gl, kind, mode, count) => {
       if (!activeAudit || gl !== activeAudit.gl) return null;
       // A transform-feedback pass draws no fragment: no blend to own.
       if (gl.isEnabled(gl.RASTERIZER_DISCARD)) return null;
@@ -40,11 +40,11 @@ async function installBlendBoundaryAudit(page) {
       ) {
         return 'grid';
       }
+      // Six indices an edge: its two triangles.
       if (
-        kind === 'drawArraysInstanced' &&
-        mode === gl.TRIANGLE_STRIP &&
-        count === 4 &&
-        instanceCount === activeAudit.edgeCount
+        kind === 'drawElements' &&
+        mode === gl.TRIANGLES &&
+        count === activeAudit.edgeCount * 6
       ) {
         return 'connectivity';
       }
@@ -65,9 +65,8 @@ async function installBlendBoundaryAudit(page) {
       kind,
       mode,
       count,
-      instanceCount = null,
     ) => {
-      const role = classify(gl, kind, mode, count, instanceCount);
+      const role = classify(gl, kind, mode, count);
       if (role === null) return false;
       activeAudit.records.push({
         kind,
@@ -109,28 +108,6 @@ async function installBlendBoundaryAudit(page) {
       if (role !== false && role !== 'grid') poisonBlendState(this);
       return result;
     };
-    prototype.drawArraysInstanced = function (
-      mode,
-      first,
-      count,
-      instanceCount,
-    ) {
-      const role = recordBoundary(
-        this,
-        'drawArraysInstanced',
-        mode,
-        count,
-        instanceCount,
-      );
-      const result = Reflect.apply(
-        originalDrawArraysInstanced,
-        this,
-        [mode, first, count, instanceCount],
-      );
-      if (role !== false && role !== 'grid') poisonBlendState(this);
-      return result;
-    };
-
     Object.defineProperty(window, '__cellucidBlendBoundaryAudit', {
       configurable: false,
       value: {
@@ -636,6 +613,7 @@ test('figure-export highlight failure restores depth writes transactionally', as
         renderState: {
           antialias: true,
           cameraPosition: [0, 0, 3],
+          bgColor: [1, 1, 1],
           fogColor: [0, 0, 0],
           fogDensity: 0,
           fogFar: 3.5,
@@ -648,8 +626,10 @@ test('figure-export highlight failure restores depth writes transactionally', as
           pointSize: 4,
           // The sprite cap the pane draws with (rendering/point-sprite.js).
           pointSizeMax: 160,
+          pixelRatio: 1,
           projectionMatrix: identity(),
           shaderQuality: 'full',
+          highlightTint: 0,
           ink: null,
           sizeAttenuation: 1,
           viewMatrix: identity(),
@@ -658,7 +638,7 @@ test('figure-export highlight failure restores depth writes transactionally', as
         },
       });
     } catch (error) {
-      failure = error.message;
+      failure = { code: error.code, cause: error.cause?.message };
     } finally {
       prototype.depthMask = originalDepthMask;
       prototype.drawArrays = originalDrawArrays;
@@ -672,8 +652,7 @@ test('figure-export highlight failure restores depth writes transactionally', as
 
   expect(proof).toEqual({
     depthMasks: [false, true],
-    failure:
-      'Figure-export WebGL2 point rasterization failed: synthetic export highlight draw failure',
+    failure: { code: 'raster-failed', cause: 'synthetic export highlight draw failure' },
     pointDrawCount: 2,
   });
 });
@@ -697,9 +676,11 @@ test('figure-export canvas and PNG preserve translucent color during compositing
     const session = client.openFigureExportWorkerSession();
     try {
       // A cell's color carries no opacity (its alpha byte is its layer), so
-      // the translucent color is a centroid's, drawn by the same program
-      // over a hidden cell.
-      const frame = await session.request('rasterizePoints', client.pointRasterArgs(session, {
+      // the translucent color is a centroid's, over a hidden cell. The
+      // centroid program shades it as the screen does (`centroid-shaders.js`),
+      // so the color expected is the pass's own: drawn again over white in GL
+      // (`paper`), as a pane resolves over its background.
+      const raster = paper => session.request('rasterizePoints', client.pointRasterArgs(session, {
         positions: Float32Array.from([0, 0, 0]),
         dimension: 3,
         colors: Uint8Array.from([255, 0, 0, 255]),
@@ -709,6 +690,7 @@ test('figure-export canvas and PNG preserve translucent color during compositing
         renderState: {
           antialias: true,
           cameraPosition: [0, 0, 3],
+          bgColor: [1, 1, 1],
           fogColor: [0, 0, 0],
           fogDensity: 0,
           fogFar: 3.5,
@@ -721,8 +703,10 @@ test('figure-export canvas and PNG preserve translucent color during compositing
           pointSize: 16,
           // The sprite cap the pane draws with (rendering/point-sprite.js).
           pointSizeMax: 160,
+          pixelRatio: 1,
           projectionMatrix: identity(),
           shaderQuality: 'ultralight',
+          highlightTint: 0,
           ink: null,
           sizeAttenuation: 0,
           viewMatrix: identity(),
@@ -741,7 +725,10 @@ test('figure-export canvas and PNG preserve translucent color during compositing
         highlightArray: null,
         emphasizeSelection: false,
         selectionMutedOpacity: 0.15,
+        paper,
       }));
+      const [{ raster: frame }] = await raster(null);
+      const [{ raster: overWhite }] = await raster([1, 1, 1]);
 
       const composite = (source, paper) => {
         const canvas = document.createElement('canvas');
@@ -758,17 +745,15 @@ test('figure-export canvas and PNG preserve translucent color during compositing
       // Read back straight: alpha applied once, not twice.
       const straightPixel = composite(frame, null);
       const immediateComposite = composite(frame, '#ffffff');
+      const resolvedOverWhite = composite(overWhite, null);
+      overWhite.close();
       // The frame crosses to the encoder as the pixels the page reads.
       const dataUrl = await client.requestPngDataUrl(session, client.pagePixels(frame));
-      const base64 = dataUrl.slice('data:image/png;base64,'.length);
-      const bytes = Uint8Array.from(atob(base64), character => character.charCodeAt(0));
-      const decodedPng = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
-      const encodedComposite = composite(decodedPng, '#ffffff');
-      decodedPng.close();
       return {
         dataUrlPrefix: dataUrl.slice(0, 'data:image/png;base64,'.length),
-        encodedComposite,
+        png: dataUrl.slice('data:image/png;base64,'.length),
         immediateComposite,
+        resolvedOverWhite,
         straightPixel,
       };
     } finally {
@@ -776,12 +761,20 @@ test('figure-export canvas and PNG preserve translucent color during compositing
     }
   });
 
-  expect(proof).toEqual({
-    dataUrlPrefix: 'data:image/png;base64,',
-    encodedComposite: [255, 127, 127, 255],
-    immediateComposite: [255, 127, 127, 255],
-    straightPixel: [255, 0, 0, 128],
-  });
+  // Over transparent, the frame holds the centroid's red at its own opacity
+  // (128, not 64: applied once); white shows through it once (127, not 191).
+  expect(proof.straightPixel.slice(1)).toEqual([0, 0, 128]);
+  expect(proof.resolvedOverWhite.slice(1)).toEqual([127, 127, 255]);
+  // Composited over white on the page, it is the pass resolved over white:
+  // its color is not darkened a second time.
+  expect(proof.immediateComposite).toEqual(proof.resolvedOverWhite);
+  // The PNG holds the frame's straight pixel as the page reads it, byte for
+  // byte (how a viewer composites a translucent pixel is its own rounding).
+  expect(proof.dataUrlPrefix).toBe('data:image/png;base64,');
+  const png = decodePng(Buffer.from(proof.png, 'base64'));
+  expect([png.width, png.height, png.channels]).toEqual([16, 16, 4]);
+  const at = (8 * png.width + 8) * png.channels;
+  expect(Array.from(png.pixels.subarray(at, at + 4))).toEqual(proof.straightPixel);
 });
 
 test('repeated raster passes reuse one export context, never losing it', async ({
@@ -816,6 +809,7 @@ test('repeated raster passes reuse one export context, never losing it', async (
       const renderState = {
         antialias: true,
         cameraPosition: [0, 0, 3],
+        bgColor: [1, 1, 1],
         fogColor: [0, 0, 0],
         fogDensity: 0,
         fogFar: 3.5,
@@ -828,8 +822,10 @@ test('repeated raster passes reuse one export context, never losing it', async (
         pointSize: 4,
         // The sprite cap the pane draws with (rendering/point-sprite.js).
         pointSizeMax: 160,
+        pixelRatio: 1,
         projectionMatrix: identity(),
         shaderQuality: 'ultralight',
+        highlightTint: 0,
         ink: null,
         sizeAttenuation: 0,
         viewMatrix: identity(),
@@ -838,7 +834,7 @@ test('repeated raster passes reuse one export context, never losing it', async (
       };
       const passes = [];
       for (let index = 0; index < 24; index++) {
-        const frame = rasterizePointsWebgl({
+        const [{ raster: frame }] = rasterizePointsWebgl({
           dimension: 3,
           colors: Uint8Array.from([255, 0, 0, 255]),
           outputHeightPx: 8,

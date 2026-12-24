@@ -31,16 +31,12 @@
 import { shapeOf } from '../../../numerics/program.js';
 import { FORCE_LAYOUT_ITERATIONS } from '../../../numerics/force-layout.js';
 import { exampleGraph } from '../../../numerics/programs/graph-input.js';
-import { PAGA, PAGA_THRESHOLD, exampleCounted } from '../../../numerics/programs/paga.js';
+import { PAGA, exampleCounted } from '../../../numerics/programs/paga.js';
+import { ContractError } from '../../../utils/errors.js';
+import { PAGA_LAYOUT } from './facts/paga.js';
 
 /** The model of PAGA this computes (scanpy's default, and the one scanpy's `model` names). */
 const MODEL = 'v1.2';
-
-/**
- * How `pos` is made, every recipe alike: `sc.pl.paga`'s layout by its name,
- * in its 2 dimensions, over the pairs at its threshold.
- */
-export const PAGA_LAYOUT = Object.freeze({ layout: 'fr', dimensions: 2, threshold: PAGA_THRESHOLD });
 
 /** How the graph counted is read: a neighbors result's distances, or connectivities alone, both ways. */
 export const COUNTING = Object.freeze({ directed: 'directed', symmetric: 'symmetric' });
@@ -74,8 +70,8 @@ export const PAGA_KERNEL = Object.freeze({
    */
   resolve(params, shape) {
     const labeling = shape.labelings.groups;
-    if (labeling === null || typeof labeling.key !== 'string') throw new TypeError('PAGA is computed by the groups of a labeling, and the plan names none.');
-    if (typeof shape.distances !== 'boolean') throw new TypeError('PAGA counts a graph read as its distances or as itself, and the plan says neither.');
+    if (labeling === null || typeof labeling.key !== 'string') throw new ContractError('paga-labeling', 'PAGA is computed by the groups of a labeling, and the plan names none.');
+    if (typeof shape.distances !== 'boolean') throw new ContractError('paga-graph-reading', 'PAGA counts a graph read as its distances or as itself, and the plan says neither.');
     const counting = shape.distances ? COUNTING.directed : COUNTING.symmetric;
     const resolved = {
       params: {

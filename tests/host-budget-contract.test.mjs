@@ -159,7 +159,7 @@ test('a 429 with a readable Retry-After holds every request to the host, is not 
 test('a served store\'s 503 "being prepared" is waited for exactly as long as asked, in its own words, never counted, and holds only that request', async () => {
   const { time, hosts, link } = setup();
   const bytes = pattern(1000);
-  const words = 'X is being laid out gene-major for the viewer (37% done, about 12 s left).';
+  const words = 'X is being reordered by gene, once, so that every gene can then be read at once (37% done, about 12 s left).';
   let preparing = 30;
   const fetch = async (url, init) => {
     const [, start] = /bytes=(\d+)-/.exec(init.headers.Range).map(Number);
@@ -187,7 +187,7 @@ test('a served store\'s 503 "being prepared" is waited for exactly as long as as
   assert.equal(retried.length, 0, 'never counted as a failure');
   assert.equal(link.admitted, link.concurrency, 'nor taken for a busy host');
   assert.deepEqual(waits[0], { host: '127.0.0.1:8765', untilMs: 12_000, text: words });
-  assert.equal(waits.at(-1), null, 'the wait ends');
+  assert.equal(waits.indexOf(null), waits.length - 1, 'one wait, said without a gap until it ends');
 });
 
 test('Google\'s 403 naming a rate limit is a rate limit: asked again, named in the provider\'s words', async () => {
@@ -353,7 +353,7 @@ test('a Retry-After under a second asks again no sooner than the link would; one
     return 'ok';
   }, { clock, random: () => 0 });
   assert.equal(time.now() - now, clock.timeoutMs, 'asked again after the link\'s own wait');
-  await assert.rejects(withRetries(async () => { throw new ByteSourceError(BYTE_SOURCE_FAILURES.HTTP, 'no'); }, { clock }), /no/);
+  await assert.rejects(withRetries(async () => { throw new ByteSourceError(BYTE_SOURCE_FAILURES.HTTP, 'no'); }, { clock }), { code: BYTE_SOURCE_FAILURES.HTTP });
 });
 
 test('a request whose answer is optional (GitHub\'s commit of a file) is never held for a spent budget; any other waits for the reset', async () => {
@@ -913,4 +913,25 @@ test('a read that loses requests while this computer is offline waits for the co
   const firstAfter = link.times.find(at => at >= link.upAt);
   assert.ok(firstAfter - link.upAt <= 1_000, `asked ${firstAfter - link.upAt} ms after the connection was back`);
   assert.equal(book.pace(url), 0);
+});
+
+// A dataset opened from what is kept here has read nothing from its host yet, and nobody asks again for its reader.
+test('a file\'s first read lost while this computer is offline is asked again once: a short drop costs nothing, a long one is said as offline', async () => {
+  const bytes = pattern(100_000);
+  const url = 'https://theislab.github.io/cellucid-datasets/anndata/suo.zarr/obsm/X_umap_3d/0.0';
+  const firstRead = async dropMs => {
+    const time = virtualTime();
+    const link = droppingLink(time, bytes, { dropAt: 0, dropMs });
+    const book = createHostBook({ now: time.now, after: time.after, epoch: () => EPOCH + time.now(), online: () => !link.isDown() });
+    const meter = new LinkMeter(REMOTE_POLICY, { clock: time.now, after: time.after });
+    const source = httpByteSource({ url, size: bytes.length }, { fetch: link.fetch, hosts: book });
+    const read = await source.read(0, 100, { link: meter }).catch(error => error);
+    return { read, asked: link.times.length };
+  };
+  const short = await firstRead(2_000);
+  assert.deepEqual(short.read, bytes.subarray(0, 100));
+  const long = await firstRead(3_600_000);
+  assert.equal(long.read.code, BYTE_SOURCE_FAILURES.NETWORK);
+  assert.equal(long.read.details.hostFault.kind, 'offline');
+  assert.deepEqual([short.asked, long.asked], [2, 2]);
 });

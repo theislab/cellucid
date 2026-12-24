@@ -74,15 +74,20 @@ test('an intersection combines any number of pages (41 here), keyed by its pages
 test('an intersection key is its pages ascending, two or more of the pages given', () => {
   assert.equal(intersectionKey([3, 17, 41]), '3+17+41');
   assert.deepEqual(parseIntersectionKey('3+17+41', 42), [3, 17, 41]);
-  for (const key of ['3', '17+3', '3+3', '03+4', '3+42', '+3', '3+', '3+x', 3]) {
-    assert.throws(() => parseIntersectionKey(key, 42), /Intersection key/, String(key));
+  for (const [key, code] of [
+    ...['3', '03+4', '+3', '3+', '3+x', 3].map(malformed => [malformed, 'intersection-key-form']),
+    ['17+3', 'intersection-key-order'],
+    ['3+3', 'intersection-key-order'],
+    ['3+42', 'intersection-key-page'],
+  ]) {
+    assert.throws(() => parseIntersectionKey(key, 42), { code }, String(key));
   }
 });
 
 test('an out-of-range cell names its page and group', () => {
   assert.throws(
     () => orderedMembership([page('a', [0]), page('b', [0], [9])], 4),
-    /Highlight page "b" group 1 has an out-of-range cell index/
+    { code: 'page-membership-cell-outside' }
   );
 });
 

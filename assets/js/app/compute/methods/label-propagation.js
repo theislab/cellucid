@@ -11,11 +11,11 @@
 import { categoriesInSentence } from '../../actions/definitions/params.js';
 import { PLAIN_QUOTE, quoteName } from '../../actions/targets/names.js';
 import { portableElementName } from '../../../data/anndata/write/names.js';
-import { countNoun, formatCountOf } from '../../../utils/format-units.js';
-import { LABEL_PROPAGATION_KERNEL, SPREADING } from '../kernels/label-propagation.js';
+import { countNoun, formatCountOf, formatSignificant } from '../../../utils/format-units.js';
 import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
 import { cellsCode } from './lines.js';
-import { GRAPH_INPUT, graphOption } from './shared.js';
+import { GRAPH_INPUT, GRAPH_REFUSALS, graphOption, graphWords } from './shared.js';
+import { SPREADING } from '../kernels/facts/label-propagation.js';
 
 /** The name of a labeling a usual name is made of before the labeling is known. */
 const UNNAMED_LABELS = 'labels';
@@ -58,7 +58,7 @@ export const LABEL_PROPAGATION = defineMethod({
     },
     {
       key: 'keep_labels', kind: 'boolean', label: 'Keep the labels given', default: true, scanpy: null,
-      help: 'Whether a cell that has a label keeps it. Off, every cell takes the category of largest weight, as scikit-learn\'s transduction does, so a label its neighborhood outweighs is changed: the number relabelled says how many.',
+      help: 'Whether a cell that has a label keeps it. Off, every cell takes the category of largest weight, as scikit-learn\'s transduction does, so a label its neighborhood outweighs is changed: the number relabeled says how many.',
     },
     graphOption(null),
   ],
@@ -69,7 +69,7 @@ export const LABEL_PROPAGATION = defineMethod({
   ],
   outputs: [
     // Of the labeling's categories, by label: each keeps the color it was shown in.
-    { role: 'labels', structure: 'obs.labels', final: true, carries: 'labels' },
+    { role: 'labels', structure: 'obs.labels', final: true, groups: 'names', carries: 'labels' },
     { role: 'confidence', structure: 'obs.numbers', final: true },
   ],
   name: {
@@ -77,8 +77,11 @@ export const LABEL_PROPAGATION = defineMethod({
     base: usualName,
     keys: base => ({ labels: base, confidence: `${base}_confidence` }),
   },
-  kernel: LABEL_PROPAGATION_KERNEL,
+  mostWhy: 'how many steps the labels take to settle',
   refusals: {
+    ...GRAPH_REFUSALS,
+    'one-group': ({ cells }) => `${cells === 1 ? 'Only 1 cell here has a label' : `The ${formatCountOf(cells, 'cell')} with a label all have the same one`}, so every cell reached would get it: choose a labeling of two or more, or keep a second category as a label where one is read as none.`,
+    'no-labeled-cell': ({ cells }) => `None of the cells here (${formatCountOf(cells, 'cell')}) has a label to carry over (a category read as no label is none): choose another labeling, fewer categories read as no label, or other cells (Cells).`,
     'no-labels': () => 'Label propagation carries a labeling over, and none was read: name the categorical field under Labeling.',
     'unlabeled-field': ({ field, labels }) => `The categories with no label are of ${quoteName(field)}, and the labels carried over are ${quoteName(labels)}: choose them of ${quoteName(labels)}.`,
   },
@@ -88,14 +91,14 @@ export const LABEL_PROPAGATION = defineMethod({
     { key: 'labelled', label: 'Cells with a label', type: 'integer' },
     { key: 'filled', label: 'Cells filled', type: 'integer' },
     { key: 'unreached', label: 'Cells no label reached', type: 'integer' },
-    { key: 'relabelled', label: 'Labelled cells whose neighbors outweigh their label', type: 'integer' },
+    { key: 'relabelled', label: 'Labeled cells whose neighbors outweigh their label', type: 'integer' },
     { key: 'steps', label: 'Steps', type: 'integer' },
     { key: 'converged', label: 'Settled before the most steps', type: 'boolean' },
   ],
   notes: summary => {
     const notes = [];
     if (summary.unreached > 0) {
-      notes.push(`${formatCountOf(summary.unreached, 'cell')} ${countNoun(summary.unreached, 'is', 'are')} reached by no labelled cell (no path in the graph to one), so ${countNoun(summary.unreached, 'has', 'have')} no category and no confidence.`);
+      notes.push(`${formatCountOf(summary.unreached, 'cell')} ${countNoun(summary.unreached, 'is', 'are')} reached by no labeled cell (no path in the graph to one), so ${countNoun(summary.unreached, 'has', 'have')} no category and no confidence.`);
     }
     if (!summary.converged && summary.steps > 0) {
       notes.push(`The labels were still moving after ${formatCountOf(summary.steps, 'step')}, the most taken: a lower alpha settles sooner.`);
@@ -111,7 +114,7 @@ export const LABEL_PROPAGATION = defineMethod({
     const unlabeled = params.unlabeled === null || params.unlabeled === undefined ? '' : ` with ${categoriesInSentence(params.unlabeled.categories, quote)} read as no label`;
     const made = typeof outcome?.filled === 'number'
       ? `: ${formatCountOf(outcome.filled, 'cell')} filled in ${formatCountOf(outcome.steps, 'step')}` : '';
-    return `Propagated${labels}${unlabeled}${cellsWords(params.cells, quote)}${made}`;
+    return `Propagated${labels}${unlabeled} (alpha ${formatSignificant(params.alpha ?? USUAL_ALPHA)})${graphWords(params, outcome, quote, { lead: 'over' })}${cellsWords(params.cells, quote)}${made}`;
   },
   // scikit-learn's LabelSpreading handed the graph itself as its kernel, at the recipe's alpha, steps and tolerance.
   code: (params, read = {}) => {
@@ -119,7 +122,7 @@ export const LABEL_PROPAGATION = defineMethod({
     const labels = read.labels?.key ?? params.labels ?? 'labels';
     const graph = read.graph?.key ?? params.graph ?? 'connectivities';
     const key = params.key_added ?? usualName({ labels });
-    const none = params.unlabeled === null || params.unlabeled === undefined ? [] : params.unlabeled.categories.map(String);
+    const none = params.unlabeled?.categories ?? [];
     const lines = [
       ...before,
       'import sklearn.semi_supervised',
@@ -149,8 +152,8 @@ export const LABEL_PROPAGATION = defineMethod({
   ],
   differsFromReference: [
     'It spreads over the neighbor graph as it is, handed to LabelSpreading as its kernel, not over a kernel of the cells\' positions.',
-    'With Keep the labels given on, a labelled cell keeps its label and its confidence is that label\'s share; LabelSpreading\'s transduction gives it the category of largest weight.',
-    'A cell no labelled cell reaches has no category and no confidence; LabelSpreading gives it the first class.',
+    'With Keep the labels given on, a labeled cell keeps its label and its confidence is that label\'s share; LabelSpreading\'s transduction gives it the category of largest weight.',
+    'A cell no labeled cell reaches has no category and no confidence; LabelSpreading gives it the first class.',
     'Categories that mean no label are read as scikit-learn\'s -1 and are left out of the column written.',
     'The confidence is float32.',
     'The result is the same in every browser and on any number of cores.',

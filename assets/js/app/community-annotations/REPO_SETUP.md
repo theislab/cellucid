@@ -50,8 +50,8 @@ identifies them by content: `ANNOTATION_SCHEMA_BLOB_OIDS` in
 `wire-contract.js` holds their Git blob ids (user file version 3, merges
 version 3, config version 1), and a Pull compares them with the blob ids the
 repository snapshot names, without downloading the schemas. A schema that
-differs stops the Pull with `COMMUNITY_ANNOTATION_REPOSITORY_LAYOUT_INVALID`
-and a message naming the file to copy again. `.gitattributes` keeps every file
+differs stops the Pull (`annotation-repository-schema`) and a message names
+the file to copy again. `.gitattributes` keeps every file
 LF on every platform, so a Windows checkout commits the same bytes.
 
 ## Setup
@@ -376,8 +376,7 @@ The merged view is compiled by streaming the cache one file at a time
 or their total size and never holds every file at once.
 Validated changed raw files may be committed to the scoped cache before the complete
 cached set is re-read and compiled. If that later compile or session
-application fails, the cache keeps those files (a corrupt cache is cleared for
-its exact scope), but the visible session is restored exactly: moderation,
+application fails, the cache keeps those files, but the visible session is restored exactly: moderation,
 merged suggestions, settings, access metadata, and the remote SHAs the session
 keeps (its own user file, the config and the merges file only) publish synchronously through one
 session transaction and one change notification.
@@ -392,8 +391,11 @@ only when nothing moved for 13 seconds.
 The raw-file cache (IndexedDB `cellucid_community_annotation_file_cache`:
 store `files`, one record per path and blob id holding the file's dataset view
 or its exclusion; store `pulls`, the last completed Pull per scope) has no
-`localStorage` index. If IndexedDB is unavailable, corrupt, or cannot persist a
-write, Cellucid reports the failure; it does not switch to an in-memory cache.
+`localStorage` index. If IndexedDB is unavailable, gives no answer or cannot
+persist a write, the Pull fails naming the reason and the repository stays
+connected, so the next Pull tries again; it does not switch to an in-memory
+cache. Records that are damaged are dropped for their exact scope and read from
+GitHub again within the same Pull, once (`file-cache.js` `throughDamage`).
 
 From the sidebar you can download a locally-built
 `cellucid-consensus.json` snapshot for downstream usage.
@@ -445,8 +447,13 @@ inventory below (`worker-contract.js`, shared by the Worker and the page).
 Cellucid performs that capability check before OAuth or any token-bearing
 request. An older Worker is reported as "… runs an older version (contract N)
 than this Cellucid (contract 3); its owner must redeploy the Worker."
-(`GITHUB_WORKER_OUTDATED`); a newer one asks for a reload of Cellucid; a
-Worker that cannot be reached is reported as unreachable, not incompatible.
+(`github-worker-outdated`); a newer one asks for a reload of Cellucid
+(`github-worker-newer`); a service that is not this Worker, or lacks one of
+its routes, is `github-worker-foreign` or `github-worker-route-missing`; a web
+page in its place (a network that asks to sign in, a proxy that blocks the
+address) is `github-worker-foreign` in words of its own, whatever its status. A
+Worker that cannot be reached is reported as unreachable, and one that answers
+with a 5xx as failing, not as incompatible.
 Increment the Worker and client contract version together for a required
 semantic change that would otherwise leave an older same-route deployment
 looking compatible.

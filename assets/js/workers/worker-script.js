@@ -19,14 +19,19 @@
  * request at an address no other build uses. So a page of a deployed site
  * starts every worker from its bundle.
  *
- * A server on this machine (`localhost`, `127.0.0.1`, `[::1]`: a development
- * server on the working tree, the browser-test server, the Python and R
- * packages' servers) serves the files as they are now, and there workers
- * start from their sources. An edit to a worker's code is then live on the
- * next reload, with nothing to build, and the bundles only have to be current
- * when the tree is committed (`--check` refuses a stale one). Outside a
- * browser (Node's tests) there is no page address, and workers start from
- * their sources too.
+ * A server of the working tree (`npm run serve`, the browser tests' server,
+ * the measuring scripts: `scripts/lib/working-tree-page.mjs`) serves the
+ * files as they are now and marks the page it serves with the origin it
+ * serves it at (`SOURCES_MARK`). A page whose mark names its own origin runs
+ * its sources, and starts its workers from theirs: an edit to a worker's code
+ * is then live on the next reload, with nothing to build, and the bundles
+ * only have to be current when the tree is committed (`--check` refuses a
+ * stale one). Every other page starts them from their bundles: a deployed
+ * site, and the Python and R packages' viewers, whose servers serve a
+ * published build as it is (a copy filled from a working tree's server keeps
+ * that server's mark, which names another origin than the copy's). A worker
+ * starts the workers it names the way it was started itself, and outside a
+ * browser (Node's tests) workers start from their sources.
  *
  * Nothing else differs between the two: the same code runs, from one URL or
  * the other.
@@ -38,23 +43,48 @@ import { createListenerSet } from '../utils/listener-set.js';
 import { pageLeaving } from '../utils/page-leave.js';
 
 /**
- * Host names of this machine, as `URL.hostname` spells them. The page's own
- * code follows the same rule (index.html's boot script, written from this set
- * by `scripts/generate-web-asset-inventory.mjs`): sources here, the page
- * bundle (`assets/page/`) anywhere else.
+ * The name of the meta element by which a server of the working tree marks
+ * the page it serves as one that runs its sources; its content is the
+ * origin the server serves the page at (`scripts/lib/working-tree-page.mjs`).
+ * No shipped page carries one. The page's own code follows the same rule
+ * (index.html's boot script, written from this name by
+ * `scripts/generate-web-asset-inventory.mjs`): its sources where the mark
+ * names the page's own origin, the page bundle (`assets/page/`) anywhere
+ * else.
  */
-export const THIS_MACHINE_HOSTS = Object.freeze(['localhost', '127.0.0.1', '[::1]']);
-const THIS_MACHINE = new Set(THIS_MACHINE_HOSTS);
+export const SOURCES_MARK = 'cellucid-sources';
+
+/** The file name of `assets/workers/scripts.js`, which a bundle holding a copy of it does not have. */
+const WORKER_SCRIPTS_FILE = 'scripts.js';
 
 /**
- * Whether workers start from their bundles here: anywhere but this machine.
+ * Whether the page of `scope` runs its sources: its mark (`SOURCES_MARK`)
+ * names its own origin.
  *
- * @param {{ location?: { hostname?: string } }} [scope]
+ * @param {{ document?: { querySelector(selector: string): { getAttribute(name: string): string | null } | null }, location?: { origin?: string } }} scope
  * @returns {boolean}
  */
-export function startsFromBundles(scope = globalThis) {
-  const hostname = scope.location?.hostname;
-  return typeof hostname === 'string' && !THIS_MACHINE.has(hostname);
+function pageRunsSources(scope) {
+  const mark = scope.document?.querySelector(`meta[name="${SOURCES_MARK}"]`) ?? null;
+  return mark !== null && mark.getAttribute('content') === scope.location?.origin;
+}
+
+/**
+ * Whether the code that names a worker here starts it from its bundle: the
+ * way this thread's own code was loaded. On a page, unless the page runs its
+ * sources (`pageRunsSources`). In a worker, and outside a browser, as `base`
+ * says: a bundle holding a copy of `assets/workers/scripts.js` names
+ * bundles, `scripts.js` itself (a worker started from its source, Node's
+ * tests) names sources.
+ *
+ * @param {string | URL} base `import.meta.url` of `assets/workers/scripts.js`,
+ *   or of the bundle beside it that holds a copy of it
+ * @param {{ document?: unknown, location?: { origin?: string } }} [scope]
+ * @returns {boolean}
+ */
+export function startsFromBundles(base, scope = globalThis) {
+  if (scope.document !== undefined) return !pageRunsSources(/** @type {Parameters<typeof pageRunsSources>[0]} */ (scope));
+  return new URL(base).pathname.split('/').pop() !== WORKER_SCRIPTS_FILE;
 }
 
 /**
@@ -67,7 +97,7 @@ export function startsFromBundles(scope = globalThis) {
  * @returns {URL}
  */
 export function workerScript(base, source, bundle) {
-  return new URL(startsFromBundles() ? bundle : source, base);
+  return new URL(startsFromBundles(base) ? bundle : source, base);
 }
 
 const failureListeners = createListenerSet('a worker\'s script failing');
@@ -106,8 +136,12 @@ const HANDED_MARK = '#handed=';
  * (`self.location.hash`), which the worker's scope holds before its first
  * message and no request for its script carries: the same script is asked
  * for, at the same address, as without it, and the worker keeps the name
- * its caller gave it. A worker handed nothing is started at its script's
- * address as it is.
+ * its caller gave it. What travels is the thread's, never one worker's own:
+ * of workers started together from one script that the service worker
+ * answers, WebKit may give one the fragment of another. Beside it travels
+ * whether the worker's end is watched (`startWorker`); a worker handed
+ * nothing at all (no Web Locks either) is started at its script's address as
+ * it is.
  *
  * @param {string} key
  * @param {() => unknown} read
@@ -136,9 +170,9 @@ export function handedByStarter(key, scope = globalThis) {
   return Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
-/** `script` with what this thread hands its workers (`handToWorkers`) as its fragment; `script` itself when it hands nothing. */
-function withHanded(script) {
-  const record = {};
+/** `script` with what this thread hands its workers (`handToWorkers`, and `extra`) as its fragment; `script` itself when it hands nothing. */
+function withHanded(script, extra = {}) {
+  const record = { ...extra };
   for (const [key, read] of handed) {
     const value = read();
     if (value !== undefined) record[key] = value;
@@ -161,10 +195,81 @@ function againOf(event) {
   return new Event('error', { cancelable: true });
 }
 
+/** The key a worker is asked under to hold a Web Lock for as long as it runs (`true`), and says that lock's name under (`startWorker`). */
+const ALIVE_KEY = 'cellucidAlive';
+
+/** The `code` of the failure an `error` event carries for a worker that ended with no event of the browser (`startWorker`). */
+const WORKER_ENDED = 'worker-ended';
+
+/** What a worker that ended with no event of the browser is said as, after "… worker failed: " (`startWorker`). */
+const ENDED_UNHEARD = 'it stopped without a word (the browser may have ended it for memory); used again, it starts anew';
+
+/** Whether `event`, an `error` of a worker `startWorker` started, says the worker ended unheard: nothing it was asked will be answered. */
+export function workerEndedUnheard(event) {
+  return event?.error?.code === WORKER_ENDED;
+}
+
+/**
+ * Hold a Web Lock of this worker's own for as long as it runs, and say its
+ * name to the worker's starter, which asks for the lock once it is held and
+ * is granted it once this worker has ended. Runs as this module is evaluated
+ * in the worker, whatever its own code does. A worker not started by
+ * `startWorker`, a page and a scope without Web Locks hold nothing.
+ */
+function holdWhileRunning(scope = globalThis) {
+  if (handedByStarter(ALIVE_KEY, scope) !== true || typeof scope.navigator?.locks?.request !== 'function') return;
+  // Web Locks are a secure context's, and `crypto.randomUUID()` is there wherever they are. The name is minted here, not
+  // by `utils/opaque-id.js`: what this module imports is loaded apart from the page bundle (`PAGE_EXTERNALS`,
+  // `scripts/build-page-bundle.mjs`).
+  const name = `cellucid-worker/${scope.crypto.randomUUID()}`;
+  void scope.navigator.locks.request(name, () => {
+    scope.postMessage({ [ALIVE_KEY]: name });
+    return new Promise(() => {});
+  }).catch(() => {});
+}
+holdWhileRunning();
+
+/**
+ * Hear `worker` end when no event of the browser says so: the browser stops
+ * a worker for memory, or its own code closes it, and every call waiting on
+ * it would wait for ever. It holds a Web Lock while it runs
+ * (`holdWhileRunning`) and says which in a message of its own, kept from the
+ * caller's listeners; the request made then is granted once it has ended.
+ * One this page ended (`terminate`) is let go as it was; any other gets an
+ * `error` event whose `error` has the code `worker-ended`
+ * (`workerEndedUnheard`), which the caller hears as every failure of its
+ * worker: what waits on it fails, and the next use starts a new one.
+ *
+ * @param {Worker} worker
+ */
+function watchEnd(worker) {
+  let ended = false;
+  const terminate = worker.terminate.bind(worker);
+  worker.terminate = () => {
+    ended = true;
+    terminate();
+  };
+  const heldBy = event => {
+    const name = event.data?.[ALIVE_KEY];
+    if (typeof name !== 'string') return;
+    event.stopImmediatePropagation();
+    worker.removeEventListener('message', heldBy);
+    void globalThis.navigator.locks.request(name, () => {
+      if (ended) return;
+      ended = true;
+      const error = Object.assign(new Error(ENDED_UNHEARD), { code: WORKER_ENDED });
+      worker.dispatchEvent(new ErrorEvent('error', { message: ENDED_UNHEARD, error, cancelable: true }));
+    }).catch(() => {});
+  };
+  worker.addEventListener('message', heldBy);
+}
+
 /**
  * Start a worker from `script` (an entry of `assets/workers/scripts.js`). Every entry is an
  * ES module, so `options.type` is `'module'`. The worker is handed what this
- * thread hands its workers (`handToWorkers`).
+ * thread hands its workers (`handToWorkers`). Its end is heard even when no
+ * event of the browser says it (`watchEnd`), but for one the browser ends
+ * while it still loads its script: it holds no lock yet.
  *
  * Its `error` events follow the page's rule for a load that fails while the
  * page is being left (`utils/page-leave.js`): WebKit fails a worker still
@@ -174,18 +279,22 @@ function againOf(event) {
  * hears it and the worker is ended; once the page shows it stays, it is
  * dispatched again, as the failure it is. Every other `error` reaches the
  * caller's listeners as it comes. Each one the caller hears is told to the
- * listeners of worker failures too (`onWorkerScriptFailure`).
+ * listeners of worker failures too (`onWorkerScriptFailure`), but for a
+ * worker that ended unheard (`watchEnd`), which follows the same rule.
  *
  * @param {URL} script
  * @param {WorkerOptions} options
  * @returns {Worker}
  */
 export function startWorker(script, options) {
-  const worker = new globalThis.Worker(withHanded(script), options);
+  // A page served over plain HTTP has no Web Locks, and watches no worker's end.
+  const watched = typeof globalThis.navigator?.locks?.request === 'function';
+  const worker = new globalThis.Worker(withHanded(script, watched ? { [ALIVE_KEY]: true } : {}), options);
   worker.addEventListener('error', event => {
     const leaving = passedOn.has(event) ? null : pageLeaving();
     if (leaving === null) {
-      failureListeners.notify(event);
+      // A worker that ended unheard is no script that failed: the page asks nothing about its code.
+      if (!workerEndedUnheard(event)) failureListeners.notify(event);
       return;
     }
     event.stopImmediatePropagation();
@@ -200,5 +309,6 @@ export function startWorker(script, options) {
       worker.dispatchEvent(again);
     });
   });
+  if (watched) watchEnd(worker);
   return worker;
 }

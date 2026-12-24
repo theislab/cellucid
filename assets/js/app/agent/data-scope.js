@@ -20,7 +20,9 @@
  * summary of a very small group (a narrow range, a filter, a rare category)
  * can still reveal its cells' values, and the docs say so.
  *
- * The switch is the person's, never an action: no agent can turn it off.
+ * The switch is the person's, never an action: no agent can turn it off. An
+ * agent app's local server started with `--summaries-only` turns it on for
+ * each dataset its agent works on (`bridge/agent-calls.js`).
  * It is kept by the dataset's identity (the id saved states and My datasets
  * key on, the history's `dataset.id`) in `localStorage`
  * (`cellucid:agent-data`), so it holds for that dataset whenever it is shown
@@ -39,7 +41,9 @@
  * (kept through undo, redo and renames, never reused), fields by every name
  * they had, and pages holding such a group by every name they had (a result
  * or an analysis names the page it was asked of as it was then called; a
- * page the person later calls by such a name is held to it too). It is
+ * page the person later calls by such a name is held to it too). A computed
+ * result is of its fields as they are called now, so another field given a
+ * name one of them had says nothing of it. It is
  * followed from the dispatcher's events for this page; a saved state loaded
  * later starts unknown.
  *
@@ -47,10 +51,10 @@
  */
 
 import { getCurrentHistory, subscribeCurrentHistory } from '../history/current.js';
-import { webStorage } from '../../utils/web-storage.js';
+import { onKeptElsewhere, webStorage } from '../../utils/web-storage.js';
 import { createListenerSet } from '../../utils/listener-set.js';
 import { indexOf, pageKey } from '../compute/computed-value.js';
-import { resultGroups } from '../compute/methods/index.js';
+import { groupsNamedNow } from '../compute/candidates.js';
 
 export const AGENT_DATA_STORAGE_KEY = 'cellucid:agent-data';
 
@@ -71,7 +75,7 @@ export const SUMMARIES_ONLY_PICTURES_OUT = 'pictures that draw single cells';
 export const SUMMARIES_ONLY_PICTURED = 'a plot of groups';
 
 /** What the switch keeps out, and what it does not do, in three sentences (the settings, the docs). */
-export const SUMMARIES_ONLY_CAVEAT = `It keeps values of single cells, extremes (a minimum, a maximum, a median) and ${SUMMARIES_ONLY_PICTURES_OUT} out of what agents are sent. `
+export const SUMMARIES_ONLY_CAVEAT = `With it on, agents are sent no values of single cells, no extremes (a minimum, a maximum, a median) and no ${SUMMARIES_ONLY_PICTURES_OUT}. `
   + `A picture of ${SUMMARIES_ONLY_PICTURED} is sent. `
   + 'It is not anonymization: a summary of a very small group can still reveal its cells\' values.';
 
@@ -152,12 +156,10 @@ export function createAgentDataStore({ storage, win = storage === undefined ? gl
   }
 
   // Another tab changed the records: what this page shows and enforces follows.
-  const onStorage = event => {
-    if (event.key !== null && event.key !== AGENT_DATA_STORAGE_KEY) return;
+  const hearNoMore = onKeptElsewhere(AGENT_DATA_STORAGE_KEY, () => {
     records = readStored(store());
     notify();
-  };
-  win?.addEventListener?.('storage', onStorage);
+  }, win);
 
   return Object.freeze({
     /** `{summariesOnly, noticed}` of the dataset `id` (null: one with no identity, this page's). */
@@ -172,7 +174,7 @@ export function createAgentDataStore({ storage, win = storage === undefined ? gl
       return listeners.add(listener);
     },
     destroy() {
-      win?.removeEventListener?.('storage', onStorage);
+      hearNoMore();
       listeners.clear();
     },
   });
@@ -192,10 +194,11 @@ export function agentDataStore() {
 const NOTHING_SHAPED = Object.freeze({ page: () => false, field: () => false });
 
 /**
- * Field actions whose field (the outcome's `name`; a rename's `name`) holds the
- * cells of the field they name: another name of it, a copy, a grouping, an edit.
+ * Field actions whose field (the outcome's `name`; a rename's `name`; each of a table's `columns`) holds the
+ * cells of the field they name: another name of it, a copy, a grouping, what a table says of its categories, a cut,
+ * its combination with another, an edit.
  */
-const FIELD_FROM_FIELD = new Set(['field.rename', 'field.revert-name', 'field.duplicate', 'field.group', 'category.merge', 'category.delete']);
+const FIELD_FROM_FIELD = new Set(['field.rename', 'field.revert-name', 'field.duplicate', 'field.group', 'field.from-table', 'field.cut', 'field.combine', 'category.merge', 'category.delete']);
 
 /** Highlight actions that make a group from a field (its categories, its range). */
 const FROM_FIELD = new Set(['highlight.category', 'highlight.range']);
@@ -210,7 +213,7 @@ const FROM_FIELD = new Set(['highlight.category', 'highlight.range']);
  *   history?: () => object|null,
  *   computed?: {value: () => import('../compute/computed-value.js').ComputedValue}|null,
  * }} options - `computed`: the page's computed data, whose results' labelings are shaped when the groups their
- *   numbers are of are (`compute/methods/index.js` `resultGroups`); null on a page that computes nothing
+ *   numbers are of are (`compute/candidates.js` `groupsNamedNow`); null on a page that computes nothing
  */
 export function createShapeTracker({ actions, state, history = getCurrentHistory, computed = null }) {
   /** dataset key → {groups: Set<group id>, fields: Set<field key>, pages: Set<a name a shaped page had>} */
@@ -242,7 +245,7 @@ export function createShapeTracker({ actions, state, history = getCurrentHistory
 
   /**
    * Whether the field `key` was shaped by an agent, or is a computed result's labeling whose numbers are of groups
-   * an agent shaped (`resultGroups`: the fields and page its cells and groups were named by), followed through what
+   * an agent shaped (`groupsNamedNow`: the fields and page its cells and groups were named by), followed through what
    * that result was computed from; `seen`: the results asked about already on this path.
    */
   function fieldShaped(key, seen = new Set()) {
@@ -252,7 +255,7 @@ export function createShapeTracker({ actions, state, history = getCurrentHistory
     const held = value === null ? undefined : indexOf(value).byKey.get(pageKey({ slot: 'obs', key }));
     if (held === undefined || seen.has(held.result.id)) return false;
     seen.add(held.result.id);
-    const { fields, pages } = resultGroups(held.result);
+    const { fields, pages } = groupsNamedNow(state, held.result);
     return pages.some(pageShaped) || fields.some(field => fieldShaped(field, seen));
   }
 
@@ -288,11 +291,11 @@ export function createShapeTracker({ actions, state, history = getCurrentHistory
       }
       else if (type === 'highlight.page.combine' && outcome !== null && (params.pages ?? []).some(pageShaped)) markPage(outcome.page);
       else if (type === 'field.create-from-pages' && (params.pages ?? []).some(entry => pageShaped(entry.page))) marks().fields.add(params.key);
-      else if (FIELD_FROM_FIELD.has(type) && fieldShaped(params.field?.key)) {
+      else if (FIELD_FROM_FIELD.has(type) && (params.fields ?? [params.field]).some(field => fieldShaped(field?.key))) {
         // Every name it had stays marked: an undo of a rename brings the old name back. A column
         // made from it (a copy, a grouping, a file's column edited into a new one) is shaped too.
-        const name = type === 'field.rename' ? params.name : outcome?.name;
-        if (typeof name === 'string') marks().fields.add(name);
+        const names = type === 'field.from-table' ? params.columns.map(column => column.name) : [type === 'field.rename' ? params.name : outcome?.name];
+        for (const name of names) if (typeof name === 'string') marks().fields.add(name);
       }
     } catch (error) {
       console.error('[agents] following what an agent shaped failed', error);

@@ -38,7 +38,8 @@
  * @module plots/plotly-density-bins
  */
 
-import { isFiniteNumber, mean } from '../shared/number-utils.js';
+import { mean } from '../shared/number-utils.js';
+import { isFiniteNumber } from '../../utils/number-utils.js';
 import { plotlyFindBin } from './plotly-histogram-bins.js';
 import { finishSteps } from '../shared/concurrency-utils.js';
 
@@ -281,8 +282,8 @@ function* logsSteps(values) {
  * @property {{z: Float64Array, columns: number, rows: number, x0: number, dx: number, y0: number, dy: number,
  *   xCentres: Float64Array|null, yCentres: Float64Array|null}|null} grid - Each bin's count, row by row
  *   (`z[row * columns + column]`), the contour's origin and step on each linear axis, and the values of
- *   the bins' centres on each log axis (its origin and step then those of the logarithms); null below
- *   `gridMinPairs` pairs
+ *   the bins' centres on each log axis (its origin and step then those of the logarithms); null with
+ *   no pair
  * @property {{xMean: number, ssX: number, sse: number}|null} fit - The trend line's confidence band's sums
  *   (`regressionSums`), when a fit was given
  */
@@ -293,11 +294,11 @@ function* logsSteps(values) {
  *
  * @param {ArrayLike<number>} xValues
  * @param {ArrayLike<number>} yValues
- * @param {{logX: boolean, logY: boolean, sampleSize: number, gridMinPairs: number,
- *   fit: {slope: number, intercept: number}|null}} options - `gridMinPairs`: the fewest pairs drawn as a density
+ * @param {{logX: boolean, logY: boolean, sampleSize: number,
+ *   fit: {slope: number, intercept: number}|null}} options
  * @returns {import('../shared/concurrency-utils.js').Steps<ScatterDensity>}
  */
-export function* scatterDensitySteps(xValues, yValues, { logX, logY, sampleSize, gridMinPairs, fit }) {
+export function* scatterDensitySteps(xValues, yValues, { logX, logY, sampleSize, fit }) {
   const length = Math.min(xValues.length, yValues.length);
   const xs = new Float64Array(length);
   const ys = new Float64Array(length);
@@ -329,7 +330,6 @@ export function* scatterDensitySteps(xValues, yValues, { logX, logY, sampleSize,
     sample.y[k] = pairsY[j];
   }
   const band = fit === null ? null : yield* regressionSumsSteps(pairsX, pairsY, fit);
-  if (count < gridMinPairs) return { count, xMin, xMax, sample, grid: null, fit: band };
   const binnedX = logX ? yield* logsSteps(pairsX) : pairsX;
   const binnedY = logY ? yield* logsSteps(pairsY) : pairsY;
   const columns = gridAxis(yield* autoBinSteps(binnedX));

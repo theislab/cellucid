@@ -7,8 +7,8 @@
  *
  * The citation is read from the deployed `CITATION.cff` the first time the
  * dialog opens (see `app/citation.js`): the dialog never carries a copy that
- * could drift from it. While the citation has no DOI it is a placeholder, and
- * the dialog says so above the reference.
+ * could drift from it. A citation of the software names the version of this
+ * page, the one the person is using.
  *
  * @module ui/modules/cite-dialog
  */
@@ -23,6 +23,7 @@ import {
 } from '../../citation.js';
 import { wireAppDialog } from '../components/app-dialog.js';
 import { copyText } from '../../utils/clipboard.js';
+import { pageVersion } from '../../utils/page-version.js';
 
 function requireById(ownerDocument, id) {
   const element = ownerDocument.getElementById(id);
@@ -35,24 +36,16 @@ function requireById(ownerDocument, id) {
  *
  * @param {Document} ownerDocument
  * @param {ReturnType<typeof parsePreferredCitation>} citation
+ * @param {{version: string|null}} used
  */
-function renderCitation(ownerDocument, citation) {
-  const placeholder = requireById(ownerDocument, 'cite-placeholder');
+function renderCitation(ownerDocument, citation, used) {
   const reference = requireById(ownerDocument, 'cite-reference');
   const bib = requireById(ownerDocument, 'cite-bibtex');
-  placeholder.hidden = !citation.placeholder;
-  if (citation.placeholder) {
-    const strong = ownerDocument.createElement('strong');
-    strong.textContent = 'Placeholder.';
-    placeholder.replaceChildren(strong, ' The bioRxiv preprint is in preparation; no DOI yet.');
-  } else {
-    placeholder.replaceChildren();
-  }
-  const { before, journal, after } = apaParts(citation);
+  const { before, emphasis, after } = apaParts(citation, used);
   const em = ownerDocument.createElement('em');
-  em.textContent = journal;
+  em.textContent = emphasis;
   reference.replaceChildren(before, em, after);
-  bib.textContent = bibtex(citation);
+  bib.textContent = bibtex(citation, used);
   bib.parentElement.hidden = false;
 }
 
@@ -64,6 +57,7 @@ export function initCiteDialog({ ownerDocument = document, fetchText = null } = 
   const openers = Array.from(ownerDocument.querySelectorAll('[data-cite-open]'));
   if (openers.length === 0) throw new TypeError('The Cite dialog has no opener.');
   const read = fetchText ?? readCitationFile;
+  const used = { version: pageVersion(ownerDocument) };
 
   const owner = wireAppDialog(dialog);
   const controller = new AbortController();
@@ -75,7 +69,7 @@ export function initCiteDialog({ ownerDocument = document, fetchText = null } = 
     loading ??= read()
       .then(text => {
         citation = parsePreferredCitation(text);
-        renderCitation(ownerDocument, citation);
+        renderCitation(ownerDocument, citation, used);
         copyReference.disabled = false;
         copyBibtex.disabled = false;
         return citation;
@@ -102,10 +96,10 @@ export function initCiteDialog({ ownerDocument = document, fetchText = null } = 
     }, { signal: controller.signal });
   }
   copyReference.addEventListener('click', () => {
-    if (citation !== null) void copyText(apa(citation), { what: 'the reference', button: copyReference });
+    if (citation !== null) void copyText(apa(citation, used), { what: 'the reference', button: copyReference });
   }, { signal: controller.signal });
   copyBibtex.addEventListener('click', () => {
-    if (citation !== null) void copyText(bibtex(citation), { what: 'the BibTeX entry', button: copyBibtex });
+    if (citation !== null) void copyText(bibtex(citation, used), { what: 'the BibTeX entry', button: copyBibtex });
   }, { signal: controller.signal });
 
   return {

@@ -68,7 +68,18 @@ async function open(t, name, request) {
   const obsm = adapter.getMappingCandidates().obsm.map(item => item.key);
   const fields = new Map(adapter.getObsFields().fields.filter(field => field.kind === 'category').map(field => [field.key, field.fieldIndex]));
   const route = (latent, field) => mappingLatentOutlierPath(obsm.indexOf(latent), fields.get(field));
-  return { adapter, warnings, route };
+  return { adapter, warnings, route, identity: source.getCellIdentity() };
+}
+
+/**
+ * Where each of `subset`'s open cells is among `whole`'s, by original position: a file `prepare()` writes stores its
+ * cells in priority order, so a file row is not the cell's original position.
+ */
+function wholePositions(whole, subset) {
+  const originals = subset.identity.toOriginal(Uint32Array.from({ length: subset.identity.n }, (_, i) => i));
+  const positions = whole.identity.openPositionsOf(originals);
+  assert.ok(positions.every(p => p >= 0), 'every open cell of a subsample is open in the whole dataset');
+  return positions;
 }
 
 async function codesOf(adapter, key) {
@@ -103,15 +114,15 @@ for (const name of ['outliers-stored.h5ad', 'outliers-stored.zarr.zip']) {
     for (const request of REQUESTS) {
       const label = `${name} ${request.method} k=${request.k}`;
       const subset = await open(t, name, request);
-      const order = subset.adapter._loader.cellSubset.openOrder;
-      assert.equal(order.length, request.k, label);
+      const positions = wholePositions(whole, subset);
+      assert.equal(positions.length, request.k, label);
       getReadActivityLog().clear();
       reads.clear();
       for (const field of fieldsStored) {
         const plan = await subset.adapter.describeLatentOutlierQuantiles(subset.route('X_scVI', field));
         assert.equal(plan.source, 'stored', `${label} ${field}: plan`);
         const got = await subset.adapter.getLatentOutlierQuantiles(subset.route('X_scVI', field));
-        sameBits(got, Float32Array.from(order, p => full[field][p]), `${label} ${field}: the file's quantiles of the open cells`);
+        sameBits(got, Float32Array.from(positions, p => full[field][p]), `${label} ${field}: the file's quantiles of the open cells`);
         assert.equal(outlierQuantilesEstimate(got), null, `${label} ${field}: whole-dataset quantiles are no estimate`);
       }
       assert.ok(reads.all().filter(a => a.kind === 'outliers').every(a => a.label.startsWith('stored outlier quantiles')),
@@ -128,12 +139,12 @@ test('computed quantiles of a subsample are the rule on its open cells, and say 
   for (const request of REQUESTS) {
     const label = `${request.method} k=${request.k}`;
     const subset = await open(t, 'outliers-stored.h5ad', request);
-    const order = subset.adapter._loader.cellSubset.openOrder;
+    const positions = wholePositions(whole, subset);
     for (const field of ['cell_type', 'batch', 'rare']) {
       const got = await subset.adapter.getLatentOutlierQuantiles(subset.route('X_pca', field));
       const { codes, nCategories } = await codesOf(subset.adapter, field);
-      const latent = new Float32Array(order.length * width);
-      order.forEach((p, i) => latent.set(fullLatent.subarray(p * width, (p + 1) * width), i * width));
+      const latent = new Float32Array(positions.length * width);
+      positions.forEach((p, i) => latent.set(fullLatent.subarray(p * width, (p + 1) * width), i * width));
       const want = latentOutlierQuantiles({ latent, width, codes, nCategories, minPoints: MIN_POINTS });
       sameBits(got, want, `${label} ${field}: the rule on the open cells`);
       assert.deepEqual(outlierQuantilesEstimate(got), { open: request.k, of: 600 }, `${label} ${field}: an estimate`);

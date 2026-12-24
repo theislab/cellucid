@@ -29,12 +29,13 @@ import { skipWithoutSample } from './helpers/datasets-host.mjs';
 import { openPancreas } from './helpers/pancreas-sample.mjs';
 import { readyForGesture } from './helpers/selection-gesture.mjs';
 import { whenRecorded } from './helpers/dataset-ready.mjs';
+import { JOIN_END_PX } from '../../assets/js/app/compute/ui/gestures/join.js';
 import { NEXT } from '../../assets/js/app/compute/ui/gestures/words.js';
 import {
-  categoriesOf, coloredBy, cutSomeCluster, drawLine, drawSquare, headStep, idleAskedAt, labelsDigest, largest,
-  openDrawing, picturePlot, placesByCategory, replayHead, stepCount,
+  categoriesOf, coloredBy, cutCluster, drawLine, drawSquare, headStep, heartOf, idleAskedAt, labelsDigest, largest,
+  openDrawing, picturePlot, placesByCategory, REGION_HALF, replayHead, stepCount,
 } from './helpers/drawing-gestures.mjs';
-import { lineAcross, middleOf } from './helpers/cut-line.mjs';
+import { lineAcross } from './helpers/cut-line.mjs';
 import { holdFrames } from './helpers/frame-scheduling.mjs';
 
 const CELLS = 3696;
@@ -63,13 +64,10 @@ test.describe('the drawing mode on Pancreas', () => {
         await look(page, testInfo, 'draw-cut', 'clustering');
       });
 
-      let places = await placesByCategory(page, 'live');
-      const ranked = largest(places);
-      const [[biggest, biggestPlaces], [second, secondPlaces]] = ranked;
+      const [[biggest, biggestPlaces], [second]] = largest(await placesByCategory(page, 'live'));
 
       await test.step('a cut across a cluster searches it and records Leiden restricted to it at the resolution found, shown', async () => {
-        const steps = await stepCount(page);
-        const { cut } = await cutSomeCluster(page, status, ranked, { timeout: COMPUTED });
+        const { cut, steps } = await cutCluster(page, status, { timeout: COMPUTED });
         await idle(page);
         const step = await headStep(page);
         expect(step.type).toBe('compute.leiden');
@@ -92,8 +90,7 @@ test.describe('the drawing mode on Pancreas', () => {
         await tool('Join').click();
         await expect(status).toHaveText(NEXT.join.line);
         await readyForGesture(page);
-        places = await placesByCategory(page, 'live');
-        await drawLine(page, { from: middleOf(places[biggest]), to: middleOf(places[second]) });
+        await drawLine(page, { from: await heartOf(page, 'live', biggest, JOIN_END_PX), to: await heartOf(page, 'live', second, JOIN_END_PX) });
         await expect(status).toHaveAttribute('data-reason', 'joined', { timeout: 60_000 });
         const step = await headStep(page);
         expect(step.type).toBe('category.merge');
@@ -107,13 +104,15 @@ test.describe('the drawing mode on Pancreas', () => {
 
       /** The found resolution of the separation by a search, which the ladder computed later must agree with. */
       let searched = null;
-      const regions = { a: middleOf(biggestPlaces), b: middleOf(secondPlaces) };
+      /** Where the two regions are drawn: in the thick of the two largest clusters. */
+      let regions = null;
 
       await test.step('two regions with no ladder computed: a search over every cell, then Leiden at the resolution found, shown', async () => {
         await act(page, 'color.by', { field: { source: 'obs', key: CLUSTERS } });
         await tool('Separate').click();
         await expect(status).toHaveText(NEXT.separate.line);
         await readyForGesture(page);
+        regions = { a: await heartOf(page, 'live', biggest, REGION_HALF), b: await heartOf(page, 'live', second, REGION_HALF) };
         await drawSquare(page, regions.a);
         await expect(status).toHaveText(NEXT.secondRegion.line);
         await look(page, testInfo, 'separate-first', 'clustering');
@@ -362,12 +361,12 @@ test.describe('the drawing mode on Pancreas', () => {
       // The view in focus (View 1) is colored by nothing: the line says so until a stroke is drawn in the other.
       await expect(status).toHaveAttribute('data-reason', 'no-labeling');
       const places = await placesByCategory(page, pane.id);
-      const [[biggest, biggestPlaces], [second, secondPlaces]] = largest(places);
+      const [[biggest], [second]] = largest(places);
       await look(page, testInfo, 'grid-armed', 'clustering');
 
       await test.step('a join in the 3-D pane merges the clusters its line starts and ends in there', async () => {
         await tool('Join').click();
-        await drawLine(page, { from: middleOf(biggestPlaces), to: middleOf(secondPlaces) });
+        await drawLine(page, { from: await heartOf(page, pane.id, biggest, JOIN_END_PX), to: await heartOf(page, pane.id, second, JOIN_END_PX) });
         await expect(status).toHaveAttribute('data-reason', 'joined', { timeout: 60_000 });
         expect(await headStep(page)).toMatchObject({ type: 'category.merge', params: { category: biggest, into: second } });
         // The merged column is shown where the line was drawn: that pane was selected first.
@@ -379,7 +378,7 @@ test.describe('the drawing mode on Pancreas', () => {
 
       await test.step('a cut in the 3-D pane selects that pane, and its refinement is shown there', async () => {
         await tool('Cut').click();
-        const { cut } = await cutSomeCluster(page, status, largest(await placesByCategory(page, pane.id)), { timeout: COMPUTED });
+        const { cut } = await cutCluster(page, status, { viewId: pane.id, timeout: COMPUTED });
         await idle(page);
         expect(await headStep(page)).toMatchObject({ type: 'compute.leiden', params: { restrict_to: { field: CLUSTERS, categories: [cut] } } });
         expect(await page.evaluate(() => window._cellucidState.getActiveViewId())).toBe(pane.id);

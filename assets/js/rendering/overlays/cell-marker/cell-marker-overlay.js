@@ -29,9 +29,6 @@ import { isUnplacedCell } from '../../../data/unplaced-cells.js';
 
 export const CELL_MARKER_OVERLAY_ID = 'cell-marker';
 
-/** Above every other overlay: the marker is drawn last, over the points and the graphs. */
-const CELL_MARKER_PRIORITY = 1000;
-
 /** The ring, in CSS pixels: 14 across to the stroke's outer edge. */
 export const CELL_MARKER_RING = Object.freeze({ radius: 7, stroke: 2, halo: 1 });
 /** The dot at the cell's centre, in CSS pixels. */
@@ -60,7 +57,7 @@ export class CellMarkerOverlay extends OverlayBase {
    *   failed; the marker is then off until the next `setCells`.
    */
   constructor(gl, { onFailure }) {
-    super(gl, { id: CELL_MARKER_OVERLAY_ID, priority: CELL_MARKER_PRIORITY });
+    super(gl, { id: CELL_MARKER_OVERLAY_ID, layer: 'cell-marker' });
     if (typeof onFailure !== 'function') {
       throw new TypeError('The cell marker needs a failure handler.');
     }

@@ -4,7 +4,8 @@
  * `sin` and `cos`; `logRounded`, the logarithm correctly rounded;
  * `expOfNonPositive`, `exp` for a hot loop whose argument is at or below 0;
  * `exponentOf` and `powerOfTwo` for the exponent of a double and the power
- * of two it names; and a table-driven power for a hot loop.
+ * of two it names; and by table, for a hot loop, a power and the float32 of
+ * `log1p`.
  *
  * An engine is free to compute `Math.exp`, `Math.log`, `Math.log1p`,
  * `Math.expm1`, `Math.log2`, `Math.log10`, `Math.pow`, `Math.cbrt`,
@@ -29,8 +30,14 @@
  * and `pow` exact for an integer power of an integer that a double holds).
  * `sin` and `cos` reduce an argument by π/2 in up to three parts below about
  * 2^20 · π/2 and by Payne and Hanek's method above it, with the bits of 2/π
- * a double's exponent reaches, so they are right for every double. Their
- * notice:
+ * a double's exponent reaches, so they are right for every double. Where
+ * msun makes a NaN by an invalid operation (`(x − x) / (x − x)` in `pow`,
+ * `x − x` of an infinity in `sin` and `cos`), the port answers the literal
+ * `NaN` (`QUIET_NAN`), as it does everywhere: the NaN an invalid operation
+ * makes takes its sign from the processor (negative on x86), and an engine
+ * stores it into a typed array as made or as the quiet NaN by how far it has
+ * compiled the code, so only the literal is one NaN's bits everywhere
+ * (developer doc 40, the numeric library: a NaN in an output). Their notice:
  *
  *   Copyright (C) 1993, 2004 by Sun Microsystems, Inc. All rights reserved.
  *
@@ -44,7 +51,8 @@
  * `logRounded`, `exponentOf`, `powerOfTwo` and `tablePow` are the app's
  * own. `logRounded` is for a value held to a reference's last bit, where a
  * platform's correctly rounded logarithm made the reference; it costs many
- * times `log`, so a hot loop takes `log`. `tablePow` is
+ * times `log`, so a hot loop takes `log`. `log1pFloat32` is `log1p` rounded to
+ * a float32, every bit of it, by the same table as `tablePow`. `tablePow` is
  * a logarithm and an exponential by table, in the manner of musl's `log` and
  * `exp` (a table on the leading bits of the mantissa, a short polynomial on
  * what is left), cut to the accuracy a float32 result needs. Its tables are
@@ -56,7 +64,14 @@
  * @module numerics/det-math
  */
 
-import { splitHigh } from './fused-multiply-add.js';
+/**
+ * The NaN a function answers where a value has none: the literal, which every
+ * engine stores as the quiet NaN (the module overview), held in a module's
+ * constant, since in V8 a function that reads the global `NaN`, even where it
+ * never runs that read, is slower (developer doc 40, the numeric library: a
+ * NaN in an output).
+ */
+const QUIET_NAN = NaN;
 
 const WORD = new Float64Array(1);
 const HALVES = new Uint32Array(WORD.buffer);
@@ -76,8 +91,13 @@ export function highWord(x) {
   return HALVES[HIGH] | 0;
 }
 
-/** The low 32 bits of `x`, unsigned. */
-function lowWord(x) {
+/**
+ * The low 32 bits of `x` (the rest of its mantissa), unsigned.
+ *
+ * @param {number} x
+ * @returns {number}
+ */
+export function lowWord(x) {
   WORD[0] = x;
   return HALVES[LOW];
 }
@@ -253,7 +273,7 @@ export function log(x) {
   let k = 0;
   if (hx < 0x00100000) {
     if (((hx & 0x7fffffff) | lowWord(x)) === 0) return -Infinity;
-    if (hx < 0) return NaN;
+    if (hx < 0) return QUIET_NAN;
     // A subnormal number: scaled into the normal range.
     k -= 54;
     x *= TWO_54;
@@ -303,6 +323,23 @@ export function log(x) {
 let DD_HEAD = 0;
 let DD_TAIL = 0;
 
+/** Veltkamp's splitting constant for a 53-bit significand: 2^27 + 1. */
+const SPLITTER = 134217729;
+
+/**
+ * The high half of `x`'s split (Veltkamp's): `x − splitHigh(x)` is the low
+ * half, and each half's significand holds 26 bits or fewer, so the product of
+ * two halves is exact. Exact for `|x|` under 2^995, where `SPLITTER · x`
+ * cannot overflow.
+ *
+ * @param {number} x
+ * @returns {number}
+ */
+function splitHigh(x) {
+  const t = SPLITTER * x;
+  return t - (t - x);
+}
+
 /** `a + b` exactly (Knuth's two-sum), into `DD_HEAD` and `DD_TAIL`. */
 function twoSum(a, b) {
   const s = a + b;
@@ -311,7 +348,7 @@ function twoSum(a, b) {
   DD_HEAD = s;
 }
 
-/** `a × b` exactly (Dekker's product of Veltkamp's halves), for factors under `SPLIT_MOST`. */
+/** `a × b` exactly (Dekker's product of Veltkamp's halves), for factors under 2^995 (`splitHigh`). */
 function twoProduct(a, b) {
   const p = a * b;
   const aHigh = splitHigh(a);
@@ -550,7 +587,7 @@ export function log1p(x) {
   if (hx < 0x3fda827a) {
     if (ax >= 0x3ff00000) {
       if (x === -1) return -Infinity;
-      return NaN;
+      return QUIET_NAN;
     }
     if (ax < 0x3e200000) {
       if (ax < 0x3c900000) return x;
@@ -735,7 +772,7 @@ export function log2(x) {
   let k = 0;
   if (hx < 0x00100000) {
     if (((hx & 0x7fffffff) | lx) === 0) return -Infinity;
-    if (hx < 0) return NaN;
+    if (hx < 0) return QUIET_NAN;
     // A subnormal number: scaled into the normal range.
     k -= 54;
     x *= TWO_54;
@@ -779,7 +816,7 @@ export function log10(x) {
   let k = 0;
   if (hx < 0x00100000) {
     if (((hx & 0x7fffffff) | lx) === 0) return -Infinity;
-    if (hx < 0) return NaN;
+    if (hx < 0) return QUIET_NAN;
     k -= 54;
     x *= TWO_54;
     hx = highWord(x);
@@ -906,7 +943,8 @@ export function pow(x, y) {
     let z = ax;
     if (hy < 0) z = 1 / z;
     if (hx < 0) {
-      if (((ix - 0x3ff00000) | yisint) === 0) z = (z - z) / (z - z);
+      // (−1) to a power that is not an integer: msun's (z − z) / (z − z), the quiet NaN.
+      if (((ix - 0x3ff00000) | yisint) === 0) z = QUIET_NAN;
       else if (yisint === 1) z = -z;
     }
     return z;
@@ -914,7 +952,8 @@ export function pow(x, y) {
 
   // 0 for a negative x, −1 for a positive one.
   let n = (hx >>> 31) - 1;
-  if ((n | yisint) === 0) return (x - x) / (x - x);
+  // A negative x to a power that is not an integer: msun's (x − x) / (x − x), the quiet NaN.
+  if ((n | yisint) === 0) return QUIET_NAN;
   let s = 1;
   if ((n | (yisint - 1)) === 0) s = -1;
 
@@ -1480,7 +1519,8 @@ export function sin(x) {
     if (ix < 0x3e500000) return x;
     return kernelSin(x, 0, 0);
   }
-  if (ix >= 0x7ff00000) return x - x;
+  // ±Infinity or NaN: msun's x − x, the quiet NaN.
+  if (ix >= 0x7ff00000) return QUIET_NAN;
   const n = remPio2(x) & 3;
   if (n === 0) return kernelSin(REMAINDER[0], REMAINDER[1], 1);
   if (n === 1) return kernelCos(REMAINDER[0], REMAINDER[1]);
@@ -1502,7 +1542,8 @@ export function cos(x) {
     if (ix < 0x3e46a09e) return 1;
     return kernelCos(x, 0);
   }
-  if (ix >= 0x7ff00000) return x - x;
+  // ±Infinity or NaN: msun's x − x, the quiet NaN.
+  if (ix >= 0x7ff00000) return QUIET_NAN;
   const n = remPio2(x) & 3;
   if (n === 0) return kernelCos(REMAINDER[0], REMAINDER[1]);
   if (n === 1) return -kernelSin(REMAINDER[0], REMAINDER[1], 1);
@@ -1598,6 +1639,46 @@ export function tablePow(x, b) {
 }
 
 // ---------------------------------------------------------------------------
+// log1pFloat32
+// ---------------------------------------------------------------------------
+
+/** Below it `1 + x` keeps too little of `x` for the table's logarithm. */
+const LOG1P_TABLE_LEAST = 0.015625;
+/** Around a logarithm by the table, bounds the true one and `log1p`'s lie within: 1 ∓ 2^−40. */
+const LOG1P_BELOW = 1 - 2 ** -40;
+const LOG1P_ABOVE = 1 + 2 ** -40;
+
+/**
+ * `Math.fround(log1p(x))`, the same bits for every `x`, at a part of its
+ * cost: for a hot loop whose results are kept as float32.
+ *
+ * From 1/64 on, the logarithm of `u = 1 + x` is taken as `tablePow` takes
+ * it, with a polynomial of degree 5 (|t| < 1/255, so what it leaves out is
+ * under 6e-16). With the rounding of `u`, of `t`, of the table and of the
+ * sums it is under 1.1e-15, of a logarithm of 0.0155 or more: a relative error
+ * under 1e-13, a ninth of the bounds' 2^−40. Where both bounds round to one
+ * float32, so does `log1p(x)`, which lies between them; where they do not (one
+ * value in some 30,000), and below 1/64, `log1p` itself answers.
+ *
+ * @param {number} x
+ * @returns {number}
+ */
+export function log1pFloat32(x) {
+  if (x >= LOG1P_TABLE_LEAST && x < Infinity) {
+    const u = 1 + x;
+    const high = highWord(u);
+    const e = (high >> 20) - 1023;
+    const j = (high >> 13) & 127;
+    const t = u * TWO_POW[1024 - e] * INV_C[j] - 1;
+    const l = t * (1 + t * (-0.5 + t * (0.3333333333333333 + t * (-0.25 + t * 0.2))));
+    const y = e * LN2_HI + ((l - LOG_INV_C[j]) + e * LN2_LO);
+    const below = Math.fround(y * LOG1P_BELOW);
+    if (below === Math.fround(y * LOG1P_ABOVE)) return below;
+  }
+  return Math.fround(log1p(x));
+}
+
+// ---------------------------------------------------------------------------
 // exponentOf, powerOfTwo
 // ---------------------------------------------------------------------------
 
@@ -1634,7 +1715,7 @@ export function powerOfTwo(k) {
   if (k >= -1024 && k <= 1023 && Number.isInteger(k)) return TWO_POW[1024 + k];
   if (k === Infinity) return Infinity;
   if (k === -Infinity) return 0;
-  if (!Number.isInteger(k)) return NaN;
+  if (!Number.isInteger(k)) return QUIET_NAN;
   if (k > 1023) return Infinity;
   if (k < -1074) return 0;
   // One bit of the mantissa field: bit k + 1074, counted from the low end.

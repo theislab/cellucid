@@ -1,10 +1,11 @@
 /**
- * A gzip stream decompressed on its own thread (`stream.js`): the reader
+ * A gzip (or zlib) stream decompressed on its own thread (`stream.js`): the reader
  * thread hands over the compressed pieces as it reads them and takes the
  * decompressed bytes back, so the decompression runs beside whatever the
  * reader thread does with the bytes (parse, write) instead of before it.
  *
- * Messages in: `{input: Uint8Array}` (transferred), `{end: true}` after the
+ * Messages in: `{format, credit}` first (what the stream is, `gzip` or
+ * `deflate`), `{input: Uint8Array}` (transferred), `{end: true}` after the
  * last input, `{credit: n}` (n more output messages may be sent). Out:
  * `{ready: true}` once, `{consumed: 1}` per input written into the
  * decompressor, `{output: Uint8Array[]}` (the decompressor's pieces as they
@@ -14,6 +15,8 @@
  * @module formats/rds/gunzip-worker
  */
 
+// Holds the lock by which its starter hears it end unheard (`startWorker`).
+import '../../workers/worker-script.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
 import { toWire } from '../../utils/error-wire.js';
 
@@ -28,9 +31,6 @@ const INFLATE_SLICE_BYTES = 64 * 1024;
  */
 const OUTPUT_BYTES = 1 << 20;
 
-const stream = new DecompressionStream('gzip');
-const writer = stream.writable.getWriter();
-const reader = stream.readable.getReader();
 const inputs = [];
 let ended = false;
 let wakeFeeder = null;
@@ -44,7 +44,7 @@ function fail(error) {
   self.postMessage({ error: toWire(error, { thread: 'the gzip worker', request: 'decompressing' }) });
 }
 
-async function feed() {
+async function feed(writer) {
   for (;;) {
     while (inputs.length === 0 && !ended) {
       const woken = promiseWithResolvers();
@@ -62,7 +62,7 @@ async function feed() {
   await writer.close();
 }
 
-async function drain() {
+async function drain(reader) {
   let gathered = [];
   let bytes = 0;
   const send = async () => {
@@ -91,6 +91,11 @@ async function drain() {
 }
 
 self.onmessage = ({ data }) => {
+  if (data.format !== undefined) {
+    const stream = new DecompressionStream(data.format);
+    feed(stream.writable.getWriter()).catch(fail);
+    drain(stream.readable.getReader()).catch(fail);
+  }
   if (data.input !== undefined) {
     inputs.push(data.input);
     wakeFeeder?.();
@@ -106,6 +111,4 @@ self.onmessage = ({ data }) => {
   }
 };
 
-feed().catch(fail);
-drain().catch(fail);
 self.postMessage({ ready: true });

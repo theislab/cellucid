@@ -5,25 +5,27 @@
  * owner is present. Resetting restores that exact state; missing controls,
  * missing methods, malformed values, and unsupported enum values are errors.
  *
- * The Reset camera button is the `display.reset` action, implemented here;
- * the R key is `camera.reset` of the focused view (`camera-controls.js`).
+ * The Reset camera button and the R key are `camera.reset` of the focused
+ * view (`camera-controls.js`): the camera only, back to the one the dataset
+ * opened with. `display.reset`, implemented here, is the agents' whole reset:
+ * that camera, and the look and navigation settings the dataset opened with.
  *
  * @module ui/modules/visualization-reset
  */
 
 import { getDefaultNavigationMode } from '../../../rendering/viewer/viewer-contracts.js';
-import { VIEWER_BACKGROUNDS } from '../../../rendering/viewer-backgrounds.js';
+import { BACKGROUND_FOLLOWS_THEME, VIEWER_BACKGROUNDS } from '../../../rendering/viewer-backgrounds.js';
 import { parseRangeInput } from '../core/numeric-input-contract.js';
-import {
-  POINT_SIZE_SLIDER_MAXIMUM,
-  POINT_SIZE_SLIDER_MINIMUM,
-} from '../../../rendering/point-size-scale.js';
-import { requireObjectRecord } from '../../../utils/exact-record.js';
+import { requireObjectRecord, requireMethod } from '../../../utils/exact-record.js';
 import { getActions } from '../../actions/index.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
 import { dispatchFromControl } from '../../actions/control-dispatch.js';
-import { viewNameOf } from '../../actions/targets/views.js';
+import { ofViewInFocus } from '../../actions/targets/views.js';
 import { provideShortcut } from '../onboarding/keyboard-shortcuts.js';
+import { ContractError } from '../../../utils/errors.js';
+
+/** The Background's preferences: a background chosen, or the theme's own (`render-controls.js`). */
+const BACKGROUND_PREFERENCES = Object.freeze([BACKGROUND_FOLLOWS_THEME, ...VIEWER_BACKGROUNDS]);
 
 const EXACT_OPTION_KEYS = Object.freeze([
   'cameraControls',
@@ -34,11 +36,7 @@ const EXACT_OPTION_KEYS = Object.freeze([
 ]);
 
 const RENDER_VALUE_KEYS = Object.freeze([
-  'backgroundSelect',
   'renderModeSelect',
-  'pointSizeInput',
-  'lightingInput',
-  'fogInput',
   'sizeAttenuationInput',
   'smokeGridInput',
   'smokeStepsInput',
@@ -55,8 +53,6 @@ const RENDER_VALUE_KEYS = Object.freeze([
 ]);
 
 const RENDER_DISPLAY_KEYS = Object.freeze([
-  'lightingDisplay',
-  'fogDisplay',
   'sizeAttenuationDisplay'
 ]);
 
@@ -79,10 +75,8 @@ const CAMERA_CHECKBOX_KEYS = Object.freeze([
 ]);
 
 const VIEWER_METHODS = Object.freeze([
-  'resetCamera',
   'getFocusedViewId',
   'getViewDimension',
-  'setBackground',
   'setNavigationMode',
   'setInvertLookY',
   'setInvertLookX',
@@ -92,14 +86,19 @@ const VIEWER_METHODS = Object.freeze([
   'setPlanarZoomToCursor',
   'setPlanarInvertAxes',
   'setShowOrbitAnchor',
-  'setLightingStrength',
-  'setFogDensity',
   'setSizeAttenuation'
 ]);
 
 const RENDER_CONTROL_METHODS = Object.freeze([
+  'getBackgroundPreference',
+  'setBackgroundPreference',
+  'getLightingPreference',
+  'setLightingPreference',
+  'getFogPreference',
+  'setFogPreference',
+  'getPointSizePreference',
+  'setPointSizePreference',
   'applyRenderMode',
-  'applyPointSizeFromSlider',
   'updateSmokeStepSlider',
   'updateSmokeDensitySlider',
   'updateSmokeSpeedSlider',
@@ -115,6 +114,7 @@ const RENDER_CONTROL_METHODS = Object.freeze([
 ]);
 
 const CAMERA_CONTROL_METHODS = Object.freeze([
+  'resetViewCamera',
   'toggleNavigationPanels',
   'updateLookSensitivity',
   'updateMoveSpeed',
@@ -132,7 +132,7 @@ function assertExactOptions(options) {
     actualKeys.some((key, index) => key !== EXACT_OPTION_KEYS[index])
   );
   if (hasWrongKeys) {
-    throw new TypeError(
+    throw new ContractError('view-reset-options',
       `Visualization reset options must contain exactly ${EXACT_OPTION_KEYS.join(', ')}.`
     );
   }
@@ -144,10 +144,10 @@ function requireValueElements(owner, keys, label) {
   for (const key of keys) {
     const element = owner[key];
     if (element === null || typeof element !== 'object') {
-      throw new Error(`${label} is missing the required "${key}" element.`);
+      throw Object.assign(new Error(`${label} is missing the required "${key}" element.`), { code: 'view-reset-element-missing' });
     }
     if (typeof element.value !== 'string') {
-      throw new TypeError(`${label} "${key}" must expose an exact string value.`);
+      throw new ContractError('view-reset-element-value', `${label} "${key}" must expose an exact string value.`);
     }
   }
 }
@@ -156,7 +156,7 @@ function requireDisplayElements(owner, keys, label) {
   for (const key of keys) {
     const element = owner[key];
     if (element === null || typeof element !== 'object') {
-      throw new Error(`${label} is missing the required "${key}" element.`);
+      throw Object.assign(new Error(`${label} is missing the required "${key}" element.`), { code: 'view-reset-element-missing' });
     }
   }
 }
@@ -166,10 +166,10 @@ function requireCheckboxElements(owner, keys, label) {
   for (const key of keys) {
     const element = owner[key];
     if (element === null || typeof element !== 'object') {
-      throw new Error(`${label} is missing the required "${key}" element.`);
+      throw Object.assign(new Error(`${label} is missing the required "${key}" element.`), { code: 'view-reset-element-missing' });
     }
     if (typeof element.checked !== 'boolean') {
-      throw new TypeError(`${label} "${key}" must expose an exact boolean state.`);
+      throw new ContractError('view-reset-element-checked', `${label} "${key}" must expose an exact boolean state.`);
     }
   }
 }
@@ -177,26 +177,17 @@ function requireCheckboxElements(owner, keys, label) {
 function requireResetButton(cameraDom) {
   const resetButton = cameraDom.resetBtn;
   if (resetButton === null || typeof resetButton !== 'object') {
-    throw new Error('Visualization reset camera DOM is missing the required "resetBtn" element.');
+    throw Object.assign(new Error('Visualization reset camera DOM is missing the required "resetBtn" element.'), { code: 'view-reset-element-missing' });
   }
   if (typeof resetButton.addEventListener !== 'function') {
-    throw new TypeError('Visualization reset "resetBtn" must support event listeners.');
+    throw new ContractError('view-reset-button', 'Visualization reset "resetBtn" must support event listeners.');
   }
   return resetButton;
 }
 
-function requireMethods(owner, methods, label) {
-  requireObjectRecord(owner, label);
-  for (const method of methods) {
-    if (typeof owner[method] !== 'function') {
-      throw new TypeError(`${label} must provide ${method}().`);
-    }
-  }
-}
-
 function assertChoice(value, allowedValues, label) {
   if (typeof value !== 'string' || !allowedValues.includes(value)) {
-    throw new TypeError(
+    throw new ContractError('view-reset-choice',
       `${label} must be exactly one of ${allowedValues.join(', ')}; received ${String(value)}.`
     );
   }
@@ -211,7 +202,7 @@ function captureRange(input, { minimum, maximum, label }) {
 
 function captureBoolean(input, label) {
   if (typeof input.checked !== 'boolean') {
-    throw new TypeError(`${label} must be an exact boolean.`);
+    throw new ContractError('view-reset-boolean', `${label} must be an exact boolean.`);
   }
   return input.checked;
 }
@@ -244,26 +235,12 @@ export function initVisualizationReset(options) {
   requireValueElements(cameraDom, CAMERA_VALUE_KEYS, 'Visualization reset camera DOM');
   requireCheckboxElements(cameraDom, CAMERA_CHECKBOX_KEYS, 'Visualization reset camera DOM');
   const resetCameraBtn = requireResetButton(cameraDom);
-  requireMethods(viewer, VIEWER_METHODS, 'Visualization reset viewer');
-  requireMethods(
-    renderControls,
-    RENDER_CONTROL_METHODS,
-    'Visualization reset render controls'
-  );
-  requireMethods(
-    cameraControls,
-    CAMERA_CONTROL_METHODS,
-    'Visualization reset camera controls'
-  );
+  for (const method of VIEWER_METHODS) requireMethod(viewer, method, 'Visualization reset viewer');
+  for (const method of RENDER_CONTROL_METHODS) requireMethod(renderControls, method, 'Visualization reset render controls');
+  for (const method of CAMERA_CONTROL_METHODS) requireMethod(cameraControls, method, 'Visualization reset camera controls');
 
   const {
-    backgroundSelect,
     renderModeSelect,
-    pointSizeInput,
-    lightingInput,
-    lightingDisplay,
-    fogInput,
-    fogDisplay,
     sizeAttenuationInput,
     sizeAttenuationDisplay,
     smokeGridInput,
@@ -309,9 +286,11 @@ export function initVisualizationReset(options) {
   function captureInitialState() {
     if (destroyed) return initialUIState;
     initialUIState = Object.freeze({
-      background: assertChoice(
-        backgroundSelect.value,
-        VIEWER_BACKGROUNDS,
+      // The preference, not the background shown: one the dataset opened
+      // following the theme follows the theme shown at the reset.
+      backgroundPreference: assertChoice(
+        renderControls.getBackgroundPreference(),
+        BACKGROUND_PREFERENCES,
         'Visualization background'
       ),
       renderMode: assertChoice(
@@ -319,29 +298,12 @@ export function initVisualizationReset(options) {
         RENDER_MODES,
         'Visualization render mode'
       ),
-      // The point-size slider is the one range control whose domain is not
-      // 0-100: its position is the exponent of a logarithmic size curve, and it
-      // runs below zero so the curve can reach the sizes a dataset of millions
-      // of cells needs. A dataset above roughly four hundred thousand cells
-      // opens at a negative position, so a 0-100 bound here refused to capture
-      // the state of every large dataset and reported the whole control set as
-      // unsynchronized.
-      pointSize: captureRange(
-        pointSizeInput,
-        {
-          minimum: POINT_SIZE_SLIDER_MINIMUM,
-          maximum: POINT_SIZE_SLIDER_MAXIMUM,
-          label: 'Point size',
-        }
-      ),
-      lighting: captureRange(
-        lightingInput,
-        { minimum: 0, maximum: 100, label: 'Lighting strength' }
-      ),
-      fog: captureRange(
-        fogInput,
-        { minimum: 0, maximum: 100, label: 'Fog density' }
-      ),
+      // The preferences too: a dataset opened with no point size chosen is
+      // drawn at the size the cells open at the reset want, and one with no
+      // lighting or fog chosen draws each view as its dimension opens then.
+      pointSizePreference: renderControls.getPointSizePreference(),
+      lightingPreference: renderControls.getLightingPreference(),
+      fogPreference: renderControls.getFogPreference(),
       sizeAttenuation: captureRange(
         sizeAttenuationInput,
         { minimum: 0, maximum: 100, label: 'Size attenuation' }
@@ -435,12 +397,11 @@ export function initVisualizationReset(options) {
 
   function resetVisualizationToDefaults() {
     if (destroyed) return;
-    viewer.resetCamera();
+    cameraControls.resetViewCamera(viewer.getFocusedViewId());
 
-    backgroundSelect.value = initialUIState.background;
-    viewer.setBackground(initialUIState.background);
-    // Smoke's lower-layer colors follow the background (`rendering/read-cell-layer.js`).
-    renderControls.markSmokeDirty();
+    // Through its owner, which shows it, keeps the page's colors with it and
+    // marks smoke's colors made from it (`render-controls.js`).
+    renderControls.setBackgroundPreference(initialUIState.backgroundPreference);
 
     // Navigation mode has no useful app-init capture: the page starts on Orbit
     // before any dataset exists, so restoring that value drops a 1-D or 2-D
@@ -496,19 +457,9 @@ export function initVisualizationReset(options) {
     planarInvertAxesCheckbox.checked = initialUIState.planarInvertAxes;
     viewer.setPlanarInvertAxes(initialUIState.planarInvertAxes);
 
-    restoreRange(
-      pointSizeInput,
-      initialUIState.pointSize,
-      renderControls.applyPointSizeFromSlider
-    );
-
-    lightingInput.value = initialUIState.lighting.raw;
-    viewer.setLightingStrength(initialUIState.lighting.value / 100);
-    lightingDisplay.textContent = initialUIState.lighting.raw;
-
-    fogInput.value = initialUIState.fog.raw;
-    viewer.setFogDensity(initialUIState.fog.value / 100);
-    fogDisplay.textContent = initialUIState.fog.raw;
+    renderControls.setPointSizePreference(initialUIState.pointSizePreference);
+    renderControls.setLightingPreference(initialUIState.lightingPreference);
+    renderControls.setFogPreference(initialUIState.fogPreference);
 
     sizeAttenuationInput.value = initialUIState.sizeAttenuation.raw;
     viewer.setSizeAttenuation(initialUIState.sizeAttenuation.value / 100);
@@ -581,20 +532,19 @@ export function initVisualizationReset(options) {
 
   captureInitialState();
 
-  listen(resetCameraBtn, 'click', () => {
-    void dispatchFromControl('display.reset', {}, { failure: 'Reset failed', category: 'render' });
-  });
-  // R (`shortcut-table.js`): the focused view's camera, as its action.
-  const withdrawResetKey = provideShortcut('camera.reset', () => {
+  // The button and R (`shortcut-table.js`): the focused view's camera, as its action.
+  const resetFocusedCamera = () => {
     void dispatchFromControl(
       'camera.reset',
-      { view: viewNameOf(viewer, viewer.getFocusedViewId()) },
+      ofViewInFocus(viewer),
       { failure: 'Camera reset failed', category: 'render' }
     );
-  });
+  };
+  listen(resetCameraBtn, 'click', resetFocusedCamera);
+  const withdrawResetKey = provideShortcut('camera.reset', resetFocusedCamera);
 
   const withdrawDisplayReset = getActions().provide('display.reset', () => {
-    if (destroyed) throw new ActionRefused('The display controls are closed.', { code: 'unavailable' });
+    if (destroyed) throw new ActionRefused('The display controls are closed.', { code: 'controls-closed' });
     resetVisualizationToDefaults();
     return null;
   });

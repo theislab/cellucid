@@ -1,15 +1,4 @@
 {
-  "examples": [
-    {
-      "autoplay": false,
-      "captions": false,
-      "easing": "linear",
-      "loop": false,
-      "position_interpolation": "catmull-rom",
-      "rotation_interpolation": "slerp",
-      "speed": 1
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

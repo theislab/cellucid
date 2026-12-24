@@ -7,13 +7,13 @@
  * on every mutation so the UI can re-render.
  *
  * A hold of 0 is no `hold` key at all, and a keyframe with one holds a
- * positive number of seconds: one value per path, so the `camera-path`
- * domain compares, hashes and stores a path without holds exactly as a path
- * of a Cellucid before holds (session format 4 is read unchanged).
+ * positive number of seconds: a path without holds has one form, which the
+ * `camera-path` domain compares, hashes and stores.
  *
  * @module ui/modules/cinematic-camera/keyframe-store
  */
 
+import { ContractError } from '../../../../utils/errors.js';
 import { isExactCameraState } from '../../../../rendering/camera-state-contract.js';
 import { createListenerSet } from '../../../../utils/listener-set.js';
 import { createOpaqueId } from '../../../../utils/opaque-id.js';
@@ -84,7 +84,7 @@ function freezeRepresentation(representation) {
 
 function assertKeyframeId(id) {
   if (typeof id !== 'string' || !VALID_KEYFRAME_ID.test(id)) {
-    throw new TypeError('Camera path keyframe id is invalid.');
+    throw new ContractError('keyframe-id', 'Camera path keyframe id is invalid.');
   }
   return id;
 }
@@ -220,7 +220,7 @@ export function isValidCameraKeyframe(value) {
 
 export function assertCameraKeyframe(value, boundary = 'Camera path keyframe') {
   if (!isValidCameraKeyframe(value)) {
-    throw new TypeError(
+    throw new ContractError('keyframe-schema',
       `${boundary} must match the exact current camera-keyframe schema.`
     );
   }
@@ -276,10 +276,10 @@ export function createKeyframeStore() {
 
   function assertChangedListener(event, fn) {
     if (event !== 'changed') {
-      throw new RangeError(`Unsupported camera keyframe event: ${String(event)}.`);
+      throw new ContractError('keyframe-event', `Unsupported camera keyframe event: ${String(event)}.`);
     }
     if (typeof fn !== 'function') {
-      throw new TypeError('Camera keyframe listeners must be functions.');
+      throw new ContractError('keyframe-listener', 'Camera keyframe listeners must be functions.');
     }
   }
 
@@ -311,7 +311,7 @@ export function createKeyframeStore() {
    */
   function add(cameraState, label, representation, hold = 0) {
     if (!isValidCameraState(cameraState)) {
-      throw new TypeError(
+      throw new ContractError('keyframe-camera-state',
         'Camera path keyframes require an exact synchronized camera state.'
       );
     }
@@ -328,15 +328,15 @@ export function createKeyframeStore() {
     }
     const exactLabel = usesDefaultLabel ? `KF ${nextIndex}` : label;
     if (!isExactKeyframeLabel(exactLabel)) {
-      throw new TypeError(
+      throw new ContractError('keyframe-label',
         'Camera path keyframe label must be a trimmed non-empty string.'
       );
     }
     if (labelInUse(exactLabel, null)) {
-      throw new RangeError(`A camera path keyframe is labeled "${exactLabel}" already.`);
+      throw new ContractError('keyframe-label-taken', `A camera path keyframe is labeled "${exactLabel}" already.`);
     }
     if (!isValidKeyframeRepresentation(representation)) {
-      throw new TypeError(
+      throw new ContractError('keyframe-representation',
         'Camera path keyframes record the representation they were captured on, or null.'
       );
     }
@@ -362,7 +362,7 @@ export function createKeyframeStore() {
     assertKeyframeId(id);
     const idx = keyframes.findIndex((kf) => kf.id === id);
     if (idx === -1) {
-      throw new RangeError(`Camera path keyframe was not found: ${id}.`);
+      throw new ContractError('keyframe-not-found', `Camera path keyframe was not found: ${id}.`);
     }
     keyframes.splice(idx, 1);
     emit();
@@ -373,15 +373,15 @@ export function createKeyframeStore() {
     assertKeyframeId(id);
     const index = keyframes.findIndex((keyframe) => keyframe.id === id);
     if (index === -1) {
-      throw new RangeError(`Camera path keyframe was not found: ${id}.`);
+      throw new ContractError('keyframe-not-found', `Camera path keyframe was not found: ${id}.`);
     }
     if (!isExactKeyframeLabel(newLabel)) {
-      throw new TypeError(
+      throw new ContractError('keyframe-label',
         'Camera path keyframe label must be a trimmed non-empty string.'
       );
     }
     if (labelInUse(newLabel, id)) {
-      throw new RangeError(`A camera path keyframe is labeled "${newLabel}" already.`);
+      throw new ContractError('keyframe-label-taken', `A camera path keyframe is labeled "${newLabel}" already.`);
     }
     keyframes[index] = createStoredKeyframe({
       ...keyframes[index],
@@ -398,15 +398,15 @@ export function createKeyframeStore() {
   function reorder(id, direction) {
     assertKeyframeId(id);
     if (direction !== -1 && direction !== 1) {
-      throw new TypeError('Camera path reorder direction must be exactly -1 or 1.');
+      throw new ContractError('keyframe-reorder-direction', 'Camera path reorder direction must be exactly -1 or 1.');
     }
     const idx = keyframes.findIndex((kf) => kf.id === id);
     if (idx === -1) {
-      throw new RangeError(`Camera path keyframe was not found: ${id}.`);
+      throw new ContractError('keyframe-not-found', `Camera path keyframe was not found: ${id}.`);
     }
     const target = idx + direction;
     if (target < 0 || target >= keyframes.length) {
-      throw new RangeError('Camera path reorder target is out of range.');
+      throw new ContractError('keyframe-reorder-target', 'Camera path reorder target is out of range.');
     }
     [keyframes[idx], keyframes[target]] = [keyframes[target], keyframes[idx]];
     emit();
@@ -419,7 +419,7 @@ export function createKeyframeStore() {
    */
   function setDuration(index, duration) {
     if (!Number.isInteger(index) || index < 0 || index >= keyframes.length) {
-      throw new RangeError(`Camera path keyframe index is out of range: ${String(index)}.`);
+      throw new ContractError('keyframe-index', `Camera path keyframe index is out of range: ${String(index)}.`);
     }
     if (
       duration !== null &&
@@ -428,7 +428,7 @@ export function createKeyframeStore() {
         duration < MIN_TRANSITION_DURATION_SECONDS
       )
     ) {
-      throw new TypeError(
+      throw new ContractError('keyframe-duration',
         `Camera path duration must be null or a finite number of at least ${MIN_TRANSITION_DURATION_SECONDS} seconds.`
       );
     }
@@ -448,7 +448,7 @@ export function createKeyframeStore() {
         duration < MIN_TRANSITION_DURATION_SECONDS
       )
     ) {
-      throw new TypeError(
+      throw new ContractError('keyframe-duration',
         `Camera path duration must be null or a finite number of at least ${MIN_TRANSITION_DURATION_SECONDS} seconds.`
       );
     }
@@ -463,7 +463,7 @@ export function createKeyframeStore() {
 
   function assertHold(seconds) {
     if (!isValidKeyframeHold(seconds)) {
-      throw new TypeError('Camera path hold must be a finite number of seconds, 0 or more.');
+      throw new ContractError('keyframe-hold', 'Camera path hold must be a finite number of seconds, 0 or more.');
     }
   }
 
@@ -474,7 +474,7 @@ export function createKeyframeStore() {
    */
   function setHold(index, seconds) {
     if (!Number.isInteger(index) || index < 0 || index >= keyframes.length) {
-      throw new RangeError(`Camera path keyframe index is out of range: ${String(index)}.`);
+      throw new ContractError('keyframe-index', `Camera path keyframe index is out of range: ${String(index)}.`);
     }
     assertHold(seconds);
     keyframes[index] = createStoredKeyframe({ ...keyframes[index], hold: seconds });

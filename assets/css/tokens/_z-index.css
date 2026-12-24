@@ -3,11 +3,12 @@
 */
 
 :root {
-  --z-below: -1;
   --z-base: 0;
   --z-raised: 1;
   --z-dropdown: 100;
-  --z-sticky: 200;
+  /* What is drawn as part of the plot (centroid labels, view titles, scale
+     bars, a selection's outline): under every card that stands over the plot. */
+  --z-plot: 200;
   --z-overlay: 300;
   --z-sidebar: 400;
   --z-floating: 500;

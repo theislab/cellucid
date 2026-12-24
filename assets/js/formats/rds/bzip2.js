@@ -40,8 +40,8 @@ function crcTableOf() {
   return crcTable;
 }
 
-function damaged(message) {
-  return new RdsFormatError(`The bzip2 stream is damaged: ${message}.`);
+function damaged(code, message) {
+  return new RdsFormatError(code, `The bzip2 stream is damaged: ${message}.`);
 }
 
 /** The compressed bytes buffered for the block being decoded, read bit by bit. */
@@ -69,7 +69,7 @@ class Bits {
 
   read(n) {
     while (this.count < n) {
-      if (this.pos >= this.bytes.length) throw damaged('it ends inside a block');
+      if (this.pos >= this.bytes.length) throw damaged('bzip2-ends-inside-block', 'it ends inside a block');
       this.buffer = ((this.buffer << 8) | this.bytes[this.pos++]) >>> 0;
       this.count += 8;
     }
@@ -79,7 +79,7 @@ class Bits {
 
   bit() {
     if (this.count === 0) {
-      if (this.pos >= this.bytes.length) throw damaged('it ends inside a block');
+      if (this.pos >= this.bytes.length) throw damaged('bzip2-ends-inside-block', 'it ends inside a block');
       this.buffer = this.bytes[this.pos++];
       this.count = 8;
     }
@@ -149,19 +149,19 @@ function decodeBlock(bits, blockSize, tt) {
       for (let j = 0; j < 16; j++) if (word & (1 << (15 - j))) seqToUnseq.push(i * 16 + j);
     }
   }
-  if (seqToUnseq.length === 0) throw damaged('a block uses no byte value');
+  if (seqToUnseq.length === 0) throw damaged('bzip2-no-byte-value', 'a block uses no byte value');
   const alphaSize = seqToUnseq.length + 2;
   const groups = bits.read(3);
-  if (groups < 2 || groups > MAX_GROUPS) throw damaged(`a block has ${groups} Huffman tables`);
+  if (groups < 2 || groups > MAX_GROUPS) throw damaged('bzip2-huffman-tables', `a block has ${groups} Huffman tables`);
   const selectorCount = bits.read(15);
-  if (selectorCount < 1) throw damaged('a block has no table selectors');
+  if (selectorCount < 1) throw damaged('bzip2-no-selectors', 'a block has no table selectors');
   const order = [0, 1, 2, 3, 4, 5].slice(0, groups);
   const selectors = new Uint8Array(Math.min(selectorCount, MAX_SELECTORS));
   for (let i = 0; i < selectorCount; i++) {
     let j = 0;
     while (bits.bit()) {
       j++;
-      if (j >= groups) throw damaged('a table selector names no table');
+      if (j >= groups) throw damaged('bzip2-selector-table', 'a table selector names no table');
     }
     const value = order[j];
     for (let k = j; k > 0; k--) order[k] = order[k - 1];
@@ -174,7 +174,7 @@ function decodeBlock(bits, blockSize, tt) {
     let length = bits.read(5);
     for (let symbol = 0; symbol < alphaSize; symbol++) {
       for (;;) {
-        if (length < 1 || length > MAX_CODE_LENGTH) throw damaged('a code length is out of range');
+        if (length < 1 || length > MAX_CODE_LENGTH) throw damaged('bzip2-code-length', 'a code length is out of range');
         if (!bits.bit()) break;
         length += bits.bit() ? -1 : 1;
       }
@@ -193,7 +193,7 @@ function decodeBlock(bits, blockSize, tt) {
   const nextSymbol = () => {
     if (groupLeft === 0) {
       groupIndex++;
-      if (groupIndex >= selectors.length) throw damaged('a block uses more table selectors than it has');
+      if (groupIndex >= selectors.length) throw damaged('bzip2-selectors-used-up', 'a block uses more table selectors than it has');
       table = tables[selectors[groupIndex]];
       groupLeft = GROUP_SIZE;
     }
@@ -202,11 +202,11 @@ function decodeBlock(bits, blockSize, tt) {
     let code = bits.read(length);
     while (code > table.limit[length]) {
       length++;
-      if (length > table.maxLength) throw damaged('a Huffman code is not in its table');
+      if (length > table.maxLength) throw damaged('bzip2-code-unknown', 'a Huffman code is not in its table');
       code = (code << 1) | bits.bit();
     }
     const index = code - table.base[length];
-    if (index < 0 || index >= table.perm.length) throw damaged('a Huffman code is not in its table');
+    if (index < 0 || index >= table.perm.length) throw damaged('bzip2-code-unknown', 'a Huffman code is not in its table');
     return table.perm[index];
   };
 
@@ -221,28 +221,28 @@ function decodeBlock(bits, blockSize, tt) {
       do {
         run += symbol === 0 ? weight : 2 * weight;
         weight *= 2;
-        if (run > blockSize) throw damaged('a run is longer than its block');
+        if (run > blockSize) throw damaged('bzip2-run-length', 'a run is longer than its block');
         symbol = nextSymbol();
       } while (symbol <= 1);
       const value = seqToUnseq[mtf[0]];
-      if (count + run > blockSize) throw damaged('a block is longer than its block size');
+      if (count + run > blockSize) throw damaged('bzip2-block-length', 'a block is longer than its block size');
       counts[value] += run;
       tt.fill(value, count, count + run);
       count += run;
       continue;
     }
     const position = symbol - 1;
-    if (position >= seqToUnseq.length) throw damaged('a symbol is outside the block alphabet');
+    if (position >= seqToUnseq.length) throw damaged('bzip2-symbol-alphabet', 'a symbol is outside the block alphabet');
     const front = mtf[position];
     mtf.copyWithin(1, 0, position);
     mtf[0] = front;
     const value = seqToUnseq[front];
-    if (count >= blockSize) throw damaged('a block is longer than its block size');
+    if (count >= blockSize) throw damaged('bzip2-block-length', 'a block is longer than its block size');
     counts[value]++;
     tt[count++] = value;
     symbol = nextSymbol();
   }
-  if (origPtr >= count) throw damaged('a block starts outside itself');
+  if (origPtr >= count) throw damaged('bzip2-block-start', 'a block starts outside itself');
 
   // The inverse Burrows-Wheeler transform.
   const start = new Int32Array(256);
@@ -327,11 +327,11 @@ export async function* bunzip2(pieces, { signal = null } = {}) {
     await ensure(4);
     if (bits.bytesLeft === 0 && streams > 0) return;
     if (bits.read(8) !== 0x42 || bits.read(8) !== 0x5a || bits.read(8) !== 0x68) {
-      if (streams > 0) throw damaged('data follows its end');
-      throw damaged('it does not start with BZh');
+      if (streams > 0) throw damaged('bzip2-data-after-end', 'data follows its end');
+      throw damaged('bzip2-signature', 'it does not start with BZh');
     }
     const level = bits.read(8) - 0x30;
-    if (level < 1 || level > 9) throw damaged(`its block size digit is ${level}`);
+    if (level < 1 || level > 9) throw damaged('bzip2-block-size-digit', `its block size digit is ${level}`);
     const blockSize = level * 100000;
     const tt = new Uint32Array(blockSize);
     streams++;
@@ -346,10 +346,10 @@ export async function* bunzip2(pieces, { signal = null } = {}) {
         bits.align();
         break;
       }
-      if (high !== BLOCK_MAGIC_HIGH || low !== BLOCK_MAGIC_LOW) throw damaged('a block does not start with its marker');
+      if (high !== BLOCK_MAGIC_HIGH || low !== BLOCK_MAGIC_LOW) throw damaged('bzip2-block-marker', 'a block does not start with its marker');
       const { out, storedCrc } = decodeBlock(bits, blockSize, tt);
       const expanded = expandRuns(out);
-      if (blockCrc(expanded) !== storedCrc) throw damaged('a block does not match its checksum');
+      if (blockCrc(expanded) !== storedCrc) throw damaged('bzip2-block-checksum', 'a block does not match its checksum');
       yield expanded;
     }
     await ensure(1);

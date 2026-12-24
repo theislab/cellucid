@@ -29,13 +29,15 @@
  */
 
 import { copyRowsByRuns, normalizeSelection, rowCopyRuns, rowRunBands, rowRunsTotal, selectionSize } from '../store.js';
-import { ZarrFormatError } from './errors.js';
+import { ZarrFormatError, ZarrIncompleteError } from './errors.js';
 import { decodeRaw, decodeRawField } from './dtypes.js';
 import { copyBox, copyItems, cStrides, decodeChunk, fillBox, ownedCopy, storageStrides, wordsOf } from './chunks.js';
 import { expectedSizes } from './codecs/pipeline.js';
 import { LOCAL_POLICY } from '../io/byte-source.js';
-import { SharedWork, onAbort, abortReason } from '../../utils/abort.js';
+import { decodedOrAnew } from '../io/anew.js';
+import { SharedWork, onAbort, abortReason, isCancellation } from '../../utils/abort.js';
 import { allocateTypedArray } from '../../utils/large-arrays.js';
+import { ContractError } from '../../utils/errors.js';
 
 const EMPTY_SHARD_ENTRY = -1;
 
@@ -45,6 +47,29 @@ function fillIsZero(fill, form) {
   if (form === 'vlen') return false;
   return fill.value === 0n || (fill.value === 0 && !Object.is(fill.value, -0));
 }
+
+/**
+ * What an absent chunk of an array is:
+ *
+ * - `filled`: the fill value, which its writer left out;
+ * - `refused`: a piece missing from this copy, since every whole copy of the
+ *   store holds each chunk: the read of it is refused;
+ * - `told`: read as the fill value, though it is more likely a missing
+ *   piece: whoever opened the store is told of it (`onAbsent`).
+ *
+ * An absent chunk that is not simply `filled` is never remembered as absent
+ * (the stores' `required`): each read asks for it again.
+ *
+ * @typedef {'filled'|'refused'|'told'} ChunkAbsence
+ */
+
+/**
+ * @typedef {Object} AbsentChunk
+ * @property {string} path - The array's
+ * @property {string} key - The stored object: a chunk, or a shard
+ * @property {boolean} there - Whether a read found it now, after it was told absent
+ * @property {(options?: {signal?: AbortSignal|null}) => Promise<boolean>} ask - Ask for it again: whether it is there
+ */
 
 /**
  * Create the array node.
@@ -59,14 +84,18 @@ function fillIsZero(fill, form) {
  * @param {(() => Promise<void>)|null} [init.served] - Settles once the host is
  *   known to serve this array's files, or rejects when it hides them (see
  *   `open.js`); null when there is nothing to check. A read waits for it
- *   alongside its own fetches, never before them.
+ *   alongside its own fetches, never before them; where an absent chunk is
+ *   refused (`absence`) it is asked only for one, to say why.
+ * @param {ChunkAbsence} [init.absence] - What an absent chunk is
+ * @param {((told: AbsentChunk) => void)|null} [init.onAbsent] - Hears of each read that found a chunk of a 'told' array
+ *   absent, and of the first that finds it there again
  * @param {string} [init.cacheId] - What the store's caches (decoded chunks,
  *   shard indexes, reads in flight) name this node's pieces by: its path by
  *   default. A node made again for files that changed in place
  *   (`open.js` `refresh`) has one of its own, so nothing cached of the files
  *   it replaced is ever read for it.
  */
-export function createArrayNode({ path, name, attrs, meta, store, context, served = null, cacheId = `${path}#` }) {
+export function createArrayNode({ path, name, attrs, meta, store, context, served = null, absence = 'filled', onAbsent = null, cacheId = `${path}#` }) {
   const what = `The Zarr array '${path}'`;
   const { shape, chunkShape, type, fill, pipeline, sharding } = meta;
   const rank = shape.length;
@@ -138,6 +167,42 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
     return produced;
   }
 
+  const refused = absence === 'refused';
+  /** The objects told absent and not found since (`onAbsent`). @type {Set<string>} */
+  const absent = new Set();
+  /** An object of this array as the store gave it (its bytes, or its ranges): what an absent one is (`ChunkAbsence`) is settled here. */
+  const present = async (key, got) => {
+    if (absence === 'filled') return got;
+    // A host that hides the array's files says so instead.
+    if (got === null) await served?.();
+    if (got === null && refused) throw new ZarrIncompleteError(store.name ?? 'The Zarr store', key);
+    if (got === null) absent.add(key);
+    if (got === null || absent.delete(key)) onAbsent?.({ path, key, there: got !== null, ask: options => isThere(key, options) });
+    return got;
+  };
+  /**
+   * The check that the host serves this array's files, for a read to wait
+   * for beside its own fetches: null where there is nothing to check, or
+   * where an absent object is refused anyway (`present`, which asks it then,
+   * for the reason).
+   */
+  const hostCheck = () => {
+    const running = refused ? null : served?.() ?? null;
+    running?.catch(() => {});
+    return running;
+  };
+  const optionsOf = options => (absence === 'filled' ? options : { ...options, required: true });
+  const getObject = async (key, options) => present(key, await store.get(key, optionsOf(options)));
+  const getRanges = async (key, ranges, options) => present(key, await store.getRanges(key, ranges, optionsOf(options)));
+
+  /** Whether the store has the object `key` now, asked for as the reads ask for it (a host may serve no range): one byte of a shard, a chunk whole. */
+  const isThere = async (key, options = {}) => (await (sharding !== null
+    ? getRanges(key, [{ offset: 0, length: 1 }], options) : getObject(key, options))) !== null;
+
+  const isDamaged = error => store.readsAnew === true && error instanceof ZarrFormatError;
+  /** What `read(options)` gets of the store, decoded; bytes that break their format are read again from its host (`io/anew.js`). */
+  const readDecoded = (read, decode, options) => decodedOrAnew(anew => read(anew ? { ...options, anew } : options).then(decode), isDamaged);
+
   /** The shard index of `shardKey`: offsets and sizes, -1 for empty inner chunks; null when the shard is absent. */
   function shardIndex(shardKey, options) {
     const cacheKey = indexKeyOf(shardKey);
@@ -145,10 +210,10 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
     if (cached !== undefined) return Promise.resolve(cached);
     const range = sharding.location === 'end' ? { suffix: sharding.indexBytes } : { offset: 0, length: sharding.indexBytes };
     // Shared by every read asking for it meanwhile (`SharedWorks`).
-    return context.inflight.run(cacheKey, indexOptions => store.getRanges(shardKey, [range], indexOptions).then(async parts => {
+    return context.inflight.run(cacheKey, indexOptions => readDecoded(own => getRanges(shardKey, [range], own), async parts => {
       if (parts === null) return null;
       let bytes = parts[0];
-      if (bytes.length !== sharding.indexBytes) throw new ZarrFormatError(`${what}: the shard '${shardKey}' is shorter than its index.`);
+      if (bytes.length !== sharding.indexBytes) throw new ZarrFormatError('zarr-shard-index-truncated', `${what}: the shard '${shardKey}' is shorter than its index.`);
       const decoders = sharding.indexPipeline.decoders;
       const sizes = expectedSizes(decoders, sharding.innerCount * 16);
       for (let i = 0; i < decoders.length; i++) bytes = await decoders[i].decode(bytes, sizes[i]);
@@ -170,14 +235,14 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
         const offset = offsetHigh * 2 ** 32 + offsetLow;
         const size = sizeHigh * 2 ** 32 + sizeLow;
         if (!Number.isSafeInteger(offset + size) || (shardSize !== null && offset + size > shardSize)) {
-          throw new ZarrFormatError(`${what}: the index of shard '${shardKey}' points outside the shard.`);
+          throw new ZarrFormatError('zarr-shard-index-outside', `${what}: the index of shard '${shardKey}' points outside the shard.`);
         }
         index[i] = offset;
         index[i + 1] = size;
       }
       context.indexes.set(cacheKey, index, index.byteLength);
       return index;
-    }), options);
+    }, indexOptions), options);
   }
 
   /** Coordinates of the shard holding read-grid chunk `coords`, and the chunk's index inside it. */
@@ -214,13 +279,13 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
         // Elements [first, first + count) of the chunk, from their bytes alone (never cached).
         const partKey = `${key}@${span.first}+${span.count}`;
         const width = type.itemSize;
-        const work = shared(partKey, partOptions => store.getRanges(meta.chunkKey(coords), [{ offset: span.first * width, length: span.count * width }], partOptions)
-          .then(parts => (parts === null ? null : context.decodeLimit(async () => {
+        const work = shared(partKey, partOptions => readDecoded(own => getRanges(meta.chunkKey(coords), [{ offset: span.first * width, length: span.count * width }], own),
+          parts => (parts === null ? null : context.decodeLimit(async () => {
             const decoded = await decodeChunk(parts[0], pipeline, span.count, what, partOptions.signal, partOptions.activity ?? null);
             tally.chunks++;
             tally.bytes += decoded.bytes;
             return decoded;
-          }, partOptions.signal, partOptions.activity))), options, false);
+          }, partOptions.signal, partOptions.activity)), partOptions), options, false);
         results[i] = work.join(signal).then(decoded => ({ decoded, shared: work.joins > 1, offset: span.first }));
         return;
       }
@@ -234,8 +299,8 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
 
     if (sharding === null) {
       for (const { i, coords, key } of toFetch) {
-        const work = shared(key, chunkOptions => store.get(meta.chunkKey(coords), chunkOptions)
-          .then(bytes => (bytes === null ? null : decodeLimited(bytes, chunkOptions, tally))), options, keepList[i]);
+        const work = shared(key, chunkOptions => readDecoded(own => getObject(meta.chunkKey(coords), own),
+          bytes => (bytes === null ? null : decodeLimited(bytes, chunkOptions, tally)), chunkOptions), options, keepList[i]);
         results[i] = work.join(signal).then(decoded => ({ decoded, shared: work.joins > 1 || work.keep }));
       }
     } else {
@@ -285,18 +350,21 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
         return null;
       }
       const index = settled[s].value;
-      const present = [];
+      const held = [];
       for (const item of group) {
         if (index === null || index[item.local * 2] === EMPTY_SHARD_ENTRY) item.settle.resolve(null);
-        else present.push(item);
+        else held.push(item);
       }
-      if (present.length === 0) return null;
-      return store.getRanges(shardKey, present.map(item => ({
-        offset: index[item.local * 2], length: index[item.local * 2 + 1],
-      })), options).then(parts => {
-        if (parts === null) throw new ZarrFormatError(`${what}: the shard '${shardKey}' disappeared while it was read.`);
-        present.forEach((item, k) => {
-          decodeLimited(parts[k], options, tally).then(item.settle.resolve, item.settle.reject);
+      if (held.length === 0) return null;
+      const places = held.map(item => ({ offset: index[item.local * 2], length: index[item.local * 2 + 1] }));
+      const still = parts => {
+        if (parts === null) throw new ZarrFormatError('zarr-shard-disappeared', `${what}: the shard '${shardKey}' disappeared while it was read.`);
+        return parts;
+      };
+      return getRanges(shardKey, places, options).then(still).then(parts => {
+        held.forEach((item, k) => {
+          readDecoded(own => (own.anew === true ? getRanges(shardKey, [places[k]], own).then(still) : Promise.resolve([parts[k]])),
+            ([bytes]) => decodeLimited(bytes, options, tally), options).then(item.settle.resolve, item.settle.reject);
         });
       }).catch(error => fail(group, error));
     });
@@ -342,14 +410,13 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
 
   /** Read the selection into a fresh output (raw bytes for raw types). */
   async function assemble(selection, options) {
-    if (context.closed) throw new ZarrFormatError(`${what}: the store has been closed.`);
+    if (context.closed) throw new ZarrFormatError('zarr-store-closed', `${what}: the store has been closed.`);
     if (meta.unsupported) throw meta.unsupported;
     // A read canceled before it starts fetches nothing.
     if (options.signal?.aborted) throw abortReason(options.signal);
     // An absent chunk reads as the fill value, so a host that hides this
     // array's files must be caught before any value is returned.
-    const hostServes = served?.() ?? null;
-    hostServes?.catch(() => {});
+    const hostServes = hostCheck();
     const extents = selection.map(([start, stop]) => stop - start);
     const count = selectionSize(selection);
     if (count === 0) return allocate(0);
@@ -424,7 +491,7 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
 
   /** A read of rows by runs (`readRows`) starts: the store open, the array readable, the read not canceled. */
   function startRowRead(options) {
-    if (context.closed) throw new ZarrFormatError(`${what}: the store has been closed.`);
+    if (context.closed) throw new ZarrFormatError('zarr-store-closed', `${what}: the store has been closed.`);
     if (meta.unsupported) throw meta.unsupported;
     if (options.signal?.aborted) throw abortReason(options.signal);
   }
@@ -448,8 +515,7 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
     const rows = chunkShape[0];
     const out = new Array(rowRunsTotal(runs, shape[0], what));
     if (out.length === 0) return out;
-    const hostServes = served?.() ?? null;
-    hostServes?.catch(() => {});
+    const hostServes = hostCheck();
     // The chunks the runs touch, in order, each with its rows and their first output row.
     const touched = rowRunBands(runs, rows);
     const tally = { chunks: 0, bytes: 0 };
@@ -491,7 +557,7 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
   async function readValueRows(runs, options = {}) {
     startRowRead(options);
     const { columns = null } = options;
-    if (columns !== null && rank < 2) throw new RangeError(`${what} has one dimension; it has no columns to read.`);
+    if (columns !== null && rank < 2) throw Object.assign(new RangeError(`${what} has one dimension; it has no columns to read.`), { code: 'zarr-one-dimension' });
     // The later dimensions read: `columns` of the second, every later one whole.
     const tail = normalizeSelection(shape, columns === null ? null : [null, columns], what).slice(1);
     const tailExtents = tail.map(([start, stop]) => stop - start);
@@ -499,8 +565,7 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
     const total = rowRunsTotal(runs, shape[0], what);
     const output = allocate(total * width);
     if (output.length === 0) return output;
-    const hostServes = served?.() ?? null;
-    hostServes?.catch(() => {});
+    const hostServes = hostCheck();
     const outStrides = cStrides([total, ...tailExtents]);
     // Each band's chunks: a box of each, from the band's first row asked for (`chunksOf`).
     const items = [];
@@ -552,9 +617,9 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
   }
 
   async function readField(field, selection, options = {}) {
-    if (form !== 'compound') throw new TypeError(`${what} is not compound; it has no fields.`);
+    if (form !== 'compound') throw new ContractError('zarr-not-compound', `${what} is not compound; it has no fields.`);
     const member = type.fields.find(candidate => candidate.name === field);
-    if (member === undefined) throw new RangeError(`${what} has no field '${field}'.`);
+    if (member === undefined) throw Object.assign(new RangeError(`${what} has no field '${field}'.`), { code: 'zarr-field-missing' });
     const normalized = normalizeSelection(shape, selection, what);
     const output = await assemble(normalized, options);
     const values = decodeRawField(output, selectionSize(normalized), type, member, what);
@@ -562,9 +627,31 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
     return values[0];
   }
 
+  /** Whether the store refused to say how large a chunk is: it is not asked again. */
+  let sizeRefused = false;
+
+  /**
+   * What the chunks of `list` store where the store knows no size it has not
+   * fetched (a web host's folder): each as much as the one in the middle,
+   * whose size alone it is asked (one request, kept with the store). Null
+   * where it does not say.
+   */
+  async function estimatedBytes(list, { signal = null } = {}) {
+    if (sizeRefused || typeof store.fileSize !== 'function') return null;
+    try {
+      const size = await store.fileSize(meta.chunkKey(list[list.length >> 1].coords), { signal });
+      return (size ?? 0) * list.length;
+    } catch (error) {
+      if (isCancellation(error)) throw error;
+      sizeRefused = true;
+      return null;
+    }
+  }
+
   /**
    * Stored bytes a read of `selection` fetches (null when the store cannot
-   * say without reading). `toFetch`: only those it would fetch now, where
+   * say without reading; with `estimate`, about, from the size of one chunk:
+   * `estimatedBytes`). `toFetch`: only those it would fetch now, where
    * the store can tell (`store.bytesToFetch`: a ZIP archive's entries read
    * through a byte reader that keeps what it fetched in this browser,
    * `data/kept/kept-parts.js`; a folder on a web host's kept objects); a store
@@ -582,7 +669,7 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
       for (const { coords } of list) {
         const key = meta.chunkKey(coords);
         const size = fetching ? store.bytesToFetch(key) : store.storedSize(key);
-        if (size === null) return null;
+        if (size === null) return options.estimate === true ? estimatedBytes(list, options) : null;
         total += size;
       }
       return total;
@@ -633,9 +720,10 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
    * whose first coordinate is `b`) a read would fetch nothing of now
    * (`storedBytes` `toFetch`): a predicate, or null when the store cannot
    * tell (a picked folder: this machine's disk, nothing to fetch) or the
-   * array is sharded. No request.
+   * array is sharded. With `memory`, a chunk the store holds in this page's
+   * memory counts too (`stores/common.js` `inMemory`). No request.
    */
-  async function heldChunkBands() {
+  async function heldChunkBands({ memory = false } = {}) {
     if (meta.unsupported || sharding !== null || typeof store.bytesToFetch !== 'function' || shape.length === 0) return null;
     await store.keptReady;
     const grid = shape.map((extent, axis) => Math.ceil(extent / chunkShape[axis]));
@@ -648,7 +736,8 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
           coords[axis] = rest % grid[axis];
           rest = Math.floor(rest / grid[axis]);
         }
-        if (store.bytesToFetch(meta.chunkKey(coords)) !== 0) return false;
+        const key = meta.chunkKey(coords);
+        if (store.bytesToFetch(key) !== 0 && !(memory && store.inMemory?.(key) === true)) return false;
       }
       return true;
     };
@@ -706,6 +795,7 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
     read,
     storedBytes,
     heldChunkBands,
+    keepsInMemory: () => store.keepsInMemory?.() === true,
     chunkIndexReads,
   };
   if (form === 'compound') node.readField = readField;

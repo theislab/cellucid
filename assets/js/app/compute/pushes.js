@@ -32,17 +32,17 @@
 
 import { ActionRefused } from '../actions/dispatcher.js';
 import { quoteName } from '../actions/targets/names.js';
-import { everyStep } from '../history/step-records.js';
 import { typedArrayDigest } from '../history/value-pool.js';
 import { NO_DATASET_OPEN } from '../../words/no-dataset.js';
 import { computedKeyRefusal, requireElementKey } from '../../data/anndata/write/names.js';
 import { connectivityEdgesOf } from '../../data/connectivity-edges.js';
+import { resultCode } from '../../data/kept/result-code.js';
 import { throwIfAborted } from '../../utils/abort.js';
 import { formatCountOf } from '../../utils/format-units.js';
-import { indexOf, resultsMadeBy } from './computed-value.js';
 import { takenKeys } from './keys.js';
 import { PUSHED_METHOD } from './methods/index.js';
 import { recipeId } from './recipe.js';
+import { stepsThatMade } from './refs.js';
 
 /** The actions that push an array, each with the output of `PUSHED_METHOD` it writes and what a sentence calls it. */
 const PUSH_ACTIONS = Object.freeze({
@@ -50,7 +50,7 @@ const PUSH_ACTIONS = Object.freeze({
   'graph.push': Object.freeze({ role: 'graph', what: 'neighbor graph' }),
 });
 
-const refuse = (message, code = 'bad-params') => new ActionRefused(message, { code });
+const refuse = (message, code) => new ActionRefused(message, { code });
 
 /** `values` as an array of `Type`: itself when it is one, else its numbers copied. */
 function typed(values, Type) {
@@ -67,15 +67,15 @@ function typed(values, Type) {
 function scopeOf(params, nOriginal, what) {
   const name = quoteName(params.key);
   if (params.n_obs !== nOriginal) {
-    throw refuse(`The ${what} ${name} is of a dataset of ${formatCountOf(params.n_obs, 'cell')} and this one has ${formatCountOf(nOriginal, 'cell')}: it belongs to another dataset.`, 'other-dataset');
+    throw refuse(`The ${what} ${name} is of a dataset of ${formatCountOf(params.n_obs, 'cell')} and this one has ${formatCountOf(nOriginal, 'cell')}: it belongs to another dataset.`, 'push-other-dataset');
   }
   if (params.cells === null) return { cells: null, n: nOriginal, order: null, rowOf: null };
   const given = typed(params.cells, Uint32Array);
   const n = given.length;
-  if (n === 0) throw refuse(`The ${what} ${name} names no cell.`);
+  if (n === 0) throw refuse(`The ${what} ${name} names no cell.`, 'push-no-cells');
   let ascending = true;
   for (let i = 0; i < n; i++) {
-    if (given[i] >= nOriginal) throw refuse(`The ${what} ${name} names the cell at position ${given[i]}, outside the ${formatCountOf(nOriginal, 'cell')} of the dataset.`);
+    if (given[i] >= nOriginal) throw refuse(`The ${what} ${name} names the cell at position ${given[i]}, outside the ${formatCountOf(nOriginal, 'cell')} of the dataset.`, 'push-cell-outside');
     if (i > 0 && given[i] <= given[i - 1]) ascending = false;
   }
   let order = null;
@@ -86,7 +86,7 @@ function scopeOf(params, nOriginal, what) {
     order.sort((a, b) => given[a] - given[b]);
     cells = new Uint32Array(n);
     for (let i = 0; i < n; i++) cells[i] = given[order[i]];
-    for (let i = 1; i < n; i++) if (cells[i] === cells[i - 1]) throw refuse(`The ${what} ${name} names the cell at position ${cells[i]} twice.`);
+    for (let i = 1; i < n; i++) if (cells[i] === cells[i - 1]) throw refuse(`The ${what} ${name} names the cell at position ${cells[i]} twice.`, 'push-cell-twice');
   }
   if (n === nOriginal) return { cells: null, n, order, rowOf: null };
   const rowOf = new Int32Array(nOriginal).fill(-1);
@@ -99,10 +99,10 @@ function embeddingOf(params, scope, given) {
   const name = quoteName(params.key);
   const dimensions = params.dimensions;
   if (given.length !== scope.n * dimensions) {
-    throw refuse(`The embedding ${name} holds ${formatCountOf(given.length, 'number')} for ${formatCountOf(scope.n, 'cell')} of ${dimensions} coordinates: ${formatCountOf(scope.n * dimensions, 'number')} are needed.`);
+    throw refuse(`The embedding ${name} holds ${formatCountOf(given.length, 'number')} for ${formatCountOf(scope.n, 'cell')} of ${dimensions} coordinates: ${formatCountOf(scope.n * dimensions, 'number')} are needed.`, 'push-embedding-size');
   }
   for (let i = 0; i < given.length; i++) {
-    if (given[i] === Infinity || given[i] === -Infinity) throw refuse(`The embedding ${name} holds an infinite coordinate (row ${Math.floor(i / dimensions)}).`);
+    if (given[i] === Infinity || given[i] === -Infinity) throw refuse(`The embedding ${name} holds an infinite coordinate (row ${Math.floor(i / dimensions)}).`, 'push-embedding-infinite');
   }
   if (scope.order === null) return { values: given, shape: [scope.n, dimensions] };
   const values = new Float32Array(given.length);
@@ -120,11 +120,11 @@ function embeddingOf(params, scope, given) {
 function graphOf(params, scope, { indptr, indices: neighbors, data: weights }) {
   const name = quoteName(params.key);
   const { n } = scope;
-  if (indptr.length !== n + 1) throw refuse(`The neighbor graph ${name} has ${formatCountOf(indptr.length, 'row start')} for ${formatCountOf(n, 'cell')}: one more than its cells are needed.`);
+  if (indptr.length !== n + 1) throw refuse(`The neighbor graph ${name} has ${formatCountOf(indptr.length, 'row start')} for ${formatCountOf(n, 'cell')}: one more than its cells are needed.`, 'push-graph-indptr-size');
   const nnz = neighbors.length;
-  if (weights.length !== nnz) throw refuse(`The neighbor graph ${name} has ${formatCountOf(nnz, 'neighbor')} and ${formatCountOf(weights.length, 'weight')}: one weight an entry is needed.`);
-  if (indptr[0] !== 0 || indptr[n] !== nnz) throw refuse(`The neighbor graph ${name}: its row starts begin at 0 and end at its ${formatCountOf(nnz, 'entry', 'entries')}.`);
-  for (let row = 0; row < n; row++) if (indptr[row + 1] < indptr[row]) throw refuse(`The neighbor graph ${name}: the row starts go down at row ${row}.`);
+  if (weights.length !== nnz) throw refuse(`The neighbor graph ${name} has ${formatCountOf(nnz, 'neighbor')} and ${formatCountOf(weights.length, 'weight')}: one weight an entry is needed.`, 'push-graph-weights-size');
+  if (indptr[0] !== 0 || indptr[n] !== nnz) throw refuse(`The neighbor graph ${name}: its row starts begin at 0 and end at its ${formatCountOf(nnz, 'entry', 'entries')}.`, 'push-graph-indptr-ends');
+  for (let row = 0; row < n; row++) if (indptr[row + 1] < indptr[row]) throw refuse(`The neighbor graph ${name}: the row starts go down at row ${row}.`, 'push-graph-indptr-order');
   const outPtr = new Uint32Array(n + 1);
   const indices = new Uint32Array(nnz);
   const data = new Float32Array(nnz);
@@ -138,7 +138,7 @@ function graphOf(params, scope, { indptr, indices: neighbors, data: weights }) {
     for (let i = start; i < end; i++) {
       const position = neighbors[i];
       const column = scope.rowOf === null ? position : (position < scope.rowOf.length ? scope.rowOf[position] : -1);
-      if (column < 0 || column >= n) throw refuse(`The neighbor graph ${name} names the cell at position ${position} as a neighbor, which is not one of its ${formatCountOf(n, 'cell')}.`);
+      if (column < 0 || column >= n) throw refuse(`The neighbor graph ${name} names the cell at position ${position} as a neighbor, which is not one of its ${formatCountOf(n, 'cell')}.`, 'push-graph-neighbor-outside');
       indices[at + i - start] = column;
       data[at + i - start] = weights[i];
       if (i > start && column < indices[at + i - start - 1]) sorted = false;
@@ -177,7 +177,7 @@ async function digestOf(array) {
 export function createPushes({ state, computed, getAdapter, getHistory, catalog }) {
   function adapterNow() {
     const adapter = getAdapter();
-    if (adapter === null || state.cellIdentity === null || state.cellIdentity === undefined) throw new ActionRefused(NO_DATASET_OPEN, { code: 'no-dataset' });
+    if (adapter === null || state.cellIdentity === null || state.cellIdentity === undefined) throw new ActionRefused(NO_DATASET_OPEN, { code: 'no-dataset-open' });
     return adapter;
   }
 
@@ -191,7 +191,7 @@ export function createPushes({ state, computed, getAdapter, getHistory, catalog 
     try {
       requireElementKey(params.key, `The ${output.slot} key`);
     } catch (error) {
-      throw refuse(error.message);
+      throw refuse(error.message, 'push-key-form');
     }
     const adapter = adapterNow();
     const placed = scopeOf(params, state.cellIdentity.nOriginal, what);
@@ -225,7 +225,7 @@ export function createPushes({ state, computed, getAdapter, getHistory, catalog 
       try {
         await connectivityEdgesOf({ format: 'csr', shape: [placed.n, placed.n], ...graph }, placed.n);
       } catch (error) {
-        throw refuse(`The neighbor graph ${quoteName(params.key)} is not one Cellucid can show: ${error?.message ?? String(error)}.`);
+        throw refuse(`The neighbor graph ${quoteName(params.key)} is not one Cellucid can show: ${error?.message ?? String(error)}.`, 'push-graph-unshowable');
       }
       element = { slot: output.slot, key: params.key, role: 'final', sparse: { format: 'csr', shape: [placed.n, placed.n], ...graph } };
       recorded = { arrays: { indptr: await digestOf(pushed.indptr), indices: await digestOf(pushed.indices), data: await digestOf(pushed.data), cells: await digestOf(cells) } };
@@ -241,7 +241,7 @@ export function createPushes({ state, computed, getAdapter, getHistory, catalog 
   /** The record of a planned push in the computed store: found there, or its element stored now. */
   async function keep(plan, signal) {
     const adapter = adapterNow();
-    const claim = await adapter.computedClaim(plan.id);
+    const claim = await adapter.computedClaim(plan.id, resultCode(PUSHED_METHOD.id));
     if (claim.write === undefined || claim.write === null) return claim.record;
     try {
       await adapter.computedPut(claim.write, plan.element, { signal });
@@ -249,33 +249,29 @@ export function createPushes({ state, computed, getAdapter, getHistory, catalog 
     } catch (error) {
       await adapter.computedAbort(claim.write).catch(() => {});
       if (signal?.aborted) throw error;
-      throw refuse(`The ${plan.what} ${quoteName(plan.key)} could not be stored in this browser: ${error?.message ?? String(error)}`, 'not-stored');
+      throw refuse(`The ${plan.what} ${quoteName(plan.key)} could not be stored in this browser: ${error?.message ?? String(error)}`, 'push-not-stored');
     }
   }
 
   /**
    * A pushed key follows the one names rule of every computed key (`keys.js` `takenKeys`, `write/names.js`):
    * no name Cellucid or anndata keeps for itself, and none the file stores there, under the key or a name the
-   * file's folders count the same (letter case, Unicode form). It never replaces what a computation wrote:
-   * only an array pushed before under the same key, which it replaces.
+   * file's folders count the same (letter case, Unicode form). It never replaces what a computation wrote, or one
+   * under way will write: only an array pushed before under the same key, which it replaces.
    */
   async function requireFreeKey(plan, signal) {
     const { slot } = plan.output;
     const reserved = computedKeyRefusal(slot, plan.key);
-    if (reserved !== null) throw refuse(reserved.words, 'name-taken');
-    const value = computed.value();
+    if (reserved !== null) throw refuse(reserved.words, 'push-key-reserved');
     const stored = await adapterNow().storedKeys(slot, { modality: null, signal });
-    const taken = takenKeys({
-      stored: () => stored,
-      computed: () => value.results.flatMap(result => result.elements.filter(element => element.slot === slot && (element.modality ?? null) === null).map(element => ({ key: element.key, result: result.id }))),
-    });
+    const taken = takenKeys({ stored: () => stored, holders: computed.holders() });
     const held = taken.computed(slot, plan.key, null);
-    if (held !== null) {
-      if (indexOf(value).byId.get(held)?.method === PUSHED_METHOD.id) return;
-      throw refuse(`${slot}[${quoteName(plan.key)}] was computed here; push the ${plan.what} under another key, or remove that result first.`, 'name-taken');
+    if (held?.key === plan.key) {
+      if (held.method === PUSHED_METHOD.id) return;
+      throw refuse(`${slot}[${quoteName(plan.key)}] is a computed result's; push the ${plan.what} under another key, or remove that result first.`, 'push-key-computed');
     }
-    if (taken.file(slot, plan.key, null)) {
-      throw refuse(`The dataset holds ${slot}[${quoteName(plan.key)}], or a name that differs from it only in letter case; push the ${plan.what} under another key.`, 'name-taken');
+    if (held !== null || taken.file(slot, plan.key, null)) {
+      throw refuse(`The dataset holds ${slot}[${quoteName(plan.key)}], or a name that differs from it only in letter case; push the ${plan.what} under another key.`, 'push-key-taken');
     }
   }
 
@@ -294,7 +290,7 @@ export function createPushes({ state, computed, getAdapter, getHistory, catalog 
     const asked = params.show === true;
     const landed = await computed.land({
       results: [{
-        id: plan.id, method: PUSHED_METHOD.id,
+        id: plan.id, code: record.code, method: PUSHED_METHOD.id,
         // What was asked, without its arrays (a value of the state holds none): the step holds them.
         asked: { type, v: version, params: { key: plan.key, n_obs: params.n_obs, ...(plan.role === 'embedding' ? { dimensions: params.dimensions } : {}) } },
         recipe: plan.recipe,
@@ -313,12 +309,7 @@ export function createPushes({ state, computed, getAdapter, getHistory, catalog 
   /** The step of the open history that pushed the result `id` (its outcome names it), or null. */
   function stepThatPushed(id) {
     const history = getHistory();
-    if (history === null || history === undefined) return null;
-    for (const tracker of history.allTrackers()) {
-      for (const step of everyStep(tracker)) {
-        if (Object.hasOwn(PUSH_ACTIONS, step.type ?? '') && resultsMadeBy(step.outcome).includes(id)) return { history, step };
-      }
-    }
+    for (const step of stepsThatMade(history, id)) if (Object.hasOwn(PUSH_ACTIONS, step.type ?? '')) return { history, step };
     return null;
   }
 
@@ -347,7 +338,7 @@ export function createPushes({ state, computed, getAdapter, getHistory, catalog 
     async make({ id }, { signal = null } = {}) {
       const found = stepThatPushed(id);
       if (found === null) {
-        throw new ActionRefused('This array was pushed from a notebook and its values are no longer kept with the history here; push it again from the notebook.', { code: 'unavailable' });
+        throw new ActionRefused('This array was pushed from a notebook and its values are no longer kept with the history here; push it again from the notebook.', { code: 'push-values-gone' });
       }
       const params = await found.history.paramsOf(found.step);
       throwIfAborted(signal);

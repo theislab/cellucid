@@ -33,6 +33,7 @@ import { ReadActivity } from '../assets/js/formats/io/activity.js';
 import { httpStore, openZarr } from '../assets/js/formats/zarr/index.js';
 import { fetchWhenNotBusy } from '../assets/js/data/data-source.js';
 
+import { heldPage } from './helpers/held-page.mjs';
 import { onTimers, onVirtualTimeEach, settle, virtualTime } from './helpers/virtual-time.mjs';
 // A request that gets no answer, or a busy one, is asked again after the
 // link's back-off, and a silent one ends at its stall timeout: every test
@@ -195,9 +196,9 @@ test('a request is not stalled while the link delivers bytes to other requests',
 });
 
 test('an answer that reached the page by the end of the stall timeout is taken, not aborted and asked again', async () => {
-  // The answer and the stall watch are due at the same instant, the watch
-  // first: as on a page whose thread was busy past the timeout while the
-  // answer arrived, the answer waits behind the watch's tick.
+  // The answer and the stall watch's last look are due at the same instant,
+  // the look first: as on a page whose thread was busy past the timeout while
+  // the answer arrived, the answer waits behind the look's tick.
   const time = virtualTime();
   const clock = new ResponseClock({ clock: time.now, after: time.after });
   let asked = 0;
@@ -211,6 +212,122 @@ test('an answer that reached the page by the end of the stall timeout is taken, 
   const answer = await fetchOnce('https://host.test/busy-page', {}, { fetchImpl: fetch, clock, hosts: createHostBook({ now: time.now, after: time.after }) });
   assert.deepEqual([...answer.bytes], [7]);
   assert.equal(asked, 1);
+});
+
+/**
+ * One request of a worker whose page is held over `holds`, on a link whose
+ * host answered in 40 ms before (its silence allowed: 1 s) and answers this
+ * one in `answerMs`, and what its clock knows after.
+ */
+async function requestUnder(holds, answerMs = 40) {
+  const time = virtualTime();
+  const page = heldPage(time, holds);
+  const clock = new ResponseClock({ clock: time.now, after: time.after, echo: page.echo });
+  clock.answered(40);
+  assert.equal(clock.timeoutMs, 1000);
+  const host = page.host(answerMs);
+  const hosts = createHostBook({ now: time.now, after: time.after });
+  let failure = null;
+  const answer = await fetchOnce('https://host.test/held', {}, { fetchImpl: host.fetch, clock, hosts })
+    .catch(error => { failure = error; });
+  return { answer, failure, asked: host.asked, tookMs: time.now(), clock, hosts, page };
+}
+
+test('a page that holds a worker\'s requests and their answers (WebKit) is no silent host: it is asked once, however long and whenever the page is held', async () => {
+  for (const [what, holds] of Object.entries({
+    'from before the request, past the timeout': [[0, 1500]],
+    'let go just before the timeout': [[0, 999]],
+    'let go just after it': [[0, 1001]],
+    'for many timeouts': [[0, 20_000]],
+    'once the request went out, its answer waiting': [[20, 1700]],
+    'from after the first look': [[120, 3000]],
+    'again and again, a frame of 480 ms after another': Array.from({ length: 20 }, (_, i) => [i * 490, i * 490 + 480]),
+  })) {
+    const { answer, failure, asked, clock, hosts } = await requestUnder(holds);
+    assert.equal(failure, null, what);
+    assert.deepEqual([...answer.bytes], [7], what);
+    assert.equal(asked.length, 1, `held ${what}: the host is asked once`);
+    // What the page held is not the host's answer time: a request that really stalls next is found as soon as before.
+    assert.equal(clock.timeoutMs, 1000, `held ${what}: the link's timeout`);
+    assert.ok((hosts.rememberedAnswer('https://host.test/held') ?? 0) <= 100, `held ${what}: the host's answer time`);
+  }
+  // A host that takes most of the time it is allowed: it has nine tenths of it from when its request went out, whatever
+  // part of the wait the page was held.
+  for (const hold of [[0, 95], [0, 300], [500, 2500]]) {
+    const { failure, asked } = await requestUnder([hold], 880);
+    assert.equal(failure, null);
+    assert.equal(asked.length, 1, `a slow host under a page held ${hold}`);
+  }
+});
+
+test('a host that says nothing is found silent when its timeout is up, and once a held page has let it answer for as long', async () => {
+  const silentAfter = async holds => {
+    const { failure, tookMs } = await requestUnder(holds, null);
+    assert.equal(failure?.code, BYTE_SOURCE_FAILURES.STALLED);
+    return tookMs;
+  };
+  // An echo takes a millisecond, and the looks before the last lengthen no wait.
+  assert.equal(await silentAfter([]), 1001);
+  // Held for 1.5 s from the start: the host has what is left of its second from when the request went out, the first look's tenth at most.
+  const held = await silentAfter([[0, 1500]]);
+  assert.ok(held >= 1500 + 900 && held <= 1500 + 1010, `${held} ms`);
+  // A page that never rests: every frame is time it holds, and the silence is found all the same.
+  const busy = await silentAfter(Array.from({ length: 1000 }, (_, i) => [i * 160, i * 160 + 150]));
+  assert.ok(busy > 1000 && busy < 10_000, `${busy} ms`);
+});
+
+test('what another reader heard of a host is told before a page let go is judged', async () => {
+  // Two readers of one host in two workers: this one's request waits in the browser's queue behind the other's, whose
+  // body goes on arriving. The other tells what it hears on a channel that passes the page's thread, as its bytes do.
+  const time = virtualTime();
+  const page = heldPage(time, [[1400, 3000]]);
+  const clock = new ResponseClock({ clock: time.now, after: time.after, echo: page.echo });
+  clock.answered(40);
+  const channel = { onmessage: null, postMessage() {} };
+  const hosts = createHostBook({ now: time.now, after: time.after, channel });
+  let asked = 0;
+  const waits = fetchOnce('https://host.test/waits', {}, {
+    clock,
+    hosts,
+    fetchImpl: async (_url, { signal }) => {
+      asked++;
+      await time.sleep(3500);
+      if (signal.aborted) throw signal.reason;
+      return new Response(Uint8Array.of(7), { status: 200 });
+    },
+  });
+  const other = (async () => {
+    // Its bytes come every 100 ms; it tells of them at most twice a second (`hosts.js`).
+    let toldAt = -Infinity;
+    while (time.now() < 3500) {
+      await time.sleep(100);
+      await page.passes();
+      if (time.now() - toldAt < 500) continue;
+      toldAt = time.now();
+      await page.passes();
+      await time.sleep(1);
+      channel.onmessage({ data: { delivered: 'https://host.test' } });
+    }
+  })();
+  assert.deepEqual([...(await waits).bytes], [7]);
+  assert.equal(asked, 1);
+  await other;
+});
+
+test('the requests of a link looked at together share one echo, and one answered before its first look sends none', async () => {
+  const time = virtualTime();
+  const page = heldPage(time);
+  const clock = new ResponseClock({ clock: time.now, after: time.after, echo: page.echo });
+  clock.answered(40);
+  const hosts = createHostBook({ now: time.now, after: time.after });
+  const read = (count, answerMs) => {
+    const host = page.host(answerMs);
+    return Promise.all(Array.from({ length: count }, (_, i) => fetchOnce(`https://host.test/${i}`, {}, { fetchImpl: host.fetch, clock, hosts })));
+  };
+  for (let round = 0; round < 10; round++) await read(50, 90);
+  assert.equal(page.echoes, 0);
+  await read(50, 150);
+  assert.equal(page.echoes, 1);
 });
 
 test('the stall timeout follows the measured answers (RFC 6298), doubles on a stall and is computed afresh after an answer', () => {
@@ -288,6 +405,7 @@ test('a host answering errors before it delivered anything is reported after RFC
   const file = httpByteSource({ url: 'https://host.test/x.h5ad', size: 100 }, { fetch: busy });
   const fresh = virtualLink();
   await assert.rejects(file.read(0, 10, { link: fresh.link }), error => {
+    assert.equal(error.code, BYTE_SOURCE_FAILURES.UNAVAILABLE);
     assert.match(error.message, /^host\.test is not answering \(HTTP 503, service unavailable\) for x\.h5ad: a problem on host\.test's side/);
     assert.match(error.cause.message, /HTTP 503.*Asked 4 times\./);
     return true;
@@ -340,6 +458,17 @@ test('bytes a range read planned are counted once, however often its request was
   assert.equal(attempts, 2);
   assert.equal(activity.bytesPlanned, 16);
   assert.equal(activity.bytesFetched, 16);
+});
+
+test('a connection that ends after a silence is made again within the silence\'s own measure: each doubling is counted once', async () => {
+  // Three stalls of 3, 6 and 12 s, each asked again at once; then the host is back, and ends the connections it left waiting.
+  const host = faultyHost(storeFiles(), { '.zmetadata': ['hang', 'hang', 'hang', 'cors-503'] });
+  const { time, link, hosts } = virtualLink();
+  await openZarr(httpStore(BASE, { fetch: host.fetch, concurrency: link, hosts }));
+  assert.deepEqual(host.log.slice(0, 5).map(entry => entry.kind), ['hang', 'hang', 'hang', 'cors-503', null]);
+  // The link's timeout, 24 s by then, stretched by up to a half.
+  const waited = time.now() - 21_000;
+  assert.ok(waited >= 24_000 && waited < 36_000, `asked again after ${waited} ms`);
 });
 
 test('a range read of a file is asked again after a stall, measured on its link', async () => {
@@ -435,6 +564,7 @@ test('a failure that repeats exactly, or a host that never answers this site, is
   const { time, link } = virtualLink();
   const started = time.now();
   await assert.rejects(openZarr(httpStore(BASE, { fetch: fetch500, concurrency: link })), error => {
+    assert.equal(error.code, BYTE_SOURCE_FAILURES.UNAVAILABLE);
     assert.match(error.message, /^host\.test is not answering \(HTTP 500, a server error\) for store\.zarr\/\.zmetadata: a problem on host\.test's side/);
     assert.match(error.cause.message, /HTTP 500\)(: \{"status":500\})?\. Asked 2 times\./);
     return true;
@@ -450,7 +580,8 @@ test('a failure that repeats exactly, or a host that never answers this site, is
     corsAsked++;
     throw new TypeError('Load failed (access control checks)');
   };
-  await assert.rejects(openZarr(httpStore(BASE, { fetch: fetchCors })), /Asked 2 times\./);
+  await assert.rejects(openZarr(httpStore(BASE, { fetch: fetchCors })),
+    error => error.code === BYTE_SOURCE_FAILURES.NETWORK && error.details.attempts === 2);
   assert.equal(corsAsked, 2);
 
   // Through the catalog and provider path, the repeated answer is returned as it is.

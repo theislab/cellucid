@@ -10,7 +10,8 @@ import { categoryVisibilityText } from '../../../../utils/category-visibility-te
  * "Dataset • field", and, when some of the field's categories are hidden,
  * which ones as the filter list says it, the smaller side named ("Dataset •
  * cell_type: hiding B1 cells", "… : showing only B cells, T cells"); with
- * every one shown the field says it, not a list of them. A category no cell
+ * every one shown, or with the field's filter off (`filterOn`: the unticked
+ * ones are drawn, in gray), the field says it, not a list of them. A category no cell
  * passing the other filters falls in is on neither side.
  *
  * `otherFilters`: the filters on other fields, as the filter list says them
@@ -31,17 +32,15 @@ export function figureAutoTitle({ datasetName, fieldLabel, legendModel, otherFil
     return [datasetName, viewName.trim()].filter(part => part).join(' • ');
   }
   let categorySummary = '';
-  const categories = legendModel?.kind === 'category' && Array.isArray(legendModel.categories)
-    ? legendModel.categories
-    : [];
-  const visible = legendModel?.visible ?? null;
+  const categories = legendModel?.kind === 'category' ? legendModel.categories : [];
+  const visible = categories.length > 0 && legendModel.filterOn !== false ? legendModel.visible ?? null : null;
   const available = legendModel?.counts?.available ?? null;
   if (visible !== null) {
     const hidden = [];
     const shown = [];
-    categories.forEach((name, i) => {
+    legendModel.order.forEach(i => {
       if (available !== null && (Number(available[i]) || 0) <= 0) return;
-      const text = String(name ?? '').trim();
+      const text = String(categories[i] ?? '').trim();
       if (!text) return;
       (visible[i] === 0 ? hidden : shown).push(text);
     });

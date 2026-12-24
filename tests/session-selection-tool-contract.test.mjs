@@ -2,10 +2,10 @@
  * The active selection tool is page chrome kept in sessions and saved
  * states, outside the history.
  *
- * The highlight toolbelt (Annotation based / KNN drag / Proximity drag /
- * Lasso) is the mode every drag on the canvas is read in: switching it
- * publishes `setLassoEnabled`, `setProximityEnabled` and `setKnnEnabled` to
- * the viewer. Saving in Lasso and reopening in Annotation would make the next
+ * The highlight toolbelt (Same category / Neighbors / Within radius /
+ * Lasso / Box) is the mode every drag on the canvas is read in: switching it
+ * publishes `setLassoShape`, `setLassoEnabled`, `setProximityEnabled` and
+ * `setKnnEnabled` to the viewer. Saving in Lasso and reopening in Annotation would make the next
  * drag do something the person did not ask for, so a save and the autosave
  * keep it (`capturePageChrome`) and a load or Continue put it back after the
  * head is shown (`applyPageChrome`). It is never a history step: no action
@@ -39,13 +39,13 @@ import { createActionCatalog, defineAction } from '../assets/js/app/actions/cata
 import { createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { createDomainRegistry } from '../assets/js/app/actions/domains.js';
 import { historyActions } from '../assets/js/app/actions/definitions/history.js';
-import { createHistory } from '../assets/js/app/history/history.js';
+import { createHistoryController } from '../assets/js/app/history/history.js';
 import { createSelectModeDom } from './helpers/select-mode-dom.mjs';
 
 const INDEX_URL = new URL('../index.html', import.meta.url);
 const indexHtml = await readFile(INDEX_URL, 'utf8');
 
-const TOOLBELT_MODES = ['annotation', 'knn', 'proximity', 'lasso'];
+const TOOLBELT_MODES = ['annotation', 'knn', 'proximity', 'lasso', 'box'];
 
 /* ------------------------------------------------------------------ *
  * A DOM shaped like the real toolbelt: a marked container holding one
@@ -191,6 +191,7 @@ function makeModeOwner(buttons) {
     restoreUnifiedState() { viewerCalls.push('restoreUnified'); },
     setKnnEnabled(on) { viewerCalls.push(`knn:${on}`); },
     setLassoEnabled(on) { viewerCalls.push(`lasso:${on}`); },
+    setLassoShape(shape) { viewerCalls.push(`shape:${shape}`); },
     setProximityEnabled(on) { viewerCalls.push(`proximity:${on}`); },
     setSelectMode() {},
   };
@@ -211,6 +212,7 @@ function makeModeOwner(buttons) {
       restoreKnnSelection() {},
       restoreProximitySelection() {},
       restoreLassoSelection() {},
+      restoreBoxSelection() {},
     },
   });
   /** A person presses the tool's button. */
@@ -246,16 +248,16 @@ test('capturePageChrome records the pressed button of each marked group, and non
 });
 
 test('a group without exactly one pressed button is refused rather than guessed at', () => {
-  for (const [label, mutate] of [
-    ['none pressed', buttons => { for (const button of buttons) button.setAttribute('aria-pressed', 'false'); }],
-    ['two pressed', buttons => { for (const button of buttons) button.setAttribute('aria-pressed', 'true'); }],
-    ['a coercive value', buttons => { buttons[0].setAttribute('aria-pressed', 'TRUE'); }],
+  for (const [label, mutate, code] of [
+    ['none pressed', buttons => { for (const button of buttons) button.setAttribute('aria-pressed', 'false'); }, 'chrome-group-none-pressed'],
+    ['two pressed', buttons => { for (const button of buttons) button.setAttribute('aria-pressed', 'true'); }, 'chrome-group-several-pressed'],
+    ['a coercive value', buttons => { buttons[0].setAttribute('aria-pressed', 'TRUE'); }, 'chrome-button-pressed-value'],
   ]) {
     const { group, buttons } = makeToolbelt();
     mutate(buttons);
     const fixture = installDocument(new FakePage([group]));
     try {
-      assert.throws(() => capturePageChrome(fixture.page), /pressed/i, label);
+      assert.throws(() => capturePageChrome(fixture.page), { code }, label);
     } finally {
       fixture.restore();
     }
@@ -267,10 +269,10 @@ test('applyPageChrome refuses a malformed record before changing anything, and l
   const fixture = installDocument(new FakePage([group]));
   try {
     const owner = makeModeOwner(buttons);
-    assert.throws(() => applyPageChrome({ pressed: { 'highlight-mode': 42 } }, fixture.page), /stable nonempty DOM id/);
-    assert.throws(() => applyPageChrome({ pressed: { 'highlight-mode': ' highlight-mode-lasso' } }, fixture.page), /stable nonempty DOM id/);
-    assert.throws(() => applyPageChrome({ pressed: {}, mode: 'lasso' }, fixture.page), /exactly|unexpected|mode/i);
-    assert.throws(() => applyPageChrome(null, fixture.page), /plain object/);
+    assert.throws(() => applyPageChrome({ pressed: { 'highlight-mode': 42 } }, fixture.page), { code: 'control-id-missing' });
+    assert.throws(() => applyPageChrome({ pressed: { 'highlight-mode': ' highlight-mode-lasso' } }, fixture.page), { code: 'control-id-missing' });
+    assert.throws(() => applyPageChrome({ pressed: {}, mode: 'lasso' }, fixture.page), { code: 'record-keys' });
+    assert.throws(() => applyPageChrome(null, fixture.page), { code: 'record-type' });
     assert.equal(owner.selectionState.activeMode, 'annotation', 'nothing changed');
     assert.deepEqual(applyPageChrome({ pressed: { 'retired-tools': 'whatever' } }, fixture.page), [
       'This page has no "retired-tools" buttons, so the one the session pressed there is left out.',
@@ -296,11 +298,20 @@ test('a tool put back reaches the highlight owner and the viewer', () => {
     owner.viewerCalls.length = 0;
     applyPageChrome(saved, fixture.page);
     assert.equal(owner.selectionState.activeMode, 'lasso');
-    assert.deepEqual(buttons.map(button => button.getAttribute('aria-pressed')), ['false', 'false', 'false', 'true']);
-    assert.deepEqual(owner.viewerCalls.filter(call => call.includes(':')), ['lasso:true', 'proximity:false', 'knn:false']);
+    assert.deepEqual(buttons.map(button => button.getAttribute('aria-pressed')), ['false', 'false', 'false', 'true', 'false']);
+    assert.deepEqual(owner.viewerCalls.filter(call => call.includes(':')), ['shape:freehand', 'lasso:true', 'proximity:false', 'knn:false']);
+    // Box is the lasso's gesture drawn as a box: put back, the viewer draws boxes.
+    owner.press('box');
+    const savedBox = capturePageChrome(fixture.page);
+    assert.deepEqual(savedBox, { pressed: { 'highlight-mode': 'highlight-mode-box' } });
+    owner.press('annotation');
+    owner.viewerCalls.length = 0;
+    applyPageChrome(savedBox, fixture.page);
+    assert.equal(owner.selectionState.activeMode, 'box');
+    assert.deepEqual(owner.viewerCalls.filter(call => call.includes(':')), ['shape:box', 'lasso:true', 'proximity:false', 'knn:false']);
     // The tool already live: nothing is published again.
     owner.viewerCalls.length = 0;
-    applyPageChrome(saved, fixture.page);
+    applyPageChrome(savedBox, fixture.page);
     assert.deepEqual(owner.viewerCalls, []);
   } finally {
     fixture.restore();
@@ -313,7 +324,7 @@ test('an owner that ignores the click fails the apply loudly', () => {
   try {
     const owner = makeModeOwner(buttons);
     owner.modeUi.destroy();
-    assert.throws(() => applyPageChrome({ pressed: { 'highlight-mode': 'highlight-mode-knn' } }, fixture.page), /highlight-mode.*rejected/s);
+    assert.throws(() => applyPageChrome({ pressed: { 'highlight-mode': 'highlight-mode-knn' } }, fixture.page), { code: 'chrome-button-rejected' });
   } finally {
     fixture.restore();
   }
@@ -337,11 +348,11 @@ test('switching the tool makes no history step, and undo and a jump leave it alo
     const dispatcher = createActionDispatcher({ catalog: createActionCatalog([set, ...historyActions]) });
     dispatcher.provide('a.set', ({ v }) => { a = v; });
     let n = 0;
-    const history = createHistory({
+    const history = createHistoryController({
       dispatcher, domains, dataset: { id: 'd', name: 'D', cellOrder: null },
-      newTrackerId: () => `t-00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`,
+      newHistoryId: () => `t-00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`,
     });
-    await history.startTracker();
+    await history.startHistory();
     const s1 = (await dispatcher.dispatch('a.set', { v: 1 })).step;
     owner.press('lasso');
     await history.reconcile();

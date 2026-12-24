@@ -106,6 +106,8 @@ test('a gene and a field are given different remedies', () => {
   }).message;
 
   assert.match(geneMessage, /^Gene "A2ML1" contains 1 infinite value,/);
+  // A finite number of the file past what a 32-bit float holds arrives as an infinity: the message covers it.
+  assert.match(geneMessage, /3\.4e38/);
   assert.match(geneMessage, /adata\.X/);
   assert.doesNotMatch(geneMessage, /adata\.obs/);
   assert.match(fieldMessage, /^Field "HPCA_entropy_Level_1" contains/);
@@ -122,7 +124,7 @@ test('a payload with no value at all is a different diagnosis', () => {
     subject: { kind: 'gene', name: 'EMPTY' },
     tally: tallyOf([Number.NaN, Number.NaN, Number.NaN]),
   });
-  assert.equal(error.isEmptyPayload, true);
+  assert.equal(error.code, 'continuous-payload-empty');
   assert.match(error.message, /has no value in any of 3 cells/);
   assert.match(error.message, /not measured here/);
   assert.doesNotMatch(error.message, /infinite/);
@@ -136,6 +138,7 @@ test('the reader refuses an infinite field and names it, in one pass', () => {
     () => owner.ensureContinuousMetadata(geneField),
     error => {
       assert.ok(error instanceof UndrawableContinuousPayloadError);
+      assert.equal(error.code, 'continuous-payload-infinite');
       assert.equal(error.subject.kind, 'gene');
       assert.equal(error.subject.name, 'A2ML1');
       assert.equal(error.tally.positiveInfinity, 1);
@@ -153,6 +156,7 @@ test('the reader refuses an infinite field and names it, in one pass', () => {
       values,
     }),
     error => {
+      assert.equal(error.subject.kind, 'field');
       assert.match(
         error.message,
         /^Field "HPCA_entropy_Level_1" contains/,

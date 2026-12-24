@@ -1,8 +1,12 @@
 /**
- * @fileoverview Lasso selection tool.
+ * @fileoverview The Lasso and Box selection tools.
  *
  * Tracks multi-step lasso selections with undo/redo and updates the preview
- * highlight while the selection is in progress.
+ * highlight while the selection is in progress. The Box tool is the same
+ * gesture with its path drawn as a box from the press to the pointer
+ * (`setLassoShape` of the viewer): one set of steps, previews and controls,
+ * named and recorded by the tool chosen (`restoreLassoSelection` or
+ * `restoreBoxSelection` choose it, as the Tool row does).
  *
  * @module ui/modules/highlight/lasso-selection
  */
@@ -14,6 +18,7 @@ import {
   SELECTION_NOTICE,
   idleSelectionNoticeHtml,
   selectionNoticeHtml, combineHelpHtml } from './mode-copy.js';
+import { SELECTION_TOOLS } from '../../../../words/selection-tool-names.js';
 import { pushHistoryStep, selectionUnchanged } from './selection-state.js';
 import { viewerNeedsUiRetirement } from '../../core/viewer-lifecycle.js';
 import {
@@ -41,6 +46,7 @@ import {
 import { formatCountOf } from '../../../../utils/format-units.js';
 import { requireExactKeys } from '../../../../utils/exact-record.js';
 import { createSelectionConfirmer } from './highlight-actions.js';
+import { throwCombined } from '../../../../utils/errors.js';
 
 /**
  * @param {object} options
@@ -50,7 +56,7 @@ import { createSelectionConfirmer } from './highlight-actions.js';
  * @param {ReturnType<import('./selection-state.js').createHighlightSelectionState>} options.selectionState
  * @param {object} options.ui
  * @param {HTMLElement|null} options.ui.modeDescriptionEl
- * @returns {{ restoreLassoSelection: Function, destroy: () => Promise<void> }}
+ * @returns {{ restoreLassoSelection: Function, restoreBoxSelection: Function, destroy: () => Promise<void> }}
  */
 export function initLassoSelection(options) {
   requireExactKeys(
@@ -102,6 +108,8 @@ export function initLassoSelection(options) {
   const lifecycleController = new AbortController();
   const pendingDeliveries = new Set();
   let destroyed = false;
+  /** The tool chosen: `'lasso'` or `'box'`; what the steps say and a group is recorded as. */
+  let tool = 'lasso';
   // Confirm makes one `highlight.cells` step (`highlight-actions.js`).
   const confirmer = createSelectionConfirmer({ state, isDestroyed: () => destroyed });
   let destructionPromise = null;
@@ -125,20 +133,21 @@ export function initLassoSelection(options) {
     if (destroyed) return;
     requireCompletedSelectionEvent(lassoEvent, 'lasso', state.pointCount);
 
+    const confirmedBy = tool;
     void confirmer.confirm({
-      tool: 'lasso',
+      tool: confirmedBy,
       // Named by the tool (the list shows its count); a second on the page is `Lasso 2`.
-      label: 'Lasso',
+      label: SELECTION_TOOLS[confirmedBy].name,
       cellIndices: lassoEvent.cellIndices
     });
 
-    debug.log(`[UI] Lasso selected ${formatCountOf(lassoEvent.cellCount, 'cell')} from ${lassoEvent.steps} view(s)`);
+    debug.log(`[UI] ${SELECTION_TOOLS[confirmedBy].name} selected ${formatCountOf(lassoEvent.cellCount, 'cell')} from ${lassoEvent.steps} view(s)`);
     trackDelivery(deliverSelectionToViewerHost({
       viewerHostSource,
       cellIndices: lassoEvent.cellIndices,
-      source: 'lasso',
+      source: confirmedBy,
       onFailure: error => {
-        if (!destroyed) showSelectionDeliveryFailure(error, 'lasso', viewerHostSource.getHostRuntime());
+        if (!destroyed) showSelectionDeliveryFailure(error, confirmedBy, viewerHostSource.getHostRuntime());
       }
     }));
 
@@ -302,7 +311,7 @@ export function initLassoSelection(options) {
   function showLassoControls(candidateCount, notice) {
     showStepControls({
       documentOwner,
-      tool: 'lasso',
+      tool,
       parent: highlightModeDescriptionEl.parentElement,
       listen,
       handlers: {
@@ -356,11 +365,11 @@ export function initLassoSelection(options) {
     if (destroyed) return;
     const noticeHtml = selectionNoticeHtml(notice);
     if (!stepEvent || (stepEvent.step === 0 && !stepEvent.keepControls)) {
-      publishToolHint(documentOwner, HIGHLIGHT_MODE_COPY.lasso);
-      highlightModeDescriptionEl.innerHTML = idleSelectionNoticeHtml(notice);
+      publishToolHint(documentOwner, HIGHLIGHT_MODE_COPY[tool]);
+      highlightModeDescriptionEl.innerHTML = idleSelectionNoticeHtml(tool, notice);
       removeStepControls(
         documentOwner,
-        'lasso',
+        tool,
         highlightModeDescriptionEl.parentElement,
         notice
       );
@@ -395,9 +404,14 @@ export function initLassoSelection(options) {
     highlightModeDescriptionEl.innerHTML = `${stepInfo}${noticeHtml}`;
   }
 
-  function restoreLassoSelection(unifiedState) {
+  /**
+   * Take up the selection in progress as the tool chosen (`'lasso'` or
+   * `'box'`).
+   */
+  function restoreSelection(chosen, unifiedState) {
     if (destroyed) return;
     requireUnifiedSelectionState(unifiedState, state.pointCount);
+    tool = chosen;
     selectionState.lassoHistory = [];
     selectionState.lassoRedoStack = [];
     selectionState.lastLassoCandidates = unifiedState.inProgress
@@ -427,7 +441,8 @@ export function initLassoSelection(options) {
   viewer.setLassoStepCallback(handleLassoStep);
 
   return {
-    restoreLassoSelection,
+    restoreLassoSelection: unifiedState => restoreSelection('lasso', unifiedState),
+    restoreBoxSelection: unifiedState => restoreSelection('box', unifiedState),
     destroy() {
       if (destructionPromise !== null) return destructionPromise;
       destroyed = true;
@@ -450,14 +465,7 @@ export function initLassoSelection(options) {
       destructionPromise = Promise.allSettled(
         [...pendingDeliveries]
       ).then(() => {
-        const exactFailures = [...new Set(failures)];
-        if (exactFailures.length === 1) throw exactFailures[0];
-        if (exactFailures.length > 1) {
-          throw new AggregateError(
-            exactFailures,
-            'Lasso selection failed to release every owned resource.'
-          );
-        }
+        throwCombined(failures, 'Lasso selection failed to release every owned resource.');
       });
       return destructionPromise;
     }

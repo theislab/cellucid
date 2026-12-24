@@ -170,7 +170,6 @@ export function createSheetLayout({ floatingRoot, StyleManager, panelFrame, rais
       tab.setAttribute('aria-selected', frame === front.frame ? 'true' : 'false');
       tab.tabIndex = frame === front.frame ? 0 : -1;
       tab.textContent = titleOf(details);
-      tab.title = titleOf(details);
       return tab;
     }));
     if (strip.parentElement !== front.frame) front.frame.prepend(strip);
@@ -229,7 +228,8 @@ export function createSheetLayout({ floatingRoot, StyleManager, panelFrame, rais
       }, { signal });
       grip.addEventListener('pointerdown', (event) => {
         if (event.button !== 0) return;
-        event.preventDefault();
+        // The press keeps its default, which focuses the grip (a separator
+        // keys move too), as a window's resize handle does.
         const pointerId = event.pointerId;
         const startY = event.clientY;
         // The sheet's foot: the top of the panel's bar while it shows, else

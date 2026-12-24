@@ -32,7 +32,7 @@ import { formatCountOf } from '../../utils/format-units.js';
  * @returns {{n: number, entriesMost: number}}
  */
 export function patternShapeOf(id, lengths) {
-  if (!(lengths.indptr >= 1)) throw new RangeError(`Program '${id}': the graph has ${formatCountOf(lengths.indptr ?? 0, 'row pointer')}; a graph of n vertices has n + 1.`);
+  if (!(lengths.indptr >= 1)) throw Object.assign(new RangeError(`Program '${id}': the graph has ${formatCountOf(lengths.indptr ?? 0, 'row pointer')}; a graph of n vertices has n + 1.`), { code: 'program-graph-pointers' });
   return { n: lengths.indptr - 1, entriesMost: lengths.indices };
 }
 
@@ -47,9 +47,30 @@ export function patternShapeOf(id, lengths) {
 export function graphShapeOf(id, lengths) {
   const shape = patternShapeOf(id, lengths);
   if (lengths.indices !== lengths.data) {
-    throw new RangeError(`Program '${id}': the graph holds ${formatCountOf(lengths.indices, 'column')} and ${formatCountOf(lengths.data, 'weight')}, not one of each an entry.`);
+    throw Object.assign(new RangeError(`Program '${id}': the graph holds ${formatCountOf(lengths.indices, 'column')} and ${formatCountOf(lengths.data, 'weight')}, not one of each an entry.`), { code: 'program-graph-entries' });
   }
   return shape;
+}
+
+/**
+ * Where row `row` of a graph holds the column `column`, its columns
+ * ascending: the entry, or −1 where it does not.
+ *
+ * @param {ArrayLike<number>} indptr
+ * @param {ArrayLike<number>} indices
+ * @param {number} row
+ * @param {number} column
+ * @returns {number}
+ */
+export function entryAt(indptr, indices, row, column) {
+  let low = indptr[row];
+  let high = indptr[row + 1];
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (indices[middle] < column) low = middle + 1;
+    else high = middle;
+  }
+  return low < indptr[row + 1] && indices[low] === column ? low : -1;
 }
 
 /**

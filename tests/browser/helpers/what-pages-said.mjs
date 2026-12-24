@@ -31,13 +31,23 @@ const RECORD = '__cellucidNotificationsShown';
 /** Each watched context's console errors and page errors, with how often each was said. */
 const consoleRecords = new WeakMap();
 
+/**
+ * What a gang's last member says where the engine stopped the WebAssembly kernels' warm-up
+ * (`assets/js/numerics/engine/member.js` `warmKernels`). The run goes on without it, so nothing else shows it.
+ */
+export const WARM_UP_FAILED = 'the WebAssembly kernels\' warm-up failed';
+
+/** What the pages of the running test said of a warm-up that failed. @type {string[]} */
+const failedWarmUps = [];
+
 /** The test each context was last named for: a context the test fixture and the spec both hold is named once. */
 const namedFor = new WeakMap();
 
 /**
  * One state of a notification: its type (`data-type`), title, message and
- * the words of its content (title, message, details, progress and the
- * labels of its buttons, white space folded), whether it was held back (a
+ * the words of its content (title, message, details and the labels of its
+ * buttons, white space folded; a job's card, its title, its line and what
+ * its (i) says of it), whether it was held back (a
  * card of work in progress is hidden for its first second, `NOTICE_AFTER_MS`
  * in `notification-center.js`) and whether it offered Cancel.
  *
@@ -79,7 +89,9 @@ export async function watchWhatPagesSay(context) {
     else entry.times += 1;
   };
   context.on('console', message => {
-    if (message.type() === 'error') note('console error', message.text());
+    if (message.type() !== 'error') return;
+    note('console error', message.text());
+    if (message.text().includes(WARM_UP_FAILED)) failedWarmUps.push(message.text());
   });
   context.on('weberror', webError => {
     const error = webError.error();
@@ -102,11 +114,21 @@ export async function watchWhatPagesSay(context) {
  */
 function recordNotifications() {
   const words = element => (element?.textContent ?? '').replace(/\s+/g, ' ').trim();
+  // A job's card (`app/jobs/job-card.js`): its whole title, which the (i) is named by, what it told a screen
+  // reader last (its outcome, once it ended), and the words it shows, its line and the facts behind its (i).
+  const jobSays = element => {
+    const title = element.querySelector('.job-card-head .info-btn').getAttribute('aria-label').replace('About this job: ', '');
+    const told = words(element.querySelector('.job-card-said'));
+    const parts = [...element.querySelectorAll('.job-card-line, .job-card-facts > *, .notification-content > button')].map(words);
+    return { title, message: told.replace(`${title}: `, ''), text: [title, ...parts].filter(Boolean).join(' ') };
+  };
   const stateOf = element => ({
     type: element.dataset.type ?? 'untyped',
-    title: words(element.querySelector('.notification-title')),
-    message: words(element.querySelector('.notification-message')),
-    text: words(element.querySelector('.notification-content') ?? element),
+    ...(element.classList.contains('notification-job') ? jobSays(element) : {
+      title: words(element.querySelector('.notification-title')),
+      message: words(element.querySelector('.notification-message')),
+      text: words(element.querySelector('.notification-content') ?? element),
+    }),
     held: element.hidden === true,
     cancel: element.querySelector('[data-role="cancel"]') !== null,
   });
@@ -214,6 +236,17 @@ export async function whenNotified(page, pattern) {
     return null;
   }, { name: RECORD, source: pattern.source, flags: pattern.flags }, { timeout: 0 });
   return found.jsonValue();
+}
+
+/** Forget the warm-ups that failed (at a test's start). */
+export function forgetFailedWarmUps() {
+  failedWarmUps.length = 0;
+}
+
+/** Fail a test whose pages said that the kernels' warm-up failed: a person's run goes on, and the engine's fault is not hidden. */
+export function expectNoFailedWarmUp() {
+  if (failedWarmUps.length === 0) return;
+  throw Object.assign(new Error(`The run went on, but its page said: ${failedWarmUps.join('; ')}`), { code: 'kernels-warm-up-failed' });
 }
 
 /**

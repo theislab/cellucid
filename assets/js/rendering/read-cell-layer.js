@@ -10,22 +10,19 @@
  * top. Every surface that draws cells follows the same rules, from this
  * module:
  *
- * - **The grey for 0** (`zeroCellColor`). A cell with no value is drawn in a
- *   neutral grey made from the background it is drawn on: its lightness
- *   (CIE L*) a fixed step (`ZERO_LIGHTNESS_CONTRAST`) from the background's,
- *   toward the middle: darker than a light background (on white the grey of
- *   211, as always), lighter than a dark one (a mid-dark grey: 56 on the
- *   dark grid, 38 on black). So it stands out from the background as much
- *   on every theme, and never more than the colors of a field's values:
- *   on a dark background the light grey of 211 outshone the expressing
- *   cells. Its RGB bytes in a colors array are not drawn (`cellLayerColors`
- *   names what is).
+ * - **The grey for 0** (`zeroCellColor`). A cell with no value is drawn in
+ *   the background it is drawn on, moved a fixed step of lightness
+ *   (CIE L*, `ZERO_LIGHTNESS_STEP`) toward the middle: darker than a light
+ *   background, lighter than a dark one. So it stands out from the
+ *   background as much on every theme, enough for the map to show its shape,
+ *   and less than the colors of a field's values, whose scale starts where
+ *   it stands out more (`scale-on-background.js`). Its RGB bytes in a colors
+ *   array are not drawn (`cellLayerColors` names what is).
  * - **The fade** (`unreadCellColor`). A cell not read is drawn flat in the
- *   view's background moved a small step of lightness toward the grey for
- *   0 (`UNREAD_LIGHTNESS_STEP`, at most half the way, so it never meets that
- *   grey): the map keeps its shape and recedes, and a cell not read never
- *   looks like a 0. It follows the theme because it is made from the
- *   background the view is drawn on (light, dark, a figure's own paper).
+ *   background moved half that step: the map keeps its shape and recedes,
+ *   and a cell not read never looks like a 0. Both follow the theme because
+ *   they are made from what the view's cells lie on (`groundUnderCells`): the
+ *   background, light or dark, a figure's own paper, a tissue's photograph.
  * - **The size** (`readCellSizeMultiplier`). While some cells are not read,
  *   the cells read are drawn larger, by their density on screen: the
  *   diameter at which the read cells shown would cover
@@ -46,24 +43,17 @@
  * @module rendering/read-cell-layer
  */
 
-import { NEUTRAL_GRAY_UINT8 } from './neutral-gray.js';
 import { BENEATH_ALPHA_BYTE, UNREAD_ALPHA_BYTE } from './alpha-visibility.js';
-import { drawnPointRadiusCss } from './picking.js';
+import { pointScaleFor, pointSpriteSize } from './point-sprite.js';
+import { ContractError } from '../utils/errors.js';
+import { linearToSrgb, mixRgb, srgbToLinear } from './shade-math.js';
 
 /**
- * The lightness step (CIE L*) from the background to the grey for 0: the
- * step of the grey of 211 from white (15.4), the contrast that grey always
- * had on the light themes, kept on every background.
+ * The lightness step (CIE L*) from the background to the grey for 0. A
+ * larger one leaves a scale less room: it starts where its colors stand out
+ * more than this grey does (`scale-on-background.js`).
  */
-export const ZERO_LIGHTNESS_CONTRAST = 100 - lightnessOf([NEUTRAL_GRAY_UINT8 / 255, NEUTRAL_GRAY_UINT8 / 255, NEUTRAL_GRAY_UINT8 / 255]);
-
-/**
- * The lightness step (CIE L*) from the background to a cell not read: about
- * four just-noticeable differences for large patches, enough for the dense
- * cloud of the map to show its shape, small enough that it recedes behind
- * every cell read.
- */
-const UNREAD_LIGHTNESS_STEP = 8;
+export const ZERO_LIGHTNESS_STEP = 10;
 
 /**
  * The share of the map's on-screen area the read cells cover at their
@@ -89,95 +79,88 @@ const PROBES_PER_AREA_CELL = 8;
 /** `n * d^2 / A` at the covered fraction above (discs, randomly placed). */
 const READ_CELLS_COVERAGE = (4 / Math.PI) * Math.log(1 / (1 - READ_CELLS_COVERED_FRACTION));
 
-function srgbToLinear(channel) {
-  return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+/** The luminance (white: 1) of an sRGB color (channels 0..1). */
+function luminanceOf(rgb) {
+  return 0.2126 * srgbToLinear(rgb[0]) + 0.7152 * srgbToLinear(rgb[1]) + 0.0722 * srgbToLinear(rgb[2]);
 }
 
 /** CIE L* of an sRGB color (channels 0..1). */
 function lightnessOf(rgb) {
-  const y = 0.2126 * srgbToLinear(rgb[0]) + 0.7152 * srgbToLinear(rgb[1]) + 0.0722 * srgbToLinear(rgb[2]);
+  const y = luminanceOf(rgb);
   return y > 216 / 24389 ? 116 * Math.cbrt(y) - 16 : (24389 / 27) * y;
+}
+
+/** The luminance of a CIE lightness. */
+function luminanceOfLightness(lightness) {
+  return lightness > 8 ? ((lightness + 16) / 116) ** 3 : lightness * (27 / 24389);
 }
 
 function requireRgb01(rgb, label) {
   if (rgb === null || typeof rgb !== 'object' || rgb.length < 3) {
-    throw new TypeError(`${label} must hold three channels from 0 to 1.`);
+    throw new ContractError('read-cell-color', `${label} must hold three channels from 0 to 1.`);
   }
   for (let channel = 0; channel < 3; channel++) {
     if (!(rgb[channel] >= 0 && rgb[channel] <= 1)) {
-      throw new RangeError(`${label} channel ${channel} must be from 0 to 1, not ${rgb[channel]}.`);
+      throw Object.assign(new RangeError(`${label} channel ${channel} must be from 0 to 1, not ${rgb[channel]}.`), { code: 'read-cell-color-range' });
     }
   }
   return rgb;
 }
 
-/** The sRGB channel (0..1) of a neutral grey of CIE lightness `lightness`. */
-function greyOfLightness(lightness) {
-  const l = Math.min(100, Math.max(0, lightness));
-  const y = l > 8 ? ((l + 16) / 116) ** 3 : l * (27 / 24389);
-  const channel = y <= 0.0031308 ? 12.92 * y : 1.055 * y ** (1 / 2.4) - 0.055;
-  return Math.min(1, Math.max(0, channel));
+/** A channel (0..1) as the byte it is drawn in, over 255. */
+const asDrawn = channel => Math.round(channel * 255) / 255;
+
+/**
+ * `background` moved `step` of CIE lightness toward the middle (L* 50) by
+ * the same amount of light in each channel, so it keeps its tint. The
+ * channels are whole bytes: a view shades the color, a figure's raster holds
+ * it in a texture, and both start from one.
+ */
+function movedTowardMiddle(background, step, target) {
+  const from = lightnessOf(background);
+  const light = luminanceOfLightness(from >= 50 ? from - step : from + step) - luminanceOf(background);
+  for (let channel = 0; channel < 3; channel++) {
+    target[channel] = asDrawn(Math.min(1, Math.max(0, linearToSrgb(srgbToLinear(background[channel]) + light))));
+  }
+  return target;
+}
+
+/**
+ * What cells lie on: the background, or a tissue's image over it, `strength`
+ * strong (0..1), of the typical color `tone` (`tissue-tone.js`).
+ *
+ * @param {ArrayLike<number>} background - sRGB, channels 0..1
+ * @param {{tone: ArrayLike<number>|null, strength: number}|null} image
+ * @returns {ArrayLike<number>}
+ */
+export function groundUnderCells(background, image) {
+  return image === null || image.tone === null ? background : mixRgb(background, image.tone, image.strength);
 }
 
 /**
  * The color a cell with no value (a gene's 0, a missing value, a
  * category's missing cells) is drawn in over `background` (sRGB, channels
- * 0..1): a neutral grey `ZERO_LIGHTNESS_CONTRAST` of CIE lightness from the
- * background's, darker on a background lighter than the middle (L* 50),
- * lighter on one darker.
+ * 0..1): the background `ZERO_LIGHTNESS_STEP` darker where it is lighter
+ * than the middle, as much lighter where it is darker.
  *
  * @param {ArrayLike<number>} background
  * @param {Float32Array} [target] - Written and returned.
  * @returns {Float32Array}
  */
 export function zeroCellColor(background, target = new Float32Array(3)) {
-  requireRgb01(background, 'The background of the gray for 0');
-  const from = lightnessOf(background);
-  const grey = greyOfLightness(from >= 50 ? from - ZERO_LIGHTNESS_CONTRAST : from + ZERO_LIGHTNESS_CONTRAST);
-  target[0] = grey;
-  target[1] = grey;
-  target[2] = grey;
-  return target;
+  return movedTowardMiddle(requireRgb01(background, 'The background of the gray for 0'), ZERO_LIGHTNESS_STEP, target);
 }
 
 /**
  * The color a cell not read is drawn in over `background` (sRGB, channels
- * 0..1): the background mixed toward the grey for 0 (`zeroCellColor`) until
- * its lightness has moved `UNREAD_LIGHTNESS_STEP`, or half the way to that
- * grey's lightness where the two are closer than twice the step.
+ * 0..1): half the way to the grey for 0 (`zeroCellColor`), in lightness.
  *
  * @param {ArrayLike<number>} background
  * @param {Float32Array} [target] - Written and returned.
  * @returns {Float32Array}
  */
 export function unreadCellColor(background, target = new Float32Array(3)) {
-  requireRgb01(background, 'The background of cells not read');
-  const grey = zeroCellColor(background)[0];
-  const from = lightnessOf(background);
-  const distance = Math.abs(lightnessOf([grey, grey, grey]) - from);
-  const step = Math.min(UNREAD_LIGHTNESS_STEP, distance / 2);
-  // Lightness moves monotonically along the mix: bisection finds the share.
-  const mixed = [0, 0, 0];
-  const mixAt = share => {
-    for (let channel = 0; channel < 3; channel++) {
-      mixed[channel] = background[channel] + (grey - background[channel]) * share;
-    }
-    return mixed;
-  };
-  let low = 0;
-  let high = 1;
-  if (distance > 0) {
-    for (let iteration = 0; iteration < 40; iteration++) {
-      const share = (low + high) / 2;
-      if (Math.abs(lightnessOf(mixAt(share)) - from) < step) low = share;
-      else high = share;
-    }
-  }
-  mixAt(low);
-  target[0] = mixed[0];
-  target[1] = mixed[1];
-  target[2] = mixed[2];
-  return target;
+  return movedTowardMiddle(requireRgb01(background, 'The background of cells not read'), ZERO_LIGHTNESS_STEP / 2, target);
 }
 
 /**
@@ -201,9 +184,9 @@ const NEUTRAL_INK_LIGHTNESS = Object.freeze({ onLight: 15, onDark: 92 });
  */
 export function neutralInkColor(background, target = new Float32Array(3)) {
   requireRgb01(background, 'The background of the neutral ink');
-  const grey = greyOfLightness(
+  const grey = linearToSrgb(luminanceOfLightness(
     lightnessOf(background) >= 50 ? NEUTRAL_INK_LIGHTNESS.onLight : NEUTRAL_INK_LIGHTNESS.onDark
-  );
+  ));
   target[0] = grey;
   target[1] = grey;
   target[2] = grey;
@@ -325,12 +308,13 @@ function projectProbe(cell, frame, out) {
  * @param {number} frame.sizeAttenuation
  * @param {number} frame.fov
  * @param {number} frame.pointSizeMax - u_pointSizeMax (rendering/point-sprite.js)
+ * @param {number} frame.pixelRatio - u_pointPixelRatio: drawn pixels per CSS pixel
  * @param {number} [frame.readShare=1] - The share of the read cells this frame draws (a reduced level drawing them by rank).
  * @returns {number}
  */
 export function readCellSizeMultiplier(probes, frame) {
   if (probes === null) return 1;
-  const { height, pointSize, sizeAttenuation, fov, pointSizeMax } = frame;
+  const { height, pointSize, sizeAttenuation, fov, pointSizeMax, pixelRatio } = frame;
   const readShare = frame.readShare ?? 1;
   const allCount = probes.all.length;
   if (scratch.x.length < allCount) {
@@ -353,14 +337,14 @@ export function readCellSizeMultiplier(probes, frame) {
     if (point[1] < minY) minY = point[1];
     if (point[1] > maxY) maxY = point[1];
   }
-  const sizeInput = { w: 1, pointSize, sizeAttenuation, fov, framebufferHeight: height, devicePixelRatio: 1, pointSizeMax };
+  // The sprite as the shaders draw it, in device pixels as the grid is.
+  const sprite = { pointSize, pointScale: pointScaleFor(height, fov), sizeAttenuation, pointSizeMax, pixelRatio };
   let readShown = 0;
   let diameterSum = 0;
   for (let k = 0; k < probes.read.length; k++) {
     if (!projectProbe(probes.read[k], frame, point)) continue;
     readShown++;
-    sizeInput.w = point[2];
-    diameterSum += 2 * drawnPointRadiusCss(sizeInput);
+    diameterSum += pointSpriteSize(point[2], sprite);
   }
   if (shown === 0 || readShown === 0) return 1;
   const diameter = diameterSum / readShown;

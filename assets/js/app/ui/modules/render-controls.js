@@ -31,7 +31,7 @@ import { lodLadder } from '../../../rendering/high-perf/draw-order.js';
 import { parseFiniteNumberInRange } from '../../utils/number-utils.js';
 import { notices } from '../../../utils/notices.js';
 import { formatDecimal, formatMultiplier } from '../components/display-format.js';
-import { formatCountOf } from '../../../utils/format-units.js';
+import { formatCountOf, formatPercent } from '../../../utils/format-units.js';
 import {
   antialiasingInForce,
   resolveAntialiasPreference,
@@ -66,6 +66,7 @@ import {
 import {
   formatPointSize,
   pointSizeSliderPositionForCellCount,
+  pointSizeSliderPositionForWidth,
   pointSizeToSliderPosition,
   sliderPositionToPointSize,
   POINT_SIZE_SLIDER_MAXIMUM,
@@ -75,20 +76,31 @@ import {
   VIEWER_BACKGROUND_ERROR_MESSAGE,
   isViewerBackground,
   backgroundForTheme,
+  BACKGROUND_FOLLOWS_THEME,
+  DEFAULT_VIEWER_BACKGROUND,
 } from '../../../rendering/viewer-backgrounds.js';
-import { requireExactObjectKeys } from '../../../utils/exact-record.js';
-import { PLACES } from '../../../words/place-names.js';
+import { FOLLOWS_DIMENSION, openingFog, openingLighting } from '../../../rendering/opening-depth-cues.js';
+import { requireExactObjectKeys, requireMethod } from '../../../utils/exact-record.js';
+import { PLACES, placePath } from '../../../words/place-names.js';
 import { ownDeferredAvailability } from '../core/deferred-control-readiness.js';
 import { setControlAvailability } from '../../utils/control-availability.js';
 import { defineControlReadout } from '../../utils/control-readout.js';
 import { SMOKE_NEEDS_ONE_VIEW } from './view-controls.js';
-
-/** Why Force LOD level is off while level of detail is. */
-const FORCED_LOD_UNAVAILABLE = 'Turn Level of detail (LOD) on to force a level.';
-import { failureDetails, joinFailure, sayFailure } from '../../../utils/errors.js';
+import { ContractError, failureDetails, joinFailure, sayFailure } from '../../../utils/errors.js';
 import { webStorage } from '../../../utils/web-storage.js';
 import { upperFirst } from '../../../utils/text-case.js';
 import { debounce } from '../../../utils/debounce.js';
+
+/** Why Force LOD level is off while level of detail is. */
+const FORCED_LOD_UNAVAILABLE = 'Turn Level of detail (LOD) on to force a level.';
+
+/**
+ * What a control this page sets itself records while nobody has chosen
+ * (`data-session-preference-unchosen`, `state-serializer/ui-controls.js`):
+ * the point size (by the open cells' count), level of detail and frustum
+ * culling (by the frames measured on this machine).
+ */
+const AUTOMATIC = 'automatic';
 
 const RENDER_MODES = Object.freeze(['points', 'smoke']);
 const VIEWER_BACKGROUND_STORAGE_KEY = 'cellucid_viewer_background';
@@ -144,6 +156,7 @@ const VIEWER_METHODS = Object.freeze([
   'setCloudResolutionScale',
   'setNoiseTextureResolution',
   'getSmokeSupport',
+  'getSmokeNoisePreparation',
   'hasSnapshots',
   'setShaderQuality',
   'setInkStrength',
@@ -159,6 +172,7 @@ const VIEWER_METHODS = Object.freeze([
   'measureFullDetailFrameCost',
   'verifyFullDetailFrameCost',
   'onPresentedViewStateChanged',
+  'onGraphicsReset',
   'setAntialiasing',
   'getAntialiasing',
   'isAntialiasingAvailable'
@@ -183,15 +197,9 @@ function inkStrengthAt(position) {
   return 2 ** ((position - 50) / 25);
 }
 
-function assertMethod(owner, method, label) {
-  if (typeof owner[method] !== 'function') {
-    throw new TypeError(`${label} requires ${method}().`);
-  }
-}
-
 function assertExactFunction(value, label) {
   if (typeof value !== 'function') {
-    throw new TypeError(`${label} must be one exact function.`);
+    throw new ContractError('render-control-function', `${label} must be one exact function.`);
   }
   return value;
 }
@@ -203,7 +211,7 @@ function assertEventControl(control, label) {
     || typeof control.value !== 'string'
     || typeof control.addEventListener !== 'function'
   ) {
-    throw new TypeError(`${label} requires one current interactive DOM control.`);
+    throw new ContractError('render-control-interactive', `${label} requires one current interactive DOM control.`);
   }
 }
 
@@ -214,13 +222,20 @@ function assertToggleControl(control, label) {
     || typeof control.checked !== 'boolean'
     || typeof control.addEventListener !== 'function'
   ) {
-    throw new TypeError(`${label} requires one current checkbox control.`);
+    throw new ContractError('render-control-checkbox', `${label} requires one current checkbox control.`);
+  }
+}
+
+/** The markup records {@link AUTOMATIC} for a control while nobody has chosen. */
+function requireAutomaticMark(control, label) {
+  if (control.dataset?.sessionPreferenceUnchosen !== AUTOMATIC) {
+    throw new ContractError('automatic-unchosen-value', `${label} records "${AUTOMATIC}" while none is chosen (data-session-preference-unchosen).`);
   }
 }
 
 function assertShaderQuality(value) {
   if (!isShaderQuality(value)) {
-    throw new TypeError(
+    throw new ContractError('render-quality',
       `Shader quality must be exactly ${describeShaderQualities()}.`
     );
   }
@@ -233,7 +248,7 @@ function assertForcedLodControl(control, label) {
     control.min !== String(FORCED_LOD_MINIMUM)
     || control.step !== '1'
   ) {
-    throw new TypeError(
+    throw new ContractError('lod-range-attributes',
       `${label} requires exact range attributes min="${FORCED_LOD_MINIMUM}", step="1".`
     );
   }
@@ -246,9 +261,9 @@ function assertForcedLodLevel(value, label) {
     !Number.isInteger(level)
     || level < FORCED_LOD_MINIMUM
   ) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `${label} must be an integer from ${FORCED_LOD_MINIMUM} on.`
-    );
+    ), { code: 'lod-level' });
   }
   return level;
 }
@@ -259,7 +274,7 @@ function assertHideableElement(control, label) {
     || typeof control !== 'object'
     || typeof control.hidden !== 'boolean'
   ) {
-    throw new TypeError(`${label} requires one current hideable DOM element.`);
+    throw new ContractError('render-control-hideable', `${label} requires one current hideable DOM element.`);
   }
 }
 
@@ -273,7 +288,7 @@ function assertContainer(control, label) {
     || typeof control.classList !== 'object'
     || typeof control.classList.toggle !== 'function'
   ) {
-    throw new TypeError(`${label} requires one current DOM container.`);
+    throw new ContractError('render-control-container', `${label} requires one current DOM container.`);
   }
 }
 
@@ -283,7 +298,7 @@ function assertDisplay(control, label) {
     || typeof control !== 'object'
     || !('textContent' in control)
   ) {
-    throw new TypeError(`${label} requires one current DOM display.`);
+    throw new ContractError('render-control-display', `${label} requires one current DOM display.`);
   }
 }
 
@@ -294,7 +309,7 @@ function readExactRange(control, label, expectedStep, expectedMinimum = 0) {
     || control.max !== '100'
     || control.step !== expectedStep
   ) {
-    throw new TypeError(
+    throw new ContractError('render-range-attributes',
       `${label} requires exact range attributes min="${expectedMinimum}", `
       + `max="100", step="${expectedStep}".`
     );
@@ -308,21 +323,21 @@ function readExactRange(control, label, expectedStep, expectedMinimum = 0) {
   const step = Number(expectedStep);
   const quotient = value / step;
   if (Math.abs(quotient - Math.round(quotient)) > 1e-9) {
-    throw new RangeError(`${label} must align exactly to step ${expectedStep}.`);
+    throw Object.assign(new RangeError(`${label} must align exactly to step ${expectedStep}.`), { code: 'render-range-step' });
   }
   return value;
 }
 
 function assertViewerBackground(value) {
   if (!isViewerBackground(value)) {
-    throw new TypeError(VIEWER_BACKGROUND_ERROR_MESSAGE);
+    throw new ContractError('viewer-background', VIEWER_BACKGROUND_ERROR_MESSAGE);
   }
   return value;
 }
 
 function assertRenderMode(value) {
   if (!RENDER_MODES.includes(value)) {
-    throw new TypeError('Render mode must be exactly "points" or "smoke".');
+    throw new ContractError('render-mode', 'Render mode must be exactly "points" or "smoke".');
   }
   return value;
 }
@@ -333,9 +348,9 @@ function assertSmokeGridSize(value) {
     || value < 8
     || value > MAX_SMOKE_GRID_SIZE
   ) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `Smoke grid size must be an integer from 8 through ${MAX_SMOKE_GRID_SIZE}.`
-    );
+    ), { code: 'smoke-grid-size' });
   }
   return value;
 }
@@ -346,6 +361,7 @@ function assertSmokeGridSize(value) {
  * @param {object} options.dom
  * @param {HTMLSelectElement|null} options.dom.backgroundSelect
  * @param {HTMLSelectElement|null} options.dom.renderModeSelect
+ * @param {HTMLElement|null} options.dom.renderModeStatus the line saying how far the smoke is prepared
  * @param {HTMLElement|null} options.dom.depthControls
  * @param {HTMLElement|null} options.dom.rendererControls
  * @param {HTMLElement|null} options.dom.pointsControls
@@ -396,20 +412,20 @@ export function initRenderControls(options) {
   requireExactObjectKeys(options, ['viewer', 'dom', 'smoke', 'state'], 'Render controls initialization');
   const { viewer, dom, smoke, state } = options;
   if (viewer === null || typeof viewer !== 'object' || Array.isArray(viewer)) {
-    throw new TypeError('Render controls require one current viewer object.');
+    throw new ContractError('render-controls-viewer', 'Render controls require one current viewer object.');
   }
   for (const method of VIEWER_METHODS) {
-    assertMethod(viewer, method, 'Render controls viewer');
+    requireMethod(viewer, method, 'Render controls viewer');
   }
   requireExactObjectKeys(smoke, ['rebuildSmokeDensity'], 'Render controls smoke owner');
-  assertMethod(smoke, 'rebuildSmokeDensity', 'Render controls smoke owner');
+  requireMethod(smoke, 'rebuildSmokeDensity', 'Render controls smoke owner');
   if (state === null || typeof state !== 'object') {
-    throw new TypeError('Render controls require the data state.');
+    throw new ContractError('render-controls-state', 'Render controls require the data state.');
   }
-  assertMethod(state, 'on', 'Render controls state');
-  assertMethod(state, 'off', 'Render controls state');
+  requireMethod(state, 'on', 'Render controls state');
+  requireMethod(state, 'off', 'Render controls state');
   if (dom === null || typeof dom !== 'object' || Array.isArray(dom)) {
-    throw new TypeError('Render controls require one current DOM inventory.');
+    throw new ContractError('render-controls-dom', 'Render controls require one current DOM inventory.');
   }
 
   const rebuildSmokeDensity = smoke.rebuildSmokeDensity;
@@ -418,6 +434,7 @@ export function initRenderControls(options) {
     backgroundSelect,
     renderModeSelect,
     renderModeMaturityTag,
+    renderModeStatus,
     depthControls,
     rendererControls,
     pointsControls,
@@ -475,6 +492,7 @@ export function initRenderControls(options) {
   assertEventControl(renderModeSelect, 'Render mode selector');
   assertContainer(depthControls, 'Depth controls');
   assertHideableElement(renderModeMaturityTag, 'Render-mode maturity tag');
+  assertHideableElement(renderModeStatus, 'Render-mode status line');
   assertContainer(rendererControls, 'Renderer controls');
   assertContainer(pointsControls, 'Point controls');
   assertContainer(pointsPerformanceControls, 'Point performance controls');
@@ -506,7 +524,7 @@ export function initRenderControls(options) {
     || document.documentElement.dataset === null
     || typeof document.documentElement.dataset !== 'object'
   ) {
-    throw new TypeError('Render controls require the current document element.');
+    throw new ContractError('render-controls-page', 'Render controls require the current document element.');
   }
   const initialBackground = assertViewerBackground(
     document.documentElement.dataset.viewerBackground
@@ -604,28 +622,103 @@ export function initRenderControls(options) {
     pointSizeDisplay.textContent = pointSizeReadout(pointSizeInput.value);
   }
 
+  // The point size's preference, which a session, a history step and
+  // `setting.set` hold (`data-session-preference`,
+  // `state-serializer/ui-controls.js`): the slider's position the person
+  // chose, or `automatic` while none is chosen, when the size is the one the
+  // page finds: the true size of the file's spots while a view shows their
+  // tissue, else the one the open cells' count wants. So the same state on
+  // more or fewer cells is drawn at the size those want.
+  requireAutomaticMark(pointSizeInput, 'Point size');
+  let pointSizePreference = AUTOMATIC;
+  /** The slider's position while none is chosen: the markup's until a dataset's cells are counted. */
+  let automaticPointSize = pointSizeInput.value;
+  /** @type {number|null} */
+  let pointSizeCells = null;
+  const SPOT_EVENTS = ['view:representation-changed', 'view:removed', 'mapping:changed', 'tissue:changed'];
+
   /**
-   * Move the point-size slider to the size a dataset of this many cells wants.
+   * Take a preference (a position of the slider, or `automatic`) and draw and
+   * show what it means now. Refused, the one before is kept and shown.
    *
-   * Published through the control's own `input` event so every other owner of
-   * that control — the session serializer's restore path and the Visualization
-   * reset capture — sees the change the same way it sees a drag. A restore that
-   * runs afterwards overrides this, which is the correct precedence: an explicit
-   * saved choice outranks a derived default.
+   * @param {string} preference
+   */
+  function setPointSizePreference(preference) {
+    if (destroyed) throw Object.assign(new Error('The point size cannot be set after teardown.'), { code: 'render-controls-destroyed' });
+    const show = wanted => {
+      pointSizeInput.value = wanted === AUTOMATIC ? automaticPointSize : wanted;
+    };
+    try {
+      show(preference);
+      applyPointSizeFromSlider();
+      pointSizePreference = preference;
+    } catch (error) {
+      show(pointSizePreference);
+      throw error;
+    } finally {
+      pointSizeInput.dataset.sessionPreference = pointSizePreference;
+    }
+  }
+
+  /** The automatic size's position now, for this many cells. */
+  function automaticPointSizeFor(cellCount) {
+    const spot = state.getSpotWidth();
+    return String(spot === null ? pointSizeSliderPositionForCellCount(cellCount) : pointSizeSliderPositionForWidth(spot));
+  }
+
+  /** Follow the views to a tissue of spots and away from it; a chosen size stays. */
+  function syncAutomaticPointSize() {
+    if (pointSizeCells === null) return;
+    const position = automaticPointSizeFor(pointSizeCells);
+    if (position === automaticPointSize) return;
+    automaticPointSize = position;
+    if (pointSizePreference === AUTOMATIC) setPointSizePreference(AUTOMATIC);
+  }
+  for (const event of SPOT_EVENTS) state.on(event, syncAutomaticPointSize);
+
+  /**
+   * A dataset opens at the size its open cells want, whatever was chosen on
+   * the one before it. A saved session or published view restored afterwards
+   * keeps the size it holds, if one was chosen.
    *
    * @param {number} cellCount
    * @returns {number} The published point size.
    */
   function applyAutomaticPointSize(cellCount) {
     if (destroyed) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Automatic point size cannot be published after teardown.'
-      );
+      ), { code: 'render-controls-destroyed' });
     }
-    const position = pointSizeSliderPositionForCellCount(cellCount);
-    pointSizeInput.value = String(position);
-    pointSizeInput.dispatchEvent(new Event('input', { bubbles: true }));
-    return sliderPositionToPointSize(position);
+    automaticPointSize = automaticPointSizeFor(cellCount);
+    pointSizeCells = cellCount;
+    setPointSizePreference(AUTOMATIC);
+    return sliderPositionToPointSize(Number(automaticPointSize));
+  }
+
+  /**
+   * A dataset opens with no 3D lighting and no fog set, whatever the one
+   * before it had: each view has what its dimension opens with
+   * (`createDepthCue`). A saved session or published view restored afterwards
+   * keeps its own.
+   *
+   * @param {1|2|3|null} dimension The dimension the dataset opens in, null on
+   *   no layout.
+   * @returns {{lighting: number, fog: number}} What the two sliders show, 0 to 1.
+   */
+  function applyDatasetDepthCues(dimension) {
+    if (destroyed) {
+      throw Object.assign(new Error('Opening depth cues cannot be published after teardown.'), { code: 'render-controls-destroyed' });
+    }
+    viewDimension = dimension === null ? null : requireViewDimension(dimension);
+    lighting.setPreference(FOLLOWS_DIMENSION);
+    fog.setPreference(FOLLOWS_DIMENSION);
+    return depthCuesShown();
+  }
+
+  /** The lighting and the fog the two sliders show, 0 to 1. */
+  function depthCuesShown() {
+    return { lighting: Number(lightingStrengthInput.value) / 100, fog: Number(fogDensityInput.value) / 100 };
   }
 
   let currentRenderMode = renderModeSelect.value;
@@ -640,9 +733,9 @@ export function initRenderControls(options) {
     } catch (error) {
       const exactError = error instanceof Error
         ? error
-        : new Error(
+        : Object.assign(new Error(
           'Render-mode change handler failed with a non-Error value.'
-        );
+        ), { code: 'render-mode-change-failed' });
       queueMicrotask(() => {
         throw exactError;
       });
@@ -663,7 +756,45 @@ export function initRenderControls(options) {
     // drawing buffer in both modes.
     pointsPerformanceControls.hidden = mode === 'smoke';
     currentRenderMode = mode;
+    followSmokePreparation();
   }
+
+  // While the cloud's noise is made (seconds on software GL) the cells stay
+  // drawn as points (`viewer.js` `renderSmokeCloud`), and the line under
+  // Render mode says how far it is, read once a frame
+  // (`getSmokeNoisePreparation`: a count the generation keeps, so reading it
+  // costs the generation nothing). It goes with the first smoke frame, or
+  // when the mode leaves smoke.
+  let smokePreparationFrame = null;
+  function followSmokePreparation() {
+    const preparation = currentRenderMode === 'smoke' && !destroyed ? viewer.getSmokeNoisePreparation() : null;
+    if (preparation === null) {
+      renderModeStatus.hidden = true;
+      renderModeStatus.textContent = '';
+      if (smokePreparationFrame !== null) globalThis.cancelAnimationFrame?.(smokePreparationFrame);
+      smokePreparationFrame = null;
+      return;
+    }
+    // Every slice drawn leaves a few GL calls before the cloud's first frame,
+    // which the line says rather than a 100% that is not done.
+    const line = preparation < 1
+      ? `Preparing the smoke… ${formatPercent(Math.floor(preparation * 100))}`
+      : 'Drawing the smoke…';
+    if (renderModeStatus.textContent !== line) renderModeStatus.textContent = line;
+    renderModeStatus.hidden = false;
+    if (smokePreparationFrame === null && typeof globalThis.requestAnimationFrame === 'function') {
+      smokePreparationFrame = globalThis.requestAnimationFrame(() => {
+        smokePreparationFrame = null;
+        followSmokePreparation();
+      });
+    }
+  }
+
+  // The noise goes with a lost graphics context, and is made again on the
+  // restored one.
+  const stopFollowingGraphicsReset = viewer.onGraphicsReset(phase => {
+    if (phase === 'restored') followSmokePreparation();
+  });
 
   function publishRenderMode(mode) {
     viewer.setRenderMode(mode);
@@ -674,7 +805,7 @@ export function initRenderControls(options) {
   function settleSmokeRenderFailure(error) {
     const exactError = error instanceof Error
       ? error
-      : new Error('Smoke rendering failed with a non-Error value.');
+      : Object.assign(new Error('Smoke rendering failed with a non-Error value.'), { code: 'smoke-rendering-failed' });
     if (destroyed) return exactError;
     smokeDirty = true;
     syncRenderModeUi('points');
@@ -721,7 +852,7 @@ export function initRenderControls(options) {
       }
     }
     if (exactMode === 'smoke' && viewer.hasSnapshots()) {
-      throw new RangeError('Smoke render mode is unavailable while snapshots exist.');
+      throw Object.assign(new RangeError('Smoke render mode is unavailable while snapshots exist.'), { code: 'smoke-with-snapshots' });
     }
 
     // Build smoke volume on first switch to smoke mode, or if dirty.
@@ -882,6 +1013,7 @@ export function initRenderControls(options) {
       smokeNoiseScale,
       size => viewer.setNoiseTextureResolution(size)
     );
+    followSmokePreparation();
   }
 
   updateCloudResolutionSlider();
@@ -893,72 +1025,127 @@ export function initRenderControls(options) {
   // Non-smoke visualization controls
   // ---------------------------------------------------------------------------
 
-  listen(pointSizeInput, 'input', applyPointSizeFromSlider);
+  listen(pointSizeInput, 'input', () => setPointSizePreference(pointSizeInput.value));
+  // A restore or `setting.set` hands the slider its preference
+  // (`session-preference`, `ui-controls.js` `restoreValidatedControl`).
+  listen(pointSizeInput, 'session-preference', () => {
+    setPointSizePreference(pointSizeInput.dataset.sessionPreference);
+  });
 
+  // The Background's preference, which a session, a history step and
+  // `setting.set` hold (`data-session-preference`,
+  // `state-serializer/ui-controls.js`): the background the person chose, or
+  // `theme` while none is chosen, when the page shows the theme's own (the
+  // twin of `DEFAULT_VIEWER_BACKGROUND` for the theme, `backgroundForTheme`).
+  // A theme change moves only that background and changes no setting, so it
+  // is a step of the layout alone.
+  if (backgroundSelect.dataset?.sessionPreferenceUnchosen !== BACKGROUND_FOLLOWS_THEME) {
+    throw new ContractError('background-unchosen-value', `The Background select records "${BACKGROUND_FOLLOWS_THEME}" while no background is chosen (data-session-preference-unchosen).`);
+  }
+  /** The background this browser keeps as the person's pick, or null. */
+  function keptBackground() {
+    let kept;
+    try {
+      kept = webStorage('localStorage')?.getItem(VIEWER_BACKGROUND_STORAGE_KEY) ?? null;
+    } catch {
+      kept = null;
+    }
+    return isViewerBackground(kept) ? kept : null;
+  }
+  function shownTheme() {
+    const theme = document.documentElement.dataset.theme;
+    if (theme !== 'light' && theme !== 'dark') throw new ContractError('page-theme-missing', 'The page shows no theme (light or dark).');
+    return theme;
+  }
   let currentBackground = initialBackground;
-  // The person picked a background on this page (kept or not).
-  let backgroundPickedHere = false;
+  // The bootstrap showed the kept pick, else the theme's own
+  // (`ui/core/theme-init.js`): the preference is that pick, else none.
+  let backgroundPreference = keptBackground() ?? BACKGROUND_FOLLOWS_THEME;
+  backgroundSelect.dataset.sessionPreference = backgroundPreference;
   backgroundSelect.value = initialBackground;
   viewer.setBackground(initialBackground);
-  // A background the person never chose (none kept) follows the theme: its twin in the
-  // theme's group. It is not kept, so it goes on following.
-  const followTheme = event => {
-    let chosen;
-    try {
-      chosen = webStorage('localStorage')?.getItem(VIEWER_BACKGROUND_STORAGE_KEY) ?? null;
-    } catch {
-      chosen = null;
-    }
-    // A pick this browser did not keep holds for this page.
-    if (chosen !== null || backgroundPickedHere) return;
-    const next = backgroundForTheme(currentBackground, event.detail.theme);
-    if (next === currentBackground) return;
+
+  /** Show `next` in the viewer, the menu and the page's colors. */
+  function showBackground(next) {
     viewer.setBackground(next);
+    // Smoke's colors of the cells with no value or not read are made
+    // from the background (`rendering/read-cell-layer.js`).
+    markSmokeDirty();
     backgroundSelect.value = next;
     document.documentElement.dataset.viewerBackground = next;
     currentBackground = next;
-    markSmokeDirty();
-  };
+  }
+
+  /**
+   * Take a preference (a background, or `theme`) and show what it means now.
+   * Nothing is kept in this browser: a restore or an action is not the
+   * person's pick. On a failure the preference is put back and the background
+   * shown stays.
+   */
+  function setBackgroundPreference(preference) {
+    if (destroyed) throw Object.assign(new Error('The Background cannot be set after teardown.'), { code: 'render-controls-destroyed' });
+    try {
+      const next = preference === BACKGROUND_FOLLOWS_THEME
+        ? backgroundForTheme(DEFAULT_VIEWER_BACKGROUND, shownTheme())
+        : assertViewerBackground(preference);
+      if (next !== currentBackground) showBackground(next);
+    } catch (error) {
+      // What shows it is set last (`showBackground`), so it is still the one before.
+      backgroundSelect.dataset.sessionPreference = backgroundPreference;
+      throw error;
+    }
+    backgroundPreference = preference;
+    backgroundSelect.dataset.sessionPreference = preference;
+  }
+
   // ThemeManager tells the page's window (`utils/theme-manager.js`).
   const themeTarget = backgroundSelect.ownerDocument?.defaultView ?? null;
-  if (themeTarget !== null) listen(themeTarget, 'cellucid:theme-change', followTheme);
-  // Only a person's own pick is kept as their background (`isTrusted`): a
-  // restore (undo, a session, a starting view) or an action shows its value
-  // without making it the person's choice, so a background never picked
-  // goes on following the theme. (An undo of a theme step would otherwise put
-  // the background back through this event and keep it.)
-  listen(backgroundSelect, 'change', event => {
+  if (themeTarget !== null) {
+    listen(themeTarget, 'cellucid:theme-change', event => {
+      if (backgroundPreference !== BACKGROUND_FOLLOWS_THEME) return;
+      const next = backgroundForTheme(DEFAULT_VIEWER_BACKGROUND, event.detail.theme);
+      if (next !== currentBackground) showBackground(next);
+    });
+  }
+  // A restore or `setting.set` hands the control its preference
+  // (`session-preference`, `ui-controls.js` `restoreValidatedControl`).
+  listen(backgroundSelect, 'session-preference', () => {
+    setBackgroundPreference(backgroundSelect.dataset.sessionPreference);
+  });
+  // A pick in the menu is the person's choice: the preference, and kept for
+  // the next visit where this browser keeps anything for the site
+  // (`utils/web-storage.js`); the pick is made either way.
+  listen(backgroundSelect, 'change', () => {
+    const priorKept = keptBackground();
     let preferencePublished = false;
     let viewerPublished = false;
     try {
       const next = assertViewerBackground(backgroundSelect.value);
-      if (event?.isTrusted === true) {
-        backgroundPickedHere = true;
-        // Kept for the next visit where this browser keeps anything for the
-        // site (`utils/web-storage.js`); the pick is made either way.
-        try {
-          const storage = webStorage('localStorage');
-          if (storage !== null) {
-            storage.setItem(VIEWER_BACKGROUND_STORAGE_KEY, next);
-            preferencePublished = true;
-          }
-        } catch {
-          // A full or refusing store: this page keeps the pick.
+      try {
+        const storage = webStorage('localStorage');
+        if (storage !== null) {
+          storage.setItem(VIEWER_BACKGROUND_STORAGE_KEY, next);
+          preferencePublished = true;
         }
+      } catch {
+        // A full or refusing store: this page keeps the pick.
       }
       viewer.setBackground(next);
       viewerPublished = true;
+      markSmokeDirty();
+      // Last, so a failure above leaves what the rollback puts back.
       document.documentElement.dataset.viewerBackground = next;
       currentBackground = next;
-      // Smoke's colors of the cells with no value or not read are made
-      // from the background (`rendering/read-cell-layer.js`).
-      markSmokeDirty();
+      backgroundPreference = next;
+      backgroundSelect.dataset.sessionPreference = next;
     } catch (error) {
       backgroundSelect.value = currentBackground;
       const rollbackFailures = [];
       if (preferencePublished) {
         try {
-          webStorage('localStorage')?.setItem(VIEWER_BACKGROUND_STORAGE_KEY, currentBackground);
+          const storage = webStorage('localStorage');
+          if (priorKept === null) storage?.removeItem(VIEWER_BACKGROUND_STORAGE_KEY);
+          else storage?.setItem(VIEWER_BACKGROUND_STORAGE_KEY, priorKept);
         } catch (rollbackError) {
           rollbackFailures.push(rollbackError);
         }
@@ -985,25 +1172,80 @@ export function initRenderControls(options) {
     defineControlReadout(input, value => formatDecimal(Number(value), 0));
   }
 
-  function updateLightingStrength() {
-    const raw = readExactRange(
-      lightingStrengthInput,
-      'Lighting strength',
-      '1'
-    );
-    viewer.setLightingStrength(raw / 100);
-    lightingStrengthDisplay.textContent = formatDecimal(raw, 0);
+  /**
+   * A depth cue's slider and its preference, which a session, a history step
+   * and `setting.set` hold (`data-session-preference`,
+   * `state-serializer/ui-controls.js`): the slider's position the person
+   * chose, for every view, or `dimension` while none is chosen, when the
+   * viewer draws each view as its dimension opens
+   * (`rendering/opening-depth-cues.js`). So a view switched to another
+   * dimension takes that one's and no setting changes: the switch is one step,
+   * and its undo puts both back.
+   *
+   * @param {object} cue
+   * @param {HTMLInputElement} cue.input
+   * @param {HTMLElement} cue.display
+   * @param {string} cue.label The slider's name in a refusal (`RANGE_CONTROLS`)
+   * @param {(dimension: 1|2|3|null) => number} cue.opening What a view of that dimension opens with, 0 to 1
+   * @param {(value: number|null) => void} cue.apply The viewer's setter, null for each view's own
+   */
+  function createDepthCue({ input, display, label, opening, apply }) {
+    if (input.dataset?.sessionPreferenceUnchosen !== FOLLOWS_DIMENSION) {
+      throw new ContractError('depth-cue-unchosen-value', `The ${label} slider records "${FOLLOWS_DIMENSION}" while none is chosen (data-session-preference-unchosen).`);
+    }
+    let preference = FOLLOWS_DIMENSION;
+
+    /** The slider and its readout: the value chosen, else the one the view worked in is drawn with. */
+    function show() {
+      input.value = preference === FOLLOWS_DIMENSION
+        ? String(Math.round(opening(viewDimension) * 100))
+        : preference;
+      display.textContent = formatDecimal(Number(input.value), 0);
+    }
+
+    /**
+     * Take a preference (a position of the slider, or `dimension`) and draw and
+     * show what it means now. Refused, the one before is kept and shown.
+     *
+     * @param {string} next
+     */
+    function setPreference(next) {
+      if (destroyed) throw Object.assign(new Error(`${label} cannot be set after teardown.`), { code: 'render-controls-destroyed' });
+      try {
+        if (next === FOLLOWS_DIMENSION) {
+          apply(null);
+        } else {
+          input.value = next;
+          apply(readExactRange(input, label, '1') / 100);
+        }
+        preference = next;
+      } finally {
+        input.dataset.sessionPreference = preference;
+        show();
+      }
+    }
+
+    listen(input, 'input', () => setPreference(input.value));
+    // A restore or `setting.set` hands the slider its preference
+    // (`session-preference`, `ui-controls.js` `restoreValidatedControl`).
+    listen(input, 'session-preference', () => setPreference(input.dataset.sessionPreference));
+    return { getPreference: () => preference, setPreference, show };
   }
 
-  function updateFogDensity() {
-    const raw = readExactRange(
-      fogDensityInput,
-      'Fog density',
-      '1'
-    );
-    viewer.setFogDensity(raw / 100);
-    fogDensityDisplay.textContent = formatDecimal(raw, 0);
-  }
+  const lighting = createDepthCue({
+    input: lightingStrengthInput,
+    display: lightingStrengthDisplay,
+    label: 'Lighting strength',
+    opening: openingLighting,
+    apply: value => viewer.setLightingStrength(value),
+  });
+  const fog = createDepthCue({
+    input: fogDensityInput,
+    display: fogDensityDisplay,
+    label: 'Fog density',
+    opening: openingFog,
+    apply: value => viewer.setFogDensity(value),
+  });
 
   function updateSizeAttenuation() {
     const raw = readExactRange(
@@ -1015,8 +1257,6 @@ export function initRenderControls(options) {
     sizeAttenuationDisplay.textContent = formatDecimal(raw, 0);
   }
 
-  listen(lightingStrengthInput, 'input', updateLightingStrength);
-  listen(fogDensityInput, 'input', updateFogDensity);
   listen(sizeAttenuationInput, 'input', updateSizeAttenuation);
 
   applyRenderMode(renderModeSelect.value);
@@ -1065,7 +1305,7 @@ export function initRenderControls(options) {
    */
   function applyDatasetLodRange(cellCount) {
     if (!Number.isSafeInteger(cellCount) || cellCount <= 0) {
-      throw new RangeError('The forced-level range requires one positive safe integer cell count.');
+      throw Object.assign(new RangeError('The forced-level range requires one positive safe integer cell count.'), { code: 'cell-count' });
     }
     hpLodForceInput.max = String(lodLadder(cellCount).length - 1);
   }
@@ -1090,7 +1330,7 @@ export function initRenderControls(options) {
   }
 
   function reportRendererControlFailure(control, error) {
-    const exactError = error instanceof Error ? error : new Error(String(error));
+    const exactError = error instanceof Error ? error : Object.assign(new Error(String(error)), { code: 'render-control-failed' });
     console.error(`[RenderControls] ${control} could not be changed:`, exactError);
     try {
       notices.error(
@@ -1141,6 +1381,35 @@ export function initRenderControls(options) {
   // (itself deferred) has been wired and set to the look.
   // ---------------------------------------------------------------------------
 
+  /**
+   * The viewer left the density ink, whose targets the GPU refused at the
+   * frame's size, for the look it was entered from (`quality`): the select
+   * shows that look, and the refusal is said once.
+   *
+   * @param {Error} error
+   * @param {string} quality
+   */
+  function settleInkRenderFailure(error, quality) {
+    if (destroyed) return;
+    acceptedShaderQuality = assertShaderQuality(quality);
+    hpShaderQualitySelect.value = acceptedShaderQuality;
+    syncInkControls();
+    console.warn('[RenderControls] Density ink stopped rendering:', error);
+    notices.error(
+      joinFailure('The density ink stopped, so the view is drawn in the look before it', sayFailure(error)),
+      { ...failureDetails(error), category: 'rendering', title: 'Density ink stopped' }
+    );
+  }
+
+  /** The background chosen could not be made on this GPU: the plot keeps its plain color, and the person is told why. */
+  function sayBackdropLookFailure(error) {
+    if (destroyed) return;
+    notices.error(
+      joinFailure('The background could not be drawn, so the plot keeps its plain color', sayFailure(error)),
+      { ...failureDetails(error), category: 'rendering', title: 'Background not drawn' }
+    );
+  }
+
   function syncInkControls() {
     const inkShown = SHADER_QUALITY_TRAITS[acceptedShaderQuality].ink;
     inkControls.hidden = !inkShown;
@@ -1170,21 +1439,20 @@ export function initRenderControls(options) {
   updateInkMix();
   syncInkControls();
 
-  listen(hpFrustumCullingCheckbox, 'change', event => {
-    noteOwnPerformanceChoice(event);
+  listen(hpFrustumCullingCheckbox, 'change', () => {
     const requestedEnabled = hpFrustumCullingCheckbox.checked;
     const previousEnabled = acceptedFrustumEnabled;
     try {
       ownPerformanceCall(() => viewer.setFrustumCulling(requestedEnabled));
       acceptedFrustumEnabled = requestedEnabled;
+      if (!pageSetsPerformance) choosePerformance(hpFrustumCullingCheckbox);
     } catch (error) {
       hpFrustumCullingCheckbox.checked = previousEnabled;
       reportRendererControlFailure('Frustum culling', error);
     }
   });
 
-  listen(hpLodEnabledCheckbox, 'change', event => {
-    noteOwnPerformanceChoice(event);
+  listen(hpLodEnabledCheckbox, 'change', () => {
     const requestedEnabled = hpLodEnabledCheckbox.checked;
     const previousEnabled = acceptedLodEnabled;
     const previousForcedValue = acceptedForcedLodValue;
@@ -1199,6 +1467,7 @@ export function initRenderControls(options) {
       acceptedForcedLodValue = String(FORCED_LOD_MINIMUM);
       hpLodForceInput.value = acceptedForcedLodValue;
       syncForcedLodUi();
+      if (!pageSetsPerformance) choosePerformance(hpLodEnabledCheckbox);
     } catch (error) {
       const failures = [error];
       if (featurePublished) {
@@ -1241,6 +1510,8 @@ export function initRenderControls(options) {
       viewer.setForceLOD(requestedLevel);
       acceptedForcedLodValue = String(requestedLevel);
       hpLodForceDisplay.textContent = formatForcedLodLevel(requestedLevel);
+      // A level chosen is a choice of the levels it is one of: kept on where this page had turned them on.
+      if (requestedLevel !== FORCED_LOD_MINIMUM && acceptedLodEnabled && !performanceChosen(hpLodEnabledCheckbox)) choosePerformance(hpLodEnabledCheckbox);
     } catch (error) {
       hpLodForceInput.value = previousForcedValue;
       syncForcedLodUi();
@@ -1257,24 +1528,33 @@ export function initRenderControls(options) {
   // Level of detail and culling, turned on when they are needed
   //
   // Both are off until drawing every cell is measured too slow for
-  // interaction on this device (`rendering/full-detail-frame-cost.js`: the
-  // GPU's share of a frame of every cell proven over the interactive
-  // budget); then both are turned on and the frames drawn with them measured
-  // (`verifyFullDetailFrameCost`): proven faster, they stay and the tip says
-  // why; measured no faster, or closer than the browser can time, they go
-  // off again for this framing (no automatic choice may make a frame
-  // slower), the tip says which, and the next framing (the view moved and
-  // settled) is measured afresh. The measurement, not a cell count or the
-  // dimension, decides (level of detail is left off only where the ladder
-  // has no reduced level, culling where every cell is in view: neither can
-  // draw fewer there, so such a framing is not measured at all,
-  // `nothing-fewer`). A person's own change to either box is a choice: from
-  // then on the page leaves both as they are. A caller of the viewer that
+  // interaction on this device (`rendering/full-detail-frame-cost.js`: a
+  // frame of every cell proven over the interactive budget, whether the GPU
+  // or the page's own code takes it); then both are turned on and the frames
+  // drawn with them measured
+  // (`verifyFullDetailFrameCost`): worth the cells they leave out (within the
+  // budget, or at least twice as fast), they stay and the tip says why;
+  // otherwise they go off again for this framing, so every cell is drawn, the
+  // tip says what was measured, and the next framing (the view moved and
+  // settled) is measured afresh, unless the cells are not what makes frames
+  // slow here (`hopeless`). Going back to a representation measured before
+  // applies its answer at once (`known`): nothing is drawn to measure it
+  // again. The measurement, not a cell count or the
+  // dimension, decides (where the ladder has no reduced level and every cell
+  // is in view, neither can draw fewer, so such a framing is not measured at
+  // all, `nothing-fewer`). What this page turns on is this machine's: the boxes'
+  // preference (`data-session-preference`, `state-serializer/ui-controls.js`),
+  // which a session, a history step and `setting.set` hold, stays
+  // `automatic`, so a state saved here is measured afresh where it is opened.
+  // A change of either box by a person, an agent or a restored state is a
+  // choice (`on`, `off`): from then on the page leaves both as they are,
+  // until both are `automatic` again. A caller of the viewer that
   // sets either itself (a benchmark configuration, a notebook, a test) makes
   // the choice of that opening: its later reports are left alone, and the
   // next opening is measured as any.
   // Every measurement the viewer starts (a dataset's cells published, grown
-  // or cut, another representation, a restored context, a new framing) is
+  // or cut, a representation not measured yet, a restored context, a new
+  // framing) is
   // said first (`measuring`): what this page turned on goes off then, and the
   // measurement turns it on and verifies it again, as at the first opening.
   // Its basis changed: kept unverified, it could make frames slower.
@@ -1290,7 +1570,12 @@ export function initRenderControls(options) {
     return low === high ? `${low} ms` : `${low}–${high} ms`;
   }
 
-  let ownPerformanceChoice = false;
+  const PERFORMANCE_BOXES = Object.freeze([hpLodEnabledCheckbox, hpFrustumCullingCheckbox]);
+  for (const checkbox of PERFORMANCE_BOXES) requireAutomaticMark(checkbox, checkbox === hpLodEnabledCheckbox ? 'Level of detail' : 'Frustum culling');
+  /** Each box's preference as this page holds it: `automatic`, `on` or `off`. @type {Map<HTMLInputElement, string>} */
+  const performancePreferences = new Map(PERFORMANCE_BOXES.map(checkbox => [checkbox, AUTOMATIC]));
+  /** This page is changing a box itself: no choice, and no step of the history. */
+  let pageSetsPerformance = false;
   let automaticPerformance = null;
   // The opening a caller of the viewer set level of detail or culling in.
   let callerPerformanceOpening = null;
@@ -1298,24 +1583,63 @@ export function initRenderControls(options) {
   // from a caller's (`onPerformanceSettingsChanged`).
   let ownPerformanceCalls = 0;
   // Waiting for the next framing (a camera that moved and settled, another
-  // focused pane) after a choice that gained nothing: then measured afresh.
+  // focused pane) after a choice not worth it: then measured afresh.
   let stopWaitingForFraming = null;
 
-  function noteOwnPerformanceChoice(event) {
-    // Only a person's click is trusted; a session or this module replaying
-    // a state dispatches its own change events.
-    if (event.isTrusted !== true) return;
-    ownPerformanceChoice = true;
+  /** Whether a choice stands for this box; without one, for either (the page then turns on neither). */
+  function performanceChosen(checkbox = null) {
+    return (checkbox === null ? PERFORMANCE_BOXES : [checkbox]).some(box => performancePreferences.get(box) !== AUTOMATIC);
+  }
+
+  function setPerformancePreference(checkbox, preference) {
+    performancePreferences.set(checkbox, preference);
+    checkbox.dataset.sessionPreference = preference;
+  }
+
+  /** The box stands as it is by choice. */
+  function choosePerformance(checkbox) {
+    setPerformancePreference(checkbox, checkbox.checked ? 'on' : 'off');
     automaticPerformance = null;
     hpPerformanceStatus.textContent = '';
     stopWaiting();
   }
 
+  /** Set a box for this page; its event reaches the box's own listener only. */
   function setPerformanceBox(checkbox, enabled) {
     if (checkbox.checked === enabled) return false;
     checkbox.checked = enabled;
-    checkbox.dispatchEvent(new Event('change', { bubbles: true }));
+    pageSetsPerformance = true;
+    try {
+      checkbox.dispatchEvent(new Event('change'));
+    } finally {
+      pageSetsPerformance = false;
+    }
     return checkbox.checked === enabled;
+  }
+
+  // A restore or `setting.set` hands a box its preference
+  // (`session-preference`, `ui-controls.js` `restoreValidatedControl`). Back
+  // at `automatic` for both, what is on goes off and the frame is measured
+  // afresh, as at an opening.
+  for (const checkbox of PERFORMANCE_BOXES) {
+    listen(checkbox, 'session-preference', () => {
+      const preference = checkbox.dataset.sessionPreference;
+      const enabled = preference === 'on';
+      setPerformanceBox(checkbox, enabled);
+      if (checkbox.checked !== enabled) {
+        // The viewer refused it, and the person was told: the preference before stands.
+        checkbox.dataset.sessionPreference = performancePreferences.get(checkbox);
+        return;
+      }
+      if (preference !== AUTOMATIC) {
+        choosePerformance(checkbox);
+        return;
+      }
+      setPerformancePreference(checkbox, AUTOMATIC);
+      if (performanceChosen()) return;
+      for (const box of PERFORMANCE_BOXES) setPerformanceBox(box, false);
+      viewer.measureFullDetailFrameCost();
+    });
   }
 
   function stopWaiting() {
@@ -1329,7 +1653,7 @@ export function initRenderControls(options) {
     if (stopWaitingForFraming !== null) return;
     stopWaitingForFraming = viewer.onPresentedViewStateChanged(({ reason }) => {
       if (reason !== 'camera-settled' && reason !== 'focus') return;
-      if (!destroyed && !ownPerformanceChoice) viewer.measureFullDetailFrameCost();
+      if (!destroyed && !performanceChosen()) viewer.measureFullDetailFrameCost();
     });
   }
 
@@ -1360,77 +1684,117 @@ export function initRenderControls(options) {
     stopWaiting();
   });
 
+  /** This page's own choice goes off: every cell is drawn. */
+  function turnOffAutomatically() {
+    if (automaticPerformance === null) return;
+    if (automaticPerformance.lod) setPerformanceBox(hpLodEnabledCheckbox, false);
+    if (automaticPerformance.culling) setPerformanceBox(hpFrustumCullingCheckbox, false);
+    automaticPerformance = null;
+  }
+
+  /**
+   * What can draw fewer cells, as the tip names it: level of detail where the
+   * ladder has a reduced level (below its first count every level is every
+   * cell, `lodLadder`), and culling with it, since a view that opens with
+   * every cell in it is moved into; culling alone only where a cell of the
+   * frames measured may lie outside its view.
+   */
+  function fewerCellsBy(cullable) {
+    const lod = viewer.getLODLevelCount() > 1;
+    return [...(lod ? ['level of detail'] : []), ...(lod || cullable ? ['frustum culling'] : [])];
+  }
+
+  /** Turn on what can draw fewer cells here (`fewerCellsBy`), and answer whether anything was. */
+  function turnOnAutomatically({ budgetMilliseconds, cullable }) {
+    const turned = fewerCellsBy(cullable)
+      .filter(name => setPerformanceBox(name === 'level of detail' ? hpLodEnabledCheckbox : hpFrustumCullingCheckbox, true));
+    if (turned.length === 0) return false;
+    // What this page turned on for the opening, with what it turned on at an
+    // earlier answer of the same opening (a representation measured afresh).
+    automaticPerformance = Object.freeze({
+      lod: automaticPerformance?.lod === true || turned.includes('level of detail'),
+      culling: automaticPerformance?.culling === true || turned.includes('frustum culling'),
+      turned: Object.freeze(turned),
+      budgetMilliseconds,
+    });
+    return true;
+  }
+
+  /** Why the choice is on, from its measurement: what the tip and the notice say. */
+  function saysWhyOn(event) {
+    return `a frame of every cell took ${formatFrameMilliseconds(event.fullFrame)} on this device, `
+      + `over the ${Math.round(automaticPerformance.budgetMilliseconds)} ms that keeps moving the view smooth, and ${formatFrameMilliseconds(event.frame)} with ${automaticPerformance.turned.join(' and ')}`;
+  }
+
+  /** Every cell is drawn, and why: what `turned` was measured to do, or what every frame takes here without it. */
+  function keepEveryCell(turned, event) {
+    if (event.tried === false) {
+      hpPerformanceStatus.textContent = `Every cell drawn: a frame takes ${formatFrameMilliseconds(event.fullFrame)} on this device, `
+        + `and at least ${Math.round(event.frame.lo)} ms however few cells it draws.`;
+      waitForNextFraming();
+      return;
+    }
+    const why = {
+      'not-faster': 'no faster here',
+      'too-little': 'not enough faster to leave cells out',
+      unresolved: 'closer than this browser can time',
+    }[event.verdict];
+    hpPerformanceStatus.textContent = `Every cell drawn: ${turned.join(' and ')} measured ${formatFrameMilliseconds(event.frame)} a frame `
+      + `against ${formatFrameMilliseconds(event.fullFrame)} without, ${why}.${event.hopeless ? '' : ' Measured again when the view moves.'}`;
+    waitForNextFraming();
+  }
+
   const stopFollowingFrameCost = viewer.onFullDetailFrameCost(event => {
-    if (destroyed || ownPerformanceChoice || event.opening === callerPerformanceOpening) return;
+    if (destroyed || performanceChosen() || event.opening === callerPerformanceOpening) return;
     if (event.kind === 'measuring') {
       // A new measurement: no framing of the last to wait for, and this
       // page's own choice off, so the frames of every cell are measured.
       stopWaiting();
       if (automaticPerformance === null) return;
-      if (automaticPerformance.lod) setPerformanceBox(hpLodEnabledCheckbox, false);
-      if (automaticPerformance.culling) setPerformanceBox(hpFrustumCullingCheckbox, false);
-      automaticPerformance = null;
+      turnOffAutomatically();
       hpPerformanceStatus.textContent = '';
       return;
     }
     if (event.kind === 'nothing-fewer') {
-      // Nothing here could draw fewer cells (no reduced level, every cell
-      // in view): not measured; the next framing (a zoom that leaves cells
-      // out) is looked at afresh.
+      // No choice could change this framing's answer: not measured; the next
+      // framing (a zoom that leaves cells out) is looked at afresh.
       waitForNextFraming();
       return;
     }
-    if (event.kind === 'too-slow') {
-      const turned = [];
-      // Levels of detail only where the ladder has a reduced level: below its
-      // first count every level is every cell (`lodLadder`), and only culling
-      // can draw fewer.
-      if (viewer.getLODLevelCount() > 1 && setPerformanceBox(hpLodEnabledCheckbox, true)) {
-        turned.push('level of detail');
+    if (event.kind === 'known') {
+      // The same cells, measured in this dimension before, or frames that are slow whatever they draw.
+      stopWaiting();
+      if (event.verdict !== 'faster') {
+        turnOffAutomatically();
+        keepEveryCell(fewerCellsBy(event.cullable), event);
+      } else if (automaticPerformance !== null || turnOnAutomatically(event)) {
+        hpPerformanceStatus.textContent = `Turned on for this dataset: ${saysWhyOn(event)}. Turn either off to draw every cell.`;
       }
-      // Culling only where a cell of the frames measured may lie outside its
-      // view (`cullable`): with every cell in view it culls nothing.
-      if (event.cullable && setPerformanceBox(hpFrustumCullingCheckbox, true)) turned.push('frustum culling');
-      if (turned.length === 0) {
+      return;
+    }
+    if (event.kind === 'too-slow') {
+      if (!turnOnAutomatically(event)) {
         waitForNextFraming();
         return;
       }
-      // What this page turned on for the opening, with what it turned on at an
-      // earlier answer of the same opening (a representation measured afresh).
-      automaticPerformance = Object.freeze({
-        lod: automaticPerformance?.lod === true || turned.includes('level of detail'),
-        culling: automaticPerformance?.culling === true || turned.includes('frustum culling'),
-        turned: Object.freeze(turned),
-        budgetMilliseconds: event.budgetMilliseconds,
-      });
       hpPerformanceStatus.textContent = `A frame of every cell took ${formatFrameMilliseconds(event.frame)} here; `
-        + `measuring ${turned.join(' and ')}.`;
-      // Kept only if its frames are measured faster (`verified`).
+        + `measuring ${automaticPerformance.turned.join(' and ')}.`;
+      // Kept only if its frames are worth the cells left out (`verified`).
       viewer.verifyFullDetailFrameCost();
       return;
     }
     if (event.kind !== 'verified' || automaticPerformance === null) return;
-    const before = formatFrameMilliseconds(event.fullFrame);
-    const after = formatFrameMilliseconds(event.frame);
-    const turned = automaticPerformance.turned;
+    const { turned } = automaticPerformance;
     if (event.verdict === 'faster') {
-      const measured = `a frame of every cell took ${before} on this device, `
-        + `over the ${Math.round(automaticPerformance.budgetMilliseconds)} ms that keeps moving the view smooth, and ${after} with ${turned.join(' and ')}`;
+      const measured = saysWhyOn(event);
       hpPerformanceStatus.textContent = `Turned on for this dataset: ${measured}. Turn either off to draw every cell.`;
-      notify(`${turned.length === 2 ? 'Level of detail and frustum culling are' : `${upperFirst(turned[0])} is`} on: ${measured}. Render settings › Performance can turn them off.`);
+      notify(`${turned.length === 2 ? 'Level of detail and frustum culling are' : `${upperFirst(turned[0])} is`} on: ${measured}. ${placePath(PLACES.visualization, PLACES.performance)} can turn ${turned.length === 2 ? 'them' : 'it'} off.`);
       return;
     }
-    // No automatic choice may make a frame slower, and one not proven faster
-    // may: off again, for this framing, saying which it was (measured no
-    // faster, or closer than this browser's timing can tell apart); the
-    // next framing is measured afresh.
-    if (automaticPerformance.lod) setPerformanceBox(hpLodEnabledCheckbox, false);
-    if (automaticPerformance.culling) setPerformanceBox(hpFrustumCullingCheckbox, false);
-    automaticPerformance = null;
-    hpPerformanceStatus.textContent = `Every cell drawn: ${turned.join(' and ')} measured ${after} a frame against ${before} without, `
-      + (event.verdict === 'not-faster' ? 'no faster here' : 'closer than this browser can time')
-      + '. Measured again when the view moves.';
-    waitForNextFraming();
+    // Every cell is drawn unless leaving cells out is proven worth it: off
+    // again, for this framing, saying what was measured.
+    turnOffAutomatically();
+    keepEveryCell(turned, event);
   });
 
   // ---------------------------------------------------------------------------
@@ -1516,19 +1880,19 @@ export function initRenderControls(options) {
    * @param {number} cellCount
    * @param {1|2|3|null} dimension The dimension the dataset opens in; null
    *   when it opens on no layout: the count is recorded, and the first
-   *   layout decides (`applyViewDimensionAntialiasing`).
+   *   layout decides (`applyViewDimension`).
    * @returns {boolean} What is in force afterwards.
    */
   function applyDatasetAntialiasing(cellCount, dimension) {
     if (destroyed) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Automatic antialiasing cannot be published after teardown.'
-      );
+      ), { code: 'render-controls-destroyed' });
     }
     if (!Number.isSafeInteger(cellCount) || cellCount <= 0) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         'Automatic antialiasing requires one positive safe integer cell count.'
-      );
+      ), { code: 'cell-count' });
     }
     datasetCellCount = cellCount;
     if (dimension === null) {
@@ -1543,28 +1907,39 @@ export function initRenderControls(options) {
   }
 
   /**
-   * Re-decide automatic antialiasing when the active view changes dimension.
-   * A flat view costs far more to antialias than a 3D one (see
-   * `AUTOMATIC_ANTIALIAS_CELL_LIMIT_FLAT`), so `auto` follows the view being
-   * worked in. An explicit choice is left alone.
+   * The view worked in shows another dimension (it was switched, or another
+   * view was taken up): what follows the dimension while the person has
+   * chosen nothing follows it. Antialiasing is decided again, since a flat
+   * view costs far more to antialias than a 3D one (see
+   * `AUTOMATIC_ANTIALIAS_CELL_LIMIT_FLAT`), and the 3D lighting and fog
+   * sliders show what the view is drawn with. An explicit choice is left alone.
    *
    * @param {1|2|3} dimension
-   * @returns {boolean} What is in force afterwards.
+   * @returns {{antialiasing: boolean, lighting: number, fog: number}} What is
+   *   in force afterwards: antialiasing, and the lighting and fog shown, 0 to 1.
    */
-  function applyViewDimensionAntialiasing(dimension) {
-    if (destroyed) return viewer.getAntialiasing();
-    viewDimension = requireViewDimension(dimension);
-    if (datasetCellCount === null) return viewer.getAntialiasing();
-    return publishAntialiasing(
-      antialiasingInForce(antialiasPreferenceMode, datasetCellCount, viewDimension)
-    );
+  function applyViewDimension(dimension) {
+    if (!destroyed) {
+      viewDimension = requireViewDimension(dimension);
+      lighting.show();
+      fog.show();
+      if (datasetCellCount !== null) {
+        publishAntialiasing(
+          antialiasingInForce(antialiasPreferenceMode, datasetCellCount, viewDimension)
+        );
+      }
+    }
+    return {
+      antialiasing: viewer.getAntialiasing(),
+      ...depthCuesShown(),
+    };
   }
 
   function requireViewDimension(dimension) {
     if (dimension !== 1 && dimension !== 2 && dimension !== 3) {
-      throw new RangeError(
-        'Automatic antialiasing requires a view dimension of 1, 2, or 3.'
-      );
+      throw Object.assign(new RangeError(
+        'A view dimension must be 1, 2, or 3.'
+      ), { code: 'view-dimension' });
     }
     return dimension;
   }
@@ -1592,13 +1967,26 @@ export function initRenderControls(options) {
   });
 
   applyPointSizeFromSlider();
-  updateLightingStrength();
-  updateFogDensity();
+  lighting.setPreference(FOLLOWS_DIMENSION);
+  fog.setPreference(FOLLOWS_DIMENSION);
   updateSizeAttenuation();
 
   return {
     markSmokeDirty,
+    /** Build the cloud on screen again now when what it is made of changed, not in the frame after the next. */
+    settleSmoke: rebuildDirtySmokeIfActive,
     settleSmokeRenderFailure,
+    settleInkRenderFailure,
+    sayBackdropLookFailure,
+    /** The Background's preference now: a background, or `theme`. */
+    getBackgroundPreference: () => backgroundPreference,
+    setBackgroundPreference,
+    /** The 3D lighting's preference now: a position of its slider, or `dimension`. */
+    getLightingPreference: lighting.getPreference,
+    setLightingPreference: lighting.setPreference,
+    /** The fog's preference now: a position of its slider, or `dimension`. */
+    getFogPreference: fog.getPreference,
+    setFogPreference: fog.setPreference,
     setRenderModeChangeHandler(fn) {
       renderModeChangeHandler = assertExactFunction(
         fn,
@@ -1606,11 +1994,14 @@ export function initRenderControls(options) {
       );
     },
     applyRenderMode,
-    applyPointSizeFromSlider,
+    /** The point size's preference now: a position of its slider, or `automatic`. */
+    getPointSizePreference: () => pointSizePreference,
+    setPointSizePreference,
     applyAutomaticPointSize,
+    applyDatasetDepthCues,
     applyDatasetAntialiasing,
     applyDatasetLodRange,
-    applyViewDimensionAntialiasing,
+    applyViewDimension,
     pointSizeSliderPositionForCellCount,
     pointSizeToSlider: pointSizeToSliderPosition,
     rebuildSmokeDensity: gridSize => rebuildSmokeDensity(assertSmokeGridSize(gridSize)),
@@ -1633,6 +2024,8 @@ export function initRenderControls(options) {
       renderModeChangeHandler = null;
       domLifecycle.abort();
       state.off('visibility:changed', syncInkControls);
+      for (const event of SPOT_EVENTS) state.off(event, syncAutomaticPointSize);
+      stopFollowingGraphicsReset();
       stopFollowingFrameCost();
       stopFollowingCallerPerformance();
       stopWaiting();
@@ -1651,6 +2044,7 @@ export function initRenderControls(options) {
         }
         smokeBuildFrame = null;
       }
+      followSmokePreparation();
     }
   };
 }

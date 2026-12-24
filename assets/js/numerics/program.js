@@ -24,11 +24,14 @@
  * entries its units read, where the phases say what that is: `reads`,
  * `engine/share.js`), instead of once before the first phase (the matrix of a pass, read
  * block after block, traversal after traversal; or, where the run's slots
- * hold a whole traversal, read once and named again: `isResident`). And it may keep **owned**
+ * hold a whole traversal, read once and named again: `isResident`; or
+ * where its units **keep** each block's entries in a form of their own,
+ * in the room the run gives them: `keptOf`). And it may keep **owned**
  * state: a state buffer cut into parts, each written and read only by the
  * unit of that number in a call that owns it, which on handed-over buffers
  * stays with the worker that runs the unit until the plan gathers it on the
- * first worker (`['gather', name]`). It may hold a **pair** of state
+ * first worker (`['gather', name]`): each worker holds only its own parts
+ * (`ownedOf`). It may hold a **pair** of state
  * buffers it writes in turn, each call that writes one reading the other
  * (`pairOf`): on handed-over buffers a worker holds the one written last
  * whole and of the other only its own units' parts. An input or an output may
@@ -49,6 +52,11 @@
  * `0 … u − 1` left, so a sum over the parts of owned state is made where
  * each part lives, in one order (`engine/README.md`).
  *
+ * A program whose work goes in **rounds** a person knows the method by (an
+ * iteration, an epoch) names one (`rounds`), and its plan says which it
+ * begins (`['round', 4]`): what a run under way is told to be in, and
+ * nothing any unit, or any byte of a result, depends on.
+ *
  * This module holds the shape of a program and every check of it; a
  * malformed program fails here, by its name and the part that is wrong,
  * before any of it runs. The executors are `engine/inline.js` (one thread),
@@ -58,6 +66,7 @@
  * @module numerics/program
  */
 
+import { ContractError } from '../utils/errors.js';
 import { formatCountOf } from '../utils/format-units.js';
 
 /**
@@ -66,13 +75,14 @@ import { formatCountOf } from '../utils/format-units.js';
  * endian), for whoever stores a run's output as it is handed over
  * (`engine/handoff.js`).
  *
- * @type {Readonly<Record<string, Readonly<{Type: Float32ArrayConstructor|Float64ArrayConstructor|Int32ArrayConstructor|Uint32ArrayConstructor|Uint8ArrayConstructor, dtype: string}>>>}
+ * @type {Readonly<Record<string, Readonly<{Type: Float32ArrayConstructor|Float64ArrayConstructor|Int32ArrayConstructor|Uint32ArrayConstructor|Uint16ArrayConstructor|Uint8ArrayConstructor, dtype: string}>>>}
  */
 export const ELEMENTS = Object.freeze({
   f32: Object.freeze({ Type: Float32Array, dtype: '<f4' }),
   f64: Object.freeze({ Type: Float64Array, dtype: '<f8' }),
   i32: Object.freeze({ Type: Int32Array, dtype: '<i4' }),
   u32: Object.freeze({ Type: Uint32Array, dtype: '<u4' }),
+  u16: Object.freeze({ Type: Uint16Array, dtype: '<u2' }),
   u8: Object.freeze({ Type: Uint8Array, dtype: '|u1' }),
 });
 
@@ -85,7 +95,7 @@ const BUFFER_ROLES = Object.freeze(['input', 'state', 'output', 'scratch', 'stre
 
 /**
  * The plan steps that are no phase: an owned buffer's parts brought to the
- * first worker (`gather`), which a `'scattered'` call (run there) reads. No
+ * first worker (`gather`), which a call that runs there reads (`runsOnFirst`). No
  * step makes them visible to every worker: a sum over the parts is folded
  * where they live (`Fold`).
  */
@@ -97,16 +107,23 @@ const EXCHANGES = Object.freeze(['gather']);
  */
 const isExchange = name => /** @type {ReadonlyArray<unknown>} */ (EXCHANGES).includes(name);
 
+/** The plan step that says which round the run begins (`Program.rounds`): no call, and no executor sees it (`startPlan`). */
+const ROUND = 'round';
+
+/** The plan step that says how many blocks of its stream a run keeps (`keptOf`): no phase, and nothing waits at it. */
+const KEPT = 'kept';
+
 /**
  * How a run's arrays cross threads: `shared` memory, or buffers `handed`
  * over. A program states what its phases cost under each (`rates`).
  */
 const TRANSPORTS = Object.freeze(['shared', 'handed']);
 
-const PROGRAM_KEYS = new Set(['id', 'wasm', 'shape', 'buffers', 'phases', 'plan', 'streams', 'workers', 'work', 'rates', 'warmup', 'examples']);
-const PHASE_KEYS = new Set(['units', 'weight', 'writes', 'sends', 'scratch', 'reads', 'partial', 'merged', 'run', 'merge', 'stream', 'owns', 'overwrites', 'folds', 'tiles', 'tile', 'rows']);
-const BUFFER_KEYS = new Set(['type', 'length', 'role', 'row', 'consumed', 'over', 'stream', 'owned', 'pair', 'held']);
-const STREAM_KEYS = new Set(['traversals', 'fewest', 'output']);
+const PROGRAM_KEYS = new Set(['id', 'wasm', 'tileKernels', 'shape', 'buffers', 'phases', 'plan', 'streams', 'workers', 'work', 'rates', 'warmup', 'rounds', 'examples']);
+const PHASE_KEYS = new Set(['units', 'weight', 'writes', 'sends', 'scratch', 'reads', 'partial', 'merged', 'run', 'merge', 'stream', 'owns', 'overwrites', 'folds', 'tiles', 'tile', 'rows', 'first']);
+const BUFFER_KEYS = new Set(['type', 'length', 'role', 'row', 'consumed', 'over', 'stream', 'owned', 'pair', 'held', 'keeps', 'forKernels', 'first', 'expected']);
+const STREAM_KEYS = new Set(['traversals', 'fewest', 'keeps', 'output']);
+const ROUNDS_KEYS = new Set(['word', 'most', 'atMost', 'behind']);
 const EXAMPLE_KEYS = new Set(['name', 'params', 'inputs']);
 
 /**
@@ -116,23 +133,38 @@ const EXAMPLE_KEYS = new Set(['name', 'params', 'inputs']);
  */
 export const SCATTERED = 'scattered';
 
+/**
+ * Whether a call of a phase runs whole on the first worker where no memory
+ * is shared: one whose units write scattered elements of the outputs, or
+ * one that says so (`Phase.first`).
+ *
+ * @param {Readonly<Phase>} phase
+ * @returns {boolean}
+ */
+export const runsOnFirst = phase => phase.writes === SCATTERED || phase.first;
+
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isCount = value => Number.isSafeInteger(value) && value >= 0;
 const isName = value => typeof value === 'string' && value.length > 0;
 
-/** @returns {never} */
-function refuse(id, words) {
-  throw new TypeError(`Program '${id}': ${words}`);
+/**
+ * @param {string} id - The program
+ * @param {string} code - The rule broken
+ * @param {string} words
+ * @returns {never}
+ */
+function refuse(id, code, words) {
+  throw new ContractError(code, `Program '${id}': ${words}`);
 }
 
 function requireKnownKeys(id, record, known, what) {
   for (const key of Object.keys(record)) {
-    if (!known.has(key)) refuse(id, `${what} has no part named '${key}' (its parts: ${[...known].join(', ')}).`);
+    if (!known.has(key)) refuse(id, 'program-part-unknown', `${what} has no part named '${key}' (its parts: ${[...known].join(', ')}).`);
   }
 }
 
 function requireFunction(id, value, what) {
-  if (typeof value !== 'function') refuse(id, `${what} must be a function.`);
+  if (typeof value !== 'function') refuse(id, 'program-part-function', `${what} must be a function.`);
 }
 
 /**
@@ -140,7 +172,12 @@ function requireFunction(id, value, what) {
  * @property {(S: Readonly<Record<string, number>>) => number} units - How
  *   many units a call has: a function of the data, never of the workers
  * @property {((S: Object, a: readonly number[], u: number, P: StreamPlans) => number)} [weight] -
- *   A unit's work relative to the others' (1 when left out)
+ *   A unit's work relative to the others' (1 when left out). Handed over, a call's units are dealt by weight
+ *   (`engine/share.js` `unitRunsOf`), so a phase whose units are cut for the largest call it is given (every row of
+ *   a graph, the most states) and whose calls can cover less weighs each unit by its part of the call, 0 past it.
+ *   Of a phase that says what its units read, it follows from the block alone, as the read does.
+ *   It is asked on every member before the call, and reads no buffer: what a call covers that only a buffer says (how
+ *   many neighbourhoods an input names) an earlier phase's unit reads and answers, and the plan hands on as an argument
  * @property {((S: Object, a: readonly number[], u: number, P: StreamPlans, into: WritesInto) => void)|'scattered'} writes -
  *   Everything unit `u` may write, told to `into` (`into.write(buffer, from, to)`, element ranges `[from, to)`, as
  *   many as it writes); or, said of the phase, `'scattered'` (any elements of the outputs, each written by one unit:
@@ -162,7 +199,8 @@ function requireFunction(id, value, what) {
  *   unit `u` reads of the block `a[0]` names, from that block alone, told to `into` (`UnitRead`: `into.majors(from,
  *   to)` or `into.minors(from, to)`, once); told nothing, it reads nothing. It answers nothing (`Declared`)
  * @property {readonly string[]} owns - The owned state buffers of which unit `u` writes part `u` and no other, and may
- *   read it: unit `u` runs on the worker that holds that part
+ *   read it: unit `u` runs on the worker that holds that part. A state buffer the shape leaves whole (`ownedOf`: one
+ *   the other orientation's phases write by grains, say) is written as any state is
  * @property {readonly string[]} overwrites - The parts of its stream's block its units overwrite in place, and all
  *   they write: each entry a unit writes is made from that entry alone (its parts, its major and minor, and what the
  *   run holds that the call does not write), so on handed-over buffers every member runs every unit over its own
@@ -178,6 +216,9 @@ function requireFunction(id, value, what) {
  *   `[from, to)` unit `u` is about, from the shape alone: of a buffer held by rows (`heldOf`) it reads, or writes, the
  *   entries of those rows and no other. A phase that says no rows touches no buffer held by rows. Its units have no
  *   weight, so every worker knows before the run which rows each holds (`engine/held.js`)
+ * @property {boolean} first - Whether its calls run whole on the first worker where no memory is shared (`runsOnFirst`):
+ *   what they read lies there alone, owned state gathered before the call, and so may what they write (`BufferSpec.first`).
+ *   On shared memory its units are taken by every worker, as any phase's
  */
 
 /**
@@ -321,6 +362,8 @@ export class FoldTile {
  * @typedef {Object} StreamRun
  * @property {Readonly<Record<string, number>>} integers
  * @property {Readonly<Record<string, Int32Array>>} plan
+ * @property {number} [keep] - The room in bytes for the entries the run keeps of it (`keptOf`); 0 unless said, and always
+ *   a number once checked (`checkedStreams`)
  */
 
 /**
@@ -328,7 +371,7 @@ export class FoldTile {
  * @property {Readonly<Record<string, number>>} S - The run's shape
  * @property {Object} params - The run's parameters
  * @property {readonly number[]} a - The call's arguments
- * @property {Record<string, Float32Array|Float64Array|Int32Array|Uint32Array|Uint8Array>} v -
+ * @property {Record<string, Float32Array|Float64Array|Int32Array|Uint32Array|Uint16Array|Uint8Array>} v -
  *   Every buffer as a typed array, by name (scratch: the phase's own, this worker's; a
  *   stream's parts: the slot of the block the call reads, only in a call
  *   that reads one)
@@ -338,12 +381,21 @@ export class FoldTile {
  *   kernels' memory (a pointer argument)
  * @property {Float64Array} part - The unit's partial: zero when the unit starts, kept through its steps
  * @property {number} step - The steps the unit has taken of this call before this one: 0 at its first (`AGAIN`)
+ * @property {((count: number) => number)|null} keep - Takes room for `count` elements of the run's kept entries (`keptOf`):
+ *   the first element of it in `v[name]`, or -1 where no room is left. Null in a run that keeps none
+ * @property {Readonly<Record<string, readonly any[]>>} parts - By owned buffer declared `viewed` (`ownedOf`): a view of each
+ *   part this worker holds, by unit, or of each of the runs a part is viewed in, one unit's after another; made once
  * @property {StreamPlans} streams - The plan arrays of the run's streams
  * @property {number} member - Which worker of the gang runs the unit (for
  *   nothing a result may depend on)
  * @property {Readonly<Record<string, number>>} from - By buffer: the element `v[name][0]` is (0 for a buffer held
- *   whole; a pair's buffer a member holds as its own parts only starts at its first part's: `pairOf`; a buffer held by
- *   rows that a worker holds its own rows' entries of starts at the first of them: `heldOf`)
+ *   whole; a pair's buffer a member holds as its own parts only starts at its first part's: `pairOf`; so does owned
+ *   state a member holds its own parts of: `ownedOf`; a buffer held by rows that a worker holds its own rows' entries
+ *   of starts at the first of them: `heldOf`; a part of whole rows delivered by share at the first element of a row its
+ *   units read: `engine/share.js`)
+ * @property {Readonly<Record<string, number>>} row - By a stream's part of whole rows (`streamFormOf`'s `rows`): the
+ *   elements from one row of it to the next as this worker holds it, a row's own where it holds the block whole. Element
+ *   `i` of row `r` of the block is `v[name][(r − head[0]) · row[name] + i − from[name]]`
  */
 
 /**
@@ -358,9 +410,13 @@ export class FoldTile {
  * phase whose calls the data decide (steps until a change falls under a
  * tolerance) says so (`atMost: true`): its work is the most a run does, a
  * price of it says "up to", and a run is measured at the work it did
- * (`Program.work`'s `done`).
+ * (`Program.work`'s `done`). Where that most is far past what most runs do,
+ * the phase says their count beside it (`expected`): a price then allows for
+ * the most work or for a slow machine, not for both at once
+ * (`worker-pool/kernel-run.js` `STATED_PACE_MOST`), and says what most runs
+ * take beside its most (`usualOf`).
  *
- * @typedef {{phase: string, count: number, calls: number, atMost?: boolean}|{phase: string, count: number, by: string}|{exchange: 'gather', buffer: string, count: number}} StatedWork
+ * @typedef {{phase: string, count: number, calls: number, atMost?: boolean, expected?: number}|{phase: string, count: number, by: string}|{exchange: 'gather', buffer: string, count: number}} StatedWork
  */
 
 /**
@@ -388,15 +444,21 @@ export function rateOn(rate, workers) {
   return typeof rate === 'number' ? rate : rate.alone + rate.perOther * (workers - 1);
 }
 
+/** Whether a program's units call the WebAssembly kernels, on its arena or on a memory of the worker's own: it runs with their module. */
+export const callsKernels = (/** @type {Program} */ program) => program.wasm || program.tileKernels;
+
 /**
  * @typedef {Object} Program
  * @property {string} id
- * @property {boolean} wasm
+ * @property {boolean} wasm - Whether its units call the WebAssembly kernels on the run's arena
+ * @property {boolean} tileKernels - Whether they call them on a memory of the worker's own instead, which holds the
+ *   scratch declared `forKernels`: a program whose arena may be of any size and whose buffers may be owned or streams,
+ *   and whose units bring a tile of them there
  * @property {(params: Object, inputLengths: Record<string, number>, streams: Record<string, Readonly<Record<string, number>>>) => Record<string, number>} shape
  * @property {(S: Object) => Record<string, Object>} buffers
  * @property {Readonly<Record<string, Phase>>} phases
  * @property {(S: Object, params: Object, P: StreamPlans) => Generator<Array<string|number>, Object, Float64Array>} plan
- * @property {Readonly<Record<string, Readonly<{traversals: (S: Object, params: Object) => number, fewest: (S: Object, params: Object) => number, byShare: boolean, output: boolean, extent: Readonly<{rows: (params: Object, lengths: Record<string, number>) => number, row: (params: Object, lengths: Record<string, number>) => number, type: string}>|null}>>>} streams -
+ * @property {Readonly<Record<string, Readonly<{traversals: (S: Object, params: Object) => number, fewest: (S: Object, params: Object) => number, keeps: ((S: Object, params: Object) => {least: number, most: number, expected: number, whole?: boolean}|null)|null, byShare: boolean, output: boolean, extent: Readonly<{rows: (params: Object, lengths: Record<string, number>) => number, row: (params: Object, lengths: Record<string, number>) => number, type: string}>|null}>>>} streams -
  *   The streams it reads or writes, by name: how many traversals of each a run makes at most (`traversals`), and at
  *   least where a later one depends on what the earlier found (`fewest`; as many when left out; one of a stream it
  *   writes); `byShare`: its phases say what their units read, so a member on handed-over buffers is delivered only
@@ -410,86 +472,123 @@ export function rateOn(rate, workers) {
  *   decide it (`atMost`); without, the most
  * @property {Readonly<Record<'shared'|'handed', Readonly<Record<string, StatedRate>>>>} rates - By transport, then by
  *   phase: the nanoseconds one worker takes for one count of `work` (`StatedRate`), beside the engine's parts a run
- *   and a call, where none was measured on this machine yet
+ *   and a call, where none was measured on this machine yet; on a machine of pace 1, so every program's hold to one
+ *   another (`app/worker-pool/kernel-run.js` `kernelPace`; measured together: developer doc 40, the run queue and
+ *   the price)
  * @property {Readonly<Record<string, number>>} warmup - By phase, the nanoseconds a run of it takes beside its calls
  *   and its count, once a run: its code coming up to speed on the workers of a fresh gang (each chain starts its
  *   workers anew), beside the engine's part a run; none for a phase it does not name
+ * @property {Readonly<Rounds>|null} rounds - What a person counts of a run under way, or null: a program that goes in
+ *   no rounds, or in rounds nobody is told of
  * @property {ReadonlyArray<{name: string, params: Object, inputs: (rng: Object) => Record<string, any>}>} examples
  */
 
+/**
+ * The rounds a program's work goes in, as a person counts them: the loop of
+ * its plan that an option of the method sets or its result says. The plan
+ * says each as it begins it, from 1 (`['round', round]`), at most `most` of
+ * them; one whose work starts again (a graph's next connected part) says
+ * its rounds from 1 again.
+ *
+ * @typedef {Object} Rounds
+ * @property {string} word - One of them, in a person's word (`iteration`)
+ * @property {(S: Object, params: Object) => number} most - How many a run makes, 0 where this run makes none
+ * @property {boolean} atMost - Whether a run may stop sooner, where the data say so
+ * @property {((S: Object, params: Object, round: number) => number)|null} behind - The share of the rounds' work done
+ *   when round `round` begins, 0 to 1, or null: what is left of a run is then worked out from the time its rounds took
+ *   so far (`app/compute/queue.js` `roundsLeft`). Only of a program whose rounds' work is known beforehand
+ */
+
+/** `definition.rounds`, checked, or null. */
+function definedRounds(id, rounds) {
+  if ((rounds ?? null) === null) return null;
+  if (!isRecord(rounds) || !isName(rounds.word)) refuse(id, 'program-rounds-word', 'rounds names one of its rounds as a person counts them ({ word, most, atMost?, behind? }).');
+  requireKnownKeys(id, rounds, ROUNDS_KEYS, 'rounds');
+  requireFunction(id, rounds.most, 'rounds: most (how many rounds a run makes, from the shape)');
+  if (rounds.atMost !== undefined && typeof rounds.atMost !== 'boolean') refuse(id, 'program-rounds-at-most', 'rounds: atMost says whether a run may stop before its most rounds: true or false.');
+  if (rounds.behind !== undefined) requireFunction(id, rounds.behind, 'rounds: behind (the share of their work done when a round begins, from the shape)');
+  if (rounds.behind !== undefined && rounds.atMost === true) refuse(id, 'program-rounds-behind-at-most', 'rounds: behind is said of rounds a run makes every one of, not of rounds it may stop before (atMost).');
+  return Object.freeze({ word: rounds.word, most: rounds.most, atMost: rounds.atMost === true, behind: rounds.behind ?? null });
+}
+
 function definedPhase(id, name, phase, streams) {
   const what = `phase '${name}'`;
-  if (EXCHANGES.includes(name)) refuse(id, `${what}: '${name}' is a plan step of owned state, not a name a phase may take.`);
-  if (!isRecord(phase)) refuse(id, `${what} must be a record of units, writes, sends, scratch, partial and run.`);
+  if (EXCHANGES.includes(name) || name === ROUND || name === KEPT) refuse(id, 'program-phase-name-reserved', `${what}: '${name}' is a plan step that is no phase, not a name a phase may take.`);
+  if (!isRecord(phase)) refuse(id, 'program-phase-record', `${what} must be a record of units, writes, sends, scratch, partial and run.`);
   requireKnownKeys(id, phase, PHASE_KEYS, what);
   requireFunction(id, phase.units, `${what}: units`);
   const folds = phase.folds ?? null;
   if (folds !== null) {
-    if (!isName(folds)) refuse(id, `${what}: folds names the state buffer its units fold into.`);
+    if (!isName(folds)) refuse(id, 'program-folds-name', `${what}: folds names the state buffer its units fold into.`);
     requireFunction(id, phase.tiles, `${what}: tiles (how many tiles of '${folds}' a call folds, from the shape)`);
     requireFunction(id, phase.tile, `${what}: tile (tile t of a call as a range of '${folds}', or null)`);
     // Each tile is one sum through the units in their order: nothing of it is weighed, merged, declared or kept apart.
     const extras = ['writes', 'weight', 'merge', 'merged', 'overwrites'].filter(key => phase[key] !== undefined);
     if ((phase.partial ?? 0) > 0) extras.push('partial');
     if (extras.length > 0) {
-      refuse(id, `${what} folds into '${folds}': each tile is one sum through its units in their order, and its units write the tile and nothing else, so it has no ${extras.join(', ')}.`);
+      refuse(id, 'program-folds-extras', `${what} folds into '${folds}': each tile is one sum through its units in their order, and its units write the tile and nothing else, so it has no ${extras.join(', ')}.`);
     }
   } else {
-    if (phase.tiles !== undefined || phase.tile !== undefined) refuse(id, `${what}: tiles and tile cut the buffer a phase folds into, and it folds into none (folds).`);
+    if (phase.tiles !== undefined || phase.tile !== undefined) refuse(id, 'program-tiles-without-folds', `${what}: tiles and tile cut the buffer a phase folds into, and it folds into none (folds).`);
     if (phase.writes !== SCATTERED) requireFunction(id, phase.writes, `${what}: writes (a function, or '${SCATTERED}')`);
   }
   requireFunction(id, phase.run, `${what}: run`);
   // A long unit runs in steps (`AGAIN`): a generator would make an object each time it is resumed.
-  if (Object.prototype.toString.call(phase.run) === '[object GeneratorFunction]') refuse(id, `${what}: run is a generator; a long unit runs in steps, answering AGAIN to be run again for its next (c.step).`);
+  if (Object.prototype.toString.call(phase.run) === '[object GeneratorFunction]') refuse(id, 'program-run-generator', `${what}: run is a generator; a long unit runs in steps, answering AGAIN to be run again for its next (c.step).`);
   // What a run holds is counted from these two, so neither has a default: a phase that sends nothing says 0, and one
   // whose units use no scratch says so with an empty list.
   requireFunction(id, phase.sends, `${what}: sends (the most bytes one call sends between workers, from the shape)`);
   const { scratch } = phase;
   if (!Array.isArray(scratch) || scratch.some(buffer => !isName(buffer)) || new Set(scratch).size !== scratch.length) {
-    refuse(id, `${what}: scratch names the scratch buffers its units use, each once (an empty list where they use none).`);
+    refuse(id, 'program-scratch-names', `${what}: scratch names the scratch buffers its units use, each once (an empty list where they use none).`);
   }
   if (phase.weight !== undefined) requireFunction(id, phase.weight, `${what}: weight`);
   if (phase.rows !== undefined) {
     requireFunction(id, phase.rows, `${what}: rows (the rows [from, to) unit u is about, from the shape)`);
     // Every worker knows which rows it holds before the run: units of equal weight, assigned by their count.
-    if (phase.weight !== undefined || phase.writes === SCATTERED || (phase.folds ?? null) !== null) refuse(id, `${what} says the rows its units are about, so it has no weight, writes no scattered elements and folds nothing: each worker's rows are known before the run.`);
+    if (phase.weight !== undefined || phase.writes === SCATTERED || (phase.folds ?? null) !== null) refuse(id, 'program-rows-extras', `${what} says the rows its units are about, so it has no weight, writes no scattered elements and folds nothing: each worker's rows are known before the run.`);
   }
   if (phase.reads !== undefined) requireFunction(id, phase.reads, `${what}: reads`);
   if (phase.merge !== undefined) requireFunction(id, phase.merge, `${what}: merge`);
   const partial = phase.partial ?? 0;
-  if (!isCount(partial)) refuse(id, `${what}: partial is how many float64 numbers a unit hands back, 0 or more.`);
+  if (!isCount(partial)) refuse(id, 'program-partial-count', `${what}: partial is how many float64 numbers a unit hands back, 0 or more.`);
   if (phase.merged !== undefined && phase.merge === undefined) {
-    refuse(id, `${what}: merged is the length of what its own merge answers; without a merge a call answers the column sums of its partials.`);
+    refuse(id, 'program-merged-without-merge', `${what}: merged is the length of what its own merge answers; without a merge a call answers the column sums of its partials.`);
   }
   const merged = phase.merged ?? partial;
-  if (!isCount(merged)) refuse(id, `${what}: merged is how many float64 numbers a call answers, 0 or more.`);
+  if (!isCount(merged)) refuse(id, 'program-merged-count', `${what}: merged is how many float64 numbers a call answers, 0 or more.`);
   const stream = phase.stream ?? null;
-  if (stream !== null && !Object.hasOwn(streams, stream)) refuse(id, `${what} reads stream '${String(stream)}', which the program does not declare.`);
-  if (phase.reads !== undefined && stream === null) refuse(id, `${what}: reads says what a unit reads of its stream's block, and the phase reads no stream.`);
+  if (stream !== null && !Object.hasOwn(streams, stream)) refuse(id, 'program-stream-undeclared', `${what} reads stream '${String(stream)}', which the program does not declare.`);
+  if (phase.reads !== undefined && stream === null) refuse(id, 'program-reads-without-stream', `${what}: reads says what a unit reads of its stream's block, and the phase reads no stream.`);
   const owns = phase.owns ?? [];
   if (!Array.isArray(owns) || owns.some(owned => !isName(owned)) || new Set(owns).size !== owns.length) {
-    refuse(id, `${what}: owns names the owned state buffers it writes, each once.`);
+    refuse(id, 'program-owns-names', `${what}: owns names the owned state buffers it writes, each once.`);
   }
   // Unit u of every call that owns a buffer runs on the same worker on handed-over buffers: equal weights, a count of the data.
-  if (owns.length > 0 && phase.weight !== undefined) refuse(id, `${what} owns state, so its units have no weight: unit u must run on the same worker in every call that owns it.`);
+  if (owns.length > 0 && phase.weight !== undefined) refuse(id, 'program-owns-weight', `${what} owns state, so its units have no weight: unit u must run on the same worker in every call that owns it.`);
   const overwrites = phase.overwrites ?? [];
   if (!Array.isArray(overwrites) || overwrites.some(part => !isName(part)) || new Set(overwrites).size !== overwrites.length) {
-    refuse(id, `${what}: overwrites names the parts of its stream's block it overwrites in place, each once.`);
+    refuse(id, 'program-overwrites-names', `${what}: overwrites names the parts of its stream's block it overwrites in place, each once.`);
   }
   if (phase.writes === SCATTERED && (owns.length > 0 || overwrites.length > 0)) {
-    refuse(id, `${what} writes scattered elements of the outputs, so it owns no state and overwrites no block: each of those is written by the unit that holds it.`);
+    refuse(id, 'program-scattered-extras', `${what} writes scattered elements of the outputs, so it owns no state and overwrites no block: each of those is written by the unit that holds it.`);
+  }
+  const { first = false } = phase;
+  if (typeof first !== 'boolean') refuse(id, 'program-first-flag', `${what}: first says whether its calls run on the first worker where no memory is shared, true or false.`);
+  if (first && (phase.writes === SCATTERED || phase.weight !== undefined || phase.rows !== undefined || folds !== null || owns.length > 0 || overwrites.length > 0)) {
+    refuse(id, 'program-first-extras', `${what} runs on the first worker where no memory is shared (first): it writes no scattered elements (such a call runs there as it is) and has no weight, rows, folds, owns or overwrites, each of which says where a unit runs.`);
   }
   if (overwrites.length > 0) {
     // Handed over, every member runs every unit of the call over its own share of the block: nothing it does may be
     // merged, posted, weighed or kept apart from the entries it overwrites.
-    if (stream === null) refuse(id, `${what} overwrites ${overwrites.map(part => `'${part}'`).join(', ')}, and reads no stream: a phase overwrites the block its call reads.`);
+    if (stream === null) refuse(id, 'program-overwrites-without-stream', `${what} overwrites ${overwrites.map(part => `'${part}'`).join(', ')}, and reads no stream: a phase overwrites the block its call reads.`);
     const extras = ['reads', 'weight', 'merge'].filter(key => phase[key] !== undefined);
     if (partial > 0 || owns.length > 0 || extras.length > 0) {
-      refuse(id, `${what} overwrites its block in place, which is all it does: every member runs each of its units over the block it holds, so it hands back no partial, owns no state, and has no reads, weight or merge${extras.length > 0 ? ` (it has ${extras.join(', ')})` : ''}.`);
+      refuse(id, 'program-overwrites-extras', `${what} overwrites its block in place, which is all it does: every member runs each of its units over the block it holds, so it hands back no partial, owns no state, and has no reads, weight or merge${extras.length > 0 ? ` (it has ${extras.join(', ')})` : ''}.`);
     }
   }
   return Object.freeze({
-    ...phase, partial, merged, stream, owns: Object.freeze([...owns]), overwrites: Object.freeze([...overwrites]), scratch: Object.freeze([...scratch]), folds,
+    ...phase, partial, merged, stream, owns: Object.freeze([...owns]), overwrites: Object.freeze([...overwrites]), scratch: Object.freeze([...scratch]), folds, first,
   });
 }
 
@@ -508,12 +607,12 @@ function definedPhase(id, name, phase, streams) {
  */
 function streamsByShare(id, wasm, streams, phases) {
   const read = Object.keys(streams).filter(name => !streams[name].output);
-  if (wasm && read.length > 0) refuse(id, `a WebAssembly program reads no stream (it reads ${read.map(name => `'${name}'`).join(', ')}): a member on handed-over buffers holds its share of a block outside the memory its kernels point into.`);
+  if (wasm && read.length > 0) refuse(id, 'program-wasm-reads-stream', `a WebAssembly program reads no stream (it reads ${read.map(name => `'${name}'`).join(', ')}): a member on handed-over buffers holds its share of a block outside the memory its kernels point into.`);
   return Object.freeze(Object.fromEntries(Object.entries(streams).map(([name, stream]) => {
     const readers = Object.entries(phases).filter(([, phase]) => phase.stream === name && phase.overwrites.length === 0);
     const saying = readers.filter(([, phase]) => phase.reads !== undefined);
     if (saying.length > 0 && saying.length < readers.length) {
-      refuse(id, `stream '${name}': every phase that reads it says what its units read (reads), or none does; ${readers.filter(([, phase]) => phase.reads === undefined).map(([phase]) => `'${phase}'`).join(', ')} does not.`);
+      refuse(id, 'program-reads-partly-said', `stream '${name}': every phase that reads it says what its units read (reads), or none does; ${readers.filter(([, phase]) => phase.reads === undefined).map(([phase]) => `'${phase}'`).join(', ')} does not.`);
     }
     return [name, Object.freeze({ ...stream, byShare: saying.length > 0 })];
   })));
@@ -524,27 +623,28 @@ const ONE_TRAVERSAL = () => 1;
 
 function definedStreams(id, streams) {
   if (streams === undefined) return Object.freeze({});
-  if (!isRecord(streams)) refuse(id, 'streams names each stream it reads, with how many traversals a run makes, or writes ({ output: { rows, row, type } }).');
+  if (!isRecord(streams)) refuse(id, 'program-streams-record', 'streams names each stream it reads, with how many traversals a run makes, or writes ({ output: { rows, row, type } }).');
   const defined = {};
   for (const [name, stream] of Object.entries(streams)) {
     const what = `stream '${name}'`;
-    if (!isRecord(stream)) refuse(id, `${what} must be a record: { traversals, fewest? } for a stream it reads, { output: { rows, row, type } } for one it writes.`);
+    if (!isRecord(stream)) refuse(id, 'program-stream-record', `${what} must be a record: { traversals, fewest?, keeps? } for a stream it reads, { output: { rows, row, type } } for one it writes.`);
     requireKnownKeys(id, stream, STREAM_KEYS, what);
     if (stream.output !== undefined) {
       // Written once, block after block: a traversal count would say it is read.
-      if (stream.traversals !== undefined || stream.fewest !== undefined) {
-        refuse(id, `${what} is written by the run (output): each block is written once, in one traversal, so it has no traversals or fewest.`);
+      if (stream.traversals !== undefined || stream.fewest !== undefined || stream.keeps !== undefined) {
+        refuse(id, 'program-output-stream-traversals', `${what} is written by the run (output): each block is written once, in one traversal, so it has no traversals, fewest or keeps.`);
       }
       const { output } = stream;
       if (!isRecord(output) || typeof output.rows !== 'function' || typeof output.row !== 'function' || !Object.hasOwn(ELEMENTS, output.type) || Object.keys(output).some(key => !['rows', 'row', 'type'].includes(key))) {
-        refuse(id, `${what}: output says what the run writes, { rows, row, type }: its rows and a row's elements, each from the parameters and the inputs' lengths, and their type (one of ${Object.keys(ELEMENTS).join(', ')}).`);
+        refuse(id, 'program-output-stream-extent', `${what}: output says what the run writes, { rows, row, type }: its rows and a row's elements, each from the parameters and the inputs' lengths, and their type (one of ${Object.keys(ELEMENTS).join(', ')}).`);
       }
-      defined[name] = Object.freeze({ traversals: ONE_TRAVERSAL, fewest: ONE_TRAVERSAL, output: true, extent: Object.freeze({ rows: output.rows, row: output.row, type: output.type }) });
+      defined[name] = Object.freeze({ traversals: ONE_TRAVERSAL, fewest: ONE_TRAVERSAL, keeps: null, output: true, extent: Object.freeze({ rows: output.rows, row: output.row, type: output.type }) });
       continue;
     }
     requireFunction(id, stream.traversals, `${what}: traversals`);
     if (stream.fewest !== undefined) requireFunction(id, stream.fewest, `${what}: fewest`);
-    defined[name] = Object.freeze({ traversals: stream.traversals, fewest: stream.fewest ?? stream.traversals, output: false, extent: null });
+    if (stream.keeps !== undefined) requireFunction(id, stream.keeps, `${what}: keeps`);
+    defined[name] = Object.freeze({ traversals: stream.traversals, fewest: stream.fewest ?? stream.traversals, keeps: stream.keeps ?? null, output: false, extent: null });
   }
   return Object.freeze(defined);
 }
@@ -562,33 +662,35 @@ function requireOutputPhases(id, streams, phases) {
     if (phase.stream === null || !streams[phase.stream].output) continue;
     const what = `phase '${name}' writes blocks of output stream '${phase.stream}'`;
     if (phase.reads !== undefined || phase.overwrites.length > 0 || phase.owns.length > 0 || phase.folds !== null || phase.writes === SCATTERED) {
-      refuse(id, `${what}: its units write their rows of the block (writes), and it reads nothing of it, overwrites, owns or folds nothing, and writes no scattered elements.`);
+      refuse(id, 'program-output-phase-extras', `${what}: its units write their rows of the block (writes), and it reads nothing of it, overwrites, owns or folds nothing, and writes no scattered elements.`);
     }
   }
 }
 
 /**
- * A program, checked and frozen. Throws a `TypeError` that names the program
- * and the part of it that is wrong.
+ * A program, checked and frozen. Throws a `ContractError` whose code is the
+ * rule broken and whose words name the program and the part of it.
  *
  * @param {Object} definition - `{ id, wasm, shape, buffers, phases, plan,
- *   streams?, workers?, work, examples? }` (`engine/README.md`, "Writing a program")
+ *   streams?, workers?, work, rounds?, examples? }` (`engine/README.md`, "Writing a program")
  * @returns {Readonly<Program>}
  */
 export function defineProgram(definition) {
-  if (!isRecord(definition) || !isName(definition.id)) throw new TypeError('A program has an id: a non-empty string.');
+  if (!isRecord(definition) || !isName(definition.id)) throw new ContractError('program-id', 'A program has an id: a non-empty string.');
   const { id } = definition;
   requireKnownKeys(id, definition, PROGRAM_KEYS, 'a program');
-  if (typeof definition.wasm !== 'boolean') refuse(id, 'wasm says whether its units call the WebAssembly kernels: true or false.');
+  if (typeof definition.wasm !== 'boolean') refuse(id, 'program-wasm-flag', 'wasm says whether its units call the WebAssembly kernels: true or false.');
+  const { tileKernels = false } = definition;
+  if (typeof tileKernels !== 'boolean' || (tileKernels && definition.wasm)) refuse(id, 'program-tile-kernels', 'tileKernels is true for a program whose units call the WebAssembly kernels on a memory of the worker\'s own, and no program calls them there and on the arena (wasm).');
   requireFunction(id, definition.shape, 'shape');
   requireFunction(id, definition.buffers, 'buffers');
   requireFunction(id, definition.work, 'work');
   if (definition.workers !== undefined) requireFunction(id, definition.workers, 'workers');
   if (typeof definition.plan !== 'function' || definition.plan.constructor?.name !== 'GeneratorFunction') {
-    refuse(id, 'plan must be a generator function: it yields each phase call and is answered the merged partials.');
+    refuse(id, 'program-plan-generator', 'plan must be a generator function: it yields each phase call and is answered the merged partials.');
   }
   const declaredStreams = definedStreams(id, definition.streams);
-  if (!isRecord(definition.phases) || Object.keys(definition.phases).length === 0) refuse(id, 'phases must name at least one phase.');
+  if (!isRecord(definition.phases) || Object.keys(definition.phases).length === 0) refuse(id, 'program-phases-none', 'phases must name at least one phase.');
   const phases = {};
   for (const [name, phase] of Object.entries(definition.phases)) phases[name] = definedPhase(id, name, phase, declaredStreams);
   requireOutputPhases(id, declaredStreams, phases);
@@ -597,41 +699,42 @@ export function defineProgram(definition) {
   // wrote reaches the others between calls), so a rate is stated for each transport.
   const stated = definition.rates ?? Object.fromEntries(TRANSPORTS.map(transport => [transport, {}]));
   if (!isRecord(stated) || Object.keys(stated).length !== TRANSPORTS.length || TRANSPORTS.some(transport => !isRecord(stated[transport]))) {
-    refuse(id, `rates says, for each of ${TRANSPORTS.join(' and ')} and by phase, the nanoseconds one worker takes for one count of its work.`);
+    refuse(id, 'program-rates-transports', `rates says, for each of ${TRANSPORTS.join(' and ')} and by phase, the nanoseconds one worker takes for one count of its work.`);
   }
   for (const transport of TRANSPORTS) {
     for (const [name, ns] of Object.entries(stated[transport])) {
-      if (!Object.hasOwn(phases, name)) refuse(id, `rates names '${name}', which is not one of its phases.`);
+      if (!Object.hasOwn(phases, name)) refuse(id, 'program-phase-unknown', `rates names '${name}', which is not one of its phases.`);
       const positive = value => typeof value === 'number' && value > 0 && Number.isFinite(value);
       const byGang = isRecord(ns) && Object.keys(ns).length === 2 && positive(ns.alone) && (ns.perOther === 0 || positive(ns.perOther));
       if (!positive(ns) && !byGang) {
-        refuse(id, `rates: '${name}' takes ${JSON.stringify(ns)} on ${transport}, not a number of nanoseconds above 0, nor {alone, perOther} (above 0, and 0 or more).`);
+        refuse(id, 'program-rate-value', `rates: '${name}' takes ${JSON.stringify(ns)} on ${transport}, not a number of nanoseconds above 0, nor {alone, perOther} (above 0, and 0 or more).`);
       }
-      if (TRANSPORTS.some(other => !Object.hasOwn(stated[other], name))) refuse(id, `rates states '${name}' for ${transport} and not for the other transport.`);
+      if (TRANSPORTS.some(other => !Object.hasOwn(stated[other], name))) refuse(id, 'program-rate-one-transport', `rates states '${name}' for ${transport} and not for the other transport.`);
     }
   }
   const frozen = rates => Object.freeze(Object.fromEntries(Object.entries(rates).map(([name, ns]) => [name, typeof ns === 'number' ? ns : Object.freeze({ ...ns })])));
   const rates = Object.freeze({ shared: frozen(stated.shared), handed: frozen(stated.handed) });
   const warmup = definition.warmup ?? {};
-  if (!isRecord(warmup)) refuse(id, 'warmup says, by phase, the nanoseconds a run of it takes for its code to come up to speed.');
+  if (!isRecord(warmup)) refuse(id, 'program-warmup-record', 'warmup says, by phase, the nanoseconds a run of it takes for its code to come up to speed.');
   for (const [name, ns] of Object.entries(warmup)) {
-    if (!Object.hasOwn(phases, name)) refuse(id, `warmup names '${name}', which is not one of its phases.`);
-    if (typeof ns !== 'number' || !(ns > 0) || !Number.isFinite(ns)) refuse(id, `warmup: '${name}' takes ${String(ns)}, not a number of nanoseconds above 0.`);
+    if (!Object.hasOwn(phases, name)) refuse(id, 'program-phase-unknown', `warmup names '${name}', which is not one of its phases.`);
+    if (typeof ns !== 'number' || !(ns > 0) || !Number.isFinite(ns)) refuse(id, 'program-warmup-value', `warmup: '${name}' takes ${String(ns)}, not a number of nanoseconds above 0.`);
   }
   const examples = definition.examples ?? [];
-  if (!Array.isArray(examples)) refuse(id, 'examples must be a list of small cases.');
+  if (!Array.isArray(examples)) refuse(id, 'program-examples-list', 'examples must be a list of small cases.');
   const names = new Set();
   for (const example of examples) {
-    if (!isRecord(example) || !isName(example.name)) refuse(id, 'each example has a name.');
+    if (!isRecord(example) || !isName(example.name)) refuse(id, 'program-example-name', 'each example has a name.');
     requireKnownKeys(id, example, EXAMPLE_KEYS, `example '${example.name}'`);
-    if (names.has(example.name)) refuse(id, `two examples are named '${example.name}'.`);
+    if (names.has(example.name)) refuse(id, 'program-example-twice', `two examples are named '${example.name}'.`);
     names.add(example.name);
-    if (!isRecord(example.params)) refuse(id, `example '${example.name}': params must be a record.`);
+    if (!isRecord(example.params)) refuse(id, 'program-example-params', `example '${example.name}': params must be a record.`);
     requireFunction(id, example.inputs, `example '${example.name}': inputs`);
   }
   return Object.freeze({
     id,
     wasm: definition.wasm,
+    tileKernels,
     shape: definition.shape,
     buffers: definition.buffers,
     phases: Object.freeze(phases),
@@ -641,6 +744,7 @@ export function defineProgram(definition) {
     work: definition.work,
     rates,
     warmup: Object.freeze({ ...warmup }),
+    rounds: definedRounds(id, definition.rounds),
     examples: Object.freeze(examples.map(example => Object.freeze({ ...example }))),
   });
 }
@@ -649,7 +753,8 @@ export function defineProgram(definition) {
  * The cut of each stream a run of `program` reads, checked and frozen: one
  * `StreamRun` for every stream the program declares and none it does not.
  * Its integers are safe integers, `blocks` (the blocks of one traversal)
- * among them; its plan holds `Int32Array`s only.
+ * among them; its plan holds `Int32Array`s only; and `keep` is the room in
+ * bytes the run gives for its kept entries (`keptOf`; 0 unless said).
  *
  * @param {Readonly<Program>} program
  * @param {Record<string, StreamRun>|undefined} streams
@@ -657,25 +762,29 @@ export function defineProgram(definition) {
  */
 export function checkedStreams(program, streams = {}) {
   const { id } = program;
-  if (!isRecord(streams)) refuse(id, 'a run is handed the cut of each stream it reads, by name.');
+  if (!isRecord(streams)) refuse(id, 'program-cuts-record', 'a run is handed the cut of each stream it reads, by name.');
   for (const name of Object.keys(streams)) {
-    if (!Object.hasOwn(program.streams, name)) refuse(id, `a run is handed stream '${name}', which the program does not read.`);
+    if (!Object.hasOwn(program.streams, name)) refuse(id, 'program-cut-stream-unknown', `a run is handed stream '${name}', which the program does not read.`);
   }
   const checked = {};
   for (const name of Object.keys(program.streams)) {
     const what = `stream '${name}'`;
     const run = streams[name];
-    if (!isRecord(run) || !isRecord(run.integers) || !isRecord(run.plan)) refuse(id, `${what}: a run is handed its cut, { integers, plan }.`);
+    if (!isRecord(run) || !isRecord(run.integers) || !isRecord(run.plan)) refuse(id, 'program-cut-record', `${what}: a run is handed its cut, { integers, plan }.`);
     for (const [key, value] of Object.entries(run.integers)) {
-      if (!Number.isSafeInteger(value)) refuse(id, `${what}: its integer '${key}' is ${String(value)}, not an integer.`);
+      if (!Number.isSafeInteger(value)) refuse(id, 'program-cut-integer', `${what}: its integer '${key}' is ${String(value)}, not an integer.`);
     }
-    if (!isCount(run.integers.blocks)) refuse(id, `${what}: its integers say how many blocks one traversal has (blocks), 0 or more.`);
-    if (Object.hasOwn(run.integers, 'resident')) refuse(id, `${what}: its integers are the cut's, and 'resident' is not one: whether a run holds it resident follows the run's slots (shapeOf).`);
+    if (!isCount(run.integers.blocks)) refuse(id, 'program-cut-blocks', `${what}: its integers say how many blocks one traversal has (blocks), 0 or more.`);
+    for (const own of ['resident', 'keep']) {
+      if (Object.hasOwn(run.integers, own)) refuse(id, 'program-cut-resident', `${what}: its integers are the cut's, and '${own}' is not one: whether a run holds or keeps it is the run's (shapeOf).`);
+    }
     if (program.streams[name].output) requireRowsCut(id, what, run.integers);
     for (const [key, value] of Object.entries(run.plan)) {
-      if (!(value instanceof Int32Array)) refuse(id, `${what}: its plan's '${key}' is not an Int32Array.`);
+      if (!(value instanceof Int32Array)) refuse(id, 'program-cut-plan-array', `${what}: its plan's '${key}' is not an Int32Array.`);
     }
-    checked[name] = Object.freeze({ integers: Object.freeze({ ...run.integers }), plan: Object.freeze({ ...run.plan }) });
+    const { keep = 0 } = run;
+    if (!isCount(keep) || (keep > 0 && program.streams[name].keeps === null)) refuse(id, 'program-cut-keep', `${what}: keep is the room in bytes for the entries a run keeps of it, 0 or more, and 0 where the program keeps none; not ${String(keep)}.`);
+    checked[name] = Object.freeze({ integers: Object.freeze({ ...run.integers }), plan: Object.freeze({ ...run.plan }), keep });
   }
   return Object.freeze(checked);
 }
@@ -737,7 +846,7 @@ const OUTPUT_BLOCK_BYTES = 2 ** 26;
  * @returns {Readonly<StreamRun>} `integers`: `{ blocks, rows, row, blockRows }`
  */
 export function rowsCut({ rows, row, blockRows, bytesPerElement = 4, workers = 1 }) {
-  if (!Number.isSafeInteger(workers) || workers < 1) refuse('rowsCut', `a cut of rows is written by one worker or more, not ${String(workers)}.`);
+  if (!Number.isSafeInteger(workers) || workers < 1) refuse('rowsCut', 'gang-size', `a cut of rows is written by one worker or more, not ${String(workers)}.`);
   const fits = Math.max(1, Math.floor(OUTPUT_BLOCK_BYTES / (Math.max(1, row) * bytesPerElement)));
   const asked = blockRows ?? (fits >= rows ? fits : Math.max(workers, fits - (fits % workers)));
   // A block never holds more rows than there are: one block of every row is the same cut whatever more was asked.
@@ -762,10 +871,10 @@ export function rowsCut({ rows, row, blockRows, bytesPerElement = 4, workers = 1
  */
 export function outputCutOf(program, name, params, inputLengths, { blockRows, workers } = {}) {
   const { extent } = program.streams[name] ?? {};
-  if (!isOutputStream(program, name) || extent === null || extent === undefined) refuse(program.id, `stream '${name}' is no output stream of it.`);
+  if (!isOutputStream(program, name) || extent === null || extent === undefined) refuse(program.id, 'program-stream-not-output', `stream '${name}' is no output stream of it.`);
   const rows = extent.rows(params, inputLengths);
   const row = extent.row(params, inputLengths);
-  if (!isCount(rows) || !Number.isSafeInteger(row) || row < 1) refuse(program.id, `output stream '${name}' is said to be ${String(rows)} by ${String(row)}: no matrix of whole rows.`);
+  if (!isCount(rows) || !Number.isSafeInteger(row) || row < 1) refuse(program.id, 'program-output-stream-size', `output stream '${name}' is said to be ${String(rows)} by ${String(row)}: no matrix of whole rows.`);
   return rowsCut({ rows, row, blockRows, workers, bytesPerElement: ELEMENTS[extent.type].Type.BYTES_PER_ELEMENT });
 }
 
@@ -815,9 +924,9 @@ export function outputRows(program, name, params, inputLengths, blockRows) {
 function requireRowsCut(id, what, integers) {
   const { blocks, rows, row, blockRows } = integers;
   if (!isCount(rows) || !Number.isSafeInteger(row) || row < 1 || !Number.isSafeInteger(blockRows) || blockRows < 1) {
-    refuse(id, `${what} is cut in whole rows: its integers say its rows (0 or more), its row's elements and its rows a block (1 or more each), not ${JSON.stringify({ rows, row, blockRows })}.`);
+    refuse(id, 'rows-cut-integers', `${what} is cut in whole rows: its integers say its rows (0 or more), its row's elements and its rows a block (1 or more each), not ${JSON.stringify({ rows, row, blockRows })}.`);
   }
-  if (blocks !== Math.ceil(rows / blockRows)) refuse(id, `${what}: ${formatCountOf(rows, 'row')} in blocks of ${blockRows} are ${Math.ceil(rows / blockRows)} blocks, not ${String(blocks)}.`);
+  if (blocks !== Math.ceil(rows / blockRows)) refuse(id, 'rows-cut-blocks', `${what}: ${formatCountOf(rows, 'row')} in blocks of ${blockRows} are ${Math.ceil(rows / blockRows)} blocks, not ${String(blocks)}.`);
 }
 
 /**
@@ -868,8 +977,8 @@ export function outputStreamsOf(program, specs, streams) {
     if (!isOutputStream(program, name)) continue;
     const part = outputPartOf(specs, name);
     const { blockRows, row } = run.integers;
-    if (part.type !== program.streams[name].extent?.type) refuse(program.id, `output stream '${name}' writes ${program.streams[name].extent?.type} rows, and its part '${part.name}' is ${part.type}.`);
-    if (part.length !== blockRows * row) refuse(program.id, `stream '${name}' is written in blocks of ${formatCountOf(blockRows, 'row')} of ${formatCountOf(row, 'element')}: its part '${part.name}' holds one block, ${formatCountOf(blockRows * row, 'element')}, not ${part.length}.`);
+    if (part.type !== program.streams[name].extent?.type) refuse(program.id, 'program-output-part-type', `output stream '${name}' writes ${program.streams[name].extent?.type} rows, and its part '${part.name}' is ${part.type}.`);
+    if (part.length !== blockRows * row) refuse(program.id, 'program-output-part-length', `stream '${name}' is written in blocks of ${formatCountOf(blockRows, 'row')} of ${formatCountOf(row, 'element')}: its part '${part.name}' holds one block, ${formatCountOf(blockRows * row, 'element')}, not ${part.length}.`);
     made[name] = part;
   }
   return Object.freeze(made);
@@ -888,7 +997,7 @@ export function outputStreamsOf(program, specs, streams) {
  */
 function streamBlocksOf(program, name, S, params, run) {
   const traversals = program.streams[name].traversals(S, params);
-  if (!isCount(traversals)) refuse(program.id, `stream '${name}': traversals is ${String(traversals)}, not a whole number.`);
+  if (!isCount(traversals)) refuse(program.id, 'program-stream-traversals', `stream '${name}': traversals is ${String(traversals)}, not a whole number.`);
   return traversals * run.integers.blocks;
 }
 
@@ -967,7 +1076,8 @@ export function filledBlocksOf(program, name, S, params, run, slots) {
  * A stream's integers are its cut's, and `resident`: 1 where the run's slots
  * hold a whole traversal (`isResident`), so what a phase overwrites of a
  * block of the first traversal (`Phase.overwrites`) is what every later
- * traversal reads of it; 0 where each traversal's blocks are filled anew.
+ * traversal reads of it; 0 where each traversal's blocks are filled anew;
+ * and `keep`: the room for its kept entries, in bytes (`keptOf`).
  * No byte of a result may follow it: a program reads it to choose whether
  * it makes a value once a run or where the value is read, and the
  * comparison runs every example both ways.
@@ -984,16 +1094,16 @@ export function shapeOf(program, params, inputLengths, streams = checkedStreams(
     if (isOutputStream(program, name)) {
       // Its cut is of the matrix the run writes, as the program says it for these parameters and inputs.
       const { rows, row } = outputCutOf(program, name, params, inputLengths).integers;
-      if (run.integers.rows !== rows || run.integers.row !== row) refuse(program.id, `output stream '${name}' is ${formatCountOf(rows, 'row')} of ${formatCountOf(row, 'element')} here, and is cut as ${run.integers.rows} of ${run.integers.row}.`);
+      if (run.integers.rows !== rows || run.integers.row !== row) refuse(program.id, 'program-output-cut-size', `output stream '${name}' is ${formatCountOf(rows, 'row')} of ${formatCountOf(row, 'element')} here, and is cut as ${run.integers.rows} of ${run.integers.row}.`);
     }
     const count = slots[name];
-    if (!isCount(count) || count < 1) refuse(program.id, `stream '${name}': a run's shape is made knowing the blocks its slots hold at once, one or more, not ${String(count)}.`);
-    return [name, { ...run.integers, resident: isResident(run, count) ? 1 : 0 }];
+    if (!isCount(count) || count < 1) refuse(program.id, 'stream-slots', `stream '${name}': a run's shape is made knowing the blocks its slots hold at once, one or more, not ${String(count)}.`);
+    return [name, { ...run.integers, resident: isResident(run, count) ? 1 : 0, keep: run.keep }];
   });
   const S = program.shape(params, inputLengths, Object.fromEntries(records));
-  if (!isRecord(S)) refuse(program.id, 'shape must answer a record of integers.');
+  if (!isRecord(S)) refuse(program.id, 'program-shape-record', 'shape must answer a record of integers.');
   for (const [name, value] of Object.entries(S)) {
-    if (!Number.isSafeInteger(value)) refuse(program.id, `shape: '${name}' is ${String(value)}, not an integer.`);
+    if (!Number.isSafeInteger(value)) refuse(program.id, 'program-shape-integer', `shape: '${name}' is ${String(value)}, not an integer.`);
   }
   return Object.freeze({ ...S });
 }
@@ -1002,17 +1112,24 @@ export function shapeOf(program, params, inputLengths, streams = checkedStreams(
  * @typedef {Object} BufferSpec
  * @property {string} name
  * @property {string} type - A name of `ELEMENTS`
- * @property {Float32ArrayConstructor|Float64ArrayConstructor|Int32ArrayConstructor|Uint32ArrayConstructor|Uint8ArrayConstructor} Type
+ * @property {Float32ArrayConstructor|Float64ArrayConstructor|Int32ArrayConstructor|Uint32ArrayConstructor|Uint16ArrayConstructor|Uint8ArrayConstructor} Type
  * @property {number} length - Elements (a stream part: of one slot)
+ * @property {number} expected - Of an output with room for more than a run fills (a graph's entries), the elements a run
+ *   is expected to fill; else its length. The work of a step that reads it is stated by them (`engine/chain.js`)
  * @property {number} row - Elements of one row: what crosses a thread in pieces is cut between rows
  * @property {number} bytes
  * @property {'input'|'state'|'output'|'scratch'|'stream'} role
  * @property {boolean} consumed - An input the program overwrites
  * @property {string|null} over - The buffer this one is laid over
  * @property {string|null} stream - The stream a `stream` part belongs to
- * @property {Readonly<{by: number, row: number}>|null} owned - Owned state: `by` parts of `row` elements, part `u` unit `u`'s
+ * @property {Readonly<{by: number, row: number, viewed: number}>|null} owned - Owned state: `by` parts of `row` elements,
+ *   part `u` unit `u`'s; in how many runs of equal length a unit is handed views of each (`UnitContext.parts`; 0: none)
  * @property {Readonly<{entries: string}>|null} held - Held by rows (`heldOf`): the buffer of row pointers its rows'
  *   entries are found by (row `r`'s are elements `[entries[r], entries[r + 1])`)
+ * @property {boolean} first - An output that only calls which run on the first worker write (`runsOnFirst`): on
+ *   handed-over buffers no other worker holds it, where no later step reads it (`engine/held.js`)
+ * @property {string|null} keeps - The stream whose entries the run keeps in it (`keptOf`)
+ * @property {boolean} forKernels - Scratch in the kernels' memory of the worker's own (`Program.tileKernels`)
  * @property {Readonly<{with: string, part: number, parts: number, whole: boolean}>|null} pair - One of a pair of
  *   state buffers (`pairOf`): its partner, the elements of a part (part `u`: `[u × part, (u + 1) × part)`, the last cut
  *   at its length), how many parts, and whether it is the one declared first (laid out whole on every transport; its
@@ -1051,9 +1168,9 @@ export function shapeOf(program, params, inputLengths, streams = checkedStreams(
 function pairOf(id, what, buffer) {
   if (buffer.pair === undefined) return null;
   const { pair } = buffer;
-  if (buffer.role !== 'state' || buffer.owned !== undefined || buffer.over !== undefined) refuse(id, `${what}: a pair is two state buffers that are not owned and lie over nothing.`);
+  if (buffer.role !== 'state' || buffer.owned !== undefined || buffer.over !== undefined) refuse(id, 'pair-buffer-state', `${what}: a pair is two state buffers that are not owned and lie over nothing.`);
   if (!isRecord(pair) || !isName(pair.with) || !Number.isSafeInteger(pair.part) || pair.part < 1 || Object.keys(pair).some(key => key !== 'with' && key !== 'part')) {
-    refuse(id, `${what}: pair is { with, part }: the other buffer of the pair and the elements of one part.`);
+    refuse(id, 'pair-record', `${what}: pair is { with, part }: the other buffer of the pair and the elements of one part.`);
   }
   return { with: pair.with, part: pair.part, parts: Math.ceil(buffer.length / pair.part), whole: true };
 }
@@ -1066,7 +1183,8 @@ function pairOf(id, what, buffer) {
  * handed-over buffers each worker holds of it only the entries of the rows
  * its own units are about (`Phase.rows`), outside its arena, and the gang
  * holds it about once rather than once a worker (`engine/held.js`,
- * `engine/member.js`). What it asks of the program:
+ * `engine/member.js`). So does an output no later step reads, which the
+ * first worker holds whole and hands out. What it asks of the program:
  *
  * - every unit that reads the buffer, or writes it, is of a phase that says
  *   the rows each unit is about (`rows`), and reads or writes only those
@@ -1078,10 +1196,14 @@ function pairOf(id, what, buffer) {
  *   is whole (one thread, shared memory, a gang of one), the first entry of
  *   the worker's rows where it holds those.
  *
+ * A unit writes every entry of an output it declares: what a worker sends the
+ * first of its window is what the window holds.
+ *
  * The write guard (`engine/inline.js`) holds a run to it: each unit is
  * handed its own rows' entries alone, so a read of another's gives other
- * bytes than the gangs do, and a comparison fails. A WebAssembly program's
- * kernels take whole buffers: it holds none by rows.
+ * bytes than the gangs do, and a comparison fails. No kernel of a
+ * WebAssembly program points into it (`engine/layout.js` `NO_POINTER`): a
+ * unit copies the entries a kernel reads into its scratch.
  *
  * @param {string} id
  * @param {string} what
@@ -1091,23 +1213,134 @@ function pairOf(id, what, buffer) {
 function heldOf(id, what, buffer) {
   if (buffer.held === undefined) return null;
   const { held } = buffer;
-  if (buffer.role !== 'input' && buffer.role !== 'output') refuse(id, `${what}: a buffer held by rows is an input or an output.`);
-  if (buffer.over !== undefined || buffer.consumed !== undefined) refuse(id, `${what}: a buffer held by rows lies over nothing and is not consumed.`);
+  if (buffer.role !== 'input' && buffer.role !== 'output') refuse(id, 'held-buffer-role', `${what}: a buffer held by rows is an input or an output.`);
+  if (buffer.over !== undefined || buffer.consumed !== undefined) refuse(id, 'held-buffer-plain', `${what}: a buffer held by rows lies over nothing and is not consumed.`);
   if (!isRecord(held) || !isName(held.entries) || Object.keys(held).some(key => key !== 'entries')) {
-    refuse(id, `${what}: held is { entries }: the buffer of row pointers its rows' entries are found by.`);
+    refuse(id, 'held-record', `${what}: held is { entries }: the buffer of row pointers its rows' entries are found by.`);
   }
   return Object.freeze({ entries: held.entries });
 }
 
+/**
+ * **Owned state**: a state buffer cut into `by` parts of `row` elements,
+ * part `u` unit `u`'s in every call that owns it (`Phase.owns`). What it asks
+ * of the program:
+ *
+ * - only a call that owns it writes it, unit `u` part `u` alone (the guard
+ *   and the handed-over gang refuse any other write: `engine/layout.js`
+ *   `WrittenRanges`); a buffer other calls write under some shape (the rows
+ *   of a pass by cells, say) is plain state under it, which a phase that
+ *   owns it under another shape writes as any state is;
+ * - a unit reads it only in a call that owns it, its own part, or by a fold
+ *   that owns it; else on the first worker after `['gather', name]`, in a
+ *   call that runs there (`runsOnFirst`);
+ * - a unit that copies its whole part does it by the browser's own copy,
+ *   through the view made once for the run (`viewed: 1`, `c.parts[name][u]`),
+ *   since a view of its own would be one more thing a unit makes; one that
+ *   copies a run of its part, one of `viewed` of equal length, by that run's
+ *   (`c.parts[name][u · viewed + run]`);
+ * - a unit indexes it at `i − c.from[name]` (`UnitContext.from`): 0 wherever
+ *   it is whole (one thread, shared memory, the first worker of a step that
+ *   gathers it), the first element of the worker's parts where it holds
+ *   those (handed over: `engine/layout.js` `chainLayout`, the arena's tail).
+ *   A kernel's pointer to it (`UnitContext.at`) is that element's, so a
+ *   WebAssembly program hands its kernels the same `i − c.from[name]`.
+ *
+ * No buffer lies over it.
+ *
+ * @param {string} id
+ * @param {string} what
+ * @param {Object} buffer
+ * @returns {Readonly<{by: number, row: number, viewed: number}>|null}
+ */
 function ownedOf(id, what, buffer) {
   if (buffer.owned === undefined) return null;
   const { owned } = buffer;
-  if (buffer.role !== 'state') refuse(id, `${what}: only state is owned.`);
-  if (!isRecord(owned) || !isCount(owned.by) || !Number.isSafeInteger(owned.row) || owned.row < 1 || Object.keys(owned).some(key => key !== 'by' && key !== 'row')) {
-    refuse(id, `${what}: owned is { by, row }: the parts it is cut into and the elements of one part.`);
+  if (buffer.role !== 'state') refuse(id, 'owned-buffer-state', `${what}: only state is owned.`);
+  const { viewed = 0 } = owned ?? {};
+  if (!isRecord(owned) || !isCount(owned.by) || !Number.isSafeInteger(owned.row) || owned.row < 1 || !isCount(viewed) || (viewed > 0 && owned.row % viewed !== 0) || Object.keys(owned).some(key => !['by', 'row', 'viewed'].includes(key))) {
+    refuse(id, 'owned-record', `${what}: owned is { by, row }: the parts it is cut into and the elements of one part; and viewed, the runs of equal length each part is viewed in.`);
   }
-  if (owned.by * owned.row !== buffer.length) refuse(id, `${what}: ${formatCountOf(owned.by, 'owned part')} of ${formatCountOf(owned.row, 'element')} are not its length (${buffer.length}).`);
-  return Object.freeze({ by: owned.by, row: owned.row });
+  if (owned.by * owned.row !== buffer.length) refuse(id, 'owned-buffer-length', `${what}: ${formatCountOf(owned.by, 'owned part')} of ${formatCountOf(owned.row, 'element')} are not its length (${buffer.length}).`);
+  return Object.freeze({ by: owned.by, row: owned.row, viewed });
+}
+
+/**
+ * The room a run **keeps** entries of stream `keeps` in: owned state of
+ * bytes that its units fill as they need, not each its own part. A program
+ * that reads a stream on many traversals may keep each block's entries as
+ * its units need them, and read them there from then on. What it asks of
+ * the program:
+ *
+ * - the stream says how many bytes every block's entries take so
+ *   (`keeps: (S, params) => { least, most, expected }`, null where a run keeps
+ *   none), and the run gives it room for the most, or what the memory has
+ *   where that is less, or no room where that is less than is expected of
+ *   one that says it is kept `whole` (`StreamRun.keep`, the shape's `keep`): the buffer's
+ *   length follows from it, in as many parts as the units that own it. What
+ *   is expected is said to a person and priced, and decides nothing: a
+ *   buffer takes a machine's memory as it is written, not as it is made;
+ * - how much room it is given changes no phase's units, nor what a unit reads
+ *   of a stream: a planner that tries several makes the streams' shares once
+ *   (`engine/chain.js` `sharesShape`);
+ * - in the first traversal, a unit of a phase that owns the buffer takes the
+ *   room it needs (`c.keep(count)`, elements of it, the first in `c.v`, or −1:
+ *   none is left) and notes where in owned state of its own; it writes the
+ *   buffer nowhere else, and reads there only what unit `u` wrote;
+ * - the plan says once, before it names a block of a later traversal, how many
+ *   blocks every unit kept, the first of the traversal
+ *   (`['kept', stream, blocks]`). It names those no more, and whoever fills
+ *   the stream leaves them out of every later traversal (`filledBlocksOf`
+ *   counts them still: as many as are filled at most). A run that is given no
+ *   room says nothing and names every block of every traversal.
+ *
+ * On handed-over buffers a member's room is its own units' parts, and on
+ * shared memory every member takes from the one buffer (`engine/keep.js`).
+ * Which blocks are kept follows memory and which worker ran which unit: no
+ * byte of a result may. The buffer is not cleared when a run starts.
+ *
+ * @param {Readonly<Program>} program
+ * @param {string} what
+ * @param {Object} buffer
+ * @returns {string|null}
+ */
+function keptOf(program, what, buffer) {
+  if (buffer.keeps === undefined) return null;
+  const { keeps } = buffer;
+  if ((program.streams[keeps]?.keeps ?? null) === null) refuse(program.id, 'program-keeps-stream', `${what} keeps the entries of '${String(keeps)}', which is no stream that says what they take (keeps).`);
+  if ((buffer.type !== 'u8' && buffer.type !== 'i32') || buffer.role !== 'state' || buffer.owned === undefined) refuse(program.id, 'program-keeps-buffer', `${what} keeps a stream's entries: it is owned state of bytes or words (u8, i32).`);
+  return keeps;
+}
+
+/**
+ * The bytes a run's entries of stream `name` take, kept (`keptOf`): `least` at
+ * the least, `most` at the most, `expected` as far as is known before they are
+ * read, `whole` where a room for a share of them is of no use; null for a
+ * stream it keeps none of.
+ *
+ * @param {Readonly<Program>} program
+ * @param {string} name
+ * @param {Readonly<Record<string, number>>} S
+ * @param {Object} params
+ * @returns {{least: number, most: number, expected: number, whole: boolean}|null}
+ */
+export function keptBytesSaid(program, name, S, params) {
+  const said = program.streams[name].keeps?.(S, params) ?? null;
+  if (said !== null && !(isCount(said.least) && isCount(said.expected) && isCount(said.most) && said.expected > 0 && said.least <= said.expected && said.expected <= said.most && [undefined, true, false].includes(said.whole))) {
+    refuse(program.id, 'program-keeps-bytes', `stream '${name}': keeps says the bytes its entries take, kept: { least, most, expected }, whole numbers in that order (least, expected, most), and whole: true where a share of them is not worth its room; or null.`);
+  }
+  return said === null ? null : { least: said.least, most: said.most, expected: said.expected, whole: said.whole === true };
+}
+
+/**
+ * The buffer a run keeps a stream's entries in (`keptOf`), or null: it has
+ * none, or no room was given for it.
+ *
+ * @param {Readonly<Record<string, Readonly<BufferSpec>>>} specs
+ * @returns {Readonly<BufferSpec>|null}
+ */
+export function keepOf(specs) {
+  return Object.values(specs).find(spec => spec.keeps !== null && spec.length > 0) ?? null;
 }
 
 /**
@@ -1122,7 +1355,7 @@ function ownedOf(id, what, buffer) {
 export function unitRowsOf(program, name, S, u) {
   const rows = program.phases[name].rows?.(S, u);
   if (!Array.isArray(rows) || rows.length !== 2 || !isCount(rows[0]) || !Number.isSafeInteger(rows[1]) || rows[1] < rows[0]) {
-    refuse(program.id, `phase '${name}': rows of unit ${u} are ${JSON.stringify(rows)}, not [from, to), 0 <= from <= to.`);
+    refuse(program.id, 'program-unit-rows', `phase '${name}': rows of unit ${u} are ${JSON.stringify(rows)}, not [from, to), 0 <= from <= to.`);
   }
   return rows;
 }
@@ -1154,47 +1387,78 @@ export function pairWrittenBy(program, specs, call, S, P) {
   return probe.found;
 }
 
+/** The buffers of each frozen shape asked for, by its program (`buffersOf`). @type {WeakMap<object, {program: object, specs: Readonly<Record<string, Readonly<BufferSpec>>>}>} */
+const BUFFERS = new WeakMap();
+
 /**
  * A run's buffers: what `program.buffers(S)` declares, checked and frozen,
- * in declaration order.
+ * in declaration order. They follow from the shape alone, so a frozen one
+ * (`shapeOf`) is asked once: a planner that tries many plans, and each
+ * question about a step's work, find them made.
  *
  * @param {Readonly<Program>} program
  * @param {Readonly<Record<string, number>>} S
  * @returns {Readonly<Record<string, Readonly<BufferSpec>>>}
  */
 export function buffersOf(program, S) {
+  const made = BUFFERS.get(S);
+  if (made?.program === program) return made.specs;
+  const specs = declaredBuffers(program, S);
+  if (Object.isFrozen(S)) BUFFERS.set(S, { program, specs });
+  return specs;
+}
+
+/**
+ * What `program.buffers(S)` declares, checked (`buffersOf`).
+ *
+ * @param {Readonly<Program>} program
+ * @param {Readonly<Record<string, number>>} S
+ * @returns {Readonly<Record<string, Readonly<BufferSpec>>>}
+ */
+function declaredBuffers(program, S) {
   const { id } = program;
   const declared = program.buffers(S);
-  if (!isRecord(declared) || Object.keys(declared).length === 0) refuse(id, 'buffers must declare at least one buffer.');
+  if (!isRecord(declared) || Object.keys(declared).length === 0) refuse(id, 'program-buffers-none', 'buffers must declare at least one buffer.');
   /** @type {Record<string, Readonly<BufferSpec>>} */
   const specs = {};
   for (const [name, buffer] of Object.entries(declared)) {
     const what = `buffer '${name}'`;
-    if (!isRecord(buffer)) refuse(id, `${what} must be a record of type, length and role.`);
+    if (!isRecord(buffer)) refuse(id, 'program-buffer-record', `${what} must be a record of type, length and role.`);
     requireKnownKeys(id, buffer, BUFFER_KEYS, what);
     const Type = Object.hasOwn(ELEMENTS, buffer.type) ? ELEMENTS[buffer.type].Type : undefined;
-    if (Type === undefined) refuse(id, `${what}: type is one of ${Object.keys(ELEMENTS).join(', ')}, not '${String(buffer.type)}'.`);
-    if (!isCount(buffer.length)) refuse(id, `${what}: length is ${String(buffer.length)}, not a whole number of elements.`);
-    if (!BUFFER_ROLES.includes(buffer.role)) refuse(id, `${what}: role is one of ${BUFFER_ROLES.join(', ')}, not '${String(buffer.role)}'.`);
-    if (buffer.consumed !== undefined && (buffer.consumed !== true || buffer.role !== 'input')) {
-      refuse(id, `${what}: consumed is true, and only an input can be consumed.`);
+    if (Type === undefined) refuse(id, 'program-buffer-type', `${what}: type is one of ${Object.keys(ELEMENTS).join(', ')}, not '${String(buffer.type)}'.`);
+    if (!isCount(buffer.length)) refuse(id, 'program-buffer-length', `${what}: length is ${String(buffer.length)}, not a whole number of elements.`);
+    const { expected = buffer.length } = buffer;
+    if (expected !== buffer.length && (!isCount(expected) || expected > buffer.length || buffer.role !== 'output')) {
+      refuse(id, 'program-buffer-expected', `${what}: expected is ${String(expected)}: only an output says the elements a run is expected to fill, a whole number of its ${buffer.length} at most.`);
     }
-    if (buffer.over !== undefined && !isName(buffer.over)) refuse(id, `${what}: over names another buffer.`);
+    if (!BUFFER_ROLES.includes(buffer.role)) refuse(id, 'program-buffer-role', `${what}: role is one of ${BUFFER_ROLES.join(', ')}, not '${String(buffer.role)}'.`);
+    if (buffer.consumed !== undefined && (buffer.consumed !== true || buffer.role !== 'input')) {
+      refuse(id, 'program-buffer-consumed', `${what}: consumed is true, and only an input can be consumed.`);
+    }
+    if (buffer.over !== undefined && !isName(buffer.over)) refuse(id, 'program-over-name', `${what}: over names another buffer.`);
+    if (buffer.first !== undefined && (buffer.first !== true || buffer.role !== 'output' || buffer.over !== undefined || buffer.held !== undefined)) {
+      refuse(id, 'program-buffer-first', `${what}: first is true, of an output that lies over nothing and is not held by rows: only calls that run on the first worker write it.`);
+    }
+    if (buffer.forKernels !== undefined && (buffer.forKernels !== true || buffer.role !== 'scratch' || !program.tileKernels)) {
+      refuse(id, 'program-buffer-for-kernels', `${what}: forKernels is true, of scratch of a program that calls the kernels on a memory of the worker's own (tileKernels).`);
+    }
     const stream = buffer.stream ?? null;
-    if ((stream !== null) !== (buffer.role === 'stream')) refuse(id, `${what}: a stream part, and only one, names its stream (role 'stream', stream: name).`);
+    if ((stream !== null) !== (buffer.role === 'stream')) refuse(id, 'program-stream-part-role', `${what}: a stream part, and only one, names its stream (role 'stream', stream: name).`);
     if (stream !== null) {
-      if (!Object.hasOwn(program.streams, stream)) refuse(id, `${what} is a part of stream '${String(stream)}', which the program does not declare.`);
-      if (buffer.over !== undefined || buffer.row !== undefined) refuse(id, `${what}: a stream part lies in its own slots, in no rows and over no other buffer.`);
+      if (!Object.hasOwn(program.streams, stream)) refuse(id, 'program-stream-undeclared', `${what} is a part of stream '${String(stream)}', which the program does not declare.`);
+      if (buffer.over !== undefined || buffer.row !== undefined) refuse(id, 'program-stream-part-place', `${what}: a stream part lies in its own slots, in no rows and over no other buffer.`);
     }
     const row = buffer.row ?? 1;
     if (!Number.isSafeInteger(row) || row < 1 || buffer.length % row !== 0) {
-      refuse(id, `${what}: row is the elements of one of its rows, a whole number its length (${buffer.length}) is a multiple of, not ${String(row)}.`);
+      refuse(id, 'program-buffer-row', `${what}: row is the elements of one of its rows, a whole number its length (${buffer.length}) is a multiple of, not ${String(row)}.`);
     }
     specs[name] = Object.freeze({
       name,
       type: buffer.type,
       Type,
       length: buffer.length,
+      expected,
       row,
       bytes: buffer.length * Type.BYTES_PER_ELEMENT,
       role: buffer.role,
@@ -1202,8 +1466,11 @@ export function buffersOf(program, S) {
       over: buffer.over ?? null,
       stream,
       owned: ownedOf(id, what, buffer),
+      keeps: keptOf(program, what, buffer),
+      forKernels: buffer.forKernels === true,
       pair: pairOf(id, what, buffer),
       held: heldOf(id, what, buffer),
+      first: buffer.first === true,
     });
   }
   // A buffer held by rows finds its rows' entries by row pointers of its own role, which are held whole.
@@ -1211,22 +1478,32 @@ export function buffersOf(program, S) {
     if (spec.held === null) continue;
     const what = `buffer '${spec.name}'`;
     const pointers = Object.hasOwn(specs, spec.held.entries) ? specs[spec.held.entries] : undefined;
-    if (program.wasm) refuse(id, `${what} is held by rows, and a WebAssembly program's kernels take whole buffers: it holds none by rows.`);
     if (pointers === undefined || pointers.role !== spec.role || pointers.type !== 'i32' || pointers.row !== 1 || pointers.held !== null || pointers.length < 1) {
-      refuse(id, `${what} is held by rows of '${spec.held.entries}', which is no buffer of row pointers (an ${spec.role} of 32-bit integers, one a row and one more, held whole).`);
+      refuse(id, 'held-buffer-pointers', `${what} is held by rows of '${spec.held.entries}', which is no buffer of row pointers (an ${spec.role} of 32-bit integers, one a row and one more, held whole).`);
     }
-    if (Object.values(specs).some(under => under.over === spec.name)) refuse(id, `${what} is held by rows: no buffer lies over it.`);
-    if (!Object.values(program.phases).some(phase => phase.rows !== undefined)) refuse(id, `${what} is held by rows, and no phase says the rows its units are about (rows).`);
+    if (Object.values(specs).some(under => under.over === spec.name)) refuse(id, 'program-over-kept-in-parts', `${what} is held by rows: no buffer lies over it.`);
+    if (!Object.values(program.phases).some(phase => phase.rows !== undefined)) refuse(id, 'held-buffer-no-rows', `${what} is held by rows, and no phase says the rows its units are about (rows).`);
   }
+  if (Object.values(specs).filter(spec => spec.keeps !== null).length > 1) refuse(id, 'program-keeps-twice', 'one buffer keeps the entries of one stream (keeps).');
   // A pair's two buffers name each other and are cut alike; the one declared first is laid out whole.
   for (const spec of Object.values(specs)) {
     if (spec.pair === null) continue;
     const what = `buffer '${spec.name}'`;
     const other = Object.hasOwn(specs, spec.pair.with) ? specs[spec.pair.with] : undefined;
-    if (program.wasm) refuse(id, `${what} is one of a pair, and a WebAssembly program's kernels take whole buffers: it declares no pair.`);
-    if (other?.pair?.with !== spec.name || other.name === spec.name) refuse(id, `${what} is paired with '${spec.pair.with}', which is no buffer paired with it.`);
-    if (other.type !== spec.type || other.length !== spec.length || other.pair.part !== spec.pair.part) refuse(id, `${what} and '${other.name}' are a pair: the same type, length and part.`);
-    if (Object.values(specs).some(under => under.over === spec.name)) refuse(id, `${what} is one of a pair: no buffer lies over it.`);
+    if (program.wasm) refuse(id, 'program-wasm-whole-buffers', `${what} is one of a pair, and a WebAssembly program's kernels take whole buffers: it declares no pair.`);
+    if (other?.pair?.with !== spec.name || other.name === spec.name) refuse(id, 'pair-partner', `${what} is paired with '${spec.pair.with}', which is no buffer paired with it.`);
+    if (other.type !== spec.type || other.length !== spec.length || other.pair.part !== spec.pair.part) refuse(id, 'pair-alike', `${what} and '${other.name}' are a pair: the same type, length and part.`);
+    if (Object.values(specs).some(under => under.over === spec.name)) refuse(id, 'program-over-kept-in-parts', `${what} is one of a pair: no buffer lies over it.`);
+  }
+  // Owned state lies in the arena's tail on handed-over buffers, each worker holding its own parts from `c.from`: nothing
+  // lies over it.
+  for (const spec of Object.values(specs)) {
+    if (spec.owned === null) continue;
+    if (Object.values(specs).some(under => under.over === spec.name)) refuse(id, 'program-over-kept-in-parts', `buffer '${spec.name}' is owned state: no buffer lies over it.`);
+  }
+  // An output only the first worker holds lies in its tail alone: nothing lies over it.
+  for (const spec of Object.values(specs)) {
+    if (spec.first && Object.values(specs).some(under => under.over === spec.name)) refuse(id, 'program-over-kept-in-parts', `buffer '${spec.name}' is held by the first worker alone: no buffer lies over it.`);
   }
   for (const [name, spec] of Object.entries(specs)) {
     if (spec.pair === null) continue;
@@ -1237,28 +1514,28 @@ export function buffersOf(program, S) {
     if (spec.over === null) continue;
     const what = `buffer '${spec.name}'`;
     const under = specs[spec.over];
-    if (under === undefined) refuse(id, `${what} is laid over '${spec.over}', which is not a buffer.`);
-    if (spec.role === 'scratch' || spec.role === 'input') refuse(id, `${what}: only a state or an output buffer can be laid over another.`);
-    if (under.role === 'scratch') refuse(id, `${what} is laid over '${spec.over}', a scratch buffer: every worker has its own.`);
-    if (under.role === 'stream') refuse(id, `${what} is laid over '${spec.over}', a stream part: the reader fills its slots while the run goes on.`);
-    if (under.over !== null) refuse(id, `${what} is laid over '${spec.over}', which is itself laid over '${under.over}': name that buffer.`);
-    if (spec.bytes > under.bytes) refuse(id, `${what} (${formatCountOf(spec.bytes, 'byte')}) does not fit over '${spec.over}' (${formatCountOf(under.bytes, 'byte')}).`);
+    if (under === undefined) refuse(id, 'program-over-unknown', `${what} is laid over '${spec.over}', which is not a buffer.`);
+    if (spec.role === 'scratch' || spec.role === 'input') refuse(id, 'program-over-role', `${what}: only a state or an output buffer can be laid over another.`);
+    if (under.role === 'scratch') refuse(id, 'program-over-scratch', `${what} is laid over '${spec.over}', a scratch buffer: every worker has its own.`);
+    if (under.role === 'stream') refuse(id, 'program-over-stream-part', `${what} is laid over '${spec.over}', a stream part: the reader fills its slots while the run goes on.`);
+    if (under.over !== null) refuse(id, 'program-over-nested', `${what} is laid over '${spec.over}', which is itself laid over '${under.over}': name that buffer.`);
+    if (spec.bytes > under.bytes) refuse(id, 'program-over-size', `${what} (${formatCountOf(spec.bytes, 'byte')}) does not fit over '${spec.over}' (${formatCountOf(under.bytes, 'byte')}).`);
   }
   for (const stream of Object.keys(program.streams)) {
     const head = specs.head?.stream === stream ? specs.head : Object.values(specs).find(spec => spec.stream === stream && spec.name === `${stream}Head`);
-    if (!Object.values(specs).some(spec => spec.stream === stream)) refuse(id, `stream '${stream}' has no part: its blocks are delivered into its parts.`);
+    if (!Object.values(specs).some(spec => spec.stream === stream)) refuse(id, 'program-stream-no-part', `stream '${stream}' has no part: its blocks are delivered into its parts.`);
     if (head === undefined || head.type !== 'i32' || head.length !== STREAM_HEAD_LENGTH) {
-      refuse(id, `stream '${stream}' has a head: an i32 part of ${STREAM_HEAD_LENGTH} named 'head' (one stream) or '${stream}Head', [first major, end major, entries, traversal].`);
+      refuse(id, 'program-stream-head', `stream '${stream}' has a head: an i32 part of ${STREAM_HEAD_LENGTH} named 'head' (one stream) or '${stream}Head', [first major, end major, entries, traversal].`);
     }
     if (program.streams[stream].output) {
       const parts = Object.values(specs).filter(spec => spec.stream === stream && spec.name !== head.name);
-      if (parts.length !== 1) refuse(id, `stream '${stream}' is an output stream: beside its head it has one part, the rows of a block (${parts.length} here).`);
+      if (parts.length !== 1) refuse(id, 'program-output-stream-one-part', `stream '${stream}' is an output stream: beside its head it has one part, the rows of a block (${parts.length} here).`);
     }
     if (program.streams[stream].byShare) {
       const form = streamFormOf(specs, stream);
-      for (const part of [form.ptr, form.minor]) {
+      for (const part of form.rows === null ? [form.ptr, form.minor] : []) {
         if (specs[part]?.stream !== stream || specs[part].type !== 'i32') {
-          refuse(id, `stream '${stream}' is delivered by share (its phases say what their units read), so its block is sparse: an i32 part '${form.ptr}' (each major's first entry, and the end) and an i32 part '${form.minor}' (each entry's minor, ascending within a major).`);
+          refuse(id, 'program-stream-share-form', `stream '${stream}' is delivered by share (its phases say what their units read), so its block is whole rows, one part beside its head, or sparse: an i32 part '${form.ptr}' (each major's first entry, and the end) and an i32 part '${form.minor}' (each entry's minor, ascending within a major).`);
         }
       }
     }
@@ -1266,34 +1543,35 @@ export function buffersOf(program, S) {
   const scratchUsed = new Set();
   for (const [name, phase] of Object.entries(program.phases)) {
     for (const buffer of phase.scratch) {
-      if (specs[buffer]?.role !== 'scratch') refuse(id, `phase '${name}' names '${buffer}' among its scratch, which is no scratch buffer.`);
+      if (specs[buffer]?.role !== 'scratch') refuse(id, 'program-scratch-not-scratch', `phase '${name}' names '${buffer}' among its scratch, which is no scratch buffer.`);
       scratchUsed.add(buffer);
     }
     if (phase.overwrites.length > 0) {
       // A block is found by its head, and where it is cut into shares by its majors' first entries and its minors.
       const form = streamFormOf(specs, phase.stream);
       const byShare = program.streams[phase.stream].byShare;
+      if (byShare && form.rows !== null) refuse(id, 'program-overwrites-whole-rows', `phase '${name}' overwrites stream '${phase.stream}', whose blocks are whole rows delivered by share: every worker runs each of its units, and holds the elements its own read alone.`);
       const fixed = byShare ? [form.head, form.ptr, form.minor] : [form.head];
       for (const part of phase.overwrites) {
         if (specs[part]?.stream !== phase.stream || fixed.includes(part)) {
-          refuse(id, `phase '${name}' overwrites '${part}', which is no part of stream '${phase.stream}' it may overwrite: a part of the block it reads, never its head${byShare ? ', its majors\' first entries or its minors, by which a block is found and cut into shares' : ''}.`);
+          refuse(id, 'program-overwrites-part', `phase '${name}' overwrites '${part}', which is no part of stream '${phase.stream}' it may overwrite: a part of the block it reads, never its head${byShare ? ', its majors\' first entries or its minors, by which a block is found and cut into shares' : ''}.`);
         }
       }
     }
     if (phase.folds !== null) {
       const spec = specs[phase.folds];
       // Every worker reads what the units before it left of a tile, so the buffer is state, and no part of it is owned.
-      if (spec?.role !== 'state' || spec.owned !== null) refuse(id, `phase '${name}' folds into '${phase.folds}', which is no state buffer that is not owned.`);
+      if (spec?.role !== 'state' || spec.owned !== null) refuse(id, 'program-folds-state', `phase '${name}' folds into '${phase.folds}', which is no state buffer that is not owned.`);
     }
     for (const owned of phase.owns) {
       const spec = specs[owned];
-      if (spec?.owned === null || spec === undefined) refuse(id, `phase '${name}' owns '${owned}', which is no owned state buffer.`);
-      if (unitsOf(program, name, S) !== spec.owned.by) refuse(id, `phase '${name}' owns '${owned}': its units (${unitsOf(program, name, S)}) are the buffer's parts (${spec.owned.by}).`);
+      if (spec?.role !== 'state') refuse(id, 'program-owns-state', `phase '${name}' owns '${owned}', which is no state buffer.`);
+      if (spec.owned !== null && unitsOf(program, name, S) !== spec.owned.by) refuse(id, 'program-owns-units', `phase '${name}' owns '${owned}': its units (${unitsOf(program, name, S)}) are the buffer's parts (${spec.owned.by}).`);
     }
   }
   // A scratch buffer is made where a phase that names it runs, and counted there: one no phase names is used by none.
   for (const spec of Object.values(specs)) {
-    if (spec.role === 'scratch' && !scratchUsed.has(spec.name)) refuse(id, `scratch '${spec.name}' is named by no phase's scratch: no unit uses it.`);
+    if (spec.role === 'scratch' && !scratchUsed.has(spec.name)) refuse(id, 'program-scratch-unused', `scratch '${spec.name}' is named by no phase's scratch: no unit uses it.`);
   }
   return Object.freeze(specs);
 }
@@ -1314,10 +1592,10 @@ export function bytesOfBuffers(specs) {
  * memory is shared, as the phase says it (`Phase.sends`), checked: the
  * bytes its units' `writes` declare of state, outputs and consumed inputs,
  * apart from an owned buffer's parts in a call that owns it (they stay
- * with the unit's worker until the plan gathers them); none for a phase
- * whose units write scattered elements (its calls run whole on the first
- * worker, which holds the outputs) or that overwrites its block (what it
- * makes stays with each member). A fold's call sends its tiles twice: down
+ * with the unit's worker until the plan gathers them), and from the outputs
+ * where the call runs on the first worker, which holds them (`runsOnFirst`);
+ * none for a phase whose units write scattered elements, or that overwrites
+ * its block (what it makes stays with each member). A fold's call sends its tiles twice: down
  * the members, each tile from one to the next, and then the finished tiles
  * round from the last. What one call sends is under way while
  * the next call's is made (`engine/chain.js`), so a gang's memory is
@@ -1332,7 +1610,7 @@ export function bytesOfBuffers(specs) {
  */
 export function sendsOf(program, name, S, bytes) {
   const sends = program.phases[name].sends(S, bytes);
-  if (!isCount(sends)) refuse(program.id, `phase '${name}': sends is ${String(sends)}, not a whole number of bytes, 0 or more.`);
+  if (!isCount(sends)) refuse(program.id, 'program-sends-count', `phase '${name}': sends is ${String(sends)}, not a whole number of bytes, 0 or more.`);
   return sends;
 }
 
@@ -1349,7 +1627,7 @@ export function sendsOf(program, name, S, bytes) {
  */
 export function requireSent(program, name, S, bytes, sent) {
   const most = sendsOf(program, name, S, bytes);
-  if (sent > most) refuse(program.id, `phase '${name}': a call's units write ${formatCountOf(sent, 'byte')} that cross to other workers, more than the ${formatCountOf(most, 'byte')} its sends says; what a gang holds of them is counted from it.`);
+  if (sent > most) refuse(program.id, 'program-sends-exceeded', `phase '${name}': a call's units write ${formatCountOf(sent, 'byte')} that cross to other workers, more than the ${formatCountOf(most, 'byte')} its sends says; what a gang holds of them is counted from it.`);
 }
 
 /** Elements of a stream's head: `[first major, end major, entries, traversal]` of the block in a slot. */
@@ -1367,21 +1645,45 @@ export function streamHeadOf(specs, stream) {
 }
 
 /**
- * The parts of a sparse block of stream `stream` (one delivered by share):
- * its `head`, `ptr` (each major's first entry, and the end: element `i` for
+ * The parts of a block of stream `stream` in one of the two forms a share is
+ * cut from (`engine/share.js`). A sparse block: its `head`, `ptr` (each major's first entry, and the end: element `i` for
  * major `head[0] + i`) and `minor` (each entry's minor, ascending within a
  * major), named so beside a head named `head` and `<stream>Ptr`,
  * `<stream>Minor` beside `<stream>Head`; and `entries`, every part that
- * holds one element an entry (`minor` among them).
+ * holds one element an entry (`minor` among them). A block of whole rows
+ * (an output stream's, read again): its `head` and the one part beside it,
+ * `rows`, a row a major and an element of it a minor; `ptr` and `minor` are
+ * null.
  *
  * @param {Readonly<Record<string, Readonly<BufferSpec>>>} specs
  * @param {string} stream
- * @returns {{head: string, ptr: string, minor: string, entries: string[]}}
+ * @returns {{head: string, ptr: string|null, minor: string|null, rows: string|null, entries: string[]}}
  */
 export function streamFormOf(specs, stream) {
   const head = streamHeadOf(specs, stream);
   const [ptr, minor] = head === 'head' ? ['ptr', 'minor'] : [`${stream}Ptr`, `${stream}Minor`];
-  return { head, ptr, minor, entries: Object.values(specs).filter(spec => spec.stream === stream && spec.name !== head && spec.name !== ptr).map(spec => spec.name) };
+  const entries = Object.values(specs).filter(spec => spec.stream === stream && spec.name !== head && spec.name !== ptr).map(spec => spec.name);
+  if (entries.length === 1 && specs[ptr] === undefined && entries[0] !== minor) return { head, ptr: null, minor: null, rows: entries[0], entries };
+  return { head, ptr, minor, rows: null, entries };
+}
+
+/**
+ * By the part that holds a stream's rows (`streamFormOf`'s `rows`), the
+ * elements of a row of it: what a unit steps by from one row of the block to
+ * the next where the block is held whole (`UnitContext.row`).
+ *
+ * @param {Readonly<Record<string, Readonly<BufferSpec>>>} specs
+ * @param {Readonly<Record<string, Readonly<StreamRun>>>} streams
+ * @returns {Record<string, number>}
+ */
+export function rowLengthsOf(specs, streams) {
+  /** @type {Record<string, number>} */
+  const lengths = {};
+  for (const [stream, { integers }] of Object.entries(streams)) {
+    const { rows } = streamFormOf(specs, stream);
+    if (rows !== null && integers.row !== undefined) lengths[rows] = integers.row;
+  }
+  return lengths;
 }
 
 /**
@@ -1404,10 +1706,10 @@ export function unitReadOf(program, name, S, a, u, P, into) {
   const { reads } = program.phases[name];
   if (reads === undefined) return false;
   const answer = reads(S, a, u, P, into);
-  if (answer !== undefined) refuse(program.id, `phase '${name}', unit ${u}: reads tells what the unit reads to its last argument (into.majors(from, to) or into.minors(from, to)) and answers nothing, not ${describedAnswer(answer)}.`);
+  if (answer !== undefined) refuse(program.id, 'program-reads-answer', `phase '${name}', unit ${u}: reads tells what the unit reads to its last argument (into.majors(from, to) or into.minors(from, to)) and answers nothing, not ${describedAnswer(answer)}.`);
   if (into.told === 0) return false;
   if (into.told !== 1 || !isCount(into.from) || !isCount(into.to) || into.to < into.from) {
-    refuse(program.id, `phase '${name}', unit ${u}: reads tells one range [from, to) with 0 ≤ from ≤ to, or none; not ${into.told} (the last [${into.from}, ${into.to})).`);
+    refuse(program.id, 'program-reads-range', `phase '${name}', unit ${u}: reads tells one range [from, to) with 0 ≤ from ≤ to, or none; not ${into.told} (the last [${into.from}, ${into.to})).`);
   }
   return true;
 }
@@ -1453,7 +1755,7 @@ export function unitStep(program, call, c, u, t) {
   if (answer === undefined) return false;
   if (answer === AGAIN) return true;
   const iterator = answer !== null && typeof answer === 'object' && typeof (/** @type {{next?: unknown}} */ (answer)).next === 'function';
-  return refuse(program.id, `phase '${call.name}', unit ${u}: a unit answers nothing when it is through, or AGAIN to be run again for its next step (c.step), not ${iterator ? 'an iterator (a long unit runs in steps, not as a generator)' : String(answer)}.`);
+  return refuse(program.id, 'program-unit-answer', `phase '${call.name}', unit ${u}: a unit answers nothing when it is through, or AGAIN to be run again for its next step (c.step), not ${iterator ? 'an iterator (a long unit runs in steps, not as a generator)' : String(answer)}.`);
 }
 
 /**
@@ -1466,7 +1768,7 @@ export function unitStep(program, call, c, u, t) {
  */
 export function unitsOf(program, name, S) {
   const units = program.phases[name].units(S);
-  if (!isCount(units)) refuse(program.id, `phase '${name}': units is ${String(units)}, not a whole number.`);
+  if (!isCount(units)) refuse(program.id, 'program-units-count', `phase '${name}': units is ${String(units)}, not a whole number.`);
   return units;
 }
 
@@ -1507,7 +1809,7 @@ export function tilesOf(program, name, S) {
   const phase = program.phases[name];
   if (phase.folds === null) return 0;
   const tiles = /** @type {(S: Readonly<Record<string, number>>) => number} */ (phase.tiles)(S);
-  if (!isCount(tiles)) refuse(program.id, `phase '${name}': tiles is ${String(tiles)}, not a whole number.`);
+  if (!isCount(tiles)) refuse(program.id, 'program-tiles-count', `phase '${name}': tiles is ${String(tiles)}, not a whole number.`);
   return tiles;
 }
 
@@ -1529,10 +1831,10 @@ export function tilesOf(program, name, S) {
 export function foldTileOf(program, name, S, a, t, P, length, into) {
   into.clear();
   const answer = /** @type {NonNullable<Phase['tile']>} */ (program.phases[name].tile)(S, a, t, P, into);
-  if (answer !== undefined) refuse(program.id, `phase '${name}', tile ${t}: tile tells its range to its last argument (into.tile(from, to)) and answers nothing, not ${describedAnswer(answer)}.`);
+  if (answer !== undefined) refuse(program.id, 'program-tile-answer', `phase '${name}', tile ${t}: tile tells its range to its last argument (into.tile(from, to)) and answers nothing, not ${describedAnswer(answer)}.`);
   if (into.told === 0) return false;
   if (into.told !== 1 || !isCount(into.from) || !isCount(into.to) || into.to < into.from || into.to > length) {
-    refuse(program.id, `phase '${name}', tile ${t}: tile tells one range [from, to) with 0 ≤ from ≤ to ≤ ${length}, or none; not ${into.told} (the last [${into.from}, ${into.to})).`);
+    refuse(program.id, 'program-tile-range', `phase '${name}', tile ${t}: tile tells one range [from, to) with 0 ≤ from ≤ to ≤ ${length}, or none; not ${into.told} (the last [${into.from}, ${into.to})).`);
   }
   return into.to > into.from;
 }
@@ -1575,7 +1877,7 @@ export function requireCounters(program, call, part) {
   if (call.stream === undefined) return;
   for (let i = 0; i < part.length; i++) {
     if (!Number.isSafeInteger(part[i])) {
-      refuse(program.id, `phase '${call.name}' reads stream '${call.stream}', and its partial ${i} is ${String(part[i])}: a call that reads a stream hands back integer counters only; a float it sums goes into its state, folded by a call that reads no stream.`);
+      refuse(program.id, 'program-stream-counters', `phase '${call.name}' reads stream '${call.stream}', and its partial ${i} is ${String(part[i])}: a call that reads a stream hands back integer counters only; a float it sums goes into its state, folded by a call that reads no stream.`);
     }
   }
 }
@@ -1590,6 +1892,8 @@ export function requireCounters(program, call, part) {
  * @property {boolean} [fresh] - The first call naming this block: every block before it is released
  * @property {'gather'} [exchange] - A plan step of owned state
  * @property {string} [buffer] - The owned buffer it gathers
+ * @property {{stream: string, blocks: number}} [kept] - The plan step that says how many blocks of a stream the run
+ *   keeps (`keptOf`); its phase is null
  */
 
 /**
@@ -1601,64 +1905,101 @@ export function requireCounters(program, call, part) {
  * The order of a stream's blocks is checked here, so every executor refuses
  * the same plan at the same call: a call names a block of its stream in
  * non-decreasing order (naming block `b` releases every block before it),
- * and none past the run's last.
+ * and none past the run's last, nor one of a later traversal that the run
+ * said it keeps, nor any of one before it said so where it was given room to
+ * keep some (`keptOf`): whoever fills the stream waits for that word.
+ *
+ * A round the plan says it begins (`Program.rounds`) is kept as `round` and
+ * stepped past here, so an executor sees calls alone: the round is that of
+ * the call answered last.
  *
  * @param {Readonly<Program>} program
  * @param {Readonly<Record<string, number>>} S
  * @param {Object} params
  * @param {Readonly<Record<string, Readonly<StreamRun>>>} [streams] - `checkedStreams`
- * @returns {{next: (merged?: Float64Array) => ({call: PhaseCall, done?: undefined}|{done: {summary: Record<string, number>, lengths: Record<string, number>}, call?: undefined})}}
+ * @returns {{next: (merged?: Float64Array) => ({call: PhaseCall, done?: undefined}|{done: {summary: Record<string, number>, lengths: Record<string, number>}, call?: undefined}), readonly round: number|null, readonly behind: number|null}}
  */
 export function startPlan(program, S, params, streams = checkedStreams(program)) {
   const { id } = program;
   const steps = program.plan(S, params, streamPlansOf(streams));
   /** Per stream: the blocks a run may name, and the last one named. */
-  const named = new Map(Object.entries(streams).map(([name, run]) => [name, { last: -1, total: streamBlocksOf(program, name, S, params, run) }]));
+  const named = new Map(Object.entries(streams).map(([name, run]) => [name, { last: -1, total: streamBlocksOf(program, name, S, params, run), traversal: run.integers.blocks, kept: run.keep > 0 ? -1 : 0 }]));
   /** @type {Set<string>|null} */
   let owned = null;
   /** The buffers gathered since the last phase call: a run of exchanges names each once (`engine/chain.js` counts on it). */
   const exchanged = new Set();
+  const roundsMost = program.rounds?.most(S, params) ?? 0;
+  /** @type {number|null} */
+  let round = null;
   return {
+    /** The round the call answered last is of, or null before the first and in a program that says none. */
+    get round() { return round; },
+    /** The share of the rounds' work done when that round began, or null where the program does not say it. */
+    get behind() {
+      const share = round === null ? null : program.rounds?.behind?.(S, params, round) ?? null;
+      if (share !== null && !(share >= 0 && share < 1)) refuse(id, 'program-rounds-behind', `rounds: behind says ${String(share)} of round ${round}: a share of the rounds' work, from 0 to under 1 while one is under way.`);
+      return share;
+    },
     next(merged) {
-      const step = merged === undefined ? steps.next() : steps.next(merged);
+      let step = merged === undefined ? steps.next() : steps.next(merged);
+      while (!step.done && Array.isArray(step.value) && step.value[0] === ROUND) {
+        const [, begun] = step.value;
+        if (step.value.length !== 2 || !isCount(begun) || begun < 1 || begun > roundsMost) {
+          refuse(id, 'program-round', `plan begins ${JSON.stringify(step.value)}: a round is a whole number from 1 to the most the program says it makes (rounds: ${roundsMost}).`);
+        }
+        round = begun;
+        step = steps.next();
+      }
       if (step.done) {
         const result = step.value;
-        if (!isRecord(result) || !isRecord(result.summary)) refuse(id, 'plan must end with { summary, lengths? }: the numbers a person reads of the run.');
+        if (!isRecord(result) || !isRecord(result.summary)) refuse(id, 'program-plan-end', 'plan must end with { summary, lengths? }: the numbers a person reads of the run.');
         for (const [name, value] of Object.entries(result.summary)) {
-          if (typeof value !== 'number') refuse(id, `plan: the summary's '${name}' is not a number.`);
+          if (typeof value !== 'number') refuse(id, 'program-summary-number', `plan: the summary's '${name}' is not a number.`);
         }
         const lengths = result.lengths ?? {};
-        if (!isRecord(lengths)) refuse(id, 'plan: lengths says how many elements of an output were made, by its name.');
+        if (!isRecord(lengths)) refuse(id, 'program-lengths-record', 'plan: lengths says how many elements of an output were made, by its name.');
         // A later step reads every block of an output stream: one never named would be no block of it.
         for (const [name, order] of named) {
-          if (isOutputStream(program, name) && order.last < order.total - 1) refuse(id, `plan ended having written blocks 0 to ${order.last} of output stream '${name}', of ${order.total}: a run writes every block of an output stream.`);
+          if (isOutputStream(program, name) && order.last < order.total - 1) refuse(id, 'program-output-blocks-unwritten', `plan ended having written blocks 0 to ${order.last} of output stream '${name}', of ${order.total}: a run writes every block of an output stream.`);
         }
         return { done: { summary: { ...result.summary }, lengths: { ...lengths } } };
       }
       const call = step.value;
-      if (!Array.isArray(call) || !isName(call[0])) refuse(id, 'plan yields a phase call: [phase name, ...numbers].');
+      if (!Array.isArray(call) || !isName(call[0])) refuse(id, 'program-plan-call', 'plan yields a phase call: [phase name, ...numbers].');
       const [name, ...a] = call;
       if (EXCHANGES.includes(name)) {
         owned ??= new Set(Object.values(buffersOf(program, S)).filter(spec => spec.owned !== null).map(spec => spec.name));
-        if (a.length !== 1 || !owned.has(/** @type {string} */ (/** @type {unknown} */ (a[0])))) refuse(id, `plan: ['${name}', buffer] names one owned state buffer, not ${JSON.stringify(a)}.`);
+        if (a.length !== 1 || !owned.has(/** @type {string} */ (/** @type {unknown} */ (a[0])))) refuse(id, 'program-exchange-buffer', `plan: ['${name}', buffer] names one owned state buffer, not ${JSON.stringify(a)}.`);
         const buffer = /** @type {string} */ (/** @type {unknown} */ (a[0]));
-        if (exchanged.has(buffer)) refuse(id, `plan: ['${name}', '${buffer}'] follows an exchange of '${buffer}' with no phase call between, which moves nothing the first did not.`);
+        if (exchanged.has(buffer)) refuse(id, 'program-exchange-twice', `plan: ['${name}', '${buffer}'] follows an exchange of '${buffer}' with no phase call between, which moves nothing the first did not.`);
         exchanged.add(buffer);
         return { call: { name, phase: null, a: Object.freeze([]), exchange: /** @type {'gather'} */ (name), buffer } };
       }
+      if (name === KEPT) {
+        const [stream, blocks] = /** @type {[string, number]} */ (/** @type {unknown} */ (a));
+        const order = named.get(stream);
+        if (a.length !== 2 || order === undefined || order.kept >= 0 || order.last >= order.traversal || !isCount(blocks) || blocks > order.traversal) {
+          refuse(id, 'program-kept', `plan: ['${KEPT}', stream, blocks] says once, in the stream's first traversal, how many of its blocks the run keeps in the room it was given; not ${JSON.stringify(call)}.`);
+        }
+        order.kept = blocks;
+        return { call: { name, phase: null, a: Object.freeze([]), kept: Object.freeze({ stream, blocks }) } };
+      }
       const phase = Object.hasOwn(program.phases, name) ? program.phases[name] : undefined;
-      if (phase === undefined) refuse(id, `plan calls '${name}', which is not one of its phases (${Object.keys(program.phases).join(', ')}).`);
+      if (phase === undefined) refuse(id, 'program-phase-unknown', `plan calls '${name}', which is not one of its phases (${Object.keys(program.phases).join(', ')}).`);
       exchanged.clear();
       for (const value of a) {
-        if (typeof value !== 'number' || !Number.isFinite(value)) refuse(id, `plan calls '${name}' with ${String(value)}: a call's arguments are finite numbers.`);
+        if (typeof value !== 'number' || !Number.isFinite(value)) refuse(id, 'program-call-arguments', `plan calls '${name}' with ${String(value)}: a call's arguments are finite numbers.`);
       }
       if (phase.stream === null) return { call: { name, phase, a: Object.freeze(a) } };
       const order = named.get(phase.stream);
       const block = a[0];
       if (!isCount(block) || block >= order.total) {
-        refuse(id, `plan calls '${name}' on block ${String(block)} of stream '${phase.stream}': its first argument is a block, 0 to ${order.total - 1}.`);
+        refuse(id, 'program-call-block', `plan calls '${name}' on block ${String(block)} of stream '${phase.stream}': its first argument is a block, 0 to ${order.total - 1}.`);
       }
-      if (block < order.last) refuse(id, `plan calls '${name}' on block ${block} of stream '${phase.stream}' after block ${order.last}: blocks are named in non-decreasing order, and naming one releases those before it.`);
+      if (block < order.last) refuse(id, 'program-call-block-order', `plan calls '${name}' on block ${block} of stream '${phase.stream}' after block ${order.last}: blocks are named in non-decreasing order, and naming one releases those before it.`);
+      if (block >= order.traversal && (order.kept < 0 || block % order.traversal < order.kept)) {
+        refuse(id, 'program-call-block-kept', `plan calls '${name}' on block ${block} of stream '${phase.stream}', of a later traversal, ${order.kept < 0 ? `before it said which blocks the run keeps ('${KEPT}')` : `whose first ${order.kept} blocks the run keeps`}.`);
+      }
       const fresh = block > order.last;
       order.last = block;
       return { call: { name, phase, a: Object.freeze(a), stream: phase.stream, block, fresh } };
@@ -1680,8 +2021,8 @@ export function outputLengths(program, specs, lengths) {
   const made = {};
   for (const [name, length] of Object.entries(lengths)) {
     const spec = specs[name];
-    if (spec === undefined || spec.role !== 'output') refuse(program.id, `plan: lengths names '${name}', which is not an output.`);
-    if (!isCount(length) || length > spec.length) refuse(program.id, `plan: output '${name}' is said to hold ${String(length)} of the ${formatCountOf(spec.length, 'element')} declared.`);
+    if (spec === undefined || spec.role !== 'output') refuse(program.id, 'program-lengths-output', `plan: lengths names '${name}', which is not an output.`);
+    if (!isCount(length) || length > spec.length) refuse(program.id, 'program-lengths-count', `plan: output '${name}' is said to hold ${String(length)} of the ${formatCountOf(spec.length, 'element')} declared.`);
   }
   for (const spec of Object.values(specs)) {
     if (spec.role === 'output') made[spec.name] = lengths[spec.name] ?? spec.length;
@@ -1700,8 +2041,8 @@ export function outputLengths(program, specs, lengths) {
  */
 function statedWork(program, S, params, done) {
   const work = program.work(S, params, done);
-  if (!Array.isArray(work)) refuse(program.id, 'work must answer a list of { phase, count, calls }, { phase, count, by } and { exchange, buffer, count }.');
-  /** @type {Array<{phase: string, count: number, calls: number}>} */
+  if (!Array.isArray(work)) refuse(program.id, 'program-work-list', 'work must answer a list of { phase, count, calls }, { phase, count, by } and { exchange, buffer, count }.');
+  /** @type {Array<{phase: string, count: number, calls: number, expected?: number}>} */
   const phases = [];
   /** @type {Array<{phase: string, count: number, by: string}>} */
   const within = [];
@@ -1714,29 +2055,32 @@ function statedWork(program, S, params, done) {
   // Whether a phase of it has work the data decide.
   let decided = false;
   for (const stated of work) {
-    if (!isRecord(stated)) refuse(program.id, `work holds ${String(stated)}, not a { phase, count, calls }, a { phase, count, by } or an { exchange, buffer, count }.`);
-    const { phase, by, exchange, buffer, count, calls, atMost } = /** @type {{phase?: unknown, by?: unknown, exchange?: unknown, buffer?: unknown, count?: unknown, calls?: unknown, atMost?: unknown}} */ (stated);
+    if (!isRecord(stated)) refuse(program.id, 'program-work-entry', `work holds ${String(stated)}, not a { phase, count, calls }, a { phase, count, by } or an { exchange, buffer, count }.`);
+    const { phase, by, exchange, buffer, count, calls, atMost, expected } = /** @type {{phase?: unknown, by?: unknown, exchange?: unknown, buffer?: unknown, count?: unknown, calls?: unknown, atMost?: unknown, expected?: unknown}} */ (stated);
     const name = exchange === undefined ? phase : exchange;
-    if (typeof count !== 'number' || !(count >= 0)) refuse(program.id, `work: the count of '${String(name)}' is ${String(count)}, not a number of 0 or more.`);
+    if (typeof count !== 'number' || !(count >= 0)) refuse(program.id, 'program-work-count', `work: the count of '${String(name)}' is ${String(count)}, not a number of 0 or more.`);
     if (exchange === undefined) {
-      if (!isPhase(phase)) refuse(program.id, `work names '${String(phase)}', which is not one of its phases.`);
+      if (!isPhase(phase)) refuse(program.id, 'program-phase-unknown', `work names '${String(phase)}', which is not one of its phases.`);
       if (by === undefined) {
         // A price counts each call of a phase beside its count: a phase says how many times its plan calls it at most.
-        if (!isCount(calls)) refuse(program.id, `work: the calls of '${phase}' are ${String(calls)}, not a whole number of 0 or more (how many times the plan calls it at most).`);
-        if (atMost !== undefined && atMost !== true) refuse(program.id, `work: '${phase}' says its work is the most a run does with atMost: true, or says nothing of it.`);
-        phases.push({ phase, count, calls: /** @type {number} */ (calls) });
+        if (!isCount(calls)) refuse(program.id, 'program-work-calls', `work: the calls of '${phase}' are ${String(calls)}, not a whole number of 0 or more (how many times the plan calls it at most).`);
+        if (atMost !== undefined && atMost !== true) refuse(program.id, 'program-work-at-most', `work: '${phase}' says its work is the most a run does with atMost: true, or says nothing of it.`);
+        if (expected !== undefined && !(atMost === true && typeof expected === 'number' && expected >= 0 && expected <= count)) {
+          refuse(program.id, 'program-work-expected', `work: '${phase}' is expected to do ${String(expected)}: a count of its most work (atMost: true, ${count}) at most, or it says nothing of it.`);
+        }
+        phases.push({ phase, count, calls: /** @type {number} */ (calls), ...(expected === undefined ? {} : { expected: /** @type {number} */ (expected) }) });
         if (atMost === true && count + /** @type {number} */ (calls) > 0) decided = true;
         continue;
       }
       // Work done inside the calls of another phase is that phase's time: it is priced at the workers that phase runs on.
-      if (!isPhase(by) || by === phase) refuse(program.id, `work: '${phase}' is done by '${String(by)}', which is not another of its phases.`);
-      if (calls !== undefined || atMost !== undefined) refuse(program.id, `work: '${phase}' is done inside the calls of '${by}', so it makes no calls of its own and says nothing of them (calls, atMost).`);
+      if (!isPhase(by) || by === phase) refuse(program.id, 'program-work-by', `work: '${phase}' is done by '${String(by)}', which is not another of its phases.`);
+      if (calls !== undefined || atMost !== undefined || expected !== undefined) refuse(program.id, 'program-work-by-calls', `work: '${phase}' is done inside the calls of '${by}', so it makes no calls of its own and says nothing of them (calls, atMost, expected).`);
       within.push({ phase, count, by });
       continue;
     }
-    if (!isExchange(exchange)) refuse(program.id, `work names the exchange '${String(exchange)}'; an exchange of owned state is ${EXCHANGES.map(known => `'${known}'`).join(' or ')}.`);
+    if (!isExchange(exchange)) refuse(program.id, 'program-exchange-unknown', `work names the exchange '${String(exchange)}'; an exchange of owned state is ${EXCHANGES.map(known => `'${known}'`).join(' or ')}.`);
     specs ??= buffersOf(program, S);
-    if (typeof buffer !== 'string' || (specs[buffer]?.owned ?? null) === null) refuse(program.id, `work: ${String(exchange)} names '${String(buffer)}', which is no owned state buffer.`);
+    if (typeof buffer !== 'string' || (specs[buffer]?.owned ?? null) === null) refuse(program.id, 'program-exchange-buffer', `work: ${String(exchange)} names '${String(buffer)}', which is no owned state buffer.`);
     exchanges.push({ exchange, buffer, count });
   }
   return { phases, within, exchanges, decided };
@@ -1751,10 +2095,26 @@ function statedWork(program, S, params, done) {
  * @param {Readonly<Record<string, number>>} S
  * @param {Object} params
  * @param {Record<string, number>} [done] - A run's summary: the work it did, where the data decide it
- * @returns {Array<{phase: string, count: number, calls: number}>}
+ * @returns {Array<{phase: string, count: number, calls: number, expected?: number}>} `expected`: of a count that is the
+ *   most (`StatedWork`), what most runs do
  */
 export function workOf(program, S, params, done) {
   return statedWork(program, S, params, done).phases;
+}
+
+/**
+ * The owned state buffers a run's plan gathers on the first worker, each
+ * once (`exchangesOf`): handed over, the first worker holds each whole
+ * (`engine/layout.js` `chainLayout`, `ChainStep.gathered`).
+ *
+ * @param {Readonly<Program>} program
+ * @param {Readonly<Record<string, number>>} S
+ * @param {Object} params
+ * @returns {ReadonlyArray<string>}
+ */
+export function gatheredOf(program, S, params) {
+  const gathered = exchangesOf(program, S, params).filter(({ exchange, count }) => exchange === 'gather' && count > 0);
+  return Object.freeze([...new Set(gathered.map(({ buffer }) => buffer))]);
 }
 
 /**

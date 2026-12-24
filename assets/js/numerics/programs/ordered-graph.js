@@ -70,9 +70,9 @@ export const orderedGraphBuffers = (S, role) => ({
  * @returns {{n: number, entriesMost: number}}
  */
 export function orderedGraphShapeOf(id, lengths) {
-  if (!(lengths.rowStart >= 1)) throw new RangeError(`Program '${id}': the graph in its order has ${formatCountOf(lengths.rowStart ?? 0, 'row start')}; a graph of n rows has n + 1.`);
+  if (!(lengths.rowStart >= 1)) throw Object.assign(new RangeError(`Program '${id}': the graph in its order has ${formatCountOf(lengths.rowStart ?? 0, 'row start')}; a graph of n rows has n + 1.`), { code: 'ordered-graph-row-starts' });
   if (lengths.column !== lengths.weight) {
-    throw new RangeError(`Program '${id}': the graph in its order holds ${formatCountOf(lengths.column ?? 0, 'column')} and ${formatCountOf(lengths.weight ?? 0, 'weight')}, not one of each an entry.`);
+    throw Object.assign(new RangeError(`Program '${id}': the graph in its order holds ${formatCountOf(lengths.column ?? 0, 'column')} and ${formatCountOf(lengths.weight ?? 0, 'weight')}, not one of each an entry.`), { code: 'ordered-graph-columns' });
   }
   return { n: lengths.rowStart - 1, entriesMost: lengths.column };
 }
@@ -191,10 +191,10 @@ export const ORDERED_GRAPH = defineProgram({
   shape(params, lengths) {
     const { n, entriesMost } = graphShapeOf('ordered-graph', lengths);
     if (lengths.perm !== n || lengths.inv !== n) {
-      throw new RangeError(`Program 'ordered-graph': perm and inv hold ${formatCountOf(lengths.perm ?? 0, 'vertex', 'vertices')} and ${formatCountOf(lengths.inv ?? 0, 'vertex', 'vertices')}: the graph's order (graph-order), one a vertex (${n}).`);
+      throw Object.assign(new RangeError(`Program 'ordered-graph': perm and inv hold ${formatCountOf(lengths.perm ?? 0, 'vertex', 'vertices')} and ${formatCountOf(lengths.inv ?? 0, 'vertex', 'vertices')}: the graph's order (graph-order), one a vertex (${n}).`), { code: 'ordered-graph-permutation' });
     }
     if (lengths.selfWeight !== 0 && lengths.selfWeight !== n) {
-      throw new RangeError(`Program 'ordered-graph': selfWeight holds ${formatCountOf(lengths.selfWeight ?? 0, 'value')}: one a vertex (${n}), or none.`);
+      throw Object.assign(new RangeError(`Program 'ordered-graph': selfWeight holds ${formatCountOf(lengths.selfWeight ?? 0, 'value')}: one a vertex (${n}), or none.`), { code: 'ordered-graph-self-weights' });
     }
     return { n, entriesMost, self: lengths.selfWeight === 0 ? 0 : 1 };
   },

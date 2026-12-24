@@ -64,7 +64,7 @@
  *   `navigator.hardwareConcurrency - 2` (a core each for the reader thread
  *   and the page) and to as many as the pool's memory holds (`memoryBytes`,
  *   at `DECODE_WORKER_BYTES` each, the budget as it is when one may be
- *   made), and terminated once none has had work for `WORKER_IDLE_MS` (the
+ *   made; `decodeWorkerCount`), and terminated once none has had work for `WORKER_IDLE_MS` (the
  *   app's one worker lifetime rule, `workers/idle-retirement.js`), when the
  *   memory model trims the decode-worker share (`trimDecodeWorkers`), or at
  *   once when a store closes
@@ -95,9 +95,10 @@
 
 import { onAbort, abortReason } from '../../utils/abort.js';
 import { decodeWorkerScript } from '../../../workers/scripts.js';
-import { startWorker } from '../../workers/worker-script.js';
+import { startWorker, workerEndedUnheard } from '../../workers/worker-script.js';
 import { WORKER_IDLE_MS } from '../../workers/idle-retirement.js';
 import { fromWire } from '../../utils/error-wire.js';
+import { MEMORIES_A_PAGE } from '../../utils/large-arrays.js';
 import { reportedCores } from '../../utils/machine.js';
 import { DecoderProbe, adoptDecidedDecoders, choiceKey, fixDecoders, forgetDecidedDecoders } from './decoder-choice.js';
 import { decoderMemoryStore, decoderMemoryVersion, keepDecoderDecisions, recallDecoderDecisions } from './decoder-memory.js';
@@ -140,14 +141,15 @@ const BATCH_MESSAGES = 4;
 /**
  * Decode workers to run: a core each for all but the page and the reader
  * thread (four cores when the browser does not say), and no more than
- * `memoryBytes` holds at `DECODE_WORKER_BYTES` each.
+ * `memoryBytes` holds at `DECODE_WORKER_BYTES` each, nor than its share of
+ * the WebAssembly memories a page may have (its codecs make one each).
  *
  * @param {number} memoryBytes
  * @returns {number}
  */
 export function decodeWorkerCount(memoryBytes, environment = globalThis) {
   const cores = reportedCores(environment) ?? 4;
-  return Math.max(0, Math.min(Math.max(1, cores - 2), Math.floor(memoryBytes / DECODE_WORKER_BYTES)));
+  return Math.max(0, Math.min(Math.max(1, cores - 2), MEMORIES_A_PAGE / 3, Math.floor(memoryBytes / DECODE_WORKER_BYTES)));
 }
 
 function defaultCreateWorker() {
@@ -278,13 +280,14 @@ class DecodePool {
    * Answer `job` with its decoded bytes or its error. `decodeMs`: the time
    * its decoder took, measured where it ran (a worker's own, `ms` of its
    * answer), the one rate a decoded chunk notes (`noteDecoded`); null when
-   * it was noted where it was decoded (this thread) or is no chunk.
+   * it was noted where it was decoded (this thread) or is no chunk. `ready`:
+   * that time is of decoding alone (its answer's).
    */
-  settle(job, value, error, decodeMs = null) {
+  settle(job, value, error, decodeMs = null, ready = false) {
     if (job.settled) return;
     job.settled = true;
     job.stopWaiting?.();
-    if (error === null && job.kind !== 'run' && decodeMs !== null && value instanceof Uint8Array) noteDecoded(value.length, decodeMs);
+    if (error === null && job.kind !== 'run' && decodeMs !== null && value instanceof Uint8Array) noteDecoded(value.length, decodeMs, ready);
     if (error !== null) job.reject(error);
     else job.resolve(value);
   }
@@ -293,7 +296,7 @@ class DecodePool {
   runHere(job) {
     if (job.settled) return;
     if (job.transferred) {
-      this.settle(job, null, new Error('A decode worker stopped while decoding a chunk it was given; read it again.'));
+      this.settle(job, null, Object.assign(new Error('A decode worker stopped while decoding a chunk it was given; read it again.'), { code: 'decode-worker-stopped' }));
       return;
     }
     Promise.resolve().then(() => decodedHere(job)).then(
@@ -393,7 +396,8 @@ class DecodePool {
     worker.addEventListener('message', event => this.onResult(holder, event.data));
     worker.addEventListener('error', event => {
       event.preventDefault?.();
-      this.onWorkerFailed(holder);
+      // One the browser ended unheard (for memory) had started: workers run here.
+      this.onWorkerFailed(holder, { started: workerEndedUnheard(event) });
     });
     worker.addEventListener('messageerror', () => this.onWorkerFailed(holder));
     this.workers.push(holder);
@@ -435,11 +439,12 @@ class DecodePool {
     // buffer other chunks share, and a structured clone of a view would copy
     // all of it. The copy is transferred, never cloned.
     const transfer = job.owned === true && holder.answered && spansBuffer(job.input);
-    const input = transfer ? job.input : job.input.slice();
-    job.transferred = transfer;
-    const { choices, check } = this.choose([job]);
-    this.keepSample(job);
     try {
+      // The copy is as large as the chunk: refused for memory, it is the read's failure, as a refused message is.
+      const input = transfer ? job.input : job.input.slice();
+      job.transferred = transfer;
+      const { choices, check } = this.choose([job]);
+      this.keepSample(job);
       holder.worker.postMessage({ id: job.id, kind: job.kind, description: job.description, input, choices, check }, [input.buffer]);
     } catch (error) {
       holder.jobs.delete(job.id);
@@ -450,14 +455,18 @@ class DecodePool {
   /**
    * Keep a copy of `job`'s chunk to measure its key's decoders on, while
    * the key is not measured here and holds fewer copies than the pool has
-   * workers.
+   * workers. Without memory for a copy, none is kept: the read goes on.
    */
   keepSample(job) {
     const key = job.choice?.key;
     if (key === undefined || !this.probe.undecided(key)) return;
     const samples = this.samples.get(key) ?? [];
     if (samples.length >= Math.max(1, this.size)) return;
-    samples.push({ kind: job.kind, description: job.description, input: job.input.slice() });
+    try {
+      samples.push({ kind: job.kind, description: job.description, input: job.input.slice() });
+    } catch {
+      return;
+    }
     this.samples.set(key, samples);
   }
 
@@ -493,8 +502,8 @@ class DecodePool {
       const id = this.nextId++;
       const job = { id, explore: true, sample, choice, holder, startedAt: performance.now() };
       holder.jobs.set(id, job);
-      const input = sample.input.slice();
       try {
+        const input = sample.input.slice();
         holder.worker.postMessage({
           id, kind: sample.kind, description: sample.description, input, choices: { [choice.key]: choice.decoder }, check: choice.check,
         }, [input.buffer]);
@@ -549,7 +558,7 @@ class DecodePool {
     try {
       const key = job.context ?? null;
       if (key !== null && !holder.contexts.has(key)) {
-        if (!this.contexts.has(key)) throw new Error(`The decode context '${key}' was released before its work was done.`);
+        if (!this.contexts.has(key)) throw Object.assign(new Error(`The decode context '${key}' was released before its work was done.`), { code: 'decode-context-released' });
         holder.worker.postMessage({ context: key, data: this.contexts.get(key) });
         holder.contexts.add(key);
       }
@@ -570,22 +579,22 @@ class DecodePool {
     const id = this.nextId++;
     let total = 0;
     for (const job of live) total += job.input.length;
-    const input = new Uint8Array(total);
-    const items = [];
-    let at = 0;
-    for (const job of live) {
-      job.id = id;
-      job.holder = holder;
-      job.startedAt = performance.now();
-      input.set(job.input, at);
-      items.push({ kind: job.kind, description: job.description, start: at, end: at + job.input.length });
-      at += job.input.length;
-    }
-    holder.jobs.set(id, live);
-    this.probe.disturbed();
-    this.lastReadAt = performance.now();
-    const { choices, check } = this.choose(live);
     try {
+      const input = new Uint8Array(total);
+      const items = [];
+      let at = 0;
+      for (const job of live) {
+        job.id = id;
+        job.holder = holder;
+        job.startedAt = performance.now();
+        input.set(job.input, at);
+        items.push({ kind: job.kind, description: job.description, start: at, end: at + job.input.length });
+        at += job.input.length;
+      }
+      holder.jobs.set(id, live);
+      this.probe.disturbed();
+      this.lastReadAt = performance.now();
+      const { choices, check } = this.choose(live);
       holder.worker.postMessage({ id, items, input, choices, check }, [input.buffer]);
     } catch (error) {
       holder.jobs.delete(id);
@@ -619,12 +628,12 @@ class DecodePool {
         const result = message.results?.[index];
         if (result === undefined) this.runHere(item);
         else if (result.error !== undefined) this.settle(item, null, item.revive(result.error));
-        else this.settle(item, result.output, null, result.ms ?? null);
+        else this.settle(item, result.output, null, result.ms ?? null, result.ready === true);
       });
     } else if (message.error !== undefined) {
       this.settle(job, null, job.revive(message.error));
     } else {
-      this.settle(job, message.output, null, message.ms ?? null);
+      this.settle(job, message.output, null, message.ms ?? null, message.ready === true);
     }
   }
 
@@ -657,11 +666,16 @@ class DecodePool {
   }
 
   /**
-   * A worker stopped (it failed to load, or crashed): its tasks are decoded
-   * here, from the caller's bytes. One that never answered means workers
-   * cannot run here at all.
+   * A worker stopped (it failed to load, crashed, or the browser ended it):
+   * its tasks are decoded here, from the caller's bytes, and the next ones
+   * go to a new worker. One that never answered, and is not known to have
+   * started (`started`: it was ended unheard, `workerEndedUnheard`), means
+   * workers cannot run here at all.
+   *
+   * @param {object} holder
+   * @param {{ started?: boolean }} [options]
    */
-  onWorkerFailed(holder) {
+  onWorkerFailed(holder, { started = false } = {}) {
     const index = this.workers.indexOf(holder);
     if (index < 0) return;
     this.workers.splice(index, 1);
@@ -670,7 +684,7 @@ class DecodePool {
     } catch {
       // Already stopped.
     }
-    if (!holder.answered) this.noWorkers = true;
+    if (!holder.answered && !started) this.noWorkers = true;
     const jobs = [...holder.jobs.values()].flat().filter(job => job.explore !== true);
     holder.jobs.clear();
     this.probe.disturbed();
@@ -734,7 +748,7 @@ class DecodePool {
       // Canceled jobs stay in the queue until it reaches them; they do not wait.
       queued: this.queues.reduce((count, queue) => count + queue.reduce((n, job) => n + (job.settled ? 0 : 1), 0), 0),
       inThreadOnly: this.noWorkers,
-      decodedBytesPerMs,
+      decodedBytesPerMs: decodedBytesPerMs(),
       // What each family's decoders measured, and which was kept (by key).
       decoders: this.probe.summary(),
     };
@@ -746,20 +760,44 @@ class DecodePool {
  * decoder's own time: on a worker, from the start of its decode there to its
  * end (`decode-worker.js`, its answer's `ms`: never the wait behind the
  * worker's other task, a new worker's start or the messages either way); in
- * this thread, from the start of its decode here. An exponential moving
- * average over chunks (weight 1/8 for the newest, as a smoothed round trip
- * is kept in `link.js`), null until a chunk is decoded. What one decoder
+ * this thread, from the start of its decode here. The bytes over the time
+ * of the chunks decoded last, each weighing what it decoded and forgotten
+ * by the bytes decoded since (`RATE_RESTS_ON_BYTES`): a chunk of a few bytes
+ * takes a decoder about as long as one of many thousands, so an average of
+ * the chunks' own rates would say how a file's many small chunks decode (a
+ * path, a shape, an array's strings), not how a matrix's bytes do. A chunk
+ * decoded between two ticks of the clock counts with its bytes and no time:
+ * a clock of whole milliseconds says 0 of most small chunks and 1 of the
+ * rest, and right of them all.
+ *
+ * Two kinds of chunk take longer than decoding does: a worker's first of its
+ * decoders, which loads and compiles them, and one decoded in this thread,
+ * whose time holds whatever else the thread did before its answer. They are
+ * all there is while a file opens, so they are summed apart (`starting`) and
+ * say the rate until a decoder that was running decoded a chunk (`ready`).
+ *
+ * Null until the clock moved while a chunk was decoded. What one decoder
  * gives, which `progressive-open.js` `decodingRate` multiplies by the chunks
  * decoded at once; a measure for whoever tunes work to the machine, never a
  * limit.
- * @type {number|null}
  */
-let decodedBytesPerMs = null;
+const decodedLast = { ready: { bytes: 0, ms: 0 }, starting: { bytes: 0, ms: 0 } };
 
-function noteDecoded(bytes, ms) {
-  if (!(ms > 0) || bytes <= 0) return;
-  const rate = bytes / ms;
-  decodedBytesPerMs = decodedBytesPerMs === null ? rate : 0.875 * decodedBytesPerMs + 0.125 * rate;
+/** The decoded bytes the measure rests on, about: eight blocks of 256 KiB, so it follows how busy the machine is. */
+const RATE_RESTS_ON_BYTES = 2 ** 21;
+
+/** @returns {number|null} */
+function decodedBytesPerMs() {
+  const { bytes, ms } = decodedLast.ready.ms > 0 ? decodedLast.ready : decodedLast.starting;
+  return ms > 0 ? bytes / ms : null;
+}
+
+function noteDecoded(bytes, ms, ready = false) {
+  if (!(ms >= 0) || bytes <= 0) return;
+  const last = ready ? decodedLast.ready : decodedLast.starting;
+  const kept = Math.exp(-bytes / RATE_RESTS_ON_BYTES);
+  last.bytes = last.bytes * kept + bytes;
+  last.ms = last.ms * kept + ms;
 }
 
 /**
@@ -930,7 +968,7 @@ export function trimDecodeWorkers(memoryBytes) {
  * many at once (`size`; 0 before the pool is made).
  */
 export function decodePoolStats() {
-  return pool === null ? { workers: 0, size: 0, running: 0, runningBackground: 0, queued: 0, inThreadOnly: false, decodedBytesPerMs, decoders: {} } : pool.stats();
+  return pool === null ? { workers: 0, size: 0, running: 0, runningBackground: 0, queued: 0, inThreadOnly: false, decodedBytesPerMs: decodedBytesPerMs(), decoders: {} } : pool.stats();
 }
 
 /**
@@ -958,5 +996,5 @@ export function configureDecodePool(options = {}) {
   forgetDecidedDecoders();
   fixDecoders(options.decoders ?? {});
   // Its workers are others: how fast they decode is measured afresh.
-  decodedBytesPerMs = null;
+  for (const last of Object.values(decodedLast)) Object.assign(last, { bytes: 0, ms: 0 });
 }

@@ -48,11 +48,12 @@ import { viewPart } from '../../state/domains/view-list.js';
 import { analysisEntryPart } from '../../state/domains/analysis.js';
 import { computedPart } from '../../compute/computed-value.js';
 import { hashShape } from '../../history/value-pool.js';
-import { resultDataOf } from '../bridge/mcp-content.js';
+import { resultValueOf } from '../bridge/mcp-content.js';
 import { bytesOfBase64 } from '../../../utils/byte-text.js';
 import { setWorkingSet } from '../../../data/memory-budget.js';
 import { getPlotTheme } from '../../analysis/shared/plot-theme.js';
 import { receivedFigure } from '../../session/session-figures.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /** The memory part the chat's images are counted under (`setWorkingSet`). */
 const FIGURE_MEMORY_PART = 'chat figures';
@@ -93,7 +94,7 @@ const AT_ITS_RESULT = Object.freeze({
  * that part (`FigurePart`). A view's picture draws the cells as the view
  * shows them; an analysis's, its window's entry (settings and result);
  * Detailed draws that entry with the open cells and the view's field and
- * filters; a diagnostic, its computed result. The page's theme is not among
+ * filters; the figure page, the pictures it keeps; a diagnostic, its computed result. The page's theme is not among
  * them: a card follows the theme by drawing again (`figure-card.js`). A kind
  * of picture is a row.
  * @type {Readonly<Record<string, {tool: string, domains: readonly string[], parts: Readonly<Record<string, FigurePart>>}>>}
@@ -113,6 +114,7 @@ export const FIGURE_KINDS = Object.freeze({
     domains: Object.freeze(['analysis', 'cells', 'active-field', 'filters']),
     parts: Object.freeze({ analysis: AT_ITS_WINDOW }),
   }),
+  page: Object.freeze({ tool: 'view.picture', domains: Object.freeze(['figure']), parts: Object.freeze({}) }),
   diagnostic: Object.freeze({ tool: 'analysis.picture', domains: Object.freeze(['computed']), parts: Object.freeze({ computed: AT_ITS_RESULT }) }),
 });
 
@@ -156,7 +158,7 @@ export function isFigureRecipe(recipe) {
 export function requireFigureRecipe(recipe) {
   if (isFigureRecipe(recipe)) return recipe;
   const tool = recipe !== null && typeof recipe === 'object' ? /** @type {{tool?: unknown}} */ (recipe).tool : undefined;
-  throw new TypeError(`A figure's recipe names ${typeof tool === 'string' ? `the action ${JSON.stringify(tool)}` : 'no action'}, which is not the picture read of its kind, so it is never drawn`);
+  throw new ContractError('conversation-figure-recipe', `A figure's recipe names ${typeof tool === 'string' ? `the action ${JSON.stringify(tool)}` : 'no action'}, which is not the picture read of its kind, so it is never drawn`);
 }
 
 /** The id of the next figure of a conversation. */
@@ -171,14 +173,7 @@ function figureNote(id) {
 
 /** The result's data (its JSON), or null when it has none that reads. */
 function resultJson(result) {
-  const text = result.content.find(item => item.type === 'text')?.text ?? '';
-  const data = resultDataOf(text);
-  if (data === null) return null;
-  try {
-    return JSON.parse(data);
-  } catch {
-    return null;
-  }
+  return resultValueOf(result.content.find(item => item.type === 'text')?.text ?? '');
 }
 
 /**
@@ -260,19 +255,19 @@ function sameFigureState(a, b) {
 }
 
 /**
- * The step a tracker shows now, `{id, label}`, or null (no history).
- * @param {{headId: string, steps: Map<string, {label: string}>}|null} tracker
+ * The step a history shows now, `{id, label}`, or null (no history).
+ * @param {{headId: string, steps: Map<string, {label: string}>}|null} history
  */
-function shownStep(tracker) {
-  const step = tracker?.steps.get(tracker.headId) ?? null;
-  return step === null ? null : { id: tracker.headId, label: step.label };
+function shownStep(history) {
+  const step = history?.steps.get(history.headId) ?? null;
+  return step === null ? null : { id: history.headId, label: step.label };
 }
 
 /**
  * @typedef {{
  *   tool: string, params: object, of: object, kind: string, title: string|null,
  *   size: {width: number, height: number}|null,
- *   step: {id: string, label: string}|null, tracker: string|null, state: Record<string, string>|null, at: number,
+ *   step: {id: string, label: string}|null, history: string|null, state: Record<string, string>|null, at: number,
  * }} FigureRecipe
  */
 
@@ -299,17 +294,17 @@ export async function takeFigure({ conversation, definition, args, result, histo
   const id = nextFigureId(conversation);
   const json = resultJson(result);
   const of = figureTargetOf(json);
-  const kind = figureKindOf(of);
+  const kind = args?.source === 'page' ? 'page' : figureKindOf(of);
   const params = resolvedParams(definition, args, of);
-  const tracker = history?.active ?? null;
+  const tree = history?.active ?? null;
   /** @type {FigureRecipe} */
   const recipe = {
     tool: definition.type, params, of, kind,
-    title: typeof json?.title === 'string' ? json.title : of.label ?? of.view ?? null,
+    title: typeof json?.title === 'string' ? json.title : kind === 'page' ? 'Figure page' : of.label ?? of.view ?? null,
     size: Number.isInteger(json?.width) && Number.isInteger(json?.height) ? { width: json.width, height: json.height } : null,
-    step: shownStep(tracker), tracker: tracker?.id ?? null, state: null, at: now,
+    step: shownStep(tree), history: tree?.id ?? null, state: null, at: now,
   };
-  if (tracker !== null && before !== null) {
+  if (tree !== null && before !== null) {
     const after = history.shownHashes();
     // The state moved while it was drawn: what it shows is no state the history names.
     if (FIGURE_KINDS[kind].domains.every(domain => before[domain] === after[domain])) {
@@ -351,22 +346,36 @@ export async function drawFigure(actions, recipe, size = null) {
 }
 
 /**
+ * Where a figure stands when that needs no comparison of states, or null
+ * when its state is to be compared (`figureStanding`, which says the words).
+ * @param {object|null} history
+ * @param {FigureRecipe} recipe
+ * @returns {'gone'|'elsewhere'|'loading'|'unsettled'|null}
+ */
+export function standingUncompared(history, recipe) {
+  if (recipe.state === null || recipe.step === null) return 'unsettled';
+  const tree = history?.active ?? null;
+  if (tree === null || tree.id !== recipe.history) return 'elsewhere';
+  if (!tree.steps.has(recipe.step.id)) return 'gone';
+  return history.loading === true ? 'loading' : null;
+}
+
+/**
  * Where a figure stands against the history shown now: `live` (every
  * domain it depends on as when it was drawn: drawing it again draws the
  * same), `changed` (one differs: its step can be shown), `gone` (its step is
- * no longer in the tracker), `elsewhere` (another dataset or tracker is
- * shown), `unsettled` (drawn while the state moved, or with no history: no
+ * no longer in the history), `elsewhere` (another dataset or history is
+ * shown), `loading` (a load shows its history and still puts back its head,
+ * `history.loading`: what is shown is on its way, so nothing is compared
+ * yet), `unsettled` (drawn while the state moved, or with no history: no
  * state to compare).
  * @param {object|null} history - the dataset's history shown (`history/current.js`), or null
  * @param {FigureRecipe} recipe
- * @returns {Promise<'live'|'changed'|'gone'|'elsewhere'|'unsettled'>}
+ * @returns {Promise<'live'|'changed'|'gone'|'elsewhere'|'loading'|'unsettled'>}
  */
 export async function figureStanding(history, recipe) {
-  if (recipe.state === null || recipe.step === null) return 'unsettled';
-  const tracker = history?.active ?? null;
-  if (tracker === null || tracker.id !== recipe.tracker) return 'elsewhere';
-  if (!tracker.steps.has(recipe.step.id)) return 'gone';
-  return sameFigureState(await figureStateNow(history, recipe.kind, recipe.params), recipe.state) ? 'live' : 'changed';
+  return standingUncompared(history, recipe)
+    ?? (sameFigureState(await figureStateNow(history, recipe.kind, recipe.params), recipe.state) ? 'live' : 'changed');
 }
 
 /**

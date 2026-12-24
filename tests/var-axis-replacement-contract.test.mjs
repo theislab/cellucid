@@ -5,7 +5,7 @@
  * - a view colored by a gene keeps it by name, at its new position, with its
  *   filter, and shows the new values;
  * - a gene missing from the new list is dropped and reported, and that view
- *   loses its gene coloring (and so its gene filter);
+ *   loses its gene coloring;
  * - obs state, the cell mask and the highlight are untouched;
  * - on the same var axis a gene is its position (another name for the same
  *   column), and when the matrix is the same its values are carried;
@@ -17,6 +17,7 @@ import test from 'node:test';
 import { DataState } from '../assets/js/app/state/core/data-state.js';
 import { createInMemoryDimensionManager } from '../assets/js/data/dimension-manager.js';
 import { RAW_VALUES } from '../assets/js/data/expression-transform.js';
+import { settle } from './helpers/virtual-time.mjs';
 
 const N = 4;
 
@@ -137,7 +138,7 @@ test('views keep their genes by name on a new gene list, with their filters', as
   assert.equal(state.activeViewId, 'live');
   assert.equal(state.getVarAxisGeneration(), 1);
   assert.equal(state.getVarAxisGeneCount(), 3);
-  assert.deepEqual(events, [{ generation: 1, dropped: [] }]);
+  assert.deepEqual(events, [{ generation: 1 }]);
 });
 
 test('a gene missing from the new list is dropped, and that view loses its gene coloring', async () => {
@@ -148,13 +149,53 @@ test('a gene missing from the new list is dropped, and that view loses its gene 
     sameAxis: false,
     sameMatrix: false,
   });
-  assert.deepEqual(step.dropped, ['C']);
+  // No new value of B lies within its filter, 15 to 35.
+  assert.deepEqual(step.dropped, [
+    { gene: 'B', lost: ['filter'], why: 'values' },
+    { gene: 'C', lost: ['coloring'], why: 'not-listed' },
+  ]);
   step.commit();
   assert.equal(activeGene(state, 'live').key, 'B');
   assert.equal(activeGene(state, 'live').index, 0);
   assert.equal(activeGene(state, 'snap_1'), null);
   assert.equal(state.viewContexts.get('snap_1').activeFieldSource, null);
   assert.equal(state.activeViewId, 'live');
+});
+
+test('a copy of a gene keeps its views and its choices, with the gene\'s new values, wherever its gene is on the new list', async () => {
+  const { state } = await makeState();
+  // The live view is colored by a copy of B, the kept view by a copy of that copy, which it filters by, too.
+  const first = await state.duplicateField('var', 1, { newKey: 'My B' });
+  await state.ensureVarFieldLoaded(first.newFieldIndex, { silent: true });
+  state.varData.fields[first.newFieldIndex]._colormapId = 'magma';
+  state.setActiveVarField(first.newFieldIndex);
+  state.setActiveView('snap_1');
+  const at = state.varData.fields.findIndex(field => field.key === 'My B');
+  const second = await state.duplicateField('var', at, { newKey: 'My B again' });
+  await state.ensureVarFieldLoaded(second.newFieldIndex, { silent: true });
+  state.varData.fields[second.newFieldIndex]._continuousFilter = { min: 15, max: 35 };
+  state.setActiveVarField(second.newFieldIndex);
+  state.setActiveView('live');
+
+  const replace = (keys, values) => state.stageVarAxisReplacement({ transform: RAW_VALUES,
+    geneList: geneList(keys), varFieldLoader: loaderFor(values, []), sameAxis: false, sameMatrix: false });
+  const step = await replace(['C', 'D', 'B'], { B: [11, 21, 31, 41], C: [5, 6, 7, 8], D: [0, 0, 0, 1] });
+  assert.deepEqual(step.dropped, []);
+  step.commit();
+  const live = activeGene(state, 'live');
+  assert.deepEqual([live.key, live.values, live.field._colormapId], ['My B', [11, 21, 31, 41], 'magma']);
+  const kept = activeGene(state, 'snap_1');
+  assert.deepEqual([kept.key, kept.values, kept.field._continuousFilter], ['My B again', [11, 21, 31, 41], { min: 15, max: 35 }]);
+
+  // Its gene is not on the next list: each copy says so by its own name.
+  const gone = await replace(['C'], { C: [5, 6, 7, 8] });
+  assert.deepEqual(gone.dropped, [
+    { gene: 'B', lost: ['filter'], why: 'not-listed' },
+    { gene: 'My B', lost: ['coloring', 'filter'], why: 'not-listed' },
+    { gene: 'My B again', lost: ['coloring', 'filter'], why: 'not-listed' },
+  ]);
+  gone.commit();
+  assert.deepEqual([activeGene(state, 'live'), activeGene(state, 'snap_1')], [null, null]);
 });
 
 test('on the same var axis a gene is its position, whatever it is now called', async () => {
@@ -199,7 +240,7 @@ test('the same axis with another matrix keeps positions and reads the new values
       sameAxis: false,
       sameMatrix: true,
     }),
-    /One matrix has one var axis/
+    { code: 'gene-axis-twice' }
   );
 });
 
@@ -231,13 +272,13 @@ test('an empty gene list needs no loader', async () => {
     sameAxis: false,
     sameMatrix: false,
   });
-  assert.deepEqual(step.dropped.sort(), ['B', 'C']);
+  assert.deepEqual(step.dropped.map(({ gene, lost }) => [gene, ...lost]), [['B', 'coloring', 'filter'], ['C', 'coloring']]);
   step.commit();
   assert.equal(state.getVarAxisGeneCount(), 0);
   assert.equal(state.activeFieldSource, null);
   await assert.rejects(
     state.stageVarAxisReplacement({ transform: RAW_VALUES, geneList: geneList(['B']), varFieldLoader: null, sameAxis: false, sameMatrix: false }),
-    /field loader/
+    { code: 'gene-axis-loader' }
   );
 });
 
@@ -245,6 +286,15 @@ test('a gene field of a replaced list is located on the list in use: by position
   const { state } = await makeState();
   const [a, b, c] = state.varData.fields;
   assert.equal(state.locateVarField(b), 1);
+  // Another view's fields are of the same genes; a copy is found by what it is, wherever each view lists it.
+  const kept = [...state.viewContexts.get('snap_1').varData.fields];
+  const locateKept = () => kept.slice(0, 3).map(field => state.locateVarField(field));
+  assert.deepEqual(locateKept(), [0, 1, 2]);
+  await state.duplicateField('var', 1, { newKey: 'B2' });
+  const copy = state.varData.fields[3];
+  state.setActiveView('snap_1');
+  assert.equal(state.varData.fields[state.locateVarField(copy)].key, 'B2');
+  state.setActiveView('live');
 
   // The same axis under other names (or the same matrix read another way):
   // the same column, whatever it is called now.
@@ -256,6 +306,7 @@ test('a gene field of a replaced list is located on the list in use: by position
   });
   renamed.commit();
   assert.deepEqual([a, b, c].map(field => state.locateVarField(field)), [0, 1, 2]);
+  assert.deepEqual(locateKept(), [0, 1, 2]);
   assert.equal(state.varData.fields[state.locateVarField(c)].key, 'c1');
 
   // Another axis: by name, through every replacement since.
@@ -267,8 +318,43 @@ test('a gene field of a replaced list is located on the list in use: by position
   });
   other.commit();
   assert.deepEqual([a, b, c].map(field => state.locateVarField(field)), [2, -1, 0]);
+  assert.deepEqual(locateKept(), [2, -1, 0]);
   // A field of the list in use is where it is.
   assert.equal(state.locateVarField(state.varData.fields[1]), 1);
+});
+
+test('a gene and a field being read are read to their end when another view is selected, once for every view; a gene list replaced ends the read', async () => {
+  const { state } = await makeState();
+  const link = [];
+  const slow = () => new Promise(resolve => { link.push(() => resolve({ loaded: true, values: Float32Array.from([1, 2, 3, 4]) })); });
+  state.setVarFieldLoader(slow);
+  state.setFieldLoader(slow);
+  state._obsFieldDescriptors = Object.freeze([{ key: 'leiden' }, { key: 'score' }]);
+  for (const view of [state, state.viewContexts.get('snap_1')]) view.obsData.fields.push({ key: 'score', kind: 'continuous', loaded: false });
+  const [gene, score] = [state.varData.fields[0], state.obsData.fields[1]];
+  const reading = [state.ensureVarFieldLoaded(0, { silent: true }), state.ensureFieldLoaded(1, { silent: true })];
+  await settle();
+  assert.equal(link.length, 2);
+  state.setActiveView('snap_1');
+  for (const answer of link) answer();
+  assert.deepEqual(await Promise.all(reading), [gene, score]);
+  assert.ok(gene.loaded && score.loaded);
+  // The view selected has them without another read.
+  await Promise.all([state.ensureVarFieldLoaded(0, { silent: true }), state.ensureFieldLoaded(1, { silent: true })]);
+  assert.equal(link.length, 2);
+
+  const { state: other } = await makeState();
+  other.setVarFieldLoader(slow);
+  const older = other.ensureVarFieldLoaded(0, { silent: true });
+  const ended = assert.rejects(older, { name: 'AbortError' });
+  await settle();
+  assert.equal(link.length, 3);
+  other.setActiveView('snap_1');
+  const step = await other.stageVarAxisReplacement({ transform: RAW_VALUES,
+    geneList: geneList(['A', 'B', 'C']), varFieldLoader: loaderFor({ A: [1, 1, 1, 1], B: [2, 2, 2, 2], C: [3, 3, 3, 3] }, []), sameAxis: true, sameMatrix: false });
+  step.commit();
+  link[2]();
+  await ended;
 });
 
 test('a gene or a field with nothing to draw is refused before the active field changes: the view stays what it shows', async () => {
@@ -281,12 +367,12 @@ test('a gene or a field with nothing to draw is refused before the active field 
   empty.loaded = true;
   const shown = { gene: state.activeVarFieldIndex, field: state.activeFieldIndex, source: state.activeFieldSource };
   const colors = state.colorsArray.slice();
-  assert.throws(() => state.setActiveVarField(0), /no value|cannot be shown|not measured/i);
+  assert.throws(() => state.setActiveVarField(0), { code: 'continuous-payload-empty' });
   assert.deepEqual({ gene: state.activeVarFieldIndex, field: state.activeFieldIndex, source: state.activeFieldSource }, shown);
   assert.deepEqual(state.colorsArray, colors);
 
   state.obsData.fields.push({ key: 'score', kind: 'continuous', values: new Float32Array(N).fill(Number.NaN), loaded: true });
-  assert.throws(() => state.setActiveField(1), /no value|cannot be shown|not measured/i);
+  assert.throws(() => state.setActiveField(1), { code: 'continuous-payload-empty' });
   assert.deepEqual({ gene: state.activeVarFieldIndex, field: state.activeFieldIndex, source: state.activeFieldSource }, shown);
   assert.deepEqual(state.colorsArray, colors);
 });

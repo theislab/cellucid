@@ -19,6 +19,10 @@
  * - &cells=10%&sample=blocks&seed=0 → The subsample the dataset is open with,
  *                                     when one was chosen (`subsample-url.js`);
  *                                     never one fitted to the device
+ * - &session=<locator>              → The session file shown on it, somebody's
+ *                                     behind an address, while it is shown as
+ *                                     it came (`holdUrlSession`). Alone, it
+ *                                     names its dataset itself.
  * - ?annotations=owner/repo[@branch]→ Community annotation repo (votes/suggestions)
  * - (no params)                     → Local file or empty state
  */
@@ -28,8 +32,14 @@ import { validateRemoteServerUrl } from '../data/remote-source.js';
 import { SUBSAMPLE_URL_PARAMETERS, linkedSubsampleSpec, subsampleUrlEntries } from './subsample-url.js';
 import { getProviderRegistry } from '../data/sources/registry.js';
 import { linkLeavesOutParts } from '../formats/io/link-text.js';
+import { ContractError } from '../utils/errors.js';
 
 let latestPublicationGeneration = 0;
+
+/** The linked session the address goes on naming while the dataset it opens is published (`holdUrlSession`). @type {string|null} */
+let heldSession = null;
+/** The subsample the dataset under a linked session is open with: the session says it while the address names one. @type {Array<[string, string]>} */
+let sessionCells = [];
 
 /**
  * Prepare URL publication from the exact source instance whose dataset is
@@ -60,7 +70,7 @@ export function prepareUrlForDatasetSelection(selection) {
     typeof record.source.getType !== 'function' ||
     record.source.getType() !== record.sourceType
   ) {
-    throw new TypeError(
+    throw new ContractError('url-source-type',
       'Dataset selection URL source must own the exact sourceType.'
     );
   }
@@ -72,13 +82,13 @@ export function prepareUrlForDatasetSelection(selection) {
   }
   if (record.sourceType === 'remote') {
     if (typeof record.source.getConnectionInfo !== 'function') {
-      throw new TypeError(
+      throw new ContractError('url-source-connection-reader',
         'Remote dataset URL source must implement getConnectionInfo().'
       );
     }
     const connection = record.source.getConnectionInfo();
     if (connection === null || typeof connection !== 'object') {
-      throw new TypeError(
+      throw new ContractError('url-source-connection',
         'Remote dataset URL source must publish connection information.'
       );
     }
@@ -92,13 +102,13 @@ export function prepareUrlForDatasetSelection(selection) {
       typeof record.source.getConnectionInfo !== 'function' ||
       typeof record.source.getAddressLocator !== 'function'
     ) {
-      throw new TypeError(
+      throw new ContractError('url-link-source-readers',
         'Link dataset URL source must implement getConnectionInfo() and getAddressLocator().'
       );
     }
     const connection = record.source.getConnectionInfo();
     if (connection === null || typeof connection !== 'object') {
-      throw new TypeError(
+      throw new ContractError('url-source-connection',
         'Link dataset URL source must publish connection information.'
       );
     }
@@ -117,9 +127,9 @@ export function prepareUrlForDatasetSelection(selection) {
   ) {
     return prepareUrlForDataSource(record.sourceType, {});
   }
-  throw new RangeError(
+  throw Object.assign(new RangeError(
     'Dataset selection URL source has an unknown sourceType.'
-  );
+  ), { code: 'url-source-type-unknown' });
 }
 
 /**
@@ -150,7 +160,7 @@ function chosenSubsampleEntries(source, datasetId) {
  */
 export function prepareUrlForDataSource(sourceType, sourceInfo, subsampleEntries = []) {
   const sourceState = requireUrlSourceState(sourceType, sourceInfo);
-  if (sourceState.entries.length > 0) sourceState.entries.push(...subsampleEntries);
+  const cells = sourceState.entries.length > 0 ? subsampleEntries : [];
   const browser = requireBrowserHistoryOwner();
   let publicationState = 'prepared';
   let publicationGeneration = null;
@@ -160,12 +170,12 @@ export function prepareUrlForDataSource(sourceType, sourceInfo, subsampleEntries
   return Object.freeze({
     commit() {
       if (publicationState !== 'prepared') {
-        throw new Error('URL data-source publication was already committed.');
+        throw Object.assign(new Error('URL data-source publication was already committed.'), { code: 'url-publication-committed' });
       }
       if (globalThis.window !== browser) {
-        throw new Error(
+        throw Object.assign(new Error(
           'URL data-source publication browser owner changed before commit.'
-        );
+        ), { code: 'url-publication-owner-changed' });
       }
       const nextUrl = new URL(browser.location.href);
       // `anndata` is the Python AnnData server's startup instruction for its
@@ -173,7 +183,10 @@ export function prepareUrlForDataSource(sourceType, sourceInfo, subsampleEntries
       for (const name of [...DATA_SOURCE_URL_PARAMETERS, ...SUBSAMPLE_URL_PARAMETERS]) {
         nextUrl.searchParams.delete(name);
       }
-      for (const [name, value] of sourceState.entries) {
+      // Another dataset than the session's takes the session out of the address; the session's own cells are the session's to say.
+      if (heldSession === null) nextUrl.searchParams.delete(SESSION_URL_PARAMETER);
+      sessionCells = heldSession === null ? [] : cells;
+      for (const [name, value] of [...sourceState.entries, ...(heldSession === null ? cells : [])]) {
         nextUrl.searchParams.set(name, value);
       }
 
@@ -188,29 +201,29 @@ export function prepareUrlForDataSource(sourceType, sourceInfo, subsampleEntries
     },
     rollback() {
       if (publicationState === 'prepared') {
-        throw new Error(
+        throw Object.assign(new Error(
           'URL data-source publication cannot be restored before commit.'
-        );
+        ), { code: 'url-publication-not-committed' });
       }
       if (publicationState === 'restored') {
-        throw new Error(
+        throw Object.assign(new Error(
           'URL data-source publication was already restored.'
-        );
+        ), { code: 'url-publication-restored' });
       }
       if (globalThis.window !== browser) {
-        throw new Error(
+        throw Object.assign(new Error(
           'URL data-source publication browser owner changed before restore.'
-        );
+        ), { code: 'url-publication-owner-changed' });
       }
       if (publicationGeneration !== latestPublicationGeneration) {
-        throw new Error(
+        throw Object.assign(new Error(
           'URL data-source publication was superseded by a newer generation.'
-        );
+        ), { code: 'url-publication-superseded' });
       }
       if (browser.location.href !== publishedHref) {
-        throw new Error(
+        throw Object.assign(new Error(
           'URL changed after data-source publication and cannot be restored atomically.'
-        );
+        ), { code: 'url-publication-url-changed' });
       }
       browser.history.replaceState(null, '', priorHref);
       latestPublicationGeneration++;
@@ -218,6 +231,39 @@ export function prepareUrlForDataSource(sourceType, sourceInfo, subsampleEntries
       return priorHref;
     }
   });
+}
+
+/** The session file a link opens (`?session=`), an address as `data` takes one. */
+export const SESSION_URL_PARAMETER = 'session';
+
+/**
+ * Name the session file `locator` in the page's address, with any access key
+ * it carries, as `data` keeps its own: a reload opens it again. It stays
+ * while its dataset opens; once `settled` is called, a dataset opened in its
+ * place takes it out. No state is written there: what the person does to it
+ * takes it out too (`clearUrlSession`).
+ *
+ * @param {string} locator
+ * @returns {() => void} `settled`
+ */
+export function holdUrlSession(locator) {
+  heldSession = locator;
+  const url = new URL(window.location.href);
+  url.searchParams.set(SESSION_URL_PARAMETER, locator);
+  window.history.replaceState(window.history.state, '', url);
+  return () => {
+    if (heldSession === locator) heldSession = null;
+  };
+}
+
+/** Take the linked session out of the page's address: what is shown is no longer the file as it came. */
+export function clearUrlSession() {
+  heldSession = null;
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has(SESSION_URL_PARAMETER)) return;
+  url.searchParams.delete(SESSION_URL_PARAMETER);
+  for (const [name, value] of sessionCells) url.searchParams.set(name, value);
+  window.history.replaceState(window.history.state, '', url);
 }
 
 const URL_FREE_SOURCE_TYPES = new Set(['local-user', 'jupyter']);
@@ -237,7 +283,8 @@ const DATA_SOURCE_URL_PARAMETERS = Object.freeze([
  * the data: `data` is the link's public form
  * (`formats/io/link-credentials.js`; a `remote` server address never
  * carries credentials, `validateRemoteServerUrl`). The page address alone
- * keeps a link's access key.
+ * keeps a link's access key. A linked session is none of them
+ * (`sharedSessionOf`); the cells it opened are.
  *
  * @param {string} href
  * @returns {URLSearchParams}
@@ -250,19 +297,51 @@ export function readDataSourceUrlParameters(href) {
     if (value === null) continue;
     out.set(name, name === 'data' ? getProviderRegistry().publicFormOf(value) : value);
   }
+  if (source.has(SESSION_URL_PARAMETER)) for (const [name, value] of sessionCells) out.set(name, value);
   return out;
 }
 
 /**
- * Whether the page address's data link holds more than its public form: an
+ * A link to this page that opens its dataset with an annotation repository:
+ * what names the dataset (`readDataSourceUrlParameters`: no access key), the
+ * sample catalog that lists it, and the repository.
+ *
+ * @param {string} href - The page's address
+ * @param {string} ownerRepo - "owner/repo" or "owner/repo@branch"
+ * @returns {string}
+ */
+export function annotationShareLink(href, ownerRepo) {
+  const { origin, pathname, searchParams } = new URL(href);
+  const params = readDataSourceUrlParameters(href);
+  const catalog = searchParams.get('sampleCatalog');
+  if (catalog !== null) params.set('sampleCatalog', catalog);
+  params.set('annotations', ownerRepo.trim());
+  return `${origin}${pathname}?${params}`;
+}
+
+/**
+ * The linked session shown as it came, in public form, for a link that opens
+ * it too; null where the address names none.
+ *
+ * @param {string} href
+ * @returns {string|null}
+ */
+export function sharedSessionOf(href) {
+  const session = new URL(href).searchParams.get(SESSION_URL_PARAMETER);
+  return session === null ? null : getProviderRegistry().publicFormOf(session);
+}
+
+/**
+ * Whether the page address's data link (or, `name`, its session's) holds more than its public form: an
  * access key, a signature or another parameter that is left out of whatever
  * is shared (`readDataSourceUrlParameters`).
  *
  * @param {string} href
+ * @param {'data'|'session'} [name]
  * @returns {boolean}
  */
-export function dataLinkLeavesOutAccess(href) {
-  const link = new URL(href).searchParams.get('data');
+export function dataLinkLeavesOutAccess(href, name = 'data') {
+  const link = new URL(href).searchParams.get(name);
   if (link === null) return false;
   try {
     const { locator, publicLocator } = getProviderRegistry().resolve(link);
@@ -279,7 +358,7 @@ function requirePlainDataRecord(value, expectedKeys, label) {
     Array.isArray(value) ||
     Object.getPrototypeOf(value) !== Object.prototype
   ) {
-    throw new TypeError(`${label} must be a plain object.`);
+    throw new ContractError('url-record-object', `${label} must be a plain object.`);
   }
 
   const ownKeys = Reflect.ownKeys(value);
@@ -289,7 +368,7 @@ function requirePlainDataRecord(value, expectedKeys, label) {
       key => typeof key !== 'string' || !expectedKeys.includes(key)
     )
   ) {
-    throw new TypeError(
+    throw new ContractError('url-record-keys',
       `${label} must contain exactly: ${expectedKeys.join(', ')}.`
     );
   }
@@ -301,7 +380,7 @@ function requirePlainDataRecord(value, expectedKeys, label) {
       descriptor.enumerable !== true ||
       !Object.hasOwn(descriptor, 'value')
     ) {
-      throw new TypeError(`${label}.${key} must be an enumerable data field.`);
+      throw new ContractError('url-record-field', `${label}.${key} must be an enumerable data field.`);
     }
   }
 
@@ -314,7 +393,7 @@ function requireExactString(value, label) {
     value.length === 0 ||
     value.trim() !== value
   ) {
-    throw new TypeError(`${label} must be a non-empty, unpadded string.`);
+    throw new ContractError('url-record-text', `${label} must be a non-empty, unpadded string.`);
   }
   return value;
 }
@@ -387,7 +466,7 @@ function requireUrlSourceState(sourceType, sourceInfo) {
     );
     return { entries: [] };
   }
-  throw new RangeError('Unknown URL data source type.');
+  throw Object.assign(new RangeError('Unknown URL data source type.'), { code: 'url-source-type-unknown' });
 }
 
 function requireBrowserHistoryOwner() {
@@ -402,7 +481,7 @@ function requireBrowserHistoryOwner() {
     window.history === null ||
     typeof window.history.replaceState !== 'function'
   ) {
-    throw new TypeError(
+    throw new ContractError('url-browser-owner',
       'URL state requires a browser location and history owner.'
     );
   }

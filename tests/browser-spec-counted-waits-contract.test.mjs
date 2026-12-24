@@ -80,11 +80,6 @@ const ALLOWED_SHORT = Object.freeze([
     line: 'const ACTION_TIMEOUT_MS = 5_000;',
     reason: 'The least an action of the control walk waits (`actionTimeout`): it waits `ACTION_FRAMES` of the page\'s frames, as slowly as its last settle measured them, so a slower renderer is given longer; a click that does not land in that time is a covered control, pressed from the keyboard.',
   },
-  {
-    file: 'notebook-widget-jupyterlab.spec.mjs',
-    line: 'const armed = await controls.waitFor({ state: \'attached\', timeout: 5_000 }).then(() => true, () => false);',
-    reason: 'A lasso drawn again until it arms, inside JupyterLab\'s output frame, where the app\'s own readiness (`helpers/selection-gesture.mjs`) is not reachable from the page. A known guess, run only where JupyterLab is installed.',
-  },
 ]);
 // The suite's own bound, read from its configuration, which hands the same
 // bound to the waits no `expect` bounds (`metadata.expectTimeoutMs`).

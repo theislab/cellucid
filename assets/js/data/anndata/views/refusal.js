@@ -62,14 +62,16 @@ const CELL_RANGER_MATRIX = /feature_bc_matrix|gene_bc_matrices/;
  * reopened from this browser's storage, without its converter, gets the
  * same sentence as on the first visit.
  *
- * @param {{format: string|null, fromLink?: boolean, matrixPath?: string|null}} opened -
- *   `matrixPath`: the matrix file of a MatrixMarket folder, as the folder
+ * @param {{format: string|null, fromLink?: boolean, matrixPath?: string|null, samples?: number}} opened -
+ *   `samples`: how many were read as one, whose own embeddings are none of the whole's; `matrixPath`: the matrix file of a MatrixMarket folder, as the folder
  *   names it (`filtered_feature_bc_matrix/matrix.mtx.gz`)
  * @returns {string|null}
  */
-export function embeddingHintOf({ format, fromLink = false, matrixPath = null }) {
+export function embeddingHintOf({ format, fromLink = false, matrixPath = null, samples = 1 }) {
+  if (samples > 1) return null;
   if (format === 'tenx-h5') return tenxEmbeddingHint('file', fromLink);
   if (format === 'tenx-outs') return tenxEmbeddingHint('folder', fromLink);
+  if (format === 'xenium-outs') return 'It holds no table of the places of its cells (cells.csv.gz or cells.parquet): open the whole folder the instrument wrote.';
   if (format === 'loom') return 'A Loom file keeps an embedding as cell attributes (an n × 2 X_umap, or _X and _Y); this one has none.';
   // A link (a GEO sample's files) has no outs/ folder beside it to point to.
   if (format === 'mtx' && !fromLink && CELL_RANGER_MATRIX.test(matrixPath ?? '')) {

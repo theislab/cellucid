@@ -1,0 +1,109 @@
+{
+ "fixtures": [
+  {
+   "path": "fastparquet-2026.11.0/table-gzip.parquet",
+   "expected": "fastparquet-2026.11.0/table-gzip.parquet.expected.json",
+   "layout": "file",
+   "format": "parquet",
+   "refusal": null
+  },
+  {
+   "path": "fastparquet-2026.11.0/table-snappy.parquet",
+   "expected": "fastparquet-2026.11.0/table-snappy.parquet.expected.json",
+   "layout": "file",
+   "format": "parquet",
+   "refusal": null
+  },
+  {
+   "path": "fastparquet-2026.11.0/table-zstd.parquet",
+   "expected": "fastparquet-2026.11.0/table-zstd.parquet.expected.json",
+   "layout": "file",
+   "format": "parquet",
+   "refusal": null
+  },
+  {
+   "path": "pyarrow-27.0.0/checksums.parquet",
+   "expected": "pyarrow-27.0.0/checksums.parquet.expected.json",
+   "layout": "file",
+   "format": "parquet",
+   "refusal": null
+  },
+  {
+   "path": "pyarrow-27.0.0/codec-brotli.parquet",
+   "expected": "pyarrow-27.0.0/codec-brotli.parquet.expected.json",
+   "layout": "file",
+   "format": "parquet",
+   "refusal": "codec"
+  },
+  {
+   "path": "pyarrow-27.0.0/codec-gzip.parquet",
+   "expected": "pyarrow-27.0.0/codec-gzip.parquet.expected.json",
+   "layout": "file",
+   "format": "parquet",
+   "refusal": null
+  },
+  {
+   "path": "pyarrow-27.0.0/codec-lz4.parquet",
+   "expected": "pyarrow-27.0.0/codec-lz4.parquet.expected.json",
+   "layout": "file",
+   "format": "parquet",
+   "refusal": null
+  },
+  {
+   "path": "pyarrow-27.0.0/codec-none.parquet",
+   "expected": "pyarrow-27.0.0/codec-none.parquet.expected.json",
+   "layout": "file",
+   "format": "parquet",
+   "refusal": null
+  },
+  {
+   "path": "pyarrow-27.0.0/codec-snappy.parquet",
+   "expected": "pyarrow-27.0.0/codec-snappy.parquet.expected.json",
+   "layout": "file",
+   "format": "parquet",
+   "refusal": null
+  },
+  {
+   "path": "pyarrow-27.0.0/codec-zstd.parquet",
+   "expected": "pyarrow-27.0.0/codec-zstd.parquet.expected.json",
+   "layout": "file",
+   "format": "parquet",
+   "refusal": null
+  },
+  {
+   "path": "pyarrow-27.0.0/encodings-1.parquet",
+   "expected": "pyarrow-27.0.0/encodings-1.parquet.expected.json",
+   "layout": "file",
+   "format": "parquet",
+   "refusal": null
+  },
+  {
+   "path": "pyarrow-27.0.0/encodings-2.parquet",
+   "expected": "pyarrow-27.0.0/encodings-2.parquet.expected.json",
+   "layout": "file",
+   "format": "parquet",
+   "refusal": null
+  },
+  {
+   "path": "pyarrow-27.0.0/no-rows.parquet",
+   "expected": "pyarrow-27.0.0/no-rows.parquet.expected.json",
+   "layout": "file",
+   "format": "parquet",
+   "refusal": null
+  },
+  {
+   "path": "pyarrow-27.0.0/pages-2.parquet",
+   "expected": "pyarrow-27.0.0/pages-2.parquet.expected.json",
+   "layout": "file",
+   "format": "parquet",
+   "refusal": null
+  },
+  {
+   "path": "pyarrow-27.0.0/structure.parquet",
+   "expected": "pyarrow-27.0.0/structure.parquet.expected.json",
+   "layout": "file",
+   "format": "parquet",
+   "refusal": null
+  }
+ ]
+}

@@ -14,7 +14,9 @@
  * slot takes: a data frame of the cells and one of the genes (the stored
  * one indexed by the names of their rows), one cell (stored as its row,
  * as scanpy's `iroot`) and cells (stored as their names, as Palantir's
- * waypoints); the computed ones as original positions.
+ * waypoints), the computed ones as original positions; and a table of rows
+ * of its own (stored as text and numbers, its index counting the rows, as
+ * pandas writes one), its text as codes in the computed one.
  */
 
 import { priorityPositions } from '../../assets/js/data/anndata/priority-layout.js';
@@ -52,6 +54,10 @@ export const ELEMENT_VALUES = Object.freeze({
 /** The columns of the data frame of the cells (named as fates are: one with a space) and of the genes (a grid). */
 export const FATE_COLUMNS = Object.freeze(['Alpha', 'Beta cells', 'Delta']);
 export const TREND_COLUMNS = Object.freeze(['0.0', '0.5']);
+
+/** The rows of the table: a pair of clusters, the ligand between them (one of `LIGANDS`) and its rank. */
+export const LIGANDS = Object.freeze(['CCL5', 'MIF', 'LGALS9 & Zellen']);
+export const PAIRS = Object.freeze([[0, 1, 1, 0.01], [3, 1, 0, 0.5], [0, 0, 2, NaN], [4, 2, 1, 1]]);
 
 /** The neighbors of the cell at scope row `row` among `n` scope rows: a ring, symmetric, with one long edge a row. */
 function ringLines(n) {
@@ -221,6 +227,13 @@ export function describeTwins({ n = 240, order = 'original', scope: asked = null
     // The cell as its row (the file's, or its modality's), and the cells as the names of theirs.
     zroot: array([BigInt(rowOfCell(root))], { dtype: '<i8', shape: [], attrs: { 'encoding-type': 'numeric-scalar', 'encoding-version': '0.2.0' } }),
     zwaypoints: strings(Array.from(waypoints, position => rowNames[rowOfCell(position)])),
+    zz_pairs: dataFrame({
+      _index: array(Array.from(PAIRS, (_, row) => BigInt(row)), { dtype: '<i8' }),
+      source: strings(PAIRS.map(([source]) => CLUSTERS[source])),
+      target: strings(PAIRS.map(([, target]) => CLUSTERS[target])),
+      ligand: strings(PAIRS.map(([,, ligand]) => LIGANDS[ligand])),
+      rank: array(Float32Array.from(PAIRS, ([,,, rank]) => rank), { dtype: '<f4' }),
+    }, { columnOrder: ['source', 'target', 'ligand', 'rank'] }),
   };
 
   // The same elements as a computation hands them over, on the scope's rows.
@@ -241,6 +254,17 @@ export function describeTwins({ n = 240, order = 'original', scope: asked = null
     { slot: varmSlot, key: 'zTrends', modality: features, role: 'final', frame: { values: trends, shape: [genes.length, 2], columns: [...TREND_COLUMNS] } },
     { slot: 'uns', key: 'zroot', modality: own, role: 'final', cell: root },
     { slot: 'uns', key: 'zwaypoints', modality: own, role: 'final', cells: waypoints },
+    {
+      slot: 'uns', key: 'zz_pairs', modality: own, role: 'final', labeling: { key: 'leiden', categories: [...CLUSTERS] },
+      table: {
+        columns: [
+          { name: 'source', kind: 'labels', codes: Int32Array.from(PAIRS, ([source]) => source) },
+          { name: 'target', kind: 'labels', codes: Int32Array.from(PAIRS, ([, target]) => target) },
+          { name: 'ligand', kind: 'text', codes: Int32Array.from(PAIRS, ([,, ligand]) => ligand), texts: [...LIGANDS] },
+          { name: 'rank', kind: 'numbers', values: Float32Array.from(PAIRS, ([,,, rank]) => rank) },
+        ],
+      },
+    },
   ];
   const refs = elements.map(element => ({ slot: element.slot, key: element.key, modality: element.modality ?? null }));
   const onCells = ref => ref.slot === 'obs' || ref.slot === 'obsm';

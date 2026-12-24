@@ -12,7 +12,8 @@
  * structure is all that is read (`region.store === 'file'`). A vector the
  * plan could decide on only after it went by (`dropByName`) and then kept is
  * read in a second pass over the stream, up to its place
- * (`readAgain`); one dropped is never stored.
+ * (`readAgain`); one dropped is never stored. An object the plan reads
+ * `'later'` is read so only when the caller asks (`readLater`).
  *
  * Nothing here knows about single-cell objects; `data/anndata/transcode`
  * does.
@@ -37,7 +38,27 @@ export { isUncompressed } from './stream.js';
  * @property {{version: 2|3, writerVersion: string, minReaderVersion: string, nativeEncoding: string|null}} header
  * @property {Object} root - The parsed root (`parse.js` nodes); for `rda`, a
  *   pairlist whose tags name the objects
+ * @property {(nodes: Object[]) => Promise<void>} readLater - Read the large
+ *   payloads of objects the plan left for later (`later`), in one more pass
+ *   over a compressed file; a node read already is left as it is
  */
+
+/** The bytes a file is told from: its compression, and whether it is an R file (`isUncompressed`, `rContainerOf`). */
+const R_HEAD_BYTES = 16;
+
+/**
+ * An R file's first bytes, which say how it is read. Read once an opening and
+ * handed on (`readRFile`, `head`): nothing keeps them between two reads for
+ * certain, and each is a round trip to the file's host.
+ *
+ * @param {{size: number, read: (offset: number, length: number, options?: Object) => Promise<Uint8Array>}} file
+ * @param {{signal?: AbortSignal|null, activity?: Object|null}} [options]
+ * @returns {Promise<Uint8Array>}
+ */
+export async function readRHead(file, { signal = null, activity = null } = {}) {
+  // A read is a view into a buffer the reader may reuse.
+  return (await file.read(0, Math.min(R_HEAD_BYTES, file.size), { signal, activity })).slice();
+}
 
 /**
  * Read one R file.
@@ -47,14 +68,15 @@ export { isUncompressed } from './stream.js';
  * @param {{plan?: import('./parse.js').RdsPlan, sink?: import('./parse.js').RdsSink|null,
  *          signal?: AbortSignal|null, activity?: Object|null,
  *          onBytes?: ((read: number) => void)|null, onProgress?: ((position: number) => void)|null,
- *          inlineElements?: number}} [options]
+ *          inlineElements?: number, head?: Uint8Array|null}} [options]
  *   `onBytes(n)`: the file's bytes read so far (a stream's pass);
- *   `onProgress(position)`: how far into the decompressed stream the parse is
+ *   `onProgress(position)`: how far into the decompressed stream the parse is;
+ *   `head`: the file's first `R_HEAD_BYTES` bytes, where the caller has read them
  * @returns {Promise<RFile>}
  */
-export async function readRFile(file, { plan = {}, sink = null, signal = null, activity = null, onBytes = null, onProgress = null, inlineElements } = {}) {
-  if (!(file.size > 0)) throw new RdsFormatError('The R file is empty.');
-  const head = await file.read(0, Math.min(16, file.size), { signal, activity });
+export async function readRFile(file, { plan = {}, sink = null, signal = null, activity = null, onBytes = null, onProgress = null, inlineElements, head: known = null } = {}) {
+  if (!(file.size > 0)) throw new RdsFormatError('r-file-empty', 'The R file is empty.');
+  const head = known ?? await readRHead(file, { signal, activity });
   const outer = compressionOf(head);
   let reader;
   let container;
@@ -64,7 +86,7 @@ export async function readRFile(file, { plan = {}, sink = null, signal = null, a
   try {
     if (outer === 'none') {
       const kind = rContainerOf(head);
-      if (kind === null) throw new RdsFormatError('This file is not an R file: it is neither compressed nor starts as saveRDS() or save() write.');
+      if (kind === null) throw new RdsFormatError('r-file-signature', 'This file is not an R file: it is neither compressed nor starts as saveRDS() or save() write.');
       container = kind.container;
       reader = XdrReader.ofRanges({
         size: file.size,
@@ -72,12 +94,13 @@ export async function readRFile(file, { plan = {}, sink = null, signal = null, a
       }, { offset: kind.streamOffset });
       onBytes?.(file.size);
     } else {
-      const unwrapped = await decompressed(readInOrder(file, { signal, activity, onBytes }), { signal, bytes: file.size });
+      // The pass goes on from the head: the file is asked for once.
+      const unwrapped = await decompressed(readInOrder(file, { signal, activity, onBytes, head }), { signal, bytes: file.size });
       stream = unwrapped.pieces;
       compressions = unwrapped.compressions;
       const kind = rContainerOf(unwrapped.head);
       if (kind === null) {
-        throw new RdsFormatError(`This ${compressions[0]} file does not hold an R object: what it decompresses to starts as neither saveRDS() nor save() write.`);
+        throw new RdsFormatError('r-file-contents', `This ${compressions[0]} file does not hold an R object: what it decompresses to starts as neither saveRDS() nor save() write.`);
       }
       container = kind.container;
       reader = XdrReader.ofStream(unwrapped.pieces);
@@ -86,18 +109,23 @@ export async function readRFile(file, { plan = {}, sink = null, signal = null, a
     const header = await readHeader(reader);
     const root = await parseItem(reader, { plan, sink, nativeEncoding: header.nativeEncoding, signal, onProgress, inlineElements, container });
     if (container === 'rda' && root.kind !== 'pairlist') {
-      throw new RdsFormatError('This save() file does not hold a list of named objects.');
+      throw new RdsFormatError('r-file-named-list', 'This save() file does not hold a list of named objects.');
     }
     await stream?.return?.();
     stream = null;
     await readAgain(file, rereadNodes(root), { sink, signal, activity, onBytes });
-    return { container, compressions, random: reader.random, header, root };
+    const readLater = nodes => readAgain(file, inStreamOrder(nodes.filter(node => node.later === true && node.reread !== undefined)), { sink, signal, activity, onBytes });
+    return { container, compressions, random: reader.random, header, root, readLater };
   } finally {
     await stream?.return?.().catch(() => {});
   }
 }
 
-/** Every node a pass left to `reread` and the plan kept, in stream order. */
+function inStreamOrder(nodes) {
+  return nodes.sort((a, b) => a.reread.position - b.reread.position);
+}
+
+/** Every node a pass left to `reread` and the plan kept, in stream order; not those it reads later. */
 function rereadNodes(root) {
   const found = [];
   const seen = new Set();
@@ -106,11 +134,11 @@ function rereadNodes(root) {
     const node = stack.pop();
     if (node === null || typeof node !== 'object' || seen.has(node)) continue;
     seen.add(node);
-    if (node.reread) found.push(node);
+    if (node.reread && node.later !== true) found.push(node);
     for (const value of Object.values(node.attributes ?? {})) stack.push(value);
     for (const entry of node.items ?? []) stack.push(entry?.kind === undefined ? entry?.value : entry);
   }
-  return found.sort((a, b) => a.reread.position - b.reread.position);
+  return inStreamOrder(found);
 }
 
 /**

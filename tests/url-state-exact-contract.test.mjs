@@ -323,8 +323,8 @@ test('prepared URL publication validates before mutation and can restore its exa
     publication.rollback();
     assert.equal(browser.calls.length, 2);
     assert.equal(browser.href, priorHref);
-    assert.throws(() => publication.commit(), /already committed/i);
-    assert.throws(() => publication.rollback(), /already restored/i);
+    assert.throws(() => publication.commit(), { code: 'url-publication-committed' });
+    assert.throws(() => publication.rollback(), { code: 'url-publication-restored' });
   });
 });
 
@@ -346,12 +346,12 @@ test('an older URL publication cannot restore over a newer committed generation'
     const newerHref = browser.href;
     assert.notEqual(olderHref, newerHref);
 
-    assert.throws(() => older.rollback(), /newer|superseded/i);
+    assert.throws(() => older.rollback(), { code: 'url-publication-superseded' });
     assert.equal(browser.href, newerHref);
     newer.rollback();
     assert.equal(browser.href, olderHref);
     assert.notEqual(browser.href, initialHref);
-    assert.throws(() => older.rollback(), /newer|superseded/i);
+    assert.throws(() => older.rollback(), { code: 'url-publication-superseded' });
     assert.equal(browser.href, olderHref);
   });
 });

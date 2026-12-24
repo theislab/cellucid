@@ -1,0 +1,2207 @@
+{
+  "about": "What applying the steps of history-golden-names.cellucid-session one after another must give (scripts/generate-history-golden.mjs); `open`: where the object is the dataset open in the page.",
+  "sha256": "894e6ffec93462f196c992f44f0a9f53bbac8ac32d9f66b3c2e087e35e17f308",
+  "chains": [
+    {
+      "name": "renamed again, taken back, and an earlier step",
+      "steps": [
+        {
+          "history": "t-2f6d8b0c-9e17-4c3a-b5d4-71a0c8e2f935",
+          "step": "s1",
+          "rows": [
+            {
+              "kind": "column-renamed",
+              "domain": "field-overlays",
+              "name": "cluster",
+              "column": null,
+              "from": [
+                "leiden"
+              ],
+              "cells": null,
+              "status": "write",
+              "note": "Its colors and the records that name it (marker genes, enrichment, dendrogram, PAGA, neighborhood enrichment, embedding density, doublet scores) name it anew; uns records of other structures are left as they are."
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "T",
+              "column": "cell_type",
+              "from": [
+                "T cell"
+              ],
+              "cells": 250,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "column-colors",
+              "domain": "colors",
+              "name": "cluster",
+              "column": null,
+              "from": [],
+              "cells": null,
+              "status": "write",
+              "note": null
+            }
+          ],
+          "applied": true,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "B cell",
+                "T",
+                "NK cell"
+              ]
+            },
+            "cluster": {
+              "was": "leiden",
+              "categories": [
+                "0",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "sample": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        },
+        {
+          "history": "t-2f6d8b0c-9e17-4c3a-b5d4-71a0c8e2f935",
+          "step": "s2",
+          "rows": [
+            {
+              "kind": "column-renamed",
+              "domain": "field-overlays",
+              "name": "groups",
+              "column": null,
+              "from": [
+                "cluster"
+              ],
+              "cells": null,
+              "status": "write",
+              "note": "Its colors and the records that name it (marker genes, enrichment, dendrogram, PAGA, neighborhood enrichment, embedding density, doublet scores) name it anew; uns records of other structures are left as they are."
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "Tc",
+              "column": "cell_type",
+              "from": [
+                "T"
+              ],
+              "cells": 250,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "zero",
+              "column": "groups",
+              "from": [
+                "0"
+              ],
+              "cells": 100,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "column-colors",
+              "domain": "colors",
+              "name": "groups",
+              "column": null,
+              "from": [],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            }
+          ],
+          "applied": true,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "B cell",
+                "Tc",
+                "NK cell"
+              ]
+            },
+            "groups": {
+              "was": "leiden",
+              "categories": [
+                "zero",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "sample": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        },
+        {
+          "history": "t-2f6d8b0c-9e17-4c3a-b5d4-71a0c8e2f935",
+          "step": "s2",
+          "rows": [
+            {
+              "kind": "column-renamed",
+              "domain": "field-overlays",
+              "name": "groups",
+              "column": null,
+              "from": [
+                "leiden"
+              ],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "Tc",
+              "column": "cell_type",
+              "from": [
+                "T cell"
+              ],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "zero",
+              "column": "groups",
+              "from": [
+                "0"
+              ],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            },
+            {
+              "kind": "column-colors",
+              "domain": "colors",
+              "name": "groups",
+              "column": null,
+              "from": [],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            }
+          ],
+          "applied": false,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "B cell",
+                "Tc",
+                "NK cell"
+              ]
+            },
+            "groups": {
+              "was": "leiden",
+              "categories": [
+                "zero",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "sample": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        },
+        {
+          "history": "t-2f6d8b0c-9e17-4c3a-b5d4-71a0c8e2f935",
+          "step": "s3",
+          "rows": [
+            {
+              "kind": "column-renamed",
+              "domain": "field-overlays",
+              "name": "leiden",
+              "column": null,
+              "from": [
+                "groups"
+              ],
+              "cells": null,
+              "status": "write",
+              "note": "Its colors and the records that name it (marker genes, enrichment, dendrogram, PAGA, neighborhood enrichment, embedding density, doublet scores) name it anew; uns records of other structures are left as they are."
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "zero",
+              "column": "leiden",
+              "from": [
+                "0"
+              ],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "T cell",
+              "column": "cell_type",
+              "from": [
+                "Tc"
+              ],
+              "cells": 250,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "column-colors",
+              "domain": "colors",
+              "name": "leiden",
+              "column": null,
+              "from": [],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            }
+          ],
+          "applied": true,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "B cell",
+                "T cell",
+                "NK cell"
+              ]
+            },
+            "leiden": {
+              "was": "leiden",
+              "categories": [
+                "zero",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "sample": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        },
+        {
+          "history": "t-2f6d8b0c-9e17-4c3a-b5d4-71a0c8e2f935",
+          "step": "s1",
+          "rows": [
+            {
+              "kind": "column-renamed",
+              "domain": "field-overlays",
+              "name": "cluster",
+              "column": null,
+              "from": [
+                "leiden"
+              ],
+              "cells": null,
+              "status": "write",
+              "note": "Its colors and the records that name it (marker genes, enrichment, dendrogram, PAGA, neighborhood enrichment, embedding density, doublet scores) name it anew; uns records of other structures are left as they are."
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "T",
+              "column": "cell_type",
+              "from": [
+                "T cell"
+              ],
+              "cells": 250,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "0",
+              "column": "cluster",
+              "from": [
+                "zero"
+              ],
+              "cells": 100,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "column-colors",
+              "domain": "colors",
+              "name": "cluster",
+              "column": null,
+              "from": [],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            }
+          ],
+          "applied": true,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "B cell",
+                "T",
+                "NK cell"
+              ]
+            },
+            "cluster": {
+              "was": "leiden",
+              "categories": [
+                "0",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "sample": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "two names exchanged, once and again, and taken back",
+      "steps": [
+        {
+          "history": "t-2f6d8b0c-9e17-4c3a-b5d4-71a0c8e2f935",
+          "step": "s4",
+          "rows": [
+            {
+              "kind": "column-renamed",
+              "domain": "field-overlays",
+              "name": "sample",
+              "column": null,
+              "from": [
+                "leiden"
+              ],
+              "cells": null,
+              "status": "write",
+              "note": "Its colors and the records that name it (marker genes, enrichment, dendrogram, PAGA, neighborhood enrichment, embedding density, doublet scores) name it anew; uns records of other structures are left as they are."
+            },
+            {
+              "kind": "column-renamed",
+              "domain": "field-overlays",
+              "name": "leiden",
+              "column": null,
+              "from": [
+                "sample"
+              ],
+              "cells": null,
+              "status": "write",
+              "note": "Its colors and the records that name it (marker genes, enrichment, dendrogram, PAGA, neighborhood enrichment, embedding density, doublet scores) name it anew; uns records of other structures are left as they are."
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "T cell",
+              "column": "cell_type",
+              "from": [
+                "B cell"
+              ],
+              "cells": 200,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "B cell",
+              "column": "cell_type",
+              "from": [
+                "T cell"
+              ],
+              "cells": 250,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "column-colors",
+              "domain": "colors",
+              "name": "sample",
+              "column": null,
+              "from": [],
+              "cells": null,
+              "status": "write",
+              "note": null
+            }
+          ],
+          "applied": true,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "T cell",
+                "B cell",
+                "NK cell"
+              ]
+            },
+            "sample": {
+              "was": "leiden",
+              "categories": [
+                "0",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "leiden": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        },
+        {
+          "history": "t-2f6d8b0c-9e17-4c3a-b5d4-71a0c8e2f935",
+          "step": "s4",
+          "rows": [
+            {
+              "kind": "column-renamed",
+              "domain": "field-overlays",
+              "name": "sample",
+              "column": null,
+              "from": [
+                "leiden"
+              ],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            },
+            {
+              "kind": "column-renamed",
+              "domain": "field-overlays",
+              "name": "leiden",
+              "column": null,
+              "from": [
+                "sample"
+              ],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "T cell",
+              "column": "cell_type",
+              "from": [
+                "B cell"
+              ],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "B cell",
+              "column": "cell_type",
+              "from": [
+                "T cell"
+              ],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            },
+            {
+              "kind": "column-colors",
+              "domain": "colors",
+              "name": "sample",
+              "column": null,
+              "from": [],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            }
+          ],
+          "applied": false,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "T cell",
+                "B cell",
+                "NK cell"
+              ]
+            },
+            "sample": {
+              "was": "leiden",
+              "categories": [
+                "0",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "leiden": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        },
+        {
+          "history": "t-2f6d8b0c-9e17-4c3a-b5d4-71a0c8e2f935",
+          "step": "s3",
+          "rows": [
+            {
+              "kind": "column-renamed",
+              "domain": "field-overlays",
+              "name": "leiden",
+              "column": null,
+              "from": [
+                "sample"
+              ],
+              "cells": null,
+              "status": "write",
+              "note": "Its colors and the records that name it (marker genes, enrichment, dendrogram, PAGA, neighborhood enrichment, embedding density, doublet scores) name it anew; uns records of other structures are left as they are."
+            },
+            {
+              "kind": "column-renamed",
+              "domain": "field-overlays",
+              "name": "sample",
+              "column": null,
+              "from": [
+                "leiden"
+              ],
+              "cells": null,
+              "status": "write",
+              "note": "Its colors and the records that name it (marker genes, enrichment, dendrogram, PAGA, neighborhood enrichment, embedding density, doublet scores) name it anew; uns records of other structures are left as they are."
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "zero",
+              "column": "leiden",
+              "from": [
+                "0"
+              ],
+              "cells": 100,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "B cell",
+              "column": "cell_type",
+              "from": [
+                "T cell"
+              ],
+              "cells": 200,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "T cell",
+              "column": "cell_type",
+              "from": [
+                "B cell"
+              ],
+              "cells": 250,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "column-colors",
+              "domain": "colors",
+              "name": "leiden",
+              "column": null,
+              "from": [],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            }
+          ],
+          "applied": true,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "B cell",
+                "T cell",
+                "NK cell"
+              ]
+            },
+            "leiden": {
+              "was": "leiden",
+              "categories": [
+                "zero",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "sample": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "two categories made one, renamed together, and told apart",
+      "steps": [
+        {
+          "history": "t-2f6d8b0c-9e17-4c3a-b5d4-71a0c8e2f935",
+          "step": "s5",
+          "rows": [
+            {
+              "kind": "categories-merged",
+              "domain": "field-overlays",
+              "name": "Lymphoid",
+              "column": "cell_type",
+              "from": [
+                "B cell"
+              ],
+              "cells": 200,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "categories-merged",
+              "domain": "field-overlays",
+              "name": "Lymphoid",
+              "column": "cell_type",
+              "from": [
+                "T cell"
+              ],
+              "cells": 250,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "column-colors",
+              "domain": "colors",
+              "name": "leiden",
+              "column": null,
+              "from": [],
+              "cells": null,
+              "status": "write",
+              "note": null
+            }
+          ],
+          "applied": true,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "Lymphoid",
+                "Lymphoid",
+                "NK cell"
+              ]
+            },
+            "leiden": {
+              "was": "leiden",
+              "categories": [
+                "0",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "sample": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        },
+        {
+          "history": "t-2f6d8b0c-9e17-4c3a-b5d4-71a0c8e2f935",
+          "step": "s5",
+          "rows": [
+            {
+              "kind": "categories-merged",
+              "domain": "field-overlays",
+              "name": "Lymphoid",
+              "column": "cell_type",
+              "from": [
+                "B cell"
+              ],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            },
+            {
+              "kind": "categories-merged",
+              "domain": "field-overlays",
+              "name": "Lymphoid",
+              "column": "cell_type",
+              "from": [
+                "T cell"
+              ],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            },
+            {
+              "kind": "column-colors",
+              "domain": "colors",
+              "name": "leiden",
+              "column": null,
+              "from": [],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            }
+          ],
+          "applied": false,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "Lymphoid",
+                "Lymphoid",
+                "NK cell"
+              ]
+            },
+            "leiden": {
+              "was": "leiden",
+              "categories": [
+                "0",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "sample": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        },
+        {
+          "history": "t-2f6d8b0c-9e17-4c3a-b5d4-71a0c8e2f935",
+          "step": "s6",
+          "rows": [
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "Lymphocytes",
+              "column": "cell_type",
+              "from": [
+                "Lymphoid"
+              ],
+              "cells": 450,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "column-colors",
+              "domain": "colors",
+              "name": "leiden",
+              "column": null,
+              "from": [],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            }
+          ],
+          "applied": true,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "Lymphocytes",
+                "Lymphocytes",
+                "NK cell"
+              ]
+            },
+            "leiden": {
+              "was": "leiden",
+              "categories": [
+                "0",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "sample": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        },
+        {
+          "history": "t-2f6d8b0c-9e17-4c3a-b5d4-71a0c8e2f935",
+          "step": "s7",
+          "rows": [
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "B",
+              "column": "cell_type",
+              "from": [
+                "B cell"
+              ],
+              "cells": null,
+              "status": "not-applied",
+              "note": "An earlier apply made \"B cell\" and \"T cell\" one category of the obs column \"cell_type\", and nothing here says which cell was of which. Apply the session to the dataset as it was before."
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "T",
+              "column": "cell_type",
+              "from": [
+                "T cell"
+              ],
+              "cells": null,
+              "status": "not-applied",
+              "note": "An earlier apply made \"B cell\" and \"T cell\" one category of the obs column \"cell_type\", and nothing here says which cell was of which. Apply the session to the dataset as it was before."
+            },
+            {
+              "kind": "column-colors",
+              "domain": "colors",
+              "name": "leiden",
+              "column": null,
+              "from": [],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            }
+          ],
+          "applied": false,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "Lymphocytes",
+                "Lymphocytes",
+                "NK cell"
+              ]
+            },
+            "leiden": {
+              "was": "leiden",
+              "categories": [
+                "0",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "sample": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        },
+        {
+          "history": "t-2f6d8b0c-9e17-4c3a-b5d4-71a0c8e2f935",
+          "step": "s3",
+          "rows": [
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "zero",
+              "column": "leiden",
+              "from": [
+                "0"
+              ],
+              "cells": 100,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "B cell",
+              "column": "cell_type",
+              "from": [
+                "Lymphocytes"
+              ],
+              "cells": null,
+              "status": "not-applied",
+              "note": "An earlier apply made \"B cell\" and \"T cell\" one category of the obs column \"cell_type\", and nothing here says which cell was of which. Apply the session to the dataset as it was before."
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "T cell",
+              "column": "cell_type",
+              "from": [
+                "Lymphocytes"
+              ],
+              "cells": null,
+              "status": "not-applied",
+              "note": "An earlier apply made \"B cell\" and \"T cell\" one category of the obs column \"cell_type\", and nothing here says which cell was of which. Apply the session to the dataset as it was before."
+            },
+            {
+              "kind": "column-colors",
+              "domain": "colors",
+              "name": "leiden",
+              "column": null,
+              "from": [],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            }
+          ],
+          "applied": true,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "Lymphocytes",
+                "Lymphocytes",
+                "NK cell"
+              ]
+            },
+            "leiden": {
+              "was": "leiden",
+              "categories": [
+                "zero",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "sample": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a category made one with another, and taken back",
+      "steps": [
+        {
+          "history": "t-2f6d8b0c-9e17-4c3a-b5d4-71a0c8e2f935",
+          "step": "s8",
+          "rows": [
+            {
+              "kind": "categories-merged",
+              "domain": "field-overlays",
+              "name": "T cell",
+              "column": "cell_type",
+              "from": [
+                "B cell"
+              ],
+              "cells": 200,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "column-colors",
+              "domain": "colors",
+              "name": "leiden",
+              "column": null,
+              "from": [],
+              "cells": null,
+              "status": "write",
+              "note": null
+            }
+          ],
+          "applied": true,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "T cell",
+                "T cell",
+                "NK cell"
+              ]
+            },
+            "leiden": {
+              "was": "leiden",
+              "categories": [
+                "0",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "sample": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        },
+        {
+          "history": "t-2f6d8b0c-9e17-4c3a-b5d4-71a0c8e2f935",
+          "step": "s8",
+          "rows": [
+            {
+              "kind": "categories-merged",
+              "domain": "field-overlays",
+              "name": "T cell",
+              "column": "cell_type",
+              "from": [
+                "B cell"
+              ],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            },
+            {
+              "kind": "column-colors",
+              "domain": "colors",
+              "name": "leiden",
+              "column": null,
+              "from": [],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            }
+          ],
+          "applied": false,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "T cell",
+                "T cell",
+                "NK cell"
+              ]
+            },
+            "leiden": {
+              "was": "leiden",
+              "categories": [
+                "0",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "sample": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        },
+        {
+          "history": "t-2f6d8b0c-9e17-4c3a-b5d4-71a0c8e2f935",
+          "step": "s3",
+          "rows": [
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "zero",
+              "column": "leiden",
+              "from": [
+                "0"
+              ],
+              "cells": 100,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "B cell",
+              "column": "cell_type",
+              "from": [
+                "T cell"
+              ],
+              "cells": null,
+              "status": "not-applied",
+              "note": "An earlier apply made \"B cell\" and \"T cell\" one category of the obs column \"cell_type\", and nothing here says which cell was of which. Apply the session to the dataset as it was before."
+            },
+            {
+              "kind": "column-colors",
+              "domain": "colors",
+              "name": "leiden",
+              "column": null,
+              "from": [],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            }
+          ],
+          "applied": true,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "T cell",
+                "T cell",
+                "NK cell"
+              ]
+            },
+            "leiden": {
+              "was": "leiden",
+              "categories": [
+                "zero",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "sample": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "another branch leaves the names it does not say",
+      "steps": [
+        {
+          "history": "t-2f6d8b0c-9e17-4c3a-b5d4-71a0c8e2f935",
+          "step": "s1",
+          "rows": [
+            {
+              "kind": "column-renamed",
+              "domain": "field-overlays",
+              "name": "cluster",
+              "column": null,
+              "from": [
+                "leiden"
+              ],
+              "cells": null,
+              "status": "write",
+              "note": "Its colors and the records that name it (marker genes, enrichment, dendrogram, PAGA, neighborhood enrichment, embedding density, doublet scores) name it anew; uns records of other structures are left as they are."
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "T",
+              "column": "cell_type",
+              "from": [
+                "T cell"
+              ],
+              "cells": 250,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "column-colors",
+              "domain": "colors",
+              "name": "cluster",
+              "column": null,
+              "from": [],
+              "cells": null,
+              "status": "write",
+              "note": null
+            }
+          ],
+          "applied": true,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "B cell",
+                "T",
+                "NK cell"
+              ]
+            },
+            "cluster": {
+              "was": "leiden",
+              "categories": [
+                "0",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "sample": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        },
+        {
+          "history": "t-2f6d8b0c-9e17-4c3a-b5d4-71a0c8e2f935",
+          "step": "s9",
+          "rows": [
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "NK",
+              "column": "cell_type",
+              "from": [
+                "NK cell"
+              ],
+              "cells": 150,
+              "status": "write",
+              "note": null
+            }
+          ],
+          "applied": true,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "B cell",
+                "T",
+                "NK"
+              ]
+            },
+            "cluster": {
+              "was": "leiden",
+              "categories": [
+                "0",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "sample": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "another history by the object's names, then the first again",
+      "steps": [
+        {
+          "history": "t-2f6d8b0c-9e17-4c3a-b5d4-71a0c8e2f935",
+          "step": "s1",
+          "rows": [
+            {
+              "kind": "column-renamed",
+              "domain": "field-overlays",
+              "name": "cluster",
+              "column": null,
+              "from": [
+                "leiden"
+              ],
+              "cells": null,
+              "status": "write",
+              "note": "Its colors and the records that name it (marker genes, enrichment, dendrogram, PAGA, neighborhood enrichment, embedding density, doublet scores) name it anew; uns records of other structures are left as they are."
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "T",
+              "column": "cell_type",
+              "from": [
+                "T cell"
+              ],
+              "cells": 250,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "column-colors",
+              "domain": "colors",
+              "name": "cluster",
+              "column": null,
+              "from": [],
+              "cells": null,
+              "status": "write",
+              "note": null
+            }
+          ],
+          "applied": true,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "B cell",
+                "T",
+                "NK cell"
+              ]
+            },
+            "cluster": {
+              "was": "leiden",
+              "categories": [
+                "0",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "sample": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        },
+        {
+          "history": "t-8a1c4e7f-3b52-4d90-a6e8-05d9f7b3c216",
+          "step": "s1",
+          "rows": [
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "T lymphocyte",
+              "column": "cell_type",
+              "from": [
+                "T"
+              ],
+              "cells": 250,
+              "status": "write",
+              "note": null
+            }
+          ],
+          "applied": true,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "B cell",
+                "T lymphocyte",
+                "NK cell"
+              ]
+            },
+            "cluster": {
+              "was": "leiden",
+              "categories": [
+                "0",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "sample": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        },
+        {
+          "history": "t-2f6d8b0c-9e17-4c3a-b5d4-71a0c8e2f935",
+          "step": "s2",
+          "rows": [
+            {
+              "kind": "column-renamed",
+              "domain": "field-overlays",
+              "name": "groups",
+              "column": null,
+              "from": [
+                "cluster"
+              ],
+              "cells": null,
+              "status": "write",
+              "note": "Its colors and the records that name it (marker genes, enrichment, dendrogram, PAGA, neighborhood enrichment, embedding density, doublet scores) name it anew; uns records of other structures are left as they are."
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "Tc",
+              "column": "cell_type",
+              "from": [
+                "T lymphocyte"
+              ],
+              "cells": 250,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "zero",
+              "column": "groups",
+              "from": [
+                "0"
+              ],
+              "cells": 100,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "column-colors",
+              "domain": "colors",
+              "name": "groups",
+              "column": null,
+              "from": [],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            }
+          ],
+          "applied": true,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "B cell",
+                "Tc",
+                "NK cell"
+              ]
+            },
+            "groups": {
+              "was": "leiden",
+              "categories": [
+                "zero",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "sample": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        },
+        {
+          "history": "t-2f6d8b0c-9e17-4c3a-b5d4-71a0c8e2f935",
+          "step": "s3",
+          "rows": [
+            {
+              "kind": "column-renamed",
+              "domain": "field-overlays",
+              "name": "leiden",
+              "column": null,
+              "from": [
+                "groups"
+              ],
+              "cells": null,
+              "status": "write",
+              "note": "Its colors and the records that name it (marker genes, enrichment, dendrogram, PAGA, neighborhood enrichment, embedding density, doublet scores) name it anew; uns records of other structures are left as they are."
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "zero",
+              "column": "leiden",
+              "from": [
+                "0"
+              ],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "T lymphocyte",
+              "column": "cell_type",
+              "from": [
+                "Tc"
+              ],
+              "cells": 250,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "column-colors",
+              "domain": "colors",
+              "name": "leiden",
+              "column": null,
+              "from": [],
+              "cells": null,
+              "status": "unchanged",
+              "note": null
+            }
+          ],
+          "applied": true,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "B cell",
+                "T lymphocyte",
+                "NK cell"
+              ]
+            },
+            "leiden": {
+              "was": "leiden",
+              "categories": [
+                "zero",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "sample": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "another history by the dataset's names",
+      "steps": [
+        {
+          "history": "t-2f6d8b0c-9e17-4c3a-b5d4-71a0c8e2f935",
+          "step": "s1",
+          "rows": [
+            {
+              "kind": "column-renamed",
+              "domain": "field-overlays",
+              "name": "cluster",
+              "column": null,
+              "from": [
+                "leiden"
+              ],
+              "cells": null,
+              "status": "write",
+              "note": "Its colors and the records that name it (marker genes, enrichment, dendrogram, PAGA, neighborhood enrichment, embedding density, doublet scores) name it anew; uns records of other structures are left as they are."
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "T",
+              "column": "cell_type",
+              "from": [
+                "T cell"
+              ],
+              "cells": 250,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "column-colors",
+              "domain": "colors",
+              "name": "cluster",
+              "column": null,
+              "from": [],
+              "cells": null,
+              "status": "write",
+              "note": null
+            }
+          ],
+          "applied": true,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "B cell",
+                "T",
+                "NK cell"
+              ]
+            },
+            "cluster": {
+              "was": "leiden",
+              "categories": [
+                "0",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "sample": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        },
+        {
+          "history": "t-8a1c4e7f-3b52-4d90-a6e8-05d9f7b3c216",
+          "step": "s2",
+          "rows": [
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "T lymphocyte",
+              "column": "cell_type",
+              "from": [
+                "T"
+              ],
+              "cells": 250,
+              "status": "write",
+              "note": null
+            }
+          ],
+          "applied": true,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "B cell",
+                "T lymphocyte",
+                "NK cell"
+              ]
+            },
+            "cluster": {
+              "was": "leiden",
+              "categories": [
+                "0",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "sample": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a name of two readings",
+      "steps": [
+        {
+          "history": "t-2f6d8b0c-9e17-4c3a-b5d4-71a0c8e2f935",
+          "step": "s4",
+          "rows": [
+            {
+              "kind": "column-renamed",
+              "domain": "field-overlays",
+              "name": "sample",
+              "column": null,
+              "from": [
+                "leiden"
+              ],
+              "cells": null,
+              "status": "write",
+              "note": "Its colors and the records that name it (marker genes, enrichment, dendrogram, PAGA, neighborhood enrichment, embedding density, doublet scores) name it anew; uns records of other structures are left as they are."
+            },
+            {
+              "kind": "column-renamed",
+              "domain": "field-overlays",
+              "name": "leiden",
+              "column": null,
+              "from": [
+                "sample"
+              ],
+              "cells": null,
+              "status": "write",
+              "note": "Its colors and the records that name it (marker genes, enrichment, dendrogram, PAGA, neighborhood enrichment, embedding density, doublet scores) name it anew; uns records of other structures are left as they are."
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "T cell",
+              "column": "cell_type",
+              "from": [
+                "B cell"
+              ],
+              "cells": 200,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "B cell",
+              "column": "cell_type",
+              "from": [
+                "T cell"
+              ],
+              "cells": 250,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "column-colors",
+              "domain": "colors",
+              "name": "sample",
+              "column": null,
+              "from": [],
+              "cells": null,
+              "status": "write",
+              "note": null
+            }
+          ],
+          "applied": true,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "T cell",
+                "B cell",
+                "NK cell"
+              ]
+            },
+            "sample": {
+              "was": "leiden",
+              "categories": [
+                "0",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "leiden": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        },
+        {
+          "history": "t-8a1c4e7f-3b52-4d90-a6e8-05d9f7b3c216",
+          "step": "s2",
+          "rows": [
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "T lymphocyte",
+              "column": "cell_type",
+              "from": [
+                "T cell"
+              ],
+              "cells": null,
+              "status": "not-applied",
+              "note": "The session's \"T cell\" may be \"T cell\" or \"B cell\" in the obs column \"cell_type\", which earlier applies renamed. Apply the session to the dataset it was made on, or, if that is this object as it is now, delete the object's record of the earlier applies first (uns['cellucid']['history_applied'] in Python)."
+            }
+          ],
+          "applied": false,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "T cell",
+                "B cell",
+                "NK cell"
+              ]
+            },
+            "sample": {
+              "was": "leiden",
+              "categories": [
+                "0",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "leiden": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          },
+          "open": {
+            "rows": [
+              {
+                "kind": "categories-renamed",
+                "domain": "field-overlays",
+                "name": "T lymphocyte",
+                "column": "cell_type",
+                "from": [
+                  "T cell"
+                ],
+                "cells": 200,
+                "status": "write",
+                "note": null
+              }
+            ],
+            "obs": {
+              "cell_type": {
+                "was": "cell_type",
+                "categories": [
+                  "T lymphocyte",
+                  "B cell",
+                  "NK cell"
+                ]
+              },
+              "sample": {
+                "was": "leiden",
+                "categories": [
+                  "0",
+                  "1",
+                  "2",
+                  "3",
+                  "4",
+                  "5"
+                ]
+              },
+              "leiden": {
+                "was": "sample",
+                "categories": [
+                  "s1",
+                  "s2",
+                  "s3",
+                  "s4",
+                  "s5"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a name another category has",
+      "steps": [
+        {
+          "history": "t-2f6d8b0c-9e17-4c3a-b5d4-71a0c8e2f935",
+          "step": "s1",
+          "rows": [
+            {
+              "kind": "column-renamed",
+              "domain": "field-overlays",
+              "name": "cluster",
+              "column": null,
+              "from": [
+                "leiden"
+              ],
+              "cells": null,
+              "status": "write",
+              "note": "Its colors and the records that name it (marker genes, enrichment, dendrogram, PAGA, neighborhood enrichment, embedding density, doublet scores) name it anew; uns records of other structures are left as they are."
+            },
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "T",
+              "column": "cell_type",
+              "from": [
+                "T cell"
+              ],
+              "cells": 250,
+              "status": "write",
+              "note": null
+            },
+            {
+              "kind": "column-colors",
+              "domain": "colors",
+              "name": "cluster",
+              "column": null,
+              "from": [],
+              "cells": null,
+              "status": "write",
+              "note": null
+            }
+          ],
+          "applied": true,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "B cell",
+                "T",
+                "NK cell"
+              ]
+            },
+            "cluster": {
+              "was": "leiden",
+              "categories": [
+                "0",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "sample": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          }
+        },
+        {
+          "history": "t-8a1c4e7f-3b52-4d90-a6e8-05d9f7b3c216",
+          "step": "s3",
+          "rows": [
+            {
+              "kind": "categories-renamed",
+              "domain": "field-overlays",
+              "name": "T",
+              "column": "cell_type",
+              "from": [
+                "NK cell"
+              ],
+              "cells": null,
+              "status": "not-applied",
+              "note": "The obs column \"cell_type\" has another category \"T\", which the session does not make one with \"NK cell\"."
+            }
+          ],
+          "applied": false,
+          "obs": {
+            "cell_type": {
+              "was": "cell_type",
+              "categories": [
+                "B cell",
+                "T",
+                "NK cell"
+              ]
+            },
+            "cluster": {
+              "was": "leiden",
+              "categories": [
+                "0",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ]
+            },
+            "sample": {
+              "was": "sample",
+              "categories": [
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5"
+              ]
+            }
+          },
+          "open": {
+            "rows": [
+              {
+                "kind": "categories-merged",
+                "domain": "field-overlays",
+                "name": "T",
+                "column": "cell_type",
+                "from": [
+                  "NK cell"
+                ],
+                "cells": 150,
+                "status": "write",
+                "note": null
+              }
+            ],
+            "obs": {
+              "cell_type": {
+                "was": "cell_type",
+                "categories": [
+                  "B cell",
+                  "T",
+                  "T"
+                ]
+              },
+              "cluster": {
+                "was": "leiden",
+                "categories": [
+                  "0",
+                  "1",
+                  "2",
+                  "3",
+                  "4",
+                  "5"
+                ]
+              },
+              "sample": {
+                "was": "sample",
+                "categories": [
+                  "s1",
+                  "s2",
+                  "s3",
+                  "s4",
+                  "s5"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -32,9 +32,12 @@ import {
   isExactOrcidId,
   isReservedAnnotationFieldKey,
   parseExactJson,
+  trimAnnotationText,
 } from './wire-contract.js';
+import { columnSettingsAfterPull, mergesAfterPull } from './author-changes.js';
 import { throwIfAborted, requireSignalOrNull } from '../../utils/abort.js';
 import { webStorage } from '../../utils/web-storage.js';
+import { ContractError } from '../../utils/errors.js';
 
 /**
  * The local state format. 2: suggestion ids carry their owner
@@ -84,7 +87,7 @@ function toFileUserKeyFromId(userId) {
 
 function randomId() {
   if (typeof crypto === 'undefined' || typeof crypto.randomUUID !== 'function') {
-    throw new Error('[CommunityAnnotationSession] crypto.randomUUID is required');
+    throw Object.assign(new Error('[CommunityAnnotationSession] crypto.randomUUID is required'), { code: 'random-uuid-unavailable' });
   }
   return crypto.randomUUID();
 }
@@ -99,7 +102,7 @@ function createSuggestionId(owner) {
     const error = new Error(
       '[CommunityAnnotationSession] proposing a label requires your GitHub identity; sign in first'
     );
-    error.code = 'COMMUNITY_ANNOTATION_IDENTITY_REQUIRED';
+    error.code = 'annotation-identity-needed';
     throw error;
   }
   return `${owner}_${randomId()}`;
@@ -113,7 +116,7 @@ function createSuggestionId(owner) {
 function assertOptionalString(text, fieldName = 'value') {
   if (text === null || text === undefined) return '';
   if (typeof text !== 'string') {
-    throw new Error(`[CommunityAnnotationSession] ${fieldName} must be a string`);
+    throw Object.assign(new Error(`[CommunityAnnotationSession] ${fieldName} must be a string`), { code: 'annotation-string' });
   }
   return text;
 }
@@ -121,19 +124,24 @@ function assertOptionalString(text, fieldName = 'value') {
 /** An empty string, or text whose first and last characters are not whitespace (the contract's class). */
 function assertExactOrEmpty(text, fieldName) {
   if (text && !isAnnotationExactNonblank(text)) {
-    throw new Error(
+    throw Object.assign(new Error(
       `[CommunityAnnotationSession] ${fieldName} must not have leading or trailing whitespace`
-    );
+    ), { code: 'annotation-exact-text' });
   }
   return text;
+}
+
+/** What a text field of the forms holds as the person left it: text without the whitespace at its ends, anything else as it is. */
+function enteredText(value) {
+  return typeof value === 'string' ? trimAnnotationText(value) : value;
 }
 
 function assertExactNonblankString(value, fieldName = 'value') {
   const text = assertOptionalString(value, fieldName);
   if (!isAnnotationExactNonblank(text)) {
-    throw new Error(
+    throw Object.assign(new Error(
       `[CommunityAnnotationSession] ${fieldName} must be nonblank without leading or trailing whitespace`
-    );
+    ), { code: 'annotation-exact-text' });
   }
   return text;
 }
@@ -146,10 +154,10 @@ function assertOptionalExactNonblankString(value, fieldName = 'value') {
 function assertSessionFieldKey(value, fieldName = 'fieldKey') {
   const field = assertExactNonblankString(value, fieldName);
   if (isReservedAnnotationFieldKey(field)) {
-    throw new Error(
+    throw Object.assign(new Error(
       `[CommunityAnnotationSession] ${fieldName} uses the reserved ` +
       'fk~...%3A field-key encoding form'
-    );
+    ), { code: 'annotation-reserved-field-key' });
   }
   return field;
 }
@@ -157,10 +165,10 @@ function assertSessionFieldKey(value, fieldName = 'fieldKey') {
 function assertSessionSuggestionId(value, fieldName = 'suggestionId') {
   const id = assertExactNonblankString(value, fieldName);
   if (hasAnnotationSuggestionIdDelimiter(id)) {
-    throw new Error(
+    throw Object.assign(new Error(
       `[CommunityAnnotationSession] ${fieldName} must not contain the ":" ` +
       'suggestion-id delimiter'
-    );
+    ), { code: 'annotation-suggestion-id-delimiter' });
   }
   return id;
 }
@@ -187,11 +195,11 @@ function decodeFieldKeyFromKey(fieldKeyPart) {
 function ensureStringArray(value) {
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value)) {
-    throw new Error('[CommunityAnnotationSession] expected an array of strings');
+    throw Object.assign(new Error('[CommunityAnnotationSession] expected an array of strings'), { code: 'annotation-string-list' });
   }
   value.forEach((item) => {
     if (typeof item !== 'string' || !item) {
-      throw new Error('[CommunityAnnotationSession] expected an array of nonempty strings');
+      throw Object.assign(new Error('[CommunityAnnotationSession] expected an array of nonempty strings'), { code: 'annotation-string-list' });
     }
   });
   return [...value];
@@ -214,7 +222,7 @@ function createExactRecord() {
 
 function cloneExactRecord(value, label) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error(`[CommunityAnnotationSession] ${label} must be an object`);
+    throw Object.assign(new Error(`[CommunityAnnotationSession] ${label} must be an object`), { code: 'annotation-object' });
   }
   const out = createExactRecord();
   for (const [key, entry] of Object.entries(value)) {
@@ -236,19 +244,19 @@ function parseDateMsOrNull(value) {
 
 function cloneDatasetAccessMap(map) {
   if (!map || typeof map !== 'object' || Array.isArray(map)) {
-    throw new Error('[CommunityAnnotationSession] datasets must be an object');
+    throw Object.assign(new Error('[CommunityAnnotationSession] datasets must be an object'), { code: 'annotation-object' });
   }
   const out = createExactRecord();
   for (const [datasetId, entry] of Object.entries(map)) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-      throw new Error(
+      throw Object.assign(new Error(
         `[CommunityAnnotationSession] dataset access ${JSON.stringify(datasetId)} must be an object`
-      );
+      ), { code: 'annotation-object' });
     }
     if (!Array.isArray(entry.fieldsToAnnotate)) {
-      throw new Error(
+      throw Object.assign(new Error(
         `[CommunityAnnotationSession] dataset access ${JSON.stringify(datasetId)} fieldsToAnnotate must be an array`
-      );
+      ), { code: 'annotation-array' });
     }
     out[datasetId] = {
       fieldsToAnnotate: [...entry.fieldsToAnnotate],
@@ -290,7 +298,7 @@ function mergeDatasetAccessMaps(left, right) {
 
 function sanitizeProfile(profile) {
   if (!profile || typeof profile !== 'object' || Array.isArray(profile)) {
-    throw new Error('[CommunityAnnotationSession] profile must be an object');
+    throw Object.assign(new Error('[CommunityAnnotationSession] profile must be an object'), { code: 'annotation-object' });
   }
   const allowedFields = new Set([
     'username',
@@ -303,9 +311,9 @@ function sanitizeProfile(profile) {
   ]);
   for (const field of Object.keys(profile)) {
     if (!allowedFields.has(field)) {
-      throw new Error(
+      throw Object.assign(new Error(
         `[CommunityAnnotationSession] profile contains unknown field ${JSON.stringify(field)}`
-      );
+      ), { code: 'annotation-unknown-field' });
     }
   }
   const username = normalizeUsername(profile?.username ?? '') || 'local';
@@ -314,9 +322,9 @@ function sanitizeProfile(profile) {
   let githubUserId = null;
   if (githubUserIdRaw !== null && githubUserIdRaw !== undefined) {
     if (!Number.isSafeInteger(githubUserIdRaw) || githubUserIdRaw < 1) {
-      throw new Error(
+      throw Object.assign(new Error(
         '[CommunityAnnotationSession] githubUserId must be null or a positive safe integer'
-      );
+      ), { code: 'annotation-github-user-id' });
     }
     githubUserId = githubUserIdRaw;
   }
@@ -333,24 +341,24 @@ function sanitizeProfile(profile) {
     assertExactOrEmpty(value, field);
   }
   if (githubUserId === null && username !== 'local') {
-    throw new Error(
+    throw Object.assign(new Error(
       '[CommunityAnnotationSession] username must be "local" without a GitHub user id'
-    );
+    ), { code: 'annotation-local-username' });
   }
   if (githubUserId !== null && username !== `ghid_${githubUserId}`) {
-    throw new Error(
+    throw Object.assign(new Error(
       '[CommunityAnnotationSession] username must match the GitHub user id'
-    );
+    ), { code: 'annotation-username-identity' });
   }
   if (linkedin && !isExactLinkedInHandle(linkedin)) {
-    throw new Error(
+    throw Object.assign(new Error(
       '[CommunityAnnotationSession] linkedin must be a lowercase LinkedIn handle'
-    );
+    ), { code: 'annotation-linkedin' });
   }
   if (orcid && !isExactOrcidId(orcid)) {
-    throw new Error(
+    throw Object.assign(new Error(
       '[CommunityAnnotationSession] orcid must be an exact checksum-valid ORCID iD'
-    );
+    ), { code: 'annotation-orcid' });
   }
   return { username, login, githubUserId, displayName, title, orcid, linkedin };
 }
@@ -362,14 +370,14 @@ function sanitizeKnownUserProfile(input) {
   const orcid = assertOptionalString(input?.orcid ?? '', 'orcid');
   const linkedin = assertOptionalString(input?.linkedin ?? '', 'linkedin');
   if (orcid && !isExactOrcidId(orcid)) {
-    throw new Error(
+    throw Object.assign(new Error(
       '[CommunityAnnotationSession] known profile orcid must be an exact checksum-valid ORCID iD'
-    );
+    ), { code: 'annotation-orcid' });
   }
   if (linkedin && !isExactLinkedInHandle(linkedin)) {
-    throw new Error(
+    throw Object.assign(new Error(
       '[CommunityAnnotationSession] known profile linkedin must be a lowercase LinkedIn handle'
-    );
+    ), { code: 'annotation-linkedin' });
   }
   if (!login && !displayName && !title && !orcid && !linkedin) return null;
   return { login, displayName, title, orcid, linkedin };
@@ -382,9 +390,9 @@ function normalizeUsername(username) {
     typeof username !== 'string' ||
     !/^ghid_[1-9][0-9]*$/.test(username)
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       '[CommunityAnnotationSession] username must equal "local" or an exact ghid identity'
-    );
+    ), { code: 'annotation-username-form' });
   }
   const id = Number(username.slice(5));
   if (
@@ -392,16 +400,16 @@ function normalizeUsername(username) {
     id < 1 ||
     username !== `ghid_${id}`
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       '[CommunityAnnotationSession] username must equal "local" or an exact ghid identity'
-    );
+    ), { code: 'annotation-username-form' });
   }
   return username;
 }
 
 function normalizeConsensusSettings(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
-    throw new Error('[CommunityAnnotationSession] consensus settings must be an object');
+    throw Object.assign(new Error('[CommunityAnnotationSession] consensus settings must be an object'), { code: 'annotation-object' });
   }
   const keys = Object.keys(input);
   if (
@@ -409,17 +417,17 @@ function normalizeConsensusSettings(input) {
     !Object.hasOwn(input, 'minAnnotators') ||
     !Object.hasOwn(input, 'threshold')
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       '[CommunityAnnotationSession] consensus settings must contain exactly minAnnotators and threshold'
-    );
+    ), { code: 'annotation-consensus-settings-keys' });
   }
   if (
     !Number.isSafeInteger(input.minAnnotators) ||
     input.minAnnotators < 0
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       '[CommunityAnnotationSession] minAnnotators must be a non-negative integer'
-    );
+    ), { code: 'annotation-min-annotators' });
   }
   if (
     typeof input.threshold !== 'number' ||
@@ -427,9 +435,9 @@ function normalizeConsensusSettings(input) {
     input.threshold < -1 ||
     input.threshold > 1
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       '[CommunityAnnotationSession] threshold must be a finite number from -1 through 1'
-    );
+    ), { code: 'annotation-consensus-threshold' });
   }
   return { minAnnotators: input.minAnnotators, threshold: input.threshold };
 }
@@ -437,15 +445,15 @@ function normalizeConsensusSettings(input) {
 function normalizeMarkers(input) {
   if (input === null || input === undefined) return null;
   if (!Array.isArray(input)) {
-    throw new Error('[CommunityAnnotationSession] markers must be an array or null');
+    throw Object.assign(new Error('[CommunityAnnotationSession] markers must be an array or null'), { code: 'annotation-markers' });
   }
   const out = [];
   for (const raw of input) {
     if (typeof raw === 'string') {
       if (!isAnnotationExactNonblank(raw)) {
-        throw new Error(
+        throw Object.assign(new Error(
           '[CommunityAnnotationSession] marker strings must be nonblank without leading or trailing whitespace'
-        );
+        ), { code: 'annotation-exact-text' });
       }
       out.push(raw);
       continue;
@@ -455,38 +463,45 @@ function normalizeMarkers(input) {
         (key) => key !== 'gene' && key !== 'logFC' && key !== 'pval'
       );
       if (unknown.length) {
-        throw new Error(
+        throw Object.assign(new Error(
           `[CommunityAnnotationSession] marker contains unknown field ${JSON.stringify(unknown[0])}`
-        );
+        ), { code: 'annotation-unknown-field' });
       }
       const gene = raw.gene;
       if (typeof gene !== 'string' || !isAnnotationExactNonblank(gene)) {
-        throw new Error(
+        throw Object.assign(new Error(
           '[CommunityAnnotationSession] marker gene must be nonblank without leading or trailing whitespace'
-        );
+        ), { code: 'annotation-exact-text' });
       }
       const entry = { gene };
       const logFC = raw.logFC;
       const pval = raw.pval;
       if (Object.hasOwn(raw, 'logFC')) {
         if (typeof logFC !== 'number' || !Number.isFinite(logFC)) {
-          throw new Error('[CommunityAnnotationSession] marker logFC must be a finite number');
+          throw Object.assign(new Error('[CommunityAnnotationSession] marker logFC must be a finite number'), { code: 'annotation-marker-number' });
         }
         entry.logFC = logFC;
       }
       if (Object.hasOwn(raw, 'pval')) {
         if (typeof pval !== 'number' || !Number.isFinite(pval)) {
-          throw new Error('[CommunityAnnotationSession] marker pval must be a finite number');
+          throw Object.assign(new Error('[CommunityAnnotationSession] marker pval must be a finite number'), { code: 'annotation-marker-number' });
         }
         entry.pval = pval;
       }
       out.push(entry);
       continue;
     }
-    throw new Error('[CommunityAnnotationSession] each marker must be a string or object');
+    throw Object.assign(new Error('[CommunityAnnotationSession] each marker must be a string or object'), { code: 'annotation-marker-form' });
   }
   return out;
 }
+
+const labelRequired = () => Object.assign(new Error('A suggestion needs a label.'), { code: 'annotation-label-required' });
+
+const labelSuggestedAlready = label => Object.assign(
+  new Error(`"${label}" is already suggested here: vote on it instead.`),
+  { code: 'annotation-suggestion-exists' }
+);
 
 function normalizeSuggestion(input, { proposedBy } = {}) {
   const label = assertExactNonblankString(input?.label, 'label');
@@ -565,7 +580,7 @@ function parseBucketKey(bucket) {
  */
 function assertModerationMerges(merges, path = '$ moderation merges') {
   if (!Array.isArray(merges)) {
-    throw new Error('[CommunityAnnotationSession] moderation merges must be an array');
+    throw Object.assign(new Error('[CommunityAnnotationSession] moderation merges must be an array'), { code: 'annotation-array' });
   }
   assertMergesDocument({ version: 1, updatedAt: nowIso(), merges }, { path });
   return merges;
@@ -621,7 +636,9 @@ const EMPTY_MERGE_MAP = Object.freeze(new Map());
  * `confidence` = leader's net votes / unique voters of the bucket. Fewer
  * voters than `minAnnotators`, or no voter at all, is `pending` (zero voters
  * never make a consensus, whatever the settings); a tie for the lead is
- * `disputed`; otherwise `consensus` when confidence reaches `threshold`.
+ * `disputed`, and so is a leader nobody voted for (a prediction's label,
+ * ahead of one voted down); otherwise `consensus` when confidence reaches
+ * `threshold`.
  */
 function consensusOf(list, settings) {
   if (!list.length) {
@@ -658,8 +675,8 @@ function consensusOf(list, settings) {
   }
   // Net support share (-1..1) of the unique voters of the bucket.
   const confidence = bestNet / voters;
-  // A tie is always disputed: no single label leads.
-  const status = (!isTie && confidence >= settings.threshold) ? 'consensus' : 'disputed';
+  // A tie is always disputed: no single label leads. No threshold makes a label nobody voted for the consensus.
+  const status = (!isTie && bestUp > 0 && confidence >= settings.threshold) ? 'consensus' : 'disputed';
   return { status, label, confidence, voters, netVotes: bestNet, suggestionId };
 }
 
@@ -707,7 +724,7 @@ function mergeSuggestionMeta(existing, incoming, { preferIncoming = false } = {}
 
 function cloneWireSuggestion(suggestion) {
   if (!suggestion || typeof suggestion !== 'object' || Array.isArray(suggestion)) {
-    throw new Error('[CommunityAnnotationSession] suggestion must be an object');
+    throw Object.assign(new Error('[CommunityAnnotationSession] suggestion must be an object'), { code: 'annotation-object' });
   }
   const allowed = new Set([
     'id',
@@ -724,9 +741,9 @@ function cloneWireSuggestion(suggestion) {
   ]);
   for (const key of Object.keys(suggestion)) {
     if (!allowed.has(key)) {
-      throw new Error(
+      throw Object.assign(new Error(
         `[CommunityAnnotationSession] suggestion contains unknown field ${JSON.stringify(key)}`
-      );
+      ), { code: 'annotation-unknown-field' });
     }
   }
   const out = {
@@ -771,7 +788,7 @@ function defaultState() {
 
 function restoreExactIdentityRecords(state) {
   if (!state || typeof state !== 'object' || Array.isArray(state)) {
-    throw new Error('[CommunityAnnotationSession] state must be an object');
+    throw Object.assign(new Error('[CommunityAnnotationSession] state must be an object'), { code: 'annotation-object' });
   }
   state.annotatableSettings = cloneExactRecord(
     state.annotatableSettings,
@@ -817,7 +834,7 @@ const LOCAL_STATE_FIELDS = Object.freeze([
 
 function assertLocalRecord(value, path) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error(`${path}: must be a JSON object`);
+    throw Object.assign(new Error(`${path}: must be a JSON object`), { code: 'annotation-object' });
   }
   return value;
 }
@@ -826,11 +843,11 @@ function assertExactLocalFields(value, path, fields) {
   const object = assertLocalRecord(value, path);
   const expected = new Set(fields);
   for (const key of Object.keys(object)) {
-    if (!expected.has(key)) throw new Error(`${path}: unknown field ${JSON.stringify(key)}`);
+    if (!expected.has(key)) throw Object.assign(new Error(`${path}: unknown field ${JSON.stringify(key)}`), { code: 'annotation-unknown-field' });
   }
   for (const key of fields) {
     if (!Object.hasOwn(object, key)) {
-      throw new Error(`${path}: missing required field ${JSON.stringify(key)}`);
+      throw Object.assign(new Error(`${path}: missing required field ${JSON.stringify(key)}`), { code: 'annotation-missing-field' });
     }
   }
   return object;
@@ -852,7 +869,7 @@ function assertRemoteFileShaMap(value, path = '$ remote file SHAs', { ownPath } 
       typeof sha !== 'string' ||
       !/^[0-9a-f]{40}$/.test(sha)
     ) {
-      throw new Error(`${path}: contains an invalid path or SHA`);
+      throw Object.assign(new Error(`${path}: contains an invalid path or SHA`), { code: 'annotation-path-or-sha' });
     }
   }
   return map;
@@ -874,50 +891,50 @@ function assertLocalProfile(value, scopeUserId) {
     'linkedin',
   ]);
   if (typeof profile.username !== 'string' || !profile.username) {
-    throw new Error('$ local state.profile.username: must be a nonempty string');
+    throw Object.assign(new Error('$ local state.profile.username: must be a nonempty string'), { code: 'annotation-string' });
   }
   for (const field of ['login', 'displayName', 'title', 'orcid', 'linkedin']) {
     if (typeof profile[field] !== 'string') {
-      throw new Error(`$ local state.profile.${field}: must be a string`);
+      throw Object.assign(new Error(`$ local state.profile.${field}: must be a string`), { code: 'annotation-string' });
     }
     if (profile[field] && !isAnnotationExactNonblank(profile[field])) {
-      throw new Error(
+      throw Object.assign(new Error(
         `$ local state.profile.${field}: must be nonblank without edge whitespace`
-      );
+      ), { code: 'annotation-exact-text' });
     }
   }
   if (
     profile.githubUserId !== null &&
     (!Number.isSafeInteger(profile.githubUserId) || profile.githubUserId < 1)
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       '$ local state.profile.githubUserId: must be null or a positive safe integer'
-    );
+    ), { code: 'annotation-github-user-id' });
   }
   if (profile.githubUserId !== null) {
     const expected = `ghid_${profile.githubUserId}`;
     if (profile.username !== expected) {
-      throw new Error(
+      throw Object.assign(new Error(
         `$ local state.profile.username: must equal ${JSON.stringify(expected)}`
-      );
+      ), { code: 'annotation-username-identity' });
     }
   } else if (profile.username !== 'local') {
-    throw new Error(
+    throw Object.assign(new Error(
       '$ local state.profile.username: must equal "local" when githubUserId is null'
-    );
+    ), { code: 'annotation-local-username' });
   }
   if (scopeUserId !== null && profile.githubUserId !== scopeUserId) {
-    throw new Error(
+    throw Object.assign(new Error(
       '$ local state.profile.githubUserId: does not match the active cache scope'
-    );
+    ), { code: 'annotation-scope-user' });
   }
   if (profile.linkedin && !isExactLinkedInHandle(profile.linkedin)) {
-    throw new Error('$ local state.profile.linkedin: has an invalid format');
+    throw Object.assign(new Error('$ local state.profile.linkedin: has an invalid format'), { code: 'annotation-linkedin' });
   }
   if (profile.orcid && !isExactOrcidId(profile.orcid)) {
-    throw new Error(
+    throw Object.assign(new Error(
       '$ local state.profile.orcid: must be an exact checksum-valid ORCID iD'
-    );
+    ), { code: 'annotation-orcid' });
   }
   return profile;
 }
@@ -925,13 +942,13 @@ function assertLocalProfile(value, scopeUserId) {
 function assertLocalPersistenceDocument(value, { scopeUserId = null } = {}) {
   const document = assertExactLocalFields(value, '$ local state', LOCAL_STATE_FIELDS);
   if (document.version !== STORAGE_VERSION) {
-    throw new Error(`$ local state.version: must equal ${STORAGE_VERSION}`);
+    throw Object.assign(new Error(`$ local state.version: must equal ${STORAGE_VERSION}`), { code: 'annotation-local-version' });
   }
   assertUtcDateTime(document.updatedAt, '$ local state.updatedAt');
   const profile = assertLocalProfile(document.profile, scopeUserId);
 
   if (!Array.isArray(document.annotationFields)) {
-    throw new Error('$ local state.annotationFields: must be an array');
+    throw Object.assign(new Error('$ local state.annotationFields: must be an array'), { code: 'annotation-array' });
   }
   const annotationFieldSet = new Set();
   document.annotationFields.forEach((field, index) => {
@@ -939,12 +956,12 @@ function assertLocalPersistenceDocument(value, { scopeUserId = null } = {}) {
       typeof field !== 'string' ||
       !isAnnotationExactNonblank(field)
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `$ local state.annotationFields[${index}]: must be a nonblank string`
-      );
+      ), { code: 'annotation-exact-text' });
     }
     if (annotationFieldSet.has(field)) {
-      throw new Error(`$ local state.annotationFields[${index}]: is duplicated`);
+      throw Object.assign(new Error(`$ local state.annotationFields[${index}]: is duplicated`), { code: 'annotation-unique-items' });
     }
     annotationFieldSet.add(field);
   });
@@ -956,10 +973,10 @@ function assertLocalPersistenceDocument(value, { scopeUserId = null } = {}) {
   const closedFields = [];
   for (const [field, closed] of Object.entries(closedMap)) {
     if (closed !== true || !annotationFieldSet.has(field)) {
-      throw new Error(
+      throw Object.assign(new Error(
         `$ local state.closedAnnotatableFields[${JSON.stringify(field)}]: ` +
         'must equal true for an annotatable field'
-      );
+      ), { code: 'annotation-local-closed-field' });
     }
     closedFields.push(field);
   }
@@ -985,9 +1002,9 @@ function assertLocalPersistenceDocument(value, { scopeUserId = null } = {}) {
       '$ local state.annotatableSettings'
     );
     if (Object.keys(settings).length || closedFields.length) {
-      throw new Error(
+      throw Object.assign(new Error(
         '$ local state annotation settings and closed fields must be empty when no fields are annotatable'
-      );
+      ), { code: 'annotation-local-settings-without-fields' });
     }
   }
 
@@ -999,15 +1016,15 @@ function assertLocalPersistenceDocument(value, { scopeUserId = null } = {}) {
   const localSuggestionBucketById = new Map();
   for (const [bucket, list] of Object.entries(suggestions)) {
     if (!Array.isArray(list)) {
-      throw new Error(
+      throw Object.assign(new Error(
         `$ local state.suggestions[${JSON.stringify(bucket)}]: must be an array`
-      );
+      ), { code: 'annotation-array' });
     }
     const bucketParts = parseBucketKey(bucket);
     if (!bucketParts) {
-      throw new Error(
+      throw Object.assign(new Error(
         `$ local state.suggestions: invalid bucket ${JSON.stringify(bucket)}`
-      );
+      ), { code: 'annotation-bucket-form' });
     }
     const canonicalBucket = bucketKey(
       bucketParts.fieldKey,
@@ -1015,15 +1032,15 @@ function assertLocalPersistenceDocument(value, { scopeUserId = null } = {}) {
     );
     wireSuggestions[bucket] = list.map((suggestion, index) => {
       if (!suggestion || typeof suggestion !== 'object' || Array.isArray(suggestion)) {
-        throw new Error(
+        throw Object.assign(new Error(
           `$ local state.suggestions[${JSON.stringify(bucket)}][${index}]: must be an object`
-        );
+        ), { code: 'annotation-object' });
       }
       if (suggestion.proposedBy !== localUsername) {
-        throw new Error(
+        throw Object.assign(new Error(
           `$ local state.suggestions[${JSON.stringify(bucket)}][${index}].proposedBy: ` +
           `must equal ${JSON.stringify(localUsername)}`
-        );
+        ), { code: 'annotation-proposer-identity' });
       }
       const suggestionId = assertSessionSuggestionId(
         suggestion.id,
@@ -1040,30 +1057,30 @@ function assertLocalPersistenceDocument(value, { scopeUserId = null } = {}) {
   const wireVotes = createExactRecord();
   for (const [key, direction] of Object.entries(myVotes)) {
     const parsed = parseVoteKey(key);
-    if (!parsed) throw new Error(`$ local state.myVotes: invalid key ${JSON.stringify(key)}`);
+    if (!parsed) throw Object.assign(new Error(`$ local state.myVotes: invalid key ${JSON.stringify(key)}`), { code: 'annotation-vote-key' });
     const referencedLocalBucket =
       localSuggestionBucketById.get(parsed.suggestionId) ?? null;
     if (
       referencedLocalBucket !== null &&
       referencedLocalBucket !== bucketKey(parsed.fieldKey, parsed.catKey)
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `$ local state.myVotes: key ${JSON.stringify(key)} does not reference ` +
         'its local suggestion in the exact bucket'
-      );
+      ), { code: 'annotation-vote-bucket' });
     }
     if (direction !== 'up' && direction !== 'down') {
-      throw new Error(
+      throw Object.assign(new Error(
         `$ local state.myVotes[${JSON.stringify(key)}]: must equal "up" or "down"`
-      );
+      ), { code: 'annotation-vote' });
     }
     if (
       Object.hasOwn(wireVotes, parsed.suggestionId) &&
       wireVotes[parsed.suggestionId] !== direction
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `$ local state.myVotes: conflicting votes for ${JSON.stringify(parsed.suggestionId)}`
-      );
+      ), { code: 'annotation-vote-conflict' });
     }
     wireVotes[parsed.suggestionId] = direction;
   }
@@ -1076,21 +1093,21 @@ function assertLocalPersistenceDocument(value, { scopeUserId = null } = {}) {
       `$ local state.myComments key`
     );
     if (!Array.isArray(list)) {
-      throw new Error(
+      throw Object.assign(new Error(
         `$ local state.myComments[${JSON.stringify(suggestionId)}]: must be an array`
-      );
+      ), { code: 'annotation-array' });
     }
     wireComments[suggestionId] = list.map((comment, index) => {
       if (!comment || typeof comment !== 'object' || Array.isArray(comment)) {
-        throw new Error(
+        throw Object.assign(new Error(
           `$ local state.myComments[${JSON.stringify(suggestionId)}][${index}]: must be an object`
-        );
+        ), { code: 'annotation-object' });
       }
       if (comment.authorUsername !== localUsername) {
-        throw new Error(
+        throw Object.assign(new Error(
           `$ local state.myComments[${JSON.stringify(suggestionId)}][${index}].authorUsername: ` +
           `must equal ${JSON.stringify(localUsername)}`
-        );
+        ), { code: 'annotation-comment-author' });
       }
       return { ...comment, authorUsername: validationUsername };
     });
@@ -1171,7 +1188,7 @@ export class RemoteUserFiles {
    * Fold one user file's dataset view in. A file that is not a valid view, a
    * second file of one user, or a suggestion whose id does not name its
    * proposer is refused before anything of it is folded, with
-   * `code: 'COMMUNITY_ANNOTATION_FILE_REJECTED'` and the file's `path`, so
+   * `code: 'annotation-file-rejected'` and the file's `path`, so
    * the caller can leave that one file out of the Pull and say so.
    *
    * @param {object} document - One parsed `annotations/users/*.json` dataset view.
@@ -1182,9 +1199,9 @@ export class RemoteUserFiles {
     try {
       assertUserDocument(document, { path: label });
       if (this._usernames.has(document.username)) {
-        throw new Error(
+        throw Object.assign(new Error(
           `${label}.username: duplicate user file identity ${JSON.stringify(document.username)}`
-        );
+        ), { code: 'annotation-user-file-twice' });
       }
       for (const [bucket, list] of Object.entries(document.suggestions)) {
         list.forEach((suggestion, listIndex) => {
@@ -1192,16 +1209,16 @@ export class RemoteUserFiles {
             annotationSuggestionIdOwner(suggestion.id) !== document.username ||
             this.suggestions.has(suggestion.id)
           ) {
-            throw new Error(
+            throw Object.assign(new Error(
               `${label}.suggestions[${JSON.stringify(bucket)}][${listIndex}].id: ` +
               `${JSON.stringify(suggestion.id)} is not a suggestion id of ${JSON.stringify(document.username)}`
-            );
+            ), { code: 'annotation-suggestion-id-proposer' });
           }
         });
       }
     } catch (cause) {
       const error = new Error(cause?.message || String(cause));
-      error.code = 'COMMUNITY_ANNOTATION_FILE_REJECTED';
+      error.code = 'annotation-file-rejected';
       error.path = path;
       error.cause = cause;
       throw error;
@@ -1282,9 +1299,9 @@ export class CommunityAnnotationSession extends EventEmitter {
     }
     this._scopeLock.on('lost', (evt) => {
       if (!evt || typeof evt !== 'object' || Array.isArray(evt)) {
-        throw new Error(
+        throw Object.assign(new Error(
           '[CommunityAnnotationSession] lock loss event must be an object'
-        );
+        ), { code: 'annotation-lock-loss-event' });
       }
       const scopeKey = assertExactNonblankString(
         evt.scopeKey,
@@ -1362,9 +1379,9 @@ export class CommunityAnnotationSession extends EventEmitter {
       } else {
         nextUserId = normalizeGitHubUserIdOrNull(userId);
         if (nextUserId === null) {
-          throw new Error(
+          throw Object.assign(new Error(
             '[CommunityAnnotationSession] cache userId must be a positive safe integer or null'
-          );
+          ), { code: 'annotation-github-user-id' });
         }
       }
     }
@@ -1383,14 +1400,14 @@ export class CommunityAnnotationSession extends EventEmitter {
         const error = new Error(
           'Community annotation persistence is terminally unavailable for the current scope'
         );
-        error.code = 'LOCAL_ANNOTATION_PERSISTENCE_UNAVAILABLE';
+        error.code = 'annotation-saving-stopped';
         throw error;
       }
       if (needsLockReacquire) {
         const error = new Error(
           'The exact community annotation cache-scope lock is no longer held'
         );
-        error.code = 'LOCAL_ANNOTATION_LOCK_REQUIRED';
+        error.code = 'annotation-lock-needed';
         throw error;
       }
       return;
@@ -1406,7 +1423,7 @@ export class CommunityAnnotationSession extends EventEmitter {
         const error = new Error(
           'Community annotation persistence must be disconnected before selecting another scope'
         );
-        error.code = 'LOCAL_ANNOTATION_PERSISTENCE_UNAVAILABLE';
+        error.code = 'annotation-scope-not-disconnected';
         throw error;
       }
     } else {
@@ -1435,9 +1452,9 @@ export class CommunityAnnotationSession extends EventEmitter {
             res.scopeKey === prevScopeKey
           );
           if (!restored) {
-            restorationFailure = new Error(
+            restorationFailure = Object.assign(new Error(
               'Previous annotation cache-scope lock could not be restored'
-            );
+            ), { code: 'annotation-scope-lock-restore' });
             restorationFailure.lockResult = res;
           }
         } catch (cause) {
@@ -1462,7 +1479,7 @@ export class CommunityAnnotationSession extends EventEmitter {
         lockRes?.message ||
         'Unable to acquire the exact community annotation cache-scope lock'
       );
-      error.code = lockRes?.code || 'LOCAL_ANNOTATION_LOCK_FAILED';
+      error.code = lockRes?.code || 'annotation-lock-failed';
       error.scopeKey = nextScopeKey;
       if (restorationFailure !== null) error.cause = restorationFailure;
       else if (lockRes?.cause !== undefined) error.cause = lockRes.cause;
@@ -1515,7 +1532,7 @@ export class CommunityAnnotationSession extends EventEmitter {
         restorationFailure.code =
           restoreThrown?.code ||
           restoreResult?.code ||
-          'LOCAL_ANNOTATION_LOCK_RESTORE_FAILED';
+          'annotation-lock-not-restored';
         if (restoreThrown !== null) {
           restorationFailure.cause = restoreThrown;
         }
@@ -1526,12 +1543,14 @@ export class CommunityAnnotationSession extends EventEmitter {
       throw error;
     }
     this.emit('context:changed', { datasetId: this._datasetId, repoRef: this._repoRef, userId: this._cacheUserId });
+    // Another scope holds other votes: whoever draws them draws again.
+    this.emit('changed', { reason: 'context' });
   }
 
   clearLocalCache({ keepVotingMode = true } = {}) {
     const kept = webStorage('localStorage');
     if (kept === null) {
-      throw new Error('[CommunityAnnotationSession] localStorage is unavailable');
+      throw Object.assign(new Error('[CommunityAnnotationSession] localStorage is unavailable'), { code: 'local-storage-unavailable' });
     }
     const key = toSessionStorageKey({
       datasetId: this._datasetId,
@@ -1566,7 +1585,7 @@ export class CommunityAnnotationSession extends EventEmitter {
   recordDatasetAccess({ datasetId, fieldsToAnnotate = [] } = {}) {
     const did = assertExactNonblankString(datasetId, 'datasetId');
     if (!Array.isArray(fieldsToAnnotate)) {
-      throw new Error('[CommunityAnnotationSession] fieldsToAnnotate must be an array');
+      throw Object.assign(new Error('[CommunityAnnotationSession] fieldsToAnnotate must be an array'), { code: 'annotation-array' });
     }
     const exactFields = fieldsToAnnotate.map((field, index) => {
       return assertSessionFieldKey(
@@ -1575,16 +1594,16 @@ export class CommunityAnnotationSession extends EventEmitter {
       );
     });
     if (new Set(exactFields).size !== exactFields.length) {
-      throw new Error('[CommunityAnnotationSession] fieldsToAnnotate must be unique');
+      throw Object.assign(new Error('[CommunityAnnotationSession] fieldsToAnnotate must be unique'), { code: 'annotation-unique-items' });
     }
     if (
       !this._state.datasets ||
       typeof this._state.datasets !== 'object' ||
       Array.isArray(this._state.datasets)
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         '[CommunityAnnotationSession] datasets state must be an object'
-      );
+      ), { code: 'annotation-object' });
     }
     this._state.datasets[did] = {
       fieldsToAnnotate: exactFields,
@@ -1601,7 +1620,8 @@ export class CommunityAnnotationSession extends EventEmitter {
   getKnownUserProfile(username) {
     const u = normalizeUsername(username);
     if (!u) return null;
-    const p = this._knownProfiles?.[u];
+    // The files read hold everybody's; your own is known here before any file holds it.
+    const p = this._knownProfiles?.[u] ?? (u === this._getEffectiveUserKey() ? this._profile : null);
     if (!p || typeof p !== 'object') return null;
     const cleaned = sanitizeKnownUserProfile(p);
     return cleaned ? { ...cleaned } : null;
@@ -1656,7 +1676,9 @@ export class CommunityAnnotationSession extends EventEmitter {
   }
 
   isFieldAnnotated(fieldKey) {
-    if (fieldKey === null || fieldKey === undefined || fieldKey === '') {
+    // A column whose name an annotation file cannot hold (white space at an
+    // end) is open to no voting.
+    if (fieldKey === null || fieldKey === undefined || (typeof fieldKey === 'string' && !isAnnotationExactNonblank(fieldKey))) {
       return false;
     }
     const key = assertSessionFieldKey(fieldKey);
@@ -1666,7 +1688,7 @@ export class CommunityAnnotationSession extends EventEmitter {
   setFieldAnnotated(fieldKey, enabled) {
     const key = assertSessionFieldKey(fieldKey);
     if (typeof enabled !== 'boolean') {
-      throw new Error('[CommunityAnnotationSession] enabled must be boolean');
+      throw Object.assign(new Error('[CommunityAnnotationSession] enabled must be boolean'), { code: 'annotation-boolean' });
     }
     const on = enabled;
     const existing = this._state.annotationFields.includes(key);
@@ -1678,9 +1700,9 @@ export class CommunityAnnotationSession extends EventEmitter {
         typeof this._state.annotatableSettings !== 'object' ||
         Array.isArray(this._state.annotatableSettings)
       ) {
-        throw new Error(
+        throw Object.assign(new Error(
           '[CommunityAnnotationSession] consensus settings state must be an object'
-        );
+        ), { code: 'annotation-object' });
       }
       this._state.annotationFields.push(key);
       this._state.annotatableSettings[key] = {
@@ -1705,32 +1727,28 @@ export class CommunityAnnotationSession extends EventEmitter {
   }
 
   isFieldClosed(fieldKey) {
-    if (fieldKey === null || fieldKey === undefined || fieldKey === '') {
-      return false;
-    }
-    const key = assertSessionFieldKey(fieldKey);
-    if (!this.isFieldAnnotated(key)) return false;
+    if (!this.isFieldAnnotated(fieldKey)) return false;
     const map = this._state?.closedAnnotatableFields;
     return Boolean(
       map &&
       typeof map === 'object' &&
-      Object.hasOwn(map, key) &&
-      map[key] === true
+      Object.hasOwn(map, fieldKey) &&
+      map[fieldKey] === true
     );
   }
 
   getClosedAnnotatableFields() {
     const map = this._state?.closedAnnotatableFields;
     if (!map || typeof map !== 'object' || Array.isArray(map)) {
-      throw new Error('[CommunityAnnotationSession] closed field state must be an object');
+      throw Object.assign(new Error('[CommunityAnnotationSession] closed field state must be an object'), { code: 'annotation-object' });
     }
     const out = [];
     for (const [k, v] of Object.entries(map)) {
       const key = assertSessionFieldKey(k, 'closed field state key');
       if (typeof v !== 'boolean') {
-        throw new Error(
+        throw Object.assign(new Error(
           `[CommunityAnnotationSession] closed field ${JSON.stringify(key)} must be boolean`
-        );
+        ), { code: 'annotation-boolean' });
       }
       if (v === true && this.isFieldAnnotated(key)) out.push(key);
     }
@@ -1740,7 +1758,7 @@ export class CommunityAnnotationSession extends EventEmitter {
   setFieldClosed(fieldKey, closed) {
     const key = assertSessionFieldKey(fieldKey);
     if (typeof closed !== 'boolean') {
-      throw new Error('[CommunityAnnotationSession] closed must be boolean');
+      throw Object.assign(new Error('[CommunityAnnotationSession] closed must be boolean'), { code: 'annotation-boolean' });
     }
     if (!this.isFieldAnnotated(key)) return false;
     if (
@@ -1748,9 +1766,9 @@ export class CommunityAnnotationSession extends EventEmitter {
       typeof this._state.closedAnnotatableFields !== 'object' ||
       Array.isArray(this._state.closedAnnotatableFields)
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         '[CommunityAnnotationSession] closed field state must be an object'
-      );
+      ), { code: 'annotation-object' });
     }
     const next = closed;
     const prev =
@@ -1765,21 +1783,21 @@ export class CommunityAnnotationSession extends EventEmitter {
 
   setClosedAnnotatableFields(nextList) {
     if (!Array.isArray(nextList)) {
-      throw new Error('[CommunityAnnotationSession] closed fields must be an array');
+      throw Object.assign(new Error('[CommunityAnnotationSession] closed fields must be an array'), { code: 'annotation-array' });
     }
     const list = nextList;
     const next = createExactRecord();
     for (const k of list) {
       const key = assertSessionFieldKey(k, 'closed field');
       if (!this.isFieldAnnotated(key)) {
-        throw new Error(
+        throw Object.assign(new Error(
           `[CommunityAnnotationSession] closed field ${JSON.stringify(key)} is not annotatable`
-        );
+        ), { code: 'annotation-field-not-annotatable' });
       }
       if (Object.hasOwn(next, key)) {
-        throw new Error(
+        throw Object.assign(new Error(
           `[CommunityAnnotationSession] closed field ${JSON.stringify(key)} is duplicated`
-        );
+        ), { code: 'annotation-unique-items' });
       }
       next[key] = true;
     }
@@ -1806,7 +1824,7 @@ export class CommunityAnnotationSession extends EventEmitter {
   getAnnotatableConsensusSettingsMap() {
     const map = this._state?.annotatableSettings;
     if (!map || typeof map !== 'object' || Array.isArray(map)) {
-      throw new Error('[CommunityAnnotationSession] consensus settings state must be an object');
+      throw Object.assign(new Error('[CommunityAnnotationSession] consensus settings state must be an object'), { code: 'annotation-object' });
     }
     const out = createExactRecord();
     for (const [k, v] of Object.entries(map)) {
@@ -1823,14 +1841,14 @@ export class CommunityAnnotationSession extends EventEmitter {
       typeof this._state.annotatableSettings !== 'object' ||
       Array.isArray(this._state.annotatableSettings)
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         '[CommunityAnnotationSession] consensus settings state must be an object'
-      );
+      ), { code: 'annotation-object' });
     }
     if (!this.isFieldAnnotated(key)) {
-      throw new Error(
+      throw Object.assign(new Error(
         `[CommunityAnnotationSession] settings field ${JSON.stringify(key)} is not annotatable`
-      );
+      ), { code: 'annotation-field-not-annotatable' });
     }
     this._state.annotatableSettings[key] = normalizeConsensusSettings(settings);
     this._touch();
@@ -1839,24 +1857,24 @@ export class CommunityAnnotationSession extends EventEmitter {
 
   setAnnotatableConsensusSettingsMap(nextMap) {
     if (!nextMap || typeof nextMap !== 'object' || Array.isArray(nextMap)) {
-      throw new Error('[CommunityAnnotationSession] consensus settings map must be an object');
+      throw Object.assign(new Error('[CommunityAnnotationSession] consensus settings map must be an object'), { code: 'annotation-object' });
     }
     const input = nextMap;
     const out = createExactRecord();
     for (const [k, v] of Object.entries(input)) {
       const key = assertSessionFieldKey(k, 'settings field key');
       if (!this.isFieldAnnotated(key)) {
-        throw new Error(
+        throw Object.assign(new Error(
           `[CommunityAnnotationSession] settings field ${JSON.stringify(key)} is not annotatable`
-        );
+        ), { code: 'annotation-field-not-annotatable' });
       }
       out[key] = normalizeConsensusSettings(v);
     }
     for (const key of this._state.annotationFields) {
       if (!Object.hasOwn(out, key)) {
-        throw new Error(
+        throw Object.assign(new Error(
           `[CommunityAnnotationSession] settings missing annotatable field ${JSON.stringify(key)}`
-        );
+        ), { code: 'annotation-field-settings-missing' });
       }
     }
     this._state.annotatableSettings = out;
@@ -1868,10 +1886,10 @@ export class CommunityAnnotationSession extends EventEmitter {
     const f = exactNonblankStringOrNull(fieldKey);
     if (!f) return null;
     if (isReservedAnnotationFieldKey(f)) {
-      throw new Error(
+      throw Object.assign(new Error(
         '[CommunityAnnotationSession] fieldKey uses the reserved ' +
         'fk~...%3A field-key encoding form'
-      );
+      ), { code: 'annotation-reserved-field-key' });
     }
 
     if (typeof catIdxOrKey === 'number') {
@@ -1914,9 +1932,9 @@ export class CommunityAnnotationSession extends EventEmitter {
   setFieldCategories(fieldKey, categories) {
     const f = assertSessionFieldKey(fieldKey);
     if (!Array.isArray(categories)) {
-      throw new Error(
+      throw Object.assign(new Error(
         '[CommunityAnnotationSession] categories must be an array'
-      );
+      ), { code: 'annotation-array' });
     }
     const list = categories;
 
@@ -1927,16 +1945,16 @@ export class CommunityAnnotationSession extends EventEmitter {
         typeof list[i] !== 'string' ||
         !isAnnotationExactNonblank(list[i])
       ) {
-        throw new Error(
+        throw Object.assign(new Error(
           `[CommunityAnnotationSession] category at index ${i} must be nonblank ` +
           'without leading or trailing whitespace'
-        );
+        ), { code: 'annotation-exact-text' });
       }
       bucketKey(f, list[i]);
       if (seenCategories.has(list[i])) {
-        throw new Error(
+        throw Object.assign(new Error(
           `[CommunityAnnotationSession] category ${JSON.stringify(list[i])} is duplicated`
-        );
+        ), { code: 'annotation-unique-items' });
       }
       seenCategories.add(list[i]);
       cleaned.push(list[i]);
@@ -2219,29 +2237,15 @@ export class CommunityAnnotationSession extends EventEmitter {
     return view;
   }
 
-  addSuggestion(fieldKey, catIdx, { label, ontologyId = null, evidence = null, markers = null } = {}) {
+  addSuggestion(fieldKey, catIdx, { label: typedLabel, ontologyId = null, evidence = null, markers = null } = {}) {
     const f = assertSessionFieldKey(fieldKey);
+    const label = enteredText(typedLabel);
 
-    const catKey = this._resolveCategoryKey(f, catIdx);
-    if (!catKey) throw new Error('[CommunityAnnotationSession] category required');
+    const catKey = this._requireCategoryKey(f, catIdx);
+    if (label === '') throw labelRequired();
+    if (this._labelSuggested(bucketKey(f, catKey), label)) throw labelSuggestedAlready(label);
 
-    const key = bucketKey(f, catKey);
-    const labelNormalized = exactLabelForCompare(label);
-    if (labelNormalized) {
-      for (const s of this._bucketView(key).suggestions) {
-        if (exactLabelForCompare(s.label) === labelNormalized) {
-          throw new Error('[CommunityAnnotationSession] suggestion already exists for this label');
-        }
-      }
-    }
-
-    const suggestion = normalizeSuggestion(
-      { label, ontologyId, evidence, markers },
-      { proposedBy: this._getEffectiveUserKey() }
-    );
-    if (!suggestion) throw new Error('[CommunityAnnotationSession] label required');
-
-    if (!this._state.suggestions[key]) this._state.suggestions[key] = [];
+    const suggestion = this._suggest(f, catKey, { label, ontologyId: enteredText(ontologyId), evidence: enteredText(evidence), markers });
 
     // Auto-upvote by proposer
     const myUserKey = this._getEffectiveUserKey();
@@ -2249,43 +2253,78 @@ export class CommunityAnnotationSession extends EventEmitter {
     suggestion.downvotes = suggestion.downvotes.filter((u) => normalizeUsername(u) !== normalizeUsername(myUserKey));
     this._state.myVotes[suggestionKey(f, catKey, suggestion.id)] = 'up';
 
-    this._state.suggestions[key].push(suggestion);
     this._touch();
     return suggestion.id;
+  }
+
+  /**
+   * Suggest what a model predicts for categories of a field: in the person's
+   * name and without their vote, because a prediction never votes. A label
+   * its category has already is passed over.
+   *
+   * @param {string} fieldKey
+   * @param {Array<{category: string, label: string, evidence: string}>} predicted - Each category by its name in the repository
+   * @returns {number} How many were suggested
+   */
+  addPredictedSuggestions(fieldKey, predicted) {
+    const f = assertSessionFieldKey(fieldKey);
+    const added = predicted.filter(({ category, label }) => !this.isLabelSuggested(f, category, label));
+    for (const { category, label, evidence } of added) this._suggest(f, this._requireCategoryKey(f, category), { label: enteredText(label), evidence });
+    if (added.length > 0) this._touch();
+    return added.length;
+  }
+
+  /** Whether a category has a suggestion of this label already, whoever's. */
+  isLabelSuggested(fieldKey, category, label) {
+    const f = assertSessionFieldKey(fieldKey);
+    return this._labelSuggested(bucketKey(f, this._requireCategoryKey(f, category)), label);
+  }
+
+  _labelSuggested(bucket, label) {
+    const asked = exactLabelForCompare(enteredText(label));
+    return this._bucketView(bucket).suggestions.some((s) => exactLabelForCompare(s.label) === asked);
+  }
+
+  _requireCategoryKey(fieldKey, category) {
+    const catKey = this._resolveCategoryKey(fieldKey, category);
+    if (!catKey) throw Object.assign(new Error('[CommunityAnnotationSession] category required'), { code: 'annotation-category-required' });
+    return catKey;
+  }
+
+  /** A suggestion of the person's own put into its category, with nobody's vote. */
+  _suggest(fieldKey, catKey, { label, ontologyId = null, evidence = null, markers = null }) {
+    const suggestion = normalizeSuggestion({ label, ontologyId, evidence, markers }, { proposedBy: this._getEffectiveUserKey() });
+    (this._state.suggestions[bucketKey(fieldKey, catKey)] ??= []).push(suggestion);
+    return suggestion;
   }
 
   editMySuggestion(fieldKey, catIdx, suggestionId, { label, ontologyId, evidence, markers } = {}) {
     const f = assertSessionFieldKey(fieldKey);
     const id = assertSessionSuggestionId(suggestionId);
     const my = normalizeUsername(this._getEffectiveUserKey());
-    if (!my) throw new Error('[CommunityAnnotationSession] username required');
+    if (!my) throw Object.assign(new Error('[CommunityAnnotationSession] username required'), { code: 'annotation-username-required' });
 
     const catKey = this._resolveCategoryKey(f, catIdx);
-    if (!catKey) throw new Error('[CommunityAnnotationSession] category required');
+    if (!catKey) throw Object.assign(new Error('[CommunityAnnotationSession] category required'), { code: 'annotation-category-required' });
 
     const bucket = bucketKey(f, catKey);
     const list = this._state.suggestions?.[bucket] || [];
     const suggestion = list.find((x) => x && toCleanString(x.id) === id) || null;
-    if (!suggestion) throw new Error('[CommunityAnnotationSession] suggestion not found');
+    if (!suggestion) throw Object.assign(new Error('[CommunityAnnotationSession] suggestion not found'), { code: 'annotation-suggestion-not-found' });
     if (normalizeUsername(suggestion.proposedBy) !== my) {
-      throw new Error('[CommunityAnnotationSession] cannot edit a suggestion you did not propose');
+      throw Object.assign(new Error('[CommunityAnnotationSession] cannot edit a suggestion you did not propose'), { code: 'annotation-suggestion-not-yours' });
     }
 
     let didUpdate = false;
 
     if (label !== undefined) {
-      const nextLabel = assertExactNonblankString(label, 'label');
-      const nextNorm = exactLabelForCompare(nextLabel);
+      const nextLabel = enteredText(label);
+      if (nextLabel === '') throw labelRequired();
+      assertExactNonblankString(nextLabel, 'label');
       // Renaming to another label already shown is refused, as proposing it
       // is; keeping the label (or its NFC form) never is, whatever bundle the
       // suggestion is in.
-      if (nextNorm !== exactLabelForCompare(suggestion.label)) {
-        for (const s of this._bucketView(bucket).suggestions) {
-          if (exactLabelForCompare(s.label) === nextNorm) {
-            throw new Error('[CommunityAnnotationSession] suggestion already exists for this label');
-          }
-        }
-      }
+      if (exactLabelForCompare(nextLabel) !== exactLabelForCompare(suggestion.label) && this._labelSuggested(bucket, nextLabel)) throw labelSuggestedAlready(nextLabel);
       if (suggestion.label !== nextLabel) {
         suggestion.label = nextLabel;
         didUpdate = true;
@@ -2293,7 +2332,7 @@ export class CommunityAnnotationSession extends EventEmitter {
     }
 
     if (ontologyId !== undefined) {
-      const next = assertExactOrEmpty(assertOptionalString(ontologyId, 'ontologyId'), 'ontologyId');
+      const next = assertExactOrEmpty(assertOptionalString(enteredText(ontologyId), 'ontologyId'), 'ontologyId');
       const nextValue = next ? next : null;
       if ((suggestion.ontologyId ?? null) !== nextValue) {
         suggestion.ontologyId = nextValue;
@@ -2302,7 +2341,7 @@ export class CommunityAnnotationSession extends EventEmitter {
     }
 
     if (evidence !== undefined) {
-      const next = assertExactOrEmpty(assertOptionalString(evidence, 'evidence'), 'evidence');
+      const next = assertExactOrEmpty(assertOptionalString(enteredText(evidence), 'evidence'), 'evidence');
       const nextValue = next ? next : null;
       if ((suggestion.evidence ?? null) !== nextValue) {
         suggestion.evidence = nextValue;
@@ -2380,16 +2419,16 @@ export class CommunityAnnotationSession extends EventEmitter {
     const f = assertSessionFieldKey(fieldKey);
     const id = assertSessionSuggestionId(suggestionId);
     if (direction !== 'up' && direction !== 'down') {
-      throw new Error(
+      throw Object.assign(new Error(
         '[CommunityAnnotationSession] direction must equal "up" or "down"'
-      );
+      ), { code: 'annotation-vote' });
     }
     const dir = direction;
     const username = normalizeUsername(this._getEffectiveUserKey());
     if (!username) return false;
     const catKey = this._resolveCategoryKey(f, catIdx);
     if (!catKey) {
-      throw new Error('[CommunityAnnotationSession] category required');
+      throw Object.assign(new Error('[CommunityAnnotationSession] category required'), { code: 'annotation-category-required' });
     }
 
     const key = bucketKey(f, catKey);
@@ -2493,7 +2532,7 @@ export class CommunityAnnotationSession extends EventEmitter {
     const sid = assertSessionSuggestionId(suggestionId);
     const catKey = this._resolveCategoryKey(f, catIdx);
     if (!catKey) {
-      throw new Error('[CommunityAnnotationSession] category required');
+      throw Object.assign(new Error('[CommunityAnnotationSession] category required'), { code: 'annotation-category-required' });
     }
 
     const key = bucketKey(f, catKey);
@@ -2512,7 +2551,7 @@ export class CommunityAnnotationSession extends EventEmitter {
     if (!Array.isArray(suggestion.comments)) suggestion.comments = [];
 
     const comment = normalizeComment(
-      { text },
+      { text: enteredText(text) },
       { authorUsername: this._getEffectiveUserKey() }
     );
 
@@ -2529,9 +2568,9 @@ export class CommunityAnnotationSession extends EventEmitter {
       this._state.myComments[storeSid] = [];
     }
     if (!Array.isArray(this._state.myComments[storeSid])) {
-      throw new Error(
+      throw Object.assign(new Error(
         `[CommunityAnnotationSession] local comments for ${JSON.stringify(storeSid)} must be an array`
-      );
+      ), { code: 'annotation-array' });
     }
     this._state.myComments[storeSid].push(comment);
 
@@ -2545,7 +2584,7 @@ export class CommunityAnnotationSession extends EventEmitter {
     const cid = assertExactNonblankString(commentId, 'commentId');
     const catKey = this._resolveCategoryKey(f, catIdx);
     if (!catKey) {
-      throw new Error('[CommunityAnnotationSession] category required');
+      throw Object.assign(new Error('[CommunityAnnotationSession] category required'), { code: 'annotation-category-required' });
     }
 
     const key = bucketKey(f, catKey);
@@ -2570,7 +2609,7 @@ export class CommunityAnnotationSession extends EventEmitter {
     if (!comment || !owningSid) return false;
     if (!this.isMyComment(comment.authorUsername)) return false;
 
-    const nextText = assertExactNonblankString(newText, 'comment text');
+    const nextText = assertExactNonblankString(enteredText(newText), 'comment text');
     comment.text = nextText;
     comment.editedAt = nowIso();
 
@@ -2595,7 +2634,7 @@ export class CommunityAnnotationSession extends EventEmitter {
     const cid = assertExactNonblankString(commentId, 'commentId');
     const catKey = this._resolveCategoryKey(f, catIdx);
     if (!catKey) {
-      throw new Error('[CommunityAnnotationSession] category required');
+      throw Object.assign(new Error('[CommunityAnnotationSession] category required'), { code: 'annotation-category-required' });
     }
 
     const key = bucketKey(f, catKey);
@@ -2676,7 +2715,7 @@ export class CommunityAnnotationSession extends EventEmitter {
 
   getModerationMerges() {
     if (!Array.isArray(this._state.moderationMerges)) {
-      throw new Error('[CommunityAnnotationSession] moderation merges state must be an array');
+      throw Object.assign(new Error('[CommunityAnnotationSession] moderation merges state must be an array'), { code: 'annotation-array' });
     }
     return this._state.moderationMerges.map((merge) => ({ ...merge }));
   }
@@ -2693,7 +2732,7 @@ export class CommunityAnnotationSession extends EventEmitter {
     );
     const catKey = this._resolveCategoryKey(f, catIdx);
     if (!catKey) {
-      throw new Error('[CommunityAnnotationSession] category required');
+      throw Object.assign(new Error('[CommunityAnnotationSession] category required'), { code: 'annotation-category-required' });
     }
     const bucket = bucketKey(f, catKey);
     const entry = {
@@ -2702,7 +2741,7 @@ export class CommunityAnnotationSession extends EventEmitter {
       intoSuggestionId: into,
       by: this._getEffectiveUserKey(),
       at: nowIso(),
-      note
+      note: enteredText(note) || null
     };
     // A "from" suggestion is merged into one "into" suggestion at a time: the
     // new merge replaces an earlier one of the same source. The whole list is
@@ -2720,7 +2759,7 @@ export class CommunityAnnotationSession extends EventEmitter {
     const f = assertSessionFieldKey(fieldKey);
     const catKey = this._resolveCategoryKey(f, catIdx);
     if (!catKey) {
-      throw new Error('[CommunityAnnotationSession] category required');
+      throw Object.assign(new Error('[CommunityAnnotationSession] category required'), { code: 'annotation-category-required' });
     }
     const bucket = bucketKey(f, catKey);
     const from = assertSessionSuggestionId(
@@ -2731,10 +2770,11 @@ export class CommunityAnnotationSession extends EventEmitter {
     const merges = this.getModerationMerges();
     if (!merges.length) return false;
 
+    const entered = enteredText(note);
     const nextNote =
-      note === null || note === ''
+      entered === null || entered === ''
         ? null
-        : assertExactNonblankString(note, 'merge note');
+        : assertExactNonblankString(entered, 'merge note');
 
     let didUpdate = false;
     const next = merges.map((m) => {
@@ -2754,7 +2794,7 @@ export class CommunityAnnotationSession extends EventEmitter {
     const f = assertSessionFieldKey(fieldKey);
     const catKey = this._resolveCategoryKey(f, catIdx);
     if (!catKey) {
-      throw new Error('[CommunityAnnotationSession] category required');
+      throw Object.assign(new Error('[CommunityAnnotationSession] category required'), { code: 'annotation-category-required' });
     }
     const bucket = bucketKey(f, catKey);
     const from = assertSessionSuggestionId(
@@ -2827,9 +2867,9 @@ export class CommunityAnnotationSession extends EventEmitter {
       typeof includeComments !== 'boolean' ||
       typeof includeMergedFrom !== 'boolean'
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         '[CommunityAnnotationSession] consensus export options must be booleans'
-      );
+      ), { code: 'annotation-boolean' });
     }
     const now = nowIso();
 
@@ -2841,15 +2881,15 @@ export class CommunityAnnotationSession extends EventEmitter {
     const parseBucket = (bucket) => {
       const canonical = this._canonicalizeBucketKey(bucket);
       if (!canonical) {
-        throw new Error(
+        throw Object.assign(new Error(
           `[CommunityAnnotationSession] invalid consensus bucket ${JSON.stringify(bucket)}`
-        );
+        ), { code: 'annotation-bucket-form' });
       }
       const parts = parseBucketKey(canonical);
       if (!parts) {
-        throw new Error(
+        throw Object.assign(new Error(
           `[CommunityAnnotationSession] invalid consensus bucket ${JSON.stringify(bucket)}`
-        );
+        ), { code: 'annotation-bucket-form' });
       }
       const fieldKey = assertSessionFieldKey(
         parts.fieldKey,
@@ -2867,9 +2907,9 @@ export class CommunityAnnotationSession extends EventEmitter {
       typeof this._state.suggestions !== 'object' ||
       Array.isArray(this._state.suggestions)
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         '[CommunityAnnotationSession] suggestions state must be an object'
-      );
+      ), { code: 'annotation-object' });
     }
     const buckets = Object.keys(this._state.suggestions).sort(compareCodeUnits);
     for (const rawBucket of buckets) {
@@ -2879,24 +2919,24 @@ export class CommunityAnnotationSession extends EventEmitter {
       const suggestions = this.getSuggestions(fieldKey, catKey);
       outSuggestions[bucket] = suggestions.map((s) => {
         if (!s || typeof s !== 'object' || Array.isArray(s)) {
-          throw new Error(
+          throw Object.assign(new Error(
             `[CommunityAnnotationSession] suggestion in ${JSON.stringify(bucket)} must be an object`
-          );
+          ), { code: 'annotation-object' });
         }
         if (!Array.isArray(s.upvotes) || !Array.isArray(s.downvotes)) {
-          throw new Error(
+          throw Object.assign(new Error(
             `[CommunityAnnotationSession] suggestion votes in ${JSON.stringify(bucket)} must be arrays`
-          );
+          ), { code: 'annotation-array' });
         }
         if (includeComments && !Array.isArray(s.comments)) {
-          throw new Error(
+          throw Object.assign(new Error(
             `[CommunityAnnotationSession] suggestion comments in ${JSON.stringify(bucket)} must be an array`
-          );
+          ), { code: 'annotation-array' });
         }
         if (includeMergedFrom && !Array.isArray(s.mergedFrom)) {
-          throw new Error(
+          throw Object.assign(new Error(
             `[CommunityAnnotationSession] suggestion mergedFrom in ${JSON.stringify(bucket)} must be an array`
-          );
+          ), { code: 'annotation-array' });
         }
         const out = {
           id: assertSessionSuggestionId(
@@ -2919,9 +2959,9 @@ export class CommunityAnnotationSession extends EventEmitter {
 
       const settings = this.getAnnotatableConsensusSettings(fieldKey);
       if (settings === null) {
-        throw new Error(
+        throw Object.assign(new Error(
           `[CommunityAnnotationSession] consensus settings missing field ${JSON.stringify(fieldKey)}`
-        );
+        ), { code: 'annotation-field-settings-missing' });
       }
       outConsensus[bucket] = this.computeConsensus(fieldKey, catKey, settings);
     }
@@ -2989,44 +3029,44 @@ export class CommunityAnnotationSession extends EventEmitter {
       !Number.isSafeInteger(options.githubUserId) ||
       options.githubUserId < 1
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         '[CommunityAnnotationSession] user-file export options must contain exactly a positive githubUserId'
-      );
+      ), { code: 'annotation-export-options' });
     }
     const profile = this._profile;
     const profileId = normalizeGitHubUserIdOrNull(profile?.githubUserId);
     const scopeId = normalizeGitHubUserIdOrNull(this._cacheUserId);
     const githubUserId = options.githubUserId;
     if (profileId === null || profileId !== githubUserId) {
-      throw new Error(
+      throw Object.assign(new Error(
         '[CommunityAnnotationSession] profile githubUserId does not match the selected export identity'
-      );
+      ), { code: 'annotation-export-identity' });
     }
     if (scopeId !== null && scopeId !== githubUserId) {
-      throw new Error(
+      throw Object.assign(new Error(
         '[CommunityAnnotationSession] profile githubUserId does not match the active cache scope'
-      );
+      ), { code: 'annotation-scope-user' });
     }
     const username = `ghid_${githubUserId}`;
     if (profile?.username !== username) {
-      throw new Error(
+      throw Object.assign(new Error(
         `[CommunityAnnotationSession] profile username must equal ${JSON.stringify(username)}`
-      );
+      ), { code: 'annotation-username-identity' });
     }
 
     const suggestionsOut = {};
     const suggestionBucketById = new Map();
     for (const [bucket, list] of Object.entries(this._state.suggestions)) {
       if (!Array.isArray(list)) {
-        throw new Error(
+        throw Object.assign(new Error(
           `[CommunityAnnotationSession] suggestions bucket ${JSON.stringify(bucket)} must be an array`
-        );
+        ), { code: 'annotation-array' });
       }
       const bucketParts = parseBucketKey(bucket);
       if (!bucketParts) {
-        throw new Error(
+        throw Object.assign(new Error(
           `[CommunityAnnotationSession] invalid suggestion bucket ${JSON.stringify(bucket)}`
-        );
+        ), { code: 'annotation-bucket-form' });
       }
       const canonicalBucket = bucketKey(
         bucketParts.fieldKey,
@@ -3039,10 +3079,10 @@ export class CommunityAnnotationSession extends EventEmitter {
         );
         const previousBucket = suggestionBucketById.get(id) ?? null;
         if (previousBucket !== null && previousBucket !== canonicalBucket) {
-          throw new Error(
+          throw Object.assign(new Error(
             `[CommunityAnnotationSession] suggestion id ${JSON.stringify(id)} ` +
             'appears in multiple buckets'
-          );
+          ), { code: 'annotation-suggestion-id-unique' });
         }
         suggestionBucketById.set(id, canonicalBucket);
       }
@@ -3055,32 +3095,32 @@ export class CommunityAnnotationSession extends EventEmitter {
     for (const [key, direction] of Object.entries(this._state.myVotes)) {
       const parsed = parseVoteKey(key);
       if (!parsed) {
-        throw new Error(
+        throw Object.assign(new Error(
           `[CommunityAnnotationSession] invalid local vote key ${JSON.stringify(key)}`
-        );
+        ), { code: 'annotation-vote-key' });
       }
       if (direction !== 'up' && direction !== 'down') {
-        throw new Error(
+        throw Object.assign(new Error(
           `[CommunityAnnotationSession] invalid local vote direction for ${JSON.stringify(key)}`
-        );
+        ), { code: 'annotation-vote' });
       }
       const targetBucket = suggestionBucketById.get(parsed.suggestionId) ?? null;
       if (
         targetBucket !== null &&
         targetBucket !== bucketKey(parsed.fieldKey, parsed.catKey)
       ) {
-        throw new Error(
+        throw Object.assign(new Error(
           `[CommunityAnnotationSession] local vote key ${JSON.stringify(key)} ` +
           'does not reference an exact suggestion bucket'
-        );
+        ), { code: 'annotation-vote-bucket' });
       }
       if (
         Object.hasOwn(votesOut, parsed.suggestionId) &&
         votesOut[parsed.suggestionId] !== direction
       ) {
-        throw new Error(
+        throw Object.assign(new Error(
           `[CommunityAnnotationSession] conflicting local votes for ${JSON.stringify(parsed.suggestionId)}`
-        );
+        ), { code: 'annotation-vote-conflict' });
       }
       votesOut[parsed.suggestionId] = direction;
     }
@@ -3088,9 +3128,9 @@ export class CommunityAnnotationSession extends EventEmitter {
     const commentsOut = createExactRecord();
     for (const [suggestionId, comments] of Object.entries(this._state.myComments)) {
       if (!Array.isArray(comments)) {
-        throw new Error(
+        throw Object.assign(new Error(
           `[CommunityAnnotationSession] comments for ${JSON.stringify(suggestionId)} must be an array`
-        );
+        ), { code: 'annotation-array' });
       }
       commentsOut[suggestionId] = comments.map((comment) => ({ ...comment }));
     }
@@ -3098,9 +3138,9 @@ export class CommunityAnnotationSession extends EventEmitter {
     const deletedOut = {};
     for (const [bucket, ids] of Object.entries(this._state.deletedSuggestions)) {
       if (!Array.isArray(ids)) {
-        throw new Error(
+        throw Object.assign(new Error(
           `[CommunityAnnotationSession] deleted suggestions for ${JSON.stringify(bucket)} must be an array`
-        );
+        ), { code: 'annotation-array' });
       }
       deletedOut[bucket] = [...ids];
     }
@@ -3137,6 +3177,16 @@ export class CommunityAnnotationSession extends EventEmitter {
   }
 
   /**
+   * An empty fold of one Pull's remote user files for this session's user;
+   * the Pull adds each file to it as the file streams out of the cache.
+   *
+   * @returns {RemoteUserFiles}
+   */
+  createRemoteUserFiles() {
+    return new RemoteUserFiles({ ownUsername: this._getEffectiveUserKey() });
+  }
+
+  /**
    * Rebuild the merged suggestions view from a complete set of raw GitHub user files.
    *
    * Why this exists:
@@ -3157,21 +3207,11 @@ export class CommunityAnnotationSession extends EventEmitter {
    * @param {boolean} [options.hydrateFromOwnFile=true] - Fill local votes,
    *   comments, deletions and dataset access from the current user's own file.
    */
-  /**
-   * An empty fold of one Pull's remote user files for this session's user;
-   * the Pull adds each file to it as the file streams out of the cache.
-   *
-   * @returns {RemoteUserFiles}
-   */
-  createRemoteUserFiles() {
-    return new RemoteUserFiles({ ownUsername: this._getEffectiveUserKey() });
-  }
-
   rebuildMergedViewFromUserFiles(remoteUserFiles, options = {}) {
     const preferLocalVotes = options.preferLocalVotes !== false;
     const hydrateFromOwnFile = options.hydrateFromOwnFile !== false;
     if (!(remoteUserFiles instanceof RemoteUserFiles)) {
-      throw new TypeError(
+      throw new ContractError('annotation-remote-user-files',
         '[CommunityAnnotationSession] remote user files must come from createRemoteUserFiles()'
       );
     }
@@ -3180,9 +3220,9 @@ export class CommunityAnnotationSession extends EventEmitter {
     const localSuggestions = {};
     for (const [bucket, list] of Object.entries(this._state.suggestions)) {
       if (!Array.isArray(list)) {
-        throw new Error(
+        throw Object.assign(new Error(
           `[CommunityAnnotationSession] suggestions bucket ${JSON.stringify(bucket)} must be an array`
-        );
+        ), { code: 'annotation-array' });
       }
       const mine = list
         .filter((suggestion) => suggestion?.proposedBy === localUser)
@@ -3220,14 +3260,14 @@ export class CommunityAnnotationSession extends EventEmitter {
 
   _runPulledRepositoryStateTransaction(apply) {
     if (typeof apply !== 'function') {
-      throw new TypeError(
+      throw new ContractError('annotation-pull-transaction-function',
         '[CommunityAnnotationSession] Pull application transaction requires a function'
       );
     }
     if (this._pullApplicationTransactionActive) {
-      throw new Error(
+      throw Object.assign(new Error(
         '[CommunityAnnotationSession] Pull application transactions must not be nested'
-      );
+      ), { code: 'annotation-pull-transaction-nested' });
     }
 
     const previousState = this._state;
@@ -3251,7 +3291,7 @@ export class CommunityAnnotationSession extends EventEmitter {
         typeof result === 'object' &&
         typeof result.then === 'function'
       ) {
-        throw new TypeError(
+        throw new ContractError('annotation-pull-transaction-synchronous',
           '[CommunityAnnotationSession] Pull application transaction must be synchronous'
         );
       }
@@ -3272,17 +3312,23 @@ export class CommunityAnnotationSession extends EventEmitter {
    * Atomically publish one fully compiled GitHub Pull into the visible session.
    * Raw-file caching is owned by the caller and may already be committed; this
    * boundary covers only the synchronous session application. Local suggestions,
-   * votes, comments, and unpublished moderation merges remain authoritative.
+   * votes and comments remain authoritative, and so do the settings and merges
+   * an author changed here and has not published (`author-changes.js`).
    *
    * @param {object} options
    * @param {RemoteUserFiles} options.remoteUserFiles - from createRemoteUserFiles()
-   * @param {object|null} options.moderationDocument
+   * @param {object|null} options.moderationDocument - null: the repository has no merges
    * @param {string[]} options.categoricalFieldKeys
    * @param {string[]} options.fieldsToAnnotate
    * @param {Record<string, object>} options.annotatableSettings
    * @param {string[]} options.closedFields
    * @param {string} options.datasetId
    * @param {Record<string, string>} options.remoteFileShas
+   * @param {{merges: object[]|undefined, settings: object|undefined}|null} [options.authorBefore] -
+   *   an author's: the merges and the column settings the repository held when
+   *   this session was last in step with it, each undefined when not known (every
+   *   merge here is then theirs, and the settings are the repository's). Null, an
+   *   annotator's, who publishes neither: both are the repository's
    * @param {AbortSignal|null} [options.signal]
    */
   applyPulledRepositoryState({
@@ -3294,16 +3340,17 @@ export class CommunityAnnotationSession extends EventEmitter {
     closedFields,
     datasetId,
     remoteFileShas,
+    authorBefore = null,
     signal = null,
   } = {}) {
     requireSignalOrNull(signal, '[CommunityAnnotationSession] Pull application signal');
     if (!Array.isArray(categoricalFieldKeys)) {
-      throw new TypeError(
+      throw new ContractError('annotation-array',
         '[CommunityAnnotationSession] categorical field keys must be an array'
       );
     }
     if (!Array.isArray(fieldsToAnnotate)) {
-      throw new TypeError(
+      throw new ContractError('annotation-array',
         '[CommunityAnnotationSession] annotatable field keys must be an array'
       );
     }
@@ -3319,17 +3366,19 @@ export class CommunityAnnotationSession extends EventEmitter {
         `fieldsToAnnotate[${index}]`
       )
     );
-    // A pulled merges document is validated once, where it is applied
-    // (`setModerationMergesFromDoc`), inside the transaction.
-    const preserveLocalModeration =
-      this.getModerationMerges().length > 0;
-
     return this._runPulledRepositoryStateTransaction(() => {
       throwIfAborted(signal);
 
-      if (moderationDocument !== null && !preserveLocalModeration) {
-        this.setModerationMergesFromDoc(moderationDocument);
-      }
+      const repositoryMerges = moderationDocument === null
+        ? []
+        : assertMergesDocument(moderationDocument, { path: '$ moderation merges' }).merges;
+      this._state.moderationMerges = compactModerationMerges(authorBefore === null
+        ? repositoryMerges
+        : mergesAfterPull({
+          here: this.getModerationMerges(),
+          before: authorBefore.merges ?? [],
+          repository: repositoryMerges,
+        }));
       throwIfAborted(signal);
 
       this.rebuildMergedViewFromUserFiles(remoteUserFiles, {
@@ -3338,12 +3387,24 @@ export class CommunityAnnotationSession extends EventEmitter {
       });
       throwIfAborted(signal);
 
-      const enabled = new Set(exactFieldsToAnnotate);
+      const repositorySettings = { fieldsToAnnotate: exactFieldsToAnnotate, annotatableSettings, closedFields };
+      const settings = authorBefore?.settings === undefined
+        ? repositorySettings
+        : columnSettingsAfterPull({
+          here: {
+            fieldsToAnnotate: this.getAnnotatedFields(),
+            annotatableSettings: this.getAnnotatableConsensusSettingsMap(),
+            closedFields: this.getClosedAnnotatableFields(),
+          },
+          before: authorBefore.settings,
+          repository: repositorySettings,
+        });
+      const enabled = new Set(settings.fieldsToAnnotate);
       for (const key of exactCategoricalFieldKeys) {
         this.setFieldAnnotated(key, enabled.has(key));
       }
-      this.setAnnotatableConsensusSettingsMap(annotatableSettings);
-      this.setClosedAnnotatableFields(closedFields);
+      this.setAnnotatableConsensusSettingsMap(settings.annotatableSettings);
+      this.setClosedAnnotatableFields(settings.closedFields);
       throwIfAborted(signal);
 
       this.recordDatasetAccess({
@@ -3351,8 +3412,26 @@ export class CommunityAnnotationSession extends EventEmitter {
         fieldsToAnnotate: this.getAnnotatedFields(),
       });
       this.setRemoteFileShas(remoteFileShas);
+      this._state.lastSyncAt = nowIso();
       throwIfAborted(signal);
       return true;
+    });
+  }
+
+  /**
+   * Everybody's files as the last Pull read them, folded into a session that
+   * opens: what is kept of a session is the person's own work, and the others'
+   * files are in the file cache (`github-sync.js` `foldCachedFiles`). The
+   * settings, the merges and the time of that Pull are the kept session's.
+   *
+   * @param {RemoteUserFiles} remoteUserFiles - from createRemoteUserFiles()
+   */
+  showLastPull(remoteUserFiles) {
+    this._runPulledRepositoryStateTransaction(() => {
+      this.rebuildMergedViewFromUserFiles(remoteUserFiles, {
+        preferLocalVotes: true,
+        hydrateFromOwnFile: false,
+      });
     });
   }
 
@@ -3392,7 +3471,7 @@ export class CommunityAnnotationSession extends EventEmitter {
 
   _mergeFromUserFilesExact(userDocs, options = {}) {
     if (!Array.isArray(userDocs)) {
-      throw new Error('[CommunityAnnotationSession] user documents must be an array');
+      throw Object.assign(new Error('[CommunityAnnotationSession] user documents must be an array'), { code: 'annotation-array' });
     }
     const remote = new RemoteUserFiles({ ownUsername: this._getEffectiveUserKey() });
     for (const document of userDocs) remote.add(document);
@@ -3408,13 +3487,13 @@ export class CommunityAnnotationSession extends EventEmitter {
    */
   _mergeRemoteUserFilesExact(remote, options = {}) {
     if (!(remote instanceof RemoteUserFiles)) {
-      throw new TypeError('[CommunityAnnotationSession] remote user files must be a RemoteUserFiles');
+      throw new ContractError('annotation-remote-user-files', '[CommunityAnnotationSession] remote user files must be a RemoteUserFiles');
     }
     for (const [bucket, list] of Object.entries(this._state.suggestions)) {
       if (!Array.isArray(list)) {
-        throw new Error(
+        throw Object.assign(new Error(
           `[CommunityAnnotationSession] suggestions bucket ${JSON.stringify(bucket)} must be an array`
-        );
+        ), { code: 'annotation-array' });
       }
     }
 
@@ -3423,9 +3502,9 @@ export class CommunityAnnotationSession extends EventEmitter {
     const myUsername = this._getEffectiveUserKey();
     const myUserLower = normalizeUsername(myUsername);
     if (remote.ownUsername !== myUserLower) {
-      throw new Error(
+      throw Object.assign(new Error(
         '[CommunityAnnotationSession] remote user files were folded for another user'
-      );
+      ), { code: 'annotation-remote-user-files-other-user' });
     }
 
     // 0) Optional public profile info from user docs (displayName/title/orcid/linkedin).
@@ -3461,13 +3540,13 @@ export class CommunityAnnotationSession extends EventEmitter {
     const deletedByBucketById = new Map(); // bucket -> Map(suggestionId -> Set(usernameLower))
     const addDeleted = (bucket, suggestionId, username) => {
       const b = this._canonicalizeBucketKey(bucket);
-      if (!b) throw new Error(`Invalid deleted-suggestion bucket ${JSON.stringify(bucket)}`);
+      if (!b) throw Object.assign(new Error(`Invalid deleted-suggestion bucket ${JSON.stringify(bucket)}`), { code: 'annotation-bucket-form' });
       const sid = assertSessionSuggestionId(
         suggestionId,
         'deleted suggestion id'
       );
       const u = normalizeUsername(username);
-      if (!u) throw new Error('Deleted suggestion owner must be an exact user identity');
+      if (!u) throw Object.assign(new Error('Deleted suggestion owner must be an exact user identity'), { code: 'annotation-deleted-suggestion-owner' });
       if (!deletedByBucketById.has(b)) deletedByBucketById.set(b, new Map());
       const m = deletedByBucketById.get(b);
       if (!m.has(sid)) m.set(sid, new Set());
@@ -3480,29 +3559,29 @@ export class CommunityAnnotationSession extends EventEmitter {
       typeof this._state.deletedSuggestions !== 'object' ||
       Array.isArray(this._state.deletedSuggestions)
     ) {
-      throw new Error('[CommunityAnnotationSession] deleted suggestions must be an object');
+      throw Object.assign(new Error('[CommunityAnnotationSession] deleted suggestions must be an object'), { code: 'annotation-object' });
     }
     const localDeleted = this._state.deletedSuggestions;
     for (const [bucket, ids] of Object.entries(localDeleted)) {
       if (!Array.isArray(ids)) {
-        throw new Error(
+        throw Object.assign(new Error(
           `Deleted suggestions for ${JSON.stringify(bucket)} must be an array`
-        );
+        ), { code: 'annotation-array' });
       }
       for (const id of ids) addDeleted(bucket, id, myUsername);
     }
 
     const addSuggestion = (bucket, suggestion, { sourceUser = null } = {}) => {
       const b = this._canonicalizeBucketKey(bucket);
-      if (!b) throw new Error(`Invalid suggestion bucket ${JSON.stringify(bucket)}`);
+      if (!b) throw Object.assign(new Error(`Invalid suggestion bucket ${JSON.stringify(bucket)}`), { code: 'annotation-bucket-form' });
       const normalized = cloneWireSuggestion(suggestion);
 
       const id = normalized.id;
       if (idToBucket.has(id) && idToBucket.get(id) !== b) {
-        throw new Error(
+        throw Object.assign(new Error(
           `Suggestion id ${JSON.stringify(id)} appears in both ` +
           `${JSON.stringify(idToBucket.get(id))} and ${JSON.stringify(b)}`
-        );
+        ), { code: 'annotation-suggestion-id-unique' });
       }
       idToBucket.set(id, b);
 
@@ -3551,20 +3630,20 @@ export class CommunityAnnotationSession extends EventEmitter {
       typeof this._state.myVotes !== 'object' ||
       Array.isArray(this._state.myVotes)
     ) {
-      throw new Error('[CommunityAnnotationSession] local votes must be an object');
+      throw Object.assign(new Error('[CommunityAnnotationSession] local votes must be an object'), { code: 'annotation-object' });
     }
     for (const k of Object.keys(this._state.myVotes)) {
       const parsed = parseVoteKey(k);
-      if (!parsed) throw new Error(`Invalid local vote key ${JSON.stringify(k)}`);
+      if (!parsed) throw Object.assign(new Error(`Invalid local vote key ${JSON.stringify(k)}`), { code: 'annotation-vote-key' });
       const referencedBucket = idToBucket.get(parsed.suggestionId) ?? null;
       if (
         referencedBucket !== null &&
         referencedBucket !== bucketKey(parsed.fieldKey, parsed.catKey)
       ) {
-        throw new Error(
+        throw Object.assign(new Error(
           `Local vote key ${JSON.stringify(k)} does not reference its ` +
           'suggestion in the exact bucket'
-        );
+        ), { code: 'annotation-vote-bucket' });
       }
       if (!idToBucket.has(parsed.suggestionId)) delete this._state.myVotes[k];
     }
@@ -3573,7 +3652,7 @@ export class CommunityAnnotationSession extends EventEmitter {
       typeof this._state.myComments !== 'object' ||
       Array.isArray(this._state.myComments)
     ) {
-      throw new Error('[CommunityAnnotationSession] local comments must be an object');
+      throw Object.assign(new Error('[CommunityAnnotationSession] local comments must be an object'), { code: 'annotation-object' });
     }
     for (const sid of Object.keys(this._state.myComments)) {
       if (!idToBucket.has(sid)) delete this._state.myComments[sid];
@@ -3614,14 +3693,14 @@ export class CommunityAnnotationSession extends EventEmitter {
           const localTargetsByBucket = new Map(); // bucket -> Set(targetId)
           for (const [voteKey, v] of Object.entries(this._state.myVotes || {})) {
             const parsed = parseVoteKey(voteKey);
-            if (!parsed) throw new Error(`Invalid local vote key ${JSON.stringify(voteKey)}`);
+            if (!parsed) throw Object.assign(new Error(`Invalid local vote key ${JSON.stringify(voteKey)}`), { code: 'annotation-vote-key' });
             if (v !== 'up' && v !== 'down') {
-              throw new Error(`Invalid local vote direction for ${JSON.stringify(voteKey)}`);
+              throw Object.assign(new Error(`Invalid local vote direction for ${JSON.stringify(voteKey)}`), { code: 'annotation-vote' });
             }
             const bucket = idToBucket.get(parsed.suggestionId);
             if (!bucket) continue;
             const target = resolveTargetForBucket(bucket, parsed.suggestionId);
-            if (!target) throw new Error('Moderation merge target resolution failed');
+            if (!target) throw Object.assign(new Error('Moderation merge target resolution failed'), { code: 'annotation-merge-target' });
             if (!localTargetsByBucket.has(bucket)) localTargetsByBucket.set(bucket, new Set());
             localTargetsByBucket.get(bucket).add(target);
           }
@@ -3639,7 +3718,7 @@ export class CommunityAnnotationSession extends EventEmitter {
             const localTargets = localTargetsByBucket.get(bucket) || null;
             if (target && localTargets && localTargets.has(target)) continue;
             const parts = parseBucketToParts(bucket);
-            if (!parts) throw new Error(`Invalid exact bucket ${JSON.stringify(bucket)}`);
+            if (!parts) throw Object.assign(new Error(`Invalid exact bucket ${JSON.stringify(bucket)}`), { code: 'annotation-bucket-form' });
             const k = suggestionKey(parts.fieldKey, parts.catKey, sid);
             if (!this._state.myVotes) this._state.myVotes = {};
             if (this._state.myVotes[k] !== 'up' && this._state.myVotes[k] !== 'down') {
@@ -3667,7 +3746,7 @@ export class CommunityAnnotationSession extends EventEmitter {
                 ? this._state.myComments[sid]
                 : undefined;
             if (currentComments !== undefined && !Array.isArray(currentComments)) {
-              throw new Error(`Local comments for ${JSON.stringify(sid)} must be an array`);
+              throw Object.assign(new Error(`Local comments for ${JSON.stringify(sid)} must be an array`), { code: 'annotation-array' });
             }
             const existing = currentComments ?? [];
             const byId = new Map();
@@ -3695,7 +3774,7 @@ export class CommunityAnnotationSession extends EventEmitter {
       const sid = suggestionId;
       const u = normalizeUsername(username);
       if (typeof sid !== 'string' || !sid || !u) {
-        throw new Error('Vote identity must use exact nonempty strings');
+        throw Object.assign(new Error('Vote identity must use exact nonempty strings'), { code: 'annotation-vote-identity' });
       }
       if (!idToBucket.has(sid)) return;
 
@@ -3719,9 +3798,9 @@ export class CommunityAnnotationSession extends EventEmitter {
     // Apply local current user's votes last.
     for (const [k, dir] of Object.entries(this._state.myVotes || {})) {
       const parsed = parseVoteKey(k);
-      if (!parsed) throw new Error(`Invalid local vote key ${JSON.stringify(k)}`);
+      if (!parsed) throw Object.assign(new Error(`Invalid local vote key ${JSON.stringify(k)}`), { code: 'annotation-vote-key' });
       if (dir !== 'up' && dir !== 'down') {
-        throw new Error(`Invalid local vote direction for ${JSON.stringify(k)}`);
+        throw Object.assign(new Error(`Invalid local vote direction for ${JSON.stringify(k)}`), { code: 'annotation-vote' });
       }
       applyVote(parsed.suggestionId, myUsername, dir);
     }
@@ -3732,7 +3811,7 @@ export class CommunityAnnotationSession extends EventEmitter {
     const addComment = (suggestionId, comment) => {
       const sid = suggestionId;
       if (typeof sid !== 'string' || !sid) {
-        throw new Error('Comment target must be an exact nonempty string');
+        throw Object.assign(new Error('Comment target must be an exact nonempty string'), { code: 'annotation-comment-target' });
       }
       if (!idToBucket.has(sid)) return;
       const normalized = normalizeComment(comment);
@@ -3754,7 +3833,7 @@ export class CommunityAnnotationSession extends EventEmitter {
     // Apply local user's comments last (local wins)
     for (const [suggestionId, commentList] of Object.entries(this._state.myComments || {})) {
       if (!Array.isArray(commentList)) {
-        throw new Error(`Local comments for ${JSON.stringify(suggestionId)} must be an array`);
+        throw Object.assign(new Error(`Local comments for ${JSON.stringify(suggestionId)} must be an array`), { code: 'annotation-array' });
       }
       for (const c of commentList) {
         addComment(suggestionId, c);
@@ -3781,7 +3860,6 @@ export class CommunityAnnotationSession extends EventEmitter {
     }
 
     this._state.suggestions = nextSuggestions;
-    this._state.lastSyncAt = nowIso();
     this._touch();
   }
 
@@ -3797,7 +3875,7 @@ export class CommunityAnnotationSession extends EventEmitter {
       const error = new Error(
         'localStorage is required for exact community annotation session persistence'
       );
-      error.code = 'LOCAL_ANNOTATION_PERSISTENCE_UNAVAILABLE';
+      error.code = 'local-storage-unavailable';
       throw error;
     }
     let raw = null;
@@ -3809,7 +3887,7 @@ export class CommunityAnnotationSession extends EventEmitter {
         const error = new Error(
           `Local community annotation persistence read failed for ${key}: ${cause?.message || cause}`
         );
-        error.code = 'LOCAL_ANNOTATION_PERSISTENCE_FAILED';
+        error.code = 'annotation-persistence-failed';
         error.cause = cause;
         throw error;
       }
@@ -3830,11 +3908,11 @@ export class CommunityAnnotationSession extends EventEmitter {
       try {
         const parsed = parseExactJson(raw, { path: `$ local state ${key}` });
         if (parsed?.version !== STORAGE_VERSION) {
-          throw new Error(
+          throw Object.assign(new Error(
             `written by another Cellucid version in local format ${JSON.stringify(parsed?.version)}; ` +
             `this Cellucid reads format ${STORAGE_VERSION} only. Clear this repository's local annotation cache ` +
             '(your published annotations stay on GitHub) and Pull again'
-          );
+          ), { code: 'annotation-local-version' });
         }
         assertLocalPersistenceDocument(parsed, {
           scopeUserId: normalizeGitHubUserIdOrNull(this._cacheUserId),
@@ -3883,7 +3961,7 @@ export class CommunityAnnotationSession extends EventEmitter {
         const error = new Error(
           `Invalid local community annotation state for ${key}: ${cause?.message || cause}`
         );
-        error.code = 'LOCAL_ANNOTATION_STATE_INVALID';
+        error.code = 'annotation-stored-state-invalid';
         error.cause = cause;
         this.emit('integrity:error', {
           datasetId: this._datasetId,
@@ -3936,9 +4014,10 @@ export class CommunityAnnotationSession extends EventEmitter {
     try {
       this._saveNow();
     } catch (error) {
+      // `_saveNow` says these two itself.
       if (
-        error?.code !== 'LOCAL_ANNOTATION_STATE_INVALID' &&
-        error?.code !== 'LOCAL_ANNOTATION_PERSISTENCE_FAILED'
+        error?.code !== 'annotation-state-invalid' &&
+        error?.code !== 'annotation-persistence-failed'
       ) {
         this._persistenceOk = false;
         this.emit('persistence:error', {
@@ -3962,7 +4041,7 @@ export class CommunityAnnotationSession extends EventEmitter {
       const error = new Error(
         'Cannot persist community annotations without the exact cache-scope lock'
       );
-      error.code = 'LOCAL_ANNOTATION_LOCK_REQUIRED';
+      error.code = 'annotation-lock-needed';
       throw error;
     }
     // Persist only local intent, including offline `local` attribution. Publishing
@@ -3971,9 +4050,9 @@ export class CommunityAnnotationSession extends EventEmitter {
     const localSuggestions = {};
     for (const [bucket, list] of Object.entries(this._state.suggestions)) {
       if (!Array.isArray(list)) {
-        throw new Error(
+        throw Object.assign(new Error(
           `[CommunityAnnotationSession] suggestions bucket ${JSON.stringify(bucket)} must be an array`
-        );
+        ), { code: 'annotation-array' });
       }
       const mine = list
         .filter((suggestion) => suggestion?.proposedBy === localUser)
@@ -4005,7 +4084,7 @@ export class CommunityAnnotationSession extends EventEmitter {
       const error = new Error(
         `Invalid in-memory community annotation state: ${cause?.message || cause}`
       );
-      error.code = 'LOCAL_ANNOTATION_STATE_INVALID';
+      error.code = 'annotation-state-invalid';
       error.cause = cause;
       this.emit('integrity:error', {
         datasetId: this._datasetId,
@@ -4019,7 +4098,7 @@ export class CommunityAnnotationSession extends EventEmitter {
     const payload = JSON.stringify(persisted);
     try {
       const kept = webStorage('localStorage');
-      if (kept === null) throw new Error('localStorage is unavailable');
+      if (kept === null) throw Object.assign(new Error('localStorage is unavailable'), { code: 'local-storage-unavailable' });
       kept.setItem(key, payload);
       this._persistenceErrorEmittedForKey = null;
     } catch (cause) {
@@ -4027,7 +4106,7 @@ export class CommunityAnnotationSession extends EventEmitter {
       const error = new Error(
         `Local community annotation persistence failed: ${cause?.message || cause}`
       );
-      error.code = 'LOCAL_ANNOTATION_PERSISTENCE_FAILED';
+      error.code = 'annotation-persistence-failed';
       error.cause = cause;
       if (this._persistenceErrorEmittedForKey !== key) {
         this._persistenceErrorEmittedForKey = key;

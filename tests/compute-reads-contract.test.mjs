@@ -61,6 +61,7 @@ import test from 'node:test';
 
 import * as computeReads from '../assets/js/data/anndata/reader/compute-reads.js';
 import * as matrixPass from '../assets/js/data/anndata/reader/matrix-pass.js';
+import { namedTotalsAgree } from '../assets/js/data/anndata/reader/named-totals.js';
 import { createAnnDataReaderHandler, linkMeasurementOf } from '../assets/js/data/anndata-reader-worker.js';
 import { hostLinkSeed, rememberHostLink } from '../assets/js/data/host-link-memory.js';
 import { createHostBook } from '../assets/js/formats/io/hosts.js';
@@ -76,16 +77,18 @@ import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { REMOTE_POLICY, bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { LinkMeter, RECENT_REQUESTS } from '../assets/js/formats/io/link.js';
-import { linkReadMs } from '../assets/js/data/anndata/subsample-plan.js';
+import { STATED_MEMORY_READ_MS, linkReadMs } from '../assets/js/data/anndata/subsample-plan.js';
+import { openHdf5 } from '../assets/js/formats/hdf5/index.js';
+import { openZarr, zipStore } from '../assets/js/formats/zarr/index.js';
 import { openZipArchive } from '../assets/js/formats/zip/index.js';
 import { cellSetDigest } from '../assets/js/data/cell-identity.js';
 import { CellRows } from '../assets/js/data/anndata/views/cell-subset.js';
 import { memoryReport } from '../assets/js/data/memory-budget.js';
 import { configureDecodePool, decodePoolStats } from '../assets/js/formats/io/decode-pool.js';
 import { cancellationKind, isCancellation } from '../assets/js/utils/abort.js';
-import { dense, mapping, minimalAnnData, openReader, sparse } from './helpers/anndata-store.mjs';
+import { array, chunksOf, dense, mapping, minimalAnnData, nullable, openReader, openStore, sparse } from './helpers/anndata-store.mjs';
 import { pickedFolder } from './helpers/mounted-twins.mjs';
-import { adoptRangeCachePort } from '../assets/js/formats/io/range-cache.js';
+import { adoptRangeCachePort, withRangeCache } from '../assets/js/formats/io/range-cache.js';
 import { createByteRangeCache } from '../assets/js/data/byte-range-cache.js';
 import { serveFixtureHost } from './helpers/fixture-web-host.mjs';
 import { createNodeDecodeWorker } from './helpers/node-decode-worker.mjs';
@@ -96,6 +99,8 @@ import './helpers/anndata-reader-in-process.mjs';
 import { until } from './helpers/until.mjs';
 import { onClock, onTimers, settle, virtualTime } from './helpers/virtual-time.mjs';
 import { READ_AHEAD } from '../assets/js/numerics/engine/handoff.js';
+import { BY_CELLS } from '../assets/js/numerics/pass/cuts.js';
+import { passCutOf } from '../assets/js/numerics/pass/majors.js';
 import { fillHeldBytes, fillPartsMost } from '../assets/js/data/anndata/reader/fill-held.js';
 
 test('a scope is named by the digest of its cells, kept with the dataset, and every cell has none', async t => {
@@ -109,10 +114,10 @@ test('a scope is named by the digest of its cells, kept with the dataset, and ev
   // The cells of a scope are answered by its digest (what a session file carries of it); one never named has none.
   assert.deepEqual(await call('scopeCells', cellSetDigest(180, cells)), cells);
   assert.equal(await call('scopeCells', 'feedfacefeedface'), null);
-  await assert.rejects(call('defineScope', Uint32Array.of(5, 3)), /ascending/);
-  await assert.rejects(call('defineScope', Uint32Array.of(3, 180)), /ascending/);
-  await assert.rejects(call('defineScope', [1, 2]), /Uint32Array/);
-  await assert.rejects(call('fillObsmRows', 'X_pca', { scope: 'feedfacefeedface', target: target('f32', 6, 6).handoff }), /scope feedfacefeedface are not known here/);
+  await assert.rejects(call('defineScope', Uint32Array.of(5, 3)), { code: 'cell-subset-order' });
+  await assert.rejects(call('defineScope', Uint32Array.of(3, 180)), { code: 'cell-subset-order' });
+  await assert.rejects(call('defineScope', [1, 2]), { code: 'scope-cells' });
+  await assert.rejects(call('fillObsmRows', 'X_pca', { scope: 'feedfacefeedface', target: target('f32', 6, 6).handoff }), { code: 'scope-cells-unknown' });
 });
 
 /** Fill a latent space of a fixture and compare it with what anndata read. */
@@ -172,12 +177,12 @@ test('a priority-ordered file\'s rows cross a port each with its scope row, and 
 test('an array that is not the rows asked for, or an element that is no latent space, is refused', async t => {
   const { call } = await openFixture(t, 'own-order.h5ad');
   const fill = (key, handoff, options = {}) => call('fillObsmRows', key, { target: handoff, ...options });
-  await assert.rejects(fill('X_pca', target('f32', 180 * 5, 5).handoff), /fills 180 rows of 6 values/, 'fewer values than the rows hold');
-  await assert.rejects(fill('X_pca', target('f32', 180 * 6, 1).handoff), /in rows of 1/, 'rows of another width');
-  await assert.rejects(fill('X_pca', target('f32', 180 * 2, 2).handoff, { columns: [4, 7] }), /columns \[4, 7\) are not a range/);
-  await assert.rejects(fill('X_pca', target('f32', 180 * 2, 2).handoff, { columns: [3, 3] }), /are not a range/);
-  await assert.rejects(fill('X_pca', target('i32', 180 * 6, 6).handoff), /float32 or float64/);
-  await assert.rejects(fill('absent', target('f32', 180, 1).handoff), /obsm\['absent'\] does not exist/);
+  await assert.rejects(fill('X_pca', target('f32', 180 * 5, 5).handoff), { code: 'handoff-length' }, 'fewer values than the rows hold');
+  await assert.rejects(fill('X_pca', target('f32', 180 * 6, 1).handoff), { code: 'handoff-length' }, 'rows of another width');
+  await assert.rejects(fill('X_pca', target('f32', 180 * 2, 2).handoff, { columns: [4, 7] }), { code: 'embedding-columns-range' });
+  await assert.rejects(fill('X_pca', target('f32', 180 * 2, 2).handoff, { columns: [3, 3] }), { code: 'embedding-columns-range' });
+  await assert.rejects(fill('X_pca', target('i32', 180 * 6, 6).handoff), { code: 'handoff-type' });
+  await assert.rejects(fill('absent', target('f32', 180, 1).handoff), { code: 'obsm-missing' });
 });
 
 test('a fill the page no longer waits for stops, and what it held is counted no longer', async t => {
@@ -185,7 +190,7 @@ test('a fill the page no longer waits for stops, and what it held is counted no 
   const given = target('f32', 180 * 6, 6);
   const filling = request('fillObsmRows', 'X_pca', { target: given.handoff });
   await cancel(filling.id);
-  await assert.rejects(filling.answered, /no longer waits/);
+  await assert.rejects(filling.answered, { name: 'AbortError', kind: 'superseded' });
   // The call is answered at once; the read ends at its next step, and what it held is counted no longer.
   await until(() => Object.keys(memoryReport().workingSet).every(part => !part.startsWith('compute read')), 'the stopped fill to let go of what it held');
 });
@@ -200,16 +205,20 @@ const fillsCounted = () => Object.entries(memoryReport().workingSet).filter(([pa
  */
 async function heldBy({ request, cancel }, method, key, { type, length, row = 1, ...options }) {
   const { port1 } = new MessageChannel();
-  const filling = request(method, key, { ...options, target: { type, length, row, port: port1 } });
-  await until(() => fillsCounted().some(([part]) => !part.startsWith('compute read scope rows')), `the fill of ${key} to count what it holds`);
-  // Its pieces wait for credit: what it counts is what it holds then.
-  await settle();
-  const bytes = fillsCounted().reduce((sum, [, each]) => sum + each, 0);
-  await cancel(filling.id);
-  await assert.rejects(filling.answered, /no longer waits/);
-  await until(() => fillsCounted().length === 0, 'the stopped fill to let go of what it held');
-  port1.close();
-  return bytes;
+  try {
+    const filling = request(method, key, { ...options, target: { type, length, row, port: port1 } });
+    await until(() => fillsCounted().some(([part]) => !part.startsWith('compute read scope rows')), `the fill of ${key} to count what it holds`);
+    // Its pieces wait for credit: what it counts is what it holds then.
+    await settle();
+    const bytes = fillsCounted().reduce((sum, [, each]) => sum + each, 0);
+    await cancel(filling.id);
+    await assert.rejects(filling.answered, { name: 'AbortError', kind: 'superseded' });
+    await until(() => fillsCounted().length === 0, 'the stopped fill to let go of what it held');
+    return bytes;
+  } finally {
+    // An open port keeps the process of a failed test from ending.
+    port1.close();
+  }
 }
 
 test('a fill of a small column counts what it holds: its rows and mask, the column read, the pieces under way; never whole slabs; a share no more than every cell', async t => {
@@ -332,14 +341,14 @@ for (const file of ['own-order.h5ad', 'priority.zarr.zip', 'mudata.h5mu']) {
 test('an obs column of another kind than asked, or a value no int32 holds, is refused', async t => {
   const { call } = await openFixture(t, 'own-order.h5ad');
   const fill = (key, as, type) => call('fillObsValues', key, { as, target: target(type, 180).handoff });
-  await assert.rejects(fill('score', 'codes', 'i32'), /is not categorical/);
-  await assert.rejects(fill('cluster', 'values', 'f32'), /is categorical/);
-  await assert.rejects(fill('score', 'values', 'i32'), /fractional numbers/);
-  await assert.rejects(fill('n_genes', 'values', 'i32'), /cells with no value/);
-  await assert.rejects(fill('cluster', 'codes', 'f32'), /as int32 codes/);
-  await assert.rejects(fill('absent', 'values', 'f64'), /'absent' not found/);
-  await assert.rejects(call('fillObsValues', 'score', { as: 'values', target: target('f64', 179).handoff }), /fills 180 values/);
-  await assert.rejects(fill('score', 'rows', 'f64'), /codes or as its values/);
+  await assert.rejects(fill('score', 'codes', 'i32'), { code: 'obs-not-categorical' });
+  await assert.rejects(fill('cluster', 'values', 'f32'), { code: 'obs-categorical' });
+  await assert.rejects(fill('score', 'values', 'i32'), { code: 'obs-fractional' });
+  await assert.rejects(fill('n_genes', 'values', 'i32'), { code: 'obs-missing-in-int32' });
+  await assert.rejects(fill('cluster', 'codes', 'f32'), { code: 'handoff-type' });
+  await assert.rejects(fill('absent', 'values', 'f64'), { code: 'obs-field-not-found' });
+  await assert.rejects(call('fillObsValues', 'score', { as: 'values', target: target('f64', 179).handoff }), { code: 'handoff-length' });
+  await assert.rejects(fill('score', 'rows', 'f64'), { code: 'obs-read-as' });
 });
 
 for (const file of ['own-order.h5ad', 'priority.zarr.zip', 'mudata.h5mu']) {
@@ -359,9 +368,9 @@ for (const file of ['own-order.h5ad', 'priority.zarr.zip', 'mudata.h5mu']) {
       assert.deepEqual(filled.matched, patterns.map((_, family) => want.filter(bit => (bit >> family) & 1).length));
     }
     assert.equal(await call('varFlagCount', 'highly_variable', { modality }), 2);
-    await assert.rejects(call('varFlagCount', 'symbol', { modality }), /not a true\/false column/);
-    await assert.rejects(call('fillVarFlags', 'highly_variable', { modality, target: target('u8', genes + 1).handoff }), /one a gene/);
-    await assert.rejects(call('varFlagCount', 'absent', { modality }), /does not exist/);
+    await assert.rejects(call('varFlagCount', 'symbol', { modality }), { code: 'var-column-not-boolean' });
+    await assert.rejects(call('fillVarFlags', 'highly_variable', { modality, target: target('u8', genes + 1).handoff }), { code: 'handoff-length' });
+    await assert.rejects(call('varFlagCount', 'absent', { modality }), { code: 'var-column-missing' });
   });
 }
 
@@ -375,15 +384,15 @@ test('a varm array is handed whole, a row a gene, in the type the array takes; o
     assert.deepEqual(await computeReads.fillVarmRows(reader, 'PCs', { target: given.handoff, signal }), { rows: 4, columns: 3 });
     assert.deepEqual(Array.from(await given.taken()), Array.from(loadings), `as ${type}`);
   }
-  await assert.rejects(computeReads.fillVarmRows(reader, 'PCs', { target: target('f64', 12, 4).handoff, signal }), /fills 4 rows of 3/);
-  await assert.rejects(computeReads.fillVarmRows(reader, 'absent', { target: target('f64', 12, 3).handoff, signal }), /varm\['absent'\] is no dense array/);
+  await assert.rejects(computeReads.fillVarmRows(reader, 'PCs', { target: target('f64', 12, 4).handoff, signal }), { code: 'handoff-length' });
+  await assert.rejects(computeReads.fillVarmRows(reader, 'absent', { target: target('f64', 12, 3).handoff, signal }), { code: 'array-not-dense-rows' });
 });
 
 test('the cells a modality measured are mudata\'s, and a modality that measured every cell names none', async t => {
   const { call, expected } = await openFixture(t, 'mudata.h5mu');
   assert.deepEqual(Array.from(await call('modalityCells', 'prot')), expected.measured);
   assert.equal(await call('modalityCells', 'rna'), null);
-  await assert.rejects(call('modalityCells', 'absent'), /no modality 'absent'/);
+  await assert.rejects(call('modalityCells', 'absent'), { code: 'modality-unknown' });
 });
 
 test('the keys a group stores are what anndata lists, of a modality\'s own too', async t => {
@@ -403,7 +412,7 @@ test('the keys a group stores are what anndata lists, of a modality\'s own too',
       assert.deepEqual(slot === 'obs' || slot === 'var' ? stored : [...stored].sort(), keys, `${modality}: ${slot}`);
     }
   }
-  await assert.rejects(call('storedKeys', 'obsp', { modality: 'rna' }), /no obsp of its own/);
+  await assert.rejects(call('storedKeys', 'obsp', { modality: 'rna' }), { code: 'modality-no-slot' });
 });
 
 test('an uns record is read with its arrays and sparse matrices, and what is stored another way is named', async t => {
@@ -433,11 +442,11 @@ test('an uns record is read with its arrays and sparse matrices, and what is sto
     assert.deepEqual(await call('readUns', 'table'), { $unread: 'dataframe' }, `${file}: a dataframe is named, not read`);
     assert.equal(await call('readUns', 'absent'), null);
     assert.equal(await call('readUns', 'neighbors/absent/deeper'), null);
-    await assert.rejects(call('readUns', ''), /named by its keys/);
+    await assert.rejects(call('readUns', ''), { code: 'uns-element-name' });
   }
   const { call } = await openFixture(t, 'mudata.h5mu');
   assert.equal(await call('readUns', 'neighbors', { modality: 'rna' }), null, 'a modality\'s own uns');
-  await assert.rejects(call('readUns', 'neighbors', { modality: 'absent' }), /no modality 'absent'/);
+  await assert.rejects(call('readUns', 'neighbors', { modality: 'absent' }), { code: 'modality-unknown' });
 });
 
 // ---------------------------------------------------------------------------
@@ -469,7 +478,7 @@ function expectedPass(entry, genes) {
 }
 
 /** One pass of a fixture's matrix over a scope, through the worker as the page calls it: its facts, majors, order and blocks. */
-async function runPass(fixture, events, { element, scope, genes, traversals = 2, slotEntries = 40 }) {
+async function runPass(fixture, events, { element, scope, genes, traversals = 2, slotEntries = 40, hold = null }) {
   const { call, request } = fixture;
   const facts = await call('matrixPassFacts', element, { scope, genes });
   const majors = await call('matrixPassMajors', element, { scope, genes });
@@ -477,7 +486,7 @@ async function runPass(fixture, events, { element, scope, genes, traversals = 2,
   const wire = wireOf(cut, traversals);
   const reader = streamReader(wire, (id, upTo) => call('streamFree', id, upTo));
   events.listen = reader.post;
-  const filled = await request('streamMatrix', element, { scope, genes, plan: cut, traversals, storeKey: majors.storeKey, target: wire }).answered;
+  const filled = await request('streamMatrix', element, { scope, genes, plan: cut, traversals, storeKey: majors.storeKey, hold, target: wire }).answered;
   const order = target('u32', majors.rows);
   await call('fillPassOrder', element, { scope, target: order.handoff });
   return { facts, majors, cut, filled, blocks: reader.blocks, order: await order.taken() };
@@ -488,6 +497,14 @@ async function passFixture(t, file, cellSubset = null) {
   const events = { listen: () => {} };
   const fixture = await openFixture(t, file, cellSubset, { post: message => events.listen(message) });
   return { fixture, events };
+}
+
+/** The entries of each selected gene in a pass by cells' first traversal. */
+function entriesByGene({ blocks, cut, majors }) {
+  const { indices } = passMatrixOf(blocks.slice(0, cut.integers.blocks), { orientation: cut.integers.orientation, rows: majors.rows, genes: majors.genes });
+  const entries = new Array(majors.genes).fill(0);
+  for (const gene of indices) entries[gene]++;
+  return entries;
 }
 
 /** Hold a pass's blocks to scipy's canonical matrix of the case on its selected genes, traversal after traversal. */
@@ -530,6 +547,15 @@ for (const file of ['own-order.h5ad', 'priority.zarr.zip', 'mudata.h5mu']) {
         assert.equal(run.facts.rows, entry.passRows.length, `${what}: facts' rows`);
         assert.equal(run.facts.selected, genes?.length ?? entry.genes, `${what}: facts' genes`);
         assert.equal(run.facts.orientation, run.majors.orientation, `${what}: facts' orientation`);
+        // A price is cut by what its run is, the reader told of the scope or given its cells for the price alone.
+        const cells = scope === null ? null : await fixture.call('scopeCells', scope);
+        const priced = cells === null ? run.facts : (await fixture.call('matrixPassFacts', entry.element, { scope: null, cells, genes })).given;
+        for (const said of [run.facts, priced]) {
+          assert.deepEqual([said.rows, said.majors.rows, said.entries, said.permuted], [entry.passRows.length, entry.passRows.length, run.majors.entries, run.majors.permuted], `${what}: priced as run`);
+          assert.deepEqual(said.majors.majorEntries, run.majors.majorEntries, `${what}: the majors a price is cut by`);
+        }
+        const read = run.filled.entries / 2;
+        assert.ok(read <= run.cut.integers.entriesMost, `${what}: ${read} entries of at most ${run.cut.integers.entriesMost}`);
       }
     }
     assert.equal(streamsFilling(), 0, 'every pass let go of what it held');
@@ -537,12 +563,41 @@ for (const file of ['own-order.h5ad', 'priority.zarr.zip', 'mudata.h5mu']) {
   });
 }
 
+test('over a host, a price holds a row-major pass to the most its cut can be until a pass has read the rows\' pointers, then to the cut itself, the pointers let go of for memory too: a Cell Ranger matrix\'s, which the file keeps under another path, too', async t => {
+  for (const [folder, name] of [['graph-csr', 'own-order.h5ad'], ['compute', 'synthetic-counts.h5']]) {
+    const file = new File([readFileSync(new URL(`./fixtures/${folder}/${name}`, import.meta.url))], name);
+    const opened = await openDatasetStore({ source: { file } }, { decodedChunkCacheBytes: 0 });
+    const reader = new AnnDataReader();
+    await reader.open(opened.root, { format: opened.readerFormat, name, link: new LinkMeter(REMOTE_POLICY) });
+    t.after(() => reader.close());
+    const before = await matrixPassFacts(reader, 'X', {});
+    const run = await matrixPassMajors(reader, 'X', {});
+    assert.equal(run.orientation, 'cells', name);
+    assert.equal(before.majors.majorEntries, null, `${name}: no pointer is read for a price`);
+    const cut = passCutOf({ orientation: BY_CELLS, rows: before.rows, genes: before.selected, majors: before.majors, slotEntries: 64 });
+    const own = cutOf(run, 64).integers;
+    assert.ok(cut.integers.blocks >= own.blocks && cut.integers.slotEntries >= own.slotEntries && cut.integers.entriesMost >= own.entriesMost, `${name}: never under the run's`);
+    assert.deepEqual((await matrixPassFacts(reader, 'X', {})).majors.majorEntries, run.majorEntries, `${name}: the run's own, once it has read them`);
+    // A run that needs the memory has the reader let go of the pointers: what they said of the pass stays.
+    assert.ok(reader.trimResident(0).includes('row pointers'), name);
+    for (const asked of ['once', 'again']) {
+      const after = await matrixPassFacts(reader, 'X', {});
+      assert.deepEqual([after.majors.majorEntries, after.entries], [run.majorEntries, run.entries], `${name}: and after they are let go of, asked ${asked}`);
+      // As the reader worker answers: the arrays go to the page.
+      structuredClone(null, { transfer: [after.majors.majorEntries.buffer] });
+    }
+  }
+});
+
 test('a file opened as a subsample, or its first cells, passes the same rows as the file opened whole', async t => {
-  for (const [file, cellSubset] of [['priority.zarr.zip', { mode: 'subsample', k: 40 }], ['own-order.h5ad', { mode: 'subsample', k: 50 }]]) {
+  for (const [file, cellSubset] of [['priority.zarr.zip', { mode: 'subsample', k: 40 }], ['own-order.h5ad', { mode: 'subsample', k: 50 }], ['mudata.h5mu', { mode: 'subsample', k: 40 }]]) {
     const { fixture, events } = await passFixture(t, file, cellSubset);
-    for (const entry of fixture.expected.pass.filter(each => each.element === 'X')) {
+    // The dataset's own matrix, and each modality's, whose rows are its own.
+    const entries = fixture.expected.pass.filter(({ element }) => element === 'X' || element.startsWith('mod/'));
+    assert.ok(entries.length > 0, `${file} has a pass to hold`);
+    for (const entry of entries) {
       const scope = await passScope(fixture, entry.scope);
-      assertPass(await runPass(fixture, events, { element: 'X', scope, genes: null }), entry, null, `${file} opened as a subsample, on ${entry.scope}`);
+      assertPass(await runPass(fixture, events, { element: entry.element, scope, genes: null }), entry, null, `${entry.element} of ${file} opened as a subsample, on ${entry.scope}`);
     }
   }
 });
@@ -668,6 +723,80 @@ test('a traversal the page\'s memory answered most of prices no fetching pass: t
   }));
 });
 
+test('the reader says what a pass over a host\'s matrix fetches with what the page\'s memory holds of it, nothing once read, beside what it fetches with none', async t => {
+  const prefix = 'https://host.test/graph-csr/';
+  serveFixtureHost(t, { prefix, root: new URL('./fixtures/graph-csr/', import.meta.url) });
+  /** `run` beside the page's memory, or with none. */
+  const beside = async (keeps, run) => {
+    const memory = createByteRangeCache({ budgetBytes: 64 << 20 });
+    const { port1, port2 } = new MessageChannel();
+    const disconnect = memory.connect(port1);
+    if (keeps) adoptRangeCachePort(port2);
+    try {
+      return await run();
+    } finally {
+      adoptRangeCachePort(null);
+      disconnect();
+      port2.close();
+    }
+  };
+  /** What the reader says of a pass before a traversal and after one, and what each traversal fetches. */
+  const visit = async () => {
+    const opened = await openDatasetStore({ source: { url: `${prefix}priority.zarr/`, name: 'priority.zarr', version: 'census:1' } }, { decodedChunkCacheBytes: 0 });
+    const reader = new AnnDataReader();
+    await reader.open(opened.root, { format: opened.readerFormat, name: opened.name, link: opened.link });
+    try {
+      reader.createActivity = what => new ReadActivity(what);
+      const costOf = async () => (await matrixPassFacts(reader, 'X', { repeats: 'fetch' })).cost;
+      const traverse = async () => {
+        const majors = await matrixPassMajors(reader, 'X', {});
+        const cut = cutOf(majors, 1 << 20);
+        const wire = wireOf(cut, 1);
+        const read = streamReader(wire, (id, upTo) => streamFree(id, upTo));
+        const { fetchedBytes } = await streamMatrix(reader, 'X', { plan: cut, traversals: 1, storeKey: majors.storeKey, target: wire, post: piece => read.post({ event: 'partial', ...piece }) });
+        // What it fetched has reached the page.
+        await settle();
+        return fetchedBytes;
+      };
+      const before = await costOf();
+      const first = await traverse();
+      const after = await costOf();
+      return { before, first, after, second: await traverse() };
+    } finally {
+      reader.close();
+    }
+  };
+  // The page answers over its channel at once on the virtual clock, whatever the machine's load.
+  const clock = virtualTime();
+  await onTimers(clock, () => onClock(clock.now, async () => {
+    const kept = await beside(true, visit);
+    assert.ok(kept.first > 0, 'a first traversal fetches');
+    assert.ok(kept.before.inMemory.fetchBytes > 0 && kept.before.inMemory.keptBytes < kept.before.storedBytes, 'before it, what is there of it is the reader\'s own reads of its layout');
+    assert.equal(kept.before.inMemory.repeats, 'local', 'a later one finds what the first fetched');
+    assert.deepEqual([kept.after.inMemory.fetchBytes, kept.after.inMemory.requests, kept.second], [0, 0, 0], 'read from the page\'s memory');
+    assert.equal(kept.after.inMemory.keptBytes, kept.after.storedBytes);
+    assert.equal(kept.after.inMemory.keptReadMs, STATED_MEMORY_READ_MS);
+    // Whether the memory still holds it beside a run is the run's to say (`compute-run-contract`): with none, it is fetched.
+    assert.deepEqual([kept.after.fetchBytes, kept.after.keptBytes, kept.after.repeats], [kept.after.storedBytes, 0, 'fetch']);
+    const alone = await beside(false, visit);
+    assert.deepEqual([alone.before.inMemory, alone.after.inMemory], [null, null], 'a page that keeps nothing');
+    // An archive and an HDF5 file are read by ranges: a chunk is held where the page's memory holds its bytes.
+    for (const name of ['priority.zarr.zip', 'own-order.h5ad']) {
+      await beside(true, async () => {
+        const bytes = bytesByteSource(new Uint8Array(readFileSync(new URL(`./fixtures/graph-csr/${name}`, import.meta.url))), { name });
+        const file = createByteReader(withRangeCache({ ...bytes, policy: { ...bytes.policy, blockBytes: 1024 } }, name));
+        const data = child(name.endsWith('.zip') ? await openZarr(zipStore(await openZipArchive(file))) : await openHdf5(file, { load: ['X'] }), 'X/data');
+        assert.equal(data.keepsInMemory(), true, name);
+        await data.read();
+        await settle();
+        // What the reader itself held is gone: only the page's memory answers.
+        file.clear();
+        assert.deepEqual([(await data.heldChunkBands())(0), (await data.heldChunkBands({ memory: true }))(0)], [false, true], name);
+      });
+    }
+  }));
+});
+
 test('a row-major file\'s gene index, once its first pass has counted each gene\'s entries, tells a pass the genes that hold one and a selection\'s entries before any traversal: what a traversal then counts', async t => {
   for (const cellSubset of [null, { mode: 'subsample', k: 50 }]) {
     const { fixture, events } = await passFixture(t, 'own-order.h5ad', cellSubset);
@@ -679,7 +808,13 @@ test('a row-major file\'s gene index, once its first pass has counted each gene\
     if (cellSubset === null) {
       // A traversal of the file's first rows counts the genes they hold an entry of: fewer than every cell may hold.
       await runPass(fixture, events, { element: 'X', scope: await passScope(fixture, 'prefix'), genes: null });
-      assert.equal((await factsOf(null)).genesWithEntries, null, 'a traversal of fewer rows bounds nothing of every cell');
+      const every = await factsOf(null);
+      assert.deepEqual([every.genesWithEntries, every.majors.geneMost], [null, null], 'a traversal of fewer rows bounds nothing of every cell');
+      // Of those rows themselves it says what each gene holds, and of no other cells.
+      const { majors } = await call('matrixPassFacts', 'X', { scope: await passScope(fixture, 'prefix'), genes: [0, 3] });
+      const read = await runPass(fixture, events, { element: 'X', scope: await passScope(fixture, 'prefix'), genes: [0, 3] });
+      assert.deepEqual([...majors.geneMost], entriesByGene(read));
+      assert.equal((await call('matrixPassFacts', 'X', { scope: await passScope(fixture, 'share'), genes: null })).majors.geneMost, null);
     }
     const built = [];
     events.listen = message => {
@@ -706,6 +841,11 @@ test('a row-major file\'s gene index, once its first pass has counted each gene\
       [traversed.genesWithEntries, traversedSelection.genesWithEntries, traversedSelection.entries],
       'the index\'s counts are the traversal\'s',
     );
+    // Either bounds what the selected genes hold, which the rows alone do not say: what a run plans its room by.
+    const read = await runPass(fixture, events, { element: 'X', scope: null, genes: selection });
+    assert.deepEqual([...traversedSelection.majors.geneMost], entriesByGene(read));
+    assert.deepEqual([...read.majors.geneMost], entriesByGene(read));
+    entriesByGene(read).forEach((entries, gene) => assert.ok(indexedSelection.majors.geneMost[gene] >= entries));
   }
 });
 
@@ -750,7 +890,7 @@ test('a first pass over a host is priced over the link as the reader prices any 
   // A host on this machine: what its reads measured past its rest was this machine's own load as the file opened.
   const here = await priced({ origin: 'http://127.0.0.1:8000', thisMachine: true });
   assert.deepEqual([here.latencyMs, here.loadedLatencyMs], [meter.latencyMs, meter.latencyMs], 'a host on this machine: at rest');
-  assert.equal(here.requestCostMs, 0, 'no pass has measured a time a request');
+  assert.deepEqual([here.passRequestMs, here.requestCostMs], [null, 0], 'no pass has measured a time a request');
   // Once a pass has kept the background concurrency under way, a request at no less than the host took one of it,
   // on this machine too: a host answering one request at a time takes a pass at that pace.
   const passed = measured();
@@ -858,6 +998,7 @@ test('fills of one scope under way at once make its rows once and count them onc
     made.length = 0;
     // Three fills of the scope, each waiting for credit for its first piece (none is granted), and a pass's order.
     const ports = [];
+    t.after(() => { for (const port of ports) port.close(); });
     const fill = (method, key, options) => {
       const { port1 } = new MessageChannel();
       ports.push(port1);
@@ -876,14 +1017,13 @@ test('fills of one scope under way at once make its rows once and count them onc
     assert.equal(rowsParts()[0][1], made[0].byteLength, `${name}: counted once, at what they hold`);
     for (const each of filling.slice(0, 3)) {
       await cancel(each.id);
-      await assert.rejects(each.answered, /no longer waits/);
+      await assert.rejects(each.answered, { name: 'AbortError', kind: 'superseded' });
     }
     await until(() => parts().length === 2, `${name}: three fills let go`);
     assert.equal(rowsParts().length, 1, `${name}: held while one fill still reads at them`);
     await cancel(filling[3].id);
-    await assert.rejects(filling[3].answered, /no longer waits/);
+    await assert.rejects(filling[3].answered, { name: 'AbortError', kind: 'superseded' });
     await until(() => parts().length === 0, `${name}: let go with the last`);
-    for (const port of ports) port.close();
   }
 });
 
@@ -912,12 +1052,64 @@ test('a pass that is stopped, or that the run ends early, holds nothing once its
     await call('streamLanded', wire.id, held + 1);
     assert.equal(beforeLanding - counted(), posted, `held after block ${held}: the pieces under way, counted until they landed`);
     await cancel(filling.id);
-    await assert.rejects(filling.answered, /no longer waits/);
+    await assert.rejects(filling.answered, { name: 'AbortError', kind: 'superseded' });
     await until(() => streamsFilling() === 0, 'the stopped pass to let go of its pass rows and its store');
     await until(() => Object.keys(memoryReport().workingSet).every(part => !part.startsWith('compute read')), 'nothing counted once it stopped');
     assert.equal(reader.blocks.length, held + 2, `held after block ${held}: no block is written after the stop`);
     reader.stop();
   }
+});
+
+test('a pass the run holds is read once and handed over again bit for bit, by a later step too; in less room its first blocks are, and the rest are read again; it is counted until the run lets it go', async t => {
+  const counted = () => Object.entries(memoryReport().workingSet).filter(([part]) => part.startsWith('compute held')).reduce((sum, [, bytes]) => sum + bytes, 0);
+  let tried = 0;
+  const blocksOf = ({ blocks }) => blocks.map(({ head, ptr, minor, val }) => [[...head], [...ptr], [...minor], [...bitsOf(val)]]);
+  for (const file of ['own-order.h5ad', 'priority.zarr.zip', 'mudata.h5mu']) {
+    const { fixture, events } = await passFixture(t, file);
+    const { call } = fixture;
+    for (const entry of fixture.expected.pass) {
+      // Of more blocks than are read ahead: the first is held before it is asked for again.
+      const pass = { element: entry.element, scope: await passScope(fixture, entry.scope), genes: null, slotEntries: 8 };
+      const what = `${file} ${entry.element} on ${entry.scope}`;
+      const read = await runPass(fixture, events, pass);
+      const each = read.filled.entries / 2;
+      if (read.cut.integers.blocks <= READ_AHEAD) continue;
+      tried++;
+      assert.deepEqual([read.filled.packed.entries, read.filled.again.entries, read.filled.heldBytes, counted()], [0, 0, 0, 0], `${what}: a pass the run does not hold is not packed`);
+      const hold = { name: what, bytes: Infinity };
+      const held = await runPass(fixture, events, { ...pass, hold });
+      assert.deepEqual(blocksOf(held), blocksOf(read), `${what}: the same blocks on every traversal`);
+      assert.deepEqual([held.filled.entries, held.filled.packed.entries, held.filled.again.entries], [each, each, each], `${what}: read and packed once, handed over again once`);
+      assert.equal(held.filled.rounded, read.filled.rounded, `${what}: the values changed on every traversal`);
+      assert.ok(held.filled.heldBytes > 0 && counted() === held.filled.heldBytes, `${what}: ${held.filled.heldBytes} bytes held, ${counted()} counted`);
+      // The next price says what it took, of the same cells and genes alone.
+      const { blocks } = held.cut.integers;
+      assert.deepEqual((await call('matrixPassFacts', entry.element, pass)).packed, { blocks, bytes: held.filled.heldBytes }, `${what}: known for the next price`);
+      assert.equal((await call('matrixPassFacts', entry.element, { ...pass, genes: [0] })).packed, null, `${what}: not of other genes`);
+      // A later step reads nothing.
+      const later = await runPass(fixture, events, { ...pass, hold });
+      assert.deepEqual(blocksOf(later), blocksOf(read), `${what}: the same blocks in a later step`);
+      assert.deepEqual([later.filled.entries, later.filled.fetchedBytes, later.filled.again.entries], [0, 0, 2 * each], `${what}: a later step reads nothing`);
+      // In less room the last blocks go, and are read again.
+      const less = Math.floor(held.filled.heldBytes / 2);
+      await call('heldPassWithin', what, less);
+      assert.ok(counted() <= less, `${what}: ${counted()} bytes held in ${less}`);
+      const part = await runPass(fixture, events, { ...pass, hold: { name: what, bytes: less } });
+      assert.deepEqual(blocksOf(part), blocksOf(read), `${what}: the same blocks, part of them held`);
+      assert.ok(part.filled.entries > 0 && part.filled.entries + part.filled.again.entries === 2 * each && counted() <= less, `${what}: ${part.filled.entries} entries read again of ${2 * each}`);
+      await assert.rejects(runPass(fixture, events, { ...pass, genes: [0], hold }), { code: 'held-pass-cut' }, `${what}: a name is of one pass`);
+      await call('heldPassWithin', what, 0);
+      assert.equal(counted(), 0, `${what}: let go`);
+      const again = await runPass(fixture, events, { ...pass, hold });
+      assert.equal(again.filled.entries, each, `${what}: read again once let go`);
+      await call('heldPassWithin', what, 0);
+    }
+    await runPass(fixture, events, { element: 'X', scope: null, genes: null, hold: { name: 'X', bytes: Infinity } });
+    assert.ok(counted() > 0);
+    await call('clearCache');
+    assert.equal(counted(), 0, `${file}: a reader that drops what it read holds no pass`);
+  }
+  assert.ok(tried > 6, `${tried} passes of several blocks`);
 });
 
 test('every request of a computation the reader worker answers runs as the computation\'s, and no other does', async t => {
@@ -1009,7 +1201,7 @@ test('a result being written holds work nobody waits for from its claim to its r
   };
   for (const [element, ends] of [['layers/messy', 'computedAbort'], ['X', 'computedFinish']]) {
     // A run claims its result as it starts; between its requests no request of it runs.
-    const { write } = await call('computedClaim', (ends === 'computedAbort' ? 'a' : 'b').repeat(64));
+    const { write } = await call('computedClaim', (ends === 'computedAbort' ? 'a' : 'b').repeat(64), '');
     assert.equal(typeof write, 'number');
     await call('prepareMatrix', element);
     await settled();
@@ -1043,7 +1235,7 @@ test('a pass refuses a cut made for other rows or another store, and a scope cel
     events.listen = reader.post;
     return call('streamMatrix', 'mod/rna/X', { scope: null, genes: null, plan: cut, traversals: 1, storeKey: majors.storeKey, target: wire, ...options });
   };
-  await assert.rejects(fill({ genes: [0, 1] }), /its cut was made for 180 rows and 4 genes/);
+  await assert.rejects(fill({ genes: [0, 1] }), { code: 'pass-cut-differs' });
   // A cut made from another store's majors: the pass is superseded (the run it fills then ends, `run.js` `ended`).
   const reader = await readerOf(t, 'mudata.h5mu');
   const wire = wireOf(cut, 1);
@@ -1051,12 +1243,12 @@ test('a pass refuses a cut made for other rows or another store, and a scope cel
     streamMatrix(reader, 'mod/rna/X', { plan: cut, traversals: 1, storeKey: 'share-1', target: wire, post: () => {} }),
     error => cancellationKind(error) === 'superseded',
   );
-  await assert.rejects(fill({ traversals: 2 }), /fills 2 blocks|the stream holds/);
+  await assert.rejects(fill({ traversals: 2 }), { code: 'pass-stream-blocks' });
   // The resolver cuts a modality's scope to the cells it measured: any other is a defect of its, never a refusal.
   const mixed = await passScope(fixture, 'mixed');
-  await assert.rejects(call('matrixPassMajors', 'mod/prot/X', { scope: mixed, genes: null }), error => error.name === 'InternalError' && /has no row in modality 'prot'/.test(error.message));
-  await assert.rejects(call('matrixPassFacts', 'layers/absent', {}), /no layers\['absent'\]|Unknown expression matrix/);
-  await assert.rejects(call('matrixPassFacts', 'X', { genes: [2, 1] }), /distinct var positions, ascending/);
+  await assert.rejects(call('matrixPassMajors', 'mod/prot/X', { scope: mixed, genes: null }), { code: 'anndata-scope-row-unmeasured' });
+  await assert.rejects(call('matrixPassFacts', 'layers/absent', {}), { code: 'pass-matrix-missing' });
+  await assert.rejects(call('matrixPassFacts', 'X', { genes: [2, 1] }), { code: 'pass-genes-ascending' });
   assert.equal(streamsFilling(), 0);
 });
 
@@ -1326,9 +1518,86 @@ test('whether a matrix holds counts is the data-mapping catalog\'s answer; a fir
     },
   });
   t.after(() => reader.close());
-  await assert.rejects(matrixPassFacts(reader, 'layers/counts', {}), error => !isCancellation(error) && /first values of layers\['counts'\] could not be read/.test(error.message) && /holds counts is not known/.test(error.message));
+  await assert.rejects(matrixPassFacts(reader, 'layers/counts', {}), error => error.code === 'mapping-probe-unread' && error.cause?.message === 'the host did not answer');
   assert.equal((await matrixPassFacts(reader, 'layers/counts', {})).holdsCounts, true, 'read again, the values say counts');
   assert.equal((await reader.probeMapping()).layers.find(layer => layer.key === 'counts').counts, true, 'the catalog reads the same answer');
+});
+
+test('an obs column named like the cells\' totals is their total only where every cell has one and no cell looked at has genes that add up to more: by cells some hundred of them, by genes every cell over the genes most hold, asked once', async t => {
+  const n = 6_000;
+  const genes = 40;
+  // Every cell holds gene 0 and nine others in turn, 1 to 7 of each: a third of the genes would say less than the whole.
+  const rows = Array.from({ length: n }, (_, cell) => [0, ...Array.from({ length: 9 }, (_, k) => 1 + ((cell + k * 4) % (genes - 1)))].sort((a, b) => a - b).map(gene => [gene, 1 + ((cell + gene) % 7)]));
+  const sums = Float64Array.from(rows, row => row.reduce((sum, [, count]) => sum + count, 0));
+  const indptr = Int32Array.from({ length: n + 1 }, (_, i) => i * 10);
+  const byCells = sparse({ format: 'csr', indptr, indices: Int32Array.from(rows.flat().map(([gene]) => gene)), data: Float32Array.from(rows.flat().map(([, count]) => count)), shape: [n, genes] });
+  const columns = Array.from({ length: genes }, () => /** @type {Array<[number, number]>} */ ([]));
+  rows.forEach((row, cell) => row.forEach(([gene, count]) => columns[gene].push([cell, count])));
+  const starts = Int32Array.from({ length: genes + 1 }, (_, gene) => columns.slice(0, gene).reduce((sum, column) => sum + column.length, 0));
+  const byGenes = sparse({ format: 'csc', indptr: starts, indices: Int32Array.from(columns.flat().map(([cell]) => cell)), data: Float32Array.from(columns.flat().map(([, count]) => count)), shape: [n, genes] });
+  const whole = new Float32Array(n * genes);
+  rows.forEach((row, cell) => row.forEach(([gene, count]) => { whole[cell * genes + gene] = count; }));
+  const obs = {
+    total_counts: array(Float32Array.from(sums)),
+    // Taken before genes were left out, stored as whole numbers with a mask nothing is under.
+    n_counts: nullable('nullable-integer', BigInt64Array.from(sums, sum => BigInt(sum * 3)), new Uint8Array(n)),
+    // A guide barcode's count: less than its cell's genes in nearly every cell.
+    'UMI count': array(Float64Array.from(sums, (_, cell) => cell % 50)),
+    // One cell in the file, far from those looked at, has none.
+    ncounts: array(Float64Array.from(sums, (sum, cell) => (cell === 777 ? NaN : sum))),
+    umis: nullable('nullable-integer', BigInt64Array.from(sums, sum => BigInt(sum)), Uint8Array.from(sums, (_, cell) => (cell < 3 ? 1 : 0))),
+    lib_size: array(Float64Array.from(sums, (sum, cell) => (cell === 5 ? -1 : sum))),
+  };
+  // Opened whole, and as a share, whose cells lie throughout the file: a cell held against another's genes would be refused.
+  const layouts = /** @type {Array<[string, any, number, number|null]>} */ ([
+    ['by cells', byCells, 256, null], ['by genes', byGenes, n, null], ['dense', dense(whole, [n, genes]), 256, null],
+    ['a share, by cells', byCells, 256, 1_000], ['a share, by genes', byGenes, 1_000, 1_000],
+  ]);
+  for (const [layout, X, looked, share] of layouts) {
+    const { root, fetched } = await openStore(minimalAnnData({ nObs: n, genes: Array.from({ length: genes }, (_, gene) => `g${gene}`), X, obs }));
+    const reader = new AnnDataReader();
+    t.after(() => reader.close());
+    await reader.open(root, { format: ZARR_FORMAT, name: 'totals.zarr', decodedChunkBytes: 2 ** 26, ...(share === null ? {} : { cellSubset: { mode: 'subsample', k: share } }) });
+    assert.equal(reader.nObs, share ?? n);
+    const ask = key => namedTotalsAgree(reader, 'X', key);
+    assert.deepEqual(await ask('total_counts'), { agrees: true }, layout);
+    assert.deepEqual(await ask('n_counts'), { agrees: true }, `${layout}: genes left out after the total was taken`);
+    const guide = await ask('UMI count');
+    assert.deepEqual([guide.agrees, guide.why, guide.of], [false, 'short', looked], layout);
+    assert.ok(guide.cells > looked * 0.5 && guide.cells <= looked, `${layout}: ${guide.cells} of ${looked}`);
+
+    assert.deepEqual(await ask('ncounts'), { agrees: false, why: 'missing', cells: 1, of: n }, layout);
+    assert.deepEqual(await ask('umis'), { agrees: false, why: 'missing', cells: 3, of: n }, layout);
+    assert.deepEqual(await ask('lib_size'), { agrees: false, why: 'missing', cells: 1, of: n }, layout);
+    const read = fetched.length;
+    assert.deepEqual(await Promise.all(['UMI count', 'total_counts'].map(ask)), [guide, { agrees: true }]);
+    assert.equal(fetched.length, read, `${layout}: asked again, nothing is read`);
+  }
+  // Whatever the matrix's chunks, some megabytes of it are looked at: rows of fewer runs, or some strips of genes
+  // (one of each gene in every cell, by the fill value: no chunk of X is stored).
+  const cells = 60_000;
+  const wide = 200;
+  for (const [chunks, of] of [[[20_000, wide], 32], [[cells, 10], cells], [[1_000, 50], 256]]) {
+    const asked = new Set();
+    const X = dense([], [cells, wide], { chunks, compressed: true, fillValue: 1, writeChunks: false });
+    const { reader } = await openReader(
+      minimalAnnData({ nObs: cells, X, genes: Array.from({ length: wide }, (_, gene) => `g${gene}`), obs: { n_counts: array(new Float64Array(cells).fill(wide)), nUMI: array(new Float64Array(cells).fill(3)) } }),
+      { onChunk: key => { asked.add(key); } },
+    );
+    t.after(() => reader.close());
+    asked.clear();
+    assert.deepEqual(await namedTotalsAgree(reader, 'X', 'nUMI'), { agrees: false, why: 'short', cells: of, of }, `chunks of ${chunks}`);
+    const looked = chunksOf([...asked], 'X').length * chunks[0] * chunks[1] * 4;
+    assert.ok(looked > 0 && looked <= 2 ** 25, `chunks of ${chunks}: ${looked} bytes`);
+    assert.deepEqual(await namedTotalsAgree(reader, 'X', 'n_counts'), { agrees: true }, `chunks of ${chunks}`);
+  }
+  // Of a modality's cells, those it measured: another lacks no total of it.
+  const { fixture } = await passFixture(t, 'mudata.h5mu');
+  const values = unpacked(fixture.expected.obs.every.n_genes);
+  const measured = [...await fixture.call('modalityCells', 'prot')];
+  const missing = measured.filter(cell => Number.isNaN(values[cell])).length;
+  assert.ok(missing > 0 && missing < values.filter(Number.isNaN).length, 'some of the cells with no value are of the other modality alone');
+  assert.deepEqual(await fixture.call('namedTotalsAgree', 'mod/prot/X', 'rna:n_genes'), { agrees: false, why: 'missing', cells: missing, of: measured.length });
 });
 
 /** A corpus archive's entries (`tests/fixtures/<folder>/<writer>.zip`): one file's bytes, or a folder's files. */
@@ -1384,6 +1653,8 @@ test('a pass over a 10x Cell Ranger file of two feature types and over a Loom fi
         assert.deepEqual(got.indptr, want.indptr, `${what}: each cell's entries`);
         assert.deepEqual(got.indices, want.indices, `${what}: each entry's feature`);
         assert.deepEqual(Array.from(got.data), want.data, `${what}: each value`);
+        // What the next pass is priced by: the feature type's own entries, as this one counted them, not those of all the types.
+        if (folder === 'tenx') assert.equal((await matrixPassFacts(reader, matrix.element, {})).entries, want.indices.length, `${what}: the entries of the next pass`);
       }
     }
   }

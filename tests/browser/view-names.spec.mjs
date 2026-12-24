@@ -74,7 +74,7 @@ function gridFigure(page) {
       crop: null, depthSort3d: true, dpi: null, emphasizeSelection: false, exportAllViews: true,
       fontFamily: 'Arial, Helvetica, sans-serif', fontSizePx: 12, format: 'svg', height: 500,
       includeAxes: false, includeLegend: false, legendFontSizePx: 12, legendPosition: 'right',
-      optimizedTargetCount: null, referenceGrid: null, selectionMutedOpacity: 0.15, showOrientation: false,
+      optimizedTargetCount: null, referenceGrid: null, selectionMutedOpacity: 0.15, showOrientation: false, sizeOf: 'plot',
       signal: new AbortController().signal, strategy: 'full-vector', tickFontSizePx: 12, title: 'Time course',
       titleFontSizePx: 15, width: 900, xLabel: '', yLabel: '',
     });
@@ -112,8 +112,19 @@ test('a view is named in its row and by view.rename; the name shows on the pane,
     { number: '2', name: 'Early' },
     { number: '3', name: null },
   ]);
-  await expect.poll(async () => (await readChips(page))[1]).toMatch(/^2 · Early · /);
+  await expect.poll(async () => (await readChips(page))[1]).toMatch(/^2 • Early • /);
   expect(await lastLabel(page)).toBe('Named View 2 "Early"');
+  // The line of the selected view's map says which view it is of, and by its name now on its title.
+  await page.locator('#split-view-badges-list .split-badge').nth(1).locator('.split-badge-select').click();
+  const line = page.locator('#map-title');
+  await expect(line).toHaveText('View 2 map');
+  await expect(line).toHaveAttribute('title', 'View 2 "Early"');
+  for (const [name, title] of [['', 'View 2'], ['Early', 'View 2 "Early"']]) {
+    await page.locator('#split-view-badges-list .split-badge').nth(1).locator('.split-badge-select').dblclick();
+    await field.fill(name);
+    await field.press('Enter');
+    await expect(line).toHaveAttribute('title', title);
+  }
 
   // F2 on the third row's button names it from the keyboard.
   await page.locator('#split-view-badges-list .split-badge').nth(2).locator('.split-badge-select').focus();
@@ -130,6 +141,11 @@ test('a view is named in its row and by view.rename; the name shows on the pane,
   await field.press('Enter');
   await expect(field).toBeVisible();
   expect(await field.evaluate(input => input.validationMessage)).toBe('"View 3" is how views are numbered; give the view another name, or none to number it again.');
+  // Left so, it stays as it is, and the keyboard where the person went.
+  const elsewhere = page.locator('#split-keep-view-btn');
+  await elsewhere.focus();
+  await expect(field).toHaveAttribute('aria-invalid', 'true');
+  await expect(elsewhere).toBeFocused();
   await field.press('Escape');
   await expect(field).toHaveCount(0);
   expect(await viewNames(page)).toEqual([null, 'Early', 'Late']);
@@ -151,7 +167,8 @@ test('a view is named in its row and by view.rename; the name shows on the pane,
   // A step on a named view says its name.
   expect(await dispatch(page, 'view.focus', { view: 'View 2' })).toEqual({ outcome: { view: 'View 2', label: 'Early' } });
   expect(await lastLabel(page)).toBe('Selected View 2');
-  await expect(page.locator('#view-representation-label')).toHaveText(/^View 2 "Early" shows$/);
+  await expect(page.locator('#map-title')).toHaveText('View 2 map');
+  await expect(page.locator('#map-title')).toHaveAttribute('title', 'View 2 "Early"');
 
   // The views read names them beside their numbers.
   const read = await dispatch(page, 'views.state', {});

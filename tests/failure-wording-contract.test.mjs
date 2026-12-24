@@ -4,7 +4,7 @@
  * A failure is said in a sentence, its technical words under Details. A
  * notification or a status line that quotes an error's own message (or
  * `failureText`) shows whatever the thrower wrote: an invariant of the code
- * ("options cannot replace the owned key field"), a tracker's uuid, a GPU
+ * ("options cannot replace the owned key field"), a history's uuid, a GPU
  * code. Every such line goes through `sayFailure`, which says a broken
  * invariant as one, and `failureDetails`, which folds its words under the
  * card's Details (`utils/errors.js`). One function says an error in words; no
@@ -41,7 +41,7 @@ function withoutComments(text) {
 }
 
 /** A call that shows words to the person: a notification, or a status line. */
-const SAYS = /\b(?:notifications?|_notifications|center|getNotificationCenter\(\))\.(?:error|fail|warning|info|failCalculation|failDownload)\(|\bnotify\(|\b(?:status|statusElement)\.textContent\s*=|\btext:\s*`|\bsaid\s*=\s*`/;
+const SAYS = /\b(?:notifications?|_notifications|center|getNotificationCenter\(\))\.(?:error|fail|warning|info|cancelled|failDownload)\(|\bnotify\(|\b(?:status|statusElement)\.textContent\s*=|\btext:\s*`|\bsaid\s*=\s*`/;
 /** An error's own words, quoted as they are. */
 const RAW = /\$\{[^}]*\b(?:err|error|exactError|failure|cause)\??\.message\b|\b(?:err|error|exactError|failure)\??\.message\s*(?:\|\||\?\?|\))|failureText\(/;
 
@@ -105,7 +105,7 @@ test('an error whose message names a code class is an InternalError: the person 
   // "The vector field could not be shown: VelocityOverlay could not allocate transform-feedback ownership."
   // A code class's own words are said to the person as a problem inside Cellucid. Names of products and web APIs are not code.
   const { InternalError, isInternalFailure, sayFailure, failureDetails } = await import('../assets/js/utils/errors.js');
-  const error = new InternalError('VelocityOverlay could not allocate transform-feedback ownership.');
+  const error = new InternalError('gpu-transform-feedback-creation', 'VelocityOverlay could not allocate transform-feedback ownership.');
   assert.ok(isInternalFailure(error));
   assert.equal(sayFailure(error), 'a problem inside Cellucid stopped it.');
   assert.match(failureDetails(error).details, /transform-feedback/);

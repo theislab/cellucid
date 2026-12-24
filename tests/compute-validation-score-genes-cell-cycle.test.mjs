@@ -10,15 +10,18 @@
  *
  * - Tirosh et al. 2016's lists matched to Pancreas's mouse genes by the one
  *   name rule: by case, and a symbol renamed since under its current name;
- *   scanpy's control size of the lists as given;
+ *   scanpy's control size of the lists as given; the values left to
+ *   Automatic, counts log-normalised;
  * - each cell's phase agreeing with scanpy's on at least the share scanpy
  *   agrees with itself across its seeds (the least share one seed agrees
  *   with the other 19 on, on average);
  * - its scores following those Pancreas stores (`S_score`, `G2M_score`, as
  *   scvelo computed them) as closely as scanpy's own do: a correlation at
  *   least the least of scanpy's over its seeds;
+ * - how sure each phase is: the share of the runs by the seed and by the
+ *   seeds after it that give the cell its phase, and the cells they call;
  * - a run where either list has no gene in the matrix refused, saying the
- *   genes found of each.
+ *   genes found of each, by case and by the symbol a renamed one has now.
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -32,7 +35,8 @@ import { fillObsValues } from '../assets/js/data/anndata/reader/compute-reads.js
 import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { target } from './helpers/compute-reads.mjs';
 import { skipAbsentDataset } from './helpers/dataset-folder.mjs';
-import { SCORE_REFERENCE_URL, pancreas, scoreOnPancreas } from './helpers/score-pancreas.mjs';
+import { SCORE_REFERENCE_URL, pancreas, placeList, scoreOnPancreas } from './helpers/score-pancreas.mjs';
+import { PHASE_DRAWS } from '../assets/js/app/compute/kernels/facts/score-genes-cell-cycle.js';
 
 const REFERENCE = JSON.parse(readFileSync(SCORE_REFERENCE_URL, 'utf8')).cell_cycle;
 const CELL_CYCLE = methodOf('score-genes-cell-cycle');
@@ -74,7 +78,7 @@ async function storedValues(read, key) {
 test('the cell cycle of Pancreas: Tirosh\'s lists matched by case and renamed symbol, each cell\'s phase agreeing with scanpy\'s as scanpy agrees with itself, its scores following those it stores', async t => {
   if (skipAbsentDataset(t, 'pancreas.zarr')) return;
   const read = await pancreas();
-  const { elements, summary, resolved, placed } = await scoreOnPancreas(CELL_CYCLE, { values: 'normalized_log1p' }, read);
+  const { elements, summary, resolved, placed } = await scoreOnPancreas(CELL_CYCLE, {}, read);
   // The genes found of each list, as the reference matched them; scanpy's control size of the lists as given.
   assert.deepEqual(placed.s.genes, REFERENCE.s.found);
   assert.deepEqual(placed.g2m.genes, REFERENCE.g2m.found);
@@ -103,15 +107,40 @@ test('the cell cycle of Pancreas: Tirosh\'s lists matched by case and renamed sy
   }
 });
 
-test('a run where either list has no gene in the matrix is refused, saying the genes found of each', () => {
+test('phase_agreement is the share of the runs by this seed and the seeds after it that give the cell its phase, and the summary says the range of their calls', async t => {
+  if (skipAbsentDataset(t, 'pancreas.zarr')) return;
+  const read = await pancreas();
+  const runs = [];
+  for (let k = 0; k < PHASE_DRAWS; k++) runs.push(await scoreOnPancreas(CELL_CYCLE, { random_state: 4 + k }, read));
+  const phases = runs.map(run => run.elements.phase.column.codes);
+  const [{ elements, summary }] = runs;
+  const expected = Float32Array.from({ length: read.cells }, (_, cell) => phases.filter(codes => codes[cell] === phases[0][cell]).length / PHASE_DRAWS);
+  assert.deepEqual(elements.agreement.column.values, expected);
+  assert.equal(summary.unsure, expected.filter(share => share < 1).length);
+  assert.ok(summary.unsure > 0 && summary.unsure < read.cells / 2, `${summary.unsure} cells change phase with the draw`);
+  for (const role of ['s', 'g2m']) {
+    const called = runs.map(run => run.summary[role]);
+    assert.deepEqual([summary[`${role}_least`], summary[`${role}_most`]], [Math.min(...called), Math.max(...called)], role);
+  }
+  assert.equal(elements.record.value.params.phase_draws, PHASE_DRAWS);
+});
+
+test('a run where either list has no gene in the matrix is refused, saying the genes found of each, as the matrix spells them', () => {
   const defaults = CELL_CYCLE.options.defaults();
-  const shape = placed => ({
-    cells: 10, target_sum: 1e4, totals: { source: 'summed' },
-    expression: { genes: 5, selected: 5, entries: 20, orientation: 'cells', holdsCounts: true, varAxis: 'var' }, geneLists: placed,
-  });
-  const words = placed => {
+  assert.deepEqual([defaults.s_genes, defaults.g2m_genes], [null, null], 'the lists left to Automatic, Tirosh\'s');
+  const [tiroshS, tiroshG2m] = ['s_genes', 'g2m_genes'].map(key => CELL_CYCLE.options.entry(key).automatic);
+  /** What the person reads on a matrix of these genes, each found one with one entry; null where the run may go. */
+  const refusedOn = names => {
+    const placed = Object.fromEntries([['s', tiroshS], ['g2m', tiroshG2m]].map(([role, set]) => {
+      const { genes, missing } = placeList(names, set.genes);
+      return [role, { genes, missing, entries: genes.length }];
+    }));
     try {
-      SCORE_GENES_CELL_CYCLE_KERNEL.resolve(defaults, shape(placed));
+      SCORE_GENES_CELL_CYCLE_KERNEL.resolve(defaults, {
+        cells: 10, target_sum: 1e4, totals: { source: 'summed' },
+        expression: { genes: names.length, selected: names.length, entries: 20, orientation: 'cells', holdsCounts: true, varAxis: 'var' },
+        geneLists: placed,
+      });
     } catch (error) {
       assert.ok(error instanceof KernelRefusal && error.code === 'no-cycle-genes');
       // As the person reads it: the genes found, which the sentence marks for an agent, quoted.
@@ -119,16 +148,12 @@ test('a run where either list has no gene in the matrix is refused, saying the g
     }
     return null;
   };
-  // As on Suo: none of the S genes, one of the G2/M genes, of the lists left to Automatic (Tirosh's).
-  assert.equal(defaults.s_genes, null);
-  const [tiroshS, tiroshG2m] = ['s_genes', 'g2m_genes'].map(key => CELL_CYCLE.options.entry(key).automatic);
-  const missingOf = set => set.genes.filter(gene => gene !== 'CENPF');
-  assert.equal(words({
-    s: { genes: [], missing: [...tiroshS.genes], entries: 0 },
-    g2m: { genes: ['CENPF'], missing: missingOf(tiroshG2m), entries: 4 },
-  }), 'The cell-cycle phase needs a gene of each list in the matrix it reads: of the 43 S phase genes it holds none, of the 54 G2/M phase genes 1 ("CENPF").');
-  assert.equal(words({
-    s: { genes: ['MCM5', 'PCNA'], missing: tiroshS.genes.slice(2), entries: 4 },
-    g2m: { genes: ['CENPF'], missing: missingOf(tiroshG2m), entries: 4 },
-  }), null);
+  assert.equal(refusedOn(['CENPF', 'GATA1', 'KLF1']),
+    'The cell-cycle phase needs a gene of each list in the matrix it reads: of the 43 S phase genes it holds none, of the 54 G2/M phase genes 1 ("CENPF").');
+  // A mouse matrix after the renames: `Jpt1` is the list's HN1, `Cenpu` its MLF1IP.
+  assert.equal(refusedOn(['Gata1', 'Jpt1', 'Cenpf']),
+    'The cell-cycle phase needs a gene of each list in the matrix it reads: of the 43 S phase genes it holds none, of the 54 G2/M phase genes 2 ("Cenpf, Jpt1").');
+  assert.equal(refusedOn(['Cenpu', 'Gata1']),
+    'The cell-cycle phase needs a gene of each list in the matrix it reads: of the 43 S phase genes it holds 1 ("Cenpu"), of the 54 G2/M phase genes none.');
+  assert.equal(refusedOn(['Cenpu', 'Gata1', 'Jpt1']), null);
 });

@@ -25,20 +25,22 @@
  */
 
 import { createCellIdentity } from '../../data/cell-identity.js';
+import { modalityNames } from '../../data/data-mapping-candidates.js';
+import { vectorFieldKeys } from '../../data/data-mapping.js';
 import { librarySizeFields } from '../utils/field-roles.js';
-import { EMPTY_COMPUTED, mountRequestsOf, withResult } from './computed-value.js';
+import { EMPTY_COMPUTED, codeOfStored, indexOf, mountRequestsOf, withResult } from './computed-value.js';
 
 /**
  * The cells a reference opened: every cell of its file, or the share the
  * lease asked for (`client.cellSubset`: ascending original positions, in the
  * order its file stores them).
  *
- * @param {{client?: {cellSubset?: {nObs: number, kept?: Uint32Array|null, openOrder?: Uint32Array|null}|null, nObs?: number}|null, description: {nObs: number}}} lease
+ * @param {{client?: {cellSubset?: {nObs: number, kept?: Uint32Array|null, openOrder?: Uint32Array|null, orderProven?: boolean}|null, nObs?: number}|null, description: {nObs: number}}} lease
  */
 function identityOf(lease) {
   const subset = lease.client?.cellSubset ?? null;
   if (subset === null || subset.kept === undefined || subset.kept === null) return createCellIdentity({ nObs: lease.description.nObs });
-  return createCellIdentity({ nObs: subset.nObs, kept: subset.kept, openOrder: subset.openOrder ?? null });
+  return createCellIdentity({ nObs: subset.nObs, kept: subset.kept, openOrder: subset.openOrder ?? null, orderProven: subset.orderProven === true });
 }
 
 /**
@@ -85,22 +87,27 @@ export function referenceStateOf(lease, page) {
       throw new Error('A reference\'s genes are read as a matrix, not as fields.');
     },
     getMappingCandidates: () => candidates,
+    getVectorFieldKeys: () => vectorFieldKeys((candidates?.obsm ?? []).map(item => item.key)),
     getDataMapping: () => mapping,
+    // Its matrices are read as its file says: a person speaks of the open dataset's.
+    getLog1pSaid: () => ({}),
     getMappingGroupChoices: () => null,
+    // No view shows it, so none hides a cell of it.
+    getFilteredCount: () => ({ shown: identity.n, total: identity.n }),
     getActiveViewId: () => null,
     getViewEmbeddingRef: () => null,
     // A reference's values are read as the query's are shown: one transform for both sides.
     getExpressionTransform: () => page.getExpressionTransform(),
     whenMappingCompleted: async () => {},
     mappingCompletionFailure: () => null,
-    storedCellTotals: () => null,
-    /** The obs columns that may be the cells' totals: the file's continuous columns of obs, by their keys (`libraryTotalCandidates`). */
-    libraryTotalCandidates() {
+    storedCellTotals: () => adapter.getFileMetadata().totalCounts?.get(mapping?.modality ?? null) ?? null,
+    /** The obs columns that may be the cells' totals of `modality`: the file's continuous columns of obs, by their keys (`libraryTotalCandidates`). */
+    libraryTotalCandidates(modality) {
       const positions = new Map();
       fields.forEach((field, index) => {
         if (field.kind === 'continuous' && (field.obsm ?? null) === null) positions.set(field.key, index);
       });
-      return { positions, candidates: librarySizeFields([...positions.keys()].map(key => ({ key }))) };
+      return { positions, candidates: librarySizeFields([...positions.keys()].map(key => ({ key })), { modality, modalities: candidates === null ? null : modalityNames(candidates) }) };
     },
     isComputedArray: () => false,
   });
@@ -137,13 +144,21 @@ export function referenceComputedOf(adapter) {
   return made;
 }
 
-/** @param {{mount: Function}} adapter */
+/** @param {{mount: Function, getFileMetadata: () => {computed: ReadonlyArray<{code: string, keys: ReadonlyArray<string>}>}}} adapter */
 function createReferenceComputed(adapter) {
   let value = EMPTY_COMPUTED;
   return Object.freeze({
     value: () => value,
     mounted: () => value,
-    statusOf: id => (value.results.some(result => result.id === id) ? { made: true } : null),
+    /** The results that hold keys on the reference (`computed-data.js` `holders`): those mounted there. */
+    holders: () => value.results,
+    /** As the page's (`computed-data.js` `statusOf`), of what a plan asks: whether a result is there, and the code behind its values. */
+    statusOf(id) {
+      const result = indexOf(value).byId.get(id);
+      return result === undefined ? null : { made: true, code: result.code };
+    },
+    /** The code behind an element of the reference's file, as it is read now (`computed-value.js` `codeOfStored`). */
+    codeInFile: ref => codeOfStored(adapter, ref),
     /** Mount `result` (`MountedResult`, kept in the reference's store) beside the reference's own arrays. */
     async mount(result, { signal = null } = {}) {
       const next = withResult(value, result);

@@ -134,7 +134,7 @@ test('shared adapter requires unique category labels by exact primitive identity
       await adapter.initialize();
       await assert.rejects(
         adapter.getObsFieldData('group'),
-        /categorical observation field.*group.*duplicate.*label/i
+        { code: 'categorical-categories-unique' }
       );
     });
   }
@@ -169,18 +169,20 @@ test('primitive boolean discovery and code conversion preserve boolean identity'
 });
 
 test('category dictionaries of every field load with no cumulative ceiling', async () => {
+  const read = [];
   const loader = metadataOnlyLoader(
     ['first', 'second'],
-    async () => ({
-      dtype: 'categorical',
-      categories: ['one', 'two']
-    })
+    async key => {
+      read.push(key);
+      return { dtype: 'categorical', categories: ['one', 'two'] };
+    }
   );
   const adapter = new BaseAnnDataAdapter(withObsmPayloads(loader), {
     cacheBudgetBytes: 0
   });
-  // Initialization goes on to the embedding check, past every dictionary.
-  await assert.rejects(adapter.initialize(), error => !/browser limit|working set/i.test(error.message));
+  // Initialization goes on to the embedding check (one cell spans no range), past every dictionary.
+  await assert.rejects(adapter.initialize(), { name: 'EmbeddingLoadError', key: 'X_umap' });
+  assert.deepEqual(read, ['first', 'second']);
 });
 
 test('primitive category discovery keeps every distinct label past 65,535', () => {
@@ -440,7 +442,7 @@ test('rejects fields whose dtype is not in the current contract', async () => {
 
   await assert.rejects(
     adapter.initialize(),
-    /opaque.*unsupported dtype.*unknown/i
+    { code: 'obs-field-dtype' }
   );
 });
 
@@ -457,7 +459,7 @@ function categoricalFieldList(field) {
 test('rejects unsupported listed categorical code dtypes', () => {
   assert.throws(
     () => checkObsFields(categoricalFieldList({ categories: ['A'], codesDtype: 'uint64', codesMissingValue: 0xffff_ffff })),
-    /unsupported categorical codes dtype.*uint64.*uint8.*uint16.*uint32/i
+    { code: 'categorical-codes-dtype' }
   );
 });
 
@@ -471,7 +473,7 @@ test('a categorical field may leave its categories to its first load, all three 
   // All three are found together, or none is.
   assert.throws(
     () => checkObsFields(categoricalFieldList({ categories: null, codesDtype: 'uint8', codesMissingValue: 255 })),
-    /categories must be an array/i
+    { code: 'categorical-categories-list' }
   );
   // How many categories it has may be said before they are read (a stored dictionary's size), and is then a
   // whole number; with its categories listed, it is their count.
@@ -481,12 +483,12 @@ test('a categorical field may leave its categories to its first load, all three 
   for (const categoryCount of [-1, 1.5, '3', undefined]) {
     assert.throws(
       () => checkObsFields(categoricalFieldList({ categories: null, categoryCount, codesDtype: null, codesMissingValue: null })),
-      /categoryCount must be the number of the categories listed/,
+      { code: 'obs-field-category-count' },
     );
   }
   assert.throws(
     () => checkObsFields(categoricalFieldList({ categories: ['A', 'B'], categoryCount: 3, codesDtype: 'uint8', codesMissingValue: 255 })),
-    /categoryCount must be the number of the categories listed/,
+    { code: 'obs-field-category-count' },
   );
 });
 
@@ -522,7 +524,7 @@ test('rejects unsupported direct AnnData categorical code dtypes', async () => {
         palette: null,
         outlierQuantilesPath: null,
       }),
-      /unsupported categorical codes dtype.*uint64.*uint8.*uint16.*uint32/i
+      { code: 'categorical-codes-dtype' }
     );
   } finally {
     restoreActiveDataset(manager, previous);
@@ -533,7 +535,7 @@ test('rejects source categorical codes before narrowing can alter them', () => {
   for (const invalidCode of [256, 0.5, -2, 1]) {
     assert.throws(
       () => narrowCategoricalCodes(Float64Array.from([invalidCode, 0]), 1, 'group'),
-      /invalid code.*index 0.*expected -1 or an integer/i
+      { code: 'categorical-code-value' }
     );
   }
   assert.deepEqual(Array.from(narrowCategoricalCodes(Int32Array.from([0, -1]), 1, 'group')), [0, 255]);
@@ -551,7 +553,7 @@ test('an adapter refuses codes that did not arrive narrowed to the field\'s stor
   });
   const adapter = new BaseAnnDataAdapter(withObsmPayloads(loader));
   await adapter.initialize();
-  await assert.rejects(adapter.getObsFieldData('group'), /must arrive as narrowed codes/);
+  await assert.rejects(adapter.getObsFieldData('group'), { code: 'categorical-narrowed-codes' });
 });
 
 test('mutable state owns a writable copy of immutable loader categories', () => {
@@ -590,6 +592,9 @@ test('mutable state owns a writable copy of immutable loader categories', () => 
       },
       getDisplayCategory(_source, _key, label) {
         return label;
+      },
+      getCategoryOrder() {
+        return null;
       },
       getDisplayKey(_source, key) {
         return key;
@@ -859,10 +864,9 @@ test('bulk analysis page values preserve numeric zero and false labels', async (
       enableNotifications: false
     });
     const bulk = await dataLayer.fetchBulkObsFields({
-      pageIds: ['all'],
       obsFields: ['group'],
     });
-    const { codes } = bulk.fields.group.all;
+    const { codes } = bulk.fields.group;
     assert.deepEqual(
       Array.from(codes, code => bulk.fields.group.categories[code]),
       [0, false, 'other', 0, false, 'other']

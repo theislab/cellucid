@@ -17,9 +17,9 @@
   /* Text colors. */
   --color-text-primary: var(--gray-50);
   --color-text-secondary: var(--gray-200);
-  --color-text-tertiary: var(--gray-400);
+  /* gray-400 reads at 4.1:1 on an open row (gray-700). */
+  --color-text-tertiary: var(--gray-450);
   --color-text-inverse: var(--gray-950);
-  --color-text-disabled: var(--gray-600);
   --color-text-link: var(--cyan-300);
   --color-text-link-hover: var(--cyan-200);
 
@@ -35,7 +35,6 @@
   --color-interactive-primary: var(--gray-50);
   --color-interactive-primary-hover: var(--gray-200);
   --color-interactive-primary-active: var(--gray-100);
-  --color-interactive-secondary: var(--gray-800);
   --color-interactive-secondary-hover: var(--gray-700);
   --color-interactive-secondary-active: var(--gray-600);
 
@@ -55,10 +54,13 @@
   --color-danger: var(--red-400);
   --color-danger-soft: color-mix(in srgb, var(--color-danger) 12%, var(--color-surface-elevated));
   --color-danger-text: var(--red-300);
-  --color-danger-dark: var(--red-600);
   --color-info: var(--blue-400);
   --color-info-soft: color-mix(in srgb, var(--color-info) 12%, var(--color-surface-elevated));
   --color-info-text: var(--blue-300);
+
+  /* The two sides of a comparison (see _light.css). */
+  --color-side-up: var(--red-300);
+  --color-side-down: var(--blue-300);
 
   /* History branch lanes (see _light.css). */
   --history-lane-0: var(--cyan-400);

@@ -29,7 +29,7 @@ function observeProductErrors(page) {
  */
 function reachable(dialog) {
   return dialog.evaluate(element => {
-    const probe = element.querySelector('.community-annotation-modal-close, button');
+    const probe = element.querySelector('.app-dialog-close, button');
     const before = document.activeElement;
     probe.focus();
     const reached = document.activeElement === probe;
@@ -44,7 +44,7 @@ async function prepareVotingHarness(page, { suggestionCount = 27 } = {}) {
       '/assets/js/app/community-annotations/session.js'
     );
     const { openCommunityAnnotationVotingModal } = await import(
-      '/assets/js/app/ui/modules/community-annotation-voting-modal.js'
+      '/assets/js/app/ui/modules/community-annotation/voting-modal.js'
     );
     const session = getCommunityAnnotationSession();
     session.setProfile({
@@ -100,6 +100,8 @@ async function prepareVotingHarness(page, { suggestionCount = 27 } = {}) {
       getFields() {
         return [field];
       },
+      // No field here was predicted by a model.
+      predictionOf: () => null,
     };
     const openingContext = {
       datasetId: session.getDatasetId(),
@@ -438,7 +440,7 @@ test('CAP voting exposes every bounded item and applies current results atomical
   await editBox.getByRole('textbox', { name: 'Marker genes', exact: true })
     .fill('STAT2');
   await editBox.getByRole('button', { name: 'Save' }).click();
-  await expect(page.locator('.confirm-dialog-title')).toHaveText(
+  await expect(page.locator('.confirm-dialog h2')).toHaveText(
     'Remove marker statistics?'
   );
   await page.locator('.confirm-dialog-confirm').click();
@@ -493,7 +495,7 @@ test('CAP voting exposes every bounded item and applies current results atomical
     await expect(unicodeResult).toBeVisible();
   } catch (error) {
     const messages = await page.locator(
-      '#notification-center .notification-message'
+      '#notification-center .notification-content'
     ).allTextContents();
     throw new Error(
       `Unicode CAP search produced no usable result; requests=` +
@@ -845,7 +847,7 @@ async function focusedTextState(page) {
   });
 }
 
-test('editors and drafts in the voting dialog survive a re-render', async ({
+test('editors and drafts in the voting dialog survive a re-render, and the dialog closed and opened again', async ({
   page,
 }) => {
   const productErrors = observeProductErrors(page);
@@ -885,6 +887,21 @@ test('editors and drafts in the voting dialog survive a re-render', async ({
       `textarea[data-community-modal-focus-key*=${JSON.stringify(firstSuggestionId)}]` +
       '[data-community-modal-focus-key$=":comment-compose"]'
     );
+    // Enter adds what the label says, and the label keeps the keyboard for the next one; in the evidence it is a new line.
+    const shown = await cards.count();
+    await label.press('Enter');
+    await expect(cards).toHaveCount(shown);
+    await label.fill('Added by Enter');
+    await evidence.fill('First line');
+    await evidence.press('Enter');
+    await expect(evidence).toHaveValue('First line\n');
+    await expect(cards).toHaveCount(shown);
+    await label.press('Enter');
+    await expect(cards).toHaveCount(shown + 1);
+    await expect(cards.getByRole('button', { name: 'Upvote Added by Enter; 1 upvote', exact: true })).toHaveCount(1);
+    await expect(label).toHaveValue('');
+    await expect(label).toBeFocused();
+
     await label.fill('Draft label survives');
     await evidence.fill('Draft evidence survives');
     await compose.fill('Draft comment survives');
@@ -900,7 +917,7 @@ test('editors and drafts in the voting dialog survive a re-render', async ({
         }
       );
     });
-    await expect(cards).toHaveCount(3);
+    await expect(cards).toHaveCount(shown + 2);
     await expect(label).toHaveValue('Draft label survives');
     await expect(evidence).toHaveValue('Draft evidence survives');
     await expect(compose).toHaveValue('Draft comment survives');
@@ -918,7 +935,7 @@ test('editors and drafts in the voting dialog survive a re-render', async ({
         }
       );
     });
-    await expect(cards).toHaveCount(4);
+    await expect(cards).toHaveCount(shown + 3);
     await expect(label).toHaveValue('');
     await expect(evidence).toHaveValue('');
     await expect(compose).toHaveValue('Draft comment survives');
@@ -927,7 +944,7 @@ test('editors and drafts in the voting dialog survive a re-render', async ({
 
   await test.step('open inline edits of existing items survive session re-renders', async () => {
     const shown = await cards.count();
-    expect(shown).toBe(4);
+    expect(shown).toBe(5);
     const ids = await page.evaluate(async () => {
       const { getCommunityAnnotationSession } = await import(
         '/assets/js/app/community-annotations/session.js'
@@ -1007,8 +1024,29 @@ test('editors and drafts in the voting dialog survive a re-render', async ({
       firstCard.locator('.community-annotation-suggestion-actions').first()
         .getByRole('button', { name: 'Edit', exact: true })
     ).toHaveAttribute('aria-expanded', 'true');
+    // Closed with the edit open, and opened again: the edit is there as it was left. Canceled, it stays so.
+    const reopen = async () => {
+      await primary.getByRole('button', { name: 'Close', exact: true }).click();
+      await expect(primary).toHaveCount(0);
+      expect(await page.evaluate(() => window.__capVotingHarness.open())).toBe(true);
+      await expect(cards).toHaveCount(shown + 2);
+    };
+    await reopen();
+    await expect(editLabel).toHaveValue('Renamed while others vote');
+    await expect(editEvidence).toHaveValue('Evidence typed before the Pull');
     await editBox.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(editBox).toBeHidden();
+    await reopen();
+    await expect(editBox).toBeHidden();
+    // Enter saves an edit, as Save does.
+    const edit = firstCard.locator('.community-annotation-suggestion-actions').first()
+      .getByRole('button', { name: 'Edit', exact: true });
+    await edit.click();
+    await editLabel.fill('Renamed by Enter');
+    await editLabel.press('Enter');
+    await expect(editBox).toBeHidden();
+    await expect(firstCard).toContainText('Renamed by Enter');
+    await expect(edit).toBeFocused();
 
     // A comment deleted while it is being edited closes the editor and says
     // that the text was not saved.
@@ -1063,6 +1101,12 @@ test('editors and drafts in the voting dialog survive a re-render', async ({
       .toBeVisible();
     await expect(expandedEditor).toHaveValue('Expanded edit survives');
     await expect(expandedEditor).toBeFocused();
+    // The list closed and opened again shows the page of the open edit.
+    await secondary.getByRole('button', { name: 'Close' }).click();
+    await expect(secondary).toHaveCount(0);
+    await cardFor(ids.first).getByRole('button', { name: /View all \d+ comments/ }).click();
+    await expect(secondary.getByText(/Page 2 of 2 · 31 comments/)).toBeVisible();
+    await expect(expandedEditor).toHaveValue('Expanded edit survives');
     await secondary.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(expandedEditor).toHaveCount(0);
     await expect(secondary.getByText('Expanded edit survives')).toBeVisible();
@@ -1109,6 +1153,11 @@ test('editors and drafts in the voting dialog survive a re-render', async ({
       selectionStart: 5,
       selectionEnd: 10,
     });
+
+    await secondary.getByRole('button', { name: 'Close' }).click();
+    await expect(secondary).toHaveCount(0);
+    await primary.getByRole('button', { name: 'View merged (1)' }).click();
+    await expect(noteEditor).toHaveValue('Note typed during a Pull');
 
     await noteEditor.press('Escape');
     await expect(noteEditor).toHaveCount(0);

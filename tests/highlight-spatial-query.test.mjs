@@ -4,6 +4,7 @@ import test from 'node:test';
 import { SpatialIndex } from '../assets/js/rendering/high-perf/spatial-index.js';
 import { POINT_VISIBILITY_THRESHOLD } from '../assets/js/rendering/alpha-visibility.js';
 import {
+  BoxHitTest,
   LassoHitTest,
   nearCells,
   prepareInSlices,
@@ -117,12 +118,11 @@ function makeSpatialIndex(
     maxPointsPerNode,
     18,
     {
-      buildLOD: false,
-    },
+      },
   );
 }
 
-test('lasso and proximity queries answer every move exactly as the cell-by-cell rule', () => {
+test('lasso, box and proximity queries answer every move exactly as the cell-by-cell rule', () => {
   let randomState = 0x51f15e;
   const random = () => {
     randomState = (
@@ -231,6 +231,37 @@ test('lasso and proximity queries answer every move exactly as the cell-by-cell 
         );
       }
     }
+
+    // A box drag: the press corner stays, the other follows the pointer —
+    // growing, shrinking, across the press corner on each axis, onto cells,
+    // past the pane, back to no width — and each box holds exactly the cells
+    // a lasso drawn along its four sides holds.
+    const anchor = { x: 90, y: 60 };
+    const corners = [
+      { x: 91, y: 61 }, { x: 120, y: 80 }, { x: 150, y: 110 }, { x: 130, y: 70 },
+      { x: 60, y: 70 }, { x: 40, y: 30 }, { x: 140, y: 20 }, cellOnPane(31), cellOnPane(32),
+      { x: 260, y: 170 }, { x: -40, y: -20 }, { x: 90, y: 100 }, { x: 115, y: 60 }, { x: 118, y: 95 },
+    ];
+    const box = new BoxHitTest({
+      positions,
+      dimensionLevel,
+      transparency,
+      mvpMatrix: mvp,
+      viewport,
+    });
+    box.setCorners(anchor.x, anchor.y, corners[0].x, corners[0].y);
+    while (!box.prepare(0));
+    for (const corner of corners) {
+      box.setCorners(anchor.x, anchor.y, corner.x, corner.y);
+      const sides = [anchor, { x: corner.x, y: anchor.y }, corner, { x: anchor.x, y: corner.y }];
+      const expected = referenceLasso({ path: sides, mvp, viewport, transparency, positions, dimensionLevel });
+      assert.deepEqual(
+        box.hits().toArray(),
+        expected,
+        `${dimensionLevel}D box to (${corner.x}, ${corner.y})`
+      );
+      assert.equal(box.hits().size, expected.length, `${dimensionLevel}D box count to (${corner.x}, ${corner.y})`);
+    }
   }
 });
 
@@ -328,7 +359,7 @@ test('picking rejects a same-size spatial index from another position owner', ()
       pointSizeMax: 160,
       spatialIndex: wrongIndex,
     }),
-    /exact matching spatial owner/,
+    { code: 'picking-spatial-index' },
   );
 });
 
@@ -578,6 +609,37 @@ test('a stroke\'s band holds the drawn cells near it, each on its side, exactly 
   }
 });
 
+test('a box in 3D turned, on an offset pane, holds exactly the cells a lasso along its sides holds, at every move', () => {
+  const viewport = offsetPane();
+  const scene = { ...plantedScene(3, 30_000, 0xb0c5), mvp: rotatedPerspective(0.7, -0.4, 3, 320 / 240) };
+  const options = {
+    positions: scene.positions,
+    dimensionLevel: scene.dimensionLevel,
+    transparency: scene.transparency,
+    mvpMatrix: scene.mvp,
+    viewport,
+  };
+  // Pressed under the sidebar's edge, dragged across the pane, past it and back across the press.
+  const press = { x: 300, y: 120 };
+  const box = new BoxHitTest(options);
+  box.setCorners(press.x, press.y, 420, 200);
+  let slices = 1;
+  while (!box.prepare(0)) slices++;
+  assert.ok(slices > 2, 'the projection runs in slices');
+  let held = 0;
+  for (const corner of [
+    { x: 420, y: 200 }, { x: 470, y: 230 }, { x: 560, y: 280 }, { x: 240, y: 60 },
+    { x: 205, y: 10 }, { x: 380, y: 60 }, { x: 301, y: 121 }, { x: 350, y: 180 },
+  ]) {
+    box.setCorners(press.x, press.y, corner.x, corner.y);
+    const sides = [press, { x: corner.x, y: press.y }, corner, { x: press.x, y: corner.y }];
+    const expected = referenceLasso({ path: sides, mvp: scene.mvp, viewport, ...scene });
+    assert.deepEqual(box.hits().toArray(), expected, `box to (${corner.x}, ${corner.y})`);
+    held += expected.length;
+  }
+  assert.ok(held > 0, 'the boxes hold cells');
+});
+
 test('a stroke\'s sides: the right hand walking it, no side on the line or past its ends, the band\'s edge inclusive', () => {
   const viewport = makeViewport();
   // Pane-local (x, y) for identity MVP: x = (px + 1) * 80, y = (1 - py) * 60.
@@ -642,7 +704,7 @@ test('a projection prepared in slices yields between them and stops when its sig
     positions: scene.positions, dimensionLevel: 2, transparency: scene.transparency,
     mvpMatrix: identityMatrix(), viewport: offsetPane(),
   });
-  assert.throws(() => nearCells({ projected, point: { x: 300, y: 100 }, radius: 4 }), /projected/);
+  assert.throws(() => nearCells({ projected, point: { x: 300, y: 100 }, radius: 4 }), { code: 'gesture-not-prepared' });
   const controller = new AbortController();
   const slices = { count: 0 };
   const counted = { prepare: deadline => { slices.count++; if (slices.count === 2) controller.abort(); return projected.prepare(deadline - 1e9); } };
@@ -651,7 +713,7 @@ test('a projection prepared in slices yields between them and stops when its sig
   assert.equal(projected.ready, false);
   await prepareInSlices(projected);
   assert.equal(projected.ready, true);
-  assert.throws(() => new StrokeBandHitTest({ projected, points: [{ x: 1, y: 1 }], band: 10 }), /two vertices/);
+  assert.throws(() => new StrokeBandHitTest({ projected, points: [{ x: 1, y: 1 }], band: 10 }), { code: 'stroke-vertex-count' });
   assert.throws(() => new StrokeBandHitTest({ projected, points: [{ x: 1, y: 1 }, { x: 9, y: 9 }], band: 0 }), RangeError);
 });
 

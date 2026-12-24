@@ -19,8 +19,9 @@
  * @module shared/matrix-utils
  */
 
-import { log1p } from '../../../numerics/det-math.js';
-import { isFiniteNumber, mean, std } from './number-utils.js';
+import { log1pFloat32 } from '../../../numerics/det-math.js';
+import { mean, std } from './number-utils.js';
+import { isFiniteNumber } from '../../utils/number-utils.js';
 
 // =============================================================================
 // MATRIX TRANSFORMATIONS
@@ -88,7 +89,7 @@ export function zscoreRows(matrix, nRows, nCols) {
 export function log1pTransform(values) {
   const result = new Float32Array(values.length);
   for (let i = 0; i < values.length; i++) {
-    result[i] = log1p(Math.max(0, values[i]));
+    result[i] = log1pFloat32(Math.max(0, values[i]));
   }
   return result;
 }

@@ -5,7 +5,8 @@
  * and every other cut (`helpers/compare-program.mjs`, module overview): the
  * same bytes in one thread, reversed and on gangs over both transports (and
  * the 64-bit binary under each other example's first cut), and a plan that
- * calls only work it states.
+ * calls only work it states; and its first example on a gang of sixteen, the
+ * page's on a machine of eighteen cores.
  *
  * And under every cut together, every phase of every program works in the
  * run's buffers and the scratch it names: it names only scratch its units
@@ -22,10 +23,10 @@ import test, { after, before } from 'node:test';
 
 import { loadPrograms } from '../assets/js/numerics/programs/index.js';
 import { inputLengthsOf, runInline, splitInputs } from '../assets/js/numerics/engine/inline.js';
-import { buffersOf, bytesOfBuffers, outputStreamsOf, sendsOf, shapeOf } from '../assets/js/numerics/program.js';
+import { buffersOf, bytesOfBuffers, callsKernels, outputStreamsOf, sendsOf, shapeOf } from '../assets/js/numerics/program.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
 import { madeWhile } from './helpers/arrays-made.mjs';
-import { assertPlanStatesWork, compareProgram, cutsOf, programCuts } from './helpers/compare-program.mjs';
+import { assertPlanStatesWork, compareOnMany, compareProgram, cutsOf, programCuts } from './helpers/compare-program.mjs';
 import { startNodeGang } from './helpers/node-gang.mjs';
 import { COMPARED_TOYS, TOY_KERNELS, toyKernelsTwin } from './helpers/toy-programs.mjs';
 
@@ -52,9 +53,15 @@ for (const program of [...PROGRAMS, ...COMPARED_TOYS].filter(sweeps)) {
   });
 }
 
+test('every program gives on sixteen workers, over both transports, the bytes of one thread', async t => {
+  const many = startNodeGang(16);
+  t.after(() => many.close());
+  for (const program of [...PROGRAMS, ...COMPARED_TOYS]) await compareOnMany(program, many, 16);
+});
+
 test('every phase a program\'s plan calls with units to run, for every other example and cut, is work it states, at a rate on each transport', async () => {
   const { twin } = await import(new URL('./helpers/numerics-twin.mjs', import.meta.url).href);
-  for (const program of PROGRAMS) assertPlanStatesWork(program, { kernels: program.wasm ? twin : undefined, sweep: true });
+  for (const program of PROGRAMS) assertPlanStatesWork(program, { kernels: callsKernels(program) ? twin : undefined, sweep: true });
 });
 
 test('each phase works in the run\'s buffers and the scratch it names, makes nothing (no array, view or iterator) in its units, its declarations or what they call, and says it sends no more than every byte a unit may write', async () => {
@@ -108,7 +115,7 @@ test('each phase works in the run\'s buffers and the scratch it names, makes not
     });
     Object.assign(made, madeWhile(() => running, () => {
       for (const example of program.examples) {
-        for (const { what, inputs, slots } of cutsOf(program, example.inputs(makeStream(1)))) {
+        for (const { what, inputs, slots } of cutsOf(program, example.params, example.inputs(makeStream(1)))) {
           const { arrays, streams } = splitInputs(program, inputs);
           const S = shapeOf(program, example.params, inputLengthsOf(arrays), streams, Object.fromEntries(Object.keys(streams).map(name => [name, slots])));
           const specs = buffersOf(program, S);
@@ -121,7 +128,7 @@ test('each phase works in the run\'s buffers and the scratch it names, makes not
             assert.ok(sendsOf(program, name, S, bytesOfBuffers(specs)) <= writable, `${program.id}, ${example.name}${what}: '${name}' says it sends more than every byte its units may write`);
           }
           run = `${program.id}, ${example.name}${what}`;
-          runInline(watched, { params: example.params, inputs, kernels: program === TOY_KERNELS ? toyKernelsTwin : program.wasm ? twin : undefined, slots });
+          runInline(watched, { params: example.params, inputs, kernels: program === TOY_KERNELS ? toyKernelsTwin : callsKernels(program) ? twin : undefined, slots });
         }
       }
     }));

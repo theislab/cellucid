@@ -20,7 +20,30 @@ layer's, which hands it to a byte source (`withKeptParts`).
 | `zarr/codecs/javascript/` | JavaScript decoders of Zstandard, LZ4 and Blosc, measured against the WebAssembly ones (`io/wasm-codecs.js`) by `io/decoder-choice.js`. | via `zarr/codecs/pipeline.js` |
 | `zip/` | ZIP archives read in place through a byte reader; `writer.js` writes one as a stream (stored entries, ZIP64 where a field overflows, deterministic bytes). | `index.js` `openZipArchive`; `writer.js` `createZipWriter` |
 | `rds/` | R serialization (`.rds`, `.rda`): one stream (gzip, bzip2, xz), parsed into plain records while large payloads go where the caller's plan says. | `index.js` `readRFile` |
-| `text/` | MatrixMarket coordinate files and text lines, parsed from bytes as they stream. | `matrix-market.js` `readMatrixMarket`, `lines.js` |
+| `png/` | PNG images decoded to their own 8-bit numbers, on a decode worker: the pictures of a slide kept as files (`data/anndata/views/image-file.js`). | `decode.js` `pngHeadOf` (the size, from the first bytes), `decodePng` |
+| `parquet/` | Apache Parquet tables, a column read by itself: the bins of a Visium HD slide, the cells of a Xenium folder (`data/anndata/transcode/parquet-table.js`), the shapes of a SpatialData store. Its footer says where each column lies, and only the columns asked are read. | `index.js` `openParquet` |
+| `wkb.js` | A shape in well-known binary, as a Parquet file of shapes holds one, to what GeoJSON would say of it. | `readWkb` |
+| `text/` | MatrixMarket coordinate files and text lines, parsed from bytes as they stream. | `matrix-market.js` `readMatrixMarket`, `lines.js`, `json-items.js` `forEachJsonItem` (a long JSON list, a record at a time); `table-text.js`, a small table read whole (a CSV, rows copied in a spreadsheet) |
+
+## Modules by folder
+
+`io/` has its own README. `hdf5/`, `zarr/`, `zip/`, `rds/` and `parquet/` are entered by
+their `index.js` and fail with the classes of their `errors.js`.
+
+| Folder | Modules |
+| --- | --- |
+| `hdf5/`: opening | `context.js` (the file, its sizes, every bounds-checked read), `superblock.js`, `binary.js` (the cursor over little-endian structures), `checksum.js`, `load.js` (an object read when it is asked for), `nodes.js` (the store's groups and arrays) |
+| `hdf5/`: what an object is | `object-header.js`, `messages.js`, `datatype.js`; its links and long values in `btree-v1.js`, `btree-v2.js`, `heaps.js`, `fractal-heap.js` |
+| `hdf5/`: where its chunks are | `chunk-index.js`: every index as one table, by `btree-v1.js`, `btree-v2.js`, `fixed-array.js`, `extensible-array.js` |
+| `hdf5/`: reading them | `read-plan.js` (the bytes of a selection, and where each goes), `byte-budget.js` (bytes in flight over all reads), `filters.js` (`lzf.js`), `decode.js` (bytes to values) |
+| `zarr/` | `open.js`, `metadata.js` (an array's description, v2 or v3), `json.js`, `dtypes.js`, `group.js` and `array.js` (the store's nodes), `chunks.js`, `every-chunk.js` (the mark of an array whose writer stores every chunk) |
+| `zarr/codecs/` | `pipeline.js` (the order they run in), `zstd.js`, `lz4.js`, `blosc.js`, `crc32c.js`, `vlen.js` (strings and bytes) |
+| `zarr/stores/` | `common.js` (what a backend is), `http.js`, `directory.js`, `zip.js`, `memory.js`, `mapped.js` (keys that are byte ranges of other files) |
+| `parquet/` | `metadata.js` (the footer: columns, and where their parts lie), `thrift.js` (how it and the pages' headers are written), `encodings.js` (a page's bytes to values), `snappy.js` |
+| `zip/` | `archive.js`, `names.js` (a stored name decoded, an unsafe path refused), `crc32.js` |
+| `rds/` | `stream.js` (the compression taken off, of an HDF5 chunk read as a stream too: `gunzip-worker.js`, `bzip2.js`, `xz.js`), `xdr.js` (the tokens), `parse.js` (the grammar) |
+| `png/` | `decode.js` |
+| `text/` | `lines.js`, `table-text.js`, `matrix-market.js`, `matrix-market-entries.js` (a block of entry lines, on a decode worker) |
 
 The writers (`zip/writer.js`, `zarr/format-v2.js`, `zarr/writer.js`) are imported by their own
 path, never re-exported from an `index.js`: the readers' entry points are
@@ -39,9 +62,11 @@ archive.
 - A group not loaded throws `StoreNotLoadedError`; it never answers as empty.
 - `storedBytes(selection, {toFetch: true})` counts only bytes a read would
   fetch now (not kept, not cached): every time estimate above prices this.
+  With `{estimate: true}` a Zarr folder on a web host counts every chunk at
+  the size of one, which it asks its host.
 - Each container's failures are its own error classes (`hdf5/errors.js`,
   `zarr/errors.js`, `zip/errors.js`, `rds/errors.js`; `text/` has
-  `MatrixMarketError`).
+  `MatrixMarketError`, `png/` `PngError`).
 
 ## Tests
 

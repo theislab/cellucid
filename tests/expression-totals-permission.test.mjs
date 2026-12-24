@@ -28,11 +28,11 @@ import { createActionCatalog, defineAction } from '../assets/js/app/actions/cata
 import { ActionRefused, createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { createDomainRegistry } from '../assets/js/app/actions/domains.js';
 import { historyActions } from '../assets/js/app/actions/definitions/history.js';
-import { createHistory } from '../assets/js/app/history/history.js';
+import { createHistoryController } from '../assets/js/app/history/history.js';
 import { DEFAULT_PERMISSIONS, HEAVY_MS, decide, kindsOf } from '../assets/js/app/agent/presence/permissions.js';
 import { DataState } from '../assets/js/app/state/core/data-state.js';
 import { createInMemoryDimensionManager } from '../assets/js/data/dimension-manager.js';
-import { RAW_VALUES, requireExpressionTransform } from '../assets/js/data/expression-transform.js';
+import { RAW_VALUES, STORED_SETTING, requireExpressionSetting } from '../assets/js/data/expression-transform.js';
 import { createExpressionDomain } from '../assets/js/app/state/domains/expression.js';
 import { keptLibrarySizes } from '../assets/js/data/library-sizes.js';
 import { CELL_TOTALS_DOING, shownLoaderParts } from '../assets/js/app/state/managers/expression-values.js';
@@ -40,7 +40,7 @@ import { CELL_TOTALS_DOING, shownLoaderParts } from '../assets/js/app/state/mana
 const NONE = Object.freeze({ type: 'object', additionalProperties: false, properties: {} });
 const AGENT = Object.freeze({ origin: 'agent', agent: 'Claude', turn: 'turn-1' });
 const HEAVY = Object.freeze({ ms: 2 * HEAVY_MS, bytes: 1e9, what: 'Sums all 3 genes of X once for each cell\'s total (normalized values)' });
-const NORMALIZED = Object.freeze({ normalize: true, log1p: false, target: { rule: 'fixed', sum: 10_000, cells: null } });
+const NORMALIZED = Object.freeze({ normalize: true, log1p: false, target: { rule: 'fixed', sum: 10_000, cells: null }, proteins: 'raw' });
 
 // ---------------------------------------------------------------------------
 // The dispatcher's ctx.heavy
@@ -90,8 +90,7 @@ test('heavy work a handler finds is asked of an agent as heavy work; its start j
 
   const declined = heavyDispatcher();
   declined.decline();
-  await assert.rejects(declined.dispatcher.dispatch('t.work', {}, AGENT), error => error instanceof ActionRefused && error.code === 'declined'
-    && /Sums all 3 genes of X/.test(error.message));
+  await assert.rejects(declined.dispatcher.dispatch('t.work', {}, AGENT), { code: 'action-declined' });
   assert.deepEqual(declined.done, [], 'declined: it does not run on');
 
   assert.deepEqual(kindsOf({ stage: 'handler', estimate: HEAVY }), ['heavy']);
@@ -170,24 +169,24 @@ test('normalizing prices the pass and asks before reading any gene; declined, no
   const asked = [];
   const decline = async estimate => {
     asked.push({ estimate, readsSoFar: reads.length });
-    throw new ActionRefused('The person declined', { code: 'declined' });
+    throw new ActionRefused('The person declined', { code: 'action-declined' });
   };
-  await assert.rejects(state.setExpressionTransform(NORMALIZED, { heavy: decline }), { code: 'declined' });
+  await assert.rejects(state.setExpressionTransform(NORMALIZED, { heavy: decline }), { code: 'action-declined' });
   assert.equal(asked.length, 1);
   assert.match(asked[0].estimate.what, /^Sums all 3 genes of X once for each cell's total/);
   assert.equal(asked[0].estimate.bytes, 16_000_000, 'priced from the read plan (entries × 8)');
   assert.equal(asked[0].estimate.ms, 16_000);
   assert.equal(asked[0].readsSoFar, 0, 'asked before any gene is read');
   assert.deepEqual(reads, []);
-  assert.deepEqual(state.getExpressionTransform(), RAW_VALUES, 'nothing changed');
+  assert.deepEqual(state.getExpressionTransform(), STORED_SETTING, 'nothing changed');
 
   const allowed = [];
   await state.setExpressionTransform(NORMALIZED, { heavy: async estimate => { allowed.push(estimate); } });
   assert.equal(allowed.length, 1);
   assert.deepEqual(reads.filter(read => read.startsWith('X:sum:')).sort(), ['X:sum:A', 'X:sum:B', 'X:sum:C']);
-  assert.deepEqual(state.getShownExpressionTransform(), NORMALIZED);
+  assert.deepEqual(state.getShownExpressionTransform(), { normalize: true, log1p: false, target: NORMALIZED.target });
   // Kept: off and on again reads nothing more and asks nothing.
-  await state.setExpressionTransform(RAW_VALUES);
+  await state.setExpressionTransform(STORED_SETTING);
   const again = [];
   await state.setExpressionTransform(NORMALIZED, { heavy: async estimate => { again.push(estimate); } });
   assert.deepEqual(again, []);
@@ -207,7 +206,7 @@ test('a mapping onto another counts matrix while normalized asks before summing 
   reads.length = 0;
   const counts = { ...state.dataMapping, expression: 'layer:counts' };
   // Declined: the stage stops before any read of the new matrix.
-  await assert.rejects(stageOnto(state, reads, counts, { heavy: async () => { throw new ActionRefused('declined', { code: 'declined' }); } }), { code: 'declined' });
+  await assert.rejects(stageOnto(state, reads, counts, { heavy: async () => { throw new ActionRefused('declined', { code: 'action-declined' }); } }), { code: 'action-declined' });
   assert.deepEqual(reads, []);
   // Allowed: priced for that matrix, summed before the gene list is replaced.
   const asked = [];
@@ -231,12 +230,12 @@ test('a mapping restored with the Expression values beside it never sums a matri
   reads.length = 0;
   const counts = { ...state.dataMapping, expression: 'layer:counts' };
   const asked = [];
-  const groups = await stageOnto(state, reads, counts, { heavy: async estimate => { asked.push(estimate); }, expression: RAW_VALUES });
+  const groups = await stageOnto(state, reads, counts, { heavy: async estimate => { asked.push(estimate); }, expression: STORED_SETTING });
   assert.deepEqual(asked, []);
   assert.deepEqual(reads.filter(read => read.includes(':sum:') || read.includes(':cells:')), []);
   await groups.commit();
-  assert.deepEqual(state.getExpressionTransform(), RAW_VALUES, 'the values asked with the mapping are asked now');
-  assert.deepEqual(state.getShownExpressionTransform(), RAW_VALUES);
+  assert.deepEqual(state.getExpressionTransform(), STORED_SETTING, 'the values asked with the mapping are asked now');
+  assert.equal(state.getShownExpressionTransform(), RAW_VALUES);
 });
 
 test('rows read past the totals kept by every loaded gene at once sum the matrix in those cells once', async () => {
@@ -259,7 +258,7 @@ test('reading genes for more cells counts the totals of the cells added in its p
   // The cells added are half of the open cells: half the pass.
   assert.deepEqual(cost.totals, { ms: 8000, bytes: 8_000_000, what: 'Sums all 3 genes of X in 2 cells more for their totals (normalized values)' });
   assert.deepEqual([cost.bytes, cost.ms, cost.target], [8_001_000, 8010, 4]);
-  await state.setExpressionTransform(RAW_VALUES);
+  await state.setExpressionTransform(STORED_SETTING);
   assert.equal((await state.geneSampleCost(4)).totals, undefined, 'values as stored: no totals');
 });
 
@@ -269,14 +268,14 @@ test('reading genes for more cells counts the totals of the cells added in its p
 test('an agent\'s undo and redo of normalized values hand the action\'s heavy asker to the Expression values restore', async () => {
   const restoreAsks = [];
   const state = {
-    transform: RAW_VALUES,
+    transform: STORED_SETTING,
     getExpressionTransform() { return this.transform; },
     async setExpressionTransform(next, { heavy = null } = {}) {
       if (next.normalize) {
         restoreAsks.push(typeof heavy);
         await heavy?.(HEAVY);
       }
-      this.transform = requireExpressionTransform(next);
+      this.transform = requireExpressionSetting(next);
       return { changed: true, shown: this.transform, dropped: [] };
     },
   };
@@ -292,7 +291,7 @@ test('an agent\'s undo and redo of normalized values hand the action\'s heavy as
     ...historyActions,
   ]);
   const dispatcher = createActionDispatcher({ catalog });
-  dispatcher.provide('expression.set', params => state.setExpressionTransform({ ...params, target: NORMALIZED.target }));
+  dispatcher.provide('expression.set', params => state.setExpressionTransform({ ...NORMALIZED, ...params }));
   const questions = [];
   dispatcher.setConfirmer(async question => {
     const ruling = decide(question, DEFAULT_PERMISSIONS);
@@ -300,11 +299,11 @@ test('an agent\'s undo and redo of normalized values hand the action\'s heavy as
     return true;
   });
   let t = 0;
-  const history = createHistory({
+  const history = createHistoryController({
     dispatcher, domains, dataset: { id: 'd1', name: 'Demo', cellOrder: null },
-    newTrackerId: () => `t-00000000-0000-4000-8000-${String(++t).padStart(12, '0')}`, now: () => ++t * 1000,
+    newHistoryId: () => `t-00000000-0000-4000-8000-${String(++t).padStart(12, '0')}`, now: () => ++t * 1000,
   });
-  await history.startTracker();
+  await history.startHistory();
   await dispatcher.dispatch('expression.set', { normalize: true, log1p: false }, { origin: 'user' });
   restoreAsks.length = 0;
   await dispatcher.dispatch('history.undo', {}, AGENT);
@@ -323,16 +322,16 @@ test('the pass gives its words for a progress line; a load and a replay of norma
   const found = [];
   await state.setExpressionTransform(NORMALIZED, { heavy: async estimate => { found.push(estimate.doing); } });
   assert.deepEqual(found, [CELL_TOTALS_DOING]);
-  assert.equal(CELL_TOTALS_DOING, 'Summing each cell\'s counts for normalized values…');
+  assert.equal(CELL_TOTALS_DOING, 'Summing each cell\'s counts for normalized values');
 
   // A history whose step normalizes: loaded, and replayed, each with the load's `heavy`.
   const restoreAsks = [];
   const fake = {
-    transform: RAW_VALUES,
+    transform: STORED_SETTING,
     getExpressionTransform() { return this.transform; },
     async setExpressionTransform(next, { heavy = null } = {}) {
       if (next.normalize) await heavy?.({ ...HEAVY, doing: CELL_TOTALS_DOING });
-      this.transform = requireExpressionTransform(next);
+      this.transform = requireExpressionSetting(next);
       return { changed: true, shown: this.transform, dropped: [] };
     },
   };
@@ -348,20 +347,20 @@ test('the pass gives its words for a progress line; a load and a replay of norma
     ...historyActions,
   ]);
   const dispatcher = createActionDispatcher({ catalog });
-  dispatcher.provide('expression.set', (params, { heavy }) => fake.setExpressionTransform({ ...params, target: NORMALIZED.target }, { heavy }));
+  dispatcher.provide('expression.set', (params, { heavy }) => fake.setExpressionTransform({ ...NORMALIZED, ...params }, { heavy }));
   let t = 0;
-  const history = createHistory({
+  const history = createHistoryController({
     dispatcher, domains, dataset: { id: 'd1', name: 'Demo', cellOrder: null },
-    newTrackerId: () => `t-00000000-0000-4000-8000-${String(++t).padStart(12, '0')}`, now: () => ++t * 1000,
+    newHistoryId: () => `t-00000000-0000-4000-8000-${String(++t).padStart(12, '0')}`, now: () => ++t * 1000,
   });
-  await history.startTracker();
+  await history.startHistory();
   await dispatcher.dispatch('expression.set', { normalize: true, log1p: false }, { origin: 'user' });
   const saved = history.snapshot();
   const values = new Map(history.pool.hashes().map(hash => [hash, history.pool.get(hash)]));
   await dispatcher.dispatch('history.undo', {}, { origin: 'user' });
-  fake.transform = RAW_VALUES;
+  fake.transform = STORED_SETTING;
   await history.load(saved, { values, heavy: async estimate => { restoreAsks.push(['load', estimate.doing]); } });
-  fake.transform = RAW_VALUES;
+  fake.transform = STORED_SETTING;
   const { replayPlanOf } = await import('../assets/js/app/history/replay.js');
   await history.replay(replayPlanOf(saved), { heavy: async estimate => { restoreAsks.push(['replay', estimate.doing]); } });
   assert.deepEqual(restoreAsks, [['load', CELL_TOTALS_DOING], ['replay', CELL_TOTALS_DOING]]);

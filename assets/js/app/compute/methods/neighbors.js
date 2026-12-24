@@ -7,12 +7,10 @@
  */
 
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
-import { RECALL_BAR } from '../../../numerics/programs/neighbor-search.js';
-import { formatCountOf, formatPercent, formatSignificant } from '../../../utils/format-units.js';
-import { NEIGHBORS_KERNEL } from '../kernels/neighbors.js';
+import { formatCountOf, formatSignificant } from '../../../utils/format-units.js';
 import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
 import { cellsCode } from './lines.js';
-import { SEED_OPTION } from './shared.js';
+import { NEIGHBOR_REFUSALS, SEED_OPTION, recallShortWords } from './shared.js';
 
 /** The name of a result, and of its `uns` record, when none is given: scanpy's. */
 const USUAL_NAME = 'neighbors';
@@ -62,8 +60,8 @@ export const NEIGHBORS = defineMethod({
       ? { distances: 'distances', connectivities: 'connectivities', neighbors: base }
       : { distances: `${base}_distances`, connectivities: `${base}_connectivities`, neighbors: base }),
   },
-  kernel: NEIGHBORS_KERNEL,
   refusals: {
+    ...NEIGHBOR_REFUSALS,
     'too-few-columns': ({ columns, asked }) => `The latent space has ${formatCountOf(columns, 'column')}, fewer than the first ${asked} asked for.`,
   },
   recorded: {
@@ -90,7 +88,7 @@ export const NEIGHBORS = defineMethod({
   // The 1st percentile is one cell's recall: withheld (null) from an agent under names and summaries only, the note
   // is said without it.
   notes: summary => [
-    summary.under_bar ? `The search found ${formatPercent(summary.recall_mean * 100, 1)} of the true neighbors on average${summary.recall_p01 === null ? '' : ` and ${formatPercent(summary.recall_p01 * 100, 1)} for the hardest hundredth of the cells`}, under what it aims for (${formatPercent(RECALL_BAR.mean * 100)} and ${formatPercent(RECALL_BAR.firstPercentile * 100)}): what is computed from this graph may differ from an exact graph's.` : null,
+    summary.under_bar ? `The search found ${recallShortWords(summary.recall_mean, summary.recall_p01)}: what is computed from this graph may differ from an exact graph's.` : null,
     summary.non_finite > 0 ? `${formatCountOf(summary.non_finite, 'cell')} with a latent value that is not finite ${summary.non_finite === 1 ? 'has' : 'have'} no neighbors.` : null,
   ].filter(sentence => sentence !== null),
   diagnostics: [],
@@ -98,7 +96,8 @@ export const NEIGHBORS = defineMethod({
   sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const of = params.use_rep === null || params.use_rep === undefined ? '' : ` of ${quote.bare(params.use_rep)}`;
     const made = typeof outcome?.cells === 'number' ? `: ${formatCountOf(outcome.cells, 'cell')}, recall ${formatSignificant(outcome.recall_mean)}` : '';
-    return `Computed neighbors${of} (${formatCountOf(params.n_neighbors ?? USUAL_NEIGHBORS, 'neighbor')})${cellsWords(params.cells, quote)}${made}`;
+    const columns = typeof params.n_pcs === 'number' ? `, first ${formatCountOf(params.n_pcs, 'component')}` : '';
+    return `Computed neighbors${of} (${formatCountOf(params.n_neighbors ?? USUAL_NEIGHBORS, 'neighbor')}${columns})${cellsWords(params.cells, quote)}${made}`;
   },
   code: (params, read = {}) => {
     const { before, data } = cellsCode(params.cells);

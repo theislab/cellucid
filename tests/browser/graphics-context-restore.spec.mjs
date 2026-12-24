@@ -1,7 +1,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { expectDownloadNamed } from './helpers/downloads.mjs';
 
-import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
+import { ENCODED_SAMPLE_CATALOG_URL, sampleUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
@@ -47,8 +47,8 @@ async function openWithKeptViewAndHighlights(page) {
     window._cellucidViewer.setHighlightAnimationTime(0.25);
   });
   // The layout's change is an action, applied once the view kept before it is
-  // done: a spec that loses the context next would otherwise lose it under the
-  // change, which then fails against the lost context with a notice of its own.
+  // done: a spec that loses the context next would otherwise have it wait for
+  // the restored one, and be shown only after the loss.
   await whenActionsDone(page);
 }
 
@@ -176,7 +176,7 @@ function loseContext(page) {
 
 /**
  * The app's graphics-reset dialog (`app/graphics-reset-session.js`; the
- * renderer only reports the phases): its words and shown buttons, or
+ * renderer only reports the phases): the words and buttons it shows, or
  * null while closed. It is modal and keeps Escape: the page behind is inert.
  */
 function notice(page) {
@@ -184,9 +184,9 @@ function notice(page) {
     const dialog = document.getElementById('graphics-reset-dialog');
     if (dialog === null || !dialog.open || !dialog.matches(':modal')) return null;
     const buttons = [...dialog.querySelectorAll('button')]
-      .filter(button => !button.hidden)
+      .filter(button => button.checkVisibility({ visibilityProperty: true }))
       .map(button => button.textContent);
-    return { text: dialog.textContent, buttons, focused: document.activeElement?.textContent ?? null };
+    return { text: dialog.innerText, buttons, focused: document.activeElement?.textContent ?? null };
   });
 }
 
@@ -209,10 +209,11 @@ test(`a lost context is restored in place: the same pixels, kept views, highligh
   const tripStarted = Date.now();
   await loseContext(page);
   expect(await page.evaluate(() => window._cellucidViewer.isContextLost())).toBe(true);
-  // Restoring: the captured session is offered, Reload is not.
+  // Restoring: the captured session and Reload are offered from the start (a context that never comes back
+  // sends no event), saying a reload keeps the history this browser keeps.
   const restoring = await notice(page);
-  expect(restoring.buttons).toEqual(['Save session']);
-  expect(restoring.text).toMatch(/Restoring them/);
+  expect(restoring.buttons).toEqual(['Save session', 'Reload']);
+  expect(restoring.text).toMatch(/Restoring them; .+ If they do not come back, Reload: this browser keeps the history\./);
   expect(restoring.focused).toBe('Save session');
   // Escape leaves it open: nothing behind it can be used until the graphics are back.
   await page.keyboard.press('Escape');
@@ -371,6 +372,38 @@ test.describe('on a GPU that takes 500 ms a frame of every cell and 100 ms a cul
     expect(new Set(openings).size, 'one opening').toBe(1);
     await expectPerformance(page, kept);
   });
+});
+
+test('a change asked for and a move of the history made while the graphics are away are shown once they are back', async ({ page }) => {
+  test.setTimeout(180_000);
+  const pageErrors = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
+  const data = sampleUrl('/tests/browser/fixtures/compute-integration-first-class.h5ad');
+  await page.goto(`/?${new URLSearchParams({ sampleCatalog: sampleUrl('/tests/browser/fixtures/catalog/'), data })}`, { waitUntil: 'domcontentloaded' });
+  await waitForPageAtRest(page);
+  const shown = () => page.evaluate(() => window._cellucidState.getDataMapping().embeddings.defaults['2d'].key);
+  expect(await shown()).toBe('X_umap');
+
+  /** Ask while the graphics are away; they come back once nothing the page tried meanwhile is under way. */
+  const askWhileAway = async (type, params) => {
+    await loseContext(page);
+    await page.evaluate(async ([asked, given]) => {
+      const actions = window._cellucidActions;
+      window.__asked = actions.dispatch(asked, given).then(() => 'done', error => String(error?.message ?? error));
+      await new Promise(resolve => setTimeout(resolve));
+      await actions.whenApplied();
+    }, [type, params]);
+    await restoreContext(page);
+    return page.evaluate(() => window.__asked);
+  };
+  // Another embedding by default: every cell's place is given to the renderer again.
+  const pca = { key: 'X_pca', columns: [0, 1] };
+  const { enabled, defaults } = await page.evaluate(() => window._cellucidState.getDataMapping().embeddings);
+  expect(await askWhileAway('mapping.set', { embeddings: { enabled: [pca, ...enabled], defaults: { ...defaults, '2d': pca } } })).toBe('done');
+  expect(await shown()).toBe('X_pca');
+  expect(await askWhileAway('history.undo', {})).toBe('done');
+  expect(await shown()).toBe('X_umap');
+  expect(pageErrors).toEqual([]);
 });
 
 test('a context that cannot be restored leaves the session saved and offers Reload', async ({ page }) => {

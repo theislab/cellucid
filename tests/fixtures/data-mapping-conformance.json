@@ -1,6 +1,6 @@
 {
-  "_about": "Shared conformance cases for the Cellucid data mapping. The same file is kept byte-for-byte in cellucid-python (tests/fixtures/data_mapping_conformance.json), cellucid-r (tests/testthat/fixtures/data_mapping_conformance.json) and the web app (tests/fixtures/data-mapping-conformance.json); each repository's tests compare its bytes with the web app's. Every 'expected' value is the canonical output of the reference rule; an 'error' value is the stable reason code, not a message. Version 5 adds the 'modality' key, present only in the mapping of a dataset of several modalities (feature spaces over the same cells), with defaultModality (the modality a dataset opens with) and mappingModality (a mapping's modality checked against the dataset's). Version 7 adds MuData namespaces: an obsm key '<modality>:<key>' is read within its modality's namespace (vectorFieldKeys entries name their embeddingKey; embeddingSlots cases may name the modality the dataset opens with, whose representations follow the dataset's own); defaultExpression reads raw when it holds more genes than X or X is scaled, and says why (reason); and defaultGraph, the neighbor graph a dataset opens with. Version 8: defaultGraph takes the connectivities of the MuData modality a dataset opens with ('<modality>:connectivities', a MuData modality's own graph, as scanpy and prepare() write it) after the dataset's own. Version 9: every width is treated alike: the default rule names its UMAP's widths and every slot it leaves empty takes the best-ranked array of exactly that width (guessed), so X_umap beside X_umap_3d names both 2d and 3d; only a file naming no slot falls back to a wide array in 2d. Version 10: a mapping may enable no embedding (nothing drawn, every default null), and mappingReport lists the facts of a valid mapping a person or an agent is told ('no_embedding' when it enables none); a mapping that enables an embedding and names no default is refused 'no_default', and a default with nothing enabled 'default_not_enabled'. noEmbeddingDetail is what obsm holds when none of it is an embedding, or null when it holds nothing.",
-  "version": 10,
+  "_about": "Shared conformance cases for the Cellucid data mapping. The same file is kept byte-for-byte in cellucid-python (tests/fixtures/data_mapping_conformance.json), cellucid-r (tests/testthat/fixtures/data_mapping_conformance.json) and the web app (tests/fixtures/data-mapping-conformance.json); each repository's tests compare its bytes with the web app's. Every 'expected' value is the canonical output of the reference rule; an 'error' value is the stable reason code, not a message. Version 5 adds the 'modality' key, present only in the mapping of a dataset of several modalities (feature spaces over the same cells), with defaultModality (the modality a dataset opens with) and mappingModality (a mapping's modality checked against the dataset's). Version 7 adds MuData namespaces: an obsm key '<modality>:<key>' is read within its modality's namespace (vectorFieldKeys entries name their embeddingKey; embeddingSlots cases may name the modality the dataset opens with, whose representations follow the dataset's own); defaultExpression reads raw when it holds more genes than X or X is scaled, and says why (reason); and defaultGraph, the neighbor graph a dataset opens with. Version 8: defaultGraph takes the connectivities of the MuData modality a dataset opens with ('<modality>:connectivities', a MuData modality's own graph, as scanpy and prepare() write it) after the dataset's own. Version 9: every width is treated alike: the default rule names its UMAP's widths and every slot it leaves empty takes the best-ranked array of exactly that width (guessed), so X_umap beside X_umap_3d names both 2d and 3d; only a file naming no slot falls back to a wide array in 2d. Version 10: a mapping may enable no embedding (nothing drawn, every default null), and mappingReport lists the facts of a valid mapping a person or an agent is told ('no_embedding' when it enables none); a mapping that enables an embedding and names no default is refused 'mapping-no-default', and a default with nothing enabled 'mapping-default-not-enabled'. Version 11: an empty gene name takes its index name from the index made unique, as a prepared file holds it. noEmbeddingDetail is what obsm holds when none of it is an embedding, or null when it holds nothing.",
+  "version": 11,
   "makeUniqueNames": [
     {
       "name": "already unique names come back unchanged",
@@ -233,6 +233,63 @@
       }
     },
     {
+      "name": "an empty value takes the name its index has once the index is unique: the raw name is another gene's too",
+      "names": [
+        "X",
+        "Y",
+        "",
+        "Z"
+      ],
+      "index": [
+        "A",
+        "B",
+        "A",
+        "C"
+      ],
+      "join": "-",
+      "expected": {
+        "names": [
+          "X",
+          "Y",
+          "A-1",
+          "Z"
+        ],
+        "renamed": [],
+        "filledFromIndex": 1
+      }
+    },
+    {
+      "name": "an index is made unique among its names, whatever else it holds",
+      "names": [
+        "",
+        "A",
+        null,
+        "B"
+      ],
+      "index": [
+        "A",
+        "",
+        "A",
+        "A-1"
+      ],
+      "join": "-",
+      "expected": {
+        "names": [
+          "A",
+          "A-1",
+          "A-2",
+          "B"
+        ],
+        "renamed": [
+          [
+            "A",
+            "A-1"
+          ]
+        ],
+        "filledFromIndex": 2
+      }
+    },
+    {
       "name": "empty value without an index is an error",
       "names": [
         "A",
@@ -241,7 +298,7 @@
       "index": null,
       "join": "-",
       "expected": {
-        "error": "missing_name"
+        "error": "mapping-missing-name"
       }
     },
     {
@@ -253,7 +310,7 @@
       "index": null,
       "join": "-",
       "expected": {
-        "error": "missing_name"
+        "error": "mapping-missing-name"
       }
     },
     {
@@ -268,7 +325,7 @@
       ],
       "join": "-",
       "expected": {
-        "error": "missing_index_name"
+        "error": "mapping-missing-index-name"
       }
     },
     {
@@ -280,7 +337,7 @@
       "index": null,
       "join": "-",
       "expected": {
-        "error": "name_not_string"
+        "error": "mapping-name-not-string"
       }
     },
     {
@@ -1131,7 +1188,7 @@
       }
     },
     {
-      "name": "vector keys and the latent key are not candidates",
+      "name": "vector keys and the latent key are not candidates, however well its name ranks",
       "obsm": [
         {
           "key": "velocity_custom",
@@ -1139,7 +1196,7 @@
           "usable": true
         },
         {
-          "key": "X_scvi",
+          "key": "X_tsne",
           "width": 2,
           "usable": true
         },
@@ -1149,7 +1206,7 @@
           "usable": true
         }
       ],
-      "latentKey": "X_scvi",
+      "latentKey": "X_tsne",
       "loadFailures": {},
       "expected": {
         "slots": {
@@ -2155,7 +2212,7 @@
       "dimension": 2,
       "width": 1,
       "expected": {
-        "error": "too_narrow"
+        "error": "mapping-too-narrow"
       }
     },
     {
@@ -2163,7 +2220,7 @@
       "dimension": 2,
       "width": 5,
       "expected": {
-        "error": "columns_not_list"
+        "error": "mapping-columns-not-list"
       }
     },
     {
@@ -2175,7 +2232,7 @@
       "dimension": 2,
       "width": 5,
       "expected": {
-        "error": "column_count"
+        "error": "mapping-column-count"
       }
     },
     {
@@ -2186,7 +2243,7 @@
       "dimension": 2,
       "width": 5,
       "expected": {
-        "error": "column_not_integer"
+        "error": "mapping-column-not-integer"
       }
     },
     {
@@ -2197,7 +2254,7 @@
       "dimension": 2,
       "width": 5,
       "expected": {
-        "error": "column_not_integer"
+        "error": "mapping-column-not-integer"
       }
     },
     {
@@ -2208,7 +2265,7 @@
       "dimension": 2,
       "width": 5,
       "expected": {
-        "error": "column_out_of_range"
+        "error": "mapping-column-out-of-range"
       }
     },
     {
@@ -2219,7 +2276,7 @@
       "dimension": 2,
       "width": 5,
       "expected": {
-        "error": "column_out_of_range"
+        "error": "mapping-column-out-of-range"
       }
     },
     {
@@ -2230,7 +2287,7 @@
       "dimension": 2,
       "width": 5,
       "expected": {
-        "error": "column_duplicate"
+        "error": "mapping-column-duplicate"
       }
     },
     {
@@ -2242,7 +2299,7 @@
       "dimension": 3,
       "width": 5,
       "expected": {
-        "error": "column_duplicate"
+        "error": "mapping-column-duplicate"
       }
     }
   ],
@@ -2434,6 +2491,39 @@
       ],
       "expected": {
         "expression": "layer:Normalized",
+        "guessed": true,
+        "reason": null
+      },
+      "rawHasMoreGenes": false,
+      "xScaled": false
+    },
+    {
+      "hasX": false,
+      "hasRaw": false,
+      "layers": [
+        "ambiguous",
+        "raw",
+        "spliced",
+        "unspliced"
+      ],
+      "expected": {
+        "expression": "layer:spliced",
+        "guessed": true,
+        "reason": null
+      },
+      "rawHasMoreGenes": false,
+      "xScaled": false
+    },
+    {
+      "hasX": false,
+      "hasRaw": false,
+      "layers": [
+        "nascent",
+        "unspliced",
+        "raw"
+      ],
+      "expected": {
+        "expression": "layer:raw",
         "guessed": true,
         "reason": null
       },
@@ -3380,7 +3470,7 @@
         ]
       },
       "expected": {
-        "error": "kind"
+        "error": "mapping-kind"
       }
     },
     {
@@ -3454,7 +3544,7 @@
         "dimension": 2
       },
       "expected": {
-        "error": "keys"
+        "error": "mapping-keys"
       }
     },
     {
@@ -3535,7 +3625,7 @@
         ]
       },
       "expected": {
-        "error": "keys"
+        "error": "mapping-keys"
       }
     },
     {
@@ -3614,7 +3704,7 @@
         ]
       },
       "expected": {
-        "error": "columns_not_list"
+        "error": "mapping-columns-not-list"
       }
     },
     {
@@ -3697,7 +3787,7 @@
         ]
       },
       "expected": {
-        "error": "column_count"
+        "error": "mapping-column-count"
       }
     },
     {
@@ -3772,7 +3862,7 @@
         ]
       },
       "expected": {
-        "error": "column_duplicate"
+        "error": "mapping-column-duplicate"
       }
     },
     {
@@ -3863,7 +3953,7 @@
         ]
       },
       "expected": {
-        "error": "column_count"
+        "error": "mapping-column-count"
       }
     },
     {
@@ -4110,7 +4200,7 @@
         ]
       },
       "expected": {
-        "error": "no_default"
+        "error": "mapping-no-default"
       }
     },
     {
@@ -4159,7 +4249,7 @@
         ]
       },
       "expected": {
-        "error": "default_not_enabled"
+        "error": "mapping-default-not-enabled"
       }
     },
     {
@@ -4233,7 +4323,7 @@
         ]
       },
       "expected": {
-        "error": "vector_not_enabled"
+        "error": "mapping-vector-not-enabled"
       }
     },
     {
@@ -4288,7 +4378,7 @@
         ]
       },
       "expected": {
-        "error": "not_list"
+        "error": "mapping-not-list"
       }
     },
     {
@@ -4361,7 +4451,7 @@
         ]
       },
       "expected": {
-        "error": "default_not_enabled"
+        "error": "mapping-default-not-enabled"
       }
     },
     {
@@ -4434,7 +4524,7 @@
         ]
       },
       "expected": {
-        "error": "embedding_order"
+        "error": "mapping-embedding-order"
       }
     },
     {
@@ -4686,7 +4776,7 @@
         ]
       },
       "expected": {
-        "error": "embedding_duplicate"
+        "error": "mapping-embedding-duplicate"
       }
     },
     {
@@ -4732,7 +4822,7 @@
         ]
       },
       "expected": {
-        "error": "keys"
+        "error": "mapping-keys"
       }
     },
     {
@@ -4804,7 +4894,7 @@
         ]
       },
       "expected": {
-        "error": "vector_not_enabled"
+        "error": "mapping-vector-not-enabled"
       }
     },
     {
@@ -4877,7 +4967,7 @@
         ]
       },
       "expected": {
-        "error": "gene_names"
+        "error": "mapping-gene-names"
       }
     },
     {
@@ -4950,7 +5040,7 @@
         ]
       },
       "expected": {
-        "error": "gene_names"
+        "error": "mapping-gene-names"
       }
     },
     {
@@ -5032,7 +5122,7 @@
         ]
       },
       "expected": {
-        "error": "expression"
+        "error": "mapping-expression"
       }
     },
     {
@@ -5269,7 +5359,7 @@
         ]
       },
       "expected": {
-        "error": "vector_order"
+        "error": "mapping-vector-order"
       }
     },
     {
@@ -5353,7 +5443,7 @@
         ]
       },
       "expected": {
-        "error": "vector_duplicate"
+        "error": "mapping-vector-duplicate"
       }
     },
     {
@@ -5435,7 +5525,7 @@
         ]
       },
       "expected": {
-        "error": "not_string"
+        "error": "mapping-not-string"
       }
     },
     {
@@ -5696,7 +5786,7 @@
         ]
       },
       "expected": {
-        "error": "log1p"
+        "error": "mapping-log1p"
       }
     },
     {
@@ -5780,7 +5870,7 @@
         ]
       },
       "expected": {
-        "error": "log1p"
+        "error": "mapping-log1p"
       }
     },
     {
@@ -5866,7 +5956,7 @@
         ]
       },
       "expected": {
-        "error": "log1p_base"
+        "error": "mapping-log1p-base"
       }
     },
     {
@@ -5952,7 +6042,7 @@
         ]
       },
       "expected": {
-        "error": "log1p_base"
+        "error": "mapping-log1p-base"
       }
     },
     {
@@ -6038,7 +6128,7 @@
         ]
       },
       "expected": {
-        "error": "log1p_base"
+        "error": "mapping-log1p-base"
       }
     },
     {
@@ -6125,7 +6215,7 @@
         ]
       },
       "expected": {
-        "error": "keys"
+        "error": "mapping-keys"
       }
     },
     {
@@ -6207,7 +6297,7 @@
         ]
       },
       "expected": {
-        "error": "not_string"
+        "error": "mapping-not-string"
       }
     },
     {
@@ -6288,7 +6378,7 @@
         ]
       },
       "expected": {
-        "error": "keys"
+        "error": "mapping-keys"
       }
     },
     {
@@ -6528,7 +6618,7 @@
         "modality": ""
       },
       "expected": {
-        "error": "modality"
+        "error": "mapping-modality"
       }
     },
     {
@@ -6611,7 +6701,7 @@
         "modality": null
       },
       "expected": {
-        "error": "modality"
+        "error": "mapping-modality"
       }
     },
     {
@@ -6694,7 +6784,7 @@
         "modality": 1
       },
       "expected": {
-        "error": "modality"
+        "error": "mapping-modality"
       }
     }
   ],
@@ -6887,7 +6977,7 @@
         "modality": "rna"
       },
       "expected": {
-        "error": "modality_unexpected"
+        "error": "mapping-modality-unexpected"
       }
     },
     {
@@ -6909,7 +6999,7 @@
       ],
       "mapping": {},
       "expected": {
-        "error": "modality_missing"
+        "error": "mapping-modality-missing"
       }
     },
     {
@@ -6922,7 +7012,7 @@
         "modality": "atac"
       },
       "expected": {
-        "error": "modality_unknown"
+        "error": "mapping-modality-unknown"
       }
     },
     {
@@ -6935,7 +7025,7 @@
         "modality": "rna"
       },
       "expected": {
-        "error": "modality_unknown"
+        "error": "mapping-modality-unknown"
       }
     }
   ],

@@ -50,7 +50,7 @@ test('a column of identifiers past 2^53 opens as a text column with its exact va
   await expect(note).toHaveAttribute('title', /whole numbers past 2\^53, which are identifiers/);
 
   const state = await page.evaluate(() => {
-    const { state } = window._comparisonModule;
+    const state = window._cellucidState;
     const field = state.obsData.fields.find(item => item.key === 'donor_id');
     return { kind: field.kind, categories: [...field.categories], colored: state.getFieldForView?.(state.activeViewId)?.key ?? null };
   });

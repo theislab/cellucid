@@ -9,17 +9,22 @@
  * dataset rewrites the whole box, so nothing of an earlier dataset is ever
  * left in it.
  *
- * Layout: the name; one summary line (cells, genes); where it is read from
+ * Layout: the name; one summary line (cells, genes, the dimensions of its
+ * maps); where it is read from
  * (format and host); for a format read once into this browser (an `.rds`, a
- * MatrixMarket folder), one line saying where it is kept and how many parts
- * were not read; the description, two lines with "More"; the bytes read
+ * MatrixMarket folder), one line saying where it is kept; for a dataset some
+ * of which was not read, one line saying how many of its columns (parts, for
+ * a file converted) with each and its reason behind the (i); while it is
+ * this browser's copy, opened because its host did not answer
+ * (`data/link-copy.js`), a line saying it was not checked
+ * against the host, with Check, or that the host has another version, with
+ * Open new version; the description, two lines with "More"; the bytes read
  * so far while it is read in place; while the requests to its host are
  * spaced apart (a host that stopped answering for a while:
  * `formats/io/hosts.js`), a line saying so with Forget, which sends them
  * unspaced again; and a "Details" disclosure with the rest
- * (source, citation, format, size, where it is kept, what was not read, obs
- * fields, embeddings, layers, raw, neighbor graph, latent space, vector
- * fields). Long values wrap; nothing is cut with an ellipsis.
+ * (source, citation, format, size, where it is kept, obs fields,
+ * embeddings, layers, raw, neighbor graph, latent space, vector fields). Long values wrap; nothing is cut with an ellipsis.
  *
  * A request for in-place data that fails for a moment and is made again is
  * said once, calmly, as a notification that closes when bytes arrive again
@@ -35,11 +40,15 @@ import { realmHosts } from '../../../formats/io/hosts.js';
 import { INPUT_FORMATS, inputFormat } from '../../../data/input-formats.js';
 import { notices } from '../../../utils/notices.js';
 import { getOpeningProgress } from '../../../data/opening-progress.js';
+import { leftOutNotes, missingCount, missingNotes } from '../../../data/anndata-storage.js';
+import { onMissingParts } from '../../../data/anndata-reader-client.js';
+import { expressionMatrixName } from '../../../data/data-mapping.js';
 import { READ_IN_PARTS_INSTEAD, wholeReadKept, wholeReadLine } from '../../../data/whole-read-notice.js';
-import { formatBytes, formatCount, formatCountOf, countNoun, formatShare, formatCompactCount } from '../../../utils/format-units.js';
+import { formatAgo, formatBytes, formatCount, formatCountOf, countNoun, formatShare, formatCompactCount } from '../../../utils/format-units.js';
 import { describeSubsampleMethod } from '../../../data/subsample.js';
 import { onAbort } from '../../../utils/abort.js';
 import { NO_DATASET_LABEL } from '../../../words/no-dataset.js';
+import { dimensionsLabel } from '../../../words/dimension-names.js';
 import { writeText } from '../../utils/dom-utils.js';
 
 const CARD_DOM_KEYS = Object.freeze([
@@ -49,8 +58,16 @@ const CARD_DOM_KEYS = Object.freeze([
   'summary',
   'cells',
   'genes',
+  'maps',
   'origin',
   'conversion',
+  'leftOut',
+  'leftOutText',
+  'leftOutNotes',
+  'copy',
+  'copyText',
+  'copyButton',
+  'copyFacts',
   'descriptionBlock',
   'description',
   'descriptionToggle',
@@ -140,19 +157,39 @@ export function describeOrigin(storage, host = null) {
 }
 
 /**
- * How a dataset read once into this browser was read, where it is kept, and
- * how many parts of it were not read, as one short line; '' for any other
- * dataset (`data/whole-read-notice.js`).
+ * How a dataset read once into this browser was read and where it is kept, as
+ * one short line; '' for any other dataset (`data/whole-read-notice.js`).
  *
  * @param {import('../../../data/anndata-storage.js').AnnDataStorage|null} storage
  * @returns {string}
  */
 export function describeConversion(storage) {
   const conversion = storage?.conversion ?? null;
-  if (conversion === null) return '';
-  const kept = wholeReadLine(conversion);
-  const skipped = conversion.notes.length;
-  return skipped === 0 ? kept : `${kept} · ${formatCountOf(skipped, 'part')} not read`;
+  return conversion === null ? '' : wholeReadLine(conversion);
+}
+
+/**
+ * What of a dataset was not read, as one short line ('' when all of it was)
+ * and the sentence that says of each what it is and why: what a conversion
+ * passed over, then the columns the reader could not read. A file read in
+ * place leaves out nothing but columns; a converted one any part. After
+ * them, the defaults of the file's own that no longer fit it.
+ *
+ * @param {import('../../../data/anndata-storage.js').AnnDataStorage|null} storage
+ * @returns {{line: string, notes: string[]}}
+ */
+export function describeLeftOut(storage) {
+  const notes = leftOutNotes(storage);
+  const conversion = storage?.conversion ?? null;
+  const noun = conversion === null || conversion.arrays !== undefined ? 'column' : 'part';
+  const unmet = storage?.unmetDefaults ?? [];
+  const missing = missingCount(storage);
+  const line = [
+    missing === 0 ? null : `${formatCountOf(missing, 'part')} missing`,
+    notes.length === 0 ? null : `${formatCountOf(notes.length, noun)} not read`,
+    unmet.length === 0 ? null : `${formatCountOf(unmet.length, 'default')} not used`,
+  ].filter(Boolean).join(' · ');
+  return { line, notes: [...missingNotes(storage), ...notes, ...unmet] };
 }
 
 /**
@@ -177,8 +214,7 @@ function listNames(names) {
 
 /**
  * The detail rows of one dataset, label and value, from what is known about
- * it. A row whose fact is unknown is left out. A row of several facts (what
- * was not read) has `lines`, one per fact, and `value` them joined.
+ * it. A row whose fact is unknown is left out.
  *
  * @param {Object} metadata - The dataset identity
  * @param {Object|null} storage
@@ -187,7 +223,7 @@ function listNames(names) {
  * @param {Object|null} [cells] - The cells open (`getCellSubset()`)
  * @param {{kept: number, of: number}|null} [graphShare] - How much of the
  *   graph a subsample keeps, once it was read (`subsampleGraphShare`)
- * @returns {Array<{label: string, value: string, href?: string, lines?: string[]}>}
+ * @returns {Array<{label: string, value: string, href?: string}>}
  */
 export function describeDetails(metadata, storage, mapping, countedEdges = null, cells = null, graphShare = null) {
   const rows = [];
@@ -215,9 +251,11 @@ export function describeDetails(metadata, storage, mapping, countedEdges = null,
     const conversion = storage.conversion ?? null;
     let read;
     if (conversion !== null) {
-      const how = conversion.whole === false
-        ? 'Its structure once, its arrays in place'
-        : 'Whole, once, from start to end (it cannot be read in parts)';
+      const how = conversion.arrays !== undefined
+        ? `Its matrix once, whole (it is stored in one piece, ${formatBytes(conversion.arrays.bytes)} unpacked), the rest in parts`
+        : conversion.whole === false
+          ? 'Its structure once, its arrays in place'
+          : 'Whole, once, from start to end (it cannot be read in parts)';
       read = storage.remote
         ? `${how}, from ${hostOf(storage.url) ?? storage.url}`
         : `${how}, from this computer; nothing is uploaded`;
@@ -227,15 +265,13 @@ export function describeDetails(metadata, storage, mapping, countedEdges = null,
         : 'From this computer; nothing is uploaded';
     }
     rows.push({ label: 'Read', value: read });
-    if (conversion !== null) {
-      rows.push({ label: 'Kept', value: wholeReadKept(conversion) });
-      if (conversion.whole !== false) rows.push({ label: 'Read in parts', value: READ_IN_PARTS_INSTEAD });
+    if (conversion?.matrices !== undefined) {
+      rows.push({ label: 'Matrices', value: conversion.matrices.map(({ matrix, file }) => `${expressionMatrixName(matrix)} is ${file}`).join('; ') });
     }
-    // What a conversion passed over, then what the reader left out of the
-    // dataset (a column it cannot read): one list, whatever the format.
-    const notRead = [...(conversion?.notes ?? []), ...(storage.notes ?? [])];
-    if (notRead.length > 0) {
-      rows.push({ label: 'Not read', value: notRead.join('\n'), lines: notRead });
+    if (conversion !== null) {
+      if (conversion.readAs !== undefined) rows.push({ label: 'Read as', value: conversion.readAs });
+      rows.push({ label: 'Kept', value: wholeReadKept(conversion) });
+      if (conversion.whole !== false || conversion.arrays !== undefined) rows.push({ label: 'Read in parts', value: READ_IN_PARTS_INSTEAD });
     }
   }
   const stats = metadata.stats;
@@ -243,6 +279,10 @@ export function describeDetails(metadata, storage, mapping, countedEdges = null,
   rows.push(cells?.kept != null
     ? { label: 'Cells', value: `${formatCount(cells.kept.length)} of ${formatCount(cells.nObs)} (${describeSubsampleMethod(cells.spec)}${cells.autoFit !== null ? ', fitted to this device' : ''})` }
     : { label: 'Cells', value: formatCount(cells?.nObs ?? stats.n_cells) });
+  const droplets = storage?.droplets ?? null;
+  if (droplets !== null && droplets.atLeast !== null) {
+    rows.push({ label: 'Droplets', value: `${formatCount(droplets.kept)} of ${formatCount(droplets.of)}: those with at least ${formatCountOf(droplets.atLeast, 'molecule')}` });
+  }
   rows.push({ label: 'Genes', value: formatCount(mapping?.genes ?? stats.n_genes) });
   rows.push({
     label: 'Obs fields',
@@ -259,7 +299,9 @@ export function describeDetails(metadata, storage, mapping, countedEdges = null,
             ? ` (${formatCount(mapping.embeddings.shown.length)} of ${formatCountOf(mapping.embeddings.arrays, 'obsm array')})`
             : ''),
     });
-    if (mapping.modality !== undefined && mapping.modality !== null) rows.push({ label: 'Modality', value: mapping.modality });
+    if (mapping.modality !== undefined && mapping.modality !== null) {
+      rows.push({ label: 'Modality', value: describeModalities(mapping.modality, mapping.modalities ?? []) });
+    }
     if (mapping.layers !== null) rows.push({ label: 'Layers', value: listNames(mapping.layers) });
     if (mapping.raw !== null) {
       rows.push({ label: 'Raw', value: mapping.raw === false ? 'None' : formatCountOf(mapping.raw, 'gene') });
@@ -278,6 +320,23 @@ export function describeDetails(metadata, storage, mapping, countedEdges = null,
     rows.push({ label: 'Vector fields', value: listNames(mapping.vectorFields) });
   }
   return rows;
+}
+
+/**
+ * The modality genes are read of, then the others, each with how many cells
+ * it holds where it does not hold every one: "RNA; also sketch (300 of 2,000 cells)".
+ *
+ * @param {string} shown
+ * @param {ReadonlyArray<{name: string, share: string|null}>} modalities
+ * @returns {string}
+ */
+function describeModalities(shown, modalities) {
+  const named = ({ name, share }) => (share === null ? name : `${name} (${share})`);
+  const others = modalities.filter(({ name }) => name !== shown).map(named);
+  return [
+    named(modalities.find(({ name }) => name === shown) ?? { name: shown, share: null }),
+    ...(others.length === 0 ? [] : [`also ${others.join(', ')}`]),
+  ].join('; ');
 }
 
 function graphOf(stats) {
@@ -307,6 +366,47 @@ export function describeGraph(graph) {
   return `${formatCompactCount(graph.edges)} ${countNoun(graph.edges, 'edge')}`;
 }
 
+/** Why a copy is not checked, by what the host answered (`data/link-copy.js` `UncheckedCopy.why`). */
+const UNCHECKED = Object.freeze({
+  offline: () => 'This computer is offline',
+  silent: ({ host }) => `${host} does not answer`,
+  page: ({ host }) => `A web page answered in place of ${host}, as on a network that asks you to sign in`,
+  answer: ({ host }) => `${host} could not say which version it has now`,
+  unversioned: ({ host }) => `${host} does not say which version it has now`,
+});
+
+/**
+ * What the Dataset box says of a dataset opened from this browser's copy:
+ * its line (`where` names the host; `line` with its name, `short` where that
+ * does not fit), the line's button, and the facts behind it. Null once the
+ * host said the copy is its version.
+ *
+ * @param {import('../../../data/link-copy.js').UncheckedCopy|null} copy
+ * @param {number} [now]
+ * @returns {{line: string, short: string, action: string, facts: string}|null}
+ */
+export function describeCopy(copy, now = Date.now()) {
+  if (copy === null || copy.state === 'same') return null;
+  const { host } = copy;
+  const version = `the version ${host} had ${formatAgo(copy.checkedAt, now).long}`;
+  if (copy.state === 'changed') {
+    return {
+      line: `Changed at ${host}`,
+      short: 'Changed',
+      action: 'Open new version',
+      facts: `${host} has another version now. What is open, and all that is computed on it, is of this browser's copy: ${version}.`,
+    };
+  }
+  const refused = copy.refusal === null ? '' : ` ${copy.refusal.message}`;
+  return {
+    line: `Not checked against ${host}`,
+    short: 'Kept copy, not checked',
+    action: copy.checking ? 'Checking…' : 'Check',
+    facts: `${UNCHECKED[copy.why](copy)}, so this browser's copy is open: ${version}.${refused} ` +
+      'It is checked again when the connection is back, and when a part it does not hold is read.',
+  };
+}
+
 /**
  * @param {Object} options
  * @param {Object} options.dom - The box's elements (`CARD_DOM_KEYS`)
@@ -316,8 +416,11 @@ export function describeGraph(graph) {
  *   program serving the viewer a source belongs to ("Python", "Jupyter",
  *   "R"), or null for any other source
  * @param {() => Object|null} options.describeMapping - What the open
- *   dataset's mapping uses (`{genes, graph, embeddings: {shown, arrays},
+ *   dataset's mapping uses (`{genes, graph, embeddings: {shown, dimensions, arrays},
  *   layers, raw, latent, vectorFields}`), or null without a mapping
+ * @param {(sourceType: string, datasetId: string) => import('../../../data/link-copy.js').UncheckedCopy|null} [options.copyOf] -
+ *   The copy the dataset is read from while its host was not asked, or null
+ * @param {() => void} [options.openNewVersion] - Opens the dataset shown as its host has it now
  * @param {Object} [options.log] - The Transfers log
  * @param {{now: (url: string) => ({origin: string, short: string, line: string, why: string}|null),
  *   watch: (listener: () => void) => (() => void), forget: (origin: string) => void}} [options.pace] - The pace
@@ -332,6 +435,8 @@ export function initDatasetCard({
   describeHost = () => null,
   describeCells = () => null,
   describeGraphShare = () => Promise.resolve(null),
+  copyOf = () => null,
+  openNewVersion = () => {},
   log = getTransferLog(),
   pace = { now: hostPaceNow, watch: listener => realmHosts.watchPace(listener), forget: forgetHostPace },
   notifications = notices,
@@ -369,11 +474,17 @@ export function initDatasetCard({
    */
   let readLineHeld = 0;
   let boxHeld = 0;
+  /** The copy shown (`copyOf`), what stops hearing it, and the notice of its host's new version. */
+  let copy = null;
+  let stopHearingCopy = () => {};
+  let changedNotice = null;
   /** Whether the pace line was shown for the dataset shown (it then keeps its room), and the host it names. */
   let paceShown = false;
   let pacedOrigin = null;
   /** The dataset shown when a loading began (it may be the one read again), or null. */
   let shownBeforeLoading = null;
+  /** The name of the synthetic cells shown (the Benchmark's), or null: they are no dataset. */
+  let syntheticName = null;
 
   /**
    * Keep `element` at least as tall as it is now, past `held` px; the room
@@ -429,6 +540,9 @@ export function initDatasetCard({
     // The graph's value is found again when its edges are counted.
     renderFactList(elements.detailsList, rows.map(row => (row.label === 'Neighbor graph' ? { ...row, id: 'dataset-connectivity' } : row)));
     writeText(elements.genes, formatCompactCount(mapping?.genes ?? metadata.stats.n_genes));
+    // With none on, the plot says so, and what to do (`empty-view.js`).
+    const on = mapping?.embeddings.dimensions ?? [];
+    writeText(elements.maps, on.length === 0 ? '' : ` · ${dimensionsLabel(on)}`);
   }
 
   /** Each dataset starts with its Details closed. */
@@ -439,14 +553,102 @@ export function initDatasetCard({
     if (content !== null) content.hidden = true;
   }
 
-  function clearRetryNotice() {
-    if (retryNotice === null) return;
+  function dismissNotice(notice) {
+    if (notice === null) return;
     try {
-      notifications.dismiss(retryNotice);
+      notifications.dismiss(notice);
     } catch (error) {
-      if (!(error instanceof RangeError)) throw error;
+      if (error?.code !== 'notification-missing') throw error;
     }
+  }
+
+  function clearRetryNotice() {
+    dismissNotice(retryNotice);
     retryNotice = null;
+  }
+
+  /**
+   * A line that ended: it keeps its room (`shown`: it was shown for this
+   * dataset), saying nothing and out of reach, and a focus on its button
+   * goes on to the control under it.
+   */
+  function idleLine(line, button, wasShown) {
+    const focused = button.ownerDocument?.activeElement === button;
+    line.hidden = !wasShown;
+    line.dataset.idle = String(wasShown);
+    if (focused) elements.details.querySelector('.disclosure-header')?.focus();
+  }
+
+  /** The copy's line (`describeCopy`); a host's new version is also told where the box is not in sight. */
+  function renderCopy() {
+    const said = describeCopy(copy);
+    writeText(elements.copyFacts, said?.facts ?? '');
+    if (said === null) {
+      idleLine(elements.copy, elements.copyButton, copy !== null);
+      return;
+    }
+    elements.copy.hidden = false;
+    elements.copy.dataset.idle = 'false';
+    elements.copy.dataset.state = copy.state;
+    elements.copy.title = said.facts;
+    writeText(elements.copyButton, said.action);
+    elements.copyButton.disabled = copy.state === 'unchecked' && copy.checking;
+    fitCopyLine(said);
+    if (copy.state === 'changed' && changedNotice === null) {
+      changedNotice = notifications.warning(`${copy.name} changed at ${copy.host} since this browser kept it. The earlier version stays open.`, {
+        category: 'data', duration: 0, title: 'A new version', action: { label: said.action, run: openNewVersion },
+      });
+    }
+  }
+
+  /** The line in one row: with the host's name, or without it where that does not fit (the line above it names the host). */
+  function fitCopyLine({ line, short }) {
+    writeText(elements.copyText, line);
+    if (elements.copy.scrollWidth > elements.copy.clientWidth) writeText(elements.copyText, short);
+  }
+
+  /** Follow the copy the dataset shown is read from (null: none). */
+  function followCopy(next) {
+    if (next === copy) return;
+    stopHearingCopy();
+    dismissNotice(changedNotice);
+    changedNotice = null;
+    copy = next;
+    stopHearingCopy = copy === null ? () => {} : copy.subscribe(() => renderCopy());
+  }
+
+  elements.copyButton.addEventListener('click', async () => {
+    const asked = copy;
+    if (asked === null) return;
+    if (asked.state === 'changed') {
+      openNewVersion();
+      return;
+    }
+    await asked.check();
+    // The answer to a person who asked: the line alone would look unchanged.
+    if (asked === copy && asked.state === 'unchecked') {
+      notifications.info(`${UNCHECKED[asked.why](asked)}. This browser's copy stays open.${asked.refusal === null ? '' : ` ${asked.refusal.message}`}`, { category: 'data' });
+    }
+  }, { signal: lifecycle.signal });
+  if (typeof view.ResizeObserver === 'function') {
+    let fittedAt = /** @type {number|null} */ (null);
+    let frame = 0;
+    // In the next frame, never while sizes are told: a line rewritten there changes a size again, which an engine
+    // reports as an error of the page.
+    const sizes = new view.ResizeObserver(([{ contentRect: { width } }]) => {
+      if (width === fittedAt) return;
+      fittedAt = width;
+      view.cancelAnimationFrame(frame);
+      frame = view.requestAnimationFrame(() => {
+        const said = describeCopy(copy);
+        if (said !== null) fitCopyLine(said);
+      });
+    });
+    sizes.observe(elements.root);
+    onAbort(lifecycle.signal, () => {
+      sizes.disconnect();
+      view.cancelAnimationFrame(frame);
+    });
   }
 
   /**
@@ -459,12 +661,7 @@ export function initDatasetCard({
     const now = readUrl === null ? null : pace.now(readUrl);
     pacedOrigin = now?.origin ?? null;
     if (now === null) {
-      // Forget pressed from the keyboard goes out of reach with its line: the focus goes on to the control under it.
-      const focused = elements.paceForget.ownerDocument?.activeElement === elements.paceForget;
-      // Shown before for this dataset: the line stays, saying nothing and out of reach (`data-idle`).
-      elements.pace.hidden = !paceShown;
-      elements.pace.dataset.idle = String(paceShown);
-      if (focused) elements.details.querySelector('.disclosure-header')?.focus();
+      idleLine(elements.pace, elements.paceForget, paceShown);
       return;
     }
     paceShown = true;
@@ -553,6 +750,9 @@ export function initDatasetCard({
     elements.descriptionBlock.hidden = true;
     elements.read.hidden = true;
     elements.pace.hidden = true;
+    elements.copy.hidden = true;
+    writeText(elements.copyFacts, '');
+    renderLeftOut(null);
     elements.details.hidden = true;
     writeText(elements.cells, '');
     writeText(elements.genes, '');
@@ -583,9 +783,37 @@ export function initDatasetCard({
     line.dataset.reused = String(conversion.reused === true);
   }
 
+  /** What of the file was not read or not used: how much on the line, each part and why behind its (i). */
+  function renderLeftOut(storage) {
+    const { line, notes } = describeLeftOut(storage);
+    elements.leftOut.hidden = line.length === 0;
+    writeText(elements.leftOutText, line);
+    elements.leftOutNotes.replaceChildren(...notes.map(note => {
+      const item = ownerDocument.createElement('li');
+      item.textContent = note;
+      return item;
+    }));
+  }
+
+  /** The reads of the open dataset found parts of it missing, or there again. */
+  function readMissing() {
+    if (shown === null) return;
+    let storage;
+    try {
+      storage = describeStorage(shown.sourceType, shown.metadata.id);
+    } catch {
+      return;
+    }
+    shown = { ...shown, storage };
+    renderLeftOut(storage);
+  }
+
+  onAbort(lifecycle.signal, onMissingParts(readMissing));
+
   /** No dataset is open. */
   function showNone() {
     shownBeforeLoading = null;
+    syntheticName = null;
     releaseReadLine();
     releasePace();
     releaseBox();
@@ -593,6 +821,7 @@ export function initDatasetCard({
     readUrl = null;
     loadedEdges = null;
     graphShare = null;
+    followCopy(null);
     clearRetryNotice();
     hideFacts();
     writeText(elements.name, NO_DATASET_LABEL);
@@ -609,7 +838,7 @@ export function initDatasetCard({
       throw new TypeError('A loading Dataset box needs its label.');
     }
     if (shown !== null) {
-      shownBeforeLoading = { id: shown.metadata.id, sourceType: shown.sourceType };
+      shownBeforeLoading = { id: shown.metadata.id, sourceType: shown.sourceType, name: shown.metadata.name };
       boxHeld = holdHeight(elements.root, boxHeld);
     }
     shown = null;
@@ -632,6 +861,7 @@ export function initDatasetCard({
     const sameDataset = shown !== null && shown.metadata.id === metadata.id && shown.sourceType === sourceType;
     const readAgain = shownBeforeLoading !== null && shownBeforeLoading.id === metadata.id && shownBeforeLoading.sourceType === sourceType;
     shownBeforeLoading = null;
+    syntheticName = null;
     if (!sameDataset) {
       loadedEdges = null;
       graphShare = null;
@@ -667,6 +897,9 @@ export function initDatasetCard({
     writeText(elements.conversion, conversion);
     elements.conversion.hidden = conversion.length === 0;
     setConversionPlace(storage?.conversion ?? null);
+    renderLeftOut(storage);
+    followCopy(copyOf(sourceType, metadata.id));
+    renderCopy();
     if (!sameDataset) {
       setDescription(metadata.description);
       collapseDetails();
@@ -679,6 +912,34 @@ export function initDatasetCard({
     setState('ready');
     // Its facts are back: the box is as tall as they make it.
     releaseBox();
+  }
+
+  /**
+   * Synthetic cells are shown (the Benchmark's): no dataset is open, and the
+   * box names what is drawn instead ("Synthetic · Atlas-like · 300K"), with
+   * no facts, since nothing was read.
+   *
+   * @param {string} name
+   */
+  function showSynthetic(name) {
+    if (typeof name !== 'string' || name.length === 0) {
+      throw new TypeError('Synthetic cells are shown by their name.');
+    }
+    showNone();
+    syntheticName = name;
+    writeText(elements.name, name);
+    setState('ready');
+  }
+
+  /**
+   * The name of what the box shows: the open dataset's, the one still shown
+   * while another opens, the synthetic cells', or null when nothing is
+   * shown. A figure is titled and named by it.
+   *
+   * @returns {string|null}
+   */
+  function shownName() {
+    return shown?.metadata.name ?? shownBeforeLoading?.name ?? syntheticName;
   }
 
   /** The mapping changed (another graph, gene list, latent space): rewrite the facts. */
@@ -716,12 +977,15 @@ export function initDatasetCard({
     show,
     showLoading,
     showNone,
+    showSynthetic,
+    shownName,
     refreshFacts,
     showLoadedConnectivityEdges,
     destroy() {
       lifecycle.abort();
       cancelRead();
       clearRetryNotice();
+      followCopy(null);
     },
   });
 }

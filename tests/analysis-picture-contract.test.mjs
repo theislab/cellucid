@@ -16,6 +16,7 @@ import { ActionRefused, createActionDispatcher } from '../assets/js/app/actions/
 import { ACTION_DEFINITIONS } from '../assets/js/app/actions/definitions/index.js';
 import { getActionCatalog } from '../assets/js/app/actions/index.js';
 import { installAnalysisActions } from '../assets/js/app/analysis/actions.js';
+import { DetailedAnalysisUI } from '../assets/js/app/analysis/ui/analysis-types/detailed-analysis-ui.js';
 import { createPictureReads, plotTargetKind } from '../assets/js/app/reads/pictures.js';
 
 /** A PNG's signature and IHDR saying `width` × `height` (what `pngSidesOf` reads). */
@@ -49,7 +50,7 @@ function target({ marks = null, plotType = 'barplot', ...rest } = {}) {
     asked,
     target: {
       title: 'Composition',
-      of: { kind: 'analysis', analysis: 'composition', in: 'panel', pages: ['Page 1'], fields: [], label: 'Composition in the Analysis panel' },
+      of: { kind: 'analysis', analysis: 'composition', in: 'panel', shows: null, pages: ['Page 1'], fields: [], label: 'Composition in the Analysis panel' },
       stale: false, reasons: [], notes: [], marks, numbers: 'analysis_result', file: 'composition',
       drawing: async () => { asked.drawings++; return { drawing: { plotType, pageData: [], options: {} } }; },
       ...rest,
@@ -68,8 +69,12 @@ test('a target is named by exactly one of analysis and result, each with only it
   assert.equal(plotTargetKind({ analysis: 'composition' }, 'analysis.picture'), 'analysis');
   assert.equal(plotTargetKind({ analysis: 'composition', in: 2 }, 'analysis.picture'), 'analysis');
   assert.equal(plotTargetKind({ result: 'leiden', diagnostic: 'sizes', pick: [{ key: 'group', value: '0' }] }, 'analysis.picture'), 'result');
-  for (const params of [{}, { analysis: 'composition', result: 'leiden' }, { analysis: 'composition', diagnostic: 'sizes' }, { analysis: 'composition', pick: [] }, { result: 'leiden', in: 'panel' }]) {
-    assert.throws(() => plotTargetKind(params, 'analysis.picture'), refusedWith('bad-target'), JSON.stringify(params));
+  for (const [params, code] of [
+    [{}, 'picture-one-plot'], [{ analysis: 'composition', result: 'leiden' }, 'picture-one-plot'],
+    [{ analysis: 'composition', diagnostic: 'sizes' }, 'picture-target-mixed'], [{ analysis: 'composition', pick: [] }, 'picture-target-mixed'],
+    [{ result: 'leiden', in: 'panel' }, 'picture-target-mixed'],
+  ]) {
+    assert.throws(() => plotTargetKind(params, 'analysis.picture'), refusedWith(code), JSON.stringify(params));
   }
   // The schema leaves `in` without a default, so `in` given with a result is seen.
   assert.equal(DEFINITION.params.properties.in.default, undefined);
@@ -104,8 +109,8 @@ test('a picture is the engine\'s PNG of the drawing at the size asked, with what
 test('an owner not on the page is refused, saying which; nothing is drawn', async () => {
   const pictures = engine();
   const reads = createPictureReads({ definition: DEFINITION, analysisTarget: () => null, diagnosticTarget: () => null, pictures });
-  await assert.rejects(reads.picture({ analysis: 'composition', width: 800, height: 600 }, { meta: null }), refusedWith('unavailable', /analyses/));
-  await assert.rejects(reads.picture({ result: 'leiden', width: 800, height: 600 }, { meta: null }), refusedWith('unavailable', /Compute/));
+  await assert.rejects(reads.picture({ analysis: 'composition', width: 800, height: 600 }, { meta: null }), refusedWith('analyses-not-loaded', /analyses/));
+  await assert.rejects(reads.picture({ result: 'leiden', width: 800, height: 600 }, { meta: null }), refusedWith('compute-not-on-page', /Compute/));
   assert.equal(pictures.drawn.length, 0);
 });
 
@@ -115,12 +120,12 @@ test('names and summaries only: a plot of single cells is refused before it is d
   // A diagnostic of every cell: its marks are known, so neither its values nor its picture are made.
   const diagnostic = target({ marks: 'cells', plotType: 'histogram', numbers: 'compute_result' });
   const reads = createPictureReads({ definition: DEFINITION, analysisTarget: () => null, diagnosticTarget: () => async () => diagnostic.target, pictures });
-  await assert.rejects(reads.picture({ result: 'qc', width: 800, height: 600 }, { meta: on }), refusedWith('summaries-only', /compute_result/));
+  await assert.rejects(reads.picture({ result: 'qc', width: 800, height: 600 }, { meta: on }), refusedWith('picture-summaries-only', /compute_result/));
   assert.deepEqual([diagnostic.asked.drawings, pictures.drawn.length], [0, 0]);
   // An analysis's plot: its marks are its plot type's, read from the drawing; it is not drawn.
   const scatter = target({ plotType: 'scatterplot' });
   const analyses = createPictureReads({ definition: DEFINITION, analysisTarget: () => async () => scatter.target, diagnosticTarget: () => null, pictures });
-  await assert.rejects(analyses.picture({ analysis: 'composition', width: 800, height: 600 }, { meta: on }), refusedWith('summaries-only'));
+  await assert.rejects(analyses.picture({ analysis: 'composition', width: 800, height: 600 }, { meta: on }), refusedWith('picture-summaries-only'));
   assert.equal(pictures.drawn.length, 0);
   // Free reading draws it.
   assert.equal((await analyses.picture({ analysis: 'composition', width: 800, height: 600 }, { meta: null })).marks, 'cells');
@@ -146,14 +151,16 @@ function page(ui, mode = 'composition') {
     locateUI: () => null,
     setChangeRecorder() {},
     setRunRequester() {},
+    setFigureAdder() {},
     setComputedResults() {},
     setOpenDatasetDescriber() {},
+    setHistoryReader() {},
   };
   const actions = createActionDispatcher({ catalog: createActionCatalog(ACTION_DEFINITIONS) });
   return installAnalysisActions({ actions, comparisonModule, dockable: { place() {} }, section: null, describeOpenDataset: () => null });
 }
 
-function analysisUI({ result = {}, drawing = { plotType: 'barplot', pageData: [], options: {} }, stale = [], settings = {} } = {}) {
+function analysisUI({ result = {}, drawing = { plotType: 'barplot', pageData: [], options: {} }, stale = [], settings = {}, view = {} } = {}) {
   const sizes = [];
   return {
     sizes,
@@ -161,10 +168,14 @@ function analysisUI({ result = {}, drawing = { plotType: 'barplot', pageData: []
     getLastResult: () => result,
     getResultProvenance: () => null,
     isRunning: () => false,
-    getStaleReasons: async () => stale,
-    getSelectedPages: () => ['p1'],
+    getStanding: async () => ({ reasons: stale, changes: stale, another: stale.length > 0 }),
+    pagesCompared: () => ['p1'],
     exportSettings: () => settings,
+    getView: () => ({ more: false, groups: [], ...view }),
     plotFileName: () => 'composition_page_1',
+    colorsDrawn: () => [{ field: 'cell_type', names: ['B cells'] }],
+    resultNeeded: () => 'Composition has no result yet; run it first (analysis_run).',
+    runAgainWords: () => 'Run it again',
     figure: size => { sizes.push(size); return drawing; },
   };
 }
@@ -175,19 +186,38 @@ test('an analysis\'s plot is its UI\'s drawing at the size asked, with the pages
   try {
     const plot = await remove.plotTarget({ analysis: 'composition' }, { size: { width: 640, height: 480 } });
     assert.deepEqual(ui.sizes, [{ width: 640, height: 480 }]);
-    assert.deepEqual(plot.of, { kind: 'analysis', analysis: 'composition', in: 'panel', pages: ['Page 1'], fields: [], label: plot.of.label });
+    assert.deepEqual(plot.of, { kind: 'analysis', analysis: 'composition', in: 'panel', shows: null, pages: ['Page 1'], fields: [], label: 'Composition in the Analysis panel' });
     assert.deepEqual([plot.stale, plot.reasons, plot.marks, plot.file], [true, ['The cells changed since this result.'], null, 'composition_page_1']);
     assert.deepEqual((await plot.drawing(null)).drawing.plotType, 'barplot');
+    assert.deepEqual(plot.colors, [{ field: 'cell_type', names: ['B cells'] }], 'what a figure\'s panel of it watches');
   } finally {
     remove();
   }
   // An analysis without a form is drawn of the fields its settings hold.
-  const detailed = analysisUI({ settings: { config: { dataSource: { type: 'continuous_obs', variable: 'n_genes' } } } });
+  const detailed = analysisUI({ settings: { config: { dataSource: { type: 'continuous_obs', variable: 'n_genes' } }, options: { groupBy: 'cell_type', splitBy: '', samples: 'donor' } } });
   const removeDetailed = page(detailed, 'detailed');
   try {
-    assert.deepEqual((await removeDetailed.plotTarget({ analysis: 'detailed' }, { size: { width: 800, height: 600 } })).of.fields, ['n_genes']);
+    assert.deepEqual((await removeDetailed.plotTarget({ analysis: 'detailed' }, { size: { width: 800, height: 600 } })).of.fields, ['n_genes', 'cell_type', 'donor']);
   } finally {
     removeDetailed();
+  }
+});
+
+// A caption is written from what the picture says of itself: the volcano of one cell type passed for another's.
+test('a picture of one part of a result says which: the category opened, the gene set shown; not the group a table lists', async () => {
+  for (const [mode, view, shows] of [
+    ['differential', { group: 'FCGR3A+ Monocytes' }, 'FCGR3A+ Monocytes'], ['differential', { group: null }, null],
+    ['signature', { set: 'Hypoxia' }, 'Hypoxia'], ['enrichment', { group: 'NK cells', set: 'HALLMARK_HYPOXIA' }, 'HALLMARK_HYPOXIA'],
+    ['markers', { show: 'heatmap', group: 'NK cells' }, null],
+  ]) {
+    const remove = page(analysisUI({ view }), mode);
+    try {
+      const { of } = await remove.plotTarget({ analysis: mode }, { size: { width: 800, height: 600 } });
+      assert.equal(of.shows, shows, mode);
+      assert.equal(of.label.endsWith(shows === null ? ' in the Analysis panel' : ` in the Analysis panel: ${shows}`), true, of.label);
+    } finally {
+      remove();
+    }
   }
 });
 
@@ -195,10 +225,10 @@ test('an analysis that draws no plot, or none yet, is refused saying what to cal
   const quick = analysisUI();
   delete quick.figure;
   for (const [ui, mode, code, pattern] of [
-    [quick, 'quick', 'no-plot', /field_summary/],
-    [analysisUI({ result: null, drawing: null }), 'composition', 'no-result', /analysis_run/],
-    [analysisUI({ drawing: null }), 'composition', 'no-plot', /analysis_result/],
-    [analysisUI({ result: null, drawing: null }), 'detailed', 'no-result', /analysis_detailed_set/],
+    [quick, 'quick', 'analysis-draws-no-plot', /field_summary/],
+    [analysisUI({ result: null, drawing: null }), 'composition', 'analysis-no-result', /analysis_run/],
+    [analysisUI({ drawing: null }), 'composition', 'analysis-plot-not-drawn', /analysis_result/],
+    [{ ...analysisUI({ result: null, drawing: null }), resultNeeded: DetailedAnalysisUI.prototype.resultNeeded, _noCells: null }, 'detailed', 'analysis-no-result', /analysis_detailed_set/],
   ]) {
     const remove = page(ui, mode);
     try {

@@ -28,8 +28,10 @@ lung atlas pass 2^31). ``cellxgene-shaped.expected.json`` records, computed here
 and independently of the browser's code: the ids, the symbols, the stored
 entries, and the float32 values of the genes the test reads.
 
-Run with an environment that has ``anndata``, ``h5py``, ``zarr`` and
-``scipy``::
+Runs in the reference environment (``.environments/compute-references``,
+built from ``scripts/compute-references.lock``): the Zarr ZIP's documents and
+codecs are what its zarr and anndata write by default, so another version
+writes other bytes. From the repository root::
 
     python scripts/generate-gene-read-fixtures.py           # write
     python scripts/generate-gene-read-fixtures.py --check   # compare, write nothing
@@ -53,6 +55,9 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 import zarr
+
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import zarr_v2  # noqa: E402  (the one way a fixture's Zarr store is written)
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "tests" / "fixtures" / "gene-read"
@@ -146,7 +151,7 @@ def write_all(directory: Path) -> dict:
     folder = Path(tempfile.mkdtemp())
     try:
         store = folder / "cellxgene-shaped.zarr"
-        adata.write_zarr(store, chunks=None)
+        zarr_v2.write_store(adata, store, chunks=None)
         # A web host cannot list a folder: its metadata is consolidated, as
         # a published store's must be.
         zarr.consolidate_metadata(str(store))

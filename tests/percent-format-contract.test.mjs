@@ -2,7 +2,7 @@
  * A percent is written one way: the sign attached ("50%", never "50 %"), by
  * `formatPercent` or `formatShare` (`utils/format-units.js`, beside the count
  * nouns). Hand-built `${n}%` and `${n} %` strings put both forms side by side
- * ("100 % cells · genes 6 %" over "Loading fields… 40%", "Hid outliers of x
+ * ("100 % cells · genes read for 6 %" over "Loading fields… 40%", "Hid outliers of x
  * above 95 %" beside "outlier threshold 95%"), each rounding its own way
  * ("5.0%", "5%", "5.5%" for one share); the one function rounds one way.
  * The Python and R packages write a share of the cells by the same rule
@@ -121,8 +121,8 @@ test('formatPercent writes the sign attached; formatShare a share whole from 10,
   assert.equal(formatPercent(12.345, 1), '12.3%');
   assert.equal(formatPercent(2.5, { figures: 6 }), '2.5%');
   assert.equal(formatPercent(0.5671, { figures: 3 }), '0.567%');
-  assert.throws(() => formatPercent(Number.NaN), /finite/);
-  assert.throws(() => formatPercent(5, 7), /digits/);
+  assert.throws(() => formatPercent(Number.NaN), { code: 'percent-value' });
+  assert.throws(() => formatPercent(5, 7), { code: 'percent-digits' });
   assert.equal(formatShare(1, 4), '25%');
   assert.equal(formatShare(1_100, 20_000), '5.5%');
   assert.equal(formatShare(19_999, 20_000), '99%');

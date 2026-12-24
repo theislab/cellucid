@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  HighlightTools,
-} from '../assets/js/rendering/highlight-renderer.js';
+import { HighlightTools } from '../assets/js/rendering/highlight-tools.js';
 import { KnnExpansion } from '../assets/js/rendering/selection-gesture-queries.js';
 import { settle } from './helpers/virtual-time.mjs';
 
@@ -111,11 +109,11 @@ test('KNN graph ownership takes a row source as it is', () => {
 
   assert.throws(
     () => tools.loadKnnEdges({ sources: Uint32Array.of(0), destinations: Uint32Array.of(1) }, 2),
-    /reader of its rows/
+    { code: 'knn-graph-source' }
   );
   assert.throws(
     () => tools.loadKnnEdges(rowSourceOf([[0, 1]], 3), 4),
-    /covers 3 cells; the views hold 4/
+    { code: 'knn-graph-cells' }
   );
 
   const empty = rowSourceOf([], 4);

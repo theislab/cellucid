@@ -146,9 +146,10 @@ export function announceKeyboardMove(ownerDocument, message) {
  * @param {object} options
  * @param {Document} options.ownerDocument
  * @param {() => string} options.describeSource Name of the thing being moved.
- * @param {() => Array<{element: HTMLElement, label: string}>} options.listTargets
+ * @param {() => Array<{element: HTMLElement, label: string, aimFirst?: boolean}>} options.listTargets
  *   Ordered legal destinations, recomputed on every pick-up so a stale list can
- *   never be committed against.
+ *   never be committed against. The one marked `aimFirst` is aimed at on
+ *   pick-up, else the first.
  * @param {(aimed: object | null, previous: object | null) => void} options.onAim
  *   Paints and unpaints the destination. Surfaces reuse the same class their
  *   pointer path already applies, so both inputs look identical.
@@ -242,7 +243,7 @@ export function createKeyboardMove(options) {
     targets = candidates;
     index = -1;
     onPickStateChange(true);
-    aimAt(0);
+    aimAt(Math.max(0, targets.findIndex(target => target.aimFirst === true)));
     announceKeyboardMove(
       ownerDocument,
       `${describeSource()} picked up. ${describeAim()} `

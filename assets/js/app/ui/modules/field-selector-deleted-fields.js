@@ -6,25 +6,18 @@
 
 import { notices } from '../../../utils/notices.js';
 import { showConfirmDialog } from '../components/confirm-dialog.js';
+import { fitNames } from '../components/name-list.js';
 import { getFieldRegistry } from '../../utils/field-registry.js';
 import { FieldSource } from '../../utils/field-constants.js';
 import { validateFieldKey } from '../../../data/field-key.js';
 import { ICONS, createButton, createDisclosure, createIconButton } from '../components/controls.js';
+import { markElement } from '../components/control-mark.js';
+import { joinMarks, renamedMark } from './field-marks.js';
 import { formatCountOf } from '../../../utils/format-units.js';
-import { requireExactKeys } from '../../../utils/exact-record.js';
+import { requireExactKeys, requireMethod } from '../../../utils/exact-record.js';
 import { dispatchFromControl } from '../../actions/control-dispatch.js';
 
 const INIT_KEYS = new Set(['state', 'deletedFieldsSection']);
-
-function requireMethod(owner, methodName, label) {
-  if (
-    owner === null
-    || typeof owner !== 'object'
-    || typeof owner[methodName] !== 'function'
-  ) {
-    throw new TypeError(`${label} must implement ${methodName}()`);
-  }
-}
 
 function requireError(value, label) {
   if (!(value instanceof Error)) {
@@ -77,16 +70,6 @@ function requireField(field, label) {
   }
   validateFieldKey(field.key);
   return field;
-}
-
-function requireInventory(value, label) {
-  if (!Array.isArray(value)) {
-    throw new TypeError(`${label} must be an array`);
-  }
-  value.forEach((field, index) => {
-    requireField(field, `${label}[${index}]`);
-  });
-  return value;
 }
 
 function requireDeletedEntries(value, inventory, source) {
@@ -230,24 +213,16 @@ export function initDeletedFieldsPanel(options) {
     }
   }
 
-  function readInventories() {
-    return {
-      obs: requireInventory(state.getFields(), 'Obs field inventory'),
-      var: requireInventory(state.getVarFields(), 'Var field inventory')
-    };
-  }
-
   function getDeletedFields() {
-    const inventories = readInventories();
     return {
       obs: requireDeletedEntries(
         registry.getDeletedFields(FieldSource.OBS),
-        inventories.obs,
+        state.getFields(),
         FieldSource.OBS
       ),
       var: requireDeletedEntries(
         registry.getDeletedFields(FieldSource.VAR),
-        inventories.var,
+        state.getVarFields(),
         FieldSource.VAR
       )
     };
@@ -305,17 +280,9 @@ export function initDeletedFieldsPanel(options) {
         const which = ofName.get(field.key) > 1 ? String(place) : null;
         const row = ownerDocument.createElement('div');
         row.className = 'deleted-field-row';
-        let fieldLabel = field.key;
-        if (Object.hasOwn(field, '_originalKey')) {
-          validateFieldKey(field._originalKey);
-          fieldLabel = `${field.key} *`;
-        }
+        const name = createText('span', 'deleted-field-name', field.key);
         // Rows of one name are told apart by their place, the `which` their actions name.
-        if (which !== null) fieldLabel = `${fieldLabel} (${which} of ${ofName.get(field.key)})`;
-        const name = createText('span', 'deleted-field-name', fieldLabel);
-        name.title = Object.hasOwn(field, '_originalKey')
-          ? `${fieldLabel} (original: ${field._originalKey})`
-          : fieldLabel;
+        const mark = joinMarks([which === null ? null : { text: `${which} of ${ofName.get(field.key)}` }, renamedMark(field)]);
         const buttons = ownerDocument.createElement('div');
         buttons.className = 'deleted-field-actions';
         // A row of the list: its actions are quiet, Restore the main one.
@@ -351,8 +318,7 @@ export function initDeletedFieldsPanel(options) {
         }
         buttons.appendChild(restoreButton);
         buttons.appendChild(purgeButton);
-        row.appendChild(name);
-        row.appendChild(buttons);
+        row.append(name, ...(mark === null ? [] : [markElement(mark, ownerDocument)]), buttons);
         list.appendChild(row);
       }
     }
@@ -360,6 +326,7 @@ export function initDeletedFieldsPanel(options) {
     addGroup('Obs', deleted.obs, FieldSource.OBS);
     addGroup('Genes', deleted.var, FieldSource.VAR);
     deletedFieldsSection.replaceChildren(wrapper);
+    fitNames(list.querySelectorAll('.deleted-field-name'));
   }
 
   function readAction(button) {
@@ -370,11 +337,10 @@ export function initDeletedFieldsPanel(options) {
       );
     }
     const index = parseDeletedIndex(button.dataset.index);
-    const inventories = readInventories();
     if (index >= 0) {
       const inventory = source === FieldSource.VAR
-        ? inventories.var
-        : inventories.obs;
+        ? state.getVarFields()
+        : state.getFields();
       if (index >= inventory.length) {
         throw new RangeError(
           'Deleted field action index is outside its inventory'

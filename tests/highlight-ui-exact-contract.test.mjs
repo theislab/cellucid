@@ -161,6 +161,7 @@ function createModeViewer() {
     restoreUnifiedState() {},
     setKnnEnabled() {},
     setLassoEnabled() {},
+    setLassoShape() {},
     setProximityEnabled() {},
     setSelectMode() {}
   };
@@ -214,6 +215,7 @@ function createCategoryHighlightState() {
     getActivePage() {
       return this.highlightPages[0];
     },
+    cellsKnownInColumn: () => null,
     _recomputeHighlightArray() {},
     _notifyHighlightPageChange() {},
     _notifyHighlightChange() {}
@@ -298,16 +300,36 @@ test('category highlights preserve primitive identity through save, restore, and
   });
   assert.equal(groupsEl.children.length, expectedLabels.length);
   assert.deepEqual(
-    groupsEl.children.map(item => item.children[1].title),
+    groupsEl.children.map(item => item.children[1].textContent),
     expectedLabels
   );
+
+  // Two cells open of the five: a highlight whose cell is closed stays, and says so where its count stands.
+  const fewer = createCategoryHighlightState();
+  const kept = Uint32Array.of(0, 3);
+  Object.assign(fewer, { pointCount: 2, cellIdentity: createCellIdentity({ nObs: 5, kept }), categoryTransparency: Uint8Array.of(1, 1) });
+  fewer.obsData.fields[0].codes = Uint8Array.from(kept);
+  await createHighlightsDomain({ state: fewer, refreshUi() {} }).restore(saved);
+  const panel = { countEl: createEventElement(), groupsEl: createEventElement() };
+  const draw = withDocument({ createElement: () => createEventElement() }, () => {
+    const { renderHighlightSummary } = initHighlightSummaryUI({
+      state: fewer, dom: { countEls: [panel.countEl], groupsEl: panel.groupsEl, clearButtons: [createEventElement()] }
+    });
+    renderHighlightSummary();
+    return renderHighlightSummary;
+  });
+  const countOf = item => item.children.find(child => String(child.className).split(/\s+/).includes('list-item-count')).textContent;
+  assert.deepEqual(panel.groupsEl.children.map(countOf), ['1', '0 of 1 open', '0 of 1 open', '1', '0 of 1 open']);
+  fewer.getHighlightedCellCount = fewer.getTotalHighlightedCellCount = () => 0;
+  withDocument({ createElement: () => createEventElement() }, draw);
+  assert.equal(panel.countEl.textContent, 'No highlighted cell is open');
 });
 
 test('category highlight creation rejects missing or invalid category state atomically', () => {
   const missingSourceState = createCategoryHighlightState();
   assert.throws(
     () => missingSourceState.addHighlightFromCategory(0, 0),
-    /field source/i
+    { code: 'highlight-field-source' }
   );
   assert.equal(missingSourceState._highlightIdCounter, 0);
   assert.deepEqual(missingSourceState.getHighlightedGroups(), []);
@@ -321,7 +343,7 @@ test('category highlight creation rejects missing or invalid category state atom
   };
   assert.throws(
     () => invalidCategoryState.addHighlightFromCategory(0, 0, 'obs'),
-    /category.*string.*finite number.*boolean/i
+    { code: 'highlight-category-value' }
   );
   assert.equal(queryCount, 0);
   assert.equal(invalidCategoryState._highlightIdCounter, 0);
@@ -400,7 +422,7 @@ test('highlight synchronization follows exact active-view LOD events and unsubsc
       lodLevel: 4,
       viewId: 'live'
     }),
-    /LOD change event must be frozen/i
+    { code: 'highlight-lod-frozen' }
   );
 
   stateListeners.get('highlight:changed')();
@@ -411,11 +433,17 @@ test('highlight synchronization follows exact active-view LOD events and unsubsc
   assert.equal(summaryRenders, 3);
   assert.equal(pageRenders, 2);
 
+  // Another embedding places other cells, so the count of the cells drawn is written again: the active view's only.
+  stateListeners.get('view:representation-changed')({ viewId: 'snapshot_1' });
+  assert.equal(summaryRenders, 3);
+  stateListeners.get('view:representation-changed')({ viewId: 'live' });
+  assert.equal(summaryRenders, 4);
+
   sync.destroy();
   sync.destroy();
   assert.deepEqual(
     unsubscribed.sort(),
-    ['highlight:changed', 'lod', 'page:changed']
+    ['highlight:changed', 'lod', 'page:changed', 'view:representation-changed']
   );
 });
 
@@ -533,6 +561,7 @@ test('selection-tool destruction retires subscriptions and fences retained callb
     setLassoEnabled() {
       mutations.push('lassoMode');
     },
+    setLassoShape() {},
     setLassoPreviewCallback(listener) {
       viewerCallbacks.set('lassoPreview', listener);
     },
@@ -564,7 +593,8 @@ test('selection-tool destruction retires subscriptions and fences retained callb
     createModeButton('annotation', true),
     createModeButton('knn'),
     createModeButton('proximity'),
-    createModeButton('lasso')
+    createModeButton('lasso'),
+    createModeButton('box')
   ];
   let summaryRenders = 0;
   let pageRenders = 0;
@@ -605,6 +635,7 @@ test('selection-tool destruction retires subscriptions and fences retained callb
         'lod',
         'page:changed',
         'presentedLayout',
+        'view:representation-changed',
         'visibility:changed'
       ]
     );
@@ -658,7 +689,9 @@ test('active-view switches invalidate visible-highlight counts for the new trans
     _highlightedCellIndices: [0, 1],
     _cachedHighlightCount: null,
     _cachedHighlightLodMembership: null,
+    _cachedHighlightPlaces: null,
     _cachedTotalHighlightCount: null,
+    positionsArray: new Float32Array(pointCount * 2),
     viewer: {
       getCurrentLodMembership() {
         return null;
@@ -714,6 +747,9 @@ test('active-view switches invalidate visible-highlight counts for the new trans
   assert.equal(state.getHighlightedCellCount(), 0);
   state.setActiveView('live');
   assert.equal(state.getHighlightedCellCount(), 2);
+  // Another embedding of the view, computed on some of the cells, gives cell 0 no place: it is not drawn.
+  state.positionsArray = Float32Array.from([NaN, NaN, 0, 0, 0, 0, 0, 0]);
+  assert.equal(state.getHighlightedCellCount(), 1);
   assert.equal(visibilityEvents, 2);
 });
 
@@ -726,7 +762,7 @@ test('highlight controls reject missing current owners before touching UI state'
         dom: {},
         viewerHostSource: null
       }),
-      /highlight state.*getActiveField/i
+      { code: 'owner-method' }
     );
   });
 });
@@ -789,7 +825,7 @@ test('highlight pages reject alternate page schemas before rebuilding the tab st
           addPageBtn: addButton
         }
       }),
-      /highlight page.*exactly/i
+      { code: 'record-keys' }
     );
   });
   assert.equal(appendedTabs, 0);
@@ -840,15 +876,15 @@ test('highlight summary dispatches by name, and the handlers refuse state-operat
   provideHighlightActions({ state, actions });
   await assert.rejects(
     actions.dispatch('highlight.group.toggle', { group: 'Lasso (1 cell)', enabled: false, page: 'Page 1' }),
-    /could not be turned off/
+    { code: 'highlight-not-toggled' }
   );
   await assert.rejects(
     actions.dispatch('highlight.group.remove', { group: 'Lasso (1 cell)', page: 'Page 1' }),
-    /could not be removed/
+    { code: 'highlight-not-removed' }
   );
   await assert.rejects(
     actions.dispatch('highlight.page.clear', { page: 'Page 1' }),
-    /could not be cleared/
+    { code: 'highlight-page-not-cleared' }
   );
 
   // The panel's own dispatches name the page and the group (applied here by
@@ -942,7 +978,7 @@ test('highlight summary rejects alternate group schemas before mutating the DOM'
     });
     assert.throws(
       () => renderHighlightSummary(),
-      /highlight group.*exactly/i
+      { code: 'record-keys' }
     );
   });
   assert.equal(countEl.textContent, undefined);
@@ -973,7 +1009,8 @@ test('selection-tool composition preflights every viewer capability before regis
     createModeButton('annotation', true),
     createModeButton('knn'),
     createModeButton('proximity'),
-    createModeButton('lasso')
+    createModeButton('lasso'),
+    createModeButton('box')
   ];
 
   withDocument(createDocumentStub(), () => {
@@ -992,7 +1029,7 @@ test('selection-tool composition preflights every viewer capability before regis
         renderHighlightSummary() {},
         renderHighlightPages() {}
       }),
-      /selection viewer.*setLassoCallback/i
+      { code: 'owner-method' }
     );
   });
   assert.equal(callbackRegistrations, 0);
@@ -1004,7 +1041,8 @@ test('highlight mode rejects an unknown mode before mutating selection state', (
     createModeButton('annotation', true),
     createModeButton('knn'),
     createModeButton('proximity'),
-    createModeButton('lasso')
+    createModeButton('lasso'),
+    createModeButton('box')
   ];
   const description = {
     innerHTML: '',
@@ -1027,6 +1065,7 @@ test('highlight mode rejects an unknown mode before mutating selection state', (
         restoreAnnotationSelection() {},
         restoreKnnSelection() {},
         restoreLassoSelection() {},
+        restoreBoxSelection() {},
         restoreProximitySelection() {}
       }
     });
@@ -1035,7 +1074,7 @@ test('highlight mode rejects an unknown mode before mutating selection state', (
     buttons[3].dataset.mode = 'retired-mode';
     assert.throws(
       () => buttons[3].dispatch('click'),
-      /unknown highlight selection mode/i
+      { code: 'highlight-selection-mode' }
     );
     assert.equal(selectionState.activeMode, 'annotation');
   });
@@ -1046,7 +1085,8 @@ test('highlight mode requires exactly one explicitly pressed current-mode button
     createModeButton('annotation'),
     createModeButton('knn'),
     createModeButton('proximity'),
-    createModeButton('lasso')
+    createModeButton('lasso'),
+    createModeButton('box')
   ];
   const description = {
     innerHTML: '',
@@ -1070,10 +1110,11 @@ test('highlight mode requires exactly one explicitly pressed current-mode button
           restoreAnnotationSelection() {},
           restoreKnnSelection() {},
           restoreLassoSelection() {},
+          restoreBoxSelection() {},
           restoreProximitySelection() {}
         }
       }),
-      /exactly one.*aria-pressed/i
+      { code: 'highlight-mode-buttons-pressed' }
     );
   });
 });
@@ -1109,8 +1150,9 @@ test('malformed lasso events fail before history or permanent highlight mutation
     }
   });
 
+  let lassoTool = null;
   withDocument(createDocumentStub(), () => {
-    initLassoSelection({
+    lassoTool = initLassoSelection({
       state,
       viewer,
       viewerHostSource: null,
@@ -1129,7 +1171,7 @@ test('malformed lasso events fail before history or permanent highlight mutation
         candidateCount: 1,
         candidates: Uint32Array.of(3)
       }),
-      /lasso step.*mode/i
+      { code: 'record-keys' }
     );
     assert.deepEqual(selectionState.lassoHistory, []);
     assert.equal(selectionState.lastLassoCandidates, null);
@@ -1141,7 +1183,7 @@ test('malformed lasso events fail before history or permanent highlight mutation
         cellCount: 2,
         steps: 1
       }),
-      /cellCount.*cellIndices/i
+      { code: 'highlight-event-cell-count' }
     );
     assert.deepEqual(calls, []);
 
@@ -1173,6 +1215,35 @@ test('malformed lasso events fail before history or permanent highlight mutation
     [['highlight.cells', [3], 'Lasso', 'lasso', 'Page 1']]
   );
   assert.deepEqual(calls, ['add']);
+
+  // Box is the same gesture drawn as a box: chosen as Box, its selection is
+  // named and recorded as Box.
+  withDocument(createDocumentStub(), () => lassoTool.restoreBoxSelection({
+    inProgress: false, stepCount: 0, candidateCount: 0, candidates: new Uint32Array(0)
+  }));
+  const removeBoxProvided = provideStubHighlightActions(state);
+  const boxDispatched = [];
+  const stopBoxListening = getActions().subscribe(event => {
+    if (event.kind === 'start') boxDispatched.push([event.type, event.params]);
+  });
+  try {
+    withDocument(createDocumentStub(), () => {
+      selectionCallback({
+        type: 'lasso',
+        cellIndices: Uint32Array.of(3, 5),
+        cellCount: 2,
+        steps: 1
+      });
+    });
+    await settleActions();
+  } finally {
+    stopBoxListening();
+    removeBoxProvided();
+  }
+  assert.deepEqual(
+    boxDispatched.map(([type, params]) => [type, [...params.cells], params.label, params.tool, params.page]),
+    [['highlight.cells', [3, 5], 'Box', 'box', 'Page 1']]
+  );
 });
 
 test('selection destruction drains viewer host delivery and suppresses late failure UI', async () => {
@@ -1449,7 +1520,7 @@ test('continuous preview rejects missing published statistics before querying ce
       mode: 'intersect',
       viewId: 'live'
     }),
-    /continuous.*statistics/i
+    { code: 'record-type' }
   );
   assert.equal(rangeCalls, 0);
 });
@@ -1488,7 +1559,7 @@ test('continuous preview preflights the exact shared selection state before call
         showRangeLabel() {}
       }
     }),
-    /highlight selection state.*exactly/i
+    { code: 'record-keys' }
   );
   assert.equal(callbackRegistrations, 0);
 });

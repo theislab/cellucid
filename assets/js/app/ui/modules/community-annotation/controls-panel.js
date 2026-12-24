@@ -21,7 +21,7 @@
 
 import { ANNOTATION_PAUSED_HERE, annotationDatasetIdOf } from '../../../community-annotations/runtime-context.js';
 import { setControlAvailability } from '../../../utils/control-availability.js';
-import { annotationFieldKey } from '../../../community-annotations/field-names.js';
+import { annotationFieldKey, unvotableNameReason } from '../../../community-annotations/field-names.js';
 import {
   getAnnotationRepoForDataset,
 } from '../../../community-annotations/repo-store.js';
@@ -37,9 +37,11 @@ import {
 } from './dom.js';
 import { toCleanString } from '../../../../utils/clean-string.js';
 import { createDomId } from '../../../utils/dom-id.js';
+import { NONE_TO_CHOOSE } from '../../../utils/field-constants.js';
 import {
   createButton,
   createDisclosure,
+  createField,
   createGroup,
   createIconButton,
   createSliderField,
@@ -48,15 +50,17 @@ import {
 import { confirmAsync } from './modal-shell.js';
 import { assertExactGitHubLogin } from './identity-assertions.js';
 import {
+  MIN_ANNOTATORS_REFUSAL,
   minAnnotatorsFromInput,
   formatPctSigned11,
   sliderValueToThreshold,
   thresholdToSliderValue,
 } from './consensus-math.js';
+import { refuseEntry, refuseField } from '../../core/focus-field.js';
 import { createVisibilityGatedRender } from '../../core/visibility-gate.js';
 import { pendingDetail, pendingLine } from './published-baseline.js';
 import { PLACES } from '../../../../words/place-names.js';
-import { getUrlAnnotationRepo } from '../../../url-state.js';
+import { annotationShareLink, dataLinkLeavesOutAccess, getUrlAnnotationRepo } from '../../../url-state.js';
 import { parseCanonicalGitHubRepositoryReference } from '../../../community-annotations/github-reference.js';
 import { isAbortSignal, onAbort } from '../../../../utils/abort.js';
 import { failureDetails, joinFailure, sayFailure } from '../../../../utils/errors.js';
@@ -69,6 +73,9 @@ import {
 import { openADatasetTo } from '../../../../words/no-dataset.js';
 import { copyText } from '../../../utils/clipboard.js';
 import { realmHosts } from '../../../../formats/io/hosts.js';
+import { createControlMark } from '../../components/control-mark.js';
+import { headingOf, votingMark } from '../field-marks.js';
+import { VARIABLE_TYPE_LABELS } from '../../../../words/data-names.js';
 
 const CONSENSUS_SNAPSHOT_FILENAME = 'cellucid-consensus.json';
 
@@ -101,6 +108,7 @@ const REQUIRED_CONTROLLER_MEMBERS = Object.freeze([
   'useAnnotationHere',
   'pendingChanges',
   'publishNow',
+  'pullNow',
   'whenSyncIdle',
   'getSyncError',
   'getSyncErrorLink',
@@ -127,15 +135,15 @@ const REQUIRED_CONTROLLER_MEMBERS = Object.freeze([
  */
 export function createControlsPanel(controller) {
   if (controller === null || typeof controller !== 'object') {
-    throw new TypeError(
+    throw Object.assign(new TypeError(
       'The community annotation panel requires the controls interface'
-    );
+    ), { code: 'annotation-panel-controller' });
   }
   for (const member of REQUIRED_CONTROLLER_MEMBERS) {
     if (typeof controller[member] !== 'function') {
-      throw new TypeError(
+      throw Object.assign(new TypeError(
         `The community annotation panel requires controller.${member}()`
-      );
+      ), { code: 'annotation-panel-controller' });
     }
   }
   const {
@@ -176,9 +184,9 @@ export function createControlsPanel(controller) {
     !(annotatableSettingsDirty instanceof Set) ||
     !isAbortSignal(lifecycleSignal)
   ) {
-    throw new TypeError(
+    throw Object.assign(new TypeError(
       'The community annotation panel requires its container, its lifecycle signal, the visualization state, the information popover controller, and the annotatable settings draft'
-    );
+    ), { code: 'annotation-panel-parts' });
   }
 
   let selectedFieldKey = null;
@@ -254,6 +262,29 @@ export function createControlsPanel(controller) {
       : null;
   }
 
+  /** A failure as the panel shows it: one plain line, what mends it as a link, GitHub's own words behind Details. */
+  function failureLines(failure) {
+    const [headline, ...rest] = String(failure).split('\n').map(line => line.trim()).filter(Boolean);
+    const lines = [createStatusLine({ tone: 'danger', text: headline ?? String(failure) }).root];
+    const errorLink = controller.getSyncErrorLink();
+    if (errorLink !== null) {
+      lines.push(el('a', {
+        className: 'community-annotation-error-link',
+        href: errorLink.url,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        text: errorLink.label,
+        'data-community-annotation-action': 'sync-error-link',
+      }));
+    }
+    if (rest.length > 0) {
+      const details = createDisclosure({ title: 'Details', className: 'disclosure-inline details-disclosure community-annotation-error-details' });
+      details.content.appendChild(el('p', { className: 'field-help', text: rest.join('\n') }));
+      lines.push(details.root);
+    }
+    return lines;
+  }
+
   /** The consensus column's settings for the annotated column `fieldKey`: its defaults, with the person's edits. */
   function consensusChoiceOf(fieldKey) {
     const found = fieldKey === null ? null : fieldByAnnotationKey(state, fieldKey);
@@ -313,11 +344,9 @@ export function createControlsPanel(controller) {
       const introInfo = createInfoTooltip('About community annotation', 'community-intro');
       const introBlock = createInfoGroup('Repository', introInfo);
       introBlock.appendChild(el('p', { className: 'status-line', text: 'Not connected.' }));
-      // Why it is not connected now (a sign-in GitHub refused), in one line.
+      // Why it is not connected now (a sign-in GitHub refused, a repository whose settings cannot be read).
       const introError = controller.getSyncError();
-      if (introError) {
-        introBlock.appendChild(createStatusLine({ tone: 'danger', text: String(introError).split('\n')[0].trim() }).root);
-      }
+      if (introError) introBlock.append(...failureLines(introError));
 
       const actions = el('div', { className: 'community-annotation-suggestion-actions' });
       // A repository is connected per dataset, so None has nothing to
@@ -390,9 +419,15 @@ export function createControlsPanel(controller) {
       });
       btn.addEventListener('click', () => {
         startBackgroundTask(async () => {
-          const url = new URL(window.location.href);
-          url.searchParams.set('annotations', String(repo).trim());
-          await copyText(url.toString(), { what: 'the share link', success: 'Share link copied.', category: 'annotation', notifications });
+          const { href } = window.location;
+          await copyText(annotationShareLink(href, String(repo)), {
+            what: 'the share link',
+            success: dataLinkLeavesOutAccess(href)
+              ? 'Share link copied, without the access key your data link carries.'
+              : 'Share link copied.',
+            category: 'annotation',
+            notifications,
+          });
         }, { label: 'Unable to copy the annotation share link' });
       });
       return btn;
@@ -449,27 +484,19 @@ export function createControlsPanel(controller) {
       return;
     }
 
-    // A failure in one plain line; GitHub's own words behind Details.
     const currentSyncError = controller.getSyncError();
-    if (currentSyncError) {
-      const [headline, ...rest] = String(currentSyncError).split('\n').map(line => line.trim()).filter(Boolean);
-      syncBlock.appendChild(createStatusLine({ tone: 'danger', text: headline ?? String(currentSyncError) }).root);
-      const errorLink = controller.getSyncErrorLink();
-      if (errorLink !== null) {
-        syncBlock.appendChild(el('a', {
-          className: 'community-annotation-error-link',
-          href: errorLink.url,
-          target: '_blank',
-          rel: 'noopener noreferrer',
-          text: errorLink.label,
-          'data-community-annotation-action': 'sync-error-link',
-        }));
-      }
-      if (rest.length > 0) {
-        const details = createDisclosure({ title: 'Details', className: 'disclosure-inline details-disclosure community-annotation-error-details' });
-        details.content.appendChild(el('p', { className: 'field-help', text: rest.join('\n') }));
-        syncBlock.appendChild(details.root);
-      }
+    if (currentSyncError) syncBlock.append(...failureLines(currentSyncError));
+
+    // Connected by a link, this browser holds nobody's votes and no column to vote on until the first Pull.
+    if (repoConnectedForGating && isAuthed && session.getLastPullAt() === null) {
+      const unpulledRow = el('div', { className: 'community-annotation-unpulled', role: 'group', 'aria-label': 'Not pulled' });
+      unpulledRow.appendChild(createStatusLine({ tone: 'info', text: 'Votes not pulled yet' }).root);
+      const pullBtn = createButton({ label: 'Pull latest', title: `Read the columns to vote on and everybody's votes from ${storedRepoName}` });
+      pullBtn.dataset.communityAnnotationAction = 'pull';
+      pullBtn.disabled = !online;
+      pullBtn.addEventListener('click', () => controller.pullNow());
+      unpulledRow.appendChild(pullBtn);
+      syncBlock.appendChild(unpulledRow);
     }
 
     // What of the person's own work is not published yet, with Publish.
@@ -589,7 +616,7 @@ export function createControlsPanel(controller) {
       className: 'obs-select'
     });
     if (!annotatableKeysForConsensus.length) {
-      srcSelect.appendChild(el('option', { value: '', text: '(no annotatable columns)' }));
+      srcSelect.appendChild(el('option', { value: '', text: NONE_TO_CHOOSE }));
       setControlAvailability(srcSelect, 'this dataset has no annotatable column; make one annotatable first');
     } else {
       for (const { fieldKey, found } of annotatedForConsensus) {
@@ -657,12 +684,9 @@ export function createControlsPanel(controller) {
       step: '1'
     });
     minInput.addEventListener('change', () => {
-      const consensusColumnMinAnnotators = minAnnotatorsFromInput(
-        minInput.value,
-        consensusChoiceOf(consensusSourceFieldKey).minAnnotators,
-      );
-      minInput.value = String(consensusColumnMinAnnotators);
-      editConsensusChoice(consensusSourceFieldKey, { minAnnotators: consensusColumnMinAnnotators });
+      const minAnnotators = minAnnotatorsFromInput(minInput.value);
+      if (minAnnotators === null) refuseEntry(minInput, MIN_ANNOTATORS_REFUSAL);
+      else editConsensusChoice(consensusSourceFieldKey, { minAnnotators });
     });
     minWrap.appendChild(minInput);
     consensusSettings.appendChild(minWrap);
@@ -673,6 +697,10 @@ export function createControlsPanel(controller) {
       label: 'Build derived column',
       variant: 'primary',
       onClick: () => {
+        if (minAnnotatorsFromInput(minInput.value) === null) {
+          refuseField(minInput, MIN_ANNOTATORS_REFUSAL);
+          return;
+        }
         startBackgroundTask(
           async () => {
             await controller.whenSyncIdle(null);
@@ -728,14 +756,14 @@ export function createControlsPanel(controller) {
     editBtn.addEventListener('click', (event) => {
       const returnFocusTo = event.currentTarget;
       if (!(returnFocusTo instanceof HTMLButtonElement)) {
-        throw new TypeError(
+        throw Object.assign(new TypeError(
           'Community annotation profile edit requires its button owner'
-        );
+        ), { code: 'annotation-profile-button' });
       }
       startBackgroundTask(async () => {
         if (!canEdit) return;
         const loginOrLocal = authedLogin || 'local';
-        await ensureIdentityForUserKey({ userKey: getCacheUserKey(), login: loginOrLocal, githubUserId: githubAuth.getUser?.()?.id ?? null, promptIfMissing: false });
+        await ensureIdentityForUserKey({ userKey: getCacheUserKey(), login: loginOrLocal, githubUserId: githubAuth.getUser?.()?.id ?? null });
         await editIdentityFlow({
           suggestedUsername: loginOrLocal,
           returnFocusTo,
@@ -805,43 +833,42 @@ export function createControlsPanel(controller) {
     }
 
     // Field selector dropdown
-    const fieldSelectWrap = el('div', { className: 'control-block' });
-    const fieldSelectId = createDomId(
-      'community-annotation-categorical-obs'
-    );
-    fieldSelectWrap.appendChild(el('label', {
-      for: fieldSelectId,
-      text: 'Categorical obs'
-    }));
     const fieldSelect = el('select', {
-      id: fieldSelectId,
+      id: createDomId('community-annotation-categorical-obs'),
       className: 'obs-select'
     });
-    fieldSelect.appendChild(el('option', { value: '', text: allKeys.length ? 'None' : '(no categorical obs fields)' }));
-    for (const key of allKeys) {
+    const votingMarkOf = key => {
       const enabled = annotated.includes(key);
-      const closed = enabled ? Boolean(session.isFieldClosed(key)) : false;
-      // An option holds text only: whether voting is on, and closed, is said in words (`field-selector.js` alike).
-      const voting = enabled ? (closed ? ' (voting closed)' : ' (voting)') : '';
+      return votingMark({ annotated: enabled, closed: enabled && Boolean(session.isFieldClosed(key)) });
+    };
+    // The fields open to voting under the heading that says so, as Color by lists them.
+    const voting = new Map();
+    const others = [];
+    for (const key of allKeys) {
+      const mark = votingMarkOf(key);
       const shown = shownNameOf.get(key);
-      const name = shown === key ? key : `${shown} (${key} in the repository)`;
-      fieldSelect.appendChild(el('option', { value: key, text: `${name}${voting}` }));
+      const option = el('option', { value: key, text: shown === key ? key : `${shown} (${key} in the repository)` });
+      if (mark === null) others.push(option);
+      else headingOf(mark, voting, document).append(option);
     }
+    fieldSelect.append(el('option', { value: '', text: allKeys.length ? 'None' : NONE_TO_CHOOSE }), ...voting.values(), ...others);
+    const fieldMark = createControlMark(fieldSelect);
+    fieldMark.set(selectedFieldKey ? votingMarkOf(selectedFieldKey) : null);
     if (selectedFieldKey) fieldSelect.value = selectedFieldKey;
     fieldSelect.addEventListener('change', () => {
       selectedFieldKey = fieldSelect.value || null;
       render();
     });
-    fieldSelectWrap.appendChild(fieldSelect);
-    manageContent.appendChild(fieldSelectWrap);
+    manageContent.appendChild(createField({ label: VARIABLE_TYPE_LABELS.categorical_obs, control: fieldSelect, mark: fieldMark.root }));
 
     const manageActions = el('div', { className: 'community-annotation-consensus-actions', role: 'group', 'aria-label': 'Manage annotation actions' });
 
     const lockedReason = !hasSelection
-      ? 'Select a categorical obs field first.'
+      ? 'Select a categorical field first.'
       : (repoConnectedForGating && !access.isAuthor() ? 'Author (maintain/admin) required.' : '');
-    const addBtn = createButton({ label: 'Add', title: lockedReason || 'Mark this column as annotatable' });
-    addBtn.disabled = !canManageAnnotatable;
+    const unvotable = hasSelection ? unvotableNameReason(selectedFieldKey) : null;
+    const addBtn = createButton({ label: 'Add', title: lockedReason || unvotable || 'Mark this column as annotatable' });
+    addBtn.disabled = !canManageAnnotatable || unvotable !== null;
     const removeBtn = createButton({ label: 'Remove', title: lockedReason || 'Remove this column from annotation' });
     removeBtn.disabled = !canManageAnnotatable;
     const isAnnotatable = hasSelection && annotated.includes(selectedFieldKey);
@@ -858,7 +885,7 @@ export function createControlsPanel(controller) {
       if (!selectedFieldKey) return;
       if (repoConnectedForGating && !access.isAuthor()) return;
       if (annotated.includes(selectedFieldKey)) {
-        notifications.error(`"${selectedFieldKey}" is already in annotation list`, { category: 'annotation', duration: 2200 });
+        notifications.error(`"${selectedFieldKey}" is already in annotation list`, { category: 'annotation' });
         return;
       }
       session.setFieldAnnotated(selectedFieldKey, true);
@@ -870,7 +897,7 @@ export function createControlsPanel(controller) {
       if (!selectedFieldKey) return;
       if (repoConnectedForGating && !access.isAuthor()) return;
       if (!annotated.includes(selectedFieldKey)) {
-        notifications.error(`"${selectedFieldKey}" is not in annotation list`, { category: 'annotation', duration: 2200 });
+        notifications.error(`"${selectedFieldKey}" is not in annotation list`, { category: 'annotation' });
         return;
       }
       session.setFieldAnnotated(selectedFieldKey, false);
@@ -903,9 +930,9 @@ export function createControlsPanel(controller) {
       const canEditSettings = !repoConnectedForGating || access.isAuthor();
       const applied = session.getAnnotatableConsensusSettings(selectedFieldKey);
       if (!applied) {
-        throw new Error(
+        throw Object.assign(new Error(
           `Missing consensus settings for annotatable field ${JSON.stringify(selectedFieldKey)}`
-        );
+        ), { code: 'annotation-field-settings-missing' });
       }
       if (
         !annotatableSettingsDirty.has(selectedFieldKey) ||
@@ -952,13 +979,20 @@ export function createControlsPanel(controller) {
         step: '1',
         disabled: !canEditSettings
       });
-      minInput.addEventListener('change', () => {
+      // Read as it is typed: Apply is there for the press that leaves the field (a button
+      // enabled by that same press would not take it). What is no count is refused there and by Apply.
+      minInput.addEventListener('input', () => {
         if (!canEditSettings) return;
-        const nextMin = minAnnotatorsFromInput(minInput.value, draft.minAnnotators);
-        minInput.value = String(nextMin);
-        annotatableSettingsDraft[selectedFieldKey] = { ...annotatableSettingsDraft[selectedFieldKey], minAnnotators: nextMin };
-        annotatableSettingsDirty.add(selectedFieldKey);
-        render();
+        const minAnnotators = minAnnotatorsFromInput(minInput.value);
+        if (minAnnotators !== null) {
+          annotatableSettingsDraft[selectedFieldKey] = { ...annotatableSettingsDraft[selectedFieldKey], minAnnotators };
+          annotatableSettingsDirty.add(selectedFieldKey);
+        }
+        apply.disabled = false;
+        reset.disabled = false;
+      });
+      minInput.addEventListener('change', () => {
+        if (minAnnotatorsFromInput(minInput.value) === null) refuseEntry(minInput, MIN_ANNOTATORS_REFUSAL);
       });
       annotatableMinWrap.appendChild(minInput);
       block.appendChild(annotatableMinWrap);
@@ -971,6 +1005,10 @@ export function createControlsPanel(controller) {
       reset.disabled = !canEditSettings || !settingsDirty;
       apply.addEventListener('click', () => {
         if (!canEditSettings) return;
+        if (minAnnotatorsFromInput(minInput.value) === null) {
+          refuseField(minInput, MIN_ANNOTATORS_REFUSAL);
+          return;
+        }
         const next = Object.hasOwn(
           annotatableSettingsDraft,
           selectedFieldKey
@@ -1015,14 +1053,14 @@ export function createControlsPanel(controller) {
       onClick: () => {
         try {
           const doc = session.buildConsensusDocument({ includeComments: false, includeMergedFrom: false });
-          if (!doc) throw new Error('Consensus snapshot unavailable');
+          if (!doc) throw Object.assign(new Error('Consensus snapshot unavailable'), { code: 'annotation-consensus-unavailable' });
           downloadJsonAsFile(CONSENSUS_SNAPSHOT_FILENAME, doc);
           notifications.success(
             `Downloaded ${CONSENSUS_SNAPSHOT_FILENAME}`,
             { category: 'annotation', duration: 2200 }
           );
         } catch (err) {
-          notifications.error(`${joinFailure(`${CONSENSUS_SNAPSHOT_FILENAME} could not be written`, sayFailure(err))}`, { category: 'annotation', duration: 6000, ...failureDetails(err) });
+          notifications.error(`${joinFailure(`${CONSENSUS_SNAPSHOT_FILENAME} could not be written`, sayFailure(err))}`, { category: 'annotation', ...failureDetails(err) });
         }
       },
     });

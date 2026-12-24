@@ -15,6 +15,7 @@
  * | `toy-float-counter` | a call that reads a stream and hands back a float: refused by every executor |
  * | `toy-short-sends` | a call whose units write more bytes that cross to other workers than its phase says it sends: refused in one thread and on handed-over buffers |
  * | `toy-owned-late` | owned state rewritten by a call that owns it after its gather: wrong on handed-over buffers only, which the comparison must show |
+ * | `toy-first` | owned parts gathered for calls that run on the first worker (`first`): one that answers the plan from each part, one that puts what it keeps of them into an output only the first worker holds and marks state every worker then reads |
  * | `toy-pair` | a pair of snapshots (`pair`): rounds that each read the one written last at other cells and write the other a part a unit, the last part short; a call that writes the one written last again; a call that reads it at its own rows and writes an output |
  * | `toy-pair-late` | a call that reads the one of a pair written before the last: what a member on handed-over buffers holds no longer, which the guard poisons and the comparison must show |
  * | `toy-lends` | a unit whose steps outlast the lending interval, counting the turns its worker went back to its messages between them |
@@ -29,6 +30,7 @@
  * | `toy-rows-out` | an output stream: rows a block's units write, held or spilled, a float kept in state per row and summed by a call that writes no block, an integer partial on block calls, a run of no row |
  * | `toy-graph` | a graph's entries written by rows (`held` outputs, `Phase.rows`), from where each range's counted entries begin |
  * | `toy-graph-sum` | a graph's entries read by rows (`held` inputs) in a cut apart from its writer's, beside state read anywhere and a unit that reads no entry |
+ * | `toy-graph-sum-as-written` | the same sums by the writer's own ranges of rows: each worker reads the entries it wrote |
  * | `toy-graph-sum-whole` | a graph held by rows read from entry 0, not from the worker's first: wrong guarded and on handed-over buffers only, which the comparison must show |
  * | `toy-rows-in` | a stream of rows read in three traversals, in place where an earlier step holds it or filled where it spilled: column units, each summing its columns over the rows in their order |
  *
@@ -140,6 +142,7 @@ export const TOY_ROUNDS = defineProgram({
     let rounds = 0;
     let moved = 0;
     while (rounds < S.rounds) {
+      yield ['round', rounds + 1];
       const answer = yield ['step', rounds];
       rounds++;
       snapshot = rounds & 1;
@@ -150,6 +153,7 @@ export const TOY_ROUNDS = defineProgram({
     return { summary: { rounds, moved } };
   },
   work: S => [{ phase: 'step', count: S.n * S.rounds, calls: S.rounds }],
+  rounds: { word: 'smoothing', most: S => S.rounds, atMost: true },
   examples: [
     {
       name: 'a ring that stops by its tolerance',
@@ -500,7 +504,7 @@ export const TOY_READS = defineProgram({
     for (let b = 0; b < S.blocks; b++) yield ['gene', b, 1];
     return { summary: {} };
   },
-  work: () => [],
+  work: S => [{ phase: 'gene', count: S.genes, calls: S.blocks }],
 });
 
 /** A well-formed program with no example: the comparison refuses it by name. */
@@ -581,7 +585,8 @@ const weighOf = (y, row) => Math.fround(y * (1 + (row % 3)));
  * where they live: the second traversal's weighted gene sums are folded
  * through the row units (`geneFold`), the grains' sums are made by the unit
  * that owns their rows (`grains`), and the totals and the weighted sums are
- * gathered for the last, scattered call.
+ * gathered for the last, scattered call. By rows a block's grains write
+ * them, so they are state, round the gang.
  */
 export const TOY_PASS = defineProgram({
   id: 'toy-pass',
@@ -598,8 +603,8 @@ export const TOY_PASS = defineProgram({
     minor: { type: 'i32', length: S.slotEntries, role: 'stream', stream: 'X' },
     val: { type: 'f32', length: S.slotEntries, role: 'stream', stream: 'X' },
     scopeRow: { type: 'u32', length: S.n, role: 'input' },
-    total: { type: 'f64', length: S.rowUnits * S.rowUnit, role: 'state', owned: { by: S.rowUnits, row: S.rowUnit } },
-    weighted: { type: 'f64', length: S.rowUnits * S.rowUnit, role: 'state', owned: { by: S.rowUnits, row: S.rowUnit } },
+    total: { type: 'f64', length: S.rowUnits * S.rowUnit, role: 'state', ...(S.orientation === 1 ? { owned: { by: S.rowUnits, row: S.rowUnit } } : {}) },
+    weighted: { type: 'f64', length: S.rowUnits * S.rowUnit, role: 'state', ...(S.orientation === 1 ? { owned: { by: S.rowUnits, row: S.rowUnit } } : {}) },
     geneSum: { type: 'f64', length: S.G, role: 'state' },
     geneWeighted: { type: 'f64', length: S.G, role: 'state' },
     grainSums: { type: 'f64', length: S.grains, role: 'state' },
@@ -734,11 +739,12 @@ export const TOY_PASS = defineProgram({
         const high = geneUnitEnd(c.streams.X, j, t);
         const from = unitRowFirst(S, u);
         const to = unitRowEnd(S, u);
+        const held = c.from.total;
         for (let gene = low; gene < high; gene++) {
           const local = gene - v.head[0];
           const end = v.ptr[local + 1];
           for (let e = firstAtOrAfter(v.minor, v.ptr[local], end, from); e < end && v.minor[e] < to; e++) {
-            v.geneWeighted[gene] += (made ? v.val[e] : weighOf(v.val[e], v.minor[e])) * v.total[v.minor[e]];
+            v.geneWeighted[gene] += (made ? v.val[e] : weighOf(v.val[e], v.minor[e])) * v.total[v.minor[e] - held];
           }
         }
       },
@@ -760,12 +766,14 @@ export const TOY_PASS = defineProgram({
         const made = S.made === 1 && t > 0;
         const from = unitRowFirst(S, u);
         const to = unitRowEnd(S, u);
+        // Both are cut alike: the same first row.
+        const held = c.from.total;
         for (let gene = v.head[0]; gene < v.head[1]; gene++) {
           const local = gene - v.head[0];
           const end = v.ptr[local + 1];
           for (let e = firstAtOrAfter(v.minor, v.ptr[local], end, from); e < end && v.minor[e] < to; e++) {
-            if (t === 0) v.total[v.minor[e]] += v.val[e];
-            else v.weighted[v.minor[e]] += (made ? v.val[e] : weighOf(v.val[e], v.minor[e])) * v.geneSum[gene];
+            if (t === 0) v.total[v.minor[e] - held] += v.val[e];
+            else v.weighted[v.minor[e] - held] += (made ? v.val[e] : weighOf(v.val[e], v.minor[e])) * v.geneSum[gene];
           }
         }
       },
@@ -801,9 +809,10 @@ export const TOY_PASS = defineProgram({
       run(c, u) {
         const first = unitGrainFirst(c.S, u);
         const end = unitGrainFirst(c.S, u + 1);
+        const held = c.from.total;
         for (let grain = first; grain < end; grain++) {
           let sum = 0;
-          for (let row = grain * GRAIN; row < Math.min(c.S.n, (grain + 1) * GRAIN); row++) sum += c.v.total[row];
+          for (let row = grain * GRAIN; row < Math.min(c.S.n, (grain + 1) * GRAIN); row++) sum += c.v.total[row - held];
           c.v.grainSums[grain] = sum;
         }
       },
@@ -857,16 +866,20 @@ export const TOY_PASS = defineProgram({
       yield [mixed, S.blocks + j];
     }
     yield ['grains'];
-    yield ['gather', 'total'];
-    yield ['gather', 'weighted'];
+    if (S.orientation === 1) {
+      yield ['gather', 'total'];
+      yield ['gather', 'weighted'];
+    }
     const [total] = yield ['fold'];
     yield ['place'];
     return { summary: { entries, negatives, refused: 0, total } };
   },
   work: S => [
-    ...(S.orientation === 0 ? [{ phase: 'rows', count: 2 * S.n, calls: 2 * S.blocks }] : [{ phase: 'genes', count: S.n, calls: S.blocks }, { phase: 'geneFold', count: S.n, calls: S.blocks }]),
-    { exchange: 'gather', buffer: 'total', count: 1 },
-    { exchange: 'gather', buffer: 'weighted', count: 1 },
+    ...(S.orientation === 0
+      ? [{ phase: 'rows', count: 2 * S.n, calls: 2 * S.blocks }, { phase: 'gsum', count: 2 * S.G, calls: 2 * S.blocks }]
+      : [{ phase: 'genes', count: S.n, calls: S.blocks }, { phase: 'geneFold', count: S.n, calls: S.blocks }, { phase: 'cells', count: 2 * S.n, calls: 2 * S.blocks }]),
+    { phase: 'weigh', count: S.made * S.n, calls: S.made * S.blocks },
+    ...(S.orientation === 1 ? [{ exchange: 'gather', buffer: 'total', count: 1 }, { exchange: 'gather', buffer: 'weighted', count: 1 }] : []),
   ],
   examples: [
     {
@@ -923,7 +936,7 @@ export const TOY_OWNED_LATE = defineProgram({
       writes: (S, a, u, P, into) => into.write('acc', 4 * u, 4 * u + 4),
       run(c, u) {
         const times = c.a[0] + 1;
-        for (let i = 4 * u; i < 4 * u + 4; i++) c.v.acc[i] = c.v.seed[i] * times;
+        for (let i = 4 * u; i < 4 * u + 4; i++) c.v.acc[i - c.from.acc] = c.v.seed[i] * times;
       },
     },
     read: {
@@ -950,6 +963,95 @@ export const TOY_OWNED_LATE = defineProgram({
   examples: [{ name: 'six parts', params: {}, inputs: rng => ({ seed: Float64Array.from({ length: 24 }, () => rng.below(100)) }) }],
 });
 
+/** The lists of `toy-first`, a unit each. */
+const LISTS = 8;
+
+/**
+ * Lists each made by the unit that owns them, brought to the first worker
+ * and put there: `tally` counts what is kept of each, `put` writes it one
+ * after the other into an output only calls that run there write
+ * (`BufferSpec.first`), and marks each list in state; `check` reads the
+ * marks of two lists in any unit, on every worker.
+ */
+export const TOY_FIRST = defineProgram({
+  id: 'toy-first',
+  wasm: false,
+  shape: (params, lengths) => ({ n: lengths.x, units: LISTS, block: Math.ceil(lengths.x / LISTS) }),
+  buffers: S => ({
+    x: { type: 'f64', length: S.n, role: 'input' },
+    lists: { type: 'f64', length: S.units * S.block, role: 'state', owned: { by: S.units, row: S.block } },
+    marks: { type: 'f64', length: S.units, role: 'state' },
+    kept: { type: 'f64', length: S.n, role: 'output', first: true },
+    sums: { type: 'f64', length: S.units, role: 'output' },
+  }),
+  phases: {
+    make: {
+      owns: ['lists'],
+      units: S => S.units,
+      scratch: [],
+      sends: () => 0,
+      writes: (S, a, u, P, into) => into.write('lists', u * S.block, (u + 1) * S.block),
+      run(c, u) {
+        for (let i = spanFirst(c.S, u), end = spanEnd(c.S, u); i < end; i++) c.v.lists[i - c.from.lists] = 2 * c.v.x[i];
+      },
+    },
+    tally: {
+      first: true,
+      units: S => S.units,
+      scratch: [],
+      sends: () => 0,
+      writes: () => {},
+      partial: 1,
+      merged: LISTS,
+      merge(parts, units, out) {
+        for (let u = 0; u < units; u++) out[u] = parts[u];
+      },
+      run(c, u) {
+        for (let i = spanFirst(c.S, u), end = spanEnd(c.S, u); i < end; i++) if (c.v.lists[i] > 0) c.part[0]++;
+      },
+    },
+    put: {
+      first: true,
+      units: S => S.units,
+      scratch: [],
+      sends: (S, b) => b.marks,
+      writes(S, a, u, P, into) {
+        into.write('kept', a[u], a[u + 1]);
+        into.write('marks', u, u + 1);
+      },
+      run(c, u, a) {
+        let at = a[u];
+        for (let i = spanFirst(c.S, u), end = spanEnd(c.S, u); i < end; i++) if (c.v.lists[i] > 0) c.v.kept[at++] = c.v.lists[i];
+        c.v.marks[u] = at * 3 + u;
+      },
+    },
+    check: {
+      units: S => S.units,
+      scratch: [],
+      sends: (S, b) => b.sums,
+      writes: (S, a, u, P, into) => into.write('sums', u, u + 1),
+      run(c, u) {
+        c.v.sums[u] = c.v.marks[u] + c.v.marks[(u + 1) % c.S.units];
+      },
+    },
+  },
+  *plan(S) {
+    yield ['make'];
+    yield ['gather', 'lists'];
+    const counts = yield ['tally'];
+    const begins = [0];
+    for (let u = 0; u < S.units; u++) begins.push(begins[u] + counts[u]);
+    yield ['put', ...begins];
+    yield ['check'];
+    return { summary: { kept: begins[S.units] }, lengths: { kept: begins[S.units] } };
+  },
+  work: S => [...['make', 'tally', 'put'].map(phase => ({ phase, count: S.n, calls: 1 })), { phase: 'check', count: S.units, calls: 1 }, { exchange: 'gather', buffer: 'lists', count: 1 }],
+  examples: [
+    { name: 'the last list short, some values not kept', params: {}, inputs: rng => ({ x: Float64Array.from({ length: 331 }, () => rng.below(9) - 3) }) },
+    { name: 'lists of one value and of none, nothing kept', params: {}, inputs: () => ({ x: new Float64Array(5) }) },
+  ],
+});
+
 /** Cells a unit of `toy-pair`: a part of each snapshot. */
 const PAIR_ROWS = 5;
 const pairEnd = (S, u) => Math.min(S.n, (u + 1) * PAIR_ROWS);
@@ -957,7 +1059,7 @@ const pairEnd = (S, u) => Math.min(S.n, (u + 1) * PAIR_ROWS);
 /**
  * Two snapshots of two values a cell, a pair (`pair`): `start` writes the
  * first from the seed, twice (the second call writes the one written last
- * again); each `round` reads the one written last at the cell and at
+ * again); each `turn` reads the one written last at the cell and at
  * another, far off, and writes the other, a unit's cells a part; `finish`
  * reads the one written last at the unit's own cells into the output. The
  * rounds' partials are summed in unit order.
@@ -987,7 +1089,7 @@ const PAIR_DECLARED = {
         }
       },
     },
-    round: {
+    turn: {
       units: S => S.units,
       scratch: [],
       partial: 1,
@@ -1026,17 +1128,17 @@ const PAIR_DECLARED = {
     yield ['start', 0];
     yield ['start', 1];
     let total = 0;
-    for (let t = 0; t < S.rounds; t++) total += (yield ['round', t])[0];
+    for (let t = 0; t < S.rounds; t++) total += (yield ['turn', t])[0];
     // The last round wrote B where the rounds are odd, A where even.
     yield ['finish', S.rounds % 2 === 0 ? 0 : 1];
     return { summary: { total } };
   },
   work: S => [
     { phase: 'start', count: 2 * S.n, calls: S.n === 0 ? 0 : 2 },
-    { phase: 'round', count: S.rounds * S.n, calls: S.n === 0 ? 0 : S.rounds },
+    { phase: 'turn', count: S.rounds * S.n, calls: S.n === 0 ? 0 : S.rounds },
     { phase: 'finish', count: S.n, calls: S.n === 0 ? 0 : 1 },
   ],
-  rates: { shared: { start: 1, round: 2, finish: 1 }, handed: { start: 1, round: 2, finish: 1 } },
+  rates: { shared: { start: 1, turn: 2, finish: 1 }, handed: { start: 1, turn: 2, finish: 1 } },
   examples: [
     { name: 'thirty-three cells, seven parts, the last short, five rounds', params: { rounds: 5 }, inputs: rng => ({ seed: Float64Array.from({ length: 33 }, () => rng.unit() * 8 - 4) }) },
     { name: 'four rounds over two cells, one part', params: { rounds: 4 }, inputs: rng => ({ seed: Float64Array.from({ length: 2 }, () => rng.unit()) }) },
@@ -1056,13 +1158,93 @@ export const TOY_PAIR_LATE = defineProgram({
   *plan(S) {
     yield ['start', 0];
     let total = 0;
-    for (let t = 0; t < S.rounds; t++) total += (yield ['round', t])[0];
+    for (let t = 0; t < S.rounds; t++) total += (yield ['turn', t])[0];
     // Wrong: the last round wrote the other one.
     yield ['finish', S.rounds % 2 === 0 ? 1 : 0];
     return { summary: { total } };
   },
-  work: S => [{ phase: 'start', count: S.n, calls: 1 }, { phase: 'round', count: S.rounds * S.n, calls: S.rounds }, { phase: 'finish', count: S.n, calls: 1 }],
+  work: S => [{ phase: 'start', count: S.n, calls: 1 }, { phase: 'turn', count: S.rounds * S.n, calls: S.rounds }, { phase: 'finish', count: S.n, calls: 1 }],
   examples: [PAIR_DECLARED.examples[0]],
+});
+
+/** Doubles a part of `toy-pair-marks` holds, and its units: a member's units write more than one passed piece of the pair. */
+const MARKED_PART = 4096;
+const MARKED_UNITS = 240;
+
+/**
+ * A pair beside state whose writes lie apart: each `turn` reads one
+ * snapshot, in its unit's own part and in one far off, writes the other, and
+ * marks one element of `marks` that touches no other unit's. A unit's two
+ * writes never join the last unit's, so on handed-over buffers a member's
+ * list of ranges fills, and goes, while its units still read the snapshot
+ * they read. `finish` reads a part another unit wrote.
+ */
+export const TOY_PAIR_MARKS = defineProgram({
+  id: 'toy-pair-marks',
+  wasm: false,
+  shape: (params, lengths) => ({ units: lengths.seed, rounds: params.rounds }),
+  buffers: S => ({
+    seed: { type: 'f64', length: S.units, role: 'input' },
+    A: { type: 'f64', length: S.units * MARKED_PART, role: 'state', pair: { with: 'B', part: MARKED_PART } },
+    B: { type: 'f64', length: S.units * MARKED_PART, role: 'state', pair: { with: 'A', part: MARKED_PART } },
+    marks: { type: 'f64', length: 2 * S.units, role: 'state' },
+    out: { type: 'f64', length: S.units, role: 'output' },
+  }),
+  phases: {
+    start: {
+      units: S => S.units,
+      scratch: [],
+      sends: (S, bytes) => bytes.A,
+      writes: (S, a, u, P, into) => into.write('A', u * MARKED_PART, (u + 1) * MARKED_PART),
+      run(c, u) {
+        const { seed, A } = c.v;
+        const base = c.from.A | 0;
+        for (let i = 0; i < MARKED_PART; i++) A[u * MARKED_PART + i - base] = seed[u] + i;
+      },
+    },
+    turn: {
+      units: S => S.units,
+      scratch: [],
+      sends: (S, bytes) => bytes.A + bytes.marks,
+      writes: (S, a, u, P, into) => {
+        into.write(a[0] % 2 === 0 ? 'B' : 'A', u * MARKED_PART, (u + 1) * MARKED_PART);
+        into.write('marks', 2 * u, 2 * u + 1);
+      },
+      run(c, u, a) {
+        const even = a[0] % 2 === 0;
+        const from = even ? c.v.A : c.v.B;
+        const into = even ? c.v.B : c.v.A;
+        const fromBase = (even ? c.from.A : c.from.B) | 0;
+        const intoBase = (even ? c.from.B : c.from.A) | 0;
+        const far = ((u * 7 + 3) % c.S.units) * MARKED_PART - fromBase;
+        const own = u * MARKED_PART;
+        for (let i = 0; i < MARKED_PART; i++) into[own + i - intoBase] = from[own + i - fromBase] * 0.5 + from[far + i] * 0.25 + 1;
+        c.v.marks[2 * u] += from[far];
+      },
+    },
+    finish: {
+      units: S => S.units,
+      scratch: [],
+      sends: (S, bytes) => bytes.out,
+      writes: (S, a, u, P, into) => into.write('out', u, u + 1),
+      run(c, u, a) {
+        const { units } = c.S;
+        const snapshot = a[0] === 0 ? c.v.A : c.v.B;
+        const far = ((u + (units >> 1)) % units) * MARKED_PART - ((a[0] === 0 ? c.from.A : c.from.B) | 0);
+        let sum = c.v.marks[2 * ((u + 1) % units)];
+        for (let i = 0; i < MARKED_PART; i++) sum += snapshot[far + i];
+        c.v.out[u] = sum;
+      },
+    },
+  },
+  *plan(S) {
+    yield ['start'];
+    for (let t = 0; t < S.rounds; t++) yield ['turn', t];
+    yield ['finish', S.rounds % 2 === 0 ? 0 : 1];
+    return { summary: {} };
+  },
+  work: S => [{ phase: 'start', count: S.units, calls: 1 }, { phase: 'turn', count: S.rounds * S.units, calls: S.rounds }, { phase: 'finish', count: S.units, calls: 1 }],
+  examples: [1, 2].map(rounds => ({ name: `${rounds} rounds`, params: { rounds }, inputs: rng => ({ seed: Float64Array.from({ length: MARKED_UNITS }, () => rng.unit()) }) })),
 });
 
 /**
@@ -1072,8 +1254,9 @@ export const TOY_PAIR_LATE = defineProgram({
  * slice of the columns (`slices` calls of `slice`, each over its own
  * columns, as PCA folds block after block of genes: on handed-over buffers
  * each flows on from the one before), then over every column (`sums` calls,
- * twice unless said), so the second call starts from what the first left. The values are of very
- * different sizes, so any other order of the additions gives other bits,
+ * twice unless said, its unit copying its part first, each row through the view
+ * the engine made of it: `viewed`), so the second call starts from what the
+ * first left. The values are of very different sizes, so any other order of the additions gives other bits,
  * and more tiles than columns leave some tiles empty.
  */
 export const TOY_FOLD = defineProgram({
@@ -1082,7 +1265,8 @@ export const TOY_FOLD = defineProgram({
   shape: (params, lengths) => ({ rows: lengths.values / params.columns, columns: params.columns, rowUnit: params.rowUnit, units: Math.ceil(lengths.values / params.columns / params.rowUnit), tiles: params.tiles, slices: params.slices ?? 0, sums: params.sums ?? 2 }),
   buffers: S => ({
     values: { type: 'f64', length: S.rows * S.columns, role: 'input' },
-    owned: { type: 'f64', length: S.units * S.rowUnit * S.columns, role: 'state', owned: { by: S.units, row: S.rowUnit * S.columns } },
+    owned: { type: 'f64', length: S.units * S.rowUnit * S.columns, role: 'state', owned: { by: S.units, row: S.rowUnit * S.columns, viewed: S.rowUnit } },
+    part: { type: 'f64', length: S.rowUnit * S.columns, role: 'scratch' },
     total: { type: 'f64', length: S.columns, role: 'state' },
     out: { type: 'f64', length: S.columns, role: 'output' },
   }),
@@ -1096,7 +1280,7 @@ export const TOY_FOLD = defineProgram({
       run(c, u) {
         const { S, v } = c;
         const end = Math.min(S.rows, (u + 1) * S.rowUnit) * S.columns;
-        for (let i = u * S.rowUnit * S.columns; i < end; i++) v.owned[i] = v.values[i] * (i % 3 === 0 ? 1e16 : 1);
+        for (let i = u * S.rowUnit * S.columns; i < end; i++) v.owned[i - c.from.owned] = v.values[i] * (i % 3 === 0 ? 1e16 : 1);
       },
     },
     slice: {
@@ -1119,7 +1303,7 @@ export const TOY_FOLD = defineProgram({
         const per = Math.ceil((high - low) / S.tiles);
         const end = Math.min(S.rows, (u + 1) * S.rowUnit);
         for (let column = Math.min(high, low + t * per); column < Math.min(high, low + (t + 1) * per); column++) {
-          for (let row = u * S.rowUnit; row < end; row++) v.total[column] += v.owned[row * S.columns + column];
+          for (let row = u * S.rowUnit; row < end; row++) v.total[column] += v.owned[row * S.columns + column - c.from.owned];
         }
       },
     },
@@ -1132,14 +1316,15 @@ export const TOY_FOLD = defineProgram({
         const per = Math.ceil(S.columns / S.tiles);
         into.tile(Math.min(S.columns, t * per), Math.min(S.columns, (t + 1) * per));
       },
-      scratch: [],
+      scratch: ['part'],
       sends: (S, b) => 2 * b.total,
       run(c, u, a, t) {
         const { S, v } = c;
         const per = Math.ceil(S.columns / S.tiles);
-        const end = Math.min(S.rows, (u + 1) * S.rowUnit);
+        const rows = Math.min(S.rows - u * S.rowUnit, S.rowUnit);
+        for (let row = 0; row < S.rowUnit; row++) v.part.set(c.parts.owned[u * S.rowUnit + row], row * S.columns);
         for (let column = t * per; column < Math.min(S.columns, (t + 1) * per); column++) {
-          for (let row = u * S.rowUnit; row < end; row++) v.total[column] += v.owned[row * S.columns + column];
+          for (let row = 0; row < rows; row++) v.total[column] += v.part[row * S.columns + column];
         }
       },
     },
@@ -1297,7 +1482,7 @@ export function toyDoubling(double = {}, parts = {}, read = {}) {
       }
       return { summary: {} };
     },
-    work: () => [],
+    work: S => [{ phase: 'double', count: S.blocks, calls: S.blocks }, { phase: 'read', count: S.blocks, calls: S.blocks }],
   });
 }
 
@@ -1374,8 +1559,134 @@ export const TOY_TRAVERSALS = defineProgram({
     }
     return { summary: {} };
   },
-  work: () => [],
+  work: S => [{ phase: 'read', count: 3 * S.blocks, calls: 3 * S.blocks }],
 });
+
+/** Units of `TOY_KEPT`: unit `u` holds every `KEPT_UNITS`-th value of a block, from its `u`-th. */
+const KEPT_UNITS = 3;
+
+/** Traversals of `TOY_KEPT`. */
+const KEPT_ROUNDS = 4;
+
+/**
+ * A stream read in four rounds, whose units keep their values of it in the
+ * first (`../../assets/js/numerics/program.js` `keptOf`), as the bytes of
+ * each, and read those they kept in the later ones: each unit's total is
+ * halved a round and its values of every block added in the blocks' order, so
+ * a block left out, named twice or read from another's room gives other
+ * bytes. How many blocks it kept is no part of its answer.
+ */
+const KEPT_DECLARED = {
+  id: 'toy-kept',
+  wasm: false,
+  streams: { X: { traversals: () => KEPT_ROUNDS, keeps: S => ({ least: 4 * S.slot * S.blocks, most: 4 * S.slot * S.blocks, expected: 4 * S.slot * S.blocks }) } },
+  shape: (params, lengths, { X }) => ({ blocks: X.blocks, slot: X.slot, keep: X.keep, room: Math.max(1, Math.floor(X.keep / KEPT_UNITS)) }),
+  buffers: S => ({
+    head: { type: 'i32', length: 4, role: 'stream', stream: 'X' },
+    val: { type: 'f32', length: S.slot, role: 'stream', stream: 'X' },
+    room: { type: 'u8', length: KEPT_UNITS * S.room, role: 'state', owned: { by: KEPT_UNITS, row: S.room }, keeps: 'X' },
+    roomAt: { type: 'f64', length: KEPT_UNITS * S.blocks, role: 'state', owned: { by: KEPT_UNITS, row: S.blocks } },
+    total: { type: 'f64', length: KEPT_UNITS, role: 'state', owned: { by: KEPT_UNITS, row: 1 } },
+    out: { type: 'f64', length: KEPT_UNITS, role: 'output' },
+  }),
+  phases: {
+    // Each unit's values of a block added from the stream; at a round's first block (`a[1]` 1) its total halved before.
+    read: {
+      stream: 'X',
+      owns: ['total'],
+      units: () => KEPT_UNITS,
+      scratch: [],
+      sends: () => 0,
+      writes: (S, a, u, P, into) => into.write('total', u, u + 1),
+      run(c, u, a) {
+        const { head, val, total } = c.v;
+        const at = u - c.from.total;
+        if (a[1] === 1) total[at] /= 2;
+        for (let i = u; i < head[2]; i += KEPT_UNITS) total[at] += val[i];
+      },
+    },
+    // Each unit's values of a block kept: how many, then the bytes of each. Answers the units that found no room.
+    keep: {
+      stream: 'X',
+      owns: ['room', 'roomAt'],
+      units: () => KEPT_UNITS,
+      scratch: [],
+      sends: () => 0,
+      partial: 1,
+      writes: (S, a, u, P, into) => into.write('roomAt', u * S.blocks + a[0], u * S.blocks + a[0] + 1),
+      run(c, u, a) {
+        const { head, val, room, roomAt } = c.v;
+        const values = [];
+        for (let i = u; i < head[2]; i += KEPT_UNITS) values.push(val[i]);
+        const from = c.keep(1 + 4 * values.length);
+        if (from < 0) {
+          c.part[0] = 1;
+          return;
+        }
+        room[from] = values.length;
+        room.set(new Uint8Array(Float32Array.from(values).buffer), from + 1);
+        roomAt[u * c.S.blocks + a[0] - c.from.roomAt] = from;
+      },
+    },
+    // Each unit's values of the first `a[0]` blocks added from what it kept, its total halved before.
+    keptValues: {
+      owns: ['total', 'room', 'roomAt'],
+      units: () => KEPT_UNITS,
+      scratch: [],
+      sends: () => 0,
+      writes: (S, a, u, P, into) => into.write('total', u, u + 1),
+      run(c, u, a) {
+        const { room, roomAt, total } = c.v;
+        const at = u - c.from.total;
+        total[at] /= 2;
+        for (let j = 0; j < a[0]; j++) {
+          const from = roomAt[u * c.S.blocks + j - c.from.roomAt];
+          for (const value of new Float32Array(room.slice(from + 1, from + 1 + 4 * room[from]).buffer)) total[at] += value;
+        }
+      },
+    },
+    place: {
+      units: () => 1,
+      scratch: [],
+      sends: () => 0,
+      writes: 'scattered',
+      run(c) {
+        c.v.out.set(c.v.total);
+      },
+    },
+  },
+  *plan(S) {
+    const B = S.blocks;
+    let kept = 0;
+    let full = S.keep === 0;
+    for (let j = 0; j < B; j++) {
+      yield ['read', j, j === 0 ? 1 : 0];
+      if (full) continue;
+      full = (yield ['keep', j])[0] > 0;
+      if (full) yield ['kept', 'X', kept];
+      else kept++;
+    }
+    if (!full) yield ['kept', 'X', kept];
+    for (let r = 1; r < KEPT_ROUNDS; r++) {
+      if (kept > 0) yield ['keptValues', kept];
+      for (let j = kept; j < B; j++) yield ['read', r * B + j, j === 0 ? 1 : 0];
+    }
+    yield ['gather', 'total'];
+    yield ['place'];
+    return { summary: {} };
+  },
+  work: S => [
+    { phase: 'read', count: KEPT_ROUNDS * S.slot * S.blocks, calls: KEPT_ROUNDS * S.blocks },
+    { phase: 'keep', count: S.slot * S.blocks, calls: S.blocks },
+    { phase: 'keptValues', count: (KEPT_ROUNDS - 1) * S.slot * S.blocks, calls: KEPT_ROUNDS - 1 },
+    { exchange: 'gather', buffer: 'total', count: 1 },
+  ],
+};
+
+export const TOY_KEPT = defineProgram(KEPT_DECLARED);
+
+/** `TOY_KEPT` with `change(what it declares)` in the place of its parts, for a test of what such a program may be. */
+export const toyKept = change => defineProgram({ ...KEPT_DECLARED, ...change(KEPT_DECLARED) });
 
 /** Elements of `x` a unit of `toy-rows-in` sums a column range of: a few units a call on a small example. */
 const ROWS_IN_COLUMNS = 3;
@@ -1473,6 +1784,7 @@ export const TOY_ROWS_IN = defineProgram({
   phases: {
     add: {
       stream: 'R',
+      reads: (S, a, u, P, into) => into.minors(u * ROWS_IN_COLUMNS, Math.min(S.n, (u + 1) * ROWS_IN_COLUMNS)),
       units: S => S.units,
       scratch: [],
       sends: (S, bytes) => bytes.acc,
@@ -1484,7 +1796,7 @@ export const TOY_ROWS_IN = defineProgram({
         const weight = RHead[3] + 1;
         const end = Math.min(S.n, (u + 1) * ROWS_IN_COLUMNS);
         for (let r = RHead[0]; r < RHead[1]; r++) {
-          for (let j = u * ROWS_IN_COLUMNS; j < end; j++) acc[j] += weight * w[r] * RRows[((r - RHead[0]) * S.n) + j];
+          for (let j = u * ROWS_IN_COLUMNS; j < end; j++) acc[j] += weight * w[r] * RRows[((r - RHead[0]) * c.row.RRows) + j - c.from.RRows];
         }
         c.part[0] = RHead[2];
       },
@@ -2002,10 +2314,10 @@ const toyDegree = (i, degree) => (i * 7 + 3) % (degree + 1);
 
 /**
  * A graph written by rows: each range's entries counted, then each range's
- * rows filled from where the counts before it end, its entries held by rows
- * (`held`), so that on handed-over buffers a member holds only the entries
- * its own units write where a later step reads them by rows. Its entries
- * past the graph's are 0.
+ * rows filled from where the counts before it end, then its values weighed
+ * where they lie, by what the fill wrote; its entries held by rows (`held`),
+ * so that on handed-over buffers a member holds only the entries its own
+ * units write, unless it hands them out. Its entries past the graph's are 0.
  */
 export const TOY_GRAPH = defineProgram({
   id: 'toy-graph',
@@ -2060,15 +2372,27 @@ export const TOY_GRAPH = defineProgram({
         }
       },
     },
+    weigh: {
+      units: () => GRAPH_RANGES,
+      rows: (S, u) => [graphFirst(S.n, u), graphFirst(S.n, u + 1)],
+      scratch: [],
+      sends: (S, b) => b.data,
+      writes: (S, a, u, P, into) => into.write('data', a[u], a[u + 1]),
+      run(c, u, a) {
+        const { indices, data } = c.v;
+        for (let e = a[u]; e < a[u + 1]; e++) data[e - c.from.data] *= 1 + (indices[e - c.from.indices] % 3);
+      },
+    },
   },
   *plan() {
     const counts = yield ['count'];
     const bounds = [0];
     for (let u = 0; u < GRAPH_RANGES; u++) bounds.push(bounds[u] + counts[u]);
     yield ['fill', ...bounds];
+    yield ['weigh', ...bounds];
     return { summary: { entries: bounds[GRAPH_RANGES] } };
   },
-  work: S => [{ phase: 'count', count: S.n, calls: 1 }, { phase: 'fill', count: S.entriesMost + S.n, calls: 1 }],
+  work: S => [{ phase: 'count', count: S.n, calls: 1 }, { phase: 'fill', count: S.entriesMost + S.n, calls: 1 }, { phase: 'weigh', count: S.entriesMost, calls: 1 }],
   examples: [
     { name: 'a graph of 500 rows with entries past it', params: { n: 500, degree: 6, spare: 11 }, inputs: () => ({}) },
     { name: 'fewer rows than ranges', params: { n: 5, degree: 3, spare: 0 }, inputs: () => ({}) },
@@ -2078,11 +2402,9 @@ export const TOY_GRAPH = defineProgram({
 /** Rows of the toy graph one unit of its reader reads: a cut apart from its writer's ranges. */
 const SUM_ROWS = 37;
 
-/** The first row of unit `u` of the toy graph's reader; its rows end where unit `u + 1`'s start. */
-const sumFirst = (S, u) => Math.min(S.n, u * SUM_ROWS);
-
-/** The rows of unit `u` of the toy graph's reader. */
-const sumRows = (S, u) => [sumFirst(S, u), sumFirst(S, u + 1)];
+/** How a reader of the toy graph cuts its rows: its units, and the first row of each (a unit's rows end where the next one's start). */
+const APART = { units: n => Math.ceil(n / SUM_ROWS), first: (n, u) => Math.min(n, u * SUM_ROWS) };
+const AS_WRITTEN = { units: () => GRAPH_RANGES, first: graphFirst };
 
 /**
  * A reader of the toy graph by rows, its units indexing the entries from
@@ -2090,79 +2412,84 @@ const sumRows = (S, u) => [sumFirst(S, u), sumFirst(S, u + 1)];
  *
  * @param {string} id
  * @param {(c: Object) => number} baseOf
+ * @param {{units: (n: number) => number, first: (n: number, u: number) => number}} [cut]
  */
-const graphSum = (id, baseOf) => defineProgram({
-  id,
-  wasm: false,
-  shape: (params, lengths) => {
-    const n = lengths.indptr - 1;
-    return { n, entriesMost: lengths.indices, units: Math.ceil(n / SUM_ROWS) };
-  },
-  buffers: S => ({
-    indptr: { type: 'i32', length: S.n + 1, role: 'input' },
-    indices: { type: 'i32', length: S.entriesMost, role: 'input', held: { entries: 'indptr' } },
-    data: { type: 'f32', length: S.entriesMost, role: 'input', held: { entries: 'indptr' } },
-    degree: { type: 'f64', length: S.n, role: 'state' },
-    sums: { type: 'f64', length: S.n, role: 'output' },
-  }),
-  phases: {
-    degree: {
-      units: S => S.units,
-      rows: sumRows,
-      scratch: [],
-      sends: (S, b) => b.degree,
-      writes: (S, a, u, P, into) => into.write('degree', sumFirst(S, u), sumFirst(S, u + 1)),
-      run(c, u) {
-        const { indptr, data, degree } = c.v;
-        const base = baseOf(c);
-        for (let i = sumFirst(c.S, u), end = sumFirst(c.S, u + 1); i < end; i++) {
-          let sum = 0;
-          for (let e = indptr[i]; e < indptr[i + 1]; e++) sum += data[e - base] ?? 0;
-          degree[i] = sum;
-        }
+const graphSum = (id, baseOf, cut = APART) => {
+  const sumFirst = (S, u) => cut.first(S.n, u);
+  const sumRows = (S, u) => [sumFirst(S, u), sumFirst(S, u + 1)];
+  return defineProgram({
+    id,
+    wasm: false,
+    shape: (params, lengths) => {
+      const n = lengths.indptr - 1;
+      return { n, entriesMost: lengths.indices, units: cut.units(n) };
+    },
+    buffers: S => ({
+      indptr: { type: 'i32', length: S.n + 1, role: 'input' },
+      indices: { type: 'i32', length: S.entriesMost, role: 'input', held: { entries: 'indptr' } },
+      data: { type: 'f32', length: S.entriesMost, role: 'input', held: { entries: 'indptr' } },
+      degree: { type: 'f64', length: S.n, role: 'state' },
+      sums: { type: 'f64', length: S.n, role: 'output' },
+    }),
+    phases: {
+      degree: {
+        units: S => S.units,
+        rows: sumRows,
+        scratch: [],
+        sends: (S, b) => b.degree,
+        writes: (S, a, u, P, into) => into.write('degree', sumFirst(S, u), sumFirst(S, u + 1)),
+        run(c, u) {
+          const { indptr, data, degree } = c.v;
+          const base = baseOf(c);
+          for (let i = sumFirst(c.S, u), end = sumFirst(c.S, u + 1); i < end; i++) {
+            let sum = 0;
+            for (let e = indptr[i]; e < indptr[i + 1]; e++) sum += data[e - base] ?? 0;
+            degree[i] = sum;
+          }
+        },
+      },
+      sum: {
+        units: S => S.units,
+        rows: sumRows,
+        scratch: [],
+        sends: (S, b) => b.sums,
+        writes: (S, a, u, P, into) => into.write('sums', sumFirst(S, u), sumFirst(S, u + 1)),
+        run(c, u) {
+          const { indptr, indices, data, degree, sums } = c.v;
+          for (let i = sumFirst(c.S, u), end = sumFirst(c.S, u + 1); i < end; i++) {
+            let sum = 0;
+            for (let e = indptr[i]; e < indptr[i + 1]; e++) sum += data[e - c.from.data] * degree[indices[e - c.from.indices]];
+            sums[i] = sum;
+          }
+        },
+      },
+      total: {
+        units: () => 1,
+        scratch: [],
+        sends: () => 0,
+        writes: () => {},
+        partial: 1,
+        run(c) {
+          let total = 0;
+          for (let i = 0; i < c.S.n; i++) total += c.v.degree[i] * ((i % 3) + 1);
+          c.part[0] = total;
+        },
       },
     },
-    sum: {
-      units: S => S.units,
-      rows: sumRows,
-      scratch: [],
-      sends: (S, b) => b.sums,
-      writes: (S, a, u, P, into) => into.write('sums', sumFirst(S, u), sumFirst(S, u + 1)),
-      run(c, u) {
-        const { indptr, indices, data, degree, sums } = c.v;
-        for (let i = sumFirst(c.S, u), end = sumFirst(c.S, u + 1); i < end; i++) {
-          let sum = 0;
-          for (let e = indptr[i]; e < indptr[i + 1]; e++) sum += data[e - c.from.data] * degree[indices[e - c.from.indices]];
-          sums[i] = sum;
-        }
-      },
+    *plan() {
+      yield ['degree'];
+      yield ['sum'];
+      const total = yield ['total'];
+      return { summary: { total: total[0] } };
     },
-    total: {
-      units: () => 1,
-      scratch: [],
-      sends: () => 0,
-      writes: () => {},
-      partial: 1,
-      run(c) {
-        let total = 0;
-        for (let i = 0; i < c.S.n; i++) total += c.v.degree[i] * ((i % 3) + 1);
-        c.part[0] = total;
-      },
-    },
-  },
-  *plan() {
-    yield ['degree'];
-    yield ['sum'];
-    const total = yield ['total'];
-    return { summary: { total: total[0] } };
-  },
-  work: S => [{ phase: 'degree', count: S.entriesMost + S.n, calls: 1 }, { phase: 'sum', count: S.entriesMost + S.n, calls: 1 }, { phase: 'total', count: S.n, calls: 1 }],
-  examples: [
-    { name: 'a graph of 500 rows with entries past it', params: {}, inputs: () => toyGraphOf(500, 6, 11) },
-    { name: 'fewer rows than members', params: {}, inputs: () => toyGraphOf(2, 3, 0) },
-    { name: 'no entry', params: {}, inputs: () => ({ indptr: new Int32Array(4), indices: new Int32Array(0), data: new Float32Array(0) }) },
-  ],
-});
+    work: S => [{ phase: 'degree', count: S.entriesMost + S.n, calls: 1 }, { phase: 'sum', count: S.entriesMost + S.n, calls: 1 }, { phase: 'total', count: S.n, calls: 1 }],
+    examples: [
+      { name: 'a graph of 500 rows with entries past it', params: {}, inputs: () => toyGraphOf(500, 6, 11) },
+      { name: 'fewer rows than members', params: {}, inputs: () => toyGraphOf(2, 3, 0) },
+      { name: 'no entry', params: {}, inputs: () => ({ indptr: new Int32Array(4), indices: new Int32Array(0), data: new Float32Array(0) }) },
+    ],
+  });
+};
 
 /**
  * A graph read by rows (`held` inputs): each row's weights summed, then
@@ -2181,6 +2508,9 @@ export const TOY_GRAPH_SUM = graphSum('toy-graph-sum', c => c.from.data);
  */
 export const TOY_GRAPH_SUM_WHOLE = graphSum('toy-graph-sum-whole', () => 0);
 
+/** The same sums by the writer's own ranges of rows: each member reads the rows it wrote. */
+export const TOY_GRAPH_SUM_AS_WRITTEN = graphSum('toy-graph-sum-as-written', c => c.from.data, AS_WRITTEN);
+
 /**
  * The toy graph `toy-graph` writes, made in one go: `n` rows of up to
  * `degree` entries, and `spare` entries of 0 past them.
@@ -2198,14 +2528,14 @@ export function toyGraphOf(n, degree, spare) {
     for (let k = 0, row = toyDegree(i, degree); k < row; k++) {
       const j = (i * 31 + k * 17 + 1) % n;
       indices[at] = j;
-      data[at++] = Math.fround(1 / (1 + ((i + j + k) % 13)));
+      data[at++] = Math.fround(1 / (1 + ((i + j + k) % 13))) * (1 + (j % 3));
     }
     indptr[i + 1] = at;
   }
   return { indptr, indices, data };
 }
 
-export const TOYS = Object.freeze([TOY_ROWS_OUT, TOY_ROWS_IN, TOY_UNITS, TOY_FOLD, TOY_KEEPS_ANSWER, TOY_ROUNDS, TOY_RANKS, TOY_CHUNKS, TOY_KERNELS, TOY_BARE, TOY_PASS, TOY_OWNED_LATE, TOY_PAIR, TOY_PAIR_LATE, TOY_FLOAT_COUNTER, TOY_TRAVERSALS, TOY_LENDS, TOY_FOLD_LENDS, TOY_PEERS_FIRST, TOY_MADE, TOY_CALLS, TOY_WIDTHS, TOY_READS, TOY_TWO_CALLS, TOY_DOUBLING, TOY_SHORT_SENDS, TOY_GRAPH, TOY_GRAPH_SUM, TOY_GRAPH_SUM_WHOLE]);
+export const TOYS = Object.freeze([TOY_ROWS_OUT, TOY_ROWS_IN, TOY_UNITS, TOY_FOLD, TOY_KEEPS_ANSWER, TOY_ROUNDS, TOY_RANKS, TOY_CHUNKS, TOY_KERNELS, TOY_BARE, TOY_PASS, TOY_OWNED_LATE, TOY_FIRST, TOY_PAIR, TOY_PAIR_LATE, TOY_PAIR_MARKS, TOY_FLOAT_COUNTER, TOY_TRAVERSALS, TOY_LENDS, TOY_FOLD_LENDS, TOY_PEERS_FIRST, TOY_MADE, TOY_CALLS, TOY_WIDTHS, TOY_READS, TOY_TWO_CALLS, TOY_DOUBLING, TOY_KEPT, TOY_SHORT_SENDS, TOY_GRAPH, TOY_GRAPH_SUM, TOY_GRAPH_SUM_AS_WRITTEN, TOY_GRAPH_SUM_WHOLE]);
 
 /** The toys the comparison walks: each with examples, each right. */
-export const COMPARED_TOYS = Object.freeze([TOY_ROUNDS, TOY_RANKS, TOY_CHUNKS, TOY_KERNELS, TOY_PASS, TOY_FOLD, TOY_UNITS, TOY_ROWS_OUT, TOY_ROWS_IN, TOY_PAIR, TOY_GRAPH, TOY_GRAPH_SUM]);
+export const COMPARED_TOYS = Object.freeze([TOY_ROUNDS, TOY_RANKS, TOY_CHUNKS, TOY_KERNELS, TOY_PASS, TOY_FOLD, TOY_UNITS, TOY_ROWS_OUT, TOY_ROWS_IN, TOY_FIRST, TOY_PAIR, TOY_GRAPH, TOY_GRAPH_SUM, TOY_GRAPH_SUM_AS_WRITTEN]);

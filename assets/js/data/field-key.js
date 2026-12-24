@@ -1,8 +1,9 @@
 /**
- * The rule a field's key holds, in every reader of a field inventory and
- * every place a person names a field: the writers' rule for every written
- * field identity, and its glyphless characters, which a label someone gives
- * is held to as well (`app/utils/state-validator.js`).
+ * The rules a field's name holds: one for the name a file brings, which every
+ * reader of a field inventory applies (`validateFieldKey`), and one for a name
+ * given now, which is the writers' rule for every written field identity
+ * (`validateNewFieldKey`). Their glyphless characters are those a label someone
+ * gives is held to as well (`app/utils/state-validator.js`).
  *
  * @module data/field-key
  */
@@ -26,15 +27,16 @@ export function describeCodePoint(character) {
 }
 
 /**
- * A field key is an identity, not a path and not a rendered token.
+ * The name of a field as its file has it: a non-empty string with no
+ * character that has no glyph. A field key is an identity, not a path and not
+ * a rendered token.
  *
- * This is exactly the rule both writers apply to every written field
- * identity (cellucid-python's _require_field_identities(), cellucid-r's
- * .require_field_identities()): a non-empty string with no leading or
- * trailing whitespace and no character that has no glyph. Anything narrower
- * rejects a key a producer may legitimately publish, and the field list check
- * accepts it long before the overlay and rename paths reach this check, so
- * the field loads and then throws when the reader touches it.
+ * White space at an end is part of the name: a table typed by hand has
+ * columns such as `Cell type `, and the name is kept, shown, saved in
+ * sessions and applied to the person's object exactly so, never trimmed, or
+ * the packages would not find the column. Every path that takes a field's key
+ * applies this one rule: a narrower one anywhere lets the field load and then
+ * throws when the reader touches it.
  *
  * No narrower rule is applied, for that reason. ':' is
  * an ordinary drawable character that ATAC feature names use throughout
@@ -47,22 +49,52 @@ export function describeCodePoint(character) {
  */
 export function validateFieldKey(key) {
   if (!key || typeof key !== 'string') {
-    throw new Error('Field name must be a non-empty string');
-  }
-  if (key.trim() !== key) {
-    throw new Error('Field name cannot have leading/trailing whitespace');
+    throw Object.assign(new Error('Field name must be a non-empty string'), { code: 'field-name-empty' });
   }
   const control = CONTROL_CHARACTER.exec(key);
   if (control !== null) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Field name cannot contain the control character ${describeCodePoint(control[0])}`
-    );
+    ), { code: 'field-name-control-character' });
   }
   const invisible = INVISIBLE_CHARACTER.exec(key);
   if (invisible !== null) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Field name cannot contain the zero-width character ${describeCodePoint(invisible[0])}`
-    );
+    ), { code: 'field-name-zero-width-character' });
   }
   return true;
+}
+
+/**
+ * A name given to a field now: typed, asked for by an action, made by an edit.
+ *
+ * This is exactly the rule both writers apply to the name of every column
+ * they write (cellucid-python's require_column_name(), cellucid-r's
+ * .validate_column_name()): the file's rule, and no white space at either
+ * end, which nobody sees and nobody types back.
+ */
+export function validateNewFieldKey(key) {
+  validateFieldKey(key);
+  if (key.trim() !== key) {
+    throw Object.assign(new Error('Field name cannot have leading/trailing whitespace'), { code: 'field-name-space' });
+  }
+  return true;
+}
+
+/**
+ * Why `key` cannot be a field's (`validateFieldKey`'s refusal), or null when
+ * it can: a file's column is then left out with this reason, never the
+ * dataset refused for it.
+ *
+ * @param {string} key
+ * @returns {string|null}
+ */
+export function fieldKeyDefect(key) {
+  try {
+    validateFieldKey(key);
+    return null;
+  } catch (error) {
+    return String(error.message).replace(/^Field name/, 'a field\'s name');
+  }
 }

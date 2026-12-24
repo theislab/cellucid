@@ -1,9 +1,4 @@
 {
-  "examples": [
-    {
-      "theme": "light"
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

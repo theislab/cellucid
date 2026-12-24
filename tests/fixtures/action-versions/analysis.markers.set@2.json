@@ -1,0 +1,268 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "in": {
+        "default": "panel",
+        "oneOf": [
+          {
+            "const": "panel",
+            "type": "string"
+          },
+          {
+            "minimum": 1,
+            "type": "integer"
+          }
+        ]
+      },
+      "options": {
+        "additionalProperties": false,
+        "properties": {
+          "cells": {
+            "type": "string"
+          },
+          "compareAgainst": {
+            "enum": [
+              "rest",
+              "group"
+            ],
+            "type": "string"
+          },
+          "correction": {
+            "enum": [
+              "bh",
+              "bonferroni"
+            ],
+            "type": "string"
+          },
+          "direction": {
+            "enum": [
+              "up",
+              "down",
+              "both"
+            ],
+            "type": "string"
+          },
+          "excludeGenes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "excludePattern": {
+            "type": "string"
+          },
+          "foldChange": {
+            "enum": [
+              "auto",
+              "log1p",
+              "stored"
+            ],
+            "type": "string"
+          },
+          "groupBy": {
+            "type": "string"
+          },
+          "matrix": {
+            "type": "string"
+          },
+          "maxAdjP": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          "maxPctRef": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "number"
+          },
+          "method": {
+            "enum": [
+              "wilcox",
+              "ttest",
+              "ttest_overestim_var"
+            ],
+            "type": "string"
+          },
+          "minCells": {
+            "minimum": 2,
+            "type": "integer"
+          },
+          "minLog2FC": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "minPctIn": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "number"
+          },
+          "onlyGenes": {
+            "type": "string"
+          },
+          "onlyGenesList": {
+            "additionalProperties": false,
+            "properties": {
+              "genes": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "library": {
+                "oneOf": [
+                  {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "entry": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "sha256": {
+                        "pattern": "^[0-9a-f]{64}$",
+                        "type": "string"
+                      },
+                      "version": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "entry"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "file": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "sha256": {
+                        "pattern": "^[0-9a-f]{64}$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "file",
+                      "sha256"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "pConvention": {
+            "enum": [
+              "exact",
+              "normal",
+              "normal_tie"
+            ],
+            "type": "string"
+          },
+          "rankBy": {
+            "enum": [
+              "score",
+              "padj",
+              "log2fc",
+              "auroc",
+              "pct_diff"
+            ],
+            "type": "string"
+          },
+          "referenceGroup": {
+            "type": "string"
+          },
+          "restIncludes": {
+            "enum": [
+              "all",
+              "selected"
+            ],
+            "type": "string"
+          },
+          "smallGroups": {
+            "enum": [
+              "skip",
+              "pool",
+              "test"
+            ],
+            "type": "string"
+          },
+          "testGroups": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "mode": {
+                    "const": "all",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "mode"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "ids": {
+                    "items": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "mode": {
+                    "const": "subset",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "mode",
+                  "ids"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "topN": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "show": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "options"
+    ],
+    "type": "object"
+  },
+  "type": "analysis.markers.set",
+  "version": 2
+}

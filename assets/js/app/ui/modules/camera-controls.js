@@ -31,13 +31,15 @@ import { wireNavigationSettings } from './navigation-settings.js';
 import { getActions } from '../../actions/index.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
 import { dispatchFromControl } from '../../actions/control-dispatch.js';
-import { resolveViewName, viewLabelOf, viewNameOf, withViewLabel } from '../../actions/targets/views.js';
+import { ofViewInFocus, resolveViewName, viewLabelOf, viewNameOf, withViewLabel } from '../../actions/targets/views.js';
+import { LIVE_VIEW_ID } from '../../state/domains/view-list.js';
 import { positionsOf, positionsRefusal } from '../../dataset/positions-availability.js';
 import {
   assertNavigationMode,
-  createDefaultCameraPose,
+  cameraStatesHaveSamePose,
   isExactCameraState,
 } from '../../../rendering/camera-state-contract.js';
+import { throwCombined } from '../../../utils/errors.js';
 
 const REQUIRED_DOM_KEYS = [
   'navigationModeSelect',
@@ -200,7 +202,7 @@ export function initCameraControls({ viewer, dom, callbacks }) {
     if (modeChosenWithPointer) navigationModeSelect.blur();
     void dispatchFromControl(
       'camera.navigation.set',
-      { view: viewNameOf(viewer, viewer.getFocusedViewId()), mode },
+      ofViewInFocus(viewer, { mode }),
       { failure: 'Navigation change failed', category: 'render' }
     ).then(result => {
       // Not applied: the panel shows the mode the view has.
@@ -227,7 +229,7 @@ export function initCameraControls({ viewer, dom, callbacks }) {
   /** Put `viewId`'s camera at `camera` (views linked to it follow). */
   function setViewCamera(viewId, camera) {
     if (!isExactCameraState(camera)) {
-      throw new ActionRefused('A camera needs its navigation mode and complete orbit and free-fly poses, with a radius above 0.');
+      throw new ActionRefused('A camera needs its navigation mode and complete orbit and free-fly poses, with a radius above 0.', { code: 'camera-incomplete' });
     }
     viewer.setViewCameraState(viewId, camera);
     if (viewId === viewer.getFocusedViewId()) syncNavigationMode(viewer.getNavigationMode());
@@ -235,25 +237,67 @@ export function initCameraControls({ viewer, dom, callbacks }) {
   }
 
   /**
-   * Put `viewId`'s camera back to the starting pose, in its own navigation
-   * mode. The focused view's reset also lets go of a pointer capture and the
+   * The camera each view showed once the dataset's starting view (its saved
+   * session or published preset) was applied, null where that is the default
+   * framing, and the dimension it showed it in (`captureOpenedCameras`, from
+   * `dataset/reload.js`), and the view that was focused then.
+   */
+  let openedCameras = new Map();
+  let openedFocusedViewId = null;
+
+  /** Another scene is shown: no camera opened it until its starting view is applied. */
+  function forgetOpenedCameras() {
+    openedCameras = new Map();
+    openedFocusedViewId = null;
+  }
+
+  function captureOpenedCameras() {
+    if (destroyed) return;
+    openedCameras = new Map();
+    for (const viewId of [LIVE_VIEW_ID, ...viewer.getSnapshotViews().map(view => view.id)]) {
+      if (!viewer.hasLayout(viewId)) continue;
+      const camera = viewer.getViewCameraState(viewId);
+      // The default framing is taken again at each Reset: of the cells open and the embedding shown then.
+      const framed = cameraStatesHaveSamePose(camera, viewer.getDefaultCameraState(viewId));
+      openedCameras.set(viewId, { dimension: viewer.getViewDimension(viewId), camera: framed ? null : camera });
+    }
+    openedFocusedViewId = viewer.getFocusedViewId();
+  }
+
+  /**
+   * The camera Reset returns `viewId` to: the one it opened with, else (a view
+   * made later) the one the focused view opened with, when the dimension it
+   * shows now is the one that camera was in; null for the default framing: of
+   * a view that opened with it, and in a dimension the dataset did not open in.
+   */
+  function openedCameraOf(viewId) {
+    const dimension = viewer.getViewDimension(viewId);
+    for (const opened of [openedCameras.get(viewId), openedCameras.get(openedFocusedViewId)]) {
+      if (opened !== undefined && opened.dimension === dimension) return opened.camera;
+    }
+    return null;
+  }
+
+  /**
+   * Put `viewId`'s camera back to the camera it opened with
+   * (`openedCameraOf`), or to the default framing, in its own navigation mode.
+   * The focused view's reset also lets go of a pointer capture and the
    * projectiles (`viewer.resetCamera`).
    */
   function resetViewCamera(viewId) {
+    const opened = openedCameraOf(viewId);
     if (viewId === viewer.getFocusedViewId()) {
       viewer.resetCamera();
-      return;
+      if (opened === null) return;
     }
-    const pose = createDefaultCameraPose();
     viewer.setViewCameraState(viewId, {
+      ...(opened ?? viewer.getDefaultCameraState(viewId)),
       navigationMode: viewer.getViewNavigationMode(viewId),
-      orbit: { ...pose.orbit, targetRadius: pose.orbit.radius },
-      freefly: pose.freefly,
     });
   }
 
   function requireLiveControls() {
-    if (destroyed) throw new ActionRefused('The camera controls are closed.', { code: 'unavailable' });
+    if (destroyed) throw new ActionRefused('The camera controls are closed.', { code: 'controls-closed' });
   }
 
   const actions = getActions();
@@ -276,7 +320,7 @@ export function initCameraControls({ viewer, dom, callbacks }) {
       // A view that places no cell has nothing to frame: its camera keeps
       // the default pose until its first layout sets it.
       const refusal = positionsRefusal(positionsOf({ cells: viewer.getPointCount() > 0, layout: viewer.hasLayout(viewId) }), 'reset the camera');
-      if (refusal !== null) throw new ActionRefused(refusal, { code: 'unavailable' });
+      if (refusal !== null) throw new ActionRefused(refusal, { code: 'no-positions' });
       resetViewCamera(viewId);
       return withViewLabel(viewLabelOf(viewer, viewId), { view });
     }),
@@ -375,7 +419,7 @@ export function initCameraControls({ viewer, dom, callbacks }) {
         projectileNotificationId = null;
       }
       const generation = ++operationGeneration;
-      const readyNotifId = notifications.loading('Preparing projectiles…', { category: 'spatial' });
+      const readyNotifId = notifications.loading('Prepare projectiles', { category: 'spatial' });
       projectileNotificationId = readyNotifId;
       viewer.setProjectilesEnabled(true, (rawResult) => {
         if (!ownsOperation(generation)) return;
@@ -481,20 +525,16 @@ export function initCameraControls({ viewer, dom, callbacks }) {
     pointerLockCheckbox.checked = false;
     projectilesEnabledCheckbox.checked = false;
 
-    const exactFailures = [...new Set(failures)];
-    if (exactFailures.length === 1) throw exactFailures[0];
-    if (exactFailures.length > 1) {
-      throw new AggregateError(
-        exactFailures,
-        'Camera controls failed to release every owned resource.'
-      );
-    }
+    throwCombined(failures, 'Camera controls failed to release every owned resource.');
   }
 
   return {
     toggleNavigationPanels,
     syncNavigationMode,
     setCameraPathPlaying,
+    captureOpenedCameras,
+    forgetOpenedCameras,
+    resetViewCamera,
     updateLookSensitivity: navigation.updateLookSensitivity,
     updateMoveSpeed: navigation.updateMoveSpeed,
     updateOrbitKeySpeed: navigation.updateOrbitKeySpeed,

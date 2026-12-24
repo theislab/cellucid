@@ -71,23 +71,31 @@
 
 import { isArrayNode, isGroup } from '../../formats/store.js';
 import { child } from './elements.js';
-import { fmix32 } from '../cell-identity.js';
+import { fmix32 } from '../../numerics/rng.js';
 import { allocateTypedArray } from '../../utils/large-arrays.js';
 import { decodePoolStats } from '../../formats/io/decode-pool.js';
 import { loadedRoundTripMs } from '../../formats/io/link.js';
 import { measureOf } from '../../utils/machine.js';
 import { geneSampleRequestOf } from '../cell-subset-policy.js';
+import { bestGuessEmbeddingSlots, defaultEmbeddingSlots, hasEmbedding } from '../data-mapping.js';
+import { openingSlot } from '../data-mapping-candidates.js';
 
-/** The `obsm` array a first view draws when the file names none: an embedding of 2 or 3 columns, UMAP first. */
+/**
+ * The `obsm` array the first view draws and how many of its columns, by the
+ * names the file stores (`openingSlot`). One that the launch defaults name
+ * instead is priced as this one: reading its name would cost a request
+ * before the price is known.
+ */
 function firstViewEmbedding(root, nObs) {
   const obsm = child(root, 'obsm');
   if (!isGroup(obsm)) return null;
-  const keys = obsm.keys();
-  for (const key of [...['X_umap', 'X_tsne', 'X_pca'].filter(name => keys.includes(name)), ...keys]) {
-    const node = obsm.get(key);
-    if (isArrayNode(node) && node.shape[0] === nObs && node.shape.length === 2 && node.shape[1] >= 2) return node;
-  }
-  return null;
+  const entries = obsm.keys().map(key => ({ key, node: obsm.get(key) }))
+    .filter(({ node }) => isArrayNode(node) && node.shape.length === 2 && node.shape[0] === nObs)
+    .map(({ key, node }) => ({ key, width: node.shape[1], usable: true, reason: null }));
+  const { slots } = bestGuessEmbeddingSlots(entries, { filled: defaultEmbeddingSlots(entries) });
+  if (!hasEmbedding(slots)) return null;
+  const { key, columns } = slots[openingSlot(slots)];
+  return { array: obsm.get(key), columns: columns.length };
 }
 
 /**
@@ -123,9 +131,9 @@ function firstViewEmbedding(root, nObs) {
  *   byte. Null when the file has no embedding to draw
  */
 export async function firstViewCost(root, nObs, fileRows, target, readOptions = {}, { measureDecode = false } = {}) {
-  const embedding = firstViewEmbedding(root, nObs);
-  if (embedding === null || nObs === 0) return null;
-  const columns = Math.min(3, embedding.shape[1]);
+  const drawn = firstViewEmbedding(root, nObs);
+  if (drawn === null || nObs === 0) return null;
+  const { array: embedding, columns } = drawn;
   const chunkRows = Array.isArray(embedding.chunks) && embedding.chunks[0] > 0 ? Math.min(nObs, embedding.chunks[0]) : nObs;
   const chunkCount = Math.ceil(nObs / chunkRows);
   const valueBytes = (embedding.dtype?.bytes ?? 8) * columns * nObs;
@@ -473,13 +481,6 @@ export async function planProgressiveOpening(resolution, { nObs, costOf, link, d
 }
 
 /**
- * The plan of a subsample grown from few chunks (module doc), or null when
- * it does not bring the first view forward at least twice as soon as
- * `against` (the priority order's first view; null: it is not
- * progressive, and every cell is what it is weighed against). Steps end
- * at chunk boundaries, so each chunk is read by one step.
- */
-/**
  * Whether a growth of a share would put all its cells on the map later
  * than one reading of them (`plan.wholeMs`): a share never costs more than
  * everything, judged by when the cells asked for are all shown, not by the
@@ -497,6 +498,13 @@ function grownLater(resolution, plan, link) {
   return plan.wholeMs + plan.steps.length * roundTrip > plan.wholeMs;
 }
 
+/**
+ * The plan of a subsample grown from few chunks (module doc), or null when
+ * it does not bring the first view forward at least twice as soon as
+ * `against` (the priority order's first view; null: it is not
+ * progressive, and every cell is what it is weighed against). Steps end
+ * at chunk boundaries, so each chunk is read by one step.
+ */
 function chunkedPlan(resolution, cost, { link, decoding, msPerCell, targetMs, against, wholeMs }) {
   const { spec, kept } = resolution;
   const chunks = { rows: cost.chunkRows, seed: spec.seed };

@@ -1,14 +1,20 @@
 /**
  * Replaying a history on another dataset (`assets/js/app/history/replay.js`,
  * `history.replay`): the steps of a saved history's main branch are applied
- * again by name, in a new tracker whose start names where they come from; every
+ * again by name, in a new history whose start names where they come from; every
  * step that does not match is kept there, flagged with the reason, and
  * reported; a step flagged where it was recorded is reported, not
- * dispatched; a change made outside the steps is skipped; a stop leaves the
- * steps applied before it and nothing half applied; the tracker in use
+ * dispatched; a change made outside the steps is skipped; a step that holds
+ * an array of cells is reported elsewhere and applied whole on its own
+ * dataset; a stop leaves the steps applied before it and nothing half
+ * applied, and a replay that breaks off says how far it came; the history in use
  * before keeps its steps. A session file is read whole and checked as a file,
  * never against the dataset shown. An array a replayed step made under
- * another key (a modality's own included) is named so by the steps after it.
+ * another key (a modality's own included) is named so by the steps after it;
+ * so is a column or a category of a dataset that holds an earlier apply's
+ * names, and a field a step makes of one. Groups an analysis was given
+ * without their field are those of the field they were chosen of. A step that
+ * names a cluster by its number is applied, and its note says to check it.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -16,11 +22,16 @@ import test from 'node:test';
 import { createActionCatalog, defineAction } from '../assets/js/app/actions/catalog.js';
 import { ActionRefused, createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { createDomainRegistry } from '../assets/js/app/actions/domains.js';
-import { createHistory } from '../assets/js/app/history/history.js';
+import { createHistoryController } from '../assets/js/app/history/history.js';
+import { analysisActions } from '../assets/js/app/actions/definitions/analysis.js';
 import { computeActions } from '../assets/js/app/actions/definitions/compute.js';
-import { arraysOfOutcome, mapParams, mappingWithArrays, readReplayPlan, replayPlanOf, summarizeReplay } from '../assets/js/app/history/replay.js';
+import { fieldActions } from '../assets/js/app/actions/definitions/fields.js';
+import { CATEGORY_LABEL } from '../assets/js/app/actions/definitions/params.js';
+import { filterActions } from '../assets/js/app/actions/definitions/filters.js';
+import { arraysOfOutcome, mapParams, mappingWith, mappingWithArrays, readReplayPlan, replayPlanOf, summarizeReplay } from '../assets/js/app/history/replay.js';
 import { openHistoryFile } from '../assets/js/app/session/history-file.js';
 import { SAVE_DEFAULTS, writeSharedHistory } from '../assets/js/app/session/share-scope.js';
+import { SAME_CELLS } from '../assets/js/app/session/same-cells.js';
 import { onAbort } from '../assets/js/utils/abort.js';
 import { HEADER } from './helpers/history-fixtures.mjs';
 
@@ -34,7 +45,7 @@ const DEFINITIONS = [
     type: 'filter.hide', title: 'Hide a category', summary: 'Hide a category of a field.', group: 'Filters',
     params: {
       type: 'object', additionalProperties: false, required: ['field', 'category'],
-      properties: { field: { type: 'string' }, category: { type: 'string' } },
+      properties: { field: { type: 'string', 'x-array': 'obs' }, category: CATEGORY_LABEL },
     },
     touches: ['filters'], reads: [], effect: 'state', describe: p => `Hid ${p.category} of ${p.field}`, code: p => `hide(${JSON.stringify(p.category)})`,
   }),
@@ -43,10 +54,19 @@ const DEFINITIONS = [
     params: { type: 'object', additionalProperties: false, properties: {} },
     touches: ['filters'], reads: [], effect: 'state', describe: () => 'Filtered slowly', code: () => 'slow()',
   }),
+  // As a box or a lasso records its cells: one typed array of original positions.
+  defineAction({
+    type: 'cells.keep', title: 'Keep cells', summary: 'Show only the cells listed.', group: 'Filters',
+    params: { type: 'object', additionalProperties: false, required: ['cells'], properties: { cells: { type: 'array', items: { type: 'integer', minimum: 0 }, 'x-cells': true } } },
+    touches: ['filters'], reads: [], effect: 'state', describe: p => `Kept ${p.cells.length} cells`, code: () => 'keep()',
+  }),
 ];
 
-/** One dataset's page: its fields with their categories, two domains, the three actions. */
-function datasetPage({ id, name, fields }) {
+/**
+ * One dataset's page: its fields with their categories, two domains, the three actions. A file here is saved with one
+ * header, which says it is of dataset A's cells; `cells` is what the page answers when asked whether they are its own.
+ */
+function datasetPage({ id, name, fields, cells = id === 'dataset-a' ? SAME_CELLS : { same: false, why: 'names' } }) {
   const state = { colors: { by: null }, filters: { hidden: [] } };
   const domains = createDomainRegistry();
   domains.provide('colors', { capture: () => ({ ...state.colors }), restore: value => { state.colors = { ...value }; } });
@@ -59,7 +79,7 @@ function datasetPage({ id, name, fields }) {
   const calls = [];
   const fieldOf = key => {
     if (!Object.hasOwn(fields, key)) {
-      throw new ActionRefused(`There is no field "${key}"; the fields are ${Object.keys(fields).map(k => `"${k}"`).join(', ')}.`, { code: 'no-target' });
+      throw new ActionRefused(`There is no field "${key}"; the fields are ${Object.keys(fields).map(k => `"${k}"`).join(', ')}.`, { code: 'no-such-field' });
     }
     return fields[key];
   };
@@ -74,9 +94,14 @@ function datasetPage({ id, name, fields }) {
     // A half change first: a refusal after it must leave nothing behind.
     state.filters = { hidden: [...state.filters.hidden, `${field}:${category}`] };
     if (!fieldOf(field).includes(category)) {
-      throw new ActionRefused(`There is no category "${category}" in ${field}; its categories are ${fieldOf(field).map(c => `"${c}"`).join(', ')}.`, { code: 'no-target' });
+      throw new ActionRefused(`There is no category "${category}" in ${field}; its categories are ${fieldOf(field).map(c => `"${c}"`).join(', ')}.`, { code: 'no-such-category' });
     }
     return { hidden: 1 };
+  });
+  dispatcher.provide('cells.keep', ({ cells }) => {
+    calls.push(['cells.keep', cells.constructor.name, [...cells]]);
+    state.filters = { hidden: [...state.filters.hidden, `all but ${cells.length}`] };
+    return { kept: cells.length };
   });
   let slowStarted = null;
   const slowStart = new Promise(resolve => { slowStarted = resolve; });
@@ -87,13 +112,15 @@ function datasetPage({ id, name, fields }) {
   });
   let n = 0;
   let t = 1000;
-  const history = createHistory({
-    dispatcher, domains, dataset: { id, name, cellOrder: null }, newTrackerId: () => `t-00000000-0000-4000-8000-${String(++trackerNumber).padStart(12, '0')}`, now: () => ++t,
+  const history = createHistoryController({
+    cellsHere: async () => cells,
+    genesHere: () => true,
+    dispatcher, domains, dataset: { id, name, cellOrder: null }, newHistoryId: () => `t-00000000-0000-4000-8000-${String(++historyNumber).padStart(12, '0')}`, now: () => ++t,
   });
   return { state, domains, dispatcher, history, calls, slowStart };
 }
 
-let trackerNumber = 0;
+let historyNumber = 0;
 
 const A_FIELDS = { cell_type: ['alpha', 'beta', 'gamma'], score: [] };
 const B_FIELDS = { cell_type: ['gamma', 'zz-1'], score: [] };
@@ -101,7 +128,7 @@ const B_FIELDS = { cell_type: ['gamma', 'zz-1'], score: [] };
 /** Dataset A's recorded history: color, hide beta, hide gamma, a change made outside, color by a gene A has. */
 async function recordedOnA() {
   const a = datasetPage({ id: 'dataset-a', name: 'Dataset A', fields: { ...A_FIELDS, CD3E: [] } });
-  await a.history.startTracker({ name: 'Annotation' });
+  await a.history.startHistory({ name: 'Annotation' });
   await a.dispatcher.dispatch('color.by', { field: 'cell_type' });
   await a.dispatcher.dispatch('filter.hide', { field: 'cell_type', category: 'beta' });
   await a.dispatcher.dispatch('filter.hide', { field: 'cell_type', category: 'gamma' });
@@ -111,18 +138,33 @@ async function recordedOnA() {
   return a;
 }
 
-/** Dataset B open, with its own tracker and one step of its own. */
+/** A page's history as a Save writes it to a file. */
+async function fileOf({ history, dispatcher }) {
+  const whole = await history.readWhole();
+  try {
+    const { blob } = await writeSharedHistory({
+      snapshot: whole.snapshot, shown: whole.shown, valueOf: whole.valueOf, staleAt: whole.staleAt,
+      choice: SAVE_DEFAULTS, header: HEADER, catalog: dispatcher.catalog, version: '0.9.6',
+      newHistoryId: () => 't-00000000-0000-4000-8000-0000000000ff', now: Date.parse(HEADER.createdAt),
+    });
+    return blob;
+  } finally {
+    whole.release();
+  }
+}
+
+/** Dataset B open, with its own history and one step of its own. */
 async function openB() {
   const b = datasetPage({ id: 'dataset-b', name: 'Dataset B', fields: B_FIELDS });
-  await b.history.startTracker({ name: 'Mine' });
+  await b.history.startHistory({ name: 'Mine' });
   await b.dispatcher.dispatch('color.by', { field: 'score' });
   return b;
 }
 
-test('a saved history\'s plan is its main branch (or one named), root left out, linked to its tracker', async () => {
+test('a saved history\'s plan is its main branch (or one named), root left out, linked to its history', async () => {
   const a = await recordedOnA();
   const tip = a.history.active.headId;
-  const trackerId = a.history.active.id;
+  const historyId = a.history.active.id;
   // Another branch: undone, then another step. The plan follows main, whatever is shown.
   await a.history.undo();
   await a.dispatcher.dispatch('color.by', { field: 'score' });
@@ -132,40 +174,41 @@ test('a saved history\'s plan is its main branch (or one named), root left out, 
   ]);
   assert.deepEqual(plan.from, {
     dataset: { id: 'dataset-a', name: 'Dataset A' },
-    tracker: { id: trackerId, name: 'Annotation' },
+    history: { id: historyId, name: 'Annotation' },
     branch: { id: 'b0', name: 'Main' },
     step: tip, file: null, saved: null,
   });
   const other = replayPlanOf(a.history.snapshot(), { branch: 'Branch 1' });
   assert.equal(other.steps.at(-1).label, 'Colored by score');
-  assert.throws(() => replayPlanOf(a.history.snapshot(), { branch: 'Nope' }), /has no branch "Nope"; its branches are "Main", "Branch 1"/);
+  assert.throws(() => replayPlanOf(a.history.snapshot(), { branch: 'Nope' }), error => error.code === 'replay-branch-unknown'
+    && ['Nope', 'Main', 'Branch 1'].every(name => error.message.includes(`"${name}"`)));
   assert.equal(plan.name, 'Replay of Dataset A');
-  assert.throws(() => replayPlanOf({ activeTracker: 'nope', trackers: [] }), /active tracker it does not hold/);
+  assert.throws(() => replayPlanOf({ activeHistory: 'nope', histories: [] }), { code: 'replay-active-history-missing' });
 });
 
-test('replaying on another dataset: a new tracker linked to the original, every step by name, what did not match kept and reported', async () => {
+test('replaying on another dataset: a new history linked to the original, every step by name, what did not match kept and reported', async () => {
   const a = await recordedOnA();
   const b = await openB();
-  const before = b.history.snapshot().trackers[0];
+  const before = b.history.snapshot().histories[0];
   const shownBefore = { colors: { ...b.state.colors }, filters: { hidden: [...b.state.filters.hidden] } };
   const seen = [];
-  const { tracker, report } = await b.history.replay(replayPlanOf(a.history.snapshot()), {
+  const { history, report } = await b.history.replay(replayPlanOf(a.history.snapshot()), {
     onStep: (entry, index, total) => seen.push([entry.outcome, index, total]),
   });
 
-  // A new tracker, in use, linked to A's; B's own tracker is as it was.
-  assert.equal(b.history.trackers().length, 2);
+  // A new history, in use, linked to A's; B's own history is as it was.
+  assert.equal(b.history.histories().length, 2);
   const tree = b.history.active;
-  assert.equal(tree.id, tracker);
+  assert.equal(tree.id, history);
   assert.equal(tree.name, 'Replay of Dataset A');
   assert.deepEqual(tree.start.from, {
-    dataset: { id: 'dataset-a', name: 'Dataset A' }, tracker: { id: a.history.active.id, name: 'Annotation' },
+    dataset: { id: 'dataset-a', name: 'Dataset A' }, history: { id: a.history.active.id, name: 'Annotation' },
     branch: { id: 'b0', name: 'Main' }, step: a.history.active.headId, file: null, saved: null,
   });
   assert.equal(tree.start.kind, 'replay');
-  assert.deepEqual(tree.start.report, report, 'the tracker keeps its report');
-  const mine = b.history.trackers().find(t => t.name === 'Mine');
-  assert.deepEqual(b.history.snapshot().trackers.find(t => t.id === mine.id), before);
+  assert.deepEqual(tree.start.report, report, 'the history keeps its report');
+  const mine = b.history.histories().find(t => t.name === 'Mine');
+  assert.deepEqual(b.history.snapshot().histories.find(t => t.id === mine.id), before);
 
   // Every step by name, origin replay; the outside change never dispatched.
   assert.deepEqual(b.calls.slice(1), [
@@ -184,7 +227,7 @@ test('replaying on another dataset: a new tracker linked to the original, every 
   assert.deepEqual(b.state.colors, { by: 'cell_type' });
   assert.deepEqual(b.state.filters, { hidden: ['cell_type:gamma'] });
 
-  // The new tracker holds every replayed step, the unmatched ones flagged with the reason and no change.
+  // The new history holds every replayed step, the unmatched ones flagged with the reason and no change.
   const steps = [...tree.steps.values()].slice(1);
   assert.deepEqual(steps.map(step => [step.label, step.by.origin, step.status, step.reason, step.touches]), [
     ['Colored by cell_type', 'replay', 'applied', null, ['colors']],
@@ -196,7 +239,7 @@ test('replaying on another dataset: a new tracker linked to the original, every 
   // Each replayed step names the step it was made from.
   assert.deepEqual(steps.map(step => step.replayOf.step), [report[0].source, report[1].source, report[2].source, report[4].source]);
   assert.deepEqual(summarizeReplay(report), {
-    total: 5, applied: 2, unchanged: 0, unmatched: 2, skipped: 1, stopped: 0,
+    total: 5, applied: 2, unchanged: 0, unmatched: 2, skipped: 1, stopped: 0, noted: 0,
     text: 'Replayed 5 steps: 2 applied; 2 steps did not match; 1 change made outside the steps was skipped.', tone: 'warning',
   });
 
@@ -210,17 +253,41 @@ test('replaying on another dataset: a new tracker linked to the original, every 
   assert.deepEqual(b.state.colors, shownBefore.colors);
   assert.equal(await b.history.undo(), false);
 
-  // The tracker used before shows its own state again, untouched.
+  // The history used before shows its own state again, untouched.
   await b.history.redo();
-  await b.history.useTracker(mine.id);
+  await b.history.useHistory(mine.id);
   assert.deepEqual(b.state.colors, { by: 'score' });
-  assert.deepEqual(b.history.snapshot().trackers.find(t => t.id === mine.id), before);
+  assert.deepEqual(b.history.snapshot().histories.find(t => t.id === mine.id), before);
+});
+
+test('a step that names a cluster by its number is applied on another dataset with a note to check it, unless the person mapped it; on its own cells there is none', async () => {
+  const page = (id, leiden, cells) => datasetPage({ id, name: id, fields: { leiden }, cells });
+  const a = page('dataset-a', ['0', '3', 'ductal-2']);
+  await a.history.startHistory({ name: 'Annotated' });
+  for (const category of ['0', '3', 'ductal-2']) await a.dispatcher.dispatch('filter.hide', { field: 'leiden', category });
+  const plan = replayPlanOf(a.history.snapshot());
+
+  const b = page('dataset-b', ['0', '7', 'ductal-2']);
+  await b.history.startHistory({ name: 'Mine' });
+  const { report } = await b.history.replay({ ...plan, mapping: { fields: [], categories: [{ field: 'leiden', from: '3', to: '7' }], genes: [] } });
+  assert.deepEqual(report.map(entry => [entry.outcome, entry.note === null]), [['applied', false], ['applied', true], ['applied', true]]);
+  assert.ok(report[0].note.includes('"0" in leiden'), report[0].note);
+  const summary = summarizeReplay(report);
+  assert.deepEqual([summary.noted, summary.tone], [1, 'warning']);
+
+  // The same id says nothing: a subset keeps it, and its clusters may be numbered anew.
+  for (const [cells, noted] of [[SAME_CELLS, 0], [{ same: false, why: 'count', there: 600, here: 300 }, 2]]) {
+    const again = page('dataset-a', ['0', '3', 'ductal-2'], cells);
+    await again.history.startHistory({ name: 'Mine' });
+    const replayed = (await again.history.replay({ ...plan, savedOn: HEADER })).report;
+    assert.deepEqual([replayed.map(entry => entry.outcome), summarizeReplay(replayed).noted], [['applied', 'applied', 'applied'], noted]);
+  }
 });
 
 test('a step flagged where it was recorded is reported and kept flagged, not dispatched', async () => {
   const a = await recordedOnA();
   const saved = a.history.snapshot();
-  const step = saved.trackers[0].steps.find(s => s.label === 'Hid gamma of cell_type');
+  const step = saved.histories[0].steps.find(s => s.label === 'Hid gamma of cell_type');
   step.status = 'unapplicable';
   step.reason = 'There is no field "cell_type".';
   const b = await openB();
@@ -245,20 +312,20 @@ test('a step that changes nothing here is reported unchanged and is no step', as
 
 test('a stopped replay keeps the steps applied before the stop, and the step stopped inside changes nothing', async () => {
   const a = datasetPage({ id: 'dataset-a', name: 'Dataset A', fields: A_FIELDS });
-  await a.history.startTracker({ name: 'Slow' });
+  await a.history.startHistory({ name: 'Slow' });
   await a.dispatcher.dispatch('color.by', { field: 'cell_type' });
   // A step recorded as a slow filter would be: the saved history only names it.
   const saved = a.history.snapshot();
-  const tracker = saved.trackers[0];
-  const head = tracker.steps.find(s => s.id === tracker.headId);
+  const history = saved.histories[0];
+  const head = history.steps.find(s => s.id === history.headId);
   const slow = { ...head, id: 's9', parent: head.id, children: [], type: 'filter.slow', params: {}, label: 'Filtered slowly', touches: [], before: {}, after: {} };
   const after = { ...slow, id: 's10', parent: 's9', type: 'filter.hide', params: { field: 'cell_type', category: 'gamma' }, label: 'Hid gamma of cell_type' };
   slow.children = ['s10'];
   head.children = ['s9'];
-  tracker.steps.push(slow, after);
-  tracker.headId = 's10';
-  tracker.branches[0].tip = 's10';
-  tracker.nextStep = 11;
+  history.steps.push(slow, after);
+  history.headId = 's10';
+  history.branches[0].tip = 's10';
+  history.nextStep = 11;
 
   const b = await openB();
   const controller = new AbortController();
@@ -275,21 +342,59 @@ test('a stopped replay keeps the steps applied before the stop, and the step sto
   assert.equal(b.calls.some(([type]) => type === 'filter.hide'), false, 'nothing after the stop is dispatched');
 });
 
-test('a replay is refused before any tracker starts, and a replay with nothing to name is refused', async () => {
+test('a step that holds an array of cells, read from a file, is reported on another dataset and applied whole on its own', async () => {
+  const a = datasetPage({ id: 'dataset-a', name: 'Dataset A', fields: A_FIELDS });
+  await a.history.startHistory({ name: 'A box' });
+  await a.dispatcher.dispatch('color.by', { field: 'cell_type' });
+  await a.dispatcher.dispatch('cells.keep', { cells: Uint32Array.of(0, 2, 5) });
+  await a.dispatcher.dispatch('filter.hide', { field: 'cell_type', category: 'gamma' });
+  const blob = await fileOf(a);
+  const replayedOn = async page => {
+    const file = await openHistoryFile(blob, { signal: null, onProgress: null });
+    return (await page.history.replay(await readReplayPlan({ ...file, header: file.manifest }))).report.map(entry => entry.outcome);
+  };
+
+  // The page there has never held those cells: the step is kept with them, flagged, and the steps after it go on.
+  const b = await openB();
+  assert.deepEqual(await replayedOn(b), ['applied', 'unmatched', 'applied']);
+  const kept = [...b.history.active.steps.values()].find(step => step.type === 'cells.keep');
+  assert.equal(kept.status, 'unapplicable');
+  assert.deepEqual(await b.history.paramsOf(kept), { cells: Uint32Array.of(0, 2, 5) });
+
+  const again = datasetPage({ id: 'dataset-a', name: 'Dataset A', fields: A_FIELDS });
+  await again.history.startHistory({ name: 'Again' });
+  assert.deepEqual(await replayedOn(again), ['applied', 'applied', 'applied']);
+  assert.deepEqual(again.calls.filter(([type]) => type === 'cells.keep'), [['cells.keep', 'Uint32Array', [0, 2, 5]]]);
+});
+
+test('a replay that breaks off keeps the steps it made, and its report says how far it came', async () => {
+  const a = await recordedOnA();
+  const again = datasetPage({ id: 'dataset-a', name: 'Dataset A', fields: { ...A_FIELDS, CD3E: [] } });
+  await again.history.startHistory({ name: 'Again' });
+  // The values of the change made outside the steps cannot be read.
+  const values = { has() { throw new Error('The file ends here.'); } };
+  await assert.rejects(again.history.replay({ ...replayPlanOf(a.history.snapshot()), savedOn: HEADER, values }), /The file ends here/);
+  const { start, steps } = again.history.active;
+  assert.deepEqual(start.report.map(entry => entry.outcome), ['applied', 'applied', 'applied', 'stopped', 'stopped']);
+  assert.equal([...steps.values()].length, 4, 'the opening and the three steps made');
+  assert.equal(summarizeReplay(start.report).text, 'Replay stopped: 3 of 5 steps applied.');
+});
+
+test('a replay is refused before any history starts, and a replay with nothing to name is refused', async () => {
   const b = datasetPage({ id: 'dataset-b', name: 'Dataset B', fields: B_FIELDS });
   const from = {
-    dataset: { id: 'a', name: 'A' }, tracker: { id: 't-00000000-0000-4000-8000-999999999999', name: 'T' },
+    dataset: { id: 'a', name: 'A' }, history: { id: 't-00000000-0000-4000-8000-999999999999', name: 'T' },
     branch: { id: 'b0', name: 'Main' }, step: 's0', file: null, saved: null,
   };
   const plan = { steps: [], from, name: 'Replay of A' };
-  await assert.rejects(b.history.replay(plan), /no tracker yet/);
-  await b.history.startTracker();
-  assert.throws(() => b.history.replay({ ...plan, from: null }), /names the tracker its steps come from/);
-  assert.throws(() => b.history.replay({ ...plan, steps: null }), /names the steps/);
+  await assert.rejects(b.history.replay(plan), { code: 'history-not-started' });
+  await b.history.startHistory();
+  assert.throws(() => b.history.replay({ ...plan, from: null }), { code: 'history-replay-source' });
+  assert.throws(() => b.history.replay({ ...plan, steps: null }), { code: 'history-replay-steps' });
   const { report } = await b.history.replay(plan);
   assert.deepEqual(report, []);
   assert.equal(summarizeReplay(report).text, 'Replayed: the history has no steps.');
-  assert.equal(b.history.active.start.from.tracker.name, 'T');
+  assert.equal(b.history.active.start.from.history.name, 'T');
 });
 
 test('a person\'s action waits until the replay ends, so it never lands between replayed steps', async () => {
@@ -305,11 +410,7 @@ test('a person\'s action waits until the replay ends, so it never lands between 
 
 test('a session file of another dataset is read whole, checked as a file, and replayed by name; nothing of its values is put back', async () => {
   const a = await recordedOnA();
-  const { blob } = await writeSharedHistory({
-    snapshot: a.history.snapshot(), shown: a.history.shownHashes(), valueOf: hash => a.history.pool.get(hash), staleAt: a.history.staleAt,
-    choice: SAVE_DEFAULTS, header: HEADER, catalog: a.dispatcher.catalog, version: '0.9.6',
-    newTrackerId: () => 't-00000000-0000-4000-8000-0000000000ff', now: Date.parse(HEADER.createdAt),
-  });
+  const blob = await fileOf(a);
   const b = await openB();
   const file = await openHistoryFile(blob, { signal: null, onProgress: null });
   const plan = await readReplayPlan(file);
@@ -317,24 +418,20 @@ test('a session file of another dataset is read whole, checked as a file, and re
   assert.deepEqual(report.map(entry => entry.outcome), ['applied', 'unmatched', 'applied', 'skipped', 'unmatched']);
   assert.deepEqual(b.state.colors, { by: 'cell_type' });
   // The color A's outside change left is A's own value: B never holds it.
-  const outside = a.history.snapshot().trackers[0].steps.find(step => step.label === 'Changed outside the history');
+  const outside = a.history.snapshot().histories[0].steps.find(step => step.label === 'Changed outside the history');
   assert.equal(b.history.pool.has(outside.after.colors), false);
 
   // A damaged file is refused before anything is replayed.
   const bytes = new Uint8Array(await blob.arrayBuffer());
   bytes[bytes.length - 5] ^= 0xff;
-  const trackersBefore = b.history.trackers().length;
+  const historiesBefore = b.history.histories().length;
   await assert.rejects(async () => readReplayPlan(await openHistoryFile(new Blob([bytes]), { signal: null, onProgress: null })));
-  assert.equal(b.history.trackers().length, trackersBefore);
+  assert.equal(b.history.histories().length, historiesBefore);
 });
 
 test('a step of an action this catalogue cannot replay as recorded is shown, its values put back, and never dispatched: the import counts it, a replay of the file and a delete flag it', async () => {
   const a = await recordedOnA();
-  const { blob } = await writeSharedHistory({
-    snapshot: a.history.snapshot(), shown: a.history.shownHashes(), valueOf: hash => a.history.pool.get(hash), staleAt: a.history.staleAt,
-    choice: SAVE_DEFAULTS, header: HEADER, catalog: a.dispatcher.catalog, version: '0.9.6',
-    newTrackerId: () => 't-00000000-0000-4000-8000-0000000000ff', now: Date.parse(HEADER.createdAt),
-  });
+  const blob = await fileOf(a);
   // The file as another build of 0.9.6 wrote it: color.by at the version this catalogue is at, with another parameters shape.
   const opened = () => openHistoryFile(blob, { signal: null, onProgress: null });
   const { manifest } = await opened();
@@ -351,10 +448,10 @@ test('a step of an action this catalogue cannot replay as recorded is shown, its
 
   // Its import on its own dataset: every step shown, the head's values put back, the colorings counted.
   const here = datasetPage({ id: 'dataset-a', name: 'Dataset A', fields: { ...A_FIELDS, CD3E: [] } });
-  await here.history.startTracker({ name: 'Mine' });
+  await here.history.startHistory({ name: 'Mine' });
   const file = await opened();
   const eager = await file.readEager();
-  const imported = await here.history.importTrackers(eager.history, { file: 'annotation.cellucid-session', values: eager.values, rest: () => file.readRest(), stamps });
+  const imported = await here.history.importHistories(eager.history, { file: 'annotation.cellucid-session', values: eager.values, rest: () => file.readRest(), stamps });
   assert.deepEqual(imported.foreign, [{ reason: sentence, steps: 2 }]);
   assert.deepEqual(here.state.colors, { by: 'CD3E' });
   // The first coloring deleted: the coloring after it would be applied again, and is flagged instead.
@@ -371,7 +468,7 @@ test('reading a plan cancels its source on a failure and on a stop', async () =>
       if (failAt === 'eager') throw new Error('eager failed');
       return {
         history: {
-          activeTracker: 't', trackers: [{
+          activeHistory: 't', histories: [{
             id: 't', name: 'T', dataset: null, rootId: 's0', headId: 's0', mainBranch: 'b0',
             branches: [{ id: 'b0', name: 'Main', base: null, tip: 's0' }],
             steps: [{ id: 's0', parent: null, kind: 'root', type: null, label: 'Opened' }],
@@ -415,4 +512,264 @@ test('a modality\'s arrays a replayed step made under other keys are named so by
   assert.deepEqual(mapParams(remove, { result: 'adt:var/n_cells_by_counts' }, mapping), { result: 'adt:var/n_cells_by_counts' });
   // Outputs of another modality say nothing of which became which.
   assert.equal(mappingWithArrays(null, recorded, { arrays: made.arrays.map(entry => ({ ...entry, modality: entry.modality === undefined ? undefined : 'adt' })) }), null);
+});
+
+/** One page whose fields the person renames, and their categories, as the app's own definitions name them; `applied`: what earlier applies to its dataset renamed. */
+function labeledPage({ id, columns, applied = [], locked = [] }) {
+  const state = { columns: structuredClone(columns), deleted: {}, hidden: [] };
+  const domains = createDomainRegistry();
+  domains.provide('field-overlays', { capture: () => structuredClone({ columns: state.columns, deleted: state.deleted }), restore: value => Object.assign(state, structuredClone(value)) });
+  domains.provide('filters', { capture: () => [...state.hidden], restore: value => { state.hidden = [...value]; } });
+  for (const missing of domains.missing()) domains.provide(missing, { capture: () => null, restore: () => {} });
+  const types = ['field.rename', 'field.duplicate', 'field.cut', 'field.combine', 'category.rename', 'category.merge', 'filter.category.visibility'];
+  const dispatcher = createActionDispatcher({ catalog: createActionCatalog([...fieldActions, ...filterActions].filter(({ type }) => types.includes(type))) });
+  const columnOf = ({ key }) => {
+    if (Object.hasOwn(state.columns, key)) return state.columns[key];
+    throw new ActionRefused(`There is no field "${key}".`, { code: 'no-such-field', missing: { kind: 'field', name: key, field: null } });
+  };
+  const placeOf = (field, category) => {
+    const place = columnOf(field).indexOf(category);
+    if (place >= 0) return place;
+    throw new ActionRefused(`"${field.key}" has no category "${category}".`, { code: 'no-such-category', missing: { kind: 'category', name: category, field: field.key } });
+  };
+  const freeName = name => (Object.hasOwn(state.columns, name) ? freeName(`${name} 2`) : name);
+  const refuse = (yes, code) => { if (yes) throw new ActionRefused(`Refused: ${code}.`, { code }); };
+  dispatcher.provide('field.rename', ({ field, name }) => {
+    columnOf(field);
+    if (field.key === name) return null;
+    refuse(Object.hasOwn(state.columns, name), 'field-name-taken');
+    state.columns = Object.fromEntries(Object.entries(state.columns).map(([key, labels]) => [key === field.key ? name : key, labels]));
+    return { name };
+  });
+  dispatcher.provide('field.duplicate', ({ field, name }) => {
+    const made = freeName(name ?? `${field.key} (copy)`);
+    state.columns = { ...state.columns, [made]: [...columnOf(field)] };
+    return { name: made };
+  });
+  dispatcher.provide('field.cut', ({ field, edges }) => {
+    const made = freeName(`${field.key} (cut)`);
+    state.columns = { ...state.columns, [made]: ['low', 'high'] };
+    return { name: made, edges, cells: [1, 1], without: 0 };
+  });
+  dispatcher.provide('field.combine', ({ fields, name }) => {
+    const [first, second] = fields.map(columnOf);
+    const made = freeName(name ?? fields.map(({ key }) => key).join(' · '));
+    state.columns = { ...state.columns, [made]: first.flatMap(left => second.map(right => `${left} · ${right}`)) };
+    return { name: made, categories: state.columns[made].length, without: 0 };
+  });
+  dispatcher.provide('category.rename', ({ field, category, name }) => {
+    const place = placeOf(field, category);
+    if (category === name) return null;
+    refuse(columnOf(field).includes(name) || locked.includes(field.key), 'category-name-taken');
+    state.columns = { ...state.columns, [field.key]: columnOf(field).with(place, name) };
+    return { name };
+  });
+  dispatcher.provide('category.merge', ({ field, category, into, label }) => {
+    const [from, to] = [placeOf(field, category), placeOf(field, into)];
+    const merged = label ?? `${category} + ${into}`;
+    const made = freeName(`${field.key} (edited)`);
+    const { [field.key]: whole, ...rest } = state.columns;
+    state.columns = { ...rest, [made]: whole.with(to, merged).toSpliced(from, 1) };
+    state.deleted = { ...state.deleted, [field.key]: whole };
+    return { name: made, merged, in_place: false };
+  });
+  dispatcher.provide('filter.category.visibility', ({ field, categories }) => {
+    categories.forEach(category => placeOf(field, category));
+    state.hidden = [...state.hidden, ...categories.map(category => `${field.key}: ${category}`)];
+    return { shown: 1 };
+  });
+  let t = 1000;
+  const history = createHistoryController({
+    dispatcher, domains, dataset: { id, name: id, cellOrder: null }, now: () => ++t,
+    newHistoryId: () => `t-00000000-0000-4000-8000-${String(++historyNumber).padStart(12, '0')}`,
+    renamedHere: async () => ({ columns: Object.keys(state.columns), applied }),
+  });
+  return { state, dispatcher, history };
+}
+
+/** A history recorded on the dataset as it was: `steps` as `[type, params]`, a field named by its key alone. */
+async function labeledHistory(columns, steps) {
+  const page = labeledPage({ id: 'as-it-was', columns });
+  await page.history.startHistory({ name: 'Labels' });
+  for (const [type, { field, ...params }] of steps) await page.dispatcher.dispatch(type, { field: { source: 'obs', key: field }, ...params });
+  return page;
+}
+
+const renamedCategory = (column, from, to) => ({ kind: 'category', column, from, to });
+const renamedColumn = (from, to) => ({ kind: 'column', column: null, from, to });
+
+/** `recorded` replayed on a dataset that holds `columns` since the applies `renames`, each of `history` (its own by default). */
+async function replayedOn(recorded, columns, renames, { history = recorded.history.active.id, plan = {}, locked = [] } = {}) {
+  const applied = renames.map((renamed, index) => ({ history, step: `s${index + 1}`, branch: 'b0', renamed }));
+  const page = labeledPage({ id: 'as-it-is', columns, applied, locked });
+  await page.history.startHistory({ name: 'Mine' });
+  const { report } = await page.history.replay({ ...replayPlanOf(recorded.history.snapshot()), ...plan });
+  return { columns: page.state.columns, hidden: page.state.hidden, outcomes: report.map(({ outcome }) => outcome), start: page.history.active.start };
+}
+
+test('a history replayed on a dataset that holds an earlier apply\'s names finds each column and category by what it is called there', async () => {
+  const recorded = await labeledHistory({ cluster: ['a', 'b', 'c'], donor: ['d1'] }, [
+    ['filter.category.visibility', { field: 'cluster', categories: ['b'], visible: false }],
+    ['category.rename', { field: 'cluster', category: 'b', name: 'B' }],
+    ['field.rename', { field: 'cluster', name: 'cell_type' }],
+    ['category.rename', { field: 'cell_type', category: 'B', name: 'Bee' }],
+    ['filter.category.visibility', { field: 'cell_type', categories: ['Bee', 'c'], visible: false }],
+  ]);
+  // Applied at its second step, at its third, at its last, and at its last with another history's names since.
+  const asOf2 = await replayedOn(recorded, { cluster: ['a', 'B', 'c'], donor: ['d1'] }, [[renamedCategory('cluster', 'b', 'B')]]);
+  const asOf3 = await replayedOn(recorded, { cell_type: ['a', 'B', 'c'], donor: ['d1'] }, [[renamedColumn('cluster', 'cell_type'), renamedCategory('cell_type', 'b', 'B')]]);
+  const asOf5 = await replayedOn(recorded, { cell_type: ['a', 'Bee', 'c'], donor: ['d1'] }, [[renamedColumn('cluster', 'cell_type'), renamedCategory('cell_type', 'b', 'Bee')]]);
+  const since = await replayedOn(recorded, { type: ['a', 'Bees', 'C'], donor: ['d1'] }, [
+    [renamedColumn('cluster', 'cell_type'), renamedCategory('cell_type', 'b', 'Bee')],
+    [renamedColumn('cell_type', 'type'), renamedCategory('type', 'Bee', 'Bees'), renamedCategory('type', 'c', 'C')],
+  ], { history: 't-another' });
+  assert.deepEqual(asOf2.hidden, ['cluster: B', 'cell_type: Bee', 'cell_type: c']);
+  assert.deepEqual(asOf3.hidden, ['cell_type: B', 'cell_type: Bee', 'cell_type: c']);
+  assert.deepEqual(asOf5.hidden, ['cell_type: Bee', 'cell_type: Bee', 'cell_type: c']);
+  assert.deepEqual(since.hidden, ['type: Bees', 'cell_type: Bee', 'cell_type: C'], 'what no step names keeps its name');
+  for (const { columns, outcomes } of [asOf2, asOf3, asOf5]) {
+    assert.deepEqual(columns, { cell_type: ['a', 'Bee', 'c'], donor: ['d1'] });
+    assert.equal(outcomes.includes('unmatched'), false);
+  }
+  assert.deepEqual(since.columns, { cell_type: ['a', 'Bee', 'C'], donor: ['d1'] });
+  assert.equal(asOf2.start.mapping, null, 'the names found are worked out by each replay, no mapping of the person\'s');
+});
+
+test('names swapped by an earlier apply are read as they were, and a name with two readings matches nothing', async () => {
+  const swap = [
+    ['category.rename', { field: 'cluster', category: 'a', name: 'x' }],
+    ['category.rename', { field: 'cluster', category: 'b', name: 'a' }],
+    ['category.rename', { field: 'cluster', category: 'x', name: 'b' }],
+    ['filter.category.visibility', { field: 'cluster', categories: ['a'], visible: false }],
+  ];
+  const recorded = await labeledHistory({ cluster: ['a', 'b'] }, swap);
+  const swapped = await replayedOn(recorded, { cluster: ['b', 'a'] }, [[renamedCategory('cluster', 'a', 'b'), renamedCategory('cluster', 'b', 'a')]]);
+  assert.deepEqual(swapped.columns, { cluster: ['b', 'a'] }, 'not swapped back');
+  assert.deepEqual(swapped.hidden, ['cluster: a']);
+
+  // Two applies since the history began, each of which it may speak of: `a` was the first category, then the second.
+  const twice = await labeledHistory({ cluster: ['a', 'b'] }, [['filter.category.visibility', { field: 'cluster', categories: ['a'], visible: false }]]);
+  const { outcomes, hidden } = await replayedOn(twice, { cluster: ['one', 'two'] }, [
+    [renamedCategory('cluster', 'a', 'one'), renamedCategory('cluster', 'b', 'a')], [renamedCategory('cluster', 'a', 'two')],
+  ], { history: 't-another' });
+  assert.deepEqual([outcomes, hidden], [['unmatched'], []]);
+});
+
+test('a rename that is refused where its category is leaves the steps after it that category, by the name it keeps; one that finds nothing leaves them their own names', async () => {
+  const recorded = await labeledHistory({ cluster: ['a', 'b'] }, [
+    ['category.rename', { field: 'cluster', category: 'b', name: 'Bee' }],
+    ['filter.category.visibility', { field: 'cluster', categories: ['Bee'], visible: false }],
+  ]);
+  const taken = await replayedOn(recorded, { cluster: ['Bee', 'b'] }, []);
+  assert.deepEqual([taken.outcomes, taken.hidden], [['unmatched', 'applied'], ['cluster: b']]);
+  const chosen = await replayedOn(recorded, { cluster: ['Bee', 'b'] }, [], { plan: { mapping: { fields: [], genes: [], categories: [{ field: 'cluster', from: 'Bee', to: 'Bee' }] } } });
+  assert.deepEqual(chosen.hidden, ['cluster: Bee'], 'the person\'s choice stands');
+  const curated = await replayedOn(recorded, { cluster: ['a', 'Bee'] }, []);
+  assert.deepEqual([curated.outcomes, curated.hidden], [['unmatched', 'applied'], ['cluster: Bee']]);
+});
+
+test('a field a replayed step makes of one called otherwise is found by its name there, its categories too', async () => {
+  const recorded = await labeledHistory({ cluster: ['a', 'b', 'c'] }, [
+    ['category.merge', { field: 'cluster', category: 'a', into: 'b' }],
+    ['filter.category.visibility', { field: 'cluster (edited)', categories: ['a + b', 'c'], visible: false }],
+    ['field.duplicate', { field: 'cluster (edited)' }],
+    ['filter.category.visibility', { field: 'cluster (edited) (copy)', categories: ['c'], visible: false }],
+  ]);
+  const { outcomes, hidden } = await replayedOn(recorded, { cell_type: ['a', 'B', 'C'] }, [
+    [renamedColumn('cluster', 'cell_type'), renamedCategory('cell_type', 'b', 'B'), renamedCategory('cell_type', 'c', 'C')],
+  ]);
+  assert.deepEqual(outcomes, ['applied', 'applied', 'applied', 'applied']);
+  assert.deepEqual(hidden, ['cell_type (edited): a + B', 'cell_type (edited): C', 'cell_type (edited) (copy): C']);
+});
+
+test('a replayed combination is of the columns as they are called there, and is found by its name there', async () => {
+  const recorded = labeledPage({ id: 'as-it-was', columns: { cluster: ['a', 'b'], arm: ['x'] } });
+  await recorded.history.startHistory({ name: 'Labels' });
+  await recorded.dispatcher.dispatch('field.combine', { fields: ['cluster', 'arm'].map(key => ({ source: 'obs', key })) });
+  await recorded.dispatcher.dispatch('filter.category.visibility', { field: { source: 'obs', key: 'cluster · arm' }, categories: ['b · x'], visible: false });
+  const there = await replayedOn(recorded, { cell_type: ['a', 'b'], arm: ['x'] }, [[renamedColumn('cluster', 'cell_type')]]);
+  assert.deepEqual([there.outcomes, there.hidden], [['applied', 'applied'], ['cell_type · arm: b · x']]);
+  // A category called otherwise there gives a combination called otherwise: the step that named it is told, never guessed.
+  const other = await replayedOn(recorded, { cluster: ['a', 'B'], arm: ['x'] }, [[renamedCategory('cluster', 'b', 'B')]]);
+  assert.deepEqual([other.outcomes, other.columns['cluster · arm'], other.hidden], [['applied', 'unmatched'], ['a · x', 'B · x'], []]);
+});
+
+test('the ranges a replayed step cuts from a gene are found as the column they are there', async () => {
+  const recorded = labeledPage({ id: 'as-it-was', columns: { cluster: ['a'] } });
+  await recorded.history.startHistory({ name: 'Labels' });
+  await recorded.dispatcher.dispatch('field.cut', { field: { source: 'var', key: 'CD3E' }, edges: [0] });
+  await recorded.dispatcher.dispatch('filter.category.visibility', { field: { source: 'obs', key: 'CD3E (cut)' }, categories: ['low'], visible: false });
+  // The dataset there has a column of that name already.
+  const { outcomes, hidden } = await replayedOn(recorded, { cluster: ['a'], 'CD3E (cut)': ['low', 'high'] }, []);
+  assert.deepEqual([outcomes, hidden], [['applied', 'applied'], ['CD3E (cut) 2: low']]);
+});
+
+/**
+ * A page whose Marker genes take groups of the fields `columns`, `groupBy`
+ * the one they are of as it opens (by its colors, or its name).
+ */
+function markersPage({ id, columns, groupBy }) {
+  const settings = { options: { groupBy, testGroups: { mode: 'all' }, minCells: 10 } };
+  const state = { analysis: { docked: { modes: { genesPanel: { settings } } }, windows: [] } };
+  const optionsNow = () => state.analysis.docked.modes.genesPanel.settings.options;
+  const domains = createDomainRegistry();
+  domains.provide('analysis', { capture: () => structuredClone(state.analysis), restore: value => { state.analysis = structuredClone(value); } });
+  for (const missing of domains.missing()) domains.provide(missing, { capture: () => null, restore: () => {} });
+  const dispatcher = createActionDispatcher({ catalog: createActionCatalog(analysisActions.filter(({ type }) => type === 'analysis.markers.set')) });
+  dispatcher.provide('analysis.markers.set', ({ options }) => {
+    const next = { ...optionsNow(), ...options };
+    if (!Object.hasOwn(columns, next.groupBy)) throw new ActionRefused(`There is no field "${next.groupBy}".`, { code: 'no-such-field', missing: { kind: 'field', name: next.groupBy, field: null } });
+    const gone = (next.testGroups.ids ?? []).find(name => !columns[next.groupBy].includes(name));
+    if (gone !== undefined) throw new ActionRefused(`"${next.groupBy}" has no category "${gone}".`, { code: 'no-such-category', missing: { kind: 'category', name: gone, field: next.groupBy } });
+    Object.assign(optionsNow(), options);
+    return { changed: Object.keys(options).join(', ') };
+  });
+  let t = 1000;
+  const history = createHistoryController({
+    dispatcher, domains, dataset: { id, name: id, cellOrder: null }, now: () => ++t,
+    newHistoryId: () => `t-00000000-0000-4000-8000-${String(++historyNumber).padStart(12, '0')}`,
+  });
+  return { optionsNow, dispatcher, history };
+}
+
+const testing = (...ids) => ({ options: { testGroups: { mode: 'subset', ids } } });
+
+test('groups of an analysis are looked for in the field they were chosen of, whichever field it shows on the other dataset; the field, then the group, can be chosen in the report', async () => {
+  const a = markersPage({ id: 'dataset-a', columns: { cell_type: ['T cell', 'B cell'], leiden: ['0', '1'] }, groupBy: 'cell_type' });
+  await a.history.startHistory({ name: 'Groups' });
+  await a.dispatcher.dispatch('analysis.markers.set', testing('T cell'));
+  await a.dispatcher.dispatch('analysis.markers.set', { options: { minCells: 5 } });
+  const plan = replayPlanOf(a.history.snapshot());
+  const replayedOnto = async (page, mapping = null) => {
+    const { report } = await page.history.replay({ ...plan, ...(mapping === null ? {} : { mapping }) });
+    return report.map(({ outcome, missing }) => (missing == null ? outcome : missing));
+  };
+
+  // Here the analysis opens on another field, which has a "T cell" of its own.
+  const b = markersPage({ id: 'dataset-b', columns: { lineage: ['T cell', 'other'], cell_type: ['B cell', 'T cell'] }, groupBy: 'lineage' });
+  await b.history.startHistory({ name: 'Mine' });
+  assert.deepEqual(await replayedOnto(b), ['applied', 'applied']);
+  assert.deepEqual(b.optionsNow(), { groupBy: 'cell_type', testGroups: { mode: 'subset', ids: ['T cell'] }, minCells: 5 });
+  const [, step] = b.history.active.steps.values();
+  assert.deepEqual(step.params.options, { groupBy: 'cell_type', testGroups: { mode: 'subset', ids: ['T cell'] } }, 'the step says the field it set');
+
+  // Neither the field nor its category has its name here: each is offered in turn.
+  const c = markersPage({ id: 'dataset-c', columns: { lineage: ['T cell', 'other'], celltype: ['T lymphocyte', 'B cell'] }, groupBy: 'lineage' });
+  await c.history.startHistory({ name: 'Mine' });
+  const field = { kind: 'field', name: 'cell_type', field: null };
+  assert.deepEqual(await replayedOnto(c), [field, 'applied']);
+  const named = mappingWith(null, [{ missing: field, to: 'celltype' }]);
+  const category = { kind: 'category', name: 'T cell', field: 'celltype' };
+  assert.deepEqual(await replayedOnto(c, named), [category, 'unchanged']);
+  assert.deepEqual(await replayedOnto(c, mappingWith(named, [{ missing: category, to: 'T lymphocyte' }])), ['applied', 'unchanged']);
+  assert.deepEqual(c.optionsNow(), { groupBy: 'celltype', testGroups: { mode: 'subset', ids: ['T lymphocyte'] }, minCells: 5 });
+});
+
+test('groups of an analysis stay those of their field where the step that set the field is deleted', async () => {
+  const page = markersPage({ id: 'dataset-a', columns: { lineage: ['T cell', 'other'], cell_type: ['T cell', 'B cell'] }, groupBy: 'lineage' });
+  await page.history.startHistory({ name: 'Groups' });
+  const { step } = await page.dispatcher.dispatch('analysis.markers.set', { options: { groupBy: 'cell_type' } });
+  await page.dispatcher.dispatch('analysis.markers.set', testing('T cell'));
+  await page.history.deleteStep(step.id);
+  assert.deepEqual(page.optionsNow(), { groupBy: 'cell_type', testGroups: { mode: 'subset', ids: ['T cell'] }, minCells: 10 });
 });

@@ -22,6 +22,7 @@
 
 import { formatCountOf } from '../utils/format-units.js';
 import { allocateTypedArray } from '../utils/large-arrays.js';
+import { ContractError } from '../utils/errors.js';
 
 /**
  * @typedef {Object} CategoricalCodeStorage
@@ -79,16 +80,16 @@ export const MAX_CATEGORICAL_CATEGORIES = STORAGE_BY_DTYPE.uint32.maxCategories;
  */
 export function categoricalStorageForDtype(dtype, label) {
   if (typeof label !== 'string' || label.length === 0) {
-    throw new TypeError('Categorical storage label must be a non-empty string');
+    throw new ContractError('categorical-storage-label', 'Categorical storage label must be a non-empty string');
   }
   const storage = typeof dtype === 'string'
     ? Object.hasOwn(STORAGE_BY_DTYPE, dtype) && STORAGE_BY_DTYPE[dtype]
     : null;
   if (!storage) {
-    throw new Error(
+    throw Object.assign(new Error(
       `${label} must use one of the exact categorical code widths ` +
       `${CATEGORICAL_CODE_DTYPES.join(', ')}`
-    );
+    ), { code: 'categorical-code-width' });
   }
   return storage;
 }
@@ -105,20 +106,20 @@ export function categoricalStorageForDtype(dtype, label) {
  */
 export function requireCategoricalCategoryCount(nCategories, label) {
   if (typeof label !== 'string' || label.length === 0) {
-    throw new TypeError('Categorical storage label must be a non-empty string');
+    throw new ContractError('categorical-storage-label', 'Categorical storage label must be a non-empty string');
   }
   if (!Number.isSafeInteger(nCategories) || nCategories < 0) {
-    throw new Error(`${label} has an invalid category count`);
+    throw Object.assign(new Error(`${label} has an invalid category count`), { code: 'categorical-category-count' });
   }
   if (nCategories > MAX_CATEGORICAL_CATEGORIES) {
     // The advice has to fit both directions this ceiling is met from: a column
     // arriving in a dataset, and a column the user is building in the app.
-    throw new Error(
+    throw Object.assign(new Error(
       `${label} has ${formatCountOf(nCategories, 'category', 'categories')}, but ` +
       'Cellucid supports at most ' +
       `${MAX_CATEGORICAL_CATEGORIES.toLocaleString('en-US')}. ` +
       'Reduce or merge categories.'
-    );
+    ), { code: 'categorical-too-many-categories' });
   }
   return nCategories;
 }
@@ -152,12 +153,12 @@ export function categoricalStorageForCount(nCategories, label) {
  */
 export function categoricalStorageForCodes(codes, label) {
   if (typeof label !== 'string' || label.length === 0) {
-    throw new TypeError('Categorical storage label must be a non-empty string');
+    throw new ContractError('categorical-storage-label', 'Categorical storage label must be a non-empty string');
   }
   if (codes instanceof Uint8Array) return STORAGE_BY_DTYPE.uint8;
   if (codes instanceof Uint16Array) return STORAGE_BY_DTYPE.uint16;
   if (codes instanceof Uint32Array) return STORAGE_BY_DTYPE.uint32;
-  throw new TypeError(
+  throw new ContractError('categorical-code-width',
     `${label} codes must be one of the exact categorical code widths ` +
     `${CATEGORICAL_CODE_DTYPES.join(', ')}`
   );
@@ -208,10 +209,10 @@ export function narrowCategoricalCodes(codes, nCategories, label) {
     } else if (code >= 0 && code < nCategories && code === Math.trunc(code)) {
       narrowed[index] = code;
     } else {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `${label} has invalid code ${String(code)} at index ${index}; ` +
         `expected -1 or an integer from 0 to ${nCategories - 1}`
-      );
+      ), { code: 'categorical-code-value' });
     }
   }
   return narrowed;

@@ -16,8 +16,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  SUMMARY_LEAD, TRANSCRIPT_SCHEMA, appendMessage, conversationFrom, createConversation, latestConversation,
-  modelMessages, progressNotes, sentOf, summarize, transcriptOf, usageOf, closeInterrupted,
+  LAST_EXCHANGE_LEAD, SUMMARY_LEAD, TRANSCRIPT_SCHEMA, appendMessage, conversationFrom, createConversation, keptConversations,
+  DECLINED_TOLD, modelMessages, offersRetry, progressNotes, sentOf, summarize, transcriptOf, costOf, usageOf, closeInterrupted,
 } from '../assets/js/app/agent/chat/conversation.js';
 import { conversationMarkdown, turnNoteOf } from '../assets/js/app/agent/chat/export.js';
 import { readSuggestionFacts, suggestionsFor } from '../assets/js/app/agent/chat/suggestions.js';
@@ -30,7 +30,7 @@ import { RETRY_CEILING_MS, retryDelayOf, runAgentTurn } from '../assets/js/app/a
 import { createKeyStore, keyStorageName } from '../assets/js/app/agent/chat/keys.js';
 import { PREFERENCES_STORAGE_KEY, effortKey, readChatPreferences, writeChatPreferences } from '../assets/js/app/agent/chat/preferences.js';
 import { parseInline, parseMarkdown } from '../assets/js/app/agent/chat/markdown.js';
-import { sentText, tokensText, workingTextOf } from '../assets/js/app/agent/chat/transcript-view.js';
+import { chatUsedText, sentText, tokensText, workingTextOf } from '../assets/js/app/agent/chat/transcript-view.js';
 import { SUMMARIES_ONLY_PICTURED, SUMMARIES_ONLY_PICTURES_OUT } from '../assets/js/app/agent/data-scope.js';
 import { toolRowText } from '../assets/js/app/agent/chat/work.js';
 import { createScriptedProvider } from '../assets/js/app/agent/providers/scripted.js';
@@ -42,7 +42,7 @@ import { mcpToolsOf, toolIndexOf } from '../assets/js/app/agent/bridge/mcp-tools
 import { page as fixturePage, setup } from './helpers/history-fixtures.mjs';
 import { catalogDocument, createActionCatalog, defineAction } from '../assets/js/app/actions/catalog.js';
 import { ActionRefused, createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
-import { createHistory } from '../assets/js/app/history/history.js';
+import { createHistoryController } from '../assets/js/app/history/history.js';
 import { cancelled, onAbort } from '../assets/js/utils/abort.js';
 
 function memoryStorage() {
@@ -58,12 +58,12 @@ function memoryStorage() {
 /** A page with a history, and the agent turn's fixed inputs. */
 async function chatPage(replies, { agent = 'Claude', model = { id: 'scripted', contextTokens: null, outputTokens: null } } = {}) {
   const page = setup();
-  await page.history.startTracker({ name: 'Main' });
+  await page.history.startHistory({ name: 'Main' });
   const calls = [];
   const provider = createScriptedProvider({
     agent,
-    reply: (messages, tools, { effort }) => {
-      calls.push({ messages, tools, effort });
+    reply: (messages, tools, { effort, cacheLength }) => {
+      calls.push({ messages, tools, effort, cacheLength });
       const next = replies.shift();
       return typeof next === 'function' ? next(messages) : next ?? { text: 'Done.' };
     },
@@ -73,10 +73,10 @@ async function chatPage(replies, { agent = 'Claude', model = { id: 'scripted', c
   const turn = (text, turnId, options = {}) => {
     appendMessage(conversation, { role: 'user', text, turn: turnId, at: 2 });
     return runAgentTurn({
-      conversation, provider, key: null, model, effort: options.effort ?? null, budget: options.budget ?? null, system: 'Work in Cellucid.',
+      conversation, provider, key: null, model: options.findModel ?? { ...model, effort: options.effort ?? null }, budget: options.budget ?? null, system: 'Work in Cellucid.',
       tools: mcpToolsOf(catalogDocument(page.dispatcher.catalog)), toolIndex: toolIndexOf(page.dispatcher.catalog),
       actions: page.dispatcher, turn: turnId, signal: options.signal ?? new AbortController().signal,
-      onChange: change => changes.push(change), lastUsage: options.lastUsage ?? null, win: null, random: () => 0.5,
+      onChange: change => changes.push(change), lastUsage: options.lastUsage ?? null, win: null, random: () => 0.5, interrupted: options.interrupted,
     });
   };
   return { ...page, provider, conversation, calls, changes, turn };
@@ -85,7 +85,7 @@ async function chatPage(replies, { agent = 'Claude', model = { id: 'scripted', c
 /** A provider whose one call streams what `stream` yields (a note, then waits for its Stop). */
 function checkedNotesProvider(stream) {
   return {
-    id: 'scripted', label: 'Notes', agent: 'Claude', needsKey: false, defaultModel: 'scripted',
+    id: 'scripted', label: 'Notes', agent: 'Claude', needsKey: false, startsWith: { label: 'Scripted', line: 'scripted' },
     models: async () => [], stream,
   };
 }
@@ -123,23 +123,28 @@ test('a conversation: what a model is sent (no notes, reasoning of this summary 
   // Continued from the history: the reasoning was not kept, so nothing of an earlier epoch is sent.
   const again = conversationFrom(transcript);
   assert.deepEqual(modelMessages(again)[1].parts.map(part => part.type), ['text', 'tool-call']);
-  assert.throws(() => conversationFrom({ ...transcript, schema: 99 }), /another version/);
+  assert.throws(() => conversationFrom({ ...transcript, schema: 99 }), { code: 'conversation-version' });
 
   // A summary replaces what came before it, for the model, and starts a new epoch.
   summarize(conversation, 'They asked for a picture.', 3, 10);
   appendMessage(conversation, { role: 'user', text: 'Next', turn: 't2', at: 11 }, 11);
   const sent = modelMessages(conversation);
   assert.deepEqual(sent.map(message => message.role), ['user', 'user']);
-  assert.equal(sent[0].text, `${SUMMARY_LEAD}\n\nThey asked for a picture.`);
+  // The last question and its answer go with it as they were said: "Next" may be about them.
+  assert.equal(sent[0].text, `${SUMMARY_LEAD}\n\nThey asked for a picture.\n\n${LAST_EXCHANGE_LEAD}\n\nPerson: Hi\n\nAssistant: Looking.`);
+  assert.deepEqual(modelMessages({ ...conversation, received: ['t1'] })[0].text.split('\n\n').slice(-2), ['Another person (received with the conversation): Hi', 'Their agent: Looking.']);
   assert.equal(conversation.epoch, 1);
+  // A question stopped before a word was said to it.
+  summarize(conversation, 'They asked for a picture.', 5, 10);
+  assert.ok(modelMessages(conversation)[0].text.endsWith(`${LAST_EXCHANGE_LEAD}\n\nPerson: Next`));
   assert.throws(() => summarize(conversation, 'x', 99), RangeError);
 
   // Only a transcript this version reads is continued: one of an earlier or a later schema is not, however recent.
-  assert.equal(latestConversation([
+  assert.deepEqual(keptConversations([
     ['a', { schema: TRANSCRIPT_SCHEMA, updatedAt: 5 }], ['b', { schema: TRANSCRIPT_SCHEMA, updatedAt: 9 }],
     ['c', { schema: TRANSCRIPT_SCHEMA - 1, updatedAt: 99 }], ['d', { schema: TRANSCRIPT_SCHEMA + 1, updatedAt: 98 }],
-  ]).updatedAt, 9);
-  assert.equal(latestConversation([]), null);
+  ]).map(kept => kept.updatedAt), [9, 5], 'the most recent first');
+  assert.deepEqual(keptConversations([]), []);
 });
 
 test('the context budget is the model\'s window: estimated from the last call\'s prompt plus what was added since', () => {
@@ -162,7 +167,7 @@ test('the context budget is the model\'s window: estimated from the last call\'s
   assert.match(whole, /Assistant: Reading\./);
   assert.match(whole, /Assistant called fields_list \{\}/);
   assert.match(whole, /Result of fields_list: abcdefghij/);
-  assert.match(summaryInputOf(conversation, conversation.messages.length, 0.5), /Result of fields_list: abcde \[…5 characters cut\]/);
+  assert.match(summaryInputOf(conversation, conversation.messages.length, { share: 0.5 }), /Result of fields_list: abcde \[…5 characters cut\]/);
 });
 
 // --------------------------------------------------------------- Agent turn
@@ -213,7 +218,7 @@ test('Undo turn, one for the chat, the activity line and the State panel: alone 
   const claude = { origin: 'agent', agent: 'Claude', turn: 't1', connection: { id: 'chat-1', kind: 'chat' } };
   async function interleaved() {
     const page = setup();
-    await page.history.startTracker({ name: 'Main' });
+    await page.history.startHistory({ name: 'Main' });
     await page.dispatcher.dispatch('color.by', { field: 'leiden' }, chatgpt);
     await page.dispatcher.dispatch('camera.set', { at: 4 }, claude);
     await page.dispatcher.dispatch('color.by', { field: 'louvain' }, chatgpt);
@@ -271,7 +276,7 @@ test('Undo turn, one for the chat, the activity line and the State panel: alone 
 
   // Alone at the end of the branch: no question, back to before it, its step kept to redo.
   page = setup();
-  await page.history.startTracker({ name: 'Main' });
+  await page.history.startHistory({ name: 'Main' });
   await page.dispatcher.dispatch('camera.set', { at: 4 }, claude);
   const askedBefore = asked.length;
   result = await undoAgentTurn(page.history, 't1', choose('own'));
@@ -322,15 +327,16 @@ test('Undo only an agent\'s steps reports what no longer applies; the turn\'s st
   assert.deepEqual({ found: failed.found, undone: failed.undone, told }, { found: true, undone: false, told: null });
 });
 
-test('a refused or unknown tool goes back to the model as a tool error, and the turn goes on', async () => {
+test('a refused or unknown tool goes back to the model as a tool error; the calls after it run, in their order, and the turn goes on', async () => {
   const page = await chatPage([
-    { calls: [{ name: 'no_such_tool', args: {} }, { name: 'color_by', args: { field: 3 } }] },
+    { calls: [{ name: 'no_such_tool', args: {} }, { name: 'color_by', args: { field: 3 } }, { name: 'color_by', args: { field: 'leiden' } }, { name: 'camera_set', args: { at: 4 } }] },
     messages => ({ text: `Saw ${messages.at(-1).results.filter(result => result.isError).length} errors.` }),
   ]);
   const result = await page.turn('Try', 'turn-b');
   assert.equal(result.ended, 'end');
   const results = page.conversation.messages[2].results;
-  assert.deepEqual(results.map(entry => entry.isError), [true, true]);
+  assert.deepEqual(results.map(entry => entry.isError), [true, true, false, false]);
+  assert.deepEqual(results.map(entry => entry.name), ['no_such_tool', 'color_by', 'color_by', 'camera_set']);
   assert.equal(results[0].content[0].text, 'Cellucid has no tool <cellucid-data>"no_such_tool"</cellucid-data>.');
   assert.match(results[1].content[0].text, /field/);
   assert.equal(page.conversation.messages[3].parts[0].text, 'Saw 2 errors.');
@@ -360,6 +366,25 @@ test('a provider that asks to slow down, or is busy, is waited out with a growin
   assert.deepEqual(refused.conversation.messages.at(-1), { role: 'note', turn: 'turn-d', kind: 'error', text: 'Anthropic did not accept this API key. Check it in the chat settings.' });
 });
 
+test('something more said while a turn runs ends it once the call under way is done: the calls after it are not run, and the model reads the words next', async () => {
+  const page = await chatPage([
+    { text: 'I will look.', calls: [{ name: 'views_state', args: {} }, { name: 'views_state', args: {} }] },
+    { text: 'Colored as you said.' },
+  ]);
+  const answers = () => page.conversation.messages.at(-1).results ?? [];
+  const read = await page.turn('Look at every view', 't1', { interrupted: () => answers().length > 0 });
+  assert.equal(read.ended, 'interrupted');
+  assert.equal(page.calls.length, 1, 'the model is not called again');
+  assert.equal(page.conversation.messages.at(-1).role, 'tool');
+  assert.deepEqual(answers().map(result => result.content[0].text === 'Not run: the person has said something more, which comes next.'), [false, true],
+    'every call of its reply is answered, the second as not run');
+  // The person's words are the next thing the model reads.
+  const next = await page.turn('No, color by cell type', 't2', { interrupted: () => true });
+  assert.equal(next.ended, 'end', 'a turn with no more calls ends as any other');
+  assert.deepEqual(page.calls[1].messages.map(message => message.role), ['user', 'assistant', 'tool', 'user']);
+  assert.match(page.calls[1].messages.at(-1).text, /^No, color by cell type/);
+});
+
 test('every call costs and is counted: a failed try that began to answer, the summariser; an unreadable answer is asked for once more; no try past the budget', async () => {
   // A try that failed after the provider began to answer: its tokens are on the reply that came after.
   const page = await chatPage([
@@ -369,7 +394,7 @@ test('every call costs and is counted: a failed try that began to answer, the su
   ]);
   const through = await page.turn('Hello', 'turn-cost');
   assert.equal(through.ended, 'end');
-  assert.deepEqual(page.conversation.messages.at(-1).otherCalls, { input: 500, output: 10, cacheRead: 0, cacheWrite: 0, calls: 1 }, 'a try refused before any answer cost nothing');
+  assert.deepEqual(page.conversation.messages.at(-1).otherCalls, { provider: 'scripted', model: 'scripted', input: 500, output: 10, cacheRead: 0, cacheWrite: 0, calls: 1 }, 'a try refused before any answer cost nothing');
   assert.deepEqual(usageOf(page.conversation, 'turn-cost'), { input: 1100, output: 15, cacheRead: 0, cacheWrite: 0, calls: 2 });
   assert.deepEqual(through.usage, usageOf(page.conversation, 'turn-cost'));
 
@@ -384,7 +409,7 @@ test('every call costs and is counted: a failed try that began to answer, the su
   assert.deepEqual(twice.conversation.messages.at(-1), {
     role: 'note', turn: 'turn-unreadable', kind: 'error',
     text: 'Anthropic sent a tool call Cellucid could not read. It did again when asked once more; send your message again.',
-    otherCalls: { input: 600, output: 80, cacheRead: 0, cacheWrite: 0, calls: 2 },
+    otherCalls: { provider: 'scripted', model: 'scripted', input: 600, output: 80, cacheRead: 0, cacheWrite: 0, calls: 2 },
   });
   const once = await chatPage([unreadable, { text: 'Read this time.' }]);
   assert.equal((await once.turn('Color it', 'turn-once')).ended, 'end');
@@ -397,10 +422,37 @@ test('every call costs and is counted: a failed try that began to answer, the su
   assert.equal(spent.calls.length, 1);
   assert.deepEqual(spent.conversation.messages.at(-1), {
     role: 'note', turn: 'turn-budget', kind: 'limit',
-    text: 'This chat used 1,200 tokens, its budget is 1,000; raise it in the chat settings to go on.',
-    otherCalls: { input: 1200, output: 0, cacheRead: 0, cacheWrite: 0, calls: 1 },
+    text: 'This chat used 1,200 tokens, its spending limit is 1,000; raise it in the chat settings to go on.',
+    otherCalls: { provider: 'scripted', model: 'scripted', input: 1200, output: 0, cacheRead: 0, cacheWrite: 0, calls: 1 },
   });
   assert.equal(usageOf(spent.conversation).input, 1200, 'the chat\'s tokens count it');
+});
+
+test('a chat costs what its calls do at their models\' list prices, an estimate; one model without a price and nothing is said', () => {
+  const usage = { input: 100_000, output: 2_000, cacheRead: 80_000, cacheWrite: 10_000 };
+  const conversation = createConversation({ id: 'chat-cost', now: 1 });
+  appendMessage(conversation, { role: 'user', text: 'Hello', turn: 'turn-1', at: 2 });
+  assert.equal(costOf(conversation), 0, 'no call yet');
+  const reply = (turn, provider, model, spent, more = {}) => appendMessage(conversation, {
+    role: 'assistant', turn, provider, agent: 'Claude', model, parts: [{ type: 'text', text: 'Hi.' }], at: 3, epoch: 0, stop: 'end', usage: spent, ...more,
+  });
+  // 10,000 fresh, 80,000 read from the cache, 10,000 written to it (4,000 of them for an hour) and 2,000 written out.
+  reply('turn-1', 'anthropic', 'claude-opus-5-5', { ...usage, cacheWriteLong: 4_000 });
+  const first = (10_000 * 4 + 80_000 * 0.2 + 6_000 * 5 + 4_000 * 8 + 2_000 * 20) / 1e6;
+  assert.ok(Math.abs(costOf(conversation) - first) < 1e-12);
+  // The tries before a reply are counted at their own model's price; a dated id costs what its model does.
+  reply('turn-2', 'openai', 'gpt-6.1-sol-2026-11-02', usage, { otherCalls: { provider: 'openai', model: 'gpt-6.1-sol', input: 20_000, output: 0, cacheRead: 0, cacheWrite: 0, calls: 2 } });
+  const second = (10_000 * 2 + 80_000 * 0.1 + 10_000 * 2.5 + 2_000 * 10 + 20_000 * 2) / 1e6;
+  assert.ok(Math.abs(costOf(conversation, 'turn-2') - second) < 1e-12);
+  assert.ok(Math.abs(costOf(conversation) - first - second) < 1e-12);
+  assert.equal(tokensText(usageOf(conversation), costOf(conversation)), '220,000 tokens read (160,000 from the cache), 4,000 written, in 4 calls, about $0.27');
+  assert.equal(chatUsedText(usageOf(conversation), costOf(conversation), null), 'This chat: 224,000 tokens, about $0.27');
+  assert.equal(chatUsedText(usageOf(conversation), costOf(conversation), 300_000), 'This chat: 224,000 tokens, about $0.27 · 76,000 left');
+  assert.match(conversationMarkdown(conversation), /4,000 written, about \$0\.27 at the list prices of [A-Z][a-z]+ \d+, \d{4}\./);
+  reply('turn-3', 'anthropic', 'claude-of-tomorrow', usage);
+  assert.equal(costOf(conversation, 'turn-3'), null);
+  assert.equal(costOf(conversation), null, 'never a part of what was paid');
+  assert.ok(Math.abs(costOf(conversation, 'turn-1') - first) < 1e-12);
 });
 
 test('Stop mid-reply keeps the words streamed so far and runs nothing; Stop mid-call stops that call and answers the rest "not run"', async () => {
@@ -443,8 +495,8 @@ test('Stop mid-reply keeps the words streamed so far and runs nothing; Stop mid-
     return new Promise((resolve, reject) => { onAbort(signal, () => reject(signal.reason)); });
   });
   dispatcher.provide('camera.set', ({ at }) => { state.camera = { ...state.camera, at }; });
-  const history = createHistory({ dispatcher, domains, dataset: { id: 'd', name: 'D', cellOrder: null }, newTrackerId: () => 't-00000000-0000-4000-8000-000000000001' });
-  await history.startTracker();
+  const history = createHistoryController({ dispatcher, domains, dataset: { id: 'd', name: 'D', cellOrder: null }, newHistoryId: () => 't-00000000-0000-4000-8000-000000000001' });
+  await history.startHistory();
   const conversation = createConversation();
   appendMessage(conversation, { role: 'user', text: 'Go', turn: 'turn-f', at: 1 });
   const stop = new AbortController();
@@ -482,14 +534,15 @@ test('a conversation too long for the model is summarised by the model, and the 
   assert.equal(page.conversation.summary.text, 'Summary of the talk.');
   assert.equal(page.conversation.summary.before, 2, 'everything before the second question');
   assert.equal(page.conversation.epoch, 1);
-  assert.equal(sentFirst, `${SUMMARY_LEAD}\n\nSummary of the talk.`);
+  assert.equal(sentFirst, `${SUMMARY_LEAD}\n\nSummary of the talk.\n\n${LAST_EXCHANGE_LEAD}\n\nPerson: First question\n\nAssistant: Earlier answer.`);
   const summaryNote = page.conversation.messages.find(message => message.role === 'note' && message.kind === 'summary');
   // The summarizer's call is counted with the turn, on its note.
   assert.equal(summaryNote.otherCalls.calls, 1);
   assert.ok(summaryNote.otherCalls.input > 0);
   assert.equal(usageOf(page.conversation, 'turn-h').calls, 2, 'the summary and the answer');
-  // The summarizer was sent no tools.
+  // The summarizer was sent no tools, and its prompt is not kept: nothing is sent after it.
   assert.equal(page.calls[2].tools.length, 0);
+  assert.deepEqual(page.calls.map(call => call.cacheLength), ['5m', '5m', null, '5m']);
 
   // A known window the conversation would not fit: summarized before the call, not after a refusal.
   const known = await chatPage([{ text: 'x'.repeat(50) }, { text: 'Short summary.' }, { text: 'Fine.' }], { model: { id: 'small', contextTokens: 200_000, outputTokens: null } });
@@ -498,14 +551,133 @@ test('a conversation too long for the model is summarised by the model, and the 
   assert.equal(tight.ended, 'end');
   assert.equal(known.conversation.summary.text, 'Short summary.');
   assert.equal(known.calls.length, 3);
+
+  // A summary the provider declined partway is not taken for the whole.
+  const cut = await chatPage([{ text: 'Fine.' }, { text: 'The person asked', stop: 'refusal' }], { model: { id: 'small', contextTokens: 200_000, outputTokens: null } });
+  await cut.turn('a', 'turn-i');
+  assert.equal((await cut.turn('b', 'turn-j', { lastUsage: { input: 199_999, count: 2 } })).ended, 'error');
+  assert.equal(cut.conversation.summary, null);
+  assert.match(cut.conversation.messages.at(-1).text, /safety check stopped the summary/);
 });
 
-test('a refusal and an answer cut at its limit end the turn with a note', async () => {
-  const page = await chatPage([{ text: 'No.', stop: 'refusal', detail: 'Declined for safety.' }, { text: 'Long…', stop: 'max-tokens' }]);
-  assert.equal((await page.turn('x', 'turn-k')).ended, 'refusal');
-  assert.deepEqual(page.conversation.messages.at(-1), { role: 'note', turn: 'turn-k', kind: 'refusal', text: 'Claude declined to go on: Declined for safety.' });
-  assert.equal((await page.turn('y', 'turn-l')).ended, 'max-tokens');
-  assert.match(page.conversation.messages.at(-1).text, /longest answer scripted gives at once/);
+/**
+ * A model whose reasoning is bound to the conversation it was made in, as Anthropic's and OpenAI's are: sent back after
+ * anything before it changed, or to another account, the request is refused. `account` is the key's.
+ */
+function boundReasoning(replies) {
+  const asked = [];
+  const madeWith = new Map();
+  return {
+    asked,
+    provider: {
+      id: 'scripted', label: 'Bound', agent: 'Claude', needsKey: false, startsWith: { label: 'Scripted', line: 'scripted' }, models: async () => [],
+      async *stream({ messages, tools, key }) {
+        asked.push(messages);
+        const before = (index, part) => JSON.stringify([key, messages.slice(0, index), messages[index]?.parts?.slice(0, part) ?? []]);
+        messages.forEach((message, index) => message.parts?.forEach((sent, part) => {
+          if (sent.type === 'opaque' && madeWith.get(sent.value.signature) !== before(index, part)) {
+            throw new ProviderError('reasoning', 'The reasoning sent back is bound to a different conversation.');
+          }
+        }));
+        if (tools.length > 0) {
+          const signature = `s${madeWith.size + 1}`;
+          madeWith.set(signature, before(messages.length, 0));
+          yield { type: 'opaque', value: { type: 'thinking', thinking: '', signature } };
+        }
+        const step = replies.shift() ?? { text: 'Done.' };
+        if (step.text) yield { type: 'text', text: step.text };
+        for (const call of step.calls ?? []) yield { type: 'tool-call', id: `call-${asked.length}`, name: call.name, args: call.args };
+        yield { type: 'stop', reason: step.calls ? 'tool-use' : 'end' };
+      },
+    },
+  };
+}
+
+test('the dataset set to names and summaries only in the middle of a chat, and back: the chat goes on, its earlier reasoning left out, and a summary is written without what is withheld', async () => {
+  const { asked, provider } = boundReasoning([
+    { calls: [{ name: 'cells_values', args: {} }] }, { text: 'Read.' }, { text: 'One.' }, { text: 'Two.' }, { text: 'Three.' }, { text: 'Four.' },
+  ]);
+  const conversation = createConversation({ id: 'chat-1', now: 1 });
+  let summariesOnly = false;
+  const catalog = createActionCatalog([defineAction({
+    type: 'cells.values', title: 'Read values of cells', summary: 'x', group: 'Dataset', params: { type: 'object', properties: {}, additionalProperties: false },
+    reads: [], effect: 'read', describe: () => 'x', code: () => 'x',
+  })]);
+  const actions = { dispatch: async () => ({ outcome: { values: [4.25] }, step: null }) };
+  const turn = (text, turnId, { key = 'first', window = null, lastUsage = null } = {}) => {
+    appendMessage(conversation, { role: 'user', text, turn: turnId, at: 2 });
+    return runAgentTurn({
+      conversation, provider, key, model: { id: 'bound', contextTokens: window, outputTokens: null }, system: 'Work.', tools: mcpToolsOf(catalogDocument(catalog)),
+      toolIndex: toolIndexOf(catalog), actions, turn: turnId, signal: new AbortController().signal, onChange: () => {}, lastUsage, win: null, scopeOf: () => ({ summariesOnly }),
+    });
+  };
+  const signatures = messages => messages.flatMap(message => message.parts ?? []).filter(part => part.type === 'opaque').map(part => part.value.signature);
+  const read = messages => messages.find(message => message.role === 'tool').results[0].content[0].text;
+
+  assert.equal((await turn('Read them', 't1')).ended, 'end');
+  assert.match(read(asked.at(-1)), /4\.25/);
+  summariesOnly = true;
+  const first = asked.length;
+  assert.equal((await turn('How many?', 't2')).ended, 'end');
+  assert.equal(asked.length, first + 1, 'no request the provider would refuse');
+  assert.match(read(asked.at(-1)), /withheld/);
+  assert.deepEqual(signatures(asked.at(-1)), []);
+  // The switch as it was: the reasoning since is kept.
+  assert.equal((await turn('And now?', 't3')).ended, 'end');
+  assert.deepEqual(signatures(asked.at(-1)), ['s3']);
+  summariesOnly = false;
+  assert.equal((await turn('Again', 't4')).ended, 'end');
+  assert.match(read(asked.at(-1)), /4\.25/);
+  assert.deepEqual(signatures(asked.at(-1)), []);
+
+  // A key of another account: refused once, asked again without the reasoning.
+  const before = asked.length;
+  assert.equal((await turn('With my colleague\'s key', 't5', { key: 'second' })).ended, 'end');
+  assert.equal(asked.length, before + 2);
+  assert.deepEqual(signatures(asked.at(-1)), []);
+
+  // Grown too long under the switch: the summarizer reads what the model reads.
+  summariesOnly = true;
+  assert.equal((await turn('Go on', 't6', { window: 1000, lastUsage: { input: 2000, count: 1 } })).ended, 'end');
+  const summarized = asked.find(messages => messages[0].text.includes('Write the summary now.'));
+  assert.match(summarized[0].text, /Result of cells_values: \[Cellucid: this result is withheld/);
+  assert.equal(summarized[0].text.includes('4.25'), false);
+});
+
+test('a declined reply runs none of its calls, says so with Try again, and is left out of what is sent next; an answer cut at its limit ends with a note', async () => {
+  const page = await chatPage([
+    { text: 'Fourteen.' },
+    { text: 'Coloring.', calls: [{ name: 'color_by', args: { field: { source: 'obs', key: 'cell_type' } } }] },
+    { text: 'Next I', calls: [{ name: 'camera_reset' }], stop: 'refusal' },
+    { text: 'Long…', stop: 'max-tokens' },
+  ]);
+  await page.turn('How many clusters?', 'turn-j');
+  const declined = await page.turn('Is it safe?', 'turn-k');
+  assert.equal(declined.ended, 'refusal');
+  assert.equal(declined.lastUsage, null, 'what is sent next is another prompt');
+  assert.equal(page.state.colors.by, 'cell_type', 'what was done before it stays');
+  assert.equal(page.history.active.steps.size, 1, 'the call of the declined reply was not run');
+  const { messages } = page.conversation;
+  const note = messages.at(-1);
+  assert.equal(note.kind, 'refusal');
+  assert.match(note.text, /^Claude's safety check stopped this answer; .*Try again, put it in other words, or choose another model\.$/);
+  assert.ok(offersRetry(page.conversation, note));
+  assert.deepEqual(messages.at(-2).parts, [{ type: 'text', text: 'Next I' }], 'the words shown stay for the person');
+
+  // The turn after it: the conversation before stays, the declined turn is one sentence, in the summarizer's text too.
+  assert.equal((await page.turn('And how many cells?', 'turn-l')).ended, 'max-tokens');
+  assert.match(messages.at(-1).text, /longest answer scripted gives at once/);
+  const sent = page.calls.at(-1).messages;
+  assert.deepEqual(sent.map(message => message.role), ['user', 'assistant', 'user', 'user']);
+  assert.equal(sent[2].text, `[Cellucid: ${DECLINED_TOLD}]`);
+  assert.equal(/Is it safe|Coloring|Next I/.test(JSON.stringify(sent)), false);
+  const toSummarize = summaryInputOf(page.conversation, messages.length);
+  assert.equal(/Is it safe|Coloring|Next I/.test(toSummarize), false);
+  assert.ok(toSummarize.includes(DECLINED_TOLD));
+  // Summarized right after it, the last question that goes with the summary word for word is the one that was answered.
+  const summarized = structuredClone(page.conversation);
+  summarize(summarized, 'They asked.', messages.findIndex(message => message.turn === 'turn-l'));
+  assert.ok(modelMessages(summarized)[0].text.endsWith('Person: How many clusters?\n\nAssistant: Fourteen.'));
   await assert.rejects(runAgentTurn({ conversation: createConversation(), turn: 'nope', signal: new AbortController().signal }), RangeError);
 });
 
@@ -670,6 +842,28 @@ test('a figure is a line of its own naming a figure id; image Markdown anywhere 
   ]);
 });
 
+test('a turn whose model is not known yet finds it first: asked again as a call is, refused as a call is, and stopped at once', async () => {
+  const page = await chatPage([{ text: 'Hello.' }, { text: 'Never asked.' }]);
+  let asked = 0;
+  const findModel = async () => {
+    asked += 1;
+    if (asked === 1) throw new ProviderError('network', 'No connection.', { retryAfterMs: 5 });
+    return { id: 'claude-opus-9', contextTokens: null, outputTokens: null, effort: 'high' };
+  };
+  assert.equal((await page.turn('Hi', 'turn-1', { findModel })).ended, 'end');
+  assert.deepEqual(page.changes.filter(change => change.status?.phase === 'waiting').map(change => change.status.reason), ['No connection.']);
+  assert.equal(page.conversation.messages.at(-1).model, 'claude-opus-9');
+  assert.equal(page.calls[0].effort, 'high');
+  // Nothing to ask again: the turn says why, and no model is called.
+  const refused = await page.turn('Again', 'turn-2', { findModel: async () => { throw new ProviderError('auth', 'Anthropic did not accept this API key.'); } });
+  assert.deepEqual([refused.ended, refused.error.kind, page.conversation.messages.at(-1).text], ['error', 'auth', 'Anthropic did not accept this API key.']);
+  const stop = new AbortController();
+  const held = page.turn('And again', 'turn-3', { findModel: () => new Promise(() => {}), signal: stop.signal });
+  stop.abort(cancelled('user', 'The person stopped Claude.'));
+  assert.equal((await held).ended, 'stopped');
+  assert.equal(page.calls.length, 1);
+});
+
 // ----------------------------------------------- Effort, budget, what was sent
 
 test('a turn sends the effort chosen; the budget is a cap: no call that would pass it is made, and the chat says so', async () => {
@@ -687,7 +881,7 @@ test('a turn sends the effort chosen; the budget is a cap: no call that would pa
   assert.equal(held.ended, 'budget');
   assert.equal(page.calls.length, 1, 'no call that would pass the budget');
   assert.match(page.conversation.messages.at(-1).text,
-    /^This chat used 700 tokens, its budget is 1,000, and its next call would read about [\d,]+ more; raise it in the chat settings to go on\.$/);
+    /^This chat used 700 tokens, its spending limit is 1,000, and its next call would read about [\d,]+ more; raise it in the chat settings to go on\.$/);
   // A budget with room for it: the call is made.
   const second = await page.turn('Again', 'turn-f2', { budget: 2000 });
   assert.equal(second.ended, 'end');
@@ -698,18 +892,19 @@ test('a turn sends the effort chosen; the budget is a cap: no call that would pa
   assert.equal(third.ended, 'budget');
   assert.equal(page.calls.length, 2, 'no call past the budget');
   assert.deepEqual(page.conversation.messages.at(-1), {
-    role: 'note', turn: 'turn-g', kind: 'limit', text: 'This chat used 1,600 tokens, its budget is 1,000; raise it in the chat settings to go on.',
+    role: 'note', turn: 'turn-g', kind: 'limit', text: 'This chat used 1,600 tokens, its spending limit is 1,000; raise it in the chat settings to go on.',
   });
   assert.deepEqual(usageOf(page.conversation), { input: 1300, output: 300, cacheRead: 0, cacheWrite: 0, calls: 2 });
   assert.deepEqual(usageOf(page.conversation, 'turn-f2'), { input: 700, output: 200, cacheRead: 0, cacheWrite: 0, calls: 1 });
-  assert.equal(tokensText(usageOf(page.conversation, 'turn-g')), null, 'a turn with no call has no tokens');
-  assert.equal(tokensText(usageOf(page.conversation)), '1,300 tokens read (0 from the cache), 300 written, in 2 calls');
+  assert.equal(tokensText(usageOf(page.conversation, 'turn-g'), costOf(page.conversation, 'turn-g')), null, 'a turn with no call has no tokens');
+  assert.equal(tokensText(usageOf(page.conversation), costOf(page.conversation)), '1,300 tokens read (0 from the cache), 300 written, in 2 calls',
+    'a model with no list price says no cost');
   // Before any call, the whole prompt is estimated: a budget smaller than it makes no call at all.
   const small = await chatPage([{ text: 'Never asked.' }]);
   const none = await small.turn('Hello', 'turn-h', { budget: 10 });
   assert.equal(none.ended, 'budget');
   assert.equal(small.calls.length, 0);
-  assert.match(small.conversation.messages.at(-1).text, /^This chat used 0 tokens, its budget is 10, and its next call would read about [\d,]+ more; raise it in the chat settings to go on\.$/);
+  assert.match(small.conversation.messages.at(-1).text, /^This chat used 0 tokens, its spending limit is 10, and its next call would read about [\d,]+ more; raise it in the chat settings to go on\.$/);
 });
 
 test('what left this browser in a turn: the message with what Cellucid added, each tool result and its pictures; the model reads the addition', async () => {
@@ -786,7 +981,7 @@ test('a refused call keeps its refusal\'s code with the chat (saved, never sent)
       touches: [], reads: [], effect: 'outside', describe: () => 'Voted', code: () => 'x',
     }),
   ]) });
-  dispatcher.provide('annotation.publish', () => { throw new ActionRefused('Community annotation is not connected for the dataset shown.', { code: 'unavailable', type: 'annotation.publish' }); });
+  dispatcher.provide('annotation.publish', () => { throw new ActionRefused('Community annotation is not connected for the dataset shown.', { code: 'community-not-connected', type: 'annotation.publish' }); });
   const conversation = createConversation();
   appendMessage(conversation, { role: 'user', text: 'Vote', turn: 'turn-c', at: 1 });
   const replies = [{ calls: [{ name: 'annotation_publish', args: {} }, { name: 'no_such_tool', args: {} }] }, { text: 'It is not connected.' }];
@@ -797,12 +992,12 @@ test('a refused call keeps its refusal\'s code with the chat (saved, never sent)
     turn: 'turn-c', signal: new AbortController().signal, onChange: () => {}, win: null,
   });
   const [vote, unknown] = conversation.messages.find(message => message.role === 'tool').results;
-  assert.equal(vote.code, 'unavailable');
+  assert.equal(vote.code, 'community-not-connected');
   assert.equal(vote.isError, true);
   assert.match(vote.content[0].text, /not connected/);
   // A refusal that is not an action's (no such tool) has no code.
   assert.equal('code' in unknown, false);
-  assert.equal(conversationFrom(transcriptOf(conversation)).messages.find(message => message.role === 'tool').results[0].code, 'unavailable');
+  assert.equal(conversationFrom(transcriptOf(conversation)).messages.find(message => message.role === 'tool').results[0].code, 'community-not-connected');
   assert.deepEqual(Object.keys(modelMessages(conversation).find(message => message.role === 'tool').results[0]), ['id', 'name', 'content', 'isError']);
 });
 
@@ -997,7 +1192,7 @@ test('what the empty chat offers: a first look; labelling the clustering (else t
 
 // --------------------------------------------------------------- History link
 
-test('a turn\'s steps in the tracker shown: how many, how many on the path, the latest; the chat and the history find each other through one module', async () => {
+test('a turn\'s steps in the history shown: how many, how many on the path, the latest; the chat and the history find each other through one module', async () => {
   const page = await chatPage([
     { calls: [{ name: 'color_by', args: { field: 'leiden' } }] },
     { calls: [{ name: 'camera_set', args: { at: 4 } }] },

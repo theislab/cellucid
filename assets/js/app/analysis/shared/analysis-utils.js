@@ -100,16 +100,20 @@ export function getRequirementText(requirements) {
  * @param {string|Blob} csv - CSV text, or the file the CSV writer built
  *   (operations/csv-export.js)
  * @param {string} filename - Filename without extension
- * @param {import('../../../utils/notices.js').NoticeCards} [notifications] - Where the success notice is published (`utils/notices.js`)
  */
-export function downloadCSV(csv, filename, notifications) {
+export function downloadCSV(csv, filename) {
   const blob = csv instanceof Blob ? csv : new Blob([csv], { type: 'text/csv' });
   downloadBlob(blob, `${filename}.csv`);
-
-  if (notifications) {
-    notifications.success('Data exported as CSV', { category: 'download' });
-  }
 }
+
+/**
+ * What a correlation's coefficient is called wherever it is shown: a
+ * Spearman coefficient is of ranks, and reads as another number than a
+ * Pearson one.
+ *
+ * @param {string} method - 'pearson' or 'spearman'
+ */
+export const coefficientName = method => `${method === 'spearman' ? 'Spearman' : 'Pearson'} r`;
 
 /**
  * Convert correlation results to CSV: each axis's variable by type and key,

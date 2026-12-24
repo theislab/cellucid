@@ -38,8 +38,6 @@ function standInPage(script, { readMs = 0, longFrames = false, reference = false
   const reads = { parts: 0, inFrame: 0, report: 0 };
   /** The engine's main-thread frames observer, where it has one: what it has not delivered yet. */
   const observers = new Set();
-  /** The message ports open, and the messages posted to each not yet answered. */
-  const ports = new Set();
   /** The watch's sentinel threads, each with the holds of the machine it says when asked. */
   const sentinels = [];
 
@@ -82,20 +80,18 @@ function standInPage(script, { readMs = 0, longFrames = false, reference = false
         if (entries.length > 0) observer.callback({ getEntries: () => entries });
       }
     },
-    /** The thread answers at `time` every message posted to it so far (and not those its answers post). */
+    /** The thread answers at `time` a beat of the sentinel, when it beats. */
     answerAt(time) {
       advanceTo(time);
-      for (const port of [...ports]) {
-        const posted = port.posted.splice(0);
-        for (const message of posted) port.onmessage?.({ data: message });
-      }
+      const sentinel = sentinels.at(-1);
+      if (sentinel.beating) sentinel.onmessage?.({ data: null });
     },
-    openPorts: () => ports.size,
     /** The machine held every thread from `from` to `to`: the sentinel says so when asked. */
     machineHeld(from, to) {
       sentinels.at(-1).holds.push([from, to]);
     },
-    runningSentinels: () => sentinels.filter(sentinel => !sentinel.terminated).length,
+    sentinels: () => sentinels.length,
+    beatingSentinels: () => sentinels.filter(sentinel => sentinel.beating).length,
     setComputeBytes(bytes) {
       computeBytes = bytes;
       for (const listener of memoryListeners) listener('working set');
@@ -128,41 +124,31 @@ function standInPage(script, { readMs = 0, longFrames = false, reference = false
       return { release: () => { references.held -= 1; } };
     },
   };
-  class MessageChannel {
-    constructor() {
-      const port = () => ({ posted: [], onmessage: null, close() { ports.delete(this); } });
-      this.port1 = port();
-      this.port2 = port();
-      // What the second port posts, the first is answered with.
-      this.port2.postMessage = message => this.port1.posted.push(message);
-      ports.add(this.port1);
-      ports.add(this.port2);
-    }
-  }
   /** What the model counts drawn, by part, as the page's `workingSetParts` answers it. */
   const workingSetParts = () => ({
     cells: 1_000, compute: computeBytes, 'worker-2: compute read matrix 3': computeBytes / 4, 'worker-2: computed maps 1': 9, 'worker-1: reads': 7,
     ...(reference ? { 'reference-5: compute read matrix 1': computeBytes / 8, 'reference-5: computed maps 1': 11 } : {}),
   });
-  /** A worker started from a script's URL: the watch's sentinel, which answers each message with its holds. */
+  /**
+   * A worker started from a script's URL: the watch's sentinel, which says it runs, beats from 'start', and answers
+   * the message after it with its holds.
+   */
   class Worker {
     constructor(url) {
       assert.equal(url, 'blob:sentinel');
       this.holds = [];
-      this.terminated = false;
+      this.beating = false;
       this.onmessage = null;
       sentinels.push(this);
+      queueMicrotask(() => this.onmessage?.({ data: 'ready' }));
     }
-    postMessage() {
-      queueMicrotask(() => this.onmessage?.({ data: this.holds.splice(0) }));
-    }
-    terminate() {
-      this.terminated = true;
+    postMessage(message) {
+      this.beating = message === 'start';
+      if (!this.beating) queueMicrotask(() => this.onmessage?.({ data: this.holds.splice(0) }));
     }
   }
   const scope = {
     PerformanceObserver,
-    MessageChannel,
     Worker,
     Blob: class { constructor(parts, options) { Object.assign(this, { parts, options }); } },
     URL: { createObjectURL: () => 'blob:sentinel', revokeObjectURL() {} },
@@ -387,8 +373,14 @@ test('asked, the longest the page\'s thread went without answering is timed unde
   const { held, machineHeld } = await endFrames(null, scope);
   assert.deepEqual(held, { 'a picture': 62, 'after it': 20 });
   assert.deepEqual(machineHeld, { 'a picture': 20, 'after it': 12 });
-  assert.equal(page.openPorts(), 0, 'the thread is no longer asked');
-  assert.equal(page.runningSentinels(), 0, 'the sentinel is ended with the watch');
+  assert.equal(page.beatingSentinels(), 0, 'the sentinel beats no more once the watch ends');
+  // A watch asked again is beaten for by the same sentinel, which runs from the watch's install.
+  scope.__cellucidFrameWatch.start('a second picture', { held: true });
+  page.answerAt(104);
+  page.answerAt(150);
+  const again = await endFrames(null, scope);
+  assert.deepEqual(again.held, { 'a second picture': 46 });
+  assert.equal(page.sentinels(), 1, 'one sentinel for the page');
 });
 
 test('a gesture\'s search is priced and computed as the gesture asks for it, its answer the outcome', async () => {
@@ -415,6 +407,11 @@ test('a price "up to" is a ceiling over a run that stopped before its most work:
   for (const outcome of [{ converged: true, steps: 11 }, { cells: 3 }, null]) {
     assert.deepEqual(pick(timeHeldToPrice({ ms: 1_169, priceMs: 2_855, upTo: true, outcome })), { holds: true, ceiling: true });
     assert.deepEqual(pick(timeHeldToPrice({ ms: 1_000, priceMs: 999, upTo: true, outcome })), { holds: false, ceiling: true });
+    // What it says most runs take is held to the time both ways, under a ceiling that still holds.
+    for (const [usualMs, holds] of [[600, true], [499, false], [2_000, true], [2_001, false]]) {
+      assert.deepEqual(pick(timeHeldToPrice({ ms: 1_000, priceMs: 9_000, upTo: true, usualMs, outcome })), { holds, ceiling: true }, `most runs ${usualMs} ms`);
+    }
+    assert.deepEqual(pick(timeHeldToPrice({ ms: 1_000, priceMs: 999, upTo: true, usualMs: 900, outcome })), { holds: false, ceiling: true });
   }
 });
 

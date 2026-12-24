@@ -5,7 +5,10 @@
 # accessors), for tests/rds-corpus-conformance.test.mjs.
 #
 # Usage: Rscript generate.R <out-dir> <set>
-#   <set>: so5 (SeuratObject 5 + SingleCellExperiment), so4 (SeuratObject 4)
+#   <set>: so5 (SeuratObject 5 + SingleCellExperiment), so4 (SeuratObject 4),
+#          earlier (what R 3.6 to 4.1 and an earlier Bioconductor write),
+#          misc (an object with more in misc than its cells),
+#          matrices (a matrix saved alone, and lists; SeuratObject 5)
 # Each set runs with its packages first on .libPaths(); see README.md.
 
 args <- commandArgs(TRUE)
@@ -125,6 +128,31 @@ se_expected <- function(file, se) {
                     obs = c(none, lapply(as.data.frame(SummarizedExperiment::colData(se)), column_json)), obsm = none, obsp = none,
                     modalities = list(list(name = "main", varNames = I(rownames(se)),
                                            X = matrix_json(SummarizedExperiment::assay(se, "counts")), counts = NULL))))
+}
+
+# The obsm key Cellucid reads a reducedDim as: scanpy's for the names scater
+# gives (the shared tests/fixtures/reduced-dim-names.json), else X_<name>;
+# of two read as one key, the first.
+scater <- unlist(read_json(file.path(here, "..", "..", "tests", "fixtures", "reduced-dim-names.json"))$names)
+sce_expected <- function(file, sce) {
+  cd <- as.data.frame(colData(sce))
+  obs <- lapply(cd, column_json)
+  reduced <- reducedDimNames(sce)
+  keys <- ifelse(reduced %in% scater, names(scater)[match(reduced, scater)], paste0("X_", reduced))
+  obsm <- lapply(reduced[!duplicated(keys)], function(r) num(reducedDim(sce, r)))
+  names(obsm) <- keys[!duplicated(keys)]
+  xname <- if ("logcounts" %in% assayNames(sce)) "logcounts" else "counts"
+  mods <- list(list(name = if (is.null(mainExpName(sce))) "main" else mainExpName(sce), varNames = I(rownames(sce)),
+                    X = matrix_json(assay(sce, xname)),
+                    counts = if (xname != "counts" && "counts" %in% assayNames(sce)) matrix_json(assay(sce, "counts")) else NULL))
+  for (a in altExpNames(sce)) {
+    e <- altExp(sce, a)
+    mods[[length(mods) + 1]] <- list(name = a, varNames = I(rownames(e)), X = matrix_json(assay(e, 1)), counts = NULL)
+  }
+  record(file, list(file = file, outcome = "open", kind = "SingleCellExperiment", nObs = ncol(sce), obsNames = I(colnames(sce)),
+                    obs = obs, obsm = obsm,
+                    obsp = lapply(colPairs(sce, asSparse = TRUE), graph_json),
+                    modalities = mods, uns = list(cellucid = metadata(sce)$cellucid)))
 }
 
 # ---------------------------------------------------------------------------
@@ -250,30 +278,6 @@ if (set == "so5") {
   colPair(sce, "knn") <- SelfHits(from = rep(seq_len(n_cells), each = 2), to = c(rbind(c(2:n_cells, 1), c(3:n_cells, 1, 2))),
                                  nnode = n_cells, value = runif(n_cells * 2))
   metadata(sce)$cellucid <- list(schema = 1L, id = "corpus-sce")
-  # The obsm key Cellucid reads a reducedDim as: scanpy's for the names scater
-  # gives (the shared tests/fixtures/reduced-dim-names.json), else X_<name>;
-  # of two read as one key, the first.
-  scater <- unlist(read_json(file.path(here, "..", "..", "tests", "fixtures", "reduced-dim-names.json"))$names)
-  sce_expected <- function(file, sce) {
-    cd <- as.data.frame(colData(sce))
-    obs <- lapply(cd, column_json)
-    reduced <- reducedDimNames(sce)
-    keys <- ifelse(reduced %in% scater, names(scater)[match(reduced, scater)], paste0("X_", reduced))
-    obsm <- lapply(reduced[!duplicated(keys)], function(r) num(reducedDim(sce, r)))
-    names(obsm) <- keys[!duplicated(keys)]
-    xname <- if ("logcounts" %in% assayNames(sce)) "logcounts" else "counts"
-    mods <- list(list(name = if (is.null(mainExpName(sce))) "main" else mainExpName(sce), varNames = I(rownames(sce)),
-                      X = matrix_json(assay(sce, xname)),
-                      counts = if (xname != "counts" && "counts" %in% assayNames(sce)) matrix_json(assay(sce, "counts")) else NULL))
-    for (a in altExpNames(sce)) {
-      e <- altExp(sce, a)
-      mods[[length(mods) + 1]] <- list(name = a, varNames = I(rownames(e)), X = matrix_json(assay(e, 1)), counts = NULL)
-    }
-    record(file, list(file = file, outcome = "open", kind = "SingleCellExperiment", nObs = ncol(sce), obsNames = I(colnames(sce)),
-                      obs = obs, obsm = obsm,
-                      obsp = lapply(colPairs(sce, asSparse = TRUE), graph_json),
-                      modalities = mods, uns = list(cellucid = metadata(sce)$cellucid)))
-  }
   saveRDS(sce, file.path(out, "sce.rds"))
   sce_expected("sce.rds", sce)
   saveRDS(sce, file.path(out, "sce_none.rds"), compress = FALSE)
@@ -308,6 +312,123 @@ if (set == "so4") {
   seurat_expected("seurat4.rds", seu)
   saveRDS(seu, file.path(out, "seurat4_v2_none.rds"), version = 2, compress = FALSE)
   seurat_expected("seurat4_v2_none.rds", seu, list(random = TRUE))
+}
+
+# What earlier versions write, made with the installed ones.
+if (set == "earlier") {
+  # R 3.6 to 4.1 save every vector of 64 or more elements whose attributes were
+  # changed as a wrapper around it; R after that only one it knows something of
+  # (here: that it holds no NA).
+  wrapped <- function(x) .Internal(wrap_meta(x, NA_integer_, TRUE))
+  seu <- make_seurat("v3")
+  saved <- seu
+  saved@meta.data$cluster <- wrapped(seu@meta.data$cluster)
+  saved@meta.data$score <- wrapped(seu@meta.data$score)
+  saved@meta.data$named <- wrapped(seu@meta.data$named)
+  saved@active.ident <- wrapped(seu@active.ident)
+  for (name in names(saved@reductions)) saved@reductions[[name]]@cell.embeddings <- wrapped(seu@reductions[[name]]@cell.embeddings)
+  for (slot in c("x", "i", "p")) slot(saved@assays$RNA@counts, slot) <- wrapped(slot(seu@assays$RNA@counts, slot))
+  saveRDS(saved, file.path(out, "seurat_wrapped.rds"))
+  stopifnot(length(gregexpr("wrap_(real|integer|string)", rawToChar(replace(b <- serialize(saved, NULL, version = 3), b == 0, as.raw(1))), useBytes = TRUE)[[1]]) > 0)
+  seurat_expected("seurat_wrapped.rds", readRDS(file.path(out, "seurat_wrapped.rds")))
+
+  # A SingleCellExperiment of 2019: its assays in a reference object, its
+  # reduced dimensions in a slot of their own, its size factors in int_colData.
+  suppressPackageStartupMessages(library(SingleCellExperiment))
+  data <- counts
+  data@x <- log1p(data@x)
+  sce <- SingleCellExperiment(assays = list(counts = counts), colData = DataFrame(cell_metadata(n_cells)),
+                              rowData = DataFrame(symbol = tolower(genes)))
+  attr(sce, "assays") <- as(S4Vectors::SimpleList(counts = counts, logcounts = data), "ShallowSimpleListAssays")
+  attr(sce, "int_colData") <- DataFrame(size_factor = runif(n_cells, 0.5, 2))
+  attr(sce, "int_metadata") <- list(version = package_version("1.6.0"), spike_names = character(0), size_factor_names = character(0))
+  attr(sce, "reducedDims") <- S4Vectors::SimpleList(
+    PCA = matrix(rnorm(n_cells * 4), n_cells, 4), UMAP = matrix(rnorm(n_cells * 2), n_cells, 2))
+  # base's: BiocGenerics' own saveRDS() looks for matrices outside the object, without end in one that refers to itself.
+  base::saveRDS(sce, file.path(out, "sce_2019.rds"), compress = "xz")
+  # The packages read it as updateObject() brings it up to date; Cellucid names the size factors as it does its own.
+  current <- updateObject(readRDS(file.path(out, "sce_2019.rds")))
+  names(colData(current))[names(colData(current)) == "sizeFactor"] <- "size_factor"
+  sce_expected("sce_2019.rds", current)
+}
+
+# More in `misc` than the object itself: the molecules of a CosMx section
+# (AtoMx's `transcriptCoords`), a copy of a matrix, a list of text; and a gene
+# table an apply of Cellucid's wrote, which is read.
+if (set == "misc") {
+  seu <- make_seurat("v5")
+  long <- 70000
+  seu@misc$transcriptCoords <- data.frame(fov = rep(1:7, each = long / 7), x_FOV_px = seq_len(long), target = rep_len(genes, long),
+                                          CellComp = rep_len(c("Nuclear", "Cytoplasm"), long), stringsAsFactors = FALSE)
+  seu@misc$copy <- sparseMatrix(i = rep(1:700, 100), p = seq(0, long, by = 700), x = rep(1, long), dims = c(700, 100))
+  seu@misc$targets <- rep_len(genes, long)
+  seu@misc$latest.fovs <- data.frame(Slide = c(1, 1), FOV = c(1, 10))
+  trends <- outer(seq_len(n_genes), rep_len(1:5, 1200))
+  storage.mode(trends) <- "double"
+  dimnames(trends) <- list(genes, paste0("t", seq_len(1200)))
+  seu@misc$gene_trends_early <- trends
+  seu@misc$cellucid$computed <- "[{\"id\":\"r1\",\"keys\":[\"varm/gene_trends_early\"],\"tables\":[\"varm/gene_trends_early\"]}]"
+  saveRDS(seu, file.path(out, "seurat_misc.rds"), compress = "xz")
+  seurat_expected("seurat_misc.rds", seu, list(
+    varm = list(gene_trends_early = list(shape = dim(trends), sum = sum(trends))),
+    unsKeys = c("cellucid", "latest.fovs", "title"),
+    notes = c("misc$transcriptCoords (70,000 rows)", "misc$copy (70,000 entries)", "misc$targets (70,000 values)")))
+}
+
+# A matrix saved alone, and lists of matrices or objects, as GEO series hold them.
+if (set == "matrices") {
+  genes <- paste0("GENE", 1:60)
+  cells <- paste0("CELL", 1:25)
+  counts <- rsparsematrix(60, 25, 0.2, rand.x = function(n) rpois(n, 3) + 1)
+  dimnames(counts) <- list(genes, cells)
+  none <- setNames(list(), character(0))
+  matrix_expected <- function(file, m) {
+    names <- if (is.null(colnames(m))) as.character(seq_len(ncol(m)) - 1L) else colnames(m)
+    record(file, list(file = file, outcome = "open", kind = "matrix", nObs = ncol(m), obsNames = I(names),
+                      obs = none, obsm = none, obsp = none,
+                      modalities = list(list(name = "main", varNames = I(rownames(m)), X = matrix_json(m), counts = NULL))))
+  }
+  saveRDS(counts, file.path(out, "matrix_sparse.rds"))
+  matrix_expected("matrix_sparse.rds", counts)
+  saveRDS(counts, file.path(out, "matrix_sparse_none.rds"), compress = FALSE)
+  matrix_expected("matrix_sparse_none.rds", counts)
+  dense <- as.matrix(counts)
+  saveRDS(dense, file.path(out, "matrix_dense.rds"))
+  matrix_expected("matrix_dense.rds", dense)
+  # Integer counts, the cells without names.
+  storage.mode(dense) <- "integer"
+  colnames(dense) <- NULL
+  saveRDS(dense, file.path(out, "matrix_integer.rds"), compress = "xz")
+  matrix_expected("matrix_integer.rds", dense)
+
+  unnamed <- counts
+  rownames(unnamed) <- NULL
+  saveRDS(unnamed, file.path(out, "matrix_unnamed.rds"))
+  refusal("matrix_unnamed.rds", "matrix-unnamed")
+  saveRDS(as.data.frame(as.matrix(counts)), file.path(out, "data_frame.rds"))
+  refusal("data_frame.rds", "not-single-cell")
+
+  choice <- function(file, objects, kinds, sizes) {
+    record(file, list(file = file, outcome = "choose", objects = objects, kinds = kinds, nObs = sizes))
+  }
+  # Two samples in a list, one of them dense: the choice.
+  saveRDS(list(ctrl = counts, stim = as.matrix(counts[, 1:10])), file.path(out, "matrix_list.rds"))
+  choice("matrix_list.rds", c("ctrl", "stim"), c("matrix", "matrix"), c(25, 10))
+  # Two objects in a list without names, a matrix beside them: the objects.
+  first <- CreateSeuratObject(counts)
+  second <- CreateSeuratObject(counts[, 1:12])
+  saveRDS(list(first, second, as.matrix(counts)), file.path(out, "seurat_list.rds"))
+  choice("seurat_list.rds", c("[[1]]", "[[2]]"), c("Seurat", "Seurat"), c(25, 12))
+  # A matrix beside a vector and a table in a save() file: the matrix opens.
+  mat <- as.matrix(counts)
+  ids <- 1:3
+  meta <- data.frame(a = 1:3)
+  save(mat, ids, meta, file = file.path(out, "matrix_beside.rda"))
+  matrix_expected("matrix_beside.rda", mat)
+  # An assay of a class no reader knows: refused with the R line that converts it.
+  se <- SummarizedExperiment::SummarizedExperiment(assays = list(counts = as(counts, "SVT_SparseMatrix")))
+  saveRDS(se, file.path(out, "se_svt.rds"))
+  refusal("se_svt.rds", "matrix-class")
 }
 
 # Real files the packages ship (MIT-licensed SeuratObject and Seurat data),

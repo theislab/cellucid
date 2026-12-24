@@ -26,7 +26,6 @@ import { cancelled, isCancellation, onAbort } from '../../utils/abort.js';
 import { debug } from '../../utils/debug.js';
 import { failureDetails, failureText, sayFailure } from '../../utils/errors.js';
 import { formatCountOf } from '../../utils/format-units.js';
-import { yieldToMacrotask } from '../../utils/yield-macrotask.js';
 import { DATA_LOAD_METHODS } from '../data-load-methods.js';
 import {
   handleDatasetReloadFailure,
@@ -39,6 +38,8 @@ import { colorByFirstField } from '../first-coloring.js';
 import { recordDatasetOpened } from '../library/my-datasets.js';
 import { analytics } from '../optional-analytics.js';
 import { prepareUrlForDatasetSelection, prepareUrlForDataSource } from '../url-state.js';
+import { untilGraphicsBack } from '../../rendering/graphics-return.js';
+import { makeStoresAhead } from './stores-ahead.js';
 
 /**
  * Make the dataset changes, once the session and its histories exist and just
@@ -47,7 +48,7 @@ import { prepareUrlForDatasetSelection, prepareUrlForDataSource } from '../url-s
  *
  * @param {{
  *   state: Object, viewer: Object, notifications: import('../../utils/notices.js').NoticeCards, dataSourceManager: Object,
- *   startup: Object, startupOpening: Object, datasetHistories: Object,
+ *   startup: Object, getStartupOpening: () => Object, datasetHistories: Object,
  *   confirmDatasetReplacement: (transaction: Object, change: Object) => Promise<void>,
  *   shownAnnDataSource: () => Object|null,
  *   cancelPublishedDatasetStateAndWait: () => Promise<void>,
@@ -60,7 +61,7 @@ import { prepareUrlForDatasetSelection, prepareUrlForDataSource } from '../url-s
  *   `onGrowthStarted` hands the start-up the growth to resume when the page is shown again.
  * @returns {Readonly<{
  *   reloadActiveDatasetShown: (selection: Object) => Promise<boolean>,
- *   clearActiveDatasetInPlace: (transaction: Object) => Promise<boolean>,
+ *   clearActiveDatasetInPlace: (transaction: Object, options?: {asked?: boolean}) => Promise<boolean>,
  * }>}
  */
 export function createDatasetChanges({
@@ -70,7 +71,7 @@ export function createDatasetChanges({
   notifications,
   dataSourceManager,
   startup,
-  startupOpening,
+  getStartupOpening,
   datasetHistories,
   confirmDatasetReplacement,
   shownAnnDataSource,
@@ -261,34 +262,20 @@ export function createDatasetChanges({
       step("Stopping the previous dataset's saved-state restore");
       await cancelPublishedDatasetStateAndWait();
       reloadTransaction.assertCurrent();
-      // The dataset's GPU stores are allocated here, in a task of their
-      // own, once the GPU has done the work queued before (startup's
-      // programs, the frames drawn so far; waited for between tasks): the
-      // publication below then reads nothing back, and a dataset the
-      // device cannot hold is refused before anything is replaced.
-      step('Waiting for the GPU to finish the frames already queued');
-      await viewer.whenGpuIdle();
-      reloadTransaction.assertCurrent();
       // The layout the live view opens on (`setDimensionManager`), whose
-      // positions the stage holds.
+      // positions the stage holds. Positions that are not whole cells are
+      // refused by the publication itself, with its own message.
       const stagedLayout = runtimeStage.dimensionManager.getDefaultLayoutKey();
-      const stagedDimension = stagedLayout === null
-        ? 0
-        : runtimeStage.dimensionManager.getLayout(stagedLayout).dimension;
-      const stagedPointCount = stagedDimension === 0
-        ? 0
-        : runtimeStage.positions.length / stagedDimension;
-      // Positions that are not whole cells are refused by the publication
-      // itself, with its own message.
-      if (Number.isSafeInteger(stagedPointCount) && stagedPointCount > 0) {
-        step('Allocating the GPU memory for the cells');
-        showingStartedAt = performance.now();
-        hiddenBeforeShowing = document.visibilityState === 'hidden' ? -1 : getPageHiddenCount();
-        viewer.prepareDataStores(stagedPointCount, stagedDimension);
-        // The publication runs in a task of its own.
-        await yieldToMacrotask();
-        reloadTransaction.assertCurrent();
-      }
+      const dimension = stagedLayout === null ? 0 : runtimeStage.dimensionManager.getLayout(stagedLayout).dimension;
+      await makeStoresAhead(viewer, { positions: runtimeStage.positions, dimension, priority: runtimeStage.cellPriority }, {
+        signal: reloadTransaction.signal,
+        assertCurrent: () => reloadTransaction.assertCurrent(),
+        step,
+        onAllocating: () => {
+          showingStartedAt = performance.now();
+          hiddenBeforeShowing = document.visibilityState === 'hidden' ? -1 : getPageHiddenCount();
+        },
+      });
     } catch (err) {
       // A cancellation stops this change only while it is no longer current
       // (a newer choice, its Cancel) or is the person's own; any other
@@ -297,11 +284,6 @@ export function createDatasetChanges({
         ? unaskedStopFailure(err)
         : err;
       const stagingErrors = [failure];
-      try {
-        viewer.releasePreparedDataStores();
-      } catch (releaseError) {
-        stagingErrors.push(releaseError);
-      }
       if (runtimeStage !== null) {
         try {
           runtimeRetirementOwner.retire(
@@ -468,7 +450,7 @@ export function createDatasetChanges({
       });
     }
     // The dataset shown now has its history (kept, when it is the same
-    // dataset read again); a new one's first tracker starts once its
+    // dataset read again); a new one's first history starts once its
     // starting view is applied (`beginShownDatasetHistory`, below).
     const shownHistory = keepHistory
       ? datasetHistories.current()
@@ -503,7 +485,8 @@ export function createDatasetChanges({
     step('Drawing the first view');
     const synchronizationOutcome = await synchronizePublishedDatasetUi(
       selectionStage.metadata,
-      publication
+      publication,
+      { keepHistory }
     );
     let managerFinalizationError = null;
     try {
@@ -578,7 +561,9 @@ export function createDatasetChanges({
     if (!keepHistory && (stateOutcome.status === 'ready' || stateOutcome.status === 'ready-state-error')
       && publication.isCurrent() === true) {
       try {
-        await colorByFirstField({ state, activateField: getUi().activateField, signal: publication.signal });
+        await colorByFirstField({
+          state, activateField: getUi().activateField, choosingColor: getUi().choosingColor, signal: publication.signal
+        });
       } catch (error) {
         if (!isCancellation(error)) {
           console.error(`[Main] The first coloring could not be shown: ${failureText(error)}`, error);
@@ -589,15 +574,16 @@ export function createDatasetChanges({
         }
       }
     }
-    // Its starting view applied (or none, or one that failed): the
-    // dataset's first tracker starts from what is shown.
+    // Its starting view applied (or none, or one that failed): what Reset
+    // returns the display to is what the dataset opened with, its saved
+    // session's or published preset's look over the count's defaults
+    // (`visualization-reset.js`), and the dataset's first history starts
+    // from what is shown.
+    if (!keepHistory && publication.isCurrent() === true) getUi().captureOpenedDisplay();
     if (publication.isCurrent() === true) await beginShownDatasetHistory(shownHistory);
-    // My datasets (`library/my-datasets.js`): a dataset the person opened
-    // (the startup's default sample is not one), or the same one read on
-    // other cells, which only updates it.
-    if (publication.isCurrent() === true && loadMethod !== DATA_LOAD_METHODS.DEFAULT_DEMO) {
-      void recordDatasetOpened(dataSourceManager, { counted: !keepHistory });
-    }
+    // My datasets (`library/my-datasets.js`): the dataset opened, or the
+    // same one read on other cells, which only updates it.
+    if (publication.isCurrent() === true) void recordDatasetOpened(dataSourceManager, { counted: !keepHistory });
     const settledStateOutcome =
       await settlePublishedDatasetStateOutcome({
         outcome: stateOutcome,
@@ -663,7 +649,7 @@ export function createDatasetChanges({
     const signal = selection?.transaction?.signal ?? null;
     const stopLettingGo = onAbort(signal, () => {
       opening.dismiss();
-      if (selection.startup === true) startupOpening?.dismiss();
+      if (selection.startup === true) getStartupOpening().dismiss();
     });
     try {
       const ready = await reloadActiveDatasetInPlace(selection, {
@@ -671,25 +657,27 @@ export function createDatasetChanges({
         // Startup's opening is the one shown while startup's dataset opens (this one joined it).
         named: text => {
           opening.rename(text);
-          if (selection.startup === true) startupOpening?.rename(text);
+          if (selection.startup === true) getStartupOpening().rename(text);
         }
       });
       if (ready === true) opening.end();
-      else opening.dismiss();
+      else opening.dismiss({ failed: true });
       return ready;
     } catch (error) {
-      opening.dismiss();
+      opening.dismiss({ failed: true, error });
       throw error;
     } finally {
       stopLettingGo();
     }
   }
 
-  async function clearActiveDatasetInPlace(reloadTransaction) {
+  /** Show no dataset; `asked`: the person was asked already about the work this loses. */
+  async function clearActiveDatasetInPlace(reloadTransaction, { asked = false } = {}) {
     requireDatasetChangeTransaction(reloadTransaction);
     reloadTransaction.assertCurrent();
-    await confirmDatasetReplacement(reloadTransaction, { closing: true });
+    if (!asked) await confirmDatasetReplacement(reloadTransaction, { closing: true });
     await cancelPublishedDatasetStateAndWait();
+    await untilGraphicsBack(reloadTransaction.signal);
     reloadTransaction.assertCurrent();
     const clearStage = dataSourceManager.stageDatasetClear({
       loadMethod: DATA_LOAD_METHODS.DATASET_DROPDOWN
@@ -861,7 +849,7 @@ export function createDatasetChanges({
   }
 
   /**
-   * Start the first tracker of the dataset shown, once its starting view is
+   * Start the first history of the dataset shown, once its starting view is
    * applied. A history that cannot start leaves the dataset open with its
    * steps unrecorded, and says so once.
    */

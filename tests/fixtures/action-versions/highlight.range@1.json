@@ -1,16 +1,4 @@
 {
-  "examples": [
-    {
-      "color": "#e41a1c",
-      "field": {
-        "key": "x",
-        "source": "obs"
-      },
-      "max": 0,
-      "min": 0,
-      "page": "Page 1"
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

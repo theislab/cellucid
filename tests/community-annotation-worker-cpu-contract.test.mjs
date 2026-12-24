@@ -2,7 +2,8 @@
 // per request (https://developers.cloudflare.com/workers/platform/limits/).
 // A JavaScript loop over every character of a 1 MB body costs about that by
 // itself (a 1 MB publish that scans its body in JavaScript is refused by
-// Cloudflare; measured: 38_decisions_testing_and_hosted_runners.md). So the Worker parses JSON natively,
+// Cloudflare; measured:
+// 38_decisions_testing_and_hosted_runners/measurements.md). So the Worker parses JSON natively,
 // checks base64 natively, and relays large reads without parsing them.
 //
 // That is what is held here, by counting, never by a clock on a shared runner
@@ -21,8 +22,8 @@ import test from 'node:test';
 
 import { withMockedFetch } from './helpers/worker-fetch.mjs';
 
-const WORKER_FILE = 'community-annotations/_worker-code.js';
-const { default: worker } = await import('../assets/js/app/community-annotations/_worker-code.js');
+const WORKER_FILE = 'annotation-worker/worker.js';
+const { default: worker } = await import('../annotation-worker/worker.js');
 
 const ENV = Object.freeze({
   ALLOWED_ORIGINS: 'https://app.example',

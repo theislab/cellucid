@@ -147,14 +147,14 @@ test('the preference round-trips in every direction', () => {
 test('the preference refuses an unknown mode and a storage that is not one; no storage is automatic', () => {
   assert.throws(
     () => writeAntialiasPreference(makeStorage(), true),
-    /exactly "auto", "on", or "off"/
+    { code: 'antialias-preference' }
   );
   // A browser that keeps nothing for the site (`utils/web-storage.js`).
   assert.deepEqual(resolveAntialiasPreference(null), { mode: 'auto', discarded: null });
   assert.equal(writeAntialiasPreference(null, 'on'), false);
   assert.throws(
     () => writeAntialiasPreference({ getItem: () => null }, 'on'),
-    /current key\/value storage/
+    { code: 'antialias-storage' }
   );
 });
 
@@ -171,7 +171,7 @@ test('the automatic answer turns over at five million cells in 3D', () => {
     'the limit itself is at or above, so it is off'
   );
   assert.equal(automaticAntialiasing(18_142_044, 3), false);
-  assert.throws(() => automaticAntialiasing(0, 3), /positive safe integer cell count/);
+  assert.throws(() => automaticAntialiasing(0, 3), { code: 'cell-count' });
 });
 
 test('a flat view turns automatic antialiasing over far earlier', () => {
@@ -187,8 +187,8 @@ test('a flat view turns automatic antialiasing over far earlier', () => {
   }
   // The same cell count in 3D stays antialiased.
   assert.equal(automaticAntialiasing(561_947, 3), true);
-  assert.throws(() => automaticAntialiasing(1, 4), /dimension of 1, 2, or 3/);
-  assert.throws(() => automaticAntialiasing(1, null), /dimension of 1, 2, or 3/);
+  assert.throws(() => automaticAntialiasing(1, 4), { code: 'antialias-dimension' });
+  assert.throws(() => automaticAntialiasing(1, null), { code: 'antialias-dimension' });
 });
 
 test('an explicit choice outranks the dataset, in both directions', () => {
@@ -201,7 +201,7 @@ test('an explicit choice outranks the dataset, in both directions', () => {
   assert.equal(antialiasingInForce('auto', 561_947, 2), false);
   // No dataset: nothing to measure and nothing on screen to smooth.
   assert.equal(antialiasingInForce('auto', null, null), true);
-  assert.throws(() => antialiasingInForce('maybe', 1, 3), /exactly "auto"/);
+  assert.throws(() => antialiasingInForce('maybe', 1, 3), { code: 'antialias-preference' });
 });
 
 // ---------------------------------------------------------------------------
@@ -334,11 +334,11 @@ test('the antialiasing answers survive context loss and disposal; publishing a n
   canvas.dispatchEvent({ type: 'webglcontextlost', preventDefault() {} });
   assert.equal(typeof viewer.getAntialiasing(), 'boolean');
   assert.equal(typeof viewer.isAntialiasingAvailable(), 'boolean');
-  assert.throws(() => viewer.setAntialiasing(false));
+  assert.throws(() => viewer.setAntialiasing(false), { code: 'webgl-context-lost' });
   viewer.dispose();
   assert.equal(typeof viewer.getAntialiasing(), 'boolean');
   assert.equal(typeof viewer.isAntialiasingAvailable(), 'boolean');
-  assert.throws(() => viewer.setAntialiasing(true));
+  assert.throws(() => viewer.setAntialiasing(true), { code: 'viewer-disposed' });
 });
 
 
@@ -359,8 +359,10 @@ class FakeElement {
     step = '',
     options = [],
     hidden = false,
+    dataset = {},
   } = {}) {
     this.id = id;
+    this.dataset = { ...dataset };
     this.tagName = tagName;
     this.type = type;
     this.value = value;
@@ -417,6 +419,8 @@ function makeViewer({ available = true } = {}) {
     setCloudResolutionScale: () => {},
     setNoiseTextureResolution: () => {},
     getSmokeSupport: () => ({ supported: true, reason: null, message: null, detail: null }),
+    getSmokeNoisePreparation: () => null,
+    onGraphicsReset: () => () => {},
     hasSnapshots: () => false,
     setShaderQuality: () => {},
     ...inkViewerMethods([]),
@@ -530,16 +534,16 @@ test('automatic antialiasing follows the active view between 2D and 3D', t => {
   const { dom, controls } = bootstrap({ storage });
   // 561,947 cells: antialiased in 3D, too costly in a flat view.
   assert.equal(controls.applyDatasetAntialiasing(561_947, 3), true);
-  assert.equal(controls.applyViewDimensionAntialiasing(2), false);
+  assert.equal(controls.applyViewDimension(2).antialiasing, false);
   assert.equal(dom.hpAntialiasCheckbox.checked, false);
   assert.match(dom.hpAntialiasStatus.textContent, /cells in 2D\./);
-  assert.equal(controls.applyViewDimensionAntialiasing(3), true);
+  assert.equal(controls.applyViewDimension(3).antialiasing, true);
   assert.equal(storage.getItem(ANTIALIAS_STORAGE_KEY), null);
 
   // An explicit choice is not overridden by a dimension switch.
   dom.hpAntialiasCheckbox.checked = true;
   dom.hpAntialiasCheckbox.dispatchEvent({ type: 'change' });
-  assert.equal(controls.applyViewDimensionAntialiasing(2), true);
+  assert.equal(controls.applyViewDimension(2).antialiasing, true);
 });
 
 test('a stored choice is published and the dataset stops deciding', t => {
@@ -633,8 +637,8 @@ test('a preference the browser does not keep is made for this page', t => {
  */
 function savedSession() {
   return {
-    'hp-lod-enabled': { type: 'checkbox', checked: false },
-    'hp-frustum-culling': { type: 'checkbox', checked: false },
+    'hp-lod-enabled': { type: 'checkbox', checked: 'automatic' },
+    'hp-frustum-culling': { type: 'checkbox', checked: 'automatic' },
     'hp-shader-quality': { type: 'select', value: 'full' },
     'hp-lod-force': { type: 'range', value: '-1' },
   };
@@ -703,7 +707,7 @@ test('a session that names the antialiasing control is refused', t => {
       ...savedSession(),
       'hp-antialias': { type: 'checkbox', checked: false },
     }),
-    /hp-antialias.*does not exist/
+    { code: 'control-unknown' }
   );
   assert.equal(storage.getItem(ANTIALIAS_STORAGE_KEY), null);
 });

@@ -11,10 +11,11 @@
  * @module data/sources/providers/http
  */
 
-import { DataSourceError, DataSourceErrorCode } from '../../data-source.js';
+import { DataSourceError } from '../../data-source.js';
 import { describeRemoteFile } from '../remote-file.js';
-import { folderFormatOfName, storeFolderOfPath, titleOfName } from '../../input-formats.js';
+import { CATALOG_FILENAME, folderFormatOfName, storeFolderOfPath, titleOfName } from '../../input-formats.js';
 import { linkIdentity, publicLink } from '../../../formats/io/link-credentials.js';
+import { decodedPart, fileNameOfUrl } from '../../../formats/io/link-text.js';
 
 /**
  * The HTTPS address of a cloud storage URI (`s3://bucket/key`,
@@ -31,7 +32,7 @@ function storageUriAddress(text) {
   if (uri === null) return null;
   const [, scheme, bucket, rest = '/', query = ''] = uri;
   if (!/^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$/.test(bucket)) return null;
-  const path = rest.split('/').map(segment => encodeURIComponent(decodeURIComponent(segment))).join('/');
+  const path = rest.split('/').map(segment => encodeURIComponent(decodedPart(segment))).join('/');
   if (scheme.toLowerCase() === 'gs') return `https://storage.googleapis.com/${bucket}${path}${query}`;
   return bucket.includes('.') ? `https://s3.amazonaws.com/${bucket}${path}${query}` : `https://${bucket}.s3.amazonaws.com${path}${query}`;
 }
@@ -61,22 +62,6 @@ function parseHttpUrl(input) {
   return url;
 }
 
-/**
- * The file name a URL names: its last path segment, or the one before a
- * trailing `content` segment (`.../files/<name>/content`, as Zenodo's API).
- */
-export function fileNameOfUrl(url) {
-  const segments = url.pathname.split('/').filter(Boolean).map(segment => {
-    try {
-      return decodeURIComponent(segment);
-    } catch {
-      return segment;
-    }
-  });
-  const last = segments.at(-1) ?? url.host;
-  return last === 'content' && segments.length >= 2 ? segments.at(-2) : last;
-}
-
 export default Object.freeze({
   id: 'url',
   label: 'Web address',
@@ -99,7 +84,7 @@ export default Object.freeze({
     if (url === null) {
       throw new DataSourceError(
         `"${value}" is not an http(s) address.`,
-        DataSourceErrorCode.INVALID_FORMAT,
+        'http-link-form',
         'link',
         { input: value }
       );
@@ -127,19 +112,19 @@ export default Object.freeze({
         attribution: { title: name, url: publicLink(folderUrl) },
       };
     }
-    const isCatalogFile = url.pathname.endsWith('/datasets.json');
+    const isCatalogFile = url.pathname.endsWith(`/${CATALOG_FILENAME}`);
     if (url.pathname.endsWith('/') || isCatalogFile) {
       if (url.search !== '') {
         throw new DataSourceError(
           'A dataset catalog folder is opened by its plain address, ' +
           'without a query string.',
-          DataSourceErrorCode.INVALID_FORMAT,
+          'http-catalog-query',
           'link',
           { input: value }
         );
       }
       const baseUrl = isCatalogFile
-        ? url.href.slice(0, -'datasets.json'.length)
+        ? url.href.slice(0, -CATALOG_FILENAME.length)
         : url.href;
       return {
         title: baseUrl,

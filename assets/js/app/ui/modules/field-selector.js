@@ -7,8 +7,10 @@
  * Each selector lists the columns of `obs` and the person's own fields, then
  * the columns of each `obsm` element offered as fields (`X_pca[3]`), one
  * group an element, so a latent space of fifty columns is one heading. A
- * column of `obsm` is never renamed or deleted (`obsmColumnRefusal`): its
- * Rename and Delete stay off, and Duplicate makes a field of one's own.
+ * column of `obsm` is never deleted, nor renamed but for a numbered one of a
+ * table computed here (`readOnlyFieldRefusal`): its Rename and Delete stay off,
+ * and Duplicate makes a field of one's own. The box a numbered one is
+ * renamed in holds the column's own name.
  * A column not offered (an obs column or another element's column has its
  * name) and an element that offers none are named with why in the Color
  * by (i) (`unlistedColumnsLine`), from the reader's listing.
@@ -19,22 +21,29 @@
 import { notices } from '../../../utils/notices.js';
 import { cancelled, isCancellation, throwIfAborted } from '../../../utils/abort.js';
 import { InlineEditor } from '../components/inline-editor.js';
+import { handFocus } from '../core/kept-focus.js';
 import { setControlAvailability } from '../../utils/control-availability.js';
+import { canTakeFocus } from '../components/app-dialog.js';
 import { showConfirmDialog } from '../components/confirm-dialog.js';
 import { CategoryBuilder } from '../category-builder.js';
-import { FieldKind, FieldSource } from '../../utils/field-constants.js';
+import { FieldKind, FieldSource, NONE_TO_CHOOSE } from '../../utils/field-constants.js';
 import { StateValidator } from '../../utils/state-validator.js';
-import { validateFieldKey } from '../../../data/field-key.js';
+import { validateFieldKey, validateNewFieldKey } from '../../../data/field-key.js';
+import { countedSharedNames, sharedNameText } from '../../../data/gene-names.js';
 import { initDeletedFieldsPanel } from './field-selector-deleted-fields.js';
 import { initGeneExpressionSelector } from './field-selector-gene-expression.js';
+import { openNewFieldMenu } from './new-field-menu.js';
 import { getCommunityAnnotationSession } from '../../community-annotations/session.js';
-import {
-  getCommunityAnnotationAccessStore,
-  isAnnotationRepoConnected
-} from '../../community-annotations/access-store.js';
-import { syncCommunityAnnotationCacheContext } from '../../community-annotations/runtime-context.js';
-import { annotationFieldKey } from '../../community-annotations/field-names.js';
-import { quoteName } from '../../actions/targets/names.js';
+import { getCommunityAnnotationAccessStore } from '../../community-annotations/access-store.js';
+import { isAnnotationOpen } from '../../community-annotations/runtime-context.js';
+import { annotationFieldKey, unvotableNameReason } from '../../community-annotations/field-names.js';
+import { createControlMark } from '../components/control-mark.js';
+import { headingOf, joinMarks, renamedMark, votingMark } from './field-marks.js';
+import { plainSentence, quoteName } from '../../actions/targets/names.js';
+import { openViewIds, resolveViewName, viewLabelOf, viewNameOf, withViewLabel } from '../../actions/targets/views.js';
+import { colorFocusedView } from '../../state/domains/active-field.js';
+import { fieldRef } from '../../state/domains/fields.js';
+import { focusedViewId, inView } from '../../state/domains/view-list.js';
 import { ANNOTATION_CONNECTION_CHANGED_EVENT } from '../../community-annotations/connection-events.js';
 import {
   createFieldInteractionOwner,
@@ -42,34 +51,37 @@ import {
   unshownChoiceReason,
 } from './field-interaction-owner.js';
 import { useOpenCells } from '../../../data/open-cells-work.js';
-import { requireExactKeys } from '../../../utils/exact-record.js';
+import { requireExactKeys, requireMethod } from '../../../utils/exact-record.js';
 import { getActions } from '../../actions/index.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
-import { markReported } from '../../../utils/errors.js';
-import { requireNewName, resolveField } from '../../actions/targets/fields.js';
-import { obsmColumnRefusal } from '../../actions/definitions/fields.js';
-import { dispatchFromControl, isQuietFailure, reportActionFailure } from '../../actions/control-dispatch.js';
+import { markReported, throwCombined } from '../../../utils/errors.js';
+import { loadField, namesakesOfGene, openFeatureFields, requireFieldNamed, requireNewName, resolveField } from '../../actions/targets/fields.js';
+import { isNumberedColumn, readOnlyFieldRefusal } from '../../actions/definitions/fields.js';
+import { obsmColumnName, obsmColumnRenamed } from '../../../data/obsm-column-fields.js';
+import { dispatchFromControl, isQuietFailure, reportActionFailure, viewOfChoice } from '../../actions/control-dispatch.js';
 import { promiseWithResolvers } from '../../../utils/promise-resolvers.js';
 
 const NONE_FIELD_VALUE = '-1';
-const INIT_KEYS = new Set(['state', 'dom', 'dataSourceManager', 'callbacks']);
-const CALLBACK_KEYS = new Set(['onActiveFieldChanged', 'onChooseGeneNames', 'onGroupCategories']);
+const INIT_KEYS = new Set(['state', 'viewer', 'dom', 'dataSourceManager', 'callbacks']);
+const CALLBACK_KEYS = new Set(['onActiveFieldChanged', 'onOtherViewColored', 'onChooseGeneNames', 'onGroupCategories', 'onCombineFields', 'onAddFromTable', 'onCutField']);
 const DOM_TYPES = new Map([
   ['categoricalSelect', 'HTMLSelectElement'],
-  ['categoricalCopyBtn', 'HTMLButtonElement'],
-  ['categoricalGroupBtn', 'HTMLButtonElement'],
+  ['categoricalMark', 'HTMLElement'],
+  ['categoricalNewBtn', 'HTMLButtonElement'],
   ['categoricalRenameBtn', 'HTMLButtonElement'],
   ['categoricalDeleteBtn', 'HTMLButtonElement'],
   ['categoricalClearBtn', 'HTMLButtonElement'],
   ['continuousSelect', 'HTMLSelectElement'],
-  ['continuousCopyBtn', 'HTMLButtonElement'],
+  ['continuousMark', 'HTMLElement'],
+  ['continuousNewBtn', 'HTMLButtonElement'],
   ['continuousRenameBtn', 'HTMLButtonElement'],
   ['continuousDeleteBtn', 'HTMLButtonElement'],
   ['continuousClearBtn', 'HTMLButtonElement'],
   ['geneContainer', 'HTMLElement'],
   ['geneSearch', 'HTMLInputElement'],
+  ['geneMark', 'HTMLElement'],
   ['geneDropdown', 'HTMLElement'],
-  ['geneCopyBtn', 'HTMLButtonElement'],
+  ['geneNewBtn', 'HTMLButtonElement'],
   ['geneRenameBtn', 'HTMLButtonElement'],
   ['geneDeleteBtn', 'HTMLButtonElement'],
   ['geneClearBtn', 'HTMLButtonElement'],
@@ -94,22 +106,13 @@ const REQUIRED_STATE_METHODS = [
   'clearActiveField',
   'duplicateField',
   'ensureFieldLoaded',
+  'getActiveViewId',
   'getDatasetGeneration',
   'getFields',
   'getVarFields',
   'getVisibleFields',
   'setActiveField'
 ];
-
-function requireMethod(owner, methodName, label) {
-  if (
-    owner === null
-    || typeof owner !== 'object'
-    || typeof owner[methodName] !== 'function'
-  ) {
-    throw new TypeError(`${label} must implement ${methodName}()`);
-  }
-}
 
 function requireError(error, label) {
   if (!(error instanceof Error)) {
@@ -165,16 +168,6 @@ function requireField(field, label) {
   }
   validateFieldKey(field.key);
   return field;
-}
-
-function requireFieldArray(value, label) {
-  if (!Array.isArray(value)) {
-    throw new TypeError(`${label} must be an array`);
-  }
-  value.forEach((field, index) => {
-    requireField(field, `${label}[${index}]`);
-  });
-  return value;
 }
 
 function requireVisibleEntries(value, source, inventory, label) {
@@ -245,10 +238,10 @@ function requireDuplicateResult(value, source, state) {
     value.newFieldIndex,
     'Field duplicate result.newFieldIndex'
   );
-  validateFieldKey(value.newKey);
+  validateNewFieldKey(value.newKey);
   const fields = source === FieldSource.VAR
-    ? requireFieldArray(state.getVarFields(), 'Var field inventory')
-    : requireFieldArray(state.getFields(), 'Obs field inventory');
+    ? state.getVarFields()
+    : state.getFields();
   if (
     index >= fields.length
     || fields[index].key !== value.newKey
@@ -274,6 +267,13 @@ function aggregateCleanup(cleanups, label) {
   }
 }
 
+/** What is said when `name` was chosen to color by, or the coloring to be cleared (null), and it did not come about. */
+function describeUnshownColoring(name, reason) {
+  return name === null
+    ? `The coloring is not cleared: ${reason}. Clear it again when that has ended.`
+    : describeUnshownField(name, reason);
+}
+
 /**
  * @param {object} options
  * @param {import('../../state/core/data-state.js').DataState} options.state
@@ -283,16 +283,16 @@ function aggregateCleanup(cleanups, label) {
  */
 export function initFieldSelector(options) {
   requireExactKeys(options, INIT_KEYS, 'Field selector options');
-  const { state, dom, dataSourceManager, callbacks } = options;
+  const { state, viewer, dom, dataSourceManager, callbacks } = options;
 
   for (const methodName of REQUIRED_STATE_METHODS) {
     requireMethod(state, methodName, 'Field selector state');
   }
   requireExactKeys(callbacks, CALLBACK_KEYS, 'Field selector callbacks');
-  if (typeof callbacks.onActiveFieldChanged !== 'function') {
-    throw new TypeError(
-      'Field selector callbacks.onActiveFieldChanged must be a function'
-    );
+  for (const name of ['onActiveFieldChanged', 'onOtherViewColored']) {
+    if (typeof callbacks[name] !== 'function') {
+      throw new TypeError(`Field selector callbacks.${name} must be a function`);
+    }
   }
   requireExactKeys(dom, new Set(DOM_TYPES.keys()), 'Field selector DOM');
 
@@ -331,20 +331,19 @@ export function initFieldSelector(options) {
 
   const {
     categoricalSelect,
-    categoricalCopyBtn,
-    categoricalGroupBtn,
+    categoricalNewBtn,
     categoricalRenameBtn,
     categoricalDeleteBtn,
     categoricalClearBtn,
     continuousSelect,
-    continuousCopyBtn,
+    continuousNewBtn,
     continuousRenameBtn,
     continuousDeleteBtn,
     continuousClearBtn,
     geneContainer,
     geneSearch,
     geneDropdown,
-    geneCopyBtn,
+    geneNewBtn,
     geneRenameBtn,
     geneDeleteBtn,
     geneClearBtn,
@@ -353,6 +352,8 @@ export function initFieldSelector(options) {
     unlistedColumnsNote
   } = dom;
 
+  const categoricalFieldMark = createControlMark(categoricalSelect, dom.categoricalMark);
+  const continuousFieldMark = createControlMark(continuousSelect, dom.continuousMark);
   const annotationSession = getCommunityAnnotationSession();
   const access = getCommunityAnnotationAccessStore();
   for (const methodName of [
@@ -386,9 +387,11 @@ export function initFieldSelector(options) {
   // are held: they render from it, not from what is shown, so a refresh under
   // way (the gene list read after the first view, an annotation change, a
   // field event) never puts back what the person just replaced. A gene
-  // choice under way (`geneSelector.isChoosing`) shows no obs field.
+  // choice under way (`geneSelector.isChoosing`) shows no obs field. It is the
+  // choice of one view (`viewId`; null: `viewOfChoice`): while another is in
+  // focus the menus are that one's, and free.
   let obsChoice = null;
-  // Session saves and restores holding the menus (`acquireSessionOperation`).
+  // Session restores holding the menus (`acquireSessionRestoreOperation`).
   let sessionHolds = 0;
   let hasCategoricalFields = false;
   let hasContinuousFields = false;
@@ -420,11 +423,11 @@ export function initFieldSelector(options) {
 
   resetFieldSelect(
     categoricalSelect,
-    '(no categorical obs fields)'
+    NONE_TO_CHOOSE
   );
   resetFieldSelect(
     continuousSelect,
-    '(no continuous obs fields)'
+    NONE_TO_CHOOSE
   );
 
   function assertAlive() {
@@ -523,16 +526,7 @@ export function initFieldSelector(options) {
     return Array.isArray(fields) && fields[index] === field;
   }
 
-  function isCommunityAnnotationUiEnabled() {
-    const ctx = syncCommunityAnnotationCacheContext({ dataSourceManager });
-    const connected = isAnnotationRepoConnected(ctx.datasetId, ctx.userKey);
-    return requireBoolean(
-      connected,
-      'Annotation repository connection state'
-    );
-  }
-
-  syncCommunityAnnotationCacheContext({ dataSourceManager });
+  const isCommunityAnnotationUiEnabled = () => isAnnotationOpen({ dataSourceManager });
 
   const deletedFieldsPanel = initDeletedFieldsPanel({
     state,
@@ -551,21 +545,13 @@ export function initFieldSelector(options) {
     }
   }
 
-  function readObsFields() {
-    return requireFieldArray(state.getFields(), 'Obs field inventory');
-  }
-
-  function readVarFields() {
-    return requireFieldArray(state.getVarFields(), 'Var field inventory');
-  }
-
   function getFieldForSource(source, fieldIndex) {
     if (source !== FieldSource.OBS && source !== FieldSource.VAR) {
       throw new TypeError('Field source must be exactly obs or var');
     }
     const fields = source === FieldSource.VAR
-      ? readVarFields()
-      : readObsFields();
+      ? state.getVarFields()
+      : state.getFields();
     const index = requireNonNegativeIndex(fieldIndex, 'Field index');
     if (index >= fields.length) {
       throw new RangeError('Field index is outside its exact inventory');
@@ -577,7 +563,7 @@ export function initFieldSelector(options) {
     if (kind !== FieldKind.CATEGORY && kind !== FieldKind.CONTINUOUS) {
       throw new TypeError('Field kind must be exactly category or continuous');
     }
-    const inventory = readObsFields();
+    const inventory = state.getFields();
     const entries = requireVisibleEntries(
       state.getVisibleFields(FieldSource.OBS),
       FieldSource.OBS,
@@ -621,7 +607,7 @@ export function initFieldSelector(options) {
           'Categorical selector must reference one categorical field'
         );
       }
-      catReadOnly = obsmColumnRefusal(field) !== null;
+      catReadOnly = readOnlyFieldRefusal(field) !== null;
       if (isCommunityAnnotationUiEnabled()) {
         catVotingLocked = readAnnotationFlag(
           'isFieldAnnotated',
@@ -629,47 +615,53 @@ export function initFieldSelector(options) {
         );
       }
     }
-    const contReadOnly = contSelected && obsmColumnRefusal(getFieldForSource(FieldSource.OBS, contIdx).field) !== null;
+    const contField = contSelected ? getFieldForSource(FieldSource.OBS, contIdx).field : null;
 
-    categoricalCopyBtn.disabled = catDisabled;
-    categoricalGroupBtn.disabled = catDisabled;
+    categoricalNewBtn.disabled = catDisabled;
     categoricalRenameBtn.disabled = catDisabled || catVotingLocked || catReadOnly;
     categoricalDeleteBtn.disabled = catDisabled || catVotingLocked || catReadOnly;
     categoricalClearBtn.disabled = catDisabled;
-    continuousCopyBtn.disabled = contDisabled;
-    continuousRenameBtn.disabled = contDisabled || contReadOnly;
-    continuousDeleteBtn.disabled = contDisabled || contReadOnly;
+    continuousNewBtn.disabled = contDisabled;
+    continuousRenameBtn.disabled = contDisabled || readOnlyFieldRefusal(contField, { rename: true }) !== null;
+    continuousDeleteBtn.disabled = contDisabled || readOnlyFieldRefusal(contField) !== null;
     continuousClearBtn.disabled = contDisabled;
+    handFocus([categoricalDeleteBtn, categoricalClearBtn], categoricalSelect);
+    handFocus([continuousDeleteBtn, continuousClearBtn], continuousSelect);
   }
 
   /**
    * The obs choice under way while it is the latest (`obsChoice`), or null.
    * A pick waiting its turn is not shown while choices are refused (a
-   * session being saved or restored refuses it when its turn comes), and a
-   * choice whose field the menus no longer list is not shown.
+   * session being restored refuses it when its turn comes), and a choice
+   * whose field the menus no longer list is not shown.
    * @returns {{field: object|null, token: object|null}|null}
    */
   function obsChoiceUnderWay() {
-    if (obsChoice === null) return null;
+    if (obsChoice === null || (obsChoice.viewId !== null && obsChoice.viewId !== state.getActiveViewId())) return null;
     const live = obsChoice.token === null
       ? !interactionOwner.isSuspended()
       : interactionOwner.isCurrent(obsChoice.token);
     if (!live) return null;
     if (obsChoice.field === null) return obsChoice;
+    // Each view has field objects of its own: one chosen for the view about to be in focus is that view's of its name.
+    const { field: chosen, viewId } = obsChoice;
     const listed = state.getVisibleFields(FieldSource.OBS)
-      .some(({ field }) => field === obsChoice.field);
-    return listed ? obsChoice : null;
+      .find(({ field }) => field === chosen || (viewId === null && field.key === chosen.key));
+    return listed === undefined ? null : { ...obsChoice, field: listed.field };
   }
 
   function endObsChoice(token) {
     if (obsChoice !== null && obsChoice.token === token) obsChoice = null;
   }
 
-  /** The menus are held while a session operation or any choice is under way. */
+  /** Whether a coloring was chosen, a field or a gene, that is not shown yet. */
+  function choosingColor() {
+    return obsChoiceUnderWay() !== null || geneSelector.isChoosing();
+  }
+
+  /** The menus are held while a session restore or any choice is under way. */
   function menusHeld() {
-    return sessionHolds > 0
-      || obsChoiceUnderWay() !== null
-      || geneSelector.isChoosing();
+    return sessionHolds > 0 || choosingColor();
   }
 
   function updateFieldSelectDisabledStates() {
@@ -679,7 +671,7 @@ export function initFieldSelector(options) {
     setControlAvailability(categoricalSelect, held ? heldReason
       : !hasCategoricalFields ? 'this dataset has no categorical field' : null);
     setControlAvailability(continuousSelect, held ? heldReason
-      : !hasContinuousFields ? 'this dataset has no continuous field' : null);
+      : !hasContinuousFields ? 'this dataset has no numeric field' : null);
     updateFieldActionButtons();
     geneSelector.updateGeneActionButtons(held);
   }
@@ -689,7 +681,7 @@ export function initFieldSelector(options) {
       return 'Field name must be a string';
     }
     try {
-      validateFieldKey(nextValue);
+      validateNewFieldKey(nextValue);
     } catch (error) {
       return requireError(error, 'Field-name validation').message;
     }
@@ -719,8 +711,9 @@ export function initFieldSelector(options) {
       return;
     }
 
+    const numbered = isNumberedColumn(field);
     let releaseTransient = () => {};
-    const editor = InlineEditor.create(targetEl, field.key, {
+    const editor = InlineEditor.create(targetEl, numbered ? obsmColumnName(field) : field.key, {
       onSave: (newName) => {
         releaseTransient();
         if (
@@ -756,7 +749,7 @@ export function initFieldSelector(options) {
           field
         )
           ? validateUniqueFieldName(
-              name,
+              numbered ? obsmColumnRenamed(field, name) : name,
               source === FieldSource.OBS
                 ? state.getFields()
                 : state.getVarFields(),
@@ -825,6 +818,15 @@ export function initFieldSelector(options) {
     });
     releaseTransient = ownTransient(closeDialog);
   }
+
+  /**
+   * What takes the focus when a window opened from a row's New field menu closes. The field it made colors the view,
+   * so the row's button is off where that field is of another row: the focus goes on to the field made.
+   */
+  const focusAfter = button => () => {
+    if (canTakeFocus(button)) return button;
+    return categoricalSelect.value === NONE_FIELD_VALUE ? continuousSelect : categoricalSelect;
+  };
 
   function clearFieldSelections() {
     categoricalSelect.value = NONE_FIELD_VALUE;
@@ -909,7 +911,7 @@ export function initFieldSelector(options) {
     if (choice !== null) {
       geneSelector.clearLocalSelectionUI();
       if (choice.field === null) clearFieldSelections();
-      else syncSelectsForField(readObsFields().indexOf(choice.field));
+      else syncSelectsForField(state.getFields().indexOf(choice.field));
     } else if (geneSelector.isChoosing()) {
       clearFieldSelections();
       geneSelector.syncFromState();
@@ -924,18 +926,34 @@ export function initFieldSelector(options) {
       }
       geneSelector.syncFromState();
     }
+    showMarks();
     updateFieldSelectDisabledStates();
+  }
+
+  /** The mark of a field open to voting, where the annotation's part of the page is on. */
+  function votingMarkOf(field) {
+    if (!isCommunityAnnotationUiEnabled()) return null;
+    const key = annotationFieldKey(field);
+    const annotated = readAnnotationFlag('isFieldAnnotated', key);
+    return votingMark({ annotated, closed: annotated && readAnnotationFlag('isFieldClosed', key) });
+  }
+
+  /** What is said beside each menu of the field it names. */
+  function showMarks() {
+    const named = select => {
+      const index = parseSelectorIndex(select.value, 'Field menu selection');
+      return index === -1 ? null : getFieldForSource(FieldSource.OBS, index).field;
+    };
+    const category = named(categoricalSelect);
+    const numeric = named(continuousSelect);
+    categoricalFieldMark.set(category === null ? null : joinMarks([votingMarkOf(category), renamedMark(category)]));
+    continuousFieldMark.set(numeric === null ? null : renamedMark(numeric));
   }
 
   function renderFieldSelects() {
     assertAlive();
     synchronizeDatasetGeneration();
-    const ctx = syncCommunityAnnotationCacheContext({ dataSourceManager });
-    const annotationUiEnabled = requireBoolean(
-      isAnnotationRepoConnected(ctx.datasetId, ctx.userKey),
-      'Annotation repository connection state'
-    );
-    const fields = readObsFields();
+    const fields = state.getFields();
     const categoricalFields = getFieldsByKind(FieldKind.CATEGORY);
     const continuousFields = getFieldsByKind(FieldKind.CONTINUOUS);
     hasCategoricalFields = categoricalFields.length > 0;
@@ -947,11 +965,17 @@ export function initFieldSelector(options) {
         entries.length > 0 ? 'None' : emptyLabel
       );
       const fragment = ownerDocument.createDocumentFragment();
-      // The columns of obs and the person's own fields first, then one group an obsm element, in the order listed.
+      // The fields open to voting first, under the heading that says so (the
+      // menu's own text is the name alone); then the columns of obs and the
+      // person's own fields, those whose name starts with "_" after them
+      // (what a tool keeps for itself, such as scvi-tools' `_scvi_batch`),
+      // then one group an obsm element, each in the order listed.
+      const voting = new Map();
+      const toolColumns = ownerDocument.createDocumentFragment();
       const groups = new Map();
       for (const { field, idx } of entries) {
         const element = field.obsm?.key ?? null;
-        let into = fragment;
+        let into = field.key.startsWith('_') ? toolColumns : fragment;
         if (element !== null) {
           into = groups.get(element);
           if (into === undefined) {
@@ -960,40 +984,27 @@ export function initFieldSelector(options) {
             groups.set(element, into);
           }
         }
+        const mark = select === categoricalSelect ? votingMarkOf(field) : null;
+        if (mark !== null) into = headingOf(mark, voting, ownerDocument);
         const option = ownerDocument.createElement('option');
         option.value = String(idx);
-        let baseLabel = field.key;
-        if (Object.hasOwn(field, '_originalKey')) {
-          validateFieldKey(field._originalKey);
-          baseLabel = `${field.key} *`;
-        }
-        // A field open to community voting says so in words: an option holds text only.
-        let voting = '';
-        if (
-          annotationUiEnabled
-          && select === categoricalSelect
-          && readAnnotationFlag('isFieldAnnotated', annotationFieldKey(field))
-        ) {
-          voting = readAnnotationFlag('isFieldClosed', annotationFieldKey(field))
-            ? ' (voting closed)'
-            : ' (voting)';
-        }
-        option.textContent = `${baseLabel}${voting}`;
+        option.textContent = field.key;
         into.appendChild(option);
       }
+      fragment.appendChild(toolColumns);
       for (const group of groups.values()) fragment.appendChild(group);
-      select.appendChild(fragment);
+      select.append(...voting.values(), fragment);
     }
 
     populateSelect(
       categoricalSelect,
       categoricalFields,
-      '(no categorical obs fields)'
+      NONE_TO_CHOOSE
     );
     populateSelect(
       continuousSelect,
       continuousFields,
-      '(no continuous obs fields)'
+      NONE_TO_CHOOSE
     );
     // The columns of obsm not offered, with why: the Color by (i)'s first line, which takes no room while empty.
     unlistedColumnsNote.textContent = unlistedColumnsLine(dataSourceManager.getCurrentAdapter()?.unlistedObsmColumns() ?? []) ?? '';
@@ -1016,27 +1027,31 @@ export function initFieldSelector(options) {
    * (`describeUnshownField`), except a newer choice, Cancel, or another
    * dataset.
    *
-   * It is the implementation of the action `color.by` (`colorByAction`):
-   * the controls dispatch the action, and `signal` is the action's.
+   * It is the implementation of the action `color.by` (`colorBy`): the
+   * controls dispatch the action, and `signal` is the action's. Its load
+   * reads the field as the choice under way and stops before showing it
+   * (`loadEnd`): it answers the choice's token, its landing shows it. The
+   * menus name the choice and are held until its action has ended, so while
+   * it waits for its landing too, in the view it is for alone: a load goes on
+   * when the person selects another.
    *
    * @param {number} idx
-   * @param {{signal?: AbortSignal|null, onUnshown?: ((message: string) => void)|null}} [options] -
+   * @param {{viewId?: string, signal?: AbortSignal|null, onUnshown?: ((message: string) => void)|null, loadEnd?: ((end: () => void) => void)|null}} [options] -
+   *   `viewId`: the view it is for, the one in focus by default;
    *   `onUnshown` hears the sentence said when the field is not shown, its
-   *   name marked as data (`quoteName`), so the action can refuse with it
+   *   name marked as data (`quoteName`), so the action can refuse with it;
+   *   `loadEnd`, for the action's load alone: takes what to do once the
+   *   action has ended (the load's `ctx.onEnd`)
    */
-  function activateField(idx, { signal = null, onUnshown = null } = {}) {
+  function activateField(idx, { viewId = state.getActiveViewId(), signal = null, onUnshown = null, loadEnd = null } = {}) {
     assertAlive();
     const index = requireSelectableIndex(idx, 'Field activation index');
     if (interactionOwner.isSuspended()) {
       // The selects are put back to what is shown when the suspension ends
-      // (`acquireSessionOperation`'s release).
-      const reason = interactionOwner.suspensionReason();
-      const sentence = name => (index === -1
-        ? `The coloring is not cleared: ${reason}. Clear it again when that has ended.`
-        : describeUnshownField(name, reason));
+      // (`acquireSessionRestoreOperation`'s release).
       const key = index === -1 ? null : getFieldForSource(FieldSource.OBS, index).field.key;
-      notices.info(sentence(key), { category: 'data' });
-      onUnshown?.(sentence(key === null ? null : quoteName(key)));
+      const said = sayEndedChoice(interactionOwner.suspensionReason(), key, describeUnshownColoring);
+      onUnshown?.(said);
       return Promise.resolve(null);
     }
     synchronizeDatasetGeneration();
@@ -1045,29 +1060,35 @@ export function initFieldSelector(options) {
       // is read on settle and while it is read.
       obsChoice = {
         field: index === -1 ? null : getFieldForSource(FieldSource.OBS, index).field,
-        token
+        token,
+        viewId
       };
       renderChoices();
+      // Ended, however (shown, failed, a newer choice, Stop, a session
+      // restore): the menus name the choices under way now, or what is shown.
+      const end = () => {
+        endObsChoice(token);
+        if (!destroyed) renderChoices();
+      };
+      loadEnd?.(end);
       try {
         return await useOpenCells(
-          () => activateFieldOnOpenCells(index, token, onUnshown),
+          () => activateFieldOnOpenCells(index, token, viewId, onUnshown, loadEnd !== null),
           token.signal
         );
       } finally {
-        // Ended, however (shown, failed, a newer choice, Stop, a session
-        // restore): the menus name the choices under way now, or what is shown.
-        endObsChoice(token);
-        if (!destroyed) renderChoices();
+        if (loadEnd === null) end();
       }
     }, { signal });
   }
 
-  async function activateFieldOnOpenCells(index, token, onUnshown) {
+  async function activateFieldOnOpenCells(index, token, viewId, onUnshown, loadOnly) {
     const datasetGeneration = adoptDatasetGeneration();
-    syncCommunityAnnotationCacheContext({ dataSourceManager });
 
     if (index === -1) {
       interactionOwner.assertCurrent(token);
+      // Nothing to read: clearing is chosen.
+      if (loadOnly) return token;
       const cleared = requireFieldInfo(
         state.clearActiveField(),
         null,
@@ -1085,25 +1106,25 @@ export function initFieldSelector(options) {
         signal: token.signal
       });
       interactionOwner.assertCurrent(token);
-      if (
-        readDatasetGeneration() !== datasetGeneration
-        || state.getFields()?.[index] !== field
-      ) {
-        throw cancelled('superseded', 'Field loading was superseded by a replacement dataset generation.');
-      }
-      if (field.kind === 'category') {
+      const inFocus = () => state.getFields()?.[index] === field;
+      // The load's field may be another view's by now (the person selected
+      // one): it is read all the same, and the landing finds it by its name.
+      const requireStillListed = () => {
+        if (readDatasetGeneration() !== datasetGeneration || (!loadOnly && !inFocus())) {
+          throw cancelled('superseded', 'Field loading was superseded by a replacement dataset generation.');
+        }
+      };
+      requireStillListed();
+      if (field.kind === 'category' && inFocus()) {
         // The dataset-length part of the activation, in slices.
         await state.prepareCategoryFieldActivation(field, {
           signal: token.signal
         });
         interactionOwner.assertCurrent(token);
-        if (
-          readDatasetGeneration() !== datasetGeneration
-          || state.getFields()?.[index] !== field
-        ) {
-          throw cancelled('superseded', 'Field loading was superseded by a replacement dataset generation.');
-        }
+        requireStillListed();
       }
+      // Read and prepared: the action's landing shows it.
+      if (loadOnly) return token;
       const info = requireFieldInfo(
         state.setActiveField(index),
         field,
@@ -1127,7 +1148,8 @@ export function initFieldSelector(options) {
         );
         // Still the latest choice: the selects show what is shown again.
         if (interactionOwner.isCurrent(token)) syncFromState();
-        if (reason !== null) {
+        // Its view closed: its action says so.
+        if (reason !== null && state.viewContexts.has(viewId)) {
           notices.info(describeUnshownField(field.key, reason), { category: 'data' });
           onUnshown?.(describeUnshownField(quoteName(field.key), reason));
         }
@@ -1151,7 +1173,7 @@ export function initFieldSelector(options) {
   }
 
   /**
-   * Duplicate a field and color by the copy (the toolbars' copy button),
+   * Duplicate a field and color by the copy (Duplicate, in the rows' New field from this one),
    * as a step: the action `field.duplicate`, said while it runs.
    *
    * @param {'obs'|'var'} source
@@ -1162,8 +1184,8 @@ export function initFieldSelector(options) {
     const { field } = getFieldForSource(source, index);
     const notifications = notices;
     const notificationId = notifications.loading(
-      `Duplicating "${field.key}"…`,
-      { category: 'filter' }
+      `Duplicate "${field.key}"`,
+      { shortTitle: 'Duplicate a field', category: 'filter' }
     );
     void getActions().dispatch('field.duplicate', { field: { source, key: field.key } }).then(
       ({ outcome }) => {
@@ -1189,7 +1211,7 @@ export function initFieldSelector(options) {
    * @param {object|null} field
    */
   function pickObsField(field) {
-    const pick = { field, token: null };
+    const pick = { field, token: null, viewId: viewOfChoice(state) };
     obsChoice = pick;
     renderChoices();
     void dispatchFromControl(
@@ -1205,67 +1227,216 @@ export function initFieldSelector(options) {
   }
 
   /**
-   * The action `color.by`: color by a field of the cells or a gene (named),
-   * or by nothing (null), through this selector's own choice, so the selects
-   * and the gene search name what is shown whoever chose it.
+   * What a coloring, or a copy a view is colored by, is asked for
+   * (`dispatcher.js`, `aim`): the view it names, else the one in focus as it
+   * is asked for, which it stays the coloring of when the person selects
+   * another before its values are read.
    */
-  async function colorByAction({ field }, { signal }) {
-    assertAlive();
-    // A choice that ends unshown is refused with the sentence the person is
-    // told, never answered with a bare null an agent takes for done.
-    // The person has heard all they need (that sentence, or nothing after
-    // their own newer choice or Cancel), so the refusal is marked reported
-    // and no control says it again.
-    let unshown = null;
-    const onUnshown = message => { unshown = message; };
-    const refuseUnshown = name => {
-      throwIfAborted(signal);
-      throw markReported(new ActionRefused(
-        unshown ?? (name === null
-          ? 'The coloring is not cleared: another choice or Cancel ended it first.'
-          : `${name} is not shown: another choice or Cancel ended it before it was shown.`),
-        { code: 'not-shown', type: 'color.by' }
-      ));
-    };
-    if (field === null) {
-      const cleared = await activateField(-1, { signal, onUnshown });
-      if (cleared === null) refuseUnshown(null);
-      return { field: null };
-    }
-    const target = resolveField(state, field);
-    const info = target.source === FieldSource.OBS
-      ? await activateField(target.index, { signal, onUnshown })
-      : await geneSelector.selectGene(target.index, { signal, onUnshown });
-    if (info === null) refuseUnshown(quoteName(target.field.key));
-    return { field: target.field.key, source: target.source, kind: target.field.kind };
+  function viewAskedFor({ view: named }) {
+    const id = named === undefined ? focusedViewId(state) : resolveViewName(viewer, named);
+    const label = viewLabelOf(viewer, id);
+    return { id, name: `${viewNameOf(viewer, id)}${label === null ? '' : ` ${quoteName(label)}`}` };
+  }
+
+  /** What `color.by` is asked for: a view, and a field that is there. A name that is not is refused here, before the choice ends the one before it. */
+  function coloringAskedFor(params) {
+    if (params.field !== null) requireFieldNamed(state, params.field);
+    return viewAskedFor(params);
+  }
+
+  /** Refuse a coloring (`what` is not done, a clause) whose view was closed before it landed, saying so here. */
+  function requireViewOpen(aim, what, type) {
+    if (openViewIds(viewer).includes(aim.id)) return;
+    const message = `${what}: ${aim.name}, which it was chosen for, was closed first.`;
+    notices.info(plainSentence(message), { category: 'data' });
+    throw markReported(new ActionRefused(message, { code: 'coloring-view-closed', type }));
+  }
+
+  /** The parameters of a coloring's step: its view named only when it is not the one in focus as it lands. */
+  function withViewShown({ view: _asked, ...params }, aim) {
+    return aim.id === state.getActiveViewId() ? params : { ...params, view: viewNameOf(viewer, aim.id) };
   }
 
   /**
-   * The action `field.duplicate`: copy a field (named) and color by the
-   * copy; a categorical copy starts without community annotation voting.
+   * The action `color.by`: color by a field of the cells or a gene (named),
+   * or by nothing (null), through this selector's own choice, so the selects
+   * and the gene search name what is shown whoever chose it. One choice from
+   * its load to its landing (`dispatcher.js`, `load`): the load reads the
+   * field before the action's turn, holding no domain, and answers the
+   * choice's token; the landing shows the field only while no
+   * other choice began since (another coloring, a copy shown, a session
+   * restored), so an older choice never lands over a newer one. The cells it
+   * is read on stay the open ones until it lands: what changes them waits for
+   * it, and a move of the history that does has the load run again. It colors
+   * the view it was asked for (`aim`): one not in focus as it lands is visited
+   * (`inView`), and one closed by then refuses it.
+   *
+   * @param {boolean} loadOnly - The load (true) or the landing (false)
    */
-  async function duplicateAction({ field: ref, name }, { signal }) {
+  function colorBy(loadOnly) {
+    return async (params, { signal, aim, loaded = null, onEnd = null, stepWith = null }) => {
+      assertAlive();
+      const { field } = params;
+      // A choice that ends unshown is refused with the sentence the person is
+      // told, never answered with a bare null an agent takes for done.
+      // The person has heard all they need (that sentence, or nothing after
+      // their own newer choice or Cancel), so the refusal is marked reported
+      // and no control says it again.
+      let unshown = null;
+      const onUnshown = message => { unshown = message; };
+      const refuseUnshown = name => {
+        throwIfAborted(signal);
+        throw markReported(new ActionRefused(
+          unshown ?? (name === null
+            ? 'The coloring is not cleared: another choice or Cancel ended it first.'
+            : `${name} is not shown: another choice or Cancel ended it before it was shown.`),
+          { code: 'coloring-not-shown', type: 'color.by' }
+        ));
+      };
+      await openFeatureFields(state, [field], signal);
+      const target = field === null ? null : resolveField(state, field);
+      const notDone = target === null ? 'The coloring is not cleared' : `${quoteName(target.field.key)} is not shown`;
+      if (!loadOnly && !interactionOwner.isCurrent(loaded)) {
+        // Ended since its load: said only when retired (a session restored), as its load would have said it.
+        const reason = interactionOwner.retirementOf(loaded);
+        if (reason !== null) unshown = sayEndedChoice(reason, target === null ? null : target.field.key, describeUnshownColoring);
+        refuseUnshown(target === null ? null : quoteName(target.field.key));
+      }
+      requireViewOpen(aim, notDone, 'color.by');
+      const outcome = target === null ? { field: null } : { field: target.field.key, source: target.source, kind: target.field.kind };
+      if (!loadOnly) {
+        const step = withViewShown(params, aim);
+        stepWith(step);
+        if (step.view !== undefined) {
+          await inView(state, aim.id, () => colorFocusedView(state, target === null ? null : fieldRef(target.field, target.source), signal));
+          callbacks.onOtherViewColored();
+          return withViewLabel(viewLabelOf(viewer, aim.id), { ...outcome, ...await namesakeNote(target) });
+        }
+      }
+      const how = { viewId: aim.id, signal, onUnshown, loadEnd: loadOnly ? onEnd : null };
+      const chosen = target === null
+        ? await activateField(-1, how)
+        : target.source === FieldSource.OBS
+          ? await activateField(target.index, how)
+          : await geneSelector.selectGene(target.index, how);
+      if (chosen === null) {
+        requireViewOpen(aim, notDone, 'color.by');
+        refuseUnshown(target === null ? null : quoteName(target.field.key));
+      }
+      return loadOnly ? chosen : { ...outcome, ...await namesakeNote(target) };
+    };
+  }
+
+  /**
+   * What the answer of a coloring adds for a gene whose name several genes of the file have (null: a clearing).
+   *
+   * @param {{field: object, source: string}|null} target
+   * @returns {Promise<{notes?: string[]}>}
+   */
+  async function namesakeNote(target) {
+    const shared = target?.source === FieldSource.VAR ? namesakesOfGene(state, target.field) : null;
+    if (shared === null) return {};
+    const [counted] = await countedSharedNames([shared], { fields: state.varData.fields, loader: state.varFieldLoader });
+    return { notes: [sharedNameText(counted)] };
+  }
+
+  /**
+   * Say what became of a choice something other than a newer choice ended or
+   * refused (a session being restored), and return the same sentence with
+   * the field's name marked as data (`quoteName`), for the action's refusal.
+   *
+   * @param {string} reason - Why, as a clause
+   * @param {string|null} key - The field chosen, null for clearing
+   * @param {(name: string|null, reason: string) => string} describe
+   * @returns {string}
+   */
+  function sayEndedChoice(reason, key, describe) {
+    notices.info(describe(key, reason), { category: 'data' });
+    return describe(key === null ? null : quoteName(key), reason);
+  }
+
+  /**
+   * The action `field.duplicate`'s load (`dispatcher.js`, `load`): the field
+   * copied, read for the open cells before the action's turn as the choice
+   * under way, since the copy is shown (a newer choice ends it, and it ends
+   * one under way). Answers the choice's token, which the landing continues.
+   */
+  async function loadDuplicated({ field: ref, name }, { signal }) {
     assertAlive();
+    await openFeatureFields(state, [ref], signal);
     const target = resolveField(state, ref);
     if (name !== undefined) requireNewName(state, target.source, name);
-    // The copy is the latest choice: one under way ends, and a session or
-    // another dataset taking over meanwhile leaves the copy unshown.
+    if (interactionOwner.isSuspended()) throw copyNotMade(target.field.key, interactionOwner.suspensionReason());
+    let choice = null;
+    try {
+      return await interactionOwner.run(token => {
+        choice = token;
+        return useOpenCells(async () => {
+          await loadField(state, ref, { signal: token.signal });
+          return token;
+        }, token.signal);
+      }, { signal });
+    } catch (error) {
+      throwIfAborted(signal);
+      if (!isCancellation(error) || choice === null || interactionOwner.isCurrent(choice)) throw error;
+      throw copyNotMade(target.field.key, interactionOwner.retirementOf(choice));
+    }
+  }
+
+  /**
+   * The refusal of a copy whose choice ended before it was made, said here
+   * when something other than a newer choice ended it (`reason`, a clause).
+   */
+  function copyNotMade(key, reason) {
+    const message = reason === null
+      ? `${quoteName(key)} is not duplicated: another choice or Cancel ended it before it was.`
+      : sayEndedChoice(reason, key, (named, why) => `${named} is not duplicated: ${why}. Duplicate it again when that has ended.`);
+    return markReported(new ActionRefused(message, { code: 'coloring-not-shown', type: 'field.duplicate' }));
+  }
+
+  /**
+   * The action `field.duplicate`: copy a field (named), as the view it was
+   * asked for shows it, and color that view by the copy; a categorical copy
+   * starts without community annotation voting.
+   */
+  async function duplicateAction(params, { signal, aim, loaded = null, stepWith }) {
+    assertAlive();
+    const { field: ref, name } = params;
+    const target = resolveField(state, ref);
+    if (name !== undefined) requireNewName(state, target.source, name);
+    // The copy is the latest choice from its load: one begun since ended it,
+    // as it ends one under way now, and so did a session restored since.
+    if (!interactionOwner.isCurrent(loaded)) throw copyNotMade(target.field.key, interactionOwner.retirementOf(loaded));
+    requireViewOpen(aim, `${quoteName(target.field.key)} is not duplicated`, 'field.duplicate');
+    const step = withViewShown(params, aim);
+    stepWith(step);
+    const elsewhere = step.view !== undefined;
     const intent = interactionOwner.beginIntent();
-    const result = requireDuplicateResult(
+    // Its place in the lists of the view in focus: a copy may stand elsewhere in another view's.
+    const copy = async ({ source, index }) => requireDuplicateResult(
       // Stopped while the field is read, nothing is made.
-      await state.duplicateField(target.source, target.index, name === undefined ? { signal } : { newKey: name, signal }),
-      target.source,
+      await state.duplicateField(source, index, name === undefined ? { signal } : { newKey: name, signal }),
+      source,
       state
     );
+    const result = !elsewhere ? await copy(target) : await inView(state, aim.id, async () => {
+      const made = await copy(resolveField(state, ref));
+      const fields = target.source === FieldSource.VAR ? state.getVarFields() : state.getFields();
+      await colorFocusedView(state, fieldRef(fields[made.newFieldIndex], target.source), signal);
+      return made;
+    });
+    const outcome = elsewhere ? withViewLabel(viewLabelOf(viewer, aim.id), { name: result.newKey }) : { name: result.newKey };
     interactionOwner.assertIntentCurrent(intent);
-    if (target.source === FieldSource.VAR) {
+    if (elsewhere) {
+      callbacks.onOtherViewColored();
+    } else if (target.source === FieldSource.VAR) {
       geneSelector.initGeneExpressionDropdown();
       await geneSelector.selectGene(result.newFieldIndex, { signal });
-      return { name: result.newKey };
+    } else {
+      renderFieldSelects();
+      await activateField(result.newFieldIndex, { signal });
     }
-    renderFieldSelects();
-    await activateField(result.newFieldIndex, { signal });
-    if (target.field.kind === FieldKind.CATEGORY) {
+    if (target.source === FieldSource.OBS && target.field.kind === FieldKind.CATEGORY) {
       const updated = requireBoolean(
         annotationSession.setFieldAnnotated(result.newKey, false),
         'Duplicated field annotation reset'
@@ -1276,7 +1447,7 @@ export function initFieldSelector(options) {
         );
       }
     }
-    return { name: result.newKey };
+    return outcome;
   }
 
   /**
@@ -1307,8 +1478,9 @@ export function initFieldSelector(options) {
     dom: {
       geneContainer,
       geneSearch,
+      geneMark: dom.geneMark,
       geneDropdown,
-      geneCopyBtn,
+      geneNewBtn,
       geneRenameBtn,
       geneDeleteBtn,
       geneClearBtn
@@ -1320,18 +1492,15 @@ export function initFieldSelector(options) {
     noneFieldValue: NONE_FIELD_VALUE,
     callbacks: {
       onActiveFieldChanged: callbacks.onActiveFieldChanged,
+      onCutField: (source, index, button) => callbacks.onCutField(source, index, focusAfter(button)),
       onStartFieldRename: startFieldRename,
       onStartFieldDelete: startFieldDelete,
       onBusyChanged: (busy) => {
         // A gene choice started is the latest: an obs pick still waiting its
         // turn is replaced by it (its action is superseded).
         if (destroyed) return;
-        if (requireBoolean(busy, 'Gene selector busy state')) {
-          obsChoice = null;
-          updateFieldSelectDisabledStates();
-        } else {
-          renderChoices();
-        }
+        if (requireBoolean(busy, 'Gene selector busy state')) obsChoice = null;
+        renderChoices();
       },
       onActivateField: idx => activateField(idx),
       onAdoptDatasetGeneration: adoptDatasetGeneration,
@@ -1347,6 +1516,7 @@ export function initFieldSelector(options) {
       'clearLocalSelectionUI',
       'colorByGene',
       'destroy',
+      'featuresFound',
       'initGeneExpressionDropdown',
       'isChoosing',
       'selectGene',
@@ -1389,6 +1559,11 @@ export function initFieldSelector(options) {
         'Categorical annotation action references a non-categorical field'
       );
     }
+    const unvotable = unvotableNameReason(annotationFieldKey(field));
+    if (unvotable !== null) {
+      notices.error(unvotable, { category: 'annotation' });
+      return;
+    }
     const datasetGeneration = readDatasetGeneration();
     const enabled = readAnnotationFlag('isFieldAnnotated', annotationFieldKey(field));
     let releaseTransient = () => {};
@@ -1398,7 +1573,7 @@ export function initFieldSelector(options) {
         : 'Enable community annotation',
       message: enabled
         ? `Disable annotation voting for "${field.key}"? (Votes remain in local storage.)`
-        : `Enable annotation voting for "${field.key}"? The field name then says “(voting)”, and a category label opens its votes in a popup.`,
+        : `Enable annotation voting for "${field.key}"? The field is then marked “voting”, and a category label opens its votes in a popup.`,
       confirmText: enabled ? 'Disable' : 'Enable',
       tone: 'primary',
       onConfirm: () => {
@@ -1459,14 +1634,20 @@ export function initFieldSelector(options) {
     }
   }, { signal: lifecycle.signal });
 
-  categoricalCopyBtn.addEventListener('click', () => {
-    const index = parseSelectorIndex(categoricalSelect.value, 'Categorical duplicate selection');
-    if (index >= 0) duplicateFieldAt(FieldSource.OBS, index);
-  }, { signal: lifecycle.signal });
-  // Group categories: a new field of groups of its categories (`group-categories-dialog.js`, `field.group`).
-  categoricalGroupBtn.addEventListener('click', () => {
-    const index = parseSelectorIndex(categoricalSelect.value, 'Categorical group selection');
-    if (index >= 0) callbacks.onGroupCategories(index, categoricalGroupBtn);
+  categoricalNewBtn.addEventListener('click', () => {
+    const index = parseSelectorIndex(categoricalSelect.value, 'Categorical new field selection');
+    if (index < 0) return;
+    const { key } = state.getFields()[index];
+    openNewFieldMenu(categoricalNewBtn, {
+      duplicate: { run: () => duplicateFieldAt(FieldSource.OBS, index) },
+      group: { run: () => callbacks.onGroupCategories(index, focusAfter(categoricalNewBtn)) },
+      combine: {
+        run: () => callbacks.onCombineFields(key, focusAfter(categoricalNewBtn)),
+        refusal: state.getFields().some(field => field && field._isDeleted !== true && field.kind === FieldKind.CATEGORY && field.key !== key)
+          ? null : 'There is no other categorical field',
+      },
+      table: { run: () => callbacks.onAddFromTable(key, focusAfter(categoricalNewBtn)) },
+    });
   }, { signal: lifecycle.signal });
   categoricalRenameBtn.addEventListener('click', () => {
     const index = parseSelectorIndex(
@@ -1488,9 +1669,13 @@ export function initFieldSelector(options) {
     pickObsField(null);
   }, { signal: lifecycle.signal });
 
-  continuousCopyBtn.addEventListener('click', () => {
-    const index = parseSelectorIndex(continuousSelect.value, 'Continuous duplicate selection');
-    if (index >= 0) duplicateFieldAt(FieldSource.OBS, index);
+  continuousNewBtn.addEventListener('click', () => {
+    const index = parseSelectorIndex(continuousSelect.value, 'Continuous new field selection');
+    if (index < 0) return;
+    openNewFieldMenu(continuousNewBtn, {
+      duplicate: { run: () => duplicateFieldAt(FieldSource.OBS, index) },
+      cut: { run: () => callbacks.onCutField(FieldSource.OBS, index, focusAfter(continuousNewBtn)) },
+    });
   }, { signal: lifecycle.signal });
   continuousRenameBtn.addEventListener('click', () => {
     const index = parseSelectorIndex(
@@ -1558,8 +1743,8 @@ export function initFieldSelector(options) {
   // The orchestration above is the implementation of coloring and
   // duplicating, whoever asks: a control here, an agent, a notebook, a replay.
   const unprovideActions = [
-    getActions().provide('color.by', colorByAction),
-    getActions().provide('field.duplicate', duplicateAction),
+    getActions().provide('color.by', colorBy(false), { load: colorBy(true), aim: coloringAskedFor }),
+    getActions().provide('field.duplicate', duplicateAction, { load: loadDuplicated, aim: viewAskedFor }),
   ];
 
   function destroy() {
@@ -1594,20 +1779,8 @@ export function initFieldSelector(options) {
           errors.push(outcome.reason);
         }
       }
-      const exactErrors = [...new Set(errors)];
-      if (exactErrors.length === 0) {
-        resolveDestruction();
-      } else if (exactErrors.length === 1) {
-        rejectDestruction(exactErrors[0]);
-      } else {
-        rejectDestruction(
-          new AggregateError(
-            exactErrors,
-            'Field selector destruction failed'
-          )
-        );
-      }
-    });
+      throwCombined(errors, 'Field selector destruction failed');
+    }).then(resolveDestruction, rejectDestruction);
     void destroyPromise.catch(() => {});
     return destroyPromise;
   }
@@ -1624,18 +1797,18 @@ export function initFieldSelector(options) {
     return interactionOwner.settleAll();
   }
 
-  async function acquireSessionOperation(retireCurrent) {
-    if (typeof retireCurrent !== 'boolean') {
-      throw new TypeError(
-        'Session field ownership requires an exact retirement choice'
-      );
-    }
+  /**
+   * Hold the field choices while a session or a sample's saved view is
+   * restored: the choice under way is retired, a pick waiting its turn too,
+   * and one made meanwhile is refused, each saying why. Resolves the release
+   * once nothing of them is under way.
+   *
+   * @returns {Promise<() => void>}
+   */
+  async function acquireSessionRestoreOperation() {
     assertAlive();
-    const releaseOwner = retireCurrent
-      ? interactionOwner.acquireRetiringSuspension('a saved view is being restored')
-      : interactionOwner.acquireSuspension('the view is being saved');
-    // A restore retires the choice under way, a pick waiting its turn too.
-    if (retireCurrent) obsChoice = null;
+    const releaseOwner = interactionOwner.acquireSuspension('a saved view is being restored');
+    obsChoice = null;
     sessionHolds++;
     let released = false;
     const release = () => {
@@ -1647,12 +1820,8 @@ export function initFieldSelector(options) {
       // A restore replaces the field inventory without a field event (a
       // user-defined field it brings back is new to the page), so the
       // selectors are rebuilt from the restored inventory before the active
-      // field is synced into them. A capture changes no field.
-      if (retireCurrent) {
-        renderFieldSelects();
-      } else {
-        syncFromState();
-      }
+      // field is synced into them.
+      renderFieldSelects();
     };
     try {
       closeTransientInteractions();
@@ -1672,14 +1841,6 @@ export function initFieldSelector(options) {
     }
   }
 
-  function acquireSessionCaptureOperation() {
-    return acquireSessionOperation(false);
-  }
-
-  function acquireSessionRestoreOperation() {
-    return acquireSessionOperation(true);
-  }
-
   function initGeneExpressionDropdown() {
     assertAlive();
     geneSelector.initGeneExpressionDropdown();
@@ -1691,16 +1852,35 @@ export function initFieldSelector(options) {
     return geneSelector.colorByGene(geneKey);
   }
 
+  /**
+   * What the find field (`ui/find/find-field.js`) offers of the dataset: the
+   * genes a query finds, as the gene search ranks and draws them, and every
+   * field of the two menus. Each is chosen as it is where it stands.
+   */
+  const toFind = Object.freeze({
+    genes: (query, onMore) => {
+      assertAlive();
+      return geneSelector.featuresFound(query, onMore);
+    },
+    /** @returns {Array<{name: string, choose: () => void}>} */
+    fields: () => {
+      assertAlive();
+      if (state.pointCount === 0) return [];
+      return [FieldKind.CATEGORY, FieldKind.CONTINUOUS].flatMap(kind => getFieldsByKind(kind)
+        .map(({ field }) => ({ name: field.key, choose: () => pickObsField(field) })));
+    },
+  });
+
   function clearGeneSelection() {
     assertAlive();
     return geneSelector.clearGeneSelection();
   }
 
   return {
-    acquireSessionCaptureOperation,
     acquireSessionRestoreOperation,
     destroy,
     activateField,
+    choosingColor,
     prepareDatasetReplacement,
     colorByGene,
     settleAllInteractions,
@@ -1712,6 +1892,7 @@ export function initFieldSelector(options) {
       return deletedFieldsPanel.renderDeletedFieldsSection();
     },
     clearGeneSelection,
+    toFind,
     fieldLock
   };
 }

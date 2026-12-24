@@ -38,7 +38,7 @@ export async function captureEveryDomain(domains) {
 export async function fingerprintOf(values) {
   const hashes = {};
   for (const id of DOMAIN_IDS) {
-    if (!Object.hasOwn(values, id)) throw new RangeError(`A state fingerprint needs the "${id}" domain's value.`);
+    if (!Object.hasOwn(values, id)) throw Object.assign(new RangeError(`A state fingerprint needs the "${id}" domain's value.`), { code: 'fingerprint-domain-missing' });
     hashes[id] = await hashValue(values[id]);
   }
   return { digest: await hashValue(hashes), domains: hashes };

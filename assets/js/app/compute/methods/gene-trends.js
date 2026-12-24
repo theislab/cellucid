@@ -8,10 +8,10 @@
 
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
 import { formatCountOf } from '../../../utils/format-units.js';
-import { GENE_TRENDS_KERNEL, ONE_LINEAGE } from '../kernels/gene-trends.js';
-import { cellsWords, defineMethod, pythonLiteral, targetSumArgument } from './define-method.js';
-import { firstCode, matrixCode } from './lines.js';
-import { MATRIX_OPTION, nonFiniteSentence } from './shared.js';
+import { cellsWords, defineMethod, matrixWords, pythonLiteral } from './define-method.js';
+import { matrixCode, selectionCode } from './lines.js';
+import { CLR_CITE, ESTIMATED_RECORDED, MATRIX_OPTION, TOTALS_REFUSALS, featureNoun, loggedValuesCode, markedWords, nonFiniteSentence } from './shared.js';
+import { ONE_LINEAGE } from '../kernels/facts/gene-trends.js';
 
 /** What it stands for: Palantir's gene trends. */
 const REFERENCE = Object.freeze({ package: 'palantir', function: 'presults.compute_gene_trends' });
@@ -49,15 +49,16 @@ export const GENE_TRENDS = defineMethod({
   scanpy: null,
   reference: () => ({ ...REFERENCE }),
   title: 'gene trends',
-  does: 'each gene\'s trend along a pseudotime, in each lineage',
-  writes: 'varm gene_trends_<lineage>, var gene_trend_strength_<lineage>, var gene_trend_peak_<lineage>',
-  tip: 'Follows each gene along a pseudotime: its expression averaged in bins of the pseudotime and smoothed, one trend for each lineage of a Palantir pseudotime (each cell weighed by its fate) or one for every cell of any other. Each gene\'s trend strength says how much of its variation the trend explains, and its peak where along the pseudotime it is highest: the genes that switch on or off along a process.',
+  does: 'which genes change along a pseudotime or with any numeric field (depth, dose, age)',
+  writes: 'varm gene_trends_<lineage>, var gene_trend_strength_<lineage>, gene_trend_peak_<lineage>',
+  version: 3,
+  tip: 'Follows each gene along a pseudotime, or any numeric field (a depth, a dose, an age): its expression averaged in bins of it and smoothed, one trend for each lineage of a Palantir pseudotime (each cell weighed by its fate) or one for every cell of any other. Each gene\'s trend strength says how much of its variation the trend explains, and its peak where it is highest: the genes that switch on or off along a process.',
   options: [
     {
       key: 'pseudotime', kind: 'pseudotime', label: 'Pseudotime', default: null, scanpy: 'pseudo_time_key',
-      defaultText: 'The newest computed pseudotime, else one the file stores',
-      means: 'A numeric obs key (null: the newest computed pseudotime, else one the file stores by its name).',
-      help: 'The order of the cells the trends follow: a pseudotime computed here (diffusion or Palantir pseudotime) or one the file stores, or any numeric field. Left to Automatic, the pseudotime computed last, else the file\'s best named one. A cell with no value in it is left out.',
+      defaultText: 'The newest computed pseudotime, else the best named',
+      means: 'A numeric obs key (null: the newest pseudotime, else the best named).',
+      help: 'The order of the cells the trends follow: a pseudotime computed here (diffusion or Palantir pseudotime), one the file stores, or any numeric field, your own too. Left to Automatic, the pseudotime computed last, else the best named one. A cell with no value in it is left out.',
     },
     {
       key: 'use_mask', kind: 'boolean', label: 'Only the selected genes', default: true, scanpy: null,
@@ -66,12 +67,12 @@ export const GENE_TRENDS = defineMethod({
     {
       key: 'genes', kind: 'genes', label: 'Gene selection', default: null, scanpy: null, when: params => params.use_mask === true,
       defaultText: 'The newest gene selection, else the mapped one',
-      means: 'A boolean var column of the matrix\'s gene axis (null: the newest computed gene selection, else the data mapping\'s highly variable genes).',
-      help: 'The true/false column of the genes followed. Left to Automatic, the gene selection computed last on this matrix\'s genes, else the highly variable genes the data mapping names; with neither, one is computed first.',
+      means: 'A boolean var column of the matrix\'s gene axis (null: the newest gene selection, else the mapped highly variable genes).',
+      help: 'The true/false column of the genes followed. Left to Automatic, the gene selection computed last on this matrix\'s genes, else the highly variable genes the data mapping names; with neither, one is computed first, and of a panel of proteins every one but its isotype controls and hashtags is followed.',
     },
     {
       key: 'n_bins', kind: 'number', integer: true, min: 2, label: 'Bins', default: USUAL_BINS, advanced: true, scanpy: null,
-      help: 'How many bins of equal width the pseudotime is cut into: each trend holds one value a bin, at its centre. More bins follow the pseudotime more finely; the smoothing keeps each trend from following the noise of a bin with few cells.',
+      help: 'How many bins of equal width the pseudotime is cut into: each trend holds one value a bin, at its center. More bins follow the pseudotime more finely; the smoothing keeps each trend from following the noise of a bin with few cells.',
     },
     {
       key: 'span', kind: 'number', above: 0, max: 1, label: 'Smoothing', default: USUAL_SPAN, advanced: true, scanpy: null,
@@ -94,18 +95,19 @@ export const GENE_TRENDS = defineMethod({
     // Palantir's key of a lineage's trends; the strength and the peak beside it.
     keys: { trends: lineage => `gene_trends_${lineage}`, strength: lineage => `gene_trend_strength_${lineage}`, peak: lineage => `gene_trend_peak_${lineage}` },
   },
-  kernel: GENE_TRENDS_KERNEL,
   refusals: {
-    'no-genes': () => 'The gene selection marks no gene: there is no gene to follow.',
+    ...TOTALS_REFUSALS,
+    'no-genes': () => 'The gene selection marks no gene, so there is none to follow: choose another, or turn Only the selected genes off.',
     // As the plan says them of a pseudotime whose values it reads (`resolve.js`), for one only the run reads.
-    'no-pseudotime': () => 'Pseudotime: it holds no value on the cells it is computed on.',
-    'one-pseudotime': ({ cells }) => `Pseudotime: it holds one value on the ${formatCountOf(cells, 'cell')} it is computed on that have one: it orders nothing.`,
+    'no-pseudotime': () => 'The pseudotime holds no value on the cells here: choose another (Pseudotime), or other cells (Cells).',
+    'one-pseudotime': ({ cells }) => `The pseudotime holds one value throughout the cells here (${formatCountOf(cells, 'cell')} with one), so it orders nothing: choose another (Pseudotime), or more cells (Cells).`,
   },
   recorded: {
     lineages: 'Lineages',
     values: 'Values',
     target_sum: 'Normalized to',
     totals: 'Cell totals',
+    ...ESTIMATED_RECORDED,
   },
   summary: [
     { key: 'cells', label: 'Cells', type: 'integer' },
@@ -125,16 +127,16 @@ export const GENE_TRENDS = defineMethod({
   describe: () => 'Fitted gene trends',
   sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const along = typeof params.pseudotime === 'string' ? ` along ${quote.bare(params.pseudotime)}` : '';
-    const made = typeof outcome?.genes === 'number' ? `: ${formatCountOf(outcome.genes, 'gene')}` : '';
-    return `Computed gene trends${along}${lineagesWords(params.lineages, quote)}${cellsWords(params.cells, quote)}${made}`;
+    const made = typeof outcome?.genes === 'number' ? `: ${formatCountOf(outcome.genes, featureNoun(params))}${markedWords(params.genes, quote)}` : '';
+    return `Computed gene trends${along}${lineagesWords(params.lineages, quote)}${matrixWords(params.matrix, quote)}${cellsWords(params.cells, quote)}${made}`;
   },
   code: (params, read = {}) => {
     const { before, data, layer, layerName } = matrixCode(params, read);
-    const mask = params.use_mask === false ? null : read.genes === undefined ? params.genes ?? 'highly_variable' : read.genes.key;
-    const lines = [...(mask === null ? [] : firstCode('sc.pp.highly_variable_genes', `var[${pythonLiteral(mask)}]`, read.genes)), ...before];
+    const { genes: mask, first, marks } = selectionCode(params.use_mask === false ? null : params.genes ?? 'highly_variable', read.genes, data);
+    const lines = [...first, ...before, ...marks];
     // A recipe names the values it resolved: counts are normalised and log1p taken first, of the matrix read.
     if (params.values === 'lognorm') {
-      lines.push(`sc.pp.normalize_total(${[data, ...targetSumArgument(params.target_sum), ...layer].join(', ')})`, `sc.pp.log1p(${[data, ...layer].join(', ')})`);
+      lines.push(...loggedValuesCode(params, data, layer));
     }
     const genes = mask === null ? data : `${data}[:, ${data}.var[${pythonLiteral(mask)}]]`;
     // A cell with no pseudotime (scanpy's is infinite where the root reaches no cell) is on no trend.
@@ -147,6 +149,9 @@ export const GENE_TRENDS = defineMethod({
     } else {
       lines.push(`palantir.presults.select_branch_cells(${['trends_of', ...fatesArguments(time.key)].join(', ')})`);
     }
+    if (params.n_bins !== undefined && (params.n_bins !== USUAL_BINS || params.span !== USUAL_SPAN)) {
+      lines.push(`# Cellucid smooths each trend over ${params.n_bins} bins of the pseudotime with a span of ${params.span}; Palantir's Gaussian process takes neither`);
+    }
     const args = ['trends_of', `pseudo_time_key=${pythonLiteral(time.key)}`];
     if (layerName !== null) args.push(`expression_key=${pythonLiteral(layerName)}`);
     lines.push(`palantir.presults.compute_gene_trends(${args.join(', ')})`);
@@ -155,10 +160,11 @@ export const GENE_TRENDS = defineMethod({
   cite: [
     { text: 'Setty, M. et al. Characterization of cell fate probabilities in single-cell data with Palantir. Nat. Biotechnol. 37, 451-460 (2019).', doi: '10.1038/s41587-019-0068-4' },
     { text: 'Cleveland, W. S. Robust locally weighted regression and smoothing scatterplots. J. Am. Stat. Assoc. 74, 829-836 (1979).', doi: '10.1080/01621459.1979.10481038' },
+    CLR_CITE,
   ],
   differsFromReference: [
     'A trend is each bin\'s mean expression smoothed by a local linear regression over the bins (weighed by their cells), not a Gaussian process fitted to every cell (Palantir\'s mellon) or a GAM.',
-    'It follows the values the analyses show (counts normalised and log1p taken), not MAGIC-imputed values.',
+    'It follows the values the analyses test (counts normalized and log1p taken), not MAGIC-imputed values.',
     'A lineage of a Palantir pseudotime weighs every cell by its fate probability, as Palantir\'s GAM trends do, where its Gaussian-process trends keep the cells of a lineage\'s mask; each lineage\'s trend ends where its own cells (a fate above 0.7) end.',
     'Any numeric field may be the pseudotime; one with no fates is one lineage, all, of every cell.',
     'It writes each gene\'s trend strength (the share of its variation the trend explains) and peak, which Palantir does not.',

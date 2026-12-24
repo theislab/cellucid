@@ -1,0 +1,126 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "cells": {
+        "default": "auto",
+        "oneOf": [
+          {
+            "pattern": "^(auto|all|visible|((all|visible):)?page:.+)$",
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "among": {
+                "enum": [
+                  "all",
+                  "visible"
+                ]
+              },
+              "categories": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              "field": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "field",
+              "categories"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "denoise_counts": {
+        "default": true,
+        "type": "boolean"
+      },
+      "droplet_max": {
+        "default": 316,
+        "maximum": 1000,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "droplet_min": {
+        "default": 32,
+        "maximum": 1000,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "droplets": {
+        "default": null,
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "file": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "sha256": {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "file",
+              "sha256"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "if_exists": {
+        "default": "replace",
+        "enum": [
+          "replace",
+          "keep"
+        ],
+        "type": "string"
+      },
+      "isotype_controls": {
+        "default": null,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "key_added": {
+        "default": null,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "matrix": {
+        "default": null,
+        "pattern": "^(?:[^:]+:)?(X|raw|layer:.+)$",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "show": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "type": "object"
+  },
+  "type": "compute.dsb",
+  "version": 3
+}

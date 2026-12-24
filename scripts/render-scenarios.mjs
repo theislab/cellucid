@@ -57,7 +57,7 @@
  */
 
 import { execSync } from 'node:child_process';
-import { createReadStream, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -68,6 +68,7 @@ import { chromium, firefox, webkit } from '@playwright/test';
 import { describeShaderQualities, isShaderQuality } from '../assets/js/rendering/shader-quality.js';
 import { openCollapsedPanels } from '../tests/browser/helpers/panels.mjs';
 import { browserLaunchOptions, requireHardwareRenderer } from './lib/browser-launch.mjs';
+import { workingTreePage } from './lib/working-tree-page.mjs';
 
 const REPOSITORY_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PROBES_MODULE = '/assets/js/app/ui/modules/benchmark/index.js';
@@ -121,6 +122,7 @@ const CONTENT_TYPES = new Map([
   ['.webmanifest', 'application/manifest+json; charset=utf-8'],
   ['.webp', 'image/webp'],
   ['.woff', 'font/woff'],
+  ['.ttf', 'font/ttf'],
   ['.woff2', 'font/woff2'],
   ['.xml', 'application/xml; charset=utf-8'],
   ['.zarr', 'application/octet-stream'],
@@ -289,6 +291,15 @@ function startServer(port, dataRoot) {
       response.end('Not Found');
       return;
     }
+    // The app's page, as the working tree's: it runs its sources, as on the
+    // browser tests' server (`scripts/lib/working-tree-page.mjs`).
+    if (root === REPOSITORY_ROOT && relative === 'index.html') {
+      const origin = new URL(`http://${request.headers.host}`).origin;
+      const page = Buffer.from(workingTreePage(readFileSync(file, 'utf8'), origin));
+      response.writeHead(200, { 'Cache-Control': 'no-store', 'Content-Length': page.length, 'Content-Type': 'text/html; charset=utf-8' });
+      response.end(request.method === 'HEAD' ? undefined : page);
+      return;
+    }
     response.writeHead(200, {
       'Cache-Control': 'no-store',
       'Content-Length': stat.size,
@@ -330,17 +341,6 @@ function sourceUrl(origin, source) {
   throw new Error(`Unknown source "${source}".`);
 }
 
-async function dismissWelcomeIfShown(page) {
-  const modal = page.locator('#welcome-modal');
-  try {
-    await modal.waitFor({ state: 'visible', timeout: 15_000 });
-  } catch {
-    return;
-  }
-  await page.keyboard.press('Escape');
-  await modal.waitFor({ state: 'hidden', timeout: 15_000 });
-}
-
 async function waitFor(page, predicate, argument, timeoutMs, description) {
   try {
     await page.waitForFunction(predicate, argument, { timeout: timeoutMs, polling: 100 });
@@ -369,7 +369,6 @@ async function publishSynthetic(page, count, pattern) {
 
 async function loadSource(page, origin, source, options) {
   await page.goto(`${origin}${sourceUrl(origin, source)}`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcomeIfShown(page);
   await waitFor(
     page,
     () => (window._cellucidState?.pointCount ?? 0) > 0 && typeof window._cellucidViewer === 'object',
@@ -863,7 +862,7 @@ const SCENARIOS = {
     ];
     for (const { format, strategy } of jobs) {
       await page.getByLabel('Download format').selectOption(format);
-      if (strategy !== null) await page.getByLabel('SVG point strategy').selectOption(strategy);
+      if (strategy !== null) await page.getByLabel('Vector point strategy').selectOption(strategy);
       await page.evaluate(() => {
         const scenario = window.__renderScenario;
         scenario.contexts = scenario.probes.countContextRequests();

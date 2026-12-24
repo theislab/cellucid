@@ -36,7 +36,7 @@ test('eight handles: each moves only its own edges', () => {
   assert.deepEqual(resize('nw', -10, -20).rect, { left: 390, top: 80, width: 330, height: 420 });
   assert.deepEqual(resize('ne', 10, -20).rect, { left: 400, top: 80, width: 330, height: 420 });
   assert.deepEqual(resize('sw', -10, 20).rect, { left: 390, top: 100, width: 330, height: 420 });
-  assert.throws(() => resize('middle', 0, 0), /Unknown resize edge/);
+  assert.throws(() => resize('middle', 0, 0), { code: 'window-resize-edge' });
 });
 
 test('an edge stops at the least size without moving the opposite edge', () => {

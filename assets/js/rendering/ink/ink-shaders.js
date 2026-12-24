@@ -16,8 +16,8 @@
  *     cells not read, each its own layer.
  *
  * **Typical density** (`INK_BLOCK_FS`, then a sum reduction to one texel,
- * `rendering/density/reduce.js`): the pane in blocks of `INK_BLOCK` ×
- * `INK_BLOCK` texels, each written as `(S, S · ln(S / n))` for its total
+ * `rendering/density/reduce.js`): the pane in blocks of `INK_BLOCK_CSS_PX` ×
+ * `INK_BLOCK_CSS_PX` CSS pixels, each written as `(S, S · ln(S / n))` for its total
  * density `S` over its `n` texels in the pane; summed over the pane, `W_typ =
  * exp(Σ S ln(S/n) / Σ S)`, the density of the block the typical cell lies in
  * (a geometric mean weighted by the cells). Taken over blocks, it moves
@@ -38,7 +38,7 @@
 import { FOG_GLSL } from '../shaders/fog-shaders.js';
 import { LINEAR_TEXEL_GLSL } from '../linear-texture.js';
 import { UNPLACED_GLSL } from '../unplaced-positions.js';
-import { POINT_RIM_GLSL, POINT_SPRITE_GLSL } from '../point-sprite.js';
+import { POINT_RIM_GLSL, POINT_SPRITE_GLSL, requirePointPixelRatio } from '../point-sprite.js';
 import { CELL_LAYER_GLSL } from '../density/layer-glsl.js';
 
 /**
@@ -48,8 +48,22 @@ import { CELL_LAYER_GLSL } from '../density/layer-glsl.js';
  */
 export const TYPICAL_INK = 0.85;
 
-/** Texels per side of the blocks the typical density is taken over. */
-export const INK_BLOCK = 8;
+/**
+ * CSS pixels per side of the blocks the typical density is taken over. A
+ * block of a fixed number of drawn pixels would cover less of the picture on
+ * a 2× screen, or in a figure drawn larger, and ink the same view paler there.
+ */
+export const INK_BLOCK_CSS_PX = 8;
+
+/**
+ * Texels per side of a block, at `pixelRatio` drawn pixels per CSS pixel.
+ *
+ * @param {number} pixelRatio
+ * @returns {number}
+ */
+export function inkBlockTexels(pixelRatio) {
+  return Math.max(1, Math.round(INK_BLOCK_CSS_PX * requirePointPixelRatio(pixelRatio, 'The density ink\'s pixel ratio')));
+}
 
 /**
  * How the coloured cells' ink colour is made, by name, and its code in the
@@ -228,15 +242,17 @@ uniform sampler2D u_coloured;
 uniform sampler2D u_lower;
 uniform ivec4 u_region;
 uniform float u_readShare;
+// Texels per side of a block (inkBlockTexels).
+uniform int u_blockTexels;
 
 out vec4 o_block;
 
 void main() {
-  ivec2 first = ivec2(gl_FragCoord.xy) * ${INK_BLOCK};
+  ivec2 first = ivec2(gl_FragCoord.xy) * u_blockTexels;
   float total = 0.0;
   float texels = 0.0;
-  for (int y = 0; y < ${INK_BLOCK}; y++) {
-    for (int x = 0; x < ${INK_BLOCK}; x++) {
+  for (int y = 0; y < u_blockTexels; y++) {
+    for (int x = 0; x < u_blockTexels; x++) {
       ivec2 local = first + ivec2(x, y);
       if (any(greaterThanEqual(local, u_region.zw))) continue;
       ivec2 at = u_region.xy + local;
@@ -271,6 +287,10 @@ uniform vec3 u_unreadColor;
 // When no field colors the cells, their ink is u_neutralInk.
 uniform bool u_neutral;
 uniform vec3 u_neutralInk;
+// The tint while a highlight is shown (HIGHLIGHT_TINT): every layer's
+// colour mixed toward u_tint.rgb, the background, by u_tint.a, as the point
+// looks mix each cell's (0 leaves the ink as it is).
+uniform vec4 u_tint;
 // The mix the cells were summed in (INK_MIXES), and for the mix of values
 // the colour map's stops, left to right, one RGBA32F texel each (display
 // values), between which it is linear as the map's own sampler is
@@ -311,6 +331,9 @@ void main() {
   alpha = beneath + alpha * (1.0 - beneath);
   premultiplied = colour * ink + premultiplied * (1.0 - ink);
   alpha = ink + alpha * (1.0 - ink);
+  // Each layer's colour mixed toward the tint is the sum mixed toward it at
+  // the coverage's weight: the composite is linear in the colours.
+  premultiplied = mix(premultiplied, u_tint.rgb * alpha, u_tint.a);
   fragColor = vec4(premultiplied, alpha);
 }
 `;

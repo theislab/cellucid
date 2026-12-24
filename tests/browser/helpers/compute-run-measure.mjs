@@ -75,37 +75,82 @@ import { waitForPageAtRest } from './dataset-ready.mjs';
  * not say them).
  *
  * `start(doing, {held: true})` also times how long the page's thread went
- * without answering, in every engine: a message the page posts itself over a
- * `MessageChannel`, posted again as soon as it is answered, is answered at
- * each turn of the thread's event loop, so the longest time between two
- * answers is the longest the thread was held, by a task, its style, layout
- * and paint, or the engine's own work for the page (`held`, by what was being
- * done when the answer came; null unless asked). The messages keep the thread
- * turning whenever it is free, so it is asked only around something short
- * whose holds are the measure (a picture drawn) or a run whose own part on
- * the page is the measure (a clustering's dispatch), never around a run whose
- * frames are judged.
+ * without answering, in every engine: the sentinel (below) posts the page a
+ * message at each of its wakes, one a beat (`BEAT_MS`), and the longest time
+ * between two the page answered is the longest its thread was held, by a
+ * task, its style, layout and paint, or the engine's own work for the page,
+ * never less and at most a beat more (`held`, by what was being done when
+ * the answer came; null unless asked). One message a beat, not one at every
+ * turn of the thread's loop: messages posted as fast as the thread answers
+ * them are work of their own, whose events an engine frees later on the
+ * page's thread in batches as long as the holds measured (developer doc 38,
+ * the frames' watch).
  *
  * A thread the machine does not run looks held as well: a hosted runner's
  * virtual machine is at times given a fraction of its cores, and every
  * thread then waits, the page's among them, for hundreds of milliseconds
  * with no task of the page's under way (measured: the analysis decision
  * record, the dot plot's group clustering). So the watch keeps a sentinel
- * beside the page: a worker that does nothing but wake on a short timer,
- * which only the machine can hold back. `machineHeld` answers, by what was
- * being done, how much of the page's longest hold the sentinel was held
- * too, the machine's part of it, which no work of the page's can make
- * shorter (null unless asked). `end()` answers once the sentinel has said
- * its holds.
+ * beside the page: a worker that, while a watch asks for the holds, does
+ * nothing but wake on a short timer, which only the machine can hold back,
+ * and post the page. `machineHeld` answers, by what was being done, how much
+ * of the page's longest hold the sentinel was held too, the machine's part
+ * of it, which no work of the page's can make shorter (null unless asked).
+ * The sentinel is made with the watch, so it runs before a watch asks it to
+ * beat (a worker's start is not a hold of the page's): `installFrameWatch`
+ * answers once it runs, and `end()` once it has said its holds.
  *
  * @param {unknown} [_] - Nothing (what `page.evaluate` hands)
  * @param {any} [scope] - The page's global object (a stand-in in tests)
+ * @returns {Promise<void>|undefined} - Settled once the sentinel runs (undefined when the watch was already there)
  */
 export function installFrameWatch(_, scope = globalThis) {
   if (scope.__cellucidFrameWatch !== undefined) return;
   /** The watch under way, or null. */
   let watch = null;
   const observes = scope.PerformanceObserver?.supportedEntryTypes?.includes('long-animation-frame') === true;
+  // From 'start' to the next message, the sentinel wakes every `BEAT_MS` and posts the page each wake (null); a wake
+  // later than two beats is a hold of the machine's, from the beat it missed to the wake, in the clock both threads
+  // share (the origin's time plus the thread's own `now`), all of which it answers the message after 'start' with.
+  const BEAT_MS = 4;
+  const source = `const BEAT_MS = ${BEAT_MS};
+    const clock = () => performance.timeOrigin + performance.now();
+    let run = 0;
+    let last = 0;
+    let held = [];
+    const wake = () => { const at = clock(); if (at - last > 2 * BEAT_MS) held.push([last + BEAT_MS, at]); last = at; };
+    onmessage = ({ data }) => {
+      run += 1;
+      if (data === 'start') {
+        const mine = run;
+        held = [];
+        last = clock();
+        const beat = () => { if (run !== mine) return; wake(); postMessage(null); setTimeout(beat, BEAT_MS); };
+        setTimeout(beat, BEAT_MS);
+        return;
+      }
+      wake();
+      postMessage(held);
+    };
+    postMessage('ready');`;
+  const url = scope.URL.createObjectURL(new scope.Blob([source], { type: 'text/javascript' }));
+  const worker = new scope.Worker(url);
+  scope.URL.revokeObjectURL(url);
+  // An error event is not replayed: one the sentinel raises is kept here (`failure`), from its start. `beat` answers
+  // a beat for the watch under way, `settle` the sentinel's holds for `end()`.
+  const sentinel = { failure: null, started: null, beat: null, settle: null };
+  const running = new Promise((resolve, reject) => { sentinel.started = { resolve, reject }; });
+  running.catch(() => {});
+  worker.onerror = event => {
+    sentinel.failure = new Error(`The watch's sentinel failed: ${event.message ?? 'no reason given'}`);
+    sentinel.started.reject(sentinel.failure);
+    sentinel.settle?.reject(sentinel.failure);
+  };
+  worker.onmessage = ({ data }) => {
+    if (data === 'ready') sentinel.started.resolve();
+    else if (data === null) sentinel.beat?.();
+    else sentinel.settle?.resolve(data);
+  };
   scope.__cellucidFrameWatch = Object.freeze({
     start(doing, { held = false } = {}) {
       if (watch !== null) throw new Error('A run\'s frames are still watched: end them first.');
@@ -113,29 +158,9 @@ export function installFrameWatch(_, scope = globalThis) {
       watch = { doing, changes: [[now, doing]], frames: {}, longGaps: [], longFrames: [], observer: null, last: now, held: null };
       const mine = watch;
       if (held) {
-        const channel = new scope.MessageChannel();
-        // The sentinel wakes every `BEAT_MS`; a wake later than two beats is a hold of the machine's, from the beat it
-        // missed to the wake, in the clock both threads share (the origin's time plus the thread's own `now`).
-        const BEAT_MS = 4;
-        const source = `const BEAT_MS = ${BEAT_MS};
-          const clock = () => performance.timeOrigin + performance.now();
-          let last = clock();
-          let held = [];
-          const beat = () => { const at = clock(); if (at - last > 2 * BEAT_MS) held.push([last + BEAT_MS, at]); last = at; setTimeout(beat, BEAT_MS); };
-          setTimeout(beat, BEAT_MS);
-          onmessage = () => { const at = clock(); if (at - last > 2 * BEAT_MS) held.push([last + BEAT_MS, at]); postMessage(held); held = []; };`;
-        const url = scope.URL.createObjectURL(new scope.Blob([source], { type: 'text/javascript' }));
-        const sentinel = new scope.Worker(url);
-        scope.URL.revokeObjectURL(url);
-        // An error event is not replayed: one the sentinel raises before `end()` asks it is kept here, from its start.
-        const answer = { failure: null, settle: null };
-        sentinel.onerror = event => {
-          answer.failure = new Error(`The watch's sentinel failed: ${event.message ?? 'no reason given'}`);
-          answer.settle?.reject(answer.failure);
-        };
-        sentinel.onmessage = ({ data }) => answer.settle?.resolve(data);
-        mine.held = { by: {}, longest: {}, last: now, channel, sentinel, answer, origin: scope.performance.timeOrigin };
-        channel.port1.onmessage = () => {
+        if (sentinel.failure !== null) throw sentinel.failure;
+        mine.held = { by: {}, longest: {}, last: now };
+        sentinel.beat = () => {
           if (watch !== mine) return;
           const at = scope.performance.now();
           if (at - mine.held.last > (mine.held.by[mine.doing] ?? 0)) {
@@ -143,9 +168,8 @@ export function installFrameWatch(_, scope = globalThis) {
             mine.held.longest[mine.doing] = [mine.held.last, at];
           }
           mine.held.last = at;
-          channel.port2.postMessage(null);
         };
-        channel.port2.postMessage(null);
+        worker.postMessage('start');
       }
       if (observes) {
         // Each frame over 50 ms the page's thread was held, with the script that held it longest (where it was).
@@ -185,21 +209,20 @@ export function installFrameWatch(_, scope = globalThis) {
       let held = null;
       let machineHeld = null;
       if (ended.held !== null) {
-        // The time since the last answer is a hold too, until this task, which is a turn of the thread.
+        // The time since the last beat answered is a hold too, until this task, which is a turn of the thread.
         const at = scope.performance.now();
         if (at - ended.held.last > (ended.held.by[ended.doing] ?? 0)) {
           ended.held.by[ended.doing] = at - ended.held.last;
           ended.held.longest[ended.doing] = [ended.held.last, at];
         }
         held = { ...ended.held.by };
-        ended.held.channel.port1.close();
-        ended.held.channel.port2.close();
-        const { sentinel, answer, origin } = ended.held;
+        sentinel.beat = null;
         const machine = await new Promise((resolve, reject) => {
-          if (answer.failure !== null) { reject(answer.failure); return; }
-          answer.settle = { resolve, reject };
-          sentinel.postMessage(null);
-        }).finally(() => sentinel.terminate());
+          if (sentinel.failure !== null) { reject(sentinel.failure); return; }
+          sentinel.settle = { resolve, reject };
+          worker.postMessage('end');
+        }).finally(() => { sentinel.settle = null; });
+        const origin = scope.performance.timeOrigin;
         // Of each longest hold, the time the sentinel was held as well.
         machineHeld = Object.fromEntries(Object.entries(ended.held.longest).map(([doing, [from, to]]) => [doing, machine
           .reduce((sum, [heldFrom, heldTo]) => sum + Math.max(0, Math.min(origin + to, heldTo) - Math.max(origin + from, heldFrom)), 0)]));
@@ -220,6 +243,7 @@ export function installFrameWatch(_, scope = globalThis) {
       return { longestFrameMs, longestFrameWhile, frames: ended.frames, longGaps: ended.longGaps, longFrames, held, machineHeld };
     },
   });
+  return running;
 }
 
 /**
@@ -313,7 +337,7 @@ export async function measureRun({ type, params, search = null, opensReference =
     await compute.queue.whenIdle();
     return {
       referenceOpenMs,
-      price: { ms: price.ms, startMs: price.startMs, downloadBytes: price.downloadBytes, peakBytes: price.peakBytes, workers: price.workers, transport: price.transport, estimated: price.estimated, upTo: price.upTo, bounded: price.bounded, words: price.words, steps: price.steps },
+      price: { ms: price.ms, startMs: price.startMs, downloadBytes: price.downloadBytes, peakBytes: price.peakBytes, workers: price.workers, transport: price.transport, estimated: price.estimated, upTo: price.upTo, usualMs: price.usualMs ?? null, bounded: price.bounded, words: price.words, steps: price.steps },
       ms, countedBytes, countedParts, roomBytes, sampledMs, outcome,
       steps: [...steps.values()].map(step => ({ method: step.method, reused: step.reused, ms: step.startedAt === null || step.endedAt === null ? null : step.endedAt - step.startedAt })),
     };
@@ -370,22 +394,26 @@ export const didMostWork = outcome => outcome?.converged === false;
 /**
  * A run's time held to its price, by one rule. A price "up to" (`upTo`: a recipe the page has not run, whose work the
  * data decide) is a ceiling: never under the time, and held to no factor over it, since a run may stop well before
- * its most. A run that did that most (`didMostWork`) makes the ceiling the exact price of the work done, with no
+ * its most. What most runs take of it (`usualMs`), where it says that, is the time a person reads before Run, so it is
+ * held to the run's as an exact price is. A run that did that most (`didMostWork`) makes the ceiling the exact price of the work done, with no
  * margin over it, so it is held as every exact price is: the price and the time within `PRICE_FACTOR` of each other,
  * both ways.
  *
- * @param {{ms: number, priceMs: number, upTo: boolean, outcome?: Object|null}} run - `outcome`: the run's outcome,
- *   or its result's summary
+ * @param {{ms: number, priceMs: number, upTo: boolean, usualMs?: number|null, outcome?: Object|null}} run - `outcome`:
+ *   the run's outcome, or its result's summary
  * @returns {{holds: boolean, ceiling: boolean, words: string}} - `ceiling`: whether it was held as a ceiling
  */
-export function timeHeldToPrice({ ms, priceMs, upTo, outcome = null }) {
+export function timeHeldToPrice({ ms, priceMs, upTo, usualMs = null, outcome = null }) {
   const taken = `took ${Math.round(ms)} ms`;
+  const within = said => ms <= said * PRICE_FACTOR && said <= ms * PRICE_FACTOR;
   if (upTo && !didMostWork(outcome)) {
-    return { holds: priceMs >= ms, ceiling: true, words: `priced up to ${Math.round(priceMs)} ms, ${taken}: a ceiling, at least the time` };
+    const ceiling = `priced up to ${Math.round(priceMs)} ms, ${taken}: a ceiling, at least the time`;
+    if (usualMs === null) return { holds: priceMs >= ms, ceiling: true, words: ceiling };
+    return { holds: priceMs >= ms && within(usualMs), ceiling: true, words: `${ceiling}; most runs ${Math.round(usualMs)} ms: within ${PRICE_FACTOR}× both ways` };
   }
   const priced = upTo ? `priced up to ${Math.round(priceMs)} ms and did its most work` : `priced ${Math.round(priceMs)} ms`;
   return {
-    holds: ms <= priceMs * PRICE_FACTOR && priceMs <= ms * PRICE_FACTOR,
+    holds: within(priceMs),
     ceiling: false,
     words: `${priced}, ${taken}: within ${PRICE_FACTOR}× both ways`,
   };

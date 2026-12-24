@@ -27,7 +27,7 @@ import test from 'node:test';
 
 import {
   DataSourceError,
-  DataSourceErrorCode,
+  DataSourceErrorKind,
   allocatePayloadBytes,
   fetchJson,
   readBoundedBody,
@@ -70,7 +70,7 @@ function hitLongestString(t) {
 }
 
 test('the layer that owns the byte ceiling names the cause it refused for', async () => {
-  assert.equal(DataSourceErrorCode.TOO_LARGE, 'TOO_LARGE');
+  assert.equal(DataSourceErrorKind.TOO_LARGE, 'TOO_LARGE');
 
   // A declared length the browser cannot hold, at its allocation.
   const declared = () => allocatePayloadBytes(
@@ -79,7 +79,7 @@ test('the layer that owns the byte ceiling names the cause it refused for', asyn
   );
   assert.throws(declared, DataSourceError);
   assert.throws(declared, error => {
-    assert.equal(error.code, DataSourceErrorCode.TOO_LARGE);
+    assert.equal(error.kind, DataSourceErrorKind.TOO_LARGE);
     return true;
   });
 
@@ -104,12 +104,7 @@ test('the layer that owns the byte ceiling names the cause it refused for', asyn
   );
   await assert.rejects(
     readBoundedBody(streamed, { label: 'Metadata catalog', maxBytes: 8 }),
-    error => {
-      assert.ok(error instanceof DataSourceError);
-      assert.equal(error.code, DataSourceErrorCode.TOO_LARGE);
-      assert.match(error.message, /exceeds/i);
-      return true;
-    }
+    { code: 'payload-too-large' }
   );
 });
 
@@ -119,16 +114,7 @@ test('a metadata body past the longest string keeps its size cause through fetch
 
   await assert.rejects(
     fetchJson('https://untrusted.test/exports/datasets.json', 'link'),
-    error => {
-      assert.ok(error instanceof DataSourceError);
-      assert.equal(
-        error.code,
-        DataSourceErrorCode.TOO_LARGE,
-        'fetchJson must not relabel a size refusal as a network error'
-      );
-      assert.match(error.message, /longest text this browser can hold/);
-      return true;
-    }
+    { code: 'payload-too-large' }
   );
 });
 
@@ -144,8 +130,8 @@ test('the remote transport reports the longest-string limit as a size refusal', 
     error => {
       assert.ok(error instanceof DataSourceError);
       assert.equal(
-        error.code,
-        DataSourceErrorCode.TOO_LARGE,
+        error.kind,
+        DataSourceErrorKind.TOO_LARGE,
         'a refused-for-size response is not a failed contract validation'
       );
       return true;
@@ -157,7 +143,7 @@ test('a size refusal is never given the write-it-again advice', () => {
   const tooLarge = new DataSourceError(
     'Remote health response: transfer of at least 67108865 bytes exceeds '
     + 'its 67108864-byte ceiling',
-    DataSourceErrorCode.TOO_LARGE,
+    'payload-too-large',
     'remote',
     { url: 'http://127.0.0.1:8765/_cellucid/health' }
   );
@@ -198,17 +184,17 @@ test('the size refusal and the format refusal no longer share a sentence', () =>
   for (const error of [
     new DataSourceError(
       'Invalid dataset identity: stats must be an object',
-      DataSourceErrorCode.INVALID_FORMAT,
+      'catalog-schema',
       'remote'
     ),
     new DataSourceError(
       'Remote catalog name does not match the dataset identity',
-      DataSourceErrorCode.VALIDATION_ERROR,
+      'server-answer-contract',
       'remote'
     ),
     new DataSourceError(
       'Metadata datasets.json: transfer exceeds its 67108864-byte ceiling',
-      DataSourceErrorCode.TOO_LARGE,
+      'payload-too-large',
       'remote'
     ),
   ]) {
@@ -237,17 +223,17 @@ test('the size refusal and the format refusal no longer share a sentence', () =>
 
 test('every failure row is reachable, distinct, and shaped alike', () => {
   const reachable = new Map([
-    ['not-found', new DataSourceError('x', DataSourceErrorCode.NOT_FOUND)],
-    ['refused', new DataSourceError('x', DataSourceErrorCode.PERMISSION_DENIED)],
+    ['not-found', new DataSourceError('x', 'fetch-no-such-resource')],
+    ['refused', new DataSourceError('x', 'host-refused')],
     ['rejected', new DataSourceError(
-      'x', DataSourceErrorCode.NETWORK_ERROR, 'remote', { status: 400 }
+      'x', 'fetch-failed', 'remote', { status: 400 }
     )],
     ['server', new DataSourceError(
-      'x', DataSourceErrorCode.NETWORK_ERROR, 'remote', { status: 503 }
+      'x', 'fetch-failed', 'remote', { status: 503 }
     )],
-    ['unreadable', new DataSourceError('x', DataSourceErrorCode.INVALID_FORMAT)],
-    ['unreachable', new DataSourceError('x', DataSourceErrorCode.NETWORK_ERROR)],
-    ['too-large', new DataSourceError('x', DataSourceErrorCode.TOO_LARGE)],
+    ['unreadable', new DataSourceError('x', 'catalog-schema')],
+    ['unreachable', new DataSourceError('x', 'fetch-failed')],
+    ['too-large', new DataSourceError('x', 'payload-too-large')],
   ]);
 
   const sentences = new Set();

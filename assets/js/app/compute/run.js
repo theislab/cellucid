@@ -57,8 +57,8 @@
  * stored totals the values normalise by (the recipe's `totals`) are read
  * beside the matrix. What the reader read (its entries, the whole numbers
  * a float32 rounds) is the kernel's in `filled`, and a run that read
- * values it cannot compute from (`kernel.ended`) is refused with them, no
- * result landing. A pass whose store was read again since its cut was
+ * values it cannot compute from (`kernel.ended`, asked after each step) is
+ * refused with them, no result landing. A pass whose store was read again since its cut was
  * made ends the run, as any read of cells read again does. Its result's record says what making it
  * again costs (`made.remakeMs`, the price with nothing kept), which is how
  * the computed store weighs it against others when it makes room.
@@ -117,8 +117,12 @@
  */
 
 import { ActionRefused } from '../actions/dispatcher.js';
+import { analysisShowing } from '../analysis/options/analysis-modes.js';
+import { geneSetSources, namesLibrary } from '../analysis/shared/library-options.js';
+import { useOpenCells } from '../../data/open-cells-work.js';
 import { awaitWithSignal, cancellationKind, cancelled, isCancellation, onAbort, throwIfAborted } from '../../utils/abort.js';
-import { formatBytes, formatCountOf } from '../../utils/format-units.js';
+import { formatBytes, formatCount, formatCountOf } from '../../utils/format-units.js';
+import { settleQuietly } from '../../utils/errors.js';
 import { isTypedArray } from '../../utils/large-arrays.js';
 import { KernelRefusal } from '../../numerics/refusal.js';
 import { upperFirst } from '../../utils/text-case.js';
@@ -128,32 +132,65 @@ import { fillHandoff, readHandoff } from '../../numerics/engine/handoff.js';
 import { ELEMENTS } from '../../numerics/program.js';
 import { ELEMENT_SLOTS, geneAxisOfSlot, matrixPath, matrixValue, presentedRef } from '../../data/anndata/element-slots.js';
 import { SPILL_REFUSED } from '../../data/kept/computed-store.js';
-import { specOfRead } from '../../data/kept/computed-format.js';
+import { sharingArrays, specOfRead } from '../../data/kept/computed-format.js';
+import { codesTogether, otherCodeOf } from '../../data/kept/result-code.js';
 import { expressionMatrixName } from '../../data/data-mapping.js';
 import { arraysOf, arraysRead, emptyFill, heldOn, openingSteps, outputsLeaving, outputsWanted } from './chain.js';
-import { elementKey, indexOf, pageKey } from './computed-value.js';
+import { elementKey, indexOf, pageKey, valuesDiffer } from './computed-value.js';
 import { REFERENCE_OPTIONS, elementsOf, inputOfRole, readsAnotherDataset, refusalSentence, shownRung, stepTitle, summaryOf } from './methods/define-method.js';
-import { METHODS, PUSHED_METHOD, methodOf, recipeOutcome } from './methods/index.js';
+import { PUSHED_METHOD, methodOf, recipeOutcome, replacesMapped } from './methods/index.js';
+import { filesNamed, heldForTheVisit, recipeReads } from './describe.js';
+import { everyGeneRead } from './recipe.js';
 import { notCountsSentence } from './methods/shared.js';
 import {
-  actionKindOf, chainOf, chainSplit, computingPlans, factsOfPass, fillKindOf, fillsOf, landingKindOf, linkedFeeds, matrixRoleOf, noteAction, noteFill, noteLanded, noteReopen, noteSized, noteStored, partOfResult, passGenesOf, priceOfPlans, remakeMsOf,
+  actionKindOf, chainOf, chainSplit, computingPlans, factsOfPass, fillFrom, fillKindOf, fillsOf, linkedFeeds, matrixRoleOf, noteAction, noteFill, noteReopen, noteSized, noteStored, ownOfFill, partOfResult, passGenesOf, priceOfPlans, remakeMsOf,
   resultPartsRecord, resultPartSlot, secondPartOf, wholeOf,
 } from './price.js';
+import { readAsItIs } from './input-cells.js';
+import { roundsLeft } from './queue.js';
 import { shownElements } from './landing.js';
+import { landingKindOf, noteLanded } from './landing-cost.js';
+import { expectedMs } from './price-said.js';
+import { fillOwn, ownNote } from './own-fields.js';
 import { mediansOf } from './order-statistics.js';
-import { planSignature, selectedGenes } from './resolve.js';
+import { planSignature, resultsOfPlan, selectedGenes } from './resolve.js';
 import { referenceHolder } from './reference-source.js';
 import { readTargetOf } from '../../data/sources/link-read-targets.js';
 import { wholeDownloadWhat } from '../../data/whole-download.js';
-
-/** The method an action type is of, or null. */
-const methodOfAction = type => METHODS.find(method => method.action === type) ?? null;
+import { downloadingText } from '../../data/library/library-words.js';
 
 /** `text` ending as a sentence does. */
 const sentence = text => (/[.!?]$/.test(text) ? text : `${text}.`);
 
+/**
+ * The round a program under way is in, as a person reads it (`iteration 4 of 10`; one that may stop sooner, `of up to
+ * 10`), or null where it says none.
+ * @param {import('../../numerics/engine/gang.js').Progress['round']} round
+ */
+const roundText = round => (round === null ? null : `${round.word} ${formatCount(round.at)} of ${round.atMost ? 'up to ' : ''}${formatCount(round.most)}`);
+
+/**
+ * What the steps of a method after its step `at` are expected to take, by the price of the chain it runs in, or null: a
+ * second part still to be sized is among them, or one states no rate.
+ *
+ * @param {{chain: {price: import('../worker-pool/kernel-run.js').ChainPrice}, offset: number}} engine
+ * @param {{steps: number[], part: number|null}} method
+ * @param {number} at
+ */
+function afterMs({ chain, offset }, { steps, part }, at) {
+  if (part !== null && at < part) return null;
+  const after = steps.filter(step => step > at).map(step => expectedMs(chain.price.steps[step - offset]));
+  return after.some(ms => ms === null) ? null : after.reduce((sum, ms) => sum + ms, 0);
+}
+
 /** An element of `uns` in words, a modality's as of its modality: `uns['paga']`, `mod['rna'].uns['paga']`. */
 const unsWords = (key, modality) => `${modality === null ? '' : `mod['${modality}'].`}uns['${key}']`;
+
+/** Whether a method reads a library file, which its plan may download first. */
+const readsLibrary = method => method.inputs.some(input => input.kind === 'library');
+
+/** The passes the runs of this page had a reader hold: each is held under a name of its own. */
+let passesNamed = 0;
 
 /** A failure of a stage as one sentence, the cause kept. */
 function refusal(words, code, cause) {
@@ -173,19 +210,22 @@ function refusal(words, code, cause) {
  *   pushes: ReturnType<typeof import('./pushes.js').createPushes>,
  *   landing: ReturnType<typeof import('./landing.js').createLanding>,
  *   showLater: (id: string) => void,
+ *   carryLater?: (id: string) => ((() => void)|null),
  *   references?: ReturnType<typeof import('./reference.js').createReferences>|null,
  *   addressSeen?: (address: string) => Promise<boolean>,
  *   datasetKey?: () => string,
  *   referenceResultsOf?: (history: object|null) => string[],
  * }} owners - `pushes`: who stores an array a notebook pushed again (`make` hands a result of the method `pushed` to it);
  *   `showLater(id)`: shows the result `id` as its row's buttons do (what the notification of a run not shown offers);
+ *   `carryLater(id)`: what asks about Carry over to the correction `id` (what its run's notification offers), null
+ *   where it carries nothing over;
  *   `references`: the leases of the datasets a method reads beside the open one (null: none can be read);
  *   `addressSeen(address)`: whether the person has seen an address in this tab (`seen-addresses.js`);
  *   `datasetKey()`: what names the dataset open (the holder of what it keeps made on a reference);
  *   `referenceResultsOf(history)`: the results of other datasets the recipes of `history` read (`refs.js`)
  */
 export function createComputeRun({
-  actions, computed, queue, resolver, getAdapter, getHistory, pushes, landing, showLater,
+  actions, computed, queue, resolver, getAdapter, getHistory, pushes, landing, showLater, carryLater = () => null,
   references = null, addressSeen = async () => false, datasetKey = () => '', referenceResultsOf = () => [],
 }) {
   /**
@@ -196,10 +236,12 @@ export function createComputeRun({
   const runs = new Set();
   /** The ticket of each dispatch that prepares alone, by its meta. */
   const alone = new Map();
-  /** The results being made for a ticket's own step, by id: their making runs inside it, not behind it. */
+  /** The results a ticket's own step or landing reads, by id: a making of one runs inside it, not behind it. */
   const inside = new Map();
   /** The makings that wait for their turn, by result: `take(ticket)` has one run inside a run that reads its result. */
   const waiting = new Map();
+  /** By result, the one its making waits for: a result it read that is computed before it, in a run of its own. */
+  const waitsFor = new Map();
   /** What the person looked at when a dispatch with Show when done was asked (`landing.js` `attention`), by its meta. */
   const asks = new WeakMap();
   /**
@@ -207,6 +249,14 @@ export function createComputeRun({
    * so that a price counts it (`price.js` `noteAction`).
    */
   const actionTimes = new WeakMap();
+  /**
+   * The cells a dispatch's run takes (`resolve.js` `cellsAsked`), by its meta: what Automatic stands for, and which cells
+   * were open and which the view showed. Taken as Run is pressed, before what it needs first is made, and by the actions it
+   * needs first too: cells opened, hidden or shown meanwhile give no step of the run other cells than the others.
+   */
+  const cellsAsked = new WeakMap();
+  /** What lets go of the keys a dispatch's plan will land its results under (`computed-data.js` `expect`), by its meta. */
+  const expecting = new Map();
 
   /**
    * Where a plan reads the input of source `which` (`MethodPlan.sources`):
@@ -321,10 +371,12 @@ export function createComputeRun({
       for (const input of plan.method.inputs.filter(each => each.kind === 'genes')) {
         const read = plan.inputs[input.role];
         // Its genes are the matrix's of its own dataset: the plan's own.
-        selected[input.role] = read.key === null ? null : await selectedGenes(sourceOf(plan, input.source).adapter, read, plan.facts.geneCount, signal);
+        selected[input.role] = everyGeneRead(read) ? null : await selectedGenes(sourceOf(plan, input.source).adapter, read, plan.facts.geneCount, signal);
       }
-      // A gene list's genes, ascending: what a stream of its genes alone holds.
-      for (const input of plan.method.inputs.filter(each => each.kind === 'geneList')) selected[input.role] = Int32Array.from(plan.inputs[input.role].positions).sort();
+      // The genes of a gene list, and those a library file is laid over, ascending: what a stream of them alone holds.
+      for (const input of plan.method.inputs.filter(each => each.kind === 'geneList' || (each.kind === 'library' && plan.inputs[each.role]?.positions !== undefined))) {
+        selected[input.role] = Int32Array.from(plan.inputs[input.role].positions).sort();
+      }
       const majors = {};
       for (const [key, pass] of passGenesOf(plan)) {
         // Each pass reads its matrix where it is: the dataset open's, or the reference's.
@@ -388,14 +440,14 @@ export function createComputeRun({
       // The result's element as the page names it: a modality's array of rows under its presented key.
       const element = record?.elements.find(each => each.slot === 'obsm' && presentedRef(each).key === read[1].keys[role]);
       const columns = Number(element?.about?.shape?.[1]);
-      if (!Number.isSafeInteger(columns)) throw new ActionRefused(`${upperFirst(plan.method.title)} reads ${read?.[1].keys[role] ?? role}, and its result holds no array of rows to read: run it again.`, { code: 'no-input' });
+      if (!Number.isSafeInteger(columns)) throw new ActionRefused(`${upperFirst(plan.method.title)} reads ${read?.[1].keys[role] ?? role}, and its result holds no array of rows to read: run it again.`, { code: 'run-result-no-rows' });
       sizedWidths[role] = columns;
     }
     const sizedAbstractions = { ...abstractions };
     for (const [role, size] of Object.entries(abstractions)) {
       if (size !== null) continue;
       const reader = resultPartsRecord(plan.method, read[0], role);
-      const graph = await abstractionOf(sourceOf(plan, read[1].source).adapter, reader, { id, key: read[1].keys[role], modality: read[1].resultModality ?? null }, signal);
+      const graph = await abstractionOf(sourceOf(plan, read[1].source).adapter, reader, graphRead(read[1], role, held), signal);
       sizedAbstractions[role] = reader.sizeOf(graph);
     }
     const result = { ...plan.shape.result, ...(plan.shape.result.widths === undefined ? {} : { widths: sizedWidths }), ...(plan.shape.result.abstractions === undefined ? {} : { abstractions: sizedAbstractions }) };
@@ -420,11 +472,12 @@ export function createComputeRun({
    * length it was made) and the first part's chain closed, then the second
    * opened at those lengths, and made of what the first made where its
    * kernel says how, a share's bounded by the whole's part at the same
-   * (`price.js` `secondPartOf`). Answers what each carried output
+   * (`price.js` `secondPartOf`). `ownBytes`: what the reader holds of its
+   * passes, which `bound` bounds by the second's plan as it opens. Answers what each carried output
    * holds, by `<step>:<output>` of the run's chain; what the second part is
    * handed from the page is the engine's (`given`).
    */
-  async function openSecondPart(held, entry, signal) {
+  async function openSecondPart(held, entry, signal, { ownBytes, bound }) {
     const { engine } = held;
     const { outputs } = engine;
     const firstPart = entry.steps.steps.filter(at => at < entry.steps.part);
@@ -443,7 +496,7 @@ export function createComputeRun({
     held.engine = {
       // On the workers the room holds at what the first part made, a share's bounded by the whole's at the same: its
       // price was of no more workers (`kernel-run.js` `ceilingPlan`), and the next run of this result is priced at this.
-      ...engine, chain: await openChain(part.steps, { beside: engine.fills(entry.steps.part), ...part.bound }), offset: entry.steps.part, given: part.given,
+      ...engine, chain: await openChain(part.steps, { ownBytes, bound, beside: engine.fills(entry.steps.part), ...part.bound }), offset: entry.steps.part, given: part.given,
     };
     return part.carried;
   }
@@ -455,6 +508,7 @@ export function createComputeRun({
    */
   function endTicket(ticket, error = undefined) {
     if (ticket.ended) return;
+    if (error !== undefined) ticket.failing(error);
     const finish = () => (error === undefined ? ticket.end('done') : ticket.fail(error));
     const close = () => closeEngine(ticket.held).then(finish, finish);
     (ticket.held.work ?? Promise.resolve()).then(close, close);
@@ -503,9 +557,10 @@ export function createComputeRun({
   /**
    * Run `plan`'s steps on the ticket's chain (opening one where the chain
    * held is not of it): what each step made, its summaries, what each fill
-   * answered, and where in the chain's plans it ran.
+   * answered, where in the chain's plans it ran, and the code behind what it
+   * made (`code`): its method's and that of what it read, as it was here then.
    *
-   * @returns {Promise<{entry: Object, outputs: Map<number, Object>, summaries: Object[], filled: Object, made: Object, startedAt: number}>}
+   * @returns {Promise<{entry: Object, outputs: Map<number, Object>, summaries: Object[], filled: Object, made: Object, startedAt: number, code: string}>}
    */
   async function computeSteps(ticket, plan, signal, time) {
     const adapter = adapterOf(plan);
@@ -523,9 +578,12 @@ export function createComputeRun({
       const follows = forecast.length > 0 && planSignature(forecast[0]) === signature && notMade(forecast[0].feeds).length === 0;
       if (!follows) {
         for (const id of new Set(notMade({}))) {
-          // A making of it that waits behind this run is run inside it: neither then waits for the other.
-          waiting.get(id)?.(ticket);
-          inside.set(id, ticket);
+          // A making of it that waits behind this run is run inside it, and so is one that making waits for: neither
+          // then waits for the other.
+          for (let each = id; each !== undefined; each = waitsFor.get(each)) {
+            inside.set(each, ticket);
+            waiting.get(each)?.(ticket);
+          }
           const making = performance.now();
           try {
             await computed.make(id, { signal });
@@ -540,6 +598,8 @@ export function createComputeRun({
       await openEngine(held, follows ? [{ ...plan, feeds: forecast[0].feeds }, ...forecast.slice(1)] : [{ ...plan, feeds: {} }], signal, ticket.owner, time);
       entry = held.engine.entries.shift();
     }
+    // What it reads is here now, what the run made on the reference first among it (`inner`).
+    const code = resolver.codeOf({ ...plan, inner: [] }, held.codes);
     const { outputs } = held.engine;
     const startedAt = performance.now();
     let made = null;
@@ -553,13 +613,40 @@ export function createComputeRun({
     const spills = new Map();
     /** The inputs of a second part handed over from its first (`openSecondPart`). */
     let carried = [];
+    /**
+     * By pass (`chain.js` `Pass.reads`), what the reader holds of it for the steps still to read it (`data/anndata/reader/held-passes.js`):
+     * the reader, the name it holds it under and the bytes.
+     * @type {Map<string, {adapter: Object, name: string, bytes: number}>}
+     */
+    const heldPasses = new Map();
+    const readsPass = (step, reads) => entry.steps.fills.find(fill => fill.step === step && fill.reads === reads);
+    /** Hold each pass in what the steps from `from` on may: none once no step reads it. */
+    const boundPasses = async (from, { passBytes, offset } = { passBytes: (i, name) => held.engine.chain.passBytes(i, name), offset: held.engine.offset }) => {
+      const { part } = entry.steps;
+      for (const [reads, pass] of heldPasses) {
+        const most = Math.max(0, ...entry.steps.steps.filter(step => step >= from).map(step => {
+          const fill = readsPass(step, reads);
+          if (fill === undefined) return 0;
+          // What a second part may hold of it is said by its own plan, once it opens.
+          return part !== null && offset < part && step >= part ? pass.bytes : passBytes(step - offset, fill.input);
+        }));
+        if (most >= pass.bytes) continue;
+        await pass.adapter.heldPassWithin(pass.name, most);
+        if (most === 0) heldPasses.delete(reads);
+      }
+    };
     try {
       for (const at of entry.steps.steps) {
         if (at === entry.steps.part) {
           // The first part's outputs read into the page, its chain closed and the second's workers started: a chain
           // opened again (`price.js` `reopenMs`), not the dispatch's own.
           const opening = performance.now();
-          carried = await openSecondPart(held, entry, signal);
+          carried = await openSecondPart(held, entry, signal, {
+            ownBytes: [...heldPasses.values()].reduce((sum, { bytes }) => sum + bytes, 0),
+            bound: passBytes => boundPasses(at, { passBytes, offset: at }),
+          });
+          // Priced again at what its first part made: what is left of it is known from here.
+          ticket.left(expectedMs(held.engine.chain.price));
           noteReopen(performance.now() - opening);
           apart(time, opening);
         } else {
@@ -627,8 +714,14 @@ export function createComputeRun({
           };
           const reading = (target, stop, what, read) => {
             ticket.say(`Reading ${what}`);
-            return timed(fillKindOf(kind, fill.part, input.from), target.length, () => read(target, stop)).then(answered);
+            return timed(fillKindOf(kind, fill.part, fillFrom(plan.method, input, fill)), target.length, () => read(target, stop)).then(answered);
           };
+          // The labels of a field of the person's own: this page holds them, and hands them over itself.
+          const own = ownOfFill(plan.method, input, fill);
+          if (own !== null) {
+            inputs[fill.input] = (target, stop) => reading(target, stop, own.labels.key, () => fillOwn(own, target, stop));
+            continue;
+          }
           switch (kind) {
             case 'latent':
             case 'embedding':
@@ -677,6 +770,7 @@ export function createComputeRun({
                 scope: from.scope, as: 'codes', target, signal: stop, owner: ticket.owner,
               }));
               break;
+            case 'value':
             case 'pseudotime':
               if (fill.part === 'weights') {
                 // Each cell's weight in each lineage: the rows of the fates frame the pseudotime names (`resolve.js`).
@@ -712,6 +806,12 @@ export function createComputeRun({
               inputs[fill.input] = (target, stop) => fillHandoff(target, part, stop).then(() => answered({ names }));
               break;
             }
+            case 'library': {
+              // What its plan laid of the file over the genes of the matrix (`library-inputs.js`), and what is said of it.
+              const { parts, said } = /** @type {NonNullable<typeof input.laid>} */ (input.laid);
+              inputs[fill.input] = (target, stop) => fillHandoff(target, parts[fill.part], stop).then(() => answered(said));
+              break;
+            }
             case 'families':
               inputs[fill.input] = (target, stop) => reading(target, stop, 'the gene names', () => from.adapter.fillGeneFamilies({
                 modality: input.modality, axis: geneAxisOfSlot(input.slot), names: input.key, patterns: input.patterns, target, signal: stop, owner: ticket.owner,
@@ -728,8 +828,7 @@ export function createComputeRun({
                     scope: from.scope, as: 'codes', target, signal: stop, owner: ticket.owner,
                   }));
                 } else {
-                  const record = { id: 'result' in input.from ? input.from.result : null, key: input.keys[role], modality: input.resultModality ?? null };
-                  inputs[fill.input] = (target, stop) => reading(target, stop, input.keys[role], () => fillAbstraction(from.adapter, read.record, record, fill.part, target, stop, records));
+                  inputs[fill.input] = (target, stop) => reading(target, stop, input.keys[role], () => fillAbstraction(from.adapter, read.record, graphRead(input, role, ticket.held), fill.part, target, stop, records));
                 }
                 break;
               }
@@ -767,12 +866,18 @@ export function createComputeRun({
                 const pass = entry.steps.passes[fill.pass];
                 const { blocks } = pass.cut.integers;
                 // Its traversals are the step's time (`kernel-run.js` `stepTime`), not a fill's.
+                const bytes = held.engine.chain.passBytes(at - held.engine.offset, fill.input);
                 inputs[fill.input] = (target, stop) => {
                   ticket.say(`Reading ${what}`);
+                  if (bytes > 0) heldPasses.set(fill.reads, { adapter: from.adapter, name: heldPasses.get(fill.reads)?.name ?? `run ${++passesNamed}`, bytes });
                   return streamed(() => from.adapter.streamMatrix(path, {
                     scope: from.scope, genes: pass.genes, plan: pass.cut, traversals: blocks === 0 ? 1 : target.wire.blocks / blocks,
-                    storeKey: pass.storeKey, target, signal: stop, owner: ticket.owner,
-                  })).then(answered);
+                    storeKey: pass.storeKey, hold: bytes > 0 ? { name: heldPasses.get(fill.reads).name, bytes } : null, target, signal: stop, owner: ticket.owner,
+                  })).then(read => {
+                    // What it holds of the pass now, for the next chain's room (`openSecondPart`).
+                    if (bytes > 0) heldPasses.get(fill.reads).bytes = read.heldBytes;
+                    return answered(read);
+                  });
                 };
               }
               break;
@@ -800,7 +905,15 @@ export function createComputeRun({
           inputs[read.input] = (target, stop) => streamed(() => adapter.computedStreamSpill(spills.get(`${read.from.step}:${read.from.stream}`), { cut: target.cut, target, signal: stop }));
         }
         const { chain, offset } = held.engine;
-        const ran = await chain.run(at - offset, { inputs, signal, onProgress: () => ticket.say(upperFirst(plan.method.title)) });
+        const rounds = roundsLeft();
+        const ran = await chain.run(at - offset, {
+          inputs, signal,
+          onProgress: ({ round }) => {
+            const left = rounds(round);
+            const after = left === null ? null : afterMs(held.engine, entry.steps, at);
+            ticket.say(upperFirst(plan.method.title), roundText(round), after === null ? null : left + after);
+          },
+        });
         if (time !== null) {
           time.apartMs += ran.made.ms;
           time.computed = true;
@@ -808,6 +921,13 @@ export function createComputeRun({
         outputs.set(at, ran.outputs);
         summaries.push(ran.summary);
         made = ran.made;
+        // Values it cannot compute from: refused with what was read, before a later step computes from them.
+        const unreadable = plan.method.kernel.ended?.({ resolved: plan.resolved, summaries, filled }) ?? null;
+        if (unreadable !== null) {
+          const role = matrixRoleOf(plan);
+          throw new ActionRefused(notCountsSentence(expressionMatrixName(matrixValue(/** @type {any} */ (plan.inputs[role]))), unreadable), { code: 'not-counts' });
+        }
+        await boundPasses(at + 1);
       }
     } catch (error) {
       // A program's refusal of the data it read is worded with what the fills answered (`ended`).
@@ -816,8 +936,11 @@ export function createComputeRun({
     } finally {
       // The scratch of an output stream lives as long as the steps that read it: gone however they ended.
       for (const id of spills.values()) await adapter.computedDropSpill(id).catch(() => {});
+      // So do the passes held for them.
+      for (const pass of heldPasses.values()) await pass.adapter.heldPassWithin(pass.name, 0).catch(() => {});
     }
-    return { entry, outputs, summaries, filled, made, startedAt };
+    // Its reads may have found parts of the file missing, which its values then are of.
+    return { entry, outputs, summaries, filled, made, startedAt, code: codesTogether([code, resolver.codeOf({ ...plan, inner: [] }, held.codes)]) };
   }
 
   /**
@@ -841,27 +964,35 @@ export function createComputeRun({
   /**
    * Store the result of `plan` under `write` from what its run made
    * (`context`, `madeContext`; `ran`, `computeSteps`): its elements, then its
-   * record. A run that read values it cannot compute from is refused with
-   * them, and nothing is stored. A ladder's rung is made again as the run
+   * record. A ladder's rung is made again as the run
    * of its value alone (`rung`): its record's remake is priced so.
+   *
+   * `write` is of the code the plan foresaw. Where what it read was made in
+   * the run by another (`code`, `computeSteps`), its values are of that one
+   * and are stored under it.
    *
    * @returns {Promise<Object>} The result's record
    */
-  async function storeResult(ticket, plan, write, context, { entry, made, startedAt }, signal, { time = null, rung = false } = {}) {
+  async function storeResult(ticket, plan, write, context, { entry, made, startedAt, code }, signal, { time = null, rung = false } = {}) {
     const adapter = adapterOf(plan);
     const { held } = ticket;
     const { chain, plans: opened } = held.engine;
-    // Values it could not compute from: refused with what was read, and nothing lands.
-    const unreadable = plan.method.kernel.ended?.(context) ?? null;
-    if (unreadable !== null) {
-      const role = matrixRoleOf(plan);
-      throw new ActionRefused(notCountsSentence(expressionMatrixName(matrixValue(/** @type {any} */ (plan.inputs[role]))), unreadable), { code: 'not-counts' });
-    }
     ticket.say('Storing the result');
+    if (code !== plan.code) {
+      await adapter.computedAbort(write);
+      const claim = await adapter.computedClaim(plan.id, code);
+      if (claim.record !== undefined) return claim.record;
+      try {
+        return await storeResult(ticket, { ...plan, code }, claim.write, context, { entry, made, startedAt, code }, signal, { time, rung });
+      } catch (error) {
+        await adapter.computedAbort(claim.write).catch(() => {});
+        throw error;
+      }
+    }
     const stored = [];
     try {
       const storingAt = performance.now();
-      for (const spec of elementsOf(plan.method, context)) stored.push(await adapter.computedPut(write, spec, { signal }));
+      for (const spec of sharingArrays(elementsOf(plan.method, context))) stored.push(await adapter.computedPut(write, spec, { signal }));
       const about = Object.fromEntries(plan.outputs.map((output, at) => [output.role, stored[at].about]));
       // Made again, a rung is a run of its value alone, as the plan the chain opened with but of its own recipe.
       const remade = rung ? opened.map((each, at) => (at === entry.at ? { ...each, ...plan, sweep: undefined, rungs: undefined, shape: each.shape } : each)) : opened;
@@ -876,9 +1007,19 @@ export function createComputeRun({
       return record;
     } catch (error) {
       if (isCancellation(error) || signal?.aborted) throw error;
-      throw refusal(`${upperFirst(plan.method.title)} was computed, and its result could not be stored in this browser: ${sentence(error?.message ?? String(error))} Free space in ${placePath(PLACES.session, PLACES.openData, PLACES.stored)} › Manage…, then run it again.`, 'not-stored', error);
+      throw refusal(`${upperFirst(plan.method.title)} was computed, and its result could not be stored in this browser: ${sentence(error?.message ?? String(error))} Free space in ${placePath(PLACES.session, PLACES.stored)} › Manage…, then run it again.`, 'result-not-stored', error);
     }
   }
+
+  /**
+   * The graph of groups an input reads by the role `role` of the result it reads: `id`, the result it is of (null: the
+   * file's); `code`, the code behind its values where this making made it (`held.codes`, `makePlansOnce`; null: as the
+   * page shows it); where it is; and `grouping`, the categories of the field of the person's own it is by (null: a
+   * column's).
+   */
+  const graphRead = (input, role, held) => ({
+    id: input.from.result ?? null, code: held.codes?.get(input.from.result) ?? null, key: input.keys[role], modality: input.resultModality ?? null, grouping: input.groupsOwn?.[role]?.labels.categories ?? null,
+  });
 
   /**
    * A graph of groups a step reads as parts, read whole and checked by the
@@ -892,18 +1033,18 @@ export function createComputeRun({
    *
    * @param {Object} adapter
    * @param {typeof import('../../data/anndata/paga-record.js').ABSTRACTION_PARTS} reader
-   * @param {{id: string|null, key: string, modality: string|null}} read - `id`: the result it is of (null: the file's)
+   * @param {ReturnType<typeof graphRead>} read
    * @param {AbortSignal|null} signal
    * @returns {Promise<import('../../data/anndata/paga-record.js').PagaRecord>}
    */
-  async function abstractionOf(adapter, reader, { id, key, modality }, signal) {
+  async function abstractionOf(adapter, reader, { id, code, key, modality, grouping }, signal) {
     const element = { slot: 'uns', key, modality };
     const shown = id === null || indexOf(computed.value()).byKey.get(pageKey(element))?.result.id === id;
     const record = shown
-      ? await reader.read(adapter, key, { modality, signal })
-      : await reader.decode(specOfRead({ ...element, role: null }, await adapter.computedRead(id, element, { signal })).value, { key });
+      ? await reader.read(adapter, key, { modality, grouping, signal })
+      : await reader.decode(specOfRead({ ...element, role: null }, await adapter.computedRead(id, element, { code, signal })).value, { key });
     if (record === null || (record.problem ?? null) !== null) {
-      throw new ActionRefused(`${unsWords(key, modality)} is no longer a graph of groups the step can read${record === null ? '' : `: ${record.problem}`}`, { code: 'unusable' });
+      throw new ActionRefused(`${unsWords(key, modality)} is no longer a graph of groups the step can read${record === null ? '' : `: ${record.problem}`}`, { code: 'uns-graph-unreadable' });
     }
     return /** @type {import('../../data/anndata/paga-record.js').PagaRecord} */ (record);
   }
@@ -921,7 +1062,7 @@ export function createComputeRun({
     const record = await held;
     const values = reader.partOf(record, part);
     if (values === null || values.length !== target.length) {
-      throw new ActionRefused(`${unsWords(key, modality)} holds ${values === null ? 'no places' : formatCountOf(values.length, 'value')} where the step reads ${formatCountOf(target.length, 'value')} of it.`, { code: 'unusable' });
+      throw new ActionRefused(`${unsWords(key, modality)} holds ${values === null ? 'no places' : formatCountOf(values.length, 'value')} where the step reads ${formatCountOf(target.length, 'value')} of it.`, { code: 'uns-places-mismatch' });
     }
     await fillHandoff(target, ELEMENTS[target.type].Type.from(values), signal);
     return { values: values.length };
@@ -938,7 +1079,7 @@ export function createComputeRun({
     const values = isTypedArray(held) ? /** @type {ArrayLike<number>} */ (held) : null;
     if (values === null || values.length !== target.length) {
       const holds = values === null ? 'no array of numbers' : formatCountOf(values.length, 'value');
-      throw new ActionRefused(`${unsWords(key, modality)} holds ${holds}, and the step reads ${formatCountOf(target.length, 'value')} of it.`, { code: 'unusable' });
+      throw new ActionRefused(`${unsWords(key, modality)} holds ${holds}, and the step reads ${formatCountOf(target.length, 'value')} of it.`, { code: 'uns-size-mismatch' });
     }
     await fillHandoff(target, ELEMENTS[target.type].Type.from(values), signal);
     return { values: values.length };
@@ -965,9 +1106,9 @@ export function createComputeRun({
     if (error instanceof ActionRefused) return error;
     // Its kernel's refusal once the run met it (the chain laid out on a width only the run knew, the data a program
     // read): said in the method's words, as the plan says one it meets, with what the run read of its inputs.
-    if (error instanceof KernelRefusal) return refusal(refusalSentence(plan.method, error, readBeforeRefusal.get(error)), 'bad-params', error);
+    if (error instanceof KernelRefusal) return refusal(refusalSentence(plan.method, error, readBeforeRefusal.get(error)), 'kernel-refused', error);
     if (error?.code === SPILL_REFUSED) {
-      return refusal(`${upperFirst(plan.method.title)} needs more memory than this page may use, and this browser gave no room in its storage to keep its intermediate aside: ${sentence(error.message)} Free space in ${placePath(PLACES.session, PLACES.openData, PLACES.stored)} › Manage…, or run it on fewer cells.`, 'not-stored', error);
+      return refusal(`${upperFirst(plan.method.title)} needs more memory than this page may use, and this browser gave no room in its storage to keep its intermediate aside: ${sentence(error.message)} Free space in ${placePath(PLACES.session, PLACES.stored)} › Manage…, or run it on fewer cells.`, 'spill-not-stored', error);
     }
     if (isCancellation(error)) {
       // The run's own Stop, its dataset closed: said by whoever stopped it. The data under it read again or its
@@ -975,21 +1116,23 @@ export function createComputeRun({
       // nothing asks a run again, so it says so.
       const kind = cancellationKind(error);
       if (signal?.aborted || (kind !== 'superseded' && kind !== 'released')) return error;
-      return refusal(`${upperFirst(plan.method.title)} stopped: the cells were read again while it was computed. Run it again.`, 'superseded', error);
+      return refusal(`${upperFirst(plan.method.title)} stopped: the cells were read again while it was computed. Run it again.`, 'run-cells-reread', error);
     }
-    return refusal(`${upperFirst(plan.method.title)} stopped before it finished: ${sentence(error?.message ?? String(error))} Nothing was added; run it again.`, 'failed', error);
+    return refusal(`${upperFirst(plan.method.title)} stopped before it finished: ${sentence(error?.message ?? String(error))} Nothing was added; run it again.`, 'run-failed', error);
   }
 
   /**
-   * The result of `plan`, kept: found under its recipe, else computed and
-   * stored. Stopped or failed, what it wrote is taken back.
+   * The result of `plan`, kept: found under its recipe and the code behind
+   * the values it makes (`plan.code`: values of another version are no
+   * answer), else computed and stored. Stopped or failed, what it wrote is
+   * taken back.
    */
   async function keptResult(ticket, plan, signal, index, time) {
     const adapter = adapterOf(plan);
-    if (adapter === null) throw new ActionRefused('The dataset this was started on is no longer open.', { code: 'unavailable' });
+    if (adapter === null) throw new ActionRefused('The dataset this was started on is no longer open.', { code: 'run-dataset-closed' });
     ticket.begin(index);
     throwIfAborted(signal);
-    const claim = await adapter.computedClaim(plan.id);
+    const claim = await adapter.computedClaim(plan.id, plan.code);
     if (claim.record !== undefined) {
       // Kept already: what was forecast to be read from it in the chain is read from the store.
       await closeEngine(ticket.held);
@@ -1020,7 +1163,7 @@ export function createComputeRun({
   /**
    * The results of some rungs of a ladder (`rungs`, ascending: those not
    * shown already; `plan`: the ladder's, `resolve.js` `sweepPlanOf`), kept:
-   * each found under its recipe, else computed with every other one not
+   * each found as a run's is (`keptResult`), else computed with every other one not
    * found in one run of its method, and each stored. Stopped or failed,
    * every write not finished is taken back; a rung already stored stays
    * kept (it is a whole result), and nothing lands.
@@ -1029,7 +1172,7 @@ export function createComputeRun({
    */
   async function keptRungs(ticket, plan, rungs, signal, index, time) {
     const adapter = adapterOf(plan);
-    if (adapter === null) throw new ActionRefused('The dataset this was started on is no longer open.', { code: 'unavailable' });
+    if (adapter === null) throw new ActionRefused('The dataset this was started on is no longer open.', { code: 'run-dataset-closed' });
     ticket.begin(index);
     throwIfAborted(signal);
     /** @type {Map<string, Object>} */
@@ -1039,7 +1182,7 @@ export function createComputeRun({
     try {
       for (const rung of rungs) {
         throwIfAborted(signal);
-        const claim = await adapter.computedClaim(rung.id);
+        const claim = await adapter.computedClaim(rung.id, rung.code);
         if (claim.record !== undefined) records.set(rung.id, claim.record);
         else writing.push({ rung, write: claim.write });
       }
@@ -1084,21 +1227,26 @@ export function createComputeRun({
   }
 
   /**
-   * The elements a plan's result is written as, as its step's outcome names
+   * The elements a plan's result is written as (`resolve.js` `resultsOfPlan`), as its step's outcome names
    * them: a modality's own element with its modality (as `param-names.js`
    * `arraysNamed` names one), the dataset's without.
    */
   function arraysOfPlan(plan) {
-    return plan.outputs.map(output => {
-      const modality = ELEMENT_SLOTS[output.slot].modality ? plan.modality : null;
-      return modality === null ? { slot: output.slot, key: plan.keys[output.role] } : { slot: output.slot, key: plan.keys[output.role], modality };
-    });
+    return resultsOfPlan(plan)[0].elements.map(({ slot, key, modality }) => (modality === null ? { slot, key } : { slot, key, modality }));
   }
 
-  /** A result as the `computed` value holds one, from its plan and its kept record: each element its recipe writes, where it is. */
-  function mountedResult(plan, record, asked) {
+  /**
+   * A result as the `computed` value holds one, from its plan and its kept record: each element its recipe writes, where
+   * it is, by the role that read one, the field of the person's own it was computed from (`own`), what named its
+   * cells, where that is categories of a field (`cellsBy`), which numbered clusters it read (`clusters`), the cells the view showed, where a modality measured only
+   * some of them (`cellsShown`), the inputs read though they are of other cells (`inputsApart`), and the action it was
+   * made first for, where nobody asked for it itself (`neededBy`).
+   */
+  function mountedResult(plan, record, asked, neededBy = null) {
+    const own = Object.entries(plan.inputs).filter(([, input]) => input.own !== undefined).map(([role, input]) => [role, ownNote(input.own)]);
+    const clusters = Object.entries(plan.inputs).filter(([, input]) => input.clusters !== undefined).map(([role, input]) => [role, input.clusters]);
     return {
-      id: plan.id, method: plan.method.id, asked, recipe: plan.recipe,
+      id: plan.id, code: record.code, method: plan.method.id, asked, recipe: plan.recipe,
       elements: plan.outputs.map(output => {
         const modality = ELEMENT_SLOTS[output.slot].modality ? plan.modality : null;
         const kept = record.elements.find(element => element.slot === output.slot && element.key === plan.keys[output.role] && (element.modality ?? null) === modality);
@@ -1106,6 +1254,12 @@ export function createComputeRun({
         return { slot: kept.slot, key: kept.key, modality, role: kept.role, structure: output.structure, digest: kept.digest, about: kept.about };
       }),
       summary: record.summary ?? null,
+      ...(own.length === 0 ? {} : { own: Object.fromEntries(own) }),
+      ...(clusters.length === 0 ? {} : { clusters: Object.fromEntries(clusters) }),
+      ...(plan.cellsBy === undefined ? {} : { cellsBy: plan.cellsBy }),
+      ...(plan.cellsShown === undefined ? {} : { cellsShown: plan.cellsShown }),
+      ...(plan.inputsApart.length === 0 ? {} : { inputsApart: plan.inputsApart.map(({ role, made }) => ({ role, made })) }),
+      ...(neededBy === null ? {} : { neededBy }),
     };
   }
 
@@ -1128,7 +1282,7 @@ export function createComputeRun({
         throwIfAborted(signal);
         run.ticket = queue.join({
           key: run, kind: 'action', method: run.method, origin: meta.origin, price,
-          steps: run.plans.map((each, at) => ({ method: each.method.id, title: stepTitle(each.method, each.sweep), why: each.why, ms: price.steps[at].ms, reuse: each.reuse })),
+          steps: run.plans.map((each, at) => ({ method: each.method.id, title: stepTitle(each.method, each.sweep), why: each.why, ms: expectedMs(price.steps[at]), reuse: each.reuse })),
         });
         run.ticket.held.forecast = computingPlans(/** @type {import('./resolve.js').MethodPlan[]} */ (run.plans), each => !each.reuse).plans;
       }
@@ -1136,7 +1290,7 @@ export function createComputeRun({
     }
     const price = plan === null ? null : await priceOfPlans([plan], { signal });
     throwIfAborted(signal);
-    const steps = [{ method: method.id, title: stepTitle(method, plan?.sweep), why: /** @type {const} */ ('asked'), ms: price?.steps[0].ms ?? null, reuse: false }];
+    const steps = [{ method: method.id, title: stepTitle(method, plan?.sweep), why: /** @type {const} */ ('asked'), ms: price === null ? null : expectedMs(price.steps[0]), reuse: false }];
     const held = alone.get(meta);
     if (held !== undefined) {
       if (price !== null) held.priced(price, steps);
@@ -1159,6 +1313,8 @@ export function createComputeRun({
   const unsubscribe = actions.subscribe(event => {
     if (event.kind !== 'done' && event.kind !== 'failed') return;
     actionTimes.delete(event.meta);
+    expecting.get(event.meta)?.();
+    expecting.delete(event.meta);
     const own = alone.get(event.meta);
     if (own !== undefined) {
       alone.delete(event.meta);
@@ -1187,11 +1343,7 @@ export function createComputeRun({
    * record here and shows what its steps asked.
    */
   function showsAtLanding(meta) {
-    const history = getHistory();
-    const recorded = meta.rewrite !== null
-      ? history?.active?.steps.get(meta.rewrite)
-      : meta.replayOf === null ? undefined : history?.allTrackers().find(tracker => tracker.id === meta.replayOf.tracker)?.steps.get(meta.replayOf.step);
-    if (recorded?.outcome?.shown === false) return false;
+    if (getHistory()?.stepAgain(meta)?.step.outcome?.shown === false) return false;
     if (meta.rewrite !== null) return true;
     const asked = asks.get(meta);
     return asked === undefined || landing.undisturbed(asked);
@@ -1199,6 +1351,31 @@ export function createComputeRun({
 
   /** The ticket a dispatch's work ran on, or null when it took no turn. */
   const ticketWith = meta => alone.get(meta) ?? runOfChain(meta.chain)?.ticket ?? null;
+
+  /** The `computed` value a step applied again recorded (it holds no array, so its shape is the value), and that step; null for a new one. */
+  function recordedBy(meta) {
+    const again = getHistory()?.stepAgain(meta) ?? null;
+    return again === null ? null : { step: again.step, value: again.shapeOf('computed') };
+  }
+
+  /** The action the result `id` of a dispatch is made first for: the one its chain is of, or as the step applied again recorded it; null where it is asked for itself. */
+  function neededBy(meta, id, action) {
+    const recorded = recordedBy(meta);
+    if (recorded !== null) return indexOf(recorded.value).byId.get(id)?.neededBy ?? null;
+    return meta.chain === null || meta.chain.of === action ? null : meta.chain.of;
+  }
+
+  /**
+   * By role, the tables by which the result a step applied again recorded found each library file's genes (`library-inputs.js`
+   * `FoundBy`): by today's it could be another result.
+   *
+   * @returns {Record<string, import('./library-inputs.js').FoundBy>}
+   */
+  function recordedFoundBy(meta) {
+    const recorded = recordedBy(meta);
+    const inputs = recorded === null ? [] : indexOf(recorded.value).byId.get(recorded.step.outcome?.result)?.recipe.inputs ?? [];
+    return Object.fromEntries(inputs.filter(input => input.genesBy !== undefined).map(({ role, genesBy, orthologsBy }) => [role, { genesBy, orthologsBy }]));
+  }
 
   /**
    * A step applied again in its place: each result it lands (a ladder's
@@ -1208,29 +1385,24 @@ export function createComputeRun({
   async function preparedAgain(planned, meta) {
     const adapter = getAdapter();
     const { type, v } = planned.asked;
-    /** The value the step recorded, read once: a `computed` value holds no array, so its shape is the value. */
+    /** The value the step recorded, read once. */
     let before;
     const recordedOf = id => {
-      try {
-        if (before === undefined) before = getHistory()?.shapeAt(meta.rewrite, 'computed') ?? null;
-        return before === null ? null : indexOf(before).byId.get(id) ?? null;
-      } catch {
-        // The step is not one of the history in use: nothing says what its result held.
-        return null;
-      }
+      if (before === undefined) before = recordedBy(meta)?.value ?? null;
+      return before === null ? null : indexOf(before).byId.get(id) ?? null;
     };
     const results = [];
     let made = true;
     for (const each of planned.rungs ?? [planned]) {
-      const claim = await adapter.computedClaim(each.id);
+      const claim = await adapter.computedClaim(each.id, each.code);
       if (claim.record !== undefined) {
-        results.push(mountedResult(each, claim.record, each === planned ? planned.asked : { type, v, params: each.params }));
+        results.push(mountedResult(each, claim.record, each === planned ? planned.asked : { type, v, params: each.params }, recordedOf(each.id)?.neededBy ?? null));
         continue;
       }
       await adapter.computedAbort(claim.write);
       const recorded = recordedOf(each.id);
       if (recorded === null) {
-        throw new ActionRefused(`${upperFirst(planned.method.title)} would be computed from other inputs here than when its step was recorded, and a step applied again in its place computes nothing: run it again.`, { code: 'not-applicable', type: planned.method.action });
+        throw new ActionRefused(`${upperFirst(planned.method.title)} would be computed from other inputs here than when its step was recorded, and a step applied again in its place computes nothing: run it again.`, { code: 'rerun-other-inputs', type: planned.method.action });
       }
       results.push(recorded);
       made = false;
@@ -1296,7 +1468,7 @@ export function createComputeRun({
    * the opening, and a dispatch's own asks under the dispatch's.
    */
   async function openReference(method, params, { signal, origin, confirmLink, waitOnPerson, confirmWhole }) {
-    if (references === null) throw new ActionRefused(`${upperFirst(method.title)} reads a dataset beside the open one, and this page reads none.`, { code: 'unavailable', type: method.action });
+    if (references === null) throw new ActionRefused(`${upperFirst(method.title)} reads a dataset beside the open one, and this page reads none.`, { code: 'reference-not-read', type: method.action });
     const named = { ...params, reference: typeof params.reference === 'string' ? readTargetOf(params.reference) : params.reference, type: method.action };
     const { resolved } = await references.resolve(named);
     if (resolved.kind === 'link' && confirmLink !== null && !(await addressSeen(resolved.value))) await confirmLink(resolved.value, { signal });
@@ -1341,11 +1513,12 @@ export function createComputeRun({
    * a link (`confirm: 'large-download'`, at its handler: its size is known
    * once the reference is open): its reads of the reference's arrays and
    * what it makes there first (`MethodPlan.inner`). A reference of this
-   * computer downloads nothing, nor one in this browser whole (its download
-   * was asked about before it started).
+   * computer downloads nothing (one picked here, or one its host reads by its
+   * path), nor one in this browser whole (its download was asked about before
+   * it started).
    */
   async function askReferenceDownload(plan, lease, confirm, signal) {
-    if (lease.whole || (lease.link()?.latencyMs ?? null) === 0) return;
+    if (lease.whole || lease.byPath || (lease.link()?.latencyMs ?? null) === 0) return;
     const inner = plan.inner ?? [];
     const bytes = plan.sources.reference.readBytes + (inner.length === 0 ? 0 : (await priceOfPlans(inner, { signal })).downloadBytes);
     if (bytes > 0) await confirm(`It downloads about ${formatBytes(bytes)} of the reference ${lease.title} into this browser.`);
@@ -1353,24 +1526,29 @@ export function createComputeRun({
 
   /**
    * What a run makes on the reference first (`MethodPlan.inner`, in order):
-   * each found kept in the reference's store by its recipe, else computed
+   * each found kept in the reference's store as a run's result is (`keptResult`), else computed
    * there on the ticket and stored; each mounted on the reference's reader,
    * where the plan that reads it reads it as a stored array. What they are
    * is then held for the dataset open (`referenceHolder`), with what its
    * history reads of the reference already, so a later mapping finds them.
+   *
+   * `index`: the step of the ticket that reads them, whose price counts
+   * them, so its time starts with theirs (null: the ticket shows no steps).
    */
-  async function innerResults(ticket, plan, signal, time) {
+  async function innerResults(ticket, plan, signal, time, index) {
     const inner = plan.inner ?? [];
     if (inner.length === 0) return;
     const { adapter, lease } = plan.sources.reference;
     const side = resolver.referenceOf(lease);
     for (const each of inner) {
       throwIfAborted(signal);
-      if (side.computed.statusOf(each.id)?.made === true) continue;
-      const claim = await adapter.computedClaim(each.id);
+      if (side.computed.statusOf(each.id)?.code === each.code) continue;
+      const claim = await adapter.computedClaim(each.id, each.code);
       let record = claim.record;
       if (record === undefined) {
-        ticket.say(`${upperFirst(each.method.title)} of the reference`);
+        const doing = `${upperFirst(each.method.title)} of the reference`;
+        if (index === null) ticket.say(doing);
+        else ticket.begin(index, doing);
         try {
           record = await computeAndStore(ticket, { ...each, feeds: {} }, claim.write, signal, { time });
         } catch (error) {
@@ -1394,17 +1572,26 @@ export function createComputeRun({
   /** The implementation of `compute.<method>` (`dispatcher.provide`'s handler and stages). */
   function implementationOf(method) {
     const reference = readsAnotherDataset(method);
+    const files = readsLibrary(method);
+    /** Whether its step names in full what an option holds or took: a library file and its version, a gene set of one, the order a field lists its categories in. */
+    const named = namesLibrary(method) || method.inputs.some(input => input.order !== null);
     const version = actions.catalog.get(method.action).version;
     return {
-      async requires(params, { signal, meta }) {
+      async requires(asked, { signal, meta }) {
+        // Once a change of the open cells under way has ended: a run is of the cells it opened.
+        const taken = await useOpenCells(() => resolver.cellsAsked(asked.cells, cellsAsked.get(runOfChain(meta.chain)?.meta) ?? null), signal);
+        cellsAsked.set(meta, taken);
+        const params = { ...asked, cells: taken.cells };
         /** @type {ActionTime} */
         const time = { from: performance.now(), apartMs: 0, needsFrom: null, beforeChainMs: null, computed: false };
         actionTimes.set(meta, time);
         settleScopes();
         if (params.show === true && meta.rewrite === null) asks.set(meta, landing.attention());
+        // A result read with parts of the file missing answers no run once they are there.
+        await getAdapter()?.askForMissing?.({ signal });
         // What it needs first, found without sizing a kernel sized by what it reads: its turn plans it again, sized
         // then, from the values as they are then (a dispatch sizes once).
-        const plans = await resolver.runPlans(method, params, { signal, sizing: false });
+        const plans = await resolver.runPlans(method, params, { signal, sizing: false, cellsTook: taken });
         const first = plans.slice(0, -1).filter(plan => !plan.reuse);
         if (first.length === 0 || meta.rewrite !== null) return first.map(plan => ({ type: plan.method.action, params: plan.params }));
         // What it is sized by is never made by a step of its run: sized now where it is here, what its sizes refuse is
@@ -1422,8 +1609,10 @@ export function createComputeRun({
         return first.map(plan => ({ type: plan.method.action, params: plan.params }));
       },
 
-      async plan(params, ctx) {
+      async plan(asked, ctx) {
         const { signal, meta } = ctx;
+        const taken = cellsAsked.get(meta) ?? resolver.cellsAsked(asked.cells);
+        const params = { ...asked, cells: taken.cells };
         const time = actionTimes.get(meta);
         if (time !== undefined && time.needsFrom !== null) {
           apart(time, time.needsFrom);
@@ -1432,10 +1621,16 @@ export function createComputeRun({
         settleScopes();
         // The reference it reads is opened now on the run's ticket (queued first: its row's Stop stops the opening),
         // once its address is the person's to have seen, and held to the end.
-        const lease = reference ? await leaseFor(method, params, ctx, await ticketOf(meta, null, ctx.signal, method)) : null;
+        // So is a library file it reads and this browser has not: downloaded as part of its plan, its status the queue's.
+        const early = reference || files ? await ticketOf(meta, null, ctx.signal, method) : null;
+        const lease = reference ? await leaseFor(method, params, ctx, early) : null;
         let plans;
         try {
-          plans = await resolver.runPlans(method, params, { signal, asIs: true, reference: lease });
+          plans = await resolver.runPlans(method, params, {
+            signal: files ? AbortSignal.any([signal, early.signal]) : signal, asIs: true, reference: lease, cellsTook: taken,
+            ...(files ? { onDownload: said => early.say(downloadingText(said)), foundBy: recordedFoundBy(meta) } : {}),
+          });
+          if (files) early.say(null);
           if (lease !== null) await askReferenceDownload(plans[plans.length - 1], lease, ctx.confirm, signal);
         } catch (error) {
           releaseLease(meta);
@@ -1446,21 +1641,26 @@ export function createComputeRun({
         const needs = plans.slice(0, -1).filter(each => !each.reuse);
         if (needs.length > 0) {
           releaseLease(meta);
+          if (!resolver.stillOpen(taken)) {
+            throw new ActionRefused(`${upperFirst(method.title)} stopped: cells it was asked for were closed while what it needs first was made. Run it again.`, { code: 'run-cells-reread', type: method.action });
+          }
           // What it needs first was to be there by now (`requires`): it is refused, not computed here.
-          throw new ActionRefused(`${upperFirst(method.title)} needs ${needs[0].method.title} first, and ${needs.length === 1 ? 'it is' : 'they are'} not there.`, { code: 'requirement-missing', type: method.action });
+          throw new ActionRefused(`${upperFirst(method.title)} needs ${needs[0].method.title} first, and ${needs.length === 1 ? 'it is' : 'they are'} not there.`, { code: 'compute-needs-first', type: method.action });
         }
+        expecting.set(meta, computed.expect(resultsOfPlan(plan)));
         const mounted = indexOf(computed.value()).byId;
-        // A result shown already with every element it writes, its values here: nothing is to be computed for it.
+        // A result shown already with every element it writes, its values here, of this code and those the state names:
+        // nothing is to be computed for it, and nothing changes. Else it lands as it is kept.
         const shownOf = each => {
           const held = mounted.get(each.id);
-          return each.reuse && held !== undefined && held.elements.length === each.outputs.length ? held : null;
+          return each.reuse && held?.code === each.code && held.elements.length === each.outputs.length && !valuesDiffer(held, computed.statusOf(each.id)) ? held : null;
         };
         const shown = (plan.rungs ?? [plan]).map(shownOf);
         return {
           ...plan,
           // What the dispatcher narrows the step's recorded inputs to.
           reads: plan.reads,
-          asked: { type: method.action, v: version, params },
+          asked: { type: method.action, v: version, params: named ? plan.params : { ...params, cells: plan.params.cells } },
           again: meta.rewrite !== null,
           // Each result it lands (a ladder's rungs, in order) as shown already, or null for one to be found or computed.
           shown,
@@ -1469,6 +1669,9 @@ export function createComputeRun({
 
       async prepare(planned, { signal, meta, waitOnPerson }) {
         if (planned.again) return preparedAgain(planned, meta);
+        // What the other fields say of it, found beside the run and waited for once its result is there.
+        let caution = null;
+        const compared = settleQuietly(resolver.fieldsCaution(planned, { signal }).then(said => { caution = said?.sentence ?? null; }), 'comparing its fields with the other fields');
         let unclaim = () => {};
         const prepared = await (async () => {
           if (planned.shown.every(held => held !== null)) return { results: planned.shown, made: true };
@@ -1485,16 +1688,17 @@ export function createComputeRun({
             const index = stepOf(ticket, planned);
             ticket.passed(index);
             // What it makes on the reference first, in its own place in the queue.
-            await working(ticket, innerResults(ticket, planned, both, time));
+            await working(ticket, innerResults(ticket, planned, both, time, index));
             if (planned.rungs === undefined) {
               const record = await working(ticket, keptResult(ticket, planned, both, index, time));
-              return { results: [mountedResult(planned, record, planned.asked)], made: true };
+              return { results: [mountedResult(planned, record, planned.asked, neededBy(meta, planned.id, method.action))], made: true, noRoom: record.noRoom === true };
             }
             // A ladder: the rungs not shown already, found kept or computed together; each mounted as a run of its value.
             const records = await working(ticket, keptRungs(ticket, planned, planned.rungs.filter((_, at) => planned.shown[at] === null), both, index, time));
             return {
               results: planned.rungs.map((rung, at) => planned.shown[at] ?? mountedResult(rung, records.get(rung.id), { type: method.action, v: version, params: rung.params })),
               made: true,
+              noRoom: [...records.values()].some(record => record.noRoom === true),
             };
           } catch (error) {
             releaseLease(meta);
@@ -1508,11 +1712,16 @@ export function createComputeRun({
         // move of the history, so the landing finds it among what was done since the run was asked. (A selection
         // gesture under way is not ended: the landing asks the viewer for it, `landing.js` `undisturbed`.)
         if (asks.has(meta)) await actions.settle();
-        return prepared;
+        await compared;
+        return { ...prepared, caution };
       },
 
-      async handler(params, { planned, prepared, signal, heavy, meta }) {
+      async handler(_asked, { planned, prepared, signal, heavy, meta, stepWith }) {
+        const { params } = planned.asked;
         try {
+          // The step names the cells it is of, the order of its groups and each library file in full, as its plan read
+          // them: made again, it reads the same.
+          stepWith(params);
           return await land(params, { planned, prepared, signal, heavy, meta });
         } finally {
           // Its results made: the page keeps the reference open for a later mapping, which reads what was made there.
@@ -1532,8 +1741,17 @@ export function createComputeRun({
         // One result shows: a run's own, or the ladder's rung nearest the value a run takes by default.
         const showAt = planned.sweep === undefined ? 0 : shownRung(method, planned.rungs.map(rung => rung.params[planned.sweep.each]));
         const shownResult = results[showAt];
-        const landed = await computed.land({ results }, { show: showing, showResult: shownResult.id, signal, heavy });
-        // A landing asked to show its result is priced with what it shows (`price.js` `landingMs`); one shown unasked
+        // What the page reads of them as they land and does not find (a record this browser lost or cannot read) is made
+        // inside this run: behind it in the queue, each would wait for the other.
+        const ticket = ticketWith(meta);
+        if (ticket !== null) for (const { id } of results) inside.set(id, ticket);
+        let landed;
+        try {
+          landed = await computed.land({ results }, { show: showing, showResult: shownResult.id, signal, heavy });
+        } finally {
+          if (ticket !== null) for (const { id } of results) inside.delete(id);
+        }
+        // A landing asked to show its result is priced with what it shows (`landing-cost.js` `landingMs`); one shown unasked
         // (a view that showed no embedding takes it) is priced, and so measured, as one not asked.
         const elements = results.flatMap(result => result.elements);
         noteLanded(landingKindOf(method, elements), elements.length, performance.now() - startedAt, showing && landed.shown ? shownElements(shownResult.elements).length : 0);
@@ -1542,35 +1760,69 @@ export function createComputeRun({
         apart(time, startedAt);
         if (time?.computed === true) noteAction(actionKindOf(planned), performance.now() - time.from - time.apartMs, time.beforeChainMs);
         const { shown } = landed;
-        // Held back from someone doing something else, or not shown for what the landing's notes say: the run's
-        // notification offers what its row does.
-        if (asked && prepared.made && !shown) ticketWith(meta)?.offer({ label: 'Show', run: () => showLater(shownResult.id) });
+        // Held back from someone doing something else, not shown for what the landing's notes say, or drawn by an analysis
+        // the person has to open: the run's notification offers what its row does.
+        if (prepared.made && (analysisShowing(method.id) !== null || (asked && !shown))) ticketWith(meta)?.offer({ label: 'Show', run: () => showLater(shownResult.id) });
+        // A correction leaves what was computed before it: its notification offers to compute that again on it.
+        const carries = carryLater(shownResult.id);
+        if (carries !== null) ticketWith(meta)?.offer({ label: 'Carry over', run: carries });
         // The fields its labelings read, one left to Automatic as it resolved: what the data guard holds the run's
-        // numbers to once it ran (`agent/bridge/data-guard.js` `SHAPED_INPUTS`).
-        const labelings = shownResult.recipe.inputs.filter(read => inputOfRole(method, read.role)?.kind === 'labeling')
+        // numbers to once it ran (`agent/bridge/data-guard.js` `SHAPED_INPUTS`). A numeric field groups no cells.
+        const labelings = shownResult.recipe.inputs
+          .filter(read => inputOfRole(method, read.role)?.kind === 'labeling' && planned.shape.labelings?.[read.role]?.numbers !== true)
           .map(read => read.key)
           .filter(key => typeof key === 'string');
         // What each result it made is: its id, its name, where it was written and its numbers.
         const resultSaid = (plan, result) => ({ result: plan.id, name: plan.name, arrays: arraysOfPlan(plan), ...(result.summary ?? {}) });
         // Its numbers' notes, each once: a ladder's rungs say the same of the cells none clusters.
         const numbersNotes = [...new Set(results.flatMap(result => (result.summary === null ? [] : method.notes(result.summary))))];
+        // A result the browser had no room for is whole and shown, and goes with the visit; so does one read with parts missing.
+        const held = heldForTheVisit({ noRoom: prepared.noRoom === true, code: codesTogether(results.map(result => result.code)) });
+        const unkept = held?.sentence ?? null;
+        // What each input read, by its names, beside the mapping's roles it followed.
+        const value = computed.value();
+        const { byId } = indexOf(value);
+        const reads = recipeReads(method, filesNamed(method, shownResult.recipe, planned.asked.params), id => (byId.get(id) ?? value.inputs[id])?.recipe ?? null);
+        const sources = await geneSetSources(method.options, planned.asked.params);
+        const files = Object.fromEntries(Object.entries(planned.inputs).flatMap(([role, { file }]) => (file === undefined ? [] : [[role, file]])));
         const said = {
-          // How its inputs were resolved (an Automatic choice made without a fact it needed), then its numbers' own,
-          // then why its landing showed less than asked.
-          notes: [...planned.notes, ...numbersNotes, ...landed.notes],
+          // That it is not kept, how its inputs were resolved (an Automatic choice made without a fact it needed), what its batches cannot be
+          // told apart from, then its numbers' own, then why its landing showed less than asked, then what the next
+          // steps read now where it is a correction, then how to see values it made that nothing shows yet.
+          notes: [...(unkept === null ? [] : [unkept]), ...planned.notes, ...((prepared.caution ?? null) === null ? [] : [prepared.caution]), ...numbersNotes, ...landed.notes, ...(landed.nextReads === null ? [] : [landed.nextReads]), ...(landed.offers === undefined ? [] : [landed.offers])],
+          ...(Object.keys(reads).length === 0 ? {} : { reads }),
           ...(planned.followed.length === 0 ? {} : { followed: planned.followed.join(' ') }),
           ...(labelings.length === 0 ? {} : { labelings }),
           ...(asked || shown ? { shown } : {}),
+          // Everything it asked for was there already.
+          ...(planned.shown?.every(held => held !== null) === true ? { ran: false } : {}),
         };
-        if (planned.sweep === undefined) return { ...resultSaid(planned, results[0]), ...said, ...recipeOutcome(method, params, results[0].recipe.params) };
+        // The run's notification says what the person cannot see happen, however short the run was, of what was asked and
+        // not of a step made first: that it is not kept, that the next steps read a correction now, what numbers that were asked for say, how
+        // to see values nothing shows yet, and which column of a table the cells are colored by, which nobody chose.
+        const tells = outcome => {
+          const answer = method.answer?.(params, outcome) ?? null;
+          const colored = landed.column === null ? null : `Colored by ${landed.column.label}`;
+          const asItIs = readAsItIs(planned);
+          const told = [landed.nextReads, answer, landed.offers ?? null, colored === null ? null : `${colored}, one of ${formatCount(landed.column.of)}`, ...asItIs.map(({ sentence }) => sentence), unkept].filter(sentence => sentence !== null);
+          const corrected = results[0].elements.find(element => replacesMapped(results[0], element));
+          ticketWith(meta)?.tell(told.length === 0 ? null : {
+            // Each a sentence, with its own full stop or none, or a name.
+            sentence: [method.describe(params, outcome), ...told].map((part, at, all) => (at === all.length - 1 || part.endsWith('.') ? part : `${part}.`)).join(' '),
+            line: held !== null ? held.line : answer ?? (asItIs.length > 0 ? asItIs[0].line : colored ?? `Next steps read ${presentedRef(corrected).key}`),
+            whileTrue: landed.nextReads === null ? null : withdraw => landing.whileRead(corrected, withdraw),
+          });
+          return outcome;
+        };
+        if (planned.sweep === undefined) return tells({ ...resultSaid(planned, results[0]), ...said, ...recipeOutcome(method, params, results[0].recipe.params, files, sources) });
         // A ladder: each rung by its value, ascending; what its recipes share as one recipe, the value each sets apart.
         const { each } = planned.sweep;
         const shared = Object.fromEntries(Object.entries(shownResult.recipe.params).filter(([key]) => key !== each));
-        return {
+        return tells({
           rungs: planned.rungs.map((rung, at) => ({ [each]: rung.params[each], ...resultSaid(rung, results[at]) })),
           ...said,
-          ...recipeOutcome(method, params, shared),
-        };
+          ...recipeOutcome(method, params, shared, files, sources),
+        });
       }
     }
   }
@@ -1579,17 +1831,42 @@ export function createComputeRun({
   // A result made again from its recipe
 
   /**
+   * Have the results `target` read the values of that are mounted no more
+   * (`resolve.js` `keptFirst`) kept in this browser before it is planned: one
+   * whose values are not is made again as any result is, each in a run of
+   * its own, or inside the run `target` is made in. None takes a place in the
+   * queue behind `target`'s, which has none yet.
+   */
+  async function makeFirst(target, asks) {
+    for (const id of resolver.keptFirst(target, target.recipeOf)) {
+      if (await getAdapter().computedRecord(id, resolver.codeOfResult(id)) !== null) continue;
+      waitsFor.set(target.id, id);
+      const host = inside.get(target.id) ?? null;
+      if (host !== null) inside.set(id, host);
+      try {
+        await computed.make(id, { signal: host?.signal ?? null, ...asks });
+      } finally {
+        waitsFor.delete(target.id);
+        inside.delete(id);
+      }
+    }
+  }
+
+  /**
    * Make the result `target.id` from its recipe (`computed-data.js`
    * `provide`): after the results it was computed from that are not here,
-   * in one run of the queue, or inside the run that reads it. `confirmLink`
+   * those it read the values of each in a run of its own (`makeFirst`), the
+   * others in one run of the queue with it, or inside the run that reads it.
+   * `heavy` asks the price of each run; `confirmLink`
    * and `confirmWhole` ask before its reference's link is requested and
    * before a file of it is downloaded whole (null: nothing asked).
    */
   async function make(target, { heavy = null, confirmLink = null, confirmWhole = null } = {}) {
-    const within = inside.get(target.id) ?? null;
     // An array a notebook pushed is no method's to compute: it is stored again from the step that pushed it
     // (`pushes.js` `make`), which takes no turn in the queue.
-    if (target.method === PUSHED_METHOD.id) return pushes.make(target, { signal: within?.signal ?? null });
+    if (target.method === PUSHED_METHOD.id) return pushes.make(target, { signal: inside.get(target.id)?.signal ?? null });
+    await makeFirst(target, { heavy, confirmLink, confirmWhole });
+    const within = inside.get(target.id) ?? null;
     const method = methodOf(target.method);
     // A making that opens a reference takes its place in the queue first (its row's Stop stops the opening), priced
     // once planned; one made inside a run opens it on that run's.
@@ -1618,7 +1895,12 @@ export function createComputeRun({
       let plans;
       let price;
       try {
-        plans = await resolver.recipePlans(target, target.recipeOf, { signal: within?.signal ?? null, reference });
+        // A library file it reads and this browser has not is downloaded on its place in the queue, whose Stop stops it.
+        const on = within ?? (readsLibrary(method) ? joined() : null);
+        plans = await resolver.recipePlans(target, target.recipeOf, {
+          signal: on?.signal ?? null, reference, onDownload: said => (on ?? joined()).say(downloadingText(said)),
+        });
+        on?.say(null);
         // Its sizing is part of the making, which the run it is made inside counts as not its own.
         for (const plan of plans) sized(null, plan);
         if (within !== null) return await makePlans(within, plans, within.signal, null);
@@ -1628,12 +1910,13 @@ export function createComputeRun({
         ticket?.fail(error);
         throw error;
       }
-      const steps = plans.map((plan, at) => ({ method: plan.method.id, title: plan.method.title, why: plan.why, ms: price.steps[at].ms, reuse: false }));
+      const steps = plans.map((plan, at) => ({ method: plan.method.id, title: plan.method.title, why: plan.why, ms: expectedMs(price.steps[at]), reuse: false }));
       if (ticket === null) ticket = queue.join({ key: null, kind: 'make', method, origin: 'page', price, steps });
       else ticket.priced(price, steps);
       let host = null;
       try {
-        host = await Promise.race([ticket.turn().then(() => null), new Promise(resolve => { waiting.set(target.id, resolve); })]);
+        // A run that asked for it while it was planned has it already.
+        host = inside.get(target.id) ?? await Promise.race([ticket.turn().then(() => null), new Promise(resolve => { waiting.set(target.id, resolve); })]);
       } catch (error) {
         waiting.delete(target.id);
         throw error;
@@ -1645,7 +1928,7 @@ export function createComputeRun({
         return await makePlans(host, plans, host.signal, null);
       }
       try {
-        await working(ticket, makePlans(ticket, plans, ticket.signal, 0));
+        await working(ticket, makePlans(ticket, plans, ticket.signal, 0, record => tellOther(ticket, target, record)));
         endTicket(ticket);
       } catch (error) {
         endTicket(ticket, error);
@@ -1658,35 +1941,54 @@ export function createComputeRun({
   }
 
   /**
+   * Say, at the end of a making a person or a restore had, that it gave
+   * other values than the state names (`target.elements`), and that another
+   * version of the method made those where their code says so (the state's
+   * `code`). What is shown of the result, a coloring or a filter, is of the
+   * values made now.
+   */
+  function tellOther(ticket, target, { elements }) {
+    if (!valuesDiffer(target, { made: true, digests: Object.fromEntries(elements.map(element => [elementKey(element), element.digest])) })) return;
+    const by = otherCodeOf(target.code).length === 0 ? '' : ', which another version of Cellucid computed';
+    ticket.tell({
+      sentence: `${upperFirst(methodOf(target.method).title)} computed again. The values came out different from the saved ones${by}; the new ones are shown.`,
+      line: 'Different from the saved values',
+    });
+  }
+
+  /**
    * Compute the plans of a making on a ticket: each stored unless it is
    * kept, one a later plan reads computed all the same. A plan whose chain
    * was laid out with too little room (`roomOf`) is made again with more,
    * the making begun again: what it links to of the plans before it is
-   * kept by then, and computed again for it.
+   * kept by then, and computed again for it. `stored` is given the record
+   * of the last plan's result, the one asked for, once it is stored.
    */
-  async function makePlans(ticket, plans, signal, firstStep) {
+  async function makePlans(ticket, plans, signal, firstStep, stored = null) {
     let made = plans;
     for (;;) {
-      const outcome = await makePlansOnce(ticket, made, signal, firstStep);
+      const outcome = await makePlansOnce(ticket, made, signal, firstStep, stored);
       if (outcome === undefined) return;
       made = made.map((plan, at) => (at === outcome.at ? { ...plan, shape: outcome.shape } : plan));
     }
   }
 
   /** One making of `makePlans`: undefined once every plan is done, or the plan to make again and its shape. */
-  async function makePlansOnce(ticket, plans, signal, firstStep) {
+  async function makePlansOnce(ticket, plans, signal, firstStep, stored) {
     const adapter = getAdapter();
-    if (adapter === null) throw new ActionRefused('The dataset this result is of is no longer open.', { code: 'unavailable' });
+    if (adapter === null) throw new ActionRefused('The dataset this result is of is no longer open.', { code: 'run-dataset-closed' });
     const writes = [];
+    // A making a run reads through (its place given up to the run) leaves the run what it knew.
+    const before = ticket.held.codes;
     try {
       for (const plan of plans) {
         throwIfAborted(signal);
-        const claim = await adapter.computedClaim(plan.id);
+        const claim = await adapter.computedClaim(plan.id, plan.code);
         writes.push(claim.write ?? null);
       }
       if (writes[writes.length - 1] === null) return;
       // What a plan makes on its reference first (a basis the reference lacks), found kept there or made.
-      for (const plan of plans) await innerResults(ticket, plan, signal, null);
+      for (const [at, plan] of plans.entries()) await innerResults(ticket, plan, signal, null, firstStep === null ? null : firstStep + at);
       // A kept result a plan that computes reads linked in the chain is computed again for it, and not stored again;
       // one it reads stored is read where it is kept.
       const computes = plans.map(() => false);
@@ -1695,13 +1997,18 @@ export function createComputeRun({
       }
       // A plan not computed here, kept already, is read stored: a feed from it names no plan of the chain.
       const { plans: run, at: chosen } = computingPlans(plans, (_, at) => computes[at]);
+      // What a later plan reads of an earlier one is of its code, mounted or not.
+      const codes = new Map(plans.map(plan => [plan.id, plan.code]));
+      ticket.held.codes = codes;
       await closeEngine(ticket.held);
       ticket.held.forecast = run;
       for (const [index, plan] of run.entries()) {
         const at = chosen[index];
         if (firstStep !== null) ticket.begin(firstStep + at);
         try {
-          await computeAndStore(ticket, plan, writes[at], signal, { store: writes[at] !== null });
+          const record = await computeAndStore(ticket, plan, writes[at], signal, { store: writes[at] !== null });
+          if (record !== null) codes.set(plans[at].id, record.code);
+          if (at === plans.length - 1) stored?.(record);
         } catch (error) {
           const shape = roomOf(plan, error, signal);
           if (shape === null) throw ended(error, plan, signal);
@@ -1715,6 +2022,7 @@ export function createComputeRun({
       for (const write of writes) if (write !== null) await adapter.computedAbort(write).catch(() => {});
       throw error;
     } finally {
+      ticket.held.codes = before;
       await closeEngine(ticket.held);
     }
   }
@@ -1744,13 +2052,13 @@ export function createComputeRun({
     implementationOf,
     make,
     search,
-    /** The method an action type is of, or null. */
-    methodOfAction,
     /** Forget every run and stop hearing the actions (the page's teardown). */
     close() {
       unsubscribe();
       for (const run of [...runs]) endRun(run);
       alone.clear();
+      for (const release of expecting.values()) release();
+      expecting.clear();
     },
   });
 }

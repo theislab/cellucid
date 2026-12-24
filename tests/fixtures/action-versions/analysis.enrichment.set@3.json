@@ -1,0 +1,404 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "in": {
+        "default": "panel",
+        "oneOf": [
+          {
+            "const": "panel",
+            "type": "string"
+          },
+          {
+            "minimum": 1,
+            "type": "integer"
+          }
+        ]
+      },
+      "options": {
+        "additionalProperties": false,
+        "properties": {
+          "background": {
+            "enum": [
+              "tested",
+              "library"
+            ],
+            "type": "string"
+          },
+          "direction": {
+            "enum": [
+              "up",
+              "down"
+            ],
+            "type": "string"
+          },
+          "draws": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "geneSets": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "entry": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "sha256": {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "type": "string"
+                  },
+                  "version": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "entry"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "file": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "sha256": {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file",
+                  "sha256"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "content": {
+                    "contentEncoding": "base64",
+                    "contentMediaType": "application/octet-stream",
+                    "type": "string"
+                  },
+                  "file": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file",
+                  "content"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "sets": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "genes": {
+                          "items": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        },
+                        "name": {
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "genes"
+                      ],
+                      "type": "object"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "name",
+                  "sets"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "groups": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "mode": {
+                    "const": "all",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "mode"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "ids": {
+                    "items": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "mode": {
+                    "const": "subset",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "mode",
+                  "ids"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "maxAdjP": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "maxSize": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "method": {
+            "enum": [
+              "gsea",
+              "ora",
+              "ulm"
+            ],
+            "type": "string"
+          },
+          "minCells": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "minLog2FC": {
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "minSize": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "minTargets": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "network": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "entry": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "sha256": {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "type": "string"
+                  },
+                  "version": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "entry"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "file": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "sha256": {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file",
+                  "sha256"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "content": {
+                    "contentEncoding": "base64",
+                    "contentMediaType": "application/octet-stream",
+                    "type": "string"
+                  },
+                  "file": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file",
+                  "content"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "edges": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "source": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "target": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "weight": {
+                          "default": 1,
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "source",
+                        "target"
+                      ],
+                      "type": "object"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "edges"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "programs": {
+            "pattern": "^([^:/]+:)?(obs|var|raw\\.var|obsm|varm|raw\\.varm|obsp|uns)/.+$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rankBy": {
+            "enum": [
+              "score",
+              "log2fc"
+            ],
+            "type": "string"
+          },
+          "sampleSize": {
+            "minimum": 3,
+            "type": "integer"
+          },
+          "seed": {
+            "maximum": 4294967294,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sense": {
+            "enum": [
+              "both",
+              "up",
+              "down"
+            ],
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "markers",
+              "differential",
+              "programs"
+            ],
+            "type": "string"
+          },
+          "topGenes": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "topSets": {
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "weight": {
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "show": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "options"
+    ],
+    "type": "object"
+  },
+  "type": "analysis.enrichment.set",
+  "version": 3
+}

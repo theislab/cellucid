@@ -1,17 +1,4 @@
 {
-  "examples": [
-    {
-      "categories": [
-        "T cells"
-      ],
-      "color": "#e41a1c",
-      "field": {
-        "key": "x",
-        "source": "obs"
-      },
-      "page": "Page 1"
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

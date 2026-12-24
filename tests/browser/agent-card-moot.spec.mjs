@@ -57,7 +57,7 @@ test('a connector agent\'s waiting card is refused when the person loads a saved
   await (await chooser).setFiles(sessionPath);
   await expect(card).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => window.__outcome)).toEqual({
-    ok: false, code: 'state-loaded', message: 'A saved state was loaded before the person answered; nothing was done.',
+    ok: false, code: 'ask-state-loaded', message: 'A saved state was loaded before the person answered; nothing was done.',
   });
   expect(await page.evaluate(history => window._cellucidHistories.current() === history, historyBefore), 'the same history: its loaded event refuses the card').toBe(true);
   expect((await stepFacts(page)).filter(step => step.type === 'color.by')).toEqual([]);

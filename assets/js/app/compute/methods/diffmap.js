@@ -8,10 +8,9 @@
 
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
 import { countNoun, formatCountOf } from '../../../utils/format-units.js';
-import { DIFFMAP_KERNEL } from '../kernels/diffmap.js';
 import { cellsWords, defineMethod } from './define-method.js';
 import { cellsCode, graphCode } from './lines.js';
-import { GRAPH_INPUT, SEED_OPTION, graphOption } from './shared.js';
+import { GRAPH_INPUT, GRAPH_REFUSALS, SEED_OPTION, graphOption, graphWords } from './shared.js';
 
 /**
  * The largest residual of a pair the result answers that it says nothing of:
@@ -42,7 +41,7 @@ export const DIFFMAP = defineMethod({
     { role: 'evals', structure: 'uns.eigenvalues', final: false },
   ],
   name: { form: 'set', keys: { components: 'X_diffmap', evals: 'diffmap_evals' } },
-  kernel: DIFFMAP_KERNEL,
+  refusals: GRAPH_REFUSALS,
   recorded: { normalise: 'Operator', block: 'Columns of the block', degree: 'Filter degree', rounds: 'Rounds', small_segment: 'Rows of a connected part solved whole' },
   summary: [
     { key: 'cells', label: 'Cells', type: 'integer' },
@@ -76,7 +75,7 @@ export const DIFFMAP = defineMethod({
   describe: params => `Diffusion map: ${params.n_comps}D`,
   sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const made = typeof outcome?.cells === 'number' ? ` on ${formatCountOf(outcome.cells, 'cell')}` : '';
-    return `Computed a diffusion map of ${formatCountOf(params.n_comps, 'component')}${cellsWords(params.cells, quote)}${made}`;
+    return `Computed a diffusion map of ${formatCountOf(params.n_comps, 'component')}${graphWords(params, outcome, quote, { lead: 'from' })}${cellsWords(params.cells, quote)}${made}`;
   },
   code: (params, read = {}) => {
     const { before, data } = cellsCode(params.cells);

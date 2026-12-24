@@ -79,19 +79,19 @@ test('camera settlement reset retires the pending burst exactly', () => {
 
   assert.throws(
     () => tracker.observeFrame('yes', 1, true, false),
-    /exact boolean/,
+    { code: 'camera-frame-changed' },
   );
   assert.throws(
     () => tracker.observeFrame(false, Number.NaN, true, false),
-    /finite non-negative/,
+    { code: 'camera-frame-time' },
   );
   assert.throws(
     () => tracker.observeFrame(false, 1, null, false),
-    /eligibility.*exact boolean/,
+    { code: 'camera-burst-eligible' },
   );
   assert.throws(
     () => tracker.observeFrame(false, 1, true, undefined),
-    /held gesture.*exact boolean/,
+    { code: 'camera-gesture-held' },
   );
 });
 

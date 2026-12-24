@@ -51,8 +51,10 @@
  *   chain its kernel lays out for what is searched (`search`:
  *   `kernel.searchChain`); it answers numbers and makes no result.
  *   `kernelChain` is the one place a method's own chain is asked for.
- * - An array a kernel hands its chain from the page (`given`: a search's
- *   sides) is **filled** as it is, at its own length (`MethodSteps.given`).
+ * - An array a kernel hands its chain from the page (`given`) is **filled**
+ *   as it is (`MethodSteps.given`): at its own length (`values`: a search's
+ *   sides), or, of the cells, at the count the chain is laid out on
+ *   (`ofCells`: the codes a plan read of a field, `givenAt`).
  * - **A method's chain in two parts** (`part`: the first step of the second
  *   part). What the steps before it make sizes the steps from it (Palantir's
  *   waypoints, a count known once they are sampled, are the rows of the
@@ -71,7 +73,11 @@
  *   part ran (`second.make`, of what the method reads of its first part:
  *   `reads`): each step's params where they differ, and the arrays it hands
  *   the second part from the page (`second.inputs`, laid out at the most
- *   they hold). The run lays the second part out at those
+ *   they hold). Where the most says nothing of what a run makes (each pair
+ *   of genes in each two cell types, of which a table holds the few those
+ *   types express), its kernel lays it out at the least instead
+ *   (`second.least`), and a price says it is the least a run takes. The run
+ *   lays the second part out at what its first made
  *   (`secondPartMade`, `partSteps`). Made of what a run of fewer cells read
  *   (a share's, which lays out the dataset's every cell at the share's
  *   selection: `price.js` `secondPartOf`), it keeps the selection and
@@ -89,8 +95,9 @@
 
 import { fillHandoff, readHandoff } from '../../numerics/engine/handoff.js';
 import { ELEMENTS } from '../../numerics/program.js';
-import { formatCountOf } from '../../utils/format-units.js';
+import { formatCount, formatCountOf } from '../../utils/format-units.js';
 import { ContractError } from '../../utils/errors.js';
+import './kernels/index.js';
 
 /**
  * @typedef {Object} RunMethod - One method of a run
@@ -137,14 +144,19 @@ export const passKey = (matrix, genes) => (genes === null || genes === undefined
 /**
  * @typedef {Object} Pass - How a run reads one matrix as a stream
  * @property {import('../../numerics/pass/cuts.js').PassCut} cut - Its blocks (`passPlan`)
+ * @property {boolean} [atMost] - Whether they are the most they can be, no one knowing its majors yet (`passPlanAtMost`)
  * @property {boolean} permuted - Whether its pass rows are in another order than the scope's
  * @property {number} rows - Its pass rows
  * @property {string} storeKey - The store its majors were read from (`matrixPassMajors`): a fill of another is refused
  * @property {Int32Array|null} genes - The var positions of the genes it holds, ascending; null: every gene
  * @property {Object} facts - The reader's facts of it (`matrixPassFacts`), which its price reads
- * @property {(traversal: number) => number} readMs - What reading traversal `traversal` of the method's first step
- *   that reads it takes the reader (a later step's traversals are all later ones: what the first fetched is kept,
- *   where the source keeps it)
+ * @property {(traversal: number, atMost?: boolean, runBytes?: number) => number} readMs - What reading traversal `traversal` of the
+ *   method's first step that reads it takes the reader (a later step's traversals are all later ones: what the first
+ *   fetched is kept, where the source keeps it), beside a run that holds `runBytes`
+ * @property {string} reads - What it reads, as every pass of the method over the same entries names it: a pass at a gene
+ *   selection that names no genes reads the whole matrix, as the pass with no selection does
+ * @property {{entries: number, packedBytes: number, exact: boolean, fetches: boolean}} held - What the reader holds of it where the run
+ *   holds it packed (`kernel-run.js` `StreamPass`)
  */
 
 /**
@@ -152,13 +164,13 @@ export const passKey = (matrix, genes) => (genes === null || genes === undefined
  * @property {string} method - Its id
  * @property {boolean} reuse
  * @property {number[]} steps - The chain's steps that are its own, in order (none when it is reused)
- * @property {Array<{role: string, part: string, step: number, input: string, pass?: string}>} fills - The engine inputs
+ * @property {Array<{role: string, part: string, step: number, input: string, pass?: string, reads?: string}>} fills - The engine inputs
  *   to fill, by the method's input role and the part of it (`values`; a graph's `indptr`, `indices`, `data`,
  *   `diagonal`; a gene selection's `positions`; the matrix's stream, `matrix` or `matrix@<genes>`, its `order` and
  *   its cells' stored `totals`), a stream's and an order's with the pass it is of
  * @property {Array<{step: number, input: string}>} empties - The engine inputs handed over with no element (`emptyFill`)
- * @property {Array<{step: number, input: string, values: ArrayLike<number>}>} given - The engine inputs its kernel hands
- *   from the page, each filled with its values as they are (`fillHandoff`)
+ * @property {Array<{step: number, input: string, values: ArrayLike<number>|null}>} given - The engine inputs its kernel hands
+ *   from the page, each filled with its values as they are (`fillHandoff`); null for a chain that is only priced (`givenAt`)
  * @property {Record<string, {step: number, parts: Record<string, string>}>} gives - By output role: the step and
  *   the engine outputs its arrays are read from
  * @property {Record<string, Pass>} passes - By pass (`passKey`): the passes its streams are cut by
@@ -166,9 +178,10 @@ export const passKey = (matrix, genes) => (genes === null || genes === undefined
  *   page once they ran (`arraysRead`)
  * @property {Record<string, number>} widths - By output role: the columns of each array of rows it makes
  * @property {number|null} part - The chain's step its second part starts at (null: it runs in one part)
- * @property {{inputs: Array<{step: number, input: string}>, make: (read: Record<string, any>) => SecondPart}|null} second -
- *   Of a second part made from what the first made: the engine inputs of the second part handed from the page, by step
- *   of the run's chain, and how its steps are made of what the method reads of its first part (null: as laid out)
+ * @property {{least: boolean, inputs: Array<{step: number, input: string}>, make: (read: Record<string, any>) => SecondPart}|null} second -
+ *   Of a second part made from what the first made: whether it is laid out at the least a run makes, not at the most
+ *   (`least`), the engine inputs of the second part handed from the page, by step of the run's chain, and how its steps
+ *   are made of what the method reads of its first part (null: as laid out)
  * @property {Array<{step: number, output: string}>} carries - The outputs of its first part its second part reads:
  *   read into the page before the first part's chain lets them go (`outputsLeaving`), and handed over when the second
  *   part opens (`partSteps`)
@@ -211,14 +224,43 @@ function madePart(maker, made, part) {
 }
 
 /**
+ * The values of an engine input a kernel hands from the page, its length
+ * said in the step's `inputLengths`.
+ *
+ * An array of the cells (`ofCells`: `each` values a cell, one unless said)
+ * is as long as the cells the chain is laid out on, whichever those are, and
+ * holds the values of those cells or none: null before a plan read them, and
+ * on a chain laid out on another count of cells than its plan's
+ * (`shape.sizedCells`, `price.js` `plansAt`), which only a price asks for. A
+ * step never has the codes of some cells beside the rows of others.
+ *
+ * @param {{id: string}} method
+ * @param {{cells: number, sizedCells?: number}} shape
+ * @param {{inputLengths: Record<string, number|null>}} step
+ * @param {{input: string, values?: ArrayLike<number>, ofCells?: ArrayLike<number>|null, each?: number}} given
+ * @returns {ArrayLike<number>|null}
+ */
+function givenAt(method, { cells, sizedCells = cells }, { inputLengths }, { input, values, ofCells = null, each = 1 }) {
+  const handed = values ?? (sizedCells === cells ? ofCells : null);
+  // An array of its own length is as long as its step says, where it says it.
+  const length = values === undefined ? cells * each : inputLengths[input] ?? values.length;
+  if (handed !== null && handed.length !== length) {
+    throw new ContractError('run-given-length', `Method '${method.id}': its engine input '${input}' holds ${formatCountOf(length, 'value')} on ${formatCountOf(cells, 'cell')}, and its kernel hands it ${formatCount(handed.length)}.`);
+  }
+  inputLengths[input] = length;
+  return handed;
+}
+
+/**
  * The chain of a run.
  *
  * @param {ReadonlyArray<RunMethod>} run - The methods of the run, in the order they are computed
  * @returns {{steps: Array<{program: Object, params: Object, inputLengths: Record<string, number>, links: Record<string, {step: number, output: string}>,
- *   streams?: Record<string, import('../../numerics/pass/cuts.js').PassCut & {readMs: Pass['readMs']}>,
- *   recipe?: import('../worker-pool/kernel-run.js').StepRecipe}>,
+ *   streams?: Record<string, import('../../numerics/pass/cuts.js').PassCut & {readMs: Pass['readMs'], pass: import('../worker-pool/kernel-run.js').StreamPass}>,
+ *   recipe?: import('../worker-pool/kernel-run.js').StepRecipe, wanted: string[]}>,
  *   methods: MethodSteps[]}} `steps`: what `openChain` and `priceChainSteps` take; a step of a method that makes one
- *   result names it and the step's place among the method's own (`recipe`)
+ *   result names it and the step's place among the method's own (`recipe`), and each the outputs of it the run reads
+ *   into the page (`wanted`, `outputsWanted`)
  */
 export function runChain(run) {
   const steps = [];
@@ -250,11 +292,15 @@ export function runChain(run) {
     const second = secondOf(method.id, own, first);
     /** The roles whose matrix an earlier step of this method read already. */
     const read = new Set();
+    /** What each stream of this method reads of a matrix (`Pass.reads`), and what an earlier step of it did. */
+    const everyRead = own.steps.flatMap(step => Object.values(step.streams ?? {})).filter(spec => spec.matrix !== undefined).map(spec => passes[passKey(spec.matrix, spec.genes)]?.reads);
+    const passed = new Set();
     const local = own.steps.map((step, at) => {
       const planned = {
         program: step.program,
         params: step.params,
         inputLengths: { ...step.inputLengths },
+        wanted: [],
         links: Object.fromEntries(Object.entries(step.links).map(([input, link]) => [input, { step: first + link.step, output: link.output }])),
       };
       if (recipe !== null) planned.recipe = { id: recipe, step: at };
@@ -281,8 +327,12 @@ export function runChain(run) {
         if (pass === undefined) throw new ContractError('chain-stream-matrix', `Method '${method.id}': its stream '${name}' reads the matrix of its input '${role}'${genes === null ? '' : ` at the genes of its input '${genes}'`}, of which the run has no pass.`);
         // A later step's traversals are all later ones: the first step's first traversal fetched what the source keeps.
         const later = read.has(role);
-        planned.streams[name] = { ...pass.cut, readMs: later ? t => pass.readMs(t + 1) : pass.readMs };
-        fills.push({ role, part: genes === null ? 'matrix' : `matrix@${genes}`, step: first + at, input: name, pass: key });
+        planned.streams[name] = {
+          ...pass.cut, readMs: later ? (t, ...how) => pass.readMs(t + 1, ...how) : pass.readMs,
+          pass: { name: `${index}:${pass.reads}`, readers: everyRead.filter(each => each === pass.reads).length, first: !passed.has(pass.reads), ...pass.held },
+        };
+        passed.add(pass.reads);
+        fills.push({ role, part: genes === null ? 'matrix' : `matrix@${genes}`, step: first + at, input: name, pass: key, reads: pass.reads });
         planned.inputLengths[order] = pass.permuted ? pass.rows : 0;
         if (pass.permuted) fills.push({ role, part: 'order', step: first + at, input: order, pass: key });
       }
@@ -318,11 +368,7 @@ export function runChain(run) {
       if (both !== undefined) throw new ContractError('run-output-twice', `Method '${method.id}' reads its output '${both[1].output}' into the page (${both[0]}) and gives it as '${role}': an array handed over crosses once.`);
     }
     const empties = [];
-    // An array handed from the page says its own length.
-    const given = (own.given ?? []).map(({ step, input, values }) => {
-      local[step].inputLengths[input] = values.length;
-      return { step: first + step, input, values };
-    });
+    const given = (own.given ?? []).map(each => ({ step: first + each.step, input: each.input, values: givenAt(method, shape, local[each.step], each) }));
     local.forEach((step, at) => {
       for (const [input, length] of Object.entries(step.inputLengths)) {
         if (!Number.isSafeInteger(length) || length < 0) throw new ContractError('run-engine-input-length', `Method '${method.id}': its engine input '${input}' is handed over, so the run says how many elements it holds at most.`);
@@ -351,6 +397,7 @@ export function runChain(run) {
       outputStreams,
       streamReads,
     });
+    for (const { step, output } of outputsWanted(methods[methods.length - 1])) steps[step].wanted.push(output);
   });
   return { steps, methods };
 }
@@ -377,7 +424,7 @@ function carriesOf(local, first, part) {
 }
 
 /**
- * A kernel's second part made from its first (`own.second`: `{inputs, make}`,
+ * A kernel's second part made from its first (`own.second`: `{least, inputs, make}`,
  * by step of its own chain) checked and counted in the run's chain from
  * `first`, or null where its chain gives none. Each input it hands from the
  * page is of a step of the second part, laid out at the most it holds; what
@@ -385,20 +432,21 @@ function carriesOf(local, first, part) {
  * (`secondPartMade`).
  *
  * @param {string} id - The method's
- * @param {{steps: ReadonlyArray<{inputLengths: Record<string, number>}>, part?: number, second?: {inputs: Array<{step: number, input: string}>,
+ * @param {{steps: ReadonlyArray<{inputLengths: Record<string, number>}>, part?: number, second?: {least?: boolean, inputs: Array<{step: number, input: string}>,
  *   make: (read: Record<string, any>) => {params?: Record<number, Object>, given?: Array<{step: number, input: string, values: ArrayLike<number>}>}}}} own
  * @param {number} first - The run's chain's step its first step is
  * @returns {MethodSteps['second']}
  */
 function secondOf(id, own, first) {
   if (own.second === undefined) return null;
-  const said = `its chain's second part is made from its first as second: {inputs: [{step, input}], make(read)}, the inputs of steps of its second part it hands from the page, laid out at the most they hold`;
-  const { inputs, make } = own.second ?? {};
-  if (own.part === undefined || !Array.isArray(inputs) || typeof make !== 'function') throw new ContractError('part-inputs-shape', `Method '${id}': ${said}, of a chain in two parts.`);
+  const said = `its chain's second part is made from its first as second: {least, inputs: [{step, input}], make(read)}, whether it is laid out at the least a run makes, and the inputs of steps of its second part it hands from the page, laid out at the most they hold`;
+  const { least = false, inputs, make } = own.second ?? {};
+  if (own.part === undefined || typeof least !== 'boolean' || !Array.isArray(inputs) || typeof make !== 'function') throw new ContractError('part-inputs-shape', `Method '${id}': ${said}, of a chain in two parts.`);
   for (const { step, input } of inputs) {
     if (!(step >= own.part && step < own.steps.length) || !Number.isSafeInteger(own.steps[step].inputLengths[input])) throw new ContractError('part-input-step', `Method '${id}': ${said}; its input '${input}' of step ${String(step)} is not one.`);
   }
   return {
+    least,
     inputs: inputs.map(({ step, input }) => ({ step: first + step, input })),
     make: read => {
       const made = make(read);

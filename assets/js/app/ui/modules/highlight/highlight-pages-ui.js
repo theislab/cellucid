@@ -12,6 +12,7 @@
 import { StyleManager } from '../../../../utils/style-manager.js';
 import { coalesceToFrame } from '../../components/controls.js';
 import { openMenu } from '../../components/menu.js';
+import { fitNames } from '../../components/name-list.js';
 import {
   requireDomElement,
   requireMethods,
@@ -23,7 +24,8 @@ import { dispatchFromControl } from '../../../actions/control-dispatch.js';
 import { isHexColor } from '../../../../utils/hex-color.js';
 import { createShape } from '../../components/shape.js';
 import { createPressHold } from '../../core/press-hold.js';
-import { focusField } from '../../core/focus-field.js';
+import { focusField, refuseEntry } from '../../core/focus-field.js';
+import { throwCombined } from '../../../../utils/errors.js';
 
 /**
  * @param {object} options
@@ -121,6 +123,8 @@ export function initHighlightPagesUI(options) {
   const lifecycleController = new AbortController();
   let destroyed = false;
   let draggedPageId = null;
+  /** What `fitTabNames` drew last. @type {import('../../components/name-list.js').NameList|null} */
+  let tabNames = null;
   let lastPageIds = [];
   let closeActiveCombineMenu = null;
   // A highlight or a page changed elsewhere (a selection landing, an undo,
@@ -268,19 +272,18 @@ export function initHighlightPagesUI(options) {
     const finishRename = ({ commit }) => {
       if (finished) return;
       const newName = input.value.trim();
-      if (commit && newName.length === 0) {
-        input.setCustomValidity('Page name must not be empty.');
-        input.reportValidity();
-        focusField(input);
+      const held = documentOwner.activeElement === input;
+      if (commit && newName.length === 0 && held) {
+        refuseEntry(input, 'Page name must not be empty.');
         return;
       }
       finished = true;
-      input.setCustomValidity('');
       const currentName = currentPageName(page.id);
       input.remove();
       activation.hidden = false;
-      activation.focus();
-      if (commit && currentName !== null && newName !== currentName) {
+      // Enter and Escape leave the keyboard on the page's tab; leaving the box takes it elsewhere.
+      if (held) activation.focus();
+      if (commit && newName.length > 0 && currentName !== null && newName !== currentName) {
         void act(
           'highlight.page.rename',
           { page: currentName, name: newName },
@@ -301,6 +304,11 @@ export function initHighlightPagesUI(options) {
     });
 
     focusField(input, { select: true });
+  }
+
+  /** The tabs' names, each in the room of its tab. */
+  function fitTabNames() {
+    tabNames = fitNames(highlightPagesTabsEl.querySelectorAll('.highlight-page-tab-name'), tabNames);
   }
 
   function renderHighlightPages() {
@@ -388,10 +396,7 @@ export function initHighlightPagesUI(options) {
             `Highlight page "${pageId}" is missing its name element.`
           );
         }
-        if (nameSpan.textContent !== page.name) {
-          nameSpan.textContent = page.name;
-          nameSpan.title = page.name;
-        }
+        if (nameSpan.textContent !== page.name) nameSpan.textContent = page.name;
 
         const countSpan = tab.querySelector('.highlight-page-tab-count');
         if (countSpan === null) {
@@ -400,7 +405,7 @@ export function initHighlightPagesUI(options) {
           );
         }
         const count = pageCounts.get(pageId);
-        const next = count > 0 ? formatCompactCount(count) : '(0)';
+        const next = formatCompactCount(count);
         if (countSpan.textContent !== next) countSpan.textContent = next;
         activation.setAttribute(
           'aria-label',
@@ -444,6 +449,7 @@ export function initHighlightPagesUI(options) {
           );
         }
       });
+      fitTabNames();
       if (focusedPageId !== null && focusedPageId !== activePageId) {
         focusPageTab(activePageId);
       }
@@ -570,7 +576,6 @@ export function initHighlightPagesUI(options) {
       const nameSpan = documentOwner.createElement('span');
       nameSpan.className = 'chip-name highlight-page-tab-name';
       nameSpan.textContent = page.name;
-      nameSpan.title = page.name;
 
       listen(nameSpan, 'dblclick', async (e) => {
         e.preventDefault();
@@ -585,7 +590,7 @@ export function initHighlightPagesUI(options) {
       const countSpan = documentOwner.createElement('span');
       countSpan.className = 'chip-count highlight-page-tab-count';
       const count = pageCounts.get(page.id);
-      countSpan.textContent = count > 0 ? formatCompactCount(count) : '(0)';
+      countSpan.textContent = formatCompactCount(count);
       activation.setAttribute(
         'aria-label',
         `${page.name}, ${count} highlighted ` +
@@ -691,6 +696,7 @@ export function initHighlightPagesUI(options) {
 
       highlightPagesTabsEl.appendChild(tab);
     });
+    fitTabNames();
     if (focusedPageId !== null) {
       focusPageTab(
         currentPageIds.includes(focusedPageId)
@@ -727,14 +733,7 @@ export function initHighlightPagesUI(options) {
       } catch (error) {
         failures.push(error);
       }
-      const exactFailures = [...new Set(failures)];
-      if (exactFailures.length === 1) throw exactFailures[0];
-      if (exactFailures.length > 1) {
-        throw new AggregateError(
-          exactFailures,
-          'Highlight pages failed to release every owned resource.'
-        );
-      }
+      throwCombined(failures, 'Highlight pages failed to release every owned resource.');
     }
   };
 }

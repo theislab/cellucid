@@ -58,12 +58,12 @@ function decodeCp437(bytes) {
  * @returns {string}
  */
 export function decodeEntryName(bytes, flags) {
-  if (bytes.length === 0) throw new ZipFormatError('The archive has an entry with an empty name.');
+  if (bytes.length === 0) throw new ZipFormatError('zip-entry-name-empty', 'The archive has an entry with an empty name.');
   try {
     return utf8.decode(bytes);
   } catch (cause) {
     if ((flags & UTF8_FLAG) !== 0) {
-      throw new ZipFormatError('The archive has an entry name marked UTF-8 that is not valid UTF-8.', { cause });
+      throw new ZipFormatError('zip-entry-name-utf8', 'The archive has an entry name marked UTF-8 that is not valid UTF-8.', { cause });
     }
     return decodeCp437(bytes);
   }
@@ -79,12 +79,12 @@ export function decodeEntryName(bytes, flags) {
 export function entryPath(name) {
   if (name.includes('\\') || name.startsWith('/') || /^[A-Za-z]:/.test(name) ||
       /[\u0000-\u001f\u007f]/.test(name)) {
-    throw new ZipFormatError(`The archive has an unsafe entry path '${name}'.`);
+    throw new ZipFormatError('zip-entry-path-unsafe', `The archive has an unsafe entry path '${name}'.`);
   }
   const isDirectory = name.endsWith('/');
   const parts = (isDirectory ? name.slice(0, -1) : name).split('/');
   if (parts.some(part => part === '' || part === '.' || part === '..')) {
-    throw new ZipFormatError(`The archive has an unsafe entry path '${name}'.`);
+    throw new ZipFormatError('zip-entry-path-unsafe', `The archive has an unsafe entry path '${name}'.`);
   }
   return { path: parts.map(part => part.normalize('NFC')).join('/'), isDirectory };
 }

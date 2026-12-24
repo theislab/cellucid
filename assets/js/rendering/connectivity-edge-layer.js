@@ -8,14 +8,21 @@
  * the first K of its visible edges; only
  * those K records reach the GPU, in buffers owned by the pane: the 12-byte
  * selection records (both endpoints' cells and the strength), and the
- * 28-byte instance records the draw reads (both endpoints' positions,
- * missing axes 0, and the strength), which a transform-feedback pass
- * gathers from the pane geometry's position texture (one texel a cell, held
- * once per geometry) by copying bits. So:
+ * 28-byte draw records (both endpoints' positions, missing axes 0, and the
+ * strength), which a transform-feedback pass gathers from the pane
+ * geometry's position texture (one texel a cell, held once per geometry) by
+ * copying bits. So:
  *
- * - GPU memory is K x 40 bytes a pane plus one position texture a geometry,
- *   whatever the graph's size (a 110M-edge graph at the default K = 250,000
- *   costs 10 MB a pane); the CPU never gathers positions;
+ * - a pane that shows at most `EDGES_AS_VERTICES` edges holds an edge's draw
+ *   record four times, once a corner, and draws triangles: a renderer without
+ *   a GPU runs every instance as a draw of its own, many times slower.
+ *   One that shows more holds it once and draws an instance of one quad an
+ *   edge, as a GPU draws both in the same time and the copies are then only
+ *   memory. The pixels are the same;
+ * - GPU memory is 124 bytes an edge while they are vertices, 40 as
+ *   instances, plus one position texture a geometry, whatever the graph's
+ *   size (a 110M-edge graph at the default K = 250,000 costs 31 MB a pane);
+ *   the CPU never gathers positions;
  * - the vertex shader tests nothing: hidden edges are never in the records;
  * - a camera move costs nothing; a filter or level-of-detail change
  *   re-selects, uploads K selection records and gathers on the GPU; a
@@ -50,9 +57,10 @@ import {
 import {
   EDGE_GATHER_FS_SOURCE,
   EDGE_GATHER_VARYINGS,
+  EDGE_GATHER_VARYINGS_PER_RECORD,
   EDGE_GATHER_VS_SOURCE,
-  LINE_INSTANCED_FS_SOURCE,
-  LINE_INSTANCED_VS_SOURCE,
+  EDGE_LINE_FS_SOURCE,
+  EDGE_LINE_VS_SOURCE,
 } from './shaders/edge-grid-shaders.js';
 import { writeFogUniforms } from './shaders/fog-shaders.js';
 import {
@@ -65,17 +73,35 @@ import {
   requireConnectivityVisibility,
   selectConnectivityEdges,
 } from './connectivity-edge-selection.js';
+import { InternalError } from '../utils/errors.js';
 import { formatCountOf } from '../utils/format-units.js';
 
 /** Bytes in one selection record: source cell, destination cell (uint32), strength (float32). */
 export const CONNECTIVITY_RECORD_BYTES = CONNECTIVITY_RECORD_WORDS * Uint32Array.BYTES_PER_ELEMENT;
-/** Floats in one instance record: source xyz, destination xyz, strength. */
-export const CONNECTIVITY_INSTANCE_FLOATS = 7;
-const INSTANCE_BYTES = CONNECTIVITY_INSTANCE_FLOATS * Float32Array.BYTES_PER_ELEMENT;
+/** Floats in one draw record: source xyz, destination xyz, strength. */
+export const CONNECTIVITY_DRAW_FLOATS = 7;
+/** Corners of an edge's quad: the draw records of an edge drawn as vertices. */
+export const CONNECTIVITY_EDGE_CORNERS = 4;
+const DRAW_RECORD_BYTES = CONNECTIVITY_DRAW_FLOATS * Float32Array.BYTES_PER_ELEMENT;
+/** Indices of one edge: its two triangles. */
+const EDGE_INDICES = 6;
+/**
+ * Edges of one draw call: as many as 16-bit indices reach. 65,535 is no
+ * index in WebGL 2 but a restart of the primitive, so 65,536 vertices are one
+ * edge too many.
+ */
+const EDGES_PER_DRAW = Math.floor(0xffff / CONNECTIVITY_EDGE_CORNERS);
+/**
+ * The most edges a pane draws as vertices, in whole draw calls: about two
+ * million, the whole graph of 190,000 cells at 15 neighbors. Drawn so they
+ * take 84 bytes an edge more than as instances, 176 MB here; past it a
+ * renderer without a GPU needs seconds a frame either way.
+ */
+export const EDGES_AS_VERTICES = 128 * EDGES_PER_DRAW;
 
 /**
  * Edges a newly published graph shows until the caller sets K: the edge
- * slider's starting value. GPU memory is 40 bytes an edge shown.
+ * slider's starting value.
  */
 export const CONNECTIVITY_DEFAULT_VISIBLE_TARGET = 250_000;
 /** Longest a background count slice runs before it yields, in milliseconds. */
@@ -84,6 +110,154 @@ const SLICE_MS = 6;
 const SLICE_CHECK_CELLS = 1 << 16;
 /** Texture unit the position texture is bound to while edges draw. */
 const POSITION_UNIT = 0;
+
+/**
+ * The uniform locations of an edge draw program
+ * (`EDGE_LINE_VS_SOURCE`, `EDGE_LINE_FS_SOURCE`).
+ *
+ * @param {WebGL2RenderingContext} gl
+ * @param {WebGLProgram} program
+ */
+export function edgeDrawUniformsOf(gl, program) {
+  return {
+    mvpMatrix: gl.getUniformLocation(program, 'u_mvpMatrix'),
+    modelViewMatrix: gl.getUniformLocation(program, 'u_modelViewMatrix'),
+    viewportSize: gl.getUniformLocation(program, 'u_viewportSize'),
+    lineWidth: gl.getUniformLocation(program, 'u_lineWidth'),
+    pixelRatio: gl.getUniformLocation(program, 'u_pixelRatio'),
+    lineColor: gl.getUniformLocation(program, 'u_lineColor'),
+    lineAlpha: gl.getUniformLocation(program, 'u_lineAlpha'),
+    fogNear: gl.getUniformLocation(program, 'u_fogNear'),
+    fogScale: gl.getUniformLocation(program, 'u_fogScale'),
+  };
+}
+
+/**
+ * The buffers every edge draw reads beside the draw records, for the edges
+ * of one draw call: each vertex's corner (endpoint, side), endpoint -1 =
+ * source, +1 = destination; side -1 = right of the line, +1 = left of it,
+ * the same side at both ends (EDGE_LINE_VS_SOURCE), and the indices of the
+ * two triangles that tile each edge's rectangle once. The first edge's four
+ * corners, as a strip, are the same two triangles: the quad of an instance.
+ *
+ * @param {WebGL2RenderingContext} gl
+ * @returns {{corners: WebGLBuffer, indices: WebGLBuffer}}
+ */
+export function createEdgeQuads(gl) {
+  const corners = gl.createBuffer();
+  const indices = gl.createBuffer();
+  if (!corners || !indices) {
+    deleteEdgeQuads(gl, { corners, indices });
+    throw new InternalError('gpu-buffer-creation', 'Connectivity edges could not allocate their quads.');
+  }
+  const cornerValues = new Int16Array(EDGES_PER_DRAW * CONNECTIVITY_EDGE_CORNERS * 2);
+  const indexValues = new Uint16Array(EDGES_PER_DRAW * EDGE_INDICES);
+  for (let edge = 0; edge < EDGES_PER_DRAW; edge++) {
+    const first = edge * CONNECTIVITY_EDGE_CORNERS;
+    cornerValues.set([-1, -1, -1, 1, 1, -1, 1, 1], first * 2);
+    indexValues.set([first, first + 1, first + 2, first + 2, first + 1, first + 3], edge * EDGE_INDICES);
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, corners);
+  gl.bufferData(gl.ARRAY_BUFFER, cornerValues, gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER, null);
+  // The index buffer's binding is the bound vertex array's: none, here.
+  gl.bindVertexArray(null);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indexValues, gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
+  return { corners, indices };
+}
+
+/**
+ * Delete `createEdgeQuads`' buffers.
+ *
+ * @param {WebGL2RenderingContext} gl
+ * @param {{corners: WebGLBuffer|null, indices: WebGLBuffer|null}} quads
+ */
+export function deleteEdgeQuads(gl, { corners, indices }) {
+  gl.deleteBuffer(corners);
+  gl.deleteBuffer(indices);
+}
+
+/**
+ * Point the bound vertex array's locations 1 to 3 at the draw records of
+ * `drawBuffer` from byte `offset`; the buffer stays bound.
+ *
+ * @param {WebGL2RenderingContext} gl
+ * @param {WebGLBuffer} drawBuffer
+ * @param {number} offset
+ */
+function pointAtDrawRecords(gl, drawBuffer, offset) {
+  gl.bindBuffer(gl.ARRAY_BUFFER, drawBuffer);
+  gl.vertexAttribPointer(1, 3, gl.FLOAT, false, DRAW_RECORD_BYTES, offset);
+  gl.vertexAttribPointer(2, 3, gl.FLOAT, false, DRAW_RECORD_BYTES, offset + 12);
+  gl.vertexAttribPointer(3, 1, gl.FLOAT, false, DRAW_RECORD_BYTES, offset + 24);
+}
+
+/**
+ * Point the bound vertex array at an edge draw's inputs: the quads' corners
+ * (location 0) and indices, and the draw records (locations 1 to 3: the
+ * source, the destination, the strength).
+ *
+ * @param {WebGL2RenderingContext} gl
+ * @param {{corners: WebGLBuffer, indices: WebGLBuffer}} quads - `createEdgeQuads`
+ * @param {WebGLBuffer} drawBuffer - draw records, 28 bytes each
+ */
+export function bindEdgeDrawAttributes(gl, quads, drawBuffer) {
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, quads.indices);
+  gl.bindBuffer(gl.ARRAY_BUFFER, quads.corners);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.SHORT, false, 0, 0);
+  for (const location of [1, 2, 3]) gl.enableVertexAttribArray(location);
+  pointAtDrawRecords(gl, drawBuffer, 0);
+}
+
+/**
+ * Draw the first `count` edges of a buffer of draw records, from the vertex
+ * array `bindEdgeDrawAttributes` set up, with straight-alpha blending over
+ * what is drawn: the screen's pane draw, and a figure's point pass
+ * (`figure-export/utils/webgl-point-rasterizer.js`), so a figure of a pane
+ * draws its edges as the pane does.
+ *
+ * @param {WebGL2RenderingContext} gl
+ * @param {{program: WebGLProgram, uniforms: ReturnType<typeof edgeDrawUniformsOf>, vertexArray: WebGLVertexArrayObject,
+ *   drawBuffer: WebGLBuffer, count: number, recordsPerEdge: number}} draw - an edge's draw records:
+ *   `CONNECTIVITY_EDGE_CORNERS`, drawn as vertices, or 1, drawn as an instance
+ * @param {{mvpMatrix: Float32Array, modelViewMatrix: Float32Array, widthPx: number, heightPx: number,
+ *   lineWidth: number, pixelRatio: number, lineColor: ArrayLike<number>, lineAlpha: number, fogDensity: number,
+ *   fogNear: number, fogFar: number}} frame - the viewport's drawn pixels; the line's width in CSS pixels and the
+ *   drawn pixels a CSS pixel (`lineHalfWidth` in `LINE_QUAD_GLSL`), so a line is as wide on a 2× screen as on a
+ *   1× one; its color (0 to 1) and opacity; the fog
+ */
+export function drawConnectivityEdges(gl, { program, uniforms, vertexArray, drawBuffer, count, recordsPerEdge }, frame) {
+  if (!(Number.isFinite(frame.pixelRatio) && frame.pixelRatio > 0)) {
+    throw Object.assign(new RangeError('Connectivity edges draw at a finite positive pixel ratio (drawn pixels a CSS pixel).'), { code: 'render-pixel-ratio' });
+  }
+  gl.useProgram(program);
+  configureStraightAlphaBlending(gl);
+  gl.uniformMatrix4fv(uniforms.mvpMatrix, false, frame.mvpMatrix);
+  gl.uniformMatrix4fv(uniforms.modelViewMatrix, false, frame.modelViewMatrix);
+  gl.uniform2f(uniforms.viewportSize, frame.widthPx, frame.heightPx);
+  gl.uniform1f(uniforms.lineWidth, frame.lineWidth);
+  gl.uniform1f(uniforms.pixelRatio, frame.pixelRatio);
+  gl.uniform3fv(uniforms.lineColor, frame.lineColor);
+  gl.uniform1f(uniforms.lineAlpha, frame.lineAlpha);
+  writeFogUniforms(gl, uniforms.fogNear, uniforms.fogScale, frame.fogDensity, frame.fogNear, frame.fogFar);
+  gl.bindVertexArray(vertexArray);
+  const asInstances = recordsPerEdge === 1;
+  for (const location of [1, 2, 3]) gl.vertexAttribDivisor(location, asInstances ? 1 : 0);
+  if (asInstances) {
+    pointAtDrawRecords(gl, drawBuffer, 0);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, CONNECTIVITY_EDGE_CORNERS, count);
+  } else {
+    for (let first = 0; first < count; first += EDGES_PER_DRAW) {
+      pointAtDrawRecords(gl, drawBuffer, first * CONNECTIVITY_EDGE_CORNERS * DRAW_RECORD_BYTES);
+      gl.drawElements(gl.TRIANGLES, Math.min(EDGES_PER_DRAW, count - first) * EDGE_INDICES, gl.UNSIGNED_SHORT, 0);
+    }
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, null);
+  gl.bindVertexArray(null);
+}
 
 function defaultSchedule(callback) {
   return setTimeout(callback, 0);
@@ -117,34 +291,28 @@ export function createConnectivityEdgeLayer({
   cancel = defaultCancel,
   now = () => performance.now(),
 }) {
-  let program = createProgram(gl, LINE_INSTANCED_VS_SOURCE, LINE_INSTANCED_FS_SOURCE);
-  const uniforms = {
-    mvpMatrix: gl.getUniformLocation(program, 'u_mvpMatrix'),
-    modelViewMatrix: gl.getUniformLocation(program, 'u_modelViewMatrix'),
-    viewportSize: gl.getUniformLocation(program, 'u_viewportSize'),
-    lineWidth: gl.getUniformLocation(program, 'u_lineWidth'),
-    lineColor: gl.getUniformLocation(program, 'u_lineColor'),
-    lineAlpha: gl.getUniformLocation(program, 'u_lineAlpha'),
-    fogNear: gl.getUniformLocation(program, 'u_fogNear'),
-    fogScale: gl.getUniformLocation(program, 'u_fogScale'),
-  };
-  let gatherProgram = createTransformFeedbackProgram(
-    gl, EDGE_GATHER_VS_SOURCE, EDGE_GATHER_FS_SOURCE, EDGE_GATHER_VARYINGS
-  );
-  const gatherUniforms = {
-    positions: gl.getUniformLocation(gatherProgram, 'u_positions'),
-    positionsShape: gl.getUniformLocation(gatherProgram, 'u_positionsShape'),
-  };
+  let program = createProgram(gl, EDGE_LINE_VS_SOURCE, EDGE_LINE_FS_SOURCE);
+  const uniforms = edgeDrawUniformsOf(gl, program);
+  /** The gather that writes an edge's draw record so many times, by that number; made when a pane first needs it. */
+  const gathers = new Map();
+  function gatherWriting(recordsPerEdge) {
+    let made = gathers.get(recordsPerEdge);
+    if (made === undefined) {
+      const captured = EDGE_GATHER_VARYINGS.slice(0, recordsPerEdge * EDGE_GATHER_VARYINGS_PER_RECORD);
+      const gatherProgram = createTransformFeedbackProgram(gl, EDGE_GATHER_VS_SOURCE, EDGE_GATHER_FS_SOURCE, captured);
+      made = {
+        program: gatherProgram,
+        positions: gl.getUniformLocation(gatherProgram, 'u_positions'),
+        positionsShape: gl.getUniformLocation(gatherProgram, 'u_positionsShape'),
+      };
+      gathers.set(recordsPerEdge, made);
+    }
+    return made;
+  }
+  gatherWriting(CONNECTIVITY_EDGE_CORNERS);
   let gatherFeedback = gl.createTransformFeedback();
   if (!gatherFeedback) throw new Error('Connectivity edges could not allocate their transform feedback.');
-  // One 4-vertex triangle strip: (endpoint, side), endpoint -1 = source,
-  // +1 = destination; side -1 = right of the line, +1 = left of it, the same
-  // side at both ends (LINE_INSTANCED_VS_SOURCE), so the two triangles tile
-  // the edge's rectangle once.
-  let quadBuffer = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
-  gl.bindBuffer(gl.ARRAY_BUFFER, null);
+  let quads = createEdgeQuads(gl);
 
   /** @type {null|ReturnType<typeof createConnectivityEdgeIndex>} */
   let graph = null;
@@ -177,8 +345,8 @@ export function createConnectivityEdgeLayer({
       recordBuffer: null,
       recordBytes: 0,
       gatherVao: null,
-      instanceBuffer: null,
-      instanceBytes: 0,
+      drawBuffer: null,
+      drawBytes: 0,
       drawVao: null,
       positions: null,
       visibleCount: null,
@@ -214,9 +382,9 @@ export function createConnectivityEdgeLayer({
     view.gatherVao = null;
     view.drawVao = null;
     view.recordBuffer = null;
-    view.instanceBuffer = null;
+    view.drawBuffer = null;
     view.recordBytes = 0;
-    view.instanceBytes = 0;
+    view.drawBytes = 0;
     view.uploadedGeneration = -1;
     view.gatheredGeneration = -1;
     view.gatheredPositions = null;
@@ -226,7 +394,7 @@ export function createConnectivityEdgeLayer({
     if (view.gatherVao !== null) gl.deleteVertexArray(view.gatherVao);
     if (view.drawVao !== null) gl.deleteVertexArray(view.drawVao);
     if (view.recordBuffer !== null) gl.deleteBuffer(view.recordBuffer);
-    if (view.instanceBuffer !== null) gl.deleteBuffer(view.instanceBuffer);
+    if (view.drawBuffer !== null) gl.deleteBuffer(view.drawBuffer);
     forgetViewGl(view);
     releasePositions(viewId, view);
   }
@@ -245,6 +413,8 @@ export function createConnectivityEdgeLayer({
       shownCount: view.shownCount,
       visibleCount: view.countedRevision === view.revision ? view.visibleCount : null,
       visibilityRevision: view.revision,
+      // Moves each time the pane selects its shown edges again.
+      selectionGeneration: view.selectionGeneration,
     });
   }
 
@@ -341,11 +511,11 @@ export function createConnectivityEdgeLayer({
 
   function createViewGl(view) {
     view.recordBuffer = gl.createBuffer();
-    view.instanceBuffer = gl.createBuffer();
+    view.drawBuffer = gl.createBuffer();
     view.gatherVao = gl.createVertexArray();
     view.drawVao = gl.createVertexArray();
-    if (!view.recordBuffer || !view.instanceBuffer || !view.gatherVao || !view.drawVao) {
-      throw new Error('Connectivity edges could not allocate their instance buffers.');
+    if (!view.recordBuffer || !view.drawBuffer || !view.gatherVao || !view.drawVao) {
+      throw new Error('Connectivity edges could not allocate their buffers.');
     }
     // The gather reads one selection record a point.
     gl.bindVertexArray(view.gatherVao);
@@ -354,21 +524,8 @@ export function createConnectivityEdgeLayer({
       gl.enableVertexAttribArray(word);
       gl.vertexAttribIPointer(word, 1, gl.UNSIGNED_INT, CONNECTIVITY_RECORD_BYTES, word * 4);
     }
-    // The draw reads one instance record an instance.
     gl.bindVertexArray(view.drawVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    gl.bindBuffer(gl.ARRAY_BUFFER, view.instanceBuffer);
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, INSTANCE_BYTES, 0);
-    gl.vertexAttribDivisor(1, 1);
-    gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(2, 3, gl.FLOAT, false, INSTANCE_BYTES, 12);
-    gl.vertexAttribDivisor(2, 1);
-    gl.enableVertexAttribArray(3);
-    gl.vertexAttribPointer(3, 1, gl.FLOAT, false, INSTANCE_BYTES, 24);
-    gl.vertexAttribDivisor(3, 1);
+    bindEdgeDrawAttributes(gl, quads, view.drawBuffer);
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
   }
@@ -377,14 +534,17 @@ export function createConnectivityEdgeLayer({
   function upload(view) {
     if (view.recordBuffer === null) createViewGl(view);
     const count = view.shownCount;
-    if (count * INSTANCE_BYTES > view.instanceBytes) {
+    if (count * CONNECTIVITY_RECORD_BYTES > view.recordBytes) {
       // Grow to the target's full size at once, so a shrinking or regrowing
       // selection rewrites in place.
       const capacity = Math.max(count, Math.min(target, graph.edgeCount));
       allocate(view.recordBuffer, capacity * CONNECTIVITY_RECORD_BYTES, 'selection records');
       view.recordBytes = capacity * CONNECTIVITY_RECORD_BYTES;
-      allocate(view.instanceBuffer, capacity * INSTANCE_BYTES, 'instance records');
-      view.instanceBytes = capacity * INSTANCE_BYTES;
+      // Room for as many edges as the pane may come to show, in either form.
+      const drawRecords = Math.max(capacity, Math.min(capacity, EDGES_AS_VERTICES) * CONNECTIVITY_EDGE_CORNERS);
+      const drawBytes = drawRecords * DRAW_RECORD_BYTES;
+      allocate(view.drawBuffer, drawBytes, 'draw records');
+      view.drawBytes = drawBytes;
     }
     if (count > 0) {
       gl.bindBuffer(gl.ARRAY_BUFFER, view.recordBuffer);
@@ -395,11 +555,12 @@ export function createConnectivityEdgeLayer({
   }
 
   /**
-   * Write a pane's instance records from its selection records and its
-   * geometry's position texture: one transform-feedback point an edge,
-   * every word copied as bits.
+   * Write a pane's draw records, `recordsPerEdge` an edge, from its selection
+   * records and its geometry's position texture: one transform-feedback point
+   * an edge, every word copied as bits.
    */
-  function gather(view, positions, positionTexture) {
+  function gather(view, positions, positionTexture, recordsPerEdge) {
+    const { program: gatherProgram, ...gatherUniforms } = gatherWriting(recordsPerEdge);
     gl.useProgram(gatherProgram);
     gl.activeTexture(gl.TEXTURE0 + POSITION_UNIT);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, positionTexture.texture);
@@ -407,7 +568,7 @@ export function createConnectivityEdgeLayer({
     setLinearLayoutUniform(gl, gatherUniforms.positionsShape, positionTexture.plan);
     gl.bindVertexArray(view.gatherVao);
     gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, gatherFeedback);
-    gl.bindBufferRange(gl.TRANSFORM_FEEDBACK_BUFFER, 0, view.instanceBuffer, 0, view.shownCount * INSTANCE_BYTES);
+    gl.bindBufferRange(gl.TRANSFORM_FEEDBACK_BUFFER, 0, view.drawBuffer, 0, view.shownCount * recordsPerEdge * DRAW_RECORD_BYTES);
     gl.enable(gl.RASTERIZER_DISCARD);
     gl.beginTransformFeedback(gl.POINTS);
     try {
@@ -551,22 +712,75 @@ export function createConnectivityEdgeLayer({
       }
       return describe(viewId, view);
     },
-    /** Show the first `next` visible edges in every pane. */
+    /**
+     * Show the first `next` visible edges in every pane. Answers whether a
+     * pane selected its edges again: the same target over the same
+     * visibility shows the same edges.
+     *
+     * @param {number} next
+     * @returns {boolean}
+     */
     setVisibleTarget(next) {
       const current = requireGraph('Connectivity edge target');
       if (!Number.isSafeInteger(next) || next < 0 || next > current.edgeCount) {
         throw new RangeError(`Connectivity edge target must be an integer in [0, ${current.edgeCount}].`);
       }
       target = next;
+      let selected = false;
       for (const [viewId, view] of views) {
         followPlacement(viewId, view);
-        if (view.selectedTarget !== target || view.selectedRevision !== view.revision) select(view);
+        if (view.selectedTarget === target && view.selectedRevision === view.revision) continue;
+        select(view);
+        selected = true;
       }
-      return true;
+      return selected;
     },
     getStats(viewId) {
       const view = views.get(viewId);
       return view === undefined ? null : describe(viewId, view);
+    },
+    /**
+     * The edges a figure of a pane draws
+     * (`figure-export/components/connectivity-figure.js`): the first of the
+     * order between two of its visible cells, whatever its level of detail,
+     * as a figure draws every visible cell. At full detail they are the
+     * pane's own: its selection records, the first `shownCount` (borrowed:
+     * copied by the caller before anything publishes, never written), and
+     * the visible count once known; selects first when the pane's visibility
+     * or K moved, as `draw` does. At a reduced level they are selected anew,
+     * and counted when `counted`. Null for a pane the layer does not hold.
+     *
+     * @param {string} viewId
+     * @param {{counted?: boolean}} [how]
+     * @returns {null|Readonly<{records: Uint32Array, shownCount: number, visibleCount: number|null, edgeCount: number}>}
+     */
+    figureEdges(viewId, { counted = true } = {}) {
+      const view = views.get(viewId);
+      if (graph === null || view === undefined) return null;
+      followPlacement(viewId, view);
+      if (view.visibility !== null && view.visibility.lodMembership !== null) {
+        const { mask } = connectivityVisibleCells(
+          { transparency: view.visibility.transparency, lodMembership: null }, null, view.placement ?? null
+        );
+        const wanted = Math.min(target, graph.edgeCount);
+        const records = new Uint32Array(wanted * CONNECTIVITY_RECORD_WORDS);
+        const { shown, visibleCount } = selectConnectivityEdges(graph, mask, wanted, records, scratch);
+        return Object.freeze({
+          records: records.subarray(0, shown * CONNECTIVITY_RECORD_WORDS),
+          shownCount: shown,
+          visibleCount: visibleCount ?? (counted ? countVisibleConnectivityEdges(graph, mask, 0, graph.cellCount) : null),
+          edgeCount: graph.edgeCount,
+        });
+      }
+      if (view.selectedRevision !== view.revision || view.selectedTarget !== target) {
+        select(view);
+      }
+      return Object.freeze({
+        records: view.records.subarray(0, view.shownCount * CONNECTIVITY_RECORD_WORDS),
+        shownCount: view.shownCount,
+        visibleCount: view.countedRevision === view.revision ? view.visibleCount : null,
+        edgeCount: graph.edgeCount,
+      });
     },
     /**
      * Draw a pane's shown edges. Uploads its records first when its
@@ -588,24 +802,16 @@ export function createConnectivityEdgeLayer({
       }
       const positionTexture = positionTextureFor(viewId, view, geometry);
       if (view.uploadedGeneration !== view.selectionGeneration) upload(view);
+      const recordsPerEdge = view.shownCount <= EDGES_AS_VERTICES ? CONNECTIVITY_EDGE_CORNERS : 1;
       if (
         view.gatheredGeneration !== view.selectionGeneration ||
         view.gatheredPositions !== geometry.positions
       ) {
-        gather(view, geometry.positions, positionTexture);
+        gather(view, geometry.positions, positionTexture, recordsPerEdge);
       }
-      gl.useProgram(program);
-      configureStraightAlphaBlending(gl);
-      gl.uniformMatrix4fv(uniforms.mvpMatrix, false, frame.mvpMatrix);
-      gl.uniformMatrix4fv(uniforms.modelViewMatrix, false, frame.modelViewMatrix);
-      gl.uniform2f(uniforms.viewportSize, frame.widthPx, frame.heightPx);
-      gl.uniform1f(uniforms.lineWidth, frame.lineWidth);
-      gl.uniform3fv(uniforms.lineColor, frame.lineColor);
-      gl.uniform1f(uniforms.lineAlpha, frame.lineAlpha);
-      writeFogUniforms(gl, uniforms.fogNear, uniforms.fogScale, frame.fogDensity, frame.fogNear, frame.fogFar);
-      gl.bindVertexArray(view.drawVao);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, view.shownCount);
-      gl.bindVertexArray(null);
+      drawConnectivityEdges(gl, {
+        program, uniforms, vertexArray: view.drawVao, drawBuffer: view.drawBuffer, count: view.shownCount, recordsPerEdge,
+      }, frame);
       return view.shownCount;
     },
     /** GPU and CPU bytes this layer holds, by pane. */
@@ -613,10 +819,10 @@ export function createConnectivityEdgeLayer({
       const panes = [];
       let recordBytes = 0;
       for (const [viewId, view] of views) {
-        recordBytes += view.recordBytes + view.instanceBytes;
+        recordBytes += view.recordBytes + view.drawBytes;
         panes.push(Object.freeze({
           viewId,
-          gpuBytes: view.recordBytes + view.instanceBytes,
+          gpuBytes: view.recordBytes + view.drawBytes,
           cpuBytes: view.records.byteLength,
           shownCount: view.shownCount,
         }));
@@ -649,13 +855,13 @@ export function createConnectivityEdgeLayer({
     },
     dispose() {
       this.clear();
-      if (quadBuffer !== null) gl.deleteBuffer(quadBuffer);
+      if (quads !== null) deleteEdgeQuads(gl, quads);
       deleteProgramReleasingUse(gl, program);
-      deleteProgramReleasingUse(gl, gatherProgram);
+      for (const { program: gatherProgram } of gathers.values()) deleteProgramReleasingUse(gl, gatherProgram);
       if (gatherFeedback !== null) gl.deleteTransformFeedback(gatherFeedback);
-      quadBuffer = null;
+      quads = null;
       program = null;
-      gatherProgram = null;
+      gathers.clear();
       gatherFeedback = null;
     },
     /**
@@ -702,9 +908,9 @@ export function createConnectivityEdgeLayer({
       views.clear();
       positionTextures.clear();
       graph = null;
-      quadBuffer = null;
+      quads = null;
       program = null;
-      gatherProgram = null;
+      gathers.clear();
       gatherFeedback = null;
     },
   };

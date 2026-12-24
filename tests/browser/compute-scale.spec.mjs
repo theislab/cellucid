@@ -1,11 +1,11 @@
 /**
  * Compute's scale bar, through the product: the developing human immune system
- * (Suo, 561,947 cells) opened in the app from a host on this machine, then
+ * (Suo, 560,646 cells) opened in the app from a host on this machine, then
  * neighbors and a UMAP from its stored 24-column latent space in one run, and
  * Leiden clusters of the graph that run made, then both once more under
  * another option, each priced from what the first runs measured on the workers
  * it runs on -- on a page that shares memory with its workers and on one that
- * hands buffers over. And Prepare from Suo's matrix (5,103 genes, stored by
+ * hands buffers over. And Prepare from Suo's matrix (stored by
  * genes): QC metrics, QC flags per sample, gene selection by its default (the
  * binomial deviance) and by seurat_v3, PCA of 50 components on the deviance's
  * genes, then neighbors on `X_pca` at its 50 columns, whose recall is
@@ -26,7 +26,8 @@
  * cut's search across Mid erythroid (its sides a band across the type's long
  * axis in the stored 2-D UMAP, as the plot's Cut finds them) and its step, a
  * gene score of 100 genes in each flavour, the dendrogram of the cell
- * types; doublets of every sample, layout quality of one layout and of two,
+ * types; doublets of every sample, the ambient RNA of every sample in its
+ * cell types, layout quality of one layout and of two,
  * label purity, propagation (at its usual alpha, and at its most steps,
  * which its price is of), agreement with a coarser labeling, batch mixing
  * and condition enrichment with the neighbors each makes first; and a save
@@ -34,10 +35,9 @@
  * layout and a column computed there. And reference mapping: Suo split by
  * donor in two (`helpers/dataset-halves.mjs`), the query half opened by its
  * link and mapped onto the reference half named by its link, PCA computed on
- * the reference first, its labels held to scanpy's on the same split, then
- * mapped again centred by the reference's means. The cell cycle's refusal
- * at Suo (its lists' genes are not in the matrix) is the gestures' walk's,
- * not timed.
+ * the reference first, then mapped again centred by its own means as scanpy
+ * centres it, the labels of both held to scanpy's on the same split. And
+ * gene programs, learned from a sample of the cells and from every cell.
  *
  * Only an engine can show this: the time of each step on its workers, the
  * page's frames while they run (its main-thread frames where the engine
@@ -56,17 +56,21 @@
  * peak follows how busy the rest of the machine is, not what the page holds
  * (developer doc 40, the engine and the worker gang, has the measurement).
  *
- * It is held to the budgets of the machine they were measured on
- * (developer doc 40, the scale budgets, has the machine, the table and what was measured), so
- * its tests declare `BROWSER_ALONE_TAG` and are no part of the smoke specs, of
- * a plain run or of a hosted runner's suite: they run in
- * `CELLUCID_BROWSER_SET=alone` (`scripts/test-suites.mjs`) at the end of a
- * wave, one engine a run, with nothing else heavy beside them, and
- * skip where the datasets repository is not beside the checkout
- * (`CELLUCID_DATASETS_ROOT`). What holds on any machine is asserted too:
- * the price said before a run holds the run's time by one rule
- * (`helpers/compute-run-measure.mjs` `timeHeldToPrice`), its memory is never
- * under what the model counted, and one recipe gives one result.
+ * A run's time is held to the price the page said before it, by one rule on
+ * any machine (`helpers/compute-run-measure.mjs` `timeHeldToPrice`): the
+ * price is the rates each program states, on the workers the run has, so a
+ * step that became slower than its program says fails wherever it runs. The
+ * seconds themselves are one machine's, and are recorded, not judged. The
+ * page's frames are judged where it draws on a GPU (`JUDGES_FRAMES`) and
+ * recorded elsewhere: a software renderer holds the page's thread for its
+ * own drawing.
+ *
+ * The runs take every core they are given for minutes, so the tests declare
+ * `BROWSER_ALONE_TAG` and are no part of the smoke specs, of a plain run or
+ * of a hosted runner's suite: they run in `CELLUCID_BROWSER_SET=alone`
+ * (`scripts/test-suites.mjs`), each with its cores to itself, and skip where
+ * the datasets repository is not beside the checkout
+ * (`CELLUCID_DATASETS_ROOT`).
  *
  * The page is opened as a deployed site (`DEPLOYED_APP_ORIGIN`): it runs
  * the page bundle and starts each worker from its one bundle file, as a
@@ -96,158 +100,32 @@ import { expect, test } from './helpers/test.mjs';
 import { runMeasured, timeHeldToPrice, watchFrames } from './helpers/compute-run-measure.mjs';
 import { HALVES_SKIP, labelAccuracy, writeHalves } from './helpers/dataset-halves.mjs';
 import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
-import { SAMPLES, skipWithoutSample } from './helpers/datasets-host.mjs';
+import { SAMPLES, skipWithoutSample, stopServing } from './helpers/datasets-host.mjs';
 import { openDrawing } from './helpers/drawing-gestures.mjs';
 import { serveIsolated } from './helpers/isolation.mjs';
 import { DEPLOYED_APP_ORIGIN } from './helpers/origins.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
 import { chooseSave } from './helpers/private-folder.mjs';
+import { nextSaveEnd } from './helpers/anndata-copy-file.mjs';
 import { answerFolderPicker, removeFolder, writeFolder } from './helpers/private-folder-page.mjs';
-import { SUO_CELLS as CELLS, SUO_STORE, openSuo, openSuoFolder, serveSuo, stopServing } from './helpers/suo-sample.mjs';
+import { SUO_CELLS as CELLS, SUO_STORE, openSuo, openSuoFolder, requestMsDriven, serveSuo } from './helpers/suo-sample.mjs';
 import { bytesOfKind, watchThreads } from './helpers/thread-memory.mjs';
-import { SPREADING } from '../../assets/js/app/compute/kernels/label-propagation.js';
-import { RECALL_BAR } from '../../assets/js/numerics/programs/neighbor-search.js';
 import { LEIDEN } from '../../assets/js/app/compute/methods/leiden.js';
+import { STATED_REQUEST_MOST_MS, STATED_REQUEST_MS } from '../../assets/js/app/compute/price.js';
 import { CUT_CLEAN_SHARE, CUT_LADDER, CUT_REFINE_RUNGS } from '../../assets/js/app/compute/ui/gestures/cut.js';
 import { KERNEL_RUNS_STORAGE_KEY } from '../../assets/js/app/worker-pool/kernel-run.js';
-import { browserLaunchOptions } from '../../scripts/lib/browser-launch.mjs';
+import { browserGl, browserLaunchOptions } from '../../scripts/lib/browser-launch.mjs';
 import { BROWSER_ALONE_TAG, SUO_TAG } from '../../scripts/test-suites.mjs';
+import { SPREADING } from '../../assets/js/app/compute/kernels/facts/label-propagation.js';
+import { RECALL_BAR } from '../../assets/js/numerics/facts/neighbor-search.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RECORDS = path.resolve(HERE, '../../test-results/compute-scale');
 const FRAME_BUDGET_MS = 50;
+/** Whether this run says Chromium draws on the machine's GPU: what its frames are then is what a person sees. */
+const JUDGES_FRAMES = browserGl() === 'hardware';
 const GIB = 2 ** 30;
 const execFileAsync = promisify(execFile);
-
-/**
- * The budgets of this machine, in seconds: what a step may take in each engine
- * on each transport, and the chain of the three; and Prepare's steps and its
- * chain (QC metrics through PCA); and the trajectory's steps, its chain
- * (neighbors, UMAP, Leiden, the diffusion map, DPT and PAGA), what the
- * spectral start adds to a UMAP, Palantir from its kept maps and with its maps
- * made first, and gene trends; and the embeddings (t-SNE with its neighbors
- * made first and again reading them, ForceAtlas2 in 2D and 3D, the density in
- * 2D and 3D over every cell and by cell type); and the rows of clustering,
- * scores, quality and the save into a folder, and the reference mapping's
- * whole run (a run's, or
- * of a step of it where the run makes neighbors first; where an earlier
- * measurement's budget also holds every run, the lower of the two; Firefox's
- * and WebKit's are set when those engines are timed alone). A budget is 1.6 times what a
- * person waits for the step on this machine, from Run to its result landed (storing included),
- * the median of runs alone, rounded up (developer doc 40, the scale budgets, has the table); null
- * where no run in that engine has measured it yet, which fails and says so.
- * Firefox's and WebKit's are timed through the driver, which costs those
- * engines more with every request a page has made (Playwright's Firefox keeps
- * every response's body, WebKit's inspector a record of every request): their
- * budgets of a step that reads the matrix again on every traversal (PCA on
- * handed-over buffers, where the page plans from the memory those engines do
- * not report) hold that cost too, and developer doc 40, the scale budgets, says how much of each
- * it is.
- */
-const BUDGETS = {
-  shared: {
-    neighbors: { chromium: 6, firefox: 8, webkit: 6 },
-    umap: { chromium: 55, firefox: 65, webkit: 40 },
-    leiden: { chromium: 20, firefox: 13, webkit: 12 },
-    chain: { chromium: 75, firefox: 85, webkit: 55 },
-    qc: { chromium: 5, firefox: 8, webkit: 9 },
-    flags: { chromium: 1, firefox: 1, webkit: 1 },
-    hvg: { chromium: 9, firefox: 15, webkit: 18 },
-    hvgV3: { chromium: 5, firefox: 9, webkit: 9 },
-    pca: { chromium: 47, firefox: 59, webkit: 45 },
-    prepareChain: { chromium: 65, firefox: 90, webkit: 80 },
-    diffmap: { chromium: 21, firefox: 22, webkit: 16 },
-    dpt: { chromium: 2, firefox: 2, webkit: 2 },
-    paga: { chromium: 1, firefox: 2, webkit: 1 },
-    trajectoryChain: { chromium: 123, firefox: 97, webkit: 79 },
-    spectralStart: { chromium: 11, firefox: 11, webkit: 10 },
-    palantir: { chromium: 29, firefox: 27, webkit: 26 },
-    palantirWithMaps: { chromium: 64, firefox: 58, webkit: 49 },
-    geneTrends: { chromium: 6, firefox: 8, webkit: 9 },
-    tsneWithNeighbors: { chromium: 113, firefox: 114, webkit: 87 },
-    tsne: { chromium: 87, firefox: 93, webkit: 78 },
-    drawGraph: { chromium: 109, firefox: 113, webkit: 82 },
-    drawGraph3d: { chromium: 228, firefox: 250, webkit: 163 },
-    density: { chromium: 1, firefox: 1, webkit: 1 },
-    densityByType: { chromium: 1, firefox: 1, webkit: 1 },
-    density3d: { chromium: 1, firefox: 1, webkit: 2 },
-    density3dByType: { chromium: 6, firefox: 9, webkit: 12 },
-    ladder: { chromium: 23, firefox: 22, webkit: 20 },
-    cutSearch: { chromium: 5, firefox: 6, webkit: 7 },
-    cutStep: { chromium: 4, firefox: 4, webkit: 4 },
-    score_module: { chromium: 4, firefox: 6, webkit: 8 },
-    score_mean: { chromium: 1, firefox: 1, webkit: 1 },
-    score_median: { chromium: 1, firefox: 1, webkit: 1 },
-    score_mean_z: { chromium: 1, firefox: 1, webkit: 1 },
-    score_ucell: { chromium: 5, firefox: 9, webkit: 9 },
-    dendrogram: { chromium: 1, firefox: 1, webkit: 2 },
-    doublets: { chromium: 311, firefox: 346, webkit: 325 },
-    layoutNeighbors: { chromium: 8, firefox: 10, webkit: 8 },
-    layoutQuality: { chromium: 2, firefox: 2, webkit: 2 },
-    layoutQualityTwo: { chromium: 5, firefox: 6, webkit: 5 },
-    purity: { chromium: 3, firefox: 3, webkit: 3 },
-    propagation: { chromium: 10, firefox: 11, webkit: 10 },
-    propagationMost: { chromium: 21, firefox: 23, webkit: 20 },
-    agreement: { chromium: 1, firefox: 1, webkit: 1 },
-    batchMixingNeighbors: { chromium: 31, firefox: 36, webkit: 30 },
-    batchMixing: { chromium: 7, firefox: 13, webkit: 11 },
-    enrichmentNeighbors: { chromium: 12, firefox: 14, webkit: 12 },
-    enrichment: { chromium: 11, firefox: 11, webkit: 14 },
-    saveInPlace: { chromium: 5, firefox: null, webkit: null },
-    ingest: { chromium: 54, firefox: 53, webkit: 41 },
-  },
-  handed: {
-    neighbors: { chromium: 8, firefox: 14, webkit: 14 },
-    umap: { chromium: 85, firefox: 110, webkit: 60 },
-    leiden: { chromium: 20, firefox: 13, webkit: 12 },
-    chain: { chromium: 115, firefox: 135, webkit: 85 },
-    qc: { chromium: 5, firefox: 8, webkit: 8 },
-    flags: { chromium: 1, firefox: 1, webkit: 1 },
-    hvg: { chromium: 9, firefox: 15, webkit: 17 },
-    hvgV3: { chromium: 5, firefox: 9, webkit: 9 },
-    pca: { chromium: 46, firefox: 542, webkit: 283 },
-    prepareChain: { chromium: 64, firefox: 572, webkit: 314 },
-    diffmap: { chromium: 30, firefox: 53, webkit: 30 },
-    dpt: { chromium: 2, firefox: 2, webkit: 3 },
-    paga: { chromium: 1, firefox: 2, webkit: 2 },
-    trajectoryChain: { chromium: 166, firefox: 193, webkit: 119 },
-    spectralStart: { chromium: 15, firefox: 24, webkit: 18 },
-    palantir: { chromium: 52, firefox: 55, webkit: 48 },
-    palantirWithMaps: { chromium: 100, firefox: 134, webkit: 96 },
-    geneTrends: { chromium: 7, firefox: 9, webkit: 9 },
-    tsneWithNeighbors: { chromium: 297, firefox: 787, webkit: 540 },
-    tsne: { chromium: 229, firefox: 611, webkit: 391 },
-    drawGraph: { chromium: 122, firefox: 186, webkit: 118 },
-    drawGraph3d: { chromium: 261, firefox: 429, webkit: 243 },
-    density: { chromium: 1, firefox: 1, webkit: 1 },
-    densityByType: { chromium: 1, firefox: 2, webkit: 2 },
-    density3d: { chromium: 1, firefox: 2, webkit: 2 },
-    density3dByType: { chromium: 7, firefox: 14, webkit: 17 },
-    ladder: { chromium: 24, firefox: 26, webkit: 22 },
-    cutSearch: { chromium: 5, firefox: 9, webkit: 7 },
-    cutStep: { chromium: 5, firefox: 4, webkit: 4 },
-    score_module: { chromium: 4, firefox: 7, webkit: 8 },
-    score_mean: { chromium: 1, firefox: 1, webkit: 1 },
-    score_median: { chromium: 1, firefox: 1, webkit: 1 },
-    score_mean_z: { chromium: 1, firefox: 1, webkit: 1 },
-    score_ucell: { chromium: 6, firefox: 9, webkit: 10 },
-    dendrogram: { chromium: 1, firefox: 1, webkit: 1 },
-    doublets: { chromium: 511, firefox: 1093, webkit: 823 },
-    layoutNeighbors: { chromium: 10, firefox: 14, webkit: 12 },
-    layoutQuality: { chromium: 2, firefox: 3, webkit: 2 },
-    layoutQualityTwo: { chromium: 5, firefox: 8, webkit: 8 },
-    purity: { chromium: 3, firefox: 4, webkit: 4 },
-    propagation: { chromium: 14, firefox: 20, webkit: 16 },
-    propagationMost: { chromium: 26, firefox: 43, webkit: 35 },
-    agreement: { chromium: 1, firefox: 1, webkit: 1 },
-    batchMixingNeighbors: { chromium: 59, firefox: 192, webkit: 162 },
-    batchMixing: { chromium: 7, firefox: 15, webkit: 12 },
-    enrichmentNeighbors: { chromium: 16, firefox: 18, webkit: 16 },
-    enrichment: { chromium: 11, firefox: 13, webkit: 16 },
-    saveInPlace: { chromium: 5, firefox: null, webkit: null },
-    ingest: { chromium: 63, firefox: 68, webkit: 52 },
-  },
-};
 
 /** The components PCA takes, the columns neighbors then compare cells in. */
 const COMPONENTS = 50;
@@ -267,7 +145,7 @@ const RECORD_BYTES = 64 * 1024;
 // frames with no script of the page in them, and its rasterizer takes the cores the workers are measured on (developer
 // doc 40, the page's frames). The other engines are launched on theirs by the suite.
 test.use({
-  device: { hardwareConcurrency: os.cpus().length, gangWorkers: 'measured', kernelRuns: 'measured', workerStartMs: 'measured' },
+  device: { hardwareConcurrency: os.availableParallelism(), gangWorkers: 'measured', kernelRuns: 'measured', kernelPace: 'measured', workerStartMs: 'measured' },
   persistentStorage: true,
   launchOptions: async ({ browserName, launchOptions }, use) => {
     await use(browserName === 'chromium' ? { ...launchOptions, ...browserLaunchOptions('chromium') } : launchOptions);
@@ -375,27 +253,40 @@ const THREAD_SAMPLE_MS = 250;
 /**
  * Sample what the analysis pool's workers hold of array buffers until
  * stopped (`helpers/thread-memory.mjs`): the most above what they held when
- * it started; null where the engine does not say.
+ * it started; null where the engine does not say. One step of the report
+ * holds every question: the test runner keeps each call of a test as a step,
+ * and looks through all of them for the parent of one made in none, on the
+ * thread that serves the datasets, which the thousands of a long run would
+ * take from the requests it answers.
  */
 async function watchGang(threads) {
   if (threads === null) return async () => null;
-  const start = bytesOfKind(await threads.sample(), 'pool-worker');
-  let most = 0;
-  /** At the most: what each of the pool's workers that answered held. */
-  let atMost = null;
-  let sampling = Promise.resolve();
-  const timer = setInterval(() => {
-    sampling = sampling.then(() => threads.sample()).then(rows => {
-      const bytes = bytesOfKind(rows, 'pool-worker');
-      if (bytes <= most) return;
-      most = bytes;
-      atMost = rows.filter(row => row.kind === 'pool-worker').map(row => row.bytes);
-    });
-  }, THREAD_SAMPLE_MS);
-  return async () => {
+  const stop = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const sampling = test.step('Sample what the pool\'s workers hold', async () => {
+    const start = bytesOfKind(await threads.sample(), 'pool-worker');
+    started.resolve();
+    let most = 0;
+    /** At the most: what each of the pool's workers that answered held. */
+    let atMost = null;
+    let asked = Promise.resolve();
+    const timer = setInterval(() => {
+      asked = asked.then(() => threads.sample()).then(rows => {
+        const bytes = bytesOfKind(rows, 'pool-worker');
+        if (bytes <= most) return;
+        most = bytes;
+        atMost = rows.filter(row => row.kind === 'pool-worker').map(row => row.bytes);
+      });
+    }, THREAD_SAMPLE_MS);
+    await stop.promise;
     clearInterval(timer);
-    await sampling;
+    await asked;
     return { bytes: Math.max(0, most - start), startBytes: start, workers: atMost };
+  });
+  await Promise.race([started.promise, sampling]);
+  return () => {
+    stop.resolve();
+    return sampling;
   };
 }
 
@@ -438,17 +329,26 @@ const peakMeasure = (browserName, stops, server, threads) => async run => {
  * What the run measured against its price and the memory model: its time
  * held to its price (`timeHeldToPrice`: an exact price within a factor of
  * two both ways, a price "up to" a ceiling unless the run did its most
- * work), its memory priced never under what the model counted, no frame
+ * work, what it says most runs take within the factor), its memory priced never under what the model counted, no frame
  * over the bar, the model's count within the room the page planned the run
  * in, and on handed-over buffers no more held by the gang's workers than
  * the model counted for the gang (on shared memory each worker's count
  * holds the one arena: there is nothing to add up).
+ *
+ * The first run of a page that reads the matrix is priced at what a request
+ * takes a person's browser, before the page has measured one; what each takes
+ * more as the tests drive it (`record.requestMs`, `requestMsDriven`) is added
+ * to that price. A later run's price is of what the page measured, the
+ * driver's part in it.
  */
 function expectPriced(record) {
+  let unmeasured = record.requestMs !== undefined;
   for (const [name, run] of Object.entries(record.runs)) {
     if (run.price === undefined) continue;
-    const time = timeHeldToPrice({ ms: run.ms, priceMs: run.price.ms, upTo: run.price.upTo, outcome: run.outcome });
-    expect.soft(time.holds, `${name}: ${time.words}`).toBe(true);
+    const drivenMs = unmeasured ? run.host.requests * Math.max(0, record.requestMs - (run.price.upTo ? STATED_REQUEST_MOST_MS : STATED_REQUEST_MS)) : 0;
+    unmeasured = false;
+    const time = timeHeldToPrice({ ms: run.ms, priceMs: run.price.ms + drivenMs, upTo: run.price.upTo, usualMs: run.price.usualMs === null ? null : run.price.usualMs + drivenMs, outcome: run.outcome });
+    expect.soft(time.holds, `${name}: ${time.words}${drivenMs > 0 ? ` (${Math.round(drivenMs)} ms of the price are the driver's, ${record.requestMs.toFixed(2)} ms a request)` : ''}`).toBe(true);
     // A price states the memory honestly: never under what the model counted. One priced at the most a part sized
     // by its first can hold (`bounded`) is a ceiling, held to no factor over the count (it grows with the pool and
     // the room, not the run); any other is the run's own, within twice the count.
@@ -466,24 +366,19 @@ function expectPriced(record) {
 }
 
 /**
- * No frame of the page over the bar while `name` ran: its main-thread frames
- * where the engine says them (`longFrames`, the Long Animation Frames API,
- * which reports exactly the frames over 50 ms), else the gaps between its
- * animation frames, which hold the drawing too.
+ * No frame of the page over the bar while `name` ran, where the page draws
+ * on a GPU (`JUDGES_FRAMES`): its main-thread frames where the engine says
+ * them (`longFrames`, the Long Animation Frames API, which reports exactly
+ * the frames over 50 ms), else the gaps between its animation frames, which
+ * hold the drawing too.
  */
 function expectFrames(name, run) {
+  if (!JUDGES_FRAMES) return;
   if (run.longFrames === null) {
     expect.soft(run.longestFrameMs, `${name}: the page's longest frame while it ran (${JSON.stringify(run.frames)})`).toBeLessThanOrEqual(FRAME_BUDGET_MS);
   } else {
     expect.soft(run.longFrames, `${name}: the page's main-thread frames over ${FRAME_BUDGET_MS} ms while it ran`).toEqual([]);
   }
-}
-
-/** `seconds` within this machine's budget `row` in `engine`; a budget not yet measured in that engine fails and says so. */
-function expectWithin(seconds, row, engine, what) {
-  const limit = row[engine];
-  expect.soft(limit, `${what}: no budget in ${engine} yet; it took ${seconds.toFixed(1)} s here, and its budget is 1.6 times what a run alone measures`).not.toBeNull();
-  if (limit !== null) expect.soft(seconds, `${what}, budget ${limit} s`).toBeLessThanOrEqual(limit);
 }
 
 /** One line of what the runs measured, for the log. */
@@ -493,7 +388,7 @@ function measuredLines(record, idleBytes) {
   const runs = Object.entries(record.runs).filter(([, run]) => run.price !== undefined);
   return [
     `steps: ${runs.flatMap(([name, run]) => run.steps.filter(step => !step.reused).map(step => `${name} ${step.method} ${inSeconds(step.ms)} s`)).join(', ')}`,
-    `price against time: ${runs.map(([name, run]) => `${name} priced ${inSeconds(run.price.ms)} s${run.price.estimated ? ' (estimated)' : ''} on ${run.price.workers} workers, took ${inSeconds(run.ms)} s`).join('; ')}`,
+    `price against time: ${runs.map(([name, run]) => `${name} priced ${run.price.usualMs === null ? '' : `${inSeconds(run.price.usualMs)} s, at most `}${inSeconds(run.price.ms)} s${run.price.estimated ? ' (estimated)' : ''} on ${run.price.workers} workers, took ${inSeconds(run.ms)} s`).join('; ')}`,
     `longest frame: ${runs.map(([name, run]) => `${name} ${run.longestFrameMs.toFixed(0)} ms (${run.longestFrameWhile})`).join('; ')}`,
     `frames by what the run did: ${runs.map(([name, run]) => `${name} ${JSON.stringify(Object.fromEntries(Object.entries(run.frames).map(([doing, ms]) => [doing, Math.round(ms)])))}`).join(' ')}`,
     `gaps between frames over 50 ms, by the clock (UTC): ${runs.map(([name, run]) => `${name} ${run.longGaps.length === 0 ? 'none' : run.longGaps.map(({ at, doing, ms }) => `${ms} ms at ${at.slice(11, 23)} (${doing})`).join(', ')}`).join('; ')}`,
@@ -514,7 +409,7 @@ function expectSameDigests(record) {
 }
 
 for (const transport of ['shared', 'handed']) {
-  test(`Suo, ${transport}: neighbors and a UMAP in one run, then Leiden clusters, within this machine's budgets`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
+  test(`Suo, ${transport}: neighbors and a UMAP in one run, then Leiden clusters`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
     test.setTimeout(15 * 60_000);
     const server = await serveSuo();
     const stopMemory = [];
@@ -559,16 +454,11 @@ for (const transport of ['shared', 'handed']) {
       expectSameDigests(record);
 
       // The price said before each run, against what it took and held (`expectPriced`).
-      const budget = BUDGETS[transport];
       expectPriced(record);
       // A run on workers an earlier run was on is priced from that run's own times, and says so.
       expect.soft(third.steps.filter(step => !step.reused).map(step => step.method), 'the second UMAP computes nothing first').toEqual(['umap']);
       expect.soft(third.price.estimated, `the second UMAP, priced on ${third.price.workers} workers after a run on ${first.price.workers}`).toBe(third.price.workers !== first.price.workers);
       expect.soft(fourth.price.estimated, 'the second Leiden, priced from the first one\'s times').toBe(false);
-      // This machine's budgets, a step and the chain.
-      const seconds = Object.fromEntries([...first.steps, ...second.steps].map(step => [step.method, step.ms / 1000]));
-      for (const method of ['neighbors', 'umap', 'leiden']) expectWithin(seconds[method], budget[method], browserName, `${method} on ${transport} memory`);
-      expectWithin((first.ms + second.ms) / 1000, budget.chain, browserName, `the chain on ${transport} memory`);
     } finally {
       await Promise.all(stopMemory.map(stop => stop()));
       await threads?.close();
@@ -581,7 +471,7 @@ for (const transport of ['shared', 'handed']) {
 const ROOT = Object.freeze({ field: 'cell_type', category: 'HSC_MPP', cell: null });
 
 for (const transport of ['shared', 'handed']) {
-  test(`Suo, ${transport}: the trajectory on the graph the first run made (a diffusion map, DPT, PAGA, the spectral start) within this machine's budgets`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
+  test(`Suo, ${transport}: the trajectory on the graph the first run made (a diffusion map, DPT, PAGA, the spectral start)`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
     test.setTimeout(15 * 60_000);
     const server = await serveSuo();
     const stopMemory = [];
@@ -630,9 +520,7 @@ for (const transport of ['shared', 'handed']) {
 
       // Each bar from here on is held softly, so one that fails hides none of those after it.
       expectSameDigests(record);
-      const budget = BUDGETS[transport];
       expectPriced(record);
-      for (const [row, value] of Object.entries(seconds)) expectWithin(value, budget[row], browserName, `${row} on ${transport} memory`);
     } finally {
       await Promise.all(stopMemory.map(stop => stop()));
       await threads?.close();
@@ -647,7 +535,7 @@ for (const transport of ['shared', 'handed']) {
 test.describe('Palantir at Suo', () => {
 
   for (const transport of ['shared', 'handed']) {
-    test(`Suo, ${transport}: Palantir on neighbors made first, with its maps, then gene trends along its fates, within this machine's budgets`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
+    test(`Suo, ${transport}: Palantir on neighbors made first, with its maps, then gene trends along its fates`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
       test.setTimeout(15 * 60_000);
       const server = await serveSuo();
       const stopMemory = [];
@@ -683,9 +571,7 @@ test.describe('Palantir at Suo', () => {
         expect(trends.outcome.lineages, 'a lineage a fate Palantir found').toBe(Math.max(1, palantir.outcome.terminal_states));
 
         expectSameDigests(record);
-        const budget = BUDGETS[transport];
         expectPriced(record);
-        for (const [row, value] of Object.entries(seconds)) expectWithin(value, budget[row], browserName, `${row} on ${transport} memory`);
       } finally {
         await Promise.all(stopMemory.map(stop => stop()));
         await threads?.close();
@@ -702,7 +588,7 @@ const CELL_TYPE = 'cell_type';
 for (const transport of ['shared', 'handed']) {
   // t-SNE is a test of its own: handed over, the memory holds few workers of it, and with the other embeddings its
   // runs would pass the test's 15 minutes.
-  test(`Suo, ${transport}: t-SNE with its neighbors made first and again reading them, within this machine's budgets`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
+  test(`Suo, ${transport}: t-SNE with its neighbors made first and again reading them`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
     // Its limit is set by the slowest engine: handed over in Firefox, whose memory plans both runs on one worker, the
     // two take about as long as the other tests' 15 minutes (developer doc 40, the scale budgets), which this limit
     // leaves room for.
@@ -737,9 +623,7 @@ for (const transport of ['shared', 'handed']) {
       }
 
       expectSameDigests(record);
-      const budget = BUDGETS[transport];
       expectPriced(record);
-      for (const [row, value] of Object.entries(seconds)) expectWithin(value, budget[row], browserName, `${row} on ${transport} memory`);
     } finally {
       await Promise.all(stopMemory.map(stop => stop()));
       await threads?.close();
@@ -747,7 +631,7 @@ for (const transport of ['shared', 'handed']) {
     }
   });
 
-  test(`Suo, ${transport}: the embeddings (ForceAtlas2 in 2D and 3D, the density in 2D and 3D over every cell and by cell type) within this machine's budgets`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
+  test(`Suo, ${transport}: the embeddings (ForceAtlas2 in 2D and 3D, the density in 2D and 3D over every cell and by cell type)`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
     test.setTimeout(15 * 60_000);
     const server = await serveSuo();
     const stopMemory = [];
@@ -789,9 +673,7 @@ for (const transport of ['shared', 'handed']) {
 
       // Each bar from here on is held softly, so one that fails hides none of those after it.
       expectSameDigests(record);
-      const budget = BUDGETS[transport];
       expectPriced(record);
-      for (const [row, value] of Object.entries(seconds)) expectWithin(value, budget[row], browserName, `${row} on ${transport} memory`);
     } finally {
       await Promise.all(stopMemory.map(stop => stop()));
       await threads?.close();
@@ -826,7 +708,7 @@ const storedBytesOf = (page, slot, key) => page.evaluate(([wantedSlot, wantedKey
 }, [slot, key]);
 
 for (const transport of ['shared', 'handed']) {
-  test(`Suo, ${transport}: Prepare from its matrix (QC metrics, QC flags per sample, gene selection twice, PCA, neighbors on its scores) within this machine's budgets`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
+  test(`Suo, ${transport}: Prepare from its matrix (QC metrics, QC flags per sample, gene selection twice, PCA, neighbors on its scores)`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
     test.setTimeout(15 * 60_000);
     const server = await serveSuo();
     const stopMemory = [];
@@ -836,6 +718,7 @@ for (const transport of ['shared', 'handed']) {
       threads = await watchThreads(page, browserName);
       const before = loadNow();
       const idleBytes = await browserBytes(browserName);
+      const requestMs = await requestMsDriven(page, server);
       // What the system counts the browser to hold, and to have given back, when Prepare starts and when PCA does.
       const footprints = { idle: await browserFootprint(browserName), beforePca: null, afterPcaAtOnce: null, afterPca: null };
       const peakOf = peakMeasure(browserName, stopMemory, server, threads);
@@ -861,7 +744,7 @@ for (const transport of ['shared', 'handed']) {
       const record = {
         kind: 'prepare', engine: browserName, version: testInfo.project.use.channel ?? null, transport, cells: CELLS,
         build: await page.evaluate(() => document.querySelector('meta[name="cellucid-web-build-id"]')?.content ?? null),
-        load: { before, after: loadNow() }, idleBytes, footprints,
+        load: { before, after: loadNow() }, idleBytes, footprints, requestMs,
         runs: { ...prepare, neighbors },
         pcaStored: await storedBytesOf(page, 'obsm', scores),
         digests: await digests(page),
@@ -912,10 +795,7 @@ for (const transport of ['shared', 'handed']) {
       expect.soft(browserHeld.after - browserHeld.before - modelAdded, `held beyond what the model counts when the next run is planned (an arena: ${(arena / GIB).toFixed(2)} GiB)`).toBeLessThan(arena / 2);
 
       expectSameDigests(record);
-      const budget = BUDGETS[transport];
       expectPriced(record);
-      for (const [name, run] of Object.entries(prepare)) expectWithin(run.ms / 1000, budget[name], browserName, `${name} on ${transport} memory`);
-      expectWithin(Object.values(prepare).reduce((sum, run) => sum + run.ms, 0) / 1000, budget.prepareChain, browserName, `Prepare's chain on ${transport} memory`);
     } finally {
       await Promise.all(stopMemory.map(stop => stop()));
       await threads?.close();
@@ -994,7 +874,7 @@ const cutSides = (page, field, category, basis) => page.evaluate(async ({ field:
  * of its `tl.ingest` (its search is random): the bar the labels of the
  * mapping are held to (developer doc 40, reference mapping, has the run).
  */
-const SCANPY_SUO_ACCURACY = 0.7107;
+const SCANPY_SUO_ACCURACY = 0.7642;
 
 /** The reference's labeling the mapping carries, and its embedding it places the cells on. */
 const SUO_INGEST = Object.freeze({ labels: [CELL_TYPE], embedding: 'X_umap_2d' });
@@ -1036,8 +916,58 @@ const programSeconds = kernelRuns => {
   return Object.fromEntries(Object.entries(seconds).map(([program, value]) => [program, Number(value.toFixed(2))]));
 };
 
+/** The programs found on Suo, and the cells a sample learns them from. */
+const PROGRAMS = 10;
+const PROGRAMS_SAMPLE = 50_000;
+
 for (const transport of ['shared', 'handed']) {
-  test(`Suo split by donor, ${transport}: the query's cells mapped onto the reference named by its link, PCA computed on it first, then again on the PCA it kept, within this machine's budgets and at least scanpy's labels`, { tag: BROWSER_ALONE_TAG }, async ({ page, context, browserName }, testInfo) => {
+  test(`Suo, ${transport}: gene programs learned from every cell, and from a sample of them`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
+    test.setTimeout(30 * 60_000);
+    const server = await serveSuo();
+    const stopMemory = [];
+    let threads = null;
+    try {
+      await openSuo(page, server, { context, isolated: transport === 'shared', deployed: true });
+      threads = await watchThreads(page, browserName);
+      const before = loadNow();
+      const idleBytes = await browserBytes(browserName);
+      const requestMs = await requestMsDriven(page, server);
+      const peakOf = peakMeasure(browserName, stopMemory, server, threads);
+      const hvg = await peakOf(() => runMeasured(page, 'compute.highly-variable-genes', {}));
+      const sampled = await peakOf(() => runMeasured(page, 'compute.gene-programs', { n_programs: PROGRAMS, learn_from: PROGRAMS_SAMPLE, key_added: 'sampled' }));
+      const every = await peakOf(() => runMeasured(page, 'compute.gene-programs', { n_programs: PROGRAMS }));
+      const record = {
+        kind: 'programs', engine: browserName, version: testInfo.project.use.channel ?? null, transport, cells: CELLS,
+        build: await page.evaluate(() => document.querySelector('meta[name="cellucid-web-build-id"]')?.content ?? null),
+        load: { before, after: loadNow() }, idleBytes, requestMs,
+        runs: { hvg, sampled, every },
+        digests: await digests(page),
+        kernelRuns: await page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? 'null')?.runs ?? null, KERNEL_RUNS_STORAGE_KEY),
+      };
+      mkdirSync(RECORDS, { recursive: true });
+      writeFileSync(path.join(RECORDS, `${browserName}-${transport}-programs.json`), `${JSON.stringify(record, null, 2)}\n`);
+      console.log([
+        `[compute-scale] Gene programs, ${browserName} ${transport} load ${before.join(' ')} -> ${record.load.after.join(' ')}`,
+        ...measuredLines(record, idleBytes),
+        `stability ${every.outcome.stability} of every cell, ${sampled.outcome.stability} of a sample`,
+      ].join('\n  '));
+
+      // Every cell has its usages, whichever cells the programs were found in.
+      for (const run of [sampled, every]) expect(run.outcome.cells).toBe(CELLS);
+      expect(sampled.outcome.learned).toBe(PROGRAMS_SAMPLE);
+      expect(every.outcome.learned).toBe(CELLS);
+      expectSameDigests(record);
+      expectPriced(record);
+    } finally {
+      await Promise.all(stopMemory.map(stop => stop()));
+      await threads?.close();
+      await stopServing(server);
+    }
+  });
+}
+
+for (const transport of ['shared', 'handed']) {
+  test(`Suo split by donor, ${transport}: the query's cells mapped onto the reference named by its link, PCA computed on it first, then again on the PCA it kept, with at least scanpy's labels`, { tag: BROWSER_ALONE_TAG }, async ({ page, context, browserName }, testInfo) => {
     test.setTimeout(15 * 60_000);
     test.skip(HALVES_SKIP !== false, String(HALVES_SKIP));
     const halves = halvesOfSuo();
@@ -1062,19 +992,19 @@ for (const transport of ['shared', 'handed']) {
       const mapped = await peakOf(() => runMeasured(page, 'compute.ingest', { reference: halves.reference.url, ...SUO_INGEST }));
       const afterFirst = await kernelRuns();
       const parts = programSeconds(afterFirst);
-      // Again, centred by the reference's means: no bar on its labels, said beside; the PCA the first made, read.
-      const kept = await peakOf(() => runMeasured(page, 'compute.ingest', { reference: halves.reference.url, ...SUO_INGEST, center: 'reference', if_exists: 'keep' }));
+      // Again, centred by the cells' own means as scanpy centres them; the PCA the first made, read.
+      const kept = await peakOf(() => runMeasured(page, 'compute.ingest', { reference: halves.reference.url, ...SUO_INGEST, center: 'query', if_exists: 'keep' }));
       const afterSecond = await kernelRuns();
       await page.evaluate(() => window.__heldReference.release());
       const labelsOf = run => run.outcome.arrays.find(array => array.slot === 'obs' && !array.key.endsWith('_confidence')).key;
-      const accuracy = { query: await labelAccuracy(page, CELL_TYPE, labelsOf(mapped)), reference: await labelAccuracy(page, CELL_TYPE, labelsOf(kept)) };
+      const accuracy = { reference: await labelAccuracy(page, CELL_TYPE, labelsOf(mapped)), query: await labelAccuracy(page, CELL_TYPE, labelsOf(kept)) };
       const record = { ...await recordOf(page, 'ingest', browserName, testInfo, transport, before, idleBytes, { ingest: mapped, again: kept }), cells: halves.query.cells, references: halves.reference.cells, openingMs, parts, accuracy };
       writeRecord(record, 'ingest', { ingest: mapped.ms / 1000, again: kept.ms / 1000 }, [
         `the reference opened in ${(openingMs / 1000).toFixed(2)} s, before Run`,
         `steps: ${JSON.stringify(mapped.steps)}; again ${JSON.stringify(kept.steps)}`,
         `programs of the first run, s: ${JSON.stringify(parts)}`,
         `counted by part: ${JSON.stringify(mapped.countedParts)}`,
-        `labels against the query's own: ${accuracy.query.toFixed(4)} (centred by its own means), ${accuracy.reference.toFixed(4)} (by the reference's); scanpy's lowest of five seeds ${SCANPY_SUO_ACCURACY}`,
+        `labels against the query's own: ${accuracy.reference.toFixed(4)} (centred by the reference's means), ${accuracy.query.toFixed(4)} (by its own); scanpy's lowest of five seeds ${SCANPY_SUO_ACCURACY}`,
         `recall ${mapped.outcome.recall_mean} (mean), ${mapped.outcome.recall_p01} (first percentile); exact search ${mapped.outcome.exact}`,
       ]);
 
@@ -1086,14 +1016,13 @@ for (const transport of ['shared', 'handed']) {
       expect(pcasMade(afterFirst), 'one PCA, of the reference').toBe(1);
       expect(kept.outcome.resolved.basis).toBe(mapped.outcome.resolved.basis);
       expect.soft(pcasMade(afterSecond), 'the second mapping reads the PCA the first made on the reference').toBe(1);
-      expect.soft(accuracy.query, 'the labels, against scanpy\'s lowest of five seeds').toBeGreaterThanOrEqual(SCANPY_SUO_ACCURACY);
+      expect.soft(accuracy.reference, 'the labels, against scanpy\'s lowest of five seeds').toBeGreaterThanOrEqual(SCANPY_SUO_ACCURACY);
+      expect.soft(accuracy.query, 'the labels centred as scanpy centres, against its lowest of five seeds').toBeGreaterThanOrEqual(SCANPY_SUO_ACCURACY);
       expect.soft(mapped.outcome.recall_mean, 'the search\'s mean recall').toBeGreaterThanOrEqual(RECALL_BAR.mean);
       expect.soft(mapped.outcome.recall_p01, 'the search\'s first percentile of recall').toBeGreaterThanOrEqual(RECALL_BAR.firstPercentile);
 
       expectSameDigests(record);
-      const budget = BUDGETS[transport];
       expectPriced(record);
-      expectWithin(mapped.ms / 1000, budget.ingest, browserName, `the mapping on ${transport} memory`);
     } finally {
       await Promise.all(stopMemory.map(stop => stop()));
       await threads?.close();
@@ -1135,7 +1064,7 @@ const computedSteps = run => run.steps.filter(step => !step.reused).map(step => 
 
 test.describe('clustering, scores, quality and a save into the folder at Suo', () => {
   for (const transport of ['shared', 'handed']) {
-    test(`Suo, ${transport}: clustering and scores (Leiden's ladder and its scrub, the cut's search and its step, a gene score in each flavour, the dendrogram of the cell types) within this machine's budgets`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
+    test(`Suo, ${transport}: clustering and scores (Leiden's ladder and its scrub, the cut's search and its step, a gene score in each flavour, the dendrogram of the cell types)`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
       test.setTimeout(15 * 60_000);
       const server = await serveSuo();
       const stopMemory = [];
@@ -1211,10 +1140,8 @@ test.describe('clustering, scores, quality and a save into the folder at Suo', (
 
         // Each bar from here on is held softly, so one that fails hides none of those after it.
         expectSameDigests(record);
-        const budget = BUDGETS[transport];
         expectPriced(record);
         expectFrames('the scrub', scrub);
-        for (const [row, value] of Object.entries(seconds)) expectWithin(value, budget[row], browserName, `${row} on ${transport} memory`);
       } finally {
         await Promise.all(stopMemory.map(stop => stop()));
         await threads?.close();
@@ -1224,7 +1151,7 @@ test.describe('clustering, scores, quality and a save into the folder at Suo', (
 
     // Doublets are a test of their own: the longest step of the quality rows, which with the others would pass the
     // test's 15 minutes in an engine timed through its driver (developer doc 40, the scale budgets: the quality rows).
-    test(`Suo, ${transport}: doublets by sample within this machine's budget, then the same recipe computed again, priced at the genes the first run chose`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
+    test(`Suo, ${transport}: doublets by sample, then the same recipe computed again, priced at the genes the first run chose`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
       // Two runs of it: through Firefox's driver the repeat takes longer than the first (the driver's cost a response
       // grows with the page's: developer doc 40, the scale budgets), the two about 31 minutes in all, which this limit leaves room for.
       test.setTimeout(40 * 60_000);
@@ -1237,10 +1164,10 @@ test.describe('clustering, scores, quality and a save into the folder at Suo', (
         const before = loadNow();
         const idleBytes = await browserBytes(browserName);
         const peakOf = peakMeasure(browserName, stopMemory, server, threads);
-        const budget = BUDGETS[transport];
+        const requestMs = await requestMsDriven(page, server);
         const doublets = await peakOf(() => runMeasured(page, 'compute.scrublet', { batch_key: SUO_SAMPLES }));
         // Recorded and judged as soon as it ends: a repeat that does not end keeps none of it from being read.
-        const first = await recordOf(page, 'doublets', browserName, testInfo, transport, before, idleBytes, { doublets });
+        const first = { ...await recordOf(page, 'doublets', browserName, testInfo, transport, before, idleBytes, { doublets }), requestMs };
         writeRecord(first, 'doublets', { doublets: doublets.ms / 1000 }, [
           `doublets: ${doublets.outcome.predicted} of ${doublets.outcome.scored} cells predicted in ${doublets.outcome.samples} samples (${doublets.outcome.no_threshold} with no threshold); price "${doublets.price.words}"`,
         ]);
@@ -1253,7 +1180,6 @@ test.describe('clustering, scores, quality and a save into the folder at Suo', (
         expect(doublets.price.bounded).toBe(true);
         expectSameDigests(first);
         expectPriced(first);
-        expectWithin(doublets.ms / 1000, budget.doublets, browserName, `doublets on ${transport} memory`);
 
         // Its result gone from the dataset and its values from this browser, the same recipe is computed again: priced at
         // the genes the first run found, and held to the same bars as any other run.
@@ -1272,7 +1198,6 @@ test.describe('clustering, scores, quality and a save into the folder at Suo', (
         expect(again.digests).toEqual(first.digests);
         expect(doubletsAgain.price.upTo).toBe(false);
         expectPriced(again);
-        expectWithin(doubletsAgain.ms / 1000, budget.doublets, browserName, `doublets computed again on ${transport} memory`);
       } finally {
         await Promise.all(stopMemory.map(stop => stop()));
         await threads?.close();
@@ -1280,7 +1205,38 @@ test.describe('clustering, scores, quality and a save into the folder at Suo', (
       }
     });
 
-    test(`Suo, ${transport}: quality (layout quality of one layout and of two, label purity, propagation, agreement, batch mixing and condition enrichment with their neighbors made first) within this machine's budgets`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
+    test(`Suo, ${transport}: ambient RNA by sample in the cell types`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
+      test.setTimeout(20 * 60_000);
+      const server = await serveSuo();
+      const stopMemory = [];
+      let threads = null;
+      try {
+        await openSuo(page, server, { context, isolated: transport === 'shared', deployed: true });
+        threads = await watchThreads(page, browserName);
+        const before = loadNow();
+        const idleBytes = await browserBytes(browserName);
+        const peakOf = peakMeasure(browserName, stopMemory, server, threads);
+        const requestMs = await requestMsDriven(page, server);
+        const ambient = await peakOf(() => runMeasured(page, 'compute.decontx', { batch_key: SUO_SAMPLES, groupby: CELL_TYPE }));
+        const record = { ...await recordOf(page, 'ambient', browserName, testInfo, transport, before, idleBytes, { ambient }), requestMs };
+        const { judged, samples, median, rounds } = ambient.outcome;
+        writeRecord(record, 'ambient', { ambient: ambient.ms / 1000 }, [
+          `ambient RNA: a median of ${median} in ${judged} cells of ${samples} samples, ${rounds} rounds at the most; price "${ambient.price.words}"`,
+        ]);
+        expect(computedSteps(ambient)).toEqual(['decontx']);
+        expect(ambient.outcome.cells).toBe(CELLS);
+        expect(samples + ambient.outcome.samples_left_out).toBe(SUO_SAMPLE_COUNT);
+        expect(ambient.price.upTo, 'priced at the most its rounds usually are').toBe(true);
+        expectSameDigests(record);
+        expectPriced(record);
+      } finally {
+        await Promise.all(stopMemory.map(stop => stop()));
+        await threads?.close();
+        await stopServing(server);
+      }
+    });
+
+    test(`Suo, ${transport}: quality (layout quality of one layout and of two, label purity, propagation, agreement, batch mixing and condition enrichment with their neighbors made first)`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
       test.setTimeout(15 * 60_000);
       const server = await serveSuo();
       const stopMemory = [];
@@ -1300,7 +1256,7 @@ test.describe('clustering, scores, quality and a save into the folder at Suo', (
         const propagationMost = await peakOf(() => runMeasured(page, 'compute.label-propagation', { labels: CELL_TYPE, unlabeled, alpha: MOST_STEPS_ALPHA }));
         const agreement = await peakOf(() => runMeasured(page, 'compute.label-agreement', { labels: CELL_TYPE, reference: SUO_REFERENCE }));
         const batchMixing = await peakOf(() => runMeasured(page, 'compute.batch-mixing', { batch_key: SUO_SAMPLES, label_key: CELL_TYPE }));
-        const enrichment = await peakOf(() => runMeasured(page, 'compute.condition-enrichment', { condition: { field: 'sex', categories: ['F', 'M'] }, sample_key: SUO_SAMPLES }));
+        const enrichment = await peakOf(() => runMeasured(page, 'compute.condition-enrichment', { condition: { field: 'sex', reference: 'F', test: 'M' }, sample_key: SUO_SAMPLES }));
         const runs = { layoutQuality, layoutQualityTwo, purity, propagation, propagationMost, agreement, batchMixing, enrichment };
         const record = await recordOf(page, 'quality', browserName, testInfo, transport, before, idleBytes, runs);
         const seconds = {
@@ -1334,9 +1290,7 @@ test.describe('clustering, scores, quality and a save into the folder at Suo', (
         for (const run of Object.values(runs)) expect(run.outcome.cells).toBe(CELLS);
 
         expectSameDigests(record);
-        const budget = BUDGETS[transport];
         expectPriced(record);
-        for (const [row, value] of Object.entries(seconds)) expectWithin(value, budget[row], browserName, `${row} on ${transport} memory`);
       } finally {
         await Promise.all(stopMemory.map(stop => stop()));
         await threads?.close();
@@ -1344,7 +1298,7 @@ test.describe('clustering, scores, quality and a save into the folder at Suo', (
       }
     });
 
-    test(`Suo, ${transport}: a save into its folder of a graph, a layout and a column computed there within this machine's budget`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
+    test(`Suo, ${transport}: a save into its folder of a graph, a layout and a column computed there`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
       test.skip(browserName !== 'chromium', 'only Chromium writes into a folder of this computer (the Save dialog says so elsewhere)');
       test.setTimeout(15 * 60_000);
       const server = await serveSuo();
@@ -1361,15 +1315,17 @@ test.describe('clustering, scores, quality and a save into the folder at Suo', (
         await whenActionsDone(page);
         // From Save to "Saved": the plan (until the question shows what the save does), then, from the question answered,
         // the writing and the folder taken in, its frames watched (the dialogs' own opening is the page's, not the save's).
+        const ended = await nextSaveEnd(page);
         const where = await chooseSave(page);
         const asked = performance.now();
         await where.getByRole('button', { name: 'Save', exact: true }).click();
         const question = page.locator('dialog.save-anndata-dialog[open]');
-        await expect(question.locator('.confirm-dialog-title')).toHaveText(`Save into ${folder}?`, { timeout: 240_000 });
+        await expect(question.locator('h2')).toHaveText(`Save into ${folder}?`, { timeout: 240_000 });
         const planMs = performance.now() - asked;
         const written = await watchFrames(page, 'the save into the folder', async () => {
           await question.getByRole('button', { name: 'Save into the folder' }).click();
-          await expect(page.locator('.notification', { hasText: /Saved into suo\.zarr: \d+ added/ })).toHaveCount(1, { timeout: 240_000 });
+          await ended();
+          await expect(page.locator('.notification', { hasText: /Saved into suo\.zarr: \d+ added/ })).toHaveCount(1);
         });
         const save = { ...written, ms: planMs + written.ms, planMs, writeMs: written.ms };
         const record = {
@@ -1382,7 +1338,6 @@ test.describe('clustering, scores, quality and a save into the folder at Suo', (
         console.log(`[compute-scale] in place, ${browserName} ${transport} load ${before.join(' ')} -> ${record.load.after.join(' ')}\n  rows: saveInPlace ${(save.ms / 1000).toFixed(2)} s (the plan ${(save.planMs / 1000).toFixed(2)} s, the writing ${(save.writeMs / 1000).toFixed(2)} s); wrote ${record.made.flat().join(', ')}\n  gaps between frames ${JSON.stringify(save.frames)}; main-thread frames over ${FRAME_BUDGET_MS} ms ${JSON.stringify(save.longFrames)}`);
         for (const outcome of [graph, layout, column]) expect(outcome.refused).toBeUndefined();
         expectFrames('the save into the folder', save);
-        expectWithin(save.ms / 1000, BUDGETS[transport].saveInPlace, browserName, `the save into the folder on ${transport} memory`);
       } finally {
         await removeFolder(page, folder);
         await stopServing(server);

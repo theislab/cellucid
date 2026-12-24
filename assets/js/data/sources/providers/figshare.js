@@ -40,8 +40,8 @@
  * @module data/sources/providers/figshare
  */
 
-import { DataSourceError, DataSourceErrorCode, hostFaultOfResponse } from '../../data-source.js';
-import { chooseOpenableFile, describeRemoteFile, headBytesFor, nextStepWithoutTheHost } from '../remote-file.js';
+import { DataSourceError, hostFaultOfResponse } from '../../data-source.js';
+import { chooseOpenableFile, describeRemoteFile, headBytesFor, nextStepWithoutTheHost, titleOfRecordFile } from '../remote-file.js';
 import { fileFormatOfName } from '../../input-formats.js';
 import { requestJson } from '../api-request.js';
 import { registerSourceAccess } from '../access.js';
@@ -135,7 +135,7 @@ function challengeRefusal(name) {
   return refusal(
     `Figshare's file host refused this browser with a bot check, so ${name} cannot be read here. ` +
     `Try again in a minute, or open it in another browser. ${nextStepWithoutTheHost(fileFormatOfName(name))}`,
-    DataSourceErrorCode.NETWORK_ERROR,
+    'figshare-bot-check',
     { reason: 'bot-check' }
   );
 }
@@ -156,7 +156,7 @@ async function signedRead(fileId, name, length, signal) {
   if (read.response.status !== 206 || typeof url !== 'string' || url === '') {
     throw refusal(
       `Figshare did not send ${name} (HTTP ${read.response.status}). Try again in a minute.`,
-      DataSourceErrorCode.NETWORK_ERROR,
+      'figshare-http-error',
       { fileId, status: read.response.status }
     );
   }
@@ -190,7 +190,7 @@ async function resolveDoi(doi, signal) {
     signal,
   });
   if (answer.status === 404 || answer.body?.responseCode === 100) {
-    throw refusal(`The DOI ${doi} does not exist.`, DataSourceErrorCode.NOT_FOUND, { doi });
+    throw refusal(`The DOI ${doi} does not exist.`, 'figshare-no-such-doi', { doi });
   }
   const landing = answer.body?.values?.find(value => value.type === 'URL')?.data?.value ?? null;
   const value = typeof landing === 'string' ? parseFigshare(landing, false) : null;
@@ -204,7 +204,7 @@ async function resolveDoi(doi, signal) {
     throw refusal(
       `The DOI ${doi} names a record on ${host}, which is not a Figshare item. ` +
       'Cellucid opens DOIs of Zenodo records and Figshare items, or a link to the file itself.',
-      DataSourceErrorCode.UNSUPPORTED,
+      'figshare-doi-elsewhere',
       { doi }
     );
   }
@@ -234,14 +234,14 @@ export default Object.freeze({
   async open(value, { signal = null, onStep = null } = {}) {
     let parsed = parseFigshare(value);
     if (parsed === null) {
-      throw refusal(`"${value}" is not a Figshare item, DOI or file link.`, DataSourceErrorCode.INVALID_FORMAT, { input: value });
+      throw refusal(`"${value}" is not a Figshare item, DOI or file link.`, 'figshare-link-form', { input: value });
     }
     if (parsed.startsWith('private:')) {
       throw refusal(
         'This is a private Figshare link (figshare.com/s/…). Figshare offers no way for a browser to read a ' +
         'private link, so Cellucid opens published items only. Publish the item, or download the file and ' +
         'open it from your computer.',
-        DataSourceErrorCode.PERMISSION_DENIED,
+        'figshare-private-link',
         { input: value }
       );
     }
@@ -249,7 +249,7 @@ export default Object.freeze({
       throw refusal(
         'This is a Figshare file download link. Paste the item\'s page or DOI instead: the item names the ' +
         'file\'s size and name, which Cellucid needs to read it in place.',
-        DataSourceErrorCode.UNSUPPORTED,
+        'figshare-download-link',
         { input: value }
       );
     }
@@ -282,7 +282,7 @@ export default Object.freeze({
         answer.status === 404
           ? `Figshare item ${id}${version === null ? '' : ` version ${version}`} does not exist or is not public.`
           : `Figshare item ${id} could not be read (HTTP ${answer.status}).`,
-        answer.status === 404 ? DataSourceErrorCode.NOT_FOUND : DataSourceErrorCode.NETWORK_ERROR,
+        answer.status === 404 ? 'figshare-no-such-item' : 'figshare-unreachable',
         { id, status: answer.status }
       );
     }
@@ -294,7 +294,7 @@ export default Object.freeze({
     const byId = fileId === null ? null : files.find(file => String(file.id) === fileId) ?? null;
     if (fileId !== null && byId === null) {
       cancel(early, 'superseded', 'Another file is read instead.');
-      throw refusal(`${where} has no file with id ${fileId}.`, DataSourceErrorCode.NOT_FOUND, { id, fileId });
+      throw refusal(`${where} has no file with id ${fileId}.`, 'figshare-no-such-file', { id, fileId });
     }
     const name = byId?.name ?? chooseOpenableFile(
       files.map(file => file.name),
@@ -319,12 +319,13 @@ export default Object.freeze({
       }
       throw refusal(
         `Figshare's file host could not be reached for ${name}. Check your connection and try again.`,
-        DataSourceErrorCode.NETWORK_ERROR,
+        'figshare-host-unreachable',
         { id, fileId: entry.id }
       );
     }
     const head = headOfFile(first.read, entry.size, HEAD_BYTES);
-    const title = typeof record.title === 'string' && record.title.trim() ? record.title.trim() : `Figshare ${id}`;
+    const recordTitle = typeof record.title === 'string' && record.title.trim() ? record.title.trim() : `Figshare ${id}`;
+    const title = titleOfRecordFile(recordTitle, name, files.map(item => item.name));
     const file = await describeRemoteFile({
       url: `${DOWNLOADER}${entry.id}`,
       id: key,
@@ -336,7 +337,7 @@ export default Object.freeze({
       // file's checksum): without either the file is known by its size alone.
       version: opened == null && !entry.computed_md5 ? null : `figshare:${id}v${opened ?? ''}:${entry.computed_md5 ?? ''}`,
       attribution: {
-        title,
+        title: recordTitle,
         url: typeof record.figshare_url === 'string' ? record.figshare_url : `https://figshare.com/articles/${id}`,
         ...(typeof record.doi === 'string' && record.doi ? { citation: `doi:${record.doi}` } : {}),
         ...(typeof record.license?.name === 'string' ? { licence: record.license.name } : {}),

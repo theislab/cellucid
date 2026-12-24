@@ -53,7 +53,7 @@ export function markProvenCellRows(rows) {
  * @param {number} count
  */
 export function publishUnplacedCount(positions, count) {
-  if (!Number.isSafeInteger(count) || count < 0) throw new RangeError(`An unplaced-cell count is a whole number of cells, not ${String(count)}.`);
+  if (!Number.isSafeInteger(count) || count < 0) throw Object.assign(new RangeError(`An unplaced-cell count is a whole number of cells, not ${String(count)}.`), { code: 'unplaced-count' });
   UNPLACED_COUNTS.set(positions, count);
 }
 
@@ -94,7 +94,7 @@ export function requirePlacedOrUnplacedRows(positions, dimension, label) {
       for (let axis = 1; axis < dimension; axis++) {
         const value = positions[at + axis];
         if (value === value) {
-          throw new RangeError(`${label}: cell ${at / dimension} is NaN in one axis but not in every axis.`);
+          throw Object.assign(new RangeError(`${label}: cell ${at / dimension} is NaN in one axis but not in every axis.`), { code: 'unplaced-one-axis' });
         }
       }
       unplaced++;
@@ -102,7 +102,7 @@ export function requirePlacedOrUnplacedRows(positions, dimension, label) {
     }
     for (let axis = 0; axis < dimension; axis++) {
       if (!Number.isFinite(positions[at + axis])) {
-        throw new RangeError(`${label} value ${at + axis} must be finite, or NaN in every axis of an unplaced cell.`);
+        throw Object.assign(new RangeError(`${label} value ${at + axis} must be finite, or NaN in every axis of an unplaced cell.`), { code: 'position-not-finite' });
       }
     }
   }

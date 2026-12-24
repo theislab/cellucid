@@ -43,8 +43,10 @@ import { createButton, createInfoTip, createSegmented, createStatusLine, renderF
 import { viewOwner } from '../../../state/domains/view-list.js';
 import { isPageEscape } from '../../../../utils/key-ownership.js';
 import { isCancellation } from '../../../../utils/abort.js';
+import { lowerFirst } from '../../../../utils/text-case.js';
 import { missingCategoryCode } from '../../../../data/categorical-storage-contract.js';
 import { labelingCandidates } from '../../candidates.js';
+import { datasetKeyOf, isDatasetField } from '../../../utils/field-identity.js';
 import { GESTURES_TIP, gestureOptions } from '../../methods/define-method.js';
 import { CUT } from './cut.js';
 import { JOIN } from './join.js';
@@ -91,8 +93,9 @@ async function labelingOf(state, viewId, signal) {
   await state.ensureFieldLoaded(colored.index, { silent: true, signal });
   const { field } = colored;
   if (!field.codes || !Array.isArray(field.categories)) return null;
-  const key = field._originalKey ?? field.key;
-  const candidate = field._isUserDefined === true ? undefined : labelingCandidates(state).find(each => each.key === key);
+  // The view's own copy of the field: known among the page's by what the dataset calls it, one of the person's own by its id.
+  const isField = isDatasetField(field) ? each => isDatasetField(each) && datasetKeyOf(each) === datasetKeyOf(field) : each => each._userDefinedId === field._userDefinedId;
+  const candidate = labelingCandidates(state).find(each => isField(each.field));
   return { name: field.key, runKey: candidate?.key ?? null, codes: field.codes, missing: missingCategoryCode(field.codes), categories: field.categories };
 }
 
@@ -128,7 +131,7 @@ export function createDrawMode({ method, draft, viewer, state, actions, compute,
   root.className = 'compute-draw';
   const toggle = createButton({ label: DRAW_TOGGLE, variant: 'secondary', className: 'compute-draw-toggle' });
   toggle.setAttribute('aria-pressed', 'false');
-  const info = createInfoTip({ tip: GESTURES_TIP, label: `About ${DRAW_TOGGLE.toLowerCase()}` });
+  const info = createInfoTip({ tip: GESTURES_TIP, label: `About ${lowerFirst(DRAW_TOGGLE)}` });
   const why = document.createElement('p');
   why.className = 'info-tip-now compute-draw-why';
   why.dataset.infoTipLive = '';

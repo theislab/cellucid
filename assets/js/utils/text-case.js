@@ -10,11 +10,14 @@
  * @module utils/text-case
  */
 
+/** A word that is an address with its scheme ("https://host/a.h5ad"). */
+const ADDRESS = /^[a-z][a-z\d+.-]*:\/\//i;
+
 /**
  * `text` with its first letter upper case: "colored by x" → "Colored by x";
  * unless its first word holds a capital after its first letter, a name
  * written as its field writes it ("t-SNE", "scVelo", "mRNA", "obsm/X_umap"),
- * which no sentence changes.
+ * or is an address ("https://host/a.h5ad: …"), which no sentence changes.
  *
  * @param {string} text
  * @returns {string}
@@ -22,7 +25,7 @@
 export function upperFirst(text) {
   if (text.length === 0) return text;
   const first = text.split(/\s/, 1)[0];
-  if (first.slice(1) !== first.slice(1).toLowerCase()) return text;
+  if (first.slice(1) !== first.slice(1).toLowerCase() || ADDRESS.test(first)) return text;
   return capitalOf(text);
 }
 
@@ -46,8 +49,9 @@ function capitalOf(text) {
 
 /**
  * `text` with its first letter lower case, to go on inside a sentence
- * ("Colored by x" → "colored by x"), unless its first word is written in
- * capitals, a name ("PCA computed on 2,000 genes" stays).
+ * ("Colored by x" → "colored by x"), unless its first word is a name: written
+ * in capitals ("PCA computed on 2,000 genes") or with a capital after its
+ * first letter ("AnnData", "Barnes-Hut"), which stays.
  *
  * @param {string} text
  * @returns {string}
@@ -55,6 +59,6 @@ function capitalOf(text) {
 export function lowerFirst(text) {
   if (text.length === 0) return text;
   const first = text.split(/\s/, 1)[0];
-  if (first.length > 1 && first === first.toUpperCase() && first !== first.toLowerCase()) return text;
+  if (first.slice(1) !== first.slice(1).toLowerCase()) return text;
   return text[0].toLowerCase() + text.slice(1);
 }

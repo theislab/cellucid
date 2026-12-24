@@ -32,9 +32,10 @@ import {
   MAX_SMOKE_RESOLUTION_SCALE,
   MIN_SMOKE_RESOLUTION_SCALE,
 } from '../assets/js/rendering/smoke-cloud/smoke-renderer.js';
+import { parsePage } from './helpers/parsed-page.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const INDEX_HTML = fs.readFileSync(path.join(HERE, '..', 'index.html'), 'utf8');
+const PAGE = parsePage(fs.readFileSync(path.join(HERE, '..', 'index.html'), 'utf8'));
 
 const SLIDERS = [
   ['smoke-grid', smokeGridScale],
@@ -51,16 +52,17 @@ const SLIDERS = [
   ['smoke-direct-light', smokeDirectLightScale],
 ];
 
+/** A slider of the page: its position as the page ships it, and the readout beside it. */
 function markupSlider(id) {
-  const input = new RegExp(
-    `<input id="${id}" type="range" min="0" max="100" step="1" value="(\\d+)"[^>]*/>`
-  ).exec(INDEX_HTML);
-  assert.ok(input, `${id} is not a 0-100 step-1 range in index.html`);
-  const display = new RegExp(
-    `<span id="${id}-display" class="slider-value">([^<]*)</span>`
-  ).exec(INDEX_HTML);
-  assert.ok(display, `${id}-display is missing from index.html`);
-  return { position: Number(input[1]), readout: display[1] };
+  const input = PAGE.getElementById(id);
+  assert.deepEqual(
+    ['type', 'min', 'max', 'step'].map(name => input?.getAttribute(name)),
+    ['range', '0', '100', '1'],
+    `${id} is a 0-100 step-1 range`,
+  );
+  const display = PAGE.querySelector(`span#${id}-display.slider-value`);
+  assert.ok(display, `${id}-display is the slider's readout`);
+  return { position: Number(input.getAttribute('value')), readout: display.textContent };
 }
 
 test('every smoke slider ships the readout its scale prints for its position', () => {

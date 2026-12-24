@@ -22,6 +22,13 @@
  * The scan is lexical: it reads code, comment lines excepted, and the page
  * code specs carry in template literals, which runs in the page just the same.
  *
+ * `findCountedWaits` finds the same mistake counted in turns: a loop that asks
+ * a condition again after each turn of the event loop and gives up after a
+ * set number of them. A turn takes microseconds where nothing else runs, and
+ * a hash or a read on another thread takes as long as the machine makes it,
+ * so the number says nothing (`helpers/until.mjs` is the wait to use). A
+ * loop of turns that asks nothing ("let what is queued run") is not one.
+ *
  * @module tests/helpers/fixed-waits
  */
 
@@ -166,4 +173,54 @@ export function findFixedWaits(source) {
   }
 
   return found.sort((left, right) => left.line - right.line);
+}
+
+const FOR_LOOP = /\bfor\s*\(/g;
+/** A turn of the event loop awaited: `setImmediate`, or a timer of no delay. */
+const TURN = /\bawait\s+new\s+Promise\s*\((?:[^;]*?\bsetImmediate\b|[^;]*?\bsetTimeout\s*\([^,;]*(?:,\s*0+\s*)?\))/;
+/** A counter held to a number written in the code: `turn < 200`, `left > 0`. */
+const COUNTED = /[\w$]\s*[<>]=?\s*[\d_]+(?![\w$.])/;
+
+/** The statement that starts at `from`: a block with its braces, or the text to its semicolon. */
+function statementAt(text, from) {
+  const start = from + text.slice(from).search(/\S/);
+  if (text[start] !== '{') return text.slice(start, text.indexOf(';', start) + 1);
+  let depth = 0;
+  for (let index = start; index < text.length; index += 1) {
+    if (text[index] === '{') depth += 1;
+    else if (text[index] === '}' && --depth === 0) return text.slice(start, index + 1);
+  }
+  return text.slice(start);
+}
+
+/**
+ * Every wait for a condition bounded by a number of turns, in one file's
+ * source: a `for` loop that awaits a turn and is held to a number, by its
+ * own test or by an assertion in it, and whose end depends on more than that
+ * number.
+ *
+ * @param {string} source
+ * @returns {Array<{line: number, source: string}>}
+ */
+export function findCountedWaits(source) {
+  const text = withoutCommentLines(source);
+  const lines = source.split('\n');
+  const found = [];
+  for (const match of text.matchAll(FOR_LOOP)) {
+    const open = match.index + match[0].length - 1;
+    const close = closingParenthesis(text, open);
+    if (close === -1) continue;
+    const parts = text.slice(open + 1, close - 1).split(';');
+    if (parts.length !== 3) continue;
+    const body = statementAt(text, close);
+    if (!TURN.test(body)) continue;
+    const asked = parts[1].split(/&&|\|\|/);
+    const counted = asked.some(part => COUNTED.test(part));
+    const leaves = /\bif\s*\([^\n]*\)\s*\{?\s*(?:return|break)\b/.test(body);
+    const asserted = /\bassert\.ok\s*\(\s*[\w$]+\s*[<>]=?\s*[\d_]+\s*[,)]/.test(body);
+    if (!(counted && (asked.length > 1 || leaves)) && !asserted) continue;
+    const line = lineOf(text, match.index);
+    found.push({ line, source: lines[line - 1].trim() });
+  }
+  return found;
 }

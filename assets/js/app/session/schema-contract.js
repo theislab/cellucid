@@ -2,10 +2,14 @@
  * @fileoverview Closed current-schema assertions for session capture/restore.
  *
  * Session files are untrusted input. Every session owner validates its complete
- * current record before mutating application state.
+ * current record before mutating application state. Each assertion refuses by
+ * its own `ContractError` code (`session-trimmed-text`, `session-safe-integer`,
+ * `session-array`).
  *
  * @module session/schema-contract
  */
+
+import { ContractError } from '../../utils/errors.js';
 
 
 export function assertNonEmptyString(value, context) {
@@ -14,7 +18,7 @@ export function assertNonEmptyString(value, context) {
     || value.length === 0
     || value !== value.trim()
   ) {
-    throw new TypeError(`${context} must be a nonempty trimmed string.`);
+    throw new ContractError('session-trimmed-text', `${context} must be a nonempty trimmed string.`);
   }
   return value;
 }
@@ -64,7 +68,8 @@ export function assertSafeInteger(value, context, { minimum = 0, maximum = Numbe
     || value < minimum
     || value > maximum
   ) {
-    throw new TypeError(
+    throw new ContractError(
+      'session-safe-integer',
       `${context} must be a safe integer from ${minimum} through ${maximum}.`,
     );
   }
@@ -73,18 +78,8 @@ export function assertSafeInteger(value, context, { minimum = 0, maximum = Numbe
 
 export function assertArray(value, context) {
   if (!Array.isArray(value)) {
-    throw new TypeError(`${context} must be an array.`);
+    throw new ContractError('session-array', `${context} must be an array.`);
   }
   return value;
 }
 
-export function requireMethod(owner, methodName, context) {
-  if (
-    owner === null
-    || typeof owner !== 'object'
-    || typeof owner[methodName] !== 'function'
-  ) {
-    throw new TypeError(`${context} requires ${methodName}().`);
-  }
-  return owner[methodName];
-}

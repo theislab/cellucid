@@ -2,9 +2,10 @@
  * The community annotation interface's markup helpers have one home
  * (`app/ui/modules/community-annotation/dom.js`) and its string cleaner one
  * (`utils/clean-string.js`): no other module of the app declares one of them
- * again, where the copies could drift apart in silence. A rule over the whole
- * tree: the names are what the two modules export, and every module of
- * `assets/js` is swept for a module-scope declaration of one of them.
+ * again, nor does the community-annotation Worker (`annotation-worker/`), which
+ * imports the app's helpers: copies could drift apart in silence. A rule over
+ * the whole tree: the names are what the two modules export, and every module
+ * is swept for a module-scope declaration of one of them.
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -26,7 +27,7 @@ function declaringModules(sources, names) {
 }
 
 test('the annotation markup helpers and the string cleaner are each declared in their one home only', () => {
-  const sources = sourceFiles('assets/js', { enter: name => name !== 'vendor' })
+  const sources = [...sourceFiles('assets/js', { enter: name => name !== 'vendor' }), ...sourceFiles('annotation-worker')]
     .map(({ path, relative }) => ({ file: relative, text: readFileSync(path, 'utf8') }));
   const homes = [
     ['app/ui/modules/community-annotation/dom.js', Object.keys(annotationDom)],

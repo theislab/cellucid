@@ -16,7 +16,8 @@
  * chat's own tool (`ask_person`) and each provider module come from the same
  * tree. Each request is the one the chat bar sends: the provider module of
  * the tree (`app/agent/providers/`) is called as the chat calls it, with
- * `instructionsFor('chat')`, every catalog tool and `ask_person`, and a
+ * `instructionsFor('chat')`, the chat's own list (`chat/tools.js`: the
+ * everyday tools, the two that find and call the others, `ask_person`) and a
  * one-word message, and the request it makes is taken as it leaves, so the
  * tools' shape, the system blocks, the beta headers and the thinking setting
  * are the provider's own. The connector's request is the catalog's tools with
@@ -31,10 +32,10 @@
  * **Tokens, when a key is found** (the environment's `ANTHROPIC_API_KEY` /
  * `OPENAI_API_KEY`, else the `.env` file `CELLUCID_AGENT_ENV` names, else this
  * checkout's `.env`; as the live agent specs read them; never printed or
- * written): Anthropic's `POST /v1/messages/count_tokens` (free) for each model
- * (`claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5` unless
- * `--models` says), and OpenAI's `POST /v1/responses/input_tokens` for its
- * provider's default model; where OpenAI has no such endpoint (404), the
+ * written): Anthropic's `POST /v1/messages/count_tokens` (free) for the
+ * newest Haiku, Sonnet and Opus the key lists (unless `--models` says), and
+ * OpenAI's `POST /v1/responses/input_tokens` for the model a chat starts
+ * with; where OpenAI has no such endpoint (404), the
  * `usage.input_tokens` of a request asking for at most 16 output tokens, for
  * the whole requests only (it costs). The request counted is the one the
  * provider made, less what is not input (`max_tokens`, `stream`, the caching
@@ -81,7 +82,7 @@ const PROVIDERS = Object.freeze({
     env: 'ANTHROPIC_API_KEY',
     module: 'assets/js/app/agent/providers/anthropic.js',
     factory: 'createAnthropicProvider',
-    models: () => ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'],
+    lines: ['haiku', 'sonnet', 'opus'],
     sends: '/v1/messages',
     finished: 'event: message_start\ndata: {"type":"message_start","message":{"usage":{}}}\n\n'
       + 'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{}}\n\n',
@@ -94,7 +95,7 @@ const PROVIDERS = Object.freeze({
     env: 'OPENAI_API_KEY',
     module: 'assets/js/app/agent/providers/openai.js',
     factory: 'createOpenAIProvider',
-    models: provider => [provider.defaultModel],
+    lines: ['sol'],
     sends: '/v1/responses',
     finished: 'data: {"type":"response.completed","response":{"usage":{},"output":[]}}\n\n',
     systemField: 'instructions',
@@ -161,8 +162,9 @@ async function modulesOf(root) {
   const load = file => import(pathToFileURL(path.join(root, file)).href);
   const { instructionsFor } = await load('assets/js/app/agent/instructions.js');
   const { ASK_TOOL } = await load('assets/js/app/agent/chat/ask.js');
+  const { chatToolsOf } = await load('assets/js/app/agent/chat/tools.js');
   const { RELAY_STATUS_TOOL } = await load('assets/js/app/agent/bridge/relay-protocol.js');
-  return { instructionsFor, ASK_TOOL, RELAY_STATUS_TOOL, load };
+  return { instructionsFor, ASK_TOOL, chatToolsOf, RELAY_STATUS_TOOL, load };
 }
 
 // ------------------------------------------------------------------------ keys
@@ -317,10 +319,16 @@ async function tokensOfModel({ id, provider, adapter, counter, key, model, chatT
   const chat = await countThroughProvider(provider, adapter, counter, key, { model, system: instructions.chat, tools: chatTools });
   const connector = await countThroughProvider(provider, adapter, counter, key, { model, system: instructions.connector, tools: connectorTools });
   const template = counter.counted(chat.request);
-  const sentTools = template.tools;
-  if (sentTools.length !== chatTools.length || sentTools.some((tool, i) => tool.name !== chatTools[i].name)) {
-    throw new Error(`${id} sent its tools in another order or shape than the chat's list; this script reads each tool by its place`);
+  const connectorTemplate = counter.counted(connector.request);
+  // Every tool as the provider is sent it: the catalog's from the connector's list, which holds them all, then the chat's question.
+  for (const [sent, given] of [[template.tools, chatTools], [connectorTemplate.tools, connectorTools]]) {
+    if (sent.length !== given.length || sent.some((tool, i) => tool.name !== given[i].name)) {
+      throw new Error(`${id} sent its tools in another order or shape than they were given; this script reads each tool by its place`);
+    }
   }
+  const catalogTools = connectorTemplate.tools.slice(0, catalog.length);
+  const askTool = template.tools.at(-1);
+  const sentTools = [...catalogTools, askTool];
   /** The counted request with `tools` and without instructions; `system` adds instructions. */
   const bodyWith = (tools, system = null) => {
     const body = { ...template };
@@ -343,18 +351,15 @@ async function tokensOfModel({ id, provider, adapter, counter, key, model, chatT
   };
   if (counter.method !== 'count') return out;
 
-  const catalogTools = sentTools.slice(0, catalog.length);
-  const askTool = sentTools[catalog.length];
   out.instructions = {
     chat: await count(bodyWith([], template[adapter.systemField])) - base,
   };
-  const connectorTemplate = counter.counted(connector.request);
   out.instructions.connector = await count(bodyWith([], connectorTemplate[adapter.systemField])) - base;
   const catalogCount = await count(bodyWith(catalogTools)) - base;
   const computeTools = catalogTools.filter(tool => isComputeTool(tool.name));
   out.tools = {
     catalog: catalogCount,
-    chat: await count(bodyWith(sentTools)) - base,
+    chat: await count(bodyWith(template.tools)) - base,
   };
   out.compute = {
     tools: computeTools.length,
@@ -382,6 +387,12 @@ async function tokensOfModel({ id, provider, adapter, counter, key, model, chatT
   return out;
 }
 
+/** The newest model of each line that the key may use. */
+async function newestOf(provider, lines, key) {
+  const listed = await provider.factory().models({ key });
+  return lines.map(line => listed.find(model => model.line === line)?.id).filter(Boolean);
+}
+
 // ---------------------------------------------------------------- characters
 
 function byPrefixOf(rows, field) {
@@ -401,7 +412,7 @@ function charactersOf({ catalog, ask, instructions, sent }) {
     prefix: prefixOf(tool.name),
     compute: isComputeTool(tool.name),
     mcp: charsOf(tool),
-    ...Object.fromEntries(Object.entries(sent).map(([id, request]) => [id, charsOf(request.chat.body.tools.find(sentTool => sentTool.name === tool.name))])),
+    ...Object.fromEntries(Object.entries(sent).map(([id, request]) => [id, charsOf(request.connector.body.tools.find(sentTool => sentTool.name === tool.name))])),
   }));
   const compute = perTool.filter(row => row.compute);
   return {
@@ -422,7 +433,7 @@ function charactersOf({ catalog, ask, instructions, sent }) {
         compute: sum(compute.map(row => row[id])),
         ask: askSent,
         toolsAndInstructions: {
-          chat: tools + askSent + instructions.chat,
+          chat: sum(request.chat.body.tools.map(charsOf)) + instructions.chat,
           connector: sum(request.connector.body.tools.map(charsOf)) + instructions.connector,
         },
         body: { chat: charsOf(request.chat.body), connector: charsOf(request.connector.body) },
@@ -470,10 +481,10 @@ async function main() {
   const options = argumentsOf(process.argv.slice(2));
   const { root, tree, remove } = treeOf(options.ref);
   try {
-    const { instructionsFor, ASK_TOOL, RELAY_STATUS_TOOL, load } = await modulesOf(root);
+    const { instructionsFor, ASK_TOOL, chatToolsOf, RELAY_STATUS_TOOL, load } = await modulesOf(root);
     const toolsFile = options.tools ?? path.join(root, TOOLS_FILE);
     const catalog = JSON.parse(readFileSync(toolsFile, 'utf8')).tools;
-    const chatTools = [...catalog, ASK_TOOL];
+    const chatTools = chatToolsOf(catalog);
     const connectorTools = [...catalog, RELAY_STATUS_TOOL];
     const instructions = { chat: instructionsFor('chat'), connector: instructionsFor('connector') };
 
@@ -482,11 +493,11 @@ async function main() {
     for (const id of options.providers) {
       const adapter = PROVIDERS[id];
       const module = await load(adapter.module);
-      const provider = { factory: module[adapter.factory], defaultModel: module[adapter.factory]().defaultModel };
-      const models = options.models === null ? adapter.models(provider) : options.models.filter(item => item.startsWith(`${id}:`)).map(item => item.slice(id.length + 1));
-      providers[id] = { adapter, provider, models };
+      const provider = { factory: module[adapter.factory] };
+      const named = options.models?.filter(item => item.startsWith(`${id}:`)).map(item => item.slice(id.length + 1)) ?? null;
+      providers[id] = { adapter, provider, named };
       // Characters need no key: the request is taken as it leaves and answered here.
-      const shape = { key: 'not-sent', model: models[0] ?? provider.defaultModel, answer: finishedAnswer(adapter) };
+      const shape = { key: 'not-sent', model: 'not-called', answer: finishedAnswer(adapter) };
       sent[id] = {
         chat: await requestOf(provider, adapter, { ...shape, system: instructions.chat, tools: chatTools }),
         connector: await requestOf(provider, adapter, { ...shape, system: instructions.connector, tools: connectorTools }),
@@ -506,7 +517,7 @@ async function main() {
     };
 
     if (!options.charsOnly) {
-      for (const [id, { adapter, provider, models }] of Object.entries(providers)) {
+      for (const [id, { adapter, provider, named }] of Object.entries(providers)) {
         const key = keyOf(id);
         if (key === null) {
           output.refused.push({ provider: id, reason: `no key: ${adapter.env} is not in the environment, CELLUCID_AGENT_ENV's file or this checkout's .env` });
@@ -515,7 +526,7 @@ async function main() {
         const counter = counterOf(id, key);
         output.tokens[id] = {};
         try {
-          for (const model of models) {
+          for (const model of named ?? await newestOf(provider, adapter.lines, key)) {
             output.tokens[id][model] = await tokensOfModel({ id, provider, adapter, counter, key, model, chatTools, catalog, connectorTools, instructions });
           }
         } catch (error) {

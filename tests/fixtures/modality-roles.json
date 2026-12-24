@@ -1,0 +1,148 @@
+{
+  "schema": 1,
+  "genes": "rna",
+  "tableModalities": {
+    "proteins": "prot",
+    "hashtags": "hto"
+  },
+  "roles": [
+    {
+      "name": "rna",
+      "role": "genes"
+    },
+    {
+      "name": "RNA",
+      "role": "genes"
+    },
+    {
+      "name": "SCT",
+      "role": "genes"
+    },
+    {
+      "name": "Gene Expression",
+      "role": "genes"
+    },
+    {
+      "name": "prot",
+      "role": "proteins"
+    },
+    {
+      "name": "protein",
+      "role": "proteins"
+    },
+    {
+      "name": "ADT",
+      "role": "proteins"
+    },
+    {
+      "name": "ADT.integrated",
+      "role": "proteins"
+    },
+    {
+      "name": "Antibody Capture",
+      "role": "proteins"
+    },
+    {
+      "name": "ab",
+      "role": "proteins"
+    },
+    {
+      "name": "cite",
+      "role": "proteins"
+    },
+    {
+      "name": "HTO",
+      "role": "hashtags"
+    },
+    {
+      "name": "hashtags",
+      "role": "hashtags"
+    },
+    {
+      "name": "Multiplexing Capture",
+      "role": "hashtags"
+    },
+    {
+      "name": "antibody hashtags",
+      "role": "hashtags"
+    },
+    {
+      "name": "atac",
+      "role": null
+    },
+    {
+      "name": "Peaks",
+      "role": null
+    },
+    {
+      "name": "CRISPR Guide Capture",
+      "role": null
+    },
+    {
+      "name": "protocol",
+      "role": null
+    },
+    {
+      "name": "absent",
+      "role": null
+    },
+    {
+      "name": "",
+      "role": null
+    }
+  ],
+  "tables": [
+    {
+      "key": "protein_expression",
+      "role": "proteins"
+    },
+    {
+      "key": "X_protein_expression",
+      "role": "proteins"
+    },
+    {
+      "key": "ADT",
+      "role": "proteins"
+    },
+    {
+      "key": "prot_raw",
+      "role": "proteins"
+    },
+    {
+      "key": "HTO",
+      "role": "hashtags"
+    },
+    {
+      "key": "hashtag_counts",
+      "role": "hashtags"
+    },
+    {
+      "key": "protein_pca",
+      "role": null
+    },
+    {
+      "key": "X_umap_after_harmony_ADT",
+      "role": null
+    },
+    {
+      "key": "denoised_proteins",
+      "role": null
+    },
+    {
+      "key": "X_totalVI",
+      "role": null
+    },
+    {
+      "key": "X_pca",
+      "role": null
+    },
+    {
+      "key": "fates",
+      "role": null
+    },
+    {
+      "key": "gene_scores",
+      "role": null
+    }
+  ]
+}

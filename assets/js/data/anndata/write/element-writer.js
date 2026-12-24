@@ -161,7 +161,8 @@ export class AnnDataElementWriter {
    * `None`; four leaves name what JSON cannot: `{$recordBytes: {rows, dtype,
    * bytes}}` a record array, its records packed (`records`; `write/changes.js`
    * packs a copy's `{$records}` so), `{$frame: {index, columns}}` a data frame
-   * of numeric columns (`dataframe`), `{$array, shape}` an array of numbers
+   * (`dataframe`), a column its numbers or a list of text (`values`) or any kind `column()`
+   * writes (`column`, as a data frame of an R object is read), `{$array, shape}` an array of numbers
    * of two or more dimensions, row-major, and `{$sparse: {format, shape,
    * indptr, indices, data}}` a compressed sparse matrix (`sparse`): the
    * leaves `reader/compute-reads.js` `readUns` reads such elements as, so a
@@ -175,7 +176,7 @@ export class AnnDataElementWriter {
     if (isLeaf(value, '$recordBytes')) return this.records(path, value.$recordBytes);
     if (isLeaf(value, '$frame')) {
       const { index, columns } = value.$frame;
-      return this.dataframe(path, { index, columns: columns.map(({ name, values }) => ({ name, column: { kind: 'numbers', values } })) });
+      return this.dataframe(path, { index, columns: columns.map(({ name, values, column }) => ({ name, column: column ?? { kind: Array.isArray(values) ? 'strings' : 'numbers', values } })) });
     }
     if (isLeaf(value, '$sparse')) {
       const { format, shape, indptr, indices, data } = value.$sparse;
@@ -218,14 +219,16 @@ export class AnnDataElementWriter {
    * did not choose gives each its `portableElementName` first, and says so.
    *
    * @param {string} path
-   * @param {{index: Array<string>, columns: Array<{name: string, column: Object}>}} frame
+   * @param {{index: Array<string>|ArrayBufferView, columns: Array<{name: string, column: Object}>}} frame - The
+   *   index as text, or as the numbers that count the rows
    * @param {{role?: string}} [options] - `cell` for obs (one value per cell), `whole` for var
    */
   async dataframe(path, { index, columns }, { role = 'whole' } = {}) {
     const names = columns.map(({ name }) => requireElementKey(name, `The ${path} column`));
     requireDistinctElementKeys(['_index', ...names], `The ${path} column`);
     this.group(path, { '_index': '_index', 'column-order': names, ...encoding('dataframe', '0.2.0') });
-    await this.stringArray(`${path}/_index`, index, role);
+    if (ArrayBuffer.isView(index)) await this.array(`${path}/_index`, { values: index, role });
+    else await this.stringArray(`${path}/_index`, index, role);
     for (const { name, column } of columns) await this.column(`${path}/${name}`, column, role);
   }
 
@@ -272,13 +275,13 @@ export class AnnDataElementWriter {
    * A compressed sparse matrix group: `csr_matrix` or `csc_matrix`.
    *
    * @param {string} path
-   * @param {{format: 'csr'|'csc', shape: [number, number], data: Object, indices: Object, indptr: Object}} matrix
-   *   Each part `{values}` or `{region, dtype}`
+   * @param {{format: 'csr'|'csc', shape: [number, number], data: Object, indices: Object, indptr: Object, attrs?: Object}} matrix
+   *   Each part `{values}` or `{region, dtype}`; `attrs`: what its group says beside its shape
    * @param {{expression?: boolean}} [options] - A gene-major expression matrix:
    *   its entries chunked for a gene's range (`gene-entries`), its values unshuffled
    */
-  async sparse(path, { format, shape, data, indices, indptr }, { expression = false } = {}) {
-    this.group(path, { shape, ...encoding(`${format}_matrix`, '0.1.0') });
+  async sparse(path, { format, shape, data, indices, indptr, attrs = {} }, { expression = false } = {}) {
+    this.group(path, { shape, ...encoding(`${format}_matrix`, '0.1.0'), ...attrs });
     const role = expression ? 'gene-entries' : 'whole';
     await this.array(`${path}/data`, { ...data, attrs: {}, role, expression });
     await this.array(`${path}/indices`, { ...indices, attrs: {}, role });

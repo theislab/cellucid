@@ -3,8 +3,15 @@
 // Encapsulates all smoke/cloud rendering logic extracted from viewer.js
 // Provides a clean API for volumetric cloud visualization
 
-import { deferFramebufferCheck, requireCleanWebGLState } from '../gl-errors.js';
+import {
+  deferFramebufferCheck,
+  pictureMemoryRefusal,
+  requireCleanWebGLState,
+  requirePictureDrawn,
+  settleEarlierWebGLErrors,
+} from '../gl-errors.js';
 import { glStateOf } from '../gl-state-shadow.js';
+import { createSceneMsaaTarget } from '../scene-msaa-target.js';
 import { prefersReducedMotion } from '../../utils/reduced-motion.js';
 import { deleteGlObject, deleteProgramReleasingUse, deleteTextureTracked, restorableTexture } from '../gl-utils.js';
 import {
@@ -32,7 +39,7 @@ import {
   startCloudNoiseTextureGeneration,
 } from './noise-textures.js';
 import { notices } from '../../utils/notices.js';
-import { InternalError } from '../../utils/errors.js';
+import { ContractError, InternalError } from '../../utils/errors.js';
 import { formatCountOf } from '../../utils/format-units.js';
 
 const TRANSPARENT_BLACK = new Float32Array([0, 0, 0, 0]);
@@ -52,6 +59,18 @@ export const MIN_SMOKE_RESOLUTION_SCALE = 0.25;
 export const MAX_SMOKE_RESOLUTION_SCALE = 1;
 
 /**
+ * A cloud a view shows, as a still of it is asked for (`viewer.getPresentedSmoke`).
+ *
+ * @typedef {object} SmokeOnScreen
+ * @property {Float32Array} invViewProj - the pane's NDC to world
+ * @property {Float32Array} eye
+ * @property {number} time - the procedural time its last frame was drawn at
+ * @property {boolean} multisampled - whether its frames are
+ * @property {ReturnType<SmokeRenderer['getPicture']>} picture - what it is drawn from
+ * @property {number} maxSide - the most pixels a still is wide or high
+ */
+
+/**
  * Size of the smoke target for a canvas of `width` x `height` at `scale`,
  * held to MAX_SMOKE_TARGET_PIXELS with its aspect ratio preserved.
  */
@@ -65,6 +84,29 @@ export function smokeTargetSize(width, height, scale) {
     targetH = Math.max(1, Math.floor(targetH * shrink));
   }
   return { width: targetW, height: targetH };
+}
+
+/**
+ * The inverse view-projection a raster of part of a pane marches with: the
+ * pane's `invViewProj` times the map from the raster's NDC to the pane's,
+ * `ndcTransform` = [sx, sy, ox, oy] (pane NDC = raster NDC * [sx, sy] +
+ * [ox, oy]), so each raster pixel's ray is the pane's ray through the point
+ * it shows. [1, 1, 0, 0] is the whole pane, the same bits.
+ *
+ * @param {ArrayLike<number>} invViewProj - column-major, pane NDC to world
+ * @param {ArrayLike<number>} ndcTransform
+ * @returns {Float32Array}
+ */
+export function rasterInverseViewProjection(invViewProj, ndcTransform) {
+  const [sx, sy, ox, oy] = ndcTransform;
+  const out = new Float32Array(16);
+  for (let row = 0; row < 4; row++) {
+    out[row] = invViewProj[row] * sx;
+    out[4 + row] = invViewProj[4 + row] * sy;
+    out[8 + row] = invViewProj[8 + row];
+    out[12 + row] = invViewProj[row] * ox + invViewProj[4 + row] * oy + invViewProj[12 + row];
+  }
+  return out;
 }
 
 function sameDirection(a, b) {
@@ -123,12 +165,12 @@ function releaseNoiseTextures(
 
 function requireFiniteNumber(value, owner, minimum = -Infinity, maximum = Infinity) {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
-    throw new TypeError(`${owner} must be an exact finite number.`);
+    throw new ContractError('smoke-number', `${owner} must be an exact finite number.`);
   }
   if (value < minimum || value > maximum) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `${owner} must be between ${minimum} and ${maximum}; received ${value}.`
-    );
+    ), { code: 'smoke-number-range' });
   }
   return value;
 }
@@ -139,7 +181,7 @@ function requireVector3(value, owner) {
     value.length !== 3 ||
     Array.from(value).some((entry) => !Number.isFinite(entry))
   ) {
-    throw new TypeError(`${owner} must contain exactly three finite numbers.`);
+    throw new ContractError('smoke-vector3', `${owner} must contain exactly three finite numbers.`);
   }
   return value;
 }
@@ -190,7 +232,7 @@ function writesOf(options) {
   const writes = options.writes ?? null;
   if (writes === null) return null;
   if (!Number.isSafeInteger(writes.colors) || !Number.isSafeInteger(writes.alpha)) {
-    throw new TypeError('Smoke density writes must count the colors and the visibility writes.');
+    throw new ContractError('smoke-density-writes', 'Smoke density writes must count the colors and the visibility writes.');
   }
   return { colors: writes.colors, alpha: writes.alpha };
 }
@@ -219,10 +261,10 @@ export function sameSmokeInputs(built, positions, options) {
 export class SmokeRenderer {
   constructor(gl, createProgram) {
     if (!gl || typeof gl !== 'object') {
-      throw new TypeError('SmokeRenderer requires a WebGL2 rendering context.');
+      throw new ContractError('webgl2-required', 'SmokeRenderer requires a WebGL2 rendering context.');
     }
     if (typeof createProgram !== 'function') {
-      throw new TypeError('SmokeRenderer requires the exact shader-program factory.');
+      throw new ContractError('smoke-program-factory', 'SmokeRenderer requires the exact shader-program factory.');
     }
     this.gl = gl;
     // Programs and fullscreen vertex state are published on the first frame
@@ -297,6 +339,22 @@ export class SmokeRenderer {
     // pausing (speed 0) and resuming continues where the motion stopped.
     this.animationTime = 0;
     this._lastRenderTime = null;
+    // Counts the changes of the cloud's settings (`getPicture`).
+    this._settingsRevision = 0;
+  }
+
+  /**
+   * What the cloud is drawn from now besides its camera and its time: the
+   * volume, the noise and the count of its settings' changes, as one opaque
+   * record. A still asked for with a record another change has outdated is
+   * refused (`drawStill`).
+   */
+  getPicture() {
+    return Object.freeze({
+      volume: this.textureInfo,
+      noise: this.noiseTextures,
+      settings: this._settingsRevision,
+    });
   }
 
   /**
@@ -310,16 +368,14 @@ export class SmokeRenderer {
 
   /**
    * Whether the next frame can differ from the last one with nothing else
-   * changing: the smoke animates, or its volume is waiting for noise textures.
-   * A still smoke view with a still camera needs no frames at all.
+   * changing: the cloud is drawn and drifts. A still cloud with a still camera
+   * needs no frames at all, nor does a view waiting for the cloud's noise: it
+   * draws the cells as points, the same at every frame, and the generation
+   * wakes the viewer when it settles (`setNoiseSettledHandler`).
    */
   needsContinuousFrames() {
     if (this.contextLost || this.disposed || this._disposeStarted) return false;
-    if (this.textureInfo === null) return false;
-    // Waiting for noise textures draws nothing new: the generation wakes the
-    // viewer when it settles (`setNoiseSettledHandler`). Redrawing the studio,
-    // grid and backdrop every frame meanwhile changed no pixel.
-    return this._drifts();
+    return this.textureInfo !== null && this.noiseTextures !== null && this._drifts();
   }
 
   /**
@@ -337,7 +393,7 @@ export class SmokeRenderer {
    */
   setNoiseSettledHandler(handler) {
     if (handler !== null && typeof handler !== 'function') {
-      throw new TypeError('Smoke noise settled handler must be a function or null.');
+      throw new ContractError('smoke-noise-handler', 'Smoke noise settled handler must be a function or null.');
     }
     this._noiseSettledHandler = handler;
   }
@@ -361,7 +417,7 @@ export class SmokeRenderer {
     if (this.smokeProgram !== null) return;
     const gl = this.gl;
     const createProgram = this._createProgram;
-    requireCleanWebGLState(gl, 'SmokeRenderer program preflight');
+    settleEarlierWebGLErrors(gl, 'the smoke program publication');
     const previousVertexArray = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
     const previousArrayBuffer = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
     let smokeProgram = null;
@@ -381,7 +437,7 @@ export class SmokeRenderer {
         SMOKE_FS_SOURCE
       );
       if (!smokeProgram) {
-        throw new InternalError('SmokeRenderer smoke-program creation failed.');
+        throw new InternalError('gpu-program-creation', 'SmokeRenderer smoke-program creation failed.');
       }
       compositeProgram = createProgram(
         gl,
@@ -389,7 +445,7 @@ export class SmokeRenderer {
         SMOKE_COMPOSITE_FS
       );
       if (!compositeProgram) {
-        throw new InternalError('SmokeRenderer composite-program creation failed.');
+        throw new InternalError('gpu-program-creation', 'SmokeRenderer composite-program creation failed.');
       }
 
       smokeAttribLocations = {
@@ -403,7 +459,7 @@ export class SmokeRenderer {
         ['composite', compositeAttribLocations.position],
       ]) {
         if (!Number.isInteger(location) || location < 0) {
-          throw new InternalError(
+          throw new InternalError('gpu-attribute-missing',
             `SmokeRenderer ${owner} shader is missing required a_position input.`
           );
         }
@@ -444,7 +500,7 @@ export class SmokeRenderer {
       ]) {
         for (const [name, location] of Object.entries(locations)) {
           if (location === null) {
-            throw new InternalError(
+            throw new InternalError('gpu-uniform-missing',
               `SmokeRenderer ${owner} shader is missing required ${name} uniform.`
             );
           }
@@ -453,12 +509,12 @@ export class SmokeRenderer {
 
       quadBuffer = gl.createBuffer();
       if (!quadBuffer) {
-        throw new InternalError('SmokeRenderer fullscreen-buffer allocation failed.');
+        throw new InternalError('gpu-buffer-creation', 'SmokeRenderer fullscreen-buffer allocation failed.');
       }
       smokeVertexArray = gl.createVertexArray();
       compositeVertexArray = gl.createVertexArray();
       if (!smokeVertexArray || !compositeVertexArray) {
-        throw new InternalError('SmokeRenderer fullscreen vertex-array allocation failed.');
+        throw new InternalError('gpu-vertex-array-creation', 'SmokeRenderer fullscreen vertex-array allocation failed.');
       }
       gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
       gl.bufferData(
@@ -596,12 +652,12 @@ export class SmokeRenderer {
     // Context loss also starts terminal disposal, but it is the authoritative
     // lifecycle cause and must retain its exact public diagnostic.
     if (this.contextLost) {
-      throw new InternalError(
+      throw new InternalError('smoke-context-lost',
         `SmokeRenderer cannot ${operation} after WebGL context loss.`
       );
     }
     if (this._disposeStarted || this.disposed) {
-      throw new InternalError(
+      throw new InternalError('smoke-disposed',
         `SmokeRenderer cannot ${operation} after disposal has started.`
       );
     }
@@ -804,11 +860,7 @@ export class SmokeRenderer {
     const support = this.getSupport();
     if (!support.supported) throw new SmokeUnsupportedError(support);
     const notifications = notices;
-    const notificationId = notifications.startCalculation(
-      'Building smoke density volume',
-      'render'
-    );
-    const startTime = performance.now();
+    const notificationId = notifications.loading('Building the smoke volume', { category: 'render' });
     const previousTextureInfo = this.textureInfo;
     const previousBoundsMin = new Float32Array(this.volumeMin);
     const previousBoundsMax = new Float32Array(this.volumeMax);
@@ -832,12 +884,7 @@ export class SmokeRenderer {
           empty: true,
           gridSize,
         });
-        const elapsed = performance.now() - startTime;
-        notifications.completeCalculation(
-          notificationId,
-          'Smoke density cleared (no visible cells)',
-          elapsed
-        );
+        notifications.complete(notificationId, 'The smoke volume is empty: no cell is visible.', { line: 'No cell is visible' });
       } else {
         if (
           typeof candidate !== 'object'
@@ -848,7 +895,7 @@ export class SmokeRenderer {
           || candidate.gridSize > MAX_SMOKE_GRID_SIZE
           || candidate.is3D !== true
         ) {
-          throw new TypeError(
+          throw new ContractError('smoke-density-builder-answer',
             'GPU smoke density builder must return null or one complete native 3D texture.'
           );
         }
@@ -862,9 +909,9 @@ export class SmokeRenderer {
         );
         for (let axis = 0; axis < 3; axis++) {
           if (boundsMin[axis] >= boundsMax[axis]) {
-            throw new RangeError(
+            throw Object.assign(new RangeError(
               `SmokeRenderer GPU boundsMin[${axis}] must be smaller than boundsMax[${axis}].`
-            );
+            ), { code: 'smoke-bounds-order' });
           }
         }
         this.textureInfo = {
@@ -880,12 +927,7 @@ export class SmokeRenderer {
           boundsMin: Object.freeze(Array.from(boundsMin)),
           gridSize: candidate.gridSize,
         });
-        const elapsed = performance.now() - startTime;
-        notifications.completeCalculation(
-          notificationId,
-          `Smoke density ready (${candidate.gridSize}³)`,
-          elapsed
-        );
+        notifications.complete(notificationId, `The smoke volume is ready: a grid of ${candidate.gridSize}³.`);
       }
     } catch (error) {
       const failures = [asError(
@@ -916,7 +958,7 @@ export class SmokeRenderer {
       try {
         // The headline is for the person using the app; the exact failure
         // travels on the thrown error and is logged by its owner.
-        notifications.failCalculation(
+        notifications.fail(
           notificationId,
           'Volumetric smoke could not be built. Points rendering works as usual.'
         );
@@ -1028,7 +1070,7 @@ export class SmokeRenderer {
       Array.isArray(params) ||
       Object.getPrototypeOf(params) !== Object.prototype
     ) {
-      throw new TypeError(
+      throw new ContractError('smoke-parameters-object',
         'SmokeRenderer parameters must be one exact plain object.'
       );
     }
@@ -1056,12 +1098,13 @@ export class SmokeRenderer {
     for (const [key, value] of Object.entries(params)) {
       const validate = validators[key];
       if (!validate) {
-        throw new RangeError(`SmokeRenderer parameter "${key}" is unknown.`);
+        throw Object.assign(new RangeError(`SmokeRenderer parameter "${key}" is unknown.`), { code: 'smoke-parameter-unknown' });
       }
       const [ownedKey, exactValue] = validate(value);
       staged[ownedKey] = exactValue;
     }
     Object.assign(this, staged);
+    this._settingsRevision += 1;
   }
 
   setResolutionScale(scale) {
@@ -1077,6 +1120,7 @@ export class SmokeRenderer {
     );
     if (exactScale === this.resolutionScale) return;
     this.resolutionScale = exactScale;
+    this._settingsRevision += 1;
     this.targetWidth = 0;
     this.targetHeight = 0;
     // Native scale draws straight into the scene unless the canvas exceeds
@@ -1119,7 +1163,7 @@ export class SmokeRenderer {
       MAX_SMOKE_NOISE_RESOLUTION
     );
     if (!Number.isInteger(size)) {
-      throw new TypeError('SmokeRenderer noise resolution must be an integer.');
+      throw new ContractError('smoke-noise-resolution', 'SmokeRenderer noise resolution must be an integer.');
     }
     const newSize = size;
     if (newSize !== this.noiseResolution) {
@@ -1155,6 +1199,16 @@ export class SmokeRenderer {
 
   hasNoiseTextures() {
     return this.noiseTextures !== null;
+  }
+
+  /**
+   * How far the noise textures are made, from 0 to 1, while the cloud waits
+   * for them (`GPUCloudNoiseGenerationTransaction.progress`); 0 before their
+   * generation starts, on the first smoke frame; null once they are made.
+   */
+  getNoisePreparation() {
+    if (this.noiseTextures !== null) return null;
+    return (this._noiseGenerationTransaction ?? null)?.progress ?? 0;
   }
 
   cancelNoiseGeneration() {
@@ -1198,15 +1252,15 @@ export class SmokeRenderer {
     }
     const refused = this._refusedTarget;
     if (refused !== null && refused.width === targetW && refused.height === targetH) {
-      throw new InternalError(refused.words);
+      throw new InternalError('smoke-target-refused', refused.words);
     }
     // Read once a context (`glStateOf(gl).limit`).
     const maxTargetSide = glStateOf(gl).limit(gl.MAX_TEXTURE_SIZE);
     if (targetW > maxTargetSide || targetH > maxTargetSide) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `The smoke's ${targetW}×${targetH} target is past this GPU's largest `
           + `texture side (${formatCountOf(maxTargetSide, 'pixel')}).`
-      );
+      ), { code: 'smoke-target-too-large' });
     }
 
     const previousDrawFramebufferBinding =
@@ -1225,7 +1279,7 @@ export class SmokeRenderer {
     try {
       candidateTexture = gl.createTexture();
       if (!candidateTexture) {
-        throw new InternalError(
+        throw new InternalError('gpu-texture-creation',
           'SmokeRenderer target texture allocation failed.'
         );
       }
@@ -1265,7 +1319,7 @@ export class SmokeRenderer {
 
       candidateFramebuffer = gl.createFramebuffer();
       if (!candidateFramebuffer) {
-        throw new InternalError(
+        throw new InternalError('gpu-framebuffer-creation',
           'SmokeRenderer framebuffer allocation failed.'
         );
       }
@@ -1417,7 +1471,7 @@ export class SmokeRenderer {
     });
     // A context with no fences reads the check at once (`deferWebGLErrorCheck`),
     // and a target refused there is gone already.
-    if (this.framebuffer !== candidateFramebuffer) throw new InternalError(this._refusedTarget.words);
+    if (this.framebuffer !== candidateFramebuffer) throw new InternalError('smoke-target-refused', this._refusedTarget.words);
   }
 
   // === MAIN RENDER METHOD ===
@@ -1433,13 +1487,13 @@ export class SmokeRenderer {
     const gl = this.gl;
 
     if (this.contextLost) {
-      throw new InternalError('SmokeRenderer cannot render after WebGL context loss.');
+      throw new InternalError('smoke-context-lost', 'SmokeRenderer cannot render after WebGL context loss.');
     }
     if (this.disposed) {
-      throw new InternalError('SmokeRenderer cannot render after disposal.');
+      throw new InternalError('smoke-disposed', 'SmokeRenderer cannot render after disposal.');
     }
     if (this._disposeStarted) {
-      throw new InternalError(
+      throw new InternalError('smoke-disposed',
         'SmokeRenderer cannot render after disposal has started.'
       );
     }
@@ -1498,9 +1552,9 @@ export class SmokeRenderer {
             || textures.detailSize !== generationResolution
             || textures.blueNoiseSize !== 128
           ) {
-            throw new Error(
+            throw Object.assign(new Error(
               'Smoke noise generation did not publish the complete exact-resolution GPU texture set.'
-            );
+            ), { code: 'smoke-noise-textures' });
           }
         } catch (error) {
           const failures = [asError(
@@ -1564,14 +1618,6 @@ export class SmokeRenderer {
     this._ensurePrograms();
     this._ensureDerivedVolumes(lightDir);
 
-    const target = smokeTargetSize(width, height, this.resolutionScale);
-    const needsOffscreen =
-      target.width !== width || target.height !== height;
-    if (!needsOffscreen && this.framebuffer !== null) {
-      this._releaseRenderTarget();
-    }
-    let targetW = width, targetH = height;
-
     // Advance procedural time only while animating; a long pause between
     // frames (an idle, still view) does not make the motion jump. A frame
     // that fails publishes no time.
@@ -1582,6 +1628,30 @@ export class SmokeRenderer {
         0.1,
         (now - this._lastRenderTime) * 0.001
       ) * this.animationSpeed;
+    this._drawCloud(
+      { invViewProjMatrix, eye, lightDir, width, height, sceneFramebuffer },
+      nextAnimationTime
+    );
+    this.animationTime = nextAnimationTime;
+    this._lastRenderTime = now;
+  }
+
+  /**
+   * The cloud at procedural `time`, composited over `sceneFramebuffer` at
+   * `width` x `height`: marched straight into it, or, below full resolution
+   * or past the ray budget, into the private target (`smokeTargetSize`) and
+   * upsampled from there. The one draw of the screen's frames (`render`) and
+   * of a figure's still (`drawStill`). Leaves `sceneFramebuffer` bound.
+   */
+  _drawCloud({ invViewProjMatrix, eye, lightDir, width, height, sceneFramebuffer }, time) {
+    const gl = this.gl;
+    const target = smokeTargetSize(width, height, this.resolutionScale);
+    const needsOffscreen =
+      target.width !== width || target.height !== height;
+    if (!needsOffscreen && this.framebuffer !== null) {
+      this._releaseRenderTarget();
+    }
+    let targetW = width, targetH = height;
     const failures = [];
     try {
       gl.disable(gl.DEPTH_TEST);
@@ -1626,7 +1696,7 @@ export class SmokeRenderer {
         this.textureInfo.gridSize
       );
       gl.uniform3fv(this.smokeUniformLocations.lightDir, lightDir);
-      gl.uniform1f(this.smokeUniformLocations.time, nextAnimationTime);
+      gl.uniform1f(this.smokeUniformLocations.time, time);
       gl.uniform1f(
         this.smokeUniformLocations.densityMultiplier,
         this.density
@@ -1800,8 +1870,171 @@ export class SmokeRenderer {
     if (failures.length > 0) {
       throwFailures(failures, 'Smoke rendering or state settlement failed.');
     }
-    this.animationTime = nextAnimationTime;
-    this._lastRenderTime = now;
+  }
+
+  /** The most pixels a still (`drawStill`) is wide or high on this GPU. */
+  maxStillSide() {
+    return glStateOf(this.gl).limit(this.gl.MAX_RENDERBUFFER_SIZE);
+  }
+
+  /**
+   * The cloud as one still picture, for a figure: the frame the screen
+   * draws at procedural `time` through `invViewProjMatrix` from `eye`, or
+   * the part of it `ndcTransform` names (`rasterInverseViewProjection`),
+   * drawn at `width` x `height` over `paper`, or over nothing, by the
+   * screen's own draw (`_drawCloud`: the same march, target size and
+   * composite), into the scene's kind of multisampled target
+   * (`scene-msaa-target.js`) where the frame is `multisample`d, since an
+   * engine may round the 8-bit colour of one kind of target a code value
+   * apart from another's. A frame that is not multisampled is drawn into the
+   * canvas's own buffer, a kind no page can make beside it: its still may be
+   * a code value apart at a few pixels. Returns its RGBA bytes, rows from the
+   * bottom (`readPixels` order): opaque over a paper, premultiplied over
+   * nothing. The screen's procedural time is left as it is, and every
+   * binding it changes is restored; a private target sized here for the
+   * still is let go, and the screen's next frame makes its own. A cloud of
+   * no cell is the paper alone.
+   *
+   * A still whose targets the GPU has no memory for is refused in words
+   * (`smoke-still-target`): it is read back at once, before the targets' own
+   * checks are, and would otherwise be a blank picture.
+   *
+   * @param {object} options
+   * @param {object} options.picture - `getPicture()` when the still was asked for: refused
+   *   (`smoke-still-outdated`) once the cloud has changed since
+   * @param {Float32Array} options.invViewProjMatrix - the pane's NDC to world
+   * @param {number[]} options.ndcTransform - [sx, sy, ox, oy]: pane NDC = raster NDC * [sx, sy] + [ox, oy]
+   * @param {ArrayLike<number>} options.eye
+   * @param {ArrayLike<number>} options.lightDir
+   * @param {number} options.width - pixels, a positive integer
+   * @param {number} options.height
+   * @param {number} options.time - the procedural time (`animationTime` of the frame shown)
+   * @param {boolean} options.multisample - drawn multisampled, as the frame shown was
+   * @param {ArrayLike<number>|null} options.paper - what lies beneath, as red, green and blue from 0 to 1, or null
+   * @returns {Uint8Array}
+   */
+  drawStill({ picture, invViewProjMatrix, ndcTransform, eye, lightDir, width, height, time, multisample, paper }) {
+    const gl = this.gl;
+    if (this.contextLost) {
+      throw new InternalError('smoke-context-lost', 'SmokeRenderer cannot draw a still after WebGL context loss.');
+    }
+    if (this.disposed || this._disposeStarted) {
+      throw new InternalError('smoke-disposed', 'SmokeRenderer cannot draw a still after disposal.');
+    }
+    if (!(Number.isSafeInteger(width) && width > 0 && Number.isSafeInteger(height) && height > 0)) {
+      throw new ContractError('smoke-still-size', 'A smoke still is a positive whole number of pixels wide and high.');
+    }
+    requireFiniteNumber(time, 'Smoke still time', 0);
+    if (
+      !Array.isArray(ndcTransform) || ndcTransform.length !== 4
+      || !ndcTransform.every(Number.isFinite) || !(ndcTransform[0] > 0 && ndcTransform[1] > 0)
+    ) {
+      throw new ContractError(
+        'smoke-still-placement',
+        'A smoke still names the part of the pane it shows as [sx, sy, ox, oy], its scales above zero.'
+      );
+    }
+    if (typeof multisample !== 'boolean') {
+      throw new ContractError('smoke-still-samples', 'A smoke still says whether it is multisampled.');
+    }
+    this._convergePendingDirectResources('Smoke still');
+    this._convergeNoiseGenerationTransaction('Smoke still');
+    if (this.noiseTextures === null) {
+      throw new InternalError('smoke-not-ready', 'The smoke cloud has no noise to be drawn with yet.');
+    }
+    const now = this.getPicture();
+    if (picture.volume !== now.volume || picture.noise !== now.noise || picture.settings !== now.settings) {
+      throw new InternalError('smoke-still-outdated', 'The smoke cloud changed while its still was made. Ask for it again.');
+    }
+    const maxSide = this.maxStillSide();
+    if (width > maxSide || height > maxSide) {
+      throw Object.assign(new RangeError(
+        `A ${width}×${height} smoke still is past this GPU's largest `
+          + `renderbuffer side (${formatCountOf(maxSide, 'pixel')}).`
+      ), { code: 'smoke-target-too-large' });
+    }
+    if (this.textureInfo !== null) {
+      this._ensurePrograms();
+      this._ensureDerivedVolumes(lightDir);
+    }
+
+    settleEarlierWebGLErrors(gl, 'the smoke still');
+    const previousFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+    const previousViewport = glStateOf(gl).viewport;
+    const previousRenderbuffer = gl.getParameter(gl.RENDERBUFFER_BINDING);
+    const previousPackBuffer = gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING);
+    const renderbuffer = gl.createRenderbuffer();
+    const framebuffer = gl.createFramebuffer();
+    const samples = multisample ? createSceneMsaaTarget(gl) : null;
+    const still = { picture: 'The figure\'s smoke cloud', width, height, code: 'smoke-still-target' };
+    const { targetWidth: screenTargetWidth, targetHeight: screenTargetHeight } = this;
+    const failures = [];
+    let pixels = null;
+    try {
+      if (!renderbuffer || !framebuffer) {
+        throw new InternalError('gpu-renderbuffer-creation', 'The smoke still\'s target could not be made.');
+      }
+      gl.bindRenderbuffer(gl.RENDERBUFFER, renderbuffer);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, width, height);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, renderbuffer);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw pictureMemoryRefusal(still);
+      let sceneFramebuffer = framebuffer;
+      if (samples !== null) {
+        samples.setEnabled(true);
+        samples.beginFrame(width, height);
+        if (!samples.isMultisampledThisFrame()) throw pictureMemoryRefusal(still);
+        sceneFramebuffer = samples.getSceneFramebuffer();
+      }
+      gl.viewport(0, 0, width, height);
+      gl.disable(gl.SCISSOR_TEST);
+      gl.colorMask(true, true, true, true);
+      gl.clearBufferfv(gl.COLOR, 0, paper === null
+        ? TRANSPARENT_BLACK
+        : new Float32Array([paper[0], paper[1], paper[2], 1]));
+      if (this.textureInfo !== null) {
+        this._drawCloud({
+          invViewProjMatrix: rasterInverseViewProjection(invViewProjMatrix, ndcTransform),
+          eye,
+          lightDir,
+          width,
+          height,
+          sceneFramebuffer,
+        }, time);
+      }
+      if (samples !== null) samples.resolveFrame(width, height, framebuffer);
+      pixels = new Uint8Array(width * height * 4);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      requirePictureDrawn(gl, still);
+    } catch (error) {
+      const failure = asError(error, 'The smoke still failed with a non-Error value.');
+      // The cloud's private target, refused at this size.
+      failures.push(failure.code === 'smoke-target-refused' ? pictureMemoryRefusal(still) : failure);
+    }
+    if (this.framebuffer !== null && (this.targetWidth !== screenTargetWidth || this.targetHeight !== screenTargetHeight)) {
+      attempt(failures, () => this._releaseRenderTarget(), 'Smoke still private-target release failed with a non-Error value.');
+    }
+    attempt(failures, () => gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer),
+      'Smoke still framebuffer settlement failed with a non-Error value.');
+    attempt(failures, () => gl.viewport(
+      previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]
+    ), 'Smoke still viewport settlement failed with a non-Error value.');
+    if (samples !== null) {
+      attempt(failures, () => samples.dispose(), 'Smoke still samples release failed with a non-Error value.');
+    }
+    attempt(failures, () => gl.bindRenderbuffer(gl.RENDERBUFFER, previousRenderbuffer),
+      'Smoke still renderbuffer settlement failed with a non-Error value.');
+    attempt(failures, () => gl.bindBuffer(gl.PIXEL_PACK_BUFFER, previousPackBuffer),
+      'Smoke still pack-buffer settlement failed with a non-Error value.');
+    attempt(failures, () => gl.deleteFramebuffer(framebuffer),
+      'Smoke still framebuffer release failed with a non-Error value.');
+    attempt(failures, () => gl.deleteRenderbuffer(renderbuffer),
+      'Smoke still renderbuffer release failed with a non-Error value.');
+    if (failures.length > 0) {
+      throwFailures(failures, 'The smoke still or its state settlement failed.');
+    }
+    return pixels;
   }
 
   // === CLEANUP ===

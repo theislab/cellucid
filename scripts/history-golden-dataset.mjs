@@ -107,6 +107,29 @@ export function goldenCounts() {
   return Object.freeze({ shape: [N, GENES.length], indptr, indices, data });
 }
 
+/** How many cells further on a cell's unspliced counts are of: what its spliced ones will be. */
+const AHEAD = 6;
+
+/**
+ * The unspliced counts of every cell (rows) and gene, as `goldenCounts`
+ * gives the spliced ones (the counts themselves): half of what a cell a
+ * little further on holds of the gene, its own at the end.
+ */
+export function goldenUnspliced({ shape, indptr, indices, data } = goldenCounts()) {
+  const out = { shape, indptr: [0], indices: [], data: [] };
+  for (let cell = 0; cell < shape[0]; cell++) {
+    const of = Math.min(shape[0] - 1, cell + AHEAD);
+    for (let entry = indptr[of]; entry < indptr[of + 1]; entry++) {
+      const count = Math.floor(data[entry] / 2);
+      if (count === 0) continue;
+      out.indices.push(indices[entry]);
+      out.data.push(count);
+    }
+    out.indptr.push(out.indices.length);
+  }
+  return Object.freeze(out);
+}
+
 /** The antibodies of the MuData golden's second modality. */
 export const PROTEINS = Object.freeze(['CD3', 'CD4', 'CD8', 'CD14', 'CD16', 'CD19', 'CD56', 'CD45RA', 'CD45RO', 'HLA-DR', 'CD27', 'IgG1']);
 /** The cells the second modality measured: the first 500. */

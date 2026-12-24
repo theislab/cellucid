@@ -1,5 +1,5 @@
 /**
- * Suo (the developing human immune system, 561,947 cells) from the datasets'
+ * Suo (the developing human immune system, 560,646 cells) from the datasets'
  * catalog, opened as a person opens a sample, every cell of it: the specs at
  * Suo share it (the scale bar, a computation never holding the page, the
  * gestures and scores on Suo, workflow 3). A host on this machine serves the
@@ -24,7 +24,7 @@ import { openCollapsedPanels, openSessionSectionsOnLoad } from './panels.mjs';
 import { waitForHistory } from './state-history.mjs';
 import { dismissWelcome } from './welcome.mjs';
 
-export const SUO_CELLS = 561_947;
+export const SUO_CELLS = 560_646;
 export const SUO_NAME = 'Developing human immune system (Suo)';
 /** Suo's Zarr folder in the datasets checkout. */
 export const SUO_STORE = path.join(DATASETS, SAMPLES.suo);
@@ -39,16 +39,10 @@ function saidAtSuo() {
   expect(test.info().tags, `a test that opens Suo is tagged ${SUO_TAG}`).toContain(SUO_TAG);
 }
 
-/** The datasets' host with Suo's store held in memory; the caller stops it (`stopServing`). */
+/** The datasets' host with Suo's store held in memory; the caller stops it (`datasets-host.mjs` `stopServing`). */
 export function serveSuo() {
   saidAtSuo();
   return serveDatasets({ held: [SAMPLES.suo] });
-}
-
-/** Stop a host `serveSuo` (or `serveDatasets`) started, its open connections with it. */
-export async function stopServing(server) {
-  server.closeAllConnections();
-  await new Promise(resolve => server.close(resolve));
 }
 
 /**
@@ -99,6 +93,35 @@ export async function openSuo(page, server, { context = null, isolated = null, d
   await openEveryCell(page);
   if (panels) await openCollapsedPanels(page);
   if (isolated !== null) expect(await page.evaluate(() => globalThis.crossOriginIsolated), 'the page shares memory with its workers').toBe(isolated);
+}
+
+/** The requests `requestMsDriven` times: enough that one slow answer moves their mean by nothing. */
+const TIMED_REQUESTS = 2000;
+/** The requests a pass keeps under way to a host of this machine (`formats/io/link.js` `backgroundConcurrency`). */
+const PASS_REQUESTS_AT_ONCE = 5;
+
+/**
+ * What a request of a pass takes the browser as the tests drive it, in
+ * milliseconds between the ends of two: chunks of Suo's matrix, asked for as
+ * many at once as a pass asks. The driver hears of every request a page
+ * makes, which costs each more than it takes a person's browser, the one a
+ * price is made for: a run that asks for tens of thousands is held to its
+ * price with that difference added.
+ *
+ * @param {import('@playwright/test').Page} page - With Suo open, at rest
+ * @param {import('node:http').Server} server
+ * @returns {Promise<number>}
+ */
+export function requestMsDriven(page, server) {
+  return page.evaluate(async ([chunks, requests, atOnce]) => {
+    let next = 0;
+    const ask = async () => {
+      while (next < requests) await (await fetch(`${chunks}${next++}`)).arrayBuffer();
+    };
+    const from = performance.now();
+    await Promise.all(Array.from({ length: atOnce }, ask));
+    return (performance.now() - from) / requests;
+  }, [`http://127.0.0.1:${server.address().port}/${SAMPLES.suo}/X/data/`, TIMED_REQUESTS, PASS_REQUESTS_AT_ONCE]);
 }
 
 /**

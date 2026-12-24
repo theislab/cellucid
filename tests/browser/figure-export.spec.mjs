@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { expect, test } from './helpers/test.mjs';
 import { expectDownloadNamed } from './helpers/downloads.mjs';
+import { expectPdfOfSvg } from './helpers/figure-files.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
@@ -11,6 +12,7 @@ import { decodePng } from './helpers/png-pixels.mjs';
 import { comparePixels, pixelParityVerdict } from './helpers/pixel-parity.mjs';
 import { pageRenderer, untilSame } from './helpers/settled-frame.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
+import { keepCanvasInMemory } from './helpers/canvas-in-memory.mjs';
 import {
   VECTOR_DATASET,
   expectVelocityBuilt,
@@ -174,9 +176,9 @@ async function openFigureExport(page, acceptance) {
     'aria-label',
     'PNG DPI',
   );
-  await expect(page.getByLabel('SVG point strategy')).toHaveAttribute(
+  await expect(page.getByLabel('Vector point strategy')).toHaveAttribute(
     'aria-label',
-    'SVG point strategy',
+    'Vector point strategy',
   );
   await expect(page.getByLabel('Optimized vector target points')).toHaveAttribute(
     'aria-label',
@@ -199,7 +201,7 @@ async function exportOne({
 }) {
   await page.getByLabel('Download format').selectOption(mode);
   if (strategy !== null) {
-    await page.getByLabel('SVG point strategy').selectOption(strategy);
+    await page.getByLabel('Vector point strategy').selectOption(strategy);
   }
   await resetExportProbe(page);
 
@@ -209,12 +211,13 @@ async function exportOne({
   await expect(page.locator('#figure-export-btn')).toHaveText('Export');
   expect(await download.failure()).toBeNull();
 
-  const extension = mode === 'png' ? 'png' : 'svg';
+  const extension = mode;
+  const contentType = { png: 'image/png', svg: 'image/svg+xml', pdf: 'application/pdf' }[mode];
   const outputPath = testInfo.outputPath(`${artifactLabel}.${extension}`);
   await download.saveAs(outputPath);
   await testInfo.attach(`${artifactLabel}.${extension}`, {
     path: outputPath,
-    contentType: extension === 'png' ? 'image/png' : 'image/svg+xml',
+    contentType,
   });
 
   const bytes = await readFile(outputPath);
@@ -225,7 +228,7 @@ async function exportOne({
   expect(downloadEvents).toHaveLength(1);
   expect(downloadEvents[0]).toEqual({
     kind: 'download-url',
-    type: extension === 'png' ? 'image/png' : 'image/svg+xml',
+    type: contentType,
     size: bytes.length,
   });
   await expectDownloadNamed(download, new RegExp(`^[A-Za-z0-9._-]+\\.${extension}$`));
@@ -308,7 +311,7 @@ function assertCurrentMetadata(metadata, {
   });
   expect(metadata.view).toBeUndefined();
   expect(metadata.filters).toBeUndefined();
-  // The figure's width in figure pixels (1/96 inch: 120 mm is 454), which it fills; no box height.
+  // The figure's width in figure pixels (1/96 inch: 120 mm is 454), which it fills; its height is its plots'.
   expect(metadata.export).toMatchObject({
     format,
     width: 454,
@@ -323,7 +326,7 @@ function assertCurrentMetadata(metadata, {
 /**
  * The PNG size of the 120 mm export these tests make, as the product derives
  * it: the figure fills 454 figure pixels (120 mm at 1/96 inch) exactly, at
- * the height `fillSingleViewWidth` (`utils/layout.js`) lays out for the live
+ * the height `fillSingleViewFigure` (`utils/layout.js`) lays out for the live
  * view's aspect and the panel's title, axes and legend: the axes' margins
  * come from their measured tick labels and the panel's text sizes, in points
  * (`planFigureAxes`), so they are read from the panel and the live view
@@ -334,15 +337,16 @@ async function expectedPngSize(page) {
     const { figureSourceAspect } = await import(
       '/assets/js/app/ui/modules/figure-export/utils/plot-fit.js'
     );
-    const { fillSingleViewWidth } = await import(
+    const { fillSingleViewFigure } = await import(
       '/assets/js/app/ui/modules/figure-export/utils/layout.js'
     );
     const { figurePxOfPt } = await import(
       '/assets/js/app/exports/figure/figure-size.js'
     );
-    const { computeSourceAxisBounds, figureViewHasAxes } = await import(
+    const { computeSourceAxisBounds, figureAxisTitles, figureViewHasAxes } = await import(
       '/assets/js/app/ui/modules/figure-export/components/axes-builder.js'
     );
+    const { representationComponentNames } = await import('/assets/js/data/representation-names.js');
     const state = window._cellucidState;
     const { renderState, cameraState, dimensionLevel } = window._cellucidViewer.getPresentedViewState('live');
     const value = id => document.getElementById(id).value;
@@ -359,15 +363,19 @@ async function expectedPngSize(page) {
     }) : null;
     const field = state.getFieldForView('live');
     const includeLegend = document.getElementById('figure-export-legend').checked;
-    const layout = fillSingleViewWidth({
+    const layout = fillSingleViewFigure({
       width: 454,
+      height: null,
       plotAspect,
       title: value('figure-export-title'),
       titleFontSizePx: number('figure-export-title-font-size'),
       axes: bounds === null ? null : {
         bounds,
-        xLabel: value('figure-export-xlabel'),
-        yLabel: value('figure-export-ylabel'),
+        // An empty box titles the axis by the live view's component.
+        ...figureAxisTitles(
+          { xLabel: value('figure-export-xlabel'), yLabel: value('figure-export-ylabel') },
+          representationComponentNames(state.dimensionManager.getLayout(state.getViewLayoutKey('live')))
+        ),
         tickFontPx: number('figure-export-tick-font-size'),
         labelFontPx: number('figure-export-axis-font-size'),
       },
@@ -502,9 +510,7 @@ test('figure-export UI teardown aborts a pending renderer without download or te
 
   expect(downloads).toEqual([]);
   await expect(
-    page.locator('.notification-message').filter({
-      hasText: /Rendering .*PNG|Export complete|Export failed|Exported \d+ file/,
-    })
+    page.locator('.notification').filter({ hasText: /Export the figure|Export failed|Exported \d+ file/ })
   ).toHaveCount(0);
   expect(productErrors).toEqual([]);
 });
@@ -680,14 +686,14 @@ function readStoredZipEntries(bytes) {
   return entries;
 }
 
-test('exports PNG and every SVG strategy through the visible UI, then again in the sculpted shader quality and in density ink', async ({
+test('exports PNG and every vector strategy as SVG and PDF through the visible UI, then again in the sculpted shader quality and in density ink', async ({
   page,
 }, testInfo) => {
   const productErrors = observeProductErrors(page);
   await installExportProbe(page);
   await openFigureExport(page, `figure-export-artifacts-${testInfo.project.name}`);
 
-  await test.step('exports PNG and every explicit SVG strategy through the visible UI', async () => {
+  await test.step('exports PNG and every explicit strategy through the visible UI', async () => {
     const png = await exportOne({
       page,
       testInfo,
@@ -724,12 +730,52 @@ test('exports PNG and every SVG strategy through the visible UI, then again in t
         artifactLabel: `${testInfo.project.name}-figure-export-${strategy}`,
       });
       assertSvgArtifact(svg.bytes, strategy);
+      const pdf = await exportOne({ page, testInfo, mode: 'pdf', strategy, artifactLabel: `${testInfo.project.name}-figure-export-${strategy}` });
+      const read = await expectPdfOfSvg(page, { svg: svg.bytes.toString('utf8'), pdf: pdf.bytes, name: `view ${strategy}` });
+      expect(read.pictures.length > 0, 'its points are a picture in Hybrid alone').toBe(strategy === 'hybrid');
     }
 
     expect(productErrors).toEqual([]);
   });
 
-  await test.step('exports the sculpted shader quality as PNG and every SVG strategy', async () => {
+  await test.step('a height typed is the file\'s, in PNG and SVG; one too small for the figure is said', async () => {
+    const readout = page.locator('.figure-export-size-readout');
+    const typeHeight = async mm => {
+      await page.getByRole('button', { name: /^Framing\b/ }).click();
+      await page.getByLabel('Figure height (mm)').fill(mm);
+    };
+    const openDownload = () => page.getByRole('button', { name: /^Download\b/ }).click();
+    const said = page.locator('#notification-center');
+    const exported = async (mode, strategy) => {
+      const { bytes } = await exportOne({ page, testInfo, mode, strategy, artifactLabel: `${testInfo.project.name}-figure-height-${mode}` });
+      return bytes;
+    };
+    await typeHeight('90');
+    await expect(readout).toHaveText('120 × 90 mm');
+    await openDownload();
+    const png = await exported('png', null);
+    // 120 × 90 mm is 454 × 340 figure pixels (1/96 inch), at 300 dpi.
+    expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([Math.round(454 * 300 / 96), Math.round(340 * 300 / 96)]);
+    const svg = (await exported('svg', 'full-vector')).toString('utf8');
+    const [, width, height, viewBox] = /^<svg [^>]*\bwidth="([\d.]+)mm" height="([\d.]+)mm" viewBox="([^"]+)"/.exec(svg);
+    expect(viewBox).toBe('0 0 454 340');
+    expect(Math.abs(Number(width) - 120)).toBeLessThan(0.15);
+    expect(Math.abs(Number(height) - 90)).toBeLessThan(0.15);
+    await expect(said).not.toContainText('larger than asked');
+
+    // Ten millimetres hold no plot with its axes: the figure is as high as they need, and says so.
+    await typeHeight('10');
+    await openDownload();
+    const larger = await exported('png', null);
+    expect(larger.readUInt32BE(20)).toBeGreaterThan(Math.round(38 * 300 / 96));
+    await expect(said).toContainText(/Exported 1 file: \d+ × \d+ mm, larger than asked/);
+    await typeHeight('');
+    await expect(readout).toHaveText('120 mm wide · height from its plot');
+    await openDownload();
+    expect(productErrors).toEqual([]);
+  });
+
+  await test.step('exports the sculpted shader quality as PNG and every vector strategy', async () => {
     // Sculpted draws opaque points whose depth-pass edge is a multisample
     // coverage mask, and fogs by mixing toward the paper; the export runs the
     // same programs and state, so it must complete in every format.
@@ -783,14 +829,14 @@ test('exports PNG and every SVG strategy through the visible UI, then again in t
     assertSvgArtifact(hybrid.bytes, 'hybrid');
     for (const strategy of ['full-vector', 'optimized-vector']) {
       await page.getByLabel('Download format').selectOption('svg');
-      await page.getByLabel('SVG point strategy').selectOption(strategy);
+      await page.getByLabel('Vector point strategy').selectOption(strategy);
       await resetExportProbe(page);
       await page.locator('#figure-export-btn').click();
       const blocked = page.locator('.figure-export-warning');
       await expect(blocked).toHaveCount(1);
       await expect(blocked).toContainText('Density ink');
       await expect(blocked).toContainText('Hybrid');
-      await page.locator('.figure-export-modal-actions .btn:not(.btn-primary)').click();
+      await page.locator('.figure-export-modal .app-dialog-actions').getByRole('button', { name: 'Back' }).click();
       await expect(blocked).toHaveCount(0);
       expect((await page.evaluate(() => [...window.__figureExportAcceptance.events])).filter(event => event.kind === 'download-url')).toEqual([]);
     }
@@ -799,9 +845,10 @@ test('exports PNG and every SVG strategy through the visible UI, then again in t
 });
 
 /**
- * The pane of the live view as the screen drew it, once every frame has
- * settled, or drawn again (`redrawViewer`) where `again`: the drawing
- * buffer's pixels, top row first, and the pane's size.
+ * The pane of the live view beside the sidebar, as the screen drew it, once
+ * every frame has settled, or drawn again (`redrawViewer`) where `again`: the
+ * drawing buffer's pixels, top row first, and the size of that part, which is
+ * what a figure holds.
  */
 async function paneOnScreen(page, again) {
   const pane = await page.evaluate(async redraw => {
@@ -809,19 +856,37 @@ async function paneOnScreen(page, again) {
     const viewer = window._cellucidViewer;
     const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
     while (!viewer.getFrameScheduleState().settled) await frame();
-    const { viewportWidth: width, viewportHeight: height } = viewer.getPresentedViewState('live').renderState;
+    const { viewportWidth: whole, viewportHeight: height, coveredLeft: left } = viewer.getPresentedViewState('live').renderState;
     const gl = viewer.getGLContext();
-    if (gl.drawingBufferWidth !== width || gl.drawingBufferHeight !== height) {
-      throw new Error(`The live pane is ${width}×${height} of a ${gl.drawingBufferWidth}×${gl.drawingBufferHeight} buffer.`);
+    if (gl.drawingBufferWidth !== whole || gl.drawingBufferHeight !== height || !Number.isInteger(left)) {
+      throw new Error(`The live pane is ${whole}×${height}, ${left} of it covered, of a ${gl.drawingBufferWidth}×${gl.drawingBufferHeight} buffer.`);
     }
     const pixels = redraw ? await redrawnViewerPixels(viewer) : readViewerPixels(viewer);
-    const rows = new Uint8Array(pixels.length);
-    for (let y = 0; y < height; y++) rows.set(pixels.subarray((height - 1 - y) * width * 4, (height - y) * width * 4), y * width * 4);
+    const width = whole - left;
+    const rows = new Uint8Array(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      const from = (height - 1 - y) * whole;
+      rows.set(pixels.subarray((from + left) * 4, (from + whole) * 4), y * width * 4);
+    }
     let binary = '';
     for (let at = 0; at < rows.length; at += 0x8000) binary += String.fromCharCode(...rows.subarray(at, at + 0x8000));
     return { width, height, rgba: btoa(binary) };
   }, again);
   return { width: pane.width, height: pane.height, rgba: Buffer.from(pane.rgba, 'base64') };
+}
+
+/** Hidden, no part of the pane lies under the sidebar: a figure of it then starts at the pane's own first pixel. */
+async function showSidebar(page, shown) {
+  await page.evaluate(async value => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    const outcome = await getActions().dispatch('layout.sidebar.show', { shown: value });
+    if (outcome.error) throw new Error(outcome.error);
+  }, shown);
+  if (shown) return;
+  await expect.poll(() => page.evaluate(() => {
+    const viewer = window._cellucidViewer;
+    return viewer.getFrameScheduleState().settled && viewer.getPresentedViewState('live').renderState.coveredLeft;
+  })).toBe(0);
 }
 
 /**
@@ -835,7 +900,7 @@ async function figurePlotOf(page, pane) {
     if (outcome.error) throw new Error(outcome.error);
     return outcome.outcome;
   }, [pane.width, pane.height]);
-  expect(picture.plot, 'the plot is the pane\'s size').toEqual({ width: pane.width, height: pane.height });
+  expect(picture.plot, 'the plot is the size of the pane\'s part beside the sidebar').toEqual({ width: pane.width, height: pane.height });
   const image = decodePng(Buffer.from(picture.png, 'base64'));
   const left = (image.width - pane.width) / 2;
   const top = (image.height - pane.height) / 2;
@@ -854,7 +919,7 @@ async function figurePlotOf(page, pane) {
   return plot;
 }
 
-test('a figure of a pane is the pane\'s bytes in every look, drawn in the worker or on the page, the ink by colours and by values', async ({
+test('a figure of a pane is the pane\'s bytes in every look, drawn in the worker or on the page, the ink by colours and by values, with its centroids and edges', async ({
   page,
 }) => {
   test.setTimeout(420_000);
@@ -876,8 +941,25 @@ test('a figure of a pane is the pane\'s bytes in every look, drawn in the worker
     viewer.setAdaptiveLOD(false);
     viewer.setShowCentroidPoints(false, 'live');
     viewer.setShowCentroidLabels(false, 'live');
+    // The orbit compass is a navigation aid, which no figure carries: the
+    // pane is compared without it in the orbit mode of 3-D.
+    viewer.setShowOrbitAnchor(false);
+    // The fixture's map is flat; its latent space of three columns is the one in 3-D.
+    const { compareEmbeddingRefs } = await import('/assets/js/data/data-mapping.js');
+    const { enabled, defaults } = window._cellucidState.getDataMapping().embeddings;
+    const deep = { key: 'latent_space', columns: [0, 1, 2] };
+    const mapped = await getActions().dispatch('mapping.set', {
+      embeddings: { enabled: [...enabled, deep].sort(compareEmbeddingRefs), defaults: { ...defaults, '3d': deep } },
+    });
+    if (mapped.error) throw new Error(mapped.error);
     return (await import('/assets/js/rendering/shader-quality.js')).SHADER_QUALITIES;
   });
+  const showDimension = dimension => page.evaluate(async wanted => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    const outcome = await getActions().dispatch('view.embedding.default', { view: 'View 1', dimension: wanted });
+    if (outcome.error) throw new Error(outcome.error);
+  }, dimension);
+  await showDimension(3);
   const colorBy = field => page.evaluate(async key => {
     const { getActions } = await import('/assets/js/app/actions/index.js');
     return (await getActions().dispatch('color.by', { field: { source: 'obs', key } })).outcome;
@@ -930,7 +1012,8 @@ test('a figure of a pane is the pane\'s bytes in every look, drawn in the worker
     }
   };
 
-  // Drawn where the export draws it (the worker, where it has WebGL2).
+  await showSidebar(page, false);
+  // The whole pane, drawn where the export draws it (the worker, where it has WebGL2).
   await everyLook('where measured');
   expect(typeof await placement()).toBe('boolean');
   // Drawn on the page, as where a worker has no WebGL2.
@@ -939,24 +1022,224 @@ test('a figure of a pane is the pane\'s bytes in every look, drawn in the worker
   ).setFigureExportWorkerWebgl2(false));
   expect(await placement()).toBe(true);
   await everyLook('on the page');
+
+  // The centroids as the pane draws them: among the cells in 3-D, over them in 2-D, in a point look and the ink.
+  await page.evaluate(() => window._cellucidViewer.setShowCentroidPoints(true, 'live'));
+  for (const dimension of [3, 2]) {
+    await showDimension(dimension);
+    for (const look of ['full', 'sculpted', 'ink']) {
+      await page.evaluate(async quality => {
+        const { getActions } = await import('/assets/js/app/actions/index.js');
+        const outcome = await getActions().dispatch('setting.set', { setting: 'hp-shader-quality', value: quality });
+        if (outcome.error) throw new Error(outcome.error);
+      }, look);
+      await colorBy('cell_type');
+      await parity(`${dimension}-D, ${look}, the centroids`);
+    }
+  }
+
+  // The connectivity edges as the pane draws them: over the cells, under the
+  // centroids, each at its strength's opacity and, in 3-D, through the fog.
+  await page.evaluate(async () => {
+    const { edgePayloadOf } = await import('/tests/browser/helpers/viewer-payloads.mjs');
+    const viewer = window._cellucidViewer;
+    const cells = viewer.getPointCount();
+    // Each cell to the next: lines across the whole pane, at four strengths.
+    const sources = Uint32Array.from({ length: cells - 1 }, (_value, cell) => cell);
+    const destinations = Uint32Array.from({ length: cells - 1 }, (_value, cell) => cell + 1);
+    const strengths = Float32Array.from({ length: cells - 1 }, (_value, edge) => 0.25 + 0.25 * (edge % 4));
+    viewer.setupEdgesV2(edgePayloadOf(sources, destinations, strengths, cells));
+    viewer.setShowConnectivity(true);
+  });
+  for (const dimension of [2, 3]) {
+    await showDimension(dimension);
+    for (const look of ['full', 'sculpted', 'ink']) {
+      await page.evaluate(async quality => {
+        const { getActions } = await import('/assets/js/app/actions/index.js');
+        const outcome = await getActions().dispatch('setting.set', { setting: 'hp-shader-quality', value: quality });
+        if (outcome.error) throw new Error(outcome.error);
+      }, look);
+      await colorBy('cell_type');
+      expect(await page.evaluate(() => window._cellucidViewer.getFigureConnectivityEdges('live')?.shownCount ?? 0)).toBeGreaterThan(100);
+      await parity(`${dimension}-D, ${look}, the connectivity edges`);
+    }
+  }
+  // And drawn where the export draws it, as the records of its edges cross to the worker.
+  await page.evaluate(async () => (
+    await import('/assets/js/app/ui/modules/figure-export/utils/figure-export-worker-client.js')
+  ).setFigureExportWorkerWebgl2(null));
+  await parity('3-D, ink, the connectivity edges where measured');
   expect(productErrors).toEqual([]);
 });
 
-test('the preview draws the density ink as the file does: its plot is the figure\'s pass of every cell at the preview\'s pixels, framed outside', async ({
+/**
+ * Show the open dataset as the smoke cloud, holding still: from the smallest
+ * volume and noise, which are quick to make, once the noise is there.
+ */
+async function showStillSmoke(page) {
+  await setSliders(page, { 'smoke-grid': '0', 'noise-resolution': '0', 'smoke-speed': '0' });
+  await page.locator('#render-mode').evaluate(select => {
+    select.value = 'smoke';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await page.waitForFunction(() => window._cellucidViewer.hasSmokeVolume() && window._cellucidViewer.getPresentedSmoke() !== null);
+}
+
+/** Move sliders of the sidebar (`{id: value}`), as a drag's last input event does. */
+async function setSliders(page, values) {
+  for (const [id, value] of Object.entries(values)) {
+    await page.locator(`#${id}`).evaluate((input, next) => {
+      input.value = next;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }, value);
+  }
+}
+
+test('a figure of the smoke cloud is the screen\'s bytes, in PNG and Hybrid SVG, and circles are blocked', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(240_000);
+  const productErrors = observeProductErrors(page);
+  await installExportProbe(page);
+  await openFigureExport(page, `figure-export-smoke-${testInfo.project.name}`);
+  await page.evaluate(() => {
+    const viewer = window._cellucidViewer;
+    viewer.setShowOrbitAnchor(false);
+    // What the points are drawn with and the cloud is not: a figure of it holds none.
+    viewer.setShowCentroidPoints(true, 'live');
+    viewer.setShowCentroidLabels(false, 'live');
+  });
+  await showSidebar(page, false);
+  await showStillSmoke(page);
+  // Marched straight into the frame (1.00×), and into a smaller target and upsampled (0.50×).
+  for (const [slider, shown] of [['100', '1.00×'], ['33', '0.50×']]) {
+    await setSliders(page, { 'cloud-resolution': slider });
+    await expect(page.locator('#cloud-resolution-display')).toHaveText(shown);
+    for (const [background, paper] of [['white', 255], ['black', 0]]) {
+      await page.evaluate(async value => {
+        const { getActions } = await import('/assets/js/app/actions/index.js');
+        const outcome = await getActions().dispatch('setting.set', { setting: 'background-select', value });
+        if (outcome.error) throw new Error(outcome.error);
+      }, background);
+      const label = `${shown} on ${background}`;
+      const { verdict, captures: [pane] } = await untilSame({
+        draw: async round => {
+          const drawn = await paneOnScreen(page, round > 0);
+          return [drawn, await figurePlotOf(page, drawn)];
+        },
+        compare: ([drawn, figure]) => pixelParityVerdict(comparePixels(drawn.rgba, figure, drawn.width), label),
+        timeout: test.info().config.metadata.expectTimeoutMs,
+        renderer: await pageRenderer(page),
+      });
+      let clouded = 0;
+      for (let at = 0; at < pane.rgba.length; at += 4) if (pane.rgba[at] !== paper || pane.rgba[at + 1] !== paper || pane.rgba[at + 2] !== paper) clouded += 1;
+      expect(clouded, `${label}: the pane holds the cloud`).toBeGreaterThan(100);
+      expect(verdict, `${label}: the figure is the pane's bytes`).toBeNull();
+    }
+  }
+  // The files a person downloads: the PNG, and the Hybrid SVG with the cloud as its image.
+  await showSidebar(page, true);
+  await resetExportProbe(page);
+  const png = await exportOne({ page, testInfo, mode: 'png', strategy: null, artifactLabel: `${testInfo.project.name}-smoke` });
+  assertPngArtifact(png.bytes, await expectedPngSize(page));
+  const hybrid = await exportOne({ page, testInfo, mode: 'svg', strategy: 'hybrid', artifactLabel: `${testInfo.project.name}-smoke-hybrid` });
+  assertSvgArtifact(hybrid.bytes, 'hybrid');
+  const svg = hybrid.bytes.toString('utf8');
+  expect(svg).toContain('Drawn as a volumetric smoke cloud');
+  expect(svg, 'neither the cells nor their centroids').not.toContain('<circle');
+  for (const strategy of ['full-vector', 'optimized-vector']) {
+    await page.getByLabel('Download format').selectOption('svg');
+    await page.getByLabel('Vector point strategy').selectOption(strategy);
+    await resetExportProbe(page);
+    await page.locator('#figure-export-btn').click();
+    const blocked = page.locator('.figure-export-warning');
+    await expect(blocked).toHaveCount(1);
+    await expect(blocked).toContainText('smoke cloud');
+    await expect(blocked).toContainText('Hybrid');
+    await page.locator('.figure-export-modal .app-dialog-actions').getByRole('button', { name: 'Back' }).click();
+    await expect(blocked).toHaveCount(0);
+    expect((await page.evaluate(() => [...window.__figureExportAcceptance.events])).filter(event => event.kind === 'download-url')).toEqual([]);
+  }
+  // A figure asked as a filter hides cells, frames before the cloud on screen is built again, is of the cloud of the cells left.
+  const [every, asked, left] = (await page.evaluate(async () => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    const picture = async () => (await getActions().dispatch('view.picture', { source: 'figure', width: 320, height: 240 })).outcome.png;
+    const before = await picture();
+    const during = new Promise(resolve => {
+      const off = window._cellucidState.on('visibility:changed', () => {
+        off();
+        resolve(picture());
+      });
+    });
+    await getActions().dispatch('filter.category.visibility', { field: { source: 'obs', key: 'cell_type' }, categories: ['beta'], visible: false });
+    const pictures = [before, await during];
+    for (let frame = 0; frame < 3; frame++) await new Promise(resolve => requestAnimationFrame(resolve));
+    return [...pictures, await picture()];
+  })).map(png => decodePng(Buffer.from(png, 'base64')).pixels);
+  expect(Buffer.compare(left, every), 'the filter changes the cloud').not.toBe(0);
+  expect(Buffer.compare(asked, left), 'the cloud of the cells left').toBe(0);
+  // A panel of the figure page keeps the picture it has once the cloud, which is drawn and not copied, is another, and says so.
+  const [panel] = await page.evaluate(async () => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    const act = async (type, params) => (await getActions().dispatch(type, params)).outcome;
+    await act('figure.panel.add', { panel: 'cloud' });
+    await act('filter.category.visibility', { field: { source: 'obs', key: 'cell_type' }, categories: ['beta'], visible: true });
+    for (let frame = 0; frame < 3; frame++) await new Promise(resolve => requestAnimationFrame(resolve));
+    await act('figure.page.set', { width: 90 });
+    return (await act('figure.page.get', {})).rows[0].panels;
+  });
+  expect(panel.notes.join(' ')).toContain('draw it again');
+  await page.getByRole('button', { name: 'Close the figure page' }).click();
+  // The centroid labels, which a figure of the cloud holds too, follow its camera on screen: where they stand for the points.
+  const labelsAfter = change => page.evaluate(async (next) => {
+    const viewer = window._cellucidViewer;
+    if (next === 'shown') viewer.setShowCentroidLabels(true, 'live');
+    if (next === 'zoomed') {
+      const camera = viewer.getCameraState();
+      viewer.setCameraState({ ...camera, orbit: { ...camera.orbit, radius: camera.orbit.radius * 0.8, targetRadius: camera.orbit.targetRadius * 0.8 } });
+    }
+    if (next === 'points') {
+      const mode = document.getElementById('render-mode');
+      mode.value = 'points';
+      mode.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  }, change).then(() => waitForPageAtRest(page)).then(() => page.locator('#label-layer .centroid-label').evaluateAll(
+    elements => elements.map(({ textContent, style }) => [textContent, style.display, style.left, style.top])
+  ));
+  const shownLabels = await labelsAfter('shown');
+  expect(shownLabels.some(([, display]) => display === 'block'), 'the cloud is drawn with its labels').toBe(true);
+  const zoomed = await labelsAfter('zoomed');
+  expect(zoomed, 'the labels moved with the camera').not.toEqual(shownLabels);
+  expect(await labelsAfter('points'), 'the same places over the points').toEqual(zoomed);
+  expect(productErrors).toEqual([]);
+});
+
+// Neither look is made of dots: the ink and the cloud are densities of every cell.
+for (const { look, acceptance, show } of [
+  {
+    look: 'density ink',
+    acceptance: 'figure-export-preview-ink',
+    show: page => page.evaluate(async () => {
+      const { getActions } = await import('/assets/js/app/actions/index.js');
+      const outcome = await getActions().dispatch('setting.set', { setting: 'hp-shader-quality', value: 'ink' });
+      if (outcome.error) throw new Error(outcome.error);
+    }),
+  },
+  { look: 'smoke cloud', acceptance: 'figure-export-preview-smoke', show: showStillSmoke },
+]) test(`the preview draws the ${look} as the file does: its plot is the figure's pass of every cell at the preview's pixels, framed outside`, async ({
   page,
 }) => {
   test.setTimeout(180_000);
-  // The ink is a density of every cell: the preview draws it through the
-  // figure's own point pass, not as sampled dots. Its plot, found by the
+  // The preview draws the look through the figure's own point pass, not as
+  // sampled dots. Its plot, found by the
   // frame drawn just outside it, is the pixels of a figure's plot of the same
   // size, byte for byte.
   const productErrors = observeProductErrors(page);
-  await openFigureExport(page, 'figure-export-preview-ink');
+  await openFigureExport(page, acceptance);
   await page.evaluate(async () => {
     const { getActions } = await import('/assets/js/app/actions/index.js');
     for (const [type, params] of [
       ['setting.set', { setting: 'background-select', value: 'white' }],
-      ['setting.set', { setting: 'hp-shader-quality', value: 'ink' }],
       ['figure-export.set', {
         background: 'white', include_axes: false, include_legend: false, show_orientation: false,
         title_follows_dataset: false, title: '', emphasize_selection: false,
@@ -970,6 +1253,8 @@ test('the preview draws the density ink as the file does: its plot is the figure
     viewer.setShowCentroidPoints(false, 'live');
     viewer.setShowCentroidLabels(false, 'live');
   });
+  // The preview is open already: it follows the view into the look.
+  await show(page);
   await expect(page.locator('.figure-export-preview-status')).toHaveText('Preview: every visible cell');
   const canvas = page.locator('canvas.figure-export-preview');
   // The plot: inside the longest runs of the frame's colour (the ring's top and bottom rows), and what it holds.
@@ -1005,9 +1290,9 @@ test('the preview draws the density ink as the file does: its plot is the figure
     }
     return { rect, framed: ring.every(Boolean), inked, rgba };
   });
-  // The preview's plot once the ink has landed in it.
+  // The preview's plot once the look has landed in it.
   const landed = async () => {
-    await expect.poll(async () => (await previewPlot())?.inked ?? 0, 'the ink lands in the preview').toBeGreaterThan(100);
+    await expect.poll(async () => (await previewPlot())?.inked ?? 0, `the ${look} lands in the preview`).toBeGreaterThan(100);
     return previewPlot();
   };
   const shown = await landed();
@@ -1066,33 +1351,57 @@ test('the preview draws the density ink as the file does: its plot is the figure
       expect(again.rect, 'the preview\'s plot where it was').toEqual(shown.rect);
       return [again, plotOf(await pictureIn(box))];
     },
-    compare: ([preview, plot]) => pixelParityVerdict(comparePixels(Buffer.from(preview.rgba), plot, width), 'the preview\'s ink and the figure\'s'),
+    compare: ([preview, plot]) => pixelParityVerdict(comparePixels(Buffer.from(preview.rgba), plot, width), `the preview's ${look} and the figure's`),
     timeout: test.info().config.metadata.expectTimeoutMs,
     renderer: await pageRenderer(page),
   });
   expect(verdict).toBeNull();
+  if (look === 'smoke cloud') {
+    // A picture a later one replaced fails late (held here): what the preview says is the later one's.
+    await page.evaluate(() => {
+      const make = window.createImageBitmap;
+      window.__pictureAsked = new Promise(asked => {
+        window.createImageBitmap = () => {
+          window.createImageBitmap = make;
+          return new Promise((_resolve, reject) => { asked({ fail: () => reject(new Error('A picture replaced long ago.')) }); });
+        };
+      });
+    });
+    await showPreview(false);
+    await showPreview(true);
+    await page.evaluate(async () => { await window.__pictureAsked; });
+    await showPreview(false);
+    await showPreview(true);
+    await landed();
+    await page.evaluate(async () => { (await window.__pictureAsked).fail(); });
+    await waitForPageAtRest(page);
+    await expect(page.locator('.figure-export-preview-status')).toHaveText('Preview: every visible cell');
+  }
   expect(productErrors).toEqual([]);
 });
 
-test('the export follows the viewer: its grid in the preview and the file, edges named before anything is written', async ({
+test('a figure is on white until Match viewer, and the preview and the file carry the viewer\'s grid and its connectivity edges', async ({
   page,
 }, testInfo) => {
   const productErrors = observeProductErrors(page);
   await installExportProbe(page);
   await openFigureExport(page, `figure-export-gates-${testInfo.project.name}`);
   // The preview's drawing, counted on its own context: its frames (each
-  // clears the canvas) and the lines stroked in the latest one.
+  // clears the canvas), and the lines stroked and the images drawn in the
+  // latest one.
   await page.locator('canvas.figure-export-preview').evaluate(canvas => {
     const context = canvas.getContext('2d');
-    const drawn = { frames: 0, strokes: 0 };
+    const drawn = { frames: 0, strokes: 0, images: 0 };
     window.__previewDrawn = drawn;
     const clear = context.clearRect.bind(context);
     context.clearRect = (...args) => {
-      if (args[2] >= canvas.width && args[3] >= canvas.height) { drawn.frames += 1; drawn.strokes = 0; }
+      if (args[2] >= canvas.width && args[3] >= canvas.height) { drawn.frames += 1; drawn.strokes = 0; drawn.images = 0; }
       return clear(...args);
     };
     const stroke = context.stroke.bind(context);
     context.stroke = (...args) => { drawn.strokes += 1; return stroke(...args); };
+    const drawImage = context.drawImage.bind(context);
+    context.drawImage = (...args) => { drawn.images += 1; return drawImage(...args); };
   });
   const previewDrawn = () => page.evaluate(() => ({ ...window.__previewDrawn }));
   const gridCheckbox = page.locator('#figure-export-reference-grid');
@@ -1120,7 +1429,31 @@ test('the export follows the viewer: its grid in the preview and the file, edges
     return (await getActions().dispatch('setting.set', { setting: 'background-select', value: 'grid' })).outcome !== undefined;
   })).toBe(true);
   await expect(page.locator('html')).toHaveAttribute('data-viewer-background', 'grid');
-  await expect(gridCheckbox).toBeChecked();
+
+  // White paper with nothing on it, until the person chooses what is on screen: the grid comes and goes with it.
+  const written = async paper => {
+    const svg = (await exportOne({
+      page, testInfo, mode: 'svg', strategy: 'full-vector', artifactLabel: `${testInfo.project.name}-on-${paper}`,
+    })).bytes.toString('utf8');
+    return { paper: svg.match(/<rect [^>]*fill="(#[0-9a-f]{6})"/)?.[1], grid: svg.includes('class="cellucid-reference-grid"') };
+  };
+  const background = page.locator('#figure-export-background');
+  const choose = async (value, checked) => {
+    await page.getByRole('button', { name: /^Style\b/ }).click();
+    await background.selectOption(value);
+    await expect(gridCheckbox).toBeChecked({ checked });
+    await page.getByRole('button', { name: /^Download\b/ }).click();
+  };
+  const screen = await page.evaluate(async () => (
+    await import('/assets/js/utils/hex-color.js')
+  ).hexOfRgb01(window._cellucidViewer.getRenderState().bgColor));
+  await expect(background).toHaveValue('white');
+  expect(await written('start')).toEqual({ paper: '#ffffff', grid: false });
+  await choose('viewer', true);
+  expect(await written('viewer')).toEqual({ paper: screen, grid: true });
+  await choose('white', false);
+  expect(await written('white')).toEqual({ paper: '#ffffff', grid: false });
+
   const includeGrid = on => gridCheckbox.evaluate((checkbox, checked) => {
     checkbox.checked = checked;
     checkbox.dispatchEvent(new Event('change', { bubbles: true }));
@@ -1131,6 +1464,13 @@ test('the export follows the viewer: its grid in the preview and the file, edges
   await page.getByLabel('Show preview').check();
   const plainStrokes = await strokesAfterChoosing(false);
   const gridStrokes = await strokesAfterChoosing(true);
+  // A press held on the plot moves nothing until the pointer does: what changes meanwhile is drawn.
+  const plot = await page.locator('#glcanvas').boundingBox();
+  await page.mouse.move(plot.x + plot.width * 0.7, plot.y + plot.height * 0.1);
+  await page.mouse.down();
+  expect(await strokesAfterChoosing(false), 'drawn while a press is held').toBe(plainStrokes);
+  await page.mouse.up();
+  expect(await strokesAfterChoosing(true)).toBe(gridStrokes);
 
   // The file (Download): with the grid and without it.
   await page.getByRole('button', { name: /^Download\b/ }).click();
@@ -1144,7 +1484,9 @@ test('the export follows the viewer: its grid in the preview and the file, edges
   expect(gridRules, 'the file\'s grid rules').toBeGreaterThan(20);
   expect(gridStrokes - plainStrokes, 'the preview strokes the grid the file carries').toBe(gridRules);
 
-  // Edges shown: the export says so before writing anything, and Back writes nothing.
+  // Edges shown: the preview draws the worker's sketch of them over its dots
+  // as soon as they are (the viewer says its panes' overlay changed), and
+  // the file draws each edge the pane shows as a line.
   await page.evaluate(async () => {
     const { edgePayloadOf } = await import('/tests/browser/helpers/viewer-payloads.mjs');
     const viewer = window._cellucidViewer;
@@ -1152,18 +1494,71 @@ test('the export follows the viewer: its grid in the preview and the file, edges
     const sources = Uint32Array.from({ length: cells - 1 }, (_value, cell) => cell);
     const destinations = Uint32Array.from({ length: cells - 1 }, (_value, cell) => cell + 1);
     viewer.setupEdgesV2(edgePayloadOf(sources, destinations, new Float32Array(cells - 1).fill(1), cells));
-    viewer.setShowConnectivity(true);
   });
+  const showEdges = async show => {
+    const before = await page.evaluate(shown => {
+      window._cellucidViewer.setShowConnectivity(shown);
+      return window.__previewDrawn.frames;
+    }, show);
+    await expect.poll(async () => (await previewDrawn()).frames).toBeGreaterThan(before);
+  };
+  const imagesDrawn = async () => (await previewDrawn()).images;
+  await page.getByRole('button', { name: /^Framing\b/ }).click();
+  expect(await imagesDrawn(), 'no edges, no sketch').toBe(0);
+  await showEdges(true);
+  await expect.poll(imagesDrawn, { message: 'the preview draws the edges' }).toBe(1);
+  await showEdges(false);
+  await expect.poll(imagesDrawn).toBe(0);
+  await showEdges(true);
+  await expect.poll(imagesDrawn).toBe(1);
+  const shown = await page.evaluate(() => window._cellucidViewer.getFigureConnectivityEdges('live').shownCount);
+  expect(shown).toBeGreaterThan(100);
+  await page.getByRole('button', { name: /^Download\b/ }).click();
   await resetExportProbe(page);
-  await page.locator('#figure-export-btn').click();
-  // One blocker, which a switch can lift (the edges' own), and nothing else.
-  const blocked = page.locator('.figure-export-warning');
-  await expect(blocked).toHaveCount(1);
-  await expect(page.locator('.figure-export-modal-actions .btn-primary')).toHaveCount(1);
-  await page.locator('.figure-export-modal-actions .btn:not(.btn-primary)').click();
-  await expect(blocked).toHaveCount(0);
-  expect((await page.evaluate(() => [...window.__figureExportAcceptance.events])).filter(event => event.kind === 'download-url')).toEqual([]);
+  const edgesSvg = (await exportOne({ page, testInfo, mode: 'svg', strategy: 'full-vector', artifactLabel: `${testInfo.project.name}-edges` })).bytes.toString('utf8');
+  const edgeGroup = edgesSvg.match(/<g class="cellucid-edges"[^>]*>(.*?)<\/g>/s);
+  expect(edgeGroup, 'the file holds the edges').not.toBeNull();
+  expect(edgeGroup[1].match(/<line /g)?.length, 'a line for each edge the pane shows').toBe(shown);
+  await expect(page.locator('.figure-export-warning')).toHaveCount(0);
   expect(productErrors).toEqual([]);
+});
+
+test('a background the preview cannot draw is said under it, once asked for, until Refresh', async ({ page }, testInfo) => {
+  await openFigureExport(page, `figure-export-no-look-${testInfo.project.name}`);
+  // From here a new canvas gets no WebGL2: the look's own context, which nothing has made yet.
+  await page.evaluate(async () => {
+    window.__refusedContexts = 0;
+    const { getContext } = HTMLCanvasElement.prototype;
+    HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
+      if (kind === 'webgl2') { window.__refusedContexts += 1; return null; }
+      return getContext.call(this, kind, ...rest);
+    };
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    await getActions().dispatch('setting.set', { setting: 'background-select', value: 'abyss-dark' });
+  });
+  // A painted look is drawn on its own paper only: on white its switch is off and says so.
+  const grid = page.locator('#figure-export-reference-grid');
+  await page.getByRole('button', { name: /^Style\b/ }).click();
+  await page.locator('#figure-export-background').selectOption('transparent');
+  await expect(grid).toBeDisabled();
+  await page.locator('#figure-export-background').selectOption('viewer');
+  await expect(grid).toBeEnabled();
+  await expect(grid).toBeChecked();
+  await page.getByRole('button', { name: /^Framing\b/ }).click();
+  await page.getByLabel('Show preview').check();
+  const note = page.locator('.figure-export-missing-note');
+  await expect(note).toHaveText('Drawn without the background.');
+  await expect(note).toHaveAttribute('title', /\S/);
+  await expect(page.locator('.figure-export-preview-status')).toHaveText(/^Preview sample: /);
+  const asked = () => page.evaluate(() => window.__refusedContexts);
+  const before = await asked();
+  // Redrawn by a choice the background does not depend on.
+  await page.getByLabel('Colorblind preview').selectOption('deuteranopia');
+  await waitForPageAtRest(page);
+  expect(await asked(), 'a redraw asks for nothing that failed').toBe(before);
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect.poll(asked).toBeGreaterThan(before);
+  await expect(note).toBeVisible();
 });
 
 test('the point pass drawn on the page equals the one drawn in the worker', async ({
@@ -1433,6 +1828,7 @@ test('the preview draws the vector field while the overlay shows it, and is the 
 }) => {
   const productErrors = observeProductErrors(page);
   await listVectorDataset(page);
+  await keepCanvasInMemory(page, 'canvas.figure-export-preview');
   await page.goto(
     `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=${VECTOR_DATASET.id}&acceptance=figure-export-preview-vector-field`,
     { waitUntil: 'domcontentloaded' },
@@ -1552,10 +1948,10 @@ test('figure-export modal confines focus and restores its exact invoker', async 
   // A modal <dialog>: the page behind it is inert, so Tab never reaches it
   // and the plot cannot take focus.
   expect(await page.locator('dialog.figure-export-modal').evaluate(dialog => dialog.matches(':modal'))).toBe(true);
-  const walk = await tabWalk(page, browserName, 'dialog.figure-export-modal', 4);
+  const walk = await tabWalk(page, browserName, 'dialog.figure-export-modal', 5);
   expectContained(walk, 'Tab');
   expect(walk.filter(stop => stop.inside).map(stop => stop.at))
-    .toEqual(expect.arrayContaining(['Last action', 'First action']));
+    .toEqual(expect.arrayContaining(['Last action', '×', 'First action']));
   await page.getByRole('button', { name: 'First action' }).focus();
   await page.locator('#glcanvas').evaluate(canvas => canvas.focus());
   await expect(page.getByRole('button', { name: 'First action' })).toBeFocused();
@@ -1572,15 +1968,15 @@ test('figure-export modal confines focus and restores its exact invoker', async 
   expect(productErrors).toEqual([]);
 });
 
-test('delivers the staged SVG and PNG batch as one atomic ZIP', async ({
+test('delivers the staged SVG, PDF and PNG batch as one atomic ZIP', async ({
   page,
 }, testInfo) => {
   const productErrors = observeProductErrors(page);
   await installExportProbe(page);
   await openFigureExport(page, `figure-export-batch-${testInfo.project.name}`);
 
-  await page.getByLabel('Download format').selectOption('svg+png');
-  await page.getByLabel('SVG point strategy').selectOption('full-vector');
+  await page.getByLabel('Download format').selectOption('all');
+  await page.getByLabel('Vector point strategy').selectOption('full-vector');
   await resetExportProbe(page);
 
   const downloadPromise = page.waitForEvent('download');
@@ -1623,15 +2019,14 @@ test('delivers the staged SVG and PNG batch as one atomic ZIP', async ({
   }]);
 
   const entries = readStoredZipEntries(archiveBytes);
-  expect(entries).toHaveLength(2);
-  expect(entries.map(entry => path.extname(entry.filename))).toEqual([
-    '.svg',
-    '.png',
-  ]);
+  expect(entries.map(entry => path.extname(entry.filename))).toEqual(['.svg', '.pdf', '.png', '.png', '.png']);
   for (const entry of entries) {
-    expect(entry.filename).toMatch(/^[A-Za-z0-9._-]+\.(?:svg|png)$/);
+    expect(entry.filename).toMatch(/^[A-Za-z0-9._-]+\.(?:svg|pdf|png)$/);
   }
-  assertSvgArtifact(entries[0].bytes, 'full-vector');
-  assertPngArtifact(entries[1].bytes, await expectedPngSize(page));
+  const [svg, pdf, , at300] = entries;
+  assertSvgArtifact(svg.bytes, 'full-vector');
+  // The SVG and the PDF of one download are one drawing.
+  await expectPdfOfSvg(page, { svg: Buffer.from(svg.bytes).toString('utf8'), pdf: pdf.bytes, name: 'view of a batch' });
+  assertPngArtifact(at300.bytes, await expectedPngSize(page));
   expect(productErrors).toEqual([]);
 });

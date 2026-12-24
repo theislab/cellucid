@@ -28,14 +28,14 @@ export function ownersWithoutPage() {
 }
 
 /**
- * The steps of `trackers` stale at each one's head, as a session file of them
+ * The steps of `histories` stale at each one's head, as a session file of them
  * records them (`Session.stale`): what a test that writes a file of records
  * it holds (one read and edited, one made by hand) says of it, by the
  * history's rule over the page's owners and the catalog.
  *
- * @param {{trackers: object[], valueOf: (hash: string) => unknown}} history
+ * @param {{histories: object[], valueOf: (hash: string) => unknown}} history
  */
-export function staleOfFiled({ trackers, valueOf }) {
-  const staleAt = staleOfRecords({ trackers, valueOf, domains: ownersWithoutPage(), catalog: createActionCatalog(ACTION_DEFINITIONS) });
-  return trackers.flatMap(tracker => staleAt(tracker.id, tracker.headId));
+export function staleOfFiled({ histories, valueOf }) {
+  const staleAt = staleOfRecords({ histories, valueOf, domains: ownersWithoutPage(), catalog: createActionCatalog(ACTION_DEFINITIONS) });
+  return histories.flatMap(history => staleAt(history.id, history.headId));
 }

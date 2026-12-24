@@ -4,20 +4,22 @@
  *
  * The browser part (backdrop, inert page, top layer, Escape's `cancel`, focus
  * moving in) is proved in the real app (`ui-keyboard-lifecycle.spec.mjs`,
- * `welcome-dialog.spec.mjs`, `ui-reachability.spec.mjs`). Here, on a small
+ * `start-window.spec.mjs`, `ui-reachability.spec.mjs`). Here, on a small
  * stand-in for the DOM: what the helper adds — focus back to the opener at
  * once on close(), a later native close settling the same way, a backdrop
  * click only when the press began there too, keys kept inside, the
  * notification cards following the topmost dialog — and the confirmation
  * dialog built on it. A source sweep keeps every other module off the old
  * shapes (an overlay `div` with `aria-modal`, a Tab trap, `showModal()` of
- * its own).
+ * its own), and holds every dialog to one head and one row of actions.
  */
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+
+import { parsePage } from './helpers/parsed-page.mjs';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const JS_ROOT = path.join(ROOT, 'assets/js');
@@ -52,6 +54,10 @@ class FakeNode {
       node.parentNode = this;
       this.children.push(node);
     }
+  }
+
+  prepend(...nodes) {
+    for (const node of nodes.reverse()) this.insertBefore(node, this.children[0]);
   }
 
   appendChild(node) {
@@ -132,6 +138,10 @@ class FakeNode {
     fakeDocument.activeElement = this;
   }
 
+  blur() {
+    if (fakeDocument.activeElement === this) fakeDocument.activeElement = fakeDocument.body;
+  }
+
   addEventListener(type, listener, options = {}) {
     const list = this.listeners.get(type) ?? [];
     const entry = { listener, capture: options === true || options?.capture === true };
@@ -175,11 +185,31 @@ class FakeNode {
     this.dispatch('click');
   }
 
+  checkVisibility() {
+    for (let node = this; node !== null; node = node.parentNode) if (node.hidden) return false;
+    return true;
+  }
+
+  getBoundingClientRect() {
+    return this.box ?? { top: 0, bottom: 0 };
+  }
+
+  /** Laid out nowhere: what stands beside a dialog finds no card. */
+  getClientRects() {
+    return [];
+  }
+
   querySelectorAll(selector) {
+    const isAsked = {
+      '[data-dialog-close]': child => child.hasAttribute('data-dialog-close'),
+      '.btn-primary': child => child.className.includes('btn-primary'),
+    }[selector] ?? (selector.startsWith('select, textarea, input')
+      ? child => ['SELECT', 'TEXTAREA'].includes(child.tagName) || (child.tagName === 'INPUT' && child.type !== 'checkbox')
+      : () => false);
     const found = [];
     const visit = node => {
       for (const child of node.children) {
-        if (selector === '[data-dialog-close]' && child.hasAttribute('data-dialog-close')) found.push(child);
+        if (isAsked(child)) found.push(child);
         visit(child);
       }
     };
@@ -247,8 +277,11 @@ const fakeSelection = {
   },
 };
 
+/** Whether the person's pointer is a finger. */
+let touch = false;
 const fakeDocument = {
   activeElement: null,
+  defaultView: { matchMedia: () => ({ matches: touch }) },
   documentElement: new FakeNode('html'),
   body: new FakeNode('body'),
   createElement(tag) {
@@ -268,7 +301,12 @@ globalThis.HTMLDialogElement = FakeDialog;
 globalThis.HTMLButtonElement = FakeNode;
 
 const { wireAppDialog, keepAboveModals } = await import('../assets/js/app/ui/components/app-dialog.js');
+const { roomsBeside, whatFits } = await import('../assets/js/app/ui/components/beside-dialog.js');
+
+/** A stack of no cards: these dialogs have no boxes, so nothing asks it anything. */
+const KEPT = { rank: 0, items: () => [], leaving: () => [], line: () => ({}), word() {}, onFold() {}, close() {}, holds: () => false };
 const { showConfirmDialog } = await import('../assets/js/app/ui/components/confirm-dialog.js');
+const { setCurrentHistory, setHistoryOpening } = await import('../assets/js/app/history/current.js');
 
 function connectedDialog() {
   const dialog = new FakeDialog();
@@ -283,6 +321,72 @@ function opener(name) {
   button.focus();
   return button;
 }
+
+test('a dialog of the dataset shown closes as a cancel when another dataset is shown, and stays open over the same one', () => {
+  const shownHistory = () => ({ subscribe: () => () => {}, undo: () => {} });
+  const dialog = connectedDialog();
+  let closes = 0;
+  const owner = wireAppDialog(dialog, { ofDataset: true, onClose: () => { closes += 1; } });
+  const anyDataset = connectedDialog();
+  const app = wireAppDialog(anyDataset);
+
+  // Opened while the dataset's first view is drawn: its history comes then.
+  owner.open();
+  setCurrentHistory(shownHistory());
+  assert.equal(dialog.open, true);
+  setHistoryOpening(true);
+  setHistoryOpening(false);
+  assert.equal(dialog.open, true, 'what else is told of the same history closes nothing');
+  setCurrentHistory(null);
+  assert.equal(dialog.open, false, 'the dataset is about to be replaced');
+  assert.equal(closes, 1);
+
+  setCurrentHistory(shownHistory());
+  app.open();
+  owner.open();
+  setCurrentHistory(shownHistory());
+  assert.deepEqual([dialog.open, anyDataset.open, closes], [false, true, 2]);
+  app.close();
+  setCurrentHistory(null);
+  assert.equal(closes, 2, 'a closed dialog follows nothing');
+
+  setCurrentHistory(shownHistory());
+  const answers = [];
+  showConfirmDialog({ title: 'Remove leiden?', ofDataset: true, onConfirm: () => answers.push('removed'), onCancel: () => answers.push('canceled') });
+  setCurrentHistory(null);
+  assert.deepEqual(answers, ['canceled']);
+  runQueuedTasks();
+});
+
+test('a dialog starts at its first field in sight, else its main button, else Close, never its (i); by touch at no field', t => {
+  const part = (tag, { className = '', box = { top: 10, bottom: 30 }, type = '' } = {}) => Object.assign(new FakeNode(tag), { className, box, type });
+  const info = part('button', { className: 'info-btn' });
+  const close = part('button');
+  close.setAttribute('data-dialog-close', '');
+  const tick = part('input', { type: 'checkbox' });
+  const off = Object.assign(part('input'), { disabled: true });
+  const hidden = Object.assign(part('textarea'), { hidden: true });
+  const below = part('input', { box: { top: 390, bottom: 410 } });
+  const field = part('input');
+  const main = part('button', { className: 'btn btn-primary' });
+  const startsAt = (...parts) => {
+    const dialog = connectedDialog();
+    dialog.box = { top: 0, bottom: 400 };
+    dialog.append(...parts);
+    const owner = wireAppDialog(dialog);
+    owner.open();
+    const at = fakeDocument.activeElement;
+    owner.destroy();
+    dialog.remove();
+    return at;
+  };
+  assert.equal(startsAt(info, close, tick, off, hidden, field, main), field);
+  assert.equal(startsAt(info, close, tick, off, hidden, below, main), main, 'a field out of sight is not where work starts');
+  assert.equal(startsAt(info, close, tick), close);
+  touch = true;
+  t.after(() => { touch = false; });
+  assert.equal(startsAt(info, close, field, main), main, 'the keyboard a field brings would cover the dialog');
+});
 
 test('close() hands focus back to the opener at once; a native close settles the same way, once', () => {
   const dialog = connectedDialog();
@@ -459,10 +563,10 @@ test('a dialog that is not dismissible stays open on Escape and the backdrop; cl
   assert.equal(dialog.open, true, 'the backdrop');
   owner.close();
   assert.equal(dialog.open, false);
-  assert.throws(() => wireAppDialog(connectedDialog(), { dismissible: 'no' }), /boolean/);
+  assert.throws(() => wireAppDialog(connectedDialog(), { dismissible: 'no' }), { code: 'dialog-dismissible-flag' });
 });
 
-test('keys pressed in a dialog never reach the page behind it', () => {
+test('keys pressed in a dialog never reach the page behind it; once it has closed, they do', () => {
   const dialog = connectedDialog();
   const owner = wireAppDialog(dialog);
   const field = new FakeNode('input');
@@ -474,13 +578,40 @@ test('keys pressed in a dialog never reach the page behind it', () => {
   field.dispatch('keydown', { key: 'Escape' });
   assert.deepEqual(heard, []);
   owner.close();
+  // A key the browser still sends to the closed dialog (focus not yet moved off it) is the page's.
+  dialog.dispatch('keydown', { key: '2' });
+  assert.deepEqual(heard, ['2']);
+});
+
+test('a dialog opened over the body leaves the focus on the body when it closes, at once and on Escape', () => {
+  // The welcome: opened at startup with nothing focused, focus on the dialog itself. The browser does not move
+  // focus off the closed dialog by itself before a later update of the page (WebKit's can come long after).
+  const dialog = connectedDialog();
+  const owner = wireAppDialog(dialog);
+  fakeDocument.activeElement = fakeDocument.body;
+  owner.open(null, { focus: dialog });
+  assert.equal(fakeDocument.activeElement, dialog);
+  dialog.pressEscape();
+  runQueuedTasks();
+  assert.equal(fakeDocument.activeElement, fakeDocument.body, 'Escape');
+  const inside = new FakeNode('button');
+  dialog.append(inside);
+  owner.open(null, { focus: inside });
+  owner.close();
+  assert.equal(fakeDocument.activeElement, fakeDocument.body, 'close()');
+  // Focus the person moved on meanwhile stays where it went.
+  owner.open(null, { focus: inside });
+  dialog.pressEscape();
+  const row = opener('step row');
+  runQueuedTasks();
+  assert.equal(fakeDocument.activeElement, row);
 });
 
 test('what is kept above dialogs lives inside the topmost one and goes home after the last', () => {
   const cards = new FakeNode();
   const after = new FakeNode();
   fakeDocument.body.append(cards, after);
-  const release = keepAboveModals(cards);
+  const { release } = keepAboveModals(cards, KEPT);
   const lower = connectedDialog();
   const upper = connectedDialog();
   const lowerOwner = wireAppDialog(lower);
@@ -516,11 +647,11 @@ test('what is kept above dialogs goes back to its place whatever its parent gain
     if (change === 'gains') {
       owner.open(asker);
       fakeDocument.body.append(before, cards);
-      release = keepAboveModals(cards);
+      ({ release } = keepAboveModals(cards, KEPT));
       fakeDocument.body.append(later);
     } else {
       fakeDocument.body.append(before, cards, sibling, later);
-      release = keepAboveModals(cards);
+      ({ release } = keepAboveModals(cards, KEPT));
       owner.open(asker);
       sibling.remove();
     }
@@ -541,6 +672,129 @@ test('what is kept above dialogs goes back to its place whatever its parent gain
   }
 });
 
+/**
+ * A stack's need in the shape `roomsBeside` reads: cards of these heights at
+ * any width of `least` or more, 8 px apart, and a line 26 px high.
+ */
+function need(blocks, { least = 240, inline = 150, stands = false, counts = true } = {}) {
+  const line = { inline, block: 26 };
+  return {
+    least,
+    line,
+    fit(width, room) {
+      if (room <= 0) return { ...line, shown: 0, folded: blocks.map((_, index) => index), alone: true };
+      const chosen = whatFits(blocks.map(block => ({ block, counts })), { room, gap: 8, line: line.block, stands });
+      const shown = blocks.length - chosen.folded.length;
+      return { inline: width, block: chosen.block, shown, folded: chosen.folded, alone: shown === 0 };
+    },
+  };
+}
+const GAPS = { gap: 16, lineGap: 4 };
+const boxOf = ({ side, left, top, right, bottom }) => [side, left, top, right, bottom];
+const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+
+test('a room shows the cards that come first, and the line takes its height only when it stands for one', () => {
+  const cards = [100, 100, 100].map(block => ({ block, counts: true }));
+  const gaps = { gap: 8, line: 26, stands: false };
+  assert.deepEqual(whatFits(cards, { ...gaps, room: 316 }), { folded: [], block: 316, line: false });
+  // One px less: the last is folded, and the line that counts it takes its place.
+  assert.deepEqual(whatFits(cards, { ...gaps, room: 315 }), { folded: [2], block: 242, line: true });
+  // Two cards alone would fit here, but not with the line that must say one is folded.
+  assert.deepEqual(whatFits(cards, { ...gaps, room: 208 }), { folded: [1, 2], block: 134, line: true });
+  // One too tall leaves its room to a later one that fits.
+  assert.deepEqual(whatFits([{ block: 300, counts: true }, { block: 60, counts: true }], { ...gaps, room: 120 }), { folded: [0], block: 94, line: true });
+  // A card wider than the room is in no way held by it: the others show.
+  assert.deepEqual(whatFits([{ block: 40, counts: true }, { block: Infinity, counts: true }, { block: 40, counts: true }],
+    { room: 200, gap: 8, line: 26, stands: false }).folded, [1]);
+  // The line stands anyway (it lists earlier messages), and what it does not count is left out without it.
+  assert.deepEqual(whatFits(cards.slice(0, 1), { ...gaps, stands: true, room: 120 }), { folded: [0], block: 26, line: true });
+  assert.deepEqual(whatFits([{ block: 100, counts: true }, { block: 100, counts: false }], { ...gaps, room: 120 }), { folded: [1], block: 100, line: false });
+});
+
+test('what is kept above dialogs stands whole in the first room beside the card that holds it', () => {
+  // A dialog's card in the middle of a 1100 by 800 window, rooms a 16 px gap from it and from the window's edges.
+  const viewport = { width: 1100, height: 800 };
+  const card = { left: 310, top: 190, right: 790, bottom: 610 };
+  // Right of the card first, two there one above the other from the room's foot.
+  assert.deepEqual(roomsBeside(card, viewport, [need([200]), need([300])], GAPS).map(boxOf), [
+    ['right', 806, 16, 1084, 784],
+    ['right', 806, 16, 1084, 568],
+  ]);
+  // Wider than either side: below the card, then above it.
+  assert.deepEqual(roomsBeside(card, viewport, [need([100], { least: 400 }), need([100], { least: 400 })], GAPS).map(boxOf), [
+    ['below', 16, 626, 1084, 784],
+    ['above', 16, 16, 1084, 174],
+  ]);
+  // Left of the card when only that side is wide enough.
+  assert.deepEqual(roomsBeside({ ...card, left: 500, right: 1000 }, viewport, [need([100])], GAPS).map(boxOf), [['left', 16, 16, 484, 784]]);
+});
+
+test('with no room for all of it, the room that shows more of what comes first; with none for a card, the line alone', () => {
+  // 1000 by 760, a dialog 480 wide: the sides are too narrow for a card, 150 px are free below and above.
+  const middle = { width: 1000, height: 760 };
+  const card = { left: 260, top: 180, right: 740, bottom: 580 };
+  const [part] = roomsBeside(card, middle, [need([90, 90, 90])], GAPS);
+  assert.deepEqual([part.side, part.fit.folded, part.fit.shown], ['below', [1, 2], 1]);
+  // More of them below, but what comes first only fits above.
+  const [first] = roomsBeside({ ...card, top: 240, bottom: 640 }, middle, [need([170, 40, 40])], GAPS);
+  assert.deepEqual([first.side, first.fit.folded], ['above', [1, 2]]);
+
+  // A dialog as tall as it may be leaves one line's height under it: two lines stand there side by side.
+  const tall = { left: 16, top: 16, right: 374, bottom: 810 };
+  const phone = { width: 390, height: 844 };
+  const lines = roomsBeside(tall, phone, [need([200], { inline: 110 }), need([90, 90], { inline: 160 })], GAPS);
+  assert.deepEqual(lines.map(boxOf), [['below', 4, 814, 386, 840], ['below', 118, 814, 386, 840]]);
+  assert.deepEqual(lines.map(room => [room.fit.alone, room.fit.folded]), [[true, [0]], [true, [0, 1]]]);
+  // The line of earlier messages, with no card: where it fits, not in the 2 px a card's gaps leave of that room.
+  assert.deepEqual(roomsBeside(tall, phone, [need([], { stands: true })], GAPS).map(boxOf), [['below', 4, 814, 386, 840]]);
+
+  // One in use (the pointer on it) stays where it is drawn, and the other, though it comes first, stands beside it.
+  const [stood] = roomsBeside(tall, phone, [need([90, 90], { inline: 160 })], GAPS);
+  const [other, kept] = roomsBeside(tall, phone, [
+    need([200], { inline: 110 }), { stood, drawn: { left: 4, top: 814, right: 220, bottom: 840 } },
+  ], GAPS);
+  assert.deepEqual([boxOf(other), kept], [['below', 224, 814, 386, 840], stood]);
+
+  // A card that fills the window keeps an empty part of its header for the lines, side by side in the middle of its
+  // height; where the window has a room beside the card, the line stands there.
+  const header = { ...GAPS, lineRoom: { left: 110, top: 0, right: 340, bottom: 51 } };
+  const filled = { left: 0, top: 0, right: 390, bottom: 844 };
+  const inHeader = roomsBeside(filled, phone, [need([200], { inline: 100 }), need([90, 90], { inline: 80 })], header);
+  assert.deepEqual(inHeader.map(boxOf), [['above', 114, 12, 336, 47], ['above', 218, 12, 336, 47]]);
+  assert.deepEqual(inHeader.map(room => room.fit.alone), [true, true]);
+  assert.deepEqual(roomsBeside(tall, phone, [need([90])], header).map(room => room.side), ['below']);
+  // A window the dialog fills whole has no room: the line laps over its foot, one row of it.
+  const [over] = roomsBeside({ left: 0, top: 0, right: 320, bottom: 240 }, { width: 320, height: 240 }, [need([90])], GAPS);
+  assert.deepEqual([over.side, over.fit.alone, over.bottom], ['over', true, 236]);
+});
+
+test('at no size of the window does what is kept above a dialog cover it, or another stack', () => {
+  for (let width = 320; width <= 1600; width += 40) {
+    for (let height = 320; height <= 1000; height += 40) {
+      for (const [wide, tall] of [[480, 260], [680, 2000], [420, 520], [2000, 2000]]) {
+        // Centered between a 16 px gap at the top and the 34 px every dialog leaves at the foot.
+        const inline = Math.min(wide, width - 32);
+        const block = Math.min(tall, height - 50);
+        const left = (width - inline) / 2;
+        const top = 16 + (height - 50 - block) / 2;
+        const card = { left, top, right: left + inline, bottom: top + block };
+        const drawn = roomsBeside(card, { width, height }, [need([190], { least: 288, inline: 110 }), need([60, 120, 60, 60], { inline: 160 })], GAPS)
+          .map(room => {
+            const from = room.side === 'above' ? room.top : room.bottom - room.fit.block;
+            return { side: room.side, left: room.left, right: room.fit.alone ? room.left + room.fit.inline : room.right, top: from, bottom: from + room.fit.block };
+          });
+        const where = `${width} by ${height}, a dialog of ${wide} by ${tall}`;
+        for (const box of drawn) {
+          assert.notEqual(box.side, 'over', where);
+          assert.equal(overlaps(box, card), false, `over the dialog's card: ${where}`);
+          assert.ok(box.left >= 0 && box.top >= 0 && box.right <= width && box.bottom <= height, `out of the window: ${where}`);
+        }
+        assert.equal(overlaps(drawn[0], drawn[1]), false, `one stack over the other: ${where}`);
+      }
+    }
+  }
+});
+
 test('two neighbors kept above dialogs go home in their own places, whichever goes first', () => {
   // The notification center and the agents' dock stand side by side, and
   // which is drawn over the other follows their order.
@@ -550,8 +804,8 @@ test('two neighbors kept above dialogs go home in their own places, whichever go
     const second = new FakeNode();
     const after = new FakeNode();
     fakeDocument.body.append(before, first, second, after);
-    const releaseOfFirst = keepAboveModals(first);
-    const releaseOfSecond = keepAboveModals(second);
+    const { release: releaseOfFirst } = keepAboveModals(first, KEPT);
+    const { release: releaseOfSecond } = keepAboveModals(second, KEPT);
     const dialog = connectedDialog();
     const owner = wireAppDialog(dialog);
     owner.open(opener(`neighbors-${releaseFirst}`));
@@ -584,8 +838,10 @@ test('the confirmation: an answer closes first, then is handed on; Escape and a 
   const first = fakeDocument.body.children.find(node => node instanceof FakeDialog && node.open);
   assert.ok(first, 'the question is an open <dialog>');
   assert.equal(first.className, 'app-dialog confirm-dialog');
-  assert.equal(fakeDocument.activeElement, first.querySelector('.confirm-dialog-confirm'),
-    'focus starts on the answer');
+  const [titleRow, closeButton] = first.children[0].children;
+  assert.deepEqual([titleRow.children[0].textContent, closeButton.getAttribute('aria-label')], ['First', 'Close']);
+  assert.equal(fakeDocument.activeElement, first.querySelector('.confirm-dialog-cancel'),
+    'a question that takes something away opens on Cancel');
 
   // A newer question replaces it: the first is canceled at once and leaves.
   showConfirmDialog({
@@ -605,10 +861,13 @@ test('the confirmation: an answer closes first, then is handed on; Escape and a 
   showConfirmDialog({
     title: 'Third',
     message: 'Third question',
+    tone: 'primary',
     onConfirm: () => events.push('confirm-3'),
     onCancel: () => events.push('cancel-3'),
   });
   const third = fakeDocument.body.children.find(node => node instanceof FakeDialog && node.open);
+  assert.equal(fakeDocument.activeElement, third.querySelector('.confirm-dialog-confirm'),
+    'one that takes nothing away opens on its answer');
   third.pressEscape();
   runQueuedTasks();
   assert.deepEqual(events.at(-1), 'cancel-3');
@@ -646,6 +905,42 @@ const NOT_APP_DIALOGS = Object.freeze({
   // Reads them: a key pressed in a modal window stays in it, never reaching
   // the page's shortcuts.
   'utils/key-ownership.js': 1,
+});
+
+/** A dialog the page cannot be used behind (`dismissible: false`) has no way out but its answers. */
+const NO_WAY_OUT = ['graphics-reset-dialog'];
+/** The modules that build a dialog with a head of its own: the head itself, and the expanded analysis view's, which is also what it is dragged by. */
+const OWN_HEAD = ['app/ui/components/app-dialog.js', 'app/analysis/ui/components/modal.js'];
+
+test('every dialog has one head (its title, then the × where the person may leave it) and ends with its actions, the one that commits last', async () => {
+  const offenders = [];
+  const page = parsePage(await readFile(path.join(ROOT, 'index.html'), 'utf8'));
+  for (const dialog of page.querySelectorAll('dialog.app-dialog')) {
+    const id = dialog.getAttribute('id');
+    const [head] = dialog.querySelectorAll('.app-dialog-header');
+    if (head === undefined || head.querySelectorAll('h2').length !== 1) { offenders.push(`${id}: its head has no one h2`); continue; }
+    if (head.querySelectorAll('h2')[0].getAttribute('id') !== dialog.getAttribute('aria-labelledby')) offenders.push(`${id}: is not named by its title`);
+    if (head.querySelectorAll('.app-dialog-close[data-dialog-close]').length !== (NO_WAY_OUT.includes(id) ? 0 : 1)) offenders.push(`${id}: the × of its head`);
+    for (const actions of dialog.querySelectorAll('.app-dialog-actions')) {
+      const buttons = actions.querySelectorAll('button');
+      const commits = buttons.findIndex(button => button.getAttribute('class').split(' ').includes('btn-primary'));
+      if (commits >= 0 && commits !== buttons.length - 1) offenders.push(`${id}: ${buttons[commits].textContent.trim()} is not the last action`);
+      // Beside what commits stands the way out of it: the same place in every dialog that may be left.
+      if (commits >= 0 && !NO_WAY_OUT.includes(id) && !buttons.some((button, at) => at < commits && (button.getAttribute('data-dialog-close') !== null || button.getAttribute('data-export-action') === 'cancel' || button.textContent.trim() === 'Deny'))) offenders.push(`${id}: ${buttons[commits].textContent.trim()} with no Cancel beside it`);
+      for (const button of buttons) {
+        if (!button.getAttribute('class').split(' ').includes('btn-compact')) offenders.push(`${id}: ${button.textContent.trim()} is not compact`);
+        if (button.textContent.trim() === 'Close') offenders.push(`${id}: a Close beside the × of its head`);
+      }
+    }
+  }
+  for (const file of await sourceFiles(JS_ROOT)) {
+    const relative = path.relative(JS_ROOT, file).split(path.sep).join('/');
+    if (OWN_HEAD.includes(relative)) continue;
+    const source = await readFile(file, 'utf8');
+    if (/\(\s*'dialog'/.test(source) && !source.includes('createDialogHead(')) offenders.push(`${relative}: builds a dialog without createDialogHead`);
+    if (source.includes('app-dialog-header')) offenders.push(`${relative}: builds a head of its own`);
+  }
+  assert.deepEqual(offenders, []);
 });
 
 test('every modal dialog is a <dialog> opened through wireAppDialog', async () => {

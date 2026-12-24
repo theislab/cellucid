@@ -17,6 +17,8 @@
  * @module utils/notices
  */
 
+import { ContractError } from './errors.js';
+
 /**
  * The one rule for work in progress: a loading or progress card appears only
  * once its work has run this long (about the longest wait that still feels
@@ -26,6 +28,7 @@
  * publisher says the outcome is news the person asked for and cannot see
  * otherwise (`complete(id, message, { announce: true })`: a file saved, a
  * field created, a session file restored, a dataset opened over another). A
+ * cancellation of a card never shown ends it the same way. A
  * failure is always shown. The cards hold work in progress back by it, and
  * every publisher that waits before it publishes progress waits the same
  * (`app/read-progress-notifications.js`, `app/jobs/cancellable-job.js`).
@@ -43,31 +46,26 @@ export const NOTICE_AFTER_MS = 1000;
  * @property {(options: Object) => string} show
  * @property {(id: string) => void} reveal - Show a held-back card now: its publisher has already waited `NOTICE_AFTER_MS`
  * @property {(id: string) => boolean} hasNotification
+ * @property {() => Array<{id: string, words: string}>} jobsUnderWay - The jobs under way: each one's card id and what it says in one line
  * @property {(id: string) => boolean} dismiss
  * @property {() => void} dismissAll
  * @property {(message: string, options?: Object) => string} info
  * @property {(message: string, options?: Object) => string} success
  * @property {(message: string, options?: Object) => string} error
  * @property {(message: string, options?: Object) => string} warning
- * @property {(message: string, options?: Object) => string} loading
- * @property {(message: string, progress?: number, options?: Object) => string} progress
- * @property {(id: string, progress: number, options?: Object) => void} updateProgress
+ * @property {(title: string, options?: Object) => string} loading - A job's card: its title, and its parts (`JobParts`, `app/jobs/job-card.js`)
+ * @property {(title: string, share?: number|null, options?: Object) => string} progress
+ * @property {(id: string, share: number|null, parts?: Object) => void} updateProgress
  * @property {(id: string, message: string, options?: Object) => void} complete
- * @property {(id: string, message: string, options?: Object) => void} fail
- * @property {(name: string, category?: string) => string} startCalculation
- * @property {(id: string, message: string, duration?: number|null) => void} completeCalculation
- * @property {(id: string, message: string, options?: {details?: string}) => void} failCalculation
- * @property {(name: string, totalBytes?: number|null, options?: Object) => string} startDownload
+ * @property {(id: string, message: string, options?: Object) => string|null} fail - The card it is said on, or null where it is not
+ * @property {(id: string, message?: string|null, options?: Object) => void} cancelled - The person canceled the job
+ * @property {(title: string, totalBytes?: number|null, options?: Object) => string} startDownload
  * @property {(id: string, loadedBytes: number, totalBytes?: number|null) => void} updateDownload
  * @property {(id: string, doing: string) => void} phaseDownload
  * @property {(id: string, message?: string|null) => void} completeDownload
- * @property {(id: string, message: string, options?: {details?: string}) => void} failDownload
+ * @property {(id: string, message: string, options?: {details?: string}) => string|null} failDownload
+ * @property {(id: string) => void} cancelDownload
  * @property {(id: string) => void} dismissDownload
- * @property {(id: string, progress: number, stage?: string|null) => void} updateBenchmark
- * @property {(pattern: string, pointCount: number) => string} startDataGeneration
- * @property {(id: string, duration: number) => void} completeDataGeneration
- * @property {() => string} startReport
- * @property {(id: string, copiedToClipboard?: boolean) => void} completeReport
  */
 
 /**
@@ -82,6 +80,7 @@ const PUBLISHING_METHODS = {
   show: true,
   reveal: true,
   hasNotification: true,
+  jobsUnderWay: true,
   dismiss: true,
   dismissAll: true,
   info: true,
@@ -93,20 +92,14 @@ const PUBLISHING_METHODS = {
   updateProgress: true,
   complete: true,
   fail: true,
-  startCalculation: true,
-  completeCalculation: true,
-  failCalculation: true,
+  cancelled: true,
   startDownload: true,
   updateDownload: true,
   phaseDownload: true,
   completeDownload: true,
   failDownload: true,
+  cancelDownload: true,
   dismissDownload: true,
-  updateBenchmark: true,
-  startDataGeneration: true,
-  completeDataGeneration: true,
-  startReport: true,
-  completeReport: true,
 };
 
 /** @type {(() => NoticeCards)|null} The cards of this realm, once they receive. */
@@ -120,15 +113,15 @@ let cardsOf = null;
  * @param {() => NoticeCards} cards
  */
 export function receiveNotices(cards) {
-  if (typeof cards !== 'function') throw new TypeError('The notice cards are received through a function that answers them.');
-  if (cardsOf !== null && cardsOf !== cards) throw new Error('The notices of this page already have their cards.');
+  if (typeof cards !== 'function') throw new ContractError('notice-cards-function', 'The notice cards are received through a function that answers them.');
+  if (cardsOf !== null && cardsOf !== cards) throw Object.assign(new Error('The notices of this page already have their cards.'), { code: 'notice-cards-twice' });
   cardsOf = cards;
 }
 
 /** @returns {NoticeCards} */
 function cards() {
   if (cardsOf === null) {
-    throw new Error('No notice cards are loaded in this realm (app/notification-center.js), so a notice has nowhere to show.');
+    throw Object.assign(new Error('No notice cards are loaded in this realm (app/notification-center.js), so a notice has nowhere to show.'), { code: 'notice-cards-missing' });
   }
   return cardsOf();
 }

@@ -5,7 +5,13 @@ import { RemoteDataSource } from '../assets/js/data/remote-source.js';
 import { isExplainedFailure } from '../assets/js/data/data-source.js';
 import { isUnanswered } from '../assets/js/formats/io/byte-source.js';
 import { realmHosts } from '../assets/js/formats/io/hosts.js';
-import { isCancellation } from '../assets/js/utils/abort.js';
+
+/** A server's answer refused for the rule `code`: the refusal's cause names it. */
+const refusedFor = code => error => {
+  assert.equal(error.code, 'server-answer-contract');
+  assert.equal(error.details.cause.code, code);
+  return true;
+};
 
 function jsonResponse(value, status = 200) {
   return new Response(
@@ -114,7 +120,7 @@ test('HTTPS pages reject an HTTP remote URL instead of silently upgrading it', a
   const source = new RemoteDataSource();
   await assert.rejects(
     source.connect({ url: 'http://127.0.0.1:8765' }),
-    /requires an explicit HTTPS/i
+    { code: 'server-url-https-needed' }
   );
 });
 
@@ -139,7 +145,7 @@ test('connect adopts one complete server and exact catalog transaction', async t
 
   await assert.rejects(
     source.getMetadata('undeclared'),
-    /not declared/i
+    { code: 'server-no-such-dataset', message: 'This Cellucid server holds no such dataset now; it may have been renamed or taken out.' }
   );
 });
 
@@ -184,40 +190,40 @@ test('connect accepts the exact current AnnData health, info and catalog', async
   assert.equal(source.getConnectionInfo().serverInfo.type, 'anndata');
   // The store is opened when its metadata is first asked for.
   assert.equal(source.getAnnDataSource(), null);
-  assert.throws(() => source.getBaseUrl('cells'), /not open; load its metadata first/);
+  assert.throws(() => source.getBaseUrl('cells'), { code: 'server-dataset-not-open' });
   source.disconnect();
   assert.equal(source.getAnnDataSource(), null);
 });
 
 test('an AnnData catalog entry is closed and checked before anything is read', async t => {
   const cases = [
-    ['no store', [{ id: 'cells', name: 'Cells' }], /must contain exactly: anndata, id, name \(missing: anndata\)/],
-    ['a prepared-export directory', [{ ...servedAnnDataEntry(), path: '/' }], /must contain exactly: anndata, id, name \(unexpected: path\)/],
-    ['two datasets', [servedAnnDataEntry(), servedAnnDataEntry({ id: 'other' })], /exactly one dataset/],
+    ['no store', [{ id: 'cells', name: 'Cells' }], 'record-keys'],
+    ['a prepared-export directory', [{ ...servedAnnDataEntry(), path: '/' }], 'record-keys'],
+    ['two datasets', [servedAnnDataEntry(), servedAnnDataEntry({ id: 'other' })], 'server-one-dataset'],
     ['store outside the route', [servedAnnDataEntry({
       anndata: { file: { url: '/etc/passwd', kind: 'h5ad', layout: 'file', size: 1, etag: '"1"' }, defaults: {} },
-    })], /route under _cellucid\/anndata\//],
+    })], 'served-file-route'],
     ['a folder without its slash', [servedAnnDataEntry({
       anndata: { file: { url: '_cellucid/anndata/cells.zarr', kind: 'zarr', layout: 'folder' }, defaults: {} },
-    })], /store folder, ending in "\/"/],
+    })], 'served-file-name'],
     ['a sized folder', [servedAnnDataEntry({
       anndata: { file: { url: '_cellucid/anndata/cells.zarr/', kind: 'zarr', layout: 'folder', size: 3 }, defaults: {} },
-    })], /\.file must contain exactly: kind, layout, url \(unexpected: size\)/],
+    })], 'record-keys'],
     ['an h5ad in a zip', [servedAnnDataEntry({
       anndata: { file: { url: '_cellucid/anndata/cells.zip', kind: 'h5ad', layout: 'zip', size: 3, etag: '"3"' }, defaults: {} },
-    })], /h5ad file, a zipped Zarr store or a Zarr store folder/],
+    })], 'served-file-format'],
     ['an unknown launch default', [servedAnnDataEntry({
       anndata: { file: servedAnnDataEntry().anndata.file, defaults: { knnKey: 'connectivities' } },
-    })], /Unknown AnnData launch default/],
+    })], 'served-defaults'],
     ['the expression in the panel vocabulary', [servedAnnDataEntry({
       anndata: { file: servedAnnDataEntry().anndata.file, defaults: { expression: 'raw' } },
-    })], /'X', 'raw\/X', 'layers\/<name>' or null/],
+    })], 'served-defaults'],
   ];
-  for (const [label, entries, match] of cases) {
+  for (const [label, entries, code] of cases) {
     await t.test(label, async t => {
       installAnnDataServer(t, { entries });
       const source = new RemoteDataSource();
-      await assert.rejects(source.connect({ url: 'http://127.0.0.1:8765' }), match);
+      await assert.rejects(source.connect({ url: 'http://127.0.0.1:8765' }), refusedFor(code));
       assert.equal(source.isConnected(), false);
     });
   }
@@ -230,42 +236,49 @@ test('health, info, and catalog schemas are closed and cross-checked', async t =
       health: anndataHealth({ message: 'fine' }),
       info: anndataInfo(),
       listing: catalog(),
-      match: /health response must contain exactly: .*\(unexpected: message\)/i,
+      code: 'record-keys',
     },
     {
       label: 'health noncanonical status',
       health: anndataHealth({ status: 'healthy' }),
       info: anndataInfo(),
       listing: catalog(),
-      match: /status must be exactly ok/i,
+      code: 'server-health-status',
+    },
+    {
+      label: 'health of another type',
+      health: anndataHealth({ type: 'prepared' }),
+      info: anndataInfo(),
+      listing: catalog(),
+      code: 'server-health-type',
     },
     {
       label: 'the retired prepared-export server',
       health: { status: 'ok', type: 'exported', version: '1.2.3' },
       info: anndataInfo(),
       listing: catalog(),
-      match: /\(missing: format, /i,
+      code: 'record-keys',
     },
     {
       label: 'server info version mismatch',
       health: anndataHealth(),
       info: anndataInfo({ version: '9.9.9' }),
       listing: catalog(),
-      match: /versions must match/i,
+      code: 'server-versions-differ',
     },
     {
       label: 'health and info describe different stores',
       health: anndataHealth(),
       info: anndataInfo({ n_cells: 4 }),
       listing: catalog(),
-      match: /describe the same dataset/i,
+      code: 'server-datasets-differ',
     },
     {
       label: 'empty catalog',
       health: anndataHealth(),
       info: anndataInfo(),
       listing: catalog([]),
-      match: /exactly one dataset/i,
+      code: 'server-one-dataset',
     },
   ];
 
@@ -288,7 +301,7 @@ test('health, info, and catalog schemas are closed and cross-checked', async t =
     const source = new RemoteDataSource();
     await assert.rejects(
       source.connect({ url: 'http://127.0.0.1:8765' }),
-      candidate.match,
+      refusedFor(candidate.code),
       candidate.label
     );
     assert.equal(source.isConnected(), false, candidate.label);
@@ -319,7 +332,7 @@ test('a failed replacement connection preserves the previous complete connection
   await source.connect({ url: 'http://first.test' });
   await assert.rejects(
     source.connect({ url: 'http://second.test' }),
-    /status must be exactly ok/i
+    { code: 'server-answer-contract' }
   );
   assert.equal(source.isConnected(), true);
   assert.equal(source.getConnectionInfo().url, 'http://first.test');
@@ -345,7 +358,7 @@ test('remote JSON endpoints require exact HTTP and media-type success', async t 
   const statusSource = new RemoteDataSource();
   await assert.rejects(
     statusSource.connect({ url: 'http://127.0.0.1:8765' }),
-    /HTTP 201/i
+    { code: 'server-http-error' }
   );
   responseMode = 'content-type';
   const mediaSource = new RemoteDataSource();
@@ -353,8 +366,7 @@ test('remote JSON endpoints require exact HTTP and media-type success', async t 
   // that, the exact media-type failure kept as its cause.
   await assert.rejects(
     mediaSource.connect({ url: 'http://127.0.0.1:8765' }),
-    error => /is not a Cellucid server/.test(error.message) &&
-      /Content-Type must be exactly application\/json/i.test(error.details.cause.message)
+    error => error.code === 'server-not-cellucid' && error.details.cause.code === 'server-content-type'
   );
 });
 
@@ -369,13 +381,7 @@ test('an address that answers but is no Cellucid server says so, and how to open
     const source = new RemoteDataSource();
     await assert.rejects(
       source.connect({ url: 'http://127.0.0.1:8000/atlas' }),
-      error => {
-        assert.equal(isExplainedFailure(error), true);
-        assert.equal(error.code, 'NOT_FOUND');
-        assert.match(error.message, /^http:\/\/127\.0\.0\.1:8000\/atlas answers, but it is not a Cellucid server/);
-        assert.match(error.message, /type the address of its datasets\.json/);
-        return true;
-      }
+      error => error.code === 'server-not-cellucid' && isExplainedFailure(error)
     );
     assert.equal(source.isConnected(), false);
   }
@@ -424,20 +430,13 @@ test('a remote body failure is reported by its own cause, never as bad JSON', as
       name: 'malformed JSON is the only INVALID_FORMAT',
       failure: null,
       chunks: ['{"status": "ok",'],
-      expect: error => (
-        error.code === 'INVALID_FORMAT' &&
-        /must contain valid JSON/i.test(error.message)
-      ),
+      expect: { code: 'server-answer-json' },
     },
     {
       name: 'a dropped transfer is a network error',
       failure: new TypeError('network connection was lost'),
       chunks: ['{"status": '],
-      expect: error => (
-        error.code === 'NETWORK_ERROR' &&
-        /body transfer failed/i.test(error.message) &&
-        !/must contain valid JSON/i.test(error.message)
-      ),
+      expect: { code: 'server-request-failed' },
     },
     {
       // The connection closed while the body arrives (the transport reads
@@ -445,10 +444,7 @@ test('a remote body failure is reported by its own cause, never as bad JSON', as
       name: 'a cancelled read stays a cancellation',
       failure: 'hang',
       chunks: ['{"status": '],
-      expect: error => (
-        isCancellation(error) &&
-        !/must contain valid JSON/i.test(error.message)
-      ),
+      expect: { name: 'AbortError', kind: 'closed' },
     },
   ];
 
@@ -493,16 +489,16 @@ test('a server is asked through the one transport: its host\'s book hears it, an
   });
   await assert.rejects(
     new RemoteDataSource().connect({ url: 'http://127.0.0.1:8782' }),
-    error => error.code === 'NETWORK_ERROR' && isUnanswered(error.details.cause) && error.details.cause.details.host === '127.0.0.1:8782'
+    error => error.code === 'server-request-failed' && isUnanswered(error.details.cause) && error.details.cause.details.host === '127.0.0.1:8782'
   );
 });
 
 test('disconnected dataset operations fail instead of reporting empty success', async () => {
   const source = new RemoteDataSource();
-  await assert.rejects(source.listDatasets(), /active connection/i);
-  await assert.rejects(source.hasDataset('cells'), /active connection/i);
-  await assert.rejects(source.getMetadata('cells'), /active connection/i);
-  assert.throws(() => source.getBaseUrl('cells'), /active connection/i);
+  await assert.rejects(source.listDatasets(), { code: 'server-not-connected' });
+  await assert.rejects(source.hasDataset('cells'), { code: 'server-not-connected' });
+  await assert.rejects(source.getMetadata('cells'), { code: 'server-not-connected' });
+  assert.throws(() => source.getBaseUrl('cells'), { code: 'server-not-connected' });
 });
 
 test('a remote server is read over HTTP alone: no update socket is advertised or held', async t => {
@@ -512,7 +508,7 @@ test('a remote server is read over HTTP alone: no update socket is advertised or
   const source = new RemoteDataSource();
   await assert.rejects(
     source.connect({ url: 'http://127.0.0.1:8765' }),
-    /Remote server info must contain exactly: .*\(unexpected: ws_port\)/
+    { code: 'server-answer-contract' }
   );
   for (const method of ['onMessage', 'offMessage', 'sendMessage', 'onConnectionLost', 'offConnectionLost']) {
     assert.equal(method in source, false, `${method} is not part of the remote source`);

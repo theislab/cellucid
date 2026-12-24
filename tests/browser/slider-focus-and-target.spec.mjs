@@ -70,7 +70,7 @@ function countDifferingPixels(before, after) {
   return differing;
 }
 
-test('range sliders paint a keyboard focus ring and accept pointer input across the whole thumb', async ({
+test('range sliders paint a keyboard focus ring, accept pointer input across the whole thumb, and say the value they show', async ({
   page
 }) => {
   const productErrors = observeProductErrors(page);
@@ -177,6 +177,20 @@ test('range sliders paint a keyboard focus ring and accept pointer input across 
       )
       .not.toBe(await slider.evaluate(element => element.min));
   }
+
+  /* A slider says what its row shows, not the position it stands at. */
+  const spoken = () => page.evaluate(() => [...document.querySelectorAll('.slider-row')].flatMap(row => {
+    const slider = row.querySelector('input[type="range"]');
+    const readout = row.querySelector('.slider-value');
+    return slider === null || readout === null ? [] : [[slider.id, slider.getAttribute('aria-valuetext'), readout.textContent.trim()]];
+  }));
+  const sliders = await spoken();
+  expect(sliders.length).toBeGreaterThan(50);
+  expect(sliders.filter(([, said, shown]) => said !== shown)).toEqual([]);
+  const before = await slider.getAttribute('aria-valuetext');
+  await slider.press('ArrowLeft');
+  await expect(slider).not.toHaveAttribute('aria-valuetext', before);
+  await expect(slider).toHaveAttribute('aria-valuetext', await page.locator('#point-size-display').textContent());
 
   expect(productErrors).toEqual([]);
 });

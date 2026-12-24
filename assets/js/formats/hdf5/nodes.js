@@ -663,7 +663,7 @@ class Hdf5Array extends Hdf5Node {
   async valueRowsOf(runs, options = {}) {
     requireDecodable(this.info.type, this.path);
     const { columns = null } = options;
-    if (columns !== null && this.shape.length < 2) throw new RangeError(`${this.path} has one dimension; it has no columns to read.`);
+    if (columns !== null && this.shape.length < 2) throw Object.assign(new RangeError(`${this.path} has one dimension; it has no columns to read.`), { code: 'hdf5-read-columns-one-dimension' });
     const tail = normalizeSelection(this.shape, columns === null ? null : [null, columns], this.path).slice(1);
     const total = rowRunsTotal(runs, this.shape[0], this.path);
     const bytes = await this.reader.readRows(runs, total, tail, options);
@@ -731,6 +731,15 @@ class Hdf5Array extends Hdf5Node {
   heldChunkBands(options = {}) {
     return this.reader.heldChunkBands(options);
   }
+  /** Where each band of chunks along the first dimension lies in the file (`DatasetReader.chunkBands`). */
+  chunkBands(options = {}) {
+    return this.reader.chunkBands(options);
+  }
+
+  /** Whether this page's memory keeps what is fetched of the file (`io/range-cache.js`). */
+  keepsInMemory() {
+    return this.reader.file.reader?.source?.keepsInMemory?.() === true;
+  }
 
   /** What reading some bands of chunks would read of the chunk index first (`DatasetReader.chunkIndexReads`). */
   chunkIndexReads(options = {}) {
@@ -752,7 +761,7 @@ class Hdf5CompoundArray extends Hdf5Array {
     const type = this.info.type;
     const member = type.members.find(candidate => candidate.name === field);
     if (member === undefined) {
-      throw new RangeError(`${this.path} has no field '${field}' (fields: ${type.members.map(m => m.name).join(', ')}).`);
+      throw Object.assign(new RangeError(`${this.path} has no field '${field}' (fields: ${type.members.map(m => m.name).join(', ')}).`), { code: 'hdf5-read-field' });
     }
     const { bytes, count } = await this.readBytes(selection, options);
     const memberAsCompound = { ...type, members: [member] };

@@ -1,10 +1,4 @@
 {
-  "examples": [
-    {
-      "color": "#e41a1c",
-      "page": "Page 1"
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

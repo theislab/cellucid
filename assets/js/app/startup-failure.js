@@ -2,15 +2,11 @@
  * @fileoverview Sole visible owner for terminal application-startup failure.
  */
 
-import {
-  hideWelcomeModal,
-  isWelcomeModalVisible
-} from './ui/onboarding/welcome-modal.js';
-import { DataSourceError, isExplainedFailure } from '../data/data-source.js';
+import { DataSourceError, explainedSentence, isExplainedFailure } from '../data/data-source.js';
 import { STARTUP_STALL_CODE } from './startup-phase.js';
 import { createShape } from './ui/components/shape.js';
 import { isContextLostError, isContextRefusedError } from '../rendering/gl-errors.js';
-import { failureText } from '../utils/errors.js';
+import { ContractError, failureText } from '../utils/errors.js';
 
 /**
  * Convert JavaScript's unrestricted thrown-value channel into the sole
@@ -27,7 +23,7 @@ export function normalizeStartupError(thrown) {
   ) {
     return thrown;
   }
-  const error = new TypeError(
+  const error = new ContractError('startup-failure-without-words',
     thrown instanceof Error
       ? 'Application startup failed without an error message.'
       : 'Application startup rejected with a non-Error value.'
@@ -94,13 +90,6 @@ export function requireBrowserFeatures(scope = globalThis) {
   error.code = BROWSER_TOO_OLD_CODE;
   error.missing = missing;
   throw error;
-}
-
-/** The message of an explained failure (the first of an AggregateError). */
-function explainedReason(error) {
-  return error instanceof AggregateError && error.errors.length > 0
-    ? explainedReason(error.errors[0])
-    : error.message;
 }
 
 /**
@@ -186,7 +175,7 @@ export function describeStartupFailure(error, { webgl2Available, hasLaunchSettin
       title: 'The data could not be opened',
       // A failure written for the person says the reason itself.
       sentence: isExplainedFailure(error)
-        ? explainedReason(error)
+        ? explainedSentence(error)
         : hasLaunchSettings
         ? 'Cellucid could not read the data this link points to. Try again, or open Cellucid without it.'
         : 'Cellucid could not read the data it was opening. Try again in a moment.',
@@ -247,12 +236,12 @@ function requireStartupFailureOptions(options) {
     !Object.hasOwn(options, 'error') ||
     !Object.hasOwn(options, 'statsElement')
   ) {
-    throw new TypeError(
+    throw new ContractError('startup-failure-options',
       'Startup failure publication requires exactly documentOwner, error, and statsElement.'
     );
   }
   if (!(options.error instanceof Error)) {
-    throw new TypeError(
+    throw new ContractError('startup-failure-error',
       'Startup failure publication requires one Error.'
     );
   }
@@ -266,7 +255,7 @@ function requireStartupFailureOptions(options) {
     typeof documentOwner.body !== 'object' ||
     typeof documentOwner.body.appendChild !== 'function'
   ) {
-    throw new TypeError(
+    throw new ContractError('startup-failure-body',
       'Startup failure publication requires the current document body.'
     );
   }
@@ -277,7 +266,7 @@ function requireStartupFailureOptions(options) {
     typeof location.pathname !== 'string' ||
     typeof location.search !== 'string'
   ) {
-    throw new TypeError(
+    throw new ContractError('startup-failure-location',
       'Startup failure publication requires the current document location.'
     );
   }
@@ -288,7 +277,7 @@ function requireStartupFailureOptions(options) {
       !('textContent' in options.statsElement)
     )
   ) {
-    throw new TypeError(
+    throw new ContractError('startup-failure-stats',
       'Startup failure statsElement must be null or expose textContent.'
     );
   }
@@ -338,16 +327,16 @@ export function publishStartupFailure(options) {
     statsElement
   } = requireStartupFailureOptions(options);
   if (documentOwner.getElementById('cellucid-startup-failure') !== null) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Terminal startup failure already has a visible owner.'
-    );
+    ), { code: 'startup-failure-shown' });
   }
 
   // Onboarding invites the user into an application that no longer exists, and
   // two dialogs claiming the screen at once leaves neither of them credible.
-  // It is retracted through its own owner rather than covered over, so its
-  // `aria-modal` region really does close and its Tab trap really is released.
-  if (isWelcomeModalVisible()) hideWelcomeModal();
+  // It is closed rather than covered over, so its modal region and its Tab trap
+  // really are released.
+  /** @type {HTMLDialogElement|null} */ (documentOwner.getElementById('welcome-modal'))?.close();
 
   const { location } = documentOwner;
   const hasLaunchSettings = location.search !== '';
@@ -367,7 +356,8 @@ export function publishStartupFailure(options) {
   const card = element(documentOwner, 'div', 'welcome-content');
   const header = element(documentOwner, 'div', 'welcome-header');
   const logo = element(documentOwner, 'img', 'welcome-logo');
-  logo.setAttribute('src', 'assets/img/cellucid-logo.svg');
+  // The page's own, at the address that names its bytes: with no network the browser has that one.
+  logo.setAttribute('src', documentOwner.querySelector('.welcome-logo').getAttribute('src'));
   logo.setAttribute('alt', 'Cellucid');
   logo.setAttribute('width', '260');
   logo.setAttribute('height', '80');
@@ -413,14 +403,17 @@ export function publishStartupFailure(options) {
   documentOwner.body.appendChild(surface);
   // Retracting onboarding takes focus off a control that no longer exists, so
   // the alert takes it: leaving focus on `<body>` would strand a keyboard user
-  // behind a full-screen surface with nothing selected.
+  // behind a full-screen surface with nothing selected. In a frame (a notebook's
+  // cell) it takes only a focus the frame has: else a person typing in the page
+  // around it would type here from now on.
   surface.setAttribute('tabindex', '-1');
   if (typeof surface.focus !== 'function') {
-    throw new TypeError(
+    throw new ContractError('startup-failure-focus',
       'Terminal startup failure requires a focusable surface.'
     );
   }
-  surface.focus();
+  const view = documentOwner.defaultView;
+  if (view?.top === view || documentOwner.hasFocus()) surface.focus();
   if (statsElement !== null) {
     statsElement.textContent = `Startup failed: ${failureText(error)}`;
   }

@@ -23,14 +23,27 @@ import { TOTALS_METHOD, installPassMethod, passAction } from './compute-run.mjs'
 export const PASS_GENES = Object.freeze(['g0', 'g1', 'g2', 'g3', 'g4', 'g5', 'g6']);
 
 /**
- * Counts of `n` cells over `PASS_GENES`, stored by cells (`csr`) or by
+ * Counts of `n` cells over `genes` (`PASS_GENES`), stored by cells (`csr`) or by
  * genes (`csc`): cell `c` holds `(c + 3g) % 5` of gene `g`, none where
  * that is 0; with each cell's total. `scale`: each value stored times it
  * (0.5: a matrix of the same entries that holds no counts).
  */
-export function plantedCounts(n, format, scale = 1) {
-  const value = (cell, gene) => (cell + 3 * gene) % 5;
-  const G = PASS_GENES.length;
+export function plantedCounts(n, format, scale = 1, genes = PASS_GENES) {
+  return countsOf(n, format, plantedCount, scale, genes);
+}
+
+/** How many of gene `gene` cell `cell` holds. */
+const plantedCount = (cell, gene) => (cell + 3 * gene) % 5;
+
+/** The two layers of a velocity over the cells and genes of `plantedCounts`: the spliced counts these, the unspliced about half of them. */
+export const plantedLayers = (n, format) => ({
+  spliced: plantedCounts(n, format).X,
+  unspliced: countsOf(n, format, (cell, gene) => (plantedCount(cell, gene) >> 1) + ((cell + gene) % 7 === 0 ? 1 : 0)).X,
+});
+
+/** The counts `value(cell, gene)` of `n` cells over `genes`, as `plantedCounts` says. */
+function countsOf(n, format, value, scale = 1, genes = PASS_GENES) {
+  const G = genes.length;
   const [majors, minors] = format === 'csr' ? [n, G] : [G, n];
   const indptr = [0];
   const indices = [];
@@ -44,7 +57,7 @@ export function plantedCounts(n, format, scale = 1) {
     }
     indptr.push(indices.length);
   }
-  const totals = Float64Array.from({ length: n }, (_, cell) => PASS_GENES.reduce((sum, _gene, gene) => sum + value(cell, gene) * scale, 0));
+  const totals = Float64Array.from({ length: n }, (_, cell) => genes.reduce((sum, _gene, gene) => sum + value(cell, gene) * scale, 0));
   return {
     X: sparse({ format, indptr: Int32Array.from(indptr), indices: Int32Array.from(indices), data: Float32Array.from(data), shape: [n, G] }),
     totals, entries: indices.length,
@@ -85,12 +98,12 @@ export function countsHeld(n) {
 }
 
 /**
- * A compute page whose dataset stores `plantedCounts` and its highly variable genes, and no latent space; `page`:
- * what else the page is opened with (`compute-page.mjs` `openComputePage`: toy actions, their handlers, owners).
+ * A compute page whose dataset stores `plantedCounts` and its highly variable genes, and no latent space; `obs`: columns of
+ * its cells beside their groups; `page`: what else the page is opened with (`compute-page.mjs` `openComputePage`: toy actions, their handlers, owners).
  */
-export async function openCountsPage(t, { isolated = true, n = 300, format = 'csr', X = undefined, ...page } = {}) {
+export async function openCountsPage(t, { isolated = true, n = 300, format = 'csr', X = undefined, obs = {}, ...page } = {}) {
   const highly = array(PASS_GENES.map((_, gene) => MARKED.includes(gene)), { dtype: '|b1' });
-  return openComputePage(t, { ...page, isolated, dataset: { n, X: X ?? plantedCounts(n, format).X, genes: [...PASS_GENES], latent: false, vars: { highly_variable: highly } } });
+  return openComputePage(t, { ...page, isolated, dataset: { n, X: X ?? plantedCounts(n, format).X, genes: [...PASS_GENES], latent: false, vars: { highly_variable: highly }, obs } });
 }
 
 /** What PCA, and the methods after it fed by it, make in one thread on `countsHeld`: the page's values. */

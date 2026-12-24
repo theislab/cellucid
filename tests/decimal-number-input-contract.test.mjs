@@ -18,6 +18,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { cardDocument } from './helpers/card-dom.mjs';
 import { parsePage } from './helpers/parsed-page.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -83,7 +84,7 @@ test('no number box built by a script takes a decimal', () => {
   assert.deepEqual(found, [], 'a decimal is typed in a decimal box (createDecimalInput), never input.type = "number"');
 });
 
-test('the decimal boxes are the control kit\'s, read by the one rule', async () => {
+test('the decimal boxes are the control kit\'s, read by the one rule', async t => {
   const { createDecimalInput, readDecimalInput } = await import('../assets/js/app/ui/components/controls.js');
   const previousDocument = globalThis.document;
   globalThis.document = { createElement: () => ({ attributes: {}, setAttribute(name, value) { this.attributes[name] = value; } }) };
@@ -105,16 +106,7 @@ test('the decimal boxes are the control kit\'s, read by the one rule', async () 
   // a whole step stays a number box.
   const { renderPlotOptions } = await import('../assets/js/app/analysis/ui/components/options.js');
   const { PlotRegistry } = await import('../assets/js/app/analysis/shared/plot-registry-utils.js');
-  const element = tagName => ({
-    tagName, children: [], attributes: {}, listeners: {}, dataset: {}, style: {}, className: '', value: '', type: '',
-    classList: { add() {}, remove() {}, toggle() {} },
-    appendChild(child) { this.children.push(child); return child; },
-    append(...children) { this.children.push(...children); },
-    setAttribute(name, value) { this.attributes[name] = String(value); },
-    addEventListener(type, listener) { this.listeners[type] = listener; },
-  });
-  const within = node => [node, ...(node.children ?? []).flatMap(within)];
-  globalThis.document = { createElement: element, createTextNode: text => ({ textContent: String(text) }) };
+  cardDocument(t);
   const probe = 'decimal-routing-probe';
   PlotRegistry.register({
     id: probe, name: 'Decimal routing probe', supportedTypes: ['continuous'], supportsLegend: false,
@@ -123,23 +115,21 @@ test('the decimal boxes are the control kit\'s, read by the one rule', async () 
       rate: { type: 'number', label: 'Rate', min: 0, max: 1, step: 0.05 },
       count: { type: 'number', label: 'Count', min: 1, max: 9, step: 1 },
     },
+    exportCSV() { return { rows: [], columns: [] }; },
     render() {},
   });
   try {
     const changed = [];
-    const container = element('div');
+    const container = document.createElement('div');
     renderPlotOptions(container, probe, {}, (key, value) => changed.push([key, value]), { idPrefix: 'probe' });
-    const inputs = within(container).filter(node => node.type === 'text' || node.type === 'number');
+    const inputs = container.querySelectorAll('input');
     const rate = inputs.find(node => node.inputMode === 'decimal');
     assert.equal(rate?.type, 'text', 'the fractional step is typed in the decimal box');
     assert.equal(inputs.filter(node => node.type === 'number').length, 1, 'the whole step stays a number box');
-    rate.value = '0,5';
-    rate.listeners.change();
+    rate.change({ value: '0,5' });
     assert.deepEqual(changed, [['rate', 0.5]]);
   } finally {
     PlotRegistry.unregister(probe);
-    if (previousDocument === undefined) delete globalThis.document;
-    else globalThis.document = previousDocument;
   }
   // Static boxes in index.html carry the same attributes.
   const page = parsePage(readFileSync(path.join(ROOT, 'index.html'), 'utf8'));

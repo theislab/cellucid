@@ -59,7 +59,7 @@ test('a modality\'s rows take the original position of the cell that reaches the
 });
 
 test('a cell map that places two cells on one row, or a cell beyond the modality\'s rows, is refused', () => {
-  assert.throws(() => modalityRowsOriginals({ rows: Int32Array.of(0, 0) }, 2, null, 'adt'), /places two cells at row 1/);
-  assert.throws(() => modalityRowsOriginals({ rows: Int32Array.of(0, 2) }, 2, null, 'adt'), /places a cell at row 3, outside its 2 rows/);
-  assert.throws(() => modalityRowsOriginals({ rows: null }, 3, Uint32Array.of(0, 1), 'adt'), /has 3 rows on 2 cells/);
+  assert.throws(() => modalityRowsOriginals({ rows: Int32Array.of(0, 0) }, 2, null, 'adt'), { code: 'anndata-obsmap-row-twice' });
+  assert.throws(() => modalityRowsOriginals({ rows: Int32Array.of(0, 2) }, 2, null, 'adt'), { code: 'anndata-obsmap-row-range' });
+  assert.throws(() => modalityRowsOriginals({ rows: null }, 3, Uint32Array.of(0, 1), 'adt'), { code: 'anndata-modality-cell-map' });
 });

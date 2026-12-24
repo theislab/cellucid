@@ -11,13 +11,15 @@
  * a lost context. The renderer counts it in its GPU total
  * (`reportAllocations`).
  *
- * Entering the look reads the context's answer at once, so a refusal is said
- * to the person who asked for it. Targets made again inside a frame (the
- * canvas changed size) ask the context nothing there: they are checked once
- * the GPU has run that frame (`deferFramebufferCheck`). Refused then, the
- * memory the renderer keeps by choice is let go and they are made once more;
- * refused again, a frame at that size fails in the words of the refusal, as
- * one refused at once does.
+ * Entering the look reads the context's answer at once, so a refusal
+ * (`InkTargetsRefused`) is said to the person who asked for it. Targets made
+ * again inside a frame (the canvas changed size) ask the context nothing
+ * there: they are checked once the GPU has run that frame
+ * (`deferFramebufferCheck`). Refused then, the memory the renderer keeps by
+ * choice is let go and they are made once more; refused again, a frame at
+ * that size throws the same refusal, and the viewer leaves the look for the
+ * one before it, as it does when a restored context has no room for the ink
+ * it is entered again on (`rendering/viewer.js` `leaveRefusedInk`).
  *
  * One pane is one `beginPane` / `endPane`: the renderer draws the pane's
  * points with the ink's program between them, each pass at the weight
@@ -58,6 +60,19 @@ export const INK_POINT_UNITS = Object.freeze({ alpha: 4, slots: 5, values: 6 });
 
 /** The key of the live view's coloring (kept views are keyed by their ids). */
 export const LIVE_INK_VIEW = Symbol('live view');
+
+/**
+ * The GPU refused the density ink's targets at a size, on entering the look
+ * or after a frame: no frame at that size can be drawn in the look.
+ */
+export class InkTargetsRefused extends RangeError {
+  /** @param {string} message */
+  constructor(message) {
+    super(message);
+    this.name = 'InkTargetsRefused';
+    this.code = 'ink-targets-refused';
+  }
+}
 
 /**
  * @typedef {object} InkView
@@ -115,6 +130,7 @@ export class InkLook {
     /** The size the targets were made for (0 while the look is off). */
     this._width = 0;
     this._height = 0;
+    this._pixelRatio = 0;
   }
 
   /** Whether the look is on (its passes exist). */
@@ -124,26 +140,28 @@ export class InkLook {
 
   /**
    * Turn the look on: its passes, and its targets for a frame of `width` ×
-   * `height`. Refuses in words where the context cannot sum into float32
-   * targets or cannot hold them, and leaves nothing behind then.
+   * `height` drawn at `pixelRatio` pixels per CSS pixel. Refuses in words
+   * where the context cannot sum into float32 targets or cannot hold them, and
+   * leaves nothing behind then.
    *
    * @param {number} width
    * @param {number} height
+   * @param {number} pixelRatio
    */
-  enter(width, height) {
+  enter(width, height, pixelRatio) {
     if (this.pass !== null) return;
     const missing = missingFloatAccumulation(this.gl);
     if (missing !== null) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `Density ink cannot be drawn here: this browser's WebGL2 lacks ${missing.extension}, which summing ink needs.`
-      );
+      ), { code: 'ink-float-targets' });
     }
     const pass = new InkPass(this.gl);
     this._refused = null;
     this._retriedWidth = 0;
     this._retriedHeight = 0;
     try {
-      this._allocate(pass, width, height);
+      this._allocate(pass, width, height, pixelRatio);
     } catch (error) {
       pass.delete();
       throw error;
@@ -165,8 +183,8 @@ export class InkLook {
   }
 
   /** The words of a refusal of the targets for `width` × `height`. */
-  _refusal(width, height) {
-    return `The density ink's targets for ${width}×${height} pixels (${formatBytes(inkTargetBytes(width, height))}) could not be allocated on the GPU`;
+  _refusal(width, height, pixelRatio) {
+    return `The density ink's targets for ${width}×${height} pixels (${formatBytes(inkTargetBytes(width, height, pixelRatio))}) could not be allocated on the GPU`;
   }
 
   /**
@@ -176,39 +194,47 @@ export class InkLook {
    * @param {InkPass} pass
    * @param {number} width
    * @param {number} height
+   * @param {number} pixelRatio
    */
-  _allocate(pass, width, height) {
-    this._allocateGpu(this._refusal(width, height), () => pass.resize(width, height));
+  _allocate(pass, width, height, pixelRatio) {
+    try {
+      this._allocateGpu(this._refusal(width, height, pixelRatio), () => pass.resize(width, height, pixelRatio));
+    } catch (error) {
+      throw error?.code === 'gpu-allocation-refused' ? new InkTargetsRefused(error.message) : error;
+    }
     this._width = width;
     this._height = height;
+    this._pixelRatio = pixelRatio;
   }
 
   /**
    * Size the targets for `pass` inside a frame: made again only when the
-   * size changes, and checked once the GPU has run the frame.
+   * size or the pixel ratio changes, and checked once the GPU has run the frame.
    *
    * @param {InkPass} pass
    * @param {number} width
    * @param {number} height
+   * @param {number} pixelRatio
    * @returns {boolean} Whether the targets were made again.
    */
-  _resize(pass, width, height) {
-    if (width === this._width && height === this._height) return false;
+  _resize(pass, width, height, pixelRatio) {
+    if (width === this._width && height === this._height && pixelRatio === this._pixelRatio) return false;
     const refused = this._refused;
-    if (refused !== null && refused.width === width && refused.height === height) throw new RangeError(refused.words);
-    pass.resize(width, height);
+    if (refused !== null && refused.width === width && refused.height === height) throw new InkTargetsRefused(refused.words);
+    pass.resize(width, height, pixelRatio);
     this._width = width;
     this._height = height;
+    this._pixelRatio = pixelRatio;
     const made = pass.framebuffers();
     deferFramebufferCheck(this.gl, {
-      label: this._refusal(width, height),
+      label: this._refusal(width, height, pixelRatio),
       owner: this._checkOwner,
       framebuffers: () => (this.pass === pass && pass.framebuffers()[0] === made[0] ? made : []),
-      onError: error => this._targetsRefused(pass, made, width, height, error),
+      onError: error => this._targetsRefused(pass, made, width, height, pixelRatio, error),
     });
     // A context with no fences reads the check at once (`deferWebGLErrorCheck`),
     // and targets refused there are gone already.
-    if (this._width === 0) throw new RangeError(this._refused?.words ?? this._refusal(width, height));
+    if (this._width === 0) throw new InkTargetsRefused(this._refused?.words ?? this._refusal(width, height, pixelRatio));
     return true;
   }
 
@@ -221,9 +247,10 @@ export class InkLook {
    * @param {WebGLFramebuffer[]} made
    * @param {number} width
    * @param {number} height
+   * @param {number} pixelRatio
    * @param {Error} error
    */
-  _targetsRefused(pass, made, width, height, error) {
+  _targetsRefused(pass, made, width, height, pixelRatio, error) {
     // Left, lost, or made again at another size since: nothing of these is held.
     if (this.pass !== pass || pass.framebuffers()[0] !== made[0]) return;
     pass.releaseTargets();
@@ -237,7 +264,7 @@ export class InkLook {
       this._retriedHeight = height;
       return;
     }
-    this._refused = { width, height, words: `${this._refusal(width, height)} (${error.message}).` };
+    this._refused = { width, height, words: `${this._refusal(width, height, pixelRatio)} (${error.message}).` };
   }
 
   /** @param {unknown} strength */
@@ -350,15 +377,16 @@ export class InkLook {
    * @param {WebGLTexture|null} alpha - A texture of the transparency's type
    *   (sampler2DArray, float), bound for the positions' sampler when the
    *   pane draws colours: a sampler reads a complete texture of its type.
+   * @param {number} pixelRatio - Drawn pixels per CSS pixel.
    * @returns {InkPane}
    */
-  beginPane(uniforms, key, cells, alpha) {
+  beginPane(uniforms, key, cells, alpha, pixelRatio) {
     const pass = /** @type {InkPass} */ (this.pass);
     const gl = this.gl;
     // The frame the panes are drawn into is the drawing buffer; a viewport
     // reaching past it (a frame drawn into a larger target) grows them.
     const [x, y, width, height] = glStateOf(gl).viewport;
-    const resized = this._resize(pass, Math.max(gl.drawingBufferWidth, x + width), Math.max(gl.drawingBufferHeight, y + height));
+    const resized = this._resize(pass, Math.max(gl.drawingBufferWidth, x + width), Math.max(gl.drawingBufferHeight, y + height), pixelRatio);
     if (resized) {
       this._passBytes = pass.bytes;
       this._allocationsChanged();
@@ -386,8 +414,10 @@ export class InkLook {
    * @param {ArrayLike<number>} layers.zeroColor
    * @param {ArrayLike<number>} layers.unreadColor
    * @param {ArrayLike<number>} layers.neutralInk - The ink of cells no field colours.
+   * @param {ArrayLike<number>} layers.tint - The background and the share of
+   *   the way to it the pane is tinted (`InkResolve.tint`).
    */
-  endPane({ mix, coloring }, { readShare, zeroColor, unreadColor, neutralInk }) {
+  endPane({ mix, coloring }, { readShare, zeroColor, unreadColor, neutralInk, tint }) {
     const pass = /** @type {InkPass} */ (this.pass);
     pass.end({
       strength: this.strength,
@@ -397,6 +427,7 @@ export class InkLook {
       neutralInk: coloring.field === 'none' ? neutralInk : null,
       mix,
       colorMap: mix === 'values' && coloring.field === 'continuous' ? coloring.colorMap : null,
+      tint,
     });
     // A colour map's stops are uploaded by the resolve that first reads them.
     if (pass.bytes !== this._passBytes) {

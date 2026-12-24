@@ -93,10 +93,6 @@ function installThemeEnvironment({
       events.push(event);
       return true;
     },
-    setTimeout(callback) {
-      callback();
-      return 1;
-    },
     },
   });
   if (bootstrapFailure === null) {
@@ -152,7 +148,7 @@ test('ThemeManager rejects an unsupported theme before mutating DOM or storage',
   try {
     const { ThemeManager } = await importFreshThemeManager();
     ThemeManager.init();
-    assert.throws(() => ThemeManager.setTheme('sepia'), /theme.*light.*dark/i);
+    assert.throws(() => ThemeManager.setTheme('sepia'), { code: 'theme-unknown' });
     assert.equal(fixture.root.dataset.theme, 'light');
     assert.equal(fixture.setCount, 0);
   } finally {
@@ -160,25 +156,17 @@ test('ThemeManager rejects an unsupported theme before mutating DOM or storage',
   }
 });
 
-test('ThemeManager rejects open and coercive options before mutation', async () => {
+test('a theme change restyles the page once: it writes the theme, adds no class and sets no timer', async () => {
   const fixture = installThemeEnvironment();
   try {
     const { ThemeManager } = await importFreshThemeManager();
     ThemeManager.init();
-    assert.throws(
-      () => ThemeManager.setTheme('dark', { persist: 'yes', withTransition: false }),
-      /persist.*boolean/i,
-    );
-    assert.throws(
-      () => ThemeManager.setTheme('dark', {
-        persist: true,
-        withTransition: false,
-        legacyMode: true,
-      }),
-      /exact keys/i,
-    );
-    assert.equal(fixture.root.dataset.theme, 'light');
-    assert.equal(fixture.setCount, 0);
+    ThemeManager.setTheme('dark');
+    assert.equal(fixture.root.dataset.theme, 'dark');
+    assert.equal(fixture.root.classes.size, 0);
+    // The window of this page has no timer to ask for.
+    assert.equal(typeof globalThis.window.setTimeout, 'undefined');
+    assert.deepEqual(fixture.events.map(event => event.detail), [{ theme: 'dark' }]);
   } finally {
     fixture.restore();
   }
@@ -192,7 +180,7 @@ test('ThemeManager keeps a theme the browser refuses to store for this page, and
   try {
     const { ThemeManager } = await importFreshThemeManager();
     ThemeManager.init();
-    ThemeManager.setTheme('dark', { persist: true, withTransition: false });
+    ThemeManager.setTheme('dark');
     assert.equal(ThemeManager.getTheme(), 'dark');
     assert.equal(storageFixture.root.dataset.theme, 'dark');
     assert.equal(storageFixture.setCount, 1);
@@ -209,7 +197,7 @@ test('ThemeManager keeps a theme the browser refuses to store for this page, and
   try {
     const { ThemeManager } = await importFreshThemeManager();
     ThemeManager.init();
-    ThemeManager.setTheme('dark', { persist: true, withTransition: false });
+    ThemeManager.setTheme('dark');
     assert.equal(blockedFixture.root.dataset.theme, 'dark');
   } finally {
     blockedFixture.restore();
@@ -221,7 +209,7 @@ test('ThemeManager keeps a theme the browser refuses to store for this page, and
     const { ThemeManager } = await importFreshThemeManager();
     ThemeManager.init();
     assert.throws(
-      () => ThemeManager.setTheme('dark', { persist: false, withTransition: false }),
+      () => ThemeManager.setTheme('dark'),
       error => error === eventFailure,
     );
   } finally {
@@ -246,9 +234,9 @@ test('ThemeManager requires initialization and required DOM owners', async () =>
   const fixture = installThemeEnvironment();
   try {
     const { ThemeManager } = await importFreshThemeManager();
-    assert.throws(() => ThemeManager.getTheme(), /not initialized/i);
+    assert.throws(() => ThemeManager.getTheme(), { code: 'theme-uninitialized' });
     globalThis.document.documentElement = null;
-    assert.throws(() => ThemeManager.init(), /document element/i);
+    assert.throws(() => ThemeManager.init(), { code: 'theme-document' });
   } finally {
     fixture.restore();
   }
@@ -260,7 +248,7 @@ test('ThemeManager preserves an early bootstrap failure as the terminal owner', 
   try {
     const { ThemeManager } = await importFreshThemeManager();
     assert.throws(() => ThemeManager.init(), error => error === failure);
-    assert.throws(() => ThemeManager.getTheme(), /not initialized/i);
+    assert.throws(() => ThemeManager.getTheme(), { code: 'theme-uninitialized' });
   } finally {
     fixture.restore();
   }

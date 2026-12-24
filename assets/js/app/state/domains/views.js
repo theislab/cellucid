@@ -15,7 +15,8 @@
  *        followsDefault: boolean,    // it moves with its dimension's default
  *        centroids: {points, labels},// centroid points and labels shown
  *        name?: string               // the name it was given (`view.rename`); only a named view has the key
- *      }, …]}
+ *      }, …],
+ *      tissue: {arrays, scaleBar, image}}   // how the tissues are shown (`data/tissue.js` `TissueSettings`)
  *
  * A kept view is named by its position, never by the viewer's id
  * (`view-list.js`). A view's `name` is its label beside that number
@@ -27,7 +28,8 @@
  * Restore removes the kept views past the value's count (from the end) and
  * keeps new ones from the live view (as Keep view does,
  * `view-snapshot-publication.js`); the per-view domains then give each its
- * own state. It sets each view's representation (`setViewRepresentation`),
+ * own state. The tissues' way up is set first, so a view reads its
+ * embedding once. It sets each view's representation (`setViewRepresentation`),
  * centroid toggles, the camera link, the layout and the focus. A kept view
  * needs the Points render mode: restoring kept views while Smoke is shown
  * switches the render mode to Points through its control first (the
@@ -45,6 +47,8 @@ import { LIVE_VIEW_ID, viewIdsOf, viewPart, viewPartRead } from './view-list.js'
 import { viewLabelsInValue, viewNameInValue } from '../../actions/targets/views.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { sameValue } from './same-value.js';
+import { describeTissues, requireTissueSettings } from '../../../data/tissue.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /**
  * The part of a `views` value a step read, at the view it acted in (`viewPartRead`): that the view is there. A
@@ -82,7 +86,7 @@ function requirePointsRenderMode() {
   if (!(select instanceof HTMLSelectElement) || select.value === 'points') return;
   select.value = 'points';
   select.dispatchEvent(new Event('change', { bubbles: true }));
-  if (select.value !== 'points') throw new Error('The Points render mode, which kept views need, could not be chosen.');
+  if (select.value !== 'points') throw Object.assign(new Error('The Points render mode, which kept views need, could not be chosen.'), { code: 'views-points-mode' });
 }
 
 /** Keep one more view, from the live view as it stands. */
@@ -119,6 +123,7 @@ export function createViewsDomain({ state, viewer, refreshUi }) {
           ...(name === null ? {} : { name }),
         };
       }),
+      tissue: state.getTissueSettings(),
     };
   }
 
@@ -126,19 +131,21 @@ export function createViewsDomain({ state, viewer, refreshUi }) {
   // coordinates, and the history puts back what was shown.
   async function restore(value, { signal = null } = {}) {
     if (value === null || typeof value !== 'object' || !Array.isArray(value.views) || value.views.length === 0) {
-      throw new TypeError('The views to restore must list the live view and each kept view.');
+      throw new ContractError('views-to-restore-list', 'The views to restore must list the live view and each kept view.');
     }
     if (!Number.isSafeInteger(value.focus) || value.focus < 0 || value.focus >= value.views.length) {
-      throw new RangeError(`The focused view to restore, ${value.focus}, is not among the ${formatCountOf(value.views.length, 'view')} it lists.`);
+      throw Object.assign(new RangeError(`The focused view to restore, ${value.focus}, is not among the ${formatCountOf(value.views.length, 'view')} it lists.`), { code: 'views-focus-missing' });
     }
     if (!['single', 'grid'].includes(value.layout) || typeof value.liveHidden !== 'boolean' || typeof value.camerasLinked !== 'boolean'
       || value.views.some(view => view === null || typeof view !== 'object' || typeof view.followsDefault !== 'boolean'
         || typeof view.centroids?.points !== 'boolean' || typeof view.centroids?.labels !== 'boolean'
         || (Object.hasOwn(view, 'name') && (typeof view.name !== 'string' || !/^\S(?:.*\S)?$/u.test(view.name))))) {
-      throw new TypeError('The views to restore must give the layout, the focus, the camera link and each view\'s embedding and centroids (and a name, when it has one, as one line of text).');
+      throw new ContractError('views-to-restore-keys', 'The views to restore must give the layout, the focus, the camera link and each view\'s embedding and centroids (and a name, when it has one, as one line of text).');
     }
+    const tissue = requireTissueSettings(value.tissue);
     const before = capture();
     if (JSON.stringify(before) === JSON.stringify(value)) return;
+    await state.setTissueSettings(tissue, { signal });
     let ids = viewIdsOf(viewer);
     const keptWanted = value.views.length - 1;
     if (keptWanted !== ids.length - 1) {
@@ -161,7 +168,10 @@ export function createViewsDomain({ state, viewer, refreshUi }) {
       if (flags.points !== wanted.centroids.points) viewer.setShowCentroidPoints(wanted.centroids.points, id);
       if (flags.labels !== wanted.centroids.labels) viewer.setShowCentroidLabels(wanted.centroids.labels, id);
       const name = wanted.name ?? null;
-      if (viewer.getViewName(id) !== name) viewer.setViewName(id, name);
+      if (viewer.getViewName(id) !== name) {
+        viewer.setViewName(id, name);
+        state.refreshViewLabel(id);
+      }
     }
     if (viewer.getCamerasLocked() !== value.camerasLinked) viewer.setCamerasLocked(value.camerasLinked);
     const focusId = ids[value.focus];
@@ -175,7 +185,7 @@ export function createViewsDomain({ state, viewer, refreshUi }) {
     const shown = capture();
     if (!sameValue(shown, value)) {
       const missing = describeViews(shown, value);
-      throw new Error(`The views could not be put back as they were. Not back: ${missing.length > 0 ? missing.join('; ') : 'the views'}.`);
+      throw Object.assign(new Error(`The views could not be put back as they were. Not back: ${missing.length > 0 ? missing.join('; ') : 'the views'}.`), { code: 'views-not-put-back' });
     }
   }
 
@@ -191,6 +201,7 @@ export function createViewsDomain({ state, viewer, refreshUi }) {
     if (a.focus !== b.focus) lines.push(`${viewNameInValue(b.focus, b.liveHidden, labels)} focused`);
     if (a.liveHidden !== b.liveHidden) lines.push(b.liveHidden ? 'The live view removed (the kept views numbered from View 1)' : 'The live view shown again as View 1');
     if (a.camerasLinked !== b.camerasLinked) lines.push(b.camerasLinked ? 'Cameras linked' : 'Cameras unlinked');
+    lines.push(...describeTissues(a.tissue, b.tissue));
     const shared = Math.min(a.views.length, b.views.length);
     for (let v = 0; v < shared; v++) {
       const x = a.views[v];

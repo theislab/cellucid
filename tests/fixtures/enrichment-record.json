@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "sources": {
+    "markers": "groupby",
+    "differential": "contrast",
+    "programs": "programs"
+  },
+  "options": {
+    "rankBy": "rank_by",
+    "direction": "direction",
+    "background": "background",
+    "minCells": "min_cells",
+    "minSize": "min_size",
+    "maxSize": "max_size",
+    "minTargets": "min_targets",
+    "weight": "weight",
+    "draws": "first_draws",
+    "sampleSize": "sample_size",
+    "seed": "seed"
+  },
+  "filters": {
+    "maxAdjP": "max_adj_p",
+    "minLog2FC": "min_log2fc",
+    "minPct": "min_pct",
+    "maxPctRef": "max_pct_ref",
+    "topGenes": "top_genes"
+  },
+  "numbers": {
+    "gsea": {
+      "size": "size",
+      "es": "es",
+      "nes": "nes",
+      "pval": "p",
+      "padj": "adjusted",
+      "log2err": "log2err"
+    },
+    "ora": {
+      "size": "size",
+      "overlap": "overlap",
+      "fold_enrichment": "fold",
+      "pval": "p",
+      "padj": "adjusted"
+    },
+    "ulm": {
+      "size": "size",
+      "score": "score",
+      "pval": "p",
+      "padj": "adjusted"
+    }
+  },
+  "effects": {
+    "gsea": "nes",
+    "ora": "fold",
+    "ulm": "score"
+  },
+  "library": {
+    "gsea": "gene_sets",
+    "ora": "gene_sets",
+    "ulm": "network"
+  }
+}

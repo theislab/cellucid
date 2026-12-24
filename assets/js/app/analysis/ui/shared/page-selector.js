@@ -4,10 +4,13 @@
  * Provides a reusable multi-select page tabs component with:
  * - Visual page tabs matching highlight module styling
  * - Cell count display per page
- * - Custom color picker per page
+ * - A color picker per highlight page
  * - Select All/Deselect All actions
- * - Reactive state management
  * - Optional "Dynamic" mode that follows the active highlight page
+ *
+ * It shows a choice and hears a person make one; the analysis that shows it
+ * holds the choice (`BaseAnalysisUI` `_chosenPages`), and the highlight page
+ * its color.
  *
  * Used by: DetailedAnalysisUI, CorrelationAnalysisUI, QuickInsightsUI, etc.
  *
@@ -27,8 +30,7 @@
  *   container: document.getElementById('page-select'),
  *   supportsDynamicMode: true,
  *   initialDynamicMode: true,
- *   onModeChange: (mode, pageIds) => console.log('Mode:', mode, 'Pages:', pageIds),
- *   onSelectionChange: (pageIds) => console.log('Selected:', pageIds)
+ *   onSelectionChange: (pageIds) => console.log('Selected:', pageIds ?? 'the active page')
  * });
  *
  * // Update from external changes
@@ -42,28 +44,23 @@ import { formatCells, formatCountOf, formatCompactCount } from '../../../../util
 import { createDomId } from '../../../utils/dom-id.js';
 import { createInfoTip } from '../../../ui/components/controls.js';
 import { StyleManager } from '../../../../utils/style-manager.js';
-import { expandPagesWithDerived } from '../../shared/page-derivation-utils.js';
+import { defaultPageIds, expandPagesWithDerived } from '../../shared/page-derivation-utils.js';
 import { deriveRestOfColor } from '../../shared/color-utils.js';
-import { getPageColor } from '../../core/plugin-contract.js';
-import { isPlainRecord, requireExactKeys } from '../../../../utils/exact-record.js';
+import { getPageColor } from '../../../utils/page-colors.js';
+import { isPlainRecord } from '../../../../utils/exact-record.js';
+import { PAGES } from '../../../../words/data-names.js';
 import { PLACES } from '../../../../words/place-names.js';
-import { isHexColor } from '../../../../utils/hex-color.js';
 import { createPressHold } from '../../../ui/core/press-hold.js';
 import { writeText } from '../../../utils/dom-utils.js';
 import { createShape } from '../../../ui/components/shape.js';
+import { fitNames } from '../../../ui/components/name-list.js';
+import { ContractError } from '../../../../utils/errors.js';
 
 /** What the Dynamic chip does: its hover title and part of its accessible name. */
 const DYNAMIC_MODE_DESCRIPTION = 'Follows the active highlight page.';
 
-/**
- * Page selection mode constants
- * @readonly
- * @enum {string}
- */
-export const PAGE_MODE = {
-  DYNAMIC: 'dynamic',  // Follow the active highlight page
-  MANUAL: 'manual'     // User-selected pages
-};
+/** The page id the Dynamic chip stands under among the chips. */
+const DYNAMIC_CHIP = 'dynamic';
 
 /**
  * Announce a page chip's toggle state.
@@ -85,7 +82,7 @@ function makeTabOperable(tab, { label, pressed, disabled }) {
   const name = label.filter(part => typeof part === 'string' && part.length > 0)
     .join(', ');
   if (name.length === 0) {
-    throw new TypeError('A page chip requires a non-empty accessible name');
+    throw new ContractError('page-chip-name', 'A page chip requires a non-empty accessible name');
   }
   tab.type = 'button';
   tab.setAttribute('aria-label', name);
@@ -104,32 +101,26 @@ export class PageSelectorComponent {
    * @param {Object} options
    * @param {Object} options.dataLayer - Data layer instance for page info
    * @param {HTMLElement} options.container - Container element to render into
-   * @param {Function} [options.onSelectionChange] - Callback when selection changes (receives pageIds array and
-   *   `{byPerson}`: true when a person's click changed it, false when the selector did, as pages changed)
-   * @param {Function} [options.onColorChange] - Callback when color changes (receives pageId, color)
+   * @param {(pageIds: string[]|null) => void} [options.onSelectionChange] - A person's click chose other pages:
+   *   theirs, or null where they chose Dynamic
+   * @param {Function} [options.onColorChange] - A person chose the color of a highlight page (receives pageId, color)
    * @param {boolean} [options.showColorPicker=true] - Whether to show color picker
    * @param {boolean} [options.showCellCounts=true] - Whether to show cell counts
    * @param {boolean} [options.showSelectAll=true] - Whether to show select all button
    * @param {boolean} [options.showHeader=true] - Whether to show the header row (label + optional mode indicator)
-   * @param {string[]} [options.initialSelection] - Initial page IDs to select (for manual mode)
+   * @param {string[]|null} [options.initialSelection] - The pages chosen (null, with Dynamic: none are, it follows the active page)
    * @param {string} [options.emptyMessage] - Message when no pages available
-   * @param {string} [options.label] - Label text for the selector
    * @param {boolean} [options.includeDerivedPages=false] - Whether to show derived pages (e.g., "Rest of X")
-   * @param {Map} [options.customColors] - Map of pageId -> custom color
    * @param {Function} [options.getCellCountForPageId] - Custom cell count function (pageId) => number
    * @param {boolean} [options.supportsDynamicMode=false] - Whether to show the Dynamic option
-   * @param {boolean} [options.initialDynamicMode=false] - Whether to start in dynamic mode
-   * @param {Function} [options.onModeChange] - Callback when mode changes (receives mode: 'dynamic'|'manual', pageIds: string[])
    * @param {string} [options.dynamicLabel='Dynamic'] - Label for the dynamic tab
-   * @param {boolean} [options.allowMultiSelect=true] - Whether multiple pages can be selected (manual mode only)
+   * @param {boolean} [options.allowMultiSelect=true] - Whether multiple pages can be selected
    */
   constructor(options) {
     this.dataLayer = options.dataLayer;
     this.container = options.container;
     this.onSelectionChange = options.onSelectionChange;
     this.onColorChange = options.onColorChange;
-    /** Whether a person's click is being handled (what `onSelectionChange` hears as `byPerson`). */
-    this._personActing = false;
 
     // Options with defaults
     this.showColorPicker = options.showColorPicker ?? true;
@@ -137,35 +128,21 @@ export class PageSelectorComponent {
     this.showSelectAll = options.showSelectAll ?? true;
     this.showHeader = options.showHeader ?? true;
     this.emptyMessage = options.emptyMessage || `Create highlight pages first in the ${PLACES.highlighting.name} section above.`;
-    this.label = options.label ?? 'Compare pages';
-    if (typeof this.label !== 'string' || this.label.length === 0 || this.label.endsWith(':')) {
-      throw new TypeError('Page selector label must be non-empty text without a trailing colon');
-    }
     this.includeDerivedPages = options.includeDerivedPages ?? false;
-    this.customColors = options.customColors || new Map();
     this.getCellCountForPageId = options.getCellCountForPageId || null;
 
     // Dynamic mode options
     this.supportsDynamicMode = options.supportsDynamicMode ?? false;
-    this.onModeChange = options.onModeChange || null;
     this.dynamicLabel = options.dynamicLabel ?? 'Dynamic';
     this.allowMultiSelect = options.allowMultiSelect ?? true;
 
     // State
     this._basePages = []; // Store base pages for Select All logic
-    this._isDynamicMode = this.supportsDynamicMode && (options.initialDynamicMode ?? true);
+    const chosen = options.initialSelection ?? null;
+    this._isDynamicMode = this.supportsDynamicMode && chosen === null;
     const pages = this._getPages();
-    if (options.initialSelection === undefined) {
-      this._selectedPages = new Set(
-        this._isDynamicMode ? [] : this._getDefaultSelection(pages)
-      );
-    } else {
-      this._selectedPages = this._requireSelection(
-        options.initialSelection,
-        pages,
-        'Initial selected pages'
-      );
-    }
+    this._selectedPages = chosen !== null ? this._requireSelection(chosen, pages, 'Initial selected pages')
+      : new Set(this._isDynamicMode ? [] : this._getSelectionCandidates(pages));
 
     // DOM references
     this._tabsContainer = null;
@@ -173,7 +150,6 @@ export class PageSelectorComponent {
     this._pagesById = null;
     this._chipsById = null;
     this._labelEl = null;
-    this._dynamicTabEl = null;
     this._modeIndicatorEl = null;
     this._selectAllButton = null;
     this._pagesById = null;
@@ -202,7 +178,7 @@ export class PageSelectorComponent {
       this._labelEl = document.createElement('span');
       this._labelEl.className = 'field-label';
       this._labelEl.id = createDomId('page-selector-caption');
-      this._labelEl.textContent = this.label;
+      this._labelEl.textContent = PAGES;
       captionId = this._labelEl.id;
       labelRow.appendChild(this._labelEl);
       // How to pick pages (and recolor them) is told by the (i), not a line.
@@ -236,7 +212,7 @@ export class PageSelectorComponent {
     if (captionId !== null) {
       this._tabsContainer.setAttribute('aria-labelledby', captionId);
     } else {
-      this._tabsContainer.setAttribute('aria-label', this.label);
+      this._tabsContainer.setAttribute('aria-label', PAGES);
     }
     // One listener per event type serves every chip: the chips are updated in
     // place on a toggle, so nothing is re-bound per click.
@@ -277,7 +253,7 @@ export class PageSelectorComponent {
 
     if (this.supportsDynamicMode) {
       const dynamicTab = this._createDynamicTab();
-      this._chipsById.set(PAGE_MODE.DYNAMIC, dynamicTab);
+      this._chipsById.set(DYNAMIC_CHIP, dynamicTab);
       this._tabsContainer.appendChild(dynamicTab);
     }
     pages.forEach((page, index) => {
@@ -285,6 +261,7 @@ export class PageSelectorComponent {
       this._chipsById.set(page.id, tab);
       this._tabsContainer.appendChild(wrapper);
     });
+    fitNames(this._tabsContainer.querySelectorAll('.analysis-page-chip .chip-name'));
 
     this._selectAllButton = null;
     if (this.showSelectAll && pages.length > 1 && this.allowMultiSelect) {
@@ -317,7 +294,7 @@ export class PageSelectorComponent {
    */
   _syncTabs(pages) {
     for (const [pageId, chip] of this._chipsById) {
-      if (pageId === PAGE_MODE.DYNAMIC) {
+      if (pageId === DYNAMIC_CHIP) {
         this._syncDynamicTab(chip);
         continue;
       }
@@ -343,7 +320,7 @@ export class PageSelectorComponent {
     const tab = document.createElement('button');
     tab.type = 'button';
     tab.className = 'chip insights-dynamic-tab';
-    tab.dataset.pageId = PAGE_MODE.DYNAMIC;
+    tab.dataset.pageId = DYNAMIC_CHIP;
 
     const icon = createShape('refresh');
     icon.classList.add('insights-dynamic-icon');
@@ -360,7 +337,6 @@ export class PageSelectorComponent {
       tab.appendChild(countSpan);
     }
 
-    this._dynamicTabEl = tab;
     return tab;
   }
 
@@ -398,7 +374,8 @@ export class PageSelectorComponent {
   }
 
   /**
-   * Resolve the color a page is drawn in.
+   * The color a page is drawn in: the highlight page's own, else its place
+   * among the pages; the rest of a page, one worked out from that page's.
    * @param {Object} page
    * @param {number} index
    * @returns {string}
@@ -409,18 +386,16 @@ export class PageSelectorComponent {
     const baseIndex = this._basePages.findIndex(p => p.id === baseId);
     const effectiveIndex = baseIndex >= 0 ? baseIndex : index;
     const basePage = this._basePages.find(p => p.id === baseId) || null;
-    const baseColor = this.customColors.get(baseId)
-      || (typeof this.dataLayer?.getPageColor === 'function' ? this.dataLayer.getPageColor(baseId) : null)
+    const baseColor = (typeof this.dataLayer?.getPageColor === 'function' ? this.dataLayer.getPageColor(baseId) : null)
       || basePage?.color
       || getPageColor(effectiveIndex);
-    return derived?.kind === 'rest_of'
-      ? (this.customColors.get(page.id) || deriveRestOfColor(baseColor))
-      : (this.customColors.get(page.id) || baseColor);
+    return derived?.kind === 'rest_of' ? deriveRestOfColor(baseColor) : baseColor;
   }
 
   /**
-   * Create a single page chip: its toggle button plus, when colors are
-   * editable, the color input laid over the swatch beside it.
+   * Create a single page chip: its toggle button plus, for a highlight page
+   * whose color is editable, the color input laid over the swatch beside it.
+   * The rest of a page takes its color from that page's.
    * @returns {{ wrapper: HTMLDivElement, tab: HTMLButtonElement }}
    */
   _createPageTab(page, index) {
@@ -455,7 +430,7 @@ export class PageSelectorComponent {
     StyleManager.setVariable(swatch, '--swatch-color', currentColor);
     tab.appendChild(swatch);
 
-    if (this.showColorPicker && isSelectable) {
+    if (this.showColorPicker && isSelectable && derived === null) {
       const colorInput = document.createElement('input');
       colorInput.type = 'color';
       colorInput.className = 'color-swatch-input';
@@ -469,7 +444,6 @@ export class PageSelectorComponent {
     const nameSpan = document.createElement('span');
     nameSpan.className = 'chip-name';
     nameSpan.textContent = page.name;
-    nameSpan.title = page.name;
     tab.appendChild(nameSpan);
 
     if (this.showCellCounts) {
@@ -487,16 +461,6 @@ export class PageSelectorComponent {
    * @param {MouseEvent} event
    */
   _handleTabsClick(event) {
-    this._personActing = true;
-    try {
-      this._applyTabsClick(event);
-    } finally {
-      this._personActing = false;
-    }
-  }
-
-  /** What a click on the chips or the select-all button does. */
-  _applyTabsClick(event) {
     const target = event.target instanceof Element ? event.target : null;
     if (target === null) return;
     if (this._selectAllButton !== null && this._selectAllButton.contains(target)) {
@@ -507,16 +471,12 @@ export class PageSelectorComponent {
     const chip = target.closest('.chip[data-page-id]');
     if (chip === null || this._findChip(chip.dataset.pageId) !== chip) return;
     const pageId = chip.dataset.pageId;
-    if (pageId !== PAGE_MODE.DYNAMIC && chip.dataset.selectable !== 'true') return;
-    if (pageId === PAGE_MODE.DYNAMIC) {
-      this._setDynamicModeInternal(true);
-      return;
-    }
-    this._handlePageClick(pageId, this._pagesById.get(pageId));
+    if (pageId === DYNAMIC_CHIP) this._followActivePage();
+    else if (chip.dataset.selectable === 'true') this._handlePageClick(pageId);
   }
 
   /**
-   * Delegated color-input handler: recolor the page's swatch and publish.
+   * Delegated color-input handler: the color is the highlight page's to take.
    * @param {Event} event
    */
   _handleColorInput(event) {
@@ -526,7 +486,6 @@ export class PageSelectorComponent {
     }
     const pageId = input.dataset.pageId;
     const newColor = input.value;
-    this.customColors.set(pageId, newColor);
     const swatch = this._findChip(pageId)?.querySelector('.color-swatch');
     if (swatch) StyleManager.setVariable(swatch, '--swatch-color', newColor);
     if (this.onColorChange) this.onColorChange(pageId, newColor);
@@ -534,92 +493,32 @@ export class PageSelectorComponent {
   }
 
   /**
-   * Handle click on a regular page tab
+   * A click on a page's chip: chosen, or let go; the first page chosen is
+   * chosen instead of Dynamic, and the last one let go leaves Dynamic again.
    * @param {string} pageId
-   * @param {Object} page
    */
-  _handlePageClick(pageId, page) {
+  _handlePageClick(pageId) {
     const pages = this._getPages();
     this._requireSelectablePage(pageId, pages);
-
-    if (this.supportsDynamicMode) {
-      // Switch to manual mode and select this page
-      if (this._isDynamicMode) {
-        // Switching from dynamic to manual
-        this._isDynamicMode = false;
-        this._selectedPages.clear();
-        this._selectedPages.add(pageId);
-      } else if (this.allowMultiSelect) {
-        // Already in manual mode - toggle selection
-        this._togglePageSelectionInternal(pageId, page);
-      } else {
-        // Single select mode - replace selection
-        this._selectedPages.clear();
-        this._selectedPages.add(pageId);
-      }
-
-      // If nothing selected in manual mode, revert to dynamic
-      if (!this._isDynamicMode && this._selectedPages.size === 0) {
-        this._setDynamicModeInternal(true);
-        return;
-      }
-
-      this._syncTabs(pages);
-      this._updateModeIndicator();
-      this._notifyModeChange();
-      this._notifySelectionChange();
-    } else {
-      // Standard behavior without dynamic mode
-      this._togglePageSelection(pageId, page);
-    }
-  }
-
-  /**
-   * Toggle page selection (internal, without mode changes)
-   * @param {string} pageId
-   * @param {Object} page
-   */
-  _togglePageSelectionInternal(pageId, page) {
-    this._requireSelectablePage(pageId, this._getPages());
-    if (this._selectedPages.has(pageId)) {
-      this._selectedPages.delete(pageId);
-    } else {
-      // Ensure derived pages get a stable default color for plotting
-      if (page?._derived && !this.customColors.has(pageId)) {
-        const baseId = page._derived.baseId;
-        const baseIndex = this._basePages.findIndex(p => p.id === baseId);
-        const basePage = this._basePages.find(p => p.id === baseId);
-        const baseColor = this.customColors.get(baseId)
-          || this.dataLayer?.getPageColor?.(baseId)
-          || basePage?.color
-          || getPageColor(baseIndex >= 0 ? baseIndex : 0);
-        const derivedColor = page._derived.kind === 'rest_of'
-          ? deriveRestOfColor(baseColor)
-          : baseColor;
-        this.customColors.set(pageId, derivedColor);
-      }
+    if (this._isDynamicMode || !this.allowMultiSelect) {
+      this._isDynamicMode = false;
+      this._selectedPages = new Set([pageId]);
+    } else if (!this._selectedPages.delete(pageId)) {
       this._selectedPages.add(pageId);
     }
-  }
-
-  /**
-   * Set dynamic mode internally and update UI
-   * @param {boolean} isDynamic
-   */
-  _setDynamicModeInternal(isDynamic) {
-    if (this._isDynamicMode === isDynamic) return;
-
-    this._isDynamicMode = isDynamic;
-
-    if (isDynamic) {
-      // Clear manual selection when switching to dynamic
-      this._selectedPages.clear();
-    }
-
-    const pages = this._getPages();
+    if (this.supportsDynamicMode && this._selectedPages.size === 0) this._isDynamicMode = true;
     this._syncTabs(pages);
     this._updateModeIndicator();
-    this._notifyModeChange();
+    this._notifySelectionChange();
+  }
+
+  /** A click on the Dynamic chip: no page is chosen, it follows the active one. */
+  _followActivePage() {
+    if (this._isDynamicMode) return;
+    this._isDynamicMode = true;
+    this._selectedPages.clear();
+    this._syncTabs(this._getPages());
+    this._updateModeIndicator();
     this._notifySelectionChange();
   }
 
@@ -666,66 +565,22 @@ export class PageSelectorComponent {
    * Select every base page, or clear the selection when all are selected.
    */
   _handleSelectAll() {
-    const pages = this._getPages();
     if (this._selectAllButton.dataset.allSelected === 'true') {
-      this._selectedPages.clear();
       if (this.supportsDynamicMode) {
-        this._setDynamicModeInternal(true);
+        this._followActivePage();
         return;
       }
+      this._selectedPages.clear();
     } else {
-      this._getSelectionCandidates(pages).forEach(id => this._selectedPages.add(id));
+      this._getSelectionCandidates(this._getPages()).forEach(id => this._selectedPages.add(id));
     }
-    this._syncTabs(pages);
-    this._notifySelectionChange();
-  }
-
-  /**
-   * Toggle page selection (standard behavior without dynamic mode)
-   */
-  _togglePageSelection(pageId, page) {
-    this._requireSelectablePage(pageId, this._getPages());
-    if (this._selectedPages.has(pageId)) {
-      this._selectedPages.delete(pageId);
-    } else {
-      // Ensure derived pages get a stable default color for plotting
-      if (page?._derived && !this.customColors.has(pageId)) {
-        const baseId = page._derived.baseId;
-        const baseIndex = this._basePages.findIndex(p => p.id === baseId);
-        const basePage = this._basePages.find(p => p.id === baseId);
-        const baseColor = this.customColors.get(baseId)
-          || this.dataLayer?.getPageColor?.(baseId)
-          || basePage?.color
-          || getPageColor(baseIndex >= 0 ? baseIndex : 0);
-        const derivedColor = page._derived.kind === 'rest_of'
-          ? deriveRestOfColor(baseColor)
-          : baseColor;
-        this.customColors.set(pageId, derivedColor);
-      }
-      this._selectedPages.add(pageId);
-    }
-
     this._syncTabs(this._getPages());
     this._notifySelectionChange();
   }
 
-  /**
-   * Notify about selection change
-   */
+  /** Tell what the person chose. */
   _notifySelectionChange() {
-    if (this.onSelectionChange) {
-      this.onSelectionChange(this.getEffectivePageIds(), { byPerson: this._personActing });
-    }
-  }
-
-  /**
-   * Notify about mode change
-   */
-  _notifyModeChange() {
-    if (this.onModeChange) {
-      const mode = this._isDynamicMode ? PAGE_MODE.DYNAMIC : PAGE_MODE.MANUAL;
-      this.onModeChange(mode, this.getEffectivePageIds());
-    }
+    this.onSelectionChange?.(this.getChoice());
   }
 
   /**
@@ -734,7 +589,7 @@ export class PageSelectorComponent {
   _getPages() {
     const basePages = this.dataLayer.getPages();
     if (!Array.isArray(basePages)) {
-      throw new TypeError('Page selector data layer must return an array of pages');
+      throw new ContractError('page-selector-pages', 'Page selector data layer must return an array of pages');
     }
     const seenPageIds = new Set();
     for (const page of basePages) {
@@ -745,12 +600,12 @@ export class PageSelectorComponent {
         typeof page.name !== 'string' ||
         page.name.length === 0
       ) {
-        throw new TypeError(
+        throw new ContractError('page-selector-page',
           'Page selector pages require non-empty string id and name fields'
         );
       }
       if (seenPageIds.has(page.id)) {
-        throw new TypeError(`Page selector page ID "${page.id}" is duplicated`);
+        throw new ContractError('page-selector-page-id-twice', `Page selector page ID "${page.id}" is duplicated`);
       }
       seenPageIds.add(page.id);
     }
@@ -777,14 +632,14 @@ export class PageSelectorComponent {
         !Number.isSafeInteger(cellIndices.length) ||
         cellIndices.length < 0
       ) {
-        throw new TypeError(
+        throw new ContractError('page-selector-cell-indices',
           `Page selector cell indices for "${pageId}" must be an array or typed array`
         );
       }
       cellCount = cellIndices.length;
     }
     if (!Number.isSafeInteger(cellCount) || cellCount < 0) {
-      throw new TypeError(
+      throw new ContractError('page-selector-cell-count',
         `Page selector cell count for "${pageId}" must be a non-negative safe integer`
       );
     }
@@ -799,12 +654,12 @@ export class PageSelectorComponent {
   _requireSelectablePage(pageId, pages) {
     const page = pages.find(candidate => candidate.id === pageId);
     if (!page) {
-      throw new Error(`Page selector page "${pageId}" was not found`);
+      throw Object.assign(new Error(`Page selector page "${pageId}" was not found`), { code: 'page-selector-page-missing' });
     }
     if (this._getCellCount(pageId) === 0) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `Page selector page "${pageId}" has zero cells and cannot be selected`
-      );
+      ), { code: 'page-selector-page-empty' });
     }
   }
 
@@ -817,16 +672,16 @@ export class PageSelectorComponent {
    */
   _requireSelection(pageIds, pages, label) {
     if (!Array.isArray(pageIds)) {
-      throw new TypeError(`${label} must be an array`);
+      throw new ContractError('page-selector-list', `${label} must be an array`);
     }
     const selection = new Set();
     for (const pageId of pageIds) {
       if (typeof pageId !== 'string' || pageId.length === 0) {
-        throw new TypeError(`${label} IDs must be non-empty strings`);
+        throw new ContractError('page-selector-page-id', `${label} IDs must be non-empty strings`);
       }
       this._requireSelectablePage(pageId, pages);
       if (selection.has(pageId)) {
-        throw new TypeError(
+        throw new ContractError('page-selector-page-twice',
           `Page selector page "${pageId}" is selected more than once`
         );
       }
@@ -836,31 +691,12 @@ export class PageSelectorComponent {
   }
 
   /**
-   * Return the selectable base-page IDs, or one derived page when no base page
-   * contains cells.
+   * What a fresh selector shows and Select all selects (`defaultPageIds`).
    * @param {Array<{id: string, _derived?: Object}>} pages
    * @returns {string[]}
    */
   _getSelectionCandidates(pages) {
-    const basePageIds = this._basePages
-      .filter(page => this._getCellCount(page.id) > 0)
-      .map(page => page.id);
-    if (basePageIds.length > 0) {
-      return basePageIds;
-    }
-    const firstDerivedPage = pages.find(
-      page => page._derived && this._getCellCount(page.id) > 0
-    );
-    return firstDerivedPage ? [firstDerivedPage.id] : [];
-  }
-
-  /**
-   * Get the deterministic fresh manual selection.
-   * @param {Array<{id: string, _derived?: Object}>} pages
-   * @returns {string[]}
-   */
-  _getDefaultSelection(pages) {
-    return this._getSelectionCandidates(pages);
+    return defaultPageIds(pages, pageId => this._getCellCount(pageId));
   }
 
   /**
@@ -869,7 +705,7 @@ export class PageSelectorComponent {
    */
   _getActivePageId() {
     if (typeof this.dataLayer.getActiveHighlightPageId !== 'function') {
-      throw new TypeError(
+      throw new ContractError('page-selector-active-page-reader',
         'Dynamic page selection requires dataLayer.getActiveHighlightPageId()'
       );
     }
@@ -878,11 +714,11 @@ export class PageSelectorComponent {
       return null;
     }
     if (typeof activePageId !== 'string' || activePageId.length === 0) {
-      throw new TypeError('The active highlight page ID must be null or a non-empty string');
+      throw new ContractError('page-selector-active-page-id', 'The active highlight page ID must be null or a non-empty string');
     }
     const pages = this._basePages.length > 0 ? this._basePages : this._getPages();
     if (!pages.some(page => page.id === activePageId)) {
-      throw new Error(`Active highlight page not found: ${activePageId}`);
+      throw Object.assign(new Error(`Active highlight page not found: ${activePageId}`), { code: 'page-selector-active-page-missing' });
     }
     return activePageId;
   }
@@ -905,7 +741,7 @@ export class PageSelectorComponent {
     const pages = this._getPages();
     const page = pages.find(candidate => candidate.id === pageId);
     if (!page) {
-      throw new Error(`Page selector page not found: ${pageId}`);
+      throw Object.assign(new Error(`Page selector page not found: ${pageId}`), { code: 'page-selector-page-missing' });
     }
     return page.name;
   }
@@ -915,56 +751,29 @@ export class PageSelectorComponent {
   // ===========================================================================
 
   /**
-   * Get currently selected page IDs (manual selection only)
-   * Use getEffectivePageIds() to get the actual pages being used
+   * The pages it shows as chosen; none while it follows the active page.
    * @returns {string[]}
    */
   getSelectedPages() {
     return Array.from(this._selectedPages);
   }
 
-  /**
-   * Get the effective page IDs based on current mode
-   * In dynamic mode, returns the active page ID
-   * In manual mode, returns the selected page IDs
-   * @returns {string[]}
-   */
-  getEffectivePageIds() {
-    if (this._isDynamicMode) {
-      const activePageId = this._getActivePageId();
-      if (activePageId === null) {
-        return [];
-      }
-      this._requireSelectablePage(activePageId, this._getPages());
-      return [activePageId];
-    }
-    return Array.from(this._selectedPages);
+  /** The choice it shows: pages, or null where it follows the active page. @returns {string[]|null} */
+  getChoice() {
+    return this._isDynamicMode ? null : this.getSelectedPages();
   }
 
   /**
-   * Check if currently in dynamic mode
-   * @returns {boolean}
+   * Show another choice, made elsewhere, with the pages there are now.
+   * @param {string[]|null} pageIds - As `getChoice`; null only where it can follow the active page
    */
-  isDynamicMode() {
-    return this._isDynamicMode;
-  }
-
-  /**
-   * Set the page selection mode
-   * @param {'dynamic'|'manual'} mode
-   */
-  setMode(mode) {
-    if (mode !== PAGE_MODE.DYNAMIC && mode !== PAGE_MODE.MANUAL) {
-      throw new TypeError('Page selector mode must be dynamic or manual');
+  showChoice(pageIds) {
+    if (pageIds === null && !this.supportsDynamicMode) {
+      throw new ContractError('page-selector-no-dynamic', 'This page selector does not support dynamic mode');
     }
-    if (!this.supportsDynamicMode && mode === PAGE_MODE.DYNAMIC) {
-      throw new TypeError('This page selector does not support dynamic mode');
-    }
-
-    const shouldBeDynamic = mode === PAGE_MODE.DYNAMIC;
-    if (this._isDynamicMode !== shouldBeDynamic) {
-      this._setDynamicModeInternal(shouldBeDynamic);
-    }
+    this._selectedPages = this._requireSelection(pageIds ?? [], this._getPages(), 'Page selector choice');
+    this._isDynamicMode = pageIds === null || (this.supportsDynamicMode && pageIds.length === 0);
+    this.refresh();
   }
 
   /**
@@ -1038,137 +847,23 @@ export class PageSelectorComponent {
   _refreshNow() {
     if (!this.container) return;
 
-    const pages = this._getPages();
-    const allPageIds = new Set(pages.map(p => p.id));
-    let selectionChanged = false;
-
-    // Remove pages that no longer exist or no longer contain cells.
+    // A page that is gone, or holds no cell now, is no longer shown as chosen.
+    const there = new Set(this._getPages().map(page => page.id));
     for (const pageId of this._selectedPages) {
-      if (!allPageIds.has(pageId) || this._getCellCount(pageId) === 0) {
-        this._selectedPages.delete(pageId);
-        selectionChanged = true;
-      }
+      if (!there.has(pageId) || this._getCellCount(pageId) === 0) this._selectedPages.delete(pageId);
     }
-
-    // If in manual mode and all selected pages were removed, switch to dynamic
-    if (this.supportsDynamicMode && !this._isDynamicMode && this._selectedPages.size === 0) {
-      this._isDynamicMode = true;
-      selectionChanged = true;
-    }
-
+    if (this.supportsDynamicMode && this._selectedPages.size === 0) this._isDynamicMode = true;
     this.render();
-    if (selectionChanged) {
-      this._notifySelectionChange();
-      if (this.supportsDynamicMode) {
-        this._notifyModeChange();
-      }
-    }
-  }
-
-  /**
-   * The colors the person chose here (what an analysis saves and restores).
-   * @returns {Map<string, string>}
-   */
-  getCustomColors() {
-    return this.customColors;
   }
 
   /**
    * The color every page this selector offers is drawn in, as its swatch
-   * shows it (`_resolvePageColor`: one chosen here, else the page's own, else
-   * its place among the pages): what a plot colors the pages by, so a plot
-   * and its swatches agree whatever order the pages were picked in.
+   * shows it (`_resolvePageColor`): what a plot colors the pages by, so a
+   * plot and its swatches agree whatever order the pages were picked in.
    * @returns {Map<string, string>}
    */
   getPageColors() {
     return new Map(this._getPages().map((page, index) => [page.id, this._resolvePageColor(page, index)]));
-  }
-
-  /**
-   * Export current state for persistence
-   * @returns {Object}
-   */
-  exportState() {
-    return {
-      mode: this._isDynamicMode ? PAGE_MODE.DYNAMIC : PAGE_MODE.MANUAL,
-      selectedPages: Array.from(this._selectedPages),
-      customColors: Array.from(this.customColors.entries())
-    };
-  }
-
-  /**
-   * Import state from persistence
-   * @param {Object} state
-   */
-  importState(state) {
-    requireExactKeys(
-      state,
-      ['customColors', 'mode', 'selectedPages'],
-      'Page selector state'
-    );
-    if (state.mode !== PAGE_MODE.DYNAMIC && state.mode !== PAGE_MODE.MANUAL) {
-      throw new TypeError('Page selector mode must be dynamic or manual');
-    }
-    if (!this.supportsDynamicMode && state.mode !== PAGE_MODE.MANUAL) {
-      throw new TypeError('This page selector does not support dynamic mode');
-    }
-    if (!Array.isArray(state.selectedPages)) {
-      throw new TypeError('Page selector selectedPages must be an array');
-    }
-    if (!Array.isArray(state.customColors)) {
-      throw new TypeError('Page selector customColors must be an array');
-    }
-
-    const pages = this._getPages();
-    const availablePageIds = new Set(pages.map(page => page.id));
-    const selectedPages = this._requireSelection(
-      state.selectedPages,
-      pages,
-      'Page selector selectedPages'
-    );
-    if (state.mode === PAGE_MODE.DYNAMIC && selectedPages.size !== 0) {
-      throw new TypeError(
-        'Dynamic page selector state must not contain manually selected pages'
-      );
-    }
-    if (
-      this.supportsDynamicMode &&
-      state.mode === PAGE_MODE.MANUAL &&
-      selectedPages.size === 0
-    ) {
-      throw new TypeError('Manual page selector state requires at least one page');
-    }
-
-    const customColors = new Map();
-    for (const entry of state.customColors) {
-      if (
-        !Array.isArray(entry) ||
-        entry.length !== 2 ||
-        typeof entry[0] !== 'string' ||
-        entry[0].length === 0 ||
-        typeof entry[1] !== 'string' ||
-        !isHexColor(entry[1])
-      ) {
-        throw new TypeError(
-          'Page selector customColors must contain [pageId, #rrggbb] pairs'
-        );
-      }
-      const [pageId, color] = entry;
-      if (!availablePageIds.has(pageId)) {
-        throw new Error(`Page selector color page "${pageId}" was not found`);
-      }
-      if (customColors.has(pageId)) {
-        throw new TypeError(
-          `Page selector page "${pageId}" has more than one custom color`
-        );
-      }
-      customColors.set(pageId, color);
-    }
-
-    this._isDynamicMode = state.mode === PAGE_MODE.DYNAMIC;
-    this._selectedPages = selectedPages;
-    this.customColors = customColors;
-    this.render();
   }
 
   /**
@@ -1177,7 +872,6 @@ export class PageSelectorComponent {
   destroy() {
     this._pressLifecycle?.abort();
     this._selectedPages.clear();
-    this._dynamicTabEl = null;
     this._modeIndicatorEl = null;
     this._selectAllButton = null;
     this._pagesById = null;

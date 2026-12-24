@@ -80,7 +80,7 @@ test('an array the engine refuses is made in a WebAssembly memory, any other in 
     assert.equal(isMemoryBacked(wide), true);
     assert.equal(allocateLargeArray(Refusing, MEMORY_MAX_BYTES / 8 + 1).byteLength, MEMORY_MAX_BYTES + 8);
   } else {
-    assert.throws(() => allocateInMemory(Float64Array, MEMORY_MAX_BYTES / 8 + 1), /this browser makes no 64-bit one/);
+    assert.throws(() => allocateInMemory(Float64Array, MEMORY_MAX_BYTES / 8 + 1), { code: 'array-memory-limit' });
     // With no memory to hold it, the engine's refusal of the array stands.
     assert.throws(() => allocateLargeArray(Refusing, MEMORY_MAX_BYTES / 8 + 1), /Array buffer allocation failed/);
   }
@@ -97,7 +97,7 @@ test('allocateTypedArray takes the memory route and reports only a refusal of bo
   assert.throws(
     // More than any memory of any engine holds.
     () => allocateTypedArray(Refusing, 2 ** 48, 'Test positions'),
-    error => error.code === 'TOO_LARGE' && /Test positions needs/.test(error.message)
+    { code: 'allocation-refused' }
   );
 });
 
@@ -116,15 +116,21 @@ test('pieces are whole cells under ARRAY_PIECE_BYTES, and assemble in any order'
   const values = Float32Array.from({ length: 30 }, (_, i) => i * 0.5);
   const assembly = new ArrayAssembly(Float32Array, 30);
   assembly.put(12, values.slice(12, 30));
-  assert.throws(() => assembly.result, /assembled from 18/);
+  assert.throws(() => assembly.result, { code: 'array-incomplete' });
   assembly.put(0, values.slice(0, 12));
   assert.deepEqual(Array.from(assembly.result), Array.from(values));
   // One piece that is the whole array is taken as it is.
   const whole = new ArrayAssembly(Float32Array, 30);
   whole.put(0, values);
   assert.equal(whole.result, values);
-  assert.throws(() => new ArrayAssembly(Float32Array, 4).put(2, new Float32Array(3)), /outside an array of 4/);
-  assert.throws(() => new ArrayAssembly(Float32Array, 4).put(0, new Uint8Array(4)), /is one too/);
+  assert.throws(() => new ArrayAssembly(Float32Array, 4).put(2, new Float32Array(3)), { code: 'array-piece-outside' });
+  assert.throws(() => new ArrayAssembly(Float32Array, 4).put(0, new Uint8Array(4)), { code: 'array-piece-type' });
+  // Pieces that overlap would fill the count and leave elements unfilled.
+  const twice = new ArrayAssembly(Float32Array, 4);
+  twice.put(0, new Float32Array(2));
+  assert.throws(() => twice.put(1, new Float32Array(2)), { code: 'array-piece-overlap' });
+  twice.put(2, new Float32Array(2));
+  assert.equal(twice.result.length, 4);
   assert.deepEqual([...arrayPieces(values, 3)].map(piece => piece.offset), [0]);
 });
 
@@ -163,7 +169,7 @@ test('a record with memory-backed arrays crosses as pieces and placeholders, and
   const again = new PieceReceiver();
   for (const piece of streamed) again.receive(piece);
   assert.deepEqual(Array.from(again.resolve({ v: stream.result }).v), [1, 2, 3, 4, 5]);
-  assert.throws(() => new PieceReceiver().resolve({ v: { arrayPieces: 3 } }), /never arrived/);
+  assert.throws(() => new PieceReceiver().resolve({ v: { arrayPieces: 3 } }), { code: 'array-pieces-missing' });
 });
 
 /**
@@ -186,6 +192,7 @@ function float64Obsm(arrays) {
   return { read, reads };
 }
 
+/** A sink that takes each piece as the reader worker's does: transferred, so the caller's array is empty once it is put. */
 function sinkRecorder() {
   const puts = [];
   const sinks = (ArrayType, length) => {
@@ -193,7 +200,7 @@ function sinkRecorder() {
     return {
       put(offset, values) {
         puts.push({ offset, length: values.length });
-        assembly.put(offset, values);
+        assembly.put(offset, structuredClone(values, { transfer: [values.buffer] }));
       },
       get result() { return assembly.result; },
     };
@@ -224,12 +231,16 @@ test('a float64 obsm is read by row range and made in pieces, bit-equal to one w
   assert.ok(pieced.reads.every(read => read.rows[1] - read.rows[0] <= 4), 'no read of more than a piece');
 
   const expectedVectors = await reference.vectors('velocity', [0, 1, 2], { key: 'X_umap', columns: [0, 1, 2] }, true);
-  const gotVectors = await payloads.vectors('velocity', [0, 1, 2], { key: 'X_umap', columns: [0, 1, 2] }, true);
+  const vectorRecorder = sinkRecorder();
+  const gotVectors = await payloads.vectors('velocity', [0, 1, 2], { key: 'X_umap', columns: [0, 1, 2] }, true, { pieces: vectorRecorder.sinks });
+  assert.deepEqual(vectorRecorder.puts.map(put => put.offset), [0, 12, 24]);
   assert.deepEqual(Array.from(gotVectors.vectors), Array.from(expectedVectors.vectors));
   assert.equal(gotVectors.maxMagnitude, expectedVectors.maxMagnitude);
 
   // Rows of an opening grown in place: pieces over the range, same frame.
-  const rows = await payloads.embedding('X_umap', [0, 1, 2], true, { rows: [2, 11] });
+  const rowRecorder = sinkRecorder();
+  const rows = await payloads.embedding('X_umap', [0, 1, 2], true, { rows: [2, 11], pieces: rowRecorder.sinks });
+  assert.deepEqual(rowRecorder.puts.map(put => put.offset), [0, 12, 24]);
   const all = await reference.embedding('X_umap', [0, 1, 2], true);
   assert.deepEqual(Array.from(rows.positions), Array.from(all.positions.subarray(6)));
 });
@@ -250,9 +261,9 @@ test('a defect in a later piece is named by its cell in the whole array, and so 
     v: { values: vectors, width: 2 },
   });
   const payloads = new EmbeddingPayloads(read, { cellNames: async cells => cells.map(cell => `cell${cell}`), cellCount: () => n, pieceCells: 3 });
-  await assert.rejects(payloads.embedding('X_bad', [0, 1], true), /not representable as float32 at cell 7/);
-  await assert.rejects(payloads.embedding('X_bad', [0, 1], true, { rows: [3, 9] }), /not representable as float32 at cell 7/);
-  await assert.rejects(payloads.vectors('v', [0, 1], { key: 'X_ok', columns: [0, 1] }, true), /not representable as float32 at cell 6/);
+  await assert.rejects(payloads.embedding('X_bad', [0, 1], true), { key: 'X_bad', reason: 'not representable as float32 at cell 7' });
+  await assert.rejects(payloads.embedding('X_bad', [0, 1], true, { rows: [3, 9] }), { key: 'X_bad', reason: 'not representable as float32 at cell 7' });
+  await assert.rejects(payloads.vectors('v', [0, 1], { key: 'X_ok', columns: [0, 1] }, true), { key: 'v', reason: 'not representable as float32 at cell 6' });
   const placed = await payloads.embedding('X_gaps', [0, 1], true);
   assert.equal(placed.unplacedCount, 2);
   assert.deepEqual(placed.unplacedNames, ['cell5', 'cell8']);
@@ -269,7 +280,7 @@ test('CPU consumers read memory-backed positions as any others', () => {
   assert.equal(isMemoryBacked(memory), true);
   assert.equal(cellOrderDigest(memory, 3), cellOrderDigest(plain, 3), 'session cell-order digest');
   assert.deepEqual(readPositionBounds(memory, 3), readPositionBounds(plain, 3), 'bounds');
-  const request = positions => ({ positions, dimensionLevel: 3, maxPointsPerNode: 32, maxDepth: 12, buildLOD: true });
+  const request = positions => ({ positions, dimensionLevel: 3, maxPointsPerNode: 32, maxDepth: 12 });
   const fromMemory = buildSpatialTreeJob(request(memory));
   const fromPlain = buildSpatialTreeJob(request(backed));
   assert.deepEqual(Array.from(fromMemory.order.indices), Array.from(fromPlain.order.indices), 'tree draw order');
@@ -288,4 +299,36 @@ test('the reader worker never copies a memory-backed reply array whole: it cross
   assert.equal(owned.positions, positions, 'not copied (a copy would need one ArrayBuffer of its size)');
   assert.equal(owned.part.length, 1);
   assert.notEqual(owned.part.buffer, plain.buffer, 'a view of part of an ordinary buffer is still copied out');
+});
+
+test('an array the engine makes but does not transfer crosses in pieces, wherever a big array crosses', async t => {
+  const { ownedBuffers } = await import('../assets/js/data/anndata-reader-worker.js');
+  // As Chromium: buffers over a size of its own are refused in a transfer list, though it makes them.
+  const { structuredClone: clone } = globalThis;
+  let asked = 0;
+  globalThis.structuredClone = (value, options) => {
+    asked += 1;
+    if (options?.transfer?.some(buffer => buffer.byteLength > ARRAY_PIECE_BYTES)) throw new RangeError('The ArrayBuffer/ArrayBufferView size exceeds the supported range.');
+    return clone(value, options);
+  };
+  t.after(() => { globalThis.structuredClone = clone; });
+  const largest = new Uint8Array(ARRAY_PIECE_BYTES);
+  assert.equal(canTransfer(largest), true);
+  assert.equal(asked, 0, 'a piece is always transferred: nothing to ask');
+  const positions = new Uint8Array(ARRAY_PIECE_BYTES + 8);
+  positions[0] = 3;
+  positions[positions.length - 1] = 7;
+  assert.equal(canTransfer(positions), false);
+  assert.equal(ownedBuffers({ positions }).positions, positions);
+  const posted = [];
+  const sender = new PieceSender((piece, transfer) => posted.push(clone(piece, { transfer })));
+  const placed = placeArrays({ positions, largest }, view => sender.send(view));
+  assert.deepEqual(placed.positions, { arrayPieces: 0 });
+  assert.equal(placed.largest, largest);
+  assert.equal(asked, 1, 'asked once');
+  assert.ok(posted.every(({ values }) => values.byteLength <= ARRAY_PIECE_BYTES));
+  const receiver = new PieceReceiver();
+  for (const piece of posted) receiver.receive(piece);
+  const arrived = receiver.resolve(placed).positions;
+  assert.deepEqual([arrived.length, arrived[0], arrived[arrived.length - 1]], [positions.length, 3, 7]);
 });

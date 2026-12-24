@@ -11,13 +11,15 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { INPUT_FORMATS } from '../assets/js/data/input-formats.js';
+import { parsePage } from './helpers/parsed-page.mjs';
 
-const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+const page = parsePage(readFileSync(new URL('../index.html', import.meta.url), 'utf8'));
 
+/** The hint an item of the Open… menu shows. */
 function hintOf(itemId) {
-  const match = new RegExp(`id="${itemId}"[^>]*>.*?<span class="open-menu-item-hint">([^<]*)</span>`).exec(html);
-  assert.ok(match, itemId);
-  return match[1].toLowerCase();
+  const hint = page.querySelector(`#${itemId} .open-menu-item-hint`);
+  assert.ok(hint, itemId);
+  return hint.textContent.toLowerCase();
 }
 
 /** A format is named by its label's first word or by one of its names. */
@@ -40,7 +42,7 @@ test('File… names every single-file format Cellucid opens, and none it refuses
 
 test('Folder… names every folder format', () => {
   const hint = hintOf('user-data-folder-item');
-  for (const format of INPUT_FORMATS.filter(item => item.names.folder || item.id === 'tenx-outs' || item.id === 'mtx')) {
+  for (const format of INPUT_FORMATS.filter(item => item.names.folder)) {
     // Any word of its label (a MuData Zarr store is a Zarr folder) or name.
     const words = [
       ...format.label.toLowerCase().split(/[\s()/]+/).filter(word => word.length > 2 && word !== 'folder'),
@@ -52,6 +54,6 @@ test('Folder… names every folder format', () => {
 });
 
 test('the drop overlay names no format list', () => {
-  const hint = /<p class="dataset-drop-hint">([^<]*)<\/p>/.exec(html)[1];
+  const hint = page.querySelector('p.dataset-drop-hint').textContent;
   assert.doesNotMatch(hint, /\.\w+/, hint);
 });

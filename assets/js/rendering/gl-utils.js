@@ -1,4 +1,6 @@
 // WebGL helpers for shader/program creation and data normalization.
+import { ContractError } from '../utils/errors.js';
+
 function asError(value, defaultMessage) {
   return value instanceof Error ? value : new Error(defaultMessage);
 }
@@ -21,13 +23,13 @@ export function createShader(gl, type, source) {
   try {
     shader = gl.createShader(type);
     if (!shader) {
-      throw new Error('Required WebGL shader allocation failed.');
+      throw Object.assign(new Error('Required WebGL shader allocation failed.'), { code: 'gpu-shader-creation' });
     }
     gl.shaderSource(shader, source);
     gl.compileShader(shader);
     if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
       const info = gl.getShaderInfoLog(shader);
-      throw new Error('Could not compile shader:\n' + info);
+      throw Object.assign(new Error('Could not compile shader:\n' + info), { code: 'gpu-shader-compile' });
     }
     return shader;
   } catch (error) {
@@ -63,7 +65,7 @@ function createLinkedProgram(
     fs = createShader(gl, gl.FRAGMENT_SHADER, fsSource);
     program = gl.createProgram();
     if (!program) {
-      throw new Error('Could not allocate the required WebGL program.');
+      throw Object.assign(new Error('Could not allocate the required WebGL program.'), { code: 'gl-program-allocation' });
     }
     gl.attachShader(program, vs);
     gl.attachShader(program, fs);
@@ -71,7 +73,7 @@ function createLinkedProgram(
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
       const info = gl.getProgramInfoLog(program);
-      throw new Error(`${linkFailurePrefix}:\n${info}`);
+      throw Object.assign(new Error(`${linkFailurePrefix}:\n${info}`), { code: 'gpu-program-link' });
     }
 
     const cleanupFailures = [];
@@ -138,7 +140,151 @@ function createLinkedProgram(
 }
 
 /**
- * Delete a program without leaving it current.
+ * Programs whose link was started (`startLink`) and whose status nobody has
+ * read yet (`readLinkStatus`): they may still be linking.
+ */
+const UNREAD_LINKS = new WeakSet();
+
+/**
+ * KHR_parallel_shader_compile of each context an owner enabled it on
+ * (`enableParallelCompile`); null where the browser offers none.
+ *
+ * @type {WeakMap<WebGL2RenderingContext, KHR_parallel_shader_compile|null>}
+ */
+const PARALLEL_COMPILE = new WeakMap();
+
+/**
+ * Programs let go of while the GPU still linked them, each deleted once its
+ * link is complete (`deleteWhenLinked`), and whether a frame is asked for to
+ * check them: one check is pending at a time, also when a lost context
+ * emptied the set before that check ran (`forgetHeldPrograms`).
+ *
+ * @type {WeakMap<WebGL2RenderingContext, {programs: Set<WebGLProgram>, scheduled: boolean}>}
+ */
+const HELD_PROGRAMS = new WeakMap();
+
+/**
+ * Enable KHR_parallel_shader_compile on `gl`, so `linkIsSettled` can tell
+ * whether a program still links. An owner that links in one task and reads
+ * the status in a later one calls it before it links; a restored context
+ * needs it again.
+ *
+ * @param {WebGL2RenderingContext} gl
+ * @returns {boolean} Whether the browser offers it.
+ */
+export function enableParallelCompile(gl) {
+  const parallelCompile = gl.getExtension('KHR_parallel_shader_compile');
+  PARALLEL_COMPILE.set(gl, parallelCompile);
+  return parallelCompile !== null;
+}
+
+/**
+ * Link `program` without waiting for it. Its status is read later, with
+ * `readLinkStatus`; until then `deleteProgramReleasingUse` knows that it may
+ * still be linking.
+ *
+ * @param {WebGL2RenderingContext} gl
+ * @param {WebGLProgram} program
+ */
+export function startLink(gl, program) {
+  gl.linkProgram(program);
+  UNREAD_LINKS.add(program);
+}
+
+/**
+ * Whether `program` no longer links, asked without waiting. Where
+ * KHR_parallel_shader_compile is not enabled nothing can be asked without
+ * waiting, and the answer is true: reading the status waits for the link.
+ *
+ * @param {WebGL2RenderingContext} gl
+ * @param {WebGLProgram} program
+ * @returns {boolean}
+ */
+export function linkIsSettled(gl, program) {
+  const parallelCompile = PARALLEL_COMPILE.get(gl) ?? null;
+  return parallelCompile === null || Boolean(gl.getProgramParameter(program, parallelCompile.COMPLETION_STATUS_KHR));
+}
+
+/**
+ * Whether a program started with `startLink` linked; waits for the link
+ * when it is not complete.
+ *
+ * @param {WebGL2RenderingContext} gl
+ * @param {WebGLProgram} program
+ * @returns {boolean}
+ */
+export function readLinkStatus(gl, program) {
+  const linked = Boolean(gl.getProgramParameter(program, gl.LINK_STATUS));
+  UNREAD_LINKS.delete(program);
+  return linked;
+}
+
+/**
+ * Delete a program, or hold it until the GPU has linked it.
+ *
+ * With KHR_parallel_shader_compile enabled, Chromium goes on asking a program
+ * that links for its completion after the page deleted it, and the answer is
+ * INVALID_VALUE (0x501) in the context's error queue, for whichever owner
+ * reads the queue next (28_decisions_rendering_layers.md). Reading the status
+ * first would avoid it by holding the page for the whole link. So a program
+ * that still links is kept and asked once a frame, which waits for nothing,
+ * and is deleted in the frame that finds its link complete. For an owner that
+ * unbinds its programs itself; others use `deleteProgramReleasingUse`.
+ *
+ * @param {WebGL2RenderingContext} gl
+ * @param {WebGLProgram} program
+ */
+export function deleteWhenLinked(gl, program) {
+  if (!UNREAD_LINKS.has(program) || linkIsSettled(gl, program)) {
+    gl.deleteProgram(program);
+    return;
+  }
+  let held = HELD_PROGRAMS.get(gl);
+  if (held === undefined) {
+    held = { programs: new Set(), scheduled: false };
+    HELD_PROGRAMS.set(gl, held);
+  }
+  held.programs.add(program);
+  scheduleLinkedProgramDeletion(gl, held);
+}
+
+function scheduleLinkedProgramDeletion(gl, held) {
+  if (held.scheduled) return;
+  held.scheduled = true;
+  onNextFrame(() => deleteLinkedPrograms(gl, held));
+}
+
+function deleteLinkedPrograms(gl, held) {
+  held.scheduled = false;
+  if (gl.isContextLost()) held.programs.clear();
+  for (const program of held.programs) {
+    if (!linkIsSettled(gl, program)) continue;
+    held.programs.delete(program);
+    gl.deleteProgram(program);
+  }
+  if (held.programs.size > 0) scheduleLinkedProgramDeletion(gl, held);
+}
+
+/**
+ * Forget the programs of `gl` held until their link is complete: its context
+ * is lost, and they went with it. A context restored before the next frame
+ * would otherwise be asked about programs that are not its own.
+ *
+ * @param {WebGL2RenderingContext} gl
+ */
+export function forgetHeldPrograms(gl) {
+  HELD_PROGRAMS.get(gl)?.programs.clear();
+}
+
+/** Run `poll` in the next animation frame, or on a timer where there are none (a worker, Node). */
+export function onNextFrame(poll) {
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(poll);
+  else setTimeout(poll, 16);
+}
+
+/**
+ * Delete a program without leaving it current, once the GPU has linked it
+ * (`deleteWhenLinked`).
  *
  * WebGL keeps a deleted program current until another one is used, and
  * `getParameter(CURRENT_PROGRAM)` keeps returning it. Every owner that saves
@@ -155,7 +301,7 @@ function createLinkedProgram(
 export function deleteProgramReleasingUse(gl, program) {
   if (program === null) return;
   if (gl.getParameter(gl.CURRENT_PROGRAM) === program) gl.useProgram(null);
-  gl.deleteProgram(program);
+  deleteWhenLinked(gl, program);
 }
 
 /**
@@ -197,14 +343,6 @@ export function restorableTexture(texture) {
 }
 
 /**
- * Delete one GL object by its deletion method's name, through the owners
- * above for programs and textures.
- *
- * @param {WebGL2RenderingContext} gl
- * @param {string} deleteMethod - e.g. 'deleteBuffer'
- * @param {object} object
- */
-/**
  * Whether a WebGL object (or a segmented point store or vertex array, which
  * stand where one buffer or VAO stood) still holds GPU objects: asked after
  * a deletion threw, to know whether it must be retried.
@@ -219,6 +357,14 @@ export function isGlObjectAlive(gl, livenessMethod, object) {
   return typeof gl[livenessMethod] === 'function' ? gl[livenessMethod](object) : true;
 }
 
+/**
+ * Delete one GL object by its deletion method's name, through the owners
+ * above for programs and textures.
+ *
+ * @param {WebGL2RenderingContext} gl
+ * @param {string} deleteMethod - e.g. 'deleteBuffer'
+ * @param {object} object
+ */
 export function deleteGlObject(gl, deleteMethod, object) {
   // A segmented point store or its vertex arrays
   // (`high-perf/point-store-segments.js`) stand where one buffer or VAO
@@ -290,7 +436,7 @@ export function createProgramBatch(gl, specs) {
     let shader = shaders.get(key);
     if (shader !== undefined) return shader;
     shader = gl.createShader(type);
-    if (!shader) throw new Error('Required WebGL shader allocation failed.');
+    if (!shader) throw Object.assign(new Error('Required WebGL shader allocation failed.'), { code: 'gpu-shader-creation' });
     shaders.set(key, shader);
     gl.shaderSource(shader, source);
     gl.compileShader(shader);
@@ -310,24 +456,24 @@ export function createProgramBatch(gl, specs) {
       const vs = shaderOf(gl.VERTEX_SHADER, spec.vs);
       const fs = shaderOf(gl.FRAGMENT_SHADER, spec.fs);
       const program = gl.createProgram();
-      if (!program) throw new Error('Could not allocate the required WebGL program.');
+      if (!program) throw Object.assign(new Error('Could not allocate the required WebGL program.'), { code: 'gl-program-allocation' });
       programs.push(program);
       gl.attachShader(program, vs);
       gl.attachShader(program, fs);
       if (spec.varyings) {
         gl.transformFeedbackVaryings(program, spec.varyings, spec.bufferMode ?? gl.INTERLEAVED_ATTRIBS);
       }
-      gl.linkProgram(program);
+      startLink(gl, program);
     }
     specs.forEach((spec, index) => {
-      if (!gl.getProgramParameter(programs[index], gl.LINK_STATUS)) {
-        throw new Error(diagnose(spec, programs[index]));
+      if (!readLinkStatus(gl, programs[index])) {
+        throw Object.assign(new Error(diagnose(spec, programs[index])), { code: 'gpu-program-link' });
       }
     });
   } catch (error) {
     const failures = [asError(error, 'WebGL program batch failed with a non-Error value.')];
     for (const program of programs) {
-      attemptCleanup(failures, () => gl.deleteProgram(program), 'WebGL program rollback failed with a non-Error value.');
+      attemptCleanup(failures, () => deleteWhenLinked(gl, program), 'WebGL program rollback failed with a non-Error value.');
     }
     for (const shader of shaders.values()) {
       attemptCleanup(failures, () => gl.deleteShader(shader), 'WebGL shader rollback failed with a non-Error value.');
@@ -547,12 +693,28 @@ export function drawPointsInSegments(gl, first, count) {
  */
 export function releaseVertexAttribute(gl, location, holder) {
   if (!holder) {
-    throw new TypeError('A vertex attribute is released onto a buffer the vertex array may keep, never onto none.');
+    throw new ContractError('gl-attribute-release', 'A vertex attribute is released onto a buffer the vertex array may keep, never onto none.');
   }
   gl.bindBuffer(gl.ARRAY_BUFFER, holder);
   gl.vertexAttribPointer(location, 1, gl.UNSIGNED_BYTE, false, 0, 0);
   gl.disableVertexAttribArray(location);
   gl.bindBuffer(gl.ARRAY_BUFFER, null);
+}
+
+/**
+ * Point attribute `location` of the bound vertex array at one byte of each
+ * `stride` of `buffer`, read as 0 to 1. Leaves `buffer` bound.
+ *
+ * @param {WebGL2RenderingContext} gl
+ * @param {number} location
+ * @param {WebGLBuffer} buffer
+ * @param {number} stride
+ * @param {number} offset
+ */
+export function bindByteAttribute(gl, location, buffer, stride, offset) {
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.enableVertexAttribArray(location);
+  gl.vertexAttribPointer(location, 1, gl.UNSIGNED_BYTE, true, stride, offset);
 }
 
 // Whether the browser can observe the device-pixel box, which also reports a

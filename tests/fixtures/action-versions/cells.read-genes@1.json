@@ -1,9 +1,4 @@
 {
-  "examples": [
-    {
-      "cells": 1
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

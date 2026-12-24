@@ -33,10 +33,11 @@
  *   The text frame `RELAY_PING` is answered `RELAY_PONG` by the platform
  *   without waking the relay (keep-alive and dead-link detection).
  * - **Relay → tab:** `{type:'welcome', protocol}`;
- *   `{type:'call', id, tool, args, agent, grant, client, host, known}` (run
+ *   `{type:'call', id, tool, args, agent, grant, client, host, known, progress}` (run
  *   one tool, as the connection `grant` of the app `agent` names: Claude or
  *   ChatGPT when `known`, else the host that vouches for it; `client` is the
- *   app's own name, shown only quoted when not `known`); `{type:'list', id, grant}` (send the tool list, as that
+ *   app's own name, shown only quoted when not `known`; `progress`: the app
+ *   shows how far a call is); `{type:'list', id, grant}` (send the tool list, as that
  *   connection may use it); `{type:'cancel', id}` (the caller gave up: stop
  *   that call); `{type:'detach', id}` (the caller stopped waiting while the
  *   person is asked: the call goes on, its answer is not sent);
@@ -57,6 +58,9 @@
  *   A call still asking when the caller's time runs out is answered with
  *   what to tell the person, and detached, never canceled: the question
  *   stays open in the tab.
+ * - **Tab → relay, while a call asked for with `progress` runs:**
+ *   `{type:'progress', id, message}`, what it is doing in a line, as that
+ *   changes (`call-progress.js`).
  *
  * @module app/agent/bridge/relay-protocol
  */

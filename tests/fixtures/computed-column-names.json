@@ -1,0 +1,1195 @@
+{
+  "about": "Gene programs a person named, in the tables each writer writes of them (scripts/generate-history-golden.mjs).",
+  "cells": 6,
+  "genes": 2,
+  "result": "0000000000000000000000000000000000000000000000000000000000000004",
+  "elements": [
+    {
+      "slot": "obsm",
+      "key": "X_cnmf",
+      "modality": null,
+      "structure": "obsm.table",
+      "role": "final",
+      "about": {
+        "encoding": "dataframe",
+        "dtype": "<f4",
+        "shape": [
+          6,
+          3
+        ],
+        "columns": [
+          "Program 1",
+          "Program 2",
+          "Program 3"
+        ]
+      },
+      "literals": {
+        "form": "frame",
+        "shape": [
+          6,
+          3
+        ],
+        "columns": [
+          "Program 1",
+          "Program 2",
+          "Program 3"
+        ]
+      },
+      "parts": {
+        "values": {
+          "type": "Float32Array",
+          "values": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17
+          ]
+        }
+      }
+    },
+    {
+      "slot": "varm",
+      "key": "cnmf_scores",
+      "modality": null,
+      "structure": "varm.table",
+      "role": "final",
+      "about": {
+        "encoding": "dataframe",
+        "dtype": "<f4",
+        "shape": [
+          2,
+          3
+        ],
+        "columns": [
+          "Program 1",
+          "Program 2",
+          "Program 3"
+        ]
+      },
+      "literals": {
+        "form": "frame",
+        "shape": [
+          2,
+          3
+        ],
+        "columns": [
+          "Program 1",
+          "Program 2",
+          "Program 3"
+        ]
+      },
+      "parts": {
+        "values": {
+          "type": "Float32Array",
+          "values": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ]
+        }
+      }
+    }
+  ],
+  "analysis": {
+    "windows": [],
+    "docked": {
+      "openMode": "enrichment",
+      "modes": {
+        "enrichment": {
+          "settings": {},
+          "result": {
+            "kind": "enrichment",
+            "version": 2,
+            "payload": {
+              "$": "object",
+              "keys": [
+                "method",
+                "filters",
+                "parameters",
+                "library",
+                "found",
+                "genes",
+                "sets",
+                "columns",
+                "source"
+              ],
+              "values": [
+                "ora",
+                {
+                  "$": "object",
+                  "keys": [
+                    "topGenes"
+                  ],
+                  "values": [
+                    1
+                  ],
+                  "nullPrototype": false
+                },
+                {
+                  "$": "object",
+                  "keys": [
+                    "source",
+                    "programs",
+                    "method",
+                    "geneSets",
+                    "groups",
+                    "direction",
+                    "topGenes",
+                    "background",
+                    "minSize",
+                    "maxSize"
+                  ],
+                  "values": [
+                    "programs",
+                    null,
+                    "ora",
+                    {
+                      "$": "object",
+                      "keys": [
+                        "entry",
+                        "version",
+                        "sha256"
+                      ],
+                      "values": [
+                        "signals-human",
+                        "2026.2",
+                        "ca076a47077c26e025e6bcd7bc46f452c50b2a8e4dcd8e4077a491422847e44d"
+                      ],
+                      "nullPrototype": false
+                    },
+                    {
+                      "$": "object",
+                      "keys": [
+                        "mode"
+                      ],
+                      "values": [
+                        "all"
+                      ],
+                      "nullPrototype": false
+                    },
+                    "up",
+                    1,
+                    "tested",
+                    1,
+                    500
+                  ],
+                  "nullPrototype": false
+                },
+                {
+                  "$": "object",
+                  "keys": [
+                    "record",
+                    "credit"
+                  ],
+                  "values": [
+                    {
+                      "$": "object",
+                      "keys": [
+                        "name",
+                        "sha256",
+                        "entry",
+                        "version",
+                        "license",
+                        "license_url",
+                        "source",
+                        "citation",
+                        "genes",
+                        "genes_found",
+                        "genes_found_by_ensembl_id",
+                        "genes_found_by_another_name",
+                        "genes_found_ignoring_case",
+                        "missing_genes"
+                      ],
+                      "values": [
+                        "Signals, human",
+                        "ca076a47077c26e025e6bcd7bc46f452c50b2a8e4dcd8e4077a491422847e44d",
+                        "signals-human",
+                        "2026.2",
+                        "CC-BY-4.0",
+                        "https://creativecommons.org/licenses/by/4.0/",
+                        "https://example.org/library",
+                        "Example A, et al. A small library for tests. J Tests 1, 1-2 (2026). https://doi.org/10.1000/example; Example B, et al. What it was made from. J Tests 2, 3-4 (2025). https://doi.org/10.1000/source",
+                        2,
+                        2,
+                        0,
+                        0,
+                        0,
+                        {
+                          "$": "array",
+                          "items": []
+                        }
+                      ],
+                      "nullPrototype": false
+                    },
+                    {
+                      "$": "array",
+                      "items": [
+                        "Signals, human, version 2026.2 (https://example.org/library)",
+                        "License: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/)",
+                        "Made of: Example sets (CC0-1.0)",
+                        "Cite: Example A, et al. A small library for tests. J Tests 1, 1-2 (2026). https://doi.org/10.1000/example; Example B, et al. What it was made from. J Tests 2, 3-4 (2025). https://doi.org/10.1000/source"
+                      ]
+                    }
+                  ],
+                  "nullPrototype": false
+                },
+                {
+                  "$": "object",
+                  "keys": [
+                    "text",
+                    "note"
+                  ],
+                  "values": [
+                    "2 of 2 genes",
+                    null
+                  ],
+                  "nullPrototype": false
+                },
+                {
+                  "$": "array",
+                  "items": [
+                    "g0",
+                    "g1"
+                  ]
+                },
+                {
+                  "$": "object",
+                  "keys": [
+                    "names",
+                    "addresses",
+                    "setStart",
+                    "setGene",
+                    "listed"
+                  ],
+                  "values": [
+                    {
+                      "$": "array",
+                      "items": [
+                        "First",
+                        "Second"
+                      ]
+                    },
+                    {
+                      "$": "array",
+                      "items": [
+                        {
+                          "$": "undefined"
+                        },
+                        {
+                          "$": "undefined"
+                        }
+                      ]
+                    },
+                    {
+                      "$": "typed",
+                      "type": "Int32Array",
+                      "values": {
+                        "$typed": "Int32Array",
+                        "values": [
+                          0,
+                          1,
+                          2
+                        ]
+                      }
+                    },
+                    {
+                      "$": "typed",
+                      "type": "Int32Array",
+                      "values": {
+                        "$typed": "Int32Array",
+                        "values": [
+                          0,
+                          1
+                        ]
+                      }
+                    },
+                    {
+                      "$": "typed",
+                      "type": "Int32Array",
+                      "values": {
+                        "$typed": "Int32Array",
+                        "values": [
+                          1,
+                          1
+                        ]
+                      }
+                    }
+                  ],
+                  "nullPrototype": false
+                },
+                {
+                  "$": "records",
+                  "length": 3,
+                  "keys": [
+                    "id",
+                    "name",
+                    "category",
+                    "part",
+                    "color",
+                    "up",
+                    "down",
+                    "leftOut",
+                    "values",
+                    "state",
+                    "genes",
+                    "list",
+                    "largest",
+                    "set",
+                    "size",
+                    "overlap",
+                    "fold",
+                    "p",
+                    "adjusted"
+                  ],
+                  "present": [
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null
+                  ],
+                  "columns": [
+                    {
+                      "$": "array",
+                      "items": [
+                        "Program 1",
+                        "Program 2",
+                        "Program 3"
+                      ]
+                    },
+                    {
+                      "$": "array",
+                      "items": [
+                        "Program 1",
+                        "Program 2",
+                        "Program 3"
+                      ]
+                    },
+                    {
+                      "$": "array",
+                      "items": [
+                        null,
+                        null,
+                        null
+                      ]
+                    },
+                    {
+                      "$": "array",
+                      "items": [
+                        null,
+                        null,
+                        null
+                      ]
+                    },
+                    {
+                      "$": "array",
+                      "items": [
+                        null,
+                        null,
+                        null
+                      ]
+                    },
+                    {
+                      "$": "array",
+                      "items": [
+                        "Higher with Program 1",
+                        "Higher with Program 2",
+                        "Higher with Program 3"
+                      ]
+                    },
+                    {
+                      "$": "array",
+                      "items": [
+                        "Higher with Program 1",
+                        "Higher with Program 2",
+                        "Higher with Program 3"
+                      ]
+                    },
+                    {
+                      "$": "counts",
+                      "values": {
+                        "$typed": "Uint32Array",
+                        "values": [
+                          0,
+                          0,
+                          0
+                        ]
+                      }
+                    },
+                    {
+                      "$": "array",
+                      "items": [
+                        {
+                          "$": "typed",
+                          "type": "Float32Array",
+                          "values": {
+                            "$typed": "Float32Array",
+                            "values": [
+                              1,
+                              4
+                            ]
+                          }
+                        },
+                        {
+                          "$": "typed",
+                          "type": "Float32Array",
+                          "values": {
+                            "$typed": "Float32Array",
+                            "values": [
+                              2,
+                              5
+                            ]
+                          }
+                        },
+                        {
+                          "$": "typed",
+                          "type": "Float32Array",
+                          "values": {
+                            "$typed": "Float32Array",
+                            "values": [
+                              3,
+                              6
+                            ]
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "$": "array",
+                      "items": [
+                        {
+                          "$": "typed",
+                          "type": "Uint8Array",
+                          "values": {
+                            "$typed": "Uint8Array",
+                            "values": [
+                              1,
+                              2
+                            ]
+                          }
+                        },
+                        {
+                          "$": "typed",
+                          "type": "Uint8Array",
+                          "values": {
+                            "$typed": "Uint8Array",
+                            "values": [
+                              1,
+                              2
+                            ]
+                          }
+                        },
+                        {
+                          "$": "typed",
+                          "type": "Uint8Array",
+                          "values": {
+                            "$typed": "Uint8Array",
+                            "values": [
+                              1,
+                              2
+                            ]
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "$": "counts",
+                      "values": {
+                        "$typed": "Uint32Array",
+                        "values": [
+                          2,
+                          2,
+                          2
+                        ]
+                      }
+                    },
+                    {
+                      "$": "counts",
+                      "values": {
+                        "$typed": "Uint32Array",
+                        "values": [
+                          1,
+                          1,
+                          1
+                        ]
+                      }
+                    },
+                    {
+                      "$": "counts",
+                      "values": {
+                        "$typed": "Uint32Array",
+                        "values": [
+                          1,
+                          1,
+                          1
+                        ]
+                      }
+                    },
+                    {
+                      "$": "array",
+                      "items": [
+                        {
+                          "$": "typed",
+                          "type": "Int32Array",
+                          "values": {
+                            "$typed": "Int32Array",
+                            "values": [
+                              0,
+                              1
+                            ]
+                          }
+                        },
+                        {
+                          "$": "typed",
+                          "type": "Int32Array",
+                          "values": {
+                            "$typed": "Int32Array",
+                            "values": [
+                              0,
+                              1
+                            ]
+                          }
+                        },
+                        {
+                          "$": "typed",
+                          "type": "Int32Array",
+                          "values": {
+                            "$typed": "Int32Array",
+                            "values": [
+                              0,
+                              1
+                            ]
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "$": "array",
+                      "items": [
+                        {
+                          "$": "typed",
+                          "type": "Int32Array",
+                          "values": {
+                            "$typed": "Int32Array",
+                            "values": [
+                              1,
+                              1
+                            ]
+                          }
+                        },
+                        {
+                          "$": "typed",
+                          "type": "Int32Array",
+                          "values": {
+                            "$typed": "Int32Array",
+                            "values": [
+                              1,
+                              1
+                            ]
+                          }
+                        },
+                        {
+                          "$": "typed",
+                          "type": "Int32Array",
+                          "values": {
+                            "$typed": "Int32Array",
+                            "values": [
+                              1,
+                              1
+                            ]
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "$": "array",
+                      "items": [
+                        {
+                          "$": "typed",
+                          "type": "Int32Array",
+                          "values": {
+                            "$typed": "Int32Array",
+                            "values": [
+                              0,
+                              1
+                            ]
+                          }
+                        },
+                        {
+                          "$": "typed",
+                          "type": "Int32Array",
+                          "values": {
+                            "$typed": "Int32Array",
+                            "values": [
+                              0,
+                              1
+                            ]
+                          }
+                        },
+                        {
+                          "$": "typed",
+                          "type": "Int32Array",
+                          "values": {
+                            "$typed": "Int32Array",
+                            "values": [
+                              0,
+                              1
+                            ]
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "$": "array",
+                      "items": [
+                        {
+                          "$": "typed",
+                          "type": "Float64Array",
+                          "values": {
+                            "$typed": "Float64Array",
+                            "values": [
+                              0,
+                              2
+                            ]
+                          }
+                        },
+                        {
+                          "$": "typed",
+                          "type": "Float64Array",
+                          "values": {
+                            "$typed": "Float64Array",
+                            "values": [
+                              0,
+                              2
+                            ]
+                          }
+                        },
+                        {
+                          "$": "typed",
+                          "type": "Float64Array",
+                          "values": {
+                            "$typed": "Float64Array",
+                            "values": [
+                              0,
+                              2
+                            ]
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "$": "array",
+                      "items": [
+                        {
+                          "$": "typed",
+                          "type": "Float64Array",
+                          "values": {
+                            "$typed": "Float64Array",
+                            "values": [
+                              1,
+                              0.5000000000000001
+                            ]
+                          }
+                        },
+                        {
+                          "$": "typed",
+                          "type": "Float64Array",
+                          "values": {
+                            "$typed": "Float64Array",
+                            "values": [
+                              1,
+                              0.5000000000000001
+                            ]
+                          }
+                        },
+                        {
+                          "$": "typed",
+                          "type": "Float64Array",
+                          "values": {
+                            "$typed": "Float64Array",
+                            "values": [
+                              1,
+                              0.5000000000000001
+                            ]
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "$": "array",
+                      "items": [
+                        {
+                          "$": "typed",
+                          "type": "Float64Array",
+                          "values": {
+                            "$typed": "Float64Array",
+                            "values": [
+                              1,
+                              1
+                            ]
+                          }
+                        },
+                        {
+                          "$": "typed",
+                          "type": "Float64Array",
+                          "values": {
+                            "$typed": "Float64Array",
+                            "values": [
+                              1,
+                              1
+                            ]
+                          }
+                        },
+                        {
+                          "$": "typed",
+                          "type": "Float64Array",
+                          "values": {
+                            "$typed": "Float64Array",
+                            "values": [
+                              1,
+                              1
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "$": "object",
+                  "keys": [
+                    "result",
+                    "analysis",
+                    "of",
+                    "within",
+                    "scope",
+                    "grouping",
+                    "field",
+                    "matrix",
+                    "foldChange",
+                    "read",
+                    "notes",
+                    "notTested",
+                    "cells",
+                    "lists",
+                    "compared"
+                  ],
+                  "values": [
+                    "0000000000000000000000000000000000000000000000000000000000000004",
+                    "programs",
+                    "X_cnmf",
+                    null,
+                    null,
+                    null,
+                    null,
+                    "mapped",
+                    null,
+                    {
+                      "$": "object",
+                      "keys": [
+                        "cells",
+                        "geneSample",
+                        "matrix",
+                        "modality",
+                        "values"
+                      ],
+                      "values": [
+                        6,
+                        false,
+                        "X",
+                        null,
+                        null
+                      ],
+                      "nullPrototype": false
+                    },
+                    "3 programs of 6 cells, stability 1. A small p-value says the genes of a program belong together, not that other donors have it.",
+                    {
+                      "$": "array",
+                      "items": []
+                    },
+                    false,
+                    null,
+                    null
+                  ],
+                  "nullPrototype": false
+                }
+              ],
+              "nullPrototype": false
+            },
+            "provenance": {
+              "dataset": "history-golden",
+              "cells": null,
+              "genesReadFor": null,
+              "genesBy": null,
+              "mapping": null,
+              "pages": [],
+              "visible": null,
+              "code": "enrichment:4fe84a4a43bb497f gene-programs:c74d63c46b7b8518",
+              "arrays": [
+                {
+                  "key": "obsm/X_cnmf",
+                  "digest": "d",
+                  "among": null
+                }
+              ],
+              "values": null,
+              "options": {
+                "source": "programs",
+                "programs": null,
+                "method": "ora",
+                "geneSets": {
+                  "entry": "signals-human",
+                  "version": "2026.2",
+                  "sha256": "ca076a47077c26e025e6bcd7bc46f452c50b2a8e4dcd8e4077a491422847e44d"
+                },
+                "network": null,
+                "groups": {
+                  "mode": "all"
+                },
+                "rankBy": "score",
+                "direction": "up",
+                "topGenes": 1,
+                "maxAdjP": null,
+                "minLog2FC": null,
+                "background": "tested",
+                "minCells": 0,
+                "minSize": 1,
+                "maxSize": 500,
+                "minTargets": 5,
+                "weight": 1,
+                "draws": 1000,
+                "sampleSize": 101,
+                "seed": 0
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "enrichment": {
+    "key": "enrichment",
+    "params": {
+      "method": "ora",
+      "source": "programs",
+      "programs": "X_cnmf",
+      "top_genes": 1
+    },
+    "sets": [
+      "First",
+      "Second"
+    ]
+  },
+  "applies": [
+    {
+      "name": "a program is named, and another takes the name it gives up",
+      "history": "one",
+      "fresh": true,
+      "renamed": {
+        "Program 1": "Interferon",
+        "Program 3": "Program 1"
+      },
+      "rows": [
+        {
+          "name": "X_cnmf[Interferon]",
+          "from": "X_cnmf[Program 1]",
+          "status": "write",
+          "note": "Named so in obsm['X_cnmf'] and varm['cnmf_scores']."
+        },
+        {
+          "name": "X_cnmf[Program 1]",
+          "from": "X_cnmf[Program 3]",
+          "status": "write",
+          "note": "Named so in obsm['X_cnmf'] and varm['cnmf_scores']."
+        }
+      ],
+      "columns": [
+        "Interferon",
+        "Program 2",
+        "Program 1"
+      ],
+      "enriched": {
+        "status": "write",
+        "groups": [
+          "Interferon",
+          "Interferon",
+          "Program 2",
+          "Program 2",
+          "Program 1",
+          "Program 1"
+        ]
+      }
+    },
+    {
+      "name": "the same step again",
+      "history": "one",
+      "fresh": false,
+      "renamed": {
+        "Program 1": "Interferon",
+        "Program 3": "Program 1"
+      },
+      "rows": [
+        {
+          "name": "X_cnmf[Interferon]",
+          "from": "X_cnmf[Program 1]",
+          "status": "unchanged",
+          "note": null
+        },
+        {
+          "name": "X_cnmf[Program 1]",
+          "from": "X_cnmf[Program 3]",
+          "status": "unchanged",
+          "note": null
+        }
+      ],
+      "columns": [
+        "Interferon",
+        "Program 2",
+        "Program 1"
+      ],
+      "enriched": {
+        "status": "unchanged",
+        "groups": [
+          "Interferon",
+          "Interferon",
+          "Program 2",
+          "Program 2",
+          "Program 1",
+          "Program 1"
+        ]
+      }
+    },
+    {
+      "name": "a later step of the history: one named otherwise, one called again what the run called it",
+      "history": "one",
+      "fresh": false,
+      "renamed": {
+        "Program 1": "IFN"
+      },
+      "rows": [
+        {
+          "name": "X_cnmf[IFN]",
+          "from": "X_cnmf[Interferon]",
+          "status": "write",
+          "note": "Named so in obsm['X_cnmf'] and varm['cnmf_scores']."
+        },
+        {
+          "name": "X_cnmf[Program 3]",
+          "from": "X_cnmf[Program 1]",
+          "status": "write",
+          "note": "Named so in obsm['X_cnmf'] and varm['cnmf_scores']."
+        }
+      ],
+      "columns": [
+        "IFN",
+        "Program 2",
+        "Program 3"
+      ],
+      "enriched": {
+        "status": "unchanged",
+        "groups": [
+          "IFN",
+          "IFN",
+          "Program 2",
+          "Program 2",
+          "Program 3",
+          "Program 3"
+        ]
+      }
+    },
+    {
+      "name": "a step of another history that names none leaves the names",
+      "history": "two",
+      "fresh": false,
+      "renamed": {},
+      "rows": [],
+      "columns": [
+        "IFN",
+        "Program 2",
+        "Program 3"
+      ],
+      "enriched": {
+        "status": "unchanged",
+        "groups": [
+          "IFN",
+          "IFN",
+          "Program 2",
+          "Program 2",
+          "Program 3",
+          "Program 3"
+        ]
+      }
+    },
+    {
+      "name": "a column the person named in the object is not named over, and keeps its name",
+      "history": "one",
+      "fresh": false,
+      "held": [
+        "IFN",
+        "NK",
+        "Program 3"
+      ],
+      "renamed": {
+        "Program 1": "IFN",
+        "Program 3": "NK"
+      },
+      "rows": [
+        {
+          "name": "X_cnmf[IFN]",
+          "from": "X_cnmf[Program 1]",
+          "status": "unchanged",
+          "note": null
+        },
+        {
+          "name": "X_cnmf[NK]",
+          "from": "X_cnmf[Program 3]",
+          "status": "not-applied",
+          "note": "obsm['X_cnmf'] already has a column \"NK\" that Cellucid did not name so; it is never renamed."
+        }
+      ],
+      "columns": [
+        "IFN",
+        "NK",
+        "Program 3"
+      ],
+      "enriched": {
+        "status": "not-applied",
+        "groups": [
+          "IFN",
+          "IFN",
+          "Program 2",
+          "Program 2",
+          "Program 3",
+          "Program 3"
+        ]
+      }
+    },
+    {
+      "name": "a name no file holds",
+      "history": "one",
+      "fresh": true,
+      "renamed": {
+        "Program 2": "NK/T"
+      },
+      "rows": [
+        {
+          "name": "X_cnmf[NK/T]",
+          "from": "X_cnmf[Program 2]",
+          "status": "write",
+          "note": "Named \"NK_T\" in obsm['X_cnmf'] and varm['cnmf_scores']: no file holds \"NK/T\" as a column's name."
+        }
+      ],
+      "columns": [
+        "Program 1",
+        "NK_T",
+        "Program 3"
+      ],
+      "enriched": {
+        "status": "write",
+        "groups": [
+          "Program 1",
+          "Program 1",
+          "NK_T",
+          "NK_T",
+          "Program 3",
+          "Program 3"
+        ]
+      }
+    },
+    {
+      "name": "a table a person took a column out of",
+      "history": "one",
+      "fresh": false,
+      "held": [
+        "Program 1",
+        "NK_T"
+      ],
+      "renamed": {
+        "Program 2": "NK/T"
+      },
+      "rows": [
+        {
+          "name": "X_cnmf[NK/T]",
+          "from": "X_cnmf[Program 2]",
+          "status": "not-applied",
+          "note": "obsm['X_cnmf'] has other columns than Cellucid wrote, so none is named."
+        }
+      ],
+      "columns": [
+        "Program 1",
+        "NK_T"
+      ],
+      "enriched": {
+        "status": "not-applied",
+        "groups": [
+          "Program 1",
+          "Program 1",
+          "NK_T",
+          "NK_T",
+          "Program 3",
+          "Program 3"
+        ]
+      }
+    },
+    {
+      "name": "tables of the person's own",
+      "history": "one",
+      "fresh": false,
+      "held": null,
+      "renamed": {
+        "Program 1": "Interferon"
+      },
+      "rows": [
+        {
+          "name": "X_cnmf[Interferon]",
+          "from": "X_cnmf[Program 1]",
+          "status": "not-applied",
+          "note": "The session's obsm['X_cnmf'] is not applied, so neither is what it calls its columns."
+        }
+      ],
+      "columns": null,
+      "enriched": {
+        "status": "write",
+        "groups": [
+          "Program 1",
+          "Program 1",
+          "Program 2",
+          "Program 2",
+          "Program 3",
+          "Program 3"
+        ]
+      }
+    }
+  ]
+}

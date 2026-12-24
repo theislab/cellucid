@@ -63,7 +63,16 @@
  * whatever their number: an atlas whose analyses read a hundred thousand
  * ranges opens again at once.
  *
- * **What a kept part is checked against before it is used** (`ready`):
+ * **A storage that does not answer** holds up no read: the first read waits
+ * for what is kept of the file no longer than anything a person asked for
+ * waits for the storage (`ready`, `utils/storage-wait.js`), and the file is
+ * then read from its host as if nothing were kept. What the storage answers
+ * later (`answered`) is used from then on, and what was fetched meanwhile is
+ * kept then: held in memory until the answer, counted with the other fetched
+ * bytes and within their budget (`memory-budget.js` `fetchedRanges`). Over
+ * it, the latest are not held: a next opening begins with the first.
+ *
+ * **What a kept part is checked against before it is used** (`answered`):
  *
  * - the file's version: its journals are filed under the identity this
  *   opening established from its host or provider (`data/sources`: a
@@ -84,7 +93,16 @@
  * - every read of kept bytes checks each 16 KiB page it touches against its
  *   CRC-32; a page that does not match is damage: the journal is forgotten
  *   (its ranges are no longer used, its directory removed once nobody holds
- *   it) and the read fetches those bytes from the host.
+ *   it) and the read fetches those bytes from the host. Its checksums say
+ *   what was written, not that the host sent it so: a piece that breaks its
+ *   format when it is decoded is read again from the host, and a journal
+ *   that holds other bytes for it is forgotten too (`replace`,
+ *   `formats/io/anew.js`).
+ *
+ * **It gives way to what a person made** (`room.js` `writeMade`): a journal
+ * asked for is read no more, and goes once the reads under way have ended;
+ * its ranges are fetched from the host again, and nothing more is kept of
+ * the file in that opening (`_give`).
  *
  * A file that changes while it is open is refused by its byte source
  * (`byte-source.js`, `CHANGED`); the kept parts then forget every kept copy
@@ -97,12 +115,20 @@
  * in the journal; a later opening uses only the pieces a confirmation
  * follows, and a version that no longer holds is a changed file.
  *
+ * **What makes a kept copy stale** is an answer that is the file's own and
+ * names or shows another version: another validator, another size, other
+ * bytes, a provider's other checksum. No answer, a refusal (401, 403), a
+ * file not found (404, 410), a failing server (5xx) and a web page in the
+ * file's place (a network's sign-in, a site's own page for a path it has
+ * nothing at) say nothing of the version: the read fails and says why, and
+ * everything kept stays.
+ *
  * @module data/kept/kept-parts
  */
 
 import { isLoopbackHostname } from '../../utils/loopback.js';
 import { KeptCopyDamage } from '../../formats/io/page-checks.js';
-import { BYTE_SOURCE_FAILURES, ByteSourceError, fetchOnce, httpByteSource } from '../../formats/io/byte-source.js';
+import { BYTE_SOURCE_FAILURES, ByteSourceError, fetchOnce, httpByteSource, requireFileAnswer } from '../../formats/io/byte-source.js';
 import { routedFetch } from '../../formats/io/host-fetch.js';
 import { MIN_STALL_TIMEOUT_MS } from '../../formats/io/link.js';
 import { EMBEDDED_HOST_ORIGIN } from '../../formats/io/host-fetch.js';
@@ -111,6 +137,7 @@ import {
   findKeptStores,
   forgetKeptFile,
   heldByOneOnly,
+  onDirectoryAskedFor,
   openKeptJournal,
 } from '../anndata/transcode/space.js';
 import { identityDigest, keptAbout } from '../anndata/transcode/kept-format.js';
@@ -118,11 +145,49 @@ import { keptPartsIdentity } from '../anndata/transcode/kept-journal.js';
 import { persistsAcrossVisits } from '../../formats/io/identity.js';
 import { allocateTypedArray } from '../../utils/large-arrays.js';
 import { settleQuietly } from '../../utils/errors.js';
+import { askStorage } from '../../utils/storage-wait.js';
 import { debounce } from '../../utils/debounce.js';
 import { measureOf } from '../../utils/machine.js';
+import { noteMemoryChanged, registerResidentHolder, residencyBudgetBytes } from '../memory-budget.js';
 
 /** The kept parts in this realm that write a journal: what `flushKeptParts` asks to hold. */
 const live = new Set();
+/** The kept parts in this realm being closed, each until it holds nothing (`flushKeptParts` waits for them). @type {Set<Promise<void>>} */
+const closing = new Set();
+
+/**
+ * What this realm's readers fetched before the storage answered, oldest
+ * first: `keep` keeps it once it has.
+ * @type {Set<{parts: KeptParts, bytes: number, keep: () => void}>}
+ */
+const awaiting = new Set();
+
+const awaitingBytes = () => [...awaiting].reduce((sum, { bytes }) => sum + bytes, 0);
+
+/** Stops counting them in this realm's memory; null while there are none. @type {(() => void)|null} */
+let stopCounting = null;
+
+/** Hold `pieces` no more. */
+function letGoAwaiting(pieces) {
+  for (const piece of pieces) awaiting.delete(piece);
+  if (awaiting.size > 0 || stopCounting === null) return;
+  stopCounting();
+  stopCounting = null;
+}
+
+/** Let the latest of them go until at most `budget` bytes are held. */
+function trimAwaiting(budget) {
+  let over = awaitingBytes() - budget;
+  if (over <= 0) return null;
+  const latest = [];
+  for (const piece of [...awaiting].reverse()) {
+    if (over <= 0) break;
+    latest.push(piece);
+    over -= piece.bytes;
+  }
+  letGoAwaiting(latest);
+  return 'fetched bytes waiting for the browser\'s storage';
+}
 
 /** What this realm's writes through to kept parts wrote, and the milliseconds they took (`keptWriteBytesPerMs`). */
 const writing = { bytes: 0, ms: 0 };
@@ -149,12 +214,13 @@ const MERGE_PIECE_BYTES = 16 * 1024 * 1024;
  * hidden or being left: `data/anndata-reader-client.js` asks its reader
  * workers on `visibilitychange` and `pagehide`), once every write asked for
  * so far is made; a source whose reads name no version asks its provider to
- * confirm them. Resolves once each is done or let go. Never throws.
+ * confirm them. Resolves once each is done or let go, and every reader
+ * closing has let go of what it held. Never throws.
  *
  * @returns {Promise<void>}
  */
 export function flushKeptParts() {
-  return Promise.all([...live].map(parts => parts.flush())).then(() => {});
+  return Promise.all([...[...live].map(parts => parts.flush()), ...closing]).then(() => {});
 }
 
 /** Whether the parts of a file with this identity are kept at all: only under a version. */
@@ -277,14 +343,15 @@ class KeptParts {
   /**
    * @param {Object} identity - The file's or folder's identity (it names a version: `keepsParts`)
    * @param {number|null} size - The file's exact size (null: a folder of objects)
-   * @param {{environment?: Object, tab?: string, about?: {name: string|null, host: string|null}|null,
+   * @param {{environment?: Object, tab?: string, about?: ReturnType<typeof keptAbout>|null,
    *   onStore?: ((store: {directory: string, state: string}) => (void|Promise<void>))|null,
    *   onChanged?: (() => void)|null, confirm?: (() => Promise<boolean>)|null}} [options] - `onStore`: told of
    *   each journal found or begun (`complete`: kept from then on): the page
    *   holds it for its tab's life (the reader worker's `transcoding.onStore`),
    *   and this reader lets its own hold go on one found once it does;
    *   `confirm()`: whether the version the file was opened as still holds
-   *   (a source whose reads name no version, `sources/access.js`)
+   *   (a source whose reads name no version, `sources/access.js`); it
+   *   rejects where nothing says
    */
   constructor(identity, size, { environment = globalThis, tab = THIS_TAB, about = null, onStore = null, onChanged = null, confirm = null } = {}) {
     this.identity = identity;
@@ -305,13 +372,16 @@ class KeptParts {
     if (size !== null) this._info.set('', { size, validator: null });
     /** The objects of a folder its host answered as absent (under a content name they stay so). */
     this._absent = new Set();
-    /** Every journal whose ranges are used: `{directory, release, discard, own: boolean, found?: boolean}` (`found`: by this opening, kept by an earlier one). */
+    /**
+     * Every journal whose ranges are used (`_use`): `{directory, release, discard, own: boolean, found?: boolean,
+     * hearNoMore}` (`found`: by this opening, kept by an earlier one; `hearNoMore`: it can be asked for no more).
+     */
     this._batches = new Set();
     /** This reader's own journal, once one is begun (a promise of it; null inside when none can be kept). */
     this._journal = null;
     /** Writes run one after another. */
     this._queue = Promise.resolve();
-    /** Whether new bytes are still kept (false once storage refused them, or the file changed). */
+    /** Whether new bytes are still kept (false once storage refused them or needs its room, or the file changed). */
     this._keeping = true;
     /** Pieces written since the provider last confirmed the version (a source whose reads name none). */
     this._unconfirmed = 0;
@@ -324,8 +394,14 @@ class KeptParts {
     /** The reads of kept bytes under way: a merged journal's files go only once those that began before it are done. */
     this._reading = new Set();
     this._stats = { keptReads: 0, keptBytes: 0, written: 0 };
+    /** Whether a read waits for the kept parts no more: they are known, or the storage gives no answer. */
     this.loaded = false;
+    /** Settles once `loaded`. @type {Promise<void>|null} */
     this.ready = null;
+    /** Settles once the storage has answered what is kept of the file, however late. @type {Promise<void>|null} */
+    this.answered = null;
+    /** Whether it has: nothing is kept before, since no journal is known to begin. */
+    this._answered = false;
   }
 
   /** How long the reads must have fetched nothing before the provider is asked to confirm: the link's retransmission timeout. */
@@ -340,17 +416,25 @@ class KeptParts {
 
   /**
    * Find what is kept of the file (under its version, `keptPartsIdentity`)
-   * and read every journal's records; resolves once the kept parts may be
-   * used (or none are). Never rejects. Once.
+   * and read every journal's records; resolves once reads may go on: the
+   * kept parts are known (or none are), or the storage gives no answer in
+   * time, and they are used once it does. Never rejects. Once.
    *
    * @returns {Promise<void>}
    */
   open() {
-    this.ready ??= this._open().catch(() => {
-      this._objects.clear();
-    }).finally(() => {
-      this.loaded = true;
-    });
+    if (this.ready === null) {
+      const answered = this._open().catch(() => {
+        this._objects.clear();
+      }).finally(() => {
+        this._answered = true;
+        for (const { keep } of this._noLongerAwaiting()) keep();
+      });
+      this.answered = answered;
+      this.ready = askStorage(this._environment, () => answered, undefined).finally(() => {
+        this.loaded = true;
+      });
+    }
     return this.ready;
   }
 
@@ -364,8 +448,14 @@ class KeptParts {
     /** Every kept range of every journal, by object, put in order at once below. */
     const pieces = new Map();
     for (const candidate of found) {
+      // Answered after the file changed on its host, or its reader closed.
+      if (!this._keeping) {
+        candidate.release();
+        continue;
+      }
       const { manifest, journal } = candidate;
-      const batch = { directory: candidate.directory, release: candidate.release, discard: candidate.discard, own: false, found: true };
+      // `listed`: a catalog's listing wrote it (`keptAbout` `listing`), read only for the picker's counts.
+      const batch = { directory: candidate.directory, release: candidate.release, discard: candidate.discard, own: false, found: true, listed: manifest?.about?.listing === true };
       const ranges = journal == null ? null : manifest.confirms === true ? journal.ranges.slice(0, journal.confirmed) : journal.ranges;
       // Not a journal of this file's parts, damaged, or holding nothing (its
       // writer stopped before its first piece; pieces never confirmed): removed.
@@ -377,7 +467,7 @@ class KeptParts {
         await settleQuietly(candidate.discard(), 'removing a damaged parts journal');
         continue;
       }
-      this._batches.add(batch);
+      this._use(batch);
       for (const [key, info] of journal.objects) this._learn(key, info);
       for (const key of journal.absent) this._absent.add(key);
       for (const range of ranges) {
@@ -391,9 +481,19 @@ class KeptParts {
       // The page holds it for the tab's life; this reader's hold goes once it does.
       await this._handOver(batch);
     }
+    if (!this._keeping) {
+      for (const batch of [...this._batches]) {
+        this._drop(batch);
+        batch.release();
+      }
+      return;
+    }
     for (const [key, list] of pieces) this._objects.set(key, SortedRanges.of(list));
-    // More than one journal found: one, once the opening's reads went quiet.
-    if (this._batches.size > 1) this._mergeWhenQuiet();
+    // More than one journal found, or one a listing wrote: one of this
+    // opening's, once its reads went quiet. A catalog's listing reads a few
+    // objects and leaves: merging is an opening's, and a journal a listing
+    // merged would say an opened dataset was only listed.
+    if (this._about.listing !== true && (this._batches.size > 1 || [...this._batches].some(batch => batch.listed))) this._mergeWhenQuiet();
   }
 
   /**
@@ -403,8 +503,11 @@ class KeptParts {
    * and the old journals are let go (the page told `replaced`,
    * `space.js` `letGoTranscodedStore`) once the reads that began on them
    * are done. A journal larger than all the smaller ones together stays
-   * out. Nothing changes when a copy fails, the file changed meanwhile, or
-   * another tab uses one of them. Never throws.
+   * out, but one a catalog's listing wrote is merged however small (alone
+   * too): the opening's journal then holds what it read, and the file reads
+   * as opened (`space.js` `KeptItem.listed`). Nothing changes when a copy
+   * fails, the file changed meanwhile, or another tab uses one of them.
+   * Never throws.
    */
   async _merge() {
     if (!this._keeping) return;
@@ -423,7 +526,9 @@ class KeptParts {
       if (held.get(order[from]) <= rest) break;
     }
     const merged = new Set(order.slice(from));
-    if (merged.size < 2 || !(await heldByOneOnly([...merged].map(batch => batch.directory), this._environment))) return;
+    for (const batch of order) if (batch.listed) merged.add(batch);
+    const listed = [...merged].some(batch => batch.listed);
+    if ((merged.size < 2 && !listed) || !(await heldByOneOnly([...merged].map(batch => batch.directory), this._environment))) return;
     const writer = await openKeptJournal(this.filed, {
       environment: this._environment,
       tab: this._tab,
@@ -456,14 +561,14 @@ class KeptParts {
       const blob = await writer.reader();
       if (!this._keeping || [...merged].some(batch => !this._batches.has(batch))) throw new Error('The kept parts changed while they were merged.');
       const batch = { directory: writer.directory, release: () => writer.release(), discard: () => writer.discard(), own: false };
-      this._batches.add(batch);
+      this._use(batch);
       const before = [...this._reading];
       for (const { entry, offset } of moved) {
         entry.blob = blob;
         entry.offset = offset;
         entry.batch = batch;
       }
-      for (const old of merged) this._batches.delete(old);
+      for (const old of merged) this._drop(old);
       await this._handOver(batch);
       // A read that began on an old journal ends before its files go.
       await Promise.allSettled(before);
@@ -519,6 +624,10 @@ class KeptParts {
   /** Keep that the host answered an object of the folder as absent: a later opening of this version asks for it no more. */
   keepAbsent(key) {
     if (!this._keeping || typeof key !== 'string' || key === '' || this.size !== null || this._absent.has(key)) return;
+    if (!this._answered) {
+      this._keepOnceAnswered(0, () => this.keepAbsent(key));
+      return;
+    }
     this._absent.add(key);
     live.add(this);
     this._queue = this._queue.then(() => this._write([], null, key)).catch(() => {});
@@ -541,9 +650,11 @@ class KeptParts {
     this._closeWhenQuiet.cancel();
     this._mergeWhenQuiet.cancel();
     this._objects.clear();
-    const batches = [...this._batches];
-    this._batches.clear();
-    for (const batch of batches) batch.release();
+    this._noLongerAwaiting();
+    for (const batch of [...this._batches]) {
+      this._drop(batch);
+      batch.release();
+    }
     const journal = this._journal;
     this._journal = null;
     live.delete(this);
@@ -641,7 +752,7 @@ class KeptParts {
         if (bytes.length !== to - from) throw new KeptCopyDamage('The downloaded parts of a file', 0);
         return bytes;
       } catch (error) {
-        this._forgetBatch(entry.batch);
+        void this._forgetBatch(entry.batch);
         throw error instanceof KeptCopyDamage ? error : new KeptCopyDamage('The downloaded parts of a file', 0);
       }
     }));
@@ -653,29 +764,70 @@ class KeptParts {
     return out;
   }
 
-  /** A journal found damaged: its ranges are not used again, and it is removed once nobody holds it. */
-  _forgetBatch(batch) {
-    if (!this._batches.has(batch)) return;
-    this._batches.delete(batch);
+  /** Use a journal from now on: asked for, it is let go (`_give`). */
+  _use(batch) {
+    this._batches.add(batch);
+    batch.hearNoMore = onDirectoryAskedFor(batch.directory, () => this._give(batch), this._environment);
+  }
+
+  /** Use a journal no more; whether it was. */
+  _drop(batch) {
+    batch.hearNoMore?.();
+    return this._batches.delete(batch);
+  }
+
+  /** `_drop`, and its ranges are fetched from the host from now on. */
+  _dropRanges(batch) {
+    if (!this._drop(batch)) return false;
     for (const ranges of this._objects.values()) ranges.retain(entry => entry.batch !== batch);
+    return true;
+  }
+
+  /** A journal asked for: the module's note. After the writes asked for so far, and the reads that began on it. */
+  _give(batch) {
+    this._keeping = false;
+    this._queue = this._queue.then(async () => {
+      if (!this._dropRanges(batch)) return;
+      await Promise.allSettled(this._reading);
+      if (batch.own) {
+        const journal = this._journal;
+        this._journal = null;
+        await settleQuietly(journal?.then(open => open?.writer.discard()), 'letting go of a parts journal asked for');
+      } else {
+        batch.release();
+      }
+      await this._onStore?.({ directory: batch.directory, state: 'replaced' });
+    }).catch(() => {});
+  }
+
+  /** A journal found damaged: its ranges are not used again, and it is removed once nobody holds it. Resolves once no opening finds it. */
+  async _forgetBatch(batch) {
+    if (!this._dropRanges(batch)) return;
     if (batch.own) {
       // This reader's own: what is kept from here on goes to a new journal.
       const journal = this._journal;
       this._journal = null;
-      void settleQuietly(journal?.then(open => open?.writer.discard()), 'discarding a damaged parts journal');
+      await settleQuietly(journal?.then(open => open?.writer.discard()), 'discarding a damaged parts journal');
       return;
     }
-    void settleQuietly(batch.discard?.(), 'discarding a damaged parts journal');
+    await settleQuietly(batch.discard?.(), 'discarding a damaged parts journal');
   }
 
   /**
    * Keep bytes fetched of an object at `start` (only those no kept range
    * holds), with what its host said of the object (`size`: its exact size,
    * when known; `validator`: its ETag or Last-Modified). Written in the
-   * background as they arrive, one write after another; never throws.
+   * background as they arrive, one write after another, those fetched
+   * before the storage answered once it has; never throws.
    */
   keep(start, bytes, key = '', { size = null, validator = null } = {}) {
     if (!this._keeping || !(bytes instanceof Uint8Array) || bytes.length === 0) return;
+    if (!this._answered) {
+      if (awaitingBytes() + bytes.length > residencyBudgetBytes('fetchedRanges')) return;
+      const held = bytes.slice();
+      this._keepOnceAnswered(held.length, () => this.keep(start, held, key, { size, validator }));
+      return;
+    }
     const learnt = this._learn(key, { size, validator }) && key !== '';
     const pieces = this.missing(start, start + bytes.length, key)
       .map(([from, to]) => ({ key, start: from, bytes: bytes.slice(from - start, to - start) }));
@@ -683,6 +835,61 @@ class KeptParts {
     // A write asked for is one `flushKeptParts` waits for.
     live.add(this);
     this._queue = this._queue.then(() => this._write(pieces, learnt ? key : null)).catch(() => {});
+  }
+
+  /**
+   * Bytes read again from the host (`formats/io/anew.js`): a journal that
+   * holds others for them kept a damaged piece, and is forgotten as one with
+   * a damaged page is; these are kept in its place. After the writes asked
+   * for before it, the damaged piece's among them.
+   */
+  replace(start, bytes, key = '', facts = {}) {
+    if (!this._keeping) return;
+    const own = bytes.slice();
+    if (!this._answered) {
+      if (awaitingBytes() + own.length <= residencyBudgetBytes('fetchedRanges')) this._keepOnceAnswered(own.length, () => this.replace(start, own, key, facts));
+      return;
+    }
+    live.add(this);
+    this._queue = this._queue.then(async () => {
+      const end = start + own.length;
+      const damaged = new Set();
+      for (const entry of this._objects.get(key)?.from(start) ?? []) {
+        if (entry.start >= end) break;
+        const from = Math.max(start, entry.start);
+        const to = Math.min(end, entry.end);
+        const held = await entry.blob.read(entry.offset + (from - entry.start), to - from).catch(() => null);
+        if (held?.length !== to - from || held.some((byte, at) => byte !== own[from - start + at])) damaged.add(entry.batch);
+      }
+      for (const batch of damaged) void this._forgetBatch(batch);
+      this.keep(start, own, key, facts);
+    }).catch(() => {});
+  }
+
+  /** Forget every journal of the file, those still to be written among them, and go on keeping: what was read of it broke its format. */
+  letGo() {
+    this._noLongerAwaiting();
+    this._queue = this._queue.then(async () => {
+      await Promise.all([...this._batches].map(batch => this._forgetBatch(batch)));
+    }).catch(() => {});
+    return this._queue;
+  }
+
+  /** `keep`, holding `bytes` bytes, once the storage has answered. */
+  _keepOnceAnswered(bytes, keep) {
+    awaiting.add({ parts: this, bytes, keep });
+    stopCounting ??= registerResidentHolder('fetchedRanges', { label: 'fetched bytes waiting for storage', bytes: awaitingBytes, trim: trimAwaiting });
+    noteMemoryChanged();
+  }
+
+  /** What this reader fetched before the storage answered, held no more. */
+  _noLongerAwaiting() {
+    const own = [...awaiting].filter(({ parts }) => parts === this);
+    if (own.length > 0) {
+      letGoAwaiting(own);
+      noteMemoryChanged();
+    }
+    return own;
   }
 
   /** This reader's journal, begun on first need; null inside when nothing more can be kept here. */
@@ -704,7 +911,7 @@ class KeptParts {
         return null;
       }
       const batch = { directory: writer.directory, release: () => writer.release(), discard: () => writer.discard(), own: true };
-      this._batches.add(batch);
+      this._use(batch);
       // Kept from its manifest on: the page holds it for its tab's life
       // beside this writer, which holds it until it closes.
       void Promise.resolve(this._onStore?.({ directory: writer.directory, state: 'complete' })).catch(() => {});
@@ -753,15 +960,17 @@ class KeptParts {
    * and the journal is never appended to again (another reader may read it
    * now: its bytes do not change under it); the next piece fetched begins a
    * new one. Asked once the reads go quiet, when the page is hidden or left
-   * (`flushKeptParts`) and when the reader closes. Never throws.
+   * (`flushKeptParts`) and when the reader closes. Where the provider cannot
+   * be asked, the journal stays this reader's and the next flush asks again;
+   * the `last` one lets what nothing confirmed go. Never throws.
    */
-  flush() {
-    const run = this._queue.then(() => this._closeOwn());
+  flush({ last = false } = {}) {
+    const run = this._queue.then(() => this._closeOwn(last));
     this._queue = run.catch(() => {});
     return run.catch(() => {});
   }
 
-  async _closeOwn() {
+  async _closeOwn(last) {
     this._closeWhenQuiet.cancel();
     const pending = this._journal;
     const journal = await pending;
@@ -770,9 +979,15 @@ class KeptParts {
     if (!this._batches.has(journal.batch)) return;
     if (this._confirm !== null && this._unconfirmed > 0) {
       // A version only its provider can vouch for is kept once it does.
-      if (!(await this._confirm().catch(() => false))) {
+      const holds = await this._confirm().catch(() => null);
+      if (holds === null && !last) {
+        if (this._keeping && this._batches.has(journal.batch)) this._journal ??= pending;
+        return;
+      }
+      if (holds !== true) {
+        void this._forgetBatch(journal.batch);
         await settleQuietly(journal.writer.discard(), 'discarding parts of a version its provider did not confirm');
-        this.changed();
+        if (holds === false) this.changed();
         return;
       }
       await journal.writer.appendConfirmed().catch(() => {});
@@ -785,7 +1000,7 @@ class KeptParts {
     batch.own = false;
     batch.discard = () => journal.writer.discard();
     if (blob === null) {
-      this._forgetBatch(batch);
+      void this._forgetBatch(batch);
       return;
     }
     for (const ranges of this._objects.values()) for (const entry of ranges) if (entry.batch === batch) entry.blob = blob;
@@ -799,13 +1014,25 @@ class KeptParts {
   }
 
   /** Have every write made and held, close the journal, stop keeping, and let every hold go (the reader closed). */
-  async close() {
-    await this.flush();
+  close() {
+    const closed = this._close().catch(() => {}).finally(() => closing.delete(closed));
+    closing.add(closed);
+    return closed;
+  }
+
+  async _close() {
+    // What it fetched is kept once the storage has answered (`keep`): a reader that needed little (a catalog's
+    // listing of a small file) closes before that.
+    await ([...awaiting].some(({ parts }) => parts === this) ? this.answered : this.ready);
+    await this.flush({ last: true });
     this._keeping = false;
     this._closeWhenQuiet.cancel();
     this._mergeWhenQuiet.cancel();
     live.delete(this);
-    for (const batch of this._batches) batch.release();
+    for (const batch of this._batches) {
+      batch.hearNoMore();
+      batch.release();
+    }
   }
 
   /** What this reader read from and wrote to the kept parts. */
@@ -856,11 +1083,13 @@ export function keepsFile({ url = '', identity = null, keptParts = true }) {
  *   null: a store folder on a web host, whose objects are kept
  * @param {{keep?: boolean, environment?: Object, tab?: string,
  *   onStore?: ((store: {directory: string, state: string}) => void|Promise<void>)|null,
- *   onChanged?: (() => void)|null, confirm?: (() => Promise<boolean>)|null}} [options]
- *   `confirm`: a provider's check that the version opened still holds (`KeptParts`)
+ *   onChanged?: (() => void)|null, confirm?: (() => Promise<boolean>)|null,
+ *   said?: import('../anndata/transcode/kept-format.js').DatasetSaid|null}} [options]
+ *   `confirm`: a provider's check that the version opened still holds (`KeptParts`);
+ *   `said`: what the reader says of the dataset besides its file (`keptAbout`)
  * @returns {KeptParts|null}
  */
-export function keptPartsOf(file, { keep = true, environment = globalThis, tab = THIS_TAB, onStore = null, onChanged = null, confirm = null } = {}) {
+export function keptPartsOf(file, { keep = true, environment = globalThis, tab = THIS_TAB, onStore = null, onChanged = null, confirm = null, said = null } = {}) {
   const identity = file?.identity ?? null;
   // A folder of objects has no size of its own (`size` null).
   const size = file?.size ?? null;
@@ -869,7 +1098,7 @@ export function keptPartsOf(file, { keep = true, environment = globalThis, tab =
   return new KeptParts(identity, size, {
     environment,
     tab,
-    about: keptAbout({ name: file.name ?? null, url: file.url ?? null }),
+    about: keptAbout({ name: file.name ?? null, url: file.url ?? null, ...said }),
     onStore,
     onChanged,
     confirm,
@@ -877,30 +1106,43 @@ export function keptPartsOf(file, { keep = true, environment = globalThis, tab =
 }
 
 /**
+ * Whether a read failed because its answer named or showed another version
+ * of the file. A revision its host no longer finds (404) fails the read as
+ * changed too, but shows no other version: the next opening names the
+ * file's version, and what is kept of another is forgotten then.
+ *
+ * @param {unknown} error
+ */
+function showsAnotherVersion(error) {
+  const { code, details } = /** @type {any} */ (error ?? {});
+  return code === BYTE_SOURCE_FAILURES.CHANGED && details?.status !== 404;
+}
+
+/**
  * `source` (a remote file's byte source), its kept parts written through:
  * every range it fetches is kept (`KeptParts.keep`), and its `kept` is what
  * the byte reader reads kept bytes from, and plans around
  * (`byte-reader.js`). A read refused because the file changed on its host
- * (`CHANGED`) forgets every kept copy of the file first. Without kept
- * parts, `source` itself.
+ * (`showsAnotherVersion`) forgets every kept copy of the file first. Without
+ * kept parts, `source` itself.
  *
  * @param {import('../../formats/io/byte-source.js').ByteSource} source
  * @param {KeptParts|null} parts
  * @param {{head?: Uint8Array|null}} [options] - The file's first bytes, read
- *   from its host for this opening (beside the probe of its size): kept
+ *   from its host for this opening (beside the probe of its size): kept too
  * @returns {import('../../formats/io/byte-source.js').ByteSource}
  */
 export function withKeptParts(source, parts, { head = null } = {}) {
   if (parts === null) return source;
   parts.open();
-  if (head instanceof Uint8Array && head.length > 0) void parts.ready.then(() => parts.keep(0, head));
+  if (head !== null) parts.keep(0, head);
   const read = async (offset, length, options = {}) => {
     parts.measuredBy(options.link?.responses);
     let bytes;
     try {
       bytes = await source.read(offset, length, options);
     } catch (error) {
-      if (error?.code === BYTE_SOURCE_FAILURES.CHANGED) parts.changed();
+      if (showsAnotherVersion(error)) parts.changed();
       throw error;
     }
     // Bytes read once (a cell export's, a copy of the dataset's: `keepInMemory`
@@ -910,7 +1152,15 @@ export function withKeptParts(source, parts, { head = null } = {}) {
     if (options.keepInMemory !== false) parts.keep(offset, bytes);
     return bytes;
   };
-  return Object.freeze({ ...source, read, kept: parts });
+  const readAnew = source.readAnew === undefined ? undefined : async (offset, length, options = {}) => {
+    const bytes = await source.readAnew(offset, length, options);
+    parts.replace(offset, bytes);
+    return bytes;
+  };
+  const letGoOfCopies = async () => {
+    await Promise.all([parts.letGo(), source.letGoOfCopies?.()]);
+  };
+  return Object.freeze({ ...source, read, readAnew, letGoOfCopies, kept: parts });
 }
 
 /**
@@ -925,7 +1175,8 @@ export function withKeptParts(source, parts, { head = null } = {}) {
  * - a source whose reads name no version (Google Drive's public reads, a
  *   OneDrive download address: `access.confirmVersion`) asks its provider;
  * - a file served only whole (`downloaded`) asks its host for its validators
- *   (a `HEAD`), which must be those it was described with;
+ *   (a `HEAD`), which must be those it was described with, where the answer
+ *   is the file's (`requireFileAnswer`);
  * - any other reads its first byte from the host, past every kept copy and
  *   the page's memory, under the validators it was described with
  *   (`httpByteSource`: another `ETag`, `Last-Modified` or size is `CHANGED`;
@@ -933,7 +1184,8 @@ export function withKeptParts(source, parts, { head = null } = {}) {
  *
  * A version that no longer holds forgets every kept copy of the file
  * (`forgetKeptFile`) and fails as `CHANGED`: opened again, the file is
- * described anew.
+ * described anew. A check that could not be made fails as what stopped it,
+ * and forgets nothing.
  *
  * @param {{url: string, size: number, name?: string, identity?: Object|null, etag?: string|null,
  *   lastModified?: string|null, head?: {etag?: string|null}|null, downloaded?: Blob}} file
@@ -947,7 +1199,7 @@ export function withKeptParts(source, parts, { head = null } = {}) {
 export async function confirmFileVersion(file, { access = null, environment = globalThis, signal = null, fetch: fetchImpl = routedFetch, onChanged = null } = {}) {
   const name = file.name ?? file.url;
   const changed = async () => {
-    await forgetKeptFile(file.identity ?? null, environment).catch(() => {});
+    await askStorage(environment, () => forgetKeptFile(file.identity ?? null, environment), undefined).catch(() => {});
     onChanged?.();
     return new ByteSourceError(
       BYTE_SOURCE_FAILURES.CHANGED,
@@ -964,14 +1216,15 @@ export async function confirmFileVersion(file, { access = null, environment = gl
   const lastModified = file.lastModified ?? null;
   if (file.downloaded !== undefined) {
     const { response } = await fetchOnce(file.url, { method: 'HEAD', cache: 'no-store' }, { fetchImpl, signal, wantsBody: () => false });
+    requireFileAnswer(response, file);
     // Compared as a whole download's are (`downloadRemoteFile`): its date,
     // else its ETag without a weak mark.
     const strip = value => value.replace(/^W\//i, '');
     const tag = response.headers.get('ETag');
     const modified = response.headers.get('Last-Modified');
-    const moved = !response.ok || (lastModified !== null
+    const moved = lastModified !== null
       ? modified !== null && modified !== lastModified
-      : etag !== null && tag !== null && strip(tag) !== strip(etag));
+      : etag !== null && tag !== null && strip(tag) !== strip(etag);
     if (moved) throw await changed();
     return performance.now() - started;
   }
@@ -981,7 +1234,7 @@ export async function confirmFileVersion(file, { access = null, environment = gl
       { fetch: fetchImpl, ...(access === null ? {} : { access }) }
     ).read(0, Math.min(1, file.size), { signal });
   } catch (error) {
-    if (error?.code === BYTE_SOURCE_FAILURES.CHANGED) throw await changed();
+    if (showsAnotherVersion(error)) throw await changed();
     throw error;
   }
   return performance.now() - started;

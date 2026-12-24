@@ -1,32 +1,4 @@
 {
-  "examples": [
-    {
-      "camera": {
-        "freefly": {
-          "pitch": 0,
-          "position": [
-            0,
-            0,
-            0
-          ],
-          "yaw": 0
-        },
-        "navigationMode": "orbit",
-        "orbit": {
-          "phi": 0,
-          "radius": 1,
-          "target": [
-            0,
-            0,
-            0
-          ],
-          "targetRadius": 1,
-          "theta": 0
-        }
-      },
-      "view": "View 1"
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

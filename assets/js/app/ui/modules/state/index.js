@@ -5,11 +5,12 @@
  * - **Header:** `History (i)  🔍 ↶ ↷ ⚙ ⋯`: search, undo and redo (and the
  *   keys), History settings (what is recorded), and the menu (tour, compare,
  *   branch map, Recently deleted, the exports, an AnnData copy with the
- *   state shown, replay, another tracker, the state at a time, clear
+ *   state shown, replay, another history, the state at a time, clear
  *   keeping the state).
  * - **Status line:** `[● Recording] Main ▾ · 14 steps · ⚠ 2 stale`: the
  *   recording switch, the branch picker, what is shown, the stale results
- *   (a click shows them), and "Next change starts …" with Cancel.
+ *   (a click shows them), "⚠ Not kept" while this browser does not keep the
+ *   history (a click says why), and "Next change starts …" with Cancel.
  * - **The graph** (`graph.js`), its rows' details and menus, and the
  *   questions each operation asks (`shared.js` `askHistory`).
  *
@@ -17,7 +18,7 @@
  * (`history-source.js`): the panel calls no history mutator. One operation
  * runs at a time from here (`run`): while it runs the panel is busy, and a
  * failure is told once. While recording is paused, going back (undo, redo, a
- * jump, a branch or tracker switch) first asks whether to keep what changed
+ * jump, a branch or history switch) first asks whether to keep what changed
  * as one step.
  *
  * The panel draws the page's current history (`app/history/current.js`) and
@@ -47,45 +48,52 @@ import { openMenu } from '../../components/menu.js';
 import { statusWords } from './model.js';
 import { askHistory, commandKey, reportHistoryFailure, toastEdit, undoKeys } from './shared.js';
 import {
-  canUndo, createHistoryActions, extendableGroup, groupRange, redoTarget, revertProblem, spanOf, squashProblem, stepSpan,
-  trackerView,
+  canUndo, createHistoryActions, extendableGroup, groupRange, pressLabel, redoTarget, revertProblem, spanOf, squashProblem, stepSpan,
+  historyView,
 } from './history-source.js';
 import { initOpenDataMenu } from '../open-data-menu.js';
 import { createInfoTip } from '../../components/controls.js';
 import { writeShapedText } from '../../components/shape.js';
 import { watchEdits } from '../../components/edits.js';
+import { handFocus } from '../../core/kept-focus.js';
 import { createVisibilityGatedRender } from '../../core/visibility-gate.js';
-import { getCurrentHistory, getSavedHistories, subscribeCurrentHistory } from '../../../history/current.js';
+import { getCurrentHistory, getNotKept, getSavedHistories, subscribeCurrentHistory } from '../../../history/current.js';
 import {
   HISTORY_SETTINGS, historySettings, offDomainsOf, onHistorySettingsChange, setHistorySetting,
 } from '../../../history/history-settings.js';
-import { HISTORY_SENTENCES, idNumber, nameProblem } from '../../../history/model.js';
-import { plainSentence } from '../../../actions/targets/names.js';
-
-/** A sentence of the history's for the person (`plainSentence`), or null. */
-const plainOrNull = text => (text === null ? null : plainSentence(text));
+import { markInFile } from '../../../history/autosave.js';
+import { SESSION_FILE_ENDING } from '../../../history/persistence-actions.js';
+import { savedStateAsSessionFile } from '../../../library/saved-state-file.js';
+import { HISTORY_SENTENCES, STARTING_VIEW, nameProblem, stepInWords } from '../../../history/model.js';
+import { plainSentence, quoteName } from '../../../actions/targets/names.js';
 import { domainName } from '../../../actions/domains.js';
 import { summarizeReplay } from '../../../history/replay.js';
 import { notices } from '../../../../utils/notices.js';
-import { formatCountOf, formatDuration } from '../../../../utils/format-units.js';
+import { formatCount, formatCountOf, formatDuration } from '../../../../utils/format-units.js';
 import { viewNameInValue } from '../../../actions/targets/views.js';
 import { cancelled, isCancellation } from '../../../../utils/abort.js';
 import { registerStepRevealer, revealTurn, subscribeTurns, undoAgentTurn } from '../../../agent/history-link.js';
 import { askHowToUndoTurn } from '../../../agent/undo-turn-question.js';
 import { ActionRefused } from '../../../actions/dispatcher.js';
-import { downloadBlob } from '../../../utils/download.js';
+import { downloadBlob, fileNameEnding } from '../../../utils/download.js';
 import { HISTORY_WAITS_FOR_DATASET, openADatasetTo } from '../../../../words/no-dataset.js';
 import { copyText } from '../../../utils/clipboard.js';
 import { lowerFirst } from '../../../../utils/text-case.js';
 
+/** A sentence of the history's for the person (`plainSentence`), or null. */
+const plainOrNull = text => (text === null ? null : plainSentence(text));
+
+/** What the script of a branch is, as the hint of the items that give it. */
+const SCRIPT_TITLE = 'The steps as Python for scanpy, to run on your file';
+
 /** The History ⋯ menu's commands that act on its steps: none can be used on a history with no steps. */
-const STEPS_NEEDED_BY = new Set(['tour', 'diff', 'pseudocode', 'methods', 'report', 'clear', 'at-time']);
+const STEPS_NEEDED_BY = new Set(['tour', 'diff', 'pseudocode', 'script', 'script-file', 'methods', 'report', 'clear', 'at-time']);
 
 const REQUIRED = [
   'section', 'shareButton', 'loadButton', 'searchButton', 'undoButton', 'redoButton', 'settingsButton', 'menuButton',
   'menu', 'settings', 'search', 'searchInput', 'filterButton', 'recording', 'branchButton', 'status', 'staleButton',
-  'memoryButton', 'memoryDialog', 'pendingCancel', 'branches', 'banner', 'graph', 'where', 'diffDialog', 'diffFrom', 'diffTo', 'diffStatus', 'diffList',
-  'savedDialog', 'savedList', 'savedEmpty', 'savedStatus', 'savedName', 'savedContent', 'savedSaveAs', 'savedReplayFile', 'savedOpenFile',
+  'notKeptButton', 'memoryButton', 'memoryDialog', 'pendingCancel', 'branches', 'banner', 'graph', 'where', 'diffDialog', 'diffFrom', 'diffTo', 'diffStatus', 'diffList',
+  'savedDialog', 'savedList', 'savedEmpty', 'savedStatus', 'savedReplayFile', 'savedOpenFile',
   'shareDialog', 'deletedDialog', 'deletedStatus', 'deletedList', 'deletedEmpty', 'mapDialog', 'replayDialog',
   'reportDialog', 'reportPictures', 'reportSteps', 'reportOpen',
 ];
@@ -100,8 +108,8 @@ const SETTING_ROWS = Object.freeze([
   { key: 'recordCamera', tip: 'history-record-camera' },
   { key: 'recordLayout', tip: 'history-record-layout' },
   { rule: true },
-  { key: 'recordNewDatasets' },
-  { key: 'askWhilePaused' },
+  { key: 'recordNewDatasets', tip: 'history-record-new-datasets' },
+  { key: 'askWhilePaused', tip: 'history-ask-while-paused' },
   { key: 'autosave', tip: 'history-autosave' },
   { key: 'personName' },
 ]);
@@ -111,24 +119,29 @@ const SETTING_ROWS = Object.freeze([
  * @param {Record<string, HTMLElement>} options.dom - `dom-cache.js` `state`
  * @param {(type: string, params: object, meta?: object) => Promise<{outcome: unknown, step: object|null}>} options.dispatch -
  *   the page's dispatcher (`getActions().dispatch`)
+ * @param {(listener: (event: object) => void) => () => void} options.actionEvents - its events (`getActions().subscribe`):
+ *   what a save waits for
+ * @param {(step: object, params: object) => {params: object, notAgain: string|null}} [options.stepAgain] - What Run again of
+ *   a step asks now, and why it cannot be asked (a computation's: `app/compute/results.js`)
  * @param {() => object} options.datasetFacts - `dataset-facts.js`
+ * @param {() => Promise<string|null>} options.citation - How Cellucid is cited (`citation.js`), or null when it cannot be read
  * @param {((history: object, branchA: string, branchB: string) => Promise<string[]>)|null} options.compareBranches
  *   `compare.js`, or null where views cannot be kept
  * @param {{getCameraState: () => object, setCameraState: (state: object) => void}|null} options.camera
  * @param {(() => Promise<{bytes: Uint8Array, mimeType: string}>)|null} options.pictures - the selected view as a
  *   carried picture (`view.picture`, encoded as every picture that leaves the page: `agent/chat/figure-image.js`)
  * @param {{pick: () => Promise<File|null>, replay: (file: File, options: {signal: AbortSignal,
- *   onStep: Function}) => Promise<{tracker: string, report: object[]}>}|null} [options.replaySessionFile]
- * @param {{can: (trackerId: string) => boolean, replay: (trackerId: string, mapping: object, options: {signal: AbortSignal,
- *   onStep: Function}) => Promise<{tracker: string, report: object[]}>}|null} [options.replayAgain] - a replayed
- *   tracker's steps replayed again from their source with other names (`dataset-history.js` `replayAgain`)
+ *   onStep: Function}) => Promise<{history: string, report: object[]}>}|null} [options.replaySessionFile]
+ * @param {{can: (historyId: string) => boolean, replay: (historyId: string, mapping: object, options: {signal: AbortSignal,
+ *   onStep: Function}) => Promise<{history: string, report: object[]}>}|null} [options.replayAgain] - a replayed
+ *   history's steps replayed again from their source with other names (`dataset-history.js` `replayAgain`)
  * @param {((type: string, handler: Function) => () => void)|null} [options.provide] - the page's
  *   `getActions().provide`: the panel provides the tour and the report as actions
  *   (`history.tour.start`, `history.tour.stop`, `history.report`)
  * @param {(blob: Blob, filename: string) => void} [options.download] - the app's one download path
  */
 export function initStateSection({
-  dom, dispatch, datasetFacts, compareBranches = null, camera = null, pictures = null, replaySessionFile = null, replayAgain = null,
+  dom, dispatch, actionEvents, stepAgain = (_step, params) => ({ params, notAgain: null }), datasetFacts, citation, compareBranches = null, camera = null, pictures = null, replaySessionFile = null, replayAgain = null,
   provide = null, download = (blob, filename) => downloadBlob(blob, filename),
 }) {
   for (const key of REQUIRED) {
@@ -152,7 +165,6 @@ export function initStateSection({
   const now = () => Date.now();
   const catalog = () => history?.catalog ?? null;
   const effectOf = type => (type !== null && catalog()?.has?.(type) ? catalog().get(type).effect : null);
-  const isResult = step => step.touches?.includes('analysis') === true;
 
   /** Run one history operation: the panel is busy meanwhile; a failure is told once. */
   async function run(task, what) {
@@ -170,7 +182,7 @@ export function initStateSection({
   }
 
   /** A history action as the person's, as one operation of the panel. */
-  const act = (type, params = {}, what = catalog()?.has?.(type) ? catalog().get(type).title : type) => run(() => actions.act(type, params), what);
+  const act = (type, params = {}, what = catalog()?.has?.(type) ? catalog().get(type).title : type, how = {}) => run(() => actions.act(type, params, how), what);
 
   // ------------------------------------------------------------------ settings
 
@@ -385,7 +397,7 @@ export function initStateSection({
 
   function stepLabel(id) {
     const step = view?.step(id);
-    return step === undefined ? id : `step ${idNumber(id)} (“${step.label}”)`;
+    return step === undefined ? id : stepInWords(step);
   }
 
   /** A name asked for, checked as the history checks it (unique by key, not an id's form). */
@@ -408,8 +420,8 @@ export function initStateSection({
   function toasted(outcome, text) {
     if (outcome === undefined) return;
     const entry = outcome?.journal ?? null;
-    const tracker = view?.id ?? null;
-    toastEdit(text, entry === null ? null : () => void act('history.journal.undo', { entry, tracker }, 'Undo'));
+    const history = view?.id ?? null;
+    toastEdit(text, entry === null ? null : () => void act('history.journal.undo', { entry, history }, 'Undo'));
   }
 
   const ops = {
@@ -443,7 +455,11 @@ export function initStateSection({
     },
     runAgain(step) {
       // The step's record names its parameters' arrays; the action takes them whole (`history.paramsOf`).
-      void run(async () => dispatch(step.type, await history.paramsOf(step), { origin: 'user' }), `Running “${step.label}” again`);
+      void run(async () => {
+        const { params, notAgain } = stepAgain(step, await history.paramsOf(step));
+        if (notAgain === null) await dispatch(step.type, params, { origin: 'user', ofStep: true });
+        else notify(notAgain, 'warning');
+      }, `Running “${step.label}” again`);
     },
     /** Whether a step's view can be shown (a viewer to set cameras on). */
     canShowView: () => camera !== null,
@@ -480,7 +496,7 @@ export function initStateSection({
     toggleRow(row) { graph.toggle(row.key); },
     stepMenu(row, anchor) { openRowMenu(row, anchor, graph.selection()); },
     branchMenu(branchId, anchor) { openBranchMenu(branchId, anchor); },
-    trackerMenu(anchor) { openTrackerMenu(anchor); },
+    historyMenu(anchor) { openHistoryMenu(anchor); },
     openMap(opener) { picker.close(); map.open(opener); },
     async renameBranch(branchId) {
       const branch = view?.branch(branchId);
@@ -569,7 +585,7 @@ export function initStateSection({
         if (p.absorbed_by !== null) out.push(`“${p.absorbed_by.name}” starts from it: the steps they share stay and become part of it.`);
         if (withSub && p.branches.length > 1) out.push(p.branches.length === 2 ? 'The branch that starts from it goes too.' : `The ${formatCountOf(p.branches.length - 1, 'branch', 'branches')} that start from it go too.`);
         if (p.kept_views > 0) out.push(`${formatCountOf(p.kept_views, 'kept view')} made from it keep their picture and can no longer be replayed.`);
-        if (p.replays > 0) out.push(`${formatCountOf(p.replays, 'tracker')} replayed from it will say that their source was deleted.`);
+        if (p.replays > 0) out.push(`${formatCountOf(p.replays, 'history', 'histories')} replayed from it will say that their source was deleted.`);
         if (p.head !== view.headId) out.push(`You are on this branch: you will see ${stepLabel(p.head)}.`);
         return out;
       };
@@ -616,9 +632,9 @@ export function initStateSection({
         if (typeof outcome?.journal === 'string') entries.push(outcome.journal);
       }
       if (entries.length === 0) return false;
-      const tracker = history?.active?.id ?? null;
+      const tree = history?.active?.id ?? null;
       toastEdit(`Deleted ${formatCountOf(entries.length, 'branch', 'branches')}`, () => void (async () => {
-        for (const entry of [...entries].reverse()) if (await act('history.journal.undo', { entry, tracker }, 'Undo') === undefined) return;
+        for (const entry of [...entries].reverse()) if (await act('history.journal.undo', { entry, history: tree }, 'Undo') === undefined) return;
       })());
       return true;
     },
@@ -717,33 +733,33 @@ export function initStateSection({
         },
       });
     },
-    async startTracker() {
+    async startHistory() {
       const answer = await ask({
-        title: 'Start another tracker',
+        title: 'Start another history',
         lines: ['A new, independent tree of steps on this dataset. The one in use keeps its steps.'],
         answers: [{ value: 'shown', label: 'From what is shown' }, { value: 'opened', label: 'From the dataset as opened', tone: 'primary' }],
       });
       if (answer === null || !await goingBack()) return;
-      await act('history.tracker.start', { start: answer.answer }, 'Starting a tracker');
+      await act('history.start', { start: answer.answer }, 'Starting a history');
     },
-    async useTracker(trackerId) {
-      await move('history.tracker.use', { tracker: trackerId }, 'Switching tracker');
+    async useHistory(historyId) {
+      await move('history.use', { history: historyId }, 'Switching history');
     },
-    async renameTracker() {
+    async renameHistory() {
       if (view === null) return;
-      const answer = await askName({ title: `Rename “${view.name}”`, kind: 'tracker', value: view.name, taken: (history.trackers?.() ?? []).map(t => t.name) });
+      const answer = await askName({ title: `Rename “${view.name}”`, kind: 'history', value: view.name, taken: (history.histories?.() ?? []).map(t => t.name) });
       if (answer === null) return;
-      toasted(await act('history.tracker.rename', { tracker: view.id, name: answer.value }), `Renamed to “${answer.value.trim()}”`);
+      toasted(await act('history.rename', { history: view.id, name: answer.value }), `Renamed to “${answer.value.trim()}”`);
     },
-    async removeTracker() {
+    async removeHistory() {
       if (view === null) return;
       const answer = await ask({
-        title: `Remove the tracker “${view.name}”?`,
-        lines: [`Its ${formatCountOf(view.stepCount, 'step')} and ${formatCountOf(view.branches().length, 'branch', 'branches')} go to Recently deleted, where you can restore them; the tracker used before it is shown.`],
-        answers: [{ value: 'remove', label: 'Remove tracker', tone: 'danger' }],
+        title: `Remove the history “${view.name}”?`,
+        lines: [`Its ${formatCountOf(view.stepCount, 'step')} and ${formatCountOf(view.branches().length, 'branch', 'branches')} go to Recently deleted, where you can restore them; the history used before it is shown.`],
+        answers: [{ value: 'remove', label: 'Remove history', tone: 'danger' }],
       });
       if (answer === null || !await goingBack()) return;
-      toasted(await act('history.tracker.remove', { tracker: view.id }), `Removed the tracker “${view.name}”`);
+      toasted(await act('history.remove', { history: view.id }), `Removed the history “${view.name}”`);
     },
     async clear() {
       const answer = await ask({
@@ -867,6 +883,8 @@ export function initStateSection({
         { label: branch.archived ? 'Unarchive' : 'Archive', disabled: main, title: main ? 'Main is not archived' : '', run: () => ops.archiveBranch(branchId, !branch.archived) },
         { separator: true },
         { label: 'Copy pseudocode', run: () => void sharing.copyPseudocode(branchId) },
+        { label: 'Copy script', title: SCRIPT_TITLE, run: () => void sharing.copyScript(branchId) },
+        { label: 'Save script (.py)', title: SCRIPT_TITLE, run: () => void sharing.copyScript(branchId, { save: true }) },
         { label: 'Apply its steps here', disabled: shown, title: 'Its own steps again, by name, on the step shown, as a new branch', run: () => void move('history.branch.apply', { branch: branchId }, 'Applying the steps here') },
         { label: 'Verify', title: 'Replay it and compare every part of the state', run: () => void verify(branchId) },
         { separator: true },
@@ -886,21 +904,21 @@ export function initStateSection({
     else notify(`Not reproduced: ${outcome.domains.map(each => `${domainName(each.domain)} differs from ${each.first_step === null ? 'the start' : stepLabel(each.first_step)}`).join('; ')}.`, 'warning');
   }
 
-  function openTrackerMenu(anchor) {
-    const trackers = (history?.trackers?.() ?? []).filter(each => (each.removed ?? null) === null);
+  function openHistoryMenu(anchor) {
+    const histories = (history?.histories?.() ?? []).filter(each => (each.removed ?? null) === null);
     openMenu({
       anchor,
-      label: 'Trackers',
+      label: 'Histories',
       items: [
-        ...trackers.map(tracker => ({
-          label: tracker.name, checked: tracker.id === view?.id,
-          run: () => { if (tracker.id !== view?.id) void ops.useTracker(tracker.id); },
+        ...histories.map(history => ({
+          label: history.name, checked: history.id === view?.id,
+          run: () => { if (history.id !== view?.id) void ops.useHistory(history.id); },
         })),
         { separator: true },
-        { label: 'Start another tracker…', run: () => ops.startTracker() },
-        { label: 'Rename tracker…', run: () => ops.renameTracker() },
-        // The only tracker cannot be removed (the history refuses it): start another first.
-        { label: 'Remove tracker…', danger: true, disabled: trackers.length < 2, title: trackers.length < 2 ? 'The only tracker: start another first' : undefined, run: () => ops.removeTracker() },
+        { label: 'Start another history…', run: () => ops.startHistory() },
+        { label: 'Rename history…', run: () => ops.renameHistory() },
+        // The only history cannot be removed (the history refuses it): start another first.
+        { label: 'Remove history…', danger: true, disabled: histories.length < 2, title: histories.length < 2 ? 'The only history: start another first' : undefined, run: () => ops.removeHistory() },
       ],
     });
   }
@@ -973,11 +991,13 @@ export function initStateSection({
   });
   const share = createShareDialog({
     dialog: dom.shareDialog,
-    act: (type, params) => act(type, params, 'Sharing the history'),
+    act: (type, params, how) => act(type, params,
+      type === 'history.save' ? 'Saving the history in this browser' : params.content === STARTING_VIEW ? 'Saving the starting view' : 'Saving the history to a file', how),
     history: () => history,
-    viewOf: current => trackerView(current),
-    isResult,
+    viewOf: current => historyView(current),
+    everyCellOpen: () => datasetFacts().openCells === null,
     notify,
+    actionEvents,
   });
   const deleted = createRecentlyDeleted({ dom, act, history: () => history, ask, notify, now });
   const replayReport = createReplayReport({
@@ -989,16 +1009,16 @@ export function initStateSection({
       return (await dispatch(type, params, { origin: 'user' })).outcome;
     },
     again: replayAgain === null ? null : {
-      can: trackerId => replayAgain.can(trackerId),
+      can: historyId => replayAgain.can(historyId),
       // Again from where the replay started (its first step), not on top of what it applied.
-      replay: async (tracker, mapping) => {
-        if (history?.active?.id === tracker.id && history.active.headId !== tracker.rootId) {
-          await move('history.jump', { step: tracker.rootId }, 'Showing where the replay started');
-          if (history?.active?.headId !== tracker.rootId) return;
+      replay: async (tree, mapping) => {
+        if (history?.active?.id === tree.id && history.active.headId !== tree.rootId) {
+          await move('history.jump', { step: tree.rootId }, 'Showing where the replay started');
+          if (history?.active?.headId !== tree.rootId) return;
         }
         await replayHistory(
-          options => replayAgain.replay(tracker.id, mapping, options),
-          `“${tracker.start?.from?.branch?.name ?? tracker.name}” with other names`,
+          options => replayAgain.replay(tree.id, mapping, options),
+          `“${tree.start?.from?.branch?.name ?? tree.name}” with other names`,
         );
       },
     },
@@ -1015,7 +1035,7 @@ export function initStateSection({
     ops: {
       tour: () => void playTour(),
       methods: () => void sharing.copyMethods(),
-      report: opener => { if (view !== null) replayReport.open(view.tracker, opener); },
+      report: opener => { if (view !== null) replayReport.open(view.history, opener); },
     },
   });
   const diff = createDiffDialog({
@@ -1028,20 +1048,21 @@ export function initStateSection({
     list: dom.savedList,
     empty: dom.savedEmpty,
     status: dom.savedStatus,
-    nameInput: dom.savedName,
-    contentSelect: dom.savedContent,
-    saveAsButton: dom.savedSaveAs,
-    save: (name, content) => actions.act('history.save', { name, content }),
     remove: id => actions.act('history.saved.delete', { saved: id }),
     replayFileButton: dom.savedReplayFile,
     openFileButton: dom.savedOpenFile,
     onReplayFile: replaySessionFile === null ? null : () => replayFile(),
     store: getSavedHistories,
     hasHistory: () => history?.active != null,
-    onReplay: entry => void replayHistory(
-      options => getSavedHistories().replay(entry.id, options),
-      entry.name === null ? `the autosave of ${entry.dataset?.name ?? 'a dataset'}` : entry.name,
-    ),
+    toFile: async entry => {
+      const written = await savedStateAsSessionFile(entry.id);
+      const file = fileNameEnding(entry.name ?? entry.dataset?.name ?? 'Cellucid history', SESSION_FILE_ENDING);
+      download(written.blob, file);
+      if (!written.paused) await markInFile([{ id: entry.id, updatedAt: written.updatedAt }]);
+      return { file, paused: written.paused };
+    },
+    saveShown: () => share.open(dom.shareButton),
+    onReplay: replaySaved,
   });
   const tour = createTour({
     ownerDocument,
@@ -1061,9 +1082,11 @@ export function initStateSection({
     ownerDocument,
     history: () => history,
     view: () => view,
-    read: (type, params) => actions.act(type, params),
     jump: (stepId, how) => actions.act('history.jump', { step: stepId }, how),
     datasetFacts,
+    script: async params => (await dispatch('history.script', params, { origin: 'user' })).outcome,
+    download,
+    citation,
     pictures,
     reportDom: {
       dialog: dom.reportDialog,
@@ -1078,7 +1101,7 @@ export function initStateSection({
 
   function refuseWithoutHistory(type) {
     if (history?.active == null || view === null) {
-      throw new ActionRefused(HISTORY_WAITS_FOR_DATASET, { code: 'unavailable', type });
+      throw new ActionRefused(HISTORY_WAITS_FOR_DATASET, { code: 'history-not-started', type });
     }
   }
 
@@ -1090,20 +1113,20 @@ export function initStateSection({
   function startTourAction(waitOnPerson) {
     const type = 'history.tour.start';
     refuseWithoutHistory(type);
-    if (tour.playing) throw new ActionRefused('The guided tour is playing already; history_tour_stop stops it.', { code: 'busy', type });
+    if (tour.playing) throw new ActionRefused('The guided tour is playing already; history_tour_stop stops it.', { code: 'tour-playing', type });
     if (view.headId === view.rootId) {
-      throw new ActionRefused('The step shown is the opening, so the tour has no step to show; jump to a later step first.', { code: 'unavailable', type });
+      throw new ActionRefused('The step shown is the opening, so the tour has no step to show; jump to a later step first.', { code: 'tour-at-opening', type });
     }
     return new Promise((resolve, reject) => {
       let started = false;
       playTour({
-        onStart: ({ tracker, branch, steps, returnsTo }) => {
+        onStart: ({ history, branch, steps, returnsTo }) => {
           started = true;
-          resolve({ tracker, branch, steps, returns_to: returnsTo });
+          resolve({ history, branch, steps, returns_to: returnsTo });
         },
       }, waitOnPerson).then(() => {
         if (!started) {
-          reject(new ActionRefused('The tour did not start: the person chose to stay where the paused history is.', { code: 'declined', type }));
+          reject(new ActionRefused('The tour did not start: the person chose to stay where the paused history is.', { code: 'tour-declined', type }));
         }
       }, reject);
     });
@@ -1112,26 +1135,45 @@ export function initStateSection({
   /**
    * `history.report`: Print report's document, written as a file the person
    * receives (asked first of an agent, before any picture is drawn) or given
-   * as text. A window opens only from the person's click, so an agent never
-   * gets one. Given as text to an agent while the dataset is set to names and
+   * as text; or the methods text alone, or the script, as such a file. A window opens only
+   * from the person's click, so an agent never gets one. Given as text to an agent while the dataset is set to names and
    * summaries only (`summariesOnly`), it is said as the data guard lets each
    * step out; a file goes to the person.
    */
-  async function reportAction({ as, pictures: choice, file }, confirm, signal, summariesOnly) {
+  async function reportAction({ as, pictures: choice, file }, { confirm, signal, meta, saveFile }) {
     const type = 'history.report';
+    const summariesOnly = meta?.summariesOnly === true;
+    const save = saveFile ?? download;
     refuseWithoutHistory(type);
-    if (as === 'text' && choice !== 'none') {
-      throw new ActionRefused('A report as text has no pictures: ask for pictures "none", or for the report as a file.', { code: 'bad-value', type });
+    if (as !== 'file' && choice !== 'none') {
+      throw new ActionRefused(
+        `${{ text: 'A report as text', methods: 'A methods text', script: 'A script' }[as]} has no pictures: ask for pictures "none", or for the report as a file.`,
+        { code: 'report-text-pictures', type },
+      );
     }
-    const name = file ?? `${datasetFacts().name ?? 'Cellucid'} history report.html`;
+    if (as === 'methods') {
+      const name = fileNameEnding(file ?? `${datasetFacts().name ?? 'Cellucid'} methods`, '.txt', '.md');
+      await confirm(`It writes the methods text ${name} to this computer.`);
+      const { text, ...covers } = await sharing.methods();
+      const blob = new Blob([`${text}\n`], { type: 'text/plain' });
+      save(blob, name);
+      return { as, ...covers, file: name, bytes: blob.size, html: null };
+    }
+    if (as === 'script') {
+      const { blob, name, ...covers } = await sharing.script(file);
+      await confirm(`It writes the script ${name} to this computer.`);
+      save(blob, name);
+      return { as, ...covers, file: name, bytes: blob.size, html: null };
+    }
+    const name = fileNameEnding(file ?? `${datasetFacts().name ?? 'Cellucid'} history report`, '.html');
     if (as === 'file') await confirm(`It writes the history report ${name} to this computer${choice === 'none' ? '' : ', showing each step chosen for a picture in turn'}.`);
     const report = await sharing.report({ pictures: choice, signal, withheld: as === 'text' && summariesOnly });
-    const covers = { tracker: report.tracker, branch: report.branch, to: report.to, steps: report.steps, pictures: report.pictures };
+    const covers = { history: report.history, branch: report.branch, to: report.to, steps: report.steps, pictures: report.pictures };
     if (as === 'text') {
       return { as, ...covers, file: null, bytes: new TextEncoder().encode(report.html).length, html: report.html };
     }
     const blob = new Blob([report.html], { type: 'text/html' });
-    download(blob, name);
+    save(blob, name);
     return { as, ...covers, file: name, bytes: blob.size, html: null };
   }
 
@@ -1141,20 +1183,21 @@ export function initStateSection({
       const stopped = await tour.stop();
       return { stopped, head: getCurrentHistory()?.active?.headId ?? null };
     }),
-    provide('history.report', (params, { confirm, signal, meta }) => reportAction(params, confirm, signal, meta?.summariesOnly === true)),
+    provide('history.report', (params, context) => reportAction(params, context)),
   ];
 
   /**
-   * Replay a saved history on the dataset shown, in a new tracker; its
+   * Replay a saved history on the dataset shown, in a new history; its
    * progress is a notification whose Cancel stops it, and its report opens
-   * when a step did not match.
+   * when a step did not match or is to be checked.
    */
   async function replayHistory(start, what) {
     if (history?.active == null || replaying !== null) return;
     const replay = new AbortController();
     replaying = replay;
     const center = notices;
-    const progress = center.progress(`Replaying ${what} on this dataset…`, 0, {
+    const progress = center.progress(`Replay ${what}`, 0, {
+      shortTitle: 'Replay a history',
       category: 'session',
       onCancel: () => replay.abort(cancelled('user', 'The replay was stopped.')),
     });
@@ -1165,12 +1208,16 @@ export function initStateSection({
         try {
           return await start({
             signal: replay.signal,
-            onStep: (_entry, index, total) => {
-              if (shownProgress()) center.updateProgress(progress, Math.round((100 * (index + 1)) / Math.max(1, total)));
+            // A step the Cancel left out is no progress.
+            onStep: (entry, index, total) => {
+              if (entry.outcome !== 'stopped' && shownProgress()) center.updateProgress(progress, (100 * (index + 1)) / Math.max(1, total), { amount: `${formatCount(index + 1)} of ${formatCountOf(total, 'step')}` });
             },
           });
         } catch (error) {
-          if (replay.signal.aborted && isCancellation(error)) return null;
+          if (replay.signal.aborted && isCancellation(error)) {
+            if (shownProgress()) center.cancelled(progress);
+            return null;
+          }
           throw error;
         }
       }, `Replaying ${what}`);
@@ -1178,13 +1225,35 @@ export function initStateSection({
       replaying = null;
       render();
     }
-    if (shownProgress()) center.dismiss(progress);
-    if (result === undefined || result === null) return;
-    // The replay in one sentence (the history's own words), and its report when a step did not match.
-    const summary = summarizeReplay(result.report);
-    notify(summary.text, summary.tone);
-    if (summary.unmatched === 0) return;
-    if (view !== null) replayReport.open(view.tracker);
+    // Null: canceled before its first step, and its card says so.
+    if (result === null) return;
+    // The replay in one sentence (the history's own words), and its report when a step did not match or is to be checked.
+    const summary = result === undefined ? null : summarizeReplay(result.report);
+    if (summary !== null && summary.stopped > 0 && replay.signal.aborted && shownProgress()) {
+      // Canceled among its steps: those applied before it stay, and the card says how many.
+      center.cancelled(progress, summary.text, {
+        line: `Canceled, ${formatCount(summary.applied + summary.unchanged)} of ${formatCountOf(summary.total, 'step')} applied`,
+      });
+    } else {
+      if (shownProgress()) center.dismiss(progress);
+      if (summary !== null) notify(summary.text, summary.tone);
+    }
+    if (summary === null) return;
+    if (summary.unmatched + summary.noted === 0) return;
+    if (view !== null) replayReport.open(view.history);
+  }
+
+  /** Replay a saved state's steps on the dataset shown (Open… › Replay here, and the offer of work kept on other cells). */
+  function replaySaved(entry) {
+    void replayHistory(
+      options => getSavedHistories().replay(entry.id, options),
+      entry.name === null ? `the autosave of ${entry.dataset?.name ?? 'a dataset'}` : entry.name,
+    );
+  }
+
+  /** Replay the steps of a session file that is at hand (one a link opened); settles once that has ended. */
+  async function replaySession(source) {
+    if (replaySessionFile !== null) await replayHistory(options => replaySessionFile.replay(source, options), source.name);
   }
 
   function replayFile() {
@@ -1224,13 +1293,14 @@ export function initStateSection({
     if (movesPending === 0 && !(undo ? history.canUndo() : history.canRedo())) return false;
     const before = history.active.headId;
     // An undo's step, named while it is still the one shown (none known while an earlier move is on its way).
-    const label = undo && movesPending === 0 ? history.active.steps.get(before)?.label ?? null : null;
+    const labelOf = id => pressLabel(each => history.active.steps.get(each), each => history.active.groups.get(each), id);
+    const label = undo && movesPending === 0 ? labelOf(before) : null;
     movesPending += 1;
     void move(undo ? 'history.undo' : 'history.redo', {}, undo ? 'Undo' : 'Redo').then(() => {
       // Said once, politely, for a screen reader: the status line only counts.
       const now = history?.active?.headId ?? null;
       if (now === null || now === before) return;
-      const name = undo ? label : history.active.steps.get(now)?.label ?? null;
+      const name = undo ? label : labelOf(now);
       dom.announce.textContent = name === null ? `${undo ? 'Undid' : 'Redid'} a step` : `${undo ? 'Undid' : 'Redid'} “${name}”`;
     }).finally(() => { movesPending -= 1; });
     return true;
@@ -1245,6 +1315,7 @@ export function initStateSection({
     void act(view.recording ? 'history.recording.pause' : 'history.recording.resume', {}, view.recording ? 'Pausing the recording' : 'Resuming the recording');
   }, { signal });
   dom.staleButton.addEventListener('click', () => search.showFlagged(), { signal });
+  dom.notKeptButton.addEventListener('click', () => getNotKept()?.say(), { signal });
   dom.memoryButton.addEventListener('click', () => memoryDialog.open(dom.memoryButton), { signal });
   dom.pendingCancel.addEventListener('click', () => void act('history.branch.cancel', {}, 'Canceling the new branch'), { signal });
   dom.shareButton.addEventListener('click', () => share.open(dom.shareButton), { signal });
@@ -1271,13 +1342,15 @@ export function initStateSection({
         case 'map': map.open(dom.menuButton); break;
         case 'deleted': deleted.open(dom.menuButton); break;
         case 'pseudocode': void sharing.copyPseudocode(null); break;
+        case 'script': void sharing.copyScript(); break;
+        case 'script-file': void sharing.copyScript(null, { save: true }); break;
         case 'methods': void sharing.copyMethods(); break;
         case 'report': sharing.printReport(dom.menuButton); break;
         // The action asks where (`save-anndata-dialog.js`) and tells its progress, outcome and refusals itself
         // (`history/anndata-copy-save.js`); a cancel says nothing more.
         case 'anndata': void actions.act('history.anndata.save').catch(() => {}); break;
         case 'replay': saved.open(dom.menuButton); break;
-        case 'tracker': void ops.startTracker(); break;
+        case 'start': void ops.startHistory(); break;
         case 'at-time': void ops.showAt(); break;
         case 'clear': void ops.clear(); break;
         default:
@@ -1308,16 +1381,21 @@ export function initStateSection({
     const redo = idle ? redoTarget(view) : null;
     dom.undoButton.disabled = !undoable;
     dom.redoButton.disabled = redo === null;
-    const undoLabel = undoable ? `Undo “${view.step(view.headId).label}” (${keys.undo})` : `Undo (${keys.undo})`;
-    const redoLabel = redo !== null ? `Redo “${view.step(redo).label}” (${keys.redo})` : `Redo (${keys.redo})`;
+    const undoLabel = undoable ? `Undo “${pressLabel(view.step, view.group, view.headId)}” (${keys.undo})` : `Undo (${keys.undo})`;
+    const redoLabel = redo !== null ? `Redo “${pressLabel(view.step, view.group, redo)}” (${keys.redo})` : `Redo (${keys.redo})`;
     dom.undoButton.setAttribute('aria-label', undoLabel);
     dom.undoButton.title = undoLabel;
     dom.redoButton.setAttribute('aria-label', redoLabel);
     dom.redoButton.title = redoLabel;
+    if (idle) {
+      // The first step undone, or the last one done again: on to the other of the two.
+      handFocus([dom.undoButton], dom.redoButton);
+      handFocus([dom.redoButton], dom.undoButton);
+    }
     dom.menuButton.disabled = view === null || tour.playing;
     dom.searchButton.disabled = view === null;
     dom.shareButton.disabled = view === null;
-    dom.shareButton.title = view === null ? openADatasetTo('share a session') : 'Write a session file: the history, the current state only, or the steps only';
+    dom.shareButton.title = view === null ? openADatasetTo('save its history') : 'Save the history, the current state only or the steps only, to a session file or in this browser';
     writeMenuItems();
   }
 
@@ -1355,7 +1433,7 @@ export function initStateSection({
     }
     // The parts are walked only for the sentence, once per time it passes.
     const words = memoryWords(overBudgetSaid ? { total: historyBytes, parts: [] } : history.memoryParts(), {
-      domainName, shownTracker: history.active.id, trackerName: id => history.allTrackers().find(tracker => tracker.id === id)?.name ?? null,
+      domainName, shownHistory: history.active.id, historyName: id => history.allHistories().find(history => history.id === id)?.name ?? null,
     });
     writeShapedText(dom.memoryButton, 'warning', words.chip);
     dom.memoryButton.setAttribute('aria-label', `${words.chip} of memory, more than this device has room for: see where it goes`);
@@ -1368,6 +1446,12 @@ export function initStateSection({
 
   function renderStatus(layout) {
     dom.recording.disabled = view === null || busy > 0;
+    const notKept = view === null ? null : getNotKept();
+    dom.notKeptButton.hidden = notKept === null;
+    if (notKept !== null) {
+      writeShapedText(dom.notKeptButton, 'warning', 'Not kept');
+      dom.notKeptButton.title = notKept.sentence;
+    }
     if (view === null) {
       dom.recording.hidden = true;
       dom.status.textContent = HISTORY_WAITS_FOR_DATASET;
@@ -1384,7 +1468,7 @@ export function initStateSection({
     const pending = view.pending;
     dom.pendingCancel.hidden = pending === null || pending === undefined;
     if (pending) {
-      dom.status.textContent = plainSentence(HISTORY_SENTENCES.pending({ name: pending.name, step: pending.from }));
+      dom.status.textContent = plainSentence(HISTORY_SENTENCES.pending({ name: pending.name, from: stepInWords(view.step(pending.from), quoteName) }));
       dom.status.dataset.tone = 'info';
       dom.staleButton.hidden = true;
       return;
@@ -1412,7 +1496,7 @@ export function initStateSection({
     // being in sight; a tour stopped before that frame must see where the history is, not where
     // it was drawn (otherwise it would find itself still at the step to return
     // to, and stay at the opening).
-    view = trackerView(history);
+    view = historyView(history);
     render();
   }
 
@@ -1438,11 +1522,11 @@ export function initStateSection({
 
   function renderNow() {
     if (destroyed) return;
-    view = trackerView(history);
+    view = historyView(history);
     let layout = { steps: 0, undone: 0, matches: null };
     try {
       layout = graph.render(view, layoutOptions());
-      picker.render(view, history?.trackers?.() ?? []);
+      picker.render(view, history?.histories?.() ?? []);
       banner.render(view);
     } catch (error) {
       reportHistoryFailure('Drawing the history', error);
@@ -1467,7 +1551,7 @@ export function initStateSection({
       history = next;
       unsubscribeHistory = history === null ? () => {} : history.subscribe(() => changed());
       historyVersion += 1;
-      view = trackerView(history);
+      view = historyView(history);
     }
     saved.refresh();
     renderBusy();
@@ -1504,6 +1588,8 @@ export function initStateSection({
 
   return {
     render,
+    replaySaved,
+    replaySession,
     destroy() {
       if (destroyed) return;
       destroyed = true;

@@ -9,6 +9,7 @@ import {
   parseExactJson,
 } from '../assets/js/app/community-annotations/wire-contract.js';
 import { createHostBook } from '../assets/js/formats/io/hosts.js';
+import { cancelled, isCancellation } from '../assets/js/utils/abort.js';
 import { ResponseClock } from '../assets/js/formats/io/link.js';
 import {
   configFor,
@@ -183,7 +184,7 @@ function pullRequestRecord() {
  */
 const current = { fetch: null, time: createVirtualTime() };
 
-function createSync() {
+function createSync({ onWait = null } = {}) {
   const transport = Object.freeze({
     fetch: (url, init) => current.fetch(url, init),
     hosts: createHostBook({
@@ -204,6 +205,7 @@ function createSync() {
     branch: 'main',
     workerOrigin: WORKER_ORIGIN,
     transport,
+    onWait,
   });
 }
 
@@ -853,12 +855,12 @@ test(
           '{"different":true}\n',
           SHA_D,
         ),
-        code: 'COMMUNITY_ANNOTATION_CONFLICT',
+        code: 'annotation-file-changed',
       },
       {
         label: '404 after the mutation',
         reconciliationContent: null,
-        code: 'GITHUB_MUTATION_OUTCOME_UNKNOWN',
+        code: 'github-write-connection-lost',
       },
     ];
 
@@ -884,7 +886,7 @@ test(
               }),
               error => {
                 assert.equal(error?.code, contract.code);
-                if (contract.code === 'GITHUB_MUTATION_OUTCOME_UNKNOWN') {
+                if (contract.code === 'github-write-connection-lost') {
                   assert.equal(
                     error?.message,
                     'The connection dropped while GitHub was writing, so whether the write was made is not known.',
@@ -953,7 +955,7 @@ test(
           error => {
             assert.equal(
               error?.code,
-              'GITHUB_MUTATION_OUTCOME_UNKNOWN',
+              'github-write-connection-lost',
             );
             assert.ok(causeChain(error).includes(transportError), 'the lost answer is its cause');
             assert.deepEqual(error?.operation, {
@@ -1168,7 +1170,7 @@ test(
             publicationMode: 'fork-pull-request',
           }),
           error => {
-            assert.equal(error?.code, 'GITHUB_FORK_NOT_READY');
+            assert.equal(error?.code, 'github-fork-not-ready');
             assert.equal(error?.message, 'GitHub is still copying your fork researcher/repo; Publish again in a minute.');
             return true;
           },
@@ -1422,13 +1424,7 @@ test(
             conflictIfRemoteShaNotEqual: SHA_A,
             publicationMode: 'direct',
           }),
-          error => {
-            assert.match(
-              error?.message ?? '',
-              /valid base64 with optional line folding/i,
-            );
-            return true;
-          },
+          { code: 'base64-content' },
         ),
       ));
 
@@ -1456,7 +1452,7 @@ test(
             publicationMode: 'direct',
           }),
           error => {
-            assert.equal(error?.code, 'COMMUNITY_ANNOTATION_CONFLICT');
+            assert.equal(error?.code, 'annotation-own-file-changed');
             assert.equal(error?.remoteSha, SHA_B);
             assert.equal(error?.expectedSha, SHA_A);
             return true;
@@ -1556,7 +1552,7 @@ test(
             publicationMode: 'direct',
           }),
           error => {
-            assert.equal(error?.code, 'COMMUNITY_ANNOTATION_CONFLICT');
+            assert.equal(error?.code, 'annotation-config-changed');
             assert.equal(error?.remoteSha, SHA_D);
             assert.equal(error?.expectedSha, SHA_A);
             return true;
@@ -1647,7 +1643,7 @@ test(
             publicationMode: 'direct',
           }),
           error => {
-            assert.equal(error?.code, 'COMMUNITY_ANNOTATION_CONFLICT');
+            assert.equal(error?.code, 'annotation-merges-changed');
             assert.equal(error?.remoteSha, SHA_B);
             assert.equal(error?.expectedSha, SHA_A);
             return true;
@@ -1739,14 +1735,11 @@ test(
             conflictIfRemoteShaNotEqual: SHA_D,
             publicationMode: 'direct',
           }),
-          error => {
-            assert.equal(error?.code, 'COMMUNITY_ANNOTATION_FILE_TOO_LARGE');
-            assert.equal(error?.path, 'annotations/config.json');
-            assert.equal(error?.phase, 'publication-preflight');
-            assert.equal(error?.actualBytes, ANNOTATION_FILE_MAX_UTF8_BYTES + 2);
-            assert.match(error.message, /annotations\/config\.json is 1000002 UTF-8 bytes/);
-            assert.match(error.message, /GitHub Contents supports at most 1000000 bytes/);
-            return true;
+          {
+            code: 'annotation-file-too-large',
+            path: 'annotations/config.json',
+            phase: 'publication-preflight',
+            actualBytes: ANNOTATION_FILE_MAX_UTF8_BYTES + 2,
           },
         ),
       ));
@@ -1789,14 +1782,11 @@ test(
             conflictIfRemoteShaNotEqual: SHA_B,
             publicationMode: 'direct',
           }),
-          error => {
-            assert.equal(error?.code, 'COMMUNITY_ANNOTATION_FILE_TOO_LARGE');
-            assert.equal(error?.path, MERGES_PATH);
-            assert.equal(error?.phase, 'publication-preflight');
-            assert.equal(error?.actualBytes, publishedBytes);
-            assert.match(error.message, /annotations\/moderation\/merges\.json is \d+ UTF-8 bytes/);
-            assert.match(error.message, /GitHub Contents supports at most 1000000 bytes/);
-            return true;
+          {
+            code: 'annotation-file-too-large',
+            path: MERGES_PATH,
+            phase: 'publication-preflight',
+            actualBytes: publishedBytes,
           },
         ),
       ));
@@ -1833,7 +1823,7 @@ test(
             error => {
               assert.equal(
                 error?.code,
-                'GITHUB_MUTATION_OUTCOME_UNKNOWN',
+                'github-write-stopped',
               );
               assert.equal(error?.operation?.kind, 'contents-put');
               assert.equal(error?.operation?.outcome, 'unknown');
@@ -1870,5 +1860,43 @@ test(
     assert.equal(retryResult.mode, 'none');
     assert.equal(retryResult.sha, SHA_C);
     assert.equal(retryResult.path, USER_PATH);
+  },
+);
+
+test(
+  'a stop while a write waits for the hourly limit leaves nothing in doubt: GitHub said it did not apply it',
+  { concurrency: false },
+  async () => {
+    const owner = new AbortController();
+    const worker = new DirectContentsWorkerMock();
+    let puts = 0;
+    const limited = async (url, options = {}) => {
+      if (options.method !== 'PUT') return worker.fetch(url, options);
+      puts += 1;
+      return new Response(JSON.stringify({ error: 'API rate limit exceeded for user ID 42.' }), {
+        status: 403,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-RateLimit-Limit': '5000',
+          'X-RateLimit-Remaining': '0',
+          'X-RateLimit-Reset': '1800001500',
+          'X-Cellucid-Operation-Id': new Headers(options.headers).get('X-Cellucid-Operation-Id'),
+          'X-Cellucid-Operation-Outcome': 'not-applied',
+        },
+      });
+    };
+    const waits = [];
+    await withDeterministicOperationIds(() => withWorkerFetch(limited, () => assert.rejects(
+      createSync({
+        onWait: (wait) => {
+          if (wait === null) return;
+          waits.push(wait.text);
+          owner.abort(cancelled('user', 'Publish canceled.'));
+        },
+      }).pushMyUserFile({ userDoc: validUserDocument(), publicationMode: 'direct', signal: owner.signal }),
+      (error) => isCancellation(error) && error.operation === undefined,
+    )));
+    assert.equal(puts, 1);
+    assert.match(waits[0], /limits how many requests it answers|trying again/);
   },
 );

@@ -1,6 +1,6 @@
 /**
- * @fileoverview Wait until the page has drawn its next frame: work that must
- * not share a frame with what the page is drawing (a worker's start).
+ * @fileoverview Wait until the page has drawn its next frame: work that runs
+ * after a frame, not in the one the page is drawing (a worker's start).
  *
  * @module utils/next-frame
  */
@@ -16,6 +16,11 @@ import { onNextMacrotask, yieldToMacrotask } from './yield-macrotask.js';
  * of them. Where no frame is drawn (a worker's thread, a page that is hidden
  * or is hidden meanwhile: `requestAnimationFrame` waits for it to be shown)
  * it is the next macrotask (`yieldToMacrotask`).
+ *
+ * It is a frame drawn, not a frame's time passed: where the next frame is due
+ * already (after a rest, or a long task) the page draws it at once, and the
+ * wait may end within a millisecond. Work that reaches the page later than
+ * the call that asked for it (a worker's script arriving) can still be ahead.
  *
  * @param {{requestAnimationFrame?: (callback: () => void) => unknown, document?: {visibilityState?: string, addEventListener?: Function, removeEventListener?: Function}}} [scope]
  *   The page's global object (a stand-in in tests)

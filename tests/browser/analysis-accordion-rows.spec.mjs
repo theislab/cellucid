@@ -132,21 +132,17 @@ test('a row that is not an analysis: drawn from the registry, opened by click an
     expect(await host.locator('.analysis-mode .disclosure-header[aria-expanded="true"]').count(), 'one row open at a time').toBe(1);
   });
 
-  await test.step('each opening is reported as the person\'s change, and the row is the open row of the panel\'s state', async () => {
+  await test.step('each opening is reported as the person\'s change, and changes nothing of the analyses', async () => {
     expect(await page.evaluate(() => [...window.rowsUnderTest.changes])).toEqual([
       'open:clustering', 'open:composition', 'open:clustering',
     ]);
-    const state = await page.evaluate(() => {
-      const exported = window.rowsUnderTest.panel.exportSessionState();
-      return { openMode: exported.openMode, modes: Object.keys(exported.modes) };
-    });
-    expect(state).toEqual({ openMode: 'clustering', modes: ['composition'] });
-
-    // The state put back with Computed open opens that row, as a click does.
-    await page.evaluate(async () => {
+    expect(await page.evaluate(() => {
       const { panel } = window.rowsUnderTest;
-      await panel.importSessionState({ ...panel.exportSessionState(), openMode: 'computed' });
-    });
+      return [panel.getOpenMode(), panel.exportSessionState()];
+    })).toEqual(['clustering', { modes: {} }]);
+
+    // A row put back (`layout.analysis.row`) opens as a click opens it.
+    await page.evaluate(() => window.rowsUnderTest.panel.openMode('computed'));
     await expect(header('computed')).toHaveAttribute('aria-expanded', 'true');
     await expect(header('clustering')).toHaveAttribute('aria-expanded', 'false');
     await expect(region('computed').getByRole('button', { name: 'Run computed' })).toBeVisible();

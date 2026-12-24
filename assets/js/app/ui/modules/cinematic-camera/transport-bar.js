@@ -21,6 +21,7 @@ import { readCameraBooleanOption } from '../camera-input-contract.js';
 import { parseIntegerInput } from '../../core/numeric-input-contract.js';
 import { coalesceToFrame } from '../../components/controls.js';
 import { debounce } from '../../../../utils/debounce.js';
+import { ContractError } from '../../../../utils/errors.js';
 
 /* Idle time before the bar fades out. Long enough to survive a pause while
    composing a keyframe in the sidebar; playback additionally suppresses the
@@ -50,13 +51,13 @@ export function createTransportBar({ playbackController, keyframeStore, getInter
     typeof playbackController.on !== 'function' ||
     typeof playbackController.off !== 'function'
   ) {
-    throw new TypeError('Camera transport requires the exact playback-controller contract.');
+    throw new ContractError('camera-transport-playback', 'Camera transport requires the exact playback-controller contract.');
   }
   if (!keyframeStore || typeof keyframeStore.getAll !== 'function') {
-    throw new TypeError('Camera transport requires the exact keyframe-store contract.');
+    throw new ContractError('camera-transport-keyframes', 'Camera transport requires the exact keyframe-store contract.');
   }
   if (typeof getInterpolationOptions !== 'function') {
-    throw new TypeError('Camera transport requires getInterpolationOptions().');
+    throw new ContractError('camera-transport-interpolation', 'Camera transport requires getInterpolationOptions().');
   }
 
   /** @type {HTMLElement|null} */
@@ -87,7 +88,7 @@ export function createTransportBar({ playbackController, keyframeStore, getInter
   function create() {
     if (barEl) return;
     if (!pathIsReady()) {
-      throw new Error('Camera transport can mount only for a ready camera path.');
+      throw Object.assign(new Error('Camera transport can mount only for a ready camera path.'), { code: 'camera-transport-not-ready' });
     }
 
     barEl = document.createElement('div');
@@ -103,7 +104,7 @@ export function createTransportBar({ playbackController, keyframeStore, getInter
             <div class="cinematic-timeline-progress"></div>
             <div class="cinematic-timeline-markers"></div>
           </div>
-          <input type="range" class="cinematic-timeline-scrubber" min="0" max="1000" step="1" value="0" aria-label="Timeline scrubber" />
+          <input type="range" class="cinematic-timeline-scrubber" min="0" max="1000" step="1" value="0" aria-label="Timeline scrubber" aria-valuetext="0:00 / 0:00" />
         </div>
         <span class="cinematic-time-readout">0:00 / 0:00</span>
       </div>
@@ -114,7 +115,7 @@ export function createTransportBar({ playbackController, keyframeStore, getInter
     const requireElement = (selector) => {
       const element = barEl.querySelector(selector);
       if (!element) {
-        throw new Error(`Camera transport failed to create its required "${selector}" element.`);
+        throw Object.assign(new Error(`Camera transport failed to create its required "${selector}" element.`), { code: 'camera-transport-element' });
       }
       return element;
     };
@@ -325,7 +326,7 @@ export function createTransportBar({ playbackController, keyframeStore, getInter
     const timing = resolvePathTiming(keyframes, opts.autoPaceSpeed);
     const total = timing.total;
     if (!Number.isFinite(total) || total <= 0) {
-      throw new Error('Camera transport requires a positive finite path duration.');
+      throw Object.assign(new Error('Camera transport requires a positive finite path duration.'), { code: 'camera-transport-duration' });
     }
 
     // Each keyframe where the camera reaches it; a hold, the span it rests there.
@@ -378,7 +379,7 @@ export function createTransportBar({ playbackController, keyframeStore, getInter
    */
   function updateProgress(globalT) {
     if (!Number.isFinite(globalT) || globalT < 0 || globalT > 1) {
-      throw new RangeError('Camera transport progress must be a finite number from 0 through 1.');
+      throw Object.assign(new RangeError('Camera transport progress must be a finite number from 0 through 1.'), { code: 'camera-transport-progress' });
     }
     if (progressEl) {
       const width = `${(globalT * 100).toFixed(2)}%`;
@@ -393,12 +394,15 @@ export function createTransportBar({ playbackController, keyframeStore, getInter
   function updateTimeReadout(elapsed, totalDuration) {
     if (!readoutEl) return;
     const readout = `${formatTime(elapsed)} / ${formatTime(totalDuration)}`;
-    if (readoutEl.textContent !== readout) readoutEl.textContent = readout;
+    if (readoutEl.textContent === readout) return;
+    readoutEl.textContent = readout;
+    // The slider stands at a time, not at its thousandths.
+    scrubberEl.setAttribute('aria-valuetext', readout);
   }
 
   function formatTime(seconds) {
     if (!Number.isFinite(seconds) || seconds < 0) {
-      throw new RangeError('Camera transport time must be a non-negative finite number.');
+      throw Object.assign(new RangeError('Camera transport time must be a non-negative finite number.'), { code: 'camera-transport-time' });
     }
     const mins = Math.floor(seconds / 60);
     const secs = Math.floor(seconds % 60);

@@ -21,11 +21,15 @@ const VIEW_BUFFER_PROPERTIES = Object.freeze([
   'linePositionBuffer',
   'lineNormalBuffer',
   'lineColorBuffer',
+  'lineHairlineBuffer',
 ]);
 const VIEW_VERTEX_ARRAY_PROPERTIES = Object.freeze([
   'meshVao',
   'lineVao',
 ]);
+
+/** The 3D compass's crosshair, in CSS pixels. */
+const HAIRLINE_WIDTH_CSS_PX = 1;
 
 // Radius of the clinometer arc the elevation marker rides on, in anchor units.
 const ELEVATION_ARC_RADIUS = 0.82 * 0.78 * 0.68;
@@ -136,6 +140,7 @@ export class OrbitAnchorRenderer {
       position: gl.getAttribLocation(program, 'a_position'),
       normal: gl.getAttribLocation(program, 'a_normal'),
       color: gl.getAttribLocation(program, 'a_color'),
+      hairline: gl.getAttribLocation(program, 'a_hairline'),
     };
     this.uniforms = {
       mvpMatrix: gl.getUniformLocation(program, 'u_mvpMatrix'),
@@ -148,18 +153,21 @@ export class OrbitAnchorRenderer {
       lightingStrength: gl.getUniformLocation(program, 'u_lightingStrength'),
       lightDir: gl.getUniformLocation(program, 'u_lightDir'),
       emissive: gl.getUniformLocation(program, 'u_emissive'),
+      viewportSize: gl.getUniformLocation(program, 'u_viewportSize'),
+      hairlineWidth: gl.getUniformLocation(program, 'u_hairlineWidth'),
+      pixelRatio: gl.getUniformLocation(program, 'u_pixelRatio'),
     };
   }
 
   // Get or create per-view state
   getViewState(viewId) {
     if (this._disposeRequested) {
-      throw new Error('A disposing orbit-anchor renderer cannot publish view state.');
+      throw Object.assign(new Error('A disposing orbit-anchor renderer cannot publish view state.'), { code: 'orbit-anchor-disposing' });
     }
     if (this._pendingViewRetirements.has(viewId)) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Orbit-anchor view "${String(viewId)}" is pending resource retirement.`
-      );
+      ), { code: 'orbit-anchor-view-retiring' });
     }
     if (!this.viewStates.has(viewId)) {
       const gl = this.gl;
@@ -590,7 +598,7 @@ export class OrbitAnchorRenderer {
     const palette = this.getColors(bgColor);
 
     let allPositions = [], allNormals = [], allColors = [], allIndices = [];
-    let linePositions = [], lineNormals = [], lineColors = [];
+    let linePositions = [], lineNormals = [], lineColors = [], lineHairlines = [];
 
     const mergeGeometry = (geom) => {
       if (!geom || geom.positions.length === 0) return;
@@ -601,10 +609,20 @@ export class OrbitAnchorRenderer {
       for (const idx of geom.indices) allIndices.push(baseIdx + idx);
     };
 
+    // A hairline: two triangles, each corner at an end of the line and on one
+    // side of it, which the vertex shader moves it off by half the width. A
+    // side is seen from the corner's own end, so it swaps between the ends.
     const addLine = (x1, y1, z1, x2, y2, z2, color, normal) => {
-      linePositions.push(x1, y1, z1, x2, y2, z2);
-      lineNormals.push(...normal, ...normal);
-      lineColors.push(...color, ...color);
+      const from = [x1, y1, z1], to = [x2, y2, z2];
+      for (const [end, other, side] of [
+        [from, to, 1], [from, to, -1], [to, from, 1],
+        [from, to, 1], [to, from, 1], [to, from, -1],
+      ]) {
+        linePositions.push(...end);
+        lineNormals.push(...normal);
+        lineColors.push(...color);
+        lineHairlines.push(...other, side);
+      }
     };
 
     // === OUTER BEZEL RING - Beveled brass/bronze ===
@@ -787,6 +805,7 @@ export class OrbitAnchorRenderer {
       linePositions: new Float32Array(linePositions),
       lineNormals: new Float32Array(lineNormals),
       lineColors: new Float32Array(lineColors),
+      lineHairlines: new Float32Array(lineHairlines),
       lineCount: linePositions.length / 3
     };
   }
@@ -1052,6 +1071,7 @@ export class OrbitAnchorRenderer {
       linePositions: null,
       lineNormals: null,
       lineColors: null,
+      lineHairlines: null,
       lineCount: 0
     };
   }
@@ -1063,7 +1083,7 @@ export class OrbitAnchorRenderer {
   _uploadGeometry(viewState, use3D, bgColor) {
     const gl = this.gl;
     const geom = use3D ? this.buildGeometry3D(bgColor) : this.buildGeometry2D(bgColor);
-    const { position, normal, color } = this.attribs;
+    const { position, normal, color, hairline } = this.attribs;
 
     const bindAttribute = (buffer, location, size, data) => {
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
@@ -1084,6 +1104,7 @@ export class OrbitAnchorRenderer {
       bindAttribute(viewState.linePositionBuffer, position, 3, geom.linePositions);
       bindAttribute(viewState.lineNormalBuffer, normal, 3, geom.lineNormals);
       bindAttribute(viewState.lineColorBuffer, color, 4, geom.lineColors);
+      bindAttribute(viewState.lineHairlineBuffer, hairline, 4, geom.lineHairlines);
     }
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
@@ -1115,7 +1136,10 @@ export class OrbitAnchorRenderer {
       fogDensity,
       lightingStrength,
       lightDir,
-      navigationMode
+      navigationMode,
+      viewportWidth,
+      viewportHeight,
+      pixelRatio
     } = params;
 
     if (!this.showAnchor || navigationMode !== 'orbit') {
@@ -1190,6 +1214,8 @@ export class OrbitAnchorRenderer {
     gl.uniform3fv(uniforms.lightDir, lightDir);
     gl.uniform1f(uniforms.emissive, use3D ? 0.12 : 0.45);
 
+    gl.uniform1f(uniforms.hairlineWidth, 0);
+
     // Four index ranges in build order -- body, needle, body, marker -- so the
     // translucent triangles composite in exactly the order they were built.
     const needleEnd = viewState.needleStart + viewState.needleCount;
@@ -1206,9 +1232,12 @@ export class OrbitAnchorRenderer {
 
     if (use3D && viewState.lineCount > 0) {
       gl.uniform1f(uniforms.emissive, 0.0);
+      gl.uniform2f(uniforms.viewportSize, viewportWidth, viewportHeight);
+      gl.uniform1f(uniforms.pixelRatio, pixelRatio);
+      gl.uniform1f(uniforms.hairlineWidth, HAIRLINE_WIDTH_CSS_PX);
       gl.uniformMatrix4fv(uniforms.partMatrix, false, baseMatrix);
       gl.bindVertexArray(viewState.lineVao);
-      gl.drawArrays(gl.LINES, 0, viewState.lineCount);
+      gl.drawArrays(gl.TRIANGLES, 0, viewState.lineCount);
     }
     gl.bindVertexArray(null);
   }

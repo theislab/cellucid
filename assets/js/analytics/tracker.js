@@ -4,7 +4,7 @@
  * Every event is built from coarse descriptors, validated against
  * `analytics/schema.js`, and only then handed to `gtag`. Validation runs on
  * every host, so a malformed event is caught in development and tests even
- * though nothing is sent there; on a production host an invalid event is
+ * though nothing is sent there; on the public site an invalid event is
  * dropped whole, never trimmed into something half-true.
  *
  * Application code reaches this module only through `app/optional-analytics.js`,
@@ -33,9 +33,7 @@ import {
   DECLARED_CONTROLS,
 } from './controls.js';
 import { DATA_CONFIG } from '../data/sample-catalog-config.js';
-import {
-  SOFTWARE_RASTERIZER_MARKERS,
-} from '../rendering/renderer-identity.js';
+import { classifyRasterizer } from '../rendering/renderer-identity.js';
 import { detectSmokeSupport } from '../rendering/smoke-cloud/smoke-capabilities.js';
 import { mediaMatches } from '../utils/media-query.js';
 
@@ -133,26 +131,25 @@ function viewportClass() {
 }
 
 /**
- * Only whether WebGL runs on a CPU rasterizer. The renderer string is a
- * fingerprinting surface: it is classified here and never leaves this
- * function. Chromium masks `RENDERER` as "WebKit WebGL", so the debug
- * extension is consulted only then; Firefox already reports a sanitized
- * renderer and is never asked for the extension, which it is retiring.
+ * Only whether WebGL runs on a CPU rasterizer (`classifyRasterizer`). The
+ * renderer string is a fingerprinting surface: it is classified here and
+ * never leaves this function. Chromium and WebKit mask `RENDERER` as "WebKit
+ * WebGL", so the debug extension is consulted only then; Firefox already
+ * reports a sanitized renderer and is never asked for the extension, which it
+ * is retiring.
  */
 function rendererClass(gl) {
   if (gl === null || typeof gl?.getParameter !== 'function') return 'unknown';
   try {
-    let text = `${gl.getParameter(gl.RENDERER)} ${gl.getParameter(gl.VENDOR)}`;
-    if (/^webkit webgl\b/i.test(text)) {
+    let unmaskedRenderer = gl.getParameter(gl.RENDERER);
+    let unmaskedVendor = gl.getParameter(gl.VENDOR);
+    if (/^webkit webgl\b/i.test(unmaskedRenderer)) {
       const debugInfo = gl.getExtension?.('WEBGL_debug_renderer_info') ?? null;
       if (debugInfo === null) return 'unknown';
-      text = `${gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL)} ` +
-        `${gl.getParameter(debugInfo.UNMASKED_VENDOR_WEBGL)}`;
+      unmaskedRenderer = gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL);
+      unmaskedVendor = gl.getParameter(debugInfo.UNMASKED_VENDOR_WEBGL);
     }
-    const lower = text.toLowerCase();
-    return SOFTWARE_RASTERIZER_MARKERS.some(marker => lower.includes(marker))
-      ? 'software'
-      : 'hardware';
+    return classifyRasterizer({ unmaskedRenderer, unmaskedVendor, platform: navigator.platform }).kind;
   } catch {
     return 'unknown';
   }
@@ -239,7 +236,7 @@ function attachFeatureListeners() {
  */
 export function initAnalytics() {
   if (initialized) {
-    throw new Error('Cellucid analytics was initialized twice.');
+    throw Object.assign(new Error('Cellucid analytics was initialized twice.'), { code: 'analytics-twice' });
   }
   initialized = true;
   publicSampleCatalog = readPublicSampleCatalog();

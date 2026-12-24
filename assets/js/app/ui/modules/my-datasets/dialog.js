@@ -5,7 +5,8 @@
  * and one line (format, cells, genes, saved states); its name opens the
  * facts behind it (where the data comes from and how it opens again, format,
  * size, cells and genes and the cells it opens with, when it was first and
- * last opened, its saved states, what is stored of it). Open opens it again,
+ * last opened, its saved states, what is stored of it, and each other place
+ * the same dataset opens from, with an Open of its own). Open opens it again,
  * Continue opens it with its latest saved state, Forget asks first, in the
  * row (the dialog is modal), saying what goes and what stays: its saved
  * states stay unless ticked. A filter narrows the rows by name.
@@ -25,21 +26,26 @@
  */
 
 import { wireAppDialog } from '../../components/app-dialog.js';
+import { fitNames } from '../../components/name-list.js';
 import { createPressHold } from '../../core/press-hold.js';
 import { setControlAvailability } from '../../../utils/control-availability.js';
-import { ICONS, createButton, createIconButton, renderFactList } from '../../components/controls.js';
+import { ICONS, createButton, createFactList, createIconButton } from '../../components/controls.js';
 import { formatBytes, formatCountOf, formatAgo } from '../../../../utils/format-units.js';
 import { failureDetailsText, joinFailure, sayFailure } from '../../../../utils/errors.js';
 import {
-  KIND_LABELS, datasetKind, describeEntryFacts, describeExport, describeExportChoice, describeImport, describeListStatus,
-  describeRowMeta, describeSavedStateLine, keptOf, latestSavedState, matchesFilter, savedStatesOf,
+  describeEntryFacts, describeExport, describeExportChoice, describeImport, describeListStatus, describeRowPlace,
+  describeOrigin, describeOtherPlace, describeRowMeta, describeSavedStateLine, keptOf, latestSavedState, matchesFilter, savedStatesOf,
 } from './model.js';
+import { datasetOfState, opensAs } from '../../../library/my-datasets.js';
+import { NO_ANSWER_YET, UNTIL_IT_ANSWERS } from '../kept-stores-reading.js';
+import { staysInUse } from '../../../../words/in-use.js';
 import { focusField } from '../../core/focus-field.js';
 
 /**
  * @typedef {Object} LibraryView
  * @property {Object[]} entries - every dataset of the list (`listMyDatasets`)
- * @property {Object[]} saved - every saved state (`listSavedStates`, `current` marking the history shown)
+ * @property {boolean} unread - whether the browser's storage gives no answer about the list, which is empty then
+ * @property {Object[]} saved - every saved state (`readSavedStates`, `current` marking the history shown)
  * @property {Object[]} kept - what the Stored machinery keeps (`listKeptStores`)
  * @property {string|null} currentId - the identity of the dataset open now
  * @property {(entry: Object) => 'click'|'ask'|'choose'} way - how each opens again
@@ -51,7 +57,7 @@ import { focusField } from '../../core/focus-field.js';
  *   empty: HTMLElement, exportButton: HTMLButtonElement, importButton: HTMLButtonElement,
  *   importInput: HTMLInputElement, exportPanel: HTMLElement}} dom
  * @param {{onOpen: (entry: Object, state: Object|null) => void,
- *   onForget: (entry: Object, options: {savedStates: boolean}) => Promise<{datasets: number, savedStates: number}>,
+ *   onForget: (entry: Object, options: {savedStates: boolean}) => Promise<{datasets: number, savedStates: number, savedStatesHeld: number}>,
  *   onExport: (choice: {datasets: string[], savedStates: string[]}) => Promise<{datasets: number, histories: number, paused: number}>,
  *   onImport: (file: File) => Promise<Object>}} handlers -
  *   `onOpen` runs inside the person's click (Open: `state` null; Continue: the saved state); `onExport`
@@ -102,10 +108,10 @@ export function createMyDatasetsDialog(dom, { onOpen, onForget, onExport, onImpo
   }
 
   function rowOf(entry, index) {
-    const saved = savedStatesOf(entry, view.saved);
-    const state = latestSavedState(entry, view.saved);
+    const saved = savedStatesOf(entry, view.saved, view.entries);
+    const state = latestSavedState(entry, view.saved, view.entries);
     const way = view.way(entry);
-    const current = entry.id === view.currentId;
+    const current = opensAs(entry, view.currentId);
     const row = doc.createElement('div');
     row.className = 'library-row';
     row.setAttribute('role', 'listitem');
@@ -125,10 +131,9 @@ export function createMyDatasetsDialog(dom, { onOpen, onForget, onExport, onImpo
     const name = doc.createElement('span');
     name.className = 'library-row-name';
     name.textContent = entry.name;
-    name.title = entry.name;
     const kind = doc.createElement('span');
     kind.className = 'history-badge';
-    kind.textContent = KIND_LABELS[datasetKind(entry)];
+    kind.textContent = describeRowPlace(entry);
     const when = doc.createElement('span');
     when.className = 'library-row-when';
     when.textContent = current ? 'open now' : formatAgo(entry.lastOpenedAt, view.now).long;
@@ -139,7 +144,6 @@ export function createMyDatasetsDialog(dom, { onOpen, onForget, onExport, onImpo
     const meta = doc.createElement('span');
     meta.className = 'library-row-meta';
     meta.textContent = describeRowMeta(entry, saved);
-    meta.title = meta.textContent;
     toggle.append(head, meta);
 
     const actions = doc.createElement('div');
@@ -167,10 +171,11 @@ export function createMyDatasetsDialog(dom, { onOpen, onForget, onExport, onImpo
     question.textContent = `Forget ${entry.name}?`;
     const help = doc.createElement('p');
     help.className = 'field-help';
-    const local = entry.source.kind === 'file';
+    const local = entry.ways.some(each => each.source.kind === 'file');
+    const places = entry.ways.length === 1 ? '' : `, with the ${formatCountOf(entry.ways.length, 'place')} it opens from`;
     help.textContent = local
-      ? 'It leaves My datasets, and this browser forgets its handle of the file. Its saved states and stored data stay.'
-      : 'It leaves My datasets. Its saved states and stored data stay.';
+      ? `It leaves My datasets${places}, and this browser forgets its handle of the file. Its saved states and stored data stay.`
+      : `It leaves My datasets${places}. Its saved states and stored data stay.`;
     confirm.append(question, help);
     if (saved.length > 0) {
       const label = doc.createElement('label');
@@ -198,14 +203,26 @@ export function createMyDatasetsDialog(dom, { onOpen, onForget, onExport, onImpo
     details.className = 'library-row-details';
     details.id = detailsId;
     details.hidden = !expanded.has(entry.id);
-    const facts = doc.createElement('dl');
-    facts.className = 'fact-list';
-    renderFactList(facts, describeEntryFacts(entry, { saved, kept: keptOf(entry, view.kept), way, now: view.now }));
-    details.append(facts);
+    details.append(createFactList(describeEntryFacts(entry, { saved, kept: keptOf(entry, view.kept), way, now: view.now }), doc));
+
+    for (const other of entry.ways.filter(each => each.id !== entry.id)) details.append(otherPlace(entry, other));
 
     row.append(toggle, actions, confirm, details);
     rows.set(entry.id, { entry, state });
     return row;
+  }
+
+  /** Another place a dataset opens from, under its facts: where, and Open from there. */
+  function otherPlace(entry, other) {
+    const line = doc.createElement('div');
+    line.className = 'library-row-place';
+    const text = doc.createElement('span');
+    text.textContent = `Also opens from ${describeOtherPlace(other, view.now)}`;
+    const open = button('Open', 'open-place', `Open ${entry.name} from ${describeOrigin(other)}`, 'quiet-primary');
+    open.dataset.placeId = other.id;
+    open.disabled = other.id === view.currentId;
+    line.append(text, open);
+    return line;
   }
 
   function check(text, attributes, { checked, unavailable = null, title = text }) {
@@ -239,11 +256,10 @@ export function createMyDatasetsDialog(dom, { onOpen, onForget, onExport, onImpo
     const focusKey = focused === null ? null : focused.dataset.exportDataset !== undefined
       ? `[data-export-dataset="${CSS.escape(focused.dataset.exportDataset)}"]`
       : focused.dataset.exportState !== undefined ? `[data-export-state="${CSS.escape(focused.dataset.exportState)}"]` : null;
-    const listed = new Set(view.entries.map(entry => entry.id));
     const parts = [];
     for (const entry of view.entries) {
       parts.push(check(entry.name, { exportDataset: entry.id }, { checked: exporting.datasets.has(entry.id) }));
-      const saved = savedStatesOf(entry, view.saved);
+      const saved = savedStatesOf(entry, view.saved, view.entries);
       if (saved.length > 0) {
         const states = doc.createElement('div');
         states.className = 'library-export-states';
@@ -251,7 +267,7 @@ export function createMyDatasetsDialog(dom, { onOpen, onForget, onExport, onImpo
         parts.push(states);
       }
     }
-    const others = view.saved.filter(state => !listed.has(state.dataset?.id)).sort((a, b) => b.updatedAt - a.updatedAt);
+    const others = view.saved.filter(state => datasetOfState(state, view.entries) === null).sort((a, b) => b.updatedAt - a.updatedAt);
     if (others.length > 0) {
       const heading = doc.createElement('p');
       heading.className = 'library-export-group';
@@ -268,6 +284,7 @@ export function createMyDatasetsDialog(dom, { onOpen, onForget, onExport, onImpo
       parts.push(heading, states);
     }
     exportList.replaceChildren(...parts);
+    fitNames(exportList.querySelectorAll('.checkbox-inline > span'));
     if (focusKey !== null) exportList.querySelector(focusKey)?.focus();
     summarizeExport();
   }
@@ -280,10 +297,9 @@ export function createMyDatasetsDialog(dom, { onOpen, onForget, onExport, onImpo
 
   /** Open the export's choice: every dataset and its saved states this version opens, ticked. */
   function openExport() {
-    const listed = new Set(view?.entries.map(entry => entry.id) ?? []);
     exporting = {
-      datasets: new Set(listed),
-      states: new Set((view?.saved ?? []).filter(state => listed.has(state.dataset?.id) && state.openable !== false).map(state => state.id)),
+      datasets: new Set(view?.entries.map(entry => entry.id) ?? []),
+      states: new Set((view?.saved ?? []).filter(state => state.openable !== false && datasetOfState(state, view.entries) !== null).map(state => state.id)),
     };
     said = null;
     draw();
@@ -320,11 +336,12 @@ export function createMyDatasetsDialog(dom, { onOpen, onForget, onExport, onImpo
     const shown = view.entries.filter(entry => matchesFilter(entry, query));
     rows = new Map();
     dom.list.replaceChildren(...shown.map(rowOf));
+    fitNames(dom.list.querySelectorAll('.library-row-name'));
     dom.list.hidden = shown.length === 0;
-    dom.empty.hidden = view.entries.length > 0;
+    dom.empty.hidden = view.unread || view.entries.length > 0;
     dom.filter.hidden = view.entries.length === 0;
-    const withSaved = view.entries.filter(entry => savedStatesOf(entry, view.saved).length > 0).length;
-    const counts = describeListStatus({ total: view.entries.length, shown: shown.length, query, withSaved });
+    const withSaved = view.entries.filter(entry => savedStatesOf(entry, view.saved, view.entries).length > 0).length;
+    const counts = view.unread ? `${NO_ANSWER_YET} ${UNTIL_IT_ANSWERS}` : describeListStatus({ total: view.entries.length, shown: shown.length, query, withSaved });
     say(said ?? counts, said === null ? 'muted' : dom.status.dataset.tone);
     if (focusKey !== null && focusKey[0] !== undefined) {
       const row = dom.list.querySelector(`.library-row[data-dataset-id="${CSS.escape(focusKey[0])}"]`);
@@ -372,6 +389,10 @@ export function createMyDatasetsDialog(dom, { onOpen, onForget, onExport, onImpo
         app.close();
         onOpen(entry, control.dataset.libraryAction === 'continue' ? state : null);
         break;
+      case 'open-place':
+        app.close();
+        onOpen(entry.ways.find(way => way.id === control.dataset.placeId), null);
+        break;
       case 'forget':
         // One question at a time: another row asked before is answered Keep.
         for (const asked of dom.list.querySelectorAll('.library-row-confirm:not([hidden])')) {
@@ -395,17 +416,26 @@ export function createMyDatasetsDialog(dom, { onOpen, onForget, onExport, onImpo
         const next = row.nextElementSibling?.querySelector('[data-library-action="details"]') ?? null;
         confirming = null;
         say(`Forgetting ${entry.name}…`);
-        let result;
+        let tone = 'success';
         try {
-          result = await onForget(entry, { savedStates });
+          const result = await onForget(entry, { savedStates });
+          said = [
+            `Forgot ${entry.name}.`,
+            result.savedStates > 0 ? `Deleted ${formatCountOf(result.savedStates, 'saved state')}.` : '',
+            result.savedStatesHeld > 0 ? staysInUse(result.savedStatesHeld, formatCountOf(result.savedStatesHeld, 'saved state')) : '',
+          ].filter(Boolean).join(' ');
+          if (result.datasets === 0) {
+            said = `${entry.name} could not be forgotten.`;
+            saidDetails = '';
+            tone = 'danger';
+          }
         } catch (error) {
           console.error('[My datasets] Forgetting failed:', error);
-          result = null;
+          said = joinFailure(`${entry.name} could not be forgotten`, sayFailure(error));
+          saidDetails = failureDetailsText(error);
+          tone = 'danger';
         }
-        said = result === null || result.datasets === 0
-          ? `${entry.name} could not be forgotten.`
-          : `Forgot ${entry.name}.${result.savedStates > 0 ? ` Deleted ${formatCountOf(result.savedStates, 'saved state')}.` : ''}`;
-        say(said, result === null || result.datasets === 0 ? 'danger' : 'success');
+        say(said, tone);
         // Focus stays in the dialog: the next row, else the filter.
         if (dom.dialog.open && !dom.dialog.contains(doc.activeElement)) {
           if (next?.isConnected) next.focus();
@@ -430,7 +460,7 @@ export function createMyDatasetsDialog(dom, { onOpen, onForget, onExport, onImpo
       else exporting.datasets.delete(id);
       // A dataset ticked or unticked takes its saved states with it.
       for (const state of view.saved) {
-        if (state.dataset?.id !== id || state.openable === false) continue;
+        if (state.openable === false || datasetOfState(state, view.entries)?.id !== id) continue;
         if (input.checked) exporting.states.add(state.id);
         else exporting.states.delete(state.id);
         const box = exportList.querySelector(`[data-export-state="${CSS.escape(state.id)}"]`);

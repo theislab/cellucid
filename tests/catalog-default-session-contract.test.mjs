@@ -1,7 +1,7 @@
 /**
  * The default view a dataset catalog names for a dataset (`datasets.json`
  * `session`): one `.cellucid-session` file, pinned by its byte length and
- * SHA-256, fetched and applied when the dataset opens from the catalog.
+ * SHA-256, fetched once and applied when the dataset opens from the catalog.
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -16,6 +16,9 @@ import {
   createStartupPhaseOwner,
 } from '../assets/js/app/startup-phase.js';
 import { cancelled } from '../assets/js/utils/abort.js';
+import { listKeptStores } from '../assets/js/data/anndata/transcode/space.js';
+import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
+import { until } from './helpers/until.mjs';
 
 const STATE_BYTES = Uint8Array.from([1, 2, 3, 4]);
 const STATE_SHA256 = createHash('sha256').update(STATE_BYTES).digest('hex');
@@ -134,16 +137,16 @@ test('a dataset without a catalog session never requests one', async () => {
 });
 
 test('a session descriptor must be exact before any request', async t => {
-  for (const [name, options, error] of [
-    ['a source without catalogs', { sourceType: 'local-user' }, /local-demo or link/],
-    ['a non-HTTP session URL', { sessionUrl: 'file:///tmp/a.cellucid-session' }, /HTTP\(S\) URL/],
-    ['a credentialed session URL', { sessionUrl: 'https://user:pw@datasets.example/a.cellucid-session' }, /canonical HTTP\(S\) URL/],
-    ['an uppercase digest', { sessionSha256: STATE_SHA256.toUpperCase() }, /SHA-256/],
-    ['a zero byte length', { sessionBytes: 0 }, /byte length/],
+  for (const [name, options, refusal] of [
+    ['a source without catalogs', { sourceType: 'local-user' }, { code: 'default-session-source-type' }],
+    ['a non-HTTP session URL', { sessionUrl: 'file:///tmp/a.cellucid-session' }, { code: 'default-session-address' }],
+    ['a credentialed session URL', { sessionUrl: 'https://user:pw@datasets.example/a.cellucid-session' }, { code: 'default-session-address' }],
+    ['an uppercase digest', { sessionSha256: STATE_SHA256.toUpperCase() }, { code: 'default-session-sha256' }],
+    ['a zero byte length', { sessionBytes: 0 }, { code: 'default-session-byte-length' }],
   ]) {
     await t.test(name, async () => {
       const transport = createFetchArtifact([]);
-      await assert.rejects(restoreWith(createManager(options), transport), error);
+      await assert.rejects(restoreWith(createManager(options), transport), refusal);
       assert.equal(transport.calls.length, 0);
     });
   }
@@ -196,6 +199,38 @@ test('a verified catalog session refreshes UI only after exact restore', async (
     'application/octet-stream',
     controller,
   );
+});
+
+test('a starting view read before is kept by its digest: the dataset opens in it with no request', async t => {
+  const disk = opfsOnDisk();
+  const restore = disk.installAsGlobal();
+  t.after(() => { restore(); disk.cleanup(); });
+  const open = async (manager, transport) => {
+    const applied = [];
+    await restoreCurrentDatasetState({
+      dataSourceManager: manager,
+      fetchArtifact: transport.fetchArtifact,
+      requestStep: directRequestStep,
+      getPublicationRevision: FIXED_PUBLICATION_REVISION,
+      refreshUi() {},
+      sessionSerializer: { restorePublishedDefaultState: async blob => { applied.push(...new Uint8Array(await blob.arrayBuffer())); } },
+      signal: new AbortController().signal,
+    });
+    return applied;
+  };
+  const first = createFetchArtifact([new Response(STATE_BYTES, { status: 200 })]);
+  assert.deepEqual(await open(createManager(), first), [...STATE_BYTES]);
+  await until(async () => (await listKeptStores()).length === 1, 'the view was kept');
+  const [kept] = await listKeptStores();
+  assert.deepEqual([kept.kind, kept.host, kept.bytes], ['dataset-list', 'datasets.example', STATE_BYTES.byteLength]);
+  const later = createFetchArtifact([]);
+  assert.deepEqual(await open(createManager(), later), [...STATE_BYTES]);
+  // The list names another view now: that one is read.
+  const other = Uint8Array.from([5, 6]);
+  const changed = createFetchArtifact([new Response(other, { status: 200 })]);
+  const manager = createManager({ sessionSha256: createHash('sha256').update(other).digest('hex'), sessionBytes: other.byteLength });
+  assert.deepEqual(await open(manager, changed), [...other]);
+  assert.deepEqual([first, later, changed].map(({ calls }) => calls.length), [1, 0, 1]);
 });
 
 test('caller abort reaches the session owner before stale state can apply', async () => {
@@ -282,8 +317,8 @@ test('same-id runtime and selection replacements reject before state mutation', 
         signal: new AbortController().signal,
       }),
       replacementKind === 'runtime'
-        ? /dataset runtime changed/i
-        : /dataset generation changed/i,
+        ? { code: 'default-session-dataset-changed' }
+        : { code: 'default-session-dataset-changed' },
     );
     assert.equal(stateRequestCount, 1);
     assert.equal(restoreCalls, 0);
@@ -308,7 +343,7 @@ test('session integrity failures remain public failures', async () => {
       },
       signal: new AbortController().signal,
     }),
-    /SHA-256/i,
+    { code: 'default-session-sha256-differs' },
   );
 
   // The catalog declares the state's exact length: a shorter state is
@@ -330,7 +365,7 @@ test('session integrity failures remain public failures', async () => {
       },
       signal: new AbortController().signal,
     }),
-    /3 bytes; the catalog declares 4/,
+    { code: 'default-session-length-differs' },
   );
 
   const oversizedStateTransport = createFetchArtifact([
@@ -350,7 +385,7 @@ test('session integrity failures remain public failures', async () => {
       },
       signal: new AbortController().signal,
     }),
-    /4 bytes/i,
+    { code: 'default-session-too-long' },
   );
 });
 

@@ -13,6 +13,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import {
   AnnDataReaderClient,
@@ -25,7 +26,6 @@ import { createReferences, referenceCellsRequestOf } from '../assets/js/app/comp
 import { datasetNaming } from '../assets/js/app/ui/modules/dataset-open-action.js';
 import { keepLocalFile } from '../assets/js/app/library/local-file-handles.js';
 import { TransferLog, getTransferLog } from '../assets/js/data/transfer-log.js';
-import { DataSourceErrorCode } from '../assets/js/data/data-source.js';
 import { getReadActivityLog } from '../assets/js/data/read-activity-log.js';
 import { resetCellSubsetRequests, setNextCellSubsetRequest, takeCellSubsetRequest } from '../assets/js/data/cell-subset-policy.js';
 import { FetchScheduler, setSourceRequestConcurrency } from '../assets/js/data/fetch-scheduler.js';
@@ -36,19 +36,20 @@ import { cancelled, isCancellation } from '../assets/js/utils/abort.js';
 import { until } from './helpers/until.mjs';
 import { SERVER, installServer, servedStore } from './helpers/served-anndata-server.mjs';
 import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
+import { zippedStoreEntries } from './helpers/zarr-corpus.mjs';
 
 const FIXTURE = new URL('./browser/fixtures/data-mapping-full.h5ad', import.meta.url);
 const T0 = 1_700_000_000_000;
 const fixtureFile = async (name = 'data-mapping-full.h5ad') => new File([await readFile(FIXTURE)], name, { lastModified: T0 });
 
 function entry(id, name, source, storage = null) {
-  return { id, name, source, link: null, storage, cells: 100, genes: 10, openCells: null, firstOpenedAt: 1, lastOpenedAt: 2, openCount: 1 };
+  const record = { id, name, source, link: null, storage, cells: 100, genes: 10, openCells: null, firstOpenedAt: 1, lastOpenedAt: 2, openCount: 1 };
+  return { ...record, ways: [record] };
 }
 
 const MINE = Object.freeze([
   entry('id-retina', 'Retina atlas', { kind: 'file', dataset: 'local:retina', name: 'data-mapping-full.h5ad' }, { layout: 'file', bytes: null }),
   entry('id-lung', 'My lung atlas', { kind: 'link', dataset: 'lung', locator: 'https://example.org/atlases/' }),
-  entry('id-sample', 'Pancreas', { kind: 'sample', dataset: 'pancreas' }),
   entry('id-served', 'Served atlas', { kind: 'remote', dataset: 'atlas', url: SERVER }),
 ]);
 const notALink = text => (/^https?:\/\//.test(text) ? null : `Cellucid does not recognize "${text}".`);
@@ -83,11 +84,10 @@ function mapStore() {
 }
 
 /** The naming of a page with one sample, `MINE`, and a sample catalog answering `readerSourceOf` itself. */
-function naming({ engine = 'firefox', handleStore = mapStore(), sampleSource = async (id, options) => ({ sample: id, options }) } = {}) {
+function naming({ engine = 'firefox', handleStore = mapStore(), host = null, sampleSource = async (id, options) => ({ sample: id, options }) } = {}) {
   const dataSourceManager = {
-    getSource: type => (type === 'local-demo'
-      ? { readerSourceOf: sampleSource, isAvailable: async () => true, listCatalogEntries: async () => [], listDatasets: async () => [{ id: 'pancreas', name: 'Pancreatic endocrinogenesis', stats: {} }] }
-      : null),
+    getSource: type => (type === 'jupyter' ? host : null),
+    sampleSource: () => ({ readerSourceOf: sampleSource, isAvailable: async () => true, listDatasets: async () => [{ id: 'pancreas', name: 'Pancreatic endocrinogenesis', stats: { n_cells: 3696, n_genes: null }, dimensions: [2] }] }),
     getCurrentSourceType: () => null,
   };
   return datasetNaming({ dataSourceManager, datasetControls: { keptLocalFile: async () => null }, listMine: async () => MINE, view: browserView(engine), handleStore });
@@ -96,7 +96,7 @@ function naming({ engine = 'firefox', handleStore = mapStore(), sampleSource = a
 /** The page's references over `named`, their Transfers log its own. */
 function referencesOf(named, { readerSourceOf = named.readerSourceOf, makeClient, transfers = new TransferLog({ console: null }) } = {}) {
   return createReferences({
-    samples: named.samples, mine: named.mine, linkProblem: notALink, readerSourceOf, transfers,
+    samples: named.samples, mine: named.mine, linkProblem: notALink, atPath: named.atPath, readerSourceOf, transfers,
     publicFormOf: text => text, ...(makeClient === undefined ? {} : { makeClient }),
   });
 }
@@ -130,7 +130,7 @@ test('a reference opens beside the page and is the page\'s in nothing: its log, 
     transfers,
     readerSourceOf: async (resolved, options) => ({ ...await named.readerSourceOf(resolved, options), transfer: { key: url, why: 'a reference', mode: 'in-place', total: null } }),
   });
-  await assert.rejects(references.acquire({ reference: 'Retina atlas' }), error => error.code === 'needs-person');
+  await assert.rejects(references.acquire({ reference: 'Retina atlas' }), error => error.code === 'dataset-file-permission');
   assert.equal(await references.held({ reference: 'Retina atlas' }), false);
   await references.hold(await fixtureFile(), { reference: 'Retina atlas' });
   assert.equal(await references.held({ reference: 'Retina atlas' }), true);
@@ -207,7 +207,7 @@ test('holders of one reference share one reader; each releases once and the last
   assert.ok(share.description.nObs < share.description.nObsTotal);
   assert.equal(share.description.cellSubset.k, share.description.nObs);
   assert.deepEqual(referenceCellsRequestOf(null), { mode: 'all' });
-  assert.throws(() => referenceCellsRequestOf(0), error => error.code === 'bad-params');
+  assert.throws(() => referenceCellsRequestOf(0), error => error.code === 'reference-cells-count');
 });
 
 test('the page keeps the last reference a run mapped onto open, one at a time, its reader counted in the page\'s memory; it lets it go when the dataset open changes, when another reference is opened, or when the person lets it go', async t => {
@@ -267,6 +267,23 @@ test('the page keeps the last reference a run mapped onto open, one at a time, i
   assert.equal(references.kept(), null);
   assert.equal(share.client.isOpen, true, 'a holder still reading it keeps it open');
   assert.deepEqual(changes.filter(state => state === 'kept' || state === 'let-go'), ['kept', 'let-go', 'kept', 'let-go', 'kept', 'let-go']);
+});
+
+test('a table of a linked store of several is a reference of its own, under the id and the name the page opens it by', async t => {
+  workers(t);
+  const written = await zippedStoreEntries(fileURLToPath(new URL('./fixtures/spatialdata/spatialdata-0.9.1.zip', import.meta.url)));
+  const file = new File([written.get('bins.zarr.zip')], 'bins.zarr.zip', { lastModified: T0 });
+  const references = referencesOf(naming(), {
+    readerSourceOf: async () => ({ source: { file }, expect: null, fromLink: true, datasetId: null, defaultDatasetId: 'url:bins', title: 'Slide 7', transfer: null, resources: [] }),
+  });
+  const opened = [];
+  for (const table of [0, 1]) {
+    const lease = await references.acquire({ reference: 'Pancreas' }, { choose: async () => table });
+    opened.push([lease.identity.id, lease.title, lease.description.title]);
+    lease.release();
+    await until(() => references.open().length === 0, 'the reference closes');
+  }
+  assert.deepEqual(opened, ['square_008um', 'square_016um'].map(table => [`url:bins_${table}`, `Slide 7 ${table}`, `Slide 7 ${table}`]));
 });
 
 test('a holder that stops waiting leaves the opening; when none waits, it stops and its half-open reader closes', async () => {
@@ -331,18 +348,17 @@ test('what an opening asks the person is the asking run\'s wait on them; a refus
   assert.equal(reads, 1);
   await assert.rejects(references.acquire({ reference: 'Pancreas' }));
   assert.equal(reads, 2, 'a failed opening is not kept');
-  await assert.rejects(references.acquire({ reference: 'no such dataset' }), error => error.code === 'unknown-dataset');
+  await assert.rejects(references.acquire({ reference: 'no such dataset' }), error => error.code === 'no-such-dataset');
 });
 
 test('each kind of name becomes what the reader opens, through the function the page\'s opening uses', async () => {
-  // A sample, and a sample of My datasets: the page's sample catalog.
+  // A sample: the page's sample catalog.
   const asked = [];
   const named = naming({ sampleSource: async (id, options) => { asked.push(id); return { sample: id, options }; } });
   const counting = { begin() {}, keyOf: url => url };
   const heard = [];
   const { options } = await named.readerSourceOf({ kind: 'sample', sample: { id: 'pancreas' } }, { counting, progress: { notice: text => heard.push(text) } });
-  await named.readerSourceOf({ kind: 'my-datasets', entry: MINE[2] });
-  assert.deepEqual(asked, ['pancreas', 'pancreas']);
+  assert.deepEqual(asked, ['pancreas']);
   // A whole download of it is counted and said as its reader's, never in the page's opening.
   assert.equal(options.counting, counting);
   options.opening.notice('Downloaded whole.');
@@ -351,12 +367,12 @@ test('each kind of name becomes what the reader opens, through the function the 
   const silent = (await named.readerSourceOf({ kind: 'sample', sample: { id: 'pancreas' } })).options.opening;
   assert.notEqual(silent, null, 'with no one to hear it, still not the page\'s opening progress');
   // A server is asked only under a signal that stops it.
-  await assert.rejects(named.readerSourceOf({ kind: 'my-datasets', entry: MINE[3] }), /signal/);
+  await assert.rejects(named.readerSourceOf({ kind: 'my-datasets', entry: MINE[2] }), { code: 'abort-signal' });
 
   // A file of this computer, Firefox and Safari: only the file the person picked, and only that file.
-  await assert.rejects(named.readerSourceOf({ kind: 'my-datasets', entry: MINE[0] }), error => error.code === 'needs-person');
+  await assert.rejects(named.readerSourceOf({ kind: 'my-datasets', entry: MINE[0] }), error => error.code === 'dataset-file-permission');
   await assert.rejects(named.readerSourceOf({ kind: 'my-datasets', entry: MINE[0] }, { picked: [await fixtureFile('other.h5ad')] }),
-    error => error.code === 'needs-person');
+    error => error.code === 'dataset-file-other-picked');
   const picked = await fixtureFile();
   const read = await named.readerSourceOf({ kind: 'my-datasets', entry: MINE[0] }, { picked: [picked] });
   assert.equal(read.source.file, picked);
@@ -370,7 +386,7 @@ test('each kind of name becomes what the reader opens, through the function the 
     getFile: async () => picked };
   await keepLocalFile('local:retina', { handle, files: [picked], kind: 'file' }, handleStore);
   const chromium = naming({ engine: 'chromium', handleStore });
-  await assert.rejects(chromium.readerSourceOf({ kind: 'my-datasets', entry: MINE[0] }, { origin: 'agent' }), error => error.code === 'needs-person');
+  await assert.rejects(chromium.readerSourceOf({ kind: 'my-datasets', entry: MINE[0] }, { origin: 'agent' }), error => error.code === 'dataset-file-person-only');
   assert.equal(handle.requests, 0);
   const waits = [];
   const again = await chromium.readerSourceOf({ kind: 'my-datasets', entry: MINE[0] }, { origin: 'user', waitOnPerson: answer => { waits.push(answer); return answer; } });
@@ -447,7 +463,7 @@ test('a dataset a Cellucid server serves opens as a reference, from My datasets 
   // The server's address names the same dataset: one identity, however it is named.
   const byAddress = await references.acquire({ reference: SERVER });
   assert.equal(byAddress.key, `link:${SERVER}|cells:all|modality:auto`);
-  assert.deepEqual([byAddress.identity, byAddress.digest], [lease.identity, lease.digest]);
+  assert.deepEqual([byAddress.identity, byAddress.digest, byAddress.byPath], [lease.identity, lease.digest, false]);
   byAddress.release();
   lease.release();
   assert.equal(entryOf(`reference:${url}`).status, 'closed');
@@ -461,14 +477,28 @@ test('a dataset a Cellucid server serves opens as a reference, from My datasets 
   assert.ok(labServer.length > 0);
   asked.release();
 
+  // A path its host serves is the same file in the next session, which serves it at another address.
+  const here = [];
+  for (const url of [SERVER, lab]) {
+    installServer(t, { ...store }, { server: url });
+    const byPath = referencesOf(naming({ host: { datasetAt: async name => (name === 'refs/atlas.h5ad' ? { name, url } : null) } }));
+    const held = await byPath.acquire({ reference: 'refs/atlas.h5ad' });
+    assert.equal(held.byPath, true);
+    here.push([held.key, held.digest]);
+    held.release();
+  }
+  assert.deepEqual(here.map(([key]) => key), [SERVER, lab].map(url => `file:${url}|cells:all|modality:auto`));
+  assert.equal(here[0][1], here[1][1]);
+  assert.notEqual(here[0][1], lease.digest);
+
   // The first server, serving another dataset now: refused, saying which it serves.
   installServer(t, store);
   store.dataset = { id: 'other', name: 'Other cells' };
   await assert.rejects(references.acquire({ reference: 'Served atlas' }),
-    error => error.code === DataSourceErrorCode.NOT_FOUND && error.details.datasetId === 'atlas' && error.message.includes('Other cells'));
+    error => error.code === 'server-dataset-changed' && error.details.datasetId === 'atlas' && error.message.includes('Other cells'));
   // The refusals of the other kinds stand: a file this browser holds no pick of, a name nothing has.
-  await assert.rejects(references.acquire({ reference: 'Retina atlas' }), error => error.code === 'needs-person');
-  await assert.rejects(references.acquire({ reference: 'no such dataset' }), error => error.code === 'unknown-dataset');
+  await assert.rejects(references.acquire({ reference: 'Retina atlas' }), error => error.code === 'dataset-file-permission');
+  await assert.rejects(references.acquire({ reference: 'no such dataset' }), error => error.code === 'no-such-dataset');
   assert.deepEqual(references.open(), []);
 });
 

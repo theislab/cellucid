@@ -110,6 +110,38 @@ test(
   }
 );
 
+test('a scheduled save that fails is said once: a broken state in memory as broken, a refused write as not saved', () => {
+  const previous = { localStorage: globalThis.localStorage, sessionStorage: globalThis.sessionStorage };
+  try {
+    for (const [fail, wanted] of [
+      [session => { session._state.lastSyncAt = 7; }, ['integrity:error']],
+      [(_session, storage) => { storage.setItem = () => { throw new Error('quota denied'); }; }, ['persistence:error']],
+      [session => { session._scopeLock.release(); }, ['persistence:error']],
+    ]) {
+      const storage = createMemoryStorage();
+      globalThis.localStorage = storage;
+      globalThis.sessionStorage = createMemoryStorage();
+      const session = new CommunityAnnotationSession();
+      const said = [];
+      try {
+        session.setCacheContext({ datasetId: 'scheduled-save', repoRef: 'owner/repo@main', userId: 42 });
+        for (const event of ['integrity:error', 'persistence:error']) session.on(event, () => said.push(event));
+        fail(session, storage);
+        session._runScheduledSave();
+        assert.deepEqual(said, wanted);
+      } finally {
+        if (session._saveTimer !== null) clearTimeout(session._saveTimer);
+        session._scopeLock.release();
+      }
+    }
+  } finally {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete globalThis[name];
+      else globalThis[name] = value;
+    }
+  }
+});
+
 test('a pending debounced save is written when the page is hidden or unloaded', () => {
   const previous = {
     localStorage: globalThis.localStorage,

@@ -2,14 +2,16 @@
 //
 // `assets/workers/scripts.js` (generated) names every worker entry's source
 // and bundle; `assets/js/workers/worker-script.js` decides which one a page
-// starts from by its address: the source on this machine's own names, the
-// bundle anywhere else (a `.localhost` name such as `deployed.localhost`, the
+// starts from the way the page's own code was loaded: the source where the
+// page runs its sources, which the test server's page does under this
+// machine's own names (`servesSources`), the bundle anywhere else (a
+// `.localhost` name such as `deployed.localhost`, the
 // `CELLUCID_BROWSER_TEST_APP_HOST` of a run). A spec that waits for or routes a
 // worker's script asks here, so it names the exact file in either mode.
 
 import { readFileSync } from 'node:fs';
 
-import { startsFromBundles } from '../../../assets/js/workers/worker-script.js';
+import { servesSources } from '../../../scripts/browser-test-ports.mjs';
 import { APP_ORIGIN } from './origins.mjs';
 
 const SCRIPTS = readFileSync(new URL('../../../assets/workers/scripts.js', import.meta.url), 'utf8');
@@ -25,7 +27,8 @@ export const WORKER_SCRIPTS = new Map(
 );
 
 /**
- * The path a page at `origin` starts the worker entry `name` from.
+ * The path a page of the test server at `origin` starts the worker entry
+ * `name` from.
  *
  * @param {string} name
  * @param {string} [origin]
@@ -34,7 +37,7 @@ export const WORKER_SCRIPTS = new Map(
 export function workerScriptPath(name, origin = APP_ORIGIN) {
   const entry = WORKER_SCRIPTS.get(name);
   if (entry === undefined) throw new TypeError(`No worker entry is named ${JSON.stringify(name)}.`);
-  return startsFromBundles({ location: new URL(origin) }) ? entry.bundle : entry.source;
+  return servesSources(new URL(origin).hostname) ? entry.source : entry.bundle;
 }
 
 /**

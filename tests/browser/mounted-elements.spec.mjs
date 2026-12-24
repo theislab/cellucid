@@ -103,14 +103,15 @@ async function installComputed(page) {
       },
       async make() {
         const id = await sha256Hex(new TextEncoder().encode(canonicalJson(recipe)));
-        const claim = await adapter.computedClaim(id);
+        // As an array a notebook pushed: no method of the page is behind it.
+        const claim = await adapter.computedClaim(id, '');
         let stored = claim.record?.elements;
         if (stored === undefined) {
           stored = [];
           for (const element of elements()) stored.push(await adapter.computedPut(claim.write, element));
           await adapter.computedFinish(claim.write, { recipe, method: 'spec' });
         }
-        return { id, scope: { digest: null }, elements: stored.map(({ slot, key, modality, about }) => ({ slot, key, modality, about })) };
+        return { id, code: '', scope: { digest: null }, elements: stored.map(({ slot, key, modality, about }) => ({ slot, key, modality, about })) };
       },
       async mount(requests) {
         const { snapshot, changed } = await adapter.mount(requests);

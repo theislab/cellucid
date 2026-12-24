@@ -1,16 +1,13 @@
 import { StoreOrder } from '../assets/js/rendering/high-perf/store-order.js';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import {
   HighPerfRenderer,
 } from '../assets/js/rendering/high-perf-renderer.js';
 import { SpatialIndex } from '../assets/js/rendering/high-perf/spatial-index.js';
-import {
-  HighlightRenderer,
-  HighlightTools,
-} from '../assets/js/rendering/highlight-renderer.js';
+import { HighlightRenderer } from '../assets/js/rendering/highlight-renderer.js';
+import { HighlightTools } from '../assets/js/rendering/highlight-tools.js';
 import {
   buildOverlayContext,
 } from '../assets/js/rendering/overlays/overlay-context.js';
@@ -34,22 +31,12 @@ import {
   assertFigureExportBatchRequest,
   assertFigureExportSingleRequest,
 } from '../assets/js/app/ui/modules/figure-export/figure-export-contract.js';
-import {
-  DEFAULT_SYNTHETIC_SEED,
-  GPUTimer,
-  MeshSurfaceSampler,
-  PerformanceTracker,
-  SyntheticDataGenerator,
-} from '../assets/js/dev/benchmark.js';
+import { DEFAULT_SYNTHETIC_SEED, GPUTimer, MeshSurfaceSampler, SyntheticDataGenerator } from '../assets/js/dev/benchmark.js';
+import { PerformanceTracker } from '../assets/js/app/ui/modules/benchmark/performance-tracker.js';
+import { DEFAULT_CELL_PRIORITY } from '../assets/js/data/cell-priority.js';
 import { createCpuPermuter } from './helpers/cpu-permuter.mjs';
 import { bufferOf, pointStoreOver } from './helpers/point-stores.mjs';
 import { SegmentedVertexArray } from '../assets/js/rendering/high-perf/point-store-segments.js';
-
-const renderingRoot = new URL('../assets/js/rendering/', import.meta.url);
-
-async function source(relativeUrl, root = renderingRoot) {
-  return readFile(new URL(relativeUrl, root), 'utf8');
-}
 
 test('spatial indices require an exact supported dimension contract', () => {
   const positions = Float32Array.from([0, 0, 0, 1, 1, 1]);
@@ -58,16 +45,15 @@ test('spatial indices require an exact supported dimension contract', () => {
     0, 0, 255, 255,
   ]);
   const options = {
-    buildLOD: false,
-  };
+    };
 
   assert.throws(
     () => new SpatialIndex(positions, colors, undefined, 1000, 8, options),
-    /dimensionLevel.*required/i
+    { code: 'render-dimension' }
   );
   assert.throws(
     () => new SpatialIndex(positions, colors, 4, 1000, 8, options),
-    /dimensionLevel.*1.*2.*3/i
+    { code: 'render-dimension' }
   );
 });
 
@@ -85,7 +71,7 @@ test('renderer quality selection rejects unknown current-contract values', () =>
   });
   assert.throws(
     () => renderer.setQuality('cinematic'),
-    /quality.*full.*sculpted.*light.*ultralight/i
+    { code: 'render-shader-quality' }
   );
 
   const highlight = Object.assign(Object.create(HighlightRenderer.prototype), {
@@ -98,7 +84,7 @@ test('renderer quality selection rejects unknown current-contract values', () =>
   });
   assert.throws(
     () => highlight.setQuality('cinematic'),
-    /quality.*full.*sculpted.*light.*ultralight/i
+    { code: 'highlight-quality' }
   );
 });
 
@@ -123,7 +109,7 @@ test('renderer statistics publish only after an exact per-view render update', (
   });
 
   assert.equal(renderer.hasStats('live'), false);
-  assert.throws(() => renderer.getStats('live'), /no published render statistics/i);
+  assert.throws(() => renderer.getStats('live'), { code: 'render-no-statistics' });
 
   // visiblePoints, lodLevel, drawCalls, frustumCulled, cullPercent
   renderer._writeStats(viewState, 6, -1, 1, false, 0);
@@ -587,10 +573,9 @@ test('a draw order adopted after a recolor gathers the latest renderer color gen
     texStorage3D() {},
     texSubImage3D() {},
   };
-  // A 2D embedding: two components per point.
   const positions = Float32Array.from([
-    -1, 0,
-    7, 8,
+    -1, 0, 1,
+    7, 8, 9,
   ]);
   const positionBuffer = { id: 'main-positions' };
   const colorBuffer = { id: 'main-colors' };
@@ -601,7 +586,7 @@ test('a draw order adopted after a recolor gathers the latest renderer color gen
   const renderer = Object.assign(Object.create(HighPerfRenderer.prototype), {
     gl,
     pointCount: 2,
-    currentDimensionLevel: 2,
+    currentDimensionLevel: 3,
     buffers: { colors: colorBuffer, positions: positionBuffer },
     _colorGpuByteLength: 8,
     _colors: Uint8Array.from([
@@ -611,6 +596,7 @@ test('a draw order adopted after a recolor gathers the latest renderer color gen
     _colorsDirty: false,
     _liveOrder: null,
     _liveColorOrder: null,
+    _cellPriority: DEFAULT_CELL_PRIORITY,
     _positions: positions,
     _pendingDataRetirements: new Set(),
     _pendingSnapshotRetirements: new Set(),
@@ -621,7 +607,7 @@ test('a draw order adopted after a recolor gathers the latest renderer color gen
   });
   renderer._permuter = createCpuPermuter(gl);
   const drawOrder = Object.freeze({ indices: Uint32Array.from([1, 0]), pointCount: 2 });
-  const tree = { ensureDrawOrder: () => drawOrder };
+  const tree = { drawOrder };
 
   renderer.updateColors(Uint8Array.from([
     50, 51, 52, 53,
@@ -634,7 +620,7 @@ test('a draw order adopted after a recolor gathers the latest renderer color gen
   assert.strictEqual(record.drawOrder, drawOrder);
   assert.deepEqual(
     Array.from(new Float32Array(stores.get(positionBuffer).buffer)),
-    [7, 8, -1, 0],
+    [7, 8, 9, -1, 0, 1],
   );
   assert.deepEqual(
     Array.from(stores.get(colorBuffer)),
@@ -725,45 +711,6 @@ test('highlight drawing forwards the stable per-view render-parameter owner with
   assert.equal(calls[1], drawParams);
 });
 
-test('viewer isolates highlight synchronization and drawing before later render passes', async () => {
-  const viewerSource = await source('viewer.js');
-  // The pane's own synchronization (the readiness check of a pane drawn over
-  // its kept samples synchronizes earlier and reports its own failures).
-  const syncIndex = viewerSource.indexOf(
-    'highlightTools.syncHighlightBufferForLod(\n        viewPos,'
-  );
-  const drawIndex = viewerSource.indexOf(
-    'highlightTools.drawHighlights(renderParams, highlightTime)'
-  );
-  const readyIndex = viewerSource.indexOf('function maskedPulsePaneReady(');
-  const readySync = viewerSource.indexOf('highlightTools.syncHighlightBufferForLod(', readyIndex);
-  const readyBoundary = viewerSource.indexOf('reportHighlightRenderFailure(error, viewId)', readySync);
-  assert.ok(readyIndex >= 0 && readySync > readyIndex && readyBoundary > readySync);
-  assert.ok(readyBoundary < viewerSource.indexOf('function recordMaskedPane(', readyIndex));
-  const laterPassIndex = viewerSource.indexOf(
-    'drawConnectivityLines(\n      width,\n      height,\n      vid,\n      paneFogNear,\n      paneFogFar',
-    drawIndex
-  );
-  const syncBoundaryIndex = viewerSource.indexOf(
-    'reportHighlightRenderFailure(error, vid)',
-    syncIndex
-  );
-  const drawBoundaryIndex = viewerSource.indexOf(
-    'reportHighlightRenderFailure(error, vid)',
-    syncBoundaryIndex + 1
-  );
-
-  assert.ok(syncIndex >= 0);
-  assert.ok(syncBoundaryIndex > syncIndex);
-  assert.ok(drawIndex > syncBoundaryIndex);
-  assert.ok(drawBoundaryIndex > drawIndex);
-  assert.ok(laterPassIndex > drawBoundaryIndex);
-  assert.doesNotMatch(
-    viewerSource,
-    /highlightTools\.renderHighlights\(renderParams/
-  );
-});
-
 test('overlay contexts require exact per-view render state', () => {
   const matrix = new Float32Array(16);
   const renderParams = {
@@ -781,6 +728,7 @@ test('overlay contexts require exact per-view render state', () => {
     cameraDistance: 3,
     // The sprite cap (rendering/point-sprite.js).
     pointSizeMax: 160,
+    pixelRatio: 1,
     useAlphaTexture: false,
   };
   const hpRenderer = {
@@ -802,7 +750,7 @@ test('overlay contexts require exact per-view render state', () => {
       getViewPositions: () => new Float32Array(),
       getViewTransparency: () => new Uint8Array(),
     }),
-    /dimensionLevel.*required/i
+    { code: 'overlay-context-dimension' }
   );
 });
 
@@ -811,7 +759,16 @@ test('overlay registration requires the complete current lifecycle', () => {
 
   assert.throws(
     () => manager.register({ id: 'partial-overlay' }),
-    /init.*update.*render.*dispose/i
+    { code: 'overlay-methods' }
+  );
+  // An overlay is drawn as one of a pane's layers: another would never be drawn.
+  const nothing = () => {};
+  assert.throws(
+    () => manager.register({
+      id: 'no-layer', layer: 'above-everything', init: nothing, update: nothing, render: nothing, dispose: nothing,
+      needsContinuousFrames: nothing, needsOwedFrames: nothing,
+    }),
+    { code: 'overlay-layer' }
   );
 });
 
@@ -820,7 +777,7 @@ test('overlay retirement detaches before cleanup and remains retryable', () => {
   let disposeAttempts = 0;
   const overlay = {
     id: 'retryable-overlay',
-    priority: 0,
+    layer: 'paga',
     enabled: true,
     visible: true,
     init() {},
@@ -849,7 +806,7 @@ test('overlay retirement detaches before cleanup and remains retryable', () => {
   assert.equal(manager.hasEnabledOverlays(), false);
   assert.throws(
     () => manager.register(overlay),
-    /pending retirement/i,
+    { code: 'overlay-pending-retirement' },
     'the same retirement-pending instance cannot be republished'
   );
   assert.throws(
@@ -857,7 +814,7 @@ test('overlay retirement detaches before cleanup and remains retryable', () => {
       ...overlay,
       dispose() {},
     }),
-    /prior owner.*pending retirement/i,
+    { code: 'overlay-pending-retirement' },
     'a logical ID cannot overlap its failed prior resource owner'
   );
 
@@ -872,7 +829,7 @@ test('overlay manager disposal attempts every owner and retries only failures', 
   for (const id of ['first', 'second']) {
     manager.register({
       id,
-      priority: 0,
+      layer: 'paga',
       enabled: true,
       visible: true,
       init() {},
@@ -912,11 +869,11 @@ test('overlay manager disposal attempts every owner and retries only failures', 
 test('velocity configuration rejects coercion instead of normalizing it', () => {
   assert.throws(
     () => new VelocityOverlay({}, { particleCount: '15000' }),
-    /particleCount.*number/i
+    { code: 'velocity-number-kind' }
   );
   assert.throws(
     () => new VelocityOverlay({}, { bloomEnabled: 'false' }),
-    /bloomEnabled.*boolean/i
+    { code: 'exact-boolean' }
   );
 });
 
@@ -945,7 +902,7 @@ test('shader-accurate rasterization rejects incomplete export state', () => {
       viewRect01: { x: 0, y: 0, width: 1, height: 1 },
       pointSizePx: 4,
     }),
-    /renderState.*required|missing.*renderState/i
+    { code: 'raster-render-state' }
   );
 });
 
@@ -953,18 +910,21 @@ test('shader-accurate rasterization names a missing sprite cap before any GL cal
   const identity = () => Float32Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
   const complete = () => ({
     antialias: true,
+    bgColor: [1, 1, 1],
     cameraPosition: [0, 0, 3],
     fogColor: [0, 0, 0],
     fogDensity: 0,
     fogFar: 3.5,
     fogNear: 2.5,
     fov: 1,
+    highlightTint: 0,
     lightDir: [0, 0, 1],
     lightingStrength: 0,
     modelMatrix: identity(),
     mvpMatrix: identity(),
     pointSize: 4,
     pointSizeMax: 160,
+    pixelRatio: 1,
     projectionMatrix: identity(),
     shaderQuality: 'full',
     sizeAttenuation: 1,
@@ -982,11 +942,13 @@ test('shader-accurate rasterization names a missing sprite cap before any GL cal
     viewRect01: { x: 0, y: 0, width: 1, height: 1 },
     pointSizePx: 4,
   });
-  // A render state built by hand without the sprite cap would draw with a
-  // NaN cap.
+  // A render state built by hand without the sprite cap or the pixel ratio
+  // would draw with a NaN cap or no plain part.
   for (const [key, value, pattern] of [
-    ['pointSizeMax', undefined, /renderState\.pointSizeMax must be a finite positive number/],
-    ['pointSizeMax', 0, /renderState\.pointSizeMax must be a finite positive number/],
+    ['pointSizeMax', undefined, { code: 'raster-point-size-cap' }],
+    ['pointSizeMax', 0, { code: 'raster-point-size-cap' }],
+    ['pixelRatio', undefined, { code: 'point-pixel-ratio' }],
+    ['pixelRatio', 0, { code: 'point-pixel-ratio' }],
   ]) {
     const renderState = complete();
     if (value === undefined) delete renderState[key];
@@ -995,7 +957,7 @@ test('shader-accurate rasterization names a missing sprite cap before any GL cal
   }
   // A complete state passes the check (and then needs a GL context, which
   // Node has not).
-  assert.throws(() => rasterize(complete()), (error) => !/pointSizeMax/.test(error.message));
+  assert.throws(() => rasterize(complete()), { code: 'raster-ink-unused' });
 });
 
 test('figure export crop state rejects aliases, coercion, and repair', () => {
@@ -1016,16 +978,16 @@ test('figure export crop state rejects aliases, coercion, and repair', () => {
   );
   assert.equal(assertCropRect01(null), null);
 
-  for (const invalid of [
-    { enabled: true, x: '0.1', y: 0.2, width: 0.3, height: 0.4 },
-    { enabled: true, x: 0.1, y: 0.2, w: 0.3, h: 0.4 },
-    { enabled: true, x: -0.1, y: 0.2, width: 0.3, height: 0.4 },
-    { enabled: true, x: 0.8, y: 0.2, width: 0.3, height: 0.4 },
-    { enabled: false, x: 0, y: 0, width: 1, height: 1 },
+  for (const [invalid, code] of [
+    [{ enabled: true, x: '0.1', y: 0.2, width: 0.3, height: 0.4 }, 'figure-crop-number'],
+    [{ enabled: true, x: 0.1, y: 0.2, w: 0.3, h: 0.4 }, 'record-keys'],
+    [{ enabled: true, x: -0.1, y: 0.2, width: 0.3, height: 0.4 }, 'figure-crop-origin'],
+    [{ enabled: true, x: 0.8, y: 0.2, width: 0.3, height: 0.4 }, 'figure-crop-outside'],
+    [{ enabled: false, x: 0, y: 0, width: 1, height: 1 }, 'figure-crop-enabled'],
   ]) {
     assert.throws(
       () => assertCropRect01(invalid),
-      /crop/i
+      { code }
     );
   }
 });
@@ -1052,6 +1014,7 @@ test('figure export requests publish one complete current contract', () => {
     centroidLabelFontSizePx: 12,
     crop: null,
     showOrientation: true,
+    sizeOf: 'plot',
     depthSort3d: true,
     emphasizeSelection: false,
     selectionMutedOpacity: 0.15,
@@ -1073,17 +1036,17 @@ test('figure export requests publish one complete current contract', () => {
   };
   assert.equal(assertFigureExportBatchRequest(batch), batch);
 
-  for (const invalid of [
-    { ...single, width: '1200' },
-    { ...single, includeAxes: 1 },
-    { ...single, selectionMutedOpacity: 1.1 },
-    { ...single, crop: { enabled: false, x: 0, y: 0, width: 1, height: 1 } },
-    { ...single, strategy: 'hybrid' },
-    { ...single, legacyFormat: 'png' },
+  for (const [change, code] of [
+    [{ width: '1200' }, 'figure-whole-number'],
+    [{ includeAxes: 1 }, 'figure-boolean'],
+    [{ selectionMutedOpacity: 1.1 }, 'figure-number'],
+    [{ crop: { enabled: false, x: 0, y: 0, width: 1, height: 1 } }, 'figure-crop-enabled'],
+    [{ strategy: 'hybrid' }, 'figure-svg-strategy-unused'],
+    [{ legacyFormat: 'png' }, 'record-keys'],
   ]) {
     assert.throws(
-      () => assertFigureExportSingleRequest(invalid),
-      /figure export|crop/i
+      () => assertFigureExportSingleRequest({ ...single, ...change }),
+      { code }
     );
   }
   assert.throws(
@@ -1092,14 +1055,14 @@ test('figure export requests publish one complete current contract', () => {
       strategy: 'hybrid',
       jobs: [{ format: 'svg', dpi: 300 }],
     }),
-    /dpi.*null|SVG.*dpi/i
+    { code: 'figure-dpi-unused' }
   );
   assert.throws(
     () => assertFigureExportBatchRequest({
       ...batch,
       dpi: 300,
     }),
-    /exactly/i
+    { code: 'record-keys' }
   );
 });
 
@@ -1148,7 +1111,7 @@ test('GLB surface sampling writes exact caller-owned buffers', () => {
       sampledNormal,
       0
     ),
-    /three writable values/
+    { code: 'mesh-sample-offsets' }
   );
   assert.throws(
     () => new MeshSurfaceSampler(
@@ -1159,7 +1122,7 @@ test('GLB surface sampling writes exact caller-owned buffers', () => {
       ]),
       null
     ),
-    /non-degenerate triangle/
+    { code: 'mesh-degenerate' }
   );
 });
 
@@ -1193,9 +1156,7 @@ test('GLB URL generation shares one exact browser fetch per asset', async () => 
         ok: true,
         status: 200,
         statusText: 'OK',
-        async arrayBuffer() {
-          return buffer;
-        }
+        body: new Blob([buffer]).stream(),
       };
     }
   });

@@ -76,8 +76,8 @@ const ROWS_A_UNIT = 1024;
 const STEPS_EXPECTED = 20;
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'lisi': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'lisi': ${words}`), { code });
 }
 
 const unitFirst = u => u * ROWS_A_UNIT;
@@ -89,20 +89,20 @@ export const LISI = defineProgram({
 
   shape(params, lengths) {
     const { perplexity, batchClasses, labelClasses = null } = params;
-    if (!(Number.isFinite(perplexity) && perplexity > 0)) refuse(`perplexity is ${String(perplexity)}, not a number over 0.`);
-    if (!Number.isSafeInteger(batchClasses) || batchClasses < 0) refuse(`batchClasses is how many categories the batch field has, a whole number of 0 or more, not ${String(batchClasses)}.`);
+    if (!(Number.isFinite(perplexity) && perplexity > 0)) refuse('lisi-perplexity', `perplexity is ${String(perplexity)}, not a number over 0.`);
+    if (!Number.isSafeInteger(batchClasses) || batchClasses < 0) refuse('lisi-batch-classes', `batchClasses is how many categories the batch field has, a whole number of 0 or more, not ${String(batchClasses)}.`);
     if (labelClasses !== null && (!Number.isSafeInteger(labelClasses) || labelClasses < 0)) {
-      refuse(`labelClasses is how many categories the labels have, a whole number of 0 or more (null for no labels), not ${String(labelClasses)}.`);
+      refuse('lisi-label-classes', `labelClasses is how many categories the labels have, a whole number of 0 or more (null for no labels), not ${String(labelClasses)}.`);
     }
-    if (!(lengths.neighborsIndptr >= 1)) refuse(`the graph has ${formatCountOf(lengths.neighborsIndptr ?? 0, 'row pointer')}; a graph of n cells has n + 1.`);
+    if (!(lengths.neighborsIndptr >= 1)) refuse('lisi-graph-indptr', `the graph has ${formatCountOf(lengths.neighborsIndptr ?? 0, 'row pointer')}; a graph of n cells has n + 1.`);
     if (lengths.neighborsIndices !== lengths.neighborsDistances) {
-      refuse(`the graph holds ${formatCountOf(lengths.neighborsIndices ?? 0, 'column')} and ${formatCountOf(lengths.neighborsDistances ?? 0, 'distance')}, not one of each an entry.`);
+      refuse('lisi-graph-entries', `the graph holds ${formatCountOf(lengths.neighborsIndices ?? 0, 'column')} and ${formatCountOf(lengths.neighborsDistances ?? 0, 'distance')}, not one of each an entry.`);
     }
     const n = lengths.neighborsIndptr - 1;
     const labelings = labelClasses === null ? 1 : 2;
-    if ((lengths.batch ?? 0) !== n) refuse(`batch holds ${formatCountOf(lengths.batch ?? 0, 'code')}, not one for each of the graph's ${formatCountOf(n, 'cell')}.`);
+    if ((lengths.batch ?? 0) !== n) refuse('lisi-batch-length', `batch holds ${formatCountOf(lengths.batch ?? 0, 'code')}, not one for each of the graph's ${formatCountOf(n, 'cell')}.`);
     if ((lengths.labels ?? 0) !== (labelings - 1) * n) {
-      refuse(labelings === 1
+      refuse('lisi-labels-length', labelings === 1
         ? `labels holds ${formatCountOf(lengths.labels ?? 0, 'code')}, and labelClasses is null: there are no labels.`
         : `labels holds ${formatCountOf(lengths.labels ?? 0, 'code')}, not one for each of the graph's ${formatCountOf(n, 'cell')}.`);
     }
@@ -253,8 +253,8 @@ export const LISI = defineProgram({
       return { summary: { cells: 0, weighed: 0, entries: 0, perplexitySteps: 0, cellsFewNeighbors: 0, cellsTiedNearest: 0, cellsNoEntropy: 0, batchValued: 0, labelValued: 0 } };
     }
     const [entries, steps, fewNeighbors, tiedNearest, noEntropy, weighed, outside, overlong, batchValued, labelValued] = yield ['lisi'];
-    if (overlong > 0) refuse(`${formatCountOf(overlong, 'row')} of the graph list more neighbours than the ${formatCountOf(S.n - 1, 'other cell')} there are.`);
-    if (outside > 0) refuse(`${formatCountOf(outside, 'code')} of the codes name no category of their labeling.`);
+    if (overlong > 0) refuse('lisi-row-too-long', `${formatCountOf(overlong, 'row')} of the graph list more neighbours than the ${formatCountOf(S.n - 1, 'other cell')} there are.`);
+    if (outside > 0) refuse('lisi-code-outside', `${formatCountOf(outside, 'code')} of the codes name no category of their labeling.`);
     // A labeling of some category of which no cell of two or more has a LISI: no cell has a neighbour of a category.
     if (S.n >= 2 && batchValued === 0 && S.batchClasses > 0) throw new KernelRefusal('lisi-none', { labeling: 'batch', cells: S.n });
     if (S.n >= 2 && S.labelings === 2 && labelValued === 0 && S.labelClasses > 0) throw new KernelRefusal('lisi-none', { labeling: 'labels', cells: S.n });

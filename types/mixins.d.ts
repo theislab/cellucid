@@ -6,6 +6,12 @@
  * whose `this` it runs with, the first tag of its JSDoc (`@this`). A group
  * that is an object of methods (a bag) is named by its type. No page or
  * bundle loads this file.
+ *
+ * The compiler also gives a group every `this.<name>` its methods assign,
+ * typed by what that group assigns, so two groups that write one member of
+ * the owner would disagree about it. Such a member is declared on the owner
+ * here, with its one type; a member the owner's constructor sets is the
+ * owner's already.
  */
 
 import type { DataStateViewMethods } from '../assets/js/app/state/managers/view-manager.js';
@@ -45,29 +51,47 @@ import type { AnnDataReaderRowPointerMethods } from '../assets/js/data/anndata/r
 import type { AnnDataReaderMatrixMethods } from '../assets/js/data/anndata/reader/matrices.js';
 import type { AnnDataReaderGeneSegmentMethods } from '../assets/js/data/anndata/reader/gene-segments.js';
 import type { AnnDataReaderMountedMethods } from '../assets/js/data/anndata/reader/mounted.js';
+import type { AnnDataReaderCorrectedMethods } from '../assets/js/data/anndata/reader/corrected.js';
+import type { AnnDataReaderNormalizedMethods } from '../assets/js/data/anndata/reader/normalized.js';
 import type { AnnDataReaderObsmFieldMethods } from '../assets/js/data/anndata/reader/obsm-fields.js';
 import type { downloadTrackingMethods } from '../assets/js/app/notification-center/download-tracking.js';
-import type { benchmarkNotificationMethods } from '../assets/js/app/notification-center/benchmark-notifications.js';
+import type { SpatialTreeBuildMethods } from '../assets/js/rendering/high-perf/spatial-tree-builds.js';
+import type { AlphaTextureMethods } from '../assets/js/rendering/high-perf/alpha-textures.js';
+import type { VelocityRenderTargetMethods } from '../assets/js/rendering/overlays/velocity/velocity-render-targets.js';
+import type { VelocitySpawnTableMethods } from '../assets/js/rendering/overlays/velocity/velocity-spawn-table.js';
 
 type HighlightStateMethods = typeof highlightStateMethods;
 type ColorOutlierMethods = typeof colorOutlierMethods;
 type ViewContextCoreMethods = typeof viewContextCoreMethods;
 type ViewContextViewerSyncMethods = typeof viewContextViewerSyncMethods;
 type DownloadTrackingMethods = typeof downloadTrackingMethods;
-type BenchmarkNotificationMethods = typeof benchmarkNotificationMethods;
 
 // `data-state.js`: its groups, and the highlight bag.
 declare module '../assets/js/app/state/core/data-state.js' {
   interface DataState extends DataStateViewMethods, DataStateMappingMethods, DataStateMappingGroupMethods,
     DataStateVarAxisMethods, DataStateLatentSpaceMethods, DataStateOutlierQuantileMethods, DataStateOpenCellsMethods,
     DataStateExpressionMethods, DataStateFieldMethods, DataStateColorMethods, DataStateFilterMethods,
-    HighlightStateMethods {}
+    HighlightStateMethods {
+    /**
+     * What the live filter pass last counted, and from what (`filter-manager.js`): a view kept from the focused one
+     * takes `shown` from here while its transparency and epoch are still those (`view-context-core.js`). Null once
+     * the cells or the filters it counted are replaced.
+     */
+    _filteredCountMemo: { transparency: Uint8Array; epoch: number; shown: number } | null;
+  }
 }
 
 // `field-manager.js`: the field groups of `field/`.
 declare module '../assets/js/app/state/managers/field-manager.js' {
   interface DataStateFieldMethods extends FieldOverlayInternalMethods, FieldOverlayPublicMethods, FieldCategoryOpsMethods,
-    FieldLoadingMethods, FieldSummaryMethods, FieldGeneSampleMethods, FieldDatasetListMethods {}
+    FieldLoadingMethods, FieldSummaryMethods, FieldGeneSampleMethods, FieldDatasetListMethods {
+    /** The index in `obsData.fields` of the observation field shown, -1 when none is. */
+    activeFieldIndex: number;
+    /** The index in `varData.fields` of the gene shown, -1 when none is. */
+    activeVarFieldIndex: number;
+    /** The inventory of the field shown, null when none is. */
+    activeFieldSource: 'obs' | 'var' | null;
+  }
 }
 
 // `view-manager.js` and `color-manager.js`: the bags assigned onto their groups.
@@ -84,10 +108,21 @@ declare module '../assets/js/data/anndata/reader.js' {
     AnnDataReaderObsmMethods, AnnDataReaderFieldMethods, AnnDataReaderGraphMethods, AnnDataReaderMappingProbeMethods,
     AnnDataReaderMatrixRowMethods, AnnDataReaderGeneColumnMethods, AnnDataReaderCellSubsetMethods,
     AnnDataReaderGeneSampleMethods, AnnDataReaderKeptIndexMethods, AnnDataReaderRowPointerMethods,
-    AnnDataReaderMatrixMethods, AnnDataReaderGeneSegmentMethods, AnnDataReaderMountedMethods, AnnDataReaderObsmFieldMethods {}
+    AnnDataReaderMatrixMethods, AnnDataReaderGeneSegmentMethods, AnnDataReaderMountedMethods, AnnDataReaderCorrectedMethods, AnnDataReaderNormalizedMethods,
+    AnnDataReaderObsmFieldMethods {}
 }
 
-// `notification-center.js`: the download and benchmark cards' bags.
+// `notification-center.js`: the download cards' bag.
 declare module '../assets/js/app/notification-center.js' {
-  interface NotificationCenter extends DownloadTrackingMethods, BenchmarkNotificationMethods {}
+  interface NotificationCenter extends DownloadTrackingMethods {}
+}
+
+// `high-perf-renderer.js`: the renderer's tree builds and alpha textures.
+declare module '../assets/js/rendering/high-perf-renderer.js' {
+  interface HighPerfRenderer extends SpatialTreeBuildMethods, AlphaTextureMethods {}
+}
+
+// `velocity-overlay.js`: the overlay's render targets and spawn tables.
+declare module '../assets/js/rendering/overlays/velocity/velocity-overlay.js' {
+  interface VelocityOverlay extends VelocityRenderTargetMethods, VelocitySpawnTableMethods {}
 }

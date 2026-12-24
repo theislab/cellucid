@@ -19,23 +19,41 @@ import { decodeChunkBytes, decodePoolStats } from '../assets/js/formats/io/decod
 import { LinkMeter, READ_AHEAD_BYTES_PER_MS, RECENT_REQUESTS, loadedRoundTripMs } from '../assets/js/formats/io/link.js';
 import { pricingLink } from '../assets/js/data/host-link-memory.js';
 import { linkReadMs } from '../assets/js/data/anndata/subsample-plan.js';
-import { LOCAL_POLICY, REMOTE_POLICY } from '../assets/js/formats/io/byte-source.js';
+import { LOCAL_POLICY, REMOTE_POLICY, httpByteSource } from '../assets/js/formats/io/byte-source.js';
+import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
+import { httpStore } from '../assets/js/formats/zarr/stores/http.js';
+import { measureLinkAtRest } from '../assets/js/data/anndata/reader/matrix-pass.js';
+import { holdMachine } from '../assets/js/utils/machine.js';
 import { until } from './helpers/until.mjs';
 import { onClock, virtualTime } from './helpers/virtual-time.mjs';
 
-test('the decode pool measures decoded bytes per millisecond', async () => {
-  // A decode of 1 MiB that takes 5 ms on a virtual clock the pool times it with.
+test('the decode pool measures decoded bytes per millisecond, each byte weighing the same', async () => {
+  // Decodes that take a given time on a virtual clock the pool times them with.
   const time = virtualTime();
-  await onClock(time.now, () => decodeChunkBytes({
+  const decode = (bytes, ms, clock = time.now) => onClock(clock, () => decodeChunkBytes({
     kind: 'zarr',
     description: {},
     input: new Uint8Array(4),
-    size: 1 << 20,
+    size: bytes,
     revive: data => new Error(data.message),
-    inThread: () => time.sleep(5).then(() => new Uint8Array(1 << 20)),
+    inThread: () => time.sleep(ms).then(() => new Uint8Array(bytes)),
   }));
-  const rate = decodePoolStats().decodedBytesPerMs;
-  assert.ok(Number.isFinite(rate) && rate > 0, `a measured rate, got ${rate}`);
+  const rate = () => decodePoolStats().decodedBytesPerMs;
+  const close = (a, b) => Math.abs(a / b - 1) < 0.01;
+  await decode(1 << 20, 5);
+  const block = (1 << 20) / 5;
+  assert.ok(close(rate(), block), `${rate()}`);
+  // A file's small chunks (a shape, a path) take a time of their own, whatever they hold: it is added, never their rate.
+  for (let i = 0; i < 20; i++) await decode(8, 0.5);
+  assert.ok(close(rate(), (1 << 20) / 15), `${rate()} after small chunks`);
+  // The blocks of a matrix after them say how fast blocks decode, and a machine grown slower how fast it is now.
+  for (let i = 0; i < 12; i++) await decode(1 << 20, 5);
+  assert.ok(close(rate(), block), `${rate()} after blocks`);
+  for (let i = 0; i < 12; i++) await decode(1 << 20, 20);
+  assert.ok(close(rate(), block / 4), `${rate()} on a busy machine`);
+  // On a clock of whole milliseconds most chunks take none and some a whole one: together they say how fast they decode.
+  for (let i = 0; i < 400; i++) await decode(1 << 16, 0.25, () => Math.floor(time.now()));
+  assert.ok(Math.abs(rate() / ((1 << 16) / 0.25) - 1) < 0.15, `${rate()} on a coarse clock`);
 });
 
 test('a remote link is reported as measured, and not before', () => {
@@ -165,6 +183,12 @@ test('the link is measured as it is now: a slower or faster connection is follow
   clock.now = now += 5_000;
   meter.end(odd, 2_000);
   assert.ok(meter.latencyMs < 25 && meter.bytesPerMs > 0.8 * fast.rate, 'one stall moves nothing');
+  // Nor do two windows of small answers that all waited (this thread was busy as they came): none was long enough to
+  // take more than a round trip of the link.
+  const waited = Array.from({ length: 2 * RECENT_REQUESTS }, () => meter.begin());
+  clock.now = now += 240;
+  for (const request of waited) meter.end(request, 2_096);
+  assert.ok(meter.latencyMs < 25 && meter.bytesPerMs > 0.8 * fast.rate, `small answers that waited: ${meter.bytesPerMs} bytes a ms`);
   // The connection gets slow: within a window of requests the link is the slow one.
   for (let w = 0; w < RECENT_REQUESTS; w++) {
     now = wave(meter, now, { n: 2, bytes: 1_000, ...slow }, clock);
@@ -413,6 +437,63 @@ test('a pass to a host that answers one request at a time is measured at its tim
     link.end(slower.shift(), BYTES, undefined, true);
   }
   assert.ok(link.passRequestMs > measured + SERVICE_MS / 4, `the whole pass stands: ${link.passRequestMs} ms a request`);
+});
+
+test('a host on this machine that no pass has measured is asked a few small requests while the page rests, and priced at them, whatever its opening took on a busy machine', async t => {
+  const FILE = new Uint8Array(400_000).map((_, i) => (i * 7) % 251);
+  /** An opened file or store of `kind` whose host answers in `trip` ms (`host.trip`), read as a reader reads it. */
+  const opened = async kind => {
+    const time = virtualTime();
+    const host = { trip: 12, ranges: [] };
+    const fetch = async (_url, { headers } = {}) => {
+      await time.sleep(host.trip);
+      const range = headers?.Range ?? null;
+      host.ranges.push(range);
+      const [start, end] = range === null ? [0, FILE.length - 1] : range.slice(6).split('-').map(Number);
+      return new Response(FILE.slice(start, end + 1), { status: range === null ? 200 : 206, headers: { 'Content-Range': `bytes ${start}-${end}/${FILE.length}` } });
+    };
+    if (kind === 'file') {
+      const reader = createByteReader(httpByteSource({ url: 'http://127.0.0.1:8765/a.h5ad', size: FILE.length, name: 'a.h5ad' }, { fetch }), { clock: time.now, after: time.after });
+      return { host, link: reader.link, read: () => reader.read(0, 4096, { cache: true }) };
+    }
+    const link = new LinkMeter(REMOTE_POLICY, { clock: time.now, after: time.after });
+    const store = httpStore('http://127.0.0.1:8765/a.zarr/', { fetch, concurrency: link });
+    return { host, link, read: () => store.get('.zmetadata') };
+  };
+  const here = { origin: 'http://127.0.0.1:8765', thisMachine: true };
+  const readerOf = (link, hostLink) => /** @type {any} */ ({ _link: link, _hostLink: hostLink });
+  for (const kind of ['file', 'store']) {
+    const { host, link, read } = await opened(kind);
+    await read();
+    assert.equal(pricingLink(link.snapshot(), here).latencyMs, 12, `${kind}: the opening's round trip, the machine busy`);
+    host.trip = 2;
+    const before = host.ranges.length;
+    // A host across a network is priced at its round trip under load, one whose pace an earlier visit kept at that pace, a file of this machine at none.
+    for (const other of [{ ...here, thisMachine: false }, { ...here, passRequestMs: 0.5, passEvidenceBytes: 1e6, latencyMs: 2, bytesPerMs: 1e6, evidenceBytes: 1e6 }, null]) {
+      assert.equal(await measureLinkAtRest(readerOf(link, other)), false);
+    }
+    // While one of the page's requests is under way nothing is at rest.
+    const started = link.begin();
+    assert.equal(await measureLinkAtRest(readerOf(link, here)), false);
+    link.end(started, null);
+    assert.equal(host.ranges.length, before, `${kind}: none of them asked the host`);
+    assert.equal(await measureLinkAtRest(readerOf(link, here)), true);
+    assert.deepEqual(host.ranges.slice(before), Array(3).fill('bytes=0-0'), `${kind}: asked of the host, though the reader holds the bytes`);
+    assert.equal(pricingLink(link.snapshot(), here).latencyMs, 2, `${kind}: priced at the round trip at rest`);
+    // Asked again with nothing read since, and with a round trip no shorter: a price said once more would be the same.
+    assert.equal(await measureLinkAtRest(readerOf(link, here)), false);
+    assert.equal(host.ranges.length, before + 3);
+    link.end(link.begin(), 10);
+    host.trip = 5;
+    assert.equal(await measureLinkAtRest(readerOf(link, here)), false);
+    assert.equal(host.ranges.length, before + 6);
+  }
+  const { link, host, read } = await opened('store');
+  await read();
+  holdMachine({ link: { latencyMs: 1, bytesPerMs: 1e6 } });
+  t.after(() => holdMachine(null));
+  assert.equal(await measureLinkAtRest(readerOf(link, here)), false, 'a held link is priced as held');
+  assert.equal(host.ranges.length, 1);
 });
 
 test('on a host whose throughput is per connection, a plan\'s long requests are split so every connection works, and it ends sooner', async () => {

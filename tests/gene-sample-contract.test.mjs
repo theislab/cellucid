@@ -376,7 +376,7 @@ test('every cell opened in its order for a fitted sample opens whole, keeping th
   assert.equal((await open(request, reader)).geneSample.fit?.limit, 'geneTime');
   assert.equal((await open({ ...request, genes: sample.cells })).geneSample.fit, null);
   // A request's sample is 'all', a count or a fitted one, nothing else.
-  await assert.rejects(open({ ...request, genes: { cells: 10 } }), /fitted sample/);
+  await assert.rejects(open({ ...request, genes: { cells: 10 } }), { code: 'subsample-gene-sample' });
 });
 
 test('a share spread through a file in its own order opens in the file\'s cell order: its gene sample is its cells in every cell\'s first blocks, for no more bytes', async () => {
@@ -470,7 +470,7 @@ test('a share in its cell order is read again, and grows by its first cells, in 
   // Its levels of detail rank its cells one by one under its seed.
   assert.equal(cellPriorityOf(share).seed, 3);
   assert.deepEqual(cellPriorityOf(share).originals, share.openOrder);
-  await assert.rejects(resolve({ mode: 'prefix', spec: share.spec, k: 3001, order: share.cellOrder }), /opens 2 to 3000/);
+  await assert.rejects(resolve({ mode: 'prefix', spec: share.spec, k: 3001, order: share.cellOrder }), { code: 'subsample-step-size' });
 });
 
 test('a share lowered and raised back reads genes for the sample the same cells were read for, in their order: never every cell unless a person read them', async () => {
@@ -559,7 +559,8 @@ test('a share chosen after every cell was open is held to the sample every cell\
 
 // ---------------------------------------------------------------- the page
 
-import { cellsReadFor, geneSampleUse, maskReadFor } from '../assets/js/app/analysis/shared/gene-sample-cells.js';
+import { geneSampleUse } from '../assets/js/app/analysis/shared/gene-sample-cells.js';
+import { cellsReadFor, maskReadFor } from '../assets/js/app/analysis/shared/run-cells.js';
 import { describeOpenCellChoice } from '../assets/js/app/analysis/shared/open-cell-choice.js';
 import { MultiVariableAnalysis } from '../assets/js/app/analysis/stats/multi-variable-analysis.js';
 import { createCellIdentity } from '../assets/js/data/cell-identity.js';
@@ -592,11 +593,11 @@ test('differential expression tests each group\'s cells among the gene sample, a
   });
   const groups = { groupA: { name: 'A', cells: Uint32Array.of(0, 1, 7) }, groupB: { name: 'B', cells: Uint32Array.of(2, 3, 8, 9) } };
   // Group A keeps 2 cells, B 2: past the checks, to the genes (none here).
-  await assert.rejects(analysis.differentialExpression({ ...groups, requestOwnership: { isCurrent: () => true } }), /No genes available/);
+  await assert.rejects(analysis.differentialExpression({ ...groups, requestOwnership: { isCurrent: () => true } }), { code: 'analysis-no-genes' });
   // A group with one cell among the sample is refused, naming how many it has.
   await assert.rejects(
     analysis.differentialExpression({ groupA: { name: 'A', cells: Uint32Array.of(0, 6, 7) }, groupB: groups.groupB, requestOwnership: { isCurrent: () => true } }),
-    /"A" has 1 of its 3 cells among the first 6 open cells, those genes are read for/
+    { code: 'de-too-few-cells' }
   );
 });
 
@@ -624,8 +625,8 @@ test('the chip names the gene sample, with each group\'s share', () => {
 test('a gene\'s range filter is listed with the cells it keeps for not being read', () => {
   const gene = { key: 'CD3E', kind: 'continuous', values: new Float32Array(3), _continuousStats: { min: 0, max: 5 }, _continuousFilter: { min: 1, max: 5 }, _filterEnabled: true };
   const view = { obsData: { fields: [] }, varData: { fields: [gene] } };
-  assert.equal(collectViewFilters(view, { geneSampled: true }).at(-1).text, 'CD3E: 1 – 5, cells not read kept');
-  assert.equal(collectViewFilters(view).at(-1).text, 'CD3E: 1 – 5');
+  assert.equal(collectViewFilters(view, { geneSampled: () => true }).at(-1).text, 'CD3E: from 1, cells not read kept');
+  assert.equal(collectViewFilters(view).at(-1).text, 'CD3E: from 1');
 });
 
 test('the gene sample is said in one sentence, its facts and its cost', () => {
@@ -648,15 +649,15 @@ test('a session records the gene sample as the cells it is, and refuses one out 
   assert.equal(digest, geneSampleDigest(createCellIdentity({ nObs: 10, kept: null, openOrder: Uint32Array.of(0, 5, 6, 1, 2, 3, 4, 7, 8, 9) }), 3), 'the cells, in any order');
   const record = { cells: 3, order: { method: 'blocks', seed: 0, blockSize: 5 }, digest };
   assert.deepEqual(decodeGeneSampleRecord(record, 10, 'genes'), record);
-  assert.throws(() => decodeGeneSampleRecord({ ...record, cells: 10 }, 10, 'genes'), /cells must be a count of open cells from 1 to 9/);
+  assert.throws(() => decodeGeneSampleRecord({ ...record, cells: 10 }, 10, 'genes'), { code: 'session-genes-cells' });
   assert.throws(() => decodeGeneSampleRecord({ ...record, extra: 1 }, 10, 'genes'), TypeError);
-  assert.throws(() => decodeGeneSampleRecord({ ...record, order: { method: 'uniform', seed: 0, blockSize: 5 } }, 10, 'genes'), /cell order/);
-  assert.throws(() => decodeGeneSampleRecord({ ...record, digest: 'x' }, 10, 'genes'), /digest/);
+  assert.throws(() => decodeGeneSampleRecord({ ...record, order: { method: 'uniform', seed: 0, blockSize: 5 } }, 10, 'genes'), { code: 'cell-order-method' });
+  assert.throws(() => decodeGeneSampleRecord({ ...record, digest: 'x' }, 10, 'genes'), { code: 'session-digest-format' });
 });
 
 test('a figure of a gene read for a sample says so under its color bar', async () => {
   const { buildColorScaleNote } = await import('../assets/js/app/ui/modules/figure-export/components/legend-builder.js');
-  // Gray for zero off (the default): the faded cells only.
+  // Gray for zero off: the faded cells only.
   assert.equal(buildColorScaleNote({ geneSample: { cells: 40_000, of: 455_000 }, zeroGray: { enabled: false, applies: true, drawn: false } }, 0, 1), 'Gene read for 40,000 of 455,000 cells. Faded: not read');
   // On (or a log scale): the gray for 0 too.
   assert.equal(buildColorScaleNote({ geneSample: { cells: 40_000, of: 455_000 }, zeroGray: { enabled: true, applies: true, drawn: true } }, 0, 1), 'Gene read for 40,000 of 455,000 cells. Faded: not read · gray: 0');
@@ -763,21 +764,21 @@ test('held stored chunks of a raw array part its elements by chunk', () => {
   // Rows of 10 elements in stored chunks of 100 elements (10 rows), priced per element.
   const held = band => band === 1;
   const rows = Uint32Array.from({ length: 30 }, (_, i) => i);
-  assert.deepEqual(rowChunks(rows, row => row * 10, 1, 0, held, 100), { chunks: 200, runs: 2, kept: 100, gaps: 0 });
+  assert.deepEqual(rowChunks(rows, row => row * 10, 1, 0, held, 100), { chunks: 200, runs: 2, kept: 100, keptRuns: 1, gaps: 0 });
   // Rows 5..14: half of chunk 0, half of chunk 1 (held).
-  assert.deepEqual(rowChunks(Uint32Array.from({ length: 10 }, (_, i) => 5 + i), row => row * 10, 1, 0, held, 100), { chunks: 50, runs: 1, kept: 50, gaps: 0 });
+  assert.deepEqual(rowChunks(Uint32Array.from({ length: 10 }, (_, i) => 5 + i), row => row * 10, 1, 0, held, 100), { chunks: 50, runs: 1, kept: 50, keptRuns: 1, gaps: 0 });
   // Nothing held: one span, whatever its length.
-  assert.deepEqual(rowChunks(rows, row => row * 10, 1, 0, null, 100), { chunks: 300, runs: 1, kept: 0, gaps: 0 });
+  assert.deepEqual(rowChunks(rows, row => row * 10, 1, 0, null, 100), { chunks: 300, runs: 1, kept: 0, keptRuns: 0, gaps: 0 });
 });
 
 test('scattered rows are priced with the gaps the reader fetches through: their bytes, no request, never across a held chunk', () => {
   // Rows 0 and 30 of one element each, in stored chunks of 10: chunks 0 and 3, two chunks apart.
   const rows = Uint32Array.of(0, 30);
-  assert.deepEqual(rowChunks(rows, row => row, 10), { chunks: 2, runs: 2, kept: 0, gaps: 0 });
-  assert.deepEqual(rowChunks(rows, row => row, 10, 0, null, 1, null, 1), { chunks: 2, runs: 2, kept: 0, gaps: 0 }, 'a gap wider than the merge gap is another request');
-  assert.deepEqual(rowChunks(rows, row => row, 10, 0, null, 1, null, 2), { chunks: 4, runs: 1, kept: 0, gaps: 2 }, 'a gap within it is fetched');
+  assert.deepEqual(rowChunks(rows, row => row, 10), { chunks: 2, runs: 2, kept: 0, keptRuns: 0, gaps: 0 });
+  assert.deepEqual(rowChunks(rows, row => row, 10, 0, null, 1, null, 1), { chunks: 2, runs: 2, kept: 0, keptRuns: 0, gaps: 0 }, 'a gap wider than the merge gap is another request');
+  assert.deepEqual(rowChunks(rows, row => row, 10, 0, null, 1, null, 2), { chunks: 4, runs: 1, kept: 0, keptRuns: 0, gaps: 2 }, 'a gap within it is fetched');
   // A held chunk between them: read from this machine, never fetched through.
-  assert.deepEqual(rowChunks(Uint32Array.of(0, 10, 30), row => row, 10, 0, chunk => chunk === 1, 1, null, 2), { chunks: 2, runs: 2, kept: 1, gaps: 0 });
+  assert.deepEqual(rowChunks(Uint32Array.of(0, 10, 30), row => row, 10, 0, chunk => chunk === 1, 1, null, 2), { chunks: 2, runs: 2, kept: 1, keptRuns: 1, gaps: 0 });
 });
 
 test('when the gene index of every open cell is kept nowhere here, its cost names the most cells it is kept for', async () => {
@@ -834,6 +835,519 @@ test('genes read for more cells reach every kept view: its values, its statistic
   state.setActiveView('snap_1');
   assert.ok(!neutral(state.colorsArray, 1), 'focused, the kept view draws the cell read');
   assert.equal(kept.geneValuesRead, false);
+  // Read again on the same cells (the file answers otherwise now): every one of them, in every view; an analysis started meanwhile waits.
+  const said = [];
+  state.on('gene-values:changed', ({ read }) => { said.push([read, Array.from(kept.varData.fields[0].values)]); });
+  state.varFieldLoader = { ...state.varFieldLoader, readRows: async (_descriptor, rows) => (assert.deepEqual(rows, [0, 2]), Float32Array.of(7, 9)) };
+  const reading = state.readGenesAgain();
+  await state.holdGeneSample();
+  await reading;
+  assert.deepEqual(said, [[false, [2, 5]], [true, [7, 9]]]);
+  assert.equal(state.holdGeneSample(), null);
+});
+
+/** A page of eight open cells whose genes are read for the first `readTo`, over a reader that can be raised, held back and made to fail. */
+async function partlyReadPage(readTo) {
+  const { DataState } = await import('../assets/js/app/state/core/data-state.js');
+  const { createInMemoryDimensionManager } = await import('../assets/js/data/dimension-manager.js');
+  const { noteColumnForm } = await import('../assets/js/data/column-forms.js');
+  const FULL = { a: [2, 0, 7, 9, 0, 1, 0, 4], b: [1, 3, 0, 8, 5, 0, 0, 6], c: [0, 5, 0, 1, 0, 0, 2, 0] };
+  const n = 8;
+  const state = new DataState(null, null);
+  state.viewer = new Proxy({ getViewLayout: () => ({ mode: 'grid' }), getSnapshotViews: () => [] }, { get: (target, key) => (Object.hasOwn(target, key) ? target[key] : () => {}) });
+  state.pointCount = n;
+  state.dimensionManager = createInMemoryDimensionManager({ positions: new Float32Array(n * 2), dimension: 2 });
+  state.activeDimensionLevel = 2;
+  state.cellVisibilityMask = new Uint8Array(n).fill(1);
+  state.categoryTransparency = new Uint8Array(n).fill(1);
+  state.colorsArray = new Uint8Array(n * 4);
+  state.obsData = { fields: [] };
+  const page = { state, FULL, reads: [], rows: [], hold: null, fail: null };
+  const sample = () => (readTo < n ? { cells: readTo, of: n } : null);
+  const loader = async field => {
+    page.reads.push(field.key);
+    const read = readTo;
+    const values = Float32Array.from(FULL[field.key], (value, cell) => (cell < read ? value : NaN));
+    const cells = [...FULL[field.key].keys()].filter(cell => cell < read && FULL[field.key][cell] !== 0);
+    noteColumnForm(values, { length: n, readRows: read, indices: Uint32Array.from(cells), values: Float32Array.from(cells, cell => FULL[field.key][cell]) });
+    const geneSample = sample();
+    await page.hold;
+    return { values, geneSample };
+  };
+  const descriptors = Object.keys(FULL).map(key => ({ key, kind: 'continuous', path: `var/${key}` }));
+  state._varFieldDescriptors = descriptors;
+  state.varData = { fields: descriptors.map(field => ({ ...field, loaded: false })) };
+  state.varFieldLoader = Object.assign(loader, {
+    readRows: async (field, [from, to]) => {
+      if (page.fail !== null) throw page.fail;
+      page.rows.push([field.key, from, to]);
+      return Float32Array.from(FULL[field.key].slice(from, to));
+    },
+    geneSample: sample,
+    geneSampleOf: async () => sample(),
+    growGeneSample: async (field, target, { onStep }) => { readTo = target; onStep(sample(), target); },
+  });
+  await state.refreshGeneSample();
+  page.pick = async index => {
+    await state.ensureVarFieldLoaded(index, { silent: true });
+    state.setActiveVarField(index);
+    return Array.from(state.varData.fields[index].values);
+  };
+  page.first = (key, cells) => FULL[key].map((value, cell) => (cell < cells ? value : NaN));
+  return page;
+}
+
+test('a gene left and picked again after genes were read for more cells holds every cell read, its caption, colors and filter by its own values', async () => {
+  const { state, FULL, reads, rows, pick, first } = await partlyReadPage(3);
+  assert.deepEqual(await pick(0), first('a', 3));
+  assert.deepEqual(state.geneSampleOfField(state.getActiveField()), { cells: 3, of: 8, fit: null });
+  await pick(1);
+  assert.equal(state.varData.fields[0].loaded, false, 'the gene left is kept as its entries');
+  await state.readGenesForMoreCells(6);
+  assert.deepEqual(Array.from(state.varData.fields[1].values), first('b', 6), 'the gene shown is filled');
+  assert.deepEqual(await pick(0), first('a', 6), 'the one picked again is read for as many');
+  assert.equal(state.geneSampleOfField(state.getActiveField()).cells, 6);
+  assert.deepEqual(rows, [['b', 3, 6], ['a', 3, 6]], 'of the cells it lacks alone');
+  assert.deepEqual(await pick(1), first('b', 6));
+  assert.equal(rows.length, 2, 'one kept for as many cells is taken as it is');
+  assert.deepEqual(reads, ['a', 'b'], 'no gene is read a second time');
+  await state.readGenesForMoreCells();
+  assert.equal(state.geneSampleOfField(state.getActiveField()), null);
+  assert.deepEqual(await pick(0), FULL.a);
+  // A filter judges the cells its gene was read for, never the ones it was not.
+  state.varData.fields[0].values = (await import('../assets/js/data/column-forms.js')).noteCellsRead(Float32Array.from(first('a', 6)), 6);
+  assert.equal(state.geneSampleOfField(state.varData.fields[0]).cells, 6, 'what is said of a gene is what its values are');
+  state.varData.fields[0]._continuousFilter = { min: 1, max: 9 };
+  state.varData.fields[0]._filterEnabled = true;
+  state.computeGlobalVisibility();
+  assert.deepEqual(Array.from(state.categoryTransparency, shown => shown > 0), [true, false, true, true, false, true, true, true]);
+});
+
+/**
+ * What rules on gene `index` make, as the actions make it: a cut at `edge`, the cut combined with a field of the file (its
+ * cells in turn 'x' and 'y'), a table's number of the cut's upper range, and highlight groups of a range of the gene and of that range of the cut.
+ */
+async function madeByRule(state, index, edge) {
+  const { combineSteps } = await import('../assets/js/app/state/managers/field/combined-categories.js');
+  const { cutSteps } = await import('../assets/js/app/state/managers/field/numeric-cut.js');
+  const { finishSteps } = await import('../assets/js/app/analysis/shared/concurrency-utils.js');
+  const { categoricalStorageForCodes } = await import('../assets/js/data/categorical-storage-contract.js');
+  const gene = state.varData.fields[index];
+  const codes = new Uint8Array(state.pointCount);
+  const { missingValue } = categoricalStorageForCodes(codes, 'the cut');
+  finishSteps(cutSteps(gene.values, [edge], codes, missingValue));
+  state.obsData.fields.push({ key: 'side', kind: 'category', loaded: true, categories: ['x', 'y'], codes: Uint8Array.from({ length: state.pointCount }, (_, cell) => cell % 2) });
+  const at = state.cutToNewField('var', index, { edges: [edge], categories: ['low', 'high'], codes, newKey: 'the cut' });
+  const { categories, parts, codes: pairs } = finishSteps(combineSteps([at, 0].map(place => state.obsData.fields[place]).map(field => ({ codes: field.codes, names: field.categories, labels: field.categories, places: [0, 1] }))));
+  state.combineToNewField([at, 0], { categories, parts, codes: pairs, newKey: 'both' });
+  state.tableToNewFields(at, { columns: [{ name: 'weight', kind: 'continuous', values: [null, 5] }], from: null });
+  state.setActiveVarField(index);
+  state.ensureHighlightPage();
+  state.addHighlightFromRange(index, edge + 0.5, 100, 'var');
+  state.addHighlightFromCategory(at, 1, 'obs');
+  const named = key => state.obsData.fields.find(field => field.key === key);
+  return {
+    labels: () => {
+      const [labels, both, weight] = ['the cut', 'both', 'weight'].map(named);
+      const said = Array.from(labels.codes, code => labels.categories[code] ?? null);
+      // What is made of the cut says the same of every cell.
+      assert.deepEqual(Array.from(both.codes, code => both.categories[code] ?? null), said.map((label, cell) => (label === null ? null : `${label} · ${cell % 2 === 0 ? 'x' : 'y'}`)));
+      assert.deepEqual(Array.from(weight.values), said.map(label => (label === 'high' ? 5 : NaN)));
+      return said;
+    },
+    groups: () => state.highlightPages.flatMap(page => page.highlightedGroups).map(group => Array.from(group.cellIndices)),
+  };
+}
+
+test('a category cut from a gene and highlights by its range follow the cells it is read for later, its gene held or not', async () => {
+  const { state, FULL, pick } = await partlyReadPage(3);
+  await pick(0);
+  const made = await madeByRule(state, 0, 0);
+  const above = cells => [...FULL.a.keys()].filter(cell => cell < cells && FULL.a[cell] > 0);
+  const expected = cells => FULL.a.map((value, cell) => (cell >= cells ? null : value > 0 ? 'high' : 'low'));
+  assert.deepEqual(made.labels(), expected(3));
+  assert.deepEqual(made.groups(), [above(3), above(3)]);
+  let said = 0;
+  state.on('field:changed', () => { said++; });
+  await state.readGenesForMoreCells(5);
+  assert.deepEqual(made.labels(), expected(5));
+  assert.deepEqual(made.groups(), [above(5), above(5)]);
+  assert.equal(said, 1, 'whoever lists the category hears it');
+  // The gene is no longer held (a session put back): it is loaded for them.
+  const gene = state.varData.fields[0];
+  await pick(1);
+  gene.loaded = false;
+  delete gene.values;
+  state._varFieldDataCache.delete('a');
+  // A cell hidden now is not highlighted, as where the range is brushed.
+  state.setCellVisibility([5], false);
+  await state.readGenesForMoreCells();
+  assert.deepEqual(made.labels(), expected(8));
+  assert.deepEqual(made.groups(), [above(8).filter(cell => cell !== 5), above(8).filter(cell => cell !== 5)]);
+});
+
+/** The page's own history: what the person made of the fields and the highlights as steps of it, by the functions given. */
+async function historyOf(state) {
+  const [{ createActionCatalog, defineAction }, { createActionDispatcher }, { createDomainRegistry, DOMAIN_IDS }, { historyActions }, { createHistoryController }, { createFieldOverlaysDomain }, { createHighlightsDomain }] = await Promise.all([
+    'actions/catalog.js', 'actions/dispatcher.js', 'actions/domains.js', 'actions/definitions/history.js', 'history/history.js', 'state/domains/field-overlays.js', 'state/domains/highlights.js',
+  ].map(path => import(`../assets/js/app/${path}`)));
+  const domains = createDomainRegistry();
+  const owners = {
+    'field-overlays': createFieldOverlaysDomain({ state, viewer: state.viewer, refreshUi: () => {} }),
+    highlights: createHighlightsDomain({ state, refreshUi: () => {} }),
+  };
+  const others = {};
+  for (const id of DOMAIN_IDS) domains.provide(id, owners[id] ?? { capture: () => others[id] ?? 0, restore: value => { others[id] = value; } });
+  const params = { type: 'object', additionalProperties: false, required: ['what'], properties: { what: { type: 'string' } } };
+  const dispatcher = createActionDispatcher({
+    catalog: createActionCatalog([...historyActions, defineAction({
+      type: 'person.did', title: 'Did', summary: 'A thing the person did.', group: 'T', params,
+      touches: ['field-overlays', 'highlights'], reads: [], effect: 'state', describe: ({ what }) => what, code: () => 'x()',
+    }), defineAction({
+      type: 'analysis.ran', title: 'Ran', summary: 'A thing computed on them.', group: 'T', params,
+      touches: ['analysis'], reads: ['field-overlays', 'highlights'], effect: 'state', describe: ({ what }) => what, code: () => 'x()',
+    })]),
+  });
+  let task = null;
+  dispatcher.provide('person.did', () => task());
+  dispatcher.provide('analysis.ran', () => { others.analysis = (others.analysis ?? 0) + 1; });
+  let n = 0;
+  const history = createHistoryController({
+    dispatcher, domains, dataset: { id: 'd', name: 'D', cellOrder: null },
+    newHistoryId: () => `t-00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`,
+  });
+  await history.startHistory();
+  return {
+    history,
+    dispatcher,
+    did: async (what, run) => {
+      task = run;
+      return (await dispatcher.dispatch('person.did', { what })).step;
+    },
+    ran: async what => (await dispatcher.dispatch('analysis.ran', { what })).step,
+    stale: async () => (await dispatcher.dispatch('history.stale', {})).outcome.stale.flatMap(entry => entry.reasons),
+  };
+}
+
+test('what is made of a gene follows it after an Undo, a Redo and a jump to every cell it is read for, and keeps what the person changed by hand', async () => {
+  const { state, FULL, pick } = await partlyReadPage(3);
+  await pick(0);
+  const { history, dispatcher, did, ran, stale } = await historyOf(state);
+  let made;
+  const first = await did('made', async () => { made = await madeByRule(state, 0, 0); });
+  const range = () => state.highlightPages[0].highlightedGroups[0];
+  const cut = () => state.obsData.fields.find(field => field.key === 'the cut');
+  const second = await did('taken out by hand', () => { state.replaceHighlightGroupCells(range().id, range().cellIndices.filter(cell => cell !== 0)); });
+  assert.deepEqual([made.groups(), range().known, cut()._operation.known], [[[2], [0, 2]], 3, 3]);
+  await ran('computed on three cells');
+  assert.deepEqual(await stale(), []);
+
+  // Read for more cells by the page itself: no step of the history, and what was computed on fewer cells is out of date.
+  await state.readGenesForMoreCells(5);
+  assert.deepEqual([made.groups(), range().known, cut()._operation.known], [[[2, 3], [0, 2, 3]], 5, 5]);
+  assert.equal((await did('nothing', () => {})), null, 'following is no change of the person\'s');
+  assert.deepEqual(await stale(), ['Highlights hold more cells since: a gene was read for more.']);
+  const third = await did('hidden from the range', () => { state.replaceHighlightGroupCells(range().id, range().cellIndices.filter(cell => cell !== 3)); });
+  const labels = () => [...history.active.steps.values()].map(step => step.label);
+  assert.deepEqual(labels().slice(1), ['made', 'taken out by hand', 'computed on three cells', 'hidden from the range']);
+
+  const all = { cut: FULL.a.map(value => (value > 0 ? 'high' : 'low')), high: [0, 2, 3, 5, 7] };
+  const holds = (group, said) => assert.deepEqual([made.labels(), made.groups(), range().known, cut()._operation.known], [all.cut, [group, all.high], 8, 8], said);
+  await state.readGenesForMoreCells();
+  holds([2, 5, 7], 'read on');
+  await dispatcher.dispatch('history.undo', {});
+  holds([2, 3, 5, 7], 'the step before the second change by hand, on every cell read since');
+  await ran('computed on every cell');
+  assert.equal((await stale()).length, 1, 'the one on three cells alone is out of date');
+  await dispatcher.dispatch('history.undo', {});
+  await dispatcher.dispatch('history.undo', {});
+  await dispatcher.dispatch('history.undo', {});
+  holds([0, 2, 3, 5, 7], 'the step that made it');
+  await dispatcher.dispatch('history.redo', {});
+  holds([2, 3, 5, 7], 'a Redo');
+  await history.setRecording(false);
+  assert.equal(history.pausedChanges(), null, 'nothing to keep of a pause in which the person changed nothing');
+  await history.setRecording(true);
+  await dispatcher.dispatch('history.jump', { step: third.id });
+  holds([2, 5, 7], 'a jump');
+  // A gene no view holds is loaded for them; one that cannot be read leaves them as the step has them.
+  await pick(1);
+  await dispatcher.dispatch('history.jump', { step: first.id });
+  holds([0, 2, 3, 5, 7], 'its gene put away');
+  assert.equal(second.label, 'taken out by hand');
+});
+
+test('a cell hidden as its gene\'s range was highlighted stays out of it after an Undo; one the gene was not read for goes in', async () => {
+  const { state, pick } = await partlyReadPage(4);
+  await pick(0);
+  state.setCellVisibility([0], false);
+  const { dispatcher, did } = await historyOf(state);
+  await did('made', () => { state.ensureHighlightPage(); state.addHighlightFromRange(0, 0.5, 100, 'var'); });
+  state.setCellVisibility([0], true);
+  const range = () => Array.from(state.highlightPages[0].highlightedGroups[0].cellIndices);
+  assert.deepEqual(range(), [2, 3]);
+  await did('another', () => { state.renameHighlightPage(state.highlightPages[0].id, 'Mine'); });
+  await state.readGenesForMoreCells();
+  await dispatcher.dispatch('history.undo', {});
+  assert.deepEqual(range(), [2, 3, 5, 7]);
+});
+
+test('a cut goes on following its gene once its categories were merged, deleted, grouped or copied', async () => {
+  const { state, FULL, pick } = await partlyReadPage(3);
+  await pick(0);
+  const { cutSteps } = await import('../assets/js/app/state/managers/field/numeric-cut.js');
+  const { finishSteps } = await import('../assets/js/app/analysis/shared/concurrency-utils.js');
+  const categories = ['none', 'some', 'much'];
+  const cut = newKey => {
+    const codes = new Uint8Array(state.pointCount);
+    finishSteps(cutSteps(state.varData.fields[0].values, [0, 3], codes, 255));
+    return state.cutToNewField('var', 0, { edges: [0, 3], categories, codes, newKey });
+  };
+  state.mergeCategoriesToNewField(cut('merged'), 1, 2, { editInPlace: true, mergedLabel: 'any' });
+  state.deleteCategoryToUnassigned(cut('deleted'), 0, { editInPlace: true, unassignedLabel: 'unassigned' });
+  state.groupCategoriesToNewField(cut('whole'), { groups: [{ label: 'little', members: [0, 1] }], restLabel: null, newKey: 'grouped' });
+  const named = key => state.obsData.fields.find(field => field.key === key && field._isDeleted !== true);
+  await state.duplicateField('obs', state.obsData.fields.indexOf(named('merged')), { newKey: 'copied' });
+  // Merged once more: each range is told through both.
+  const twice = state.obsData.fields.indexOf(named('copied'));
+  state.mergeCategoriesToNewField(twice, 0, 1, { editInPlace: true, mergedLabel: 'every' });
+  const said = key => Array.from(named(key).codes, code => named(key).categories[code] ?? null);
+  const as = (none, some, much, cells) => FULL.a.map((value, cell) => (cell >= cells ? null : value === 0 ? none : value <= 3 ? some : much));
+  const all = cells => ({ merged: as('none', 'any', 'any', cells), deleted: as('unassigned', 'some', 'much', cells), whole: as(...categories, cells), grouped: as('little', 'little', 'much', cells), copied: as('every', 'every', 'every', cells) });
+  const now = () => Object.fromEntries(['merged', 'deleted', 'whole', 'grouped', 'copied'].map(key => [key, said(key)]));
+  assert.deepEqual(now(), all(3));
+  await state.readGenesForMoreCells(6);
+  assert.deepEqual(now(), all(6));
+  await state.readGenesForMoreCells();
+  assert.deepEqual(now(), all(8));
+});
+
+test('a highlight of a category made one with another holds the cells of both, those read later too, and none taken out by hand', async () => {
+  const { state, FULL, pick } = await partlyReadPage(6);
+  await pick(0);
+  const { cutSteps } = await import('../assets/js/app/state/managers/field/numeric-cut.js');
+  const { finishSteps } = await import('../assets/js/app/analysis/shared/concurrency-utils.js');
+  const codes = new Uint8Array(state.pointCount);
+  finishSteps(cutSteps(state.varData.fields[0].values, [0, 3], codes, 255));
+  const cut = state.cutToNewField('var', 0, { edges: [0, 3], categories: ['none', 'some', 'much'], codes, newKey: 'cut' });
+  const where = (holds, cells) => FULL.a.flatMap((value, cell) => (cell < cells && holds(value) ? [cell] : []));
+  state.ensureHighlightPage();
+  state.addHighlightFromCategory(cut, 2, 'obs');
+  state.addHighlightFromCategory(cut, 0, 'obs');
+  const groups = () => state.getHighlightPages()[0].highlightedGroups.map(group => [group.label, Array.from(group.cellIndices), group.cellCount]);
+  const listed = (label, cells) => [label, cells, cells.length];
+  const [byHand] = where(value => value > 3, 6);
+  const [much] = state.getHighlightPages()[0].highlightedGroups;
+  state.replaceHighlightGroupCells(much.id, much.cellIndices.filter(cell => cell !== byHand));
+  state.mergeCategoriesToNewField(cut, 1, 2, { editInPlace: true, mergedLabel: 'any' });
+  const any = cells => where(value => value > 0, cells).filter(cell => cell !== byHand);
+  assert.deepEqual(groups(), [listed('cut: any', any(6)), listed('cut: none', where(value => value === 0, 6))]);
+  assert.equal(state.getHighlightedCellCountForPage(state.getActivePageId()), 5, 'the page counts them');
+  await state.readGenesForMoreCells();
+  assert.deepEqual(groups(), [listed('cut: any', any(8)), listed('cut: none', where(value => value === 0, 8))]);
+});
+
+test('what is made of a gene follows a value that was wrong until now, and keeps what was made of other values', async () => {
+  const { state, FULL, pick } = await partlyReadPage(8);
+  // A part of the matrix was missing: its cells read as zero.
+  const whole = FULL.a;
+  FULL.a = whole.map((value, cell) => (cell >= 6 ? 0 : value));
+  await pick(0);
+  const made = await madeByRule(state, 0, 0);
+  state.addHighlightFromRange(0, 0, 0.5, 'var');
+  const gene = state.varData.fields[0];
+  const known = Float32Array.from(whole);
+  assert.deepEqual(made.groups()[2], [1, 4, 6, 7]);
+  state._takeGeneValues(new Map([[gene.values, known]]));
+  assert.equal(gene.values, known);
+  assert.deepEqual(made.labels(), whole.map(value => (value > 0 ? 'high' : 'low')));
+  assert.deepEqual(made.groups(), [[0, 2, 3, 5, 7], [0, 2, 3, 5, 7], [1, 4, 6]]);
+  // Other values are shown now than it was made of: what it holds stays.
+  const [labels, groups] = [made.labels(), made.groups()];
+  const other = Float32Array.from(whole, value => value - 5);
+  gene.values = other;
+  state._takeGeneValues(new Map([[other, Float32Array.from(other, (value, cell) => (cell === 6 ? 3 : value))]]));
+  assert.deepEqual([made.labels(), made.groups()], [labels, groups]);
+});
+
+test('what is made of a gene follows its missing parts once they are there, its gene shown, put away or let go of', async () => {
+  for (const held of ['shown', 'put away', 'let go of']) {
+    const { state, FULL, pick } = await partlyReadPage(8);
+    const whole = FULL.a;
+    FULL.a = whole.map((value, cell) => (cell >= 6 ? 0 : value));
+    await pick(0);
+    // A category cut from a gene keeps its gene; a highlight of its range does not.
+    const made = held === 'shown' ? await madeByRule(state, 0, 0) : null;
+    if (made === null) {
+      state.ensureHighlightPage();
+      state.addHighlightFromRange(0, 0.5, 100, 'var');
+    }
+    state.addHighlightFromRange(0, 0, 0.5, 'var');
+    const groups = () => state.highlightPages.flatMap(page => page.highlightedGroups).map(group => Array.from(group.cellIndices));
+    assert.deepEqual([groups()[0], groups().at(-1)], [[0, 2, 3, 5], [1, 4, 6, 7]], held);
+    if (held !== 'shown') await pick(1);
+    if (held === 'let go of') state._varFieldDataCache.delete('a');
+    assert.equal(state.varData.fields[0].loaded, held === 'shown');
+    FULL.a = whole;
+    await state.readGenesAgain();
+    assert.deepEqual([groups()[0], groups().at(-1)], [[0, 2, 3, 5, 7], [1, 4, 6]], held);
+    if (made !== null) assert.deepEqual(made.labels(), whole.map(value => (value > 0 ? 'high' : 'low')));
+  }
+
+  // A cell taken out by hand once its gene is read again stays out, while another gene is still being read.
+  const page = await partlyReadPage(8);
+  const { state, FULL, pick } = page;
+  const whole = FULL.a;
+  FULL.a = whole.map((value, cell) => (cell >= 6 ? 0 : value));
+  state.ensureHighlightPage();
+  await pick(1);
+  state.addHighlightFromRange(1, 2, 100, 'var');
+  await pick(0);
+  state.addHighlightFromRange(0, 0.5, 100, 'var');
+  state._varFieldDataCache.delete('b');
+  const ofA = state.highlightPages[0].highlightedGroups[1];
+  FULL.a = whole;
+  page.hold = {
+    then(goOn) {
+      page.hold = null;
+      assert.deepEqual(Array.from(ofA.cellIndices), [0, 2, 3, 5, 7]);
+      ofA.cellIndices = ofA.cellIndices.filter(cell => cell !== 7);
+      goOn();
+    },
+  };
+  await state.readGenesAgain();
+  assert.equal(page.hold, null, 'the other gene was read');
+  assert.deepEqual(Array.from(ofA.cellIndices), [0, 2, 3, 5]);
+});
+
+test('genes read for more cells reach the gene of a kept view alone and a copy of one', async () => {
+  const { state, FULL, pick, first } = await partlyReadPage(3);
+  await pick(0);
+  state._resetViewContexts();
+  state.createViewFromSource('live', 'snap_1');
+  state.dimensionManager.copyViewLayout('live', 'snap_1');
+  state.setActiveView('snap_1');
+  await pick(2);
+  state.setActiveView('live');
+  assert.equal(state.varData.fields[2].loaded, false, 'the live view does not hold the kept view\'s gene');
+  // A copy shares its gene's values.
+  const { key, values } = state.varData.fields[0];
+  state.varData.fields.push({ key: 'a copy', kind: 'continuous', loaded: true, values, _isUserDefined: true, _userDefinedId: 'copy_1', _sourceField: { kind: 'gene-expression', sourceKey: key } });
+  await state.readGenesForMoreCells(6);
+  assert.deepEqual(Array.from(state.viewContexts.get('snap_1').varData.fields[2].values), first('c', 6));
+  assert.equal(state.varData.fields[3].values, state.varData.fields[0].values, 'one array still');
+  assert.deepEqual(Array.from(state.varData.fields[3].values), first('a', 6));
+  await state.readGenesForMoreCells();
+  state.setActiveView('snap_1');
+  assert.deepEqual(Array.from(state.varData.fields[2].values), FULL.c);
+});
+
+test('a gene whose read ends after genes were read for more cells is read on before it lands; one read ahead of the others does not speak for them', async () => {
+  const page = await partlyReadPage(3);
+  const { state, pick, first } = page;
+  await pick(0);
+  let release;
+  page.hold = new Promise(resolve => { release = resolve; });
+  const late = pick(1);
+  await until(() => page.reads.includes('b'), 'the second gene is being read');
+  await state.readGenesForMoreCells(6);
+  release();
+  assert.deepEqual(await late, first('b', 6));
+  assert.equal(state.getGeneSample().cells, 6, 'what was read before does not lower what is read now');
+  // The reader has read further than the genes held are filled.
+  page.hold = null;
+  let ahead;
+  const readRows = state.varFieldLoader.readRows;
+  state.varFieldLoader.readRows = async (field, rows, options) => {
+    if (ahead === undefined) {
+      ahead = null;
+      const values = Array.from((await state.ensureVarFieldLoaded(2, { silent: true })).values);
+      ahead = { values, all: state.getGeneSample().cells, own: state.geneSampleOfField(state.varData.fields[2]) };
+    }
+    return readRows(field, rows, options);
+  };
+  await state.readGenesForMoreCells();
+  assert.deepEqual(ahead, { values: page.FULL.c, all: 6, own: null });
+  assert.equal(state.getGeneSample(), null);
+});
+
+test('a gene that could not be filled says the cells it has, and is filled when it is next asked for', async () => {
+  const page = await partlyReadPage(3);
+  const { state, FULL, pick, first } = page;
+  await pick(0);
+  page.fail = new Error('The host did not answer.');
+  await state.readGenesForMoreCells();
+  assert.deepEqual(Array.from(state.varData.fields[0].values), first('a', 3));
+  assert.equal(state.geneSampleOfField(state.getActiveField()).cells, 3);
+  page.fail = null;
+  await pick(1);
+  assert.deepEqual(await pick(0), FULL.a);
+});
+
+test('genes read again reach a copy of a gene and one put away as its sparse form; where they cannot be read, only what is shown keeps the values before', async () => {
+  const { DataState } = await import('../assets/js/app/state/core/data-state.js');
+  const { createInMemoryDimensionManager } = await import('../assets/js/data/dimension-manager.js');
+  const { noteColumnForm, sparseFormOf } = await import('../assets/js/data/column-forms.js');
+  const cells = 40;
+  const state = new DataState(null, null);
+  state.viewer = new Proxy({ getViewLayout: () => ({ mode: 'grid' }) }, { get: (target, key) => (Object.hasOwn(target, key) ? target[key] : () => {}) });
+  state.pointCount = cells;
+  state.dimensionManager = createInMemoryDimensionManager({ positions: new Float32Array(2 * cells), dimension: 2 });
+  state.activeDimensionLevel = 2;
+  state.cellVisibilityMask = new Uint8Array(cells).fill(1);
+  state.categoryTransparency = new Uint8Array(cells).fill(1);
+  state.colorsArray = new Uint8Array(4 * cells);
+  state.obsData = { fields: [] };
+  // What the file answers: `value` in the last cell, 0 in every other; a sparse form is kept beside each column, as the reader's.
+  let value = 1;
+  const column = () => {
+    const values = new Float32Array(cells);
+    values[cells - 1] = value;
+    return noteColumnForm(values, sparseFormOf(values));
+  };
+  const reads = [];
+  const descriptors = ['g', 'h', 'i'].map(key => ({ key, kind: 'continuous', path: `var/${key}` }));
+  state._varFieldDescriptors = descriptors;
+  state.varData = { fields: descriptors.map(descriptor => ({ ...descriptor, loaded: false })) };
+  state.varFieldLoader = Object.assign(async ({ key }) => (reads.push(key), { values: column() }), {
+    readRows: async ({ key }) => {
+      if (value === null) throw new Error('the host went');
+      reads.push(key);
+      return column();
+    },
+    geneSampleOf: async () => null,
+    geneSample: () => null,
+  });
+  const last = field => field.values?.[cells - 1];
+  const show = async index => {
+    await state.ensureVarFieldLoaded(index, { silent: true });
+    state.setActiveVarField(index);
+    return last(state.varData.fields[index]);
+  };
+
+  assert.deepEqual([await show(0), await show(1)], [1, 1]);
+  const [g] = state.varData.fields;
+  assert.equal(g.loaded, false, 'put away: its form alone is kept');
+  await show(0);
+  const { fieldId } = await state.duplicateField('var', 0);
+  const copyOf = () => state.varData.fields.find(field => field._userDefinedId === fieldId);
+  await state.ensureVarFieldLoaded(state.varData.fields.indexOf(copyOf()), { silent: true });
+  await show(2);
+  assert.deepEqual([state.varData.fields[1].loaded, last(copyOf())], [false, 1]);
+  // Made again from its sparse form, a gene and its copy hold an array each.
+  state.varData.fields[0].values = column();
+
+  value = 5;
+  reads.length = 0;
+  await state.readGenesAgain();
+  assert.equal(reads.includes('h'), false, 'the one put away is read when it is chosen');
+  assert.deepEqual([last(state.varData.fields[2]), last(copyOf()), await show(1), await show(0)], [5, 5, 5, 5]);
+
+  value = null;
+  await assert.rejects(state.readGenesAgain(), /the host went/);
+  assert.deepEqual([last(state.varData.fields[0]), state.varData.fields[1].loaded], [5, false]);
+  value = 7;
+  assert.equal(await show(1), 7, 'read, for it was let go of');
 });
 
 test('the gene sample is sized by the link or by decoding its chunks here, whichever takes longer', async () => {
@@ -1174,8 +1688,8 @@ test('a store on this machine (a loopback host, a local file) reads its first ge
 /**
  * Openings measured while this machine is busy (another browser starting,
  * a run ending beside it): `slowRead`, the
- * opening's small reads and then one slowed past three round trips, so it
- * counts as transfer and its rate as the link's (`bandwidthMeasured`);
+ * opening's small reads and then a longer one slowed past three round trips,
+ * so it counts as transfer and its rate as the link's (`bandwidthMeasured`);
  * `slowTurns`, small reads of which most waited
  * (a round trip under load far above the usual, its first
  * gene's many waves of requests priced past the gene time; this fixture's
@@ -1183,7 +1697,7 @@ test('a store on this machine (a loopback host, a local file) reads its first ge
  * time; measured: 23_decisions_partial_reading.md).
  */
 const CONTENDED_OPENINGS = {
-  slowRead: [...Array.from({ length: 8 }, () => ({ bytes: 30, ms: 3 })), { bytes: 300, ms: 30 }],
+  slowRead: [...Array.from({ length: 8 }, () => ({ bytes: 30, ms: 3 })), { bytes: 15_000, ms: 1_500 }],
   slowTurns: [...Array.from({ length: 3 }, () => ({ bytes: 30, ms: 3 })), ...Array.from({ length: 8 }, () => ({ bytes: 30, ms: 12_000 }))],
 };
 
@@ -1202,7 +1716,7 @@ test('a busy machine never samples a store on this machine: a loopback host or a
   const gene = geneOf(values, 7);
   for (const [name, reads] of Object.entries(CONTENDED_OPENINGS)) {
     const measured = openingMeasuredLink(REMOTE_POLICY, reads).snapshot();
-    assert.equal(measured.bandwidthMeasured, true, `${name}: a delivery counted as keeping the link full`);
+    assert.equal(measured.bandwidthMeasured, name === 'slowRead', `${name}: a long delivery counts as keeping the link full, small answers that waited never`);
     if (name === 'slowRead') assert.ok(measured.bytesPerMs < LOCAL_POLICY.bytesPerMs / 1000, `${name}: measured far below a disk (${measured.bytesPerMs} B/ms)`);
     else assert.ok(measured.loadedLatencyMs > 100 * measured.latencyMs, `${name}: a round trip under load far past the shortest (${measured.loadedLatencyMs} ms)`);
     // Across a network the same measurement is the link: a sample, sized by the gene time.
@@ -1222,6 +1736,18 @@ test('a busy machine never samples a store on this machine: a loopback host or a
       for (let i = 0; i < N_OBS; i++) assert.equal(read.column[i], gene[read.cells[i]], `${name}, ${label}: open cell ${i}`);
     }
   }
+  // The time said for reading genes for more cells is the link's as measured at either address: a tunnel to another
+  // machine is a loopback host too, and a read of half a minute is never said to take a second.
+  const reader = new AnnDataReader();
+  await reader.open(await openZarr(countingStore(tree).store, { decodedChunkCacheBytes: 0 }), {
+    format: ZARR_FORMAT, name: 'atlas.zarr', link: openingMeasuredLink(REMOTE_POLICY, CONTENDED_OPENINGS.slowRead), hostLink: seed('https://s3.us-west-2.amazonaws.com'), cellSubset: { mode: 'auto' },
+  });
+  const across = await reader.geneSampleCost('X', N_OBS);
+  reader._hostLink = seed('http://127.0.0.1:8765');
+  const tunnelled = await reader.geneSampleCost('X', N_OBS);
+  assert.ok(across.ms > 0);
+  assert.equal(tunnelled.ms, across.ms);
+  reader.close();
 });
 
 /**
@@ -1416,6 +1942,39 @@ test('an analysis about to read genes holds the sample still: the top-up stops, 
   const asked = other.readGenesForMoreCells(50_000);
   assert.equal(other.holdGeneSample(), null, 'a person\'s growth is not held');
   assert.equal(await asked, null, 'every open cell read, as asked');
+});
+
+test('what computes on genes waits while they are read for no cell, and goes on with the cells they are read for', async () => {
+  // A matrix read after its map: the reader answers once it holds rows, and the page then takes the genes in.
+  const { state } = await toppingState({ cells: 0, of: 50_000 });
+  const arrival = Promise.withResolvers();
+  const loader = state.varFieldLoader;
+  const asked = [];
+  loader.geneSampleOf = async (_field, { held = false, signal = null } = {}) => {
+    asked.push({ held, signal });
+    if (held) {
+      await arrival.promise;
+      void state.readGenesForMoreCells(20_000);
+    }
+    return { cells: 20_000, of: 50_000 };
+  };
+  const stop = new AbortController();
+  const waiting = state.whenGenesHeld(stop.signal);
+  assert.notEqual(waiting, null);
+  let through = false;
+  void waiting.then(() => { through = true; });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(through, false, 'genes are read for no cell yet');
+  assert.deepEqual(asked, [{ held: true, signal: stop.signal }]);
+  arrival.resolve();
+  await waiting;
+  assert.equal(state.getGeneSample().cells, 20_000);
+  assert.equal(state.getGeneSampleGrowth(), null, 'the cells stay as they are now');
+  assert.equal(state.whenGenesHeld(), null, 'nothing to wait for: the caller goes on in the same turn');
+  // A matrix that cannot be read ends the wait with why.
+  const { state: unread } = await toppingState({ cells: 0, of: 50_000 });
+  unread.varFieldLoader.geneSampleOf = async () => { throw new RangeError('cut short'); };
+  await assert.rejects(unread.whenGenesHeld(), /cut short/);
 });
 
 test('a gene asked for never waits behind the top-up: its step stops at once, keeping what it read, and the steps go on after the gene', async () => {

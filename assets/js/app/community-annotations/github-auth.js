@@ -9,11 +9,15 @@
  *   through the shared sign-in store (`data/sources/auth/token-store.js`;
  *   never `localStorage`): a reload keeps the sign-in until the token
  *   expires, then it is forgotten
- * - Accepts a token only for a sign-in this tab started: `signIn()` keeps a
- *   random state in the tab's `sessionStorage` and names it in the address
- *   GitHub returns to (`#cellucid_github_state=…`, which the worker keeps);
- *   a callback whose state is not that one is refused, so a link carrying
- *   someone else's token cannot sign this tab in as them (login CSRF)
+ * - Sends the worker the page's site and path only, with a random state in
+ *   the fragment (`#cellucid_github_state=…`, which the worker keeps):
+ *   `signIn()` keeps the state and the whole address (what is open, and any
+ *   access key its link carries) in the tab's `sessionStorage`, and the head
+ *   script (`app/ui/core/auth-fragment-init.js`) puts the address back when
+ *   the answer arrives
+ * - Accepts a token only for a sign-in this tab started: an answer whose
+ *   state is not the one kept is refused, so a link carrying someone else's
+ *   token cannot sign this tab in as them (login CSRF)
  * - Sign out revokes the token at GitHub through the worker
  *   (`${WORKER_ORIGIN}/auth/revoke`), then forgets it
  * - Fetches user identity from `${WORKER_ORIGIN}/auth/user`
@@ -29,7 +33,6 @@ import {
   readSignIn,
   removeSignIn,
   setSignInExpiry,
-  takeSignInPending,
   writeSignIn,
   writeSignInPending,
 } from '../../data/sources/auth/token-store.js';
@@ -48,13 +51,14 @@ import {
   WORKER_CONTRACT_VERSION,
   WORKER_ENDPOINTS,
   WORKER_SERVICE,
-  scrubAuthFragment,
 } from './worker-contract.js';
 import {
+  WORKER_INCOMPATIBLE,
   WORKER_RESPONSE_CUT,
   WORKER_UNREACHABLE,
   defaultWorkerTransport,
   requestWorker,
+  workerAnswerFailure,
 } from './worker-request.js';
 
 /** The deployed Worker (`wrangler.community-annotations.jsonc`), on its custom domain. */
@@ -64,40 +68,23 @@ const DEFAULT_WORKER_ORIGIN = 'https://api.cellucid.com';
 const SIGN_IN_NAME = 'github-app';
 
 /**
- * The state of the sign-in this tab started (`signIn`), in the tab's
- * `sessionStorage` until GitHub's answer comes back, and the fragment field
- * that carries it there and back (the worker keeps every field of the
- * return address that is not one of its own).
+ * What the tab keeps of the sign-in it started (`signIn`: its state and the
+ * address it left), in its `sessionStorage` until GitHub's answer comes back,
+ * and the fragment field that carries the state there and back (the worker
+ * keeps every field of the return address that is not one of its own).
  */
 export const SIGN_IN_STATE_STORAGE_KEY = 'cellucid:github-app-auth:pending';
 export const SIGN_IN_STATE_PARAM = 'cellucid_github_state';
 
-/** A new state (128 random bits) for the sign-in this tab starts, kept in the tab's sign-in store. */
-function beginSignInState() {
+/** A new state (128 random bits) for the sign-in that leaves `address`, both kept in the tab's sign-in store. */
+function beginSignIn(address) {
   const state = randomHex(16);
   try {
-    writeSignInPending(SIGN_IN_NAME, state);
+    writeSignInPending(SIGN_IN_NAME, { state, address });
   } catch (cause) {
     throw storageFailure('keep the state of', cause);
   }
   return state;
-}
-
-/** The state of the sign-in this tab started, taken (one answer per sign-in), or null. */
-function takeSignInState() {
-  return takeSignInPending(SIGN_IN_NAME);
-}
-
-/** A fragment (no `#`) without its state field: what is left, and the state when it was there exactly once. */
-function takeStateField(hash) {
-  const kept = [];
-  const states = [];
-  for (const segment of hash.split('&')) {
-    const [name, value] = [...new URLSearchParams(segment).entries()][0] ?? [null, null];
-    if (name === SIGN_IN_STATE_PARAM) states.push(value);
-    else kept.push(segment);
-  }
-  return { hash: kept.join('&'), kept: kept.length, state: states.length === 1 ? states[0] : null };
 }
 
 /** The caller stopped a GitHub authentication request: a cancellation naming its address. */
@@ -111,7 +98,7 @@ function createAuthSupersededError(cause = undefined) {
   const error = new Error(
     'GitHub authentication request belongs to a superseded session'
   );
-  error.code = 'GITHUB_AUTH_SUPERSEDED';
+  error.code = 'github-sign-in-superseded';
   if (cause !== undefined) error.cause = cause;
   return error;
 }
@@ -122,15 +109,15 @@ function assertExactHttpOrigin(raw, label) {
     !raw ||
     /^\s|\s$/.test(raw)
   ) {
-    throw new Error(`${label} must be an exact nonblank HTTP(S) origin`);
+    throw Object.assign(new Error(`${label} must be an exact nonblank HTTP(S) origin`), { code: 'github-origin' });
   }
   let url;
   try {
     url = new URL(raw);
   } catch (cause) {
-    const error = new Error(
+    const error = Object.assign(new Error(
       `${label} must be an exact nonblank HTTP(S) origin`
-    );
+    ), { code: 'github-origin' });
     error.cause = cause;
     throw error;
   }
@@ -140,7 +127,7 @@ function assertExactHttpOrigin(raw, label) {
     url.password ||
     raw !== url.origin
   ) {
-    throw new Error(`${label} must be an exact nonblank HTTP(S) origin`);
+    throw Object.assign(new Error(`${label} must be an exact nonblank HTTP(S) origin`), { code: 'github-origin' });
   }
   return raw;
 }
@@ -149,34 +136,18 @@ function storageFailure(operation, cause) {
   const error = new Error(
     `The tab's sign-in store could not ${operation} the GitHub annotation session`
   );
-  error.code = 'GITHUB_AUTH_STORAGE_FAILED';
+  error.code = 'github-sign-in-storage-failed';
   error.cause = cause;
   return error;
-}
-
-function assertWorkerErrorDocument(value, label) {
-  if (
-    !value ||
-    typeof value !== 'object' ||
-    Array.isArray(value) ||
-    Object.keys(value).length !== 1 ||
-    !Object.hasOwn(value, 'error') ||
-    typeof value.error !== 'string' ||
-    !value.error ||
-    /^\s|\s$/.test(value.error) ||
-    Array.from(value.error).length > 4096
-  ) {
-    throw new Error(`${label} must contain exactly one exact error string`);
-  }
-  return value.error;
 }
 
 /**
  * The Worker's root document, checked against this client: the service
  * and contract version first, so a Worker of another version is named as
- * such (`GITHUB_WORKER_OUTDATED` for an older one, which its owner must
- * redeploy; a newer one asks for a reload of Cellucid), then the exact
- * route inventory of contract `WORKER_CONTRACT_VERSION`.
+ * such (`github-worker-outdated` for an older one, which its owner must
+ * redeploy; `github-worker-newer` asks for a reload of Cellucid), then the
+ * exact route inventory of contract `WORKER_CONTRACT_VERSION`. Anything else
+ * is `github-worker-foreign`; every one is of the kind `WORKER_INCOMPATIBLE`.
  */
 function assertWorkerCompatibilityDocument(value, origin) {
   if (
@@ -187,9 +158,9 @@ function assertWorkerCompatibilityDocument(value, origin) {
     value.service !== WORKER_SERVICE ||
     !Number.isSafeInteger(value.contractVersion)
   ) {
-    throw createWorkerIncompatibleError(
+    throw createForeignWorkerError(
       origin,
-      new Error('The service at the Worker origin does not identify as the Cellucid GitHub Worker')
+      Object.assign(new Error('The service at the Worker origin does not identify as the Cellucid GitHub Worker'), { code: 'github-worker-identity' })
     );
   }
   if (value.contractVersion < WORKER_CONTRACT_VERSION) {
@@ -199,7 +170,8 @@ function assertWorkerCompatibilityDocument(value, origin) {
       `(contract ${WORKER_CONTRACT_VERSION}); its owner must redeploy the Worker. ` +
       'No GitHub token was sent.'
     );
-    error.code = 'GITHUB_WORKER_OUTDATED';
+    error.code = 'github-worker-outdated';
+    error.kind = WORKER_INCOMPATIBLE;
     error.origin = origin;
     error.workerContractVersion = value.contractVersion;
     throw error;
@@ -211,7 +183,8 @@ function assertWorkerCompatibilityDocument(value, origin) {
       `(contract ${WORKER_CONTRACT_VERSION}). Reload Cellucid to use it. ` +
       'No GitHub token was sent.'
     );
-    error.code = 'GITHUB_WORKER_INCOMPATIBLE';
+    error.code = 'github-worker-newer';
+    error.kind = WORKER_INCOMPATIBLE;
     error.origin = origin;
     error.workerContractVersion = value.contractVersion;
     throw error;
@@ -227,22 +200,23 @@ function assertWorkerCompatibilityDocument(value, origin) {
       value.endpoints.length !== WORKER_ENDPOINTS.length ||
       value.endpoints.some((endpoint, index) => endpoint !== WORKER_ENDPOINTS[index])
     ) {
-      throw new Error('GitHub worker endpoint inventory does not match this Cellucid client');
+      throw Object.assign(new Error('GitHub worker endpoint inventory does not match this Cellucid client'), { code: 'github-worker-endpoints' });
     }
   } catch (cause) {
-    throw createWorkerIncompatibleError(origin, cause);
+    throw createForeignWorkerError(origin, cause);
   }
   return value;
 }
 
-function createWorkerIncompatibleError(origin, cause) {
+function createForeignWorkerError(origin, cause) {
   const error = new Error(
     `The GitHub community annotation service at ${origin} is not compatible ` +
     'with this Cellucid client. No GitHub token was sent and sign-in was not ' +
     'started.\n\nDeploy the current Cellucid Worker, verify its root endpoint ' +
     'inventory, and ensure this site origin is present in ALLOWED_ORIGINS.'
   );
-  error.code = 'GITHUB_WORKER_INCOMPATIBLE';
+  error.code = 'github-worker-foreign';
+  error.kind = WORKER_INCOMPATIBLE;
   error.origin = origin;
   error.cause = cause;
   return error;
@@ -263,7 +237,7 @@ export function getGitHubWorkerOrigin() {
     );
   } catch (cause) {
     const err = new Error('Invalid GitHub worker origin override. Refusing to continue.');
-    err.code = 'GITHUB_WORKER_ORIGIN_INVALID';
+    err.code = 'github-worker-origin-invalid';
     err.cause = cause;
     throw err;
   }
@@ -277,7 +251,7 @@ export function getGitHubWorkerOrigin() {
       `Expected: ${DEFAULT_WORKER_ORIGIN}\n\n` +
       'Refusing to use an untrusted auth proxy to prevent token exfiltration.'
     );
-    err.code = 'GITHUB_WORKER_ORIGIN_UNTRUSTED';
+    err.code = 'github-worker-origin-untrusted';
     err.origin = overrideOrigin;
     throw err;
   }
@@ -315,14 +289,16 @@ function removeSessionItem() {
  * One JSON request to the Worker through the app's one transport
  * (`worker-request.js`: stall timeouts from the measured link, never a total
  * deadline; the request budget the Worker relays; retries of transient
- * answers). A non-2xx answer throws the Worker's `{error}` sentence with its
- * `status`; a request the caller stopped throws a cancellation.
+ * answers). An answer that is no success throws what it is
+ * (`workerAnswerFailure`, with its `status`); a request the caller stopped
+ * throws a cancellation.
  *
  * @param {string} url
  * @param {{method?: string, headers?: Record<string, string>|null, body?: unknown,
- *   signal?: AbortSignal|null, transport?: object|null}} [options]
+ *   signal?: AbortSignal|null, transport?: object|null,
+ *   onWait?: ((wait: {text: string}|null) => void)|null}} [options]
  *   `transport`: the Worker transport (tests give a virtual clock); the
- *   origin's own by default
+ *   origin's own by default; `onWait`: told when the request waits, and why
  */
 async function fetchJson(url, {
   method = 'GET',
@@ -330,8 +306,10 @@ async function fetchJson(url, {
   body = null,
   signal = null,
   transport = null,
+  onWait = null,
 } = {}) {
-  const origin = new URL(url).origin;
+  const { origin, pathname } = new URL(url);
+  const label = `${method} ${pathname}`;
   let answer;
   try {
     answer = await requestWorker(
@@ -344,7 +322,7 @@ async function fetchJson(url, {
         cache: 'no-store',
         credentials: 'omit',
       },
-      { signal, label: `${method} ${new URL(url).pathname}`, origin }
+      { signal, label, origin, onWait }
     );
   } catch (err) {
     if (isCancellation(err) || signal?.aborted) throw requestCancelled(url, err);
@@ -352,33 +330,23 @@ async function fetchJson(url, {
     throw err;
   }
   const { response: res, text } = answer;
-  let responseJson;
+  const failure = workerAnswerFailure(res, text, { origin, label });
+  if (failure !== null) throw Object.assign(failure, { url });
   try {
-    if (!text) throw new Error('empty response body');
-    responseJson = parseExactJson(text, {
+    if (!text) throw Object.assign(new Error('empty response body'), { code: 'answer-empty' });
+    return parseExactJson(text, {
       path: `GitHub annotation endpoint ${url}`,
     });
   } catch (cause) {
     const error = new Error(
       `GitHub annotation endpoint returned invalid JSON: ${cause?.message || cause}`
     );
-    error.code = 'GITHUB_AUTH_RESPONSE_INVALID';
+    error.code = 'github-answer-json';
     error.status = res.status;
     error.url = url;
     error.cause = cause;
     throw error;
   }
-  if (!res.ok) {
-    const msg = assertWorkerErrorDocument(
-      responseJson,
-      `GitHub annotation endpoint ${url} error response`
-    );
-    const err = new Error(msg);
-    err.status = res.status;
-    err.url = url;
-    throw err;
-  }
-  return responseJson;
 }
 
 function getGitHubLoginUrl(workerOrigin = null) {
@@ -397,10 +365,10 @@ export function toGitHubUserKey(user) {
 
 function assertStoredGitHubUser(user) {
   if (!user || typeof user !== 'object' || Array.isArray(user)) {
-    throw new Error('Stored GitHub user must be an object');
+    throw Object.assign(new Error('Stored GitHub user must be an object'), { code: 'github-stored-user' });
   }
   if (!Number.isSafeInteger(user.id) || user.id < 1) {
-    throw new Error('Stored GitHub user id must be a positive safe integer');
+    throw Object.assign(new Error('Stored GitHub user id must be a positive safe integer'), { code: 'github-user-id' });
   }
   assertGitHubLogin(user.login, 'Stored GitHub user login');
   if (
@@ -408,7 +376,7 @@ function assertStoredGitHubUser(user) {
     !Object.hasOwn(user, 'id') ||
     !Object.hasOwn(user, 'login')
   ) {
-    throw new Error('Stored GitHub user must contain exactly id and login');
+    throw Object.assign(new Error('Stored GitHub user must contain exactly id and login'), { code: 'github-user-keys' });
   }
   return user;
 }
@@ -426,7 +394,7 @@ function assertGitHubLogin(login, label) {
     Array.from(login).length > 64 ||
     !isCanonicalGitHubAccount(login)
   ) {
-    throw new Error(`${label} must be an exact nonblank string`);
+    throw Object.assign(new Error(`${label} must be an exact nonblank string`), { code: 'github-exact-text' });
   }
   return login;
 }
@@ -440,16 +408,16 @@ function assertGitHubLogin(login, label) {
 function assertCollectionPage(document, page, label, projectItem, identityOf) {
   requireExactObjectKeys(document, ['items', 'nextPage'], label);
   if (!Array.isArray(document.items)) {
-    throw new Error(`${label} items must be an array`);
+    throw Object.assign(new Error(`${label} items must be an array`), { code: 'github-list-items' });
   }
   if (document.nextPage !== null && document.nextPage !== page + 1) {
-    throw new Error(`${label} nextPage must be ${page + 1} or null`);
+    throw Object.assign(new Error(`${label} nextPage must be ${page + 1} or null`), { code: 'github-list-next-page' });
   }
   const seen = new Set();
   const items = document.items.map((item, index) => {
     const projected = projectItem(item, index);
     for (const key of identityOf(projected)) {
-      if (seen.has(key)) throw new Error(`${label} contains duplicate entries`);
+      if (seen.has(key)) throw Object.assign(new Error(`${label} contains duplicate entries`), { code: 'github-list-twice' });
       seen.add(key);
     }
     return projected;
@@ -464,9 +432,9 @@ function projectInstallation(installation, index) {
     `GitHub installation ${index}`
   );
   if (!Number.isSafeInteger(installation.id) || installation.id < 1) {
-    throw new Error(
+    throw Object.assign(new Error(
       `GitHub installation ${index} id must be a positive safe integer`
-    );
+    ), { code: 'github-installation-id' });
   }
   requireExactObjectKeys(
     installation.account,
@@ -482,7 +450,7 @@ function projectInstallation(installation, index) {
 
 function assertRepositoryFullName(fullName, label) {
   if (!isCanonicalGitHubRepositoryFullName(fullName)) {
-    throw new Error(`${label} must be an exact owner/repository name`);
+    throw Object.assign(new Error(`${label} must be an exact owner/repository name`), { code: 'github-repository-name' });
   }
   return fullName;
 }
@@ -494,18 +462,18 @@ function projectRepository(repository, index) {
     `GitHub installation repository ${index}`
   );
   if (!Number.isSafeInteger(repository.id) || repository.id < 1) {
-    throw new Error(
+    throw Object.assign(new Error(
       `GitHub installation repository ${index} id must be a positive safe integer`
-    );
+    ), { code: 'github-installation-repository-id' });
   }
   const fullName = assertRepositoryFullName(
     repository.full_name,
     `GitHub installation repository ${index} full_name`
   );
   if (typeof repository.private !== 'boolean') {
-    throw new Error(
+    throw Object.assign(new Error(
       `GitHub installation repository ${index} private must be boolean`
-    );
+    ), { code: 'github-repository-private-flag' });
   }
   return { id: repository.id, full_name: fullName, private: repository.private };
 }
@@ -513,7 +481,7 @@ function projectRepository(repository, index) {
 function validateAuthFragment(params) {
   const flags = params.getAll(AUTH_FLAG_PARAM);
   if (flags.length !== 1 || flags[0] !== '1') {
-    throw new Error('GitHub auth callback flag must occur once with value "1"');
+    throw Object.assign(new Error('GitHub auth callback flag must occur once with value "1"'), { code: 'github-callback-flag' });
   }
   const tokens = params.getAll(AUTH_TOKEN_PARAM);
   const lifetimes = params.getAll(AUTH_TOKEN_EXPIRES_PARAM);
@@ -524,73 +492,26 @@ function validateAuthFragment(params) {
     (tokens.length === 0) === (errors.length === 0) ||
     lifetimes.length !== tokens.length
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       'GitHub auth callback must contain exactly one token with its lifetime, or one error'
-    );
+    ), { code: 'github-callback-parts' });
   }
   const token = tokens.length ? tokens[0] : null;
   const error = errors.length ? errors[0] : null;
   if (token !== null && (!token || /^\s|\s$/.test(token))) {
-    throw new Error('GitHub auth callback token must be an exact nonblank string');
+    throw Object.assign(new Error('GitHub auth callback token must be an exact nonblank string'), { code: 'github-callback-token' });
   }
   const expiresIn = lifetimes.length ? Number(lifetimes[0]) : null;
   if (
     expiresIn !== null &&
     (!/^[1-9][0-9]*$/.test(lifetimes[0]) || !Number.isSafeInteger(expiresIn))
   ) {
-    throw new Error('GitHub auth callback token lifetime must be a positive whole number of seconds');
+    throw Object.assign(new Error('GitHub auth callback token lifetime must be a positive whole number of seconds'), { code: 'github-callback-lifetime' });
   }
   if (error !== null && (!error || /^\s|\s$/.test(error))) {
-    throw new Error('GitHub auth callback error must be an exact nonblank string');
+    throw Object.assign(new Error('GitHub auth callback error must be an exact nonblank string'), { code: 'github-callback-error' });
   }
   return { token, expiresIn, error };
-}
-
-function readAuthResultFromUrl(urlString) {
-  if (typeof window === 'undefined') return null;
-  const candidate =
-    urlString === null || urlString === undefined || urlString === ''
-      ? window.location?.href
-      : urlString;
-  if (typeof candidate !== 'string') {
-    throw new Error('GitHub auth callback URL must be a string');
-  }
-  const href = candidate;
-  if (!href) return null;
-
-  /** @type {URL} */
-  let url;
-  try {
-    url = new URL(href);
-  } catch (cause) {
-    const error = new Error('GitHub auth callback URL is invalid');
-    error.cause = cause;
-    throw error;
-  }
-
-  const hash = String(url.hash || '').replace(/^#/, '');
-  if (!hash) return null;
-
-  const {
-    ownsFragment,
-    cleanedHash,
-    hasRetainedSegments,
-  } = scrubAuthFragment(hash);
-  if (!ownsFragment) return null;
-
-  const params = new URLSearchParams(hash);
-  const retained = hasRetainedSegments ? takeStateField(cleanedHash) : { hash: '', kept: 0, state: null };
-  // Every other segment is kept byte for byte (an empty one too); a fragment that held only the state goes.
-  const cleanedUrl =
-    `${url.origin}${url.pathname}${url.search}` +
-    `${retained.kept > 0 ? `#${retained.hash}` : ''}`;
-
-  try {
-    const { token, expiresIn, error } = validateAuthFragment(params);
-    return { token, expiresIn, error, state: retained.state, cleanedUrl, validationError: null };
-  } catch (validationError) {
-    return { token: null, expiresIn: null, error: null, state: null, cleanedUrl, validationError };
-  }
 }
 
 export class GitHubAuthSession extends EventEmitter {
@@ -603,7 +524,7 @@ export class GitHubAuthSession extends EventEmitter {
     super();
     this._transport = transport;
     if (typeof AbortController !== 'function') {
-      throw new Error('AbortController is required for GitHub annotation requests');
+      throw Object.assign(new Error('AbortController is required for GitHub annotation requests'), { code: 'abort-controller-unavailable' });
     }
     this._requestGeneration = 0;
     this._generationAbort = new AbortController();
@@ -757,10 +678,10 @@ export class GitHubAuthSession extends EventEmitter {
         !session.token ||
         /^\s|\s$/.test(session.token)
       ) {
-        throw new Error('Stored GitHub token must be an exact nonblank string');
+        throw Object.assign(new Error('Stored GitHub token must be an exact nonblank string'), { code: 'github-stored-token' });
       }
       if (!Number.isSafeInteger(session.expiresAt) || session.expiresAt <= Date.now()) {
-        throw new Error('Stored GitHub token has expired');
+        throw Object.assign(new Error('Stored GitHub token has expired'), { code: 'github-token-expired' });
       }
       token = session.token;
       expiresAt = session.expiresAt;
@@ -787,9 +708,9 @@ export class GitHubAuthSession extends EventEmitter {
       /^\s|\s$/.test(token) ||
       !Number.isSafeInteger(expiresAt)
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         'GitHub auth session requires one exact token, its expiry and user identity'
-      );
+      ), { code: 'github-session-parts' });
     }
     writeSessionItem(
       JSON.stringify({
@@ -825,7 +746,7 @@ export class GitHubAuthSession extends EventEmitter {
     });
   }
 
-  async _verifyWorkerForOwner(owner) {
+  async _verifyWorkerForOwner(owner, onWait = null) {
     const workerOrigin = this.getWorkerOrigin();
     if (this._verifiedWorkerOrigin === workerOrigin) {
       this._assertRequestOwnerCurrent(owner);
@@ -837,21 +758,24 @@ export class GitHubAuthSession extends EventEmitter {
         transport: this._transport,
         method: 'GET',
         signal: owner.signal,
+        onWait,
       });
     } catch (error) {
       this._assertRequestOwnerCurrent(owner, error);
-      // Not reached, cut off or failing (a 5xx) is what it is; an answer
-      // that is not the Worker's root document is an incompatible service.
+      // Not reached, cut off, failing (a 5xx) or a web page in its place is
+      // what it is; an answer that is not the Worker's root document is an
+      // incompatible service.
       if (
         isCancellation(error) ||
-        error?.code === 'GITHUB_AUTH_SUPERSEDED' ||
+        error?.code === 'github-sign-in-superseded' ||
         error?.code === WORKER_UNREACHABLE ||
         error?.code === WORKER_RESPONSE_CUT ||
+        error?.kind === WORKER_INCOMPATIBLE ||
         error?.status >= 500
       ) {
         throw error;
       }
-      throw createWorkerIncompatibleError(workerOrigin, error);
+      throw createForeignWorkerError(workerOrigin, error);
     }
     this._assertRequestOwnerCurrent(owner);
     assertWorkerCompatibilityDocument(response, workerOrigin);
@@ -899,10 +823,10 @@ export class GitHubAuthSession extends EventEmitter {
     return this._token !== null && this._user !== null;
   }
 
-  async ensureWorkerCompatible({ signal = null } = {}) {
+  async ensureWorkerCompatible({ signal = null, onWait = null } = {}) {
     const owner = this._createRequestOwner(signal);
     try {
-      await this._verifyWorkerForOwner(owner);
+      await this._verifyWorkerForOwner(owner, onWait);
       return true;
     } finally {
       owner.cleanup();
@@ -911,10 +835,10 @@ export class GitHubAuthSession extends EventEmitter {
 
   async _acceptToken(token, expiresIn) {
     if (typeof token !== 'string' || !token || /^\s|\s$/.test(token)) {
-      throw new Error('Missing or inexact GitHub token');
+      throw Object.assign(new Error('Missing or inexact GitHub token'), { code: 'github-token-text' });
     }
     if (!Number.isSafeInteger(expiresIn) || expiresIn < 1) {
-      throw new Error('A GitHub token needs its lifetime');
+      throw Object.assign(new Error('A GitHub token needs its lifetime'), { code: 'github-token-lifetime' });
     }
     const expiresAt = Date.now() + expiresIn * 1000;
 
@@ -937,84 +861,55 @@ export class GitHubAuthSession extends EventEmitter {
     }
   }
 
-  async completeSignInFromRedirect({ url = null } = {}) {
-    if (typeof window === 'undefined') throw new Error('GitHub login requires a browser context');
-    // The head script (`app/ui/core/auth-fragment-init.js`) took the sign-in's
-    // fragment out of the address before anything else ran; it is read once.
-    let callbackUrl = url;
-    const taken = window.cellucidGitHubAuthFragment;
-    if (callbackUrl === null && typeof taken === 'string') {
-      delete window.cellucidGitHubAuthFragment;
-      callbackUrl = `${window.location.origin}${window.location.pathname}${window.location.search}${taken}`;
-    }
-    const result = readAuthResultFromUrl(callbackUrl);
-    if (!result) return null;
-    // One answer per sign-in started: the state is taken whatever the answer.
-    const started = takeSignInState();
+  /**
+   * Adopt the answer of the sign-in this tab started, when the page was opened
+   * by one: the head script (`app/ui/core/auth-fragment-init.js`) took it out
+   * of the address, and put the tab's own address back, before anything else
+   * ran. It is read once.
+   *
+   * @returns {Promise<{token: string, user: object}|null>} null when the page was opened by no sign-in
+   */
+  async completeSignInFromRedirect() {
+    if (typeof window === 'undefined') throw Object.assign(new Error('GitHub login requires a browser context'), { code: 'github-login-browser' });
+    const taken = window.cellucidGitHubSignIn;
+    if (taken === undefined) return null;
+    delete window.cellucidGitHubSignIn;
 
-    if (result.cleanedUrl) {
-      if (typeof window.history?.replaceState !== 'function') {
-        throw new Error('History.replaceState is required to remove the GitHub token fragment');
-      }
-      window.history.replaceState(
-        window.history.state,
-        '',
-        result.cleanedUrl
-      );
-    }
-
-    if (result.validationError) {
-      throw result.validationError;
-    }
-
-    if (result.error) {
-      const err = new Error(result.error);
-      err.code = 'GITHUB_AUTH_ERROR';
-      throw err;
-    }
-
-    if (!result.token) {
-      const err = new Error('Missing GitHub token');
-      err.code = 'GITHUB_AUTH_MISSING_TOKEN';
-      throw err;
-    }
-
-    if (started === null || result.state !== started) {
+    // First of all: nothing an answer to another sign-in says is used, or shown.
+    if (!taken.startedHere) {
       const err = new Error(
         'This GitHub sign-in was not started in this tab, so it was not used: a link can carry ' +
-        'someone else\'s sign-in. Sign in again from Community annotation.'
+        'someone else\'s sign-in. With your data open here, sign in again from Community annotation.'
       );
-      err.code = 'GITHUB_AUTH_NOT_STARTED_HERE';
+      err.code = 'github-sign-in-not-started-here';
+      throw err;
+    }
+
+    const result = validateAuthFragment(new URLSearchParams(taken.answer));
+    if (result.error) {
+      const err = new Error(result.error);
+      err.code = 'github-sign-in-refused';
       throw err;
     }
 
     return this._acceptToken(result.token, result.expiresIn);
   }
 
-  async signIn({ returnTo = null, signal = null } = {}) {
-    if (typeof window === 'undefined') throw new Error('GitHub login requires a browser context');
+  /**
+   * Leave for GitHub to sign in. The worker is told the page's site and path,
+   * and a fresh state in the fragment; the address itself (what is open, and
+   * any access key its link carries) stays in this tab, which is back at it
+   * when the answer arrives.
+   *
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<string>} The worker's address the tab leaves for
+   */
+  async signIn({ signal = null } = {}) {
+    if (typeof window === 'undefined') throw Object.assign(new Error('GitHub login requires a browser context'), { code: 'github-login-browser' });
     const ownerSignal = requireSignalOrNull(signal, 'GitHub authentication request signal');
-    const workerOrigin = this.getWorkerOrigin();
-    const rawHash = String(window.location.hash || '').replace(/^#/, '');
-    const retainedFragment = rawHash
-      ? scrubAuthFragment(rawHash)
-      : { cleanedHash: '', hasRetainedSegments: false };
-    const rt = returnTo === null
-      ? (
-        `${window.location.origin}${window.location.pathname}${window.location.search}` +
-        (
-          retainedFragment.hasRetainedSegments
-            ? `#${retainedFragment.cleanedHash}`
-            : ''
-        )
-      )
-      : returnTo;
-    if (typeof rt !== 'string' || !rt || /^\s|\s$/.test(rt)) {
-      throw new Error('GitHub sign-in returnTo must be an exact nonblank URL');
-    }
-    const url = new URL(getGitHubLoginUrl(workerOrigin));
+    const url = new URL(getGitHubLoginUrl(this.getWorkerOrigin()));
     if (typeof window.location.assign !== 'function') {
-      throw new Error('GitHub sign-in requires location.assign()');
+      throw Object.assign(new Error('GitHub sign-in requires location.assign()'), { code: 'github-sign-in-assign' });
     }
     this._advanceRequestGeneration();
     const owner = this._createRequestOwner(
@@ -1025,12 +920,10 @@ export class GitHubAuthSession extends EventEmitter {
     try {
       await this._verifyWorkerForOwner(owner);
       this._assertRequestOwnerCurrent(owner);
-      // The return address names a fresh state in its fragment (every other
-      // part of it kept byte for byte); the answer is taken only with it.
-      const state = beginSignInState();
-      const cut = rt.indexOf('#');
-      const kept = cut === -1 ? '' : takeStateField(rt.slice(cut + 1)).hash;
-      url.searchParams.set('return_to', `${cut === -1 ? rt : rt.slice(0, cut)}#${kept === '' ? '' : `${kept}&`}${SIGN_IN_STATE_PARAM}=${state}`);
+      // The address as it is now, not as it was at the click: another dataset may have opened since.
+      const { origin, pathname, href } = window.location;
+      const state = beginSignIn(href);
+      url.searchParams.set('return_to', `${origin}${pathname}#${SIGN_IN_STATE_PARAM}=${state}`);
       window.location.assign(url.toString());
       return url.toString();
     } finally {
@@ -1104,14 +997,14 @@ export class GitHubAuthSession extends EventEmitter {
    * listing read page by page can shift while it is read: an item seen on
    * two pages is kept once, as the later page has it).
    */
-  async _listCollection({ path, method, body = null, signal, label, projectItem, identityOf }) {
+  async _listCollection({ path, method, body = null, signal, onWait, label, projectItem, identityOf }) {
     const token = this._token;
-    if (!token) throw new Error('Not signed in');
+    if (!token) throw Object.assign(new Error('Not signed in'), { code: 'github-sign-in-needed' });
     const owner = this._createRequestOwner(signal);
     const workerOrigin = this.getWorkerOrigin();
     try {
       if (this._verifiedWorkerOrigin !== workerOrigin) {
-        await this._verifyWorkerForOwner(owner);
+        await this._verifyWorkerForOwner(owner, onWait);
       }
       const byId = new Map();
       for (let page = 1; page !== null;) {
@@ -1125,6 +1018,7 @@ export class GitHubAuthSession extends EventEmitter {
               : { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
             body,
             signal: owner.signal,
+            onWait,
           });
         } catch (error) {
           this._assertRequestOwnerCurrent(owner, error);
@@ -1144,11 +1038,12 @@ export class GitHubAuthSession extends EventEmitter {
     }
   }
 
-  async listInstallations({ signal = null } = {}) {
+  async listInstallations({ signal = null, onWait = null } = {}) {
     const installations = await this._listCollection({
       path: '/auth/installations',
       method: 'GET',
       signal,
+      onWait,
       label: 'GitHub installations endpoint',
       projectItem: projectInstallation,
       identityOf: (item) => [`id:${item.id}`, `account:${item.account.login.toLowerCase()}`],
@@ -1156,16 +1051,17 @@ export class GitHubAuthSession extends EventEmitter {
     return { installations };
   }
 
-  async listInstallationRepos(installationId, { signal = null } = {}) {
-    if (!this._token) throw new Error('Not signed in');
+  async listInstallationRepos(installationId, { signal = null, onWait = null } = {}) {
+    if (!this._token) throw Object.assign(new Error('Not signed in'), { code: 'github-sign-in-needed' });
     if (!Number.isSafeInteger(installationId) || installationId < 1) {
-      throw new Error('Invalid installation_id');
+      throw Object.assign(new Error('Invalid installation_id'), { code: 'github-installation-id' });
     }
     const repositories = await this._listCollection({
       path: '/auth/installation-repos',
       method: 'POST',
       body: { installation_id: installationId },
       signal,
+      onWait,
       label: 'GitHub installation repositories endpoint',
       projectItem: projectRepository,
       identityOf: (item) => [`id:${item.id}`, `name:${item.full_name.toLowerCase()}`],

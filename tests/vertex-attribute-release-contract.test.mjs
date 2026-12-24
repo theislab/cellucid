@@ -94,5 +94,5 @@ test('releaseVertexAttribute points the attribute at its holder, disables it and
     ['disableVertexAttribArray', 3],
     ['bindBuffer', gl.ARRAY_BUFFER, null],
   ]);
-  assert.throws(() => releaseVertexAttribute(gl, 3, null), /never onto none/);
+  assert.throws(() => releaseVertexAttribute(gl, 3, null), { code: 'gl-attribute-release' });
 });

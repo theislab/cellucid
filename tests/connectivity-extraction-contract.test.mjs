@@ -79,7 +79,7 @@ test('dense direct connectivity requires exact weighted symmetry; its diagonal i
         0, -0.5,
         -0.5, 0,
       ]),
-      /weights.*non-negative/i,
+      { code: 'connectivity-weights-negative' },
     ],
     [
       'directed',
@@ -87,7 +87,7 @@ test('dense direct connectivity requires exact weighted symmetry; its diagonal i
         0, 1,
         0, 0,
       ]),
-      /exactly symmetric/i,
+      { code: 'connectivity-not-symmetric' },
     ],
     [
       'non-finite',
@@ -95,7 +95,7 @@ test('dense direct connectivity requires exact weighted symmetry; its diagonal i
         0, Number.NaN,
         Number.NaN, 0,
       ]),
-      /all be finite/i,
+      { code: 'connectivity-weights-finite' },
     ],
   ];
   for (const [name, matrix, expectedError] of invalid) {
@@ -136,7 +136,7 @@ test('sparse direct connectivity is exact, canonical, and non-mutating', async t
         indices: [1, 0],
         indptr: [0, 1, 2],
       }),
-      /weights.*exactly symmetric/i,
+      { code: 'connectivity-not-symmetric' },
     ],
     [
       'directed',
@@ -145,7 +145,7 @@ test('sparse direct connectivity is exact, canonical, and non-mutating', async t
         indices: [1],
         indptr: [0, 1, 1],
       }),
-      /exactly symmetric/i,
+      { code: 'connectivity-not-symmetric' },
     ],
     [
       'duplicate coordinate',
@@ -154,7 +154,7 @@ test('sparse direct connectivity is exact, canonical, and non-mutating', async t
         indices: [1, 1, 0],
         indptr: [0, 2, 3],
       }),
-      /duplicate.*coordinate/i,
+      { code: 'connectivity-duplicate' },
     ],
     [
       'non-finite',
@@ -163,7 +163,7 @@ test('sparse direct connectivity is exact, canonical, and non-mutating', async t
         indices: [1, 0],
         indptr: [0, 1, 2],
       }),
-      /all be finite/i,
+      { code: 'connectivity-weights-finite' },
     ],
   ];
   for (const [name, candidate, expectedError] of invalid) {
@@ -184,7 +184,7 @@ test('sparse direct connectivity is exact, canonical, and non-mutating', async t
     delete candidate.data;
     assert.throws(
       () => extractConnectivityEdges(candidate, 2),
-      /data.*required/i
+      { code: 'connectivity-sparse-data-required' }
     );
   });
 
@@ -225,7 +225,7 @@ test('sparse direct connectivity is exact, canonical, and non-mutating', async t
         }),
         2
       ),
-      /duplicate coordinate/i
+      { code: 'connectivity-duplicate' }
     );
   });
 
@@ -239,7 +239,7 @@ test('sparse direct connectivity is exact, canonical, and non-mutating', async t
         }),
         2
       ),
-      /pointers.*span|monotonic/i
+      { code: 'connectivity-pointers' }
     );
   });
 });
@@ -312,7 +312,7 @@ test('H5AD and Zarr open without reading the graph and refuse an inexact one whe
         0, -0.5,
         -0.5, 0,
       ]),
-      /weights.*non-negative/i,
+      { code: 'connectivity-weights-negative' },
     ],
     [
       'directed',
@@ -320,7 +320,7 @@ test('H5AD and Zarr open without reading the graph and refuse an inexact one whe
         0, 1,
         0, 0,
       ]),
-      /exactly symmetric/i,
+      { code: 'connectivity-not-symmetric' },
     ],
     [
       'malformed sparse storage',
@@ -330,12 +330,12 @@ test('H5AD and Zarr open without reading the graph and refuse an inexact one whe
         data: Float32Array.from([1, 1]),
         indices: Int32Array.from([1, 0]),
       },
-      /storage.*invalid|pointer/i,
+      { code: 'connectivity-storage-length' },
     ],
     [
       'undefined connectivity response',
       undefined,
-      /exact null.*matrix object/i,
+      { code: 'connectivity-loader-answer' },
     ],
   ];
   for (const format of ['h5ad', 'zarr']) {
@@ -472,7 +472,7 @@ test('symmetry is checked entry by entry in one pass, in CSR and CSC, unsorted l
     assert.deepEqual(edgeWeightsOf(edges), edgeWeightsFrom([2, 3]), format);
     assert.deepEqual(Array.from(graph.indices), before, `${format}: the input is not changed`);
   }
-  const asymmetric = /exactly symmetric/;
+  const asymmetric = { code: 'connectivity-not-symmetric' };
   // An upper entry without its partner.
   assert.throws(() => extractConnectivityEdges(csr([0, 1, 1, 1], [1], [2]), 3), asymmetric);
   // A lower entry without its partner.
@@ -483,7 +483,7 @@ test('symmetry is checked entry by entry in one pass, in CSR and CSC, unsorted l
   const zero = extractConnectivityEdges(csr([0, 2, 3, 3], [1, 2, 0], [2, 0, 2]), 3);
   assert.deepEqual([Array.from(edgeListOf(zero).sources), Array.from(edgeListOf(zero).destinations)], [[0], [1]]);
   // A duplicate coordinate, even unsorted.
-  assert.throws(() => extractConnectivityEdges(csr([0, 2, 3, 3], [1, 1, 0], [2, 2, 2]), 3), /duplicate coordinate/);
+  assert.throws(() => extractConnectivityEdges(csr([0, 2, 3, 3], [1, 1, 0], [2, 2, 2]), 3), { code: 'connectivity-duplicate' });
 });
 
 test('a self-loop is no edge: a unit diagonal (Seurat SNN) is left out, in dense, CSR and CSC alike', () => {
@@ -552,7 +552,7 @@ test('a graph read line by line gives the same edges as the graph held whole, on
     yield { start: 0, end: 1, pointers: [0, 1], indices: Int32Array.of(1), data: Float32Array.of(1) };
     yield { start: 1, end: 2, pointers: [0, 0], indices: new Int32Array(0), data: new Float32Array(0) };
   }
-  await assert.rejects(connectivityEdgesFromLines({ nnz: 1, float32: true, slabs: broken() }, 2), /exactly symmetric/);
+  await assert.rejects(connectivityEdgesFromLines({ nnz: 1, float32: true, slabs: broken() }, 2), { code: 'connectivity-not-symmetric' });
 });
 
 test('the edges are the forward adjacency: 8 bytes an edge and 4 a cell held, the build counted in the working set while it runs and released however it ends', async () => {
@@ -597,7 +597,7 @@ test('the edges are the forward adjacency: 8 bytes an edge and 4 a cell held, th
     yield { start: 0, end: 1, pointers: [0, 1], indices: Int32Array.of(1), data: Float32Array.of(1) };
     yield { start: 1, end: 2, pointers: [0, 0], indices: new Int32Array(0), data: new Float32Array(0) };
   }
-  await assert.rejects(connectivityEdgesFromLines({ nnz: 1, float32: true, slabs: broken() }, 2), /exactly symmetric/);
+  await assert.rejects(connectivityEdgesFromLines({ nnz: 1, float32: true, slabs: broken() }, 2), { code: 'connectivity-not-symmetric' });
   assert.equal(memoryReport().workingSet['graph build'], undefined);
   // float64 weights: exact strengths of their own, the weights let go.
   const wide = await connectivityEdgesFromLines({ nnz: indices.length, float32: false, slabs: (async function* () {
@@ -625,5 +625,5 @@ test('a graph whose build needs more than the device allows is refused before an
       return Promise.reject(error);
     }
   })();
-  return assert.rejects(refused, error => error.code === 'TOO_LARGE' && error.bytes === plan.build && /3\.\d GB to build/.test(error.message));
+  return assert.rejects(refused, { code: 'graph-build-too-large', bytes: plan.build });
 });

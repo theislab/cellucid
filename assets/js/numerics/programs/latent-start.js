@@ -52,8 +52,8 @@ import { KernelRefusal } from '../refusal.js';
 import { exampleLatent, rowUnitOf, unitRowEnd, unitRowFirst } from './neighbor-exact.js';
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'latent-start': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'latent-start': ${words}`), { code });
 }
 
 /** Whether row `i` of a latent of `d` columns holds a number in every column. */
@@ -69,10 +69,10 @@ export const LATENT_START = defineProgram({
 
   shape(params, lengths) {
     const { d, dim, least } = params;
-    if (!Number.isSafeInteger(d) || d < 1) refuse(`d is ${String(d)}, not a whole number of 1 or more.`);
-    if (dim !== 1 && dim !== 2 && dim !== 3) refuse(`a start has 1, 2 or 3 dimensions, not ${String(dim)}.`);
-    if (least !== 0 && least !== dim) refuse(`least is ${String(least)}: a start needs a component for every one of its dimensions (${dim}) or places the axes the latent lacks otherwise (0).`);
-    if (!Number.isSafeInteger(lengths.latent) || lengths.latent % d !== 0) refuse(`the latent holds ${formatCountOf(lengths.latent ?? 0, 'value')}, not whole rows of ${d}.`);
+    if (!Number.isSafeInteger(d) || d < 1) refuse('latent-start-d', `d is ${String(d)}, not a whole number of 1 or more.`);
+    if (dim !== 1 && dim !== 2 && dim !== 3) refuse('latent-start-dimensions', `a start has 1, 2 or 3 dimensions, not ${String(dim)}.`);
+    if (least !== 0 && least !== dim) refuse('latent-start-least', `least is ${String(least)}: a start needs a component for every one of its dimensions (${dim}) or places the axes the latent lacks otherwise (0).`);
+    if (!Number.isSafeInteger(lengths.latent) || lengths.latent % d !== 0) refuse('latent-start-latent-length', `the latent holds ${formatCountOf(lengths.latent ?? 0, 'value')}, not whole rows of ${d}.`);
     if (d < dim) throw new KernelRefusal('latent-too-narrow', { columns: d, dimensions: dim });
     const n = lengths.latent / d;
     const rowUnit = rowUnitOf(n);

@@ -79,9 +79,9 @@ export async function moveTo(page, depth) {
 /** The label of the head step of the history shown, and how many steps lead to it. */
 export function headOf(page) {
   return page.evaluate(() => {
-    const tracker = window._cellucidHistories.current().active;
+    const history = window._cellucidHistories.current().active;
     let depth = 0;
-    for (let id = tracker.headId; tracker.steps.get(id).parent !== null; id = tracker.steps.get(id).parent) depth++;
-    return { label: tracker.steps.get(tracker.headId).label, depth };
+    for (let id = history.headId; history.steps.get(id).parent !== null; id = history.steps.get(id).parent) depth++;
+    return { label: history.steps.get(history.headId).label, depth };
   });
 }

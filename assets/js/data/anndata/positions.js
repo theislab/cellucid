@@ -10,16 +10,17 @@
  */
 
 import { allocateTypedArray } from '../../utils/large-arrays.js';
+import { ContractError } from '../../utils/errors.js';
 
 /** Distinct-or-repeated whole positions within `[0, extent)`, as an array. */
 export function requirePositions(values, extent, label) {
   if (!Array.isArray(values) && !ArrayBuffer.isView(values)) {
-    throw new TypeError(`${label} positions must be an array`);
+    throw new ContractError('cell-positions-type', `${label} positions must be an array`);
   }
   const positions = Array.from(values, Number);
   for (const position of positions) {
     if (!Number.isSafeInteger(position) || position < 0 || position >= extent) {
-      throw new RangeError(`${label} ${String(position)} is outside [0, ${extent})`);
+      throw Object.assign(new RangeError(`${label} ${String(position)} is outside [0, ${extent})`), { code: 'cell-position-outside' });
     }
   }
   return positions;
@@ -39,7 +40,7 @@ export function requirePositions(values, extent, label) {
  */
 export function requireDistinctCells(values, extent, label) {
   if (!Array.isArray(values) && !ArrayBuffer.isView(values)) {
-    throw new TypeError(`${label} cell row positions must be an array`);
+    throw new ContractError('cell-positions-type', `${label} cell row positions must be an array`);
   }
   const cells = allocateTypedArray(Uint32Array, values.length, `${label} cell subset`);
   let ascending = true;
@@ -47,7 +48,7 @@ export function requireDistinctCells(values, extent, label) {
   for (let k = 0; k < values.length; k++) {
     const position = Number(values[k]);
     if (!Number.isSafeInteger(position) || position < 0 || position >= extent) {
-      throw new RangeError(`${label} cell row ${String(values[k])} is outside [0, ${extent})`);
+      throw Object.assign(new RangeError(`${label} cell row ${String(values[k])} is outside [0, ${extent})`), { code: 'cell-position-outside' });
     }
     if (position <= previous) ascending = false;
     previous = position;
@@ -56,7 +57,7 @@ export function requireDistinctCells(values, extent, label) {
   if (!ascending) {
     const seen = allocateTypedArray(Uint8Array, extent, `${label} cell subset`);
     for (let k = 0; k < cells.length; k++) {
-      if (seen[cells[k]] === 1) throw new RangeError(`A cell subset of ${label} names a cell more than once`);
+      if (seen[cells[k]] === 1) throw Object.assign(new RangeError(`A cell subset of ${label} names a cell more than once`), { code: 'cell-position-twice' });
       seen[cells[k]] = 1;
     }
   }

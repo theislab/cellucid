@@ -1,16 +1,4 @@
 {
-  "examples": [
-    {
-      "cells": [
-        0
-      ],
-      "visible": false
-    },
-    {
-      "cells": null,
-      "visible": false
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

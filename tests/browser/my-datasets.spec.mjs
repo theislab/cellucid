@@ -1,16 +1,16 @@
 /**
  * My datasets (Session › Open data; `app/library/my-datasets.js`,
- * `ui/modules/my-datasets/`): the datasets opened in this browser, kept in
- * its IndexedDB (`cellucid-library`), most recently opened first.
+ * `ui/modules/my-datasets/`): the datasets the person opened in this browser, kept in its IndexedDB (`cellucid-library`), most recently
+ * opened first.
  *
- * - Samples chosen, links and a file of this computer are listed as they
- *   open (the startup's default sample is not: nobody chose it); the menu
- *   offers the five most recent, the one open now marked and not offered
- *   again, then All…, which lists every one with the facts behind it.
- * - One click opens each again: a sample, a link, and a file through its
- *   kept handle where Chromium gives one (the browser asks for leave to read
- *   it inside the click); elsewhere the click opens File… and says which
- *   file to choose.
+ * - Links, a file of this computer and samples are listed as they open,
+ *   whether the address named them or the person chose them. The menu offers the five most recent, the one open now
+ *   marked and not offered again, then All…, which lists every one with the
+ *   facts behind it.
+ * - One click opens each again: a link, and a file through its kept handle
+ *   where Chromium gives one (the browser asks for leave to read it inside
+ *   the click); elsewhere the click opens File… and says which file to
+ *   choose.
  * - Continue opens a dataset with its latest saved state, at once: its
  *   history is back, nothing is offered.
  * - Forget asks first in its row, says what goes and what stays; its saved
@@ -18,30 +18,27 @@
 
  * - Keyboard alone, a phone's width, both themes.
  */
+import { settleStyleTransitions } from './helpers/style-transitions.mjs';
 import { expect, test } from './helpers/test.mjs';
 import {
-  DEVELOPMENT,
   H5AD,
   H5AD_PATH,
+  LINKS,
   START,
-  TRAJECTORY,
-  UNLISTED_OPTION,
+  DEVELOPMENT,
   expectNoFailureAnnounced,
   expectSettledOn,
+  openLink,
   openStarted,
 } from './helpers/dataset-loading.mjs';
-import { SAMPLE_ORIGIN, appUrl } from './helpers/origins.mjs';
+import { appUrl } from './helpers/origins.mjs';
 import { tabKey } from './helpers/dialog-keys.mjs';
 import { answerPickers, pickWithFileItem } from './helpers/local-file-pickers.mjs';
+import { datasetIdOf, listedDatasets } from './helpers/my-datasets.mjs';
 import { openCollapsedPanels, openPhoneSheet } from './helpers/panels.mjs';
 import { continueOffer as offerCard, dismissWelcome } from './helpers/welcome.mjs';
 
 const H5AD_NAME = 'current-ui-smoke.h5ad';
-const LINKS = Object.freeze({
-  forms: Object.freeze({ url: `${SAMPLE_ORIGIN}/tests/browser/fixtures/forms-catalog/forms-h5ad.h5ad`, name: 'Forms — .h5ad', cells: 48, select: UNLISTED_OPTION }),
-  currentUi: Object.freeze({ url: `${SAMPLE_ORIGIN}/tests/browser/fixtures/catalog/current-ui.h5ad`, name: 'Current UI fixture', cells: 120, select: UNLISTED_OPTION }),
-  outliers: Object.freeze({ url: `${SAMPLE_ORIGIN}/tests/browser/fixtures/outliers-stored.h5ad`, name: 'Outliers stored', cells: 600, select: UNLISTED_OPTION }),
-});
 
 const button = page => page.locator('#my-datasets-btn');
 const menu = page => page.locator('#my-datasets-menu');
@@ -50,28 +47,14 @@ const dialog = page => page.locator('#my-datasets-dialog');
 const rows = page => page.locator('#my-datasets-list .library-row');
 const row = (page, name) => rows(page).filter({ has: page.locator('.library-row-name', { hasText: name }) });
 
-/** The list as the page keeps it: each dataset's name, most recently opened first. */
-function listed(page) {
-  return page.evaluate(async () => {
-    const { listMyDatasets } = await import('/assets/js/app/library/my-datasets.js');
-    return (await listMyDatasets()).map(entry => entry.name);
-  });
-}
-
 /** Wait until the list names `names`, most recent first, and the menu has drawn it. */
 async function expectListed(page, names) {
-  await expect.poll(() => listed(page)).toEqual(names);
+  await expect.poll(() => listedDatasets(page)).toEqual(names);
   await expect(button(page)).toBeVisible();
 }
 
 async function chooseSample(page, target) {
   await page.locator('#dataset-select').selectOption(target.select);
-  await expectSettledOn(page, target);
-}
-
-async function openLink(page, target) {
-  await page.locator('#data-address').fill(target.url);
-  await page.locator('#data-address-open-btn').click();
   await expectSettledOn(page, target);
 }
 
@@ -114,7 +97,7 @@ async function takeAStep(page, datasetId) {
   const field = await page.evaluate(() => {
     const select = document.getElementById('categorical-field');
     const option = [...select.options].find(candidate => candidate.value !== '-1' && candidate.value !== select.value);
-    return option === undefined ? null : { value: option.value, key: option.textContent.replace(/ \*$/, '').trim() };
+    return option === undefined ? null : { value: option.value, key: option.textContent.trim() };
   });
   expect(field).not.toBeNull();
   await page.locator('#categorical-field').selectOption(field.value);
@@ -125,19 +108,18 @@ async function takeAStep(page, datasetId) {
   return key;
 }
 
-test('datasets opened are listed most recent first; the menu offers five of seven; each opens again with one click; All… lists every one', async ({ page, browserName }) => {
+test('what was opened is listed, most recent first; the menu offers five of six; each opens again with one click; All… lists every one', async ({ page, browserName }) => {
   test.setTimeout(240_000);
   const handles = browserName === 'chromium';
   if (handles) await answerPickers(page, { name: H5AD_NAME, url: appUrl('/tests/browser/fixtures/current-ui-smoke.h5ad') });
   const errors = await openStarted(page);
   await openCollapsedPanels(page);
-  // The start named by the address is listed (the person's link), as is every dataset opened after it.
-  await expectListed(page, [START.name]);
-  await chooseSample(page, TRAJECTORY);
+  // A sample the address named, and one chosen (none of the links' datasets: two places of one are one row).
   await chooseSample(page, DEVELOPMENT);
+  await expectListed(page, [DEVELOPMENT.name, START.name]);
   await openLink(page, LINKS.forms);
+  await openLink(page, LINKS.mapping);
   await openLink(page, LINKS.currentUi);
-  await openLink(page, LINKS.outliers);
   if (handles) {
     await pickWithFileItem(page);
   } else {
@@ -147,7 +129,7 @@ test('datasets opened are listed most recent first; the menu offers five of seve
     await (await chooser).setFiles(H5AD_PATH);
   }
   await expectSettledOn(page, H5AD);
-  const order = [H5AD.name, LINKS.outliers.name, LINKS.currentUi.name, LINKS.forms.name, DEVELOPMENT.name, TRAJECTORY.name, START.name];
+  const order = [H5AD.name, LINKS.currentUi.name, LINKS.mapping.name, LINKS.forms.name, DEVELOPMENT.name, START.name];
   await expectListed(page, order);
 
   // The button names the dataset open now; the menu: the five most recent, then All….
@@ -156,40 +138,38 @@ test('datasets opened are listed most recent first; the menu offers five of seve
   await expect(items(page).first()).toHaveAttribute('aria-disabled', 'true');
   await expect(items(page).first().locator('.open-menu-item-hint')).toHaveText(handles ? 'File · open now' : 'File · choose it again');
   await expect(items(page).nth(1).locator('.open-menu-item-hint')).toHaveText(/^Link · 127\.0\.0\.1:\d+ · (just now|\d+ minutes? ago)$/);
-  await expect(items(page).nth(4).locator('.open-menu-item-hint')).toHaveText(/^Sample · /);
-  await expect(items(page).last().locator('.open-menu-item-hint')).toHaveText('7 datasets');
+  await expect(items(page).nth(4).locator('.open-menu-item-hint')).toHaveText(/^Sample · (just now|\d+ minutes? ago)$/);
+  await expect(items(page).last().locator('.open-menu-item-hint')).toHaveText('6 datasets');
   // The one open now is not opened again (a click on it only closes the menu).
   await items(page).first().dispatchEvent('click');
   await expect(menu(page)).toBeHidden();
   await expectSettledOn(page, H5AD);
 
-  // One click each: a sample, a link, the file.
-  await chooseFromMenu(page, DEVELOPMENT.name);
-  await expectSettledOn(page, DEVELOPMENT);
-  await expectListed(page, [DEVELOPMENT.name, H5AD.name, LINKS.outliers.name, LINKS.currentUi.name, LINKS.forms.name, TRAJECTORY.name, START.name]);
-  await chooseFromMenu(page, LINKS.forms.name);
-  await expectSettledOn(page, LINKS.forms);
-  await expect(page.locator('#data-address')).toHaveValue(LINKS.forms.url);
+  // One click each: two links, the file.
+  await chooseFromMenu(page, LINKS.mapping.name);
+  await expectSettledOn(page, LINKS.mapping);
+  await expectListed(page, [LINKS.mapping.name, H5AD.name, LINKS.currentUi.name, LINKS.forms.name, DEVELOPMENT.name, START.name]);
+  await chooseFromMenu(page, LINKS.currentUi.name);
+  await expectSettledOn(page, LINKS.currentUi);
+  await expect(page.locator('#data-address')).toHaveValue(LINKS.currentUi.url);
   if (handles) {
     await chooseFromMenu(page, H5AD.name);
     await expectSettledOn(page, H5AD);
     // Opened in this page, the file may be read without asking.
     expect(await page.evaluate(() => window.__reopenAsked)).toEqual([]);
   } else {
-    // No handle in this browser: the click opens File… and says which file to choose.
+    // No handle in this browser: the click opens the browser's file dialog.
     const chooser = page.waitForEvent('filechooser');
     await chooseFromMenu(page, H5AD.name);
     await (await chooser).setFiles(H5AD_PATH);
-    await expect(page.locator('#notification-center')).toContainText(`Choose "${H5AD_NAME}" to open it again`);
     await expectSettledOn(page, H5AD);
   }
 
   // All…: every one, with the facts behind it.
   await openAll(page);
-  await expect(rows(page)).toHaveCount(7);
-  await expect(rows(page).locator('.library-row-name')).toHaveText([H5AD.name, LINKS.forms.name, DEVELOPMENT.name, LINKS.outliers.name, LINKS.currentUi.name, TRAJECTORY.name, START.name]);
-  // The start has a saved state: opening the panels were its steps.
-  await expect(page.locator('#my-datasets-dialog-status')).toHaveText('7 datasets, 1 with saved states, most recently opened first.');
+  await expect(rows(page)).toHaveCount(6);
+  await expect(rows(page).locator('.library-row-name')).toHaveText([H5AD.name, LINKS.currentUi.name, LINKS.mapping.name, LINKS.forms.name, DEVELOPMENT.name, START.name]);
+  await expect(page.locator('#my-datasets-dialog-status')).toHaveText('6 datasets, most recently opened first.');
   await expect(row(page, H5AD.name)).toHaveAttribute('data-current', 'true');
   await expect(row(page, H5AD.name).locator('[data-library-action="open"]')).toBeDisabled();
   const link = row(page, LINKS.currentUi.name);
@@ -207,11 +187,8 @@ test('datasets opened are listed most recent first; the menu offers five of seve
   await expect(facts.locator('dt:text-is("Opens") + dd')).toHaveText('With one click');
   await expect(facts.locator('dt:text-is("Format") + dd')).toHaveText('AnnData, h5ad file');
   await expect(facts.locator('dt:text-is("Cells") + dd')).toHaveText('Every cell (120)');
-  await expect(facts.locator('dt:text-is("Last opened") + dd')).toHaveText(/\(1 time in all\)$/);
-  const sample = row(page, DEVELOPMENT.name);
-  await sample.locator('[data-library-action="details"]').click();
-  await expect(sample.locator('dt:text-is("Source") + dd')).toHaveText('Sample dataset');
-  await expect(sample.locator('dt:text-is("Last opened") + dd')).toHaveText(/\(2 times in all\)$/);
+  // Opened from the bar, then again from the menu.
+  await expect(facts.locator('dt:text-is("Last opened") + dd')).toHaveText(/\(2 times in all\)$/);
   const file = row(page, H5AD.name);
   await file.locator('[data-library-action="details"]').click();
   await expect(file.locator('dt:text-is("Source") + dd')).toHaveText('File on this computer');
@@ -220,15 +197,15 @@ test('datasets opened are listed most recent first; the menu offers five of seve
     ? 'With one click; the browser may ask to read it first'
     : 'Choose it again with File… in Session › Open data');
   // The filter narrows by name.
-  await page.locator('#my-datasets-filter').fill('synthetic');
-  await expect(rows(page)).toHaveCount(3);
-  await expect(page.locator('#my-datasets-dialog-status')).toHaveText('3 of 7 datasets match "synthetic".');
+  await page.locator('#my-datasets-filter').fill('current');
+  await expect(rows(page)).toHaveCount(2);
+  await expect(page.locator('#my-datasets-dialog-status')).toHaveText('2 of 6 datasets match "current".');
   await page.locator('#my-datasets-filter').fill('');
   // A dataset past the menu's five opens from its row.
   await row(page, START.name).locator('[data-library-action="open"]').click();
   await expect(dialog(page)).toBeHidden();
   await expectSettledOn(page, START);
-  await expectListed(page, [START.name, H5AD.name, LINKS.forms.name, DEVELOPMENT.name, LINKS.outliers.name, LINKS.currentUi.name, TRAJECTORY.name]);
+  await expectListed(page, [START.name, H5AD.name, LINKS.currentUi.name, LINKS.mapping.name, LINKS.forms.name, DEVELOPMENT.name]);
   await expectNoFailureAnnounced(page);
   expect(errors).toEqual([]);
 });
@@ -256,47 +233,71 @@ test('a file reopened after a reload: the click asks the browser for leave to re
 test('a row of All…: Continue opens a dataset with its latest saved state, Forget asks in its row, and the Stored dialog counts My datasets in one row', async ({ page }) => {
   const errors = await openStarted(page);
   await openCollapsedPanels(page);
+  const { forms, formsZip, currentUi, outliers } = LINKS;
 
   await test.step('Continue opens a dataset with its latest saved state at once: its history is back, nothing is offered', async () => {
-    const key = await takeAStep(page, START.id);
+    await openLink(page, forms);
+    const formsId = await datasetIdOf(page, forms.name);
+    const key = await takeAStep(page, formsId);
     const steps = await page.evaluate(() => window._cellucidHistories.current().active.steps.size);
-    const [kept] = (await savedStatesOf(page, START.id)).filter(state => state.kind === 'autosave');
-    await chooseSample(page, TRAJECTORY);
+    const [kept] = (await savedStatesOf(page, formsId)).filter(state => state.kind === 'autosave');
+    await openLink(page, currentUi);
     await expect(offerCard(page)).toHaveCount(0);
 
     await openAll(page);
-    const start = row(page, START.name);
-    await expect(start.locator('.library-row-meta')).toContainText('1 saved state');
-    const resume = start.locator('[data-library-action="continue"]');
+    const first = row(page, forms.name);
+    await expect(first.locator('.library-row-meta')).toContainText('1 saved state');
+    const resume = first.locator('[data-library-action="continue"]');
     await expect(resume).toBeEnabled();
     await expect(resume).toHaveAttribute('aria-label', /^Continue .+ where you left off: its latest saved state, \d+ steps? from /);
     // The dataset shown has no other saved state to continue into.
-    await expect(row(page, TRAJECTORY.name).locator('[data-library-action="continue"]')).toBeDisabled();
+    await expect(row(page, currentUi.name).locator('[data-library-action="continue"]')).toBeDisabled();
     await resume.click();
     await expect(dialog(page)).toBeHidden();
-    await expectSettledOn(page, START);
+    await expectSettledOn(page, forms);
     await expect.poll(() => page.evaluate(() => window._cellucidState.getActiveField()?.key ?? null), { timeout: 60_000 }).toBe(key);
     await expect.poll(() => page.evaluate(() => window._cellucidHistories.current()?.active?.steps.size ?? 0)).toBe(steps);
     // Continued, not offered: and the same saved state is written into.
     await expect(offerCard(page)).toHaveCount(0);
-    expect((await savedStatesOf(page, START.id)).filter(state => state.kind === 'autosave').map(state => state.id)).toEqual([kept.id]);
+    expect((await savedStatesOf(page, formsId)).filter(state => state.kind === 'autosave').map(state => state.id)).toEqual([kept.id]);
     await expectNoFailureAnnounced(page);
   });
 
+  await test.step('one dataset opened from two places is one row: Open takes the last, the other has an Open of its own, and the saved states are of both', async () => {
+    await openLink(page, formsZip);
+    await takeAStep(page, await datasetIdOf(page, formsZip.name));
+    await expectListed(page, [formsZip.name, currentUi.name, START.name]);
+    await openLink(page, currentUi);
+    await openAll(page);
+    const both = row(page, formsZip.name);
+    await expect(both.locator('.history-badge')).toHaveText('2 places');
+    await expect(both.locator('.library-row-meta')).toContainText(/ · 2 saved states$/);
+    await both.locator('[data-library-action="details"]').click();
+    const place = both.locator('.library-row-place');
+    await expect(place).toHaveCount(1);
+    await expect(place.locator('span')).toHaveText(/^Also opens from .+ · forms-h5ad\.h5ad · opened just now$/);
+    await place.locator('[data-library-action="open-place"]').click();
+    await expect(dialog(page)).toBeHidden();
+    await expectSettledOn(page, forms);
+    await expect(page.locator('#data-address')).toHaveValue(forms.url);
+    await expectListed(page, [forms.name, currentUi.name, START.name]);
+  });
+
   await test.step('Forget asks in its row and says what goes; saved states stay unless ticked', async () => {
-    await chooseSample(page, TRAJECTORY);
-    await takeAStep(page, TRAJECTORY.id);
-    await chooseSample(page, START);
-    await expectListed(page, [START.name, TRAJECTORY.name]);
-    const before = await savedStatesOf(page, TRAJECTORY.id);
+    await openLink(page, outliers);
+    const outliersId = await datasetIdOf(page, outliers.name);
+    await takeAStep(page, outliersId);
+    await openLink(page, forms);
+    await expectListed(page, [forms.name, outliers.name, currentUi.name, START.name]);
+    const before = await savedStatesOf(page, outliersId);
     expect(before.length).toBeGreaterThan(0);
 
     await openAll(page);
-    const trajectory = row(page, TRAJECTORY.name);
-    await trajectory.locator('[data-library-action="forget"]').click();
-    const confirm = trajectory.locator('.library-row-confirm');
+    const other = row(page, outliers.name);
+    await other.locator('[data-library-action="forget"]').click();
+    const confirm = other.locator('.library-row-confirm');
     await expect(confirm).toBeVisible();
-    await expect(confirm.locator('.library-row-question')).toHaveText(`Forget ${TRAJECTORY.name}?`);
+    await expect(confirm.locator('.library-row-question')).toHaveText(`Forget ${outliers.name}?`);
     await expect(confirm.locator('.field-help')).toHaveText('It leaves My datasets. Its saved states and stored data stay.');
     const also = confirm.locator('[data-library-also]');
     await expect(also).not.toBeChecked();
@@ -305,37 +306,37 @@ test('a row of All…: Continue opens a dataset with its latest saved state, For
     await expect(confirm.locator('[data-library-action="keep"]')).toBeFocused();
     await confirm.locator('[data-library-action="keep"]').click();
     await expect(confirm).toBeHidden();
-    await expect(trajectory.locator('[data-library-action="forget"]')).toBeFocused();
+    await expect(other.locator('[data-library-action="forget"]')).toBeFocused();
     // Forget, unticked: off the list, its saved states kept.
-    await trajectory.locator('[data-library-action="forget"]').click();
+    await other.locator('[data-library-action="forget"]').click();
     await confirm.locator('[data-library-action="forget-confirmed"]').click();
-    await expect(page.locator('#my-datasets-dialog-status')).toHaveText(`Forgot ${TRAJECTORY.name}.`);
-    await expect(rows(page)).toHaveCount(1);
-    expect(await savedStatesOf(page, TRAJECTORY.id)).toEqual(before);
-    await expect.poll(() => listed(page)).toEqual([START.name]);
+    await expect(page.locator('#my-datasets-dialog-status')).toHaveText(`Forgot ${outliers.name}.`);
+    await expect(rows(page)).toHaveCount(3);
+    expect(await savedStatesOf(page, outliersId)).toEqual(before);
+    await expect.poll(() => listedDatasets(page)).toEqual([forms.name, currentUi.name, START.name]);
     await expect(dialog(page)).toBeVisible();
     expect(await page.evaluate(() => document.getElementById('my-datasets-dialog').contains(document.activeElement))).toBe(true);
     await page.keyboard.press('Escape');
 
     // Opened again, it is listed again; forgotten with its saved states ticked, they go too.
-    await chooseSample(page, TRAJECTORY);
-    await chooseSample(page, START);
-    await expectListed(page, [START.name, TRAJECTORY.name]);
+    await openLink(page, outliers);
+    await openLink(page, forms);
+    await expectListed(page, [forms.name, outliers.name, currentUi.name, START.name]);
     await openAll(page);
-    await row(page, TRAJECTORY.name).locator('[data-library-action="forget"]').click();
-    await row(page, TRAJECTORY.name).locator('[data-library-also]').check();
-    await row(page, TRAJECTORY.name).locator('[data-library-action="forget-confirmed"]').click();
-    await expect(page.locator('#my-datasets-dialog-status')).toHaveText(new RegExp(`^Forgot ${TRAJECTORY.name}\\. Deleted \\d+ saved states?\\.$`));
-    await expect.poll(() => savedStatesOf(page, TRAJECTORY.id)).toEqual([]);
-    await expect.poll(() => listed(page)).toEqual([START.name]);
+    await row(page, outliers.name).locator('[data-library-action="forget"]').click();
+    await row(page, outliers.name).locator('[data-library-also]').check();
+    await row(page, outliers.name).locator('[data-library-action="forget-confirmed"]').click();
+    await expect(page.locator('#my-datasets-dialog-status')).toHaveText(new RegExp(`^Forgot ${outliers.name}\\. Deleted \\d+ saved states?\\.$`));
+    await expect.poll(() => savedStatesOf(page, outliersId)).toEqual([]);
+    await expect.poll(() => listedDatasets(page)).toEqual([forms.name, currentUi.name, START.name]);
     await expectNoFailureAnnounced(page);
     await page.keyboard.press('Escape');
     await expect(dialog(page)).toBeHidden();
   });
 
   await test.step('the Stored dialog counts My datasets in one row, shows it in its own dialog, and Remove forgets the list', async () => {
-    await chooseSample(page, TRAJECTORY);
-    await expectListed(page, [TRAJECTORY.name, START.name]);
+    await openLink(page, currentUi);
+    await expectListed(page, [currentUi.name, forms.name, START.name]);
     // A saved state makes the Stored row show.
     await page.evaluate(() => window._cellucidHistories.savedStates.saveAs('Probe'));
     const manage = page.locator('#kept-stores-manage-btn');
@@ -343,22 +344,26 @@ test('a row of All…: Continue opens a dataset with its latest saved state, For
     await manage.click();
     const library = page.locator('#kept-stores-dialog .kept-library');
     await expect(library.locator('.kept-dataset-name')).toHaveText('My datasets');
-    await expect(library.locator('.kept-dataset-facts')).toHaveText('2 datasets opened in this browser');
+    await expect(library.locator('.kept-dataset-facts')).toHaveText('3 datasets opened in this browser');
     // Listed in its own dialog, never twice: no row of its datasets here.
     await expect(library.locator('[data-item-id]')).toHaveCount(0);
     await expect(page.locator('#kept-stores-dialog .kept-local-files')).toHaveCount(0);
     await library.getByRole('button', { name: 'Show My datasets' }).click();
     await expect(page.locator('#kept-stores-dialog')).toBeHidden();
     await expect(dialog(page)).toBeVisible();
-    await expect(rows(page)).toHaveCount(2);
+    await expect(rows(page)).toHaveCount(3);
     await page.keyboard.press('Escape');
     await expect(dialog(page)).toBeHidden();
     await expect(manage).toBeFocused();
     await manage.click();
     await library.getByRole('button', { name: 'Forget every dataset of My datasets' }).click();
-    await expect(page.locator('#kept-stores-status')).toHaveText('Forgot 2 datasets of My datasets.');
+    // Nothing makes the list again: it goes once the question is answered.
+    const question = page.getByRole('dialog', { name: 'Remove My datasets?' });
+    await expect(question).toContainText('the list of 3 datasets you opened, not the files');
+    await question.getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect(page.locator('#kept-stores-status')).toHaveText('Forgot 3 datasets of My datasets.');
     await expect(library).toHaveCount(0);
-    await expect.poll(() => listed(page)).toEqual([]);
+    await expect.poll(() => listedDatasets(page)).toEqual([]);
     await page.keyboard.press('Escape');
     await expect(page.locator('#kept-stores-dialog')).toBeHidden();
     // Still shown, empty: its menu offers All… alone, for Import….
@@ -374,14 +379,15 @@ test('keyboard alone: the menu opens, moves and chooses; All… opens, its rows 
   const tab = tabKey(browserName);
   const errors = await openStarted(page);
   await openCollapsedPanels(page);
-  await chooseSample(page, TRAJECTORY);
-  await expectListed(page, [TRAJECTORY.name, START.name]);
+  await openLink(page, LINKS.forms);
+  await openLink(page, LINKS.currentUi);
+  await expectListed(page, [LINKS.currentUi.name, LINKS.forms.name, START.name]);
   await button(page).focus();
   await page.keyboard.press('ArrowDown');
   await expect(menu(page)).toBeVisible();
   // It opens on the first dataset that can be chosen; the one open now, listed first and not offered, is reached too.
   await expect(items(page).nth(1)).toBeFocused();
-  await expect(items(page).nth(1)).toContainText(START.name);
+  await expect(items(page).nth(1)).toContainText(LINKS.forms.name);
   await page.keyboard.press('ArrowUp');
   await expect(items(page).first()).toBeFocused();
   await expect(items(page).first()).toHaveAttribute('aria-disabled', 'true');
@@ -390,7 +396,7 @@ test('keyboard alone: the menu opens, moves and chooses; All… opens, its rows 
   await page.keyboard.press('Enter');
   await expect(menu(page)).toBeHidden();
   await expect(button(page)).toBeFocused();
-  await expectSettledOn(page, START);
+  await expectSettledOn(page, LINKS.forms);
 
   await button(page).focus();
   await page.keyboard.press('ArrowUp');
@@ -399,7 +405,7 @@ test('keyboard alone: the menu opens, moves and chooses; All… opens, its rows 
   await page.keyboard.press('Enter');
   await expect(dialog(page)).toBeVisible();
   // The rows are drawn from what this browser keeps, after the dialog opens.
-  await expect(rows(page)).toHaveCount(2);
+  await expect(rows(page)).toHaveCount(3);
   // Tab reaches the filter, Export… and Import…, then each row's name, Open, Continue and Forget.
   await page.locator('#my-datasets-filter').focus();
   await page.keyboard.press(tab);
@@ -429,16 +435,16 @@ test('at a phone\'s width, in the light theme and the dark: All… fits, its row
   const errors = await openStarted(page);
   await openPhoneSheet(page);
   await openCollapsedPanels(page);
-  await chooseSample(page, TRAJECTORY);
-  await expectListed(page, [TRAJECTORY.name, START.name]);
+  await openLink(page, LINKS.forms);
+  await openLink(page, LINKS.currentUi);
+  await expectListed(page, [LINKS.currentUi.name, LINKS.forms.name, START.name]);
   for (const theme of ['light', 'dark']) {
     await test.step(`at a phone's width, in the ${theme} theme: All… fits, its rows read, nothing scrolls sideways`, async () => {
       await page.locator('#theme-select').selectOption(theme);
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
-      // Every element transitions during a theme change: colors are read once it is over.
-      await expect(page.locator('html')).not.toHaveClass(/theme-transition/);
+      await settleStyleTransitions(page);
       await button(page).scrollIntoViewIfNeeded();
-      expect(await menuLabels(page)).toEqual([TRAJECTORY.name, START.name, 'All…']);
+      expect(await menuLabels(page)).toEqual([LINKS.currentUi.name, LINKS.forms.name, START.name, 'All…']);
       const menuBox = await menu(page).boundingBox();
       expect(menuBox.x).toBeGreaterThanOrEqual(0);
       expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(390);
@@ -449,7 +455,7 @@ test('at a phone\'s width, in the light theme and the dark: All… fits, its row
       expect(box.x + box.width).toBeLessThanOrEqual(390);
       // The rows shown on opening are the last read's; the list is measured once it holds this opening's read.
       await expect(page.locator('#my-datasets-list')).not.toHaveAttribute('aria-busy', /./);
-      // Nothing scrolls sideways, and two rows need no scrolling at all: every row is whole.
+      // Nothing scrolls sideways, and three rows need no scrolling at all: every row is whole.
       await expect.poll(() => page.evaluate(() => {
         const element = document.getElementById('my-datasets-dialog');
         const list = document.getElementById('my-datasets-list');

@@ -1,13 +1,16 @@
 /**
- * Session files (format 4, `assets/js/app/session/history-file.js`) as the
+ * Session files (format 5, `assets/js/app/session/history-file.js`) as the
  * browser specs read and make them in the spec's own process, through the
  * app's own modules: the manifest of a saved file, the value a state domain
  * holds at the step it shows, the steps that record a change made outside
  * the history, a file whose shown value of one domain is
  * changed (what another engine's derivation of the same state looks like),
  * and the starting view a Save becomes when it is published
- * (`published-default.js`, as `cellucid-datasets` publishes one).
+ * (`published-default.js`, as `cellucid-datasets` publishes one), and a file
+ * one of whose steps read a gene-set file of the person's own.
  */
+import { createHash } from 'node:crypto';
+
 import { OUTSIDE_CHANGE_TYPE } from '../../../assets/js/app/history/model.js';
 import { hashValue } from '../../../assets/js/app/history/value-pool.js';
 import { readBundle } from '../../../assets/js/app/session/bundle/reader.js';
@@ -24,35 +27,35 @@ export function sessionManifest(bytes) {
   return readHistoryFileManifest(new Blob([bytes]));
 }
 
-/** Every tracker, step, journal entry, conversation and value of a session file. */
+/** Every history, step, journal entry, conversation and value of a session file. */
 function readWhole(bytes) {
   return readHistoryFile(new Blob([bytes]));
 }
 
 function shownHashes(history) {
-  const tracker = history.trackers.find(candidate => candidate.id === history.activeTracker);
-  return valuesAtStep(tracker.steps, tracker.headId);
+  const tree = history.histories.find(candidate => candidate.id === history.activeHistory);
+  return valuesAtStep(tree.steps, tree.headId);
 }
 
 /**
- * The steps of a session file, in any tracker, that record a change made
+ * The steps of a session file, in any history, that record a change made
  * outside the history (`history.js` `healOutsideChange`: a state found to
- * differ from what the history showed), each as its tracker, label and the
+ * differ from what the history showed), each as its history, label and the
  * domains it changed.
  *
  * @param {Uint8Array|Buffer} bytes
- * @returns {Promise<Array<{tracker: string, label: string, domains: string[]}>>}
+ * @returns {Promise<Array<{history: string, label: string, domains: string[]}>>}
  */
 export async function outsideChangeSteps(bytes) {
   const { history } = await readWhole(bytes);
-  return history.trackers.flatMap(tracker => tracker.steps
+  return history.histories.flatMap(history => history.steps
     .filter(step => step.type === OUTSIDE_CHANGE_TYPE)
-    .map(step => ({ tracker: tracker.name, label: step.label, domains: step.params.domains })));
+    .map(step => ({ history: history.name, label: step.label, domains: step.params.domains })));
 }
 
 /**
  * The value one state domain holds at the step a session file shows (its
- * active tracker's head).
+ * active history's head).
  *
  * @param {Uint8Array|Buffer} bytes
  * @param {string} domainId
@@ -78,8 +81,8 @@ export async function rewriteShownValue(bytes, domainId, edit) {
   edit(value);
   const after = await hashValue(value);
   values.set(after, value);
-  for (const tracker of history.trackers) {
-    for (const step of tracker.steps) {
+  for (const tree of history.histories) {
+    for (const step of tree.steps) {
       for (const record of [step.before, step.after]) {
         for (const [id, hash] of Object.entries(record)) if (id === domainId && hash === before) record[id] = after;
       }
@@ -87,7 +90,28 @@ export async function rewriteShownValue(bytes, domainId, edit) {
   }
   const blob = await writeHistoryFile({
     header: sessionHeaderOf(manifest), app: manifest.app, actions: manifest.actions, scope: manifest.scope, chrome: manifest.chrome, history,
-    stale: staleOfFiled({ trackers: history.trackers, valueOf: hash => values.get(hash) }), valueOf: hash => values.get(hash),
+    stale: staleOfFiled({ histories: history.histories, valueOf: hash => values.get(hash) }), valueOf: hash => values.get(hash),
+  });
+  return Buffer.from(await blob.arrayBuffer());
+}
+
+/**
+ * The same session file with a step that read a gene-set file of the
+ * person's own, `content` named `file`, which the file carries.
+ *
+ * @param {Uint8Array|Buffer} bytes
+ * @param {{file: string, content: string}} own - `content` in the form the library keeps gene sets in
+ * @returns {Promise<Buffer>}
+ */
+export async function withOwnGeneSets(bytes, { file, content }) {
+  const { manifest, history, values } = await readWhole(bytes);
+  const sha256 = createHash('sha256').update(content).digest('hex');
+  const step = history.histories.flatMap(each => each.steps).findLast(each => each.kind === 'action');
+  step.outcome = { ...step.outcome, sets: { file, sha256 } };
+  const blob = await writeHistoryFile({
+    header: sessionHeaderOf(manifest), app: manifest.app, actions: manifest.actions, scope: manifest.scope, chrome: manifest.chrome, history,
+    stale: staleOfFiled({ histories: history.histories, valueOf: hash => values.get(hash) }), valueOf: hash => values.get(hash),
+    library: [{ sha256, kind: 'gene-sets', file, content: new TextEncoder().encode(content) }],
   });
   return Buffer.from(await blob.arrayBuffer());
 }
@@ -130,7 +154,7 @@ export function cameraStatesIn(value) {
 /**
  * The same session file as a newer Cellucid would write it with a part of
  * the state this version does not have (`domain`): stamped `version`, the
- * shown tracker's last step also changing that part (to a value the file
+ * shown history's last step also changing that part (to a value the file
  * holds already). What the app reads part by part.
  *
  * @param {Uint8Array|Buffer} bytes
@@ -143,8 +167,8 @@ export async function withStatePartThisVersionLacks(bytes, { domain = 'holograms
   for await (const chunk of chunkStream) chunks.push(chunk.bytes);
   const changed = structuredClone(manifest);
   changed.app.version = version;
-  const tracker = changed.trackers.find(candidate => candidate.id === changed.activeTracker);
-  const id = tracker.steps.at(-1);
+  const history = changed.histories.find(candidate => candidate.id === changed.activeHistory);
+  const id = history.steps.at(-1);
   const index = changed.chunks.findIndex(chunk => chunk.id === id);
   const meta = changed.chunks[index];
   const raw = meta.codec === 'gzip' ? await gzipDecompress(chunks[index], { maxOutputBytes: meta.uncompressedBytes, signal: null }) : chunks[index];

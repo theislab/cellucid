@@ -15,13 +15,16 @@ import { BLANK_CATEGORY_NAME, EMPTY_CATEGORY_NAME, categoryDisplayName, category
 import { resolveCategory } from '../assets/js/app/actions/targets/fields.js';
 import { formatCellValue } from '../assets/js/app/ui/modules/cell-info.js';
 import { planLegend } from '../assets/js/app/ui/modules/figure-export/components/legend-builder.js';
-import { estimateTextWidth } from '../assets/js/app/ui/modules/figure-export/utils/text-measure.js';
+import { estimateTextWidth } from '../assets/js/utils/text-measure.js';
 import { annotationGroupName } from '../assets/js/app/ui/modules/highlight/annotation-cells.js';
 import { collectViewFilters } from '../assets/js/app/state/managers/filter-manager.js';
 import { createFiltersDomain } from '../assets/js/app/state/domains/filters.js';
+import { DerivedResultsRegistry } from '../assets/js/app/registries/derived-results.js';
+import { GenesPanelUI } from '../assets/js/app/analysis/ui/analysis-types/genes-panel-ui.js';
 import { createFieldGroups } from '../assets/js/app/analysis/ui/analysis-types/field-groups.js';
 import { createVectorFieldReads } from '../assets/js/app/reads/vector-field.js';
 import { representationName } from '../assets/js/data/representation-names.js';
+import { CATEGORY_LISTING } from './helpers/category-listing.mjs';
 
 test('a category with no name is shown as (empty) or (blank); any other as its identity text', () => {
   assert.equal(categoryDisplayName(''), EMPTY_CATEGORY_NAME);
@@ -45,7 +48,7 @@ test('a step names a category with no name by what it is shown as, unless a cate
   assert.equal(resolveCategory(field, ''), 0);
   assert.equal(resolveCategory({ key: 'k', categories: [' x ', 'x'] }, '" x "'), 0);
   assert.equal(resolveCategory({ key: 'k', categories: ['', '(empty)'] }, '(empty)'), 1);
-  assert.throws(() => resolveCategory({ key: 'k', categories: ['lung'] }, 'liver'), /the categories are 'lung'|the categories are "lung"|lung/);
+  assert.throws(() => resolveCategory({ key: 'k', categories: ['lung'] }, 'liver'), { code: 'no-such-category' });
 });
 
 test('a missing value is "Missing" in the hover card, never NaN', () => {
@@ -56,7 +59,7 @@ test('a missing value is "Missing" in the hover card, never NaN', () => {
 const UNNAMED = Object.freeze({ key: 'tissue', kind: 'category', categories: ['', ' ', 'lung'] });
 
 test('a figure\'s legend names a category with no name as the page does', () => {
-  const model = { kind: 'category', categories: UNNAMED.categories, colors: new Uint8Array(9).fill(90), visible: Uint8Array.from([1, 1, 1]), picker: [], counts: null };
+  const model = { kind: 'category', categories: UNNAMED.categories, colors: new Uint8Array(9).fill(90), order: [0, 1, 2], visible: Uint8Array.from([1, 1, 1]), picker: [], counts: null };
   const plan = planLegend({ model, fieldKey: UNNAMED.key, fontPx: 12, measureText: estimateTextWidth, placement: 'beside', extentPx: 400 });
   assert.deepEqual(plan.entries.map(entry => entry.label), [EMPTY_CATEGORY_NAME, BLANK_CATEGORY_NAME, 'lung']);
 });
@@ -90,13 +93,23 @@ test('an analysis lists a column\'s groups by the names the legend shows', async
   const field = { ...UNNAMED, codes: Uint8Array.from([0, 1, 2, 0]) };
   const ready = Promise.withResolvers();
   const groups = createFieldGroups({
-    dataLayer: { ensureObsFieldLoaded: async () => field, getVariableInfo: () => ({}), state: { obsData: { fields: [field] } } },
+    dataLayer: { ...CATEGORY_LISTING, ensureObsFieldLoaded: async () => field, getVariableInfo: () => ({}), state: { obsData: { fields: [field] } } },
     onReady: () => ready.resolve(),
     onError: error => ready.reject(error),
   });
-  assert.deepEqual(groups.groups(UNNAMED.key), [], 'counted first');
+  assert.deepEqual(groups.groups(UNNAMED.key, null), [], 'read first');
   await ready.promise;
-  assert.deepEqual(groups.groups(UNNAMED.key).map(group => [group.id, group.name]), [['', EMPTY_CATEGORY_NAME], [' ', BLANK_CATEGORY_NAME], ['lung', 'lung']]);
+  assert.deepEqual(groups.groups(UNNAMED.key, null).map(group => [group.id, group.name]), [['', EMPTY_CATEGORY_NAME], [' ', BLANK_CATEGORY_NAME], ['lung', 'lung']]);
+});
+
+test('the marker genes of a category are a gene set under the name the legend shows', () => {
+  const markers = [{ gene: 'TNF ' }, { gene: 'IL6' }];
+  const groups = ['', 'B ', 'T'].map(groupName => ({ group: { groupName, tested: true }, markers }));
+  const sets = GenesPanelUI.prototype.getMarkerGeneSets.call({ _lastResult: { selection: { groups } } });
+  assert.deepEqual(sets.map(set => set.name), [EMPTY_CATEGORY_NAME, '"B "', 'T']);
+  const results = new DerivedResultsRegistry();
+  results.replaceOwned('markers', { geneSets: sets.map(set => ({ ...set, description: '' })) });
+  assert.deepEqual(results.getGeneSets().map(entry => entry.set.genes), sets.map(() => ['TNF ', 'IL6']));
 });
 
 test('a vector field\'s summary names each group, and where its arrows lead, as the legend does', async () => {
@@ -119,7 +132,7 @@ test('a vector field\'s summary names each group, and where its arrows lead, as 
     getFields: () => [field],
     ensureFieldLoaded: async () => {},
   };
-  const viewer = { getLiveViewLabel: () => UNNAMED.key, getSnapshotViews: () => [], getLiveViewHidden: () => false };
+  const viewer = { getLiveViewLabel: () => UNNAMED.key, getSnapshotViews: () => [], getLiveViewHidden: () => false, withBorrowedViewData: (viewId, read) => read({ transparency: null }) };
   const summary = await createVectorFieldReads({ state, viewer }).summary({ by: { source: 'obs', key: UNNAMED.key }, neighbors: 5 }, {});
   assert.deepEqual(summary.groups.map(group => group.label), [EMPTY_CATEGORY_NAME, BLANK_CATEGORY_NAME, 'lung']);
   const led = summary.groups.flatMap(group => group.towards.map(entry => entry.category));

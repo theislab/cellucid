@@ -18,11 +18,10 @@
   /* Text colors. */
   --color-text-primary: var(--gray-900);
   --color-text-secondary: var(--gray-600);
-  /* gray-400 reads at 2.4:1 on the light surfaces and fails WCAG 1.4.3; the
-     same primitive passes in dark only because it sits on gray-800/900. */
-  --color-text-tertiary: var(--gray-500);
+  /* Quiet text clears AA on every surface text stands on, an open row's and a
+     chip's too: gray-500 reads at 4.4:1 and 3.9:1 there. */
+  --color-text-tertiary: var(--gray-550);
   --color-text-inverse: var(--white);
-  --color-text-disabled: var(--gray-300);
   /* cyan-600 reads at 4.1:1 on white; cyan-700 clears AA on every light
      text surface (5.9:1 on white), matching the documentation site. */
   --color-text-link: var(--cyan-700);
@@ -40,7 +39,6 @@
   --color-interactive-primary: var(--gray-900);
   --color-interactive-primary-hover: var(--gray-700);
   --color-interactive-primary-active: var(--gray-800);
-  --color-interactive-secondary: var(--gray-100);
   --color-interactive-secondary-hover: var(--gray-200);
   --color-interactive-secondary-active: var(--gray-300);
 
@@ -60,10 +58,14 @@
   --color-danger: var(--red-600);
   --color-danger-soft: var(--red-50);
   --color-danger-text: var(--red-700);
-  --color-danger-dark: var(--red-950);
   --color-info: var(--blue-500);
   --color-info-soft: var(--blue-50);
   --color-info-text: var(--blue-700);
+
+  /* The two sides of a comparison, higher and lower, as text: the hues of the plots' two (`SIDE_PLOT_COLORS`),
+     never those of an error or a success. */
+  --color-side-up: var(--red-700);
+  --color-side-down: var(--blue-700);
 
   /* History branch lanes: eight color slots a branch keeps
      for life (Branch.lane); color is never the only cue (names and glyphs

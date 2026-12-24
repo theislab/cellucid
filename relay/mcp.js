@@ -1,6 +1,7 @@
 /**
  * `/`: the MCP endpoint, the relay's root (Streamable HTTP, JSON-RPC 2.0, one message per
- * POST, answered with one JSON object).
+ * POST, answered with one JSON object; a call that takes long, of an app that
+ * shows how far it is, with a stream of events that ends with it).
  *
  * Both kinds of client are served on the same endpoint:
  *
@@ -27,44 +28,52 @@
 
 import { RELAY_BUNDLE } from './generated/bundle.js';
 import { RelayHttpError, emptyResponse, isJson, jsonResponse, readBody, withBaseHeaders } from './http.js';
-import { askPairing } from './oauth.js';
+import { askPairing, pairingResponse } from './oauth.js';
 import { randomBase64Url, textOf } from './encoding.js';
 import { viewAppContents, viewAppListing } from './view-app.js';
 
-export const MODERN_VERSIONS = Object.freeze(['2026-07-28']);
-export const HANDSHAKE_VERSIONS = Object.freeze(['2025-11-25', '2025-06-18', '2025-03-26']);
-const SUPPORTED_VERSIONS = Object.freeze([...MODERN_VERSIONS, ...HANDSHAKE_VERSIONS]);
+/** What this server and those of the Python and R packages say alike (`mcp-protocol.js`). */
+const MCP = RELAY_BUNDLE.mcp;
+const { errors: ERRORS, meta: META, methods: METHODS } = MCP;
+const { perRequest: PER_REQUEST_VERSIONS, handshake: HANDSHAKE_VERSIONS } = MCP.versions;
+const SUPPORTED_VERSIONS = Object.freeze([...PER_REQUEST_VERSIONS, ...HANDSHAKE_VERSIONS]);
+
 /**
  * The largest MCP request body read: one tool call written by a model (a
  * model writes at most a few hundred kilobytes in one answer); larger is not
  * a tool call.
  */
 export const MCP_BODY_MAX_BYTES = 4 * 1024 * 1024;
-const TOOL_LIST_TTL_MS = 60_000;
+
+/**
+ * The answers an app may keep, and whether one copy may serve every person
+ * (`public`) or this connection alone: protocol 2026-07-28 has each of them
+ * say it, and an app that holds the relay to it reads none that does not.
+ */
+const KEPT = Object.freeze({
+  [METHODS.discover]: 'public',
+  [METHODS.listTools]: 'private',
+  'resources/list': 'public',
+  'resources/templates/list': 'public',
+  'resources/read': 'public',
+});
 
 const SERVER_INFO = Object.freeze({
-  name: 'cellucid',
-  title: 'Cellucid',
+  ...MCP.server,
   version: RELAY_BUNDLE.appVersion,
   websiteUrl: RELAY_BUNDLE.appOrigin,
 });
 
-const ERRORS = Object.freeze({
-  parse: -32700,
-  invalidRequest: -32600,
-  methodNotFound: -32601,
-  invalidParams: -32602,
-  internal: -32603,
-  resourceNotFound: -32002,
-  headerMismatch: -32020,
-  unsupportedVersion: -32022,
-});
-
 /** What the server offers: tools, and the resource of its view card (a list that does not change). */
-const CAPABILITIES = Object.freeze({ tools: { listChanged: false }, resources: { listChanged: false } });
+const CAPABILITIES = Object.freeze({ tools: MCP.tools, resources: { listChanged: false } });
 
 const NO_TAB = `No Cellucid tab is connected to this chat. Ask the person to open Cellucid (${RELAY_BUNDLE.appOrigin}) `
   + `in the browser they approved this connection from; it reconnects by itself. Then try again, or call ${RELAY_BUNDLE.statusTool.name}.`;
+
+/** A sentence of the protocol's errors, its `{…}` filled in. */
+function told(sentence, names = {}) {
+  return MCP.sentences[sentence].replace(/\{(\w+)\}/g, (_, name) => names[name]);
+}
 
 function rpcError(id, code, message, data = undefined) {
   return { jsonrpc: '2.0', id: id ?? null, error: data === undefined ? { code, message } : { code, message, data } };
@@ -94,21 +103,21 @@ function headerValue(value) {
 
 /**
  * Which kind of client sent `message`, after checking what that kind must send.
- * @returns {'modern'|'handshake'}
+ * @returns {'per-request'|'handshake'}
  */
 function eraOf(request, message) {
   const meta = message.params?._meta;
-  const bodyVersion = meta?.['io.modelcontextprotocol/protocolVersion'];
+  const bodyVersion = meta?.[META.version];
   const headerVersion = request.headers.get('MCP-Protocol-Version');
-  const modern = message.method !== 'initialize'
+  const perRequest = message.method !== METHODS.initialize
     && (bodyVersion !== undefined || (headerVersion !== null && !HANDSHAKE_VERSIONS.includes(headerVersion)));
-  if (!modern) return 'handshake';
+  if (!perRequest) return 'handshake';
   if (typeof bodyVersion !== 'string') {
-    throw new RpcFailure(400, ERRORS.invalidParams, 'The request has no _meta "io.modelcontextprotocol/protocolVersion"');
+    throw new RpcFailure(400, ERRORS.invalidParams, told('noMeta', { name: META.version }));
   }
-  const capabilities = meta['io.modelcontextprotocol/clientCapabilities'];
+  const capabilities = meta[META.capabilities];
   if (capabilities === null || typeof capabilities !== 'object' || Array.isArray(capabilities)) {
-    throw new RpcFailure(400, ERRORS.invalidParams, 'The request has no _meta "io.modelcontextprotocol/clientCapabilities"');
+    throw new RpcFailure(400, ERRORS.invalidParams, told('noMeta', { name: META.capabilities }));
   }
   if (headerVersion !== bodyVersion) {
     throw new RpcFailure(400, ERRORS.headerMismatch, `Header mismatch: MCP-Protocol-Version ${JSON.stringify(headerVersion)} does not match the body's ${JSON.stringify(bodyVersion)}`);
@@ -117,22 +126,22 @@ function eraOf(request, message) {
   if (method !== message.method) {
     throw new RpcFailure(400, ERRORS.headerMismatch, `Header mismatch: Mcp-Method ${JSON.stringify(method)} does not match the body's ${JSON.stringify(message.method)}`);
   }
-  if (message.method === 'tools/call') {
+  if (message.method === METHODS.callTool) {
     const name = headerValue(request.headers.get('Mcp-Name'));
     if (name !== message.params?.name) {
       throw new RpcFailure(400, ERRORS.headerMismatch, `Header mismatch: Mcp-Name does not match the body's tool name ${JSON.stringify(message.params?.name)}`);
     }
   }
-  if (!MODERN_VERSIONS.includes(bodyVersion)) {
-    throw new RpcFailure(400, ERRORS.unsupportedVersion, 'Unsupported protocol version', { supported: SUPPORTED_VERSIONS, requested: bodyVersion });
+  if (!PER_REQUEST_VERSIONS.includes(bodyVersion)) {
+    throw new RpcFailure(400, ERRORS.unsupportedVersion, told('unsupportedVersion'), { supported: SUPPORTED_VERSIONS, requested: bodyVersion });
   }
-  return 'modern';
+  return 'per-request';
 }
 
-function complete(era, result) {
-  return era === 'modern'
-    ? { resultType: 'complete', ...result, _meta: { 'io.modelcontextprotocol/serverInfo': SERVER_INFO } }
-    : result;
+function complete(era, method, result) {
+  if (era !== 'per-request') return result;
+  const kept = Object.hasOwn(KEPT, method) ? { ttlMs: MCP.keptMs, cacheScope: KEPT[method] } : {};
+  return { resultType: 'complete', ...result, ...kept, _meta: { [META.server]: SERVER_INFO } };
 }
 
 function toolResult(text, isError) {
@@ -148,6 +157,31 @@ function toolResult(text, isError) {
 async function pairingAnswer(env, auth, path, body) {
   try {
     return await askPairing(env, auth.pairingId, path, body);
+  } catch (error) {
+    console.error('Cellucid relay pairing unavailable', { name: error?.name, message: error?.message });
+    return { outcome: 'unavailable' };
+  }
+}
+
+/**
+ * A call's answer from its pairing, `onProgress` told each word its tab says
+ * of it meanwhile (`pairing.js` `followed`). A pairing that ends before the
+ * answer is unavailable, as in `pairingAnswer`.
+ */
+async function followedAnswer(env, auth, body, onProgress) {
+  try {
+    const response = await pairingResponse(env, auth.pairingId, '/call', { ...body, progress: true });
+    let answer = { outcome: 'unavailable' };
+    let text = '';
+    for await (const piece of response.body.pipeThrough(new TextDecoderStream())) {
+      const lines = `${text}${piece}`.split('\n');
+      text = lines.pop();
+      for (const line of lines.map(each => JSON.parse(each))) {
+        if (Object.hasOwn(line, 'answer')) answer = line.answer;
+        else onProgress(line.progress);
+      }
+    }
+    return answer;
   } catch (error) {
     console.error('Cellucid relay pairing unavailable', { name: error?.name, message: error?.message });
     return { outcome: 'unavailable' };
@@ -190,12 +224,12 @@ function statusText(answer) {
   }));
 }
 
-async function callTool(env, auth, request, rpcId, params) {
+async function callTool(env, auth, request, rpcId, params, { left = null, onProgress = null } = {}) {
   const name = params?.name;
   const args = params?.arguments ?? {};
-  if (typeof name !== 'string' || name.length === 0) throw new RpcFailure(200, ERRORS.invalidParams, 'tools/call needs params.name');
+  if (typeof name !== 'string' || name.length === 0) throw new RpcFailure(200, ERRORS.invalidParams, told('noTool'));
   if (args === null || typeof args !== 'object' || Array.isArray(args)) {
-    throw new RpcFailure(200, ERRORS.invalidParams, 'tools/call params.arguments must be an object');
+    throw new RpcFailure(200, ERRORS.invalidParams, told('argumentsNotObject'));
   }
   if (name === RELAY_BUNDLE.statusTool.name) {
     const answer = await pairingAnswer(env, auth, '/status', { grant: auth.grant });
@@ -207,12 +241,14 @@ async function callTool(env, auth, request, rpcId, params) {
   const cancelOnDisconnect = () => {
     askPairing(env, auth.pairingId, '/cancel', { callId }).catch(() => {});
   };
-  request.signal?.addEventListener('abort', cancelOnDisconnect, { once: true });
+  const gone = [request.signal, left].filter(signal => (signal ?? null) !== null);
+  for (const signal of gone) signal.addEventListener('abort', cancelOnDisconnect, { once: true });
+  const call = { grant: auth.grant, callId, rpcId, tool: name, args };
   let answer;
   try {
-    answer = await pairingAnswer(env, auth, '/call', { grant: auth.grant, callId, rpcId, tool: name, args });
+    answer = await (onProgress === null ? pairingAnswer(env, auth, '/call', call) : followedAnswer(env, auth, call, onProgress));
   } finally {
-    request.signal?.removeEventListener('abort', cancelOnDisconnect);
+    for (const signal of gone) signal.removeEventListener('abort', cancelOnDisconnect);
   }
   switch (answer.outcome) {
     case 'result': return answer.result;
@@ -245,13 +281,67 @@ async function callTool(env, auth, request, rpcId, params) {
   }
 }
 
-/** Events as one Server-Sent Events answer, with the relay's headers and the endpoint's CORS, as every other answer. */
-function sse(events, cors) {
-  const body = events.map(event => `event: message\ndata: ${JSON.stringify(event)}\n\n`).join('');
+/** One JSON-RPC message as a Server-Sent Event. */
+const eventText = message => `event: message\ndata: ${JSON.stringify(message)}\n\n`;
+
+/** Server-Sent Events as an answer, with the relay's headers and the endpoint's CORS, as every other answer. */
+function sse(body, cors) {
   const headers = withBaseHeaders(cors);
   headers.set('Content-Type', 'text/event-stream');
   headers.set('X-Accel-Buffering', 'no');
   return new Response(body, { status: 200, headers });
+}
+
+/** The token an app follows a call by, or null: it gave none, or reads no events. */
+function progressTokenOf(request, params) {
+  const token = params?._meta?.progressToken;
+  const reads = (request.headers.get('Accept') ?? '').includes('text/event-stream');
+  return reads && (typeof token === 'string' || Number.isSafeInteger(token)) ? token : null;
+}
+
+/**
+ * Answer a tool call. Most end before their tab has a word to say of them,
+ * and are one JSON object like every answer; from the first word on the
+ * answer is a stream: each word a progress notification, the result (or the
+ * error) its last event.
+ */
+async function answerCall(env, auth, request, id, params, era, cors) {
+  const token = progressTokenOf(request, params);
+  const answer = result => ({ jsonrpc: '2.0', id, result: complete(era, METHODS.callTool, result) });
+  if (token === null) return jsonResponse(answer(await callTool(env, auth, request, id, params)), 200, cors);
+  const left = new AbortController();
+  const encoder = new TextEncoder();
+  let events = null;
+  const body = new ReadableStream({
+    start(controller) { events = controller; },
+    // The app stopped reading: it left.
+    cancel() { events = null; left.abort(); },
+  });
+  const say = message => events?.enqueue(encoder.encode(eventText(message)));
+  let step = 0;
+  let begin;
+  const begun = new Promise(resolve => { begin = resolve; });
+  const running = callTool(env, auth, request, id, params, {
+    left: left.signal,
+    onProgress: message => {
+      step += 1;
+      say({ jsonrpc: '2.0', method: METHODS.progress, params: { progressToken: token, progress: step, message } });
+      begin(true);
+    },
+  });
+  if (!await Promise.race([begun, running.then(() => false, () => false)])) return jsonResponse(answer(await running), 200, cors);
+  void running.then(answer, error => failureOf(id, error).message).then(message => {
+    say(message);
+    events?.close();
+  });
+  return sse(body, cors);
+}
+
+/** A failed request's error and its HTTP status. */
+function failureOf(id, error) {
+  if (error instanceof RpcFailure) return { status: error.status, message: rpcError(id, error.code, error.message, error.data) };
+  console.error('Cellucid relay MCP error', { name: error?.name, message: error?.message });
+  return { status: 500, message: rpcError(id, ERRORS.internal, 'The relay failed to answer') };
 }
 
 /**
@@ -276,13 +366,13 @@ export async function handleMcpPost(request, env, auth, cors) {
     return jsonResponse(rpcError(null, ERRORS.invalidRequest, 'Send one JSON-RPC message per request (batches are not supported)'), 400, cors);
   }
   if (message === null || typeof message !== 'object' || message.jsonrpc !== '2.0') {
-    return jsonResponse(rpcError(null, ERRORS.invalidRequest, 'The body is not a JSON-RPC 2.0 message'), 400, cors);
+    return jsonResponse(rpcError(null, ERRORS.invalidRequest, told('notVersion2')), 400, cors);
   }
   if (typeof message.method !== 'string') {
     return jsonResponse(rpcError(message.id, ERRORS.invalidRequest, 'This server sends no requests, so it takes no responses'), 400, cors);
   }
   if (!Object.hasOwn(message, 'id')) {
-    if (message.method === 'notifications/cancelled' && message.params?.requestId !== undefined) {
+    if (message.method === METHODS.cancelled && message.params?.requestId !== undefined) {
       // A pairing restarting has no call left to stop.
       await askPairing(env, auth.pairingId, '/cancel', { grant: auth.grant, rpcId: message.params.requestId }).catch(() => {});
     }
@@ -290,14 +380,14 @@ export async function handleMcpPost(request, env, auth, cors) {
   }
   const { id } = message;
   if (!(typeof id === 'string' || Number.isSafeInteger(id))) {
-    return jsonResponse(rpcError(null, ERRORS.invalidRequest, 'A request id is a string or an integer'), 400, cors);
+    return jsonResponse(rpcError(null, ERRORS.invalidRequest, told('badId')), 400, cors);
   }
   let era = 'handshake';
   try {
     era = eraOf(request, message);
     let result;
     switch (message.method) {
-      case 'initialize': {
+      case METHODS.initialize: {
         const requested = message.params?.protocolVersion;
         result = {
           protocolVersion: HANDSHAKE_VERSIONS.includes(requested) ? requested : HANDSHAKE_VERSIONS[0],
@@ -307,29 +397,25 @@ export async function handleMcpPost(request, env, auth, cors) {
         };
         break;
       }
-      case 'ping':
+      case METHODS.ping:
         result = {};
         break;
-      case 'server/discover':
-        if (era !== 'modern') throw new RpcFailure(200, ERRORS.methodNotFound, 'server/discover is part of protocol 2026-07-28');
+      case METHODS.discover:
+        if (era !== 'per-request') throw new RpcFailure(200, ERRORS.methodNotFound, told('methodNotFound', { method: message.method }));
         result = {
           supportedVersions: SUPPORTED_VERSIONS,
           capabilities: CAPABILITIES,
           instructions: RELAY_BUNDLE.instructions,
-          ttlMs: TOOL_LIST_TTL_MS,
-          cacheScope: 'public',
         };
         break;
-      case 'tools/list':
+      case METHODS.listTools:
         if (message.params?.cursor !== undefined) {
           throw new RpcFailure(200, ERRORS.invalidParams, 'Every tool is on one page; there is no cursor');
         }
         result = { tools: await listTools(env, auth) };
-        if (era === 'modern') Object.assign(result, { ttlMs: TOOL_LIST_TTL_MS, cacheScope: 'private' });
         break;
-      case 'tools/call':
-        result = await callTool(env, auth, request, id, message.params);
-        break;
+      case METHODS.callTool:
+        return await answerCall(env, auth, request, id, message.params, era, cors);
       case 'resources/list':
         if (message.params?.cursor !== undefined) {
           throw new RpcFailure(200, ERRORS.invalidParams, 'Every resource is on one page; there is no cursor');
@@ -349,21 +435,18 @@ export async function handleMcpPost(request, env, auth, cors) {
         break;
       }
       case 'subscriptions/listen':
-        if (era !== 'modern') throw new RpcFailure(200, ERRORS.methodNotFound, 'Method not found: subscriptions/listen');
+        if (era !== 'per-request') throw new RpcFailure(200, ERRORS.methodNotFound, told('methodNotFound', { method: message.method }));
         return sse([
           { jsonrpc: '2.0', method: 'notifications/subscriptions/acknowledged', params: { _meta: { 'io.modelcontextprotocol/subscriptionId': id }, notifications: {} } },
           { jsonrpc: '2.0', id, result: { resultType: 'complete', _meta: { 'io.modelcontextprotocol/subscriptionId': id } } },
-        ], cors);
+        ].map(eventText).join(''), cors);
       default:
-        throw new RpcFailure(era === 'modern' ? 404 : 200, ERRORS.methodNotFound, `Method not found: ${message.method}`);
+        throw new RpcFailure(era === 'per-request' ? 404 : 200, ERRORS.methodNotFound, told('methodNotFound', { method: message.method }));
     }
-    return jsonResponse({ jsonrpc: '2.0', id, result: complete(era, result) }, 200, cors);
+    return jsonResponse({ jsonrpc: '2.0', id, result: complete(era, message.method, result) }, 200, cors);
   } catch (error) {
-    if (error instanceof RpcFailure) {
-      return jsonResponse(rpcError(id, error.code, error.message, error.data), error.status, cors);
-    }
     if (error instanceof RelayHttpError) throw error;
-    console.error('Cellucid relay MCP error', { name: error?.name, message: error?.message });
-    return jsonResponse(rpcError(id, ERRORS.internal, 'The relay failed to answer'), 500, cors);
+    const { status, message: failure } = failureOf(id, error);
+    return jsonResponse(failure, status, cors);
   }
 }

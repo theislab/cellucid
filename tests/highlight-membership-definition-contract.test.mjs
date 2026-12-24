@@ -175,10 +175,7 @@ test('a page cell outside the dataset stops the repaint instead of vanishing', (
 
   assert.throws(
     () => state._recomputeHighlightArray(),
-    (error) => (
-      error instanceof RangeError
-      && /cell index 8 is outside the current dataset of 8 cells/.test(error.message)
-    ),
+    { code: 'highlight-cell-outside' },
     'an out-of-dataset cell must be reported, not silently left unpainted'
   );
   assert.equal(
@@ -215,11 +212,7 @@ test('a preview cell outside the dataset stops the publication instead of vanish
 
   assert.throws(
     () => state.setPreviewHighlightFromIndices(Uint32Array.of(2, 4, 8)),
-    (error) => (
-      error instanceof RangeError
-      && /Preview highlight cell list must be ascending and inside the current dataset of 8 cells/
-        .test(error.message)
-    ),
+    { code: 'highlight-preview-order' },
     'a preview cell from another dataset must be reported, not dropped'
   );
   assert.equal(publications.length, 0);
@@ -364,6 +357,21 @@ test('clearing highlights empties exactly the active page', () => {
   );
 });
 
+test('with nothing highlighted under it a selection is published as the list it is, scattered or without a gap', () => {
+  const { state, publications } = createHighlightState({
+    pointCount: 12,
+    activePageId: 'page_1',
+    pages: [createPage('page_1', [createGroup('highlight_1', [0, 11], false)])],
+  });
+  for (const cells of [[1, 4, 5, 9], [3, 4, 5], [7], Array.from({ length: 12 }, (_, cell) => cell)]) {
+    const list = Uint32Array.from(cells);
+    state.setPreviewHighlightFromIndices(list);
+    assert.deepEqual(publications.at(-1).painted, cells);
+    assert.equal(state._highlightedCellIndices, list, 'no copy of a list that may be the whole dataset');
+    assert.deepEqual([...list], cells);
+  }
+});
+
 test('a preview replaces the previous preview instead of accumulating it', () => {
   // A multi-step add/subtract gesture republishes the whole in-progress
   // selection on every pointer event. Each publication must stand alone: a
@@ -426,14 +434,14 @@ test('a page is counted again only when its enabled cell lists change', () => {
   assert.equal(passes, 2);
   // Another dataset size is another count: out-of-range cells are refused.
   state.pointCount = 10;
-  assert.throws(() => state.getHighlightedCellCountForPage('page_1'));
+  assert.throws(() => state.getHighlightedCellCountForPage('page_1'), { code: 'highlight-cell-outside' });
 });
 
 test('a group added with no active page is refused, not reported as kept', () => {
   const { state } = createHighlightState({ pointCount: 8, pages: [], activePageId: null });
   assert.throws(
     () => state.addHighlightDirect({ type: 'lasso', label: 'lost', cellIndices: Uint32Array.of(1, 2) }),
-    /active page/,
+    { code: 'highlight-active-page-id' },
   );
   // With a page, the group is on it.
   const page = createPage('page_1', []);
@@ -475,8 +483,8 @@ test('one enabled cell list is painted and published as it is', () => {
   // collector, which refuses it as before.
   state.pointCount = 6;
   state.highlightArray = null;
-  assert.throws(() => state._recomputeHighlightArray(), /outside the current dataset of 6 cells/);
-  assert.throws(() => state.getHighlightedCellCountForPage('page_1'), /outside the current dataset of 6 cells/);
+  assert.throws(() => state._recomputeHighlightArray(), { code: 'highlight-cell-outside' });
+  assert.throws(() => state.getHighlightedCellCountForPage('page_1'), { code: 'highlight-cell-outside' });
   state.pointCount = 12;
   // A list out of order is counted by the collector, each cell once.
   group.cellIndices = Uint32Array.of(4, 2, 4);

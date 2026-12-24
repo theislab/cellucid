@@ -1,0 +1,127 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "batch_key": {
+        "default": null,
+        "items": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "minItems": 1,
+        "type": [
+          "array",
+          "null"
+        ],
+        "uniqueItems": true
+      },
+      "cells": {
+        "default": "auto",
+        "oneOf": [
+          {
+            "pattern": "^(auto|all|visible|((all|visible):)?page:.+)$",
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "among": {
+                "enum": [
+                  "all",
+                  "visible"
+                ]
+              },
+              "categories": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              "field": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "field",
+              "categories"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "epsilon_harmony": {
+        "default": 0.01,
+        "minimum": 0,
+        "type": "number"
+      },
+      "if_exists": {
+        "default": "replace",
+        "enum": [
+          "replace",
+          "keep"
+        ],
+        "type": "string"
+      },
+      "key_added": {
+        "default": null,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "lamb": {
+        "default": null,
+        "exclusiveMinimum": 0,
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "max_iter_harmony": {
+        "default": 10,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "nclust": {
+        "default": null,
+        "minimum": 1,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "random_state": {
+        "default": 0,
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "sigma": {
+        "default": 0.1,
+        "exclusiveMinimum": 0,
+        "type": "number"
+      },
+      "theta": {
+        "default": 2,
+        "minimum": 0,
+        "type": "number"
+      },
+      "use_rep": {
+        "default": null,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "type": "object"
+  },
+  "type": "compute.harmony",
+  "version": 4
+}

@@ -8,7 +8,7 @@
  * copied to the worker once per session (a view's positions cross once
  * however many passes read them), and closing the session releases them.
  *
- * The point passes (`spriteZoomLimit`, `rasterizePoints`, and `rasterContext`,
+ * The point passes (`gpuPointSizeMax`, `rasterizePoints`, and `rasterContext`,
  * which describes the context they draw with) draw with WebGL2 on
  * an OffscreenCanvas. Before the first of them the worker is asked once
  * whether it can create such a context (`webgl2`), and the answer holds for
@@ -42,7 +42,7 @@ function createDefaultWorker() {
 }
 
 /** The operations that draw with WebGL2, run where a WebGL2 context exists. */
-const POINT_PASS_OPERATIONS = new Set(['spriteZoomLimit', 'rasterizePoints', 'rasterContext']);
+const POINT_PASS_OPERATIONS = new Set(['gpuPointSizeMax', 'rasterizePoints', 'rasterContext']);
 
 let workerFactory = createDefaultWorker;
 /** @type {Worker|null} */
@@ -412,15 +412,18 @@ export function pointPassRenderState(renderState) {
     antialias: renderState.antialias,
     bgColor: renderState.bgColor,
     cameraPosition: renderState.cameraPosition,
+    coveredLeft: renderState.coveredLeft,
     fogColor: renderState.fogColor,
     fogDensity: renderState.fogDensity,
     fogFar: renderState.fogFar,
     fogNear: renderState.fogNear,
     fov: renderState.fov,
+    highlightTint: renderState.highlightTint,
     lightDir: renderState.lightDir,
     lightingStrength: renderState.lightingStrength,
     modelMatrix: renderState.modelMatrix,
     mvpMatrix: renderState.mvpMatrix,
+    pixelRatio: renderState.pixelRatio,
     pointSize: renderState.pointSize,
     pointSizeMax: renderState.pointSizeMax,
     projectionMatrix: renderState.projectionMatrix,
@@ -433,22 +436,16 @@ export function pointPassRenderState(renderState) {
 }
 
 /**
- * A figure's LOD record (`LodMembership` with its drawn cells) as a session
- * request carries it; the worker freezes it again (`reviveLodMembership`).
+ * A view's connectivity edges (`FigureEdges`, or what the point pass takes of
+ * them) as a session request carries them: their records cross once per file,
+ * as a cell array does.
  *
+ * @template {{records: Uint32Array}} E
  * @param {ReturnType<typeof openFigureExportWorkerSession>} session
- * @param {import('../../../../../rendering/high-perf/renderer-contracts.js').LodMembership|null} membership
+ * @param {E|null} edges
  */
-export function shareLodMembership(session, membership) {
-  if (membership === null) return null;
-  return {
-    admissionLevels: session.share(membership.admissionLevels),
-    count: membership.count,
-    dimensionLevel: membership.dimensionLevel,
-    indices: session.share(membership.indices),
-    lodLevel: membership.lodLevel,
-    pointCount: membership.pointCount,
-  };
+export function shareEdges(session, edges) {
+  return edges === null ? null : { ...edges, records: session.share(edges.records) };
 }
 
 /**
@@ -463,7 +460,6 @@ export function requestDrawnCells(session, {
   positions,
   dimension,
   transparency,
-  lodMembership,
   renderState,
   crop,
 }) {
@@ -471,10 +467,10 @@ export function requestDrawnCells(session, {
     positions: session.share(positions),
     dimension,
     transparency: session.share(transparency),
-    lodMembership: shareLodMembership(session, lodMembership),
     mvpMatrix: renderState.mvpMatrix,
     viewportWidth: renderState.viewportWidth,
     viewportHeight: renderState.viewportHeight,
+    coveredLeft: renderState.coveredLeft,
     crop,
   });
 }
@@ -526,7 +522,6 @@ export function pointRasterArgs(session, {
   dimension,
   colors,
   transparency,
-  lodMembership,
   drawOrder,
   renderState,
   outputWidthPx,
@@ -535,17 +530,18 @@ export function pointRasterArgs(session, {
   pointSizePx,
   overlayPoints,
   highlightArray,
+  edges = null,
   emphasizeSelection,
   selectionMutedOpacity,
   pointLayers = null,
   paper = null,
+  pageLayers = [],
 }) {
   return {
     positions: session.share(positions),
     dimension,
     colors: session.share(colors),
     transparency: session.share(transparency),
-    lodMembership: shareLodMembership(session, lodMembership),
     drawOrder: session.share(drawOrder),
     renderState: { ...pointPassRenderState(renderState), ink: shareInk(session, renderState.ink) },
     outputWidthPx,
@@ -554,10 +550,12 @@ export function pointRasterArgs(session, {
     pointSizePx,
     overlayPoints,
     highlightArray: session.share(highlightArray),
+    edges: shareEdges(session, edges),
     emphasizeSelection,
     selectionMutedOpacity,
     pointLayers,
     paper,
+    pageLayers,
   };
 }
 
@@ -611,15 +609,22 @@ const BAND_PIXELS = 1 << 21;
  * (measured: 36_decisions_figure_export.md).
  *
  * @param {HTMLCanvasElement} canvas - a canvas with a 2D context
- * @param {AbortSignal|null} [signal]
+ * @param {{opaque: boolean, signal?: AbortSignal|null}} options - `opaque`: the
+ *   canvas was filled whole before anything was drawn on it, so every pixel
+ *   is opaque, also where an engine blended its alpha to 254
  * @returns {Promise<ImageData>}
  */
-export async function pagePixelsInBands(canvas, signal = null) {
+export async function pagePixelsInBands(canvas, { opaque, signal = null }) {
   const context = canvas.getContext('2d');
   if (context === null) throw new Error('Figure export reads pixels from a Canvas 2D context.');
   const { width, height } = canvas;
   const rowsPerBand = Math.max(1, Math.floor(BAND_PIXELS / Math.max(1, width)));
-  if (rowsPerBand >= height) return context.getImageData(0, 0, width, height);
+  const readRows = (row, rows) => {
+    const pixels = context.getImageData(0, row, width, rows);
+    if (opaque) for (let at = 3; at < pixels.data.length; at += 4) pixels.data[at] = 255;
+    return pixels;
+  };
+  if (rowsPerBand >= height) return readRows(0, height);
   const data = new Uint8ClampedArray(width * height * 4);
   for (let row = 0; row < height; row += rowsPerBand) {
     if (row > 0) {
@@ -627,7 +632,7 @@ export async function pagePixelsInBands(canvas, signal = null) {
       throwIfFigureExportAborted(signal);
     }
     const rows = Math.min(rowsPerBand, height - row);
-    data.set(context.getImageData(0, row, width, rows).data, row * width * 4);
+    data.set(readRows(row, rows).data, row * width * 4);
   }
   return new ImageData(data, width, height);
 }

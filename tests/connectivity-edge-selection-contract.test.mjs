@@ -219,6 +219,6 @@ test('the visible-cell mask is the transparency itself, LOD-filtered, or null wh
   assert.deepEqual(Array.from(prefix.mask), [1, 0, 1, 0]);
   assert.throws(
     () => requireConnectivityVisibility({ transparency, lodMembership: prefixMembership(5, 3) }, 4),
-    /describes 5 cells/,
+    { code: 'render-lod-membership-shape' },
   );
 });

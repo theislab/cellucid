@@ -3,8 +3,8 @@
  * them, registered with the accordion (`ComparisonModule.registerRowRenderer`).
  * One row a method family that has a method (`family-row.js`), then the
  * Computed row (`computed-list.js`), whose header says how many results
- * there are. `focusComputeMethod` shows one method's form in its row and
- * puts the keyboard on its Run (the empty view's Compute one).
+ * there are. The family rows shown are listed in `family-rows.js`, for what
+ * opens one of them.
  *
  * @module app/compute/ui/install
  */
@@ -13,22 +13,7 @@ import { familiesWithMethods } from '../methods/index.js';
 import { COMPUTED_ROW } from '../rows.js';
 import { createComputedList } from './computed-list.js';
 import { createFamilyRow } from './family-row.js';
-
-/** The family rows of the page, by family id, while they are installed. */
-const familyRows = new Map();
-
-/**
- * Show the method `methodId`'s form in its family's row and focus its Run:
- * now when the row is open, else when it next opens (open it with
- * `analysis.open`). Page chrome: nothing is recorded.
- *
- * @param {string} methodId
- */
-export function focusComputeMethod(methodId) {
-  const row = [...familyRows.entries()].find(([, entry]) => entry.family.methods.some(method => method.id === methodId))?.[1];
-  if (row === undefined) throw new RangeError(`No row of Compute offers the method ${methodId}.`);
-  row.row.focusMethod(methodId);
-}
+import { familyRows } from './family-rows.js';
 
 /**
  * @param {object} options
@@ -55,13 +40,8 @@ export function installComputeRows({ comparisonModule, compute, computed, state,
     };
   });
   removers.push(comparisonModule.registerRowRenderer(COMPUTED_ROW, createComputedList({ compute, actions, computed, getHistory, viewer, state })));
-  // The header counts the results whether the row is open or not; it says no number while there is none.
-  const count = () => {
-    const results = compute.results().length;
-    comparisonModule.setRowCount(COMPUTED_ROW, results === 0 ? null : results);
-  };
-  removers.push(computed.subscribe(count));
-  count();
+  // The header counts the results whether the row is open or not.
+  removers.push(computed.subscribe(comparisonModule.provideRowCount(COMPUTED_ROW, () => computed.value().results.length)));
   return () => {
     for (const remove of removers) remove();
   };

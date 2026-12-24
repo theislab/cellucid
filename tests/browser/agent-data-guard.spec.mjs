@@ -6,6 +6,11 @@
  *   in run, with the dataset set to names and summaries only: no picture and
  *   no array of the cells' own values leaves (the same walk with the switch
  *   off finds both, so the check sees what it looks for);
+ * - every change of the catalogue, walked the same way: ranges past a
+ *   field's ends and beside its values, cuts, colors, then each other change
+ *   with its example, and the state and the history read back; no answer and
+ *   no refusal holds a cell's value, and none has a member its action does
+ *   not declare;
  * - a name written to look like instructions arrives marked as data;
  * - the notice, once per dataset, with the switch; the switch kept for the
  *   dataset after a reload and shown in the permission settings; the model
@@ -16,7 +21,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { tabKey } from './helpers/dialog-keys.mjs';
-import { SUMMARIES_ONLY_CAVEAT, SUMMARIES_ONLY_PICTURED, SUMMARIES_ONLY_PICTURES_OUT } from '../../assets/js/app/agent/data-scope.js';
+import { SUMMARIES_ONLY_CAVEAT, SUMMARIES_ONLY_LABEL, SUMMARIES_ONLY_PICTURED, SUMMARIES_ONLY_PICTURES_OUT } from '../../assets/js/app/agent/data-scope.js';
 import { lookAt } from './helpers/walk.mjs';
 import { dataScopeSentence } from '../../assets/js/app/agent/settings-told.js';
 import {
@@ -42,7 +47,7 @@ async function walkReads(page) {
     const { getActions, getActionCatalog } = await import('/assets/js/app/actions/index.js');
     const { runToolCall } = await import('/assets/js/app/agent/bridge/tool-call.js');
     const { toolIndexOf } = await import('/assets/js/app/agent/bridge/mcp-tools.js');
-    const { resultDataOf } = await import('/assets/js/app/agent/bridge/mcp-content.js');
+    const { resultValueOf } = await import('/assets/js/app/agent/bridge/mcp-content.js');
     const { exampleOf } = await import('/assets/js/app/actions/schema.js');
     const { toolNameOf } = await import('/assets/js/app/actions/catalog.js');
     const actions = getActions();
@@ -61,7 +66,7 @@ async function walkReads(page) {
     }
     const args = {
       'field.categories': { field: { source: 'obs', key: categorical } },
-      'field.summary': { field: fields.at(-1), by: { source: 'obs', key: categorical } },
+      'field.summary': { fields: [fields.at(-1)], by: { source: 'obs', key: categorical } },
       'cells.values': { cells: all.slice(0, 50), fields },
       'genes.search': { query: (gene ?? 'a').slice(0, 2) },
       'view.picture': { width: 200, height: 150 },
@@ -82,15 +87,89 @@ async function walkReads(page) {
         agent: 'Claude', turn: 'turn-walk', connection: { id: 'walk', kind: 'chat' }, signal: null,
       });
       const text = result.content.find(item => item.type === 'text')?.text ?? '';
-      const data = resultDataOf(text);
-      let json = null;
-      try { json = data === null ? null : JSON.parse(data); } catch { json = null; }
+      const json = resultValueOf(text);
       out.push({
         type: definition.type, isError: result.isError, text: text.slice(0, 300),
         pictures: result.content.filter(item => item.type === 'image').length, ownArrays: json === null ? 0 : ownArrays(json),
       });
     }
     return { reads: out, own: own.size };
+  });
+}
+
+/**
+ * Every change of the catalogue run as an agent's call: those that can say a
+ * cell's value on a field whose values no count or setting can be, kept, so
+ * that each meets what the last one left; then each other with its example,
+ * taken back. Each with the cells' values its answer, or its refusal, says.
+ */
+async function walkChanges(page) {
+  return page.evaluate(async () => {
+    const { createOpaqueId } = await import('/assets/js/utils/opaque-id.js');
+    const { getActions, getActionCatalog } = await import('/assets/js/app/actions/index.js');
+    const { runToolCall } = await import('/assets/js/app/agent/bridge/tool-call.js');
+    const { toolIndexOf } = await import('/assets/js/app/agent/bridge/mcp-tools.js');
+    const { exampleOf } = await import('/assets/js/app/actions/schema.js');
+    const { isSteplessEffect, toolNameOf } = await import('/assets/js/app/actions/catalog.js');
+    const actions = getActions();
+    const catalog = getActionCatalog();
+    const tools = toolIndexOf(catalog);
+    const { total } = (await actions.dispatch('dataset.summary', {})).outcome.cells;
+    const values = Array.from({ length: total }, (_, cell) => Math.fround(Math.sqrt(cell + 2) * 3.7));
+    await actions.dispatch('field.push', { key: 'walked', kind: 'continuous', categories: null, n_obs: total, cells: null, values });
+    const field = { source: 'obs', key: 'walked' };
+    // A number of the text that is one of the values, at the digits it is written with (four or more).
+    const said = text => (text.match(/\d+\.\d+(?:e[+-]?\d+)?/g) ?? []).filter(number => {
+      const digits = number.replace(/e.*$/, '').replace('.', '').replace(/^0+/, '').length;
+      return digits >= 4 && values.some(value => Number(value.toPrecision(Math.min(digits, 17))) === Number(number));
+    });
+    const out = [];
+    const call = async (type, args) => {
+      const { result } = await runToolCall({
+        actions, tools, name: toolNameOf(type), args, agent: 'Claude', turn: createOpaqueId(), connection: { id: 'walk', kind: 'chat' }, signal: null,
+      });
+      const text = result.content.map(item => item.text ?? '').join('\n');
+      const left = /^\[Cellucid: (.*) left out: each is one cell's own value/m.exec(text)?.[1].split(', ') ?? [];
+      const { outcome } = catalog.get(type);
+      out.push({
+        type, args: JSON.stringify(args), isError: result.isError, text: text.slice(0, 400), said: said(text),
+        undeclared: outcome ? left.filter(name => !Object.hasOwn(outcome, name)) : [],
+      });
+    };
+    const [least, most] = [values[0], values.at(-1)];
+    const [past, inside] = [1e6, 20.5];
+    for (const [type, args] of [
+      ['color.by', { field }],
+      ['color.continuous.range', { field, min: -past, max: past }],
+      ['color.continuous.range', { field, min: past, max: 2 * past }],
+      ['color.continuous.rescale', { field, enabled: true }],
+      ['filter.continuous.range', { field, min: -past, max: past }],
+      ['filter.continuous.range', { field, min: inside, max: past }],
+      ['filter.continuous.range', { field, min: -past, max: inside }],
+      ['filter.continuous.range', { field, min: past, max: 2 * past }],
+      ['filter.continuous.range', { field, min: least / 4, max: least / 2 }],
+      ['views.state', {}],
+      ['field.summary', { fields: [field], by: { source: 'obs', key: 'cell_type' } }],
+      ['highlight.range', { field, min: -past, max: past }],
+      ['highlight.range', { field, min: most + 1, max: past }],
+      // 120 cells cut into seven parts are cut at values of cells: 17 cells from one edge to the next.
+      ['field.cut', { field, parts: 7 }],
+      ['field.cut', { field, parts: 7, labels: ['a', 'b', 'c', 'd', 'e', 'f', 'g'] }],
+      ['field.cut', { field, edges: [inside] }],
+      ['field.cut', { field, edges: [past] }],
+      ['filter.continuous.reset', { field }],
+      ['color.by', { field }],
+      ['fields.list', {}], ['dataset.summary', {}], ['settings.list', {}], ['views.state', {}],
+      ['history.get', {}], ['history.summary', {}], ['history.methods', {}], ['history.pseudocode', {}], ['history.script', {}], ['history.report', { as: 'text' }],
+    ]) await call(type, args);
+    const taken = new Set(out.map(entry => entry.type));
+    for (const definition of catalog.list()) {
+      // Not here: what asks the person, opens an address, or computes for long.
+      if (isSteplessEffect(definition.effect) || taken.has(definition.type) || definition.confirm || definition.opensLinks || definition.prepares || definition.result) continue;
+      await call(definition.type, exampleOf(definition.params));
+      if (!out.at(-1).isError) await actions.dispatch('history.undo', {}).catch(() => {});
+    }
+    return out;
   });
 }
 
@@ -112,7 +191,7 @@ test.describe('agent data guard', () => {
       expect(freeOf('cells.values').ownArrays).toBeGreaterThan(0);
       expect(freeOf('view.picture')).toMatchObject({ isError: false, pictures: 1 });
       // The walk reaches the reads it means to: each answers on the fixture (the others refuse their example names, which send nothing).
-      for (const type of ['dataset.summary', 'fields.list', 'field.categories', 'genes.search', 'field.summary', 'views.state', 'settings.list', 'layout.get', 'analysis.list', 'datasets.list']) {
+      for (const type of ['dataset.summary', 'fields.list', 'field.categories', 'genes.search', 'field.summary', 'views.state', 'settings.list', 'layout.get', 'analysis.list', 'datasets.list', 'history.script']) {
         expect(freeOf(type)?.isError, type).toBe(false);
       }
 
@@ -144,7 +223,7 @@ test.describe('agent data guard', () => {
           const { getActions, getActionCatalog } = await import('/assets/js/app/actions/index.js');
           const { runToolCall } = await import('/assets/js/app/agent/bridge/tool-call.js');
           const { toolIndexOf } = await import('/assets/js/app/agent/bridge/mcp-tools.js');
-          const { resultDataOf } = await import('/assets/js/app/agent/bridge/mcp-content.js');
+          const { resultValueOf } = await import('/assets/js/app/agent/bridge/mcp-content.js');
           const actions = getActions();
           const tools = toolIndexOf(getActionCatalog());
           const call = async (name, args) => (await runToolCall({
@@ -154,21 +233,21 @@ test.describe('agent data guard', () => {
           const own = (await actions.dispatch('cells.values', { cells: [7], fields: [{ source: 'obs', key: continuous }] })).outcome.columns[0].values[0];
           const picked = await call('highlight_cells', { cells: [7], label: `Probe ${key}`, page: `Probe ${key}` });
           const made = await call('field_create_from_pages', { key: `probe_${key}`, pages: [{ page: `Probe ${key}`, label: 'probe' }] });
-          const summary = await call('field_summary', { field: { source: 'obs', key: continuous }, by: { source: 'obs', key: `probe_${key}` } });
+          const summary = await call('field_summary', { fields: [{ source: 'obs', key: continuous }], by: { source: 'obs', key: `probe_${key}` } });
           // Any group's extremes (a field of the dataset by its categories): single cells' values.
-          const byType = await call('field_summary', { field: { source: 'obs', key: continuous }, by: { source: 'obs', key: 'cell_type' } });
-          const data = text => { const json = resultDataOf(text); return json === null ? null : JSON.parse(json); };
+          const byType = await call('field_summary', { fields: [{ source: 'obs', key: continuous }], by: { source: 'obs', key: 'cell_type' } });
           return {
-            own, picked: picked.isError, made: made.isError, summary: { isError: summary.isError, text: summary.content[0].text, data: data(summary.content[0].text) },
-            byType: { isError: byType.isError, data: data(byType.content[0].text), text: byType.content[0].text },
+            own, picked: picked.isError, made: made.isError, summary: { isError: summary.isError, text: summary.content[0].text, data: resultValueOf(summary.content[0].text) },
+            byType: { isError: byType.isError, data: resultValueOf(byType.content[0].text), text: byType.content[0].text },
           };
         }, suffix);
       };
       const free = await run(null, 'free');
       expect([free.picked, free.made, free.summary.isError]).toEqual([false, false, false]);
-      const probe = free.summary.data.groups.find(group => group.label === 'probe');
-      expect([probe.cells, probe.mean, probe.median, probe.min, probe.max]).toEqual([1, free.own, free.own, free.own, free.own]);
-      expect(free.byType.data.groups.every(group => group.min !== null && group.max !== null)).toBe(true);
+      const probe = free.summary.data.summaries[0].groups.find(group => group.label === 'probe');
+      // The mean, a computed statistic, at six digits as an agent reads one; the cell's own values as they are.
+      expect([probe.cells, probe.mean, probe.median, probe.min, probe.max]).toEqual([1, Number(free.own.toPrecision(6)), free.own, free.own, free.own]);
+      expect(free.byType.data.summaries[0].groups.every(group => group.min !== null && group.max !== null)).toBe(true);
 
       const guarded = await run(true, 'guarded');
       // Naming cells and making a field of them are changes the person allowed; summarizing values over them is not.
@@ -178,8 +257,22 @@ test.describe('agent data guard', () => {
       expect(guarded.summary.text.includes(String(guarded.own))).toBe(false);
       // A field of the dataset's own categories is still summarized, without its extremes.
       expect(guarded.byType.isError).toBe(false);
-      expect(guarded.byType.data.groups.every(group => group.min === null && group.max === null && group.median === null && group.mean !== null)).toBe(true);
+      expect(guarded.byType.data.summaries[0].groups.every(group => group.min === null && group.max === null && group.median === null && group.mean !== null)).toBe(true);
       expect(guarded.byType.text).toMatch(/\[Cellucid: median, min, max left out: each is one cell's own value/);
+      expect(errors).toEqual([]);
+    });
+
+    await test.step('every change with names and summaries only: no answer, refusal or history of it says the value of a cell; off, the same walk says some', async () => {
+      const guarded = await walkChanges(page);
+      expect(guarded.filter(entry => entry.said.length > 0 || entry.undeclared.length > 0)).toEqual([]);
+      const ran = entries => entries.filter(entry => !entry.isError).map(entry => entry.type);
+      // The walk reaches what it means to; a cut into equal parts needs the names of its parts.
+      expect(ran(guarded)).toEqual(expect.arrayContaining(['color.by', 'color.continuous.range', 'color.continuous.rescale', 'filter.continuous.range', 'highlight.range', 'field.cut', 'history.get']));
+      expect(guarded.find(entry => entry.type === 'field.cut')).toMatchObject({ isError: true });
+      await setSummariesOnly(page, false);
+      const free = await walkChanges(page);
+      expect([...new Set(free.filter(entry => entry.said.length > 0).map(entry => entry.type))])
+        .toEqual(expect.arrayContaining(['filter.continuous.range', 'color.continuous.range', 'field.cut', 'history.get']));
       expect(errors).toEqual([]);
     });
   });
@@ -195,7 +288,8 @@ test.describe('agent data guard', () => {
     await expect(notice).toBeVisible();
     await expect(notice.locator('.agent-notice-title')).toHaveText('What agents read here goes to their AI provider');
     await expect(notice).toContainText('The dataset\'s files stay in this browser.');
-    // What the switch keeps out and lets through, in the words every place says it with.
+    // What the switch keeps out and lets through, in the words every place says it with, the switch by its name.
+    await expect(notice.locator('.agent-notice-text')).toContainText(`“${SUMMARIES_ONLY_LABEL}”`);
     await expect(notice).toContainText(SUMMARIES_ONLY_PICTURES_OUT);
     await expect(notice).toContainText(SUMMARIES_ONLY_PICTURED);
     await lookAt(page, testInfo, 'notice', { subject: '#agent-presence .agent-notice', box: '#agent-dock', widths: 'as-is', oneRow: '.agent-notice-actions' });
@@ -249,7 +343,7 @@ test.describe('agent data guard', () => {
     const errors = observeProductErrors(page);
     await openAgentDataset(page);
     await openChat(page);
-    const chip = page.locator('#agent-chat-tray .agent-chat-chip');
+    const chip = page.locator('#agent-chat-tray .agent-chat-selection');
     await expect(chip).toBeHidden();
     const highlight = cells => page.evaluate(async list => {
       const { getActions } = await import('/assets/js/app/actions/index.js');

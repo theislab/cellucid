@@ -62,8 +62,10 @@ import { formatCountOf } from '../../utils/format-units.js';
 import { expOfNonPositive, pow } from '../det-math.js';
 import { FLOAT32_ROUNDING_SQUARED } from '../float32-rounding.js';
 import { defineProgram } from '../program.js';
+import { KernelRefusal } from '../refusal.js';
 import { makeStream } from '../rng.js';
 import { exampleLatent, rowUnitOf, unitRowEnd, unitRowFirst } from './neighbor-exact.js';
+import { ContractError } from '../../utils/errors.js';
 
 /**
  * The variance, in kernel widths squared, of the Gaussian the grid is
@@ -93,8 +95,8 @@ const NUMBERINGS_MOST = 4;
 const SINGULAR_SHARE = FLOAT32_ROUNDING_SQUARED;
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'embedding-density': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'embedding-density': ${words}`), { code });
 }
 
 /**
@@ -320,7 +322,7 @@ const groupOf = (codes, row, groups) => {
  *   it a frame); it returns `groups` frames of `frameStride(d)`
  */
 export function* densityFrameSteps(embedding, d, codes, groups, perWidth, cut) {
-  if (d !== 2 && d !== 3) refuse(`an embedding has 2 or 3 dimensions, not ${String(d)}.`);
+  if (d !== 2 && d !== 3) refuse('embedding-density-dimensions', `an embedding has 2 or 3 dimensions, not ${String(d)}.`);
   const n = embedding.length / d;
   const stride = frameStride(d);
   const frames = new Array(groups * stride).fill(0);
@@ -514,15 +516,15 @@ export const EMBEDDING_DENSITY = defineProgram({
 
   shape(params, lengths) {
     const { dims: d, groups, frames, perWidth, cut } = params;
-    if (d !== 2 && d !== 3) refuse(`an embedding has 2 or 3 dimensions, not ${String(d)}.`);
-    if (!Number.isSafeInteger(groups) || groups < 1) refuse(`groups is ${String(groups)}, not a whole number of 1 or more.`);
-    if (!Number.isSafeInteger(perWidth) || perWidth < 1) refuse(`perWidth is ${String(perWidth)}, not a whole number of 1 or more.`);
-    if (!Number.isSafeInteger(cut) || cut < 1) refuse(`cut is ${String(cut)}, not a whole number of kernel widths, 1 or more.`);
-    if (!Array.isArray(frames) || frames.length !== groups * frameStride(d)) refuse(`frames holds ${formatCountOf(frames?.length ?? 0, 'value')}, not ${formatCountOf(groups, 'frame')} of ${frameStride(d)}.`);
-    if (!Number.isSafeInteger(lengths.embedding) || lengths.embedding % d !== 0) refuse(`the embedding holds ${formatCountOf(lengths.embedding ?? 0, 'value')}, not whole rows of ${d}.`);
+    if (d !== 2 && d !== 3) refuse('embedding-density-dimensions', `an embedding has 2 or 3 dimensions, not ${String(d)}.`);
+    if (!Number.isSafeInteger(groups) || groups < 1) refuse('embedding-density-groups', `groups is ${String(groups)}, not a whole number of 1 or more.`);
+    if (!Number.isSafeInteger(perWidth) || perWidth < 1) refuse('embedding-density-per-width', `perWidth is ${String(perWidth)}, not a whole number of 1 or more.`);
+    if (!Number.isSafeInteger(cut) || cut < 1) refuse('embedding-density-cut', `cut is ${String(cut)}, not a whole number of kernel widths, 1 or more.`);
+    if (!Array.isArray(frames) || frames.length !== groups * frameStride(d)) refuse('embedding-density-frames-length', `frames holds ${formatCountOf(frames?.length ?? 0, 'value')}, not ${formatCountOf(groups, 'frame')} of ${frameStride(d)}.`);
+    if (!Number.isSafeInteger(lengths.embedding) || lengths.embedding % d !== 0) refuse('embedding-density-embedding-length', `the embedding holds ${formatCountOf(lengths.embedding ?? 0, 'value')}, not whole rows of ${d}.`);
     const n = lengths.embedding / d;
-    if (lengths.codes !== n && lengths.codes !== 0) refuse(`codes holds ${formatCountOf(lengths.codes ?? 0, 'value')}: one a cell, or none where every cell is one group.`);
-    if (lengths.codes === 0 && groups !== 1) refuse(`with no codes every cell is one group, not ${groups}.`);
+    if (lengths.codes !== n && lengths.codes !== 0) refuse('embedding-density-codes-length', `codes holds ${formatCountOf(lengths.codes ?? 0, 'value')}: one a cell, or none where every cell is one group.`);
+    if (lengths.codes === 0 && groups !== 1) refuse('embedding-density-groups-without-codes', `with no codes every cell is one group, not ${groups}.`);
     const radius = cut * perWidth;
     const volume = radius ** d;
     let nodes = 0;
@@ -538,11 +540,11 @@ export const EMBEDDING_DENSITY = defineProgram({
       const at = g * frameStride(d);
       for (let j = 0; j < d; j++) {
         const extent = frames[at + nodesAt(d) + j];
-        if (!Number.isSafeInteger(extent) || extent < 0) refuse(`group ${g}'s grid has ${Number.isSafeInteger(extent) ? formatCountOf(extent, 'node') : String(extent)} on axis ${j}.`);
+        if (!Number.isSafeInteger(extent) || extent < 0) refuse('embedding-density-grid-extent', `group ${g}'s grid has ${Number.isSafeInteger(extent) ? formatCountOf(extent, 'node') : String(extent)} on axis ${j}.`);
         if (blocksOf(extent, radius) > blocksAlongMost) blocksAlongMost = blocksOf(extent, radius);
       }
       const own = gridNodesOf(frames, g, d);
-      if (!Number.isSafeInteger(own)) refuse(`group ${g}'s grid holds more nodes than a whole number counts.`);
+      if (!Number.isSafeInteger(own)) refuse('embedding-density-grid-nodes', `group ${g}'s grid holds more nodes than a whole number counts.`);
       if (own > nodes) nodes = own;
       gridNodes += own;
       if (own > 0) dense++;
@@ -550,12 +552,12 @@ export const EMBEDDING_DENSITY = defineProgram({
       if (blocks > blocksMost) blocksMost = blocks;
       for (let k = 0; k <= d; k++) {
         const numbered = frames[at + FRAME_PARTS.blocks + k];
-        if (!Number.isSafeInteger(numbered) || numbered < 0 || numbered > blocks) refuse(`group ${g}'s numbering ${k} holds ${String(numbered)} blocks of its ${blocks}.`);
+        if (!Number.isSafeInteger(numbered) || numbered < 0 || numbered > blocks) refuse('embedding-density-numbering', `group ${g}'s numbering ${k} holds ${String(numbered)} blocks of its ${blocks}.`);
         if (numbered > slotsMost) slotsMost = numbered;
         if (k === 0) holdsNodes += numbered * volume;
       }
       const groupTaps = frames[at + frameTapsAt(d)];
-      if (!Number.isSafeInteger(groupTaps) || groupTaps < 0) refuse(`group ${g}'s passes sum ${String(groupTaps)} taps.`);
+      if (!Number.isSafeInteger(groupTaps) || groupTaps < 0) refuse('embedding-density-taps', `group ${g}'s passes sum ${String(groupTaps)} taps.`);
       taps += groupTaps;
     }
     const rowUnit = rowUnitOf(n);
@@ -582,11 +584,12 @@ export const EMBEDDING_DENSITY = defineProgram({
     slotBlocks: { type: 'i32', length: (S.d + 1) * S.slotsMost, role: 'state' },
     even: { type: 'f64', length: S.slotsMost * S.volume, role: 'state' },
     odd: { type: 'f64', length: S.slotsMost * S.volume, role: 'state' },
-    // Each member's density before its group's scaling, by its place; each group's least and largest.
+    // Each member's density before its group's scaling, by its place.
     values: { type: 'f64', length: S.n, role: 'state' },
-    extent: { type: 'f64', length: 2 * S.groups, role: 'state' },
     // A block's lines side by side, each along a run of blocks with the block's line before it and after it.
     line: { type: 'f64', length: S.radius * (S.blocksAlongMost + 2) * S.radius, role: 'scratch' },
+    // Each group's least and largest density, as the scaling's call is handed them.
+    extents: { type: 'f64', length: 2 * S.groups, role: 'scratch' },
     density: { type: 'f32', length: S.n, role: 'output' },
   }),
 
@@ -857,27 +860,19 @@ export const EMBEDDING_DENSITY = defineProgram({
       },
     },
 
-    // One unit: a group's least and largest density kept for its scaling. a: [g, least, largest].
-    extent: {
-      units: () => 1,
-      scratch: [],
-      sends: (S, b) => b.extent,
-      writes: (S, a, u, P, into) => into.write('extent', 2 * a[0], 2 * a[0] + 2),
-      run(c, u, a) {
-        c.v.extent[2 * a[0]] = a[1];
-        c.v.extent[2 * a[0] + 1] = a[2];
-      },
-    },
-
     // Each cell's density scaled to [0, 1] within its group, a range of rows a unit; NaN for a cell with none.
+    // a: each group's least and largest density (0 and 0 of a group with no grid, whose cells have none), which a unit
+    // reads from its own copy: a call's arguments are a frozen array, which JavaScriptCore reads far slower than a
+    // typed array, and a cell's group is read once a cell (developer doc 40, the engine and the worker gang).
     scale: {
       units: S => S.rowUnits,
-      scratch: [],
+      scratch: ['extents'],
       sends: (S, b) => b.density,
       writes: (S, a, u, P, into) => into.write('density', unitRowFirst(S, u), unitRowEnd(S, u)),
-      run(c, u) {
+      run(c, u, a) {
         const { groups } = c.S;
-        const { codes, place, values, extent, density } = c.v;
+        const { codes, place, values, extents, density } = c.v;
+        for (let k = 0; k < 2 * groups; k++) extents[k] = a[k];
         for (let row = unitRowFirst(c.S, u), end = unitRowEnd(c.S, u); row < end; row++) {
           const at = place[row];
           if (at < 0) {
@@ -885,8 +880,8 @@ export const EMBEDDING_DENSITY = defineProgram({
             continue;
           }
           const g = groupOf(codes, row, groups);
-          const least = extent[2 * g];
-          const span = extent[2 * g + 1] - least;
+          const least = extents[2 * g];
+          const span = extents[2 * g + 1] - least;
           density[row] = span > 0 ? Math.fround((values[at] - least) / span) : NaN;
         }
       },
@@ -902,6 +897,8 @@ export const EMBEDDING_DENSITY = defineProgram({
     let dense = 0;
     let singular = 0;
     let nodesMost = 0;
+    // Each group's least and largest density, which every unit of the scaling takes with its call.
+    const extents = new Array(2 * groups).fill(0);
     for (let g = 0; g < groups; g++) {
       const at = g * stride;
       const cells = frames[at];
@@ -918,23 +915,23 @@ export const EMBEDDING_DENSITY = defineProgram({
       const marked = yield ['bin', g, n0, n1, n2, frames[numbered]];
       // The frames' blocks are marked as the run marks them: one count each, or the run's pools were sized for others.
       for (let k = 0; k <= d; k++) {
-        if (marked[k] !== frames[numbered + k]) throw new TypeError(`Program 'embedding-density': group ${g}'s numbering ${k} holds ${marked[k]} blocks, and its frame says ${frames[numbered + k]}.`);
+        if (marked[k] !== frames[numbered + k]) throw new ContractError('embedding-density-blocks', `Program 'embedding-density': group ${g}'s numbering ${k} holds ${marked[k]} blocks, and its frame says ${frames[numbered + k]}.`);
       }
       // The passes, the last axis first (`passBlocks`).
       for (let k = 1; k <= d; k++) yield ['convolve', g, k, n0, n1, n2, frames[numbered + k]];
-      const [least, most] = yield ['read', g, n0, n1, n2, cells, placed];
-      yield ['extent', g, least, most];
+      [extents[2 * g], extents[2 * g + 1]] = yield ['read', g, n0, n1, n2, cells, placed];
       placed += cells;
       dense++;
       if (nodes > nodesMost) nodesMost = nodes;
     }
-    yield ['scale'];
+    if (dense === 0) throw new KernelRefusal('no-density', { cells: n, groups: singular, dimensions: d });
+    yield ['scale', ...extents];
     return { summary: { cells: n, placed, groups: dense, singular, nodes: S.gridNodes, nodesMost } };
   },
 
   // In nodes, taps and cells: a node of a block holding cells zeroed; a tap a pass sums at a node of a block it computes
   // (`passTaps`: the grid's own nodes and taps, cut at its ends); a cell whitened and spread onto (and read from) its
-  // corners, a cell sorted and scaled; a group's least and largest kept, a call each. A group with a grid calls each
+  // corners, a cell sorted and scaled. A group with a grid calls each
   // phase once, the convolution once an axis.
   work: S => [
     { phase: 'members', count: S.n, calls: 1 },
@@ -942,7 +939,6 @@ export const EMBEDDING_DENSITY = defineProgram({
     { phase: 'bin', count: S.n * S.d * (1 << S.d), calls: S.dense },
     { phase: 'convolve', count: S.taps, calls: S.dense * S.d },
     { phase: 'read', count: S.n * S.d * (1 << S.d), calls: S.dense },
-    { phase: 'extent', count: S.dense, calls: S.dense },
     { phase: 'scale', count: S.n, calls: 1 },
   ],
 
@@ -951,10 +947,11 @@ export const EMBEDDING_DENSITY = defineProgram({
   // takes it, for a price before this machine has run the program: what Suo's runs took in the page on 8 workers, 2D
   // and 3D, whole and by cell type, the engine's parts a run and a call taken out; handed over, those times the ratio
   // of the two transports the earlier one-thread rates held, checked by Suo's runs handed over (developer doc 40, the
-  // embedding density). The first run's own rates take their place.
+  // embedding density); the convolution, what the PBMC and Suo took beside the other programs' phases (developer doc 40,
+  // the run queue and the price). The first run's own rates take their place.
   rates: {
-    shared: { members: 13, clear: 2, bin: 9.5, convolve: 2.4, read: 12, extent: 1000, scale: 25 },
-    handed: { members: 15, clear: 2.4, bin: 11.5, convolve: 2.8, read: 14, extent: 1000, scale: 30 },
+    shared: { members: 13, clear: 2, bin: 9.5, convolve: 6, read: 12, scale: 25 },
+    handed: { members: 15, clear: 2.4, bin: 11.5, convolve: 7.2, read: 14, scale: 30 },
   },
 
   // What a run of the convolution takes for its code to come up to speed on each worker of a fresh gang, all at
@@ -966,7 +963,6 @@ export const EMBEDDING_DENSITY = defineProgram({
     exampleOf('every cell one group, in two dimensions', { n: 400, d: 2, groups: 1, seed: 1 }),
     exampleOf('three groups in three dimensions, cells of none and cells not finite', { n: 360, d: 3, groups: 3, seed: 2, ungrouped: 7, nonFinite: 5 }),
     exampleOf('a group of two cells and a group of cells on a line: no density', { n: 220, d: 2, groups: 3, seed: 3, pair: 1, line: 2 }),
-    exampleOf('no cell', { n: 0, d: 2, groups: 1, seed: 4 }),
     exampleOf('cells far from their group\'s others: runs of blocks with empty blocks between', { n: 300, d: 3, groups: 2, seed: 5, far: 4 }),
     exampleOf('one group, a few cells far away, in two dimensions', { n: 240, d: 2, groups: 1, seed: 6, far: 3 }),
   ],

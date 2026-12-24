@@ -1,18 +1,20 @@
 /**
- * @fileoverview A history shared in words: copy it as pseudocode or a
- * methods paragraph (the history's reads `history.pseudocode` and
- * `history.methods`, which an agent and a notebook read too), or open a
- * printable report of the branch shown up to the step shown (made by
- * `app/history/exports/report.js` from the tracker, the catalog, the
- * dataset's facts and the version: its own methods text and pseudocode) in a
- * window of its own where the person reads, prints or saves it as PDF.
+ * @fileoverview A history shared in words: copy it as pseudocode, as a
+ * script for scanpy (or save that as a `.py` file) or as a methods
+ * paragraph, or open a printable report in a window of its own where
+ * the person reads, prints or saves it as PDF. All are written by
+ * `app/history/exports/`, which says what they cover (`branchPath`: the
+ * branch shown up to the step shown), as the reads `history.pseudocode`,
+ * `history.script`, `history.methods` and `history.report` of an agent and a notebook are.
  *
  * An agent, a notebook and a replay make the same document with
  * `history.report` (provided by `index.js` through `report`): a window
  * opens only from the person's click, so it is written as an `.html` file
- * the person receives, or given as text. Given as text to an agent while
+ * the person receives, or given as text; or they have the methods text
+ * alone written as a `.txt` file (`methods`) or the script as a `.py` file
+ * (`script`). Given as text to an agent while
  * the dataset is set to names and summaries only, it says each step as the
- * data guard lets it out (`history/describe.js` `trackerAsSent`).
+ * data guard lets it out (`history/describe.js` `historyAsSent`).
  *
  * Pictures in the report (none is ever stored): when the
  * page can draw the selected view as a picture (`pictures`: the figure
@@ -29,30 +31,33 @@
 
 import { reportHistoryFailure } from './shared.js';
 import { ActionRefused } from '../../../actions/dispatcher.js';
+import { methodsParagraph } from '../../../history/exports/methods.js';
+import { historyPseudocode } from '../../../history/exports/pseudocode.js';
 import { reportDocument, reportPictureDefaults } from '../../../history/exports/report.js';
-import { trackerAsSent } from '../../../history/describe.js';
-import { pathTo } from './history-source.js';
+import { branchPath } from '../../../history/exports/step-text.js';
+import { historyAsSent } from '../../../history/describe.js';
 import { historySettings, setHistorySetting } from '../../../history/history-settings.js';
 import { wireAppDialog } from '../../components/app-dialog.js';
 import { formatCountOf } from '../../../../utils/format-units.js';
 import { quoteName } from '../../../actions/targets/names.js';
 import { throwIfAborted } from '../../../../utils/abort.js';
 import { copyText } from '../../../utils/clipboard.js';
+import { fileNameEnding } from '../../../utils/download.js';
+import { nameKey } from '../../../history/model.js';
+import { pageVersion } from '../../../utils/page-version.js';
 import { base64OfBytes } from '../../../../utils/byte-text.js';
-
-/** The release version the page names (`<meta name="cellucid-version">`). */
-function pageVersion(ownerDocument) {
-  return ownerDocument.querySelector('meta[name="cellucid-version"]')?.getAttribute('content') ?? null;
-}
 
 /**
  * @param {object} options
  * @param {Document} options.ownerDocument
  * @param {() => object|null} options.history
- * @param {() => import('./history-source.js').TrackerView|null} options.view - the tracker shown
- * @param {(type: string, params: object) => Promise<{text: string}>} options.read - a history read
+ * @param {() => import('./history-source.js').HistoryView|null} options.view - the history shown
  * @param {(stepId: string, how?: {signal?: AbortSignal|null}) => Promise<unknown>} options.jump - `history.jump`
  * @param {() => object} options.datasetFacts - `dataset-facts.js`
+ * @param {(params: {branch?: string}) => Promise<{text: string, history: {name: string}, branch: {name: string}, left_out: unknown[]}>} options.script -
+ *   The read `history.script`
+ * @param {(blob: Blob, filename: string) => void} options.download
+ * @param {() => Promise<string|null>} options.citation - How Cellucid is cited, or null when it cannot be read
  * @param {(() => Promise<{bytes: Uint8Array, mimeType: string}>)|null} options.pictures - Draw the selected
  *   view (the read `view.picture`) as a carried picture (`agent/chat/figure-image.js` `encodeFigure`), or null
  *   when this page cannot
@@ -61,26 +66,27 @@ function pageVersion(ownerDocument) {
  * @param {(task: () => Promise<unknown>, what: string) => Promise<unknown>} options.run
  */
 export function createHistorySharing({
-  ownerDocument, history, view, read: readHistory, jump, datasetFacts, pictures, reportDom, run,
+  ownerDocument, history, view, jump, datasetFacts, script, download, citation, pictures, reportDom, run,
 }) {
   const controller = new AbortController();
-  const reportDialog = reportDom === null ? null : wireAppDialog(reportDom.dialog);
+  const reportDialog = reportDom === null ? null : wireAppDialog(reportDom.dialog, { ofDataset: true });
 
-  /**
-   * What the report covers: the branch shown up to the step shown (`to`;
-   * null at its tip), and the steps of that path.
-   */
+  /** The history shown, and what a text or the report of it covers (`branchPath`): its branch, `to` (null at its tip) and steps. */
   function shown() {
-    const tracker = view();
-    if (tracker === null) throw new Error('No history is shown');
-    const branch = tracker.activeBranch;
-    const to = tracker.branch(branch)?.tip === tracker.headId ? null : tracker.headId;
-    return { tracker, branch, to, steps: pathTo(tracker, tracker.headId) };
+    const history = view();
+    if (history === null) throw new Error('No history is shown');
+    const { branch, to, steps } = branchPath(history.history);
+    return { history, branch: branch.id, to, steps };
   }
 
-  /** The history's own text of a branch (its read; the branch shown when null). */
-  async function textOf(type, branch) {
-    return (await readHistory(type, branch === null ? {} : { branch })).text;
+  /** What every text and the report say of the dataset and of this version. */
+  function facts() {
+    return { dataset: datasetFacts(), version: pageVersion(ownerDocument) };
+  }
+
+  /** The methods paragraph of what is shown of a history. */
+  async function methodsOf(tree) {
+    return methodsParagraph({ history: tree.history, ...facts(), cellucidCitation: await citation(), catalog: history().catalog });
   }
 
   async function copy(text, what, count) {
@@ -89,6 +95,12 @@ export function createHistorySharing({
       success: count === null ? `Copied ${what}.` : `Copied ${what} of ${formatCountOf(count, 'step')}.`,
       category: 'session',
     });
+  }
+
+  /** The script as a file, and its name: the dataset's and the branch's when none is given. */
+  function scriptFile({ text, branch }, file = null) {
+    const name = file ?? [datasetFacts().name ?? 'Cellucid', ...(nameKey(branch.name) === 'main' ? [] : [branch.name]), 'script'].join(' ');
+    return [new Blob([text], { type: 'text/x-python' }), fileNameEnding(name, '.py')];
   }
 
   function writeReport(win, html) {
@@ -104,10 +116,10 @@ export function createHistorySharing({
    * shown, the jump under way ends, and the step shown before comes back
    * before the report ends as a cancellation.
    */
-  async function picturesOf(tracker, chosen, signal = null) {
+  async function picturesOf(history, chosen, signal = null) {
     const out = new Map();
     if (pictures === null || chosen.length === 0) return out;
-    const returnTo = tracker.headId;
+    const returnTo = history.headId;
     try {
       for (const step of chosen) {
         throwIfAborted(signal);
@@ -117,7 +129,7 @@ export function createHistorySharing({
         out.set(step.id, { src: `data:${mimeType};base64,${base64OfBytes(bytes)}`, alt: `The view after “${step.label}”` });
       }
     } finally {
-      if (view()?.id === tracker.id && view().headId !== returnTo) await jump(returnTo);
+      if (view()?.id === history.id && view().headId !== returnTo) await jump(returnTo);
     }
     return out;
   }
@@ -129,25 +141,30 @@ export function createHistorySharing({
    * `withheld`: read as text by an agent under names and summaries only).
    */
   async function makeReport(chosenIds, signal = null, withheld = false) {
-    const { tracker, branch, to, steps } = shown();
+    const { history: tree, branch, to, steps } = shown();
+    const covers = coversOf({ history: tree, branch, to, steps });
     const chosen = steps.filter(step => chosenIds.has(step.id));
-    const shot = await picturesOf(tracker, chosen, signal);
+    const shot = await picturesOf(tree, chosen, signal);
     const catalog = history()?.catalog;
-    // The report's own methods text, pseudocode and entries (`report.js`), of the tracker record.
+    const cellucidCitation = await citation();
+    // The report's own methods text, pseudocode and entries (`report.js`), of the history record.
     const html = reportDocument({
-      tracker: withheld ? trackerAsSent(tracker.tracker, catalog) : tracker.tracker, branch, to, catalog, generatedAt: Date.now(),
-      version: pageVersion(ownerDocument), dataset: datasetFacts(), pictures: shot,
+      history: withheld ? historyAsSent(tree.history, catalog) : tree.history, branch, to, catalog, generatedAt: Date.now(),
+      ...facts(), cellucidCitation, pictures: shot,
       picturesNote: pictures === null
         ? 'Pictures of the views are not available in this version of Cellucid.'
         : null,
     });
+    return { html, ...covers, pictures: shot.size };
+  }
+
+  /** What a report or a methods text of `shown()` covers, as `history.report` answers it. */
+  function coversOf({ history: tree, branch, to, steps }) {
     return {
-      html,
-      tracker: { id: tracker.id, name: tracker.name },
-      branch: { id: branch, name: tracker.branch(branch)?.name ?? branch },
+      history: { id: tree.id, name: tree.name },
+      branch: { id: branch, name: tree.branch(branch)?.name ?? branch },
       to,
       steps: steps.filter(step => step.parent !== null).length,
-      pictures: shot.size,
     };
   }
 
@@ -161,18 +178,18 @@ export function createHistorySharing({
    */
   function pictureChoice(choice) {
     if (choice === 'none') return new Set();
-    const { tracker, branch, to, steps } = shown();
+    const { history, branch, to, steps } = shown();
     const taken = steps.filter(step => step.parent !== null);
     if (choice === 'default') {
       const last = taken[taken.length - 1]?.id ?? null;
-      return new Set([last, ...reportPictureDefaults(tracker.tracker, { branch, to })].filter(id => id !== null));
+      return new Set([last, ...reportPictureDefaults(history.history, { branch, to })].filter(id => id !== null));
     }
     const onPath = new Set(taken.map(step => step.id));
     const off = choice.filter(id => !onPath.has(id));
     if (off.length > 0) {
       throw new ActionRefused(
         `${off.map(id => `${quoteName(id)}`).join(', ')} ${off.length === 1 ? 'is' : 'are'} not a step of the branch shown up to the step shown; its steps are ${taken.length === 0 ? 'none yet' : `${taken[0].id} to ${taken.at(-1).id}`} (history_get).`,
-        { code: 'no-target', type: 'history.report' },
+        { code: 'report-steps-off-branch', type: 'history.report' },
       );
     }
     return new Set(choice);
@@ -199,11 +216,11 @@ export function createHistorySharing({
   }
 
   function fillReportChoices() {
-    const { tracker, branch, to, steps } = shown();
+    const { history, branch, to, steps } = shown();
     const taken = steps.filter(step => step.parent !== null);
     const last = taken[taken.length - 1]?.id ?? null;
     // The default picks: the bookmarks and the last step of each group (`reportPictureDefaults`), and the step shown.
-    const picked = new Set([last, ...reportPictureDefaults(tracker.tracker, { branch, to })]);
+    const picked = new Set([last, ...reportPictureDefaults(history.history, { branch, to })]);
     const rows = taken.map((step, index) => {
       const label = ownerDocument.createElement('label');
       label.className = 'checkbox-inline history-report-step';
@@ -214,7 +231,7 @@ export function createHistorySharing({
       const text = ownerDocument.createElement('span');
       text.textContent = `${index + 1} · ${step.label}`;
       // The row says the step's label; its hint what it did in full, as the State panel's row does.
-      text.title = step.sentence ?? step.label;
+      if (step.sentence !== undefined && step.sentence !== step.label) text.title = step.sentence;
       label.append(box, text);
       return label;
     });
@@ -241,19 +258,31 @@ export function createHistorySharing({
   }
 
   return {
-    /** @param {string|null} branch - a branch's pseudocode; the one shown when null */
+    /** @param {string|null} branch - A branch's id, to its tip; what is shown when null */
     async copyPseudocode(branch = null) {
       try {
-        const text = await textOf('history.pseudocode', branch);
+        const text = historyPseudocode({ history: shown().history.history, branch, ...facts() });
         await copy(text, 'the pseudocode', null);
       } catch (error) {
         reportHistoryFailure('Copying the pseudocode', error);
       }
     },
+    /**
+     * @param {string|null} [branch] - A branch's id, to its tip; what is shown when null
+     * @param {{save?: boolean}} [how] - `save`: as a `.py` file the person receives, in place of the clipboard
+     */
+    async copyScript(branch = null, { save = false } = {}) {
+      try {
+        const written = await script(branch === null ? {} : { branch });
+        if (save) download(...scriptFile(written));
+        else await copy(written.text, 'the script', null);
+      } catch (error) {
+        reportHistoryFailure(save ? 'Saving the script' : 'Copying the script', error);
+      }
+    },
     async copyMethods() {
       try {
-        const text = await textOf('history.methods', null);
-        await copy(text, 'the methods paragraph', null);
+        await copy(await methodsOf(shown().history), 'the methods paragraph', null);
       } catch (error) {
         reportHistoryFailure('Copying the methods paragraph', error);
       }
@@ -280,10 +309,21 @@ export function createHistorySharing({
     async report({ pictures: choice, signal = null, withheld = false }) {
       if (choice !== 'none' && pictures === null) {
         throw new ActionRefused('This page cannot draw the views as pictures, so the report can have none: ask for pictures "none".', {
-          code: 'unavailable', type: 'history.report',
+          code: 'report-no-pictures', type: 'history.report',
         });
       }
       return makeReport(pictureChoice(choice), signal, withheld);
+    },
+    /** The script of what is shown as a file (`copyScript`), named `file`, and what it covers. */
+    async script(file = null) {
+      const covered = shown();
+      const [blob, name] = scriptFile(await script({}), file);
+      return { blob, name, ...coversOf(covered), pictures: 0 };
+    },
+    /** The methods text Copy methods copies (what the read `history.methods` answers), and what it covers. */
+    async methods() {
+      const covered = shown();
+      return { text: await methodsOf(covered.history), ...coversOf(covered), pictures: 0 };
     },
     destroy() {
       controller.abort();

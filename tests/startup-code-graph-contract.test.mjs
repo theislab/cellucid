@@ -1,5 +1,6 @@
 /**
- * Startup never stops silently before the application runs.
+ * Startup never stops silently before the application runs, and holds no
+ * code the first view does not need.
  *
  * Every startup failure surface lives inside the module graph rooted at
  * `main.js`; before it runs, only the code-load watch
@@ -23,6 +24,9 @@
  * - `main.js` marks `data-code-started` in the task its graph ran in: the
  *   page shows it in tests/browser/page-bundle.spec.mjs and
  *   tests/browser/style-gate.spec.mjs.
+ * - What computes is loaded once the first view stands (`main.js`
+ *   `loadAnalysis`, `loadComputeEngine`): one static import of it from a module of the start
+ *   would put all of it back before every first view.
  */
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -30,7 +34,9 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { transformSync } from 'esbuild';
+import { build, transformSync } from 'esbuild';
+
+import './helpers/process-of-its-own.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -81,4 +87,26 @@ test('no module of the application awaits at its top level', () => {
     .map(file => topLevelAwait(readFileSync(file, 'utf8'), file))
     .filter(location => location !== null);
   assert.deepEqual(found, [], 'a top-level await can hold the module graph without an error');
+});
+
+/**
+ * What is loaded beside the start: the analyses, Compute's forms and its engine with every kernel and program
+ * (`hvg-flavors.js` is a table the forms read, no program).
+ */
+const BESIDE_THE_START = [
+  /app\/analysis\/comparison-module\.js$/, /app\/compute\/ui\/(family-row|install|carry-over)\.js$/,
+  /app\/compute\/(engine|resolve|price|run|chain|search)\.js$/, /app\/compute\/kernels\/(?!facts\/)/, /numerics\/programs\/(?!hvg-flavors\.js$)/, /app\/worker-pool\/kernel-run\.js$/,
+];
+
+test('the page starts without the code of the analyses and of what computes', async () => {
+  const entry = 'assets/js/app/main.js';
+  const { metafile: { inputs } } = await build({ absWorkingDir: ROOT, entryPoints: [entry], bundle: true, splitting: true, format: 'esm', outdir: 'start', write: false, metafile: true, logLevel: 'silent' });
+  /** Each module the entry imports before it runs, with the module that brought it. */
+  const start = new Map([[entry, null]]);
+  for (const [file] of start) {
+    for (const { path: to, kind } of inputs[file].imports) if (kind === 'import-statement' && to in inputs && !start.has(to)) start.set(to, file);
+  }
+  for (const later of BESIDE_THE_START) assert.ok(Object.keys(inputs).some(file => later.test(file)), `${later} names a module of the app`);
+  const early = [...start].filter(([file]) => BESIDE_THE_START.some(later => later.test(file))).map(([file, by]) => `${file} (imported by ${by})`);
+  assert.deepEqual(early, [], 'each of these is loaded beside the start; what the start needs of it stands in a module of its own');
 });

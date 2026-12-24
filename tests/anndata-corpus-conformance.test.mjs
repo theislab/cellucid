@@ -117,19 +117,6 @@ function assertList(actual, expected, compare, where) {
 
 const assertStrings = (actual, expected, where) => assert.deepEqual(Array.from(actual), expected, where);
 
-/** The largest finite float32. */
-const FLOAT32_MAX = 3.4028234663852886e38;
-
-/** Whether a matrix holds a finite value float32 cannot hold (the reader refuses it, never shows Infinity). */
-function overflowsFloat32(matrix) {
-  const { min, max } = matrix.stats;
-  return [min, max].some(value => {
-    if (value === null || value === undefined) return false;
-    const number = numberOf(value);
-    return Number.isFinite(number) && Math.abs(number) > FLOAT32_MAX;
-  });
-}
-
 /** Element types whose float32 widening to float64 is exact: the corpus hash checks every value. */
 const EXACT_IN_FLOAT32 = new Set(['float32', 'float16', 'int8', 'int16', 'uint8', 'uint16', 'bool']);
 
@@ -362,10 +349,6 @@ async function readMatrix(reader, element, [nRows, nCols], where) {
 
 async function checkMatrix(reader, element, matrix, where) {
   const [nRows, nCols] = matrix.shape;
-  if (overflowsFloat32(matrix)) {
-    await assert.rejects(readMatrix(reader, element, matrix.shape, where), /Float32 range/, `${where}: a value float32 cannot hold is refused`);
-    return;
-  }
   const dense = await readMatrix(reader, element, matrix.shape, where);
   if (matrix.values) {
     assertNumbers(dense, matrix.values, f32, where);
@@ -426,7 +409,9 @@ async function checkFixture(reader, expected, where, readsMore = null) {
   } else {
     assert.deepEqual(reader.obsKeys, columns, `${where}: obs columns`);
   }
-  assert.deepEqual((await reader.readVarNames('X', null)).index, expected.var.index, `${where}: var names`);
+  // A gene without a name goes by its row's position, as anndata names the rows of a table without names.
+  const varNames = expected.var.index.map((name, position) => (name === '' ? String(position) : name));
+  assert.deepEqual((await reader.readVarNames('X', null)).index, varNames, `${where}: var names`);
   for (const column of expected.obs.columns) {
     await checkObsColumn(reader, column, `${where} obs['${column.name}']`, readsMore);
   }
@@ -452,7 +437,7 @@ async function checkFixture(reader, expected, where, readsMore = null) {
   for (const [key, entry] of Object.entries(expected.obsm)) {
     if (entry.t !== 'matrix' || entry.v.format !== 'dense') continue;
     if (entry.v.dtype === 'object' || /^[<>|]?[SU]/.test(entry.v.dtype)) {
-      await assert.rejects(reader.readObsmColumns(key, [0]), /holds text, not numbers/, `${where} obsm['${key}'] is text`);
+      await assert.rejects(reader.readObsmColumns(key, [0]), { code: 'anndata-obsm-text' }, `${where} obsm['${key}'] is text`);
     } else {
       await checkEmbedding(reader, key, entry.v, `${where} obsm['${key}']`);
     }
@@ -502,7 +487,7 @@ for (const [writer, fixtures] of byWriter) {
                 for (const [key, entry] of Object.entries(expected.obsm)) {
                   if (entry.t !== 'matrix') await reader.readObsmColumns(key, [0]);
                 }
-              }, error => refusalPattern(reason).test(error.message), `${where}: refuses ${reason}`);
+              }, { code: 'anndata-obsm-not-dense', message: refusalPattern(reason) }, `${where}: refuses ${reason}`);
               const rest = { ...expected, obsm: Object.fromEntries(Object.entries(expected.obsm).filter(([, entry]) => entry.t === 'matrix')) };
               await checkFixture(reader, rest, where);
               return;

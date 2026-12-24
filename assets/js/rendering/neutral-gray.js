@@ -1,7 +1,8 @@
 /**
- * @fileoverview The gray of a cell no field colors: what the color managers
- * fill a dataset's colors with and the read-cell layer makes the gray for 0
- * from.
+ * @fileoverview The grays a cell is drawn in when no color of its field is:
+ * the gray of a cell no field colors, which the color managers fill a
+ * dataset's colors with and the read-cell layer makes the gray for 0 from,
+ * and the darker one of a category left unticked while its filter is off.
  *
  * @module rendering/neutral-gray
  */
@@ -13,6 +14,8 @@
  */
 export const NEUTRAL_GRAY_UINT8 = 211;
 
+/** The gray of an unticked category's cells while the field's filter is off, when they are drawn (0-255). */
+export const UNTICKED_GRAY_UINT8 = 128;
 
 /**
  * Fill an RGBA8 color array with opaque neutral gray, one 32-bit word a cell.

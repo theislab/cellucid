@@ -8,7 +8,7 @@
  * them; a part too long for one test is walked in pieces, a test each
  * (`PIECES`). One more test walks the graph and vector controls, one the
  * controls a file of counts with no embedding shows (Compute's Prepare row,
- * the Computed list with its diagnostics, the empty view's Compute one), and
+ * the Computed list with its diagnostics, the empty view's Make a UMAP), and
  * one a trajectory's (the Trajectory row, and the PAGA graph's block once a
  * PAGA is computed). The spec files
  * `control-walk-<k>-of-<n>.spec.mjs` hold a share each, and CI runs a share
@@ -25,6 +25,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ANALYSIS_MODES } from '../../../assets/js/app/analysis/options/analysis-modes.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEIGHTS_FILE = path.join(HERE, 'control-walk-weights.json');
@@ -58,6 +59,9 @@ export const PARTS = [...SECTIONS.filter(id => !LEFT_OUT.some(item => item.place
 /** The row of the Analysis section whose id is `id` (`comparison-module.js` `_drawRow`): its header, (i), copy action and region. */
 const analysisRow = id => `.analysis-mode[data-mode="${id}"]`;
 
+/** The two analyses with the most controls make a piece of their own. */
+const LARGEST_ANALYSES = Object.freeze(['genesPanel', 'differential']);
+
 /**
  * The parts walked in pieces, a test each: part → its pieces, in order. A
  * test of the walk must end well within a CI job's and a local heavy slot's
@@ -73,10 +77,10 @@ const analysisRow = id => `.analysis-mode[data-mode="${id}"]`;
  */
 export const PIECES = Object.freeze({
   'page-analysis-section': Object.freeze([
-    Object.freeze({ name: 'Marker genes and Differential expression', within: Object.freeze(['genesPanel', 'differential'].map(analysisRow)) }),
+    Object.freeze({ name: 'Marker genes and Differential expression', within: Object.freeze(LARGEST_ANALYSES.map(analysisRow)) }),
     Object.freeze({
       name: 'the other analyses',
-      within: Object.freeze(['dotplot', 'signature', 'composition', 'simple', 'detailed', 'correlation'].map(analysisRow)),
+      within: Object.freeze(ANALYSIS_MODES.map(mode => mode.id).filter(id => !LARGEST_ANALYSES.includes(id)).map(analysisRow)),
     }),
     Object.freeze({ name: 'Compute\'s rows and the rest', within: null }),
   ]),

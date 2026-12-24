@@ -3,10 +3,11 @@
  * failure (`app/jobs/cancellable-job.js`).
  *
  * The dataset is served over HTTP with every read of it held back while a
- * test says so, so a run is still reading genes when it is canceled: the
- * running box under the form names the run and offers Cancel; Cancel (there,
- * or in the run's progress notification) stops the reads, leaves a calm
- * "canceled" box with Run again and no result; Run again then completes.
+ * test says so, so a run is still reading genes when it is canceled: the line
+ * at Run says it and Cancel lies on Run's end, and nothing else moves; Cancel
+ * (there, or in the run's progress notification) stops the reads, leaves a
+ * calm "Canceled after …" on the line and no result; Run then completes.
+ * A saved history's replay is canceled on its card the same way.
  */
 import { expect, test } from './helpers/test.mjs';
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
@@ -15,6 +16,8 @@ import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { setSimulatedGpu } from './helpers/device.mjs';
 import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
+import { clickSaveSession } from './helpers/session-buttons.mjs';
+import { takeSteps, waitForHistory } from './helpers/state-history.mjs';
 
 const DATASET = 'analysis-cancel';
 const ROOT = appUrl('/tests/browser/fixtures/generated-analysis-cancel/');
@@ -23,13 +26,13 @@ const GENE_COUNT = 400;
 const GENES = Object.freeze(Array.from({ length: GENE_COUNT }, (_, gene) => `GENE${gene + 1}`));
 const CATEGORIES = Object.freeze(['alpha', 'beta', 'gamma']);
 
-/** Dense expression (cells x genes), large enough that reading it is a request of its own. */
+/** Dense expression (cells x genes), large enough that reading it is a request of its own; logged, so it is tested as it is stored. */
 function expression() {
   return Float32Array.from({ length: CELLS * GENE_COUNT }, (_, index) => {
     const cell = Math.floor(index / GENE_COUNT);
     const gene = index % GENE_COUNT;
     const value = ((cell * 31 + gene * 17) % 23) / 7 + (cell % 3 === gene % 3 ? 2 : 0);
-    return value < 1 ? 0 : value;
+    return value < 1 ? 0 : Math.log1p(value);
   });
 }
 
@@ -146,7 +149,18 @@ async function openWithPages(page, mode) {
   return openWithPagesOpen(page, mode);
 }
 
-test('differential expression: Cancel stops the run, keeps nothing, and Run again completes', async ({ page }) => {
+/** Where the parts of the open analysis stand, and every row of Analysis after it: from Run, to the tenth of a pixel. */
+const placesAround = panel => panel.evaluate((element) => {
+  const run = element.querySelector('.analysis-run-btn');
+  const from = run.getBoundingClientRect();
+  return [run, run.closest('.analysis-run-row'), element.querySelector('.analysis-run-reason'), ...document.querySelectorAll('[id^="analysis-header-"]')].map((part) => {
+    const { top, left, width, height } = part.getBoundingClientRect();
+    // The line's (i) comes and goes at its right end.
+    return [top - from.top, left - from.left, part.matches('.analysis-run-reason') ? null : width, height].map(value => value && Math.round(value * 10) / 10);
+  });
+});
+
+test('differential expression: a run is said on the line at Run and nothing moves; Cancel stops it, keeps nothing, and Run completes', async ({ page }) => {
   const errors = observeProductErrors(page);
   const hold = { gate: null, held: 0, cutOff: 0 };
   await serveDataset(page, hold);
@@ -157,24 +171,29 @@ test('differential expression: Cancel stops the run, keeps nothing, and Run agai
 
   holdReads(hold);
   const run = panel.locator('.analysis-run-btn');
-  const runLabel = await run.textContent();
+  const line = panel.locator('.analysis-run-reason');
+  const cancel = panel.getByRole('button', { name: 'Cancel Differential expression' });
+  await expect(run).toBeEnabled();
+  await expect(cancel).toHaveCount(0);
+  const still = await placesAround(panel);
   await run.click();
-  await expect(run).toHaveText('Running…');
-  const status = panel.locator('.job-status');
-  await expect(status).toBeVisible();
-  await expect(status.locator('.job-status-title')).toHaveText('Differential expression');
-  await expect(status.locator('.job-status-plan')).toHaveText(
-    `${GENE_COUNT} genes in Alpha cells (1,000 cells) vs Rest of Alpha cells (2,000 cells)`
-  );
-  await expect(status.locator('.job-status-detail')).toContainText('Testing genes');
+  await expect(line).toHaveText(/^Testing genes/);
+  await expect(line).toHaveAttribute('data-tone', 'info');
+  await expect(run).toBeDisabled();
+  await expect(run).toHaveText('Run');
+  await expect(cancel).toBeVisible();
+  expect(await placesAround(panel)).toEqual(still);
+  // What the run is of is behind the line's (i).
+  await expect(panel.locator('.run-line-rows')).toContainText(`${GENE_COUNT} genes in Alpha cells (1,000 cells) vs Rest of Alpha cells (2,000 cells)`);
   await expect.poll(() => hold.held).toBeGreaterThan(0);
 
-  // A double click is one press: its second click never presses Run again, which takes Cancel's place.
-  await status.getByRole('button', { name: 'Cancel' }).dblclick();
-  await expect(status.locator('.job-status-title')).toHaveText('Differential expression canceled');
-  await expect(status.locator('.job-status-detail')).toContainText('Nothing was kept');
-  await expect(run).toHaveText(runLabel);
+  // A double click is one press: its second click never presses the Run it uncovers.
+  await cancel.dblclick();
+  await expect(line).toHaveText(/^Canceled after /);
+  await expect(panel.locator('.run-line-why')).toHaveText(/Nothing was kept\.$/);
+  await expect(cancel).toHaveCount(0);
   await expect(run).toBeEnabled();
+  expect(await placesAround(panel)).toEqual(still);
   await expect(panel.locator('.analysis-preview-plot, .js-plotly-plot')).toHaveCount(0);
   // The read under way was stopped, not left to finish for nobody.
   await expect.poll(() => hold.cutOff).toBeGreaterThan(0);
@@ -182,15 +201,15 @@ test('differential expression: Cancel stops the run, keeps nothing, and Run agai
   await expect(page.locator('.notification[data-type="error"]')).toHaveCount(0);
 
   releaseReads(hold);
-  await status.getByRole('button', { name: 'Run again' }).click();
-  await expect(status).toBeHidden();
+  await run.click();
   await expect(panel.locator('.js-plotly-plot').first()).toBeVisible();
-  await expect(run).toHaveText(runLabel);
+  await expect(line).toHaveText('');
+  await expect(run).toBeEnabled();
 
   expect(errors).toEqual([]);
 });
 
-test('marker genes: Cancel from the notification stops discovery, keeps nothing, and Run again completes', async ({ page }) => {
+test('marker genes: Cancel from the notification stops discovery, keeps nothing, and Run completes', async ({ page }) => {
   const errors = observeProductErrors(page);
   const hold = { gate: null, held: 0, cutOff: 0 };
   await serveDataset(page, hold);
@@ -200,24 +219,24 @@ test('marker genes: Cancel from the notification stops discovery, keeps nothing,
 
   holdReads(hold);
   const run = panel.locator('.analysis-run-btn');
+  const line = panel.locator('.analysis-run-reason');
   await expect(run).toBeEnabled();
   await run.click();
-  const status = panel.locator('.job-status');
-  await expect(status.locator('.job-status-title')).toHaveText('Marker genes');
-  await expect(status.locator('.job-status-plan')).toHaveText(`${GENE_COUNT} genes · 3 of 3 groups tested`);
+  await expect(panel.locator('.run-line-rows')).toContainText(`${GENE_COUNT} genes · 3 of 3 groups tested`);
   // The run's one progress notification, with its own Cancel.
-  const notification = page.locator('.notification', { hasText: 'Marker genes:' });
+  const notification = page.locator('.notification', { hasText: 'Marker genes' });
   await expect(notification).toHaveCount(1);
   await notification.locator('[data-role="cancel"]').click();
-  await expect(status.locator('.job-status-title')).toHaveText('Marker genes canceled');
-  await expect(notification).toHaveCount(0);
+  await expect(line).toHaveText(/^Canceled after /);
+  await expect(notification.locator('.job-card-line')).toHaveText(/^Canceled after /);
+  await expect(notification.locator('[data-role="cancel"]')).toHaveCount(0);
   await expect(run).toBeEnabled();
   await expect(panel.locator('.js-plotly-plot')).toHaveCount(0);
 
   releaseReads(hold);
-  await status.getByRole('button', { name: 'Run again' }).click();
-  await expect(status).toBeHidden();
+  await run.click();
   await expect(panel.locator('.js-plotly-plot').first()).toBeVisible();
+  await expect(line).toHaveText('');
 
   expect(errors).toEqual([]);
 });
@@ -229,9 +248,9 @@ test('Run stays where it is while the page turns level of detail on and off by i
   // and go. The page opens on a fast GPU (the fixture's device), so
   // nothing is turned on until Run is watched; then the GPU takes 500 ms a
   // frame whatever is drawn (far above any frame's own script), and the
-  // framing is measured afresh: too slow, the page turns level of detail on
-  // (every cell is in view: culling could leave none out) and, measured no
-  // faster, off again (`rendering/full-detail-frame-cost.js`).
+  // framing is measured afresh: too slow, the page turns level of detail on,
+  // culling with it, and, measured no faster, off again
+  // (`rendering/full-detail-frame-cost.js`).
   const errors = observeProductErrors(page);
   const hold = { gate: null, held: 0, cutOff: 0 };
   await serveDataset(page, hold);
@@ -243,6 +262,10 @@ test('Run stays where it is while the page turns level of detail on and off by i
   await page.waitForFunction(count => window._comparisonModule?.state?.pointCount === count, CELLS);
   const panel = await openWithPagesOpen(page, 'differential');
   await expect(panel.locator('.analysis-run-btn')).toBeVisible();
+  // Opened at full detail, and done with what it started (its published
+  // view and the panel's opening included): nothing turned on yet.
+  await waitForPageAtRest(page);
+  expect(await page.locator('#hp-lod-enabled').isChecked()).toBe(false);
   // From here, where Run is and what the counts say, every frame.
   await page.evaluate(() => {
     const run = document.querySelector('#analysis-panel-differential .analysis-run-btn');
@@ -258,16 +281,12 @@ test('Run stays where it is while the page turns level of detail on and off by i
     };
     requestAnimationFrame(tick);
   });
-  // Opened at full detail, and done with what it started (its published
-  // view included): nothing turned on yet.
-  await waitForPageAtRest(page);
-  expect(await page.locator('#hp-lod-enabled').isChecked()).toBe(false);
   await setSimulatedGpu(page, { frameMs: 500 });
   await page.evaluate(() => window._cellucidViewer.measureFullDetailFrameCost());
   // The page's verdict on its own choice: a flat 500 ms a frame gains
   // nothing, so it is turned off again.
   await expect(page.locator('#hp-performance-status'))
-    .toHaveText('Every cell drawn: level of detail measured 500 ms a frame against 500 ms without, no faster here. Measured again when the view moves.', { timeout: 60_000 });
+    .toHaveText('Every cell drawn: level of detail and frustum culling measured 500 ms a frame against 500 ms without, no faster here.', { timeout: 60_000 });
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const places = await page.evaluate(() => ({
     tops: [...window.__runPlaces.tops],
@@ -282,5 +301,44 @@ test('Run stays where it is while the page turns level of detail on and off by i
   // stayed put: every panel is open, the force-level row among them.
   expect(places.headers).toHaveLength(1);
   expect(places.tops).toHaveLength(1);
+  expect(errors).toEqual([]);
+});
+
+test('a replay of a saved history: Cancel on its card stops it, and the card says so', async ({ page }, testInfo) => {
+  const errors = observeProductErrors(page);
+  const hold = { gate: null, held: 0, cutOff: 0 };
+  await serveDataset(page, hold);
+  const open = async () => {
+    await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`, { waitUntil: 'domcontentloaded' });
+    await dismissWelcome(page);
+    await openCollapsedPanels(page);
+    await waitForHistory(page, { dataset: 'Analysis cancel fixture' });
+  };
+  await open();
+  await takeSteps(page, [
+    ['color.by', { field: { source: 'var', key: 'GENE7' } }],
+    ['color.by', { field: { source: 'obs', key: 'cell_type' } }],
+  ]);
+  const download = page.waitForEvent('download');
+  await clickSaveSession(page);
+  const session = testInfo.outputPath('steps.cellucid-session');
+  await (await download).saveAs(session);
+
+  // A new page has not read the gene: the replay's first step waits for it.
+  await open();
+  await waitForPageAtRest(page);
+  holdReads(hold);
+  await page.locator('#history-menu-btn').click();
+  await page.getByRole('menuitem', { name: 'Replay a saved history…' }).click();
+  const chooser = page.waitForEvent('filechooser');
+  await page.locator('#saved-states-replay-file').click();
+  await (await chooser).setFiles(session);
+  await expect.poll(() => hold.held).toBeGreaterThan(0);
+  const card = page.locator('.notification', { hasText: 'Replay ' });
+  await card.locator('[data-role="cancel"]').click();
+  await expect(card.locator('.job-card-line')).toHaveText(/^Canceled, \d+ of \d+ steps applied$/);
+  await expect(card.locator('[data-role="cancel"]')).toHaveCount(0);
+  await expect(page.locator('.notification[data-type="error"]')).toHaveCount(0);
+  releaseReads(hold);
   expect(errors).toEqual([]);
 });

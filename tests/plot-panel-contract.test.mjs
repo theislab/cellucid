@@ -2,23 +2,31 @@
  * Contract: the plot panel (`app/analysis/ui/components/plot-panel.js`), the one
  * preview, expanded view and export of every analysis and of Compute's
  * diagnostics. A destroyed panel draws nothing; a superseded draw is
- * dropped and the plot shown stays until the newest commits; an export
- * holds the plot it exports, so a redraw waits for it; a closing view waits
+ * dropped and the plot shown stays until the newest commits; an image file is
+ * of the plot shown when it was asked for, in the view the person made of it,
+ * drawn from its drawing at its printed size and on paper, whatever is drawn
+ * meanwhile; a closing view waits
  * for its running draw before its plot is purged, and its owner hears the
  * close once, as it begins; teardown waits for every close still running;
  * the exports read the open view, else the preview, and a refused export
- * writes nothing.
+ * writes nothing. What a press did is said on the open view's one line, and
+ * in a card only where no view is open.
  *
  * Drawn in the modal's own fake DOM (`helpers/fake-analysis-modal-dom.mjs`),
- * its elements given a box and the two DOM calls a render slot makes that
- * the modal does not (`append`, `remove`).
+ * its elements given a box.
  */
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { createPlotPanel } from '../assets/js/app/analysis/ui/components/plot-panel.js';
+import { notSavedYet } from '../assets/js/app/analysis/ui/components/press-answer.js';
+import { GeneUnavailableError } from '../assets/js/app/utils/gene-lookup.js';
+import { createPlotFileSize } from '../assets/js/app/analysis/ui/components/export.js';
+import { plotFileSize, setPlotFileSize } from '../assets/js/app/analysis/shared/plot-file-size.js';
+import { PAPER_PLOT_THEME, getPlotTheme, inThemeOf } from '../assets/js/app/analysis/shared/plot-theme.js';
 import { PlotRegistry } from '../assets/js/app/analysis/shared/plot-registry-utils.js';
+import { ActionRefused } from '../assets/js/app/actions/dispatcher.js';
 import { deferred, settleMicrotasks, withControlledTimers, withFakeDOM } from './helpers/fake-analysis-modal-dom.mjs';
 
 const PROBE = 'plot-panel-probe';
@@ -32,11 +40,19 @@ assert.equal(PlotRegistry.register({
   id: PROBE,
   name: 'Panel probe',
   supportedTypes: ['continuous'],
+  exportCSV() { return { rows: [], columns: [] }; },
+  leastSize: (_pageData, { width }, { least }) => ({ width: least?.width ?? width, height: least?.height ?? 0 }),
   async render(pageData, options, candidate) {
     const label = options.label;
     started.get(label)?.resolve(candidate);
     await gates.get(label)?.promise;
     candidate.dataset = { label };
+    // What Plotly leaves on a drawn plot, with what a person changed on it.
+    candidate.layout = inThemeOf(candidate, () => ({ xaxis: {}, paper_bgcolor: getPlotTheme().plotBg }));
+    candidate.data = [{}, {}];
+    candidate._context = {};
+    candidate._fullLayout = { xaxis: {}, _preGUI: {}, _tracePreGUI: {} };
+    candidate._fullData = [{ index: 0, uid: 'a' }, { index: 1, uid: 'b' }];
     drawn.push(label);
     return candidate;
   }
@@ -63,17 +79,18 @@ function notifications() {
 }
 
 /**
- * The images Plotly is asked for (`toImage`), each with the name of the file
- * the app then downloads (the anchor `utils/download.js` clicks).
+ * The images Plotly is asked for (`toImage`), each with the ground its plot was
+ * drawn on, what was changed on it after, its text and the name of the file the app then
+ * downloads (the anchor `utils/download.js` clicks).
  */
 function imageRecorder(downloads) {
-  return async (target, { format, width, height, scale, imageDataOnly }) => {
-    downloads.push({ label: target.dataset?.label, format, width, height, scale, imageDataOnly });
-    return format === 'svg' ? '<svg xmlns="http://www.w3.org/2000/svg"/>' : 'iVBORw0KGgo=';
+  return async (target, { format, width, height }) => {
+    downloads.push({ label: target.dataset?.label, format, width, height, ground: target.layout.paper_bgcolor, changed: target.changed ?? [] });
+    return `<svg class="main-svg" xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"></svg>`;
   };
 }
 
-/** The fake DOM, with a laid-out box on every element and the slot's DOM calls; Plotly's images and the app's downloads recorded. */
+/** The fake DOM, with a laid-out box on every element; Plotly's images and the app's downloads recorded. */
 async function withPanelDOM(run) {
   drawn.length = 0;
   gates.clear();
@@ -83,8 +100,6 @@ async function withPanelDOM(run) {
       const element = Object.getPrototypeOf(document.createElement('div'));
       Object.defineProperty(element, 'clientWidth', { configurable: true, get() { return 300; } });
       Object.defineProperty(element, 'clientHeight', { configurable: true, get() { return 180; } });
-      element.append = function append(child) { return this.appendChild(child); };
-      element.remove = function remove() { this.parentNode?.removeChild(this); };
       document.head = document.createElement('head');
       document.getElementById = () => null;
       const hadObserver = 'MutationObserver' in globalThis;
@@ -92,6 +107,10 @@ async function withPanelDOM(run) {
       globalThis.MutationObserver = class { observe() {} disconnect() {} };
       const downloads = [];
       window.Plotly.toImage = imageRecorder(downloads);
+      window.Plotly.relayout = async (target, update) => { (target.changed ??= []).push(update); };
+      window.Plotly.restyle = async (target, update, traces) => { (target.changed ??= []).push([update, traces]); };
+      const { createObjectURL } = URL;
+      URL.createObjectURL = blob => { downloads.at(-1).blob = blob; return 'blob:file'; };
       element.click = function click() {
         if (this.tagName === 'A') downloads.at(-1).file = this.download;
       };
@@ -100,8 +119,7 @@ async function withPanelDOM(run) {
       try {
         await run({ document, host, downloads, runAllTimers });
       } finally {
-        delete element.append;
-        delete element.remove;
+        URL.createObjectURL = createObjectURL;
         delete element.click;
         delete element.clientWidth;
         delete element.clientHeight;
@@ -115,6 +133,7 @@ async function withPanelDOM(run) {
 test('a preview keeps the plot shown until the newest draw commits; a superseded draw is dropped; a destroyed panel draws nothing', async () => {
   await withPanelDOM(async ({ host }) => {
     const panel = createPlotPanel({ notifications: notifications(), fileName: 'probe' });
+    host.style.height = '320px';
     assert.notEqual(await panel.render({ host, height: 180, minWidth: 260, drawing: probe('first') }), null);
     assert.equal(host.style.height, '180px');
     assert.equal(host.style.minWidth, '260px');
@@ -130,6 +149,7 @@ test('a preview keeps the plot shown until the newest draw commits; a superseded
     const committed = await newest;
     assert.equal(committed.dataset.label, 'newest');
     assert.deepEqual(host.children.map(child => child.dataset?.label), ['newest'], 'one plot in the preview');
+    assert.deepEqual([host.style.height, host.style.minWidth], ['320px', ''], 'a plot with no size of its own has the host\'s, not the last plot\'s');
 
     await panel.destroy();
     assert.equal(panel.destroy(), panel.destroy(), 'teardown settles once');
@@ -156,49 +176,110 @@ test('a preview drawn in another host takes a new slot, and the previous one is 
   });
 });
 
-test('an export holds the plot it exports: a redraw commits after it, and the file is the plot shown when it began', async () => {
-  await withPanelDOM(async ({ host, downloads }) => {
-    const said = notifications();
-    const panel = createPlotPanel({ notifications: said, fileName: () => 'markers_analysis' });
-    await assert.rejects(panel.exportPNG(), /PNG export requires a drawn plot/);
-    await panel.render({ host, drawing: probe('shown') });
-
-    const exportGate = deferred();
-    const exportStarted = deferred();
-    const recorded = imageRecorder(downloads);
-    window.Plotly.toImage = async (target, options) => {
-      exportStarted.resolve();
-      await exportGate.promise;
-      return recorded(target, options);
-    };
-    const exporting = panel.exportSVG();
-    await exportStarted.promise;
-    const redraw = panel.render({ host, drawing: probe('next') });
-    await settleMicrotasks(24);
-    assert.equal(host.children.filter(child => child.dataset?.label === 'shown').length, 1, 'the exported plot stays while it is written');
-    exportGate.resolve();
-    await exporting;
-    await redraw;
-    assert.deepEqual(downloads, [{ label: 'shown', format: 'svg', width: 1200, height: 800, scale: 1, imageDataOnly: true, file: 'markers_analysis.svg' }]);
-    assert.deepEqual(said.said, [['success', 'Plot exported as SVG']]);
+test('a preview dropped for something else in its place is gone: none to draw again or to export, until the next one', async () => {
+  await withPanelDOM(async ({ host }) => {
+    const panel = createPlotPanel({ notifications: notifications(), fileName: 'probe' });
+    await panel.dropPreview();
+    await panel.render({ host, drawing: probe('a') });
+    assert.equal(panel.hasPreview, true);
+    await panel.dropPreview();
+    assert.equal(panel.hasPreview, false);
+    assert.equal(host.children.length, 0, 'its plot purged and removed');
+    await assert.rejects(panel.withCommittedPlot(() => {}), { code: 'plot-not-drawn' });
+    await panel.render({ host, drawing: probe('b') });
+    assert.equal(panel.hasPreview, true);
+    assert.deepEqual(host.children.map(child => child.dataset?.label), ['b']);
     await panel.destroy();
   });
 });
 
-test('the expanded view: drawn on Expand, its exports read it, a refused export writes nothing, and its close waits for its running draw', async () => {
-  await withPanelDOM(async ({ host, downloads, runAllTimers }) => {
+test('an image file is of the plot shown when it was asked for: drawn from its drawing at its printed size, on paper, in the view the person made of it, whatever is drawn meanwhile; one of a result of another version of Cellucid says so', async () => {
+  await withPanelDOM(async ({ host, downloads }) => {
+    const said = notifications();
+    let name = 'cd4_vs_cd8';
+    const made = { words: 'Made with Leiden of "another" version', reason: 'Made with Leiden of "another" version: Run again.' };
+    let otherVersion = made;
+    const panel = createPlotPanel({ notifications: said, fileName: () => name, title: () => 'CD4 T vs <CD8 T>', otherVersion: () => otherVersion });
+    const size = plotFileSize();
+    await panel.exportPNG();
+    assert.deepEqual(said.said.splice(0), [['error', 'PNG not saved. There is no drawn plot']]);
+    const shown = await panel.render({ host, drawing: probe('shown') });
+    // Zoomed in x, and the second group switched off in the legend: as Plotly's own controls leave them.
+    shown.layout.xaxis.range = [-4, 4];
+    shown._fullLayout._preGUI = { 'xaxis.range[0]': null, 'xaxis.range[1]': null };
+    shown.data[1].visible = 'legendonly';
+    shown._fullLayout._tracePreGUI = { b: { visible: null } };
+
+    setPlotFileSize({ width: 89, height: 60, dpi: 600 });
+    try {
+      const exporting = panel.exportSVG();
+      name = 'the next';
+      otherVersion = null;
+      await panel.render({ host, drawing: probe('next') });
+      await exporting;
+    } finally {
+      setPlotFileSize(size);
+    }
+    assert.deepEqual(host.children.map(child => child.dataset?.label), ['next']);
+    const [{ blob, changed, ...file }] = downloads;
+    assert.deepEqual(file, { label: 'shown', format: 'svg', width: 432, height: 292, ground: PAPER_PLOT_THEME.plotBg, file: 'cd4_vs_cd8.svg' });
+    assert.deepEqual(changed, [[{ visible: 'legendonly' }, [1]], { 'xaxis.range[0]': -4, 'xaxis.range[1]': 4 }]);
+    const svg = await blob.text();
+    assert.match(svg, /^<svg [^>]*width="88\.9mm" height="60\.09mm" viewBox="0 0 432 292"><title>CD4 T vs &lt;CD8 T&gt;<\/title><desc>Made with Leiden of &quot;another&quot; version\.<\/desc>/, 'it says its size in mm, what it shows and what made it');
+    assert.deepEqual(said.said, [['warning', `SVG saved. ${made.reason}`]]);
+    await panel.exportSVG();
+    assert.ok(!(await downloads.at(-1).blob.text()).includes('<desc>'));
+    assert.deepEqual(said.said.at(-1), ['success', 'SVG saved.'], 'a plot of this version\'s result needs no word');
+    await panel.destroy();
+  });
+});
+
+test('the size a plot\'s files are saved at: a side that is no length is refused on its box, which keeps it until that side is another', async () => {
+  await withPanelDOM(async ({ document }) => {
+    const element = Object.getPrototypeOf(document.createElement('input'));
+    element.setCustomValidity = function setCustomValidity(message) { this.validationMessage = message; };
+    const size = plotFileSize();
+    const { root, stop } = createPlotFileSize();
+    try {
+      const [width, height] = root.children.filter(child => child.tagName === 'INPUT');
+      const type = (input, text) => {
+        input.value = text;
+        input.dispatchEvent({ type: 'change' });
+      };
+      for (const typed of ['wide', '0', '-4', '']) {
+        type(width, typed);
+        assert.deepEqual([width.value, width.getAttribute('aria-invalid'), plotFileSize()], [typed, 'true', size]);
+        assert.match(width.title, new RegExp(`over 0; the files keep ${size.width} mm`));
+      }
+      // The other side is taken beside it.
+      type(height, '80,5');
+      assert.deepEqual([width.value, height.value, plotFileSize().height], ['', '80.5', 80.5]);
+      setPlotFileSize({ ...size, width: 89 });
+      assert.deepEqual([width.value, width.getAttribute('aria-invalid')], ['89', null]);
+    } finally {
+      stop();
+      setPlotFileSize(size);
+      delete element.setCustomValidity;
+    }
+  });
+});
+
+test('the expanded view: drawn on Expand, its exports read it and answer on its one line, a refused export writes nothing, and its close waits for its running draw', async () => {
+  await withPanelDOM(async ({ document, host, downloads, runAllTimers }) => {
     const said = notifications();
     const closes = [];
-    let refuse = false;
+    let refused = null;
     let tables = 0;
+    let added = null;
     const panel = createPlotPanel({
       notifications: said,
       fileName: 'probe',
       title: () => 'Probe',
       draw: ({ view }) => probe(view),
       side: modal => { modal._statsContent.textContent = 'stats'; },
-      table: () => { tables += 1; return null; },
-      refuseExport: async () => refuse,
+      table: () => { tables += 1; if (tables === 2) throw new Error('its rows are gone'); return null; },
+      whyNotSaved: async () => refused,
+      toFigure: async how => added(how),
       onClose: modal => closes.push(modal)
     });
     await panel.render({ host });
@@ -211,16 +292,66 @@ test('the expanded view: drawn on Expand, its exports read it, a refused export 
     assert.equal(modal._statsContent.textContent, 'stats');
     assert.equal(modal._body.getAttribute('aria-busy'), null, 'not left busy');
 
-    await panel.exportPNG();
+    await panel.exportSVG();
     assert.equal(downloads.at(-1).label, 'expanded', 'the open view is exported, not the preview');
-    refuse = true;
-    await panel.exportPNG();
+    /** What the view's line says, its tone, and whether it leads on. */
+    const answered = () => {
+      const [row] = modal._answers.root.children;
+      const [line] = row.children;
+      return [line.textContent, line.dataset.tone, row.children.at(-1).hidden];
+    };
+    assert.deepEqual(answered(), ['SVG saved', 'success', true]);
+    refused = notSavedYet('SVG', 'It is out of date: Run again to save it.');
+    await panel.exportSVG();
+    assert.deepEqual(answered(), ['SVG not saved', 'warning', true]);
     await panel.exportCSV();
     assert.equal(downloads.length, 1);
     assert.equal(tables, 0, 'a refused CSV reads no table');
-    refuse = false;
+    refused = null;
     await panel.exportCSV();
     assert.equal(tables, 1);
+    assert.equal(answered()[0], '', 'there was no table to save');
+    await panel.exportCSV();
+    assert.deepEqual(answered(), ['CSV not saved', 'danger', true]);
+
+    added = async () => ({ outcome: { letter: 'b', title: 'Probe' } });
+    await panel.addToFigure();
+    assert.deepEqual(answered(), ['Now panel b', 'success', false], 'and leads to the figure page');
+    added = async ({ onFailure }) => { onFailure('There is no plot.', new ActionRefused('There is no plot.', { code: 'analysis-plot-not-drawn' })); return null; };
+    await panel.addToFigure();
+    assert.deepEqual(answered(), ['Not added', 'warning', true]);
+
+    // A name of the view colors the cells it hides: the view says so.
+    const name = document.createElement('button');
+    modal._statsContent.append(name);
+    await panel.colorMap(name, 'CD3E', async () => ({}));
+    assert.deepEqual(answered(), ['Map colored by CD3E', 'success', true]);
+    await panel.colorMap(name, 'CD3E', async ({ onFailure }) => { onFailure('CD3E is not a gene in this dataset.', new GeneUnavailableError('CD3E', { kind: 'absent' })); return null; });
+    assert.deepEqual(answered(), ['Map not colored', 'warning', true]);
+    await panel.colorMap(name, 'CD3E', async () => null);
+    assert.equal(answered()[0], '', 'another choice took its place, and the view was not asked for it');
+    let supersede = null;
+    const older = panel.colorMap(name, 'CD3E', () => new Promise(resolve => { supersede = () => resolve(null); }));
+    assert.equal(answered()[0], 'Coloring…');
+    await panel.colorMap(name, 'CD4', async () => ({}));
+    supersede();
+    await older;
+    assert.equal(answered()[0], 'Map colored by CD4', 'the newer press has the line');
+    // One pressed in the panel stands beside the cells.
+    const beside = document.createElement('button');
+    host.append(beside);
+    await panel.colorMap(beside, 'CD8A', async how => { assert.deepEqual(how, {}, 'its failure has its card'); return {}; });
+    assert.equal(answered()[0], 'Map colored by CD4');
+    assert.deepEqual(said.said, [], 'no card stands over the view');
+
+    // The plot has the room its type asks of its data and options in the view, and follows a drawing that asks for less.
+    const roomFor = async least => {
+      await panel.paint('expanded', { ...probe('expanded'), options: { label: 'expanded', least } });
+      const { minHeight, minWidth } = modal._plotContainer.style;
+      return [minHeight, minWidth];
+    };
+    assert.deepEqual(await roomFor({ width: 420.2, height: 900.5 }), ['901px', '421px']);
+    assert.deepEqual(await roomFor({ width: 300, height: 40 }), ['40px', '']);
 
     // A redraw is running when the view closes: its plot is purged once the draw settles.
     const slow = gate('again');
@@ -240,8 +371,9 @@ test('the expanded view: drawn on Expand, its exports read it, a refused export 
     assert.equal(candidate.isConnected, false);
     assert.deepEqual(closes, [modal], 'once');
 
-    await panel.exportPNG();
+    await panel.exportSVG();
     assert.equal(downloads.at(-1).label, 'preview', 'with no view open, the preview is exported');
+    assert.deepEqual(said.said, [['success', 'SVG saved.']], 'and a card says it');
     await panel.destroy();
   });
 });

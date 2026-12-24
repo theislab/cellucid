@@ -11,12 +11,15 @@ import { guardFirefoxAriaReflection } from './firefox-aria-reflection.mjs';
 import { watchDownloadNames } from './downloads.mjs';
 import { ignoreEmulatedFileChooserCancel } from './file-chooser-cancel.mjs';
 import { setAsideLeavingReports } from './leaving-document.mjs';
+import { holdFirstNavigations } from './navigation-hold.mjs';
 import { expectNoOutsideRequests, watchOutsideRequests } from './outside-requests.mjs';
+import { setAsideLoopsNoWatcherMade } from './size-watch-loops.mjs';
 import { expectNoSplitClicks, forgetSplitClicks, watchSplitClicks } from './split-clicks.mjs';
 import { annotateMacWindowTransitions, annotateNonFinitePointerEvents, watchNonFinitePointerEvents } from './non-finite-pointer-events.mjs';
-import { nameWhatPagesSaid, watchWhatPagesSay } from './what-pages-said.mjs';
+import { expectNoFailedWarmUp, forgetFailedWarmUps, nameWhatPagesSaid, watchWhatPagesSay } from './what-pages-said.mjs';
 import { addInitScriptOnce } from './init-scripts.mjs';
 import { hideAutomationConsole } from './automation-console.mjs';
+import { sayConsoleErrorsInFull } from './console-words.mjs';
 import { webkitEnvironment } from './run-results.mjs';
 import { closeContextWithApplicationRetirement, holdPagesToRetirement, retireContextApplications } from './retirement.mjs';
 
@@ -95,7 +98,8 @@ async function annotateStartupPhases(context, testInfo) {
 
 /**
  * Remove everything an origin keeps in a context's storage: its
- * origin-private file system, IndexedDB databases and local storage. From
+ * origin-private file system, IndexedDB databases, local storage, service
+ * workers and Cache Storage. From
  * an empty page of the origin (answered by a route, never by the server).
  * An engine that gives pages no Storage API keeps no origin-private file
  * system to remove: Playwright's Linux WebKit had no `navigator.storage` in
@@ -130,6 +134,8 @@ async function clearOriginStorage(context, origin) {
       });
     }
     localStorage.clear();
+    for (const registration of await navigator.serviceWorker.getRegistrations()) await registration.unregister();
+    for (const name of await caches.keys()) await caches.delete(name);
   });
 }
 
@@ -158,7 +164,36 @@ function throttleCpu(context, browserName) {
  */
 const POINT_PASS_ON_PAGE = process.env.CELLUCID_FIGURE_EXPORT_POINT_PASS === 'page';
 
+/**
+ * Playwright launches headless Chromium with a mouse in `--blink-settings`,
+ * and Chromium writes that argument into a page's settings, past its touch
+ * emulation, each time the browser updates the page's preferences (on macOS,
+ * on any of several system notifications): a touch page then reads
+ * `(pointer: fine)` and `(hover: hover)` partway through a test. So a touch
+ * context in Chromium is opened in a second browser of the worker, launched
+ * with a touch screen in that argument instead (developer doc 38, "Engines,
+ * renderers and what the browsers do themselves").
+ */
+const HEADLESS_MOUSE_SETTINGS = '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4';
+const TOUCH_SETTINGS = '--blink-settings=primaryHoverType=1,availableHoverTypes=1,primaryPointerType=2,availablePointerTypes=2';
+
 export const test = playwrightTest.extend({
+  /**
+   * The worker's touch-screen Chromium (above), launched when a touch context
+   * first asks for it and closed with the worker; null in Firefox and WebKit.
+   */
+  touchChromium: [async ({ playwright, browserName, launchOptions }, use) => {
+    let launched = null;
+    const launch = () => {
+      launched ??= playwright.chromium.launch({
+        ignoreDefaultArgs: [...(Array.isArray(launchOptions.ignoreDefaultArgs) ? launchOptions.ignoreDefaultArgs : []), HEADLESS_MOUSE_SETTINGS],
+        args: [...(launchOptions.args ?? []), TOUCH_SETTINGS],
+      });
+      return launched;
+    };
+    await use(browserName === 'chromium' ? launch : null);
+    if (launched !== null) await (await launched).close();
+  }, { scope: 'worker' }],
   /**
    * Run the test in a browser context that keeps an origin-private file
    * system, as a browser's ordinary window does: `test.use({ persistentStorage: true })`.
@@ -176,8 +211,10 @@ export const test = playwrightTest.extend({
    * access handles in workers work as in Safari itself; Chromium's profile is
    * removed after the test. A test that stands a folder of this computer in
    * the private file system (`private-folder-page.mjs`) asks for it: the
-   * folder lasts there as a folder on a disk does. Developer doc 38 has the
-   * mechanism and how it was found.
+   * folder lasts there as a folder on a disk does. A spec that opens the app
+   * at another origin than the run's names it (`persistentStorage:
+   * DEPLOYED_APP_ORIGIN`): its storage is what the test starts and ends
+   * without. Developer doc 38 has the mechanism and how it was found.
    */
   persistentStorage: [false, { option: true }],
   /**
@@ -190,7 +227,7 @@ export const test = playwrightTest.extend({
   // A context a spec opens itself (`browser.newContext`) runs on the same
   // device as the test's own, or on the one it names:
   // `browser.newContext({ device: { openingMsPerCell: 2 } })`.
-  deviceForNewContexts: [async ({ browser, browserName, device }, use, testInfo) => {
+  deviceForNewContexts: [async ({ browser, browserName, device, hasTouch, touchChromium }, use, testInfo) => {
     const started = Date.now();
     const newContext = browser.newContext;
     // The contexts the spec opens itself, whose pages' words a failure names too.
@@ -198,20 +235,26 @@ export const test = playwrightTest.extend({
     const closed = new WeakSet();
     leftUnretired.length = 0;
     browser.newContext = async function newContextOnDevice({ device: own, ...options } = {}) {
-      const context = await newContext.call(this, options);
+      // A touch context in Chromium is the touch browser's (`touchChromium`); the test's options fill what it leaves out.
+      const context = touchChromium !== null && (options.hasTouch ?? hasTouch)
+        ? await (await touchChromium()).newContext(options)
+        : await newContext.call(this, options);
       hideAutomationConsole(context);
       opened.push(context);
       context.once('close', () => closed.add(context));
       holdPagesToRetirement(context, leftUnretired);
+      holdFirstNavigations(context, browserName);
       await guardFirefoxAriaReflection(context, browserName);
       await installDevice(context, own ?? device);
       await ignoreEmulatedFileChooserCancel(context, browserName);
       setAsideLeavingReports(context);
+      await setAsideLoopsNoWatcherMade(context, browserName);
       watchOutsideRequests(context);
       await watchSplitClicks(context);
       await watchDownloadNames(context);
       await watchContextsLostAtCreation(context);
       await watchNonFinitePointerEvents(context);
+      await sayConsoleErrorsInFull(context);
       await watchWhatPagesSay(context);
       throttleCpu(context, browserName);
       return context;
@@ -219,6 +262,7 @@ export const test = playwrightTest.extend({
     // Every context of the test is watched for clicks a layout change split
     // (`split-clicks.mjs`); the test that had one fails here, naming it.
     forgetSplitClicks();
+    forgetFailedWarmUps();
     try {
       await use();
     } finally {
@@ -249,20 +293,26 @@ export const test = playwrightTest.extend({
     if (leftUnretired.length > 0 && testInfo.status === testInfo.expectedStatus) {
       throw new Error(`The test ended with ${leftUnretired.join('; ')}: close each through closePageWithApplicationRetirement or closeContextWithApplicationRetirement.`);
     }
+    if (testInfo.status === testInfo.expectedStatus) expectNoFailedWarmUp();
   }, { auto: true }],
-  context: async ({ context, browserName, persistentStorage, device, launchOptions, playwright }, use, testInfo) => {
-    hideAutomationConsole(context);
+  // Playwright makes its own context through `browser.newContext` too, so this one is `deviceForNewContexts`' already:
+  // in the touch browser where it is a touch context of Chromium, and slowed (`throttleCpu`).
+  context: async ({ context, browserName, persistentStorage, device, launchOptions, playwright, serviceWorkers }, use, testInfo) => {
     const onDisk = persistentStorage && browserName !== 'firefox';
     if (!onDisk) {
+      hideAutomationConsole(context);
+      holdFirstNavigations(context, browserName);
       await guardFirefoxAriaReflection(context, browserName);
       await installDevice(context, device);
       await ignoreEmulatedFileChooserCancel(context, browserName);
       setAsideLeavingReports(context);
+      await setAsideLoopsNoWatcherMade(context, browserName);
       watchOutsideRequests(context);
       await watchSplitClicks(context);
       await watchDownloadNames(context);
       await watchContextsLostAtCreation(context);
       await watchNonFinitePointerEvents(context);
+      await sayConsoleErrorsInFull(context);
       await watchWhatPagesSay(context);
       holdPagesToRetirement(context, leftUnretired);
       await use(context);
@@ -271,11 +321,13 @@ export const test = playwrightTest.extend({
       await retireContextApplications(context);
       return;
     }
-    const { viewport, userAgent, deviceScaleFactor, isMobile, hasTouch, baseURL, headless, locale, serviceWorkers } = testInfo.project.use;
+    hideAutomationConsole(context);
+    const { viewport, userAgent, deviceScaleFactor, isMobile, hasTouch, baseURL, headless, locale } = testInfo.project.use;
     // The profile folder is named by the test's id, not its title: WebKit on
     // Linux refuses a non-ASCII argument ("Cannot parse arguments: Invalid
     // byte sequence in conversion input"), and a title such as "Folder…"
     // puts one in the test's output folder.
+    const origin = persistentStorage === true ? baseURL : persistentStorage;
     const profile = path.join(testInfo.project.outputDir, `${browserName}-storage`, `${testInfo.testId}-${testInfo.repeatEachIndex}-${testInfo.retry}`);
     const persistent = await playwright[browserName].launchPersistentContext(profile, {
       viewport, userAgent, deviceScaleFactor, isMobile, hasTouch, baseURL, headless: headless ?? true, locale,
@@ -286,14 +338,17 @@ export const test = playwrightTest.extend({
     // every test of the run shares, so one test's kept stores would be found
     // by the next: every test starts and ends with the origin's storage empty.
     try {
-      await clearOriginStorage(persistent, baseURL);
+      await clearOriginStorage(persistent, origin);
+      holdFirstNavigations(persistent, browserName);
       await installDevice(persistent, device);
       setAsideLeavingReports(persistent);
+      await setAsideLoopsNoWatcherMade(persistent, browserName);
       watchOutsideRequests(persistent);
       await watchSplitClicks(persistent);
       await watchDownloadNames(persistent);
       await watchContextsLostAtCreation(persistent);
       await watchNonFinitePointerEvents(persistent);
+      await sayConsoleErrorsInFull(persistent);
       await watchWhatPagesSay(persistent);
       throttleCpu(persistent, browserName);
       holdPagesToRetirement(persistent, leftUnretired);
@@ -301,7 +356,7 @@ export const test = playwrightTest.extend({
       await expectNoOutsideRequests();
       await retireContextApplications(persistent);
     } finally {
-      await clearOriginStorage(persistent, baseURL).catch(() => {});
+      await clearOriginStorage(persistent, origin).catch(() => {});
       await persistent.close();
       if (browserName === 'chromium') await rm(profile, { recursive: true, force: true });
     }

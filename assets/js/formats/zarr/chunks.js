@@ -20,13 +20,14 @@
  * @module formats/zarr/chunks
  */
 
-import { ZarrFormatError } from './errors.js';
+import { ZarrFormatError, ZarrUnsupportedError } from './errors.js';
 import { float16Values } from './dtypes.js';
 import { codecsOf, decoderFamily, decodesOffThread, expectedSizes, reviveZarrError } from './codecs/pipeline.js';
 import { decodeChunkBytes } from '../io/decode-pool.js';
 import { VlenItems, vlenItems } from './codecs/vlen.js';
 import { needsSwap, swapBytes } from '../io/byte-order.js';
-import { formatCountOf } from '../../utils/format-units.js';
+import { formatBytes, formatCountOf } from '../../utils/format-units.js';
+import { refusedForSize } from '../../utils/large-arrays.js';
 
 /**
  * @typedef {Object} Decoded
@@ -102,6 +103,10 @@ export async function decodeChunk(stored, pipeline, count, what, signal = null, 
       activity,
       revive: reviveZarrError,
       inThread: () => runDecoders(stored, decoders, sizes),
+    }).catch(error => {
+      if (decodedSize === null || !refusedForSize(error, decodedSize)) throw error;
+      throw new ZarrUnsupportedError('chunk-size',
+        `${what} is stored in chunks of ${formatBytes(decodedSize)}, more than this browser holds in one piece.`, { cause: error });
     });
   } else {
     bytes = await runDecoders(stored, decoders, sizes);
@@ -115,7 +120,7 @@ export async function decodeChunk(stored, pipeline, count, what, signal = null, 
     return { data, owned: true, bytes: data.byteLength };
   }
   if (bytes.length !== decodedSize) {
-    throw new ZarrFormatError(`${what}: a chunk decodes to ${formatCountOf(bytes.length, 'byte')}, not the ${decodedSize} its shape and type declare.`);
+    throw new ZarrFormatError('zarr-chunk-size', `${what}: a chunk decodes to ${formatCountOf(bytes.length, 'byte')}, not the ${decodedSize} its shape and type declare.`);
   }
   switch (type.form) {
     case 'numeric': {
@@ -128,7 +133,7 @@ export async function decodeChunk(stored, pipeline, count, what, signal = null, 
     }
     case 'bool':
       for (let i = 0; i < bytes.length; i++) {
-        if (bytes[i] > 1) throw new ZarrFormatError(`${what} holds a boolean byte that is neither 0 nor 1 (${bytes[i]}).`);
+        if (bytes[i] > 1) throw new ZarrFormatError('zarr-boolean-byte', `${what} holds a boolean byte that is neither 0 nor 1 (${bytes[i]}).`);
       }
       return { data: bytes, owned, bytes: bytes.length };
     default:

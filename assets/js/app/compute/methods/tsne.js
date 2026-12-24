@@ -14,10 +14,10 @@
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
 import { basisName } from '../../../data/data-mapping.js';
 import { countNoun, formatCountOf, formatSignificant } from '../../../utils/format-units.js';
-import { KEPT_NEIGHBORS, TSNE_KERNEL, divergenceIterations, perplexityNeighbors } from '../kernels/tsne.js';
 import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
 import { cellsCode } from './lines.js';
-import { SEED_OPTION } from './shared.js';
+import { GRAPH_REFUSALS, SEED_OPTION, askedWords, graphWords } from './shared.js';
+import { KEPT_NEIGHBORS, divergenceIterations, perplexityNeighbors } from '../kernels/facts/tsne.js';
 
 /** The name of a result when none is given: scanpy's, which the data mapping ranks as an embedding. */
 const USUAL_NAME = 'X_tsne';
@@ -111,10 +111,11 @@ export const TSNE = defineMethod({
     // scanpy's keys: a name the person gave is the key of both; the usual name's record leaves the prefix off.
     keys: (base, given) => ({ embedding: base, tsne: given ? base : basisName(base) }),
   },
-  kernel: TSNE_KERNEL,
   refusals: {
     'no-distances': () => 't-SNE computes its affinities from the neighbors\' distances, and the graph named holds none beside it: leave Neighbors to Automatic, or name a neighbors result\'s graph.',
     'no-neighbors-read': ({ perplexity }) => `t-SNE reads three times the perplexity in neighbors, rounded down, and at ${formatSignificant(Number(perplexity))} that is none: give a perplexity of a third or more.`,
+    ...GRAPH_REFUSALS,
+    'too-few-placed': ({ cells }) => `Fewer than two of these ${formatCountOf(cells, 'cell')} have finite values in the latent space the neighbors are made from, and t-SNE starts from its principal components: choose another latent space, or other cells (Cells).`,
     'too-few-cells': ({ cells }) => `t-SNE needs at least two cells to hold apart, and there ${countNoun(cells, 'is', 'are')} ${formatCountOf(cells, 'cell')}.`,
     'latent-too-narrow': ({ columns, dimensions }) => `t-SNE starts from the first ${dimensions} principal components of the latent space its neighbors are made from, and it has ${formatCountOf(columns, 'column')}: read a latent space of at least ${formatCountOf(dimensions, 'column')} (Latent space, Columns used).`,
     'latent-rank': ({ columns, rank, dimensions }) => `t-SNE starts from the first ${dimensions} principal components of the latent space its neighbors are made from, and its cells spread along ${rank === 0 ? 'none' : formatCountOf(rank, 'direction')} of its ${formatCountOf(columns, 'column')} (its rank): the layout would stay flat. Read a latent space its cells spread along at least ${formatCountOf(dimensions, 'direction')} of (Latent space).`,
@@ -172,7 +173,7 @@ export const TSNE = defineMethod({
     const name = typeof outcome?.name === 'string' ? `: ${quote.bare(outcome.name)}` : '';
     const made = typeof outcome?.cells === 'number' ? `, ${formatCountOf(outcome.cells, 'cell')}` : '';
     const perplexity = typeof params.perplexity_used === 'number' ? params.perplexity_used : params.perplexity;
-    return `Computed t-SNE at perplexity ${formatSignificant(perplexity)}${cellsWords(params.cells, quote)}${name}${made}`;
+    return `Computed t-SNE${graphWords(params, outcome, quote)} at perplexity ${formatSignificant(perplexity)}${askedWords(perplexity, params.perplexity)}${cellsWords(params.cells, quote)}${name}${made}`;
   },
   code: (params, read = {}) => {
     const { before, data } = cellsCode(params.cells);
@@ -199,7 +200,7 @@ export const TSNE = defineMethod({
     { text: 'Belkina, A. C. et al. Automated optimized parameters for T-distributed stochastic neighbor embedding improve visualization and analysis of large datasets. Nat. Commun. 10, 5415 (2019).', doi: '10.1038/s41467-019-13055-y', when: params => params.learning_rate === null },
   ],
   differsFromReference: [
-    'The layout is FIt-SNE\'s (the repulsion interpolated on a grid and convolved by FFT) with openTSNE\'s optimiser, not scikit-learn\'s Barnes-Hut t-SNE.',
+    'The layout is FIt-SNE\'s (the repulsion interpolated on a grid and convolved by FFT) with openTSNE\'s optimizer, not scikit-learn\'s Barnes-Hut t-SNE.',
     'Its defaults are openTSNE\'s and Kobak & Berens\': a start from the latent\'s principal components scaled to a spread of 0.0001, 250 iterations exaggerated by 12 then 500, momentum 0.8, and a learning rate of the cells over the exaggeration in each phase. scanpy runs 1,000 iterations at a learning rate of 1000, which leaves a large dataset unconverged.',
     'Its affinities are read from neighbors of its own (tsne_neighbors, three times the perplexity) computed first and kept; scanpy\'s t-SNE searches its neighbors inside the call and keeps none. Where the perplexity is more than the other cells, it is lowered to a third of them, as openTSNE lowers it.',
     'It is in two dimensions only.',

@@ -1,14 +1,4 @@
 {
-  "examples": [
-    {
-      "name": "Early",
-      "view": "View 1"
-    },
-    {
-      "name": null,
-      "view": "View 1"
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

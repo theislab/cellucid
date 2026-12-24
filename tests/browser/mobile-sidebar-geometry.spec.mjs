@@ -239,15 +239,23 @@ for (const phone of [
         expect(geometry.sidebar.right).toBeLessThan(geometry.viewport.width / 2);
         expect(geometry.toggle.left).toBeGreaterThanOrEqual(geometry.sidebar.right);
 
+        // A tip of the panel's, open over the plot.
+        await page.locator('#sidebar .info-btn:visible').first().tap();
+        await expect(page.locator('.info-tooltip:visible')).toHaveCount(1);
+
         const upright = { width: phone.width, height: phone.height };
         await page.setViewportSize(upright);
         await expectBufferFollows(page, upright, phone.dpr);
+        // Upright again, the sheet is as it was left: closed, the plot whole.
+        await expect(page.locator('#sidebar')).toHaveClass(/\bhidden\b/);
+        await sidebarSettled(page);
         geometry = await measure(page);
-        expect(geometry.sidebar).toEqual(geometry.canvas);
+        expect(geometry.plotAtCentre).toBe(true);
         expectToggleOnScreen(geometry);
+        await expect(page.locator('#phone-sheet-bar')).toBeVisible();
+        await expect(page.locator('.info-tooltip:visible'), 'the tip went with its panel').toHaveCount(0);
 
         // After every toggle and turn, two fingers still pinch the plot.
-        await toggleSidebar(page, { hidden: true });
         const cameraOf = () => page.evaluate(
           () => JSON.stringify(window._cellucidViewer.getCameraState()),
         );

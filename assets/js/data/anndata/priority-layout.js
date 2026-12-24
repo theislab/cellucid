@@ -198,7 +198,7 @@ async function verifiedLayout(root, nObs, readOptions) {
     if (stored32 !== null) {
       for (let row = 0; row < stored32.length; row++) {
         if (positions[row] !== stored32[row]) {
-          throw new AnnDataFormatError(`obs['${PRIORITY_ORIGINAL_COLUMN}'] row ${row} is ${stored32[row]}, and the file's priority seed places ${positions[row]} there; the file is damaged`);
+          throw new AnnDataFormatError('anndata-priority-original', `obs['${PRIORITY_ORIGINAL_COLUMN}'] row ${row} is ${stored32[row]}, and the file's priority seed places ${positions[row]} there; the file is damaged`);
         }
       }
     }
@@ -225,7 +225,7 @@ export async function readPrefixCounts(root, level, nVars, readOptions = {}, { l
   const node = child(child(root, 'varm'), PREFIX_COUNTS_KEY);
   if (!isArrayNode(node) || node.shape[0] !== nVars) return null;
   if (node.shape.length !== 2 || !(level < node.shape[1])) {
-    throw new AnnDataFormatError(`varm['${PREFIX_COUNTS_KEY}'] has no column ${level} for uns['cellucid']['priority']['levels']`);
+    throw new AnnDataFormatError('anndata-prefix-counts-level', `varm['${PREFIX_COUNTS_KEY}'] has no column ${level} for uns['cellucid']['priority']['levels']`);
   }
   const read = await node.read([[0, nVars], [level, level + 1]], readOptions);
   const values = allocateTypedArray(Float64Array, read.length, `varm['${PREFIX_COUNTS_KEY}']`);
@@ -235,10 +235,40 @@ export async function readPrefixCounts(root, level, nVars, readOptions = {}, { l
     const limit = Math.min(levelRows ?? Infinity, entryCounts === null ? Infinity : entryCounts(gene));
     if (!(Number.isInteger(count) && count >= 0 && count <= limit)) {
       const rowsOf = levelRows === null ? "the level's rows" : `the first ${formatCountOf(levelRows, 'row')}`;
-      throw new AnnDataFormatError(`varm['${PREFIX_COUNTS_KEY}'] counts ${formatCountOf(count, 'value')} of gene ${gene} in ${rowsOf}, more than it can hold; the file is damaged`);
+      throw new AnnDataFormatError('anndata-prefix-counts-past-held', `varm['${PREFIX_COUNTS_KEY}'] counts ${formatCountOf(count, 'value')} of gene ${gene} in ${rowsOf}, more than it can hold; the file is damaged`);
     }
   }
   return values;
+}
+
+/**
+ * The column access of the rows below a priority level: `columns`, whose
+ * `entryCount` is what a read of a gene takes there, its counted entries
+ * (`counts`, `readPrefixCounts`; its rows ascend, so they come first) and the
+ * next when it has one, and whose `requireEntries` checks them as they are
+ * read (`requirePrefixRows`): a cell subset read in runs of genes reads those
+ * entries, never a gene whole. The entries of the level's rows, whatever of
+ * them the caller keeps.
+ *
+ * @param {import('./matrix-access.js').MatrixColumns} columns - Of a gene-major matrix (`readEntries`)
+ * @param {Float64Array} counts
+ * @param {number} levelRows
+ * @param {string} label - The matrix, for errors
+ * @returns {import('./matrix-access.js').MatrixColumns}
+ */
+export function columnsBelowLevel(columns, counts, levelRows, label) {
+  const entryCount = gene => {
+    const held = columns.entryCount(gene);
+    if (counts[gene] > held) {
+      throw new AnnDataFormatError('anndata-prefix-counts-past-held', `varm['${PREFIX_COUNTS_KEY}'] of ${label} counts ${formatCountOf(counts[gene], 'value')} of gene ${gene}, which holds ${held}; the file is damaged`);
+    }
+    return Math.min(held, counts[gene] + 1);
+  };
+  return {
+    ...columns,
+    entryCount,
+    requireEntries: (gene, rows, from, to) => requirePrefixRows(rows.subarray(from, to), to - from, counts[gene], levelRows, gene),
+  };
 }
 
 /**
@@ -252,6 +282,6 @@ export function requirePrefixRows(rows, read, count, levelRows, gene) {
     ? `its value ${count} is at row ${rows[count - 1]}`
     : read > count && rows[count] < levelRows ? `its value ${count + 1}, at row ${rows[count]}, is below the level too` : null;
   if (fault !== null) {
-    throw new AnnDataFormatError(`varm['${PREFIX_COUNTS_KEY}'] counts ${formatCountOf(count, 'value')} of gene ${gene} in the first ${formatCountOf(levelRows, 'row')}, and ${fault}; the file is damaged`);
+    throw new AnnDataFormatError('anndata-prefix-counts-rows', `varm['${PREFIX_COUNTS_KEY}'] counts ${formatCountOf(count, 'value')} of gene ${gene} in the first ${formatCountOf(levelRows, 'row')}, and ${fault}; the file is damaged`);
   }
 }

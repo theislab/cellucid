@@ -1,7 +1,8 @@
 /**
  * The order statistics of the numeric library (`assets/js/numerics/order-stats.js`):
- * the median selected in place against the median of a sorted copy, the
- * median absolute deviation unscaled and scaled from its definition, the
+ * the median and any quantile selected in place against those of a sorted
+ * copy, the middle values of a walk's counted where they lie (`programs/walk-median.js`)
+ * against a sort's, the median absolute deviation unscaled and scaled from its definition, the
  * scale constant against the normal distribution, the linear quantile and
  * percentile against numpy's own answers (where numpy's interpolation and R's
  * differ in the last bit), the descending order with NaN last and ties to
@@ -15,8 +16,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  MAD_NORMAL, madOf, medianInPlace, orderByKey, percentileLinear, quantileLinear, rankDescending, scaledMadOf, sortInPlace,
+  MAD_NORMAL, madOf, medianInPlace, orderByKey, percentileLinear, quantileInPlace, quantileLinear, rankDescending, scaledMadOf, sortInPlace,
 } from '../assets/js/numerics/order-stats.js';
+import { medianPhases, medianWork, walkMedian } from '../assets/js/numerics/programs/walk-median.js';
+import { makeStream } from '../assets/js/numerics/rng.js';
 import { arraysMade } from './helpers/arrays-made.mjs';
 
 function mulberry32(seed) {
@@ -50,6 +53,62 @@ test('medianInPlace equals the median of the comparator-sorted sample', () => {
     assert.ok(Object.is(medianInPlace(values, count), expected), `trial ${trial}`);
   }
   assert.ok(Number.isNaN(medianInPlace(new Float64Array(3), 0)));
+});
+
+test('quantileInPlace is quantileLinear of the sorted sample, of values in no order and with ties', () => {
+  const random = mulberry32(78);
+  for (const Values of [Float64Array, Float32Array]) {
+    for (let trial = 0; trial < 1500; trial++) {
+      const count = 1 + Math.floor(random() * 80);
+      const values = new Values(count + 5);
+      for (let i = 0; i < count; i++) values[i] = trial % 3 === 0 ? Math.floor(random() * 4) : (random() - 0.3) * 1e3;
+      const sorted = values.slice(0, count).sort();
+      const p = [0, 0.05, 0.5, 0.95, 1, random()][trial % 6];
+      assert.ok(Object.is(quantileInPlace(values, count, p), quantileLinear(sorted, count, p)), `${Values.name}, trial ${trial}, p ${p}`);
+      assert.deepEqual(values.slice(0, count).sort(), sorted, 'the values are moved, none is lost');
+    }
+  }
+  assert.ok(Number.isNaN(quantileInPlace(new Float64Array(3), 0, 0.5)));
+});
+
+test('the two middle values of a walk\'s, counted where they lie, are those of them in one array, in no more calls than its work states', () => {
+  const { digits } = medianPhases({ values: 'x', width: () => 3 });
+  const rng = makeStream(17);
+  const spread = Array.from({ length: 9000 }, () => (1 + rng.unit()) * 2 ** (rng.below(1900) - 950));
+  const sets = {
+    'of one scale': Array.from({ length: 9000 }, () => rng.unit() * 40),
+    'of every scale': spread,
+    'whole numbers, many alike': Array.from({ length: 9003 }, () => rng.below(5)),
+    'one value': new Array(6000).fill(0.1),
+    'two values a bit apart': Array.from({ length: 6000 }, (_, i) => (i % 2 === 0 ? 1 : 1 + 2 ** -52)),
+    'the middle ones in unlike digits': [...new Array(3000).fill(1e-300), ...new Array(3000).fill(1e300)],
+    'zeros, and one that is not': [...new Array(6000).fill(0), 3, 3, 3],
+    'some that are not counted': Array.from({ length: 9000 }, (_, i) => [NaN, Infinity, -1][i % 7] ?? rng.unit()),
+    'an even number': [4, 1, 3, 2, NaN, NaN],
+    'none': [NaN, NaN, Infinity],
+  };
+  for (const [name, values] of Object.entries(sets)) {
+    const S = { treeRows: values.length / 3 };
+    const x = Float64Array.from(values);
+    const units = digits.units(S);
+    const plan = walkMedian(S.treeRows);
+    let calls = 0;
+    let step = plan.next();
+    for (; !step.done; calls++) {
+      const [phase, ...a] = step.value;
+      assert.equal(phase, 'digits');
+      const parts = new Float64Array(units * digits.partial);
+      for (let u = 0; u < units; u++) digits.run({ S, v: { x }, from: { x: 0 }, part: parts.subarray(u * digits.partial, (u + 1) * digits.partial) }, u, a);
+      const merged = new Float64Array(digits.merged);
+      digits.merge(parts, units, merged);
+      step = plan.next(merged);
+    }
+    const sorted = values.filter(value => value >= 0 && value < Infinity).sort((a, b) => a - b);
+    const middle = sorted.length >>> 1;
+    const expected = sorted.length === 0 ? { count: 0, lower: NaN, upper: NaN } : { count: sorted.length, lower: sorted[sorted.length % 2 === 0 ? middle - 1 : middle], upper: sorted[middle] };
+    assert.deepEqual(step.value, expected, name);
+    assert.ok(calls <= medianWork(values.length)[0].calls, `${name}: ${calls} calls`);
+  }
 });
 
 test('the median absolute deviation, unscaled and scaled, from its definition', () => {

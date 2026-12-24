@@ -97,7 +97,7 @@ async function refusal(state, bundle) {
     await assert.rejects(
       makeSerializer(state).restoreFromBlob(bundle),
       error => {
-        assert.ok(error instanceof RangeError);
+        assert.equal(error.code, 'session-other-dataset');
         message = error.message;
         return true;
       },
@@ -195,6 +195,7 @@ test('a file without the session signature is refused by its signature, before a
     await assert.rejects(
       makeSerializer(destination).restoreFromBlob(new Blob([unversioned])),
       error => {
+        assert.equal(error.code, 'bundle-signature');
         assert.equal(error.message, NOT_A_SESSION_FILE_MESSAGE);
         return true;
       },
@@ -217,7 +218,7 @@ test('a fingerprint missing a field is a schema violation', async () => {
   await withNotificationHarness(async () => {
     await assert.rejects(
       makeSerializer(destination).restoreFromBlob(withoutName),
-      /must contain exactly/,
+      { code: 'record-keys' },
     );
   });
   assert.deepEqual(destination.dimensionLog, []);
@@ -474,7 +475,7 @@ test('every data mapping group is named the way the person loading the session k
     ),
     null,
   );
-  assert.throws(() => describeDataMappingMismatch(base, base), /embedding and a choice refusal reader/);
+  assert.throws(() => describeDataMappingMismatch(base, base), { code: 'mapping-comparison' });
 
   // A group the dataset can change is restored when it can use the saved
   // choice, and refused, naming it, when it cannot.
@@ -545,7 +546,7 @@ test('nothing is applied before verification passes', async () => {
   });
   await restoreWhileLoading(permuted, restore => assert.rejects(
     restore,
-    error => error instanceof RangeError && /coordinates differ/.test(error.message),
+    { code: 'session-other-dataset' },
   ));
   assert.deepEqual(restoredSelection(permuted), []);
 
@@ -560,7 +561,7 @@ test('nothing is applied before verification passes', async () => {
   assert.deepEqual(restoredSelection(matching), [SELECTED_ROWS]);
 });
 
-test('verifySessionFingerprint checks identity, then mapping, then the digest', async () => {
+test('verifySessionFingerprint checks the counts, then mapping, then the digest; under another id the digest first', async () => {
   const source = makeDatasetState({ cellOrder: IDENTITY_ORDER, pages: emptyPages() });
   const saved = await fingerprintOf(source);
   const ctx = state => ({ dataSourceManager: makeDataSourceManager(), state });
@@ -582,8 +583,11 @@ test('verifySessionFingerprint checks identity, then mapping, then the digest', 
   });
   assert.match(
     await verifySessionFingerprint(ctx(everythingDiffers), saved),
-    /6 cells and 4 genes when it was saved, 5 cells and 4 genes now/,
+    /6 cells and 4 genes\b.* 5 cells and 4 genes\b/,
   );
+  // A dataset without the matrix the session shows has no genes of it to count, and says no number of them.
+  everythingDiffers.describeMappingVarCount = () => null;
+  assert.match(await verifySessionFingerprint(ctx(everythingDiffers), saved), /6 cells\b(?!.*genes).* 5 cells\b/);
   assert.deepEqual(everythingDiffers.dimensionLog, []);
 
   const mappingAndRows = makeDatasetState({
@@ -597,21 +601,31 @@ test('verifySessionFingerprint checks identity, then mapping, then the digest', 
   );
   assert.deepEqual(mappingAndRows.dimensionLog, []);
 
-  // Told apart by identity, named by the names they show, never by an
-  // identity id (an internal key: a link's is its encoded address).
-  const otherCopy = makeDatasetState({ cellOrder: IDENTITY_ORDER, pages: emptyPages() });
-  const otherCopyRefusal = await verifySessionFingerprint(
-    {
-      dataSourceManager: {
-        getCurrentIdentityId: () => 'pancreas-mirror',
-        getCurrentMetadata: () => ({ name: 'Pancreas mirror' }),
-      },
-      state: otherCopy,
-    },
-    saved,
-  );
-  assert.match(otherCopyRefusal, /saved on a different dataset\. It has the same.*another dataset and "Pancreas mirror" is open now/);
-  assert.doesNotMatch(otherCopyRefusal, /pancreas-mirror|"pancreas"/);
+  // One file has as many ids as ways to open it: the same cells under another
+  // id are the dataset, whatever map is in view, and what differs is told as
+  // of the same id.
+  const mirror = (state, name = 'Pancreas mirror') => ({
+    dataSourceManager: { getCurrentIdentityId: () => 'pancreas-mirror', getCurrentMetadata: () => ({ name }) },
+    state,
+  });
+  assert.equal(await verifySessionFingerprint(mirror(same), saved), null);
+  const mirrorMapped = makeDatasetState({ cellOrder: IDENTITY_ORDER, pages: emptyPages(), mapping: keyedMapping({ geneNames: 'column:symbol' }) });
+  assert.match(await verifySessionFingerprint(mirror(mirrorMapped), saved), /as its gene names/);
+
+  // As many other cells are other data, named by the names they show, never by
+  // an identity id (an internal key: a link's is its encoded address).
+  const OTHER_CELLS = [6, 7, 8, 9, 10, 11];
+  const replayHere = ' To run its steps on the dataset open now, without those that name single cells: State › Session › Open… › Replay a session file here….';
+  const otherCopyRefusal = await verifySessionFingerprint(mirror(makeDatasetState({ cellOrder: OTHER_CELLS, pages: emptyPages() })), saved);
+  assert.equal(otherCopyRefusal, 'This session is of other data. It was saved on a dataset of 6 cells and 4 genes, and "Pancreas mirror" (6 cells and 4 genes) is open now. '
+    + `Open the dataset it was saved on, then load the session again.${replayHere}`);
+  // A session names what it was saved on, so the refusal says what to open. Two datasets of one name are told apart by what is known: their sizes, or that they are two.
+  const refusalOf = (name, cellOrder) => verifySessionFingerprint(
+    mirror(makeDatasetState({ cellOrder, pages: emptyPages() }), name), { ...saved, name: 'Pancreas' });
+  assert.equal(await refusalOf('Lung', [0, 1, 2, 3, 4]), 'This session is of other data. It was saved on "Pancreas" (6 cells and 4 genes), and "Lung" (5 cells and 4 genes) is open now. '
+    + `Open "Pancreas", then load the session again.${replayHere}`);
+  assert.match(await refusalOf('Pancreas', [0, 1, 2, 3, 4]), /, and the "Pancreas" open now has 5 cells and 4 genes\. Open the dataset it was saved on,/);
+  assert.match(await refusalOf('Pancreas', OTHER_CELLS), /, and another "Pancreas" of the same size is open now\. Open the dataset it was saved on,/);
 
   // Validation precedes everything: a malformed record never reaches the
   // dataset.
@@ -622,7 +636,7 @@ test('verifySessionFingerprint checks identity, then mapping, then the digest', 
       varCount: saved.varCount,
       cellOrder: { dimension: 3, digest: saved.cellOrder.digest },
     }),
-    /must contain exactly/,
+    { code: 'record-keys' },
   );
 });
 
@@ -636,10 +650,13 @@ test('a published starting view applies to any subsample of its dataset; another
   subsample.cellIdentity = createCellIdentity({ nObs: 6, kept: Uint32Array.of(0, 2, 3, 5) });
   assert.equal(await verifySessionFingerprint(ctx(subsample), saved, { profile: 'published-default' }), null);
   // A user session saved on every cell is restored on every cell (its cells are opened first).
-  assert.match(await verifySessionFingerprint(ctx(subsample), saved), /6 cells and 4 genes when it was saved, 4 cells/);
+  assert.match(await verifySessionFingerprint(ctx(subsample), saved), /6 cells and 4 genes\b.* 4 cells\b/);
+  // On a subsample no digest tells its dataset from another of as many cells: the id its catalog names does.
+  assert.match(await verifySessionFingerprint({ ...ctx(subsample), dataSourceManager: { ...makeDataSourceManager(), getCurrentIdentityId: () => 'another' } },
+    saved, { profile: 'published-default' }), /of other data/);
   // A subsample of another dataset (another cell count) is still refused.
   subsample.cellIdentity = createCellIdentity({ nObs: 7, kept: Uint32Array.of(0, 2, 3, 5) });
-  assert.match(await verifySessionFingerprint(ctx(subsample), saved, { profile: 'published-default' }), /different dataset/);
+  assert.match(await verifySessionFingerprint(ctx(subsample), saved, { profile: 'published-default' }), /of other data/);
 });
 
 test(
@@ -754,10 +771,10 @@ test('dataset fingerprints are exactly six fields with a cell-order digest over 
   // The fingerprint needs the mapping the dataset is shown with.
   const unmapped = makeDatasetState({ cellOrder: IDENTITY_ORDER, pages: emptyPages() });
   unmapped.getDataMapping = () => null;
-  await assert.rejects(fingerprintOf(unmapped), /requires the loaded data mapping/);
+  await assert.rejects(fingerprintOf(unmapped), { code: 'fingerprint-mapping' });
   const noLayoutKey = makeDatasetState({ cellOrder: IDENTITY_ORDER, pages: emptyPages() });
   delete noLayoutKey.getViewLayoutKey;
-  await assert.rejects(fingerprintOf(noLayoutKey), /getViewLayoutKey/);
+  await assert.rejects(fingerprintOf(noLayoutKey), { code: 'owner-method' });
 });
 
 test('cellOrder.embedding names the live layout by obsm key and columns, whatever its layout key', async () => {
@@ -801,7 +818,7 @@ test('cellOrder.embedding names the live layout by obsm key and columns, whateve
     ],
     liveLayoutKey: 'scratch',
   });
-  await assert.rejects(fingerprintOf(unnamed), /no AnnData obsm provenance/);
+  await assert.rejects(fingerprintOf(unnamed), { code: 'mapping-layout-no-obsm' });
 });
 
 test('the cells are told by an embedding the file stores: a computed one shown in the live view is not part of the dataset\'s identity', async () => {
@@ -857,7 +874,7 @@ test('a dataset shown with no embedding is told by its cells\' obs names: saved,
   assert.deepEqual(drawn.dimensionLog, [['getCellOrderDigest', null]], 'the digest the session names is the one asked, over the names');
 
   // Another cell at an original position, or other names: the names are what the refusal says differ.
-  const namesMessage = /^This dataset is not the one this session was saved on\. .* the cell names differ from the ones the session was saved against, .* Either the cells are listed in a different order, or they were renamed\. The session was not opened\./;
+  const namesMessage = /^This session does not fit this dataset\. .* the cell names differ from the ones the session was saved against, .* Either the cells are listed in a different order, or they were renamed\. The session was not opened\./;
   const permuted = shownWithout({ cellOrder: [1, 0, 2, 3, 4, 5] });
   assert.match(await refusal(permuted, bundle), namesMessage);
   assert.deepEqual(restoredSelection(permuted), []);
@@ -873,9 +890,9 @@ test('a dataset shown with no embedding is told by its cells\' obs names: saved,
 test('a cell order names an embedding with its dimension, or neither', async () => {
   const fingerprint = await fingerprintOf(shownWithout());
   const withOrder = cellOrder => ({ ...fingerprint, cellOrder: { ...fingerprint.cellOrder, ...cellOrder } });
-  assert.throws(() => assertDatasetFingerprint(withOrder({ dimension: 2 }), 'Fingerprint'), /Fingerprint cellOrder names an embedding and its dimension, or neither/);
-  assert.throws(() => assertDatasetFingerprint(withOrder({ embedding: { key: 'X_umap', columns: [0, 1] } }), 'Fingerprint'), /names an embedding and its dimension, or neither/);
-  assert.throws(() => assertDatasetFingerprint(withOrder({ embedding: { key: 'X_umap', columns: [0, 1] }, dimension: 3 }), 'Fingerprint'), /exactly 3 columns/);
+  assert.throws(() => assertDatasetFingerprint(withOrder({ dimension: 2 }), 'Fingerprint'), { code: 'session-embedding-pair' });
+  assert.throws(() => assertDatasetFingerprint(withOrder({ embedding: { key: 'X_umap', columns: [0, 1] } }), 'Fingerprint'), { code: 'session-embedding-pair' });
+  assert.throws(() => assertDatasetFingerprint(withOrder({ embedding: { key: 'X_umap', columns: [0, 1] }, dimension: 3 }), 'Fingerprint'), error => error.code === 'session-embedding' && error.cause?.code === 'mapping-column-count');
   assert.equal(assertDatasetFingerprint(withOrder({ embedding: { key: 'X_umap', columns: [0, 1] }, dimension: 2 }), 'Fingerprint').cellOrder.dimension, 2);
 });
 
@@ -1031,12 +1048,16 @@ test('a fingerprint record must be exact and its data mapping canonical', async 
     ...value,
     cellOrder: { ...value.cellOrder },
   });
-  const rejects = (mutate, pattern, base = keyedFingerprint) => {
+  // `rule`: what the mapping's or the embedding's own check refused, which the record's refusal wraps.
+  const rejects = (mutate, code, { base = keyedFingerprint, rule = undefined } = {}) => {
     const record = clone(base);
     mutate(record);
     assert.throws(
       () => assertDatasetFingerprint(record, 'Saved dataset fingerprint'),
-      error => error instanceof TypeError && pattern.test(error.message),
+      error => {
+        assert.deepEqual([error.name, error.code, error.cause?.code], ['ContractError', code, rule]);
+        return true;
+      },
     );
   };
 
@@ -1044,32 +1065,32 @@ test('a fingerprint record must be exact and its data mapping canonical', async 
   assert.doesNotThrow(() => assertDatasetFingerprint(clone(anndataFingerprint), 'Saved'));
 
   // Exact top-level and cellOrder keys.
-  rejects(record => { record.legacyDimension = 3; }, /must contain exactly|legacyDimension/);
-  rejects(record => { record.cellOrder.layoutKey = 'X_umap_3d'; }, /cellOrder/);
+  rejects(record => { record.legacyDimension = 3; }, 'record-keys');
+  rejects(record => { record.cellOrder.layoutKey = 'X_umap_3d'; }, 'record-keys');
   // A record with a mapping but a cell order without its embedding is a
   // schema violation, not the pre-mapping file.
-  rejects(record => { delete record.cellOrder.embedding; }, /cellOrder/);
-  rejects(record => { record.cellOrder.digest = 'ABCDEF0123456789'; }, /hexadecimal/);
-  rejects(record => { record.cellOrder.dimension = 4; }, /dimension/);
+  rejects(record => { delete record.cellOrder.embedding; }, 'record-keys');
+  rejects(record => { record.cellOrder.digest = 'ABCDEF0123456789'; }, 'session-digest');
+  rejects(record => { record.cellOrder.dimension = 4; }, 'session-safe-integer');
   // An embedding is named by its obsm key and columns, one column per axis.
   rejects(
     record => { record.cellOrder.embedding = { key: 'X_umap_3d', columns: [0, 1] }; },
-    /exactly 3 columns/,
-    anndataFingerprint,
+    'session-embedding',
+    { base: anndataFingerprint, rule: 'mapping-column-count' },
   );
   rejects(
     record => { record.cellOrder.embedding = { key: 'X_umap_3d', columns: null }; },
-    /must be a list/,
-    anndataFingerprint,
+    'session-embedding',
+    { base: anndataFingerprint, rule: 'mapping-columns-not-list' },
   );
   // The mapping must validate and already be canonical.
-  rejects(record => { record.dataMapping.kind = 'h5ad'; }, /kind/);
+  rejects(record => { record.dataMapping.kind = 'h5ad'; }, 'session-data-mapping', { rule: 'mapping-kind' });
   rejects(
     record => {
       const { kind, embeddings, knn, geneNames, expression, log1p, highlyVariable, latent, vectorFields } = record.dataMapping;
       record.dataMapping = { kind, geneNames, embeddings, knn, expression, log1p, highlyVariable, latent, vectorFields };
     },
-    /canonical form/,
+    'session-data-mapping-canonical',
   );
   rejects(
     record => {
@@ -1078,25 +1099,28 @@ test('a fingerprint record must be exact and its data mapping canonical', async 
         { key: 'drift_umap_2d', embedding: { key: 'X_umap_2d', columns: [0, 1] } },
       ];
     },
-    /sorted/,
+    'session-data-mapping',
+    { rule: 'mapping-vector-order' },
   );
   rejects(
     record => {
       record.dataMapping.embeddings.defaults = { '1d': null, '2d': null, '3d': null };
     },
-    /must name a default/,
+    'session-data-mapping',
+    { rule: 'mapping-no-default' },
   );
   rejects(
     record => {
       record.dataMapping.embeddings = record.dataMapping.embeddings.defaults;
     },
-    /\(missing: defaults, enabled; unexpected: 1d, 2d, 3d\)/,
+    'session-data-mapping',
+    { rule: 'mapping-keys' },
   );
 
   // A record without its name, or with a name that is not a string, is a
   // schema violation; null is a dataset that states none.
-  rejects(record => { delete record.name; }, /must contain exactly/);
-  rejects(record => { record.name = 7; }, /name/);
+  rejects(record => { delete record.name; }, 'record-keys');
+  rejects(record => { record.name = 7; }, 'session-trimmed-text');
   assert.doesNotThrow(() => assertDatasetFingerprint({ ...clone(keyedFingerprint), name: null }, 'Saved'));
 });
 
@@ -1130,8 +1154,8 @@ async function verifyRefusals() {
   );
   return {
     counts: await verify(makeDatasetState({ cellOrder: [0, 1, 2, 3, 4], pages: emptyPages() })),
-    copy: await verify(
-      makeDatasetState({ cellOrder: IDENTITY_ORDER, pages: emptyPages() }),
+    otherCells: await verify(
+      makeDatasetState({ cellOrder: [6, 7, 8, 9, 10, 11], pages: emptyPages() }),
       { getCurrentIdentityId: () => null },
     ),
     kind: await verify(makeDatasetState({
@@ -1169,7 +1193,7 @@ async function verifyRefusals() {
       { pointCount: 0, varData: { fields: [] } },
       { getCurrentIdentityId: () => null },
     ),
-    missingFields: describeMissingRequiredFields(
+    missingFields: await describeMissingRequiredFields(
       makeDatasetState({ cellOrder: IDENTITY_ORDER, pages: emptyPages() }),
       { obs: ['cell_type', 'donor'], var: ['Cd8a'] },
     ),
@@ -1252,6 +1276,6 @@ test('the digest of a compact 1D/2D embedding equals the digest of its zero-padd
   }
   assert.throws(
     () => cellOrderDigest(new Float32Array(5), 2),
-    /whole cells/,
+    { code: 'cell-order-digest-values' },
   );
 });

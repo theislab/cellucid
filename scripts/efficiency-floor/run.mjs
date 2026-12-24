@@ -96,8 +96,10 @@ async function folderFiles(folder, prefix) {
 const worker = await import(pathToFileURL(path.join(root, 'assets/js/data/anndata-reader-worker.js')).href);
 const { PieceReceiver } = await import(pathToFileURL(path.join(root, 'assets/js/utils/large-arrays.js')).href);
 // The page's byte cache every reader worker reaches, as in the app
-// (`data/byte-range-cache.js`, its budget from this machine's memory).
-const { byteRangeCachePort } = await import(pathToFileURL(path.join(root, 'assets/js/data/byte-range-cache.js')).href);
+// (`data/byte-range-cache.js`, its budget from this machine's memory), here
+// in this process: the reader runs in it too.
+const { createByteRangeCache } = await import(pathToFileURL(path.join(root, 'assets/js/data/byte-range-cache.js')).href);
+const { residencyBudgetBytes } = await import(pathToFileURL(path.join(root, 'assets/js/data/memory-budget.js')).href);
 const { adoptRangeCachePort } = await import(pathToFileURL(path.join(root, 'assets/js/formats/io/range-cache.js')).href);
 
 let source;
@@ -132,8 +134,9 @@ if (transport === 'remote') {
     : { file: local.tag(new File([await openAsBlob(target)], name), name) };
 }
 
-const rangeCache = byteRangeCachePort();
-adoptRangeCachePort(rangeCache.port);
+const rangeChannel = new MessageChannel();
+const closeRangeCache = createByteRangeCache({ budgetBytes: () => residencyBudgetBytes('fetchedRanges') }).connect(rangeChannel.port1);
+adoptRangeCachePort(rangeChannel.port2);
 // Arrays posted in pieces before a reply (`utils/large-arrays.js`), by request.
 const pieces = new Map();
 const handle = worker.createAnnDataReaderHandler({
@@ -545,6 +548,6 @@ result.peakRssMB = Math.round(process.resourceUsage().maxRSS / 1024);
 local?.close();
 remote?.close();
 adoptRangeCachePort(null);
-rangeCache.close();
+closeRangeCache();
 process.stdout.write(`${JSON.stringify(result)}\n`);
 process.exit(0);

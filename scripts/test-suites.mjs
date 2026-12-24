@@ -12,8 +12,8 @@
  *   and none that starts another language's runtime (Python's anndata). A
  *   corpus (every file of every writer, read against its own library) is a
  *   full-size check: it is core only where no other core file reads that
- *   format. The tier holds its 15 s with a margin of at least 1.5 s, run
- *   alone: a bar held by less fails on an ordinary day. Where the files do
+ *   format. The tier holds 20 s on 32 CPUs with a margin of at least 1 s,
+ *   in a job of its own: a bar held by less fails on an ordinary day. Where the files do
  *   not fit, those of a second or more that run the least code no other
  *   core file runs, for their time, run in `npm test` only; and a file that
  *   is the tier's time by itself is split by what its cases answer: the
@@ -48,11 +48,12 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /**
  * The core contract tests, by layer: each name is `tests/<name>.test.mjs`.
- * The runner starts them in this order, as many at once as there are cores
- * but one, so the longest files come first: the layers in the order of
- * their longest file, and each layer's files longest first, as they run in
- * the tier (the decision record of testing has the times). A long file
- * started late runs on alone after every other file has finished.
+ * The runner starts them as many at once as there are cores but one,
+ * longest first by the times it measured when it last ran them
+ * (`scripts/lib/test-durations.mjs`); files it has not timed (a fresh
+ * checkout, CI) start first, in this order: the layers in the order of their
+ * longest file, and each layer's files longest first, as they run in the tier
+ * (the decision record of testing has the times).
  */
 export const CORE_CONTRACT_TESTS = Object.freeze([
   {
@@ -193,8 +194,8 @@ export const BROWSER_SMOKE = Object.freeze({
     'actions-highlights-views', 'compute-cell-pick',
     // analyze
     'analysis-de-options', 'analysis-dotplot',
-    // undo
-    'actions-fields', 'history-keys', 'history-panel',
+    // undo (history-step-labels: every step label the catalog makes fits the narrowest row)
+    'actions-fields', 'history-keys', 'history-panel', 'history-step-labels',
     // save
     'session-state-round-trip', 'history-session-file', 'history-autosave',
     // export
@@ -218,7 +219,7 @@ export const BROWSER_ALONE_TAG = '@alone';
  * The tag a browser test declares when it opens Suo at full size
  * (`tests/browser/helpers/suo-sample.mjs`, whose opener fails a test without
  * it): CI's viewer job runs those tests in its part `suo` (`--grep`) and
- * every other in its part `packages` (`--grep-invert`).
+ * every other in one of its two halves (`--grep-invert`).
  */
 export const SUO_TAG = '@suo';
 
@@ -229,6 +230,6 @@ export function coreTestFiles() {
 
 /** The smoke specs of one engine, as the patterns a Playwright project's `testMatch` takes. */
 export function smokeSpecs(engine) {
-  if (!BROWSER_ENGINES.includes(engine)) throw new RangeError(`"${engine}" is not an engine of the browser specs`);
+  if (!BROWSER_ENGINES.includes(engine)) throw Object.assign(new RangeError(`"${engine}" is not an engine of the browser specs`), { code: 'browser-engine-unknown' });
   return [...BROWSER_SMOKE.every, ...BROWSER_SMOKE[engine]].map(name => `**/${name}.spec.mjs`);
 }

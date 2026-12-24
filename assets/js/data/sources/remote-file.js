@@ -21,7 +21,6 @@
 
 import {
   DataSourceError,
-  DataSourceErrorCode,
   explainedFailure,
   hostFaultCause,
   hostFaultFailure,
@@ -34,6 +33,7 @@ import {
   fetchOnce,
   hostFaultOfStatus,
   isTransientAnswer,
+  ownFaultOf,
   isTransientFailure,
   isWebPageAnswer,
   probeHttpResource,
@@ -44,7 +44,8 @@ import {
 } from '../../formats/io/byte-source.js';
 import { ResponseClock } from '../../formats/io/link.js';
 import { realmHosts } from '../../formats/io/hosts.js';
-import { fileFormatOfName, inputFormat, openableNamesText, readsFromHead, titleOfName } from '../input-formats.js';
+import { SESSION_FILE_FORMAT, fileFormatOfName, inputFormat, linkedFormatOfName, openableNamesText, readsFromHead, stepBeforeOpening, titleOfName } from '../input-formats.js';
+import { PLACES, placePath } from '../../words/place-names.js';
 import { formatCountOf, formatDuration } from '../../utils/format-units.js';
 import { keepDownload, keptAtAddress } from '../anndata/transcode/space.js';
 import { decompressed } from '../../formats/rds/stream.js';
@@ -92,12 +93,18 @@ async function probeRemoteFile(url, name, format, signal, { kept = false, onStep
       // A file read from its start as a stream (an R file is gzip, a
       // compressed copy is) may be content-coded by its host: that a range
       // of it can be read is proven.
-      checkRange: format !== null && (inputFormat(format.format).access === 'stream' || format.compression !== undefined),
+      checkRange: format !== null && format !== SESSION_FILE_FORMAT && (inputFormat(format.format).access === 'stream' || format.compression !== undefined),
     });
   } catch (error) {
     if (isCancellation(error)) throw error;
+    if (error?.code === BYTE_SOURCE_FAILURES.UNREADABLE) throw webPageRefusal(name, url);
     throw await hostRefusal({ url, name, format, error, signal, answeredBefore });
   }
+}
+
+/** A web page (a sign-in, preview or error page) in place of a file: never opened, or kept, as it. */
+function webPageRefusal(name, url) {
+  return new DataSourceError(webPageInsteadOf(name, new URL(url).host), 'link-web-page', 'link', { url, explained: true });
 }
 
 /**
@@ -109,6 +116,9 @@ async function probeRemoteFile(url, name, format, signal, { kept = false, onStep
  * @returns {string}
  */
 export function nextStepWithoutTheHost(format) {
+  if (format === SESSION_FILE_FORMAT) {
+    return `Download it and drop it on this page, or choose it with ${placePath(PLACES.state, PLACES.sessionFile)} › Open… › Open a session file….`;
+  }
   if (format?.layout === 'folder') return 'Download the folder and open it from your computer (Open… › Folder…).';
   return 'Download it and open it from your computer (Open… › File…).';
 }
@@ -207,6 +217,9 @@ async function hostRefusal({ url, name, format, error, signal, answeredBefore, n
   const refuse = (message, code) => explainedFailure(message, code, 'link', { url, status, cause: error });
   const fault = kind => hostFaultFailure({ kind, host, status, what: name, retryAfterMs: error?.details?.hostFault?.retryAfterMs ?? null },
     { url, cause: hostFaultCause(error) });
+  // A Cellucid server says itself what failed.
+  const own = error?.details?.hostFault;
+  if (own?.kind === 'own') return hostFaultFailure({ ...own, what: name }, { url, cause: hostFaultCause(error) });
   if (status === 404 || status === 410) return fault('missing');
   // A host that stopped sending (or never began) within the read's patience,
   // asked again: neither its CORS nor its permissions are why.
@@ -217,7 +230,7 @@ async function hostRefusal({ url, name, format, error, signal, answeredBefore, n
         ? `${host} gave no answer for ${name}${quiet}, also when asked again`
         : `${host} started sending ${name} and stopped (no more bytes${quiet}), also when asked again`) +
         ': the host, or the connection to it, is failing or very slow. Try again later.',
-      DataSourceErrorCode.NETWORK_ERROR
+      'host-no-answer'
     );
   }
   // A 403 from a host that answered this site before is a refusal of this
@@ -231,7 +244,7 @@ async function hostRefusal({ url, name, format, error, signal, answeredBefore, n
   if (status !== null) {
     return refuse(
       `${host} answered HTTP ${status} for ${name}, so it cannot be read. Check the link, or ask its owner whether it moved.`,
-      DataSourceErrorCode.NETWORK_ERROR
+      'host-http-error'
     );
   }
   // Offline first: a host that answered before and gives no answer now,
@@ -248,7 +261,7 @@ async function hostRefusal({ url, name, format, error, signal, answeredBefore, n
       return refuse(
         `${host} does not let other websites read ${name}, though it lets them read other files of its, so this ` +
           `site cannot read it. ${nextStep}`,
-        DataSourceErrorCode.PERMISSION_DENIED
+        'host-file-no-cors'
       );
     }
     return fault('refusing');
@@ -258,18 +271,18 @@ async function hostRefusal({ url, name, format, error, signal, answeredBefore, n
     return refuse(
       `${host} does not let other websites read its files, so this site cannot read ${name}. ` +
         nextStep,
-      DataSourceErrorCode.PERMISSION_DENIED
+      'host-no-cors'
     );
   }
   if (answers === null) {
     return refuse(
       `${host} could not be reached or does not let other websites read it. Check the address. ${nextStep}`,
-      DataSourceErrorCode.NETWORK_ERROR
+      'host-unreachable-or-no-cors'
     );
   }
   return refuse(
     `${host} could not be reached. Check the address and your connection, then try again.`,
-    DataSourceErrorCode.NETWORK_ERROR
+    'host-unreachable'
   );
 }
 
@@ -292,7 +305,7 @@ function versionOf(probed) {
  * @param {string} options.id - Dataset id; stable for this file wherever it
  *   is opened from, and without '/' (it becomes `anndata://<id>/`)
  * @param {string} options.name - File name, which also declares the format
- *   (`fileFormatOfName`): the entry's `format` is `{format, layout}`
+ *   (`linkedFormatOfName`): the entry's `format` is `{format, layout}`
  * @param {string} [options.title] - What the dataset is called when the file
  *   does not name itself (`uns['title']`); its name without the extension
  *   by default (`titleOfName`)
@@ -327,21 +340,23 @@ export async function describeRemoteFile({
   if (typeof id !== 'string' || id.length === 0 || id.includes('/')) {
     throw new TypeError('A remote file id must be a non-empty string without "/".');
   }
-  const format = fileFormatOfName(name);
+  const format = linkedFormatOfName(name);
   if (format === null) {
+    const first = stepBeforeOpening(name);
     throw new DataSourceError(
-      `${name} is not a file Cellucid opens from a link. Links open ` +
-      `${openableNamesText({ layouts: ['file', 'zip'] })}, a Zarr store folder, or a ` +
-      'dataset catalog folder holding datasets.json (a URL ending in "/").',
-      DataSourceErrorCode.UNSUPPORTED,
+      `${name} is not a file Cellucid opens from a link. ` + (first?.step ?? (/\.[a-z0-9]{1,8}$/i.test(name) ? '' :
+        'The address gives the file no name that says what it is: if it is a dataset, download it and open it with Open… › File…. ') +
+        `Links open ${openableNamesText({ layouts: ['file', 'zip'] })}, a Zarr store folder, or a ` +
+        'dataset catalog folder holding datasets.json (a URL ending in "/").'),
+      'link-file-not-openable',
       'link',
-      { url, name }
+      { url, name, ...(first === null ? {} : { brief: first.brief }) }
     );
   }
-  // A format recognized only to be refused (h5Seurat) is refused before a
-  // compressed copy of it is downloaded whole to say so.
-  if (format.compression !== undefined && inputFormat(format.format).refusal !== undefined) {
-    throw new DataSourceError(inputFormat(format.format).refusal, DataSourceErrorCode.UNSUPPORTED, 'link', { url, name, explained: true });
+  // A format recognized only to be refused (h5Seurat) is refused by its
+  // name, before anything of it is read to say so.
+  if (format !== SESSION_FILE_FORMAT && inputFormat(format.format).refusal !== undefined) {
+    throw new DataSourceError(inputFormat(format.format).refusal, 'link-format-refused', 'link', { url, name, explained: true });
   }
   // A size a listing states stands without a probe only beside a version
   // asked of the source in this opening: never by itself.
@@ -395,9 +410,9 @@ export async function describeRemoteFile({
  * Several files on one host that make one dataset together (a MatrixMarket
  * matrix and its feature and barcode lists, listed apart by GEO), as the
  * entry a link source opens: `{id, rootName, title, format, attribution,
- * files}`, `files` a `Map` from each file's name to its remote file
+ * files, beside}`, `files` a `Map` from each file's name to its remote file
  * (`{url, size, name, identity, etag?, lastModified?}`), the source
- * `{files, rootName}` the reader opens. Each file's identity is
+ * `{files, rootName, beside}` the reader opens. Each file's identity is
  * `{kind: 'remote', key: '<id>:<name>', version}`, its version the content
  * name the listing states of it (`version`, read in this opening), else its
  * host's validators (`versionOf`): every file without one is probed, all at
@@ -405,6 +420,8 @@ export async function describeRemoteFile({
  *
  * @param {Object} options
  * @param {Array<{url: string, name: string, size?: number|null, version?: string|null}>} options.files
+ * @param {ReadonlyArray<string>} [options.beside] - The names of matrices the host keeps beside these that a table among
+ *   these is of too (`transcode/matrix-market.js`)
  * @param {string} options.id - Dataset id, without '/'
  * @param {string} options.rootName - The name of the set, as a folder's
  * @param {string} options.title
@@ -414,7 +431,7 @@ export async function describeRemoteFile({
  * @param {((step: string) => void)|null} [options.onStep]
  * @returns {Promise<Object>}
  */
-export async function describeRemoteFileSet({ files, id, rootName, title, format, attribution, signal = null, onStep = null }) {
+export async function describeRemoteFileSet({ files, beside = [], id, rootName, title, format, attribution, signal = null, onStep = null }) {
   if (typeof id !== 'string' || id.length === 0 || id.includes('/')) {
     throw new TypeError('A remote file set id must be a non-empty string without "/".');
   }
@@ -443,7 +460,31 @@ export async function describeRemoteFileSet({ files, id, rootName, title, format
     format: Object.freeze({ ...format }),
     attribution: Object.freeze({ ...attribution }),
     files: new Map(described),
+    beside: Object.freeze([...beside]),
   });
+}
+
+/** The files of a listing Cellucid opens. A compressed copy beside the file it is a copy of is the same dataset, read whole: the file itself is read in parts. */
+function openableFiles(names) {
+  const listed = new Set(names);
+  return names.filter(name => {
+    const format = fileFormatOfName(name);
+    return format !== null && !(format.compression !== undefined && listed.has(name.slice(0, -3)));
+  });
+}
+
+/**
+ * What a file of a published record is called: the record's title, or, when
+ * the record holds several files Cellucid opens, the file's own name (the
+ * record's title is in its attribution), so two of them can be told apart.
+ *
+ * @param {string} recordTitle
+ * @param {string} name - The file opened
+ * @param {string[]} names - Every file name the record holds
+ * @returns {string}
+ */
+export function titleOfRecordFile(recordTitle, name, names) {
+  return openableFiles(names).length > 1 ? titleOfName(name) : recordTitle;
 }
 
 /**
@@ -462,26 +503,20 @@ export function chooseOpenableFile(names, requested, where, locatorFor) {
     if (!names.includes(requested)) {
       throw new DataSourceError(
         `${where} has no file named ${requested}.`,
-        DataSourceErrorCode.NOT_FOUND,
+        'link-folder-no-such-file',
         'link',
         { where, requested }
       );
     }
     return requested;
   }
-  // A compressed copy beside the file it is a copy of is the same dataset,
-  // read whole: the file itself is read in parts.
-  const listed = new Set(names);
-  const openable = names.filter(name => {
-    const format = fileFormatOfName(name);
-    return format !== null && !(format.compression !== undefined && listed.has(name.slice(0, -3)));
-  });
+  const openable = openableFiles(names);
   if (openable.length === 1) return openable[0];
   if (openable.length === 0) {
     throw new DataSourceError(
       `${where} holds no file Cellucid opens (${openableNamesText({ layouts: ['file', 'zip'] })})` +
       `${names.length > 0 ? `; it has: ${names.join(', ')}` : ''}.`,
-      DataSourceErrorCode.UNSUPPORTED,
+      'link-folder-nothing-openable',
       'link',
       { where, files: names }
     );
@@ -489,7 +524,7 @@ export function chooseOpenableFile(names, requested, where, locatorFor) {
   throw new DataSourceError(
     `${where} has ${formatCountOf(openable.length, 'file')} Cellucid opens. Open one of them: ` +
     `${openable.map(locatorFor).join(', ')}.`,
-    DataSourceErrorCode.VALIDATION_ERROR,
+    'link-folder-several-openable',
     'link',
     { where, files: openable }
   );
@@ -526,12 +561,13 @@ export function chooseOpenableFile(names, requested, where, locatorFor) {
  * @param {{url: string, name: string, size: number, identity?: Object, contentCoded?: boolean, compression?: 'gzip'}} resource
  *   `compression`: a compressed copy (`.h5ad.gz`), kept decompressed
  * @param {{signal?: AbortSignal|null, onBytes?: (received: number) => void, environment?: Object,
- *   onRetry?: ((error: Error, attempts: number) => void)|null}} [options]
+ *   onRetry?: ((error: Error, attempts: number) => void)|null, title?: string|null}} [options]
  *   `environment`: whose `navigator.storage` keeps it (the page's own);
+ *   `title`: the name the dataset is opened under, which it is kept by;
  *   `onRetry`: hears each failure asked again (the Transfers log)
  * @returns {Promise<{file: File, checks: {pageBytes: number, sums: Uint32Array, directory: string}|null}>}
  */
-export async function downloadRemoteFile(resource, { signal = null, onBytes = () => {}, environment = globalThis, onRetry = null } = {}) {
+export async function downloadRemoteFile(resource, { signal = null, onBytes = () => {}, environment = globalThis, onRetry = null, title = null } = {}) {
   // `onBytes` hears every byte that arrived, a second download's included.
   let before = 0;
   let arrived = 0;
@@ -543,7 +579,7 @@ export async function downloadRemoteFile(resource, { signal = null, onBytes = ()
   clock.onRetry = onRetry;
   const once = () => {
     before = arrived;
-    return downloadOnce(resource, { signal, onBytes: heard, environment, clock, delivered: arrived > 0 });
+    return downloadOnce(resource, { signal, onBytes: heard, environment, title, clock, delivered: arrived > 0 });
   };
   // A body cut short: downloaded again from its start, as a request is asked again.
   const whole = () => withRetries(once, {
@@ -568,13 +604,14 @@ export async function downloadRemoteFile(resource, { signal = null, onBytes = ()
  * of it before (a download started again), so a busy answer is asked again
  * for the whole patience, not reported after a few (`withRetries`).
  */
-async function downloadOnce(resource, { signal, onBytes, environment, clock, delivered }) {
+async function downloadOnce(resource, { signal, onBytes, environment, title, clock, delivered }) {
   const host = new URL(resource.url).host;
   let response;
   let body;
+  let said;
   try {
     // The answer, asked again while the host is busy or does not answer.
-    ({ response, pieces: body } = await withRetries(async () => {
+    ({ response, pieces: body, said } = await withRetries(async () => {
       const answer = await fetchOnce(resource.url, { cache: 'no-store' }, {
         fetchImpl: globalThis.fetch,
         signal,
@@ -592,12 +629,14 @@ async function downloadOnce(resource, { signal, onBytes, environment, clock, del
     }
     throw new DataSourceError(
       `${resource.name} could not be downloaded from ${host}: ${error?.message ?? error}`,
-      DataSourceErrorCode.NETWORK_ERROR,
+      'link-download-failed',
       'link',
       { url: resource.url, ...(error?.status === undefined ? {} : { status: error.status }) }
     );
   }
   if (!response.ok || body === undefined) {
+    const own = ownFaultOf(response, said ?? null, resource.url);
+    if (own !== null) throw hostFaultFailure({ ...own, what: resource.name }, { url: resource.url });
     // The download is a second request of a file its probe found: a 401 or
     // 403 now is its host refusing this network (`refusing`).
     const kind = response.status === 404 || response.status === 410 ? 'missing'
@@ -608,10 +647,15 @@ async function downloadOnce(resource, { signal, onBytes, environment, clock, del
     }
     throw new DataSourceError(
       `${host} answered HTTP ${response.status} for ${resource.name}.`,
-      DataSourceErrorCode.NETWORK_ERROR,
+      'link-download-http-error',
       'link',
       { url: resource.url, status: response.status }
     );
+  }
+  // Before its validators are compared: a page's say nothing of the file.
+  if (isWebPageAnswer(response)) {
+    await body.return();
+    throw webPageRefusal(resource.name, resource.url);
   }
   // Another version than the one described: refused, never kept under its
   // identity. Its date is compared; its ETag only from a host that sends no
@@ -630,11 +674,6 @@ async function downloadOnce(resource, { signal, onBytes, environment, clock, del
       `${resource.name} changed on ${host} since it was checked; open it again to read the new version.`,
       { url: resource.url }
     );
-  }
-  if (isWebPageAnswer(response)) {
-    // A sign-in, preview or error page in place of the file: never kept as it.
-    await body.return();
-    throw new DataSourceError(webPageInsteadOf(resource.name, host), DataSourceErrorCode.UNSUPPORTED, 'link', { url: resource.url, explained: true });
   }
   let received = 0;
   // Where the bytes still to come are asked for after a body cut short: the
@@ -678,8 +717,8 @@ async function downloadOnce(resource, { signal, onBytes, environment, clock, del
         const resumedTag = resumed.headers.get('ETag');
         const resumedModified = resumed.headers.get('Last-Modified');
         // Not the rest of this version (a host that answered whole, another
-        // range, or a file replaced meanwhile): from its start, or refused.
-        if (resumed.status !== 206 || more === undefined || (range !== null && Number(range[1]) !== received)) {
+        // range, a web page, or a file replaced meanwhile): from its start, or refused.
+        if (resumed.status !== 206 || more === undefined || isWebPageAnswer(resumed) || (range !== null && Number(range[1]) !== received)) {
           await more?.return();
           throw cut;
         }
@@ -701,7 +740,7 @@ async function downloadOnce(resource, { signal, onBytes, environment, clock, del
     if (resource.contentCoded !== true && Number.isSafeInteger(resource.size) && received !== resource.size) {
       throw new DataSourceError(
         `${host} sent ${formatCountOf(received, 'byte')} of ${resource.name}, not the ${resource.size} it reported.`,
-        DataSourceErrorCode.NETWORK_ERROR,
+        'link-download-short',
         'link',
         { url: resource.url }
       );
@@ -718,6 +757,7 @@ async function downloadOnce(resource, { signal, onBytes, environment, clock, del
   const { file, checks } = await keepDownload(resource.identity ?? null, kept, {
     name: resource.name,
     url: resource.url,
+    title,
     size: resource.contentCoded === true || resource.compression !== undefined ? null : resource.size,
     environment,
   });

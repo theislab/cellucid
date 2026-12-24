@@ -148,9 +148,16 @@ const stateFirst = u => u * STATES_A_UNIT;
 /** Past the last state of unit `u`, of `states`. @param {number} states @param {number} u */
 const stateEnd = (states, u) => Math.min(states, (u + 1) * STATES_A_UNIT);
 
+/**
+ * A unit of `neighbors` or `chain` weighs its states of the call's `states`: the units are the most states', so past
+ * the call's they weigh nothing, and handed over (units assigned by weight, `engine/share.js`) the members share its
+ * states.
+ */
+const stateWeight = (S, a, u) => Math.max(0, stateEnd(a[0], u) - stateFirst(u));
+
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'palantir-fates': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'palantir-fates': ${words}`), { code });
 }
 
 /**
@@ -360,18 +367,18 @@ export const PALANTIR_FATES = defineProgram({
 
   shape(params, lengths, { D }) {
     const { dims, knn, named } = params;
-    if (!Number.isSafeInteger(dims) || dims < 1) refuse(`dims is the space's columns, 1 or more, not ${String(dims)}.`);
-    if (!Number.isSafeInteger(knn) || knn < 2) refuse(`knn counts a state's neighbours with itself, 2 or more, not ${String(knn)}.`);
-    if (!Number.isSafeInteger(named) || named < 0) refuse(`named is how many terminal categories are named, 0 (found by the chain) or more, not ${String(named)}.`);
+    if (!Number.isSafeInteger(dims) || dims < 1) refuse('palantir-fates-dims', `dims is the space's columns, 1 or more, not ${String(dims)}.`);
+    if (!Number.isSafeInteger(knn) || knn < 2) refuse('palantir-fates-knn', `knn counts a state's neighbours with itself, 2 or more, not ${String(knn)}.`);
+    if (!Number.isSafeInteger(named) || named < 0) refuse('palantir-fates-named', `named is how many terminal categories are named, 0 (found by the chain) or more, not ${String(named)}.`);
     const n = lengths.pseudotime;
     const waypoints = lengths.sources;
-    if (lengths.space !== n * dims) refuse(`space holds ${formatCountOf(lengths.space, 'value')}, not ${formatCountOf(n, 'cell')} of ${formatCountOf(dims, 'value')}.`);
-    if (lengths.nearest !== n) refuse(`nearest holds ${formatCountOf(lengths.nearest, 'value')}, not one a cell (${n}).`);
-    if (lengths.bandwidth !== 1) refuse('bandwidth is one number.');
-    if (lengths.terminal !== (named > 0 ? n : 0)) refuse(`terminal holds ${formatCountOf(lengths.terminal ?? 0, 'value')}: one a cell where categories are named, else none.`);
-    if (lengths.endCells !== named) refuse(`endCells holds ${formatCountOf(lengths.endCells ?? 0, 'cell')}: one a named category (${named}).`);
-    if (D.rows !== waypoints || D.row !== Math.max(1, n)) refuse(`D is ${D.rows} by ${D.row}, and its rows are the waypoints (${formatCountOf(waypoints, 'waypoint')}), a column a cell (${formatCountOf(n, 'cell')}).`);
-    if (waypoints === 0) refuse('there is no waypoint: the start is the first.');
+    if (lengths.space !== n * dims) refuse('palantir-fates-space-length', `space holds ${formatCountOf(lengths.space, 'value')}, not ${formatCountOf(n, 'cell')} of ${formatCountOf(dims, 'value')}.`);
+    if (lengths.nearest !== n) refuse('palantir-fates-nearest-length', `nearest holds ${formatCountOf(lengths.nearest, 'value')}, not one a cell (${n}).`);
+    if (lengths.bandwidth !== 1) refuse('palantir-fates-bandwidth', 'bandwidth is one number.');
+    if (lengths.terminal !== (named > 0 ? n : 0)) refuse('palantir-fates-terminal-length', `terminal holds ${formatCountOf(lengths.terminal ?? 0, 'value')}: one a cell where categories are named, else none.`);
+    if (lengths.endCells !== named) refuse('palantir-fates-end-cells-length', `endCells holds ${formatCountOf(lengths.endCells ?? 0, 'cell')}: one a named category (${named}).`);
+    if (D.rows !== waypoints || D.row !== Math.max(1, n)) refuse('palantir-fates-d', `D is ${D.rows} by ${D.row}, and its rows are the waypoints (${formatCountOf(waypoints, 'waypoint')}), a column a cell (${formatCountOf(n, 'cell')}).`);
+    if (waypoints === 0) refuse('palantir-fates-no-waypoint', 'there is no waypoint: the start is the first.');
     const statesMost = waypoints + named;
     return {
       n,
@@ -456,7 +463,7 @@ export const PALANTIR_FATES = defineProgram({
           const j = terminal[i];
           const time = pseudotime[i];
           if (j < 0 || !(time - time === 0)) continue;
-          if (j >= named) refuse(`cell ${i} is of terminal category ${j}, and ${formatCountOf(named, 'category is', 'categories are')} named.`);
+          if (j >= named) refuse('palantir-fates-terminal-outside', `cell ${i} is of terminal category ${j}, and ${formatCountOf(named, 'category is', 'categories are')} named.`);
           if (time > unitLatest[at + 2 * j]) {
             unitLatest[at + 2 * j] = time;
             unitLatest[at + 2 * j + 1] = i;
@@ -483,7 +490,7 @@ export const PALANTIR_FATES = defineProgram({
         const { sources, pseudotime, terminal, endCells, unitLatest, stateCell, stateTime, terminalState } = c.v;
         for (let r = 0; r < waypoints; r++) {
           const cell = sources[r];
-          if (!(Number.isSafeInteger(cell) && cell >= 0 && cell < n)) refuse(`waypoint ${r} is cell ${cell}, and there are ${formatCountOf(n, 'cell')}.`);
+          if (!(Number.isSafeInteger(cell) && cell >= 0 && cell < n)) refuse('palantir-fates-waypoint-outside', `waypoint ${r} is cell ${cell}, and there are ${formatCountOf(n, 'cell')}.`);
           stateCell[r] = cell;
           stateTime[r] = pseudotime[cell];
         }
@@ -493,7 +500,7 @@ export const PALANTIR_FATES = defineProgram({
         for (let j = 0; j < named; j++) {
           let cell = endCells[j];
           if (!(Number.isSafeInteger(cell) && cell >= -1 && cell < n) || (cell >= 0 && terminal[cell] !== j)) {
-            refuse(`the end cell of terminal category ${j} is ${cell}, not one of its cells (or −1).`);
+            refuse('palantir-fates-end-cell', `the end cell of terminal category ${j} is ${cell}, not one of its cells (or −1).`);
           }
           let time = cell >= 0 ? pseudotime[cell] : NaN;
           if (!(time - time === 0)) {
@@ -532,6 +539,7 @@ export const PALANTIR_FATES = defineProgram({
     // distances), and its scale; a[0] the states, a[1] the neighbours a state takes.
     neighbors: {
       units: S => S.stateUnits,
+      weight: stateWeight,
       scratch: [],
       sends: (S, b) => b.neighbor + b.distance + b.scale,
       writes: (S, a, u, P, into) => {
@@ -586,6 +594,7 @@ export const PALANTIR_FATES = defineProgram({
     // Each reached state's edges and their probabilities (module overview); a[0] the states.
     chain: {
       units: S => S.stateUnits,
+      weight: stateWeight,
       scratch: [],
       sends: (S, b) => b.edge + b.chance,
       writes: (S, a, u, P, into) => {
@@ -770,34 +779,36 @@ export const PALANTIR_FATES = defineProgram({
     // by row; a[1] the terminal states.
     project: {
       stream: 'D',
+      reads: (S, a, u, P, into) => into.minors(cellFirst(u), cellEnd(S, u)),
       owns: ['acc'],
       units: S => S.units,
       scratch: [],
       sends: () => 0,
       writes: (S, a, u, P, into) => into.write('acc', u * CELLS_A_UNIT * (1 + S.fatesMost), (u + 1) * CELLS_A_UNIT * (1 + S.fatesMost)),
       run(c, u, a) {
-        const { n, fatesMost } = c.S;
+        const { fatesMost } = c.S;
         const { DHead, DRows, pseudotime, nearest, bandwidth, fateOf, acc } = c.v;
         const width = 1 + fatesMost;
         const b = a[1];
         const h = 0.5 / (bandwidth[0] * bandwidth[0]);
         const first = cellFirst(u);
         const end = cellEnd(c.S, u);
-        const own = u * CELLS_A_UNIT;
-        if (a[0] === 0) acc.fill(0, own * width, (own + end - first) * width);
+        // The worker holds `acc` from element `c.from.acc` on: its own units' parts (`../program.js` `ownedOf`).
+        const own = u * CELLS_A_UNIT * width - c.from.acc;
+        if (a[0] === 0) acc.fill(0, own, own + (end - first) * width);
         const top = DHead[0];
         for (let r = top, stop = DHead[1]; r < stop; r++) {
           const fate = r * fatesMost;
           // A waypoint with no fate weighs on no cell's fates; with no terminal state, none has one.
           if (b > 0 && !(fateOf[fate] - fateOf[fate] === 0)) continue;
-          const row = (r - top) * n;
+          const row = (r - top) * c.row.DRows - c.from.DRows;
           for (let i = first; i < end; i++) {
             const d = DRows[row + i];
             const time = pseudotime[i];
             if (!(d < Infinity) || !(time - time === 0)) continue;
             const e = palantirWeight(d, nearest[i], h);
             if (e === 0) continue;
-            const at = (own + i - first) * width;
+            const at = own + (i - first) * width;
             acc[at] += e;
             for (let j = 0; j < b; j++) acc[at + 1 + j] += e * fateOf[fate + j];
           }
@@ -822,9 +833,9 @@ export const PALANTIR_FATES = defineProgram({
         const width = 1 + fatesMost;
         const b = a[0];
         const first = cellFirst(u);
-        const own = u * CELLS_A_UNIT;
+        const own = u * CELLS_A_UNIT * width - c.from.acc;
         for (let i = first, end = cellEnd(c.S, u); i < end; i++) {
-          const at = (own + i - first) * width;
+          const at = own + (i - first) * width;
           const weight = acc[at];
           const time = pseudotime[i];
           const has = weight > 0;

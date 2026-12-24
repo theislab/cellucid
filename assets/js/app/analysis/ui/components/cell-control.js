@@ -43,11 +43,14 @@
  */
 
 import { setControlAvailability } from '../../../utils/control-availability.js';
-import { ICONS, createButton, createIconButton, createInfoTip, createSelect, markMissingChoice, missingChoiceLabel } from '../../../ui/components/controls.js';
+import { ICONS, createButton, createIconButton, createInfoTip, createSelect } from '../../../ui/components/controls.js';
+import { createControlMark, missingMark } from '../../../ui/components/control-mark.js';
 import { createDomId } from '../../../utils/dom-id.js';
 import { isCancellation } from '../../../../utils/abort.js';
 import { formatCount } from '../../../../utils/format-units.js';
+import { lowerFirst } from '../../../../utils/text-case.js';
 import { focusField } from '../../../ui/core/focus-field.js';
+import { choiceChildren, missingOption, setOptions } from './select-options.js';
 
 /** The state word of the control: each of a known length, so the line never wraps. */
 const CELL_STATE_WORDS = Object.freeze({
@@ -70,9 +73,6 @@ const STORED_GROUP = 'This file';
 const CELL_CONTEXT_CALLS = Object.freeze([
   'labelingChoices', 'labelingCategories', 'defaultCategoricalField', 'cellOf', 'cellName', 'cellsNamed', 'pickCell', 'pickCellUnavailable',
 ]);
-
-/** "Clusters (cell_type)": a category of a field, as the control's sentences say it. */
-const ofField = (category, field) => `${category} (${field})`;
 
 /**
  * @param {object} options
@@ -126,7 +126,7 @@ export function createCellControl({ entry, getContext, getRecord, commit }) {
   labelElement.className = 'field-label';
   labelElement.id = createDomId(`option-${entry.key}`);
   labelElement.textContent = label;
-  const info = createInfoTip({ tip: entry.tip, label: `About ${label.toLowerCase()}` });
+  const info = createInfoTip({ tip: entry.tip, label: `About ${lowerFirst(label)}` });
   const now = document.createElement('p');
   now.className = 'info-tip-now options-cell-now';
   now.dataset.infoTipLive = '';
@@ -134,12 +134,14 @@ export function createCellControl({ entry, getContext, getRecord, commit }) {
   const stateWord = document.createElement('span');
   stateWord.className = 'options-cell-state';
   const clearButton = createIconButton({ label: `${label}: back to the earliest cell`, icon: ICONS.close, className: 'options-cell-clear' });
-  labelRow.append(labelElement, info.button, stateWord, clearButton);
 
   const fieldSelect = createSelect({ name: `${entry.key}-field`, options: [{ value: '', label: '—' }] });
   fieldSelect.setAttribute('aria-label', `${label}: field`);
   const categorySelect = createSelect({ name: `${entry.key}-category`, options: [{ value: '', label: '—' }] });
   categorySelect.setAttribute('aria-label', `${label}: category`);
+  const fieldMark = createControlMark(fieldSelect);
+  const categoryMark = createControlMark(categorySelect);
+  labelRow.append(labelElement, info.button, fieldMark.root, categoryMark.root, stateWord, clearButton);
   const pickers = document.createElement('div');
   pickers.className = 'options-cell-pickers';
   pickers.append(fieldSelect, categorySelect);
@@ -186,7 +188,12 @@ export function createCellControl({ entry, getContext, getRecord, commit }) {
     return shownField;
   }
 
-  const fieldsOffered = () => context().labelingChoices(entry, getRecord()).choices.map(choice => choice.value);
+  const fieldChoices = () => context().labelingChoices(entry, getRecord()).choices;
+  const fieldsOffered = () => fieldChoices().map(choice => choice.value);
+  /** A field as its choice says it: what the page calls it, where the value is the dataset's key. */
+  const fieldShown = field => fieldChoices().find(choice => choice.value === field)?.label ?? field;
+  /** "Ductal (clusters)": a category of a field, as the control's sentences say it. */
+  const ofField = (category, field) => `${category} (${fieldShown(field)})`;
 
   const optionOf = (value, text, disabled = false) => {
     const option = document.createElement('option');
@@ -196,18 +203,20 @@ export function createCellControl({ entry, getContext, getRecord, commit }) {
     return option;
   };
 
-  /** Give a select these options, keeping its elements when they are the same (one a person has open stays so). */
-  const setOptions = (select, options) => {
-    // The options of its own (the file's root, in a group of its own, is kept by `draw`).
-    const kept = [...select.children].filter(child => child instanceof HTMLOptionElement);
-    const same = kept.length === options.length && kept.every((each, at) => each.value === options[at].value && each.textContent === options[at].textContent && each.disabled === options[at].disabled);
-    if (!same) select.replaceChildren(...options, ...[...select.children].filter(child => child instanceof HTMLOptGroupElement));
+  /** The file's root as the category select offers it: under a heading of its own, told apart by its mark. */
+  const storedRoot = () => {
+    const group = document.createElement('optgroup');
+    group.label = STORED_GROUP;
+    const option = optionOf('', STORED_LABEL);
+    option.dataset.storedRoot = 'true';
+    group.append(option);
+    return group;
   };
 
   /** Why the cell's own controls are off, or null: no categorical field, or the field's categories still read. */
   function cellUnavailable(field) {
     if (field === null) return `${label} is recorded with its category, and this dataset has no categorical field`;
-    if (context().labelingCategories(field).length === 0) return `the categories of ${field} are being read`;
+    if (context().labelingCategories(field).length === 0) return `the categories of ${fieldShown(field)} are being read`;
     return null;
   }
 
@@ -249,39 +258,33 @@ export function createCellControl({ entry, getContext, getRecord, commit }) {
     const field = fieldNow();
     const offered = fieldsOffered();
     const fieldMissing = field !== null && !offered.includes(field);
-    setOptions(fieldSelect, [
-      ...(field === null ? [optionOf('', '—', true)] : []),
-      ...offered.map(key => optionOf(key, key)),
-      ...(fieldMissing ? [optionOf(field, missingChoiceLabel(field))] : []),
-    ]);
+    setOptions(fieldSelect, choiceChildren(
+      field === null ? [optionOf('', '—', true)] : [],
+      fieldChoices(),
+      fieldMissing ? [missingOption(field)] : [],
+    ));
     fieldSelect.value = field ?? '';
-    markMissingChoice(fieldSelect, fieldMissing);
+    fieldMark.set(fieldMissing ? missingMark('field missing') : null);
     setControlAvailability(fieldSelect, offered.length === 0 && field === null ? cellUnavailable(null) : null);
 
     const groups = field === null ? [] : context().labelingCategories(field);
-    const categoryMissing = held !== null && groups.length > 0 && !groups.some(group => group.id === held.category);
-    setOptions(categorySelect, [
+    const gone = held !== null && (context().groupsGone?.(entry, getRecord()) ?? []).length > 0;
+    const categoryMissing = gone || (held !== null && groups.length > 0 && !groups.some(group => group.id === held.category));
+    // Last of its name: a category of the same name (a cluster of the same number) is another choice than the one held.
+    const missing = categoryMissing ? [missingOption(held.category)] : [];
+    const choices = [
       ...(held === null ? [optionOf('', groups.length === 0 && field !== null ? 'Reading…' : 'Choose…', true)] : []),
-      ...(held !== null && groups.length === 0 ? [optionOf(held.category, held.category)] : []),
+      ...(held !== null && groups.length === 0 && !categoryMissing ? [optionOf(held.category, held.category)] : []),
       ...groups.map(group => optionOf(group.id, group.name)),
-      ...(categoryMissing ? [optionOf(held.category, missingChoiceLabel(held.category))] : []),
-    ]);
-    // The file's root, after every category (a category of the same name is the first of that value, so it is never
-    // taken for it), offered while the field shown holds it.
-    const storedOffered = stored !== null && field !== null && refusalOf(stored.cell, field) === null;
-    const storedGroup = categorySelect.querySelector('optgroup');
-    if (storedOffered && storedGroup === null) {
-      const group = document.createElement('optgroup');
-      group.label = STORED_GROUP;
-      const option = optionOf('', STORED_LABEL);
-      option.dataset.storedRoot = 'true';
-      group.append(option);
-      categorySelect.append(group);
-    } else if (!storedOffered) {
-      storedGroup?.remove();
-    }
-    categorySelect.value = held === null ? '' : held.category;
-    markMissingChoice(categorySelect, categoryMissing);
+      ...missing,
+      // The file's root, after every category (a category of the same name is the first of that value, so it is never
+      // taken for it), offered while the field shown holds it.
+      ...(stored !== null && field !== null && refusalOf(stored.cell, field) === null ? [storedRoot()] : []),
+    ];
+    setOptions(categorySelect, choices);
+    if (categoryMissing) categorySelect.selectedIndex = choices.indexOf(missing[0]);
+    else categorySelect.value = held === null ? '' : held.category;
+    categoryMark.set(categoryMissing ? missingMark('category missing') : null);
 
     const unavailable = cellUnavailable(field);
     setControlAvailability(categorySelect, field === null ? unavailable : null);
@@ -293,7 +296,7 @@ export function createCellControl({ entry, getContext, getRecord, commit }) {
     const word = picking !== null ? CELL_STATE_WORDS.picking
       : held === null ? '' : held.cell === null ? CELL_STATE_WORDS.earliest : CELL_STATE_WORDS[how];
     if (stateWord.textContent !== word) stateWord.textContent = word;
-    clearButton.hidden = held === null || held.cell === null || picking !== null;
+    clearButton.hidden = held === null || held.cell === null || picking !== null || categoryMissing;
     if (held !== null && held.cell !== null) learnName(held.cell);
     showInvalid();
     const text = sentence(held);
@@ -322,8 +325,8 @@ export function createCellControl({ entry, getContext, getRecord, commit }) {
     fieldForCell = null;
     if (category === null) {
       fieldSelect.value = held.field;
-      markInvalid(`This cell has no category in ${field}`);
-      announce(`This cell has no category in ${field}.`);
+      markInvalid(`This cell has no category in ${fieldShown(field)}`);
+      announce(`This cell has no category in ${fieldShown(field)}.`);
       return;
     }
     markInvalid(null);
@@ -375,8 +378,8 @@ export function createCellControl({ entry, getContext, getRecord, commit }) {
     const cell = context().cellOf(original);
     if (!cell.open) return `${label}: cell ${formatCount(original)} is not open.`;
     const category = cell.categoryIn(field);
-    if (category === undefined) return `${label}: the categories of ${field} are still being read.`;
-    if (category === null) return `${label}: that cell has no category in ${field}.`;
+    if (category === undefined) return `${label}: the categories of ${fieldShown(field)} are still being read.`;
+    if (category === null) return `${label}: that cell has no category in ${fieldShown(field)}.`;
     return null;
   }
 

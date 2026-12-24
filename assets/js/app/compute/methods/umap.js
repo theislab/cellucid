@@ -8,15 +8,15 @@
 
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
 import { basisName } from '../../../data/data-mapping.js';
-import { formatCountOf } from '../../../utils/format-units.js';
-import { LAYOUT_STARTS } from '../kernels/layout-start.js';
-import { UMAP_KERNEL } from '../kernels/umap.js';
+import { MIN_DIST_SPREADS_MOST } from '../../../numerics/facts/umap-layout.js';
+import { formatCountOf, formatSignificant } from '../../../utils/format-units.js';
 import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
 import {
   PAGA_START_OPTION, START_CITES, START_INPUTS, START_OPTION, START_RECORDED, START_REFUSALS, START_SUMMARY, pagaCode, startNotes, startWords,
 } from './layout-start.js';
 import { cellsCode, graphCode } from './lines.js';
-import { GRAPH_INPUT, SEED_OPTION, graphOption } from './shared.js';
+import { GRAPH_INPUT, GRAPH_REFUSALS, SEED_OPTION, graphOption, graphWords } from './shared.js';
+import { LAYOUT_STARTS } from '../kernels/facts/layout-start.js';
 
 /**
  * The name of a result when none is given, by its dimensions: the data
@@ -24,6 +24,8 @@ import { GRAPH_INPUT, SEED_OPTION, graphOption } from './shared.js';
  * dimensions never takes the place of one in two.
  */
 const USUAL_NAMES = Object.freeze({ 2: 'X_umap', 3: 'X_umap_3d' });
+const USUAL_MIN_DIST = 0.5;
+const USUAL_SPREAD = 1;
 
 export const UMAP = defineMethod({
   id: 'umap',
@@ -39,13 +41,13 @@ export const UMAP = defineMethod({
       help: 'A layout in two or in three dimensions. Each is a result of its own (X_umap, X_umap_3d), so a view can show either.',
     },
     {
-      key: 'min_dist', kind: 'number', min: 0, label: 'Minimum distance', default: 0.5, scanpy: 'min_dist',
-      check: (value, record) => (typeof record?.spread === 'number' && value >= 3 * record.spread ? 'Minimum distance must be under three times the spread' : null),
-      help: 'How tightly neighbors are packed. Smaller values draw dense, separate clumps; larger values spread the cells evenly and keep the broad shape.',
+      key: 'min_dist', kind: 'number', min: 0, label: 'Minimum distance', default: USUAL_MIN_DIST, scanpy: 'min_dist',
+      check: (value, record) => (typeof record?.spread === 'number' && value > MIN_DIST_SPREADS_MOST * record.spread ? `Minimum distance must be at most ${MIN_DIST_SPREADS_MOST} times the spread` : null),
+      help: `How tightly neighbors are packed. Smaller values draw dense, separate clumps; larger values spread the cells evenly and keep the broad shape. At most ${MIN_DIST_SPREADS_MOST} times the spread.`,
     },
     graphOption('neighbors_key'),
     {
-      key: 'spread', kind: 'number', above: 0, label: 'Spread', default: 1, advanced: true, scanpy: 'spread',
+      key: 'spread', kind: 'number', above: 0, label: 'Spread', default: USUAL_SPREAD, advanced: true, scanpy: 'spread',
       help: 'The scale of the layout. With the minimum distance it sets how clumped the cells are drawn.',
     },
     {
@@ -79,8 +81,7 @@ export const UMAP = defineMethod({
     // scanpy's keys: a name the person gave is the key of both; the usual name's record leaves the prefix off.
     keys: (base, given) => ({ embedding: base, umap: given ? base : basisName(base) }),
   },
-  kernel: UMAP_KERNEL,
-  refusals: START_REFUSALS,
+  refusals: { ...START_REFUSALS, ...GRAPH_REFUSALS },
   recorded: {
     a: 'Curve a',
     b: 'Curve b',
@@ -99,7 +100,9 @@ export const UMAP = defineMethod({
   sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const name = typeof outcome?.name === 'string' ? `: ${quote.bare(outcome.name)}` : '';
     const made = typeof outcome?.cells === 'number' ? `, ${formatCountOf(outcome.cells, 'cell')}` : '';
-    return `Computed UMAP in ${params.n_components === 3 ? '3D' : '2D'}${startWords(params)}${cellsWords(params.cells, quote)}${name}${made}`;
+    const spread = params.spread === undefined || params.spread === USUAL_SPREAD ? '' : `, spread ${formatSignificant(params.spread)}`;
+    const how = ` (minimum distance ${formatSignificant(params.min_dist ?? USUAL_MIN_DIST)}${spread})`;
+    return `Computed UMAP in ${params.n_components === 3 ? '3D' : '2D'}${graphWords(params, outcome, quote)}${how}${startWords(params)}${cellsWords(params.cells, quote)}${name}${made}`;
   },
   code: (params, read = {}) => {
     const { before, data } = cellsCode(params.cells);
@@ -120,7 +123,7 @@ export const UMAP = defineMethod({
   ],
   differsFromReference: [
     'The layout starts from the principal components of the latent space the graph was made from unless another start is asked, not from a spectral layout of the graph (scanpy\'s default, init_pos="spectral").',
-    'A spectral start lays each connected part of the graph out on its own and places it where the latent\'s principal components put its cells, at their size (along an axis the latent has no component for, by its columns or by the directions its cells spread along, about its centre and as deep as the part\'s widest axis); umap-learn places the parts by a spectral layout of their centres. Its eigenvectors are computed by Cellucid\'s own block solver with a fixed number of products, not by ARPACK, and no noise is added to them.',
+    'A spectral start lays each connected part of the graph out on its own and places it where the latent\'s principal components put its cells, at their size (along an axis the latent has no component for, by its columns or by the directions its cells spread along, about its center and as deep as the part\'s widest axis); umap-learn places the parts by a spectral layout of their centers. Its eigenvectors are computed by Cellucid\'s own block solver with a fixed number of products, not by ARPACK, and no noise is added to them.',
     'A PAGA start in 3 dimensions lays the groups out in 3 dimensions from PAGA\'s connectivities (scanpy\'s PAGA start is 2-dimensional), and one from a PAGA that was never laid out lays its groups out first, where scanpy needs sc.pl.paga to have laid them out; the draws that spread a group\'s cells are Cellucid\'s, and a cell of no group starts at the middle of the groups.',
     'A PCA start in more dimensions than the latent\'s cells spread along (its rank: spatial coordinates stored as x, y and 0) is refused, as one of more dimensions than the latent has columns is; umap-learn adds noise of 0.0001 to its start, which spreads such a layout along the missing axis by chance.',
     'It runs 300 epochs at every size unless told otherwise; umap-learn runs 500 for small datasets and 200 for large ones.',

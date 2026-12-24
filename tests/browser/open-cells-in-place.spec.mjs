@@ -91,7 +91,7 @@ async function act(page, field = 'cluster') {
  * Waiting for `settled` here never ends: these pages hold a highlight, whose
  * pulse draws every frame, and the loop runs out only after its 600 frames,
  * which is the whole test's budget on a software-GL runner (measured:
- * 38_decisions_testing_and_hosted_runners.md).
+ * 38_decisions_testing_and_hosted_runners/02_waiting_and_fixed_device.md).
  */
 const settle = page => waitForPageAtRest(page);
 
@@ -385,7 +385,8 @@ async function recordEmbeddingReads(page) {
       const method = message?.method;
       if (method === 'readEmbedding' || method === 'readVectorField' || method === 'readObsmColumns') {
         const args = message.args ?? [];
-        const rows = method === 'readEmbedding' ? args[3] : method === 'readVectorField' ? args[4] : null;
+        // `rows` comes last in both, after `turned` (the messages `anndata-reader-worker.js` lists).
+        const rows = method === 'readEmbedding' ? args[4] : method === 'readVectorField' ? args[5] : null;
         window.__embeddingReads.push({ method, key: args[0], columns: JSON.stringify(args[1]), rows: rows ?? null, shown: window._cellucidState?.pointCount ?? 0 });
       }
       return Reflect.apply(post, this, [message, ...rest]);

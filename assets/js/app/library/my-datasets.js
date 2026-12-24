@@ -1,31 +1,38 @@
 /**
- * @fileoverview My datasets: the datasets opened in this browser, most
- * recently opened first, each with how it opens again and what it is.
+ * @fileoverview My datasets: the datasets the person opened in this browser
+ * (links, Cellucid servers, files and folders of this computer, samples),
+ * most recently opened first, each with how it opens again and what it is.
  *
  * - **Kept**: in this browser's IndexedDB (database `cellucid-library`,
- *   object store `datasets`), one record per dataset, keyed by its identity
- *   (`DataSourceManager.getCurrentIdentityId()`, the id sessions and saved
- *   states key on, so a dataset's saved histories are found by it). Nothing
- *   leaves the browser; no server and no account are involved.
+ *   object store `datasets`), one record per place a dataset opens from,
+ *   keyed by the id it has when it is opened from there
+ *   (`DataSourceManager.getCurrentIdentityId()`: an address, a file's name).
+ *   Nothing leaves the browser; no server and no account are involved. In a
+ *   full browser what Cellucid can work out again makes room (`writeMade`).
+ * - **One dataset, several places** (`asDatasets`): records that hold the
+ *   same (`holds`: the cells and genes their session header says and how the
+ *   matrix is written, `session/same-cells.js` `holdingsOf`) are one dataset of the list, with
+ *   every place it opens from (`ways`, the last opened first) and the saved
+ *   states of all of them (`datasetOfState`).
  * - **What a record holds** (`LIBRARY_RECORD_VERSION`): the dataset's name;
- *   where it opens from (`session/dataset-source-record.js`: a sample, a
- *   link in its public form, a Cellucid server, a file or folder of this
- *   computer by name); for a link, its provider and whether what it carried
+ *   where it opens from (`session/dataset-source-record.js`: a link in its
+ *   public form, a Cellucid server, a file or folder of this computer by
+ *   name, a sample by its id); for a link, its provider and whether what it carried
  *   to grant access was left out (the access itself never is kept:
  *   `formats/io/link-credentials.js`); its format, layout, file name, host
  *   and size (`data/anndata-storage.js`); the cells and genes of the file;
  *   the cells it was last open with (`openCells`: how many, the subsample
  *   specification when one was chosen, whether the device fit chose them);
+ *   what it holds, once a session header of it was taken (`recordDatasetHolds`);
  *   when it was first and last opened, and how many times.
  * - **Recorded** (`recordDatasetOpened`) by the page once a dataset is
  *   published, counted as an opening (`counted`), and again, uncounted,
  *   when the same dataset is read on other cells (Cells to open, a
  *   progressive opening's growth), which only updates a dataset already
- *   listed. The startup's default sample is not an opening the person
- *   chose and is not recorded (`app/dataset/reload.js`). A notebook's dataset
- *   (a viewer host) is not listed: it is served to that notebook's viewer
- *   only and cannot be opened again from here (`captureDatasetSourceRecord`
- *   names no source for it).
+ *   listed. A notebook's dataset (a
+ *   viewer host) is not listed: it is served to that notebook's viewer only
+ *   and cannot be opened again from here (`captureDatasetSourceRecord` names
+ *   no source for it).
  * - **Opened again** (`reopenRequestOf`) with the cells it was last open
  *   with when they were chosen (a subsample of a method, size and seed),
  *   else as the tab opens datasets now (`data/cell-subset-policy.js`).
@@ -39,10 +46,13 @@
  */
 
 import { indexedDbKeyValueStore } from '../../utils/indexed-db-store.js';
+import { storageSilent } from '../../utils/indexed-db-open.js';
+import { askOnPress } from '../../utils/storage-wait.js';
 import { assertDatasetSourceRecord, captureDatasetSourceRecord } from '../session/dataset-source-record.js';
 import { requireSubsampleSpec } from '../../data/subsample.js';
+import { writeMade } from '../../data/kept/room.js';
 import { forgetLocalFiles } from './local-file-handles.js';
-import { listSavedStates, removeSavedStates } from '../history/autosave.js';
+import { readSavedStates, removeSavedStates } from '../history/autosave.js';
 import { createListenerSet } from '../../utils/listener-set.js';
 
 const DB_NAME = 'cellucid-library';
@@ -141,8 +151,8 @@ function storageFacts(storage) {
 /**
  * What the list keeps of the dataset shown, read from the data source
  * manager: its identity, name, where it opens from, its storage, cells and
- * genes and the cells open. Null when nothing names how to open it again
- * (a notebook's dataset, nothing shown). Never throws.
+ * genes and the cells open. Null when nothing names how to open it again (a
+ * notebook's dataset, nothing shown). Never throws.
  *
  * @param {Object|null} dataSourceManager
  * @returns {Object|null}
@@ -191,10 +201,10 @@ export function shownDatasetFacts(dataSourceManager) {
  *
  * @param {Object|null} previous - its record, or null
  * @param {Object} facts - `shownDatasetFacts`
- * @param {{at: number, counted: boolean}} options
+ * @param {{at: number, counted: boolean, holds?: string|null}} options - `holds`: what the dataset holds, where that is known
  * @returns {Object|null}
  */
-export function nextRecord(previous, facts, { at, counted }) {
+export function nextRecord(previous, facts, { at, counted, holds = null }) {
   if (previous === null && !counted) return null;
   return {
     version: LIBRARY_RECORD_VERSION,
@@ -207,6 +217,7 @@ export function nextRecord(previous, facts, { at, counted }) {
     genes: facts.genes,
     // Read on other cells than recorded: those, whatever the recorded ones.
     openCells: facts.openCells ?? previous?.openCells ?? null,
+    holds: holds ?? previous?.holds ?? null,
     firstOpenedAt: previous?.firstOpenedAt ?? at,
     lastOpenedAt: counted || previous === null ? at : previous.lastOpenedAt,
     openCount: (previous?.openCount ?? 0) + (counted ? 1 : 0),
@@ -215,7 +226,8 @@ export function nextRecord(previous, facts, { at, counted }) {
 
 /**
  * A stored record as the list shows it, checked (they are read back from
- * storage another version may have written), or null when it is not one.
+ * storage another version may have written, or from a library file), or
+ * null when it is not one.
  *
  * @param {string} key
  * @param {unknown} value
@@ -244,6 +256,8 @@ export function readRecord(key, value) {
     if (open.spec !== null && spec === null) return null;
     openCells = { cells: open.cells, of: open.of, spec, fitted: open.fitted };
   }
+  const holds = value.holds ?? null;
+  if (holds !== null && !isText(holds)) return null;
   if (!Number.isFinite(value.firstOpenedAt) || !Number.isFinite(value.lastOpenedAt)
     || !Number.isSafeInteger(value.openCount) || value.openCount < 0) return null;
   return Object.freeze({
@@ -256,10 +270,57 @@ export function readRecord(key, value) {
     cells: value.cells,
     genes: value.genes,
     openCells: openCells === null ? null : Object.freeze(openCells),
+    holds,
     firstOpenedAt: value.firstOpenedAt,
     lastOpenedAt: value.lastOpenedAt,
     openCount: value.openCount,
   });
+}
+
+/** Whether two records of one content may be two files after all: of one format and layout, a different size. */
+function sizesDiffer(a, b) {
+  const [one, other] = [a.storage, b.storage];
+  return one !== null && other !== null && one.format === other.format && one.layout === other.layout
+    && one.bytes !== null && other.bytes !== null && one.bytes !== other.bytes;
+}
+
+/**
+ * Records of the list as its datasets: those that hold the same are one,
+ * which is the record last opened with every place it opens from (`ways`,
+ * itself first). One of another size in the same format is a dataset of its
+ * own: two files may share their cells and genes and hold other values.
+ *
+ * @param {ReadonlyArray<Object>} records - The last opened first
+ * @returns {Array<Object & {ways: ReadonlyArray<Object>}>}
+ */
+export function asDatasets(records) {
+  const datasets = [];
+  for (const record of records) {
+    const same = record.holds === null ? undefined
+      : datasets.find(ways => ways[0].holds === record.holds && !ways.some(way => sizesDiffer(way, record)));
+    if (same === undefined) datasets.push([record]);
+    else same.push(record);
+  }
+  return datasets.map(ways => Object.freeze({ ...ways[0], ways: Object.freeze(ways) }));
+}
+
+/** Whether a dataset of the list is the one of the id `id`, from whichever place it was opened. */
+export const opensAs = (entry, id) => entry.ways.some(way => way.id === id);
+
+/**
+ * The dataset of the list a saved state is of: the one it was kept on, by
+ * the id it had; else one that holds the same (`dataset.ids`, as
+ * `history/autosave.js` lists them), where the place it was kept on is no
+ * longer listed. Null for none.
+ *
+ * @template {{ways: ReadonlyArray<Object>}} T
+ * @param {{dataset: {id: string|null, ids: string[]}}} state
+ * @param {ReadonlyArray<T>} entries - `asDatasets`
+ * @returns {T|null}
+ */
+export function datasetOfState(state, entries) {
+  const { id, ids } = state.dataset;
+  return entries.find(entry => opensAs(entry, id)) ?? entries.find(entry => ids.some(each => opensAs(entry, each))) ?? null;
 }
 
 function memoryStore() {
@@ -276,30 +337,37 @@ function memoryStore() {
  * My datasets over one key-value store (`indexedDbKeyValueStore`, or a
  * stand-in with its interface in tests). A store that cannot be opened (no
  * IndexedDB, or one the browser refuses this page) leaves the list in this
- * page's memory: `lasting` is false from then on. Writes run one at a time
- * in a page, and a list holds every write asked for before it; nothing
- * throws.
+ * page's memory: `lasting` is false from then on. One that gives no answer
+ * is waited for, so whoever shows the list bounds that wait
+ * (`utils/storage-wait.js`). Writes run one at a time in a page, and a list
+ * holds every write asked for before it; nothing throws.
  *
  * @param {{store?: import('../../utils/indexed-db-store.js').KeyValueStore|null, now?: () => number}} [options]
  */
 export function createLibrary({ store = null, now = Date.now } = {}) {
   const memory = memoryStore();
   let kept = store;
-  /** Whether the browser's store answered once: a later failure is that write's, not the store's. */
+  /** Whether the browser's store is known to hold the list: a later failure is that write's, not the store's. */
   let reached = false;
   const listeners = createListenerSet('My datasets');
   let queue = Promise.resolve();
+  /** What each dataset opened in this page holds, by its id: said before or after its opening is recorded. */
+  const held = new Map();
 
   function announce() {
     listeners.notify();
   }
 
-  /** Run `work` on the store in use; a browser store that never answered gives way to memory. */
-  async function onStore(work) {
+  /**
+   * Run `work` on the store in use; a browser store that was never reached gives way to memory. `reaches`: whether what
+   * `work` answered shows that the store holds the list: an empty one is read of a browser that will keep none, too.
+   */
+  async function onStore(work, reaches = _result => true) {
     if (kept !== null) {
       try {
-        const result = await work(kept);
-        reached = true;
+        const browserStore = kept;
+        const result = await writeMade(() => work(browserStore));
+        reached ||= reaches(result);
         return result;
       } catch (error) {
         if (reached) throw error;
@@ -322,7 +390,7 @@ export function createLibrary({ store = null, now = Date.now } = {}) {
     await queue;
     let entries;
     try {
-      entries = await onStore(target => target.entries());
+      entries = await onStore(target => target.entries(), found => found.length > 0);
     } catch {
       return [];
     }
@@ -351,7 +419,7 @@ export function createLibrary({ store = null, now = Date.now } = {}) {
         try {
           const record = await onStore(async target => {
             const previous = readRecord(facts.id, await target.get(facts.id) ?? null);
-            const next = nextRecord(previous, facts, { at: now(), counted });
+            const next = nextRecord(previous, facts, { at: now(), counted, holds: held.get(facts.id) ?? null });
             if (next !== null) await target.put(facts.id, next);
             return next;
           });
@@ -360,6 +428,29 @@ export function createLibrary({ store = null, now = Date.now } = {}) {
         } catch (error) {
           console.warn('[My datasets] The dataset could not be kept in the list:', error);
           return null;
+        }
+      });
+    },
+    /**
+     * Note what the dataset opened as `id` holds (`holdingsOf`), which one
+     * dataset opened from two places is known by. Never throws.
+     *
+     * @param {string} id
+     * @param {string} holds
+     */
+    holds(id, holds) {
+      held.set(id, holds);
+      return serial(async () => {
+        try {
+          const changed = await onStore(async target => {
+            const record = readRecord(id, await target.get(id) ?? null);
+            if (record === null || record.holds === holds) return false;
+            await target.put(id, { ...record, holds });
+            return true;
+          });
+          if (changed) announce();
+        } catch (error) {
+          console.warn('[My datasets] What the dataset holds could not be kept in the list:', error);
         }
       });
     },
@@ -407,6 +498,7 @@ export function createLibrary({ store = null, now = Date.now } = {}) {
      * forgotten; never throws.
      *
      * @param {Iterable<string>|null} ids
+     * @returns {Promise<number>}
      */
     forget(ids) {
       return serial(async () => {
@@ -419,7 +511,7 @@ export function createLibrary({ store = null, now = Date.now } = {}) {
               await target.delete(id);
               forgotten++;
             }
-          });
+          }, () => forgotten > 0);
         } catch (error) {
           console.warn('[My datasets] A dataset could not be forgotten:', error);
         }
@@ -463,12 +555,38 @@ export async function recordDatasetOpened(dataSourceManager, { counted, library 
 }
 
 /**
- * Every dataset of the list, most recently opened first; never throws.
+ * Note what the dataset opened as `id` holds (`session/same-cells.js` `holdingsOf`), where the list has it or will.
+ *
+ * @param {string|null} id
+ * @param {string} holds
+ * @param {ReturnType<typeof createLibrary>} [library]
+ */
+export async function recordDatasetHolds(id, holds, library = myDatasets()) {
+  if (isText(id)) await library.holds(id, holds);
+}
+
+/**
+ * Every dataset of the list, most recently opened first, one entry a dataset
+ * however many places it opens from (`asDatasets`); never throws.
  *
  * @param {ReturnType<typeof createLibrary>} [library]
  */
-export function listMyDatasets(library = myDatasets()) {
-  return library.list();
+export async function listMyDatasets(library = myDatasets()) {
+  return asDatasets(await library.list());
+}
+
+/**
+ * `listMyDatasets` for whoever answers a question by it (a dataset named, an
+ * agent's list), who fails without it, so it is waited for by itself
+ * (`askOnPress`): rejects where the browser's storage gives no answer
+ * (`storageSilent`), so that nobody is told there are none.
+ *
+ * @param {ReturnType<typeof createLibrary>} [library]
+ */
+export async function readMyDatasets(library = myDatasets()) {
+  const listed = await askOnPress(() => listMyDatasets(library), null);
+  if (listed === null) throw storageSilent(DB_NAME);
+  return listed;
 }
 
 /**
@@ -483,32 +601,37 @@ export function onMyDatasetsChange(listener, library = myDatasets()) {
 }
 
 /**
- * Forget the datasets `ids` (null: every one) and, for a file or folder,
- * the browser's handle of it; their saved states too only with
- * `savedStates`. Resolves to what was forgotten and removed; never throws.
+ * Forget the records `ids` (null: every one; a dataset that opens from
+ * several places has one for each, `ways`) and, for a file or folder,
+ * the browser's handle of it; the saved states of a dataset with no place
+ * left too, only with `savedStates`: those are listed first, and where they
+ * cannot be it rejects with why and forgets nothing, for the states would
+ * stay with nothing said of them; one a tab writes goes once that tab lets it
+ * go (`savedStatesHeld`: how many). Resolves to what was forgotten and
+ * removed (`datasets`: those with no place left).
  *
  * @param {Iterable<string>|null} ids
  * @param {{savedStates?: boolean, library?: ReturnType<typeof createLibrary>,
  *   forgetHandles?: (keys: string[]|null) => Promise<number>,
- *   listSaved?: () => Promise<Array<{id: string, dataset: {id: string|null}}>>,
- *   removeSaved?: (ids: string[]) => Promise<number>}} [options]
- * @returns {Promise<{datasets: number, handles: number, savedStates: number}>}
+ *   listSaved?: () => Promise<Array<{id: string, dataset: {id: string|null, ids: string[]}}>>,
+ *   removeSaved?: (ids: string[]) => Promise<{removed: number, held: number}>}} [options]
+ * @returns {Promise<{datasets: number, handles: number, savedStates: number, savedStatesHeld: number}>}
  */
 export async function forgetMyDatasets(ids, {
   savedStates = false, library = myDatasets(), forgetHandles = forgetLocalFiles,
-  listSaved = listSavedStates, removeSaved = removeSavedStates,
+  listSaved = () => readSavedStates(undefined, { pressed: true }), removeSaved = ids => removeSavedStates(ids, undefined, { whenFree: true }),
 } = {}) {
+  const saved = savedStates ? await listSaved() : [];
   const wanted = ids === null ? null : new Set(ids);
-  const chosen = (await library.list()).filter(entry => wanted === null || wanted.has(entry.id));
-  const datasets = await library.forget(chosen.map(entry => entry.id));
+  const entries = asDatasets(await library.list());
+  const isChosen = record => wanted === null || wanted.has(record.id);
+  const chosen = entries.flatMap(entry => entry.ways).filter(isChosen);
+  const gone = entries.filter(entry => entry.ways.every(isChosen));
+  const datasets = await library.forget(chosen.map(record => record.id)) === 0 ? 0 : gone.length;
   // Every handle with the whole list; else those of the files forgotten.
-  const handleKeys = chosen.filter(entry => entry.source.kind === 'file').map(entry => entry.source.dataset);
+  const handleKeys = chosen.filter(record => record.source.kind === 'file').map(record => record.source.dataset);
   const handles = wanted === null ? await forgetHandles(null) : handleKeys.length > 0 ? await forgetHandles(handleKeys) : 0;
-  let removed = 0;
-  if (savedStates) {
-    const of = new Set(chosen.map(entry => entry.id));
-    const states = (await listSaved()).filter(state => of.has(state.dataset?.id));
-    if (states.length > 0) removed = await removeSaved(states.map(state => state.id));
-  }
-  return { datasets, handles, savedStates: removed };
+  const states = saved.filter(state => gone.includes(datasetOfState(state, entries)));
+  const { removed, held } = states.length > 0 ? await removeSaved(states.map(state => state.id)) : { removed: 0, held: 0 };
+  return { datasets, handles, savedStates: removed, savedStatesHeld: held };
 }

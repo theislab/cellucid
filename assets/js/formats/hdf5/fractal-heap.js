@@ -53,7 +53,7 @@ export async function openFractalHeap(file, address, signal = null) {
   const cursor = file.cursor(first, address, what);
   cursor.signature('FRHP');
   const version = cursor.u8();
-  if (version !== 0) throw cursor.error(`version ${version} is unknown`);
+  if (version !== 0) throw cursor.error('hdf5-version-unknown', `version ${version} is unknown`);
   const idLength = cursor.u16();
   const filterLength = cursor.u16();
   const flags = cursor.u8();
@@ -85,7 +85,7 @@ export async function openFractalHeap(file, address, signal = null) {
   const bytes = headerEnd <= first.length ? first.subarray(0, headerEnd) : await file.meta(address, headerEnd, what, signal);
   file.checkChecksum(bytes, address, what);
   if (log2Exact(tableWidth) < 0 || log2Exact(startBlockSize) < 0 || log2Exact(maxDirectBlockSize) < 0) {
-    throw formatError(what, file.absolute(address), 'its doubling table sizes are not powers of two');
+    throw formatError('hdf5-fractal-heap-table-sizes', what, file.absolute(address), 'its doubling table sizes are not powers of two');
   }
 
   const offsetBytes = Math.ceil(maxHeapBits / 8);
@@ -119,7 +119,7 @@ export async function openFractalHeap(file, address, signal = null) {
       const seen = new Set();
       while (level.length > 0) {
         for (const block of level) {
-          if (seen.has(block.address)) throw formatError('Fractal heap indirect block', file.absolute(block.address), 'it is reached twice; the heap is corrupt');
+          if (seen.has(block.address)) throw formatError('hdf5-structure-loop', 'Fractal heap indirect block', file.absolute(block.address), 'it is reached twice; the heap is corrupt');
           seen.add(block.address);
         }
         const blocks = await Promise.all(level.map(block => file.meta(block.address, indirectBlockSize(heap, file, block.rows), 'Fractal heap indirect block', signal)));
@@ -153,9 +153,9 @@ function readIndirectBlock(file, heap, block, bytes, direct, next) {
   const cursor = file.cursor(bytes, block.address, what);
   cursor.signature('FHIB');
   const version = cursor.u8();
-  if (version !== 0) throw cursor.error(`version ${version} is unknown`);
+  if (version !== 0) throw cursor.error('hdf5-version-unknown', `version ${version} is unknown`);
   const owner = cursor.address();
-  if (owner !== heap.address) throw cursor.error(`it belongs to the heap at ${owner}, not ${heap.address}`);
+  if (owner !== heap.address) throw cursor.error('hdf5-fractal-heap-block-owner', `it belongs to the heap at ${owner}, not ${heap.address}`);
   cursor.uint(heap.offsetBytes);
   file.checkChecksum(bytes, block.address, what);
   let rowStart = block.heapOffset;
@@ -183,8 +183,8 @@ async function loadHugeObjects(file, heap, signal) {
     const O = file.offsetSize;
     const L = file.lengthSize;
     await walkBtreeV2(file, heap.hugeBtree, (bytes, offset, header) => {
-      const fail = problem => {
-        throw formatError('Huge object record', file.absolute(heap.hugeBtree), problem);
+      const fail = (code, problem) => {
+        throw formatError(code, 'Huge object record', file.absolute(heap.hugeBtree), problem);
       };
       if (header.type !== 1) {
         throw new Hdf5UnsupportedError('filtered-fractal-heap', `${file.name} stores a compressed huge object in a heap, which this reader does not read.`);
@@ -210,18 +210,18 @@ export async function readHeapObjects(file, heap, ids, signal = null) {
   const what = 'Fractal heap object';
   const needsHuge = !heap.hugeDirect && ids.some(id => ((id[0] >> 4) & 3) === 1);
   if (needsHuge && heap.huge === null) heap.huge = await loadHugeObjects(file, heap, signal);
-  const fail = problem => {
-    throw formatError(what, file.absolute(heap.address), problem);
+  const fail = (code, problem) => {
+    throw formatError(code, what, file.absolute(heap.address), problem);
   };
   return Promise.all(ids.map(id => {
     const kind = (id[0] >> 4) & 3;
-    if ((id[0] >> 6) !== 0) fail(`heap ID version ${id[0] >> 6} is unknown`);
+    if ((id[0] >> 6) !== 0) fail('hdf5-version-unknown', `heap ID version ${id[0] >> 6} is unknown`);
     if (kind === 0) {
       const offset = readUintLE(id, 1, heap.offsetBytes, fail);
       const length = readUintLE(id, 1 + heap.offsetBytes, heap.lengthBytes, fail);
       const block = findBlock(heap.blockOffsets, offset);
       if (block < 0 || offset + length > heap.blockOffsets[block] + heap.blockSizes[block]) {
-        fail(`managed object at heap offset ${offset} (${formatCountOf(length, 'byte')}) is in no direct block`);
+        fail('hdf5-managed-object-block', `managed object at heap offset ${offset} (${formatCountOf(length, 'byte')}) is in no direct block`);
       }
       return file.meta(heap.blockAddresses[block] + (offset - heap.blockOffsets[block]), length, what, signal);
     }
@@ -241,10 +241,10 @@ export async function readHeapObjects(file, heap, ids, signal = null) {
       }
       const key = readUintLE(id, 1, Math.min(8, heap.idLength - 1), fail);
       const entry = heap.huge.get(key);
-      if (entry === undefined) fail(`huge object ${key} is not in the heap's index`);
+      if (entry === undefined) fail('hdf5-huge-object-missing', `huge object ${key} is not in the heap's index`);
       return file.meta(entry.address, entry.length, what, signal);
     }
-    return fail(`heap ID type ${kind} is unknown`);
+    return fail('hdf5-heap-id-type', `heap ID type ${kind} is unknown`);
   }));
 }
 

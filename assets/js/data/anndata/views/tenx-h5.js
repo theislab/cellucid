@@ -30,6 +30,10 @@
  * read this view makes (one small array). A Cell Ranger 2 file of several
  * genomes has one modality per genome.
  *
+ * The matrix `cellranger aggr` makes of several runs says whose each cell is
+ * (`samplesInside`): `obs['sample']`, with what the sheet it was given
+ * (`aggregation.csv`, beside it) says of each run (`transcode/sample-sheet.js`).
+ *
  * A count matrix holds no cell embedding: on its own it opens with an
  * empty `obsm`, and the opening says where Cell Ranger's own projections
  * are (`embeddingHintOf`); the `outs/` folder it came from carries them
@@ -46,7 +50,10 @@ import { AnnDataFormatError, attributeValue } from '../elements.js';
 import { countNoun } from '../../../utils/format-units.js';
 import { LayoutRefusal } from './refusal.js';
 import { modalityList } from './modalities.js';
-import { columnWindowMatrix, encodingAttrs, joinPath, rowWindowArray, viewArray, viewGroup } from './view-nodes.js';
+import { SAMPLE_COLUMN } from '../transcode/joined-samples.js';
+import { factsOfCells } from '../transcode/sample-sheet.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
+import { columnWindowMatrix, encodingAttrs, joinPath, obsColumn, rowWindowArray, viewArray, viewGroup } from './view-nodes.js';
 
 /** How the AnnData reader names a 10x file in messages. */
 export const TENX_H5_FORMAT = Object.freeze({ storage: 'HDF5', file: '10x Cell Ranger HDF5' });
@@ -59,6 +66,9 @@ function textAttribute(node, key) {
   const first = Array.isArray(value) ? value[0] : value;
   return typeof first === 'string' ? first : null;
 }
+
+/** Whether a 10x file is of a slide (Space Ranger's, by the chemistry it names): a row of it is a spot, none an empty droplet. */
+export const isOfSlide = root => /spatial|visium/i.test(textAttribute(root, 'chemistry_description') ?? '');
 
 /**
  * Whether `group` is a 10x matrix group (of either layout), by what names
@@ -77,9 +87,41 @@ function requireMatrixArrays(group) {
   const missing = MATRIX_ARRAYS.filter(key => !isArrayNode(group.get(key)));
   if (missing.length === 0) return;
   const listed = missing.length === 1 ? missing[0] : `${missing.slice(0, -1).join(', ')} and ${missing.at(-1)}`;
-  throw new AnnDataFormatError(
+  throw new AnnDataFormatError('anndata-tenx-arrays',
     `its matrix group ${group.path} has no ${listed} ${countNoun(missing.length, 'array')} (a 10x matrix stores ${MATRIX_ARRAYS.join(', ')})`
   );
+}
+
+/** The barcodes of a 10x matrix (Cell Ranger 3, else the first genome's). */
+export function barcodesOf(root) {
+  const matrix = root.get('matrix');
+  return (isMatrixGroup(matrix, 'features') ? matrix : root.get(genomeGroups(root)[0])).get('barcodes');
+}
+
+/**
+ * Whose each cell is in a matrix `cellranger aggr` made of several runs. The
+ * file names them (`library_ids`) in the order of the number a barcode ends
+ * in: `AAACCTGAGAAACCAT-2` is of the second. Null for a matrix of one
+ * sample, and for cells numbered in another way.
+ *
+ * @param {Object} root
+ * @param {{signal?: AbortSignal|null}} options
+ * @returns {Promise<{names: string[], codes: Int32Array}|null>}
+ */
+async function samplesInside(root, { signal = null } = {}) {
+  const libraries = attributeValue(root, 'library_ids');
+  if (!Array.isArray(libraries)) return null;
+  const names = [...new Set(libraries.map(String))];
+  if (names.length < 2) return null;
+  const barcodes = await barcodesOf(root).read(undefined, { signal });
+  const codeOf = libraries.map(library => names.indexOf(String(library)));
+  const codes = allocateTypedArray(Int32Array, barcodes.length, 'Sample codes');
+  for (let cell = 0; cell < codes.length; cell++) {
+    const code = codeOf[Number(/-(\d+)$/.exec(barcodes[cell])?.[1]) - 1];
+    if (code === undefined) return null;
+    codes[cell] = code;
+  }
+  return { names, codes };
 }
 
 /** The genome groups of a Cell Ranger 2 file. */
@@ -181,9 +223,9 @@ async function featureTypeWindows(features, nFeatures, name, options) {
   return windows;
 }
 
-/** obs and obsm from the analysis of an `outs/` folder (none for the file alone), merged into the view's. */
+/** obs, obsm and uns from the files of a folder beside its matrix (none for the file alone), merged into the view's. */
 function analysisChildren(analysis) {
-  return { obsColumns: analysis?.obs ?? new Map(), obsm: analysis?.obsm ?? new Map() };
+  return { obsColumns: analysis?.obs ?? new Map(), obsm: analysis?.obsm ?? new Map(), uns: analysis?.uns ?? new Map(), notes: [...(analysis?.notes ?? [])] };
 }
 
 /** A mapping of children made on first access. */
@@ -195,12 +237,13 @@ function mapping(path, children) {
  * The AnnData view of a 10x Cell Ranger HDF5 file.
  *
  * @param {Object} root
- * @param {{name: string, analysis?: {obs: Map<string, Function>, obsm: Map<string, Function>}|null,
- *   signal?: AbortSignal|null, fromLink?: boolean}} context - `analysis`: an
- *   `outs/` folder's (null for the file alone); `fromLink`: opened from a link
+ * @param {{name: string, analysis?: {obs: Map<string, Function>, obsm: Map<string, Function>, uns: Map<string, Function>, notes?: string[]}|null,
+ *   sheetsFor?: ((samples: string[]) => Promise<import('../transcode/sample-sheet.js').SampleSheet[]>)|null, signal?: AbortSignal|null, fromLink?: boolean}} context - `analysis`: a
+ *   folder's files beside the matrix (null for the file alone), `notes` a sentence for each part of it not read;
+ *   `sheetsFor`: the tables of its folder that say what the samples of an aggregated matrix are; `fromLink`: opened from a link
  * @returns {Promise<Object>}
  */
-export async function tenxView(root, { name, analysis = null, signal = null, fromLink = false }) {
+export async function tenxView(root, { name, analysis = null, sheetsFor = null, signal = null, fromLink = false }) {
   if (textAttribute(root, 'filetype') === 'molecule') {
     throw new LayoutRefusal(
       `${name} is a Cell Ranger molecule table (molecule_info.h5), not a count matrix. ` +
@@ -246,7 +289,15 @@ export async function tenxView(root, { name, analysis = null, signal = null, fro
   }
   const nCells = sources[0].nCells;
   const barcodes = sources[0].matrixGroup.get('barcodes');
-  const { obsColumns, obsm } = analysisChildren(analysis);
+  const { obsColumns, obsm, uns, notes } = analysisChildren(analysis);
+  const inside = await samplesInside(root, { signal });
+  if (inside !== null) {
+    // A column of the folder's own of that name stays its own.
+    const { columns, notes: said } = factsOfCells(await sheetsFor?.(inside.names) ?? [], { codes: inside.codes, taken: [SAMPLE_COLUMN, ...obsColumns.keys()] });
+    const added = [{ name: SAMPLE_COLUMN, column: { kind: 'categorical', codes: inside.codes, categories: inside.names } }, ...columns];
+    for (const { name: key, column } of added) if (!obsColumns.has(key)) obsColumns.set(key, obsColumn(key, column));
+    notes.push(...said);
+  }
 
   // One modality per feature type (or genome); none when there is one.
   const entries = sources.flatMap(source => source.windows.map(window => ({ ...window, source })));
@@ -266,7 +317,7 @@ export async function tenxView(root, { name, analysis = null, signal = null, fro
   const common = [
     ['obs', obs],
     ['obsm', () => mapping('/obsm', obsm)],
-    ['uns', () => mapping('/uns', new Map())],
+    ['uns', () => mapping('/uns', uns)],
   ];
   if (entries.length === 1) {
     const only = groupOf(entries[0]);
@@ -275,6 +326,7 @@ export async function tenxView(root, { name, analysis = null, signal = null, fro
       attrs: encodingAttrs('anndata'),
       children: new Map([...common, ['X', () => only.X], ['var', () => only.var]]),
       close: reason => root.close?.(reason),
+      extra: { notes },
     });
   }
   const names = entries.map(entry => entry.name);
@@ -307,8 +359,11 @@ export async function tenxView(root, { name, analysis = null, signal = null, fro
     ]),
     close: reason => root.close?.(reason),
     extra: {
+      notes,
       modalities: modalityList(entries.map(entry => ({ name: entry.name, obsmap: null, nCells }))),
       defaultModality: chosen,
+      // The matrix of every type's features one after the other, as it is stored: one pass reads them all.
+      ...(sources.length === 1 ? { everyFeature: csrOf(sources[0].matrixGroup, joinPath(sources[0].matrixGroup.path, 'X'), nCells, sources[0].nFeatures) } : {}),
     },
   });
 }

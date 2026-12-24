@@ -49,9 +49,9 @@ const FIGURE_FILES = Object.freeze({
   items: {
     type: 'object', additionalProperties: false, required: ['format', 'file', 'dpi'],
     properties: {
-      format: { enum: ['svg', 'png'] },
+      format: { enum: ['svg', 'pdf', 'png'] },
       file: { type: 'string', description: 'Its name.' },
-      dpi: { type: ['integer', 'null'], description: 'A PNG\'s resolution; null for an SVG.' },
+      dpi: { type: ['integer', 'null'], description: 'A PNG\'s resolution; null for an SVG and a PDF.' },
     },
   },
 });
@@ -60,11 +60,18 @@ export const exportActions = Object.freeze([
   defineAction({
     type: 'figure.export',
     title: 'Export the figure',
-    summary: 'Write the figure of the view shown (every view in a grid when the settings say so) as its Download button does, with the figure export\'s settings as they are (figure_export_set changes them: format, size, labels, legend, style): one SVG or PNG file, or several in one ZIP archive (view.picture with source "export" shows that figure first, nothing written). Refused, saying why, when the figure cannot reproduce what the view shows (a render mode other than points, an overlay it cannot draw).',
+    summary: 'Write the figure of the view shown (every view in a grid when the settings say so) as its Download button does, with the figure export\'s settings as they are (figure_export_set changes them: size, labels, legend, style, what Download writes): one SVG, PDF or PNG file, or several in one ZIP archive (view.picture with source "export" shows that figure first, nothing written). Refused, saying why, when the figure cannot reproduce what the view shows (the smoke cloud or the density ink as an SVG or PDF of circles, a switch that cannot be read).',
     group: GROUP,
-    params: { type: 'object', additionalProperties: false, properties: {} },
+    everyday: true,
+    params: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        format: { enum: ['svg', 'pdf', 'png'], description: 'Write this one file, whatever the settings\' Download says; left out, what that says.' },
+      },
+    },
     reads: [],
     effect: 'outside',
+    awaitsOpening: true,
     confirm: 'writes-file',
     acts: { one: 'figure written', other: 'figures written' },
     result: {
@@ -74,13 +81,13 @@ export const exportActions = Object.freeze([
         zip: { type: 'boolean', description: 'The files were written in one ZIP archive (several formats or resolutions).' },
       },
     },
-    describe: () => 'Exported the figure',
-    code: () => 'export_figure()',
+    describe: params => `Exported the figure${params.format === undefined ? '' : ` as ${params.format.toUpperCase()}`}`,
+    code: params => `export_figure(${params.format === undefined ? '' : `format=${JSON.stringify(params.format)}`})`,
   }),
   defineAction({
     type: 'cells.export',
     title: 'Export the highlighted cells',
-    summary: 'Write the highlighted cells of a highlight page as a file, as the Highlights list\'s export buttons do: an obs-column CSV (every open cell, a true/false column per highlight, which cellucid.pull() in Python and cellucid_pull() in R read back) or an .h5ad subset of the highlighted cells with their expression rows. The .h5ad reads the cells\' expression first; its time and bytes are estimated from this connection before it starts.',
+    summary: 'Write the highlighted cells of a highlight page as a file: an obs-column CSV (every open cell, a true/false column per highlight, which cellucid.pull() in Python and cellucid_pull() in R read back) or an .h5ad of the highlighted cells alone with their expression rows (a copy of the data without some cells: highlight the ones to keep; the file open is never changed). The .h5ad reads the cells\' expression first; its time and bytes are estimated from this connection before it starts.',
     group: GROUP,
     params: {
       type: 'object', additionalProperties: false,
@@ -91,6 +98,7 @@ export const exportActions = Object.freeze([
     },
     reads: [],
     effect: 'outside',
+    awaitsOpening: true,
     confirm: 'writes-file',
     acts: { one: 'file written', other: 'files written' },
     result: {
@@ -124,6 +132,7 @@ export const exportActions = Object.freeze([
     },
     reads: [],
     effect: 'outside',
+    awaitsOpening: true,
     confirm: 'writes-file',
     acts: { one: 'file written', other: 'files written' },
     result: {

@@ -16,6 +16,7 @@ import assert from 'node:assert/strict';
 import { openDatasetStore } from '../../assets/js/data/anndata/open.js';
 import { AnnDataReader } from '../../assets/js/data/anndata/reader.js';
 import { readPrefixCounts, readPriorityLayout, requirePrefixRows } from '../../assets/js/data/anndata/priority-layout.js';
+import { assertShareReadsAsWhole } from '../../tests/helpers/share-of-cells.mjs';
 
 const CACHE_BYTES = 64 * 1024 * 1024;
 
@@ -193,12 +194,18 @@ export async function checkCorpusEntry(access, corpus, name, expected) {
     return;
   }
   if (expected.outcome === 'choose') {
-    await assert.rejects(open(access, corpus, name), /holds 2 single-cell objects/);
+    await assert.rejects(open(access, corpus, name), error => {
+      assert.equal(error.details?.reason ?? error.cause?.reason, 'several-objects', error.message);
+      return true;
+    });
     for (let index = 0; index < expected.objects.length; index++) {
       const asked = [];
       const opened = await open(access, corpus, name, { choose: async choice => { asked.push(choice); return index; } });
       assert.equal(asked.length, 1);
-      assert.deepEqual(asked[0].options.map(label => label.split(' ')[0]), expected.objects);
+      assert.deepEqual(
+        asked[0].options.map(label => label.split(', ')[0]),
+        expected.objects.map((object, at) => `${object} (${expected.kinds[at]}`)
+      );
       assert.equal(opened.root.get('obs/_index').shape[0], expected.nObs[index]);
       opened.root.close?.();
     }
@@ -270,6 +277,15 @@ export async function checkCorpusEntry(access, corpus, name, expected) {
         assert.equal(typeof stored === 'bigint' ? Number(stored) : stored, value, `uns['cellucid']['${key}']`);
       }
     }
+    for (const [key, table] of Object.entries(expected.varm ?? {})) {
+      const node = root.get(`varm/${key}`);
+      assert.ok(node !== null, `varm['${key}']`);
+      const columns = node.shape === undefined ? await Promise.all((await node.keys()).filter(name => name !== '_index').map(name => node.get(name).read())) : [await node.read()];
+      assert.equal(columns.reduce((count, column) => count + column.length, 0), table.shape[0] * table.shape[1], `varm['${key}'] size`);
+      assert.equal(columns.reduce((sum, column) => column.reduce((total, value) => total + value, sum), 0), table.sum, `varm['${key}'] sum`);
+    }
+    if (expected.unsKeys) assert.deepEqual([...await root.get('uns').keys()].sort(), [...expected.unsKeys].sort(), 'uns');
+    for (const note of expected.notes ?? []) assert.ok(opened.conversion.notes.some(text => text.startsWith(note)), `'${note}' among ${JSON.stringify(opened.conversion.notes)}`);
     // A subsample under the store's seed opens as its prefix (the store is
     // closed with the first reader, below).
     if (ordered && expected.nObs > 1) {
@@ -278,6 +294,7 @@ export async function checkCorpusEntry(access, corpus, name, expected) {
       await subsampled.open(root, { format: opened.readerFormat, name: opened.name, link: opened.link, cellSubset: { mode: 'subsample', method: 'uniform', k } });
       assert.equal(subsampled.cellSubset.prefix, k, 'a subsample is the first rows');
     }
+    await assertShareReadsAsWhole(opened, `${corpus}/${name}`);
     reader.close();
   } finally {
     root.close?.();

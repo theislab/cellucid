@@ -4,8 +4,9 @@
  * them: dispatched as the agent through a `local` connection, with turns; one
  * tool list, and the person's settings told after results; the person asked about a call
  * heard with the card's question, and answered; a call stopped; an unknown
- * tool and a refusal answered as tool errors; and the activity line's label
- * of a local agent.
+ * tool and a refusal answered as tool errors; a connection that sees names
+ * and summaries only held to it; a connection told which dataset answers it,
+ * and that another tab does; and the activity line's label of a local agent.
  */
 
 import assert from 'node:assert/strict';
@@ -15,7 +16,10 @@ import { createActionCatalog, defineAction } from '../assets/js/app/actions/cata
 import { ActionRefused, AGENT_CONNECTION_KINDS, createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { quoteName } from '../assets/js/app/actions/targets/names.js';
 import { AGENT_TURN_IDLE_MS, OUTSIDE_CONNECTION_KINDS, createAgentCalls } from '../assets/js/app/agent/bridge/agent-calls.js';
+import { createLastAnswers } from '../assets/js/app/agent/bridge/last-answers.js';
 import { agentLabel } from '../assets/js/app/agent/presence/activity.js';
+import { agentDataStore, dataScopeNow } from '../assets/js/app/agent/data-scope.js';
+import { setCurrentHistory } from '../assets/js/app/history/current.js';
 
 const NO_PARAMS = { type: 'object', additionalProperties: false, properties: {} };
 
@@ -23,6 +27,10 @@ const DEFINITIONS = [
   defineAction({
     type: 'fields.list', title: 'List fields', summary: 'The fields of the open dataset.', group: 'Reads',
     params: NO_PARAMS, reads: [], effect: 'read', describe: () => 'Listed fields', code: () => 'fields()',
+  }),
+  defineAction({
+    type: 'cells.values', title: 'Read values of cells', summary: 'Values of single cells.', group: 'Reads',
+    params: NO_PARAMS, reads: [], effect: 'read', describe: () => 'Read values', code: () => 'values()',
   }),
   defineAction({
     type: 'color.by', title: 'Color by a field', summary: 'Color the cells by a field.', group: 'Coloring',
@@ -39,7 +47,7 @@ const DEFINITIONS = [
   }),
 ];
 
-function setup({ permissionFor, questionFor } = {}) {
+function setup({ permissionFor, questionFor, opens = () => {} } = {}) {
   const catalog = createActionCatalog(DEFINITIONS);
   const actions = createActionDispatcher({ catalog });
   let stepNumber = 0;
@@ -52,9 +60,11 @@ function setup({ permissionFor, questionFor } = {}) {
   const seen = [];
   actions.provide('fields.list', () => ({ fields: ['cell_type'] }));
   actions.provide('session.save', () => ({ written: true }));
+  // What it reads may be of another dataset than the one shown when it was asked.
+  actions.provide('cells.values', () => { opens(); return { values: [7.25] }; });
   actions.provide('color.by', (params, { meta }) => {
     seen.push({ params, meta });
-    if (params.field === 'nope') throw new ActionRefused(`There is no field ${quoteName('nope')}; the fields are cell_type`);
+    if (params.field === 'nope') throw new ActionRefused(`There is no field ${quoteName('nope')}; the fields are cell_type`, { code: 'no-such-field' });
     return { field: params.field };
   });
   actions.provide('analysis.run', (params, { signal }) => new Promise((resolve, reject) => {
@@ -192,6 +202,75 @@ test('one tool list whatever the settings; the settings are told after a connect
   assert.ok(asked.every(question => question.connection.kind === 'local'));
 });
 
+test('a connection whose person started its server with names and summaries only: the dataset\'s own switch is on before its first call runs, on every dataset it comes to; the person\'s to turn off; no other connection turns it on', async () => {
+  let opens = () => {};
+  const { calls, sent } = setup({ permissionFor: () => 'allow', opens: () => opens() });
+  const summaries = { id: 'local-9', client: 'claude-code', summariesOnly: true };
+  let n = 0;
+  const read = async (connection, tool = 'cells_values') => {
+    const id = `r${++n}`;
+    await calls.run({ id, tool, args: {}, agent: 'Claude Code', connection });
+    const { isError, content } = sent.results.get(id);
+    return { isError, text: content.map(item => item.text).join('\n') };
+  };
+  const show = id => setCurrentHistory({ dataset: { id, name: id }, subscribe: () => () => {}, undo: () => {} });
+  try {
+    show('first');
+    assert.equal((await read({ ...CONNECTION, summariesOnly: false })).isError, false);
+    assert.equal(dataScopeNow().summariesOnly, false, 'a connection that says nothing leaves the switch');
+    const first = await read(summaries);
+    assert.ok(first.isError && !first.text.includes('7.25'), first.text);
+    assert.match(first.text, /names and summaries only/);
+    assert.equal(agentDataStore().get('first').summariesOnly, true, 'the switch the person sees');
+    assert.equal((await read(CONNECTION)).isError, true, 'one switch: it holds for every agent');
+    // A dataset that opened while a call ran: what the call read is not sent, and the switch is on there too.
+    setCurrentHistory(null);
+    opens = () => show('second');
+    const opened = await read(summaries);
+    opens = () => {};
+    assert.ok(opened.isError && !opened.text.includes('7.25'), opened.text);
+    assert.equal(dataScopeNow().summariesOnly, true);
+    // Turned off by the person in the viewer: theirs, and no later call turns it on again.
+    show('first');
+    agentDataStore().setSummariesOnly('first', false);
+    assert.ok((await read(summaries)).text.includes('7.25'));
+    assert.equal(dataScopeNow().summariesOnly, false);
+  } finally {
+    for (const id of ['first', 'second']) agentDataStore().setSummariesOnly(id, false);
+    setCurrentHistory(null);
+  }
+});
+
+test('what a long call is doing is told to its caller in the words of the page\'s cards; one let go or not followed says nothing', async () => {
+  const { actions, sent } = setup();
+  const timers = { due: new Set(), setTimeout(run) { const timer = { run }; this.due.add(timer); return timer; }, clearTimeout(timer) { this.due.delete(timer); } };
+  const look = () => { for (const timer of [...timers.due]) { timers.due.delete(timer); timer.run(); } };
+  let jobs = [];
+  const told = [];
+  const calls = createAgentCalls({
+    actions, kind: 'local', timers, work: () => jobs,
+    onResult: (id, result) => sent.results.set(id, result), onProgress: (id, message) => told.push([id, message]),
+  });
+  const run = (id, more = {}) => calls.run({ id, tool: 'analysis_run', args: {}, agent: 'Claude Code', connection: CONNECTION, ...more });
+  const long = run('a1');
+  jobs = [{ id: 'job', words: `${quoteName('T cells')}: 96% · <1 s left` }];
+  look();
+  assert.deepEqual(told, [['a1', '"T cells": 96% · <1 s left']], 'as a person reads it');
+  calls.detach('a1');
+  jobs = [{ id: 'job', words: 'Marker genes: 60%' }];
+  look();
+  assert.equal(told.length, 1, 'nobody waits for it');
+  const quiet = run('a2', { progress: false });
+  jobs = [{ id: 'other', words: 'Clustering: 5%' }];
+  look();
+  assert.equal(told.length, 1);
+  calls.cancel('a2');
+  await quiet;
+  calls.destroy();
+  assert.equal(sent.results.has('a2'), true);
+  void long;
+});
+
 test('destroyed: a call is answered at once and nothing runs', async () => {
   const { calls, seen, sent } = setup();
   calls.destroy();
@@ -233,13 +312,76 @@ test('what the person did since a connection\'s last call is told with its next 
   page.calls.destroy();
   page = engine();
   assert.match(await page.call('c5', 'cam_set', { v: 1 }), /Your step "b \+ 1" was undone \(kept for redo, no longer in effect\)/);
-  // Another history shown (a tracker started by the person): which one, and what is in effect there.
-  await history.startTracker({ start: 'shown', name: 'Second look' });
+  // Another history shown (a history started by the person): which one, and what is in effect there.
+  await history.startHistory({ start: 'shown', name: 'Second look' });
   assert.match(await page.call('c6', 'b_inc'), /\[Cellucid: Since your last turn the person changed what is shown: the history shown is now "Second look" \(it was "[^"]+"\); no step is in effect there yet\./);
   // A record the tab kept that is not one is ignored (nothing told, no failure).
-  for (const key of stored.keys()) stored.set(key, '{"seen": {"tracker": 3}, "turns": []}');
+  for (const key of stored.keys()) stored.set(key, '{"seen": {"history": 3}, "turns": []}');
   page.calls.destroy();
   page = engine();
   assert.doesNotMatch(await page.call('c7', 'b_inc'), SINCE);
   page.calls.destroy();
+});
+
+test('each call goes to the tab the person used last: the first answer names its dataset, and the first from another tab says it is another, there and back, across a reload; the tab\'s own news stays told', async () => {
+  const { makePage } = await import('./history-fake-page.mjs');
+  const { plainSentence } = await import('../assets/js/app/actions/targets/names.js');
+  const { CONNECTION_SECONDS } = await import('../relay/pairing.js');
+  const mapStore = () => {
+    const kept = new Map();
+    return { kept, getItem: key => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value) };
+  };
+  // What every tab of the browser shares, and the time.
+  const shared = mapStore();
+  let now = 1_000;
+  /** A tab showing `name`; `reload` makes its engine anew, over what the tab and the browser kept. */
+  const tab = async name => {
+    const { dispatcher, history, step } = await makePage({ dataset: { id: name, name } });
+    const own = mapStore();
+    const results = new Map();
+    const engine = () => createAgentCalls({
+      actions: dispatcher, kind: 'connector', history: { current: () => history }, now: () => now,
+      seenStore: { get: own.getItem, set: own.setItem }, lastAnswers: createLastAnswers({ storage: shared, now: () => now }),
+      onResult: (id, result) => results.set(id, result),
+    });
+    let calls = engine();
+    let calling = 0;
+    return {
+      step,
+      reload() { calls.destroy(); calls = engine(); },
+      async call(connection = 'grant-1') {
+        const id = `c${++calling}`;
+        await calls.run({ id, tool: 'b_inc', args: {}, agent: 'Claude', connection: { id: connection, client: 'Claude', host: 'claude.ai', known: true } });
+        // What is said of the tab and of the history; not the person's settings.
+        return results.get(id).content.flatMap(item => plainSentence(item.text).split('\n')).filter(line => /^\[Cellucid: (?:The Cellucid tab|This answer|Since)/.test(line)).join('\n');
+      },
+      destroy: () => calls.destroy(),
+    };
+  };
+  const [a, b] = [await tab('Blood'), await tab('Lung')];
+  assert.match(await a.call(), /^\[Cellucid: The Cellucid tab that answers you shows the history "[^"]+" of the dataset "Blood"\.\]$/);
+  assert.equal(await a.call(), '', 'said once');
+  assert.match(await b.call(), /^\[Cellucid: This answer is from another tab than your last one: this tab shows the history "[^"]+" of the dataset "Lung"\./);
+  assert.equal(await b.call(), '', 'said once');
+  // Back in the first tab, where the person took a step meanwhile: both are told.
+  await a.step('cam.set', { v: 4 });
+  const back = await a.call();
+  assert.match(back, /This answer is from another tab than your last one: this tab shows the history "[^"]+" of the dataset "Blood"\./);
+  assert.match(back, /Since your last turn the history changed: The person's step "cam 4" is now in effect\./);
+  // A reload of the tab that answered last is no other tab; one of the other tab still is.
+  a.reload();
+  assert.equal(await a.call(), '');
+  b.reload();
+  assert.match(await b.call(), /another tab than your last one/);
+  // Another connection has its own last answer.
+  assert.match(await a.call('grant-2'), /^\[Cellucid: The Cellucid tab that answers you/);
+  // What the browser shares is which history answered, and no name; a connection as old as the relay ends it is let go.
+  const written = () => [...shared.kept.values()].join();
+  assert.doesNotMatch(written(), /Blood|Lung/);
+  assert.match(written(), /grant-1/);
+  now += CONNECTION_SECONDS * 1000 + 1;
+  await a.call('grant-2');
+  assert.doesNotMatch(written(), /grant-1/);
+  a.destroy();
+  b.destroy();
 });

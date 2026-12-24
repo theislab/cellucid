@@ -23,7 +23,9 @@
  * rewritten is the folder's own, and never touched.
  *
  * **The order, which is all that keeps the folder whole.** A Zarr reader
- * reads a missing chunk as the fill value, and a reader with consolidated
+ * reads a missing chunk as the fill value (the app's refuses one of an array
+ * that says all are stored, as every array written here does,
+ * `formats/zarr/every-chunk.js`), and a reader with consolidated
  * metadata sees only the nodes it lists (anndata, zarr-python, and the app,
  * `formats/zarr/open.js`); no browser moves a folder (a directory handle has
  * no `move()`), so nothing is staged. Every file rewritten, and every new
@@ -74,9 +76,11 @@
  * every document the save wrote as it wrote it), and every path it removes
  * must hold only the save's documents, as the journal records them; else
  * nothing is written, and the journal stays for the person to remove. If
- * the recovery changed a file the reader read (or undid what a listed
- * folder showed), the save stops there: the folder is to be opened again;
- * else it goes on. A save that fails or is cancelled finishes itself the
+ * the recovery wrote a file (or undid what a listed folder showed), what it
+ * changed is handed over (`onRecovered`), as for a save undone, and the save
+ * stops there: it was planned on the folder before the finish (what is the
+ * folder's own, what an earlier save wrote), so it is planned again on the
+ * folder as it is now, with no reopen; else it goes on. A save that fails or is cancelled finishes itself the
  * same way at once, where it can. A cancel is taken until the journal
  * records the commit's stage (`show`): from there every way on finishes the
  * save, so a cancel after it is not taken, and the save resolves whole; a
@@ -106,18 +110,17 @@ import { REPLACING_SUFFIX, folderStoreWriter } from '../../../formats/zarr/store
 import { jsonBytes } from '../../../formats/zarr/format-v2.js';
 import { v3ConsolidatedEntry } from '../../../formats/zarr/format-v3.js';
 import { parseJson } from '../../../formats/zarr/json.js';
+import { wholeBytes, wholeText } from '../../../formats/io/whole-bytes.js';
 import { ReadyElementWriter } from './ready-writer.js';
 import { IN_PLACE_ATTRIBUTE, prepareAnnDataElements, writeAnnDataElements } from './copy.js';
-import { ELEMENT_SLOTS, elementGroupPath, elementPath } from '../element-slots.js';
-import { elementOfKey, recordEntries } from '../../anndata-cellucid-metadata.js';
+import { ELEMENT_SLOTS, elementAtPath, elementGroupPath, elementPath } from '../element-slots.js';
+import { elementOfKey, recordEntries } from '../cellucid-records.js';
 import { isGroup } from '../../../formats/store.js';
 import { sha256Hex } from '../../../utils/sha256.js';
 import { throwIfAborted } from '../../../utils/abort.js';
 import { createOpaqueId } from '../../../utils/opaque-id.js';
 import { base64OfBytes, bytesOfBase64 } from '../../../utils/byte-text.js';
 import { isObjectRecord } from '../../../utils/exact-record.js';
-
-export { IN_PLACE_ATTRIBUTE };
 
 /** The journal of a save into a folder, at the store's root: a dot-file, which no Zarr reader takes for a node. */
 export const IN_PLACE_JOURNAL = '.cellucid-in-place.json';
@@ -132,26 +135,27 @@ const STAGES = Object.freeze(['hide', 'write', 'show', 'records']);
 const pastCommit = journal => STAGES.indexOf(journal.stage) > STAGES.indexOf('write');
 /** Why a folder that changed since it was read is not written into. */
 const CHANGED = 'The folder changed since it was opened; open it again to save into it.';
-/** Why a save that finished an interrupted one stops there. */
-const FINISHED = 'A save into this folder had been interrupted; it is finished now. Open the folder again to save into it.';
+/** Why a save that finished an interrupted one stops there (the reader took the finish in, `onRecovered`). */
+const FINISHED = 'A save into this folder had been interrupted; it is finished now, and the dataset shows the folder as it is. Save again to write this one.';
 
 /**
  * A save that stops before it writes, with why as a key (`code`) beside
- * the words: another tab is saving into the folder (`FOLDER_BUSY`), the
- * folder changed since it was read (`FOLDER_CHANGED`), it holds a path the
- * save would make though it does not list it (`FOLDER_HOLDS_UNLISTED`),
- * this save finished an interrupted one there (`SAVE_FINISHED`), the
+ * the words: another tab is saving into the folder (`folder-save-elsewhere`), the
+ * folder changed since it was read (`folder-changed`), it holds a path the
+ * save would make though it does not list it (`folder-holds-unlisted`),
+ * this save finished an interrupted one there (`folder-save-finished`; when the
+ * open dataset could not take what that changed, `save-folder-open-again`), the
  * folder changed after a save into it was interrupted, so that save is not
- * finished (`INTERRUPTED_CHANGED`), or the journal of an interrupted save is
- * one this Cellucid cannot read (`JOURNAL_UNREADABLE`) or of a save in
- * another Zarr format (`JOURNAL_OTHER_FORMAT`); or a save asked for what it never does:
- * to replace or remove an element that is the folder's own (`FOLDERS_OWN`),
- * to write a new element at a path the folder holds (`IN_FOLDER_ALREADY`),
+ * finished (`folder-changed-since-interrupted`), or the journal of an interrupted save is
+ * one this Cellucid cannot read (`folder-journal-unreadable`) or of a save in
+ * another Zarr format (`folder-journal-other-format`); or a save asked for what it never does:
+ * to replace or remove an element that is the folder's own (`folder-element-own`),
+ * to write a new element at a path the folder holds (`folder-element-there`),
  * to replace an element by one the dataset does not present
  * (`REPLACEMENT_NOT_PRESENTED`), or to add a column to a frame the folder
  * has not (`NO_FRAME`).
  *
- * @param {'FOLDER_BUSY'|'FOLDER_CHANGED'|'FOLDER_HOLDS_UNLISTED'|'SAVE_FINISHED'|'INTERRUPTED_CHANGED'|'JOURNAL_UNREADABLE'|'JOURNAL_OTHER_FORMAT'|'FOLDERS_OWN'|'IN_FOLDER_ALREADY'|'REPLACEMENT_NOT_PRESENTED'|'NO_FRAME'} code
+ * @param {'folder-save-elsewhere'|'folder-changed'|'folder-holds-unlisted'|'folder-save-finished'|'save-folder-open-again'|'folder-changed-since-interrupted'|'folder-journal-unreadable'|'folder-journal-other-format'|'folder-element-own'|'folder-element-there'|'REPLACEMENT_NOT_PRESENTED'|'NO_FRAME'} code
  * @param {string} words
  */
 const stopped = (code, words) => Object.assign(new Error(words), { code });
@@ -297,7 +301,7 @@ function indentOf(text) {
 async function documentOf(store, key) {
   const file = await store.file(key);
   if (file === null) return null;
-  const text = await file.text();
+  const text = await wholeText(file);
   return { file, text, value: parseJson(text, key), indent: indentOf(text) };
 }
 
@@ -409,12 +413,14 @@ async function recordFiles(path, value, version, indent) {
  */
 
 /**
- * @typedef {Object} InPlaceChanges - What a save undone changed of the folder (`writeInPlace`'s `onRecovered`), in
- *   the shape a save's result says it (`InPlaceResult`), so a reader takes either alike
- * @property {Array<{slot: string, key: string, modality: string|null}>} written - None: an undone save wrote nothing
+ * @typedef {Object} InPlaceChanges - What a recovery changed of the folder (`writeInPlace`'s `onRecovered`): a save
+ *   undone, or an interrupted one finished first; in the shape a save's result says it (`InPlaceResult`), so a
+ *   reader takes either alike
+ * @property {Array<{slot: string, key: string, modality: string|null}>} written - None: what an undone save wrote is
+ *   gone, and what a finished one wrote the folder presented as its own already
  * @property {Array<{slot: string, key: string, modality: string|null}>} replaced - None
- * @property {Array<{slot: string, key: string, modality: string|null}>} removed - The elements it hid that are gone
- *   (one whose removal began cannot be shown again)
+ * @property {Array<{slot: string, key: string, modality: string|null}>} removed - The elements the save hid that are
+ *   gone (one whose removal began cannot be shown again)
  * @property {Map<string, File>} files - Every file the save or its undoing rewrote that is there, by key below the
  *   store root, as it is now
  * @property {string[]} gone - Every path removed, below the store root
@@ -434,8 +440,9 @@ async function recordFiles(path, value, version, indent) {
  *   `read`: every file of the folder as the reader read it (its `File`, or its size and time), by key below the
  *   store root; `zarrFormat`: the folder's; `locks`: a lock manager (`navigator.locks`); `encode`, `inFlight`,
  *   `budgetBytes`, `slabBytes`, `readOptions`, `onProgress`: as a copy's (`copy.js`); `onRecovered`: told, before
- *   the save fails, what undoing it changed of the folder, where that changed anything (awaited, under the folder's
- *   lock; what it throws is passed over: the save's failure is what is thrown)
+ *   the save fails, what undoing it changed of the folder, where that changed anything, or what finishing an
+ *   interrupted save changed, before the save stops for it (`folder-save-finished`) (awaited, under the folder's lock;
+ *   what it throws is passed over: the save's failure is what is thrown)
  * @returns {Promise<InPlaceResult>}
  */
 export async function writeInPlace(source, folder, save, {
@@ -463,10 +470,10 @@ export async function writeInPlace(source, folder, save, {
   const request = requireSave(save);
   const lockName = `cellucid-in-place:${await folderDigest(read)}`;
   return locks.request(lockName, { ifAvailable: true }, async lock => {
-    if (lock === null) throw stopped('FOLDER_BUSY', 'Another tab is saving into this folder; save again once it is done.');
+    if (lock === null) throw stopped('folder-save-elsewhere', 'Another tab is saving into this folder; save again once it is done.');
     const context = { store, folder, format, read, signal, readOptions };
-    const finished = await finishInterrupted(context);
-    const planned = await planSave(source, context, request, { finishedEarlier: finished.earlier });
+    const finished = await finishInterrupted(context, onRecovered);
+    const planned = await planSave(source, context, request);
     const written = new Map();
     const gone = [];
     const journal = {
@@ -528,7 +535,7 @@ async function filesNow(store, keys) {
  * Remove the record of an interrupted save from the Zarr folder at
  * `folder` (`IN_PLACE_JOURNAL`), under the folder's lock as a save holds
  * it: the person's answer once that save cannot be finished
- * (`INTERRUPTED_CHANGED`), so the next save writes into the folder as it is
+ * (`folder-changed-since-interrupted`), so the next save writes into the folder as it is
  * now. Nothing else of the folder is touched.
  *
  * @param {FileSystemDirectoryHandle} folder - The store's root folder, granted read and write
@@ -543,7 +550,7 @@ export async function removeInterruptedRecord(folder, { read, locks = globalThis
   }
   const store = folderStoreWriter(folder);
   return locks.request(`cellucid-in-place:${await folderDigest(read)}`, { ifAvailable: true }, async lock => {
-    if (lock === null) throw stopped('FOLDER_BUSY', 'Another tab is saving into this folder; try again once it is done.');
+    if (lock === null) throw stopped('folder-save-elsewhere', 'Another tab is saving into this folder; try again once it is done.');
     await store.remove(IN_PLACE_JOURNAL + REPLACING_SUFFIX);
     if (await store.file(IN_PLACE_JOURNAL) === null) return false;
     await store.remove(IN_PLACE_JOURNAL);
@@ -606,10 +613,13 @@ function asRead(read, key, file) {
  * `column-order` while hidden and after, and how each of Cellucid's
  * records goes in.
  */
-async function planSave(source, context, request, { finishedEarlier }) {
+async function planSave(source, context, request) {
   const { store, folder, format, read, readOptions } = context;
-  /** The folder is not as read (`stopped`), after what of it is not, where that is said. */
-  const changed = (what = '') => (finishedEarlier ? stopped('SAVE_FINISHED', `${what}${FINISHED}`) : stopped('FOLDER_CHANGED', `${what}${CHANGED}`));
+  /**
+   * The folder is not as read (`stopped`), after what of it is not, where that is said: another program's change (a
+   * finish first that wrote anything stopped the save before, `finishInterrupted`).
+   */
+  const changed = (what = '') => stopped('folder-changed', `${what}${CHANGED}`);
   const checked = async key => {
     const document = await documentOf(store, key);
     if (document === null || !asRead(read, key, document.file)) throw changed();
@@ -643,7 +653,7 @@ async function planSave(source, context, request, { finishedEarlier }) {
     for (const other of format.nodeKeys(path)) if (read.has(other)) await checked(other);
     const mark = format.attributesOf(attributes.value)[IN_PLACE_ATTRIBUTE];
     if (markOf.get(key) !== element.id || mark !== element.id) {
-      throw stopped('FOLDERS_OWN', `${path} is the folder's own (no earlier save into it wrote it as this one names it, or another program rewrote it since), so it is never ${why}; a copy can.`);
+      throw stopped('folder-element-own', `${path} is the folder's own (no earlier save into it wrote it as this one names it, or another program rewrote it since), so it is never ${why}; a copy can.`);
     }
     // What replaces it is presented in its place (a mounted result), or a change gives it: never the folder's
     // own element read back, whose files are gone once it is hidden.
@@ -674,7 +684,7 @@ async function planSave(source, context, request, { finishedEarlier }) {
   // made since it was read (another tab's save into it, another program). Neither is written over.
   const refuseHeld = path => {
     if ([...read.keys()].some(key => within(key, path))) {
-      throw stopped('FOLDER_HOLDS_UNLISTED', `${path} is in the folder already, outside what the folder lists: a save into it never writes over what the folder holds; a copy can.`);
+      throw stopped('folder-holds-unlisted', `${path} is in the folder already, outside what the folder lists: a save into it never writes over what the folder holds; a copy can.`);
     }
     throw changed();
   };
@@ -706,7 +716,7 @@ async function planSave(source, context, request, { finishedEarlier }) {
     }
     if (replaced.has(inPlaceKey(element))) continue;
     if (holds(path) || await entryExists(folder, path)) {
-      throw stopped('IN_FOLDER_ALREADY', `${path} is in the folder already: a save into it adds new elements and replaces only its own.`);
+      throw stopped('folder-element-there', `${path} is in the folder already: a save into it adds new elements and replaces only its own.`);
     }
     const made = column ? [] : await makeGroupsAbove(path);
     if (made.length > 0) add.push(made[0]);
@@ -774,7 +784,7 @@ async function planSave(source, context, request, { finishedEarlier }) {
 
 /** The SHA-256 of a file's bytes, or of bytes in hand, as hex. */
 async function bytesDigest(bytes) {
-  return sha256Hex(bytes instanceof Uint8Array ? bytes : new Uint8Array(await bytes.arrayBuffer()));
+  return sha256Hex(bytes instanceof Uint8Array ? bytes : await wholeBytes(bytes));
 }
 
 /** A file of the folder, refused unless it is as the reader read it (`changed`: the error it is refused with). */
@@ -1114,14 +1124,14 @@ async function readJournal(store) {
   }
   let journal;
   try {
-    journal = parseJson(await file.text(), IN_PLACE_JOURNAL);
+    journal = parseJson(await wholeText(file), IN_PLACE_JOURNAL);
   } catch {
     journal = null;
   }
   if (!isObjectRecord(journal) || journal.cellucid !== JOURNAL_FORMAT || journal.version !== JOURNAL_VERSION ||
       typeof journal.stage !== 'string' || !STAGES.includes(journal.stage) ||
       !Array.isArray(journal.add) || !Array.isArray(journal.hide) || journal.frames === null || typeof journal.frames !== 'object') {
-    throw stopped('JOURNAL_UNREADABLE', `The folder holds ${IN_PLACE_JOURNAL}, the record of a save into it that this Cellucid cannot read; a newer Cellucid can finish that save.`);
+    throw stopped('folder-journal-unreadable', `The folder holds ${IN_PLACE_JOURNAL}, the record of a save into it that this Cellucid cannot read; a newer Cellucid can finish that save.`);
   }
   return journal;
 }
@@ -1131,23 +1141,43 @@ async function readJournal(store) {
  * `{earlier, gone}`: whether there was, and the paths of the folder as
  * the reader read it that are gone now. What it undoes of what the save added is
  * taken out of the files as read (a reader of the consolidated metadata
- * never saw it); a listed folder showed it, so the folder is to be read
- * again.
+ * never saw it). Where it wrote a file, or undid what a listed folder
+ * showed, the reader is told what changed (`onRecovered`, as for a save
+ * undone) and the save stops (`folder-save-finished`; `save-folder-open-again`
+ * when the reader could not take them): what it asks was planned on
+ * the folder before the finish, which may have made an element it writes
+ * the folder's, or an earlier save's mark another.
  */
-async function finishInterrupted(context) {
+async function finishInterrupted(context, onRecovered) {
   const journal = await readJournal(context.store);
   // None; or one made and never written, which reading it removed: gone from the folder the reader read.
   if (journal === null) return { earlier: false, gone: context.read.has(IN_PLACE_JOURNAL) ? [IN_PLACE_JOURNAL] : [] };
-  if (journal.zarr_format !== context.format.version) throw stopped('JOURNAL_OTHER_FORMAT', `The folder holds ${IN_PLACE_JOURNAL} of a save in another Zarr format, which this save cannot finish.`);
-  const { undone, rewritten } = await recover(context, journal);
-  // A document the reader read is another now, or a listed folder showed what is undone: the folder is read again.
-  if (rewritten.some(key => context.read.has(key)) ||
-      (!journal.consolidated && undone.some(path => declaringKeys(context.format, path).some(key => context.read.has(key))))) {
-    throw stopped('SAVE_FINISHED', FINISHED);
+  if (journal.zarr_format !== context.format.version) throw stopped('folder-journal-other-format', `The folder holds ${IN_PLACE_JOURNAL} of a save in another Zarr format, which this save cannot finish.`);
+  const { undone, rewritten, hidden, leftovers } = await recover(context, journal);
+  // The journal, what was undone and what a rewrite left are gone from the folder the reader read (`InPlaceResult.gone`).
+  const gone = [IN_PLACE_JOURNAL, ...undone, ...leftovers];
+  if (rewritten.length > 0 || (!journal.consolidated && undone.some(path => declaringKeys(context.format, path).some(key => context.read.has(key))))) {
+    if (onRecovered !== null) {
+      const changes = {
+        written: [],
+        replaced: [],
+        // What it hid that is gone, as an undone save says it: the page moves its views off these
+        // (`computed-data.js` `fileChanged`), so what it had added, which a result of the page may present, is not
+        // named; the reader names what of it left the dataset (`AnnDataReader.adoptFolderChanges`, from `gone`).
+        removed: hidden.map(elementAtPath).filter(element => element !== null),
+        files: await filesNow(context.store, rewritten),
+        gone,
+      };
+      try {
+        await onRecovered(changes);
+      } catch (error) {
+        throw Object.assign(stopped('save-folder-open-again', `A save into this folder had been interrupted; it is finished now, but the open dataset could not take the folder as it is (${error?.message ?? error}): open the folder again, then save.`), { cause: error });
+      }
+    }
+    throw stopped('folder-save-finished', FINISHED);
   }
-  context.read = new Map([...context.read].filter(([key]) => key !== IN_PLACE_JOURNAL && !undone.some(path => within(key, path))));
-  // The journal and what was undone are gone from the folder the reader read (`InPlaceResult.gone`).
-  return { earlier: true, gone: [IN_PLACE_JOURNAL, ...undone] };
+  context.read = new Map([...context.read].filter(([key]) => !gone.some(path => within(key, path))));
+  return { earlier: true, gone };
 }
 
 /**
@@ -1161,7 +1191,8 @@ async function finishInterrupted(context) {
  * may have written into it since. Returns the paths it removed while
  * undoing (`undone`: what the save added, what it hid), the files it
  * wrote (`rewritten`), and the paths the save hid that are gone, removed
- * by the save or by it (`hidden`: none once the save is past its commit).
+ * by the save or by it (`hidden`: none once the save is past its commit),
+ * and the files a rewrite left beside its own that it removed (`leftovers`).
  */
 async function recover(context, journal) {
   const { store, format } = context;
@@ -1183,9 +1214,10 @@ async function recover(context, journal) {
   await requireAsLeft(context, journal, { committed, kept, gone, orders });
 
   const written = new Map();
-  // What a rewrite left beside its file is never a node of the store.
+  // What a rewrite left beside its file is never a node of the store; a reader that listed the folder read it.
+  const leftovers = [];
   for (const key of [format.consolidatedKey, ...Object.keys(journal.frames).map(format.attributesKey), ...(journal.rewrites ?? []), IN_PLACE_JOURNAL]) {
-    await store.remove(key + REPLACING_SUFFIX);
+    if (await store.remove(key + REPLACING_SUFFIX)) leftovers.push(key + REPLACING_SUFFIX);
   }
   const undone = [];
   if (!committed) {
@@ -1209,7 +1241,7 @@ async function recover(context, journal) {
     await writeRecords(context, journal, written, []);
   }
   await store.remove(IN_PLACE_JOURNAL);
-  return { undone, rewritten: [...written.keys()], hidden: gone };
+  return { undone, rewritten: [...written.keys()], hidden: gone, leftovers };
 }
 
 /** The paths a save that passed its commit removed: those it hid and wrote no element at again. */
@@ -1239,7 +1271,7 @@ function removedAfterCommit(journal) {
 async function requireAsLeft(context, journal, { committed, kept, gone, orders }) {
   const { store, format, folder } = context;
   const refuse = what => {
-    throw stopped('INTERRUPTED_CHANGED', `The folder changed after a save into it was interrupted (${what}), so that save cannot be finished and nothing was written. `
+    throw stopped('folder-changed-since-interrupted', `The folder changed after a save into it was interrupted (${what}), so that save cannot be finished and nothing was written. `
       + `Save a copy instead, or remove the record of that save (${IN_PLACE_JOURNAL}) to save into the folder as it is now.`);
   };
   const sameList = (list, expected) => Array.isArray(list) && list.length === expected.length && list.every((name, index) => String(name) === expected[index]);

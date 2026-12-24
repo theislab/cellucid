@@ -7,7 +7,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { parseGeneText, resolveGenes } from '../assets/js/app/analysis/shared/gene-sets.js';
+import { parseGeneText } from '../assets/js/data/gene-sets/gene-set-files.js';
+import { resolveGenes } from '../assets/js/app/analysis/shared/gene-sets.js';
 
 test('a gene typed twice, or twice by case, is matched once', () => {
   assert.deepEqual(parseGeneText('CD3E, CD8A, CD3E'), ['CD3E', 'CD8A']);

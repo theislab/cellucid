@@ -9,7 +9,9 @@
  * - its code is in `DEFECT_FAMILIES`: a diagnostic that means a defect, or a
  *   JSDoc that says something untrue, whatever the typing style of the file, or
  * - its file is in a folder of `FULLY_CHECKED`, or is a module it names,
- *   where every diagnostic fails.
+ *   where every diagnostic fails, or
+ * - its file is a declaration file of the repository (`types/`): it holds
+ *   types alone, so every diagnostic of one is a type that is not true.
  *
  * Every other diagnostic is typing style in a folder that is not yet fully
  * checked: counted in the last line, and not a failure. There is no baseline
@@ -30,9 +32,11 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 import ts from 'typescript';
+
+import { wasStarted } from './lib/started.mjs';
 
 const posix = file => file.split(path.sep).join('/');
 
@@ -40,6 +44,8 @@ const REPOSITORY_ROOT = posix(path.resolve(path.dirname(fileURLToPath(import.met
 const SOURCE_FOLDER = 'assets/js';
 // Vendored code is read by the compiler (fflate is imported) and not checked.
 const VENDORED_FOLDER = 'assets/external';
+// So are the packages' own files, which the repository does not write.
+const PACKAGES_FOLDER = 'node_modules';
 
 /**
  * The codes that fail the check wherever they occur. This list only grows.
@@ -123,15 +129,21 @@ export const FULLY_CHECKED = Object.freeze([
   'app/agent/connect',
   'app/agent/providers',
   'app/agent/undo-turn-question.js',
+  'app/analysis/enrichment',
   'app/analysis/operations/worker-tasks.js',
   'app/analysis/options/analysis-rows.js',
+  'app/analysis/plots/plot-file.js',
+  'app/analysis/plots/plot-paper.js',
   'app/analysis/plots/plot-picture.js',
+  'app/analysis/plots/plot-view.js',
   'app/analysis/plots/plotly-density-bins.js',
   'app/analysis/plots/reference-lines.js',
   'app/analysis/plots/row-window.js',
   'app/analysis/plots/types/index.js',
+  'app/analysis/shared/analysis-records.js',
   'app/analysis/shared/analysis-result-checks.js',
   'app/analysis/shared/dendrogram-order.js',
+  'app/analysis/shared/plot-file-size.js',
   'app/analysis/shared/rank-genes-groups.js',
   'app/analysis/shared/signature-scores.js',
   'app/analysis/stats/pseudobulk.js',
@@ -151,6 +163,7 @@ export const FULLY_CHECKED = Object.freeze([
   'app/reads/pictures.js',
   'app/registries/user-defined-fields',
   'app/session/codecs',
+  'app/session/own-files.js',
   'app/session/session-figures.js',
   'app/state/actions',
   'app/state/core',
@@ -166,10 +179,12 @@ export const FULLY_CHECKED = Object.freeze([
   'app/ui/modules/empty-view.js',
   'app/ui/modules/figure-export/components/paga-figure.js',
   'app/ui/modules/paga-overlay-controls.js',
+  'app/ui/modules/split-by-control.js',
   'app/ui/modules/state/save-anndata-dialog.js',
   'app/worker-pool',
   'data/anndata/dendrogram-record.js',
   'data/anndata/element-slots.js',
+  'data/anndata/grouping-names.js',
   'data/anndata/paga-record.js',
   'data/anndata/reader',
   'data/anndata/reserved-names.js',
@@ -184,6 +199,7 @@ export const FULLY_CHECKED = Object.freeze([
   'data/field-key.js',
   'data/gene-sets',
   'data/kept',
+  'data/library',
   'data/obsm-column-fields.js',
   'data/sources/link-read-targets.js',
   'data/unplaced-cells.js',
@@ -201,17 +217,20 @@ export const FULLY_CHECKED = Object.freeze([
   'rendering/overlays/shared',
   'rendering/shaders',
   'rendering/stroke-gesture.js',
+  'utils/label-places.js',
   'utils/media-query.js',
   'utils/memory-database.js',
   'utils/next-frame.js',
   'utils/notices.js',
   'utils/page-leave.js',
   'utils/startup-step-deadline.js',
+  'utils/text-measure.js',
   'words',
   'workers',
 ]);
 
-const SYNTAX_ADVICE = 'A syntax error: the file does not parse as JavaScript.';
+const SYNTAX_ADVICE = 'A syntax error: the file does not parse.';
+const DECLARATION_ADVICE = 'A declaration file of the repository: every diagnostic fails here.';
 
 const underFolder = (file, folder) => file.startsWith(`${folder}/`);
 /** Whether `file` is covered by an entry of `FULLY_CHECKED`: a folder's subtree, or the module it names. */
@@ -225,6 +244,10 @@ function compilerOptionsOf(repositoryRoot) {
   if (parsed.errors.length > 0) {
     throw new Error(parsed.errors.map(error => ts.flattenDiagnosticMessageText(error.messageText, '\n')).join('\n'));
   }
+  // `skipLibCheck` (tsconfig.json) passes over every declaration file, the repository's own too: an import of a
+  // module that is gone, or two groups that disagree about a member, would go unseen there. Only the compiler's own
+  // libraries are skipped; a package's declarations are read and not reported (PACKAGES_FOLDER).
+  parsed.options = { ...parsed.options, skipLibCheck: false, skipDefaultLibCheck: true };
   return parsed;
 }
 
@@ -265,7 +288,7 @@ export function checkTypes({
   // An entry that names no file would be a check that checks nothing.
   for (const entry of fullyChecked) {
     if (!checkedFiles.some(file => coveredBy(file, `${sourceFolder}/${entry}`))) {
-      throw new Error(`FULLY_CHECKED names ${sourceFolder}/${entry}, which holds no checked .js file.`);
+      throw Object.assign(new Error(`FULLY_CHECKED names ${sourceFolder}/${entry}, which holds no checked .js file.`), { code: 'fully-checked-empty' });
     }
   }
   const fullFolderOf = file => fullyChecked.find(entry => coveredBy(file, `${sourceFolder}/${entry}`)) ?? null;
@@ -280,7 +303,7 @@ export function checkTypes({
   const collect = (diagnostics, syntactic) => {
     for (const diagnostic of diagnostics) {
       const file = diagnostic.file ? relative(posix(diagnostic.file.fileName)) : null;
-      if (!file || underFolder(file, VENDORED_FOLDER)) continue;
+      if (!file || underFolder(file, VENDORED_FOLDER) || underFolder(file, PACKAGES_FOLDER)) continue;
       const start = diagnostic.start ?? 0;
       const { line, character } = diagnostic.file.getLineAndCharacterOfPosition(start);
       const fullFolder = fullFolderOf(file);
@@ -289,7 +312,7 @@ export function checkTypes({
         : DEFECT_ADVICE.get(diagnostic.code)
           ?? (fullFolder
             ? `${fullFolder} is fully checked (scripts/check-types.mjs, FULLY_CHECKED): every diagnostic fails here.`
-            : null);
+            : diagnostic.file.isDeclarationFile ? DECLARATION_ADVICE : null);
       const entry = {
         file,
         line: line + 1,
@@ -368,4 +391,4 @@ function main(argv) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv.slice(2));
+if (wasStarted(import.meta)) main(process.argv.slice(2));

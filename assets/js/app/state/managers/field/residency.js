@@ -35,16 +35,13 @@
  */
 
 import { residencyBudgetBytes } from '../../../../data/memory-budget.js';
-import { columnFormOf, noteColumnForm } from '../../../../data/column-forms.js';
+import { cellsReadOf, columnFormOf, noteCellsRead, noteColumnForm } from '../../../../data/column-forms.js';
 import { allocateTypedArray } from '../../../../utils/large-arrays.js';
+import { fieldIdentity, isModalityFeature } from '../../../utils/field-identity.js';
 import { hasCategoryFilter, hasOutlierFilter, hasRangeFilter } from '../filter-manager.js';
+import { datasetFieldCount } from './genes-read.js';
 
 const FIELD_ARRAY_KEYS = Object.freeze(['values', 'codes', 'outlierQuantiles']);
-
-/** The residency key a field is cached under (see field/loading.js). */
-function fieldCacheKey(field, fieldIndex) {
-  return field._originalKey || field.key || String(fieldIndex);
-}
 
 function viewsOf(state) {
   const views = [state];
@@ -65,7 +62,7 @@ function viewsOf(state) {
  * Whether a field carries a filter in some state (enabled or not): its arrays
  * stay, since every filter applies whatever is colored.
  */
-function hasFilterState(field) {
+export function hasFilterState(field) {
   // A deleted field's filter applies again when the field comes back.
   const kept = field._isDeleted === true ? { ...field, _isDeleted: false } : field;
   return kept.kind === 'category' ? hasCategoryFilter(kept) || hasOutlierFilter(kept) : hasRangeFilter(kept);
@@ -82,58 +79,51 @@ function holdsOnlyCopy(field) {
 }
 
 /**
- * Each inventory's fields by cache key, made once per fields array and kept
- * while its length is the same: an inventory only ever grows by appending
- * (`push`) or is replaced whole, and a field's cache key never changes (a
- * rename keeps the first key as `_originalKey`). The residency questions are
- * asked on every memory report (each worker report, each working-set change),
- * so they look up the few cached keys here instead of walking every gene.
+ * Where a dataset's own fields are by what each is (`fieldIdentity`), made
+ * once per field list and kept while it has as many of them. Every view's
+ * copy of a gene list has its genes at the same places, so theirs is one,
+ * kept by the record they share (`genes-read.js`). The residency questions
+ * are asked on every memory report (each worker report, each working-set
+ * change), so they look up the few cached keys here instead of walking every
+ * gene.
  *
- * @type {WeakMap<object[], {length: number, positions: Map<string, number|number[]>, aliases: number[]}>}
+ * @type {WeakMap<object, {length: number, positions: Map<string, number>}>}
  */
 const inventoryIndexes = new WeakMap();
 
-function inventoryIndex(fields) {
-  const known = inventoryIndexes.get(fields);
-  if (known !== undefined && known.length === fields.length) return known;
-  const positions = new Map();
-  const aliases = [];
-  for (let index = 0; index < fields.length; index++) {
-    const field = fields[index];
-    if (field === null || typeof field !== 'object') continue;
-    const key = fieldCacheKey(field, index);
-    const at = positions.get(key);
-    if (at === undefined) positions.set(key, index);
-    else if (typeof at === 'number') positions.set(key, [at, index]);
-    else at.push(index);
-    // A user-defined field may share its source's arrays (`_sourceField`).
-    if (Object.hasOwn(field, '_sourceField')) aliases.push(index);
-  }
-  const made = { length: fields.length, positions, aliases };
-  inventoryIndexes.set(fields, made);
-  return made;
-}
+const indexOwnerOf = inventory => inventory.genesRead ?? inventory.fields;
 
-function keyedAt(fields, position, key) {
-  const field = fields[position];
-  return field !== null && typeof field === 'object' && fieldCacheKey(field, position) === key;
+function inventoryIndex(inventory) {
+  const { fields } = inventory;
+  const length = datasetFieldCount(fields);
+  const known = inventoryIndexes.get(indexOwnerOf(inventory));
+  if (known !== undefined && known.length === length) return known.positions;
+  const positions = new Map();
+  for (let index = 0; index < length; index++) {
+    const field = fields[index];
+    if (field !== null && typeof field === 'object') positions.set(fieldIdentity(field), index);
+  }
+  inventoryIndexes.set(indexOwnerOf(inventory), { length, positions });
+  return positions;
 }
 
 /**
- * Where the fields cached under `key` sit in `fields`, checked against the
- * fields themselves: an index that no longer matches is made again.
+ * The field cached under `key` in a view's list (undefined: none), the
+ * dataset's or one that follows them, checked against the field itself: an
+ * index that no longer matches is made again.
  *
- * @param {object[]} fields
+ * @param {{fields: object[]}} inventory
  * @param {string} key
- * @returns {number[]}
+ * @returns {object|undefined}
  */
-function positionsOf(fields, key) {
-  let at = inventoryIndex(fields).positions.get(key);
-  const list = at => (at === undefined ? [] : typeof at === 'number' ? [at] : at);
-  if (list(at).every(position => keyedAt(fields, position, key))) return list(at);
-  inventoryIndexes.delete(fields);
-  at = inventoryIndex(fields).positions.get(key);
-  return list(at);
+function cachedField(inventory, key) {
+  const { fields } = inventory;
+  const is = field => field !== null && typeof field === 'object' && fieldIdentity(field) === key;
+  const at = inventoryIndex(inventory).get(key);
+  if (at === undefined) return fields.slice(datasetFieldCount(fields)).find(is);
+  if (is(fields[at])) return fields[at];
+  inventoryIndexes.delete(indexOwnerOf(inventory));
+  return fields[inventoryIndex(inventory).get(key)];
 }
 
 /**
@@ -151,30 +141,26 @@ function keysInUse(state, caches) {
   const inUse = { obs: new Set(), var: new Set() };
   for (const view of viewsOf(state)) {
     for (const [source, cache] of caches) {
-      const fields = (source === 'obs' ? view.obsData : view.varData)?.fields;
+      const inventory = source === 'obs' ? view.obsData : view.varData;
+      const fields = inventory?.fields;
       if (!Array.isArray(fields)) continue;
       const used = inUse[source];
       const activeIndex = view.activeFieldSource === source
         ? (source === 'obs' ? view.activeFieldIndex : view.activeVarFieldIndex)
         : -1;
       const active = Number.isInteger(activeIndex) && activeIndex >= 0 ? fields[activeIndex] : undefined;
-      if (active !== null && typeof active === 'object') used.add(fieldCacheKey(active, activeIndex));
-      for (const position of inventoryIndex(fields).aliases) {
-        const field = fields[position];
-        if (field === null || typeof field !== 'object') continue;
-        // A user-defined alias shares its source's arrays.
-        const sourceKey = field._sourceField?.sourceKey;
-        if (field.loaded === true && typeof sourceKey === 'string') used.add(sourceKey);
+      if (active !== null && typeof active === 'object') used.add(fieldIdentity(active));
+      for (const field of fields.slice(datasetFieldCount(fields))) {
+        // A copy of a file's column or gene shares its source's arrays, and a category made from one labels cells
+        // opened later from them (`open-cells.js`): a source is read from the file, and its name is its key here. A
+        // feature of another modality has arrays of its own.
+        const { sourceKey, kind } = (isModalityFeature(field) ? null : field._sourceField) ?? {};
+        if (field.loaded === true && typeof sourceKey === 'string') (kind === 'gene-expression' ? inUse.var : used).add(sourceKey);
       }
       for (const key of cache.keys()) {
         if (used.has(key)) continue;
-        for (const position of positionsOf(fields, key)) {
-          const field = fields[position];
-          if (field._loadingPromise || hasFilterState(field) || holdsOnlyCopy(field)) {
-            used.add(key);
-            break;
-          }
-        }
+        const field = cachedField(inventory, key);
+        if (field !== undefined && (field._loadingPromise || hasFilterState(field) || holdsOnlyCopy(field))) used.add(key);
       }
     }
   }
@@ -207,18 +193,18 @@ export function compactedColumn(entry) {
   column.fill(Number.NaN, form.readRows);
   const { indices, values } = form;
   for (let k = 0; k < indices.length; k++) column[indices[k]] = values[k];
+  if (entry.cellsRead !== null) noteCellsRead(column, entry.cellsRead);
   return noteColumnForm(column, form);
 }
 
 function releaseField(state, source, cacheKey) {
   for (const view of viewsOf(state)) {
-    const fields = (source === 'obs' ? view.obsData : view.varData)?.fields;
-    if (!Array.isArray(fields)) continue;
-    for (const position of positionsOf(fields, cacheKey)) {
-      const field = fields[position];
-      for (const key of FIELD_ARRAY_KEYS) delete field[key];
-      field.loaded = false;
-    }
+    const inventory = source === 'obs' ? view.obsData : view.varData;
+    if (!Array.isArray(inventory?.fields)) continue;
+    const field = cachedField(inventory, cacheKey);
+    if (field === undefined) continue;
+    for (const key of FIELD_ARRAY_KEYS) delete field[key];
+    field.loaded = false;
   }
 }
 
@@ -317,7 +303,7 @@ export function releaseInactiveFieldsOverBudget(
     if (form === null || entry.codes !== undefined || entry.outlierQuantiles !== undefined) continue;
     const column = entry.values.buffer;
     if (!candidate.buffers.includes(column)) continue;
-    candidate.cache.set(candidate.key, { form });
+    candidate.cache.set(candidate.key, { form, cellsRead: cellsReadOf(entry.values) });
     releaseField(state, candidate.source, candidate.key);
     candidate.buffers = candidate.buffers.filter(buffer => buffer !== column);
     if (counted.delete(column)) {
@@ -339,6 +325,23 @@ export function releaseInactiveFieldsOverBudget(
     }
   }
   return released;
+}
+
+/**
+ * Let go of every gene no view shows, filters by or copies: what was read of
+ * them is not what the file answers now. Each is read again when it is next
+ * chosen. `formsOnly`: of those kept as their sparse form alone.
+ *
+ * @param {object} state - DataState
+ * @param {{formsOnly?: boolean}} [options]
+ */
+export function releaseInactiveGenes(state, { formsOnly = false } = {}) {
+  for (const { source, cache, key } of inactiveFields(state).candidates) {
+    if (source !== 'var' || (formsOnly && !cache.get(key)?.form)) continue;
+    cache.delete(key);
+    state._fieldUseOrder?.delete(`var\u0000${key}`);
+    releaseField(state, 'var', key);
+  }
 }
 
 /**

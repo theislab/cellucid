@@ -6,8 +6,8 @@
  * action catalog, the agents' tools, the history model, the input-format
  * registry, the structures of computed elements, the names scanpy and scater
  * give what Cellucid writes, the viewer protocol, the conformance fixtures,
- * the golden history, the older AnnData layouts) is
- * one file with its home in this
+ * the golden history, the older AnnData layouts), where the sites count
+ * their visitors, and the product's picture, is one file with its home in this
  * repository and a copy in each package that reads it. Nothing pins a digest
  * of one. Three things keep them the same:
  *
@@ -41,12 +41,13 @@ import { fileURLToPath } from 'node:url';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-/** Each sibling repository a shared file lives in or is copied to, or a contract reads, and the variable that says where it is. */
+/** Each sibling repository a shared file lives in or is copied to, a contract reads, or a map names files of, and the variable that says where it is. */
 export const SIBLING_REPOSITORIES = Object.freeze({
   'cellucid-python': 'CELLUCID_PYTHON_ROOT',
   'cellucid-r': 'CELLUCID_R_ROOT',
   'cellucid-annotation': 'CELLUCID_ANNOTATION_ROOT',
   'cellucid-datasets': 'CELLUCID_DATASETS_ROOT',
+  'cellucid-library': 'CELLUCID_LIBRARY_ROOT',
 });
 
 const PYTHON_FIXTURES = 'tests/fixtures';
@@ -97,6 +98,8 @@ export const SHARED_FILES = Object.freeze([
   shipped('computed-structures.json', 'scripts/generate-protocol-documents.mjs'),
   // A Marker genes result's test and correction in scanpy's words: the packages write uns['rank_genes_groups'] by it.
   shipped('rank-genes-groups-names.json', 'scripts/generate-protocol-documents.mjs'),
+  // The names of an enrichment's record: the packages write uns['enrichment'] by it.
+  shipped('enrichment-record.json', 'scripts/generate-protocol-documents.mjs'),
   // The reducedDim names scater gives each embedding and diffusion map, and which column names say only a column's
   // place: cellucid-r reads and writes a SingleCellExperiment's by it; both packages tell a table from an embedding by it.
   shared('tests/fixtures/reduced-dim-names.json', 'scripts/generate-protocol-documents.mjs', {
@@ -104,12 +107,22 @@ export const SHARED_FILES = Object.freeze([
     'cellucid-r': 'inst/reduced_dim_names.json',
   }),
   fixture('viewer-protocol.json', 'scripts/generate-protocol-documents.mjs'),
+  // A tool found by words and called by its name: the ranking and the reading of a call all three share.
+  fixture('find-tools.json'),
   // The name rule of an obsm column field: the packages check and read a field the viewer names so by it.
   fixture('obsm-column-fields.json', 'scripts/generate-protocol-documents.mjs'),
+  // What a modality measures, by its name, and which obsm tables are one: the packages name an AnnData's proteins by it.
+  fixture('modality-roles.json', 'scripts/generate-protocol-documents.mjs'),
   fixture('category-default-colors.json', 'scripts/generate-category-default-colors.mjs'),
   fixture('data-mapping-conformance.json'),
+  // What every writer says an expression matrix's first cells add up to.
+  fixture('cell-totals-conformance.json'),
+  // Which matrices are taken as counts, whole or estimated, and so may have a column of totals named for their cells.
+  fixture('estimated-counts-conformance.json'),
   fixture('subsample-conformance.json'),
   fixture('latent-outlier-conformance.json'),
+  // Damaged session files every reader refuses, each by the code of the rule it breaks.
+  fixture('session-refusal-conformance.json'),
   fixture('gene-sets.gmt'),
   fixture('obs-columns.csv'),
   // What the analyses' result codec encodes each value as: the packages' decoders give each value back.
@@ -118,6 +131,14 @@ export const SHARED_FILES = Object.freeze([
   fixture('computed-folded-row.json', 'scripts/generate-history-golden.mjs'),
   // A cell and cells a computed result names, and the row and names every writer writes of them.
   fixture('computed-cell-refs.json', 'scripts/generate-history-golden.mjs'),
+  // A table that names a labeling's categories, as a session carries it, written and with them renamed.
+  fixture('computed-table.json', 'scripts/generate-history-golden.mjs'),
+  // Gene programs a person named, in the two tables a result keeps of them, through one apply after another.
+  fixture('computed-column-names.json', 'scripts/generate-history-golden.mjs'),
+  // Where Google Analytics runs, and what it may collect: the documentation's pages load it as the app's page does.
+  shared('assets/js/app/ui/core/ga-init.js', null, { 'cellucid-python': 'docs/_static/ga-init.js' }),
+  // Cellucid's picture in the AI apps' lists: the plugin and the Claude Desktop extension carry it.
+  shared('assets/img/android-chrome-512x512.png', null, { 'cellucid-python': 'agent-plugin/.claude-plugin/icon.png' }),
   // The golden history: both packages read the three files; cellucid-r also ships the session as its help pages' example.
   shared('tests/fixtures/history-golden.cellucid-session', GOLDEN, {
     'cellucid-python': `${PYTHON_FIXTURES}/history_golden/history_golden.cellucid-session`,
@@ -131,7 +152,7 @@ export const SHARED_FILES = Object.freeze([
     'cellucid-python': `${PYTHON_FIXTURES}/history_golden/history_golden_state.cellucid-session`,
     'cellucid-r': `${R_FIXTURES}/history_golden/history_golden_state.cellucid-session`,
   }),
-  // The MuData golden: a tracker on two modalities, applied onto a MuData, an SCE with an altExp and a Seurat object.
+  // The MuData golden: a history on two modalities, applied onto a MuData, an SCE with an altExp and a Seurat object.
   shared('tests/fixtures/history-golden-mudata.cellucid-session', GOLDEN, {
     'cellucid-python': `${PYTHON_FIXTURES}/history_golden/history_golden_mudata.cellucid-session`,
     'cellucid-r': `${R_FIXTURES}/history_golden/history_golden_mudata.cellucid-session`,
@@ -148,6 +169,15 @@ export const SHARED_FILES = Object.freeze([
   shared('tests/fixtures/history-golden-categoricals.expected.json', GOLDEN, {
     'cellucid-python': `${PYTHON_FIXTURES}/history_golden/history_golden_categoricals.expected.json`,
     'cellucid-r': `${R_FIXTURES}/history_golden/history_golden_categoricals.expected.json`,
+  }),
+  // The names golden: steps applied one after another to an object that holds the names of the applies before.
+  shared('tests/fixtures/history-golden-names.cellucid-session', GOLDEN, {
+    'cellucid-python': `${PYTHON_FIXTURES}/history_golden/history_golden_names.cellucid-session`,
+    'cellucid-r': `${R_FIXTURES}/history_golden/history_golden_names.cellucid-session`,
+  }),
+  shared('tests/fixtures/history-golden-names.expected.json', GOLDEN, {
+    'cellucid-python': `${PYTHON_FIXTURES}/history_golden/history_golden_names.expected.json`,
+    'cellucid-r': `${R_FIXTURES}/history_golden/history_golden_names.expected.json`,
   }),
   // The round-trip case table reads the goldens above, so it is made after them.
   fixture('anndata-round-trip.json', 'scripts/generate-round-trip-cases.mjs'),
@@ -182,12 +212,19 @@ export const PACKAGE_SHARED_FILES = Object.freeze([
   packageShared(`${PYTHON_FIXTURES}/local_agents.json`, `${R_FIXTURES}/local_agents.json`),
   // Which answers of the two packages' servers carry the cross-origin isolation headers.
   packageShared(`${PYTHON_FIXTURES}/isolation_headers_conformance.json`, `${R_FIXTURES}/isolation_headers_conformance.json`),
+  // The address of the web app the tests of both packages start from, and the folder both keep the app in.
+  packageShared('tests/_web_site.py', 'tests/testthat/python/web_site.py'),
+  packageShared(`${PYTHON_FIXTURES}/web_app_kept.json`, `${R_FIXTURES}/web_app_kept.json`),
   // `T E - E` of a transition matrix, as both packages compute it.
   packageShared(`${PYTHON_FIXTURES}/transition_drift_conformance.json`, `${R_FIXTURES}/transition_drift_conformance.json`),
   // The harness both packages run against each other's MuData stores.
   packageShared('tests/cross_writer_mudata.py', 'tests/testthat/python/cross_writer_mudata.py'),
   // The reason codes of the notes prepare() and cellucid_prepare() say.
   packageShared('src/cellucid/prepare_note_reasons.json', 'inst/prepare_note_reasons.json'),
+  // The codes of the viewer protocol's rules only the packages check, beside the web app's (viewer-protocol.json).
+  packageShared(`${PYTHON_FIXTURES}/refusal_codes.json`, `${R_FIXTURES}/refusal_codes.json`),
+  // Events no package reads, and the code both refuse each by.
+  packageShared(`${PYTHON_FIXTURES}/viewer_event_refusals.json`, `${R_FIXTURES}/viewer_event_refusals.json`),
 ]);
 
 /**

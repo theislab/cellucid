@@ -91,9 +91,10 @@ What is written for each:
     held to), and its first steps (layouts after 1, 2, 3 and 10 iterations,
     each run from the start).
 
-Offline only; nothing at test time imports it. Every run is on one thread,
-so a part writes the same bytes each time on the platform the lock was
-resolved on. From the repository root::
+It runs only on the references' platform (``scripts/lib/reference_platform.py``
+says which, why, and what to do on another machine).
+
+Offline only; nothing at test time imports it. From the repository root::
 
     python scripts/generate-embedding-reference.py                         # write embedding.json
     python scripts/generate-embedding-reference.py --forceatlas2           # write forceatlas2.json
@@ -108,21 +109,16 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
-import os
 import sys
 import warnings
 from importlib.metadata import version
 from pathlib import Path
 
-# One thread everywhere, set before numpy loads: the searches, the layouts and the kernel sums then do not depend on
-# how a sum is split across threads.
-for _name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
-              "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS", "NUMBA_NUM_THREADS"):
-    os.environ[_name] = "1"
-
-import numpy as np  # noqa: E402
-import pandas as pd  # noqa: E402
-import scipy.sparse as sp  # noqa: E402
+import numpy as np
+import pandas as pd
+import scipy.sparse as sp
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import reference_platform  # noqa: E402  (the one platform these bytes hold on)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -603,6 +599,7 @@ def write_forceatlas2(target: Path) -> list[str]:
 
 
 def main() -> int:
+    reference_platform.hold(__file__)
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--forceatlas2", action="store_true",
                         help="write forceatlas2.json (in the palantir-ref environment) instead of embedding.json")

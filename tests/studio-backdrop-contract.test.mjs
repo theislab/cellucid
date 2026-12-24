@@ -29,7 +29,7 @@ import {
   studioMarkStrength,
   studioSurfacePlanarity,
 } from '../assets/js/rendering/studio-backdrop.js';
-import { STUDIO_FS_SOURCE } from '../assets/js/rendering/shaders/studio-shaders.js';
+import { STUDIO_FS_SOURCES } from '../assets/js/rendering/shaders/studio-shaders.js';
 import {
   buildReferenceGridModel,
   drawCanvasReferenceGrid,
@@ -121,6 +121,7 @@ function paneRenderState({ eye, target = [0, 0, 0], up = [0, 1, 0], planarity, p
     viewMatrix: Float32Array.from(view),
     viewportHeight: VIEWPORT.height,
     viewportWidth: VIEWPORT.width,
+    coveredLeft: 0,
   };
 }
 
@@ -321,7 +322,7 @@ test('the pool lies under the data and disappears from below the floor', () => {
 
 test('the shader is generated from the constant table', () => {
   // Each constant of the shader, evaluated, is the table's value.
-  const constant = name => glslFloatDeclaration(STUDIO_FS_SOURCE, name, {});
+  const constant = name => glslFloatDeclaration(STUDIO_FS_SOURCES.both, name, {});
   assert.equal(constant('LATTICE_RATIO'), STUDIO_LATTICE.ratio);
   assert.equal(constant('FLOOR_MIN_CELL_CSS'), STUDIO_SURFACES.floor.minCellCssPx);
   assert.equal(constant('BACKDROP_MIN_CELL_CSS'), STUDIO_SURFACES.backdrop.minCellCssPx);
@@ -331,35 +332,49 @@ test('the shader is generated from the constant table', () => {
   assert.equal(constant('FLOOR_MAX_SPACING'), STUDIO_SURFACES.floor.maxFamilySpacing);
 
   // Derivatives are taken before any branch, in uniform control flow.
-  const main = STUDIO_FS_SOURCE.slice(STUDIO_FS_SOURCE.indexOf('void main()'));
+  const main = STUDIO_FS_SOURCES.both.slice(STUDIO_FS_SOURCES.both.indexOf('void main()'));
   assert.ok(main.lastIndexOf('dFdy(') < main.indexOf('if ('));
 });
 
-test('the viewer sets every uniform the studio shader declares, and none it does not', async t => {
+test('a pane draws with the program of the surfaces it shows, every uniform of its shader set and no other', async t => {
   const harness = await viewerInNode(t);
   const { viewer, context } = harness;
   harness.publishCells(500, 3);
   viewer.setBackground('studio');
   viewer.start();
   harness.frame();
+  // The surfaces of the backdrop's last draw, from the source its program was linked from.
+  const surfacesDrawn = () => {
+    const shown = Object.entries(STUDIO_FS_SOURCES);
+    const from = context.calls.findLastIndex(([name, of]) => name === 'useProgram'
+      && shown.some(([, source]) => context.programSources(of).includes(source)));
+    assert.ok(from >= 0, 'a studio program is used');
+    const program = context.calls[from][1];
+    const declared = [...new Set(context.programSources(program)
+      .flatMap(source => [...source.matchAll(/^uniform \w+ (u_[A-Za-z]+);/gm)].map(match => match[1])))].sort();
+    const requested = context.calls
+      .filter(([name, of]) => name === 'getUniformLocation' && of === program)
+      .map(([, , uniform]) => uniform);
+    assert.deepEqual([...new Set(requested)].sort(), declared);
+    const drawn = context.calls.slice(from).findIndex(([name]) => name.startsWith('draw'));
+    assert.ok(drawn > 0, 'the backdrop is drawn');
+    const written = new Set(context.calls.slice(from, from + drawn)
+      .filter(([name, location]) => name.startsWith('uniform') && location?.program === program)
+      .map(([, location]) => location.name));
+    // The pool of ink belongs to the floor: where it is not drawn, its strength of 0 says so.
+    const surfaces = shown.find(([, source]) => context.programSources(program).includes(source))[0];
+    const pool = surfaces === 'backdrop' ? ['u_poolCenter', 'u_poolInverse'] : [];
+    assert.deepEqual([...written, ...pool].sort(), declared);
+    return surfaces;
+  };
   harness.frame();
-  const program = [...context.live].find(handle => handle.kind === 'Program'
-    && context.programSources(handle).includes(STUDIO_FS_SOURCE));
-  assert.ok(program, 'the studio program is linked from its shaders');
-  const declared = context.programSources(program)
-    .flatMap(source => [...source.matchAll(/^uniform \w+ (u_[A-Za-z]+);/gm)].map(match => match[1]));
-  const requested = context.calls
-    .filter(([name, of]) => name === 'getUniformLocation' && of === program)
-    .map(([, , uniform]) => uniform);
-  assert.deepEqual([...new Set(requested)].sort(), [...new Set(declared)].sort());
-  // A frame on the studio background writes each of them before its draw.
-  const from = context.calls.findLastIndex(([name, of]) => name === 'useProgram' && of === program);
-  const drawn = context.calls.slice(from).findIndex(([name]) => name.startsWith('draw'));
-  assert.ok(from >= 0 && drawn > 0, 'the backdrop is drawn');
-  const written = new Set(context.calls.slice(from, from + drawn)
-    .filter(([name, location]) => name.startsWith('uniform') && location?.program === program)
-    .map(([, location]) => location.name));
-  assert.deepEqual([...written].sort(), [...new Set(declared)].sort());
+  assert.equal(surfacesDrawn(), 'floor');
+  // Drawn flat, the view crossfades from the floor to the dot surface.
+  viewer.setNavigationMode('planar');
+  harness.frame();
+  assert.equal(surfacesDrawn(), 'both');
+  harness.frame(1000);
+  assert.equal(surfacesDrawn(), 'backdrop');
 });
 
 test('palette surfaces are exact 8-bit colors and the dark stage is a neutral charcoal below Grid (dark)', () => {
@@ -465,7 +480,7 @@ test('SVG and Canvas2D draw the same studio backdrop', () => {
   assert.equal((svg.match(/<linearGradient id="reference_layer_3-rule-/g) ?? []).length, built.segments.length);
   assert.equal((svg.match(/<radialGradient id="reference_layer_3-tone-/g) ?? []).length, built.gradients.length);
   assert.equal((svg.match(/<circle /g) ?? []).length, built.dots.length);
-  assert.throws(() => renderSvgReferenceGrid(built, '3bad'), /element-id prefix/);
+  assert.throws(() => renderSvgReferenceGrid(built, '3bad'), { code: 'studio-backdrop-prefix' });
 
   const calls = { stroke: 0, fill: 0, linear: 0, radial: 0 };
   const gradient = { addColorStop() {} };
@@ -504,6 +519,7 @@ test('a flat pane seen at a grazing angle exports each visible dot once, with no
         viewMatrix: Float32Array.from(view),
         viewportHeight: VIEWPORT.height,
         viewportWidth: VIEWPORT.width,
+        coveredLeft: 0,
       },
     });
     assert.ok(built.dots.length > 0, `dots at ${degrees}°`);

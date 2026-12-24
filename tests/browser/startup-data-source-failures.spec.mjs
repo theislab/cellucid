@@ -28,11 +28,13 @@ const GOOD_DATASET = Object.freeze({
   id: 'synthetic-cell-types-2d',
   name: 'Synthetic cell-type islands — 2D',
   cells: 72,
+  dimensions: [2],
 });
 const OTHER_DATASET = Object.freeze({
   id: 'synthetic-development-3d',
   name: 'Synthetic branching development — 3D',
   cells: 96,
+  dimensions: [3],
 });
 
 function catalogUrl(baseUrl, datasetId) {
@@ -63,9 +65,9 @@ test('an offline dataset switch explains itself and stays on screen', async ({
   });
   await dismissWelcome(page);
   await expect(page.locator('#dataset-name')).toHaveText(GOOD_DATASET.name);
-  // The first opening and the samples' listing are over before the link goes
-  // (`goOffline`): a read of either still under way would fail offline on its
-  // own and say so beside the switch's failure.
+  // The first opening is over before the link goes (`goOffline`): a read of
+  // it still under way would fail offline on its own and say so beside the
+  // switch's failure.
   await goOffline(context);
   await page.locator('#dataset-select').selectOption(
     optionValue(OTHER_DATASET.id),
@@ -135,9 +137,8 @@ async function serveDamagedCatalog(page, base) {
         body: JSON.stringify({
           schema: 2,
           default: OTHER_DATASET.id,
-          datasets: [...files.keys()].map(file => ({
-            id: file.replace(/\.zarr\.zip$/, ''),
-            path: file,
+          datasets: [GOOD_DATASET, OTHER_DATASET].map(({ id, name, cells, dimensions }) => ({
+            id, name, path: `${id}.zarr.zip`, cells, dimensions,
           })),
         }),
       });
@@ -156,11 +157,7 @@ test('a damaged dataset leads with the dataset, not the file', async ({
   });
   await dismissWelcome(page);
   await expect(page.locator('#dataset-name')).toHaveText(OTHER_DATASET.name);
-  // The samples' listing reads their files once the first view has settled
-  // (`holdListingUntil`); until it has, the picker (and so the failure) can
-  // name the damaged sample only by its file. A switch made while the listing
-  // still reads keeps its notice when the listing settles: the contract test
-  // "a listing that settles after a failed switch keeps the switch's notice".
+  // Listed by what its catalog says of it: no file is read for the list.
   await expect(page.locator(`#dataset-select option[value="${optionValue(GOOD_DATASET.id)}"]`))
     .toHaveText(new RegExp(`${GOOD_DATASET.cells} cells`));
 

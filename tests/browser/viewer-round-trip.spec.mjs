@@ -3,10 +3,11 @@
  * viewer: Python pushes a column, a score and a gene set and highlights cells
  * by obs name; the viewer -- a subsample of 5 of the dataset's 6 cells -- adds
  * them as fields, a gene set and a highlight group, a person draws a lasso
- * and makes a label field, a computation lands Leiden's labels and a count
- * of each cell, and `viewer.pull(adata)` writes every one of them onto the
- * AnnData, each cell at its row of `obs`, the cell the viewer did not open
- * left unknown.
+ * and makes a label field and gives a cluster of the dataset a cell type, a
+ * computation lands Leiden's labels and a count of each cell, and
+ * `viewer.pull(adata)` writes every one of them onto the AnnData, each cell at
+ * its row of `obs`, the cell the viewer did not open left unknown, and names
+ * the cluster in every cell.
  *
  * The page runs the viewer's own modules: the viewer channel
  * (`data/viewer-host-source.js`), the state, the command handler and the
@@ -37,6 +38,7 @@ const PYTHON_SOURCE = path.join(
 const SERVER = `
 import json, math, sys, time
 import anndata as ad, numpy as np, pandas as pd
+import cellucid
 import cellucid.jupyter as jupyter
 from cellucid._server_base import CELLUCID_WEB_URL
 from cellucid.anndata_server import AnnDataServer
@@ -106,6 +108,9 @@ try:
     held("categorical", "annotation")
     computed = held("categorical", "leiden_2")
     held("continuous", "total_counts")
+    deadline = time.monotonic() + 60
+    while not any(result.kind == "names" and result.meta["categories"] for result in viewer.results) and time.monotonic() < deadline:
+        time.sleep(0.05)
     summary = viewer.pull(adata, include_pushed=True)
     obs = adata.obs
     say({
@@ -122,6 +127,9 @@ try:
         "leiden_2": plain(obs["leiden_2"].astype(object).tolist()),
         "leiden_2_colors": list(adata.uns["leiden_2_colors"]),
         "total_counts": plain(obs["total_counts"].astype(float).tolist()),
+        "leiden": obs["leiden"].astype(str).tolist(),
+        "renamed": summary.renamed_categories,
+        "applied": [entry["history"] for entry in cellucid.history_applied(adata)],
     })
 finally:
     server.stop()
@@ -167,7 +175,10 @@ test('columns and gene sets pushed from Python, highlights and labels made in th
       state.colorsArray = new Uint8Array(20);
       state.categoryTransparency = new Uint8Array(5).fill(1);
       state.cellVisibilityMask = new Uint8Array(5).fill(1);
-      state.obsData = { fields: [] };
+      // The dataset's own clusters, on the open cells.
+      state.obsData = {
+        fields: [{ key: 'leiden', kind: 'category', categories: ['0', '1', '2'], codes: Uint8Array.of(0, 1, 0, 1, 0), loaded: true }],
+      };
       state.varData = { fields: [] };
       // No embedding is drawn here: a label field has no centroid to place,
       // and the page's memory budget finds no positions held for this state.
@@ -212,16 +223,24 @@ test('columns and gene sets pushed from Python, highlights and labels made in th
           for (const listener of listeners) listener();
         },
       };
-      const results = createViewerHostResults({ state, viewerHostSource: source, getCellIdentity: () => identity, computed });
+      // The history of the page, whose names a pull writes.
+      const current = {
+        active: { id: 't-0b7c6f0e-3c1a-4a52-9d1e-5f2b8c4a7e10', activeBranch: 'b0', get headId() { return `s${steps}`; } },
+        subscribe: () => () => {},
+      };
+      const history = { getCurrentHistory: () => current, subscribeCurrentHistory: () => () => {} };
+      const results = createViewerHostResults({ state, viewerHostSource: source, getCellIdentity: () => identity, computed, history });
       const handlers = createViewerHostCommandHandlers({
         getShownHostDataset: () => source.getShownHostDataset(),
         getHostRuntime: () => source.getHostRuntime(),
         actions,
         // No session is pushed in this round trip.
         loadSession: async () => { throw new Error('No session is loaded here.'); },
+        replaySession: async () => { throw new Error('No session is replayed here.'); },
       });
       source.onAction(handlers.handleAction);
       source.acceptCommands();
+      source.acceptDatasetCommands();
       await source.notifyReady({ dimensions: 2 });
       await results.resync();
       window.__roundTrip = { state, computed };
@@ -251,14 +270,15 @@ test('columns and gene sets pushed from Python, highlights and labels made in th
       );
       state.adoptComputedArrays({ obs: ['leiden_2', 'total_counts'], obsm: [], obsp: [] });
       computed.mount([{
-        id: 'leiden-result',
+        id: 'leiden-result', method: 'leiden', asked: { type: 'compute.leiden', v: 1, params: {} },
         elements: [{ slot: 'obs', key: 'leiden_2', modality: null }],
       }, {
-        id: 'qc-result',
+        id: 'qc-result', method: 'qc-metrics', asked: { type: 'compute.qc-metrics', v: 1, params: {} },
         elements: [{ slot: 'obs', key: 'total_counts', modality: null }],
       }]);
       const { withCategoryColor } = await import('/assets/js/app/utils/category-state.js');
       const { hexOfRgb01 } = await import('/assets/js/utils/hex-color.js');
+      state.renameCategory('obs', state.obsData.fields.findIndex(field => field.key === 'leiden'), 0, 'T cell');
       state.addHighlightDirect({ type: 'lasso', label: 'Lasso', cellIndices: Uint32Array.of(1, 3) });
       state.upsertUserDefinedCategoricalField({
         key: 'annotation', categories: ['B', 'T'], codes: Uint8Array.of(0, 1, 255, 0, 1),
@@ -292,6 +312,10 @@ test('columns and gene sets pushed from Python, highlights and labels made in th
       leiden_2: ['1', '0', '1', null, '0', '1'],
       leiden_2_colors: ['#ff9900', '#0077c8'],
       total_counts: [10, 20, 30, null, 50, 60],
+      // A name is every cell's of the cluster, the unopened ones' too.
+      leiden: ['T cell', '1', 'T cell', '2', '1', 'T cell'],
+      renamed: { leiden: { 0: 'T cell' } },
+      applied: ['t-0b7c6f0e-3c1a-4a52-9d1e-5f2b8c4a7e10'],
     });
   } finally {
     if (child.exitCode === null) {

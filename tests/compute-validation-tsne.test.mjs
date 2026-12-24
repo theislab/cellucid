@@ -32,7 +32,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { TSNE_KERNEL, gridRoom, perplexityNeighbors, perplexityOn } from '../assets/js/app/compute/kernels/tsne.js';
+import { TSNE_KERNEL, gridRoom, perplexityOn } from '../assets/js/app/compute/kernels/tsne.js';
 import { isOwnResult, methodOf, requiresSentence } from '../assets/js/app/compute/methods/index.js';
 import { fftLengthAtLeast } from '../assets/js/numerics/fft.js';
 import { KernelRefusal } from '../assets/js/numerics/refusal.js';
@@ -44,6 +44,7 @@ import { datasetReader, readRows } from './helpers/dataset-folder.mjs';
 import { EMBEDDING_REFERENCE, embeddingArray, embeddingGraph } from './helpers/embedding-reference.mjs';
 import { keptShare, nearestWithDistances, tsneKL } from './helpers/layout-quality.mjs';
 import { pickedFolder } from './helpers/mounted-twins.mjs';
+import { perplexityNeighbors } from '../assets/js/app/compute/kernels/facts/tsne.js';
 
 const METHOD = methodOf('tsne');
 const DEFAULTS = METHOD.options.defaults();
@@ -133,7 +134,7 @@ test('tsne: its recipe records openTSNE\'s optimiser, the perplexity the cells h
   for (const [code, facts] of [['no-distances', {}], ['too-few-cells', { cells: 1 }], ['no-neighbors-read', { perplexity: 0.2 }], ['tsne-grid', { boxes: 72, boxesMost: 64, iteration: 9 }]]) {
     assert.ok(typeof METHOD.refusals[code]?.(facts) === 'string' && METHOD.refusals[code](facts).length > 0, code);
   }
-  assert.throws(() => resolve({ n_iter: 10, early_exaggeration_iter: 5, early_exaggeration: 0 }), /earlyExaggeration is 0/);
+  assert.throws(() => resolve({ n_iter: 10, early_exaggeration_iter: 5, early_exaggeration: 0 }), { code: 'tsne-layout-positive' });
 });
 
 test('tsne: the grid\'s room is a rule of the cells and the iterations, never under the grid\'s fewest boxes, a length the FFT takes', () => {
@@ -358,7 +359,7 @@ test('tsne on a page: the file\'s own tsne_neighbors are read as stored, a graph
   // Connectivities with no distances beside them hold none to compute affinities from.
   const graphOnly = await openComputePage(t, { dataset: { graph: true } });
   // Refused by its kernel's code, in the method's own words for it.
-  await assert.rejects(graphOnly.act('compute.tsne', { ...SHORT, graph: 'connectivities' }), error => error.message === METHOD.refusals['no-distances']({}));
+  await assert.rejects(graphOnly.act('compute.tsne', { ...SHORT, graph: 'connectivities' }), { code: 'kernel-refused', message: METHOD.refusals['no-distances']({}) });
 
   // A learning rate far over the cells spreads the layout past the rule's room: the run makes it again with more.
   const spread = await page.act('compute.tsne', { learning_rate: 20_000, early_exaggeration_iter: 20, n_iter: 40, key_added: 'X_spread' });
@@ -371,7 +372,7 @@ test('tsne on a page: the file\'s own tsne_neighbors are read as stored, a graph
   assert.deepEqual(Array.from(made), Array.from(elementOf(roomy, 'obsm', 'X_tsne').array.values), 'the same bytes as one laid out with room enough');
 });
 
-test('tsne on a copy saved after it ran: its own neighbors are read again where made as asked; another perplexity, latent, scope or seed is refused, the file\'s name never replaced', async t => {
+test('tsne on a copy saved after it ran: its own neighbors are read again where made as asked; another perplexity, latent or seed is refused, a part of the cells has its own made beside them, the file\'s name never replaced', async t => {
   const n = 240;
   const { source } = savedWithOwnNeighbors(n);
   const page = await openComputePage(t, { source });
@@ -382,9 +383,9 @@ test('tsne on a copy saved after it ran: its own neighbors are read again where 
   assert.ok(!page.computed.value().results.some(result => result.method === 'neighbors'));
   // Each option the saved neighbors were made at, asked otherwise: refused before anything is computed, the file's key kept.
   const field = page.state.obsData.fields.find(each => (each._originalKey ?? each.key) === 'cell_type');
-  Object.assign(field, { categories: ['alpha', 'beta', 'gamma', 'delta'], codes: Int8Array.from({ length: n }, (_, cell) => cell % 4), loaded: true });
-  for (const asked of [{ perplexity: 10 }, { use_rep: 'X_pca' }, { n_pcs: 4 }, { cells: { field: 'cell_type', categories: ['alpha', 'beta'] } }]) {
-    await assert.rejects(page.act('compute.tsne', { ...SHORT, ...asked }), error => error.code === 'unusable', JSON.stringify(asked));
+  Object.assign(field, { categories: ['alpha', 'beta', 'gamma', 'delta'], codes: Uint8Array.from({ length: n }, (_, cell) => cell % 4), loaded: true });
+  for (const asked of [{ perplexity: 10 }, { use_rep: 'X_pca' }, { n_pcs: 4 }]) {
+    await assert.rejects(page.act('compute.tsne', { ...SHORT, ...asked }), error => error.code === 'stored-made-differently', JSON.stringify(asked));
     await page.compute.queue.whenIdle();
     assert.equal(stepsOf(page.history).length, 1, JSON.stringify(asked));
     assert.ok(!page.computed.value().results.some(result => result.method === 'neighbors'), JSON.stringify(asked));
@@ -393,6 +394,11 @@ test('tsne on a copy saved after it ran: its own neighbors are read again where 
   await page.act('compute.tsne', { ...SHORT, perplexity: 10, graph: 'tsne_neighbors_connectivities' });
   await page.compute.queue.whenIdle();
   assert.equal(stepsOf(page.history).length, 2);
+  // On a part of the cells the file's are of the others too: its own are made of these first, under a name that is free.
+  await page.act('compute.tsne', { ...SHORT, cells: { field: 'cell_type', categories: ['alpha', 'beta'] } });
+  await page.compute.queue.whenIdle();
+  const made = page.computed.value().results.filter(result => result.method === 'neighbors');
+  assert.deepEqual(made.map(result => [result.recipe.scope.n, result.elements.map(element => element.key)]), [[n / 2, ['tsne_neighbors_2_distances', 'tsne_neighbors_2_connectivities', 'tsne_neighbors_2']]]);
 });
 
 test('tsne: the cells whose perplexity is out of reach are counted by why: fewer neighbors than it asks, or more tied at their nearest (copies, a perplexity under 1)', () => {

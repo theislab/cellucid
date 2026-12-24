@@ -159,9 +159,9 @@ test.describe('in a window whose storage lasts', () => {
     await expect(legendRow(page, hidden).locator('.legend-checkbox')).not.toBeChecked();
     expect(await page.evaluate(() => window.computedSpec.computed()), 'the moves computed nothing').toBe(1);
 
-    // Another clustering under the key: another column. The view colored by the first shows the second, and the
-    // filter of the first is gone with it.
-    const second = await act(page, 'compute.leiden', { graph: 'connectivities', resolution: 0.1, key_added: 'leiden' });
+    // Another clustering of every cell under the key: another column. The view colored by the first shows the second,
+    // and the filter of the first is gone with it.
+    const second = await act(page, 'compute.leiden', { graph: 'connectivities', resolution: 0.1, key_added: 'leiden', cells: 'all' });
     await settled(page);
     expect(second.result).not.toBe(first.result);
     expect(await listed(page)).toEqual([['obs/leiden', 'ready']]);

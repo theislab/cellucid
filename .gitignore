@@ -3,6 +3,7 @@ __pycache__/
 *.py[cod]
 *.pyo
 .pytest_cache/
+.ruff_cache/
 
 # Virtual envs
 .env*
@@ -26,4 +27,3 @@ venv/
 /playwright-report/
 /test-results*/
 /output/
-/.cellucid-maintenance

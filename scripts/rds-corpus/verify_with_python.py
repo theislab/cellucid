@@ -14,7 +14,10 @@ import numpy as np
 import zarr
 
 failures = 0
-for store in sorted(Path(sys.argv[1]).glob("*.zarr")):
+stores = sorted(Path(sys.argv[1]).glob("*.zarr"))
+if not stores:
+    sys.exit(f"no *.zarr store in {sys.argv[1]}: run materialize.mjs first")
+for store in stores:
     expected = json.loads(Path(f"{store}.expected.json").read_text())
     try:
         encoding = zarr.open_group(str(store), mode="r").attrs.get("encoding-type", "")

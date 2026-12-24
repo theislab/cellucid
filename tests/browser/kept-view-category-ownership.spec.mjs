@@ -18,11 +18,15 @@
  * its steps through the page's dispatcher, and a jump to the opening that
  * fails after the views were put back rolls back to exactly what was shown;
  * the same jump, refused by nothing, then gives the opening back.
+ *
+ * Split by (`view.split`) is the same ownership from the other side: each view
+ * it keeps hides every category but its own, and no filter reaches another view.
  */
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
+import { openCollapsedPanels } from './helpers/panels.mjs';
 
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=kept-view-category-ownership-ci`;
 const CELL_TYPE = Object.freeze({ source: 'obs', key: 'cell_type' });
@@ -79,22 +83,23 @@ test('color, keep a view and rename a category, in either order: a jump that fai
         // The active field is restored after the renames and the views: it is
         // refused once, so the history puts back what was shown. The domain
         // owners are frozen (`readingRecords`), so the refusal is the state's,
-        // where the active-field owner sets the field a view is colored by; the
-        // stack says the refusal came from that owner, never an earlier one.
+        // where the active-field owner sets the field a view is colored by. An
+        // earlier owner sets it too (the renames color their views again): the
+        // stack says whose call it is, and only the active field's is refused.
         const state = window._cellucidState;
         const setters = ['setActiveField', 'setActiveVarField', 'clearActiveField'];
         const own = Object.fromEntries(setters.map(name => [name, Object.getOwnPropertyDescriptor(state, name)]));
+        const real = Object.fromEntries(setters.map(name => [name, state[name]]));
         const putSettersBack = () => {
           for (const name of setters) {
             if (own[name] === undefined) delete state[name];
             else Object.defineProperty(state, name, own[name]);
           }
         };
-        let refusedIn = null;
         for (const name of setters) {
-          state[name] = () => {
+          state[name] = (...args) => {
+            if (!/domains\/active-field\.js/.test(new Error().stack)) return real[name].apply(state, args);
             putSettersBack();
-            refusedIn = new Error().stack;
             throw new Error('refused once by the spec');
           };
         }
@@ -108,20 +113,63 @@ test('color, keep a view and rename a category, in either order: a jump that fai
         await history.idle();
         const rolledBack = differingDomains(last.fingerprint, await stateFingerprint(domains));
         const headStayed = history.active.headId === last.step;
-        const refusedByActiveField = /domains\/active-field\.js/.test(refusedIn ?? '');
         // And the same jump, refused by nothing, goes through.
         await history.jump(opening.step);
         await history.idle();
         const atOpening = differingDomains(opening.fingerprint, await stateFingerprint(domains));
-        return { failed, refusedByActiveField, rolledBack, headStayed, atOpening };
+        return { failed, rolledBack, headStayed, atOpening };
       }, steps);
       expect(outcome).toEqual({
         failed: { message: 'refused once by the spec', rollback: null },
-        refusedByActiveField: true,
         rolledBack: [],
         headStayed: true,
         atOpening: [],
       });
     });
   }
+});
+
+test('Split by keeps a view for each category showing its cells alone; the view split stays as it was, and one undo takes them all back', async ({ page }) => {
+  const errors = observeProductErrors(page);
+  await open(page);
+  await openCollapsedPanels(page);
+  const views = () => page.evaluate(() => {
+    const state = window._cellucidState;
+    const viewer = window._cellucidViewer;
+    const { categories, codes } = state.getFields().find(field => field.key === 'cell_type');
+    /** The cell types with a cell a view shows, and how many cells it shows. */
+    const shows = id => {
+      const { categoryTransparency } = state.viewContexts.get(id);
+      const cells = Array.from(categoryTransparency.keys()).filter(cell => categoryTransparency[cell] !== 0);
+      return { types: [...new Set(cells.map(cell => categories[codes[cell]]))].sort(), cells: cells.length };
+    };
+    return {
+      categories: [...categories],
+      cells: codes.length,
+      active: state.getActiveViewId(),
+      live: shows('live'),
+      kept: viewer.getSnapshotViews().map(({ id }) => ({ name: viewer.getViewName(id), ...shows(id) })),
+    };
+  });
+  const before = await views();
+  expect(before.kept).toEqual([]);
+
+  await page.getByLabel('Split by').selectOption('cell_type');
+  await page.getByRole('button', { name: 'Split', exact: true }).click();
+  await expect.poll(async () => (await views()).kept.length).toBe(before.categories.length);
+  const split = await views();
+  expect(split.kept.map(view => [view.name, view.types])).toEqual(before.categories.map(name => [name, [name]]));
+  expect(split.kept.reduce((sum, view) => sum + view.cells, 0)).toBe(before.cells);
+  expect({ active: split.active, live: split.live }).toEqual({ active: 'live', live: before.live });
+  // Each row says its name.
+  await expect(page.locator('#split-view-badges-list .split-badge-name')).toHaveText(before.categories);
+
+  await page.evaluate(async () => {
+    const history = window._cellucidHistories.current();
+    await history.idle();
+    await history.undo();
+    await history.idle();
+  });
+  expect(await views()).toEqual(before);
+  expect(errors).toEqual([]);
 });

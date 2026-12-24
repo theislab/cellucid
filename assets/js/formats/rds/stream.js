@@ -5,7 +5,7 @@
  * - gzip (`1f 8b`, `saveRDS` and `save` by default): the platform's
  *   `DecompressionStream`, fed in slices so a highly compressible stretch
  *   (a run of zeros) never expands past a bounded amount before its output
- *   is read;
+ *   is read (`inflated`, which an HDF5 chunk's zlib stream is read by too);
  * - bzip2 (`BZh`) and xz (`fd 37 7a 58 5a 00`): this package's own decoders
  *   (`bzip2.js`, `xz.js`);
  * - zstd (`28 b5 2f fd`, R >= 4.5 `compress = "zstd"`): zstd itself, in
@@ -25,7 +25,7 @@ import { bunzip2 } from './bzip2.js';
 import { unxz } from './xz.js';
 import { WasmCodecError, zstdStream } from '../io/wasm-codecs.js';
 import { gunzipWorkerScript } from '../../../workers/scripts.js';
-import { startWorker } from '../../workers/worker-script.js';
+import { startWorker, workerEndedUnheard } from '../../workers/worker-script.js';
 import { allocateTypedArray } from '../../utils/large-arrays.js';
 import { abortReason, cancel, onAbort, throwIfAborted } from '../../utils/abort.js';
 import { fromWire } from '../../utils/error-wire.js';
@@ -93,20 +93,22 @@ export function isUncompressed(head) {
  * Read a file in order, a few pieces ahead, the first ones small
  * (`STREAM_FIRST_PIECE_BYTES`, doubling up to `pieceBytes`). A reader that
  * stops early (returns, or fails) cancels the requests still on their way.
+ * `head`, the file's first bytes where they are read already, comes first,
+ * and the requests go on from its end.
  *
  * @param {{size: number, read: (offset: number, length: number, options?: Object) => Promise<Uint8Array>}} file
  * @param {{signal?: AbortSignal|null, activity?: Object|null, onBytes?: ((read: number) => void)|null,
- *   pieceBytes?: number, firstPieceBytes?: number}} [options]
+ *   head?: Uint8Array|null, pieceBytes?: number, firstPieceBytes?: number}} [options]
  * @returns {AsyncGenerator<Uint8Array>}
  */
 export async function* readInOrder(file, {
-  signal = null, activity = null, onBytes = null, pieceBytes = STREAM_PIECE_BYTES, firstPieceBytes = STREAM_FIRST_PIECE_BYTES,
+  signal = null, activity = null, onBytes = null, head = null, pieceBytes = STREAM_PIECE_BYTES, firstPieceBytes = STREAM_FIRST_PIECE_BYTES,
 } = {}) {
   // Stopped before it began: nothing is asked of the file.
   throwIfAborted(signal);
   const pending = [];
-  let next = 0;
-  let delivered = 0;
+  let next = head?.length ?? 0;
+  let delivered = next;
   let size = Math.min(firstPieceBytes, pieceBytes);
   // The requests' own signal: the caller's, and this stream's end.
   const own = new AbortController();
@@ -124,7 +126,12 @@ export async function* readInOrder(file, {
   // Requests run ahead: one per piece delivered so far, up to `STREAM_AHEAD`.
   let pieces = 0;
   try {
-    if (file.size > 0) request();
+    if (next < file.size) request();
+    // The first request is on its way before the head is worked on.
+    if (head !== null && head.length > 0) {
+      onBytes?.(delivered);
+      yield head.slice();
+    }
     while (pending.length > 0) {
       const bytes = await pending.shift();
       pieces++;
@@ -142,7 +149,7 @@ export async function* readInOrder(file, {
 }
 
 /**
- * Compressed bytes from which a gzip stream is decompressed on a worker of
+ * Compressed bytes from which a DEFLATE stream is decompressed on a worker of
  * its own (a scheduling choice, measured: 21_decisions_decoders_and_codecs.md):
  * below it, starting the worker
  * costs about what decompressing them in this thread does.
@@ -159,10 +166,15 @@ export const GUNZIP_WORKER_MIN_BYTES = 1 << 20;
 const GUNZIP_OUTPUT_AHEAD = 16;
 const GUNZIP_INPUT_AHEAD = 2;
 
-/** Set once a gzip worker could not start here: every gzip stream is then decompressed in this thread. */
+/** Set once a gzip worker could not start here: every stream is then decompressed in this thread. */
 let gunzipWorkersUnavailable = false;
 
-/** A started gzip worker (its module loaded, its decompressor made), or null when none can run here. */
+/**
+ * A started gzip worker (its module loaded), or null
+ * when none started: none can run here, or the browser ended this one
+ * before it was ready (`workerEndedUnheard`: it had started, so the next
+ * stream asks for one again).
+ */
 async function startGunzipWorker() {
   if (gunzipWorkersUnavailable || typeof globalThis.Worker !== 'function') return null;
   let worker;
@@ -176,30 +188,30 @@ async function startGunzipWorker() {
     worker.onmessage = ({ data }) => resolve(data?.ready === true);
     worker.onerror = event => {
       event.preventDefault?.();
-      resolve(false);
+      resolve(workerEndedUnheard(event) ? 'ended' : false);
     };
     // A first message that cannot be read here is no `ready`.
     worker.onmessageerror = () => resolve(false);
   });
-  if (started) return worker;
+  if (started === true) return worker;
   worker.terminate();
-  gunzipWorkersUnavailable = true;
+  if (started !== 'ended') gunzipWorkersUnavailable = true;
   return null;
 }
 
 /**
- * The output of a gzip stream decompressed on `worker` (`gunzip-worker.js`):
+ * The output of a stream of `format` decompressed on `worker` (`gunzip-worker.js`):
  * the compressed pieces are given to it as they are read, a few ahead, and
  * its decompressed pieces come back a megabyte a message, a few ahead, so
  * the decompression runs while this thread uses what came before.
  */
-async function* gunzipOnWorker(worker, pieces, signal) {
+async function* inflatedOnWorker(worker, pieces, format, damaged, signal) {
   const outputs = [];
   let finished = false;
   let failure = null;
   let feedError = null;
-  /** A message of the worker that could not be read (`messageerror`). */
-  let unreadable = null;
+  /** What failed is the worker, not the file's bytes: thrown as itself, never as a damaged file. */
+  let lost = null;
   let stopped = false;
   let sent = 0;
   let consumed = 0;
@@ -219,17 +231,16 @@ async function* gunzipOnWorker(worker, pieces, signal) {
   };
   worker.onerror = event => {
     event.preventDefault?.();
-    failure ??= new Error(event.message || 'its worker stopped');
+    lost ??= Object.assign(new Error(`The worker decompressing this file failed: ${event.message || 'it stopped'}. Open the file again.`), { code: 'gzip-worker-stopped' });
     notify();
   };
-  // A piece that cannot be read here is lost from the stream: it fails
-  // rather than waits for it, and the file is not said to be damaged.
+  // A piece that cannot be read here is lost from the stream, which fails rather than waits for it.
   worker.onmessageerror = () => {
-    unreadable ??= new Error('A piece the gzip worker decompressed could not be read here; open the file again.');
+    lost ??= Object.assign(new Error('A piece the gzip worker decompressed could not be read here; open the file again.'), { code: 'gzip-worker-piece' });
     notify();
   };
   const stopWaking = onAbort(signal, notify);
-  worker.postMessage({ credit: GUNZIP_OUTPUT_AHEAD });
+  worker.postMessage({ format, credit: GUNZIP_OUTPUT_AHEAD });
   const feeding = (async () => {
     try {
       for await (const piece of pieces) {
@@ -250,13 +261,11 @@ async function* gunzipOnWorker(worker, pieces, signal) {
   })();
   try {
     for (;;) {
-      while (outputs.length === 0 && !finished && failure === null && feedError === null && unreadable === null && !signal?.aborted) await changed();
+      while (outputs.length === 0 && !finished && failure === null && feedError === null && lost === null && !signal?.aborted) await changed();
       if (feedError !== null) throw feedError;
-      if (unreadable !== null) throw unreadable;
+      if (lost !== null) throw lost;
       if (signal?.aborted) throw abortReason(signal);
-      if (failure !== null) {
-        throw new RdsFormatError(gzipFailureText(failure.message), { cause: failure });
-      }
+      if (failure !== null) throw damaged(failure);
       if (outputs.length === 0) break;
       const batch = outputs.shift();
       worker.postMessage({ credit: 1 });
@@ -273,33 +282,39 @@ async function* gunzipOnWorker(worker, pieces, signal) {
   }
 }
 
-/**
- * A gzip stream that could not be decompressed, with the decompressor's
- * reason where it names one (a browser's may name none).
- */
-function gzipFailureText(reason) {
-  const said = String(reason ?? '').trim();
-  return `The gzip stream could not be decompressed${said === '' ? '' : ` (${said})`}; the file is damaged or truncated.`;
+/** An R file's gzip stream that could not be decompressed. */
+const gzipDamaged = cause => new RdsFormatError('rds-gzip-damaged',
+  `The gzip stream could not be decompressed${inflateReason(cause)}; the file is damaged or truncated.`, { cause });
+
+/** The decompressor's reason as a clause, where it names one (a browser's may name none). */
+export function inflateReason(cause) {
+  const said = String(cause?.message ?? cause ?? '').trim();
+  return said === '' ? '' : ` (${said})`;
 }
 
 /**
- * The output of the native gzip decompressor over pieces: on a worker of its
- * own when the stream is large enough to be worth one (`bytes`, the
- * compressed size, when known) and a worker can run here, else in this
- * thread, written in slices.
+ * The output of the native decompressor over the pieces of one DEFLATE
+ * stream: on a worker of its own when the stream is large enough to be worth
+ * one (`bytes`, the compressed size, when known) and a worker can run here,
+ * else in this thread, written in slices.
+ *
+ * @param {AsyncIterable<Uint8Array>} pieces
+ * @param {{format?: 'gzip'|'deflate', bytes?: number|null, signal?: AbortSignal|null, damaged?: (cause: any) => Error}} [options] -
+ *   `format`: gzip, or zlib's wrapping (`deflate`: an HDF5 chunk's); `damaged`: the error of a stream that cannot be decompressed
+ * @returns {AsyncGenerator<Uint8Array>}
  */
-async function* gunzip(pieces, signal, bytes) {
+export async function* inflated(pieces, { format = 'gzip', bytes = null, signal = null, damaged = gzipDamaged } = {}) {
   if (typeof globalThis.DecompressionStream !== 'function') {
     throw new RdsUnsupportedError('gzip', 'This browser cannot decompress gzip data; a current browser is required.');
   }
   if (bytes >= GUNZIP_WORKER_MIN_BYTES) {
     const worker = await startGunzipWorker();
     if (worker !== null) {
-      yield* gunzipOnWorker(worker, pieces, signal);
+      yield* inflatedOnWorker(worker, pieces, format, damaged, signal);
       return;
     }
   }
-  const stream = new DecompressionStream('gzip');
+  const stream = new DecompressionStream(format);
   const writer = stream.writable.getWriter();
   const reader = stream.readable.getReader();
   let feedError = null;
@@ -332,7 +347,7 @@ async function* gunzip(pieces, signal, bytes) {
       } catch (error) {
         ended = true;
         if (feedError !== null) throw feedError;
-        throw new RdsFormatError(gzipFailureText(error?.message ?? error), { cause: error });
+        throw damaged(error);
       }
       if (result.done) {
         ended = true;
@@ -416,7 +431,7 @@ async function* unzstd(pieces, signal) {
     }
     stream.end();
   } catch (error) {
-    if (error instanceof WasmCodecError) throw new RdsFormatError(`This R file's zstd stream is damaged: ${error.message}`, { cause: error });
+    if (error instanceof WasmCodecError) throw new RdsFormatError('rds-zstd-damaged', `This R file's zstd stream is damaged: ${error.message}`, { cause: error });
     throw error;
   }
 }
@@ -437,7 +452,7 @@ export async function decompressed(pieces, { signal = null, bytes = null } = {})
     const compression = compressionOf(peeked.head);
     if (compression === 'none') return { pieces: peeked.pieces, compressions, head: peeked.head };
     compressions.push(compression);
-    if (compression === 'gzip') current = gunzip(peeked.pieces, signal, bytes);
+    if (compression === 'gzip') current = inflated(peeked.pieces, { bytes, signal });
     else if (compression === 'bzip2') current = bunzip2(peeked.pieces, { signal });
     else if (compression === 'zstd') current = unzstd(peeked.pieces, signal);
     else current = unxz(peeked.pieces, { signal });

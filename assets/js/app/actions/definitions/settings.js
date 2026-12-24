@@ -24,43 +24,10 @@
 import { defineAction } from '../catalog.js';
 import { PLAIN_QUOTE } from '../targets/names.js';
 import {
-  FIGURE_EXPORT_DEFAULT_SVG_STRATEGY,
   FIGURE_EXPORT_PARAMS,
   FIGURE_EXPORT_SETTINGS,
 } from '../../exports/figure/session-settings.js';
-import { FIGURE_WIDTH_PRESETS, mmOfFigurePx, ptOfFigurePx } from '../../exports/figure/figure-size.js';
 import { formatCountOf } from '../../../utils/format-units.js';
-
-/**
- * A version-2 `figure-export.set` step's size in version 3's terms: its box's
- * width (CSS pixels, 1/96 inch) is the figure's width in millimetres, a
- * preset's when it is one; the box's height goes (the figure is as tall as its
- * plots make it); text sizes in pixels become points (3/4 of a pixel each, to
- * the half point). A size that followed the window (`screen`, `screen-half`)
- * was nobody's choice of a figure size, so it becomes the default (neither
- * `size_preset` nor `width` is set) instead of a width measured off the window
- * that recorded it.
- *
- * @param {object} params
- * @returns {object}
- */
-function figureSizeOfVersion2(params) {
-  const { height: _height, ...next } = params;
-  if (params.size_preset === 'screen' || params.size_preset === 'screen-half') {
-    delete next.size_preset;
-    delete next.width;
-  } else if (Object.hasOwn(params, 'width') || Object.hasOwn(params, 'size_preset')) {
-    const widthMm = Number.isFinite(params.width) ? Math.round(mmOfFigurePx(params.width) * 10) / 10 : null;
-    const preset = widthMm === null ? null : Object.keys(FIGURE_WIDTH_PRESETS).find(key => FIGURE_WIDTH_PRESETS[key] === widthMm) ?? null;
-    if (widthMm !== null) next.width = widthMm;
-    if (Object.hasOwn(params, 'size_preset') || widthMm !== null) next.size_preset = preset ?? 'custom';
-  }
-  if (params.font_sizes !== null && typeof params.font_sizes === 'object' && !Array.isArray(params.font_sizes)) {
-    next.font_sizes = Object.fromEntries(Object.entries(params.font_sizes)
-      .map(([key, px]) => [key, Number.isFinite(px) ? Math.max(1, Math.round(ptOfFigurePx(px) * 2) / 2) : px]));
-  }
-  return next;
-}
 
 /**
  * Each figure-export parameter's name in a step's label ("Figure: axes off"), short enough for one line of the
@@ -78,6 +45,7 @@ const FIGURE_STEP_NAMES = Object.freeze({
   font_family: 'font',
   font_sizes: 'text sizes',
   frame: 'frame',
+  height: 'height',
   include_axes: 'axes',
   include_legend: 'legend',
   legend_position: 'legend place',
@@ -114,11 +82,13 @@ const SETTING_SCHEMA = Object.freeze({
     kind: { type: 'string', enum: [...SETTING_KINDS], description: 'number (a slider or box), count (a whole number of at least 1), switch, choice, color (a #rrggbb color) or text.' },
     value: { type: ['string', 'number', 'boolean'], description: 'Its value now, as setting.set takes it.' },
     shown: { type: 'string', description: 'What the sidebar shows for the value (a slider\'s position is not always the value it means).' },
+    at: { type: 'number', description: 'Where the slider stands now while its value is a word (automatic): a number above it is more, one below less.' },
     min: { type: 'number' },
     max: { type: 'number' },
     step: { type: 'number' },
     options: {
       type: 'array',
+      description: 'A choice\'s options; for a number or a switch, the word it also takes for none chosen.',
       items: {
         type: 'object', additionalProperties: false, required: ['value', 'label'],
         properties: { value: { type: 'string' }, label: { type: 'string' } },
@@ -132,7 +102,7 @@ export const settingsActions = Object.freeze([
   defineAction({
     type: 'setting.set',
     title: 'Change a setting',
-    summary: 'Set one render, navigation, overlay or tool setting of the sidebar; settings.list names each, with its kind, range and choices.',
+    summary: 'Set one render, navigation, overlay or tool setting of the sidebar; settings.list names each, with its kind, range and choices. Show labels (the categories\' names on the map) and Show centroids are each view\'s own: they are set in the selected view.',
     group: 'Settings',
     params: {
       type: 'object', additionalProperties: false, required: ['setting', 'value'],
@@ -144,7 +114,7 @@ export const settingsActions = Object.freeze([
         },
         value: {
           type: ['string', 'number', 'boolean'],
-          description: 'A number for a slider, true or false for a switch, an option value for a choice, #rrggbb for a color.',
+          description: 'A number for a slider, true or false for a switch, a value of its options where it has them, #rrggbb for a color.',
           examples: [20],
         },
       },
@@ -156,6 +126,7 @@ export const settingsActions = Object.freeze([
     reads: [],
     context: ['mapping'],
     effect: 'view',
+    outcome: { label: 'name', shown: 'setting', value: 'setting' },
     // A slider dragged, a box typed into: one step per setting while it is
     // the last thing changed.
     coalesce: params => params.setting,
@@ -169,21 +140,9 @@ export const settingsActions = Object.freeze([
   }),
   defineAction({
     type: 'figure-export.set',
-    // 2: svg_strategy is never null (full-vector until another
-    // is chosen); frame takes "cells" (Fit the cells).
-    // 3: the figure is physical — width in millimetres
-    // (size_preset a journal column), which the figure fills; no height;
-    // font_sizes in points. A version-2 step's pixels are converted by
-    // `figureSizeOfVersion2`.
-    version: 3,
-    upgrade: {
-      1: ({ svg_strategy: strategy, ...rest }) => (strategy === undefined
-        ? rest
-        : { ...rest, svg_strategy: strategy ?? FIGURE_EXPORT_DEFAULT_SVG_STRATEGY }),
-      2: figureSizeOfVersion2,
-    },
+    version: 5,
     title: 'Change figure export settings',
-    summary: 'Set Figure export options: width (millimetres or a journal column; the figure fills it, text in points keeps its printed size), frame (frame "cells" fits it to the cells, so plots take their shape, not the pane\'s), background, fonts, title and axis labels, axes, legend, preview, what Export downloads; only those given change, nothing is exported (figure-export.get reads them; view.picture with source "export" shows the figure they make).',
+    summary: 'Set Figure export options: width (millimetres or a journal column) and height (else its plots make it), both exact, text in points at its printed size, frame (frame "cells" fits it to the cells, so plots take their shape, not the pane\'s), background, fonts, title and axis labels, axes, legend, preview, what Export downloads; only those given change, nothing is exported (figure-export.get reads them; view.picture with source "export" shows the figure they make).',
     group: 'Settings',
     // The panel's settings are one record of the settings domain
     // (`exportSessionSettings`), not controls of the generic inventory: a
@@ -194,6 +153,7 @@ export const settingsActions = Object.freeze([
     touches: ['settings'],
     reads: [],
     effect: 'view',
+    outcome: { changed: 'name' },
     // A width typed, a frame dragged, a title typed: one step while the same options change.
     coalesce: params => Object.keys(params).sort().join(','),
     // "Figure: axes off", "Figure: size preset", "Figure: 3 settings": what changed, one line of the history's
@@ -222,14 +182,14 @@ export const settingsActions = Object.freeze([
   defineAction({
     type: 'settings.list',
     title: 'List the settings',
-    summary: 'Every setting of the sidebar with its label, section, kind, value, range or choices, and whether it can be changed now.',
+    summary: 'Every setting of the sidebar with its label, section, kind, value (and where an automatic slider stands), range or choices, and whether it can be changed now.',
     group: 'Settings',
     params: {
       type: 'object', additionalProperties: false,
       properties: {
         section: {
           type: 'string', minLength: 1,
-          description: 'Only the settings of the sidebar section with this title (Visualization, Navigation, …).',
+          description: 'Only the settings of the sidebar section with this title (Coloring & filtering, with the names drawn on the plot: Show labels; Visualization, Navigation, …).',
         },
       },
     },

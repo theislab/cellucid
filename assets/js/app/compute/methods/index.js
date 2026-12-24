@@ -13,20 +13,35 @@
 
 import { upperFirst } from '../../../utils/text-case.js';
 import { isObjectRecord } from '../../../utils/exact-record.js';
+import { libraryCredit } from '../../../data/library/library-words.js';
 import { optionValuesWords } from '../../analysis/options/option-schema.js';
 import { STRUCTURES, namingElement } from '../structures.js';
+import { readsClr } from '../kernels/facts/cell-totals.js';
+import { storedTotalsName } from './shared.js';
 import {
-  COMPUTED_HELP, COMPUTED_TIP, GESTURES_HELP, GESTURES_TIP, INPUT_KINDS, METHODS_GUIDE_PAGE, METHOD_FAMILIES, SHARED_OPTIONS, STATUS_HELP, STATUS_TIP, cellsNamedBy, citesOf, inputOfRole, isSharedOption, isToolOption, methodTipKey, parameterGrid,
+  COMPUTED_HELP, COMPUTED_TIP, CORRECTING_FAMILY, GESTURES_HELP, GESTURES_TIP, INPUT_KINDS, METHODS_GUIDE_PAGE, METHOD_FAMILIES, SHARED_OPTIONS, STATUS_HELP, STATUS_TIP, cellsNamedBy, citesOf, findsControl, inputOfRole, isSharedOption, isToolOption, methodTipKey, parameterGrid,
   referenceCall, referenceOf, resolvedParams,
 } from './define-method.js';
+import { ARRANGE_SECTIONS_METHOD } from './arrange-sections.js';
 import { BATCH_MIXING } from './batch-mixing.js';
+import { BBKNN } from './bbknn.js';
+import { CELLTYPIST } from './celltypist.js';
+import { CO_OCCURRENCE_METHOD } from './co-occurrence.js';
+import { COMBAT } from './combat.js';
 import { CONDITION_ENRICHMENT } from './condition-enrichment.js';
+import { COPY_NUMBER } from './copy-number.js';
+import { DECONTX } from './decontx.js';
 import { DENDROGRAM_METHOD } from './dendrogram.js';
 import { DIFFMAP } from './diffmap.js';
 import { DRAW_GRAPH } from './draw-graph.js';
 import { DPT } from './dpt.js';
+import { DSB_NORMALIZED } from './dsb.js';
+import { EDISTANCE } from './edistance.js';
 import { EMBEDDING_DENSITY_METHOD } from './embedding-density.js';
+import { GENE_PROGRAMS } from './gene-programs.js';
 import { GENE_TRENDS } from './gene-trends.js';
+import { HARMONY } from './harmony.js';
+import { HASHTAG_SAMPLES } from './hashtags.js';
 import { HIGHLY_VARIABLE_GENES } from './highly-variable-genes.js';
 import { INGEST } from './ingest.js';
 import { LABEL_AGREEMENT_METHOD } from './label-agreement.js';
@@ -34,7 +49,12 @@ import { LABEL_PROPAGATION } from './label-propagation.js';
 import { LABEL_PURITY_METHOD } from './label-purity.js';
 import { LAYOUT_QUALITY } from './layout-quality.js';
 import { LEIDEN } from './leiden.js';
+import { LIANA } from './liana.js';
+import { MIXSCAPE } from './mixscape.js';
+import { NEIGHBORHOOD_CHANGE_METHOD } from './neighborhood-change.js';
+import { NEIGHBORHOOD_ENRICHMENT_METHOD } from './neighborhood-enrichment.js';
 import { NEIGHBORS } from './neighbors.js';
+import { NICHES_METHOD } from './niches.js';
 import { NORMALIZE_TOTAL } from './normalize-total.js';
 import { PAGA_METHOD } from './paga.js';
 import { PALANTIR_DIFFMAP } from './palantir-diffmap.js';
@@ -45,13 +65,20 @@ import { QC_METRICS_METHOD } from './qc-metrics.js';
 import { SCORE_GENES_CELL_CYCLE } from './score-genes-cell-cycle.js';
 import { SCORE_GENES } from './score-genes.js';
 import { SCRUBLET } from './scrublet.js';
+import { SPATIAL_GENES_METHOD } from './spatial-genes.js';
+import { TISSUE_NEIGHBORS_METHOD } from './tissue-neighbors.js';
 import { TSNE } from './tsne.js';
+import { ULM_METHOD } from './ulm.js';
 import { UMAP } from './umap.js';
+import { VALUE_AXES } from './value-axes.js';
+import { VELOCITY } from './velocity.js';
+import { VELOCITY_FATES } from './velocity-fates.js';
+import { WEIGHTED_NEIGHBORS } from './weighted-neighbors.js';
 
 export { METHOD_FAMILIES };
 
 /** Every method, in the order its family's row offers it. */
-export const METHODS = Object.freeze([QC_METRICS_METHOD, QC_FLAGS_METHOD, NORMALIZE_TOTAL, HIGHLY_VARIABLE_GENES, PCA, NEIGHBORS, UMAP, TSNE, DRAW_GRAPH, EMBEDDING_DENSITY_METHOD, DIFFMAP, PALANTIR_DIFFMAP, LEIDEN, DENDROGRAM_METHOD, LABEL_PROPAGATION, LABEL_AGREEMENT_METHOD, DPT, PAGA_METHOD, PALANTIR, GENE_TRENDS, SCORE_GENES, SCORE_GENES_CELL_CYCLE, SCRUBLET, LAYOUT_QUALITY, LABEL_PURITY_METHOD, BATCH_MIXING, CONDITION_ENRICHMENT, INGEST]);
+export const METHODS = Object.freeze([QC_METRICS_METHOD, QC_FLAGS_METHOD, SCRUBLET, NORMALIZE_TOTAL, DSB_NORMALIZED, HIGHLY_VARIABLE_GENES, PCA, HARMONY, BBKNN, COMBAT, NEIGHBORS, WEIGHTED_NEIGHBORS, UMAP, TSNE, DRAW_GRAPH, VALUE_AXES, EMBEDDING_DENSITY_METHOD, DIFFMAP, PALANTIR_DIFFMAP, TISSUE_NEIGHBORS_METHOD, NEIGHBORHOOD_ENRICHMENT_METHOD, CO_OCCURRENCE_METHOD, NEIGHBORHOOD_CHANGE_METHOD, SPATIAL_GENES_METHOD, NICHES_METHOD, ARRANGE_SECTIONS_METHOD, LEIDEN, DENDROGRAM_METHOD, LABEL_PROPAGATION, LABEL_AGREEMENT_METHOD, DPT, PAGA_METHOD, PALANTIR, GENE_TRENDS, VELOCITY, VELOCITY_FATES, SCORE_GENES, SCORE_GENES_CELL_CYCLE, ULM_METHOD, COPY_NUMBER, GENE_PROGRAMS, HASHTAG_SAMPLES, DECONTX, LAYOUT_QUALITY, LABEL_PURITY_METHOD, BATCH_MIXING, CONDITION_ENRICHMENT, EDISTANCE, MIXSCAPE, LIANA, CELLTYPIST, INGEST]);
 
 const BY_ID = new Map(METHODS.map(method => [method.id, method]));
 if (BY_ID.size !== METHODS.length) throw new TypeError('Two methods of METHODS have one id.');
@@ -189,7 +216,8 @@ for (const method of METHODS) {
  * fields its recipe read whose categories group the cells (each input kind
  * says whether it does, `INPUT_KINDS` `groups`: a labeling, a root's field,
  * terminal states' field), and the field or the page its cells were named by
- * as its step asked them (the recipe keeps only their digest). What the data
+ * as its step asked them (the recipe keeps only their digest), each by its
+ * name at the run (`candidates.js` `groupsNamedNow`: as it is called now). What the data
  * guard checks a result's numbers, its tables, its pictures and the fields it
  * wrote against groups an agent shaped by naming cells
  * (`agent/bridge/data-guard.js` `SHAPED_INPUTS`, `agent/data-scope.js`
@@ -211,6 +239,45 @@ export function resultGroups(result) {
 }
 
 /**
+ * The gene sets a mounted result scored, as its step named them (`asked`):
+ * the set of each option that takes one, an option left to Automatic (the
+ * cell cycle's lists) none, for that set is the method's and nobody's own.
+ *
+ * @param {Pick<import('../computed-value.js').MountedResult, 'method'|'asked'>} result
+ * @returns {Array<{name: string, genes: string[]}>}
+ */
+export function geneSetsAsked(result) {
+  return resultMethodOf(result.method).options.entries
+    .filter(entry => entry.kind === 'gene-sets')
+    .map(entry => result.asked.params[entry.key] ?? null)
+    .filter(set => set !== null);
+}
+
+/**
+ * The fields of the open dataset's cells a mounted result was computed from,
+ * whatever input read each (a labeling, a root's or terminal states' field,
+ * a pseudotime; one left to Automatic as it resolved): a column of the
+ * dataset by its key (`key`), one of the person's own by its id (`user`,
+ * which its note holds). None of a reference's, which are another dataset's.
+ *
+ * @param {import('../computed-value.js').MountedResult} result
+ * @returns {Array<{key: string}|{user: string}>}
+ */
+export function fieldsReadBy(result) {
+  const method = resultMethodOf(result.method);
+  return result.recipe.inputs
+    // A column of an obsm element as a pseudotime is read of the element (its slot).
+    .filter(({ role, slot, key }) => {
+      const input = inputOfRole(method, role);
+      return slot === 'obs' && typeof key === 'string' && input !== undefined && input.source !== 'reference' && INPUT_KINDS[input.kind].slot === 'obs';
+    })
+    .map(({ role, key }) => {
+      const user = result.own?.[role]?.field ?? null;
+      return user === null ? { key } : { user };
+    });
+}
+
+/**
  * Whether a result was made for one method's own use: its method made it
  * under a name another method sets for its own input (`makes.sets`:
  * t-SNE's `tsne_neighbors`). Such a result is never taken as the dataset's
@@ -224,11 +291,53 @@ export function isOwnResult(result) {
   return typeof name === 'string' && (OWN_NAMES.get(result.method)?.has(name) ?? false);
 }
 
-/** The families that have a method, in order, each with its methods. */
+/**
+ * Whether a method corrects for batches: one of the family `integration`.
+ *
+ * @param {{family: string}} method
+ */
+export const correctsBatches = method => method.family === CORRECTING_FAMILY;
+
+/**
+ * The output of a method which the next steps read in place of what the
+ * data mapping names (`mapped: 'replace'`): of one that corrects for
+ * batches, or that joins two modalities; null for any other method.
+ *
+ * @param {{outputs: ReadonlyArray<{role: string, slot: string, mapped?: string|null}>}} method
+ */
+export function correctedOutput(method) {
+  return method.outputs.find(output => output.mapped === 'replace') ?? null;
+}
+
+/**
+ * Whether an element of a result is what the next steps read in place of
+ * what the data mapping named (`correctedOutput`): a latent space or a neighbor graph corrected for batches, or a
+ * graph of two modalities.
+ * What a landing maps by (`landing.js`), what an input left to Automatic
+ * for an uncorrected latent space passes over (`candidates.js`), and what
+ * is made again first when it is out of date, as what an input's own maker
+ * made is (`resolve.js`).
+ *
+ * @param {{method: string, recipe: {keys: Record<string, string>}}} result - A mounted result
+ * @param {{slot: string, key: string}} element - One of its elements
+ */
+export function replacesMapped(result, element) {
+  const method = BY_ID.get(result.method);
+  const output = method === undefined ? null : correctedOutput(method);
+  return output !== null && output.slot === element.slot && result.recipe.keys[output.role] === element.key;
+}
+
+/**
+ * The families that have a method, in order, each with its methods. `tip` is
+ * the tip its row's (i) opens: the family's words, or the method's own where
+ * the family has one method, whose row has no Method select and so no (i)
+ * beside it (`ui/family-row.js`).
+ */
 export function familiesWithMethods() {
   return METHOD_FAMILIES
     .map(family => ({ ...family, methods: METHODS.filter(method => method.family === family.id) }))
-    .filter(family => family.methods.length > 0);
+    .filter(family => family.methods.length > 0)
+    .map(family => (family.methods.length > 1 ? family : { ...family, tip: methodTipKey(family.methods[0].id) }));
 }
 
 /**
@@ -298,20 +407,37 @@ export function citeText(method, params) {
 /**
  * What a method's step answers of the recipe it ran, beside its numbers:
  * the recipe's params (`resolved`: every Automatic choice as it was taken,
- * the total its values are normalized to; the choices, numbers and lists,
- * not a record such as the cells' totals source), which its label is said
- * from again, and what to cite for that recipe. The run's outcome and the
- * golden history's take it from here.
+ * the total its values are normalized to, or `totals: 'clr'` where they are
+ * the proteins' centered log ratios, or `totals` the obs field each cell's
+ * total was read from; the choices, numbers and lists, not a
+ * record such as the cells' totals source; the one record it says is a
+ * control found by its name, `findsControl`), which its label is said from
+ * again; of each file of the library it read the title the library
+ * gives it, by which its sentence names it (`shared.js` `libraryFileName`);
+ * and what to cite for that recipe, each library file with its version, its
+ * licence and its paper. The run's outcome and the golden history's take it
+ * from here.
  *
  * @param {Object} method
  * @param {Object} asked - The step's params
  * @param {Object} recipe - The recipe's params (`kernel.resolve`)
- * @returns {{resolved: Record<string, unknown>, cite: string}}
+ * @param {Record<string, Parameters<typeof libraryCredit>[0]>} [files] - Each library file read, the library's or the
+ *   person's own, by its input's role
+ * @param {ReadonlyArray<Parameters<typeof libraryCredit>[0]>} [sources] - The library files its gene sets were taken from
+ *   (`library-options.js` `geneSetSources`)
+ * @returns {{resolved: Record<string, unknown>, libraries?: Record<string, string>, cite: string}}
  */
-export function recipeOutcome(method, asked, recipe) {
-  // A value of a record (the cells' totals source) is the recipe's to say: an answer holds choices, numbers and lists.
-  const said = Object.entries(recipe).filter(([, value]) => !isObjectRecord(value));
-  return { resolved: Object.fromEntries(said.map(([key, value]) => [key, structuredClone(value)])), cite: citeText(method, resolvedParams(method, asked, recipe)) };
+export function recipeOutcome(method, asked, recipe, files = {}, sources = []) {
+  // A value of a record (the cells' totals source) is the recipe's to say: an answer holds choices, numbers and lists,
+  // and which control Automatic took, which every number is against.
+  const said = Object.entries(recipe).filter(([key, value]) => !isObjectRecord(value) || findsControl(method, key));
+  const totals = readsClr(recipe) ? 'clr' : storedTotalsName(recipe);
+  const titles = Object.entries(files).flatMap(([role, { facts }]) => (facts === null ? [] : [[role, facts.title]]));
+  return {
+    resolved: { ...Object.fromEntries(said.map(([key, value]) => [key, structuredClone(value)])), ...(totals === null ? {} : { totals }) },
+    ...(titles.length === 0 ? {} : { libraries: Object.fromEntries(titles) }),
+    cite: [citeText(method, resolvedParams(method, asked, recipe)), ...[...Object.values(files), ...sources].map(file => libraryCredit(file).join('. '))].filter(text => text !== '').join('; '),
+  };
 }
 
 /**
@@ -359,8 +485,8 @@ function optionAnswer(method, entry) {
 /** Every option of `method`, in the form's order, as `compute.options` answers them. */
 export const optionAnswers = method => method.options.entries.map(entry => optionAnswer(method, entry));
 
-/** The heading the options every method has stand under in the guide. */
-export const SHARED_OPTIONS_HEADING = 'Options every method has';
+/** The heading the options methods share stand under in the guide and in the method reference. */
+export const SHARED_OPTIONS_HEADING = 'Options methods share';
 
 /** The headings of the guide a family's row and the Computed row link to. */
 const FAMILY_ROWS_HEADING = 'Running a method';
@@ -388,12 +514,12 @@ export function methodTips() {
   for (const shared of SHARED_OPTIONS) {
     tips[shared.tip] = { title: shared.label, body: [shared.help], links: link(SHARED_OPTIONS_HEADING) };
   }
-  for (const family of familiesWithMethods()) {
+  for (const family of familiesWithMethods().filter(each => each.methods.length > 1)) {
     const offered = family.methods.map(method => upperFirst(method.title)).join(', ');
-    tips[family.tip] = { title: family.title, body: [family.help, `${family.methods.length === 1 ? 'Method' : 'Methods'}: ${offered}.`], links: link(FAMILY_ROWS_HEADING) };
+    tips[family.tip] = { title: family.title, body: [family.help, `Methods: ${offered}.`], links: link(FAMILY_ROWS_HEADING) };
   }
   tips[COMPUTED_TIP] = { title: 'Computed', body: [COMPUTED_HELP], links: link(COMPUTED_HEADING) };
-  tips[STATUS_TIP] = { title: 'What a run costs', body: [...STATUS_HELP], links: link(FAMILY_ROWS_HEADING) };
+  tips[STATUS_TIP] = { title: 'This run', body: [STATUS_HELP], links: link(FAMILY_ROWS_HEADING) };
   tips[GESTURES_TIP] = { title: 'Draw on the plot', body: [...GESTURES_HELP], links: link(DRAWING_HEADING) };
   for (const method of METHODS) {
     const heading = guideHeading(method);

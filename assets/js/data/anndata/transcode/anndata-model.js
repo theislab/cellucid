@@ -10,9 +10,10 @@
  *   obsp: [{name, matrix}],                       // a cells × cells AnnData matrix
  *   modalities: [{name, features: string[], var: frame|null, variable: Set<string>,
  *                 cells: string[]|null,           // null: obs's cells, in obs's order
- *                 layers: [{name, build: () => Promise<matrix>}],   // the first is X
+ *                 layers: [{name, entries?, build: () => Promise<matrix>}],   // the first is X; `entries`: how many are gone over to write it
  *                 obs?: [{name, node} | {name, column}],            // the modality's own cell columns, in obs's rows
  *                 obsm?: [as obsm],                                  // the modality's own, in obs's rows
+ *                 obsp?: [as obsp],                                  // the modality's own, in its own rows
  *                 uns?: {...}, cellRows?: Set<string>,
  *                 varm?: [{name, rows, columns, values: Float64Array (row-major), names?: string[]}]}],
  *   uns: {title?, cellucid?, ...},               // `write/element-writer.js` `unsValue`'s values
@@ -32,8 +33,10 @@
  * shape, data, indices?, indptr?}`, each part `{values}` (host order) or
  * `{region, dtype}` (a kept payload, read in place); `{format, shape,
  * empty: true}` as X is a matrix whose entries arrive later (written with
- * none: `zarr-writer.js` `emptySparse`). A sparse X is written
- * by feature (`csc_matrix`, `matrixInOrder`).
+ * none: `zarr-writer.js` `emptySparse`), and one with `placed` is in the
+ * store's order already (a layer read when it is first asked for:
+ * `later-matrix.js`). A sparse X is written by feature (`csc_matrix`,
+ * `matrixInOrder`).
  *
  * **Priority order.** The store keeps its cells in priority order
  * (`priority.js`): row `r` of every per-cell array -- obs, obsm, obsp (both
@@ -59,7 +62,8 @@
  */
 
 import { AnnDataStoreWriter } from './zarr-writer.js';
-import { columnOf, vectorValues, writable } from './r-values.js';
+import { frameColumnsOf, vectorNumbers, writable } from './r-values.js';
+import { numbersPart } from './r-matrices.js';
 import { PREFIX_COUNTS_KEY, PRIORITY_ORIGINAL_COLUMN } from '../reserved-names.js';
 import {
   cellPriority,
@@ -71,7 +75,6 @@ import {
   rowsInOrder,
 } from './priority.js';
 import { allocateTypedArray, copyTypedArray } from '../../../utils/large-arrays.js';
-import { folderKey, portableElementName } from '../write/names.js';
 
 const encoding = (type, version) => ({ 'encoding-type': type, 'encoding-version': version });
 
@@ -81,22 +84,7 @@ const encoding = (type, version) => ({ 'encoding-type': type, 'encoding-version'
  */
 async function writeFrame(writer, path, names, columns, context, notes, what, order = null) {
   const written = [];
-  // Each column under a name the store can hold (`portableElementName`): a
-  // name with `/`, an empty or repeated one, one too long for a file name is
-  // written under its portable form, and said.
-  const taken = new Set([folderKey('_index')]);
-  for (const entry of columns) {
-    let column = entry.column ?? null;
-    if (column === null) {
-      column = await columnOf(entry.node, names.length, context);
-      if (column.skip !== undefined) {
-        notes.push(`${what} column '${entry.name}' was not read: ${column.skip}.`);
-        continue;
-      }
-      if (column.note) notes.push(`${what} column '${entry.name}': ${column.note}.`);
-    }
-    const name = portableElementName(entry.name, taken);
-    if (name !== entry.name) notes.push(`${what} column '${entry.name}' is named '${name}' here: a store cannot name a column as it is.`);
+  for (const { name, column } of await frameColumnsOf(columns, names.length, context, notes, what)) {
     written.push({ name, column: order === null ? column : await columnInOrder(column, order, context.readRegion) });
   }
   const index = names.map(name => name ?? '');
@@ -136,11 +124,12 @@ async function writeMatrix(writer, path, matrix) {
  * gene in milliseconds instead of building a column index first (measured:
  * 23_decisions_partial_reading.md). The other layers, read
  * only when the data mapping picks one, keep the object's layout, their
- * rows in priority order, and are indexed then.
+ * rows in priority order, and are indexed then; one marked `byFeature` is
+ * kept as X is (a MatrixMarket folder's, which has no layout of its own to keep).
  */
 async function writeModality(writer, path, modality, context, notes, rows) {
   const at = name => (path === '' ? name : `${path}/${name}`);
-  const matrixContext = { space: writer.space, readRegion: context.readRegion, signal: context.signal ?? null };
+  const matrixContext = { space: writer.space, readRegion: context.readRegion, signal: context.signal ?? null, passed: context.passed ?? null };
   let wroteX = false;
   writer.dict(at('layers'));
   for (const layer of modality.layers) {
@@ -172,7 +161,7 @@ async function writeModality(writer, path, modality, context, notes, rows) {
       wroteX = true;
       continue;
     }
-    matrix = await matrixInOrder(matrix, rows, matrixContext, { expression: false });
+    if (matrix.placed !== true) matrix = await matrixInOrder(matrix, rows, matrixContext, { expression: layer.byFeature === true });
     await writeMatrix(writer, at(`layers/${layer.name}`), matrix);
   }
   await writeFrame(writer, at('var'), modality.features, varColumns(modality), context, notes, `${modality.name} var`);
@@ -192,7 +181,7 @@ async function writeObsm(writer, path, entries, names, context, order, notes) {
   writer.dict(path);
   for (const entry of entries) {
     if (entry.names !== undefined) {
-      const values = entry.values ?? await vectorValues(entry.node, context);
+      const values = entry.values ?? await vectorNumbers(entry.node, context);
       if (values === null) continue;
       const columns = entry.names.map((name, at) => ({
         name,
@@ -203,9 +192,9 @@ async function writeObsm(writer, path, entries, names, context, order, notes) {
     }
     let part = entry.values ? { values: entry.values } : null;
     if (part === null && entry.node) {
-      part = writable(entry.node);
-      if (part === null) continue;
-      if (!(entry.node.kind === 'double' || part.region)) part = { values: copyTypedArray(Float64Array, await vectorValues(entry.node, context), `obsm['${entry.name}']`) };
+      if (writable(entry.node) === null) continue;
+      part = await numbersPart(entry.node, `obsm['${entry.name}']`, { ...context, space: writer.space });
+      if (!(entry.node.kind === 'double' || part.region)) part = { values: copyTypedArray(Float64Array, part.values, `obsm['${entry.name}']`) };
     }
     if (part === null) continue;
     const rows = order === null ? entry.rows : order.length;
@@ -214,7 +203,7 @@ async function writeObsm(writer, path, entries, names, context, order, notes) {
       placed = await rowsInOrder(part, { rows: entry.rows, width: entry.columns, layout: 'F' }, order, context.readRegion);
     } else if (order !== null) {
       // A modality on some of obs's cells: its rows, column by column.
-      const values = part.values ?? copyTypedArray(Float64Array, await vectorValues(entry.node, context), `obsm['${entry.name}']`);
+      const values = part.values ?? copyTypedArray(Float64Array, await vectorNumbers(entry.node, context), `obsm['${entry.name}']`);
       const out = allocateTypedArray(values.constructor, rows * entry.columns, `obsm['${entry.name}']`);
       for (let c = 0; c < entry.columns; c++) for (let r = 0; r < rows; r++) out[c * rows + r] = values[c * entry.rows + order[r]];
       placed = { values: out };
@@ -305,6 +294,10 @@ export async function writeModel(model, space, context) {
   const uns = withCellRows({ ...(model.uns ?? {}), ...(single?.uns ?? {}) }, cellRows, priority?.position ?? null);
   if (priority !== null) uns.cellucid = { ...(uns.cellucid ?? {}), priority: priorityRecord(priority) };
   await writeUns(writer, 'uns', uns);
+  // What is said of the passes over the layers' entries is a share of them all (`formats/io/activity.js` `follow`).
+  const entries = model.modalities.reduce((sum, { layers }) => sum + layers.reduce((of, layer) => of + (layer.entries ?? 0), 0), 0);
+  const laying = context.laying ?? null;
+  const matrices = { ...context, passed: laying === null || entries === 0 ? null : more => laying.passed(more / entries) };
   if (!muData) {
     const modality = model.modalities[0];
     writer.dict('varm');
@@ -312,7 +305,7 @@ export async function writeModel(model, space, context) {
     if (modality === undefined) {
       await writer.dataframe('var', { index: [], columns: [] });
     } else {
-      await writeModality(writer, '', modality, context, notes, priority);
+      await writeModality(writer, '', modality, matrices, notes, priority);
     }
   } else {
     writer.group('mod', { 'mod-order': model.modalities.map(modality => modality.name) });
@@ -340,8 +333,9 @@ export async function writeModel(model, space, context) {
         await writeObsm(writer, `${path}/obsm`, modality.obsm ?? [], model.obs.names, context, order, notes);
       }
       for (const dict of ['obsp', 'varm', 'varp']) writer.dict(`${path}/${dict}`);
+      for (const { name, matrix } of modality.obsp ?? []) await writeMatrix(writer, `${path}/obsp/${name}`, await graphInOrder(matrix, rows, graphContext));
       await writeUns(writer, `${path}/uns`, withCellRows(modality.uns ?? {}, modality.cellRows, rows?.position ?? null));
-      await writeModality(writer, path, modality, context, notes, rows);
+      await writeModality(writer, path, modality, matrices, notes, rows);
       // One at a time: a modality of a few hundred thousand features (a
       // multiome's peaks) spread as arguments exceeds the call stack.
       for (const feature of modality.features) allFeatures.push(feature);

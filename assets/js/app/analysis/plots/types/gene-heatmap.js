@@ -37,90 +37,38 @@
  * @module plots/types/gene-heatmap
  */
 
-import { PlotFactory, PlotRegistry, BasePlot, COMMON_HOVER_STYLE, createMinimalPlotly } from '../plot-factory.js';
-import { getPlotTheme } from '../../shared/plot-theme.js';
+import { PlotFactory } from '../plot-factory.js';
+import { PlotRegistry } from '../../shared/plot-registry-utils.js';
+import { BasePlot, hoverStyle } from '../plot-base.js';
+import { getPlotTheme, plotColorScale } from '../../shared/plot-theme.js';
 import { setOwnDataProperty } from '../../../../utils/exact-record.js';
 import { escapeHtml } from '../../../utils/dom-utils.js';
-import { geneValueLabel } from '../../../../data/expression-transform.js';
-import { formatCount } from '../../../../utils/format-units.js';
+import { geneValueLabel } from '../../../../data/expression-words.js';
+import { formatCount, formatFixed } from '../../../../utils/format-units.js';
 import {
   bandEdges, bandGrid, clampRowWindow, columnEdges, defaultRowWindow, drawnCount, drawnRows,
   ensureLevels, levelsOf, needsLevels, rowsPerBand, windowRows,
 } from '../row-window.js';
-
-function truncateLabel(label, maxLen) {
-  if (typeof label !== 'string') {
-    throw new TypeError('Heatmap labels must be strings');
-  }
-  if (!Number.isSafeInteger(maxLen) || maxLen < 2) {
-    throw new RangeError('Heatmap label length must be an integer of at least 2');
-  }
-  if (label.length <= maxLen) return label;
-  if (maxLen <= 1) return '…';
-  const keep = maxLen - 1;
-  const head = Math.ceil(keep / 2);
-  const tail = Math.floor(keep / 2);
-  return label.slice(0, head) + '…' + label.slice(label.length - tail);
-}
+import { colorBarOf, colorRangeOf } from '../color-bar.js';
+import { gridAxis, gridFrame, leastGrid } from '../grid-frame.js';
+import { boxOfPlot } from '../plot-names.js';
+import { cutToRoom, namesWithin } from '../text-measure.js';
+import { drawTrees, followTrees, treeAxes } from '../grid-trees.js';
+import { drawnWith, rangeFromOptions } from '../plot-view.js';
+import { ContractError } from '../../../../utils/errors.js';
 
 /**
- * Build the sparse tick configuration for a heatmap axis.
+ * The colors a heatmap drawn with `transform` has: the ones chosen, else
+ * (`auto`) blue to red about 0 for z-scores, which have two sides, and the
+ * Dot plot's light to dark for means, which have one.
  *
- * `labels` are the raw dataset strings. Truncation runs on the raw label so the
- * visible length stays correct, and every emitted string is escaped afterwards:
- * `ticktext` is parsed for Plotly's HTML subset, and `tickvals` has to match the
- * escaped category coordinates the trace publishes.
- *
- * @param {string[]} labels
- * @param {number} maxTicks
- * @param {number|null} [truncateLen]
- * @returns {Object} Plotly axis tick configuration
+ * @param {string} colorscale - `auto` or a name `plotColorScale` knows
+ * @param {'none'|'zscore'|'log1p'} transform
+ * @returns {string}
  */
-function buildSparseTicks(labels, maxTicks, truncateLen = null) {
-  if (!Array.isArray(labels) || labels.some(label => typeof label !== 'string')) {
-    throw new TypeError('Heatmap tick labels must be an array of strings');
-  }
-  if (!Number.isSafeInteger(maxTicks) || maxTicks < 2) {
-    throw new RangeError('Heatmap maximum tick count must be an integer of at least 2');
-  }
-  if (truncateLen !== null && (!Number.isSafeInteger(truncateLen) || truncateLen < 2)) {
-    throw new RangeError('Heatmap tick truncation length must be null or an integer of at least 2');
-  }
-  const items = labels;
-  const n = labels.length;
-  if (n === 0) return {};
-
-  if (n <= maxTicks) {
-    return truncateLen
-      ? {
-          tickmode: 'array',
-          tickvals: items.map((l) => escapeHtml(l)),
-          ticktext: items.map((l) => escapeHtml(truncateLabel(l, truncateLen)))
-        }
-      : {};
-  }
-
-  // Both ends named and no two labels closer than `maxTicks` of them leave room for (`spreadTickIndices`).
-  const selected = PlotFactory.spreadTickIndices(n, maxTicks).map(index => items[index]);
-
-  return {
-    tickmode: 'array',
-    tickvals: selected.map((l) => escapeHtml(l)),
-    ticktext: selected.map((l) => escapeHtml(truncateLen ? truncateLabel(l, truncateLen) : l))
-  };
-}
-
-/** The color range a heatmap is drawn over: its values', the z-score's usual, or the one given. */
-function colorRangeOf(rangeMode, zmin, zmax) {
-  if (rangeMode === 'auto') return { zauto: true };
-  if (rangeMode === 'zscore') return { zauto: false, zmin: -3, zmax: 3 };
-  if (!Number.isFinite(zmin) || !Number.isFinite(zmax)) {
-    throw new TypeError('Fixed heatmap range requires finite zmin and zmax');
-  }
-  if (zmin >= zmax) {
-    throw new RangeError('Fixed heatmap range requires zmin less than zmax');
-  }
-  return { zauto: false, zmin, zmax };
+function heatmapScaleOf(colorscale, transform) {
+  if (colorscale !== 'auto') return colorscale;
+  return transform === 'zscore' ? 'RdBu' : 'Reds';
 }
 
 // -------------------------------------------------------------------------
@@ -148,8 +96,8 @@ const COLUMN_NAMES_PX = 18;
 /** The room right of the plot for the bar that says where the window is, and the bar's place in it, in px. */
 const RIGHT_ROOM_PX = 12;
 const WINDOW_BAR_PX = [4, 8];
-/** The room left of the row axis for its title (the rows' order), in px. */
-const ROW_TITLE_ROOM_PX = 16;
+/** The room an axis's title takes past its names, in px. */
+const AXIS_TITLE_ROOM_PX = 16;
 /** The least distance between two rank numbers on the row axis, in px. */
 const RANK_TICK_SPACING_PX = 28;
 /** The least room a column's name takes, past its own width, in px. */
@@ -164,12 +112,12 @@ const longestRowNames = new WeakMap();
 function requireOrder(matrix) {
   const { order, nRows } = matrix;
   if (order === undefined) return;
-  if (!(order instanceof Int32Array) && !Array.isArray(order)) throw new TypeError('A heatmap\'s row order is an Int32Array or an array of rows');
+  if (!(order instanceof Int32Array) && !Array.isArray(order)) throw new ContractError('heatmap-row-order', 'A heatmap\'s row order is an Int32Array or an array of rows');
   const seen = new Uint8Array(nRows);
   for (let at = 0; at < order.length; at++) {
     const row = order[at];
     if (!Number.isSafeInteger(row) || row < 0 || row >= nRows || seen[row] === 1) {
-      throw new RangeError('A heatmap\'s row order names each of its rows at most once');
+      throw Object.assign(new RangeError('A heatmap\'s row order names each of its rows at most once'), { code: 'heatmap-row-order-twice' });
     }
     seen[row] = 1;
   }
@@ -189,6 +137,15 @@ function longestRowName(matrix) {
   return longest;
 }
 
+/** The room of an axis's title, in px: none for one without. */
+const axisTitleRoom = title => (title === '' ? 0 : AXIS_TITLE_ROOM_PX);
+
+/** What a heatmap that scrolls its rows says of its axes: what is written on it, else what its rows stand by; '' for nothing. */
+const scrolledTitles = ({ rowOrderLabel }, viewport) => ({
+  x: viewport?.axisNames?.x ?? '',
+  y: viewport?.axisNames?.y || (typeof rowOrderLabel === 'string' ? rowOrderLabel : ''),
+});
+
 /**
  * Where a heatmap that scrolls its rows draws, in px: its margins, fixed so
  * the plot keeps its place as the rows in view change, and the plot's own
@@ -199,14 +156,14 @@ function longestRowName(matrix) {
  */
 function scrolledFrame(data, viewport) {
   const nameRoom = Math.ceil(Math.max(longestRowName(data.matrix), String(drawnCount(data.matrix)).length + 2) * CHARACTER_WIDTH_RATIO * SCROLLED_TICK_PX) + 8;
-  const title = typeof data.rowOrderLabel === 'string' && data.rowOrderLabel.length > 0 ? ROW_TITLE_ROOM_PX : 0;
-  const margin = { l: nameRoom + title, r: RIGHT_ROOM_PX, t: STATUS_ROOM_PX, b: UNDER_ROOM_PX, pad: 0 };
+  const titles = scrolledTitles(data, viewport);
+  const margin = { l: nameRoom + axisTitleRoom(titles.y), r: RIGHT_ROOM_PX, t: STATUS_ROOM_PX, b: UNDER_ROOM_PX + axisTitleRoom(titles.x), pad: 0 };
   const width = Math.max(1, (viewport?.width ?? 0) - margin.l - margin.r);
   const height = Math.max(1, (viewport?.height ?? 0) - margin.t - margin.b);
   // The bands drawn at most: a pixel row each, and no more cells than Plotly draws within a frame.
   const groups = columnEdges(data.matrix.nCols, width).length - 1;
   const bands = Math.max(1, Math.min(Math.floor(height), Math.floor(DRAWN_CELLS / Math.max(1, groups))));
-  return { margin, width, height, bands };
+  return { margin, width, height, bands, titles };
 }
 
 /** The window a scrolled heatmap draws: the one asked (`options.rowWindow`), else the first rows, each named. */
@@ -214,7 +171,7 @@ function windowOf(data, options, frame) {
   const count = drawnCount(data.matrix);
   const asked = options.rowWindow ?? null;
   if (asked !== null && (typeof asked !== 'object' || !Number.isFinite(asked.top) || !Number.isFinite(asked.span))) {
-    throw new TypeError('A heatmap\'s row window is {top, span}, two finite numbers');
+    throw new ContractError('heatmap-row-window', 'A heatmap\'s row window is {top, span}, two finite numbers');
   }
   return asked === null ? defaultRowWindow(count, frame.height) : clampRowWindow(asked, count);
 }
@@ -264,6 +221,8 @@ function scrolledTraces(data, options, viewport, colorRange, scale) {
       : `genes ${formatCount(start + 1)}–${formatCount(end)} (mean)`;
     rowNames[band] = new Array(columnNames.length).fill(name);
   }
+  const colorscale = heatmapScaleOf(options.colorscale, matrix.transform);
+  const { middle, ticks } = colorBarOf(colorscale, colorRange, grid);
   return [{
     type: 'heatmap',
     z: grid,
@@ -272,9 +231,10 @@ function scrolledTraces(data, options, viewport, colorRange, scale) {
     text: rowNames,
     // One array of the column groups' names for every band: the hover reads its column of it.
     customdata: grid.map(() => columnNames),
-    colorscale: options.colorscale,
+    colorscale: plotColorScale(colorscale),
     reversescale: options.reverseColorscale,
     ...colorRange,
+    ...middle,
     showscale: true,
     colorbar: {
       orientation: 'h',
@@ -285,9 +245,9 @@ function scrolledTraces(data, options, viewport, colorRange, scale) {
       // Under the columns' names by pixels, not by a share of the plot: an image of it is laid out again larger.
       y: 0,
       yanchor: 'top',
-      ypad: COLUMN_NAMES_PX,
+      ypad: COLUMN_NAMES_PX + axisTitleRoom(frame.titles.x),
       tickangle: 0,
-      nticks: 4,
+      ...ticks,
       tickfont: { family: theme.fontFamily, size: SCROLLED_TICK_PX, color: theme.textMuted },
       title: {
         text: escapeHtml(typeof data.valueLabel === 'string' ? data.valueLabel : 'Value'),
@@ -295,8 +255,7 @@ function scrolledTraces(data, options, viewport, colorRange, scale) {
         font: { family: theme.fontFamily, size: STATUS_TEXT_PX, color: theme.text }
       }
     },
-    hovertemplate: '<b>%{text}</b><br>%{customdata}<br>Value: %{z:.2f}<extra></extra>',
-    hoverlabel: COMMON_HOVER_STYLE
+    ...hoverOf('<b>%{text}</b><br>%{customdata}', linesOf(grid, null))
   }];
 }
 
@@ -315,11 +274,17 @@ function scrolledLayout(data, options, viewport) {
   const order = drawnRows(matrix);
   const layout = BasePlot.createLayout({ showLegend: false });
   const tickfont = { family: theme.fontFamily, size: SCROLLED_TICK_PX, color: theme.text };
+  const nameRoom = ROW_NAME_CHARS * CHARACTER_WIDTH_RATIO * SCROLLED_TICK_PX;
 
   const columnRoom = Math.ceil(Math.max(...matrix.groupNames.map(name => Math.min(ROW_NAME_CHARS, name.length)), 1) * CHARACTER_WIDTH_RATIO * SCROLLED_TICK_PX) + COLUMN_TICK_GAP_PX;
   const columnTicks = PlotFactory.spreadTickIndices(matrix.nCols, Math.max(2, Math.floor(frame.width / columnRoom)));
+  const columnNames = namesWithin(matrix.groupNames, tickfont, nameRoom);
+  const titleOf = (title, room) => {
+    const font = { family: theme.fontFamily, size: STATUS_TEXT_PX };
+    return title === '' ? '' : { text: escapeHtml(cutToRoom(title, font, room)), font: { ...font, color: theme.text }, standoff: 2 };
+  };
   layout.xaxis = {
-    title: '',
+    title: titleOf(frame.titles.x, frame.width),
     range: [0, matrix.nCols],
     fixedrange: true,
     automargin: false,
@@ -329,7 +294,7 @@ function scrolledLayout(data, options, viewport) {
     tickfont,
     tickmode: 'array',
     tickvals: columnTicks.map(column => column + 0.5),
-    ticktext: columnTicks.map(column => escapeHtml(truncateLabel(matrix.groupNames[column], ROW_NAME_CHARS)))
+    ticktext: columnTicks.map(column => escapeHtml(columnNames[column]))
   };
 
   // A row named where it is tall enough for its name; ranks at round numbers otherwise.
@@ -340,7 +305,7 @@ function scrolledLayout(data, options, viewport) {
     const positions = Array.from({ length: last - first }, (_, at) => first + at);
     rowTicks = {
       tickvals: positions.map(position => position + 0.5),
-      ticktext: positions.map(position => escapeHtml(truncateLabel(matrix.genes[order === null ? position : order[position]], ROW_NAME_CHARS)))
+      ticktext: namesWithin(positions.map(position => matrix.genes[order === null ? position : order[position]]), tickfont, nameRoom).map(escapeHtml)
     };
   } else {
     const step = rankStep(RANK_TICK_SPACING_PX / Math.max(rowPixels, 1e-9));
@@ -348,9 +313,8 @@ function scrolledLayout(data, options, viewport) {
     for (let rank = Math.max(step, Math.ceil((window.top + 1) / step) * step); rank <= window.top + window.span; rank += step) ranks.push(rank);
     rowTicks = { tickvals: ranks.map(rank => rank - 0.5), ticktext: ranks.map(rank => formatCount(rank)) };
   }
-  const orderLabel = typeof data.rowOrderLabel === 'string' && data.rowOrderLabel.length > 0 ? data.rowOrderLabel : null;
   layout.yaxis = {
-    title: orderLabel === null ? '' : { text: escapeHtml(orderLabel), font: { family: theme.fontFamily, size: STATUS_TEXT_PX, color: theme.text }, standoff: 2 },
+    title: titleOf(frame.titles.y, frame.height),
     range: [window.top + window.span, window.top],
     automargin: false,
     showgrid: false,
@@ -395,9 +359,6 @@ const WHEEL_LINE_PX = 16;
 /** How much a pixel of the wheel with Ctrl (a pinch) zooms: the span is multiplied by e to the pixels times this. */
 const WHEEL_ZOOM_PER_PX = 0.002;
 
-/** What each drawn heatmap that scrolls its rows draws, and the window it shows. @type {WeakMap<HTMLElement, Object>} */
-const followed = new WeakMap();
-
 /**
  * Let a drawn heatmap that scrolls its rows be scrolled and zoomed: the
  * wheel (with Ctrl, a pinch: zoom about the pointer), the keys while it has
@@ -405,8 +366,7 @@ const followed = new WeakMap();
  * and drawing it again at its resolution. Draws are one at a time and one a
  * frame, the latest window wins; levels a draw needs are built first, in
  * slices (`ensureLevels`). A wheel the window cannot follow (at the first or
- * last row) is left to the page, so the page scrolls on. A figure drawn
- * again with other data opens on its first rows again.
+ * last row) is left to the page, so the page scrolls on.
  *
  * @param {HTMLElement & {on?: Function}} figure - The Plotly graph div
  * @param {Object} definition
@@ -415,26 +375,19 @@ const followed = new WeakMap();
  * @param {Object|null} layoutEngine
  */
 function followRowWindow(figure, definition, data, options, layoutEngine) {
-  const known = followed.get(figure);
-  if (known !== undefined) {
-    Object.assign(known, { data, options, layoutEngine, drawn: null, drawingWindow: null, wanted: null });
-    known.describe();
-    return;
-  }
   /**
-   * What it draws; the window drawn (null: the first rows), the one being drawn (shown before its draw ends: Plotly
-   * gives the page back between its steps) and the one asked next.
+   * The window drawn (null: the first rows), the one being drawn (shown before its draw ends: Plotly gives the page
+   * back between its steps) and the one asked next.
    */
-  const state = { data, options, layoutEngine, drawn: null, drawingWindow: null, wanted: null, drawing: false, describe: () => {} };
-  followed.set(figure, state);
-  const count = () => drawnCount(state.data.matrix);
-  const frame = () => scrolledFrame(state.data, { width: figure.clientWidth, height: figure.clientHeight });
+  const state = { drawn: options.rowWindow ?? null, drawingWindow: null, wanted: null, drawing: false };
+  const count = () => drawnCount(data.matrix);
+  const frame = () => scrolledFrame(data, boxOfPlot(figure, options));
   // A key while a window is drawn moves from that window: its rows may already show.
   const now = () => state.wanted ?? state.drawingWindow ?? state.drawn ?? defaultRowWindow(count(), frame().height);
-  state.describe = () => {
+  const describe = () => {
     const { height, bands } = frame();
     const words = windowWords(state.drawn ?? defaultRowWindow(count(), height), count(), bands);
-    const order = typeof state.data.rowOrderLabel === 'string' && state.data.rowOrderLabel.length > 0 ? `, ${state.data.rowOrderLabel}` : '';
+    const order = typeof data.rowOrderLabel === 'string' && data.rowOrderLabel.length > 0 ? `, ${data.rowOrderLabel}` : '';
     figure.setAttribute('aria-label', `Heatmap: ${words}${order}. Arrow, Page Up and Page Down, Home and End keys scroll; plus and minus zoom.`);
   };
   const drawWanted = async () => {
@@ -448,12 +401,13 @@ function followRowWindow(figure, definition, data, options, layoutEngine) {
         // From here until it is drawn, the window keys move from (`now`), its levels built first.
         state.drawingWindow = next;
         try {
-          const { data: page, options: drawnWith, layoutEngine: engine } = state;
-          if (needsLevels(next, count(), frame().bands)) await ensureLevels(page.matrix, scaleOf(drawnWith));
-          if (!figure.isConnected || state.data !== page) continue;
-          await PlotFactory.update({ definition, figure, pageData: page, options: { ...drawnWith, rowWindow: next }, layoutEngine: engine });
+          if (needsLevels(next, count(), frame().bands)) await ensureLevels(data.matrix, scaleOf(options));
+          if (!figure.isConnected) continue;
+          await PlotFactory.update({ definition, figure, pageData: data, options: { ...options, rowWindow: next }, layoutEngine });
           state.drawn = next;
-          state.describe();
+          // The rows shown are the ones a file of this plot shows (`plot-view.js`).
+          drawnWith(figure, { rowWindow: next });
+          describe();
         } finally {
           if (state.drawingWindow === next) state.drawingWindow = null;
         }
@@ -482,10 +436,11 @@ function followRowWindow(figure, definition, data, options, layoutEngine) {
     return move({ top: anchor - at * span, span });
   };
 
+  rangeFromOptions(figure, 'yaxis');
   figure.tabIndex = 0;
   figure.setAttribute('role', 'region');
   figure.setAttribute('aria-roledescription', 'scrolling heatmap');
-  state.describe();
+  describe();
   figure.addEventListener('wheel', event => {
     const { height, margin } = frame();
     const pixels = event.deltaY * (event.deltaMode === 1 ? WHEEL_LINE_PX : event.deltaMode === 2 ? height : 1);
@@ -537,52 +492,96 @@ function followRowWindow(figure, definition, data, options, layoutEngine) {
 }
 
 /**
- * The range of a tree's axis that puts its leaves (0 … `count` - 1, the
- * drawn order) at the places of the heatmap's category axis: category k
- * stands at k, its cell from k - 1/2 to k + 1/2.
+ * Whether the heatmap draws the tree of an axis (`'row'`: the genes, `'col'`:
+ * the groups): asked for, and that axis clustered. Each axis is clustered on
+ * its own, so the other's tree is null; the traces and the layout both ask
+ * here, and draw and make room for the same trees.
  *
- * @param {number} count
- * @returns {[number, number]}
+ * @param {Object|null} clustering
+ * @param {Object} options
+ * @param {'row'|'col'} axis
+ * @returns {boolean}
  */
-function treePlaces(count) {
-  return [-0.5, count - 0.5];
+function drawsTree(clustering, options, axis) {
+  if (clustering === null) return false;
+  const [asked, tree] = axis === 'row'
+    ? [options.showRowDendrogram, clustering.rowDendrogram]
+    : [options.showColDendrogram, clustering.colDendrogram];
+  return asked === true && tree !== null && tree !== undefined;
 }
 
-/** The tree axes and the heatmap axes they are drawn along. */
-const TREE_AXES = Object.freeze([['xaxis2', 'xaxis'], ['yaxis3', 'yaxis']]);
-/** Each drawn heatmap's listener that keeps its trees on its axes. @type {WeakMap<HTMLElement, Function>} */
-const treeFollowers = new WeakMap();
+/**
+ * The matrix as it is drawn, groups down and genes across, each value null
+ * where there is none (Plotly leaves such a cell empty, and its colors are
+ * not stretched by it), with its colors and what their bar says of it.
+ *
+ * @param {Object} data
+ * @param {Object} options
+ * @param {ReturnType<typeof colorRangeOf>} colorRange
+ * @returns {{z: Array<Array<number|null>>, middle: Object, ticks: {ticktext?: string[]}, label: string, colorscale: string}}
+ */
+function drawnMatrix(data, options, colorRange) {
+  const { values, nRows, nCols, transform } = data.matrix;
+  const z = Array.from({ length: nCols }, (_, group) => {
+    const row = Array.from({ length: nRows }, (_, gene) => values[gene * nCols + group]);
+    if (options.scale !== 'row-range') return row.map(value => (Number.isFinite(value) ? value : null));
+    // Scaled to its own range, a row's least finite value is 0 and its largest 1; a row of one value is 0.
+    const finite = row.filter(Number.isFinite);
+    const low = finite.reduce((least, value) => Math.min(least, value), Infinity);
+    const span = finite.reduce((most, value) => Math.max(most, value), -Infinity) - low;
+    return row.map(value => (Number.isFinite(value) ? (value - low) / (span > 0 ? span : 1) : null));
+  });
+  // What the colors are, with the units of the means the run read (`data.values`, the result's values record:
+  // "z-score · log1p(norm.)").
+  const label = typeof data.valueLabel === 'string'
+    ? data.valueLabel
+    : geneValueLabel(transform === 'zscore' ? 'z-score' : (transform === 'log1p' ? 'log(1 + x)' : 'Mean'), data.values ?? null);
+  const colorscale = heatmapScaleOf(options.colorscale, transform);
+  return { z, ...colorBarOf(colorscale, colorRange, z), label, colorscale };
+}
 
 /**
- * Keep a drawn heatmap's trees on its axes: the heatmap zoomed or reset (a
- * drag, the zoom buttons), each tree's axis is set to the places its
- * heatmap axis shows. Plotly matches only axes of one type, and a tree's
- * axis is of numbers, the heatmap's of categories. Listened to anew at each
- * draw: a draw that starts the plot again (`Plotly.purge`) lets its
- * listeners go.
+ * What the squares say under their names when pointed at, for a trace's
+ * `hovertext`: their value, "none" for one that has none, then the data's own
+ * facts (`data.facts`), a line each. A group's words are made when the pointer
+ * first reaches it: words for every square of a large heatmap take longer than
+ * its drawing. Null where every square has a value and the data no facts: the
+ * template then writes the value (`hoverOf`).
  *
- * @param {HTMLElement & {on?: Function, removeListener?: Function, _fullLayout?: Object}} figure - The Plotly graph div
+ * @param {Array<Array<number|null>>} z
+ * @param {((gene: number, group: number) => string[])|null} facts
+ * @returns {string[][]|null}
  */
-function followTrees(figure) {
-  const before = treeFollowers.get(figure);
-  if (before !== undefined) figure.removeListener?.('plotly_relayout', before);
-  const follow = () => {
-    const layout = figure._fullLayout;
-    const moves = {};
-    for (const [tree, along] of TREE_AXES) {
-      const range = layout?.[along]?.range;
-      const at = layout?.[tree]?.range;
-      if (!Array.isArray(range) || !Array.isArray(at)) continue;
-      if (at[0] !== range[0] || at[1] !== range[1]) moves[`${tree}.range`] = [range[0], range[1]];
-    }
-    // Setting a tree's axis is a relayout of its own, which finds the trees in place.
-    if (Object.keys(moves).length === 0) return;
-    createMinimalPlotly().then(Plotly => Plotly.relayout(figure, moves)).catch(error => {
-      console.error('[gene-heatmap] The trees could not follow the heatmap\'s zoom:', error);
-    });
+function linesOf(z, facts) {
+  if (facts === null && !z.some(row => row.includes(null))) return null;
+  const wordsOf = (row, group) => row.map((value, gene) => [
+    `Value: ${value === null ? 'none' : formatFixed(value)}`, ...(facts?.(gene, group) ?? [])
+  ].map(escapeHtml).join('<br>'));
+  return Object.defineProperties([], Object.fromEntries(z.map((row, group) => {
+    /** @type {string[]|null} */
+    let words = null;
+    return [group, { enumerable: true, get: () => (words ??= wordsOf(row, group)) }];
+  })));
+}
+
+/** A trace's hover: the names (a template's lines), then what `linesOf` says: the template would write a value that is not there as 0.00. */
+const hoverOf = (names, lines) => ({
+  ...(lines === null ? {} : { hovertext: lines }),
+  hovertemplate: `${names}<br>${lines === null ? 'Value: %{z:.2f}' : '%{hovertext}'}<extra></extra>`,
+  hoverlabel: hoverStyle()
+});
+
+/** A heatmap as its frame knows it: every group is named in a file, genes as many as it has room for (`grid-frame.js`). */
+function gridOf(data, options, { z, ticks, label }) {
+  const clustering = data.clustering ?? null;
+  return {
+    rows: { names: data.matrix.groupNames, all: data.rowsInOrder !== true },
+    columns: { names: data.matrix.genes, all: false },
+    trees: { above: drawsTree(clustering, options, 'row'), beside: drawsTree(clustering, options, 'col') },
+    scales: [{ title: label, ticks }],
+    // A cell of no value stays empty.
+    values: options.showValues === true ? z.map(row => row.map(value => (value === null ? '' : value.toFixed(2)))) : null,
   };
-  treeFollowers.set(figure, follow);
-  figure.on?.('plotly_relayout', follow);
 }
 
 const geneHeatmapDefinition = {
@@ -594,12 +593,18 @@ const geneHeatmapDefinition = {
   marks: 'groups',
   supportedLayouts: ['single'],
   supportsLegend: false,
+  // Its frame names its axes for the box (`grid-frame.js`).
+  fitTickLabels: () => false,
+
+  // What a person can write of its axes (`plot-name-options.js`).
+  axes: { x: 'name', y: 'name' },
+  writesAxisNames: () => true,
 
   defaultOptions: {
-    colorscale: 'RdBu',
-    transform: 'zscore',
+    colorscale: 'auto',
+    transform: 'auto',
     showValues: false,
-    reverseColorscale: true,
+    reverseColorscale: false,
     rangeMode: 'auto',
     zmin: -3,
     zmax: 3,
@@ -610,8 +615,8 @@ const geneHeatmapDefinition = {
     showColDendrogram: true,
     // Clustering of the marker heatmap (re-clustered by GenesPanelUI, never
     // by testing again).
-    clusterRows: true,
-    clusterCols: true,
+    clusterGenes: true,
+    clusterGroups: true,
     distance: 'correlation',
     linkage: 'average'
   },
@@ -621,17 +626,18 @@ const geneHeatmapDefinition = {
       type: 'select',
       label: 'Transform',
       options: [
+        { value: 'auto', label: 'Automatic' },
         { value: 'zscore', label: 'z-score' },
         { value: 'log1p', label: 'log(1 + x)' },
-        { value: 'none', label: 'None' }
+        { value: 'none', label: 'Mean' }
       ]
     },
-    clusterRows: {
+    clusterGenes: {
       type: 'checkbox',
       label: 'Cluster genes',
       showWhen: (opts) => opts?.hasClustering === true
     },
-    clusterCols: {
+    clusterGroups: {
       type: 'checkbox',
       label: 'Cluster groups',
       showWhen: (opts) => opts?.hasClustering === true
@@ -670,14 +676,16 @@ const geneHeatmapDefinition = {
       type: 'select',
       label: 'Colors',
       options: [
-        { value: 'RdBu', label: 'Red-Blue (diverging)' },
+        { value: 'auto', label: 'Automatic' },
+        { value: 'RdBu', label: 'Blue-Red (diverging)' },
+        { value: 'Reds', label: 'Reds' },
         { value: 'Viridis', label: 'Viridis' },
         { value: 'Blues', label: 'Blues' },
         { value: 'YlOrRd', label: 'Yellow-Red' },
         { value: 'Greens', label: 'Greens' }
       ]
     },
-    showValues: { type: 'checkbox', label: 'Show values' },
+    showValues: { type: 'checkbox', label: 'Show values where they fit' },
     reverseColorscale: { type: 'checkbox', label: 'Reverse colors' },
     rangeMode: {
       type: 'select',
@@ -715,118 +723,77 @@ const geneHeatmapDefinition = {
    */
   buildTraces(data, options, layoutEngine, viewport) {
     const {
-      colorscale,
       showValues,
       reverseColorscale,
       rangeMode,
       zmin,
       zmax
     } = options;
-    if (typeof colorscale !== 'string' || colorscale.length === 0) {
-      throw new TypeError('Heatmap colorscale must be a non-empty string');
+    if (typeof options.colorscale !== 'string' || options.colorscale.length === 0) {
+      throw new ContractError('heatmap-colorscale', 'Heatmap colorscale must be a non-empty string');
     }
     if (typeof showValues !== 'boolean' || typeof reverseColorscale !== 'boolean') {
-      throw new TypeError('Heatmap display options must be booleans');
+      throw new ContractError('heatmap-display-options', 'Heatmap display options must be booleans');
     }
     if (!['auto', 'zscore', 'fixed'].includes(rangeMode)) {
-      throw new RangeError(`Unknown heatmap rangeMode: ${String(rangeMode)}`);
+      throw Object.assign(new RangeError(`Unknown heatmap rangeMode: ${String(rangeMode)}`), { code: 'heatmap-range-mode' });
     }
-
-    const theme = getPlotTheme();
 
     const { values, genes, groupNames, nRows, nCols } = data.matrix;
     const transform = data.matrix.transform;
     if (!['none', 'zscore', 'log1p'].includes(transform)) {
-      throw new RangeError(`Unknown heatmap matrix transform: ${String(transform)}`);
+      throw Object.assign(new RangeError(`Unknown heatmap matrix transform: ${String(transform)}`), { code: 'heatmap-transform' });
     }
     if (!Number.isSafeInteger(nRows) || nRows < 1 || !Number.isSafeInteger(nCols) || nCols < 1) {
-      throw new RangeError('Heatmap matrix dimensions must be positive integers');
+      throw Object.assign(new RangeError('Heatmap matrix dimensions must be positive integers'), { code: 'heatmap-dimensions' });
     }
     if ((!Array.isArray(values) && !ArrayBuffer.isView(values)) || values.length !== nRows * nCols) {
-      throw new TypeError('Heatmap matrix values must match nRows × nCols exactly');
+      throw new ContractError('heatmap-values-length', 'Heatmap matrix values must match nRows × nCols exactly');
     }
     if (!Array.isArray(genes) || genes.length !== nRows || genes.some(gene => typeof gene !== 'string')) {
-      throw new TypeError('Heatmap genes must contain one string for every matrix row');
+      throw new ContractError('heatmap-genes', 'Heatmap genes must contain one string for every matrix row');
     }
     if (
       !Array.isArray(groupNames) ||
       groupNames.length !== nCols ||
       groupNames.some(group => typeof group !== 'string')
     ) {
-      throw new TypeError('Heatmap groupNames must contain one string for every matrix column');
+      throw new ContractError('heatmap-group-names', 'Heatmap groupNames must contain one string for every matrix column');
     }
     const clustering = data.clustering === undefined ? null : data.clustering;
     if (clustering !== null && (typeof clustering !== 'object' || Array.isArray(clustering))) {
-      throw new TypeError('Heatmap clustering must be an object or null');
+      throw new ContractError('heatmap-clustering', 'Heatmap clustering must be an object or null');
     }
     const showRowDendrogram = options.showRowDendrogram;
     const showColDendrogram = options.showColDendrogram;
     if (typeof showRowDendrogram !== 'boolean' || typeof showColDendrogram !== 'boolean') {
-      throw new TypeError('Heatmap dendrogram display options must be booleans');
+      throw new ContractError('heatmap-dendrogram-options', 'Heatmap dendrogram display options must be booleans');
     }
 
     // Absent from a caller's own options (the marker panel's), each is off.
     const scale = options.scale ?? 'none';
     if (scale !== 'none' && scale !== 'row-range') {
-      throw new RangeError(`Unknown heatmap scale: ${String(scale)}`);
+      throw Object.assign(new RangeError(`Unknown heatmap scale: ${String(scale)}`), { code: 'heatmap-scale' });
     }
     const marks = options.marks ?? [];
     if (!Array.isArray(marks) || marks.some(mark => !Number.isSafeInteger(mark?.row) || mark.row < 0 || mark.row >= nCols
       || !Number.isSafeInteger(mark.column) || mark.column < 0 || mark.column >= nRows)) {
-      throw new TypeError('A heatmap mark is {row: a group, column: a gene}, each a place of the matrix');
+      throw new ContractError('heatmap-mark', 'A heatmap mark is {row: a group, column: a gene}, each a place of the matrix');
     }
     const colorRange = colorRangeOf(rangeMode, zmin, zmax);
     if (options.scrollRows === true) {
       if (marks.length > 0 || clustering !== null || showValues) {
-        throw new TypeError('A heatmap that scrolls its rows draws no marks, dendrograms or values');
+        throw new ContractError('heatmap-scroll-overlays', 'A heatmap that scrolls its rows draws no marks, dendrograms or values');
       }
       requireOrder(data.matrix);
       return scrolledTraces(data, options, viewport, colorRange, scale);
     }
-    if (options.scrollRows !== undefined && options.scrollRows !== false) throw new TypeError('Heatmap scrollRows must be a boolean');
-    if (data.matrix.order !== undefined) throw new TypeError('A heatmap draws an order of its rows only when it scrolls them (scrollRows)');
+    if (options.scrollRows !== undefined && options.scrollRows !== false) throw new ContractError('heatmap-scroll-rows', 'Heatmap scrollRows must be a boolean');
+    if (data.matrix.order !== undefined) throw new ContractError('heatmap-row-order-without-scroll', 'A heatmap draws an order of its rows only when it scrolls them (scrollRows)');
 
-    // Convert Float32Array to 2D array for Plotly.
-    // Display is transposed: groups (rows) x genes (cols).
-    // Avoid allocating `text` when not needed (large heatmaps).
-    const z = new Array(nCols);
-    const text = showValues ? new Array(nCols) : null;
-
-    for (let g = 0; g < nCols; g++) {
-      const row = new Array(nRows);
-      const textRow = showValues ? new Array(nRows) : null;
-      // Scaled to its own range, a row's least finite value is 0 and its largest 1; a row of one value is 0.
-      let least = 0;
-      let span = 1;
-      if (scale === 'row-range') {
-        let low = Infinity;
-        let high = -Infinity;
-        for (let r = 0; r < nRows; r++) {
-          const v = values[r * nCols + g];
-          if (v < low) low = v;
-          if (v > high) high = v;
-        }
-        least = Number.isFinite(low) ? low : 0;
-        span = high > low ? high - low : 1;
-      }
-
-      for (let r = 0; r < nRows; r++) {
-        const v = scale === 'row-range' ? (values[r * nCols + g] - least) / span : values[r * nCols + g];
-        const finite = Number.isFinite(v);
-        // Plotly treats `null` as missing (renders as empty cell and doesn't
-        // distort autoscaling).
-        row[r] = finite ? v : null;
-        if (showValues && textRow) {
-          textRow[r] = finite ? v.toFixed(2) : '';
-        }
-      }
-
-      z[g] = row;
-      if (showValues && text && textRow) {
-        text[g] = textRow;
-      }
-    }
-
+    const { z, ticks, middle, label, colorscale } = drawnMatrix(data, options, colorRange);
+    const { colorbars: [colorbar], trees, values: written } = gridFrame(gridOf(data, options, { z, ticks, label }), viewport);
+    const theme = getPlotTheme();
     const traces = [];
 
     // Plotly's SVG heatmap: its WebGL one (`heatmapgl`) draws no category
@@ -842,54 +809,15 @@ const geneHeatmapDefinition = {
       // `buildLayout` escapes its tickvals the same way so the two agree.
       x: genes.map(gene => escapeHtml(gene)),
       y: groupNames.map(group => escapeHtml(group)),
-      colorscale,
+      colorscale: plotColorScale(colorscale),
       reversescale: reverseColorscale,
       ...colorRange,
-      showscale: true,
-      colorbar: {
-        orientation: 'h',
-        thickness: 10,
-        len: 0.9,
-        x: 0.5,
-        xanchor: 'center',
-        y: -0.25,
-        yanchor: 'top',
-        // Upright ticks, a few of them: a narrow preview otherwise turns them.
-        tickangle: 0,
-        nticks: 4,
-        tickfont: {
-          family: theme.fontFamily,
-          size: 9,
-          color: theme.textMuted
-        },
-        title: {
-          // What the colors are, with the units of the means the run read
-          // (`data.values`, the result's values record: "z-score · log1p(norm.)").
-          text: escapeHtml(typeof data.valueLabel === 'string'
-            ? data.valueLabel
-            : geneValueLabel(transform === 'zscore' ? 'z-score' : (transform === 'log1p' ? 'log(1 + x)' : 'Expression'), data.values ?? null)),
-          side: 'top',
-          font: {
-            family: theme.fontFamily,
-            size: 10,
-            color: theme.text
-          }
-        }
-      },
-      hovertemplate: '<b>%{x}</b><br>' +
-        'Group: %{y}<br>' +
-        'Value: %{z:.2f}<extra></extra>',
-      hoverlabel: COMMON_HOVER_STYLE
+      ...middle,
+      showscale: colorbar !== null,
+      colorbar,
+      ...hoverOf('<b>%{x}</b><br>Group: %{y}', linesOf(z, data.facts ?? null)),
+      ...written
     };
-
-    if (showValues) {
-      trace.text = text;
-      trace.texttemplate = '%{text}';
-      trace.textfont = {
-        family: theme.fontFamily,
-        size: Math.min(10, Math.max(6, 100 / Math.max(1, nCols)))
-      };
-    }
 
     traces.push(trace);
 
@@ -907,114 +835,10 @@ const geneHeatmapDefinition = {
       });
     }
 
-    const pushDendrogramTraces = (dendrogram, order, axisName) => {
-      if (!dendrogram || typeof dendrogram !== 'object') {
-        throw new TypeError(`Heatmap ${axisName} dendrogram root is required`);
-      }
-      if (!Array.isArray(order) || order.length === 0) {
-        throw new TypeError(`Heatmap ${axisName} dendrogram order is required`);
-      }
-      if (new Set(order).size !== order.length) {
-        throw new TypeError(`Heatmap ${axisName} dendrogram order must contain unique leaf IDs`);
-      }
-
-      const leafPos = new Map();
-      for (let i = 0; i < order.length; i++) {
-        leafPos.set(order[i], i);
-      }
-
-      const xs = [];
-      const ys = [];
-
-      // Post-order over an explicit stack: a dendrogram can be a chain as
-      // deep as its leaf count (single linkage), deeper than the call stack.
-      const placed = new Map();
-      const place = node => {
-        if (!node || typeof node !== 'object') {
-          throw new TypeError(`Heatmap ${axisName} dendrogram contains an invalid node`);
-        }
-        if (!node.isLeaf) return null;
-        if (!leafPos.has(node.id)) {
-          throw new RangeError(
-            `Heatmap ${axisName} dendrogram leaf ${String(node.id)} is absent from its order`
-          );
-        }
-        return { x: leafPos.get(node.id), y: 0 };
-      };
-      const stack = [dendrogram];
-      while (stack.length > 0) {
-        const node = stack[stack.length - 1];
-        const leaf = place(node);
-        if (leaf !== null) {
-          placed.set(node, leaf);
-          stack.pop();
-          continue;
-        }
-        if (!Number.isFinite(node.height) || node.height < 0) {
-          throw new TypeError(`Heatmap ${axisName} dendrogram heights must be finite and non-negative`);
-        }
-        const left = placed.get(node.left) ?? (place(node.left) || null);
-        if (left === null) {
-          stack.push(node.left);
-          continue;
-        }
-        placed.set(node.left, left);
-        const right = placed.get(node.right) ?? (place(node.right) || null);
-        if (right === null) {
-          stack.push(node.right);
-          continue;
-        }
-        placed.set(node.right, right);
-        stack.pop();
-        const y = node.height;
-
-        // vertical left
-        xs.push(left.x, left.x, null);
-        ys.push(left.y, y, null);
-        // vertical right
-        xs.push(right.x, right.x, null);
-        ys.push(right.y, y, null);
-        // horizontal
-        xs.push(left.x, right.x, null);
-        ys.push(y, y, null);
-
-        placed.set(node, { x: (left.x + right.x) / 2, y });
-      }
-
-      if (axisName === 'row') {
-        traces.push({
-          type: 'scatter',
-          mode: 'lines',
-          x: xs,
-          y: ys,
-          xaxis: 'x2',
-          yaxis: 'y2',
-          line: { color: theme.axisLine, width: 1 },
-          hoverinfo: 'skip',
-          showlegend: false
-        });
-      } else {
-        // col dendrogram: swap axes (distance on x, order position on y)
-        traces.push({
-          type: 'scatter',
-          mode: 'lines',
-          x: ys,
-          y: xs,
-          xaxis: 'x3',
-          yaxis: 'y3',
-          line: { color: theme.axisLine, width: 1 },
-          hoverinfo: 'skip',
-          showlegend: false
-        });
-      }
-    };
-
-    if (showRowDendrogram && clustering !== null) {
-      pushDendrogramTraces(clustering.rowDendrogram, clustering.rowOrder, 'row');
-    }
-    if (showColDendrogram && clustering !== null) {
-      pushDendrogramTraces(clustering.colDendrogram, clustering.colOrder, 'col');
-    }
+    traces.push(...drawTrees({
+      above: trees.above ? { root: clustering.rowDendrogram, order: clustering.rowOrder } : null,
+      beside: trees.beside ? { root: clustering.colDendrogram, order: clustering.colOrder } : null,
+    }));
 
     return traces;
   },
@@ -1028,133 +852,30 @@ const geneHeatmapDefinition = {
    */
   buildLayout(data, options, layoutEngine, viewport) {
     if (options.scrollRows === true) return scrolledLayout(data, options, viewport);
-    const theme = getPlotTheme();
     const layout = BasePlot.createLayout({ showLegend: false });
-
     const { genes, groupNames } = data.matrix;
-    const nGenes = genes.length;
-    const nGroups = groupNames.length;
-
-    // Determine if we need to rotate labels
-    const maxGeneLen = genes.reduce((max, gene) => {
-      if (typeof gene !== 'string') {
-        throw new TypeError('Heatmap gene labels must be strings');
-      }
-      return Math.max(max, gene.length);
-    }, 0);
-    const rotateLabels = nGenes > 8 || maxGeneLen > 10;
-    const tickAngle = rotateLabels ? -35 : 0;
-    const xTickFontSize = Math.min(10, Math.max(6, Math.floor(220 / Math.max(10, nGenes))));
-    const yTickFontSize = Math.min(10, Math.max(7, Math.floor(160 / Math.max(4, nGroups))));
-
-    const clustering = data.clustering === undefined ? null : data.clustering;
-    const showRowDendrogram =
-      options.showRowDendrogram === true &&
-      clustering !== null &&
-      clustering.rowDendrogram !== undefined &&
-      clustering.rowOrder !== undefined;
-    const showColDendrogram =
-      options.showColDendrogram === true &&
-      clustering !== null &&
-      clustering.colDendrogram !== undefined &&
-      clustering.colOrder !== undefined;
-
-    const dendroFrac = 0.18;
-    // Row dendrogram is drawn above the heatmap (aligned to x).
-    const topFrac = showRowDendrogram ? dendroFrac : 0;
-    // Column dendrogram is drawn to the RIGHT of the heatmap (aligned to y).
-    const rightFrac = showColDendrogram ? dendroFrac : 0;
+    const frame = gridFrame(gridOf(data, options, drawnMatrix(data, options, colorRangeOf(options.rangeMode, options.zmin, options.zmax))), viewport);
+    const { x, y } = frame.cells;
+    const { clustering } = data;
 
     // Genes and groups by their names, numbers or not (Leiden's "0", "1", …): Plotly makes an axis whose names are
     // all numbers a linear one, and the matrix, given in its own order, would be drawn at those numbers.
-    layout.xaxis = {
-      title: '',
-      type: 'category',
-      tickangle: tickAngle,
-      automargin: true,
-      tickfont: {
-        family: theme.fontFamily,
-        size: xTickFontSize,
-        color: theme.text
-      },
-      side: 'bottom',
-      fixedrange: false,
-      domain: [0, 1 - rightFrac],
-      ...buildSparseTicks(genes, 40, 14)
-    };
+    layout.xaxis = gridAxis(genes, frame.columns, x);
+    layout.yaxis = { ...gridAxis(groupNames, frame.rows, y), autorange: 'reversed' };
+    layout.margin = frame.margin;
+    if (viewport?.onPaper === true && frame.note !== null) layout.meta = { cellucidNote: frame.note };
 
-    layout.yaxis = {
-      title: '',
-      type: 'category',
-      automargin: true,
-      tickfont: {
-        family: theme.fontFamily,
-        size: yTickFontSize,
-        color: theme.text
-      },
-      autorange: 'reversed', // First group at top
-      fixedrange: false,
-      domain: [0, 1 - topFrac]
-    };
-
-    // A tree's leaves stand at the places of the heatmap axis it is drawn along (`treePlaces`), and follow its zoom
-    // (`followTrees`): only the heatmap's own axes zoom.
-    if (showRowDendrogram) {
-      layout.xaxis2 = {
-        domain: [0, 1 - rightFrac],
-        range: treePlaces(nGenes),
-        fixedrange: true,
-        showticklabels: false,
-        showgrid: false,
-        zeroline: false
-      };
-      layout.yaxis2 = {
-        domain: [1 - topFrac, 1],
-        fixedrange: true,
-        showticklabels: false,
-        showgrid: false,
-        zeroline: false
-      };
-    }
-
-    if (showColDendrogram) {
-      layout.xaxis3 = {
-        domain: [1 - rightFrac, 1],
-        fixedrange: true,
-        showticklabels: false,
-        showgrid: false,
-        zeroline: false
-      };
-      layout.yaxis3 = {
-        domain: [0, 1 - topFrac],
-        // The groups' axis runs down (reversed), and so does its tree's.
-        range: treePlaces(nGroups).reverse(),
-        fixedrange: true,
-        showticklabels: false,
-        showgrid: false,
-        zeroline: false
-      };
-    }
-
-    // Adjust margins based on content
-    const groupLabelWidth = Math.max(
-      40,
-      groupNames.reduce((max, group) => {
-        if (typeof group !== 'string') {
-          throw new TypeError('Heatmap group labels must be strings');
-        }
-        return Math.max(max, Math.min(22, group.length) * 6);
-      }, 0)
-    );
-    layout.margin = {
-      l: Math.min(220, Math.max(60, groupLabelWidth)),
-      r: 20,
-      t: 30,
-      // Extra space for rotated gene labels + horizontal colorbar.
-      b: rotateLabels ? 140 : 110
-    };
+    Object.assign(layout, treeAxes({
+      above: frame.trees.above ? { root: clustering.rowDendrogram } : null, beside: frame.trees.beside ? { root: clustering.colDendrogram } : null,
+    }, frame.cells, { across: genes.length, down: groupNames.length }));
 
     return layout;
+  },
+
+  /** The box that names every group, and holds the color bar and the trees (`plot-file.js`). */
+  leastSize(data, box, options) {
+    if (data.matrix === null || options.scrollRows === true) return { width: 0, height: 0 };
+    return leastGrid(gridOf(data, options, drawnMatrix(data, options, colorRangeOf(options.rangeMode, options.zmin, options.zmax))), box);
   },
 
   /**
@@ -1181,23 +902,6 @@ const geneHeatmapDefinition = {
     if (options.scrollRows === true) followRowWindow(figure, this, data, options, layoutEngine);
     else followTrees(figure);
     return figure;
-  },
-
-  /**
-   * Update an existing heatmap
-   */
-  async update(figure, data, options, layoutEngine) {
-    if (data?.matrix === null) return this.render(data, options, figure, layoutEngine);
-    const updated = await PlotFactory.update({
-      definition: this,
-      figure,
-      pageData: data,
-      options,
-      layoutEngine
-    });
-    if (options.scrollRows === true) followRowWindow(figure, this, data, options, layoutEngine);
-    else followTrees(figure);
-    return updated;
   },
 
   /**

@@ -19,8 +19,7 @@ import test from 'node:test';
 
 import { initHighlightControls }
   from '../assets/js/app/ui/modules/highlight-controls.js';
-import { HighlightTools }
-  from '../assets/js/rendering/highlight-renderer.js';
+import { HighlightTools } from '../assets/js/rendering/highlight-tools.js';
 import { createSelectModeDom } from './helpers/select-mode-dom.mjs';
 
 const CATEGORY_FIELD = Object.freeze({
@@ -283,6 +282,7 @@ function createViewer() {
     'setLassoCallback',
     'setLassoEnabled',
     'setLassoPreviewCallback',
+    'setLassoShape',
     'setLassoStepCallback',
     'setProximityCallback',
     'setProximityEnabled',
@@ -290,7 +290,8 @@ function createViewer() {
     'setProximityStepCallback',
     'setSelectionPreviewCallback',
     'setSelectionStepCallback',
-    'setSelectMode'
+    'setSelectMode',
+    'setHighlightTint'
   ]) {
     viewer[name] = () => {};
   }
@@ -314,9 +315,11 @@ function buildControls() {
       createModeButton('annotation', true),
       createModeButton('knn', false),
       createModeButton('proximity', false),
-      createModeButton('lasso', false)
+      createModeButton('lasso', false),
+      createModeButton('box', false)
     ],
-    modeDescription
+    modeDescription,
+    tintCheckbox: { checked: true, addEventListener() {}, removeEventListener() {} }
   };
   const controls = withDocument(documentStub, () => initHighlightControls({
     state,
@@ -386,7 +389,7 @@ test('an unknown field kind is refused rather than read as "none"', () => {
     state.setFieldForView('live', { key: 'x', kind: 'ordinal' });
     assert.throws(
       () => viewer.fieldKindSource('live'),
-      /Unknown annotation field kind: ordinal/
+      { code: 'annotation-field-kind' }
     );
     controls.destroy();
   });
@@ -414,7 +417,7 @@ test('no single highlight mode survives anywhere', async () => {
     assert.equal(name in HighlightTools.prototype, false, name);
   }
   for (const relative of [
-    '../assets/js/rendering/highlight-renderer.js',
+    '../assets/js/rendering/highlight-tools.js',
     '../assets/js/rendering/viewer.js',
     '../assets/js/app/ui/modules/highlight-controls.js',
     '../assets/js/app/ui/core/ui-coordinator.js'

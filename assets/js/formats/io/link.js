@@ -186,6 +186,8 @@
  */
 
 import { measureOf } from '../../utils/machine.js';
+import { createSilenceWatch, requestEcho } from './silence.js';
+import { ContractError } from '../../utils/errors.js';
 
 /**
  * The rate, in stored bytes per millisecond, at which the reader builds a
@@ -268,21 +270,26 @@ const FIRST_ANSWER_TIMEOUT_MS = 3000;
  * reader) has received anything for a whole timeout: while the host
  * delivers bytes, a request waiting behind them (in a browser's HTTP/1.1
  * queue, or behind an HTTP/2 host's other streams) is waiting, not stalled;
- * once the host falls silent, every request still open is. A host's first
- * answer time seeds a link's timeout (`hosts.js` `rememberedAnswer`,
- * `ResponseClock.answered`).
+ * once the host falls silent, every request still open is. Time in which the
+ * page's thread held a worker's requests is no silence (`watchSilence`,
+ * `silence.js`). A host's first answer time seeds a link's timeout (`hosts.js`
+ * `rememberedAnswer`, `ResponseClock.answered`).
  */
 export class ResponseClock {
   /**
-   * @param {{clock?: () => number, after?: (ms: number, callback: () => void) => () => void, bandwidth?: () => number}} [options] -
+   * @param {{clock?: () => number, after?: (ms: number, callback: () => void) => () => void, bandwidth?: () => number,
+   *   echo?: (callback: () => void) => void}} [options] -
    *   `clock` in milliseconds and `after`, the timers the link's requests
    *   and their waits to be asked again run on (`afterRealTime`; tests give
    *   a virtual clock and its timers); `bandwidth`, the link's measured bytes
-   *   per millisecond (0 until measured)
+   *   per millisecond (0 until measured); `echo`, what says that this
+   *   thread's requests pass (`requestEcho`; on timers given, a turn of them)
    */
-  constructor({ clock = performanceNow, after = afterRealTime, bandwidth = () => 0 } = {}) {
+  constructor({ clock = performanceNow, after = afterRealTime, bandwidth = () => 0, echo = after === afterRealTime ? requestEcho : callback => { after(0, callback); } } = {}) {
     this.now = clock;
     this.after = after;
+    /** Watches one wait on this link until it is stopped or silent (`silence.js` `createSilenceWatch`). */
+    this.watchSilence = createSilenceWatch({ now: clock, after, echo });
     this._bandwidth = bandwidth;
     this._smoothed = null;
     this._variation = null;
@@ -363,6 +370,15 @@ export const RECENT_REQUESTS = 16;
 const TRANSFER_BOUND = 3;
 
 /**
+ * The bytes a host may send before it hears that any arrived: TCP's initial
+ * window of ten segments (RFC 6928, section 2). An answer this short takes
+ * one round trip, so one that takes longer waited: for the host, for the
+ * answers before it, or for this thread to take it in. Its time does not
+ * say what the link carries.
+ */
+const ONE_FLIGHT_BYTES = 14_600;
+
+/**
  * One connection carries only part of the link when a transfer-bound
  * request alone on the link (nothing else in flight from its start to its
  * end) delivered less than this share of the most the link has delivered,
@@ -429,6 +445,9 @@ export function loadedRoundTripMs(link) {
   return Number.isFinite(loaded) && loaded > shortest ? loaded : shortest;
 }
 
+/** The requests `LinkMeter.measureAtRest` makes: the shortest of three, of which one may wait for something else this machine does. */
+const RESTING_REQUESTS = 3;
+
 export class LinkMeter {
   /**
    * @param {{concurrency: number, streams?: number, blockBytes: number, mergeGapBytes: number, maxRequestBytes: number, bytesPerMs?: number}} prior
@@ -442,8 +461,8 @@ export class LinkMeter {
    *   (`clockTickMs` for `performance.now`, else 0: a virtual clock is exact)
    */
   constructor(prior, { clock = performanceNow, after = afterRealTime, tickMs = clock === performanceNow ? clockTickMs() : 0, requestCost = null } = {}) {
-    if (!(tickMs >= 0)) throw new TypeError('A clock tick is a duration of 0 or more milliseconds.');
-    if (requestCost !== null && typeof requestCost !== 'function') throw new TypeError('A request cost is a function of no argument.');
+    if (!(tickMs >= 0)) throw new ContractError('link-clock-tick', 'A clock tick is a duration of 0 or more milliseconds.');
+    if (requestCost !== null && typeof requestCost !== 'function') throw new ContractError('link-request-cost', 'A request cost is a function of no argument.');
     this._prior = prior;
     /** What the host's request budget makes one more request cost (`hosts.js` `requestCostMs`), read when priced. */
     this._requestCost = requestCost;
@@ -527,7 +546,7 @@ export class LinkMeter {
      * the rest waited in the browser's queue, and their time is no round trip.
      */
     this._onConnection = new Map();
-    /** Whether the request ending now was bounded by transfer (`TRANSFER_BOUND`). */
+    /** Whether the request ending now was bounded by transfer (`TRANSFER_BOUND`, `ONE_FLIGHT_BYTES`). */
     this._transferBound = false;
     /** The latest ends of the stretch in flight now (`at`, its bytes so far), a ring: a delivery over the latest of it. */
     this._stretchAt = new Float64Array(RECENT_REQUESTS);
@@ -549,6 +568,9 @@ export class LinkMeter {
      */
     this.busyMs = 0;
     this._inFlight = 0;
+    /** How `measureAtRest` asks the host (`askedBy`; null: nobody said), and the requests completed when it last did. */
+    this._askHost = null;
+    this._restedAt = -1;
     /** The start of the one request in flight while no other has begun beside it, else null (`end`: `alone`). */
     this._aloneSince = null;
     this._completedCount = 0;
@@ -994,8 +1016,9 @@ export class LinkMeter {
       this._latency = null;
     }
     // Its time mostly transfer (at least twice a round trip past its round
-    // trip): the link, not the round trip, bounded it.
-    this._transferBound = Number.isFinite(this.latencyMs) && duration >= TRANSFER_BOUND * this.latencyMs;
+    // trip, of more bytes than one round trip brings): the link, not the
+    // round trip, bounded it.
+    this._transferBound = bytes > ONE_FLIGHT_BYTES && Number.isFinite(this.latencyMs) && duration >= TRANSFER_BOUND * this.latencyMs;
     if (duration > 0) this._rate(bytes / duration, this._transferBound, true, alone);
     // Its round trip under load: its time less its bytes' transfer at its
     // share of the bandwidth (a large read waits for the bytes before it,
@@ -1029,7 +1052,8 @@ export class LinkMeter {
    * (`request`), or over the stretch in flight it ended (the request's own
    * entry raised to it, never a second entry). `bound`: the request's time
    * was mostly transfer (`TRANSFER_BOUND`), so the delivery is the link's.
-   * Otherwise the round trip bounded it and its delivery is only a lower
+   * Otherwise the round trip bounded it, or a wait did (`ONE_FLIGHT_BYTES`),
+   * and its delivery is only a lower
    * bound of the bandwidth (BBR's "application-limited" sample), which may
    * raise the bandwidth but never takes part in lowering it: small requests
    * alone (a subsample's kept rows, chunk index pages) would otherwise
@@ -1100,7 +1124,7 @@ export class LinkMeter {
 
   /** A bandwidth known from elsewhere (tests, a measured link carried over): the latest requests' deliveries, all of them. */
   set bytesPerMs(rate) {
-    if (!(rate >= 0)) throw new TypeError('A bandwidth is 0 or more bytes a millisecond.');
+    if (!(rate >= 0)) throw new ContractError('link-bandwidth', 'A bandwidth is 0 or more bytes a millisecond.');
     this._rates.fill(rate);
     this._rateFull.fill(1);
     this._rateCount = RECENT_REQUESTS;
@@ -1129,11 +1153,42 @@ export class LinkMeter {
    */
   recordRequest(durationMs, bytes) {
     if (!(durationMs >= 0) || !Number.isSafeInteger(bytes) || bytes < 0) {
-      throw new TypeError('A recorded request needs its duration and its bytes.');
+      throw new ContractError('link-recorded-request', 'A recorded request needs its duration and its bytes.');
     }
     // Made on a connection of its own, set up for it.
     this._measure(durationMs, bytes, 1, true, false);
     this.busyMs += durationMs;
+  }
+
+  /**
+   * `ask({signal})` asks the host itself for one byte, whatever is kept of
+   * it, measured by this meter as any request: a round trip and nothing
+   * else, what `measureAtRest` asks for. Set by whoever sends the link's
+   * requests to a web host (`byte-reader.js`, `zarr/stores/http.js`).
+   *
+   * @param {(options: {signal: AbortSignal|null}) => Promise<unknown>} ask
+   */
+  askedBy(ask) {
+    this._askHost = ask;
+  }
+
+  /**
+   * Measure the round trip while nothing else is under way on the link: a
+   * few small requests, one after another. An opening's own requests all go
+   * out while the page and its workers start, so on a busy machine even the
+   * shortest of them can take several round trips.
+   *
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<boolean>} Whether the round trip now known (`latencyMs`) is shorter than it was. False, with no
+   *   request made, where one is under way, where none completed since the last measure, or where nobody said how
+   *   the host is asked (`askedBy`)
+   */
+  async measureAtRest({ signal = null } = {}) {
+    if (this._askHost === null || this._inFlight > 0 || this._restedAt === this._completedCount) return false;
+    const before = this.latencyMs;
+    for (let i = 0; i < RESTING_REQUESTS; i++) await this._askHost({ signal });
+    this._restedAt = this._completedCount;
+    return this.latencyMs < before;
   }
 
   /**

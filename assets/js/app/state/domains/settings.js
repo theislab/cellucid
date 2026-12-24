@@ -5,7 +5,7 @@
  *
  * Value:
  *
- *     {controls: {[id]: {type: 'checkbox', checked}
+ *     {controls: {[id]: {type: 'checkbox', checked}      // true, false, or the word for none chosen
  *                     | {type: 'select'|'range'|'number'|'color'|'text', value}},
  *      figureExport: object|null}     // the panel's own record (`exportSessionSettings`)
  *
@@ -32,7 +32,7 @@
  * @module app/state/domains/settings
  */
 
-import { createUiControlSerializer } from '../../state-serializer/ui-controls.js';
+import { choiceWordsOf, createUiControlSerializer, unchosenWordsOf } from '../../state-serializer/ui-controls.js';
 import { reportSmokeUnavailable } from '../../utils/smoke-availability.js';
 import { sameValue } from './same-value.js';
 import { controlReadout } from '../../utils/control-readout.js';
@@ -52,21 +52,23 @@ function labelOf(id) {
 
 /**
  * What a control's recorded value reads as where it stands, at any step: a
- * choice's option, a slider's readout (its owner's, `app/utils/control-readout.js`;
+ * choice's option (`choiceWordsOf`), a preference's word for none chosen by
+ * its label (`unchosenWordsOf`), a slider's readout (its owner's, `app/utils/control-readout.js`;
  * a slider's position is not always what it means), on or off. A slider whose
  * owner defines no readout reads as its value when its readout shows the
  * value, and as a position otherwise ("slider at 37 of 0–100").
  */
 function shownOf(id, record) {
-  if (record.type === 'checkbox') return record.checked ? 'on' : 'off';
   const element = typeof document === 'undefined' ? null : document.getElementById(id);
-  if (element === null) return record.value;
-  if (record.type === 'select') {
-    const option = [...(element.options ?? [])].find(candidate => candidate.value === record.value);
-    const text = option?.textContent?.replace(/\s+/g, ' ').trim();
-    return text ? text : record.value;
+  if (record.type === 'checkbox') {
+    if (typeof record.checked === 'string') return unchosenWordsOf(element, record.checked) ?? record.checked;
+    return record.checked ? 'on' : 'off';
   }
+  if (element === null) return record.value;
+  if (record.type === 'select') return choiceWordsOf(element, record.value) ?? record.value;
   if (record.type === 'range' || record.type === 'number') {
+    const unchosen = unchosenWordsOf(element, record.value);
+    if (unchosen !== null) return unchosen;
     const readout = controlReadout(element, record.value);
     if (readout !== null) return readout;
     const shown = element.closest?.('.slider-row')?.querySelector?.('.slider-value')?.textContent?.replace(/\s+/g, ' ').trim() ?? '';

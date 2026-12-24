@@ -13,7 +13,8 @@
  *   touch hit area included;
  * - it is in the Tab order, unless it is one item of a roving-tabindex group
  *   whose active item is, or a tool of such an item (a tree row's buttons,
- *   which the row's keys operate);
+ *   which the row's keys operate), or in a list the arrows walk row by row
+ *   (`ui/components/list-keys.js`), one row of which is in it;
  * - when it is disabled, it says why (a title, an `aria-describedby`
  *   description, or a hint or status line in its group).
  *
@@ -28,7 +29,7 @@
  */
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome, expectWelcomeShown } from './helpers/welcome.mjs';
+import { callUpStart, dismissWelcome } from './helpers/welcome.mjs';
 import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { capability } from './helpers/community-annotation-github.mjs';
 
@@ -57,16 +58,21 @@ async function auditScope(page, scope) {
     ].join(', ');
     const ROVING_ROLES = new Set(['tab', 'radio', 'option', 'menuitem', 'treeitem', 'gridcell']);
     // A surface opened a moment ago may still be moving (a window or a bar
-    // easing in, a transition under way): the walk starts once every finite
-    // animation has ended and a frame has drawn the end state. Scrolling a
-    // control into view moves nothing else, so one control needs no frame.
+    // easing in, a transition under way), or be laid out only by the next frame
+    // (the agents' dock moves above a selection bar in the frame that draws the
+    // bar): the walk starts on a frame drawn since, with no finite animation
+    // under way. An animation frame's callback runs before that frame's layout,
+    // so the second one follows a frame drawn. Scrolling a control into view
+    // moves nothing else, so one control needs no frame.
     const settled = async () => {
       const finite = () => document.getAnimations().filter(animation => animation.playState === 'running'
         && animation.effect?.getComputedTiming().iterations !== Infinity);
+      const drawn = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      await drawn();
       for (let running = finite(); running.length > 0; running = finite()) {
         await Promise.allSettled(running.map(animation => animation.finished));
+        await drawn();
       }
-      await new Promise(resolve => requestAnimationFrame(() => resolve()));
     };
     const describe = element => {
       if (!element) return 'nothing';
@@ -116,6 +122,14 @@ async function auditScope(page, scope) {
       if (group.tabIndex >= 0) return true;
       return [...group.querySelectorAll(`[role="${role}"]`)].some(item => item.tabIndex >= 0);
     };
+    // The arrows take a control of the row in the Tab order to the same control of the rows beside it
+    // (`keyboard-menus-and-focus.spec.mjs` walks them).
+    const LIST_ROWS = '.legend-item, .group-picker-row, .marker-ranked-row, .gene-chip';
+    const besideStop = element => {
+      const row = element.closest(LIST_ROWS);
+      return row !== null && [...row.parentElement.querySelectorAll(LIST_ROWS)]
+        .some(other => other !== row && [...other.querySelectorAll('*')].some(control => control.tabIndex >= 0));
+    };
     const operates = (owner, element) => owner === element
       || (owner.localName === 'label' && (owner.control === element || owner.contains(element)));
 
@@ -128,8 +142,19 @@ async function auditScope(page, scope) {
     let checked = 0;
     await settled();
     for (const element of controls) {
+      // A legend row's count and actions show while the row is hovered or
+      // holds the focus: they are reached through the row, which the walk
+      // focuses first, as a Tab or a tap on its name does.
+      const rowTools = element.closest('.legend-item-tools');
+      if (rowTools !== null && element.getClientRects().length === 0) {
+        rowTools.parentElement.querySelector('.legend-checkbox')?.focus({ preventScroll: true });
+      }
       if (!element.isConnected || element.getClientRects().length === 0) continue;
       if (element.closest('[aria-hidden="true"]')) continue;
+      // So do a history row's tools (`.hg-tools`), reached through the row (a tree item), which the walk focuses.
+      if (element.closest('.hg-tools') !== null && getComputedStyle(element).visibility !== 'visible') {
+        element.closest('[role="treeitem"]')?.focus({ preventScroll: true });
+      }
       if (getComputedStyle(element).visibility !== 'visible') continue;
       const first = element.getBoundingClientRect();
       // Visually hidden on purpose (screen-reader text, a native input that a
@@ -203,7 +228,7 @@ async function auditScope(page, scope) {
       // A tree row's own tools (the history graph's details and More buttons) are the row's keys'
       // (Space opens the details, Shift+F10 the menu: `state/graph.js`), reached through the row.
       const row = element.parentElement?.closest('[role="treeitem"]') ?? null;
-      if (!focusable && !rovingCovered(element) && !(row !== null && rovingCovered(row))) {
+      if (!focusable && !rovingCovered(element) && !(row !== null && rovingCovered(row)) && !besideStop(element)) {
         offenders.push(`${name}: not in the Tab order (tabindex ${element.tabIndex})`);
       }
     }
@@ -422,14 +447,15 @@ for (const layout of LAYOUTS) {
           const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
           getNotificationCenter().progress('Downloading expression matrix', 40, { duration: 0 });
         });
-        await expect(page.locator('.notification-progress')).toBeVisible();
+        // The card, or on a phone the line that stands for it beside the open panel.
+        await expect(page.locator('.notification-progress:visible, .notification-overflow-toggle:visible')).toHaveCount(1);
         // The card has stopped easing in, so its box is the one a touch meets.
         await expect.poll(() => page.evaluate(() => document.getAnimations().filter(animation => animation.playState === 'running'
           && animation.effect?.getComputedTiming().iterations !== Infinity).length)).toBe(0);
         // Cards let a touch through to what lies under them, so the walk also
         // checks that no card is drawn over a control's center.
         const covered = await page.evaluate(async () => {
-          const cards = [...document.querySelectorAll('#notification-center .notification')];
+          const cards = [...document.querySelectorAll('#notification-center :is(.notification, .notification-overflow-toggle)')].filter(card => card.checkVisibility());
           const out = [];
           for (const element of document.querySelectorAll(
             '#sidebar :is(button, select, input:not([type="hidden"]), textarea, summary, a[href]), #select-bar :is(button, select)',
@@ -454,8 +480,8 @@ for (const layout of LAYOUTS) {
       });
     });
 
-    // The surfaces over the plot, on one opening: the dialogs first (the
-    // welcome is walked as startup shows it), each closed before the next;
+    // The surfaces over the plot, on one opening: the dialogs first, each
+    // closed before the next;
     // then the selection bar, left as it was found; then the windows.
     test('dialogs, the selection bar, a floating panel and an analysis window keep every control reachable', async ({
       page,
@@ -464,13 +490,14 @@ for (const layout of LAYOUTS) {
 
       await test.step('dialogs keep every control reachable', async () => {
         await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-        await expectWelcomeShown(page);
-        await expectReachable(page, '#welcome-modal', `${layout.name} welcome`, 2);
-        await page.keyboard.press('Escape');
-        await expect(page.locator('#welcome-modal')).toBeHidden();
+        await dismissWelcome(page);
         await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
         await openingDone(page);
         await dismissNotifications(page);
+        await callUpStart(page);
+        await expectReachable(page, '#welcome-modal', `${layout.name} start`, 2);
+        await page.keyboard.press('Escape');
+        await expect(page.locator('#welcome-modal')).toBeHidden();
 
         await page.evaluate(() => document.getElementById('license-link').click());
         await expect(page.locator('#license-modal')).toBeVisible();

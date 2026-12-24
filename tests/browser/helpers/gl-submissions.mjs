@@ -16,7 +16,8 @@
  *
  * - The frame a spec reads has to be the same kind of frame on both sides.
  *   Two frames can differ when the draws behind them are not the same on both
- *   sides (measured: 38_decisions_testing_and_hosted_runners.md): one frame is
+ *   sides (measured:
+ *   38_decisions_testing_and_hosted_runners/02_waiting_and_fixed_device.md): one frame is
  *   the first drawn after the level
  *   changed (it also ran the highlight renderer's transform-feedback pass,
  *   which writes the highlight words of the new level), the other a later

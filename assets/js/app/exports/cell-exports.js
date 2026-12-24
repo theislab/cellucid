@@ -16,27 +16,29 @@
  *   An obs-column CSV declares itself: a header row (`obs_name`, then each
  *   column's name), a kind row (`kind`, then each column's kind), a
  *   categories row (`categories`, then each `categorical` column's
- *   categories in the field's order as a JSON array of strings, empty for
- *   the other kinds), then a row per cell, named by obs name. A reader
- *   never guesses a column's kind from its values (labels `0`, `1`, `10`
- *   stay labels; `True`/`False` labels stay labels), never orders a
- *   categorical's categories by the rows (a trajectory's order, a category
- *   no cell holds, come back as the field has them), and a cell the file
- *   does not list is unknown -- a subsample's unopened cells.
+ *   categories in the order they are written (`writtenOrderOf`: as its legend
+ *   lists them, an ordered column's as the file has them), as a JSON array of
+ *   strings, empty for the other kinds), then a row per cell, named by obs
+ *   name. A reader never guesses a column's kind from its values (labels
+ *   `0`, `1`, `10` stay labels; `True`/`False` labels stay labels), never
+ *   orders a categorical's categories by the rows (a trajectory's order, a
+ *   category no cell holds, come back as written), and a cell the file does
+ *   not list is unknown -- a subsample's unopened cells.
  *   (`tests/fixtures/obs-columns.csv` pins the format for the web app,
  *   Python and R.)
  * - **Highlighted cells as an `.h5ad` subset** (`formats/hdf5/writer.js`):
  *   the cells' obs names and every obs field (user-defined ones included),
  *   each highlight group as a boolean column (named as in the CSV), the
  *   genes, the rows of the expression matrix the data mapping reads (CSR,
- *   float32), and the embeddings the mapping shows; a continuous field as
- *   the page holds it
+ *   float32), and each `obsm` element an embedding shown is drawn from or a
+ *   column of which is a field, once and whole, in `obsm` alone (its columns
+ *   are never written as obs columns); a continuous field as the page holds it
  *   (float32, float64 for an integer column float32 cannot hold), an
  *   embedding in its float32 or float64, a flag as a categorical of
  *   booleans, a categorical with its order flag, its categories
  *   in their own type (numbers stay numbers, booleans booleans) and its
  *   colors as `uns['<key>_colors']`. Only the highlighted cells' rows of
- *   the obs names and the embeddings (read as the cells listed, in the
+ *   the obs names and the `obsm` arrays (read as the cells listed, in the
  *   stored order) are read, and a field read
  *   for the export is let go again under the residency budget once its
  *   column is written, so a few cells of a 10M-cell dataset cost their rows,
@@ -70,6 +72,7 @@ import {
   stringDataset,
   writeHdf5,
 } from '../../formats/hdf5/writer.js';
+import { writtenOrderOf } from '../utils/category-order.js';
 import { FieldKind } from '../utils/field-constants.js';
 import { geneIdentities } from '../analysis/shared/gene-sets.js';
 import { orderByKey } from '../../utils/radix-order.js';
@@ -78,6 +81,7 @@ import { releaseInactiveFieldsOverBudget } from '../state/managers/field/residen
 import { throwIfAborted } from '../../utils/abort.js';
 import { hexOfRgb01 } from '../../utils/hex-color.js';
 import { portableElementName } from '../../data/anndata/write/names.js';
+import { obsmIndexOf, obsmWidth } from '../../data/data-mapping-candidates.js';
 import { highlightColumn, uniqueColumnName } from '../history/model.js';
 import { csvText } from '../analysis/operations/csv-export.js';
 import { openFileWritable } from '../../utils/file-writable.js';
@@ -96,7 +100,7 @@ const SPOOL_SESSION = `${Date.now().toString(36)}${Math.random().toString(36).sl
 
 const ENCODING = (type, version) => ({ 'encoding-type': type, 'encoding-version': version });
 
-/** One CSV cell, quoted when it holds a comma, a quote or a line break. */
+/** One CSV cell (`csvText`). */
 export function csvCell(value) {
   return csvText(value === null || value === undefined ? '' : String(value));
 }
@@ -238,7 +242,7 @@ function obsNamesOf(adapter, cells) {
  *
  * @param {Array<[string, string, ReadonlyArray<string|number|boolean>?]>} columns -
  *   Each column's name, kind and, for a `categorical` column (only), its
- *   categories in the field's order (written as text, as its cells are)
+ *   categories in the order they are written (as text, as its cells are)
  * @param {Object} adapter
  * @param {Uint32Array} cells
  * @param {(row: number, cell: number) => string} valuesAt - Row `row`'s
@@ -324,7 +328,7 @@ export async function fieldCsv({ state, adapter, fieldIndex, onProgress, signal 
   // Read under the export: its card says it and its Cancel stops the read.
   const field = await state.ensureFieldLoaded(fieldIndex, { signal, silent: true });
   const valueAt = columnReader(field);
-  const column = field.kind === FieldKind.CATEGORY ? [field.key, 'categorical', field.categories] : [field.key, 'continuous'];
+  const column = field.kind === FieldKind.CATEGORY ? [field.key, 'categorical', writtenOrderOf(field).map(code => field.categories[code])] : [field.key, 'continuous'];
   const every = inOriginalOrder(state);
   const filename = `${fileStem(field.key)}.csv`;
   const blob = await csvBlob([column], adapter, every, (row, cell) => csvCell(valueAt(cell)), { onProgress, signal });
@@ -586,6 +590,49 @@ export async function highlightsH5adCost({ state, adapter, pageId }) {
 }
 
 /**
+ * One field's values at the exported cells, as a column of a data frame: a
+ * categorical with its order flag and its categories in their own type, in the
+ * order they are written (`writtenOrderOf`), or numbers as the viewer holds
+ * them (float64 stays float64). Null for a field that holds neither.
+ *
+ * @param {Object} field - Loaded
+ * @param {Uint32Array} cells
+ */
+function frameColumn(field, cells) {
+  const n = cells.length;
+  if (field.kind === FieldKind.CATEGORY) {
+    const missing = 2 ** (8 * field.codes.BYTES_PER_ELEMENT) - 1;
+    const count = field.categories.length;
+    const [type, ArrayType] = count < 128 ? ['int8', Int8Array] : count < 32768 ? ['int16', Int16Array] : ['int32', Int32Array];
+    const order = writtenOrderOf(field);
+    const placeOf = new Int32Array(count);
+    order.forEach((code, place) => { placeOf[code] = place; });
+    const codes = new ArrayType(n);
+    for (let row = 0; row < n; row++) {
+      const code = field.codes[cells[row]];
+      codes[row] = code === missing ? -1 : placeOf[code];
+    }
+    return group({ ...ENCODING('categorical', '0.2.0'), ordered: booleanAttribute(field.ordered === true) }, [
+      ['codes', numericDataset(type, [n], codes, ENCODING('array', '0.2.0'))],
+      ['categories', categoriesDataset(order.map(code => field.categories[code]))],
+    ]);
+  }
+  if (!ArrayBuffer.isView(field.values)) return null;
+  const [type, ArrayType] = field.values instanceof Float64Array ? ['float64', Float64Array] : ['float32', Float32Array];
+  const values = new ArrayType(n);
+  for (let row = 0; row < n; row++) values[row] = field.values[cells[row]];
+  return numericDataset(type, [n], values, ENCODING('array', '0.2.0'));
+}
+
+/** A data frame of the exported cells: `columns` under their names, in their order. */
+function cellFrame(names, columns) {
+  return group(
+    { ...ENCODING('dataframe', '0.2.0'), _index: '_index', 'column-order': columns.map(([name]) => name) },
+    [['_index', stringDataset(names, ENCODING('string-array', '0.2.0'))], ...columns]
+  );
+}
+
+/**
  * The highlighted cells of a page as an `.h5ad` subset.
  *
  * @param {{state: Object, adapter: Object, pageId: string,
@@ -602,7 +649,18 @@ export async function highlightsH5ad({ state, adapter, pageId, onProgress = () =
   const names = await adapter.getObsNames({ cells });
   throwIfAborted(signal);
 
-  // obs: every field the viewer shows, then each group of the page.
+  // Read under the export: its card says it and its Cancel stops the
+  // read, never a card of each field's own (whose Cancel failed the export).
+  // Its column is written before the next is read: a field the export read is
+  // let go again under the residency budget, so it never holds every field.
+  const readField = async (index, written) => {
+    throwIfAborted(signal);
+    written(await state.ensureFieldLoaded(index, { signal, silent: true }));
+    releaseInactiveFieldsOverBudget(state);
+  };
+
+  // obs: every field of it, then each group of the page. The columns of an
+  // `obsm` element are fields too, and are written with their element below.
   const taken = new Set(['_index']);
   /** @type {Array<{key: string, name: string}>} Keys written under another name. */
   const renamed = [];
@@ -610,52 +668,34 @@ export async function highlightsH5ad({ state, adapter, pageId, onProgress = () =
   /** `uns['<column>_colors']` of each categorical: its colors as shown. */
   const colors = [];
   const fields = state.getFields() ?? [];
+  /** @type {Map<string, number[]>} The fields each `obsm` element's columns are, a deleted one too while another is there. */
+  const elements = new Map();
   for (let index = 0; index < fields.length; index++) {
-    if (fields[index]?._isDeleted === true) continue;
-    throwIfAborted(signal);
-    // Read under the export: its card says it and its Cancel stops the
-    // read, never a card of each field's own (whose Cancel failed the export).
-    const field = await state.ensureFieldLoaded(index, { signal, silent: true });
-    const name = columnName(field.key, taken, renamed);
-    if (field.kind === FieldKind.CATEGORY) {
-      const missing = 2 ** (8 * field.codes.BYTES_PER_ELEMENT) - 1;
-      const count = field.categories.length;
-      const [type, ArrayType] = count < 128 ? ['int8', Int8Array] : count < 32768 ? ['int16', Int16Array] : ['int32', Int32Array];
-      const codes = new ArrayType(n);
-      for (let row = 0; row < n; row++) {
-        const code = field.codes[cells[row]];
-        codes[row] = code === missing ? -1 : code;
-      }
-      columns.push([name, group({ ...ENCODING('categorical', '0.2.0'), ordered: booleanAttribute(field.ordered === true) }, [
-        ['codes', numericDataset(type, [n], codes, ENCODING('array', '0.2.0'))],
-        ['categories', categoriesDataset(field.categories)],
-      ])]);
-      if (count > 0) {
+    const element = fields[index].obsm?.key ?? null;
+    if (element !== null) {
+      if (!elements.has(element)) elements.set(element, []);
+      elements.get(element).push(index);
+      continue;
+    }
+    if (fields[index]._isDeleted === true) continue;
+    await readField(index, field => {
+      const name = columnName(field.key, taken, renamed);
+      const column = frameColumn(field, cells);
+      if (column !== null) columns.push([name, column]);
+      if (field.kind === FieldKind.CATEGORY && field.categories.length > 0) {
         colors.push([`${name}_colors`, stringDataset(
-          field.categories.map((_, code) => hexOfRgb01(state.getColorForCategory(field, code))),
+          writtenOrderOf(field).map(code => hexOfRgb01(state.getColorForCategory(field, code))),
           ENCODING('string-array', '0.2.0')
         )]);
       }
-    } else if (ArrayBuffer.isView(field.values)) {
-      // As the viewer holds it: float64 stays float64.
-      const [type, ArrayType] = field.values instanceof Float64Array ? ['float64', Float64Array] : ['float32', Float32Array];
-      const values = new ArrayType(n);
-      for (let row = 0; row < n; row++) values[row] = field.values[cells[row]];
-      columns.push([name, numericDataset(type, [n], values, ENCODING('array', '0.2.0'))]);
-    }
-    // Its column is written: a field the export read is let go again under
-    // the residency budget, so the export never holds every field at once.
-    releaseInactiveFieldsOverBudget(state);
+    });
   }
   const groupNames = groupColumns(page, groups);
   for (const [index, { flags }] of groupMembership(groups, cells, state.pointCount).entries()) {
     const name = columnName(groupNames[index], taken, renamed);
     columns.push([name, numericDataset('bool', [n], flags, ENCODING('array', '0.2.0'))]);
   }
-  const obs = group(
-    { ...ENCODING('dataframe', '0.2.0'), _index: '_index', 'column-order': columns.map(([name]) => name) },
-    [['_index', stringDataset(names, ENCODING('string-array', '0.2.0'))], ...columns]
-  );
+  const obs = cellFrame(names, columns);
 
   // var and X: the genes and rows of the matrix the data mapping reads,
   // once a dataset just shown has listed them (after its first view).
@@ -710,23 +750,63 @@ export async function highlightsH5ad({ state, adapter, pageId, onProgress = () =
     ]
   );
 
-  // obsm: the embeddings the mapping shows, their columns as stored.
-  const embeddings = new Map();
-  for (const { key, columns: picked } of state.getDataMapping()?.embeddings?.enabled ?? []) {
-    const union = new Set([...(embeddings.get(key) ?? []), ...picked]);
-    embeddings.set(key, [...union].sort((a, b) => a - b));
-  }
+  // obsm: each element an embedding shown is drawn from or a column of which
+  // is a field, once, with every column it has: a tool takes an array by its
+  // name (Scanpy's neighbors reads `X_pca`), so under that name stands the
+  // whole of it, never the drawn columns alone.
+  const candidates = state.getMappingCandidates();
+  const drawn = (state.getDataMapping()?.embeddings?.enabled ?? []).map(embedding => embedding.key);
+  for (const [key, own] of elements) if (own.every(index => fields[index]._isDeleted === true)) elements.delete(key);
   const obsm = [];
   const obsmTaken = new Set();
-  for (const [key, picked] of embeddings) {
+  for (const key of new Set([...drawn, ...elements.keys()])) {
     throwIfAborted(signal);
-    const width = picked.length;
-    // The exported cells' rows alone, in the export's order, as stored (the
-    // reader hands float32 columns as float32, any other type as float64):
-    // never every open row between them.
-    const out = await adapter.getObsmColumns(key, picked, { signal, cells });
-    const type = out instanceof Float32Array ? 'float32' : 'float64';
-    obsm.push([columnName(key, obsmTaken, renamed), numericDataset(type, [n, width], out, ENCODING('array', '0.2.0'))]);
+    const element = candidates.obsm[obsmIndexOf(candidates, key)];
+    const width = obsmWidth(element);
+    const name = columnName(key, obsmTaken, renamed);
+    const own = elements.get(key) ?? [];
+    // An array; or a data frame of numbers with a column no field can name, read as the array of its columns.
+    if (element.storage === 'dense' || (width !== null && own.length < width)) {
+      // The exported cells' rows alone, in the export's order, as stored (the
+      // reader hands float32 columns as float32, any other type as float64):
+      // never every open row between them.
+      const out = await adapter.getObsmColumns(key, Array.from({ length: width }, (_, column) => column), { signal, cells });
+      const type = out instanceof Float32Array ? 'float32' : 'float64';
+      obsm.push([name, numericDataset(type, [n, width], out, ENCODING('array', '0.2.0'))]);
+      continue;
+    }
+    // A data frame, or a sparse matrix: read a column at a time, as the fields they are.
+    if (element.storage === 'dataframe') {
+      const frame = [];
+      const frameTaken = new Set(['_index']);
+      for (const index of own) {
+        await readField(index, field => {
+          const column = frameColumn(field, cells);
+          if (column !== null) frame.push([columnName(field.obsm.column, frameTaken, renamed), column]);
+        });
+      }
+      obsm.push([name, cellFrame(names, frame)]);
+      continue;
+    }
+    const rows = [];
+    const values = [];
+    const pointers = new BigInt64Array(own.length + 1);
+    for (const [at, index] of own.entries()) {
+      await readField(index, field => {
+        for (let row = 0; row < n; row++) {
+          const value = field.values[cells[row]];
+          if (value === 0) continue;
+          rows.push(row);
+          values.push(value);
+        }
+        pointers[at + 1] = BigInt(rows.length);
+      });
+    }
+    obsm.push([name, group({ ...ENCODING('csc_matrix', '0.1.0'), shape: BigInt64Array.of(BigInt(n), BigInt(own.length)) }, [
+      ['data', numericDataset('float64', [values.length], Float64Array.from(values))],
+      ['indices', numericDataset('int32', [rows.length], Int32Array.from(rows))],
+      ['indptr', numericDataset('int64', [own.length + 1], pointers)],
+    ])]);
   }
 
   const root = group(ENCODING('anndata', '0.1.0'), [
@@ -740,10 +820,11 @@ export async function highlightsH5ad({ state, adapter, pageId, onProgress = () =
 }
 
 /**
- * Hand an export to the browser (the app's one download path). Its private
- * storage stays until the page's next export, or the next page's: the
- * browser reads the file while it downloads.
+ * Hand an export over: to `saveFile` (an action's, `app/actions/dispatcher.js`)
+ * where it is given, else to the browser (the app's one download path). Its private storage
+ * stays until the page's next export, or the next page's: the file is read
+ * while it is handed over.
  */
-export function saveExport({ blob, filename }) {
-  downloadBlob(blob, filename);
+export function saveExport({ blob, filename }, saveFile = null) {
+  (saveFile ?? downloadBlob)(blob, filename);
 }

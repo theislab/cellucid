@@ -16,7 +16,7 @@
  * @module ui/modules/community-annotation/sync-stop
  */
 
-import { abortReason, cancel, cancellationKind, isCancellation, onAbort, requireSignal } from '../../../../utils/abort.js';
+import { abortReason, cancel, cancellationKind, cancellationWords, isCancellation, onAbort, requireSignal } from '../../../../utils/abort.js';
 
 /**
  * The stop of the one sync under way: `begin()` starts one (stopping any
@@ -46,7 +46,7 @@ export function createSyncStop() {
      */
     stop(reason) {
       if (!(reason instanceof Error) || !reason.message) {
-        throw new TypeError('An annotation sync is stopped with an error saying why.');
+        throw Object.assign(new TypeError('An annotation sync is stopped with an error saying why.'), { code: 'annotation-sync-stop-reason' });
       }
       if (active === null || active.signal.aborted) return;
       active.abort(reason);
@@ -113,13 +113,13 @@ export function isStoppedForFailure(error, controller) {
  * @param {string} [words] - What to say on the card (the stop's own words, or the sync's news with them)
  * @returns {{status: 'cancelled', kind: string, words: string}}
  */
-export function stoppedSyncOutcome(error, notifications, trackerId, words = error.message) {
+export function stoppedSyncOutcome(error, notifications, trackerId, words = cancellationWords(error)) {
   const kind = cancellationKind(error);
   // Words other than the stop's own are the sync's news (a Publish GitHub
   // partly took): they stay on the card. A bare stop leaves nothing to say.
-  const hasNews = words !== error.message;
+  const hasNews = words !== cancellationWords(error);
   if (trackerId !== null && trackerId !== undefined) {
-    if (kind === 'user') notifications.complete(trackerId, words);
+    if (kind === 'user') notifications.cancelled(trackerId, words, hasNews ? { line: 'Canceled, partly published', duration: 0 } : {});
     else if (hasNews) notifications.fail(trackerId, words);
     else notifications.dismiss(trackerId);
   }

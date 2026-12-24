@@ -8,10 +8,9 @@
 
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
 import { formatCountOf } from '../../../utils/format-units.js';
-import { DPT_KERNEL } from '../kernels/dpt.js';
 import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
 import { cellsCode, firstCode, graphCode, rootCode, rootWords } from './lines.js';
-import { GRAPH_INPUT, graphOption } from './shared.js';
+import { GRAPH_INPUT, GRAPH_REFUSALS, graphOption, graphWords } from './shared.js';
 
 /** scanpy's keys of a diffusion map, which `tl.dpt` takes no name for. */
 const DIFFMAP_KEYS = Object.freeze({ components: 'X_diffmap', evals: 'diffmap_evals' });
@@ -57,8 +56,9 @@ export const DPT = defineMethod({
     { role: 'iroot', structure: 'uns.cell', final: true },
   ],
   name: { form: 'set', keys: { pseudotime: 'dpt_pseudotime', iroot: 'iroot' } },
-  kernel: DPT_KERNEL,
   refusals: {
+    ...GRAPH_REFUSALS,
+    'root-alone': ({ cells }) => `The root has no neighbor in the graph, so no other of the ${formatCountOf(cells, 'cell')} is reached from it: choose another root.`,
     'too-few-components': ({ components, asked }) => `The diffusion map holds ${formatCountOf(components, 'component')}, fewer than the ${asked} diffusion components asked for.`,
     'root-part-at-one-point': ({ cells, components }) => `The root's connected part of the graph (${formatCountOf(cells, 'cell')}) lies at one point of the first ${formatCountOf(components, 'diffusion component')}: none of them varies there, so every cell of it would be at pseudotime 0. Take more of them (Diffusion components), or make the diffusion map with more components (Components).`,
   },
@@ -78,7 +78,7 @@ export const DPT = defineMethod({
   describe: () => 'Computed DPT',
   sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const reached = typeof outcome?.reached === 'number' ? `: ${formatCountOf(outcome.reached, 'cell')} reached` : '';
-    return `Computed DPT${rootWords(params.root, outcome, quote)}${cellsWords(params.cells, quote)}${reached}`;
+    return `Computed DPT${rootWords(params.root, outcome, quote)} over ${formatCountOf(params.n_dcs, 'diffusion component')}${graphWords(params, outcome, quote, { lead: 'from' })}${cellsWords(params.cells, quote)}${reached}`;
   },
   code: (params, read = {}) => {
     const { before, data } = cellsCode(params.cells);

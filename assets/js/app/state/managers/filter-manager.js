@@ -8,8 +8,9 @@
  * @module state/managers/filter-manager
  */
 
+import { categoryOrderOf } from '../../utils/category-order.js';
 import { categoryVisibilityText } from '../../utils/category-visibility-text.js';
-import { rgbToCss } from '../../../data/palettes.js';
+import { categoryPaletteColor, defaultCategoryColor, requireCategoryPalette, rgbToCss } from '../../../data/palettes.js';
 import { BaseManager } from '../core/base-manager.js';
 import { requireCategoryCodesInInventory } from '../../../data/category-codes.js';
 import {
@@ -24,8 +25,9 @@ import {
 } from './per-cell-array-ownership.js';
 import { isCategoricalCodes, missingCategoryCode } from '../../../data/categorical-storage-contract.js';
 import { requireOutlierQuantiles } from './color-outliers.js';
-import { formatBound, formatPercent } from '../../../utils/format-units.js';
-import { categoryRgbAt, hiddenCategoryCount, withCategoriesVisible, withCategoryChanges, withCategoryColor, withCategoryVisibility } from '../../utils/category-state.js';
+import { ContractError } from '../../../utils/errors.js';
+import { formatBound, formatOpenRange, formatPercent } from '../../../utils/format-units.js';
+import { categoryPaletteOf, categoryRgbAt, hiddenCategoryCount, withCategoriesVisible, withCategoryChanges, withCategoryColor, withCategoryVisibility } from '../../utils/category-state.js';
 import {
   categoryCellLimitsOf,
   cellSampleFilterOf,
@@ -33,12 +35,13 @@ import {
   withoutCategoryCellLimits,
 } from './category-cell-sample.js';
 import { setWorkingSet } from '../../../data/memory-budget.js';
-import { geneValueLabel } from '../../../data/expression-transform.js';
-import { categoryDisplayName } from '../../actions/targets/names.js';
+import { genesRead } from './field/genes-read.js';
+import { geneValueLabel } from '../../../data/expression-words.js';
+import { MISSING_LABEL, categoryDisplayName } from '../../actions/targets/names.js';
 
 /** The dimension of a layout a view shows, which a kept view needs. */
 function requireShownDimension(dimension) {
-  if (dimension === null) throw new Error('The view shows no layout: it cannot be kept.');
+  if (dimension === null) throw Object.assign(new Error('The view shows no layout: it cannot be kept.'), { code: 'view-keep-no-layout' });
   return dimension;
 }
 
@@ -50,20 +53,20 @@ function requireCategoryFieldAndIndex(field, index) {
     || field.kind !== 'category'
     || !Array.isArray(field.categories)
   ) {
-    throw new TypeError('Category filter operation requires a category field.');
+    throw new ContractError('filter-category-field', 'Category filter operation requires a category field.');
   }
   if (
     !Number.isSafeInteger(index)
     || index < 0
     || index >= field.categories.length
   ) {
-    throw new RangeError('Category filter index is outside the category inventory.');
+    throw new ContractError('filter-category-index', 'Category filter index is outside the category inventory.');
   }
 }
 
 function requireRgb(color) {
   if (!Array.isArray(color) || color.length !== 3) {
-    throw new TypeError('Category color must be an RGB triplet.');
+    throw new ContractError('filter-category-color', 'Category color must be an RGB triplet.');
   }
   for (let channel = 0; channel < color.length; channel++) {
     if (
@@ -71,7 +74,7 @@ function requireRgb(color) {
       || color[channel] < 0
       || color[channel] > 1
     ) {
-      throw new RangeError('Category color channels must be finite values from 0 through 1.');
+      throw new ContractError('filter-category-color-channels', 'Category color channels must be finite values from 0 through 1.');
     }
   }
 }
@@ -101,11 +104,10 @@ function isContinuousFilterFullRange(filter, stats) {
  */
 export function hasRangeFilter(field) {
   return Boolean(
-    field
-    && field._isDeleted !== true
-    && field.kind === 'continuous'
+    field?._continuousFilter
     && field._continuousStats
-    && field._continuousFilter
+    && field.kind === 'continuous'
+    && field._isDeleted !== true
     && !isContinuousFilterFullRange(field._continuousFilter, field._continuousStats)
   );
 }
@@ -121,13 +123,6 @@ export function outlierThresholdOf(field) {
 }
 
 /**
- * Whether a categorical field has an outlier filter that hides cells when it
- * is enabled: its quantiles are got and its threshold is below 1.
- *
- * @param {object} field
- * @returns {boolean}
- */
-/**
  * Whether a categorical field's filter narrows its cells, switched on or off:
  * a category hidden, the cells without a category hidden (`_missingVisible`),
  * or a category that keeps only some of its cells. All of them read its
@@ -142,6 +137,13 @@ export function hasCategoryFilter(field) {
   return field._categoryVisible !== undefined && hiddenCategoryCount(field._categoryVisible) > 0;
 }
 
+/**
+ * Whether a categorical field has an outlier filter that hides cells when it
+ * is enabled: its quantiles are got and its threshold is below 1.
+ *
+ * @param {object} field
+ * @returns {boolean}
+ */
 export function hasOutlierFilter(field) {
   return Boolean(
     field
@@ -154,37 +156,15 @@ export function hasOutlierFilter(field) {
 }
 
 /**
- * The fields of an inventory with a filter by `has`, with their indices.
- * Read on every filter-list render and visibility pass; a gene inventory is
- * walked once per call.
- *
- * @param {object|null} inventory - `obsData` or `varData`
- * @param {(field: object) => boolean} has
- * @returns {Array<{field: object, index: number}>}
- */
-function fieldsWith(inventory, has) {
-  const fields = inventory?.fields;
-  const out = [];
-  if (!Array.isArray(fields)) return out;
-  for (let index = 0; index < fields.length; index++) {
-    const field = fields[index];
-    if (field && typeof field === 'object' && has(field)) out.push({ field, index });
-  }
-  return out;
-}
-
-/**
  * The genes whose range filter hides cells, with their indices in `varData`.
+ * Read on every filter-list render and visibility pass.
  *
  * @param {object|null} varData
  * @returns {Array<{field: object, index: number}>}
  */
 export function rangeFilteredVarFields(varData) {
-  return fieldsWith(varData, hasRangeFilter);
+  return genesRead(varData).filter(({ field }) => hasRangeFilter(field));
 }
-
-/** What the filter list and the legend call the cells of a categorical field without a category. */
-export const MISSING_LABEL = 'Missing';
 
 /**
  * Whether an open cell of a categorical field has no category: only then do
@@ -197,21 +177,25 @@ function hasMissingCells(field) {
 }
 
 /**
- * A range filter's bounds as the filter list and figure provenance state
- * them: as every range bound is written (`formatBound`), so a bound typed or
- * set by a slider reads exactly as applied.
+ * A field's range filter as the filter list, a view's label and figure
+ * provenance state it: each bound as every range bound is written
+ * (`formatBound`), so a bound typed or set by a slider reads exactly as
+ * applied, and an end the filter leaves at the field's own lowest or highest
+ * value as no bound ("from 50"). That value is one cell's own, and these
+ * words are read by agents too, in the name of a view above all.
  */
-function rangeText(filter) {
-  return `${formatBound(filter.min)} – ${formatBound(filter.max)}`;
+function rangeText({ _continuousFilter: filter, _continuousStats: stats }) {
+  return formatOpenRange(filter.min > stats.min ? filter.min : null, filter.max < stats.max ? filter.max : null)
+    ?? `${formatBound(filter.min)} – ${formatBound(filter.max)}`;
 }
 
 function parseExactFilterId(filterId) {
   if (typeof filterId !== 'string') {
-    throw new TypeError('Filter id must be a string.');
+    throw new ContractError('filter-id-text', 'Filter id must be a string.');
   }
   const match = /^(obs|var)-(continuous|category|outlier)-(0|[1-9][0-9]*)$/.exec(filterId);
   if (!match) {
-    throw new TypeError('Filter id does not match the current exact filter-id contract.');
+    throw new ContractError('filter-id-form', 'Filter id does not match the current exact filter-id contract.');
   }
   const source = match[1];
   const type = match[2];
@@ -219,11 +203,11 @@ function parseExactFilterId(filterId) {
     (source === 'var' && type !== 'continuous')
     || (source === 'obs' && type !== 'continuous' && type !== 'category' && type !== 'outlier')
   ) {
-    throw new TypeError('Filter id contains an unsupported source/type combination.');
+    throw new ContractError('filter-id-source-type', 'Filter id contains an unsupported source/type combination.');
   }
   const fieldIndex = Number(match[3]);
   if (!Number.isSafeInteger(fieldIndex)) {
-    throw new RangeError('Filter field index exceeds the safe integer range.');
+    throw new ContractError('filter-id-field-index', 'Filter field index exceeds the safe integer range.');
   }
   return { source, type, fieldIndex };
 }
@@ -237,14 +221,13 @@ function parseExactFilterId(filterId) {
  * filter is listed until it is removed.
  *
  * @param {{obsData: object|null, varData: object|null}} view
- * @param {{geneSampled?: boolean, geneValues?: {normalize: boolean, log1p: boolean}|null}} [options] -
- *   `geneSampled`: genes are read for a sample of the open cells (`gene-sample.js`),
- *   whose others a gene's range keeps; `geneValues`: what the genes' values are
- *   in (Data mapping › Expression values, `getShownExpressionTransform`), so a
- *   gene's range names its units ("Ins1 · log1p(norm.): 1 – 2", `geneValueLabel`);
- *   a gene made in the app keeps its own values
+ * @param {{geneSampled?: (field: Object) => boolean, geneValues?: (field: Object) => {normalize: boolean, log1p: boolean}|null}} [options] -
+ *   `geneSampled`: whether a gene is read for a sample of the open cells (`geneSampleOfField`),
+ *   whose others a gene's range keeps; `geneValues`: what a gene's values are
+ *   in (Data mapping › Expression values, `valuesShownOf`), so its range names
+ *   its units ("Ins1 · log1p(norm.): 1 – 2", `geneValueLabel`)
  */
-export function collectViewFilters(view, { geneSampled = false, geneValues = null } = {}) {
+export function collectViewFilters(view, { geneSampled = () => false, geneValues = () => null } = {}) {
   if (!view.obsData || !view.obsData.fields) return [];
   const fields = view.obsData.fields;
   const filters = [];
@@ -266,7 +249,7 @@ export function collectViewFilters(view, { geneSampled = false, geneValues = nul
         fieldIndex: fi,
         fieldKey: key,
         enabled: enabled,
-        text: `${key}: ${rangeText(field._continuousFilter)}${disabled(enabled)}`
+        text: `${key}: ${rangeText(field)}${disabled(enabled)}`
       });
     }
 
@@ -280,7 +263,7 @@ export function collectViewFilters(view, { geneSampled = false, geneValues = nul
       const hidesCategory = visible !== undefined && hiddenCategoryCount(visible) > 0;
       const missingHidden = field._missingVisible === false;
       if (hidesCategory || missingHidden) {
-        for (let i = 0; i < categories.length; i++) {
+        for (const i of categoryOrderOf(field)) {
           (visible !== undefined && visible[i] === 0 ? hiddenNames : shownNames).push(categoryDisplayName(categories[i]));
         }
         // Cells without a category (the legend's Missing row), when there are any.
@@ -326,7 +309,7 @@ export function collectViewFilters(view, { geneSampled = false, geneValues = nul
   }
 
   // Gene (var field) range filters; a gene read for a sample of the open
-  // cells (`geneSampled`) keeps the others (`publishFilteredVisibility`),
+  // cells (`geneSampled`) keeps the others (`publishRangeVisibility`),
   // and says so.
   for (const { field, index } of rangeFilteredVarFields(view.varData)) {
     const enabled = field._filterEnabled !== false; // default true
@@ -337,17 +320,21 @@ export function collectViewFilters(view, { geneSampled = false, geneValues = nul
       fieldIndex: index,
       fieldKey: field.key,
       enabled: enabled,
-      text: `${geneValueLabel(field.key, field._isUserDefined === true ? null : geneValues)}: ${rangeText(field._continuousFilter)}${geneSampled ? ', cells not read kept' : ''}${disabled(enabled)}`
+      text: `${geneValueLabel(field.key, geneValues(field))}: ${rangeText(field)}${geneSampled(field) ? ', cells not read kept' : ''}${disabled(enabled)}`
     });
   }
 
+  // A name's own white space at an end is no part of the sentence.
+  for (const filter of filters) filter.text = filter.text.trim();
   return filters;
 }
 
 /*
- * Per-cell visibility kernels of `computeGlobalVisibility`. Each writes every
- * cell's visibility (exactly 0 or 1) and returns how many cells it showed, in
- * one pass. Visibility lives in the transparency alone: the renderer draws it
+ * Per-cell visibility kernels of `computeGlobalVisibility`, one for each kind
+ * of filter. Each writes every cell's visibility (exactly 0 or 1): what `mask`
+ * has where the filter keeps the cell, 0 where it does not, and returns how
+ * many cells it showed, in one pass. `mask` may be `transparency` itself:
+ * filters apply one after another (`publishVisibility`). Visibility lives in the transparency alone: the renderer draws it
  * from its R8 alpha texture, so the colors are never written for a filter.
  * They are separate functions so each is compiled for its own loop: inside
  * one large method, a loop that
@@ -366,6 +353,7 @@ function publishMaskVisibility(mask, transparency, pointCount) {
 }
 
 function publishCategoryVisibility(mask, filter, transparency, pointCount) {
+  if (isAllShownCellVisibilityMask(mask)) return publishCategoryVisibilityUnmasked(filter, transparency, pointCount);
   const { codes, visibleByCode, missingCode, missingVisible, spansDtype } = filter;
   let shown = 0;
   if (spansDtype) {
@@ -412,7 +400,23 @@ function publishCategoryVisibilityUnmasked(filter, transparency, pointCount) {
   return shown;
 }
 
-function publishOutlierVisibility(mask, outliers, threshold, transparency, pointCount) {
+/**
+ * Categories that keep only some of their cells: a cell of one is shown when
+ * its bit is set (`category-cell-sample.js`).
+ */
+function publishSampleVisibility(mask, filter, transparency, pointCount) {
+  const { codes, limited, bits } = filter;
+  let shown = 0;
+  for (let i = 0; i < pointCount; i++) {
+    const code = codes[i];
+    const visible = code < limited.length && limited[code] === 1 && (bits[i >>> 3] & (1 << (i & 7))) === 0 ? 0 : mask[i];
+    transparency[i] = visible;
+    shown += visible;
+  }
+  return shown;
+}
+
+function publishOutlierVisibility(mask, { quantiles: outliers, threshold }, transparency, pointCount) {
   let shown = 0;
   for (let i = 0; i < pointCount; i++) {
     const q = outliers[i];
@@ -423,64 +427,124 @@ function publishOutlierVisibility(mask, outliers, threshold, transparency, point
   return shown;
 }
 
-function publishFilteredVisibility(
-  mask,
-  categoryFilters,
-  sampleFilters,
-  continuousFilters,
-  outlierFilters,
-  transparency,
-  pointCount
-) {
+/**
+ * An obs field's or a gene's range. Each comparison is a 0 or 1 of its own, joined to the mask
+ * as it is: where half the values lie past a bound, a branch would be guessed
+ * wrong for every other cell, and `Number()` around each is many times slower
+ * in Firefox (33_decisions_actions_domains_and_history.md). A value that is NaN compares false and hides its
+ * cell. A gene read for a sample of the cells judges none past it (`readTo`):
+ * they show as the mask has them.
+ */
+function publishRangeVisibility(mask, filter, transparency, pointCount) {
+  const { values, min, max } = filter;
+  const judged = Math.min(filter.readTo, pointCount);
   let shown = 0;
-  for (let i = 0; i < pointCount; i++) {
-    // The mask is tested first. No filter can make a cell the mask already
-    // hides visible again, so its predicates are never evaluated.
-    let visible = mask[i] === 1;
-
-    for (let cf = 0; visible && cf < categoryFilters.length; cf++) {
-      const filter = categoryFilters[cf];
-      const code = filter.codes[i];
-      if (
-        filter.spansDtype || code !== filter.missingCode
-          ? filter.visibleByCode[code] === 0
-          : filter.missingVisible === 0
-      ) {
-        visible = false;
-      }
-    }
-
-    // Categories that keep only some of their cells: a cell of one is shown
-    // when its bit is set (`category-cell-sample.js`).
-    for (let sf = 0; visible && sf < sampleFilters.length; sf++) {
-      const filter = sampleFilters[sf];
-      const code = filter.codes[i];
-      if (code < filter.limited.length && filter.limited[code] === 1 && (filter.bits[i >>> 3] & (1 << (i & 7))) === 0) {
-        visible = false;
-      }
-    }
-
-    // Obs and gene ranges alike. A gene read for a sample of the cells
-    // (`readTo`, `gene-sample.js`) has no value past it: those cells are not
-    // judged by it, and stay.
-    for (let cf = 0; visible && cf < continuousFilters.length; cf++) {
-      const filter = continuousFilters[cf];
-      const v = filter.values[i];
-      if (i < filter.readTo && (v !== v || v < filter.min || v > filter.max)) visible = false;
-    }
-
-    // Each categorical field's outlier filter.
-    for (let of = 0; visible && of < outlierFilters.length; of++) {
-      const filter = outlierFilters[of];
-      const q = filter.quantiles[i];
-      if (q >= 0 && q > filter.threshold) visible = false;
-    }
-
-    const value = visible ? 1 : 0;
-    transparency[i] = value;
-    shown += value;
+  for (let i = 0; i < judged; i++) {
+    const value = values[i];
+    const visible = mask[i] & /** @type {any} */ (value >= min) & /** @type {any} */ (value <= max);
+    transparency[i] = visible;
+    shown += visible;
+  }
+  for (let i = judged; i < pointCount; i++) {
+    const visible = mask[i];
+    transparency[i] = visible;
+    shown += visible;
   }
   return shown;
+}
+
+function sameBytes(x, y) {
+  if (x.length !== y.length) return false;
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+  return true;
+}
+
+/**
+ * The lists a pass's inputs hold its filters in, in the order they apply: the
+ * kernel of each, and when two of its entries are the same filter.
+ */
+const FILTER_KINDS = Object.freeze({
+  categoryFilters: {
+    publish: publishCategoryVisibility,
+    same: (x, y) => x.codes === y.codes && x.missingVisible === y.missingVisible && sameBytes(x.visibleByCode, y.visibleByCode),
+  },
+  // A sample filter is immutable once made (`cellSampleFilterOf`): the same
+  // object is the same cells.
+  sampleFilters: { publish: publishSampleVisibility, same: (x, y) => x === y },
+  continuousFilters: {
+    publish: publishRangeVisibility,
+    same: (x, y) => x.values === y.values && x.min === y.min && x.max === y.max && x.readTo === y.readTo,
+  },
+  outlierFilters: { publish: publishOutlierVisibility, same: (x, y) => x.quantiles === y.quantiles && x.threshold === y.threshold },
+});
+const FILTER_LISTS = Object.freeze(Object.keys(FILTER_KINDS));
+
+function filterCount(inputs) {
+  return FILTER_LISTS.reduce((count, list) => count + inputs[list].length, 0);
+}
+
+/**
+ * Write the visibility of `mask` under the filters of `inputs`: the first
+ * filter over the mask, each next one over what those before it show. Every
+ * mask entry is exactly 0 or 1, so with no filter the visibility is the mask.
+ *
+ * @returns {number} How many cells it showed.
+ */
+function publishVisibility(mask, inputs, transparency, pointCount) {
+  let shown = null;
+  for (const list of FILTER_LISTS) {
+    for (const filter of inputs[list]) {
+      shown = FILTER_KINDS[list].publish(shown === null ? mask : transparency, filter, transparency, pointCount);
+    }
+  }
+  return shown ?? publishMaskVisibility(mask, transparency, pointCount);
+}
+
+/**
+ * The one filter of `inputs` that `before` does not hold; null when there is
+ * none, or more than one.
+ *
+ * @returns {{list: string, filter: object}|null}
+ */
+function movedFilter(before, inputs) {
+  let moved = null;
+  for (const list of FILTER_LISTS) {
+    for (const filter of inputs[list]) {
+      if (before[list].some(other => FILTER_KINDS[list].same(other, filter))) continue;
+      if (moved !== null) return null;
+      moved = { list, filter };
+    }
+  }
+  return moved;
+}
+
+/**
+ * `publishVisibility` where one filter of several was moved (a slider held, a
+ * category clicked): what the others show is kept, a byte a cell, and the
+ * next moves judge the moved filter alone over it. Kept while at least two
+ * filters narrow the view.
+ *
+ * @param {object} state - DataState; holds what is kept (`_standingVisibility`)
+ * @param {object|null} before - The inputs of the view's last pass
+ */
+function publishMovedVisibility(state, before, inputs, transparency, pointCount) {
+  const moved = before === null ? null : movedFilter(before, inputs);
+  if (moved === null) return publishVisibility(inputs.mask, inputs, transparency, pointCount);
+  const others = { ...inputs, [moved.list]: inputs[moved.list].filter(filter => filter !== moved.filter) };
+  let standing = state._standingVisibility;
+  if (standing === null || standing === undefined || !sameVisibilityInputs(standing.inputs, others)) {
+    const visibility = standing?.visibility.length === pointCount ? standing.visibility : new Uint8Array(pointCount);
+    publishVisibility(inputs.mask, others, visibility, pointCount);
+    standing = { inputs: others, visibility };
+    keepStandingVisibility(state, standing);
+  }
+  const alone = Object.fromEntries(FILTER_LISTS.map(list => [list, list === moved.list ? [moved.filter] : []]));
+  return publishVisibility(standing.visibility, alone, transparency, pointCount);
+}
+
+function keepStandingVisibility(state, standing) {
+  state._standingVisibility = standing;
+  setWorkingSet('filters standing still', standing === null ? 0 : standing.visibility.byteLength);
 }
 
 /*
@@ -499,46 +563,10 @@ function publishFilteredVisibility(
 const VISIBILITY_RESULTS = new WeakMap();
 
 function sameVisibilityInputs(a, b) {
-  if (
-    a.mask !== b.mask
-    || a.maskWrites !== b.maskWrites
-    || a.categoryFilters.length !== b.categoryFilters.length
-    || a.sampleFilters.length !== b.sampleFilters.length
-    || a.continuousFilters.length !== b.continuousFilters.length
-    || a.outlierFilters.length !== b.outlierFilters.length
-  ) {
-    return false;
-  }
-  for (let f = 0; f < a.outlierFilters.length; f++) {
-    const x = a.outlierFilters[f];
-    const y = b.outlierFilters[f];
-    if (x.quantiles !== y.quantiles || x.threshold !== y.threshold) return false;
-  }
-  for (let f = 0; f < a.categoryFilters.length; f++) {
-    const x = a.categoryFilters[f];
-    const y = b.categoryFilters[f];
-    if (
-      x.codes !== y.codes
-      || x.missingVisible !== y.missingVisible
-      || x.visibleByCode.length !== y.visibleByCode.length
-    ) {
-      return false;
-    }
-    for (let code = 0; code < x.visibleByCode.length; code++) {
-      if (x.visibleByCode[code] !== y.visibleByCode[code]) return false;
-    }
-  }
-  // A sample filter is immutable once made (`cellSampleFilterOf`): the same
-  // object is the same cells.
-  for (let f = 0; f < a.sampleFilters.length; f++) {
-    if (a.sampleFilters[f] !== b.sampleFilters[f]) return false;
-  }
-  for (let f = 0; f < a.continuousFilters.length; f++) {
-    const x = a.continuousFilters[f];
-    const y = b.continuousFilters[f];
-    if (x.values !== y.values || x.min !== y.min || x.max !== y.max || x.readTo !== y.readTo) return false;
-  }
-  return true;
+  return a.mask === b.mask
+    && a.maskWrites === b.maskWrites
+    && FILTER_LISTS.every(list => a[list].length === b[list].length
+      && a[list].every((filter, f) => FILTER_KINDS[list].same(filter, b[list][f])));
 }
 
 /**
@@ -596,7 +624,7 @@ export function visibilityResultInputs(transparency) {
  */
 export function recordUnfilteredVisibility(transparency, mask) {
   if (!isAllShownCellVisibilityMask(mask) || transparency.length !== mask.length) {
-    throw new TypeError('An unfiltered first visibility needs a mask showing every cell.');
+    throw new ContractError('visibility-first-mask', 'An unfiltered first visibility needs a mask showing every cell.');
   }
   recordVisibilityResult(transparency, {
     mask,
@@ -641,7 +669,7 @@ export class DataStateFilterMethods {
         !(this.colorsArray instanceof Uint8Array) ||
         this.colorsArray.length !== 0
       ) {
-        throw new TypeError(
+        throw new ContractError('visibility-empty-generation',
           'Zero-cell visibility requires one exact empty observation generation.'
         );
       }
@@ -653,7 +681,7 @@ export class DataStateFilterMethods {
       || !this.obsData
       || !Array.isArray(this.obsData.fields)
     ) {
-      throw new TypeError('Visibility computation requires exact current observation data.');
+      throw new ContractError('visibility-observations', 'Visibility computation requires exact current observation data.');
     }
     const fields = this.obsData.fields;
     const pointCount = this.pointCount;
@@ -665,7 +693,7 @@ export class DataStateFilterMethods {
       || !(this.colorsArray instanceof Uint8Array)
       || this.colorsArray.length !== pointCount * 4
     ) {
-      throw new TypeError(
+      throw new ContractError('visibility-buffers',
         'Visibility computation requires complete color, transparency, and cell-mask buffers.'
       );
     }
@@ -681,7 +709,7 @@ export class DataStateFilterMethods {
     for (let f = 0; f < fields.length; f++) {
       const field = fields[f];
       if (!field || typeof field !== 'object' || Array.isArray(field)) {
-        throw new TypeError(`Observation field ${f} must be an object.`);
+        throw new ContractError('visibility-field-record', `Observation field ${f} must be an object.`);
       }
       if (field._isDeleted === true) continue;
 
@@ -696,7 +724,7 @@ export class DataStateFilterMethods {
           !isCategoricalCodes(field.codes)
           || field.codes.length !== pointCount
         ) {
-          throw new TypeError(`Observation category field ${f} requires exact dataset-length codes.`);
+          throw new ContractError('visibility-category-codes', `Observation category field ${f} requires exact dataset-length codes.`);
         }
         const categories = field.categories;
         const numCats = categories.length;
@@ -755,7 +783,7 @@ export class DataStateFilterMethods {
           }
         }
       } else if (field.kind !== 'category' && field.kind !== 'continuous') {
-        throw new TypeError(`Observation field ${f} has an unsupported kind.`);
+        throw new ContractError('visibility-field-kind', `Observation field ${f} has an unsupported kind.`);
       }
 
       if (hasOutlierFilter(field) && field._outlierFilterEnabled !== false) {
@@ -763,7 +791,7 @@ export class DataStateFilterMethods {
         // decoded array.
         const threshold = outlierThresholdOf(field);
         if (!Number.isFinite(threshold) || threshold < 0) {
-          throw new TypeError(`The outlier threshold of "${field.key}" must be from 0 through 1.`);
+          throw new ContractError('filter-outlier-threshold', `The outlier threshold of "${field.key}" must be from 0 through 1.`);
         }
         outlierFilters.push({
           quantiles: requireOutlierQuantiles(field.outlierQuantiles, pointCount),
@@ -775,29 +803,22 @@ export class DataStateFilterMethods {
     // Every gene's range filter, whatever is colored. A filtered gene's
     // values stay resident (`field/residency.js`). A gene read for a sample
     // of the open cells judges those cells only: the others keep showing.
-    const geneReadTo = this.getGeneSample?.()?.cells ?? pointCount;
     for (const { field } of rangeFilteredVarFields(this.varData)) {
       const metadata = this.ensureContinuousMetadata(field);
       if (!field._filterEnabled) continue;
       if (!ArrayBuffer.isView(field.values) || field.values.length !== pointCount) {
-        throw new TypeError(`The range filter of gene "${field.key}" needs its values of every open cell.`);
+        throw new ContractError('filter-gene-values', `The range filter of gene "${field.key}" needs its values of every open cell.`);
       }
       continuousFilters.push({
         values: field.values,
         min: metadata.filter.min,
         max: metadata.filter.max,
-        readTo: geneReadTo
+        readTo: this.geneSampleOfField(field)?.cells ?? pointCount
       });
     }
 
     // The kept cells' bits grow with the open cells: the working set's.
     setWorkingSet('category cell samples', sampleFilters.reduce((sum, filter) => sum + filter.bytes, 0));
-
-    const hasAnyFilter =
-      categoryFilters.length > 0 ||
-      sampleFilters.length > 0 ||
-      continuousFilters.length > 0 ||
-      outlierFilters.length > 0;
 
     const cellVisibilityMask = this.cellVisibilityMask;
     const inputs = {
@@ -808,6 +829,7 @@ export class DataStateFilterMethods {
       continuousFilters,
       outlierFilters,
     };
+    if (filterCount(inputs) < 2 && this._standingVisibility) keepStandingVisibility(this, null);
     let transparency;
     let shown;
     const reusable = findVisibilityResult(this, inputs);
@@ -822,55 +844,14 @@ export class DataStateFilterMethods {
       }
       shown = reusable.shown;
     } else {
-      // One pass writes each cell's visibility and the shown count; a mask
-      // entry, filter table or value is read once a cell. Every array is
-      // exactly `pointCount` long (checked above). Every branch below
-      // rewrites every entry; a kept view still sharing the array keeps the
-      // old one (per-cell-array-ownership.js).
+      // Every array is exactly `pointCount` long (checked above). A kept view
+      // still sharing the array keeps the old one
+      // (per-cell-array-ownership.js).
+      const before = VISIBILITY_RESULTS.get(this.categoryTransparency)?.inputs ?? null;
       transparency = writableTransparency(this);
-      if (!hasAnyFilter) {
-        // Every mask entry is exactly 0 or 1, so with no filter active the
-        // published visibility *is* the mask.
-        shown = publishMaskVisibility(cellVisibilityMask, transparency, pointCount);
-      } else if (
-        categoryFilters.length === 1 &&
-        sampleFilters.length === 0 &&
-        continuousFilters.length === 0 &&
-        outlierFilters.length === 0
-      ) {
-        // The commonest filter -- categories hidden on one field -- with the
-        // per-code table read straight into the visibility: it holds exactly
-        // the 0 or 1 the general loop writes, at half its cost.
-        shown = isAllShownCellVisibilityMask(cellVisibilityMask)
-          ? publishCategoryVisibilityUnmasked(categoryFilters[0], transparency, pointCount)
-          : publishCategoryVisibility(
-            cellVisibilityMask, categoryFilters[0], transparency, pointCount
-          );
-      } else if (
-        categoryFilters.length === 0 &&
-        sampleFilters.length === 0 &&
-        continuousFilters.length === 0 &&
-        outlierFilters.length === 1
-      ) {
-        // One outlier slider alone.
-        shown = publishOutlierVisibility(
-          cellVisibilityMask,
-          outlierFilters[0].quantiles,
-          outlierFilters[0].threshold,
-          transparency,
-          pointCount
-        );
-      } else {
-        shown = publishFilteredVisibility(
-          cellVisibilityMask,
-          categoryFilters,
-          sampleFilters,
-          continuousFilters,
-          outlierFilters,
-          transparency,
-          pointCount
-        );
-      }
+      shown = filterCount(inputs) < 2
+        ? publishVisibility(cellVisibilityMask, inputs, transparency, pointCount)
+        : publishMovedVisibility(this, before, inputs, transparency, pointCount);
       recordVisibilityResult(transparency, inputs, shown);
     }
 
@@ -892,9 +873,7 @@ export class DataStateFilterMethods {
 
   /** @this {import('../core/data-state.js').DataState} */
   updateFilterSummary() {
-    const lines = this.getFilterSummaryLines();
-    this.activeFilterLines = lines;
-    this._pushActiveViewLabelToViewer(lines);
+    this._pushActiveViewLabelToViewer(this.getFilterSummaryLines());
   }
 
   /** @this {import('../core/data-state.js').DataState} */
@@ -907,18 +886,18 @@ export class DataStateFilterMethods {
 
   /** @this {import('../core/data-state.js').DataState} */
   getActiveFiltersStructured() {
-    return collectViewFilters(this, { geneSampled: (this.getGeneSample?.() ?? null) !== null, geneValues: this.getShownExpressionTransform?.() ?? null });
+    return collectViewFilters(this, { geneSampled: field => this.geneSampleOfField(field) !== null, geneValues: field => this.valuesShownOf(field) });
   }
 
   /** @this {import('../core/data-state.js').DataState} */
   toggleFilterEnabled(filterId, enabled) {
     if (typeof enabled !== 'boolean') {
-      throw new TypeError('Filter enabled state must be exactly true or false.');
+      throw new ContractError('filter-enabled', 'Filter enabled state must be exactly true or false.');
     }
     const { source, type, fieldIndex } = parseExactFilterId(filterId);
     const fields = source === 'obs' ? this.obsData?.fields : this.varData?.fields;
     if (!Array.isArray(fields) || !fields[fieldIndex]) {
-      throw new RangeError('Filter id references an unavailable field.');
+      throw new ContractError('filter-id-field', 'Filter id references an unavailable field.');
     }
     const field = fields[fieldIndex];
 
@@ -928,9 +907,11 @@ export class DataStateFilterMethods {
     } else if (type === 'category') {
       this.ensureCategoryMetadata(field);
       field._categoryFilterEnabled = enabled;
+      // The categories left out are drawn, in gray, while the filter is off.
+      this._reapplyCategoryColorsNoRecompute(field);
     } else {
       if (field.kind !== 'category') {
-        throw new TypeError('Outlier filters require a categorical observation field.');
+        throw new ContractError('filter-outlier-field', 'Outlier filters require a categorical observation field.');
       }
       field._outlierFilterEnabled = enabled;
     }
@@ -943,7 +924,7 @@ export class DataStateFilterMethods {
     const { source, type, fieldIndex } = parseExactFilterId(filterId);
     const fields = source === 'obs' ? this.obsData?.fields : this.varData?.fields;
     if (!Array.isArray(fields) || !fields[fieldIndex]) {
-      throw new RangeError('Filter id references an unavailable field.');
+      throw new ContractError('filter-id-field', 'Filter id references an unavailable field.');
     }
     const field = fields[fieldIndex];
 
@@ -973,7 +954,7 @@ export class DataStateFilterMethods {
       this._reapplyCategoryColorsNoRecompute(field);
     } else {
       if (field.kind !== 'category') {
-        throw new TypeError('Outlier filters require a categorical observation field.');
+        throw new ContractError('filter-outlier-field', 'Outlier filters require a categorical observation field.');
       }
       field._outlierThreshold = 1.0;
       field._outlierFilterEnabled = true;
@@ -985,7 +966,7 @@ export class DataStateFilterMethods {
   /** @this {import('../core/data-state.js').DataState} */
   reapplyCategoryColors(field) {
     if (!field || field.kind !== 'category') {
-      throw new TypeError('Category color refresh requires a category field.');
+      throw new ContractError('category-color-field', 'Category color refresh requires a category field.');
     }
     this.ensureCategoryMetadata(field);
     this._reapplyCategoryColorsNoRecompute(field);
@@ -1000,11 +981,13 @@ export class DataStateFilterMethods {
    * The point colors belong to the active field alone. A filter on another
    * field (listed in Active filters, edited in batch, restored from a session)
    * changes only visibility, so its palette must never reach the canvas.
+   * A visibility change alone leaves the colors as they are, and publishes
+   * none (`_writeCategoryColors`).
    * @this {import('../core/data-state.js').DataState}
    */
   _reapplyCategoryColorsNoRecompute(field) {
     if (!field || field.kind !== 'category') {
-      throw new TypeError('Category color refresh requires a category field.');
+      throw new ContractError('category-color-field', 'Category color refresh requires a category field.');
     }
     if (field !== this.getActiveField()) return;
     const n = this.pointCount;
@@ -1023,18 +1006,21 @@ export class DataStateFilterMethods {
       || !(this.categoryTransparency instanceof Uint8Array)
       || this.categoryTransparency.length !== n
     ) {
-      throw new TypeError('Category color refresh requires complete typed field buffers.');
+      throw new ContractError('category-color-buffers', 'Category color refresh requires complete typed field buffers.');
     }
-    // Colors carry no visibility (their alpha byte is always 255): every
-    // caller recomputes the transparency next (`reapplyCategoryColors`,
-    // `removeFilter`, `endBatch`).
-    this._writeCategoryColors(field);
-    this._pushColorsToViewer();
+    // Colors carry no visibility: every caller recomputes the transparency
+    // next (`reapplyCategoryColors`, `removeFilter`, `toggleFilterEnabled`,
+    // `endBatch`).
+    if (this._writeCategoryColors(field)) this._pushColorsToViewer();
   }
 
-  /** @this {import('../core/data-state.js').DataState} */
-  getLegendModel(field) {
-    return this.updateLegendState(field);
+  /**
+   * @this {import('../core/data-state.js').DataState}
+   * @param {any} field
+   * @param {{background?: ArrayLike<number>}} [options] - `updateLegendState`
+   */
+  getLegendModel(field, options) {
+    return this.updateLegendState(field, options);
   }
 
   /** @this {import('../core/data-state.js').DataState} */
@@ -1059,12 +1045,82 @@ export class DataStateFilterMethods {
     this._notifyColorChange(field);
   }
 
+  /**
+   * Every category of `field` drawn in palette `paletteId`
+   * (`CATEGORY_PALETTES`, `categoryPaletteColor`), or with `'default'` in the
+   * colors it opens with (`defaultCategoryColor`: its file's, else
+   * Cellucid's): a color set for one category gives way. The field keeps the
+   * palette's id (`_colormapId`, which the colors domain saves) for its
+   * legend to show; the colors themselves are what a session records.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {Object} field
+   * @param {string} paletteId
+   * @returns {boolean} whether anything changed
+   */
+  setCategoryPalette(field, paletteId) {
+    if (field === null || typeof field !== 'object' || field.kind !== 'category') {
+      throw new ContractError('filter-category-field', 'A category palette colors a category field.');
+    }
+    const opening = paletteId === 'default';
+    if (!opening) requireCategoryPalette(paletteId);
+    this.ensureCategoryMetadata(field);
+    const own = field._categoryColors;
+    const colors = [];
+    for (let index = 0; index < field.categories.length; index++) {
+      const rgb = opening ? defaultCategoryColor(field, index) : categoryPaletteColor(paletteId, index);
+      const at = index * 3;
+      // The bytes a color is drawn in (`withCategoryChanges`).
+      if (own[at] !== Math.round(rgb[0] * 255) || own[at + 1] !== Math.round(rgb[1] * 255) || own[at + 2] !== Math.round(rgb[2] * 255)) {
+        colors.push({ index, rgb: [rgb[0], rgb[1], rgb[2]] });
+      }
+    }
+    if (colors.length === 0 && categoryPaletteOf(field) === paletteId) return false;
+    if (opening) delete field._colormapId;
+    else field._colormapId = paletteId;
+    if (colors.length > 0) this.setCategoryStates(field, { visibility: [], colors });
+    else this._notifyColorChange(field);
+    return true;
+  }
+
+
+  /**
+   * Small groups on top on or off for a categorical field (the legend's
+   * switch): on, its groups are drawn from the largest to the smallest, each
+   * over every larger one (`utils/small-groups.js`); off, in the draw order
+   * alone. A setting of the view in focus, off until it is set.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {Object} field
+   * @param {boolean} enabled
+   * @returns {boolean} whether it changed
+   */
+  setSmallGroupsOnTop(field, enabled) {
+    if (field === null || typeof field !== 'object' || field.kind !== 'category') {
+      throw new ContractError('filter-category-field', 'Small groups on top is a setting of a category field.');
+    }
+    if (typeof enabled !== 'boolean') {
+      throw new ContractError('small-groups-on-top', 'Small groups on top must be exactly true or false.');
+    }
+    if ((field._smallGroupsOnTop === true) === enabled) return false;
+    if (enabled) field._smallGroupsOnTop = true;
+    else delete field._smallGroupsOnTop;
+    if (this._batchMode) {
+      this._batchDirty.colors = true;
+      this._batchDirty.affectedFields.add(field);
+    } else {
+      this._reapplyCategoryColorsNoRecompute(field);
+      this._syncActiveContext();
+    }
+    this._notifyColorChange(field);
+    return true;
+  }
 
   /** @this {import('../core/data-state.js').DataState} */
   setVisibilityForCategory(field, idx, visible) {
     requireCategoryFieldAndIndex(field, idx);
     if (typeof visible !== 'boolean') {
-      throw new TypeError('Category visibility must be exactly true or false.');
+      throw new ContractError('category-visibility', 'Category visibility must be exactly true or false.');
     }
     this.ensureCategoryMetadata(field);
     withCategoryVisibility(field, idx, visible);
@@ -1088,7 +1144,7 @@ export class DataStateFilterMethods {
    */
   setCategoryStates(field, changes) {
     if (field === null || typeof field !== 'object' || field.kind !== 'category') {
-      throw new TypeError('Category filter operation requires a category field.');
+      throw new ContractError('filter-category-field', 'Category filter operation requires a category field.');
     }
     for (const { rgb } of changes.colors) requireRgb(rgb);
     this.ensureCategoryMetadata(field);
@@ -1106,7 +1162,7 @@ export class DataStateFilterMethods {
   /** @this {import('../core/data-state.js').DataState} */
   setCellVisibility(cellIndices, visible) {
     if (typeof visible !== 'boolean') {
-      throw new TypeError(
+      throw new ContractError('cell-visibility',
         'Cell visibility must be exactly true or false.'
       );
     }
@@ -1114,7 +1170,7 @@ export class DataStateFilterMethods {
       !(this.cellVisibilityMask instanceof Uint8Array) ||
       this.cellVisibilityMask.length !== this.pointCount
     ) {
-      throw new TypeError(
+      throw new ContractError('cell-visibility-mask',
         'Cell visibility requires a complete current dataset mask.'
       );
     }
@@ -1128,7 +1184,7 @@ export class DataStateFilterMethods {
         ArrayBuffer.isView(cellIndices)
         && typeof cellIndices.BYTES_PER_ELEMENT === 'number';
       if (!isTypedIndices && !Array.isArray(cellIndices)) {
-        throw new TypeError(
+        throw new ContractError('cell-visibility-indices',
           'Cell visibility indices must be an array, a typed array, or null.'
         );
       }
@@ -1147,19 +1203,19 @@ export class DataStateFilterMethods {
           !Number.isInteger(cellIndex) ||
           cellIndex < 0
         ) {
-          throw new TypeError(
+          throw new ContractError('cell-visibility-index',
             `Cell visibility index ${index} must be a non-negative integer.`
           );
         }
         if (cellIndex >= pointCount) {
-          throw new RangeError(
+          throw new ContractError('cell-visibility-index-range',
             `Cell visibility index ${cellIndex} is outside the current point count.`
           );
         }
         const bucket = cellIndex >>> 3;
         const bit = 1 << (cellIndex & 7);
         if ((selectedBits[bucket] & bit) !== 0) {
-          throw new TypeError(
+          throw new ContractError('cell-visibility-duplicates',
             'Cell visibility indices must not contain duplicates.'
           );
         }
@@ -1202,10 +1258,10 @@ export class DataStateFilterMethods {
    */
   setMissingCategoryVisibility(field, visible) {
     if (field === null || typeof field !== 'object' || field.kind !== 'category') {
-      throw new TypeError('Missing-value visibility belongs to a category field.');
+      throw new ContractError('missing-visibility-field', 'Missing-value visibility belongs to a category field.');
     }
     if (typeof visible !== 'boolean') {
-      throw new TypeError('Missing-value visibility must be exactly true or false.');
+      throw new ContractError('missing-visibility', 'Missing-value visibility must be exactly true or false.');
     }
     this.ensureCategoryMetadata(field);
     field._missingVisible = visible;
@@ -1243,12 +1299,12 @@ export class DataStateFilterMethods {
   /** @this {import('../core/data-state.js').DataState} */
   showAllCategories(field, { onlyAvailable = false } = {}) {
     if (typeof onlyAvailable !== 'boolean') {
-      throw new TypeError('onlyAvailable must be exactly true or false.');
+      throw new ContractError('only-available', 'onlyAvailable must be exactly true or false.');
     }
     this.ensureCategoryMetadata(field);
     const categories = field.categories;
     if (onlyAvailable && !field._categoryCounts) {
-      throw new Error('Available category counts must be computed before scoped visibility changes.');
+      throw new ContractError('category-counts-first', 'Available category counts must be computed before scoped visibility changes.');
     }
     const available = onlyAvailable ? field._categoryCounts.available : null;
     if (
@@ -1259,7 +1315,7 @@ export class DataStateFilterMethods {
         || available.some((count) => !Number.isSafeInteger(count) || count < 0)
       )
     ) {
-      throw new TypeError('Available category counts must exactly match the category inventory.');
+      throw new ContractError('category-counts-inventory', 'Available category counts must exactly match the category inventory.');
     }
     withCategoriesVisible(field, true, available === null ? null : index => available[index] !== 0);
     // Every cell of every category: none keeps only some.
@@ -1268,15 +1324,33 @@ export class DataStateFilterMethods {
     this.reapplyCategoryColors(field);
   }
 
+  /**
+   * Show the cells of one category of `field` alone: every other category and
+   * the cells without one hidden, its filter on.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {Object} field
+   * @param {number} idx
+   */
+  showOnlyCategory(field, idx) {
+    requireCategoryFieldAndIndex(field, idx);
+    this.ensureCategoryMetadata(field);
+    withCategoriesVisible(field, false, index => index !== idx);
+    withCategoryVisibility(field, idx, true);
+    field._missingVisible = false;
+    field._categoryFilterEnabled = true;
+    this.reapplyCategoryColors(field);
+  }
+
   /** @this {import('../core/data-state.js').DataState} */
   hideAllCategories(field, { onlyAvailable = false } = {}) {
     if (typeof onlyAvailable !== 'boolean') {
-      throw new TypeError('onlyAvailable must be exactly true or false.');
+      throw new ContractError('only-available', 'onlyAvailable must be exactly true or false.');
     }
     this.ensureCategoryMetadata(field);
     const categories = field.categories;
     if (onlyAvailable && !field._categoryCounts) {
-      throw new Error('Available category counts must be computed before scoped visibility changes.');
+      throw new ContractError('category-counts-first', 'Available category counts must be computed before scoped visibility changes.');
     }
     const available = onlyAvailable ? field._categoryCounts.available : null;
     if (
@@ -1287,7 +1361,7 @@ export class DataStateFilterMethods {
         || available.some((count) => !Number.isSafeInteger(count) || count < 0)
       )
     ) {
-      throw new TypeError('Available category counts must exactly match the category inventory.');
+      throw new ContractError('category-counts-inventory', 'Available category counts must exactly match the category inventory.');
     }
     withCategoriesVisible(field, false, available === null ? null : index => available[index] !== 0);
     withoutCategoryCellLimits(field);

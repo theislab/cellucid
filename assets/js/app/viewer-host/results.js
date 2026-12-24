@@ -14,10 +14,21 @@
  *   signature's among them), a count, a flag, as the page lists it
  *   (`categorical` or `continuous`, by its field's kind), so a notebook's
  *   pull writes it under its key;
- * - the gene sets of the shown marker genes result and those a notebook
- *   pushed (`registries/derived-results.js`);
+ * - the gene sets: those a notebook pushed and those of the shown marker
+ *   genes result (`registries/derived-results.js`), and each set the person
+ *   scored (origin `computed`: the set a computed score names, Gene
+ *   signature's and Compute's alike), there as long as its score is. A set
+ *   scored as it was pushed, or as the markers list it, goes once, under the
+ *   first of these;
  * - the cells the filters leave visible (`visibility`), and the cells open
- *   (`subset`, the dataset's cell identity).
+ *   (`subset`, the dataset's cell identity);
+ * - what the person calls columns of the dataset and categories of them
+ *   (`names`), with the history that calls them so: a pull renames the
+ *   object's own as an apply of the session does. A computed column goes under
+ *   the names it is shown by;
+ * - what the page holds and does not send, by name and why (`unsent`): a
+ *   computed column whose values are not in this browser, a computed element
+ *   that is no column of `obs`. A pull then says what it did not write.
  *
  * Results go out as they change: every change of state schedules one pass
  * that sends each result whose content changed since it was last sent and a
@@ -41,6 +52,9 @@
  * between cells, where nothing can wait for an answer. A field a session
  * restore leaves unloaded later is read in the background, then sent.
  *
+ * An action of the host is answered once what it made is sent (`sendNow`,
+ * `host-channel.js`): a script that holds the answer pulls the result.
+ *
  * Every event carries this page's epoch for the dataset it shows: drawn at
  * random when the page starts and again whenever a dataset opens
  * (`datasetOpened`), with revisions counted from 1 in each. A host keeps one
@@ -60,13 +74,16 @@
  */
 
 import { FieldKind, FieldSource } from '../utils/field-constants.js';
-import { elementKey, indexOf } from '../compute/computed-value.js';
-import { geneIdentities } from '../analysis/shared/gene-sets.js';
+import { elementKey, indexOf, pageKey } from '../compute/computed-value.js';
+import { categoryLabelText } from '../history/model.js';
+import { geneIdentities, geneIndexOf, resolveGenes } from '../analysis/shared/gene-sets.js';
+import { geneSetsAsked } from '../compute/methods/index.js';
 import { randomHex } from '../../utils/byte-text.js';
 import { defaultCategoryColors } from '../utils/category-state.js';
 import { hexOfBytes } from '../../utils/hex-color.js';
 import { debounce } from '../../utils/debounce.js';
 import { isCancellation } from '../../utils/abort.js';
+import { followCurrentHistory } from './history-events.js';
 
 /** How long a burst of changes may go quiet before its results are sent. */
 const SETTLE_MS = 120;
@@ -165,14 +182,16 @@ function resultKindOf(kind) {
  *     statusOf: (id: string) => {made: boolean}|null,
  *     subscribe: (listener: () => void) => () => void,
  *   },
+ *   history: Parameters<typeof followCurrentHistory>[0],
  * }} options
  *   The host's dataset the viewer shows comes from
  *   `viewerHostSource.getShownHostDataset()`. `computed` is the page's
  *   computed data (`app/compute/computed-data.js`): what the reader
  *   presents, whether a result's values are in this browser, and a word
- *   after every mount.
+ *   after every mount. `history`: the page's current history
+ *   (`history/current.js`), which the names are of.
  */
-export function createViewerHostResults({ state, viewerHostSource, getCellIdentity, computed }) {
+export function createViewerHostResults({ state, viewerHostSource, getCellIdentity, computed, history }) {
   if (typeof getCellIdentity !== 'function') {
     throw new TypeError('Viewer host results need the open dataset\'s cell identity');
   }
@@ -235,13 +254,16 @@ export function createViewerHostResults({ state, viewerHostSource, getCellIdenti
    * The obs fields' items: each user-defined field and each computed column
    * the page has read. A field not read yet is in `toRead` when it is read
    * to be sent: a user-defined one, or a computed column whose values are in
-   * this browser and whose result was not sent as it stands; a computed
-   * column sent as it stands and released since is `kept` (present, not sent
-   * again).
+   * this browser and whose result was not sent as it stands (one the page has
+   * not shown yet, whose categories only its read lists, among them); a
+   * computed column sent as it stands and released since is `kept` (present,
+   * not sent again). A computed column that is none of these has no values
+   * here: its id is in `noValues`.
    */
   function fieldItems() {
     const items = [];
     const toRead = [];
+    const noValues = [];
     const mounted = computed.mounted();
     for (const field of state.getFields() ?? []) {
       if (field === null || field === undefined || field._isDeleted === true) continue;
@@ -267,16 +289,93 @@ export function createViewerHostResults({ state, viewerHostSource, getCellIdenti
       const previous = sent.get(itemKey(kind, column.id));
       if (meta !== null && previous !== undefined && previous.fingerprint[0] === column.result && previous.fingerprint[2] === JSON.stringify(meta)) {
         items.push({ kind, id: column.id, kept: true, fingerprint: previous.fingerprint });
-      } else if (meta !== null && computed.statusOf(column.result)?.made === true && !unreadable.has(field)) {
+      } else if (computed.statusOf(column.result)?.made === true && !unreadable.has(field)) {
         toRead.push(field);
+      } else {
+        noValues.push(column.id);
       }
     }
-    return { items, toRead };
+    return { items, toRead, noValues };
+  }
+
+  /** What the page holds and does not send, each with why (`VIEWER_UNSENT_REASONS`). */
+  function unsentItems(noValues) {
+    const mounted = computed.mounted();
+    const reasons = new Map(noValues.map(id => [id, 'no-values']));
+    for (const { elements, neededBy } of mounted.results) {
+      for (const element of elements) {
+        // `uns` holds how a result was made. What is computed on the way (a graph, a latent space) is named where the
+        // person ran it, and not where another action needed it first.
+        const answers = element.role !== 'intermediate' || neededBy === undefined;
+        if (element.slot !== 'obs' && element.slot !== 'uns' && answers) reasons.set(pageKey(element), 'not-obs');
+      }
+    }
+    return Array.from(reasons, ([id, reason]) => ({
+      kind: 'unsent', id, meta: { reason }, cells: new Uint32Array(0), values: null, fingerprint: [reason],
+    }));
+  }
+
+  /**
+   * What the person calls columns of the dataset and categories of them, each by the dataset's own name (`names`);
+   * null while no history says it, whose names they are.
+   */
+  function namesItem() {
+    const at = historyFollowed.standing();
+    if (at === null || at.branch === null) return null;
+    const { fields, categories } = state.getRenameRegistry().toEntries();
+    const { byKey } = indexOf(computed.mounted());
+    const ofDataset = (source, key) => source === FieldSource.OBS && !byKey.has(elementKey({ slot: 'obs', key }));
+    const names = {
+      columns: fields.filter(({ source, key }) => ofDataset(source, key)).map(({ key, name }) => ({ key, name })),
+      categories: categories.filter(({ source, field }) => ofDataset(source, field))
+        .map(({ field, category, name }) => ({ column: field, category: categoryLabelText(category), name: categoryLabelText(name) })),
+    };
+    return {
+      kind: 'names',
+      id: 'names',
+      meta: { history: at.history, branch: at.branch, step: at.head, ...names },
+      cells: new Uint32Array(0),
+      values: null,
+      // The step alone is no change of the names: the one they were sent at is on the same line of the history.
+      fingerprint: [at.history, at.branch, JSON.stringify(names)],
+    };
+  }
+
+  /**
+   * The gene sets: those the page holds as its own, then each set a computed
+   * score names, once. Genes go by identifier (the var index), as every gene
+   * crossing a boundary, with the names the viewer shows beside them only
+   * when they differ (a var column names the genes); one of a scored set the
+   * dataset does not have goes as the person gave it.
+   */
+  function geneSetItems() {
+    const { idOf } = geneIdentities(state.varData);
+    const items = [];
+    const sentSets = new Set();
+    const add = (id, { name, description, genes }, origin) => {
+      const ids = genes.map(gene => idOf(gene));
+      const content = JSON.stringify([name, ids]);
+      if (origin === 'computed' && sentSets.has(content)) return;
+      sentSets.add(content);
+      const meta = { name, description, genes: ids, symbols: ids.some((gene, i) => gene !== genes[i]) ? [...genes] : null, origin };
+      items.push({ kind: 'geneSet', id, meta, cells: new Uint32Array(0), values: null, fingerprint: [JSON.stringify(meta)] });
+    };
+    for (const { id, set, origin } of state.getDerivedResults().getGeneSets()) add(id, set, origin);
+    for (const result of computed.mounted().results) {
+      for (const set of geneSetsAsked(result)) {
+        const { resolved, unmatched, ambiguous } = resolveGenes(set.genes, geneIndexOf(state.varData));
+        const genes = [...resolved, ...unmatched, ...ambiguous.map(({ requested }) => requested)];
+        // The key of its score is its own and stays when the set is scored again.
+        add(`${pageKey(result.elements[0])}:${set.name}`, { name: cleanText(set.name, 'Gene set'), description: '', genes: [...new Set(genes)] }, 'computed');
+      }
+    }
+    return items;
   }
 
   /**
    * Every result now, in subset positions: highlights, user-defined fields,
-   * computed obs columns, gene sets, visibility, the open cells.
+   * computed obs columns, the names of the dataset's, what is not sent, gene
+   * sets, visibility, the open cells.
    */
   function collect() {
     const identity = getCellIdentity();
@@ -292,6 +391,8 @@ export function createViewerHostResults({ state, viewerHostSource, getCellIdenti
     for (const page of state.getHighlightPages()) {
       const color = state.getHighlightPageColor(page.id);
       for (const group of page.highlightedGroups) {
+        // One with no cell open has nothing to say of the open cells: it is sent once it has.
+        if (group.cellIndices.length === 0) continue;
         const meta = {
           label: cleanText(group.label, group.id),
           tool: group.type,
@@ -312,30 +413,10 @@ export function createViewerHostResults({ state, viewerHostSource, getCellIdenti
     }
     const fields = fieldItems();
     unread = fields.toRead;
-    items.push(...fields.items);
-    const derived = state.getDerivedResults();
-    const genes = geneIdentities(state.varData);
-    for (const entry of derived.getGeneSets()) {
-      // By identifier (the var index), as every gene crossing a boundary,
-      // with the names the viewer shows beside them only when they differ
-      // (a var column names the genes).
-      const ids = entry.set.genes.map(gene => genes.idOf(gene));
-      const meta = {
-        name: entry.set.name,
-        description: entry.set.description,
-        genes: ids,
-        symbols: ids.some((id, i) => id !== entry.set.genes[i]) ? [...entry.set.genes] : null,
-        origin: entry.origin,
-      };
-      items.push({
-        kind: 'geneSet',
-        id: entry.id,
-        meta,
-        cells: new Uint32Array(0),
-        values: null,
-        fingerprint: [JSON.stringify(meta)],
-      });
-    }
+    items.push(...fields.items, ...unsentItems(fields.noValues));
+    const names = namesItem();
+    if (names !== null) items.push(names);
+    items.push(...geneSetItems());
     if (visibilityDirty) {
       visibility = visibleCells(state.categoryTransparency);
       visibilityDirty = false;
@@ -381,7 +462,7 @@ export function createViewerHostResults({ state, viewerHostSource, getCellIdenti
     const field = active === null || active === undefined ? null
       : (state.activeFieldSource === 'var' ? geneIdentities(state.varData).idOf(active.key) : active.key);
     // A gene read for a sample of the open cells (`genes`): how many.
-    const sample = state.activeFieldSource === 'var' ? (state.getGeneSample?.() ?? null) : null;
+    const sample = state.activeFieldSource === 'var' ? state.geneSampleOfField(active) : null;
     const next = field === null
       ? { field: null, source: null, symbol: null, cells_read: null }
       : { field, source: state.activeFieldSource, symbol: field === active.key ? null : active.key, cells_read: sample === null ? null : sample.cells };
@@ -475,7 +556,9 @@ export function createViewerHostResults({ state, viewerHostSource, getCellIdenti
     }
   }
 
+  const historyFollowed = followCurrentHistory(history, schedule);
   const unsubscribers = [
+    historyFollowed.stop,
     state.on('highlight:changed', schedule),
     state.on('page:changed', schedule),
     state.on('field:changed', schedule),
@@ -521,6 +604,23 @@ export function createViewerHostResults({ state, viewerHostSource, getCellIdenti
       const collected = flush();
       if (collected !== null && accepts('results')) {
         viewerHostSource.notifyResults(inventory(collected.identity, dataset));
+      }
+    },
+
+    /**
+     * Send now what the page holds: what changed since the last pass, and
+     * each field it has to read first once read.
+     *
+     * @returns {Promise<void>}
+     */
+    async sendNow() {
+      try {
+        flush();
+        if (loading === null) return;
+        await loading;
+        flush();
+      } catch (error) {
+        console.error('[ViewerHostResults] Sending results to the host failed:', error);
       }
     },
 

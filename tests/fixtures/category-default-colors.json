@@ -1,6 +1,6 @@
 {
   "about": "The colors Cellucid gives categories 0, 1, 2... of a field that brings none (data/palettes.js getCategoryColor, as drawn). Written by cellucid/scripts/generate-category-default-colors.mjs; the same bytes in cellucid, cellucid-python and cellucid-r.",
-  "designed": 72,
+  "designed": 66,
   "colors": [
     "#ff9900",
     "#0077c8",
@@ -62,12 +62,6 @@
     "#8b4513",
     "#deb887",
     "#f5deb3",
-    "#7f7f7f",
-    "#a9a9a9",
-    "#d3d3d3",
-    "#696969",
-    "#2f4f4f",
-    "#000000",
     "#17becf",
     "#00ced1",
     "#40e0d0",
@@ -1025,6 +1019,12 @@
     "#a47933",
     "#36b1a7",
     "#cd3aaf",
-    "#96dc4f"
+    "#96dc4f",
+    "#627de5",
+    "#e5756b",
+    "#67de93",
+    "#a858d0",
+    "#c3be41",
+    "#3592b0"
   ]
 }

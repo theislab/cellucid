@@ -150,7 +150,16 @@ test('health names the contract and the endpoints; a missing or weak secret or a
   const opened = await send(worker, env, '/');
   assert.equal(opened.status, 405);
   assert.equal(opened.headers.get('Allow'), 'POST');
-  assert.match((await opened.json()).error.message, /connector address.*\/health/);
+  const { error } = await opened.json();
+  assert.equal(error.code, -32600);
+  assert.match(error.message, /connector address.*\/health/);
+  // The word OpenAI's directory asks for, exactly as it was set; without the setting there is no such route.
+  const word = 'word_From-the.form';
+  const challenge = '/.well-known/openai-apps-challenge';
+  const answered = await send(worker, freshEnv({ OPENAI_APPS_CHALLENGE: word }), challenge);
+  assert.match(answered.headers.get('Content-Type'), /^text\/plain/);
+  assert.equal(await answered.text(), word);
+  assert.equal((await send(worker, env, challenge)).status, 404);
   const unknown = await send(worker, env, '/nothing-here');
   assert.equal(unknown.status, 404);
   assert.deepEqual(await unknown.json(), { error: 'No route /nothing-here' });

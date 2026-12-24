@@ -28,7 +28,7 @@
  * reported within tens of milliseconds of the navigation's start, always
  * before it returns. A worker the page itself ends (`terminate()`) while its
  * modules load reports nothing (measured:
- * 38_decisions_testing_and_hosted_runners.md).
+ * 38_decisions_testing_and_hosted_runners/measurements.md).
  *
  * @module helpers/leaving-document
  */

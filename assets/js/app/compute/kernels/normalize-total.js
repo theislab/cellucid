@@ -22,8 +22,7 @@
  *   total over the target (`size-factors.js`).
  * - **What it writes**: `obs['<key>']`, each cell's factor (float32).
  * - **The summary**: the cells, those whose total is 0 (a factor of 0), the
- *   genes left out where asked, whether every value read was a count, and
- *   the values left out of the totals as not finite.
+ *   genes left out where asked, and whether every value read was a count.
  *
  * @module app/compute/kernels/normalize-total
  */
@@ -32,6 +31,7 @@ import { exampleCounts } from '../../../numerics/pass/blocks.js';
 import { HIGHLY_EXPRESSED } from '../../../numerics/programs/highly-expressed.js';
 import { MATRIX_TOTALS } from '../../../numerics/programs/matrix-totals.js';
 import { SIZE_FACTORS } from '../../../numerics/programs/size-factors.js';
+import { estimatedOf, notCountsOf } from './counts.js';
 
 /** The matrix read as a stream, in scope order. */
 const MATRIX_STREAM = Object.freeze({ X: Object.freeze({ matrix: 'matrix', order: 'scopeRow' }) });
@@ -41,7 +41,8 @@ export const NORMALIZE_TOTAL_KERNEL = Object.freeze({
 
   /**
    * @param {{exclude_highly_expressed: boolean, max_fraction: number}} params - The method's options
-   * @param {{cells: number, target_sum: number}} shape - The scope's cells and the Expression values target
+   * @param {{cells: number, target_sum: number, expression: {estimated: boolean}}} shape - The scope's cells, the Expression values
+   *   target and the reader's facts of the matrix
    * @returns {{params: {values: string, target_sum: number, exclude_highly_expressed: boolean, max_fraction?: number}, seed: null, columns: {}}}
    */
   resolve(params, shape) {
@@ -49,6 +50,7 @@ export const NORMALIZE_TOTAL_KERNEL = Object.freeze({
     const said = { values: 'stored', target_sum: shape.target_sum, exclude_highly_expressed: params.exclude_highly_expressed };
     // The share marks genes only where they are left out: a recipe that keeps every gene holds none.
     if (params.exclude_highly_expressed) said.max_fraction = params.max_fraction;
+    Object.assign(said, estimatedOf(shape.expression));
     return { params: said, seed: null, columns: {} };
   },
 
@@ -77,19 +79,17 @@ export const NORMALIZE_TOTAL_KERNEL = Object.freeze({
   },
 
   /**
-   * @param {{resolved: {params: {exclude_highly_expressed: boolean}}, summaries: Array<Record<string, number>>,
+   * @param {{resolved: {params: {exclude_highly_expressed: boolean, estimated?: true}}, summaries: Array<Record<string, number>>,
    *   filled: Record<string, Record<string, any>>}} made
    */
   summary({ resolved, summaries, filled }) {
     const totals = summaries[0];
     const factors = summaries[summaries.length - 1];
-    const rounded = filled.matrix?.matrix?.rounded ?? 0;
     return {
       cells: factors.cells,
       zero_cells: factors.zero,
       ...(resolved.params.exclude_highly_expressed ? { excluded_genes: summaries[1].excluded } : {}),
-      counts: totals.nonFinite + totals.negative + totals.nonInteger + rounded === 0,
-      non_finite: totals.nonFinite,
+      counts: notCountsOf(totals, filled.matrix?.matrix, true, resolved.params.estimated) === null,
     };
   },
 
@@ -101,7 +101,7 @@ export const NORMALIZE_TOTAL_KERNEL = Object.freeze({
     },
     {
       name: 'the highly expressed genes left out, a median target',
-      params: { exclude_highly_expressed: true, max_fraction: 0.1 },
+      params: { exclude_highly_expressed: true, max_fraction: 0.3 },
       run: rng => exampleRun(exampleCounts(rng, { rows: 120, genes: 30, density: 0.35, dropGenes: [4] }), 2471.5),
     },
   ]),

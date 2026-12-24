@@ -18,13 +18,15 @@
  * A structure names its slot (`data/anndata/element-slots.js`
  * `ELEMENT_SLOTS`), whose axis it takes, and its form there only when that
  * is not the slot's first (`formOf`: a data frame in `obsm` or `varm`, a
- * cell or cells in `uns`); the axis is never said again here, and each form
+ * table, a cell or cells in `uns`); the axis is never said again here, and each form
  * has the encodings it may be written in (`FORM_ENCODINGS`). An element on
  * the cells holds one value a cell of its result's **scope** (the cells it
  * was computed on); written onto a file that has other cells too, the rest
  * hold what `outside` says. An element on the genes holds a value for every
  * gene of its axis (`var`, or `raw/var` for a run on `raw.X`); a gene the
- * method did not use holds what `unused` says, as its kernel writes it. An
+ * method did not use holds what `unused` says, as its kernel writes it. A
+ * matrix (in `layers`) is on the cells and the genes both: what the method
+ * says nothing of keeps the value of the matrix it is made of. An
  * element whose structure names another in `with` is written only with that
  * one (PCA's loadings and record with its scores, a diffusion map's
  * eigenvalues with its eigenvectors). An element whose structure `follows`
@@ -32,6 +34,13 @@
  * dendrogram of the groups) holds
  * its values by that labeling's categories in order, so it is written only
  * where the object's column, as the apply leaves it, has those categories.
+ * An element encoded as a data frame is a table, on the cells, the genes or
+ * neither: the record of what a writer wrote says so of it (`AppliedComputed`
+ * `tables`), and every reader keeps its columns' names whatever they say.
+ * A table by a labeling names its categories in its own text (the sender and
+ * the receiver of an interaction), so every writer writes each by the name
+ * the column gives it, and an apply that renames one renames it in a table
+ * the object holds.
  * An element read as **parts** (a graph of groups) is handed to a step that
  * reads it not whole but as the arrays its `parts` name, each with the slot
  * it is read from: its record's lists from `uns`, and each cell's group from
@@ -48,6 +57,7 @@
 import { ELEMENT_FORMS, ELEMENT_SLOTS, RAW_GENE_SLOTS, formOf } from '../../data/anndata/element-slots.js';
 import { ABSTRACTION_PARTS } from '../../data/anndata/paga-record.js';
 import { CONSUMERS, GROUPINGS, R_HOMES, STRUCTURE_HOMES } from '../../data/anndata/structure-homes.js';
+import { ContractError } from '../../utils/errors.js';
 
 /**
  * How an element is encoded: anndata's own `encoding-type` of it when every
@@ -59,11 +69,12 @@ import { CONSUMERS, GROUPINGS, R_HOMES, STRUCTURE_HOMES } from '../../data/annda
 export const STRUCTURE_ENCODINGS = Object.freeze({
   categorical: 'A categorical column: one code a cell, and the categories in order.',
   array: 'A dense array: a column of numbers or booleans, or rows of float32, one a cell or a gene; or an array of numbers in uns.',
-  dataframe: 'A data frame: named columns of float32, one row a cell or a gene, its index the object\'s names of them.',
+  dataframe: 'A data frame. On the cells or the genes: named columns of float32, one row each, its index the object\'s names of them. In uns: rows of its own, its index their count from 0, its columns numbers or text.',
   csr_matrix: 'A sparse matrix in rows, cells by cells, with float32 values.',
   dict: 'A record of parameters and names: text, numbers, booleans, arrays and records of them.',
   'numeric-scalar': 'A whole number: one cell\'s row on the object, counted from 0.',
   'string-array': 'An array of text: the object\'s names of cells.',
+  matrix: 'An expression matrix, cells by genes, with float32 values: in the encoding of the matrix it is made of (csr_matrix, csc_matrix or array), or an array where a count of 0 has a value of its own.',
   'nullable-integer': 'A column of whole numbers with a mask: a masked row holds none.',
   'nullable-boolean': 'A column of booleans with a mask: a masked row holds none.',
 });
@@ -71,7 +82,8 @@ export const STRUCTURE_ENCODINGS = Object.freeze({
 /**
  * The encodings an element of each form may be written in (`element-slots.js`
  * `ELEMENT_FORMS`): a column categorical or an array, a value a record or an
- * array, every other form one encoding of its own.
+ * array, every other form one encoding (a frame and a table are both a data
+ * frame).
  */
 const FORM_ENCODINGS = Object.freeze({
   column: Object.freeze(['categorical', 'array']),
@@ -79,8 +91,10 @@ const FORM_ENCODINGS = Object.freeze({
   frame: Object.freeze(['dataframe']),
   sparse: Object.freeze(['csr_matrix']),
   value: Object.freeze(['dict', 'array']),
+  table: Object.freeze(['dataframe']),
   cell: Object.freeze(['numeric-scalar']),
   cells: Object.freeze(['string-array']),
+  matrix: Object.freeze(['matrix']),
 });
 
 /** The encodings a structure may name: every word above but the nullable kinds, each some form's. */
@@ -106,13 +120,31 @@ const UNUSED_RULES = Object.freeze({
 
 /** What landing does with an element, each in words; null for an element that changes nothing shown. */
 export const LANDINGS = Object.freeze({
-  color: 'A field of the cells; when asked to show it, the view in focus is colored by it.',
+  color: 'A field of the cells (a table: a field a column); when asked to show it, the view in focus is colored by it (a table: by its first column).',
   embedding: 'Enabled in the data mapping as an embedding; when asked to show it (or when the dataset shows none), the view in focus shows it.',
   latent: 'The data mapping\'s latent space when it names none.',
   graph: 'The data mapping\'s neighbor graph when it names none, or when asked to show it.',
   genes: 'The data mapping\'s highly variable genes when it names none on this gene axis, or when asked to show.',
+  gene: 'When asked to show it, the view in focus is colored by the gene that is highest in it, where the data mapping reads these genes.',
   components: 'When asked to show it, enabled in the data mapping as an embedding of its components from the second on (the first is the stationary one), and the view in focus shows it.',
   overlay: 'Offered as the PAGA overlay; when asked to show it, the view in focus draws it.',
+  vectors: 'A vector field of the data mapping, bound to the embedding it was drawn on; when asked to show it, the view in focus shows that embedding with the arrows over it, and keeps its colors.',
+  matrix: 'Offered as the data mapping\'s expression matrix, which only choosing it makes it.',
+  proteins: 'Offered as the values the surface proteins are shown in, which only choosing it makes them.',
+});
+
+/**
+ * Whether a result has something to show when done: one of its outputs lands
+ * as what a view shows or the data mapping names once asked (`LANDINGS`).
+ * Not a latent space, which no view draws and the data mapping takes only
+ * where it names none, nor a matrix or the values of proteins, which are taken only when chosen, nor what takes its place in the data mapping whether
+ * asked or not (`mapped: 'replace'`).
+ *
+ * @param {ReadonlyArray<{structure: string, mapped?: string|null}>} outputs - A method's
+ */
+export const showsWhenDone = outputs => outputs.some(({ structure, mapped }) => {
+  const lands = STRUCTURES[structure]?.lands ?? null;
+  return lands !== null && !['latent', 'matrix', 'proteins'].includes(lands) && mapped !== 'replace';
 });
 
 /**
@@ -121,7 +153,7 @@ export const LANDINGS = Object.freeze({
  * follows anything: an element on an axis is placed by its rows.
  */
 const FOLLOWS_RULES = Object.freeze({
-  labeling: 'The categories of the labeling its result read, in order: written only where that column, as the apply leaves the object, has exactly those categories (a renamed category counting as itself).',
+  labeling: 'The categories of the labeling its result read, in order: written only where that column, as the apply leaves the object, has exactly those categories (a renamed category counting as itself). A table\'s own columns name each as that column does.',
 });
 
 /**
@@ -193,17 +225,22 @@ const TABLE = {
   'obs.counts': { slot: 'obs', encoding: 'array', outside: 'masked', unused: null, lands: 'color' },
   'obs.flags': { slot: 'obs', encoding: 'array', outside: 'masked', unused: null, lands: 'color' },
   'var.numbers': { slot: 'var', encoding: 'array', outside: null, unused: 'nan', lands: null },
+  'var.ranking': { slot: 'var', encoding: 'array', outside: null, unused: 'nan', lands: 'gene' },
   'var.selection': { slot: 'var', encoding: 'array', outside: null, unused: null, lands: 'genes' },
   'var.flags': { slot: 'var', encoding: 'array', outside: null, unused: null, lands: null },
   'obsm.embedding': { slot: 'obsm', encoding: 'array', outside: 'nan', unused: null, lands: 'embedding' },
   'obsm.latent': { slot: 'obsm', encoding: 'array', outside: 'nan', unused: null, lands: 'latent' },
   'obsm.components': { slot: 'obsm', encoding: 'array', outside: 'nan', unused: null, lands: 'components' },
   'obsm.space': { slot: 'obsm', encoding: 'array', outside: 'nan', unused: null, lands: null },
-  'obsm.table': { slot: 'obsm', form: 'frame', encoding: 'dataframe', outside: 'nan', unused: null, lands: null },
+  'obsm.vectors': { slot: 'obsm', encoding: 'array', outside: 'nan', unused: null, lands: 'vectors' },
+  'obsm.table': { slot: 'obsm', form: 'frame', encoding: 'dataframe', outside: 'nan', unused: null, lands: 'color' },
   'varm.loadings': { slot: 'varm', encoding: 'array', outside: null, unused: 'zero', lands: null, with: 'obsm.latent' },
   'varm.table': { slot: 'varm', form: 'frame', encoding: 'dataframe', outside: null, unused: 'nan', lands: null },
   'obsp.connectivities': { slot: 'obsp', encoding: 'csr_matrix', outside: 'no-edge', unused: null, lands: 'graph' },
   'obsp.distances': { slot: 'obsp', encoding: 'csr_matrix', outside: 'no-edge', unused: null, lands: null },
+  'obsp.adjacency': { slot: 'obsp', encoding: 'csr_matrix', outside: 'no-edge', unused: null, lands: null },
+  'layers.corrected': { slot: 'layers', encoding: 'matrix', outside: null, unused: null, lands: 'matrix' },
+  'layers.normalized': { slot: 'layers', encoding: 'matrix', outside: null, unused: null, lands: 'proteins' },
   'uns.record': { slot: 'uns', encoding: 'dict', outside: null, unused: null, lands: null },
   'uns.decomposition': { slot: 'uns', encoding: 'dict', outside: null, unused: null, lands: null, with: 'obsm.latent' },
   'uns.eigenvalues': { slot: 'uns', encoding: 'array', outside: null, unused: null, lands: null, with: 'obsm.components' },
@@ -215,6 +252,8 @@ const TABLE = {
   },
   'uns.sizes': { slot: 'uns', encoding: 'array', outside: null, unused: null, lands: null, follows: 'labeling' },
   'uns.hierarchy': { slot: 'uns', encoding: 'dict', outside: null, unused: null, lands: null, follows: 'labeling' },
+  'uns.pairs': { slot: 'uns', encoding: 'dict', outside: null, unused: null, lands: null, follows: 'labeling' },
+  'uns.table': { slot: 'uns', form: 'table', encoding: 'dataframe', outside: null, unused: null, lands: null, follows: 'labeling' },
 };
 
 /**
@@ -226,55 +265,55 @@ const TABLE = {
  * @returns {Readonly<Structure>}
  */
 export function checkStructure(id, structure, table) {
-  const fail = why => {
-    throw new TypeError(`Structure '${id}' ${why}`);
+  const fail = (code, why) => {
+    throw new ContractError(code, `Structure '${id}' ${why}`);
   };
   const { slot, encoding, outside, unused, lands } = structure;
   const joined = structure.with ?? null;
   const follows = structure.follows ?? null;
   const parts = structure.parts ?? null;
   const record = structure.record ?? null;
-  if (!STRUCTURE_SLOTS.includes(slot) || !id.startsWith(`${slot}.`)) fail(`is named by its slot, one of ${STRUCTURE_SLOTS.join(', ')}.`);
+  if (!STRUCTURE_SLOTS.includes(slot) || !id.startsWith(`${slot}.`)) fail('structure-slot', `is named by its slot, one of ${STRUCTURE_SLOTS.join(', ')}.`);
   const { axis, forms } = ELEMENT_SLOTS[slot];
   // A form is said only where it is not the slot's first, so a structure's form has one spelling.
   if ((structure.form ?? null) !== null && (structure.form === forms[0] || !forms.includes(structure.form))) {
-    fail(`takes the form '${structure.form}'; ${slot} takes ${forms.join(' or ')}, and a structure names its form only when it is not the first.`);
+    fail('structure-form', `takes the form '${structure.form}'; ${slot} takes ${forms.join(' or ')}, and a structure names its form only when it is not the first.`);
   }
   const form = formOf(structure);
-  if (!ELEMENT_ENCODINGS.includes(encoding)) fail(`has the encoding '${encoding}', not one of ${ELEMENT_ENCODINGS.join(', ')}.`);
-  if (!FORM_ENCODINGS[form].includes(encoding)) fail(`is of the form '${form}', which is written as ${FORM_ENCODINGS[form].join(' or ')}, not '${encoding}'.`);
-  if (outside !== null && !Object.hasOwn(OUTSIDE_RULES, outside)) fail(`has the unknown rule '${outside}' for a cell outside the scope.`);
-  if (unused !== null && !Object.hasOwn(UNUSED_RULES, unused)) fail(`has the unknown rule '${unused}' for a gene the method did not use.`);
-  if (lands !== null && !Object.hasOwn(LANDINGS, lands)) fail(`lands as the unknown '${lands}'.`);
-  if (follows !== null && !Object.hasOwn(FOLLOWS_RULES, follows)) fail(`follows the unknown '${follows}'.`);
+  if (!ELEMENT_ENCODINGS.includes(encoding)) fail('structure-encoding-unknown', `has the encoding '${encoding}', not one of ${ELEMENT_ENCODINGS.join(', ')}.`);
+  if (!FORM_ENCODINGS[form].includes(encoding)) fail('structure-form-encoding', `is of the form '${form}', which is written as ${FORM_ENCODINGS[form].join(' or ')}, not '${encoding}'.`);
+  if (outside !== null && !Object.hasOwn(OUTSIDE_RULES, outside)) fail('structure-outside-rule', `has the unknown rule '${outside}' for a cell outside the scope.`);
+  if (unused !== null && !Object.hasOwn(UNUSED_RULES, unused)) fail('structure-unused-rule', `has the unknown rule '${unused}' for a gene the method did not use.`);
+  if (lands !== null && !Object.hasOwn(LANDINGS, lands)) fail('structure-landing', `lands as the unknown '${lands}'.`);
+  if (follows !== null && !Object.hasOwn(FOLLOWS_RULES, follows)) fail('structure-follows-rule', `follows the unknown '${follows}'.`);
   // A value a cell says what a cell outside the scope holds; a gene-axis element holds a value for every gene of its axis.
-  if ((axis === 'cells') !== (outside !== null)) fail('says what a cell outside the scope holds exactly when it holds a value a cell.');
-  if (unused !== null && axis !== 'genes') fail('says what an unused gene holds, and is not on the genes.');
+  if ((axis === 'cells') !== (outside !== null)) fail('structure-outside-cells-only', 'says what a cell outside the scope holds exactly when it holds a value a cell.');
+  if (unused !== null && axis !== 'genes') fail('structure-unused-genes-only', 'says what an unused gene holds, and is not on the genes.');
   // An element on an axis is placed by its rows; only an uns value can be by the categories of another column.
-  if (follows !== null && slot !== 'uns') fail(`follows the ${follows} of its result, and is not in uns.`);
-  if (parts === null && record !== null) fail(`names the record reader '${record}', and is not read as parts.`);
+  if (follows !== null && slot !== 'uns') fail('structure-follows-uns-only', `follows the ${follows} of its result, and is not in uns.`);
+  if (parts === null && record !== null) fail('structure-reader-without-parts', `names the record reader '${record}', and is not read as parts.`);
   if (parts !== null) {
     // Read as parts, a record of uns: its arrays from itself, each cell's group from the labeling it follows.
-    if (formOf(structure) !== 'value' || encoding !== 'dict') fail('is read as parts, and is not a record of uns.');
+    if (formOf(structure) !== 'value' || encoding !== 'dict') fail('structure-parts-record', 'is read as parts, and is not a record of uns.');
     const slots = Object.values(parts);
-    if (slots.length === 0) fail('is read as parts, and names none.');
+    if (slots.length === 0) fail('structure-parts-none', 'is read as parts, and names none.');
     for (const [part, partSlot] of Object.entries(parts)) {
-      if (!Object.hasOwn(PARTS_SLOTS, partSlot)) fail(`reads its part '${part}' from ${String(partSlot)}, not one of ${Object.keys(PARTS_SLOTS).join(', ')}.`);
+      if (!Object.hasOwn(PARTS_SLOTS, partSlot)) fail('structure-part-slot', `reads its part '${part}' from ${String(partSlot)}, not one of ${Object.keys(PARTS_SLOTS).join(', ')}.`);
     }
-    if (slots.includes('obs') && follows !== 'labeling') fail('reads each cell\'s group as a part, and follows no labeling.');
+    if (slots.includes('obs') && follows !== 'labeling') fail('structure-parts-labeling', 'reads each cell\'s group as a part, and follows no labeling.');
     // Its arrays are what the reader of its record reads.
-    if (record === null) fail('is read as parts, and names no reader of its record.');
-    if (!Object.hasOwn(PARTS_RECORDS, record)) fail(`names the unknown record reader '${record}', not one of ${Object.keys(PARTS_RECORDS).join(', ')}.`);
+    if (record === null) fail('structure-parts-reader', 'is read as parts, and names no reader of its record.');
+    if (!Object.hasOwn(PARTS_RECORDS, record)) fail('structure-parts-reader-unknown', `names the unknown record reader '${record}', not one of ${Object.keys(PARTS_RECORDS).join(', ')}.`);
     const unsParts = Object.keys(parts).filter(part => parts[part] === 'uns');
     const read = PARTS_RECORDS[record].parts;
     if (unsParts.length !== read.length || !read.every(part => unsParts.includes(part))) {
-      fail(`reads ${unsParts.join(', ')} from its record, and its reader '${record}' reads ${read.join(', ')}.`);
+      fail('structure-parts-reader-differs', `reads ${unsParts.join(', ')} from its record, and its reader '${record}' reads ${read.join(', ')}.`);
     }
   }
   if (joined !== null) {
     const other = table[joined];
-    if (other === undefined || other === structure) fail(`is written with '${joined}', which is not another structure.`);
-    if (!STRUCTURE_SLOTS.includes(other.slot) || ELEMENT_SLOTS[other.slot].axis !== 'cells' || formOf(other) !== 'array') fail(`is written with '${joined}', which is not an array of the cells.`);
+    if (other === undefined || other === structure) fail('structure-with-unknown', `is written with '${joined}', which is not another structure.`);
+    if (!STRUCTURE_SLOTS.includes(other.slot) || ELEMENT_SLOTS[other.slot].axis !== 'cells' || formOf(other) !== 'array') fail('structure-with-cells-array', `is written with '${joined}', which is not an array of the cells.`);
   }
   return Object.freeze({ slot, form, encoding, outside, unused, lands, with: joined, follows, parts: parts === null ? null : Object.freeze({ ...parts }), record });
 }
@@ -319,8 +358,8 @@ export const STRUCTURES = Object.freeze(Object.fromEntries(Object.entries(TABLE)
 
 // Every structure says where it lives in an R object and what reads it outside Cellucid, and no row there names another.
 for (const id of new Set([...Object.keys(STRUCTURES), ...Object.keys(STRUCTURE_HOMES)])) {
-  if (!Object.hasOwn(STRUCTURE_HOMES, id)) throw new TypeError(`Structure '${id}' has no homes in an R object or readers outside Cellucid (data/anndata/structure-homes.js STRUCTURE_HOMES).`);
-  if (!Object.hasOwn(STRUCTURES, id)) throw new TypeError(`data/anndata/structure-homes.js has a row for '${id}', which is no structure.`);
+  if (!Object.hasOwn(STRUCTURE_HOMES, id)) throw new ContractError('structure-homes-missing', `Structure '${id}' has no homes in an R object or readers outside Cellucid (data/anndata/structure-homes.js STRUCTURE_HOMES).`);
+  if (!Object.hasOwn(STRUCTURES, id)) throw new ContractError('structure-homes-unknown', `data/anndata/structure-homes.js has a row for '${id}', which is no structure.`);
 }
 
 /**
@@ -344,16 +383,17 @@ export function namingElement(elements) {
  * writer keys by them and keeps no slot table of its own, and with its homes
  * in R objects and the calls that read it outside Cellucid (`r`,
  * `consumers`), whose words are `rHomes` and `consumers`, and scanpy's
- * records that name an obs column (`groupings`: what follows a column a
- * writer renames, each kind with the title the renamed column's note names
- * it by, `renamedColumnNote`). Schema 4: a structure's form is its own (a slot takes
- * several), `follows` is written, and `groupings` is the one rule of a
- * rename. A structure's `parts` are how a step of this app reads it, which
+ * records that name an obs column (`groupings`: what follows a column or a
+ * category a writer renames, each kind with the title the renamed column's
+ * note names it by, `renamedColumnNote`, and the members that name its
+ * categories). Schema 5: a structure's form is its own (a slot takes
+ * several, a table among those of `uns`), `follows` is written, and
+ * `groupings` is the one rule of a rename. A structure's `parts` are how a step of this app reads it, which
  * no writer needs: not written.
  */
 export function structuresDocument() {
   return {
-    schema: 4,
+    schema: 5,
     forms: ELEMENT_FORMS,
     encodings: STRUCTURE_ENCODINGS,
     outside: OUTSIDE_RULES,

@@ -47,13 +47,7 @@ function annotationUiSources({
     }
   }
   for (const entry of readdirSync(annotationsDir, { withFileTypes: true })) {
-    // `_worker-code.js` is the deployed Cloudflare Worker bundle; it renders no
-    // DOM and is generated from the same tree, so scanning it double-counts.
-    if (
-      entry.isFile() &&
-      entry.name.endsWith('.js') &&
-      entry.name !== '_worker-code.js'
-    ) {
+    if (entry.isFile() && entry.name.endsWith('.js')) {
       files.push(path.join(annotationsDir, entry.name));
     }
   }

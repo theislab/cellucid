@@ -71,9 +71,12 @@
 
 import { isArrayNode, isGroup } from '../../formats/store.js';
 import { attributeValue, child, elementBytes, encodingType, frameRows, storedElement, textArrayOf, valueKind } from './elements.js';
+import { storedMatrix } from './probe.js';
 import { readRowSlabs, readStored } from './values.js';
 import { readNullableValues } from './dataframe.js';
-import { bestGuessOrder, compareCodePoints, defaultExpression, expressionRuleInputs, vectorFieldKeys } from '../data-mapping.js';
+import { BOOLEAN_FLAG_MISSING, decodeAnnDataBooleanFlags } from '../anndata-value-kinds.js';
+import { compareCategoryLabels } from '../discovered-categories.js';
+import { bestGuessOrder, defaultExpression, expressionRuleInputs, vectorFieldKeys } from '../data-mapping.js';
 import { columnIndexResidentBytes, geneLayoutOf, readInWholeChunks, readsThroughRowIndex } from './matrix-access.js';
 import { CELL_WORKING_SET_BYTES, RESIDENCY_SHARES, memoryAllowanceBytes, residencyBudgetBytes } from '../memory-budget.js';
 import {
@@ -100,17 +103,19 @@ import { noteRunsOf } from './views/cell-subset.js';
 import { REMOTE_POLICY } from '../../formats/io/byte-source.js';
 import { loadedRoundTripMs } from '../../formats/io/link.js';
 import { measureOf } from '../../utils/machine.js';
-import { DataSourceErrorCode, explainedFailure } from '../data-source.js';
+import { explainedFailure } from '../data-source.js';
 import { exp, pow } from '../../numerics/det-math.js';
+import { ContractError } from '../../utils/errors.js';
 
 /**
  * A subsample this dataset cannot be read with (a field or an embedding it
  * lacks, a column past its width): a refusal of the request, written for the
  * person, and settled (asking again meets it again), never a fault of the
- * link (`dataset-connections.js` `classifyDataSourceFailure`).
+ * link (`dataset-connections.js` `classifyDataSourceFailure`). `code` names
+ * the rule (`DATA_SOURCE_ERROR_CODES`, `data/data-source.js`).
  */
-function subsampleRefused(message) {
-  return explainedFailure(message, DataSourceErrorCode.UNSUPPORTED);
+function subsampleRefused(code, message) {
+  return explainedFailure(message, code);
 }
 
 /** Chunks of the dominant cell-major array one block of `blocks` spans (see `defaultBlockSize`). */
@@ -139,7 +144,7 @@ function storeCellCount(root) {
   }
   const rows = frameRows(child(root, 'obs'));
   if (rows !== null) return rows;
-  throw new Error('The cell count of this dataset cannot be read from its metadata');
+  throw Object.assign(new Error('The cell count of this dataset cannot be read from its metadata'), { code: 'subsample-cell-count-unknown' });
 }
 
 /**
@@ -168,12 +173,7 @@ export async function defaultExpressionPath(root, { launch = null, read = null }
   const layers = child(root, 'layers');
   const layerNames = isGroup(layers) ? layers.keys() : [];
   const inputs = await expressionRuleInputs({
-    X: X === null ? null : {
-      dense: isArrayNode(X),
-      floating: isArrayNode(X) && X.dtype?.kind === 'float',
-      shape: shapeOf(X) ?? [],
-      chunks: isArrayNode(X) && Array.isArray(X.chunks) ? X.chunks : null,
-    },
+    X: X === null ? null : storedMatrix(X, shapeOf(X) ?? []),
     rawX: rawX === null ? null : { shape: shapeOf(rawX) ?? [] },
     read: read ?? (region => X.read(region)),
   });
@@ -453,7 +453,8 @@ function runsWithout(outer, inner) {
  * about; the row ends where the next starts, and `extra` elements after (a
  * pointer array's next pointer). A chunk `held(band)` says this browser holds
  * (kept from an earlier reading, `data/kept/kept-parts.js`) costs nothing and
- * parts the runs around it: `kept` counts those. `held` names stored
+ * parts the runs around it: `kept` counts those, and `keptRuns` the runs of
+ * consecutive ones, each read at once from there. `held` names stored
  * chunks along the first dimension (`heldChunkBands`), each `unitsPerBand`
  * of the units counted here: 1 when a read fetches whole stored chunks;
  * the stored chunk's elements when a read fetches only its rows' bytes
@@ -466,16 +467,21 @@ function runsWithout(outer, inner) {
  * their bytes (counted in `chunks`, and in `gaps`: fetched, never decoded)
  * and no run, as a read of scattered rows fetches them (a scattered share
  * priced without them is priced far below what is read: measured,
- * 23_decisions_partial_reading.md).
+ * 23_decisions_partial_reading.md). `objects`: each stored chunk is an
+ * object of its own (`formats/store.js` `chunkObjects`), read by requests of
+ * its own, so a run ends with its stored chunk.
  */
-export function rowChunks(rows, elementOf, chunkElements, extra = 0, held = null, unitsPerBand = 1, touched = null, gapUnits = 0) {
+export function rowChunks(rows, elementOf, chunkElements, extra = 0, held = null, unitsPerBand = 1, touched = null, gapUnits = 0, objects = false) {
   let chunks = 0;
   let runs = 0;
   let kept = 0;
+  let keptRuns = 0;
   let last = -2;
   let lastFetched = -2;
   let lastKept = -2;
   let gaps = 0;
+  /** Whether `unit`, right after `before`, starts another request: it lies in another object. */
+  const parted = (unit, before) => objects && Math.floor(unit / unitsPerBand) !== Math.floor(before / unitsPerBand);
   // Consecutive rows are priced as one span: `elementOf` is monotone, so
   // rows r..s hold [elementOf(r), elementOf(s + 1)), and the chunks it
   // touches are exactly those of its rows. Two calls a run of rows, not two
@@ -506,6 +512,7 @@ export function rowChunks(rows, elementOf, chunkElements, extra = 0, held = null
       const bandEnd = held === null ? stop : Math.min(stop, (band + 1) * unitsPerBand - 1);
       if (held !== null && held(band)) {
         kept += bandEnd - unit + 1;
+        if (unit !== lastKept + 1 || parted(unit, lastKept)) keptRuns++;
         lastKept = bandEnd;
       } else {
         const gap = unit - lastFetched - 1;
@@ -513,7 +520,8 @@ export function rowChunks(rows, elementOf, chunkElements, extra = 0, held = null
         if (gap > 0 && lastFetched >= 0 && gap <= gapUnits && lastKept < lastFetched) {
           chunks += gap;
           gaps += gap;
-        } else if (gap !== 0) runs++;
+        } else if (gap !== 0 || parted(unit, lastFetched)) runs++;
+        if (objects) runs += Math.floor(bandEnd / unitsPerBand) - Math.floor(unit / unitsPerBand);
         chunks += bandEnd - unit + 1;
         lastFetched = bandEnd;
       }
@@ -521,14 +529,17 @@ export function rowChunks(rows, elementOf, chunkElements, extra = 0, held = null
     }
     last = stop;
   }, row => elementOf(row + 1) + extra > (last + 1) * chunkElements);
-  return { chunks, runs, kept, gaps };
+  return { chunks, runs, kept, keptRuns, gaps };
 }
 
-/** The bands of chunks of `array` this browser holds now (`heldChunkBands`), or null when it cannot tell. */
-async function heldBandsOf(array, readOptions) {
+/**
+ * The bands of chunks of `array` this browser holds now (`heldChunkBands`), or null when it cannot tell; with `memory`,
+ * those this page's memory holds too.
+ */
+async function heldBandsOf(array, readOptions, memory = false) {
   if (typeof array.heldChunkBands !== 'function') return null;
   try {
-    return await array.heldChunkBands(readOptions);
+    return await array.heldChunkBands({ ...readOptions, memory });
   } catch {
     return null;
   }
@@ -556,12 +567,16 @@ function withLastStep(a, b) {
   return longer;
 }
 
-/** Stored bytes of one element of `array`, from its whole stored size (no request); its decoded size when the store cannot say. */
-async function storedBytesPerElement(array, readOptions) {
+/**
+ * Stored bytes of one element of `array`, from its whole stored size (no
+ * request; with `estimate`, at most one where the store knows no size it has
+ * not fetched); its decoded size when the store cannot say.
+ */
+async function storedBytesPerElement(array, readOptions, estimate = false) {
   const length = array.shape.reduce((product, extent) => product * extent, 1);
   if (length === 0) return 0;
   try {
-    const stored = await array.storedBytes(undefined, readOptions);
+    const stored = await array.storedBytes(undefined, { ...readOptions, estimate });
     if (Number.isFinite(stored) && stored > 0) return stored / length;
   } catch {
     // A store that cannot say without reading: the decoded size bounds it.
@@ -570,11 +585,17 @@ async function storedBytesPerElement(array, readOptions) {
 }
 
 /**
+ * @typedef {{bytes: number, requests: number, keptBytes: number, keptReads: number, decodedBytes: number, steps: number[]}} ReadCost -
+ *   What a read costs (`priceParts`)
+ */
+
+/**
  * What reading `rows` (`PricedRows`: the units of `priced`'s arrays, rows of
  * a cell-major matrix or entries of a gene-major one) costs: the stored
  * chunks of each array `priced` names (`{elementOf, chunk, unitsPerBand,
  * bytes, decoded, held, indexReads, pointers?}`) the units lie in, the
- * requests their runs make, what this browser holds of them, and the
+ * requests their runs make, what this browser holds of them and how many
+ * reads read that (`keptReads`), and the
  * dependent steps (`firstGeneReadCost`, `matrixPassCost`).
  */
 // Each read's dependent round trips before its chunks: the chunk index
@@ -585,6 +606,7 @@ function priceParts(rows, priced, mergeGapBytes) {
   let bytes = 0;
   let requests = 0;
   let keptBytes = 0;
+  let keptReads = 0;
   let decodedBytes = 0;
   // Requests by dependent step: the pointers' index levels and their
   // chunks, then the entries' index levels and their chunks (the arrays
@@ -605,19 +627,18 @@ function priceParts(rows, priced, mergeGapBytes) {
     const unitBytes = (part.unitsPerBand ?? 1) > 1 ? part.bytes : part.chunk * part.bytes;
     // Chunks fetched one request each (`chunkObjects`) are never joined through a gap.
     const gapUnits = part.chunkObjects !== true && mergeGapBytes > 0 && unitBytes > 0 ? Math.floor(mergeGapBytes / unitBytes) : 0;
-    const { chunks, runs, kept, gaps } = rowChunks(rows, part.elementOf, part.chunk, part.pointers ? 1 : 0, part.held, part.unitsPerBand ?? 1, touched, gapUnits);
+    const { chunks, runs, kept, keptRuns, gaps } = rowChunks(rows, part.elementOf, part.chunk, part.pointers ? 1 : 0, part.held, part.unitsPerBand ?? 1, touched, gapUnits, part.chunkObjects === true);
     bytes += chunks * part.chunk * part.bytes;
     keptBytes += kept * part.chunk * part.bytes;
+    keptReads += keptRuns;
     // Every chunk read is decoded, a kept one too (read from this machine's disk).
     decodedBytes += (chunks - gaps + kept) * part.chunk * part.decoded;
     const index = touched === null || touched.length === 0 ? { nodes: 0, steps: [] } : part.indexReads(touched);
-    // A run of chunks is one request, or one a chunk where each is an object of its own (`formats/store.js`).
-    const fetches = part.chunkObjects === true ? chunks : runs;
-    requests += fetches + index.nodes;
-    alignEnd(part.pointers ? pointerSteps : entrySteps, [...index.steps, fetches]);
+    requests += runs + index.nodes;
+    alignEnd(part.pointers ? pointerSteps : entrySteps, [...index.steps, runs]);
   }
   const steps = [...pointerSteps, ...entrySteps].filter(count => count > 0);
-  return { bytes, requests, keptBytes, decodedBytes, steps };
+  return { bytes, requests, keptBytes, keptReads, decodedBytes, steps };
 }
 
 /**
@@ -774,11 +795,20 @@ export async function firstGeneReadCost(root, nObs, { valuesOnDemand, decodedChu
 
 /**
  * What one traversal of a matrix pass reads (`reader/matrix-pass.js`), from
- * the layout and what this browser holds, with no request: a function of
- * what the traversal reads, priced as `priceParts` prices any read --
- * `{bytes, requests, keptBytes, decodedBytes, steps}`, `bytes` fetched
- * (what this browser does not hold), `keptBytes` read from this machine's
- * disk. A cell-major matrix (CSR, dense) is read by stored rows: the
+ * the layout and what this browser holds, with no request but the size of
+ * one chunk of an array whose store knows no size (a Zarr folder on a web
+ * host: priced at its decoded bytes, a download is said many times too
+ * large): a function of what the traversal reads, priced as `priceParts` prices any read --
+ * `{bytes, requests, keptBytes, keptReads, decodedBytes, steps, inMemory}`,
+ * `bytes` fetched (what this browser's disk does not hold), `keptBytes` read
+ * from there, in `keptReads` reads. The page's memory keeps the bytes
+ * fetched last too, and lets the least recently read go first: a traversal
+ * that fetches more than it keeps finds none of an earlier one's when it
+ * comes to it, and one of no more finds all that is there now and leaves
+ * all it read for the next. `inMemory` is the same cost with what is there
+ * now counted as kept, for whoever knows how much it keeps beside the run
+ * (`app/compute/price.js`); null with no `pageMemory`, or where the source
+ * keeps nothing there. A cell-major matrix (CSR, dense) is read by stored rows: the
  * function takes them (`PricedRows`, ascending), each CSR row's entries
  * where `rowPointers` says (the stored pointers, when held) or the mean
  * row's where not, and the pointers as well while they are not held. A
@@ -788,18 +818,22 @@ export async function firstGeneReadCost(root, nObs, { valuesOnDemand, decodedChu
  *
  * @param {Object} root
  * @param {number} nRows - The matrix's stored rows
- * @param {{expression?: string|Object, rowPointers?: ArrayLike<number>|null, readOptions?: Object, mergeGapBytes?: number}} [options] -
- *   `expression`: the matrix's path below `root`, or its node
- * @returns {Promise<(((units: PricedRows) => {bytes: number, requests: number, keptBytes: number, decodedBytes: number, steps: number[]}) & {layout: 'csr'|'csc'|'dense'})|null>}
+ * @param {{expression?: string|Object, rowPointers?: ArrayLike<number>|null, readOptions?: Object, mergeGapBytes?: number, pageMemory?: boolean}} [options] -
+ *   `expression`: the matrix's path below `root`, or its node; `pageMemory`: whether the cost is said with what the
+ *   page keeps in memory of the bytes its readers fetched too (`memory-budget.js` `fetchedRanges`)
+ * @returns {Promise<(((units: PricedRows) => ReadCost & {inMemory: ReadCost|null}) & {layout: 'csr'|'csc'|'dense'})|null>}
  */
-export async function matrixPassCost(root, nRows, { expression = 'X', rowPointers = null, readOptions = {}, mergeGapBytes = 0 } = {}) {
+export async function matrixPassCost(root, nRows, { expression = 'X', rowPointers = null, readOptions = {}, mergeGapBytes = 0, pageMemory = false } = {}) {
   const matrix = matrixOf(root, nRows, expression);
   if (matrix === null || matrix.layout === 'other' || nRows === 0) return null;
   const chunkOf = array => (Array.isArray(array.chunks) && array.chunks.length > 0 && array.partialChunks !== true ? Number(array.chunks[0]) : 1);
   const unitsPerBandOf = array => (Array.isArray(array.chunks) && array.chunks.length > 0 && array.partialChunks === true ? Number(array.chunks[0]) : 1);
   const describe = async (array, elementOf, extra = {}) => {
-    const [bytes, held, indexReads] = await Promise.all([storedBytesPerElement(array, readOptions), heldBandsOf(array, readOptions), indexReadsOf(array, readOptions)]);
-    return { elementOf, chunk: chunkOf(array), unitsPerBand: unitsPerBandOf(array), chunkObjects: array.chunkObjects === true, bytes, decoded: elementBytes(array), held, indexReads, ...extra };
+    const [bytes, held, heldNow, indexReads] = await Promise.all([
+      storedBytesPerElement(array, readOptions, true), heldBandsOf(array, readOptions), pageMemory ? heldBandsOf(array, readOptions, true) : null, indexReadsOf(array, readOptions),
+    ]);
+    const keeps = array.keepsInMemory?.() === true;
+    return { elementOf, chunk: chunkOf(array), unitsPerBand: unitsPerBandOf(array), chunkObjects: array.chunkObjects === true, bytes, decoded: elementBytes(array), held, heldNow, keeps, indexReads, ...extra };
   };
   const parts = [];
   if (matrix.layout === 'dense') {
@@ -818,17 +852,33 @@ export async function matrixPassCost(root, nRows, { expression = 'X', rowPointer
     const indptr = child(matrix.node, 'indptr');
     if (matrix.layout === 'csr' && rowPointers === null && isArrayNode(indptr)) parts.push(await describe(indptr, row => row, { pointers: true }));
   }
-  const cost = units => priceParts(units, parts, mergeGapBytes);
+  const now = parts.map(part => ({ ...part, held: part.heldNow }));
+  const kept = pageMemory && parts.every(part => part.keeps);
+  const cost = units => ({ ...priceParts(units, parts, mergeGapBytes), inMemory: kept ? priceParts(units, now, mergeGapBytes) : null });
   cost.layout = /** @type {'csr'|'csc'|'dense'} */ (matrix.layout);
   return cost;
 }
 
 /**
+ * What a read of bytes this browser holds already takes among the many of a
+ * pass, in milliseconds between the ends of two, however few they are: each
+ * is answered from elsewhere than the reader's thread, the kept parts
+ * (`data/kept/kept-parts.js`) by the browser's storage process, the page's
+ * memory (`formats/io/range-cache.js`) by the thread that keeps it, which
+ * answers sooner (`STATED_MEMORY_READ_MS`). Stated
+ * for a traversal of a matrix this reader has not read from there before
+ * (developer doc 40, the matrix pass, has the measurement).
+ */
+export const STATED_KEPT_READ_MS = 0.3;
+export const STATED_MEMORY_READ_MS = 0.07;
+
+/**
  * The time one traversal of a matrix pass reads in (`matrixPassCost`'s
  * `cost`, with the traversal's `entries`): whichever binds of its transfer
  * over `link` (`linkReadMs`; nothing over a link that delivers what it
- * reads at once) and decoding its chunks at `decodeBytesPerMs` (the
- * decoders the pass keeps busy), which run together; then the reader
+ * reads at once) and of what this browser holds already (`keptReads` reads
+ * of it, `keptReadMs` each), and decoding its chunks at
+ * `decodeBytesPerMs` (the decoders the pass keeps busy), which run together; then the reader
  * thread's work, which follows them, as it reads each block once its
  * chunks are in (`reader/matrix-pass.js` `streamMatrix`): on its entries
  * (`entryNs` an entry: the filter, the canonical form, the copy into a
@@ -847,7 +897,7 @@ export async function matrixPassCost(root, nRows, { expression = 'X', rowPointer
  * bytes) takes what that one took an entry (`readNs`, measured from asking
  * for each block to holding it): the model is what prices a first one.
  *
- * @param {{bytes: number, requests: number, decodedBytes?: number, steps?: number[]|null, entries: number,
+ * @param {{bytes: number, requests: number, keptReads?: number, keptReadMs?: number, decodedBytes?: number, steps?: number[]|null, entries: number,
  *   keepsBytes?: number, keepsBytesPerMs?: number|null, readNs?: number|null}} cost
  * @param {Object|null} link - A measured link (`linkPriced`), or null: read from this machine
  * @param {number|null} [decodeBytesPerMs]
@@ -864,7 +914,8 @@ export function passReadMs(cost, link, decodeBytesPerMs = decodingRate(), entryN
   const intakeMs = intakeNs !== null && intakeNs > 0 ? ((cost.decodedBytes ?? 0) * intakeNs) / 1e6 : 0;
   const readerMs = entriesMs + intakeMs;
   const keepsMs = (cost.keepsBytes ?? 0) > 0 && cost.keepsBytesPerMs > 0 ? cost.keepsBytes / cost.keepsBytesPerMs : 0;
-  return Math.max(transferMs, decodeMs(cost, decodeBytesPerMs)) + readerMs + keepsMs;
+  const keptMs = (cost.keptReads ?? 0) * (cost.keptReadMs ?? STATED_KEPT_READ_MS);
+  return Math.max(transferMs + keptMs, decodeMs(cost, decodeBytesPerMs)) + readerMs + keepsMs;
 }
 
 /**
@@ -905,8 +956,8 @@ export function passReadMs(cost, link, decodeBytesPerMs = decodingRate(), entryN
  * reads are a few requests on connections just made, each delivering at
  * what TCP slow start lets one connection carry, while a gene read keeps
  * dozens of connections busy (a large CELLxGENE atlas measures a small
- * fraction of its rate at its first resolve, its delivery taken for a full
- * link: measured, 23_decisions_partial_reading.md). So the rate is the higher of it and the
+ * fraction of its rate at its first resolve: measured,
+ * 23_decisions_partial_reading.md). So the rate is the higher of it and the
  * seed (`seedBytesPerMs`): the rate the host sustained on earlier visits
  * (`host-link-memory.js`) or this browser's own downlink measured on the
  * page's assets (`pageDownlinkBytesPerMs`). An overestimate costs
@@ -1292,15 +1343,17 @@ export function geneIndexFit(root, nObs, nOpen, { valuesOnDemand, decodedChunkBy
 /**
  * A field's strata, read whole: a categorical field's codes and category
  * count; a column of text (AnnData's `string-array` and
- * `nullable-string-array`, a Loom column attribute) made categories in
- * code-point order, as the specification says of plain values (Python's
- * pandas `Categorical`), a missing value in none (code -1).
+ * `nullable-string-array`, a Loom column attribute), of true and false or of
+ * labels that are whole numbers (a Loom clustering) made categories of the
+ * values it holds, in label order, as the specification says of plain values
+ * (Python's pandas `Categorical`), a missing value in none (code -1): every
+ * column the viewer shows as categories.
  */
 async function readCodes(root, field, readOptions) {
   // The column's parts load with it (`formats/store.js`, `Group.load`).
   await root.load([`obs/${field}`], readOptions);
   const column = child(child(root, 'obs'), field);
-  if (column === null) throw subsampleRefused(`A stratified subsample needs the obs field '${field}', which this dataset does not have.`);
+  if (column === null) throw subsampleRefused('subsample-no-such-field', `A stratified subsample needs the obs field '${field}', which this dataset does not have.`);
   if (isGroup(column) && encodingType(column) === 'categorical') {
     const codesNode = column.get('codes');
     const categories = column.get('categories');
@@ -1312,30 +1365,39 @@ async function readCodes(root, field, readOptions) {
     for (let i = 0; i < codes.length; i++) narrowed[i] = Number(codes[i]);
     return { codes: narrowed, nCategories };
   }
+  const declared = isGroup(column) ? encodingType(column) : null;
+  const kind = isArrayNode(column) ? valueKind(column) : null;
   let values = null;
-  if (isArrayNode(column) && valueKind(column) === 'string') {
+  if (kind === 'string' || (column.labels === true && (kind === 'int' || kind === 'uint'))) {
     values = await readStored(column, 0, column.shape[0], `obs['${field}']`, readOptions);
-  } else if (isGroup(column) && encodingType(column) === 'nullable-string-array') {
-    values = (await readNullableValues(column, field, 'nullable-string-array', 'AnnData', null, null, readOptions)).values;
+  } else if (kind === 'bool') {
+    values = decodeAnnDataBooleanFlags(await readStored(column, 0, column.shape[0], `obs['${field}']`, readOptions), null, `obs['${field}'] contains a non-boolean value`);
+  } else if (declared === 'nullable-string-array' || declared === 'nullable-boolean') {
+    const read = await readNullableValues(column, field, declared, 'AnnData', null, null, readOptions);
+    values = read.flags ?? read.values;
   }
-  if (values === null) throw subsampleRefused(`A stratified subsample needs a categorical or text field; obs['${field}'] is neither.`);
+  if (values === null) throw subsampleRefused('subsample-field-not-categorical', `A stratified subsample needs a field of categories (a categorical column, text, or true and false); obs['${field}'] is none.`);
+  // A flag is 0 (false), 1 (true) or missing.
+  const flags = kind === 'bool' || declared === 'nullable-boolean';
+  const isMissing = value => value === null || value === undefined || (flags && value === BOOLEAN_FLAG_MISSING);
+  const labelOf = value => (typeof value === 'bigint' ? Number(value) : value);
   const present = new Set();
-  for (const value of values) if (value !== null && value !== undefined) present.add(String(value));
-  const categories = [...present].sort(compareCodePoints);
+  for (const value of values) if (!isMissing(value)) present.add(labelOf(value));
+  const categories = [...present].sort(compareCategoryLabels);
   const codeOf = new Map(categories.map((category, code) => [category, code]));
   const codes = allocateTypedArray(Int32Array, values.length, `obs['${field}'] codes`);
-  for (let i = 0; i < values.length; i++) codes[i] = values[i] === null || values[i] === undefined ? -1 : codeOf.get(String(values[i]));
+  for (let i = 0; i < values.length; i++) codes[i] = isMissing(values[i]) ? -1 : codeOf.get(labelOf(values[i]));
   return { codes, nCategories: categories.length };
 }
 
 /** Columns of an obsm embedding as row-major float32, read whole. */
 async function readEmbeddingColumns(root, key, columns, readOptions) {
   const array = child(child(root, 'obsm'), key);
-  if (!isArrayNode(array)) throw subsampleRefused(`A spatial subsample needs the embedding obsm['${key}'], which this dataset does not have as a dense array.`);
-  if (!['float', 'int', 'uint'].includes(valueKind(array))) throw subsampleRefused(`A spatial subsample needs numeric coordinates; obsm['${key}'] is not numeric.`);
+  if (!isArrayNode(array)) throw subsampleRefused('subsample-no-such-embedding', `A spatial subsample needs the embedding obsm['${key}'], which this dataset does not have as a dense array.`);
+  if (!['float', 'int', 'uint'].includes(valueKind(array))) throw subsampleRefused('subsample-embedding-not-numeric', `A spatial subsample needs numeric coordinates; obsm['${key}'] is not numeric.`);
   const width = array.shape[1] ?? 1;
   for (const column of columns) {
-    if (column >= width) throw subsampleRefused(`A spatial subsample reads column ${column} of obsm['${key}'], which has ${formatCountOf(width, 'column')}.`);
+    if (column >= width) throw subsampleRefused('subsample-column-past-width', `A spatial subsample reads column ${column} of obsm['${key}'], which has ${formatCountOf(width, 'column')}.`);
   }
   const n = array.shape[0];
   const out = allocateTypedArray(Float32Array, n * columns.length, `obsm['${key}']`);
@@ -1378,13 +1440,13 @@ function defaultEmbedding(root, nObs) {
  */
 function specOf(request, root, nObs, expression = 'X') {
   const method = request.method;
-  if (!SUBSAMPLE_METHODS.includes(method)) throw new RangeError(`Unknown subsample method '${String(method)}'`);
+  if (!SUBSAMPLE_METHODS.includes(method)) throw Object.assign(new RangeError(`Unknown subsample method '${String(method)}'`), { code: 'subsample-method' });
   let k;
   if (request.k !== undefined && request.k !== null) k = request.k;
   else if (request.percent !== undefined && request.percent !== null) k = countFromShare(request.percent, nObs, { percent: true });
   else if (request.fraction !== undefined && request.fraction !== null) k = countFromFraction(request.fraction, nObs);
-  else throw new TypeError('A subsample request names its size: k, percent or fraction');
-  if (!Number.isSafeInteger(k) || k < 1) throw new RangeError(`A subsample keeps at least one cell; ${String(k)} was asked for`);
+  else throw new ContractError('subsample-size-missing', 'A subsample request names its size: k, percent or fraction');
+  if (!Number.isSafeInteger(k) || k < 1) throw Object.assign(new RangeError(`A subsample keeps at least one cell; ${String(k)} was asked for`), { code: 'subsample-too-few-asked' });
   if (k >= nObs) return null;
   // Never raised to the fewest cells the viewer draws: refused, in the
   // control's words (`describeShare`), whether a count or a share asked
@@ -1393,21 +1455,21 @@ function specOf(request, root, nObs, expression = 'X') {
     const share = request.k !== undefined && request.k !== null
       ? formatCountOf(k, 'cell')
       : `${request.percent !== undefined && request.percent !== null ? formatPercent(Number(request.percent), { figures: 6 }) : String(request.fraction)} of ${formatCountOf(nObs, 'cell')} (${formatCountOf(k, 'cell')})`;
-    throw new RangeError(`A subsample of ${share} cannot open: ${FEWEST_OPEN_CELLS_REASON}, so at least ${formatCountOf(FEWEST_OPEN_CELLS, 'cell')} open.`);
+    throw Object.assign(new RangeError(`A subsample of ${share} cannot open: ${FEWEST_OPEN_CELLS_REASON}, so at least ${formatCountOf(FEWEST_OPEN_CELLS, 'cell')} open.`), { code: 'subsample-share-too-small' });
   }
   const spec = { method, nObs, k, seed: request.seed ?? DEFAULT_SUBSAMPLE_SEED };
   // A `blocks` size left out is the ladder's rung, chosen before (`blockRung`).
   if (method === 'blocks') spec.blockSize = request.blockSize;
   if (method === 'stratified') {
-    if (typeof request.field !== 'string' || request.field === '') throw new TypeError('A stratified subsample names its categorical obs field');
+    if (typeof request.field !== 'string' || request.field === '') throw new ContractError('subsample-stratified-field', 'A stratified subsample names its categorical obs field');
     spec.field = request.field;
     spec.allocation = request.allocation ?? 'proportional';
-    if (!STRATIFIED_ALLOCATIONS.includes(spec.allocation)) throw new RangeError(`Unknown allocation '${String(spec.allocation)}'`);
+    if (!STRATIFIED_ALLOCATIONS.includes(spec.allocation)) throw Object.assign(new RangeError(`Unknown allocation '${String(spec.allocation)}'`), { code: 'subsample-allocation' });
     spec.minPerCategory = request.minPerCategory ?? 0;
   }
   if (method === 'spatial') {
     const embedding = request.embedding ?? defaultEmbedding(root, nObs);
-    if (embedding === null) throw subsampleRefused('A spatial subsample needs an embedding, and this dataset has no two-dimensional one.');
+    if (embedding === null) throw subsampleRefused('subsample-no-2d-embedding', 'A spatial subsample needs an embedding, and this dataset has no two-dimensional one.');
     spec.embedding = embedding;
     spec.columns = request.columns ?? [0, 1];
     spec.gridSize = request.gridSize ?? DEFAULT_GRID_SIZE;
@@ -1459,7 +1521,7 @@ export async function keptCellsOf(root, spec, readOptions = {}, fileOrder = null
       const coordinates = await readEmbeddingColumns(root, spec.embedding, spec.columns, readOptions);
       return cache.spatial(name, await original(coordinates, spec.columns.length), spec.columns.length, spec.k, spec.seed, { gridSize: spec.gridSize });
     }
-    default: throw new RangeError(`Unknown subsample method '${String(spec.method)}'`);
+    default: throw Object.assign(new RangeError(`Unknown subsample method '${String(spec.method)}'`), { code: 'subsample-method' });
   }
 }
 
@@ -1485,6 +1547,8 @@ export async function keptCellsOf(root, spec, readOptions = {}, fileOrder = null
  * @property {Uint32Array|null} openOrder - Original position of each open cell, in open order
  *   (a subsample's priority order, `priorityOrder`); null when open cell `i` is `kept[i]` (or `i`),
  *   or while `openOrderRead` reads it
+ * @property {boolean|undefined} orderProven - `openOrder` names each open cell once: said by the
+ *   worker that held it to them (`anndata-reader-worker.js` `openedCellsOf`)
  * @property {Promise<Uint32Array>|undefined} openOrderRead - A priority-ordered file opened whole, or
  *   as its first k rows: the read of the open cells' original positions, issued with the rest of
  *   opening; the reader settles it into `openOrder` before the open finishes
@@ -1776,8 +1840,8 @@ async function geneSampleOf(root, nObs, placed, request, priority, { valuesOnDem
  * Passes over the open cells that opening every cell in a `blocks` order
  * makes and an opening in file order does not, each about as long as
  * making the order (its open order made, copied into the reply
- * (`anndata-reader-worker.js` `cellSubsetOf`) and checked by the page's
- * cell identity (`cell-identity.js` `createCellIdentity`); the first view's
+ * (`anndata-reader-worker.js` `cellSubsetOf`) and held to the open cells
+ * (`cell-identity.js` `requireOpenOrder`); the first view's
  * two arrays, its embedding and its field's codes, each gathered into the
  * view and scattered to its rows (`cell-subset.js` `readInSourceOrder`,
  * `values.js` `scatterRows`) where file order reads them in place). Counted
@@ -1944,17 +2008,17 @@ function requireGeneSampleRequest(genes) {
     && genes.fit !== null && typeof genes.fit === 'object' && typeof genes.fit.limit === 'string') {
     return { cells: genes.cells, fit: genes.fit };
   }
-  throw new TypeError(`A gene sample is 'all', a count of open cells or a fitted sample {cells, fit}, not ${String(genes)}`);
+  throw new ContractError('subsample-gene-sample', `A gene sample is 'all', a count of open cells or a fitted sample {cells, fit}, not ${String(genes)}`);
 }
 
 /** A cell order (`CellOrder`), checked and frozen. */
 export function requireCellOrder(order) {
   if (order === null || typeof order !== 'object' || order.method !== 'blocks') {
-    throw new TypeError('A cell order is the priority order of a blocks subsample: {method: \'blocks\', seed, blockSize}');
+    throw Object.assign(new TypeError('A cell order is the priority order of a blocks subsample: {method: \'blocks\', seed, blockSize}'), { code: 'cell-order-method' });
   }
   const { seed, blockSize } = order;
-  if (!Number.isSafeInteger(seed) || seed < 0 || seed > 0xffffffff) throw new RangeError(`A cell order's seed is a uint32, not ${String(seed)}`);
-  if (!Number.isSafeInteger(blockSize) || blockSize < 1) throw new RangeError(`A cell order's block size is a positive count, not ${String(blockSize)}`);
+  if (!Number.isSafeInteger(seed) || seed < 0 || seed > 0xffffffff) throw Object.assign(new RangeError(`A cell order's seed is a uint32, not ${String(seed)}`), { code: 'cell-order-seed' });
+  if (!Number.isSafeInteger(blockSize) || blockSize < 1) throw Object.assign(new RangeError(`A cell order's block size is a positive count, not ${String(blockSize)}`), { code: 'cell-order-block-size' });
   return Object.freeze({ method: 'blocks', seed, blockSize });
 }
 
@@ -2087,9 +2151,9 @@ function shareInCellOrder(placed, order) {
  */
 function prefixStep(placed, cells) {
   const target = placed.kept?.length ?? 0;
-  if (placed.kept === null || placed.openOrder === null) throw new Error('Only a share opened in its order grows by its first cells.');
+  if (placed.kept === null || placed.openOrder === null) throw Object.assign(new Error('Only a share opened in its order grows by its first cells.'), { code: 'subsample-grow-order' });
   if (!Number.isSafeInteger(cells) || cells < FEWEST_OPEN_CELLS || cells > target) {
-    throw new RangeError(`A step of ${formatCountOf(target, 'cell')} opens ${FEWEST_OPEN_CELLS} to ${target} of them, not ${cells}.`);
+    throw Object.assign(new RangeError(`A step of ${formatCountOf(target, 'cell')} opens ${FEWEST_OPEN_CELLS} to ${target} of them, not ${cells}.`), { code: 'subsample-step-size' });
   }
   const open = placed.openOrder.slice(0, cells);
   const fileRows = placed.fileRows === placed.openOrder ? open : placed.fileRows.slice(0, cells);
@@ -2133,12 +2197,12 @@ export function openOrderSpecOf({ nObs, spec = null, cellOrder = null, fileRows 
  */
 function chunkStep(placed, chunks, priority) {
   if (priority !== null || placed.kept === null || placed.openOrder === null) {
-    throw new Error('Only a subsample of a file in its own order grows from few chunks.');
+    throw Object.assign(new Error('Only a subsample of a file in its own order grows from few chunks.'), { code: 'subsample-grow-chunks' });
   }
   const { order } = chunkMajorOrder(placed.openOrder, chunks.rows, chunks.seed);
   const cells = chunks.cells;
   if (!Number.isSafeInteger(cells) || cells < 1 || cells > order.length) {
-    throw new RangeError(`A step of ${formatCountOf(order.length, 'cell')} opens 1 to ${order.length} of them, not ${cells}.`);
+    throw Object.assign(new RangeError(`A step of ${formatCountOf(order.length, 'cell')} opens 1 to ${order.length} of them, not ${cells}.`), { code: 'subsample-step-size' });
   }
   const open = order.slice(0, cells);
   const kept = open.slice().sort();
@@ -2205,7 +2269,7 @@ async function placeInFile(resolution, nObs, priority, fileOrder, cache) {
     const stored = priority.firstRows ?? new Uint32Array(0);
     for (let i = 0; i < Math.min(k, stored.length); i++) {
       if (stored[i] !== openOrder[i]) {
-        throw new Error(`This file's row ${i} is not the cell its priority seed keeps there; the file is damaged`);
+        throw Object.assign(new Error(`This file's row ${i} is not the cell its priority seed keeps there; the file is damaged`), { code: 'subsample-priority-cell' });
       }
     }
     const openOrderRead = Promise.resolve(openOrder);
@@ -2303,18 +2367,18 @@ async function resolveInOriginalSpace(root, request, nObs, priority, fileOrder, 
     // A subsample grown from few chunks, or in its order: the subsample
     // here, its step's cells taken by `chunkStep` or `prefixStep`.
     const spec = requireSubsampleSpec(request.spec);
-    if (spec.nObs !== nObs) throw new Error(`A subsample of ${formatCountOf(spec.nObs, 'cell')} is not of this dataset of ${formatCountOf(nObs, 'cell')}`);
+    if (spec.nObs !== nObs) throw Object.assign(new Error(`A subsample of ${formatCountOf(spec.nObs, 'cell')} is not of this dataset of ${formatCountOf(nObs, 'cell')}`), { code: 'subsample-other-dataset' });
     return { nObs, kept: await keptCellsOf(root, spec, readOptions, fileOrder, subsampleCache), spec, autoFit: request.autoFit ?? null, reproduced: null, note: null };
   }
   if (mode === 'kept') {
     const spec = requireSubsampleSpec(request.spec);
     if (spec.nObs !== nObs) {
-      throw new Error(
+      throw Object.assign(new Error(
         `The saved subsample is of ${formatCountOf(spec.nObs, 'cell')}, and this dataset has ${formatCountOf(nObs, 'cell')}: it is not the dataset the session was saved on`
-      );
+      ), { code: 'subsample-saved-other-count' });
     }
     const identity = createCellIdentity({ nObs, kept: request.kept });
-    if (identity.n !== spec.k) throw new Error(`The saved subsample lists ${formatCountOf(identity.n, 'cell')}, and its specification ${spec.k}`);
+    if (identity.n !== spec.k) throw Object.assign(new Error(`The saved subsample lists ${formatCountOf(identity.n, 'cell')}, and its specification ${spec.k}`), { code: 'subsample-saved-count' });
     let reproduced = null;
     let again = null;
     try {
@@ -2334,6 +2398,6 @@ async function resolveInOriginalSpace(root, request, nObs, priority, fileOrder, 
     // ranked for it (`placeInFile`), not sorted again.
     return { nObs, kept: reproduced ? again : identity.kept, spec, autoFit: request.autoFit ?? null, reproduced, note: null };
   }
-  throw new TypeError(`Unknown cell subset request mode '${String(mode)}'`);
+  throw new ContractError('subsample-request-mode', `Unknown cell subset request mode '${String(mode)}'`);
 }
 

@@ -35,8 +35,8 @@ test('a percentile needs enough samples beyond it to be reported', () => {
   assert.equal(requiredSamplesForQuantile(0.5), MIN_TAIL_SAMPLES * 2);
   assert.equal(requiredSamplesForQuantile(0.95), 400);
   assert.equal(requiredSamplesForQuantile(0.99), 2000);
-  assert.throws(() => requiredSamplesForQuantile(1), /strictly between/);
-  assert.throws(() => requiredSamplesForQuantile(0), /strictly between/);
+  assert.throws(() => requiredSamplesForQuantile(1), { code: 'benchmark-quantile' });
+  assert.throws(() => requiredSamplesForQuantile(0), { code: 'benchmark-quantile' });
 });
 
 test('an under-powered window withholds the percentile it cannot support', () => {
@@ -169,13 +169,13 @@ test('a single-level window reports no transition', () => {
 test('the recorder rejects a window it cannot allocate exactly', () => {
   assert.throws(
     () => new FrameRecorder({ capacity: 0 }),
-    /positive safe integer/
+    { code: 'benchmark-positive-integer' }
   );
   assert.throws(
     () => new FrameRecorder({ capacity: 1.5 }),
-    /positive safe integer/
+    { code: 'benchmark-positive-integer' }
   );
-  assert.throws(() => new FrameRecorder(null), /plain object/);
+  assert.throws(() => new FrameRecorder(null), { code: 'benchmark-recorder-options' });
 });
 
 test('percentile interpolation uses one estimator everywhere', () => {

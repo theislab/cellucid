@@ -97,9 +97,44 @@ test('a software rasterizer is refused as a baseline, by name', () => {
     assert.equal(classification.matchedMarker, marker);
     assert.throws(
       () => assertBaselineEligibleRasterizer(identity),
-      /Benchmark baseline refused/,
+      { code: 'benchmark-baseline-refused' },
       marker
     );
+  }
+});
+
+test('a renderer string is taken for what its engine can show on that platform', () => {
+  const llvmpipe = 'llvmpipe (LLVM 21.1.8, 256 bits)';
+  const chromium = 'Google Inc.';
+  const webkit = ['Apple GPU', 'Apple Inc.'];
+  // The string and vendor, the platform (`navigator.platform`), what draws.
+  for (const [renderer, vendor, platform, kind] of [
+    // WebKit answers one string whatever draws: it says hardware only where
+    // WebKit draws on nothing else.
+    [...webkit, 'MacIntel', 'hardware'],
+    [...webkit, 'iPhone', 'hardware'],
+    [...webkit, 'iPad', 'hardware'],
+    [...webkit, 'Linux x86_64', 'unknown'],
+    [...webkit, 'Linux aarch64', 'unknown'],
+    [...webkit, 'Win32', 'unknown'],
+    [...webkit, '', 'unknown'],
+    [...webkit, undefined, 'unknown'],
+    // Chromium and Firefox name what draws, on every platform.
+    ['ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Pro, Unspecified Version)', chromium, 'MacIntel', 'hardware'],
+    ['ANGLE (NVIDIA Corporation, Tesla V100-SXM3-32GB/PCIe/SSE2, OpenGL ES 3.2)', chromium, 'Linux x86_64', 'hardware'],
+    ['ANGLE (Mesa, llvmpipe (LLVM 21.1.8 256 bits), OpenGL ES 3.2)', chromium, 'Linux x86_64', 'software'],
+    ['ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)', chromium, 'MacIntel', 'software'],
+    ['Apple M1', 'Apple', 'MacIntel', 'hardware'],
+    ['Apple Software Renderer', 'Apple', 'MacIntel', 'software'],
+    [llvmpipe, 'Mesa', 'Linux x86_64', 'software']
+  ]) {
+    const identity = readRendererIdentity(createContext({ renderer, vendor }), { platform });
+    const classification = classifyRasterizer(identity);
+    const said = `${renderer} on ${platform}`;
+    assert.equal(identity.platform, platform || null, said);
+    assert.equal(classification.kind, kind, said);
+    assert.equal(classification.baselineEligible, kind === 'hardware', said);
+    if (kind === 'unknown') assert.match(classification.reason, /names every renderer "Apple GPU".*cannot be identified/, said);
   }
 });
 
@@ -111,7 +146,7 @@ test('a missing unmasked string is unknown, never assumed to be hardware', () =>
   assert.match(classification.reason, /cannot be identified/);
   assert.throws(
     () => assertBaselineEligibleRasterizer(identity),
-    /Benchmark baseline refused/
+    { code: 'benchmark-baseline-refused' }
   );
 });
 
@@ -136,7 +171,7 @@ test('a baseline key never collides with a path separator', () => {
 });
 
 test('identity reading refuses anything that is not a GL context', () => {
-  assert.throws(() => readRendererIdentity(null), /WebGL2 rendering context/);
-  assert.throws(() => readRendererIdentity({}), /WebGL2 rendering context/);
-  assert.throws(() => classifyRasterizer(null), /requires one identity/);
+  assert.throws(() => readRendererIdentity(null), { code: 'renderer-identity-context' });
+  assert.throws(() => readRendererIdentity({}), { code: 'renderer-identity-context' });
+  assert.throws(() => classifyRasterizer(null), { code: 'rasterizer-identity' });
 });

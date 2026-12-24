@@ -62,7 +62,7 @@ function watch(page) {
 test('a server preparing what was asked for is waited for as long as it asks, in its own words, and the file opens', async ({ browserName, page }) => {
   test.skip(browserName === 'firefox', 'Firefox does not route requests made by the AnnData reader worker');
   const url = `${REMOTE}/served/prepared.h5ad`;
-  const words = 'X is being laid out gene-major for the viewer (60% done, about 1 s left).';
+  const words = 'X is being reordered by gene, once, so that every gene can then be read at once (60% done, about 1 s left).';
   let preparing = 3;
   await page.route(url, route => {
     if (route.request().method() === 'GET' && preparing > 0) {

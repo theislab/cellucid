@@ -32,6 +32,7 @@ export const OperationType = {
   COMPUTE_STATISTICAL_TESTS: 'COMPUTE_STATISTICAL_TESTS',
   COMPUTE_ORDER_STATISTICS: 'COMPUTE_ORDER_STATISTICS',
   COMPUTE_MEDIAN: 'COMPUTE_MEDIAN',
+  COMPUTE_NEIGHBOR_MEANS: 'COMPUTE_NEIGHBOR_MEANS',
   COMPUTE_HISTOGRAM_SAMPLES: 'COMPUTE_HISTOGRAM_SAMPLES',
   COMPUTE_SCATTER_DENSITY: 'COMPUTE_SCATTER_DENSITY',
   COMPUTE_DENSITY_PLAN: 'COMPUTE_DENSITY_PLAN',
@@ -43,6 +44,16 @@ export const OperationType = {
   GROUP_SUMMARY_SET_CONTEXT: 'GROUP_SUMMARY_SET_CONTEXT',
   GROUP_SUMMARY_COMPUTE_GENES: 'GROUP_SUMMARY_COMPUTE_GENES',
   GROUP_SUMMARY_CLEAR_CONTEXT: 'GROUP_SUMMARY_CLEAR_CONTEXT',
+  // --- a test across samples (stats/pseudobulk.js) ---
+  FIT_SAMPLES: 'FIT_SAMPLES',
+  FIT_SAMPLES_AS_COUNTS: 'FIT_SAMPLES_AS_COUNTS',
+  MAP_SAMPLES: 'MAP_SAMPLES',
+  COUNT_CLONES: 'COUNT_CLONES',
+  // --- enrichment (gene-set-tests.js) ---
+  ENRICHMENT_FIRST_DRAWS: 'ENRICHMENT_FIRST_DRAWS',
+  ENRICHMENT_SECOND_DRAWS: 'ENRICHMENT_SECOND_DRAWS',
+  ENRICHMENT_GENE_LIST: 'ENRICHMENT_GENE_LIST',
+  ENRICHMENT_ACTIVITY: 'ENRICHMENT_ACTIVITY',
   // --- a run's values: its cells' factors (task-values.js) ---
   SET_CELL_SCALE: 'SET_CELL_SCALE',
   CLEAR_CELL_SCALE: 'CLEAR_CELL_SCALE'
@@ -175,6 +186,14 @@ const Operations = {
     cpuCapable: true
   },
 
+  [OperationType.COMPUTE_NEIGHBOR_MEANS]: {
+    id: OperationType.COMPUTE_NEIGHBOR_MEANS,
+    name: 'Compute Neighbor Means',
+    description: 'Columns scaled to each cell\'s total and averaged over a graph\'s neighbors',
+    workerCapable: true,
+    cpuCapable: true
+  },
+
   [OperationType.COMPUTE_HISTOGRAM_SAMPLES]: {
     id: OperationType.COMPUTE_HISTOGRAM_SAMPLES,
     name: 'Compute Histogram Samples',
@@ -249,6 +268,63 @@ const Operations = {
     id: OperationType.GROUP_SUMMARY_CLEAR_CONTEXT,
     name: 'Clear Group Summary Context',
     description: 'Release the groups of a dot plot run',
+    workerCapable: true,
+    cpuCapable: true
+  },
+  [OperationType.FIT_SAMPLES]: {
+    id: OperationType.FIT_SAMPLES,
+    name: 'Fit Samples',
+    description: 'The linear model of every gene over the samples of a test, from their summed values',
+    workerCapable: true,
+    cpuCapable: true
+  },
+  [OperationType.FIT_SAMPLES_AS_COUNTS]: {
+    id: OperationType.FIT_SAMPLES_AS_COUNTS,
+    name: 'Fit Samples as Counts',
+    description: 'One step of the negative-binomial models of the samples of a test, from their summed counts, over all its genes or some',
+    workerCapable: true,
+    cpuCapable: true
+  },
+  [OperationType.MAP_SAMPLES]: {
+    id: OperationType.MAP_SAMPLES,
+    name: 'Map Samples',
+    description: 'Where the samples lie, by the expression of a cell type or by their shares of the types, and what of it their fields explain',
+    workerCapable: true,
+    cpuCapable: true
+  },
+  [OperationType.COUNT_CLONES]: {
+    id: OperationType.COUNT_CLONES,
+    name: 'Count Clones',
+    description: 'How far the cells of each group are expanded in each sample, compared between conditions, and the largest clones',
+    workerCapable: true,
+    cpuCapable: true
+  },
+
+  [OperationType.ENRICHMENT_FIRST_DRAWS]: {
+    id: OperationType.ENRICHMENT_FIRST_DRAWS,
+    name: 'Enrichment First Draws',
+    description: 'One group\'s genes ranked, and every set of a size asked for scored against random sets',
+    workerCapable: true,
+    cpuCapable: true
+  },
+  [OperationType.ENRICHMENT_SECOND_DRAWS]: {
+    id: OperationType.ENRICHMENT_SECOND_DRAWS,
+    name: 'Enrichment Second Draws',
+    description: 'The p-values of one group\'s sets of one size that the first draws are too few for',
+    workerCapable: true,
+    cpuCapable: true
+  },
+  [OperationType.ENRICHMENT_GENE_LIST]: {
+    id: OperationType.ENRICHMENT_GENE_LIST,
+    name: 'Enrichment of a Gene List',
+    description: 'One group\'s gene list against the background, set by set (hypergeometric)',
+    workerCapable: true,
+    cpuCapable: true
+  },
+  [OperationType.ENRICHMENT_ACTIVITY]: {
+    id: OperationType.ENRICHMENT_ACTIVITY,
+    name: 'Enrichment Activity',
+    description: 'One group\'s activity of every source of a network (univariate linear model)',
     workerCapable: true,
     cpuCapable: true
   },

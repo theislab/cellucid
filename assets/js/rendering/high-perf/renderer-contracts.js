@@ -8,6 +8,7 @@
  * depend on this module; it depends on neither.
  */
 
+import { ContractError } from '../../utils/errors.js';
 import {
   describeShaderQualities,
   SHADER_QUALITIES,
@@ -25,8 +26,10 @@ const REQUIRED_RENDER_SCALAR_KEYS = Object.freeze([
   'lightingStrength',
   'fogDensity',
   'cameraDistance',
-  // The sprite cap every pass draws with (rendering/point-sprite.js).
+  // The sprite cap every pass draws with, and the drawn pixels per CSS
+  // pixel the point size is drawn at (rendering/point-sprite.js).
   'pointSizeMax',
+  'pixelRatio',
 ]);
 const REQUIRED_RENDER_VECTOR_CONTRACTS = Object.freeze([
   Object.freeze(['mvpMatrix', 16]),
@@ -39,7 +42,7 @@ const REQUIRED_RENDER_VECTOR_CONTRACTS = Object.freeze([
 ]);
 function requireDimensionLevel(value, owner = 'Renderer dimensionLevel') {
   if (!Number.isInteger(value) || !SUPPORTED_DIMENSION_LEVELS.has(value)) {
-    throw new RangeError(
+    throw new ContractError('render-dimension',
       `${owner} is required and must be exactly 1, 2, or 3; received ${String(value)}.`
     );
   }
@@ -48,14 +51,14 @@ function requireDimensionLevel(value, owner = 'Renderer dimensionLevel') {
 
 function requireViewId(value, owner = 'Renderer viewId') {
   if (typeof value !== 'string' || value.length === 0) {
-    throw new TypeError(`${owner} must be a non-empty string.`);
+    throw new ContractError('render-text', `${owner} must be a non-empty string.`);
   }
   return value;
 }
 
 function requireShaderQuality(value, owner = 'Renderer quality') {
   if (!SUPPORTED_SHADER_QUALITIES.has(value)) {
-    throw new RangeError(
+    throw new ContractError('render-shader-quality',
       `${owner} must be exactly ${describeShaderQualities()}; received ${String(value)}.`
     );
   }
@@ -64,7 +67,7 @@ function requireShaderQuality(value, owner = 'Renderer quality') {
 
 function requireFiniteNumber(value, owner) {
   if (!Number.isFinite(value)) {
-    throw new TypeError(`${owner} must be a finite number; received ${String(value)}.`);
+    throw new ContractError('render-finite-number', `${owner} must be a finite number; received ${String(value)}.`);
   }
   return value;
 }
@@ -74,11 +77,11 @@ function requireNumericVector(value, length, owner) {
     (!Array.isArray(value) && !ArrayBuffer.isView(value)) ||
     value.length !== length
   ) {
-    throw new TypeError(`${owner} must contain exactly ${length} numeric values.`);
+    throw new ContractError('render-vector-length', `${owner} must contain exactly ${length} numeric values.`);
   }
   for (let i = 0; i < length; i++) {
     if (!Number.isFinite(value[i])) {
-      throw new TypeError(
+      throw new ContractError('render-vector-finite',
         `${owner}[${i}] must be a finite number; received ${String(value[i])}.`
       );
     }
@@ -106,7 +109,7 @@ function hasExactFiniteVector(value, length) {
 
 function requireRenderContract(params, snapshotId = null) {
   if (params === null || typeof params !== 'object' || Array.isArray(params)) {
-    throw new TypeError(
+    throw new ContractError('render-parameters-record',
       `${getRenderContractOwner(snapshotId)} parameters must be an object.`
     );
   }
@@ -134,23 +137,28 @@ function requireRenderContract(params, snapshotId = null) {
     const key = REQUIRED_RENDER_SCALAR_KEYS[index];
     const value = params[key];
     if (!Number.isFinite(value)) {
-      throw new TypeError(
+      throw new ContractError('render-parameter-finite',
         `${getRenderContractOwner(snapshotId)} ${key} must be a finite number; received ${String(value)}.`
       );
     }
   }
+  if (!(params.pixelRatio > 0)) {
+    throw new ContractError('render-pixel-ratio',
+      `${getRenderContractOwner(snapshotId)} pixelRatio must be positive (drawn pixels per CSS pixel); received ${String(params.pixelRatio)}.`
+    );
+  }
   if (!Number.isInteger(params.forceLOD) || params.forceLOD < -1) {
-    throw new RangeError(
+    throw new ContractError('render-force-lod',
       `${getRenderContractOwner(snapshotId)} forceLOD must be an integer greater than or equal to -1.`
     );
   }
   if (typeof params.autoFog !== 'boolean') {
-    throw new TypeError(
+    throw new ContractError('render-auto-fog',
       `${getRenderContractOwner(snapshotId)} autoFog must be a boolean.`
     );
   }
   if (typeof params.useAlphaTexture !== 'boolean') {
-    throw new TypeError(
+    throw new ContractError('render-alpha-texture',
       `${getRenderContractOwner(snapshotId)} useAlphaTexture must be a boolean.`
     );
   }
@@ -160,8 +168,19 @@ function requireRenderContract(params, snapshotId = null) {
     params.multisampled !== undefined &&
     typeof params.multisampled !== 'boolean'
   ) {
-    throw new TypeError(
+    throw new ContractError('render-multisampled',
       `${getRenderContractOwner(snapshotId)} multisampled must be a boolean when given.`
+    );
+  }
+  // Optional: the share of the way to the background the pane's cells are
+  // mixed while a highlight is shown (`HIGHLIGHT_TINT`). Absent means none,
+  // what a caller that draws no highlights draws.
+  if (
+    params.highlightTint !== undefined &&
+    !(params.highlightTint >= 0 && params.highlightTint <= 1)
+  ) {
+    throw new ContractError('render-highlight-tint',
+      `${getRenderContractOwner(snapshotId)} highlightTint must be from 0 to 1 when given; received ${String(params.highlightTint)}.`
     );
   }
   if (!SUPPORTED_SHADER_QUALITIES.has(params.quality)) {
@@ -201,12 +220,12 @@ function requireSnapshotPointData(
     !(positions instanceof Float32Array) ||
     positions.length !== pointCount * dimension
   ) {
-    throw new TypeError(
+    throw new ContractError('render-positions',
       `${owner} positions must be a Float32Array with exactly ${formatCountOf(pointCount * dimension, 'value')} (${dimension} per point).`
     );
   }
   if (!(colors instanceof Uint8Array) || colors.length !== pointCount * 4) {
-    throw new TypeError(
+    throw new ContractError('render-colors',
       `${owner} colors must be an RGBA Uint8Array with exactly ${formatCountOf(pointCount * 4, 'byte')}.`
     );
   }
@@ -215,7 +234,7 @@ function requireSnapshotPointData(
       !(alphas instanceof Uint8Array) ||
       alphas.length !== pointCount
     ) {
-      throw new TypeError(
+      throw new ContractError('render-alpha',
         `${owner} alpha values must be null or a Uint8Array with exactly ${formatCountOf(pointCount, 'entry', 'entries')}.`
       );
     }
@@ -233,7 +252,7 @@ function requireSnapshotColors(pointCount, colors, owner) {
     !(colors instanceof Uint8Array) ||
     colors.length !== pointCount * 4
   ) {
-    throw new TypeError(
+    throw new ContractError('render-colors',
       `${owner} colors must be an RGBA Uint8Array with exactly ${formatCountOf(pointCount * 4, 'byte')}.`
     );
   }
@@ -260,7 +279,7 @@ const LOD_FULL_DETAIL_ADMISSION_LEVEL = 0xff;
  *
  * The cells one reduced level of detail of one view draws: the one record
  * every consumer of a level reads (picking, highlights, connectivity edges,
- * the velocity overlay's spawn sources, the highlight count, figure export),
+ * the velocity overlay's spawn sources, the highlight count),
  * made by the owner of the levels (`SpatialIndex`, `RankLevels`) and
  * published by `HighPerfRenderer#getCurrentLodMembership`. Null means full
  * detail: every cell. A record is frozen, and the same object for as long as
@@ -282,9 +301,9 @@ const LOD_FULL_DETAIL_ADMISSION_LEVEL = 0xff;
  *   `admissionLevels === null ? cell < count : admissionLevels[cell] <= lodLevel`
  *   (`lodMembershipAdmits`, and the hot loops that inline it).
  * - `indices`: the level's cells in the order they are drawn, when the owner
- *   holds that order (a tree: a view of its draw order, no copy); null for a
- *   level drawn by rank from a store as it is (`RankLevels`), whose cells are
- *   `[0, count)` in whatever order the store holds them
+ *   holds that order (a view of the draw order, no copy); null for a level of
+ *   cells open by rank drawn from a store as it is (`RankLevels`), whose
+ *   cells are `[0, count)` in whatever order the store holds them
  *   (`HighPerfRenderer#getViewDrawOrder` names it).
  *
  * Consumers check the fields they read, never the set of keys, so an owner
@@ -299,16 +318,15 @@ function cellsOf(value) {
 /**
  * Require a level-of-detail membership (`LodMembership`) for a view of
  * `pointCount` cells (and `dimensionLevel`, when given). Null passes as full
- * detail. `requireIndices` asks for the drawn order as well (figure export
- * owns its copy of it).
+ * detail.
  *
  * @param {LodMembership|null} membership
- * @param {{pointCount: number, dimensionLevel?: number|null, requireIndices?: boolean, owner: string}} expected
+ * @param {{pointCount: number, dimensionLevel?: number|null, owner: string}} expected
  * @returns {LodMembership|null}
  */
 function requireLodMembership(
   membership,
-  { pointCount, dimensionLevel = null, requireIndices = false, owner }
+  { pointCount, dimensionLevel = null, owner }
 ) {
   if (membership === null) return null;
   if (
@@ -317,7 +335,7 @@ function requireLodMembership(
     Array.isArray(membership) ||
     !Object.isFrozen(membership)
   ) {
-    throw new TypeError(`${owner} must be null or one frozen level-of-detail membership.`);
+    throw new ContractError('render-lod-membership', `${owner} must be null or one frozen level-of-detail membership.`);
   }
   const { admissionLevels, count, generationToken, indices, lodLevel } = membership;
   if (
@@ -326,7 +344,7 @@ function requireLodMembership(
     !SUPPORTED_DIMENSION_LEVELS.has(membership.dimensionLevel) ||
     (dimensionLevel !== null && membership.dimensionLevel !== dimensionLevel)
   ) {
-    throw new RangeError(
+    throw new ContractError('render-lod-membership-shape',
       `${owner} describes ${cellsOf(membership.pointCount)} in ${String(membership.dimensionLevel)}D, `
         + `not the view's ${cellsOf(pointCount)}${dimensionLevel === null ? '' : ` in ${dimensionLevel}D`}.`
     );
@@ -339,7 +357,7 @@ function requireLodMembership(
     count < 0 ||
     count > pointCount
   ) {
-    throw new RangeError(
+    throw new ContractError('render-lod-reduced-level',
       `${owner} must name a reduced level below ${LOD_FULL_DETAIL_ADMISSION_LEVEL} drawing at most ${cellsOf(pointCount)}.`
     );
   }
@@ -348,20 +366,17 @@ function requireLodMembership(
     typeof generationToken !== 'object' ||
     !Object.isFrozen(generationToken)
   ) {
-    throw new TypeError(`${owner} generationToken must be one frozen object.`);
+    throw new ContractError('render-lod-generation', `${owner} generationToken must be one frozen object.`);
   }
   if (
     admissionLevels !== null &&
     (!(admissionLevels instanceof Uint8Array) || admissionLevels.length !== pointCount)
   ) {
-    throw new TypeError(`${owner} admissionLevels must be null or one byte a cell.`);
+    throw new ContractError('render-lod-admission', `${owner} admissionLevels must be null or one byte a cell.`);
   }
-  if (
-    (indices !== null && (!(indices instanceof Uint32Array) || indices.length !== count)) ||
-    (requireIndices && indices === null)
-  ) {
-    throw new TypeError(
-      `${owner} indices must be ${requireIndices ? '' : 'null or '}the level's ${cellsOf(count)} as a Uint32Array.`
+  if (indices !== null && (!(indices instanceof Uint32Array) || indices.length !== count)) {
+    throw new ContractError('render-lod-indices',
+      `${owner} indices must be null or the level's ${cellsOf(count)} as a Uint32Array.`
     );
   }
   return membership;
@@ -387,7 +402,7 @@ function requireSnapshotAlphas(pointCount, alphas, owner) {
     !(alphas instanceof Uint8Array) ||
     alphas.length !== pointCount
   ) {
-    throw new TypeError(
+    throw new ContractError('render-alpha',
       `${owner} alpha values must be a Uint8Array with exactly ${formatCountOf(pointCount, 'entry', 'entries')}.`
     );
   }

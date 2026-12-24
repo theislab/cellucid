@@ -46,3 +46,21 @@ export function recordNotices(cardsAnswer = {}) {
   answers = cardsAnswer;
   return said;
 }
+
+/**
+ * Notice cards of their own, for an object that is handed its cards (an
+ * analysis view's `_notifications`): every publishing method of the channel,
+ * answering as the cards above answer and recording nothing, but for the
+ * methods `overrides` gives. Work that runs as long as work in progress waits
+ * to be shown (`NOTICE_AFTER_MS`) publishes its progress, so cards that lack a
+ * method would fail a test only on a machine slow enough to reach it.
+ *
+ * @param {Record<string, (...args: any[]) => unknown>} [overrides]
+ * @returns {Record<string, (...args: any[]) => unknown>}
+ */
+export function noticeCards(overrides = {}) {
+  const own = Object.fromEntries(Object.keys(notices).map(method => [
+    method, method === 'hasNotification' ? () => false : () => `notice-${nextId++}`,
+  ]));
+  return { ...own, ...overrides };
+}

@@ -209,7 +209,7 @@ test('codes above 65,535 keep their category through color, filter, selection, v
   await page.locator('#figure-export-section > summary').click();
   await page.getByRole('button', { name: /^Download\b/ }).click();
   await page.getByLabel('Download format').selectOption('svg');
-  await page.getByLabel('SVG point strategy').selectOption('full-vector');
+  await page.getByLabel('Vector point strategy').selectOption('full-vector');
   const downloadPromise = page.waitForEvent('download');
   await page.locator('#figure-export-btn').click();
   const download = await downloadPromise;

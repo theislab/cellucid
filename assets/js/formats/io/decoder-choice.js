@@ -60,6 +60,7 @@
  */
 
 import { exponentOf } from '../../numerics/det-math.js';
+import { ContractError } from '../../utils/errors.js';
 
 /**
  * Each family with more than one decoder, its reference first: DEFLATE
@@ -189,7 +190,7 @@ let fixed = {};
  */
 export function fixDecoders(decoders) {
   for (const [family, decoder] of Object.entries(decoders)) {
-    if (!DECODERS[family]?.includes(decoder)) throw new TypeError(`'${decoder}' is not a decoder of the ${family} family.`);
+    if (!DECODERS[family]?.includes(decoder)) throw new ContractError('decoder-of-family', `'${decoder}' is not a decoder of the ${family} family.`);
   }
   fixed = { ...decoders };
 }

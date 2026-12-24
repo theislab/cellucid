@@ -22,6 +22,7 @@
  */
 
 import { quantileLinear } from '../../../../numerics/order-stats.js';
+import { ContractError } from '../../../../utils/errors.js';
 
 /** Frames that must sit beyond a percentile before it is reported. */
 export const MIN_TAIL_SAMPLES = 20;
@@ -34,7 +35,7 @@ const PERCENTILE_ESTIMATOR = 'linear-interpolation-on-sorted-samples';
 
 function requirePositiveInteger(value, label) {
   if (!Number.isSafeInteger(value) || value < 1) {
-    throw new TypeError(`${label} must be one positive safe integer.`);
+    throw new ContractError('benchmark-positive-integer', `${label} must be one positive safe integer.`);
   }
   return value;
 }
@@ -52,9 +53,9 @@ export function requiredSamplesForQuantile(quantile) {
     quantile <= 0 ||
     quantile >= 1
   ) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'Percentile quantile must be one finite number strictly between 0 and 1.'
-    );
+    ), { code: 'benchmark-quantile' });
   }
   return Math.ceil(MIN_TAIL_SAMPLES / (1 - quantile));
 }
@@ -74,7 +75,7 @@ export class FrameRecorder {
       typeof options !== 'object' ||
       Array.isArray(options)
     ) {
-      throw new TypeError('Frame recorder options must be one plain object.');
+      throw new ContractError('benchmark-recorder-options', 'Frame recorder options must be one plain object.');
     }
     this.capacity = requirePositiveInteger(
       options.capacity,

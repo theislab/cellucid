@@ -27,7 +27,7 @@
  * @module utils/indexed-db-database
  */
 
-import { openIndexedDb } from './indexed-db-open.js';
+import { committed, indexedDbConnection } from './indexed-db-open.js';
 
 /**
  * @typedef {{prefix: unknown[], from?: IDBValidKey}} KeyPrefix - every array key that
@@ -47,7 +47,9 @@ import { openIndexedDb } from './indexed-db-open.js';
  * @typedef {{
  *   transaction: <T>(stores: string[], mode: 'readonly'|'readwrite',
  *     work: (tx: DatabaseTransaction) => Promise<T>) => Promise<T>,
- * }} Database
+ *   answered: () => Promise<unknown>,
+ * }} Database - `answered`: resolves once its database is open, however long the browser takes to say so, and
+ *   rejects with what the browser said when it is not (`indexed-db-open.js`)
  */
 
 function keyRangeOf(range, KeyRange) {
@@ -61,8 +63,10 @@ function keyRangeOf(range, KeyRange) {
 }
 
 /** What a transaction that reads after it has written is refused with (see the module's note). */
-export const READ_AFTER_WRITE = 'A storage transaction reads first and writes after: a read was made after a write, '
-  + 'so a page that went away during it would leave a part of the writes kept.';
+export function readAfterWrite() {
+  return Object.assign(new Error('A storage transaction reads first and writes after: a read was made after a write, '
+    + 'so a page that went away during it would leave a part of the writes kept.'), { code: 'storage-read-after-write' });
+}
 
 function requestResult(request) {
   return new Promise((resolve, reject) => {
@@ -74,7 +78,14 @@ function requestResult(request) {
 /**
  * The database `databaseName` with the object stores `stores` (out-of-line
  * keys), made at `version` on its first use, or null when this page has no
- * IndexedDB it can use. A transaction runs `work` with its requests and
+ * IndexedDB it can use. A database an earlier version of Cellucid left (a
+ * lower `version`) keeps its records: its first open here makes the stores
+ * it lacks and deletes the stores no name of `stores` reads, and nothing
+ * else. A record therefore outlives the version that wrote it, so what
+ * reads it tells its layout by the record (the history's saved states carry
+ * `schema`: one of another layout is listed as another version's, and not
+ * opened), and a store whose records change layout takes a new name.
+ * A transaction runs `work` with its requests and
  * resolves to what `work` resolves once it has committed; a failure in
  * `work`, or of one of its writes, aborts it, so nothing it wrote is kept.
  *
@@ -87,32 +98,18 @@ function requestResult(request) {
  */
 export function indexedDbDatabase(databaseName, { version, stores }, factory = globalThis.indexedDB, KeyRange = globalThis.IDBKeyRange) {
   if (factory === undefined || factory === null || typeof factory.open !== 'function') return null;
-  let opening = null;
-  // Opened once and again after its connection closes (`indexed-db-open.js`); a failed open is tried again on next use.
-  const database = () => {
-    if (opening === null) {
-      const made = openIndexedDb(factory, databaseName, version, db => {
-        for (const name of stores) {
-          if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
-        }
-      }, { onClose: () => { if (opening === made) opening = null; } });
-      opening = made;
-      made.catch(() => { if (opening === made) opening = null; });
-    }
-    return opening;
-  };
+  const connection = indexedDbConnection(factory, databaseName, version, db => {
+    for (const name of Array.from(db.objectStoreNames)) if (!stores.includes(name)) db.deleteObjectStore(name);
+    for (const name of stores) if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
+  });
   return {
+    answered: () => connection.answered(),
     async transaction(storeNames, mode, work) {
-      const db = await database();
-      const transaction = db.transaction(storeNames, mode);
-      const done = new Promise((resolve, reject) => {
-        transaction.oncomplete = () => resolve();
-        transaction.onerror = () => reject(transaction.error);
-        transaction.onabort = () => reject(transaction.error ?? new Error('The storage transaction was aborted.'));
-      });
+      const transaction = await connection.begin(storeNames, mode);
+      const done = committed(transaction);
       let wrote = false;
       const read = request => {
-        if (wrote) throw new Error(READ_AFTER_WRITE);
+        if (wrote) throw readAfterWrite();
         return requestResult(request());
       };
       const tx = {

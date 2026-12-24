@@ -10,7 +10,9 @@
  * one row a cell (one column when it is one-dimensional), a data frame (a
  * computed one from what its record says, `about.columns`, so a frame whose
  * bytes are not here lists its columns), and a sparse matrix of one row a
- * cell, whose column is read into a dense column. Each element that is
+ * cell, whose column is read into a dense column. The names a file keeps in
+ * `uns` for an array's columns are the one thing read, with the structure
+ * (`readObsmNames`): they are the fields' names. Each element that is
  * offered nothing is named with why. The table is made from the open root
  * the first time it is asked for after the root changed (an opening, a
  * mount, an opening read again with other cells), and from the keys `obs`
@@ -26,21 +28,68 @@
 
 import { isGroup, normalizeSelection } from '../../../formats/store.js';
 import { isAnnDataNumericValueKind } from '../../anndata-value-kinds.js';
-import { obsmColumnFields, unlistedObsmColumnWords } from '../../obsm-column-fields.js';
+import { fieldKeyDefect } from '../../field-key.js';
+import { obsmColumnFields, obsmColumnNames, obsmNameLists, unlistedObsmColumnWords } from '../../obsm-column-fields.js';
 import { formatCountOf } from '../../../utils/format-units.js';
-import { attributeValue, child, encodingType, valueKind } from '../elements.js';
-import { presentedRef } from '../element-slots.js';
+import { readText } from '../dataframe.js';
+import { attributeValue, child, encodingType, textArrayOf, valueKind } from '../elements.js';
+import { ownRef, presentedRef } from '../element-slots.js';
 import { sparseContract } from '../sparse.js';
 import { columnOf, encodingAttrs, sparseColumnOf, viewArray, viewGroup } from '../views/view-nodes.js';
 import { allocateTypedArray } from '../../../utils/large-arrays.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /**
- * @typedef {{obsm: string, column: number|string, kind: 'array'|'frame'|'sparse'}} ObsmFieldSource
- * @typedef {{fields: Array<{key: string, obsm: string, column: number|string}>,
+ * @typedef {{obsm: string, column: number|string, at: number|null, kind: 'array'|'frame'|'sparse'}} ObsmFieldSource
+ *   `at`: the column's place in an array of numbers (a dense or sparse element), null for a data frame's
+ * @typedef {{fields: Array<{key: string, obsm: string, column: number|string, at: number|null}>,
  *   unlisted: Array<{key: string|null, obsm: string, column: number|string|null, why: string}>}} ObsmFieldListing
  *   What the reader offers, as the snapshot carries it: each field in order; each column not offered (and each
  *   element offered nothing, `key` and `column` null) with why
  */
+
+/** The columns of a two-dimensional `obsm` element of numbers, dense or sparse; null for any other. */
+function arrayWidth(node) {
+  const shape = node?.kind === 'array'
+    ? (isAnnDataNumericValueKind(valueKind(node)) ? node.shape : null)
+    : (isGroup(node) && ['csr_matrix', 'csc_matrix'].includes(encodingType(node)) ? attributeValue(node, 'shape') : null);
+  return Array.isArray(shape) && shape.length === 2 ? Number(shape[1]) : null;
+}
+
+/**
+ * The names a store keeps in `uns` for the columns of its `obsm` arrays
+ * (`obsmNameLists`), by the element's key as the root presents it; a
+ * modality's array is named in that modality's `uns`. A file that keeps no
+ * such list reads nothing.
+ *
+ * @param {Object} root - The store's, every cell's
+ * @param {{signal?: AbortSignal|null, activity?: Object|null}} readOptions
+ * @returns {Promise<Map<string, string[]>>}
+ */
+export async function readObsmNames(root, readOptions) {
+  const obsm = child(root, 'obsm');
+  const mod = child(root, 'mod');
+  const modalities = isGroup(mod) ? mod.keys().map(String) : null;
+  /** @type {Map<string, string[]>} */
+  const names = new Map();
+  await Promise.all((isGroup(obsm) ? obsm.keys() : []).map(async presented => {
+    const width = arrayWidth(obsm.get(presented));
+    if (width === null) return;
+    const { modality, key } = ownRef({ slot: 'obsm', key: presented }, modalities);
+    const uns = child(modality === null ? root : child(mod, modality), 'uns');
+    for (const list of obsmNameLists(key)) {
+      const node = child(uns, list);
+      // A nullable one is a group, its arrays known once it is loaded.
+      if (encodingType(node) === 'nullable-string-array') await node.load([''], readOptions);
+      if (textArrayOf(node)?.shape[0] !== width) continue;
+      const named = obsmColumnNames(await readText(node, `uns['${list}']`, readOptions), width);
+      if (named === null) continue;
+      names.set(presented, named);
+      return;
+    }
+  }));
+  return names;
+}
 
 /**
  * What one `obsm` element offers, from what it says of itself: an entry of
@@ -49,15 +98,18 @@ import { allocateTypedArray } from '../../../utils/large-arrays.js';
  * @param {string} key - As the root presents it
  * @param {Object} node - The element as the root presents it
  * @param {number} nObs
+ * @param {string[]|null} names - Its columns' names, where the file keeps them (`readObsmNames`)
  * @returns {{entry: import('../../obsm-column-fields.js').ObsmColumnEntry, kind: 'array'|'frame'|'sparse'}|{why: string}}
  */
-function storedOffer(key, node, nObs) {
+function storedOffer(key, node, nObs, names) {
+  /** @param {number} width @returns {import('../../obsm-column-fields.js').ObsmColumnEntry} */
+  const numbered = width => (names === null ? { key, kind: 'array', width } : { key, kind: 'frame', columns: names });
   if (node?.kind === 'array') {
     const shape = node.shape ?? [];
     if (!isAnnDataNumericValueKind(valueKind(node))) return { why: 'it holds no numbers' };
     if (shape.length !== 1 && shape.length !== 2) return { why: 'it is not a one- or two-dimensional array' };
     if (shape[0] !== nObs) return { why: `it has ${formatCountOf(shape[0], 'row')}, the dataset has ${formatCountOf(nObs, 'cell')}` };
-    return { entry: { key, kind: 'array', width: shape.length === 1 ? 1 : shape[1] }, kind: 'array' };
+    return { entry: numbered(shape.length === 1 ? 1 : shape[1]), kind: 'array' };
   }
   if (!isGroup(node)) return { why: 'it is neither an array nor a data frame' };
   const encoding = encodingType(node);
@@ -71,7 +123,7 @@ function storedOffer(key, node, nObs) {
     if (!Array.isArray(shape) || shape.length !== 2) return { why: 'its shape is not two numbers' };
     const [rows, width] = shape.map(Number);
     if (rows !== nObs) return { why: `it has ${formatCountOf(rows, 'row')}, the dataset has ${formatCountOf(nObs, 'cell')}` };
-    return { entry: { key, kind: 'array', width }, kind: 'sparse' };
+    return { entry: numbered(width), kind: 'sparse' };
   }
   return { why: `it is ${encoding === '' ? 'a group' : `an '${encoding}' element`}, not an array or a data frame` };
 }
@@ -135,27 +187,52 @@ export class AnnDataReaderObsmFieldMethods {
     }
     const obsm = child(root, 'obsm');
     const entries = [];
-    const kinds = new Map();
+    const reads = new Map();
     const unlisted = [];
     for (const key of isGroup(obsm) ? obsm.keys() : []) {
-      const offer = mounted.has(key) ? mountedOffer(key, mounted.get(key)) : storedOffer(key, obsm.get(key), this._nObs);
+      const offer = mounted.has(key) ? mountedOffer(key, mounted.get(key)) : storedOffer(key, obsm.get(key), this._nObs, this._obsmColumnNames(key));
       if ('why' in offer) {
         unlisted.push({ key: null, obsm: key, column: null, why: `obsm['${key}'] offers no field: ${offer.why}.` });
         continue;
       }
       entries.push(offer.entry);
-      kinds.set(key, offer.kind);
+      // An array's named columns are read by their places.
+      const places = offer.kind !== 'frame' && offer.entry.kind === 'frame' ? new Map(offer.entry.columns.map((name, at) => [name, at])) : null;
+      reads.set(key, { kind: offer.kind, places });
     }
     const obs = child(root, 'obs');
     const obsKeys = new Set([...(isGroup(obs) ? obs.keys() : []), ...this._obsKeys, ...this._ownFieldKeys]);
-    const { fields, unlisted: named } = obsmColumnFields(entries, obsKeys);
-    const table = new Map(fields.map(({ key, obsm: element, column }) => [key, { obsm: element, column, kind: kinds.get(element) }]));
+    const { fields: made, unlisted: named } = obsmColumnFields(entries, obsKeys);
+    const fields = made.filter(({ key, obsm: element, column }) => {
+      const defect = fieldKeyDefect(key);
+      if (defect !== null) unlisted.push({ key, obsm: element, column, why: `obsm['${element}'] column ${JSON.stringify(column)} is not listed: ${defect}.` });
+      return defect === null;
+    }).map(field => ({ ...field, at: reads.get(field.obsm).places?.get(field.column) ?? (typeof field.column === 'number' ? field.column : null) }));
+    const table = new Map(fields.map(({ key, obsm: element, column, at }) => [key, { obsm: element, column, at, kind: reads.get(element).kind }]));
     const listing = {
       fields,
       unlisted: [...unlisted, ...named.map(item => ({ key: item.key, obsm: item.obsm, column: item.column, why: unlistedObsmColumnWords(item) }))],
     };
     this._obsmFieldMemo = { root, own: this._ownFieldKeys, table, listing };
     return this._obsmFieldMemo;
+  }
+
+  /**
+   * The names the file keeps for the columns of its `obsm` array `key`, null
+   * when it keeps none or a computed element stands under the key.
+   *
+   * @this {import('../reader.js').AnnDataReader}
+   * @param {string} key - As the root presents it
+   * @returns {string[]|null}
+   */
+  _obsmColumnNames(key) {
+    const names = this._obsmNames.get(key) ?? null;
+    if (names === null) return null;
+    for (const entry of this._mounted.values()) {
+      const presented = presentedRef(entry);
+      if (presented.slot === 'obsm' && presented.key === key) return null;
+    }
+    return names;
   }
 
   /**
@@ -187,7 +264,7 @@ export class AnnDataReaderObsmFieldMethods {
    * @returns {ObsmFieldListing}
    */
   setOwnFieldKeys(keys) {
-    if (!Array.isArray(keys) || keys.some(key => typeof key !== 'string')) throw new TypeError('The person\'s own fields are named by their keys, a list of text.');
+    if (!Array.isArray(keys) || keys.some(key => typeof key !== 'string')) throw new ContractError('obsm-field-own-keys', 'The person\'s own fields are named by their keys, a list of text.');
     const next = new Set(keys);
     const changed = [...next, ...this._ownFieldKeys].filter(key => next.has(key) !== this._ownFieldKeys.has(key));
     this._ownFieldKeys = next;
@@ -215,24 +292,24 @@ export class AnnDataReaderObsmFieldMethods {
     const obs = root.get('obs');
     if (isGroup(obs) && obs.has(key)) return obs;
     const source = this._obsmFields().table.get(key);
-    if (source === undefined) throw new Error(`Obs field '${key}' not found`);
+    if (source === undefined) throw Object.assign(new Error(`Obs field '${key}' not found`), { code: 'obs-field-not-found' });
     const path = `/obsm/${source.obsm}/${source.column}`;
     const element = `obsm/${source.obsm}`;
     let node;
     if (source.kind === 'frame') {
       await root.load([{ path: element, depth: 1 }], { signal: readOptions.signal ?? null, activity: readOptions.activity ?? null });
       node = child(root.get(element), String(source.column));
-      if (node === null) throw new Error(`${key} is not a column of obsm['${source.obsm}'].`);
+      if (node === null) throw Object.assign(new Error(`${key} is not a column of obsm['${source.obsm}'].`), { code: 'obsm-field-column' });
     } else if (source.kind === 'sparse') {
       const stored = this._fullRoot ?? this._root;
       await stored.load([{ path: element, depth: 1 }], { signal: readOptions.signal ?? null, activity: readOptions.activity ?? null });
       const matrix = sparseContract(stored.get(element), this._format, `obsm['${source.obsm}']`);
-      node = sparseColumnOf({ format: matrix.format, shape: matrix.shape, indptr: matrix.indptrArray, indices: matrix.indicesArray, data: matrix.dataArray }, Number(source.column), { path });
+      node = sparseColumnOf({ format: matrix.format, shape: matrix.shape, indptr: matrix.indptrArray, indices: matrix.indicesArray, data: matrix.dataArray }, source.at, { path });
       const fileRows = this._cellSubset?.fileRows ?? null;
       if (root !== stored && fileRows !== null) node = pickedRows(node, fileRows, path);
     } else {
       const array = root.get(element);
-      node = array.shape.length === 1 ? viewArray(array, { path, attrs: encodingAttrs('array') }) : columnOf(array, Number(source.column), { path });
+      node = array.shape.length === 1 ? viewArray(array, { path, attrs: encodingAttrs('array') }) : columnOf(array, source.at, { path });
     }
     return viewGroup({ path: '/obs', attrs: encodingAttrs('dataframe'), children: new Map([[key, () => node]]) });
   }

@@ -32,9 +32,11 @@ import { createCameraDomain } from './camera.js';
 import { createCameraPathDomain } from './camera-path.js';
 import { createSettingsDomain } from './settings.js';
 import { createAnalysisDomain } from './analysis.js';
+import { createFigureDomain } from './figure.js';
 import { createLayoutDomain } from './layout.js';
 import { RECORDS } from './records.js';
 import { readRecordShape, writeRecordShape } from './record-keys.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /** Each domain's owner factory, by domain id. */
 export const OWNERS = Object.freeze({
@@ -54,31 +56,56 @@ export const OWNERS = Object.freeze({
   'camera-path': createCameraPathDomain,
   settings: createSettingsDomain,
   analysis: createAnalysisDomain,
+  figure: createFigureDomain,
   layout: createLayoutDomain,
 });
 
+/** `value` of the domain `id` read against its records (`records.js`), or as it is where none are declared. */
+const readOf = (id, value, what) => (RECORDS[id] === undefined ? value : readRecordShape(value, RECORDS[id], `The ${id} ${what}`));
+
 /**
- * The owner of a domain whose records `records.js` declares: every value it
- * restores or describes is read against them first (a record of before
- * filled in, a truly wrong one refused, naming where:
- * `record-keys.js`), and every value it captures is written as before (an
- * added key at its default left out, so a value that does not use it hashes
- * as it did). The history keeps values as they were saved, so a value is
- * read where it is used, never rewritten in place.
+ * What a restore hands an owner beside its value: the values the other
+ * domains are put back to (`target(domain)`) are read against those domains'
+ * records too, as each one's own owner reads it.
+ *
+ * @param {{target?: (domain: string) => *}} [options]
+ */
+function readingTargets(options = {}) {
+  const { target } = options;
+  if (typeof target !== 'function') return options;
+  return {
+    ...options,
+    target: domain => {
+      const value = target(domain);
+      return value === undefined ? undefined : readOf(domain, value, 'to restore');
+    },
+  };
+}
+
+/**
+ * A domain's owner that reads through the records `records.js` declares:
+ * every value it restores or describes is read against them first (a record
+ * of before filled in, a truly wrong one refused, naming where:
+ * `record-keys.js`), the other domains' values a restore reads beside its own
+ * likewise, and every value it captures is written as before (an added key
+ * at its default left out, so a value that does not use it hashes as it
+ * did). The history keeps values as they were saved, so a value is read
+ * where it is used, never rewritten in place.
  *
  * @param {object} owner
- * @param {object} shape
  * @param {string} id
  */
-export function readingRecords(owner, shape, id) {
-  const read = (value, what) => readRecordShape(value, shape, `The ${id} ${what}`);
+export function readingRecords(owner, id) {
+  const restore = (value, options) => owner.restore(readOf(id, value, 'to restore'), readingTargets(options));
+  const shape = RECORDS[id];
+  if (shape === undefined) return Object.freeze({ ...owner, restore });
   const write = value => (value instanceof Promise ? value.then(done => writeRecordShape(done, shape)) : writeRecordShape(value, shape));
   return Object.freeze({
     ...owner,
     capture: (...args) => write(owner.capture(...args)),
-    restore: (value, ...rest) => owner.restore(read(value, 'to restore'), ...rest),
+    restore,
     ...(typeof owner.describe === 'function'
-      ? { describe: (a, b, ...rest) => owner.describe(read(a, 'compared'), read(b, 'compared'), ...rest) }
+      ? { describe: (a, b, ...rest) => owner.describe(readOf(id, a, 'compared'), readOf(id, b, 'compared'), ...rest) }
       : {}),
   });
 }
@@ -99,22 +126,23 @@ export function readingRecords(owner, shape, id) {
  *   openCells: object,
  *   sidebarLayout: object,
  *   computed: ReturnType<typeof import('../../compute/computed-data.js').createComputedData>,
+ *   figurePage: import('./figure.js').FigurePageHolder,
  *   domains?: ReturnType<typeof import('../../actions/domains.js').createDomainRegistry>,
  * }} options
  * @returns {() => void} Withdraws every owner (the page closes).
  */
 export function installStateDomains({ domains = getStateDomains(), ...context }) {
-  for (const key of ['state', 'viewer', 'sidebar', 'openCells', 'sidebarLayout', 'computed']) {
-    if (context[key] === null || typeof context[key] !== 'object') throw new TypeError(`The state domains need the page's ${key}.`);
+  for (const key of ['state', 'viewer', 'sidebar', 'openCells', 'sidebarLayout', 'computed', 'figurePage']) {
+    if (context[key] === null || typeof context[key] !== 'object') throw new ContractError('state-domains-owner', `The state domains need the page's ${key}.`);
   }
   for (const key of ['refreshUi', 'analysis', 'analysisArrived', 'getDockable']) {
-    if (typeof context[key] !== 'function') throw new TypeError(`The state domains need ${key}().`);
+    if (typeof context[key] !== 'function') throw new ContractError('state-domains-function', `The state domains need ${key}().`);
   }
   const withdraw = DOMAIN_IDS.map(id => {
     const create = OWNERS[id];
-    if (create === undefined) throw new Error(`The state domain "${id}" has no owner module.`);
+    if (create === undefined) throw Object.assign(new Error(`The state domain "${id}" has no owner module.`), { code: 'state-domain-no-owner' });
     const owner = create(context);
-    return domains.provide(id, RECORDS[id] === undefined ? owner : readingRecords(owner, RECORDS[id], id));
+    return domains.provide(id, readingRecords(owner, id));
   });
   return () => {
     for (const remove of withdraw) remove();

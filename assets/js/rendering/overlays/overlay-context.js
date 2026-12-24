@@ -9,6 +9,8 @@
  * @module rendering/overlays/overlay-context
  */
 
+import { ContractError } from '../../utils/errors.js';
+
 const REQUIRED_RENDERER_METHODS = Object.freeze([
   'getFogNear',
   'getFogFar',
@@ -48,7 +50,9 @@ const VECTOR3_RENDER_PARAM_KEYS = Object.freeze([
  * @property {number} dimensionLevel
  * @property {string|null} layoutKey - Identity of the embedding the view's
  *   positions belong to; null while the view shows no dataset.
- * @property {number} devicePixelRatio
+ * @property {number} devicePixelRatio - Drawn pixels per CSS pixel, the
+ *   ratio the view's points are drawn at: a length an overlay draws is
+ *   counted in CSS pixels and taken times it.
  * @property {Float32Array} mvpMatrix
  * @property {Float32Array} viewMatrix
  * @property {Float32Array} modelMatrix
@@ -106,7 +110,7 @@ const VECTOR3_RENDER_PARAM_KEYS = Object.freeze([
  */
 export function buildOverlayContext(options) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) {
-    throw new TypeError('Overlay context options are required.');
+    throw new ContractError('overlay-context-options', 'Overlay context options are required.');
   }
   const {
     gl,
@@ -131,48 +135,48 @@ export function buildOverlayContext(options) {
   } = options;
 
   if (!Number.isInteger(dimensionLevel) || dimensionLevel < 1 || dimensionLevel > 3) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `Overlay context dimensionLevel is required and must be exactly 1, 2, or 3; received ${String(dimensionLevel)}.`
-    );
+    ), { code: 'overlay-context-dimension' });
   }
   if (
     layoutKey !== null &&
     (typeof layoutKey !== 'string' || layoutKey.length === 0)
   ) {
-    throw new TypeError(
+    throw new ContractError('overlay-context-layout-key',
       'Overlay context layoutKey must be a non-empty string or exact null.'
     );
   }
   if (typeof viewId !== 'string' || viewId.length === 0) {
-    throw new TypeError('Overlay context viewId must be a non-empty string.');
+    throw new ContractError('overlay-context-view-id', 'Overlay context viewId must be a non-empty string.');
   }
   if (!Number.isSafeInteger(frameId) || frameId < 0) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'Overlay context frameId must be a non-negative safe integer.'
-    );
+    ), { code: 'overlay-context-frame-id' });
   }
   if (!gl || typeof gl !== 'object') {
-    throw new TypeError('Overlay context WebGL2 state is required.');
+    throw new ContractError('overlay-context-gl-state', 'Overlay context WebGL2 state is required.');
   }
   if (!renderParams || typeof renderParams !== 'object') {
-    throw new TypeError('Overlay context renderParams are required.');
+    throw new ContractError('overlay-context-render-params', 'Overlay context renderParams are required.');
   }
   if (typeof reducedMotion !== 'boolean') {
-    throw new TypeError('Overlay context reducedMotion must be a boolean.');
+    throw new ContractError('overlay-context-reduced-motion', 'Overlay context reducedMotion must be a boolean.');
   }
   if (typeof isSnapshot !== 'boolean') {
-    throw new TypeError('Overlay context isSnapshot must be a boolean.');
+    throw new ContractError('overlay-context-snapshot', 'Overlay context isSnapshot must be a boolean.');
   }
   if (!Number.isFinite(timeSeconds)) {
-    throw new TypeError('Overlay context timeSeconds must be a finite number.');
+    throw new ContractError('overlay-context-time', 'Overlay context timeSeconds must be a finite number.');
   }
   if (!Number.isFinite(deltaTimeSeconds) || deltaTimeSeconds < 0) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'Overlay context deltaTimeSeconds must be a finite non-negative number.'
-    );
+    ), { code: 'overlay-context-time-step' });
   }
   if (!Number.isFinite(devicePixelRatio) || devicePixelRatio <= 0) {
-    throw new RangeError('Overlay context devicePixelRatio must be a finite positive number.');
+    throw Object.assign(new RangeError('Overlay context devicePixelRatio must be a finite positive number.'), { code: 'overlay-context-pixel-ratio' });
   }
   if (
     !Number.isSafeInteger(viewportX) ||
@@ -180,51 +184,51 @@ export function buildOverlayContext(options) {
     !Number.isSafeInteger(viewportY) ||
     viewportY < 0
   ) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'Overlay context viewport origin must contain non-negative safe integers.'
-    );
+    ), { code: 'overlay-context-viewport' });
   }
   if (typeof scissorEnabled !== 'boolean') {
-    throw new TypeError('Overlay context scissorEnabled must be a boolean.');
+    throw new ContractError('overlay-context-scissor', 'Overlay context scissorEnabled must be a boolean.');
   }
   if (outputFramebuffer !== null && typeof outputFramebuffer !== 'object') {
-    throw new TypeError(
+    throw new ContractError('overlay-context-framebuffer',
       'Overlay context outputFramebuffer must be a WebGLFramebuffer or null.'
     );
   }
   if (!target || typeof target !== 'object' || Array.isArray(target)) {
-    throw new TypeError('Overlay context target must be the exact stable per-view object.');
+    throw new ContractError('overlay-context-target', 'Overlay context target must be the exact stable per-view object.');
   }
   if (!hpRenderer || typeof hpRenderer !== 'object') {
-    throw new TypeError('Overlay context hpRenderer is required.');
+    throw new ContractError('overlay-context-renderer', 'Overlay context hpRenderer is required.');
   }
   for (const method of REQUIRED_RENDERER_METHODS) {
     if (typeof hpRenderer[method] !== 'function') {
-      throw new TypeError(`Overlay context hpRenderer.${method}() is required.`);
+      throw new ContractError('overlay-context-renderer-method', `Overlay context hpRenderer.${method}() is required.`);
     }
   }
   if (typeof getViewPositions !== 'function') {
-    throw new TypeError('Overlay context getViewPositions() is required.');
+    throw new ContractError('overlay-context-positions-getter', 'Overlay context getViewPositions() is required.');
   }
   if (typeof getViewTransparency !== 'function') {
-    throw new TypeError('Overlay context getViewTransparency() is required.');
+    throw new ContractError('overlay-context-transparency-getter', 'Overlay context getViewTransparency() is required.');
   }
 
   for (const key of MATRIX_KEYS) {
     const matrix = renderParams[key];
     if (!(matrix instanceof Float32Array) || matrix.length !== 16) {
-      throw new TypeError(
+      throw new ContractError('overlay-context-matrix',
         `Overlay context renderParams.${key} must be a 16-value Float32Array.`
       );
     }
   }
   for (const key of FINITE_RENDER_PARAM_KEYS) {
     if (!Number.isFinite(renderParams[key])) {
-      throw new TypeError(`Overlay context renderParams.${key} must be a finite number.`);
+      throw new ContractError('overlay-context-number', `Overlay context renderParams.${key} must be a finite number.`);
     }
   }
   if (typeof renderParams.useAlphaTexture !== 'boolean') {
-    throw new TypeError(
+    throw new ContractError('overlay-context-alpha-texture',
       'Overlay context renderParams.useAlphaTexture must be a boolean.'
     );
   }
@@ -237,7 +241,7 @@ export function buildOverlayContext(options) {
       !Number.isFinite(value[1]) ||
       !Number.isFinite(value[2])
     ) {
-      throw new TypeError(
+      throw new ContractError('overlay-context-vector',
         `Overlay context renderParams.${key} must contain exactly three finite numbers.`
       );
     }
@@ -279,7 +283,7 @@ export function buildOverlayContext(options) {
   ctx.fogNear = hpRenderer.getFogNear();
   ctx.fogFar = hpRenderer.getFogFar();
   if (!Number.isFinite(ctx.fogNear) || !Number.isFinite(ctx.fogFar)) {
-    throw new TypeError('Overlay context fog bounds must be finite numbers.');
+    throw new ContractError('overlay-context-fog', 'Overlay context fog bounds must be finite numbers.');
   }
 
   ctx.getViewPositions = getViewPositions;

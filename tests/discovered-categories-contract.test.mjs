@@ -38,7 +38,7 @@ test('rows coded under known categories keep them; a new label grows them in lab
   // Integer labels (a Loom clustering) sort as numbers; NaN is missing.
   const numbers = codeDiscoveredColumn(Float64Array.of(10, 2, NaN), null, 'x');
   assert.deepEqual([numbers.categories, Array.from(numbers.codes)], [[2, 10], [1, 0, 255]]);
-  assert.throws(() => codeDiscoveredColumn([{}], null, 'Observation field \'n\''), /holds a object value/);
+  assert.throws(() => codeDiscoveredColumn([{}], null, 'Observation field \'n\''), { code: 'category-value-type' });
 });
 
 test('a label\'s color is its own: the same set gives the same colors, whatever order the cells hold it in', () => {
@@ -61,7 +61,7 @@ test('growing keeps every shown label\'s color; a new one takes a free color', (
 
 test('a Loom clustering held as integers opens as categories, as a text table\'s does; other integers stay numbers', async () => {
   const { dense, group, openStore, strings } = await import('./helpers/anndata-store.mjs');
-  const { loomView } = await import('../assets/js/data/anndata/views/loom.js');
+  const { LOOM_VIEW } = await import('../assets/js/data/anndata/views/loom.js');
   const nCells = 6;
   const tree = group({
     matrix: dense(new Float32Array(2 * nCells), [2, nCells]),
@@ -75,7 +75,7 @@ test('a Loom clustering held as integers opens as categories, as a text table\'s
     row_attrs: group({ Gene: strings(['g0', 'g1']) }),
   });
   const { root } = await openStore(tree);
-  const obs = loomView(root, { name: 'x.loom' }).get('obs');
+  const obs = (await LOOM_VIEW.view(root, { name: 'x.loom' })).get('obs');
   assert.equal(obs.get('ClusterID').labels, true);
   assert.equal(obs.get('nUMI').labels, false);
   // Coded as labels: numeric order, not text order.

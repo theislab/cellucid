@@ -10,6 +10,7 @@ import {
   statusRegion,
   userDefinedGene,
 } from './helpers/gene-selector-harness.mjs';
+import { getActions } from '../assets/js/app/actions/index.js';
 
 test('a gene search with no match explains the dataset gene panel', () => {
   const { dom, chooseGeneNames } = mountGeneSelector(
@@ -54,6 +55,57 @@ test('a gene search with no match explains the dataset gene panel', () => {
   );
   assert.equal(link.target, '_blank');
   assert.equal(link.rel, 'noopener noreferrer');
+});
+
+test('a search that finds nothing says which column holds the name, and names the genes by it', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const asked = [];
+  const fields = exportedGenes('ENSG00000167286', 'ENSG00000090382');
+  const { dom, api } = mountGeneSelector(fields, {
+    state: {
+      findGeneNamesChoice: async names => {
+        asked.push(names);
+        return names[0] === 'CD3D' ? { value: 'column:feature_name', label: 'feature_name', names } : null;
+      },
+    },
+  });
+  const rest = async () => {
+    t.mock.timers.tick(1000);
+    await settleTurn();
+  };
+
+  // The file is asked once the typing rests, of what is typed then.
+  search(dom, 'CD');
+  search(dom, 'CD3');
+  search(dom, 'CD3D');
+  assert.deepEqual(asked, []);
+  assert.match(emptyState(dom).readText(), /named by its var index/);
+  await rest();
+  assert.deepEqual(asked, [['CD3D']]);
+  assert.equal(emptyState(dom).readText(), 'No gene matches “CD3D”. Found in feature_name. Name genes by it');
+  assert.match(statusRegion(dom).textContent, /Found in feature_name\./);
+
+  // Its button is the data mapping's own change; the search then lists what it finds.
+  const mapped = [];
+  t.after(getActions().provide('mapping.set', params => {
+    mapped.push(params);
+    fields.splice(0, fields.length, ...exportedGenes('CD3D', 'LYZ'));
+    api.initGeneExpressionDropdown();
+    return null;
+  }));
+  emptyState(dom).querySelector('.btn-compact').dispatch('click');
+  await settleTurn();
+  assert.deepEqual(mapped, [{ gene_names: 'column:feature_name' }]);
+  assert.equal(emptyState(dom), null);
+  assert.equal(dom.geneDropdown.readText(), 'CD3D');
+
+  // A name no column holds keeps the general words, and is asked for once.
+  search(dom, 'EGFR');
+  await rest();
+  search(dom, 'EGFR');
+  await rest();
+  assert.deepEqual(asked, [['CD3D'], ['EGFR']]);
+  assert.match(emptyState(dom).readText(), /Choose gene names…/);
 });
 
 test('the empty state never claims to know that a gene was removed', () => {
@@ -150,10 +202,11 @@ test('the empty state is announced through one persistent status region', () => 
   assert.equal(statusRegion(dom), null, 'destroy must release the region');
 });
 
-test('gene results are a keyboard-navigable listbox whose Enter picks the active row', async () => {
+test('gene results are a keyboard-navigable listbox whose Enter picks the active row', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const loaded = [];
   const { dom } = mountGeneSelector(
-    exportedGenes('CD3E', 'CD4', 'CD8A'),
+    exportedGenes('CD3E', 'CD40', 'CD8A'),
     { onLoad: index => loaded.push(index) }
   );
   const keydown = key => {
@@ -174,7 +227,7 @@ test('gene results are a keyboard-navigable listbox whose Enter picks the active
   const options = dom.geneDropdown.children.filter(
     child => child.classList.contains('dropdown-item')
   );
-  assert.deepEqual(options.map(option => option.textContent), ['CD3E', 'CD4', 'CD8A']);
+  assert.deepEqual(options.map(option => option.textContent), ['CD3E', 'CD40', 'CD8A']);
   assert.ok(options.every(option => option.getAttribute('role') === 'option'));
   assert.equal(dom.geneSearch.getAttribute('aria-activedescendant'), null);
 
@@ -216,7 +269,7 @@ test('gene results are a keyboard-navigable listbox whose Enter picks the active
   assert.equal(keydown('Enter'), true);
   await settleTurn();
   assert.deepEqual(loaded, [1]);
-  assert.equal(dom.geneSearch.value, 'CD4');
+  assert.equal(dom.geneSearch.value, 'CD40');
   assert.equal(dom.geneSearch.getAttribute('aria-expanded'), 'false');
 
   search(dom, 'CD8');
@@ -232,7 +285,7 @@ test('a gene kept active for a moment is prefetched, and moving on cancels it', 
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const loads = [];
   const { dom, api } = mountGeneSelector(
-    exportedGenes('CD3E', 'CD4', 'CD8A'),
+    exportedGenes('CD3E', 'CD40', 'CD8A'),
     { onLoad: (index, options) => loads.push({ index, signal: options.signal }) }
   );
   const keydown = key => dom.geneSearch.dispatch('keydown', { key, preventDefault() {} });
@@ -262,7 +315,8 @@ test('a gene kept active for a moment is prefetched, and moving on cancels it', 
   assert.equal(loads[1].signal.aborted, true, 'destroying the selector cancels its prefetch');
 });
 
-test('a long gene list builds only the options near the active one', async () => {
+test('a long gene list builds only the options near the active one', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const loaded = [];
   const keys = Array.from({ length: 8192 }, (_, index) => `G${index}`);
   const { dom } = mountGeneSelector(
@@ -336,6 +390,27 @@ test('the search finds genes by the names shown, even when a var column names th
   assert.deepEqual(shown(), []);
   // The note names the list searched: the names column Data mapping chose.
   assert.match(emptyState(dom).readText(), /Searched the 3 genes of this dataset, named by var\['feature_name'\];/);
+});
+
+test('genes of one name in the file are told apart: in the search by their place, and under the box for the one chosen, with the values each holds', async () => {
+  const { api, dom } = mountGeneSelector(listedGenes('MATR3', 'EPCAM', 'MATR3-1'), {
+    geneNames: { source: null, filledFromIndex: 0, renamed: [['MATR3', 'MATR3-1']], ids: null },
+    onLoad: () => Promise.resolve(),
+    state: { varFieldLoader: { countedEntries: async fields => fields.map(({ key }) => (key === 'MATR3' ? 7 : 1216)) } },
+  });
+  const line = () => dom.geneContainer.children.find(child => child.classList.contains('gene-namesakes') && !child.hidden) ?? null;
+  search(dom, 'matr3');
+  const options = dom.geneDropdown.children.filter(child => child.classList.contains('dropdown-item'));
+  assert.deepEqual(options.map(option => option.readText()), ['MATR3 1 of 2', 'MATR3-1 2 of 2']);
+  assert.equal(options[0].title, 'MATR3 names 2 genes of this file, shown as MATR3 and MATR3-1.');
+  assert.equal(line(), null, 'no gene is chosen');
+  await api.selectGene(2);
+  await settleTurn();
+  assert.equal(line().textContent, '2 of 2 genes named MATR3');
+  assert.equal(statusRegion(dom).textContent, '2 of 2 genes named MATR3');
+  assert.equal(line().title, 'MATR3 names 2 genes of this file, shown as MATR3 and MATR3-1. Values stored: MATR3 7, MATR3-1 1,216.');
+  await api.selectGene(1);
+  assert.equal(line(), null, 'a gene alone in its name says nothing');
 });
 
 test('while the gene names are read after the first view, the search says so and is not searchable', () => {

@@ -78,7 +78,7 @@ const BUFFER_SHARE = 0.3;
 /** Share of the analysis budget tasks in flight may carry. */
 const COMPUTE_SHARE = 0.5;
 /** Tasks per worker: one running, one waiting. */
-const TASKS_PER_WORKER = 2;
+export const TASKS_PER_WORKER = 2;
 /** Weight of the newest sample in each moving average. */
 const EMA_WEIGHT = 0.2;
 

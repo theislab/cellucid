@@ -9,15 +9,21 @@
 
 import { FieldSource } from '../../utils/field-constants.js';
 import { collectViewFilters } from './filter-manager.js';
+import { saysOnlyTheName } from '../../utils/category-visibility-text.js';
+import { showFieldAs } from '../../utils/field-names.js';
 import { getFieldRegistry } from '../../utils/field-registry.js';
 import {
   markSnapshotPublishedColors,
   publishInkColoring,
+  recordViewerTransparency,
   transparencyEpoch,
 } from './per-cell-array-ownership.js';
-import { carryFieldCountMemos } from './field/summary.js';
+import { carryFieldCountMemos, carryFilterCounts } from './field/summary.js';
 import { carryOverlayRevisions } from './field/overlay-internals.js';
+import { carryCheckedFields } from './field/field-checks.js';
+import { genesRead } from './field/genes-read.js';
 import { requirePointTransparency } from '../../../rendering/alpha-visibility.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /**
  * Validate a kept view's point attributes and adopt them by reference.
@@ -35,7 +41,7 @@ function adoptSnapshotPointAttributes(config, pointCount, ownTransparency) {
     typeof config !== 'object' ||
     Array.isArray(config)
   ) {
-    throw new TypeError(
+    throw new ContractError('view-context-attributes',
       'Snapshot context attributes require one configuration object.'
     );
   }
@@ -43,7 +49,7 @@ function adoptSnapshotPointAttributes(config, pointCount, ownTransparency) {
     !(config.colors instanceof Uint8Array) ||
     config.colors.length !== pointCount * 4
   ) {
-    throw new TypeError(
+    throw new ContractError('view-context-colors',
       'Snapshot context colors must be an exact dataset-length Uint8 RGBA array.'
     );
   }
@@ -64,7 +70,7 @@ function adoptSnapshotPointAttributes(config, pointCount, ownTransparency) {
   const hasCentroidPositions = config.centroidPositions !== null;
   const hasCentroidColors = config.centroidColors !== null;
   if (hasCentroidPositions !== hasCentroidColors) {
-    throw new TypeError(
+    throw new ContractError('view-context-centroids-paired',
       'Snapshot context centroid positions and colors must be published together.'
     );
   }
@@ -75,7 +81,7 @@ function adoptSnapshotPointAttributes(config, pointCount, ownTransparency) {
       !(config.centroidPositions instanceof Float32Array) ||
       config.centroidPositions.length % 3 !== 0
     ) {
-      throw new TypeError(
+      throw new ContractError('view-context-centroid-positions',
         'Snapshot context centroids must contain complete Float32 XYZ triples.'
       );
     }
@@ -84,7 +90,7 @@ function adoptSnapshotPointAttributes(config, pointCount, ownTransparency) {
       !(config.centroidColors instanceof Uint8Array) ||
       config.centroidColors.length !== centroidCount * 4
     ) {
-      throw new TypeError(
+      throw new ContractError('view-context-centroid-colors',
         'Snapshot context centroid colors must contain one Uint8 RGBA value per centroid.'
       );
     }
@@ -94,9 +100,9 @@ function adoptSnapshotPointAttributes(config, pointCount, ownTransparency) {
       index += 1
     ) {
       if (!Number.isFinite(config.centroidPositions[index])) {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           `Snapshot context centroid position ${index} must be finite.`
-        );
+        ), { code: 'view-context-centroid-finite' });
       }
     }
     centroidPositions = new Float32Array(config.centroidPositions);
@@ -126,8 +132,13 @@ function exactTypedArrayEqual(left, right) {
   return true;
 }
 
-function composeViewLabel(field, filters) {
-  const firstFilter = filters && filters.length ? filters[0] : null;
+/**
+ * What a view shows, beside its name: the coloring field and the first filter.
+ * A filter its name says already is left out: a view split off for its organ
+ * is "Kidney", and "organ: showing only Kidney" would say it again.
+ */
+function composeViewLabel(field, filters, name) {
+  const firstFilter = filters?.find(line => !saysOnlyTheName(line, name)) ?? null;
   const labelParts = [];
   const filterText = firstFilter && !/No filters active/i.test(firstFilter) ? firstFilter : null;
   // A filter of the colored field names it already ("cell_type: hiding B1 cells"): the field is
@@ -135,13 +146,25 @@ function composeViewLabel(field, filters) {
   // A gene's filter names it with its units ("Ins1 · log1p(norm.): 1 – 2", `geneValueLabel`).
   if (field && field.key && !(filterText !== null && (filterText.startsWith(`${field.key}:`) || filterText.startsWith(`${field.key} · `)))) labelParts.push(field.key);
   if (filterText !== null) labelParts.push(filterText);
-  const label = labelParts.join(' • ') || 'All cells';
+  // The name's own white space at an end is no part of the sentence.
+  const label = labelParts.join(' • ').trim() || 'All cells';
   return {
     label,
     fieldKey: field ? field.key : null,
     fieldKind: field ? field.kind : null,
     filtersText: filters || []
   };
+}
+
+/** The name a view was given (`view.rename`), or null. */
+const nameOfView = (viewer, viewId) => viewer?.getViewName?.(String(viewId)) ?? null;
+
+function publishViewLabel(viewer, viewId, { label, fieldKey, fieldKind, filtersText }) {
+  if (viewId === 'live') {
+    if (typeof viewer.setLiveViewLabel === 'function') viewer.setLiveViewLabel(label);
+  } else if (typeof viewer.updateSnapshotAttributes === 'function') {
+    viewer.updateSnapshotAttributes(viewId, { label, fieldKey, fieldKind, meta: { filtersText } });
+  }
 }
 
 function activeFieldOfContext(ctx) {
@@ -193,6 +216,7 @@ export const viewContextCoreMethods = {
     if (field._useFilterColorRange != null) clone._useFilterColorRange = field._useFilterColorRange;
     if (field._useLogScale != null) clone._useLogScale = field._useLogScale;
     if (field._zeroGray != null) clone._zeroGray = field._zeroGray;
+    if (field._smallGroupsOnTop != null) clone._smallGroupsOnTop = field._smallGroupsOnTop;
     if (field._filterEnabled != null) clone._filterEnabled = field._filterEnabled;
     if (field._categoryFilterEnabled != null) clone._categoryFilterEnabled = field._categoryFilterEnabled;
     if (field._missingVisible != null) clone._missingVisible = field._missingVisible;
@@ -211,7 +235,7 @@ export const viewContextCoreMethods = {
     }
     clone._loadingPromise = null;
     // A kept view's first counts are the ones its source just answered.
-    carryFieldCountMemos(this, field, clone);
+    if (field.kind === 'category') carryFieldCountMemos(this, field, clone);
     return clone;
   },
 
@@ -220,14 +244,20 @@ export const viewContextCoreMethods = {
     if (!obsData) return null;
     const fields = (obsData.fields || []).map((f) => this._cloneFieldState(f));
     carryOverlayRevisions(obsData.fields, fields);
-    return { ...obsData, fields };
+    const clone = { ...obsData, fields };
+    carryFilterCounts(obsData, clone);
+    return clone;
   },
 
   /** @this {import('../core/data-state.js').DataState} */
   _cloneVarData(varData) {
     if (!varData) return null;
-    const fields = (varData.fields || []).map((f) => this._cloneFieldState(f));
+    // A gene not read is one bare object in every view (`field/genes-read.js`).
+    const read = genesRead(varData);
+    const fields = (varData.fields || []).slice();
+    for (const { field, index } of read) fields[index] = this._cloneFieldState(field);
     carryOverlayRevisions(varData.fields, fields);
+    carryCheckedFields(varData.fields, fields);
     return { ...varData, fields };
   },
 
@@ -281,14 +311,14 @@ export const viewContextCoreMethods = {
       source.id.length === 0 ||
       source.id.trim() !== source.id
     ) {
-      throw new TypeError(
+      throw new ContractError('view-context-source',
         'View-context cloning requires one exact published source context.'
       );
     }
     const exactBuffer = (value, Type, copy) => {
       if (value === null || value === undefined) return null;
       if (!(value instanceof Type)) {
-        throw new TypeError(
+        throw new ContractError('view-context-buffer-type',
           `View "${source.id}" contains a non-${Type.name} context buffer.`
         );
       }
@@ -355,6 +385,9 @@ export const viewContextCoreMethods = {
   /** @this {import('../core/data-state.js').DataState} */
   _resetViewContexts() {
     this.viewContexts.clear();
+    for (const viewId of this._viewerTransparency?.keys() ?? []) {
+      if (viewId !== 'live') this._viewerTransparency.delete(viewId);
+    }
     const liveCtx = this._buildContextFromCurrent('live', { cloneArrays: false });
     this.viewContexts.set('live', liveCtx);
     this.activeViewId = 'live';
@@ -366,7 +399,7 @@ export const viewContextCoreMethods = {
     const filters = Array.isArray(filtersOverride)
       ? filtersOverride
       : this.getFilterSummaryLines();
-    return composeViewLabel(field, filters);
+    return composeViewLabel(field, filters, nameOfView(this.viewer, this.activeViewId));
   },
 
   /**
@@ -380,30 +413,29 @@ export const viewContextCoreMethods = {
    */
   _refreshInactiveViewLabels() {
     if (!this.viewer || !(this.viewContexts instanceof Map)) return;
-    const activeId = String(this.activeViewId);
-    for (const [viewId, ctx] of this.viewContexts) {
-      if (viewId === activeId) continue;
-      const rows = collectViewFilters(ctx, { geneSampled: (this.getGeneSample?.() ?? null) !== null, geneValues: this.getShownExpressionTransform?.() ?? null });
-      const filters = rows.length > 0
-        ? rows.map((row) => row.text)
-        : ['No filters active'];
-      const { label, fieldKey, fieldKind, filtersText } =
-        composeViewLabel(activeFieldOfContext(ctx), filters);
-      if (viewId === 'live') {
-        if (typeof this.viewer.setLiveViewLabel === 'function') {
-          this.viewer.setLiveViewLabel(label);
-        }
-        continue;
-      }
-      if (typeof this.viewer.updateSnapshotAttributes === 'function') {
-        this.viewer.updateSnapshotAttributes(viewId, {
-          label,
-          fieldKey,
-          fieldKind,
-          meta: { filtersText }
-        });
-      }
+    for (const viewId of this.viewContexts.keys()) {
+      if (viewId !== String(this.activeViewId)) this.refreshViewLabel(viewId);
     }
+  },
+
+  /**
+   * Publish one view's label and filter text again: after a rename of what
+   * they name, and once the view's own name changed (the label leaves out
+   * what the name says).
+   * @param {string} viewId
+   * @this {import('../core/data-state.js').DataState}
+   */
+  refreshViewLabel(viewId) {
+    if (viewId === String(this.activeViewId)) {
+      this._pushActiveViewLabelToViewer();
+      return;
+    }
+    const ctx = this.viewContexts.get(viewId);
+    const rows = collectViewFilters(ctx, { geneSampled: field => this.geneSampleOfField(field) !== null, geneValues: field => this.valuesShownOf(field) });
+    const filters = rows.length > 0
+      ? rows.map((row) => row.text)
+      : ['No filters active'];
+    publishViewLabel(this.viewer, viewId, composeViewLabel(activeFieldOfContext(ctx), filters, nameOfView(this.viewer, viewId)));
   },
 
   /**
@@ -434,12 +466,7 @@ export const viewContextCoreMethods = {
       );
       if (fieldIndex < 0) continue;
       const target = inventory.fields[fieldIndex];
-      target.key = renamed.key;
-      if (Object.hasOwn(renamed, '_originalKey')) {
-        target._originalKey = renamed._originalKey;
-      } else {
-        delete target._originalKey;
-      }
+      showFieldAs(inventory.fields, target, renamed._originalKey ?? renamed.key, renamed.key);
       if (Array.isArray(renamed.categories)) {
         if (target.categories !== renamed.categories) {
           // Lists and centroid tables are never written in place, so the
@@ -456,6 +483,8 @@ export const viewContextCoreMethods = {
         } else {
           delete target._originalCategories;
         }
+        if (Object.hasOwn(renamed, '_categoryOrder')) target._categoryOrder = renamed._categoryOrder;
+        else delete target._categoryOrder;
       }
       const showsField = source === FieldSource.OBS
         ? ctx.activeFieldSource === FieldSource.OBS
@@ -488,34 +517,19 @@ export const viewContextCoreMethods = {
   /** @this {import('../core/data-state.js').DataState} */
   _pushActiveViewLabelToViewer(filtersOverride) {
     if (!this.viewer) return;
-    const { label, fieldKey, fieldKind, filtersText } =
-      this._computeActiveViewLabel(filtersOverride);
-    if (String(this.activeViewId) === 'live') {
-      if (typeof this.viewer.setLiveViewLabel === 'function') {
-        this.viewer.setLiveViewLabel(label);
-      }
-      return;
-    }
-    if (typeof this.viewer.updateSnapshotAttributes === 'function') {
-      this.viewer.updateSnapshotAttributes(this.activeViewId, {
-        label,
-        fieldKey,
-        fieldKind,
-        meta: { filtersText }
-      });
-    }
+    publishViewLabel(this.viewer, String(this.activeViewId), this._computeActiveViewLabel(filtersOverride));
   },
 
   /** @this {import('../core/data-state.js').DataState} */
   setActiveView(viewId) {
     if (typeof viewId !== 'string' || viewId.trim().length === 0) {
-      throw new TypeError('Active view id must be a non-empty string.');
+      throw new ContractError('view-context-active-id', 'Active view id must be a non-empty string.');
     }
     if (!(this.viewContexts instanceof Map)) {
-      throw new TypeError('Active view selection requires the exact view-context map.');
+      throw new ContractError('view-context-map', 'Active view selection requires the exact view-context map.');
     }
     if (!this.viewContexts.has(viewId)) {
-      throw new RangeError(`Active view "${viewId}" does not exist.`);
+      throw Object.assign(new RangeError(`Active view "${viewId}" does not exist.`), { code: 'view-context-missing' });
     }
     const key = viewId;
     const ctx = this.viewContexts.get(key);
@@ -525,7 +539,7 @@ export const viewContextCoreMethods = {
       || Array.isArray(ctx)
       || ctx.id !== key
     ) {
-      throw new TypeError(`Active view "${key}" has an invalid context.`);
+      throw new ContractError('view-context-invalid', `Active view "${key}" has an invalid context.`);
     }
 
     const prevKey = this.activeViewId;
@@ -534,7 +548,7 @@ export const viewContextCoreMethods = {
       || prevKey.trim().length === 0
       || !this.viewContexts.has(prevKey)
     ) {
-      throw new Error('The current active view does not have an exact context.');
+      throw Object.assign(new Error('The current active view does not have an exact context.'), { code: 'view-context-current-missing' });
     }
     const prevCtx = this.viewContexts.get(prevKey);
     if (
@@ -543,7 +557,7 @@ export const viewContextCoreMethods = {
       || Array.isArray(prevCtx)
       || prevCtx.id !== prevKey
     ) {
-      throw new TypeError(`Current active view "${prevKey}" has an invalid context.`);
+      throw new ContractError('view-context-invalid', `Current active view "${prevKey}" has an invalid context.`);
     }
     if (
       !(this.cellVisibilityMask instanceof Uint8Array)
@@ -551,7 +565,7 @@ export const viewContextCoreMethods = {
       || !(ctx.cellVisibilityMask instanceof Uint8Array)
       || ctx.cellVisibilityMask.length !== this.pointCount
     ) {
-      throw new TypeError(
+      throw new ContractError('view-context-visibility-masks',
         'Active view selection requires complete per-view cell visibility masks.'
       );
     }
@@ -562,7 +576,8 @@ export const viewContextCoreMethods = {
     // outgoing context takes the state's, which the state stops writing to as
     // it adopts the incoming context's, and that context, now active, shares
     // them as `_syncActiveContext` would. Each field object therefore belongs
-    // to exactly one view at a time.
+    // to exactly one view at a time, but a gene's that is not read, which holds
+    // nothing of a view.
     prevCtx.obsData = this.obsData;
     prevCtx.varData = this.varData;
     prevCtx.activeFieldIndex = this.activeFieldIndex;
@@ -624,14 +639,16 @@ export const viewContextCoreMethods = {
 
     this._reinitializeActiveField();
     // Genes were read for more cells while another view was focused
-    // (`gene-sample.js` `_fillGeneRows`): the gene shown is drawn, and its
-    // range judged, on the values read.
+    // (`gene-sample.js` `_fillGeneRows`): the gene shown, or the category
+    // cut from one, is drawn, and its range judged, on the values read.
     if (ctx.geneValuesRead === true) {
       ctx.geneValuesRead = false;
       const field = this.getActiveField();
       if (this.activeFieldSource === 'var' && field?.loaded === true && field.kind === 'continuous') {
         this.updateColorsContinuous(field);
         this.computeGlobalVisibility();
+      } else if (field?.loaded === true && field.kind === 'category') {
+        this.restoreActiveFieldColors();
       }
     }
     this._rebuildLabelLayerFromCentroids();
@@ -672,21 +689,21 @@ export const viewContextCoreMethods = {
         value.length === 0 ||
         value.trim() !== value
       ) {
-        throw new TypeError(
+        throw new ContractError('view-context-text',
           `${label} must be a non-empty, exactly trimmed string.`
         );
       }
     }
     if (!(this.viewContexts instanceof Map)) {
-      throw new TypeError(
+      throw new ContractError('view-context-map',
         'Snapshot context publication requires the exact view-context map.'
       );
     }
     if (viewId === 'live') {
-      throw new RangeError('A snapshot context cannot replace the live view.');
+      throw Object.assign(new RangeError('A snapshot context cannot replace the live view.'), { code: 'view-context-replaces-live' });
     }
     if (this.viewContexts.has(viewId)) {
-      throw new RangeError(`View context "${viewId}" already exists.`);
+      throw Object.assign(new RangeError(`View context "${viewId}" already exists.`), { code: 'view-context-exists' });
     }
     const source = this.viewContexts.get(sourceViewId);
     if (
@@ -694,9 +711,9 @@ export const viewContextCoreMethods = {
       typeof source !== 'object' ||
       source.id !== sourceViewId
     ) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `Snapshot source view "${sourceViewId}" does not exist.`
-      );
+      ), { code: 'view-context-missing' });
     }
     const ctx = viewContextCoreMethods._cloneViewContext.call(
       this,
@@ -715,7 +732,7 @@ export const viewContextCoreMethods = {
       viewId.trim() !== viewId ||
       viewId === 'live'
     ) {
-      throw new TypeError(
+      throw new ContractError('view-context-snapshot-id',
         'Snapshot context configuration requires one exact snapshot id.'
       );
     }
@@ -725,17 +742,17 @@ export const viewContextCoreMethods = {
       typeof context !== 'object' ||
       context.id !== viewId
     ) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `Snapshot context "${viewId}" does not exist.`
-      );
+      ), { code: 'view-context-missing' });
     }
     if (
       !Number.isSafeInteger(this.pointCount) ||
       this.pointCount < 0
     ) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         'Snapshot context publication requires a non-negative point count.'
-      );
+      ), { code: 'view-context-point-count' });
     }
     const attributes = adoptSnapshotPointAttributes(
       config,
@@ -754,6 +771,8 @@ export const viewContextCoreMethods = {
 
     context.colorsArray = attributes.colors;
     context.categoryTransparency = attributes.transparency;
+    // The viewer made its view of this very configuration.
+    recordViewerTransparency(this, viewId, attributes.transparency);
     publishInkColoring(this.viewer, viewId, attributes.colors);
     // A view kept from the focused one shares its current transparency, whose
     // shown cells computeGlobalVisibility already counted.
@@ -791,13 +810,13 @@ export const viewContextCoreMethods = {
       viewId.length === 0 ||
       viewId.trim() !== viewId
     ) {
-      throw new TypeError(
+      throw new ContractError('view-context-removed-id',
         'Removed view id must be a non-empty, exactly trimmed string.'
       );
     }
     const key = viewId;
     if (key === 'live') {
-      throw new RangeError('The live view context cannot be removed.');
+      throw Object.assign(new RangeError('The live view context cannot be removed.'), { code: 'view-context-live-removal' });
     }
     const failures = [];
     const attempt = operation => {
@@ -815,7 +834,7 @@ export const viewContextCoreMethods = {
     if (dimensionManager !== null && dimensionManager !== undefined) {
       if (typeof dimensionManager.removeView !== 'function') {
         failures.push(
-          new TypeError(
+          new ContractError('view-context-dimension-manager',
             'View removal requires DimensionManager.removeView().'
           )
         );
@@ -826,6 +845,7 @@ export const viewContextCoreMethods = {
     let contextRemoved = false;
     attempt(() => {
       contextRemoved = this.viewContexts.delete(key);
+      this._viewerTransparency?.delete(key);
     });
     if (failures.length === 1) throw failures[0];
     if (failures.length > 1) {
@@ -834,6 +854,7 @@ export const viewContextCoreMethods = {
         `View "${key}" retirement was incomplete.`
       );
     }
+    this.emit('view:removed', Object.freeze({ viewId: key }));
     return contextRemoved;
   },
 

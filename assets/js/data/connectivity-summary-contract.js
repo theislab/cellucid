@@ -10,6 +10,7 @@
  */
 
 import { isPlainRecord, requireExactKeys } from '../utils/exact-record.js';
+import { ContractError } from '../utils/errors.js';
 
 
 const UINT32_CELL_CAPACITY = 0x1_0000_0000;
@@ -47,23 +48,23 @@ export function validateConnectivitySummary(summary) {
     summary.n_cells <= 0 ||
     summary.n_cells > UINT32_CELL_CAPACITY
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Invalid ${label}: n_cells must be a positive safe integer within the uint32 cell axis`
-    );
+    ), { code: 'connectivity-cells' });
   }
   if (isDeferredConnectivitySummary(summary)) return summary;
   if (!Number.isSafeInteger(summary.n_edges) || summary.n_edges < 0) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Invalid ${label}: n_edges must be a non-negative safe integer`
-    );
+    ), { code: 'connectivity-edges' });
   }
 
   const maximumEdges =
     BigInt(summary.n_cells) * BigInt(summary.n_cells - 1) / 2n;
   if (BigInt(summary.n_edges) > maximumEdges) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Invalid ${label}: n_edges exceeds the unique undirected cell-pair bound`
-    );
+    ), { code: 'connectivity-edges-bound' });
   }
 
   const maximumNeighbors = Math.min(
@@ -79,9 +80,9 @@ export function validateConnectivitySummary(summary) {
       (summary.max_neighbors === 0)
     )
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Invalid ${label}: max_neighbors is inconsistent with the cell and edge bounds`
-    );
+    ), { code: 'connectivity-max-neighbors' });
   }
   return summary;
 }
@@ -100,7 +101,7 @@ export function validateConnectivitySummary(summary) {
  */
 export function validateConnectivityEdgeData(edgeData, summary) {
   if (!isPlainRecord(edgeData)) {
-    throw new TypeError(
+    throw new ContractError('connectivity-payload',
       'Invalid connectivity edge payload: expected an object'
     );
   }
@@ -122,7 +123,7 @@ export function validateConnectivityEdgeData(edgeData, summary) {
     !(edgeData.partners instanceof Uint32Array) ||
     !(edgeData.strengths instanceof Float32Array)
   ) {
-    throw new TypeError(
+    throw new ContractError('connectivity-payload-arrays',
       'Invalid connectivity edge payload: offsets and partners must be Uint32Array values, strengths a Float32Array'
     );
   }
@@ -144,9 +145,9 @@ export function validateConnectivityEdgeData(edgeData, summary) {
     !(edgeData.maxWeight >= 0 && Number.isFinite(edgeData.maxWeight)) ||
     (nEdges === 0) !== (edgeData.maxWeight === 0)
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Invalid connectivity edge payload: its counts must exactly match the graph summary'
-    );
+    ), { code: 'connectivity-payload-counts' });
   }
   // Partners and strengths are sized by the stored entries before the walk
   // (`ConnectivityEdges`): at least one an edge.
@@ -156,9 +157,9 @@ export function validateConnectivityEdgeData(edgeData, summary) {
     edgeData.forwardOffsets.length !== summary.n_cells + 1 ||
     edgeData.forwardOffsets[summary.n_cells] !== nEdges
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Invalid connectivity edge payload: array lengths must match n_edges (a partner and a strength an edge) and n_cells + 1'
-    );
+    ), { code: 'connectivity-payload-lengths' });
   }
   return edgeData;
 }

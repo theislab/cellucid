@@ -94,7 +94,7 @@ void main() {
   vec2 along = (screenTo - screenFrom) / span;
   vec2 normal = lineScreenNormal(screenFrom, screenTo);
   if (a_corner.z < 0.5) {
-    float halfWidth = max(a_shape.x * u_pixelRatio * 0.5, 0.5);
+    float halfWidth = lineHalfWidth(a_shape.x, u_pixelRatio);
     vec2 side = normal * a_corner.y * halfWidth;
     gl_Position = a_corner.x < 0.5
       ? lineQuadCorner(clipFrom, along * trimFrom + side, u_viewportSize)

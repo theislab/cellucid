@@ -1,16 +1,4 @@
 {
-  "examples": [
-    {
-      "allocation": "proportional",
-      "count": 1,
-      "embedding": "x",
-      "field": "x",
-      "fraction": 1,
-      "method": null,
-      "mode": "all",
-      "seed": null
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

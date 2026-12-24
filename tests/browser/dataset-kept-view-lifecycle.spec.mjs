@@ -53,7 +53,7 @@ async function installAlternateDataset(page) {
     description: 'Distinct same-cell-count browser lifecycle fixture',
     categories: [...ALTERNATE_CATEGORY_LABELS],
   });
-  const reads = await listCatalogDatasets(page, [{ id: ALTERNATE_DATASET_ID, bytes }]);
+  const reads = await listCatalogDatasets(page, [{ id: ALTERNATE_DATASET_ID, name: ALTERNATE_DATASET_NAME, bytes }]);
   return reads.get(ALTERNATE_DATASET_ID);
 }
 
@@ -73,7 +73,7 @@ async function installZeroCellDataset(page) {
       },
     },
   });
-  const reads = await listCatalogDatasets(page, [{ id: ZERO_DATASET_ID, bytes }]);
+  const reads = await listCatalogDatasets(page, [{ id: ZERO_DATASET_ID, name: ZERO_DATASET_NAME, bytes }]);
   return reads.get(ZERO_DATASET_ID);
 }
 
@@ -148,7 +148,7 @@ async function openFigureExportDownload(page) {
     await downloadPanel.click();
   }
   await page.getByLabel('Download format').selectOption('svg');
-  await page.getByLabel('SVG point strategy').selectOption('full-vector');
+  await page.getByLabel('Vector point strategy').selectOption('full-vector');
 }
 
 async function configureSmallPngExport(page) {
@@ -263,10 +263,7 @@ test(
             return borrowed.positions[0];
           });
         } catch (caught) {
-          error = {
-            message: caught instanceof Error ? caught.message : String(caught),
-            name: caught instanceof Error ? caught.name : null,
-          };
+          error = { code: caught?.code ?? String(caught) };
         }
         const published = viewer.getPositions();
         const after = viewer.getPresentedViewState('live').certificate;
@@ -289,12 +286,7 @@ test(
         };
       });
 
-      expect(result.error).toMatchObject({
-        name: 'Error',
-      });
-      expect(result.error.message).toMatch(
-        /borrowed point data.*changed during capture/i,
-      );
+      expect(result.error).toEqual({ code: 'view-changed-while-captured' });
       expect(result.committedValue).toBe(result.expectedValue);
       expect(result.pointCount).toBe(120);
       expect(result.after.dataGeneration).not.toBe(

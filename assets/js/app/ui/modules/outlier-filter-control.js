@@ -35,6 +35,7 @@ import { coalesceToFrame } from '../components/controls.js';
 import { setControlAvailability } from '../../utils/control-availability.js';
 import { defineControlReadout } from '../../utils/control-readout.js';
 import { describePlanBytes } from '../../state/managers/outlier-quantiles.js';
+import { readShareOf } from '../../../data/read-activity-log.js';
 import { formatCountOf, formatPercent } from '../../../utils/format-units.js';
 import { createLatestDispatch } from '../../actions/control-dispatch.js';
 
@@ -143,9 +144,7 @@ function estimateDetail({ open, of }) {
 
 /** How far a running status has come, 0–100, or null when not known. */
 function percentOf(status) {
-  const activity = status.progress;
-  if (activity?.status !== 'running' || !(activity.bytesTotal > 0)) return null;
-  return Math.min(100, (100 * activity.bytesFetched) / activity.bytesTotal);
+  return readShareOf(status.progress);
 }
 
 /**
@@ -287,7 +286,7 @@ export function initOutlierFilterControl({ state, dom, onChooseLatent = () => {}
       else if (shownAction === 'cancel') {
         // A threshold still waiting its turn would start the computing again.
         thresholdDispatch.clear();
-        state.cancelOutlierQuantiles();
+        state.cancelOutlierQuantiles(undefined, { pressed: true });
       }
     }, { signal: lifecycle.signal });
   }

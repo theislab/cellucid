@@ -31,12 +31,14 @@
 
 import { createInfoTip } from '../components/controls.js';
 import { watchEdits } from '../components/edits.js';
+import { handFocus } from '../core/kept-focus.js';
+import { acceptField, keepsRefused, refuseEntry, refuseField } from '../core/focus-field.js';
 import { setControlAvailability } from '../../utils/control-availability.js';
 import { GENES_READ_PLACE, geneSampleCostText, geneSampleText } from '../../../data/gene-read-plan.js';
 import { notices } from '../../../utils/notices.js';
 import { countNoun, formatCount, formatCountOf, formatRemaining, formatShare, parseDecimalText, shareText, formatCompactCount } from '../../../utils/format-units.js';
 import { isCancellation, onAbort } from '../../../utils/abort.js';
-import { failureDetails, sayFailure } from '../../../utils/errors.js';
+import { ContractError, failureDetails, failureSentence } from '../../../utils/errors.js';
 import { revealInSidebar } from './sidebar-controls.js';
 import { expandSessionSection } from './session-sections.js';
 import { getActions } from '../../actions/index.js';
@@ -50,6 +52,9 @@ export const GENE_READ_STEPS = Object.freeze([1, 5, 10, 25, 50, 100]);
  * a computation over the layout, no request).
  */
 const REPRICE_MS = 5000;
+
+/** What the share's box says of text that is no share. */
+const SHARE_REFUSAL = 'The share must be a number from 0 to 100.';
 
 const DOM_KEYS = Object.freeze(['root', 'slider', 'percent', 'status', 'actions', 'action']);
 
@@ -144,8 +149,10 @@ export function geneReadStatus(sample, { chosen, cost = null, noRoom = null, gro
  */
 export async function readGenesForMoreCellsSaid(state, target, cost = null, what = 'every open cell', { heavy = null, signal = null } = {}) {
   const notifications = notices;
-  const id = notifications.loading(`Reading genes for ${what}${cost === null ? '' : ` (${cost})`}`, {
+  const id = notifications.loading('Read genes for more cells', {
     category: 'data',
+    step: `Reading genes for ${what}`,
+    notes: cost,
     onCancel: () => state.stopReadingGenesForMoreCells(),
   });
   const said = () => {
@@ -158,7 +165,7 @@ export async function readGenesForMoreCellsSaid(state, target, cost = null, what
       signal,
       onStep: (_sample, cells) => {
         if (notifications.hasNotification(id)) {
-          notifications.loading(`Reading genes for ${what}: ${formatCount(cells)} of ${formatCountOf(target, 'cell')} read`, { id, category: 'data' });
+          notifications.updateProgress(id, Math.min(100, (100 * cells) / target), { amount: `${formatCount(cells)} of ${formatCountOf(target, 'cell')} read` });
         }
       },
     });
@@ -166,16 +173,16 @@ export async function readGenesForMoreCellsSaid(state, target, cost = null, what
     return { ended: 'read', error: null };
   } catch (error) {
     if (isCancellation(error)) {
-      notifications.complete(id, `Stopped. ${said()}`);
+      notifications.cancelled(id, `${said()}.`);
       return { ended: 'stopped', error: null };
     }
     // Declined by the person (heavy work asked about): nothing failed; the refusal says why.
-    if (error?.code === 'declined') {
+    if (error?.kind === 'declined') {
       notifications.dismiss(id);
       return { ended: 'failed', error };
     }
-    notifications.fail(id, `Reading genes for ${what} failed: ${sayFailure(error)}`, failureDetails(error));
-    return { ended: 'failed', error: error instanceof Error ? error : new Error(String(error)) };
+    notifications.fail(id, failureSentence(error), failureDetails(error));
+    return { ended: 'failed', error: error instanceof Error ? error : Object.assign(new Error(String(error)), { code: 'gene-read-failed' }) };
   }
 }
 
@@ -242,28 +249,30 @@ export function createGeneReadNote({ className, tip, label }) {
 }
 
 /**
- * The gene's legend's line (`legend-renderer.js`): the gene sample now, or
- * the growth under way, linked to Genes read for; null for a field not a
- * gene, or when every open cell's genes are read. It follows the sample (`'gene-sample:changed'`)
- * until `signal` (the legend's render) ends.
+ * The gene's legend's line (`legend-renderer.js`): the open cells its values
+ * were read for, or how far they are while more are read, linked to Genes
+ * read for; null for a field not a gene, or a gene read for every open cell.
+ * It follows the values (`'gene-sample:changed'`) until `signal` (the
+ * legend's render) ends.
  *
  * @param {Object} state - DataState
  * @param {AbortSignal} signal
  * @returns {HTMLElement|null}
  */
 export function createGeneReadLink(state, signal) {
-  const sampleOf = () => state.getGeneSample?.() ?? null;
+  // The number is the shown gene's own: how many cells the values beside it were read for.
+  const sampleOf = () => state.geneSampleOfField(state.getActiveField());
   const growthOf = () => state.getGeneSampleGrowth?.() ?? null;
-  if (state.activeFieldSource !== 'var' || (sampleOf() === null && growthOf() === null)) return null;
+  if (state.activeFieldSource !== 'var' || sampleOf() === null) return null;
   const note = createGeneReadNote({ className: 'legend-gene-read', tip: 'gene-sample', label: 'About the gene sample' });
   const render = () => {
     const sample = sampleOf();
     const growth = growthOf();
-    note.root.hidden = sample === null && growth === null;
-    if (growth !== null) {
+    note.root.hidden = sample === null;
+    if (sample !== null && growth !== null && sample.cells < growth.target) {
       note.set(
-        `Reading ${formatCompactCount(growth.cells)} of ${formatCompactCount(growth.target)} ${countNoun(growth.target, 'cell')}`,
-        `Reading genes for ${formatCountOf(growth.target, 'open cell')}: ${formatCount(growth.cells)} read so far.`
+        `Reading ${formatCompactCount(sample.cells)} of ${formatCompactCount(growth.target)} ${countNoun(growth.target, 'cell')}`,
+        `Reading genes for ${formatCountOf(growth.target, 'open cell')}: ${formatCount(sample.cells)} read so far.`
       );
     } else if (sample !== null) {
       note.set(
@@ -293,9 +302,9 @@ export function createGeneReadLink(state, signal) {
  */
 export function initGeneReadControl({ dom, state, openCellsKey }) {
   for (const key of DOM_KEYS) {
-    if (!dom?.[key]) throw new TypeError(`Genes read for needs its ${key}.`);
+    if (!dom?.[key]) throw new ContractError('gene-read-control-part', `Genes read for needs its ${key}.`);
   }
-  if (typeof openCellsKey !== 'function') throw new TypeError('Genes read for needs openCellsKey().');
+  if (typeof openCellsKey !== 'function') throw new ContractError('gene-read-control-part', 'Genes read for needs openCellsKey().');
   /** The genes asked for: a count of open cells, on the open cells keyed `key`. */
   let asked = null;
   // Reading genes for more cells, whoever asks, is this control's (`readGenesAction`);
@@ -337,7 +346,10 @@ export function initGeneReadControl({ dom, state, openCellsKey }) {
     const sample = sampleNow();
     const growth = growthNow();
     dom.root.hidden = sample === null && growth === null;
-    if (dom.root.hidden) return;
+    if (dom.root.hidden) {
+      handFocus([dom.action], dom.slider);
+      return;
+    }
     const of = sample?.of ?? state.pointCount;
     const shown = sample ?? { cells: growth.cells, of };
     if (growth !== null) {
@@ -346,6 +358,7 @@ export function initGeneReadControl({ dom, state, openCellsKey }) {
       setControlAvailability(dom.percent, growing);
       dom.slider.max = '1';
       dom.slider.value = '1';
+      acceptField(dom.percent);
       dom.percent.value = shareText(growth.target, of);
       const status = geneReadStatus(shown, { chosen: growth.target, growth, left });
       dom.status.textContent = status.text;
@@ -365,7 +378,7 @@ export function initGeneReadControl({ dom, state, openCellsKey }) {
     dom.slider.max = String(Math.max(0, steps.length - 1));
     const index = Math.max(0, steps.indexOf(chosen));
     dom.slider.value = String(index);
-    if (!edits.editing(dom.percent)) dom.percent.value = shareText(chosen, of);
+    if (!edits.editing(dom.percent) && !keepsRefused(dom.percent, chosen)) dom.percent.value = shareText(chosen, of);
     dom.slider.setAttribute('aria-valuetext', `${formatShare(chosen, of)} of the open cells: ${formatCountOf(chosen, 'cell')}`);
     const status = geneReadStatus(sample, { chosen, cost, noRoom });
     dom.status.textContent = status.text;
@@ -374,6 +387,7 @@ export function initGeneReadControl({ dom, state, openCellsKey }) {
     dom.action.title = status.title;
     dom.actions.hidden = chosen <= sample.cells;
     dom.action.disabled = false;
+    handFocus([dom.action], dom.slider);
   }
 
   /** Price the chosen step (bytes and time over the link as measured now). */
@@ -481,15 +495,19 @@ export function initGeneReadControl({ dom, state, openCellsKey }) {
     on(element, 'focus', askRoom);
     on(element, 'pointerdown', askRoom);
   }
-  on(dom.slider, 'input', () => choose(Number(dom.slider.value)));
+  on(dom.slider, 'input', () => {
+    acceptField(dom.percent);
+    choose(Number(dom.slider.value));
+  });
   const commitPercent = () => {
     const sample = sampleNow();
-    const typed = parseDecimalText(dom.percent.value);
-    if (sample === null || !Number.isFinite(typed)) {
-      render();
+    const typed = parseDecimalText(dom.percent.value, { reaches: 100 });
+    if (sample === null) return;
+    if (!(typed >= 0 && typed <= 100)) {
+      refuseEntry(dom.percent, SHARE_REFUSAL);
       return;
     }
-    choose(nearestGeneReadStep(steps, Math.min(100, Math.max(0, typed)), sample.of));
+    choose(nearestGeneReadStep(steps, typed, sample.of));
     dom.percent.value = shareText(chosen, sample.of);
   };
   on(dom.percent, 'change', commitPercent);
@@ -528,6 +546,10 @@ export function initGeneReadControl({ dom, state, openCellsKey }) {
     }
     const sample = sampleNow();
     if (sample === null || chosen <= sample.cells) return;
+    if (!dom.percent.validity.valid) {
+      refuseField(dom.percent, SHARE_REFUSAL);
+      return;
+    }
     dom.action.disabled = true;
     // Its notification says how it went, a failure included.
     void getActions().dispatch('cells.read-genes', { cells: chosen }).catch(() => {}).finally(() => {
@@ -554,7 +576,7 @@ export function initGeneReadControl({ dom, state, openCellsKey }) {
     genesAsked: () => (asked !== null && asked.key === openCellsKey() ? asked.cells : null),
     /** Put back a count asked for (a history step shown), for the cells open now. */
     setGenesAsked(cells) {
-      if (cells !== null && (!Number.isSafeInteger(cells) || cells < 1)) throw new RangeError('Genes are asked for a whole number of cells.');
+      if (cells !== null && (!Number.isSafeInteger(cells) || cells < 1)) throw Object.assign(new RangeError('Genes are asked for a whole number of cells.'), { code: 'gene-read-cells' });
       asked = cells === null ? null : { cells, key: openCellsKey() };
     },
     destroy() {

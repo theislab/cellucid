@@ -6,7 +6,10 @@
  * nothing of the index read (the link's version, its ETag, is the one the
  * runs were kept under), only each gene's values not read before — and the
  * Session panel's Stored line names the index, refreshed as the runs are
- * kept (the page holds each, then its worker lets go). That only the new
+ * kept (the page holds each, then its worker lets go). When a person's work
+ * needs the room (`data/kept/room.js` `writeMade`), the tab gives it all back
+ * while it reads from it, in each engine's own locks and files, and reads its
+ * genes on. That only the new
  * cells are indexed for a larger share, integrity, identity and eviction
  * are held exactly by `tests/kept-column-index-contract.test.mjs`; that the
  * parts read before are not downloaded again, by
@@ -22,7 +25,8 @@
  * Both visits plan on the fixture's device (`helpers/device.mjs`): the link
  * and the decoding rate held, genes are read for every open cell in the
  * share's own order on each. A runner that answers late would read them for a
- * sample on one visit only (measured: 38_decisions_testing_and_hosted_runners.md):
+ * sample on one visit only (measured:
+ * 38_decisions_testing_and_hosted_runners/02_waiting_and_fixed_device.md):
  * every value of both visits is its cell's (each checked against the fixture's
  * own formula), and what differs is which cells were read and where they
  * stand, which the spec compares position by position. A sample on the later
@@ -35,7 +39,7 @@
  * specs of `persistentStorage` at once lose what they kept: this spec and
  * `kept-parts.spec.mjs` then fail ("no gene index is built again", "no byte
  * downloaded again"). Run them with `--workers=1`
- * (measured: 38_decisions_testing_and_hosted_runners.md).
+ * (measured: 38_decisions_testing_and_hosted_runners/02_waiting_and_fixed_device.md).
  */
 
 import { expect, test } from './helpers/test.mjs';
@@ -225,6 +229,8 @@ test('a later visit opening the same cells shows genes at once from the gene ind
   await chooseGene(page, 'g5');
   const firstGeneRequests = counter.requests - opened;
   const first = await geneValues(page);
+  await chooseGene(page, 'g20');
+  const twentieth = await geneValues(page);
   // The first visit indexes the matrix by gene (what a later visit must not do again).
   expect((await readActivities(page)).filter(activity => activity.kind === 'index').length).toBeGreaterThan(0);
   if (keeps) {
@@ -273,5 +279,31 @@ test('a later visit opening the same cells shows genes at once from the gene ind
   expect(indexReads, 'no read of the index').toEqual([]);
   test.info().annotations.push({ type: 'requests', description: `first visit, first gene ${firstGeneRequests}; later visit, two genes ${counter.requests - before}` });
   expect((await geneValues(page)).filter(Number.isNaN)).toEqual([]);
+
+  // Work of the person's is refused for room while anything kept of the dataset that can be made again is there.
+  const indexed = async () => (await readActivities(page)).filter(activity => activity.kind === 'index').length;
+  const left = await page.evaluate(async () => {
+    const [{ writeMade }, { keptCatalog }] = await Promise.all([import('/assets/js/data/kept/room.js'), import('/assets/js/data/kept/catalog.js')]);
+    const names = async () => {
+      const kept = [];
+      for await (const name of (await (await navigator.storage.getDirectory()).getDirectoryHandle('cellucid-transcoded')).keys()) kept.push(name);
+      return kept;
+    };
+    const before = (await names()).length;
+    await writeMade(async () => {
+      if ((await names()).length > 0) throw new DOMException('Not enough space.', 'QuotaExceededError');
+    });
+    return { before, names: await names(), records: (await keptCatalog().list()).filter(record => record.gives === true).length };
+  });
+  expect(left.before).toBeGreaterThan(0);
+  expect(left, 'the open tab gave back its index and its parts').toEqual({ before: left.before, names: [], records: 0 });
+  await chooseGene(page, 'g20');
+  expect(await geneValues(page), 'read on, exact').toEqual(twentieth);
+  const built = await indexed();
+  await chooseGene(page, 'g21');
+  await chooseGene(page, 'g22');
+  expect((await geneValues(page)).filter(Number.isNaN)).toEqual([]);
+  expect(await indexed(), 'the index is not built again at each gene').toBe(built);
+  expect(await keptIndexFiles(page), 'nor kept again in this visit').toBe(0);
   expect(errors).toEqual([]);
 });

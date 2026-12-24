@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { initHighlightSelectionTools }
@@ -22,93 +21,130 @@ import { provideStubHighlightActions, settleActions, withHighlightPage } from '.
 import { createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { getActionCatalog } from '../assets/js/app/actions/index.js';
 import { provideHighlightActions } from '../assets/js/app/ui/modules/highlight/highlight-actions.js';
-
-const MAIN_SOURCE_URL = new URL(
-  '../assets/js/app/dataset/publication.js',
-  import.meta.url
-);
+import { viewerInNode } from './helpers/viewer-in-node.mjs';
 
 // ---------------------------------------------------------------------------
-// The publication's source ownership (`app/dataset/publication.js`)
+// The publication retires the selection under way (`app/dataset/publication.js`)
 // ---------------------------------------------------------------------------
-
-function sliceSource(source, startNeedle, endNeedle) {
-  const start = source.indexOf(startNeedle);
-  assert.ok(start >= 0, `expected ${startNeedle} in the publication`);
-  const end = source.indexOf(endNeedle, start);
-  assert.ok(end > start, `expected ${endNeedle} after ${startNeedle}`);
-  return source.slice(start, end);
-}
 
 /**
- * The exact viewer methods main.js invokes to retire an unconfirmed highlight
- * selection during dataset replacement. The behavioral fixture below replays
- * this list, so a replacement path that retires nothing produces the stale
- * cross-dataset selection instead of silently passing.
+ * The publication of the runtime shown, made as the start makes it, on the
+ * real viewer and state in Node, a dataset of `cells` cells shown; the
+ * interface, the edges' owner, the analyses and the history answer nothing.
+ * `heard` holds every selection step the viewer publishes, by tool, with the
+ * number of cells shown when it was published.
  */
-function datasetReplacementRetirements(mainSource) {
-  const retirement = sliceSource(
-    mainSource,
-    'function retireInProgressHighlightSelection',
-    '\n  function '
-  );
-  const names = [
-    ...retirement.matchAll(/viewer\.(\w+)\(\)/g)
-  ].map(match => match[1]);
-  assert.ok(
-    names.length > 0,
-    'dataset replacement must retire the in-progress highlight selection'
-  );
-  return names;
+async function shownDatasetInNode(t, cells) {
+  const node = await viewerInNode(t);
+  const { createDataState } = await import('../assets/js/app/state/index.js');
+  const { createDatasetPublication } = await import('../assets/js/app/dataset/publication.js');
+  const { createLatestDatasetPublicationContinuationOwner } = await import('../assets/js/app/dataset-reload-outcome.js');
+  const state = createDataState({ viewer: node.viewer, labelLayer: node.labelLayer });
+  const silent = new Proxy({}, {
+    get: (_target, property) => (typeof property !== 'string' || property === 'then' ? undefined : () => undefined),
+  });
+  const publication = createDatasetPublication({
+    state,
+    viewer: node.viewer,
+    notifications: silent,
+    statsEl: null,
+    datasetPublicationOwner: createLatestDatasetPublicationContinuationOwner(),
+    viewerHostSource: null,
+    shownAnnDataSource: () => null,
+    initializeConnectivityControls: () => silent,
+    getUi: () => silent,
+    getDatasetHistories: () => silent,
+    getViewCarry: () => silent,
+    getViewerHostResults: () => null,
+    getComparisonModule: () => silent,
+    initializePagaOverlayControls: () => silent,
+    refreshEmptyViewer: () => {},
+  });
+  publication.commitDatasetRuntimeStage(await stagedDataset(cells));
+  const heard = [];
+  for (const [tool, method] of [
+    ['annotation', 'setSelectionStepCallback'],
+    ['lasso', 'setLassoStepCallback'],
+    ['proximity', 'setProximityStepCallback'],
+    ['knn', 'setKnnStepCallback'],
+  ]) {
+    node.viewer[method](event => heard.push({ tool, cancelled: event.cancelled === true, cellsShown: state.pointCount }));
+  }
+  return { node, state, publication, heard };
 }
 
+/** A dataset's runtime as `stageDatasetRuntime` stages it: `cells` cells, no field, gene or graph. */
+async function stagedDataset(cells) {
+  const { createInMemoryDimensionManager } = await import('../assets/js/data/dimension-manager.js');
+  const { DEFAULT_CELL_PRIORITY } = await import('../assets/js/data/cell-priority.js');
+  const positions = Float32Array.from({ length: cells * 3 }, (_, index) => Math.sin(index * 12.9898) * 0.999);
+  return {
+    runtimeKind: 'dataset',
+    baseUrl: 'anndata://staged/',
+    positions,
+    dimensionManager: createInMemoryDimensionManager({ positions, dimension: 3 }),
+    generation: {
+      identity: { id: 'staged', stats: { n_cells: cells, n_genes: 0 }, embeddings: { default_dimension: 3 } },
+      obsFields: { fields: [], n_points: cells },
+      connectivitySummary: null,
+    },
+    fieldLoader: null,
+    varFieldLoader: null,
+    cellIdentity: null,
+    cellPriority: DEFAULT_CELL_PRIORITY,
+    vectorFieldManager: null,
+    mapping: { mapping: null, candidates: null, origin: null },
+    abstractions: [],
+  };
+}
+
+/** A synthetic benchmark scene as the benchmark stages it: `cells` cells in 3D. */
+async function stagedSyntheticScene(cells) {
+  const { createInMemoryDimensionManager } = await import('../assets/js/data/dimension-manager.js');
+  const positions = Float32Array.from({ length: cells * 3 }, (_, index) => Math.cos(index * 4.1414) * 0.999);
+  return {
+    colors: new Uint8Array(cells * 4).fill(255),
+    dimensionLevel: 3,
+    dimensionManager: createInMemoryDimensionManager({ positions, dimension: 3 }),
+    positions,
+    runtimeKind: 'synthetic',
+  };
+}
+
+const SHOWN_CELLS = 40;
+const REPLACEMENT_CELLS = 12;
+
 test(
-  'every dataset runtime commit retires the in-progress highlight selection '
-  + 'before publishing replacement geometry',
-  async () => {
-    const mainSource = await readFile(MAIN_SOURCE_URL, 'utf8');
-
-    assert.deepEqual(
-      datasetReplacementRetirements(mainSource),
-      [
-        'cancelAnnotationSelection',
-        'cancelLassoSelection',
-        'cancelProximitySelection',
-        'cancelKnnSelection',
-        'cancelUnifiedSelection'
-      ]
-    );
-
-    const commits = [
-      [
-        'function publishEmptyDatasetRuntime',
-        'async function stageDatasetRuntime',
-        'state.initScene('
-      ],
-      [
-        'function commitDatasetRuntimeStage',
-        'function commitSyntheticRuntimeStage',
-        'state.initScene('
-      ],
-      [
-        'function commitSyntheticRuntimeStage',
-        'function restorePreviousRuntime',
-        'state.initSyntheticScene('
-      ]
-    ];
-    for (const [startNeedle, endNeedle, sceneNeedle] of commits) {
-      const commit = sliceSource(mainSource, startNeedle, endNeedle);
-      const retireIndex = commit.search(/retireDatasetInteractions\((?:\{ keepHistory \})?\);/);
-      const sceneIndex = commit.indexOf(sceneNeedle);
-      assert.ok(
-        retireIndex >= 0,
-        `${startNeedle} must retire the in-progress highlight selection`
+  'every dataset runtime commit retires the in-progress selection of every '
+  + 'tool while the outgoing cells are still shown',
+  async t => {
+    const commits = {
+      'the empty runtime': async publication => publication.publishEmptyDatasetRuntime(),
+      'a dataset': async publication => publication.commitDatasetRuntimeStage(await stagedDataset(REPLACEMENT_CELLS)),
+      'a synthetic scene': async publication => publication.commitSyntheticRuntimeStage(await stagedSyntheticScene(REPLACEMENT_CELLS)),
+    };
+    // One viewer a subtest: each puts the globals it installs back when it ends.
+    for (const [replacement, commit] of Object.entries(commits)) await t.test(replacement, async t => {
+      const { node, state, publication, heard } = await shownDatasetInNode(t, SHOWN_CELLS);
+      // A lasso step on the shown cells, never confirmed (the KNN and
+      // proximity tools share its candidates).
+      node.viewer.restoreLassoState(Uint32Array.of(1, 2, 3, 30), 1);
+      assert.equal(node.viewer.getUnifiedSelectionState().inProgress, true, replacement);
+      await commit(publication);
+      assert.notEqual(state.pointCount, SHOWN_CELLS, `${replacement} replaced the cells`);
+      assert.deepEqual(
+        node.viewer.getUnifiedSelectionState(),
+        { inProgress: false, stepCount: 0, candidateCount: 0, candidates: new Uint32Array(0) },
+        `${replacement}: no candidate of the outgoing dataset is left`,
       );
-      assert.ok(
-        sceneIndex > retireIndex,
-        `${startNeedle} must retire the selection before replacing geometry`
+      // Each tool's interface resets on its cancelled step, heard before the
+      // replacement's cells are published.
+      assert.deepEqual(
+        heard,
+        ['annotation', 'lasso', 'proximity', 'knn'].map(tool => ({ tool, cancelled: true, cellsShown: SHOWN_CELLS })),
+        `${replacement}: every tool's selection is cancelled on the outgoing cells`,
       );
-    }
+    });
   }
 );
 
@@ -241,7 +277,7 @@ function withDocument(documentStub, callback) {
 }
 
 /**
- * Mirrors the renderer's unified candidate set (highlight-renderer.js): one
+ * Mirrors the renderer's unified candidate set (highlight-tools.js): one
  * `_unifiedCandidateSet` and `_unifiedStepCount` shared by the lasso,
  * proximity, and KNN tools, cleared only on confirm, cancel, restore, and
  * destroy — never by `setData()`.
@@ -382,6 +418,7 @@ function createUnifiedCandidateViewer() {
     },
     setKnnEnabled() {},
     setLassoEnabled() {},
+    setLassoShape() {},
     setProximityEnabled() {},
     setSelectMode() {},
     updateHighlight() {}
@@ -479,6 +516,18 @@ const DATASET_A_CANDIDATES = Object.freeze([1, 2, 3, 4000, 4001]);
 const DATASET_B_CANDIDATES = Object.freeze([1, 2, 3, 4500]);
 
 /**
+ * What a dataset replacement makes the viewer do to a selection under way, as
+ * the first test holds it: each tool's selection is cancelled, which publishes
+ * its cancelled step, and no candidate is left.
+ */
+const DATASET_REPLACEMENT = Object.freeze([
+  'cancelAnnotationSelection',
+  'cancelLassoSelection',
+  'cancelProximitySelection',
+  'cancelKnnSelection'
+]);
+
+/**
  * Lasso step 1 on dataset A (never confirmed), dataset replacement, then one
  * lasso gesture on dataset B, confirmed (its `highlight.cells` step applied).
  */
@@ -501,7 +550,8 @@ function runCrossDatasetLassoIn(documentStub, modeDescription, viewer, state, re
     createModeButton('annotation', true),
     createModeButton('knn', false),
     createModeButton('proximity', false),
-    createModeButton('lasso', false)
+    createModeButton('lasso', false),
+    createModeButton('box', false)
   ];
 
   return withDocument(documentStub, () => {
@@ -550,11 +600,8 @@ test(
   'a lasso step started on the previous dataset cannot contribute to a '
   + 'selection on its replacement',
   async () => {
-    const retirements = datasetReplacementRetirements(
-      await readFile(MAIN_SOURCE_URL, 'utf8')
-    );
     const { state, viewer, selectionState } =
-      await runCrossDatasetLasso(retirements);
+      await runCrossDatasetLasso(DATASET_REPLACEMENT);
 
     const fresh = createHighlightSelectionState();
     fresh.activeMode = selectionState.activeMode;
@@ -600,7 +647,7 @@ test(
       viewer.restoreUnifiedState(Uint32Array.of(1, 2, 90_000), 1);
       assert.throws(
         () => viewer.confirmLassoSelection(),
-        /lasso selection cellIndices must be inside the current dataset/i
+        { code: 'cells-outside-dataset' }
       );
       assert.deepEqual(state.savedGroups, []);
     });
@@ -626,7 +673,7 @@ test(
     provideHighlightActions({ state, actions });
     await assert.rejects(
       actions.dispatch('highlight.cells', { cells: [1, 2, 3], label: 'Lasso (3 cells)', tool: 'lasso' }),
-      /does not hold exactly the cells it was made of/
+      { code: 'highlight-cells-differ' }
     );
   }
 );
@@ -638,7 +685,7 @@ test(
 test('cell index contracts are bounded by the current dataset', () => {
   assert.throws(
     () => requireCellIndices(Uint32Array.of(0, 1), 'Candidates', { allowEmpty: false }),
-    /Candidates point count must be a safe integer of at least 0/
+    { code: 'highlight-safe-integer' }
   );
   assert.throws(
     () => requireCellIndices(
@@ -646,7 +693,7 @@ test('cell index contracts are bounded by the current dataset', () => {
       'Candidates',
       { allowEmpty: false, pointCount: 5 }
     ),
-    /Candidates must be inside the current dataset of 5 cells/
+    { code: 'cells-outside-dataset' }
   );
   assert.deepEqual(
     requireCellIndices(
@@ -661,7 +708,7 @@ test('cell index contracts are bounded by the current dataset', () => {
       allowEmpty: true,
       pointCount: 0
     }),
-    /Candidates must be inside the current dataset of 0 cells/
+    { code: 'cells-outside-dataset' }
   );
 
   assert.throws(
@@ -671,7 +718,7 @@ test('cell index contracts are bounded by the current dataset', () => {
       cellCount: 2,
       steps: 1
     }, 'lasso', 5),
-    /lasso selection cellIndices must be inside the current dataset of 5 cells/
+    { code: 'cells-outside-dataset' }
   );
 
   assert.throws(
@@ -681,7 +728,7 @@ test('cell index contracts are bounded by the current dataset', () => {
       candidates: Uint32Array.of(9),
       mode: 'intersect'
     }, 'lasso', 5),
-    /lasso step candidates must be inside the current dataset of 5 cells/
+    { code: 'cells-outside-dataset' }
   );
 
   assert.throws(
@@ -691,7 +738,7 @@ test('cell index contracts are bounded by the current dataset', () => {
       candidateCount: 1,
       candidates: Uint32Array.of(9)
     }, 5),
-    /Unified highlight selection candidates must be inside the current dataset/
+    { code: 'cells-outside-dataset' }
   );
 
   const pointerEvent = {
@@ -707,14 +754,14 @@ test('cell index contracts are bounded by the current dataset', () => {
   };
   assert.throws(
     () => requireAnnotationStepEvent(pointerEvent, 5),
-    /Annotation step cellIndex must be inside the current dataset of 5 cells/
+    { code: 'highlight-cell-index' }
   );
   assert.throws(
     () => requireContinuousPreviewEvent(
       { ...pointerEvent, type: 'preview' },
       5
     ),
-    /Continuous preview cellIndex must be inside the current dataset of 5 cells/
+    { code: 'highlight-cell-index' }
   );
 
   assert.throws(
@@ -726,6 +773,6 @@ test('cell index contracts are bounded by the current dataset', () => {
       cellIndices: Uint32Array.of(0, 9),
       cellCount: 2
     }, 'Highlight group', 5),
-    /Highlight group cellIndices must be inside the current dataset of 5 cells/
+    { code: 'cells-outside-dataset' }
   );
 });

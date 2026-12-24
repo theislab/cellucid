@@ -40,6 +40,7 @@ import { byteUnshuffle } from '../io/shuffle.js';
 import { fletcher32 } from './checksum.js';
 import { Hdf5FormatError, Hdf5UnsupportedError } from './errors.js';
 import { lzfDecompress } from './lzf.js';
+import { ZarrFormatError, ZarrUnsupportedError } from '../zarr/errors.js';
 import { bloscDecode, bloscFamily } from '../zarr/codecs/blosc.js';
 import { lz4DecodeBlocks } from '../zarr/codecs/lz4.js';
 import { zstdDecompress } from '../zarr/codecs/zstd.js';
@@ -116,7 +117,7 @@ export function unsupportedFilters(filters) {
  * library accepts both, and so does this.
  */
 function verifyFletcher32(input, label) {
-  if (input.length < 4) throw new Hdf5FormatError(`${label} is too short to hold its Fletcher-32 checksum.`);
+  if (input.length < 4) throw new Hdf5FormatError('hdf5-fletcher32-short', `${label} is too short to hold its Fletcher-32 checksum.`);
   const data = input.subarray(0, input.length - 4);
   const end = input.length - 4;
   const stored = (input[end] | (input[end + 1] << 8) | (input[end + 2] << 16) | (input[end + 3] << 24)) >>> 0;
@@ -124,7 +125,7 @@ function verifyFletcher32(input, label) {
   const reversed = (((computed & 0xff) << 8) | ((computed >>> 8) & 0xff) |
     (((computed >>> 16) & 0xff) << 24) | (((computed >>> 24) & 0xff) << 16)) >>> 0;
   if (stored !== computed && stored !== reversed) {
-    throw new Hdf5FormatError(`${label} fails its Fletcher-32 checksum: the data is corrupt.`);
+    throw new Hdf5FormatError('hdf5-fletcher32', `${label} fails its Fletcher-32 checksum: the data is corrupt.`);
   }
   return data;
 }
@@ -208,7 +209,7 @@ export async function unfilter(stored, filters, mask, chunkBytes, label, choices
             ? { format: 'deflate', expectedSize: before.size, label, choices }
             : { format: 'deflate', maxSize: before.size, label, choices });
         } catch (error) {
-          if (error instanceof InflateError) throw new Hdf5FormatError(error.message, { cause: error });
+          if (error instanceof InflateError) throw new Hdf5FormatError(error.code, error.message, { cause: error });
           throw error;
         }
         break;
@@ -223,12 +224,12 @@ export async function unfilter(stored, filters, mask, chunkBytes, label, choices
       case FILTER.LZF: {
         const declared = filter.clientData[2] ?? 0;
         const size = before.exact ? before.size : declared;
-        if (!(size > 0)) throw new Hdf5FormatError(`${label}: the size of its LZF-compressed data is unknown.`);
+        if (!(size > 0)) throw new Hdf5FormatError('hdf5-lzf-size-unknown', `${label}: the size of its LZF-compressed data is unknown.`);
         if (size > before.size) {
-          throw new Hdf5FormatError(`${label} declares ${formatCountOf(size, 'byte')} of LZF-compressed data, more than the ${before.size} its chunk can hold.`);
+          throw new Hdf5FormatError('hdf5-lzf-size', `${label} declares ${formatCountOf(size, 'byte')} of LZF-compressed data, more than the ${before.size} its chunk can hold.`);
         }
         const output = lzfDecompress(bytes, size);
-        if (output === null) throw new Hdf5FormatError(`${label} could not be LZF-decompressed; the data is corrupt.`);
+        if (output === null) throw new Hdf5FormatError('hdf5-lzf-damaged', `${label} could not be LZF-decompressed; the data is corrupt.`);
         bytes = output;
         break;
       }
@@ -247,9 +248,21 @@ export async function unfilter(stored, filters, mask, chunkBytes, label, choices
     }
   }
   if (bytes.length !== chunkBytes) {
-    throw new Hdf5FormatError(`${label} holds ${formatCountOf(bytes.length, 'byte')} once decoded, not the ${chunkBytes} of a chunk.`);
+    throw new Hdf5FormatError('hdf5-chunk-size', `${label} holds ${formatCountOf(bytes.length, 'byte')} once decoded, not the ${chunkBytes} of a chunk.`);
   }
   return bytes;
+}
+
+/**
+ * What a decoder shared with the Zarr reader threw, as this reader's error.
+ * Only bytes it refused make the chunk damaged (`damaged(reason)`): a decoder
+ * that could not run (WebAssembly turned off, its module not loaded, no
+ * memory) says nothing of the file, and stays the failure it is.
+ */
+function decoderFailure(error, name, damaged) {
+  if (error instanceof ZarrFormatError) return damaged(error.message.replace(/\.$/, ''));
+  if (error instanceof ZarrUnsupportedError) return new Hdf5UnsupportedError(`filter:${name}`, error.message, { cause: error });
+  return error;
 }
 
 /**
@@ -265,12 +278,11 @@ async function decodedBy(filter, bytes, before, label, choices) {
       ? await bloscDecode(bytes, before.exact ? before.size : null, choices)
       : await zstdDecompress(bytes, before.exact ? before.size : null, { bound: before.size, choices });
     if (output.length > before.size) {
-      throw new Hdf5FormatError(`${label} decodes with the ${name} filter to ${formatCountOf(output.length, 'byte')}, more than its chunk holds.`);
+      throw new Hdf5FormatError('hdf5-filter-output-size', `${label} decodes with the ${name} filter to ${formatCountOf(output.length, 'byte')}, more than its chunk holds.`);
     }
     return output;
   } catch (error) {
-    if (error instanceof Hdf5FormatError) throw error;
-    throw new Hdf5FormatError(`${label} could not be decompressed with the ${name} filter: ${error?.message ?? error}`, { cause: error });
+    throw decoderFailure(error, name, reason => new Hdf5FormatError('hdf5-filter-damaged', `${label} could not be decompressed with the ${name} filter: ${reason}.`, { cause: error }));
   }
 }
 
@@ -281,21 +293,21 @@ async function decodedBy(filter, bytes, before, label, choices) {
  * the block stored as it is when its length is the block's size.
  */
 async function hdf5Lz4Decode(bytes, before, label, choices = null) {
-  const corrupt = detail => new Hdf5FormatError(`${label} is not a valid LZ4 filter chunk: ${detail}.`);
-  if (bytes.length < 12) throw corrupt('it is shorter than its header');
+  const corrupt = (code, detail) => new Hdf5FormatError(code, `${label} is not a valid LZ4 filter chunk: ${detail}.`);
+  if (bytes.length < 12) throw corrupt('hdf5-lz4-header', 'it is shorter than its header');
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const total = view.getUint32(0) * 4294967296 + view.getUint32(4);
   const blockSize = view.getUint32(8);
-  if ((before.exact && total !== before.size) || total > before.size) throw corrupt(`it decodes to ${formatCountOf(total, 'byte')}, not its chunk's ${before.size}`);
-  if (blockSize === 0 && total > 0) throw corrupt('its block size is zero');
+  if ((before.exact && total !== before.size) || total > before.size) throw corrupt('hdf5-lz4-size', `it decodes to ${formatCountOf(total, 'byte')}, not its chunk's ${before.size}`);
+  if (blockSize === 0 && total > 0) throw corrupt('hdf5-lz4-block-size', 'its block size is zero');
   const segments = [];
   let at = 12;
   for (let start = 0; start < total; start += blockSize) {
     const size = Math.min(blockSize, total - start);
-    if (at + 4 > bytes.length) throw corrupt('a block is missing');
+    if (at + 4 > bytes.length) throw corrupt('hdf5-lz4-block-missing', 'a block is missing');
     const stored = view.getUint32(at);
     at += 4;
-    if (at + stored > bytes.length) throw corrupt('a block runs past the chunk');
+    if (at + stored > bytes.length) throw corrupt('hdf5-lz4-block-past-chunk', 'a block runs past the chunk');
     segments.push({ at, stored, start, size });
     at += stored;
   }
@@ -303,8 +315,7 @@ async function hdf5Lz4Decode(bytes, before, label, choices = null) {
     // Each block fills its bytes exactly, or the chunk is refused.
     return await lz4DecodeBlocks(bytes, segments, total, choices);
   } catch (error) {
-    if (error instanceof Hdf5FormatError) throw error;
-    throw corrupt(error?.message ?? String(error));
+    throw decoderFailure(error, 'LZ4', reason => corrupt('hdf5-lz4-damaged', reason));
   }
 }
 
@@ -325,36 +336,36 @@ async function hdf5BitshuffleDecode(bytes, filter, before, label) {
   if (!BITSHUFFLE_COMPRESSION.has(compression)) {
     throw new Hdf5UnsupportedError('filter:bitshuffle', `${label} is compressed with the bitshuffle filter's compression ${compression}, which this reader does not decode (none, LZ4 and zstd are read).`);
   }
-  if (!(elemSize > 0)) throw new Hdf5FormatError(`${label}: the bitshuffle filter names no element size.`);
+  if (!(elemSize > 0)) throw new Hdf5FormatError('hdf5-bitshuffle-element-size', `${label}: the bitshuffle filter names no element size.`);
   let size = before.size;
   if (compression !== 0) {
-    if (bytes.length < 12) throw new Hdf5FormatError(`${label} is not a valid bitshuffle chunk: it is shorter than its header.`);
+    if (bytes.length < 12) throw new Hdf5FormatError('hdf5-bitshuffle-header', `${label} is not a valid bitshuffle chunk: it is shorter than its header.`);
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     size = view.getUint32(0) * 4294967296 + view.getUint32(4);
   } else if (!before.exact) {
     size = bytes.length;
   }
   if ((before.exact && size !== before.size) || size > before.size) {
-    throw new Hdf5FormatError(`${label} is not a valid bitshuffle chunk: it decodes to ${formatCountOf(size, 'byte')}, not its chunk's ${before.size}.`);
+    throw new Hdf5FormatError('hdf5-bitshuffle-size', `${label} is not a valid bitshuffle chunk: it decodes to ${formatCountOf(size, 'byte')}, not its chunk's ${before.size}.`);
   }
   const codecs = await wasmCodecs();
   try {
     return codecs.bitshuffleChunk(bytes, size, elemSize, blockElems, compression);
   } catch (error) {
     if (!(error instanceof WasmCodecError)) throw error;
-    throw new Hdf5FormatError(`${label} is not a valid bitshuffle chunk (${BITSHUFFLE_COMPRESSION.get(compression)}): ${error.code}.`, { cause: error });
+    throw new Hdf5FormatError('hdf5-bitshuffle-damaged', `${label} is not a valid bitshuffle chunk (${BITSHUFFLE_COMPRESSION.get(compression)}): ${error.reason}.`, { cause: error });
   }
 }
 
 /**
  * A decode worker's error data as the error it was: HDF5 errors keep their
- * class, feature, offset and message.
+ * class, code, feature, offset and message.
  *
  * @param {{name: string, message: string, feature?: string, offset?: number|null}} data
  * @returns {Error}
  */
 export function reviveHdf5Error(data) {
-  if (data.name === 'Hdf5FormatError') return new Hdf5FormatError(data.message, { offset: data.offset ?? null });
+  if (data.name === 'Hdf5FormatError') return new Hdf5FormatError(data.code, data.message, { offset: data.offset ?? null });
   if (data.name === 'Hdf5UnsupportedError') return new Hdf5UnsupportedError(data.feature, data.message);
   return fromWire(data);
 }

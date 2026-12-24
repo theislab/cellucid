@@ -40,6 +40,8 @@ import { PER_VIEW_DOMAINS } from '../assets/js/app/actions/domains.js';
 import { unavailableReasonOf } from '../assets/js/app/utils/control-availability.js';
 import { noDatasetOpenTo, openADatasetTo } from '../assets/js/words/no-dataset.js';
 import { noEmbeddingTo } from '../assets/js/app/compute/no-embedding.js';
+import { until } from './helpers/until.mjs';
+import { DEFAULT_TISSUE_SETTINGS } from '../assets/js/data/tissue.js';
 
 /* ------------------------------------------------------------------ *
  * A DOM small enough to read and complete enough to drive the module. *
@@ -184,6 +186,9 @@ function installDom(t) {
   const dom = {
     controls: element(),
     keepViewBtn: button(),
+    splitByRow: element(),
+    splitBySelect: select(''),
+    splitByBtn: button(),
     clearBtn: button(),
     cameraLockBtn: button(),
     layoutModeSelect: select('grid'),
@@ -274,6 +279,14 @@ function createOwners() {
         },
       ]]),
       clearActiveField() {},
+      getActiveField: () => null,
+      // filter-manager.js `showOnlyCategory()`: one category's cells alone, in the active view.
+      shownAlone: [],
+      showOnlyCategory(field, category) {
+        this.shownAlone.push([this.activeViewId, field.key, field.categories[category]]);
+      },
+      // view-context-core.js `refreshViewLabel()`: what stands beside a view's name, said anew.
+      refreshViewLabel() {},
       // filter-manager.js `setCellVisibility()`: the cells hidden one by one.
       setCellVisibility() {},
       getAvailableDimensions() {
@@ -319,6 +332,9 @@ function createOwners() {
       getViewLayoutKey(viewId) {
         return this.dimensionManager.getViewLayout(viewId);
       },
+      getTissueSettings: () => DEFAULT_TISSUE_SETTINGS,
+      async setTissueSettings() {},
+      emit() {},
       getViewEmbeddingRef(viewId) {
         return { key: this.dimensionManager.getViewLayout(viewId), columns: null };
       },
@@ -376,6 +392,7 @@ function createOwners() {
   let focusedViewId = 'live';
   let liveViewHidden = false;
   let layoutMode = 'grid';
+  let viewFocusHandler = null;
   const snapshots = [];
   const viewerDimensions = new Map([['live', 2]]);
   const viewerLayouts = new Map([['live', 'X_umap']]);
@@ -522,7 +539,14 @@ function createOwners() {
       viewerDimensions.set(viewId, dimension);
       viewerLayouts.set(viewId, layoutKey);
     },
-    setViewFocusHandler() {},
+    setViewFocusHandler(handler) {
+      viewFocusHandler = handler;
+    },
+    // A press on a pane: viewer.js moves its own focus first, then tells.
+    pressPane(viewId) {
+      focusedViewId = viewId;
+      viewFocusHandler(viewId);
+    },
     setViewLayout(mode, activeId) {
       if (activeId !== 'live' && !snapshots.some(s => s.id === activeId)) {
         throw new RangeError(`Unknown layout view "${activeId}".`);
@@ -563,6 +587,7 @@ function mountViewControls(t, owners) {
     callbacks: {
       onActiveViewChanged: viewId => activeViewNotifications.push(viewId),
       onNavigationUiSyncRequested() {},
+      onViewNamed() {},
     },
   });
   // The actions it implements are provided while it is mounted.
@@ -611,7 +636,7 @@ test('Keep view is offered only while the live view places cells, and says why n
     controls.setPositions(positions);
     assert.equal(dom.keepViewBtn.disabled, true, positions);
     assert.equal(dom.keepViewBtn.title, title, positions);
-    await assert.rejects(getActions().dispatch('view.keep', {}), { name: 'ActionRefused', code: 'unavailable', message: refusal });
+    await assert.rejects(getActions().dispatch('view.keep', {}), { name: 'ActionRefused', code: 'no-positions', message: refusal });
   }
   assert.throws(() => controls.setPositions(false), TypeError);
   assert.equal(dom.keepViewBtn.disabled, true);
@@ -671,6 +696,10 @@ test('a cleared inventory leaves no hidden live view in the badge renderer', asy
   // The live badge's remove control hides the live view when kept views remain.
   const liveBadge = dom.badgesList.children[0];
   const liveRemove = liveBadge.children.find(child => child.className === 'split-badge-remove');
+  // Its press keeps its default, which takes the focus from a field typed in before.
+  let prevented = false;
+  liveRemove.fire('mousedown', { preventDefault() { prevented = true; } });
+  assert.equal(prevented, false);
   liveRemove.fire('click');
   await settle();
   assert.equal(
@@ -763,7 +792,7 @@ test('a row\'s × removes the view that row shows, with one, two or three kept v
       // The last open view has no ×.
       assert.deepEqual(rowsOf(dom).map(row => row.remove), names.slice(1).map(() => kept > 1));
       if (kept === 1) {
-        await assert.rejects(getActions().dispatch('view.remove', { view: 'View 1' }), /The last view cannot be removed/);
+        await assert.rejects(getActions().dispatch('view.remove', { view: 'View 1' }), { code: 'view-remove-last' });
       }
     });
     // The × of each kept row: that kept view goes, the others and the live view stay.
@@ -787,6 +816,31 @@ test('a row\'s × removes the view that row shows, with one, two or three kept v
       });
     }
   }
+});
+
+test('pressed in one go, each control is of the view it was pressed on: a pane pressed after Keep view is in focus in the end, and a row under a view being removed is still its own', async t => {
+  const owners = createOwners();
+  const { dom } = mountViewControls(t, owners);
+  dom.keepViewBtn.fire('click');
+  owners.viewer.pressPane('live');
+  await settle();
+  assert.deepEqual([owners.viewer.getSnapshotViews().length, owners.state.getActiveViewId(), owners.viewer.getFocusedViewId()], [1, 'live', 'live']);
+
+  await keepView(dom);
+  await keepView(dom);
+  // View 2 goes: the view on the row below it is View 2 then, and the one selected.
+  const button = (row, className) => dom.badgesList.children[row].children.find(child => child.className === className);
+  const [remove, select] = [button(1, 'split-badge-remove'), button(2, 'split-badge-select')];
+  remove.fire('click');
+  select.fire('click');
+  await settle();
+  assert.deepEqual([owners.viewer.getSnapshotViews().map(view => view.id), owners.state.getActiveViewId()], [['snap_2', 'snap_3'], 'snap_2']);
+  // Both rows of one view: gone with the first press, the second asks nothing and says nothing.
+  const [gone, late] = [button(1, 'split-badge-remove'), button(1, 'split-badge-select')];
+  gone.fire('click');
+  late.fire('click');
+  await settle();
+  assert.deepEqual(owners.viewer.getSnapshotViews().map(view => view.id), ['snap_3']);
 });
 
 test('a views restore raises nothing on the frames it schedules', async t => {
@@ -876,8 +930,8 @@ test('each row names what its view shows, with the coloring field under it', asy
   );
   // The pane chips on the plot carry the same number and representation.
   assert.deepEqual([...owners.viewer.titlePrefixes], [
-    ['live', '1 · UMAP 2D'],
-    ['snap_1', '2 · UMAP 2D'],
+    ['live', '1 • UMAP 2D'],
+    ['snap_1', '2 • UMAP 2D'],
   ]);
 });
 
@@ -893,14 +947,28 @@ test('a view given a name shows it in its row, on its pane chip and to the picke
   const select = row.children.find(child => child.className === 'split-badge-select');
   assert.deepEqual(select.children.map(child => [child.className, child.textContent]).slice(2), [
     ['split-badge-name', 'Late'],
-    ['split-badge-label split-badge-label-after-name', 'UMAP · 2D'],
-  ]);
+  ], 'every view shows the same: the name has the row');
   assert.equal(select.getAttribute('aria-label'), 'View 2 "Late": UMAP · 2D, colored by All cells');
   assert.equal(select.getAttribute('aria-keyshortcuts'), 'F2');
   assert.deepEqual([...owners.viewer.titlePrefixes], [
-    ['live', '1 · UMAP 2D'],
-    ['snap_1', '2 · Late · UMAP 2D'],
+    ['live', '1 • UMAP 2D'],
+    ['snap_1', '2 • Late'],
   ]);
+  // Views that differ in what they show say it, a named one after its name.
+  const { describeViewEmbedding } = owners.state;
+  owners.state.describeViewEmbedding = viewId => ({ ...describeViewEmbedding.call(owners.state, viewId), ...(viewId === 'live' ? { name: 'PCA', layoutKey: 'X_pca:0,1' } : {}) });
+  controls.renderSplitViewBadges();
+  assert.deepEqual(dom.badgesList.children[1].children.find(child => child.className === 'split-badge-select')
+    .children.slice(2).map(child => [child.className, child.textContent]), [
+    ['split-badge-name', 'Late'],
+    ['split-badge-label split-badge-label-after-name', 'UMAP · 2D'],
+  ]);
+  assert.deepEqual([...owners.viewer.titlePrefixes], [
+    ['live', '1 • PCA 2D'],
+    ['snap_1', '2 • Late • UMAP 2D'],
+  ]);
+  owners.state.describeViewEmbedding = describeViewEmbedding;
+  controls.renderSplitViewBadges();
   assert.equal(controls.describeViewPosition('snap_1'), 'View 2 "Late"');
   assert.equal(controls.describeViewPosition('live'), 'View 1');
 
@@ -910,21 +978,73 @@ test('a view given a name shows it in its row, on its pane chip and to the picke
   const focused = await actions.dispatch('view.focus', { view: 'View 2' });
   assert.deepEqual(focused.outcome, { view: 'View 2', label: 'Day 7' });
   // A name of the form "View N" is refused and changes nothing.
-  await assert.rejects(actions.dispatch('view.rename', { view: 'View 1', name: 'View 2' }), /is how views are numbered/);
+  await assert.rejects(actions.dispatch('view.rename', { view: 'View 1', name: 'View 2' }), { code: 'view-name-numbered' });
   assert.equal(owners.viewer.getViewName('live'), null);
   // Null takes it away: the row is as an unnamed view's again.
+  // Text that names no view, whatever its form, is refused with the views there are.
+  for (const view of ['View 3', 'View 0', 'live', 'Day 7']) {
+    await assert.rejects(actions.dispatch('view.focus', { view }), error => error.code === 'no-such-view'
+      && ['View 1', 'View 2'].every(open => error.message.includes(open)), view);
+  }
   await actions.dispatch('view.rename', { view: 'View 2', name: null });
   assert.equal(owners.viewer.getViewName('snap_1'), null);
   assert.deepEqual(dom.badgesList.children.map(rowText)[1], { number: '2', shows: 'UMAP · 2D', field: 'All cells', linked: false });
 
   // Keep and name in one step; a removed view's step names it.
   const kept = await actions.dispatch('view.keep', { name: 'Early' });
-  assert.deepEqual(kept.outcome, { view: 'View 3' });
+  assert.deepEqual(kept.outcome, { view: 'View 3', of: 'View 2', selected: true }, 'the selected view is the one copied, and the kept one is selected: the answer says both');
   assert.equal(owners.viewer.getViewName('snap_2'), 'Early');
-  await assert.rejects(actions.dispatch('view.keep', { name: 'View 9' }), /is how views are numbered/);
+  await assert.rejects(actions.dispatch('view.keep', { name: 'View 9' }), { code: 'view-name-numbered' });
   assert.equal(owners.viewer.getSnapshotViews().length, 2, 'a refused name keeps no view');
   const removed = await actions.dispatch('view.remove', { view: 'View 3' });
   assert.deepEqual(removed.outcome, { view: 'View 3', label: 'Early' });
+
+  // Another view than the selected one, by its number: what it shows is read while it is active, and one that cannot be kept leaves the selection.
+  await actions.dispatch('view.focus', { view: 'View 2' });
+  const payloadOf = owners.state.getSnapshotPayload;
+  const readFrom = [];
+  owners.state.getSnapshotPayload = function () { readFrom.push(this.getActiveViewId()); return payloadOf.call(this); };
+  const named = await actions.dispatch('view.keep', { view: 'View 1' });
+  assert.deepEqual([named.outcome, readFrom], [{ view: 'View 3', of: 'View 1', selected: true }, ['live']]);
+  assert.equal(owners.state.getActiveViewId(), owners.viewer.getSnapshotViews()[1].id);
+  owners.state.getSnapshotPayload = () => { throw new Error('nothing to copy'); };
+  await assert.rejects(actions.dispatch('view.keep', { view: 'View 1' }), /nothing to copy/);
+  assert.equal(owners.state.getActiveViewId(), owners.viewer.getSnapshotViews()[1].id);
+});
+
+test('Split by keeps one view for each category with cells, named by it, beside the selected view, which stays selected; all or none', async t => {
+  const owners = createOwners();
+  const { state, viewer } = owners;
+  state.categoryTransparency = Uint8Array.from([1, 1]);
+  state.obsData = { fields: [
+    { key: 'cell_type', kind: 'category', loaded: true, categories: ['T', 'B'], codes: Uint8Array.from([0, 1]) },
+    { key: 'condition', kind: 'category', loaded: true, categories: ['ctrl', 'none here', 'View 3'], codes: Uint8Array.from([2, 0]) },
+    { key: 'n_genes', kind: 'continuous', loaded: true, values: Float32Array.from([1, 2]) },
+  ] };
+  state.getFields = () => state.obsData.fields;
+  state.ensureFieldLoaded = async () => {};
+  for (const context of state.viewContexts.values()) context.obsData = state.obsData;
+  const { controls, dom } = mountViewControls(t, owners);
+  controls.updateSplitViewUI();
+  assert.deepEqual([...dom.splitBySelect.children].map(option => option.value), ['cell_type', 'condition']);
+  assert.equal(dom.splitBySelect.value, 'condition', 'the condition is offered first');
+  assert.equal(dom.splitByRow.hidden, false);
+
+  dom.splitByBtn.fire('click');
+  await until(() => dom.badgesList.children.length === 3, 'a badge for each view');
+  const views = viewer.getSnapshotViews().map(view => view.id);
+  // "View 3" alone is how views are numbered.
+  assert.deepEqual(views.map(id => viewer.getViewName(id)), ['ctrl', 'condition: View 3']);
+  assert.deepEqual(state.shownAlone, [[views[0], 'condition', 'ctrl'], [views[1], 'condition', 'View 3']]);
+  assert.equal(state.getActiveViewId(), 'live');
+  assert.equal(dom.badgesList.children.length, 3);
+
+  // One that cannot be made takes back those made before it.
+  state.showOnlyCategory = () => { if (viewer.getSnapshotViews().length === 4) throw new Error('no room'); };
+  await assert.rejects(getActions().dispatch('view.split', { field: { source: 'obs', key: 'cell_type' } }), /no room/);
+  assert.deepEqual(viewer.getSnapshotViews().map(view => view.id), views);
+  assert.equal(state.getActiveViewId(), 'live');
+  await assert.rejects(getActions().dispatch('view.split', { field: { source: 'obs', key: 'condition' }, categories: ['gone'] }), { code: 'no-such-category' });
 });
 
 test('a view kept with a branch\'s state is given it under the action\'s signal: stopped while a domain is put back, it ends as the stop says', async t => {
@@ -1038,6 +1158,7 @@ test('a keep that fails, with the controls failing to redraw after, says its fai
   owners.viewer.getSnapshotViews = () => { throw new Error('the inventory is gone'); };
   await assert.rejects(getActions().dispatch('view.keep', {}), error => {
     assert.ok(error instanceof AggregateError);
+    assert.equal(error.code, 'view-controls-not-redrawn');
     // The caller says what failed ("Keep view failed: …"); this says what followed, without "failed".
     assert.equal(error.message, 'The view controls could not be drawn again after it.');
     assert.equal(error.errors[0].message, 'unnamed is not defined');

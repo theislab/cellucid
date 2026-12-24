@@ -1,0 +1,201 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "cells": {
+        "default": "auto",
+        "oneOf": [
+          {
+            "pattern": "^(auto|all|visible|((all|visible):)?page:.+)$",
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "among": {
+                "enum": [
+                  "all",
+                  "visible"
+                ]
+              },
+              "categories": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              "field": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "field",
+              "categories"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "center": {
+        "default": "reference",
+        "enum": [
+          "reference",
+          "query"
+        ],
+        "type": "string"
+      },
+      "embedding": {
+        "default": null,
+        "oneOf": [
+          {
+            "const": false,
+            "type": "boolean"
+          },
+          {
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        ]
+      },
+      "if_exists": {
+        "default": "replace",
+        "enum": [
+          "replace",
+          "keep"
+        ],
+        "type": "string"
+      },
+      "key_added": {
+        "default": null,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "labels": {
+        "default": null,
+        "oneOf": [
+          {
+            "const": false,
+            "type": "boolean"
+          },
+          {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": [
+              "array",
+              "null"
+            ],
+            "uniqueItems": true
+          }
+        ]
+      },
+      "matrix": {
+        "default": null,
+        "pattern": "^(?:[^:]+:)?(X|raw|layer:.+)$",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "n_epochs": {
+        "default": null,
+        "minimum": 1,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "n_neighbors": {
+        "default": null,
+        "minimum": 1,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "n_pcs": {
+        "default": null,
+        "minimum": 1,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "random_state": {
+        "default": 0,
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "reference": {
+        "default": null,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "reference_cells": {
+        "default": null,
+        "exclusiveMinimum": 0,
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "reference_kind": {
+        "default": "any",
+        "enum": [
+          "any",
+          "sample",
+          "my-datasets",
+          "link"
+        ],
+        "type": "string"
+      },
+      "reference_modality": {
+        "default": null,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "reference_pcs": {
+        "default": null,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "show": {
+        "default": false,
+        "type": "boolean"
+      },
+      "weigh": {
+        "default": "uniform",
+        "enum": [
+          "uniform",
+          "membership"
+        ],
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
+  "type": "compute.ingest",
+  "version": 5
+}

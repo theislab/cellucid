@@ -113,9 +113,9 @@ export function createPublishedDatasetState({
         // A startup request that stalled ends startup on its failure
         // surface, naming the phase and URL, not as a missing sample view.
         if (error?.code === STARTUP_STALL_CODE) throw error;
-        // A whole sample view of another session format: the app and the
-        // datasets are deployed minutes apart. Nothing is wrong with the
-        // dataset, which opens on the store's own default view.
+        // A whole sample view of another session format: the datasets
+        // go live before the app that reads their new views. Nothing is wrong
+        // with the dataset, which opens on the store's own default view.
         if (isOtherSessionFormat(error)) {
           console.info('[Main] The sample view is of another session format for now:', error.message);
           // After the welcome, never on top of it (`utils/startup-sequence.js`).

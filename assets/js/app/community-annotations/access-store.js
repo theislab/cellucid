@@ -16,11 +16,11 @@ import { getGitHubAuthSession, toGitHubUserKey } from './github-auth.js';
 function assertAccessUsername(username) {
   if (username === 'local') return username;
   if (typeof username !== 'string' || !/^ghid_[1-9][0-9]*$/.test(username)) {
-    throw new Error('Annotation access user must be "local" or an exact ghid identity');
+    throw Object.assign(new Error('Annotation access user must be "local" or an exact ghid identity'), { code: 'annotation-access-user' });
   }
   const id = Number(username.slice(5));
   if (!Number.isSafeInteger(id) || id < 1 || username !== `ghid_${id}`) {
-    throw new Error('Annotation access user must be "local" or an exact ghid identity');
+    throw Object.assign(new Error('Annotation access user must be "local" or an exact ghid identity'), { code: 'annotation-access-user' });
   }
   return username;
 }
@@ -56,15 +56,15 @@ function readDevOverrideRole() {
 
 function computeRoleFromRepoInfo(repoInfo) {
   if (!repoInfo || typeof repoInfo !== 'object' || Array.isArray(repoInfo)) {
-    throw new Error('Annotation repository metadata must be an object');
+    throw Object.assign(new Error('Annotation repository metadata must be an object'), { code: 'annotation-access-repository' });
   }
   const perms = repoInfo.permissions;
   if (!perms || typeof perms !== 'object' || Array.isArray(perms)) {
-    throw new Error('Annotation repository permissions must be an object');
+    throw Object.assign(new Error('Annotation repository permissions must be an object'), { code: 'annotation-access-permissions' });
   }
   for (const key of ['maintain', 'admin']) {
     if (typeof perms[key] !== 'boolean') {
-      throw new Error(`Annotation repository permissions.${key} must be boolean`);
+      throw Object.assign(new Error(`Annotation repository permissions.${key} must be boolean`), { code: 'github-repository-permission-flag' });
     }
   }
   const isAuthor = perms.maintain || perms.admin;
@@ -92,7 +92,7 @@ class CommunityAnnotationAccessStore extends EventEmitter {
 
   setRole(nextRole) {
     if (nextRole !== 'author' && nextRole !== 'annotator' && nextRole !== 'unknown') {
-      throw new Error('Annotation access role must equal author, annotator, or unknown');
+      throw Object.assign(new Error('Annotation access role must equal author, annotator, or unknown'), { code: 'annotation-access-role' });
     }
     if (nextRole === this._role) return;
     this._role = nextRole;

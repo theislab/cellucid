@@ -20,7 +20,11 @@
  *   the controls drawn (`controls.js`), the set's mean less the controls',
  *   each a double-precision sum (the set's in its order, the controls' in
  *   var order) rounded to float32; the set's mean alone where no control is
- *   drawn. The stream holds every gene of the matrix;
+ *   drawn. The stream holds every gene of the matrix. Asked for more than
+ *   one draw (`draws`), the controls are drawn again by each of the seeds
+ *   after `seed`, and the cells' scores by each of those are handed beside
+ *   its own (`drawScore`), bit for bit what a run of that seed scores: the
+ *   stream is read as often, and each draw adds its controls' entries;
  * - **ucell**: each set gene's rank among every gene of the cell (the
  *   stream holds every gene of the matrix), `maxRank` capped at its genes.
  *
@@ -36,7 +40,7 @@
  * the set's order; the controls are added as their genes come. UCell holds a
  * cell's **ranking context** (its set values sorted, where each landed, its
  * rank counters) while every gene's entries are counted against it, so it
- * takes the cells in **parts** (`ucellPartsOf`): each row unit's rows a
+ * takes the cells in **parts** (`../pass/parts.js`): each row unit's rows a
  * part at a time, a traversal writing the part's set values, then one
  * counting every gene's entries of the part's cells. A cell's score is its
  * own entries' alone, so no byte depends on the parts. A phase reads the
@@ -44,16 +48,17 @@
  * handed what every reading phase's units read.
  *
  * The values are read as stored, or normalised to `targetSum` by each cell's
- * total (`totals`, `../expression-values.js` `cellFactor`) and log1p, as the
- * analyses read them (`transformValue`).
+ * total (`totals`) and log1p, as the analyses read them
+ * (`../pass/values.js`).
  *
  * Inputs: `scopeRow` (u32, one a pass row, or none: `../pass/stream.js`),
  * `totals` (f64, one a scope row, normalised values only), `setGenes` (i32:
  * the set's genes as positions in the stream's genes, in the set's order,
  * distinct). Outputs: `score` (f32, one a scope row: NaN where the cell has
- * no finite value of a gene it is scored by), `controls` (i32: the module
- * score's controls as positions in the stream's genes, ascending; `lengths`
- * says how many), `constant` (u8, one a set gene: 1 where mean_z left it
+ * no finite value of a gene it is scored by), `drawScore` (f32, `draws` − 1 a
+ * scope row, cell after cell: its scores by the seeds after `seed`),
+ * `controls` (i32: the module score's controls by `seed` as positions in the
+ * stream's genes, ascending; `lengths` says how many), `constant` (u8, one a set gene: 1 where mean_z left it
  * out). Summary: `cells`, `genes` (the set's genes scored), `controls`,
  * `constant`, `unscored` (cells whose score is NaN): the same however the
  * matrix is read.
@@ -62,22 +67,24 @@
  */
 
 import { formatCountOf } from '../../utils/format-units.js';
-import { cellFactor, transformValue } from '../expression-values.js';
 import { medianInPlace } from '../order-stats.js';
 import { BY_CELLS, BY_GENES } from '../pass/cuts.js';
 import { exampleCounts, firstAtOrAfter, inMemoryMatrix, passOrderOf, streamOfMatrix } from '../pass/blocks.js';
-import { CELL_GRAIN, geneRunEnd, geneRunFirst, grainEnd, grainFirst, grainsOf, rowUnitEnd, rowUnitFirst } from '../pass/grain.js';
+import { CELL_GRAIN, geneRunEnd, geneRunFirst, grainEnd, grainFirst, rowUnitEnd, rowUnitFirst } from '../pass/grain.js';
+import { partEnd, partFirst, partPlace, partsOf } from '../pass/parts.js';
 import {
   blockOf, geneRunReads, geneUnitEnd, geneUnitFirst, geneUnitReads, geneUnitsOf, grainOf, grainReads, rowUnitReads, scopeRowOf, streamBuffers, streamShape,
 } from '../pass/stream.js';
+import { FACTORS_PHASE, TRANSFORMED_ENTRY, factorsWork, passValueOf, valuesBuffers, valuesShape } from '../pass/values.js';
 import { defineProgram } from '../program.js';
 import { KernelRefusal } from '../refusal.js';
 import { addAffineValue, addMeanValue, affineMeanOf, finishAffine, finishMean, moduleScore } from '../scores/cell-scores.js';
 import {
   MOMENT_STATE_WIDTH, addMomentEntry, addSquareEntry, columnStd, momentStateCount, momentStateMean, momentStateSquares,
 } from '../scores/column-moments.js';
-import { controlsInto } from '../scores/controls.js';
+import { drawControlsInto, expressionBinsInto } from '../scores/controls.js';
 import { ucellAddEntry, ucellCellRanks, ucellRankFits, ucellSetScore, ucellSortCell } from '../scores/ucell.js';
+import { ContractError } from '../../utils/errors.js';
 
 /** The flavours, by code. */
 const SCORE_FLAVORS = Object.freeze({ mean: 0, median: 1, mean_z: 2, module: 3, ucell: 4 });
@@ -87,16 +94,13 @@ const MEAN_Z = SCORE_FLAVORS.mean_z;
 const MODULE = SCORE_FLAVORS.module;
 const UCELL = SCORE_FLAVORS.ucell;
 
-/** The values a score reads: as stored, normalised, log1p, or both. */
-const VALUES = Object.freeze({ stored: [0, 0], normalized: [1, 0], log1p: [0, 1], normalized_log1p: [1, 1] });
-
 /** Cells a by-genes row unit scores at a time (its accumulators and a median's values are this many cells'). */
 const CHUNK = CELL_GRAIN;
 
 const W = MOMENT_STATE_WIDTH;
 
-/** What an entry made in the transform costs, in entries read as stored (`work`): det-math's log1p, about four. */
-const TRANSFORMED_ENTRY = 4;
+/** The most draws of controls a run makes: a gene says which of them drew it by one bit each (`drawsOf`). */
+const DRAWS_MOST = 32;
 
 /** The bytes of a stored entry's value in the stream. */
 const STREAM_VALUE_BYTES = Float32Array.BYTES_PER_ELEMENT;
@@ -113,54 +117,42 @@ const STREAM_VALUE_BYTES = Float32Array.BYTES_PER_ELEMENT;
 const ucellCellBytes = K => 4 * K + 4 * K + 2 * 4 * (K + 1) + 4;
 
 /**
- * The parts UCell takes a matrix read by genes in, and the rows of a row
- * unit each part takes: as few parts as hold each part's ranking context
- * within the bytes of the values the stream holds of the same cells
- * (`STREAM_VALUE_BYTES` an entry), so what UCell holds of its own grows with
- * the matrix as the stream does, not with the cells times the set: on
- * handed-over buffers every member's arena holds the part's context whole.
- * Each part costs two traversals of the stream (read once where the run
- * holds it resident); every part's cells are those of one row unit's rows taken
- * `partRows` at a time, so a part's rows of a unit lie within the unit's
- * and a unit reads the same entries of a block in every part.
- *
- * @param {{n: number, entries: number, rowUnit: number}} X - The stream's integers
- * @param {number} K
- * @returns {{parts: number, partRows: number}}
+ * The bytes a part of UCell's cells may take, read by genes (`pass/parts.js`): those of the values the stream holds of
+ * the same cells, so what UCell holds of its own grows with the matrix as the stream does, not with the cells times the
+ * set. Each part costs two traversals of the stream, read once where the run holds it resident.
  */
-function ucellPartsOf({ n, entries, rowUnit }, K) {
-  const asked = Math.ceil((n * ucellCellBytes(K)) / Math.max(1, entries * STREAM_VALUE_BYTES));
-  // The rows of a row unit: its own, or every pass row where they are fewer.
-  const rows = Math.max(1, Math.min(rowUnit, n));
-  const partRows = Math.ceil(rows / Math.max(1, Math.min(rows, asked)));
-  return { parts: Math.ceil(rows / partRows), partRows };
-}
+const ucellRoom = X => X.entriesMost * STREAM_VALUE_BYTES;
 
-/** The first pass row of part `p` of row unit `u` (UCell read by genes, `ucellPartsOf`). */
-const partFirst = (S, u, p) => Math.min(rowUnitEnd(S, u), rowUnitFirst(S, u) + p * S.partRows);
+/**
+ * The first ranking context the worker holds: UCell's buffers are cut alike, `partRows` contexts a row unit
+ * (`ownedState`), so each of them starts at it (`c.from`: 0 where they are whole).
+ */
+const heldContext = c => c.from.uStored;
 
-/** Past the last pass row of part `p` of row unit `u`. */
-const partEnd = (S, u, p) => Math.min(rowUnitEnd(S, u), rowUnitFirst(S, u) + (p + 1) * S.partRows);
-
-/** Where pass row `row` of part `p` of row unit `u` holds its ranking context: its place among the unit's part rows. */
-const contextOf = (S, u, p, row) => u * S.partRows + row - rowUnitFirst(S, u) - p * S.partRows;
-
-/** The value of entry `e` of a block, of pass row `row`, in the run's values. */
-function valueOf(S, v, e, row) {
-  const y = v.val[e];
-  if (S.transform === 0) return y;
-  return transformValue(y, S.normalize === 1 ? v.rowFactor[row] : null, S.log1p === 1);
-}
-
-/** The finished score of the cell whose accumulators are at `at`, once its set's values and controls were added. */
-function finishCell(S, v, at, ctrlScaled, ctrlMissing, ctrlMissingOffset, ctrlAt) {
+/**
+ * The finished score of the cell whose accumulators are at `at`, once its set's values and controls were added; of a
+ * module score of several draws, whose controls' accumulators are at `ctrlAt` one draw after another, also its scores
+ * by the draws after the first, from `drawAt` of `cellDraws`.
+ */
+function finishCell(S, v, at, ctrlScaled, ctrlMissing, ctrlMissingOffset, ctrlAt, drawAt) {
   if (S.flavor === MEAN) return finishMean(v.acc32, v.accMissing, at, S.K);
   if (S.flavor === MEAN_Z) return finishAffine(v.accScaled, v.accMissing, v.accMissingOffset, at, v.zsum[1], v.zsum[0]);
   // module: the set's mean less the controls', each scale 1, offset 0.
   const own = finishAffine(v.accScaled, v.accMissing, v.accMissingOffset, at, S.K, 0);
-  const controls = v.zsum[2];
-  const control = controls === 0 ? NaN : affineMeanOf(ctrlScaled[ctrlAt], 0, ctrlMissingOffset[ctrlAt], controls - ctrlMissing[ctrlAt]);
-  return moduleScore(own, control, controls);
+  let score = NaN;
+  for (let d = 0; d < S.draws; d++) {
+    const controls = v.drawControls[d];
+    const held = ctrlAt + d;
+    const control = controls === 0 ? NaN : affineMeanOf(ctrlScaled[held], 0, ctrlMissingOffset[held], controls - ctrlMissing[held]);
+    if (d === 0) score = moduleScore(own, control, controls);
+    else v.cellDraws[drawAt + d - 1] = moduleScore(own, control, controls);
+  }
+  return score;
+}
+
+/** Add the value of a control of the draws `drawn` (a bit each) to a cell's accumulators at `at`, one draw after another. */
+function addControlValue(drawn, scaled, missing, missingOffset, at, value) {
+  for (let left = drawn; left !== 0; left &= left - 1) addAffineValue(scaled, missing, missingOffset, at + 31 - Math.clz32(left & -left), value, 1, 0);
 }
 
 /** Add one set value (slot `s`) to the accumulators at `at`, as the flavour adds it. */
@@ -192,19 +184,19 @@ function medianCell(S, v, at, finite, entries) {
 /** By cells: the score of row `row`, whose entries are `[from, to)` of the block. */
 function scoreRow(c, row, from, to) {
   const { S, v } = c;
-  const { minor, slotOf, rowValue, rowHas, isControl } = v;
+  const { minor, slotOf, rowValue, rowHas, drawsOf } = v;
   const K = S.K;
   clearAccumulators(v, 1);
   // Gather the set's values by slot; add the controls as the row's genes come (ascending: var order).
   for (let e = from; e < to; e++) {
     const gene = minor[e];
     const s = slotOf[gene];
-    const value = valueOf(S, v, e, row);
+    const value = passValueOf(c, e, row);
     if (s >= 0) {
       rowValue[s] = value;
       rowHas[s] = 1;
     }
-    if (S.flavor === MODULE && isControl[gene] === 1) addAffineValue(v.ctrlScaled1, v.ctrlMissing1, v.ctrlMissingOffset1, 0, value, 1, 0);
+    if (S.flavor === MODULE && drawsOf[gene] !== 0) addControlValue(drawsOf[gene], v.ctrlScaled1, v.ctrlMissing1, v.ctrlMissingOffset1, 0, value);
   }
   let score;
   if (S.flavor === UCELL) {
@@ -215,7 +207,7 @@ function scoreRow(c, row, from, to) {
       rowGreaterDiff[k] = 0;
       rowEqualDiff[k] = 0;
     }
-    for (let e = from; e < to; e++) ucellAddEntry(rowSorted, 0, K, valueOf(S, v, e, row), rowGreaterDiff, rowEqualDiff, 0);
+    for (let e = from; e < to; e++) ucellAddEntry(rowSorted, 0, K, passValueOf(c, e, row), rowGreaterDiff, rowEqualDiff, 0);
     ucellCellRanks(rowSorted, 0, K, rowGreaterDiff, rowEqualDiff, 0, S.G - (to - from), v.rankGreater, v.rankEqual);
     score = ucellSetScore(v.members, 0, K, rowSorted, 0, rowSlot, v.rankGreater, v.rankEqual, S.rankCap);
   } else if (S.flavor === MEDIAN) {
@@ -233,12 +225,14 @@ function scoreRow(c, row, from, to) {
       if (rowHas[s] === 0 || (S.flavor === MEAN_Z && v.zscore[2 * s] === 0)) continue;
       addSetValue(S, v, 0, s, rowValue[s]);
     }
-    score = finishCell(S, v, 0, v.ctrlScaled1, v.ctrlMissing1, v.ctrlMissingOffset1, 0);
+    score = finishCell(S, v, 0, v.ctrlScaled1, v.ctrlMissing1, v.ctrlMissingOffset1, 0, row * (S.draws - 1));
   }
   if (S.flavor === MODULE) {
-    v.ctrlScaled1[0] = 0;
-    v.ctrlMissing1[0] = 0;
-    v.ctrlMissingOffset1[0] = 0;
+    for (let d = 0; d < S.draws; d++) {
+      v.ctrlScaled1[d] = 0;
+      v.ctrlMissing1[d] = 0;
+      v.ctrlMissingOffset1[d] = 0;
+    }
   }
   for (let e = from; e < to; e++) {
     const s = slotOf[minor[e]];
@@ -280,45 +274,42 @@ export const GENE_SCORE = defineProgram({
     },
   },
   shape: (params, lengths, { X }) => {
-    const refuse = message => {
-      throw new TypeError(`Program 'gene-score': ${message}`);
+    const refuse = (code, message) => {
+      throw new ContractError(code, `Program 'gene-score': ${message}`);
     };
-    const { flavor, values } = params;
-    if (!Object.hasOwn(SCORE_FLAVORS, flavor)) refuse(`flavor is one of ${Object.keys(SCORE_FLAVORS).join(', ')}, not ${String(flavor)}.`);
-    if (!Object.hasOwn(VALUES, values)) refuse(`values are one of ${Object.keys(VALUES).join(', ')}, not ${String(values)}.`);
-    const [normalize, log1p] = VALUES[values];
-    if (normalize === 1 && !(params.targetSum > 0)) refuse(`normalised values need a target sum above 0, not ${String(params.targetSum)}.`);
+    const { flavor } = params;
+    if (!Object.hasOwn(SCORE_FLAVORS, flavor)) refuse('gene-score-flavor', `flavor is one of ${Object.keys(SCORE_FLAVORS).join(', ')}, not ${String(flavor)}.`);
     const code = SCORE_FLAVORS[flavor];
     // The module score's draw, and UCell's rank cap: whole numbers each flavour reads.
-    const wanted = code === MODULE ? [['ctrlSize', 1], ['nBins', 2], ['seed', 0]] : code === UCELL ? [['maxRank', 1]] : [];
+    const wanted = code === MODULE ? [['ctrlSize', 1], ['nBins', 2], ['seed', 0], ['draws', 1]] : code === UCELL ? [['maxRank', 1]] : [];
     for (const [name, least] of /** @type {Array<[string, number]>} */ (wanted)) {
-      if (!Number.isSafeInteger(params[name]) || params[name] < least) refuse(`${name} is a whole number of ${least} or more, not ${String(params[name])}.`);
+      if (!Number.isSafeInteger(params[name]) || params[name] < least) refuse('gene-score-count', `${name} is a whole number of ${least} or more, not ${String(params[name])}.`);
     }
+    const draws = code === MODULE ? params.draws : 1;
+    if (draws > DRAWS_MOST) refuse('gene-score-draws', `draws is at most ${DRAWS_MOST}, a bit a gene each, not ${draws}.`);
     const pass = streamShape(X, lengths, refuse);
     const K = lengths.setGenes;
-    if (K < 1) refuse('setGenes names the set\'s genes, one or more.');
-    if (K > X.genes) refuse(`setGenes names ${formatCountOf(K, 'gene')}, of a stream of ${X.genes}.`);
-    if (lengths.totals !== (normalize === 1 ? X.rows : 0)) refuse(`totals holds ${formatCountOf(lengths.totals, 'cell')}: ${normalize === 1 ? `one a cell (${X.rows})` : 'none, as the values are not normalised'}.`);
+    if (K < 1) refuse('gene-score-set-genes-empty', 'setGenes names the set\'s genes, one or more.');
+    if (K > X.genes) refuse('gene-score-set-genes-outside', `setGenes names ${formatCountOf(K, 'gene')}, of a stream of ${X.genes}.`);
+    const read = valuesShape(params, X, lengths, refuse);
     // Read by genes, the set's entries are held (all but UCell): as many as the stream's when it holds the set alone.
     const holds = X.orientation === BY_GENES && code !== UCELL ? 1 : 0;
     let held = 0;
     if (holds === 1) {
-      held = X.genes === K ? X.entries : params.heldEntries;
-      if (!Number.isSafeInteger(held) || held < 0) refuse(`heldEntries is how many entries the set's genes hold over the scope, a whole number, not ${String(held)}: read by genes, the set's entries are held, and the stream holds ${formatCountOf(X.genes, 'gene')} beside the set's ${K}.`);
+      held = X.genes === K ? X.entriesMost : params.heldEntries;
+      if (!Number.isSafeInteger(held) || held < 0) refuse('gene-score-held-entries', `heldEntries is the most entries the set's genes hold over the scope, a whole number, not ${String(held)}: read by genes, the set's entries are held, and the stream holds ${formatCountOf(X.genes, 'gene')} beside the set's ${K}.`);
     }
     const byGenesUcell = X.orientation === BY_GENES && code === UCELL ? 1 : 0;
-    const { parts, partRows } = byGenesUcell === 1 ? ucellPartsOf({ n: X.rows, entries: X.entries, rowUnit: X.rowUnit }, K) : { parts: 0, partRows: 0 };
+    const { parts, partRows } = byGenesUcell === 1 ? partsOf(X, ucellCellBytes(K), ucellRoom(X)) : { parts: 0, partRows: 0 };
     return {
       ...pass,
       flavor: code,
       K,
-      normalize,
-      log1p,
-      transform: normalize === 1 || log1p === 1 ? 1 : 0,
-      grains: grainsOf(X.rows),
+      ...read,
       holds,
       held,
       moments: code === MODULE || code === MEAN_Z ? 1 : 0,
+      draws,
       ucellByGenes: byGenesUcell,
       ucellParts: parts,
       partRows,
@@ -337,30 +328,29 @@ export const GENE_SCORE = defineProgram({
     const U = S.ucellByGenes;
     return {
       ...streamBuffers(S, 'X'),
-      totals: { type: 'f64', length: S.normalize * S.n, role: 'input' },
+      ...valuesBuffers(S),
       setGenes: { type: 'i32', length: S.K, role: 'input' },
       // By the stream's gene: its set slot, or −1.
       slotOf: { type: 'i32', length: S.G, role: 'state' },
       // The set's slots in its order (UCell's members).
       members: { type: 'i32', length: ucell * S.K, role: 'state' },
-      // By pass row: the cell's factor.
-      rowFactor: { type: 'f64', length: S.normalize * S.n, role: 'state' },
       // By the stream's gene: its moments over the scope (`column-moments.js`).
       moments: { type: 'f64', length: S.moments * S.G * W, role: 'state' },
-      // module: 1 at each control.
-      isControl: { type: 'u8', length: module * S.G, role: 'state' },
-      // mean_z: each slot's scale and offset (a scale of 0: a constant gene, left out); [offsetSum, genes scored, controls].
+      // module: the draws a gene is a control of, a bit each (the first is `seed`'s), and each draw's controls.
+      drawsOf: { type: 'u32', length: module * S.G, role: 'state' },
+      drawControls: { type: 'i32', length: module * S.draws, role: 'state' },
+      // mean_z: each slot's scale and offset (a scale of 0: a constant gene, left out); [offsetSum, genes scored].
       zscore: { type: 'f64', length: (S.flavor === MEAN_Z ? 1 : 0) * 2 * S.K, role: 'state' },
-      zsum: { type: 'f64', length: 3, role: 'state' },
+      zsum: { type: 'f64', length: 2, role: 'state' },
       // By genes: the set's entries, gene after gene in var order; each stream gene's first and count.
       heldRow: { type: 'i32', length: S.held, role: 'state' },
       heldVal: { type: 'f32', length: S.held, role: 'state' },
       heldStart: { type: 'i32', length: byGenes * (1 - ucell) * S.G, role: 'state' },
       heldCount: { type: 'i32', length: byGenes * (1 - ucell) * S.G, role: 'state' },
-      // By genes, module: each cell's controls, added in var order as their genes come.
-      ctrlScaled: ownedState('f64', S, byGenes * module, S.rowUnit),
-      ctrlMissing: ownedState('u32', S, byGenes * module, S.rowUnit),
-      ctrlMissingOffset: ownedState('f64', S, byGenes * module, S.rowUnit),
+      // By genes, module: each cell's controls, one draw after another, added in var order as their genes come.
+      ctrlScaled: ownedState('f64', S, byGenes * module, S.rowUnit * S.draws),
+      ctrlMissing: ownedState('u32', S, byGenes * module, S.rowUnit * S.draws),
+      ctrlMissingOffset: ownedState('f64', S, byGenes * module, S.rowUnit * S.draws),
       // By genes, UCell: the ranking context of a part's cells, a row unit's `partRows` of them a unit: each cell's set
       // values sorted, their slots, the rank counters and its stored entries (`ucellCellBytes`).
       uSorted: ownedState('f32', S, U, S.partRows * S.K),
@@ -368,14 +358,17 @@ export const GENE_SCORE = defineProgram({
       uGreater: ownedState('i32', S, U, S.partRows * (S.K + 1)),
       uEqual: ownedState('i32', S, U, S.partRows * (S.K + 1)),
       uStored: ownedState('u32', S, U, S.partRows),
-      // By pass row: the cell's score.
-      cellScore: { type: 'f32', length: cells, role: 'state', owned: { by: S.rowUnits, row: S.rowUnit } },
+      // By pass row: the cell's score. By genes the row units own it; by cells a block's grains write it (`rows`), so it
+      // is state there.
+      cellScore: { type: 'f32', length: cells, role: 'state', ...(byGenes === 1 ? { owned: { by: S.rowUnits, row: S.rowUnit } } : {}) },
+      // By pass row, cell after cell: its scores by the draws after the first, owned as `cellScore` is.
+      cellDraws: byGenes === 1 ? ownedState('f32', S, S.draws > 1 ? 1 : 0, S.rowUnit * (S.draws - 1)) : { type: 'f32', length: cells * (S.draws - 1), role: 'state' },
       // Scratch of a by-cells row: its set values by slot, which it holds, and the controls' accumulators.
       rowValue: { type: 'f64', length: byCells * S.K, role: 'scratch' },
       rowHas: { type: 'u8', length: byCells * S.K, role: 'scratch' },
-      ctrlScaled1: { type: 'f64', length: byCells * module, role: 'scratch' },
-      ctrlMissing1: { type: 'u32', length: byCells * module, role: 'scratch' },
-      ctrlMissingOffset1: { type: 'f64', length: byCells * module, role: 'scratch' },
+      ctrlScaled1: { type: 'f64', length: byCells * module * S.draws, role: 'scratch' },
+      ctrlMissing1: { type: 'u32', length: byCells * module * S.draws, role: 'scratch' },
+      ctrlMissingOffset1: { type: 'f64', length: byCells * module * S.draws, role: 'scratch' },
       // UCell's sort of a row (by cells) or of a cell (by genes), and a cell's ranks.
       rowKeys: { type: 'f32', length: ucell * S.K, role: 'scratch' },
       rowOrder: { type: 'i32', length: ucell * S.K, role: 'scratch' },
@@ -398,13 +391,16 @@ export const GENE_SCORE = defineProgram({
       cursor: { type: 'i32', length: byGenes * (1 - ucell) * S.K, role: 'scratch' },
       // By cells, mean_z: the means of a run of genes, for its second traversal.
       runMean: { type: 'f64', length: byCells * (S.flavor === MEAN_Z ? 1 : 0) * S.genesAUnit, role: 'scratch' },
-      // module: every gene's mean, its bin, the means sorted, a bin's members and the set's bins.
+      // module: every gene's mean, its bin, the means sorted; of a draw, 1 at each control, a bin's members, the set's bins and the controls.
       geneMean: { type: 'f64', length: module * S.G, role: 'scratch' },
       binOf: { type: 'i32', length: module * S.G, role: 'scratch' },
       sortedMeans: { type: 'f64', length: module * S.G, role: 'scratch' },
+      isControl: { type: 'u8', length: module * S.G, role: 'scratch' },
       binMembers: { type: 'i32', length: module * S.G, role: 'scratch' },
       setBins: { type: 'i32', length: module * S.K, role: 'scratch' },
+      drawn: { type: 'i32', length: module * S.G, role: 'scratch' },
       score: { type: 'f32', length: S.n, role: 'output' },
+      drawScore: { type: 'f32', length: S.n * (S.draws - 1), role: 'output' },
       controls: { type: 'i32', length: module * S.G, role: 'output' },
       constant: { type: 'u8', length: S.K, role: 'output' },
     };
@@ -434,18 +430,7 @@ export const GENE_SCORE = defineProgram({
         c.part[0] = invalid;
       },
     },
-    // Each pass row's factor (normalised values).
-    factors: {
-      units: S => S.grains,
-      scratch: [],
-      sends: (S, b) => b.rowFactor,
-      writes: (S, a, u, P, into) => into.write('rowFactor', grainFirst(S, u), grainEnd(S, u)),
-      run(c, u) {
-        const { S, params, v } = c;
-        const to = grainEnd(S, u);
-        for (let p = grainFirst(S, u); p < to; p++) v.rowFactor[p] = cellFactor(v.totals[scopeRowOf(S, v.scopeRow, p)], params.targetSum);
-      },
-    },
+    factors: FACTORS_PHASE,
     // By cells: unit u owns a run of genes and adds their entries of every row of the block to their moments (module:
     // every gene; mean_z: the set's), ascending pass row.
     sums: {
@@ -468,7 +453,7 @@ export const GENE_SCORE = defineProgram({
           for (let e = firstAtOrAfter(minor, ptr[row], end, low); e < end && minor[e] < high; e++) {
             const gene = minor[e];
             if (S.flavor === MEAN_Z && slotOf[gene] < 0) continue;
-            const value = valueOf(S, v, e, head[0] + row);
+            const value = passValueOf(c, e, head[0] + row);
             if (squares) addSquareEntry(moments, gene * W, value, runMean[gene - low]);
             else addMomentEntry(moments, gene * W, value);
           }
@@ -483,10 +468,12 @@ export const GENE_SCORE = defineProgram({
       scratch: ['rowValue', 'rowHas', 'ctrlScaled1', 'ctrlMissing1', 'ctrlMissingOffset1', 'rowKeys', 'rowOrder', 'rowSorted', 'rowSlot',
         'rowGreaterDiff', 'rowEqualDiff', 'rankGreater', 'rankEqual', 'acc32', 'accMissing', 'accScaled', 'accMissingOffset', 'chunkValues',
         'medianBuffer'],
-      sends: S => Float32Array.BYTES_PER_ELEMENT * Math.min(S.n, S.blockMajors),
+      sends: S => Float32Array.BYTES_PER_ELEMENT * S.draws * Math.min(S.n, S.blockMajors),
       writes: (S, a, u, P, into) => {
         const grain = grainOf(P.X, blockOf(S, a[0]), u);
-        if (grain >= 0) into.write('cellScore', grainFirst(S, grain), grainEnd(S, grain));
+        if (grain < 0) return;
+        into.write('cellScore', grainFirst(S, grain), grainEnd(S, grain));
+        if (S.draws > 1) into.write('cellDraws', grainFirst(S, grain) * (S.draws - 1), grainEnd(S, grain) * (S.draws - 1));
       },
       run(c, u, a) {
         const { S, v } = c;
@@ -530,10 +517,10 @@ export const GENE_SCORE = defineProgram({
           if (S.flavor === MODULE || (S.flavor === MEAN_Z && inSet)) {
             const at = gene * W;
             const { minor } = v;
-            for (let e = from; e < to; e++) addMomentEntry(moments, at, valueOf(S, v, e, minor[e]));
+            for (let e = from; e < to; e++) addMomentEntry(moments, at, passValueOf(c, e, minor[e]));
             if (S.flavor === MEAN_Z) {
               const mean = momentStateMean(moments, at, S.n);
-              for (let e = from; e < to; e++) addSquareEntry(moments, at, valueOf(S, v, e, minor[e]), mean);
+              for (let e = from; e < to; e++) addSquareEntry(moments, at, passValueOf(c, e, minor[e]), mean);
             }
           }
         }
@@ -557,7 +544,7 @@ export const GENE_SCORE = defineProgram({
         into.write('heldCount', P.X.cuts[j], P.X.cuts[j + 1]);
       },
       run(c, u, a) {
-        const { S, v } = c;
+        const { v } = c;
         const { head, ptr, minor, slotOf, heldRow, heldVal, heldStart, heldCount } = v;
         let at = a[1] | 0;
         for (let gene = head[0]; gene < head[1]; gene++) {
@@ -571,7 +558,7 @@ export const GENE_SCORE = defineProgram({
           heldCount[gene] = to - from;
           for (let e = from; e < to; e++) {
             heldRow[at] = minor[e];
-            heldVal[at++] = valueOf(S, v, e, minor[e]);
+            heldVal[at++] = passValueOf(c, e, minor[e]);
           }
         }
       },
@@ -584,7 +571,7 @@ export const GENE_SCORE = defineProgram({
       partial: 1,
       writes: (S, a, u, P, into) => {
         into.write('zscore', 0, 2 * S.K);
-        into.write('zsum', 0, 3);
+        into.write('zsum', 0, 2);
         into.write('constant', 0, S.K);
       },
       run(c) {
@@ -610,25 +597,31 @@ export const GENE_SCORE = defineProgram({
         c.part[0] = S.K - scored;
       },
     },
-    // module: every gene's mean over the scope, its bin, and the set's controls.
+    // module: every gene's mean over the scope, its bin, and the set's controls, drawn by `seed` and by each of the
+    // seeds after it that is asked for (past the last whole number of 32 bits, from 0).
     controls: {
       units: () => 1,
-      scratch: ['geneMean', 'binOf', 'sortedMeans', 'binMembers', 'setBins'],
-      sends: (S, b) => b.isControl + b.controls + b.zsum,
+      scratch: ['geneMean', 'binOf', 'sortedMeans', 'isControl', 'binMembers', 'setBins', 'drawn'],
+      sends: (S, b) => b.drawsOf + b.drawControls + b.controls,
       partial: 1,
       writes: (S, a, u, P, into) => {
-        into.write('isControl', 0, S.G);
+        into.write('drawsOf', 0, S.G);
+        into.write('drawControls', 0, S.draws);
         into.write('controls', 0, S.G);
-        into.write('zsum', 0, 3);
       },
       run(c) {
         const { S, params, v } = c;
-        const { moments, geneMean } = v;
+        const { moments, geneMean, binOf, isControl, drawsOf, drawControls, drawn } = v;
         for (let g = 0; g < S.G; g++) geneMean[g] = momentStateMean(moments, g * W, S.n);
-        const count = controlsInto(geneMean, S.G, v.setGenes, S.K, params.ctrlSize, params.nBins, params.seed, v.isControl, v.controls,
-          v.binOf, v.sortedMeans, v.binMembers, v.setBins);
-        v.zsum[2] = count;
-        c.part[0] = count;
+        expressionBinsInto(geneMean, S.G, params.nBins, binOf, v.sortedMeans);
+        for (let d = 0; d < S.draws; d++) {
+          for (let g = 0; g < S.G; g++) isControl[g] = 0;
+          const listed = d === 0 ? v.controls : drawn;
+          const count = drawControlsInto(binOf, S.G, v.setGenes, S.K, params.ctrlSize, params.seed + d, isControl, listed, v.binMembers, v.setBins);
+          drawControls[d] = count;
+          for (let k = 0; k < count; k++) drawsOf[listed[k]] |= 1 << d;
+        }
+        c.part[0] = drawControls[0];
       },
     },
     // By genes, module: row unit u adds the controls' entries of its rows, gene after gene (var order).
@@ -644,20 +637,23 @@ export const GENE_SCORE = defineProgram({
       writes: (S, a, u, P, into) => {
         const from = rowUnitFirst(S, u);
         const to = rowUnitEnd(S, u);
-        into.write('ctrlScaled', from, to);
-        into.write('ctrlMissing', from, to);
-        into.write('ctrlMissingOffset', from, to);
+        into.write('ctrlScaled', from * S.draws, to * S.draws);
+        into.write('ctrlMissing', from * S.draws, to * S.draws);
+        into.write('ctrlMissingOffset', from * S.draws, to * S.draws);
       },
       run(c, u) {
         const { S, v } = c;
-        const { head, ptr, minor, isControl, ctrlScaled, ctrlMissing, ctrlMissingOffset } = v;
+        const { head, ptr, minor, drawsOf, ctrlScaled, ctrlMissing, ctrlMissingOffset } = v;
         const from = rowUnitFirst(S, u);
         const to = rowUnitEnd(S, u);
+        // The controls' three accumulators are cut alike: the same first row.
+        const held = c.from.ctrlScaled;
         for (let gene = head[0]; gene < head[1]; gene++) {
-          if (isControl[gene] !== 1) continue;
+          const drawn = drawsOf[gene];
+          if (drawn === 0) continue;
           const low = firstAtOrAfter(minor, ptr[gene - head[0]], ptr[gene - head[0] + 1], from);
           const high = firstAtOrAfter(minor, low, ptr[gene - head[0] + 1], to);
-          for (let e = low; e < high; e++) addAffineValue(ctrlScaled, ctrlMissing, ctrlMissingOffset, minor[e], valueOf(S, v, e, minor[e]), 1, 0);
+          for (let e = low; e < high; e++) addControlValue(drawn, ctrlScaled, ctrlMissing, ctrlMissingOffset, minor[e] * S.draws - held, passValueOf(c, e, minor[e]));
         }
       },
     },
@@ -681,14 +677,14 @@ export const GENE_SCORE = defineProgram({
         const p = a[1];
         const first = partFirst(S, u, p);
         const end = partEnd(S, u, p);
-        const offset = contextOf(S, u, p, first) - first;
+        const offset = partPlace(S, u, p, first) - first - heldContext(c);
         if (blockOf(S, a[0]) === 0) uSorted.fill(0, (first + offset) * K, (end + offset) * K);
         for (let gene = head[0]; gene < head[1]; gene++) {
           const s = slotOf[gene];
           if (s < 0) continue;
           const low = firstAtOrAfter(minor, ptr[gene - head[0]], ptr[gene - head[0] + 1], first);
           const high = firstAtOrAfter(minor, low, ptr[gene - head[0] + 1], end);
-          for (let e = low; e < high; e++) uSorted[(minor[e] + offset) * K + s] = valueOf(S, v, e, minor[e]);
+          for (let e = low; e < high; e++) uSorted[(minor[e] + offset) * K + s] = passValueOf(c, e, minor[e]);
         }
       },
     },
@@ -711,8 +707,8 @@ export const GENE_SCORE = defineProgram({
         const { uSorted, uSlot, uGreater, uEqual, uStored, rowKeys, rowOrder } = v;
         const K = S.K;
         const p = a[0];
-        const from = contextOf(S, u, p, partFirst(S, u, p));
-        const to = contextOf(S, u, p, partEnd(S, u, p));
+        const from = partPlace(S, u, p, partFirst(S, u, p)) - heldContext(c);
+        const to = partPlace(S, u, p, partEnd(S, u, p)) - heldContext(c);
         for (let cell = from; cell < to; cell++) {
           for (let s = 0; s < K; s++) rowKeys[s] = uSorted[cell * K + s];
           ucellSortCell(rowKeys, 0, K, rowOrder, uSorted, uSlot, cell * K);
@@ -745,14 +741,14 @@ export const GENE_SCORE = defineProgram({
         const p = a[1];
         const first = partFirst(S, u, p);
         const end = partEnd(S, u, p);
-        const offset = contextOf(S, u, p, first) - first;
+        const offset = partPlace(S, u, p, first) - first - heldContext(c);
         for (let gene = head[0]; gene < head[1]; gene++) {
           const low = firstAtOrAfter(minor, ptr[gene - head[0]], ptr[gene - head[0] + 1], first);
           const high = firstAtOrAfter(minor, low, ptr[gene - head[0] + 1], end);
           for (let e = low; e < high; e++) {
             const cell = minor[e] + offset;
             uStored[cell]++;
-            ucellAddEntry(uSorted, cell * K, K, valueOf(S, v, e, minor[e]), uGreater, uEqual, cell * (K + 1));
+            ucellAddEntry(uSorted, cell * K, K, passValueOf(c, e, minor[e]), uGreater, uEqual, cell * (K + 1));
           }
         }
       },
@@ -770,27 +766,35 @@ export const GENE_SCORE = defineProgram({
         const K = S.K;
         const p = a[0];
         const end = partEnd(S, u, p);
+        const context = heldContext(c);
+        const scored = c.from.cellScore;
         for (let row = partFirst(S, u, p); row < end; row++) {
-          const cell = contextOf(S, u, p, row);
+          const cell = partPlace(S, u, p, row) - context;
           ucellCellRanks(uSorted, cell * K, K, uGreater, uEqual, cell * (K + 1), S.G - uStored[cell], rankGreater, rankEqual);
-          cellScore[row] = ucellSetScore(members, 0, K, uSorted, cell * K, uSlot, rankGreater, rankEqual, S.rankCap);
+          cellScore[row - scored] = ucellSetScore(members, 0, K, uSorted, cell * K, uSlot, rankGreater, rankEqual, S.rankCap);
         }
       },
     },
     // By genes: row unit u scores its cells, a chunk at a time: the set's held entries in the set's order (or the
     // median of them), less the controls' mean (module).
     cells: {
-      owns: ['cellScore', 'ctrlScaled', 'ctrlMissing', 'ctrlMissingOffset'],
+      owns: ['cellScore', 'cellDraws', 'ctrlScaled', 'ctrlMissing', 'ctrlMissingOffset'],
       units: S => S.rowUnits,
       scratch: ['acc32', 'accMissing', 'accScaled', 'accMissingOffset', 'chunkValues', 'chunkFinite', 'chunkEntries', 'medianBuffer', 'cursor'],
       sends: () => 0,
-      writes: (S, a, u, P, into) => into.write('cellScore', rowUnitFirst(S, u), rowUnitEnd(S, u)),
+      writes: (S, a, u, P, into) => {
+        into.write('cellScore', rowUnitFirst(S, u), rowUnitEnd(S, u));
+        if (S.draws > 1) into.write('cellDraws', rowUnitFirst(S, u) * (S.draws - 1), rowUnitEnd(S, u) * (S.draws - 1));
+      },
       run(c, u) {
         const { S, v } = c;
         const { cellScore, setGenes, heldRow, heldVal, heldStart, heldCount, cursor } = v;
         const K = S.K;
         const from = rowUnitFirst(S, u);
         const to = rowUnitEnd(S, u);
+        const scored = c.from.cellScore;
+        const controlsHeld = c.from.ctrlScaled;
+        const drawsHeld = c.from.cellDraws;
         for (let s = 0; s < K; s++) {
           const gene = setGenes[s];
           cursor[s] = firstAtOrAfter(heldRow, heldStart[gene], heldStart[gene] + heldCount[gene], from);
@@ -825,9 +829,9 @@ export const GENE_SCORE = defineProgram({
           }
           for (let row = chunk; row < end; row++) {
             const at = row - chunk;
-            cellScore[row] = S.flavor === MEDIAN
+            cellScore[row - scored] = S.flavor === MEDIAN
               ? medianCell(S, v, at, v.chunkFinite[at], v.chunkEntries[at])
-              : finishCell(S, v, at, v.ctrlScaled, v.ctrlMissing, v.ctrlMissingOffset, row);
+              : finishCell(S, v, at, v.ctrlScaled, v.ctrlMissing, v.ctrlMissingOffset, row * S.draws - controlsHeld, row * (S.draws - 1) - drawsHeld);
           }
         }
       },
@@ -841,11 +845,14 @@ export const GENE_SCORE = defineProgram({
       writes: 'scattered',
       run(c) {
         const { S, v } = c;
-        const { scopeRow, cellScore, score } = v;
+        const { scopeRow, cellScore, cellDraws, score, drawScore } = v;
+        const more = S.draws - 1;
         let unscored = 0;
         for (let row = 0; row < S.n; row++) {
           const value = cellScore[row];
-          score[scopeRowOf(S, scopeRow, row)] = value;
+          const to = scopeRowOf(S, scopeRow, row);
+          score[to] = value;
+          for (let d = 0; d < more; d++) drawScore[to * more + d] = cellDraws[row * more + d];
           if (value !== value) unscored++;
         }
         c.part[0] = unscored;
@@ -855,7 +862,7 @@ export const GENE_SCORE = defineProgram({
   *plan(S) {
     if (S.flavor === UCELL && !ucellRankFits(S.rankCap, S.K)) throw new KernelRefusal('max-rank', { maxRank: S.rankCap, genes: S.K });
     const [invalid] = yield ['setup'];
-    if (invalid > 0) throw new TypeError(`Program 'gene-score': setGenes names ${formatCountOf(invalid, 'gene')} twice or outside the stream's ${S.G}.`);
+    if (invalid > 0) throw new ContractError('gene-score-genes', `Program 'gene-score': setGenes names ${formatCountOf(invalid, 'gene')} twice or outside the stream's ${S.G}.`);
     if (S.normalize === 1) yield ['factors'];
     let traversal = 0;
     let held = 0;
@@ -883,7 +890,7 @@ export const GENE_SCORE = defineProgram({
     } else {
       for (let j = 0; j < S.blocks; j++) {
         const [entries] = yield ['genes', j];
-        if (held + entries > S.held) throw new RangeError(`Program 'gene-score': the set's genes hold more than the ${formatCountOf(S.held, 'entry', 'entries')} heldEntries said.`);
+        if (held + entries > S.held) throw Object.assign(new RangeError(`Program 'gene-score': the set's genes hold more than the ${formatCountOf(S.held, 'entry', 'entries')} heldEntries said.`), { code: 'gene-score-entries' });
         yield ['collect', j, held, held + entries];
         held += entries;
       }
@@ -894,8 +901,11 @@ export const GENE_SCORE = defineProgram({
       }
       yield ['cells'];
     }
-    yield ['gather', 'cellScore'];
+    // By genes the scores are each row unit's own: the first worker, which places them, takes every part.
+    if (S.orientation === BY_GENES) yield ['gather', 'cellScore'];
+    if (S.orientation === BY_GENES && S.draws > 1) yield ['gather', 'cellDraws'];
     const [unscored] = yield ['place'];
+    if (unscored === S.n) throw new KernelRefusal('no-cell-scored', { genes: S.K, constant });
     return {
       summary: { cells: S.n, genes: S.K - constant, controls, constant, unscored },
       lengths: { controls },
@@ -916,36 +926,39 @@ export const GENE_SCORE = defineProgram({
     const geneMoments = holds ? S.moments * (S.flavor === MEAN_Z ? 2 : 1) : 0;
     return [
       { phase: 'setup', count: S.G + S.K, calls: 1 },
-      { phase: 'factors', count: S.normalize * S.n, calls: S.normalize },
+      factorsWork(S),
       { phase: 'sums', count: sumsTraversals * S.entries * read, calls: sumsTraversals * S.blocks },
-      { phase: 'rows', count: byCells ? S.entries * (ucell ? S.rankSteps : read) + S.n * S.K * perSlot : 0, calls: byCells ? S.blocks : 0 },
+      { phase: 'rows', count: byCells ? S.entries * (ucell ? S.rankSteps : read) + S.n * (S.K * perSlot + S.draws - 1) : 0, calls: byCells ? S.blocks : 0 },
       { phase: 'genes', count: holds ? S.G + geneMoments * S.entries * read : 0, calls: holds ? S.blocks : 0 },
-      { phase: 'collect', count: holds ? S.held * read : 0, calls: holds ? S.blocks : 0 },
+      { phase: 'collect', count: holds ? Math.min(S.held, S.entries) * read : 0, calls: holds ? S.blocks : 0 },
       { phase: 'zscores', count: S.flavor === MEAN_Z ? S.K : 0, calls: S.flavor === MEAN_Z ? 1 : 0 },
-      { phase: 'controls', count: S.flavor === MODULE ? S.G : 0, calls: S.flavor === MODULE ? 1 : 0 },
-      { phase: 'controlCells', count: !byCells && S.flavor === MODULE ? S.entries : 0, calls: !byCells && S.flavor === MODULE ? S.blocks : 0 },
+      { phase: 'controls', count: S.flavor === MODULE ? S.G * S.draws : 0, calls: S.flavor === MODULE ? 1 : 0 },
+      { phase: 'controlCells', count: !byCells && S.flavor === MODULE ? S.entries * S.draws : 0, calls: !byCells && S.flavor === MODULE ? S.blocks : 0 },
       { phase: 'ucellSet', count: byGenesUcell ? S.entries + S.ucellParts * S.G * S.rowUnits : 0, calls: byGenesUcell ? S.ucellParts * S.blocks : 0 },
       { phase: 'ucellSort', count: byGenesUcell ? S.n * S.K * S.rankSteps : 0, calls: byGenesUcell ? S.ucellParts : 0 },
       { phase: 'ucellCount', count: byGenesUcell ? S.entries * S.rankSteps + S.ucellParts * S.G * S.rowUnits : 0, calls: byGenesUcell ? S.ucellParts * S.blocks : 0 },
       { phase: 'ucellScore', count: byGenesUcell ? S.n * S.K * perSlot : 0, calls: byGenesUcell ? S.ucellParts : 0 },
-      { phase: 'cells', count: byCells || ucell ? 0 : S.held + S.n * S.K * perSlot, calls: byCells || ucell ? 0 : 1 },
-      { phase: 'place', count: S.n, calls: 1 },
-      { exchange: 'gather', buffer: 'cellScore', count: 1 },
+      { phase: 'cells', count: byCells || ucell ? 0 : Math.min(S.held, S.entries) + S.n * (S.K * perSlot + S.draws - 1), calls: byCells || ucell ? 0 : 1 },
+      { phase: 'place', count: S.n * S.draws, calls: 1 },
+      // By cells the scores are state, which no gather moves.
+      ...(byCells ? [] : [{ exchange: 'gather', buffer: 'cellScore', count: 1 }]),
+      ...(byCells || S.draws === 1 ? [] : [{ exchange: 'gather', buffer: 'cellDraws', count: 1 }]),
     ];
   },
   // One worker's nanoseconds for one count of each phase's work, until the page has run the program: measured in the
   // page in Chromium, on a matrix stored by genes, every flavour, both transports (developer doc 40, gene and cell-cycle scores); a phase of a
   // matrix read by cells (`sums`, `rows`), and those whose counts are too few to say more than a call's cost (`setup`,
-  // `zscores`), are stated from one thread in Node beside matrix-totals' phases. The first run's own rates take their
-  // place.
+  // `zscores`), are stated from one thread in Node beside matrix-totals' phases; `genes` and `controlCells`, what the
+  // PBMC and Suo took beside the other programs' phases (developer doc 40, the run queue and the price). The first
+  // run's own rates take their place.
   rates: {
-    shared: { setup: 20, factors: 75, sums: 50, rows: 11, genes: 17, collect: 11, zscores: 800, controls: 680, controlCells: 13, ucellSet: 4, ucellSort: 3.2, ucellCount: 12.9, ucellScore: 1.1, cells: 1.4, place: 3.8 },
-    handed: { setup: 20, factors: 150, sums: 110, rows: 26, genes: 29, collect: 12, zscores: 800, controls: 725, controlCells: 18, ucellSet: 16, ucellSort: 3.8, ucellCount: 16, ucellScore: 1.5, cells: 1.9, place: 4.3 },
+    shared: { setup: 20, factors: 75, sums: 50, rows: 11, genes: 31, collect: 11, zscores: 800, controls: 680, controlCells: 2.2, ucellSet: 4, ucellSort: 3.2, ucellCount: 12.9, ucellScore: 1.1, cells: 1.4, place: 3.8 },
+    handed: { setup: 20, factors: 150, sums: 110, rows: 26, genes: 79, collect: 12, zscores: 800, controls: 725, controlCells: 3.4, ucellSet: 16, ucellSort: 3.8, ucellCount: 16, ucellScore: 1.5, cells: 1.9, place: 4.3 },
   },
   examples: [
     {
-      name: 'a module score of a set out of var order: bins above and below the control size, normalised log1p values',
-      params: { flavor: 'module', values: 'normalized_log1p', targetSum: 1e4, ctrlSize: 3, nBins: 4, seed: 7, heldEntries: 140 * 4 },
+      name: 'a module score of a set out of var order by five draws: bins above and below the control size, normalised log1p values',
+      params: { flavor: 'module', values: 'normalized_log1p', targetSum: 1e4, ctrlSize: 3, nBins: 4, seed: 7, draws: 5, heldEntries: 140 * 4 },
       inputs: rng => exampleOf(rng, { rows: 140, genes: 30, density: 0.3, set: [17, 3, 25, 8], totals: true, wide: true }),
     },
     {
@@ -970,7 +983,7 @@ export const GENE_SCORE = defineProgram({
     },
     {
       name: 'a module score of one gene, as stored, no gene of its bin but itself',
-      params: { flavor: 'module', values: 'stored', ctrlSize: 50, nBins: 25, seed: 0, heldEntries: 70 },
+      params: { flavor: 'module', values: 'stored', ctrlSize: 50, nBins: 25, seed: 0, draws: 1, heldEntries: 70 },
       inputs: rng => exampleOf(rng, { rows: 70, genes: 20, density: 0.3, set: [6], wide: true }),
     },
     {
@@ -984,25 +997,20 @@ export const GENE_SCORE = defineProgram({
       inputs: rng => exampleOf(rng, { rows: 100, genes: 18, density: 0.3, set: [15, 2, 9], wide: true }),
     },
     {
-      name: 'no cell',
+      name: 'the mean of genes no cell holds',
       params: { flavor: 'mean', values: 'stored' },
-      inputs: rng => exampleOf(rng, { rows: 0, genes: 6, density: 0.5, set: [4, 1] }),
+      inputs: rng => exampleOf(rng, { rows: 12, genes: 6, density: 0, set: [4, 1] }),
     },
-    // The flavours that read their stream more than once, each on no cell: every traversal of an empty stream.
+    // The flavours that read their stream more than once: every traversal of an empty stream.
     {
-      name: 'a module score on no cell, normalised log1p values, read by a stream of every gene',
-      params: { flavor: 'module', values: 'normalized_log1p', targetSum: 1e4, ctrlSize: 2, nBins: 3, seed: 5, heldEntries: 0 },
-      inputs: rng => exampleOf(rng, { rows: 0, genes: 9, density: 0.5, set: [6, 1], totals: true, wide: true }),
-    },
-    {
-      name: 'the mean z-score on no cell',
-      params: { flavor: 'mean_z', values: 'log1p' },
-      inputs: rng => exampleOf(rng, { rows: 0, genes: 7, density: 0.5, set: [5, 0, 3] }),
+      name: 'a module score of genes no cell holds, read by a stream of every gene',
+      params: { flavor: 'module', values: 'log1p', ctrlSize: 2, nBins: 3, seed: 5, draws: 2, heldEntries: 0 },
+      inputs: rng => exampleOf(rng, { rows: 12, genes: 9, density: 0, set: [6, 1], wide: true }),
     },
     {
-      name: 'UCell on no cell, of a set among every gene',
+      name: 'UCell of a set no cell holds, among every gene',
       params: { flavor: 'ucell', values: 'stored', maxRank: 9 },
-      inputs: rng => exampleOf(rng, { rows: 0, genes: 8, density: 0.5, set: [7, 2], wide: true }),
+      inputs: rng => exampleOf(rng, { rows: 12, genes: 8, density: 0, set: [7, 2], wide: true }),
     },
   ],
 });

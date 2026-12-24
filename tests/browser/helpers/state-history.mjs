@@ -6,9 +6,33 @@
  * person, an agent or a notebook takes, and every undo puts back the real
  * state.
  */
+import { expect } from './test.mjs';
 
 /**
- * Wait for the history of the dataset shown to start (its first tracker):
+ * Record panels, windows and theme as steps (History settings › "Panels
+ * and theme", off by default) in every page `target` opens from now
+ * on: for a spec whose subject is a layout step, or the restoring of every
+ * domain. Set where the browser holds no choice of it yet, so a spec that
+ * turns the switch off keeps that across a reload.
+ *
+ * @param {import('@playwright/test').Page|import('@playwright/test').BrowserContext} target
+ */
+export function recordLayoutSteps(target) {
+  return target.addInitScript(() => {
+    const key = 'cellucid:history-settings';
+    try {
+      const stored = JSON.parse(localStorage.getItem(key) ?? '{}');
+      if (stored !== null && typeof stored === 'object' && !Object.hasOwn(stored, 'recordLayout')) {
+        localStorage.setItem(key, JSON.stringify({ ...stored, recordLayout: true }));
+      }
+    } catch {
+      // A document with no storage of its own (about:blank) keeps the default.
+    }
+  });
+}
+
+/**
+ * Wait for the history of the dataset shown to start (its first history):
  * the dataset's opening has ended, and an action is recorded from now on
  * (one taken before is applied and not recorded,
  * `app/history/dataset-history.js`). Named, it waits for the history of the
@@ -22,6 +46,40 @@ export async function waitForHistory(page, { dataset = null, timeout } = {}) {
     const history = window._cellucidHistories?.current();
     return history?.active != null && (name === null || history.dataset?.name === name);
   }, dataset, timeout === undefined ? undefined : { timeout });
+}
+
+/**
+ * Wait until this browser keeps the history shown as it is now, which is what
+ * a reload, a later visit and another tab find. `flush` alone does not say
+ * so: a storage that gives no answer in time ends the write unkept, and it is
+ * written again once the storage answers (`app/history/autosave.js`).
+ *
+ * @param {import('@playwright/test').Page} page
+ */
+export async function whenHistoryKept(page) {
+  await expect.poll(() => page.evaluate(async () => {
+    await window._cellucidHistories.flush();
+    return window._cellucidHistories.currentAutosave().notKeeping;
+  }), { message: 'why the history shown is not kept in this browser' }).toBeNull();
+}
+
+/**
+ * The saved states of this browser, once its storage says them: a list asked
+ * of a storage that gives no answer in time is refused, and comes late.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @returns {Promise<Array<{id: string, name: string, kind: 'autosave'|'named', current: boolean, steps: number}>>}
+ */
+export async function savedStatesOnceSaid(page) {
+  return page.evaluate(() => new Promise((resolve, reject) => {
+    window._cellucidHistories.savedStates.list({ late: resolve })
+      .then(resolve, error => { if (error?.code !== 'storage-silent') reject(error); });
+  }));
+}
+
+/** How many steps this browser keeps of the history shown: none before its first is written. */
+export async function stepsKept(page) {
+  return (await savedStatesOnceSaid(page)).find(state => state.current)?.steps ?? 0;
 }
 
 /**
@@ -54,24 +112,24 @@ export async function turnedCamera(page, degrees) {
 }
 
 /**
- * Every step of the open history, of each tracker, that records a change
+ * Every step of the open history, of each history, that records a change
  * made outside it (`history.js` `healOutsideChange`: a domain's value moved
- * with no action), as `<tracker>: <label>`. A spec that changes the app's
+ * with no action), as `<history>: <label>`. A spec that changes the app's
  * state only through its actions and its controls leaves none.
  */
 export async function outsideSteps(page) {
-  return page.evaluate(() => window._cellucidHistories.current().trackers()
-    .flatMap(tracker => [...tracker.steps.values()].filter(step => step.kind === 'outside').map(step => `${tracker.name}: ${step.label}`)));
+  return page.evaluate(() => window._cellucidHistories.current().histories()
+    .flatMap(history => [...history.steps.values()].filter(step => step.kind === 'outside').map(step => `${history.name}: ${step.label}`)));
 }
 
-/** The shown tracker as plain facts: head, tip, step labels and statuses by id. */
+/** The shown history as plain facts: head, tip, step labels and statuses by id. */
 export async function historyFacts(page) {
   return page.evaluate(() => {
     const history = window._cellucidHistories.current();
     const tree = history.active;
     return {
-      tracker: tree.name,
-      trackers: history.trackers().map(t => t.name),
+      history: tree.name,
+      histories: history.histories().map(t => t.name),
       head: tree.headId,
       tip: tree.branches.get(tree.activeBranch).tip,
       steps: tree.steps.size,
@@ -93,17 +151,18 @@ export async function hiddenOf(page, field) {
 /**
  * The property every action's `touches` is proved by, on the page's own
  * history: each action is applied through the page's dispatcher, what it
- * changed must be among the domains it names, undo must put every domain
+ * changed must be among the domains it names or arranges beside them, undo must put every domain
  * back exactly (the state fingerprint), and redo applies it again so the
  * next action acts on it. `steps` are `[type, params, meta?]`.
  *
- * @returns {Promise<Array<{type: string, step: boolean, refused: string|null, changed: string[], untouched: string[], differs: string[], redone: string[]}>>}
- *   per action: whether it was a step, why it was refused, the domains it changed, those it does
- *   not name, those undo did not put back, and those redo did not give again
+ * @returns {Promise<Array<{type: string, step: boolean, refused: string|null, code: string|null, changed: string[], untouched: string[], differs: string[], redone: string[]}>>}
+ *   per action: whether it was a step, why it was refused and by which rule, the domains it changed, those it does
+ *   not name nor arrange, those undo did not put back, and those redo did not give again
  */
 export async function applyUndoRedo(page, steps) {
   return page.evaluate(async list => {
     const { getActions, getStateDomains } = await import('/assets/js/app/actions/index.js');
+    const { domainsArranged } = await import('/assets/js/app/actions/domains.js');
     const { stateFingerprint, differingDomains } = await import('/assets/js/app/state/domains/fingerprint.js');
     const history = window._cellucidHistories.current();
     const domains = getStateDomains();
@@ -113,10 +172,12 @@ export async function applyUndoRedo(page, steps) {
       const before = await stateFingerprint(domains);
       let step = null;
       let refused = null;
+      let code = null;
       try {
         ({ step } = await getActions().dispatch(type, params, meta ?? {}));
       } catch (error) {
         refused = error?.message ?? String(error);
+        code = error?.code ?? null;
       }
       const after = await stateFingerprint(domains);
       const changed = differingDomains(before, after);
@@ -128,7 +189,7 @@ export async function applyUndoRedo(page, steps) {
         await history.redo();
         redone = differingDomains(after, await stateFingerprint(domains));
       }
-      out.push({ type, step: step !== null, refused, changed, untouched: changed.filter(id => !touches.includes(id)), differs, redone });
+      out.push({ type, step: step !== null, refused, code, changed, untouched: changed.filter(id => !touches.includes(id) && !domainsArranged(touches).includes(id)), differs, redone });
     }
     return out;
   }, steps);

@@ -10,6 +10,7 @@ import {
   requireMethods,
 } from './exact-contract.js';
 import { requireExactKeys } from '../../../../utils/exact-record.js';
+import { throwCombined } from '../../../../utils/errors.js';
 
 /**
  * @param {object} options
@@ -74,6 +75,13 @@ export function initHighlightSelectionSync(options) {
   });
   requireCallback(unsubscribePageChanged, 'Highlight page unsubscribe');
 
+  // Another embedding places other cells, so the summary's visible count moves with it.
+  const unsubscribeRepresentationChanged = state.on('view:representation-changed', ({ viewId }) => {
+    if (destroyed || viewId !== state.getActiveViewId()) return;
+    renderHighlightSummary();
+  });
+  requireCallback(unsubscribeRepresentationChanged, 'Highlight representation unsubscribe');
+
   const unsubscribeLodChanged = viewer.onLodChanged(event => {
     if (destroyed) return;
     requireLodChangeEvent(event);
@@ -94,6 +102,7 @@ export function initHighlightSelectionSync(options) {
       for (const unsubscribe of [
         unsubscribeHighlightChanged,
         unsubscribePageChanged,
+        unsubscribeRepresentationChanged,
         unsubscribeLodChanged
       ]) {
         try {
@@ -102,14 +111,7 @@ export function initHighlightSelectionSync(options) {
           failures.push(error);
         }
       }
-      const exactFailures = [...new Set(failures)];
-      if (exactFailures.length === 1) throw exactFailures[0];
-      if (exactFailures.length > 1) {
-        throw new AggregateError(
-          exactFailures,
-          'Highlight synchronization failed to release every subscription.'
-        );
-      }
+      throwCombined(failures, 'Highlight synchronization failed to release every subscription.');
     }
   };
 }

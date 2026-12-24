@@ -60,8 +60,9 @@ test.describe('agent chat', () => {
     // The model was sent the catalog's tools, and the tool results.
     const requests = await page.evaluate(() => window.__agentRequests);
     expect(requests).toHaveLength(2);
-    // The catalog's tools and the chat's own question with choices (`ask_person`).
-    expect(requests[0].tools).toBe(await page.evaluate(async () => (await import('/assets/js/app/actions/index.js')).getActionCatalog().list().length) + 1);
+    // The everyday tools of the catalog, not all of it, with the chat's own: its question, and the search for the others.
+    expect(requests[0].tools).toBeGreaterThan(20);
+    expect(requests[0].tools).toBeLessThan(await page.evaluate(async () => (await import('/assets/js/app/actions/index.js')).getActionCatalog().list().length) / 3);
     expect(requests[1].messages.at(-1).role).toBe('tool');
     expect(requests[1].messages.at(-1).results.map(result => [result.name, result.isError])).toEqual([['fields_list', false], ['color_by', false]]);
 
@@ -216,7 +217,7 @@ test.describe('agent chat', () => {
       await expect(card.locator('dl')).toContainText('cells.csv');
       await card.locator('.agent-confirm-deny').click();
       await expect(card).toHaveCount(0);
-      await expect.poll(() => page.evaluate(() => window.__demo.outcomes)).toEqual([{ refused: 'The person declined, so this was not done: Write a report file (Wrote cells.csv).', code: 'declined' }]);
+      await expect.poll(() => page.evaluate(() => window.__demo.outcomes)).toEqual([{ refused: 'The person declined, so this was not done: Write a report file (Wrote cells.csv).', code: 'action-declined' }]);
 
       await page.evaluate(() => { window.__ask(null); });
       // An agent outside the chat: the card offers this connection, not this chat.
@@ -382,6 +383,28 @@ test.describe('agent chat', () => {
     const bar = await page.locator('#phone-sheet-bar').boundingBox();
     const toggleBox = await toggle.boundingBox();
     expect(toggleBox.y + toggleBox.height).toBeLessThanOrEqual(bar.y);
+
+    // The smallest phone, with the settings open and the notice of what is sent unread: both share the screen, the
+    // notice from its first line, and what is cut of either scrolls.
+    await page.setViewportSize({ width: 360, height: 640 });
+    await toggle.click();
+    await expect(page.locator('#agent-chat-settings')).toBeVisible();
+    await expect(page.locator('#agent-presence .agent-notice')).toBeVisible();
+    const shared = await page.evaluate(() => {
+      const box = selector => document.querySelector(selector).getBoundingClientRect();
+      const lost = selector => { const at = document.querySelector(selector); return getComputedStyle(at).overflowY === 'auto' ? 0 : at.scrollHeight - at.clientHeight; };
+      return {
+        noticeTop: box('#agent-presence .agent-notice').top, chatTop: box('#agent-chat-panel').top, chatBottom: box('#agent-chat-panel').bottom,
+        noticeEnd: box('#agent-presence').bottom, bar: box('#phone-sheet-bar').top, lost: [lost('#agent-presence'), lost('#agent-chat-panel'), lost('#agent-chat-settings')],
+      };
+    });
+    expect(shared.noticeTop).toBeGreaterThanOrEqual(0);
+    expect(shared.noticeEnd).toBeLessThanOrEqual(shared.chatTop + 0.5);
+    expect(shared.chatBottom).toBeLessThanOrEqual(shared.bar);
+    expect(shared.lost).toEqual([0, 0, 0]);
+    await page.locator('#agent-presence .agent-notice-done').click();
+    await page.locator('#agent-chat-collapse').click();
+    await page.setViewportSize({ width: 390, height: 844 });
     await openChat(page);
     await queueReplies(page, [{ text: '| Cluster | Label | Markers |\n|---|---|---|\n| 0 | T cells | CD3E, CD3D, IL7R |\n| 1 | B cells | MS4A1, CD79A |' }]);
     await say(page, 'Annotate the clusters');

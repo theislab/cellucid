@@ -25,7 +25,7 @@
  * @module data/sources/providers/cellxgene
  */
 
-import { DataSourceError, DataSourceErrorCode, fetchWhenNotBusy, hostFaultFailure, hostFaultOfResponse } from '../../data-source.js';
+import { DataSourceError, fetchWhenNotBusy, hostFaultFailure, hostFaultOfResponse, DataSourceErrorKind } from '../../data-source.js';
 import { describeRemoteFile } from '../remote-file.js';
 import { fileFormatOfName, titleOfName } from '../../input-formats.js';
 import { cancel } from '../../../utils/abort.js';
@@ -81,8 +81,8 @@ function censusCopyOf(text) {
   return UUID.test(id) ? `census/${copy[1]}/${id}` : null;
 }
 
-function refuse(message, details) {
-  return new DataSourceError(message, DataSourceErrorCode.UNSUPPORTED, 'link', details);
+function refuse(message, code, details) {
+  return new DataSourceError(message, code, 'link', details);
 }
 
 /**
@@ -141,7 +141,7 @@ async function latestCensusRelease(signal) {
     }
     throw new DataSourceError(
       `The CELLxGENE Census release list could not be read (HTTP ${response.status}).`,
-      DataSourceErrorCode.NETWORK_ERROR,
+      'cellxgene-releases-unreadable',
       'link'
     );
   }
@@ -155,7 +155,7 @@ async function latestCensusRelease(signal) {
   if (typeof relative !== 'string' || !relative.startsWith('/') || typeof build !== 'string') {
     throw new DataSourceError(
       'The CELLxGENE Census release list has no current h5ad release.',
-      DataSourceErrorCode.INVALID_FORMAT,
+      'cellxgene-no-release',
       'link'
     );
   }
@@ -207,7 +207,7 @@ export default Object.freeze({
     if (parsed === null) {
       throw new DataSourceError(
         `"${value}" is not a CELLxGENE dataset id or link.`,
-        DataSourceErrorCode.INVALID_FORMAT,
+        'cellxgene-link-form',
         'link',
         { input: value }
       );
@@ -238,6 +238,7 @@ export default Object.freeze({
         'A CELLxGENE collection holds several datasets, and its list can only ' +
         'be read by CELLxGENE\'s own site. Open the collection, choose a ' +
         'dataset, and paste that dataset\'s "Explore" link.',
+        'cellxgene-collection',
         { collection: id }
       );
     }
@@ -246,6 +247,7 @@ export default Object.freeze({
         'This is a download link for one version of a CELLxGENE dataset, ' +
         'which only CELLxGENE\'s own site can read. Paste the dataset\'s ' +
         '"Explore" link (cellxgene.cziscience.com/e/<dataset id>.cxg/) instead.',
+        'cellxgene-version-link',
         { version: id }
       );
     }
@@ -292,14 +294,14 @@ export default Object.freeze({
       const file = await probe;
       return { title: `CELLxGENE ${id}`, file, attribution: file.attribution };
     } catch (error) {
-      if (error?.code === DataSourceErrorCode.NOT_FOUND) {
+      if (error?.kind === DataSourceErrorKind.NOT_FOUND) {
         throw new DataSourceError(
           `CELLxGENE dataset ${id} is not in the Census release ` +
           `${release.build}, the only copy a browser may read. It was ` +
           'published or updated after that release, or it is not part of the ' +
           'Census. Download its .h5ad from CELLxGENE and open the file in ' +
           'Cellucid instead.',
-          DataSourceErrorCode.NOT_FOUND,
+          'cellxgene-not-in-census',
           'link',
           { dataset: id, release: release.build }
         );

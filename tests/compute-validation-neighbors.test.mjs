@@ -19,10 +19,11 @@ import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { recipeId, recipeOf } from '../assets/js/app/compute/recipe.js';
 import { exampleLatent } from '../assets/js/numerics/programs/neighbor-exact.js';
-import { EXACT_BELOW_CELLS, RECALL_BAR } from '../assets/js/numerics/programs/neighbor-search.js';
+import { EXACT_BELOW_CELLS } from '../assets/js/numerics/programs/neighbor-search.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
 import { LATENT_KEY, elementOf, runOnLatent } from './helpers/compute-run.mjs';
 import { graphReference, unpacked, unpackedMatrix } from './helpers/numerics-fixtures.mjs';
+import { RECALL_BAR } from '../assets/js/numerics/facts/neighbor-search.js';
 
 const REFERENCE = graphReference();
 const RECORDS = JSON.parse(readFileSync(new URL('./fixtures/compute/scanpy-records.json', import.meta.url), 'utf8'));
@@ -208,6 +209,12 @@ test('neighbors: its summary is what the result holds, counted here from the mat
   assert.equal(made.summary.under_bar, made.summary.recall_mean < RECALL_BAR.mean || made.summary.recall_p01 < RECALL_BAR.firstPercentile);
   assert.equal(made.summary.under_bar, false, 'the rule\'s search of this latent is over its bar');
   assert.deepEqual(METHOD.notes(made.summary).length, 1, 'and says the cells it left out');
+  // A search short of one of its two aims names that one, and the other as met.
+  const short = (mean, hardest) => METHOD.notes({ ...made.summary, non_finite: 0, recall_mean: mean, recall_p01: hardest, under_bar: true })[0];
+  assert.match(short(0.975, 0.786), /found 97\.5% of the true neighbors on average, as it aims to, but 78\.6% in the hardest hundredth of the cells, where it aims for 80%:/);
+  assert.match(short(0.9, 0.85), /found 90\.0% of the true neighbors on average, where it aims for 95%:/);
+  assert.match(short(0.9, 0.5), /found 90\.0% .* and 50\.0% in the hardest hundredth of the cells, where it aims for 95% and 80%:/);
+  assert.match(short(0.975, null), /as it aims to, but fewer than the 80% it aims for in the hardest hundredth of the cells:/, 'one cell\'s value, withheld');
 
   // An exact search answers a recall of 1 and counts the same way.
   const few = exampleLatent(makeStream(6), 300, width);

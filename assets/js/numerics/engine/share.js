@@ -8,17 +8,21 @@
  * the one function every member assigns a call's units by, so before a block
  * is read it is known which entries each member's units will read: its share
  * is the union, over every phase that reads the stream and that the run
- * calls, of what its units read of the block (`streamSharesOf`). A phase
- * the program's work states no calls of (`../program.js` `workOf`, which a
- * plan never exceeds) reads nothing: a step summing no gene holds none of a
- * block for the phase that would. Whoever fills the stream cuts each
- * block into those shares (`cutShare`) and posts each to its member alone;
- * the member holds each share in memory of its own, the size the share is,
- * and refuses a unit whose read it does not hold (`holdsRead`), so a read
- * that does not follow from the block alone fails instead of reading what
- * is missing. A share keeps the block's form: the same majors, each with the
- * entries of it the share holds, still ascending by minor, so a unit finds
- * its entries as it would in the whole block.
+ * calls, of what its units read of the block (`streamSharesOf`). A phase the
+ * program's work states no calls of, or does not name (`../program.js`
+ * `workOf`, which a plan never exceeds), reads nothing: a step summing no
+ * gene holds none of a block for the phase that would. Whoever fills the
+ * stream cuts each block into those shares (`cutShare`) and posts each to its
+ * member alone; the member holds each share in memory of its own, the size
+ * the share is, and refuses a unit whose read it does not hold (`holdsRead`),
+ * so a read that does not follow from the block alone fails instead of
+ * reading what is missing. A share keeps the block's form. Of a sparse block:
+ * the same majors, each with the entries of it the share holds, still
+ * ascending by minor, so a unit finds its entries as it would in the whole
+ * block. Of a block of whole rows (`../program.js` `streamFormOf`): the same
+ * rows, each from the first element the member's units read to the last, so a
+ * unit finds an element by the step between rows and the first element it is
+ * handed (`UnitContext.row`, `UnitContext.from`).
  *
  * On shared memory a block is held once, in the gang's arena, and nothing
  * is cut. A stream whose phases say nothing of what their units read is
@@ -40,8 +44,9 @@
  * @module numerics/engine/share
  */
 
+import { ContractError } from '../../utils/errors.js';
 import { firstAtOrAfter } from '../pass/blocks.js';
-import { SCATTERED, UnitRead, streamFormOf, unitReadOf, unitsOf, workOf } from '../program.js';
+import { UnitRead, buffersOf, runsOnFirst, streamFormOf, unitReadOf, unitsOf, workOf } from '../program.js';
 import { assignedRuns, releasePiece } from './layout.js';
 
 /**
@@ -60,7 +65,7 @@ function weightOf(program, name, S, a, u, P) {
   if (weight === undefined) return 1;
   const value = weight(S, a, u, P);
   if (typeof value !== 'number' || !(value >= 0) || !Number.isFinite(value)) {
-    throw new TypeError(`Program '${program.id}', phase '${name}', unit ${u}: its weight is ${String(value)}, not a number of 0 or more.`);
+    throw new ContractError('program-unit-weight', `Program '${program.id}', phase '${name}', unit ${u}: its weight is ${String(value)}, not a number of 0 or more.`);
   }
   return value;
 }
@@ -70,7 +75,7 @@ function weightOf(program, name, S, a, u, P) {
  * no memory is shared, as `members + 1` bounds (worker `m` runs units
  * `[bounds[m], bounds[m + 1])`): contiguous runs of about equal weight
  * (`layout.js` `assignedRuns`), or every unit on the first worker for a call
- * whose units write scattered elements of the outputs.
+ * that runs there (`../program.js` `runsOnFirst`).
  *
  * @param {Readonly<import('../program.js').Program>} program
  * @param {string} name
@@ -143,7 +148,7 @@ export class UnitRuns {
   of(name, a) {
     const { program, S, P, members, bounds } = this;
     const units = unitsOf(program, name, S);
-    if (program.phases[name].writes === SCATTERED) {
+    if (runsOnFirst(program.phases[name])) {
       bounds.fill(units);
       bounds[0] = 0;
       return bounds;
@@ -181,7 +186,8 @@ const READS_NOTHING = -1;
  * buffers: whole (`byShare` false), or each block `j` of a traversal cut
  * into member `m`'s share, the ranges `rects[3 at[j·members + m]] …
  * rects[3 at[j·members + m + 1]]` as `[axis, from, to)` triples (axis 0:
- * majors, 1: minors; each axis's ranges ascending and apart). `copies` is
+ * majors, 1: minors; each axis's ranges ascending and apart; of a block of
+ * whole rows one minors range at most). `copies` is
  * the most copies of one block's entries the gang holds (module overview).
  * Cloneable: whoever fills the stream is posted it with the stream's wire.
  *
@@ -190,6 +196,7 @@ const READS_NOTHING = -1;
  * @property {number} members
  * @property {number} blocks - Blocks of one traversal
  * @property {number} copies
+ * @property {number} row - Elements of a row, where the blocks are whole rows; else 0
  * @property {Int32Array} at
  * @property {Int32Array} rects
  */
@@ -264,10 +271,10 @@ function joinInPlace(pairs, from, to) {
 }
 
 /**
- * The phases that read stream `stream` in a run: those of it with units,
- * but a phase the run's work states no calls of (`workOf`: a plan never
- * calls a phase more often than its work states, which a guarded run in one
- * thread holds it to, `inline.js`).
+ * The phases that read stream `stream` in a run: those of it with units
+ * that the run's work states calls of (`workOf`: a plan never calls a phase
+ * more often than its work states, nor one of a stream it does not state,
+ * which a guarded run in one thread holds it to, `inline.js`).
  *
  * @param {Readonly<import('../program.js').Program>} program
  * @param {Readonly<Record<string, number>>} S
@@ -276,8 +283,24 @@ function joinInPlace(pairs, from, to) {
  * @returns {string[]}
  */
 function streamReadersOf(program, S, params, stream) {
-  const uncalled = new Set(workOf(program, S, params).filter(({ calls }) => calls === 0).map(({ phase }) => phase));
-  return Object.keys(program.phases).filter(name => program.phases[name].stream === stream && !uncalled.has(name) && unitsOf(program, name, S) > 0);
+  const called = new Set(workOf(program, S, params).filter(({ calls }) => calls > 0).map(({ phase }) => phase));
+  return Object.keys(program.phases).filter(name => program.phases[name].stream === stream && called.has(name) && unitsOf(program, name, S) > 0);
+}
+
+/**
+ * The arguments of a call on the first block, `[0]`, and whether anything
+ * asked for the block they name. A read and a weight follow from their
+ * arguments alone, so a phase none of whose units asks which block it is
+ * reads and weighs its units alike in every block.
+ *
+ * @returns {{a: readonly number[], asked: () => boolean}}
+ */
+function firstBlockAsked() {
+  let asked = false;
+  /** @type {number[]} */
+  const a = [];
+  Object.defineProperty(a, 0, { enumerable: true, get() { asked = true; return 0; } });
+  return { a: Object.freeze(a), asked: () => asked };
 }
 
 /**
@@ -288,7 +311,11 @@ function streamReadersOf(program, S, params, stream) {
  * checks each unit it runs against its share (`holdsRead`), so a read or a
  * weight that follows anything else of a call fails there. A planner asks
  * for the shares of every step it tries, so they are made in arrays kept
- * through the blocks, none for a unit.
+ * through the blocks, none for a unit; and a phase that reads every block
+ * alike (`firstBlockAsked`: the cells' units of a matrix kept by genes, of
+ * which there are more the more cells and blocks there are) is asked of the
+ * first alone, so the work grows with the blocks and with the units, never
+ * with one times the other.
  *
  * @param {Readonly<import('../program.js').Program>} program
  * @param {Readonly<Record<string, number>>} S
@@ -300,7 +327,10 @@ function streamReadersOf(program, S, params, stream) {
  */
 export function streamSharesOf(program, S, params, streams, stream, members) {
   const blocks = streams[stream].integers.blocks;
-  if (!program.streams[stream].byShare) return { byShare: false, members, blocks, copies: members, at: new Int32Array(0), rects: new Int32Array(0) };
+  if (!program.streams[stream].byShare) return { byShare: false, members, blocks, copies: members, row: 0, at: new Int32Array(0), rects: new Int32Array(0) };
+  const { rows } = streamFormOf(buffersOf(program, S), stream);
+  const row = rows === null ? 0 : streams[stream].integers.row;
+  if (!Number.isSafeInteger(row)) throw new ContractError('share-row-length', `Program '${program.id}': stream '${stream}' is delivered by share, and its cut does not say the elements of a row (row).`);
   const P = Object.freeze(Object.fromEntries(Object.entries(streams).map(([name, run]) => [name, run.plan])));
   const readers = streamReadersOf(program, S, params, stream);
   const unitsBy = readers.map(name => unitsOf(program, name, S));
@@ -317,11 +347,47 @@ export function streamSharesOf(program, S, params, streams, stream, members) {
   const runs = new UnitRuns(program, S, P, members);
   const read = new UnitRead();
   /**
-   * A phase's split of the block: by member and axis, its joined ranges, each list after its length (`split[at]`
-   * the length, then the pairs); the splits of the block's earlier phases, so a split alike is held once.
+   * A phase's split of a call's block: by member and axis, its joined ranges, each list after its length (the length,
+   * then the pairs); null where its units read nothing of it.
+   *
+   * @param {number} phase - Of `readers`
+   * @param {readonly number[]} a - The call's arguments
+   * @returns {number[]|null}
    */
-  const split = [];
-  /** @type {number[][]} */
+  const splitOf = (phase, a) => {
+    const name = readers[phase];
+    const units = unitsBy[phase];
+    let reads = false;
+    for (let u = 0; u < units; u++) {
+      if (unitReadOf(program, name, S, a, u, P, read)) {
+        axes[u] = read.axis;
+        froms[u] = read.from;
+        tos[u] = read.to;
+        reads = true;
+      } else {
+        axes[u] = READS_NOTHING;
+      }
+    }
+    if (!reads) return null;
+    const bounds = runs.of(name, a);
+    /** @type {number[]} */
+    const split = [];
+    for (let m = 0; m < members; m++) {
+      for (let axis = MAJORS; axis <= MINORS; axis++) {
+        const length = split.length;
+        split.push(0);
+        for (let u = bounds[m]; u < bounds[m + 1]; u++) {
+          if (axes[u] === axis && tos[u] > froms[u]) split.push(froms[u], tos[u]);
+        }
+        split.length = joinInPlace(split, length + 1, split.length);
+        split[length] = split.length - length - 1;
+      }
+    }
+    return split;
+  };
+  /** The split of each phase that reads every block alike, by the phase. @type {Map<number, number[]|null>} */
+  const alike = new Map();
+  /** The splits of the block's earlier phases, so a split alike is held once. @type {number[][]} */
   const splits = [];
   /** By member and axis (`2 · m + axis`), the ranges its units read of the block, of every phase. @type {number[][]} */
   const held = Array.from({ length: 2 * members }, () => []);
@@ -329,41 +395,20 @@ export function streamSharesOf(program, S, params, streams, stream, members) {
   const across = [];
   const ends = [];
   for (let j = 0; j < blocks; j++) {
-    const a = Object.freeze([j]);
     for (const list of held) list.length = 0;
     splits.length = 0;
     let cover = 0;
     for (let phase = 0; phase < readers.length; phase++) {
-      const name = readers[phase];
-      const units = unitsBy[phase];
-      let reads = false;
-      for (let u = 0; u < units; u++) {
-        if (unitReadOf(program, name, S, a, u, P, read)) {
-          axes[u] = read.axis;
-          froms[u] = read.from;
-          tos[u] = read.to;
-          reads = true;
-        } else {
-          axes[u] = READS_NOTHING;
-        }
+      let split = alike.get(phase);
+      if (split === undefined) {
+        const first = j === 0 ? firstBlockAsked() : null;
+        split = splitOf(phase, first === null ? Object.freeze([j]) : first.a);
+        if (first?.asked() === false) alike.set(phase, split);
       }
-      if (!reads) continue;
-      const bounds = runs.of(name, a);
-      split.length = 0;
-      for (let m = 0; m < members; m++) {
-        for (let axis = MAJORS; axis <= MINORS; axis++) {
-          const length = split.length;
-          split.push(0);
-          for (let u = bounds[m]; u < bounds[m + 1]; u++) {
-            if (axes[u] === axis && tos[u] > froms[u]) split.push(froms[u], tos[u]);
-          }
-          split.length = joinInPlace(split, length + 1, split.length);
-          split[length] = split.length - length - 1;
-        }
-      }
+      if (split === null) continue;
       // Two phases that split a block alike among the members (a pass's moments and its products) are held once.
       if (splits.some(earlier => sameValues(earlier, split))) continue;
-      splits.push(split.slice());
+      splits.push(split);
       for (let axis = MAJORS; axis <= MINORS; axis++) {
         across.length = 0;
         let k = 0;
@@ -385,6 +430,29 @@ export function streamSharesOf(program, S, params, streams, stream, members) {
         }
       }
     }
+    if (rows !== null) {
+      // Whole rows: what is held of each is one range, from the first element the member's units read to the last, and
+      // its copies are counted from those ranges themselves.
+      across.length = 0;
+      for (let m = 0; m < members; m++) {
+        if (held[2 * m + MAJORS].length > 0) throw new ContractError('share-reads-majors', `Program '${program.id}': a phase's unit reads majors of stream '${stream}', whose blocks are whole rows: it says the elements of a row it reads (into.minors).`);
+        const list = held[2 * m + MINORS];
+        if (list.length > 0) {
+          let low = list[0];
+          let high = list[1];
+          for (let r = 2; r < list.length; r += 2) {
+            low = Math.min(low, list[r]);
+            high = Math.max(high, list[r + 1]);
+          }
+          if (high > row) throw Object.assign(new RangeError(`Program '${program.id}': a phase's unit reads minors up to ${high} of stream '${stream}', whose rows hold ${row}.`), { code: 'share-reads-past-row' });
+          list.length = 2;
+          list[0] = low;
+          list[1] = high;
+          across.push(low, high);
+        }
+      }
+      cover = coverOf(across, across.length, ends);
+    }
     copies = Math.max(copies, Math.min(members, cover));
     for (let m = 0; m < members; m++) {
       for (let axis = MAJORS; axis <= MINORS; axis++) {
@@ -396,7 +464,7 @@ export function streamSharesOf(program, S, params, streams, stream, members) {
     }
   }
   runs.release();
-  return { byShare: true, members, blocks, copies, at, rects: Int32Array.from(rects) };
+  return { byShare: true, members, blocks, copies, row, at, rects: Int32Array.from(rects) };
 }
 
 /** Each plan array a step's streams name, numbered once by identity: part of what keys the shares made of them. */
@@ -464,6 +532,25 @@ export function shareRects(shares, j, m) {
 }
 
 /**
+ * Point a unit's context at member `m`'s share of block `j` of a stream of
+ * whole rows: the first element of a row it holds and the step between rows,
+ * as `UnitContext.from` and `UnitContext.row` say them of part `rows`.
+ *
+ * @param {StreamShares} shares
+ * @param {number} j
+ * @param {number} m
+ * @param {string} rows - The part (`../program.js` `streamFormOf`)
+ * @param {Record<string, number>} from
+ * @param {Record<string, number>} row
+ */
+export function pointAtShare(shares, j, m, rows, from, row) {
+  const at = shares.at[j * shares.members + m];
+  const holds = shares.at[j * shares.members + m + 1] > at;
+  from[rows] = holds ? shares.rects[3 * at + 1] : 0;
+  row[rows] = holds ? shares.rects[3 * at + 2] - shares.rects[3 * at + 1] : 0;
+}
+
+/**
  * Whether member `m`'s share of block `j` holds `read`: a range of the same
  * axis covers it (nothing read is held by any share). A member asks it of
  * every unit it runs, so it walks the share's ranges where they lie and
@@ -490,15 +577,27 @@ export function holdsRead(shares, j, m, read) {
  * first entry in the share, and the end), the block's entries it keeps as
  * `[from, to)` ranges of entry positions (ascending, apart), and how many
  * that is. Entries of a major in a majors range are kept whole; of any
- * other major, those whose minor is in a minors range.
+ * other major, those whose minor is in a minors range. Of a block of whole
+ * rows of `row` elements, the share's one range of each row, and no `ptr`.
  *
  * @param {Record<string, ArrayBufferView>} block - The block's parts (`StreamBlock`), in the form of `form`
- * @param {{head: string, ptr: string, minor: string}} form - `../program.js` `streamFormOf`
+ * @param {{head: string, ptr: string|null, minor: string|null, rows: string|null}} form - `../program.js` `streamFormOf`
  * @param {Int32Array} rects - The share (`shareRects`)
- * @returns {{ptr: Int32Array, ranges: Int32Array, entries: number}}
+ * @param {number} [row] - Elements of a row of a block of whole rows (`StreamShares.row`)
+ * @returns {{ptr: Int32Array|null, ranges: Int32Array|Float64Array, entries: number}}
  */
-export function cutShare(block, form, rects) {
+export function cutShare(block, form, rects, row = 0) {
   const head = /** @type {Int32Array} */ (block[form.head]);
+  if (form.rows !== null) {
+    const rows = rects.length === 0 ? 0 : head[1] - head[0];
+    // Positions in the block, which may be past what 32 bits count.
+    const ranges = new Float64Array(2 * rows);
+    for (let r = 0; r < rows; r++) {
+      ranges[2 * r] = r * row + rects[1];
+      ranges[2 * r + 1] = r * row + rects[2];
+    }
+    return { ptr: null, ranges, entries: rows === 0 ? 0 : rows * (rects[2] - rects[1]) };
+  }
   const ptr = /** @type {Int32Array} */ (block[form.ptr]);
   const minor = /** @type {Int32Array} */ (block[form.minor]);
   const first = head[0];
@@ -545,7 +644,7 @@ export function cutShare(block, form, rects) {
  * them on, into `into` from its start, as many as it holds.
  *
  * @param {ArrayBufferView & ArrayLike<number>} values
- * @param {Int32Array} ranges
+ * @param {Int32Array|Float64Array} ranges
  * @param {number} skip
  * @param {any} into - A typed array of `values`' type
  * @returns {number} Elements copied
@@ -578,15 +677,19 @@ export function copyRanges(values, ranges, skip, into) {
  * @param {string} stream
  * @param {Record<string, any>} block
  * @param {Int32Array} rects
+ * @param {number} [row] - Elements of a row of a block of whole rows
  * @returns {Record<string, any>}
  */
-export function shareBlock(specs, stream, block, rects) {
+export function shareBlock(specs, stream, block, rects, row = 0) {
   const form = streamFormOf(specs, stream);
-  const { ptr, ranges, entries } = cutShare(block, form, rects);
+  const { ptr, ranges, entries } = cutShare(block, form, rects, row);
   const head = Int32Array.from(block[form.head]);
-  head[2] = entries;
   /** @type {Record<string, any>} */
-  const cut = { [form.head]: head, [form.ptr]: ptr };
+  const cut = { [form.head]: head };
+  if (ptr !== null) {
+    head[2] = entries;
+    cut[/** @type {string} */ (form.ptr)] = ptr;
+  }
   for (const part of form.entries) {
     const into = new specs[part].Type(entries);
     copyRanges(block[part], ranges, 0, into);
@@ -622,7 +725,7 @@ export function shareHeldBytes(shares, specs, stream, held, resident) {
   const form = streamFormOf(specs, stream);
   let entryBytes = 0;
   for (const part of form.entries) entryBytes += specs[part].bytes;
-  const majorBytes = specs[form.head].bytes + specs[form.ptr].bytes;
+  const majorBytes = specs[form.head].bytes + (form.ptr === null ? 0 : specs[form.ptr].bytes);
   const blocks = resident ? held : 2 * held;
   return Math.min(blocks * (shares.copies * entryBytes + shares.members * majorBytes), held * shares.members * (entryBytes + majorBytes));
 }

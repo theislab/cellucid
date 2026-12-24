@@ -26,9 +26,12 @@ import { notices } from '../utils/notices.js';
 import {
   configureStraightAlphaBlending,
   deleteGlObject,
+  deleteWhenLinked,
   isGlObjectAlive,
   drawPointsInSegments,
+  readLinkStatus,
   restorableTexture,
+  startLink,
 } from './gl-utils.js';
 import {
   requireDimensionLevel,
@@ -37,14 +40,18 @@ import {
   requireNumericVector,
   requireRenderContract,
   requireShaderQuality,
-  requireSnapshotAlphas,
   requireSnapshotColors,
   requireSnapshotPointData,
   requireViewId,
 } from './high-perf/renderer-contracts.js';
 import { settleCalculationNotification } from './high-perf/calculation-notifications.js';
-import { InternalError, failureDetails, failureText, joinFailure, sayFailure } from '../utils/errors.js';
-import { fromWire } from '../utils/error-wire.js';
+import {
+  ContractError,
+  InternalError,
+  failureDetails,
+  failureSentence,
+  failureText,
+} from '../utils/errors.js';
 import {
   CONTEXT_LOST_ERROR_NAME,
   cancelDeferredWebGLErrorChecks,
@@ -53,6 +60,8 @@ import {
   isContextLostError,
   requireCleanWebGLState,
   requireLiveContext,
+  settleEarlierWebGLErrors,
+  takeRefusedMemory,
 } from './gl-errors.js';
 import {
   enterOpaquePointBlending,
@@ -62,9 +71,11 @@ import {
 import { SpatialIndex } from './high-perf/spatial-index.js';
 import { StoreOrder } from './high-perf/store-order.js';
 import { RankLevels } from './high-perf/lod-levels.js';
-import { bandStartAtOrBelow } from './high-perf/draw-order.js';
-import { colorLayersOf, firstNonBinaryByte } from './alpha-visibility.js';
+import { bandStartAtOrBelow, drawsByAreas, hasMapOrder, lastDrawnOf, slotsIn } from './high-perf/draw-order.js';
+import { MapOrders } from './high-perf/map-orders.js';
+import { BENEATH_ALPHA_BYTE, cellLayerYield, colorLayersOf, firstNonBinaryByte } from './alpha-visibility.js';
 import { ReadCellIndex } from './high-perf/read-cell-index.js';
+import { GroupedCellIndex } from './high-perf/grouped-cell-index.js';
 import {
   neutralInkColor,
   readCellProbes,
@@ -77,7 +88,6 @@ import { INK_FS, INK_VS } from './ink/ink-shaders.js';
 import { inkPassWeights } from './ink/ink-weights.js';
 import { INK_POINT_UNITS, InkLook, LIVE_INK_VIEW } from './high-perf/ink-look.js';
 import { positionsForGpu } from './unplaced-positions.js';
-import { buildSpatialTreeJob, decodeSpatialTreeJobResult } from './high-perf/spatial-tree-job.js';
 import { GpuPermuter } from './high-perf/gpu-permute.js';
 import {
   POINT_STORE_SEGMENT_POINTS,
@@ -85,14 +95,10 @@ import {
   SegmentedVertexArray,
   splitRangesBySegment,
 } from './high-perf/point-store-segments.js';
-import { spatialTreeWorkerScript } from '../../workers/scripts.js';
-import { DEFAULT_CELL_PRIORITY, requireCellPriority } from '../data/cell-priority.js';
-import { startWorker } from '../workers/worker-script.js';
-import { explainWorkerFailure, noteWorkerScript } from '../workers/worker-failure.js';
+import { DEFAULT_CELL_PRIORITY, requireCellPriority, samePriority } from '../data/cell-priority.js';
 import {
   allocateLinearTexture,
   planLinearTextureFor,
-  resizedLinearPlan,
   setLinearLayoutUniform,
   writeLinearTextureItems,
   writeLinearTextureRows,
@@ -102,27 +108,29 @@ import {
   readPositionBounds,
   requirePositionArray,
 } from '../data/position-layout.js';
-import { formatBytes, formatCountOf, formatCount } from '../utils/format-units.js';
-import { realmHosts } from '../formats/io/hosts.js';
-import { upperFirst } from '../utils/text-case.js';
-
-// ============================================================================
-// CONSTANTS
-// ============================================================================
+import { formatCountOf, formatCount } from '../utils/format-units.js';
+import { SpatialTreeBuildMethods } from './high-perf/spatial-tree-builds.js';
+import { AlphaTextureMethods } from './high-perf/alpha-textures.js';
+import { requireLodBuildHeapHeadroom } from './high-perf/lod-build.js';
+import { applyMixin } from '../utils/apply-mixin.js';
 
 /**
  * Dimension threshold for disabling depth testing.
  * For 2D data (dimensionLevel <= this value), depth testing is disabled
  * to prevent draw-order artifacts when all points have the same Z.
  */
-/**
- * Positions sent to the tree worker per message, in floats (64 MiB). A
- * geometry of any size goes to the worker in slices like this, one task
- * each, so no main-thread task copies more than this and the main thread
- * never holds a second full copy.
- */
-const WORKER_POSITION_SLICE_FLOATS = 16 * 1024 * 1024;
 const DEPTH_TEST_DIMENSION_THRESHOLD = NO_DEPTH_MAX_DIMENSION;
+
+/**
+ * Points one write of `fillPreparedDataStores` holds, a scheduling choice (3 MiB of
+ * 3-D positions): a millisecond or two, so a task ends close to its deadline.
+ */
+const POSITION_PART_POINTS = 2 ** 18;
+
+/** What a store refused for memory is told as: whose it is and how large. */
+function storeRefusal(owner, pointCount, bytesPerPoint) {
+  return `${owner} could not allocate ${formatCountOf(pointCount * bytesPerPoint, 'byte')} of point storage for ${formatCountOf(pointCount, 'point')}`;
+}
 
 /**
  * Every point program the renderer links, keyed by name. Each shader quality
@@ -184,61 +192,6 @@ function createEmptyPointPrograms() {
  * `INK_POINT_UNITS`).
  */
 const POINT_UNITS = Object.freeze({ alpha: 0, slots: 1 });
-
-
-
-/**
- * Largest number of separate row regions one alpha publication may send.
- *
- * The alpha texture is a 2-D layout over a linear point index, so a change that
- * touches few points touches few rows and is worth addressing directly. A
- * change scattered across many rows is not: past this many regions the runs
- * collapse into the single range that bounds them, which costs one call and at
- * most the bytes a full upload always cost.
- */
-const MAX_ALPHA_UPLOAD_REGIONS = 32;
-
-/**
- * The row regions of an alpha texture that moved: one region per maximal run
- * of rows marked in `dirtyRows`, written into `regions` as (first row, row
- * count) pairs. Past `MAX_ALPHA_UPLOAD_REGIONS` the runs collapse into the
- * one range that bounds them.
- *
- * @param {Uint8Array} dirtyRows - 1 for a row that moved, one entry a row
- * @param {number} height - rows
- * @param {Int32Array} regions - at least `2 * height` entries
- * @returns {number} regions written
- */
-function collectAlphaUploadRegions(dirtyRows, height, regions) {
-  let regionCount = 0;
-  let runStart = -1;
-  for (let y = 0; y < height; y++) {
-    if (dirtyRows[y] === 1) {
-      if (runStart === -1) runStart = y;
-      continue;
-    }
-    if (runStart !== -1) {
-      regions[regionCount * 2] = runStart;
-      regions[regionCount * 2 + 1] = y - runStart;
-      regionCount++;
-      runStart = -1;
-    }
-  }
-  if (runStart !== -1) {
-    regions[regionCount * 2] = runStart;
-    regions[regionCount * 2 + 1] = height - runStart;
-    regionCount++;
-  }
-  if (regionCount > MAX_ALPHA_UPLOAD_REGIONS) {
-    const firstRow = regions[0];
-    const lastRowEnd =
-      regions[(regionCount - 1) * 2] + regions[(regionCount - 1) * 2 + 1];
-    regions[0] = firstRow;
-    regions[1] = lastRowEnd - firstRow;
-    regionCount = 1;
-  }
-  return regionCount;
-}
 /*
  * Point streams.
  *
@@ -314,145 +267,27 @@ const MAX_CULLED_DRAW_RANGES_MULTI_DRAW = 1024;
 const LIVE_STORE = Object.freeze({ kind: 'live' });
 /**
  * The passes of a view by the layers of its colors (`u_drawPass`,
- * `colorLayersOf`): every cell at once when all are on top; else the gray
- * beneath (1), then the colored cells (2); with cells not read, those first
- * (3), each pass a draw of its own.
+ * `colorLayersOf`), each a draw of its own: every cell at once when all are
+ * drawn as usual (0); else the cells not read (3), the gray beneath (1) and
+ * the colored cells (2), those there are.
  */
 const SINGLE_DRAW_PASS = Object.freeze([0]);
-const BENEATH_DRAW_PASSES = Object.freeze([1, 2]);
+const BENEATH_DRAW_PASS = 1;
+const COLORED_DRAW_PASS = 2;
 const UNREAD_DRAW_PASS = 3;
-const UNREAD_DRAW_PASSES = Object.freeze([UNREAD_DRAW_PASS, 1, 2]);
+const COLORED_DRAW_PASSES = Object.freeze([COLORED_DRAW_PASS]);
+const BENEATH_DRAW_PASSES = Object.freeze([BENEATH_DRAW_PASS, COLORED_DRAW_PASS]);
+const UNREAD_DRAW_PASSES = Object.freeze([UNREAD_DRAW_PASS, BENEATH_DRAW_PASS, COLORED_DRAW_PASS]);
 const UNREAD_ONLY_DRAW_PASSES = Object.freeze([UNREAD_DRAW_PASS]);
-
-
-
-
-
-
-
-
-/**
- * JS heap the level-of-detail build adds per point, over and above what the
- * loaded dataset already occupies, and the transient peak it reaches on top of
- * that.
- *
- * The retained term is the settled heap with the LOD index built less the one
- * without it, fitted from a curve of point counts measured on Chromium
- * (27_decisions_memory_model.md). The transient term is the scratch that is
- * live simultaneously during the build and enumerable from the code: three
- * `Uint32Array(pointCount)` in the ordering pass (12 B; the priority order,
- * `data/cell-priority.js`, holds at most 8 B for a dataset opened whole and
- * 16 B for a `blocks` subsample), the leaves and the geometric child chain
- * `buildNode` (`high-perf/spatial-tree.js`) holds (~8.6 B), and a margin of
- * 16 B a point (stores are gathered on the GPU, so no packing scratch of that
- * size exists).
- *
- * A build that fits its settled size but not its peak is the worst outcome
- * available: the engine neither completes nor throws, it collects a multi-GiB
- * heap indefinitely. The peak is therefore what is admitted against, not the
- * settled size.
- */
-const LOD_BUILD_RETAINED_HEAP_BYTES_PER_POINT = 27.9;
-const LOD_BUILD_TRANSIENT_HEAP_BYTES_PER_POINT = 36.6;
-const LOD_BUILD_HEAP_FIXED_BYTES = 4 * 1024 * 1024;
-
-/**
- * JS objects a level-of-detail build run in the tree worker adds to this
- * thread: only the decoded tree's nodes, about one per thousand points. The
- * rest of what comes back (the draw order, the leaves' ids) are typed arrays,
- * whose bytes live outside the JS heap and are not what `jsHeapSizeLimit`
- * bounds (Chromium accepts `ArrayBuffer`s far beyond that limit); the build's
- * scratch is the worker's. Measured in V8 per point after a collection and
- * rounded up (27_decisions_memory_model.md).
- */
-const LOD_WORKER_RESULT_HEAP_BYTES_PER_POINT = 2;
-
-/**
- * Peak JS heap a level-of-detail build adds to this thread for `pointCount`
- * points: the whole build when it runs here, the decoded result when it runs
- * in the tree worker.
- */
-function projectLodBuildHeapBytes(pointCount, inWorker = false) {
-  const perPoint = inWorker
-    ? LOD_WORKER_RESULT_HEAP_BYTES_PER_POINT
-    : LOD_BUILD_RETAINED_HEAP_BYTES_PER_POINT + LOD_BUILD_TRANSIENT_HEAP_BYTES_PER_POINT;
-  return Math.ceil(pointCount * perPoint + LOD_BUILD_HEAP_FIXED_BYTES);
-}
-
-/**
- * Refuse a level-of-detail build this tab's heap cannot finish.
- *
- * The texture ceiling above is checked the same way and for the same reason,
- * but it is not the ceiling that bites first: a device reports
- * `MAX_TEXTURE_SIZE` and the renderer can compare against it, whereas the JS
- * heap gives no error at all when it is exceeded during a build. The engine
- * simply mark-compacts a multi-GiB heap for as long as the tab is open --
- * alive, busy, no exception, no console message, nothing ever returned. An
- * unbounded hang is worse than either a clean render or a stated refusal, so
- * the count is admitted before the first allocation instead.
- *
- * The check is skipped where the engine publishes no heap limit. Only
- * Chromium exposes `performance.memory`; WebKit completes the build that
- * Chromium hangs on, and Firefox refuses it through `requireCleanWebGLState`
- * with a real WebGL error, so neither needs a projection and neither may be
- * given a fabricated limit.
- *
- * @param {number} pointCount Points the candidate index will cover.
- * @param {boolean} buildLOD Whether this build produces LOD levels.
- * @param {string} label Owner named in the refusal.
- */
-/**
- * Whether a spatial index has its LOD levels.
- * @param {SpatialIndex|null|undefined} index
- * @returns {boolean}
- */
-function spatialIndexHasLod(index) {
-  return Array.isArray(index?.lodLevels) && index.lodLevels.length > 0;
-}
-
-function requireLodBuildHeapHeadroom(pointCount, buildLOD, label, { inWorker = false } = {}) {
-  if (buildLOD !== true) return;
-  if (!Number.isFinite(pointCount) || pointCount <= 0) return;
-  const memory =
-    typeof performance !== 'undefined' && performance !== null
-      ? performance.memory
-      : null;
-  if (memory === null || typeof memory !== 'object') return;
-  const limitBytes = memory.jsHeapSizeLimit;
-  const usedBytes = memory.usedJSHeapSize;
-  if (
-    !Number.isFinite(limitBytes) ||
-    !Number.isFinite(usedBytes) ||
-    limitBytes <= 0 ||
-    usedBytes < 0
-  ) {
-    return;
-  }
-  const projectedBytes = projectLodBuildHeapBytes(pointCount, inWorker);
-  if (usedBytes + projectedBytes <= limitBytes) return;
-  const affordableBytes =
-    limitBytes - usedBytes - LOD_BUILD_HEAP_FIXED_BYTES;
-  const affordablePoints = Math.max(
-    0,
-    Math.floor(
-      affordableBytes / (
-        inWorker
-          ? LOD_WORKER_RESULT_HEAP_BYTES_PER_POINT
-          : LOD_BUILD_RETAINED_HEAP_BYTES_PER_POINT + LOD_BUILD_TRANSIENT_HEAP_BYTES_PER_POINT
-      )
-    )
-  );
-  throw new RangeError(
-    `${upperFirst(label)} cannot build a level-of-detail index for ` +
-    `${formatCountOf(pointCount, 'cell')} on this device: the build peaks at ` +
-    `about ${formatBytes(projectedBytes)} of JavaScript heap on top ` +
-    `of the ${formatBytes(usedBytes)} already in use, and this ` +
-    `browser caps the tab at ${formatBytes(limitBytes)}. Turn off ` +
-    'Level of detail (LOD) and Frustum culling to draw this dataset at ' +
-    `full detail, or open at most ` +
-    `${formatCountOf(affordablePoints, 'cell')}.`
-  );
-}
+/** What a view's list of slots is of (`CellSlotList`), named where the graphics card refuses it, and what the view draws then. */
+const READ_CELL_LIST = Object.freeze({
+  cells: 'read cell',
+  refused: 'The cells read could not be listed on the graphics card, so a reduced level of detail draws only its share of them. Closing kept views or other tabs frees memory.',
+});
+const GROUPED_CELL_LIST = Object.freeze({
+  cells: 'grouped cell',
+  refused: 'The groups could not be listed on the graphics card, so small groups are not drawn on top. Closing kept views or other tabs frees memory.',
+});
 
 /**
  * Refuse an RGBA8 array that does not start on a 4-byte boundary.
@@ -466,7 +301,7 @@ function requireLodBuildHeapHeadroom(pointCount, buildLOD, label, { inWorker = f
  */
 function requireWordAlignedColors(colors) {
   if (colors.byteOffset % 4 !== 0) {
-    throw new TypeError(
+    throw new ContractError('render-colors-alignment',
       `HighPerfRenderer colors must start on a 4-byte boundary of their buffer; received byte offset ${colors.byteOffset}.`
     );
   }
@@ -485,7 +320,7 @@ function requireOrderCoversColors(order, colors, owner) {
   const slots = order.pointCount;
   const count = colors.length >>> 2;
   if (slots !== count) {
-    throw new RangeError(`${owner} has a draw order of ${slots} slots for ${formatCountOf(count, 'color')}.`);
+    throw Object.assign(new RangeError(`${owner} has a draw order of ${slots} slots for ${formatCountOf(count, 'color')}.`), { code: 'render-draw-order-size' });
   }
 }
 
@@ -494,71 +329,6 @@ function sameWords(a, b) {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
   return true;
-}
-
-/**
- * Bytes of the scratch live alpha rows are encoded into before upload: the
- * texture's image is never held on the CPU, only this many bytes of it at a
- * time (at least one row).
- */
-const ALPHA_ROW_SCRATCH_BYTES = 1 << 20;
-
-/** Whether any cell of `[from, to)` differs between `alphas` and `accepted` (null: every cell 1). */
-function rowMoved(alphas, accepted, from, to) {
-  if (accepted === null) {
-    for (let i = from; i < to; i++) if (alphas[i] !== 1) return true;
-    return false;
-  }
-  for (let i = from; i < to; i++) if (alphas[i] !== accepted[i]) return true;
-  return false;
-}
-
-/**
- * Write rows `[rowStart, rowEnd)` of an R8 alpha linear texture bound to the
- * active unit: 255 for a cell whose value is 1 (or every cell, for null
- * `alphas`), 0 for 0, and 255 past the last cell (the image's padding, as a
- * whole-row upload always wrote it). Rows go up a chunk at a time through
- * `scratch`, never crossing a layer.
- */
-function writeAlphaRows(gl, plan, alphas, pointCount, rowStart, rowEnd, scratch) {
-  const width = plan.width;
-  const chunkRows = Math.max(1, Math.floor(scratch.length / width));
-  const buffer = scratch.length >= width ? scratch : new Uint8Array(width);
-  let row = rowStart;
-  while (row < rowEnd) {
-    const layer = Math.floor(row / plan.rowsPerLayer);
-    const end = Math.min(rowEnd, row + chunkRows, (layer + 1) * plan.rowsPerLayer);
-    const first = row * width;
-    const count = (end - row) * width;
-    for (let i = 0; i < count; i++) {
-      const cell = first + i;
-      buffer[i] = cell >= pointCount || alphas === null ? 255 : alphas[cell] * 255;
-    }
-    gl.texSubImage3D(
-      gl.TEXTURE_2D_ARRAY, 0, 0, row - layer * plan.rowsPerLayer, layer, width, end - row, 1,
-      gl.RED, gl.UNSIGNED_BYTE, buffer, 0
-    );
-    row = end;
-  }
-}
-
-/**
- * Whether a tree built under `built` priority (with levels when
- * `buildLOD`) is stale now that the cells have `current`: its levels admit
- * cells by the earlier priority, or the cells are now in priority order and
- * its order is not banded by open position (built under a seed), so a store
- * holding it could neither draw levels by rank nor take the next order band
- * by band -- it would take this order, and the next, whole in one frame.
- * The rule `HighPerfRenderer#setCellPriority` applies to the trees it holds.
- *
- * @param {{seed: number|null}} built
- * @param {boolean} buildLOD
- * @param {{seed: number|null}} current
- * @returns {boolean}
- */
-function builtUnderStalePriority(built, buildLOD, current) {
-  if (built === current) return false;
-  return buildLOD || (current.seed === null && built.seed !== null);
 }
 
 /**
@@ -584,7 +354,7 @@ function earlierSlotsOf(base, baseEnd, indices, first, end) {
     const held = slot < baseEnd ? base[slot] : slot;
     const cell = held - first;
     if (!(cell >= 0 && cell < count)) {
-      throw new RangeError(`Slot ${slot} of an earlier order holds cell ${held}, outside its band [${first}, ${end}).`);
+      throw Object.assign(new RangeError(`Slot ${slot} of an earlier order holds cell ${held}, outside its band [${first}, ${end}).`), { code: 'render-draw-order-band' });
     }
     slotOf[cell] = slot;
   }
@@ -592,7 +362,7 @@ function earlierSlotsOf(base, baseEnd, indices, first, end) {
   for (let slot = first; slot < end; slot++) {
     const cell = indices[slot] - first;
     if (!(cell >= 0 && cell < count)) {
-      throw new RangeError(`Slot ${slot} of a draw order holds cell ${indices[slot]}, outside its band [${first}, ${end}).`);
+      throw Object.assign(new RangeError(`Slot ${slot} of a draw order holds cell ${indices[slot]}, outside its band [${first}, ${end}).`), { code: 'render-draw-order-band' });
     }
     slots[slot - first] = slotOf[cell];
   }
@@ -644,12 +414,23 @@ function createCullState() {
     runCount: 0,
     gaps: new Uint32Array(0),
     stack: [],
+    stackPlanes: [],
     band: -1,
     starts: new Int32Array(MAX_CULLED_DRAW_RANGES),
     counts: new Int32Array(MAX_CULLED_DRAW_RANGES),
     rangeCount: 0,
     elementCount: 0,
   };
+}
+
+/** Whether two frustums are the same six planes, exactly. */
+function samePlanes(left, right) {
+  for (let plane = 0; plane < 6; plane++) {
+    for (let value = 0; value < 4; value++) {
+      if (left[plane][value] !== right[plane][value]) return false;
+    }
+  }
+  return true;
 }
 
 // ============================================================================
@@ -701,7 +482,7 @@ export class HighPerfRenderer {
 
     // Must be WebGL2
     if (!gl || typeof gl.createVertexArray !== 'function') {
-      throw new Error('WebGL2 context required for HighPerfRenderer');
+      throw Object.assign(new Error('WebGL2 context required for HighPerfRenderer'), { code: 'webgl2-required' });
     }
 
     this.gl = gl;
@@ -755,6 +536,10 @@ export class HighPerfRenderer {
     // store holds; it follows `_liveOrder` at the next render.
     this._liveOrder = null;
     this._liveColorOrder = null;
+    // The band-by-band adoptions (`StoreOrder#adoption`) the last frame
+    // begun took further and left unfinished, or left waiting for its
+    // budget: each asked for another frame (`beginFrame` starts it empty).
+    this._adoptionsUnderWay = new Set();
     // Live color stores kept per draw order (see "COLOR STORES KEPT PER
     // DRAW ORDER").
     this._liveColorCache = new Map();
@@ -764,6 +549,12 @@ export class HighPerfRenderer {
     this._unreadColor = unreadCellColor([1, 1, 1]);
     // The density ink of cells no field colours (`neutralInkColor`).
     this._neutralInk = neutralInkColor([1, 1, 1]);
+    // A pass's tint (`u_tint`): the background (`setLayerBackground`), and
+    // the share of the way to it the pane's cells are mixed
+    // (`renderParams.highlightTint`), written for each pane.
+    this._tint = Float32Array.of(1, 1, 1, 0);
+    /** Drawn pixels per CSS pixel of the last points drawn (1 before any). */
+    this._drawnPixelRatio = 1;
     // The density ink (quality `ink`): its passes and targets while the look
     // is on, the strength and mix, and each view's coloring.
     this._inkLook = new InkLook(gl, {
@@ -916,7 +707,7 @@ export class HighPerfRenderer {
       throw new HighPerfRendererContextLostError(operation);
     }
     if (this._disposed === true) {
-      const error = new InternalError(
+      const error = new InternalError('render-disposed',
         `HighPerfRenderer cannot ${operation} after disposal.`
       );
       error.name = 'HighPerfRendererDisposedError';
@@ -1001,10 +792,10 @@ export class HighPerfRenderer {
       );
 
       if (cleanupFailures.length > 0) {
-        throw new AggregateError(
+        throw Object.assign(new AggregateError(
           [error, ...cleanupFailures],
           `HighPerfRenderer initialization failed with ${cleanupFailures.length} cleanup error(s).`
-        );
+        ), { code: 'renderer-init-cleanup' });
       }
       throw error;
     }
@@ -1030,7 +821,6 @@ export class HighPerfRenderer {
         lastLodLevel: -1,                // For per-view LOD hysteresis
         // The levels `lastLodLevel` is one of (`_selectDrawLevels`).
         lodLevels: null,
-        lodConverging: false,            // Adaptive LOD still stepping toward its target level
         lastDimensionLevel: undefined,   // For cache invalidation on dimension change
         // Per-view frustum planes to avoid shared state issues in multi-view rendering
         frustumPlanes: [
@@ -1080,7 +870,6 @@ export class HighPerfRenderer {
     viewState.lastFrustumMVP = null;
     viewState.lastLodLevel = -1;
     viewState.lodLevels = null;
-    viewState.lodConverging = false;
     viewState.prevLodLevel = undefined;
     viewState.pointLayers = null;
   }
@@ -1100,7 +889,6 @@ export class HighPerfRenderer {
     viewState.lastDimensionLevel = undefined;
     viewState.lastLodLevel = -1;
     viewState.lodLevels = null;
-    viewState.lodConverging = false;
     viewState.prevLodLevel = undefined;
     viewState.statsPublished = false;
     if (viewState.stats) {
@@ -1170,9 +958,9 @@ export class HighPerfRenderer {
 
   _needsLodResources(forceLOD) {
     if (!Number.isInteger(forceLOD) || forceLOD < -1) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         'HighPerfRenderer forceLOD must be an integer greater than or equal to -1.'
-      );
+      ), { code: 'render-force-lod' });
     }
     return (
       this.useAdaptiveLOD ||
@@ -1183,9 +971,9 @@ export class HighPerfRenderer {
 
   _needsSpatialIndex(forceLOD) {
     if (!Number.isInteger(forceLOD) || forceLOD < -1) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         'HighPerfRenderer forceLOD must be an integer greater than or equal to -1.'
-      );
+      ), { code: 'render-force-lod' });
     }
     return (
       this.useFrustumCulling ||
@@ -1207,7 +995,7 @@ export class HighPerfRenderer {
       owner.length === 0 ||
       typeof operation !== 'function'
     ) {
-      throw new TypeError(
+      throw new ContractError('render-unpack-contract',
         'HighPerfRenderer texture unpack transaction received an invalid contract.'
       );
     }
@@ -1272,10 +1060,10 @@ export class HighPerfRenderer {
     }
 
     if (operationError && restorationError) {
-      throw new AggregateError(
+      throw Object.assign(new AggregateError(
         [operationError, restorationError],
         `${owner} failed and could not restore exact WebGL unpack state.`
-      );
+      ), { code: 'renderer-unpack-state-restore' });
     }
     if (operationError) throw operationError;
     if (restorationError) throw restorationError;
@@ -1319,10 +1107,10 @@ export class HighPerfRenderer {
       );
       const cleanupFailures = this._drainProgramRetirements();
       if (cleanupFailures.length > 0) {
-        throw new AggregateError(
+        throw Object.assign(new AggregateError(
           [error, ...cleanupFailures],
           `HighPerfRenderer shader setup failed with ${cleanupFailures.length} cleanup error(s).`
-        );
+        ), { code: 'renderer-shader-setup-cleanup' });
       }
       throw error;
     }
@@ -1355,7 +1143,7 @@ export class HighPerfRenderer {
         );
     const candidateTexture = gl.createTexture();
     if (!candidateTexture) {
-      throw new InternalError('HighPerfRenderer could not allocate the required LOD index texture.');
+      throw new InternalError('gpu-texture-creation', 'HighPerfRenderer could not allocate the required LOD index texture.');
     }
     let candidateByteLength = 0;
     try {
@@ -1394,10 +1182,10 @@ export class HighPerfRenderer {
       });
       const cleanupFailures = this._drainDataRetirements();
       if (cleanupFailures.length > 0) {
-        throw new AggregateError(
+        throw Object.assign(new AggregateError(
           [error, ...cleanupFailures],
           `HighPerfRenderer dummy LOD texture publication failed with ${cleanupFailures.length} cleanup error(s).`
-        );
+        ), { code: 'renderer-dummy-texture-cleanup' });
       }
       throw error;
     }
@@ -1438,7 +1226,7 @@ export class HighPerfRenderer {
       if (shader !== undefined) return shader;
       shader = gl.createShader(type);
       if (!shader) {
-        throw new InternalError(`HighPerfRenderer could not allocate the ${label} shader.`);
+        throw new InternalError('gpu-shader-creation', `HighPerfRenderer could not allocate the ${label} shader.`);
       }
       shaders.set(key, shader);
       gl.shaderSource(shader, source);
@@ -1453,7 +1241,7 @@ export class HighPerfRenderer {
     try {
       for (const [name, vsSource, fsSource] of specs) {
         if (!POINT_PROGRAM_NAMES.includes(name)) {
-          throw new TypeError(
+          throw new ContractError('render-program-name',
             `HighPerfRenderer shader program name must be one of ${POINT_PROGRAM_NAMES.join(', ')}; received ${String(name)}.`
           );
         }
@@ -1461,21 +1249,21 @@ export class HighPerfRenderer {
         const fragmentShader = compile(gl.FRAGMENT_SHADER, fsSource, `"${name}" fragment`);
         const program = gl.createProgram();
         if (!program) {
-          throw new InternalError(`HighPerfRenderer could not allocate the "${name}" shader program.`);
+          throw new InternalError('gpu-program-creation', `HighPerfRenderer could not allocate the "${name}" shader program.`);
         }
         programs[name] = program;
         gl.attachShader(program, vertexShader);
         gl.attachShader(program, fragmentShader);
-        gl.linkProgram(program);
+        startLink(gl, program);
       }
       // One wait, after every compile and link has been issued.
       for (const [name, vsSource, fsSource] of specs) {
-        if (gl.getProgramParameter(programs[name], gl.LINK_STATUS)) continue;
-        throw new Error(
+        if (readLinkStatus(gl, programs[name])) continue;
+        throw Object.assign(new Error(
           describe(shaders.get(`${gl.VERTEX_SHADER}:${vsSource}`), 'vertex', name)
             ?? describe(shaders.get(`${gl.FRAGMENT_SHADER}:${fsSource}`), 'fragment', name)
             ?? `HighPerfRenderer "${name}" shader link failed: ${gl.getProgramInfoLog(programs[name]) || 'no linker diagnostic'}`
-        );
+        ), { code: 'gpu-program-link' });
       }
     } catch (error) {
       operationError = error;
@@ -1488,10 +1276,10 @@ export class HighPerfRenderer {
       this._queueProgramRetirement(Object.values(programs));
       const cleanupFailures = [...shaderCleanupFailures, ...this._drainProgramRetirements()];
       if (cleanupFailures.length > 0) {
-        throw new AggregateError(
+        throw Object.assign(new AggregateError(
           operationError ? [operationError, ...cleanupFailures] : cleanupFailures,
           `HighPerfRenderer shader program setup failed with ${cleanupFailures.length} cleanup error(s).`
-        );
+        ), { code: 'renderer-program-setup-cleanup' });
       }
       throw operationError;
     }
@@ -1509,8 +1297,8 @@ export class HighPerfRenderer {
     const uniformNames = [
       'u_mvpMatrix', 'u_modelViewMatrix', 'u_projectionMatrix',
       'u_pointSize', 'u_sizeAttenuation', 'u_pointScale',
-      // The sprite cap (rendering/point-sprite.js)
-      'u_pointSizeMax',
+      // The sprite's cap and pixel ratio (rendering/point-sprite.js)
+      'u_pointSizeMax', 'u_pointPixelRatio',
       'u_lightingStrength', 'u_fogNear', 'u_fogScale',
       'u_fogColor', 'u_lightDir', 'u_halfDir',
       // Sculpted lighting normalization and coverage floor
@@ -1528,6 +1316,8 @@ export class HighPerfRenderer {
       // The colors of cells not read and of the gray beneath
       // (`unreadCellColor`, `zeroCellColor`)
       'u_unreadColor', 'u_zeroColor',
+      // The tint while a highlight is shown (`HIGHLIGHT_TINT`)
+      'u_tint',
       // The density ink's deposit, its mix and its cells' positions on the
       // colour map (`rendering/ink/ink-shaders.js`)
       'u_inkWeight', 'u_inkMix', 'u_valueTex', 'u_valueLayout'
@@ -1568,7 +1358,7 @@ export class HighPerfRenderer {
     if (ink) this._enterInk();
     const program = this.programs[exactQuality];
     if (!program) {
-      throw new InternalError(`HighPerfRenderer "${exactQuality}" shader program is unavailable.`);
+      throw new InternalError('render-program-unavailable', `HighPerfRenderer "${exactQuality}" shader program is unavailable.`);
     }
     this.activeQuality = exactQuality;
     this.activeProgram = program;
@@ -1588,7 +1378,7 @@ export class HighPerfRenderer {
       this.programs.ink = ink;
       this._cacheUniformLocations('ink', ink);
     }
-    this._inkLook.enter(this.gl.drawingBufferWidth, this.gl.drawingBufferHeight);
+    this._inkLook.enter(this.gl.drawingBufferWidth, this.gl.drawingBufferHeight, this._drawnPixelRatio);
     this._refreshGpuMemoryStats();
   }
 
@@ -1649,7 +1439,7 @@ export class HighPerfRenderer {
     this._assertOperational('set a kept view\'s ink coloring');
     const exactId = requireViewId(id, 'HighPerfRenderer snapshot id');
     if (!this.snapshotBuffers.has(exactId)) {
-      throw new InternalError(`HighPerfRenderer snapshot "${exactId}" does not exist.`);
+      throw new InternalError('render-no-such-view', `HighPerfRenderer snapshot "${exactId}" does not exist.`);
     }
     this._inkLook.setColoring(exactId, coloring);
   }
@@ -1678,7 +1468,7 @@ export class HighPerfRenderer {
    */
   registerGpuAllocationReporter(reporter) {
     if (typeof reporter !== 'function') {
-      throw new TypeError(
+      throw new ContractError('render-allocation-reporter',
         'HighPerfRenderer GPU allocation reporter must be a function.'
       );
     }
@@ -1859,7 +1649,7 @@ export class HighPerfRenderer {
     for (const reporter of this._gpuAllocationReporters) {
       reporter(add);
     }
-    for (const index of this._readCellIndices ?? []) add(index.buffer, index.byteLength);
+    for (const list of this._slotLists ?? []) add(list.buffer, list.byteLength);
     // The density ink's targets and the colour-map positions it draws.
     this._inkLook?.reportAllocations(add);
 
@@ -1977,22 +1767,73 @@ export class HighPerfRenderer {
    *
    * WebGL reports a refused allocation only through `getError`, a round trip
    * that waits until the GPU has done the allocation and everything queued
-   * before it. Made here, in a task of its own before the dataset is
-   * published, that wait is spent outside the publishing task, and a dataset
-   * the device cannot hold is refused before anything changes. `loadData`
-   * adopts the stores when its dataset has exactly this size and dimension;
-   * any other publication, `releasePreparedDataStores`, disposal or a lost
-   * context releases them.
+   * before it. So nothing is read here: the caller lets the GPU do it between
+   * tasks (`viewer.whenGpuIdle`), then `settlePreparedDataStores` reads what
+   * it said, and a dataset the device cannot hold is refused before anything
+   * changes. `fillPreparedDataStores` then writes the positions, a part a
+   * task. `loadData` adopts the stores when its dataset has exactly this size
+   * and dimension; any other publication, `releasePreparedDataStores`,
+   * disposal or a lost context releases them.
    *
    * @param {number} pointCount
    * @param {number} dimension - Components per position (1, 2 or 3).
    */
   prepareDataStores(pointCount, dimension) {
+    this._makePreparedDataStores(pointCount, dimension, allocate => allocate());
+  }
+
+  /**
+   * Read whether the GPU had no memory for the stores `prepareDataStores`
+   * asked for; no wait once it has run them. After a refusal they are made
+   * again with each allocation read on its own, which lets go of memory kept
+   * only for speed and tries once more, or refuses the dataset by name
+   * (`_allocateGpu`).
+   */
+  settlePreparedDataStores() {
+    this._assertOperational('settle prepared data stores');
+    const prepared = this._preparedDataStores ?? null;
+    if (prepared === null || !takeRefusedMemory(this.gl, 'the check of the HighPerfRenderer data stores')) return;
+    this._makePreparedDataStores(prepared.pointCount, prepared.dimension, (allocate, refusal) => this._allocateGpu(refusal, allocate));
+  }
+
+  /**
+   * Write positions into the prepared stores until `deadline`, from where the
+   * last call stopped; answers whether any are left. `loadData` writes no
+   * position again when all of the array it publishes were written here.
+   *
+   * @param {Float32Array} positions - Of the dataset the stores were prepared for.
+   * @param {number} deadline - `performance.now()` at which to stop; one part is always written.
+   * @returns {boolean}
+   */
+  fillPreparedDataStores(positions, deadline) {
+    const prepared = this._preparedDataStores ?? null;
+    if (prepared === null) return false;
+    const { pointCount, dimension } = prepared;
+    if (positions.length !== pointCount * dimension) {
+      throw new ContractError('render-positions', 'HighPerfRenderer prepared stores take the positions of the dataset they were prepared for.');
+    }
+    if (prepared.positions !== positions) Object.assign(prepared, { positions, forGpu: positionsForGpu(positions, dimension), written: 0 });
+    while (prepared.written < pointCount) {
+      const end = Math.min(prepared.written + POSITION_PART_POINTS, pointCount);
+      prepared.buffers.positions.write(prepared.forGpu.subarray(prepared.written * dimension, end * dimension), prepared.written);
+      prepared.written = end;
+      if (performance.now() >= deadline) break;
+    }
+    return prepared.written < pointCount;
+  }
+
+  /**
+   * @param {number} pointCount
+   * @param {number} dimension
+   * @param {(allocate: () => void, refusal: string) => void} run - Runs one allocation, and reads it or not.
+   * @private
+   */
+  _makePreparedDataStores(pointCount, dimension, run) {
     this._assertOperational('prepare data stores');
     if (!Number.isSafeInteger(pointCount) || pointCount < 0) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         'HighPerfRenderer prepared point count must be a non-negative safe integer.'
-      );
+      ), { code: 'render-point-count' });
     }
     const exactDimension = requireDimensionLevel(
       dimension,
@@ -2002,7 +1843,7 @@ export class HighPerfRenderer {
     if (pointCount === 0) return;
     const gl = this.gl;
     const plan = planLinearTextureFor(gl, pointCount);
-    requireCleanWebGLState(gl, 'HighPerfRenderer data-store preparation');
+    settleEarlierWebGLErrors(gl, 'the HighPerfRenderer data-store preparation');
     const prepared = {
       pointCount,
       dimension: exactDimension,
@@ -2012,29 +1853,28 @@ export class HighPerfRenderer {
       alphaTexture: null,
       alphaTextureByteLength: 0,
       alphaPlan: plan,
+      // What `fillPreparedDataStores` wrote: the array, as the GPU takes it, and how many of its points.
+      positions: null,
+      forGpu: null,
+      written: 0,
     };
     this._preparedDataStores = prepared;
     try {
       const positions = this._newPointStore();
       const colors = this._newPointStore();
       prepared.buffers = { positions, colors };
-      prepared.positionGpuByteLength = this._allocatePointStore(
-        positions,
-        positionByteLength(1, exactDimension),
+      const allocate = (store, bytesPerPoint, usage, owner) => store.allocate(
         pointCount,
-        gl.STATIC_DRAW,
-        'HighPerfRenderer point-position upload'
+        bytesPerPoint,
+        usage,
+        (refusal, make) => run(make, refusal),
+        storeRefusal(owner, pointCount, bytesPerPoint)
       );
-      prepared.colorGpuByteLength = this._allocatePointStore(
-        colors,
-        4,
-        pointCount,
-        gl.DYNAMIC_DRAW,
-        'HighPerfRenderer point-color upload'
-      );
+      prepared.positionGpuByteLength = allocate(positions, positionByteLength(1, exactDimension), gl.STATIC_DRAW, 'HighPerfRenderer point-position upload');
+      prepared.colorGpuByteLength = allocate(colors, 4, gl.DYNAMIC_DRAW, 'HighPerfRenderer point-color upload');
       const texture = gl.createTexture();
       if (!texture) {
-        throw new InternalError('HighPerfRenderer could not allocate the required alpha texture.');
+        throw new InternalError('gpu-texture-creation', 'HighPerfRenderer could not allocate the required alpha texture.');
       }
       prepared.alphaTexture = texture;
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
@@ -2043,9 +1883,7 @@ export class HighPerfRenderer {
           1,
           'HighPerfRenderer prepared alpha texture',
           () => {
-            this._allocateGpu('HighPerfRenderer could not allocate the alpha texture', () => {
-              allocateLinearTexture(gl, gl.R8, plan);
-            });
+            run(() => allocateLinearTexture(gl, gl.R8, plan), 'HighPerfRenderer could not allocate the alpha texture');
           }
         );
       } finally {
@@ -2056,10 +1894,10 @@ export class HighPerfRenderer {
       gl.bindBuffer(gl.ARRAY_BUFFER, null);
       const cleanupFailures = this.releasePreparedDataStores();
       if (cleanupFailures.length > 0) {
-        throw new AggregateError(
+        throw Object.assign(new AggregateError(
           [error, ...cleanupFailures],
           `HighPerfRenderer data-store preparation failed with ${cleanupFailures.length} cleanup error(s).`
-        );
+        ), { code: 'renderer-store-preparation-cleanup' });
       }
       throw error;
     }
@@ -2109,7 +1947,7 @@ export class HighPerfRenderer {
     if (prepared.pointCount !== pointCount || prepared.dimension !== dimension) {
       const failures = this.releasePreparedDataStores();
       if (failures.length > 0) {
-        throw new AggregateError(failures, 'HighPerfRenderer could not release unused prepared stores.');
+        throw Object.assign(new AggregateError(failures, 'HighPerfRenderer could not release unused prepared stores.'), { code: 'renderer-prepared-stores-retained' });
       }
       return null;
     }
@@ -2300,7 +2138,7 @@ export class HighPerfRenderer {
         const program = entry.handle;
         if (program === null) continue;
         try {
-          gl.deleteProgram(program);
+          deleteWhenLinked(gl, program);
           entry.handle = null;
         } catch (error) {
           let stillAlive = true;
@@ -2603,9 +2441,9 @@ export class HighPerfRenderer {
     this._ensureGeometryOwnershipState();
     const generation = this._nextGeometryGeneration;
     if (!Number.isSafeInteger(generation) || generation <= 0) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         'HighPerfRenderer exhausted exact geometry publication generations.'
-      );
+      ), { code: 'render-generations-exhausted' });
     }
     this._nextGeometryGeneration += 1;
     return generation;
@@ -2623,22 +2461,13 @@ export class HighPerfRenderer {
 
   _ensureSnapshotGeometryGpuOwner(geometry) {
     if (!geometry || !(geometry.positions instanceof Float32Array)) {
-      throw new InternalError(
+      throw new InternalError('render-geometry-ownership',
         'HighPerfRenderer snapshot geometry has no exact Float32 position owner.'
       );
     }
-    // Normalize pre-split records defensively. Renderer-created records always
-    // publish both fields together, but this keeps an already-live instance
-    // upgradeable without inventing a second geometry generation.
-    if (!Object.hasOwn(geometry, 'positionBuffer')) {
-      geometry.positionBuffer = null;
-    }
-    if (!Object.hasOwn(geometry, 'positionBufferByteLength')) {
-      geometry.positionBufferByteLength =
-        geometry.positionBuffer === null
-          ? 0
-          : geometry.positions.byteLength;
-    }
+    // Every record is made with its store and its size together (a
+    // publication, an independent snapshot, a retained live view): one
+    // without either fails here.
     if (
       geometry.positionBuffer === null
         ? geometry.positionBufferByteLength !== 0
@@ -2648,7 +2477,7 @@ export class HighPerfRenderer {
             geometry.positions.byteLength
         )
     ) {
-      throw new InternalError(
+      throw new InternalError('render-geometry-ownership',
         `HighPerfRenderer snapshot geometry generation ${geometry.generation} has invalid position-buffer ownership.`
       );
     }
@@ -2666,9 +2495,9 @@ export class HighPerfRenderer {
       staging.positionBuffer !== null ||
       staging.positionBufferByteLength !== 0
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `${owner} received a non-empty position-buffer staging owner.`
-      );
+      ), { code: 'render-staging-owner' });
     }
     if (geometry.positionBuffer !== null) {
       return geometry.positionBuffer;
@@ -2712,7 +2541,7 @@ export class HighPerfRenderer {
       expectedPositions = this._positions;
       sourceDimension = this.currentDimensionLevel;
       if (!Number.isSafeInteger(generation) || generation <= 0) {
-        throw new InternalError(
+        throw new InternalError('render-no-geometry-generation',
           'HighPerfRenderer live geometry has no published generation.'
         );
       }
@@ -2720,21 +2549,21 @@ export class HighPerfRenderer {
       const sourceSnapshot =
         this.snapshotBuffers.get(exactSourceViewId);
       if (!sourceSnapshot) {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           `HighPerfRenderer snapshot source "${exactSourceViewId}" does not exist.`
-        );
+        ), { code: 'render-no-such-view' });
       }
       generation = sourceSnapshot.geometryGeneration;
       expectedPositions = sourceSnapshot.positions;
       sourceDimension = sourceSnapshot.dimensionLevel;
     }
     if (!Number.isSafeInteger(generation) || generation <= 0) {
-      throw new InternalError(
+      throw new InternalError('render-no-geometry-generation',
         `HighPerfRenderer snapshot source "${exactSourceViewId}" has no exact geometry generation.`
       );
     }
     if (sourcePositions !== expectedPositions) {
-      throw new InternalError(
+      throw new InternalError('render-geometry-ownership',
         `HighPerfRenderer snapshot source "${exactSourceViewId}" positions do not match its published geometry owner.`
       );
     }
@@ -2742,7 +2571,7 @@ export class HighPerfRenderer {
     let geometry = this._snapshotGeometryPools.get(generation);
     if (geometry === undefined) {
       if (!sourceIsLive) {
-        throw new InternalError(
+        throw new InternalError('render-geometry-ownership',
           `HighPerfRenderer snapshot source "${exactSourceViewId}" has no owned frozen geometry.`
         );
       }
@@ -2750,7 +2579,7 @@ export class HighPerfRenderer {
         !this.buffers.positions ||
         this._positionGpuByteLength !== sourcePositions.byteLength
       ) {
-        throw new InternalError(
+        throw new InternalError('render-geometry-ownership',
           'HighPerfRenderer live geometry has no exact position VBO to share.'
         );
       }
@@ -2782,7 +2611,7 @@ export class HighPerfRenderer {
       !Number.isSafeInteger(geometry.refCount) ||
       geometry.refCount < 0
     ) {
-      throw new InternalError(
+      throw new InternalError('render-geometry-ownership',
         `HighPerfRenderer snapshot geometry generation ${generation} is inconsistent.`
       );
     }
@@ -3007,7 +2836,7 @@ export class HighPerfRenderer {
       !Number.isSafeInteger(geometry.refCount) ||
       geometry.refCount <= 0
     ) {
-      throw new InternalError(
+      throw new InternalError('render-spatial-ownership',
         `HighPerfRenderer snapshot geometry generation ${geometryGeneration} has invalid spatial ownership.`
       );
     }
@@ -3018,34 +2847,16 @@ export class HighPerfRenderer {
     return geometry;
   }
 
-  _snapshotSpatialIndexKey(dimensionLevel, needsLOD) {
-    const dimension = requireDimensionLevel(
-      dimensionLevel,
-      'HighPerfRenderer snapshot spatial-pool dimensionLevel'
-    );
-    if (typeof needsLOD !== 'boolean') {
-      throw new TypeError(
-        'HighPerfRenderer snapshot spatial-pool needsLOD must be a boolean.'
-      );
-    }
-    // One geometry generation owns one tree per dimension. LOD is a monotonic
-    // in-place promotion of that exact tree, never a parallel pool entry.
-    return dimension;
-  }
-
   _getPooledSnapshotSpatialIndex(
     geometryGeneration,
     positions,
-    dimensionLevel,
-    needsLOD
+    dimensionLevel
   ) {
     const geometry = this._getSnapshotGeometryRecord(
       geometryGeneration,
       positions
     );
-    const key =
-      this._snapshotSpatialIndexKey(dimensionLevel, needsLOD);
-    const spatialIndex = geometry.spatialIndices.get(key) ?? null;
+    const spatialIndex = geometry.spatialIndices.get(dimensionLevel) ?? null;
     if (
       spatialIndex !== null &&
       (
@@ -3053,7 +2864,7 @@ export class HighPerfRenderer {
         spatialIndex.dimensionLevel !== dimensionLevel
       )
     ) {
-      throw new InternalError(
+      throw new InternalError('render-spatial-ownership',
         `HighPerfRenderer snapshot geometry generation ${geometryGeneration} has an inconsistent ${dimensionLevel}D spatial owner.`
       );
     }
@@ -3064,16 +2875,14 @@ export class HighPerfRenderer {
     geometryGeneration,
     positions,
     dimensionLevel,
-    needsLOD,
-    spatialIndex,
-    replace = false
+    spatialIndex
   ) {
     if (
       !spatialIndex ||
       spatialIndex.positions !== positions ||
       spatialIndex.dimensionLevel !== dimensionLevel
     ) {
-      throw new InternalError(
+      throw new InternalError('render-spatial-ownership',
         'HighPerfRenderer cannot publish an inconsistent snapshot spatial owner.'
       );
     }
@@ -3081,15 +2890,13 @@ export class HighPerfRenderer {
       geometryGeneration,
       positions
     );
-    const key =
-      this._snapshotSpatialIndexKey(dimensionLevel, needsLOD);
-    const existing = geometry.spatialIndices.get(key);
-    if (existing !== undefined && existing !== spatialIndex && !replace) {
-      throw new InternalError(
+    const existing = geometry.spatialIndices.get(dimensionLevel);
+    if (existing !== undefined && existing !== spatialIndex) {
+      throw new InternalError('render-spatial-ownership',
         `HighPerfRenderer snapshot geometry generation ${geometryGeneration} already owns a different ${dimensionLevel}D spatial index.`
       );
     }
-    geometry.spatialIndices.set(key, spatialIndex);
+    geometry.spatialIndices.set(dimensionLevel, spatialIndex);
     return spatialIndex;
   }
 
@@ -3106,7 +2913,7 @@ export class HighPerfRenderer {
       snapshot.geometryGeneration
     );
     if (geometry === undefined) {
-      throw new InternalError(
+      throw new InternalError('render-geometry-ownership',
         `HighPerfRenderer snapshot geometry generation ${snapshot.geometryGeneration} is not owned.`
       );
     }
@@ -3115,7 +2922,7 @@ export class HighPerfRenderer {
       !Number.isSafeInteger(geometry.refCount) ||
       geometry.refCount <= 0
     ) {
-      throw new InternalError(
+      throw new InternalError('render-geometry-ownership',
         `HighPerfRenderer snapshot geometry generation ${snapshot.geometryGeneration} has invalid ownership.`
       );
     }
@@ -3126,7 +2933,7 @@ export class HighPerfRenderer {
       existingPositionBuffer !== null &&
       geometry.positionBuffer !== existingPositionBuffer
     ) {
-      throw new InternalError(
+      throw new InternalError('render-geometry-ownership',
         `HighPerfRenderer snapshot geometry generation ${snapshot.geometryGeneration} cannot merge distinct retired position owners.`
       );
     }
@@ -3150,7 +2957,7 @@ export class HighPerfRenderer {
 
   _ensureSnapshotColorOwner(snapshot) {
     if (!snapshot || typeof snapshot !== 'object') {
-      throw new TypeError(
+      throw new ContractError('render-snapshot-record',
         'HighPerfRenderer snapshot color ownership requires one snapshot record.'
       );
     }
@@ -3161,7 +2968,7 @@ export class HighPerfRenderer {
         !Number.isSafeInteger(snapshot.bufferByteLength) ||
         snapshot.bufferByteLength < 0
       ) {
-        throw new InternalError(
+        throw new InternalError('render-color-ownership',
           `HighPerfRenderer snapshot "${snapshot.id ?? 'unknown'}" has no exact color-buffer owner.`
         );
       }
@@ -3186,7 +2993,7 @@ export class HighPerfRenderer {
       snapshot.buffer !== owner.buffer ||
       snapshot.bufferByteLength !== owner.byteLength
     ) {
-      throw new InternalError(
+      throw new InternalError('render-color-ownership',
         `HighPerfRenderer snapshot "${snapshot.id ?? 'unknown'}" has inconsistent color-buffer ownership.`
       );
     }
@@ -3215,7 +3022,7 @@ export class HighPerfRenderer {
       !Number.isSafeInteger(byteLength) ||
       byteLength !== this.pointCount * 4
     ) {
-      throw new InternalError(
+      throw new InternalError('render-color-ownership',
         'HighPerfRenderer cannot publish an invalid snapshot color-buffer owner.'
       );
     }
@@ -3241,7 +3048,7 @@ export class HighPerfRenderer {
       owner.refCount <= 0 ||
       owner.refCount >= Number.MAX_SAFE_INTEGER
     ) {
-      throw new InternalError(
+      throw new InternalError('render-color-ownership',
         'HighPerfRenderer cannot retain an invalid snapshot color-buffer owner.'
       );
     }
@@ -3261,7 +3068,7 @@ export class HighPerfRenderer {
       !Number.isSafeInteger(owner.refCount) ||
       owner.refCount <= 0
     ) {
-      throw new InternalError(
+      throw new InternalError('render-color-ownership',
         'HighPerfRenderer cannot release an invalid snapshot color-buffer owner.'
       );
     }
@@ -3270,7 +3077,7 @@ export class HighPerfRenderer {
       existingBuffer !== null &&
       owner.buffer !== existingBuffer
     ) {
-      throw new InternalError(
+      throw new InternalError('render-color-ownership',
         'HighPerfRenderer cannot merge distinct retired snapshot color buffers.'
       );
     }
@@ -3430,14 +3237,15 @@ export class HighPerfRenderer {
       typeof releaseGeometry !== 'boolean' ||
       typeof releaseVao !== 'boolean'
     ) {
-      throw new TypeError(
+      throw new ContractError('exact-boolean',
         'HighPerfRenderer snapshot retirement options must be exact booleans.'
       );
     }
-    if (releaseVao && snapshot.readCells) {
-      // The read cells' slot list belongs to the vertex arrays it indexes.
-      this._deleteReadCellIndex(snapshot.readCells);
+    if (releaseVao) {
+      // The lists of slots belong to the vertex arrays they index.
+      this._deleteSlotLists(snapshot.readCells, snapshot.groupedCells);
       snapshot.readCells = null;
+      snapshot.groupedCells = null;
     }
     const colorOwner = releaseColor
       ? snapshot?.colorOwner ?? null
@@ -3515,12 +3323,12 @@ export class HighPerfRenderer {
     this._assertOperational('load data');
     const gl = this.gl;
     if (!(positions instanceof Float32Array)) {
-      throw new TypeError(
+      throw new ContractError('render-positions',
         'HighPerfRenderer positions must be a Float32Array.'
       );
     }
     if (!(colors instanceof Uint8Array)) {
-      throw new TypeError('HighPerfRenderer colors must be an RGBA Uint8Array.');
+      throw new ContractError('render-colors', 'HighPerfRenderer colors must be an RGBA Uint8Array.');
     }
     requireWordAlignedColors(colors);
     if (
@@ -3529,7 +3337,7 @@ export class HighPerfRenderer {
       Array.isArray(options) ||
       Object.getPrototypeOf(options) !== Object.prototype
     ) {
-      throw new TypeError(
+      throw new ContractError('render-load-options',
         'HighPerfRenderer load options must be one exact plain object.'
       );
     }
@@ -3542,7 +3350,7 @@ export class HighPerfRenderer {
           key !== 'alphaValues'
       )
     ) {
-      throw new TypeError(
+      throw new ContractError('render-load-options',
         'HighPerfRenderer load options accept exactly dimensionLevel and optional alphaValues.'
       );
     }
@@ -3563,15 +3371,15 @@ export class HighPerfRenderer {
       this.snapshotBuffers.size > 0 &&
       pointCount !== this.pointCount
     ) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `HighPerfRenderer cannot replace ${formatCountOf(this.pointCount, 'live point')} with ${formatCount(pointCount)} while snapshot views remain published.`
-      );
+      ), { code: 'render-points-while-kept' });
     }
     const expectedRGBA = pointCount * 4;
     if (colors.length !== expectedRGBA) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `HighPerfRenderer colors must contain exactly ${expectedRGBA} RGBA bytes for ${formatCountOf(pointCount, 'point')}; received ${colors.length}.`
-      );
+      ), { code: 'render-colors' });
     }
     // Refuse, before anything is allocated, only a dataset the device cannot
     // address at all: per-point textures are linear textures, so this is the
@@ -3586,15 +3394,15 @@ export class HighPerfRenderer {
         !(alphaValues instanceof Uint8Array) ||
         alphaValues.length !== pointCount
       ) {
-        throw new TypeError(
+        throw new ContractError('render-alpha',
           `HighPerfRenderer alphaValues must be a Uint8Array with exactly ${formatCountOf(pointCount, 'entry', 'entries')}.`
         );
       }
       const index = firstNonBinaryByte(alphaValues);
       if (index >= 0) {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           `HighPerfRenderer alphaValues entry ${index} must be finite and in [0, 1].`
-        );
+        ), { code: 'render-alpha-value' });
       }
     }
 
@@ -3696,7 +3504,7 @@ export class HighPerfRenderer {
         const cleanupGlError = gl.getError();
         if (cleanupGlError !== gl.NO_ERROR) {
           cleanupErrors.push(
-            new InternalError(
+            new InternalError('render-rollback-webgl-error',
               `HighPerfRenderer rollback encountered WebGL error 0x${cleanupGlError.toString(16)}.`
             )
           );
@@ -3705,10 +3513,10 @@ export class HighPerfRenderer {
         cleanupErrors.push(cleanupError);
       }
       if (cleanupErrors.length > 0) {
-        throw new AggregateError(
+        throw Object.assign(new AggregateError(
           [error, ...cleanupErrors],
           `HighPerfRenderer data publication failed and rollback reported ${cleanupErrors.length} cleanup error(s).`
-        );
+        ), { code: 'renderer-publication-rollback' });
       }
       throw error;
     }
@@ -3745,8 +3553,9 @@ export class HighPerfRenderer {
    *
    * Nothing else is uploaded or reordered: the levels of detail of a store in
    * rank order are the ladder's counts over `n'` at once (`RankLevels`), and
-   * the tree of the new positions is built in the worker and adopted band by
-   * band like any other (`_ensureStoreDrawOrder`). Colors are compared with
+   * the order of the new positions is taken like any other's
+   * (`_ensureStoreDrawOrder`): a flat map's in the next frame, a 3D one's
+   * band by band once its tree is built. Colors are compared with
    * the published ones over the kept cells, and re-published whole only if
    * they differ (a color scale over every open cell can change); the R8
    * alpha texture (one byte a cell) keeps its storage when it holds `n'`
@@ -3771,41 +3580,41 @@ export class HighPerfRenderer {
     this._assertOperational('resize the live cells');
     const gl = this.gl;
     if (!(positions instanceof Float32Array)) {
-      throw new TypeError('HighPerfRenderer positions must be a Float32Array.');
+      throw new ContractError('render-positions', 'HighPerfRenderer positions must be a Float32Array.');
     }
     if (!(colors instanceof Uint8Array)) {
-      throw new TypeError('HighPerfRenderer colors must be an RGBA Uint8Array.');
+      throw new ContractError('render-colors', 'HighPerfRenderer colors must be an RGBA Uint8Array.');
     }
     requireWordAlignedColors(colors);
     if (options === null || typeof options !== 'object' || Object.keys(options).some(key => key !== 'dimensionLevel' && key !== 'alphaValues' && key !== 'capacity')) {
-      throw new TypeError('HighPerfRenderer resize options accept exactly dimensionLevel and optional alphaValues and capacity.');
+      throw new ContractError('render-resize-options', 'HighPerfRenderer resize options accept exactly dimensionLevel and optional alphaValues and capacity.');
     }
     const dimension = requireDimensionLevel(options.dimensionLevel, 'HighPerfRenderer resizeLiveCells dimensionLevel');
     if (dimension !== this.currentDimensionLevel) {
-      throw new RangeError('Cells added or removed in place keep the dimension the live view shows.');
+      throw Object.assign(new RangeError('Cells added or removed in place keep the dimension the live view shows.'), { code: 'render-resize-dimension' });
     }
     if (this.snapshotBuffers.size > 0) {
-      throw new Error('Cells cannot be added or removed in place while kept views are published.');
+      throw Object.assign(new Error('Cells cannot be added or removed in place while kept views are published.'), { code: 'open-cells-views-kept' });
     }
     const previousCount = this.pointCount;
     const pointCount = requirePositionArray(positions, dimension, 'HighPerfRenderer positions');
     if (previousCount === 0 || !this.buffers.positions || !this.buffers.colors) {
-      throw new InternalError('HighPerfRenderer resizes published cells; publish a dataset first (loadData).');
+      throw new InternalError('render-resize-before-load', 'HighPerfRenderer resizes published cells; publish a dataset first (loadData).');
     }
     if (colors.length !== pointCount * 4) {
-      throw new RangeError(`HighPerfRenderer colors must contain exactly ${pointCount * 4} RGBA bytes for ${formatCountOf(pointCount, 'point')}; received ${colors.length}.`);
+      throw Object.assign(new RangeError(`HighPerfRenderer colors must contain exactly ${pointCount * 4} RGBA bytes for ${formatCountOf(pointCount, 'point')}; received ${colors.length}.`), { code: 'render-colors' });
     }
     const capacity = options.capacity ?? pointCount;
     if (!Number.isSafeInteger(capacity) || capacity < pointCount) {
-      throw new RangeError(`HighPerfRenderer resize capacity must hold at least ${formatCountOf(pointCount, 'cell')}, not ${String(options.capacity)}.`);
+      throw Object.assign(new RangeError(`HighPerfRenderer resize capacity must hold at least ${formatCountOf(pointCount, 'cell')}, not ${String(options.capacity)}.`), { code: 'render-resize-capacity' });
     }
     const alphaValues = Object.hasOwn(options, 'alphaValues') ? options.alphaValues : null;
     if (alphaValues !== null) {
       if (!(alphaValues instanceof Uint8Array) || alphaValues.length !== pointCount) {
-        throw new TypeError(`HighPerfRenderer alphaValues must be a Uint8Array with exactly ${formatCountOf(pointCount, 'entry', 'entries')}.`);
+        throw new ContractError('render-alpha', `HighPerfRenderer alphaValues must be a Uint8Array with exactly ${formatCountOf(pointCount, 'entry', 'entries')}.`);
       }
       const index = firstNonBinaryByte(alphaValues);
-      if (index >= 0) throw new RangeError(`HighPerfRenderer alphaValues entry ${index} must be finite and in [0, 1].`);
+      if (index >= 0) throw Object.assign(new RangeError(`HighPerfRenderer alphaValues entry ${index} must be finite and in [0, 1].`), { code: 'render-alpha-value' });
     }
     planLinearTextureFor(gl, capacity);
     this._flushPendingPositionUpload();
@@ -3851,6 +3660,12 @@ export class HighPerfRenderer {
     this.vao.setStores(this.buffers.positions, this.buffers.colors, dimension);
     this._retireStoreOrder(order, nextOrder);
     this._liveOrder = nextOrder;
+    // Every adoption ends here (the live order is resized, a step of none;
+    // the retained geometry was evicted above): the source texture the bands
+    // were gathered through goes with them, as at an adoption's end
+    // (`_advanceStoreOrder`). The bands' own checks are still read: the
+    // slots they wrote are kept.
+    this._permuter?.releaseRangeSource();
     this._liveColorOrder = keptColors ? nextOrder : this._liveColorOrder;
     // Colors that changed over the kept cells go up whole at the next frame.
     this._colorsDirty = !keptColors;
@@ -3883,132 +3698,6 @@ export class HighPerfRenderer {
     };
   }
 
-  _getOrBuildSpatialIndexForDimension(
-    dim,
-    forceReplacement,
-    needsLOD = this._needsLodResources(-1),
-    prebuiltTree = null,
-    prebuiltOrder = null
-  ) {
-    if (typeof forceReplacement !== 'boolean') {
-      throw new TypeError(
-        'HighPerfRenderer spatial-index forceReplacement must be a boolean.'
-      );
-    }
-    if (typeof needsLOD !== 'boolean') {
-      throw new TypeError(
-        'HighPerfRenderer spatial-index needsLOD must be a boolean.'
-      );
-    }
-    const pos = this._positions;
-    const col = this._colors;
-
-    if (!pos || !col) {
-      return null;
-    }
-    // The live positions hold exactly the live dimension's components, so
-    // only that dimension's tree can be built over them.
-    if (dim !== this.currentDimensionLevel) {
-      throw new InternalError(
-        `HighPerfRenderer live positions are ${this.currentDimensionLevel}D; ` +
-        `a ${dim}D spatial index cannot be built over them.`
-      );
-    }
-
-    // Check if we have a cached spatial index for this dimension
-    const previousSpatialIndices = this.spatialIndices;
-    const cached = previousSpatialIndices.get(dim) ?? null;
-    if (cached !== null && !forceReplacement) {
-      // Geometry cache reuse requires the exact live publication identity,
-      // dimension, and count. A same-sized replacement is a new owner.
-      if (
-        cached.positions === pos &&
-        cached.dimensionLevel === dim &&
-        cached.pointCount === this.pointCount
-      ) {
-        if (!needsLOD || spatialIndexHasLod(cached)) {
-          return cached;
-        }
-        // A tree without levels where they are needed is replaced by one
-        // built with them (its draw order is banded, so it is a new order).
-        console.log(`[HighPerfRenderer] Replacing the ${dim}D spatial index with one carrying LOD levels...`);
-      } else {
-        console.log(`[HighPerfRenderer] Spatial index for ${dim}D is stale, rebuilding...`);
-      }
-    } else if (cached !== null) {
-      console.log(
-        `[HighPerfRenderer] Replacing the exact ${dim}D spatial index...`
-      );
-    }
-
-    // A tree built off the main thread was announced by its request.
-    const announce = prebuiltTree === null;
-    if (announce) {
-      requireLodBuildHeapHeadroom(
-        this.pointCount,
-        needsLOD,
-        `the live view (${dim}D)`
-      );
-    }
-    // Build a complete CPU candidate off-state. The prior exact CPU/GPU
-    // generation remains authoritative until both candidate stages succeed.
-    // The spatial index serves drawing (levels of detail) and cell lookup.
-    // Its build is said in those words while it runs past NOTICE_AFTER_MS
-    // (notification-center.js), and ends without a word: the view is its
-    // answer. A failure is said.
-    const notifications = notices;
-    const cellCount = this.pointCount;
-    const notifId = announce
-      ? notifications.startCalculation(
-        `Preparing drawing and cell lookup (${formatCountOf(cellCount, 'cell')})`,
-        'spatial'
-      )
-      : null;
-
-    let candidateSpatialIndex = null;
-    let candidateCpuPublished = false;
-    try {
-      candidateSpatialIndex = new SpatialIndex(
-        pos,
-        col,
-        dim,
-        this.options.LOD_MAX_POINTS_PER_NODE,
-        this.options.LOD_MAX_DEPTH,
-        {
-          buildLOD: needsLOD,
-          prebuiltTree,
-          prebuiltOrder,
-          priority: this._cellPriority,
-        }
-      );
-
-      // Publishing the tree is the whole publication: the live store adopts
-      // its draw order at the next render (`_ensureStoreDrawOrder`), and until
-      // then still holds a complete, consistent order of its own.
-      const candidateSpatialIndices = new Map(previousSpatialIndices);
-      candidateSpatialIndices.set(dim, candidateSpatialIndex);
-      this.spatialIndices = candidateSpatialIndices;
-      candidateCpuPublished = true;
-
-      if (announce) settleCalculationNotification(notifications, notifId, 'dismiss');
-      return candidateSpatialIndex;
-    } catch (error) {
-      if (!candidateCpuPublished) {
-        this.spatialIndices = previousSpatialIndices;
-      }
-      if (announce) {
-        settleCalculationNotification(
-          notifications,
-          notifId,
-          'failCalculation',
-          `${joinFailure(`Cellucid could not prepare drawing and cell lookup`, sayFailure(error))}`,
-          failureDetails(error)
-        );
-      }
-      throw error;
-    }
-  }
-
   /**
    * Show another representation in the live view: replace only its
    * positions, keeping the published colors, transparency and alpha texture
@@ -4029,7 +3718,7 @@ export class HighPerfRenderer {
   updatePositions(positions, dimensionLevel) {
     this._assertOperational('update positions');
     if (!(positions instanceof Float32Array)) {
-      throw new TypeError('HighPerfRenderer positions must be a Float32Array.');
+      throw new ContractError('render-positions', 'HighPerfRenderer positions must be a Float32Array.');
     }
     const newDimLevel = requireDimensionLevel(
       dimensionLevel,
@@ -4038,13 +3727,13 @@ export class HighPerfRenderer {
 
     const expectedLength = this.pointCount * newDimLevel;
     if (positions.length !== expectedLength) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `HighPerfRenderer updatePositions expected ${expectedLength} floats, received ${positions.length}.`
-      );
+      ), { code: 'render-positions' });
     }
 
     if (!(this._colors instanceof Uint8Array) || !this.buffers?.colors) {
-      throw new InternalError(
+      throw new InternalError('render-positions-before-colors',
         'HighPerfRenderer cannot update positions before exact color data is published.'
       );
     }
@@ -4077,6 +3766,7 @@ export class HighPerfRenderer {
       this._alphaTexPlan = previous.alphaTexPlan;
       this._useAlphaTexture = previous.useAlphaTexture;
       this._currentAlphas = previous.currentAlphas;
+      this._cellPriority = previous.cellPriority;
       this._colors = previous.colors;
       this._colorsDirty = previous.colorsDirty;
       this._firstRenderDone = previous.firstRenderDone;
@@ -4158,10 +3848,10 @@ export class HighPerfRenderer {
         cleanupErrors.push(cleanupError);
       }
       if (cleanupErrors.length > 0) {
-        throw new AggregateError(
+        throw Object.assign(new AggregateError(
           [error, ...cleanupErrors],
           `HighPerfRenderer position publication failed and rollback reported ${cleanupErrors.length} cleanup error(s).`
-        );
+        ), { code: 'renderer-position-rollback' });
       }
       throw error;
     }
@@ -4233,11 +3923,8 @@ export class HighPerfRenderer {
         dimension,
         positions: previous.positions,
         positionBuffer,
-        // A publication records its exact store size; its positions' byte
-        // length is the same store when the record is older than that field.
-        positionBufferByteLength: Number.isSafeInteger(previous.positionGpuByteLength)
-          ? previous.positionGpuByteLength
-          : previous.positions.byteLength,
+        // A publication records its exact store size (`_captureDataPublication`).
+        positionBufferByteLength: previous.positionGpuByteLength,
         borrowsLivePositionBuffer: false,
         refCount: 0,
         retained: true,
@@ -4282,8 +3969,9 @@ export class HighPerfRenderer {
    * per point, and the RGBA8 colors -- so nothing is repacked, padded or
    * copied on the client. They are written when first needed, not here: the
    * positions by `_flushPendingPositionUpload` (the first frame, or whatever
-   * borrows, keeps or gathers into the store before it), the colors by the
-   * first frame (`_ensureLiveColorsInOrder`, as every frame after a recolor
+   * borrows, keeps or gathers into the store before it) unless they were
+   * written ahead (`fillPreparedDataStores`), the colors by the first frame
+   * (`_ensureLiveColorsInOrder`, as every frame after a recolor
    * does). The task that publishes a dataset then sends none of its 16 bytes
    * a point (3D) to the GPU, and the application's first recolor is not
    * uploaded twice.
@@ -4326,7 +4014,8 @@ export class HighPerfRenderer {
         'HighPerfRenderer point-color upload'
       );
     }
-    this._positionsUploadPending = true;
+    // Written ahead (`fillPreparedDataStores`): the store holds them already.
+    this._positionsUploadPending = prepared === null || prepared.positions !== positions || prepared.written !== pointCount;
     this._liveColorOrder = null;
     this._colorsDirty = true;
 
@@ -4383,7 +4072,7 @@ export class HighPerfRenderer {
       bytesPerPoint,
       usage,
       (refusal, run) => this._allocateGpu(refusal, run),
-      `${owner} could not allocate ${formatCountOf(pointCount * bytesPerPoint, 'byte')} of point storage for ${formatCountOf(pointCount, 'point')}`,
+      storeRefusal(owner, pointCount, bytesPerPoint),
       data
     );
   }
@@ -4400,7 +4089,7 @@ export class HighPerfRenderer {
       bytesPerPoint,
       usage,
       (refusal, run) => run(),
-      `${owner} could not allocate ${formatCountOf(pointCount * bytesPerPoint, 'byte')} of point storage for ${formatCountOf(pointCount, 'point')}`,
+      storeRefusal(owner, pointCount, bytesPerPoint),
       data
     );
   }
@@ -4442,7 +4131,7 @@ export class HighPerfRenderer {
               const size = gl.getBufferParameter(gl.ARRAY_BUFFER, gl.BUFFER_SIZE);
               const wanted = segment.capacity * store.bytesPerPoint;
               if (size < wanted) {
-                throw new RangeError(`${label} were refused by the graphics card (${formatCountOf(size, 'byte')} of ${formatCount(wanted)} held)`);
+                throw Object.assign(new RangeError(`${label} were refused by the graphics card (${formatCountOf(size, 'byte')} of ${formatCount(wanted)} held)`), { code: 'gpu-allocation-refused' });
               }
             }
           }
@@ -4481,25 +4170,25 @@ export class HighPerfRenderer {
   }
 
   /**
-   * Allocate a view's read-cell slot list inside a frame without reading the
+   * Allocate a view's list of slots inside a frame without reading the
    * GPU's answer (`write` sizes the bound list); it is checked once the GPU
    * has run the frame (`deferWebGLErrorCheck`). A list refused then is let
    * go and made again in the next frame, once after the memory kept for speed
    * is let go; refused again, lists of that many cells are not made, the
-   * level of detail draws its share of the cells read, and the person is
-   * told.
+   * view is drawn without it, and the person is told.
    *
-   * @param {import('./high-perf/read-cell-index.js').ReadCellIndex} index
-   * @param {number} readCount
+   * @param {import('./high-perf/cell-slot-list.js').CellSlotList} index
+   * @param {number} listed - Cells listed.
+   * @param {typeof READ_CELL_LIST} kind
    * @param {number} bytes
    * @param {() => void} write
    * @private
    */
-  _allocateReadCellSlots(index, readCount, bytes, write) {
+  _allocateCellSlots(index, listed, kind, bytes, write) {
     const gl = this.gl;
     write();
     const buffer = index.buffer;
-    const label = `The slots of ${formatCountOf(readCount, 'read cell')}`;
+    const label = `The slots of ${formatCountOf(listed, kind.cells)}`;
     const held = () => index.buffer === buffer && this._disposed !== true && this._contextLost !== true;
     deferWebGLErrorCheck(gl, {
       label: `${label} on the GPU`,
@@ -4515,21 +4204,18 @@ export class HighPerfRenderer {
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, bound);
         gl.bindVertexArray(vertexArray);
         if (size < bytes) {
-          throw new RangeError(`${label} were refused by the graphics card (${formatCountOf(size, 'byte')} of ${formatCount(bytes)} held)`);
+          throw Object.assign(new RangeError(`${label} were refused by the graphics card (${formatCountOf(size, 'byte')} of ${formatCount(bytes)} held)`), { code: 'gpu-allocation-refused' });
         }
       },
       onError: error => {
         if (!held()) return;
         index.delete();
-        if (index.retriedCount !== readCount && this._releaseKeptMemory()) {
-          index.retriedCount = readCount;
+        if (index.retriedCount !== listed && this._releaseKeptMemory()) {
+          index.retriedCount = listed;
           console.warn(`[HighPerfRenderer] ${label} were refused, and are made again after memory kept for speed was let go:`, error);
         } else {
-          index.refusedCount = Math.min(index.refusedCount, readCount);
-          notices.error(
-            `The cells read could not be listed on the graphics card, so a reduced level of detail draws only its share of them. Closing kept views or other tabs frees memory.`,
-            { category: 'render', details: failureText(error) }
-          );
+          index.refusedCount = Math.min(index.refusedCount, listed);
+          notices.error(kind.refused, { category: 'render', details: failureText(error) });
         }
         this._refreshGpuMemoryStats();
         this.onAsyncTreeReady?.();
@@ -4580,7 +4266,7 @@ export class HighPerfRenderer {
    */
   setStoreSegmentPoints(points) {
     if (!Number.isSafeInteger(points) || points <= 0 || points > POINT_STORE_SEGMENT_POINTS) {
-      throw new RangeError(`HighPerfRenderer store segments hold 1 to ${POINT_STORE_SEGMENT_POINTS} points, not ${points}.`);
+      throw Object.assign(new RangeError(`HighPerfRenderer store segments hold 1 to ${POINT_STORE_SEGMENT_POINTS} points, not ${points}.`), { code: 'render-segment-points' });
     }
     this.options.STORE_SEGMENT_POINTS = points;
     this._permuter?.dispose();
@@ -4598,7 +4284,7 @@ export class HighPerfRenderer {
    */
   setPresentedViews(viewIds) {
     if (!Array.isArray(viewIds)) {
-      throw new TypeError('HighPerfRenderer presented views must be an array of view ids.');
+      throw new ContractError('render-presented-views', 'HighPerfRenderer presented views must be an array of view ids.');
     }
     this._presentedViewIds = viewIds;
   }
@@ -4611,32 +4297,32 @@ export class HighPerfRenderer {
   /**
    * Whether every presented view draws from its final geometry.
    *
-   * With culling or level of detail on, a view's spatial tree (with levels
-   * when LOD needs them) is built off the main thread and lands in a later
-   * frame, and the store it serves then adopts the tree's draw order: a GPU
-   * re-order of positions and colors, with the error reads a publication
-   * owes. A benchmark window that contains that landing measures the
-   * landing, not the configuration, so the benchmark starts a window only
-   * once this holds. Reads the state and asks for nothing: no tree is
-   * requested and no order built.
+   * With culling or level of detail on, a view's spatial tree is built off
+   * the main thread and lands in a later frame, and a 3D store then adopts
+   * the tree's draw order: a GPU re-order of positions and colors, with the
+   * error reads a publication owes. A benchmark window that contains that
+   * landing measures the landing, not the configuration, so the benchmark
+   * starts a window only once this holds. Reads the state and asks for
+   * nothing: no tree is requested and no order built.
    *
-   * With both off, a store still adopts the order of a tree built for its
+   * With both off, a 3D store still adopts the order of a tree built for its
    * positions for any other reason (a cell lookup's, `prepareCellPicking`),
-   * and that order changes the picture: translucent points (2-D blending, a
-   * fogged 3-D point) overlap in it. So a view is not settled either while
-   * such a tree is being built for its positions, or lies published but not
-   * yet adopted: a frame read then is not the frame the view settles on.
+   * and that order changes the picture: translucent points (a fogged point, a
+   * dot's edge) overlap in it. So a view is not settled either while such a
+   * tree is being built for its positions, or lies published but not yet
+   * adopted: a frame read then is not the frame the view settles on. A flat
+   * map is in its order from its first frame, tree or none.
    *
    * @returns {boolean}
    */
   isPresentedGeometrySettled() {
     const needsIndex = this._needsSpatialIndex(-1);
-    const needsLOD = this._needsLodResources(-1);
     // `index`: the tree published for the view's geometry, or null;
     // `pointCount`: the cells it must hold, or null for any.
     const drawsFinalGeometry = (index, positions, dimensionLevel, pointCount, order) => {
-      // A tree being built for these positions re-orders the store when it lands.
-      if (this._treeBuilds?.has(positions) === true) return false;
+      const flat = drawsByAreas(dimensionLevel);
+      // A tree being built for these positions re-orders a 3D store when it lands.
+      if (this._treeBuilds?.has(positions) === true && (needsIndex || !flat)) return false;
       if (
         index === null ||
         index === undefined ||
@@ -4644,18 +4330,15 @@ export class HighPerfRenderer {
         index.dimensionLevel !== dimensionLevel ||
         (pointCount !== null && index.pointCount !== pointCount)
       ) {
-        // No tree for these positions: final in source order unless the view draws through one.
-        return !needsIndex;
+        // No tree for these positions: final unless the view draws through one, or was not drawn yet.
+        return !needsIndex
+          && (!hasMapOrder(dimensionLevel, this._cellPriority) || order?.complete === true || this._adoptionFailed(positions));
       }
       return (
-        (!needsLOD || spatialIndexHasLod(index)) &&
-        index.drawOrder !== null &&
-        (
-          (order !== null && order !== undefined && order.drawOrder === index.drawOrder) ||
-          // An order its store could not adopt was reported, and the view
-          // draws its final picture at full detail (`_ensureStoreDrawOrder`).
-          this._adoptionFailed(index.drawOrder)
-        )
+        (order !== null && order !== undefined && order.drawOrder === index.drawOrder) ||
+        // An order its store could not adopt was reported, and the view
+        // draws its final picture at full detail (`_ensureStoreDrawOrder`).
+        this._adoptionFailed(index.drawOrder)
       );
     };
     if (
@@ -4675,17 +4358,16 @@ export class HighPerfRenderer {
       const geometry = this._snapshotGeometryPools?.get(snapshot.geometryGeneration) ?? null;
       if (geometry === null || geometry.positions !== snapshot.positions) {
         if (needsIndex) return false;
-        // Its store is made at its next draw, in source order unless a tree is coming.
-        if (this._treeBuilds?.has(snapshot.positions) === true) return false;
+        // Its store is made at its next draw, in the order it has without a
+        // tree, if it has one, and a tree may be coming.
+        if (hasMapOrder(snapshot.dimensionLevel, this._cellPriority) || this._treeBuilds?.has(snapshot.positions) === true) return false;
         continue;
       }
       // The tree the view draws through, or without culling and LOD the one
       // its store is ordered by (`_ensureSnapshotDrawOrder`'s caller).
       const index = needsIndex
         ? snapshot.spatialIndex ??
-          geometry.spatialIndices.get(
-            this._snapshotSpatialIndexKey(snapshot.dimensionLevel, needsLOD)
-          ) ??
+          geometry.spatialIndices.get(snapshot.dimensionLevel) ??
           null
         : snapshot.spatialIndex ?? null;
       if (!drawsFinalGeometry(index, snapshot.positions, snapshot.dimensionLevel, null, geometry.order)) {
@@ -4792,7 +4474,7 @@ export class HighPerfRenderer {
     let byteLength = 0;
     try {
       buffer = this._newPointStore();
-      byteLength = this._uploadSnapshotColors(buffer, snapshot.colors, label, order);
+      byteLength = this._uploadSnapshotColors(buffer, snapshot.colors, label, order, { fromPage: snapshot.rebuiltAfterRefusal === true });
       this._uploadNewSnapshotAlphaTexture(snapshot.alphas, snapshot.alphaTexPlan, label, alpha);
       snapshot.vao.setColors(buffer);
     } catch (error) {
@@ -4830,7 +4512,6 @@ export class HighPerfRenderer {
    * is said in words.
    * @param {string} id
    * @param {{rebuilt?: boolean}} [options] - `rebuilt`: the stores were rebuilt after a refusal.
-   * @private
    */
   _checkSnapshotLater(id, { rebuilt = false } = {}) {
     const snapshot = this.snapshotBuffers.get(id);
@@ -4863,27 +4544,28 @@ export class HighPerfRenderer {
    * released and the allocation runs once more. Nothing is evicted while an
    * allocation fits, so a switch back stays free whenever memory allows.
    *
-   * The caller enters with an empty error queue.
+   * The caller enters with an empty error queue, unless it gives `onError`.
    *
    * @param {string} refusal - The message when it cannot be allocated.
    * @param {() => void} allocate
-   * @private
+   * @param {{onError?: ((error: Error) => void)|null}} [options] - `onError`:
+   *   the allocation runs once, is checked in a later frame, and a refusal is
+   *   told there.
    */
   _allocateGpu(refusal, allocate, { onError = null } = {}) {
     const gl = this.gl;
-    // A refusal for memory is acted on only by evicting what the renderer
-    // keeps by choice (below), which needs the answer now. With nothing to
-    // evict it can only be reported, so a caller that recovers from a failed
-    // allocation later (`onError`) has it checked in a later frame instead:
-    // reading the error queue now waits for every command before it, a
-    // whole 100M-point frame and more (measured:
-    // 28_decisions_rendering_layers.md).
-    if (onError !== null && this.getRetainedGeometryBytes() + this.getKeptColorBytes() + this._dormantSnapshotStoreBytes() === 0) {
+    // Reading the error queue now waits for every command before it, a whole
+    // 100M-point frame and more (measured: 28_decisions_rendering_layers.md),
+    // and would find there what a store sized before it unread was refused
+    // for. A caller that recovers from a failed allocation later (`onError`)
+    // has it checked in a later frame instead, and lets go of the memory
+    // kept by choice then (`_storeOrderWriteFailed`).
+    if (onError !== null) {
       allocate();
       deferWebGLErrorCheck(gl, {
         label: refusal,
         owner: this,
-        onError: error => onError(new RangeError(`${refusal} (${failureText(error)}).`)),
+        onError: error => onError(Object.assign(new RangeError(`${refusal} (${failureText(error)}).`), { code: 'gpu-allocation-refused' })),
       });
       return;
     }
@@ -4898,7 +4580,7 @@ export class HighPerfRenderer {
     }
     if (code === gl.NO_ERROR) return;
     if (typeof gl.isContextLost === 'function' && gl.isContextLost()) throw contextLostError(refusal);
-    throw new RangeError(`${refusal} (WebGL error 0x${code.toString(16)}).`);
+    throw Object.assign(new RangeError(`${refusal} (WebGL error 0x${code.toString(16)}).`), { code: 'gpu-allocation-refused' });
   }
 
   /**
@@ -4922,401 +4604,16 @@ export class HighPerfRenderer {
     return true;
   }
 
-  /**
-   * Create or resize the alpha texture for efficient alpha-only updates.
-   * Uses R8 format (1 byte per point), so an alpha change touches neither vertex stream.
-   * @param {number} pointCount - Number of points to allocate for
-   * @param {Uint8Array|null} [alphas] - Values the texture is made holding
-   *   (exactly 0 or 1 a point, already validated); null makes it opaque.
-   * @param {object|null} [prepared] - Stores `prepareDataStores` allocated
-   *   for exactly this point count: its texture is adopted, not allocated.
-   */
-  _createAlphaTexture(pointCount, alphas = null, prepared = null, capacity = pointCount) {
-    const gl = this.gl;
-    if (!Number.isInteger(pointCount) || pointCount < 0) {
-      throw new RangeError(
-        `HighPerfRenderer alpha texture point count must be a non-negative integer; received ${String(pointCount)}.`
-      );
-    }
-    const previousTexture = this._alphaTexture ?? null;
-    const previousTextureByteLength =
-      Number.isSafeInteger(this._alphaTextureByteLength)
-        ? this._alphaTextureByteLength
-        : (
-          (this._alphaTexWidth ?? 0) *
-          (this._alphaTexHeight ?? 0)
-        );
-    if (pointCount === 0) {
-      this._alphaTexture = null;
-      this._alphaTextureByteLength = 0;
-      this._alphaTexWidth = 0;
-      this._alphaTexHeight = 0;
-      this._alphaTexPlan = null;
-      this._useAlphaTexture = false;
-      if (previousTexture) {
-        this._queueDataRetirement({
-          alphaTexture: previousTexture,
-          alphaTextureByteLength: previousTextureByteLength,
-        });
-        this._drainDataRetirements();
-      }
-      this._refreshGpuMemoryStats();
-      return;
-    }
-
-    // A linear texture holds any count the engine can allocate (layers of
-    // MAX_TEXTURE_SIZE rows), so no point count is refused here.
-    // Storage for `capacity` cells (a growth's target), laid out for them,
-    // holding `pointCount` now.
-    const candidatePlan = prepared !== null && prepared.alphaTexture !== null
-      ? prepared.alphaPlan
-      : resizedLinearPlan(planLinearTextureFor(gl, capacity), pointCount);
-    const candidateWidth = candidatePlan.width;
-    const candidateHeight = candidatePlan.rows;
-
-    // Stage every fallible CPU/GL operation before changing the accepted
-    // publication. This also keeps capability/texture failures from erasing a
-    // live alpha generation.
-    if (alphas !== null) {
-      if (!(alphas instanceof Uint8Array) || alphas.length !== pointCount) {
-        throw new TypeError(
-          'HighPerfRenderer alpha texture values must be one Uint8Array a point.'
-        );
-      }
-      const index = firstNonBinaryByte(alphas);
-      if (index >= 0) {
-        throw new RangeError(
-          `HighPerfRenderer alpha value at index ${index} must be exactly 0 or 1.`
-        );
-      }
-    }
-    const adoptedTexture = prepared !== null ? prepared.alphaTexture : null;
-    if (prepared !== null) prepared.alphaTexture = null;
-    const candidateTexture = adoptedTexture ?? gl.createTexture();
-    if (!candidateTexture) {
-      throw new InternalError(
-        'HighPerfRenderer could not allocate the required alpha texture.'
-      );
-    }
-    let candidateTextureByteLength = adoptedTexture !== null ? candidatePlan.texels : 0;
-    try {
-      gl.bindTexture(gl.TEXTURE_2D_ARRAY, candidateTexture);
-
-      // R8 (single channel, 1 byte per texel), nearest-filtered for exact
-      // texel fetch.
-      this._withNeutralTextureUnpackState(
-        1,
-        'HighPerfRenderer candidate alpha texture',
-        () => {
-          if (adoptedTexture === null) {
-            this._allocateGpu('HighPerfRenderer could not allocate the alpha texture', () => {
-              allocateLinearTexture(gl, gl.R8, candidatePlan);
-            });
-          }
-          writeAlphaRows(gl, candidatePlan, alphas, pointCount, 0, candidatePlan.rows, this._alphaRowScratch());
-          if (adoptedTexture === null) {
-            requireCleanWebGLState(
-              gl,
-              'HighPerfRenderer candidate alpha-texture upload'
-            );
-          } else {
-            // Rows of storage accepted when it was prepared: no allocation,
-            // so nothing to read back.
-            requireLiveContext(gl, 'HighPerfRenderer candidate alpha-texture upload');
-          }
-        }
-      );
-      candidateTextureByteLength = candidatePlan.texels;
-      gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
-      if (adoptedTexture === null) {
-        requireCleanWebGLState(
-          gl,
-          'HighPerfRenderer alpha-texture publication'
-        );
-      }
-    } catch (error) {
-      try {
-        gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
-      } catch {
-        // The retirement journal below remains authoritative.
-      }
-      this._queueDataRetirement({
-        alphaTexture: candidateTexture,
-        alphaTextureByteLength: candidateTextureByteLength,
-      });
-      const cleanupFailures = this._drainDataRetirements();
-      if (cleanupFailures.length > 0) {
-        throw new AggregateError(
-          [error, ...cleanupFailures],
-          `HighPerfRenderer alpha-texture publication failed with ${cleanupFailures.length} cleanup error(s).`
-        );
-      }
-      throw error;
-    }
-
-    this._alphaTexture = candidateTexture;
-    this._alphaTextureByteLength = candidateTextureByteLength;
-    this._alphaTexWidth = candidateWidth;
-    this._alphaTexHeight = candidateHeight;
-    this._alphaTexPlan = candidatePlan;
-    if (previousTexture && previousTexture !== candidateTexture) {
-      this._queueDataRetirement({
-        alphaTexture: previousTexture,
-        alphaTextureByteLength: previousTextureByteLength,
-      });
-      // The new publication remains authoritative if retirement must retry.
-      this._drainDataRetirements();
-    }
-    this._refreshGpuMemoryStats();
-
-    console.log(`[HighPerfRenderer] Created alpha texture: ${candidateWidth}x${candidateHeight} (${formatCountOf(pointCount, 'point')})`);
-  }
-
-  /**
-   * The live alpha texture for cells resized in place (`resizeLiveCells`,
-   * `this.pointCount` already `pointCount`). Its storage is kept when it
-   * holds `pointCount` texels -- a cut, or a growth toward the capacity it
-   * was made for -- and only the rows that change are sent (the kept cells'
-   * rows whose bytes moved, and every row from the one the old and new
-   * counts meet in), with no error read back; otherwise it is made anew for
-   * `capacity`.
-   *
-   * @param {number} pointCount
-   * @param {Uint8Array|null} alphas - The new transparency (null: every cell shown)
-   * @param {number} previousCount
-   * @param {number} capacity
-   * @private
-   */
-  _resizeAlphaTexture(pointCount, alphas, previousCount, capacity) {
-    const plan = this._alphaTexPlan ?? null;
-    if (!this._alphaTexture || plan === null || pointCount === 0 || pointCount > plan.texels) {
-      this._createAlphaTexture(pointCount, alphas, null, capacity);
-      return;
-    }
-    const next = resizedLinearPlan(plan, pointCount);
-    const { width, rows } = next;
-    const accepted = this._currentAlphas instanceof Uint8Array && this._currentAlphas.length === previousCount
-      ? this._currentAlphas
-      : null;
-    const keep = Math.min(previousCount, pointCount);
-    const dirtyRows = new Uint8Array(rows);
-    const boundaryRow = Math.floor(keep / width);
-    for (let y = 0; y < boundaryRow; y++) {
-      const rowStart = y * width;
-      const rowEnd = rowStart + width;
-      if (alphas === null ? accepted !== null && rowMoved(accepted, null, rowStart, rowEnd) : rowMoved(alphas, accepted, rowStart, rowEnd)) {
-        dirtyRows[y] = 1;
-      }
-    }
-    dirtyRows.fill(1, Math.min(boundaryRow, rows));
-    const regions = new Int32Array(rows * 2);
-    const regionCount = collectAlphaUploadRegions(dirtyRows, rows, regions);
-    if (regionCount > 0) {
-      this._writeAlphaRegions(this._alphaTexture, next, alphas, regions, regionCount, 'HighPerfRenderer alpha texture resized in place');
-    }
-    this._alphaTexPlan = next;
-    this._alphaTexHeight = rows;
-    this._alphaTexWidth = width;
-  }
-
-  /**
-   * Write full-row regions of an accepted alpha texture (the live view's or
-   * a kept view's), laid out as `plan`, from its published transparency
-   * (`alphas`, 0/1 a cell; null: every cell shown). No CPU image of the
-   * texture exists: rows are encoded into the bounded row scratch a chunk at
-   * a time (`writeAlphaRows`).
-   *
-   * `regions` is an interleaved `(rowStart, rowCount)` Int32Array holding
-   * `regionCount` pairs in strictly increasing, non-overlapping row order. All
-   * of them are sent inside one unpack transaction; rows written into accepted
-   * storage read no error back (`requireLiveContext`).
-   */
-  _writeAlphaRegions(texture, plan, alphas, regions, regionCount, label) {
-    const gl = this.gl;
-    const width = plan?.width;
-    const height = plan?.rows;
-    if (
-      !texture ||
-      !Number.isSafeInteger(width) ||
-      !Number.isSafeInteger(height) ||
-      width <= 0 ||
-      height <= 0 ||
-      (alphas !== null && (!(alphas instanceof Uint8Array) || alphas.length !== this.pointCount)) ||
-      !(regions instanceof Int32Array) ||
-      !Number.isSafeInteger(regionCount) ||
-      regionCount <= 0 ||
-      regions.length < regionCount * 2
-    ) {
-      throw new InternalError(
-        'HighPerfRenderer alpha texture upload received incomplete exact state.'
-      );
-    }
-    let previousRowEnd = 0;
-    for (let index = 0; index < regionCount; index++) {
-      const rowStart = regions[index * 2];
-      const rowCount = regions[index * 2 + 1];
-      if (
-        rowCount <= 0 ||
-        rowStart < previousRowEnd ||
-        rowStart + rowCount > height
-      ) {
-        throw new InternalError(
-          'HighPerfRenderer alpha texture upload received an invalid row region.'
-        );
-      }
-      previousRowEnd = rowStart + rowCount;
-    }
-    // Rows of an accepted texture: no allocation, so nothing to read back.
-    requireLiveContext(gl, `${label} preflight`);
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
-    try {
-      this._withNeutralTextureUnpackState(
-        1,
-        label,
-        () => {
-          const scratch = this._alphaRowScratch();
-          for (let index = 0; index < regionCount; index++) {
-            const rowStart = regions[index * 2];
-            writeAlphaRows(gl, plan, alphas, this.pointCount, rowStart, rowStart + regions[index * 2 + 1], scratch);
-          }
-          requireLiveContext(gl, label);
-        }
-      );
-    } finally {
-      gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
-    }
-  }
-
-
-  /**
-   * Update the alpha texture with new alpha values.
-   *
-   * The accepted array (`_currentAlphas`) stays accepted until WebGL accepts
-   * the new generation, and a failed write restores the rows it touched from
-   * it, so no CPU copy of the texture's image is needed for a retry.
-   *
-   * Only the rows whose bytes moved are sent. Every other byte of the resident
-   * texture is, by the comparison that decided it, already the byte this
-   * generation would have written, so a region-addressed publication and a
-   * whole-texture one leave the same image.
-   *
-   * @param {Uint8Array} alphas - Point transparency, exactly 0 or 1 a point
-   * @returns {boolean} Whether any accepted R8 byte moved. Point visibility is
-   *   defined on exactly these bytes (`alpha-visibility.js`: a point is visible
-   *   iff `Math.round(alpha * 255) >= 3`), so `false` certifies that no
-   *   consumer of the visibility boundary can have changed.
-   */
-  _updateAlphaTexture(alphas) {
-    const width = this._alphaTexWidth;
-    const height = this._alphaTexHeight;
-    const plan = this._alphaTexPlan;
-    if (
-      !(alphas instanceof Uint8Array) ||
-      alphas.length !== this.pointCount ||
-      !this._alphaTexture ||
-      !Number.isSafeInteger(width) ||
-      !Number.isSafeInteger(height) ||
-      width <= 0 ||
-      height <= 0 ||
-      plan?.rows !== height
-    ) {
-      throw new InternalError(
-        'HighPerfRenderer alpha texture update received incomplete exact state.'
-      );
-    }
-    const n = this.pointCount;
-    const index = firstNonBinaryByte(alphas);
-    if (index >= 0) {
-      throw new RangeError(
-        `HighPerfRenderer alpha value at index ${index} must be exactly 0 or 1; received ${alphas[index]}.`
-      );
-    }
-    // The texture holds the accepted bytes (`_currentAlphas`: the published
-    // 0/1 values, or every cell shown when none were published), so no CPU
-    // copy of its image is kept: the rows whose bytes moved are found by
-    // comparing with them, and only those are encoded and sent.
-    const accepted = this._currentAlphas instanceof Uint8Array && this._currentAlphas.length === n
-      ? this._currentAlphas
-      : null;
-    let dirtyRows = this._alphaDirtyRows;
-    if (!(dirtyRows instanceof Uint8Array) || dirtyRows.length !== height) {
-      dirtyRows = new Uint8Array(height);
-      this._alphaDirtyRows = dirtyRows;
-    } else {
-      dirtyRows.fill(0);
-    }
-    let regions = this._alphaUploadRegions;
-    if (!(regions instanceof Int32Array) || regions.length !== height * 2) {
-      regions = new Int32Array(height * 2);
-      this._alphaUploadRegions = regions;
-    }
-    let dirtyRowCount = 0;
-    for (let y = 0; y < height; y++) {
-      const rowStart = y * width;
-      if (rowStart >= n) break;
-      const rowEnd = Math.min(n, rowStart + width);
-      if (rowMoved(alphas, accepted, rowStart, rowEnd)) {
-        dirtyRows[y] = 1;
-        dirtyRowCount++;
-      }
-    }
-    if (dirtyRowCount === 0) {
-      this._currentAlphas = alphas;
-      this._useAlphaTexture = true;
-      return false;
-    }
-    const regionCount = collectAlphaUploadRegions(dirtyRows, height, regions);
-    try {
-      this._writeAlphaRegions(this._alphaTexture, this._alphaTexPlan, alphas, regions, regionCount, 'HighPerfRenderer alpha-value publication');
-    } catch (publicationError) {
-      try {
-        // Exactly the regions the failed publication could have touched,
-        // from the accepted bytes, so the whole accepted image is restored.
-        this._writeAlphaRegions(this._alphaTexture, this._alphaTexPlan, accepted, regions, regionCount, 'HighPerfRenderer alpha-value restoration');
-      } catch (restorationError) {
-        const failedTexture = this._alphaTexture;
-        const failedTextureByteLength =
-          this._alphaTextureByteLength;
-        this._alphaTexture = null;
-        this._alphaTextureByteLength = 0;
-        this._useAlphaTexture = false;
-        this._queueDataRetirement({
-          alphaTexture: failedTexture,
-          alphaTextureByteLength: failedTextureByteLength,
-        });
-        const cleanupFailures = this._drainDataRetirements();
-        throw new AggregateError(
-          [
-            publicationError,
-            restorationError,
-            ...cleanupFailures,
-          ],
-          'HighPerfRenderer alpha-value publication failed with incomplete restoration.'
-        );
-      }
-      throw publicationError;
-    }
-    this._currentAlphas = alphas;
-    this._useAlphaTexture = true;
-    return true;
-  }
-
-  /** The bounded scratch alpha rows are encoded into before they are sent. @private */
-  _alphaRowScratch() {
-    this._alphaRows ??= new Uint8Array(ALPHA_ROW_SCRATCH_BYTES);
-    return this._alphaRows;
-  }
-
   updateColors(colors) {
     this._assertOperational('update colors');
     const expectedRGBA = this.pointCount * 4;
     if (!(colors instanceof Uint8Array)) {
-      throw new TypeError('HighPerfRenderer colors must be an RGBA Uint8Array.');
+      throw new ContractError('render-colors', 'HighPerfRenderer colors must be an RGBA Uint8Array.');
     }
     if (colors.length !== expectedRGBA) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `HighPerfRenderer colors must contain exactly ${expectedRGBA} RGBA bytes; received ${colors.length}.`
-      );
+      ), { code: 'render-colors' });
     }
     requireWordAlignedColors(colors);
 
@@ -5343,68 +4640,6 @@ export class HighPerfRenderer {
     // upload once. Stores kept for other orders hold the old colors.
     this._colorsDirty = true;
     this._clearKeptColorStores(this._liveColorCache);
-  }
-
-  /**
-   * Publish one exact per-point alpha generation.
-   *
-   * @param {Uint8Array} alphas - Point transparency, exactly 0 or 1 a point.
-   * @returns {boolean} Whether the accepted R8 generation moved. Callers that
-   *   only care about *visibility* — which cells the highlight packer, the KNN
-   *   traversal and the category selectors admit — may skip their invalidation
-   *   when this is `false`: those predicates are exactly `Math.round(alpha *
-   *   255) >= MIN_VISIBLE_ALPHA_BYTE`, so an unmoved byte is an unmoved
-   *   visibility. A newly created texture reports `true` regardless, because a
-   *   fresh R8 owner is a new generation whatever its bytes hold.
-   */
-  updateAlphas(alphas) {
-    this._assertOperational('update alpha values');
-    if (!(alphas instanceof Uint8Array)) {
-      throw new TypeError('HighPerfRenderer alpha values must be a Uint8Array.');
-    }
-    if (alphas.length !== this.pointCount) {
-      throw new RangeError(
-        `HighPerfRenderer alpha values must contain exactly ${formatCountOf(this.pointCount, 'entry', 'entries')}; received ${alphas.length}.`
-      );
-    }
-    // An exact empty dataset has no alpha texture by construction. Publishing
-    // its empty alpha generation is still a valid state transition and must not
-    // require a synthetic GPU resource.
-    if (this.pointCount === 0) {
-      this._useAlphaTexture = false;
-      this._currentAlphas = alphas;
-      return false;
-    }
-
-    // Use alpha texture for efficient updates (avoids full buffer rebuild)
-    // This is ~16x faster: uploading N bytes vs N*16 bytes
-    let createdTexture = false;
-    if (!this._alphaTexture) {
-      this._createAlphaTexture(this.pointCount);
-      // A new texture shows every cell.
-      this._currentAlphas = null;
-      createdTexture = true;
-    }
-    const changed = this._updateAlphaTexture(alphas);
-    this._currentAlphas = alphas;
-    return createdTexture || changed;
-  }
-
-  /**
-   * Adopt an equivalent caller-private Uint8 owner after its R8 generation
-   * has already been accepted. This performs no GPU work and exists so the
-   * viewer can sever aliases to mutable application-state arrays.
-   */
-  _adoptCurrentAlphasOwner(alphas) {
-    if (
-      !(alphas instanceof Uint8Array) ||
-      alphas.length !== this.pointCount
-    ) {
-      throw new TypeError(
-        'HighPerfRenderer alpha owner must be one exact Uint8 point array.'
-      );
-    }
-    this._currentAlphas = alphas;
   }
 
   /**
@@ -5444,7 +4679,7 @@ export class HighPerfRenderer {
       colors.byteLength !== this.pointCount * 4 ||
       this._colorGpuByteLength !== colors.byteLength
     ) {
-      throw new InternalError(
+      throw new InternalError('render-color-ownership',
         'HighPerfRenderer full-detail color publication has no exact accepted color store.'
       );
     }
@@ -5505,7 +4740,7 @@ export class HighPerfRenderer {
     } else {
       const sphere = this._boundingSphere;
       if (!sphere) {
-        throw new InternalError(
+        throw new InternalError('render-fog-bounds-unpublished',
           'HighPerfRenderer fog range requires published live point bounds.'
         );
       }
@@ -5549,9 +4784,9 @@ export class HighPerfRenderer {
         !Number.isSafeInteger(this._liveGeometryGeneration) ||
         this._liveGeometryGeneration <= 0
       ) {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           'HighPerfRenderer live view has no published fog owner.'
-        );
+        ), { code: 'render-no-fog-owner' });
       }
       const sphere = this._boundingSphere;
       if (
@@ -5560,7 +4795,7 @@ export class HighPerfRenderer {
         !Array.isArray(sphere.center) ||
         sphere.center.length !== 3
       ) {
-        throw new InternalError(
+        throw new InternalError('render-fog-bounds-unpublished',
           'HighPerfRenderer fog range requires published live point bounds.'
         );
       }
@@ -5574,9 +4809,9 @@ export class HighPerfRenderer {
         'HighPerfRenderer live fog radius'
       );
       if (sphere.radius < 0) {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           'HighPerfRenderer live fog radius must be non-negative.'
-        );
+        ), { code: 'render-fog-radius' });
       }
       return Object.freeze(
         this._writeFogRange(cameraPosition, null, {
@@ -5587,9 +4822,9 @@ export class HighPerfRenderer {
     }
     const snapshot = this.snapshotBuffers.get(exactViewId);
     if (!snapshot) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `HighPerfRenderer view "${exactViewId}" does not exist.`
-      );
+      ), { code: 'render-no-such-view' });
     }
     if (this._snapshotUsesLiveGeometry(snapshot)) {
       // renderWithSnapshot intentionally uses the live sphere for a snapshot
@@ -5604,7 +4839,7 @@ export class HighPerfRenderer {
       typeof snapshot.bounds !== 'object' ||
       Array.isArray(snapshot.bounds)
     ) {
-      throw new InternalError(
+      throw new InternalError('render-fog-bounds-unpublished',
         `HighPerfRenderer snapshot "${exactViewId}" has no exact fog bounds.`
       );
     }
@@ -5634,9 +4869,9 @@ export class HighPerfRenderer {
       'HighPerfRenderer fog bounds maxZ'
     );
     if (minX > maxX || minY > maxY || minZ > maxZ) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         'HighPerfRenderer fog bounds minima must not exceed their maxima.'
-      );
+      ), { code: 'render-fog-bounds' });
     }
     return Object.freeze(
       this._writeFogRange(cameraPosition, bounds, {
@@ -5698,14 +4933,14 @@ export class HighPerfRenderer {
       !Array.isArray(targetPlanes) ||
       targetPlanes.length !== 6
     ) {
-      throw new TypeError(
+      throw new ContractError('render-frustum-planes',
         'HighPerfRenderer frustum extraction requires six exact Float32Array(4) target planes.'
       );
     }
     for (let planeIndex = 0; planeIndex < 6; planeIndex++) {
       const plane = targetPlanes[planeIndex];
       if (!(plane instanceof Float32Array) || plane.length !== 4) {
-        throw new TypeError(
+        throw new ContractError('render-frustum-planes',
           'HighPerfRenderer frustum extraction requires six exact Float32Array(4) target planes.'
         );
       }
@@ -5802,7 +5037,7 @@ export class HighPerfRenderer {
   render(params, returnStats = true) {
     this._assertOperational('render');
     if (typeof returnStats !== 'boolean') {
-      throw new TypeError(
+      throw new ContractError('exact-boolean',
         'HighPerfRenderer render returnStats must be a boolean.'
       );
     }
@@ -5812,11 +5047,11 @@ export class HighPerfRenderer {
     }
 
     if (!this.activeProgram) {
-      throw new InternalError('HighPerfRenderer active shader program is unavailable.');
+      throw new InternalError('render-program-unavailable', 'HighPerfRenderer active shader program is unavailable.');
     }
 
     if (!this.buffers.positions || !this.buffers.colors) {
-      throw new InternalError('HighPerfRenderer point buffers are unavailable.');
+      throw new InternalError('render-buffers-unavailable', 'HighPerfRenderer point buffers are unavailable.');
     }
     this._flushPendingPositionUpload();
 
@@ -5868,19 +5103,16 @@ export class HighPerfRenderer {
     }
 
     // The view's tree (built in a worker; nothing is built here), and the
-    // order its store holds: the tree's order is adopted band by band
-    // (`_ensureStoreDrawOrder`) whenever the tree exists (a hover tree counts
-    // too), since the order alone draws a 10M full-detail frame several times
-    // faster in 2D and in 3D (measured: 28_decisions_rendering_layers.md).
+    // order its store holds: the one that needs no tree, or a 3D tree's
+    // whenever there is one (a hover tree counts too), since that order alone
+    // can draw a 10M full-detail frame several times faster
+    // (`_ensureStoreDrawOrder`; measured: 28_decisions_rendering_layers.md).
     const needsSpatialIndex = this._needsSpatialIndex(forceLOD);
     const needsLOD = this._needsLodResources(forceLOD);
     const spatialIndex = needsSpatialIndex
-      ? this._liveSpatialIndexForDraw(dimensionLevel, needsLOD)
+      ? this._liveSpatialIndexForDraw(dimensionLevel)
       : null;
-    const orderTree = spatialIndex ?? this._currentLiveTree();
-    const order = orderTree !== null
-      ? this._ensureStoreDrawOrder(LIVE_STORE, orderTree)
-      : this._liveOrder;
+    const order = this._ensureStoreDrawOrder(LIVE_STORE, spatialIndex ?? this._currentLiveTree());
     const { levels, lodLevel, ordered } = this._selectDrawLevels(viewState, {
       tree: spatialIndex,
       order,
@@ -5930,7 +5162,8 @@ export class HighPerfRenderer {
         colors: this._colors,
         positions: this._positions,
         transparency: this._useAlphaTexture ? this._currentAlphas : null,
-        readCells: this._liveReadCells ??= this._newReadCellIndex(),
+        readCells: this._liveReadCells ??= this._newSlotList(ReadCellIndex),
+        groupedCells: this._liveGroupedCells ??= this._newSlotList(GroupedCellIndex),
         inkView: LIVE_INK_VIEW,
         label: `HighPerfRenderer live view "${viewId}"`,
       });
@@ -6010,7 +5243,7 @@ export class HighPerfRenderer {
       ) ||
       mvpMatrix.length !== 16
     ) {
-      throw new TypeError(
+      throw new ContractError('render-frustum-mvp',
         'HighPerfRenderer frustum preparation requires a view state and exactly 16 MVP values.'
       );
     }
@@ -6029,7 +5262,7 @@ export class HighPerfRenderer {
     for (let index = 0; index < 16; index++) {
       const value = mvpMatrix[index];
       if (!Number.isFinite(value)) {
-        throw new TypeError(
+        throw new ContractError('render-frustum-mvp',
           `HighPerfRenderer frustum MVP[${index}] must be finite; received ${String(value)}.`
         );
       }
@@ -6054,7 +5287,7 @@ export class HighPerfRenderer {
         typeof overrideBounds !== 'object' ||
         Array.isArray(overrideBounds)
       ) {
-        throw new TypeError(
+        throw new ContractError('render-frustum-bounds',
           'HighPerfRenderer frustum overrideBounds must be an exact bounds object or null.'
         );
       }
@@ -6072,7 +5305,7 @@ export class HighPerfRenderer {
         !Number.isFinite(minZ) ||
         !Number.isFinite(maxZ)
       ) {
-        throw new TypeError(
+        throw new ContractError('render-frustum-bounds',
           'HighPerfRenderer frustum bounds values must all be finite.'
         );
       }
@@ -6096,7 +5329,7 @@ export class HighPerfRenderer {
 
     const acceptedPlanes = viewState.frustumPlanes;
     if (!Array.isArray(acceptedPlanes) || acceptedPlanes.length !== 6) {
-      throw new TypeError(
+      throw new ContractError('render-frustum-planes',
         'HighPerfRenderer accepted frustum state must own six planes.'
       );
     }
@@ -6105,7 +5338,7 @@ export class HighPerfRenderer {
         !(acceptedPlanes[index] instanceof Float32Array) ||
         acceptedPlanes[index].length !== 4
       ) {
-        throw new TypeError(
+        throw new ContractError('render-frustum-planes',
           'HighPerfRenderer accepted frustum state must own six exact Float32Array(4) planes.'
         );
       }
@@ -6168,7 +5401,7 @@ export class HighPerfRenderer {
       const plane = scratchPlanes[planeIndex];
       for (let valueIndex = 0; valueIndex < 4; valueIndex++) {
         if (!Number.isFinite(plane[valueIndex])) {
-          throw new InternalError(
+          throw new InternalError('render-frustum-planes',
             `HighPerfRenderer frustum extraction produced a non-finite plane value at ${planeIndex}:${valueIndex}.`
           );
         }
@@ -6212,30 +5445,35 @@ export class HighPerfRenderer {
     return true;
   }
 
-  _classifyNodeVisibility(bounds, planes) {
-    let allInside = true;
-
-    for (const plane of planes) {
-      const px = plane[0] >= 0 ? bounds.maxX : bounds.minX;
-      const py = plane[1] >= 0 ? bounds.maxY : bounds.minY;
-      const pz = plane[2] >= 0 ? bounds.maxZ : bounds.minZ;
-
-      const nx = plane[0] >= 0 ? bounds.minX : bounds.maxX;
-      const ny = plane[1] >= 0 ? bounds.minY : bounds.maxY;
-      const nz = plane[2] >= 0 ? bounds.minZ : bounds.maxZ;
-
-      const pDist = plane[0] * px + plane[1] * py + plane[2] * pz + plane[3];
-      if (pDist < 0) {
-        return 'outside';
-      }
-
-      const nDist = plane[0] * nx + plane[1] * ny + plane[2] * nz + plane[3];
-      if (nDist < 0) {
-        allInside = false;
-      }
+  /**
+   * Which planes of the frustum a box crosses, of those `open` names (bit
+   * `k` for plane `k`): 0 when it lies inside every one of them, -1 when it
+   * lies outside one. A box inside a plane holds nothing that crosses it, so
+   * what a node answers is all its children have to be asked about.
+   *
+   * @param {{minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number}} bounds
+   * @param {Float32Array[]} planes
+   * @param {number} open
+   * @returns {number}
+   * @private
+   */
+  _planesCrossed(bounds, planes, open) {
+    let crossed = 0;
+    for (let index = 0; index < planes.length; index++) {
+      const bit = 1 << index;
+      if ((open & bit) === 0) continue;
+      const plane = planes[index];
+      const a = plane[0];
+      const b = plane[1];
+      const c = plane[2];
+      const d = plane[3];
+      // The box's corner farthest along the plane's normal, then the nearest.
+      if (a * (a >= 0 ? bounds.maxX : bounds.minX) + b * (b >= 0 ? bounds.maxY : bounds.minY)
+        + c * (c >= 0 ? bounds.maxZ : bounds.minZ) + d < 0) return -1;
+      if (a * (a >= 0 ? bounds.minX : bounds.maxX) + b * (b >= 0 ? bounds.minY : bounds.maxY)
+        + c * (c >= 0 ? bounds.minZ : bounds.maxZ) + d < 0) crossed |= bit;
     }
-
-    return allInside ? 'inside' : 'partial';
+    return crossed;
   }
 
   /**
@@ -6261,7 +5499,8 @@ export class HighPerfRenderer {
     fogDensity,
     fogColor,
     lightDir,
-    pointSizeMax
+    pointSizeMax,
+    pixelRatio
   ) {
     const frame = this._pointShaderFrame ??= {
       modelView: new Float32Array(16),
@@ -6283,6 +5522,7 @@ export class HighPerfRenderer {
     if (uniforms.u_sizeAttenuation !== null) gl.uniform1f(uniforms.u_sizeAttenuation, sizeAttenuation);
     if (uniforms.u_pointScale !== null) gl.uniform1f(uniforms.u_pointScale, pointScale);
     if (uniforms.u_pointSizeMax !== null) gl.uniform1f(uniforms.u_pointSizeMax, pointSizeMax);
+    if (uniforms.u_pointPixelRatio !== null) gl.uniform1f(uniforms.u_pointPixelRatio, pixelRatio);
     if (uniforms.u_lightingStrength !== null) gl.uniform1f(uniforms.u_lightingStrength, lightingStrength);
     writeFogUniforms(
       gl,
@@ -6324,16 +5564,24 @@ export class HighPerfRenderer {
   // ==========================================================================
   // STORE ORDERS
   //
-  // A geometry's points are stored on the GPU in the draw order of the tree
-  // over them (`SpatialIndex#drawOrder`): grouped by band (a fixed run of
-  // priority ranks, `draw-order.js`), then by tree leaf, then by ascending
-  // source index. Every level of detail is a prefix of that order and every
-  // run of tree leaves is one contiguous range per band, so a reduced level
+  // A geometry's points are stored on the GPU in one draw order
+  // (`high-perf/draw-order.js`): grouped by band (a fixed run of priority
+  // ranks), then by draw unit (an area of a flat map, a leaf of a 3D tree),
+  // then by priority rank. Every level of detail is a prefix of that order and
+  // every run of units is one contiguous range per band, so a reduced level
   // is one `drawArrays` prefix and frustum culling draws node ranges -- no
   // per-point index ever leaves the CPU after the order is built. Neighboring
   // points are also neighbors in memory and on screen, which is what makes
   // the stored order faster to draw at full detail than source order
   // (measured: 28_decisions_rendering_layers.md).
+  //
+  // The order says which of two cells at one depth is seen, and a flat map
+  // (1D, 2D) is drawn without depth. So no map is drawn before it has one that
+  // needs no tree: whoever shows a map has it made ahead
+  // (`high-perf/map-orders.js`), and the store takes it whole in the first
+  // frame that draws it. A flat map keeps it. A 3D store takes its tree's when
+  // that comes, a while after, if it does: the same cell of those at one place
+  // is on top in both.
   //
   // Positions are per geometry, so each geometry carries its order; colors
   // are per view and are gathered into the order of the geometry the view
@@ -6343,18 +5591,17 @@ export class HighPerfRenderer {
   //
   // When the open cells are in priority order (`data/cell-priority.js`,
   // `OPEN_ORDER_PRIORITY`: a priority-ordered file, any cell-level
-  // subsample), a store in source order holds them by rank, and its levels
-  // of detail are drawn at once as prefixes (`RankLevels`): no tree, no
-  // permutation, no gather. Its tree is built in the worker meanwhile, and
+  // subsample), a 3D store in source order holds them by rank: that is its
+  // order before the tree, and its levels of detail are drawn at once as
+  // prefixes (`RankLevels`): no permutation, no gather. Its tree is built in the worker meanwhile, and
   // the store then takes the tree's order **one band at a time**, a bounded
   // number of points a frame (`STORE_ORDER_POINTS_PER_FRAME`), each band
   // gathered in place from its own cells; every prefix that ends on a band
   // boundary holds its own cells at every step, so every level draws the same
   // cells throughout, and culling starts once every band is in order. Cells
   // added in place are appended in rank order behind whatever order the
-  // store holds, and the next tree's order replaces it the same way
-  // (`resizeLiveCells`). A store of cells not in priority order takes its
-  // tree's order whole, in one frame, and draws levels from then on.
+  // store holds, and the next order replaces it (`resizeLiveCells`). A store
+  // of cells not in priority order takes its tree's order whole, in one frame.
   // ==========================================================================
 
   /**
@@ -6367,16 +5614,14 @@ export class HighPerfRenderer {
    * @returns {{texture: WebGLTexture, plan: object, byteLength: number}}
    * @private
    */
-  _createStoreOrderMap(pointCount, owner, onError = null) {
+  _createStoreOrderMap(pointCount, owner, onError) {
     const gl = this.gl;
     const plan = planLinearTextureFor(gl, pointCount);
     const byteLength = plan.texels * Uint32Array.BYTES_PER_ELEMENT;
-    // The allocation below is checked by `_allocateGpu`; the texels written
-    // into it need no read-back.
     requireLiveContext(gl, `${owner} slot map preflight`);
     const texture = gl.createTexture();
     if (!texture) {
-      throw new Error(`${owner} could not allocate its slot map.`);
+      throw Object.assign(new Error(`${owner} could not allocate its slot map.`), { code: 'render-slot-map-allocation' });
     }
     try {
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
@@ -6394,7 +5639,7 @@ export class HighPerfRenderer {
       this._queueDataRetirement({ textures: [{ handle: texture, byteLength }] });
       const failures = this._drainDataRetirements();
       if (failures.length > 0) {
-        throw new AggregateError([error, ...failures], `${owner} slot map allocation failed with cleanup errors.`);
+        throw Object.assign(new AggregateError([error, ...failures], `${owner} slot map allocation failed with cleanup errors.`), { code: 'slot-map-allocation-cleanup' });
       }
       throw error;
     }
@@ -6407,15 +5652,16 @@ export class HighPerfRenderer {
    *
    * @param {{indices: Uint32Array, pointCount: number, ranked?: boolean}} drawOrder
    * @param {string} owner
+   * @param {(error: Error) => void} onError - The map was refused, found in a later frame.
    * @returns {StoreOrder}
    * @private
    */
-  _createStoreOrder(drawOrder, owner) {
+  _createStoreOrder(drawOrder, owner, onError) {
     const indices = drawOrder?.indices;
     if (!(indices instanceof Uint32Array) || indices.length !== drawOrder.pointCount) {
-      throw new TypeError(`${owner} requires an exact draw order.`);
+      throw new ContractError('render-draw-order', `${owner} requires an exact draw order.`);
     }
-    const map = this._createStoreOrderMap(drawOrder.pointCount, owner);
+    const map = this._createStoreOrderMap(drawOrder.pointCount, owner, onError);
     try {
       this._writeStoreOrderMap(map, indices, 0, drawOrder.pointCount, owner);
       return new StoreOrder({
@@ -6431,7 +5677,7 @@ export class HighPerfRenderer {
       this._queueDataRetirement({ textures: [{ handle: map.texture, byteLength: map.byteLength }] });
       const failures = this._drainDataRetirements();
       if (failures.length > 0) {
-        throw new AggregateError([error, ...failures], `${owner} slot map upload failed with cleanup errors.`);
+        throw Object.assign(new AggregateError([error, ...failures], `${owner} slot map upload failed with cleanup errors.`), { code: 'slot-map-upload-cleanup' });
       }
       throw error;
     }
@@ -6485,7 +5731,7 @@ export class HighPerfRenderer {
     }
   }
 
-  /** @private */
+  /** */
   _getPermuter() {
     // Gather chunks are never larger than a store segment: a forced small
     // segment (`setStoreSegmentPoints`) exercises the chunked gather too.
@@ -6496,11 +5742,31 @@ export class HighPerfRenderer {
   }
 
   /**
+   * Compile the programs that put the next cells and their colors in their
+   * draw order ahead of the frame that does: `null` starts them, waiting for
+   * nothing; the dimension of the map to come has its own ready
+   * (`GpuPermuter#ready`). One that fails is said where the order is drawn.
+   *
+   * @param {number|null} dimension
+   */
+  prepareOrderPrograms(dimension) {
+    if (this._disposed === true || this._contextLost === true) return;
+    try {
+      if (dimension === null) this._getPermuter().prewarm(['w1', 'w2', 'w3', 'source']);
+      else this._getPermuter().ready(['w1', `w${dimension}`, 'source']);
+    } catch (error) {
+      console.warn('[HighPerfRenderer] The programs that order the cells could not be made ahead:', error);
+    }
+  }
+
+  /**
    * Rewrite an RGBA8 color store (already sized) with one view's colors in
    * store order `order`, or in source order when `order` is null. A store
    * order is gathered on the GPU through its slot map (`GpuPermuter`): the
    * CPU uploads the source-order colors once, as a source-order store
-   * would, and never reads them at random.
+   * would, and never reads them at random. The gather is checked once the GPU
+   * has run it: read now, the page would wait for the GPU to take every
+   * color in.
    *
    * @param {PointStore} buffer
    * @param {Uint8Array} colors - Word-aligned RGBA8, 4 bytes a point.
@@ -6514,15 +5780,31 @@ export class HighPerfRenderer {
     if (order === null) {
       buffer.write(colors);
     } else {
-      this._getPermuter().writeWords(buffer, colorWordsOf(colors), order, 1);
+      this._getPermuter().writeWords(buffer, colorWordsOf(colors), order, 1, {
+        onError: error => this._colorGatherFailed(order, error),
+      });
     }
     requireLiveContext(gl, owner);
   }
 
   /**
+   * A gather of colors into `order` failed on the GPU, read a frame or more
+   * after it: the store that holds the order goes back to source order, in
+   * which colors are written with no gather (`_storeOrderWriteFailed`). An
+   * order no store holds any more has no colors drawn by it.
+   * @private
+   */
+  _colorGatherFailed(order, error) {
+    const stores = [LIVE_STORE, ...[...this._snapshotGeometryPools.values()].map(geometry => ({ kind: 'geometry', geometry }))];
+    const store = stores.find(candidate => (this._storeOrder(candidate) ?? null)?.map === order.map);
+    if (store === undefined) return;
+    const buffer = store.kind === 'live' ? this.buffers.positions : store.geometry.positionBuffer;
+    this._storeOrderWriteFailed(store, buffer, order.target, error);
+  }
+
+  /**
    * The live tree of the live view's current positions, or null.
    * @returns {SpatialIndex|null}
-   * @private
    */
   _currentLiveTree() {
     const tree = this.spatialIndices.get(this.currentDimensionLevel) ?? null;
@@ -6530,9 +5812,10 @@ export class HighPerfRenderer {
   }
 
   /**
-   * Bring one position store toward `tree`'s draw order: the bands this
-   * frame's budget allows when the store holds its cells by rank (see
-   * "STORE ORDERS"), else the whole order at once. The colors of every view
+   * Bring one position store toward its draw order (see "STORE ORDERS"): a
+   * flat map's whole, before it is drawn; a 3D tree's, once there is one, as
+   * many bands as this frame's budget allows when the store holds its cells
+   * by rank, else the whole order at once. The colors of every view
    * presented on the store follow it at each step. The CPU only uploads the
    * source-order words; it never reads them at random. While bands remain,
    * a frame is asked for (`onAsyncTreeReady`), so the store keeps moving
@@ -6541,13 +5824,28 @@ export class HighPerfRenderer {
    * Returns the order the store holds now.
    *
    * @param {{kind: 'live'}|{kind: 'geometry', geometry: object}} store
-   * @param {SpatialIndex} tree
+   * @param {SpatialIndex|null} tree - The tree of its positions, if there is one.
    * @returns {StoreOrder|null}
    * @private
    */
   _ensureStoreDrawOrder(store, tree) {
-    const drawOrder = tree.ensureDrawOrder();
     const current = this._storeOrder(store);
+    const positions = this._storePositions(store);
+    const dimension = this._storeDimension(store);
+    // The order made without a tree: a flat map's only one, and a 3D store's
+    // that has no tree, while it holds no order, or, with no tree to come,
+    // one it does not hold whole (its cells resized in place, its tree
+    // dropped part way).
+    const ofMap = drawsByAreas(dimension)
+      || (tree === null && hasMapOrder(dimension, this._cellPriority)
+        && (current === null || (!current.complete && !this._needsSpatialIndex(-1))));
+    if (ofMap ? this._adoptionFailed(positions) : tree === null) return current;
+    let drawOrder;
+    try {
+      drawOrder = ofMap ? this._mapOrderOf(positions, dimension) : tree.drawOrder;
+    } catch (error) {
+      return this._sayOrderRefused(store, positions, error);
+    }
     if (current?.drawOrder === drawOrder) return current;
     // An order this store could not adopt is not tried again every frame:
     // only once LOD or culling is toggled (or a new tree replaces it).
@@ -6555,11 +5853,13 @@ export class HighPerfRenderer {
     // Each frame moves at most `STORE_ORDER_POINTS_PER_FRAME` points into
     // order, across every store: when several trees land together (four
     // panes of four representations), the stores move in turn instead of
-    // all in one long frame. A store that waits draws as it is.
-    const budget = this._frameAdoptionPoints === undefined
+    // all in one long frame. A store that waits draws as it is, which one
+    // with no order yet must not: its picture is its order's.
+    const budget = ofMap || this._frameAdoptionPoints === undefined
       ? Infinity
       : STORE_ORDER_POINTS_PER_FRAME - this._frameAdoptionPoints;
     if (budget <= 0) {
+      if (current?.adoption) this._adoptionsUnderWay?.add(current.adoption);
       this.onAsyncTreeReady?.();
       return current;
     }
@@ -6567,40 +5867,101 @@ export class HighPerfRenderer {
       const { order: next, moved } = this._advanceStoreOrder(store, current, drawOrder, budget);
       if (this._frameAdoptionPoints !== undefined) this._frameAdoptionPoints += moved;
       if (next?.drawOrder !== drawOrder) this.onAsyncTreeReady?.();
+      else if (!ofMap) this._forgetMapOrder(positions);
       return next;
     } catch (error) {
       if (isContextLostError(error)) throw error;
-      // Never silent: the view goes on with the order it holds (levels of
-      // detail by rank where its slots hold them), and says what is off.
-      this._adoptionFailures ??= new WeakSet();
-      this._adoptionFailures.add(drawOrder);
-      const byRank = this._rankLevelsOf(store) !== null;
-      // Levels of detail by rank (`byRank`) still thin the picture; culling (cells off screen skipped) is off.
-      notices.error(
-        `Drawing the ${store.kind === 'live' ? 'live view' : 'kept views of an embedding'} may be slower: `
-          + `the graphics card could not sort its ${formatCountOf(drawOrder.pointCount, 'cell')}, so `
-          + (byRank ? 'cells off screen are drawn too.' : 'every cell is drawn at full detail.'),
-        { category: 'render', details: failureText(error) }
-      );
-      return this._storeOrder(store);
+      return this._sayOrderRefused(store, drawOrder, error);
     }
   }
 
   /**
-   * Whether the store showing `drawOrder` failed to adopt it since LOD or
-   * culling was last toggled.
+   * A store cannot be put in its order. Never silent: the view goes on with
+   * the order the store holds (levels of detail by rank where its slots hold
+   * them), and says once what is off.
+   *
+   * @param {{kind: 'live'}|{kind: 'geometry', geometry: object}} store
+   * @param {object|null} refused - The order, or the positions no order could be made of (`_adoptionFailed`);
+   *   null when the slots held one no longer asked for.
+   * @param {Error} error
+   * @returns {StoreOrder|null} The order the store holds.
    * @private
    */
-  _adoptionFailed(drawOrder) {
-    return this._adoptionFailures?.has(drawOrder) === true;
+  _sayOrderRefused(store, refused, error) {
+    if (refused !== null) (this._adoptionFailures ??= new WeakSet()).add(refused);
+    // Levels of detail by rank still thin the picture; culling (cells off screen skipped) is off.
+    const byRank = this._rankLevelsOf(store) !== null;
+    const covered = this._cellPriority.seed !== null && this._storeOrder(store) === null
+      ? ' Of cells at one place, the one stored last in the file is seen.'
+      : '';
+    notices.error(
+      `Drawing the ${store.kind === 'live' ? 'live view' : 'kept views of an embedding'} may be slower: `
+        + `the graphics card could not sort its ${formatCountOf(this._storePointCount(store), 'cell')}, so `
+        + (byRank ? 'cells off screen are drawn too.' : 'every cell is drawn at full detail.') + covered,
+      { category: 'render', details: failureText(error) }
+    );
+    return this._storeOrder(store);
+  }
+
+  /**
+   * Whether a store failed to adopt this draw order (or the order of these
+   * positions could not be made) since LOD or culling was last toggled.
+   * @private
+   */
+  _adoptionFailed(refused) {
+    return this._adoptionFailures?.has(refused) === true;
+  }
+
+  /**
+   * The draw order of some positions that needs no tree
+   * (`high-perf/map-orders.js`); null where they have none (`hasMapOrder`).
+   *
+   * @param {Float32Array} positions
+   * @param {1|2|3} dimension
+   * @returns {import('./high-perf/draw-order.js').DrawOrder|null}
+   */
+  _mapOrderOf(positions, dimension) {
+    return hasMapOrder(dimension, this._cellPriority) ? this._mapOrders().of(positions, dimension, this._cellPriority) : null;
+  }
+
+  /** The order a tree over some positions is published with: a flat map's own; a 3D tree brings its. */
+  _flatOrderOf(positions, dimension) {
+    return drawsByAreas(dimension) ? this._mapOrderOf(positions, dimension) : null;
+  }
+
+  /**
+   * A 3D store holds its tree's order: the one it had before goes, with the
+   * levels of detail made of it (5 bytes a cell on the page).
+   * @private
+   */
+  _forgetMapOrder(positions) {
+    if (this._cellPriority.seed === null) return;
+    this._mapOrders().forget(positions);
+    this._rankLevels?.delete(positions);
+  }
+
+  /**
+   * The orders of the maps shown: its owner's (`options.mapOrders`), who
+   * makes them ahead of a map and keeps them past a graphics reset, else its own.
+   * @private
+   */
+  _mapOrders() {
+    return this._ownMapOrders ??= this.options?.mapOrders ?? new MapOrders();
   }
 
   /**
    * Start one frame (every pane): resets the per-frame budget of points put
-   * in order (`_ensureStoreDrawOrder`).
+   * in order (`_ensureStoreDrawOrder`) and which adoptions are under way.
+   * When the last frame took none further, the source texture their bands
+   * are gathered through is given back: an adoption that ends does so
+   * itself, one that stops (its tree dropped, its views no longer shown)
+   * never ends.
    */
   beginFrame() {
     this._frameAdoptionPoints = 0;
+    const underWay = (this._adoptionsUnderWay ??= new Set());
+    if (underWay.size === 0) this._permuter?.releaseRangeSource();
+    underWay.clear();
     this._snapshotInOperation = null;
   }
 
@@ -6616,14 +5977,24 @@ export class HighPerfRenderer {
     return store.kind === 'live' ? this.pointCount : store.geometry.positions.length / store.geometry.dimension;
   }
 
+  /** The positions a store holds, in source order. @private */
+  _storePositions(store) {
+    return store.kind === 'live' ? this._positions : store.geometry.positions;
+  }
+
+  /** @private */
+  _storeDimension(store) {
+    return store.kind === 'live' ? this.currentDimensionLevel : store.geometry.dimension;
+  }
+
   /**
-   * The levels of detail a store can draw before (or without) its tree's
-   * order: `RankLevels` when its slots hold the open cells by rank (the open
+   * The levels of detail a store can draw before (or without) its tree
+   * (`RankLevels`): when its slots hold the open cells by rank (the open
    * cells are in priority order and the store holds source order or a
-   * ranked order), else null. Made once per positions the store holds: the
-   * levels and their membership records are the same at every band of an
-   * adoption, so every consumer keyed on a record keeps it while the store
-   * changes order.
+   * ranked order), or when it holds a draw order whole; else null. Made once
+   * per positions the store holds: the levels and their membership records
+   * are the same at every band of an adoption, so every consumer keyed on a
+   * record keeps it while the store changes order.
    *
    * @param {{kind: 'live'}|{kind: 'geometry', geometry: object}} store
    * @param {object|null} bounds - The geometry's box (null: the live one's).
@@ -6631,23 +6002,19 @@ export class HighPerfRenderer {
    * @private
    */
   _rankLevelsOf(store, bounds = null) {
-    if (this._cellPriority.seed !== null) return null;
     const order = this._storeOrder(store);
-    if (order !== null && !order.ranked) return null;
-    const positions = store.kind === 'live' ? this._positions : store.geometry.positions;
+    // The order the levels are prefixes of, where the cells are not open by rank.
+    const drawOrder = this._cellPriority.seed === null ? null : order?.drawOrder ?? null;
+    if (this._cellPriority.seed === null ? order !== null && !order.ranked : drawOrder === null) return null;
+    const positions = this._storePositions(store);
     const pointCount = this._storePointCount(store);
     if (!(positions instanceof Float32Array) || pointCount === 0) return null;
     this._rankLevels ??= new WeakMap();
     let levels = this._rankLevels.get(positions);
-    if (levels === undefined || levels.pointCount !== pointCount || levels.priority !== this._cellPriority) {
+    if (levels === undefined || levels.pointCount !== pointCount || levels.drawOrder !== drawOrder) {
       const box = bounds ?? this._boundingSphere?.bounds;
       if (!box) return null;
-      levels = new RankLevels(
-        pointCount,
-        store.kind === 'live' ? this.currentDimensionLevel : store.geometry.dimension,
-        box
-      );
-      levels.priority = this._cellPriority;
+      levels = new RankLevels(pointCount, this._storeDimension(store), box, drawOrder);
       this._rankLevels.set(positions, levels);
     }
     return levels;
@@ -6663,7 +6030,11 @@ export class HighPerfRenderer {
   _advanceStoreOrder(store, current, drawOrder, budget) {
     if (store.kind === 'live') this._flushPendingPositionUpload();
     const pointCount = this._storePointCount(store);
-    const byBands = drawOrder.ranked === true && drawOrder.pointCount === pointCount && (current === null || current.ranked);
+    // Band by band in place where that is a copy on the GPU: every slot of
+    // an earlier order (`base`) is looked up on the page, which only a store
+    // that stays drawn between bands is worth.
+    const byBands = drawOrder.ranked === true && drawOrder.pointCount === pointCount
+      && (current === null || (current.ranked && !drawsByAreas(this._storeDimension(store))));
     if (!byBands) {
       return { order: this._adoptDrawOrder(store, drawOrder), moved: pointCount };
     }
@@ -6672,15 +6043,10 @@ export class HighPerfRenderer {
     // A failed band, or a failed allocation checked in a later frame, puts
     // the store back in source order and says so (`_storeOrderWriteFailed`).
     const onError = error => this._storeOrderWriteFailed(store, buffer, drawOrder, error);
-    // The bands' checks are read once, when the store holds the order whole
-    // or has given it up: each read waits for a whole frame of commands in
-    // Chromium (`deferWebGLErrorCheck`, `readAfter`).
-    const readAfter = () => {
-      const held = this._storeOrder(store);
-      return held === null || held.target !== drawOrder || held.complete;
-    };
     let state = current;
-    if (state === null || state.target !== drawOrder) {
+    // A state of no adoption (a store resized in place) is taken further by
+    // a new adoption only, so every band written is a step of one.
+    if (state === null || state.target !== drawOrder || state.adoption === null) {
       // The slots the store holds in an earlier order keep it (`base`) until
       // their bands are taken. The earlier order's slot map holds exactly
       // that mapping below its `orderedSlots`, so it is taken over when it
@@ -6693,7 +6059,7 @@ export class HighPerfRenderer {
       let started;
       try {
         if (!reuse && baseEnd > 0) this._writeStoreOrderMap(map, base, 0, baseEnd, label);
-        started = new StoreOrder({ pointCount, target: drawOrder, adopted: 0, base, baseEnd, map, ranked: true });
+        started = new StoreOrder({ pointCount, target: drawOrder, adopted: 0, base, baseEnd, map, ranked: true, adoption: { target: drawOrder } });
       } catch (error) {
         if (!reuse) {
           this._queueDataRetirement({ textures: [{ handle: map.texture, byteLength: map.byteLength }] });
@@ -6713,6 +6079,20 @@ export class HighPerfRenderer {
       this._retireStoreOrder(current, started);
       state = started;
     }
+    // The bands' checks are read once, when the store holds the order whole
+    // or no longer takes it: each read waits for a whole frame of commands in
+    // Chromium (`deferWebGLErrorCheck`, `readAfter`). It no longer takes it
+    // when its order is another's (given up, the store's cells resized in
+    // place, another order begun), and when the last frame did not take it
+    // further (its views no longer shown, a band refused): nothing then says
+    // a later frame will, and a check held keeps the scene unsettled
+    // (`getFrameScheduleState().settled`).
+    const { adoption } = state;
+    const underWay = (this._adoptionsUnderWay ??= new Set());
+    const readAfter = () => {
+      const held = this._storeOrder(store);
+      return held?.adoption !== adoption || held.complete || !underWay.has(adoption);
+    };
     const positions = store.kind === 'live' ? this._positions : store.geometry.positions;
     const dimension = store.kind === 'live' ? this.currentDimensionLevel : store.geometry.dimension;
     const positionWords = new Uint32Array(positions.buffer, positions.byteOffset, positions.length);
@@ -6753,6 +6133,7 @@ export class HighPerfRenderer {
         baseEnd: state.baseEnd,
         map: state.map,
         ranked: true,
+        adoption,
       });
       const gather = earlierSlots === null ? next : {
         texture: state.map.texture,
@@ -6784,6 +6165,8 @@ export class HighPerfRenderer {
     if (state.complete) {
       permuter.releaseRangeSource();
       this._refreshGpuMemoryStats();
+    } else {
+      underWay.add(adoption);
     }
     return { order: state, moved };
   }
@@ -6793,19 +6176,19 @@ export class HighPerfRenderer {
    * more after it was written (`writeWordsRange`'s deferred check). If the
    * store is still the one written, its slots may hold anything there: the
    * store is written again in source order from page memory (its positions;
-   * the colors follow at the next frame), the order is given up (said
-   * once, not tried again until LOD or culling is toggled) and the view draws
-   * as a store in source order does.
+   * the colors follow at the next frame). Where memory was kept only for
+   * speed it is let go, and the next frame puts the store in its order again.
+   * With none kept the order is given up (said once, not tried again until
+   * LOD or culling is toggled) and the view draws as a store in source order
+   * does.
    * @private
    */
   _storeOrderWriteFailed(store, buffer, drawOrder, error) {
     if (this._disposed === true || this._contextLost === true) return;
-    const stillWritten = store.kind === 'live'
-      ? this.buffers.positions === buffer
-      : store.geometry.positionBuffer === buffer;
-    if (!stillWritten) return;
-    this._adoptionFailures ??= new WeakSet();
-    this._adoptionFailures.add(drawOrder);
+    const stillWritten = () => (store.kind === 'live' ? this.buffers.positions : store.geometry.positionBuffer) === buffer;
+    if (!stillWritten()) return;
+    const again = this._releaseKeptMemory();
+    if (!stillWritten()) return;
     const positions = store.kind === 'live' ? this._positions : store.geometry.positions;
     const dimension = store.kind === 'live' ? this.currentDimensionLevel : store.geometry.dimension;
     const previous = this._storeOrder(store);
@@ -6818,11 +6201,8 @@ export class HighPerfRenderer {
     }
     this._permuter?.releaseRangeSource();
     this._drainDataRetirements();
-    notices.error(
-      `Drawing the ${store.kind === 'live' ? 'live view' : 'kept views of an embedding'} may be slower: `
-        + `the graphics card could not sort its ${formatCountOf(drawOrder.pointCount, 'cell')}, so cells off screen are drawn too.`,
-      { category: 'render', details: failureText(error) }
-    );
+    if (again) console.warn(`[HighPerfRenderer] ${this._storeLabel(store)} could not be put in its draw order, which is tried again after memory kept for speed was let go:`, error);
+    else this._sayOrderRefused(store, drawOrder, error);
     this.onAsyncTreeReady?.();
   }
 
@@ -6906,16 +6286,20 @@ export class HighPerfRenderer {
    * ORDERS"). Each stream records its own order as it is written, so a
    * failure part way leaves every stream consistent with the order it says
    * it holds (a color store left behind is regathered by the next frame).
+   * Nothing is read back: a map is put in its order as it is shown, and the
+   * read would wait for the GPU. What failed there is found in a later frame
+   * (`_storeOrderWriteFailed`).
    * @returns {StoreOrder}
    * @private
    */
   _adoptDrawOrder(store, drawOrder) {
     const label = this._storeLabel(store);
     const previous = this._storeOrder(store);
-    const record = this._createStoreOrder(drawOrder, label);
     const positions = store.kind === 'live' ? this._positions : store.geometry.positions;
     const dimension = store.kind === 'live' ? this.currentDimensionLevel : store.geometry.dimension;
     const buffer = store.kind === 'live' ? this.buffers.positions : store.geometry.positionBuffer;
+    const onError = error => this._storeOrderWriteFailed(store, buffer, drawOrder, error);
+    const record = this._createStoreOrder(drawOrder, label, onError);
     const targets = this._colorTargetsOf(store);
     // The gather rewrites the whole store. A store still in source order is
     // its own source, copied on the GPU; a store in another order takes its
@@ -6926,8 +6310,7 @@ export class HighPerfRenderer {
       ? { buffer, words: positions.length, page: pageWords }
       : pageWords;
     try {
-      this._getPermuter().writeWords(buffer, source, record, dimension);
-      // A gather into the accepted position store: nothing to read back.
+      this._getPermuter().writeWords(buffer, source, record, dimension, { onError });
       requireLiveContext(this.gl, `${label} positions`);
     } catch (error) {
       this._retireStoreOrder(record, null);
@@ -6943,7 +6326,8 @@ export class HighPerfRenderer {
           target.buffer,
           { buffer: target.buffer, words: target.source.length / 4, page: colorWordsOf(target.source) },
           record,
-          1
+          1,
+          { onError }
         );
         requireLiveContext(this.gl, `${label} colors`);
       } else {
@@ -7143,7 +6527,7 @@ export class HighPerfRenderer {
   /**
    * The store order of the geometry a snapshot draws now: the live
    * store's for a snapshot of the live geometry, else its pooled geometry's,
-   * re-ordered into `tree`'s order first when given.
+   * put in its draw order first (`tree`'s of a 3D one, when given).
    *
    * @param {object} snapshot
    * @param {SpatialIndex|null} tree
@@ -7151,15 +6535,9 @@ export class HighPerfRenderer {
    * @private
    */
   _ensureSnapshotDrawOrder(snapshot, tree) {
-    if (this._snapshotUsesLiveGeometry(snapshot)) {
-      return tree === null
-        ? this._liveOrder
-        : this._ensureStoreDrawOrder(LIVE_STORE, tree);
-    }
-    const geometry = this._getSnapshotGeometryRecord(snapshot.geometryGeneration, snapshot.positions);
-    return tree === null
-      ? geometry.order ?? null
-      : this._ensureStoreDrawOrder({ kind: 'geometry', geometry }, tree);
+    return this._ensureStoreDrawOrder(this._snapshotUsesLiveGeometry(snapshot)
+      ? LIVE_STORE
+      : { kind: 'geometry', geometry: this._getSnapshotGeometryRecord(snapshot.geometryGeneration, snapshot.positions) }, tree);
   }
 
   /**
@@ -7256,38 +6634,8 @@ export class HighPerfRenderer {
     let count = 0;
     let openStart = -1;
     let openEnd = -1;
-    const stack = cull.stack;
-    stack.length = 0;
-    stack.push(root);
-    while (stack.length > 0) {
-      const node = stack.pop();
-      const visibility = this._classifyNodeVisibility(node.bounds, planes);
-      if (visibility === 'outside') continue;
-      if (visibility === 'partial' && node.drawUnit !== true && node.children) {
-        // Children are pushed in reverse so they pop in leaf order.
-        for (let child = node.children.length - 1; child >= 0; child--) {
-          if (node.children[child]) stack.push(node.children[child]);
-        }
-        continue;
-      }
-      if (node.leafStart === openEnd) {
-        openEnd = node.leafEnd;
-        continue;
-      }
-      if (openEnd > openStart) {
-        if ((count + 1) * 2 > runs.length) {
-          const grown = new Uint32Array(runs.length * 2);
-          grown.set(runs);
-          runs = grown;
-        }
-        runs[count * 2] = openStart;
-        runs[count * 2 + 1] = openEnd;
-        count++;
-      }
-      openStart = node.leafStart;
-      openEnd = node.leafEnd;
-    }
-    if (openEnd > openStart) {
+    const close = () => {
+      if (openEnd <= openStart) return;
       if ((count + 1) * 2 > runs.length) {
         const grown = new Uint32Array(runs.length * 2);
         grown.set(runs);
@@ -7296,9 +6644,71 @@ export class HighPerfRenderer {
       runs[count * 2] = openStart;
       runs[count * 2 + 1] = openEnd;
       count++;
+    };
+    // The nodes to look at, each with the planes its parent crosses.
+    const { stack, stackPlanes } = cull;
+    stack.length = 0;
+    stackPlanes.length = 0;
+    stack.push(root);
+    stackPlanes.push((1 << planes.length) - 1);
+    while (stack.length > 0) {
+      const node = stack.pop();
+      const crossed = this._planesCrossed(node.bounds, planes, stackPlanes.pop());
+      if (crossed < 0) continue;
+      if (crossed > 0 && node.drawUnit !== true && node.children) {
+        // Children are pushed in reverse so they pop in leaf order.
+        for (let child = node.children.length - 1; child >= 0; child--) {
+          if (!node.children[child]) continue;
+          stack.push(node.children[child]);
+          stackPlanes.push(crossed);
+        }
+        continue;
+      }
+      if (node.leafStart !== openEnd) {
+        close();
+        openStart = node.leafStart;
+      }
+      openEnd = node.leafEnd;
     }
+    close();
     cull.runs = runs;
     cull.runCount = count;
+  }
+
+  /**
+   * Take the leaf runs and draw ranges of a view that culled the same tree
+   * with the same planes to the same band: panes whose cameras are linked
+   * show one embedding from one place, so what one of them found inside the
+   * frustum is what each of them would find. Each view keeps its own copy.
+   *
+   * @param {object} viewState
+   * @param {SpatialIndex} tree
+   * @param {object} drawOrder
+   * @param {number} lastBand
+   * @returns {boolean} Whether there was such a view.
+   * @private
+   */
+  _takeCullOfTwin(viewState, tree, drawOrder, lastBand) {
+    for (const other of this._perViewState.values()) {
+      const found = other.cull;
+      if (other === viewState || found.tree !== tree || found.drawOrder !== drawOrder || found.band !== lastBand) continue;
+      if (!samePlanes(other.frustumPlanes, viewState.frustumPlanes)) continue;
+      const cull = viewState.cull;
+      if (cull.runs.length < found.runCount * 2) cull.runs = new Uint32Array(found.runs.length);
+      cull.runs.set(found.runs.subarray(0, found.runCount * 2));
+      cull.runCount = found.runCount;
+      if (cull.starts.length < found.rangeCount) {
+        cull.starts = new Int32Array(found.starts.length);
+        cull.counts = new Int32Array(found.counts.length);
+      }
+      cull.starts.set(found.starts.subarray(0, found.rangeCount));
+      cull.counts.set(found.counts.subarray(0, found.rangeCount));
+      cull.rangeCount = found.rangeCount;
+      cull.elementCount = found.elementCount;
+      cull.band = found.band;
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -7330,9 +6740,9 @@ export class HighPerfRenderer {
    * Choose the levels of detail a view draws with and its level this frame.
    *
    * The tree's levels, with culling, once the store holds the tree's order
-   * whole (`ordered`); before that, `rankLevels()` when the store's slots
-   * hold the cells by rank (`RankLevels`: the same cells a level, drawn as a
-   * prefix of the store as it is); else full detail. The forced level (the
+   * whole (`ordered`); before that, `rankLevels()` when every level is a
+   * prefix of the store as it is (`RankLevels`: the same cells a level); else
+   * full detail. The forced level (the
    * slider, or `forceLOD`) is clamped to the ladder, whose length follows
    * the cell count. The view records the level drawn and the levels it came
    * from (`lodLevels`), which every reader of the current level asks
@@ -7344,9 +6754,8 @@ export class HighPerfRenderer {
   _selectDrawLevels(viewState, { tree, order, rankLevels, forceLOD, cameraDistance, dimensionLevel, overrideBounds }) {
     const ordered = tree !== null && order?.drawOrder === tree.drawOrder;
     let levels = null;
-    if (ordered && spatialIndexHasLod(tree)) levels = tree;
+    if (ordered) levels = tree;
     else if (rankLevels !== null) levels = rankLevels();
-    viewState.lodConverging = false;
     let lodLevel;
     if (this.useAdaptiveLOD) {
       // LOD enabled: Priority is this.forceLODLevel > params.forceLOD > adaptive
@@ -7354,15 +6763,13 @@ export class HighPerfRenderer {
       if (lodLevel < 0 && levels !== null) {
         // Pass per-view lastLodLevel for hysteresis (prevents oscillation per-view)
         lodLevel = levels.getLODLevel(cameraDistance, viewState.lastLodLevel, dimensionLevel, overrideBounds);
-        viewState.lodConverging =
-          levels.getLODLevel(cameraDistance, lodLevel, dimensionLevel, overrideBounds) !== lodLevel;
       }
     } else {
       // LOD disabled: only an explicit per-render forceLOD, otherwise full detail.
       lodLevel = forceLOD >= 0 ? forceLOD : -1;
     }
     if (!Number.isInteger(lodLevel) || lodLevel < -1) {
-      throw new RangeError(`HighPerfRenderer selected an invalid LOD level ${String(lodLevel)}.`);
+      throw Object.assign(new RangeError(`HighPerfRenderer selected an invalid LOD level ${String(lodLevel)}.`), { code: 'render-lod-level' });
     }
     if (levels === null) {
       // The levels are not there yet: full detail until they are.
@@ -7407,16 +6814,17 @@ export class HighPerfRenderer {
     const { params, viewState, order, tree, levels, lodLevel, cull } = draw;
     const level = lodLevel >= 0 ? levels?.lodLevels?.[lodLevel] ?? null : null;
     if (lodLevel >= 0 && level === null) {
-      throw new RangeError(`${draw.label} has no LOD level ${lodLevel}.`);
+      throw Object.assign(new RangeError(`${draw.label} has no LOD level ${lodLevel}.`), { code: 'render-lod-level' });
     }
     const reduced = level !== null && level.isFullDetail !== true;
     if (cull && (order === null || tree === null || order.drawOrder !== tree.drawOrder)) {
-      throw new Error(`${draw.label} draws culled ranges without its tree's draw order.`);
+      throw Object.assign(new Error(`${draw.label} draws culled ranges without its tree's draw order.`), { code: 'render-culled-without-order' });
     }
-    if (reduced && (levels === tree
-      ? order === null || order.drawOrder !== tree.drawOrder
+    // The level is a prefix of one draw order, or of the cells by rank.
+    if (reduced && (levels.drawOrder !== null
+      ? order?.drawOrder !== levels.drawOrder
       : order !== null && !order.ranked)) {
-      throw new Error(`${draw.label} draws a reduced level from a store that does not hold its cells.`);
+      throw Object.assign(new Error(`${draw.label} draws a reduced level from a store that does not hold its cells.`), { code: 'render-reduced-level-store' });
     }
     const sizeMultiplier = reduced ? requireFiniteNumber(level.sizeMultiplier, `${draw.label} LOD size`) : 1;
     const drawn = reduced ? level.pointCount : draw.pointCount;
@@ -7428,10 +6836,12 @@ export class HighPerfRenderer {
       const treeChanged = state.tree !== tree || state.drawOrder !== order.drawOrder;
       if (draw.frustumChanged || treeChanged) {
         this._validateSpatialOwnerOnce(tree);
-        this._collectVisibleLeafRuns(state, tree.root, viewState.frustumPlanes);
+        if (!this._takeCullOfTwin(viewState, tree, order.drawOrder, lastBand)) {
+          this._collectVisibleLeafRuns(state, tree.root, viewState.frustumPlanes);
+          state.band = -1;
+        }
         state.tree = tree;
         state.drawOrder = order.drawOrder;
-        state.band = -1;
       }
       if (state.band !== lastBand) {
         this._writeCulledRanges(state, tree, lastBand);
@@ -7443,7 +6853,7 @@ export class HighPerfRenderer {
     const program = this.programs[programName];
     const uniforms = this.uniformLocations.get(programName);
     if (!program || !uniforms) {
-      throw new InternalError(`HighPerfRenderer "${this.activeQuality}" point shader state is unavailable.`);
+      throw new InternalError('render-program-unavailable', `HighPerfRenderer "${this.activeQuality}" point shader state is unavailable.`);
     }
     gl.useProgram(program);
     this._applyPointUniforms(
@@ -7451,7 +6861,7 @@ export class HighPerfRenderer {
       params.mvpMatrix, params.viewMatrix, params.modelMatrix, params.projectionMatrix,
       params.pointSize * sizeMultiplier, params.sizeAttenuation, params.viewportHeight, params.fov,
       params.lightingStrength, params.fogDensity, params.fogColor, params.lightDir,
-      params.pointSizeMax
+      params.pointSizeMax, params.pixelRatio
     );
 
     // The layers of the view's colors (`colorLayersOf`): every cell at
@@ -7461,7 +6871,10 @@ export class HighPerfRenderer {
     // cell read shows over them; the cells read are drawn larger
     // (`readCellSizeMultiplier`), and from their own slot list
     // (`ReadCellIndex`) whenever there are no more of them than the level
-    // draws, so a reduced level of detail draws every one.
+    // draws, so a reduced level of detail draws every one. While groups are
+    // raised, the colored cells are drawn from their own list, the largest
+    // group first (`GroupedCellIndex`); the density ink sums its cells, in
+    // whichever order, and needs none.
     const layers = this._layersOf(draw.colors);
     const readCount = draw.pointCount - layers.unread;
     const unreadShown = layers.unread > 0;
@@ -7479,16 +6892,20 @@ export class HighPerfRenderer {
         sizeAttenuation: params.sizeAttenuation,
         fov: params.fov,
         pointSizeMax: params.pointSizeMax,
+        pixelRatio: params.pixelRatio,
         readShare: readByIndex ? 1 : drawn / draw.pointCount,
       }));
     }
     const passes = unreadShown
       ? (readCount > 0 ? UNREAD_DRAW_PASSES : UNREAD_ONLY_DRAW_PASSES)
-      : (layers.layered ? BENEATH_DRAW_PASSES : SINGLE_DRAW_PASS);
+      : (layers.beneath > 0 ? BENEATH_DRAW_PASSES : (layers.layered ? COLORED_DRAW_PASSES : SINGLE_DRAW_PASS));
     const depthTested = params.dimensionLevel > DEPTH_TEST_DIMENSION_THRESHOLD;
+    this._drawnPixelRatio = params.pixelRatio;
     // The density ink: what each drawn point deposits, so the pane holds
     // every cell's ink whichever level draws it (`ink-weights.js`).
     const ink = this._inkLook?.isOn() === true ? this._inkLook : null;
+    const coloredCount = readCount - layers.beneath;
+    const groupByIndex = layers.top !== 255 && ink === null && !draw.groupedCells.refuses(coloredCount);
     const inkWeights = ink === null ? null : inkPassWeights({
       cells: draw.pointCount,
       drawn,
@@ -7509,7 +6926,7 @@ export class HighPerfRenderer {
           layers,
           order,
           segments: draw.vao.segments,
-          allocate: (bytes, write) => this._allocateReadCellSlots(draw.readCells, readCount, bytes, write),
+          allocate: (bytes, write) => this._allocateCellSlots(draw.readCells, readCount, READ_CELL_LIST, bytes, write),
         })) {
         this._refreshGpuMemoryStats();
       } else if (!readByIndex && draw.readCells.buffer !== null) {
@@ -7518,21 +6935,41 @@ export class HighPerfRenderer {
         draw.readCells.delete();
         this._refreshGpuMemoryStats();
       }
+      if (groupByIndex && draw.groupedCells.update({
+          colors: draw.colors,
+          layers,
+          order,
+          segments: draw.vao.segments,
+          allocate: (bytes, write) => this._allocateCellSlots(draw.groupedCells, coloredCount, GROUPED_CELL_LIST, bytes, write),
+        })) {
+        this._refreshGpuMemoryStats();
+      } else if (!groupByIndex && draw.groupedCells.buffer !== null) {
+        draw.groupedCells.delete();
+        this._refreshGpuMemoryStats();
+      }
       if (unreadShown && uniforms.u_unreadColor !== null) {
-        gl.uniform3fv(uniforms.u_unreadColor, this._unreadColor);
+        gl.uniform3fv(uniforms.u_unreadColor, params.lowerLayerColors?.unread ?? this._unreadColor);
       }
       if (layers.layered && uniforms.u_zeroColor !== null) {
-        gl.uniform3fv(uniforms.u_zeroColor, this._zeroColor);
+        gl.uniform3fv(uniforms.u_zeroColor, params.lowerLayerColors?.zero ?? this._zeroColor);
+      }
+      // Every pane sets its tint: a program keeps the last pane's otherwise.
+      const tintShare = params.highlightTint ?? 0;
+      if (uniforms.u_tint !== null) {
+        gl.uniform4f(uniforms.u_tint, this._tint[0], this._tint[1], this._tint[2], tintShare);
       }
       // The ink's pane begins last: it binds its targets over the frame's.
       if (ink !== null) {
-        inkPane = ink.beginPane(uniforms, draw.inkView, draw.pointCount, draw.alphaTexture ?? this._alphaTexture);
+        inkPane = ink.beginPane(uniforms, draw.inkView, draw.pointCount, draw.alphaTexture ?? this._alphaTexture, params.pixelRatio);
       }
       // One draw (or one multi-draw) a store segment, in slot order: the
       // same points in the same order as one draw over one buffer.
       const vertexArrays = draw.vao;
       const setSlotBase = first => {
         if (uniforms.u_slotBase !== null) gl.uniform1i(uniforms.u_slotBase, first);
+      };
+      const setYield = layer => {
+        if (uniforms.u_yieldDepth !== null) gl.uniform1f(uniforms.u_yieldDepth, cellLayerYield(layer, layers.top));
       };
       for (let passIndex = 0; passIndex < passes.length; passIndex++) {
         const pass = passes[passIndex];
@@ -7548,7 +6985,7 @@ export class HighPerfRenderer {
           gl.uniform1f(uniforms.u_inkWeight, unreadShown && pass !== UNREAD_DRAW_PASS ? inkWeights.read : inkWeights.lower);
         }
         if (uniforms.u_drawPass !== null) gl.uniform1i(uniforms.u_drawPass, pass);
-        if (uniforms.u_yieldDepth !== null) gl.uniform1i(uniforms.u_yieldDepth, pass === 1 ? 1 : 0);
+        setYield(pass === BENEATH_DRAW_PASS ? BENEATH_ALPHA_BYTE : layers.top);
         if (unreadShown) {
           // Cells not read: flat, at the level's size, under every cell
           // read. Cells read: lit, at their own size.
@@ -7559,10 +6996,14 @@ export class HighPerfRenderer {
             gl.depthMask(!unread);
             depthWritesOff = unread;
           }
-          if (!unread && readByIndex) {
-            drawCalls += draw.readCells.draw(vertexArrays, setSlotBase);
-            continue;
-          }
+        }
+        if (groupByIndex && pass === COLORED_DRAW_PASS) {
+          drawCalls += draw.groupedCells.draw(vertexArrays, setSlotBase, readByIndex ? draw.pointCount : drawn, depthTested ? setYield : null);
+          continue;
+        }
+        if (readByIndex && pass !== UNREAD_DRAW_PASS) {
+          drawCalls += draw.readCells.draw(vertexArrays, setSlotBase);
+          continue;
         }
         if (ranges === null) {
           drawCalls += vertexArrays.drawRange(0, drawn, setSlotBase, drawPointsInSegments);
@@ -7588,16 +7029,18 @@ export class HighPerfRenderer {
       }
       if (passes !== SINGLE_DRAW_PASS) {
         if (uniforms.u_drawPass !== null) gl.uniform1i(uniforms.u_drawPass, 0);
-        if (uniforms.u_yieldDepth !== null) gl.uniform1i(uniforms.u_yieldDepth, 0);
+        if (uniforms.u_yieldDepth !== null) gl.uniform1f(uniforms.u_yieldDepth, 0);
       }
       if (inkPane !== null) {
         const pane = inkPane;
         inkPane = null;
+        this._tint[3] = tintShare;
         ink.endPane(pane, {
           readShare: inkWeights.readShare,
-          zeroColor: this._zeroColor,
-          unreadColor: this._unreadColor,
+          zeroColor: params.lowerLayerColors?.zero ?? this._zeroColor,
+          unreadColor: params.lowerLayerColors?.unread ?? this._unreadColor,
           neutralInk: this._neutralInk,
+          tint: this._tint,
         });
       }
     } catch (error) {
@@ -7614,9 +7057,12 @@ export class HighPerfRenderer {
       restorationError = error;
     }
     settlePointDraw(operationError, restorationError, `${draw.label} draw`);
-    // What picking needs to find a cell as drawn (`getCurrentPointLayers`).
+    // What finds a cell, and rings it, as it was drawn (`getCurrentPointLayers`).
     viewState.pointLayers = Object.freeze({
       colors: draw.colors,
+      colorStore: draw.vao.colors,
+      layers,
+      top: layers.top,
       readEveryLevel: readByIndex || !reduced,
       readSizeMultiplier,
       sizeMultiplier,
@@ -7638,7 +7084,7 @@ export class HighPerfRenderer {
    * The layers of a view's colors (`colorLayersOf`), read once per
    * published colors array: a published array is never rewritten but the
    * live one through `updateColors`, which forgets its answer. A new record
-   * is a new generation of the colors' layers (`ReadCellIndex` keys on it).
+   * is a new generation of the colors' layers (`CellSlotList` keys on it).
    * @private
    */
   _layersOf(colors) {
@@ -7666,24 +7112,48 @@ export class HighPerfRenderer {
     return probes;
   }
 
-  /** A view's list of read cells, counted in the GPU total. @private */
-  _newReadCellIndex() {
-    const index = new ReadCellIndex(this.gl);
-    (this._readCellIndices ??= new Set()).add(index);
-    return index;
+  /**
+   * The probes the read cells of a view's colors are sized by
+   * (`readCellProbes`), null while every cell is read: what a figure of the
+   * view sizes its own by. The colors a view draws have theirs at hand.
+   *
+   * @param {Uint8Array} colors - A view's published colors.
+   * @returns {ReturnType<typeof readCellProbes>}
+   */
+  getReadProbes(colors) {
+    return this._readProbesOf(colors, this._layersOf(colors));
   }
 
-  /** Release a view's list of read cells. @private */
-  _deleteReadCellIndex(index) {
-    if (!(index instanceof ReadCellIndex)) return;
-    index.delete();
-    this._readCellIndices?.delete(index);
+  /**
+   * A view's list of slots, counted in the GPU total.
+   *
+   * @template {import('./high-perf/cell-slot-list.js').CellSlotList} T
+   * @param {new (gl: WebGL2RenderingContext) => T} List
+   * @returns {T}
+   * @private
+   */
+  _newSlotList(List) {
+    const list = new List(this.gl);
+    (this._slotLists ??= new Set()).add(list);
+    return list;
+  }
+
+  /** Release a view's lists of slots, those it made. @private */
+  _deleteSlotLists(...lists) {
+    for (const list of lists) {
+      if (!list) continue;
+      list.delete();
+      this._slotLists?.delete(list);
+    }
   }
 
   /**
    * The background the lower layers' colors are made from: the gray of the
    * cells with no value (`zeroCellColor`) and the fade of the cells not read
-   * (`unreadCellColor`), from the color the views are drawn on (sRGB, 0..1).
+   * (`unreadCellColor`), from the color the views are drawn on (sRGB, 0..1);
+   * and the color a highlight tints the cells toward (`HIGHLIGHT_TINT`). A
+   * pane whose cells lie on something else, a tissue's image, brings its own
+   * two (`renderParams.lowerLayerColors`).
    *
    * @param {ArrayLike<number>} background
    */
@@ -7691,16 +7161,21 @@ export class HighPerfRenderer {
     this._zeroColor = zeroCellColor(background, this._zeroColor ?? new Float32Array(3));
     this._unreadColor = unreadCellColor(background, this._unreadColor ?? new Float32Array(3));
     this._neutralInk = neutralInkColor(background, this._neutralInk ?? new Float32Array(3));
+    this._tint[0] = background[0];
+    this._tint[1] = background[1];
+    this._tint[2] = background[2];
   }
 
   /**
-   * The layers a view was last drawn with, as picking needs them: the
-   * colors (their alpha byte the layer), whether the cells read were drawn
-   * at every level of detail, and the size multiplier of the cells read and
-   * of the others; null before the view's first frame.
+   * The layers a view was last drawn with, as picking and the highlights
+   * need them: the colors (their alpha byte the layer), the store they were
+   * drawn from in the order of the view's positions, their record
+   * (`colorLayersOf`) and the byte of its uppermost layer, whether the cells
+   * read were drawn at every level of detail, and the size multiplier of the
+   * cells read and of the others; null before the view's first frame.
    *
    * @param {string} viewId
-   * @returns {Readonly<{colors: Uint8Array, readEveryLevel: boolean, readSizeMultiplier: number, sizeMultiplier: number}>|null}
+   * @returns {Readonly<{colors: Uint8Array, colorStore: PointStore|null, layers: ReturnType<typeof colorLayersOf>, top: number, readEveryLevel: boolean, readSizeMultiplier: number, sizeMultiplier: number}>|null}
    */
   getCurrentPointLayers(viewId) {
     return this._perViewState.get(viewId)?.pointLayers ?? null;
@@ -7720,7 +7195,7 @@ export class HighPerfRenderer {
 
   setAdaptiveLOD(enabled) {
     if (typeof enabled !== 'boolean') {
-      throw new TypeError(
+      throw new ContractError('exact-boolean',
         'HighPerfRenderer adaptive LOD enabled must be a boolean.'
       );
     }
@@ -7794,7 +7269,7 @@ export class HighPerfRenderer {
 
   setFrustumCulling(enabled) {
     if (typeof enabled !== 'boolean') {
-      throw new TypeError(
+      throw new ContractError('exact-boolean',
         'HighPerfRenderer frustum-culling enabled must be a boolean.'
       );
     }
@@ -7842,36 +7317,20 @@ export class HighPerfRenderer {
   setCellPriority(priority) {
     this._assertOperational('set the cell priority');
     const exact = requireCellPriority(priority, this.pointCount);
-    if (exact === this._cellPriority) return;
+    if (samePriority(exact, this._cellPriority)) return;
     this._cellPriority = exact;
-    // Levels admit cells by the priority, so trees with levels go; so do
-    // trees whose order is not banded by open position when the cells are
-    // now in priority order: a store holding one could neither draw levels
-    // by rank nor take the next order band by band.
-    const inPriorityOrder = exact.seed === null;
-    const keep = index => !spatialIndexHasLod(index)
-      && !(inPriorityOrder && index.drawOrder !== null && index.drawOrder.ranked !== true);
-    let dropped = false;
-    const live = new Map();
-    for (const [dimension, index] of this.spatialIndices) {
-      if (keep(index)) live.set(dimension, index);
-      else dropped = true;
-    }
-    if (dropped) this.spatialIndices = live;
+    // Every draw order is made by the priority, so the trees go with theirs.
+    let dropped = this.spatialIndices.size > 0;
+    this.spatialIndices = new Map();
     for (const snapshot of this.snapshotBuffers.values()) {
-      if (snapshot.spatialIndex != null && !keep(snapshot.spatialIndex)) {
-        snapshot.spatialIndex = null;
-        dropped = true;
-      }
+      if (snapshot.spatialIndex == null) continue;
+      snapshot.spatialIndex = null;
+      dropped = true;
     }
     for (const geometry of this._snapshotGeometryPools?.values?.() ?? []) {
-      if (!(geometry?.spatialIndices instanceof Map)) continue;
-      for (const [key, index] of geometry.spatialIndices) {
-        if (!keep(index)) {
-          geometry.spatialIndices.delete(key);
-          dropped = true;
-        }
-      }
+      if (!(geometry?.spatialIndices instanceof Map) || geometry.spatialIndices.size === 0) continue;
+      geometry.spatialIndices.clear();
+      dropped = true;
     }
     if (dropped) this.onAsyncTreeReady?.();
   }
@@ -7881,487 +7340,11 @@ export class HighPerfRenderer {
     return this._cellPriority;
   }
 
-  // ==========================================================================
-  // SPATIAL TREES OFF THE MAIN THREAD
-  //
-  // Every tree the renderer needs for drawing -- for LOD, frustum culling, or
-  // a 3D view's stored order -- is built with its draw order in a worker
-  // (`spatial-tree-worker.js`, the same `buildSpatialTreeJob` either way), so
-  // turning LOD or culling on, loading a dataset, keeping a view or showing
-  // another representation never blocks a frame. Until a view's tree lands,
-  // the view draws full detail from its store as it is; when it lands, it is
-  // installed through the same publication a direct build takes and
-  // `onAsyncTreeReady` asks the viewer for a frame, in which the store adopts
-  // the tree's order (`_ensureStoreDrawOrder`). A build whose positions
-  // were replaced before it returned is dropped, never installed.
-  // ==========================================================================
-
-  /**
-   * Build a view's spatial tree in a worker, then install it. A hover reader
-   * asks for this instead of building on the main thread.
-   *
-   * Resolves true when the view has an index for its current positions, built
-   * now or already there; false when the positions changed before the tree
-   * came back, or a build for them already failed. Rejects with the build's
-   * error when this build fails (it is also notified).
-   *
-   * @param {string} viewId - 'live' or a snapshot id.
-   * @returns {Promise<boolean>}
-   */
-  buildSpatialIndexInBackground(viewId) {
-    this._assertOperational('build a spatial index in the background');
-    const exactId = requireViewId(viewId, 'HighPerfRenderer background spatial-index view id');
-    const target = this._spatialIndexTarget(exactId);
-    if (target === null) return Promise.resolve(true);
-    return new Promise((resolve, reject) => {
-      this._requestSpatialIndex(
-        target.live ? { kind: 'live' } : { kind: 'snapshot', id: exactId },
-        this._needsLodResources(-1),
-        (installed, error) => (error === null ? resolve(installed) : reject(error))
-      );
-    });
-  }
-
-  /**
-   * The positions a view's index would be built over, or null when it already
-   * has one for them. A snapshot drawn with the live geometry uses the live
-   * index.
-   */
-  _spatialIndexTarget(viewId) {
-    if (viewId !== 'live') {
-      const snapshot = this.snapshotBuffers.get(viewId);
-      if (!snapshot) {
-        throw new InternalError(`HighPerfRenderer snapshot "${viewId}" does not exist.`);
-      }
-      if (!this._snapshotUsesLiveGeometry(snapshot)) {
-        if (snapshot.spatialIndex && snapshot.spatialIndex.positions === snapshot.positions) return null;
-        return { positions: snapshot.positions, dimensionLevel: snapshot.dimensionLevel, live: false };
-      }
-    }
-    const positions = this._positions;
-    if (!positions || this.pointCount === 0) return null;
-    const dimensionLevel = this.currentDimensionLevel;
-    const existing = this.spatialIndices.get(dimensionLevel);
-    if (existing && existing.positions === positions && existing.pointCount === this.pointCount) return null;
-    return { positions, dimensionLevel, live: true };
-  }
-
-  /**
-   * The live view's tree for drawing: the published one when it serves
-   * (`needsLOD` asks for its LOD levels too), else whatever is published
-   * for the live positions while a worker builds the rest (null for none).
-   *
-   * @param {number} dimensionLevel - The live dimension.
-   * @param {boolean} needsLOD
-   * @returns {SpatialIndex|null}
-   * @private
-   */
-  _liveSpatialIndexForDraw(dimensionLevel, needsLOD) {
-    const current = () => {
-      const index = this.spatialIndices.get(dimensionLevel) ?? null;
-      return index !== null && index.positions === this._positions && index.pointCount === this.pointCount
-        ? index
-        : null;
-    };
-    const index = current();
-    if (index !== null && (!needsLOD || spatialIndexHasLod(index))) return index;
-    this._requestSpatialIndex({ kind: 'live' }, needsLOD);
-    // An inline build (no worker) has installed it already.
-    return current();
-  }
-
-  /**
-   * A custom-position snapshot's tree for drawing, as `_liveSpatialIndexForDraw`:
-   * its pooled geometry's tree when one serves, else a worker builds it.
-   *
-   * @param {string} id
-   * @param {object} snapshot
-   * @param {number} dimensionLevel
-   * @param {boolean} needsLOD
-   * @returns {SpatialIndex|null}
-   * @private
-   */
-  _snapshotSpatialIndexForDraw(id, snapshot, dimensionLevel, needsLOD) {
-    const serves = index => (
-      index !== null &&
-      index !== undefined &&
-      index.positions === snapshot.positions &&
-      index.dimensionLevel === dimensionLevel &&
-      (!needsLOD || spatialIndexHasLod(index))
-    );
-    if (serves(snapshot.spatialIndex)) return snapshot.spatialIndex;
-    // Another view of the same geometry may have its tree already.
-    const geometry = this._getSnapshotGeometryRecord(snapshot.geometryGeneration, snapshot.positions);
-    const pooled = geometry.spatialIndices.get(this._snapshotSpatialIndexKey(dimensionLevel, needsLOD)) ?? null;
-    if (serves(pooled)) {
-      snapshot.spatialIndex = pooled;
-      return pooled;
-    }
-    this._requestSpatialIndex({ kind: 'snapshot', id }, needsLOD);
-    const now = snapshot.spatialIndex;
-    return now !== null && now !== undefined && now.positions === snapshot.positions && now.dimensionLevel === dimensionLevel
-      ? now
-      : null;
-  }
-
-  /**
-   * Ask for the tree of a view's positions (with LOD levels when `needsLOD`)
-   * to be built off the main thread and installed. One build per positions
-   * array is in flight at a time; a build without LOD does not satisfy a
-   * request with it. A failed build is reported once and not retried until
-   * LOD or culling is toggled.
-   *
-   * @param {{kind: 'live'}|{kind: 'snapshot', id: string}} target
-   * @param {boolean} needsLOD
-   * @param {(installed: boolean, error: Error|null) => void} [settled] -
-   *   Called once with whether a tree for the target's current positions is
-   *   installed, and the error of a build that failed.
-   * @private
-   */
-  _requestSpatialIndex(target, needsLOD, settled = null) {
-    // Builds for positions replaced since (a representation change, a kept
-    // view moved) stop before this one queues behind them.
-    this._cancelStaleSpatialTreeBuilds();
-    const snapshot = target.kind === 'snapshot' ? this.snapshotBuffers.get(target.id) : null;
-    const positions = target.kind === 'live' ? this._positions : snapshot?.positions;
-    const dimensionLevel = target.kind === 'live' ? this.currentDimensionLevel : snapshot?.dimensionLevel;
-    if (!(positions instanceof Float32Array) || positions.length === 0) {
-      settled?.(false, null);
-      return;
-    }
-    this._treeBuilds ??= new WeakMap();
-    this._treeBuildFailures ??= new WeakMap();
-    const priority = this._cellPriority;
-    const inflight = this._treeBuilds.get(positions);
-    if (inflight && (inflight.needsLOD || !needsLOD) && (!needsLOD || inflight.priority === priority)
-      && !builtUnderStalePriority(inflight.priority, inflight.needsLOD, priority)) {
-      if (settled) inflight.settled.push(settled);
-      return;
-    }
-    // A build of the tree alone still waiting for the worker makes the
-    // levels too, instead of a second build of the same positions after it.
-    if (inflight && !inflight.needsLOD && needsLOD && inflight.priority === priority
-      && inflight.job?.started === false) {
-      inflight.needsLOD = true;
-      inflight.job.request.buildLOD = true;
-      inflight.job.request.priority = { seed: priority.seed, originals: priority.originals };
-      if (settled) inflight.settled.push(settled);
-      return;
-    }
-    // A failed build is not retried for the same positions until memory has
-    // been released since it failed; then the next request tries again. One
-    // that failed while this browser was offline (the worker's code could
-    // not be loaded) is tried again once it is online.
-    const failed = this._treeBuildFailures.get(positions);
-    if (
-      failed !== undefined &&
-      (failed.needsLOD || !needsLOD) &&
-      failed.epoch === (this._releaseEpoch ?? 0) &&
-      !(failed.offline && realmHosts.online())
-    ) {
-      settled?.(false, null);
-      return;
-    }
-    const pointCount = target.kind === 'live' ? this.pointCount : snapshot.pointCount;
-    const label = `${target.kind === 'live' ? 'the live' : 'a kept'} view`;
-    const notifications = notices;
-    // `needsLOD` may be raised while the build waits (above); `job` is its
-    // place in the worker's queue (null for a build made here).
-    const build = { needsLOD, priority, settled: settled ? [settled] : [], job: null };
-    const finish = (installed, error = null) => {
-      if (this._treeBuilds?.get(positions) === build) this._treeBuilds.delete(positions);
-      for (const callback of build.settled) callback(installed, error);
-    };
-    let notifId = null;
-    try {
-      // The build runs in the tree worker wherever there is one
-      // (`_buildSpatialTreeJob`): this thread then only receives its result.
-      requireLodBuildHeapHeadroom(pointCount, needsLOD, `${label} (${dimensionLevel}D)`, {
-        inWorker: typeof Worker === 'function',
-      });
-    } catch (error) {
-      this._treeBuildFailures.set(positions, { needsLOD, epoch: this._releaseEpoch ?? 0 });
-      notifications.error(`${joinFailure(`Cellucid could not prepare drawing and cell lookup`, sayFailure(error))}`, { category: 'spatial', ...failureDetails(error) });
-      finish(false, error);
-      return;
-    }
-    this._treeBuilds.set(positions, build);
-    notifId = notifications.startCalculation(
-      `Preparing drawing and cell lookup (${formatCountOf(pointCount, 'cell')})`,
-      'spatial'
-    );
-    const failBuild = error => {
-      this._treeBuildFailures.set(positions, {
-        needsLOD: build.needsLOD,
-        epoch: this._releaseEpoch ?? 0,
-        offline: !realmHosts.online(),
-      });
-      settleCalculationNotification(notifications, notifId, 'failCalculation',
-        `${joinFailure(`Cellucid could not prepare drawing and cell lookup`, sayFailure(error))}`, failureDetails(error));
-      finish(false, error);
-    };
-    // The build was dropped because its positions are no longer drawn (a
-    // dataset or representation replaced them): nothing failed, nothing is
-    // installed, and a later request for them builds again.
-    const cancelBuild = () => {
-      settleCalculationNotification(notifications, notifId, 'dismiss');
-      finish(false);
-    };
-    try {
-      build.job = this._buildSpatialTreeJob(positions, dimensionLevel, needsLOD, priority, result => {
-        if (this._disposed === true || this._contextLost === true) {
-          finish(false);
-          return;
-        }
-        // A tree built under a priority the cells no longer have, whose
-        // levels or order that priority decided (`builtUnderStalePriority`):
-        // the next frame that needs one asks again.
-        if (builtUnderStalePriority(priority, build.needsLOD, this._cellPriority)) {
-          cancelBuild();
-          this.onAsyncTreeReady?.();
-          return;
-        }
-        let installed = false;
-        try {
-          installed = this._installBuiltSpatialIndex(target, positions, dimensionLevel, build.needsLOD, result);
-        } catch (error) {
-          failBuild(error);
-          return;
-        }
-        settleCalculationNotification(notifications, notifId, 'dismiss');
-        finish(installed);
-        if (installed) this.onAsyncTreeReady?.();
-      }, failBuild, cancelBuild);
-    } catch (error) {
-      // Handing the positions to the worker failed before it could answer.
-      failBuild(error);
-    }
-  }
-
-  /**
-   * Install a tree built off the main thread, if its positions are still
-   * the target's. Returns whether it was installed.
-   * @private
-   */
-  _installBuiltSpatialIndex(target, positions, dimensionLevel, needsLOD, { tree, order }) {
-    if (target.kind === 'live') {
-      if (this._positions !== positions || this.currentDimensionLevel !== dimensionLevel) return false;
-      const cached = this.spatialIndices.get(dimensionLevel) ?? null;
-      const cachedServes = cached !== null && cached.positions === positions &&
-        (!needsLOD || spatialIndexHasLod(cached));
-      if (cachedServes) return true;
-      this._getOrBuildSpatialIndexForDimension(dimensionLevel, cached !== null, needsLOD, tree, order);
-      return true;
-    }
-    const snapshot = this.snapshotBuffers.get(target.id);
-    if (!snapshot || snapshot.positions !== positions || snapshot.dimensionLevel !== dimensionLevel) return false;
-    this.rebuildSnapshotSpatialIndex(target.id, dimensionLevel, needsLOD, tree, order);
-    return true;
-  }
-
-  /**
-   * Run one tree build: in the worker, or inline where there is no worker
-   * or the positions are too large to copy to one. `onDone` gets
-   * `{tree, order}`; an inline build calls it before returning. `onCancel`
-   * is called instead when the build is dropped because its positions are no
-   * longer drawn (`_cancelStaleSpatialTreeBuilds`). Returns the build's place
-   * in the worker's queue (`_startNextSpatialTreeJob`), or null for a build
-   * made here.
-   * @private
-   */
-  _buildSpatialTreeJob(positions, dimensionLevel, buildLOD, priority, onDone, onError, onCancel) {
-    const request = {
-      dimensionLevel,
-      buildLOD,
-      maxPointsPerNode: this.options.LOD_MAX_POINTS_PER_NODE,
-      maxDepth: this.options.LOD_MAX_DEPTH,
-      // The order LOD levels admit cells in; a ranked priority's original
-      // positions are copied to the worker with the build request.
-      priority: { seed: priority.seed, originals: buildLOD ? priority.originals : null },
-    };
-    if (typeof Worker !== 'function') {
-      let result;
-      try {
-        result = buildSpatialTreeJob({ ...request, positions });
-      } catch (error) {
-        onError(error);
-        return null;
-      }
-      onDone(result);
-      return null;
-    }
-    this._ensureSpatialTreeWorker();
-    // The tree's adoption gathers the store on the GPU: its programs compile
-    // while the worker builds.
-    this._getPermuter().prewarm(['w1', `w${dimensionLevel}`, 'source']);
-    const id = ++this._spatialTreeRequestId;
-    const job = { id, request, positions, started: false };
-    this._spatialTreeRequests.set(id, { onDone, onError, onCancel, positions, job });
-    this._spatialTreeQueue.push(job);
-    this._startNextSpatialTreeJob();
-    return job;
-  }
-
-  /**
-   * Hand the worker the next queued build once it has none: one build at a
-   * time, its positions sent only then. The worker builds one tree at a time
-   * anyway, and positions sent ahead waited in its message queue (four panes
-   * of four 3D representations held four position copies there at once);
-   * now it holds one geometry's.
-   *
-   * The positions go in slices of at most WORKER_POSITION_SLICE_FLOATS, one
-   * task each and each transferred: the renderer keeps drawing from the
-   * original, no task copies the whole geometry, and the main thread never
-   * holds a second full copy. The first slice too waits for a task of its
-   * own: a request is made while a dataset or a view is being published,
-   * and its copy is not part of that publication's task.
-   * @private
-   */
-  _startNextSpatialTreeJob() {
-    if (this._spatialTreeActive !== null) return;
-    let job;
-    do {
-      job = this._spatialTreeQueue.shift();
-    } while (job !== undefined && !this._spatialTreeRequests.has(job.id));
-    if (job === undefined) return;
-    const worker = this._spatialTreeWorker;
-    const { id, request, positions } = job;
-    job.started = true;
-    this._spatialTreeActive = id;
-    const fail = error => {
-      // The request never reached the worker whole: it answers nothing for it.
-      const pending = this._spatialTreeRequests.get(id);
-      this._spatialTreeRequests.delete(id);
-      if (this._spatialTreeActive === id) this._spatialTreeActive = null;
-      pending?.onError(error);
-      this._startNextSpatialTreeJob();
-    };
-    const total = positions.length;
-    let offset = 0;
-    const sendSlice = () => {
-      if (this._spatialTreeWorker !== worker || !this._spatialTreeRequests.has(id)) return;
-      try {
-        const end = Math.min(total, offset + WORKER_POSITION_SLICE_FLOATS);
-        const slice = positions.slice(offset, end);
-        worker.postMessage({ id, kind: 'positions', offset, total, slice }, [slice.buffer]);
-        offset = end;
-        if (offset < total) {
-          setTimeout(sendSlice, 0);
-          return;
-        }
-        worker.postMessage({ id, kind: 'build', ...request });
-      } catch (error) {
-        fail(error);
-      }
-    };
-    if (total === 0) {
-      try {
-        worker.postMessage({ id, kind: 'positions', offset: 0, total: 0, slice: new Float32Array(0) });
-        worker.postMessage({ id, kind: 'build', ...request });
-      } catch (error) {
-        fail(error);
-      }
-      return;
-    }
-    setTimeout(sendSlice, 0);
-  }
-
-  /**
-   * The spatial-tree worker and its message handlers. They are made here, not
-   * in a build: a closure keeps the whole scope it was made in, and handlers
-   * made beside a build's `positions` kept the first dataset's positions for
-   * as long as the worker lived.
-   * @private
-   */
-  _ensureSpatialTreeWorker() {
-    if (this._spatialTreeWorker) return;
-    this._spatialTreeWorker = noteWorkerScript(startWorker(spatialTreeWorkerScript(), { type: 'module' }), spatialTreeWorkerScript());
-    this._spatialTreeRequests = new Map();
-    this._spatialTreeQueue = [];
-    this._spatialTreeActive = null;
-    this._spatialTreeRequestId = 0;
-    this._spatialTreeWorker.onmessage = ({ data }) => {
-      if (this._spatialTreeActive === data.id) this._spatialTreeActive = null;
-      const pending = this._spatialTreeRequests.get(data.id);
-      if (pending) {
-        this._spatialTreeRequests.delete(data.id);
-        if (data.error !== undefined) pending.onError(fromWire(data.error));
-        else pending.onDone(decodeSpatialTreeJobResult(data));
-      }
-      // The worker is free: the next build's positions go now.
-      if (this._spatialTreeWorker !== null) this._startNextSpatialTreeJob();
-    };
-    const worker = this._spatialTreeWorker;
-    // It answers nothing more (its code did not load, or it stopped), or an
-    // answer of it could not be read here and which build it was for cannot
-    // be told: it is retired at once, and the next build starts a new one.
-    // Kept, every later build would be posted to it and never answered. The
-    // builds waiting on it fail saying why, once that is found.
-    const retire = failure => {
-      if (this._spatialTreeWorker !== worker) return;
-      worker.terminate();
-      this._spatialTreeWorker = null;
-      const pending = [...this._spatialTreeRequests.values()];
-      this._spatialTreeRequests.clear();
-      this._spatialTreeQueue = [];
-      this._spatialTreeActive = null;
-      void failure.then(error => {
-        for (const entry of pending) entry.onError(error);
-      });
-    };
-    worker.onerror = event => {
-      event.preventDefault?.();
-      retire(explainWorkerFailure(worker, event).then(reason => new Error(`Background spatial index worker failed: ${reason}`)));
-    };
-    worker.onmessageerror = () => {
-      retire(Promise.resolve(new Error('Background spatial index worker failed: an answer of it could not be read here')));
-    };
-  }
-
-  /**
-   * Drop the background tree builds whose positions no view draws any more.
-   *
-   * A dataset or representation replacement leaves the builds it started in
-   * the worker: the worker builds them to the end (it answers one message at
-   * a time, so the new positions' tree waits behind them while the new data
-   * draws without culling or LOD), the main thread keeps posting their
-   * slices, and each build's closures keep its positions alive until then.
-   * The worker is the only place a running build can be stopped, so it is
-   * ended and every pending build is dropped; the builds still wanted are
-   * asked for again by the next frame that needs their tree.
-   * @private
-   */
-  _cancelStaleSpatialTreeBuilds() {
-    if (!this._spatialTreeWorker || this._spatialTreeRequests.size === 0) return;
-    const drawn = new Set([this._positions]);
-    for (const snapshot of this.snapshotBuffers.values()) drawn.add(snapshot.positions);
-    const pending = [...this._spatialTreeRequests.values()];
-    if (pending.every(entry => drawn.has(entry.positions))) return;
-    this._spatialTreeWorker.terminate();
-    this._spatialTreeWorker = null;
-    this._spatialTreeRequests.clear();
-    this._spatialTreeQueue = [];
-    this._spatialTreeActive = null;
-    for (const entry of pending) entry.onCancel();
-  }
-
-  _retireSpatialTreeWorker() {
-    if (!this._spatialTreeWorker) return;
-    this._spatialTreeWorker.terminate();
-    this._spatialTreeWorker = null;
-    const error = new InternalError('HighPerfRenderer was disposed before the background spatial index finished.');
-    const pending = [...this._spatialTreeRequests.values()];
-    this._spatialTreeRequests.clear();
-    this._spatialTreeQueue = [];
-    this._spatialTreeActive = null;
-    for (const entry of pending) entry.onError(error);
-  }
-
   getStats(viewId) {
     const vid = requireViewId(viewId, 'HighPerfRenderer stats viewId');
     const viewState = this._perViewState.get(vid);
     if (!viewState?.stats || viewState.statsPublished !== true) {
-      throw new InternalError(
+      throw new InternalError('render-no-statistics',
         `HighPerfRenderer has no published render statistics for view "${vid}".`
       );
     }
@@ -8396,7 +7379,7 @@ export class HighPerfRenderer {
     cullPercent
   ) {
     if (!viewState?.stats) {
-      throw new InternalError('HighPerfRenderer statistics require an exact per-view state.');
+      throw new InternalError('render-view-state', 'HighPerfRenderer statistics require an exact per-view state.');
     }
     this.stats.visiblePoints = visiblePoints;
     this.stats.lodLevel = lodLevel;
@@ -8422,7 +7405,7 @@ export class HighPerfRenderer {
    */
   _publishFrameTiming(viewState, frameStart) {
     if (!viewState?.stats) {
-      throw new InternalError('HighPerfRenderer frame timing requires an exact per-view state.');
+      throw new InternalError('render-view-state', 'HighPerfRenderer frame timing requires an exact per-view state.');
     }
     const lastFrameTime = performance.now() - frameStart;
     const fps = lastFrameTime > 0
@@ -8453,56 +7436,112 @@ export class HighPerfRenderer {
     );
     if (exactViewId === 'live') {
       if (!this._positions) {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           'HighPerfRenderer live view has no published positions.'
-        );
+        ), { code: 'render-no-positions' });
       }
       return this.currentDimensionLevel;
     }
     const snapshot = this.snapshotBuffers.get(exactViewId);
     if (!snapshot) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `HighPerfRenderer view "${exactViewId}" does not exist.`
-      );
+      ), { code: 'render-no-such-view' });
     }
     return snapshot.dimensionLevel;
   }
 
   /**
    * The order one view's points are drawn in at full detail: the source
-   * indices of its geometry's stored draw order, or null while the geometry
-   * is stored in source order. A reduced LOD level draws a prefix of it
-   * (`getCurrentLodMembership`: `count` slots). Renderer-owned and never written;
-   * a new order is a new array. Figure export draws in this order so a
-   * figure overlaps translucent points exactly as the pane does.
+   * indices of its draw order, or null while the geometry is stored in source
+   * order (a 3D one of cells open by rank, before its tree). A reduced LOD level draws a prefix of it
+   * (`getCurrentLodMembership`: `count` slots). Never written; a new order is a
+   * new array. Figure export draws in this order, so of two cells at one
+   * place a figure shows the one the pane does.
+   *
+   * A flat map's is the same whether or not the view was drawn yet.
    *
    * @param {string} viewId - `live` or an exact snapshot ID.
    * @returns {Uint32Array|null}
    */
   getViewDrawOrder(viewId) {
-    const exactViewId = requireViewId(viewId, 'HighPerfRenderer draw-order viewId');
-    if (exactViewId === 'live') {
-      return this._liveOrder?.slotSources() ?? null;
-    }
-    const snapshot = this.snapshotBuffers.get(exactViewId);
-    if (!snapshot) {
-      throw new RangeError(`HighPerfRenderer view "${exactViewId}" does not exist.`);
-    }
-    const geometry = this._snapshotGeometryPools.get(snapshot.geometryGeneration);
-    if (geometry === undefined) {
-      throw new InternalError(`HighPerfRenderer view "${exactViewId}" has no geometry owner.`);
-    }
-    return this._geometryOrderRecord(geometry)?.slotSources() ?? null;
+    const { positions, dimension, order } = this._drawnGeometryOf(viewId);
+    if (order !== null && !drawsByAreas(dimension)) return order.slotSources();
+    return this._shownMapOrderOf(positions, dimension)?.indices ?? order?.slotSources() ?? null;
   }
 
   /**
-   * Return the exact immutable geometry-publication certificate for one view.
-   * Consumers may key derived read-only resources by this number without
-   * receiving access to the renderer's mutable ownership records.
+   * Which of some cells a view draws last, as a function of those cells: of
+   * cells under one place that is the dot on top, in 3-D among those at one
+   * depth (`lastDrawnOf`). A view that draws in source order draws the highest
+   * cell last.
    *
    * @param {string} viewId - `live` or an exact snapshot ID.
-   * @returns {number} Positive safe-integer geometry generation.
+   * @param {import('./high-perf/spatial-index.js').SpatialIndex|null} spatialIndex - The view's tree.
+   * @returns {(cells: ArrayLike<number>) => number}
    */
+  getLastDrawn(viewId, spatialIndex) {
+    const { positions, dimension, order, root } = this._shownOrderOf(viewId, spatialIndex);
+    const priority = this._cellPriority;
+    return order === null
+      ? cells => cells.reduce((last, cell) => Math.max(last, cell), -1)
+      : cells => lastDrawnOf(order, positions, dimension, priority, root, cells);
+  }
+
+  /**
+   * Where one view draws a cell among the others, as a function of the cell:
+   * of two, the one with the higher place is drawn later. What orders a sample
+   * of a view reads it, where `getViewDrawOrder` is the order of every cell.
+   * @param {string} viewId - `live` or an exact snapshot ID.
+   * @param {import('./high-perf/spatial-index.js').SpatialIndex|null} spatialIndex - The view's tree.
+   * @returns {(cell: number) => number}
+   */
+  getDrawPlaces(viewId, spatialIndex) {
+    const { positions, dimension, order, root } = this._shownOrderOf(viewId, spatialIndex);
+    return order === null ? cell => cell : slotsIn(order, positions, dimension, this._cellPriority, root);
+  }
+
+  /**
+   * The order a view is drawn in, with the tree it was made of (`root`, null
+   * for one made without): a flat map's own, or a 3D tree's where the view has
+   * one, else the order it has before it. A store that is taking its tree's
+   * order is given that order, the one it ends in. Null for source order.
+   * @private
+   */
+  _shownOrderOf(viewId, spatialIndex) {
+    const { positions, dimension } = this._drawnGeometryOf(viewId);
+    if (!drawsByAreas(dimension) && spatialIndex !== null && !this._adoptionFailed(spatialIndex.drawOrder)) {
+      return { positions, dimension, order: spatialIndex.drawOrder, root: spatialIndex.root };
+    }
+    return { positions, dimension, order: this._shownMapOrderOf(positions, dimension), root: null };
+  }
+
+  /**
+   * The order some positions are shown in without a tree; null where they have
+   * none, and where their store could not be put in it (`_sayOrderRefused`).
+   * @private
+   */
+  _shownMapOrderOf(positions, dimension) {
+    if (this._adoptionFailed(positions)) return null;
+    const order = this._mapOrderOf(positions, dimension);
+    return order === null || this._adoptionFailed(order) ? null : order;
+  }
+
+  /** What one view's store holds: its positions, their dimension, and the order it is in (null for source order). @private */
+  _drawnGeometryOf(viewId) {
+    const exactViewId = requireViewId(viewId, 'HighPerfRenderer draw-order viewId');
+    if (exactViewId === 'live') return { positions: this._positions, dimension: this.currentDimensionLevel, order: this._liveOrder ?? null };
+    const snapshot = this.snapshotBuffers.get(exactViewId);
+    if (!snapshot) {
+      throw Object.assign(new RangeError(`HighPerfRenderer view "${exactViewId}" does not exist.`), { code: 'render-no-such-view' });
+    }
+    const geometry = this._snapshotGeometryPools.get(snapshot.geometryGeneration);
+    if (geometry === undefined) {
+      throw new InternalError('render-geometry-ownership', `HighPerfRenderer view "${exactViewId}" has no geometry owner.`);
+    }
+    return { positions: snapshot.positions, dimension: snapshot.dimensionLevel, order: this._geometryOrderRecord(geometry) ?? null };
+  }
+
   /**
    * The position store a view draws from, as it is on the GPU now: its
    * buffer, the components a point, the positions it holds, and the order it
@@ -8539,6 +7578,14 @@ export class HighPerfRenderer {
     };
   }
 
+  /**
+   * Return the exact immutable geometry-publication certificate for one view.
+   * Consumers may key derived read-only resources by this number without
+   * receiving access to the renderer's mutable ownership records.
+   *
+   * @param {string} viewId - `live` or an exact snapshot ID.
+   * @returns {number} Positive safe-integer geometry generation.
+   */
   getViewGeometryGeneration(viewId) {
     const exactViewId = requireViewId(
       viewId,
@@ -8552,20 +7599,20 @@ export class HighPerfRenderer {
         !Number.isSafeInteger(generation) ||
         generation <= 0
       ) {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           'HighPerfRenderer live view has no published geometry generation.'
-        );
+        ), { code: 'render-no-geometry-generation' });
       }
     } else {
       const snapshot = this.snapshotBuffers.get(exactViewId);
       if (!snapshot) {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           `HighPerfRenderer view "${exactViewId}" does not exist.`
-        );
+        ), { code: 'render-no-such-view' });
       }
       generation = snapshot.geometryGeneration;
       if (!Number.isSafeInteger(generation) || generation <= 0) {
-        throw new InternalError(
+        throw new InternalError('render-no-geometry-generation',
           `HighPerfRenderer snapshot "${exactViewId}" has no exact geometry generation.`
         );
       }
@@ -8582,11 +7629,11 @@ export class HighPerfRenderer {
   /**
    * Put back the fog range a pane's points were drawn with, for the layers
    * drawn over a kept base without drawing the points again
-   * (`rendering/pulse-layer-cache.js`).
+   * (`rendering/base-layer-cache.js`).
    */
   restoreFogRange(near, far) {
     if (!Number.isFinite(near) || !Number.isFinite(far)) {
-      throw new TypeError('HighPerfRenderer fog range must be two finite numbers.');
+      throw new ContractError('render-fog-range', 'HighPerfRenderer fog range must be two finite numbers.');
     }
     this.fogNear = near;
     this.fogFar = far;
@@ -8596,52 +7643,6 @@ export class HighPerfRenderer {
    * @returns {number}
    */
   getFogFar() { return this.fogFar; }
-
-  /**
-   * Read-only alpha texture accessors for overlays.
-   * The alpha texture is the canonical visibility mask for filters/outliers.
-   *
-   * @returns {WebGLTexture|null}
-   */
-  getAlphaTexture() { return this._alphaTexture; }
-
-  /**
-   * @returns {boolean}
-   */
-  isAlphaTextureActive() { return Boolean(this._useAlphaTexture && this._alphaTexture && this._alphaTexWidth > 0); }
-
-
-
-  isAlphaTextureActiveForView(viewId) {
-    const exactViewId = requireViewId(
-      viewId,
-      'HighPerfRenderer alpha-activity viewId'
-    );
-    if (exactViewId === 'live') {
-      return this.isAlphaTextureActive();
-    }
-    const snapshot = this.snapshotBuffers.get(exactViewId);
-    // The texture holds the view's accepted transparency (null: every cell
-    // shown), one texel a cell in the plan it was made with.
-    return Boolean(
-      snapshot?.alphaTexture &&
-      (
-        snapshot.alphas === null ||
-        (
-          snapshot.alphas instanceof Uint8Array &&
-          snapshot.alphas.length === snapshot.pointCount
-        )
-      ) &&
-      Number.isSafeInteger(snapshot.alphaTexWidth) &&
-      snapshot.alphaTexWidth > 0 &&
-      Number.isSafeInteger(snapshot.alphaTexHeight) &&
-      snapshot.alphaTexHeight > 0 &&
-      snapshot.alphaTexPlan?.width === snapshot.alphaTexWidth &&
-      snapshot.alphaTexPlan.rows === snapshot.alphaTexHeight &&
-      snapshot.alphaTexPlan.itemCount === snapshot.pointCount &&
-      snapshot.alphaTextureByteLength === snapshot.alphaTexPlan.texels
-    );
-  }
 
   /**
    * Resolve the CPU spatial owner for one exact view geometry generation.
@@ -8663,7 +7664,7 @@ export class HighPerfRenderer {
       return this.spatialIndices.get(dim) || null;
     }
     if (snapshot.dimensionLevel !== dim) {
-      throw new InternalError(
+      throw new InternalError('render-spatial-dimension',
         `HighPerfRenderer snapshot "${exactViewId}" owns ${snapshot.dimensionLevel}D data but received a ${dim}D spatial-owner request.`
       );
     }
@@ -8726,17 +7727,17 @@ export class HighPerfRenderer {
         snapshot !== undefined &&
         !this._snapshotUsesLiveGeometry(snapshot)
       ) {
-        throw new InternalError(
+        throw new InternalError('render-no-spatial-index',
           `HighPerfRenderer snapshot "${exactViewId}" has no current ${dim}D spatial index or rank levels for active LOD level ${lodLevel}.`
         );
       }
-      throw new InternalError(
+      throw new InternalError('render-no-spatial-index',
         `HighPerfRenderer has no ${dim}D spatial index or rank levels for active LOD level ${lodLevel}.`
       );
     }
     const level = levels.lodLevels?.[lodLevel];
     if (!level) {
-      throw new InternalError(
+      throw new InternalError('render-lod-level',
         `HighPerfRenderer LOD ${lodLevel} is not one of the levels ${dim}D view "${exactViewId}" draws.`
       );
     }
@@ -8748,7 +7749,7 @@ export class HighPerfRenderer {
       owner: `HighPerfRenderer LOD ${lodLevel} membership of ${dim}D view "${exactViewId}"`,
     });
     if (membership === null || membership.lodLevel !== lodLevel || membership.count !== level.pointCount) {
-      throw new InternalError(
+      throw new InternalError('render-lod-membership',
         `HighPerfRenderer LOD ${lodLevel} membership does not describe the level ${dim}D view "${exactViewId}" draws.`
       );
     }
@@ -8779,7 +7780,7 @@ export class HighPerfRenderer {
     const spatialIndex = this._lodLevelsForView(exactViewId, dim);
     const level = spatialIndex?.lodLevels?.[lodLevel];
     if (!level) {
-      throw new InternalError(
+      throw new InternalError('render-no-spatial-index',
         `HighPerfRenderer LOD ${lodLevel} spatial owner is unavailable for ${dim}D view "${exactViewId}".`
       );
     }
@@ -8808,20 +7809,6 @@ export class HighPerfRenderer {
     if (tree?.lodLevels?.length > 0) return tree.lodLevels.length;
     // Before (or without) a tree, the levels the store draws by rank.
     return this._rankLevelsOf(LIVE_STORE)?.lodLevels.length ?? 0;
-  }
-
-  /**
-   * Whether the view's adaptive LOD is still stepping toward the level its
-   * camera distance asks for. Hysteresis moves one level per drawn frame, so
-   * the viewer keeps drawing while this holds, and only while it holds.
-   * @param {string} viewId - Exact view ID.
-   * @returns {boolean}
-   */
-  isViewLodConverging(viewId) {
-    const viewState = this._perViewState.get(
-      requireViewId(viewId, 'HighPerfRenderer LOD convergence viewId')
-    );
-    return viewState !== undefined && viewState.lodConverging === true;
   }
 
   /**
@@ -8859,7 +7846,7 @@ export class HighPerfRenderer {
     const viewState = this._perViewState.get(exactViewId);
     if (viewState === undefined) return -1;
     if (!Number.isInteger(viewState.lastLodLevel) || viewState.lastLodLevel < -1) {
-      throw new InternalError(
+      throw new InternalError('render-lod-state',
         `HighPerfRenderer LOD state is invalid for view "${exactViewId}".`
       );
     }
@@ -8886,49 +7873,31 @@ export class HighPerfRenderer {
     const spatialIndex = this._lodLevelsForView(exactViewId, dim);
     const level = spatialIndex?.lodLevels?.[lodLevel];
     if (!level) {
-      throw new InternalError(
+      throw new InternalError('render-no-spatial-index',
         `HighPerfRenderer LOD ${lodLevel} spatial owner is unavailable for ${dim}D view "${exactViewId}".`
       );
     }
     if (level.isFullDetail) return 1.0;
     const sizeMultiplier = level.sizeMultiplier;
     if (!Number.isFinite(sizeMultiplier)) {
-      throw new TypeError(
+      throw new ContractError('render-size-multiplier',
         `HighPerfRenderer LOD ${lodLevel} sizeMultiplier for view "${exactViewId}" must be a finite number; received ${String(sizeMultiplier)}.`
       );
     }
     if (sizeMultiplier <= 0) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `HighPerfRenderer LOD ${lodLevel} sizeMultiplier for view "${exactViewId}" must be positive.`
-      );
+      ), { code: 'render-size-multiplier' });
     }
     return sizeMultiplier;
-  }
-
-  // ===========================================================================
-  // SNAPSHOT BUFFER MANAGEMENT (for multi-view rendering without re-uploads)
-  // ===========================================================================
-
-  _getSnapshotAlphaTextureLayout(pointCount, owner) {
-    if (!Number.isSafeInteger(pointCount) || pointCount <= 0) {
-      throw new RangeError(
-        `${owner} point count must be a positive safe integer.`
-      );
-    }
-    // A linear texture (layers of MAX_TEXTURE_SIZE rows) holds any count.
-    const plan = planLinearTextureFor(this.gl, pointCount);
-    return {
-      height: plan.rows,
-      plan,
-      width: plan.width,
-    };
   }
 
 
   /**
    * Size the bound `ARRAY_BUFFER` as one snapshot's RGBA8 color store, 4
-   * bytes a point like the live store, and fill it from the snapshot's
-   * colors (gathered on the GPU for a draw order, `_writeOrderedColors`).
+   * bytes a point like the live store, and fill it with the snapshot's
+   * colors: copied on the GPU from a store that holds them (`_storeHoldingColors`),
+   * else from the page (gathered on the GPU for a draw order, `_writeOrderedColors`).
    * Four bytes a vertex keep the attribute on the 4-byte stride Metal needs:
    * a 3-byte RGB store made ANGLE keep a converted 4-byte copy of its own and
    * convert it again after every write. Only the sizing call can fail for
@@ -8940,10 +7909,12 @@ export class HighPerfRenderer {
    * @param {string} owner
    * @param {object|null} order - Draw-order record of the geometry the
    *   snapshot draws; null stores source order.
+   * @param {{fromPage?: boolean}} [options] - `fromPage`: no other store is
+   *   copied (one that held these colors was refused).
    * @returns {number} The store's byte length.
    * @private
    */
-  _uploadSnapshotColors(buffer, colors, owner, order) {
+  _uploadSnapshotColors(buffer, colors, owner, order, { fromPage = false } = {}) {
     const gl = this.gl;
     const exactColors = requireSnapshotColors(
       this.pointCount,
@@ -8952,6 +7923,12 @@ export class HighPerfRenderer {
     );
     // Read back once the GPU has run it (`_checkSnapshotLater`).
     const byteLength = this._allocatePointStoreUnchecked(buffer, 4, this.pointCount, gl.STATIC_DRAW, `${owner} color store`);
+    const held = fromPage ? null : this._storeHoldingColors(buffer, exactColors, order);
+    if (held !== null) {
+      buffer.copyFrom(held);
+      requireLiveContext(gl, `${owner} color-buffer copy`);
+      return byteLength;
+    }
     this._writeOrderedColors(
       buffer,
       exactColors,
@@ -8961,75 +7938,26 @@ export class HighPerfRenderer {
     return byteLength;
   }
 
-
   /**
-   * A kept view's published transparency: exactly 0 or 1 a cell, or null
-   * for every cell shown. It is kept by reference (`snapshot.alphas`) and is
-   * what the view's R8 texture holds, so no CPU copy of the image exists.
+   * A store on the GPU that holds the array `colors` in `order` and that
+   * `buffer` can copy, the live view's or a kept view's, or null. A view is
+   * kept with the array of the view it is kept from, and the state never
+   * writes an array two views hold (`state/managers/per-cell-array-ownership.js`),
+   * so the same array is the same colors.
    *
-   * @param {Uint8Array|null} alphas
-   * @param {string} owner
-   * @returns {Uint8Array|null}
-   */
-  _requireSnapshotTransparency(alphas, owner) {
-    if (alphas === null) return null;
-    requireSnapshotAlphas(this.pointCount, alphas, owner);
-    const index = firstNonBinaryByte(alphas);
-    if (index >= 0) {
-      throw new RangeError(
-        `${owner} alpha value at index ${index} must be exactly 0 or 1.`
-      );
-    }
-    return alphas;
-  }
-
-  /**
-   * Allocate a kept view's R8 texture into `staging` and write it whole from
-   * `alphas` (null: every cell shown), through the bounded row scratch.
+   * @param {PointStore} buffer - Sized for them already.
+   * @param {Uint8Array} colors
+   * @param {StoreOrder|null} order
+   * @returns {PointStore|null}
    * @private
    */
-  _uploadNewSnapshotAlphaTexture(
-    alphas,
-    plan,
-    label,
-    staging
-  ) {
-    if (
-      (alphas !== null && (!(alphas instanceof Uint8Array) || alphas.length !== this.pointCount)) ||
-      !plan ||
-      plan.itemCount !== this.pointCount ||
-      !staging ||
-      staging.alphaTexture !== null ||
-      staging.alphaTextureByteLength !== 0
-    ) {
-      throw new Error(
-        `${label} received incomplete R8 texture staging.`
-      );
+  _storeHoldingColors(buffer, colors, order) {
+    const stores = this._colorsDirty ? [] : [{ colors: this._colors, store: this.buffers.colors, order: this._liveColorOrder }];
+    for (const { colors: held, colorOwner } of this.snapshotBuffers.values()) {
+      if (colorOwner) stores.push({ colors: held, store: colorOwner.buffer, order: colorOwner.order });
     }
-    const gl = this.gl;
-    const texture = gl.createTexture();
-    if (!texture) {
-      throw new Error(
-        `${label} could not allocate its R8 texture.`
-      );
-    }
-    staging.alphaTexture = texture;
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
-    try {
-      // Read back with the view's stores once the GPU has run it
-      // (`_checkSnapshotLater`).
-      this._withNeutralTextureUnpackState(1, label, () => {
-        allocateLinearTexture(gl, gl.R8, plan);
-        writeAlphaRows(gl, plan, alphas, this.pointCount, 0, plan.rows, this._alphaRowScratch());
-      });
-      staging.alphaTextureByteLength = plan.texels;
-    } finally {
-      gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
-    }
-    return texture;
+    return stores.find(held => held.colors === colors && (held.order ?? null) === (order ?? null) && buffer.isAlike(held.store))?.store ?? null;
   }
-
-
 
   /**
    * Create a GPU buffer for a snapshot view. Call this once when snapshot is created.
@@ -9059,10 +7987,10 @@ export class HighPerfRenderer {
       'HighPerfRenderer snapshot dimensionLevel'
     );
     if (!this._positions || this.pointCount === 0) {
-      throw new InternalError('HighPerfRenderer cannot create a snapshot before point data is loaded.');
+      throw new InternalError('render-snapshot-before-load', 'HighPerfRenderer cannot create a snapshot before point data is loaded.');
     }
     if (this.snapshotBuffers.has(exactId)) {
-      throw new InternalError(`HighPerfRenderer snapshot "${exactId}" already exists.`);
+      throw new InternalError('render-snapshot-twice', `HighPerfRenderer snapshot "${exactId}" already exists.`);
     }
 
     const gl = this.gl;
@@ -9126,9 +8054,7 @@ export class HighPerfRenderer {
       if (hasCustomPositions && needsSpatialIndex) {
         // The geometry's tree when another view built it; otherwise the
         // view's first frame asks a worker for it (`_snapshotSpatialIndexForDraw`).
-        spatialIndex = geometry.spatialIndices.get(
-          this._snapshotSpatialIndexKey(exactDimensionLevel, this._needsLodResources(-1))
-        ) ?? null;
+        spatialIndex = geometry.spatialIndices.get(exactDimensionLevel) ?? null;
       }
 
       requireLiveContext(
@@ -9204,10 +8130,10 @@ export class HighPerfRenderer {
       );
       rollback(() => gl.getError());
       if (rollbackFailures.length > 0) {
-        throw new AggregateError(
+        throw Object.assign(new AggregateError(
           [error, ...rollbackFailures],
           `HighPerfRenderer snapshot "${exactId}" creation failed with ${rollbackFailures.length} rollback error(s).`
-        );
+        ), { code: 'snapshot-creation-rollback' });
       }
       throw error;
     }
@@ -9298,10 +8224,10 @@ export class HighPerfRenderer {
     );
     const snapshot = this.snapshotBuffers.get(exactId);
     if (!snapshot) {
-      throw new InternalError(`HighPerfRenderer snapshot "${exactId}" does not exist.`);
+      throw new InternalError('render-no-such-view', `HighPerfRenderer snapshot "${exactId}" does not exist.`);
     }
     if (typeof forceGeometryPublication !== 'boolean') {
-      throw new TypeError(
+      throw new ContractError('exact-boolean',
         'HighPerfRenderer forceGeometryPublication must be a boolean.'
       );
     }
@@ -9309,12 +8235,12 @@ export class HighPerfRenderer {
       typeof replaceColor !== 'boolean' ||
       typeof replaceAlpha !== 'boolean'
     ) {
-      throw new TypeError(
+      throw new ContractError('exact-boolean',
         'HighPerfRenderer snapshot replacement flags must be exact booleans.'
       );
     }
     if (!replaceColor && replaceAlpha) {
-      throw new InternalError(
+      throw new InternalError('render-alpha-replacement',
         'HighPerfRenderer isolated alpha replacement must use updateSnapshotAlphas().'
       );
     }
@@ -9329,7 +8255,7 @@ export class HighPerfRenderer {
       !(viewPositions instanceof Float32Array) ||
       viewPositions.length !== n * exactDimensionLevel
     ) {
-      throw new TypeError(
+      throw new ContractError('render-positions',
         `${owner} positions must be a Float32Array with exactly ${formatCountOf(n * exactDimensionLevel, 'value')} (${exactDimensionLevel} per point).`
       );
     }
@@ -9408,9 +8334,7 @@ export class HighPerfRenderer {
         // The geometry's tree when another view built it; otherwise the
         // view's next frame asks a worker for it.
         nextSpatialIndex = hasCustomPositions && needsSpatialIndex
-          ? this._getSnapshotGeometryRecord(nextGeometryGeneration, positions).spatialIndices.get(
-            this._snapshotSpatialIndexKey(exactDimensionLevel, this._needsLodResources(-1))
-          ) ?? null
+          ? this._getSnapshotGeometryRecord(nextGeometryGeneration, positions).spatialIndices.get(exactDimensionLevel) ?? null
           : null;
         nextDimensionLevel = exactDimensionLevel;
       }
@@ -9501,10 +8425,10 @@ export class HighPerfRenderer {
       );
       rollback(() => gl.getError());
       if (rollbackFailures.length > 0) {
-        throw new AggregateError(
+        throw Object.assign(new AggregateError(
           [error, ...rollbackFailures],
           `HighPerfRenderer snapshot "${exactId}" publication failed with ${rollbackFailures.length} rollback error(s).`
-        );
+        ), { code: 'snapshot-publication-rollback' });
       }
       throw error;
     }
@@ -9599,7 +8523,7 @@ export class HighPerfRenderer {
     );
     const snapshot = this.snapshotBuffers.get(exactId);
     if (!snapshot) {
-      throw new InternalError(
+      throw new InternalError('render-no-such-view',
         `HighPerfRenderer snapshot "${exactId}" does not exist.`
       );
     }
@@ -9642,235 +8566,6 @@ export class HighPerfRenderer {
   }
 
   /**
-   * Publish one kept view's source-order transparency (exactly 0 or 1 a
-   * cell). The view keeps the accepted array by reference (`snapshot.alphas`;
-   * null: every cell shown), never a CPU copy of its R8 image: the rows
-   * whose bytes move are found by comparing with it, and only they are
-   * encoded and sent through the bounded row scratch. A failed write
-   * restores exactly those rows from the accepted array.
-   *
-   * @param {string} id
-   * @param {Uint8Array} alphas - Not written while it is the accepted array
-   *   (the viewer adopts its own owner, `_adoptSnapshotAlphasOwner`).
-   * @returns {boolean} Whether any accepted R8 byte moved.
-   */
-  updateSnapshotAlphas(id, alphas) {
-    this._assertOperational('update snapshot alpha values');
-    const exactId = requireViewId(
-      id,
-      'HighPerfRenderer snapshot id'
-    );
-    const snapshot = this.snapshotBuffers.get(exactId);
-    if (!snapshot) {
-      throw new InternalError(
-        `HighPerfRenderer snapshot "${exactId}" does not exist.`
-      );
-    }
-    const owner =
-      `HighPerfRenderer snapshot "${exactId}" alpha update`;
-    requireSnapshotAlphas(this.pointCount, alphas, owner);
-    // Creation capability-validates and publishes these exact dimensions.
-    // Reuse that accepted layout so frequent filter/slider updates never
-    // introduce a synchronous driver capability query.
-    const width = snapshot.alphaTexWidth;
-    const height = snapshot.alphaTexHeight;
-    const plan = snapshot.alphaTexPlan;
-    const accepted = snapshot.alphas;
-    const n = this.pointCount;
-    if (
-      snapshot.pointCount !== n ||
-      !plan ||
-      plan.itemCount !== n ||
-      width !== plan.width ||
-      height !== plan.rows ||
-      (
-        accepted !== null &&
-        (!(accepted instanceof Uint8Array) || accepted.length !== n)
-      ) ||
-      (
-        snapshot.alphaTexture === null
-          ? snapshot.alphaTextureByteLength !== 0
-          : (
-            !snapshot.alphaTexture ||
-            snapshot.alphaTextureByteLength !== plan.texels
-          )
-      )
-    ) {
-      throw new Error(
-        `${owner} found inconsistent accepted R8 ownership.`
-      );
-    }
-    this._requireSnapshotTransparency(alphas, owner);
-
-    // Scratch owned by this method alone, re-derived on every call.
-    let dirtyRows = this._snapshotAlphaDirtyRows;
-    if (!(dirtyRows instanceof Uint8Array) || dirtyRows.length !== height) {
-      dirtyRows = new Uint8Array(height);
-      this._snapshotAlphaDirtyRows = dirtyRows;
-    } else {
-      dirtyRows.fill(0);
-    }
-    let regions = this._snapshotAlphaUploadRegions;
-    if (!(regions instanceof Int32Array) || regions.length !== height * 2) {
-      regions = new Int32Array(height * 2);
-      this._snapshotAlphaUploadRegions = regions;
-    }
-    // Texels past the last cell are padding, 255 in every generation, so
-    // only rows holding cells can move.
-    let dirtyRowCount = 0;
-    for (let y = 0; y < height; y++) {
-      const rowStart = y * width;
-      if (rowStart >= n) break;
-      if (rowMoved(alphas, accepted, rowStart, Math.min(n, rowStart + width))) {
-        dirtyRows[y] = 1;
-        dirtyRowCount++;
-      }
-    }
-
-    if (snapshot.storesReleased === true) {
-      // Nothing on the GPU to rewrite: the view is rebuilt from the accepted
-      // array when it is next drawn.
-      snapshot.alphas = alphas;
-      return dirtyRowCount > 0;
-    }
-
-    if (snapshot.alphaTexture === null) {
-      const recovery = {
-        alphaTexture: null,
-        alphaTextureByteLength: 0,
-      };
-      try {
-        this._uploadNewSnapshotAlphaTexture(
-          accepted,
-          plan,
-          `${owner} recovery`,
-          recovery
-        );
-      } catch (error) {
-        this._queueSnapshotRetirement({
-          alphaTexture: recovery.alphaTexture,
-          alphaTextureByteLength:
-            recovery.alphaTextureByteLength,
-          id: exactId,
-        }, {
-          releaseAlpha: true,
-          releaseColor: false,
-          releaseGeometry: false,
-          releaseVao: false,
-        });
-        const failures =
-          this._drainSnapshotRetirements(exactId);
-        if (failures.length > 0) {
-          throw new AggregateError(
-            [error, ...failures],
-            `${owner} recovery failed with ${failures.length} retirement error(s).`
-          );
-        }
-        throw error;
-      }
-      snapshot.alphaTexture = recovery.alphaTexture;
-      snapshot.alphaTextureByteLength =
-        recovery.alphaTextureByteLength;
-      this._refreshGpuMemoryStats();
-      // A detached poisoned texture from the prior failed generation is
-      // independent of this accepted recovery. Retry its retirement without
-      // making cleanup authoritative over the restored pane.
-      this._drainSnapshotRetirements(exactId);
-      this._checkSnapshotLater(exactId);
-    }
-
-    if (dirtyRowCount === 0) {
-      // No byte moved, so no consumer of the visibility boundary can see a
-      // difference: the caller skips its highlight and edge work.
-      snapshot.alphas = alphas;
-      return false;
-    }
-
-    // Only the rows that moved are sent; every other row of the resident
-    // texture already holds the bytes this generation would write.
-    const regionCount = collectAlphaUploadRegions(dirtyRows, height, regions);
-    try {
-      this._writeAlphaRegions(
-        snapshot.alphaTexture,
-        plan,
-        alphas,
-        regions,
-        regionCount,
-        `${owner} publication`
-      );
-    } catch (publicationError) {
-      try {
-        // Exactly the regions the failed publication could have touched,
-        // from the accepted array, so the whole accepted image is restored.
-        this._writeAlphaRegions(
-          snapshot.alphaTexture,
-          plan,
-          accepted,
-          regions,
-          regionCount,
-          `${owner} restoration`
-        );
-      } catch (restorationError) {
-        const poisonedTexture = snapshot.alphaTexture;
-        const poisonedTextureByteLength =
-          snapshot.alphaTextureByteLength;
-        snapshot.alphaTexture = null;
-        snapshot.alphaTextureByteLength = 0;
-        this._queueSnapshotRetirement({
-          alphaTexture: poisonedTexture,
-          alphaTextureByteLength:
-            poisonedTextureByteLength,
-          id: exactId,
-        }, {
-          releaseAlpha: true,
-          releaseColor: false,
-          releaseGeometry: false,
-          releaseVao: false,
-        });
-        const retirementFailures =
-          this._drainSnapshotRetirements(exactId);
-        throw new AggregateError(
-          [
-            publicationError,
-            restorationError,
-            ...retirementFailures,
-          ],
-          `${owner} failed and its accepted GPU bytes could not be restored.`
-        );
-      }
-      throw publicationError;
-    }
-
-    snapshot.alphas = alphas;
-    return true;
-  }
-
-  /**
-   * Adopt an equal caller-private owner for one kept view's accepted
-   * transparency after its generation has been accepted. No GPU work: the
-   * viewer severs the alias to a mutable application-state array, as
-   * `_adoptCurrentAlphasOwner` does for the live view.
-   */
-  _adoptSnapshotAlphasOwner(id, alphas) {
-    const exactId = requireViewId(id, 'HighPerfRenderer snapshot id');
-    const snapshot = this.snapshotBuffers.get(exactId);
-    if (!snapshot) {
-      throw new InternalError(
-        `HighPerfRenderer snapshot "${exactId}" does not exist.`
-      );
-    }
-    if (
-      !(alphas instanceof Uint8Array) ||
-      alphas.length !== this.pointCount
-    ) {
-      throw new TypeError(
-        'HighPerfRenderer snapshot alpha owner must be one exact Uint8 point array.'
-      );
-    }
-    snapshot.alphas = alphas;
-  }
-
-  /**
    * Update only the positions for a snapshot buffer (for dimension switching).
    * The existing color VBO and R8 texture remain independent accepted owners.
    * @param {string} id - Snapshot identifier
@@ -9887,14 +8582,14 @@ export class HighPerfRenderer {
     );
     const snapshot = this.snapshotBuffers.get(exactId);
     if (!snapshot) {
-      throw new InternalError(`HighPerfRenderer snapshot "${exactId}" does not exist.`);
+      throw new InternalError('render-no-such-view', `HighPerfRenderer snapshot "${exactId}" does not exist.`);
     }
 
     if (
       !(viewPositions instanceof Float32Array) ||
       viewPositions.length !== this.pointCount * exactDimensionLevel
     ) {
-      throw new TypeError(
+      throw new ContractError('render-positions',
         `HighPerfRenderer snapshot "${exactId}" positions must contain exactly ${this.pointCount * exactDimensionLevel} Float32 values.`
       );
     }
@@ -9944,10 +8639,10 @@ export class HighPerfRenderer {
     const retirementFailures =
       this._drainSnapshotRetirements(exactId);
     if (retirementFailures.length > 0) {
-      throw new AggregateError(
+      throw Object.assign(new AggregateError(
         retirementFailures,
         `HighPerfRenderer snapshot "${exactId}" is detached but resource retirement remains pending.`
-      );
+      ), { code: 'snapshot-retirement-pending' });
     }
     if (!snapshot) return;
     console.log(`[HighPerfRenderer] Deleted snapshot buffer "${exactId}"`);
@@ -9971,10 +8666,10 @@ export class HighPerfRenderer {
     }
     const failures = this._drainSnapshotRetirements();
     if (failures.length > 0) {
-      throw new AggregateError(
+      throw Object.assign(new AggregateError(
         failures,
         `HighPerfRenderer detached all snapshots with ${failures.length} pending retirement failure(s).`
-      );
+      ), { code: 'snapshots-retirement-pending' });
     }
   }
 
@@ -10001,28 +8696,26 @@ export class HighPerfRenderer {
     );
     const snapshot = this.snapshotBuffers.get(exactId);
     if (!snapshot || !(snapshot.positions instanceof Float32Array)) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `HighPerfRenderer snapshot "${exactId}" does not exist.`
-      );
+      ), { code: 'render-no-such-view' });
     }
     return snapshot.positions;
   }
 
   /**
-   * Build (or promote to LOD) a snapshot's spatial index for its published
-   * dimension. A snapshot's dimension is the layout of its positions, so it
-   * changes only through `updateSnapshotPositions`.
+   * Build a snapshot's spatial index for its published dimension. A
+   * snapshot's dimension is the layout of its positions, so it changes only
+   * through `updateSnapshotPositions`.
    * @param {string} id - Snapshot identifier
    * @param {number} dimensionLevel - The snapshot's published dimension (1, 2, or 3)
-   * @param {boolean} [needsLOD] - Whether the exact tree must own LOD prefixes.
+   * @param {{tree: object|null, order: object|null}} [built] - What a build off the main thread made.
    * @returns {boolean} Success
    */
   rebuildSnapshotSpatialIndex(
     id,
     dimensionLevel,
-    needsLOD = this._needsLodResources(-1),
-    prebuiltTree = null,
-    prebuiltOrder = null
+    { tree: prebuiltTree, order: prebuiltOrder } = { tree: null, order: null }
   ) {
     this._assertOperational('rebuild a snapshot spatial index');
     const exactId = requireViewId(id, 'HighPerfRenderer snapshot id');
@@ -10030,17 +8723,12 @@ export class HighPerfRenderer {
       dimensionLevel,
       'HighPerfRenderer snapshot dimensionLevel'
     );
-    if (typeof needsLOD !== 'boolean') {
-      throw new TypeError(
-        'HighPerfRenderer snapshot spatial-index needsLOD must be a boolean.'
-      );
-    }
     const snapshot = this.snapshotBuffers.get(exactId);
     if (!snapshot) {
-      throw new InternalError(`HighPerfRenderer snapshot "${exactId}" does not exist.`);
+      throw new InternalError('render-no-such-view', `HighPerfRenderer snapshot "${exactId}" does not exist.`);
     }
     if (snapshot.dimensionLevel !== exactDimensionLevel) {
-      throw new InternalError(
+      throw new InternalError('render-spatial-dimension',
         `HighPerfRenderer snapshot "${exactId}" owns ${snapshot.dimensionLevel}D positions; a ${exactDimensionLevel}D spatial index cannot be built over them.`
       );
     }
@@ -10057,68 +8745,39 @@ export class HighPerfRenderer {
     // If we already have a valid spatial index for this positions array, don't rebuild.
     // This prevents duplicate quadtree builds when a dimension change updates positions first and then
     // calls rebuildSnapshotSpatialIndex() (common in multiview switching flows).
+    const pooled = this._getPooledSnapshotSpatialIndex(
+      snapshot.geometryGeneration,
+      snapshot.positions,
+      exactDimensionLevel
+    );
     if (snapshot.spatialIndex &&
         snapshot.spatialIndex.positions === snapshot.positions) {
-      if (
-        !needsLOD ||
-        (
-          Array.isArray(snapshot.spatialIndex.lodLevels) &&
-          snapshot.spatialIndex.lodLevels.length > 0
-        )
-      ) {
-        const pooled = this._getPooledSnapshotSpatialIndex(
+      if (pooled === null) {
+        this._publishPooledSnapshotSpatialIndex(
           snapshot.geometryGeneration,
           snapshot.positions,
           exactDimensionLevel,
-          needsLOD
+          snapshot.spatialIndex
         );
-        if (pooled === null) {
-          this._publishPooledSnapshotSpatialIndex(
-            snapshot.geometryGeneration,
-            snapshot.positions,
-            exactDimensionLevel,
-            needsLOD,
-            snapshot.spatialIndex
-          );
-        } else {
-          snapshot.spatialIndex = pooled;
-        }
-        return true;
+      } else {
+        snapshot.spatialIndex = pooled;
       }
+      return true;
     }
 
-    // A tree built off the main thread replaces a pooled one that does not
-    // serve (no LOD levels where they are needed); a direct rebuild
-    // promotes the pooled tree in place.
-    const pooledServing = () => {
-      const pooled = this._getSnapshotGeometryRecord(snapshot.geometryGeneration, snapshot.positions)
-        .spatialIndices.get(this._snapshotSpatialIndexKey(exactDimensionLevel, needsLOD)) ?? null;
-      return pooled !== null && (!needsLOD || spatialIndexHasLod(pooled)) ? pooled : null;
-    };
-    let candidateSpatialIndex = prebuiltTree === null
-      ? this._getPooledSnapshotSpatialIndex(
-        snapshot.geometryGeneration,
-        snapshot.positions,
-        exactDimensionLevel,
-        needsLOD
-      )
-      : pooledServing();
+    let candidateSpatialIndex = pooled;
     if (candidateSpatialIndex === null) {
       const announce = prebuiltTree === null;
       if (announce) {
-        requireLodBuildHeapHeadroom(
-          snapshot.pointCount,
-          needsLOD,
-          `a kept view (${exactDimensionLevel}D)`
-        );
+        requireLodBuildHeapHeadroom(snapshot.pointCount, `a kept view (${exactDimensionLevel}D)`);
       }
       const notifications = notices;
       const cellCount = snapshot.pointCount;
       const notifId = announce
-        ? notifications.startCalculation(
-          `Preparing drawing and cell lookup for a kept view (${formatCountOf(cellCount, 'cell')})`,
-          'spatial'
-        )
+        ? notifications.loading('Preparing a kept view', {
+          step: `Indexing ${formatCountOf(cellCount, 'cell')} for drawing and cell lookup`,
+          category: 'spatial',
+        })
         : null;
 
       try {
@@ -10129,9 +8788,8 @@ export class HighPerfRenderer {
           this.options.LOD_MAX_POINTS_PER_NODE,
           this.options.LOD_MAX_DEPTH,
           {
-            buildLOD: needsLOD,
             prebuiltTree,
-            prebuiltOrder,
+            prebuiltOrder: prebuiltOrder ?? this._flatOrderOf(snapshot.positions, exactDimensionLevel),
             priority: this._cellPriority,
           }
         );
@@ -10139,17 +8797,15 @@ export class HighPerfRenderer {
           snapshot.geometryGeneration,
           snapshot.positions,
           exactDimensionLevel,
-          needsLOD,
-          candidateSpatialIndex,
-          !announce
+          candidateSpatialIndex
         );
         if (announce) settleCalculationNotification(notifications, notifId, 'dismiss');
       } catch (error) {
         if (announce) settleCalculationNotification(
           notifications,
           notifId,
-          'failCalculation',
-          `${joinFailure(`Cellucid could not prepare drawing and cell lookup for a kept view`, sayFailure(error))}`,
+          'fail',
+          failureSentence(error),
           failureDetails(error)
         );
         throw error;
@@ -10157,7 +8813,7 @@ export class HighPerfRenderer {
     }
     snapshot.spatialIndex = candidateSpatialIndex;
     this.invalidateViewState(exactId);
-    console.log(`[HighPerfRenderer] Built ${exactDimensionLevel}D spatial index${needsLOD ? ` with ${candidateSpatialIndex.lodLevels.length} LOD levels` : ''}`);
+    console.log(`[HighPerfRenderer] Built ${exactDimensionLevel}D spatial index with ${candidateSpatialIndex.lodLevels.length} LOD levels`);
     return true;
   }
 
@@ -10175,14 +8831,14 @@ export class HighPerfRenderer {
   renderWithSnapshot(id, params, returnStats = true) {
     this._assertOperational('render a snapshot');
     if (typeof returnStats !== 'boolean') {
-      throw new TypeError(
+      throw new ContractError('exact-boolean',
         'HighPerfRenderer snapshot render returnStats must be a boolean.'
       );
     }
     const exactId = requireViewId(id, 'HighPerfRenderer snapshot id');
     const exactParams = requireRenderContract(params, exactId);
     if (exactParams.viewId !== exactId) {
-      throw new InternalError(
+      throw new InternalError('render-snapshot-view-id',
         `HighPerfRenderer snapshot id "${exactId}" must match render viewId "${exactParams.viewId}".`
       );
     }
@@ -10190,7 +8846,7 @@ export class HighPerfRenderer {
     this._flushPendingPositionUpload();
     const snapshot = this.snapshotBuffers.get(exactId);
     if (!snapshot) {
-      throw new InternalError(`HighPerfRenderer snapshot "${exactId}" does not exist.`);
+      throw new InternalError('render-no-such-view', `HighPerfRenderer snapshot "${exactId}" does not exist.`);
     }
     // Drawing a view makes it the one being worked on: nothing it draws
     // with is released under it, and a released view is rebuilt first.
@@ -10227,7 +8883,7 @@ export class HighPerfRenderer {
     const needsSpatialIndex = this._needsSpatialIndex(forceLOD);
     const needsLOD = this._needsLodResources(forceLOD);
     if (useAlphaTexture && !this.isAlphaTextureActive()) {
-      throw new InternalError(
+      throw new InternalError('render-alpha-before-state',
         `HighPerfRenderer snapshot "${exactId}" requested the alpha texture before exact alpha state was published.`
       );
     }
@@ -10235,25 +8891,25 @@ export class HighPerfRenderer {
       !useAlphaTexture &&
       !this.isAlphaTextureActiveForView(exactId)
     ) {
-      throw new InternalError(
+      throw new InternalError('render-alpha-texture-missing',
         `HighPerfRenderer snapshot "${exactId}" has no accepted R8 alpha texture.`
       );
     }
 
     // Ensure bounds for custom-position snapshots (fog + LOD/frustum calculations).
     if (snapshot.dimensionLevel !== dimensionLevel) {
-      throw new InternalError(
+      throw new InternalError('render-dimension',
         `HighPerfRenderer snapshot "${exactId}" owns ${snapshot.dimensionLevel}D data but received a ${dimensionLevel}D render contract.`
       );
     }
     if (hasCustomPositions && !snapshot.bounds) {
-      throw new InternalError(
+      throw new InternalError('render-bounds-missing',
         `HighPerfRenderer snapshot "${exactId}" is missing its exact position bounds.`
       );
     }
 
     const customSpatialIndex = hasCustomPositions && needsSpatialIndex
-      ? this._snapshotSpatialIndexForDraw(exactId, snapshot, dimensionLevel, needsLOD)
+      ? this._snapshotSpatialIndexForDraw(exactId, snapshot, dimensionLevel)
       : null;
 
     const effectiveDimLevel = dimensionLevel;
@@ -10272,15 +8928,14 @@ export class HighPerfRenderer {
     // Get the correct spatial index for this view's dimension level (for non-custom positions)
     // Custom positions use snapshot.spatialIndex instead
     const mainSpatialIndex = (!hasCustomPositions && needsSpatialIndex)
-      ? this._liveSpatialIndexForDraw(effectiveDimLevel, needsLOD)
+      ? this._liveSpatialIndexForDraw(effectiveDimLevel)
       : null;
 
     // A custom-position view draws with its own geometry's tree.
     const lodSpatialIndex = hasCustomPositions ? customSpatialIndex : mainSpatialIndex;
 
-    // The geometry is stored in the draw order of its tree whenever one
-    // exists, and the view's colors follow it; until the store holds that
-    // order whole, it draws levels by rank (or full detail) as it is.
+    // The geometry is stored in its draw order (`_ensureStoreDrawOrder`), and
+    // the view's colors follow it.
     const orderTree = lodSpatialIndex ?? (
       hasCustomPositions
         ? (snapshot.spatialIndex?.positions === snapshot.positions ? snapshot.spatialIndex : null)
@@ -10339,7 +8994,8 @@ export class HighPerfRenderer {
         colors: snapshot.colors,
         positions: hasCustomPositions ? snapshot.positions : this._positions,
         transparency: useAlphaTexture ? this._currentAlphas : snapshot.alphas,
-        readCells: snapshot.readCells ??= this._newReadCellIndex(),
+        readCells: snapshot.readCells ??= this._newSlotList(ReadCellIndex),
+        groupedCells: snapshot.groupedCells ??= this._newSlotList(GroupedCellIndex),
         inkView: exactId,
         label: `HighPerfRenderer view "${exactId}"`,
       });
@@ -10424,7 +9080,8 @@ export class HighPerfRenderer {
     // The handles died with the context; drop them without deleting.
     this._liveColorCache = new Map();
     this._liveReadCells = null;
-    this._readCellIndices = new Set();
+    this._liveGroupedCells = null;
+    this._slotLists = new Set();
 
     this._liveOrder = null;
     this._liveColorOrder = null;
@@ -10542,8 +9199,9 @@ export class HighPerfRenderer {
     // Collaborators retire their own GPU handles. Drop the registrations so a
     // disposed renderer neither reports their bytes nor keeps them reachable.
     this._ensureGpuAllocationReporters().clear();
-    this._deleteReadCellIndex(this._liveReadCells);
+    this._deleteSlotLists(this._liveReadCells, this._liveGroupedCells);
     this._liveReadCells = null;
+    this._liveGroupedCells = null;
     try {
       this._inkLook?.leave();
     } catch (error) {
@@ -10593,11 +9251,14 @@ export class HighPerfRenderer {
     this._refreshGpuMemoryStats();
 
     if (failures.length > 0) {
-      throw new AggregateError(
+      throw Object.assign(new AggregateError(
         failures,
         `HighPerfRenderer disposal retains ${failures.length} pending resource failure(s).`
-      );
+      ), { code: 'renderer-disposal-pending' });
     }
     this._disposed = true;
   }
 }
+
+applyMixin(HighPerfRenderer.prototype, SpatialTreeBuildMethods.prototype);
+applyMixin(HighPerfRenderer.prototype, AlphaTextureMethods.prototype);

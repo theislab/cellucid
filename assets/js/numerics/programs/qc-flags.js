@@ -35,25 +35,13 @@
  */
 
 import { formatCountOf } from '../../utils/format-units.js';
-import { log, log1p } from '../det-math.js';
+import { log, log1p, log1pFloat32 } from '../det-math.js';
 import { madOf, medianInPlace } from '../order-stats.js';
 import { makeStream } from '../rng.js';
 import { defineProgram } from '../program.js';
-
-/**
- * The buffer each metric's values are in, by the metric's name, in the order
- * the thresholds hold them: the three of `outlier` (inputs), then the
- * mitochondrial one (`logit`, made here).
- */
-export const QC_FLAG_METRIC_BUFFERS = Object.freeze({
-  log1p_total_counts: 'logTotal',
-  log1p_n_genes_by_counts: 'logGenes',
-  pct_counts_in_top_20_genes: 'top20',
-  logit_mt_fraction: 'logit',
-});
-
-/** The metrics in the order the thresholds hold them. */
-export const QC_FLAG_METRICS = Object.freeze(Object.keys(QC_FLAG_METRIC_BUFFERS));
+import { KernelRefusal } from '../refusal.js';
+import { ContractError } from '../../utils/errors.js';
+import { QC_FLAG_METRICS, QC_FLAG_METRIC_BUFFERS } from '../facts/qc-flags.js';
 
 /** What the thresholds hold of each metric and group, in their order. */
 export const QC_THRESHOLD_PARTS = Object.freeze(['median', 'mad', 'lower', 'upper', 'cells']);
@@ -82,7 +70,7 @@ function slotOfCell(S, groupOf, cell) {
   if (S.groups === 0) return 0;
   const code = groupOf[cell];
   if (code === -1) return S.groups;
-  if (!Number.isSafeInteger(code) || code < -1 || code >= S.groups) throw new RangeError(`Program 'qc-flags': cell ${cell} is in group ${code}, and the codes name ${S.groups} groups.`);
+  if (!Number.isSafeInteger(code) || code < -1 || code >= S.groups) throw Object.assign(new RangeError(`Program 'qc-flags': cell ${cell} is in group ${code}, and the codes name ${S.groups} groups.`), { code: 'qc-flags-group-code' });
   return code;
 }
 
@@ -99,18 +87,18 @@ export const QC_FLAGS = defineProgram({
   id: 'qc-flags',
   wasm: false,
   shape: (params, lengths) => {
-    const refuse = message => {
-      throw new TypeError(`Program 'qc-flags': ${message}`);
+    const refuse = (code, message) => {
+      throw new ContractError(code, `Program 'qc-flags': ${message}`);
     };
     const n = lengths.total;
     const mt = params.mtNmads === null ? 0 : 1;
-    for (const name of ['logTotal', 'logGenes', 'top20']) if (lengths[name] !== n) refuse(`${name} holds ${formatCountOf(lengths[name], 'value')}, one a cell (${n}).`);
-    for (const name of ['totalMt', 'pctMt']) if (lengths[name] !== mt * n) refuse(`${name} holds ${formatCountOf(lengths[name], 'value')}: one a cell with the mitochondrial flag, none without.`);
-    if (lengths.groupOf !== 0 && lengths.groupOf !== n) refuse(`groupOf holds ${formatCountOf(lengths.groupOf, 'code')}: one a cell, or none for every cell together.`);
+    for (const name of ['logTotal', 'logGenes', 'top20']) if (lengths[name] !== n) refuse('qc-flags-metric-length', `${name} holds ${formatCountOf(lengths[name], 'value')}, one a cell (${n}).`);
+    for (const name of ['totalMt', 'pctMt']) if (lengths[name] !== mt * n) refuse('qc-flags-mt-length', `${name} holds ${formatCountOf(lengths[name], 'value')}: one a cell with the mitochondrial flag, none without.`);
+    if (lengths.groupOf !== 0 && lengths.groupOf !== n) refuse('qc-flags-group-of-length', `groupOf holds ${formatCountOf(lengths.groupOf, 'code')}: one a cell, or none for every cell together.`);
     for (const name of ['nmads', 'mtPercent', ...(mt === 1 ? ['mtNmads'] : [])]) {
-      if (typeof params[name] !== 'number' || !Number.isFinite(params[name])) refuse(`${name} is a finite number, not ${String(params[name])}.`);
+      if (typeof params[name] !== 'number' || !Number.isFinite(params[name])) refuse('qc-flags-finite', `${name} is a finite number, not ${String(params[name])}.`);
     }
-    if (!Number.isSafeInteger(params.groups) || params.groups < 0) refuse(`groups is how many categories the codes name, not ${String(params.groups)}.`);
+    if (!Number.isSafeInteger(params.groups) || params.groups < 0) refuse('qc-flags-groups', `groups is how many categories the codes name, not ${String(params.groups)}.`);
     const groups = lengths.groupOf === 0 ? 0 : params.groups;
     const metrics = 3 + mt;
     return { n, mt, groups, slots: groups + 1, metrics, cellUnits: Math.max(1, Math.ceil(n / CELL_UNIT)) };
@@ -203,8 +191,8 @@ export const QC_FLAGS = defineProgram({
       units: S => S.cellUnits,
       scratch: [],
       sends: (S, b) => b.outlier + b.outlierMask + b.mtOutlier + b.mtMask,
-      // outliers, mitochondrial outliers, by total, by genes, by top share, masked
-      partial: 6,
+      // outliers, mitochondrial outliers, by total, by genes, by top share, masked, with either flag
+      partial: 7,
       writes: (S, a, u, P, into) => {
         const from = cellUnitFirst(u);
         const to = cellUnitEnd(S, u);
@@ -241,11 +229,14 @@ export const QC_FLAGS = defineProgram({
           const flagged = byTotal | byGenes | byTop;
           outlier[cell] = flagged;
           c.part[0] += flagged;
+          let either = flagged;
           if (S.mt === 1) {
             const mt = beyond(bounds, (3 * S.slots + g) * WIDTH, logit[cell], true) && pctMt[cell] > params.mtPercent ? 1 : 0;
             mtOutlier[cell] = mt;
             c.part[1] += mt;
+            either |= mt;
           }
+          c.part[6] += either;
         }
       },
     },
@@ -263,9 +254,10 @@ export const QC_FLAGS = defineProgram({
     yield ['group'];
     if (S.mt === 1) yield ['logit'];
     const [madZero] = yield ['select'];
-    const [outliers, mtOutliers, byTotal, byGenes, byTop, masked] = yield ['flags'];
+    const [outliers, mtOutliers, byTotal, byGenes, byTop, masked, either] = yield ['flags'];
+    if (masked === S.n) throw new KernelRefusal('no-metric', { cells: S.n });
     yield ['record'];
-    return { summary: { cells: S.n - masked, masked, outliers, mtOutliers, byTotal, byGenes, byTop, groups: S.slots, madZero } };
+    return { summary: { cells: S.n - masked, masked, outliers, mtOutliers, either, byTotal, byGenes, byTop, groups: S.slots, madZero } };
   },
   work: S => [
     { phase: 'group', count: S.n, calls: 1 },
@@ -300,11 +292,6 @@ export const QC_FLAGS = defineProgram({
       params: { nmads: 3, mtNmads: null, mtPercent: 8, groups: 2 },
       inputs: rng => exampleMetrics(rng, { n: 40, groups: 2, mt: false }),
     },
-    {
-      name: 'no cell',
-      params: { nmads: 5, mtNmads: 3, mtPercent: 8, groups: 0 },
-      inputs: rng => exampleMetrics(rng, { n: 0, groups: 0, mt: true }),
-    },
   ],
 });
 
@@ -328,7 +315,7 @@ export function exampleMetrics(rng = makeStream(7), { n, groups, mt, missing = 0
     if (groups > 0) groupOf[cell] = code;
     const counts = Math.floor(200 + rng.unit() * 4000 * (1 + code));
     total[cell] = counts;
-    logTotal[cell] = Math.fround(log1p(counts));
+    logTotal[cell] = log1pFloat32(counts);
     logGenes[cell] = log1p(Math.floor(counts / (2 + rng.unit())));
     top20[cell] = code === flat ? 40 : 20 + rng.unit() * 40;
     if (mt) {

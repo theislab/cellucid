@@ -33,6 +33,8 @@
 
 /* eslint-env worker */
 
+// Holds the lock by which its starter hears it end unheard (`startWorker`).
+import '../../../workers/worker-script.js';
 import { axisToPixels, hoverIndex, layoutPoints, plotlyBubbleRadius, plotlyScaleColor } from './point-layout.js';
 import { toWire } from '../../../utils/error-wire.js';
 

@@ -11,7 +11,7 @@
  * - Plugin discovery and introspection
  */
 
-import { categoryCounts, pageValueAt } from '../shared/category-counts.js';
+import { categoryCounts } from '../shared/category-counts.js';
 import {
   validatePluginContract,
   validateOptionsAgainstSchema,
@@ -20,7 +20,6 @@ import {
 import { formatCompactCount } from '../../../utils/format-units.js';
 import { debugWarn, debugError } from '../shared/debug-utils.js';
 import { getPlotTheme } from '../shared/plot-theme.js';
-import { getPageColor, PAGE_COLORS } from '../../utils/page-colors.js';
 import { setOwnDataProperty } from '../../../utils/exact-record.js';
 
 /** @typedef {import('./analysis-types.js').ValidationResult} ValidationResult */
@@ -234,7 +233,8 @@ export class PlotPluginRegistry extends BasePluginRegistry {
     super({
       name: 'PlotRegistry',
       pluginType: 'plot',
-      requiredMethods: ['render']
+      // Every plot says what its CSV holds: each plot's table is its own.
+      requiredMethods: ['render', 'exportCSV']
     });
   }
 
@@ -247,95 +247,9 @@ export class PlotPluginRegistry extends BasePluginRegistry {
       plugin.supportedLayouts
     ) ? plugin.supportedLayouts : ['single'];
 
-    // Ensure update method exists (default to re-render)
-    if (!normalized.update) {
-      normalized.update = function(figure, pageData, options, layoutEngine) {
-        return this.render(pageData, options, figure, layoutEngine);
-      };
-    }
-
-    // Ensure exportCSV method exists (default implementation)
-    if (!normalized.exportCSV) {
-      normalized.exportCSV = function(pageData, options) {
-        // Default: export raw values
-        const rows = [];
-        for (const pd of pageData) {
-          for (let i = 0; i < pd.values.length; i++) {
-            rows.push({
-              page: pd.pageName,
-              cell_index: pd.cellIndices?.[i] ?? i,
-              value: pageValueAt(pd, i)
-            });
-          }
-        }
-        return {
-          rows,
-          columns: ['page', 'cell_index', 'value']
-        };
-      };
-    }
-
     return normalized;
   }
-
-  /**
-   * Render a plot
-   * @param {string} id - Plot type ID
-   * @param {Object[]} pageData - Page data array
-   * @param {Object} options - Plot options
-   * @param {HTMLElement} container - Container element
-   * @param {Object} [layoutEngine] - Layout engine instance
-   * @returns {Promise<Object>} Plot result
-   */
-  async render(id, pageData, options, container, layoutEngine) {
-    const plugin = this.get(id);
-    if (!plugin) {
-      throw new Error(`Unknown plot type: ${id}`);
-    }
-
-    const mergedOptions = this.getOptions(id, options);
-    return plugin.render(pageData, mergedOptions, container, layoutEngine);
-  }
-
-  /**
-   * Update an existing plot
-   * @param {string} id - Plot type ID
-   * @param {Object} figure - Existing figure reference
-   * @param {Object[]} pageData - Page data array
-   * @param {Object} options - Plot options
-   * @param {Object} [layoutEngine] - Layout engine instance
-   * @returns {Promise<Object>} Updated plot
-   */
-  async update(id, figure, pageData, options, layoutEngine) {
-    const plugin = this.get(id);
-    if (!plugin) {
-      throw new Error(`Unknown plot type: ${id}`);
-    }
-
-    const mergedOptions = this.getOptions(id, options);
-    return plugin.update(figure, pageData, mergedOptions, layoutEngine);
-  }
-
-  /**
-   * Export plot data as CSV
-   * @param {string} id - Plot type ID
-   * @param {Object[]} pageData - Page data array
-   * @param {Object} options - Plot options
-   * @returns {Object} { rows, columns }
-   */
-  exportCSV(id, pageData, options) {
-    const plugin = this.get(id);
-    if (!plugin) {
-      throw new Error(`Unknown plot type: ${id}`);
-    }
-
-    const mergedOptions = this.getOptions(id, options);
-    return plugin.exportCSV(pageData, mergedOptions);
-  }
 }
-
-// Re-export the shared page color palette.
-export { getPageColor, PAGE_COLORS };
 
 // =============================================================================
 // PLOT HELPERS
@@ -363,11 +277,6 @@ function compareCategoryLabelsByName(left, right) {
 }
 
 export const PlotHelpers = {
-  /**
-   * Get color for page
-   */
-  getPageColor,
-
   /**
    * Format number for display
    * @param {number} value
@@ -429,7 +338,9 @@ export const PlotHelpers = {
     return {
       autosize: true,
       margin: { l: 55, r: 20, t: 40, b: 55 },
-      paper_bgcolor: 'transparent',
+      // The page is the surface the plot sits on, opaque: a file of the plot (`Plotly.toImage`, its download) keeps
+      // it, so its text in the theme's colors stays on the theme's background wherever the file is opened.
+      paper_bgcolor: theme.plotBg,
       plot_bgcolor: theme.plotBg,
       font: {
         family: theme.fontFamily,
@@ -467,11 +378,6 @@ export const PlotHelpers = {
         title: { font: { size: theme.titleFontSize, color: theme.text }, standoff: 12 },
         zeroline: false,
         automargin: true
-      },
-      hoverlabel: {
-        bgcolor: theme.hover.bg,
-        bordercolor: theme.hover.border,
-        font: { family: theme.fontFamily, size: theme.titleFontSize, color: theme.hover.text }
       },
       ...options
     };

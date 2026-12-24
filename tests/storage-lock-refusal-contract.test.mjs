@@ -17,6 +17,9 @@
  * - No call of the origin-private file system, storage or Web Locks in
  *   `assets/js` leaves its promise unobserved: each is awaited, returned, or
  *   given a rejection handler.
+ * - `openSyncAccess` (`formats/io/sync-access.js`) is the one way a file's
+ *   synchronous access handle is asked for: it holds the file until the
+ *   browser has answered.
  */
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
@@ -131,7 +134,7 @@ test('a refused lock finds no kept store, and the page lets its hold go', async 
 // Every storage and lock call observes its promise.
 // ---------------------------------------------------------------------------
 
-const PROMISED_CALL = /\b(?:locks\.request|\.getDirectory|\.getDirectoryHandle|\.getFileHandle|\.createSyncAccessHandle|\.createWritable|\.removeEntry|storage\.estimate|storage\.persisted|storage\.persist)\(/g;
+const PROMISED_CALL = /\b(?:locks\.request|(?<!function )openSyncAccess|\.getDirectory|\.getDirectoryHandle|\.getFileHandle|\.createSyncAccessHandle|\.createWritable|\.removeEntry|storage\.estimate|storage\.persisted|storage\.persist)\(/g;
 
 function sources(directory) {
   const found = [];
@@ -142,6 +145,9 @@ function sources(directory) {
   }
   return found;
 }
+
+/** A file of the repository by its name in it, written with `/` on every system. */
+const nameOf = file => path.relative(ROOT, file).split(path.sep).join('/');
 
 /** `source` with its comments blanked (line numbers kept). */
 function withoutComments(source) {
@@ -174,22 +180,39 @@ function unobservedCalls(source) {
 test('the check finds a storage or lock call whose rejection nobody sees', () => {
   assert.deepEqual(unobservedCalls('new Promise(granted => {\n  locks.request(name, () => granted());\n});'), [2]);
   assert.deepEqual(unobservedCalls('root.removeEntry(name);'), [1]);
+  assert.deepEqual(unobservedCalls('openSyncAccess(file);'), [1]);
   for (const observed of [
     'await locks.request(name, async lock => {});',
     'return navigator.storage.getDirectory();',
     'const remove = () => parent.removeEntry(name).catch(() => {});',
     'locks.request(name, options, callback).catch(refused);',
+    'export async function openSyncAccess(file) {}',
     'const file = await (await folder.getFileHandle(MANIFEST)).getFile();',
   ]) {
     assert.deepEqual(unobservedCalls(observed), [], observed);
   }
 });
 
+/** The lines of `source` that use `createSyncAccessHandle` for more than asking whether it is there (`typeof`): called, bound or handed on. */
+function syncAccessAsked(source) {
+  const rest = source.replace(/\btypeof\s+[\w$.?]+\.createSyncAccessHandle\b/g, '');
+  return [...rest.matchAll(/\bcreateSyncAccessHandle\b/g)].map(match => rest.slice(0, match.index).split('\n').length);
+}
+
+test('a synchronous access handle is asked for in one place, which holds the file until the browser has answered', () => {
+  for (const past of ['await file.createSyncAccessHandle();', 'await file?.createSyncAccessHandle?.();', 'const { createSyncAccessHandle } = file;', "file['createSyncAccessHandle']();"]) {
+    assert.deepEqual(syncAccessAsked(past), [1], past);
+  }
+  assert.deepEqual(syncAccessAsked("if (typeof file?.createSyncAccessHandle === 'function') await openSyncAccess(file);"), []);
+  const asking = sources(path.join(ROOT, 'assets', 'js')).filter(file => syncAccessAsked(withoutComments(readFileSync(file, 'utf8'))).length > 0);
+  assert.deepEqual(asking.map(nameOf), ['assets/js/formats/io/sync-access.js'], 'open such a file with openSyncAccess');
+});
+
 test('no storage or lock call of the application leaves its promise unobserved', () => {
   const found = [];
   for (const file of sources(path.join(ROOT, 'assets', 'js'))) {
     for (const line of unobservedCalls(withoutComments(readFileSync(file, 'utf8')))) {
-      found.push(`${path.relative(ROOT, file)}:${line}`);
+      found.push(`${nameOf(file)}:${line}`);
     }
   }
   assert.deepEqual(found, [], 'hold a lock with holdLock; await, return or handle every other call');

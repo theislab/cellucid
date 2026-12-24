@@ -291,7 +291,7 @@ test('velocity controls reject malformed or missing input before wiring or viewe
         },
       }),
     }),
-    /particle density.*complete decimal/i
+    { code: 'numeric-input-decimal' }
   );
   assert.equal(wired, 0);
   assert.equal(mutated, 0);
@@ -304,7 +304,7 @@ test('velocity controls reject malformed or missing input before wiring or viewe
       state: makeState(),
       viewer: makeViewer(),
     }),
-    /velocityExposureInput/
+    { code: 'velocity-control-missing' }
   );
 });
 
@@ -363,7 +363,12 @@ test('a vector-field descriptor must name the distinct embeddings it is bound to
     },
   };
   try {
-    for (const layoutKeys of [undefined, [], ['X_umap', 'X_umap'], ['']]) {
+    for (const [layoutKeys, code] of [
+      [undefined, 'vector-field-descriptor'],
+      [[], 'vector-field-descriptor'],
+      [['X_umap', 'X_umap'], 'vector-field-bindings'],
+      [[''], 'vector-field-bindings'],
+    ]) {
       const field = { id: 'velocity', label: 'velocity' };
       if (layoutKeys !== undefined) field.layoutKeys = layoutKeys;
       assert.throws(
@@ -372,7 +377,7 @@ test('a vector-field descriptor must name the distinct embeddings it is bound to
           state: makeState({ getAvailableVectorFields: () => [field] }),
           viewer: makeViewer(),
         }),
-        /complete current descriptor|distinct embedding ids/,
+        { code },
         `layoutKeys ${JSON.stringify(layoutKeys)} is refused`
       );
     }

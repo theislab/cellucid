@@ -50,7 +50,7 @@ export function readUintLE(bytes, offset, size, fail) {
     // Below 2^53: exact as a number.
     if (high < 0x200000) return high * TWO_32 + low;
     if (high === 0xffffffff && low === 0xffffffff) return null;
-    return fail(`an 8-byte value exceeds ${Number.MAX_SAFE_INTEGER}`);
+    return fail('hdf5-integer-too-large', `an 8-byte value exceeds ${Number.MAX_SAFE_INTEGER}`);
   }
   if (size === 4) return (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) >>> 0;
   if (size === 2) return bytes[offset] | (bytes[offset + 1] << 8);
@@ -71,7 +71,7 @@ export function readUintLE(bytes, offset, size, fail) {
     }
   }
   if (allSet) return null;
-  return fail(`a ${size}-byte value exceeds ${Number.MAX_SAFE_INTEGER}`);
+  return fail('hdf5-integer-too-large', `a ${size}-byte value exceeds ${Number.MAX_SAFE_INTEGER}`);
 }
 
 /**
@@ -100,23 +100,23 @@ export class Cursor {
   }
 
   /** A format error naming this structure and the current file offset. */
-  error(problem) {
-    return formatError(this.label, this.fileOffset + this.position, problem);
+  error(code, problem) {
+    return formatError(code, this.label, this.fileOffset + this.position, problem);
   }
 
-  fail = problem => {
-    throw this.error(problem);
+  fail = (code, problem) => {
+    throw this.error(code, problem);
   };
 
   need(count) {
     if (count < 0 || this.position + count > this.bytes.length) {
-      throw this.error(`needs ${formatCountOf(count, 'more byte', 'more bytes')} but only ${Math.max(0, this.remaining)} remain`);
+      throw this.error('hdf5-structure-short', `needs ${formatCountOf(count, 'more byte', 'more bytes')} but only ${Math.max(0, this.remaining)} remain`);
     }
   }
 
   seek(position) {
     if (position < 0 || position > this.bytes.length) {
-      throw this.error(`position ${position} is outside the ${this.bytes.length}-byte structure`);
+      throw this.error('hdf5-position-outside', `position ${position} is outside the ${this.bytes.length}-byte structure`);
     }
     this.position = position;
   }
@@ -148,10 +148,10 @@ export class Cursor {
   /** An unsigned integer of `size` bytes that must be exact (not all-ones). */
   uint(size) {
     if (size === 0) return 0;
-    if (size > 8) throw this.error(`a ${size}-byte integer field is wider than 8 bytes`);
+    if (size > 8) throw this.error('hdf5-integer-width', `a ${size}-byte integer field is wider than 8 bytes`);
     this.need(size);
     const value = readUintLE(this.bytes, this.position, size, this.fail);
-    if (value === null) throw this.error(`a ${size}-byte value has every bit set where a number is required`);
+    if (value === null) throw this.error('hdf5-integer-unset', `a ${size}-byte value has every bit set where a number is required`);
     this.position += size;
     return value;
   }
@@ -197,7 +197,7 @@ export class Cursor {
     for (let i = 0; i < expected.length; i++) {
       if (this.bytes[this.position + i] !== expected.charCodeAt(i)) {
         const found = String.fromCharCode(...this.bytes.subarray(this.position, this.position + expected.length));
-        throw this.error(`expected the signature "${expected}", found ${JSON.stringify(found)}`);
+        throw this.error('hdf5-signature', `expected the signature "${expected}", found ${JSON.stringify(found)}`);
       }
     }
     this.position += expected.length;
@@ -208,7 +208,7 @@ export class Cursor {
     const start = this.position;
     let end = start;
     while (end < this.bytes.length && this.bytes[end] !== 0) end++;
-    if (end >= this.bytes.length) throw this.error('a name is not NUL-terminated');
+    if (end >= this.bytes.length) throw this.error('hdf5-name-unterminated', 'a name is not NUL-terminated');
     const text = decodeText(this.bytes.subarray(start, end));
     const consumed = end + 1 - start;
     this.skip(Math.ceil(consumed / padTo) * padTo);

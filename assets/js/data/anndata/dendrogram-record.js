@@ -28,7 +28,7 @@
  * its linkage's would draw its branches crossing its leaves.
  *
  * A record's defect is the file's, said as a `problem` in words and as a
- * key (`defect`, one of `DENDROGRAM_DEFECTS`), never thrown: the dataset
+ * key (`defect`, a `DendrogramDefect`), never thrown: the dataset
  * stays usable and the plot orders as it would without one, saying why.
  *
  * Pure: no store, no reader of its own (`readDendrogram` takes the one it
@@ -56,16 +56,15 @@ const DENDROGRAM_MEMBERS = Object.freeze({
  * is of another shape (`linkage-shape`), joins what is no group or earlier node (`linkage-child`), one twice
  * (`linkage-twice`) or one to itself (`linkage-self`), at no height (`linkage-height`), of sizes its branches do not
  * add up to (`linkage-size`); or its leaves are not its linkage's order (`leaf-order`).
+ *
+ * @typedef {'not-a-record'|'groupby'|'categories'|'leaves'|'leaf-count'|'too-few'|'leaf-places'|'category-twice'
+ *   |'linkage-shape'|'linkage-child'|'linkage-twice'|'linkage-self'|'linkage-height'|'linkage-size'|'leaf-order'} DendrogramDefect
  */
-export const DENDROGRAM_DEFECTS = Object.freeze([
-  'not-a-record', 'groupby', 'categories', 'leaves', 'leaf-count', 'too-few', 'leaf-places', 'category-twice',
-  'linkage-shape', 'linkage-child', 'linkage-twice', 'linkage-self', 'linkage-height', 'linkage-size', 'leaf-order',
-]);
 
-/** A record's defect: its words, and its key (`DENDROGRAM_DEFECTS`). */
+/** A record's defect: its words, and its key (`DendrogramDefect`). */
 class RecordDefect extends RangeError {
   /**
-   * @param {string} defect
+   * @param {DendrogramDefect} defect
    * @param {string} message
    */
   constructor(defect, message) {

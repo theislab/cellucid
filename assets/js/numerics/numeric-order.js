@@ -1,5 +1,6 @@
 /**
- * Orders of numbers in linear time: a sorted copy (`sortedAscending`), the
+ * Orders of numbers in linear time: a sorted copy (`sortedAscending`, and
+ * `sortedAscendingSteps` where the thread is handed back within it), the
  * permutation that sorts (`ascendingOrder`), and the radix sort of 64-bit
  * keys beneath them (`radixSort64`); and the average ranks of values from
  * their order (`ranksWithTies`).
@@ -20,13 +21,14 @@
  * distinct), and NaN last (every NaN is given the canonical quiet-NaN key,
  * the largest). The 32-bit keys of float32 values are sorted by the app's one
  * radix sort of 32-bit keys (`utils/radix-order.js`, which orders the
- * integer keys of cells too); the 64-bit keys of other values by
+ * integer keys of cells too), and so is the order of whole numbers less than
+ * 2^32 apart (`wholeNumberKeys`); the 64-bit keys of other values by
  * `radixSort64`, here. The kernels' sorts in place are `order-stats.js`'s.
  *
  * @module numerics/numeric-order
  */
 
-import { orderByKeyCarried, sortRangeCarried, sortUint32 } from '../utils/radix-order.js';
+import { orderByKeyCarried, sortRangeCarried, sortUint32Steps } from '../utils/radix-order.js';
 
 /**
  * Below this many values an index permutation is ordered through a comparator
@@ -46,6 +48,9 @@ const RADIX_MIN_LENGTH = 1024;
 const RADIX_SORT_MIN_LENGTH_32 = 512;
 const RADIX_SORT_MIN_LENGTH_64 = 12288;
 
+/** Values one step of a sort covers, but for a pass over 32-bit keys, which is one step (`sortUint32Steps`). */
+const SORT_STEP = 16_384;
+
 const SIGN_BIT = 0x80000000;
 
 const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
@@ -56,62 +61,62 @@ const DOUBLE_WORDS = new Uint32Array(DOUBLE.buffer);
 const LOW_WORD = LITTLE_ENDIAN ? 0 : 1;
 const HIGH_WORD = 1 - LOW_WORD;
 
+/** One float32 and its bits, where a sorted key is read back (`readFloat32Keys`): made once, at load. */
+const FLOAT = new Float32Array(1);
+const FLOAT_BITS = new Uint32Array(FLOAT.buffer);
+
+/** Whether an array of this kind holds nothing but float32 numbers (or NaN). */
+const ofFloat32Kind = values => values instanceof Float32Array
+  || values instanceof Int8Array
+  || values instanceof Uint8Array
+  || values instanceof Uint8ClampedArray
+  || values instanceof Int16Array
+  || values instanceof Uint16Array;
+
 /**
- * Whether every value is exactly a float32 number (or NaN), so 32-bit keys
- * order it without loss.
- * @param {ArrayLike<number>} values
+ * Whether each of `values[from, to)` is exactly a float32 number (or NaN), so
+ * 32-bit keys order it without loss.
  */
-function holdsFloat32Values(values) {
-  if (
-    values instanceof Float32Array ||
-    values instanceof Int8Array ||
-    values instanceof Uint8Array ||
-    values instanceof Uint8ClampedArray ||
-    values instanceof Int16Array ||
-    values instanceof Uint16Array
-  ) {
-    return true;
-  }
-  for (let i = 0; i < values.length; i++) {
+function float32Between(values, from, to) {
+  for (let i = from; i < to; i++) {
     const value = values[i];
     if (Math.fround(value) !== value && value === value) return false;
   }
   return true;
 }
 
-/**
- * Order-preserving 32-bit keys of float32-exact values.
- * @param {ArrayLike<number>} values
- * @returns {Uint32Array}
- */
-function float32Keys(values) {
-  const n = values.length;
-  const floats = new Float32Array(n);
-  if (values instanceof Float32Array) floats.set(values);
-  else for (let i = 0; i < n; i++) floats[i] = values[i];
-  const keys = new Uint32Array(floats.buffer);
-  for (let i = 0; i < n; i++) {
+/** The order-preserving 32-bit keys of the float32-exact `values[from, to)`, into `keys`, whose bits `floats` shares. */
+function writeFloat32Keys(values, floats, keys, from, to) {
+  if (values instanceof Float32Array) floats.set(values.subarray(from, to), from);
+  else for (let i = from; i < to; i++) floats[i] = values[i];
+  for (let i = from; i < to; i++) {
     let bits = keys[i];
     if ((bits & 0x7fffffff) > 0x7f800000) bits = 0x7fc00000;
     keys[i] = (bits & SIGN_BIT) ? ~bits : (bits | SIGN_BIT);
   }
-  return keys;
 }
 
 /**
- * Order-preserving 64-bit keys, as separate low and high words.
+ * Order-preserving 32-bit keys of float32-exact values.
  * @param {ArrayLike<number>} values
- * @returns {{lo: Uint32Array, hi: Uint32Array}}
+ * @returns {Generator<void, Uint32Array, void>}
  */
-function float64Keys(values) {
+function* float32KeysSteps(values) {
   const n = values.length;
-  const doubles = new Float64Array(n);
-  if (values instanceof Float64Array) doubles.set(values);
-  else for (let i = 0; i < n; i++) doubles[i] = values[i];
-  const words = new Uint32Array(doubles.buffer);
-  const lo = new Uint32Array(n);
-  const hi = new Uint32Array(n);
-  for (let i = 0; i < n; i++) {
+  const floats = new Float32Array(n);
+  const keys = new Uint32Array(floats.buffer);
+  for (let from = 0; from < n; from += SORT_STEP) {
+    writeFloat32Keys(values, floats, keys, from, Math.min(n, from + SORT_STEP));
+    yield;
+  }
+  return keys;
+}
+
+/** The order-preserving 64-bit keys of `values[from, to)`, into `lo` and `hi` through `doubles`, whose words are `words`. */
+function writeFloat64Keys(values, doubles, words, lo, hi, from, to) {
+  if (values instanceof Float64Array) doubles.set(values.subarray(from, to), from);
+  else for (let i = from; i < to; i++) doubles[i] = values[i];
+  for (let i = from; i < to; i++) {
     let low = words[2 * i];
     let high = words[2 * i + 1];
     const magnitude = high & 0x7fffffff;
@@ -127,7 +132,77 @@ function float64Keys(values) {
       lo[i] = low;
     }
   }
+}
+
+/**
+ * Order-preserving 64-bit keys, as separate low and high words.
+ * @param {ArrayLike<number>} values
+ * @returns {Generator<void, {lo: Uint32Array, hi: Uint32Array}, void>}
+ */
+function* float64KeysSteps(values) {
+  const n = values.length;
+  const doubles = new Float64Array(n);
+  const words = new Uint32Array(doubles.buffer);
+  const lo = new Uint32Array(n);
+  const hi = new Uint32Array(n);
+  for (let from = 0; from < n; from += SORT_STEP) {
+    writeFloat64Keys(values, doubles, words, lo, hi, from, Math.min(n, from + SORT_STEP));
+    yield;
+  }
   return { lo, hi };
+}
+
+/** Each 16-bit digit of the 64-bit keys `[from, to)` counted into its own quarter of `counts`. */
+function countDigits64(lo, hi, counts, from, to) {
+  for (let i = from; i < to; i++) {
+    const low = lo[i];
+    const high = hi[i];
+    counts[low & 0xffff]++;
+    counts[65536 + (low >>> 16)]++;
+    counts[131072 + (high & 0xffff)]++;
+    counts[196608 + (high >>> 16)]++;
+  }
+}
+
+/** Each digit's count turned into its first slot. */
+function firstSlots(counts) {
+  const digits = counts.length;
+  let total = 0;
+  for (let digit = 0; digit < digits; digit++) {
+    const count = counts[digit];
+    counts[digit] = total;
+    total += count;
+  }
+}
+
+/**
+ * The 64-bit keys `[from, to)` moved by the digit of `digitWord` at `shift`.
+ * Keys that carry a payload have their own (`scatter64Carrying`): one loop
+ * for both, asking at every key, is the slower for each.
+ */
+function scatter64(fromLo, fromHi, toLo, toHi, digitWord, starts, shift, from, to) {
+  for (let i = from; i < to; i++) {
+    const at = starts[(digitWord[i] >>> shift) & 0xffff]++;
+    toLo[at] = fromLo[i];
+    toHi[at] = fromHi[i];
+  }
+}
+
+/** `scatter64` of keys and their payload. */
+function scatter64Carrying(fromLo, fromHi, fromPayload, toLo, toHi, toPayload, digitWord, starts, shift, from, to) {
+  for (let i = from; i < to; i++) {
+    const at = starts[(digitWord[i] >>> shift) & 0xffff]++;
+    toLo[at] = fromLo[i];
+    toHi[at] = fromHi[i];
+    toPayload[at] = fromPayload[i];
+  }
+}
+
+/** `steps` run to their end at once. */
+function finished(steps) {
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
 }
 
 /**
@@ -141,49 +216,57 @@ function float64Keys(values) {
  * @returns {{lo: Uint32Array, hi: Uint32Array, payload: Uint32Array|null}}
  */
 export function radixSort64(lo, hi, payload) {
+  return finished(radixSort64Steps(lo, hi, payload));
+}
+
+/** `radixSort64` as steps; its counts are its own, so a pass is cut too. */
+function* radixSort64Steps(lo, hi, payload) {
   const n = lo.length;
   const counts = new Uint32Array(4 * 65536);
-  for (let i = 0; i < n; i++) {
-    const low = lo[i];
-    const high = hi[i];
-    counts[low & 0xffff]++;
-    counts[65536 + (low >>> 16)]++;
-    counts[131072 + (high & 0xffff)]++;
-    counts[196608 + (high >>> 16)]++;
+  for (let from = 0; from < n; from += SORT_STEP) {
+    countDigits64(lo, hi, counts, from, Math.min(n, from + SORT_STEP));
+    yield;
   }
-  let fromLo = lo;
-  let fromHi = hi;
-  let fromPayload = payload;
-  /** @type {Uint32Array} */
-  let toLo = new Uint32Array(n);
-  /** @type {Uint32Array} */
-  let toHi = new Uint32Array(n);
-  /** @type {Uint32Array|null} */
-  let toPayload = payload === null ? null : new Uint32Array(n);
+  let source = { lo, hi, payload };
+  let target = { lo: new Uint32Array(n), hi: new Uint32Array(n), payload: payload === null ? null : new Uint32Array(n) };
   for (let pass = 0; pass < 4; pass++) {
-    const base = pass * 65536;
-    const digitWord = pass < 2 ? fromLo : fromHi;
+    const digitWord = pass < 2 ? source.lo : source.hi;
     const shift = pass % 2 === 0 ? 0 : 16;
-    if (counts[base + ((digitWord[0] >>> shift) & 0xffff)] === n) continue;
-    let total = 0;
-    for (let digit = 0; digit < 65536; digit++) {
-      const count = counts[base + digit];
-      counts[base + digit] = total;
-      total += count;
+    const starts = counts.subarray(pass * 65536, (pass + 1) * 65536);
+    if (starts[(digitWord[0] >>> shift) & 0xffff] === n) continue;
+    firstSlots(starts);
+    for (let from = 0; from < n; from += SORT_STEP) {
+      const to = Math.min(n, from + SORT_STEP);
+      if (payload === null) scatter64(source.lo, source.hi, target.lo, target.hi, digitWord, starts, shift, from, to);
+      else scatter64Carrying(source.lo, source.hi, source.payload, target.lo, target.hi, target.payload, digitWord, starts, shift, from, to);
+      yield;
     }
-    for (let i = 0; i < n; i++) {
-      const at = counts[base + ((digitWord[i] >>> shift) & 0xffff)]++;
-      toLo[at] = fromLo[i];
-      toHi[at] = fromHi[i];
-      if (fromPayload !== null) toPayload[at] = fromPayload[i];
-    }
-    let swap = fromLo; fromLo = toLo; toLo = swap;
-    swap = fromHi; fromHi = toHi; toHi = swap;
-    if (fromPayload !== null) {
-      swap = fromPayload; fromPayload = toPayload; toPayload = swap;
+    [source, target] = [target, source];
+  }
+  return source;
+}
+
+/** The numbers of the sorted 32-bit `keys[from, to)`, into `sorted`, from the last to the first (`sortedAscendingSteps`). */
+function readFloat32Keys(keys, sorted, from, to) {
+  for (let i = to - 1; i >= from; i--) {
+    const key = keys[i];
+    FLOAT_BITS[0] = (key & SIGN_BIT) ? (key ^ SIGN_BIT) : ~key;
+    sorted[i] = FLOAT[0];
+  }
+}
+
+/** The numbers of the sorted 64-bit keys `[from, to)`, into `words`, the sorted numbers' own. */
+function readFloat64Keys({ lo, hi }, words, from, to) {
+  for (let i = from; i < to; i++) {
+    const high = hi[i];
+    if (high & SIGN_BIT) {
+      words[2 * i] = lo[i];
+      words[2 * i + 1] = high ^ SIGN_BIT;
+    } else {
+      words[2 * i] = ~lo[i];
+      words[2 * i + 1] = ~high;
     }
   }
-  return { lo: fromLo, hi: fromHi, payload: fromPayload };
 }
 
 /**
@@ -195,8 +278,26 @@ export function radixSort64(lo, hi, payload) {
  * @returns {Float64Array}
  */
 export function sortedAscending(values) {
+  return finished(sortedAscendingSteps(values));
+}
+
+/**
+ * `sortedAscending` as steps, for a thread that is handed back between them:
+ * the same passes in the same order, however often they pause. `values` stay
+ * as they are until the end.
+ *
+ * @param {ArrayLike<number>} values
+ * @returns {Generator<void, Float64Array, void>}
+ */
+export function* sortedAscendingSteps(values) {
   const n = values.length;
-  const float32 = LITTLE_ENDIAN && n >= RADIX_SORT_MIN_LENGTH_32 && holdsFloat32Values(values);
+  let float32 = LITTLE_ENDIAN && n >= RADIX_SORT_MIN_LENGTH_32;
+  if (float32 && !ofFloat32Kind(values)) {
+    for (let from = 0; from < n && float32; from += SORT_STEP) {
+      float32 = float32Between(values, from, Math.min(n, from + SORT_STEP));
+      yield;
+    }
+  }
   if (!LITTLE_ENDIAN || n < (float32 ? RADIX_SORT_MIN_LENGTH_32 : RADIX_SORT_MIN_LENGTH_64)) {
     const copy = new Float64Array(n);
     for (let i = 0; i < n; i++) copy[i] = values[i];
@@ -205,41 +306,48 @@ export function sortedAscending(values) {
   const sorted = new Float64Array(n);
   if (float32) {
     // The output's first half is the sort's scratch space. When the sorted
-    // keys end there, they are decoded in place from the last to the first:
+    // keys end there, they are read back in place from the last to the first:
     // value i overwrites key slots 2i and 2i+1, which are read already.
-    const scratch = new Uint32Array(sorted.buffer, 0, n);
-    const keys = sortUint32(float32Keys(values), scratch);
-    const bits = new Uint32Array(1);
-    const float = new Float32Array(bits.buffer);
-    if (keys === scratch) {
-      for (let i = n - 1; i >= 0; i--) {
-        const key = keys[i];
-        bits[0] = (key & SIGN_BIT) ? (key ^ SIGN_BIT) : ~key;
-        sorted[i] = float[0];
-      }
-    } else {
-      for (let i = 0; i < n; i++) {
-        const key = keys[i];
-        bits[0] = (key & SIGN_BIT) ? (key ^ SIGN_BIT) : ~key;
-        sorted[i] = float[0];
-      }
+    const keys = yield* sortUint32Steps(yield* float32KeysSteps(values), new Uint32Array(sorted.buffer, 0, n));
+    for (let to = n; to > 0; to -= SORT_STEP) {
+      readFloat32Keys(keys, sorted, Math.max(0, to - SORT_STEP), to);
+      yield;
     }
     return sorted;
   }
-  const { lo, hi } = float64Keys(values);
-  const ordered = radixSort64(lo, hi, null);
+  const { lo, hi } = yield* float64KeysSteps(values);
+  const ordered = yield* radixSort64Steps(lo, hi, null);
   const words = new Uint32Array(sorted.buffer);
-  for (let i = 0; i < n; i++) {
-    const high = ordered.hi[i];
-    if (high & SIGN_BIT) {
-      words[2 * i] = ordered.lo[i];
-      words[2 * i + 1] = high ^ SIGN_BIT;
-    } else {
-      words[2 * i] = ~ordered.lo[i];
-      words[2 * i + 1] = ~high;
-    }
+  for (let from = 0; from < n; from += SORT_STEP) {
+    readFloat64Keys(ordered, words, from, Math.min(n, from + SORT_STEP));
+    yield;
   }
   return sorted;
+}
+
+/**
+ * How far each value is from the least, as 32-bit keys, where each is a whole
+ * number and none is 2^32 or more from another: an integer column's values,
+ * which 32 bits then order as they are. Null for any other values, and for a
+ * -0, which comes before +0 and is as far from the least.
+ *
+ * @param {ArrayLike<number>} values
+ * @returns {Uint32Array|null}
+ */
+function wholeNumberKeys(values) {
+  const n = values.length;
+  let least = Infinity;
+  let greatest = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const value = values[i];
+    if (Math.floor(value) !== value || (value === 0 && 1 / value < 0)) return null;
+    if (value < least) least = value;
+    if (value > greatest) greatest = value;
+  }
+  if (!(greatest - least < 2 ** 32)) return null;
+  const keys = new Uint32Array(n);
+  for (let i = 0; i < n; i++) keys[i] = values[i] - least;
+  return keys;
 }
 
 /**
@@ -254,7 +362,13 @@ export function sortedAscending(values) {
  */
 export function ascendingOrder(values) {
   const n = values.length;
-  if (LITTLE_ENDIAN && n >= RADIX_MIN_LENGTH && holdsFloat32Values(values)) return orderByKeyCarried(float32Keys(values));
+  if (n >= RADIX_MIN_LENGTH) {
+    if (LITTLE_ENDIAN && (ofFloat32Kind(values) || float32Between(values, 0, n))) {
+      return orderByKeyCarried(finished(float32KeysSteps(values)));
+    }
+    const whole = wholeNumberKeys(values);
+    if (whole !== null) return orderByKeyCarried(whole);
+  }
   const indices = new Uint32Array(n);
   for (let i = 0; i < n; i++) indices[i] = i;
   if (n < RADIX_MIN_LENGTH || !LITTLE_ENDIAN) {
@@ -272,7 +386,7 @@ export function ascendingOrder(values) {
       return a - b;
     });
   }
-  const { lo, hi } = float64Keys(values);
+  const { lo, hi } = finished(float64KeysSteps(values));
   return radixSort64(lo, hi, indices).payload;
 }
 

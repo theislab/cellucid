@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
-import { pageByteRangeCache } from '../../assets/js/data/byte-range-cache.js';
+import { inProcessByteRangeCache } from './byte-range-cache-in-process.mjs';
 import { viewerProtocolDocument } from '../../assets/js/data/viewer-protocol.js';
 import { bytesByteSource } from '../../assets/js/formats/io/byte-source.js';
 import { createByteReader } from '../../assets/js/formats/io/byte-reader.js';
@@ -49,7 +49,8 @@ function json(value) {
  * a store opening makes are counted, not answered from the page.
  */
 export async function coldPageCache() {
-  const cache = pageByteRangeCache();
+  const cache = inProcessByteRangeCache();
+  if (cache === null) return;
   // (A reader's `{end: true}` crosses its port as messages do, after no fixed time.)
   await until(() => cache.stats().channels === 0, 'every closed reader has left');
   cache.clear();

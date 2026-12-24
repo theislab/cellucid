@@ -13,16 +13,21 @@ import {
   COLOR_PICKER_PALETTE,
   CONTINUOUS_COLORMAPS,
   DEFAULT_COLORMAP_ID,
-  getCssStopsForColormap
+  SIGNED_COLORMAP_ID
 } from '../../../data/palettes.js';
-import { NEUTRAL_GRAY_UINT8 } from '../../../rendering/neutral-gray.js';
+import { colormapOnBackground } from '../../../rendering/scale-on-background.js';
+import { NEUTRAL_GRAY_UINT8, UNTICKED_GRAY_UINT8 } from '../../../rendering/neutral-gray.js';
 import { requireCategoryCodesInInventory } from '../../../data/category-codes.js';
+import { isReadFromFile } from '../../utils/field-identity.js';
 import { checkCategoryState, labelsChecked, markLabelsChecked } from '../../utils/category-state.js';
+import { categoryOrderOf } from '../../utils/category-order.js';
+import { smallGroupLayers } from '../../utils/small-groups.js';
 import {
   computeCentroidsForDimension,
   computeCentroidsForDimensionInSlices,
 } from '../../registries/user-defined-fields/centroids.js';
-import { prepareCategoryTotals } from './field/summary.js';
+import { categoryTotals, prepareCategoryTotals, tallyVisibleByCode } from './field/summary.js';
+import { genesRead } from './field/genes-read.js';
 import { yieldToMacrotask } from '../../../utils/yield-macrotask.js';
 import {
   UndrawableContinuousPayloadError,
@@ -34,9 +39,12 @@ import {
   writeContinuousPositions,
 } from './continuous-colors.js';
 import { BaseManager } from '../core/base-manager.js';
-import { RAW_VALUES, isRawValues } from '../../../data/expression-transform.js';
+import { isRawValues, proteinValuesOf } from '../../../data/expression-transform.js';
+import { countsAntibodies } from '../../../data/modality-roles.js';
 import { colorOutlierMethods } from './color-outliers.js';
 import {
+  holdsPublishedCategoryColors,
+  recordCategoryColors,
   recordInkColoring,
   writableColors,
 } from './per-cell-array-ownership.js';
@@ -44,6 +52,8 @@ import { isCategoricalCodes, missingCategoryCode } from '../../../data/categoric
 import { BENEATH_ALPHA_BYTE } from '../../../rendering/alpha-visibility.js';
 import { isColumnForm } from '../../../data/column-forms.js';
 import { CATEGORICAL_INK_COLORING } from '../../../rendering/ink/ink-coloring.js';
+import { ContractError } from '../../../utils/errors.js';
+import { requireDisplayTransform, shownCoordinate } from '../../../data/display-transform.js';
 
 /**
  * One range scan per continuous values array.
@@ -85,19 +95,12 @@ function geneSampleOfLegend(sample) {
 
 /** A transform shown, as a legend model keeps it: null for the values as stored. */
 function shownValuesOrNull(transform) {
-  return isRawValues(transform) ? null : transform;
-}
-
-/** The legend's gray for zero (`updateLegendState`). */
-function zeroGrayOfLegend(field, stats, gene, scale) {
-  const applies = gene && stats.min >= 0;
-  const enabled = field._zeroGray === true;
-  return Object.freeze({ enabled, applies, drawn: applies && (scale === 'log' || enabled) });
+  return isRawValues(transform) && proteinValuesOf(transform) === 'raw' ? null : transform;
 }
 
 function requireBoolean(value, context) {
   if (typeof value !== 'boolean') {
-    throw new TypeError(`${context} must be exactly true or false.`);
+    throw new ContractError('color-flag', `${context} must be exactly true or false.`);
   }
   return value;
 }
@@ -116,14 +119,14 @@ function requireContinuousField(field) {
     || Array.isArray(field)
     || field.kind !== 'continuous'
   ) {
-    throw new TypeError('Continuous color operations require a continuous field.');
+    throw new ContractError('color-field-kind', 'Continuous color operations require a continuous field.');
   }
   if (
     !(field.values instanceof Float32Array)
     && !(field.values instanceof Float64Array)
     && !isColumnForm(field.values)
   ) {
-    throw new TypeError('Continuous field values must be a Float32Array or Float64Array.');
+    throw new ContractError('color-field-values', 'Continuous field values must be a Float32Array or Float64Array.');
   }
   return field;
 }
@@ -137,27 +140,27 @@ function requireFiniteRange(range, context, bounds = null) {
     || !Number.isFinite(range.min)
     || !Number.isFinite(range.max)
   ) {
-    throw new TypeError(`${context} must contain exactly finite min and max values.`);
+    throw new ContractError('color-range', `${context} must contain exactly finite min and max values.`);
   }
   if (range.min > range.max) {
-    throw new RangeError(`${context} min must not exceed max.`);
+    throw Object.assign(new RangeError(`${context} min must not exceed max.`), { code: 'color-range-order' });
   }
   if (
     bounds !== null
     && (range.min < bounds.min || range.max > bounds.max)
   ) {
-    throw new RangeError(`${context} must stay within the field data range.`);
+    throw Object.assign(new RangeError(`${context} must stay within the field data range.`), { code: 'color-range-outside-data' });
   }
   return range;
 }
 
-function requireColormap(colormapId) {
+export function requireColormap(colormapId) {
   if (typeof colormapId !== 'string' || colormapId.length === 0) {
-    throw new TypeError('Continuous colormap id must be a nonempty string.');
+    throw new ContractError('colormap-id', 'Continuous colormap id must be a nonempty string.');
   }
   const colormap = CONTINUOUS_COLORMAPS.find(entry => entry.id === colormapId);
   if (!colormap) {
-    throw new RangeError(`Continuous colormap "${colormapId}" is not supported.`);
+    throw Object.assign(new RangeError(`Continuous colormap "${colormapId}" is not supported.`), { code: 'colormap-unknown' });
   }
   return colormap;
 }
@@ -169,9 +172,8 @@ function requireCategoryField(field) {
     || Array.isArray(field)
     || field.kind !== 'category'
     || !Array.isArray(field.categories)
-    || field.categories.length === 0
   ) {
-    throw new TypeError('Category color operations require a nonempty category field.');
+    throw new ContractError('color-field-kind', 'Category color operations require a category field.');
   }
   // Checked once per list (`labelsChecked`): a list is replaced, or
   // forgotten when a label is renamed in place.
@@ -184,12 +186,12 @@ function requireCategoryField(field) {
       (type !== 'string' && type !== 'number' && type !== 'boolean')
       || (type === 'number' && !Number.isFinite(category))
     ) {
-      throw new TypeError(
+      throw new ContractError('category-value-type',
         `Category ${index} must be a string, finite number, or boolean.`
       );
     }
     if (categories.has(category)) {
-      throw new TypeError(`Category ${index} duplicates an existing category label.`);
+      throw new ContractError('category-value-twice', `Category ${index} duplicates an existing category label.`);
     }
     categories.add(category);
   }
@@ -202,9 +204,10 @@ function requireCategoryField(field) {
  * range when it follows the filter; on a log scale the positive part of it.
  * A diverging colormap (RdBu, Seismic, …) on a linear scale whose domain
  * spans 0 is centered there, `±max(|min|, |max|)`, so its neutral middle is
- * 0 and not the midpoint of the range (`centered`).
+ * 0 and not the midpoint of the range (`centered`). A signed column's is
+ * (`signed`: 0 says something of it) whatever its domain spans.
  */
-function computeContinuousDomain(field, meta, useLog) {
+function computeContinuousDomain(field, meta, useLog, { diverging = false, signed = false } = {}) {
   const useFilterRange = field._useFilterColorRange;
   const baseDomain = useFilterRange ? meta.colorRange : meta.stats;
   let domainMin = baseDomain.min;
@@ -214,7 +217,7 @@ function computeContinuousDomain(field, meta, useLog) {
   if (useLog) {
     const positive = meta.positiveStats;
     if (positive === null) {
-      throw new RangeError('Log color scale requires at least one positive field value.');
+      throw Object.assign(new RangeError('Log color scale requires at least one positive field value.'), { code: 'color-log-no-positive' });
     }
     domainMin = Math.max(domainMin, positive.min);
     domainMax = Math.min(domainMax, positive.max);
@@ -226,7 +229,7 @@ function computeContinuousDomain(field, meta, useLog) {
       domainMin = positive.min;
       domainMax = positive.min;
     }
-  } else if (domainMin < 0 && domainMax > 0 && requireColormap(field._colormapId).diverging) {
+  } else if (diverging && (signed || (domainMin < 0 && domainMax > 0))) {
     const reach = Math.max(-domainMin, domainMax);
     domainMin = -reach;
     domainMax = reach;
@@ -302,7 +305,7 @@ export class DataStateColorMethods {
   ensureContinuousMetadata(field) {
     requireContinuousField(field);
     if (field.values.length !== this.pointCount) {
-      throw new RangeError('Continuous field values must match the current point count.');
+      throw Object.assign(new RangeError('Continuous field values must match the current point count.'), { code: 'color-values-length' });
     }
 
     const scan = scanContinuousValues(field.values);
@@ -324,7 +327,7 @@ export class DataStateColorMethods {
         field._continuousStats.min !== computedStats.min
         || field._continuousStats.max !== computedStats.max
       ) {
-        throw new RangeError('Continuous field statistics do not match its values.');
+        throw Object.assign(new RangeError('Continuous field statistics do not match its values.'), { code: 'color-statistics-differ' });
       }
       stats = field._continuousStats;
     }
@@ -375,7 +378,7 @@ export class DataStateColorMethods {
       positiveStats = computedPositiveStats;
     } else if (field._positiveStats === null) {
       if (computedPositiveStats !== null) {
-        throw new RangeError('Continuous positive statistics do not match its values.');
+        throw Object.assign(new RangeError('Continuous positive statistics do not match its values.'), { code: 'color-statistics-differ' });
       }
       positiveStats = null;
     } else {
@@ -385,30 +388,21 @@ export class DataStateColorMethods {
         || field._positiveStats.min !== computedPositiveStats?.min
         || field._positiveStats.max !== computedPositiveStats?.max
       ) {
-        throw new RangeError('Continuous positive statistics do not match its values.');
+        throw Object.assign(new RangeError('Continuous positive statistics do not match its values.'), { code: 'color-statistics-differ' });
       }
       positiveStats = field._positiveStats;
     }
 
-    let useLogScale;
-    if (field._useLogScale === undefined) {
-      useLogScale = false;
-    } else {
-      useLogScale = requireBoolean(field._useLogScale, 'Continuous log scale');
-    }
+    // A log scale and gray for zero are a person's settings only
+    // (`setContinuousLogScale`, `setContinuousZeroGray`, a session's): unset,
+    // the colors pass reads the field's default (`_logScaleOn`,
+    // `_zeroGrayOn`), which follows the data mapping, so it is never
+    // written here, where a filter pass would need the mapping too.
+    if (field._useLogScale !== undefined) requireBoolean(field._useLogScale, 'Continuous log scale');
+    if (field._zeroGray !== undefined) requireBoolean(field._zeroGray, 'Continuous gray for zero');
 
-    // Gray for zero: off unless a person turned it on (`setContinuousZeroGray`).
-    let zeroGray;
-    if (field._zeroGray === undefined) {
-      zeroGray = false;
-    } else {
-      zeroGray = requireBoolean(field._zeroGray, 'Continuous gray for zero');
-    }
-
-    const colormapId = field._colormapId === undefined
-      ? DEFAULT_COLORMAP_ID
-      : field._colormapId;
-    requireColormap(colormapId);
+    // So is the color map: unset, it is the field's default (`colormapOf`).
+    if (field._colormapId !== undefined) requireColormap(field._colormapId);
 
     let filterEnabled;
     if (field._filterEnabled === undefined) {
@@ -417,7 +411,7 @@ export class DataStateColorMethods {
       filterEnabled = requireBoolean(field._filterEnabled, 'Continuous filter enabled');
     }
 
-    if (useLogScale) {
+    if (field._useLogScale === true) {
       computeContinuousDomain(
         { _useFilterColorRange: useFilterColorRange },
         {
@@ -434,9 +428,6 @@ export class DataStateColorMethods {
     field._useFilterColorRange = useFilterColorRange;
     field._continuousColorRange = colorRange;
     field._positiveStats = positiveStats;
-    field._useLogScale = useLogScale;
-    field._zeroGray = zeroGray;
-    field._colormapId = colormapId;
     field._filterEnabled = filterEnabled;
 
     return {
@@ -450,7 +441,125 @@ export class DataStateColorMethods {
   /** @this {import('../core/data-state.js').DataState} */
   getContinuousColorDomain(field) {
     const meta = this.ensureContinuousMetadata(field);
-    return computeContinuousDomain(field, meta, field._useLogScale);
+    return computeContinuousDomain(field, meta, this._logScaleOn(field, meta.positiveStats), {
+      diverging: this.colormapOf(field).diverging === true, signed: this._isSignedColumn(field),
+    });
+  }
+
+  /**
+   * The computed columns whose numbers have a sign that says something (0 is
+   * no change, no activity, as the control genes), by the key the page lists
+   * each under, with what is above 0 and below it of one that compares two
+   * groups, told after every mount (`app/compute/computed-data.js`
+   * `signedColumnsOf`).
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {ReadonlyMap<string, () => {above: string, below: string}|null>} columns
+   */
+  adoptSignedColumns(columns) {
+    this._signedColumns = columns;
+  }
+
+  /** What is above 0 and below it in a signed column of two groups, or null. @this {import('../core/data-state.js').DataState} @param {any} field */
+  _signedEnds(field) {
+    return this._isSignedColumn(field) ? this._signedColumns.get(field._originalKey || field.key)() : null;
+  }
+
+  /** @this {import('../core/data-state.js').DataState} @param {any} field @returns {boolean} */
+  _isSignedColumn(field) {
+    return this._signedColumns?.has(field?._originalKey || field?.key) === true && field._isUserDefined !== true && !this._isGeneField(field);
+  }
+
+  /**
+   * The color map `field` is drawn in: the one set (the legend, a session, a
+   * copy's source), else its default, which is a diverging one for a signed
+   * column, whose middle is 0, and Viridis for every other field. A default
+   * is never written on the field: it is as true in every view, after an undo
+   * and in a session opened again.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {any} field
+   * @returns {(typeof CONTINUOUS_COLORMAPS)[number]}
+   */
+  colormapOf(field) {
+    return requireColormap(field._colormapId ?? this._defaultColormapId(field));
+  }
+
+  /** @this {import('../core/data-state.js').DataState} */
+  _defaultColormapId(field) {
+    return this._isSignedColumn(field) ? SIGNED_COLORMAP_ID : DEFAULT_COLORMAP_ID;
+  }
+
+  /**
+   * Whether `field` is colored on a log scale: a person's setting, else its
+   * default, which is on for a gene shown as the counts its matrix holds
+   * (Data mapping › Genes, "· counts", its values as stored) where a cell has
+   * one. A few cells hold most of the range of a gene's counts, so on a
+   * linear scale nearly every cell that expresses it is drawn in the lowest
+   * colors. Logged and normalized values are spread already, and every other
+   * field is linear. So is a gene whose zeros a person asked to see colored
+   * (`_zeroGray`), for a log scale has no color for a 0. A copy of a gene
+   * takes it as it stands (`duplicateField`).
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {any} field
+   * @param {{min: number, max: number}|null} positiveStats - Its values above 0 (`ensureContinuousMetadata`)
+   */
+  _logScaleOn(field, positiveStats) {
+    return field._useLogScale ?? (
+      positiveStats !== null && field._zeroGray !== false && this._isCountsGene(field) && isRawValues(this.valuesShownOf(field))
+    );
+  }
+
+  /**
+   * Gray for zero as it stands for `field`: a person's setting, else its
+   * default, which is on for a gene of the data, where most cells are 0 and,
+   * drawn in the scale's lowest color over the cells that express the gene,
+   * would hide them, and off for every other field, whose 0 is a value as any
+   * other. A copy of a gene takes it as it stands (`duplicateField`).
+   * @this {import('../core/data-state.js').DataState}
+   */
+  _zeroGrayOn(field) {
+    return field._zeroGray ?? (isReadFromFile(field) && this._isGeneField(field));
+  }
+
+  /**
+   * Whether `field` is a gene of the mapped matrix, or a feature of another
+   * modality (not a field made in the app), and its matrix holds counts.
+   * @this {import('../core/data-state.js').DataState}
+   * @private
+   */
+  _isCountsGene(field) {
+    return isReadFromFile(field)
+      && this._isGeneField(field)
+      && this.mappingMatrixHoldsCounts(this.mappingOfGeneField(field)) === true;
+  }
+
+  /**
+   * The legend's word on a gene's raw counts (`updateLegendState`): shown as
+   * counts, and the totals field that normalizing them would divide by
+   * when the file has one (null otherwise: no one-click offer; a column only
+   * named like one is asked of the file, and the legend told once it answers,
+   * `redrawForTotalsKnown`); of a protein, whether its centered log ratio is
+   * one click away (`clr`), and
+   * its values by dsb, where they are computed or stored (`dsb`): each
+   * unless it is what the protein is shown in.
+   * @this {import('../core/data-state.js').DataState}
+   * @private
+   */
+  _rawCountsOfLegend(field) {
+    const mapping = this.mappingOfGeneField(field);
+    const rawCounts = this._isCountsGene(field) && isRawValues(this.valuesShownOf(field));
+    const modality = mapping?.modality ?? null;
+    if (countsAntibodies(modality) && this._isGeneField(field)) {
+      const { offered, now, dsb } = this.proteinValuesOf(/** @type {string} */ (modality));
+      return { rawCounts, normalizeTotals: null, clr: offered && now !== 'clr', dsb: dsb === null && now !== 'dsb' };
+    }
+    const offered = rawCounts && this.expressionTransformOffer(mapping).offered;
+    const plan = offered && mapping === this.dataMapping ? this.cellTotalsPlan() : null;
+    // Unanswered, the legend offers nothing; the next one drawn asks again.
+    if (plan !== null && plan.unasked !== null) void this.settledTotalsPlan().catch(() => {});
+    return { rawCounts, normalizeTotals: plan?.field ?? null, clr: false, dsb: false };
   }
 
   /**
@@ -469,13 +578,51 @@ export class DataStateColorMethods {
   }
 
   /**
+   * Gray for zero as it is drawn for `field` on a color range of `scale`:
+   * the switch as it stands (`enabled`, `_zeroGrayOn`), whether it changes
+   * this field (`applies`, `_zeroGrayApplies`), and whether the field's zeros
+   * are gray now (`drawn`: the switch on, or a log scale, where 0 has no
+   * logarithm).
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {Object} field
+   * @param {boolean} expression
+   * @param {'linear'|'log'} scale
+   * @private
+   */
+  _zeroGrayOf(field, expression, scale) {
+    const enabled = this._zeroGrayOn(field);
+    const applies = this._zeroGrayApplies(field, expression);
+    return Object.freeze({ enabled, applies, drawn: applies && (scale === 'log' || enabled) });
+  }
+
+  /**
+   * The colors `field` is drawn in on `background`, lowest to highest: its
+   * color map (`colormapOf`), which while the field's zeros are gray starts
+   * where it stands out more than they do
+   * (`rendering/scale-on-background.js`). With the zeros in the scale, and
+   * for a field whose 0 is a value as any other, it is the whole map.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {any} field
+   * @param {{background?: ArrayLike<number>, expression?: boolean}} [options]
+   * @returns {(typeof CONTINUOUS_COLORMAPS)[number]}
+   */
+  drawnColormapOf(field, { background = this._cellBackground, expression = this._isGeneField(field) } = {}) {
+    const colormap = this.colormapOf(field);
+    const { scale } = this.getContinuousColorDomain(field);
+    return this._zeroGrayOf(field, expression, scale).drawn ? colormapOnBackground(colormap, background) : colormap;
+  }
+
+  /**
    * Write every cell's color for a continuous field: RGB from the field's
    * colormap and domain, opaque, in one pass (visibility is the
-   * transparency's alone).
+   * transparency's alone). While its zeros are gray, the colormap is the part
+   * of it that stands out more on the background (`drawnColormapOf`).
    *
-   * A gene's 0 is a value: by default it takes the color scale's lowest
-   * color, as every other value takes its own. With gray for zero on
-   * (`_zeroGray`, `setContinuousZeroGray`), a gene's cells that do not
+   * A gene's 0 is a value: with gray for zero off it takes the color
+   * scale's lowest color, as every other value takes its own. With it on
+   * (`_zeroGrayOn`: on by default for a gene), a gene's cells that do not
    * express it -- its zeros, most cells of most genes -- are drawn in the
    * neutral no-value gray instead, beneath the colored cells, so the
    * colormap shows only where it is expressed. That floor is the gene's
@@ -494,26 +641,15 @@ export class DataStateColorMethods {
    *   so far), beside the gene sample's
    */
   updateColorsContinuous(field, { expression = this.activeFieldSource === 'var', readRows = null } = {}) {
-    const scale = this.getContinuousColorDomain(field);
-    // On a log scale the non-positive cells are gray already: no floor
-    // beyond that.
-    const floored = field._zeroGray === true && scale.scale === 'linear' && this._zeroGrayApplies(field, expression)
-      ? { ...scale, neutralAtOrBelow: 0 }
-      : scale;
-    // A gene read for a sample of the open cells has no value on the others
-    // (`getGeneSample`): they are drawn as not read, whatever the column
-    // holds there (a dense column cannot tell them from a missing value).
-    const sample = this._isGeneField(field) ? this.getGeneSample?.() ?? null : null;
-    const read = Math.min(sample === null ? this.pointCount : sample.cells, readRows ?? this.pointCount);
-    const domain = read === this.pointCount ? floored : { ...floored, readRows: read };
-    const colormap = requireColormap(field._colormapId);
     const n = this.pointCount;
     if (
       !(this.colorsArray instanceof Uint8Array)
       || this.colorsArray.length !== n * 4
     ) {
-      throw new TypeError('Continuous coloring requires a complete color buffer.');
+      throw new ContractError('color-buffer', 'Continuous coloring requires a complete color buffer.');
     }
+    const domain = this._continuousCellsOf(field, { expression, readRows });
+    const colormap = this.drawnColormapOf(field, { expression });
     const colors = writableColors(this);
     const column = field.values;
     writeContinuousColors(colors, column, domain, colormap);
@@ -529,6 +665,72 @@ export class DataStateColorMethods {
         return positions;
       },
     });
+  }
+
+  /**
+   * How `writeContinuousColors` reads the cells of `field`: its color range,
+   * the value its gray cells lie at or below, and the cells it is read for.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @private
+   */
+  _continuousCellsOf(field, { expression, readRows = null }) {
+    const scale = this.getContinuousColorDomain(field);
+    // On a log scale the non-positive cells are gray already: no floor
+    // beyond that.
+    const floored = scale.scale === 'linear' && this._zeroGrayOf(field, expression, scale.scale).drawn
+      ? { ...scale, neutralAtOrBelow: 0 }
+      : scale;
+    // A gene read for a sample of the open cells has no value on the others
+    // (`geneSampleOfField`): they are drawn as not read, whatever the column
+    // holds there (a dense column cannot tell them from a missing value).
+    const sample = this._isGeneField(field) ? this.geneSampleOfField(field) : null;
+    const read = Math.min(sample === null ? this.pointCount : sample.cells, readRows ?? this.pointCount);
+    return read === this.pointCount ? floored : { ...floored, readRows: read };
+  }
+
+  /**
+   * How view `viewId` is colored on another background than the screen's, a
+   * figure's own paper: there its scale starts elsewhere (`drawnColormapOf`).
+   * Null where that changes nothing.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {string} viewId
+   * @param {ArrayLike<number>} background - sRGB, channels 0..1
+   * @returns {{colorMap: number[][], colorsOf: (colors: Uint8Array, cells?: ArrayLike<number>|null) => Uint8Array}|null}
+   *   The scale's colors, lowest to highest, and what the cells `colors`
+   *   (RGBA8) holds are drawn in: every cell, or those `cells` names
+   */
+  coloringOnBackground(viewId, background) {
+    const field = this._continuousFieldOf(viewId);
+    if (field === null) return null;
+    const colormap = this.drawnColormapOf(field, { background });
+    if (colormap === this.drawnColormapOf(field)) return null;
+    return {
+      colorMap: colormap.colors,
+      colorsOf: (colors, cells = null) => {
+        const { readRows: _every, ...domain } = this._continuousCellsOf(field, { expression: this._isGeneField(field) });
+        const values = cells === null ? field.values : field.values.constructor.from(cells, cell => field.values[cell]);
+        const own = new Uint8Array(colors.length);
+        writeContinuousColors(own, values, domain, colormap);
+        // A cell stays in the layer it is drawn in: one not read holds no value to say so.
+        for (let at = 3; at < own.length; at += 4) own[at] = colors[at];
+        return own;
+      },
+    };
+  }
+
+  /**
+   * The continuous field a view is colored by, once it is read; else null.
+   * @this {import('../core/data-state.js').DataState}
+   * @private
+   */
+  _continuousFieldOf(viewId) {
+    const view = viewId === this.activeViewId ? this : this.viewContexts.get(viewId);
+    const shown = view?.activeFieldSource === 'var'
+      ? view.varData?.fields?.[view.activeVarFieldIndex]
+      : view?.obsData?.fields?.[view.activeFieldIndex];
+    return shown?.loaded === true && shown.kind === 'continuous' ? shown : null;
   }
 
   /**
@@ -561,15 +763,21 @@ export class DataStateColorMethods {
       || !(this.categoryTransparency instanceof Uint8Array)
       || this.categoryTransparency.length !== n
     ) {
-      throw new TypeError('Category coloring requires complete category, color, and transparency buffers.');
+      throw new ContractError('color-buffer', 'Category coloring requires complete category, color, and transparency buffers.');
     }
     this.ensureCategoryMetadata(field);
     this._writeCategoryColors(field);
   }
 
   /**
-   * Write every cell's category color (hidden categories in gray), opaque but
-   * for the missing value's gray, drawn beneath (`BENEATH_ALPHA_BYTE`).
+   * Write every cell's category color and, in its alpha byte, the layer it is
+   * drawn in: the missing value's gray beneath (`BENEATH_ALPHA_BYTE`), and
+   * while small groups are on top each group over every larger one
+   * (`smallGroupLayers`). A category unchecked in the
+   * legend is gray only while its filter is off, when its cells are drawn:
+   * with the filter on they are not, so a legend click changes no color, and
+   * nothing is written where the view's colors are already these
+   * (`holdsPublishedCategoryColors`).
    * Visibility is not written: every caller recomputes it next
    * (`computeGlobalVisibility`), which publishes the transparency from the
    * mask and every filter, so a transparency written here would be
@@ -578,13 +786,16 @@ export class DataStateColorMethods {
    *
    * @this {import('../core/data-state.js').DataState}
    * @param {object} field Category field with resolved colors and visibility.
+   * @returns {boolean} Whether the colors were written: they are to be
+   *   published then (`_pushColorsToViewer`).
    */
   _writeCategoryColors(field) {
     const n = this.pointCount;
     const codes = field.codes;
     const numCats = field.categories.length;
     const catColors = field._categoryColors;
-    const catVisible = field._categoryVisible;
+    const grayed = field._categoryFilterEnabled === false ? field._categoryVisible : null;
+    const groupLayers = field._smallGroupsOnTop === true ? smallGroupLayers(categoryTotals(codes, numCats, n)) : null;
     requireCategoryCodesInInventory(
       codes,
       numCats,
@@ -603,12 +814,13 @@ export class DataStateColorMethods {
       if (code === numCats) {
         r = NEUTRAL_GRAY_UINT8; g = NEUTRAL_GRAY_UINT8; b = NEUTRAL_GRAY_UINT8;
         layer = BENEATH_ALPHA_BYTE;
-      } else if (catVisible[code] === 0) {
-        r = g = b = 128; // gray in uint8
+      } else if (grayed !== null && grayed[code] === 0) {
+        r = g = b = UNTICKED_GRAY_UINT8;
       } else {
         r = catColors[code * 3];
         g = catColors[code * 3 + 1];
         b = catColors[code * 3 + 2];
+        if (groupLayers !== null) layer = groupLayers[code];
       }
       const j = code * 4;
       rgbaBytes[j] = r;
@@ -618,8 +830,10 @@ export class DataStateColorMethods {
     }
     // Byte-identical words in both views, so platform byte order is moot.
     const rgbaWords = new Uint32Array(rgbaBytes.buffer);
+    if (holdsPublishedCategoryColors(this.colorsArray, codes, rgbaWords)) return false;
     const colors = writableColors(this);
     recordInkColoring(colors, CATEGORICAL_INK_COLORING);
+    recordCategoryColors(colors, codes, rgbaWords);
     if (colors.byteOffset % 4 !== 0) {
       for (let i = 0; i < n; i++) {
         const code = codes[i];
@@ -631,7 +845,7 @@ export class DataStateColorMethods {
         colors[j + 2] = rgbaBytes[k + 2];
         colors[j + 3] = rgbaBytes[k + 3];
       }
-      return;
+      return true;
     }
     const colorWords = new Uint32Array(colors.buffer, colors.byteOffset, n);
     if (codes instanceof Uint32Array) {
@@ -639,7 +853,7 @@ export class DataStateColorMethods {
         const code = codes[i];
         colorWords[i] = rgbaWords[code === missingCode ? numCats : code];
       }
-      return;
+      return true;
     }
     // Uint8 and Uint16 codes index tables spanning their whole dtype, the
     // missing code's entry holding the missing-value slot, so each cell is
@@ -648,6 +862,7 @@ export class DataStateColorMethods {
     wordBySpan.set(rgbaWords.subarray(0, numCats));
     wordBySpan[missingCode] = rgbaWords[numCats];
     for (let i = 0; i < n; i++) colorWords[i] = wordBySpan[codes[i]];
+    return true;
   }
 
   /** @this {import('../core/data-state.js').DataState} */
@@ -697,7 +912,6 @@ export class DataStateColorMethods {
       layoutKey === null ||
       !(centroidsByLayout instanceof Map) ||
       centroidsByLayout.has(layoutKey) ||
-      field._isUserDefined === true ||
       typeof this.dimensionManager?.getResidentPositions !== 'function'
     ) {
       return;
@@ -723,6 +937,26 @@ export class DataStateColorMethods {
   }
 
   /**
+   * Let go of every category field's centroids in layouts whose coordinates
+   * are others from now on (another array is under the layout's key, or a
+   * tissue is turned over): each field's are measured again from the
+   * coordinates it is next shown at.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {ReadonlyArray<string>} layoutKeys
+   */
+  dropLayoutCentroids(layoutKeys) {
+    const inventories = [this, ...this.viewContexts.values()].flatMap(owner => [owner.obsData?.fields ?? [], owner.varData?.fields ?? []]);
+    for (const field of [...inventories.flat(), ...this._userDefinedFields.getAllFields()]) {
+      if (!(field?.centroidsByLayout instanceof Map)) continue;
+      for (const layoutKey of layoutKeys) {
+        field.centroidsByLayout.delete(layoutKey);
+        field._normalizedLayouts?.delete(layoutKey);
+      }
+    }
+  }
+
+  /**
    * Build a category field's centroids for the layout a view shows, as the
    * active centroids. A view that shows no layout (`layoutKey` null) has no
    * centroid: the active ones are cleared.
@@ -743,7 +977,7 @@ export class DataStateColorMethods {
       || (options.layoutKey !== null
         && (typeof options.layoutKey !== 'string' || options.layoutKey.length === 0))
     ) {
-      throw new TypeError(
+      throw new ContractError('centroid-view',
         'Centroid construction requires exactly one nonempty viewId and a nonempty layoutKey or null.'
       );
     }
@@ -756,7 +990,7 @@ export class DataStateColorMethods {
       || typeof this.dimensionManager.getLayout !== 'function'
       || typeof this.dimensionManager.getNormTransform !== 'function'
     ) {
-      throw new TypeError('Centroid construction requires the current DimensionManager.');
+      throw new ContractError('centroid-dimension-manager', 'Centroid construction requires the current DimensionManager.');
     }
     // Centroids belong to the layout they are built for, and carry exactly
     // its dimension's coordinates.
@@ -764,17 +998,16 @@ export class DataStateColorMethods {
     const currentDim = this.dimensionManager.getLayout(layoutKey).dimension;
     const centroidsByLayout = field.centroidsByLayout;
     if (!(centroidsByLayout instanceof Map)) {
-      throw new TypeError('Category field centroidsByLayout must be a Map.');
+      throw new ContractError('centroid-layouts', 'Category field centroidsByLayout must be a Map.');
     }
 
-    // A dataset field without centroids for this layout (an embedding the
-    // data mapping enabled, a synthetic representation) gets them from its
-    // codes and the layout's resident normalized positions, once; they are
-    // cached on the field like the dataset's own. User-defined fields
-    // recompute through their registry before this runs.
+    // A field without centroids for this layout (an embedding the data
+    // mapping enabled or a method computed after the field was made, a
+    // synthetic representation) gets them from its codes and the layout's
+    // resident normalized positions, once; they are cached on the field like
+    // the dataset's own.
     if (
       !centroidsByLayout.has(layoutKey) &&
-      field._isUserDefined !== true &&
       typeof this.dimensionManager.getResidentPositions === 'function'
     ) {
       const positions = this.dimensionManager.getResidentPositions(layoutKey);
@@ -799,7 +1032,7 @@ export class DataStateColorMethods {
       ? centroidsByLayout.get(layoutKey)
       : [];
     if (!Array.isArray(centroids)) {
-      throw new TypeError(`Category centroids for layout "${layoutKey}" must be an array.`);
+      throw new ContractError('centroid-layouts', `Category centroids for layout "${layoutKey}" must be an array.`);
     }
     const categories = field.categories;
     this.ensureCategoryMetadata(field);
@@ -807,7 +1040,7 @@ export class DataStateColorMethods {
     const catIndexByName = new Map();
     categories.forEach((category, index) => {
       if (catIndexByName.has(category)) {
-        throw new TypeError('Centroid category inventory must not contain duplicates.');
+        throw new ContractError('centroid-category-twice', 'Centroid category inventory must not contain duplicates.');
       }
       catIndexByName.set(category, index);
     });
@@ -824,19 +1057,19 @@ export class DataStateColorMethods {
       ) {
         // A centroid is the center of the cells of a category that holds
         // some; a category no cell holds has none.
-        throw new TypeError(
+        throw new ContractError('centroid-record',
           `Centroid ${centroidIndex} must contain an exact ${currentDim}D position and a positive point count.`
         );
       }
       for (let coordinate = 0; coordinate < centroid.position.length; coordinate++) {
         if (!Number.isFinite(centroid.position[coordinate])) {
-          throw new TypeError(
+          throw new ContractError('centroid-coordinate',
             `Centroid ${centroidIndex} coordinate ${coordinate} must be finite.`
           );
         }
       }
       if (!catIndexByName.has(centroid.category)) {
-        throw new RangeError(`Centroid ${centroidIndex} references an unknown category.`);
+        throw Object.assign(new RangeError(`Centroid ${centroidIndex} references an unknown category.`), { code: 'centroid-category-unknown' });
       }
     }
 
@@ -848,32 +1081,16 @@ export class DataStateColorMethods {
       if (field._normalizedLayouts === null || field._normalizedLayouts === undefined) {
         field._normalizedLayouts = new Set();
       } else if (!(field._normalizedLayouts instanceof Set)) {
-        throw new TypeError('Centroid normalization state must be a Set.');
+        throw new ContractError('centroid-normalized-set', 'Centroid normalization state must be a Set.');
       }
 
       // Check if this centroid array needs normalization
       if (!field._normalizedLayouts.has(layoutKey)) {
-        const normTransform = this.dimensionManager.getNormTransform(layoutKey);
-        if (
-          !normTransform
-          || typeof normTransform !== 'object'
-          || !Array.isArray(normTransform.center)
-          || normTransform.center.length !== 3
-          || normTransform.center.some((coordinate) => !Number.isFinite(coordinate))
-          || !Number.isFinite(normTransform.scale)
-          || normTransform.scale <= 0
-        ) {
-          throw new TypeError('Centroid normalization transform is unavailable or invalid.');
-        }
-        const { center, scale } = normTransform;
-        const [cx, cy, cz] = center;
+        const transform = requireDisplayTransform(this.dimensionManager.getNormTransform(layoutKey), 'The transform of the centroids');
 
-        // Normalize each centroid's position in-place
-        for (const c of centroids) {
-          const p = c.position;
-          if (p.length >= 1) p[0] = (p[0] - cx) * scale;
-          if (p.length >= 2) p[1] = (p[1] - cy) * scale;
-          if (p.length >= 3) p[2] = (p[2] - cz) * scale;
+        // Each centroid's position, in place, to where its cells are shown.
+        for (const { position } of centroids) {
+          for (let axis = 0; axis < position.length; axis++) position[axis] = shownCoordinate(position[axis], axis, transform);
         }
 
         field._normalizedLayouts.add(layoutKey);
@@ -897,18 +1114,25 @@ export class DataStateColorMethods {
     this.centroidLabels = [];
     if (this.labelLayer) this._removeLabelsForView(viewKey);
 
-    // Pre-compute counts so centroids/labels respect visibility immediately
-    // Only compute and save counts when building for the active view, as
-    // computeCategoryCountsForField uses active view's transparency/filters
-    const isActiveView = viewKey === String(this.activeViewId);
-    if (isActiveView) {
+    // A name and a point stand only where the view draws a cell of the
+    // category. The active view's counts are the field's, kept with it; the
+    // state's transparency and filters are that view's, so another view's
+    // cells are tallied from its own.
+    /** @type {ArrayLike<number>|null} */
+    let visible = null;
+    if (viewKey === String(this.activeViewId)) {
       const counts = this.computeCategoryCountsForField(field);
       if (counts) {
         field._categoryCounts = counts;
         this._activeCategoryCounts = counts;
+        visible = counts.visible;
       }
+    } else {
+      const transparency = this.viewContexts?.get(String(viewKey))?.categoryTransparency ?? null;
+      if (transparency !== null) visible = tallyVisibleByCode(field.codes, transparency, categories.length, transparency.length);
     }
 
+    const cells = allowLabels ? categoryTotals(field.codes, field.categories.length, Math.min(this.pointCount, field.codes.length)) : null;
     for (let i = 0; i < centroids.length; i++) {
       const c = centroids[i];
       const pos = c.position;
@@ -922,12 +1146,13 @@ export class DataStateColorMethods {
       this.centroidPositions[3 * i + 2] = nativeDim >= 3 ? pos[2] : 0;
 
       const idx = catIndexByName.get(c.category);
-      // RGBA bytes: the category's color, opaque.
+      const shown = visible === null || visible[idx] > 0;
+      // RGBA bytes: the category's color, opaque where a cell of it is drawn.
       const colBase = i * 4;
       this.centroidColors[colBase] = catColors[idx * 3];
       this.centroidColors[colBase + 1] = catColors[idx * 3 + 1];
       this.centroidColors[colBase + 2] = catColors[idx * 3 + 2];
-      this.centroidColors[colBase + 3] = 255; // full alpha
+      this.centroidColors[colBase + 3] = shown ? 255 : 0;
 
       // Store 3D position for labels
       const pos3D = [
@@ -941,8 +1166,9 @@ export class DataStateColorMethods {
         el.className = 'centroid-label';
         el.dataset.viewId = viewKey;
         el.textContent = String(c.category);
+        if (!shown) el.style.display = 'none';
         this.labelLayer.appendChild(el);
-        this.centroidLabels.push({ el, position: pos3D });
+        this.centroidLabels.push({ el, position: pos3D, alpha: shown ? 1 : 0, cells: cells[idx] });
       }
     }
     if (typeof this.viewer.setCentroidLabels === 'function') {
@@ -951,34 +1177,38 @@ export class DataStateColorMethods {
   }
 
   /**
-   * Whether `field` is a gene: one of the var fields of the state or of a kept view.
+   * Whether `field` is a gene: one of the var fields of the state or of a
+   * kept view. A whole gene list is looked through only for a gene not read.
    * @this {import('../core/data-state.js').DataState}
    * @private
    */
   _isGeneField(field) {
-    if ((this.varData?.fields ?? []).includes(field)) return true;
-    for (const context of this.viewContexts?.values?.() ?? []) {
-      if ((context?.varData?.fields ?? []).includes(field)) return true;
-    }
-    return false;
+    const views = [this, ...(this.viewContexts?.values?.() ?? [])];
+    if (views.some(view => genesRead(view?.varData).some(gene => gene.field === field))) return true;
+    if (views.some(view => (view?.obsData?.fields ?? []).includes(field))) return false;
+    return views.some(view => (view?.varData?.fields ?? []).includes(field));
   }
 
-  /** @this {import('../core/data-state.js').DataState} */
-  updateLegendState(field) {
+  /**
+   * @this {import('../core/data-state.js').DataState}
+   * @param {any} field
+   * @param {{background?: ArrayLike<number>}} [options] - What it is drawn on
+   *   (sRGB, 0..1), where not the views' own background: a figure's paper
+   */
+  updateLegendState(field, { background = this._cellBackground } = {}) {
     if (
       field === null
       || typeof field !== 'object'
       || (field.kind !== 'continuous' && field.kind !== 'category')
     ) {
-      throw new TypeError('Legend state requires a category or continuous field.');
+      throw new ContractError('legend-field', 'Legend state requires a category or continuous field.');
     }
     if (field.kind === 'continuous') {
       const meta = this.ensureContinuousMetadata(field);
       const colorDomain = this.getContinuousColorDomain(field);
       const colorbarMin = colorDomain.min;
       const colorbarMax = colorDomain.max;
-      const colormap = requireColormap(field._colormapId);
-      const colorStops = getCssStopsForColormap(colormap.id);
+      const colormap = this.drawnColormapOf(field, { background });
       return {
         kind: 'continuous',
         stats: meta.stats,
@@ -987,8 +1217,8 @@ export class DataStateColorMethods {
         positiveStats: meta.positiveStats,
         filter: meta.filter,
         scale: colorDomain.scale,
-        logEnabled: field._useLogScale === true,
-        colorStops,
+        logEnabled: colorDomain.scale === 'log',
+        colorStops: colormap.cssStops,
         colormap: {
           id: colormap.id,
           label: colormap.label
@@ -998,61 +1228,89 @@ export class DataStateColorMethods {
           max: colorbarMax,
           usingFilter: colorDomain.usingFilter,
           scale: colorDomain.scale,
-          centered: colorDomain.centered
+          centered: colorDomain.centered,
+          // What is above 0 and below it, where the numbers compare two groups; a log scale draws none below.
+          ends: field._useLogScale === true ? null : this._signedEnds(field)
         },
         // A gene read for a sample of the open cells (`field/gene-sample.js`):
         // the others are gray, not read; a legend (and a figure's) says so.
-        geneSample: this._isGeneField(field) ? geneSampleOfLegend(this.getGeneSample?.() ?? null) : null,
+        geneSample: this._isGeneField(field) ? geneSampleOfLegend(this.geneSampleOfField(field)) : null,
         // What a gene's values are in (Data mapping › Expression values):
-        // the transform shown, `{normalize, log1p}`; null as stored, for an
-        // obs field, and for a gene made in the app (it keeps its values).
-        // The legend names them with `geneValueLabel` / `transformUnits`.
-        values: this._isGeneField(field) && field._isUserDefined !== true
-          ? shownValuesOrNull(this.getShownExpressionTransform?.() ?? RAW_VALUES)
+        // the transform shown, `{normalize, log1p}`; null as stored and for an
+        // obs field. The legend names them with `geneValueLabel` /
+        // `transformUnits`.
+        values: this._isGeneField(field)
+          ? shownValuesOrNull(this.valuesShownOf(field))
           : null,
-        // Gray for zero: the switch (`enabled`), whether it changes this
-        // field (`applies`: a gene with no negative value), and whether its
-        // zeros are drawn gray now (`drawn`: the switch on a linear scale,
-        // or a log scale, where 0 has no logarithm).
-        zeroGray: zeroGrayOfLegend(field, meta.stats, this._isGeneField(field), colorDomain.scale)
+        // A gene shown as the counts its matrix holds (`rawCounts`), which
+        // the legend says, and the obs field of each cell's total that the
+        // file names when one click normalizes and logs it for free
+        // (`normalizeTotals`: no gene is read for it, `cellTotalsPlan`); of
+        // a protein, whether one click shows its CLR (`clr`) or its values
+        // by dsb (`dsb`) in place of those shown.
+        ...this._rawCountsOfLegend(field),
+        zeroGray: this._zeroGrayOf(field, this._isGeneField(field), colorDomain.scale)
       };
     }
     this.ensureCategoryMetadata(field);
     const counts = field._categoryCounts || null;
+    const prediction = this.predictionOf(field);
     return {
       kind: 'category',
       categories: field.categories,
+      // The order its rows are listed in (`utils/category-order.js`), on the page and in a figure.
+      order: categoryOrderOf(field),
       colors: field._categoryColors,
       visible: field._categoryVisible,
+      // Whether its filter is on: off, the unticked categories' cells are drawn, in gray (`_writeCategoryColors`).
+      filterOn: field._categoryFilterEnabled !== false,
       picker: COLOR_PICKER_PALETTE,
-      counts
+      counts,
+      // The model that gave the labels, by its name, and what weakens them; null for labels no model gave.
+      predictedBy: prediction?.by ?? null,
+      predictionLimit: prediction?.limit ?? null
     };
   }
 
-  /** @this {import('../core/data-state.js').DataState} */
-  applyContinuousFilter(fieldIndex, newMin, newMax) {
-    const { field } = this.getContinuousFieldRef(fieldIndex);
+  /**
+   * Show only the cells whose value of `field`, a continuous column of the
+   * cells or a gene read for the open cells, lies in [min, max], whatever the
+   * view is colored by (`filter-manager.js` applies every field's range).
+   * Colors rescaled to the field's range follow it; the view's colors change
+   * only when they are of this field.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {Object} field
+   * @param {number} newMin
+   * @param {number} newMax
+   */
+  applyContinuousFilter(field, newMin, newMax) {
     requireContinuousField(field);
     const meta = this.ensureContinuousMetadata(field);
-    const stats = meta.stats;
     const next = requireFiniteRange(
       { min: newMin, max: newMax },
       'Continuous filter range',
-      stats
+      meta.stats
     );
     field._continuousFilter.min = next.min;
     field._continuousFilter.max = next.max;
     this.computeGlobalVisibility();
+    if (field._useFilterColorRange) this._setContinuousColorRangeOf(field, next);
   }
 
-  /** @this {import('../core/data-state.js').DataState} */
-  resetContinuousFilter(fieldIndex) {
-    const { field } = this.getContinuousFieldRef(fieldIndex);
+  /**
+   * Show every value of `field` again (`applyContinuousFilter`'s field).
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {Object} field
+   */
+  resetContinuousFilter(field) {
     requireContinuousField(field);
     const meta = this.ensureContinuousMetadata(field);
     field._continuousFilter.min = meta.stats.min;
     field._continuousFilter.max = meta.stats.max;
     this.computeGlobalVisibility();
+    if (field._useFilterColorRange) this._setContinuousColorRangeOf(field, { min: meta.stats.min, max: meta.stats.max });
   }
 
   /** @this {import('../core/data-state.js').DataState} */
@@ -1079,25 +1337,41 @@ export class DataStateColorMethods {
     this._notifyColorChange(field);
   }
 
-  /** @this {import('../core/data-state.js').DataState} */
+  /**
+   * The values the color map spans: the colors are rescaled to them, whether
+   * or not they were rescaled before.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   */
   setContinuousColorRange(fieldIndex, min, max) {
     const { field } = this.getContinuousFieldRef(fieldIndex);
     requireContinuousField(field);
     const meta = this.ensureContinuousMetadata(field);
-    const nextRange = requireFiniteRange(
-      { min, max },
-      'Continuous color range',
-      meta.stats
-    );
-    if (field._useFilterColorRange && field._useLogScale) {
+    this._setContinuousColorRangeOf(field, requireFiniteRange({ min, max }, 'Continuous color range', meta.stats), { rescale: true });
+  }
+
+  /**
+   * Set `field`'s color range (checked within its values); colors rescaled
+   * to the range are drawn again when the view is colored by it.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {Object} field
+   * @param {{min: number, max: number}} nextRange
+   * @param {{rescale?: boolean}} [options] - whether the colors are rescaled to
+   *   the range from now on (as they were)
+   */
+  _setContinuousColorRangeOf(field, nextRange, { rescale = field._useFilterColorRange } = {}) {
+    const meta = this.ensureContinuousMetadata(field);
+    if (rescale && field._useLogScale) {
       computeContinuousDomain(
-        { ...field, _continuousColorRange: nextRange },
+        { ...field, _continuousColorRange: nextRange, _useFilterColorRange: rescale },
         { ...meta, colorRange: nextRange },
         true
       );
     }
     field._continuousColorRange = nextRange;
-    if (field._useFilterColorRange) {
+    field._useFilterColorRange = rescale;
+    if (rescale && field === this.getActiveField()) {
       this.updateColorsContinuous(field);
       this._pushColorsToViewer();
       this._syncActiveContext();
@@ -1122,8 +1396,8 @@ export class DataStateColorMethods {
   /**
    * Gray for zero on or off for a continuous field (the legend's switch):
    * on, a gene's zeros are drawn in the theme's gray beneath the expressing
-   * cells; off (the default), in the color scale's lowest color
-   * (`updateColorsContinuous`).
+   * cells; off, in the color scale's lowest color (`updateColorsContinuous`).
+   * Until it is set, the field's default holds (`_zeroGrayOn`).
    *
    * @this {import('../core/data-state.js').DataState}
    * @param {number} fieldIndex
@@ -1141,13 +1415,90 @@ export class DataStateColorMethods {
     this._notifyColorChange(field);
   }
 
+  /**
+   * Draw again what follows whether the mapped matrix holds counts, once that
+   * is known or known otherwise: in each view colored by one of its genes, the
+   * gene where its color scale is at its default (`_logScaleOn`), and the
+   * legend (its switch, "raw counts", Normalize + log).
+   *
+   * @this {import('../core/data-state.js').DataState}
+   */
+  redrawForCountsKnown() {
+    this._redrawContinuous(field => (
+      isReadFromFile(field) && field._useLogScale === undefined && this._isGeneField(field)
+    ));
+    const shown = this._continuousFieldOf(this.activeViewId);
+    if (shown !== null && isReadFromFile(shown) && this._isGeneField(shown)) this._notifyColorChange(shown);
+  }
+
+  /**
+   * The views are drawn on another background: each one whose color scale
+   * starts elsewhere on it (`drawnColormapOf`) is drawn again, with its legend.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {ReadonlyArray<number>} background - sRGB, channels 0..1
+   */
+  followCellBackground(background) {
+    const before = this._cellBackground;
+    this._cellBackground = background;
+    this._redrawContinuous(field => (
+      this.drawnColormapOf(field, { background: before }) !== this.drawnColormapOf(field)
+    ), { announced: true });
+  }
+
+  /**
+   * Color again every view whose continuous field `differs` says is drawn
+   * otherwise now, and tell so (`announced`) of the focused one. Any other
+   * view is focused in turn, and focus returns at the end.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {(field: any) => boolean} differs
+   * @param {{announced?: boolean}} [options]
+   * @private
+   */
+  _redrawContinuous(differs, { announced = false } = {}) {
+    const redraw = field => {
+      this.updateColorsContinuous(field);
+      this._pushColorsToViewer();
+      this._syncActiveContext();
+    };
+    const differing = viewId => {
+      const field = this._continuousFieldOf(viewId);
+      return field !== null && differs(field) ? field : null;
+    };
+    const focused = this.activeViewId;
+    for (const viewId of this.viewContexts.keys()) {
+      if (viewId === focused || differing(viewId) === null) continue;
+      this.setActiveView(viewId);
+      redraw(this._continuousFieldOf(viewId));
+    }
+    if (this.activeViewId !== focused) this.setActiveView(focused);
+    const field = differing(focused);
+    if (field === null) return;
+    redraw(field);
+    if (announced) this._notifyColorChange(field);
+  }
+
+  /**
+   * Tell the view in focus, where it is colored by a gene shown as raw counts, that the obs field its cells' totals
+   * would come from is known now: its legend offers to normalize by it (`_rawCountsOfLegend`).
+   *
+   * @this {import('../core/data-state.js').DataState}
+   */
+  redrawForTotalsKnown() {
+    const field = this.activeFieldSource === 'var' ? this.varData?.fields?.[this.activeVarFieldIndex] : undefined;
+    if (field?.loaded === true && this._isCountsGene(field)) this._notifyColorChange(field);
+  }
+
   /** @this {import('../core/data-state.js').DataState} */
   setContinuousColormap(fieldIndex, colormapId) {
     const { field } = this.getContinuousFieldRef(fieldIndex);
     requireContinuousField(field);
     const colormap = requireColormap(colormapId);
     this.ensureContinuousMetadata(field);
-    field._colormapId = colormap.id;
+    // The default chosen by hand is the default: it leaves nothing to save.
+    if (colormap.id === this._defaultColormapId(field)) delete field._colormapId;
+    else field._colormapId = colormap.id;
     this.updateColorsContinuous(field);
     this._pushColorsToViewer();
     this._syncActiveContext();

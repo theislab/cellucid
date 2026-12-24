@@ -78,7 +78,7 @@ test('a ceiling overrun cancels the body', async () => {
       label: 'Payload points.bin',
       maxBytes: 40,
     }),
-    /transfer of at least 48 bytes exceeds its 40-byte ceiling/,
+    { code: 'payload-too-large' },
   );
   assert.equal(record.cancelled, 1);
   assert.equal(record.pulled, 3);

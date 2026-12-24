@@ -3,15 +3,18 @@
  * agent said, the tool calls and their results, as plain data, and what of
  * it is sent to a model and what is saved with the history.
  *
- * A conversation is `{id, createdAt, updatedAt, epoch, summary, messages,
- * figures, received, seen}`; `figures` are the pictures its agent's tools
+ * A conversation is `{id, createdAt, updatedAt, epoch, withheld, summary,
+ * messages, figures, received, seen, highlighted}`; `figures` are the pictures its agent's tools
  * returned, each by its id and recipe (`figures.js`: `[{id, recipe}]`, in
  * the order they were numbered, no pixels); `received` names the turns it brought from a save or a share
  * (`transcriptForSave`): what they did is in the history it came with, so
  * nothing offers to do it again (`offersRetry`: no Try again on their notes);
  * `seen` is the history as its agent's last turn ended (`history-link.js`
  * `historySeen`, or null), kept with it so the next message says what the
- * person did since even after a reload or in a shared session.
+ * person did since even after a reload or in a shared session;
+ * `highlighted` is the selection its agent knows (`selection.js`: attached to its last message, or highlighted
+ * as its last turn ended, or null), kept with it for the same reason: the agent's own highlight would come back
+ * to it after a reload as one the person attached.
  * Messages are the providers' neutral messages (`providers/contract.js`)
  * with what the chat shows besides:
  *
@@ -26,9 +29,12 @@
  *   reference to their highlighted cells, `selection.js`), shown on the
  *   message and told to the model with it;
  * - `{role: 'assistant', turn, provider, agent, model, parts, at, epoch,
- *   stop, detail?, usage?, otherCalls?}`: one per model call (`usage`: its
+ *   stop, usage?, otherCalls?}`: one per model call (`usage`: its
  *   tokens; `otherCalls`, here and on a note: the calls before it with no
- *   reply of their own, `usageOf`);
+ *   reply of their own, their tokens summed, with their provider and model);
+ *   a call part `{type: 'tool-call', id, name, args, through?}` names the tool
+ *   it ran; `through`: the tool it was called by, when the model found it by
+ *   words (`bridge/find-tools.js` `callMade`), and only the model is shown it so;
  * - `{role: 'tool', turn, results: [{id, name, title, content, isError,
  *   step, figure?}]}`: the results of one call's tool calls, `step` the history step
  *   a change made (`{id, label, sentence}`: its row's label and what it did in
@@ -43,13 +49,30 @@
  * OpenAI's encrypted reasoning, are sent back unchanged), and a prompt cache
  * holds only for a prefix that did not change.
  *
+ * **A declined turn** (one with a `refusal` note: the provider's safety check
+ * stopped its reply) is left out of every later request, the summarizer's
+ * too: a request that still holds it is mostly declined again, so one such
+ * message would end the conversation. The model reads in its place that a
+ * message was declined (`DECLINED_TOLD`), with what Cellucid told it there.
+ * It is the conversation's last turn when it is declined, so nothing sent
+ * before it changes.
+ *
  * **Summary** (`context.js` decides when): the messages before
  * `summary.before` are replaced, for the model, by one user message holding
- * their summary (and what Cellucid last told the model among them, the
- * permissions and the person's instructions); the person still sees them
- * all. A summary starts a new
+ * their summary, the last question among them and its answer word for word
+ * (the next message may say only "make a picture of it"), and what Cellucid
+ * last told the model among them (the permissions, the person's
+ * instructions); the person still sees them all. A summary starts a new
  * `epoch`: reasoning parts from an earlier epoch are not sent again (they
  * were made with the messages the summary replaced).
+ *
+ * **What an earlier result is sent as** may change once: the dataset's
+ * switch withholds what a result held of cells (`contentOf`,
+ * `bridge/data-guard.js` `earlierResultContent`), in every request, the
+ * summarizer's too. The reasoning after such a result was made with it
+ * whole, and its provider refuses it once the result reads otherwise, so
+ * that starts a new epoch as well, and so does turning the switch off
+ * (`keepEpoch`; `withheld`: whether the last request withheld anything).
  *
  * **Saved with the history** (`transcriptOf`, `history.setChat`): the
  * messages without the providers' reasoning (opaque, of no use to a reader,
@@ -68,18 +91,24 @@
  * @module app/agent/chat/conversation
  */
 
+import { dollarsOf } from '../providers/prices.js';
 import { quoteName } from '../../actions/targets/names.js';
 import { isHistorySeen } from '../history-link.js';
 import { createOpaqueId } from '../../../utils/opaque-id.js';
-import { selectionContext } from './selection.js';
+import { isSelection, selectionContext } from './selection.js';
 import { ASK_TOOL } from './ask.js';
-import { failureDetailsText, sayFailure } from '../../../utils/errors.js';
+import { isOwnTool, toolTitle } from './tools.js';
+import { callSent } from '../bridge/find-tools.js';
+import { ContractError, failureDetailsText, sayFailure } from '../../../utils/errors.js';
 import { requireFigureRecipe } from './figures.js';
 
 export const TRANSCRIPT_SCHEMA = 2;
 
 /** How the summary of earlier messages is put to the model. */
 export const SUMMARY_LEAD = 'Summary of the conversation so far (the earlier messages are no longer shown to you; the history, read with history_get, holds every step taken):';
+
+/** How the last question before a summary and its answer are put to the model, after the summary. */
+export const LAST_EXCHANGE_LEAD = 'The last message among them and its answer, word for word:';
 
 const ROLES = new Set(['user', 'assistant', 'tool', 'note']);
 /**
@@ -90,14 +119,14 @@ const NOTE_KINDS = new Set(['stopped', 'error', 'refusal', 'limit', 'empty', 'su
 
 /**
  * The notes that offer Try again: a turn that ended short (an error, a stop, a limit, no
- * answer), made in this page. A `saved` note never does, nor any note of a turn the
+ * answer, one the provider declined), made in this page. A `saved` note never does, nor any note of a turn the
  * conversation received (`offersRetry`).
  */
-export const RETRY_NOTE_KINDS = Object.freeze(['error', 'stopped', 'limit', 'empty']);
+export const RETRY_NOTE_KINDS = Object.freeze(['error', 'stopped', 'limit', 'empty', 'refusal']);
 
 /** A new conversation. */
 export function createConversation({ id = `chat-${createOpaqueId()}`, now = Date.now() } = {}) {
-  return { id, createdAt: now, updatedAt: now, epoch: 0, summary: null, messages: [], figures: [], received: [], seen: null };
+  return { id, createdAt: now, updatedAt: now, epoch: 0, withheld: false, summary: null, messages: [], figures: [], received: [], seen: null, highlighted: null };
 }
 
 /**
@@ -115,8 +144,8 @@ export function offersRetry(conversation, message) {
 
 /** Add one message (module overview) and mark the conversation changed. */
 export function appendMessage(conversation, message, now = Date.now()) {
-  if (!ROLES.has(message?.role)) throw new TypeError(`A conversation message has a role (${[...ROLES].join(', ')})`);
-  if (message.role === 'note' && !NOTE_KINDS.has(message.kind)) throw new TypeError(`A note is one of ${[...NOTE_KINDS].join(', ')}`);
+  if (!ROLES.has(message?.role)) throw new ContractError('conversation-role', `A conversation message has a role (${[...ROLES].join(', ')})`);
+  if (message.role === 'note' && !NOTE_KINDS.has(message.kind)) throw new ContractError('conversation-note-kind', `A note is one of ${[...NOTE_KINDS].join(', ')}`);
   conversation.messages.push(message);
   conversation.updatedAt = now;
   return message;
@@ -138,10 +167,38 @@ export const RECEIVED_TOLD = 'This message, and the work that answered it, came 
   + '(a session file or a saved state someone shared): another person wrote it and their agent did that work; its steps are '
   + 'in the history they shared. The person writing to you now opened it and may not know what was done.';
 
-/** A message of the person as the model reads it: their words, then what Cellucid tells with them. */
-function userText(message, { received = false } = {}) {
-  const told = [received ? RECEIVED_TOLD : null, message.context, message.since, attachedText(message)].filter(Boolean);
-  return [message.text, ...told.map(text => `[Cellucid: ${text}]`)].join('\n\n');
+/** What the model reads in place of a declined turn (module overview). */
+export const DECLINED_TOLD = 'The person sent a message here that got no answer: the provider\'s safety check declined it. The message and '
+  + 'the work begun for it are left out; what that work changed is in the history (history_get).';
+
+/** The turns the provider's safety check declined (module overview). */
+export function declinedTurns(conversation) {
+  return new Set(conversation.messages.filter(message => message.role === 'note' && message.kind === 'refusal').map(message => message.turn));
+}
+
+/** A message of the person as the model reads it: their words (none of a declined turn's), then what Cellucid tells with them. */
+function userText(message, { received = false, declined = false } = {}) {
+  const told = [
+    declined ? DECLINED_TOLD : null, received ? RECEIVED_TOLD : null, message.context, message.since, declined ? null : attachedText(message),
+  ].filter(Boolean);
+  return [...(declined ? [] : [message.text]), ...told.map(text => `[Cellucid: ${text}]`)].join('\n\n');
+}
+
+/** Who asked and who answered in `turn`, as a text of the conversation names them: a turn it received was another person's and their agent's. */
+export function speakersOf(conversation, turn) {
+  return conversation.received.includes(turn)
+    ? { asked: 'Another person (received with the conversation)', answered: 'Their agent' }
+    : { asked: 'Person', answered: 'Assistant' };
+}
+
+/** The last question of `messages` the provider did not decline and what was last said to it, as paragraphs (none without a question). */
+function lastExchange(conversation, messages) {
+  const declined = declinedTurns(conversation);
+  const at = messages.findLastIndex(message => message.role === 'user' && !declined.has(message.turn));
+  if (at < 0) return [];
+  const { asked, answered } = speakersOf(conversation, messages[at].turn);
+  const answer = messages.slice(at).filter(message => message.role === 'assistant' && !declined.has(message.turn)).map(replyText).findLast(text => text.trim() !== '');
+  return [LAST_EXCHANGE_LEAD, `${asked}: ${messages[at].text}`, ...(answer === undefined ? [] : [`${answered}: ${answer}`])];
 }
 
 /**
@@ -155,17 +212,24 @@ function userText(message, { received = false } = {}) {
 export function modelMessages(conversation, { contentOf = null } = {}) {
   const out = [];
   const start = conversation.summary?.before ?? 0;
+  const declined = declinedTurns(conversation);
   if (conversation.summary !== null) {
+    const earlier = conversation.messages.slice(0, start);
     // What Cellucid last told the model before the summary (the permissions, the person's instructions) goes with it.
-    const told = conversation.messages.slice(0, start).findLast(message => message.role === 'user' && message.context)?.context ?? null;
-    out.push({ role: 'user', text: `${SUMMARY_LEAD}\n\n${conversation.summary.text}${told === null ? '' : `\n\n[Cellucid: ${told}]`}` });
+    const told = earlier.findLast(message => message.role === 'user' && message.context)?.context ?? null;
+    out.push({ role: 'user', text: [
+      SUMMARY_LEAD, conversation.summary.text, ...lastExchange(conversation, earlier), ...(told === null ? [] : [`[Cellucid: ${told}]`]),
+    ].join('\n\n') });
   }
   for (const message of conversation.messages.slice(start)) {
     if (message.role === 'user') {
-      out.push({ role: 'user', text: userText(message, { received: conversation.received.includes(message.turn) }) });
+      out.push({ role: 'user', text: userText(message, { received: conversation.received.includes(message.turn), declined: declined.has(message.turn) }) });
+    } else if (declined.has(message.turn)) {
+      continue;
     } else if (message.role === 'assistant') {
       const current = (message.epoch ?? 0) === conversation.epoch;
-      const parts = message.parts.filter(part => part.type !== 'opaque' || current);
+      const parts = message.parts.filter(part => part.type !== 'opaque' || current)
+        .map(part => (part.type === 'tool-call' ? { type: 'tool-call', id: part.id, ...callSent(part) } : part));
       if (parts.length > 0) out.push({ role: 'assistant', parts });
     } else if (message.role === 'tool') {
       out.push({ role: 'tool', results: message.results.map(result => ({
@@ -176,16 +240,32 @@ export function modelMessages(conversation, { contentOf = null } = {}) {
   return out;
 }
 
+/** The reasoning so far is not sent again: what it was made with has changed, or its provider refused it (module overview). */
+export function newEpoch(conversation) {
+  conversation.epoch += 1;
+}
+
+/**
+ * Before a request: a new epoch when it sends the earlier results otherwise
+ * than the last request did (`contentOf`, as `modelMessages` takes it).
+ */
+export function keepEpoch(conversation, contentOf) {
+  const withheld = contentOf !== null && conversation.messages.slice(conversation.summary?.before ?? 0)
+    .some(message => message.role === 'tool' && message.results.some(result => contentOf(result) !== result.content));
+  if (withheld !== conversation.withheld) newEpoch(conversation);
+  conversation.withheld = withheld;
+}
+
 /**
  * Replace, for the model, every message before `before` by `text`: the
  * conversation's next request starts with the summary.
  */
 export function summarize(conversation, text, before, now = Date.now()) {
   if (!Number.isSafeInteger(before) || before < 0 || before > conversation.messages.length) {
-    throw new RangeError('A summary replaces the messages before a position of the conversation');
+    throw Object.assign(new RangeError('A summary replaces the messages before a position of the conversation'), { code: 'conversation-summary-position' });
   }
   conversation.summary = { text, before, at: now };
-  conversation.epoch += 1;
+  newEpoch(conversation);
   conversation.updatedAt = now;
 }
 
@@ -225,6 +305,7 @@ export function transcriptOf(conversation) {
     ...(conversation.received.length > 0 ? { received: [...conversation.received] } : {}),
     // What its agent last saw of the history (none before its first turn ends).
     ...(conversation.seen === null ? {} : { seen: structuredClone(conversation.seen) }),
+    ...(conversation.highlighted === null ? {} : { highlighted: structuredClone(conversation.highlighted) }),
     messages: conversation.messages.map(message => {
       if (message.role === 'assistant') {
         const { parts, ...rest } = message;
@@ -240,32 +321,35 @@ export function transcriptOf(conversation) {
 
 function requireTranscript(transcript) {
   if (transcript?.schema !== TRANSCRIPT_SCHEMA) {
-    throw new RangeError(`This conversation was saved by another version of Cellucid (transcript schema ${JSON.stringify(transcript?.schema)})`);
+    throw Object.assign(new RangeError(`This conversation was saved by another version of Cellucid (transcript schema ${JSON.stringify(transcript?.schema)})`), { code: 'conversation-version' });
   }
-  if (typeof transcript.id !== 'string' || !Array.isArray(transcript.messages)) throw new TypeError('A saved conversation has an id and messages');
+  if (typeof transcript.id !== 'string' || !Array.isArray(transcript.messages)) throw new ContractError('conversation-record', 'A saved conversation has an id and messages');
   for (const message of transcript.messages) {
-    if (!ROLES.has(message?.role)) throw new TypeError('A saved conversation holds a message of no known role');
+    if (!ROLES.has(message?.role)) throw new ContractError('conversation-message-role', 'A saved conversation holds a message of no known role');
   }
   const received = transcript.received;
   if (received !== undefined && (!Array.isArray(received) || received.length === 0
     || received.some(turn => typeof turn !== 'string' || turn.length === 0) || new Set(received).size !== received.length)) {
-    throw new TypeError('A saved conversation names the turns it received as distinct turn ids, or not at all');
+    throw new ContractError('conversation-turn-ids', 'A saved conversation names the turns it received as distinct turn ids, or not at all');
   }
   const figures = transcript.figures;
   // A figure's id is its number in the conversation (`figures.js` `nextFigureId`).
   if (!Array.isArray(figures) || figures.some((figure, index) => figure?.id !== `f${index + 1}` || figure.recipe === null || typeof figure.recipe !== 'object')) {
-    throw new TypeError('A saved conversation keeps its figures as f1, f2, … in order, each with its recipe');
+    throw new ContractError('conversation-figures', 'A saved conversation keeps its figures as f1, f2, … in order, each with its recipe');
   }
   // A recipe from a file is drawn as the person's own read: one naming anything but a picture read is refused here.
   for (const figure of figures) requireFigureRecipe(figure.recipe);
   const numbered = new Set(figures.map(figure => figure.id));
   for (const message of transcript.messages) {
     if (message.role === 'tool' && message.results?.some(result => result.figure !== undefined && !numbered.has(result.figure))) {
-      throw new TypeError('A saved conversation\'s result names a figure its figures do not keep');
+      throw new ContractError('conversation-figure-missing', 'A saved conversation\'s result names a figure its figures do not keep');
     }
   }
   if (transcript.seen !== undefined && !isHistorySeen(transcript.seen)) {
-    throw new TypeError('A saved conversation keeps the history its agent last saw as its steps, tracker and dataset, or not at all');
+    throw new ContractError('conversation-history', 'A saved conversation keeps the history its agent last saw as its steps, history and dataset, or not at all');
+  }
+  if (transcript.highlighted !== undefined && !isSelection(transcript.highlighted)) {
+    throw new ContractError('conversation-highlighted', 'A saved conversation keeps the cells its agent knows as highlighted as their page, count and groups, or not at all');
   }
   return transcript;
 }
@@ -281,11 +365,13 @@ export function conversationFrom(transcript) {
     createdAt: exact.createdAt ?? Date.now(),
     updatedAt: exact.updatedAt ?? exact.createdAt ?? Date.now(),
     epoch: 0,
+    withheld: false,
     summary: exact.summary ?? null,
     figures: exact.figures,
     messages: exact.messages.map(message => (message.role === 'assistant' ? { ...message, epoch: -1 } : message)),
     received: exact.received ?? [],
     seen: exact.seen ?? null,
+    highlighted: exact.highlighted ?? null,
   };
 }
 
@@ -309,7 +395,7 @@ const INTERRUPTED_TURN_TEXT = 'The page closed during this turn, so it stopped h
  * @param {{
  *   stepsOfTurn: (turn: string) => Array<{id: string, type: string, label: string, sentence: string}>,
  *   toolOf: (name: string) => ({type: string, title: string}|undefined),
- * }} history - `stepsOfTurn`: the turn's steps in the tracker shown, oldest first, as the model may be sent them;
+ * }} history - `stepsOfTurn`: the turn's steps in the history shown, oldest first, as the model may be sent them;
  *   `toolOf`: the action a tool name runs
  * @returns {number}
  */
@@ -337,7 +423,7 @@ export function closeInterrupted(conversation, { stepsOfTurn, toolOf }) {
         ? `${INTERRUPTED_LEAD} finished; nothing was applied.`
         : `${INTERRUPTED_LEAD}'s answer was kept; it was applied: ${quoteName(step.sentence)}, a step of the history.`;
       return [call.id, {
-        id: call.id, name: call.name, title: tool?.title ?? call.name, isError: step === null, interrupted: true,
+        id: call.id, name: call.name, title: toolTitle(call.name, tool), isError: step === null, interrupted: true,
         step: step === null ? null : { id: step.id, label: step.label, sentence: step.sentence }, content: [{ type: 'text', text }],
       }];
     }));
@@ -424,25 +510,58 @@ export function transcriptForSave(transcript) {
 }
 
 /**
- * The tokens of a conversation, or of one of its turns: `{input, output,
- * cacheRead, cacheWrite, calls}` summed over every model call it made
- * (`input` counts each call's whole prompt, cached parts included): each
+ * What each model call of a conversation, or of one of its turns, used: each
  * reply's own call (`usage`), and the calls with no reply of their own that
  * a reply or a note carries (`otherCalls`: tries that failed or were stopped
  * after the provider began to answer, the summarizer's).
+ * @param {object} conversation
+ * @param {string|null} turn
+ * @returns {Generator<{provider: string|undefined, model: string|undefined, usage: object, calls: number}>}
+ */
+function* spentOf(conversation, turn) {
+  for (const message of conversation.messages) {
+    if (turn !== null && message.turn !== turn) continue;
+    if (message.role === 'assistant' && message.usage) yield { provider: message.provider, model: message.model, usage: message.usage, calls: 1 };
+    const other = message.otherCalls;
+    if (other) yield { provider: other.provider, model: other.model, usage: other, calls: other.calls ?? 0 };
+  }
+}
+
+/** Add a call's tokens to `total`. */
+export function addTokens(total, usage) {
+  for (const field of ['input', 'output', 'cacheRead', 'cacheWrite']) total[field] += usage?.[field] ?? 0;
+}
+
+/**
+ * The tokens of a conversation, or of one of its turns: `{input, output,
+ * cacheRead, cacheWrite, calls}` summed over every model call it made
+ * (`input` counts each call's whole prompt, cached parts included).
  * @param {object} conversation
  * @param {string|null} [turn]
  */
 export function usageOf(conversation, turn = null) {
   const total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, calls: 0 };
-  const add = (usage, calls) => {
-    for (const field of ['input', 'output', 'cacheRead', 'cacheWrite']) total[field] += usage[field] ?? 0;
+  for (const { usage, calls } of spentOf(conversation, turn)) {
+    addTokens(total, usage);
     total.calls += calls;
-  };
-  for (const message of conversation.messages) {
-    if (turn !== null && message.turn !== turn) continue;
-    if (message.role === 'assistant' && message.usage) add(message.usage, 1);
-    if (message.otherCalls) add(message.otherCalls, message.otherCalls.calls ?? 0);
+  }
+  return total;
+}
+
+/**
+ * What those calls cost at the providers' list prices, in US dollars: an
+ * estimate (`providers/prices.js`), or null when one was of a model with no
+ * listed price.
+ * @param {object} conversation
+ * @param {string|null} [turn]
+ * @returns {number|null}
+ */
+export function costOf(conversation, turn = null) {
+  let total = 0;
+  for (const spent of spentOf(conversation, turn)) {
+    const dollars = dollarsOf(spent);
+    if (dollars === null) return null;
+    total += dollars;
   }
   return total;
 }
@@ -470,8 +589,8 @@ export function sentOf(conversation, turn) {
     else if (message.role === 'tool') {
       for (const result of message.results) {
         out.results += 1;
-        // A question asked carries nothing of the data.
-        if (result.name !== ASK_TOOL.name) guarded = guarded && result.summariesOnly === true;
+        // A question asked, or a tool looked for, carries nothing of the data.
+        if (!isOwnTool(result.name)) guarded = guarded && result.summariesOnly === true;
         if (!out.tools.includes(result.name)) out.tools.push(result.name);
         for (const item of result.content) {
           if (item.type === 'image') out.pictures += 1;
@@ -485,9 +604,9 @@ export function sentOf(conversation, turn) {
 }
 
 /**
- * What the person is told when the conversations kept with a tracker cannot
+ * What the person is told when the conversations kept with a history cannot
  * be shown (never lost silently): `chats` holds some, and the newest
- * this version reads (`latestConversation`) is null or `error` was thrown
+ * this version reads (`keptConversations`) is missing or `error` was thrown
  * reading it. A transcript of another schema was saved by another version
  * of Cellucid, which this one cannot read, and is said as that; any other
  * failure as `sayFailure` says it, its words under Details. Null when there
@@ -516,12 +635,20 @@ export function unreadConversationNotice(chats, error = undefined) {
   };
 }
 
-/** The most recent of the conversations kept with a tracker (`history.chatsOf`), or null. */
-export function latestConversation(chats) {
-  let latest = null;
-  for (const [, transcript] of chats) {
-    if (transcript?.schema !== TRANSCRIPT_SCHEMA) continue;
-    if (latest === null || (transcript.updatedAt ?? 0) > (latest.updatedAt ?? 0)) latest = transcript;
-  }
-  return latest;
+/** The conversations kept with a history (`history.chatsOf`) that this version reads, the most recent first. */
+export function keptConversations(chats) {
+  return chats.map(([, transcript]) => transcript).filter(transcript => transcript?.schema === TRANSCRIPT_SCHEMA)
+    .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+}
+
+/** What a conversation is called in a list: its first message's first line, its white space folded. */
+export function conversationName(conversation) {
+  const first = conversation.messages.find(message => message.role === 'user');
+  return firstLineOf(first?.text) ?? 'A chat with no message';
+}
+
+/** The first line of `text` that says something, its white space folded; null when none does. */
+export function firstLineOf(text) {
+  const line = String(text ?? '').split('\n').map(part => part.trim()).find(part => part.length > 0) ?? '';
+  return line.length === 0 ? null : line.replace(/\s+/gu, ' ');
 }

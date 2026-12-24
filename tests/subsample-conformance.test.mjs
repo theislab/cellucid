@@ -29,6 +29,7 @@ import {
   createCellIdentity,
   decodeCellSet,
   encodeCellSet,
+  groupDigests,
 } from '../assets/js/data/cell-identity.js';
 
 const FIXTURE_BYTES = await readFile(new URL('./fixtures/subsample-conformance.json', import.meta.url));
@@ -63,7 +64,7 @@ test('ranks and sizes are the specification\'s', () => {
     assert.equal(countFromShare(percent, nObs, { percent: true }), k, `${percent} % of ${nObs}`);
   }
   for (const item of FIXTURE.refusals) {
-    assert.throws(() => run(item), /cannot hold/, item.name);
+    assert.throws(() => run(item), { code: 'subsample-minimum-per-category' }, item.name);
   }
   for (const { fraction, nObs, k } of FIXTURE.fraction) {
     assert.equal(countFromFraction(fraction, nObs), k, `${fraction} of ${nObs}`);
@@ -178,16 +179,31 @@ test('allocations are exact and within every stratum', () => {
 });
 
 test('requests outside the specification are refused', () => {
-  assert.throws(() => subsampleUniform(10, 0, 1), /at least|\[1,/);
-  assert.throws(() => subsampleUniform(10, 3, -1), /seed/);
-  assert.throws(() => subsampleUniform(10, 3, 2 ** 32), /seed/);
-  assert.throws(() => countFromFraction(0, 10), /fraction/);
-  assert.throws(() => countFromFraction(1.5, 10), /fraction/);
-  assert.throws(() => createSubsampleCache().stratified(null, Int32Array.from([0, 1, 5]), 3, 1, 0), /outside/);
-  assert.throws(() => createSubsampleCache().stratified(null, Int32Array.from([0, 1, 2, 0]), 3, 2, 0, { minPerCategory: 1 }), /cannot hold/);
-  assert.throws(() => requireSubsampleSpec({ method: 'uniform', nObs: 10, k: 10, seed: 0 }), /no subsample/);
-  assert.throws(() => requireSubsampleSpec({ method: 'blocks', nObs: 10, k: 3, seed: 0 }), /blockSize/);
-  assert.throws(() => requireSubsampleSpec({ method: 'uniform', nObs: 10, k: 3, seed: 0, extra: 1 }), /no 'extra'/);
+  assert.throws(() => subsampleUniform(10, 0, 1), { code: 'subsample-positive-integer' });
+  assert.throws(() => subsampleUniform(10, 3, -1), { code: 'subsample-uint32' });
+  assert.throws(() => subsampleUniform(10, 3, 2 ** 32), { code: 'subsample-uint32' });
+  assert.throws(() => countFromFraction(0, 10), { code: 'subsample-share' });
+  assert.throws(() => countFromFraction(1.5, 10), { code: 'subsample-share' });
+  assert.throws(() => createSubsampleCache().stratified(null, Int32Array.from([0, 1, 5]), 3, 1, 0), { code: 'subsample-category-code' });
+  assert.throws(() => createSubsampleCache().stratified(null, Int32Array.from([0, 1, 2, 0]), 3, 2, 0, { minPerCategory: 1 }), { code: 'subsample-minimum-per-category' });
+  assert.throws(() => requireSubsampleSpec({ method: 'uniform', nObs: 10, k: 10, seed: 0 }), { code: 'subsample-keeps-every-cell' });
+  assert.throws(() => requireSubsampleSpec({ method: 'blocks', nObs: 10, k: 3, seed: 0 }), { code: 'subsample-spec-key-missing' });
+  assert.throws(() => requireSubsampleSpec({ method: 'uniform', nObs: 10, k: 3, seed: 0, extra: 1 }), { code: 'subsample-spec-key-extra' });
+});
+
+test('each group of a labeling has the digest of its cells, and so have the cells of none', () => {
+  const codes = Uint8Array.from({ length: 1000 }, (_, cell) => (cell * 7) % 5);
+  const cellsOf = held => Uint32Array.from(codes.keys()).filter(cell => held(codes[cell]));
+  // The third group holds no cell; code 4 is of no group.
+  codes.forEach((code, cell) => { if (code === 2) codes[cell] = 4; });
+  const of = [0, 1, 2, 3].map(code => cellSetDigest(1000, cellsOf(each => each === code)));
+  assert.deepEqual(groupDigests(1000, { cells: null, values: codes }, 4), [...of, cellSetDigest(1000, cellsOf(each => each === 4))]);
+  // A column of some of the cells names them by their place in the dataset.
+  const some = Uint32Array.from([3, 10, 11, 999]);
+  assert.deepEqual(
+    groupDigests(1000, { cells: some, values: Uint8Array.of(1, 0, 1, 255) }, 2),
+    [[10], [3, 11], [999]].map(cells => cellSetDigest(1000, Uint32Array.from(cells))),
+  );
 });
 
 test('a cell identity names cells both ways and counts the ones not open', () => {
@@ -200,12 +216,12 @@ test('a cell identity names cells both ways and counts the ones not open', () =>
   const back = identity.fromOriginal([9, 0, 4, 3, 1]);
   assert.deepEqual(Array.from(back.positions), [0, 1, 3]);
   assert.equal(back.dropped, 2);
-  assert.throws(() => identity.toOriginal([4]), /outside/);
-  assert.throws(() => identity.fromOriginal([10]), /outside/);
+  assert.throws(() => identity.toOriginal([4]), { code: 'cell-position-outside-open' });
+  assert.throws(() => identity.fromOriginal([10]), { code: 'cell-position-outside-dataset' });
   const all = createCellIdentity({ nObs: 5, kept: Uint32Array.from([0, 1, 2, 3, 4]) });
   assert.equal(all.isSubset, false);
   assert.equal(all.kept, null);
   assert.equal(all.digest, cellSetDigest(5, null));
-  assert.throws(() => createCellIdentity({ nObs: 5, kept: Uint32Array.from([2, 1]) }), /ascending/);
-  assert.throws(() => createCellIdentity({ nObs: 5, kept: new Uint32Array(0) }), /at least one/);
+  assert.throws(() => createCellIdentity({ nObs: 5, kept: Uint32Array.from([2, 1]) }), { code: 'cell-subset-order' });
+  assert.throws(() => createCellIdentity({ nObs: 5, kept: new Uint32Array(0) }), { code: 'cell-subset-empty' });
 });

@@ -61,15 +61,15 @@ export function parseDataspace(cursor) {
     kind = rank === 0 ? 'scalar' : 'simple';
   } else if (version === 2) {
     const type = cursor.u8();
-    if (type > 2) throw cursor.error(`dataspace type ${type} is unknown`);
+    if (type > 2) throw cursor.error('hdf5-dataspace-type', `dataspace type ${type} is unknown`);
     kind = ['scalar', 'simple', 'null'][type];
   } else {
-    throw cursor.error(`dataspace message version ${version} is unknown`);
+    throw cursor.error('hdf5-version-unknown', `dataspace message version ${version} is unknown`);
   }
   const dims = [];
   for (let i = 0; i < rank; i++) {
     const extent = cursor.lengthOrUnlimited();
-    if (extent === null) throw cursor.error(`dimension ${i} has every bit set`);
+    if (extent === null) throw cursor.error('hdf5-dataspace-dimension', `dimension ${i} has every bit set`);
     dims.push(extent);
   }
   const maxDims = dims.slice();
@@ -94,9 +94,9 @@ export function parseSharedMessage(cursor) {
   if (version === 3) {
     if (type === 1) return { kind: 'heap', heapId: cursor.take(8).slice() };
     if (type === 2) return { kind: 'header', address: cursor.address() };
-    throw cursor.error(`shared message type ${type} does not point to a stored message`);
+    throw cursor.error('hdf5-shared-message-pointer', `shared message type ${type} does not point to a stored message`);
   }
-  throw cursor.error(`shared message version ${version} is unknown`);
+  throw cursor.error('hdf5-version-unknown', `shared message version ${version} is unknown`);
 }
 
 /**
@@ -134,7 +134,7 @@ export function parseFillValue(cursor) {
     }
     return { defined: false, bytes: null, allocationTime };
   }
-  throw cursor.error(`fill value message version ${version} is unknown`);
+  throw cursor.error('hdf5-version-unknown', `fill value message version ${version} is unknown`);
 }
 
 /**
@@ -151,7 +151,7 @@ export function parseFillValue(cursor) {
 /** @returns {Link} */
 export function parseLink(cursor) {
   const version = cursor.u8();
-  if (version !== 1) throw cursor.error(`link message version ${version} is unknown`);
+  if (version !== 1) throw cursor.error('hdf5-version-unknown', `link message version ${version} is unknown`);
   const flags = cursor.u8();
   const linkType = flags & 0x08 ? cursor.u8() : 0;
   const creationOrder = flags & 0x04 ? cursor.u64() : null;
@@ -182,7 +182,7 @@ export function parseLink(cursor) {
 /** Link info: where a new-style group keeps links that are not in its header. */
 export function parseLinkInfo(cursor) {
   const version = cursor.u8();
-  if (version !== 0) throw cursor.error(`link info message version ${version} is unknown`);
+  if (version !== 0) throw cursor.error('hdf5-version-unknown', `link info message version ${version} is unknown`);
   const flags = cursor.u8();
   if (flags & 1) cursor.skip(8);
   const heapAddress = cursor.address();
@@ -194,7 +194,7 @@ export function parseLinkInfo(cursor) {
 /** Attribute info: where an object keeps attributes that are not in its header. */
 export function parseAttributeInfo(cursor) {
   const version = cursor.u8();
-  if (version !== 0) throw cursor.error(`attribute info message version ${version} is unknown`);
+  if (version !== 0) throw cursor.error('hdf5-version-unknown', `attribute info message version ${version} is unknown`);
   const flags = cursor.u8();
   if (flags & 1) cursor.skip(2);
   const heapAddress = cursor.address();
@@ -224,7 +224,7 @@ export function parseFilterPipeline(cursor) {
   const version = cursor.u8();
   const count = cursor.u8();
   if (version === 1) cursor.skip(6);
-  else if (version !== 2) throw cursor.error(`filter pipeline message version ${version} is unknown`);
+  else if (version !== 2) throw cursor.error('hdf5-version-unknown', `filter pipeline message version ${version} is unknown`);
   const filters = [];
   for (let i = 0; i < count; i++) {
     const id = cursor.u16();
@@ -282,11 +282,11 @@ export function parseLayout(cursor) {
         chunkDims: dims.slice(0, -1), elementSize: dims[dims.length - 1], flags: 0,
       };
     }
-    throw cursor.error(`layout class ${layoutClass} is unknown`);
+    throw cursor.error('hdf5-layout-class', `layout class ${layoutClass} is unknown`);
   }
   // Version 5 (HDF5 2.0) differs from 4 only inside chunk index records,
   // whose sizes are read from the index structures themselves.
-  if (version < 3 || version > 5) throw cursor.error(`layout message version ${version} is unknown`);
+  if (version < 3 || version > 5) throw cursor.error('hdf5-version-unknown', `layout message version ${version} is unknown`);
   const layoutClass = cursor.u8();
   if (layoutClass === 0) {
     const size = cursor.u16();
@@ -347,7 +347,7 @@ export function parseLayout(cursor) {
         layout.indexInfo = { nodeSize: cursor.u32(), splitPercent: cursor.u8(), mergePercent: cursor.u8() };
         break;
       default:
-        throw cursor.error(`chunk index type ${indexType} is unknown`);
+        throw cursor.error('hdf5-chunk-index-unknown', `chunk index type ${indexType} is unknown`);
     }
     layout.address = cursor.address();
     return layout;
@@ -355,7 +355,7 @@ export function parseLayout(cursor) {
   if (layoutClass === 3 && version >= 4) {
     return { class: 'virtual', version, address: cursor.address(), heapIndex: cursor.u32() };
   }
-  throw cursor.error(`layout class ${layoutClass} is unknown`);
+  throw cursor.error('hdf5-layout-class', `layout class ${layoutClass} is unknown`);
 }
 
 /**
@@ -365,7 +365,7 @@ export function parseLayout(cursor) {
  */
 export function parseAttribute(cursor) {
   const version = cursor.u8();
-  if (version < 1 || version > 3) throw cursor.error(`attribute message version ${version} is unknown`);
+  if (version < 1 || version > 3) throw cursor.error('hdf5-version-unknown', `attribute message version ${version} is unknown`);
   const flags = cursor.u8();
   const nameSize = cursor.u16();
   const typeSize = cursor.u16();
@@ -397,13 +397,13 @@ export function parseAttribute(cursor) {
 /** B-tree 'K' values (superblock extension). */
 export function parseBtreeK(cursor) {
   const version = cursor.u8();
-  if (version !== 0) throw cursor.error(`B-tree K values message version ${version} is unknown`);
+  if (version !== 0) throw cursor.error('hdf5-version-unknown', `B-tree K values message version ${version} is unknown`);
   return { chunk: cursor.u16(), groupInternal: cursor.u16(), groupLeaf: cursor.u16() };
 }
 
 /** Where the shared-message table is (superblock extension). */
 export function parseSharedMessageTable(cursor) {
   const version = cursor.u8();
-  if (version !== 0) throw cursor.error(`shared message table message version ${version} is unknown`);
+  if (version !== 0) throw cursor.error('hdf5-version-unknown', `shared message table message version ${version} is unknown`);
   return { address: cursor.address(), indexCount: cursor.u8() };
 }

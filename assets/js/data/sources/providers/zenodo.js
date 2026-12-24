@@ -20,11 +20,12 @@
  * @module data/sources/providers/zenodo
  */
 
-import { DataSourceError, DataSourceErrorCode, fetchWhenNotBusy, hostFaultFailure, hostFaultOfResponse } from '../../data-source.js';
-import { chooseOpenableFile, describeRemoteFile } from '../remote-file.js';
+import { DataSourceError, fetchWhenNotBusy, hostFaultFailure, hostFaultOfResponse } from '../../data-source.js';
+import { chooseOpenableFile, describeRemoteFile, titleOfRecordFile } from '../remote-file.js';
 import { keptAtAddress } from '../../anndata/transcode/space.js';
-import { fileFormatOfName, readsFromHead } from '../../input-formats.js';
+import { linkedFormatOfName, readsFromHead } from '../../input-formats.js';
 import { HEAD_BYTES, headOfFile, readFileHead } from '../../../formats/io/byte-source.js';
+import { decodedPart } from '../../../formats/io/link-text.js';
 import { cancel } from '../../../utils/abort.js';
 
 const API = 'https://zenodo.org/api/records/';
@@ -61,7 +62,7 @@ function parseZenodo(input, explicit = true) {
     .exec(url.pathname);
   if (match === null) return null;
   if (match[2] === undefined) return match[1];
-  const file = decodeURIComponent(match[2]);
+  const file = decodedPart(match[2]);
   return safeFileName(file) ? `${match[1]}/${file}` : null;
 }
 
@@ -87,7 +88,7 @@ export default Object.freeze({
     if (parsed === null) {
       throw new DataSourceError(
         `"${value}" is not a Zenodo record, DOI or file link.`,
-        DataSourceErrorCode.INVALID_FORMAT,
+        'zenodo-link-form',
         'link',
         { input: value }
       );
@@ -100,7 +101,7 @@ export default Object.freeze({
     // is not spent on it).
     const early = new AbortController();
     const earlySignal = signal === null ? early.signal : AbortSignal.any([signal, early.signal]);
-    const headRead = requested !== null && readsFromHead(fileFormatOfName(requested)) &&
+    const headRead = requested !== null && readsFromHead(linkedFormatOfName(requested)) &&
       !(await keptAtAddress({ kind: 'remote', key: `zenodo:${recordId}:${encodeURIComponent(requested)}` }))
       ? readFileHead(fileUrl(recordId, requested), HEAD_BYTES, { signal: earlySignal })
       : null;
@@ -132,8 +133,8 @@ export default Object.freeze({
           : `Zenodo record ${recordId} could not be read (HTTP ${response.status}). ` +
             'Check the record number on zenodo.org, or try again later.',
         response.status === 404 || response.status === 410
-          ? DataSourceErrorCode.NOT_FOUND
-          : DataSourceErrorCode.NETWORK_ERROR,
+          ? 'zenodo-no-such-record'
+          : 'zenodo-unreachable',
         'link',
         { recordId, status: response.status }
       );
@@ -143,7 +144,7 @@ export default Object.freeze({
     if (!RECORD.test(version) || !Array.isArray(record.files)) {
       throw new DataSourceError(
         `Zenodo record ${recordId} has no file listing.`,
-        DataSourceErrorCode.INVALID_FORMAT,
+        'zenodo-no-file-listing',
         'link',
         { recordId }
       );
@@ -169,9 +170,10 @@ export default Object.freeze({
       cancel(early, 'superseded', 'Another version is read instead.');
     }
     const metadata = record.metadata ?? {};
-    const title = typeof metadata.title === 'string' && metadata.title.trim()
+    const recordTitle = typeof metadata.title === 'string' && metadata.title.trim()
       ? metadata.title.trim()
       : `Zenodo ${version}`;
+    const title = titleOfRecordFile(recordTitle, name, [...files.keys()]);
     const file = await describeRemoteFile({
       url: fileUrl(version, name),
       // The concept id names the deposit across versions, so sessions and
@@ -184,7 +186,7 @@ export default Object.freeze({
       head,
       version: `zenodo:${version}:${entry.checksum ?? ''}`,
       attribution: {
-        title,
+        title: recordTitle,
         url: `https://zenodo.org/records/${version}`,
         ...(typeof record.doi === 'string' ? { citation: `doi:${record.doi}` } : {}),
         ...(typeof metadata.license?.id === 'string' ? { licence: metadata.license.id } : {}),

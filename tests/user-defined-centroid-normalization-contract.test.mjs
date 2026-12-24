@@ -114,6 +114,8 @@ function datasetManager(dimensions = [1, 2, 3]) {
 function recordingViewer() {
   const centroidPublications = [];
   const viewer = {
+    beginDrawOrder() {},
+    async prepareDrawOrder() {},
     // The live view alone: the views a state domain covers.
     getSnapshotViews: () => [],
     hasVectorFieldForLayout: () => false,
@@ -387,6 +389,7 @@ const USER_CATEGORY_KEYS = Object.freeze([
   'codes',
   'createdAt',
   'deleted',
+  'groups',
   'id',
   'intersectionLabels',
   'key',

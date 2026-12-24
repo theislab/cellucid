@@ -91,8 +91,8 @@ for (const format of ['H5AD', 'Zarr ZIP']) {
     // The same arrays at other vector columns are not that binding.
     await assert.rejects(
       adapter.getVectorPayload(fitting.path.replace('/2-3/', '/0-1/'), 2),
-      /cannot be bound/
+      { code: 'vector-field-binding' }
     );
-    await assert.rejects(adapter.getVectorPayload(fitting.path, 3), /not 3D/);
+    await assert.rejects(adapter.getVectorPayload(fitting.path, 3), { code: 'vector-field-dimension' });
   });
 }

@@ -177,6 +177,7 @@ function createTrackingGl(maxTextureSize = 8192, maxArrayLayers = 256) {
     disable() {},
     enable() {},
     enableVertexAttribArray() {},
+    fenceSync() { return null; },
     getError() {
       return this.NO_ERROR;
     },
@@ -348,17 +349,17 @@ function createTrackingGl(maxTextureSize = 8192, maxArrayLayers = 256) {
 function replaceCalculationNotifications(t) {
   const notifications = getNotificationCenter();
   const previous = {
-    completeCalculation: notifications.completeCalculation,
-    failCalculation: notifications.failCalculation,
+    complete: notifications.complete,
+    fail: notifications.fail,
     hasNotification: notifications.hasNotification,
-    startCalculation: notifications.startCalculation,
+    loading: notifications.loading,
   };
   let nextId = 1;
   Object.assign(notifications, {
-    completeCalculation() {},
-    failCalculation() {},
+    complete() {},
+    fail() {},
     hasNotification: () => true,
-    startCalculation: () => `force-lod-${nextId++}`,
+    loading: () => `force-lod-${nextId++}`,
   });
   t.after(() => Object.assign(notifications, previous));
 }
@@ -375,6 +376,7 @@ function renderParams(viewId, forceLOD = 0) {
     cameraDistance: 4,
     // The sprite cap (rendering/point-sprite.js).
     pointSizeMax: 160,
+    pixelRatio: 1,
     cameraPosition: Float32Array.from([0, 0, 4]),
     dimensionLevel: DIMENSION,
     fogColor: Float32Array.from([0, 0, 0]),
@@ -505,7 +507,7 @@ test('explicit live forceLOD lazily builds one exact LOD generation when all LOD
   // Four cells are below the first level: one level, every cell.
   assert.equal(spatialIndex.lodLevels.length, 1);
   assert.strictEqual(spatialIndex.positions, positions);
-  // The live store adopted the new tree's banded draw order before the draw.
+  // The live store adopted the draw order before the draw.
   assert.strictEqual(renderer._liveOrder.drawOrder, spatialIndex.drawOrder);
   assert.equal(spatialIndex.drawOrder.bandCount, spatialIndex.lodLevels.length);
   assert.strictEqual(draw.tree, spatialIndex);
@@ -514,7 +516,7 @@ test('explicit live forceLOD lazily builds one exact LOD generation when all LOD
   assert.deepEqual(result, { renderedLevel: 0 });
 });
 
-test('explicit snapshot forceLOD replaces a frustum-only pooled tree with one carrying LOD levels', t => {
+test('explicit snapshot forceLOD draws a level of the pooled tree that is there', t => {
   replaceCalculationNotifications(t);
   const gl = createTrackingGl();
   const livePositions = makePositions(4);
@@ -531,8 +533,7 @@ test('explicit snapshot forceLOD replaces a frustum-only pooled tree with one ca
     null,
     DIMENSION,
     renderer.options.LOD_MAX_POINTS_PER_NODE,
-    renderer.options.LOD_MAX_DEPTH,
-    { buildLOD: false },
+    renderer.options.LOD_MAX_DEPTH
   );
   const geometryGeneration = 9;
   // The published transparency, kept by reference: four shown cells.
@@ -571,6 +572,8 @@ test('explicit snapshot forceLOD replaces a frustum-only pooled tree with one ca
   renderer._snapshotGeometryPools.set(geometryGeneration, {
     generation: geometryGeneration,
     positions: snapshotPositions,
+    positionBuffer: null,
+    positionBufferByteLength: 0,
     refCount: 1,
     spatialIndices: new Map([[DIMENSION, spatialIndex]]),
   });
@@ -584,7 +587,7 @@ test('explicit snapshot forceLOD replaces a frustum-only pooled tree with one ca
   renderer.invalidateViewState = () => true;
   // The geometry already holds the tree's order (adoption is pinned elsewhere).
   renderer._ensureSnapshotDrawOrder = (_snapshot, tree) => (
-    tree === null ? null : { drawOrder: tree.ensureDrawOrder() }
+    tree === null ? null : { drawOrder: tree.drawOrder }
   );
   renderer._ensureSnapshotColorsInOrder = () => {};
   renderer._drawPoints = request => {
@@ -605,23 +608,18 @@ test('explicit snapshot forceLOD replaces a frustum-only pooled tree with one ca
 
   assert.equal(renderer.useAdaptiveLOD, false);
   assert.equal(renderer.options.USE_LOD, false);
-  // The tree with levels was built as one job (inline here: no worker) and
-  // replaced the frustum-only one in the geometry's pool.
-  const promoted = snapshot.spatialIndex;
-  assert.notStrictEqual(promoted, spatialIndex);
-  assert.strictEqual(promoted.positions, snapshotPositions);
+  assert.strictEqual(snapshot.spatialIndex, spatialIndex, 'no other tree is built');
   assert.strictEqual(
     renderer._snapshotGeometryPools
       .get(geometryGeneration)
       .spatialIndices
       .get(DIMENSION),
-    promoted,
+    spatialIndex,
   );
-  assert.equal(promoted.lodLevels.length, 1);
-  assert.equal(spatialIndex.lodLevels.length, 0, 'the old tree is not promoted in place');
+  assert.equal(spatialIndex.lodLevels.length, 1);
   assert.strictEqual(draw.exactSnapshot, snapshot);
   assert.strictEqual(draw.vao, snapshot.vao);
-  assert.strictEqual(draw.exactSpatialIndex, promoted);
+  assert.strictEqual(draw.exactSpatialIndex, spatialIndex);
   assert.equal(draw.lodLevel, 0);
   assert.deepEqual(result, { lodLevel: 0 });
 });
@@ -675,6 +673,8 @@ test('explicit snapshot forceLOD builds an exact missing pooled LOD tree when de
   renderer._snapshotGeometryPools.set(geometryGeneration, {
     generation: geometryGeneration,
     positions: snapshotPositions,
+    positionBuffer: null,
+    positionBufferByteLength: 0,
     refCount: 1,
     spatialIndices: new Map(),
   });
@@ -688,7 +688,7 @@ test('explicit snapshot forceLOD builds an exact missing pooled LOD tree when de
   renderer.invalidateViewState = () => true;
   // The geometry already holds the tree's order (adoption is pinned elsewhere).
   renderer._ensureSnapshotDrawOrder = (_snapshot, tree) => (
-    tree === null ? null : { drawOrder: tree.ensureDrawOrder() }
+    tree === null ? null : { drawOrder: tree.drawOrder }
   );
   renderer._ensureSnapshotColorsInOrder = () => {};
   renderer._drawPoints = request => {
@@ -774,8 +774,9 @@ test('alpha and draw-order R32UI linear textures use the runtime width beyond 40
 });
 
 test('invalid texture capabilities reject before allocation and preserve exact accepted publications', () => {
-  for (const [invalidSize, invalidLayers] of [
-    [0, 256], [-1, 256], [8192.5, 256], [Number.NaN, 256], [8192, 0], [8192, Number.NaN],
+  for (const [invalidSize, invalidLayers, code] of [
+    ...[0, -1, 8192.5, Number.NaN].map(size => [size, 256, 'linear-texture-max-size']),
+    ...[0, Number.NaN].map(layers => [8192, layers, 'linear-texture-max-layers']),
   ]) {
     const gl = createTrackingGl(invalidSize, invalidLayers);
     const label = `${String(invalidSize)}/${String(invalidLayers)}`;
@@ -796,7 +797,7 @@ test('invalid texture capabilities reject before allocation and preserve exact a
 
     assert.throws(
       () => alphaRenderer._createAlphaTexture(3),
-      /needs a positive MAX_(TEXTURE_SIZE|ARRAY_TEXTURE_LAYERS)/,
+      { code },
     );
     assert.strictEqual(alphaRenderer._alphaTexture, acceptedAlphaTexture);
     assert.strictEqual(alphaRenderer._currentAlphas, acceptedAlphaData);
@@ -813,7 +814,7 @@ test('invalid texture capabilities reject before allocation and preserve exact a
         Object.freeze({ indices: Uint32Array.from([2, 0, 1]), pointCount: 3 }),
         'test draw order',
       ),
-      /needs a positive MAX_(TEXTURE_SIZE|ARRAY_TEXTURE_LAYERS)/,
+      { code },
     );
     assert.strictEqual(orderRenderer._liveOrder, acceptedOrder);
     assert.equal(gl._state.creates.buffers.length, 0);
@@ -880,7 +881,7 @@ test('texture-capacity failures preserve accepted alpha and draw-order publicati
 
   assert.throws(
     () => alphaRenderer._createAlphaTexture(17),
-    /17 items need 2 texture layers; this GPU allows 1/,
+    { code: 'linear-texture-layers-exceeded' },
   );
   assert.strictEqual(
     alphaRenderer._alphaTexture,
@@ -916,7 +917,7 @@ test('texture-capacity failures preserve accepted alpha and draw-order publicati
       }),
       'test draw order',
     ),
-    /17 items need 2 texture layers; this GPU allows 1/,
+    { code: 'linear-texture-layers-exceeded' },
   );
   assert.strictEqual(orderRenderer._liveOrder, acceptedOrder);
   assert.deepEqual(

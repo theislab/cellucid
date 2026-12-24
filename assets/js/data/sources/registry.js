@@ -19,8 +19,11 @@
  *                   //   (`hf:…`), so ambiguous short forms (a bare number,
  *                   //   `user/repo`) are claimed only then
  *   async open(value, {signal, onStep}),
- *                   // → {title, attribution, catalog: {baseUrl}} for a dataset
- *                   //   catalog folder, {title, attribution, file} for
+ *                   // → {title, attribution, catalog: {baseUrl, elsewhere?}}
+ *                   //   for a dataset catalog folder (`elsewhere(signal)`:
+ *                   //   the links below it that open, listed when it holds
+ *                   //   no catalog, `{catalogs, stores, partial}`, or null;
+ *                   //   refused when the folder's host has no such place at all), {title, attribution, file} for
  *                   //   one dataset file (see `remote-file.js`),
  *                   //   {title, attribution, store: {url, name, title, id,
  *                   //   attribution}} for one Zarr store folder, or
@@ -32,6 +35,11 @@
  *                   //   says what it is doing (`Listing the files of GSE…`),
  *                   //   shown by the opening progress; it makes as few
  *                   //   dependent round trips as the host allows
+ *   keyOf?(value),  // the key an opening of a file or a store folder files
+ *                   //   what it keeps under, known without a request: of a
+ *                   //   provider whose opening names its content's version
+ *                   //   (GitHub, Hugging Face), which a plain request to the
+ *                   //   same address cannot (`anndata-catalog.js`)
  *   publicValue(value),
  *                   // a value without what grants access to it (a share
  *                   //   key, a signature, a share link that is itself the
@@ -41,9 +49,11 @@
  *                   //   (`link-credentials.js`). Every provider states it,
  *                   //   the value itself when none of its values carries
  *                   //   access: no provider's value is shown by default
- *   auth?,          // {signIn, signOut, authorize(request)} for a provider
+ *   auth?,          // {signIn, signOut, authorize(request), connection()} for a provider
  *                   //   that reads behind a sign-in; tokens never leave it
- *                   //   but through `sources/access.js` to the reader
+ *                   //   but through `sources/access.js` to the reader;
+ *                   //   `connection()`: what names this sign-in for as long
+ *                   //   as it lasts, null with none
  * }
  * ```
  *
@@ -57,7 +67,7 @@
  * @module data/sources/registry
  */
 
-import { DataSourceError, DataSourceErrorCode } from '../data-source.js';
+import { DataSourceError } from '../data-source.js';
 import cellxgene from './providers/cellxgene.js';
 import dropbox from './providers/dropbox.js';
 import figshare from './providers/figshare.js';
@@ -70,6 +80,7 @@ import onedrive from './providers/onedrive.js';
 import zenodo from './providers/zenodo.js';
 import { openableNamesText } from '../input-formats.js';
 import { publicLink } from '../../formats/io/link-credentials.js';
+import { ContractError } from '../../utils/errors.js';
 
 const PROVIDER_ID = /^[a-z][a-z0-9-]*$/;
 const PRIVATE_MODES = new Set(['none', 'link', 'sign-in']);
@@ -82,7 +93,7 @@ const PRIVATE_MODES = new Set(['none', 'link', 'sign-in']);
  */
 export function requireProvider(provider) {
   const fail = reason => {
-    throw new TypeError(`Data source provider ${String(provider?.id)}: ${reason}.`);
+    throw new ContractError('source-provider-invalid', `Data source provider ${String(provider?.id)}: ${reason}.`);
   };
   if (provider === null || typeof provider !== 'object') fail('must be an object');
   if (typeof provider.id !== 'string' || !PROVIDER_ID.test(provider.id)) {
@@ -115,9 +126,10 @@ export function requireProvider(provider) {
       typeof auth !== 'object' ||
       typeof auth.signIn !== 'function' ||
       typeof auth.signOut !== 'function' ||
-      typeof auth.authorize !== 'function'
+      typeof auth.authorize !== 'function' ||
+      typeof auth.connection !== 'function'
     ) {
-      fail('a sign-in provider needs auth.signIn, auth.signOut and auth.authorize');
+      fail('a sign-in provider needs auth.signIn, auth.signOut, auth.authorize and auth.connection');
     }
   }
   return provider;
@@ -154,7 +166,7 @@ export class ProviderRegistry {
   register(provider) {
     requireProvider(provider);
     if (this._providers.has(provider.id)) {
-      throw new TypeError(`Data source provider '${provider.id}' is already registered.`);
+      throw new ContractError('source-provider-twice', `Data source provider '${provider.id}' is already registered.`);
     }
     this._providers.set(provider.id, provider);
   }
@@ -200,7 +212,7 @@ export class ProviderRegistry {
     if (typeof input !== 'string' || input.trim().length === 0) {
       throw new DataSourceError(
         'Paste a link or an id to open.',
-        DataSourceErrorCode.INVALID_FORMAT,
+        'link-empty',
         'link'
       );
     }
@@ -212,7 +224,7 @@ export class ProviderRegistry {
       if (value === null) {
         throw new DataSourceError(
           `"${publicLink(scheme[2])}" is not a valid ${provider.label} reference.`,
-          DataSourceErrorCode.INVALID_FORMAT,
+          'link-provider-reference-form',
           'link',
           { input: publicLink(text) }
         );
@@ -225,7 +237,7 @@ export class ProviderRegistry {
     }
     const reason = notAWebAddress(text);
     if (reason !== null) {
-      throw new DataSourceError(reason, DataSourceErrorCode.INVALID_FORMAT, 'link', { input: publicLink(text) });
+      throw new DataSourceError(reason, 'link-not-web-address', 'link', { input: publicLink(text) });
     }
     throw new DataSourceError(
       `Cellucid does not recognize "${publicLink(text)}". Paste a web address (${openableNamesText({ layouts: ['file', 'zip'] })}, ` +
@@ -233,7 +245,7 @@ export class ProviderRegistry {
       'datasets.json ending in "/"), a GitHub repository (owner/repo/path), a Hugging Face dataset ' +
       '(hf:user/repo), a Zenodo record or DOI, a Figshare item or DOI, a Google Drive, OneDrive or ' +
       'Dropbox file link, a CELLxGENE dataset link or id, or a GEO series or sample (GSE…, GSM…).',
-      DataSourceErrorCode.INVALID_FORMAT,
+      'link-unrecognized',
       'link',
       { input: publicLink(text) }
     );
@@ -335,8 +347,11 @@ export function formatLocator(provider, value) {
   return provider.id === 'url' ? value : `${provider.id}:${value}`;
 }
 
+/** The parameters of a page address that hold a link, which may carry an access key. */
+const LINK_PARAMETERS = Object.freeze(['data', 'session']);
+
 /**
- * A page address with its data link (`?data=`) in public form
+ * A page address with its links (`LINK_PARAMETERS`) in public form
  * (`publicFormOf`), for whatever reports where the page is: the address is
  * the one place a link keeps its access key.
  *
@@ -345,8 +360,10 @@ export function formatLocator(provider, value) {
  */
 export function publicPageAddress(href) {
   const url = new URL(href);
-  const link = url.searchParams.get('data');
-  if (link !== null) url.searchParams.set('data', getProviderRegistry().publicFormOf(link));
+  for (const name of LINK_PARAMETERS) {
+    const link = url.searchParams.get(name);
+    if (link !== null) url.searchParams.set(name, getProviderRegistry().publicFormOf(link));
+  }
   return url.href;
 }
 

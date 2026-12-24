@@ -43,6 +43,9 @@ order (by their original position), except UCell's, of the counts as stored
     S and G2/M scores with those Pancreas stores (``S_score``, ``G2M_score``,
     as scvelo computed them).
 
+It runs only on the references' platform (``scripts/lib/reference_platform.py``
+says which, why, and what to do on another machine).
+
 Runs in the reference environment (``.environments/compute-references``,
 built from ``scripts/compute-references.lock``), offline; nothing at test time
 imports it. Run from the repository root::
@@ -55,24 +58,21 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
 from importlib.metadata import version
 from pathlib import Path
 
-for _name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "NUMBA_NUM_THREADS"):
-    os.environ[_name] = "1"
-
-import anndata as ad  # noqa: E402
-import numpy as np  # noqa: E402
-import scanpy as sc  # noqa: E402
-from scipy import sparse as sp  # noqa: E402
-from scipy import stats  # noqa: E402
+import anndata as ad
+import numpy as np
+import scanpy as sc
+from scipy import sparse as sp
+from scipy import stats
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import reference_platform  # noqa: E402  (the one platform these bytes hold on)
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = ROOT / "tests" / "fixtures" / "compute" / "score-genes-reference.json"
-DATASETS = Path(os.environ.get("CELLUCID_DATASETS_ROOT", ROOT.parent / "cellucid-datasets"))
 CELL_CYCLE = ROOT / "assets" / "js" / "data" / "gene-sets" / "cell-cycle.js"
 
 TARGET_SUM = 1e4
@@ -160,7 +160,7 @@ def ucell(counts: sp.csr_matrix, columns: list) -> np.ndarray:
 
 
 def reference() -> dict:
-    path = DATASETS / "anndata" / "pancreas.zarr"
+    path = reference_platform.store("pancreas")
     adata = ad.read_zarr(path)
     order = np.argsort(adata.obs["cellucid_original_position"].to_numpy(), kind="stable")
     counts = canonical(adata.X)[order]
@@ -219,6 +219,7 @@ def reference() -> dict:
 
 
 def main() -> None:
+    reference_platform.hold(__file__)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="compare with the fixture, write nothing")
     args = parser.parse_args()

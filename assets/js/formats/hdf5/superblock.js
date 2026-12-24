@@ -52,7 +52,7 @@ function hasSignature(bytes, offset) {
 export async function readSuperblock(reader, signal = null, activity = null) {
   const options = activity ? { cache: true, signal, activity } : { cache: true, signal };
   const size = reader.size;
-  if (size < 8) throw new Hdf5FormatError(`${reader.name} is not an HDF5 file: it is only ${formatCountOf(size, 'byte')} long.`);
+  if (size < 8) throw new Hdf5FormatError('hdf5-file-signature', `${reader.name} is not an HDF5 file: it is only ${formatCountOf(size, 'byte')} long.`);
   // The first read is the file's head (`HEAD_BYTES`): the signature at 0 or
   // at any power of two from 512 it holds (the specification's places, as
   // the input-format registry lists them), and in a file that gathers its
@@ -69,7 +69,7 @@ export async function readSuperblock(reader, signal = null, activity = null) {
     if (hasSignature(bytes, 0)) offset = candidate;
   }
   if (offset < 0) {
-    throw new Hdf5FormatError(`${reader.name} is not an HDF5 file: no HDF5 signature was found.`);
+    throw new Hdf5FormatError('hdf5-file-signature', `${reader.name} is not an HDF5 file: no HDF5 signature was found.`);
   }
   // The largest superblock (version 0/1 with 8-byte sizes) is under 128 bytes.
   const bytes = offset + 8 < head.length
@@ -130,13 +130,13 @@ export async function readSuperblock(reader, signal = null, activity = null) {
     rootAddress = cursor.address();
     const checked = bytes.subarray(0, cursor.position + 4);
     if (checked.length < cursor.position + 4 || !hasValidChecksum(checked)) {
-      throw formatError('Superblock', offset, 'its checksum does not match; the file is corrupt');
+      throw formatError('hdf5-checksum', 'Superblock', offset, 'its checksum does not match; the file is corrupt');
     }
   }
-  if (rootAddress === null) throw formatError('Superblock', offset, 'the root group address is undefined');
+  if (rootAddress === null) throw formatError('hdf5-superblock-root', 'Superblock', offset, 'the root group address is undefined');
   // The end-of-file address is absolute (it counts the user block).
   if (endOfFile !== null && endOfFile > size) {
-    throw new Hdf5FormatError(
+    throw new Hdf5FormatError('hdf5-file-truncated',
       `${reader.name} is truncated: the superblock says it is ${formatCountOf(endOfFile, 'byte')} long, but it is ${formatCountOf(size, 'byte')}.`
     );
   }
@@ -146,7 +146,7 @@ export async function readSuperblock(reader, signal = null, activity = null) {
 function requireSizes(offsetSize, lengthSize, offset) {
   for (const [what, value] of [['offsets', offsetSize], ['lengths', lengthSize]]) {
     if (![2, 4, 8].includes(value)) {
-      throw formatError('Superblock', offset, `its size of ${what} is ${value}; it must be 2, 4 or 8`);
+      throw formatError('hdf5-superblock-sizes', 'Superblock', offset, `its size of ${what} is ${value}; it must be 2, 4 or 8`);
     }
   }
 }

@@ -15,7 +15,9 @@
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectDownloadNamed } from './helpers/downloads.mjs';
 import { pressAcross } from './helpers/press-across.mjs';
+import { lookAt } from './helpers/walk.mjs';
 
 const PREPARED_DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=analysis-ui-defects-ci`;
@@ -59,7 +61,7 @@ const variableSelect = page =>
   page.locator(`${DETAILED} select[id$="-categorical"], ${DETAILED} select[id$="-continuous"]`);
 
 // One opening: the Detailed panel's selects first, then a Correlation run and its preview.
-test("Detailed's Variable type select keeps the first choice in every direction; Correlation's preview offers a keyboard-operable Expand button", async ({ page }) => {
+test("Detailed's Variable type select keeps the first choice in every direction; Correlation's preview offers a keyboard-operable Expand button", async ({ page }, testInfo) => {
   const productErrors = observeProductErrors(page);
   await openDataset(page);
 
@@ -88,6 +90,19 @@ test("Detailed's Variable type select keeps the first choice in every direction;
     await page.locator(`${DETAILED} select[id$="-continuous"]`).selectOption('score');
     await expect(page.locator(`${DETAILED} select[id$="-continuous"]`)).toHaveValue('score');
 
+    // Its table is saved under its picture's name.
+    await page.locator(`${DETAILED} .analysis-expand-btn`).click();
+    const modal = page.locator('.analysis-modal.open');
+    // Opened on the plot still shown, it takes the new one once that is drawn.
+    await expect(modal.getByRole('heading', { level: 3 }).first()).toHaveText('Detailed analysis: score');
+    for (const kind of ['PNG', 'CSV']) {
+      const download = page.waitForEvent('download');
+      await modal.getByRole('button', { name: kind }).click();
+      await expectDownloadNamed(await download, `Detailed analysis, score.${kind.toLowerCase()}`);
+    }
+    await page.keyboard.press('Escape');
+    await expect(modal).toHaveCount(0);
+
     // continuous -> categorical, first interaction.
     await typeSelect(page).selectOption('categorical');
     await expect(
@@ -113,6 +128,10 @@ test("Detailed's Variable type select keeps the first choice in every direction;
     await page.locator(`${correlation} select[id$="-x-continuous"]`).selectOption('score');
     await page.locator(`${correlation} select[id$="-y-type"]`).selectOption('gene');
     const geneSearch = page.locator(`${correlation} input[id$="-y-gene-search"]`);
+    const inPanel = page.locator(correlation);
+    await inPanel.getByRole('button', { name: 'More options' }).click();
+    await inPanel.locator('.analysis-options-group > .disclosure-header-row > .disclosure-header[aria-expanded="false"]').first().click();
+    await lookAt(page, testInfo, 'correlation-variables', { subject: correlation });
     await geneSearch.click();
     await geneSearch.fill('GAPDH');
     await page.locator('.dropdown-item', { hasText: 'GAPDH' }).first().click();
@@ -150,7 +169,7 @@ test("Detailed's Variable type select keeps the first choice in every direction;
     await expect(page.locator('.analysis-modal')).toHaveCount(0);
 
     // An agent runs it again while Expand is pressed: the run redraws the
-    // panel under the press (its Run button turns to Running…), and the press
+    // panel under the press (Run goes off, its line says the run), and the press
     // still opens it. A result that lands during the press waits for the
     // release, so the run is awaited only after it.
     const runButton = await page.locator(correlation).getByRole('button', { name: 'Run correlation' }).elementHandle();

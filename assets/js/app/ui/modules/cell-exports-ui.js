@@ -15,10 +15,10 @@ import { fieldCsv, highlightsCsv, highlightsH5ad, highlightsH5adCost, saveExport
 import { geneSampleCostText } from '../../../data/gene-read-plan.js';
 import { useOpenCells } from '../../../data/open-cells-work.js';
 import { formatBytes, formatCountOf, formatRemaining } from '../../../utils/format-units.js';
-import { cancel, isCancellation, onAbort, throwIfAborted } from '../../../utils/abort.js';
-import { failureDetails, sayFailure } from '../../../utils/errors.js';
+import { cancel, cancellationKind, isCancellation, onAbort, throwIfAborted } from '../../../utils/abort.js';
+import { failureDetails, failureSentence } from '../../../utils/errors.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
-import { resolveField } from '../../actions/targets/fields.js';
+import { openFeatureFields, resolveField } from '../../actions/targets/fields.js';
 import { resolvePage } from '../../actions/targets/pages.js';
 import { FieldKind } from '../../utils/field-constants.js';
 import { quoteName } from '../../actions/targets/names.js';
@@ -70,12 +70,12 @@ export function initCellExportsUi({ state, dom, getAnnDataSource, notifications,
    * it is written, so every row it reads is of the cells it began on. The
    * task reads the dataset's adapter and state when it starts, inside.
    * A button's export says its failure on its card; an action's
-   * (`forAction`, stopped also by `caller`) rethrows it to its caller, and
-   * resolves to the file handed to the browser.
+   * (`forAction`, stopped also by `caller`, its file given to `saveFile`)
+   * rethrows it to its caller, and resolves to the file handed over.
    */
-  async function run(label, task, { forAction = false, caller = null } = {}) {
+  async function run(label, task, { forAction = false, caller = null, saveFile = null } = {}) {
     if (busy) {
-      if (forAction) throw new ActionRefused('An export is being written: wait for it to finish.', { code: 'busy' });
+      if (forAction) throw new ActionRefused('An export is being written: wait for it to finish.', { code: 'cell-export-running' });
       notifications.info('An export is being written: wait for it, or cancel it on its card.', { category: 'download' });
       return null;
     }
@@ -84,29 +84,25 @@ export function initCellExportsUi({ state, dom, getAnnDataSource, notifications,
     const job = new AbortController();
     const stopWithControls = onAbort(signal, () => cancel(job, 'closed', 'The export controls were closed.'));
     const stopWithCaller = caller === null ? () => {} : onAbort(caller, () => cancel(job, 'user', `${label} was canceled.`));
-    const progress = notifications.progress(`${label}…`, 0, {
+    const progress = notifications.progress(label, 0, {
       category: 'download',
       onCancel: () => cancel(job, 'user', `${label} was canceled.`),
     });
     try {
       // A file's size is said as soon as it is known (a CSV's after its
       // first rows), before the rest is written.
-      let said = false;
       const report = (fraction, expectedBytes = null) => {
-        const message = !said && Number.isFinite(expectedBytes) ? `${label} · about ${formatBytes(expectedBytes)}…` : null;
-        said ||= message !== null;
-        notifications.updateProgress(progress, Math.round(fraction * 100), message === null ? {} : { message });
+        notifications.updateProgress(progress, fraction * 100, Number.isFinite(expectedBytes) ? { amount: `About ${formatBytes(expectedBytes)} in all` } : {});
       };
-      // What the export will read, said before it reads it: one compact
-      // line on the card, the parts in its Details.
-      const tell = (line, details) => {
-        notifications.updateProgress(progress, 0, { message: `${label} · ${line}…`, details });
-      };
+      // What the export will read, said before it reads it, part by part.
+      const tell = notes => notifications.updateProgress(progress, 0, { notes });
       const made = await useOpenCells(() => task(report, job.signal, tell), job.signal);
-      // Stopped after its last read: nothing is handed to the browser.
+      // Stopped after its last read: nothing is handed over.
       throwIfAborted(job.signal);
-      saveExport(made);
-      notifications.complete(progress, `${label}: ${made.filename} (${formatBytes(made.blob.size)})`, { announce: true });
+      saveExport(made, saveFile);
+      notifications.complete(progress, `${made.filename} (${formatBytes(made.blob.size)})`, {
+        line: `${formatBytes(made.blob.size)} written`, announce: true,
+      });
       // Keys an .h5ad cannot name as they are ("/" in them, ".") are written renamed.
       if (made.renamed?.length > 0) {
         notifications.info(
@@ -119,10 +115,11 @@ export function initCellExportsUi({ state, dom, getAnnDataSource, notifications,
       if (isCancellation(error) || job.signal.aborted) {
         // Stopped, never failed: nothing is written (a read that failed
         // after Cancel was asked for is part of what was stopped).
-        if (notifications.hasNotification(progress)) notifications.dismiss(progress);
+        if (cancellationKind(job.signal.reason) === 'user') notifications.cancelled(progress, 'Nothing was written.');
+        else notifications.dismiss(progress);
       } else {
         console.error(`[Exports] ${label} failed:`, error);
-        notifications.fail(progress, `${label} failed: ${sayFailure(error)}`, failureDetails(error));
+        notifications.fail(progress, failureSentence(error), failureDetails(error));
       }
       if (forAction) throw error;
       return null;
@@ -168,7 +165,7 @@ export function initCellExportsUi({ state, dom, getAnnDataSource, notifications,
     const cost = await highlightsH5adCost({ state, adapter, pageId }).catch(() => null);
     throwIfAborted(stop);
     if (cost !== null) {
-      tell(`reads ${geneSampleCostText(cost, { compact: true })}`, exportCostDetails(cost));
+      tell(`It reads ${geneSampleCostText(cost, { compact: true })}:\n${exportCostDetails(cost)}`);
     }
     return highlightsH5ad({
       state,
@@ -210,18 +207,18 @@ export function initCellExportsUi({ state, dom, getAnnDataSource, notifications,
   /** The page an action names (the page shown when it names none), with the cells highlighted on it. */
   function pageFor({ page }, type) {
     const target = page === undefined ? state.getHighlightPages().find(each => each.id === state.getActivePageId()) : resolvePage(state, page);
-    if (target === undefined) throw new ActionRefused('No highlight page is shown.', { code: 'no-target', type });
+    if (target === undefined) throw new ActionRefused('No highlight page is shown.', { code: 'no-highlight-page', type });
     const cells = state.getHighlightedCellCountForPage(target.id);
     if (cells === 0) {
-      throw new ActionRefused(`Highlight page ${quoteName(target.name)} highlights no cells, so there is nothing to export.`, { code: 'no-target', type });
+      throw new ActionRefused(`Highlight page ${quoteName(target.name)} highlights no cells, so there is nothing to export.`, { code: 'cell-export-empty-page', type });
     }
     return { page: target, cells };
   }
 
   const removers = actions === null ? [] : [
-    actions.provide('cells.export', async (params, { signal: caller }) => {
+    actions.provide('cells.export', async (params, { signal: caller, saveFile }) => {
       const { page, cells } = pageFor(params, 'cells.export');
-      const how = { forAction: true, caller };
+      const how = { forAction: true, caller, saveFile };
       const made = params.format === 'h5ad'
         ? await exportHighlightsH5ad(() => page.id, how)
         : await exportHighlightsCsv(() => page.id, how);
@@ -236,12 +233,13 @@ export function initCellExportsUi({ state, dom, getAnnDataSource, notifications,
       if (cost === null) return null;
       return { ms: cost.ms ?? null, bytes: cost.bytes ?? null, what: `Reads ${geneSampleCostText(cost, { compact: true })} for the .h5ad` };
     }),
-    actions.provide('field.export', async ({ field }, { signal: caller }) => {
+    actions.provide('field.export', async ({ field }, { signal: caller, saveFile }) => {
+      await openFeatureFields(state, [field], caller);
       const { index, field: target } = resolveField(state, field);
       if (target.kind !== FieldKind.CATEGORY && target.kind !== FieldKind.CONTINUOUS) {
-        throw new ActionRefused(`${quoteName(field.key)} is neither categorical nor continuous, so it has no CSV export.`, { code: 'wrong-kind', type: 'field.export' });
+        throw new ActionRefused(`${quoteName(field.key)} is neither categorical nor continuous, so it has no CSV export.`, { code: 'cell-export-field-kind', type: 'field.export' });
       }
-      const made = await exportFieldCsv(index, { forAction: true, caller });
+      const made = await exportFieldCsv(index, { forAction: true, caller, saveFile });
       return { file: made.filename, bytes: made.blob.size, field: target.key, kind: target.kind === FieldKind.CATEGORY ? 'categorical' : 'continuous' };
     }),
   ];

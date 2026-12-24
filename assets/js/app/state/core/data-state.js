@@ -25,8 +25,10 @@ import { DataStateVarAxisMethods } from '../managers/var-axis.js';
 import { DataStateLatentSpaceMethods } from '../managers/latent-space.js';
 import { DataStateOutlierQuantileMethods } from '../managers/outlier-quantiles.js';
 import { DataStateOpenCellsMethods } from '../managers/open-cells.js';
+import { DataStateTissueMethods } from '../managers/tissue.js';
 import { DataStateExpressionMethods } from '../managers/expression-values.js';
-import { RAW_VALUES } from '../../../data/expression-transform.js';
+import { DataStateModalityFeatureMethods } from '../managers/modality-features.js';
+import { STORED_SETTING } from '../../../data/expression-transform.js';
 import { inactiveFieldBytes, releaseInactiveFieldsOverBudget } from '../managers/field/residency.js';
 import { registerResidentHolder, setOpenCells, setWorkingSet } from '../../../data/memory-budget.js';
 import { applyMixin } from '../../../utils/apply-mixin.js';
@@ -40,16 +42,20 @@ export class DataState extends EventEmitter {
     super();
     this.viewer = viewer;
     this.labelLayer = labelLayer;
+    /** The color the cells are drawn on (sRGB, 0..1): a scale starts where it stands out from it (`drawnColormapOf`). @type {ReadonlyArray<number>} */
+    this._cellBackground = viewer?.getCellBackground?.() ?? [1, 1, 1];
     // Centroid labels are elements only while a view shows them: turned on
     // (an `overlay` change), the active view's are made.
     viewer?.onPresentedViewStateChanged?.(event => {
       if (event.reason === 'overlay') this._syncCentroidLabelsShown(event.viewId);
+      if (event.reason === 'background') this.followCellBackground(viewer.getCellBackground());
     });
     this.fieldLoader = null;
     // The mapped matrix's gene loader, showing the expression transform
     // (state/managers/expression-values.js); the transform asked.
     this.varFieldLoader = null;
-    this._expressionTransform = RAW_VALUES;
+    /** @type {import('../../../data/expression-transform.js').ExpressionSetting} */
+    this._expressionTransform = STORED_SETTING;
 
     // The open cells drawn: the memory model's working set (`pointCount`).
     this._pointCount = 0;
@@ -77,9 +83,14 @@ export class DataState extends EventEmitter {
     // Per-cell user mask (setCellVisibility), exactly 0 or 1, ANDed into
     // `categoryTransparency` by computeGlobalVisibility().
     this.cellVisibilityMask = new Uint8Array(0);
-    // The transparency array whose bytes the live viewer holds, with its write
-    // count then (`_pushTransparencyToViewer`); null when not known.
-    this._liveViewerTransparency = null;
+    // What the viewer holds, each array with its write count when it was
+    // given: every view's transparency (`_pushTransparencyToViewer`; a view
+    // without a record: not known) and the live view's colors
+    // (`_pushColorsToViewer`; null: not known).
+    /** @type {Map<string, {transparency: Uint8Array, writes: number}>} */
+    this._viewerTransparency = new Map();
+    /** @type {{colors: Uint8Array, writes: number}|null} */
+    this._liveViewerColors = null;
     this.obsData = null;
     this.varData = null;
     this._obsFieldDescriptors = Object.freeze([]);
@@ -122,9 +133,13 @@ export class DataState extends EventEmitter {
     // published with publishDatasetMapping(), changed with applyDataMapping().
     this.dataMapping = null;
     this._mappingCandidates = null;
-    /** The arrays of the catalog a computation made (`adoptComputedArrays`). @type {Readonly<{obs: Set<string>, obsm: Set<string>, obsp: Set<string>}>|null} */
+    /** The arrays of the catalog a computation made (`adoptComputedArrays`). @type {Readonly<{obs: Set<string>, obsm: Set<string>, obsp: Set<string>, vectors: Set<string>, axes: Map<string, ReadonlyArray<string>>}>|null} */
     this._computedArrays = null;
+    /** The columns of obs and obsm a computation made whose sign says something (`adoptSignedColumns`). @type {ReadonlySet<string>|null} */
+    this._signedColumns = null;
     this._mappingOrigin = null;
+    // What somebody said of how the matrices are read (`getLog1pSaid`).
+    this._log1pSaid = Object.freeze({});
     this._mappingPublicationOrigin = null;
     // The completion of the catalog under way (`beginMappingCompletion`), and why the last one failed.
     /** @type {{promise: Promise<void>, resolve: (value?: void) => void}|null} */
@@ -150,6 +165,10 @@ export class DataState extends EventEmitter {
     // Set via views.setVectorFieldManager() from the app bootstrap when available.
     this.vectorFieldManager = null;
 
+    // Who answers for the tissues of the dataset (state/managers/tissue.js).
+    /** @type {() => (object|null)} */
+    this._tissueSource = () => null;
+
     // Cell highlighting/selection state - multi-page system
     // Each page contains its own independent set of highlight groups
     this.highlightPages = []; // Array of { id, name, highlightedGroups: [] }
@@ -161,6 +180,7 @@ export class DataState extends EventEmitter {
     this._cachedHighlightCount = null; // Cached visible highlight count
     this._cachedTotalHighlightCount = null; // Cached total highlight count
     this._cachedHighlightLodMembership = null; // Exact shared LOD owner used by the cached visible count
+    this._cachedHighlightPlaces = null; // Positions of an embedding that leaves cells out, used by the cached visible count
 
     // Batch mode: suppresses expensive recomputations during bulk filter restoration
     this._batchMode = false;
@@ -240,7 +260,9 @@ applyMixin(DataState.prototype, DataStateVarAxisMethods.prototype);
 applyMixin(DataState.prototype, DataStateLatentSpaceMethods.prototype);
 applyMixin(DataState.prototype, DataStateOutlierQuantileMethods.prototype);
 applyMixin(DataState.prototype, DataStateOpenCellsMethods.prototype);
+applyMixin(DataState.prototype, DataStateTissueMethods.prototype);
 applyMixin(DataState.prototype, DataStateExpressionMethods.prototype);
+applyMixin(DataState.prototype, DataStateModalityFeatureMethods.prototype);
 applyMixin(DataState.prototype, DataStateFieldMethods.prototype);
 applyMixin(DataState.prototype, DataStateColorMethods.prototype);
 applyMixin(DataState.prototype, DataStateFilterMethods.prototype);

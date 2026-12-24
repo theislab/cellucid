@@ -45,6 +45,7 @@ import { Hdf5FormatError, Hdf5UnsupportedError } from './errors.js';
 import { cancelled, throwIfAborted } from '../../utils/abort.js';
 import { loadSpecsOf } from '../store.js';
 import { releaseIdleDecodeWorkers } from '../io/decode-pool.js';
+import { ContractError } from '../../utils/errors.js';
 
 export { Hdf5FormatError, Hdf5UnsupportedError };
 
@@ -70,7 +71,7 @@ const MiB = 1024 * 1024;
  */
 export async function openHdf5(reader, { signal = null, activity = null, decodedChunkCacheBytes = 64 * MiB, verifyChecksums = true, load = [] } = {}) {
   if (reader === null || typeof reader !== 'object' || typeof reader.read !== 'function') {
-    throw new TypeError('openHdf5 needs a byte reader (formats/io/byte-reader.js).');
+    throw new ContractError('byte-reader-needed', 'openHdf5 needs a byte reader (formats/io/byte-reader.js).');
   }
   const started = performance.now();
   const before = reader.stats();
@@ -94,7 +95,7 @@ export async function openHdf5(reader, { signal = null, activity = null, decoded
   const tree = new Hdf5Tree(file, loader);
   const root = tree.root;
   if (root === null || root.kind !== 'group') {
-    throw new Hdf5FormatError(`${reader.name}: the root object is not a group.`);
+    throw new Hdf5FormatError('hdf5-root-not-group', `${reader.name}: the root object is not a group.`);
   }
   const after = reader.stats();
   const openStats = Object.freeze({

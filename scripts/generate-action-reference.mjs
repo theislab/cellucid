@@ -21,13 +21,14 @@
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 
 import { pythonDocsRoot } from './shared-files.mjs';
 import { ACTION_CONFIRMS, ACTION_EFFECTS, createActionCatalog, isSteplessEffect, sentenceOf, toolNameOf } from '../assets/js/app/actions/catalog.js';
 import { ACTION_DEFINITIONS } from '../assets/js/app/actions/definitions/index.js';
 import { DOMAINS, domainName } from '../assets/js/app/actions/domains.js';
-import { exampleOf } from '../assets/js/app/actions/schema.js';
+import { exampleOf, forCallers } from '../assets/js/app/actions/schema.js';
+import { wasStarted } from './lib/started.mjs';
 
 /** Where the page is, inside the docs tree. */
 export const ACTION_REFERENCE_PAGE = path.join('user_guide', 'web_app', 'p_developer_docs', '30_action_reference.md');
@@ -144,7 +145,7 @@ function propertyRows(schema, { withRequired }) {
   });
 }
 
-function actionSection(definition) {
+function actionSection(definition, catalog) {
   const example = exampleOf(definition.params);
   const lines = [
     `### ${code(definition.type)}`,
@@ -168,7 +169,7 @@ function actionSection(definition) {
     lines.push(`- Asks the person first when an agent takes it: ${CONFIRM_WORDS[definition.confirm]} (${code(definition.confirm)})`);
   }
   if (definition.effect === 'dataset') {
-    lines.push(`- Asks the person first when an agent takes it while the dataset shown holds steps this browser is not keeping (Autosave off, no storage or no room), which it would drop (${code('replaces-unkept')})`);
+    lines.push(`- Asks the person first when an agent takes it while the dataset shown holds steps this browser is not keeping (Autosave off, no storage, no room or a write that failed), which it would drop (${code('replaces-unkept')})`);
   }
   if (definition.opensLinks) {
     lines.push(`- Asks the person first when an agent names a link, an accession or a server they have not seen in this tab, before anything of it is requested (${code('unseen-link')})`);
@@ -178,8 +179,10 @@ function actionSection(definition) {
   if (definition.prepares) lines.push('- Its result is prepared by long work that holds no state: other actions and the history go on meanwhile, and its step is recorded when the work ends');
   if (definition.keepsWhenStopped) lines.push('- Stopped (the person\'s Stop of an agent), it keeps what it did, as its step records');
   if (definition.rerun) lines.push('- Run again on a stale step (the State panel) brings its result up to date');
+  const recordedAs = definition.recordedAs === null ? null : catalog.get(definition.recordedAs);
+  if (recordedAs !== null) lines.push(`- Recorded as ${recordedAs.title} (${code(recordedAs.type)}): its step is that action's, with the parameters it resolves`);
   lines.push('');
-  const params = propertyRows(definition.params, { withRequired: true });
+  const params = propertyRows(forCallers(definition.params), { withRequired: true });
   if (params.length > 0) {
     lines.push('| Parameter | Type | Required | Notes |', '|---|---|---|---|', ...params, '');
   } else {
@@ -198,7 +201,9 @@ function actionSection(definition) {
     if (rows.length > 0) lines.push('It returns:', '', '| Field | Type | Notes |', '|---|---|---|', ...rows, '');
     else lines.push(`It returns ${typeWords(definition.result)}.`, '');
   }
-  if (definition.effect !== 'read') {
+  if (recordedAs !== null) {
+    lines.push(`Pseudocode: ${code(definition.code(example))}`, '');
+  } else if (definition.effect !== 'read') {
     const label = definition.describe(example, null);
     const sentence = sentenceOf(definition, example, null);
     lines.push(
@@ -261,7 +266,7 @@ export function renderActionReference(definitions = ACTION_DEFINITIONS) {
   ];
   for (const group of groups) {
     lines.push(`## ${group}`, '');
-    for (const definition of all.filter(entry => entry.group === group)) lines.push(...actionSection(definition));
+    for (const definition of all.filter(entry => entry.group === group)) lines.push(...actionSection(definition, catalog));
   }
   while (lines.at(-1) === '') lines.pop();
   const text = `${lines.join('\n')}\n`;
@@ -273,9 +278,9 @@ export function renderActionReference(definitions = ACTION_DEFINITIONS) {
 }
 
 async function main(argv) {
-  const check = argv.includes('--check');
-  const outIndex = argv.indexOf('--out');
-  const target = outIndex >= 0 ? path.resolve(argv[outIndex + 1] ?? '') : actionReferencePath();
+  // Strict: an argument it does not know stops it, where a misspelt --check would write.
+  const { check, out } = parseArgs({ args: argv, options: { check: { type: 'boolean' }, out: { type: 'string' } } }).values;
+  const target = out === undefined ? actionReferencePath() : path.resolve(out);
   const text = renderActionReference();
   if (check) {
     const current = await readFile(target, 'utf8').catch(() => null);
@@ -292,6 +297,6 @@ async function main(argv) {
   console.log(`Wrote ${target}.`);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (wasStarted(import.meta)) {
   await main(process.argv.slice(2));
 }

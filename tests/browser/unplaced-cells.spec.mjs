@@ -18,12 +18,12 @@ import { pageRenderer, untilSame } from './helpers/settled-frame.mjs';
  * too (`prepareCellPicking`, which the cell info card asks for when the
  * browser is idle), and translucent fogged points overlap in that order. A
  * tree of the reference holds the hidden cells at the anchor and one of the
- * unplaced positions leaves them out, so their orders differ; source order is
- * the only one both frames share. The card is off, and each frame records
- * the order it was drawn in. With the card on, the reference can be drawn in a
- * lookup tree's order, the card's idle request having run after the positions
- * changed, and the second frame in source order (the frames then differ in
- * tens of thousands of pixels).
+ * unplaced positions leaves them out, so their orders differ; the order made
+ * without a tree, the cells by priority, is the only one both frames share.
+ * The card is off, and each frame records the order it was drawn in. With the
+ * card on, the reference can be drawn in a lookup tree's order, the card's
+ * idle request having run after the positions changed, and the second frame
+ * before its tree (the frames then differ in tens of thousands of pixels).
  */
 
 const POINT_COUNT = 1_000_000;
@@ -189,7 +189,7 @@ test('a 3D embedding that does not place 30% of 1M cells draws, picks and builds
   expect(drawn.lit).toBeGreaterThan(10_000);
   // Every input of the two frames is equal before any pixel is compared.
   const inputs = await page.evaluate(() => window.__frameInputs.slice(-2));
-  expect(inputs[0].drawOrder, 'the reference is drawn in source order').toBe('source');
+  expect(inputs[0].drawOrder, 'the reference is drawn before any tree').toMatch(/, 1 unit$/);
   expect(inputs[1], 'camera, level, cells drawn, draw order').toEqual(inputs[0]);
   // While the two frames differ both are drawn again, until they are the
   // same bytes or the suite's bound runs out (`untilSame`): a software renderer may
@@ -222,6 +222,7 @@ test('a 3D embedding that does not place 30% of 1M cells draws, picks and builds
   await settled(page);
   const adopted = await page.evaluate(() => window._cellucidViewer.debugRendererStatus());
   expect(adopted.drawOrderComplete, adopted.drawOrder).toBe(true);
+  expect(adopted.drawOrder, 'the tree\'s own order').not.toBe(inputs[0].drawOrder);
 
   // Picking over the whole view never finds an unplaced cell.
   const picks = await page.evaluate(() => {

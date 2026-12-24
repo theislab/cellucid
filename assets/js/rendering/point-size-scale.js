@@ -28,15 +28,27 @@
  *
  * ## Why a dataset gets a size rather than a constant
  *
- * One amount of ink is right for one number of cells. Total drawn area is
- * `cellCount * diameter^2`, so holding it roughly constant means the diameter
- * falls with the square root of the count: four times the cells, half the dot.
- * A single shipped default cannot be right for both a 3,696-cell trajectory and
- * an 18-million-cell atlas — at 0.75 the first is nearly invisible and the
- * second is a solid mass — so the default is derived instead of fixed.
+ * A dataset opens at the size whose discs, together, cover the data's area
+ * once (`STARTING_INK_SHARE`). The coverage is held, not the size: four times
+ * the cells, half the dot. A single shipped default cannot be right for both a
+ * 3,696-cell trajectory and an 18-million-cell atlas — at 0.75 the first is
+ * nearly invisible and the second is a solid mass — so the default is derived
+ * instead of fixed.
+ *
+ * Coverage is counted in the embedding's own space, which makes it the same
+ * on every screen and from every camera the dataset opens with: with
+ * perspective size scaling a point of size `p` is `p / 100` world units wide
+ * (`pointScaleFor`, rendering/point-sprite.js), and the positions are scaled
+ * so their longest axis spans [-1, 1] (`normalizePositions`,
+ * data/position-layout.js), a square of 4. A camera that frames the data
+ * closer enlarges the cells and the data's area alike.
+ *
+ * A view that shows a tissue of spots draws them as wide as the file says they
+ * are (`pointSizeSliderPositionForWidth`), so the tissue shows between them.
  */
 
 import { POINT_SPRITE_MAX_PX } from './point-sprite.js';
+import { ContractError } from '../utils/errors.js';
 
 /** The point size at slider position 0. The curve's anchor, not its minimum. */
 const POINT_SIZE_AT_SLIDER_ZERO = 0.25;
@@ -62,20 +74,28 @@ export const POINT_SIZE_SLIDER_MAXIMUM = 100;
 const POINT_SIZE_SLIDER_STEP = 0.5;
 
 /**
- * The cell count and size that fix the automatic curve.
- *
- * 100,000 cells at 1.5 gives a size of 0.75 for a dataset of around 400,000
- * cells, and scales in both directions from there.
+ * The data's area, in world units squared: positions are scaled so their
+ * longest axis spans [-1, 1] (`normalizePositions`, data/position-layout.js).
  */
-const POINT_SIZE_REFERENCE_CELLS = 100_000;
-const POINT_SIZE_REFERENCE_SIZE = 1.5;
+const DATA_SQUARE_AREA = 4;
+
+/** A point's perspective width in world units, per unit of point size (`pointScaleFor`). */
+const WORLD_WIDTH_PER_POINT_SIZE = 0.01;
+
+/**
+ * How many times the cells' discs, summed, cover the data's square at the
+ * size a dataset opens with: once, so a UMAP's clusters stand apart with the
+ * background between its cells, where more coverage merged them into one
+ * blob (developer docs 35_decisions_interface, Startup).
+ */
+const STARTING_INK_SHARE = 1;
 
 /**
  * The largest size the automatic curve may choose.
  *
- * Constant ink is the right law in the middle of the range and the wrong one at
- * the small end: it answers 43 pixels for a hundred and twenty cells, which is
- * arithmetically the same amount of ink and visually a field of overlapping
+ * Constant coverage is the right law in the middle of the range and the wrong
+ * one at the small end: it answers 20.6 for a hundred and twenty cells, which
+ * is arithmetically the same coverage and visually a field of overlapping
  * discs with the background hidden behind them. Past this size a point has
  * stopped being a mark for a cell and become a shape in its own right.
  *
@@ -83,10 +103,10 @@ const POINT_SIZE_REFERENCE_SIZE = 1.5;
  * `MAXIMUM_POINT_SIZE`, because a person asking for a 160-pixel point has a
  * reason and is looking at the result.
  *
- * The value is where the curve already is for the smallest dataset anyone
- * ships: 3,696 cells asks for 7.8. So no dataset of a few thousand cells or
- * more is affected by this bound at all — it only stops the toy end running
- * away.
+ * The curve reaches it at about 800 cells; the smallest dataset anyone ships
+ * (3,696 cells) asks for 3.7. So no dataset of a few thousand cells or more is
+ * affected by this bound at all — it only stops the toy end running away (120
+ * cells would ask for 20.6).
  */
 const MAXIMUM_AUTOMATIC_POINT_SIZE = 8;
 
@@ -94,7 +114,7 @@ const POINT_SIZE_SPAN = MAXIMUM_POINT_SIZE / POINT_SIZE_AT_SLIDER_ZERO;
 
 function requireFinite(value, label) {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
-    throw new TypeError(`${label} must be one finite number.`);
+    throw new ContractError('point-size-number', `${label} must be one finite number.`);
   }
   return value;
 }
@@ -123,10 +143,10 @@ export function sliderPositionToPointSize(position) {
 export function pointSizeToSliderPosition(size) {
   requireFinite(size, 'Point size');
   if (size < MINIMUM_POINT_SIZE || size > MAXIMUM_POINT_SIZE) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `Point size must be between ${formatPointSize(MINIMUM_POINT_SIZE)} `
       + `and ${MAXIMUM_POINT_SIZE}.`
-    );
+    ), { code: 'point-size-range' });
   }
   return (
     Math.log(size / POINT_SIZE_AT_SLIDER_ZERO) / Math.log(POINT_SIZE_SPAN)
@@ -153,6 +173,19 @@ export function formatPointSize(size) {
 }
 
 /**
+ * The slider position at which a point is `width` wide in the space a view
+ * draws, to the slider's nearest step and within its reach.
+ *
+ * @param {number} width
+ * @returns {number}
+ */
+export function pointSizeSliderPositionForWidth(width) {
+  if (!(requireFinite(width, 'The width of a spot') > 0)) throw new ContractError('point-size-number', 'The width of a spot must be positive.');
+  const size = Math.min(MAXIMUM_POINT_SIZE, Math.max(MINIMUM_POINT_SIZE, width / WORLD_WIDTH_PER_POINT_SIZE));
+  return Math.round(pointSizeToSliderPosition(size) / POINT_SIZE_SLIDER_STEP) * POINT_SIZE_SLIDER_STEP;
+}
+
+/**
  * The slider position a dataset of this many cells should open at.
  *
  * Snapped to the slider's own step, so the position published here is exactly
@@ -165,12 +198,14 @@ export function formatPointSize(size) {
  */
 export function pointSizeSliderPositionForCellCount(cellCount) {
   if (!Number.isSafeInteger(cellCount) || cellCount <= 0) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'Automatic point size requires one positive safe integer cell count.'
-    );
+    ), { code: 'cell-count' });
   }
-  const size = POINT_SIZE_REFERENCE_SIZE
-    * Math.sqrt(POINT_SIZE_REFERENCE_CELLS / cellCount);
+  // cellCount · π/4 · (size · WORLD_WIDTH_PER_POINT_SIZE)² = share · square.
+  const size = Math.sqrt(
+    (4 * STARTING_INK_SHARE * DATA_SQUARE_AREA) / (Math.PI * cellCount)
+  ) / WORLD_WIDTH_PER_POINT_SIZE;
   const reachable = Math.min(
     MAXIMUM_AUTOMATIC_POINT_SIZE,
     Math.max(MINIMUM_POINT_SIZE, size)

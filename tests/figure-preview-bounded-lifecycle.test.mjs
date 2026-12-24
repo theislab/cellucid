@@ -1,6 +1,7 @@
 /**
  * The figure preview's sampling: bounded at any cell count, exact at its
- * boundaries, fenced by epoch and certificate, and its crop mapping. What the
+ * boundaries, fenced by epoch and certificate, its crop mapping, and the
+ * drawings other threads make for it, each asked for once. What the
  * preview's interface does with it (reads the viewer's arrays in place, rests
  * while the camera moves, a frame moved by one pointer, its teardown) is
  * walked in `browser/figure-export.spec.mjs`.
@@ -13,6 +14,7 @@ import {
   createFigurePreviewEpochFence,
   mapFigurePreviewPointToPlot,
 } from '../assets/js/app/ui/modules/figure-export/figure-export-ui.js';
+import { createKeptDrawing } from '../assets/js/app/ui/modules/figure-export/utils/kept-drawing.js';
 import {
   reducePointsByDensity,
 } from '../assets/js/app/ui/modules/figure-export/utils/density-reducer.js';
@@ -30,6 +32,7 @@ function renderState({
 } = {}) {
   return {
     mvpMatrix: IDENTITY_MATRIX,
+    coveredLeft: 0,
     viewportHeight,
     viewportWidth,
   };
@@ -51,9 +54,7 @@ test('large-N preview reads and retains only bounded sampled ownership', () => {
   const maxScanPoints = 1_000;
   const targetCount = 100;
   const positionsOwner = new Float32Array(pointCount * 3);
-  const colorsOwner = new Uint8Array(pointCount * 4);
   const highlightOwner = new Uint8Array(pointCount);
-  colorsOwner.fill(255);
   highlightOwner.fill(255);
   const stride = Math.ceil(pointCount / maxScanPoints);
   for (
@@ -66,14 +67,12 @@ test('large-N preview reads and retains only bounded sampled ownership', () => {
   }
 
   const positionReads = { count: 0 };
-  const colorReads = { count: 0 };
   const highlightReads = { count: 0 };
   const sparseReads = { count: 0 };
   const positions = observeNumericReads(
     positionsOwner,
     positionReads
   );
-  const colors = observeNumericReads(colorsOwner, colorReads);
   const highlightArray = observeNumericReads(
     highlightOwner,
     highlightReads
@@ -93,7 +92,6 @@ test('large-N preview reads and retains only bounded sampled ownership', () => {
   const reduced = reducePointsByDensity({
     positions,
     dimension: 3,
-    colors,
     highlightArray,
     highlightedIndices: hugeSparseOwner,
     renderState: renderState(),
@@ -126,22 +124,19 @@ test('large-N preview reads and retains only bounded sampled ownership', () => {
     'H > target must not traverse the huge sparse highlight inventory'
   );
   assert.ok(positionReads.count < 10_000, positionReads.count);
-  assert.ok(colorReads.count < 10_000, colorReads.count);
   assert.ok(highlightReads.count < 10_000, highlightReads.count);
   assert.ok(
-    positionReads.count + colorReads.count + highlightReads.count <
-      25_000
+    positionReads.count + highlightReads.count <
+      15_000
   );
   for (const retained of Object.values(reduced)) {
     assert.notStrictEqual(retained, positions);
-    assert.notStrictEqual(retained, colors);
     assert.notStrictEqual(retained, highlightArray);
     assert.notStrictEqual(retained, hugeSparseOwner);
   }
   const retainedBytes = [
     reduced.x,
     reduced.y,
-    reduced.rgba,
     reduced.alpha,
     reduced.index,
     reduced.highlighted,
@@ -156,7 +151,6 @@ test('large-N preview reads and retains only bounded sampled ownership', () => {
   const sparseVisible = reducePointsByDensity({
     positions: positionsOwner,
     dimension: 3,
-    colors: colorsOwner,
     highlightArray: sparseHighlightArray,
     highlightedIndices: sparseHighlightIds,
     renderState: renderState(),
@@ -178,13 +172,10 @@ test('large-N preview reads and retains only bounded sampled ownership', () => {
 test('preview sampling consumes the exact cap just above its boundary', () => {
   const pointCount = 101;
   const positions = new Float32Array(pointCount * 3);
-  const colors = new Uint8Array(pointCount * 4);
-  colors.fill(255);
 
   const reduced = reducePointsByDensity({
     positions,
     dimension: 3,
-    colors,
     renderState: renderState(),
     targetCount: 10,
     maxScanPoints: 100,
@@ -199,21 +190,18 @@ test('preview sampling consumes the exact cap just above its boundary', () => {
     () => reducePointsByDensity({
       positions,
       dimension: 3,
-      colors,
       renderState: renderState(),
       targetCount: 10,
       maxScanPoints: 0,
     }),
-    /positive safe integer/i
+    { code: 'density-scan-points' }
   );
 });
 
 test('small sparse highlights preserve exact source positions and sampled ownership', () => {
   const pointCount = 100;
   const positions = new Float32Array(pointCount * 3);
-  const colors = new Uint8Array(pointCount * 4);
   const highlightArray = new Uint8Array(pointCount);
-  colors.fill(255);
   for (let pointIndex = 0; pointIndex < pointCount; pointIndex++) {
     positions[pointIndex * 3] =
       ((pointIndex % 10) + 0.5) / 5 - 1;
@@ -229,7 +217,6 @@ test('small sparse highlights preserve exact source positions and sampled owners
   const reduced = reducePointsByDensity({
     positions,
     dimension: 3,
-    colors,
     highlightArray,
     highlightedIndices,
     renderState: renderState(),
@@ -279,7 +266,6 @@ test('crop mapping subtracts its source origin exactly once', () => {
   const reduced = reducePointsByDensity({
     positions: Float32Array.from([0, 0, 0]),
     dimension: 3,
-    colors: Uint8Array.from([10, 20, 30, 255]),
     renderState: renderState(),
     targetCount: 1,
     crop: {
@@ -370,7 +356,6 @@ test('empty and fully cropped reductions publish deterministic empty owners', ()
   const empty = reducePointsByDensity({
     positions: new Float32Array(0),
     dimension: 3,
-    colors: new Uint8Array(0),
     renderState: renderState({
       viewportHeight: 80,
       viewportWidth: 120,
@@ -382,7 +367,6 @@ test('empty and fully cropped reductions publish deterministic empty owners', ()
       alpha: empty.alpha.length,
       highlighted: empty.highlighted.length,
       index: empty.index.length,
-      rgba: empty.rgba.length,
       x: empty.x.length,
       y: empty.y.length,
     },
@@ -390,7 +374,6 @@ test('empty and fully cropped reductions publish deterministic empty owners', ()
       alpha: 0,
       highlighted: 0,
       index: 0,
-      rgba: 0,
       x: 0,
       y: 0,
     }
@@ -403,7 +386,6 @@ test('empty and fully cropped reductions publish deterministic empty owners', ()
   const cropped = reducePointsByDensity({
     positions: Float32Array.from([-0.9, -0.9, 0]),
     dimension: 3,
-    colors: Uint8Array.from([255, 255, 255, 255]),
     renderState: renderState(),
     targetCount: 1,
     crop: {
@@ -420,4 +402,75 @@ test('empty and fully cropped reductions publish deterministic empty owners', ()
   assert.equal(cropped.candidateSourceCount, 1);
   assert.equal(cropped.viewportWidth, 40);
   assert.equal(cropped.viewportHeight, 40);
+});
+
+test('a drawing of the preview is asked for once, shown at every redraw, and asked again only when what it is of changes', async () => {
+  const asks = [];
+  const closed = [];
+  const failures = [];
+  let redraws = 0;
+  const kept = createKeptDrawing({
+    draw: (subject, request, signal) => new Promise((resolve, reject) => {
+      asks.push({ subject, request, signal, resolve, reject });
+    }),
+    close: drawing => closed.push(drawing),
+    onDrawn: () => { redraws += 1; },
+    onFailure: error => failures.push(error.message),
+  });
+  const landed = async (ask, drawing) => {
+    asks[ask].resolve(drawing);
+    await null;
+    await null;
+  };
+  const sample = {};
+  const of = (deviceWidth = 300, crop = null) => ({ settings: { crop }, size: { deviceWidth } });
+
+  // Redrawn while it is on its way and after it landed (each letter of a title): one ask.
+  assert.equal(kept.now(sample, of()), null);
+  assert.equal(kept.now(sample, of()), null);
+  assert.deepEqual(asks.map(ask => ask.request), [{ crop: null, deviceWidth: 300 }]);
+  await landed(0, 'first');
+  assert.equal(redraws, 1);
+  for (let letter = 0; letter < 5; letter++) assert.deepEqual(kept.now(sample, of()), { drawing: 'first', scaled: false });
+  assert.equal(asks.length, 1);
+
+  // Another size: the last drawing stands in, and one step replaced by the next is stopped and never shown.
+  assert.deepEqual(kept.now(sample, of(310)), { drawing: 'first', scaled: true });
+  assert.deepEqual(kept.now(sample, of(320)), { drawing: 'first', scaled: true });
+  assert.deepEqual(asks.map(ask => ask.signal.aborted), [false, true, false]);
+  await landed(1, 'late');
+  assert.deepEqual([closed, redraws], [['late'], 1]);
+  await landed(2, 'second');
+  assert.deepEqual([closed, redraws], [['late', 'first'], 2]);
+  assert.deepEqual(kept.now(sample, of(320)), { drawing: 'second', scaled: false });
+
+  // Another framing, or another sample: what is kept is of something else, and is not shown.
+  assert.equal(kept.now(sample, of(320, { x: 0.5 })), null);
+  // Back again before it lands: the kept one, and the ask is stopped.
+  assert.deepEqual(kept.now(sample, of(320)), { drawing: 'second', scaled: false });
+  assert.equal(asks[3].signal.aborted, true);
+  assert.equal(kept.now({}, of(320)), null);
+  assert.equal(asks.length, 5);
+
+  // One that failed is said once, with its reason kept, and no redraw asks for the same again; one of a stopped ask is
+  // nobody's failure.
+  const other = {};
+  assert.equal(kept.now(other, of(320)), null);
+  asks[3].reject(new Error('stopped'));
+  asks[5].reject(new Error('no canvas'));
+  await null;
+  await null;
+  assert.deepEqual(failures, ['no canvas']);
+  for (let letter = 0; letter < 5; letter++) assert.equal(kept.now(other, of(320)), null);
+  assert.deepEqual([asks.length, kept.failure()?.message], [6, 'no canvas']);
+  // Something it is of changed, or it was let go: asked again, and no failure until that one fails.
+  assert.equal(kept.now(other, of(300)), null);
+  assert.deepEqual([asks.length, kept.failure()], [7, null]);
+
+  // Let go: what is kept is closed, and what lands later is closed too.
+  kept.now(sample, of(330));
+  kept.release();
+  assert.deepEqual([closed, asks.at(-1).signal.aborted], [['late', 'first', 'second'], true]);
+  await landed(asks.length - 1, 'after');
+  assert.deepEqual([closed, redraws], [['late', 'first', 'second', 'after'], 2]);
 });

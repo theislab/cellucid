@@ -24,6 +24,9 @@ import {
 import {
   viewContextCoreMethods,
 } from '../assets/js/app/state/managers/view-context-core.js';
+import {
+  viewContextViewerSyncMethods,
+} from '../assets/js/app/state/managers/view-context-viewer-sync.js';
 import { residencyBudgetBytes } from '../assets/js/data/memory-budget.js';
 import {
   releaseInactiveFieldsOverBudget,
@@ -46,15 +49,15 @@ test('point transparency is exactly one byte a cell holding 0 or 1', () => {
   assert.strictEqual(requirePointTransparency(ok, 4, 'T'), ok);
   assert.throws(
     () => requirePointTransparency(Float32Array.from([0, 1, 1, 0]), 4, 'T'),
-    /T must be a Uint8Array with exactly 4 entries/
+    { code: 'visibility-mask-length' }
   );
   assert.throws(
     () => requirePointTransparency(Uint8Array.from([0, 1, 2, 0]), 4, 'T'),
-    /T entry 2 must be exactly 0 or 1/
+    { code: 'visibility-mask-value' }
   );
   assert.throws(
     () => requirePointTransparency(Uint8Array.from([0, 1]), 4, 'T'),
-    /exactly 4 entries/
+    { code: 'visibility-mask-length' }
   );
 });
 
@@ -127,6 +130,90 @@ test('every colors write is counted on the array written, a copy starting its ow
   assert.equal(colorArrayWrites(written), 1);
   writableColors(state);
   assert.equal(colorArrayWrites(written), 2);
+});
+
+test('the live viewer is given colors once, and again only when they were written or are another array', () => {
+  const given = [];
+  let refuses = false;
+  const state = Object.assign(twoViewState(), {
+    _isLiveView: () => true,
+    viewer: {
+      updateColors(colors) {
+        if (refuses) throw new Error('refused');
+        given.push(colors);
+      },
+    },
+  });
+  const push = () => viewContextViewerSyncMethods._pushColorsToViewer.call(state);
+  push();
+  // The view made active again, nothing changed.
+  push();
+  assert.deepEqual(given.map(colors => colors === state.colorsArray), [true]);
+  const written = writableColors(state);
+  push();
+  writableColors(state);
+  push();
+  push();
+  assert.deepEqual(given.slice(1).map(colors => colors === written), [true, true]);
+  state.colorsArray = new Uint8Array(written);
+  push();
+  assert.equal(given.length, 4, 'another array');
+  // What a refused upload left the viewer with is not known: sent again.
+  writableColors(state);
+  refuses = true;
+  assert.throws(push, /refused/);
+  refuses = false;
+  push();
+  assert.equal(given.length, 5);
+});
+
+test('each view\'s transparency is given to the viewer once, and again only when it was written or the view is a new one', () => {
+  const given = [];
+  let refuses = false;
+  const accepted = Uint8Array.from([1, 1]);
+  const state = Object.assign(twoViewState(), viewContextViewerSyncMethods, {
+    _isLiveView() { return this.activeViewId === 'live'; },
+    _updateActiveCategoryCounts() {},
+    emit() {},
+    viewer: {
+      updateTransparency: () => given.push('live'),
+      updateSnapshotAttributes(viewId, attributes) {
+        if (refuses) throw new Error('refused');
+        assert.deepEqual(Object.keys(attributes), ['transparency']);
+        given.push(viewId);
+      },
+      getViewTransparency: () => accepted,
+    },
+  });
+  const sentBy = act => { given.length = 0; act(); return [...given]; };
+  const visit = viewId => { state.activeViewId = viewId; state._pushTransparencyToViewer(); };
+  const round = () => { visit('snap_1'); visit('live'); };
+  assert.deepEqual(sentBy(round), ['snap_1', 'live']);
+  assert.deepEqual(sentBy(round), [], 'every view made active again, nothing changed');
+  // The live view's filter: written in place once the kept view has its own.
+  state.kept.categoryTransparency = Uint8Array.from([1, 1]);
+  writableTransparency(state)[0] = 0;
+  assert.deepEqual(sentBy(() => visit('live')), ['live']);
+  // A refused publication leaves what the viewer holds unknown.
+  state.categoryTransparency = state.kept.categoryTransparency;
+  refuses = true;
+  assert.throws(() => visit('snap_1'), /refused/);
+  refuses = false;
+  assert.deepEqual(sentBy(() => visit('snap_1')), ['snap_1']);
+  assert.deepEqual(sentBy(() => visit('snap_1')), []);
+  // The view removed, and another kept under its name.
+  state.activeViewId = 'live';
+  viewContextCoreMethods.removeView.call(state, 'snap_1');
+  assert.deepEqual(sentBy(() => visit('snap_1')), ['snap_1']);
+  // A view kept: the viewer made it from the configuration its context takes.
+  state.pointCount = 2;
+  state.viewContexts.set('snap_2', { id: 'snap_2', centroidPositions: null, centroidColors: null });
+  viewContextCoreMethods.applySnapshotConfigToView.call(state, 'snap_2', {
+    colors: state.colorsArray, transparency: state.categoryTransparency, centroidPositions: null, centroidColors: null,
+  });
+  assert.deepEqual(sentBy(() => visit('snap_2')), [], 'made active as it is kept');
+  writableTransparency(state)[1] = 0;
+  assert.deepEqual(sentBy(() => visit('snap_2')), ['snap_2'], 'and filtered since');
 });
 
 test('every transparency write moves the transparency epoch', () => {

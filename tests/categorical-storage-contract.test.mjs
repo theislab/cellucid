@@ -74,13 +74,13 @@ test('a declared code width must be one the format defines', () => {
   ]) {
     assert.throws(
       () => categoricalStorageForDtype(rejected, 'Field "label"'),
-      /Field "label" must use one of the exact categorical code widths uint8, uint16, uint32/,
+      { code: 'categorical-code-width' },
       `dtype ${String(rejected)} must be refused`
     );
   }
   assert.throws(
     () => categoricalStorageForDtype('uint8', ''),
-    /label must be a non-empty string/
+    { code: 'categorical-storage-label' }
   );
 });
 
@@ -99,12 +99,12 @@ test('the narrowest width that fits is chosen at the exact boundary', () => {
 
   assert.throws(
     () => categoricalStorageForCount(4_294_967_296, 'Field "label"'),
-    /Field "label" has 4,294,967,296 categories, but Cellucid supports at most 4,294,967,295/
+    { code: 'categorical-too-many-categories' }
   );
   for (const rejected of [-1, 1.5, NaN, Infinity, '3', null, undefined]) {
     assert.throws(
       () => requireCategoricalCategoryCount(rejected, 'Field "label"'),
-      /invalid category count/,
+      { code: 'categorical-category-count' },
       `count ${String(rejected)} must be refused`
     );
   }

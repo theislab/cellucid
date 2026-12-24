@@ -1,5 +1,5 @@
 /**
- * @fileoverview Proximity drag selection tool.
+ * @fileoverview The Within radius selection tool (a proximity drag).
  *
  * Tracks multi-step proximity selections with undo/redo and updates the preview
  * highlight during drags.
@@ -14,6 +14,7 @@ import {
   SELECTION_NOTICE,
   idleSelectionNoticeHtml,
   selectionNoticeHtml, combineHelpHtml } from './mode-copy.js';
+import { SELECTION_TOOLS } from '../../../../words/selection-tool-names.js';
 import { pushHistoryStep, selectionUnchanged } from './selection-state.js';
 import { viewerNeedsUiRetirement } from '../../core/viewer-lifecycle.js';
 import {
@@ -42,6 +43,7 @@ import {
 import { formatCountOf } from '../../../../utils/format-units.js';
 import { requireExactKeys } from '../../../../utils/exact-record.js';
 import { createSelectionConfirmer } from './highlight-actions.js';
+import { throwCombined } from '../../../../utils/errors.js';
 
 /**
  * @param {object} options
@@ -132,8 +134,8 @@ export function initProximitySelection(options) {
 
     void confirmer.confirm({
       tool: 'proximity',
-      // Named by the tool (the list shows its count); a second on the page is `Proximity 2`.
-      label: 'Proximity',
+      // Named by the tool (the list shows its count); a second on the page is `Within radius 2`.
+      label: SELECTION_TOOLS.proximity.name,
       cellIndices: proximityEvent.cellIndices
     });
 
@@ -396,7 +398,7 @@ export function initProximitySelection(options) {
     const noticeHtml = selectionNoticeHtml(notice);
     if (!stepEvent || (stepEvent.step === 0 && !stepEvent.keepControls)) {
       publishToolHint(documentOwner, HIGHLIGHT_MODE_COPY.proximity);
-      highlightModeDescriptionEl.innerHTML = idleSelectionNoticeHtml(notice);
+      highlightModeDescriptionEl.innerHTML = idleSelectionNoticeHtml('proximity', notice);
       removeStepControls(
         documentOwner,
         'proximity',
@@ -489,14 +491,7 @@ export function initProximitySelection(options) {
       destructionPromise = Promise.allSettled(
         [...pendingDeliveries]
       ).then(() => {
-        const exactFailures = [...new Set(failures)];
-        if (exactFailures.length === 1) throw exactFailures[0];
-        if (exactFailures.length > 1) {
-          throw new AggregateError(
-            exactFailures,
-            'Proximity selection failed to release every owned resource.'
-          );
-        }
+        throwCombined(failures, 'Proximity selection failed to release every owned resource.');
       });
       return destructionPromise;
     }

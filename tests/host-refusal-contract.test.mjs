@@ -54,7 +54,7 @@ async function refusalOf(url) {
 test('a missing file says so, with its status under Details', async t => {
   serve(t, () => new Response('not here', { status: 404 }));
   const error = await refusalOf('https://files.example/missing.h5ad');
-  assert.equal(error.code, 'NOT_FOUND');
+  assert.equal(error.code, 'host-no-such-file');
   assert.equal(error.message, 'missing.h5ad was not found at files.example (HTTP 404, not found): the link or record does not ' +
     'exist, or it moved. Check the link, or ask its owner.');
   assert.equal(error.details.hostFault.kind, 'missing');
@@ -65,7 +65,7 @@ test('a missing file says so, with its status under Details', async t => {
 test('a refused file is private or its link expired, never "not found"', async t => {
   serve(t, () => new Response('<Error><Code>AccessDenied</Code></Error>', { status: 403 }));
   const error = await refusalOf('https://bucket.private.example/data.h5ad');
-  assert.equal(error.code, 'PERMISSION_DENIED');
+  assert.equal(error.code, 'host-refused');
   assert.equal(
     error.message,
     'bucket.private.example refused data.h5ad (HTTP 403, forbidden): it is private or deleted, or the link has ' +
@@ -85,7 +85,7 @@ test('a host that refuses after answering this site before is refusing this netw
   await describe('https://busy.example/first.h5ad');
   refusing = true;
   const error = await refusalOf('https://busy.example/second.h5ad');
-  assert.equal(error.code, 'NETWORK_ERROR');
+  assert.equal(error.code, 'host-refusing');
   assert.equal(
     error.message,
     'busy.example is refusing requests from this network for now (HTTP 403, forbidden) for second.h5ad, which it ' +
@@ -109,7 +109,7 @@ test('a sign-in asked for (401) is the link\'s permissions, even from a host tha
   await describe('https://mixed.example/public/first.h5ad');
   signIn = true;
   const error = await refusalOf('https://mixed.example/private/second.h5ad');
-  assert.equal(error.code, 'PERMISSION_DENIED');
+  assert.equal(error.code, 'host-refused');
   assert.equal(
     error.message,
     'mixed.example refused second.h5ad (HTTP 401, not signed in): it is private or deleted, or the link has expired. ' +
@@ -132,7 +132,7 @@ test('a host that lets this site read one file and not another says so; one that
   });
   await describe('https://folders.example/shared/first.h5ad');
   const cors = await refusalOf('https://folders.example/plain/second.h5ad');
-  assert.equal(cors.code, 'PERMISSION_DENIED');
+  assert.equal(cors.code, 'host-file-no-cors');
   assert.equal(
     cors.message,
     'folders.example does not let other websites read second.h5ad, though it lets them read other files of its, so ' +
@@ -153,7 +153,7 @@ test('a host that answers but lets no other website read it is told from one tha
     throw new TypeError('Failed to fetch');
   });
   const cors = await refusalOf('https://lab.example/atlas.h5ad');
-  assert.equal(cors.code, 'PERMISSION_DENIED');
+  assert.equal(cors.code, 'host-no-cors');
   assert.equal(
     cors.message,
     'lab.example does not let other websites read its files, so this site cannot read atlas.h5ad. ' +
@@ -173,7 +173,7 @@ test('a host that cannot be reached says to check the address and the connection
     throw new TypeError('Failed to fetch');
   });
   const error = await refusalOf('https://nonexistent-host-cellucid.invalid/a.h5ad');
-  assert.equal(error.code, 'NETWORK_ERROR');
+  assert.equal(error.code, 'host-unreachable');
   assert.equal(
     error.message,
     'nonexistent-host-cellucid.invalid could not be reached. Check the address and your connection, then try again.'
@@ -218,7 +218,7 @@ test('a page whose embedder policy refuses an answer it does not read cannot tel
   // cause is claimed, and the file's own way on is offered beside the address.
   servedAt('/require-corp/');
   const untold = await refusalOf('https://lab.example/atlas.h5ad');
-  assert.equal(untold.code, 'NETWORK_ERROR');
+  assert.equal(untold.code, 'host-unreachable-or-no-cors');
   assert.equal(untold.message.endsWith(nextStep), true);
   assert.match(untold.message, /^lab\.example /);
   // The page's policy was asked for after the probe failed, once, without reading the page.
@@ -229,7 +229,7 @@ test('a page whose embedder policy refuses an answer it does not read cannot tel
   assert.equal(policyRequests().length, 1);
   // A probe that is answered says what it says on any page, and the policy is not asked for.
   const cors = await refusalOf('https://marked.example/atlas.h5ad');
-  assert.equal(cors.code, 'PERMISSION_DENIED');
+  assert.equal(cors.code, 'host-no-cors');
   assert.equal(cors.message.endsWith(nextStep), true);
   assert.equal(policyRequests().length, 1);
 
@@ -262,7 +262,7 @@ test('a page whose embedder policy refuses an answer it does not read cannot tel
   unreachable.push(await refusalOf('https://lab.example/atlas.h5ad'));
   assert.equal(policyRequests().length, askedBefore);
   for (const error of unreachable) {
-    assert.equal(error.code, 'NETWORK_ERROR');
+    assert.equal(error.code, 'host-unreachable');
     assert.equal(error.message, unreachable[0].message);
     assert.equal(error.message.includes(nextStep), false);
     assert.notEqual(error.message, untold.message);
@@ -285,7 +285,7 @@ test('a host that answered before and gives no answer while this computer is off
   // A dataset switched to after going offline is not said to be refused
   // "for now, as hosts do … after many requests".
   const error = await refusalOf('https://catalog.example/second.zarr.zip');
-  assert.equal(error.code, 'NETWORK_ERROR');
+  assert.equal(error.code, 'host-offline');
   assert.equal(error.message, 'This computer is offline, so second.zarr.zip cannot be read from catalog.example: the ' +
     'connection on this side, not catalog.example or Cellucid. Connect, then try again.');
   assert.equal(error.details.hostFault.kind, 'offline');
@@ -312,7 +312,7 @@ test('a store folder whose first read gets no readable answer is said as a file 
     throw new TypeError('Failed to fetch');
   });
   const error = await unreadableAtHost({ url, name: 'atlas.zarr', format: folderFormatOfName('atlas.zarr'), error: rebuilt });
-  assert.equal(error.code, 'PERMISSION_DENIED');
+  assert.equal(error.code, 'host-no-cors');
   // A folder is downloaded and opened as one.
   assert.equal(error.message, 'nocors-store.example does not let other websites read its files, so this site cannot read atlas.zarr. ' +
     'Download the folder and open it from your computer (Open… › Folder…).');
@@ -324,7 +324,7 @@ test('a host that stops sending, or never answers, within the read\'s patience i
   const url = 'https://slow.example/atlas.h5ad';
   const body = await unreadableAtHost({ url, name: 'atlas.h5ad', format: null,
     error: new ByteSourceError(BYTE_SOURCE_FAILURES.STALLED, `${url}: no more bytes for 3.0 s.`, { url, phase: 'body', silentMs: 3000 }) });
-  assert.equal(body.code, 'NETWORK_ERROR');
+  assert.equal(body.code, 'host-no-answer');
   assert.equal(body.message, 'slow.example started sending atlas.h5ad and stopped (no more bytes for 3.0 s), also when asked again: ' +
     'the host, or the connection to it, is failing or very slow. Try again later.');
   const answer = await unreadableAtHost({ url, name: 'atlas.h5ad', format: null,

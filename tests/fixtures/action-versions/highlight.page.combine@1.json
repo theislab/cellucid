@@ -1,14 +1,4 @@
 {
-  "examples": [
-    {
-      "name": "Page 1",
-      "operation": "intersection",
-      "pages": [
-        "Page 1",
-        "Page 11"
-      ]
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

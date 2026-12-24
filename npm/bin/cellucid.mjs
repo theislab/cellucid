@@ -10,7 +10,7 @@
 import { app, docs, python, r, repository } from "../index.mjs";
 
 const message = `
-Cellucid — see every cell. Query any gene. Explore in 2D and 3D.
+Cellucid: explore and analyze single-cell data in your browser.
 
 This npm package is a name reservation, released under the same version as
 each Cellucid release. Cellucid is not published as a JavaScript library yet;

@@ -35,7 +35,7 @@ export class TabSecretError extends Error {
 function storageOf(storage) {
   if (storage !== undefined) return storage;
   const kept = webStorage('localStorage');
-  if (kept === null) throw new TabSecretError(new Error('This browser keeps no localStorage for this site.'));
+  if (kept === null) throw new TabSecretError(Object.assign(new Error('This browser keeps no localStorage for this site.'), { code: 'local-storage-unavailable' }));
   return kept;
 }
 

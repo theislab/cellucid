@@ -46,19 +46,19 @@ test('connectivity takes the level of detail through the one shared LodMembershi
   // A record carrying more fields than the contract names still passes.
   const extra = Object.freeze({ ...rank, ownerNote: 'kept' });
   assert.equal(requireLodMembership(extra, owner), extra);
-  assert.throws(() => requireLodMembership({ ...tree }, owner), /frozen/);
+  assert.throws(() => requireLodMembership({ ...tree }, owner), { code: 'render-lod-membership' });
   assert.throws(
     () => requireLodMembership(Object.freeze({ ...tree, admissionLevels: Uint8Array.from([0, 1]) }), owner),
-    /one byte a cell/
+    { code: 'render-lod-admission' }
   );
-  assert.throws(() => requireLodMembership(Object.freeze({ ...tree, dimensionLevel: 3 }), owner), /in 3D/);
-  assert.throws(() => requireLodMembership(Object.freeze({ ...tree, generationToken: null }), owner), /generationToken/);
-  assert.throws(() => requireLodMembership(Object.freeze({ ...tree, generationToken: 1 }), owner), /generationToken/);
-  assert.throws(() => requireLodMembership(Object.freeze({ ...tree, lodLevel: 0xff }), owner), /reduced level/);
-  assert.throws(() => requireLodMembership(Object.freeze({ ...rank, count: 4 }), owner), /reduced level/);
+  assert.throws(() => requireLodMembership(Object.freeze({ ...tree, dimensionLevel: 3 }), owner), { code: 'render-lod-membership-shape' });
+  assert.throws(() => requireLodMembership(Object.freeze({ ...tree, generationToken: null }), owner), { code: 'render-lod-generation' });
+  assert.throws(() => requireLodMembership(Object.freeze({ ...tree, generationToken: 1 }), owner), { code: 'render-lod-generation' });
+  assert.throws(() => requireLodMembership(Object.freeze({ ...tree, lodLevel: 0xff }), owner), { code: 'render-lod-reduced-level' });
+  assert.throws(() => requireLodMembership(Object.freeze({ ...rank, count: 4 }), owner), { code: 'render-lod-reduced-level' });
   assert.throws(
     () => requireLodMembership(Object.freeze({ ...rank, indices: Uint32Array.of(0) }), owner),
-    /indices/
+    { code: 'render-lod-indices' }
   );
 });
 

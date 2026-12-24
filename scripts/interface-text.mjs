@@ -10,7 +10,7 @@
  *
  * The interface's text is every string literal of the app's code (comments
  * aside), the shipped pages' text and attributes, and the stylesheets'
- * `content` values; the font is every face of the interface family declared
+ * `content` values ({@link interfaceTexts}); the font is every face of the interface family declared
  * in `assets/css/base/_fonts.css`, read from its file's character map.
  * `tests/interface-font-coverage-contract.test.mjs` compares the two, and
  * `scripts/build-font-symbols.mjs` makes the face that holds the characters
@@ -218,52 +218,69 @@ function walk(directory, keep, into) {
 }
 
 /**
- * Every character the interface writes, each with the first places that
- * write it (`file:line`, from the repository's root): the app's string
- * literals (a template's text parts included, comments not), the shipped
- * pages' markup outside comments and scripts, and the stylesheets'
- * `content` values. Control characters and line breaks are not drawn.
+ * Every text of the interface, with the place that writes it (`file:line`,
+ * from the repository's root): the app's string literals (a template's text
+ * parts included, comments not), the shipped pages' markup outside comments
+ * and scripts, line by line, and the stylesheets' `content` values. Of the
+ * app's modules only those whose source matches `holding` are read.
+ *
+ * @param {string} rootDir
+ * @param {RegExp} holding
+ * @returns {Generator<{text: string, place: string}>}
+ */
+export function* interfaceTexts(rootDir, holding) {
+  const ts = createRequire(path.join(rootDir, 'package.json'))('typescript');
+  const relative = file => path.relative(rootDir, file).split(path.sep).join('/');
+  for (const file of walk(path.join(rootDir, 'assets', 'js'), name => name.endsWith('.js'), [])) {
+    const source = readFileSync(file, 'utf8');
+    if (!holding.test(source)) continue;
+    const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+    const nodes = [tree];
+    while (nodes.length > 0) {
+      const node = nodes.pop();
+      if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node)
+        || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
+        yield { text: node.text, place: `${relative(file)}:${tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1}` };
+      }
+      ts.forEachChild(node, child => { nodes.push(child); });
+    }
+  }
+  for (const page of SHIPPED_PAGES) {
+    const markup = readFileSync(path.join(rootDir, ...page.split('/')), 'utf8')
+      .replace(/<!--[\s\S]*?-->|<script\b[\s\S]*?<\/script>/g, match => match.replace(/[^\n]/g, ' '));
+    for (const [index, line] of markup.split('\n').entries()) {
+      yield { text: line.replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16))), place: `${page}:${index + 1}` };
+    }
+  }
+  for (const file of walk(path.join(rootDir, 'assets', 'css'), name => name.endsWith('.css'), [])) {
+    const css = readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, match => match.replace(/[^\n]/g, ' '));
+    for (const match of css.matchAll(/(?<![\w-])content\s*:\s*([^;}]+)/g)) {
+      yield {
+        text: match[1].replace(/\\([0-9a-f]{1,6})\s?/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16))),
+        place: `${relative(file)}:${css.slice(0, match.index).split('\n').length}`,
+      };
+    }
+  }
+}
+
+/**
+ * Every character the interface writes ({@link interfaceTexts}), each with
+ * the first places that write it. Control characters and line breaks are not
+ * drawn.
  *
  * @param {string} rootDir
  * @returns {Map<number, string[]>}
  */
 export function interfaceCharacters(rootDir) {
-  const ts = createRequire(path.join(rootDir, 'package.json'))('typescript');
   /** @type {Map<number, string[]>} */
   const written = new Map();
-  const note = (text, place) => {
+  for (const { text, place } of interfaceTexts(rootDir, /[^\x00-\x7f]|\\u|\\x/)) {
     for (const character of text) {
       const code = character.codePointAt(0);
       if (code < 0x80 || !isDrawn(code)) continue;
       const places = written.get(code) ?? [];
       if (places.length < 5 && !places.includes(place)) places.push(place);
       written.set(code, places);
-    }
-  };
-  const relative = file => path.relative(rootDir, file).split(path.sep).join('/');
-  for (const file of walk(path.join(rootDir, 'assets', 'js'), name => name.endsWith('.js'), [])) {
-    const source = readFileSync(file, 'utf8');
-    if (!/[^\x00-\x7f]|\\u|\\x/.test(source)) continue;
-    const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
-    const visit = node => {
-      if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node)
-        || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
-        note(node.text, `${relative(file)}:${tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1}`);
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(tree);
-  }
-  for (const page of SHIPPED_PAGES) {
-    const markup = readFileSync(path.join(rootDir, ...page.split('/')), 'utf8')
-      .replace(/<!--[\s\S]*?-->|<script\b[\s\S]*?<\/script>/g, match => match.replace(/[^\n]/g, ' '));
-    markup.split('\n').forEach((line, index) => note(line.replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16))), `${page}:${index + 1}`));
-  }
-  for (const file of walk(path.join(rootDir, 'assets', 'css'), name => name.endsWith('.css'), [])) {
-    const css = readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, match => match.replace(/[^\n]/g, ' '));
-    for (const match of css.matchAll(/(?<![\w-])content\s*:\s*([^;}]+)/g)) {
-      const value = match[1].replace(/\\([0-9a-f]{1,6})\s?/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)));
-      note(value, `${relative(file)}:${css.slice(0, match.index).split('\n').length}`);
     }
   }
   return written;

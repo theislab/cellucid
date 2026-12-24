@@ -6,19 +6,12 @@
  * These helpers publish, retire, and reconcile those owners as one operation.
  */
 
-function requireMethod(owner, methodName, label) {
-  if (
-    owner === null ||
-    typeof owner !== 'object' ||
-    typeof owner[methodName] !== 'function'
-  ) {
-    throw new TypeError(`${label} must provide ${methodName}().`);
-  }
-}
+import { ContractError } from '../utils/errors.js';
+import { requireMethod } from '../utils/exact-record.js';
 
 function requireViewId(value, label) {
   if (typeof value !== 'string' || value.trim().length === 0) {
-    throw new TypeError(`${label} must be a non-empty string.`);
+    throw new ContractError('view-keep-text', `${label} must be a non-empty string.`);
   }
   return value;
 }
@@ -26,13 +19,13 @@ function requireViewId(value, label) {
 function requireSnapshotInventory(viewer) {
   const snapshots = viewer.getSnapshotViews();
   if (!Array.isArray(snapshots)) {
-    throw new TypeError('Viewer snapshot inventory must be an array.');
+    throw new ContractError('view-keep-inventory', 'Viewer snapshot inventory must be an array.');
   }
   const ids = new Set();
   for (const snapshot of snapshots) {
     const id = requireViewId(snapshot?.id, 'Viewer snapshot id');
     if (ids.has(id)) {
-      throw new TypeError(`Viewer published duplicate snapshot id "${id}".`);
+      throw new ContractError('view-keep-twice', `Viewer published duplicate snapshot id "${id}".`);
     }
     ids.add(id);
   }
@@ -127,7 +120,7 @@ export function publishSnapshotView({ state, viewer, config }) {
     typeof config !== 'object' ||
     Array.isArray(config)
   ) {
-    throw new TypeError(
+    throw new ContractError('view-keep-options',
       'Snapshot application publication requires one configuration object.'
     );
   }
@@ -139,13 +132,13 @@ export function publishSnapshotView({ state, viewer, config }) {
   // Keep view is unavailable while the live view shows no layout
   // (`app/compute/no-embedding.js`): a kept view always shows one.
   if (sourceDimension === null) {
-    throw new Error(`View "${sourceViewId}" shows no layout: it cannot be kept.`);
+    throw Object.assign(new Error(`View "${sourceViewId}" shows no layout: it cannot be kept.`), { code: 'view-keep-no-layout' });
   }
   if (config.dimensionLevel !== sourceDimension) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Snapshot dimension ${String(config.dimensionLevel)} does not match ` +
       `source view "${sourceViewId}" dimension ${sourceDimension}.`
-    );
+    ), { code: 'view-keep-dimension-differs' });
   }
   const beforeIds = new Set(snapshotIds(viewer));
   let createdId = null;
@@ -157,29 +150,29 @@ export function publishSnapshotView({ state, viewer, config }) {
       typeof created !== 'object' ||
       Array.isArray(created)
     ) {
-      throw new TypeError(
+      throw new ContractError('view-keep-record',
         'Viewer snapshot creation must return one identity record.'
       );
     }
     createdId = requireViewId(created.id, 'Created snapshot id');
     if (beforeIds.has(createdId)) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Viewer reused existing snapshot identity "${createdId}".`
-      );
+      ), { code: 'view-keep-id-reused' });
     }
     if (created.label !== config.label) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Viewer changed the exact snapshot label during publication.'
-      );
+      ), { code: 'view-keep-label-changed' });
     }
     const after = requireSnapshotInventory(viewer);
     if (
       after.length !== beforeIds.size + 1 ||
       !after.some(snapshot => snapshot.id === createdId)
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Viewer did not publish exactly one snapshot "${createdId}".`
-      );
+      ), { code: 'view-keep-not-one' });
     }
 
     state.createViewFromSource(sourceViewId, createdId);
@@ -206,18 +199,18 @@ export function publishSnapshotView({ state, viewer, config }) {
       dimensionManager.getViewDimension(createdId) !==
       config.dimensionLevel
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Dimension owner published the wrong dimension for snapshot "${createdId}".`
-      );
+      ), { code: 'view-keep-dimension-published' });
     }
     // The kept view shows the source's layout, which the viewer copied too.
     if (
       viewer.getViewLayoutKey(createdId) !==
       dimensionManager.getViewLayout(createdId)
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Viewer and dimension owner disagree on the layout of snapshot "${createdId}".`
-      );
+      ), { code: 'view-keep-layout-differs' });
     }
     state.syncSnapshotContexts(after.map(snapshot => snapshot.id));
     return created;
@@ -265,9 +258,9 @@ export function publishSnapshotView({ state, viewer, config }) {
       survivingIdSet.has(createdId)
     ) {
       cleanupFailures.push(
-        new Error(
+        Object.assign(new Error(
           `Snapshot "${createdId}" remains published after rollback.`
-        )
+        ), { code: 'view-keep-rollback' })
       );
     }
     if (survivingInventoryRead) {
@@ -286,7 +279,7 @@ export function retireSnapshotView({ state, viewer, snapshotId }) {
   const exactId = requireViewId(snapshotId, 'Retired snapshot id');
   const before = requireSnapshotInventory(viewer);
   if (!before.some(snapshot => snapshot.id === exactId)) {
-    throw new RangeError(`Snapshot "${exactId}" does not exist.`);
+    throw Object.assign(new RangeError(`Snapshot "${exactId}" does not exist.`), { code: 'view-not-kept' });
   }
 
   let retirementError = null;
@@ -330,7 +323,7 @@ export function retireSnapshotView({ state, viewer, snapshotId }) {
     );
   }
   if (after.some(snapshot => snapshot.id === exactId)) {
-    throw new Error(`Viewer did not remove snapshot "${exactId}".`);
+    throw Object.assign(new Error(`Viewer did not remove snapshot "${exactId}".`), { code: 'view-not-removed' });
   }
   return after;
 }
@@ -385,9 +378,9 @@ export function clearPublishedSnapshotViews({ state, viewer }) {
     );
   }
   if (after.length !== 0) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Viewer retained ${after.length} snapshot(s) after clearSnapshotViews().`
-    );
+    ), { code: 'views-not-cleared' });
   }
   return after;
 }

@@ -5,7 +5,8 @@
  * Recently deleted, notes and bookmarks, turns and their
  * binding, provenance, search, the paged read and the
  * summary, replay with versions and a name mapping, branch without a step,
- * applying a branch here, verify, revert, and loading beside.
+ * applying a branch here, verify, revert, loading beside, and a load's
+ * order (its histories shown before heavy work its head finds).
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,23 +14,29 @@ import assert from 'node:assert/strict';
 import { createActionCatalog, defineAction } from '../assets/js/app/actions/catalog.js';
 import { ActionRefused, createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { createDomainRegistry } from '../assets/js/app/actions/domains.js';
-import { historyActions } from '../assets/js/app/actions/definitions/history.js';
-import { createHistory } from '../assets/js/app/history/history.js';
-import { validateHistory } from '../assets/js/app/history/model.js';
+import { HISTORY_SUMMARY_DELETED, historyActions } from '../assets/js/app/actions/definitions/history.js';
+import { createHistoryController } from '../assets/js/app/history/history.js';
+import { validateHistories } from '../assets/js/app/history/model.js';
 import { mappingWith, mapParams, replayPlanOf } from '../assets/js/app/history/replay.js';
 import { pathTo, valuesAt } from '../assets/js/app/history/tree.js';
 import { turnUndoPlan } from '../assets/js/app/history/turns.js';
 import { CATEGORY_FIELD, CATEGORY_LABEL } from '../assets/js/app/actions/definitions/params.js';
 import { schemaProblem } from '../assets/js/app/actions/schema.js';
 import { plainSentence } from '../assets/js/app/actions/targets/names.js';
+import { cancelled } from '../assets/js/utils/abort.js';
 
 const KEYS = { filters: 'a', colors: 'b', analysis: 'c', camera: 'cam', layout: 'theme' };
 
-function fakePage() {
+/** `restoring(id, value, options)`: what a domain's restore does first (heavy work it asks for, as a computed result made again). */
+function fakePage({ restoring = null } = {}) {
   const state = { a: 0, b: 0, c: 0, cam: 0, theme: 'light' };
   const domains = createDomainRegistry();
   for (const [id, key] of Object.entries(KEYS)) {
-    domains.provide(id, { capture: () => state[key], restore: value => { state[key] = value; }, describe: (x, y) => [`${x} → ${y}`] });
+    const restore = restoring === null ? value => { state[key] = value; } : async (value, options) => {
+      await restoring(id, value, options);
+      state[key] = value;
+    };
+    domains.provide(id, { capture: () => state[key], restore, describe: (x, y) => [`${x} → ${y}`] });
   }
   for (const id of domains.missing()) domains.provide(id, { capture: () => null, restore: () => {} });
   return { state, domains };
@@ -43,7 +50,7 @@ const definitions = [
   defineAction({ type: 'c.derive', title: 'Derive c', summary: 'c from a and b.', group: 'T', params: none, touches: ['analysis'], reads: ['filters', 'colors'], effect: 'state', describe: () => 'c = 10a + b', code: () => 'derive()' }),
   defineAction({ type: 'cam.set', title: 'Camera', summary: 'Camera.', group: 'T', params: number, touches: ['camera'], reads: [], effect: 'view', coalesce: () => 'cam', describe: p => `cam ${p.v}`, code: p => `cam(${p.v})` }),
   defineAction({
-    type: 'a.add', title: 'Add to a', summary: 'a + by.', group: 'T', version: 2, upgrade: { 1: params => ({ by: params.amount }) },
+    type: 'a.add', title: 'Add to a', summary: 'a + by.', group: 'T', version: 2,
     params: { type: 'object', additionalProperties: false, required: ['by'], properties: { by: { type: 'integer' } } },
     touches: ['filters'], reads: [], effect: 'state', describe: p => `a + ${p.by}`, code: p => `add(${p.by})`,
   }),
@@ -69,14 +76,14 @@ function providePick(dispatcher, page, categories) {
   });
 }
 
-function trackerId(n) {
+function historyId(n) {
   return `t-00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 }
 
-let trackers = 0;
+let histories = 0;
 
-async function makePage({ offDomains = () => [] } = {}) {
-  const page = fakePage();
+async function makePage({ offDomains = () => [], restoring = null } = {}) {
+  const page = fakePage({ restoring });
   const dispatcher = createActionDispatcher({ catalog: createActionCatalog([...definitions, ...historyActions]) });
   dispatcher.provide('a.set', ({ v }) => { page.state.a = v; });
   dispatcher.provide('a.add', ({ by }) => { page.state.a += by; });
@@ -84,11 +91,11 @@ async function makePage({ offDomains = () => [] } = {}) {
   dispatcher.provide('c.derive', () => { page.state.c = page.state.a * 10 + page.state.b; });
   dispatcher.provide('cam.set', ({ v }) => { page.state.cam = v; });
   let t = 0;
-  const history = createHistory({
+  const history = createHistoryController({
     dispatcher, domains: page.domains, dataset: { id: 'd1', name: 'Demo', cellOrder: null },
-    newTrackerId: () => trackerId(++trackers), now: () => ++t * 1000, offDomains,
+    newHistoryId: () => historyId(++histories), now: () => ++t * 1000, offDomains,
   });
-  await history.startTracker();
+  await history.startHistory();
   // Every history action answers exactly as its catalog result says.
   const act = async (type, params = {}, meta = {}) => {
     const { outcome } = await dispatcher.dispatch(type, params, meta);
@@ -101,7 +108,7 @@ async function makePage({ offDomains = () => [] } = {}) {
 }
 
 function valid(history) {
-  return validateHistory(history.snapshot());
+  return validateHistories(history.snapshot());
 }
 
 // ---------------------------------------------------------------------------
@@ -116,7 +123,7 @@ test('paused: changes apply without a step; resuming adds one squashed step for 
   assert.equal(page.state.a, 5, 'a change while paused still applies');
   assert.equal(history.active.steps.size, 2, 'and makes no step');
   assert.deepEqual(history.pausedChanges().domains.sort(), ['colors', 'filters']);
-  assert.ok(history.active.paused.draft !== null, 'the draft is kept on the tracker (the autosave writes it)');
+  assert.ok(history.active.paused.draft !== null, 'the draft is kept on the history (the autosave writes it)');
   const resumed = await act('history.recording.resume');
   const squashed = history.active.steps.get(resumed.squashed);
   assert.equal(squashed.kind, 'squashed');
@@ -226,8 +233,8 @@ test('groups: a named run of whole steps, renamed, extended and removed, each un
   const s3 = await step('c.derive');
   const made = await act('history.group.create', { from: s1.id, to: s2.id, name: 'QC' });
   assert.equal(made.steps, 2);
-  await assert.rejects(act('history.group.create', { from: s2.id, to: s3.id, name: 'Other' }), error => error.code === 'in-group');
-  await assert.rejects(act('history.group.create', { from: s3.id, to: s3.id, name: 'qc' }), error => error.code === 'name-taken');
+  await assert.rejects(act('history.group.create', { from: s2.id, to: s3.id, name: 'Other' }), error => error.code === 'step-in-group');
+  await assert.rejects(act('history.group.create', { from: s3.id, to: s3.id, name: 'qc' }), error => error.code === 'step-group-name-taken');
   await act('history.group.extend', { group: 'QC', to: s3.id });
   assert.equal(history.active.steps.get(s3.id).group, made.group.id);
   const entry = history.active.journal.at(-1);
@@ -239,13 +246,49 @@ test('groups: a named run of whole steps, renamed, extended and removed, each un
   valid(history);
 });
 
+test('undo and redo take the steps one press did together, and those of a group a person made one by one', async () => {
+  const { history, act, step } = await makePage();
+  const s1 = await step('a.set', { v: 1 });
+  const s2 = await step('b.inc');
+  const s3 = await step('c.derive');
+  const s4 = await step('a.set', { v: 2 });
+  const shown = () => history.active.headId;
+  const walk = async (move, times) => {
+    const out = [];
+    for (let i = 0; i < times; i++) {
+      await history[move]();
+      out.push(shown());
+    }
+    return out;
+  };
+  const pressed = await act('history.group.create', { from: s2.id, to: s3.id, name: 'Hide', as_one: true });
+  assert.deepEqual(await walk('undo', 3), [s3.id, s1.id, history.active.rootId]);
+  assert.deepEqual(await walk('redo', 3), [s1.id, s3.id, s4.id]);
+  // Each of its steps is still there to show; from within it, undo and redo go to its two ends.
+  await history.jump(s2.id);
+  assert.equal(shown(), s2.id);
+  assert.deepEqual([...await walk('redo', 1), ...await walk('undo', 1)], [s3.id, s1.id]);
+  await history.jump(s4.id);
+  // A step of another press added by a person makes it a group of theirs; taking that back makes it one press again.
+  await act('history.group.extend', { group: pressed.group.id, to: s4.id });
+  assert.deepEqual(await walk('undo', 3), [s3.id, s2.id, s1.id]);
+  await walk('redo', 3);
+  await act('history.journal.undo', { entry: history.active.journal.at(-1).id });
+  assert.deepEqual(await walk('undo', 2), [s3.id, s1.id]);
+  await walk('redo', 2);
+  await act('history.group.remove', { group: pressed.group.id });
+  await act('history.group.create', { from: s2.id, to: s3.id, name: 'Mine' });
+  assert.deepEqual(await walk('undo', 3), [s3.id, s2.id, s1.id]);
+  valid(history);
+});
+
 test('a group holds whole turns: a run that splits one is refused, naming the run widened', async () => {
   const { act, step } = await makePage();
   const agent = { origin: 'agent', agent: 'Claude', turn: 'turn-1', turnLabel: 'Tidy' };
   const s1 = await step('a.set', { v: 1 }, agent);
   await step('b.inc', {}, agent);
   await assert.rejects(act('history.group.create', { from: s1.id, to: s1.id, name: 'Half' }),
-    error => error.code === 'splits-turn' && /"Tidy".*steps 1 to 2/.test(error.message));
+    { code: 'steps-split-turn' });
 });
 
 // A turn's step after its group joins the group by itself; extending the
@@ -258,9 +301,9 @@ test('extending a group to a step it holds already (a turn\'s later step joins i
   await act('history.group.create', { from: s1.id, to: s2.id, name: 'QC' });
   const s3 = await step('a.set', { v: 2 }, agent);
   await assert.rejects(act('history.group.extend', { group: 'QC', to: s3.id }),
-    error => error.code === 'already-in-group' && /^Step 3 is in the group .*QC.* already: a turn's later steps join its group; extend it to a step after it\.$/.test(error.message));
+    { code: 'step-already-in-group' });
   // Its last step and a step before it are the same answer; a step of another branch is still not consecutive.
-  await assert.rejects(act('history.group.extend', { group: 'QC', to: s1.id }), error => error.code === 'already-in-group');
+  await assert.rejects(act('history.group.extend', { group: 'QC', to: s1.id }), error => error.code === 'step-already-in-group');
 });
 
 test('squash: one step from the first one\'s state to the last one\'s, with the last id; notes and bookmarks carried', async () => {
@@ -284,7 +327,8 @@ test('squash: one step from the first one\'s state to the last one\'s, with the 
   assert.deepEqual(read.squashed.carried.bookmarks, ['Start']);
   assert.deepEqual((await act('history.summary')).bookmarks, [{ name: 'Start', step: s3.id }], 'a carried bookmark shows the squashed step');
   await act('history.diff', { a: { step: history.active.rootId }, b: { step: s3.id } });
-  await act('history.get', { all_branches: true });
+  const listed = await act('history.get', { all_branches: true });
+  assert.ok(listed.now > Math.max(...listed.steps.map(({ at }) => at)), 'with the time it is, on the steps\' own clock: how long ago each was');
   // Jumping to a carried bookmark shows the squashed step.
   await act('history.jump', { bookmark: 'start' });
   assert.equal(history.active.headId, s3.id);
@@ -304,7 +348,7 @@ test('squash refuses a run another branch starts inside, naming it and how far a
   await history.jump(s1.id);
   await step('a.set', { v: 9 });
   await assert.rejects(act('history.squash', { from: s1.id, to: s3.id }),
-    error => error.code === 'forks-inside' && /"Branch 1" starts inside: group instead, or squash up to step 1/.test(error.message));
+    { code: 'steps-fork-inside' });
   void s2;
 });
 
@@ -315,7 +359,7 @@ test('squash refuses a run that cuts a group, naming it; inside one group or ove
   const s3 = await step('b.inc');
   await act('history.group.create', { from: s2.id, to: s3.id, name: 'QC' });
   await assert.rejects(act('history.squash', { from: s1.id, to: s2.id }),
-    error => error.code === 'cuts-group' && /QC/.test(error.message));
+    error => error.code === 'steps-cut-group' && /QC/.test(error.message));
   await act('history.squash', { from: s1.id, to: s3.id });
   assert.equal(history.active.groups.size, 0, 'a group the squash covers goes with it');
   valid(history);
@@ -366,7 +410,7 @@ test('deleting a branch: only its own steps after the last fork go; the shared o
   assert.equal(history.active.headId, xb.id, 'you are shown the last step left on your path');
   assert.equal(page.state.a, 8);
   valid(history);
-  await assert.rejects(act('history.branch.delete', { branch: 'Main' }), error => error.code === 'main-branch');
+  await assert.rejects(act('history.branch.delete', { branch: 'Main' }), error => error.code === 'branch-main');
   // Restored from Recently deleted, exactly.
   await act('history.journal.undo', { entry: result.journal });
   assert.equal(history.active.steps.get(xc.id).branch, x);
@@ -380,8 +424,8 @@ test('a name clash is refused naming the other; an agent\'s branch is named afte
   await history.undo();
   await step('a.set', { v: 2 }, { origin: 'agent', agent: 'Claude', turn: 'turn-9' });
   assert.equal(history.active.branches.get(history.active.activeBranch).name, 'Claude: a = 2');
-  await assert.rejects(act('history.branch.rename', { branch: 'Main', name: '  CLAUDE:  a = 2 ' }), error => error.code === 'name-taken');
-  await assert.rejects(act('history.branch.rename', { branch: 'Main', name: 'b7' }), error => error.code === 'name-invalid');
+  await assert.rejects(act('history.branch.rename', { branch: 'Main', name: '  CLAUDE:  a = 2 ' }), error => error.code === 'branch-name-taken');
+  await assert.rejects(act('history.branch.rename', { branch: 'Main', name: 'b7' }), error => error.code === 'history-name-form');
 });
 
 test('Branch here: the next change starts the named branch, even from a tip; any move forgets it', async () => {
@@ -402,7 +446,7 @@ test('a locked branch takes no new step: a change at its tip starts another', as
   await act('history.branch.lock', { branch: 'Main', locked: true });
   await step('a.set', { v: 2 });
   assert.notEqual(history.active.activeBranch, 'b0');
-  await assert.rejects(act('history.branch.rename', { branch: 'Main', name: 'Other' }), error => error.code === 'locked');
+  await assert.rejects(act('history.branch.rename', { branch: 'Main', name: 'Other' }), error => error.code === 'branch-locked');
 });
 
 // ---------------------------------------------------------------------------
@@ -413,8 +457,8 @@ test('notes: authored and undoable; an agent edits only its own', async () => {
   const s1 = await step('a.set', { v: 1 });
   const mine = await act('history.note.add', { target: { step: s1.id }, text: 'Mine.' });
   const agent = { origin: 'agent', agent: 'Claude', turn: 'turn-2' };
-  await assert.rejects(act('history.note.edit', { note: mine.note, text: 'Changed.' }, agent), error => error.code === 'not-author');
-  const theirs = await act('history.note.add', { target: { tracker: history.active.id }, text: 'Abstract.' }, agent);
+  await assert.rejects(act('history.note.edit', { note: mine.note, text: 'Changed.' }, agent), error => error.code === 'note-not-own');
+  const theirs = await act('history.note.add', { target: { history: history.active.id }, text: 'Abstract.' }, agent);
   await act('history.note.edit', { note: theirs.note, text: 'Abstract, edited.' }, agent);
   await act('history.note.remove', { note: theirs.note });
   assert.equal(history.active.notes.length, 0, 'the person removes any note');
@@ -423,14 +467,14 @@ test('notes: authored and undoable; an agent edits only its own', async () => {
   valid(history);
 });
 
-test('the summary gives every note on the tracker, a branch, a group and a turn in full: a received session\'s account is readable', async () => {
+test('the summary gives every note on the history, a branch, a group and a turn in full: a received session\'s account is readable', async () => {
   const { history, act, step } = await makePage();
   const meta = { origin: 'agent', agent: 'Claude', turn: 'turn-9', turnLabel: 'Compare the tips' };
   const s1 = await step('a.set', { v: 1 }, meta);
   await act('history.note.add', { target: { turn: 'turn-9' }, text: 'Ran the tip comparison.' }, meta);
   await act('history.note.add', { target: { turn: 'turn-9' }, text: 'Raw counts.' }, meta);
   await act('history.note.add', { target: { branch: 'Main' }, text: 'Confound: early tip = 2 female donors.' }, meta);
-  await act('history.note.add', { target: { tracker: history.active.id }, text: 'Fetal lung, tip progenitors.' });
+  await act('history.note.add', { target: { history: history.active.id }, text: 'Fetal lung, tip progenitors.' });
   const summary = await act('history.summary');
   assert.deepEqual(summary.notes.map(note => note.text), ['Fetal lung, tip progenitors.']);
   assert.deepEqual(summary.branches.find(branch => branch.name === 'Main').notes.map(note => [note.text, note.by.agent]), [['Confound: early tip = 2 female donors.', 'Claude']]);
@@ -454,7 +498,7 @@ test('turns: a record with the agent, model, conversation and message; the perso
   // The person makes another branch and stays there: the agent's next change is refused.
   await history.undo();
   await step('b.inc');
-  await assert.rejects(dispatcher.dispatch('a.set', { v: 2 }, meta), error => error instanceof ActionRefused && error.code === 'moved');
+  await assert.rejects(dispatcher.dispatch('a.set', { v: 2 }, meta), error => error instanceof ActionRefused && error.code === 'turn-moved');
   // The agent's own switch carries its turn on.
   await act('history.branch.switch', { branch: 'Main' }, meta);
   await step('a.set', { v: 3 }, meta);
@@ -508,11 +552,11 @@ test('a turn that made no step (it only read, or changed nothing) has no record:
   await step('a.set', { v: 1 }, agent);
   assert.equal(history.active.turns.has('turn-6'), false);
   const head = history.active.headId;
-  const sentence = 'The tracker "Tracker 1" has no record of the turn "turn-6": a turn is recorded with its first step, so one that only read or changed nothing has nothing to undo; history_summary lists the turns it has.';
-  await assert.rejects(act('history.turn.undo', { turn: 'turn-6' }, agent), error => error instanceof ActionRefused && error.code === 'no-target' && plainSentence(error.message) === sentence);
-  await assert.rejects(history.undoTurn('turn-6'), error => error.code === 'no-target' && plainSentence(error.message) === sentence);
+  const sentence = 'The history "History 1" has no record of the turn "turn-6": a turn is recorded with its first step, so one that only read or changed nothing has nothing to undo; history_summary lists the turns it has.';
+  await assert.rejects(act('history.turn.undo', { turn: 'turn-6' }, agent), error => error instanceof ActionRefused && error.code === 'no-such-turn' && plainSentence(error.message) === sentence);
+  await assert.rejects(history.undoTurn('turn-6'), error => error.code === 'no-such-turn' && plainSentence(error.message) === sentence);
   await assert.rejects(act('history.note.add', { target: { turn: 'turn-6' }, text: 'Why.' }, agent),
-    error => error.code === 'no-target' && /has no record of the turn "turn-6".*has no record to hold a note/.test(plainSentence(error.message)));
+    { code: 'no-such-turn' });
   assert.equal(history.active.headId, head, 'nothing moved');
   valid(history);
 });
@@ -555,7 +599,7 @@ test('history.get pages the path to the step shown under the connector limit; hi
   const second = await act('history.get', { limit: 200, cursor: first.next });
   assert.equal(first.next, first.steps.at(-1).id, 'the cursor is the page\'s last step');
   assert.equal(second.steps[0].parent, first.next, 'the next page starts right after it');
-  await assert.rejects(act('history.get', { cursor: 's99999' }), error => error.code === 'no-target');
+  await assert.rejects(act('history.get', { cursor: 's99999' }), error => error.code === 'no-such-step');
   const last = await act('history.get', { limit: 200, cursor: second.next });
   assert.equal(last.next, null);
   assert.ok(JSON.stringify(first).length < 150_000);
@@ -564,25 +608,45 @@ test('history.get pages the path to the step shown under the connector limit; hi
   assert.ok(JSON.stringify(summary).length < 2_000);
 });
 
+test('history.summary names what Recently deleted holds, the newest first, as history.journal.undo takes it', async () => {
+  const { history, act, step } = await makePage();
+  await step('a.set', { v: 1 });
+  const first = history.active.id;
+  for (let i = 0; i < 24; i++) await act('history.note.add', { target: { history: first }, text: `Note ${i}` });
+  await act('history.start', { name: 'Second try' });
+  await act('history.remove', { history: first });
+  const { recently_deleted: deleted } = await act('history.summary');
+  assert.deepEqual([deleted.total, deleted.entries.length], [25, HISTORY_SUMMARY_DELETED], 'the count says how many more there are');
+  const [removal] = deleted.entries;
+  assert.equal(removal.history, first, 'a removed history is named too');
+  assert.match(removal.label, /^Removed the history/);
+  assert.deepEqual(deleted.entries.map(each => each.at), deleted.entries.map(each => each.at).toSorted((a, b) => b - a));
+  assert.equal((await act('history.summary', { deleted: 100 })).recently_deleted.entries.length, 25, 'asked for more, it lists more');
+  await act('history.journal.undo', { entry: removal.entry, history: removal.history });
+  assert.equal(history.histories().some(each => each.id === first), true);
+  assert.equal((await act('history.summary', { history: 'Second try' })).recently_deleted.total, 0, 'of the history named alone');
+});
+
 // ---------------------------------------------------------------------------
 // Replay, versions, mapping; branch without a step, apply here, verify, revert
 
-test('replay upgrades parameters recorded with an older version, and flags one from a newer Cellucid', async () => {
+test('replay flags a step recorded with an earlier version of its action, and one from a newer Cellucid, and applies neither', async () => {
   const source = await makePage();
   await source.step('a.add', { by: 3 });
   const saved = source.history.snapshot();
-  const [tracker] = saved.trackers;
-  const added = tracker.steps.find(each => each.type === 'a.add');
+  const [history] = saved.histories;
+  const added = history.steps.find(each => each.type === 'a.add');
   Object.assign(added, { v: 1, params: { amount: 3 } });
-  const newer = { ...added, id: `s${tracker.nextStep}`, parent: added.id, children: [], v: 9, params: { by: 1 }, touches: [], before: {}, after: {} };
+  const newer = { ...added, id: `s${history.nextStep}`, parent: added.id, children: [], v: 9, params: { by: 1 }, touches: [], before: {}, after: {} };
   added.children = [newer.id];
-  tracker.steps.push(newer);
-  tracker.branches[0].tip = newer.id;
-  tracker.nextStep += 1;
+  history.steps.push(newer);
+  history.branches[0].tip = newer.id;
+  history.nextStep += 1;
   const target = await makePage();
   const { report } = await target.history.replay(replayPlanOf(saved));
-  assert.deepEqual(report.map(entry => entry.outcome), ['applied', 'unmatched']);
-  assert.equal(target.page.state.a, 3, 'the version 1 parameters were brought to version 2');
+  assert.deepEqual(report.map(entry => entry.outcome), ['unmatched', 'unmatched']);
+  assert.equal(target.page.state.a, 0, 'neither step was applied');
+  assert.match(report[0].reason, /recorded with an earlier Cellucid/);
   assert.match(report[1].reason, /recorded with a newer Cellucid/);
 });
 
@@ -630,7 +694,7 @@ test('Use instead: a name that did not match is mapped, and the steps replay aga
   assert.deepEqual(fieldOnly, { fields: [{ from: 'cell_type', to: 'celltype' }], categories: [], genes: [] });
   const second = await target.history.replay({ ...plan, mapping: fieldOnly });
   assert.deepEqual(second.report[0].missing, { kind: 'category', name: 'T cells', field: 'celltype' });
-  assert.deepEqual(target.history.active.start.mapping, fieldOnly, 'the replayed tracker keeps its mapping');
+  assert.deepEqual(target.history.active.start.mapping, fieldOnly, 'the replayed history keeps its mapping');
   // The category is chosen too: it is named by its field's recorded key, as the mapping names it.
   const both = mappingWith(target.history.active.start.mapping, [{ missing: second.report[0].missing, to: 'CD4 T' }]);
   assert.deepEqual(both.categories, [{ field: 'cell_type', from: 'T cells', to: 'CD4 T' }]);
@@ -688,7 +752,7 @@ test('branch without a step, apply a branch here, verify, revert', async () => {
   const verified = await act('history.verify', { branch: 'Main' });
   assert.equal(verified.reproduced, true);
   assert.equal(verified.scratch, null);
-  assert.equal(history.trackers().length, 1, 'the scratch tracker is gone');
+  assert.equal(history.histories().length, 1, 'the scratch history is gone');
   await act('history.branch.switch', { branch: 'Main' });
   const reverted = history.active.headId;
   await act('history.step.revert', { step: reverted });
@@ -698,14 +762,14 @@ test('branch without a step, apply a branch here, verify, revert', async () => {
   const b1 = await step('b.inc');
   await step('b.inc');
   await assert.rejects(act('history.step.revert', { step: b1.id }),
-    error => error.code === 'not-revertible' && /Later steps also change Colors; use Branch without this step/.test(error.message));
+    { code: 'step-not-revertible' });
   void s2;
   const applied = await act('history.branch.apply', { branch: without.branch.id });
   assert.ok(applied.branch !== null);
   valid(history);
 });
 
-test('a session file\'s trackers load beside the person\'s, each saying it was loaded; a taken id is issued again', async () => {
+test('a session file\'s histories load beside the person\'s, each saying it was loaded; a taken id is issued again', async () => {
   const source = await makePage();
   await source.step('a.set', { v: 7 });
   const saved = source.history.snapshot();
@@ -713,11 +777,11 @@ test('a session file\'s trackers load beside the person\'s, each saying it was l
   const target = await makePage();
   await target.step('b.inc');
   // The same file loaded twice.
-  const first = await target.history.importTrackers(saved, { file: 'shared.cellucid-session', values });
-  const second = await target.history.importTrackers(saved, { file: 'shared.cellucid-session', values });
-  assert.equal(target.history.trackers().length, 3);
-  assert.notEqual(first.tracker.id, second.tracker.id);
-  assert.equal(second.tracker.name, 'Tracker 1 (shared 2)');
+  const first = await target.history.importHistories(saved, { file: 'shared.cellucid-session', values });
+  const second = await target.history.importHistories(saved, { file: 'shared.cellucid-session', values });
+  assert.equal(target.history.histories().length, 3);
+  assert.notEqual(first.history.id, second.history.id);
+  assert.equal(second.history.name, 'History 1 (shared 2)');
   assert.equal(target.history.active.start.kind, 'import');
   assert.equal(target.history.active.start.from.file, 'shared.cellucid-session');
   assert.equal(target.page.state.a, 7);
@@ -731,19 +795,19 @@ test('loading beside a taken id: the conversations and Recently deleted read beh
   const whole = source.history.snapshot();
   const values = new Map(source.history.pool.hashes().map(hash => [hash, source.history.pool.get(hash)]));
   // As a session file gives it: the head first, its conversations behind it (`readRest`).
-  const eager = { ...whole, trackers: whole.trackers.map(record => ({ ...record, chats: [] })) };
-  const fileId = whole.activeTracker;
-  const rest = async () => ({ values: [], chats: [{ tracker: fileId, conversation: 'c1', transcript: whole.trackers[0].chats[0][1] }], journals: [], params: [] });
+  const eager = { ...whole, histories: whole.histories.map(record => ({ ...record, chats: [] })) };
+  const fileId = whole.activeHistory;
+  const rest = async () => ({ values: [], chats: [{ history: fileId, conversation: 'c1', transcript: whole.histories[0].chats[0][1] }], journals: [], params: [] });
   const target = await makePage();
-  await target.history.importTrackers(eager, { file: 'shared.cellucid-session', values, rest });
-  // The same file again: its tracker id is taken now, so it is issued again, and what came behind follows it.
-  const again = await target.history.importTrackers(eager, { file: 'shared.cellucid-session', values, rest });
-  assert.notEqual(again.tracker.id, fileId);
-  assert.deepEqual(target.history.chatsOf(again.tracker.id).map(([id]) => id), ['c1']);
+  await target.history.importHistories(eager, { file: 'shared.cellucid-session', values, rest });
+  // The same file again: its history id is taken now, so it is issued again, and what came behind follows it.
+  const again = await target.history.importHistories(eager, { file: 'shared.cellucid-session', values, rest });
+  assert.notEqual(again.history.id, fileId);
+  assert.deepEqual(target.history.chatsOf(again.history.id).map(([id]) => id), ['c1']);
   valid(target.history);
 });
 
-test('a load is journaled: undoing it removes the loaded tracker to Recently deleted, from where it comes back', async () => {
+test('a load is journaled: undoing it removes the loaded history to Recently deleted, from where it comes back', async () => {
   const source = await makePage();
   await source.step('a.set', { v: 7 });
   const saved = source.history.snapshot();
@@ -751,41 +815,161 @@ test('a load is journaled: undoing it removes the loaded tracker to Recently del
   const target = await makePage();
   await target.step('b.inc');
   const own = target.history.active.id;
-  const loaded = await target.history.importTrackers(saved, { file: 'shared.cellucid-session', values });
-  const [added] = loaded.trackers;
+  const loaded = await target.history.importHistories(saved, { file: 'shared.cellucid-session', values });
+  const [added] = loaded.histories;
   const entry = target.history.active.journal.find(each => each.id === added.journal);
   assert.equal(entry.op, 'load');
   assert.equal(entry.label, `Loaded "${added.name}" from shared.cellucid-session`);
   valid(target.history);
-  // Undo the load: the person's own tracker is shown again, the loaded one is in Recently deleted.
-  const undone = await target.act('history.journal.undo', { tracker: added.id, entry: added.journal });
+  // Undo the load: the person's own history is shown again, the loaded one is in Recently deleted.
+  const undone = await target.act('history.journal.undo', { history: added.id, entry: added.journal });
   assert.equal(target.history.active.id, own);
-  assert.equal(target.history.trackers().some(tracker => tracker.id === added.id), false);
-  const removed = target.history.allTrackers().find(tracker => tracker.id === added.id);
-  assert.equal(removed.journal.find(each => each.id === undone.journal).op, 'tracker.remove');
+  assert.equal(target.history.histories().some(history => history.id === added.id), false);
+  const removed = target.history.allHistories().find(history => history.id === added.id);
+  assert.equal(removed.journal.find(each => each.id === undone.journal).op, 'remove');
   valid(target.history);
   // Undone twice: it is in Recently deleted already.
-  await assert.rejects(target.act('history.journal.undo', { tracker: added.id, entry: added.journal }), /in Recently deleted already/);
-  // Restored from Recently deleted, as any removed tracker.
-  await target.act('history.journal.undo', { tracker: added.id, entry: undone.journal });
-  assert.equal(target.history.trackers().some(tracker => tracker.id === added.id), true);
+  await assert.rejects(target.act('history.journal.undo', { history: added.id, entry: added.journal }), { code: 'history-deleted-already' });
+  // Restored from Recently deleted, as any removed history.
+  await target.act('history.journal.undo', { history: added.id, entry: undone.journal });
+  assert.equal(target.history.histories().some(history => history.id === added.id), true);
   valid(target.history);
 });
 
-test('a tracker is removed to Recently deleted and restored from it', async () => {
+/**
+ * A history with a conversation as a session file gives it: the head first (its analysis derived, so made again
+ * on open), its conversation behind it (`readRest`).
+ */
+async function sharedFile() {
+  const source = await makePage();
+  await source.step('a.set', { v: 7 });
+  await source.step('c.derive');
+  source.history.setChat(source.history.active.id, 'c1', { schema: 1, id: 'c1', messages: [{ role: 'user', text: 'Hello' }] });
+  const whole = source.history.snapshot();
+  const values = new Map(source.history.pool.hashes().map(hash => [hash, source.history.pool.get(hash)]));
+  const eager = { ...whole, histories: whole.histories.map(record => ({ ...record, chats: [] })) };
+  const chats = [{ history: whole.activeHistory, conversation: 'c1', transcript: whole.histories[0].chats[0][1] }];
+  return { eager, values, chats };
+}
+
+/** The head's analysis asks for heavy work before it is put back, as a result made again from its recipe does. */
+const analysisMadeAgain = async (id, value, { heavy }) => {
+  if (id === 'analysis' && heavy !== null) await heavy({ ms: 1, bytes: 0, what: 'computes c again' });
+};
+
+/** A load beside the histories here (a session file) or in place of them (a saved state, Continue). */
+function loadAs(how, history, eager, options) {
+  return how === 'beside' ? history.importHistories(eager, { file: 'shared.cellucid-session', ...options }) : history.load(eager, options);
+}
+
+/** What a load says, in order: what the file brought shown (`received`), `loading` and `loaded`. */
+function hearLoad(history) {
+  const heard = [];
+  history.subscribe(event => {
+    if (event.kind === 'loading') heard.push(`loading ${event.shown}`);
+    if (event.kind === 'loaded') heard.push('loaded');
+  });
+  return { heard, received: () => heard.push('received') };
+}
+
+test('a load shows the file\'s histories and conversations before heavy work its head finds starts, and ends after it', async () => {
+  const { eager, values, chats } = await sharedFile();
+  for (const [how, heavyWork] of [['beside', true], ['in place', true], ['beside', false]]) {
+    const target = await makePage({ restoring: heavyWork ? analysisMadeAgain : null });
+    const { heard, received } = hearLoad(target.history);
+    let readWith = null;
+    const rest = async () => {
+      readWith = { a: target.page.state.a, c: target.page.state.c };
+      return { values: [], chats, journals: [], params: [] };
+    };
+    const asked = [];
+    const heavy = async () => {
+      const history = target.history.active;
+      asked.push({ loading: target.history.loading, name: history.name, chats: target.history.chatsOf(history.id).map(([id]) => id), heard: [...heard], c: target.page.state.c });
+    };
+    await loadAs(how, target.history, eager, { values, rest, heavy, received });
+    const name = how === 'beside' ? 'History 1 (shared)' : 'History 1';
+    if (heavyWork) {
+      // The rest is read as the head asks for heavy work (its filters back, its analysis not yet); the work starts
+      // with the file's history in use and its conversation shown.
+      assert.deepEqual(readWith, { a: 7, c: 0 }, how);
+      assert.deepEqual(asked, [{ loading: true, name, chats: ['c1'], heard: ['received', 'loading true'], c: 0 }], how);
+    } else {
+      // No heavy work: the rest is read once the head is back.
+      assert.deepEqual(readWith, { a: 7, c: 70 }, how);
+      assert.deepEqual(asked, [], how);
+    }
+    assert.deepEqual(heard, ['received', 'loading true', 'loaded'], how);
+    assert.equal(target.history.loading, false);
+    assert.equal(target.history.active.name, name);
+    assert.equal(target.page.state.c, 70);
+    valid(target.history);
+  }
+});
+
+test('a load that fails after its head asked for heavy work puts back the histories and state there were', async () => {
+  const { eager, values, chats } = await sharedFile();
+  const stopped = cancelled('user', 'The person stopped the load.');
+  const cases = [
+    // Stopped during the heavy work: its histories were shown, and are taken back.
+    { how: 'beside', rest: { chats }, stop: 'work', said: ['received', 'loading true', 'loading false'] },
+    { how: 'in place', rest: { chats }, stop: 'work', said: ['received', 'loading true', 'loading false'] },
+    // Stopped while its rest is read: nothing of it is shown, and the work never starts.
+    { how: 'beside', rest: { chats }, stop: 'rest', said: [] },
+    { how: 'in place', rest: { chats }, stop: 'rest', said: [] },
+    // Its rest refused (a conversation of a history it does not hold): nothing of it is shown, and the work never starts.
+    { how: 'beside', rest: { chats: [{ ...chats[0], history: historyId(999) }] }, stop: null, said: [] },
+    { how: 'in place', rest: { chats: [{ ...chats[0], history: historyId(999) }] }, stop: null, said: [] },
+  ];
+  for (const { how, rest, stop, said } of cases) {
+    const target = await makePage({ restoring: analysisMadeAgain });
+    await target.step('b.inc');
+    const own = target.history.active.id;
+    target.history.setChat(own, 'mine', { schema: 1, id: 'mine', messages: [{ role: 'user', text: 'Mine' }] });
+    const before = { histories: target.history.histories().map(history => history.id), state: { ...target.page.state } };
+    const { heard, received } = hearLoad(target.history);
+    const controller = new AbortController();
+    let asked = 0;
+    const heavy = async () => {
+      asked += 1;
+      if (stop === 'work') {
+        controller.abort(stopped);
+        throw stopped;
+      }
+    };
+    const readRest = async () => {
+      if (stop === 'rest') controller.abort(stopped);
+      return { values: [], journals: [], params: [], ...rest };
+    };
+    await assert.rejects(
+      loadAs(how, target.history, eager, { values, rest: readRest, heavy, received, signal: controller.signal }),
+      stop !== null ? error => error === stopped : /names a history the file does not hold/,
+    );
+    assert.equal(asked, stop === 'work' ? 1 : 0, how);
+    assert.deepEqual(heard, said, how);
+    assert.deepEqual(target.history.histories().map(history => history.id), before.histories, how);
+    assert.equal(target.history.active.id, own);
+    assert.deepEqual(target.history.chatsOf(own).map(([id]) => id), ['mine']);
+    assert.deepEqual(target.page.state, before.state, how);
+    assert.equal(target.history.loading, false);
+    valid(target.history);
+  }
+});
+
+test('a history is removed to Recently deleted and restored from it', async () => {
   const { history, act } = await makePage();
   const first = history.active.id;
-  await act('history.tracker.start', { start: 'opened' });
-  const removed = await act('history.tracker.remove', { tracker: first });
-  assert.equal(history.trackers().length, 1);
-  await act('history.journal.undo', { entry: removed.journal, tracker: first });
-  assert.equal(history.trackers().length, 2);
+  await act('history.start', { start: 'opened' });
+  const removed = await act('history.remove', { history: first });
+  assert.equal(history.histories().length, 1);
+  await act('history.journal.undo', { entry: removed.journal, history: first });
+  assert.equal(history.histories().length, 2);
   valid(history);
   assert.equal(valuesAt(history.active, history.active.headId).filters !== undefined, true);
   void pathTo;
 });
 
-test('loading beside: a replayed tracker keeps its start, and every reference to a re-issued id follows it', async () => {
+test('loading beside: a replayed history keeps its start, and every reference to a re-issued id follows it', async () => {
   const source = await makePage();
   await source.step('a.set', { v: 2 });
   const plan = replayPlanOf(source.history.snapshot());
@@ -793,43 +977,43 @@ test('loading beside: a replayed tracker keeps its start, and every reference to
   const saved = source.history.snapshot();
   const values = new Map(source.history.pool.hashes().map(hash => [hash, source.history.pool.get(hash)]));
   // Loaded into the same page: both ids are taken, so both are issued again.
-  const before = source.history.trackers().map(tracker => tracker.id);
-  await source.history.importTrackers(saved, { file: 'again.cellucid-session', values });
-  const added = source.history.trackers().filter(tracker => !before.includes(tracker.id));
+  const before = source.history.histories().map(history => history.id);
+  await source.history.importHistories(saved, { file: 'again.cellucid-session', values });
+  const added = source.history.histories().filter(history => !before.includes(history.id));
   assert.equal(added.length, 2);
-  const replayed = added.find(tracker => tracker.start.kind === 'replay');
-  const original = added.find(tracker => tracker.start.kind === 'import');
-  assert.equal(replayed.start.from.tracker.id, original.id, 'the link follows the re-issued id');
-  for (const step of replayed.steps.values()) if (step.replayOf !== null) assert.equal(step.replayOf.tracker, original.id);
+  const replayed = added.find(history => history.start.kind === 'replay');
+  const original = added.find(history => history.start.kind === 'import');
+  assert.equal(replayed.start.from.history.id, original.id, 'the link follows the re-issued id');
+  for (const step of replayed.steps.values()) if (step.replayOf !== null) assert.equal(step.replayOf.history, original.id);
   assert.equal(original.start.from.file, 'again.cellucid-session');
   valid(source.history);
 });
 
-test('a re-issued tracker id is free of the history\'s trackers and of the file\'s', async () => {
+test('a re-issued history id is free of the history\'s histories and of the file\'s', async () => {
   const page = fakePage();
   const dispatcher = createActionDispatcher({ catalog: createActionCatalog([...definitions, ...historyActions]) });
   dispatcher.provide('a.set', ({ v }) => { page.state.a = v; });
   // Counter ids: the page holds 1, the file holds 1 and 2, so 1 issued again must not become 2.
   let n = 0;
-  const history = createHistory({
-    dispatcher, domains: page.domains, dataset: { id: 'd1', name: 'Demo', cellOrder: null }, newTrackerId: () => trackerId(++n),
+  const history = createHistoryController({
+    dispatcher, domains: page.domains, dataset: { id: 'd1', name: 'Demo', cellOrder: null }, newHistoryId: () => historyId(++n),
   });
-  await history.startTracker();
+  await history.startHistory();
   const source = await makePage();
   const saved = source.history.snapshot();
-  const [first] = saved.trackers;
-  const second = { ...structuredClone(first), id: trackerId(2), name: 'Other' };
-  saved.trackers = [{ ...first, id: trackerId(1) }, second];
-  saved.activeTracker = trackerId(1);
+  const [first] = saved.histories;
+  const second = { ...structuredClone(first), id: historyId(2), name: 'Other' };
+  saved.histories = [{ ...first, id: historyId(1) }, second];
+  saved.activeHistory = historyId(1);
   const values = new Map(source.history.pool.hashes().map(hash => [hash, source.history.pool.get(hash)]));
-  const result = await history.importTrackers(saved, { file: 'clash.cellucid-session', values });
-  const ids = history.trackers().map(tracker => tracker.id);
+  const result = await history.importHistories(saved, { file: 'clash.cellucid-session', values });
+  const ids = history.histories().map(history => history.id);
   assert.equal(new Set(ids).size, 3);
-  assert.ok(!['t-00000000-0000-4000-8000-000000000001', 't-00000000-0000-4000-8000-000000000002'].includes(result.tracker.id));
+  assert.ok(!['t-00000000-0000-4000-8000-000000000001', 't-00000000-0000-4000-8000-000000000002'].includes(result.history.id));
   valid(history);
 });
 
-test('history.get reads another tracker, the path to a branch\'s tip, the steps since a time, and the fields asked for', async () => {
+test('history.get reads another history, the path to a branch\'s tip, the steps since a time, and the fields asked for', async () => {
   const { history, act, step } = await makePage();
   const s1 = await step('a.set', { v: 1 });
   await act('history.note.add', { target: { step: s1.id }, text: 'first' });
@@ -850,10 +1034,10 @@ test('history.get reads another tracker, the path to a branch\'s tip, the steps 
   assert.equal(row.bookmark, 'Start');
   assert.ok(row.params.length > 0 && row.params.every(fact => typeof fact.value === 'string'));
   assert.equal('params' in (await act('history.get', {})).steps[1], false, 'nothing added unless asked');
-  await assert.rejects(act('history.get', { branch: other, all_branches: true }), error => error.code === 'no-target');
-  // Another tracker by name.
-  await act('history.tracker.start', { start: 'opened', name: 'Second' });
-  const first = await act('history.get', { tracker: 'Tracker 1' });
-  assert.equal(first.tracker.name, 'Tracker 1');
+  await assert.rejects(act('history.get', { branch: other, all_branches: true }), error => error.code === 'history-branch-or-all');
+  // Another history by name.
+  await act('history.start', { start: 'opened', name: 'Second' });
+  const first = await act('history.get', { history: 'History 1' });
+  assert.equal(first.history.name, 'History 1');
   assert.equal(first.head, s3.id);
 });

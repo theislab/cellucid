@@ -29,6 +29,7 @@ import { requireSignalOrNull, throwIfAborted } from '../../../utils/abort.js';
 import { requireClonedRecord, requireKeys } from '../../../utils/exact-record.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { loadAppCode } from '../../app-code.js';
+import { ContractError } from '../../../utils/errors.js';
 
 let workerPoolModule = null;
 let computeManagerInstance = null;
@@ -43,11 +44,11 @@ function now() {
     || typeof globalThis.performance !== 'object'
     || typeof globalThis.performance.now !== 'function'
   ) {
-    throw new Error('Compute timing requires performance.now()');
+    throw Object.assign(new Error('Compute timing requires performance.now()'), { code: 'compute-timing-unavailable' });
   }
   const timestamp = globalThis.performance.now();
   if (!Number.isFinite(timestamp) || timestamp < 0) {
-    throw new Error('performance.now() returned an invalid timestamp');
+    throw Object.assign(new Error('performance.now() returned an invalid timestamp'), { code: 'compute-timestamp' });
   }
   return timestamp;
 }
@@ -120,7 +121,7 @@ export class ComputeManager {
       this._workerBackend = pool;
       await pool.init();
       if (!pool.isReady()) {
-        throw new Error('Analysis worker pool did not enter its ready state');
+        throw Object.assign(new Error('Analysis worker pool did not enter its ready state'), { code: 'compute-worker-pool-not-ready' });
       }
 
       this._workerBackend = pool;
@@ -132,7 +133,7 @@ export class ComputeManager {
     } catch (error) {
       const failure = error instanceof Error
         ? error
-        : new TypeError('Worker initialization failed with a non-Error value');
+        : new ContractError('compute-worker-init-failed', 'Worker initialization failed with a non-Error value');
       this._workerBackend = pool;
       this._workerStatus = BackendStatus.FAILED;
       this._workerFailure = failure;
@@ -153,7 +154,7 @@ export class ComputeManager {
     this._workerStatus = BackendStatus.FAILED;
     this._workerFailure = failure instanceof Error
       ? failure
-      : new Error('Analysis worker pool was terminated');
+      : Object.assign(new Error('Analysis worker pool was terminated'), { code: 'compute-worker-pool-terminated' });
     this._initialized = false;
   }
 
@@ -161,26 +162,26 @@ export class ComputeManager {
     requireClonedRecord(options, 'Execution options');
     requireKeys(options, [], allowed, 'Execution options');
     if (Object.hasOwn(options, 'backend') && !BACKENDS.has(options.backend)) {
-      throw new TypeError(`Unknown compute backend: ${options.backend}`);
+      throw new ContractError('compute-backend-unknown', `Unknown compute backend: ${options.backend}`);
     }
     if (Object.hasOwn(options, 'signal')) requireSignalOrNull(options.signal, 'Compute signal');
     if (
       Object.hasOwn(options, 'transfer')
       && typeof options.transfer !== 'boolean'
     ) {
-      throw new TypeError('Compute transfer must be exactly boolean');
+      throw new ContractError('compute-transfer-flag', 'Compute transfer must be exactly boolean');
     }
     if (
       Object.hasOwn(options, 'onTiming')
       && typeof options.onTiming !== 'function'
     ) {
-      throw new TypeError('Compute onTiming must be a function');
+      throw new ContractError('compute-timing-callback', 'Compute onTiming must be a function');
     }
     if (
       Object.hasOwn(options, 'worker')
       && (!Number.isSafeInteger(options.worker) || options.worker < 0)
     ) {
-      throw new TypeError('Compute worker must be a non-negative safe integer');
+      throw new ContractError('compute-worker-index', 'Compute worker must be a non-negative safe integer');
     }
   }
 
@@ -190,7 +191,7 @@ export class ComputeManager {
       : CPU_CAPABLE_OPERATIONS;
 
     if (!capabilitySet.has(operation)) {
-      throw new Error(`${backend} backend does not support operation: ${operation}`);
+      throw Object.assign(new Error(`${backend} backend does not support operation: ${operation}`), { code: 'compute-operation-unsupported' });
     }
   }
 
@@ -201,7 +202,7 @@ export class ComputeManager {
       if (this._workerStatus === BackendStatus.FAILED) {
         throw this._workerFailure;
       }
-      throw new Error('Web Worker backend is unavailable');
+      throw Object.assign(new Error('Web Worker backend is unavailable'), { code: 'compute-worker-unavailable' });
     }
   }
 
@@ -214,12 +215,12 @@ export class ComputeManager {
    */
   selectBackend(operation, requestedBackend = null) {
     if (!isValidOperation(operation)) {
-      throw new Error(`Unknown compute operation: ${operation}`);
+      throw Object.assign(new Error(`Unknown compute operation: ${operation}`), { code: 'compute-operation-unknown' });
     }
 
     if (requestedBackend !== null && requestedBackend !== undefined) {
       if (!BACKENDS.has(requestedBackend)) {
-        throw new Error(`Unknown compute backend: ${requestedBackend}`);
+        throw Object.assign(new Error(`Unknown compute backend: ${requestedBackend}`), { code: 'compute-backend-unknown' });
       }
       this._assertBackendSupported(requestedBackend, operation);
       this._assertBackendAvailable(requestedBackend);
@@ -245,7 +246,7 @@ export class ComputeManager {
       return 'cpu';
     }
 
-    throw new Error(`No available backend supports operation: ${operation}`);
+    throw Object.assign(new Error(`No available backend supports operation: ${operation}`), { code: 'compute-operation-unsupported' });
   }
 
   /**
@@ -259,7 +260,7 @@ export class ComputeManager {
 
     const backend = this.selectBackend(operation, options.backend);
     if (options.worker !== undefined && backend !== 'worker') {
-      throw new Error(`A task for analysis worker ${options.worker} runs on the worker backend, not ${backend}`);
+      throw Object.assign(new Error(`A task for analysis worker ${options.worker} runs on the worker backend, not ${backend}`), { code: 'compute-worker-task-backend' });
     }
     const startedAt = now();
     const result = await this._executeOnBackend(backend, operation, payload, options);
@@ -295,7 +296,7 @@ export class ComputeManager {
   async broadcast(operation, payloadFor, options = {}) {
     this._validateExecutionOptions(options, BROADCAST_OPTIONS);
     if (typeof payloadFor !== 'function') {
-      throw new TypeError('Broadcast payloads must come from a function of the thread index');
+      throw new ContractError('compute-broadcast-payload', 'Broadcast payloads must come from a function of the thread index');
     }
     await this.init();
     const backend = this.selectBackend(operation, options.backend);
@@ -304,7 +305,7 @@ export class ComputeManager {
       return [executeOperation(operation, payloadFor(0))];
     }
     const pool = this._workerBackend;
-    if (!pool) throw new Error('Web Worker backend is unavailable');
+    if (!pool) throw Object.assign(new Error('Web Worker backend is unavailable'), { code: 'compute-worker-unavailable' });
     const { signal = null, retainAs, releases, heldBytes } = options;
     const kept = {};
     if (retainAs !== undefined) kept.retainAs = retainAs;
@@ -329,14 +330,14 @@ export class ComputeManager {
         return result;
       }
       default:
-        throw new Error(`Unknown compute backend: ${backend}`);
+        throw Object.assign(new Error(`Unknown compute backend: ${backend}`), { code: 'compute-backend-unknown' });
     }
   }
 
   async _executeWorker(operation, payload, options = {}) {
     const backend = this._workerBackend;
     if (!backend) {
-      throw new Error('Web Worker backend is unavailable');
+      throw Object.assign(new Error('Web Worker backend is unavailable'), { code: 'compute-worker-unavailable' });
     }
 
     const { signal = null, transfer, onTiming, worker } = options;

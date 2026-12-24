@@ -2,14 +2,16 @@
  * A decode worker: decodes the chunks `decode-pool.js` sends it.
  *
  * A message is `{id, kind, description, input}`; the reply is `{id, output,
- * ms}` (the decoded bytes, transferred) or `{id, error}` (the error as data). A
- * message of small chunks is `{id, items: [{kind, description, start, end}],
- * input}`, each item's bytes `input[start, end)`; the reply is `{id, results}`,
- * one `{output, ms}` or `{error}` per item, every output transferred. `ms` is
- * the time this worker spent decoding the chunk: from its decode's start to
- * its end, a span shared with other chunks decoding at once divided among
- * them (`DecodeTimes`), never the wait before it began (`decode-pool.js`
- * `noteDecoded`: how fast one chunk decodes here).
+ * ms, ready}` (the decoded bytes, transferred) or `{id, error}` (the error as
+ * data). A message of small chunks is `{id, items: [{kind, description, start,
+ * end}], input}`, each item's bytes `input[start, end)`; the reply is `{id,
+ * results}`, one `{output, ms, ready}` or `{error}` per item, every output
+ * transferred. `ms` is the time this worker spent decoding the chunk: from its
+ * decode's start to its end, a span shared with other chunks decoding at once
+ * divided among them (`DecodeTimes`), never the wait before it began. `ready`
+ * says its decoders had decoded a chunk here before it began: `ms` is then of
+ * decoding alone, and otherwise of loading and compiling them too
+ * (`decode-pool.js` `noteDecoded`: how fast one chunk decodes here).
  *
  * - `'zarr'`: `description` is `{codecs, sizes}`, the bytes-to-bytes codecs
  *   of a Zarr chunk in decode order and the size each must produce
@@ -35,16 +37,21 @@
  * @module formats/io/decode-worker
  */
 
+// Holds the lock by which its starter hears it end unheard (`startWorker`).
+import '../../workers/worker-script.js';
+import { postAnswer } from '../../workers/worker-answer.js';
 import { decodeWithCodecs } from '../zarr/codecs/pipeline.js';
 import { unfilter } from '../hdf5/filters.js';
 import { toWire } from '../../utils/error-wire.js';
 import { DECODERS, familyOfKey } from './decoder-choice.js';
+import { ContractError } from '../../utils/errors.js';
+import { ANSWER_NOT_MOVED } from '../../utils/large-arrays.js';
 
 /** @param {{kind: string, description: Object, input: Uint8Array}} task */
 function decode({ kind, description, input }, choices) {
   if (kind === 'zarr') return decodeWithCodecs(input, description.codecs, description.sizes, choices);
   if (kind === 'hdf5') return unfilter(input, description.filters, description.mask, description.chunkBytes, description.label, choices);
-  throw new TypeError(`A decode worker cannot decode '${kind}' chunks.`);
+  throw new ContractError('decode-worker-kind', `A decode worker cannot decode '${kind}' chunks.`);
 }
 
 /** `choices` with every key's family reference decoder in its place, or null when they are those already. */
@@ -131,6 +138,23 @@ const DECODE_THREAD = 'a decode worker';
 
 const times = new DecodeTimes();
 
+/** The decoders that have decoded a chunk here to its end, as `decodersOf` names them. */
+const readyDecoders = new Set();
+
+/** The decoders `task` takes, by name: its codecs or filters, and those chosen for them. */
+function decodersOf({ kind, description }, choices) {
+  return JSON.stringify([kind, (kind === 'zarr' ? description.codecs : description.filters).map(({ id }) => id), choices]);
+}
+
+/** `task` decoded (`decodeChosen`), as its reply says it: a chunk checked against the reference is decoded twice, and says no time of decoding alone. */
+async function decodeTimed(task, choices, check, dropped) {
+  const decoders = decodersOf(task, choices);
+  const ready = !check && readyDecoders.has(decoders);
+  const { value: output, ms } = await times.timed(() => decodeChosen(task, choices, check, dropped));
+  readyDecoders.add(decoders);
+  return { output, ms, ready };
+}
+
 /** Contexts of work tasks, by key. */
 const contexts = new Map();
 
@@ -150,7 +174,7 @@ async function run({ module, name, args, context }) {
   // The context as the task arrived: a release behind it may come while the module loads.
   const data = context === null ? undefined : contexts.get(context);
   const exported = (await import(module))[name];
-  if (typeof exported !== 'function') throw new TypeError(`${module} exports no function '${name}'.`);
+  if (typeof exported !== 'function') throw new ContractError('decode-worker-export', `${module} exports no function '${name}'.`);
   return exported(args, data);
 }
 
@@ -179,23 +203,30 @@ self.addEventListener('message', async event => {
     const transfer = [];
     const results = await Promise.all(task.items.map(async (item, index) => {
       try {
-        const { value: output, ms } = await times.timed(() => decodeChosen({ ...item, input: task.input.subarray(item.start, item.end) }, choices, task.check === true && index === 0, dropped));
+        const { output, ms, ready } = await decodeTimed({ ...item, input: task.input.subarray(item.start, item.end) }, choices, task.check === true && index === 0, dropped);
         // A view of the shared input cannot go back alone: it is copied out.
         const own = output.buffer === task.input.buffer ? output.slice() : output;
         transfer.push(own.buffer);
-        return { output: own, ms };
+        return { output: own, ms, ready };
       } catch (error) {
         return { error: toWire(error, { thread: DECODE_THREAD, request: 'decode' }) };
       }
     }));
-    self.postMessage({ id: task.id, results, dropped: [...dropped] }, transfer);
+    postAnswer(
+      (message, moved = []) => self.postMessage(message, moved), { id: task.id, results, dropped: [...dropped] }, transfer,
+      refusal => ({ id: task.id, error: toWire(refusal, { thread: DECODE_THREAD, request: 'decode' }) })
+    );
     return;
   }
   try {
-    const { value: output, ms } = await times.timed(() => decodeChosen(task, choices, task.check === true, dropped));
+    const { output, ms, ready } = await decodeTimed(task, choices, task.check === true, dropped);
     // A view of a buffer this worker owns (it was made here, or is the input
-    // the reader transferred): the whole buffer goes back with it.
-    self.postMessage({ id: task.id, output, ms, dropped: [...dropped] }, [output.buffer]);
+    // the reader transferred): the whole buffer goes back with it. One larger
+    // than the engine moves between threads is said as such (`refusedForSize`).
+    postAnswer(
+      (message, moved = []) => self.postMessage(message, moved), { id: task.id, output, ms, ready, dropped: [...dropped] }, [output.buffer],
+      refusal => ({ id: task.id, error: { ...toWire(refusal, { thread: DECODE_THREAD, request: task.kind ?? 'decode' }), code: ANSWER_NOT_MOVED } })
+    );
   } catch (error) {
     self.postMessage({ id: task.id, error: toWire(error, { thread: DECODE_THREAD, request: task.kind ?? 'decode' }) });
   }

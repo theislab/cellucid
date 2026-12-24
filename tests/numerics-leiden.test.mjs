@@ -37,6 +37,7 @@ import { CODES_SUBSET } from '../assets/js/numerics/programs/codes-subset.js';
 import { LEIDEN } from '../assets/js/numerics/programs/leiden.js';
 import { LEIDEN_SEARCH, refineRungs } from '../assets/js/numerics/programs/leiden-search.js';
 import { NEIGHBOR_EXACT } from '../assets/js/numerics/programs/neighbor-exact.js';
+import { shapeOf, workOf } from '../assets/js/numerics/program.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
 import { twin } from './helpers/numerics-twin.mjs';
 import { adjustedRand, graphOfEdges, inducedGraph, modularityOf } from './helpers/cluster-quality.mjs';
@@ -233,6 +234,20 @@ test('a share of the cells never costs more than a larger share, nor a subset mo
   assert.ok(part.work < whole.work && part.bytes <= whole.bytes);
 });
 
+test('an entry walked is stated longer where a processor\'s cache does not hold the graph, a search\'s rungs as a ladder\'s', () => {
+  const ladder = { resolutions: [0.5, 1, 2], iterations: 2, randomness: 0.01, seed: 0, subset: false };
+  const walked = (program, params, n, more = {}) => {
+    const S = shapeOf(program, params, { indptr: n + 1, indices: n * 22, data: n * 22, selfWeight: 0, subset: 0, ...more });
+    return workOf(program, S, params).find(({ phase }) => phase === 'iterate').count / (2 * 3 * n * 22);
+  };
+  // Graphs a cache holds: an entry is one count. Past it, more of the walk is in memory the larger the graph, by a share of a count.
+  assert.deepEqual([5_000, 50_000].map(n => walked(LEIDEN, ladder, n)), [1, 1]);
+  const [large, larger, whole] = [200_000, 560_000, 5_000_000].map(n => walked(LEIDEN, ladder, n));
+  assert.ok(1 < large && large < larger && larger < whole && whole < 2, [large, larger, whole].join(' '));
+  const search = { ladder: ladder.resolutions, refine: 0, share: 0.6, iterations: 2, randomness: 0.01, seed: 0, subset: false };
+  assert.equal(walked(LEIDEN_SEARCH, search, 560_000, { left: 10, right: 10 }), larger);
+});
+
 test('the subset of a refinement is the rows of the categories chosen, ascending, the codes beside it as they were read', () => {
   for (const example of CODES_SUBSET.examples) {
     const { codes } = example.inputs(makeStream(0));
@@ -377,9 +392,9 @@ test('a search with a side of no vertex, a vertex not clustered, a ladder that d
     params: { ladder: [0.5, 1], refine: 0, share: 0.6, iterations: 2, randomness: 0.01, seed: 0, subset: true, ...params },
     inputs: { ...graph, selfWeight: NONE.selfWeight, subset, left: Int32Array.from(left), right: Int32Array.from(right) },
   });
-  assert.throws(search({}, [], [1]), /each side holds one vertex or more/);
-  assert.throws(search({}, [0], [6]), /the vertex 6, which is not among those clustered/);
-  assert.throws(search({ ladder: [1, 0.5] }, [0], [1]), /rising numbers above 0/);
-  assert.throws(search({ share: 0 }, [0], [1]), /share is 0/);
-  assert.throws(search({ share: 1.2 }, [0], [1]), /share is 1.2/);
+  assert.throws(search({}, [], [1]), { code: 'leiden-search-side-empty' });
+  assert.throws(search({}, [0], [6]), { code: 'leiden-search-side-vertex-unclustered' });
+  assert.throws(search({ ladder: [1, 0.5] }, [0], [1]), { code: 'leiden-search-ladder' });
+  assert.throws(search({ share: 0 }, [0], [1]), { code: 'leiden-search-share' });
+  assert.throws(search({ share: 1.2 }, [0], [1]), { code: 'leiden-search-share' });
 });

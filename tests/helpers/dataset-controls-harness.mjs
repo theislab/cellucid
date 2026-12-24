@@ -2,16 +2,19 @@
  * A fake document, dataset manager and Dataset box for the dataset controls
  * (`app/ui/modules/dataset-controls.js`) in Node: `makeHarness(catalog)`
  * gives the controls everything `initDatasetControls` takes, and records
- * what they said (`statuses`) and did.
- *
- * Copied from `tests/dataset-controls-exact-contract.test.mjs`,
- * which keeps its own copy until it imports this one.
+ * what they said (`statuses`) and did. Every test of the controls builds
+ * them from here, so the stand-in Dataset box has each method the controls
+ * require of the real one (`dataset-card.js`).
  */
 import assert from 'node:assert/strict';
 
 import {
   createLatestDatasetReloadCoordinator
 } from '../../assets/js/app/dataset-reload-outcome.js';
+import { sourcesPage } from './sources-page.mjs';
+
+/** The page the controls run on, served from its sources. */
+const PAGE = sourcesPage('https://cellucid.example');
 
 class FakeClassList {
   constructor() {
@@ -163,6 +166,10 @@ export class FakeDocument {
   addEventListener(type, listener) {
     this.listeners.set(type, listener);
   }
+
+  querySelector(selector) {
+    return PAGE.querySelector(selector);
+  }
 }
 
 export function makeIdentity(id, name, nCells = 0) {
@@ -205,8 +212,14 @@ export function createDeferred() {
   return { promise, reject, resolve };
 }
 
-async function settleDatasetEvent() {
+/** Resolves once the work a dataset event started without waiting on the caller has run. */
+export async function settleDatasetEvent() {
   await new Promise(resolve => setImmediate(resolve));
+}
+
+/** The manager's records (`getAllDatasets`): one that names nothing unlisted read everything. */
+export function sourceListings(records) {
+  return Array.isArray(records) ? records.map(record => ({ unlisted: [], ...record })) : records;
 }
 
 export class FakeDatasetManager {
@@ -223,7 +236,7 @@ export class FakeDatasetManager {
   async getAllDatasets(options) {
     this.catalogCalls.push(options === undefined ? null : options);
     if (this.catalog instanceof Error) throw this.catalog;
-    return this.catalog;
+    return sourceListings(this.catalog);
   }
 
   getCurrentDatasetId() {
@@ -262,7 +275,8 @@ export class FakeDatasetManager {
 
   async switchToDataset(sourceType, datasetId, options) {
     if (this.switchError !== null) throw this.switchError;
-    assert.deepEqual(options, { loadMethod: 'dataset-dropdown' });
+    // Chosen in the list, or the open dataset read again with other cells.
+    assert.deepEqual(options, { loadMethod: options.loadMethod === 'subsample' ? 'subsample' : 'dataset-dropdown' });
     const source = this.catalog.find(
       record => record.sourceType === sourceType
     );
@@ -314,10 +328,12 @@ export function installBrowserGlobals(fakeDocument) {
   const replacements = {
     document: globalThis.document,
     history: globalThis.history,
+    location: globalThis.location,
     window: globalThis.window
   };
   const historyCalls = [];
   globalThis.document = fakeDocument;
+  globalThis.location = PAGE.location;
   globalThis.window = {
     addEventListener() {},
     location: {
@@ -355,11 +371,15 @@ export function createFakeDatasetCard() {
     edges: null,
     name: 'No dataset open',
     refreshes: 0,
+    // What a figure is titled by: as the real box, the name shown before a
+    // dataset opens stays its name until the new one is shown.
+    shown: null,
     sourceType: null,
     state: 'empty',
     show(metadata, sourceType) {
       this.state = 'ready';
       this.name = metadata.name;
+      this.shown = metadata.name;
       this.cells = String(metadata.stats.n_cells);
       this.sourceType = sourceType;
     },
@@ -372,8 +392,18 @@ export function createFakeDatasetCard() {
     showNone() {
       this.state = 'empty';
       this.name = 'No dataset open';
+      this.shown = null;
       this.cells = '';
       this.sourceType = null;
+    },
+    showSynthetic(name) {
+      this.showNone();
+      this.state = 'ready';
+      this.name = name;
+      this.shown = name;
+    },
+    shownName() {
+      return this.shown;
     },
     refreshFacts() {
       this.refreshes++;
@@ -413,7 +443,8 @@ export function makeHarness(catalog) {
   const callbackCalls = [];
   const statuses = [];
   const callbacks = {
-    clearGeneSelection: () => callbackCalls.push('clearGeneSelection'),
+    // As the gene selector's: a choice, a promise (the dataset refresh waits for nobody).
+    clearGeneSelection: () => { callbackCalls.push('clearGeneSelection'); return Promise.resolve(null); },
     initGeneExpressionDropdown: () =>
       callbackCalls.push('initGeneExpressionDropdown'),
     refreshUIForActiveView: () =>
@@ -423,10 +454,13 @@ export function makeHarness(catalog) {
     renderFieldSelects: () => callbackCalls.push('renderFieldSelects'),
     renderRepresentationPicker: () =>
       callbackCalls.push('renderRepresentationPicker'),
-    showSessionStatus: (message, isError, details) =>
+    openSession: async () => {},
+    showSessionStatus: (message, isError, details) => {
       statuses.push(
         details === undefined ? { message, isError } : { message, isError, details }
-      )
+      );
+      return `status-${statuses.length}`;
+    }
   };
   const reloads = [];
   const clearCalls = [];

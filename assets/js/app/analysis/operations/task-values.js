@@ -21,6 +21,7 @@
 
 import { factorsOfCells, isRawValues, transformBlock, transformColumn } from '../../../data/expression-transform.js';
 import { OperationType } from './operations.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /**
  * The values a run computes from (`DataLayer.runValues`): the expression
@@ -41,7 +42,7 @@ const heldScales = new Map();
 
 function requireScaleId(scaleId) {
   if (typeof scaleId !== 'string' || scaleId.length === 0) {
-    throw new TypeError('A cell scale id must be a non-empty string');
+    throw new ContractError('cell-scale-id', 'A cell scale id must be a non-empty string');
   }
   return scaleId;
 }
@@ -55,7 +56,7 @@ function requireScaleId(scaleId) {
  */
 export function setCellScale(payload) {
   const scaleId = requireScaleId(payload?.scaleId);
-  if (!(payload.scale instanceof Float32Array)) throw new TypeError('A cell scale is a Float32Array of one factor a position');
+  if (!(payload.scale instanceof Float32Array)) throw new ContractError('cell-scale-factors', 'A cell scale is a Float32Array of one factor a position');
   heldScales.set(scaleId, payload.scale);
   return { positions: payload.scale.length };
 }
@@ -84,16 +85,16 @@ export function transformedTask(payload) {
   const { transform, ...rest } = payload;
   if (transform === null) return rest;
   if (typeof transform !== 'object' || typeof transform.log1p !== 'boolean' || (transform.scale !== null && typeof transform.scale !== 'string')) {
-    throw new TypeError('A task\'s transform is {scale: string|null, log1p: boolean}');
+    throw new ContractError('task-transform', 'A task\'s transform is {scale: string|null, log1p: boolean}');
   }
   let factors = null;
   if (transform.scale !== null) {
     factors = heldScales.get(requireScaleId(transform.scale)) ?? null;
-    if (factors === null) throw new Error(`Cell scale "${transform.scale}" is not held`);
+    if (factors === null) throw Object.assign(new Error(`Cell scale "${transform.scale}" is not held`), { code: 'cell-scale-not-held' });
   }
   if (Array.isArray(rest.columns)) return { ...rest, columns: rest.columns.map(column => transformColumn(column, factors, transform.log1p)) };
   if (rest.block !== undefined && rest.block !== null) return { ...rest, block: transformBlock(rest.block, factors, transform.log1p) };
-  throw new TypeError('A transformed task carries its genes as columns or a block');
+  throw new ContractError('task-genes-shape', 'A transformed task carries its genes as columns or a block');
 }
 
 /**

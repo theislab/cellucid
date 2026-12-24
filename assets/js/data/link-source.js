@@ -29,26 +29,31 @@
  * loading as the link is resolved, so it is ready when the file is found.
  * A host that ignores range requests serves only the whole file: it is
  * downloaded once into this browser's storage, said up front with its size
- * and progress, and kept for later visits (`whole-download.js`).
+ * and progress, and kept for later visits (`whole-download.js`). A link
+ * whose host does not answer opens from what this browser keeps of it
+ * (`link-copy.js`).
  */
 
 import {
   DataSourceError,
-  DataSourceErrorCode,
+  datasetGoneFailure,
   explainedFailure,
+  explainedSentence,
   hostFaultCause,
   hostFaultFailure,
   hostFaultOf,
   isExplainedFailure,
+  DataSourceErrorKind,
 } from './data-source.js';
 import { BYTE_SOURCE_FAILURES, isUnanswered } from '../formats/io/byte-source.js';
 import { realmHosts } from '../formats/io/hosts.js';
 import { formatLocator, getProviderRegistry, publicLocatorOf } from './sources/registry.js';
 import { releaseSourceAccessesOf } from './sources/access.js';
+import { openingOrCopy, sourcesOfOpening } from './link-copy.js';
 import {
   AnnDataCatalog,
-  CATALOG_FILENAME,
   fetchAnnDataCatalog,
+  requireListed,
 } from './sources/anndata-catalog.js';
 import { afterWholeFileOpened, downloadReason, wholeFileOf } from './whole-download.js';
 import { keptStoreManifest } from './anndata/transcode/space.js';
@@ -57,9 +62,10 @@ import { createAnnDataFileSource } from './anndata-file-source.js';
 import { getTransferLog } from './transfer-log.js';
 import { prewarmAnnDataReaderWorker } from './anndata-reader-client.js';
 import { beginOpening, openingCancelledError } from './opening-progress.js';
-import { folderFormatOfName, openableNamesText } from './input-formats.js';
+import { CATALOG_FILENAME, SESSION_FILE_FORMAT, cellucidFileOfName, folderFormatOfName, openableNamesText } from './input-formats.js';
+import { openLinkedFile } from './linked-file.js';
 import { unreadableAtHost } from './sources/remote-file.js';
-import { formatCountOf } from '../utils/format-units.js';
+import { formatCountOf, formatNames } from '../utils/format-units.js';
 import { isCancellation, cancel, cancelled } from '../utils/abort.js';
 
 /**
@@ -67,6 +73,10 @@ import { isCancellation, cancel, cancelled } from '../utils/abort.js';
  */
 
 const LINK_SOURCE_TYPE = 'link';
+
+/** The refusal of a session file's link where a dataset was asked for. */
+export const LINK_IS_A_SESSION = 'link-is-a-session';
+const SESSION_ENDING = '.cellucid-session';
 
 /**
  * Open what a link's reader source names completely, as a candidate (an
@@ -93,7 +103,9 @@ async function openReaderSource(read, signal) {
     else if (read.source.files instanceof Map) await source.loadRemoteFileSet(read.source, options);
     else await source.loadRemoteFolder(read.source, options);
     await afterWholeFileOpened(read.resources, source.describeStorage()?.conversion ?? null);
-    return { source, metadata: await source.getMetadata(source.datasetId) };
+    const metadata = await source.getMetadata(source.datasetId);
+    void read.keep?.({ dataset: metadata.id });
+    return { source, metadata };
   } catch (error) {
     source.clear();
     throw error;
@@ -148,18 +160,18 @@ function transferOfOpening(opening) {
  *
  * @param {Object} opening - What the provider opened (`provider.open`): `file`, `store` or `files`
  * @param {{signal?: AbortSignal|null, progress?: {step?: Function, notice?: Function, confirmWhole?: Function|null}|null,
- *   counting?: import('./anndata-reader-client.js').TransferCounting|null}} [options] -
+ *   counting?: import('./anndata-reader-client.js').TransferCounting|null, keep?: import('./link-copy.js').Keep}} [options] -
  *   `progress`: where a whole download says its steps and who is asked before it starts (the opening under way
- *   and the page's gate by default); `counting`: a
- *   reader's Transfers entry of its own, begun before anything is downloaded whole
+ *   and the page's gate by default); `counting`: a reader's Transfers entry of its own, begun before anything is
+ *   downloaded whole; `keep`: the source's (`ReaderSource`)
  * @returns {Promise<import('./anndata-reader-client.js').ReaderSource>}
  */
-async function readerSourceOfOpening(opening, { signal = null, progress = null, counting = null } = {}) {
+async function readerSourceOfOpening(opening, { signal = null, progress = null, counting = null, keep = async () => {} } = {}) {
   const { label, ...named } = transferOfOpening(opening);
   const transfer = Object.freeze({ mode: 'in-place', total: null, ...named });
   counting?.begin(transfer, label);
   const transferKeyOf = counting === null ? url => url : counting.keyOf;
-  const common = { fromLink: true, datasetId: null, transfer };
+  const common = { fromLink: true, datasetId: null, transfer, keep };
   if (opening.store) {
     const { store } = opening;
     if (typeof store.id !== 'string' || store.id.length === 0 || store.id.includes('/')) {
@@ -172,6 +184,7 @@ async function readerSourceOfOpening(opening, { signal = null, progress = null, 
         name: store.name,
         ...(typeof store.version === 'string' ? { version: store.version } : {}),
         ...(typeof store.key === 'string' ? { key: store.key } : {}),
+        ...(store.access == null ? {} : { access: store.access }),
       }),
       // A folder is what its content says it is.
       expect: null,
@@ -185,13 +198,14 @@ async function readerSourceOfOpening(opening, { signal = null, progress = null, 
     // A member its host content-codes is downloaded whole first (the rest
     // are read once each, from the start), or opens from its kept copy;
     // none is, when the set's own store is kept.
-    const setIdentity = matrixMarketSetIdentity(opening.files.files);
+    const setIdentity = matrixMarketSetIdentity(opening.files);
     const kept = setIdentity === null ? null : await keptStoreManifest(setIdentity);
     const storeKept = kept !== null && kept.whole !== false;
     const files = new Map();
     for (const [name, member] of opening.files.files) {
       files.set(name, member.contentCoded === true && !storeKept
         ? await wholeFileOf(member, {
+          title: opening.files.title,
           signal,
           opening: progress === null ? null : { ...progress, step: text => progress.step?.(`${name}: ${text}`) },
           transferKey: transferKeyOf(member.url),
@@ -201,7 +215,7 @@ async function readerSourceOfOpening(opening, { signal = null, progress = null, 
     const set = opening.files;
     return Object.freeze({
       ...common,
-      source: Object.freeze({ files, rootName: set.rootName }),
+      source: Object.freeze({ files, rootName: set.rootName, beside: set.beside }),
       expect: set.format,
       defaultDatasetId: set.id,
       title: set.title,
@@ -215,7 +229,7 @@ async function readerSourceOfOpening(opening, { signal = null, progress = null, 
     // earlier visit kept of it).
     const whole = file.transport === 'download';
     const resource = whole
-      ? await wholeFileOf(file.resource, { format: file.format?.format ?? null, signal, opening: progress, transferKey: transferKeyOf(file.resource.url) })
+      ? await wholeFileOf(file.resource, { format: file.format?.format ?? null, title: file.title, signal, opening: progress, transferKey: transferKeyOf(file.resource.url) })
       : file.resource;
     return Object.freeze({
       ...common,
@@ -237,23 +251,29 @@ async function readerSourceOfOpening(opening, { signal = null, progress = null, 
 
 /**
  * What a link opens, as the provider says it (`provider.open`), with the
- * link's canonical and public locators. A provider's refusal (a record with
+ * link's canonical and public locators; what this browser keeps of the last
+ * answer when it does not answer (`link-copy.js`). A provider's refusal (a record with
  * several files, a folder link, a host that ignores ranges) is written for
  * the person who pasted the link, so it is marked explained and said as it
- * is; whatever is said names the link by its public form.
+ * is; whatever is said names the link by its public form. A link of a
+ * session file opens no dataset, and one of a dataset no session (`wanted`).
  *
  * @param {import('./sources/registry.js').ProviderRegistry} registry
  * @param {string} input - Pasted text, a `?data=` value or a name of My datasets' link
  * @param {AbortSignal|null} signal
  * @param {{step: (text: string) => void}} progress - Where the provider's steps are said
- * @returns {Promise<{provider: Object, value: string, locator: string, publicLocator: string, opening: Object}>}
+ * @param {'dataset'|'session'} [wanted]
+ * @returns {Promise<{provider: Object, value: string, locator: string, publicLocator: string, opening: Object,
+ *   keep: import('./link-copy.js').Keep}>}
  */
-async function providerOpeningOf(registry, input, signal, progress) {
+async function providerOpeningOf(registry, input, signal, progress, wanted = 'dataset') {
   let publicLocator = null;
   // Whatever is said while the link is resolved -- its steps, a refusal --
   // names it by its public form: the text as pasted, the provider's value
   // and its locator never appear in it, whichever provider wrote the text
-  // (a OneDrive share id carries its share link whole).
+  // (a OneDrive share id carries its share link whole). One the public form
+  // holds (`GSE1` of `geo:GSE1`) says no more than it, and stays as written:
+  // it is also part of file names and of the links a refusal offers.
   let shown = text => text;
   let provider = null;
   try {
@@ -263,15 +283,24 @@ async function providerOpeningOf(registry, input, signal, progress) {
     publicLocator = resolved.publicLocator;
     const publicValue = provider.publicValue(value);
     const raws = [[input.trim(), publicLocator], [locator, publicLocator], [value, publicValue]]
-      .filter(([raw, shownAs]) => raw !== '' && raw !== shownAs)
+      .filter(([raw, shownAs]) => raw !== '' && !shownAs.includes(raw))
       .sort((left, right) => right[0].length - left[0].length);
     shown = text => (typeof text === 'string' ? raws.reduce((said, [raw, shownAs]) => said.split(raw).join(shownAs), text) : text);
     // Asked of the provider at every opening, never taken from an earlier
     // one: the version it names is the source's now (`remote-file.js`).
     // A bare web address is its own host: the probe that follows names it.
     progress.step(provider.id === 'url' ? 'Finding the file' : `Finding the file on ${provider.label}`);
-    const opening = await provider.open(value, { signal, onStep: text => progress.step(shown(text)) });
-    return { provider, value, locator, publicLocator, opening };
+    const { opening, keep } = await openingOrCopy({
+      provider, locator, ask: (asked, onStep) => provider.open(value, { signal: asked, onStep }),
+    }, { signal, onStep: text => progress.step(shown(text)) });
+    if ((opening.file?.format === SESSION_FILE_FORMAT) !== (wanted === 'session')) {
+      releaseSourceAccessesOf(sourcesOfOpening(opening));
+      const name = opening.file?.name ?? opening.title;
+      throw wanted === 'session'
+        ? explainedFailure(`${name} is not a session file (${SESSION_ENDING}). A link names a dataset with "data", a session with "session".`, 'link-not-a-session', LINK_SOURCE_TYPE)
+        : explainedFailure(/** @type {Object} */ (cellucidFileOfName(name)).said, LINK_IS_A_SESSION, LINK_SOURCE_TYPE);
+    }
+    return { provider, value, locator, publicLocator, opening, keep };
   } catch (error) {
     if (provider !== null && provider.id !== 'url' && isUnanswered(error) && error.code === BYTE_SOURCE_FAILURES.NETWORK) {
       // A provider's host lets other websites read it: no answer a page
@@ -303,17 +332,21 @@ async function providerOpeningOf(registry, input, signal, progress) {
 /**
  * A link's catalog folder: its `datasets.json`, checked
  * (`sources/anndata-catalog.js`), as an `AnnDataCatalog` that reads nothing
- * until asked. A folder without one is told what a folder link has to hold;
- * one whose host gives no answer a page may read is said as a file's is.
+ * until asked. A folder without one is told what a folder link has to hold,
+ * and, when its provider can list what is below it (`elsewhere`, GitHub's),
+ * the links below it that open: the folders holding a catalog and the Zarr
+ * stores (the first few in words, all of them in the refusal's
+ * `details.elsewhere`, `partial` when its provider could not list all). One whose host gives no
+ * answer a page may read is said as a file's is.
  *
  * @returns {Promise<AnnDataCatalog>}
  */
-async function catalogOfLink(baseUrl, title, signal, { askOnce = false, provider = null } = {}) {
+async function catalogOfLink(baseUrl, title, signal, { provider = null, elsewhere = null } = {}) {
   let validated;
   try {
-    validated = await fetchAnnDataCatalog(baseUrl, LINK_SOURCE_TYPE, signal, { askOnce });
+    validated = await fetchAnnDataCatalog(baseUrl, LINK_SOURCE_TYPE, signal);
   } catch (error) {
-    if (error?.code !== DataSourceErrorCode.NOT_FOUND) {
+    if (error?.kind !== DataSourceErrorKind.NOT_FOUND) {
       // No answer this page may read: said as a file's would be.
       throw await unreadableAtLinkError(provider, {
         url: `${baseUrl}${CATALOG_FILENAME}`,
@@ -325,14 +358,18 @@ async function catalogOfLink(baseUrl, title, signal, { askOnce = false, provider
       }, error, signal);
     }
     // The commonest mistake: a link to a page, a file listing or the wrong
-    // folder. Say what a folder link has to hold.
+    // folder (a repository whose catalog is one folder down). Say what a
+    // folder link has to hold, and what below it does.
+    const below = elsewhere === null ? null : await elsewhere(signal);
+    const found = below === null ? [] : [...below.catalogs.map(folder => `${folder} (a catalog)`), ...below.stores];
     throw explainedFailure(
-      `${baseUrl} holds no ${CATALOG_FILENAME}, so it is not a dataset catalog. Link to the folder ` +
-      `that holds ${CATALOG_FILENAME} (an address ending in "/"), to a Zarr store folder, or to ` +
-      `one file: ${openableNamesText({ layouts: ['file', 'zip'] })}.`,
-      DataSourceErrorCode.NOT_FOUND,
+      `${isExplainedFailure(error) ? explainedSentence(error) : `${baseUrl} holds no ${CATALOG_FILENAME}, so it is not a dataset catalog.`} ` + (found.length > 0
+        ? `Below it, these open: ${formatNames(found)}${below.partial ? ' (GitHub lists only a part of this repository, so there may be others)' : ''}. Link one of them.`
+        : `Link to the folder that holds ${CATALOG_FILENAME} (an address ending in "/"), to a Zarr store folder, or to ` +
+          `one file: ${openableNamesText({ layouts: ['file', 'zip'] })}.`),
+      'link-not-a-catalog',
       LINK_SOURCE_TYPE,
-      { url: `${baseUrl}${CATALOG_FILENAME}`, cause: error }
+      { url: `${baseUrl}${CATALOG_FILENAME}`, cause: error, elsewhere: below }
     );
   }
   return new AnnDataCatalog({ baseUrl, catalog: validated, sourceType: LINK_SOURCE_TYPE, sourceName: title });
@@ -365,7 +402,7 @@ function linkFailureOf(error, shown) {
   if (isCancellation(error) || error instanceof DataSourceError || isExplainedFailure(error)) return error;
   return new DataSourceError(
     `Failed to open ${shown}: ${error?.message ?? error}`,
-    isUnanswered(error) ? DataSourceErrorCode.NETWORK_ERROR : undefined,
+    isUnanswered(error) ? 'link-unanswered' : 'link-open-failed',
     LINK_SOURCE_TYPE,
     { input: shown, originalError: error?.message }
   );
@@ -395,19 +432,31 @@ export async function readerSourceOfLink(input, { registry = getProviderRegistry
   const shown = registry.publicFormOf(input);
   let provider = null;
   let reading = shown;
+  let taken = null;
   try {
     const opened = await providerOpeningOf(registry, input, signal, said);
     provider = opened.provider;
-    const { opening } = opened;
+    taken = opened.opening;
+    const { opening, keep } = opened;
     reading = opening.title;
     let read;
     if (opening.catalog) {
-      // A catalog folder opens on the dataset named, else its default, as `dataset.open` shows it.
-      const catalog = await catalogOfLink(opening.catalog.baseUrl, opening.title, signal, { provider });
+      // A catalog folder opens on the dataset named, else its default.
+      const catalog = await catalogOfLink(opening.catalog.baseUrl, opening.title, signal, {
+        provider, elsewhere: opening.catalog.elsewhere ?? null,
+      });
       const chosen = datasetId !== null && catalog.has(datasetId) ? datasetId : catalog.defaultDatasetId;
+      if (chosen === null) {
+        throw explainedFailure(
+          `${opening.title} holds ${formatCountOf(catalog.entries().length, 'dataset')} and names none to open by itself: give the link of one of its files.`,
+          'catalog-names-no-default',
+          LINK_SOURCE_TYPE
+        );
+      }
+      void keep();
       read = await catalog.readerSourceOf(chosen, { signal, opening: said, counting });
     } else {
-      read = await readerSourceOfOpening(opening, { signal, progress: said, counting });
+      read = await readerSourceOfOpening(opening, { signal, progress: said, counting, keep });
     }
     const locator = typeof opening.locator === 'string' ? formatLocator(provider, opening.locator) : opened.locator;
     const publicLocator = typeof opening.locator === 'string' ? publicLocatorOf(provider, opening.locator) : opened.publicLocator;
@@ -419,7 +468,43 @@ export async function readerSourceOfLink(input, { registry = getProviderRegistry
     };
     return Object.freeze({ ...read, locator, publicLocator, provider: provider.id, explain: explainOpening });
   } catch (thrown) {
+    // No reader took what the provider opened.
+    releaseSourceAccessesOf(sourcesOfOpening(taken));
     throw linkFailureOf(linkFaultOf(thrown, { provider, reading, shown }), shown);
+  }
+}
+
+/**
+ * A session file's link (`?session=`), its start read: what the session says
+ * of itself, before the rest of it or anything it names is asked for. A
+ * failure is said as a dataset's link is.
+ *
+ * @param {string} input - A link, as `?data=` takes one
+ * @param {{registry?: import('./sources/registry.js').ProviderRegistry, signal?: AbortSignal|null,
+ *   progress?: {step: (text: string) => void}, onBytes?: (arrived: number, total: number|null) => void}} [options] -
+ *   `onBytes`: hears a file its host serves only whole arrive
+ * @returns {Promise<{locator: string, publicLocator: string, host: string, file: import('./linked-file.js').LinkedFile}>} -
+ *   `locator`: with any access key it carries, for the page's address alone; `host`: who serves it, as a person knows them
+ */
+export async function sessionFileOfLink(input, { registry = getProviderRegistry(), signal = null, progress = { step() {} }, onBytes = () => {} } = {}) {
+  const shown = registry.publicFormOf(input);
+  let provider = null;
+  let taken = null;
+  try {
+    const opened = await providerOpeningOf(registry, input, signal, progress, 'session');
+    provider = opened.provider;
+    taken = opened.opening;
+    progress.step(`Reading ${taken.file.name}`);
+    const file = await openLinkedFile(taken.file, { signal, onBytes });
+    return Object.freeze({
+      locator: typeof taken.locator === 'string' ? formatLocator(provider, taken.locator) : opened.locator,
+      publicLocator: typeof taken.locator === 'string' ? publicLocatorOf(provider, taken.locator) : opened.publicLocator,
+      host: provider.id === 'url' ? new URL(taken.file.resource.url).host : provider.label,
+      file,
+    });
+  } catch (thrown) {
+    releaseSourceAccessesOf(sourcesOfOpening(taken));
+    throw linkFailureOf(linkFaultOf(thrown, { provider, reading: taken?.file.name ?? shown, shown }), shown);
   }
 }
 
@@ -446,13 +531,6 @@ export class LinkDataSource {
     /** @type {AnnDataCatalog|null} An open dataset catalog */
     this._catalog = null;
 
-    /**
-     * The catalog a refresh replaced: its open datasets stay readable until
-     * the next selection is shown.
-     * @type {AnnDataCatalog|null}
-     */
-    this._retired = null;
-
     /** @type {{source: Object, metadata: DatasetMetadata}|null} One open file or store */
     this._annData = null;
 
@@ -461,6 +539,9 @@ export class LinkDataSource {
 
     /** @type {Object[]|null} What the dataset list shows */
     this._datasets = null;
+
+    /** @type {ReadonlyArray<Readonly<import('./sources/anndata-catalog.js').UnlistedDataset>>} */
+    this._unlisted = [];
 
     /** @type {string|null} Dataset whose base URL was handed out last */
     this.datasetId = null;
@@ -529,14 +610,15 @@ export class LinkDataSource {
   }
 
   /**
-   * Open a catalog folder: its `datasets.json`, and what each file says
-   * about itself.
+   * Open a catalog folder: its `datasets.json`, and what each file that can
+   * be read says about itself.
    * @private
    */
-  async _loadCatalog(baseUrl, title, signal, { askOnce = false, provider = null } = {}) {
-    const catalog = await catalogOfLink(baseUrl, title, signal, { askOnce, provider });
+  async _loadCatalog(baseUrl, title, signal, { provider = null, elsewhere = null } = {}) {
+    const catalog = await catalogOfLink(baseUrl, title, signal, { provider, elsewhere });
     try {
-      return { catalog, datasets: await catalog.describe(signal) };
+      const listing = await catalog.describe(signal);
+      return { catalog, datasets: requireListed(listing), unlisted: listing.unlisted };
     } catch (error) {
       catalog.close();
       throw error;
@@ -547,13 +629,16 @@ export class LinkDataSource {
    * Read what one opening holds, completely.
    * @private
    */
-  async _load(opening, signal, progress, provider) {
+  async _load(opening, signal, progress, provider, keep) {
     if (opening.catalog) {
       progress.step('Reading the dataset list');
-      const { catalog, datasets } = await this._loadCatalog(opening.catalog.baseUrl, opening.title, signal, { provider });
-      return { catalog, annData: null, datasets };
+      const loaded = await this._loadCatalog(opening.catalog.baseUrl, opening.title, signal, {
+        provider, elsewhere: opening.catalog.elsewhere ?? null,
+      });
+      void keep();
+      return { ...loaded, annData: null };
     }
-    const read = await readerSourceOfOpening(opening, { signal, progress });
+    const read = await readerSourceOfOpening(opening, { signal, progress, keep });
     let annData;
     try {
       annData = await openReaderSource(read, signal);
@@ -563,14 +648,16 @@ export class LinkDataSource {
         ? await unreadableAtLinkError(provider, { url: opening.store.url, name: opening.store.name, format: folderFormatOfName(opening.store.name) }, error, signal)
         : error;
     }
-    return { catalog: null, annData, datasets: [annData.metadata] };
+    return { catalog: null, annData, datasets: [annData.metadata], unlisted: [] };
   }
 
   /**
    * Open one link.
    *
    * @param {string} input - Pasted text or a `?data=` value
-   * @returns {Promise<{locator: string, title: string, datasets: Object[], defaultDatasetId: string|null}>}
+   * @returns {Promise<{locator: string, title: string, datasets: ReadonlyArray<Object>,
+   *   unlisted: ReadonlyArray<import('./sources/anndata-catalog.js').UnlistedDataset>, defaultDatasetId: string|null}>} -
+   *   `unlisted`: a catalog's datasets whose files could not be read
    */
   async connect(input) {
     const owner = this._beginOperation('Opening a link was superseded');
@@ -595,7 +682,7 @@ export class LinkDataSource {
     // go with an opening that fails before its reader took it.
     let providerOpening = null;
     try {
-      const { provider, locator: asked, publicLocator: askedPublic, opening } = await providerOpeningOf(
+      const { provider, locator: asked, publicLocator: askedPublic, opening, keep } = await providerOpeningOf(
         this._registry,
         input,
         owner.controller.signal,
@@ -612,15 +699,15 @@ export class LinkDataSource {
       const publicLocator = typeof opening.locator === 'string' ? publicLocatorOf(provider, opening.locator) : askedPublic;
       progress.rename(opening.title);
       transfer = getTransferLog().begin(transferOfOpening(opening));
-      loaded = await this._load(opening, owner.controller.signal, progress, provider);
+      loaded = await this._load(opening, owner.controller.signal, progress, provider, keep);
       this._assertOperation(owner, 'Opening a link');
       // Named after what was opened: the dataset, or how many a catalog holds
       // (where it is read from is the entry's own line).
       getTransferLog().rename(
         transfer,
-        loaded.datasets.length === 1
+        loaded.datasets.length + loaded.unlisted.length === 1
           ? loaded.datasets[0].name
-          : `${formatCountOf(loaded.datasets.length, 'dataset')}`
+          : `${formatCountOf(loaded.datasets.length + loaded.unlisted.length, 'dataset')}`
       );
 
       this._releaseAll();
@@ -633,6 +720,7 @@ export class LinkDataSource {
       this._catalog = loaded.catalog;
       this._annData = loaded.annData;
       this._datasets = loaded.datasets;
+      this._unlisted = loaded.unlisted;
       this.datasetId = null;
       this._connected = true;
       this._connectionRevision++;
@@ -644,8 +732,8 @@ export class LinkDataSource {
         locator: publicLocator,
         title: opening.title,
         datasets: this._datasets,
-        // A catalog names the dataset it opens on; one file is its dataset.
-        defaultDatasetId: this._catalog?.defaultDatasetId ?? this._datasets[0]?.id ?? null,
+        unlisted: this._unlisted,
+        defaultDatasetId: this._defaultDatasetId(),
       };
     } catch (thrown) {
       // Cancel names itself as the reason, whatever the stopped read threw.
@@ -667,9 +755,7 @@ export class LinkDataSource {
     } finally {
       loaded?.annData?.source.clear();
       loaded?.catalog?.close();
-      if (!adopted && providerOpening !== null) {
-        releaseSourceAccessesOf({ file: providerOpening.file?.resource ?? null, files: providerOpening.files?.files ?? null });
-      }
+      if (!adopted && providerOpening !== null) releaseSourceAccessesOf(sourcesOfOpening(providerOpening));
       this._finishOperation(owner, { failed: !adopted });
     }
   }
@@ -681,8 +767,6 @@ export class LinkDataSource {
     annData?.source.clear();
     this._catalog?.close();
     this._catalog = null;
-    this._retired?.close();
-    this._retired = null;
   }
 
   disconnect() {
@@ -701,6 +785,7 @@ export class LinkDataSource {
     this._publicLocator = null;
     this._opening = null;
     this._datasets = null;
+    this._unlisted = [];
     this.datasetId = null;
     this._connected = false;
     this._connectionRevision++;
@@ -710,8 +795,28 @@ export class LinkDataSource {
     return this._connected ? this._datasets ?? [] : [];
   }
 
+  /** The datasets of a linked catalog whose files could not be read to list them, each with why. */
+  unlistedDatasets() {
+    return this._unlisted;
+  }
+
+  /** Whether the open link holds this dataset, listed or not (`unlistedDatasets`). */
   async hasDataset(datasetId) {
-    return this._connected && (this._datasets ?? []).some(d => d.id === datasetId);
+    return this._connected && this._holds(datasetId);
+  }
+
+  /**
+   * The dataset the open link opens on: its one dataset, or the one its catalog names; null where a catalog of
+   * several names none.
+   * @private
+   */
+  _defaultDatasetId() {
+    return this._catalog !== null ? this._catalog.defaultDatasetId : this._datasets?.[0]?.id ?? null;
+  }
+
+  /** @private */
+  _holds(datasetId) {
+    return this._catalog !== null ? this._catalog.has(datasetId) : (this._datasets ?? []).some(d => d.id === datasetId);
   }
 
   /** @private */
@@ -719,7 +824,7 @@ export class LinkDataSource {
     if (!this._connected) {
       throw new DataSourceError(
         'No link is open',
-        DataSourceErrorCode.NETWORK_ERROR,
+        'link-none-open',
         this.type
       );
     }
@@ -732,13 +837,8 @@ export class LinkDataSource {
    */
   async getMetadata(datasetId, { signal = null } = {}) {
     this._requireConnected();
-    if (!(this._datasets ?? []).some(d => d.id === datasetId)) {
-      throw new DataSourceError(
-        `Dataset '${datasetId}' not found`,
-        DataSourceErrorCode.NOT_FOUND,
-        this.type,
-        { datasetId }
-      );
+    if (!this._holds(datasetId)) {
+      throw datasetGoneFailure(`${this._publicLocator} holds`, 'link-no-such-dataset', this.type, datasetId);
     }
     if (this._catalog !== null) return (await this._catalog.open(datasetId, signal)).metadata;
     return this._annData.metadata;
@@ -751,7 +851,7 @@ export class LinkDataSource {
    */
   getAnnDataSource(datasetId) {
     if (this._annData !== null) return this._annData.source;
-    return this._catalog?.openedSource(datasetId) ?? this._retired?.openedSource(datasetId) ?? null;
+    return this._catalog?.openedSource(datasetId) ?? null;
   }
 
   /**
@@ -765,7 +865,7 @@ export class LinkDataSource {
     if (source === null) {
       throw new DataSourceError(
         `Dataset '${datasetId}' is not open; its metadata is read first`,
-        DataSourceErrorCode.NOT_FOUND,
+        'link-dataset-not-open',
         this.type,
         { datasetId }
       );
@@ -792,15 +892,12 @@ export class LinkDataSource {
   }
 
   /**
-   * Release every dataset a catalog opened but `keepId` (null: all).
-   * @param {string|null} keepId
+   * Release every dataset a catalog opened but `needed`. The link stays open:
+   * choosing one of them opens it again.
+   * @param {ReadonlySet<string>} needed - Dataset ids
    */
-  releaseExcept(keepId) {
-    this._catalog?.releaseExcept(keepId);
-    if (this._retired !== null && this._retired.openedSource(keepId) === null) {
-      this._retired.close();
-      this._retired = null;
-    }
+  releaseExcept(needed) {
+    this._catalog?.releaseExcept(needed);
   }
 
   /**
@@ -822,52 +919,28 @@ export class LinkDataSource {
       provider: this._opening?.provider ?? null,
       title: this._opening?.title ?? null,
       baseUrl: this._catalog?.baseUrl ?? null,
-      datasetsCount: this._datasets?.length || 0,
-      // The dataset it opens on: a catalog's default, else its one dataset.
-      defaultDatasetId: this._connected ? this._catalog?.defaultDatasetId ?? this._datasets?.[0]?.id ?? null : null,
+      // Every dataset it holds, listed or not: an address of one of several names it (`url-state.js`).
+      datasetsCount: (this._datasets?.length ?? 0) + this._unlisted.length,
+      defaultDatasetId: this._defaultDatasetId(),
     };
   }
 
-  onDeactivate() {
-    // The link stays open: the user may switch back to it. The datasets a
-    // catalog opened are released; choosing one opens it again.
-    this._catalog?.releaseExcept(null);
-  }
-
   /**
-   * Read a linked catalog again, as one complete generation. A file link has
-   * nothing to refresh: its file is read in place on demand.
+   * Read again the datasets of a linked catalog that could not be listed, and
+   * those alone, because the person asked. Anything else a link lists was
+   * read when it was opened, and its files are read in place on demand.
    */
   async refresh() {
-    if (!this._connected || this._catalog === null) return;
-    const baseUrl = this._catalog.baseUrl;
-    const connectionRevision = this._connectionRevision;
+    if (!this._connected || this._catalog === null || this._unlisted.length === 0) return;
+    const catalog = this._catalog;
     const owner = this._beginOperation('Link refresh was superseded');
     let refreshed = false;
     try {
-      // A refresh is the person's retry: one request (fetchCatalogFile).
-      const { catalog, datasets } = await this._loadCatalog(
-        baseUrl,
-        this._opening?.title ?? baseUrl,
-        owner.controller.signal,
-        { askOnce: true, provider: this._registry.get(this._opening?.provider ?? '') }
-      );
+      const listing = await catalog.describe(owner.controller.signal);
       this._assertOperation(owner, 'Link refresh');
-      if (
-        !this._connected ||
-        this._catalog?.baseUrl !== baseUrl ||
-        this._connectionRevision !== connectionRevision
-      ) {
-        catalog.close();
-        throw cancelled('superseded', 'The link changed during refresh.');
-      }
-      this._retired?.close();
-      this._retired = this._catalog;
-      this._catalog = catalog;
-      this._datasets = datasets;
-      if (this.datasetId !== null && !catalog.has(this.datasetId)) {
-        this.datasetId = null;
-      }
+      if (this._catalog !== catalog) throw cancelled('superseded', 'The link changed during refresh.');
+      this._datasets = requireListed(listing);
+      this._unlisted = listing.unlisted;
       refreshed = true;
     } finally {
       this._finishOperation(owner, { failed: !refreshed });
@@ -934,7 +1007,7 @@ function unansweredProviderError(provider, error, shown) {
     `${where} is not answering this site: no answer arrived. ${provider.label} lets other websites read it, so this ` +
     `is a problem on ${provider.label}'s side (an outage, or a block of this network for a while after many ` +
     'requests from it) or this computer\'s connection, not the link or Cellucid. Try again later.',
-    DataSourceErrorCode.NETWORK_ERROR,
+    'link-host-silent',
     'link',
     { explained: true, host, request: shown(error.message) }
   );

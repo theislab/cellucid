@@ -20,12 +20,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { runGeneStream } from '../assets/js/app/analysis/shared/gene-stream-runner.js';
-import { twoGroupSubset } from '../assets/js/app/analysis/stats/multi-variable-analysis.js';
+import { twoGroupSubset } from '../assets/js/app/analysis/shared/run-cells.js';
 import {
   createTwoGroupContext,
   splitTwoGroups
 } from '../assets/js/app/analysis/operations/gene-statistics.js';
-import { virtualTime } from './helpers/virtual-time.mjs';
+import { onClock, virtualTime } from './helpers/virtual-time.mjs';
 
 /** A tuner that reads `depth` tasks ahead, `perTask` genes a task, and records what it is told. */
 function fixedTuner(depth, perTask = 1, inFlight = 4) {
@@ -327,7 +327,7 @@ test('an aborted stream starts no further reads and settles every read and task'
         controller.abort(new DOMException('test abort', 'AbortError'));
       }
     },
-  }), /abort/i);
+  }), { name: 'AbortError' });
   assert.ok(done >= 4 && done < geneCount, `aborted after ${done} of ${geneCount}`);
   assert.equal(dataLayer.readHere.length, readsAtAbort, 'no read starts after the abort');
 });
@@ -387,7 +387,7 @@ function fakeRoute(workers = 2) {
   };
 }
 
-test('over a route, a task\'s genes go to its worker and never here; a gene only this thread holds is read here', async () => {
+test('over a route, a task\'s genes go to its worker and never here; a gene only this thread holds is read here; the job is given the time a read was under way', async () => {
   const pointCount = 32;
   const genes = Array.from({ length: 9 }, (_, g) => `GENE${g}`);
   // GENE4 is a user-defined copy: only this thread holds it.
@@ -395,18 +395,27 @@ test('over a route, a task\'s genes go to its worker and never here; a gene only
   const dataLayer = createDataLayer({ pointCount, geneCount: 9, delivers });
   const route = fakeRoute();
   const tasks = [];
-  const completed = await runGeneStream({
-    dataLayer,
+  // On a virtual clock, which the stream measures with: a delivery takes 20 ms and the read here 30 ms, all under
+  // way together from the start, so the time a read was under way is 30 ms where the reads' own times sum to more.
+  const clock = virtualTime();
+  const timed = {
+    ...dataLayer,
+    deliverGeneColumns: async (...args) => { await clock.sleep(20); return dataLayer.deliverGeneColumns(...args); },
+    readGeneColumn: async (...args) => { await clock.sleep(30); return dataLayer.readGeneColumn(...args); },
+  };
+  const reading = [];
+  const completed = await onClock(clock.now, () => runGeneStream({
+    dataLayer: timed,
     genes,
     tuner: fixedTuner(10, 3),
     route,
-    owner: 'job-1',
+    job: { id: 'job-1', addReadingTime: ms => reading.push(ms) },
     dispatch: async task => {
       tasks.push(task);
       return { ok: task.indices.length };
     },
     onResult: () => {},
-  });
+  }));
   assert.equal(completed, true);
   assert.deepEqual(dataLayer.readHere, ['GENE4'], 'only the gene this thread holds is read here');
   const delivered = tasks.filter(task => task.delivery !== null);
@@ -428,6 +437,9 @@ test('over a route, a task\'s genes go to its worker and never here; a gene only
   assert.deepEqual(here.genes, ['GENE4']);
   assert.equal(here.worker, null);
   assert.deepEqual(route.outstanding, [0, 0], 'every delivered gene is settled');
+  // Once, at its end: the time any read was under way, reads in flight together counted once.
+  assert.deepEqual(reading, [30]);
+  assert.equal(clock.now(), 30, 'every read started at once');
 });
 
 test('a task whose worker was replaced before its genes arrived has them delivered again, each time it is replaced', async () => {
@@ -499,5 +511,5 @@ test('two groups are read as their union in cell order, each position labelled w
   for (let position = 0; position < cells.length; position++) {
     assert.equal(groupOfPosition[position], inA.has(cells[position]) ? 1 : 2);
   }
-  assert.throws(() => twoGroupSubset(Uint32Array.of(1, 2), Uint32Array.of(2, 3)), /both groups/);
+  assert.throws(() => twoGroupSubset(Uint32Array.of(1, 2), Uint32Array.of(2, 3)), { code: 'de-cell-in-both-groups' });
 });

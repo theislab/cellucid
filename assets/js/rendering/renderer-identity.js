@@ -8,7 +8,9 @@
  * cycle to record a meaningless baseline without noticing.
  *
  * A benchmark run therefore reads the unmasked renderer string and refuses to
- * publish a baseline unless it names real hardware.
+ * publish a baseline unless it names real hardware. An engine may give one
+ * fixed string whatever draws (`FIXED_RENDERER_NAMES`): it names hardware only
+ * on the platforms where the engine always draws on it.
  *
  * The same record carries the canvas backing-store size. A fill-rate result
  * without a pixel count cannot be compared against anything, and the device
@@ -16,6 +18,8 @@
  *
  * @module rendering/renderer-identity
  */
+
+import { ContractError } from '../utils/errors.js';
 
 /**
  * Substrings that identify a CPU rasterizer in an unmasked renderer string.
@@ -33,6 +37,18 @@ export const SOFTWARE_RASTERIZER_MARKERS = Object.freeze([
   'generic renderer'
 ]);
 
+/**
+ * Renderer strings an engine gives whatever draws, and the platforms
+ * (`navigator.platform`) where one still says hardware, because the engine
+ * draws WebGL on nothing else there. WebKit answers `Apple GPU` everywhere:
+ * on an Apple platform it draws through Metal; on Linux through the EGL it is
+ * given, Mesa's llvmpipe on a machine without a GPU, and shows nothing that
+ * tells the two apart (38_decisions_testing_and_hosted_runners/03_hosted_runners_and_engines.md).
+ */
+const FIXED_RENDERER_NAMES = Object.freeze([
+  Object.freeze({ name: 'Apple GPU', hardwareOn: /^(?:mac|iphone|ipad|ipod)/i })
+]);
+
 function requireContext(gl) {
   if (
     gl === null ||
@@ -40,7 +56,7 @@ function requireContext(gl) {
     typeof gl.getParameter !== 'function' ||
     typeof gl.getExtension !== 'function'
   ) {
-    throw new TypeError(
+    throw new ContractError('renderer-identity-context',
       'Renderer identity requires one WebGL2 rendering context.'
     );
   }
@@ -57,9 +73,11 @@ function readString(gl, parameter) {
  * Read the exact rasterizer identity plus the canvas backing-store size.
  *
  * @param {WebGL2RenderingContext} gl - Live context.
+ * @param {{platform?: string}} [navigatorOwner] - The navigator of the page or
+ *   worker that draws.
  * @returns {Object} Frozen identity record.
  */
-export function readRendererIdentity(gl) {
+export function readRendererIdentity(gl, navigatorOwner = globalThis.navigator) {
   requireContext(gl);
   const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
   const unmaskedRenderer = debugInfo
@@ -92,6 +110,7 @@ export function readRendererIdentity(gl) {
     version: readString(gl, gl.VERSION),
     shadingLanguageVersion: readString(gl, gl.SHADING_LANGUAGE_VERSION),
     debugRendererInfoAvailable: debugInfo !== null,
+    platform: navigatorOwner?.platform || null,
     canvas: Object.freeze({
       width: canvasWidth,
       height: canvasHeight,
@@ -111,8 +130,10 @@ export function readRendererIdentity(gl) {
 /**
  * Classify a renderer identity as hardware or software rasterization.
  *
- * An absent unmasked string is not treated as hardware. Without the string the
- * rasterizer is unknown, and an unknown rasterizer cannot certify a baseline.
+ * An absent unmasked string is not treated as hardware, nor is a string the
+ * engine gives whatever draws, on a platform where it draws on the CPU too
+ * (`FIXED_RENDERER_NAMES`). The rasterizer is then unknown, and an unknown
+ * rasterizer cannot certify a baseline.
  *
  * @param {Object} identity - Record from `readRendererIdentity()`.
  * @returns {Object} Frozen classification with the matched marker, if any.
@@ -123,7 +144,7 @@ export function classifyRasterizer(identity) {
     typeof identity !== 'object' ||
     Array.isArray(identity)
   ) {
-    throw new TypeError('Rasterizer classification requires one identity.');
+    throw new ContractError('rasterizer-identity', 'Rasterizer classification requires one identity.');
   }
   const parts = [];
   if (typeof identity.unmaskedRenderer === 'string') {
@@ -155,6 +176,18 @@ export function classifyRasterizer(identity) {
       });
     }
   }
+  const fixed = FIXED_RENDERER_NAMES.find(({ name }) => name === identity.unmaskedRenderer);
+  if (fixed !== undefined && !fixed.hardwareOn.test(identity.platform ?? '')) {
+    return Object.freeze({
+      kind: 'unknown',
+      baselineEligible: false,
+      matchedMarker: null,
+      reason:
+        `This engine names every renderer "${fixed.name}", and on ` +
+        `${identity.platform ?? 'an unnamed platform'} it may draw on the CPU, ` +
+        'so the rasterizer cannot be identified.'
+    });
+  }
   return Object.freeze({
     kind: 'hardware',
     baselineEligible: true,
@@ -176,9 +209,9 @@ export function classifyRasterizer(identity) {
 export function assertBaselineEligibleRasterizer(identity) {
   const classification = classifyRasterizer(identity);
   if (!classification.baselineEligible) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Benchmark baseline refused: ${classification.reason}`
-    );
+    ), { code: 'benchmark-baseline-refused' });
   }
   return classification;
 }

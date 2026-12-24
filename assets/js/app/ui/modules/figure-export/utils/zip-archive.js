@@ -23,6 +23,7 @@ import {
 } from '../figure-export-contract.js';
 import { crc32 } from '../../../../../formats/zip/crc32.js';
 import { createZipWriter } from '../../../../../formats/zip/writer.js';
+import { ContractError } from '../../../../../utils/errors.js';
 
 const ENTRY_KEYS = new Set(['filename', 'blob']);
 /** Bytes of an entry read and checksummed per task. */
@@ -35,14 +36,14 @@ function assertExactEntry(entry, index) {
     Array.isArray(entry) ||
     Object.getPrototypeOf(entry) !== Object.prototype
   ) {
-    throw new TypeError(`Figure export ZIP entry ${index} must be a plain object.`);
+    throw new ContractError('figure-zip-entry', `Figure export ZIP entry ${index} must be a plain object.`);
   }
   const keys = Object.keys(entry);
   if (
     keys.length !== ENTRY_KEYS.size ||
     keys.some(key => !ENTRY_KEYS.has(key))
   ) {
-    throw new TypeError(
+    throw new ContractError('figure-zip-entry-keys',
       `Figure export ZIP entry ${index} must contain exactly filename and blob.`
     );
   }
@@ -53,12 +54,12 @@ function assertExactEntry(entry, index) {
     entry.filename.includes('/') ||
     entry.filename.includes('\\')
   ) {
-    throw new TypeError(
+    throw new ContractError('figure-zip-entry-name',
       `Figure export ZIP entry ${index} filename must be one non-empty basename.`
     );
   }
   if (!(entry.blob instanceof Blob)) {
-    throw new TypeError(`Figure export ZIP entry ${index} must contain a Blob.`);
+    throw new ContractError('figure-zip-entry-blob', `Figure export ZIP entry ${index} must contain a Blob.`);
   }
 }
 
@@ -80,7 +81,7 @@ async function checksumBlob(blob, size, signal) {
     );
     throwIfFigureExportAborted(signal);
     if (buffer.byteLength !== end - start) {
-      throw new Error('Figure export ZIP Blob size changed during staging.');
+      throw Object.assign(new Error('Figure export ZIP Blob size changed during staging.'), { code: 'figure-zip-entry-changed' });
     }
     crc = crc32(new Uint8Array(buffer), crc);
   }
@@ -101,7 +102,7 @@ export async function createFigureExportZip(
 ) {
   throwIfFigureExportAborted(signal);
   if (!Array.isArray(entries) || entries.length < 2) {
-    throw new TypeError(
+    throw new ContractError('figure-zip-too-few',
       'Figure export ZIP requires at least two staged artifacts.'
     );
   }
@@ -110,9 +111,9 @@ export async function createFigureExportZip(
   entries.forEach((entry, index) => {
     assertExactEntry(entry, index);
     if (names.has(entry.filename)) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Figure export ZIP contains duplicate filename "${entry.filename}".`
-      );
+      ), { code: 'figure-zip-name-twice' });
     }
     names.add(entry.filename);
   });

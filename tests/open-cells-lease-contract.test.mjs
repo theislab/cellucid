@@ -10,6 +10,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { SESSION_TEST_VERSION } from './helpers/session-dataset.mjs';
+import { describeOwnVarCount } from './helpers/in-memory-anndata.mjs';
 
 import {
   beginCellsChangeOnceSettled,
@@ -22,7 +23,7 @@ import { readHistoryFileManifest } from '../assets/js/app/session/history-file.j
 import { createActionCatalog } from '../assets/js/app/actions/catalog.js';
 import { createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { createDomainRegistry } from '../assets/js/app/actions/domains.js';
-import { createHistory } from '../assets/js/app/history/history.js';
+import { createHistoryController } from '../assets/js/app/history/history.js';
 import { DimensionManager } from '../assets/js/data/dimension-manager.js';
 import { initCellExportsUi } from '../assets/js/app/ui/modules/cell-exports-ui.js';
 import { createCellIdentity } from '../assets/js/data/cell-identity.js';
@@ -107,6 +108,7 @@ function datasetState() {
     getDatasetGeneration() { return this.generation; },
     getViewDimensionLevel: () => 3,
     getDataMapping() { return this.dataMapping; },
+    describeMappingVarCount: describeOwnVarCount,
     getViewLayoutKey: () => 'X_umap_3d',
     getActiveViewId: () => 'live',
     /** A growth step's commit: more cells, new per-cell arrays. */
@@ -125,8 +127,8 @@ async function sessionFiles(state) {
   const domains = createDomainRegistry();
   for (const id of domains.missing()) domains.provide(id, { capture: () => null, restore: () => {} });
   const dispatcher = createActionDispatcher({ catalog: createActionCatalog([]) });
-  const history = createHistory({ dispatcher, domains, dataset: { id: null, name: null, cellOrder: null }, newTrackerId: () => 't-00000000-0000-4000-8000-000000000001' });
-  await history.startTracker();
+  const history = createHistoryController({ dispatcher, domains, dataset: { id: null, name: null, cellOrder: null }, newHistoryId: () => 't-00000000-0000-4000-8000-000000000001' });
+  await history.startHistory();
   return new SessionSerializer({ state, dataSourceManager: null, getHistory: () => history, dispatcher, onLoaded: () => {}, version: () => SESSION_TEST_VERSION });
 }
 
@@ -204,6 +206,7 @@ function exportsUi({ adapters, state }) {
     hasNotification: () => true,
     complete: (_id, message) => outcomes.push(['complete', message]),
     fail: (_id, message) => outcomes.push(['fail', message]),
+    cancelled: () => outcomes.push(['cancelled']),
     dismiss: () => outcomes.push(['dismiss']),
     info: message => outcomes.push(['info', message]),
   };
@@ -278,7 +281,7 @@ test('a growth step waits for a cell export, and an export asked during one read
     while (outcomes.length === 0) await turn();
     // The obs-column CSV: header, kind and categories rows (the field's
     // categories in its order), then a row per cell.
-    assert.deepEqual(outcomes[0], ['complete', 'Export the field (CSV): cluster.csv (85 B)']);
+    assert.deepEqual(outcomes[0], ['complete', 'cluster.csv (85 B)']);
     const first = await saved[0].text();
     assert.equal(first, 'obs_name,cluster\nkind,categorical\ncategories,"[""a"",""b""]"\ncell0,a\ncell1,b\ncell2,a\n',
       'the three header rows, then every row of the three cells it began on');
@@ -332,7 +335,7 @@ test('a cell export is stopped by its card\'s Cancel: its reads stop, nothing is
   assert.match(outcomes.find(outcome => outcome[0] === 'info')?.[1] ?? '', /being written/);
   cancels[0]();
   release.resolve();
-  const ended = () => outcomes.find(outcome => ['dismiss', 'fail', 'complete'].includes(outcome[0]));
+  const ended = () => outcomes.find(outcome => ['cancelled', 'dismiss', 'fail', 'complete'].includes(outcome[0]));
   while (ended() === undefined) await turn();
-  assert.deepEqual(ended(), ['dismiss'], 'stopped: dismissed, neither written nor failed');
+  assert.deepEqual(ended(), ['cancelled'], 'stopped: its card says so, neither written nor failed');
 });

@@ -13,9 +13,9 @@ import {
   CELLUCID_UNS_SCHEMA,
   isPortableDatasetId,
   requireCellucidFileMetadata,
-  elementOfKey,
   writtenObsKeys,
 } from '../assets/js/data/anndata-cellucid-metadata.js';
+import { elementOfKey } from '../assets/js/data/anndata/cellucid-records.js';
 import { inPlaceKey } from '../assets/js/data/anndata/write/in-place.js';
 import { AnnDataFileSource } from '../assets/js/data/anndata-file-source.js';
 
@@ -41,17 +41,19 @@ test('a file without uns[\'cellucid\'] states nothing', () => {
   });
 });
 
-test('computed says which results the file holds and under which keys; a record this viewer cannot read is not used, never refused', () => {
+test('computed says which results the file holds, by which code and under which keys; a record this viewer cannot read is not used, never refused', () => {
+  const code = `leiden:${'1'.repeat(16)} neighbors:${'2'.repeat(16)}`;
   const record = [
-    { id: 'a'.repeat(64), method: 'leiden', recipe: { method: 'leiden' }, keys: ['obs/leiden', 'uns/leiden'] },
-    { id: 'b'.repeat(64), method: 'umap', recipe: {}, keys: ['obsm/X_umap'] },
+    { id: 'a'.repeat(64), code, method: 'leiden', recipe: { method: 'leiden' }, keys: ['obs/leiden', 'uns/leiden'] },
+    { id: 'b'.repeat(64), code: '', method: 'umap', recipe: {}, keys: ['obsm/X_umap'] },
   ];
-  const held = [{ id: 'a'.repeat(64), keys: ['obs/leiden', 'uns/leiden'] }, { id: 'b'.repeat(64), keys: ['obsm/X_umap'] }];
+  const held = [{ id: 'a'.repeat(64), code, keys: ['obs/leiden', 'uns/leiden'] }, { id: 'b'.repeat(64), code: '', keys: ['obsm/X_umap'] }];
   assert.deepEqual(requireCellucidFileMetadata({ computed: JSON.stringify(record) }, 'h5ad').computed, held);
   // A writer may store one text as a list of one.
   assert.deepEqual(requireCellucidFileMetadata({ computed: [JSON.stringify(record)] }, 'h5ad').computed, held);
-  // An entry without an id or its keys is passed over; text that is not that list is no record.
-  assert.deepEqual(requireCellucidFileMetadata({ computed: JSON.stringify([record[1], { method: 'x' }, { id: 'c', keys: [1] }]) }, 'h5ad').computed, [held[1]]);
+  // An entry without an id, its keys or the code behind its values is passed over; text that is not that list is no record.
+  const unreadable = [{ method: 'x' }, { id: 'c', code: '', keys: [1] }, { ...record[0], code: undefined }, { ...record[0], code: 'leiden' }];
+  assert.deepEqual(requireCellucidFileMetadata({ computed: JSON.stringify([record[1], ...unreadable]) }, 'h5ad').computed, [held[1]]);
   for (const unread of ['not json', JSON.stringify({ id: 'a' }), 7, ['a', 'b']]) {
     assert.deepEqual(requireCellucidFileMetadata({ computed: unread }, 'h5ad').computed, []);
   }
@@ -109,11 +111,11 @@ test('totalCounts names the field of each matrix\'s cell totals and what they co
   const panel = requireCellucidFileMetadata({ totalCounts: { field: 'total_counts', over: 'source panel' } }, 'h5ad');
   assert.deepEqual([...panel.totalCounts], [[null, { field: 'total_counts', over: 'source panel' }]]);
   assert.throws(() => requireCellucidFileMetadata({ totalCounts: { field: 'total_counts', over: 'some genes' } }, 'h5ad'),
-    /\['over'\] must be 'all genes', 'source panel' or 'stored genes'; got 'some genes'/);
-  assert.throws(() => requireCellucidFileMetadata({ totalCounts: { field: 'total_counts' } }, 'h5ad'), /must hold 'over'/);
+    { code: 'uns-cellucid-totals-over' });
+  assert.throws(() => requireCellucidFileMetadata({ totalCounts: { field: 'total_counts' } }, 'h5ad'), { code: 'uns-cellucid-totals-incomplete' });
   assert.throws(() => requireCellucidFileMetadata({ totalCounts: { field: 'total_counts', over: 'all genes', base: 2 } }, 'h5ad'),
-    /totalCounts/);
-  assert.throws(() => requireCellucidFileMetadata({ totalCounts: { rna: 'total_counts' } }, 'h5mu'), /must be a mapping \{field, over\}/);
+    { code: 'uns-cellucid-keys' });
+  assert.throws(() => requireCellucidFileMetadata({ totalCounts: { rna: 'total_counts' } }, 'h5mu'), { code: 'uns-cellucid-totals' });
 });
 
 test('every key is read as it is stored, and a single text may be a one-element list', () => {
@@ -145,7 +147,7 @@ test('every key is read as it is stored, and a single text may be a one-element 
   // Every key is optional.
   assert.equal(requireCellucidFileMetadata({}, 'h5ad').id, null);
   // A key no writer writes refuses the file.
-  assert.throws(() => requireCellucidFileMetadata({ session: {} }, 'h5ad'), /session/);
+  assert.throws(() => requireCellucidFileMetadata({ session: {} }, 'h5ad'), { code: 'uns-cellucid-keys' });
 });
 
 test('a priority record is never refused here: the reader verifies it against the cells', () => {
@@ -165,34 +167,25 @@ test('a priority record is never refused here: the reader verifies it against th
 
 test('a key not in the contract, or a value of the wrong shape, refuses the file with a clear message', () => {
   const refusals = [
-    [{ colour: 'blue' }, /uns\['cellucid'\] may contain only: .*\(unexpected: colour\)/],
-    [{ schema: 2 }, /schema.*this viewer reads schema 1, so open the file in a newer Cellucid/],
-    [{ schema: 0 }, /this viewer reads schema 1/],
-    [{ id: 'with/slash' }, /1 to 180 ASCII letters/],
-    [{ id: '.hidden' }, /starting with a letter or digit/],
-    [{ id: 'ends.' }, /not ending with '\.'/],
-    [{ id: ['a', 'b'] }, /non-empty text/],
-    [{ name: '' }, /non-empty text/],
-    [{ id: ' padded' }, /white space/],
-    [{ name: 'zero​width' }, /no glyph/],
-    [{ citation: { url: 'https://x.org' } }, /citation'\]\['text'\]/],
-    [{ citation: { text: 'x', url: 'ftp://x.org' } }, /http\(s\) address/],
-    [{ citation: { text: 'x', doi: '10.1' } }, /\['citation'\] may contain only: text, url \(unexpected: doi\)/],
-    [{ source: { name: 'Lab', homepage: 'x' } }, /\['source'\] may contain only: .*\(unexpected: homepage\)/],
-    [{ source: 'Lab' }, /\['source'\] must be an object; got a string/],
-    [{ defaults: ['X_umap'] }, /defaults'\] must be a mapping/],
+    [{ colour: 'blue' }, 'uns-cellucid-keys'],
+    [{ schema: 2 }, 'uns-cellucid-schema'],
+    [{ schema: 0 }, 'uns-cellucid-schema'],
+    [{ id: 'with/slash' }, 'uns-cellucid-id'],
+    [{ id: '.hidden' }, 'uns-cellucid-id'],
+    [{ id: 'ends.' }, 'uns-cellucid-id'],
+    [{ id: ['a', 'b'] }, 'uns-cellucid-text'],
+    [{ name: '' }, 'uns-cellucid-text'],
+    [{ id: ' padded' }, 'uns-cellucid-text-padded'],
+    [{ name: 'zero​width' }, 'uns-cellucid-text-invisible'],
+    [{ citation: { url: 'https://x.org' } }, 'uns-cellucid-text'],
+    [{ citation: { text: 'x', url: 'ftp://x.org' } }, 'uns-cellucid-address'],
+    [{ citation: { text: 'x', doi: '10.1' } }, 'uns-cellucid-keys'],
+    [{ source: { name: 'Lab', homepage: 'x' } }, 'uns-cellucid-keys'],
+    [{ source: 'Lab' }, 'uns-cellucid-record'],
+    [{ defaults: ['X_umap'] }, 'uns-cellucid-defaults'],
   ];
-  for (const [value, message] of refusals) {
-    assert.throws(
-      () => requireCellucidFileMetadata(value, 'h5ad'),
-      error => {
-        assert.match(error.message, message);
-        assert.match(error.message, /cellucid\.prepare\(\)|cellucid_prepare\(\)/);
-        assert.equal(error.details?.explained, true);
-        return true;
-      },
-      JSON.stringify(value)
-    );
+  for (const [value, code] of refusals) {
+    assert.throws(() => requireCellucidFileMetadata(value, 'h5ad'), { code, kind: 'INVALID_FORMAT' }, JSON.stringify(value));
   }
 });
 
@@ -279,7 +272,7 @@ test('an unknown key in uns[\'cellucid\'] refuses the file when it opens', async
   t.after(() => source.clear());
   await assert.rejects(
     source.loadFile(fixtureFile('unknown-key.h5ad')),
-    /uns\['cellucid'\] may contain only: .*\(unexpected: colour\)/
+    { code: 'uns-cellucid-keys' }
   );
   assert.equal(source.datasetId, null);
 });
@@ -298,8 +291,8 @@ test('descriptive text is read trimmed, an identifier still refused for a space 
   assert.equal(read.source.name, 'GEO');
   // White space alone: an empty description, a name that is no name.
   assert.equal(requireCellucidFileMetadata({ description: '  ' }, 'h5ad').description, '');
-  assert.throws(() => requireCellucidFileMetadata({ name: '  ' }, 'h5ad'), /\['name'\] must be non-empty text/);
+  assert.throws(() => requireCellucidFileMetadata({ name: '  ' }, 'h5ad'), { code: 'uns-cellucid-text' });
   // Identifiers and fields keep the strict rule; a space inside prose stays.
-  assert.throws(() => requireCellucidFileMetadata({ id: 'pbmc ' }, 'h5ad'), /\['id'\] must not start or end with white space/);
+  assert.throws(() => requireCellucidFileMetadata({ id: 'pbmc ' }, 'h5ad'), { code: 'uns-cellucid-text-padded' });
   assert.equal(requireCellucidFileMetadata({ name: 'PBMC  3k' }, 'h5ad').name, 'PBMC  3k');
 });

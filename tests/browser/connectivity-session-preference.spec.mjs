@@ -1,6 +1,6 @@
 /**
  * A session saved with connectivity edges shown loads back on a page whose
- * graph is not read yet, and shows the edge count it recorded.
+ * graph is not read yet, and shows the edge count and the line it recorded.
  *
  * The Max edges slider's range is the graph's visible edges, which are read
  * only when edges are switched on; until then it spans 0..0. A session
@@ -10,6 +10,9 @@
  * session saved with edges shown would be refused on load (`Session UI
  * control "connectivity-limit" value is above its current maximum`). The
  * slider shows what the graph allows of the preference once the graph is read.
+ * The line's controls show the line the viewer draws from the start (its
+ * color, opacity and width), so the session records that line, and a session
+ * loaded after the person changed the color draws the recorded one again.
  *
  * Fixture: `data-mapping-full.h5ad` (300 cells, three graphs).
  */
@@ -50,7 +53,21 @@ const shownEdges = page => page.evaluate(
   () => window._cellucidViewer.getEdgeSelectionStatsForView('live')?.shownCount ?? 0,
 );
 
-test('a session saved with edges shown restores the edge count it recorded', async ({ page }, testInfo) => {
+/** The line the viewer draws the edges with, and what its three controls show. */
+const edgeLine = page => page.evaluate(() => {
+  const viewer = window._cellucidViewer;
+  const hex = bytes => `#${bytes.map(byte => byte.toString(16).padStart(2, '0')).join('')}`;
+  return {
+    drawn: { color: hex(viewer.getConnectivityColor()), opacity: viewer.getConnectivityAlpha().toFixed(2), width: viewer.getConnectivityLineWidth().toFixed(1) },
+    shown: {
+      color: document.getElementById('connectivity-color').value,
+      opacity: document.getElementById('connectivity-alpha-display').textContent,
+      width: document.getElementById('connectivity-width-display').textContent,
+    },
+  };
+});
+
+test('a session saved with edges shown restores the edge count and the line it recorded', async ({ page }, testInfo) => {
   const errors = collectBrowserErrors(page);
   await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
@@ -73,6 +90,10 @@ test('a session saved with edges shown restores the edge count it recorded', asy
   });
   expect(chosen).toBe(minimum);
   await expect.poll(() => shownEdges(page)).toBe(chosen);
+  // The swatch and the sliders show the line drawn: the viewer's own.
+  const line = await edgeLine(page);
+  expect(line.shown).toEqual(line.drawn);
+  expect(line.drawn).toEqual({ color: '#4d4d4d', opacity: '0.60', width: '1.0' });
 
   const downloadPromise = page.waitForEvent('download');
   await clickSaveSession(page);
@@ -85,6 +106,13 @@ test('a session saved with edges shown restores the edge count it recorded', asy
   await openFixture(page);
   await expect(page.locator('#toggle-connectivity')).not.toBeChecked();
   await expect(page.locator('#connectivity-limit')).toHaveAttribute('max', '0');
+  // Another color, chosen as a person does (the swatch is in the hidden
+  // block until edges are switched on).
+  await page.locator('#connectivity-color').evaluate(input => {
+    input.value = '#ff0000';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await expect.poll(async () => (await edgeLine(page)).drawn.color).toBe('#ff0000');
 
   const chooserPromise = page.waitForEvent('filechooser');
   await clickLoadSession(page);
@@ -99,5 +127,7 @@ test('a session saved with edges shown restores the edge count it recorded', asy
     'data-session-preference',
     String(chosen),
   );
+  // The recorded line is drawn and shown again.
+  await expect.poll(() => edgeLine(page)).toEqual(line);
   expect(errors).toEqual([]);
 });

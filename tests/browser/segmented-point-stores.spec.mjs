@@ -53,7 +53,7 @@ function captureScene(page, { pointCount, segmentPoints, camera }) {
     if (camera !== null) viewer.setCameraState(camera);
     viewer.setAntialiasing(false);
     viewer.setPointSize(6);
-    viewer.setPulseLayerCaching(false);
+    viewer.setBaseLayerCaching(false);
     viewer.setHighlightAnimationTime(3.25);
     // Hidden and shown cells scattered through every segment: a slot read
     // through the wrong segment's base shows or hides the wrong cell.

@@ -18,19 +18,21 @@ import { CONNECTIVITY_DEFAULT_VISIBLE_TARGET } from '../../../rendering/connecti
 import { requireLodMembership } from '../../../rendering/high-perf/renderer-contracts.js';
 import { forwardEdgeRows } from '../../../data/connectivity-edges.js';
 import { loadConnectivityRows, loadEdges } from '../../../data/data-loaders.js';
-import { DataSourceErrorCode } from '../../../data/data-source.js';
+import { DataSourceErrorKind } from '../../../data/data-source.js';
 import { setWorkingSet, typedArrayBytes } from '../../../data/memory-budget.js';
-import { getReadActivityLog } from '../../../data/read-activity-log.js';
+import { getReadActivityLog, readPartsOf } from '../../../data/read-activity-log.js';
 import { cancelled, isCancellation, onAbort } from '../../../utils/abort.js';
 import { debug } from '../../../utils/debug.js';
-import { joinFailure, sayFailure } from '../../../utils/errors.js';
-import { formatBytes, formatCountOf, formatCompactCount as formatNumber } from '../../../utils/format-units.js';
-import { bytesOfHex } from '../../../utils/hex-color.js';
+import { failureSentence, joinFailure, sayFailure } from '../../../utils/errors.js';
+import { formatCountOf, formatCompactCount as formatNumber } from '../../../utils/format-units.js';
+import { bytesOfHex, hexOfBytes } from '../../../utils/hex-color.js';
 import { clamp } from '../../utils/number-utils.js';
 import { setControlAvailability } from '../../utils/control-availability.js';
 import { defineControlReadout } from '../../utils/control-readout.js';
 import { noDatasetOpenTo } from '../../../words/no-dataset.js';
+import { SELECTION_TOOLS } from '../../../words/selection-tool-names.js';
 import { positionsOf, positionsUnavailableReason } from '../../dataset/positions-availability.js';
+import { untilGraphicsBack } from '../../../rendering/graphics-return.js';
 
 
 /**
@@ -639,15 +641,12 @@ export function initializeConnectivityControls({
     // shows the read's progress itself; the read is told under its key,
     // so no read card of its own appears beside it.
     const readKey = `neighbor-graph-read-${++connectivityReadCount}`;
-    const notice = notifications.loading('Reading the neighbor graph', { category: 'connectivity' });
+    const notice = notifications.loading('Read the neighbor graph', { category: 'connectivity' });
     getReadActivityLog().adopt(readKey, `connectivity-notification-${notice}`);
     const stopNoticeProgress = getReadActivityLog().subscribe(activity => {
       if (activity.status !== 'running' || !activity.keys?.includes(readKey) || !notifications.hasNotification(notice)) return;
-      const read = activity.bytesTotal > 0 && activity.bytesTotal > activity.bytesFetched
-        ? `${formatBytes(activity.bytesFetched)} of ${formatBytes(activity.bytesTotal)}`
-        : activity.bytesFetched > 0 ? `${formatBytes(activity.bytesFetched)} read` : null;
-      const said = activity.waiting?.text ?? read;
-      notifications.loading(said === null ? 'Reading the neighbor graph' : `Reading the neighbor graph · ${said}`, { id: notice, category: 'connectivity' });
+      const { share, ...parts } = readPartsOf(activity);
+      notifications.updateProgress(notice, share, parts);
     });
     owner.promise = (async () => {
       try {
@@ -656,11 +655,12 @@ export function initializeConnectivityControls({
           owner.summary,
           { signal: owner.controller.signal, readKey }
         );
+        await untilGraphicsBack(owner.controller.signal);
         assertCurrentConnectivityLoadOwner(owner);
         rendererPublicationStarted = true;
         const published = publishConnectivityEdges(owner, edgeData);
         stopNoticeProgress();
-        notifications.complete(notice, `Neighbor graph read: ${formatCountOf(edgeData.nEdges, 'edge')}`);
+        notifications.complete(notice, `Neighbor graph read: ${formatCountOf(edgeData.nEdges, 'edge')}`, { line: `${formatCountOf(edgeData.nEdges, 'edge')} read` });
         return published;
       } catch (error) {
         stopNoticeProgress();
@@ -671,9 +671,9 @@ export function initializeConnectivityControls({
         // Said once, here, for every request that waited for it.
         notifications.fail(
           notice,
-          error?.code === DataSourceErrorCode.TOO_LARGE || error instanceof RangeError
+          error?.kind === DataSourceErrorKind.TOO_LARGE || error instanceof RangeError
             ? 'The neighbor graph needs more memory than this browser could allocate; the dataset stays loaded without it'
-            : `${joinFailure('The neighbor graph could not be read', sayFailure(error))}`
+            : failureSentence(error)
         );
         if (owner.controller.signal.aborted) {
           throw createConnectivitySupersededError();
@@ -790,7 +790,7 @@ export function initializeConnectivityControls({
   viewer.setKnnEdgeReleaseCallback(() => releaseUnusedConnectivityEdges());
   viewer.setKnnFailureCallback(() => {
     notifications.warning(
-      'KNN selection stopped: the neighbor graph could not be read',
+      `${SELECTION_TOOLS.knn.name} stopped selecting: the neighbor graph could not be read`,
       { category: 'connectivity' }
     );
   });
@@ -1053,8 +1053,12 @@ export function initializeConnectivityControls({
     setControlAvailability(connectivityCheckbox, edgesUnavailableReason());
   });
 
-  // Wire up color picker
+  // The line's controls show the line the viewer draws: its color, opacity
+  // and width start as the viewer's own (`getConnectivityColor`, …), the one
+  // place they are set, so a swatch or a slider never says another line than
+  // the one drawn, and a session records the drawn one.
   if (connectivityColorInput) {
+    connectivityColorInput.value = hexOfBytes(...viewer.getConnectivityColor());
     connectivityColorInput.addEventListener('input', () => {
       const [r, g, b] = bytesOfHex(connectivityColorInput.value);
       viewer.setConnectivityColor(r, g, b);
@@ -1065,6 +1069,8 @@ export function initializeConnectivityControls({
   // the history, `app/utils/control-readout.js`)
   if (connectivityAlphaInput && connectivityAlphaDisplay) {
     const alphaReadout = defineControlReadout(connectivityAlphaInput, value => (parseFloat(value) / 100).toFixed(2));
+    connectivityAlphaInput.value = String(Math.round(viewer.getConnectivityAlpha() * 100));
+    connectivityAlphaDisplay.textContent = alphaReadout(connectivityAlphaInput.value);
     connectivityAlphaInput.addEventListener('input', () => {
       const alpha = parseFloat(connectivityAlphaInput.value) / 100;
       viewer.setConnectivityAlpha(alpha);
@@ -1075,6 +1081,8 @@ export function initializeConnectivityControls({
   // Wire up width slider
   if (connectivityWidthInput && connectivityWidthDisplay) {
     const widthReadout = defineControlReadout(connectivityWidthInput, value => (parseFloat(value) / 10).toFixed(1));
+    connectivityWidthInput.value = String(Math.round(viewer.getConnectivityLineWidth() * 10));
+    connectivityWidthDisplay.textContent = widthReadout(connectivityWidthInput.value);
     connectivityWidthInput.addEventListener('input', () => {
       const width = parseFloat(connectivityWidthInput.value) / 10;
       viewer.setConnectivityLineWidth(width);
@@ -1143,7 +1151,7 @@ export function initializeConnectivityControls({
   let announcedMissingConnectivityGeneration = null;
 
   // Set up KNN edge load callback - triggers when KNN mode needs edges
-  // This loads edges on-demand when user first tries to use KNN drag
+  // This loads edges on-demand when user first tries to use Neighbors
   viewer.setKnnEdgeLoadCallback(() => {
     // No dataset: said as such, not as a dataset without a graph.
     if (!(state.pointCount > 0)) {
@@ -1159,7 +1167,7 @@ export function initializeConnectivityControls({
           '[Main] KNN mode requested but no neighbor graph available'
         );
         notifications.warning(
-          'This dataset has no neighbor graph, so KNN drag cannot select by neighbors; use Proximity drag or Lasso.',
+          `This dataset has no neighbor graph, so ${SELECTION_TOOLS.knn.name} cannot select; use ${SELECTION_TOOLS.proximity.name} or ${SELECTION_TOOLS.lasso.name}.`,
           { category: 'connectivity' }
         );
       }
@@ -1226,7 +1234,7 @@ export function initializeConnectivityControls({
         console.error('[Main] Failed to check the neighbor graph for KNN:', err);
         // A failed read is said on its card; what failed after it here.
         if (!readFailed) {
-          notifications.error(`${joinFailure('KNN drag could not use the neighbor graph', sayFailure(err))}`, { category: 'connectivity' });
+          notifications.error(`${joinFailure(`${SELECTION_TOOLS.knn.name} could not use the neighbor graph`, sayFailure(err))}`, { category: 'connectivity' });
         }
       }
     })();

@@ -21,7 +21,7 @@ function normalizeDatasetId(datasetId) {
     !/\S/.test(datasetId) ||
     /^\s|\s$/.test(datasetId)
   ) {
-    throw new Error('Annotation repository dataset id must be an exact nonblank string');
+    throw Object.assign(new Error('Annotation repository dataset id must be an exact nonblank string'), { code: 'annotation-repo-dataset-id' });
   }
   return datasetId;
 }
@@ -37,7 +37,7 @@ function normalizeUsername(username) {
       username !== `ghid_${Number(username.slice(5))}`
     )
   ) {
-    throw new Error('Annotation repository user must be "local" or an exact ghid identity');
+    throw Object.assign(new Error('Annotation repository user must be "local" or an exact ghid identity'), { code: 'annotation-repo-user' });
   }
   return username;
 }
@@ -48,14 +48,13 @@ function mapKey(datasetId, username) {
 
 function normalizeBranchMode(value) {
   if (value !== 'default' && value !== 'explicit') {
-    throw new Error('Annotation repository branchMode must equal "default" or "explicit"');
+    throw Object.assign(new Error('Annotation repository branchMode must equal "default" or "explicit"'), { code: 'annotation-repo-branch-mode' });
   }
   return value;
 }
 
 function storageFailure(operation, cause) {
-  const error = new Error(`Annotation repository storage ${operation} failed`);
-  error.code = 'COMMUNITY_ANNOTATION_REPO_STORAGE_FAILED';
+  const error = Object.assign(new Error(`Annotation repository storage ${operation} failed`), { code: 'annotation-repo-storage-failed' });
   error.cause = cause;
   return error;
 }
@@ -63,7 +62,7 @@ function storageFailure(operation, cause) {
 function readStorage(key) {
   try {
     const kept = webStorage('localStorage');
-    if (kept === null) throw new Error('localStorage is unavailable');
+    if (kept === null) throw Object.assign(new Error('localStorage is unavailable'), { code: 'local-storage-unavailable' });
     return kept.getItem(key);
   } catch (cause) {
     throw storageFailure('read', cause);
@@ -73,7 +72,7 @@ function readStorage(key) {
 function writeStorage(key, value) {
   try {
     const kept = webStorage('localStorage');
-    if (kept === null) throw new Error('localStorage is unavailable');
+    if (kept === null) throw Object.assign(new Error('localStorage is unavailable'), { code: 'local-storage-unavailable' });
     kept.setItem(key, value);
   } catch (cause) {
     throw storageFailure('write', cause);
@@ -83,7 +82,7 @@ function writeStorage(key, value) {
 function removeStorage(key) {
   try {
     const kept = webStorage('localStorage');
-    if (kept === null) throw new Error('localStorage is unavailable');
+    if (kept === null) throw Object.assign(new Error('localStorage is unavailable'), { code: 'local-storage-unavailable' });
     kept.removeItem(key);
   } catch (cause) {
     throw storageFailure('remove', cause);
@@ -95,17 +94,17 @@ function readExactMap(key, label, validateEntry) {
   if (raw === null) return {};
   const parsed = parseExactJson(raw, { path: label });
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error(`${label} must be a JSON object`);
+    throw Object.assign(new Error(`${label} must be a JSON object`), { code: 'annotation-repo-map' });
   }
   for (const [entryKey, entry] of Object.entries(parsed)) {
     const separatorIndex = entryKey.lastIndexOf('::');
     if (separatorIndex < 1) {
-      throw new Error(`${label} contains an invalid map key`);
+      throw Object.assign(new Error(`${label} contains an invalid map key`), { code: 'annotation-repo-map-key' });
     }
     const datasetId = entryKey.slice(0, separatorIndex);
     const username = entryKey.slice(separatorIndex + 2);
     if (mapKey(datasetId, username) !== entryKey) {
-      throw new Error(`${label} contains a noncanonical map key`);
+      throw Object.assign(new Error(`${label} contains a noncanonical map key`), { code: 'annotation-repo-map-key-canonical' });
     }
     validateEntry(entry, entryKey);
   }
@@ -115,9 +114,9 @@ function readExactMap(key, label, validateEntry) {
 function assertRepoRef(repoRef) {
   const parsed = parseCanonicalGitHubRepositoryReference(repoRef);
   if (parsed === null || parsed.ref === null) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Stored annotation repository reference must equal canonical owner/repo@resolved-branch'
-    );
+    ), { code: 'annotation-repo-reference' });
   }
   return repoRef;
 }
@@ -132,9 +131,9 @@ function readRepoMap(key, label) {
       !Object.hasOwn(record, 'repoRef') ||
       !Object.hasOwn(record, 'branchMode')
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Annotation repository map entries must contain exactly repoRef and branchMode'
-      );
+      ), { code: 'annotation-repo-entry-keys' });
     }
     assertRepoRef(record.repoRef);
     normalizeBranchMode(record.branchMode);
@@ -178,9 +177,9 @@ export function setAnnotationRepoForDataset(
     Object.keys(options).length !== 1 ||
     !Object.hasOwn(options, 'branchMode')
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Annotation repository connection options must contain exactly branchMode'
-    );
+    ), { code: 'annotation-repo-options' });
   }
   const branchMode = normalizeBranchMode(options.branchMode);
   const parsed = readRepoMap(REPO_MAP_KEY, 'annotation repository map');

@@ -32,6 +32,7 @@ import { asNumbers, readRowSlabs, readRowsInStoreOrder, scatterRows } from '../v
 import { gatheredArray, runsOfPositions } from '../views/cell-subset.js';
 import { formatCount, formatCountOf } from '../../../utils/format-units.js';
 import { requirePositions } from '../positions.js';
+import { ContractError } from '../../../utils/errors.js';
 
 export class AnnDataReaderObsmMethods {
   /**
@@ -49,35 +50,35 @@ export class AnnDataReaderObsmMethods {
     const rows = of.rows ?? this._nObs;
     const label = `obsm['${key}']`;
     const obsm = requireMapping(child(root, 'obsm'), this._format, `${this._format.file} obsm mapping`);
-    if (!obsm.has(key)) throw new Error(`${label} does not exist in this file`);
+    if (!obsm.has(key)) throw Object.assign(new Error(`${label} does not exist in this file`), { code: 'obsm-missing' });
     let array = obsm.get(key);
     if (isGroup(array) && encodingType(array) === 'dataframe') {
       const order = attributeValue(array, 'column-order');
       const names = Array.isArray(order) ? order.map(String) : [];
-      if (names.length === 0) throw new AnnDataFormatError(`${label} is a data frame with no columns; Cellucid reads a data frame of numbers as an array`);
+      if (names.length === 0) throw new AnnDataFormatError('anndata-obsm-frame-empty', `${label} is a data frame with no columns; Cellucid reads a data frame of numbers as an array`);
       const other = names.find(name => {
         const column = array.get(name);
         return isGroup(column) || !isAnnDataNumericValueKind(valueKind(column)) || column.shape.length !== 1;
       });
-      if (other !== undefined) throw new AnnDataFormatError(`${label} column '${other}' holds no numbers; Cellucid reads a data frame as an array only when every column holds numbers`);
+      if (other !== undefined) throw new AnnDataFormatError('anndata-obsm-frame-text', `${label} column '${other}' holds no numbers; Cellucid reads a data frame as an array only when every column holds numbers`);
       array = columnsArray(array, names, { path: array.path });
     }
     if (isGroup(array)) {
       // A sparse matrix, an awkward array: named, never misread.
       const encoding = attributeValue(array, 'encoding-type');
-      throw new AnnDataFormatError(
+      throw new AnnDataFormatError('anndata-obsm-not-dense',
         `${label} is ${typeof encoding === 'string' && encoding.length > 0 ? `an '${encoding}' element` : 'a group'}, ` +
         'not a dense array; Cellucid reads embeddings stored as dense numeric arrays'
       );
     }
     if (valueKind(array) === 'string') {
-      throw new AnnDataFormatError(`${label} holds text, not numbers; Cellucid reads embeddings stored as dense numeric arrays`);
+      throw new AnnDataFormatError('anndata-obsm-text', `${label} holds text, not numbers; Cellucid reads embeddings stored as dense numeric arrays`);
     }
     validateArrayEncoding(array, this._format, label, 'array');
     const shape = shapeOf(array, label);
-    if (shape.length !== 1 && shape.length !== 2) throw new AnnDataFormatError(`${label} must be a one- or two-dimensional array`);
-    if (shape[0] !== rows) throw new AnnDataFormatError(`${label} has ${formatCountOf(shape[0], 'row')} but the dataset has ${formatCountOf(rows, 'cell')}`);
-    if (!isAnnDataNumericValueKind(valueKind(array))) throw new AnnDataFormatError(`${label} must use a numeric dtype`);
+    if (shape.length !== 1 && shape.length !== 2) throw new AnnDataFormatError('anndata-obsm-rank', `${label} must be a one- or two-dimensional array`);
+    if (shape[0] !== rows) throw new AnnDataFormatError('anndata-obsm-rows', `${label} has ${formatCountOf(shape[0], 'row')} but the dataset has ${formatCountOf(rows, 'cell')}`);
+    if (!isAnnDataNumericValueKind(valueKind(array))) throw new AnnDataFormatError('anndata-obsm-dtype', `${label} must use a numeric dtype`);
     return { array, shape, width: shape.length === 1 ? 1 : shape[1], label };
   }
 
@@ -88,7 +89,6 @@ export class AnnDataReaderObsmMethods {
    * @this {import('../reader.js').AnnDataReader}
    * @param {string} key
    * @param {AbortSignal|null} signal
-   * @private
    */
   _readyObsm(key, signal) {
     return this._ready([{ path: `obsm/${key}`, depth: 1 }], { signal });
@@ -164,7 +164,7 @@ export class AnnDataReaderObsmMethods {
     const { array, shape, width, label } = this._obsmArray(key);
     const selected = requireObsmColumnSelection(columns, width, label);
     if (cells !== null) {
-      if (rows !== null) throw new TypeError(`${label} is read for listed cells or a range of rows, not both`);
+      if (rows !== null) throw new ContractError('read-cells-and-range', `${label} is read for listed cells or a range of rows, not both`);
       const listed = requirePositions(cells, shape[0], `${label} row`);
       const gathered = gatheredArray(array, runsOfPositions(listed), { mergeGapBytes: () => this._mergeGapBytes(), chunks: this._decodedChunks });
       const what = `${label} columns ${selected.join(', ')}, ${formatCountOf(listed.length, 'listed cell')}${reason === null ? '' : ` (${reason})`}`;
@@ -247,16 +247,17 @@ export class AnnDataReaderObsmMethods {
    * @param {string} key
    * @param {ReadonlyArray<number>} columns
    * @param {boolean} normalize
-   * @param {{signal?: AbortSignal|null, rows?: [number, number]|null, pieces?: import('../../embedding-payload.js').PieceSinks}} [options] -
+   * @param {{signal?: AbortSignal|null, rows?: [number, number]|null, pieces?: import('../../embedding-payload.js').PieceSinks, turned?: boolean}} [options] -
    *   `rows`: only rows `[start, end)` of the open cells, in the embedding's
    *   frame (`EmbeddingPayloads.embedding`); `pieces`: where the
-   *   coordinates go as they are made (`EmbeddingPayloads.embedding`)
+   *   coordinates go as they are made; `turned`: shown half a turn about x
+   *   (`EmbeddingPayloads.embedding`)
    * @returns {Promise<import('../../embedding-payload.js').EmbeddingPayload>}
    */
-  readEmbedding(key, columns, normalize, { signal = null, rows = null, pieces = undefined } = {}) {
+  readEmbedding(key, columns, normalize, { signal = null, rows = null, pieces = undefined, turned = false } = {}) {
     this._ensureOpen();
     const range = this._rowRange(rows, `obsm['${key}']`);
-    return this._payloads.embedding(key, [...columns], normalize, { signal, rows: range === null ? null : [range.start, range.end], pieces });
+    return this._payloads.embedding(key, [...columns], normalize, { signal, rows: range === null ? null : [range.start, range.end], pieces, turned });
   }
 
   /**
@@ -288,12 +289,13 @@ export class AnnDataReaderObsmMethods {
    * @param {ReadonlyArray<number>} columns
    * @param {{key: string, columns: ReadonlyArray<number>}} embedding
    * @param {boolean} normalize
-   * @param {{signal?: AbortSignal|null, rows?: [number, number]|null, pieces?: import('../../embedding-payload.js').PieceSinks}} [options] -
-   *   `pieces`: where the vectors go as they are made (`EmbeddingPayloads.vectors`)
+   * @param {{signal?: AbortSignal|null, rows?: [number, number]|null, pieces?: import('../../embedding-payload.js').PieceSinks, turned?: boolean}} [options] -
+   *   `pieces`: where the vectors go as they are made; `turned`: the
+   *   embedding is shown so (`EmbeddingPayloads.vectors`)
    * @returns {Promise<{vectors: Float32Array, maxMagnitude: number, unplacedCount: number, unplacedNames: string[]}>}
    *   `unplacedCount`: cells without a vector, the first named
    */
-  readVectorField(key, columns, embedding, normalize, { signal = null, rows = null, pieces = undefined } = {}) {
+  readVectorField(key, columns, embedding, normalize, { signal = null, rows = null, pieces = undefined, turned = false } = {}) {
     this._ensureOpen();
     const range = this._rowRange(rows, `obsm['${key}']`);
     return this._payloads.vectors(
@@ -301,7 +303,7 @@ export class AnnDataReaderObsmMethods {
       [...columns],
       { key: embedding.key, columns: [...embedding.columns] },
       normalize,
-      { signal, rows: range === null ? null : [range.start, range.end], pieces }
+      { signal, rows: range === null ? null : [range.start, range.end], pieces, turned }
     );
   }
 }

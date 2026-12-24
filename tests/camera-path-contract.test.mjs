@@ -142,39 +142,39 @@ test('Camera Path state accepts only the exact current fields', async () => {
   assert.deepEqual(assertCameraPathState(state), state);
   assert.throws(
     () => assertCameraPathState({ ...state, legacyPlayback: false }),
-    /exactly/i
+    { code: 'record-keys-not-exact' }
   );
   const { defaultSpeed: _defaultSpeed, ...missingDefaultSpeed } = state;
   assert.throws(
     () => assertCameraPathState(missingDefaultSpeed),
-    /exactly/i
+    { code: 'record-keys-not-exact' }
   );
   assert.throws(
     () => assertCameraPathState({ ...state, defaultSpeed: '30 trailing' }),
-    /default speed/i
+    { code: 'numeric-input-decimal' }
   );
   assert.throws(
     () => assertCameraPathState({ ...state, autoplay: 1 }),
-    /autoplay/i
+    { code: 'camera-path-autoplay' }
   );
   // Captions are a playback setting of the path: a record without the key
   // reads as captions on, a wrong value is refused.
-  assert.throws(() => assertCameraPathState({ ...state, captions: 'on' }), /captions/i);
+  assert.throws(() => assertCameraPathState({ ...state, captions: 'on' }), { code: 'camera-path-captions' });
   const { captions: _captions, ...savedBeforeCaptions } = state;
   assert.deepEqual(assertCameraPathState(savedBeforeCaptions), { ...savedBeforeCaptions, captions: true });
   // The navigation mode is the camera's and the navigation settings are
   // settings: neither is part of a path.
   assert.throws(
     () => assertCameraPathState({ ...state, navigationMode: 'orbit' }),
-    /exactly/i
+    { code: 'record-keys-not-exact' }
   );
   assert.throws(
     () => assertCameraPathState({ ...state, moveSpeed: '100' }),
-    /exactly/i
+    { code: 'record-keys-not-exact' }
   );
   assert.throws(
     () => assertCameraPathState({ ...state, loopBackKeyframeId: 'one' }),
-    /final keyframe of a complete loop/
+    { code: 'camera-path-loop-keyframe' }
   );
 });
 
@@ -185,11 +185,11 @@ test('camera path duration edits reject invalid values instead of normalizing th
     true
   );
 
-  assert.throws(() => store.setDuration(0, Number.NaN), /duration/i);
-  assert.throws(() => store.setDuration(0, 0), /duration/i);
-  assert.throws(() => store.setDuration(0, 0.09), /duration/i);
-  assert.throws(() => store.setDuration(0, Number.POSITIVE_INFINITY), /duration/i);
-  assert.throws(() => store.setAllDurations('2'), /duration/i);
+  assert.throws(() => store.setDuration(0, Number.NaN), { code: 'keyframe-duration' });
+  assert.throws(() => store.setDuration(0, 0), { code: 'keyframe-duration' });
+  assert.throws(() => store.setDuration(0, 0.09), { code: 'keyframe-duration' });
+  assert.throws(() => store.setDuration(0, Number.POSITIVE_INFINITY), { code: 'keyframe-duration' });
+  assert.throws(() => store.setAllDurations('2'), { code: 'keyframe-duration' });
   assert.deepEqual(
     store.getAll().map(({ transitionDuration }) => transitionDuration),
     [1, 1]
@@ -250,13 +250,13 @@ test('keyframe mutation commands reject invalid identities, labels, and directio
     ...validCameraState
   } = keyframe('valid-state');
 
-  assert.throws(() => store.add(invalidCameraState, undefined, null), /camera state/i);
-  assert.throws(() => store.add(validCameraState, '  spaced  ', null), /label/i);
-  assert.throws(() => store.remove('missing'), /not found/i);
-  assert.throws(() => store.rename('missing', 'Renamed'), /not found/i);
-  assert.throws(() => store.rename('one', '  Renamed  '), /label/i);
-  assert.throws(() => store.reorder('one', 0), /direction/i);
-  assert.throws(() => store.reorder('one', -1), /range/i);
+  assert.throws(() => store.add(invalidCameraState, undefined, null), { code: 'keyframe-camera-state' });
+  assert.throws(() => store.add(validCameraState, '  spaced  ', null), { code: 'keyframe-label' });
+  assert.throws(() => store.remove('missing'), { code: 'keyframe-not-found' });
+  assert.throws(() => store.rename('missing', 'Renamed'), { code: 'keyframe-not-found' });
+  assert.throws(() => store.rename('one', '  Renamed  '), { code: 'keyframe-label' });
+  assert.throws(() => store.reorder('one', 0), { code: 'keyframe-reorder-direction' });
+  assert.throws(() => store.reorder('one', -1), { code: 'keyframe-reorder-target' });
   assert.deepEqual(store.getAll().map(({ id }) => id), originalIds);
 });
 
@@ -281,10 +281,10 @@ test('keyframe reads cannot mutate store-owned camera coordinates', () => {
 
 test('keyframe change subscriptions require the exact current event contract', () => {
   const store = keyframeModule.createKeyframeStore();
-  assert.throws(() => store.on('legacy-change', () => {}), /event/i);
-  assert.throws(() => store.on('changed', null), /listener/i);
-  assert.throws(() => store.off('legacy-change', () => {}), /event/i);
-  assert.throws(() => store.off('changed', null), /listener/i);
+  assert.throws(() => store.on('legacy-change', () => {}), { code: 'keyframe-event' });
+  assert.throws(() => store.on('changed', null), { code: 'keyframe-listener' });
+  assert.throws(() => store.off('legacy-change', () => {}), { code: 'keyframe-event' });
+  assert.throws(() => store.off('changed', null), { code: 'keyframe-listener' });
 });
 
 test('playback stops without moving when a path becomes invalid', () => {
@@ -545,7 +545,7 @@ test('playback rejects implicit control options and invalid user commands', () =
       keyframeStore: store,
       getInterpolationOptions: undefined
     }),
-    /getInterpolationOptions/
+    { code: 'playback-interpolation-options' }
   );
 
   const controller = createPlaybackController({
@@ -555,15 +555,15 @@ test('playback rejects implicit control options and invalid user commands', () =
   });
   assert.throws(
     () => controller.play(),
-    /at least two valid keyframes/i
+    { code: 'playback-keyframes-too-few' }
   );
   assert.throws(
     () => controller.stop(),
-    /resetCamera/i
+    { code: 'camera-input-boolean' }
   );
   assert.throws(
     () => controller.pause(),
-    /playing/i
+    { code: 'playback-not-playing' }
   );
 
   assert.equal(store.importAll({
@@ -572,11 +572,11 @@ test('playback rejects implicit control options and invalid user commands', () =
   }), true);
   assert.throws(
     () => controller.seekTo(-0.01),
-    /from 0 through 1/i
+    { code: 'camera-path-progress' }
   );
   assert.throws(
     () => controller.seekTo(1.01),
-    /from 0 through 1/i
+    { code: 'camera-path-progress' }
   );
 
   controller.stop({ resetCamera: false });
@@ -741,7 +741,7 @@ test('the Camera Path requires the dataset lifecycle it resets with', () => {
           focusedRepresentation: () => null,
           representationNameOf: () => null,
         }),
-        /dataset/i,
+        { code: 'camera-path-dataset-subscription' },
       );
     }
   } finally {
@@ -796,7 +796,7 @@ test('top transport remains unmounted until two valid sidebar keyframes exist', 
 
     assert.throws(
       () => transport.updateVisibility(),
-      /reveal/
+      { code: 'camera-input-boolean' }
     );
     transport.updateVisibility({ reveal: false });
     assert.equal(createElementCalls, 0, 'no bar is built');
@@ -847,8 +847,8 @@ test('a keyframe records the representation it was captured on', () => {
   assert.equal(store.getById(exported).representation.columns, null);
   assert.equal(store.getById(store.add(camera, undefined, null)).representation, null);
   // A missing or malformed record is refused, never guessed.
-  assert.throws(() => store.add(camera), /representation/);
-  assert.throws(() => store.add(camera, undefined, { key: 'X_pca', columns: [0, 0] }), /representation/);
+  assert.throws(() => store.add(camera), { code: 'keyframe-representation' });
+  assert.throws(() => store.add(camera, undefined, { key: 'X_pca', columns: [0, 0] }), { code: 'keyframe-representation' });
   assert.equal(keyframeModule.isValidCameraKeyframe({ ...keyframe('k'), representation: { key: '' , columns: null } }), false);
   // It survives a session round trip.
   const exportedState = store.exportAll();

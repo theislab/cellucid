@@ -25,6 +25,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
+import { vectorFieldKeys } from '../assets/js/data/data-mapping.js';
 import { plainSentence } from '../assets/js/app/actions/targets/names.js';
 import { keysAt, makerParams, refusalSentence } from '../assets/js/app/compute/methods/define-method.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
@@ -236,7 +237,7 @@ test('layout quality on a page: the second layout none by default, Automatic\'s 
   // A layout with no other dimension here is refused in the option's words, naming the layouts there are; named, a
   // second of the same dimension is read as any other.
   await assert.rejects(plansOf(METHOD, { ...DEFAULTS, basis: 'X_tsne', basis2: null }), error => {
-    assert.equal(error.code, 'no-input');
+    assert.equal(error.code, 'embedding-other-dimension-missing');
     assert.ok(['Second layout', 'X_tsne', 'X_umap_3d', 'None'].every(word => error.message.includes(word)), error.message);
     return true;
   });
@@ -248,11 +249,11 @@ test('layout quality on a page: the second layout none by default, Automatic\'s 
 
 test('layout quality: the layout of the other dimension is the one of the same basis, whatever its token says of 2 dimensions', async () => {
   const { otherDimensionEmbedding } = await import('../assets/js/app/compute/candidates.js');
-  const state = obsm => ({ getMappingCandidates: () => ({ obsm: obsm.map(([key, width]) => ({ key, width, storage: 'dense', usable: true, shape: [10, width] })) }) });
+  const state = obsm => ({ getVectorFieldKeys: () => vectorFieldKeys(obsm.map(([key]) => key)), getMappingCandidates: () => ({ obsm: obsm.map(([key, width]) => ({ key, width, storage: 'dense', usable: true, shape: [10, width] })) }) });
   const pancreas = state([['X_pca', 50], ['X_umap', 2], ['X_umap_1d', 1], ['X_umap_3d', 3], ['velocity_umap', 2], ['velocity_umap_3d', 3]]);
   assert.equal(otherDimensionEmbedding(pancreas, 'X_umap')?.key, 'X_umap_3d');
   assert.equal(otherDimensionEmbedding(pancreas, 'X_umap_3d')?.key, 'X_umap');
-  assert.equal(otherDimensionEmbedding(pancreas, 'velocity_umap')?.key, 'velocity_umap_3d');
+  assert.equal(otherDimensionEmbedding(pancreas, 'velocity_umap'), null, 'a vector field is no layout');
   const suo = state([['X_umap_1d', 1], ['X_umap_2d', 2], ['X_umap_3d', 3], ['X_tsne', 2]]);
   assert.equal(otherDimensionEmbedding(suo, 'X_umap_2d')?.key, 'X_umap_3d');
   assert.equal(otherDimensionEmbedding(suo, 'X_umap_3d')?.key, 'X_umap_2d');
@@ -260,10 +261,8 @@ test('layout quality: the layout of the other dimension is the one of the same b
   assert.equal(otherDimensionEmbedding(suo, 'X_missing'), null);
 });
 
-test('layout quality of a layout with no position: the numbers finite, every value missing, a note saying why', () => {
+test('layout quality of a layout with no position is refused in the method\'s words', () => {
   const graph = heldGraph(Uint16Array.of(1, 0), 2, 1);
-  const made = layoutRun({ n_neighbors: 2, split: true }, { key: 'X_umap', dims: 2, values: Float32Array.of(NaN, 0, 1, NaN) }, graph, 2);
-  assert.deepEqual(made.summary, { cells: 0, unplaced: 2, share: 0, torn: 0, crushed: 0 });
-  assert.ok(Array.from(made.elements.find(each => each.key === 'umap_quality').column.values).every(Number.isNaN));
-  assert.match(METHOD.notes(made.summary).join(' '), /No cell is counted/);
+  assert.throws(() => layoutRun({ n_neighbors: 2, split: true }, { key: 'X_umap', dims: 2, values: Float32Array.of(NaN, 0, 1, NaN) }, graph, 2),
+    error => error instanceof KernelRefusal && error.code === 'no-cell-compared' && refusalSentence(METHOD, error).length > 0);
 });

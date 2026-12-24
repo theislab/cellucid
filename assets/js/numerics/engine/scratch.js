@@ -10,6 +10,12 @@
  * in the slots of the workers that can run such a unit (`scratchSlotsOf`).
  * A unit is handed the scratch its phase names and no other.
  *
+ * A program may call the kernels on a memory of the worker's own
+ * (`../program.js` `Program.tileKernels`): what its kernels point into is the
+ * scratch it declares `forKernels`, laid in that memory on every member when
+ * its run starts (`kernelScratchOf`, `KernelScratch`). The memory is small,
+ * kept while the worker lives and used by each of its runs in turn.
+ *
  * Which workers can run a unit of a phase is known before the run
  * (`runnersOf`), so the plan counts each scratch buffer on those workers
  * alone (`scratchHeldBytes`):
@@ -22,8 +28,9 @@
  *   its tiles, not its units (`../program.js` `Fold`): the first
  *   `min(tiles, members)`.
  * - **Handed over.** A call's units go where `share.js` `unitRunsOf` puts
- *   them: a scattered call whole on member 0; a call that overwrites its
- *   block on every member (each runs every unit over its share); a phase
+ *   them: a call that runs on the first worker whole on member 0; a call
+ *   that overwrites its block on every member (each runs every unit over
+ *   its share); a phase
  *   whose units have weights on any member (the weights follow the call); and
  *   any other phase's units, of weight one each, on the same members in every
  *   call, the ones `assignedRuns` gives them.
@@ -31,8 +38,10 @@
  * @module numerics/engine/scratch
  */
 
+import { ContractError } from '../../utils/errors.js';
+import { makeMemory } from '../../utils/large-arrays.js';
 import { tilesOf, unitsOf } from '../program.js';
-import { releasePiece } from './layout.js';
+import { ARENA_PAGE_BYTES, releasePiece } from './layout.js';
 import { unitRunsOf } from './share.js';
 
 /**
@@ -88,9 +97,56 @@ function scratchMembersOf(program, S, specs, members, transport) {
   return Object.fromEntries(Object.entries(makers).map(([buffer, made]) => [buffer, made.reduce((count, one) => count + one, 0)]));
 }
 
+/** Where a kernel's array may start: whole vectors, in lines of the cache. */
+const KERNEL_SCRATCH_ALIGN = 64;
+
+/**
+ * Where each buffer of `forKernels` scratch lies in the kernels' memory of a
+ * worker's own, and the bytes of the whole pages that hold them; null for a
+ * program that declares none. The first bytes stay free: a kernel reads the
+ * pointer 0 as an array not given.
+ *
+ * @param {Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>} specs
+ * @returns {{at: Record<string, number>, bytes: number}|null}
+ */
+function kernelScratchOf(specs) {
+  /** @type {Record<string, number>} */
+  const at = {};
+  let end = KERNEL_SCRATCH_ALIGN;
+  for (const { name, bytes, forKernels } of Object.values(specs)) {
+    if (!forKernels) continue;
+    at[name] = end;
+    end += Math.ceil(bytes / KERNEL_SCRATCH_ALIGN) * KERNEL_SCRATCH_ALIGN;
+  }
+  return Object.keys(at).length === 0 ? null : { at, bytes: Math.ceil(end / ARENA_PAGE_BYTES) * ARENA_PAGE_BYTES };
+}
+
+/** This worker's memory for the kernels' scratch: the largest a run here has asked for. @type {WebAssembly.Memory|null} */
+let ownMemory = null;
+
+/**
+ * A run's `forKernels` scratch as one worker holds it: views, zero, and
+ * pointers by buffer, in the memory its kernels are made on. Null for a
+ * program that declares none.
+ *
+ * @param {Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>} specs
+ * @param {boolean} [twin] - Whether the kernels are their JavaScript twin (a test's), which needs a buffer and no memory
+ * @returns {{v: Record<string, any>, at: Record<string, number>, buffer: ArrayBuffer|SharedArrayBuffer, memory: WebAssembly.Memory|null, bytes: number}|null}
+ */
+export function kernelScratchHere(specs, twin = false) {
+  const laid = kernelScratchOf(specs);
+  if (laid === null) return null;
+  if (!twin && (ownMemory === null || ownMemory.buffer.byteLength < laid.bytes)) ownMemory = makeMemory(laid.bytes / ARENA_PAGE_BYTES, { shared: true });
+  const memory = twin ? null : ownMemory;
+  const buffer = memory === null ? new ArrayBuffer(laid.bytes) : memory.buffer;
+  const v = Object.fromEntries(Object.entries(laid.at).map(([name, at]) => [name, new specs[name].Type(buffer, at, specs[name].length).fill(0)]));
+  return { v, at: laid.at, buffer, memory, bytes: laid.bytes };
+}
+
 /**
  * The most a gang holds of a JavaScript program's scratch at once: each
- * buffer's bytes on each member that makes it (`scratchMembersOf`). A
+ * buffer's bytes on each member that makes it (`scratchMembersOf`), and the
+ * kernels' memory of each member's own (`kernelScratchOf`). A
  * WebAssembly program's scratch lies in the arena, which counts it
  * (`scratchSlotsOf`): none here.
  *
@@ -104,8 +160,8 @@ function scratchMembersOf(program, S, specs, members, transport) {
 export function scratchHeldBytes(program, S, specs, members, transport) {
   if (program.wasm) return 0;
   let bytes = 0;
-  for (const [buffer, count] of Object.entries(scratchMembersOf(program, S, specs, members, transport))) bytes += specs[buffer].bytes * count;
-  return bytes;
+  for (const [buffer, count] of Object.entries(scratchMembersOf(program, S, specs, members, transport))) if (!specs[buffer].forKernels) bytes += specs[buffer].bytes * count;
+  return bytes + (kernelScratchOf(specs)?.bytes ?? 0) * members;
 }
 
 /**
@@ -132,7 +188,8 @@ export function scratchSlotsOf(program, S, specs, workersOfArena) {
  * names it is handed, made when the first such unit runs here (a JavaScript
  * program's: a typed array of its own, zero) or viewed in the arena where
  * the layout put it in this worker's slot (a WebAssembly program's), and a
- * JavaScript program's given back when the run ends.
+ * JavaScript program's given back when the run ends. What a program's
+ * kernels point into on a memory of the worker's own is viewed there.
  */
 export class ScratchHeld {
   /**
@@ -140,20 +197,22 @@ export class ScratchHeld {
    * @param {Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>} specs
    * @param {Readonly<Record<string, any>>} inArena - This worker's scratch views in the arena, by buffer (`layout.js` `viewsOf`)
    * @param {Readonly<Record<string, any>>} pointers - Their byte offsets in the kernels' memory
+   * @param {ReturnType<typeof kernelScratchHere>} [own] - The scratch in the kernels' memory of this worker's own
    */
-  constructor(program, specs, inArena, pointers) {
+  constructor(program, specs, inArena, pointers, own = null) {
     this.program = program;
     this.specs = specs;
-    this.inArena = inArena;
-    this.pointers = pointers;
+    /** By buffer, the views this worker is given, not made here: the arena's, and those in the kernels' own memory. */
+    this.given = { ...inArena, ...own?.v };
+    this.pointers = { ...pointers, ...own?.at };
     /** The typed arrays this worker made, by buffer. @type {Record<string, any>} */
     this.made = {};
     /** By phase: what its units are handed of scratch (views, and pointers where in the arena). @type {Map<Readonly<import('../program.js').Phase>, {v: Record<string, any>, at: Record<string, any>}>} */
     this.byPhase = new Map();
     /** By phase, then by the views a call starts from: those views with its scratch (`with`). @type {Map<Readonly<import('../program.js').Phase>, Map<Object, {v: Record<string, any>, at: Record<string, any>}>>} */
     this.withBase = new Map();
-    /** The bytes of the typed arrays this worker made: what it holds of scratch beside its arena. */
-    this.madeBytes = 0;
+    /** The bytes of the typed arrays this worker made, and of the kernels' own memory: its scratch beside its arena. */
+    this.madeBytes = own?.bytes ?? 0;
   }
 
   /**
@@ -168,14 +227,14 @@ export class ScratchHeld {
     if (handed !== undefined) return handed;
     handed = { v: {}, at: {} };
     for (const name of phase.scratch) {
-      if (Object.hasOwn(this.inArena, name)) {
-        handed.v[name] = this.inArena[name];
+      if (Object.hasOwn(this.given, name)) {
+        handed.v[name] = this.given[name];
         handed.at[name] = this.pointers[name];
         continue;
       }
       // A WebAssembly program's kernels point into the arena: its scratch lies in the slot of each worker that can run a
       // unit using it, so one asked for elsewhere is a broken invariant of the layout.
-      if (this.program.wasm) throw new TypeError(`Program '${this.program.id}': scratch '${name}' does not lie in this worker's slot of the arena.`);
+      if (this.program.wasm) throw new ContractError('scratch-outside-slot', `Program '${this.program.id}': scratch '${name}' does not lie in this worker's slot of the arena.`);
       if (this.made[name] === undefined) {
         const spec = this.specs[name];
         this.made[name] = new spec.Type(spec.length);
@@ -216,4 +275,30 @@ export class ScratchHeld {
     this.byPhase.clear();
     this.withBase.clear();
   }
+}
+
+/**
+ * The views a worker's units are handed of the parts of owned state declared
+ * `viewed` (`../program.js` `UnitContext.parts`): by buffer, by unit, of each
+ * part the worker holds, or of each of its `viewed` runs. Made once for the run: what a unit makes, one
+ * engine keeps until the run ends.
+ *
+ * @param {Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>} specs
+ * @param {Readonly<Record<string, any>>} v - This worker's buffers (`layout.js` `viewsOf`)
+ * @param {Readonly<Record<string, number>>} from - The element each starts at
+ * @returns {Readonly<Record<string, readonly any[]>>}
+ */
+export function partsViewed(specs, v, from) {
+  /** @type {Record<string, any[]>} */
+  const parts = {};
+  for (const { name, owned } of Object.values(specs)) {
+    if (owned === null || owned.viewed === 0) continue;
+    const { by, row, viewed } = owned;
+    const run = row / viewed;
+    parts[name] = Array.from({ length: by * viewed }, (_, k) => {
+      const first = k * run - from[name];
+      return first >= 0 && first + run <= v[name].length ? v[name].subarray(first, first + run) : undefined;
+    });
+  }
+  return parts;
 }

@@ -28,6 +28,13 @@ const DATASET_URL =
 const PANEL = 'visualization-section';
 const OTHER_PANEL = 'coloring-filtering-section';
 
+/** The ids of the sections docked in the sidebar, from the top. */
+function sidebarOrder(page) {
+  return page.evaluate(() => [...document.querySelectorAll(
+    '#sidebar .accordion > .accordion-panel > details.accordion-section',
+  )].map(details => details.id));
+}
+
 function observeProductErrors(page) {
   const errors = [];
   page.on('console', message => {
@@ -126,9 +133,7 @@ function headerGeometry(page, panelId, className) {
     const button = details.parentElement
       .querySelector(`:scope > .accordion-panel-actions > .${cls}`);
     const range = document.createRange();
-    const text = [...summary.childNodes]
-      .find(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim());
-    range.selectNodeContents(text);
+    range.selectNodeContents(summary);
     const s = summary.getBoundingClientRect();
     const b = button.getBoundingClientRect();
     const t = range.getBoundingClientRect();
@@ -215,6 +220,24 @@ test('the controls of a panel header: outside its summary, at its right end, rea
     await expect(page.locator(`#${PANEL}`)).toHaveAttribute('open', '');
   });
 
+  await test.step('a window closed by the keyboard gives the focus back to what opened it, though that went with another window', async () => {
+    const opener = page.locator('.analysis-mode[data-mode="genesPanel"] .analysis-mode-copy-btn');
+    const windows = page.locator('#floating-panels-root > .accordion-panel.analysis-window-frame');
+    await opener.focus();
+    await page.keyboard.press('Enter');
+    await expect(windows).toHaveCount(1);
+    await windows.locator('.accordion-copy-btn').focus();
+    await page.keyboard.press('Enter');
+    await expect(windows).toHaveCount(2);
+    // The first, then its copy, whose own opener stood in the first.
+    for (const left of [1, 0]) {
+      await windows.first().locator('.accordion-close-btn').focus();
+      await page.keyboard.press('Enter');
+      await expect(windows).toHaveCount(left);
+      await expect(opener).toBeFocused();
+    }
+  });
+
   await test.step('the header controls sit at the right end of the summary row, docked and floating', async () => {
     await frameOf(page, PANEL).scrollIntoViewIfNeeded();
 
@@ -258,6 +281,17 @@ test('the controls of a panel header: outside its summary, at its right end, rea
     );
     await page.keyboard.press(tab);
     await expect(summary).toBeFocused();
+
+    // The arrows go from heading to heading, past the controls of the open panels between, and toggle none.
+    const headings = page.locator('#sidebar details.accordion-section > summary:visible');
+    const ids = await headings.evaluateAll(all => all.map(heading => heading.parentElement.id));
+    const at = ids.indexOf(PANEL);
+    for (const [key, id] of [['ArrowUp', ids[at - 1]], ['ArrowDown', PANEL], ['ArrowDown', ids[at + 1]], ['End', ids.at(-1)], ['ArrowDown', ids.at(-1)], ['Home', ids[0]]]) {
+      await page.keyboard.press(key);
+      await expect(page.locator(`#${id} > summary`)).toBeFocused();
+    }
+    await expect(details).toHaveAttribute('open', '');
+    await summary.focus();
   });
 
   await test.step('docking and undocking by button never toggles the panel, and focus follows', async () => {
@@ -307,10 +341,7 @@ test('the controls of a panel header: outside its summary, at its right end, rea
     // With every section undocked the sidebar would stay a column
     // of logo and footer, the way back being each window's own dock button.
     await page.setViewportSize({ width: 1440, height: 900 });
-    const sectionOrder = () => page.evaluate(() => [...document.querySelectorAll(
-      '#sidebar .accordion > .accordion-panel > details.accordion-section',
-    )].map(details => details.id));
-    const order = await sectionOrder();
+    const order = await sidebarOrder(page);
     expect(order.length).toBeGreaterThan(2);
     const dockAll = page.getByRole('button', { name: /^Dock all \d+ panels back into the sidebar$/ });
     await expect(page.locator('#dock-all-panels-btn')).toBeHidden();
@@ -322,7 +353,7 @@ test('the controls of a panel header: outside its summary, at its right end, rea
     }
     await expect(page.locator('#sidebar .accordion > .accordion-panel')).toHaveCount(0);
     await expect(dockAll).toHaveText(`Dock all ${order.length} panels`);
-    // Where the emptied column shows it: below the logo, where the sections begin.
+    // Where the emptied column shows it: below the logo and the find field, where the sections begin.
     const placement = await page.evaluate(() => {
       const button = document.getElementById('dock-all-panels-btn');
       // Its words on one line, whole inside the button.
@@ -332,17 +363,17 @@ test('the controls of a panel header: outside its summary, at its right end, rea
       const text = words.getBoundingClientRect();
       const box = button.getBoundingClientRect();
       return {
-        afterBrand: button.previousElementSibling?.classList.contains('sidebar-brand') === true,
+        afterFindField: button.previousElementSibling?.classList.contains('find-field') === true,
         beforeSections: button.nextElementSibling?.classList.contains('accordion') === true,
         oneLine: lines.size === 1 && text.left >= box.left - 0.5 && text.right <= box.right + 0.5,
       };
     });
-    expect(placement).toEqual({ afterBrand: true, beforeSections: true, oneLine: true });
+    expect(placement).toEqual({ afterFindField: true, beforeSections: true, oneLine: true });
 
     await dockAll.focus();
     await page.keyboard.press('Enter');
     await expect(page.locator('#floating-panels-root > .accordion-panel')).toHaveCount(0);
-    expect(await sectionOrder()).toEqual(order);
+    expect(await sidebarOrder(page)).toEqual(order);
     await expect(page.locator('#dock-all-panels-btn')).toBeHidden();
     await expect(control(page, order[0], 'accordion-undock-btn')).toBeFocused();
     await page.setViewportSize(openedSize);
@@ -372,11 +403,8 @@ test('the controls of a panel header: outside its summary, at its right end, rea
   });
 
   await test.step('the floating layout round-trips through the layout state domain', async () => {
-    const sidebarOrder = () => page.evaluate(() =>
-      [...document.querySelector('#sidebar .accordion').children]
-        .map(child => child.querySelector(':scope > details.accordion-section')?.id));
-    const slot = (await sidebarOrder()).indexOf(PANEL);
-    expect(slot).toBeGreaterThan(0);
+    const docked = await sidebarOrder(page);
+    expect(docked).toEqual(expect.arrayContaining([PANEL, OTHER_PANEL]));
     await control(page, PANEL, 'accordion-undock-btn').click();
     await control(page, OTHER_PANEL, 'accordion-undock-btn').click();
     await page.evaluate(id => { document.getElementById(id).open = false; }, OTHER_PANEL);
@@ -417,9 +445,7 @@ test('the controls of a panel header: outside its summary, at its right end, rea
     // restore floats the panels it adds in the value's order, by id).
     await control(page, PANEL, 'accordion-dock-btn').click();
     await control(page, OTHER_PANEL, 'accordion-dock-btn').click();
-    const order = await sidebarOrder();
-    expect(order.indexOf(PANEL)).toBeLessThan(order.indexOf(OTHER_PANEL));
-    expect(order.indexOf(PANEL)).toBe(slot);
+    expect(await sidebarOrder(page)).toEqual(docked);
   });
   expect(productErrors).toEqual([]);
 });

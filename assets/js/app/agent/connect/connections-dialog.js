@@ -48,7 +48,6 @@ export function createConnectionsDialog(dom, { remove, forget, now = () => Date.
     const meta = doc.createElement('span');
     meta.className = 'agent-connection-meta';
     meta.textContent = text.meta;
-    meta.title = text.meta;
     body.append(title, meta);
     // A row of the list: its action is quiet.
     const button = createButton({ label: 'Remove', variant: 'quiet', ariaLabel: `Remove ${text.title}` });

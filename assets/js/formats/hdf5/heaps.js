@@ -39,7 +39,7 @@ export async function readLocalHeap(file, address, signal) {
   const cursor = file.cursor(bytes, address, what);
   cursor.signature('HEAP');
   const version = cursor.u8();
-  if (version !== 0) throw cursor.error(`local heap version ${version} is unknown`);
+  if (version !== 0) throw cursor.error('hdf5-version-unknown', `local heap version ${version} is unknown`);
   cursor.skip(3);
   const dataSize = cursor.length();
   cursor.length(); // free list head
@@ -52,7 +52,7 @@ export async function readLocalHeap(file, address, signal) {
 export function localHeapString(heap, offset, file, decode) {
   const data = heap.data;
   if (!Number.isSafeInteger(offset) || offset < 0 || offset >= data.length) {
-    throw formatError('Local heap', file.absolute(heap.address), `name offset ${offset} is outside its ${data.length}-byte data segment`);
+    throw formatError('hdf5-local-heap-name-offset', 'Local heap', file.absolute(heap.address), `name offset ${offset} is outside its ${data.length}-byte data segment`);
   }
   let end = offset;
   while (end < data.length && data[end] !== 0) end++;
@@ -78,7 +78,7 @@ function parseCollection(file, bytes, address, complete) {
   const cursor = file.cursor(bytes, address, what);
   cursor.signature('GCOL');
   const version = cursor.u8();
-  if (version !== 1) throw cursor.error(`global heap collection version ${version} is unknown`);
+  if (version !== 1) throw cursor.error('hdf5-version-unknown', `global heap collection version ${version} is unknown`);
   cursor.skip(3);
   cursor.length();
   const found = [];
@@ -92,7 +92,7 @@ function parseCollection(file, bytes, address, complete) {
     const start = cursor.position;
     if (start + size > bytes.length) {
       if (!complete) break;
-      throw cursor.error(`object ${index} of ${formatCountOf(size, 'byte')} runs past the end of the ${bytes.length}-byte collection`);
+      throw cursor.error('hdf5-global-heap-object-size', `object ${index} of ${formatCountOf(size, 'byte')} runs past the end of the ${bytes.length}-byte collection`);
     }
     found.push(index, start, size);
     if (index > maxIndex) maxIndex = index;
@@ -115,7 +115,7 @@ function collectionSize(file, bytes, address) {
   cursor.signature('GCOL');
   cursor.skip(4);
   const size = cursor.length();
-  if (size < 8 + file.lengthSize) throw cursor.error(`collection size ${size} is smaller than its header`);
+  if (size < 8 + file.lengthSize) throw cursor.error('hdf5-global-heap-collection-size', `collection size ${size} is smaller than its header`);
   return size;
 }
 
@@ -186,7 +186,8 @@ export function collectionLoads(file, needs, { cache = false, complete = false, 
     const inPart = held?.get(address) ?? (cached !== undefined && !cached.complete ? cached : null);
     const partial = inPart !== null && !inPart.complete ? inPart : null;
     // One load however many reads ask, stopped once every one of them withdrew.
-    const load = file.loading.run(memoKey, work => loadCollection(file, address, length, throughBlocks, complete, work.signal, partial), { signal });
+    const load = file.loading.run(memoKey, work => file.decoded(file.activity, anew => loadCollection(anew ?? file, address, length, throughBlocks, complete,
+      work.signal, anew === null ? partial : null)), { signal });
     loads.set(address, cache
       ? load.then(collection => {
         file.cache.set(key, collection, collection.bytes.length + 64);
@@ -258,7 +259,7 @@ export function findCollection(file, collections, address, label) {
   if (address === null || address === 0) return null;
   const collection = collections.get(address);
   if (collection === undefined) {
-    throw formatError(label, file.absolute(address), 'its global heap collection was not loaded');
+    throw formatError('hdf5-global-heap-not-loaded', label, file.absolute(address), 'its global heap collection was not loaded');
   }
   return collection;
 }
@@ -268,7 +269,7 @@ export function objectStart(file, collection, address, index, label) {
   const start = index < collection.starts.length ? collection.starts[index] : -1;
   if (start < 0 && !collection.complete) throw new IncompleteCollectionError(address);
   if (start < 0) {
-    throw formatError(label, file.absolute(address), `global heap object ${index} does not exist in its collection`);
+    throw formatError('hdf5-global-heap-object-missing', label, file.absolute(address), `global heap object ${index} does not exist in its collection`);
   }
   return start;
 }

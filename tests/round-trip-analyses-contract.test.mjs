@@ -267,8 +267,8 @@ test('a run\'s reads of the same cells check them once: every later read compare
     // Other cells are checked anew, and a bad one is still refused.
     await reader.getMatrixCellSubset('X', groups.slice(1), [0]);
     assert.equal(checks, 2, 'other cells are checked');
-    await assert.rejects(reader.getMatrixCellSubset('X', [...groups.slice(0, -1), N_OBS], [0]), /outside/);
-    await assert.rejects(reader.getMatrixCellSubset('X', [groups[0], groups[0]], [0]), /more than once|distinct|twice/i);
+    await assert.rejects(reader.getMatrixCellSubset('X', [...groups.slice(0, -1), N_OBS], [0]), { code: 'cell-position-outside' });
+    await assert.rejects(reader.getMatrixCellSubset('X', [groups[0], groups[0]], [0]), { code: 'cell-position-twice' });
   } finally {
     AnnDataReader.prototype._checkedCells = checkedCells;
   }

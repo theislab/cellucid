@@ -26,8 +26,8 @@ export function checkoutOf(job, repository) {
  * The value of a workflow expression (what `${{ }}` holds, or a step's `if`) in `context`: the contexts by name
  * (`matrix`, `runner`, `github`, `strategy`) and the job's status so far (`status`: 'success', 'failure' or
  * 'cancelled'), which the status functions read. The grammar is the part the workflows use: string and number
- * literals, property paths, `fromJSON`, the status functions, `!`, `==`, `!=`, `&&`, `||` and parentheses. As
- * GitHub's, `==` compares strings without case, and `&&` and `||` give one of their operands.
+ * literals, property paths, `fromJSON`, `format`, the status functions, `!`, `==`, `!=`, `&&`, `||` and parentheses.
+ * As GitHub's, `==` compares strings without case, and `&&` and `||` give one of their operands.
  */
 export function evaluate(expression, context) {
   const tokens = String(expression).match(/'(?:[^']|'')*'|&&|\|\||==|!=|[()!,]|[A-Za-z_][\w.-]*|\d+(?:\.\d+)?|\S/g) ?? [];
@@ -40,6 +40,7 @@ export function evaluate(expression, context) {
   };
   const functions = {
     fromJSON: text => JSON.parse(text),
+    format: (text, ...values) => text.replace(/\{(\d+)\}/g, (_, index) => String(values[index])),
     success: () => context.status === 'success',
     failure: () => context.status === 'failure',
     cancelled: () => context.status === 'cancelled',

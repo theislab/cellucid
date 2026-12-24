@@ -21,8 +21,8 @@
  * changes, and its nodes again when its 3-D camera moves; never otherwise,
  * and a frame makes no array.
  *
- * Its place among the overlays is after the vector field and before the
- * cell marker, which marks a cell over everything.
+ * It lies over the connectivity edges and the vector field and under the
+ * cell marker, on the screen as in a figure (`../../pane-layers.js`).
  *
  * @module rendering/overlays/paga/paga-overlay
  */
@@ -33,9 +33,6 @@ import { createPagaEdgeInstances, createPagaEdgeProgram, writePagaEdge } from '.
 import { PAGA_INK, createPagaNodeOrder, orderPagaNodes, pagaNodeDisc } from './paga-plan.js';
 
 export const PAGA_OVERLAY_ID = 'paga';
-
-/** After the vector field (30) and before the cell marker (1000). */
-const PAGA_OVERLAY_PRIORITY = 500;
 
 /**
  * @typedef {import('./paga-plan.js').PagaPlan} PagaPlan
@@ -71,7 +68,7 @@ export class PagaOverlay extends OverlayBase {
    *   that failed; the overlay is then off until its plans are set again.
    */
   constructor(gl, { onFailure }) {
-    super(gl, { id: PAGA_OVERLAY_ID, priority: PAGA_OVERLAY_PRIORITY });
+    super(gl, { id: PAGA_OVERLAY_ID, layer: 'paga' });
     if (typeof onFailure !== 'function') throw new TypeError('The PAGA overlay needs a failure handler.');
     this._onFailure = onFailure;
     /** @type {ReadonlyMap<string, PagaPlan>} */

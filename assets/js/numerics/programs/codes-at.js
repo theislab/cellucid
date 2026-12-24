@@ -44,7 +44,7 @@ export const CODES_AT = defineProgram({
         let none = 0;
         for (let k = 0; k < cells.length; k++) {
           const cell = cells[k];
-          if (cell >= n) throw new RangeError(`Program 'codes-at': cell ${cell} is past the ${formatCountOf(n, 'code')} of the labeling.`);
+          if (cell >= n) throw Object.assign(new RangeError(`Program 'codes-at': cell ${cell} is past the ${formatCountOf(n, 'code')} of the labeling.`), { code: 'codes-at-cell-range' });
           at[k] = cell < 0 ? -1 : codes[cell];
           if (at[k] < 0) none++;
         }

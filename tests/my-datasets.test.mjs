@@ -1,11 +1,13 @@
 /**
  * My datasets (`assets/js/app/library/my-datasets.js`, the words of
  * `assets/js/app/ui/modules/my-datasets/model.js`): what is kept of a
- * dataset opened in this browser (its identity, name, where it opens from in
+ * dataset the person opened in this browser, a sample too
+ * (its identity, name, where it opens from in
  * its public form, its storage, cells, genes, the cells it was open with,
  * when it was first and last opened and how often), recorded by the page on
  * a publication (counted) and on a reading of other cells (only updating a
- * dataset listed); read back checked, most recent first; forgotten with its
+ * dataset listed), in a full browser before all that can be worked out
+ * again; read back checked, most recent first; forgotten with its
  * file's handle, its saved states only when asked; kept in the page's memory
  * where the browser gives no IndexedDB; reopened with the subsample it was
  * chosen with, else as the tab opens datasets; and how the list describes
@@ -16,19 +18,24 @@
  * opened; the real IndexedDB runs in `tests/browser/my-datasets.spec.mjs`.
  */
 import assert from 'node:assert/strict';
+import { mkdirSync } from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 
 import {
-  LIBRARY_RECORD_VERSION, RECENT_DATASETS, createLibrary, forgetMyDatasets, listMyDatasets, nextRecord, openCellsOf, readRecord,
-  recordDatasetOpened, reopenRequestOf, shownDatasetFacts,
+  LIBRARY_RECORD_VERSION, RECENT_DATASETS, asDatasets, createLibrary, forgetMyDatasets, listMyDatasets, nextRecord, openCellsOf, readRecord,
+  recordDatasetHolds, recordDatasetOpened, reopenRequestOf, shownDatasetFacts,
 } from '../assets/js/app/library/my-datasets.js';
+import { keepLocalFile } from '../assets/js/app/library/local-file-handles.js';
+import { keptCatalog } from '../assets/js/data/kept/catalog.js';
 import { indexedDbKeyValueStore } from '../assets/js/utils/indexed-db-store.js';
 import {
   setNextCellSubsetRequest, takeCellSubsetRequest, resetCellSubsetRequests, withdrawNextCellSubsetRequest,
 } from '../assets/js/data/cell-subset-policy.js';
+import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
 import {
   KIND_LABELS, datasetKind, describeEntryFacts, describeListStatus, describeMenuItem, describeOpenCells, describeOrigin,
-  describeRowMeta, describeSavedStateLine, keptOf, latestSavedState, matchesFilter, reopenWay, savedStatesOf,
+  describeOtherPlace, describeRowMeta, describeRowPlace, describeSavedStateLine, keptOf, latestSavedState, matchesFilter, reopenWay, savedStatesOf,
 } from '../assets/js/app/ui/modules/my-datasets/model.js';
 
 const NOW = new Date(2026, 10, 3, 15, 0).getTime();
@@ -107,12 +114,9 @@ test('what is kept of a dataset: its identity, name, where it opens from (a link
   // A link whose read target is its public form left nothing out.
   assert.equal(shownDatasetFacts(manager({ sourceType: 'link', id: 'x', info: { locator: 'https://a.test/x.h5ad', provider: 'url' }, address: 'https://a.test/x.h5ad' })).link.accessLeftOut, false);
 
-  assert.deepEqual(shownDatasetFacts(manager({ sourceType: 'local-demo', id: 'suo' })).source, { kind: 'sample', dataset: 'suo' });
-  assert.equal(shownDatasetFacts(manager({ sourceType: 'local-demo', id: 'suo' })).link, null);
-  assert.deepEqual(
-    shownDatasetFacts(manager({ sourceType: 'remote', id: 'served', info: { url: 'http://127.0.0.1:8765' } })).source,
-    { kind: 'remote', url: 'http://127.0.0.1:8765', dataset: 'served' },
-  );
+  const served = shownDatasetFacts(manager({ sourceType: 'remote', id: 'served', info: { url: 'http://127.0.0.1:8765' } }));
+  assert.deepEqual(served.source, { kind: 'remote', url: 'http://127.0.0.1:8765', dataset: 'served' });
+  assert.equal(served.link, null);
   const local = shownDatasetFacts(manager({
     sourceType: 'local-user', id: 'h5ad_cells_1a2b', path: 'cells.h5ad',
     data: annData({ storage: { ...H5AD_STORAGE, remote: false, url: null, name: 'cells.h5ad' } }),
@@ -122,7 +126,9 @@ test('what is kept of a dataset: its identity, name, where it opens from (a link
   // Every cell open: the file's cells, no subsample.
   assert.deepEqual(local.openCells, null, 'no cells known before a reading names them');
 
-  // Not listed: a notebook's dataset (it names no source to open again), and nothing shown.
+  assert.deepEqual(shownDatasetFacts(manager({ sourceType: 'local-demo', id: 'suo', name: 'Suo' })).source, { kind: 'sample', dataset: 'suo' });
+
+  // Not listed: a notebook's dataset (it names no source to open again); nothing shown.
   assert.equal(shownDatasetFacts(manager({ sourceType: 'jupyter', id: 'host-1' })), null);
   assert.equal(shownDatasetFacts(manager({ sourceType: 'local-demo', id: null })), null);
   assert.equal(shownDatasetFacts(null), null);
@@ -188,7 +194,7 @@ const FACTS = Object.freeze({
 test('a record: first and last opened, how often; a reading of other cells updates a dataset listed and lists none', () => {
   assert.equal(nextRecord(null, FACTS, { at: NOW, counted: false }), null, 'only a dataset listed is updated');
   const first = nextRecord(null, FACTS, { at: NOW, counted: true });
-  assert.deepEqual(first, { version: LIBRARY_RECORD_VERSION, ...FACTS, firstOpenedAt: NOW, lastOpenedAt: NOW, openCount: 1 });
+  assert.deepEqual(first, { version: LIBRARY_RECORD_VERSION, ...FACTS, holds: null, firstOpenedAt: NOW, lastOpenedAt: NOW, openCount: 1 });
   const again = nextRecord(first, FACTS, { at: NOW + HOUR, counted: true });
   assert.equal(again.firstOpenedAt, NOW);
   assert.equal(again.lastOpenedAt, NOW + HOUR);
@@ -213,6 +219,7 @@ test('records are read back checked: another layout, a source that is not one, a
   assert.equal(readRecord('lung-atlas', { ...record, openCount: 1.5 }), null);
   assert.equal(readRecord('lung-atlas', { ...record, openCells: { cells: 1, of: 2, spec: { method: 'blocks' }, fitted: false } }), null);
   assert.equal(readRecord('lung-atlas', { ...record, link: { provider: 'zenodo' } }), null);
+  assert.equal(readRecord('lung-atlas', { ...record, holds: 7 }), null);
   assert.equal(readRecord('lung-atlas', null), null);
 });
 
@@ -226,17 +233,18 @@ test('the list: recorded on a publication, most recently opened first, forgotten
   assert.deepEqual(await library.list(), []);
   await library.record(FACTS, { counted: true });
   clock += HOUR;
-  await library.record({ ...FACTS, id: 'suo', name: 'Suo', source: { kind: 'sample', dataset: 'suo' }, link: null }, { counted: true });
+  const server = { url: 'http://127.0.0.1:8765', dataset: 'served' };
+  await library.record({ ...FACTS, id: 'served', name: 'Served', source: { kind: 'remote', ...server }, link: null }, { counted: true });
   clock += HOUR;
   assert.equal(await library.record({ ...FACTS, id: 'never-opened' }, { counted: false }), null, 'a reading of other cells lists nothing');
-  assert.deepEqual((await library.list()).map(entry => entry.id), ['suo', 'lung-atlas']);
+  assert.deepEqual((await library.list()).map(entry => entry.id), ['served', 'lung-atlas']);
   await library.record(FACTS, { counted: true });
-  assert.deepEqual((await library.list()).map(entry => [entry.id, entry.openCount]), [['lung-atlas', 2], ['suo', 1]]);
+  assert.deepEqual((await library.list()).map(entry => [entry.id, entry.openCount]), [['lung-atlas', 2], ['served', 1]]);
   assert.equal(heard, 3);
-  // A record another version wrote is not listed (and not taken for this one).
+  // A record another version wrote is not listed (and not taken for one of this version).
   store.map.set('older', { version: 0, id: 'older' });
-  assert.deepEqual((await library.list()).map(entry => entry.id), ['lung-atlas', 'suo']);
-  assert.equal(await library.forget(['suo', 'absent']), 1);
+  assert.deepEqual((await library.list()).map(entry => entry.id), ['lung-atlas', 'served']);
+  assert.equal(await library.forget(['served', 'absent']), 1);
   assert.deepEqual((await library.list()).map(entry => entry.id), ['lung-atlas']);
   assert.equal(heard, 4);
   assert.equal(await library.forget(null), 2, 'every record, the unreadable one too');
@@ -259,11 +267,59 @@ test('the list: recorded on a publication, most recently opened first, forgotten
   assert.equal(RECENT_DATASETS, 5);
 });
 
+test('in a full browser a dataset is listed and its file kept all the same: a gene index makes room, one each time', async t => {
+  const disk = opfsOnDisk();
+  t.after(disk.cleanup);
+  t.after(disk.installAsGlobal());
+  const catalog = keptCatalog();
+  const index = name => ({
+    kind: 'gene-index', id: name, path: `indexes/${name}`, key: name, fileKey: name, address: null, persist: true, codeFingerprint: 'c', bytes: 100, saves: null,
+    used: 1, createdAt: 1, cost: { ms: 1 }, rank: 0, item: name, file: name, about: null,
+  });
+  for (const name of ['a', 'b', 'c']) {
+    mkdirSync(path.join(disk.root, 'indexes', name), { recursive: true });
+    await catalog.complete(index(name));
+  }
+  const left = async () => (await catalog.list()).length;
+  /** A store that has room for a write only once fewer than `n` indexes are left. */
+  const fullUntil = (store, n) => ({ ...store, put: async (...record) => {
+    if (await left() >= n()) throw new DOMException('Not enough space.', 'QuotaExceededError');
+    return store.put(...record);
+  } });
+  let n = 3;
+  const store = fullUntil(mapStore(), () => n);
+  const library = createLibrary({ store, now: () => NOW });
+  assert.equal((await library.record(FACTS, { counted: true })).id, 'lung-atlas');
+  assert.equal(await left(), 2);
+  n = 2;
+  assert.deepEqual((await library.add([{ ...nextRecord(null, { ...FACTS, id: 'other' }, { at: NOW, counted: true }) }])).added, ['other']);
+  assert.equal(await left(), 1);
+  n = 1;
+  const file = new File([new Uint8Array(10)], 'lung.h5ad', { lastModified: NOW });
+  const given = async () => 'granted';
+  const handle = { kind: 'file', name: file.name, queryPermission: given, requestPermission: given, getFile: async () => file };
+  assert.equal(await keepLocalFile('lung-atlas', { handle, files: [file], kind: 'file' }, fullUntil({ ...mapStore(), put: async () => {} }, () => n)), true);
+  assert.equal(await left(), 0);
+});
+
 test('a browser that gives no IndexedDB, or one the page cannot open, keeps the list for this page only', async () => {
   const none = createLibrary({ store: indexedDbKeyValueStore('cellucid-library', 'datasets', undefined) });
   assert.equal(none.lasting, false);
   await none.record(FACTS, { counted: true });
   assert.deepEqual((await none.list()).map(entry => entry.id), ['lung-atlas']);
+
+  // One that lists what it holds, nothing, and refuses to make a database: known by the first write.
+  const listing = { databases: async () => [], open() { throw new DOMException('A mutation was refused.', 'InvalidStateError'); } };
+  const emptied = createLibrary({ store: indexedDbKeyValueStore('cellucid-library', 'datasets', listing) });
+  const quiet = console.warn;
+  console.warn = () => {};
+  try {
+    assert.deepEqual(await emptied.list(), []);
+    await emptied.record(FACTS, { counted: true });
+    assert.deepEqual([emptied.lasting, (await emptied.list()).map(entry => entry.id)], [false, ['lung-atlas']]);
+  } finally {
+    console.warn = quiet;
+  }
 
   // An IndexedDB that refuses this page (a private window of some browsers).
   const refusing = {
@@ -292,12 +348,13 @@ test('a browser that gives no IndexedDB, or one the page cannot open, keeps the 
 test('recorded by the page from the dataset shown; a notebook\'s dataset is not; the list read right after an opening holds it', async () => {
   const library = createLibrary({ store: mapStore(), now: () => NOW });
   assert.equal(await recordDatasetOpened(manager({ sourceType: 'jupyter', id: 'host' }), { counted: true, library }), null);
-  const record = await recordDatasetOpened(manager({ sourceType: 'local-demo', id: 'suo', name: 'Suo' }), { counted: true, library });
-  assert.equal(record.name, 'Suo');
-  assert.deepEqual((await library.list()).map(entry => entry.id), ['suo']);
+  const lung = { sourceType: 'link', info: { locator: 'https://a.test/lung.h5ad', provider: 'url' }, address: 'https://a.test/lung.h5ad' };
+  const record = await recordDatasetOpened(manager({ ...lung, id: 'lung', name: 'Lung' }), { counted: true, library });
+  assert.equal(record.name, 'Lung');
+  assert.deepEqual((await library.list()).map(entry => entry.id), ['lung']);
   // The page records an opening without waiting for it (`reload.js`): a list asked for at once still holds it.
-  void recordDatasetOpened(manager({ sourceType: 'local-demo', id: 'pancreas', name: 'Pancreas' }), { counted: true, library });
-  assert.deepEqual((await listMyDatasets(library)).map(entry => entry.id).sort(), ['pancreas', 'suo']);
+  void recordDatasetOpened(manager({ sourceType: 'remote', id: 'served', name: 'Served', info: { url: 'http://127.0.0.1:8765' } }), { counted: true, library });
+  assert.deepEqual((await listMyDatasets(library)).map(entry => entry.id).sort(), ['lung', 'served']);
 });
 
 test('forgotten: the record and its file\'s handle; its saved states only when asked', async () => {
@@ -307,35 +364,77 @@ test('forgotten: the record and its file\'s handle; its saved states only when a
   const handles = [];
   const removed = [];
   const states = [
-    { id: 's1', dataset: { id: 'cells' } },
-    { id: 's2', dataset: { id: 'cells' } },
-    { id: 's3', dataset: { id: 'lung-atlas' } },
+    { id: 's1', dataset: { id: 'cells', ids: ['cells'] } },
+    { id: 's2', dataset: { id: 'cells', ids: ['cells'] } },
+    { id: 's3', dataset: { id: 'lung-atlas', ids: ['lung-atlas'] } },
   ];
   const options = {
     library,
     forgetHandles: async keys => { handles.push(keys); return keys === null ? 9 : keys.length; },
     listSaved: async () => states,
-    removeSaved: async ids => { removed.push(ids); return ids.length; },
+    removeSaved: async ids => { removed.push(ids); return { removed: ids.length, held: 2 }; },
   };
-  assert.deepEqual(await forgetMyDatasets(['cells'], options), { datasets: 1, handles: 1, savedStates: 0 });
+  assert.deepEqual(await forgetMyDatasets(['cells'], options), { datasets: 1, handles: 1, savedStates: 0, savedStatesHeld: 0 });
   assert.deepEqual(handles, [['cells']]);
   assert.deepEqual(removed, [], 'saved states stay unless asked');
-  assert.deepEqual(await forgetMyDatasets(['lung-atlas'], { ...options, savedStates: true }), { datasets: 1, handles: 0, savedStates: 1 });
+  assert.deepEqual(await forgetMyDatasets(['lung-atlas'], { ...options, savedStates: true }), { datasets: 1, handles: 0, savedStates: 1, savedStatesHeld: 2 });
   assert.deepEqual(removed, [['s3']]);
   assert.deepEqual(handles, [['cells']], 'a link has no handle to forget');
+  // Its saved states asked for and not to be listed now (the storage gives no answer, or refuses): nothing is forgotten,
+  // for they would stay and nobody would say so.
+  await library.record(FACTS, { counted: true });
+  const silent = Object.assign(new Error('no answer yet'), { code: 'storage-silent' });
+  await assert.rejects(forgetMyDatasets(['lung-atlas'], { ...options, savedStates: true, listSaved: async () => { throw silent; } }), silent);
+  assert.deepEqual((await library.list()).map(entry => entry.id), ['lung-atlas']);
+  assert.deepEqual([removed.length, handles.length], [1, 1]);
   // The whole list: every handle too, whatever dataset it was of.
   await library.record(FACTS, { counted: true });
-  assert.deepEqual(await forgetMyDatasets(null, options), { datasets: 1, handles: 9, savedStates: 0 });
+  assert.deepEqual(await forgetMyDatasets(null, options), { datasets: 1, handles: 9, savedStates: 0, savedStatesHeld: 0 });
   assert.deepEqual(handles.at(-1), null);
+  // Of a dataset that opens from two places, one place forgotten leaves it listed, and its saved states with it.
+  await library.record(FACTS, { counted: true });
+  await library.record({ ...FACTS, id: 'copy' }, { counted: true });
+  for (const id of ['lung-atlas', 'copy']) await recordDatasetHolds(id, 'the same cells', library);
+  removed.length = 0;
+  assert.deepEqual(await forgetMyDatasets(['copy'], { ...options, savedStates: true }), { datasets: 0, handles: 0, savedStates: 0, savedStatesHeld: 0 });
+  assert.deepEqual([(await listMyDatasets(library)).map(each => each.ways.map(way => way.id)), removed], [[['lung-atlas']], []]);
+});
+
+test('one dataset opened from two places is one of the list, with both ways to open it; a file of another size is not', async () => {
+  let clock = NOW;
+  const library = createLibrary({ store: mapStore(), now: () => clock++ });
+  const copy = (id, storage = {}) => ({ ...FACTS, id, name: id, source: { kind: 'file', name: `${id}.h5ad`, dataset: id }, link: null, storage: { ...FACTS.storage, remote: false, host: null, ...storage } });
+  const listed = async () => (await listMyDatasets(library)).map(each => each.ways.map(way => way.id));
+  // What it holds is known once its header is taken: before its opening is recorded, or after.
+  await recordDatasetHolds('lung-atlas', 'the same cells', library);
+  await library.record(FACTS, { counted: true });
+  await library.record(copy('trial'), { counted: true });
+  assert.deepEqual(await listed(), [['trial'], ['lung-atlas']]);
+  let heard = 0;
+  library.onChange(() => { heard++; });
+  await recordDatasetHolds('trial', 'the same cells', library);
+  await recordDatasetHolds('trial', 'the same cells', library);
+  assert.deepEqual([await listed(), heard], [[['trial', 'lung-atlas']], 1]);
+  // Opened again, by its address: the place it was last opened from is the one Open takes.
+  await library.record(FACTS, { counted: true });
+  assert.deepEqual(await listed(), [['lung-atlas', 'trial']]);
+  // Cells and genes alike and not the same file: of one format, another size. The same data in another format has a size of its own.
+  await library.record(copy('scaled', { bytes: 999 }), { counted: true });
+  await recordDatasetHolds('scaled', 'the same cells', library);
+  await library.record(copy('zipped', { format: 'zarr', layout: 'zip', bytes: 999 }), { counted: true });
+  await recordDatasetHolds('zipped', 'the same cells', library);
+  assert.deepEqual(await listed(), [['zipped', 'scaled'], ['lung-atlas', 'trial']]);
+  // Other cells under the same id: the file changed, and is a dataset of its own.
+  await recordDatasetHolds('trial', 'other cells', library);
+  assert.deepEqual(await listed(), [['zipped', 'scaled'], ['lung-atlas'], ['trial']]);
 });
 
 // ---------------------------------------------------------------- the words
 
-function entry(overrides = {}) {
-  return readRecord(overrides.id ?? FACTS.id, { ...nextRecord(null, FACTS, { at: NOW - 2 * HOUR, counted: true }), ...overrides });
-}
+const record = (overrides = {}) => readRecord(overrides.id ?? FACTS.id, { ...nextRecord(null, FACTS, { at: NOW - 2 * HOUR, counted: true }), ...overrides });
+/** A dataset of the list that opens from one place. */
+const entry = overrides => asDatasets([record(overrides)])[0];
 
-const SAMPLE = () => entry({ id: 'suo', name: 'Suo', source: { kind: 'sample', dataset: 'suo' }, link: null });
 const FILE = () => entry({
   id: 'cells', name: 'cells', source: { kind: 'file', name: 'cells.h5ad', dataset: 'cells' }, link: null,
   storage: { format: 'h5ad', zarrVersion: null, layout: 'file', remote: false, name: 'cells.h5ad', host: null, bytes: 2_048 },
@@ -344,38 +443,47 @@ const FOLDER = () => entry({
   id: 'atlas', name: 'atlas', source: { kind: 'file', name: 'atlas.zarr', dataset: 'atlas' }, link: null,
   storage: { format: 'zarr', zarrVersion: 3, layout: 'folder', remote: false, name: 'atlas.zarr', host: null, bytes: null },
 });
+const SAMPLE = () => entry({ id: 'suo', name: 'Suo', source: { kind: 'sample', dataset: 'suo' }, link: null, storage: null });
 const SERVER = () => entry({ id: 'served', name: 'Served', source: { kind: 'remote', url: 'http://127.0.0.1:8765', dataset: 'served' }, link: null, storage: null });
 
 test('each dataset\'s kind, where it comes from, and how it opens again', () => {
-  assert.deepEqual([entry(), SAMPLE(), FILE(), FOLDER(), SERVER()].map(datasetKind), ['link', 'sample', 'file', 'folder', 'server']);
+  assert.deepEqual([SAMPLE(), entry(), FILE(), FOLDER(), SERVER()].map(datasetKind), ['sample', 'link', 'file', 'folder', 'server']);
   assert.deepEqual(Object.values(KIND_LABELS), ['Sample', 'Link', 'Server', 'File', 'Folder']);
   assert.equal(describeOrigin(entry()), 'Zenodo');
   assert.equal(describeOrigin(entry({ link: { provider: 'url', accessLeftOut: false } })), 'zenodo.org', 'a plain web address: its host');
   assert.equal(describeOrigin(entry({ link: { provider: 'url', accessLeftOut: false }, storage: null, source: { kind: 'link', locator: 'https://data.test/x.h5ad', dataset: 'lung-atlas' } })), 'data.test');
+  assert.equal(describeOrigin(SAMPLE()), 'Sample');
   assert.equal(describeOrigin(SERVER()), 'Server 127.0.0.1:8765');
   assert.equal(describeOrigin(FOLDER()), 'Folder');
   const kept = { handlesAvailable: true, handles: new Set(['cells']) };
   assert.equal(reopenWay(entry(), kept), 'click');
   assert.equal(reopenWay(FILE(), kept), 'ask');
   assert.equal(reopenWay(FOLDER(), kept), 'choose', 'its handle is not kept');
+  assert.equal(reopenWay(FOLDER(), { handlesAvailable: true, handles: null }), 'ask', 'the storage has not said: the click asks it');
   assert.equal(reopenWay(FILE(), { handlesAvailable: false, handles: new Set(['cells']) }), 'choose', 'a browser that gives no handles');
 });
 
 const STATES = [
-  { id: 'a', kind: 'autosave', name: null, dataset: { id: 'lung-atlas' }, steps: 12, trackers: [{ name: 'Main' }, { name: 'Clusters' }], updatedAt: NOW - HOUR, bytes: 1_048_576, openable: true },
-  { id: 'n', kind: 'named', name: 'Figure 2', dataset: { id: 'lung-atlas' }, steps: 8, trackers: [{ name: 'Main' }], updatedAt: NOW - DAY, bytes: 524_288, openable: true },
-  { id: 'o', kind: 'named', name: 'Old', dataset: { id: 'lung-atlas' }, steps: 1, trackers: [], updatedAt: NOW, bytes: 10, openable: false },
-  { id: 'x', kind: 'autosave', name: null, dataset: { id: 'suo' }, steps: 3, trackers: [{ name: 'Main' }], updatedAt: NOW, bytes: 100, openable: true, current: true },
+  { id: 'a', kind: 'autosave', name: null, dataset: { id: 'lung-atlas', ids: ['lung-atlas'] }, steps: 12, histories: [{ name: 'Main' }, { name: 'Clusters' }], updatedAt: NOW - HOUR, bytes: 1_048_576, openable: true },
+  { id: 'n', kind: 'named', name: 'Figure 2', dataset: { id: 'lung-atlas', ids: ['lung-atlas'] }, steps: 8, histories: [{ name: 'Main' }], updatedAt: NOW - DAY, bytes: 524_288, openable: true, inFile: true },
+  { id: 'o', kind: 'named', name: 'Old', dataset: { id: 'lung-atlas', ids: ['lung-atlas'] }, steps: 1, histories: [], updatedAt: NOW, bytes: 10, openable: false },
+  { id: 'x', kind: 'autosave', name: null, dataset: { id: 'served', ids: ['served'] }, steps: 3, histories: [{ name: 'Main' }], updatedAt: NOW, bytes: 100, openable: true, current: true },
 ];
 
 test('its saved states, the one Continue opens, and what is stored of it', () => {
-  assert.deepEqual(savedStatesOf(entry(), STATES).map(state => state.id), ['o', 'a', 'n']);
-  assert.equal(latestSavedState(entry(), STATES).id, 'a', 'the newest one this version can open');
-  assert.equal(latestSavedState(SAMPLE(), STATES), null, 'the history shown now is not one to continue into');
-  assert.equal(describeSavedStateLine(STATES[0], NOW), 'Autosave · 12 steps · 2 trackers (Main, Clusters) · changed 1 hour ago · 1.0 MB');
+  const [lung, served] = [entry(), SERVER()];
+  const list = [lung, served];
+  assert.deepEqual(savedStatesOf(lung, STATES, list).map(state => state.id), ['o', 'a', 'n']);
+  assert.equal(latestSavedState(lung, STATES, list).id, 'a', 'the newest one this version can open');
+  assert.equal(latestSavedState(served, STATES, list), null, 'the history shown now is not one to continue into');
+  // A state is of one dataset of the list: the one it was kept on; where that is listed no more, one that holds the same.
+  const elsewhere = { ...STATES[1], id: 'e', dataset: { id: 'served', ids: ['served', 'lung-atlas'] } };
+  const counts = entries => entries.map(each => savedStatesOf(each, [elsewhere], entries).length);
+  assert.deepEqual([counts(list), counts([lung])], [[0, 1], [1]]);
+  assert.equal(describeSavedStateLine(STATES[0], NOW), 'Autosave · 12 steps · 2 histories (Main, Clusters) · changed 1 hour ago · 1.0 MB · only in this browser');
   assert.equal(describeSavedStateLine(STATES[1], NOW), '"Figure 2" · 8 steps · saved 1 day ago · 512 KB');
   assert.equal(describeSavedStateLine(STATES[2], NOW), '"Old" · 1 step · saved just now · 10 B · kept by another version');
-  assert.equal(describeSavedStateLine(STATES[3], NOW), 'Autosave · 3 steps · changed just now · 100 B · the history shown now');
+  assert.equal(describeSavedStateLine(STATES[3], NOW), 'Autosave · 3 steps · changed just now · 100 B · the history shown now · only in this browser');
   const items = [
     { name: 'lung.h5ad', host: 'zenodo.org', bytes: 3_000, kind: 'parts' },
     { name: 'lung.h5ad', host: 'zenodo.org', bytes: 1_000, kind: 'gene-index' },
@@ -385,27 +493,27 @@ test('its saved states, the one Continue opens, and what is stored of it', () =>
   assert.deepEqual(keptOf(entry(), items), { bytes: 4_000, items: 2 });
   assert.deepEqual(keptOf(FILE(), items), { bytes: 5, items: 1 });
   assert.equal(keptOf(SERVER(), items), null);
-  assert.equal(keptOf(SAMPLE(), []), null);
+  assert.equal(keptOf(FOLDER(), []), null);
 });
 
 test('a menu item: its name, where it comes from and when; the one open now; one to choose again', () => {
   assert.deepEqual(describeMenuItem(entry(), { now: NOW, current: false, way: 'click' }), {
     label: 'Lung atlas',
     hint: 'Link · Zenodo · 2 hours ago',
-    title: 'Open Lung atlas again (last opened 2 hours ago).',
+    title: 'Open it again (last opened 2 hours ago).',
   });
   assert.equal(describeMenuItem(entry(), { now: NOW, current: true, way: 'click' }).hint, 'Link · Zenodo · open now');
   assert.equal(describeMenuItem(SERVER(), { now: NOW, current: false, way: 'click' }).hint, 'Server · 127.0.0.1:8765 · 2 hours ago');
-  assert.equal(describeMenuItem(SAMPLE(), { now: NOW, current: false, way: 'click' }).hint, 'Sample · 2 hours ago');
   assert.deepEqual(describeMenuItem(FILE(), { now: NOW, current: false, way: 'choose' }), {
     label: 'cells',
     hint: 'File · choose it again',
-    title: 'Choose cells again: this browser does not let a page reopen a file by itself.',
+    title: 'Choose it again: this browser does not let a page reopen a file by itself.',
   });
 });
 
 test('a row of All…: one line under its name, and the facts behind it', () => {
-  assert.equal(describeRowMeta(entry(), savedStatesOf(entry(), STATES)), 'h5ad file · 10,000 cells · 2,000 genes · 3 saved states');
+  const lung = entry();
+  assert.equal(describeRowMeta(lung, savedStatesOf(lung, STATES, [lung])), 'h5ad file · 10,000 cells · 2,000 genes · 3 saved states');
   assert.equal(describeRowMeta(SERVER(), []), '10,000 cells · 2,000 genes');
   assert.equal(describeOpenCells(entry()), 'Every cell (10,000)');
   const sub = entry({ openCells: { cells: 1_000, of: 10_000, spec: BLOCKS, fitted: false } });
@@ -413,7 +521,7 @@ test('a row of All…: one line under its name, and the facts behind it', () => 
   assert.equal(describeOpenCells(entry({ openCells: { cells: 1_000, of: 10_000, spec: BLOCKS, fitted: true } })), '1,000 of 10,000 (blocks of 64, seed 7, fitted to this device)');
 
   const facts = rows => Object.fromEntries(rows.map(row => [row.label, row]));
-  const link = facts(describeEntryFacts(sub, { saved: savedStatesOf(sub, STATES), kept: { bytes: 4_000, items: 2 }, way: 'click', now: NOW }));
+  const link = facts(describeEntryFacts(sub, { saved: savedStatesOf(sub, STATES, [sub]), kept: { bytes: 4_000, items: 2 }, way: 'click', now: NOW }));
   assert.deepEqual(Object.keys(link), ['Source', 'Address', 'Opens', 'Format', 'Size', 'Cells', 'Genes', 'Last opened', 'First opened', 'Saved states', 'Stored']);
   assert.equal(link.Source.value, 'Link · Zenodo');
   assert.equal(link.Address.value, 'zenodo:1');
@@ -422,10 +530,10 @@ test('a row of All…: one line under its name, and the facts behind it', () => 
   assert.equal(link.Size.value, '1.0 KB');
   assert.match(link.Cells.title, /same method, size and seed/);
   assert.match(link['Last opened'].value, /\(1 time in all\)$/);
-  assert.deepEqual(link['Saved states'].lines, savedStatesOf(sub, STATES).map(state => describeSavedStateLine(state, NOW)));
-  assert.match(link['Saved states'].title, /State › Session, Load…/);
+  assert.deepEqual(link['Saved states'].lines, savedStatesOf(sub, STATES, [sub]).map(state => describeSavedStateLine(state, NOW)));
+  assert.match(link['Saved states'].title, /State › Session, Open…/);
   assert.equal(link.Stored.value, '3.9 KB (2 items)');
-  assert.match(link.Stored.title, /Session › Open data › Stored › Manage…/);
+  assert.match(link.Stored.title, /Session › Stored › Manage…/);
   const access = facts(describeEntryFacts(entry({ link: { provider: 'zenodo', accessLeftOut: true } }), { saved: [], kept: null, way: 'click', now: NOW }));
   assert.equal(access.Opens.value, 'With one click, while the link grants access');
   assert.match(access.Opens.title, /paste the whole link again/);
@@ -444,7 +552,14 @@ test('a row of All…: one line under its name, and the facts behind it', () => 
   assert.equal(server.Source.value, 'Cellucid server');
   assert.equal(server.Opens.value, 'With one click, while the server runs');
   assert.equal(server.Format, undefined);
-  assert.equal(facts(describeEntryFacts(SAMPLE(), { saved: [], kept: null, way: 'click', now: NOW })).Source.value, 'Sample dataset');
+
+  // Opened from two places: said in place of its kind, the facts count the openings of both, and each other place has a line of its own.
+  const both = asDatasets([record({ holds: 'x' }), record({ id: 'cells', holds: 'x', openCount: 3, firstOpenedAt: NOW - DAY, source: FILE().source, link: null, storage: FILE().storage })].map((each, index) => ({ ...each, storage: index === 0 ? each.storage : { ...each.storage, format: 'zarr' } })))[0];
+  assert.deepEqual([describeRowPlace(both), describeRowPlace(entry())], ['2 places', 'Link']);
+  assert.equal(describeRowMeta(both, []), 'h5ad file · 10,000 cells · 2,000 genes');
+  assert.match(facts(describeEntryFacts(both, { saved: [], kept: null, way: 'click', now: NOW }))['Last opened'].value, /\(4 times in all\)$/);
+  assert.equal(describeOtherPlace(both.ways[1], NOW), 'File · cells.h5ad · opened 2 hours ago');
+  assert.equal(matchesFilter(both, 'cells.h5'), true, 'a name of any of its places');
 });
 
 test('the filter: every word typed, in its name or its file\'s, whatever the case; the status line', () => {

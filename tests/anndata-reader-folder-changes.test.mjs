@@ -28,7 +28,8 @@ import test from 'node:test';
 
 import { createAnnDataReaderHandler } from '../assets/js/data/anndata-reader-worker.js';
 import { openDatasetStore, refreshFolderStore } from '../assets/js/data/anndata/open.js';
-import { IN_PLACE_ATTRIBUTE, IN_PLACE_JOURNAL, writeInPlace } from '../assets/js/data/anndata/write/in-place.js';
+import { IN_PLACE_JOURNAL, writeInPlace } from '../assets/js/data/anndata/write/in-place.js';
+import { IN_PLACE_ATTRIBUTE } from '../assets/js/data/anndata/write/copy.js';
 import { keptCatalog } from '../assets/js/data/kept/catalog.js';
 import { keepRun, keptIndexGroup, orderKey } from '../assets/js/data/anndata/kept-column-index.js';
 import { folderFilesAfter } from '../assets/js/formats/zarr/stores/directory.js';
@@ -39,6 +40,7 @@ import { folderChangesOf, fromWire } from '../assets/js/utils/error-wire.js';
 import { until } from './helpers/until.mjs';
 import { isExplainedFailure } from '../assets/js/data/data-source.js';
 import { isRefusedFileRead } from '../assets/js/formats/io/refused-reads.js';
+import { resultCode } from '../assets/js/data/kept/result-code.js';
 
 const N_OBS = 600;
 const N_VARS = 40;
@@ -119,18 +121,18 @@ const leidenCodes = shift => Int32Array.from({ length: N_OBS }, (_, i) => (i + s
 
 /** Keep a result of `elements` in the open dataset's computed store; the elements as a mount names them. */
 async function keepResult(call, id, method, specs) {
-  const claim = await call('computedClaim', id);
+  const claim = await call('computedClaim', id, resultCode(method));
   const elements = [];
   for (const spec of specs) elements.push(await call('computedPut', claim.write, spec));
   await call('computedFinish', claim.write, { recipe: recipeOf(method), method, summary: {}, made: { ms: 1 } });
-  return { id, scope: { digest: null, cells: null }, elements: elements.map(({ slot, key, modality, form, about }) => ({ slot, key, modality, form, about })) };
+  return { id, code: resultCode(method), scope: { digest: null, cells: null }, elements: elements.map(({ slot, key, modality, form, about }) => ({ slot, key, modality, form, about })) };
 }
 
 const leidenSpec = shift => ({ slot: 'obs', key: 'leiden', role: 'final', column: { kind: 'categorical', codes: leidenCodes(shift), categories: ['0', '1', '2'], ordered: false } });
 const layoutSpec = { slot: 'obsm', key: 'X_new', role: 'final', array: { values: Float32Array.from({ length: N_OBS * 2 }, (_, i) => i / 3), shape: [N_OBS, 2] } };
 
-/** `uns['cellucid']['computed']` as a copy records results written: each id with its method, recipe and keys. */
-const computedRecord = results => JSON.stringify(results.map(({ id, method, keys }) => ({ id, method, recipe: recipeOf(method), keys })));
+/** `uns['cellucid']['computed']` as a copy records results written: each id with its code, method, recipe and keys. */
+const computedRecord = results => JSON.stringify(results.map(({ id, method, keys }) => ({ id, code: resultCode(method), method, recipe: recipeOf(method), keys })));
 
 
 test('the reader takes what a save into the folder wrote: the file\'s own from then on, no reopen, and what is kept of the folder filed under its new identity', async t => {
@@ -282,6 +284,131 @@ test('a remove that fails once it began is undone, and its failure carries what 
   for (const [key, file] of onDisk) assert.equal(source.files.get(key).size, file.size, `${key} as the folder holds it`);
 });
 
+test('a save that finds an interrupted one past its commit finishes it and the reader takes that in: the save asks to be made again, and made again it writes, with no reopen', async t => {
+  const disk = opfsOnDisk();
+  t.after(disk.cleanup);
+  t.after(disk.installAsGlobal());
+  const directory = writeFolder(scratchFolder(t, 'cellucid-folder-finished-'));
+  const call = readerWorker(t);
+  await call('open', { source: folderSource(directory) });
+  const layout = { slot: 'obsm', key: 'X_new', modality: null };
+  const first = await keepResult(call, idOf('d'), 'umap', [layoutSpec]);
+  await call('mount', [first]);
+  const stage = () => {
+    try {
+      return JSON.parse(readFileSync(path.join(directory, IN_PLACE_JOURNAL), 'utf8')).stage;
+    } catch {
+      return null;
+    }
+  };
+  // The page is gone once the save recorded its commit: nothing more is written, and its journal stays.
+  let gone = false;
+  const pageGone = () => Object.assign(new Error('the page is gone'), { code: 'PAGE_GONE' });
+  const dying = folderHandle(directory, diskOperations({ fail: () => { if (gone || stage() === 'show') { gone = true; throw pageGone(); } } }));
+  await assert.rejects(call('writeInPlace', dying, {
+    write: [{ ...layout, id: first.id }], changes: { cellucid: { computed: computedRecord([{ id: first.id, method: 'umap', keys: ['obsm/X_new'] }]) } },
+  }, null, null), { code: 'PAGE_GONE' });
+  assert.equal(stage(), 'show', 'the journal stays, past the commit');
+
+  // Opened again, as after a reload; a new result is saved into the folder.
+  const later = readerWorker(t);
+  const reopened = folderSource(directory);
+  assert.equal((await later('open', { source: reopened })).interruptedSave, true);
+  const second = await keepResult(later, idOf('e'), 'leiden', [leidenSpec(1)]);
+  await later('mount', [second]);
+  const request = {
+    write: [{ slot: 'obs', key: 'leiden', modality: null, id: second.id }],
+    changes: { cellucid: { computed: computedRecord([{ id: first.id, method: 'umap', keys: ['obsm/X_new'] }, { id: second.id, method: 'leiden', keys: ['obs/leiden'] }]) } },
+  };
+  // It finishes the interrupted save, which rewrote what the reader read: the save stops, saying so, and its failure
+  // carries what the finish changed, as the reader took it in.
+  const stopped = await later('writeInPlace', folderHandle(directory), request, null, null).then(() => assert.fail('the save stopped'), failure => failure);
+  assert.equal(stopped.code, 'folder-save-finished', stopped.message);
+  assert.match(stopped.message, /it is finished now, and the dataset shows the folder as it is\. Save again to write this one\.$/);
+  assert.equal(stage(), null, 'the interrupted save is finished');
+  const changes = folderChangesOf(stopped);
+  assert.notEqual(changes, null, 'the failure carries what the finish changed');
+  assert.ok(changes.gone.includes(IN_PLACE_JOURNAL), `gone: ${changes.gone}`);
+  const obsmOf = mount => new Set(mount.obsmFields.fields.map(field => field.obsm));
+  assert.ok(obsmOf(changes.mount).has('X_new'), 'the reader lists what the finished save wrote');
+  // The source taken as the client takes it is the folder as it is now.
+  const files = folderFilesAfter(reopened.files, { files: changes.files, removed: changes.gone });
+  const onDisk = folderSource(directory).files;
+  assert.deepEqual([...files.keys()].sort(), [...onDisk.keys()].sort(), 'the files as the folder holds them');
+  for (const [key, file] of onDisk) assert.equal(files.get(key).size, file.size, `${key} as the folder holds it`);
+  // Made again, planned on the folder as the reader now has it: written, the folder not opened again.
+  const reply = await later('writeInPlace', folderHandle(directory), request, null, null);
+  assert.deepEqual(reply.written.map(element => `${element.slot}/${element.key}`), ['obs/leiden']);
+  assert.equal(reply.finishedEarlier, false);
+  const metadata = await later('getDatasetMetadata');
+  assert.deepEqual(JSON.parse(metadata.cellucid.computed).map(entry => entry.id), [first.id, second.id], 'the file\'s record of results is read again');
+});
+
+test('a save that finds an interrupted one that added an element to a listed folder undoes it, and the reader takes that in: the element left the dataset, and one saved at its key later reads as saved', async t => {
+  const disk = opfsOnDisk();
+  t.after(disk.cleanup);
+  t.after(disk.installAsGlobal());
+  const directory = writeFolder(scratchFolder(t, 'cellucid-folder-undone-'));
+  // A listed folder: a reader sees each node as its documents land.
+  rmSync(path.join(directory, '.zmetadata'));
+  const layout = { slot: 'obsm', key: 'X_new', modality: null };
+  const spec = values => ({ ...layoutSpec, array: { values, shape: [N_OBS, 2] } });
+  const firstValues = Float32Array.from({ length: N_OBS * 2 }, (_, i) => i / 3);
+  const laterValues = Float32Array.from({ length: N_OBS * 2 }, (_, i) => -i / 7);
+  const call = readerWorker(t);
+  await call('open', { source: folderSource(directory) });
+  const first = await keepResult(call, idOf('7'), 'umap', [spec(firstValues)]);
+  await call('mount', [first]);
+  // The page is gone once the element's documents landed and before the journal records the commit.
+  const stage = () => {
+    try {
+      return JSON.parse(readFileSync(path.join(directory, IN_PLACE_JOURNAL), 'utf8')).stage;
+    } catch {
+      return null;
+    }
+  };
+  let gone = false;
+  const landed = () => existsSync(path.join(directory, 'obsm', 'X_new', '.zarray'));
+  const dying = folderHandle(directory, diskOperations({
+    fail: (kind, name) => {
+      if (gone || (stage() === 'write' && landed() && name.startsWith(IN_PLACE_JOURNAL))) {
+        gone = true;
+        throw Object.assign(new Error('the page is gone'), { code: 'PAGE_GONE' });
+      }
+    },
+  }));
+  const record = id => ({ cellucid: { computed: computedRecord([{ id, method: 'umap', keys: ['obsm/X_new'] }]) } });
+  await assert.rejects(call('writeInPlace', dying, { write: [{ ...layout, id: first.id }], changes: record(first.id) }, null, null), { code: 'PAGE_GONE' });
+  assert.equal(stage(), 'write', 'the journal stays, before the commit');
+
+  // Opened again, as after a reload: the folder lists the element the interrupted save added, and it is read.
+  const later = readerWorker(t);
+  const opened = await later('open', { source: folderSource(directory) });
+  assert.equal(opened.interruptedSave, true);
+  const obsmOf = mount => new Set(mount.obsmFields.fields.map(field => field.obsm));
+  assert.ok(obsmOf(opened).has('X_new'), 'a listed folder shows what the interrupted save added');
+  assert.deepEqual(Array.from(await later('readObsmColumns', 'X_new', [0])), Array.from({ length: N_OBS }, (_, i) => firstValues[i * 2]));
+
+  // The next save (of another element) finishes the interrupted one, which undoes what it added: the reader names
+  // it as having left, no result presenting it.
+  const labels = await keepResult(later, idOf('9'), 'leiden', [leidenSpec(1)]);
+  await later('mount', [labels]);
+  const labeling = { write: [{ slot: 'obs', key: 'leiden', modality: null, id: labels.id }], changes: { cellucid: { computed: computedRecord([{ id: labels.id, method: 'leiden', keys: ['obs/leiden'] }]) } } };
+  const stopped = await later('writeInPlace', folderHandle(directory), labeling, null, null).then(() => assert.fail('the save stopped'), failure => failure);
+  assert.equal(stopped.code, 'folder-save-finished', stopped.message);
+  const changes = folderChangesOf(stopped);
+  assert.ok(changes.gone.includes('obsm/X_new'), `gone: ${changes.gone}`);
+  assert.ok(changes.mount.removed.some(element => element.slot === 'obsm' && element.key === 'X_new'), 'the element left the dataset, as the page is told');
+  assert.ok(!obsmOf(changes.mount).has('X_new'), 'the reader lists it no more');
+
+  // A layout saved at that key later reads as that save wrote it, nothing of the undone one.
+  const second = await keepResult(later, idOf('8'), 'umap', [spec(laterValues)]);
+  await later('mount', [second]);
+  const reply = await later('writeInPlace', folderHandle(directory), { write: [{ ...layout, id: second.id }], changes: record(second.id) }, null, null);
+  assert.deepEqual(reply.written, [layout]);
+  assert.deepEqual(Array.from(await later('readObsmColumns', 'X_new', [0])), Array.from({ length: N_OBS }, (_, i) => laterValues[i * 2]));
+});
+
 test('a key an earlier save into the folder wrote is Cellucid\'s, not the file\'s own, while both its marks name it: a run may take it', async t => {
   const disk = opfsOnDisk();
   t.after(disk.cleanup);
@@ -375,11 +502,11 @@ test('the store reads its metadata again: an array none of whose files changed i
   assert.deepEqual([...await then.stored.get('obs/leiden/codes').read([[0, 10]])], [...leidenCodes(1).subarray(0, 10)]);
   assert.deepEqual([...await then.stored.get('obs/leiden/codes').read()], [...leidenCodes(1)]);
   assert.equal(then.stored.get('obs/cell_type/codes'), own);
-  await assert.rejects(oldCategories.read(), /changed in the folder after it was read/);
+  await assert.rejects(oldCategories.read(), { code: 'zarr-key-changed' });
   // So does a node of a tree as it was opened, before any refresh (the later opening's, of the first save's files).
   const opening = fresh.stored.get('obs/leiden/categories');
   const { opened: freshNow } = await refreshFolderStore(fresh, later.files, { files: replaced.files, removed: replaced.gone });
-  await assert.rejects(opening.read(), /changed in the folder after it was read/);
+  await assert.rejects(opening.read(), { code: 'zarr-key-changed' });
   assert.deepEqual([...await freshNow.stored.get('obs/leiden/codes').read()], [...leidenCodes(1)]);
 });
 
@@ -409,7 +536,7 @@ for (const [opening, cellSubset] of [['every cell open', null], ['a subsample op
 
     // The file's own element keeps its key; one an earlier save wrote has a result presented in its place.
     const own = await keepResult(call, idOf('d'), 'labels', [{ slot: 'obs', key: 'cell_type', role: 'final', column: { kind: 'categorical', codes: leidenCodes(2), categories: ['0', '1', '2'], ordered: false } }]);
-    await assert.rejects(call('mount', [own]), /part of the dataset as stored/);
+    await assert.rejects(call('mount', [own]), { code: 'stored-key' });
     const second = await keepResult(call, idOf('e'), 'leiden', [leidenSpec(1)]);
     const mounted = await call('mount', [second]);
     assert.deepEqual(mounted.obsKeys.filter(key => key === 'leiden'), ['leiden'], 'presented in its place: one key, in its place in the list');

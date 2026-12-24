@@ -33,7 +33,7 @@
  * default string order compares UTF-16 code units.
  *
  * Results are plain JSON-serializable objects. The two result records
- * (`makeUniqueNames`, `resolveEmbeddingSlots`/`bestGuessEmbeddingSlots`) are
+ * (`makeUniqueNames`, `bestGuessEmbeddingSlots`) are
  * frozen shallowly, like the frozen Python dataclasses they mirror.
  */
 
@@ -44,6 +44,15 @@ import { modalityKey } from './anndata/element-slots.js';
 
 /** The three dimension slots, in the order every mapping and identity lists them. */
 export const DIMENSION_SLOTS = Object.freeze(['1d', '2d', '3d']);
+
+/**
+ * The dimensions in the order a dataset opens on them, of embeddings that
+ * rank the same: flat first, where every group is seen beside the others with
+ * nothing in front of it; 3D is one key away. The order every place follows
+ * that decides which dimension is shown when nobody chose one
+ * (`openingSlot`, `DimensionManager.getDefaultDimension`).
+ */
+export const OPENING_DIMENSIONS = Object.freeze([2, 3, 1]);
 
 /**
  * The kind every data mapping declares: Cellucid reads AnnData, and a mapping
@@ -86,13 +95,12 @@ export const DIMENSIONAL_UMAP_KEYS = Object.freeze([
 
 /**
  * The conventional names of one UMAP, in the order the default rule takes
- * them: Scanpy's (`sc.tl.umap()` writes `X_umap`, as does a Seurat object's
- * `umap` reduction and a SingleCellExperiment's `UMAP` reducedDim), the
- * same name in capitals (a Seurat reduction named `UMAP`, or a file written
+ * them: Scanpy's (`sc.tl.umap()` writes `X_umap`; an R object's reduction
+ * `umap` or `UMAP` is read as it), the same name in capitals (a file written
  * elsewhere), then a Seurat object's weighted-nearest-neighbor and Azimuth
  * reference UMAPs (`wnn.umap`, `ref.umap`). An R object's reductions are
- * `obsm['X_<name>']` with the name's case kept, and its reducedDims too but
- * for scater's three names (`anndata/transcode/`, `cellucid_prepare()`).
+ * `obsm['X_<name>']` with the name's case kept, but for scater's names
+ * (`anndata/transcode/sce.js` `reductionKey`, `cellucid_prepare()`).
  */
 export const UMAP_KEYS = Object.freeze([
   'X_umap',
@@ -128,6 +136,9 @@ export const basisKey = name => (name.startsWith(EMBEDDING_KEY_PREFIX) ? name : 
 
 const GENE_NAMES_COLUMN_PREFIX = 'column:';
 const LAYER_PREFIX = 'layer:';
+
+/** A layer as a mapping names it, among the expression matrices. */
+export const layerMatrix = key => `${LAYER_PREFIX}${key}`;
 
 /**
  * The `var` column `sc.pp.highly_variable_genes` writes, the one Scanpy reads
@@ -358,7 +369,9 @@ function isMissingName(value) {
  *
  * 1. An empty name (`null`, `undefined`, `""` or NaN) is replaced by the
  *    index value at the same position first. `index` is then required, and
- *    the value it supplies must itself be a non-empty string.
+ *    the value it supplies must itself be a non-empty string. An index that
+ *    repeats a name is made unique before, as a prepared file holds it: its
+ *    raw name would name two genes.
  * 2. The list is walked in order. The first occurrence of a name keeps it.
  * 3. Each later occurrence of `name` becomes `name{join}k`. `k` is a counter
  *    per original name that only counts up, and a candidate is skipped while
@@ -404,6 +417,7 @@ export function makeUniqueNames(names, { index = null, join = '-' } = {}) {
   const filled = [];
   const fromIndex = [];
   let filledFromIndex = 0;
+  let uniqueIndex = null;
   for (let position = 0; position < names.length; position += 1) {
     const value = names[position];
     const missing = isMissingName(value);
@@ -411,15 +425,16 @@ export function makeUniqueNames(names, { index = null, join = '-' } = {}) {
     if (missing) {
       if (index === null) {
         throw new DataMappingError(
-          'missing_name',
+          'mapping-missing-name',
           `Name at position ${position} is empty and no index was supplied ` +
             'to take its name from.'
         );
       }
-      const indexName = index[position];
+      uniqueIndex ??= makeIndexUnique(index, join);
+      const indexName = uniqueIndex[position];
       if (typeof indexName !== 'string' || indexName.length === 0) {
         throw new DataMappingError(
-          'missing_index_name',
+          'mapping-missing-index-name',
           `Name at position ${position} is empty, and its index name is not ` +
             `a non-empty string: ${describeValue(indexName)}.`
         );
@@ -430,7 +445,7 @@ export function makeUniqueNames(names, { index = null, join = '-' } = {}) {
     }
     if (typeof value !== 'string') {
       throw new DataMappingError(
-        'name_not_string',
+        'mapping-name-not-string',
         `Name at position ${position} must be a string, got ${typeName(value)}.`
       );
     }
@@ -465,6 +480,16 @@ export function makeUniqueNames(names, { index = null, join = '-' } = {}) {
     filled,
     fromIndex,
   });
+}
+
+/** An index whose names are unique by the rule above; an entry that is no name stays, and is refused where a gene needs it. */
+function makeIndexUnique(index, join) {
+  const isName = entry => typeof entry === 'string' && entry.length > 0;
+  const held = index.filter(isName);
+  if (new Set(held).size === held.length) return index;
+  const { names } = makeUniqueNames(held, { join });
+  let next = 0;
+  return index.map(entry => (isName(entry) ? names[next++] : entry));
 }
 
 /**
@@ -566,10 +591,10 @@ export function defaultColumns(dimension) {
  *
  * The checks run in a fixed order and the first failure is reported, so
  * every implementation reports the same reason for the same input:
- * `too_narrow` (the array has fewer than `dimension` columns),
- * `columns_not_list`, `column_count` (not exactly `dimension` entries),
- * `column_not_integer` (booleans and non-integral values are not integers),
- * `column_out_of_range` (negative or not below `width`), `column_duplicate`.
+ * `mapping-too-narrow` (the array has fewer than `dimension` columns),
+ * `mapping-columns-not-list`, `mapping-column-count` (not exactly `dimension` entries),
+ * `mapping-column-not-integer` (booleans and non-integral values are not integers),
+ * `mapping-column-out-of-range` (negative or not below `width`), `mapping-column-duplicate`.
  *
  * @param {unknown} columns
  * @param {{dimension: number, width: number}} options
@@ -588,17 +613,17 @@ export function validateEmbeddingColumns(columns, { dimension, width }) {
   }
   if (width < dimension) {
     throw new DataMappingError(
-      'too_narrow',
+      'mapping-too-narrow',
       `A ${dimension}D embedding needs at least ${formatCountOf(dimension, 'column')}; ` +
         `this array has ${width}.`
     );
   }
   if (!Array.isArray(columns)) {
-    throw new DataMappingError('columns_not_list', 'Embedding columns must be a list.');
+    throw new DataMappingError('mapping-columns-not-list', 'Embedding columns must be a list.');
   }
   if (columns.length !== dimension) {
     throw new DataMappingError(
-      'column_count',
+      'mapping-column-count',
       `A ${dimension}D embedding reads exactly ${formatCountOf(dimension, 'column')}; got ${columns.length}.`
     );
   }
@@ -606,13 +631,13 @@ export function validateEmbeddingColumns(columns, { dimension, width }) {
   for (const column of columns) {
     if (!isInteger(column)) {
       throw new DataMappingError(
-        'column_not_integer',
+        'mapping-column-not-integer',
         `Embedding column ${describeValue(column)} must be an integer.`
       );
     }
     if (column < 0 || column >= width) {
       throw new DataMappingError(
-        'column_out_of_range',
+        'mapping-column-out-of-range',
         `Embedding column ${column} does not exist; the array has columns ` +
           `0 to ${width - 1}.`
       );
@@ -620,7 +645,7 @@ export function validateEmbeddingColumns(columns, { dimension, width }) {
     resolved.push(column);
   }
   if (new Set(resolved).size !== resolved.length) {
-    throw new DataMappingError('column_duplicate', 'Each axis needs a different column.');
+    throw new DataMappingError('mapping-column-duplicate', 'Each axis needs a different column.');
   }
   return resolved;
 }
@@ -662,7 +687,7 @@ export function canonicalEmbeddingId(key, columns, { width = null } = {}) {
 
 // A record check reports with the mapping's own error codes.
 function mappingRecordFailure(message, { reason }) {
-  return new DataMappingError(reason === 'type' ? 'not_object' : 'keys', message);
+  return new DataMappingError(reason === 'type' ? 'mapping-not-object' : 'mapping-keys', message);
 }
 
 function requireMappingKeys(value, expected, label) {
@@ -671,7 +696,7 @@ function requireMappingKeys(value, expected, label) {
 
 function requireMappingString(value, label) {
   if (typeof value !== 'string' || value.length === 0) {
-    throw new DataMappingError('not_string', `${label} must be a non-empty string.`);
+    throw new DataMappingError('mapping-not-string', `${label} must be a non-empty string.`);
   }
   return value;
 }
@@ -695,28 +720,28 @@ export function validateEmbeddingRef(value, { dimension = null, label }) {
   const key = requireMappingString(ref.key, `${label}.key`);
   const columns = ref.columns;
   if (!Array.isArray(columns)) {
-    throw new DataMappingError('columns_not_list', `${label}.columns must be a list.`);
+    throw new DataMappingError('mapping-columns-not-list', `${label}.columns must be a list.`);
   }
   if (dimension !== null && dimension !== undefined && columns.length !== dimension) {
     throw new DataMappingError(
-      'column_count',
+      'mapping-column-count',
       `${label}.columns must list exactly ${formatCountOf(dimension, 'column')}.`
     );
   }
   if (columns.length < 1 || columns.length > 3) {
-    throw new DataMappingError('column_count', `${label}.columns must list 1 to 3 columns.`);
+    throw new DataMappingError('mapping-column-count', `${label}.columns must list 1 to 3 columns.`);
   }
   for (const column of columns) {
     if (!isInteger(column) || column < 0) {
       throw new DataMappingError(
-        'column_not_integer',
+        'mapping-column-not-integer',
         `${label}.columns must hold non-negative integers.`
       );
     }
   }
   if (new Set(columns).size !== columns.length) {
     throw new DataMappingError(
-      'column_duplicate',
+      'mapping-column-duplicate',
       `${label}: each axis needs a different column.`
     );
   }
@@ -733,7 +758,7 @@ function validateGeneNames(value, label) {
     return value;
   }
   throw new DataMappingError(
-    'gene_names',
+    'mapping-gene-names',
     `${label} must be "index" or "column:<var column>".`
   );
 }
@@ -752,7 +777,7 @@ function validateExpression(value, label) {
     return value;
   }
   throw new DataMappingError(
-    'expression',
+    'mapping-expression',
     `${label} must be "X", "raw", "layer:<name>" or null.`
   );
 }
@@ -766,13 +791,13 @@ function validateExpression(value, label) {
  */
 function validateLog1p(value, label) {
   if (!isPlainRecord(value)) {
-    throw new DataMappingError('log1p', `${label} must be an object of expression matrices.`);
+    throw new DataMappingError('mapping-log1p', `${label} must be an object of expression matrices.`);
   }
   const result = {};
   for (const matrix of Object.keys(value).sort(compareCodePoints)) {
     if (!isExpressionMatrix(matrix)) {
       throw new DataMappingError(
-        'log1p',
+        'mapping-log1p',
         `${label} keys must be expression matrices: "X", "raw" or "layer:<name>".`
       );
     }
@@ -780,7 +805,7 @@ function validateLog1p(value, label) {
     const base = entry.base;
     if (base !== null && !(typeof base === 'number' && Number.isFinite(base) && base > 0 && base !== 1)) {
       throw new DataMappingError(
-        'log1p_base',
+        'mapping-log1p-base',
         `${label}.${matrix}.base must be null (base e) or a positive number other than 1.`
       );
     }
@@ -832,7 +857,7 @@ export function compareEmbeddingRefs(left, right) {
 function validateEmbeddingsGroup(value, label) {
   const group = requireMappingKeys(value, EMBEDDINGS_GROUP_KEYS, label);
   if (!Array.isArray(group.enabled)) {
-    throw new DataMappingError('not_list', `${label}.enabled must be a list.`);
+    throw new DataMappingError('mapping-not-list', `${label}.enabled must be a list.`);
   }
   const enabled = group.enabled.map((ref, position) => validateEmbeddingRef(ref, {
     dimension: null,
@@ -843,14 +868,14 @@ function validateEmbeddingsGroup(value, label) {
     const order = compareEmbeddingRefs(enabled[position - 1], enabled[position]);
     if (order > 0) {
       throw new DataMappingError(
-        'embedding_order',
+        'mapping-embedding-order',
         `${label}.enabled must be sorted by embedding key, then columns.`
       );
     }
     if (order === 0) duplicate = true;
   }
   if (duplicate) {
-    throw new DataMappingError('embedding_duplicate', `${label}.enabled repeats an embedding.`);
+    throw new DataMappingError('mapping-embedding-duplicate', `${label}.enabled repeats an embedding.`);
   }
   const slots = requireMappingKeys(group.defaults, DIMENSION_SLOTS, `${label}.defaults`);
   const defaults = {};
@@ -866,7 +891,7 @@ function validateEmbeddingsGroup(value, label) {
     });
     if (!enabled.some(candidate => compareEmbeddingRefs(candidate, valid) === 0)) {
       throw new DataMappingError(
-        'default_not_enabled',
+        'mapping-default-not-enabled',
         `${label}.defaults.${slot} must be one of the enabled embeddings.`
       );
     }
@@ -874,7 +899,7 @@ function validateEmbeddingsGroup(value, label) {
   }
   if (enabled.length > 0 && DIMENSION_SLOTS.every(slot => defaults[slot] === null)) {
     throw new DataMappingError(
-      'no_default',
+      'mapping-no-default',
       `${label}.defaults must name a default when an embedding is enabled.`
     );
   }
@@ -912,7 +937,7 @@ export function sortVectorBindings(bindings) {
 function validateModality(value, label) {
   if (typeof value !== 'string' || value.length === 0) {
     throw new DataMappingError(
-      'modality',
+      'mapping-modality',
       `${label} must name one of the dataset's modalities; a dataset with one feature space has no modality key.`
     );
   }
@@ -951,10 +976,10 @@ function validateModality(value, label) {
  */
 export function validateDataMapping(value, { label = 'dataMapping' } = {}) {
   if (!isPlainRecord(value)) {
-    throw new DataMappingError('not_object', `${label} must be an object.`);
+    throw new DataMappingError('mapping-not-object', `${label} must be an object.`);
   }
   if (ownValue(value, 'kind') !== ANNDATA_KIND) {
-    throw new DataMappingError('kind', `${label}.kind must be "${ANNDATA_KIND}".`);
+    throw new DataMappingError('mapping-kind', `${label}.kind must be "${ANNDATA_KIND}".`);
   }
   const hasModality = Object.hasOwn(value, MODALITY_KEY);
   const mapping = requireMappingKeys(
@@ -967,7 +992,7 @@ export function validateDataMapping(value, { label = 'dataMapping' } = {}) {
 
   const rawBindings = mapping.vectorFields;
   if (!Array.isArray(rawBindings)) {
-    throw new DataMappingError('not_list', `${label}.vectorFields must be a list.`);
+    throw new DataMappingError('mapping-not-list', `${label}.vectorFields must be a list.`);
   }
   const bindings = rawBindings.map((raw, position) => {
     const bindingLabel = `${label}.vectorFields[${position}]`;
@@ -985,7 +1010,7 @@ export function validateDataMapping(value, { label = 'dataMapping' } = {}) {
     const order = compareBindings(bindings[position - 1], bindings[position]);
     if (order > 0) {
       throw new DataMappingError(
-        'vector_order',
+        'mapping-vector-order',
         `${label}.vectorFields must be sorted by embedding key, embedding columns, ` +
           'then key.'
       );
@@ -993,12 +1018,12 @@ export function validateDataMapping(value, { label = 'dataMapping' } = {}) {
     if (order === 0) duplicate = true;
   }
   if (duplicate) {
-    throw new DataMappingError('vector_duplicate', `${label}.vectorFields repeats a binding.`);
+    throw new DataMappingError('mapping-vector-duplicate', `${label}.vectorFields repeats a binding.`);
   }
   bindings.forEach((binding, position) => {
     if (!embeddings.enabled.some(ref => compareEmbeddingRefs(ref, binding.embedding) === 0)) {
       throw new DataMappingError(
-        'vector_not_enabled',
+        'mapping-vector-not-enabled',
         `${label}.vectorFields[${position}] is bound to an embedding that is not enabled.`
       );
     }
@@ -1094,6 +1119,17 @@ export function bestGuessTier(key) {
     if (needles.some(needle => name.includes(needle))) return tier;
   }
   return BEST_GUESS_NO_MATCH_TIER;
+}
+
+/**
+ * Whether an array's name says it is an embedding (or a space one can be
+ * read from): it ranks in a named tier.
+ *
+ * @param {string} key
+ * @returns {boolean}
+ */
+export function isEmbeddingName(key) {
+  return bestGuessTier(key) !== BEST_GUESS_NO_MATCH_TIER;
 }
 
 /**
@@ -1222,7 +1258,7 @@ export function bestGuessEmbeddingSlots(entries, { latentKey = null, loadCheck =
 
 /**
  * Whether a file opens on a best guess: some slot is filled and every filled
- * slot was guessed (`resolveEmbeddingSlots`), so the file names no default
+ * slot was guessed (`bestGuessEmbeddingSlots`), so the file names no default
  * of its own. A file whose UMAP fills one slot and whose other widths are
  * guessed opens on its own default, the guessed slots marked as such.
  *
@@ -1233,25 +1269,6 @@ export function bestGuessEmbeddingSlots(entries, { latentKey = null, loadCheck =
 export function opensOnBestGuess(slots, guessed) {
   const filled = DIMENSION_SLOTS.filter(slot => (slots[slot] ?? null) !== null);
   return filled.length > 0 && filled.every(slot => guessed.includes(`embeddings.${slot}`));
-}
-
-/**
- * Resolve the initial embedding slots: the default rule's, then the best
- * guess for every slot it left empty.
- *
- * Every width is treated alike (one ranked order, `bestGuessOrder`): the
- * default rule names the UMAP its conventional keys hold, and each other
- * width takes its best-ranked array, marked guessed. `X_umap` beside
- * `X_umap_3d` names both 2D and 3D; a file with no UMAP is guessed whole.
- *
- * @param {Iterable<ObsmEntry>} entries
- * @param {{latentKey: string|null, loadCheck?: LoadCheck|null, modality?: string|null}} options
- * @returns {EmbeddingGuess}
- */
-export function resolveEmbeddingSlots(entries, { latentKey = null, loadCheck = null, modality = null } = {}) {
-  const list = Array.from(entries);
-  const slots = defaultEmbeddingSlots(list, { modality });
-  return bestGuessEmbeddingSlots(list, { latentKey, loadCheck, modality, filled: slots });
 }
 
 /**
@@ -1394,8 +1411,8 @@ export function defaultModality(names) {
  * Check one canonical mapping's `modality` against the modalities of the
  * dataset it is applied to: a dataset with modalities needs one named, a
  * dataset with one feature space none, and the name must be one of them.
- * The reason codes are `modality_missing`, `modality_unexpected` and
- * `modality_unknown`.
+ * The reason codes are `mapping-modality-missing`, `mapping-modality-unexpected` and
+ * `mapping-modality-unknown`.
  *
  * @param {{modality?: string}} mapping
  * @param {ReadonlyArray<string>|null} modalities - The dataset's modality
@@ -1406,7 +1423,7 @@ export function requireMappingModality(mapping, modalities) {
   if (modalities === null) {
     if (named) {
       throw new DataMappingError(
-        'modality_unexpected',
+        'mapping-modality-unexpected',
         `This mapping reads the modality '${mapping.modality}', and this dataset has one feature space.`
       );
     }
@@ -1414,13 +1431,13 @@ export function requireMappingModality(mapping, modalities) {
   }
   if (!named) {
     throw new DataMappingError(
-      'modality_missing',
+      'mapping-modality-missing',
       `This dataset has several modalities (${modalities.join(', ')}); its mapping must name the one it reads.`
     );
   }
   if (!modalities.includes(mapping.modality)) {
     throw new DataMappingError(
-      'modality_unknown',
+      'mapping-modality-unknown',
       `This mapping reads the modality '${mapping.modality}', which this dataset does not have (${modalities.join(', ')}).`
     );
   }
@@ -1439,10 +1456,11 @@ export function requireMappingModality(mapping, modalities) {
  * first row) holds a negative value -- `sc.pp.scale` centers every gene, so
  * about half of any cell's values are negative, while counts and
  * normalized values never are, and a sparse matrix is not scaled. One small
- * read, through `read`.
+ * read, through `read`; none where the store says what these values are
+ * (`X.firstValues`).
  *
  * @param {Object} options
- * @param {{dense: boolean, floating: boolean, shape: ReadonlyArray<number>, chunks: ReadonlyArray<number>|null}|null} options.X
+ * @param {{dense: boolean, floating: boolean, shape: ReadonlyArray<number>, chunks: ReadonlyArray<number>|null, firstValues?: {smallest: number}|null}|null} options.X
  *   `X` as stored (`chunks` null: stored in one piece), null without one
  * @param {{shape: ReadonlyArray<number>}|null} options.rawX - `raw.X`, null without one
  * @param {(region: [[number, number], [number, number]]) => Promise<ArrayLike<number>>} options.read -
@@ -1456,12 +1474,33 @@ export async function expressionRuleInputs({ X, rawX, read }) {
   const rawHasMoreGenes = rawX.shape.length === 2 && X.shape.length === 2 && rawX.shape[1] > X.shape[1];
   let xScaled = false;
   if (X.dense && X.floating && X.shape.length === 2 && X.shape[0] > 0 && X.shape[1] > 0) {
+    if (X.firstValues) return { hasX, hasRaw, rawHasMoreGenes, xScaled: X.firstValues.smallest < 0 };
     const [nRows, nColumns] = X.shape;
     const [rows, columns] = X.chunks ?? [1, nColumns];
     const values = await read([[0, Math.min(nRows, rows)], [0, Math.min(nColumns, columns)]]);
     for (let i = 0; i < values.length && !xScaled; i++) xScaled = values[i] < 0;
   }
   return { hasX, hasRaw, rawHasMoreGenes, xScaled };
+}
+
+/**
+ * Which of several matrices of the same cells and genes is looked at first,
+ * by its name, the lowest first (among equals the smaller name in code-point
+ * order): one whose name contains `norm` or `log`; any other; the counts
+ * (`counts`, `raw_counts`, `raw`); last the parts of the counts RNA velocity
+ * tells apart from the spliced ones (`unspliced`, `nascent`, `ambiguous`,
+ * `spanning`), which no one looks at for a gene's expression. The one order
+ * for a dataset without an `X` (`defaultExpression`) and for a folder of
+ * several matrices (`matrix-market-files.js`).
+ *
+ * @param {string} name
+ * @returns {number}
+ */
+export function layerRank(name) {
+  const lowered = name.toLowerCase();
+  if (lowered.includes('norm') || lowered.includes('log')) return 0;
+  if (name === 'counts' || name === 'raw_counts' || name === 'raw') return 2;
+  return ['unspliced', 'nascent', 'ambiguous', 'spanning'].includes(name) ? 3 : 1;
 }
 
 /**
@@ -1479,9 +1518,8 @@ export async function expressionRuleInputs({ X, rawX, read }) {
  * chunk); otherwise `X`. A CELLxGENE file keeps raw counts in `raw` over
  * the same genes as its normalized `X`, and opens on `X`. `X` is one choice
  * away in Data mapping either way. Without `X`: `raw` (guessed); otherwise
- * the only layer; otherwise the first layer whose name contains `norm` or
- * `log`, then the remaining layers in code-point order, with `counts` and
- * `raw_counts` last (guessed). Null when there is nothing to read.
+ * the only layer; otherwise the best-named one (`layerRank`; guessed). Null
+ * when there is nothing to read.
  *
  * @param {{hasX: boolean, hasRaw: boolean, layers: ReadonlyArray<string>, rawHasMoreGenes?: boolean, xScaled?: boolean}} options
  * @returns {{expression: string|null, guessed: boolean, reason: string|null}}
@@ -1493,23 +1531,7 @@ export function defaultExpression({ hasX, hasRaw, layers, rawHasMoreGenes = fals
   if (hasX) return { expression: 'X', guessed: false, reason: null };
   if (hasRaw) return { expression: 'raw', guessed: true, reason: null };
   if (layers.length === 0) return { expression: null, guessed: false, reason: null };
-  if (layers.length === 1) return { expression: `${LAYER_PREFIX}${layers[0]}`, guessed: true, reason: null };
-
-  const rank = name => {
-    const lowered = name.toLowerCase();
-    if (lowered.includes('norm') || lowered.includes('log')) return 0;
-    if (name === 'counts' || name === 'raw_counts') return 2;
-    return 1;
-  };
-  let best = layers[0];
-  let bestRank = rank(best);
-  for (const name of layers.slice(1)) {
-    const nameRank = rank(name);
-    if (nameRank < bestRank || (nameRank === bestRank && compareCodePoints(name, best) < 0)) {
-      best = name;
-      bestRank = nameRank;
-    }
-  }
+  const best = layers.reduce((first, name) => ((layerRank(name) - layerRank(first) || compareCodePoints(name, first)) < 0 ? name : first));
   return { expression: `${LAYER_PREFIX}${best}`, guessed: true, reason: null };
 }
 
@@ -1524,54 +1546,130 @@ function isIntegerDtype(dtype) {
 }
 
 /**
- * Return the default `log1p` group and whether it was guessed, by Scanpy's
- * convention.
+ * @typedef {Object} MatrixFacts - A matrix as the default `log1p` reads it
+ * @property {string} dtype
+ * @property {boolean|null} [counts] - Whether its first values are counts (null, or absent: not read)
+ * @property {boolean} [estimated] - Whether those counts are not all whole numbers
+ * @property {boolean} [corrected] - Whether it is counts without their ambient RNA
+ * @property {boolean|null} [negative] - Whether one of them is below 0
+ * @property {Object|null} [notLog1p] - What in them is too large to be log1p
+ * @property {import('./anndata/log1p-evidence.js').ShownLog1p} [log1p] - What they show of a log1p by themselves
+ */
+
+/**
+ * @typedef {Object} Log1pReading - How a matrix's values are written, and what says so
+ * @property {import('./anndata/log1p-evidence.js').ShownLog1p} log1p - Log1p in a base (`{base}`, null for e); not log1p
+ *   (`false`); or not known (null)
+ * @property {'values'|'record'|'assumed'|'negative'|'set'|null} by - `values`: the values themselves; `record`: the
+ *   file; `assumed`: neither says it, and values that are not counts are taken for log1p ones; `negative`: neither says
+ *   it, and a value below 0 is no log1p of a count; `set`: somebody, in the data mapping, where neither the values nor
+ *   the file say the same; null: the values were not read
+ */
+
+/**
+ * How one matrix's values are written: the one rule every reader of a log1p
+ * asks (the data mapping's default, and through it the fold changes; a
+ * method that computes at counts' scale, `matrixLog1p`). In order:
  *
- * `sc.pp.log1p` records itself in `uns['log1p']` (with `base`, None for e),
- * and Scanpy reads that record as saying the data it works on is `log1p`:
- * `rank_genes_groups` undoes it with that base for `X` or any layer it is
- * given. So when the file has `uns['log1p']`, `X`, `raw` and every layer are
- * `log1p` with its base, unless one is stored as integers: counts, which a
- * `log1p` never writes (`raw` of raw counts, `layers['counts']`). Without
- * `uns['log1p']` every matrix is as stored, as the file states by not
- * recording a transform. The choice is recorded as guessed when the record
- * was read as applying to matrices: it names none of them.
+ * 1. what the values show themselves (`anndata/log1p-evidence.js`): log1p in
+ *    a base, or not log1p at all: counts, counts scaled in each cell, or
+ *    values too large to be log1p (`notLog1p`: undone, a cell would have a
+ *    total past the largest single);
+ * 2. what the file records of its matrices (`uns['log1p']`);
+ * 3. where neither says it, values that are not counts are log1p in base e,
+ *    as scanpy takes any matrix it is given (`rank_genes_groups`,
+ *    `highly_variable_genes` with seurat), unless one of them is below 0,
+ *    which the log1p of a count never is.
  *
- * A record is not taken over values that refute it (`notLog1p`, read from a
- * matrix's first stored values: undone, the log1p would give a cell a total
- * past the largest number the matrix's own type holds, so the values were
- * never log1p): that matrix is as stored, and `refuted` says which and why.
- * EBI SCEA's E-ANND-5 stores per-million values under an empty
- * `uns['log1p']`; read as log1p its fold changes were meaningless.
+ * Nothing is taken of values that were not read.
+ *
+ * @param {{base: number|null}|null} record - `uns['log1p']` as probed
+ * @param {MatrixFacts} probe
+ * @returns {Log1pReading}
+ */
+export function readingOfLog1p(record, probe) {
+  const shown = probe.log1p ?? null;
+  if (shown !== null && shown !== false) return { log1p: { base: shown.base }, by: 'values' };
+  if (shown === false || isIntegerDtype(probe.dtype) || probe.counts === true || (probe.notLog1p ?? null) !== null) return { log1p: false, by: 'values' };
+  if (record !== null) return { log1p: { base: record.base }, by: 'record' };
+  if (probe.counts !== false) return { log1p: null, by: null };
+  return probe.negative === true ? { log1p: null, by: 'negative' } : { log1p: { base: null }, by: 'assumed' };
+}
+
+/**
+ * Whether a matrix is known to hold counts and no log1p: stored as integers,
+ * or its first values whole and shown to be none (`anndata/log1p-evidence.js`
+ * `shownByWhole`). Counts told from fewer signs are a reading of the first
+ * values, which a person who knows the file may correct.
+ *
+ * @param {MatrixFacts} probe
+ * @returns {boolean}
+ */
+export function countsForSure(probe) {
+  return isIntegerDtype(probe.dtype) || (probe.counts === true && probe.log1p === false);
+}
+
+/**
+ * Return the default `log1p` group and whether it was guessed: each matrix
+ * as the one rule reads it (`readingOfLog1p`), and lists of those a person
+ * is told of.
+ *
+ * The values decide first, since a record names no matrix: a layer of counts
+ * kept as floats beside a logged X is as stored. `shown` lists each matrix
+ * whose values show a log1p that the record alone would not have read so.
+ *
+ * The record: `sc.pp.log1p` records itself in `uns['log1p']` (with `base`,
+ * None for e), and Scanpy reads that record as saying the data it works on
+ * is `log1p`, in that base, for `X` or any layer it is given. So where the
+ * values show nothing, `X`, `raw` and every layer are `log1p` with its base.
+ * `refuted` lists each matrix whose values it is not taken over, and why
+ * (`value` null: they show that they are not log1p; else the largest read,
+ * too large to be; counts are not listed). EBI SCEA's E-ANND-5 stores
+ * per-million values under an empty `uns['log1p']`; read as log1p its fold
+ * changes were meaningless.
+ *
+ * Where neither says it, a matrix that is not counts is log1p in base e, and
+ * `assumed` lists it. The choice is recorded as guessed when a matrix is read
+ * as log1p: the file names none. `likeCounts` lists each matrix taken for
+ * counts by whole values that a log1p of small counts could have too
+ * (`countsForSure`).
  *
  * @param {{
  *   log1p: {base: number|null}|null,
- *   X: {dtype: string, notLog1p?: Object|null}|null,
- *   raw: {dtype: string, notLog1p?: Object|null}|null,
- *   layers: ReadonlyArray<{key: string, dtype: string, notLog1p?: Object|null}>
+ *   X: MatrixFacts|null,
+ *   raw: MatrixFacts|null,
+ *   layers: ReadonlyArray<MatrixFacts & {key: string}>
  * }} options - `log1p` is `uns['log1p']` as probed; `X` and `raw` X's and
- *   raw.X's probe (its dtype, and what refutes the record in its values:
- *   null, or absent before they are read), or null without them; `layers`
- *   the usable layers' probes.
+ *   raw.X's probe, or null without them; `layers` the usable layers' probes.
  * @returns {{log1p: Record<string, {base: number|null}>, guessed: boolean,
- *   refuted: Array<{matrix: string, value: number, dtype: string, total: number|null}>}}
+ *   refuted: Array<{matrix: string, value: number|null, total: number|null}>,
+ *   shown: Array<{matrix: string, base: number|null}>, assumed: string[], likeCounts: string[]}}
  */
 export function defaultLog1p({ log1p, X, raw, layers }) {
   const notCounts = matrix => matrix !== null && !isIntegerDtype(matrix.dtype);
   const named = [
     ...(notCounts(X) ? [['X', X]] : []),
-    ...layers.filter(notCounts).map(layer => [`${LAYER_PREFIX}${layer.key}`, layer]),
+    ...layers.filter(notCounts).map(layer => [layerMatrix(layer.key), layer]),
     ...(notCounts(raw) ? [['raw', raw]] : []),
   ].sort(([a], [b]) => compareCodePoints(a, b));
-  if (log1p === null) return { log1p: {}, guessed: false, refuted: [] };
   const result = {};
   const refuted = [];
+  const shown = [];
+  const assumed = [];
+  const likeCounts = [];
   for (const [matrix, probe] of named) {
-    const refutation = probe.notLog1p ?? null;
-    if (refutation === null) result[matrix] = { base: log1p.base };
-    else refuted.push({ matrix, value: refutation.value, dtype: refutation.dtype, total: refutation.total });
+    const { log1p: read, by } = readingOfLog1p(log1p, probe);
+    if (read !== null && read !== false) {
+      result[matrix] = read;
+      if (by === 'values' && (log1p === null || log1p.base !== read.base)) shown.push({ matrix, base: read.base });
+      if (by === 'assumed') assumed.push(matrix);
+    } else if (read === false && log1p !== null && probe.counts !== true) {
+      const { value, total } = probe.notLog1p ?? { value: null, total: null };
+      refuted.push({ matrix, value, total });
+    }
+    if (probe.counts === true && probe.estimated !== true && probe.corrected !== true && !countsForSure(probe)) likeCounts.push(matrix);
   }
-  return { log1p: result, guessed: Object.keys(result).length > 0, refuted };
+  return { log1p: result, guessed: Object.keys(result).length > 0, refuted, shown, assumed, likeCounts };
 }
 
 /**
@@ -1583,6 +1681,18 @@ export function defaultLog1p({ log1p, X, raw, layers }) {
  */
 export function isBooleanVarDtype(dtype) {
   return dtype === 'bool' || dtype === 'boolean';
+}
+
+/**
+ * Whether one `var` column dtype is text (strings, or categories): what a
+ * name typed in a gene search is looked up in. A column of numbers can name
+ * genes when it is chosen, and holds no name anybody types.
+ *
+ * @param {string} dtype
+ * @returns {boolean}
+ */
+export function isTextVarDtype(dtype) {
+  return dtype === 'string' || dtype === 'object' || dtype === 'categorical';
 }
 
 /**
@@ -1621,6 +1731,16 @@ export function defaultHighlyVariable(columns) {
   return found
     ? { highlyVariable: HIGHLY_VARIABLE_COLUMN, guessed: true }
     : { highlyVariable: null, guessed: false };
+}
+
+/**
+ * Whether some dimension slot is filled.
+ *
+ * @param {Partial<EmbeddingSlots>} slots
+ * @returns {boolean}
+ */
+export function hasEmbedding(slots) {
+  return DIMENSION_SLOTS.some(slot => (slots[slot] ?? null) !== null);
 }
 
 // =============================================================================
@@ -1707,4 +1827,24 @@ export function expressionMatrixName(expression) {
   if (expression === 'raw') return 'raw.X';
   if (typeof expression === 'string' && expression.startsWith('layer:')) return `layers['${expression.slice('layer:'.length)}']`;
   return String(expression ?? 'X');
+}
+
+/**
+ * An expression matrix where matrices are listed, and as an analysis's
+ * result names it: its name and ` · counts` when it holds counts
+ * (`anndata/reader/mapping-probe.js` `matrixValueFacts`), ` · not of one
+ * kind` when its samples' values are not, nothing after it when it holds no
+ * counts or is not known to. A layer of counts without their ambient RNA
+ * goes by its key alone, `decontXcounts · corrected`, which a menu of the
+ * narrowest panel holds whole.
+ *
+ * @param {string|null|undefined} expression - `X`, `raw` or `layer:<name>` (null: X)
+ * @param {{counts?: boolean|null, corrected?: boolean, mixed?: object|boolean|null}|null|undefined} holds
+ * @param {string} [genes] - What the list says of its genes, after its name (` · 30,000 genes`)
+ * @returns {string}
+ */
+export function expressionMatrixLabel(expression, holds, genes = '') {
+  const corrected = holds?.counts === true && holds.corrected === true;
+  const name = corrected && expression?.startsWith('layer:') ? expression.slice('layer:'.length) : expressionMatrixName(expression);
+  return `${name}${genes}${corrected ? ' · corrected' : holds?.counts === true ? ' · counts' : holds?.mixed ? ' · not of one kind' : ''}`;
 }

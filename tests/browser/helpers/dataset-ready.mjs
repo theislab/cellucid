@@ -35,7 +35,8 @@ export async function waitForDatasetReady(page, cells, { timeout } = {}) {
 
 /**
  * Wait until the page has finished what it started by itself: startup
- * ended (`data-startup-phase` is `ready`), the gene list read
+ * ended (`data-startup-phase` is `ready`), the analysis tools it loads after
+ * its first view there (`whenStartupCodeLoaded`), the gene list read
  * (`whenGenesListed`), the history of the dataset shown begun (one opened
  * after startup, from the picker or by an agent, begins it once its own
  * opening ends: `waitForDatasetReady`), and the viewer at rest: its frame loop
@@ -51,9 +52,10 @@ export async function waitForDatasetReady(page, cells, { timeout } = {}) {
  * the foot of the sidebar). What a spec does after it lands on a
  * page that changes nothing by itself until something asks; a wait that
  * times out names what was still under way. A pulsing highlight (the `full`
- * quality's ring) keeps the loop drawing by itself and changes nothing else:
- * a scene that draws for the pulse alone (`animationCause` 'highlight',
- * nothing invalidated or resized, no measurement armed) is at rest too.
+ * quality's ring) and the vector field overlay's particles keep the loop
+ * drawing by themselves and change nothing else: a scene that draws for one of
+ * them alone (`animationCause` 'highlight' or 'overlay-flow', nothing
+ * invalidated or resized, no measurement armed) is at rest too.
  *
  * @param {import('@playwright/test').Page} page
  * @param {{timeout?: number}} [options] - The bound of the wait: by default
@@ -108,6 +110,7 @@ function pageAtRest(id) {
   if (geneListFailure !== null) throw new Error(`The gene list could not be read: ${geneListFailure.message ?? geneListFailure}`);
   const underWay = () => {
     if (document.documentElement.getAttribute('data-startup-phase') !== 'ready') return 'the page has not started';
+    if (window._comparisonModule === undefined) return 'the analysis tools are loading';
     if (wait.genesListed === null) {
       wait.genesListed = false;
       // A listing that ends otherwise (its dataset replaced, or its failure,
@@ -122,19 +125,27 @@ function pageAtRest(id) {
     if (history != null && history.active == null) return 'the history of the dataset shown has not begun';
     const viewer = window._cellucidViewer;
     const schedule = viewer.getFrameScheduleState();
-    const onlyThePulse = schedule.animationCause === 'highlight' && !schedule.invalidated
+    const onlyItsOwnMotion = ['highlight', 'overlay-flow'].includes(schedule.animationCause) && !schedule.invalidated
       && !schedule.canvasResized && schedule.frameCostPhase === null;
     // The frames drawn since the last cause, how long ago it came and the
     // display interval the page measured tell a page that keeps changing
-    // from one whose frames come slowly (a browser ticking once a second).
-    if (!schedule.settled && !onlyThePulse) {
+    // from one whose frames come slowly (a browser ticking once a second);
+    // each term of `settled` tells which one holds it, and whether the loop
+    // is armed or paused, whether it will draw again by itself.
+    if (!schedule.settled && !onlyItsOwnMotion) {
       return `drawing: ${JSON.stringify({
         lastCause: schedule.lastCause,
-        frameCostPhase: schedule.frameCostPhase,
-        animationCause: schedule.animationCause,
         framesDrawnSinceCause: schedule.framesDrawnSinceCause,
         msSinceCause: Math.round(schedule.msSinceCause),
         displayIntervalMs: schedule.ambientPacing.displayIntervalMs,
+        frameArmed: schedule.frameArmed,
+        paused: schedule.paused,
+        invalidated: schedule.invalidated,
+        canvasResized: schedule.canvasResized,
+        animationCause: schedule.animationCause,
+        frameCostPhase: schedule.frameCostPhase,
+        frameCostOwesFrames: schedule.frameCostOwesFrames,
+        deferredWebGLChecks: schedule.deferredWebGLChecks,
       })}`;
     }
     if (!viewer.isPresentedGeometrySettled()) return 'a view awaits its final geometry';
@@ -142,7 +153,8 @@ function pageAtRest(id) {
     // pane's center, is published once it has stopped
     // (`sidebar-controls.js`). Until then a view is drawn, and picked, around
     // the center it had before, so a pick at the canvas center inside the
-    // slide misses a cell drawn beside it (measured: 38_decisions_testing_and_hosted_runners.md).
+    // slide misses a cell drawn beside it (measured:
+    // 38_decisions_testing_and_hosted_runners/02_waiting_and_fixed_device.md).
     if ((document.getElementById('sidebar')?.getAnimations().length ?? 0) > 0) return 'the sidebar is sliding';
     // The State panel draws its graph only while no closed section holds it (`visibility-gate.js`).
     const graph = document.getElementById('history-graph');
@@ -210,7 +222,7 @@ export async function whenRecorded(page) {
  * built anew by each (and once more as the field's counts arrive): a list
  * read or scrolled before the last of them is a list the next draw replaces,
  * detached, so the scroll is lost (a third draw can follow the list by over
- * 100 ms; measured: 38_decisions_testing_and_hosted_runners.md). So:
+ * 100 ms; measured: 38_decisions_testing_and_hosted_runners/02_waiting_and_fixed_device.md). So:
  * the file's history has begun, the choice is made, and every action is done.
  *
  * @param {import('@playwright/test').Page} page
@@ -249,7 +261,7 @@ export async function chooseNavigationMode(page, mode) {
  * the sidebar right after a step (Save position, twice) clicks once the page
  * shows that step, or the press and the release land on either side of the
  * row (`split-clicks.mjs`); the row can come a frame or two after the click
- * returns (measured: 38_decisions_testing_and_hosted_runners.md).
+ * returns (measured: 38_decisions_testing_and_hosted_runners/02_waiting_and_fixed_device.md).
  *
  * @param {import('@playwright/test').Page} page
  */
@@ -261,9 +273,9 @@ export async function whenActionsShown(page) {
 }
 
 /**
- * Wait until the code the page imports by itself as it starts is in: the
- * analysis tools (`main.js`, `analysisCode`), hundreds of files that keep
- * arriving long after the first view on a loaded machine. The page publishes
+ * Wait until the code the page imports by itself once its first view stands
+ * is in: the analysis tools (`main.js`, `loadAnalysis`), hundreds of files
+ * that keep arriving long after it on a loaded machine. The page publishes
  * `window._comparisonModule` in the continuation of that import, once every
  * file of its graph has loaded and run; nothing else is imported without
  * being asked for (a panel opened, a figure exported, a worker started).

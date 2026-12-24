@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 import { fnv1a32 } from '../assets/js/utils/fnv1a.js';
 import { StringIndex } from '../assets/js/utils/string-index.js';
-import { downloadBlob, fileTimestamp, safeFileName } from '../assets/js/app/utils/download.js';
+import { downloadBlob, fileNameEnding, fileTimestamp, safeFileName } from '../assets/js/app/utils/download.js';
 import { copyFileName, copyFileNamed } from '../assets/js/app/history/anndata-copy-save.js';
 import { buildExportFilename } from '../assets/js/app/ui/modules/figure-export/utils/export-helpers.js';
 import { onNextMacrotask, yieldToMacrotask } from '../assets/js/utils/yield-macrotask.js';
@@ -31,18 +31,24 @@ import { mediaMatches, onMediaChange } from '../assets/js/utils/media-query.js';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SOURCES = path.join(ROOT, 'assets', 'js');
 
-/** Every page and worker module: its path from `assets/js/` and its text. */
-function sources(directory = SOURCES, out = []) {
+/** Every module under `directory`: its path from `from` and its text. */
+function modulesUnder(directory, from, out = []) {
   for (const name of readdirSync(directory)) {
     const full = path.join(directory, name);
     if (statSync(full).isDirectory()) {
-      if (name !== 'vendor') sources(full, out);
+      if (name !== 'vendor') modulesUnder(full, from, out);
     } else if (name.endsWith('.js')) {
-      out.push({ file: path.relative(SOURCES, full).split(path.sep).join('/'), text: readFileSync(full, 'utf8') });
+      out.push({ file: path.relative(from, full).split(path.sep).join('/'), text: readFileSync(full, 'utf8') });
     }
   }
   return out;
 }
+
+/**
+ * Every page and worker module, its path from `assets/js/`, and the community-annotation Cloudflare Worker, which
+ * imports the page's helpers, its path from the root. (The agent relay imports nothing outside its folder.)
+ */
+const sources = () => [...modulesUnder(SOURCES, SOURCES), ...modulesUnder(path.join(ROOT, 'annotation-worker'), ROOT)];
 
 /** Each match of `pattern` in `text` outside comments, as `file:line: code`. */
 function matchesOf({ file, text }, pattern) {
@@ -60,6 +66,32 @@ function matchesOf({ file, text }, pattern) {
  * with the reason.
  */
 const RULES = [
+  {
+    // `typeof owner[name] !== 'function'` over a collaborator a module was handed.
+    concept: 'that an owner has the method its user calls (`requireMethod`)',
+    owner: 'utils/exact-record.js',
+    pattern: /(?<!undefined && )typeof (?:owner|manager)\[\w+\] !== 'function'/,
+  },
+  {
+    // The distinct failures of a teardown: one as it is, several as an AggregateError.
+    concept: 'the failures a teardown gathered, as one (`combineErrors`, `throwCombined`)',
+    owner: 'utils/errors.js',
+    pattern: /\[\.\.\.new Set\((?:errors|failures)(?:\.filter\(Boolean\))?\)\]/,
+  },
+  {
+    // MurmurHash3's finalizer and its inverse, by the constant only each has.
+    concept: 'the 32-bit finalizer of draws and ranks (`fmix32`, `unfmix32`)',
+    owner: 'numerics/rng.js',
+    pattern: /Math\.imul\(h, 0x(?:85ebca6b|7ed1b41d)\)/,
+    except: { 'numerics/programs/umap-layout.js': 'written out in the layout\'s innermost loop, where the calls cost a quarter of it in one engine' },
+  },
+  {
+    // The sRGB transfer, a color mixed, GLSL's smoothstep. Shader sources hold GLSL's own.
+    concept: 'the arithmetic of light the page shares with its shaders (`srgbToLinear`, `mixRgb`, `smoothstep`)',
+    owner: 'rendering/shade-math.js',
+    pattern: /<= 0\.04045|function (?:smoothstep|mixRgb)\(/,
+    except: { 'data/distinct-colors.js': 'the same digits on every engine: its powers are `numerics/det-math.js`\'s, not the engine\'s' },
+  },
   {
     // Which code of a categorical column means "missing", and how many categories its width leaves: a reader and a
     // writer that disagree by one read a real category as missing, or the marker as a category, and say nothing.
@@ -199,6 +231,11 @@ const RULES = [
     pattern: /(?:\.charAt\(0\)|\[0\])\??\.to(?:Upper|Lower)Case\(\)\s*(?:\+|\}\$\{)/,
   },
   {
+    concept: 'a label lower-cased whole in the name of its (i) (`lowerFirst`: "About min |log2FC|")',
+    owner: 'utils/text-case.js',
+    pattern: /`About [^`]*\.toLowerCase\(\)\}/,
+  },
+  {
     concept: 'a time stamp in a file name',
     owner: 'app/utils/download.js',
     pattern: /toISOString\(\)\.replace\(|padStart\(2, '0'\)[^\n]*getHours|getFullYear\(\)\)?[^\n]*padStart/,
@@ -244,7 +281,7 @@ const RULES = [
     pattern: /instanceof AbortSignal|\.aborted\s*[!=]==\s*['"]boolean['"]|function\s+(?:assert|require|validate|is)\w*Signal(?:OrNull)?\s*\(|getOwnPropertyDescriptor\(\s*\w*AbortSignal\w*\.prototype/,
     except: {
       // The Cloudflare Worker asks whether its runtime gives requests a signal (`enable_request_signal`).
-      'app/community-annotations/_worker-code.js': 'the Worker runtime\'s request signal',
+      'annotation-worker/worker.js': 'the Worker runtime\'s request signal',
     },
   },
   {
@@ -260,7 +297,7 @@ const RULES = [
       'utils/reduced-motion.js': 'the reduced-motion preference',
       // Lists made for the device pixel ratio of the moment, told when it leaves it; their `matches` is never read.
       'rendering/gl-utils.js': 'a device pixel ratio watch',
-      'rendering/highlight-renderer.js': 'a device pixel ratio watch',
+      'rendering/selection-overlay.js': 'a device pixel ratio watch',
     },
   },
   {
@@ -288,6 +325,9 @@ test('every download is named safely, at the one exit, with one time stamp', () 
   assert.equal(safeFileName('Pancreas a/b: 1|2'), 'Pancreas a_b_ 1_2');
   assert.equal(safeFileName(' ..x\u0000y.. '), 'x_y');
   assert.equal(safeFileName('', 'fallback'), 'fallback');
+  // A name keeps an ending of its kind, and gets the first where it has none.
+  assert.deepEqual(['methods', 'methods.md', 'Methods.TXT', 'v1.2'].map(name => fileNameEnding(name, '.txt', '.md')),
+    ['methods.txt', 'methods.md', 'Methods.TXT', 'v1.2.txt']);
   assert.equal(safeFileName('Lunge — Übersicht 肺 (v2).csv'), 'Lunge — Übersicht 肺 (v2).csv');
   assert.equal(fileTimestamp(new Date(2026, 10, 4, 9, 3, 7)), '20261104_090307');
   // The AnnData copy's names: one rule for the one it makes and the one it is given.
@@ -309,12 +349,13 @@ test('every download is named safely, at the one exit, with one time stamp', () 
   URL.revokeObjectURL = () => {};
   try {
     downloadBlob(new Blob(['x']), 'a/b history report.html');
+    downloadBlob(new Blob(['y']), 'more.csv');
   } finally {
     globalThis.document = previous.document;
     URL.createObjectURL = previous.createObjectURL;
     URL.revokeObjectURL = previous.revokeObjectURL;
   }
-  assert.deepEqual(clicked, ['a_b history report.html']);
+  assert.deepEqual(clicked, ['a_b history report.html', 'more.csv']);
 });
 
 test('the next macrotask comes after every promise continuation of this task, in the order asked', async () => {
@@ -396,11 +437,15 @@ test('one first-letter case: a name in capitals keeps them inside a sentence', (
   assert.equal(upperFirst('scVelo velocities'), 'scVelo velocities');
   assert.equal(upperFirst('obsm/X_umap shown'), 'obsm/X_umap shown');
   assert.equal(upperFirst('density computed'), 'Density computed');
+  // An address is a name too: a failure that starts with the file's address says it as it is.
+  assert.equal(upperFirst('https://host/a.h5ad: the host answered HTTP 403.'), 'https://host/a.h5ad: the host answered HTTP 403.');
   // An identifier joined in camel case is no sentence: its parts keep their letters.
   assert.equal(camelJoined('conv', 'kernelRows'), 'convKernelRows');
   assert.equal(lowerFirst('Colored by x'), 'colored by x');
   assert.equal(lowerFirst('PCA computed on 2,000 genes'), 'PCA computed on 2,000 genes');
   assert.equal(lowerFirst('HTTP 404 from the host'), 'HTTP 404 from the host');
+  assert.equal(lowerFirst('Barnes-Hut θ'), 'Barnes-Hut θ');
+  assert.equal(lowerFirst('Group A'), 'group A');
   assert.equal(lowerFirst(''), '');
 });
 
@@ -474,7 +519,8 @@ const RAW_FETCH = {
   // The transport's own.
   'formats/io/host-fetch.js': [1, 'routedFetch: the fetch the transport sends through (or the notebook host)'],
   'app/community-annotations/orcid-client.js': [1, 'a fetch handed to fetchOnce'],
-  'app/community-annotations/worker-request.js': [1, 'a fetch handed to fetchOnce'],
+  'app/community-annotations/worker-request.js': [2, 'the default transport\'s fetch, and the transport\'s, handed to fetchOnce'],
+  'workers/worker-failure.js': [1, 'the scope\'s fetch handed to fetchOnce (a test gives its own)'],
   'data/sources/providers/gdrive.js': [2, 'a fetch with the sign-in\'s headers handed to readFileHead; and the one-byte probe that '
     + 'waits as long as Google takes (~7 s, past a stall\'s patience), its failure being the answer'],
   // Probes whose answer must not count in the book of hosts, nor be held by it.
@@ -488,13 +534,13 @@ const RAW_FETCH = {
   'app/agent/providers/anthropic.js': [1, 'a model API: an answer streamed with long silences while the model works, with its own retries'],
   'app/agent/providers/openai.js': [1, 'a model API: an answer streamed with long silences while the model works, with its own retries'],
   'app/agent/bridge/relay-client.js': [1, 'the agent relay: long-held requests with their own reconnect rule'],
-  'app/community-annotations/_worker-code.js': [2, 'the Cloudflare Worker (server side): its fetch handler and its requests to GitHub'],
+  'annotation-worker/worker.js': [2, 'the Cloudflare Worker (server side): its fetch handler and its requests to GitHub'],
   // This page's own server and files.
   'app/main.js': [1, 'the page\'s own server\'s health at startup, under the startup step\'s deadline'],
   'app/citation.js': [1, 'the page\'s own CITATION.cff (readCitationFile, the one reader)'],
   'app/ui/core/code-load-watch.js': [1, 'a classic script that runs before any module: the page\'s own HTML'],
-  'formats/io/wasm-codecs.js': [1, 'the page\'s own WebAssembly module, compiled as it streams'],
-  'formats/io/wasm-module.js': [1, 'the default `fetchImpl` that `fetchOnce` is handed: the numeric kernels\' module is fetched through `fetchOnce` under `withRetries`'],
+  'formats/io/silence.js': [1, 'a request for an empty `data:` address, which asks no host: whether the page holds this thread\'s requests'],
+  'formats/io/page-file.js': [1, 'the default `fetchImpl` that `fetchOnce` is handed: the page\'s own files (the numeric kernels\' and the decoders\' modules, a PDF\'s fonts) are fetched through `fetchOnce` under `withRetries`'],
   'dev/benchmark.js': [1, 'a developer benchmark\'s own file'],
 };
 
@@ -540,7 +586,8 @@ test('a media query is asked when a decision is made: a list made now says the v
 test('every request goes through the one transport, except where a raw fetch says why', () => {
   const counts = new Map();
   for (const source of sources()) {
-    const hits = matchesOf(source, /(?<![\w$.])fetch\(|\b(?:globalThis|window|self)\.fetch\(/);
+    // Any receiver's too (`scope.fetch(`, `transport?.fetch(`): a fetch handed in is still a raw request.
+    const hits = matchesOf(source, /(?<![\w$])fetch\(/);
     if (hits.length > 0) counts.set(source.file, hits);
   }
   const offenders = [];

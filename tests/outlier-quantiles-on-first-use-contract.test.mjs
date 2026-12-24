@@ -4,7 +4,9 @@
  * - picking a field reads nothing; the outlier status says what the filter
  *   can do (no latent space with suggestions, too-small categories, what
  *   getting the quantiles costs);
- * - the first threshold below 1 gets them once, for every view, and filters;
+ * - the first threshold below 1 gets them once, for every view, and filters,
+ *   whatever each view is colored by when they arrive;
+ * - a deleted field that comes back gets those that went meanwhile;
  * - Cancel stops the read, keeps nothing and puts every view's threshold
  *   back at 100%; it can be started again;
  * - a failure says why and leaves the same state; moving the slider tries again;
@@ -14,9 +16,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { DataState } from '../assets/js/app/state/core/data-state.js';
+import { createFieldOverlaysDomain } from '../assets/js/app/state/domains/field-overlays.js';
 import { createInMemoryDimensionManager } from '../assets/js/data/dimension-manager.js';
 import { describeOutlierStatus } from '../assets/js/app/ui/modules/outlier-filter-control.js';
+import { recordNotices } from './helpers/recorded-notices.mjs';
 import { sceneOf } from './helpers/scene.mjs';
+
+// Work that runs as long as work in progress waits to be shown publishes its card.
+recordNotices();
 
 const N = 6;
 
@@ -155,6 +162,38 @@ test('the first threshold below 1 gets the quantiles once, for every view, and t
   assert.ok(state.isOutlierFilterEnabledForActiveField());
   await state.setOutlierThresholdForActive(0.5);
   assert.equal(reads.length, 1, 'later moves read nothing');
+});
+
+test('every view with the filter shows the cells it leaves once the quantiles are got, whatever colors it, also on a field brought back', async () => {
+  const quantiles = Float32Array.from([0.5, 1, 0.9, 0.5, 1, 0.7]);
+  const { state, gates } = makeState();
+  const shown = viewId => Array.from((viewId === state.activeViewId ? state : state.viewContexts.get(viewId)).categoryTransparency, alpha => (alpha > 0 ? 1 : 0));
+  const left = [1, 0, 0, 1, 0, 1];
+  const moved = state.setOutlierThresholdForActive(0.8);
+  // Another coloring is chosen in this view, and another view is selected, before they arrive.
+  state.clearActiveField();
+  state.setActiveView('snap_1');
+  await settle();
+  gates[0].resolve(quantiles);
+  await moved;
+  assert.deepEqual([shown('live'), shown('snap_1')], [left, [1, 1, 1, 1, 1, 1]]);
+  assert.equal(state.activeViewId, 'snap_1');
+
+  state.viewer.getSnapshotViews = () => [{ id: 'snap_1' }];
+  const domain = createFieldOverlaysDomain({ state, viewer: state.viewer, refreshUi() {} });
+  const before = domain.capture();
+  state.deleteField('obs', 0);
+  assert.deepEqual(shown('live'), [1, 1, 1, 1, 1, 1], 'a deleted field filters nothing');
+  // Other cells are opened: what was measured over the others goes.
+  for (const viewId of ['live', 'snap_1']) delete fieldOf(state, viewId).outlierQuantiles;
+  state.resumeOutlierFilters();
+  await settle();
+  assert.equal(gates.length, 1, 'a deleted field reads nothing');
+  const restored = domain.restore(before);
+  await settle();
+  gates[1].resolve(quantiles);
+  await restored;
+  assert.deepEqual([shown('live'), shown('snap_1')], [left, [1, 1, 1, 1, 1, 1]]);
 });
 
 test('Cancel keeps nothing, puts the threshold back at 100%, and can start again', async () => {

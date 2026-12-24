@@ -21,7 +21,7 @@ test('shares, counts and every method parse to the exact request', () => {
   assert.deepEqual({ ...parse('cells=10%') }, { mode: 'subsample', percent: '10', strict: true });
   assert.deepEqual({ ...parse('cells=250000&sample=uniform&seed=7') }, { mode: 'subsample', method: 'uniform', k: 250000, seed: 7, strict: true });
   assert.deepEqual({ ...parse('cells=0.5%&sample=blocks&block=64') }, { mode: 'subsample', method: 'blocks', percent: '0.5', blockSize: 64, strict: true });
-  assert.throws(() => parse('cells=10%&block=64'), /needs "sample"/);
+  assert.throws(() => parse('cells=10%&block=64'), { code: 'subsample-link-needs-method' });
   assert.deepEqual({ ...parse('cells=1000&sample=stratified&by=cell_type&alloc=balanced&min=3&seed=4294967295') },
     { mode: 'subsample', method: 'stratified', k: 1000, seed: 4294967295, field: 'cell_type', allocation: 'balanced', minPerCategory: 3, strict: true });
   assert.deepEqual({ ...parse('cells=5%&sample=spatial&embedding=X_umap&grid=16') },
@@ -31,30 +31,29 @@ test('shares, counts and every method parse to the exact request', () => {
 });
 
 test('malformed values and misplaced parameters are refused by name', () => {
-  for (const [query, pattern] of [
-    ['sample=uniform', /needs "cells"/],
-    ['cells=0%', /above 0%/],
-    ['cells=120%', /at most 100%/],
-    ['cells=ten', /share \(10%\) or a count/],
+  for (const [query, code] of [
+    ['sample=uniform', 'subsample-link-needs-cells'],
+    ['cells=0%', 'subsample-link-share-range'],
+    ['cells=120%', 'subsample-link-share-range'],
+    ['cells=ten', 'subsample-link-cells-value'],
     // One cell has no coordinate variation to draw (`FEWEST_OPEN_CELLS`):
     // the fewest a link opens is 2, refused with that reason.
-    ['cells=0', /at least 2: one cell has no coordinate variation to draw; got "0"/],
-    ['cells=1', /at least 2: one cell has no coordinate variation to draw; got "1"/],
-    ['cells=4294967296', /from 2 to 4294967295/],
-    ['cells=10%&sample=random', /"sample" must be/],
-    ['cells=10%&seed=-1', /"seed" must be a whole number/],
-    ['cells=10%&seed=4294967296', /"seed"/],
-    ['cells=10%&sample=uniform&by=x', /"by" is not a parameter of sample=uniform/],
-    ['cells=10%&sample=stratified', /needs "by"/],
-    ['cells=10%&sample=stratified&by=x&alloc=even', /"alloc" must be/],
-    ['cells=10%&cells=20%', /given 2 times/],
-    ['cells=100%&sample=uniform', /takes no other parameter/],
-    ['cells=', /must have a value/],
+    ['cells=0', 'subsample-link-too-few-cells'],
+    ['cells=1', 'subsample-link-too-few-cells'],
+    ['cells=4294967296', 'subsample-link-whole-number-range'],
+    ['cells=10%&sample=random', 'subsample-link-method'],
+    ['cells=10%&seed=-1', 'subsample-link-whole-number'],
+    ['cells=10%&seed=4294967296', 'subsample-link-whole-number-range'],
+    ['cells=10%&sample=uniform&by=x', 'subsample-link-parameter-of-another-method'],
+    ['cells=10%&sample=stratified', 'subsample-link-needs-field'],
+    ['cells=10%&sample=stratified&by=x&alloc=even', 'subsample-link-allocation'],
+    ['cells=10%&cells=20%', 'subsample-link-parameter-twice'],
+    ['cells=100%&sample=uniform', 'subsample-link-all-cells-parameters'],
+    ['cells=', 'subsample-link-parameter-empty'],
   ]) {
-    assert.throws(() => parse(query), pattern, query);
     // The reason alone: main.js says it after "The link's cell subsample was
     // left out:", so it never repeats that prefix.
-    assert.throws(() => parse(query), error => !/^The link/.test(error.message), query);
+    assert.throws(() => parse(query), error => error.code === code && !/^The link/.test(error.message), query);
   }
 });
 

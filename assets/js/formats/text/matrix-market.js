@@ -35,14 +35,14 @@ const ENTRY_BLOCK_BYTES = 1 << 20;
 /** Parse the header line. */
 export function parseBanner(text) {
   const match = /^%%MatrixMarket\s+matrix\s+(\w+)\s+(\w+)\s+(\w+)/i.exec(text.trim());
-  if (match === null) throw new MatrixMarketError('This is not a MatrixMarket file: it does not start with %%MatrixMarket matrix.');
+  if (match === null) throw new MatrixMarketError('matrix-market-banner', 'This is not a MatrixMarket file: it does not start with %%MatrixMarket matrix.');
   const [, format, field, symmetry] = match.map(part => part.toLowerCase());
   if (format !== 'coordinate') {
-    throw new MatrixMarketError(`This MatrixMarket file stores a dense ${format} matrix; Cellucid reads sparse coordinate matrices (as Cell Ranger and STARsolo write).`, { unsupported: true });
+    throw new MatrixMarketError('matrix-market-dense', `This MatrixMarket file stores a dense ${format} matrix; Cellucid reads sparse coordinate matrices (as Cell Ranger and STARsolo write).`, { unsupported: true });
   }
-  if (field === 'complex') throw new MatrixMarketError('This MatrixMarket matrix holds complex numbers, which are not counts.', { unsupported: true });
+  if (field === 'complex') throw new MatrixMarketError('matrix-market-complex', 'This MatrixMarket matrix holds complex numbers, which are not counts.', { unsupported: true });
   if (symmetry !== 'general') {
-    throw new MatrixMarketError(`This MatrixMarket matrix is ${symmetry}, which a count matrix is not.`, { unsupported: true });
+    throw new MatrixMarketError('matrix-market-symmetry', `This MatrixMarket matrix is ${symmetry}, which a count matrix is not.`, { unsupported: true });
   }
   return { field, symmetry };
 }
@@ -85,7 +85,7 @@ export async function readMatrixMarket(pieces, { onSize, onEntries, valueType = 
     if (start === end || bytes[start] === 0x25) return false;
     const parts = lineText(bytes, start, end).trim().split(/\s+/).map(Number);
     if (parts.length < 3 || parts.some(part => !Number.isInteger(part) || part < 0)) {
-      throw new MatrixMarketError('The MatrixMarket size line is not three whole numbers.');
+      throw new MatrixMarketError('matrix-market-size-line', 'The MatrixMarket size line is not three whole numbers.');
     }
     size = { rows: parts[0], columns: parts[1], entries: parts[2], field: banner.field };
     onSize(size);
@@ -125,20 +125,20 @@ export async function readMatrixMarket(pieces, { onSize, onEntries, valueType = 
     const result = await inFlight.shift();
     if (signal?.aborted) throw aborted();
     if (read + result.count > size.entries) {
-      throw new MatrixMarketError(`The MatrixMarket file holds more than the ${formatCountOf(size.entries, 'entry', 'entries')} it declares.`);
+      throw new MatrixMarketError('matrix-market-entries-past-size', `The MatrixMarket file holds more than the ${formatCountOf(size.entries, 'entry', 'entries')} it declares.`);
     }
     if (result.count > 0) onEntries(result.rows, result.columns, result.values, result.count);
     read += result.count;
     const { failure } = result;
     if (failure !== null) {
       if (failure.kind === 'outside') {
-        throw new MatrixMarketError(`Entry ${read + 1} (${failure.row + 1}, ${failure.column + 1}) is outside the ${size.rows} × ${size.columns} matrix.`);
+        throw new MatrixMarketError('matrix-market-entry-outside', `Entry ${read + 1} (${failure.row + 1}, ${failure.column + 1}) is outside the ${size.rows} × ${size.columns} matrix.`);
       }
       if (failure.kind === 'not-whole') {
-        throw new MatrixMarketError(`Entry ${read + 1} (${failure.row + 1}, ${failure.column + 1}) does not name a row and a column by whole numbers.`);
+        throw new MatrixMarketError('matrix-market-entry-whole-numbers', `Entry ${read + 1} (${failure.row + 1}, ${failure.column + 1}) does not name a row and a column by whole numbers.`);
       }
-      if (failure.kind === 'no-value') throw new MatrixMarketError(`Entry ${read + 1} of the MatrixMarket file has no value.`);
-      throw new MatrixMarketError(failure.message);
+      if (failure.kind === 'no-value') throw new MatrixMarketError('matrix-market-entry-no-value', `Entry ${read + 1} of the MatrixMarket file has no value.`);
+      throw new MatrixMarketError(failure.code, failure.message);
     }
     spareOut.push({ rows: result.rows, columns: result.columns, values: result.values });
   }
@@ -214,8 +214,8 @@ export async function readMatrixMarket(pieces, { onSize, onEntries, valueType = 
     if (carry[end - 1] === 0x0d) end--;
     headerLine(carry, 0, end);
   }
-  if (banner === null) throw new MatrixMarketError('The MatrixMarket file is empty.');
-  if (size === null) throw new MatrixMarketError('The MatrixMarket file has no size line.');
+  if (banner === null) throw new MatrixMarketError('matrix-market-empty', 'The MatrixMarket file is empty.');
+  if (size === null) throw new MatrixMarketError('matrix-market-no-size-line', 'The MatrixMarket file has no size line.');
   if (gathered > 0) {
     // The last lines; the very last may have no line end.
     const final = parts[parts.length - 1];
@@ -225,6 +225,6 @@ export async function readMatrixMarket(pieces, { onSize, onEntries, valueType = 
     gathered = 0;
   }
   while (inFlight.length > 0) await takeOldest();
-  if (read !== size.entries) throw new MatrixMarketError(`The MatrixMarket file declares ${formatCountOf(size.entries, 'entry', 'entries')} and holds ${read}; it is truncated.`);
+  if (read !== size.entries) throw new MatrixMarketError('matrix-market-truncated', `The MatrixMarket file declares ${formatCountOf(size.entries, 'entry', 'entries')} and holds ${read}; it is truncated.`);
   return { ...size, read };
 }

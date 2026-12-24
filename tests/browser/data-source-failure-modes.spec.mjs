@@ -20,11 +20,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from './helpers/test.mjs';
 import { fulfillFile, zipEntryData } from './helpers/anndata-zarr-zip.mjs';
-import { demoFile, observePage, readRecord } from './helpers/dataset-loading.mjs';
+import { demoFile, observePage, readRecord, TRAJECTORY } from './helpers/dataset-loading.mjs';
 import { APP_ORIGIN as ORIGIN } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { goOffline } from './helpers/offline.mjs';
+import { writeServedFixture } from './helpers/served-fixture.mjs';
 
 const fixturesDirectory = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -291,8 +292,7 @@ test('a catalog failure recovers in place once the catalog is reachable', async 
  * ------------------------------------------------------------------ */
 
 /**
- * GOOD_DATASET's file, as the demo catalog serves it, broken once the
- * catalog has been listed: removed, cut to a third, or with one byte of its
+ * GOOD_DATASET's file, as the demo catalog serves it, broken: removed, cut to a third, or with one byte of its
  * embedding flipped, so its ZIP entry no longer matches its checksum.
  */
 const OPENING_FAILURES = Object.freeze({
@@ -326,13 +326,7 @@ for (const [label, fail] of Object.entries(OPENING_FAILURES)) {
       });
       await dismissWelcome(page);
       await expectRenders(page, MIXED_DEFAULT);
-      // The samples are listed once the first view has settled
-      // (`holdListingUntil`): the file is read, and the dataset named, before
-      // it is broken.
-      await expect(page.locator(`#dataset-select option[value="${optionValue(GOOD_DATASET.id)}"]`))
-        .toContainText(GOOD_DATASET.name);
-      // The catalog has been listed: every read of the file from here on
-      // opens it.
+      // The list names it from the catalog: its file is read only to open it.
       await page.route(`${GOOD_CATALOG}${GOOD_DATASET.id}.zarr.zip`, fail);
 
       await page.locator('#dataset-select').selectOption(
@@ -357,12 +351,12 @@ for (const [label, fail] of Object.entries(OPENING_FAILURES)) {
         expect(errors.size, JSON.stringify(notifications)).toBe(1);
         const card = page.locator('#notification-center .notification-error');
         await expect(card).toHaveCount(1);
-        await expect(card.locator('.notification-message')).toHaveText(
-          new RegExp(`^(Could not open "${GOOD_DATASET.name}"\\.|"${GOOD_DATASET.name}" could not be opened: .+)$`),
-        );
-        // The raw error is folded under Details, not in the sentence.
-        await expect(card.locator('.notification-details-text')).toBeHidden();
-        await expect(card.locator('.notification-details-text')).toHaveText(/\S/);
+        await expect(card.locator('.job-card-title')).toContainText('Opening');
+        // Why, and the raw error under Details, are behind the card's (i).
+        const why = card.locator('.job-card-facts');
+        await expect(why).toBeHidden();
+        await expect(why).toContainText(new RegExp(`Could not open "${GOOD_DATASET.name}"\\.|"${GOOD_DATASET.name}" could not be opened: .+`));
+        await expect(why).toContainText(/Details: \S/);
       });
 
       await test.step(`choosing a dataset whose file was ${label} fails bounded and keeps the session`, async () => {
@@ -436,62 +430,112 @@ for (const [label, fail] of Object.entries(OPENING_FAILURES)) {
  * Transport failures: offline, slow, canceled
  * ------------------------------------------------------------------ */
 
-test('a sample that cannot be listed leaves the open dataset shown and the list recoverable, by itself once back online', async ({
+/** The demo catalog's dataset whose file `serveOneMissing` leaves out. */
+const MISSING = TRAJECTORY;
+
+/**
+ * The demo catalog served over HTTP, which every engine's reader worker asks,
+ * with the file of one of its datasets (`isDefault`: its default) missing
+ * until it is put back. Its entries state neither cells nor dimensions, so a
+ * list of it reads each file.
+ */
+async function serveOneMissing(name, testInfo, { isDefault = false } = {}) {
+  const files = Object.fromEntries(await Promise.all(
+    ['datasets.json', ...[GOOD_DATASET, MIXED_DEFAULT, MISSING].map(({ id }) => `${id}.zarr.zip`)]
+      .map(async file => [file, await readFile(path.join(fixturesDirectory, 'demo-catalog', file))]),
+  ));
+  const catalog = JSON.parse(files['datasets.json']);
+  const datasets = catalog.datasets.map(({ cells: _cells, dimensions: _dimensions, ...entry }) => entry);
+  files['datasets.json'] = JSON.stringify({ ...catalog, datasets, ...(isDefault ? { default: MISSING.id } : {}) });
+  const { [`${MISSING.id}.zarr.zip`]: _left, ...present } = files;
+  const fixture = `one-missing-${name}-${testInfo.project.name}`;
+  return { ...writeServedFixture(fixture, present), putBack: () => writeServedFixture(fixture, files) };
+}
+
+test('a link to a dataset whose file cannot be read says so of that file, at startup and from the address bar, and opens no other', async ({
+  page,
+}, testInfo) => {
+  const served = await serveOneMissing('link', testInfo, { isDefault: true });
+  try {
+    await page.goto(`/?data=${encodeURIComponent(served.root)}`, { waitUntil: 'domcontentloaded' });
+    const failed = page.locator('.opening-overlay[data-state="failed"]');
+    await expect(failed).toBeVisible();
+    await expect(failed.locator('.opening-step')).toContainText(`${MISSING.id}.zarr.zip`);
+    const said = await failed.locator('.opening-step').textContent();
+
+    // Opened from the address bar over another link's dataset, the catalog,
+    // whose default it is, says the same and opens nothing in its place.
+    await page.goto(`/?data=${encodeURIComponent(`${GOOD_CATALOG}${GOOD_DATASET.id}.zarr.zip`)}`, { waitUntil: 'domcontentloaded' });
+    await expectRenders(page, GOOD_DATASET);
+    await page.locator('#data-address').fill(served.root);
+    await page.locator('#data-address-open-btn').click();
+    await expect(page.locator('#notification-center .notification-error')).toContainText(said);
+    await expect(page.locator('#dataset-name')).toHaveText(NO_DATASET_NAMES[0]);
+    await expect(page.locator('#dataset-select option[value^="dataset:link:"]')).toHaveCount(2);
+
+    // Its file back, it is listed with the others and opens when chosen.
+    served.putBack();
+    await page.locator(CATALOG_NOTICE).getByRole('button', { name: 'Try again' }).click();
+    await page.locator('#dataset-select').selectOption(`dataset:link:${MISSING.id}`);
+    await expectRenders(page, MISSING);
+  } finally {
+    served.remove();
+  }
+});
+
+test('a dataset of a linked catalog that cannot be read is named beside the list of the others and read again alone, by itself once back online', async ({
   page,
   context,
-}) => {
-  // The samples are listed from their files once the open dataset has its
-  // first view, so a sample file that fails to read then (a busy host, a
-  // file taken down) arrives while the person works on the open one. It does
-  // not empty the whole picker with "The dataset list could not be loaded",
-  // as if the open dataset were gone: it is not, and only that sample's
-  // listing failed.
-  let unreadableListed = true;
-  const listed = JSON.parse(await readFile(path.join(fixturesDirectory, 'demo-catalog', 'datasets.json'), 'utf8'));
-  await page.route(`${GOOD_CATALOG}datasets.json`, route => route.fulfill({
-    contentType: 'application/json',
-    body: JSON.stringify(unreadableListed
-      ? { ...listed, datasets: [...listed.datasets, { id: 'unreadable-sample', path: 'unreadable-sample.zarr.zip' }] }
-      : listed),
-  }));
-  const errors = [];
-  page.on('pageerror', error => errors.push(error.message));
+}, testInfo) => {
+  // A file of the catalog that fails to read (a busy host, a file taken down)
+  // costs the others nothing: they are listed, the open one chosen, and only
+  // that dataset is missing.
+  const served = await serveOneMissing('listed', testInfo);
+  try {
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
 
-  await page.goto(catalogUrl(GOOD_CATALOG, GOOD_DATASET.id), {
-    waitUntil: 'domcontentloaded',
-  });
-  await dismissWelcome(page);
-  await expectRenders(page, GOOD_DATASET);
+    await page.goto(`/?data=${encodeURIComponent(served.root)}&dataset=${GOOD_DATASET.id}`, { waitUntil: 'domcontentloaded' });
+    await expectRenders(page, GOOD_DATASET);
 
-  const notice = page.locator(CATALOG_NOTICE);
-  await expect(notice).toBeVisible();
-  await expect(notice).toContainText('Sample datasets');
-  await expect(notice).toContainText('unreadable-sample');
-  await expect(notice.getByRole('button', { name: 'Try again' })).toBeEnabled();
-  await expect(page.locator('#notification-center')).not.toContainText('The dataset list could not be loaded');
-  // The open dataset is still the one the picker shows; nothing else is offered.
-  await expect(page.locator('#dataset-select')).toBeEnabled();
-  await expect(page.locator('#dataset-select option:checked')).toHaveText('—');
-  await expectRenders(page, GOOD_DATASET);
+    const notice = page.locator(CATALOG_NOTICE);
+    await expect(notice).toBeVisible();
+    await expect(notice).toContainText(MISSING.id);
+    await expect(notice.getByRole('button', { name: 'Try again' })).toBeEnabled();
+    await expect(page.locator('#notification-center')).not.toContainText('The dataset list could not be loaded');
+    const select = page.locator('#dataset-select');
+    const offered = select.locator('option[value^="dataset:link:"]');
+    await expect(select).toBeEnabled();
+    await expect(select).toHaveValue(`dataset:link:${GOOD_DATASET.id}`);
+    await expect(offered).toHaveCount(2);
 
-  // Once the sample is listed no more, Try again lists them all. Pressed
-  // while this computer is offline, the listing says so, and it is read
-  // again by itself once the connection is back.
-  unreadableListed = false;
-  expect(errors).toEqual([]);
-  await goOffline(context);
-  await notice.getByRole('button', { name: 'Try again' }).click();
-  await expect(notice).toContainText('This computer is offline');
-  // WebKit reports the reader worker's code, which this offline browser
-  // could not load, as a page error, whoever handles the worker's failure
-  // (`helpers/offline.mjs`); nothing else is said while offline.
-  expect(errors.splice(0).filter(error => error !== 'Importing a module script failed.')).toEqual([]);
-  await context.setOffline(false);
-  await expect(notice).toBeHidden();
-  await expect(page.locator(`#dataset-select option[value="${optionValue(MIXED_DEFAULT.id)}"]`)).toHaveCount(1);
-  await expect(page.locator('#dataset-select')).toHaveValue(optionValue(GOOD_DATASET.id));
-  await expectRenders(page, GOOD_DATASET);
-  expect(errors).toEqual([]);
+    // Another opens while that one is missing, which the notice still says.
+    await select.selectOption(`dataset:link:${MIXED_DEFAULT.id}`);
+    await expectRenders(page, MIXED_DEFAULT);
+    await expect(notice).toContainText(MISSING.id);
+
+    // Pressed while this computer is offline, Try again says so, and that
+    // dataset is read again by itself once the connection is back: its file is
+    // there by then.
+    expect(errors).toEqual([]);
+    await goOffline(context);
+    await notice.getByRole('button', { name: 'Try again' }).click();
+    await expect(notice).toContainText('This computer is offline');
+    // WebKit reports the reader worker's code, which this offline browser
+    // could not load, as a page error, whoever handles the worker's failure
+    // (`helpers/offline.mjs`); nothing else is said while offline.
+    expect(errors.splice(0).filter(error => error !== 'Importing a module script failed.')).toEqual([]);
+    await expect(offered).toHaveCount(2);
+    served.putBack();
+    await context.setOffline(false);
+    await expect(notice).toBeHidden();
+    await expect(offered).toHaveCount(3);
+    await expect(select).toHaveValue(`dataset:link:${MIXED_DEFAULT.id}`);
+    await expectRenders(page, MIXED_DEFAULT);
+    expect(errors).toEqual([]);
+  } finally {
+    served.remove();
+  }
 });
 
 test('an offline dataset switch is reported and the session survives', async ({
@@ -605,6 +649,25 @@ test('a file that cannot be opened is refused, the dataset on screen stays, and 
         ? "left out the folder's hidden files"
         : 'Select the .zarr folder itself',
     );
+    await expectRenders(page, GOOD_DATASET);
+    await dismissErrorNotifications(page);
+  });
+
+  await test.step('a folder of files Cellucid opens one by one is refused with their names, in every engine', async () => {
+    // Files of two formats are no samples of one study and no Zarr store: no
+    // engine left anything out, and the person is sent to File… with what the
+    // folder holds.
+    const first = await derivedFile(testInfo, 'mixed/a.h5ad', Buffer.from('h5ad'));
+    await derivedFile(testInfo, 'mixed/b.loom', Buffer.from('loom'));
+    await chooseFiles(page.locator('#user-data-folder-input'), path.dirname(first));
+
+    const errors = await captureFirstErrorNotification(page);
+    await testInfo.attach('user-facing-failure-folder-of-two-formats.json', {
+      body: JSON.stringify({ errorNotifications: errors }, null, 2),
+      contentType: 'application/json',
+    });
+    expect(errors.join('\n')).not.toContain('hidden files');
+    expect(errors.join('\n')).toContain('It holds 2 files Cellucid opens one by one (a.h5ad, b.loom): open one with Open… › File…');
     await expectRenders(page, GOOD_DATASET);
     await dismissErrorNotifications(page);
   });

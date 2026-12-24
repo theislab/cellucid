@@ -3,7 +3,8 @@
  * p-value of the analyses comes from:
  *
  * - SciPy's `scipy.special` on a grid of arguments and on each function's
- *   edges (`scripts/generate-special-reference.py`), within 1e-12 relative.
+ *   edges, and hypergeometric probabilities counted in whole numbers
+ *   (`scripts/generate-special-reference.py`), within 1e-12 relative.
  *   Three bars are wider, each for a measured reason: 8 · shape · 2^−52 where
  *   a shape (a, b, df/2) makes that larger, because near the turning point
  *   a continued fraction keeps about shape · 2^−52, this one and SciPy's
@@ -12,7 +13,9 @@
  *   where ours is within 2e-13); 1e-11 for a tail below 1e-100, where SciPy's cephes itself is
  *   off by up to 1.3e-12 from R's TOMS 708; and 1e-11 for `logmdigamma`,
  *   whose eight-term series is limma's (5.8e-12 at x = 5). The log-gamma
- *   function crosses zero and is held absolutely below 1;
+ *   function crosses zero and is held absolutely below 1, and so is the
+ *   logarithm of a probability, whose own relative error that is. The
+ *   noncentral t's tail is held absolutely too: SciPy's is one less a CDF;
  * - R's own values (R 4.5.3) of the polygamma functions, limma's helpers,
  *   `2 * pt(-|t|, df)` up to a million df and `pchisq` at a df in the
  *   millions, under the same bars;
@@ -36,8 +39,10 @@ const SHAPE = {
   chiSquaredSurvival: row => row[1] / 2,
   fSurvival: row => Math.max(row[1], row[2]) / 2,
 };
-/** Functions that cross zero, held absolutely where |value| < 1. */
-const CROSSING_ZERO = new Set(['gammaLn']);
+/** Functions that cross zero or are the logarithm of a probability, held absolutely where |value| < 1. */
+const ABSOLUTE_BELOW_ONE = new Set(['gammaLn', 'normalLogSurvival', 'hypergeometricLogProbability', 'noncentralTTail']);
+/** The function of a row's arguments: the noncentral t's tail is one of the noncentrality, for many of one t and df. */
+const functionOf = name => (name === 'noncentralTTail' ? (t, df, ncp) => special.noncentralTTail(t, df)(ncp) : special[name]);
 
 const EPSILON = 2 ** -52;
 
@@ -47,21 +52,22 @@ function barOf(name, row, expected) {
   return Math.max(floor, 8 * (SHAPE[name]?.(row) ?? 0) * EPSILON);
 }
 
-test('SciPy\'s values, within 1e-12 relative or the bar the header gives', () => {
+test('SciPy\'s values and the counted ones, within 1e-12 relative or the bar the header gives', () => {
   assert.deepEqual(REFERENCE.versions, { scipy: '1.16.3', numpy: '2.5.5' });
   const names = Object.keys(REFERENCE.functions);
   assert.deepEqual(names, [
-    'gammaLn', 'gammaQ', 'betaRegularized', 'normalSurvival', 'tTwoSidedP',
+    'gammaLn', 'gammaQ', 'betaRegularized', 'normalSurvival', 'tTwoSidedP', 'noncentralTTail',
     'chiSquaredSurvival', 'fSurvival', 'trigamma', 'tetragamma', 'logmdigamma', 'trigammaInverse',
+    'normalLogSurvival', 'normalQuantileOfLogSurvival', 'hypergeometricLogProbability',
   ]);
   for (const name of names) {
-    const f = special[name];
+    const f = functionOf(name);
     for (const row of REFERENCE.functions[name]) {
       const expected = row.at(-1);
       const actual = f(...row.slice(0, -1));
-      const scale = CROSSING_ZERO.has(name) ? Math.max(1, Math.abs(expected)) : Math.abs(expected);
+      const scale = ABSOLUTE_BELOW_ONE.has(name) ? Math.max(1, Math.abs(expected)) : Math.abs(expected);
       const bar = barOf(name, row, expected);
-      assert.ok(Math.abs(actual - expected) <= bar * scale, `${name}(${row.slice(0, -1).join(', ')}) = ${actual}, SciPy ${expected}`);
+      assert.ok(Math.abs(actual - expected) <= bar * scale, `${name}(${row.slice(0, -1).join(', ')}) = ${actual}, the reference ${expected}`);
     }
   }
 });
@@ -95,6 +101,21 @@ test('R\'s polygamma functions, limma\'s helpers and Student\'s t', () => {
   }
 });
 
+test('Student\'s t where the incomplete beta changes side has a p-value on either side of it, and at it', () => {
+  // The side changes at t² = 3 df / (df + 2), where t's own fraction and its complement each round.
+  for (let df = 1; df <= 400; df++) {
+    const at = Math.sqrt((3 * df) / (df + 2));
+    let last = special.tTwoSidedP(at * (1 - 1e-12), df);
+    for (let step = -8; step <= 8; step++) {
+      const p = special.tTwoSidedP(at * (1 + step * 2 ** -53), df);
+      assert.ok(p > 0 && p < 1 && Math.abs(p - last) <= 1e-11 * p, `df ${df}, ${step} roundings from the change: p ${p} after ${last}`);
+      last = p;
+    }
+  }
+  // scipy.stats.t.sf, twice.
+  assert.ok(Math.abs(special.tTwoSidedP(1.6892775191144191, 39) / 0.09914687552144057 - 1) < 1e-14);
+});
+
 test('the edges: deep tails, infinities, NaN, the χ² fallback, arguments out of range', () => {
   // A tail below 1e-300 is kept, not flushed: Q(½, z²/2)/2 near 1e-315 at z = 38.
   const deep = special.normalSurvival(38);
@@ -112,6 +133,14 @@ test('the edges: deep tails, infinities, NaN, the χ² fallback, arguments out o
   assert.equal(special.tTwoSidedP(-2, 30), special.tTwoSidedP(2, 30));
   assert.ok(Number.isNaN(special.tTwoSidedP(NaN, 30)));
   assert.ok(Number.isNaN(special.tTwoSidedP(1, 0)));
+
+  // The noncentral t: no noncentrality is Student's t, its sign says nothing, and an infinite df is the normal's.
+  const found = special.noncentralTTail(3.2, 9);
+  assert.ok(Math.abs(found(0) / special.tTwoSidedP(3.2, 9) - 1) < 1e-15);
+  assert.equal(found(-4), found(4));
+  assert.deepEqual([found(1e6), found(Infinity), special.noncentralTTail(Infinity, 9)(3)], [1, 1, 0]);
+  assert.ok(Math.abs(special.noncentralTTail(3.2, 1e9)(2) - special.noncentralTTail(3.2, Infinity)(2)) < 1e-8);
+  assert.ok([found(NaN), special.noncentralTTail(3.2, 0)(1), special.noncentralTTail(NaN, 9)(1)].every(Number.isNaN));
 
   // χ² at a df in the millions (R's pchisq): the incomplete gamma, then
   // past its iterations the Wilson–Hilferty approximation, never NaN.

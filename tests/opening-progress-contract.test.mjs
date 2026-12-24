@@ -93,6 +93,16 @@ test('a failure is said by the outermost layer; a superseded layer leaves the op
   controls.dismiss();
   assert.equal(explained.seen.at(-1).state, 'dismissed');
 
+  // The file was read, and what it holds could not be shown: nothing opened, whatever the reading said.
+  const read = harness();
+  const file = read.progress.begin({ title: 'a.h5ad' });
+  read.progress.begin({ title: 'a.h5ad' }).end();
+  const damaged = new Error('its categories are damaged');
+  read.progress.begin({ title: 'a' }).dismiss({ failed: true, error: damaged });
+  file.dismiss();
+  assert.equal(read.seen.at(-1).state, 'dismissed');
+  assert.equal(read.seen.at(-1).error, damaged, 'whoever asked for the opening can say why');
+
   const superseded = harness();
   const older = superseded.progress.begin({ title: 'older.zarr' });
   const newer = superseded.progress.begin({ title: 'newer.zarr' });
@@ -147,6 +157,11 @@ test('a failing layer may say what the failure means and offer the ways on', () 
   assert.deepEqual(failed.actions.map(action => action.label), ['Try again']);
   failed.actions[0].run();
   assert.equal(retried, 1);
+
+  assert.equal(failed.failed, 'data');
+  const linked = harness();
+  linked.progress.begin({ title: 'x' }).fail(new Error('no'), { ...outcome, what: 'session' });
+  assert.equal(linked.seen.at(-1).failed, 'session', 'what could not be opened, which its heading names');
 
   // Without an outcome a failure has no summary and no actions.
   const plain = harness();
@@ -203,8 +218,26 @@ test('the step and detail follow the reads of the opening', () => {
   assert.equal(progress.shows({ kind: 'embedding' }), false);
 });
 
+test('what is gone over again after it is read is part of the opening: its step, its share, and a time only once it is known', () => {
+  const { log, progress, seen } = harness();
+  const handle = progress.begin({ title: 'a.rds' });
+  const file = { id: 1, kind: 'transcode', label: 'a.rds', status: 'running', bytesTotal: 6_000_000 };
+  log.record({ ...file, bytesFetched: 3_000_000, remainingMs: null, passes: { done: 0, total: 12_000_000 } });
+  assert.equal(seen.at(-1).step, 'Reading a.rds whole, once');
+  assert.equal(Math.round(seen.at(-1).percent), 17, 'half the file is a sixth of the work');
+  assert.equal(seen.at(-1).remainingMs, null, 'no pass has run: how long they take is not known');
+  assert.doesNotMatch(seen.at(-1).detail, /left/);
+  log.record({ ...file, bytesFetched: 6_000_000, remainingMs: 5000, passes: { done: 6_000_000, total: 12_000_000 }, step: 'Laying it out by gene' });
+  assert.equal(seen.at(-1).step, 'Laying it out by gene');
+  assert.equal(Math.round(seen.at(-1).percent), 67);
+  assert.equal(seen.at(-1).remainingMs, 5000);
+  assert.equal(seen.at(-1).rate, null, 'nothing arrives');
+  assert.match(seen.at(-1).detail, /^5\.7 MB read · ~5 s left$/);
+  handle.end();
+});
+
 test('a request made again shows as Retrying with why; a whole-file read shows its share', () => {
-  const { transfers, progress, seen } = harness();
+  const { log, transfers, progress, seen } = harness();
   progress.begin({ title: 'a.h5ad' });
   const entry = transfers.begin({ key: 'https://example.org/a.h5ad', label: 'a', why: 'test', mode: 'download', total: 1000 });
   transfers.retrying(entry.key, 'https://example.org/a.h5ad: the host could not answer (HTTP 503).');
@@ -215,6 +248,27 @@ test('a request made again shows as Retrying with why; a whole-file read shows i
   assert.equal(seen.at(-1).retrying, false, 'bytes arriving again end the retry');
   assert.equal(seen.at(-1).percent, 25);
   assert.match(seen.at(-1).detail, /250 B of 1000 B/);
+  // Read out of what arrived, those bytes are not fetched twice.
+  transfers.record(entry.key, { bytes: 750 });
+  log.record({ id: 1, kind: 'open', label: 'the structure of a.h5ad', status: 'done', bytesFetched: 400, bytesTotal: 400 });
+  assert.equal(seen.at(-1).bytes, 1000);
+});
+
+test('an opening that waits says for what: its host, or this computer without a network', t => {
+  const { progress, transfers, seen } = harness();
+  progress.begin({ title: 'a.h5ad', step: 'Reading the file' });
+  const entry = transfers.begin({ key: 'https://example.org/a.h5ad', label: 'a', why: 'test' });
+  transfers.waiting(entry.key, 'example.org takes the next requests in 12 s.');
+  assert.deepEqual([seen.at(-1).step, seen.at(-1).detail], ['Waiting for the host', 'example.org takes the next requests in 12 s.']);
+
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  t.after(() => (before === undefined ? delete globalThis.navigator : Object.defineProperty(globalThis, 'navigator', before)));
+  Object.defineProperty(globalThis, 'navigator', { value: { onLine: false }, configurable: true, writable: true });
+  transfers.waiting(entry.key, 'This computer is offline.');
+  assert.deepEqual([seen.at(-1).step, seen.at(-1).detail], ['Waiting: offline', 'This computer is offline.']);
+
+  transfers.waiting(entry.key, null);
+  assert.equal(seen.at(-1).step, 'Reading the file');
 });
 
 test('while the requests to a host the opening reads from are spaced apart, the opening says so beside its step, as the pace changes, and no longer once it is forgotten', () => {
@@ -279,7 +333,7 @@ test('a stoppable layer stops on Cancel or on its signal, and rejects with why',
   assert.equal(stops, 1);
   assert.equal(cancelled.stopped, true);
   assert.equal(cancelled.outcome(new Error('The AnnData file was closed')).name, 'AbortError');
-  assert.throws(() => cancelled.throwIfStopped(), /Opening a\.h5ad was canceled/);
+  assert.throws(() => cancelled.throwIfStopped(), { name: 'AbortError', kind: 'user' });
   cancelled.release();
 
   const controller = new AbortController();
@@ -534,6 +588,7 @@ test('the rate is of the time the reads ran: a wait on the person is not in it, 
   log.record({ id: 2, kind: 'embedding', label: "obsm['X_umap'] columns 0, 1", status: 'running', bytesFetched: 1_048_576, bytesTotal: 0 });
   assert.match(seen.at(-1).detail, /^2\.0 MB read · 1\.0 MB\/s$/, 'two seconds of reading, the minute of thought left out');
   file.end();
+  assert.equal(seen.at(-1).elapsedMs, 2000, 'nor in how long it took to open');
 });
 
 test('notices kept until the next opening are handed over once, as it begins', () => {
@@ -548,19 +603,33 @@ test('notices kept until the next opening are handed over once, as it begins', (
   assert.throws(() => progress.untilNextOpening(undefined), TypeError, 'a notice that was never published has no id');
 });
 
-test('an opening\'s question waits for the welcome: asked once it is closed, never on top of it', async () => {
-  const { progress, seen } = harness();
+test('an opening\'s question waits for the welcome: asked once it is closed, never on top of it; its answer says how far the opening is anew', async () => {
+  const { log, progress, seen } = harness();
   const { holdStartupFor } = await import('../assets/js/utils/startup-sequence.js');
   let close;
   holdStartupFor(new Promise(resolve => { close = resolve; }));
   const opening = progress.begin({ title: 'objects.rda' });
-  const answer = opening.choose({ question: 'Which object?', options: ['a', 'b'] });
+  const answer = opening.choose({ question: 'Which object?', options: ['a', 'b'], preferred: 1 });
   for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
   assert.equal(seen.at(-1).choice ?? null, null, 'not asked while the welcome is up');
   close();
   await until(() => (seen.at(-1).choice ?? null) !== null, 'the question once the welcome closed');
-  assert.equal(seen.at(-1).choice.question, 'Which object?');
+  assert.deepEqual([seen.at(-1).choice.question, seen.at(-1).choice.amount, seen.at(-1).choice.preferred], ['Which object?', null, 1]);
   seen.at(-1).choice.choose(1);
   assert.equal(await answer, 1);
+
+  // One that asks for an amount brings what the panel counts by, and is answered with it.
+  const amount = { before: 'With at least', after: 'molecules', noun: 'droplet', value: 500, note: '', levels: Uint32Array.of(1, 900), held: Uint32Array.of(8, 2) };
+  log.record({ id: 1, kind: 'droplets', label: 'every droplet of raw', status: 'running', bytesFetched: 90, bytesTotal: 100 });
+  assert.equal(seen.at(-1).percent, 90);
+  log.record({ id: 1, kind: 'droplets', label: 'every droplet of raw', status: 'done', bytesFetched: 100, bytesTotal: 100 });
+  const asked = opening.choose({ question: 'Which droplets?', options: ['Open all 8'], amount });
+  await until(() => seen.at(-1).choice?.question === 'Which droplets?', 'the second question');
+  assert.deepEqual(seen.at(-1).choice.amount, amount);
+  seen.at(-1).choice.choose({ amount: 700 });
+  assert.deepEqual(await asked, { amount: 700 });
+  // What the answer has read again is half of the whole, not its last tenth.
+  log.record({ id: 2, kind: 'transcode', label: 'raw', status: 'running', bytesFetched: 0, bytesTotal: 100 });
+  assert.equal(seen.at(-1).percent, 50);
   opening.end();
 });

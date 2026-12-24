@@ -55,8 +55,13 @@ export class StoreOrder {
    *   band boundary holds exactly the cells of its ranks (see the module
    *   comment): the store can be drawn by levels of rank and change order
    *   band by band.
+   * @param {object|null} [state.adoption] - The band-by-band adoption this
+   *   state is a step of (one object its steps share,
+   *   `HighPerfRenderer#_advanceStoreOrder`), or null: a state no adoption
+   *   takes further (`resized`: the cells changed, and only another order
+   *   replaces it, a new tree's or, with no tree to come, the map's).
    */
-  constructor({ pointCount, target, adopted, base, baseEnd, map, ranked }) {
+  constructor({ pointCount, target, adopted, base, baseEnd, map, ranked, adoption = null }) {
     if (!Number.isSafeInteger(pointCount) || pointCount < 0) {
       throw new RangeError(`A store order describes a non-negative number of slots, not ${pointCount}.`);
     }
@@ -82,6 +87,7 @@ export class StoreOrder {
     this.baseEnd = baseEnd > adopted ? baseEnd : adopted;
     this.map = map;
     this.ranked = ranked === true;
+    this.adoption = adoption;
     // Made when first asked for (`slotSources`). The object is not sealed:
     // the viewer's read-only renderer facade detaches a sealed object to its
     // own fields, which would drop the getters below.
@@ -160,7 +166,8 @@ export class StoreOrder {
    * appended keep their own slots, and a store cut to fewer slots keeps the
    * mapping of those it still holds (the caller rewrote the cut band, see
    * `HighPerfRenderer#resizeLiveCells`, and passes `keep`, the slots whose
-   * mapping is kept).
+   * mapping is kept). It is a step of no adoption: its target describes the
+   * slots kept, and nothing completes it.
    *
    * @param {number} pointCount
    * @param {number} [keep=Math.min(this.orderedSlots, pointCount)]

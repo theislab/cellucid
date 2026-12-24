@@ -21,7 +21,7 @@ import { chooseNavigationMode, whenActionsDone } from './helpers/dataset-ready.m
 // Every test here draws a multiview grid frame by frame, some at pixel ratio
 // 2 (four times the pixels). The macOS Firefox runners render in software,
 // where these can outlast the 90 s default (measured:
-// 38_decisions_testing_and_hosted_runners.md), so the file carries its
+// 38_decisions_testing_and_hosted_runners/measurements.md), so the file carries its
 // own budget, as the other frame-driven WebGL specs do.
 test.describe.configure({ timeout: 240_000 });
 
@@ -136,6 +136,7 @@ function measureInPage() {
   const sidebar = document.getElementById('sidebar');
   const sidebarRect = sidebar.getBoundingClientRect();
   const layout = viewer.getPresentedLayout();
+  const resting = viewer.getRestingLayout();
   const scaleX = layout.cssWidth / layout.canvasWidth;
   const scaleY = layout.cssHeight / layout.canvasHeight;
   const frames = window.__paneScissorFrames;
@@ -165,6 +166,8 @@ function measureInPage() {
     layoutSize: { width: layout.cssWidth, height: layout.cssHeight },
     dpr: window.devicePixelRatio,
     gridMultiview: layout.gridMultiview,
+    // What the views come to once the sidebar stands.
+    resting: { left: resting.presentedArea.cssLeft, columns: resting.cols },
     drawnFrame: drawnAt === -1 ? null : frames[drawnAt].frame,
     drawnSinceElsewhere,
     panes: layout.panes.map((pane, index) => {
@@ -389,10 +392,14 @@ test('grid cells stay equal and uncovered through every sidebar and window chang
         expectEqualUncoveredCells(frame, `closing frame ${index}`, {
           drawnMatchesLayout: false,
         });
+        // Asked at any point of the slide, the viewer knows how the views will stand after it.
+        expect(frame.resting, `closing frame ${index}`).toEqual(closing.at(-1).resting);
       }
       const closed = await waitForSettledLayout(page);
       expect(closed.sidebarHidden).toBe(true);
       expect(closed.coveredRight).toBe(closed.canvas.left);
+      expect(closed.resting).toEqual(closing.at(-1).resting);
+      expect(closed.resting.left).toBe(0);
       expectEqualUncoveredCells(closed, 'sidebar closed');
       expectGridFillsUncoveredWidth(closed, 'sidebar closed');
       expect(closed.panes[0].drawn.left).toBeLessThanOrEqual(closed.canvas.left + 1);

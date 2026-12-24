@@ -27,8 +27,9 @@
  */
 
 import { setControlAvailability } from '../../utils/control-availability.js';
+import { categoryOrderOf } from '../../utils/category-order.js';
 import { notices } from '../../../utils/notices.js';
-import { failureDetails, sayFailure } from '../../../utils/errors.js';
+import { ContractError, failureDetails, sayFailure, throwCombined } from '../../../utils/errors.js';
 import { getActions, getStateDomains } from '../../actions/index.js';
 import { PER_VIEW_DOMAINS } from '../../actions/domains.js';
 import { getCurrentHistory } from '../../history/current.js';
@@ -37,8 +38,10 @@ import { ActionRefused } from '../../actions/dispatcher.js';
 import { dispatchFromControl } from '../../actions/control-dispatch.js';
 import {
   checkViewLabel,
+  ofView,
   resolveViewName,
   viewLabelOf,
+  viewLabelOfCategory,
   viewNameAt,
   viewNameOf,
   viewWords,
@@ -55,9 +58,15 @@ import { visitingViews } from '../../state/domains/view-list.js';
 import { formatCountOf, countNoun } from '../../../utils/format-units.js';
 import { NO_DATASET_LABEL, noDatasetOpenTo } from '../../../words/no-dataset.js';
 import { positionsRefusal, positionsUnavailableReason, requirePositions } from '../../dataset/positions-availability.js';
+import { nameList } from '../components/name-list.js';
 import { createShape } from '../components/shape.js';
 import { createPressHold } from '../core/press-hold.js';
-import { focusField } from '../core/focus-field.js';
+import { focusField, refuseEntry } from '../core/focus-field.js';
+import { handFocus } from '../core/kept-focus.js';
+import { createSplitByControl } from './split-by-control.js';
+import { loadField, resolveCategory, resolveField } from '../../actions/targets/fields.js';
+import { quoteName } from '../../actions/targets/names.js';
+import { requireMethod } from '../../../utils/exact-record.js';
 
 const LIVE_VIEW_ID = 'live';
 const VIEW_LAYOUT_MODES = new Set(['grid', 'single']);
@@ -78,61 +87,51 @@ const NAV_MODE_CYCLE = Object.freeze(['orbit', 'planar', 'free']);
 
 function requireViewId(viewId, label = 'View id') {
   if (typeof viewId !== 'string' || viewId.length === 0) {
-    throw new TypeError(`${label} must be a non-empty string.`);
+    throw new ContractError('view-controls-text', `${label} must be a non-empty string.`);
   }
   return viewId;
 }
 
-function requireMethod(owner, methodName, label) {
-  if (
-    owner === null ||
-    typeof owner !== 'object' ||
-    typeof owner[methodName] !== 'function'
-  ) {
-    throw new TypeError(`${label} must provide ${methodName}().`);
-  }
-}
-
 function requireBoolean(value, label) {
   if (typeof value !== 'boolean') {
-    throw new TypeError(`${label} must be exactly true or false.`);
+    throw new ContractError('exact-boolean', `${label} must be exactly true or false.`);
   }
   return value;
 }
 
 function requireLayoutMode(value) {
   if (!VIEW_LAYOUT_MODES.has(value)) {
-    throw new RangeError('View layout mode must be exactly "grid" or "single".');
+    throw Object.assign(new RangeError('View layout mode must be exactly "grid" or "single".'), { code: 'view-layout-mode' });
   }
   return value;
 }
 
 function requireRenderMode(value) {
   if (!RENDER_MODES.has(value)) {
-    throw new RangeError('Render mode must be exactly "points" or "smoke".');
+    throw Object.assign(new RangeError('Render mode must be exactly "points" or "smoke".'), { code: 'render-mode' });
   }
   return value;
 }
 
 function requireNavigationMode(value) {
   if (!Object.hasOwn(NAV_MODE_LABELS, value)) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `Navigation mode must be orbit, planar, or free; received ${String(value)}.`
-    );
+    ), { code: 'camera-navigation-mode' });
   }
   return value;
 }
 
 function requireNonEmptyText(value, label) {
   if (typeof value !== 'string' || value.trim().length === 0) {
-    throw new TypeError(`${label} must be a non-empty string.`);
+    throw new ContractError('view-controls-text', `${label} must be a non-empty string.`);
   }
   return value;
 }
 
 function requireTypedArray(value, Type, length, label) {
   if (!(value instanceof Type) || value.length !== length) {
-    throw new TypeError(
+    throw new ContractError('snapshot-array',
       `${label} must be ${Type.name} with exactly ${formatCountOf(length, 'entry', 'entries')}.`
     );
   }
@@ -141,7 +140,7 @@ function requireTypedArray(value, Type, length, label) {
 
 function requireNullableTypedArray(value, Type, label) {
   if (value !== null && !(value instanceof Type)) {
-    throw new TypeError(`${label} must be ${Type.name} or null.`);
+    throw new ContractError('snapshot-array', `${label} must be ${Type.name} or null.`);
   }
   return value;
 }
@@ -152,12 +151,12 @@ function requireSnapshotPayload(payload) {
     typeof payload !== 'object' ||
     Array.isArray(payload)
   ) {
-    throw new TypeError('Snapshot payload must be one object.');
+    throw new ContractError('snapshot-payload', 'Snapshot payload must be one object.');
   }
   if (!Number.isSafeInteger(payload.pointCount) || payload.pointCount <= 0) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'A kept view requires a positive safe-integer point count.'
-    );
+    ), { code: 'snapshot-point-count' });
   }
   const pointCount = payload.pointCount;
   requireNonEmptyText(payload.label, 'Snapshot label');
@@ -165,19 +164,19 @@ function requireSnapshotPayload(payload) {
     payload.fieldKey !== null &&
     (typeof payload.fieldKey !== 'string' || payload.fieldKey.length === 0)
   ) {
-    throw new TypeError('Snapshot fieldKey must be a non-empty string or null.');
+    throw new ContractError('snapshot-field-key', 'Snapshot fieldKey must be a non-empty string or null.');
   }
   if (
     payload.fieldKind !== null &&
     payload.fieldKind !== 'category' &&
     payload.fieldKind !== 'continuous'
   ) {
-    throw new TypeError(
+    throw new ContractError('snapshot-field-kind',
       'Snapshot fieldKind must be category, continuous, or null.'
     );
   }
   if ((payload.fieldKey === null) !== (payload.fieldKind === null)) {
-    throw new TypeError(
+    throw new ContractError('snapshot-field-pair',
       'Snapshot fieldKey and fieldKind must both be null or both be present.'
     );
   }
@@ -207,12 +206,12 @@ function requireSnapshotPayload(payload) {
     ? 0
     : payload.centroidPositions.length / 3;
   if (!Number.isInteger(centroidCount)) {
-    throw new TypeError(
+    throw new ContractError('snapshot-centroid-positions',
       'Snapshot centroid positions must contain complete XYZ triples.'
     );
   }
   if ((payload.centroidPositions === null) !== (payload.centroidColors === null)) {
-    throw new TypeError(
+    throw new ContractError('snapshot-centroids-together',
       'Snapshot centroid positions and colors must be published together.'
     );
   }
@@ -220,7 +219,7 @@ function requireSnapshotPayload(payload) {
     payload.centroidColors !== null &&
     payload.centroidColors.length !== centroidCount * 4
   ) {
-    throw new TypeError(
+    throw new ContractError('snapshot-centroid-colors',
       'Snapshot centroid colors must contain one RGBA tuple per centroid.'
     );
   }
@@ -230,18 +229,18 @@ function requireSnapshotPayload(payload) {
     payload.outlierThreshold < 0 ||
     payload.outlierThreshold > 1
   ) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'Snapshot outlier threshold must be finite and between 0 and 1.'
-    );
+    ), { code: 'snapshot-outlier-threshold' });
   }
   if (
     !Array.isArray(payload.filtersText) ||
     payload.filtersText.some(line => typeof line !== 'string')
   ) {
-    throw new TypeError('Snapshot filtersText must be an array of strings.');
+    throw new ContractError('snapshot-filters-text', 'Snapshot filtersText must be an array of strings.');
   }
   if (![1, 2, 3].includes(payload.dimensionLevel)) {
-    throw new RangeError('Snapshot dimension must be exactly 1, 2, or 3.');
+    throw Object.assign(new RangeError('Snapshot dimension must be exactly 1, 2, or 3.'), { code: 'snapshot-dimension' });
   }
   return payload;
 }
@@ -249,7 +248,7 @@ function requireSnapshotPayload(payload) {
 function requireSnapshotInventory(viewer) {
   const snapshots = viewer.getSnapshotViews();
   if (!Array.isArray(snapshots)) {
-    throw new TypeError('Viewer snapshot inventory must be an array.');
+    throw new ContractError('view-keep-inventory', 'Viewer snapshot inventory must be an array.');
   }
   const ids = new Set();
   for (const snapshot of snapshots) {
@@ -258,12 +257,12 @@ function requireSnapshotInventory(viewer) {
       typeof snapshot !== 'object' ||
       Array.isArray(snapshot)
     ) {
-      throw new TypeError('Every viewer snapshot must be an object.');
+      throw new ContractError('view-keep-inventory', 'Every viewer snapshot must be an object.');
     }
     const id = requireViewId(snapshot.id, 'Snapshot id');
     requireNonEmptyText(snapshot.label, `Snapshot "${id}" label`);
     if (ids.has(id)) {
-      throw new TypeError(`Viewer published duplicate snapshot id "${id}".`);
+      throw new ContractError('view-keep-twice', `Viewer published duplicate snapshot id "${id}".`);
     }
     ids.add(id);
   }
@@ -274,6 +273,7 @@ function requireSnapshotInventory(viewer) {
  * @typedef {object} ViewCallbacks
  * @property {(viewId: string) => void} onActiveViewChanged
  * @property {(viewId: string) => void} onNavigationUiSyncRequested
+ * @property {() => void} onViewNamed - A view got, changed or lost its name
  */
 
 export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
@@ -287,6 +287,8 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
     'removeView',
     'setActiveView',
     'setCellVisibility',
+    'showOnlyCategory',
+    'refreshViewLabel',
     'syncSnapshotContexts',
   ]) {
     requireMethod(state, methodName, 'View-control state');
@@ -319,13 +321,14 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
   for (const callbackName of [
     'onActiveViewChanged',
     'onNavigationUiSyncRequested',
+    'onViewNamed',
   ]) {
     if (
       callbacks === null ||
       typeof callbacks !== 'object' ||
       typeof callbacks[callbackName] !== 'function'
     ) {
-      throw new TypeError(
+      throw new ContractError('view-controls-callback',
         `View controls require callbacks.${callbackName}().`
       );
     }
@@ -336,14 +339,17 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
     renderDom === null ||
     typeof renderDom !== 'object'
   ) {
-    throw new TypeError('View controls require exact DOM records.');
+    throw new ContractError('view-controls-element', 'View controls require exact DOM records.');
   }
   if (!(dom.controls instanceof HTMLElement)) {
-    throw new TypeError('View controls require the controls element.');
+    throw new ContractError('view-controls-element', 'View controls require the controls element.');
   }
   const ownerDocument = dom.controls.ownerDocument;
   const domEntries = [
     ['keep view button', dom.keepViewBtn, HTMLButtonElement],
+    ['split row', dom.splitByRow, HTMLElement],
+    ['split field selector', dom.splitBySelect, HTMLSelectElement],
+    ['split button', dom.splitByBtn, HTMLButtonElement],
     ['clear button', dom.clearBtn, HTMLButtonElement],
     ['camera lock button', dom.cameraLockBtn, HTMLButtonElement],
     ['layout selector', dom.layoutModeSelect, HTMLSelectElement],
@@ -356,10 +362,10 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
   ];
   for (const [label, element, ElementType] of domEntries) {
     if (!(element instanceof ElementType)) {
-      throw new TypeError(`View controls require the ${label}.`);
+      throw new ContractError('view-controls-element', `View controls require the ${label}.`);
     }
     if (element.ownerDocument !== ownerDocument) {
-      throw new TypeError(
+      throw new ContractError('view-controls-document',
         'View-control elements must belong to one document.'
       );
     }
@@ -380,6 +386,13 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
   // (`ui-coordinator.js` `publishPositions`); until then there are no cells.
   /** @type {import('../../dataset/positions-availability.js').Positions} */
   let livePositions = 'no-dataset';
+  const splitBy = createSplitByControl({
+    row: dom.splitByRow,
+    select: dom.splitBySelect,
+    button: dom.splitByBtn,
+    state,
+    onSplit: key => handleSplitClick(key),
+  });
 
   /**
    * The three pieces of view state this module draws are read from their
@@ -421,7 +434,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
   function reportUiFailure(action, error) {
     notices.error(
       `${action}: ${sayFailure(error)}`,
-      { category: 'render', duration: 10000, ...failureDetails(error) }
+      { category: 'render', ...failureDetails(error) }
     );
   }
 
@@ -438,17 +451,17 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
     } catch (reconciliationError) {
       // Said after the action's own words ("Keep view failed: …"), which
       // its caller gives: this says only what followed the failure.
-      return new AggregateError(
+      return Object.assign(new AggregateError(
         [error, reconciliationError],
         'The view controls could not be drawn again after it.'
-      );
+      ), { code: 'view-controls-not-redrawn' });
     }
   }
 
   /** Run one action's change; a failure redraws the controls and is thrown. */
   function inAction(action, operation) {
     if (destroyed) {
-      throw new ActionRefused('The view controls are closed.', { code: 'unavailable' });
+      throw new ActionRefused('The view controls are closed.', { code: 'controls-closed' });
     }
     try {
       return operation();
@@ -476,12 +489,12 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
       ...snapshots.map(snapshot => snapshot.id),
     ]);
     if (!validIds.has(activeViewId)) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `Active view "${activeViewId}" is not in the viewer inventory.`
-      );
+      ), { code: 'view-active-not-listed' });
     }
     if (isLiveViewHidden() && activeViewId === LIVE_VIEW_ID) {
-      throw new RangeError('A hidden live view cannot be the active view.');
+      throw Object.assign(new RangeError('A hidden live view cannot be the active view.'), { code: 'view-hidden-live-active' });
     }
     return snapshots;
   }
@@ -519,15 +532,15 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
   function activateView(viewId, notifyActiveView = true) {
     const exactViewId = requireViewId(viewId, 'Activated view id');
     if (typeof notifyActiveView !== 'boolean') {
-      throw new TypeError(
+      throw new ContractError('exact-boolean',
         'Active-view UI notification ownership must be one exact boolean.'
       );
     }
     const publishedViewId = state.setActiveView(exactViewId);
     if (publishedViewId !== exactViewId) {
-      throw new Error(
+      throw Object.assign(new Error(
         `State published active view "${String(publishedViewId)}" instead of "${exactViewId}".`
-      );
+      ), { code: 'view-active-not-published' });
     }
     if (notifyActiveView) {
       callbacks.onActiveViewChanged(exactViewId);
@@ -550,10 +563,10 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
       try {
         syncFromStateAndViewer();
       } catch (reconciliationError) {
-        throw new AggregateError(
+        throw Object.assign(new AggregateError(
           [error, reconciliationError],
           `Snapshot "${snapshotId}" removal failed and its UI could not be reconciled.`
-        );
+        ), { code: 'view-controls-not-redrawn' });
       }
       throw error;
     }
@@ -594,7 +607,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
       ];
       void dispatchFromControl(
         'camera.navigation.set',
-        { view: viewNameOf(viewer, targetViewId), mode: nextMode },
+        ofView(viewer, targetViewId, { mode: nextMode }),
         { failure: 'Navigation change failed', category: 'render' }
       );
     });
@@ -615,6 +628,8 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
     label,
     name,
     shows,
+    listed,
+    saysEmbedding,
     showsTitle,
     linkedWith,
     active,
@@ -627,12 +642,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
     badge.setAttribute('role', 'listitem');
     badge.dataset.viewId = viewId;
     const select = () => {
-      if (destroyed) return;
-      void dispatchFromControl(
-        'view.focus',
-        { view: viewNameOf(viewer, viewId) },
-        { failure: 'View selection failed', category: 'render' }
-      );
+      if (!destroyed) dispatchSelectView(viewId);
     };
     badge.addEventListener('click', select);
 
@@ -643,7 +653,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
     main.setAttribute('aria-label', `${viewWords(viewNameAt(index - 1), name)}: ${shows}, colored by ${label}`);
     // F2 (as a highlight page's tab) or a double-click names the view.
     main.setAttribute('aria-keyshortcuts', 'F2');
-    main.title = `${name === null ? '' : `${name}\n`}${showsTitle}\nColored by ${label}\nDouble-click or F2 to name this view`;
+    main.title = `${showsTitle}\nDouble-click or F2 to name this view`;
     main.addEventListener('keydown', event => {
       if (event.key !== 'F2') return;
       event.preventDefault();
@@ -662,18 +672,20 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
     const cameraIndicator = createShape('crosshair', ownerDocument);
     cameraIndicator.classList.add('split-badge-camera');
 
-    const representation = ownerDocument.createElement('span');
-    representation.className = 'split-badge-label';
-    representation.textContent = shows;
-    if (name === null) {
-      main.append(pill, cameraIndicator, representation);
-    } else {
-      // A named view: its name first, what it shows after it, quieter.
+    main.append(pill, cameraIndicator);
+    if (name !== null) {
       const nameText = ownerDocument.createElement('span');
       nameText.className = 'split-badge-name';
-      nameText.textContent = name;
-      representation.classList.add('split-badge-label-after-name');
-      main.append(pill, cameraIndicator, nameText, representation);
+      listed.names.write(nameText, name);
+      main.append(nameText);
+    }
+    if (saysEmbedding) {
+      const representation = ownerDocument.createElement('span');
+      representation.className = 'split-badge-label';
+      listed.shows.write(representation, shows);
+      // After a name, what the view shows is quieter.
+      if (name !== null) representation.classList.add('split-badge-label-after-name');
+      main.append(representation);
     }
     badge.appendChild(main);
 
@@ -685,7 +697,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
     const field = ownerDocument.createElement('span');
     field.className = 'split-badge-sub';
     field.textContent = label;
-    field.title = `Colored by ${label}`;
+    field.title = 'The field the view is colored by';
     meta.appendChild(field);
 
     if (linkedWith.length > 0) {
@@ -706,10 +718,10 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
       removeBtn.setAttribute('aria-label', `Remove ${viewNameAt(index - 1)}`);
       removeBtn.title = 'Remove this view';
       removeBtn.textContent = '×';
-      removeBtn.addEventListener('mousedown', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-      });
+      // The press is the button's, not the badge's, and keeps its default,
+      // which takes the focus from a field typed in before: Ctrl/⌘+Z next
+      // brings the view back, not the typing.
+      removeBtn.addEventListener('mousedown', e => e.stopPropagation());
       removeBtn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -744,6 +756,14 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
   // list is not rebuilt under its field meanwhile (a visibility frame asks
   // for a rebuild on every filter change); it is drawn again as it closes.
   let renaming = null;
+
+  /** Name a view, or take its name off (null), wherever it is written: over its picture, in its row and on the line over what it shows. */
+  function nameView(viewId, label) {
+    viewer.setViewName(viewId, label);
+    state.refreshViewLabel(viewId);
+    renderSplitViewBadges();
+    callbacks.onViewNamed();
+  }
 
   /**
    * Name a view in place: its row's first line becomes a text field with its
@@ -782,30 +802,25 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
           checkViewLabel(next);
         } catch (error) {
           if (!(error instanceof ActionRefused)) throw error;
-          input.setCustomValidity(error.message);
-          input.reportValidity();
-          focusField(input);
+          refuseEntry(input, error.message);
           return;
         }
       }
       finished = true;
       renaming = null;
+      const held = document.activeElement === input;
       input.remove();
       main.hidden = false;
-      // Named by its number now: a view removed meanwhile is not named.
-      let name = null;
-      try {
-        name = viewNameOf(viewer, viewId);
-      } catch {
-        name = null;
-      }
       renderSplitViewBadges();
-      const again = [...splitViewBadges.children].find(child => child.dataset.viewId === viewId);
-      again?.querySelector('.split-badge-select')?.focus({ preventScroll: true });
-      if (commit && name !== null && next !== viewLabelOf(viewer, viewId)) {
+      // Enter and Escape leave the keyboard on the view; leaving the box takes it elsewhere.
+      if (held) {
+        const again = [...splitViewBadges.children].find(child => child.dataset.viewId === viewId);
+        again?.querySelector('.split-badge-select')?.focus({ preventScroll: true });
+      }
+      if (commit && next !== viewLabelOf(viewer, viewId)) {
         void dispatchFromControl(
           'view.rename',
-          { view: name, name: next },
+          ofView(viewer, viewId, { name: next }),
           { failure: 'Naming the view failed', category: 'render' }
         );
       }
@@ -815,7 +830,6 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
     for (const type of ['click', 'mousedown', 'dblclick']) {
       input.addEventListener(type, event => event.stopPropagation());
     }
-    input.addEventListener('input', () => input.setCustomValidity(''));
     input.addEventListener('blur', () => finish(true));
     input.addEventListener('keydown', event => {
       event.stopPropagation();
@@ -859,7 +873,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
   function removeLiveView() {
     const currentSnapshots = requireSnapshotInventory(viewer);
     if (currentSnapshots.length === 0) {
-      throw new ActionRefused('The live view is the only view; keep a view before removing it.');
+      throw new ActionRefused('The live view is the only view; keep a view before removing it.', { code: 'view-remove-live-only' });
     }
     if (currentActiveViewId() === LIVE_VIEW_ID) {
       activateView(currentSnapshots[0].id);
@@ -872,7 +886,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
 
   function removeSnapshotView(snapId) {
     if (isLiveViewHidden() && requireSnapshotInventory(viewer).length === 1) {
-      throw new ActionRefused('The last view cannot be removed.');
+      throw new ActionRefused('The last view cannot be removed.', { code: 'view-remove-last' });
     }
     const removedActiveView = snapId === currentActiveViewId();
     const remainingSnaps = removeSnapshot(snapId);
@@ -885,9 +899,9 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
     if (removedActiveView || !activeStillExists) {
       if (isLiveViewHidden()) {
         if (remainingSnaps.length === 0) {
-          throw new Error(
+          throw Object.assign(new Error(
             'Viewer kept the live view hidden without any snapshot.'
-          );
+          ), { code: 'live-view-hidden-alone' });
         }
         activateView(remainingSnaps[0].id);
       } else {
@@ -899,12 +913,17 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
     updateSplitViewUI();
   }
 
+  /** The selection of one view by its row: the `view.focus` action. */
+  function dispatchSelectView(viewId) {
+    void dispatchFromControl('view.focus', ofView(viewer, viewId), { failure: 'View selection failed', category: 'render' });
+  }
+
   /** The remove control of one view's row: the `view.remove` action. */
   function dispatchRemoveView(viewId) {
     if (destroyed) return;
     void dispatchFromControl(
       'view.remove',
-      { view: viewNameOf(viewer, viewId) },
+      ofView(viewer, viewId),
       { failure: 'View removal failed', category: 'render' }
     );
   }
@@ -921,8 +940,11 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
   let renderedPrefixKey = null;
 
   /**
-   * The open views in row order, each with what it shows. Read from the
-   * owners on every call.
+   * The open views in row order, each with what it shows. `saysEmbedding`:
+   * whether its row and its chip say that; a named view's do only where the
+   * views differ in it, as the panels of a figure are titled
+   * (`figure-export/utils/panel-label.js`), so that its name has the room.
+   * Read from the owners on every call.
    */
   function describeOpenViews(snapshots = requireCurrentInventory()) {
     const liveViewHidden = isLiveViewHidden();
@@ -960,7 +982,8 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
           : null
       );
     }
-    return views;
+    const differ = views.some(view => view.shows !== views[0].shows);
+    return views.map(view => ({ ...view, saysEmbedding: view.name === null || differ }));
   }
 
   /**
@@ -1078,9 +1101,11 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
       const focusedElementView = ownerDocument.activeElement?.closest?.('.split-badge')?.dataset.viewId ?? null;
       const focusedClass = ownerDocument.activeElement?.className ?? null;
       splitViewBadges.innerHTML = '';
+      const listed = { names: nameList(views.flatMap(({ name }) => (name === null ? [] : [name]))), shows: nameList(views.map(({ shows }) => shows)) };
       views.forEach((view, position) => {
         splitViewBadges.appendChild(createViewBadge({
           ...view,
+          listed,
           index: position + 1,
           linkedWith: linkedWith(view.viewId),
           ...stateOf(view)
@@ -1102,7 +1127,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
     const prefixes = views.length > 1
       ? views.map((view, position) => [
         view.viewId,
-        `${position + 1}${view.name === null ? '' : ` · ${view.name}`} · ${view.shows.replace(' · ', ' ')}`,
+        [position + 1, view.name, view.saysEmbedding ? view.shows.replace(' · ', ' ') : null].filter(part => part !== null).join(' • '),
       ])
       : [];
     const prefixKey = JSON.stringify(prefixes);
@@ -1129,14 +1154,15 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
     }
     const position = views.findIndex(view => view.viewId === focusedId);
     if (position === -1) {
-      throw new Error(`Focused view "${focusedId}" is not an open view.`);
+      throw Object.assign(new Error(`Focused view "${focusedId}" is not an open view.`), { code: 'view-not-open' });
     }
     const pill = ownerDocument.createElement('span');
     pill.className = 'split-badge-pill';
     pill.textContent = String(position + 1);
     const text = ownerDocument.createElement('span');
     text.className = 'split-badge-label';
-    const named = views[position].name === null ? views[position].shows : `${views[position].name} · ${views[position].shows}`;
+    const { name, shows, saysEmbedding } = views[position];
+    const named = [name, saysEmbedding ? shows : null].filter(part => part !== null).join(' · ');
     text.textContent = linkedPositions.length === 0
       ? named
       : `${named} · with ${countNoun(linkedPositions.length, 'view')} ${linkedPositions.join(', ')}`;
@@ -1178,24 +1204,24 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
   function syncRenderModeState(mode, publishLayout) {
     const exactMode = requireRenderMode(mode);
     if (typeof publishLayout !== 'boolean') {
-      throw new TypeError(
+      throw new ContractError('exact-boolean',
         'Render-mode layout publication must be one exact boolean.'
       );
     }
     if (renderModeSelect.value !== exactMode) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Render-mode controls cannot publish "${exactMode}" while the selector owns ` +
         `"${renderModeSelect.value}".`
-      );
+      ), { code: 'view-controls-render-mode' });
     }
     const modeIsPoints = exactMode === 'points';
     // Smoke draws the live view alone (no view can be kept while it is on),
     // which either layout presents the same way: the person's layout choice
     // stays as it is, so turning smoke on and off changes no view state.
     if (!modeIsPoints && publishLayout && (isLiveViewHidden() || currentActiveViewId() !== LIVE_VIEW_ID)) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Smoke render mode requires the visible live view to own focus.'
-      );
+      ), { code: 'view-controls-smoke-live' });
     }
     viewLayoutModeSelect.value = effectiveLayoutMode();
     const positionsReason = positionsUnavailableReason(livePositions, 'keep views');
@@ -1203,6 +1229,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
     splitKeepViewBtn.title = positionsReason ?? (modeIsPoints
       ? 'Freeze the current view as a panel'
       : 'Switch to “Points” mode to keep views');
+    splitBy.setUnavailable(positionsReason ?? (modeIsPoints ? null : 'Switch to “Points” mode to split the view'));
     setControlAvailability(viewLayoutModeSelect, modeIsPoints
       ? null
       : 'volumetric smoke draws one view; switch Render mode to Points to lay out views');
@@ -1228,7 +1255,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
 
   function reconcileSplitViewUI(notifyActiveView) {
     if (typeof notifyActiveView !== 'boolean') {
-      throw new TypeError(
+      throw new ContractError('exact-boolean',
         'Split-view reconciliation notification ownership must be one exact boolean.'
       );
     }
@@ -1243,9 +1270,11 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
     layoutRow.hidden = !hasMultipleViews;
     syncActiveViewSelectOptions();
 
+    splitBy.refresh();
     syncRenderModeState(renderMode, false);
     splitClearBtn.disabled = !hasSnaps;
     splitClearBtn.title = hasSnaps ? 'Remove all kept views' : 'No kept views to remove.';
+    handFocus([splitClearBtn], splitKeepViewBtn);
     // Smoke draws one view: while views are kept its choice is off and says
     // why, as Keep view is off in smoke (`setting.set` gives the reason).
     const smokeChoice = Array.from(renderModeSelect.options).find(option => option.value === 'smoke');
@@ -1271,32 +1300,66 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
   }
 
   /**
-   * Keep the active view as a new panel and select it.
+   * Keep a view as a new panel and select the panel.
+   * @param {string} [sourceViewId] - The view kept: the active one when not given
    * @returns {string} the kept view's id
    */
-  function keepView() {
+  function keepView(sourceViewId = currentActiveViewId()) {
+    const selectedViewId = currentActiveViewId();
+    if (sourceViewId === selectedViewId) return keepViews([null])[0];
+    // What a view shows is read from the active one.
+    activateView(sourceViewId, false);
+    try {
+      return keepViews([null])[0];
+    } catch (error) {
+      selectView(selectedViewId);
+      throw error;
+    }
+  }
+
+  /**
+   * Keep the selected view as new panels, one for each of `changes`: what is
+   * done to the panel while it is the active view, or null for a plain copy.
+   * All of them are kept, or none.
+   *
+   * @param {ReadonlyArray<((viewId: string) => void)|null>} changes
+   * @param {{selectKept?: boolean}} [options] - Whether the last one kept is
+   *   selected then, else the view they are copies of stays so
+   * @returns {string[]} the kept views' ids
+   */
+  function keepViews(changes, { selectKept = true } = {}) {
     if (requireRenderMode(renderModeSelect.value) !== 'points') {
-      throw new ActionRefused('Views can be kept in the Points render mode only; switch Render mode to Points first.');
+      throw new ActionRefused('Views can be kept in the Points render mode only; switch Render mode to Points first.', { code: 'view-keep-render-mode' });
     }
     const refusal = positionsRefusal(livePositions, 'keep a view');
-    if (refusal !== null) throw new ActionRefused(refusal, { code: 'unavailable' });
+    if (refusal !== null) throw new ActionRefused(refusal, { code: 'no-positions' });
     const sourceViewId = currentActiveViewId();
     const sourceLayoutMode = currentLayoutMode();
-    const payload = requireSnapshotPayload(state.getSnapshotPayload());
-    let createdId = null;
+    let payload = requireSnapshotPayload(state.getSnapshotPayload());
+    /** @type {string[]} */
+    const createdIds = [];
     try {
-      const created = publishSnapshotView({
-        state,
-        viewer,
-        config: keptViewConfigOf(payload, { sourceViewId, cameraState: viewer.getViewCameraState(sourceViewId) }),
-      });
-      createdId = requireViewId(created.id, 'Created snapshot id');
-      activateView(createdId);
+      for (const change of changes) {
+        if (createdIds.length > 0) {
+          activateView(sourceViewId, false);
+          payload = requireSnapshotPayload(state.getSnapshotPayload());
+        }
+        const created = publishSnapshotView({
+          state,
+          viewer,
+          config: keptViewConfigOf(payload, { sourceViewId, cameraState: viewer.getViewCameraState(sourceViewId) }),
+        });
+        const createdId = requireViewId(created.id, 'Created snapshot id');
+        createdIds.push(createdId);
+        activateView(createdId, false);
+        if (change !== null) change(createdId);
+      }
+      activateView(selectKept ? createdIds[createdIds.length - 1] : sourceViewId);
       // A kept view is shown beside the others.
       pushViewLayoutToViewer('grid');
       renderSplitViewBadges();
       updateSplitViewUI();
-      return createdId;
+      return createdIds;
     } catch (error) {
       const rollbackFailures = [];
       const rollback = operation => {
@@ -1306,30 +1369,55 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
           rollbackFailures.push(rollbackError);
         }
       };
-      if (createdId !== null) {
-        rollback(() => retireSnapshotView({
-          state,
-          viewer,
-          snapshotId: createdId,
-        }));
-      }
+      for (const snapshotId of createdIds) rollback(() => retireSnapshotView({ state, viewer, snapshotId }));
       rollback(() => {
         const restoredViewId = state.setActiveView(sourceViewId);
         if (restoredViewId !== sourceViewId) {
-          throw new Error(
+          throw Object.assign(new Error(
             `State did not restore source view "${sourceViewId}".`
-          );
+          ), { code: 'view-active-not-published' });
         }
       });
       rollback(() => viewer.setViewLayout(sourceLayoutMode, sourceViewId));
       rollback(() => syncFromStateAndViewer(true));
       throw rollbackFailures.length === 0
         ? error
-        : new AggregateError(
+        : Object.assign(new AggregateError(
             [error, ...rollbackFailures],
             'Kept-view creation failed and rollback was incomplete.'
-          );
+          ), { code: 'view-keep-rollback-failed' });
     }
+  }
+
+  /**
+   * Keep one view for each category of a field, beside the selected view and
+   * named by its category, showing that category's cells alone.
+   * @param {{source: 'obs', key: string}} ref - The field, read already
+   * @param {string[]|undefined} labels - The categories; every one with cells the selected view shows when not given
+   * @returns {number} the views kept
+   */
+  function splitView(ref, labels) {
+    const { field } = resolveField(state, ref, { kind: 'category' });
+    const categories = labels === undefined ? categoriesShown(field) : labels.map(label => resolveCategory(field, label));
+    if (categories.length === 0) {
+      throw new ActionRefused(`The selected view shows no cell with a category of ${quoteName(field.key)}, so there is nothing to split it into.`, { code: 'view-split-empty' });
+    }
+    const names = categories.map(category => viewLabelOfCategory(field.key, field.categories[category]));
+    return keepViews(categories.map((category, at) => viewId => {
+      // The kept view's own copy of the field: the active view's inventory is the one read.
+      viewer.setViewName(viewId, names[at]);
+      state.showOnlyCategory(resolveField(state, ref, { kind: 'category' }).field, category);
+    }), { selectKept: false }).length;
+  }
+
+  /** The categories of `field` with a cell the selected view shows, as its legend lists them. */
+  function categoriesShown(field) {
+    const count = field.categories.length;
+    const shown = new Uint8Array(count);
+    const { codes } = field;
+    const visible = state.categoryTransparency;
+    for (let cell = 0; cell < codes.length; cell++) if (visible[cell] !== 0 && codes[cell] < count) shown[codes[cell]] = 1;
+    return categoryOrderOf(field).filter(category => shown[category] === 1);
   }
 
   /**
@@ -1345,7 +1433,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
   async function showBranchIn(viewId, branch, signal) {
     const history = getCurrentHistory();
     if (history === null || history.active === null) {
-      throw new ActionRefused('The history of this dataset has not started; there is no branch to keep a view of.', { code: 'unavailable' });
+      throw new ActionRefused('The history of this dataset has not started; there is no branch to keep a view of.', { code: 'view-keep-no-history' });
     }
     const tip = history.tipNamed(branch);
     const selected = history.shapeAt(tip, 'views').focus;
@@ -1369,7 +1457,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
   function clearViews() {
     const removed = requireSnapshotInventory(viewer).length;
     if (removed === 0) {
-      throw new ActionRefused('There are no kept views to remove.');
+      throw new ActionRefused('There are no kept views to remove.', { code: 'view-no-kept' });
     }
     clearPublishedSnapshotViews({ state, viewer });
     // `clearPublishedSnapshotViews()` already returned the DataState's active
@@ -1386,7 +1474,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
   function setLayout(layoutMode) {
     const exactMode = requireLayoutMode(layoutMode);
     if (exactMode === 'grid' && requireRenderMode(renderModeSelect.value) !== 'points') {
-      throw new ActionRefused('The Smoke render mode shows one view; switch Render mode to Points to show views side by side.');
+      throw new ActionRefused('The Smoke render mode shows one view; switch Render mode to Points to show views side by side.', { code: 'view-layout-render-mode' });
     }
     pushViewLayoutToViewer(exactMode);
     renderSplitViewBadges();
@@ -1408,7 +1496,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
     try {
       ({ positions } = state.cellIdentity.fromOriginal(cells));
     } catch (error) {
-      if (error instanceof RangeError) throw new ActionRefused(error.marked ?? error.message);
+      if (error?.code === 'cell-position-outside-dataset') throw new ActionRefused(error.message, { code: 'cells-not-in-dataset' });
       throw error;
     }
     let unique = 0;
@@ -1420,7 +1508,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
 
   function setCellVisibility(cells, visible) {
     if (!Number.isSafeInteger(state.pointCount) || state.pointCount === 0) {
-      throw new ActionRefused(noDatasetOpenTo('hide or show cells'));
+      throw new ActionRefused(noDatasetOpenTo('hide or show cells'), { code: 'no-dataset-open' });
     }
     const exactVisible = requireBoolean(visible, 'Cell visibility');
     if (cells === null) {
@@ -1433,7 +1521,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
       // Said, so a host or an agent learns why nothing changed.
       throw new ActionRefused(
         `None of the ${formatCountOf(named, 'cell')} named is open in this subsample.`,
-        { code: 'not-open' }
+        { code: 'cells-not-open' }
       );
     }
     state.setCellVisibility(positions, exactVisible);
@@ -1447,19 +1535,19 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
       newViewId !== LIVE_VIEW_ID &&
       !snapshots.some(snapshot => snapshot.id === newViewId)
     ) {
-      throw new RangeError(`Focused view "${newViewId}" does not exist.`);
+      throw Object.assign(new RangeError(`Focused view "${newViewId}" does not exist.`), { code: 'view-not-open' });
     }
     if (isLiveViewHidden() && newViewId === LIVE_VIEW_ID) {
-      throw new RangeError('A hidden live view cannot receive focus.');
+      throw Object.assign(new RangeError('A hidden live view cannot receive focus.'), { code: 'view-hidden-live-active' });
     }
     const viewChanged = currentActiveViewId() !== newViewId;
 
     if (viewChanged) {
       const publishedViewId = state.setActiveView(newViewId);
       if (publishedViewId !== newViewId) {
-        throw new Error(
+        throw Object.assign(new Error(
           `State did not publish focused view "${newViewId}".`
-        );
+        ), { code: 'view-active-not-published' });
       }
     }
 
@@ -1474,8 +1562,14 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
   }
 
   // A click on a pane: the viewer focused it already, so the selection is
-  // recorded by observation, synchronously, once the sidebar follows.
+  // recorded by observation, synchronously, once the sidebar follows. While
+  // a view is being kept, which takes the focus as it is made, it is selected
+  // after that, as its row would select it.
   const handleViewFocus = viewId => {
+    if (getActions().viewsChanging()) {
+      dispatchSelectView(viewId);
+      return;
+    }
     runUiAction('View focus failed', () => {
       focusViewFromOverlay(viewId);
       getActions()
@@ -1488,6 +1582,10 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
   const handleKeepViewClick = () => {
     if (destroyed) return;
     void dispatchFromControl('view.keep', {}, { failure: 'Keep view failed', category: 'render' });
+  };
+  const handleSplitClick = key => {
+    if (destroyed) return;
+    void dispatchFromControl('view.split', { field: { source: 'obs', key } }, { failure: 'Split view failed', category: 'render' });
   };
   const handleClearViewsClick = () => {
     if (destroyed) return;
@@ -1525,18 +1623,22 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
   // The actions these controls implement (`definitions/views.js`).
   const actions = getActions();
   const withdrawals = [
-    actions.provide('view.keep', async ({ branch, name }, { signal }) => {
+    actions.provideViewNames(name => resolveViewName(viewer, name)),
+    actions.provide('view.keep', async ({ view, branch, name }, { signal }) => {
       const label = name === undefined ? null : checkViewLabel(name);
+      const sourceId = view === undefined ? currentActiveViewId() : resolveViewName(viewer, view);
       const keptId = inAction('Keep view failed', () => {
-        const id = keepView();
-        if (label !== null) {
-          viewer.setViewName(id, label);
-          renderSplitViewBadges();
-        }
+        const id = keepView(sourceId);
+        if (label !== null) nameView(id, label);
         return id;
       });
       if (branch !== undefined) await showBranchIn(keptId, branch, signal);
-      return { view: viewNameOf(viewer, keptId) };
+      // `of`: the view it is a copy of, which an agent may take for another; what is done next is done to the kept one.
+      return { view: viewNameOf(viewer, keptId), of: viewNameOf(viewer, sourceId), selected: true };
+    }),
+    actions.provide('view.split', ({ field, categories }) => inAction('Split view failed', () => ({ views: splitView(field, categories) })), {
+      // The field's codes are read before the step takes its turn, as a filter's are.
+      load: ({ field }, { signal }) => loadField(state, field, { kind: 'category', signal }),
     }),
     actions.provide('view.remove', ({ view }) => inAction('View removal failed', () => {
       const viewId = resolveViewName(viewer, view);
@@ -1550,8 +1652,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
       const viewId = resolveViewName(viewer, view);
       const label = name === null ? null : checkViewLabel(name);
       const was = viewLabelOf(viewer, viewId);
-      viewer.setViewName(viewId, label);
-      renderSplitViewBadges();
+      nameView(viewId, label);
       return was === null ? { view } : { view, was };
     })),
     actions.provide('view.clear', () => inAction('Clear views failed', () => ({ views: clearViews() }))),
@@ -1579,10 +1680,10 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
 
   function syncFromStateAndViewer(forceActiveViewNotification = false) {
     if (destroyed) {
-      throw new Error('View controls are unavailable after destroy().');
+      throw Object.assign(new Error('View controls are unavailable after destroy().'), { code: 'view-controls-destroyed' });
     }
     if (typeof forceActiveViewNotification !== 'boolean') {
-      throw new TypeError(
+      throw new ContractError('exact-boolean',
         'View reconciliation notification ownership must be one exact boolean.'
       );
     }
@@ -1605,9 +1706,9 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
           : LIVE_VIEW_ID;
       const publishedViewId = state.setActiveView(nextActiveViewId);
       if (publishedViewId !== nextActiveViewId) {
-        throw new Error(
+        throw Object.assign(new Error(
           `State did not reconcile active view "${nextActiveViewId}".`
-        );
+        ), { code: 'view-active-not-published' });
       }
     }
     reconcileSplitViewUI(false);
@@ -1644,6 +1745,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
       cleanup(() => {
         splitKeepViewBtn.removeEventListener('click', handleKeepViewClick);
       });
+      cleanup(() => splitBy.destroy());
       cleanup(() => {
         splitClearBtn.removeEventListener('click', handleClearViewsClick);
       });
@@ -1667,14 +1769,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
       }
       destructionPromise = Promise.resolve()
         .then(() => {
-          const exactFailures = [...new Set(failures)];
-          if (exactFailures.length === 1) throw exactFailures[0];
-          if (exactFailures.length > 1) {
-            throw new AggregateError(
-              exactFailures,
-              'View-control teardown was incomplete.'
-            );
-          }
+          throwCombined(failures, 'View-control teardown was incomplete.', 'teardown-incomplete');
         });
       return destructionPromise;
     },

@@ -15,12 +15,14 @@
 /** The stream is damaged or contradicts itself. */
 export class RdsFormatError extends Error {
   /**
+   * @param {string} code - The rule of the format broken: `rds-…`, `r-file-…`, `bzip2-…` or `xz-…`
    * @param {string} message
    * @param {{slot?: string|null, cause?: unknown}} [options]
    */
-  constructor(message, { slot = null, cause } = {}) {
+  constructor(code, message, { slot = null, cause } = {}) {
     super(slot === null ? message : `${message} (at ${slot})`, cause === undefined ? undefined : { cause });
     this.name = 'RdsFormatError';
+    this.code = code;
     this.slot = slot;
   }
 }

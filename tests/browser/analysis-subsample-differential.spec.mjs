@@ -16,7 +16,7 @@
  *   is stale where it is restored), and its run on the cells open now
  *   equals the reference of those cells.
  *
- * Differential expression (Wilcoxon, `exact` convention: sizes, U and means
+ * Differential expression (Wilcoxon, `normal_tie` convention: sizes, U and means
  * exactly; the fraction non-zero within 2 ulp; p within 1e-12 relative) and
  * composition (counts, exactly) are compared on each; the cells open are
  * the kept ones, by original position. Also, each against the reference of
@@ -54,7 +54,6 @@ import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
 import { resultFacts, resultLine } from './helpers/result-line.mjs';
 import { runForItsResult } from './helpers/analysis-run.mjs';
-import { notificationsMark, notificationsShown } from './helpers/what-pages-said.mjs';
 
 // Cells to open, Genes read for and the data mapping are in the Session
 // panel's sections, collapsed by default: open, as a viewer who opened them.
@@ -133,14 +132,13 @@ async function runDE(page) {
   const panel = await openMode(page, 'differential');
   await page.evaluate(() => {
     const ui = window._comparisonModule.getUI('differential');
-    ui._setOptions({
-      ...ui._options,
+    ui.setOptions({
       compare: 'categories',
       field: 'cell_type',
       categoriesA: { mode: 'subset', ids: ['T'] },
       categoriesB: { mode: 'subset', ids: ['B'] },
       method: 'wilcox',
-      pConvention: 'exact',
+      pConvention: 'normal_tie',
       minPct: 0,
     });
   });
@@ -175,7 +173,7 @@ async function runComposition(page) {
   const panel = await openMode(page, 'composition');
   await page.evaluate(() => {
     const ui = window._comparisonModule.getUI('composition');
-    ui._setOptions({ ...ui._options, cellTypes: 'cell_type', samples: 'batch', condition: '' });
+    ui.setOptions({ cellTypes: 'cell_type', samples: 'batch', condition: '' });
   });
   await runForItsResult(panel, 'Run composition');
   await expect(resultLine(panel)).toHaveAttribute('data-cells-used', 'all');
@@ -225,11 +223,12 @@ for (const name of ['all-priority', 'uniform-file-seed', 'stratified-balanced', 
       const panel = await openMode(page, 'composition');
       await page.evaluate(() => {
         const ui = window._comparisonModule.getUI('composition');
-        ui._setOptions({ ...ui._options, cellTypes: 'cell_type', samples: 'batch', condition: '' });
+        ui.setOptions({ cellTypes: 'cell_type', samples: 'batch', condition: '' });
       });
       const button = panel.getByRole('button', { name: 'Run composition' });
       await expect(button).toBeDisabled();
-      await expect(panel.locator('.analysis-run-reason')).toHaveText(/keep each cell_type at a chosen size/);
+      await expect(panel.locator('.analysis-run-reason')).not.toHaveText('');
+      await expect(panel.locator('.run-line-why')).toContainText('cell_type');
     } else {
       expectComposition(await runComposition(page), opening);
     }
@@ -260,19 +259,22 @@ test('raised and lowered in place: the result goes stale, is not passed on, and 
   const said = await resultFacts(page, panel);
   expect(said.facts['Out of date']).toContain('150 cells then, 300 cells now');
   await said.close();
-  const since = await notificationsMark(page);
   const passedOn = await page.evaluate(async () => {
     const ui = window._comparisonModule.getUI('differential');
-    const refused = await ui._refuseStaleExport('CSV');
-    const stale = (await ui.getStaleReasons()).length > 0;
-    return { savedOn: ui.exportResult().provenance.cells.open, stale, refused };
+    return { savedOn: ui.exportResult().provenance.cells.open, stale: (await ui.getStanding()).reasons.length > 0 };
   });
-  expect(passedOn).toEqual({ savedOn: 150, stale: true, refused: true });
-  // The person is told why, in the card the page shows (the page's record of what it said).
-  await expect.poll(async () => (await notificationsShown(page, { since }))
-    .filter(notice => notice.type === 'warning').map(notice => notice.message)).toEqual([
-    'CSV not exported. The open cells changed since this result (150 cells then, 300 cells now). Run it again to export it.',
-  ]);
+  expect(passedOn).toEqual({ savedOn: 150, stale: true });
+  // No file is written of it, and the line at the button says why.
+  await panel.getByRole('button', { name: /Expand/ }).click();
+  const view = page.locator('.analysis-modal.open');
+  await view.getByRole('button', { name: 'CSV', exact: true }).click();
+  const answer = view.locator('.analysis-options-answer');
+  await expect(answer.locator('.status-line')).toHaveText('CSV not saved');
+  await answer.getByRole('button', { name: 'About the last press' }).click();
+  await expect(view.locator('.info-tooltip:visible')).toContainText('The open cells changed since this result (150 cells then, 300 cells now). Run it again to save it.');
+  await page.keyboard.press('Escape');
+  await view.locator('.analysis-modal-close').click();
+  await expect(view).toHaveCount(0);
   expectDE(await runDE(page), large);
   await expect(resultLine(panel)).toHaveAttribute('data-stale', 'false');
 
@@ -382,8 +384,23 @@ test('a progressive opening caught at its first view: analyses run on its cells,
   expectDE(await runDE(page), first);
   expectComposition(await runComposition(page), first);
 
+  // An agent sees no opening move: its summary says what is to come, and what it asks to be computed
+  // or answered of every cell waits for them.
+  const summary = await page.evaluate(async () => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    const agent = { origin: 'agent', agent: 'Claude', turn: 'turn-growth' };
+    const ask = (type, params) => getActions().dispatch(type, params, agent).then(({ outcome }) => outcome);
+    const now = await ask('dataset.summary', {});
+    window.__whole = Promise.all([ask('dataset.summary', { when_open: true }), ask('compute.pca', { n_comps: 2 })]);
+    return now.cells;
+  });
+  expect(summary).toMatchObject({ open: first.kept.length, opening: { to: 1200, stopped: null } });
+
   // Let it grow: every cell asked for opens, the results go stale, and a run equals their reference.
   await page.evaluate(() => window.__releaseGrowth());
+  const [whole, computed] = await page.evaluate(() => window.__whole);
+  expect(whole.cells).toMatchObject({ open: asked.kept.length, opening: null });
+  expect(computed.cells).toBe(asked.kept.length);
   await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount), { timeout: 60_000 }).toBe(asked.kept.length);
   await expectOpenCells(page, asked);
   const panel = await openMode(page, 'differential');
@@ -428,7 +445,7 @@ async function filterObs(page, key, { hidden = null, range = null } = {}) {
     }
     if (range !== null) {
       const stats = field._continuousStats;
-      state.applyContinuousFilter(index, Math.max(range[0], stats.min), Math.min(range[1], stats.max));
+      state.applyContinuousFilter(field, Math.max(range[0], stats.min), Math.min(range[1], stats.max));
     }
   }, { key, hidden, range });
 }
@@ -464,15 +481,16 @@ for (const name of ['stratified-proportional']) {
     await expectFiltered(page, opening, opening.filters.continuous, 'score range');
     await page.evaluate(() => {
       const state = window._cellucidState;
-      state.resetContinuousFilter(state.obsData.fields.findIndex(field => field.key === 'score'));
+      state.resetContinuousFilter(state.obsData.fields.find(field => field.key === 'score'));
     });
 
     // A range of a gene, shown by its symbol.
     await chooseGene(page, spec.gene);
     await page.evaluate(atLeast => {
       const state = window._cellucidState;
-      const stats = state.varData.fields[state.activeVarFieldIndex]._continuousStats;
-      state.applyContinuousFilter(null, Math.max(atLeast, stats.min), stats.max);
+      const gene = state.varData.fields[state.activeVarFieldIndex];
+      const stats = gene._continuousStats;
+      state.applyContinuousFilter(gene, Math.max(atLeast, stats.min), stats.max);
     }, spec.geneAtLeast);
     await expectFiltered(page, opening, opening.filters.gene, 'gene range');
 
@@ -531,7 +549,9 @@ for (const name of ['blocks', 'served-r-uniform']) {
     await openMode(page, 'simple');
     const quick = await page.evaluate(async ids => {
       const ui = window._comparisonModule.getUI('simple');
-      const insights = await ui._computeInsights([ids.t, ids.rest], null, null);
+      const { holdCells } = await import('./assets/js/app/analysis/shared/held-cells.js');
+      const pageIds = [ids.t, ids.rest];
+      const insights = await ui._computeInsights(pageIds, null, holdCells(ui.dataLayer, { pageIds }));
       return {
         totalCells: insights.totalCells,
         categorical: insights.categoricalSummaries.map(entry => ({ field: entry.field, top: entry.topCategories.map(({ name, count }) => ({ name, count })) })),

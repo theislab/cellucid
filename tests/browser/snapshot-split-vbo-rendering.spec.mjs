@@ -17,7 +17,7 @@ if (
 // asked (CELLUCID_SNAPSHOT_GPU_BENCH_SAMPLES=7: seven wall-clock and seven
 // GPU-timer samples of 32 draws per path); a default run takes fewer, as more
 // take most of the spec's time under a software rasterizer
-// (measured: 38_decisions_testing_and_hosted_runners.md).
+// (measured: 38_decisions_testing_and_hosted_runners/measurements.md).
 const configuredSamples = Number.parseInt(
   process.env.CELLUCID_SNAPSHOT_GPU_BENCH_SAMPLES ?? '1',
   10,

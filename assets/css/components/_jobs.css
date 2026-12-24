@@ -1,54 +1,93 @@
-/* components/_jobs.css - The running, canceled and failed states of a
-   cancellable job in the panel that started it (app/jobs/job-status-view.js). */
+/* components/_jobs.css - A job's card (app/jobs/job-card.js), as the
+   notification center shows it: its title with the (i), the bar, and one short
+   line; and the line at a Run (app/ui/components/run-line.js), as a Compute
+   row and an analysis's form show it. */
 
-.job-status {
+.job-card-head {
   display: flex;
-  flex-direction: column;
+  align-items: center;
   gap: var(--space-1);
-  margin: var(--space-2) 0;
-  padding: var(--space-2);
-  border: 1px solid var(--color-border-light);
-  font-family: var(--font-sans);
 }
 
-.job-status[hidden] {
-  display: none;
+/* One line each, never cut: a title or a line that would not fit is replaced
+   by its shorter form, which is measured here (`job-card.js`). */
+.job-card-title,
+.job-card-line {
+  min-width: 0;
+  white-space: nowrap;
 }
 
-.job-status-title {
-  margin: 0;
-  font-size: var(--type-body);
-  font-weight: var(--font-weight-semibold);
+.job-card-title {
+  font-size: var(--type-label);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--leading-normal);
   color: var(--color-text-primary);
 }
 
-.job-status-plan,
-.job-status-detail {
-  margin: 0;
-  font-size: var(--type-hint);
+.job-card-line {
+  font-size: var(--type-readout);
+  font-variant-numeric: tabular-nums;
   line-height: var(--leading-normal);
   color: var(--color-text-secondary);
+}
+
+/* What the job is doing, behind its (i), first under the tip's title. */
+.job-card-facts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.job-card-facts .info-tip-now {
+  white-space: pre-line;
   overflow-wrap: anywhere;
 }
 
-.job-status-plan {
-  color: var(--color-text-tertiary);
+/* The line at a Run: what the run to come needs or costs, or the run under
+   way; one line, never wrapped, of words of a known length, with the rest
+   behind its (i). Its room is held while it is empty, so nothing below it
+   moves when it says something. */
+.run-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
 }
 
-.job-status-plan[hidden],
-.job-progress[hidden],
-.job-status-action[hidden] {
+.run-line > .status-line {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: calc(var(--leading-normal) * 1em);
+  margin: 0;
+  white-space: nowrap;
+}
+
+.run-line > .info-btn,
+.run-cancel {
+  flex: 0 0 auto;
+}
+
+/* The rows behind the line's (i): the tip's own table of label and value. */
+.run-line-rows:empty {
   display: none;
 }
 
-.job-status[data-tone="muted"] .job-status-title {
-  color: var(--color-text-secondary);
-  font-weight: var(--font-weight-medium);
+/* Run, as wide as its form whether it is on, off or running, and while a run
+   goes Cancel, laid on its right end: Run keeps its width and its word its
+   place, and nothing below moves as Cancel comes and goes. */
+.run-actions {
+  display: grid;
+  align-items: center;
 }
 
-.job-status[data-tone="danger"] .job-status-title,
-.job-status[data-tone="danger"] .job-status-detail {
-  color: var(--color-danger-text);
+.run-actions > * {
+  grid-area: 1 / 1;
+  width: 100%;
+}
+
+.run-actions > .run-cancel {
+  justify-self: end;
+  width: auto;
 }
 
 /* A thin bar while a job runs: how far it has come, or indeterminate. */
@@ -73,8 +112,16 @@
   animation: progress-indeterminate 1.2s ease-in-out infinite;
 }
 
-.job-status-action {
-  align-self: flex-start;
+@keyframes progress-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  50% {
+    transform: translateX(233%);
+  }
+  100% {
+    transform: translateX(-100%);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,0 +1,39 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "fields": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "source": {
+              "const": "obs",
+              "type": "string"
+            }
+          },
+          "required": [
+            "source",
+            "key"
+          ],
+          "type": "object"
+        },
+        "minItems": 2,
+        "type": "array"
+      },
+      "name": {
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "fields"
+    ],
+    "type": "object"
+  },
+  "type": "field.combine",
+  "version": 1
+}

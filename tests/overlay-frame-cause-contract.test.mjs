@@ -9,6 +9,7 @@ import test from 'node:test';
 
 import { OverlayManager } from '../assets/js/rendering/overlays/overlay-manager.js';
 import { VelocityOverlay } from '../assets/js/rendering/overlays/velocity/velocity-overlay.js';
+import { HP_VS_FULL } from '../assets/js/rendering/shaders/high-perf-shaders.js';
 import { viewerInNode } from './helpers/viewer-in-node.mjs';
 
 function velocity({ presented = ['live'], particles = {}, spawns = {} } = {}) {
@@ -92,7 +93,7 @@ test('of the velocity overlay\'s frames, those that converge are owed; particles
 test('the manager asks each enabled overlay', () => {
   const manager = new OverlayManager({});
   const overlay = {
-    id: 'o', priority: 0, enabled: true, visible: true,
+    id: 'o', layer: 'paga', enabled: true, visible: true,
     init() {}, update() {}, render() {}, dispose() {},
     animating: false,
     owed: false,
@@ -118,7 +119,7 @@ test('the manager asks each enabled overlay', () => {
   for (const method of ['needsContinuousFrames', 'needsOwedFrames']) {
     assert.throws(
       () => manager.register({ ...overlay, id: `without-${method}`, [method]: undefined }),
-      /needsContinuousFrames, and needsOwedFrames lifecycle/,
+      { code: 'overlay-methods' },
     );
   }
 });
@@ -166,27 +167,56 @@ test('the viewer names an overlay\'s owed frames before every other animation, a
   assert.equal(viewer.getFrameScheduleState().animationCause, 'highlight');
 });
 
-test('while an overlay flows the panes are drawn whole; a pulse alone draws over the kept base', async t => {
+/** Whether each of the next `frames` frames that draw the pane draws its cells. */
+async function framesOfCells(harness, frames, between = () => {}) {
+  const drawn = [];
+  // After a slow frame the viewer leaves one to the page (`rendering/frame-rest.js`).
+  for (let tries = 0; drawn.length < frames; tries++) {
+    assert.ok(tries < 20 * frames, 'the scene moves, so frames are drawn');
+    const from = harness.context.draws.length;
+    between(drawn.length);
+    harness.frame(100);
+    await harness.tasks();
+    const draws = harness.context.draws.slice(from);
+    if (draws.length === 0) continue;
+    drawn.push(draws.some(draw => harness.context.programSources(draw.program).includes(HP_VS_FULL)));
+  }
+  return drawn;
+}
+
+test('what moves over the cells draws over their kept base: the flow, the pulse, or both', async t => {
   const answers = {};
   const harness = await viewerWithOverlay(t, answers);
   const { viewer } = harness;
-  harness.highlightEvery(5);
-  const reused = () => viewer.getPulseLayerStats().basesReused;
-  const pulse = async frames => {
-    for (let frame = 0; frame < frames; frame++) {
-      harness.frame();
-      await harness.tasks();
-    }
+  /** No cells drawn once their base is kept, however long it moves. */
+  const keepsBase = async what => {
+    await framesOfCells(harness, 5);
+    const { basesReused } = viewer.getBaseLayerStats();
+    assert.deepEqual(await framesOfCells(harness, 10), Array(10).fill(false), `${what}: the cells are not drawn again`);
+    assert.ok(viewer.getBaseLayerStats().basesReused >= basesReused + 10, what);
   };
-  await pulse(30);
-  const alone = reused();
-  await pulse(30);
-  assert.ok(reused() > alone, 'a pulse alone reuses the base it kept');
   answers.needsContinuousFrames = true;
-  const flowing = reused();
-  await pulse(30);
-  assert.equal(reused(), flowing, 'a flowing overlay changes the base every frame: nothing is reused');
+  await keepsBase('a flow alone');
+  harness.highlightEvery(5);
+  await keepsBase('a flow and the pulse');
+  // A turning camera: every frame has a base of its own, and from the second
+  // on they are drawn directly.
+  const { basesDrawn, basesReused } = viewer.getBaseLayerStats();
+  const camera = viewer.getCameraState();
+  const turned = await framesOfCells(harness, 10, step => viewer.setCameraState({
+    ...camera, orbit: { ...camera.orbit, theta: camera.orbit.theta + 0.1 * (step + 1) },
+  }));
+  assert.deepEqual(turned, Array(10).fill(true));
+  assert.deepEqual(
+    { ...viewer.getBaseLayerStats(), enabled: true, panesMasked: 0 },
+    { enabled: true, basesDrawn: basesDrawn + 1, basesReused, panesMasked: 0 },
+    'while the camera turns no base is kept',
+  );
+  await keepsBase('the camera at rest');
+  // A change of the cells is a new base, drawn once and kept.
+  viewer.setPointSize(7);
+  assert.ok((await framesOfCells(harness, 5)).includes(true), 'a change of the cells draws them');
+  await keepsBase('after a change');
   answers.needsContinuousFrames = false;
-  await pulse(30);
-  assert.ok(reused() > flowing);
+  await keepsBase('the pulse alone');
 });

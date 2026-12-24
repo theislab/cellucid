@@ -10,7 +10,7 @@
  *   content-editable), and keeps its own undo;
  * - a `<select>` jumps to the option a typed letter starts;
  * - a menu, a list box, a combo box or a dialog (a modal window included)
- *   keeps the keys pressed in it;
+ *   keeps the keys pressed in it while it is shown;
  * - a control's own handler took it already (`defaultPrevented`).
  *
  * Every other control leaves the letters to the page: a slider takes the
@@ -36,9 +36,9 @@ const TEXT_INPUT_TYPES = new Set([
 ]);
 
 /**
- * Widgets that keep the keys pressed inside them: menus, lists and combo
- * boxes (their own arrows and letters), dialogs and modal windows (a key
- * pressed in one never acts on the page behind it).
+ * Widgets that keep the keys pressed inside them while they are shown:
+ * menus, lists and combo boxes (their own arrows and letters), dialogs and
+ * modal windows (a key pressed in one never acts on the page behind it).
  */
 const KEY_KEEPING_WIDGETS = [
   '[role="menu"]', '[role="menubar"]', '[role="listbox"]', '[role="combobox"]',
@@ -77,20 +77,30 @@ export function isValueEntry(target) {
 
 /**
  * Whether `target` sits in a widget that keeps its keys (a menu, a list, a
- * combo box, a dialog).
+ * combo box, a dialog) and is shown. Whether the widget is shown decides,
+ * not its tag or role: a closed dialog, a hidden menu or tip, a closed
+ * popover or one inside a hidden panel keeps none. A key reaches one only
+ * while focus has yet to leave it, which the browser does at its next
+ * update of the page, and that key is the page's (35_decisions_interface.md,
+ * "Keyboard and focus"). A hidden widget inside a shown one (a tip in an
+ * open dialog) leaves the key to the one around it.
  *
  * @param {unknown} target - A key event's target
  * @returns {boolean}
  */
 export function isInKeyKeepingWidget(target) {
-  return target !== null && typeof target === 'object' && typeof target.closest === 'function'
-    && target.closest(KEY_KEEPING_WIDGETS) !== null;
+  if (target === null || typeof target !== 'object' || typeof target.closest !== 'function') return false;
+  for (let widget = target.closest(KEY_KEEPING_WIDGETS); widget !== null;
+    widget = widget.parentElement?.closest(KEY_KEEPING_WIDGETS) ?? null) {
+    if (widget.checkVisibility()) return true;
+  }
+  return false;
 }
 
 /**
  * Whether a key press is the page's to answer: not taken by the focused
  * control's own handler, not typed into a field or a select, not pressed in
- * a menu, a list, a combo box or a dialog. Modifiers and repeats are each
+ * a shown menu, list, combo box or dialog. Modifiers and repeats are each
  * listener's own rule.
  *
  * @param {{target?: unknown, defaultPrevented?: boolean}} event

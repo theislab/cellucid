@@ -22,6 +22,7 @@
  */
 
 import { sameKind } from './large-arrays.js';
+import { ContractError } from './errors.js';
 
 /** The widest digit a pass sorts by: 65,536 counts. */
 const MAX_DIGIT_BITS = 16;
@@ -68,7 +69,7 @@ function digitBitsOf(n, largest) {
 
 /**
  * Each digit's count, then its first slot, for the pass under way in this
- * thread (a sort runs to its end before another starts): one table as wide
+ * thread (a pass runs to its end before another starts): one table as wide
  * as the widest digit, made once, and every index into it bounded by its
  * width (`& DIGIT_INDEX`), so no pass makes its own and the engine checks no
  * bound for each key it counts or moves (measured: 37_decisions_analysis.md).
@@ -129,7 +130,7 @@ function scatterValues(from, to, shift, mask) {
  * @returns {Uint32Array}
  */
 export function orderByKey(keys) {
-  if (!(keys instanceof Uint32Array)) throw new TypeError('orderByKey keys must be a Uint32Array.');
+  if (!(keys instanceof Uint32Array)) throw new ContractError('radix-keys', 'orderByKey keys must be a Uint32Array.');
   const n = keys.length;
   let order = new Uint32Array(n);
   for (let i = 0; i < n; i++) order[i] = i;
@@ -178,7 +179,7 @@ function scatterKeysWithOrder(keys, keysAt, order, orderAt, n, toKeys, toKeysAt,
  * @returns {Uint32Array}
  */
 export function orderByKeyCarried(keys) {
-  if (!(keys instanceof Uint32Array)) throw new TypeError('orderByKeyCarried keys must be a Uint32Array.');
+  if (!(keys instanceof Uint32Array)) throw new ContractError('radix-keys', 'orderByKeyCarried keys must be a Uint32Array.');
   const n = keys.length;
   let order = new Uint32Array(n);
   for (let i = 0; i < n; i++) order[i] = i;
@@ -254,7 +255,7 @@ export function sortRangeCarried(keys, order, from, to, spareKeys, spareKeysAt, 
  * values) and one scratch array instead of a comparison sort, which is the
  * slower (measured: 37_decisions_analysis.md). Given `scratch` (space for as
  * many values, apart from them: a caller whose output's buffer is free until
- * the sort ends, `numeric-order.js` `sortedAscending`), the sort uses it
+ * the sort ends, `numeric-order.js` `sortedAscendingSteps`), the sort uses it
  * instead of a new array, and the sorted values are in whichever of the two
  * its last pass wrote: that one is returned, and no pass copies one into the
  * other.
@@ -264,10 +265,25 @@ export function sortRangeCarried(keys, order, from, to, spareKeys, spareKeysAt, 
  * @returns {Uint32Array} `values`, or `scratch` (its first `values.length`)
  */
 export function sortUint32(values, scratch = null) {
-  if (!(values instanceof Uint32Array)) throw new TypeError('sortUint32 values must be a Uint32Array.');
+  const steps = sortUint32Steps(values, scratch);
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
+/**
+ * `sortUint32` as steps, one a pass. A pass is never cut: its counts are the
+ * thread's one table (`COUNTS`), which another sort may use between two steps.
+ *
+ * @param {Uint32Array} values
+ * @param {Uint32Array|null} [scratch]
+ * @returns {Generator<void, Uint32Array, void>}
+ */
+export function* sortUint32Steps(values, scratch = null) {
+  if (!(values instanceof Uint32Array)) throw new ContractError('radix-values', 'sortUint32 values must be a Uint32Array.');
   const n = values.length;
   if (scratch !== null && (!(scratch instanceof Uint32Array) || scratch.length < n || scratch.buffer === values.buffer)) {
-    throw new TypeError('sortUint32 scratch must be a Uint32Array of as many values, apart from them.');
+    throw new ContractError('radix-scratch', 'sortUint32 scratch must be a Uint32Array of as many values, apart from them.');
   }
   if (n < 2) return values;
   const largest = largestKey(values, 0, n);
@@ -281,6 +297,7 @@ export function sortUint32(values, scratch = null) {
     if (!digitStarts(from, 0, n, shift, mask, digits)) continue;
     scatterValues(from, to, shift, mask);
     [from, to] = [to, from];
+    yield;
   }
   if (from !== values && scratch === null) values.set(from);
   return scratch === null ? values : from;
@@ -310,9 +327,9 @@ function scatterPairs(keys, values, toKeys, toValues, shift, mask) {
  * @returns {{keys: Uint32Array, values: Float32Array|Float64Array}}
  */
 export function sortByKeyWithValues(keys, values) {
-  if (!(keys instanceof Uint32Array)) throw new TypeError('sortByKeyWithValues keys must be a Uint32Array.');
+  if (!(keys instanceof Uint32Array)) throw new ContractError('radix-keys', 'sortByKeyWithValues keys must be a Uint32Array.');
   if (!(values instanceof Float32Array || values instanceof Float64Array) || values.length !== keys.length) {
-    throw new TypeError('sortByKeyWithValues values must be a Float32Array or Float64Array of one value a key.');
+    throw new ContractError('radix-carried-values', 'sortByKeyWithValues values must be a Float32Array or Float64Array of one value a key.');
   }
   const n = keys.length;
   if (n < 2) return { keys, values };

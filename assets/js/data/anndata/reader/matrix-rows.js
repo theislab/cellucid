@@ -118,6 +118,10 @@ export class AnnDataReaderMatrixRowMethods {
   async readMatrixRows(element, cells, { signal = null, partEntries = null, onPart }) {
     this._ensureOpen();
     if (typeof onPart !== 'function') throw new TypeError('readMatrixRows hands its parts to onPart.');
+    const corrected = this._correctedMatrix(element);
+    if (corrected !== null) return this._correctedMatrixRows(corrected, cells, { signal, partEntries, onPart });
+    const normalized = this._normalizedMatrix(element);
+    if (normalized !== null) return this._normalizedMatrixRows(normalized, cells, { signal, partEntries, onPart });
     const generation = this._generation;
     const named = this._namedRows(element, cells);
     const ready = this._readyRows(element, { signal }, named);

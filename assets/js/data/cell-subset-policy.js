@@ -25,6 +25,8 @@
  * @module data/cell-subset-policy
  */
 
+import { ContractError } from '../utils/errors.js';
+
 
 /**
  * A cell subset request: which cells an opening reads. Its mode says which
@@ -49,7 +51,7 @@ let nextRequest = null;
  */
 export function requireCellSubsetRequest(request) {
   if (request === null || typeof request !== 'object' || !['auto', 'all', 'subsample', 'kept', 'chunks', 'prefix'].includes(request.mode)) {
-    throw new TypeError("A cell subset request has a mode of 'auto', 'all', 'subsample', 'kept', 'chunks' or 'prefix'.");
+    throw new ContractError('subset-request-mode', "A cell subset request has a mode of 'auto', 'all', 'subsample', 'kept', 'chunks' or 'prefix'.");
   }
   return Object.freeze({ ...request });
 }
@@ -156,7 +158,7 @@ export function getTabCellSubsetRequest() {
  */
 export function setTabCellSubsetRequest(request) {
   const checked = requireCellSubsetRequest(request);
-  if (checked.mode === 'kept') throw new TypeError('A tab opens datasets by fraction, never by a recorded cell set.');
+  if (checked.mode === 'kept') throw new ContractError('subset-tab-fraction', 'A tab opens datasets by fraction, never by a recorded cell set.');
   tabRequest = checked;
 }
 

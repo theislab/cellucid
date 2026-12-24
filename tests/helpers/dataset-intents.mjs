@@ -24,19 +24,20 @@ export function createTestDatasetIntents(activateDataset) {
   return Object.freeze({
     activate: (_intent, datasetId, sourceType, loadMethod, source) =>
       activateDataset(datasetId, sourceType, loadMethod, source),
-    actionSequence: () => changes.actionSequence,
     begin: pending => adopt(changes.begin(), pending),
-    beginIfNoActionSince(sequence, pending) {
-      const transaction = changes.beginIfNoActionSince(sequence);
-      return transaction === null ? null : adopt(transaction, pending);
-    },
     changes,
+    onAction: listener => changes.onAction(listener),
+    opensFrom: sourceType => active?.transaction.isLatest() === true
+      && active.pending.value?.startsWith(`dataset:${sourceType}:`) === true,
     owns: intent => intent === active && intent.transaction.isLatest(),
     settle(intent) {
       intent.transaction.finish();
       if (active === intent) active = null;
     },
     settled: () => changes.settled,
+    stopOpeningFrom(sourceType) {
+      if (this.opensFrom(sourceType)) active.transaction.cancel();
+    },
     whenSettled: () => changes.whenSettled(),
   });
 }

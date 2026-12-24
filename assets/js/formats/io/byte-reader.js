@@ -101,6 +101,7 @@ import { formatCountOf } from '../../utils/format-units.js';
 import { allocateTypedArray, copyTypedArray } from '../../utils/large-arrays.js';
 import { onNextMacrotask } from '../../utils/yield-macrotask.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
+import { ContractError } from '../../utils/errors.js';
 
 /**
  * How long the byte reader holds the surplus of its requests (gap bytes no
@@ -245,6 +246,11 @@ export function planMergeGap(spans, link, maxRequestBytes) {
  * @property {(offset: number, length: number, options?: {signal?: AbortSignal|null, cache?: boolean, activity?: import('./activity.js').ReadActivity|null}) => Promise<Uint8Array>} read
  * @property {() => ByteReaderStats} stats
  * @property {LinkMeter} link - The link to the file, as measured so far
+ * @property {((offset: number, length: number, options?: {signal?: AbortSignal|null, activity?: import('./activity.js').ReadActivity|null}) => Promise<Uint8Array>)|null} readAnew
+ *   `read` again from the file's host, past every copy kept of the bytes
+ *   (`anew.js`); null for a file of this computer
+ * @property {() => (() => void)} doubtCopies - Read past every copy kept until the function returned is called
+ * @property {() => Promise<void>|void} letGoOfCopies - Let go of every copy kept of the file (what was read of it broke its format)
  * @property {() => void} clear - Drop the metadata cache
  * @property {number} blockBytes - The aligned block metadata is read and
  *   cached in (`cache: true`): a read shorter than one costs the same round
@@ -284,13 +290,27 @@ export function planMergeGap(spans, link, maxRequestBytes) {
  */
 export function createByteReader(source, { policy: overrides = null, onTransfer = null, head = null, clock = performanceNow, after = null } = {}) {
   if (!isByteSource(source)) {
-    throw new TypeError('createByteReader needs a byte source.');
+    throw new ContractError('byte-source-needed', 'createByteReader needs a byte source.');
   }
   const policy = { ...source.policy, ...(overrides ?? {}) };
   const { blockBytes, cacheBytes } = policy;
   const size = source.size;
   // A host's request budget prices each request too, once it binds (`hosts.js` `requestCostMs`).
   const link = new LinkMeter(policy, { clock, ...(after === null ? {} : { after }), requestCost: typeof source.requestCostMs === 'function' ? () => source.requestCostMs() : null });
+
+  // What the link asks its host to be measured at rest: past every cache, and counted as any request.
+  if (typeof source.askHost === 'function') link.askedBy(async ({ signal }) => {
+    const started = link.begin();
+    let bytes = null;
+    try {
+      bytes = await source.askHost({ signal, link });
+    } finally {
+      link.end(started, bytes?.length ?? null);
+    }
+    stats.bytes += bytes.length;
+    stats.requests++;
+    onTransfer?.({ bytes: stats.bytes, requests: stats.requests, ms: clock() - started });
+  });
 
   // Metadata blocks: index -> Uint8Array, in least-recently-used order.
   const blocks = new Map();
@@ -988,7 +1008,7 @@ export function createByteReader(source, { policy: overrides = null, onTransfer 
   // it holds to the end.
   if (head !== null) {
     if (!(head.bytes instanceof Uint8Array) || head.bytes.length > size || !(head.ms === null || head.ms >= 0)) {
-      throw new TypeError('A byte reader head is the bytes at the start of its file and the time they took (null: not this link\'s).');
+      throw new ContractError('byte-reader-head', 'A byte reader head is the bytes at the start of its file and the time they took (null: not this link\'s).');
     }
     const length = head.bytes.length;
     for (let index = 0; (index + 1) * blockBytes <= length || (index * blockBytes < length && length === size); index++) {
@@ -1044,12 +1064,13 @@ export function createByteReader(source, { policy: overrides = null, onTransfer 
   function read(offset, length, { signal = null, cache = false, activity = null, host = false } = {}) {
     if (!Number.isSafeInteger(offset) || offset < 0 ||
         !Number.isSafeInteger(length) || length < 0 || offset + length > size) {
-      return Promise.reject(new RangeError(
+      return Promise.reject(Object.assign(new RangeError(
         `${source.name}: cannot read ${formatCountOf(length, 'byte')} at ${offset} of a ${size}-byte file.`
-      ));
+      ), { code: 'read-outside-file' }));
     }
     if (signal?.aborted) return Promise.reject(abortReason(signal));
     if (length === 0) return Promise.resolve(new Uint8Array(0));
+    if (doubts > 0) return readAnew(offset, length, { signal, activity });
     // A read whose bytes all sit in cached blocks is answered at once --
     // metadata, and data that came in with the metadata around it.
     const cached = fromCache(offset, length) ?? fromSurplus(offset, length);
@@ -1112,6 +1133,60 @@ export function createByteReader(source, { policy: overrides = null, onTransfer 
     });
   }
 
+  /**
+   * `read` past every copy kept of the bytes, which those that arrive
+   * replace (`anew.js`): a request of its own, asked at once.
+   */
+  async function readAnew(offset, length, { signal = null, activity = null } = {}) {
+    activity?.planned(length);
+    let arrived = 0;
+    try {
+      const bytes = await source.readAnew(offset, length, {
+        signal,
+        link,
+        keepInMemory: activity?.readOnce !== true,
+        onWait: wait => activity?.waiting(wait),
+        onBytes: count => {
+          arrived += count;
+          activity?.fetched(count, 0);
+        },
+      });
+      activity?.fetched(length - arrived, 1);
+      stats.bytes += length;
+      stats.requests++;
+      letGoOf(offset, offset + length);
+      return bytes;
+    } catch (error) {
+      activity?.fetched(-arrived, 0);
+      activity?.planned(-length);
+      throw error;
+    }
+  }
+
+  /** The reads that doubt every copy kept of the file, running now (`doubtCopies`). */
+  let doubts = 0;
+
+  /** Let go of what is held in memory of `[start, end)`. */
+  function letGoOf(start, end) {
+    for (let index = Math.floor(start / blockBytes); index * blockBytes < end; index++) {
+      cachedBytes -= blocks.get(index)?.length ?? 0;
+      blocks.delete(index);
+    }
+    for (const [at, entry] of [...surplus]) {
+      if (at >= end || at + entry.bytes.length <= start) continue;
+      surplus.delete(at);
+      surplusBytes -= entry.bytes.length;
+    }
+  }
+
+  /** Let go of what this reader holds in memory: its metadata blocks and its requests' surplus. */
+  function clear() {
+    blocks.clear();
+    cachedBytes = 0;
+    surplus.clear();
+    surplusBytes = 0;
+  }
+
   function cachedEnd(offset) {
     let index = Math.floor(offset / blockBytes);
     while (blocks.has(index)) index++;
@@ -1148,11 +1223,19 @@ export function createByteReader(source, { policy: overrides = null, onTransfer 
     room,
     /** Resolves once a request asked would start at once (`room`): now, or when a request ends and none waits. */
     whenRoom: () => (room() ? Promise.resolve() : new Promise(resolve => roomWaiters.push(resolve))),
-    clear() {
-      blocks.clear();
-      cachedBytes = 0;
-      surplus.clear();
-      surplusBytes = 0;
+    clear,
+    /** `read` again from the file's host (`ByteSource.readAnew`); null for a file of this computer, whose bytes are its own. */
+    readAnew: source.readAnew === undefined ? null : readAnew,
+    /** Until the function returned is called, reads go past every copy kept of the file, which what arrives replaces (`anew.js`). */
+    doubtCopies() {
+      if (source.readAnew === undefined) return () => {};
+      doubts++;
+      return () => { doubts--; };
+    },
+    /** What was read of the file broke its format: every copy kept of it is let go of, here and by its source. */
+    letGoOfCopies() {
+      clear();
+      return source.letGoOfCopies?.();
     },
     /** The bytes this reader holds: its metadata blocks and its requests' surplus (with what running reads hold). */
     heldBytes: () => cachedBytes + surplusBytes,
@@ -1205,7 +1288,7 @@ let realmIdleAfter = null;
  * @param {((ms: number, callback: () => void) => () => void)|null} [after]
  */
 export function holdReaderIdle(after = null) {
-  if (after !== null && typeof after !== 'function') throw new TypeError('after is a function or null.');
+  if (after !== null && typeof after !== 'function') throw new ContractError('byte-reader-after', 'after is a function or null.');
   realmIdleAfter = after;
 }
 
@@ -1224,7 +1307,7 @@ let holdBudget = null;
  * @param {{holdBytes?: (() => number)|null}} options
  */
 export function configureByteReaders({ holdBytes = null } = {}) {
-  if (holdBytes !== null && typeof holdBytes !== 'function') throw new TypeError('holdBytes is a function or null.');
+  if (holdBytes !== null && typeof holdBytes !== 'function') throw new ContractError('byte-reader-hold-bytes', 'holdBytes is a function or null.');
   holdBudget = holdBytes;
 }
 

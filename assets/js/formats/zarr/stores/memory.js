@@ -40,6 +40,7 @@ export function memoryStore(entries, { name = 'memory' } = {}) {
         ? bytes.subarray(Math.max(0, bytes.length - range.suffix))
         : bytes.subarray(range.offset, range.offset + range.length)));
     },
+    fileSize: async key => map.get(key)?.length ?? null,
     storedSize: key => map.get(key)?.length ?? 0,
     list: () => [...map.keys()],
     stats: () => ({ ...stats }),

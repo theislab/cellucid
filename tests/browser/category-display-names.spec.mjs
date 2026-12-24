@@ -17,6 +17,7 @@ import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { act } from './helpers/compute-rows.mjs';
+import { newFieldFrom } from './helpers/new-field.mjs';
 import { EMPTY_CATEGORY_NAME, BLANK_CATEGORY_NAME } from '../../assets/js/app/actions/targets/names.js';
 
 const fixturePath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'integer-identifiers.h5ad');
@@ -74,12 +75,33 @@ test('a category with no name is (empty) or (blank) in the legend, the hover car
   });
 
   await test.step('the Group categories dialog', async () => {
-    await page.locator('#group-categorical-field').click();
+    await newFieldFrom(page, 'categorical', 'Group categories');
     const dialog = page.locator('#group-categories-dialog');
     await expect(dialog.locator('.group-categories-category')).toHaveText(SHOWN);
     await expect(dialog.getByRole('combobox', { name: `The group ${EMPTY_CATEGORY_NAME} joins` })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
+  });
+
+  await test.step('what cannot be made of the field now stays in the menu, off, with why', async () => {
+    const cellType = { source: 'obs', key: 'cell_type' };
+    expect(await act(page, 'field.delete', { field: cellType })).not.toHaveProperty('refused');
+    const button = page.locator('#new-field-from-categorical');
+    await button.focus();
+    await page.keyboard.press('Enter');
+    const combine = page.getByRole('menuitem', { name: /^Combine/ });
+    await expect(combine).toHaveAttribute('aria-disabled', 'true');
+    await expect(combine).toContainText('There is no other categorical field');
+    await expect(page.getByRole('menuitem', { name: /^Duplicate/ })).toBeFocused();
+    // The keys reach it, and choosing it does nothing.
+    await page.keyboard.press('c');
+    await expect(combine).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('menu')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(button).toBeFocused();
+    await expect(page.locator('dialog[open]')).toHaveCount(0);
+    expect(await act(page, 'field.restore', { field: cellType })).not.toHaveProperty('refused');
   });
 
   await test.step('a highlight of a category', async () => {

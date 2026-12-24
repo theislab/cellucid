@@ -1,16 +1,20 @@
 /**
  * @fileoverview The history's preferences in this browser (History settings):
  * what is recorded, what is kept, and how the person is
- * named. Every switch is on by default; the name is unset.
+ * named. Every switch is on by default but `recordLayout`; the name is unset.
  *
  * - `recordCamera`, `recordLayout`: the two detail switches. Off, changes of
  *   that domain (`camera`: each view's camera and the navigation mode;
  *   `layout`: panels, windows, the sidebar and the theme) make no step and
  *   the history never moves it; steps still hold its value
  *   (`offDomainsOf`, the history's `offDomains`). Nothing else can be
- *   switched off: everything else is the analysis.
- * - `recordNewDatasets`: a newly opened dataset's first tracker records
- *   (off: it starts paused, `recordNewTrackers`).
+ *   switched off: everything else is the analysis. `recordLayout` is off by
+ *   default: opening a section or moving a window is how a person finds
+ *   their way, not what they did, and as steps they would stand between
+ *   Ctrl+Z and the change it is pressed to take back; a session and every
+ *   step still keep the layout.
+ * - `recordNewDatasets`: a newly opened dataset's first history records
+ *   (off: it starts paused, `recordNewHistories`).
  * - `askWhilePaused`: going back while paused asks to keep what changed as
  *   one step first (Keep, Discard, Cancel).
  * - `personName`: the person's name in the histories they share (`By.person`);
@@ -35,17 +39,18 @@
  * @module app/history/history-settings
  */
 
-import { webStorage } from '../../utils/web-storage.js';
+import { onKeptElsewhere, webStorage } from '../../utils/web-storage.js';
 import { createListenerSet } from '../../utils/listener-set.js';
+import { ContractError } from '../../utils/errors.js';
 
 const STORAGE_KEY = 'cellucid:history-settings';
 
 /** Every setting, its label and its default. */
 export const HISTORY_SETTINGS = Object.freeze({
   recordCamera: Object.freeze({ label: 'Camera moves', kind: 'boolean', default: true }),
-  recordLayout: Object.freeze({ label: 'Panels, windows and theme', kind: 'boolean', default: true }),
-  recordNewDatasets: Object.freeze({ label: 'Record history for new datasets', kind: 'boolean', default: true }),
-  askWhilePaused: Object.freeze({ label: 'Ask before going back while paused', kind: 'boolean', default: true }),
+  recordLayout: Object.freeze({ label: 'Panels and theme', kind: 'boolean', default: false }),
+  recordNewDatasets: Object.freeze({ label: 'New datasets', kind: 'boolean', default: true }),
+  askWhilePaused: Object.freeze({ label: 'Ask before going back', kind: 'boolean', default: true }),
   personName: Object.freeze({ label: 'Your name in shared histories', kind: 'name', default: null }),
   autosave: Object.freeze({ label: 'Autosave in this browser', kind: 'boolean', default: true }),
   reportPictures: Object.freeze({ label: 'Pictures of the steps chosen', kind: 'boolean', default: true }),
@@ -116,15 +121,15 @@ export function historySettings(storage = webStorage('localStorage')) {
  * @param {Storage|null|undefined} [storage]
  */
 export function setHistorySetting(key, value, storage = webStorage('localStorage')) {
-  if (!Object.hasOwn(HISTORY_SETTINGS, key)) throw new RangeError(`There is no history setting "${key}"`);
+  if (!Object.hasOwn(HISTORY_SETTINGS, key)) throw Object.assign(new RangeError(`There is no history setting "${key}"`), { code: 'history-setting-unknown' });
   const setting = HISTORY_SETTINGS[key];
-  if (setting.kind === 'boolean' && typeof value !== 'boolean') throw new TypeError(`The history setting "${key}" is on or off`);
-  if (setting.kind === 'name' && value !== null && typeof value !== 'string') throw new TypeError(`The history setting "${key}" is a name or nothing`);
+  if (setting.kind === 'boolean' && typeof value !== 'boolean') throw new ContractError('history-setting-on-off', `The history setting "${key}" is on or off`);
+  if (setting.kind === 'name' && value !== null && typeof value !== 'string') throw new ContractError('history-setting-name', `The history setting "${key}" is a name or nothing`);
   value = valueOf(setting, value);
   const next = { ...read(storage), [key]: value };
   delete unkept[key];
   try {
-    if (storage === null || storage === undefined) throw new Error('This browser keeps nothing for this site.');
+    if (storage === null || storage === undefined) throw Object.assign(new Error('This browser keeps nothing for this site.'), { code: 'history-settings-storage' });
     storage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch {
     // A browser that keeps no localStorage keeps the setting for this page only.
@@ -134,12 +139,21 @@ export function setHistorySetting(key, value, storage = webStorage('localStorage
   listeners.notify(settings);
 }
 
+/** Whether this page hears the changes other tabs make (from the first listener on). */
+let hearing = false;
+
 /**
- * Hear every change of a setting in this page. Returns what stops it.
+ * Hear every change of a setting, made in this page or in another tab: one
+ * choice holds for the browser, so what a tab shows and keeps follows it.
+ * Returns what stops it.
  *
  * @param {(settings: ReturnType<typeof historySettings>) => void} listener
  * @returns {() => void}
  */
 export function onHistorySettingsChange(listener) {
+  if (!hearing) {
+    hearing = true;
+    onKeptElsewhere(STORAGE_KEY, () => listeners.notify(historySettings()));
+  }
   return listeners.add(listener);
 }

@@ -16,6 +16,7 @@ import { openDatasetStore } from '../assets/js/data/anndata/open.js';
 import { corpusFolder } from './helpers/zarr-corpus.mjs';
 import { array, group, zarrEntries } from './helpers/anndata-store.mjs';
 import { virtualTime } from './helpers/virtual-time.mjs';
+import { wholeBytes } from '../assets/js/formats/io/whole-bytes.js';
 
 /** A folder whose every file read is recorded (path, start, end). */
 function recordedFolder(files) {
@@ -23,7 +24,7 @@ function recordedFolder(files) {
   const byFile = new Map([...files].map(([key, file]) => [file, key]));
   const readBlob = blob => {
     reads.push(byFile.get(blob) ?? '(part of a file)');
-    return blob.arrayBuffer();
+    return wholeBytes(blob);
   };
   return { reads, readBlob };
 }
@@ -224,7 +225,7 @@ function shardedFolder(n, inner) {
 test('the inner chunks of a shard reads need are read as one slice per run of neighbours within a read\'s cost', async () => {
   const { files, values } = shardedFolder(64, 8);
   const sizes = [];
-  const root = await openZarr(directoryStore(files, { readBlob: blob => { sizes.push(blob.size); return blob.arrayBuffer(); } }));
+  const root = await openZarr(directoryStore(files, { readBlob: blob => { sizes.push(blob.size); return wholeBytes(blob); } }));
   sizes.length = 0;
   assert.deepEqual(await root.get('a').read(), values);
   // The index (8 entries of 16 bytes), then all eight inner chunks in one slice.
@@ -234,7 +235,7 @@ test('the inner chunks of a shard reads need are read as one slice per run of ne
   // a local file's link, they are one slice; on a link that prices a read
   // below that gap, two.
   for (const [link, slices] of [[undefined, [256]], [{ begin: () => 0, end: () => {}, mergeGapBytes: 64 }, [64, 64]]]) {
-    const again = await openZarr(directoryStore(files, { link, readBlob: blob => { sizes.push(blob.size); return blob.arrayBuffer(); } }));
+    const again = await openZarr(directoryStore(files, { link, readBlob: blob => { sizes.push(blob.size); return wholeBytes(blob); } }));
     const array = again.get('a');
     sizes.length = 0;
     const [head, tail] = await Promise.all([array.read([[0, 16]]), array.read([[48, 64]])]);
@@ -258,7 +259,7 @@ test('a picked folder: the few entries of many genes in one uncompressed chunk f
   // and the chunk is then rightly read whole.
   const { LOCAL_POLICY } = await import('../assets/js/formats/io/byte-source.js');
   const link = { begin: () => 0, end: () => {}, mergeGapBytes: LOCAL_POLICY.mergeGapBytes };
-  const store = directoryStore(files, { link, readBlob: blob => { slices.push(blob.size); return blob.arrayBuffer(); } });
+  const store = directoryStore(files, { link, readBlob: blob => { slices.push(blob.size); return wholeBytes(blob); } });
   const root = await openZarr(store, { decodedChunkCacheBytes: 0 });
   const x = root.get('x');
   slices.length = 0;
@@ -385,6 +386,45 @@ test('a kept copy\'s chunks are read as many at once as hold the bound between t
   assert.equal(seen.reads, 16, 'sixteen small reads at a time');
 });
 
+test('a file that is no array is read by its ranges, from entries held and from a kept copy alike', async () => {
+  const { mappedStore, memoryStore, openZarr } = await import('../assets/js/formats/zarr/index.js');
+  const bytes = Uint8Array.from({ length: 40 }, (_, at) => at);
+  const root = new TextEncoder().encode('{"zarr_format":2}');
+  const blob = { read: async (offset, length) => bytes.slice(offset, offset + length) };
+  for (const [kind, store] of Object.entries({
+    held: memoryStore(new Map([['.zgroup', root], ['shapes/table.parquet', bytes.subarray(8, 28)]])),
+    kept: mappedStore(new Map([['.zgroup', { bytes: root }], ['shapes/table.parquet', { blob: 'data', offset: 8, length: 20 }]]), { data: blob }),
+  })) {
+    const opened = await openZarr(store);
+    const file = await opened.file('shapes/table.parquet');
+    assert.equal(file.size, 20, kind);
+    assert.deepEqual([...await file.read(16, 4)], [24, 25, 26, 27], kind);
+    assert.equal(await opened.file('shapes/none.parquet'), null, kind);
+    opened.close();
+  }
+});
+
+test('a mapped store counts what it reads of a file on this computer, and leaves a link\'s bytes to the link\'s own reader', async () => {
+  const { mappedStore } = await import('../assets/js/formats/zarr/stores/mapped.js');
+  const { ReadActivity } = await import('../assets/js/formats/io/activity.js');
+  const { LinkMeter } = await import('../assets/js/formats/io/link.js');
+  const { LOCAL_POLICY } = await import('../assets/js/formats/io/byte-source.js');
+  const local = { read: async (offset, length) => new Uint8Array(length) };
+  // As a file reader over a link: it counts each range it fetches (`formats/io/file-reader.js`).
+  const linked = {
+    link: new LinkMeter(LOCAL_POLICY),
+    async read(offset, length, { activity }) {
+      activity.fetched(length, 1);
+      return new Uint8Array(length);
+    },
+  };
+  for (const blob of [local, linked]) {
+    const activity = new ReadActivity({ kind: 'genes', label: 'one chunk' });
+    await mappedStore(new Map([['x/0', { blob: 'x', offset: 0, length: 4096 }]]), { x: blob }).get('x/0', { activity });
+    assert.equal(activity.snapshot().bytesFetched, 4096, blob === local ? 'a file on this computer' : 'a link');
+  }
+});
+
 test('the limiter queues tens of thousands of tasks in linear time', async () => {
   // Choosing the next task looks at each waiting activity, not each task: a
   // pass over every waiting task per start would make tens of thousands of
@@ -414,7 +454,7 @@ test('the limiter queues tens of thousands of tasks in linear time', async () =>
 test('a merged slice is never longer than the store\'s merged-read size', async () => {
   const { files, values } = shardedFolder(64, 8);
   const sizes = [];
-  const root = await openZarr(directoryStore(files, { maxReadBytes: 64, readBlob: blob => { sizes.push(blob.size); return blob.arrayBuffer(); } }));
+  const root = await openZarr(directoryStore(files, { maxReadBytes: 64, readBlob: blob => { sizes.push(blob.size); return wholeBytes(blob); } }));
   sizes.length = 0;
   assert.deepEqual(await root.get('a').read(), values);
   // The index, then eight inner chunks of 32 bytes in slices of two.

@@ -2,7 +2,7 @@
  * @fileoverview Compare two steps: what differs between the state after one
  * step and after another, part by part (the history's read `history.diff`:
  * the owners of the state describe their own values), for any two steps of
- * the tracker shown, on any branch. Each step is listed once, under its own
+ * the history shown, on any branch. Each step is listed once, under its own
  * branch, by its number (no number twice, every option names its branch).
  *
  * @module ui/modules/state/diff-dialog
@@ -10,7 +10,7 @@
 
 import { reportHistoryFailure } from './shared.js';
 import { pathTo } from './history-source.js';
-import { idNumber } from '../../../history/model.js';
+import { idNumber, stepInWords } from '../../../history/model.js';
 import { domainName } from '../../../actions/domains.js';
 import { renderFactList } from '../../components/controls.js';
 import { wireAppDialog } from '../../components/app-dialog.js';
@@ -24,7 +24,7 @@ import { joinFailure, sayFailure } from '../../../../utils/errors.js';
  * @param {HTMLSelectElement} options.to
  * @param {HTMLElement} options.status
  * @param {HTMLDListElement} options.list
- * @param {() => import('./history-source.js').TrackerView|null} options.view - the tracker shown
+ * @param {() => import('./history-source.js').HistoryView|null} options.view - the history shown
  * @param {(a: string, b: string) => Promise<{common: string|null, domains: Array<{domain: string, lines: string[]}>}>} options.read -
  *   `history.diff`
  */
@@ -35,10 +35,10 @@ export function createDiffDialog({ dialog, from, to, status, list, view, read })
   let generation = 0;
 
   /** Every step once, under its own branch (branches in id order, steps in id order). */
-  function choicesOf(tracker) {
+  function choicesOf(history) {
     const out = [];
-    for (const branch of tracker.branches()) {
-      const own = branch.base === null ? pathTo(tracker, branch.tip).filter(step => step.branch === branch.id) : tracker.ownSteps(branch.id);
+    for (const branch of history.branches()) {
+      const own = branch.base === null ? pathTo(history, branch.tip).filter(step => step.branch === branch.id) : history.ownSteps(branch.id);
       for (const step of own) {
         out.push({ stepId: step.id, label: step.parent === null ? `Opening · ${step.label}` : `${idNumber(step.id)} · ${step.label}`, branch: branch.name });
       }
@@ -64,8 +64,8 @@ export function createDiffDialog({ dialog, from, to, status, list, view, read })
   }
 
   async function compute() {
-    const tracker = view();
-    if (tracker === null) return;
+    const history = view();
+    if (history === null) return;
     const run = ++generation;
     status.textContent = 'Comparing…';
     status.dataset.tone = 'muted';
@@ -73,11 +73,11 @@ export function createDiffDialog({ dialog, from, to, status, list, view, read })
     try {
       const diff = await read(from.value, to.value);
       if (run !== generation) return;
-      const branchOf = id => tracker.branch(tracker.step(id)?.branch)?.name ?? '';
+      const branchOf = id => history.branch(history.step(id)?.branch)?.name ?? '';
       const parted = diff.common === from.value || diff.common === to.value
         ? `On one line of steps (${branchOf(diff.common === from.value ? to.value : from.value)})`
-        : diff.common === null ? 'On two trackers'
-          : `“${branchOf(from.value)}” and “${branchOf(to.value)}” part after step ${idNumber(diff.common)}`;
+        : diff.common === null ? 'On two histories'
+          : `“${branchOf(from.value)}” and “${branchOf(to.value)}” part after ${stepInWords(history.step(diff.common))}`;
       if (diff.domains.length === 0) {
         status.textContent = `${parted}. Both show the same state.`;
         status.dataset.tone = 'success';
@@ -103,15 +103,15 @@ export function createDiffDialog({ dialog, from, to, status, list, view, read })
 
   return {
     /**
-     * Open on two steps of the tracker shown.
+     * Open on two steps of the history shown.
      * @param {string} fromId
      * @param {string} toId
      * @param {HTMLElement|null} [opener]
      */
     open(fromId, toId, opener = null) {
-      const tracker = view();
-      if (tracker === null) return;
-      const choices = choicesOf(tracker);
+      const history = view();
+      if (history === null) return;
+      const choices = choicesOf(history);
       fill(from, choices, fromId);
       fill(to, choices, toId);
       from.setAttribute('aria-description', `The opening and ${formatCountOf(choices.length - 1, 'step')} on ${formatCountOf(new Set(choices.map(c => c.branch)).size, 'branch', 'branches')}`);
@@ -123,12 +123,12 @@ export function createDiffDialog({ dialog, from, to, status, list, view, read })
     /** The history changed: steps listed again; a step that is gone ends the comparison. */
     refresh() {
       if (!dialog.open) return;
-      const tracker = view();
-      if (tracker === null || tracker.step(from.value) === undefined || tracker.step(to.value) === undefined) {
+      const history = view();
+      if (history === null || history.step(from.value) === undefined || history.step(to.value) === undefined) {
         app.close();
         return;
       }
-      const choices = choicesOf(tracker);
+      const choices = choicesOf(history);
       fill(from, choices, from.value);
       fill(to, choices, to.value);
       void compute();

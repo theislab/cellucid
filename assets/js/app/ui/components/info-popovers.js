@@ -12,8 +12,9 @@
  * @module ui/components/info-popovers
  */
 
-import { holdPlace } from '../../utils/dom-utils.js';
+import { holdPlace, releaseFocusFrom } from '../../utils/dom-utils.js';
 import { renderInfoTip, renderStaticInfoTips } from './info-tips.js';
+import { ContractError } from '../../../utils/errors.js';
 
 const TRIGGER_SELECTOR = 'button.info-btn[aria-controls]';
 const CLOSE_SELECTOR = '[data-info-tip-close]';
@@ -28,7 +29,7 @@ const FOCUSABLE_SELECTOR = [
 
 function requireFiniteNumber(value, label) {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
-    throw new TypeError(`${label} must be a finite number`);
+    throw new ContractError('popover-number', `${label} must be a finite number`);
   }
   return value;
 }
@@ -36,7 +37,7 @@ function requireFiniteNumber(value, label) {
 function requirePositiveNumber(value, label) {
   const number = requireFiniteNumber(value, label);
   if (number <= 0) {
-    throw new RangeError(`${label} must be greater than zero`);
+    throw Object.assign(new RangeError(`${label} must be greater than zero`), { code: 'popover-number-positive' });
   }
   return number;
 }
@@ -44,14 +45,14 @@ function requirePositiveNumber(value, label) {
 function requireNonNegativeNumber(value, label) {
   const number = requireFiniteNumber(value, label);
   if (number < 0) {
-    throw new RangeError(`${label} must be zero or greater`);
+    throw Object.assign(new RangeError(`${label} must be zero or greater`), { code: 'popover-number-not-negative' });
   }
   return number;
 }
 
 function requireRect(rect, label) {
   if (rect === null || typeof rect !== 'object') {
-    throw new TypeError(`${label} must be a rectangle object`);
+    throw new ContractError('popover-rectangle', `${label} must be a rectangle object`);
   }
   const left = requireFiniteNumber(rect.left, `${label}.left`);
   const top = requireFiniteNumber(rect.top, `${label}.top`);
@@ -60,7 +61,7 @@ function requireRect(rect, label) {
   const right = requireFiniteNumber(rect.right, `${label}.right`);
   const bottom = requireFiniteNumber(rect.bottom, `${label}.bottom`);
   if (right !== left + width || bottom !== top + height) {
-    throw new RangeError(`${label} edges must exactly match its origin and size`);
+    throw Object.assign(new RangeError(`${label} edges must exactly match its origin and size`), { code: 'popover-rectangle-edges' });
   }
   return { left, top, width, height, right, bottom };
 }
@@ -71,7 +72,7 @@ function requireExactText(value, label) {
     || value.length === 0
     || value.trim() !== value
   ) {
-    throw new TypeError(`${label} must be a non-empty exact string`);
+    throw new ContractError('popover-text', `${label} must be a non-empty exact string`);
   }
   return value;
 }
@@ -86,6 +87,7 @@ function requireExactText(value, label) {
  * @param {number} options.viewportHeight
  * @param {number} [options.margin]
  * @param {number} [options.gap]
+ * @param {'above'|'below'} [options.prefer] - The side taken where both have room
  * @returns {{left:number, top:number, placement:'above'|'below'}}
  */
 export function computeInfoPopoverPosition({
@@ -94,7 +96,8 @@ export function computeInfoPopoverPosition({
   viewportWidth,
   viewportHeight,
   margin = 8,
-  gap = 6
+  gap = 6,
+  prefer = 'below'
 }) {
   const trigger = requireRect(triggerRect, 'Information trigger rectangle');
   const popover = requireRect(popoverRect, 'Information popover rectangle');
@@ -104,20 +107,20 @@ export function computeInfoPopoverPosition({
   const disclosureGap = requireNonNegativeNumber(gap, 'Popover gap');
 
   if (edgeMargin * 2 >= width || edgeMargin * 2 >= height) {
-    throw new RangeError('Viewport margin must leave positive usable space');
+    throw Object.assign(new RangeError('Viewport margin must leave positive usable space'), { code: 'popover-margin' });
   }
   if (popover.width > width - edgeMargin * 2) {
-    throw new RangeError('Information popover width must fit inside the viewport margin');
+    throw Object.assign(new RangeError('Information popover width must fit inside the viewport margin'), { code: 'popover-width' });
   }
   if (popover.height > height - edgeMargin * 2) {
-    throw new RangeError('Information popover height must fit inside the viewport margin');
+    throw Object.assign(new RangeError('Information popover height must fit inside the viewport margin'), { code: 'popover-height' });
   }
 
   const belowTop = trigger.bottom + disclosureGap;
   const aboveTop = trigger.top - disclosureGap - popover.height;
   const fitsBelow = belowTop + popover.height <= height - edgeMargin;
   const fitsAbove = aboveTop >= edgeMargin;
-  const placement = fitsBelow || !fitsAbove ? 'below' : 'above';
+  const placement = fitsBelow && fitsAbove ? prefer : fitsBelow || !fitsAbove ? 'below' : 'above';
   const proposedTop = placement === 'below' ? belowTop : aboveTop;
   const top = Math.max(
     edgeMargin,
@@ -141,7 +144,7 @@ function requireDocument(root) {
     || !root.body
     || !root.documentElement
   ) {
-    throw new TypeError('Information popovers require a complete Document');
+    throw new ContractError('popover-document', 'Information popovers require a complete Document');
   }
   return root;
 }
@@ -157,7 +160,7 @@ function requireViewport(viewport, documentRef) {
     || typeof viewport.addEventListener !== 'function'
     || typeof viewport.removeEventListener !== 'function'
   ) {
-    throw new TypeError(
+    throw new ContractError('popover-window',
       'Information popovers require the Document defaultView'
     );
   }
@@ -171,7 +174,7 @@ function requireElement(element, label, documentRef) {
     || element.nodeType !== 1
     || element.ownerDocument !== documentRef
   ) {
-    throw new TypeError(`${label} must be an Element from the owned Document`);
+    throw new ContractError('popover-element', `${label} must be an Element from the owned Document`);
   }
   return element;
 }
@@ -179,10 +182,10 @@ function requireElement(element, label, documentRef) {
 function validatePair(trigger, documentRef) {
   requireElement(trigger, 'Information trigger', documentRef);
   if (trigger.localName !== 'button' || trigger.getAttribute('type') !== 'button') {
-    throw new TypeError('Information trigger must be a type="button" element');
+    throw new ContractError('info-trigger-type', 'Information trigger must be a type="button" element');
   }
   if (!trigger.classList.contains('info-btn')) {
-    throw new TypeError('Information trigger must use the info-btn class');
+    throw new ContractError('info-trigger-class', 'Information trigger must use the info-btn class');
   }
 
   const triggerId = requireExactText(
@@ -198,15 +201,15 @@ function validatePair(trigger, documentRef) {
     'Information trigger aria-controls'
   );
   if (!/^[A-Za-z][A-Za-z0-9_:.-]*$/.test(controlsId)) {
-    throw new TypeError('Information popover id must be one exact HTML id token');
+    throw new ContractError('popover-id', 'Information popover id must be one exact HTML id token');
   }
   if (trigger.getAttribute('aria-haspopup') !== 'dialog') {
-    throw new TypeError('Information trigger aria-haspopup must equal dialog');
+    throw new ContractError('info-trigger-haspopup', 'Information trigger aria-haspopup must equal dialog');
   }
 
   const expanded = trigger.getAttribute('aria-expanded');
   if (expanded !== 'false' && expanded !== 'true') {
-    throw new TypeError(
+    throw new ContractError('info-trigger-expanded',
       'Information trigger aria-expanded must equal false or true'
     );
   }
@@ -214,21 +217,21 @@ function validatePair(trigger, documentRef) {
   const popover = documentRef.getElementById(controlsId);
   requireElement(popover, 'Information popover', documentRef);
   if (!popover.classList.contains('info-tooltip')) {
-    throw new TypeError('Information popover must use the info-tooltip class');
+    throw new ContractError('popover-class', 'Information popover must use the info-tooltip class');
   }
   if (popover.getAttribute('role') !== 'dialog') {
-    throw new TypeError('Information popover role must equal dialog');
+    throw new ContractError('popover-role', 'Information popover role must equal dialog');
   }
   if (popover.getAttribute('aria-labelledby') !== triggerId) {
-    throw new TypeError(
+    throw new ContractError('popover-labelledby',
       'Information popover aria-labelledby must reference its trigger'
     );
   }
   if (popover.getAttribute('tabindex') !== '-1') {
-    throw new TypeError('Information popover tabindex must equal -1');
+    throw new ContractError('popover-tabindex', 'Information popover tabindex must equal -1');
   }
   if ((expanded === 'false') !== popover.hidden) {
-    throw new TypeError(
+    throw new ContractError('popover-visibility-differs',
       'Information trigger expansion and popover visibility must agree'
     );
   }
@@ -269,6 +272,29 @@ function nextSequentialFocusTarget(documentRef, viewport, trigger, excludedPopov
   return null;
 }
 
+/** The controller of each document, for an owner of tips that did not start it (`closeInfoPopoversWithin`). */
+const controllers = new WeakMap();
+
+/**
+ * Close the open tip of an (i) inside `owner`, which is about to leave the
+ * page (a card dismissed).
+ *
+ * @param {Element} owner
+ */
+export function closeInfoPopoversWithin(owner) {
+  controllers.get(owner.ownerDocument)?.closeWithin(owner);
+}
+
+/**
+ * Put the open tip beside its (i) again, which its owner moved without a
+ * scroll or a window resize (a stack of cards that grew or closed up).
+ *
+ * @param {Document} documentRef
+ */
+export function placeInfoPopover(documentRef) {
+  controllers.get(documentRef)?.place();
+}
+
 /**
  * Initialize the shared information-popover controller.
  *
@@ -280,10 +306,15 @@ export function initInfoPopovers({ root }) {
   let active = null;
   let positionFrame = null;
   let destroyed = false;
+  // A tip whose live lines change while it is open changes its size; placed
+  // above its (i), it would grow over it.
+  const sizes = typeof viewport.ResizeObserver === 'function'
+    ? new viewport.ResizeObserver(() => schedulePosition())
+    : null;
 
   function configurePair(trigger, popover, { id, label, tip }) {
     if (destroyed) {
-      throw new Error('Information popover controller is destroyed');
+      throw Object.assign(new Error('Information popover controller is destroyed'), { code: 'popovers-destroyed' });
     }
     requireElement(trigger, 'Information trigger', documentRef);
     requireElement(popover, 'Information popover', documentRef);
@@ -293,11 +324,11 @@ export function initInfoPopovers({ root }) {
       'Information trigger accessible label'
     );
     if (!/^[A-Za-z][A-Za-z0-9_:.-]*$/.test(popoverId)) {
-      throw new TypeError('Information popover id must be one exact HTML id token');
+      throw new ContractError('popover-id', 'Information popover id must be one exact HTML id token');
     }
     const existing = documentRef.getElementById(popoverId);
     if (existing !== null && existing !== popover) {
-      throw new Error(`Duplicate information popover id: ${popoverId}`);
+      throw Object.assign(new Error(`Duplicate information popover id: ${popoverId}`), { code: 'popover-id-twice' });
     }
 
     renderInfoTip(popover, tip);
@@ -313,12 +344,12 @@ export function initInfoPopovers({ root }) {
     popover.setAttribute('tabindex', '-1');
     popover.hidden = true;
     if (trigger.localName !== 'button' || !trigger.classList.contains('info-btn')) {
-      throw new TypeError(
+      throw new ContractError('info-trigger-class',
         'Configured information trigger must be an info-btn button'
       );
     }
     if (!popover.classList.contains('info-tooltip')) {
-      throw new TypeError(
+      throw new ContractError('popover-class',
         'Configured information popover must use the info-tooltip class'
       );
     }
@@ -345,6 +376,7 @@ export function initInfoPopovers({ root }) {
 
     const entry = active;
     active = null;
+    sizes?.unobserve(entry.popover);
     entry.trigger.setAttribute('aria-expanded', 'false');
     entry.popover.hidden = true;
     entry.popover.style.removeProperty('left');
@@ -356,6 +388,9 @@ export function initInfoPopovers({ root }) {
     if (returnFocus && entry.trigger.isConnected) {
       entry.trigger.focus({ preventScroll: true });
     }
+    // Focus never stays in a hidden tip (one closed with its panel's redraw,
+    // or with nowhere to go back to).
+    releaseFocusFrom(entry.popover);
   }
 
   function closeWithin(owner) {
@@ -391,13 +426,13 @@ export function initInfoPopovers({ root }) {
 
   function open(trigger) {
     if (destroyed) {
-      throw new Error('Information popover controller is destroyed');
+      throw Object.assign(new Error('Information popover controller is destroyed'), { code: 'popovers-destroyed' });
     }
     const pair = validatePair(trigger, documentRef);
     if (active !== null) close();
 
     if (!isSequentiallyFocusable(pair.trigger, viewport)) {
-      throw new Error('Information trigger must be sequentially focusable');
+      throw Object.assign(new Error('Information trigger must be sequentially focusable'), { code: 'info-trigger-focusable' });
     }
 
     active = {
@@ -415,6 +450,7 @@ export function initInfoPopovers({ root }) {
     positionActive();
     pair.popover.style.removeProperty('visibility');
     schedulePosition();
+    sizes?.observe(pair.popover);
     pair.popover.focus({ preventScroll: true });
   }
 
@@ -506,6 +542,8 @@ export function initInfoPopovers({ root }) {
     if (destroyed) return;
     destroyed = true;
     close();
+    sizes?.disconnect();
+    if (controllers.get(documentRef) === controller) controllers.delete(documentRef);
     documentRef.removeEventListener('click', onClick);
     documentRef.removeEventListener('focusin', onFocusIn);
     documentRef.removeEventListener('keydown', onKeyDown, true);
@@ -531,10 +569,13 @@ export function initInfoPopovers({ root }) {
   });
   viewport.addEventListener('pagehide', onPageHide);
 
-  return Object.freeze({
+  const controller = Object.freeze({
     close,
     closeWithin,
     configurePair,
-    destroy
+    destroy,
+    place: schedulePosition
   });
+  controllers.set(documentRef, controller);
+  return controller;
 }

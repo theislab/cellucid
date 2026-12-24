@@ -8,14 +8,20 @@
  * @module analysis/ui/analysis-types/factories
  */
 
+import { createCommunicationUI } from './communication-ui.js';
+import { createGenomeHeatmapUI } from './genome-heatmap-ui.js';
+import { createCompareResultsUI } from './compare-results-ui.js';
 import { createCompositionUI } from './composition-ui.js';
 import { createCorrelationAnalysisUI } from './correlation-analysis-ui.js';
 import { createDEAnalysisUI } from './de-analysis-ui.js';
 import { createDetailedAnalysisUI } from './detailed-analysis-ui.js';
 import { createDotplotUI } from './dotplot-ui.js';
+import { createEnrichmentUI } from './enrichment-ui.js';
 import { createGeneSignatureUI } from './gene-signature-ui.js';
 import { createGenesPanelUI } from './genes-panel-ui.js';
 import { createQuickInsights } from './quick-insights-ui.js';
+import { createSamplesUI } from './samples-ui.js';
+import { createClonesUI } from './clones-ui.js';
 
 /**
  * @typedef {(options: object) => object} AnalysisFactory - Makes an analysis's UI; `options.container` is where it draws
@@ -25,9 +31,15 @@ import { createQuickInsights } from './quick-insights-ui.js';
 export const ANALYSIS_FACTORIES = new Map(/** @type {Array<[string, AnalysisFactory]>} */ ([
   ['genesPanel', createGenesPanelUI],
   ['differential', createDEAnalysisUI],
+  ['enrichment', createEnrichmentUI],
+  ['compare', createCompareResultsUI],
   ['dotplot', createDotplotUI],
   ['signature', createGeneSignatureUI],
+  ['samples', createSamplesUI],
+  ['clones', createClonesUI],
   ['composition', createCompositionUI],
+  ['communication', createCommunicationUI],
+  ['genomeHeatmap', createGenomeHeatmapUI],
   ['simple', createQuickInsights],
   ['detailed', createDetailedAnalysisUI],
   ['correlation', createCorrelationAnalysisUI],
@@ -44,7 +56,7 @@ export const ANALYSIS_FACTORIES = new Map(/** @type {Array<[string, AnalysisFact
 export function analysisFactoryOf(mode) {
   const factory = ANALYSIS_FACTORIES.get(mode.id);
   if (typeof factory !== 'function') {
-    throw new Error(`The analysis "${mode.id}" (${mode.title}) has no UI factory: add it to analysis/ui/analysis-types/factories.js`);
+    throw Object.assign(new Error(`The analysis "${mode.id}" (${mode.title}) has no UI factory: add it to analysis/ui/analysis-types/factories.js`), { code: 'analysis-ui-factory-missing' });
   }
   return factory;
 }

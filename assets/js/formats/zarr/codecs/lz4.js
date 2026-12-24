@@ -19,14 +19,14 @@ import { decoderFor } from '../../io/decoder-choice.js';
 import { lz4DecodeBlockInto, numcodecsLz4Decode as numcodecsLz4InJavaScript } from './javascript/lz4.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 
-function corrupt(detail) {
-  return new ZarrFormatError(`LZ4 data is corrupt: ${detail}.`);
+function corrupt(code, detail) {
+  return new ZarrFormatError(code, `LZ4 data is corrupt: ${detail}.`);
 }
 
 /** The codec error of an LZ4 decode, as the Zarr error it is. */
 function asFormatError(error) {
   if (!(error instanceof WasmCodecError)) return error;
-  return corrupt(`a block does not decode to its size (${error.code})`);
+  return corrupt('lz4-block-size', `a block does not decode to its size (${error.reason})`);
 }
 
 /**
@@ -46,7 +46,7 @@ export async function lz4DecodeBlocks(input, segments, total, choices = null) {
     const output = new Uint8Array(total);
     for (const { at, stored, start, size } of segments) {
       if (at < 0 || stored < 0 || at + stored > input.length || start < 0 || size < 0 || start + size > total) {
-        throw corrupt('a block does not decode to its size (a block lies outside its buffers)');
+        throw corrupt('lz4-block-size', 'a block does not decode to its size (a block lies outside its buffers)');
       }
       if (stored === size) output.set(input.subarray(at, at + stored), start);
       else lz4DecodeBlockInto(input.subarray(at, at + stored), output, start, start + size);
@@ -71,13 +71,13 @@ export async function lz4DecodeBlocks(input, segments, total, choices = null) {
  * @returns {Promise<Uint8Array>}
  */
 export async function numcodecsLz4Decode(input, expectedSize, choices = null) {
-  if (input.length < 4) throw corrupt('the size header is truncated');
+  if (input.length < 4) throw corrupt('lz4-size-header-truncated', 'the size header is truncated');
   const size = (input[0] | (input[1] << 8) | (input[2] << 16) | (input[3] << 24)) >>> 0;
   if (expectedSize !== null && size !== expectedSize) {
-    throw corrupt(`it declares ${formatCountOf(size, 'byte')}, not the ${expectedSize} expected`);
+    throw corrupt('lz4-declared-size', `it declares ${formatCountOf(size, 'byte')}, not the ${expectedSize} expected`);
   }
   // LZ4 expands at most 255:1 (a 255-byte length extension per byte).
-  if (size > (input.length - 4) * 255 + 16) throw corrupt(`it declares more bytes than LZ4 can encode in ${input.length}`);
+  if (size > (input.length - 4) * 255 + 16) throw corrupt('lz4-declared-size-impossible', `it declares more bytes than LZ4 can encode in ${input.length}`);
   if (size === 0) return new Uint8Array(0);
   if (decoderFor('lz4', size, choices) === 'js') return numcodecsLz4InJavaScript(input, expectedSize);
   const codecs = await wasmCodecs();

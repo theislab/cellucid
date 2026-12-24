@@ -3,6 +3,8 @@
  * `handoff.js`): what a computation made is kept in this browser and read
  * like stored data from then on.
  *
+ * - a data frame is kept column after column in blocks, so one column of
+ *   hundreds is read without the others;
  * - every kind of element, in every slot the store keeps, is stored and
  *   read again as it was given, by a later visit too, and an element read
  *   whole and stored again has the same digest;
@@ -17,8 +19,10 @@
  * - a write the browser refuses makes room and is made once more; refused
  *   again, the result is kept in memory for the tab; a realm without
  *   storage keeps every result that way;
- * - a damaged page, a shortened file and a result written by other code
+ * - a damaged page, a shortened file and a result laid out by other code
  *   are never read: the result is forgotten and made again;
+ * - the values of one result by two versions of a method are kept beside
+ *   each other, and a run is answered only by those of the code it asks for;
  * - the results of a file without a version go with the opening that made
  *   them;
  * - whether a result is kept is one read of the catalog; a store's first
@@ -42,7 +46,7 @@ import { MessageChannel } from 'node:worker_threads';
 
 import { createAnnDataReaderHandler } from '../assets/js/data/anndata-reader-worker.js';
 import { keptCatalog } from '../assets/js/data/kept/catalog.js';
-import { COMPUTED_DIRECTORY, specOfRead } from '../assets/js/data/kept/computed-format.js';
+import { COMPUTED_DIRECTORY, sharingArrays, specOfRead } from '../assets/js/data/kept/computed-format.js';
 import { ELEMENT_FORMS, ELEMENT_SLOT_NAMES } from '../assets/js/data/anndata/element-slots.js';
 import { memoryReport } from '../assets/js/data/memory-budget.js';
 import { listComputedResults, removeComputedResults } from '../assets/js/data/kept/computed-results.js';
@@ -54,6 +58,7 @@ import { canonicalJson } from '../assets/js/data/anndata/transcode/kept-format.j
 import { KEPT_CODE_FINGERPRINTS } from '../assets/js/data/anndata/transcode/kept-code-fingerprints.js';
 import { KeptCopyDamage } from '../assets/js/formats/io/page-checks.js';
 import { heldRows, openSender, receiveArray, rowsSource } from '../assets/js/numerics/engine/handoff.js';
+import { resultCode } from '../assets/js/data/kept/result-code.js';
 import { sha256Hex } from '../assets/js/utils/sha256.js';
 import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
 import { assertSameRun } from './helpers/compare-program.mjs';
@@ -62,6 +67,7 @@ import { TOY_ROWS_IN, TOY_ROWS_OUT, toyRowsCut } from './helpers/toy-programs.mj
 import { runInline } from '../assets/js/numerics/engine/inline.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
 import { countingStorage } from './helpers/storage-calls.mjs';
+import { readsStream } from './helpers/stream-reading.mjs';
 import { until } from './helpers/until.mjs';
 
 /** A file whose identity names its version (kept for later visits), and one whose does not. */
@@ -95,10 +101,13 @@ function storage(t, options) {
   return { disk, environment: disk.environment, catalog: keptCatalog(disk.environment), open, files };
 }
 
-/** Store one result of `elements` and finish it. */
-async function make(store, recipe, elements, { made = { ms: 40 } } = {}) {
+/** The code behind the values stored here, whichever method a recipe names (a store reads no method in it). */
+const CODE = resultCode('leiden');
+
+/** Store one result of `elements`, by `code`, and finish it. */
+async function make(store, recipe, elements, { made = { ms: 40 }, code = CODE } = {}) {
   const id = await idOf(recipe);
-  const claim = await store.claim(id);
+  const claim = await store.claim(id, code);
   assert.ok('write' in claim, 'the result is not kept yet: it is written');
   const stored = [];
   for (const element of elements) stored.push(await store.put(claim.write, element));
@@ -121,6 +130,33 @@ function ported(values, type, row = 1, rows = 7, bound = values.length) {
   })();
   return { handoff: { type, length: bound, row, port: port2 }, sent };
 }
+
+/** Counts without their ambient RNA, after the parts they are worked out from: each cell's share, its cluster, and each gene's ratio in each. */
+const CORRECTED = [
+  { slot: 'obs', key: 'decontX_contamination', role: 'final', column: { kind: 'numbers', values: Float32Array.from({ length: 1000 }, (_, i) => (i % 50) / 100) } },
+  { slot: 'obs', key: 'decontX_clusters', role: 'final', column: { kind: 'categorical', codes: Int32Array.from({ length: 1000 }, (_, i) => i % 2), categories: ['0', '1'], ordered: false } },
+  { slot: 'varm', key: 'decontX_ratio', role: 'final', array: { values: Float32Array.of(0.5, 1, 2, 0, 1, 1), shape: [3, 2] } },
+  { slot: 'layers', key: 'decontXcounts', role: 'final', matrix: { of: { slot: 'layers', key: 'counts' }, share: 'decontX_contamination', groups: 'decontX_clusters', ratio: 'decontX_ratio' } },
+];
+
+test('a matrix made of another holds none of its values and is another one when a part it is worked out from is: its digest says theirs, and it is written after them', async t => {
+  const store = storage(t).open();
+  const digestOf = async (name, elements) => {
+    const { stored } = await make(store, recipeOf(name, { scope: { cells: null, n: 1000 } }), elements);
+    return stored.at(-1).digest;
+  };
+  const [share, groups, ratio, matrix] = CORRECTED;
+  const digest = await digestOf('one', CORRECTED);
+  assert.equal(await digestOf('the same', CORRECTED), digest);
+  const others = await Promise.all([
+    [{ ...share, column: { kind: 'numbers', values: share.column.values.map(value => value / 2) } }, groups, ratio, matrix],
+    [share, { ...groups, column: { ...groups.column, codes: groups.column.codes.map(code => 1 - code) } }, ratio, matrix],
+    [share, groups, { ...ratio, array: { ...ratio.array, values: ratio.array.values.map(value => value * 2) } }, matrix],
+    [share, groups, ratio, { ...matrix, matrix: { ...matrix.matrix, of: { slot: 'X', key: null } } }],
+  ].map((elements, at) => digestOf(`another ${at}`, elements)));
+  assert.equal(new Set([digest, ...others]).size, 5, 'its share, its groups, its ratio or what it is made of');
+  await assert.rejects(digestOf('before them', [matrix, share, groups, ratio]), { code: 'computed-matrix-order' });
+});
 
 test('every kind of element is stored, read again by a later visit as it was given, and stored again from what was read with the same digest', async t => {
   const { open, catalog } = storage(t);
@@ -157,6 +193,19 @@ test('every kind of element is stored, read again by a later visit as it was giv
     { slot: 'varm', key: 'gene_trends_Beta', role: 'final', frame: { values: Float32Array.of(0.5, NaN, 1, 2, 3, 4), shape: [3, 2], columns: ['0.0', '0.5'] } },
     { slot: 'uns', key: 'iroot', role: 'final', cell: 977 },
     { slot: 'uns', key: 'palantir_waypoints', role: 'final', cells: Int32Array.of(40, 3, 999, 512) },
+    // A matrix made of another as it is read: what it is made of, and nothing of its values.
+    ...CORRECTED,
+    // A table of rows of its own: numbers, text as codes into its texts, and the categories it is by.
+    {
+      slot: 'uns', key: 'liana_res', role: 'final', labeling: { key: 'leiden', categories: ['0', '1', '2'] },
+      table: {
+        columns: [
+          { name: 'source', kind: 'labels', codes: Int32Array.of(2, 0, 1, 0, 0) }, { name: 'target', kind: 'labels', codes: Int32Array.of(0, 0, 1, 2, 0) },
+          { name: 'ligand_complex', kind: 'text', codes: Int32Array.of(1, 1, 0, 2, 1), texts: ['CCL5', 'MIF', ''] },
+          { name: 'magnitude_rank', kind: 'numbers', values: Float64Array.of(1e-9, 0.25, NaN, 0.5, 1) }, { name: 'cells', kind: 'numbers', values: Int32Array.of(5, 4, 3, 2, 1) },
+        ],
+      },
+    },
   ];
   assert.deepEqual([...new Set(elements.map(element => element.slot))].sort(), [...ELEMENT_SLOT_NAMES].sort(), 'an element of every slot the store keeps');
   assert.deepEqual([...new Set(elements.flatMap(element => Object.keys(ELEMENT_FORMS).filter(form => form in element)))].sort(), Object.keys(ELEMENT_FORMS).sort(), 'an element of every form');
@@ -168,7 +217,7 @@ test('every kind of element is stored, read again by a later visit as it was giv
   assert.equal(record.byReference, true);
   assert.equal(record.persist, true);
   assert.equal(record.format, KEPT_CODE_FINGERPRINTS.computed);
-  assert.equal(record.code, null, 'a method without a kernel of its own has no code to be stamped with');
+  assert.equal(record.code, CODE, 'the code it was claimed by');
   assert.deepEqual(record.recipe, recipe);
   assert.equal(record.rank, 1, 'a result with a final element is not the first to go');
   assert.deepEqual(record.cost, { ms: 40 });
@@ -186,14 +235,19 @@ test('every kind of element is stored, read again by a later visit as it was giv
   assert.deepEqual(about['uns/note'], { encoding: 'dict', value: { resolution: 1, words: ['a', 'b'], covariate: null } }, 'a value that is JSON alone is said whole');
   assert.deepEqual(about['uns/paga'], { encoding: 'dict', groups: 'leiden', categories: ['0', '1', '2'] }, 'a value by a labeling says which, and its categories in order');
   assert.deepEqual(about['obsm/palantir_fate_probabilities'], { encoding: 'dataframe', dtype: '<f4', shape: [n, 3], columns: ['Alpha', 'Beta cells', 'Delta'] }, 'a frame lists its columns while its bytes are gone');
+  assert.deepEqual(about['layers/decontXcounts'].value, { of: { slot: 'layers', key: 'counts' }, share: 'decontX_contamination', groups: 'decontX_clusters', ratio: 'decontX_ratio' }, 'a matrix made of another says of which, and by what');
   assert.deepEqual(about['uns/iroot'], { encoding: 'numeric-scalar', value: 977 }, 'a cell is said whole: it is placed while its result is not here');
   assert.deepEqual(about['uns/palantir_waypoints'], { encoding: 'string-array', shape: [4] });
+  assert.deepEqual(about['uns/liana_res'], {
+    encoding: 'dataframe', shape: [5, 5], columns: ['source', 'target', 'ligand_complex', 'magnitude_rank', 'cells'], dtypes: [null, null, null, '<f8', '<i4'],
+    labels: ['source', 'target'], groups: 'leiden', categories: ['0', '1', '2'],
+  }, 'a table lists its columns, which of them name the categories it is by, and those');
   assert.deepEqual(stored.map(element => element.form), elements.map(element => Object.keys(ELEMENT_FORMS).find(form => form in element)), 'each element is listed with the form it was given as');
 
   // A later visit: another store over the same storage finds the record and reads every element.
   await first.close();
   const later = open(FILE, 'tab-2:b');
-  const found = await later.claim(id);
+  const found = await later.claim(id, CODE);
   assert.deepEqual({ ...found.record, used: 0 }, { ...record, used: 0 });
   assert.deepEqual({ ...await catalog.byPath(record.path), used: 0 }, { ...record, used: 0 });
   const opened = await later.open(id);
@@ -219,7 +273,7 @@ test('every kind of element is stored, read again by a later visit as it was giv
 
   // Each element whole, as it was given, and stored again from what was read: the same digest, so the same element.
   const again = open(OTHER_FILE, 'tab-2:b');
-  const claim = await again.claim(await idOf(recipeOf('again')));
+  const claim = await again.claim(await idOf(recipeOf('again')), CODE);
   const given = new Map(elements.map(element => [`${element.modality ?? ''}:${element.slot}/${element.key}`, element]));
   for (const element of stored) {
     const read = await later.read(id, element);
@@ -234,6 +288,10 @@ test('every kind of element is stored, read again by a later visit as it was giv
     if (form === 'frame') assert.deepEqual(spec.frame.columns, held.frame.columns, `${slot}/${key}: its columns`);
     if (form === 'cell') assert.equal(spec.cell, held.cell, `${slot}/${key}: its cell`);
     if (form === 'cells') assert.deepEqual(Array.from(spec.cells), Array.from(held.cells), `${slot}/${key}: its cells, in their order`);
+    if (form === 'table') {
+      const plain = table => table.columns.map(({ values = [], codes = [], ...column }) => ({ ...column, held: Array.from([...values, ...codes], Number) }));
+      assert.deepEqual(plain(spec.table), plain(held.table), `${slot}/${key}: its columns, in their order`);
+    }
     assert.deepEqual(spec.labeling, held.labeling, `${slot}/${key}: the labeling it is by, or none`);
     if (form === 'value' && slot === 'uns' && key === 'note') assert.deepEqual(spec.value, held.value, `${slot}/${key}: its value whole, its null leaf null`);
     const second = await again.put(claim.write, spec);
@@ -251,7 +309,7 @@ test('every kind of element is stored, read again by a later visit as it was giv
  * its entries), the blob kept with them, every document and small array of them, and its blob's page checksums.
  */
 async function storedBytes({ disk, catalog }, record) {
-  const kept = await catalog.entries(record.fileKey, record.id);
+  const kept = await catalog.entries(record.fileKey, record.id, record.code);
   const file = record.inline === true ? 0 : statSync(path.join(disk.root, record.path)).size;
   const inline = record.inline === true ? kept.inline.length : 0;
   const entries = Object.values(kept.entries).reduce((sum, entry) => sum + (entry.bytes?.length ?? 0), 0);
@@ -317,22 +375,128 @@ test('an array has one digest however it arrives and wherever its bytes are kept
   await bare.close();
 });
 
+test('a frame is kept column after column in blocks: read whole as it was given however it arrived, and one column of hundreds read alone', async t => {
+  const { open } = storage(t);
+  const [rows, width] = [9_001, 300];
+  const values = Float32Array.from({ length: rows * width }, (_, i) => Math.fround(Math.sin(i)));
+  const columns = Array.from({ length: width }, (_, i) => `TF${i}`);
+  const frameOf = (array, shape, names) => [{ slot: 'obsm', key: 'collectri_ulm', role: 'final', frame: { values: array, shape, columns: names } }];
+  const digests = [];
+  const later = open(FILE, 'tab-b:1');
+  // In hand, in pieces of whole rows, and in pieces that end inside a row, of less than one and of many (a run cuts
+  // what it hands over by its bytes: how wide a table is only the run says).
+  for (const [seed, [row, rowsAPiece]] of [[width, null], [width, 7], [width, 4096], [width, rows], [1, 211], [1, 2 ** 20]].entries()) {
+    const { handoff, sent } = rowsAPiece === null ? { handoff: values, sent: null } : ported(values, 'f32', row, rowsAPiece);
+    const { id, stored: [element] } = await make(open(), recipeOf('ulm', { seed }), frameOf(handoff, [rows, width], columns));
+    await sent;
+    digests.push(element.digest);
+    const { parts, literals } = await later.read(id, element);
+    assert.deepEqual(literals, { form: 'frame', shape: [rows, width], columns });
+    assert.ok(parts.values.every((value, i) => value === values[i]), `${rowsAPiece} × ${row} a piece: its rows`);
+    const { root } = await later.open(id);
+    const node = nodeOf(root, 'obsm', 'collectri_ulm');
+    for (const column of [0, 217, width - 1]) {
+      let bytes = 0;
+      const read = await node.read([[0, rows], [column, column + 1]], { activity: { decoded: (_, count) => { bytes += count; } } });
+      assert.ok(read.every((value, row) => value === values[row * width + column]), `column ${column}`);
+      assert.equal(bytes, rows * 4, `column ${column}: its own bytes alone are read, of ${values.byteLength}`);
+    }
+    // Rows that lie in two blocks, some columns of them.
+    const some = await node.read([[4090, 4100], [5, 8]]);
+    assert.deepEqual([...some], Array.from({ length: 30 }, (_, i) => values[(4090 + Math.floor(i / 3)) * width + 5 + (i % 3)]));
+  }
+  assert.equal(new Set(digests).size, 1, 'one digest however its rows arrived');
+  // A frame of no column (no terminal state found), and one held with its record.
+  const none = await make(open(), recipeOf('none'), frameOf(new Float32Array(0), [5, 0], []));
+  assert.deepEqual((await later.read(none.id, none.stored[0])).literals, { form: 'frame', shape: [5, 0], columns: [] });
+  const few = await make(open(), recipeOf('few'), frameOf(Int16Array.of(1, 2, 3, 4, 5, 6), [3, 2], ['a', 'b']));
+  assert.deepEqual((await later.read(few.id, few.stored[0])).parts.values, Int16Array.of(1, 2, 3, 4, 5, 6));
+});
+
+test('a table is read by its columns and rows: some columns of a run of rows, and no other page of the file', async t => {
+  const { open, disk } = storage(t);
+  const store = open();
+  const rows = 600_000;
+  const texts = Array.from({ length: 300 }, (_, at) => `L${at}`);
+  const table = {
+    columns: [
+      { name: 'source', kind: 'labels', codes: Int32Array.from({ length: rows }, (_, row) => row % 3) },
+      { name: 'ligand', kind: 'text', codes: Int32Array.from({ length: rows }, (_, row) => row % 300), texts },
+      { name: 'rank', kind: 'numbers', values: Float32Array.from({ length: rows }, (_, row) => row) },
+      { name: 'score', kind: 'numbers', values: Float32Array.from({ length: rows }, (_, row) => -row) },
+    ],
+  };
+  const element = { slot: 'uns', key: 'liana_res' };
+  const labeling = { key: 'cell_type', categories: ['T', 'B', 'NK'] };
+  const { id, record } = await make(store, recipeOf('table'), [{ ...element, role: 'final', table, labeling }]);
+  // A page no read below asks for is damaged: a read that met it would refuse.
+  const file = openSync(path.join(disk.root, record.path), 'r+');
+  writeSync(file, Uint8Array.of(255), 0, 1, 40);
+  closeSync(file);
+  const some = specOfRead({ ...element, role: 'final' }, await store.read(id, element, { columns: ['rank', 'ligand', 'source'], rows: [400_000, 400_003] }));
+  assert.deepEqual(some.table.columns.map(({ name, kind }) => [name, kind]), [['rank', 'numbers'], ['ligand', 'text'], ['source', 'labels']], 'the columns asked for, in that order');
+  assert.deepEqual(Array.from(some.table.columns[0].values), [400_000, 400_001, 400_002]);
+  assert.deepEqual(Array.from(some.table.columns[1].codes, code => some.table.columns[1].texts[code]), ['L100', 'L101', 'L102']);
+  assert.deepEqual(Array.from(some.table.columns[2].codes, code => some.labeling.categories[code]), ['B', 'NK', 'T'], 'the categories it is by come with a column of them');
+  const numbers = specOfRead({ ...element, role: 'final' }, await store.read(id, element, { columns: ['score'] }));
+  assert.equal(numbers.table.columns[0].values.length, rows, 'every row of a column where none are said');
+  assert.equal(numbers.labeling, undefined, 'numbers alone are by no labeling');
+  await assert.rejects(store.read(id, element, { columns: ['magnitude'] }), { code: 'computed-table-column-asked' });
+  await assert.rejects(store.read(id, element, { rows: [0, rows + 1] }), { code: 'computed-table-rows-asked' });
+  await assert.rejects(store.read(id, element, { columns: ['source'], rows: [0, 3] }), error => notMadeOf(error) !== null, 'the damaged page is the first of the first column');
+  const { id: other } = await make(store, recipeOf('column'), [{ slot: 'obs', key: 'x', role: 'final', column: { kind: 'numbers', values: new Float32Array(3) } }]);
+  await assert.rejects(store.read(other, { slot: 'obs', key: 'x' }, { rows: [0, 1] }), { code: 'computed-read-table-only' });
+});
+
+test('an array two elements of a result are made of crosses once and is kept once, and each reads as if it had its own', async t => {
+  const held = storage(t);
+  const cells = 9000;
+  const sparse = {
+    indptr: range(Int32Array, cells + 1, 0, 3), indices: Int32Array.from({ length: 3 * cells }, (_, edge) => (edge * 7) % cells),
+    ones: new Float32Array(3 * cells).fill(1), lengths: Float32Array.from({ length: 3 * cells }, (_, edge) => edge / 3),
+  };
+  const graphs = ({ indptr, indices, ones, lengths }) => Object.entries({ connectivities: ones, distances: lengths })
+    .map(([key, data]) => ({ slot: 'obsp', key, role: 'final', sparse: { format: 'csr', shape: [cells, cells], indptr, indices, data } }));
+  const sent = [];
+  const over = Object.fromEntries(Object.entries(sparse).map(([name, array]) => {
+    const made = ported(array, array instanceof Int32Array ? 'i32' : 'f32', 1, 4096);
+    sent.push(made.sent);
+    return [name, made.handoff];
+  }));
+  const apart = await make(held.open(FILE), recipeOf('apart'), graphs(sparse));
+  const store = held.open(FILE, 'tab-2:x');
+  const shared = await make(store, recipeOf('shared'), sharingArrays(graphs(over)));
+  await Promise.all(sent);
+  assert.deepEqual(shared.record.elements.map(({ digest, bytes }) => ({ digest, bytes })), apart.record.elements.map(({ digest, bytes }) => ({ digest, bytes })), 'each is what it would be alone');
+  assert.equal(shared.record.bytes, await storedBytes(held, shared.record));
+  assert.ok(apart.record.bytes - shared.record.bytes >= sparse.indptr.byteLength + sparse.indices.byteLength - 2 * 16384, 'the rows and columns are laid down once');
+  for (const [key, data] of [['connectivities', sparse.ones], ['distances', sparse.lengths]]) {
+    const { parts } = await store.read(shared.record.id, { slot: 'obsp', key }, { code: CODE });
+    assert.deepEqual(parts, { indptr: sparse.indptr, indices: sparse.indices, data }, key);
+  }
+
+  const claim = await store.claim(await idOf(recipeOf('nothing yet')), CODE);
+  const [, unmade] = sharingArrays(graphs({ ...sparse, indptr: { type: 'i32', length: cells + 1, row: 1, port: new MessageChannel().port2 } }));
+  await assert.rejects(store.put(claim.write, unmade), { code: 'computed-array-not-stored' });
+  await store.abort(claim.write);
+});
+
 test('a handoff states an upper bound: what was made is what is stored', async t => {
   const { open } = storage(t);
   const store = open();
   const made = Int32Array.of(4, 5, 6, 7, 8);
   const { handoff, sent } = ported(made, 'i32', 1, 2, 64);
-  const claim = await store.claim(await idOf(recipeOf('bounded')));
+  const claim = await store.claim(await idOf(recipeOf('bounded')), CODE);
   const element = await store.put(claim.write, { slot: 'obs', key: 'order', role: 'final', column: { kind: 'numbers', values: handoff } });
   await sent;
   assert.deepEqual(element.about.shape, [5]);
   // A matrix whose rows did not all arrive is not what its shape says: refused.
   const short = ported(Float32Array.of(1, 2, 3, 4), 'f32', 2, 1, 8);
-  await assert.rejects(store.put(claim.write, { slot: 'obsm', key: 'X_short', role: 'final', array: { values: short.handoff, shape: [4, 2] } }), /4 values for a shape of 4 × 2/);
+  await assert.rejects(store.put(claim.write, { slot: 'obsm', key: 'X_short', role: 'final', array: { values: short.handoff, shape: [4, 2] } }), { code: 'computed-values-shape' });
   await short.sent;
   // An element that failed part-way left bytes in the result: nothing more is stored in it, and it is not finished.
-  await assert.rejects(store.put(claim.write, { slot: 'obs', key: 'later', role: 'final', column: { kind: 'numbers', values: Float32Array.of(1) } }), /store the result again/);
-  await assert.rejects(store.finish(claim.write, { recipe: recipeOf('bounded'), method: 'bounded' }), /store the result again/);
+  await assert.rejects(store.put(claim.write, { slot: 'obs', key: 'later', role: 'final', column: { kind: 'numbers', values: Float32Array.of(1) } }), { code: 'computed-element-failed' });
+  await assert.rejects(store.finish(claim.write, { recipe: recipeOf('bounded'), method: 'bounded' }), { code: 'computed-element-failed' });
   await store.abort(claim.write);
 });
 
@@ -362,55 +526,84 @@ test('a modality\'s own element is kept under the modality in every slot but a g
 test('an element that is not what its slot holds is refused before a byte is written', async t => {
   const { open, files } = storage(t);
   const store = open();
-  const claim = await store.claim(await idOf(recipeOf('refusals')));
-  const refuse = (spec, pattern) => assert.rejects(store.put(claim.write, spec), pattern);
-  await refuse({ slot: 'layers', key: 'x', role: 'final', array: { values: new Float32Array(2), shape: [1, 2] } }, /is in one of .*, not 'layers'/);
-  await refuse({ slot: 'obs', key: 'a/b', role: 'final', column: { kind: 'numbers', values: new Float32Array(2) } }, /cannot appear in a file name/);
-  await refuse({ slot: 'obs', key: 'x', role: 'kept', column: { kind: 'numbers', values: new Float32Array(2) } }, /is final or intermediate/);
-  await refuse({ slot: 'obs', key: 'x', role: 'final', array: { values: new Float32Array(2), shape: [1, 2] } }, /is given as its column/);
-  await refuse({ slot: 'obsp', key: 'x', modality: 'rna', role: 'final', sparse: { format: 'csr', shape: [1, 1], indptr: Int32Array.of(0, 0), indices: new Int32Array(0), data: new Float32Array(0) } }, /is the dataset's, not a modality's/);
-  await refuse({ slot: 'raw.var', key: 'x', role: 'final', array: { values: new Float32Array(2), shape: [2, 1] } }, /is given as its column/);
-  await refuse({ slot: 'obs', key: 'x', role: 'final', column: { kind: 'categorical', codes: Float32Array.of(0, 1), categories: ['a', 'b'], ordered: false } }, /holds whole numbers/);
-  await refuse({ slot: 'obs', key: 'x', role: 'final', column: { kind: 'categorical', codes: Int32Array.of(0), categories: ['a', 'a'], ordered: false } }, /names each category once/);
-  await refuse({ slot: 'obs', key: 'x', role: 'final', column: { kind: 'numbers', values: new BigInt64Array(2) } }, /64-bit integers/);
-  await refuse({ slot: 'obsm', key: 'x', role: 'final', array: { values: new Float32Array(3), shape: [2, 2] } }, /3 values for a shape of 2 × 2/);
-  await refuse({ slot: 'obsp', key: 'x', role: 'final', sparse: { format: 'coo', shape: [2, 2], indptr: Int32Array.of(0, 0, 0), indices: new Int32Array(0), data: new Float32Array(0) } }, /by row \('csr'\) or by column \('csc'\)/);
-  await refuse({ slot: 'obsp', key: 'x', role: 'final', sparse: { format: 'csr', shape: [2, 2], indptr: Int32Array.of(0, 0), indices: new Int32Array(0), data: new Float32Array(0) } }, /3 row pointers for its 2 lines/);
-  await refuse({ slot: 'uns', key: 'x', role: 'final', value: null }, /holds a value/);
+  const claim = await store.claim(await idOf(recipeOf('refusals')), CODE);
+  const refuse = (spec, expected) => assert.rejects(store.put(claim.write, spec), expected);
+  await refuse({ slot: 'varp', key: 'x', role: 'final', array: { values: new Float32Array(2), shape: [1, 2] } }, { code: 'element-slot' });
+  await refuse({ slot: 'obs', key: 'a/b', role: 'final', column: { kind: 'numbers', values: new Float32Array(2) } }, { code: 'store-name-path' });
+  await refuse({ slot: 'obs', key: 'x', role: 'kept', column: { kind: 'numbers', values: new Float32Array(2) } }, { code: 'computed-role' });
+  await refuse({ slot: 'obs', key: 'x', role: 'final', array: { values: new Float32Array(2), shape: [1, 2] } }, { code: 'computed-one-form' });
+  await refuse({ slot: 'obsp', key: 'x', modality: 'rna', role: 'final', sparse: { format: 'csr', shape: [1, 1], indptr: Int32Array.of(0, 0), indices: new Int32Array(0), data: new Float32Array(0) } }, { code: 'computed-dataset-slot' });
+  await refuse({ slot: 'raw.var', key: 'x', role: 'final', array: { values: new Float32Array(2), shape: [2, 1] } }, { code: 'computed-one-form' });
+  await refuse({ slot: 'obs', key: 'x', role: 'final', column: { kind: 'categorical', codes: Float32Array.of(0, 1), categories: ['a', 'b'], ordered: false } }, { code: 'computed-whole-numbers' });
+  await refuse({ slot: 'obs', key: 'x', role: 'final', column: { kind: 'categorical', codes: Int32Array.of(0), categories: ['a', 'a'], ordered: false } }, { code: 'computed-category-twice' });
+  await refuse({ slot: 'obs', key: 'x', role: 'final', column: { kind: 'numbers', values: new BigInt64Array(2) } }, { code: 'computed-64-bit' });
+  await refuse({ slot: 'obsm', key: 'x', role: 'final', array: { values: new Float32Array(3), shape: [2, 2] } }, { code: 'computed-values-shape' });
+  await refuse({ slot: 'obsp', key: 'x', role: 'final', sparse: { format: 'coo', shape: [2, 2], indptr: Int32Array.of(0, 0, 0), indices: new Int32Array(0), data: new Float32Array(0) } }, { code: 'computed-sparse-format' });
+  await refuse({ slot: 'obsp', key: 'x', role: 'final', sparse: { format: 'csr', shape: [2, 2], indptr: Int32Array.of(0, 0), indices: new Int32Array(0), data: new Float32Array(0) } }, { code: 'computed-sparse-pointers' });
+  await refuse({ slot: 'uns', key: 'x', role: 'final', value: null }, { code: 'computed-value-missing' });
   // A slot of several forms takes one of them, given once; a frame names each column once, none its index's.
-  await refuse({ slot: 'obs', key: 'x', role: 'final', frame: { values: new Float32Array(2), shape: [2, 1], columns: ['a'] } }, /is given as its column, and as nothing else/);
-  await refuse({ slot: 'obsm', key: 'x', role: 'final', cell: 3 }, /is given as one of its forms \(array, frame\)/);
-  await refuse({ slot: 'uns', key: 'x', role: 'final', value: 3, cell: 3 }, /is given as one of its forms \(value, cell, cells\), and as nothing else/);
-  await refuse({ slot: 'obsm', key: 'x', role: 'final', frame: { values: new Float32Array(4), shape: [2, 2], columns: ['a'] } }, /names each of its 2 columns/);
-  await refuse({ slot: 'obsm', key: 'x', role: 'final', frame: { values: new Float32Array(4), shape: [2, 2], columns: ['Beta', 'beta'] } }, /differ only in letter case/);
-  await refuse({ slot: 'obsm', key: 'x', role: 'final', frame: { values: new Float32Array(4), shape: [2, 2], columns: ['_index', 'b'] } }, /a column named '_index', the name of its index/);
-  await refuse({ slot: 'varm', key: 'x', role: 'final', frame: { values: new Float32Array(4), shape: [2, 2], columns: ['a/b', 'c'] } }, /cannot appear in a file name/);
-  await refuse({ slot: 'varm', key: 'x', role: 'final', frame: { values: new Float32Array(3), shape: [2, 2], columns: ['a', 'b'] } }, /3 values for a shape of 2 × 2/);
-  await refuse({ slot: 'uns', key: 'x', role: 'final', cell: -1 }, /by its original position, a whole number from 0/);
-  await refuse({ slot: 'uns', key: 'x', role: 'final', cell: 2.5 }, /by its original position, a whole number from 0/);
-  await refuse({ slot: 'uns', key: 'x', role: 'final', cells: Float32Array.of(1, 2) }, /holds whole numbers/);
+  await refuse({ slot: 'obs', key: 'x', role: 'final', frame: { values: new Float32Array(2), shape: [2, 1], columns: ['a'] } }, { code: 'computed-one-form' });
+  await refuse({ slot: 'obsm', key: 'x', role: 'final', cell: 3 }, { code: 'computed-one-form' });
+  await refuse({ slot: 'uns', key: 'x', role: 'final', value: 3, cell: 3 }, { code: 'computed-one-form' });
+  await refuse({ slot: 'obsm', key: 'x', role: 'final', frame: { values: new Float32Array(4), shape: [2, 2], columns: ['a'] } }, { code: 'computed-frame-columns' });
+  await refuse({ slot: 'obsm', key: 'x', role: 'final', frame: { values: new Float32Array(4), shape: [2, 2], columns: ['Beta', 'beta'] } }, { code: 'store-names-too-alike' });
+  await refuse({ slot: 'obsm', key: 'x', role: 'final', frame: { values: new Float32Array(4), shape: [2, 2], columns: ['_index', 'b'] } }, { code: 'computed-frame-index-name' });
+  await refuse({ slot: 'varm', key: 'x', role: 'final', frame: { values: new Float32Array(4), shape: [2, 2], columns: ['a/b', 'c'] } }, { code: 'store-name-path' });
+  await refuse({ slot: 'varm', key: 'x', role: 'final', frame: { values: new Float32Array(3), shape: [2, 2], columns: ['a', 'b'] } }, { code: 'computed-values-shape' });
+  await refuse({ slot: 'uns', key: 'x', role: 'final', cell: -1 }, { code: 'computed-cell-position' });
+  await refuse({ slot: 'uns', key: 'x', role: 'final', cell: 2.5 }, { code: 'computed-cell-position' });
+  await refuse({ slot: 'uns', key: 'x', role: 'final', cells: Float32Array.of(1, 2) }, { code: 'computed-whole-numbers' });
+  // A matrix is made of X or a layer, by three elements it names.
+  const made = { of: { slot: 'X', key: null }, share: 'a', groups: 'b', ratio: 'c' };
+  await refuse({ slot: 'layers', key: 'x', role: 'final', array: { values: new Float32Array(2), shape: [1, 2] } }, { code: 'computed-one-form' });
+  await refuse({ slot: 'layers', key: 'x', role: 'final', matrix: { ...made, of: { slot: 'raw', key: null } } }, { code: 'computed-matrix-axis' });
+  await refuse({ slot: 'layers', key: 'x', role: 'final', matrix: { of: made.of, share: 'a', groups: 'b' } }, { code: 'computed-matrix-parts' });
   // A part no element keeps is refused, never dropped.
-  await refuse({ slot: 'uns', key: 'x', role: 'final', value: [1, 2], categories: ['0', '1'] }, /has the part 'categories', which no element keeps/);
+  await refuse({ slot: 'uns', key: 'x', role: 'final', value: [1, 2], categories: ['0', '1'] }, { code: 'computed-part-unknown' });
   // Only a value is by the categories of a labeling: an obs key, and its categories as text, each once.
   const by = { key: 'leiden', categories: ['0', '1'] };
-  await refuse({ slot: 'uns', key: 'x', role: 'final', cell: 3, labeling: by }, /is by the categories of a labeling only as a value/);
-  await refuse({ slot: 'uns', key: 'x', role: 'final', value: [1, 2], labeling: { ...by, key: '' } }, /names the obs key of the labeling it is by/);
-  await refuse({ slot: 'uns', key: 'x', role: 'final', value: [1, 2], labeling: { ...by, categories: [0, 1] } }, /names the categories it is by as text/);
-  await refuse({ slot: 'uns', key: 'x', role: 'final', value: [1, 2], labeling: { ...by, categories: ['0', '0'] } }, /names each category it is by once/);
+  await refuse({ slot: 'uns', key: 'x', role: 'final', cell: 3, labeling: by }, { code: 'computed-labeling-form' });
+  await refuse({ slot: 'uns', key: 'x', role: 'final', value: [1, 2], labeling: { ...by, key: '' } }, { code: 'computed-labeling-key' });
+  await refuse({ slot: 'uns', key: 'x', role: 'final', value: [1, 2], labeling: { ...by, categories: [0, 1] } }, { code: 'computed-labeling-categories-text' });
+  await refuse({ slot: 'uns', key: 'x', role: 'final', value: [1, 2], labeling: { ...by, categories: ['0', '0'] } }, { code: 'computed-labeling-category-twice' });
+  // A table: columns of a kind, each named as a frame's, text each once, by a labeling exactly when a column names its categories.
+  const table = columns => ({ slot: 'uns', key: 'x', role: 'final', table: { columns } });
+  const source = { name: 'source', kind: 'labels', codes: Int32Array.of(0, 1) };
+  const ligand = { name: 'ligand', kind: 'text', codes: Int32Array.of(0, 1), texts: ['a', 'b'] };
+  await refuse({ ...table([ligand]), slot: 'obsm' }, { code: 'computed-one-form' });
+  await refuse(table([]), { code: 'computed-table-columns' });
+  await refuse(table([{ ...ligand, kind: 'categorical' }]), { code: 'computed-table-column-kind' });
+  await refuse(table([ligand, { ...ligand, name: 'Ligand' }]), { code: 'store-names-too-alike' });
+  await refuse(table([{ ...ligand, name: 'a/b' }]), { code: 'store-name-path' });
+  await refuse(table([{ ...ligand, codes: Float32Array.of(0, 1) }]), { code: 'computed-whole-numbers' });
+  await refuse(table([{ ...ligand, texts: ['a', null] }]), { code: 'computed-table-texts' });
+  await refuse(table([{ ...ligand, texts: ['a', 'a'] }]), { code: 'computed-table-text-twice' });
+  await refuse(table([source]), { code: 'computed-table-labeling' });
+  await refuse({ ...table([ligand]), labeling: by }, { code: 'computed-table-labeling' });
   // An element is stored once a result.
   await store.put(claim.write, { slot: 'obs', key: 'x', role: 'final', column: { kind: 'numbers', values: new Float32Array(2) } });
-  await refuse({ slot: 'obs', key: 'x', role: 'final', column: { kind: 'numbers', values: new Float32Array(2) } }, /already part of this result/);
-  await assert.rejects(store.claim('not-a-hash'), /64 lowercase hex digits/);
+  await refuse({ slot: 'obs', key: 'x', role: 'final', column: { kind: 'numbers', values: new Float32Array(2) } }, { code: 'computed-element-twice' });
+  await assert.rejects(store.claim('not-a-hash', CODE), { code: 'computed-result-id' });
   await store.abort(claim.write);
-  await assert.rejects(store.put(claim.write, { slot: 'obs', key: 'y', role: 'final', column: { kind: 'numbers', values: new Float32Array(2) } }), /no longer being written/);
+  await assert.rejects(store.put(claim.write, { slot: 'obs', key: 'y', role: 'final', column: { kind: 'numbers', values: new Float32Array(2) } }), { code: 'computed-write-ended' });
   // A code no category names is met as the codes pass: said, and its result stops there.
-  const second = await store.claim(await idOf(recipeOf('codes')));
-  await assert.rejects(store.put(second.write, { slot: 'obs', key: 'x', role: 'final', column: { kind: 'categorical', codes: Int32Array.of(0, 2), categories: ['a', 'b'], ordered: false } }), /has the code 2 for 2 categories/);
+  const second = await store.claim(await idOf(recipeOf('codes')), CODE);
+  await assert.rejects(store.put(second.write, { slot: 'obs', key: 'x', role: 'final', column: { kind: 'categorical', codes: Int32Array.of(0, 2), categories: ['a', 'b'], ordered: false } }), { code: 'computed-code-outside' });
   await store.abort(second.write);
   // So is a cell named by a number that is no original position.
-  const third = await store.claim(await idOf(recipeOf('cells')));
-  await assert.rejects(store.put(third.write, { slot: 'uns', key: 'x', role: 'final', cells: Int32Array.of(4, -2) }), /names a cell by -2, which is no original position/);
+  const third = await store.claim(await idOf(recipeOf('cells')), CODE);
+  await assert.rejects(store.put(third.write, { slot: 'uns', key: 'x', role: 'final', cells: Int32Array.of(4, -2) }), { code: 'computed-cell-position' });
   await store.abort(third.write);
+  // And a table's columns of other lengths, and a row that names no text: told as they are stored.
+  for (const [columns, code] of [
+    [[source, { name: 'rank', kind: 'numbers', values: new Float32Array(3) }], 'computed-table-rows'],
+    [[source, { ...ligand, codes: Int32Array.of(0, -1) }], 'computed-table-text-missing'],
+    [[{ ...source, codes: Int32Array.of(0, 2) }], 'computed-code-outside'],
+  ]) {
+    const claimed = await store.claim(await idOf(recipeOf(code)), CODE);
+    await assert.rejects(store.put(claimed.write, { ...table(columns), labeling: by }), { code });
+    await store.abort(claimed.write);
+  }
   assert.deepEqual(files(), []);
 });
 
@@ -419,9 +612,9 @@ test('two tabs asked for one result make it once: the second waits and is answer
   const [a, b] = [open(FILE, 'tab-1:a'), open(FILE, 'tab-2:b')];
   const recipe = recipeOf('leiden');
   const id = await idOf(recipe);
-  const first = await a.claim(id);
+  const first = await a.claim(id, CODE);
   let second = null;
-  const waiting = b.claim(id).then(answer => (second = answer));
+  const waiting = b.claim(id, CODE).then(answer => (second = answer));
   // The first writes while the second waits for it.
   await a.put(first.write, { slot: 'obs', key: 'leiden', role: 'final', column: { kind: 'numbers', values: range(Float32Array, 300_000) } });
   assert.equal(second, null, 'the second tab waits while the first writes');
@@ -434,9 +627,9 @@ test('two tabs asked for one result make it once: the second waits and is answer
 
   // A write that stops leaves nothing, and whoever waited for it writes the result itself.
   const other = await idOf(recipeOf('louvain'));
-  const stopped = await a.claim(other);
+  const stopped = await a.claim(other, CODE);
   await a.put(stopped.write, { slot: 'obs', key: 'louvain', role: 'final', column: { kind: 'numbers', values: range(Float32Array, 300_000) } });
-  const after = b.claim(other);
+  const after = b.claim(other, CODE);
   await a.abort(stopped.write);
   const taken = await after;
   assert.ok('write' in taken);
@@ -473,13 +666,14 @@ test('a write refused twice keeps the result in memory for the tab, whole, and l
   const second = range(Float32Array, 400_000, 7);
   const recipe = recipeOf('umap');
   const id = await idOf(recipe);
-  const claim = await store.claim(id);
+  const claim = await store.claim(id, CODE);
   // The first megabyte fits; the storage is full before the second element is whole.
   disk.setQuota(1_600_000);
   await store.put(claim.write, { slot: 'obs', key: 'a', role: 'final', column: { kind: 'numbers', values: first } });
   const element = await store.put(claim.write, { slot: 'obsm', key: 'X_umap', role: 'final', array: { values: second, shape: [200_000, 2] } });
   const record = await store.finish(claim.write, { recipe, method: 'umap' });
   assert.equal(record.memory, true);
+  assert.equal(record.noRoom, true);
   assert.equal(record.path, null);
   assert.equal(record.persist, false);
   assert.deepEqual(files(), [], 'what was written of it was read back and its file removed');
@@ -488,7 +682,7 @@ test('a write refused twice keeps the result in memory for the tab, whole, and l
   assert.deepEqual(await listComputedResults(disk.environment), []);
 
   // It is read like any other, and found by the tab that made it.
-  assert.deepEqual(await store.claim(id), { record });
+  assert.deepEqual(await store.claim(id, CODE), { record });
   const opened = await store.open(id);
   assert.deepEqual(await nodeOf(opened.root, 'obs', 'a').read(), first);
   assert.deepEqual(await nodeOf(opened.root, 'obsm', 'X_umap').read(), second);
@@ -500,8 +694,55 @@ test('a write refused twice keeps the result in memory for the tab, whole, and l
   assert.equal(kept.stored[0].digest, element.digest);
 
   // Another tab does not find it; it goes with the tab's store.
-  assert.ok('write' in await open(FILE, 'tab-2:b').claim(id));
+  assert.ok('write' in await open(FILE, 'tab-2:b').claim(id, CODE));
   await store.close();
+});
+
+test('a storage with no room to note a result keeps it in memory for the tab, whole, and says why; room made keeps it', async t => {
+  const { open, catalog, environment, files } = storage(t);
+  const full = () => new DOMException('', 'QuotaExceededError');
+  const refuse = why => environment.indexedDB.refusePuts(why);
+  const small = range(Float32Array, 200);
+  const big = range(Float32Array, 400_000);
+  const elements = values => [{ slot: 'obs', key: 'a', role: 'final', column: { kind: 'numbers', values } }];
+  const store = open();
+  for (const [size, values] of [['small', small], ['big', big]]) {
+    for (const from of ['the first byte', 'its record']) {
+      const what = `${size}, refused from ${from}`;
+      const recipe = recipeOf(what);
+      const id = await idOf(recipe);
+      if (from === 'the first byte') refuse(full);
+      const claim = await store.claim(id, CODE);
+      for (const element of elements(values)) await store.put(claim.write, element);
+      refuse(full);
+      const record = await store.finish(claim.write, { recipe, method: 'umap' });
+      refuse(() => null);
+      assert.deepEqual([record.memory, record.noRoom, record.path, record.persist], [true, true, null, false], what);
+      assert.deepEqual([files(), await catalog.list(), await catalog.pending()], [[], [], []], `${what}: nothing of it is left in the storage`);
+      const opened = await store.open(id);
+      assert.deepEqual(await nodeOf(opened.root, 'obs', 'a').read(), values, what);
+      assert.deepEqual(await store.claim(id, CODE), { record }, what);
+    }
+  }
+  // A result of another file that no tab holds and nothing refers to: once it is gone the write is made.
+  const old = open(OTHER_FILE);
+  const stale = await make(old, recipeOf('old'), elements(big));
+  await old.close();
+  refuse(() => (files().length > 0 ? full() : null));
+  const { record } = await make(store, recipeOf('new'), elements(small));
+  assert.deepEqual([record.memory, record.noRoom], [undefined, undefined]);
+  assert.deepEqual((await catalog.list()).map(kept => kept.id), [record.id]);
+  assert.equal(await catalog.byPath(stale.record.path), null);
+  // So full that it does not even open the catalog.
+  const shut = storage(t);
+  shut.environment.indexedDB.refuseOpens(full);
+  const later = shut.open();
+  const { record: unseen } = await make(later, recipeOf('shut'), elements(big));
+  assert.deepEqual([unseen.memory, unseen.noRoom, shut.files()], [true, true, []]);
+  shut.environment.indexedDB.refuseOpens(() => null);
+  assert.deepEqual([await shut.catalog.list(), await shut.catalog.pending()], [[], []]);
+  const { record: seen } = await make(later, recipeOf('opened'), elements(big));
+  assert.deepEqual([seen.memory, (await shut.catalog.list()).map(kept => kept.id)], [undefined, [seen.id]], 'the next result of the same dataset is kept once there is room');
 });
 
 test('a realm without storage keeps every result in memory, and reads it the same', async () => {
@@ -512,12 +753,13 @@ test('a realm without storage keeps every result in memory, and reads it the sam
     { slot: 'obs', key: 'leiden', role: 'final', column: { kind: 'categorical', codes: Int32Array.of(0, 1, -1), categories: ['a', 'b'], ordered: false } },
   ]);
   assert.equal(record.memory, true);
-  assert.deepEqual(await store.claim(id), { record });
+  assert.equal(record.noRoom, undefined, 'no room was asked for');
+  assert.deepEqual(await store.claim(id, CODE), { record });
   const opened = await store.open(id);
   assert.deepEqual(await nodeOf(opened.root, 'obsm', 'X_umap').read(), values);
   assert.deepEqual(await nodeOf(opened.root, 'obs', 'leiden', 'codes').read(), Int8Array.of(0, 1, -1));
   await store.close();
-  await assert.rejects(store.claim(id), /no longer open/);
+  await assert.rejects(store.claim(id, CODE), { code: 'computed-dataset-closed' });
   // A dataset without an identity is kept the same way.
   const anonymous = createComputedStore({ identity: null, opening: 'tab-1:b', environment: {} });
   assert.equal((await make(anonymous, recipeOf('x'), [{ slot: 'uns', key: 'x', role: 'final', value: 1 }])).record.memory, true);
@@ -532,9 +774,9 @@ test('whether a result is kept is one read of the catalog; a store\'s first ques
   t.after(() => store.close());
   const recipe = recipeOf('leiden');
   const [missing, other, id] = [await idOf(recipeOf('x')), await idOf(recipeOf('y')), await idOf(recipe)];
-  /** A question of a result not kept: its record by what it is filed under (the dataset and the id), one read in one transaction. */
+  /** A run's question of a result not kept: its record by what it is filed under (the dataset, the id and the code), one read in one transaction. */
   const notKept = { files: {}, database: { transactions: 1, get: 1 }, locks: {} };
-  const first = await counted.during(() => store.record(missing));
+  const first = await counted.during(() => store.record(missing, CODE));
   assert.equal(first.result, null);
   // The platform's steps a store takes once (a read that opens its catalog's database, the storage's root) and its
   // own (its folder, held for its life), then the question itself: nothing more.
@@ -543,20 +785,20 @@ test('whether a result is kept is one read of the catalog; a store\'s first ques
     database: { transactions: notKept.database.transactions + 1, get: notKept.database.get + 1 },
     locks: { request: 1 },
   });
-  for (const asked of [other, missing]) assert.deepEqual((await counted.during(() => store.record(asked))).calls, notKept);
+  for (const asked of [other, missing]) assert.deepEqual((await counted.during(() => store.record(asked, CODE))).calls, notKept);
   // The write that follows files nothing again, and a kept result is answered by the same one read: its record.
-  const claimed = await counted.during(() => store.claim(id));
+  const claimed = await counted.during(() => store.claim(id, CODE));
   assert.equal(claimed.calls.files.getDirectory, undefined, 'filed once: the storage\'s root is not asked again');
   await store.put(claimed.result.write, { slot: 'obs', key: 'leiden', role: 'final', column: { kind: 'numbers', values: Float32Array.of(1, 2, 3) } });
   const record = await store.finish(claimed.result.write, { recipe, method: 'leiden' });
   for (let i = 0; i < 2; i++) {
-    const asked = await counted.during(() => store.record(id));
+    const asked = await counted.during(() => store.record(id, CODE));
     assert.equal(asked.result.id, record.id);
     assert.deepEqual(asked.calls, notKept);
   }
 });
 
-test('a damaged page, a shortened file and a result of other code are never read: the result is forgotten and made again', async t => {
+test('a damaged page, a shortened file and a result laid out by other code are never read: the result is forgotten and made again', async t => {
   const { open, catalog, disk, files } = storage(t);
   const values = range(Float32Array, 600_000);
   const elements = [{ slot: 'obsm', key: 'X_umap', role: 'final', array: { values, shape: [300_000, 2] } }];
@@ -577,11 +819,11 @@ test('a damaged page, a shortened file and a result of other code are never read
   await nodeOf(opened.root, 'obsm', 'X_umap').read().catch(() => {});
   assert.equal(told, 1);
   opened.root.close?.();
-  await store.release(damaged.id);
+  await store.release(damaged.id, CODE);
   await sweepPending(disk.environment);
   assert.equal(await catalog.byPath(damaged.record.path), null, 'the record goes with the first damaged page read');
   assert.equal(await store.open(damaged.id), null);
-  const again = await store.claim(damaged.id);
+  const again = await store.claim(damaged.id, CODE);
   assert.ok('write' in again, 'it is made again');
   await store.put(again.write, elements[0]);
   await store.finish(again.write, { recipe: recipeOf('damaged'), method: 'damaged' });
@@ -589,28 +831,50 @@ test('a damaged page, a shortened file and a result of other code are never read
 
   // A file shorter than its record says is not opened.
   const short = await make(store, recipeOf('short'), elements);
-  await store.release(short.id);
+  await store.release(short.id, CODE);
   truncateSync(fileOf(short.record), 100_000);
   assert.equal(await store.open(short.id), null);
   assert.equal(await catalog.byPath(short.record.path), null);
   assert.ok(!files().some(name => short.record.path.endsWith(name)), 'its bytes go once nobody holds them');
 
-  // A result laid out by other code, or whose method's kernel is another: made again in its place.
-  for (const change of [{ format: 'other-layout' }, { code: 'other-kernel' }]) {
-    const recipe = recipeOf(`stale-${Object.keys(change)[0]}`);
-    const old = await make(store, recipe, elements);
-    await store.release(old.id);
-    await catalog.update(old.record.path, record => ({ ...record, ...change }));
-    assert.equal(await store.record(old.id), null);
-    assert.equal(await store.open(old.id), null);
-    assert.deepEqual(await listComputedResults(disk.environment).then(list => list.filter(result => result.id.endsWith(old.record.path))), [], 'never listed');
-    const claim = await store.claim(old.id);
-    assert.ok('write' in claim);
-    await store.put(claim.write, elements[0]);
-    const fresh = await store.finish(claim.write, { recipe, method: recipe.method });
-    assert.equal(fresh.format, KEPT_CODE_FINGERPRINTS.computed);
-    assert.equal(fresh.code, null);
-  }
+  // A result laid out by other code: made again in its place.
+  const recipe = recipeOf('stale');
+  const old = await make(store, recipe, elements);
+  await store.release(old.id, CODE);
+  await catalog.update(old.record.path, record => ({ ...record, format: 'other-layout' }));
+  assert.equal(await store.record(old.id), null);
+  assert.equal(await store.open(old.id), null);
+  assert.equal(await store.writtenByOtherCode(old.id), true);
+  assert.deepEqual(await listComputedResults(disk.environment).then(list => list.filter(result => result.id.endsWith(old.record.path))), [], 'never listed');
+  const fresh = await make(store, recipe, elements);
+  assert.deepEqual([fresh.record.path, fresh.record.format], [old.record.path, KEPT_CODE_FINGERPRINTS.computed]);
+});
+
+test('values of one result by two codes are kept beside each other: a run is answered only by those of the code it asks for, and what is shown reads the code it names, else today\'s', async t => {
+  const { open, disk, files } = storage(t);
+  const store = open();
+  const recipe = recipeOf('leiden');
+  const umap = value => [{ slot: 'obsm', key: 'X_umap', role: 'final', array: { values: new Float32Array(600_000).fill(value), shape: [300_000, 2] } }];
+  const EARLIER = `leiden:${'0'.repeat(16)}`;
+  const first = await make(store, recipe, umap(1), { code: EARLIER });
+  const value = async (code = null) => (await store.read(first.id, { slot: 'obsm', key: 'X_umap' }, { code })).parts.values[0];
+  // Alone, it is what is kept of the result, and says its code; a run by today's code is not answered by it.
+  assert.deepEqual([(await store.record(first.id)).code, await store.record(first.id, CODE), await value()], [EARLIER, null, 1]);
+  const second = await make(store, recipe, umap(2));
+  assert.deepEqual([second.id, second.record.path === first.record.path, files().length], [first.id, false, 2]);
+  // Each answers for its own code; shown under no code, or one that is not kept, today's is read.
+  const claimed = async code => (await store.claim(first.id, code)).record?.path;
+  assert.deepEqual([await claimed(EARLIER), await claimed(CODE)], [first.record.path, second.record.path]);
+  assert.deepEqual([await value(EARLIER), await value(CODE), await value(), await value('umap:0000000000000000')], [1, 2, 2, 2]);
+  assert.deepEqual((await store.records(first.id)).map(record => record.code), [CODE, EARLIER]);
+  // Listed as what they are, each removed for itself.
+  const listed = await listComputedResults(disk.environment);
+  assert.deepEqual(listed.map(result => [result.id, result.otherVersion]).sort(), [[`result:${first.record.path}`, true], [`result:${second.record.path}`, false]].sort());
+  await store.release(first.id, EARLIER);
+  assert.deepEqual(await removeComputedResults(listed.map(result => result.id), disk.environment), { removed: 1, held: 1 });
+  assert.deepEqual([await store.record(first.id, EARLIER), (await store.record(first.id)).code, await value()], [null, CODE, 2]);
+  // What a file or a tab says of a code is of its form.
+  await assert.rejects(store.claim(first.id, 'leiden'), { code: 'computed-result-code' });
 });
 
 test('the results of a file without a version are the opening\'s: never listed, not found by another opening, gone when it closes or its tab died', async t => {
@@ -628,7 +892,7 @@ test('the results of a file without a version are the opening\'s: never listed, 
   // Another opening of the same address is another file as far as anyone can tell.
   const other = open(UNVERSIONED, 'tab-2:b');
   assert.equal(await other.record(kept.id), null);
-  assert.ok('write' in await other.claim(kept.id));
+  assert.ok('write' in await other.claim(kept.id, CODE));
   // While its opening lives, the idle collection leaves it.
   await collectKept(disk.environment);
   assert.notEqual(await store.open(kept.id), null);
@@ -680,15 +944,16 @@ test('what the Stored dialog lists of a dataset\'s results, and what it removes'
   const listed = await listComputedResults(disk.environment);
   const by = Object.fromEntries(listed.map(result => [result.method, result]));
   assert.deepEqual(Object.keys(by).sort(), ['pca', 'pushed', 'umap']);
-  assert.deepEqual({ ...by.umap, used: null }, { id: `result:${umap.record.path}`, item: `computed:${umap.record.fileKey}`, method: 'umap', keys: ['obsm X_umap'], bytes: umap.record.bytes, used: null, held: true, histories: 1, tabs: 1 });
+  assert.deepEqual({ ...by.umap, used: null }, { id: `result:${umap.record.path}`, item: `computed:${umap.record.fileKey}`, method: 'umap', otherVersion: false, keys: ['obsm X_umap'], bytes: umap.record.bytes, used: null, held: true, leaving: false, histories: 1, tabs: 1 });
   assert.deepEqual([by.pca.keys, by.pca.histories, by.pca.tabs], [['obsm X_pca', 'uns pca'], 1, 0]);
   assert.deepEqual([by.pushed.histories, by.pushed.tabs], [0, 0]);
   assert.ok(new Set(listed.map(result => result.item)).size === 1, 'every result of a file is part of one item');
 
-  // What an open tab uses stays; the rest goes, its file with it.
+  // What an open tab uses stays until that tab lets it go; the rest goes, its file with it.
   assert.deepEqual(await removeComputedResults(listed.map(result => result.id), disk.environment), { removed: 0, held: 3 });
-  await store.release(pca.id);
-  await store.release(pushed.id);
+  assert.ok((await listComputedResults(disk.environment)).every(result => result.held && result.leaving));
+  await store.release(pca.id, CODE);
+  await store.release(pushed.id, CODE);
   assert.deepEqual(await removeComputedResults([by.pca.id, by.pushed.id, by.umap.id], disk.environment), { removed: 2, held: 1 });
   assert.deepEqual((await listComputedResults(disk.environment)).map(result => result.method), ['umap']);
   assert.deepEqual(files(), [umap.record.path.slice(COMPUTED_DIRECTORY.length + 1)]);
@@ -716,7 +981,7 @@ test('the cells of a scope told for a run are held until its result is written, 
   // Told again for a run that finds its result kept, which then ends: nothing of it stays here.
   store.noteScope(scope, { told: true });
   assert.equal(heldScopes(), 3);
-  assert.ok('record' in await store.claim(made.id));
+  assert.ok('record' in await store.claim(made.id, CODE));
   await store.releaseScopes([scope.digest]);
   assert.equal(heldScopes(), 0);
   await store.close();
@@ -762,7 +1027,7 @@ test('a kept scope lives exactly as long as a kept result or a holder names it, 
   assert.deepEqual(await scopes(), [first.digest, second.digest]);
   // A tab refers to all three; it lets one of two results on a scope go: the scope stays for the other.
   await store.refer({ id: 'tab:1', kind: 'tab', lock: 'cellucid-tab/tab-1' }, [umap.id, leiden.id, pca.id], [first.digest, second.digest]);
-  for (const id of [umap.id, leiden.id, pca.id]) await store.release(id);
+  for (const id of [umap.id, leiden.id, pca.id]) await store.release(id, CODE);
   assert.equal(await store.refer({ id: 'tab:1', kind: 'tab', lock: 'cellucid-tab/tab-1' }, [leiden.id, pca.id], [first.digest, second.digest]), 1);
   assert.equal(await store.record(umap.id), null);
   assert.deepEqual(await scopes(), [first.digest, second.digest]);
@@ -805,7 +1070,7 @@ test('the scope of a result that is named and not made (a session opened as reci
   assert.deepEqual((await catalog.holders()).map(holder => holder.id), ['history:state-1']);
   const reloaded = open(FILE, 'tab-2:b');
   assert.deepEqual(await reloaded.scope(scope.digest), scope, 'the result can be made');
-  assert.ok('write' in await reloaded.claim(id));
+  assert.ok('write' in await reloaded.claim(id, CODE));
   // The saved state is removed: nothing names the scope any more.
   await catalog.dropHolder('history:state-1');
   assert.deepEqual(await catalog.scopes(fileKey), []);
@@ -821,6 +1086,35 @@ test('the scope of a result that is named and not made (a session opened as reci
   reloaded.noteScope(scopeOf('c'));
   await until(() => heldScopes() === 0, 'let go');
   assert.equal(await reloaded.scope('c'.repeat(64)), null);
+});
+
+test('the scope a history names is found by the next opening of a file whose host names no version, filed under it from then on, and gone with the last history that names it', async t => {
+  const { open, catalog, disk } = storage(t);
+  const first = open(UNVERSIONED, 'tab-1:a');
+  const scope = scopeOf('a');
+  first.noteScope(scope, { told: true });
+  const { record } = await make(first, ...resultOn('umap', scope));
+  await first.refer({ id: 'tab:1', kind: 'tab', lock: 'cellucid-tab/tab-1' }, [record.id], [scope.digest]);
+  await first.refer({ id: 'history:state-1', kind: 'history' }, [record.id], [scope.digest]);
+  await first.close();
+  disk.environment.navigator.locks.held.clear();
+  await collectKept(disk.environment);
+  // The values went with the opening; the history still names the cells they are made again on.
+  const second = open(UNVERSIONED, 'tab-2:b');
+  assert.equal(await second.record(record.id), null);
+  assert.deepEqual(await second.scope(scope.digest), scope);
+  await second.refer({ id: 'tab:2', kind: 'tab', lock: 'cellucid-tab/tab-2' }, [record.id], [scope.digest]);
+  await second.refer({ id: 'history:state-1', kind: 'history' }, [record.id], [scope.digest]);
+  assert.deepEqual(await catalog.scopes(record.fileKey), [], 'nothing names them under the first opening\'s key');
+  assert.deepEqual(await second.scope(scope.digest), scope);
+  await second.close();
+  disk.environment.navigator.locks.held.clear();
+  await collectKept(disk.environment);
+  const third = open(UNVERSIONED, 'tab-3:c');
+  assert.deepEqual(await third.scope(scope.digest), scope, 'and by the one after');
+  assert.equal(await third.scope('c'.repeat(64)), null);
+  await catalog.dropHolder('history:state-1');
+  assert.equal(await third.scope(scope.digest), null);
 });
 
 test('where nothing lasts, a scope is held in memory while a result kept there or the open history names it', async () => {
@@ -881,8 +1175,8 @@ test('a source is read and a target filled a piece at a time, the same in hand a
   // A piece that is not whole rows of the target's type is refused.
   const refusing = new MessageChannel();
   const refuses = openTarget({ type: 'f64', length: 10, row: 5, port: refusing.port1 }, signal);
-  await assert.rejects(refuses.write(0, new Float64Array(3)), /not whole rows/);
-  await assert.rejects(refuses.write(0, new Float32Array(5)), /not whole rows/);
+  await assert.rejects(refuses.write(0, new Float64Array(3)), { code: 'kept-handoff-rows' });
+  await assert.rejects(refuses.write(0, new Float32Array(5)), { code: 'kept-handoff-rows' });
   refuses.close();
   refusing.port2.close();
   // An array over a port is never waited for without the signal that ends the wait.
@@ -895,7 +1189,7 @@ test('a source is read and a target filled a piece at a time, the same in hand a
 test('a handed array whose sender is gone is not waited for once the dataset closes', async t => {
   const { open, files } = storage(t);
   const store = open();
-  const claim = await store.claim(await idOf(recipeOf('abandoned')));
+  const claim = await store.claim(await idOf(recipeOf('abandoned')), CODE);
   // Its port is given, and nothing is ever sent.
   const { port1, port2 } = new MessageChannel();
   t.after(() => port1.close());
@@ -906,27 +1200,10 @@ test('a handed array whose sender is gone is not waited for once the dataset clo
   assert.deepEqual(files(), []);
 });
 
-/**
- * The rows of the scratch `id` as a stream reads them (`streamSpill`), `traversals` times over, each block's rows in
- * its own slot (every block held, so the gang's release is never waited for): one array of the rows a traversal.
- */
+/** The rows of the scratch `id` as a gang reads a stream of them (`streamSpill`), `traversals` times over: one array a traversal. */
 async function streamedRows(store, id, { rows, row, blockRows, traversals = 1 }) {
-  const cut = toyRowsCut({ rows, row, blockRows });
-  const { blocks } = cut.integers;
-  const wire = {
-    id: `spec:${id}`, name: 'R', slots: Math.max(1, blocks * traversals), blocks: blocks * traversals, head: 'RHead',
-    parts: { RHead: { type: 'i32', length: 4 }, RRows: { type: 'f32', length: blockRows * row } }, to: 1, shares: null, form: null,
-  };
-  const read = Array.from({ length: traversals }, () => new Float32Array(rows * row));
-  await store.streamSpill(id, {
-    cut,
-    wire,
-    post: message => {
-      if (message.whole === true) return;
-      const traversal = Math.floor(message.block / blocks);
-      read[traversal].set(message.values, (message.block % blocks) * blockRows * row + message.offset);
-    },
-  });
+  const { wire, post, read } = readsStream({ id: `spec:${id}`, rows, row, blockRows, traversals, landed: block => store.spillStreamLanded(`spec:${id}`, block) });
+  await store.streamSpill(id, { cut: toyRowsCut({ rows, row, blockRows }), wire, post });
   return read;
 }
 
@@ -955,7 +1232,7 @@ test('a run\'s array kept aside is written as it comes and read back rows at a t
   assert.equal(scratchFiles(disk).length, 1, 'the idle collection leaves it');
   await store.dropSpill(kept.spill);
   assert.deepEqual(scratchFiles(disk), [], 'let go: removed');
-  await assert.rejects(streamedRows(store, kept.spill, { rows: 12_000, row: 5, blockRows: 2_500 }), /no longer kept/);
+  await assert.rejects(streamedRows(store, kept.spill, { rows: 12_000, row: 5, blockRows: 2_500 }), { code: 'computed-scratch-gone' });
   await store.dropSpill(kept.spill);
   // One the run still holds when its dataset closes goes with it.
   const again = ported(rows, 'f32', 5, 3_000);
@@ -995,7 +1272,7 @@ test('a stream filled from a run\'s scratch gives a gang the blocks it would rea
     }
   }
   await store.dropSpill(kept.spill);
-  await assert.rejects(store.streamSpill(kept.spill, { cut, wire: {}, post: () => {} }), /no longer kept/);
+  await assert.rejects(store.streamSpill(kept.spill, { cut, wire: {}, post: () => {} }), { code: 'computed-scratch-gone' });
 });
 
 test('a spill stopped while it is written, refused room, or asked where nothing lasts leaves no byte behind, and a refusal says so', async t => {
@@ -1076,12 +1353,12 @@ test('the reader worker stores and reads the open dataset\'s results through its
   };
   const call = reader();
   t.after(() => call('close'));
-  await assert.rejects(call('computedClaim', 'd'.repeat(64)), /No AnnData file is open/);
+  await assert.rejects(call('computedClaim', 'd'.repeat(64), CODE), { code: 'reader-no-file-open' });
   const opened = await call('open', { source: { file: file() } });
   const n = opened.nObs;
   const recipe = recipeOf('umap', { scope: { cells: null, n } });
   const id = await idOf(recipe);
-  const claim = await call('computedClaim', id);
+  const claim = await call('computedClaim', id, CODE);
   assert.ok(Number.isSafeInteger(claim.write));
   const values = range(Float32Array, n * 2, 0, 0.5);
   const element = await call('computedPut', claim.write, { slot: 'obsm', key: 'X_umap', role: 'final', array: { values, shape: [n, 2] } });
@@ -1100,26 +1377,32 @@ test('the reader worker stores and reads the open dataset\'s results through its
   const other = reader();
   t.after(() => other('close'));
   await other('open', { source: { file: file() } });
-  assert.deepEqual({ ...(await other('computedClaim', id)).record, used: 0 }, { ...record, used: 0 });
+  assert.deepEqual({ ...(await other('computedClaim', id, CODE)).record, used: 0 }, { ...record, used: 0 });
   await call('open', { source: { file: file() }, reopen: true });
   assert.deepEqual((await call('computedRead', id, { slot: 'obs', key: 'leiden' })).literals.categories, ['0', '1', '2']);
 
   // Closed, both readers let it go: nothing holds it, and it is removed.
   await call('close');
   await other('close');
-  await assert.rejects(call('computedClaim', id), /No AnnData file is open/);
+  await assert.rejects(call('computedClaim', id, CODE), { code: 'reader-no-file-open' });
   await until(async () => (await removeComputedResults([`result:${record.path}`], disk.environment)).removed === 1, 'the closed readers let the result go');
   assert.deepEqual(await listComputedResults(disk.environment), []);
 });
 
-test('the reader worker keeps a run\'s scratch through its method table: aside as it comes, streamed back block by block with the gang\'s release routed to it, and let go', async t => {
+test('the reader worker keeps a run\'s scratch through its method table: aside as it comes, streamed back block by block with the gang\'s release and landings routed to it, and let go', async t => {
   const disk = opfsOnDisk();
   t.after(disk.cleanup);
   t.after(disk.installAsGlobal());
   const bytes = new Uint8Array(readFileSync(new URL('./browser/fixtures/current-ui-smoke.h5ad', import.meta.url)));
   /** What the worker posted the page before its replies: a stream's pieces among them. */
   const posted = [];
-  const handle = createAnnDataReaderHandler({ post: message => posted.push(message) });
+  const handle = createAnnDataReaderHandler({
+    post: message => {
+      posted.push(message);
+      // The gang takes each block as it comes, and says so.
+      if (message.stream === 'R' && message.whole === true) void call('streamLanded', 'run:1:R', message.block);
+    },
+  });
   let next = 1;
   const call = async (method, ...args) => {
     const { reply } = await handle({ id: next++, method, args });
@@ -1134,7 +1417,7 @@ test('the reader worker keeps a run\'s scratch through its method table: aside a
   await sent;
   assert.equal(kept.bytes, rows.byteLength);
   assert.equal(scratchFiles(disk).length, 1);
-  // Streamed back, 20 rows a block, every block in a slot of its own; the gang's release reaches it by the wire's id.
+  // Streamed back, 20 rows a block, every block in a slot of its own; the gang's release and its landings reach it by the wire's id.
   const cut = toyRowsCut({ rows: 50, row: 4, blockRows: 20 });
   const wire = { id: 'run:1:R', name: 'R', slots: 3, blocks: 3, head: 'RHead', parts: { RHead: { type: 'i32', length: 4 }, RRows: { type: 'f32', length: 80 } }, to: 1, shares: null, form: null };
   await call('streamFree', wire.id, 0);

@@ -11,69 +11,137 @@
  */
 export const KEPT_CODE_FINGERPRINTS = Object.freeze({
   /** Converted stores. */
-  store: '4650f4bd32c43922',
+  store: '580adbd781dc4508',
   /** Gene indexes. */
-  index: '9488cba0a336c4a0',
+  index: 'd5c98aa795f92c27',
   /** Files downloaded whole. */
-  download: 'ee6005b5cd4c3e2d',
+  download: 'bdccb0cd930d2361',
   /** The downloaded parts of files. */
-  parts: 'bd7926c6744f0256',
+  parts: '1508dd80be1b316e',
   /** Computed results, as they are laid out. */
-  computed: '6e5cc3b8dc31084c',
+  computed: 'b8093376ba601ae3',
+  /** What the method arrange-sections computes. */
+  'compute:arrange-sections': '31678c291b1634ab',
   /** What the method batch-mixing computes. */
-  'compute:batch-mixing': '710556d01dee0358',
+  'compute:batch-mixing': 'c38c185d8c79d19a',
+  /** What the method bbknn computes. */
+  'compute:bbknn': '2020916d6637db9c',
+  /** What the method celltypist computes. */
+  'compute:celltypist': '7d5997ec5e7285a2',
+  /** What the method co-occurrence computes. */
+  'compute:co-occurrence': '97dee32d052ab308',
+  /** What the method combat computes. */
+  'compute:combat': 'f6286a3bfa8eb4be',
   /** What the method condition-enrichment computes. */
-  'compute:condition-enrichment': 'e7e10cfc20235372',
+  'compute:condition-enrichment': '1a443f7bd319c624',
+  /** What the method copy-number computes. */
+  'compute:copy-number': '3d11e2eae0880565',
+  /** What the method decontx computes. */
+  'compute:decontx': '325f9ca01e2478a4',
   /** What the method dendrogram computes. */
-  'compute:dendrogram': '16490525f1c467f9',
+  'compute:dendrogram': '56b717de5a2a0d13',
   /** What the method diffmap computes. */
-  'compute:diffmap': 'f322922a988ce5d7',
+  'compute:diffmap': '3e4cb9b7c403e59b',
   /** What the method dpt computes. */
-  'compute:dpt': '4df49564f878841d',
+  'compute:dpt': '82710626bb7c2d70',
   /** What the method draw-graph computes. */
-  'compute:draw-graph': '4f088c08cee688f0',
+  'compute:draw-graph': 'a423c7c3bb8b2a36',
+  /** What the method dsb computes. */
+  'compute:dsb': 'dd838699c13fabbd',
+  /** What the method edistance computes. */
+  'compute:edistance': '24369d5799783c65',
   /** What the method embedding-density computes. */
-  'compute:embedding-density': '83922674b38a4ee6',
+  'compute:embedding-density': '8ba5d0572bf40a85',
+  /** What the method gene-programs computes. */
+  'compute:gene-programs': '2480993c5af6ac3a',
   /** What the method gene-trends computes. */
-  'compute:gene-trends': 'a4339d544a697902',
+  'compute:gene-trends': 'eb5d714b0a7a8b54',
+  /** What the method harmony computes. */
+  'compute:harmony': '593f5dcd47553f04',
+  /** What the method hashtags computes. */
+  'compute:hashtags': 'fd10ce169f8bfed0',
   /** What the method highly-variable-genes computes. */
-  'compute:highly-variable-genes': 'f81a5a9a354e3d06',
+  'compute:highly-variable-genes': 'f994e4e7398213d3',
   /** What the method ingest computes. */
-  'compute:ingest': '76cc69bad77cbb00',
+  'compute:ingest': '7c7db7a638880eae',
   /** What the method label-agreement computes. */
-  'compute:label-agreement': '98b64ba638ca5945',
+  'compute:label-agreement': 'aa0653fe857fc673',
   /** What the method label-propagation computes. */
-  'compute:label-propagation': 'dbe152f9215eb712',
+  'compute:label-propagation': '38b036679b73c49f',
   /** What the method label-purity computes. */
-  'compute:label-purity': '20b67a391a17ec72',
+  'compute:label-purity': 'add2ce0292c514ce',
   /** What the method layout-quality computes. */
-  'compute:layout-quality': 'b76e1e5d8e67521c',
+  'compute:layout-quality': 'ef3de87ce39461c8',
   /** What the method leiden computes. */
-  'compute:leiden': '5ff829e094b3a08e',
+  'compute:leiden': '71b80ac6acb09c84',
+  /** What the method liana computes. */
+  'compute:liana': '71e717d518942abb',
+  /** What the method mixscape computes. */
+  'compute:mixscape': '6a50f126e10d78e6',
+  /** What the method neighborhood-change computes. */
+  'compute:neighborhood-change': 'efe400096ff87aa7',
+  /** What the method neighborhood-enrichment computes. */
+  'compute:neighborhood-enrichment': 'f57890ccc3edbb3e',
   /** What the method neighbors computes. */
-  'compute:neighbors': '853e9bc0ff26e5fd',
+  'compute:neighbors': '706ef6aed073fee2',
+  /** What the method niches computes. */
+  'compute:niches': '14270d8bc9332904',
   /** What the method normalize-total computes. */
-  'compute:normalize-total': '9611f66aa30f9bc2',
+  'compute:normalize-total': 'b3d1aef84421be1c',
   /** What the method paga computes. */
-  'compute:paga': 'e09e774188bafd69',
+  'compute:paga': '8bffdf17b05ba592',
   /** What the method palantir computes. */
-  'compute:palantir': '599306054140ff06',
+  'compute:palantir': '5db035d1f7de8bba',
   /** What the method palantir-diffmap computes. */
-  'compute:palantir-diffmap': '26bb14851ec11a22',
+  'compute:palantir-diffmap': 'ffc577f59e7def3b',
   /** What the method pca computes. */
-  'compute:pca': '33d4683483f1557f',
+  'compute:pca': '71de977d405208e9',
   /** What the method qc-flags computes. */
-  'compute:qc-flags': '1b8848b76de4e73a',
+  'compute:qc-flags': 'efe77c189a529053',
   /** What the method qc-metrics computes. */
-  'compute:qc-metrics': '72ae91220c310449',
+  'compute:qc-metrics': 'b9f6f3175d209060',
   /** What the method score-genes computes. */
-  'compute:score-genes': '4d1b288e0d533193',
+  'compute:score-genes': '5239633a44332825',
   /** What the method score-genes-cell-cycle computes. */
-  'compute:score-genes-cell-cycle': '504b8ba885d51050',
+  'compute:score-genes-cell-cycle': '7958e5b4e3f9391b',
   /** What the method scrublet computes. */
-  'compute:scrublet': '44a54897157a4fbc',
+  'compute:scrublet': 'f64cf3e455d89310',
+  /** What the method spatial-genes computes. */
+  'compute:spatial-genes': 'e3427b59e6afe1ec',
+  /** What the method tissue-neighbors computes. */
+  'compute:tissue-neighbors': 'fcdb3ba8c952fbbb',
   /** What the method tsne computes. */
-  'compute:tsne': '9395aac7ac2051b3',
+  'compute:tsne': '10eb85f52a4c850f',
+  /** What the method ulm computes. */
+  'compute:ulm': '8943f70c7ad5eef5',
   /** What the method umap computes. */
-  'compute:umap': 'e851d71e5e4ea628',
+  'compute:umap': '490668f5a86972f7',
+  /** What the method value-axes computes. */
+  'compute:value-axes': '3a8ace8aa8f6831a',
+  /** What the method velocity computes. */
+  'compute:velocity': '3e8fbbe2765a0fc6',
+  /** What the method velocity-fates computes. */
+  'compute:velocity-fates': '190629a948ed47c4',
+  /** What the method weighted-neighbors computes. */
+  'compute:weighted-neighbors': '321fddf8e4d22108',
+  /** What the analysis markers computes. */
+  'compute:markers': '831cdd887c9ff4e6',
+  /** What the analysis differential computes. */
+  'compute:differential': '4b95b0044be3f7c5',
+  /** What the analysis enrichment computes. */
+  'compute:enrichment': '98d339ffdbbb9659',
+  /** What the analysis compare computes. */
+  'compute:compare': 'c9763b81affecc06',
+  /** What the analysis dotplot computes. */
+  'compute:dotplot': 'b8bcd366036ceaf5',
+  /** What the analysis signature computes. */
+  'compute:signature': 'b696e735c83f83d5',
+  /** What the analysis samples computes. */
+  'compute:samples': 'e376d4c5f2e82c0f',
+  /** What the analysis composition computes. */
+  'compute:composition': 'cb2dd9f525928cfb',
+  /** What the analysis clones computes. */
+  'compute:clones': '4dcfe020f6e88a26',
+  /** What the analysis correlation computes. */
+  'compute:correlation': 'a012f13b1f7bece4',
 });

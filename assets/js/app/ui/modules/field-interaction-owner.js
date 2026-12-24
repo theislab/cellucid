@@ -4,13 +4,12 @@
  * A field choice may wait on network or direct-AnnData IO. This owner makes
  * that wait abortable, prevents an older choice from publishing after a newer
  * choice, and exposes exact settlement boundaries to dataset replacement,
- * session capture, and destruction.
+ * session restore, and destruction.
  *
  * A field choice that ends without showing its field, other than for a newer
  * choice or a dataset replaced, is said, never dropped in silence: the owner
- * records why it refused one (`suspensionReason`, a session being saved or
- * restored) or retired one (`retirementOf`), and `describeUnshownField`
- * words it.
+ * records why it refused one (`suspensionReason`, a session being restored)
+ * or retired one (`retirementOf`), and `describeUnshownField` words it.
  *
  * @module ui/modules/field-interaction-owner
  */
@@ -255,8 +254,11 @@ class FieldInteractionOwner {
   }
 
   /**
+   * Refuse every choice until released, and retire the one under way, which
+   * is told `reason` (`retirementOf`).
+   *
    * @param {string} reason - Why choices are refused meanwhile, as a clause
-   *   (`a session is being saved`), said to whoever chooses a field then
+   *   (`a saved view is being restored`), said to whoever chooses a field then
    * @returns {() => void} Release
    */
   acquireSuspension(reason) {
@@ -264,10 +266,9 @@ class FieldInteractionOwner {
     if (this._destroyed) {
       throw new Error('Field interaction owner has been destroyed.');
     }
-    // Freeze admission while preserving work that already owns the current
-    // token or intent. The caller drains that work before reading shared state.
     const hold = { reason };
     this._suspensionReasons.push(hold);
+    this.invalidate(reason);
     let released = false;
     return () => {
       if (released) return;
@@ -275,19 +276,6 @@ class FieldInteractionOwner {
       const at = this._suspensionReasons.indexOf(hold);
       if (at >= 0) this._suspensionReasons.splice(at, 1);
     };
-  }
-
-  /**
-   * Suspend, and retire the choice under way, which is told `reason`
-   * (`retirementOf`).
-   *
-   * @param {string} reason
-   * @returns {() => void} Release
-   */
-  acquireRetiringSuspension(reason) {
-    const release = this.acquireSuspension(reason);
-    this.invalidate(reason);
-    return release;
   }
 
   /**
@@ -303,7 +291,9 @@ class FieldInteractionOwner {
 
   /**
    * Retire the choice under way. `reason` (a clause) is what it is told
-   * (`retirementOf`); none for a dataset replaced, whose new view says it.
+   * (`retirementOf`); none for a dataset replaced, whose new view says it,
+   * nor for its cells read again by a move of the history, after which the
+   * choice's action loads again (`applyLoaded`, `actions/dispatcher.js`).
    *
    * @param {string|null} [reason]
    */

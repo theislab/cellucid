@@ -27,6 +27,7 @@
  */
 
 import { itemSizeOf } from './format-v2.js';
+import { ContractError } from '../../utils/errors.js';
 
 /** The v3 data type of each Zarr v2 dtype of a single value (`<f4` → `float32`). */
 const DATA_TYPES = Object.freeze({
@@ -56,7 +57,7 @@ export function v3DataType(dtype) {
       configuration: {
         fields: dtype.map(([name, type, shape = []]) => {
           // A field holding an array of values (a NumPy subarray) has no v3 data type.
-          if (shape.length > 0) throw new TypeError(`The record field '${name}' holds an array of values, which Zarr v3 cannot store.`);
+          if (shape.length > 0) throw new ContractError('zarr3-record-field', `The record field '${name}' holds an array of values, which Zarr v3 cannot store.`);
           return [name, v3DataType(type)];
         }),
       },
@@ -65,7 +66,7 @@ export function v3DataType(dtype) {
   const unicode = /^<U(\d+)$/.exec(dtype);
   if (unicode !== null) return { name: 'fixed_length_utf32', configuration: { length_bytes: 4 * Number(unicode[1]) } };
   const name = DATA_TYPES[dtype];
-  if (name === undefined) throw new TypeError(`The Zarr dtype '${dtype}' is not one this writer writes.`);
+  if (name === undefined) throw new ContractError('zarr3-dtype', `The Zarr dtype '${dtype}' is not one this writer writes.`);
   return name;
 }
 
@@ -80,11 +81,11 @@ export function v3DataType(dtype) {
  */
 export function v3FillValue(fill, dtype) {
   if (Array.isArray(dtype)) {
-    if (fill !== null) throw new TypeError('A record array is filled with zero bytes.');
+    if (fill !== null) throw new ContractError('zarr3-record-fill', 'A record array is filled with zero bytes.');
     return zeroBase64(itemSizeOf(dtype));
   }
   if (/^<U/.test(dtype)) {
-    if (fill !== null && fill !== '') throw new TypeError('Fixed-width text is filled with empty strings.');
+    if (fill !== null && fill !== '') throw new ContractError('zarr3-text-fill', 'Fixed-width text is filled with empty strings.');
     return '';
   }
   if (typeof fill === 'number') {

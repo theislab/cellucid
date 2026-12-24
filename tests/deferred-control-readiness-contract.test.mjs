@@ -127,7 +127,7 @@ test('admission asks an owner that keeps a control out of service for its own re
   ownDeferredAvailability(again.controls.get('hp-lod-force'), () => (lodOn ? null : lodOff));
   retireDeferredControls(again)();
   assert.equal(again.controls.get('hp-lod-force').disabled, false, 'level of detail on: offered');
-  assert.throws(() => ownDeferredAvailability(force, true), /must be a function/);
+  assert.throws(() => ownDeferredAvailability(force, true), { code: 'deferred-control-availability' });
 });
 
 test('admission is idempotent', () => {
@@ -151,10 +151,10 @@ test('a missing control is named rather than silently skipped', () => {
           ids: DEFERRED_CONTROL_IDS.filter(id => id !== 'benchmark-run'),
         })
       ),
-    /require #benchmark-run/
+    { code: 'deferred-control-missing' }
   );
   assert.throws(
     () => retireDeferredControls(createDocument({ presets: 0 })),
-    /require \.benchmark-preset/
+    { code: 'deferred-control-missing' }
   );
 });

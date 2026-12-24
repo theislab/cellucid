@@ -14,6 +14,7 @@
 
 import { StyleManager } from '../../../utils/style-manager.js';
 import { setControlAvailability } from '../../utils/control-availability.js';
+import { writeText } from '../../utils/dom-utils.js';
 import { initCategoricalLegend } from './legend/categorical-legend.js';
 import { createGeneReadLink } from './gene-read-control.js';
 import { geneSampleLayersNote } from '../../../data/gene-read-plan.js';
@@ -27,17 +28,28 @@ import {
   createSwitch
 } from '../components/controls.js';
 import { SLIDER_STEPS, boundText, createRangeScale, parseBound } from './legend/range-bounds.js';
+import { defineControlReadout } from '../../utils/control-readout.js';
 import { createDomId } from '../../utils/dom-id.js';
 import { initOutlierFilterControl } from './outlier-filter-control.js';
 import { createLatestDispatch, dispatchFromControl } from '../../actions/control-dispatch.js';
+import { getActions } from '../../actions/index.js';
+import { watchEdits } from '../components/edits.js';
+import { acceptField, keepsRefused, refuseEntry } from '../core/focus-field.js';
+import { zeroBetween } from '../../../words/over-reference.js';
 import { PLACES, placePath } from '../../../words/place-names.js';
-import { formatSignificant } from '../../../utils/format-units.js';
-import { transformUnits, transformWords } from '../../../data/expression-transform.js';
+import { throwCombined } from '../../../utils/errors.js';
+import { isApplyingControls } from '../../state-serializer/ui-controls.js';
+import { UNREAD_NUMBER, formatSignificant } from '../../../utils/format-units.js';
+import { RAW_VALUES } from '../../../data/expression-transform.js';
+import { transformUnits, transformWords, valuesNote } from '../../../data/expression-words.js';
 
 
-export function initLegendRenderer({ state, viewer, dom, dataSourceManager = null, onChooseLatent = () => {} }) {
+export function initLegendRenderer({ state, viewer, dom, dataSourceManager = null, onChooseLatent = () => {}, onOrderCategories = () => {} }) {
   const displayOptionsContainer = dom?.optionsContainer || null;
   const legendEl = dom?.legendEl || null;
+  const visibilityEl = dom?.legendVisibilityEl || null;
+  const showAllBtn = dom?.legendShowAllBtn || null;
+  const hideAllBtn = dom?.legendHideAllBtn || null;
   const outlierControl = initOutlierFilterControl({
     state,
     dom: {
@@ -54,6 +66,8 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
   const centroidControls = dom?.centroidControls || null;
   const centroidPointsCheckbox = dom?.centroidPointsCheckbox || null;
   const centroidLabelsCheckbox = dom?.centroidLabelsCheckbox || null;
+  const labelSizeBlock = dom?.labelSizeBlock || null;
+  const labelSizeInput = dom?.labelSizeInput || null;
 
   const {
     refreshCategoryCounts,
@@ -61,7 +75,7 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
     releaseCategoricalLegend,
     syncCategoryState,
     destroy: destroyCategoricalLegend
-  } = initCategoricalLegend({ state, legendEl, dataSourceManager });
+  } = initCategoricalLegend({ state, legendEl, visibilityEl, showAllBtn, hideAllBtn, dataSourceManager, onOrderCategories });
   /**
    * The continuous legend shows the field's state as it is now: its color
    * scale, switches and visible range (a change made by an undo, an agent or
@@ -84,6 +98,10 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
   // every continuous field, view and palette, and is not saved with the
   // data in a session. On at first.
   let liveFilteringEnabled = true;
+  // The button of the values line pressed and not shown yet (Normalize + log,
+  // CLR), by its class: it waits for cells being added or for the cells'
+  // totals, and the legend may be drawn again meanwhile.
+  let valuesAsked = null;
   const lifecycleController = new AbortController();
   let renderLifecycleController = new AbortController();
   let destroyed = false;
@@ -161,9 +179,11 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
     legendEl.replaceChildren();
 
     if (model.kind === 'continuous') {
-      // The field as the actions name it: every change below is dispatched
-      // (`app/actions/`), and the legend follows the state (`syncContinuous`).
-      const fieldRef = { source: state.activeFieldSource, key: field.key };
+      // The field as the actions name it when one is sent (a rename keeps the
+      // legend): every change below is dispatched (`app/actions/`), and the
+      // legend follows the state (`syncContinuous`).
+      const source = state.activeFieldSource;
+      const fieldRef = () => ({ source, key: field.key });
       // How the range sliders map onto values, re-drawn when the log switch
       // changes it (set with the range filter below).
       let remapSliders = null;
@@ -191,6 +211,8 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
       colormapMenu.id = createDomId('legend-colormap-menu');
       colormapMenu.setAttribute('role', 'group');
       colormapMenu.setAttribute('aria-label', 'Color palettes');
+      // An engine makes a list that scrolls a Tab stop of its own unless it says otherwise.
+      colormapMenu.setAttribute('tabindex', '-1');
       colormapMenu.hidden = true;
       gradientBar.setAttribute('aria-controls', colormapMenu.id);
       const colormapOptions = state.getContinuousColormaps ? state.getContinuousColormaps() : [];
@@ -225,7 +247,7 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
             closeColormapMenu({ restoreFocus: true });
             void dispatchFromControl(
               'color.continuous.colormap',
-              { field: fieldRef, colormap: cm.id },
+              { field: fieldRef(), colormap: cm.id },
               { failure: 'Could not change the color map' }
             ).then(() => refreshColorbarLabels());
           }, renderSignal);
@@ -299,12 +321,12 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
         onChange: next => {
           void dispatchFromControl(
             'color.continuous.zero-gray',
-            { field: fieldRef, enabled: next },
+            { field: fieldRef(), enabled: next },
             { failure: 'Could not change gray for zero' }
           ).then(() => refreshColorbarLabels());
         }
       });
-      zeroGraySwitch.root.classList.add('switch-compact', 'legend-zero-gray-switch');
+      zeroGraySwitch.root.classList.add('legend-zero-gray-switch');
       const zeroGrayRow = createInfoRow(
         zeroGraySwitch.root,
         createInfoTip({ tip: 'zero-gray', label: 'About gray for zero' })
@@ -326,12 +348,11 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
         onChange: next => {
           void dispatchFromControl(
             'color.continuous.log',
-            { field: fieldRef, enabled: next },
+            { field: fieldRef(), enabled: next },
             { failure: 'Could not change the color scale' }
           ).then(() => refreshColorbarLabels());
         }
       });
-      logSwitch.root.classList.add('switch-compact');
       // A field with no value above 0 has nothing a log scale colors: off, saying why (the action refuses the same).
       const syncLog = activeModel => setControlAvailability(logSwitch.root, !activeModel.logEnabled && activeModel.positiveStats === null
         ? 'no value of this field is above 0, so a log scale has nothing to color'
@@ -342,20 +363,23 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
         label: 'Rescale to range',
         checked: Boolean(model.colorbar?.usingFilter),
         onChange: next => {
+          // A drag's range still waiting to apply would rescale the colors again.
+          if (!next) colorRangeDispatch.clear();
           void dispatchFromControl(
             'color.continuous.rescale',
-            { field: fieldRef, enabled: next },
+            { field: fieldRef(), enabled: next },
             { failure: 'Could not rescale the colors' }
           ).then(() => refreshColorbarLabels());
         }
       });
-      rescaleSwitch.root.classList.add('switch-compact');
       const isRescaling = () => rescaleSwitch.root.getAttribute('aria-checked') === 'true';
 
       // What the color scale showed last: drawn again only when it changed
       // (a visibility change asks on every frame of a drag). It holds every
       // part of the model the scale and its notes and switches below show.
       let shownScale = null;
+      /** The bar's colors: another array where the scale is another, or starts elsewhere on another background. */
+      let shownStops = null;
       function refreshColorbarLabels() {
         if (destroyed || renderSignal.aborted || state.getActiveField() !== field) return;
         const activeModel = state.getLegendModel(field);
@@ -365,11 +389,13 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
         const scale = [
           activeModel.colormap?.id, activeModel.logEnabled, cMin, cMax, activeModel.zeroGray?.enabled,
           activeModel.zeroGray?.applies, activeModel.zeroGray?.drawn, activeModel.colorbar?.usingFilter,
-          activeModel.colorbar?.centered, activeModel.geneSample != null, activeModel.positiveStats === null,
+          activeModel.colorbar?.centered, activeModel.colorbar?.ends?.above, activeModel.colorbar?.ends?.below, activeModel.geneSample != null, activeModel.positiveStats === null,
           activeModel.values == null ? '' : `${transformUnits(activeModel.values)}\u0001${transformWords(activeModel.values)}`,
+          activeModel.rawCounts === true, activeModel.normalizeTotals ?? '', activeModel.clr === true, valuesAsked,
         ].join('|');
-        if (scale === shownScale) return;
+        if (scale === shownScale && activeModel.colorStops === shownStops) return;
         shownScale = scale;
+        shownStops = activeModel.colorStops;
         minSpan.textContent = formatSignificant(cMin);
         maxSpan.textContent = formatSignificant(cMax);
         const colormapLabel = activeModel.colormap?.label || 'Viridis';
@@ -383,6 +409,7 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
         syncLayerNote(activeModel);
         syncValuesNote(activeModel);
         syncZeroGray(activeModel);
+        syncEnds(activeModel);
         syncCentreNote(activeModel);
         logSwitch.setChecked(Boolean(activeModel.logEnabled));
         syncLog(activeModel);
@@ -392,6 +419,19 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
       colorSection.appendChild(colorHeader);
       colorSection.appendChild(colorBarWrapper);
       colorSection.appendChild(ticks);
+      // Numbers of two groups, one over the other: what each end of a scale centered at 0 is more of, under its number.
+      const endsRow = document.createElement('div');
+      endsRow.className = 'colorbar-ends';
+      const [belowEnd, aboveEnd] = [document.createElement('span'), document.createElement('span')];
+      endsRow.append(belowEnd, aboveEnd);
+      const syncEnds = activeModel => {
+        const ends = activeModel.colorbar?.centered === true ? activeModel.colorbar.ends ?? null : null;
+        endsRow.hidden = ends === null;
+        belowEnd.textContent = ends?.below ?? '';
+        aboveEnd.textContent = ends?.above ?? '';
+      };
+      syncEnds(model);
+      colorSection.appendChild(endsRow);
       // A gene read for a sample of the open cells: one line naming each
       // state beside a dot of the color it is drawn in, made from the
       // view's background (`--cell-zero-color`, `--cell-unread-color`:
@@ -410,34 +450,79 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
         const sampled = activeModel.geneSample != null;
         layerNote.hidden = !sampled;
         if (!sampled) return;
-        const [unreadWords, zeroWords = null] = geneSampleLayersNote(activeModel.zeroGray?.drawn === true).split(' · ');
+        const [unreadWords, zeroWords = null] = geneSampleLayersNote(activeModel.zeroGray?.drawn === true ? '0' : null).split(' · ');
         layerNote.replaceChildren(layerSwatch('unread'), unreadWords, ...(zeroWords === null ? [] : [' · ', layerSwatch('zero'), zeroWords]));
       };
       syncLayerNote(model);
       colorSection.appendChild(layerNote);
-      // A gene's values not as stored: their units, as the axis of the
-      // color scale, on one line; the values in full (a median target's
-      // number) and where they are set (Data mapping › Expression values)
-      // behind its (i).
-      const valuesNote = createDetailedStatusLine({ tip: 'data-mapping-expression-values', label: 'About the values the gene is shown in' });
-      valuesNote.line.classList.add('legend-values-note');
+      // A gene's values on one line, as the axis of the color scale: their
+      // units when not as stored, "raw counts" for a matrix of counts shown
+      // as stored; the values in full (a median target's number) and where
+      // they are set (Data mapping › Expression values) behind its (i).
+      // Raw counts whose cells' totals the file names are one click from
+      // normalized and logged (`normalizeTotals`: no gene is read for it), and
+      // a protein's from their centered log ratio (`clr`) and, once computed
+      // or stored, their values by dsb (`dsb`), each one click from the other.
+      const valuesLine = createDetailedStatusLine({ tip: 'data-mapping-expression-values', label: 'About the values the gene is shown in' });
+      valuesLine.line.classList.add('legend-values-note');
+      const valuesButton = (label, does, className, change) => {
+        const button = createButton({
+          label,
+          variant: 'quiet',
+          title: `${does}, as ${placePath(PLACES.dataMapping, PLACES.expressionValues)} does`,
+          className: `btn-compact ${className}`,
+          onClick: () => {
+            const show = asked => {
+              valuesAsked = asked;
+              syncContinuous?.();
+            };
+            show(className);
+            void dispatchFromControl('expression.transform.set', change, { failure: 'Could not change the expression values', category: 'data' })
+              .finally(() => show(null));
+          },
+        });
+        valuesLine.row.append(button);
+        return offered => {
+          const asked = valuesAsked === className;
+          button.hidden = !offered;
+          button.disabled = valuesAsked !== null;
+          button.setAttribute('aria-busy', String(asked));
+          writeText(button, asked ? 'Normalizing…' : label);
+        };
+      };
+      const offerNormalize = valuesButton('Normalize + log', 'Show the genes normalized by each cell\'s total and log1p', 'legend-normalize-log', { normalize: true, log1p: true });
+      const offerClr = valuesButton('CLR', 'Show the proteins as their centered log ratio within each cell', 'legend-clr', { proteins: 'clr' });
+      const offerDsb = valuesButton('DSB', 'Show the proteins normalized by the droplets with no cell', 'legend-dsb', { proteins: 'dsb' });
       const syncValuesNote = activeModel => {
-        valuesNote.root.hidden = activeModel.values == null;
-        if (activeModel.values == null) valuesNote.set('', '');
-        else valuesNote.set(`Values: ${transformUnits(activeModel.values)}`, `${transformWords(activeModel.values)}, as set in ${placePath(PLACES.dataMapping, PLACES.expressionValues)}.`);
+        const rawCounts = activeModel.values == null && activeModel.rawCounts === true;
+        valuesLine.root.hidden = activeModel.values == null && !rawCounts;
+        const totals = rawCounts ? activeModel.normalizeTotals ?? null : null;
+        offerNormalize(totals !== null);
+        offerClr(activeModel.clr === true);
+        offerDsb(activeModel.dsb === true);
+        if (rawCounts) {
+          const dsb = activeModel.dsb === true ? ' DSB shows how far each lies above its background in the empty droplets.' : '';
+          const offer = activeModel.clr === true ? ` CLR shows each protein against the others of its cell: ln(1 + x / g), g the cell's own mean.${dsb}`
+            : totals === null ? '' : ` Normalize + log scales each cell's counts by the target over its total, obs['${totals}'], then takes log1p: it reads no gene.`;
+          const note = valuesNote(RAW_VALUES, { counts: true, place: placePath(PLACES.dataMapping, PLACES.expressionValues), offer });
+          valuesLine.set(note.text, note.detail);
+        } else if (activeModel.values == null) valuesLine.set('', '');
+        else valuesLine.set(`Values: ${transformUnits(activeModel.values)}`, `${transformWords(activeModel.values)}, as set in ${placePath(PLACES.dataMapping, PLACES.expressionValues)}.`);
       };
       syncValuesNote(model);
-      colorSection.appendChild(valuesNote.root);
+      colorSection.appendChild(valuesLine.root);
       // How many open cells a gene is read for, as a link to where that is
       // chosen (Session › Open data, `gene-read-control.js`).
       const geneReadLink = createGeneReadLink(state, renderSignal);
       if (geneReadLink !== null) colorSection.appendChild(geneReadLink);
-      // A diverging map over data spanning 0 is centered there: said here.
+      // A diverging map over data spanning 0 is centered there: said here, or of two groups on another map, which side is which.
       const centreNote = document.createElement('p');
       centreNote.className = 'field-help legend-center-note';
-      centreNote.textContent = 'Centered at 0: the scale runs from −max to max of |value|, so 0 is its middle.';
       const syncCentreNote = activeModel => {
-        centreNote.hidden = activeModel.colorbar?.centered !== true;
+        const { centered = false, ends = null } = activeModel.colorbar ?? {};
+        centreNote.hidden = centered !== true && ends === null;
+        // In another color map 0 is not the middle, and the ends are none of either group: said in a sentence.
+        centreNote.textContent = centered === true ? 'Centered at 0: the scale runs from −max to max of |value|, so 0 is its middle.' : ends === null ? '' : `${zeroBetween(ends)}.`;
       };
       syncCentreNote(model);
       colorSection.appendChild(centreNote);
@@ -477,12 +562,16 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
       filterSection.appendChild(filterHeader);
 
       let filterBtn = null;
-      // The log setting the sliders map with, and the range the filter had
-      // when the legend last showed it: a change of either made elsewhere
-      // (an undo, an agent) is shown; the bounds being moved here are not
-      // overwritten meanwhile (Live filtering off, or a drag being applied).
+      // The log setting the sliders map with, and the range the filter has
+      // as the legend last showed it or asked for it: a change of either made
+      // elsewhere (an undo, an agent) is shown, and a range refused is shown
+      // as it stands; the legend's own value settling never writes over the
+      // bounds being moved meanwhile (Live filtering off, a drag's next value).
       let shownLog = Boolean(model.logEnabled);
       let shownFilter = { min: model.filter.min, max: model.filter.max };
+      // Resets dispatched and not yet applied: a range applied before one
+      // (a drag's last value) is not shown over the bounds it sets.
+      let resetsApplying = 0;
       const rangeDispatch = createLatestDispatch('filter.continuous.range', {
         failure: 'Could not set the visible range',
         onSettled: () => syncContinuous?.(),
@@ -499,7 +588,6 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
           if (next) applyFilter();
         }
       });
-      liveSwitch.root.classList.add('switch-compact');
 
       // Filter is offered only while Live filtering is off: with it on, every
       // move already applies the range, and a disabled Filter beside the
@@ -550,9 +638,13 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
         listen(slider, 'change', () => slid.flush(), renderSignal);
         const commitBox = () => {
           const typed = parseBound(box.value, dataRange);
-          // Not a number, or the bound already (Enter, then the change event
-          // leaving the box fires): nothing to apply.
-          if (typed === null || typed === bounds[which]) {
+          if (typed === null) {
+            refuseEntry(box, `${label} ${UNREAD_NUMBER}.`);
+            return;
+          }
+          // The bound already (Enter, then the change event leaving the box
+          // fires): nothing to apply.
+          if (typed === bounds[which]) {
             showBox(box, bounds[which]);
             return;
           }
@@ -568,6 +660,9 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
       // in columns, a row each (`.legend-range-bounds`).
       const boundsGrid = document.createElement('div');
       boundsGrid.className = 'slider-row legend-range-bounds';
+      // A box typed in or a slider dragged is left alone until its edit ends
+      // (`ui/components/edits.js`), then shows the bounds that edit left.
+      const boundEdits = watchEdits(boundsGrid, { signal: renderSignal, onEnd: () => showBounds() });
       const minField = boundField('min', 'Minimum');
       const maxField = boundField('max', 'Maximum');
       filterSection.appendChild(boundsGrid);
@@ -585,14 +680,24 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
         label: 'Reset',
         className: 'btn-compact',
         onClick: () => {
+          // A drag's value still waiting to apply would land after the reset.
+          rangeDispatch.clear();
+          colorRangeDispatch.clear();
           bounds.min = dataRange.min;
           bounds.max = dataRange.max;
+          shownFilter = { min: dataRange.min, max: dataRange.max };
+          for (const { box } of [minField, maxField]) acceptField(box);
           showBounds();
+          resetsApplying++;
           void dispatchFromControl(
             'filter.continuous.reset',
-            { field: fieldRef },
+            { field: fieldRef() },
             { failure: 'Could not reset the visible range' }
-          ).then(() => refreshColorbarLabels());
+          ).finally(() => {
+            resetsApplying--;
+            // The bounds the reset applied, or those the state kept when it failed.
+            syncContinuous?.();
+          });
         }
       });
       actions.appendChild(filterBtn);
@@ -603,19 +708,21 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
 
       /**
        * A number box shows its bound in as many figures as it holds
-       * (`boundText`); the exact value is its title.
+       * (`boundText`); the exact value is its title. Text it refused stays
+       * while the bound does (`keepsRefused`).
        */
       function showBox(box, value) {
+        if (keepsRefused(box, value)) return;
         box.value = boundText(value);
         box.title = String(value);
       }
 
-      /** The sliders and boxes show the bounds; a box being typed in is left alone. */
+      /** The sliders and boxes show the bounds; one under the person's edit is left alone. */
       function showBounds() {
-        minField.slider.value = String(sliderScale.positionOf(bounds.min, 'min'));
-        maxField.slider.value = String(sliderScale.positionOf(bounds.max, 'max'));
-        showBox(minField.box, bounds.min);
-        showBox(maxField.box, bounds.max);
+        for (const [which, { slider, box }] of [['min', minField], ['max', maxField]]) {
+          if (!boundEdits.editing(slider)) slider.value = String(sliderScale.positionOf(bounds[which], which));
+          if (!boundEdits.editing(box)) showBox(box, bounds[which]);
+        }
       }
 
       /**
@@ -647,17 +754,18 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
       }
 
       function followColorRange() {
-        if (isRescaling()) colorRangeDispatch.push({ field: fieldRef, min: bounds.min, max: bounds.max });
+        if (isRescaling()) colorRangeDispatch.push({ field: fieldRef(), min: bounds.min, max: bounds.max });
       }
 
       function applyFilter() {
-        rangeDispatch.push({ field: fieldRef, min: bounds.min, max: bounds.max });
+        shownFilter = { min: bounds.min, max: bounds.max };
+        rangeDispatch.push({ field: fieldRef(), min: bounds.min, max: bounds.max });
       }
 
       syncContinuous = () => {
         if (destroyed || renderSignal.aborted || state.getActiveField() !== field) return;
         refreshColorbarLabels();
-        if (rangeDispatch.pending || colorRangeDispatch.pending) return;
+        if (rangeDispatch.pending || colorRangeDispatch.pending || resetsApplying > 0) return;
         const filter = state.getLegendModel(field).filter;
         if (filter.min === shownFilter.min && filter.max === shownFilter.max) return;
         shownFilter = { min: filter.min, max: filter.max };
@@ -701,25 +809,53 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
         if (centroidLabelsCheckbox) {
           centroidLabelsCheckbox.checked = flags.labels;
         }
+        if (labelSizeBlock) labelSizeBlock.hidden = !flags.labels;
       }
     }
   }
 
-  // Centroid visibility toggles
+  /**
+   * A centroid toggle pressed: set on the view in focus, its step observed
+   * (`settings-actions.js`). While a view is being made, which takes the focus,
+   * it is of that one: dispatched in its order, the toggle showing meanwhile
+   * what the view shown has.
+   *
+   * @param {Event} event
+   * @param {(show: boolean, viewId: string) => void} set
+   */
+  function toggleCentroids(event, set) {
+    const toggle = /** @type {HTMLInputElement} */ (event.currentTarget);
+    const show = toggle.checked;
+    if (getActions().viewsChanging() && !isApplyingControls()) {
+      event.stopPropagation();
+      toggle.checked = !show;
+      void dispatchFromControl('setting.set', { setting: toggle.id, value: show }, { failure: `Could not change ${toggle === centroidLabelsCheckbox ? 'Show labels' : 'Show centroids'}`, category: 'render' });
+      return;
+    }
+    set(show, state.getActiveViewId?.() || 'live');
+  }
+
   if (centroidPointsCheckbox && viewer) {
-    listen(centroidPointsCheckbox, 'change', () => {
-      const show = centroidPointsCheckbox.checked;
-      const activeViewId = state.getActiveViewId?.() || 'live';
-      viewer.setShowCentroidPoints?.(show, activeViewId);
-    });
+    listen(centroidPointsCheckbox, 'change', event => toggleCentroids(event, (show, viewId) => {
+      viewer.setShowCentroidPoints?.(show, viewId);
+    }));
   }
 
   if (centroidLabelsCheckbox && viewer) {
-    listen(centroidLabelsCheckbox, 'change', () => {
-      const show = centroidLabelsCheckbox.checked;
-      const activeViewId = state.getActiveViewId?.() || 'live';
-      viewer.setShowCentroidLabels?.(show, activeViewId);
-    });
+    listen(centroidLabelsCheckbox, 'change', event => toggleCentroids(event, (show, viewId) => {
+      viewer.setShowCentroidLabels?.(show, viewId);
+      if (labelSizeBlock) labelSizeBlock.hidden = !show;
+    }));
+  }
+
+  if (labelSizeInput && viewer) {
+    const readout = defineControlReadout(labelSizeInput, value => `${value} px`);
+    const applyLabelSize = () => {
+      viewer.setCentroidLabelSize(Number(labelSizeInput.value));
+      if (dom.labelSizeDisplay) dom.labelSizeDisplay.textContent = readout(labelSizeInput.value);
+    };
+    listen(labelSizeInput, 'input', applyLabelSize);
+    applyLabelSize();
   }
 
   setDisplayOptionsVisibility(null);
@@ -742,14 +878,7 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
         failures.push(error);
       }
     }
-    const exactFailures = [...new Set(failures)];
-    if (exactFailures.length === 1) throw exactFailures[0];
-    if (exactFailures.length > 1) {
-      throw new AggregateError(
-        exactFailures,
-        'Legend renderer failed to release every owned resource.'
-      );
-    }
+    throwCombined(failures, 'Legend renderer failed to release every owned resource.');
   }
 
   // A recolor or a color-scale change made anywhere (an undo, an agent, a

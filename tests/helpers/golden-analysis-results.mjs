@@ -6,32 +6,47 @@
  * the analysis's `importSettings` and given back alike by its
  * `exportSettings` (a session holds them as the page exports them), then the
  * result by `importResult` (or, left out, `importLeftOutResult`). Every
- * analysis value any step of any tracker holds before or after it is read,
+ * analysis value any step of any history holds before or after it is read,
  * not only the head's.
  */
 
 import { readHistoryFile } from '../../assets/js/app/session/history-file.js';
 import { ANALYSIS_MODES } from '../../assets/js/app/analysis/options/analysis-modes.js';
 import { isLeftOutResult } from '../../assets/js/app/analysis/shared/analysis-result-session.js';
+import { CommunicationUI } from '../../assets/js/app/analysis/ui/analysis-types/communication-ui.js';
+import { GenomeHeatmapUI } from '../../assets/js/app/analysis/ui/analysis-types/genome-heatmap-ui.js';
 import { CompositionUI } from '../../assets/js/app/analysis/ui/analysis-types/composition-ui.js';
 import { CorrelationAnalysisUI } from '../../assets/js/app/analysis/ui/analysis-types/correlation-analysis-ui.js';
 import { DEAnalysisUI } from '../../assets/js/app/analysis/ui/analysis-types/de-analysis-ui.js';
 import { DetailedAnalysisUI } from '../../assets/js/app/analysis/ui/analysis-types/detailed-analysis-ui.js';
 import { DotplotUI } from '../../assets/js/app/analysis/ui/analysis-types/dotplot-ui.js';
+import { CompareResultsUI } from '../../assets/js/app/analysis/ui/analysis-types/compare-results-ui.js';
+import { EnrichmentUI } from '../../assets/js/app/analysis/ui/analysis-types/enrichment-ui.js';
 import { GeneSignatureUI } from '../../assets/js/app/analysis/ui/analysis-types/gene-signature-ui.js';
 import { GenesPanelUI } from '../../assets/js/app/analysis/ui/analysis-types/genes-panel-ui.js';
+import { SamplesUI } from '../../assets/js/app/analysis/ui/analysis-types/samples-ui.js';
+import { ClonesUI } from '../../assets/js/app/analysis/ui/analysis-types/clones-ui.js';
 import { QuickInsights } from '../../assets/js/app/analysis/ui/analysis-types/quick-insights-ui.js';
+import { CATEGORY_LISTING } from './category-listing.mjs';
+import { ONE_MODALITY_GENES } from './one-modality-genes.mjs';
+import { everyCellShown } from './every-cell-shown.mjs';
 
 // No result container is mounted: staleness has nothing to dim.
 globalThis.HTMLElement ??= class HTMLElement {};
 
 /** The page's analysis class of each panel id (`analysis-types/factories.js` makes each with its container). */
-const ANALYSIS_CLASSES = new Map([
+export const ANALYSIS_CLASSES = new Map([
   ['genesPanel', GenesPanelUI],
   ['differential', DEAnalysisUI],
+  ['enrichment', EnrichmentUI],
+  ['compare', CompareResultsUI],
   ['dotplot', DotplotUI],
   ['signature', GeneSignatureUI],
+  ['samples', SamplesUI],
+  ['clones', ClonesUI],
   ['composition', CompositionUI],
+  ['communication', CommunicationUI],
+  ['genomeHeatmap', GenomeHeatmapUI],
   ['simple', QuickInsights],
   ['detailed', DetailedAnalysisUI],
   ['correlation', CorrelationAnalysisUI],
@@ -49,22 +64,31 @@ export const UNRESTORED_MODES = ANALYSIS_MODES.map(mode => mode.id).filter(id =>
 function goldenDataLayer({ genes, categorical }) {
   const geneSet = new Set(genes);
   return {
+    state: everyCellShown(),
     getVariableInfo(type, key) {
       if (type === 'gene_expression') return geneSet.has(key) ? { key } : null;
       if (type === 'categorical_obs') return categorical.has(key) ? { key, categories: categorical.get(key) } : null;
       return null;
     },
+    ...CATEGORY_LISTING,
+    ...ONE_MODALITY_GENES,
     getPageInfo: () => null,
     getCellCountForPageId: () => 0,
     getPageCells: () => [],
     getPages: () => [],
-    getExpressionMatrices: () => ({ choices: [{ value: 'mapped', label: 'Mapped (X)' }], reason: null }),
+    getExpressionMatrices: () => ({ choices: [{ value: 'mapped', label: 'Mapped (X)' }], automatic: { counts: { value: 'mapped', name: 'X' }, mapped: { value: 'mapped', name: 'X' } }, reason: null }),
+    matrixToRead: matrix => (matrix === 'auto' ? 'mapped' : matrix),
     resolveExpressionMatrix: () => ({ matrix: 'X', read: null, label: 'Mapped (X)' }),
-    geneCellsOf: async () => null,
+    geneCellsOf: async () => null, geneCellsNow: () => null,
     matrixHoldsCounts: () => true,
     expressionTransformOf: () => ({ normalize: false, log1p: false }),
+    testTransformOf: () => ({ normalize: false, log1p: false }),
     runValues: async () => ({ transform: { normalize: false, log1p: false }, sizes: null, key: 'raw', record: null }),
     getGeneKeys: async () => [...genes],
+    getGenePlaces: async () => {
+      const places = new Map([...genes].map((gene, place) => [gene, place]));
+      return gene => places.get(gene);
+    },
     getColoringCategoricalField: () => null,
     getAvailableVariables(type) {
       if (type === 'gene_expression') return genes.map(key => ({ key }));
@@ -80,6 +104,10 @@ const NO_COMPUTED = {
   value: () => ({ results: [], inputs: {} }),
   statusOf: () => ({ made: false }),
   subscribe: () => () => {},
+  arraysRead: () => [],
+  arraysOf: () => [],
+  codeOfMatrix: () => '',
+  partsMissing: () => null,
   read: () => { throw new Error('a restore reads no record'); },
 };
 
@@ -120,8 +148,8 @@ export async function goldenAnalysisProblems(bytes, dataset) {
   const read = new Set();
   let analyses = 0;
   let results = 0;
-  for (const tracker of history.trackers) {
-    for (const step of tracker.steps) {
+  for (const tree of history.histories) {
+    for (const step of tree.steps) {
       for (const hash of [step.before?.analysis, step.after?.analysis]) {
         if (hash === undefined || read.has(hash)) continue;
         read.add(hash);
@@ -130,14 +158,11 @@ export async function goldenAnalysisProblems(bytes, dataset) {
           ...Object.entries(value.docked?.modes ?? {}).map(([modeId, mode]) => ({ where: `the docked panel's "${modeId}"`, modeId, mode })),
           ...value.windows.map((window, index) => ({ where: `window ${index + 1} ("${window.modeId}")`, modeId: window.modeId, mode: window })),
         ];
-        if (value.docked !== null && value.docked !== undefined && value.docked.openMode !== null && !Object.hasOwn(value.docked.modes, value.docked.openMode)) {
-          problems.push(`step ${step.id} of tracker "${tracker.name}": the docked panel opens "${value.docked.openMode}", which it holds no analysis of`);
-        }
         for (const { where, modeId, mode } of held) {
           analyses++;
           if (mode.result !== null) results++;
           const problem = await restoreProblem(modeId, mode, dataset);
-          if (problem !== null) problems.push(`step ${step.id} of tracker "${tracker.name}", ${where}, ${problem}`);
+          if (problem !== null) problems.push(`step ${step.id} of history "${tree.name}", ${where}, ${problem}`);
         }
       }
     }

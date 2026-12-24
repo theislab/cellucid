@@ -26,7 +26,6 @@
 import {
   ANNDATA_KIND,
   DIMENSION_SLOTS,
-  compareCodePoints,
   expressionMatrixName,
   requireMappingModality,
   validateDataMapping,
@@ -34,6 +33,7 @@ import {
 } from './data-mapping.js';
 import { isObjectRecord } from '../utils/exact-record.js';
 import { formatCount, formatSignificant } from '../utils/format-units.js';
+import { ContractError } from '../utils/errors.js';
 
 /**
  * The clause a mapping-choice refusal gives for a group the open dataset
@@ -91,6 +91,22 @@ export function describeMappingGroupValue(group, value) {
   return JSON.stringify(value);
 }
 
+/**
+ * What is said of how matrices are read, as a step names it: "log1p of X
+ * (base 2)", "X as stored", and "X as the file says" where a word is taken
+ * back (null).
+ *
+ * @param {Record<string, {base: number|null}|false|null>} words
+ * @returns {string}
+ */
+export function describeLog1pSaid(words) {
+  return Object.entries(words).map(([matrix, word]) => {
+    const name = expressionMatrixName(matrix);
+    if (word === null) return `${name} as the file says`;
+    return word === false ? `${name} as stored` : `log1p of ${name} (${describeLog1pBase(word.base)})`;
+  }).join(', ');
+}
+
 function describeLog1pBase(base) {
   return base === null ? 'base e' : `base ${base}`;
 }
@@ -100,78 +116,142 @@ function describeLog1pBase(base) {
  * their values refuting it (`defaultLog1p`'s `refuted`), said in one short
  * line (`text`) and why (`detail`, behind it): '' for none.
  *
- * @param {ReadonlyArray<{matrix: string, value: number, dtype: string, total: number|null}>} refuted
+ * @param {ReadonlyArray<{matrix: string, value: number|null, total: number|null}>} refuted - `value` null: the
+ *   values show it by themselves, no size of one
  * @returns {{text: string, detail: string}}
  */
 export function describeLog1pRefuted(refuted) {
   if (refuted.length === 0) return { text: '', detail: '' };
-  const names = refuted.map(entry => expressionMatrixName(entry.matrix));
-  const largest = refuted.reduce((a, b) => (b.value > a.value ? b : a));
-  const shown = largest.value >= 1000 ? formatCount(Math.round(largest.value)) : formatSignificant(largest.value, 4);
-  const total = largest.total === null ? 'more than any number' : `about ${largest.total.toExponential(1)}`;
+  const namesOf = entries => entries.map(entry => expressionMatrixName(entry.matrix)).join(', ');
+  const [tooLarge, unlogged] = [refuted.filter(({ value }) => value !== null), refuted.filter(({ value }) => value === null)];
+  const why = [];
+  let holds = '';
+  if (tooLarge.length > 0) {
+    const largest = tooLarge.reduce((a, b) => (b.value > a.value ? b : a));
+    const shown = largest.value >= 1000 ? formatCount(Math.round(largest.value)) : formatSignificant(largest.value, 4);
+    const total = largest.total === null ? 'more than any number' : `about ${largest.total.toExponential(1)}, more than any cell’s`;
+    holds = ` (holds ${shown})`;
+    why.push(`the first stored values of ${namesOf(tooLarge)} reach ${shown}: undoing log1p would give one cell a total of ${total}, so they were never log1p`);
+  }
+  if (unlogged.length > 0) why.push(`the first stored values of ${namesOf(unlogged)} are counts scaled in each cell, as they stand`);
   return {
-    text: `Values: as stored — ${names.join(', ')} not log1p (holds ${shown}).`,
-    detail: `The file records uns['log1p'], but the first stored values of ${names.join(', ')} reach ${shown}: ` +
-      `undoing log1p would give one cell a total of ${total}, past what ${largest.dtype} holds, so they were never log1p. ` +
+    text: `Values: as stored — ${namesOf(refuted)} not log1p${holds}.`,
+    detail: `The file records uns['log1p'], but ${why.join('; and ')}. ` +
       'Fold changes use the values as stored; choose log1p under Values to read them as log1p anyway.',
   };
 }
 
 /**
- * The menu value of "as stored" in the expression transform select.
+ * The matrices read as log1p for what their values show, the file recording
+ * none of it (`defaultLog1p`'s `shown`): how that was guessed, in a few words
+ * (`text`), and why (`detail`, behind it); '' for none.
+ *
+ * @param {ReadonlyArray<{matrix: string, base: number|null}>} shown
+ * @returns {{text: string, detail: string}}
  */
+export function describeLog1pShown(shown) {
+  if (shown.length === 0) return { text: '', detail: '' };
+  const said = [...new Set(shown.map(({ base }) => base))].map(base => `${shown.filter(entry => entry.base === base).map(({ matrix }) => expressionMatrixName(matrix)).join(', ')} (${describeLog1pBase(base)})`).join(', ');
+  return {
+    text: 'from the values',
+    detail: `The file does not record it, but the first stored values of ${said} show it: undone in that base, and in no other, ` +
+      'each cell’s are whole multiples of one number, its one count, or add up to the same total in every cell. ' +
+      'Fold changes undo it; choose As stored under Values to read them as they stand.',
+  };
+}
+
+/**
+ * That a matrix is taken for counts by first values a log1p could have too,
+ * in a few words (`text`), and what a person who knows better does
+ * (`detail`, in its tooltip); '' where it is not.
+ *
+ * @param {boolean} likeCounts
+ * @param {string|null} matrix
+ * @returns {{text: string, detail: string}}
+ */
+export function describeLikeCounts(likeCounts, matrix) {
+  if (!likeCounts || matrix === null) return { text: '', detail: '' };
+  return {
+    text: 'Values: whole, read as counts.',
+    detail: `The first stored values of ${expressionMatrixName(matrix)} are whole numbers, as counts are, but few are past 1, and log1p of small counts in base 2 can look the same. ` +
+      'If they are log1p, choose it under Values.',
+  };
+}
+
+/**
+ * The matrices read as log1p though neither the file nor their values say it
+ * (`defaultLog1p`'s `assumed`): how that was guessed, in a few words
+ * (`text`), and why (`detail`, behind it); '' for none.
+ *
+ * @param {ReadonlyArray<string>} assumed
+ * @returns {{text: string, detail: string}}
+ */
+export function describeLog1pAssumed(assumed) {
+  if (assumed.length === 0) return { text: '', detail: '' };
+  const names = assumed.map(expressionMatrixName).join(', ');
+  return {
+    text: 'assumed',
+    detail: `Neither the file nor the first stored values say whether ${names} is logged. The values are not counts, so they are taken for ` +
+      'log1p ones in base e, as scanpy takes them, and fold changes undo it. If you know which it is, choose log1p or As stored under Values.',
+  };
+}
+
+/** The menu value of what the file says of a matrix's values, nobody having said it, in the Values menu. */
+export const LOG1P_AUTOMATIC = 'automatic';
+/** The menu value of "as stored" there. */
 export const LOG1P_AS_STORED = 'as-stored';
 
 /**
- * The menu value one matrix's transform is shown with: `as-stored`, `e`, or
- * the base as text (`2`).
+ * The menu value of what is said of one matrix's values (`Log1pSaid`, of the
+ * matrix): `automatic` where nothing is, `as-stored`, `e`, or the base as
+ * text (`2`).
  *
- * @param {Record<string, {base: number|null}>} log1p
- * @param {string} matrix
+ * @param {{base: number|null}|false|null|undefined} word
  * @returns {string}
  */
-export function log1pChoiceOf(log1p, matrix) {
-  if (!Object.hasOwn(log1p, matrix)) return LOG1P_AS_STORED;
-  return log1p[matrix].base === null ? 'e' : String(log1p[matrix].base);
+export function log1pChoiceOf(word) {
+  if (word === null || word === undefined) return LOG1P_AUTOMATIC;
+  if (word === false) return LOG1P_AS_STORED;
+  return word.base === null ? 'e' : String(word.base);
 }
 
 /**
- * The `log1p` group with one matrix's transform set from a menu value
- * (`log1pChoiceOf`), in canonical order.
+ * What a menu value says of a matrix's values (`log1pChoiceOf`): null takes
+ * a word back.
  *
- * @param {Record<string, {base: number|null}>} log1p
- * @param {string} matrix
  * @param {string} choice
- * @returns {Record<string, {base: number|null}>}
+ * @returns {{base: number|null}|false|null}
  */
-export function withLog1pChoice(log1p, matrix, choice) {
-  const next = { ...log1p };
-  delete next[matrix];
-  if (choice !== LOG1P_AS_STORED) {
-    const base = choice === 'e' ? null : Number(choice);
-    if (base !== null && !(Number.isFinite(base) && base > 0 && base !== 1)) {
-      throw new RangeError(`A log1p base is e or a positive number other than 1, not ${choice}.`);
-    }
-    next[matrix] = { base };
+export function log1pWordOf(choice) {
+  if (choice === LOG1P_AUTOMATIC) return null;
+  if (choice === LOG1P_AS_STORED) return false;
+  const base = choice === 'e' ? null : Number(choice);
+  if (base !== null && !(Number.isFinite(base) && base > 0 && base !== 1)) {
+    throw Object.assign(new RangeError(`A log1p base is e or a positive number other than 1, not ${choice}.`), { code: 'log1p-base' });
   }
-  return Object.fromEntries(Object.keys(next).sort(compareCodePoints).map(key => [key, next[key]]));
+  return { base };
 }
 
 /**
- * The transforms the expression transform menu offers: as stored, log1p
- * base e (Scanpy's default), base 2 and base 10, and any other base the
- * file's `uns['log1p']` or the mapping names.
+ * The Values menu of one matrix: what the file says of it, named, then what
+ * a person can say in its place: as stored, log1p base e (Scanpy's default),
+ * base 2 and base 10, and any other base the file's `uns['log1p']` or the
+ * mapping names. Saying what the file is only taken for is one choice, as
+ * saying the opposite is.
  *
  * @param {Array<number|null>} knownBases
+ * @param {import('./data-mapping.js').Log1pReading} reading - The rule's, of the matrix
  * @returns {Array<{value: string, label: string}>}
  */
-export function log1pMenu(knownBases) {
+export function log1pMenu(knownBases, { log1p, by }) {
   const bases = [2, 10];
   for (const base of knownBases) {
     if (base !== null && !bases.includes(base)) bases.push(base);
   }
+  const logged = log1p === null || log1p === false ? 'as stored' : by === 'assumed' ? 'log1p (assumed)' : `log1p (${describeLog1pBase(log1p.base)})`;
   return [
-    { value: LOG1P_AS_STORED, label: 'As stored (not log-transformed)' },
+    { value: LOG1P_AUTOMATIC, label: by === null ? 'Automatic' : `Automatic: ${logged}` },
+    { value: LOG1P_AS_STORED, label: 'As stored (not logged)' },
     { value: 'e', label: 'log1p (base e)' },
     ...bases.sort((left, right) => left - right).map(base => ({
       value: String(base),
@@ -197,7 +277,7 @@ export function resolveAnnDataMapping(candidates, identity) {
     candidates.kind !== ANNDATA_KIND ||
     !Object.hasOwn(candidates, 'defaults')
   ) {
-    throw new TypeError(
+    throw new ContractError('mapping-catalog-kind',
       'An AnnData data-mapping catalog must be of kind "anndata" and state its defaults.'
     );
   }
@@ -221,10 +301,10 @@ export function resolveAnnDataMapping(candidates, identity) {
         source.columns.length === ref.columns.length &&
         source.columns.every((column, index) => column === ref.columns[index]);
     if (!agrees) {
-      throw new Error(
+      throw Object.assign(new Error(
         `The data mapping shows ${JSON.stringify(ref)} in ${slot}, ` +
         `but the dataset identity shows ${JSON.stringify(source)}.`
-      );
+      ), { code: 'mapping-identity-differs' });
     }
   }
   return mapping;
@@ -241,7 +321,7 @@ export function resolveAnnDataMapping(candidates, identity) {
 export function layoutEmbeddingRef(dimensionManager, layoutKey) {
   const layout = dimensionManager.getLayout(layoutKey);
   if (layout.provenance === null || layout.provenance.columns === null) {
-    throw new TypeError(
+    throw new ContractError('mapping-layout-no-obsm',
       `Layout "${layout.layoutKey}" has no AnnData obsm provenance to name it by.`
     );
   }

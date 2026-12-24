@@ -8,19 +8,29 @@
  * callbacks.
  *
  * The list's two interactions are delegated to the list element, so a render
- * only builds rows. Counting a filter's cells is a pass over the dataset per
- * filter, so the list is drawn only while its panel is shown and catches up
- * when the panel opens; the one-line total above it is always current, and
- * on a subsample says the open cells of every cell ("Showing all 300 of
- * 1,200 cells", `formatOpenCells`).
+ * only builds rows. The cells a filter keeps are the ones the view shows, at
+ * hand at every move of a slider; of how many (the row's title) is a pass
+ * over the dataset where several narrow the view, so it is counted once the
+ * filters rest, in slices, and the row has no title until then. The list is
+ * drawn only while its panel is shown and catches up when the panel opens;
+ * the one-line total above it is always current, and on a subsample says the
+ * open cells of every cell ("Showing all 300 of 1,200 cells",
+ * `formatOpenCells`).
  *
  * @module ui/modules/filter-controls
  */
 
 import { syncListItems } from '../components/controls.js';
+import { debounce } from '../../../utils/debounce.js';
 import { formatCount, formatOpenCells } from '../../../utils/format-units.js';
+import { yieldToMacrotask } from '../../../utils/yield-macrotask.js';
 import { createVisibilityGatedRender } from '../core/visibility-gate.js';
 import { dispatchFromControl } from '../../actions/control-dispatch.js';
+
+/** The filters rest once none changed for this long (ms): longer than the time between two moves of a held slider. */
+const FILTERS_REST_MS = 150;
+/** Main-thread time one slice of the count takes before it yields: input and frames run between slices. */
+const COUNT_SLICE_MS = 8;
 
 /**
  * @typedef {object} FilterCallbacks
@@ -98,27 +108,41 @@ export function initFilterControls({ state, viewer, dom, callbacks = {} }) {
 
   function renderList() {
     if (destroyed || !activeFiltersEl) return;
+    counting?.abort();
+    counting = null;
+    let countsMissing = false;
     const filters = state.getActiveFiltersStructured ? state.getActiveFiltersStructured() : [];
     // Drawn on every visibility frame (its counts): each row stays the same
     // element and is written in place (`syncListItems`).
     syncListItems(activeFiltersEl, filters.map((filter) => {
       const counts = state.getFilterCellCounts ? state.getFilterCellCounts(filter) : null;
-      const counted = counts && Number.isFinite(counts.visible) && Number.isFinite(counts.available);
+      const counted = counts !== null && Number.isFinite(counts.visible);
+      const ofCounted = counted && Number.isFinite(counts.available);
+      if (counted && !ofCounted) countsMissing = true;
       // The cells it keeps, as a number; of how many (those the other filters keep), on hover.
       return {
         id: filter.id,
         text: filter.text,
         count: counted ? formatCount(counts.visible) : null,
-        countTitle: counted ? `${formatCount(counts.visible)} of ${formatOpenCells(counts.available)} pass this filter` : null,
+        countTitle: ofCounted ? `${formatCount(counts.visible)} of ${formatOpenCells(counts.available)} pass this filter` : null,
         enabled: filter.enabled,
         noun: 'filter'
       };
     }), { idKey: 'filterId', empty: 'No filters active.' });
+    if (countsMissing) countAtRest();
+    else countAtRest.cancel();
   }
 
   const listGate = activeFiltersEl
     ? createVisibilityGatedRender(activeFiltersEl, renderList)
     : null;
+  /** The count under way for the rows' titles. @type {AbortController|null} */
+  let counting = null;
+  const countAtRest = debounce(async () => {
+    const { signal } = counting = new AbortController();
+    await state.countFilterCells({ signal, sliceMs: COUNT_SLICE_MS, yieldToMacrotask });
+    if (!signal.aborted) listGate?.request();
+  }, FILTERS_REST_MS);
 
   function render() {
     if (destroyed) return;
@@ -143,6 +167,8 @@ export function initFilterControls({ state, viewer, dom, callbacks = {} }) {
     if (destroyed) return;
     destroyed = true;
     lifecycle.abort();
+    countAtRest.cancel();
+    counting?.abort();
     listGate?.destroy();
   }
 

@@ -66,6 +66,7 @@ import { expectWithinPrice, idle, loadNow, openRow, resultsOf, runFromRow, saveS
 import { copyElements, saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
 import { skipWithoutSample } from './helpers/datasets-host.mjs';
 import { PANCREAS_STORE, openPancreas } from './helpers/pancreas-sample.mjs';
+import { showMap } from './helpers/shown-map.mjs';
 import { readyForGesture } from './helpers/selection-gesture.mjs';
 import { viewerInterpreter } from './helpers/viewer-interpreters.mjs';
 import { SKIP as PYTHON_SKIP, python } from '../helpers/anndata-copy-python.mjs';
@@ -121,10 +122,9 @@ const shown = page => page.evaluate(() => {
   return { embedding: layout?.provenance ?? null, colored: state.getActiveField()?.key ?? null };
 });
 
-/** Step 1, as the tutorial says it: `2` shows the 2D UMAP, and Coloring & filtering colors it by the clusters. */
+/** Step 1, as the tutorial says it: the 2D UMAP, colored by the clusters in Coloring & filtering. */
 async function toTwoDimensions(page) {
-  await page.locator('body').focus();
-  await page.keyboard.press('2');
+  await showMap(page, 2);
   await expect.poll(async () => (await shown(page)).embedding?.key ?? null).toBe('X_umap');
   await page.locator('#categorical-field').selectOption(GROUPS);
   await expect.poll(async () => (await shown(page)).colored).toBe(GROUPS);
@@ -338,7 +338,7 @@ test.describe('workflow 2 on Pancreas', () => {
           await states.locator('.group-picker-toggle').click();
           for (const end of ENDOCRINE) await page.getByRole('checkbox', { name: new RegExp(`^${end}\\b`) }).check();
           await page.keyboard.press('Escape');
-          await expectPriced(region.locator('.compute-status'), { first: 'palantir-diffmap', time: 'ceiling' });
+          await expectPriced(region.locator('.compute-status'), { first: 'palantir-diffmap', time: /^(usual|ceiling)$/ });
         },
       });
       const fates = await tableOf(page, 'obs/palantir_pseudotime', 'fates');
@@ -592,15 +592,15 @@ test.describe('workflow 2 on Pancreas', () => {
         const { getActions, getActionCatalog } = await import('/assets/js/app/actions/index.js');
         const { runToolCall } = await import('/assets/js/app/agent/bridge/tool-call.js');
         const { toolIndexOf } = await import('/assets/js/app/agent/bridge/mcp-tools.js');
-        const { resultDataOf } = await import('/assets/js/app/agent/bridge/mcp-content.js');
+        const { resultValueOf } = await import('/assets/js/app/agent/bridge/mcp-content.js');
         const actions = getActions();
         const tools = toolIndexOf(getActionCatalog());
         const out = {};
         const call = async (step, name, args = {}) => {
           const { result } = await runToolCall({ actions, tools, name, args, agent: 'Claude', turn: 'turn-workflow-2', connection: { id: 'workflow-2', kind: 'chat' }, signal: null });
           const text = result.content.find(item => item.type === 'text')?.text ?? '';
-          const data = resultDataOf(text);
-          out[step] = { isError: result.isError, text: text.slice(0, 600), data: data === null ? null : JSON.parse(data), images: result.content.filter(item => item.type === 'image').map(item => item.data) };
+          const data = resultValueOf(text);
+          out[step] = { isError: result.isError, text: text.slice(0, 600), data, images: result.content.filter(item => item.type === 'image').map(item => item.data) };
           return out[step];
         };
         const picture = step => call(step, 'view_picture', { width: 480, height: 360, legend: true });
@@ -653,9 +653,9 @@ test.describe('workflow 2 on Pancreas', () => {
   });
 
   test.describe('the walk against its price', () => {
-    // The machine's own cores, as a person's browser has them: each step runs on the workers they give and is priced
-    // on them (the suite's device holds a hosted runner's four cores).
-    test.use({ device: { hardwareConcurrency: os.cpus().length } });
+    // The cores this run may use (a job's cpuset, never the whole node's), as a person's browser has them: each
+    // step runs on the workers they give and is priced on them (the suite's device holds a hosted runner's four cores).
+    test.use({ device: { hardwareConcurrency: os.availableParallelism() } });
 
     test('each computed step of workflow 2 lands within its price, timed from Run', { tag: BROWSER_ALONE_TAG }, async ({ page, browserName }, testInfo) => {
       test.setTimeout(20 * 60_000);

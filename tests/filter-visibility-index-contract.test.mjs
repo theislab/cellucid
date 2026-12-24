@@ -52,24 +52,24 @@ test('cell visibility keeps rejecting every malformed boxed-array selection', ()
 
   assert.throws(
     () => state.setCellVisibility([0], 'yes'),
-    /Cell visibility must be exactly true or false\./,
+    { code: 'cell-visibility' },
   );
   assert.throws(
     () => state.setCellVisibility([0], undefined),
-    /Cell visibility must be exactly true or false\./,
+    { code: 'cell-visibility' },
   );
 
   const shortMask = stubState(8);
   shortMask.cellVisibilityMask = new Uint8Array(4);
   assert.throws(
     () => shortMask.setCellVisibility([0], true),
-    /Cell visibility requires a complete current dataset mask\./,
+    { code: 'cell-visibility-mask' },
   );
   const wrongMask = stubState(8);
   wrongMask.cellVisibilityMask = new Array(8).fill(1);
   assert.throws(
     () => wrongMask.setCellVisibility([0], true),
-    /Cell visibility requires a complete current dataset mask\./,
+    { code: 'cell-visibility-mask' },
   );
 
   // Containers that are neither an array, a typed array, nor null.
@@ -85,7 +85,7 @@ test('cell visibility keeps rejecting every malformed boxed-array selection', ()
   ]) {
     assert.throws(
       () => state.setCellVisibility(container, false),
-      /Cell visibility indices must be an array, a typed array, or null\./,
+      { code: 'cell-visibility-indices' },
       `container ${String(container)} must be rejected`,
     );
   }
@@ -96,7 +96,7 @@ test('cell visibility keeps rejecting every malformed boxed-array selection', ()
   holed[1] = 1;
   assert.throws(
     () => state.setCellVisibility(holed, false),
-    /Cell visibility index 0 must be a non-negative integer\./,
+    { code: 'cell-visibility-index' },
   );
 
   // Non-integers, including values a Float64Array can also carry.
@@ -113,36 +113,36 @@ test('cell visibility keeps rejecting every malformed boxed-array selection', ()
   ]) {
     assert.throws(
       () => state.setCellVisibility([bad], false),
-      /Cell visibility index 0 must be a non-negative integer\./,
+      { code: 'cell-visibility-index' },
       `${label} must be rejected`,
     );
   }
 
   assert.throws(
     () => state.setCellVisibility([-1], false),
-    /Cell visibility index 0 must be a non-negative integer\./,
+    { code: 'cell-visibility-index' },
   );
   assert.throws(
     () => state.setCellVisibility([0, 1, -3], false),
-    /Cell visibility index 2 must be a non-negative integer\./,
+    { code: 'cell-visibility-index' },
   );
 
   assert.throws(
     () => state.setCellVisibility([8], false),
-    /Cell visibility index 8 is outside the current point count\./,
+    { code: 'cell-visibility-index-range' },
   );
   assert.throws(
     () => state.setCellVisibility([0, 99], false),
-    /Cell visibility index 99 is outside the current point count\./,
+    { code: 'cell-visibility-index-range' },
   );
 
   assert.throws(
     () => state.setCellVisibility([1, 1], false),
-    /Cell visibility indices must not contain duplicates\./,
+    { code: 'cell-visibility-duplicates' },
   );
   assert.throws(
     () => state.setCellVisibility([0, 3, 5, 3], false),
-    /Cell visibility indices must not contain duplicates\./,
+    { code: 'cell-visibility-duplicates' },
   );
 
   // Every rejection above left the mask untouched.
@@ -167,7 +167,7 @@ test('cell visibility still refuses values inherited from Array.prototype', () =
     assert.equal(Object.hasOwn(holed, 0), false);
     assert.throws(
       () => state.setCellVisibility(holed, false),
-      /Cell visibility index 0 must be a non-negative integer\./,
+      { code: 'cell-visibility-index' },
     );
   } finally {
     delete Array.prototype[0];
@@ -179,26 +179,26 @@ test('cell visibility rejects the same malformed values inside typed arrays', ()
   const state = stubState(8);
 
   for (const [indices, pattern, label] of [
-    [Float64Array.from([1.5]), /index 0 must be a non-negative integer\./, 'fraction'],
-    [Float64Array.from([Number.NaN]), /index 0 must be a non-negative integer\./, 'NaN'],
+    [Float64Array.from([1.5]), { code: 'cell-visibility-index' }, 'fraction'],
+    [Float64Array.from([Number.NaN]), { code: 'cell-visibility-index' }, 'NaN'],
     [
       Float64Array.from([Number.POSITIVE_INFINITY]),
-      /index 0 must be a non-negative integer\./,
+      { code: 'cell-visibility-index' },
       'Infinity',
     ],
-    [Float32Array.from([2.5]), /index 0 must be a non-negative integer\./, 'float32 fraction'],
-    [Int32Array.from([-1]), /index 0 must be a non-negative integer\./, 'negative int32'],
-    [Int8Array.from([0, -2]), /index 1 must be a non-negative integer\./, 'negative int8'],
-    [BigInt64Array.from([1n]), /index 0 must be a non-negative integer\./, 'bigint'],
-    [BigUint64Array.from([1n]), /index 0 must be a non-negative integer\./, 'unsigned bigint'],
-    [Uint32Array.from([8]), /index 8 is outside the current point count\./, 'out of range'],
+    [Float32Array.from([2.5]), { code: 'cell-visibility-index' }, 'float32 fraction'],
+    [Int32Array.from([-1]), { code: 'cell-visibility-index' }, 'negative int32'],
+    [Int8Array.from([0, -2]), { code: 'cell-visibility-index' }, 'negative int8'],
+    [BigInt64Array.from([1n]), { code: 'cell-visibility-index' }, 'bigint'],
+    [BigUint64Array.from([1n]), { code: 'cell-visibility-index' }, 'unsigned bigint'],
+    [Uint32Array.from([8]), { code: 'cell-visibility-index-range' }, 'out of range'],
     [
       Uint16Array.from([0, 4000]),
-      /index 4000 is outside the current point count\./,
+      { code: 'cell-visibility-index-range' },
       'out of range uint16',
     ],
-    [Uint32Array.from([1, 1]), /must not contain duplicates\./, 'duplicate'],
-    [Uint8Array.from([0, 3, 5, 3]), /must not contain duplicates\./, 'late duplicate'],
+    [Uint32Array.from([1, 1]), { code: 'cell-visibility-duplicates' }, 'duplicate'],
+    [Uint8Array.from([0, 3, 5, 3]), { code: 'cell-visibility-duplicates' }, 'late duplicate'],
   ]) {
     assert.throws(
       () => state.setCellVisibility(indices, false),
@@ -216,22 +216,22 @@ test('cell visibility keeps the original error precedence', () => {
   // Duplicate reached before the negative -> duplicate wins.
   assert.throws(
     () => state.setCellVisibility([5, 5, -1], false),
-    /Cell visibility indices must not contain duplicates\./,
+    { code: 'cell-visibility-duplicates' },
   );
   // Negative reached first -> the per-element message wins.
   assert.throws(
     () => state.setCellVisibility([5, -1, 5], false),
-    /Cell visibility index 1 must be a non-negative integer\./,
+    { code: 'cell-visibility-index' },
   );
   // Out of range reached before the duplicate.
   assert.throws(
     () => state.setCellVisibility([5, 99, 5], false),
-    /Cell visibility index 99 is outside the current point count\./,
+    { code: 'cell-visibility-index-range' },
   );
   // Out of range reported by value; the per-element failures report position.
   assert.throws(
     () => state.setCellVisibility([0, 1, 2, 400], false),
-    /Cell visibility index 400 is outside the current point count\./,
+    { code: 'cell-visibility-index-range' },
   );
 });
 
@@ -239,7 +239,7 @@ test('cell visibility treats -0 and 0 as the same index in both container forms'
   const boxed = stubState(4);
   assert.throws(
     () => boxed.setCellVisibility([-0, 0], false),
-    /Cell visibility indices must not contain duplicates\./,
+    { code: 'cell-visibility-duplicates' },
   );
   boxed.setCellVisibility([-0], false);
   assert.deepEqual(Array.from(boxed.cellVisibilityMask), [0, 1, 1, 1]);
@@ -249,7 +249,7 @@ test('cell visibility treats -0 and 0 as the same index in both container forms'
   assert.deepEqual(Array.from(typed.cellVisibilityMask), [0, 1, 1, 1]);
   assert.throws(
     () => typed.setCellVisibility(Float64Array.from([-0, 0]), false),
-    /Cell visibility indices must not contain duplicates\./,
+    { code: 'cell-visibility-duplicates' },
   );
 });
 
@@ -379,7 +379,7 @@ test('cell visibility validates a selection larger than the Set entry ceiling', 
   selection[pointCount - 1] = 0;
   assert.throws(
     () => state.setCellVisibility(selection, true),
-    /Cell visibility indices must not contain duplicates\./,
+    { code: 'cell-visibility-duplicates' },
   );
   assert.equal(state.cellVisibilityMask.indexOf(1), -1, 'the failed call wrote nothing');
 });

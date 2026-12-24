@@ -192,14 +192,12 @@ test('filters, the Active filters list and the legend agree', async ({ page }) =
       getCommunityAnnotationSession().setFieldAnnotated('cell_type', true);
     });
 
-    // An annotated field's option says it is open to voting after its key.
-    const annotatedOption = page.locator('#categorical-field option', {
-      hasText: /cell_type \(voting\)$/,
-    });
-    await expect(annotatedOption).toHaveCount(1);
-    await page.locator('#categorical-field').selectOption(
-      await annotatedOption.getAttribute('value'),
-    );
+    // The open list has the field under "Voting"; the closed select shows its name alone, the mark beside its label.
+    const field = page.locator('#categorical-field');
+    await expect(field.locator('optgroup[label="Voting"] option')).toHaveText(['cell_type']);
+    await field.selectOption({ label: 'cell_type' });
+    await expect(page.locator('#categorical-field-mark')).toContainText('voting');
+    await expect(field).toHaveAccessibleDescription(/voting/);
     const alphaRow = page.locator('.legend-item', {
       has: page.locator('.legend-label-main', { hasText: /^alpha$/ }),
     });

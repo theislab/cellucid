@@ -11,14 +11,22 @@
  * is removed when a page idles (`kept/room.js` `sweepPending`), so a
  * crashed tab's spill never lingers on disk.
  *
+ * An index on disk gives way to what a person made (`kept/room.js`
+ * `writeMade`), last of all that can be worked out again: asked for, its
+ * directory goes, and the reader places no other on disk from then on. Its
+ * genes are then read from an index in memory, where the browser grants one,
+ * or by a scan of the matrix.
+ *
  * @module data/column-store-placement
  */
 
 import { createColumnStoreFactory } from './sparse-column-index.js';
 import { residencyBudgetBytes } from './memory-budget.js';
 import { keptCatalog } from './kept/catalog.js';
-import { holdLock, removeEntryAt } from './kept/locks.js';
+import { holdLock, onAskedFor, removeEntryAt } from './kept/locks.js';
 import { makeRoomByEstimate, registerKeptPlace, roomToMake } from './kept/room.js';
+import { openSyncAccess } from '../formats/io/sync-access.js';
+import { askStorage } from '../utils/storage-wait.js';
 
 const INDEX_DIRECTORY = 'cellucid-column-index';
 /**
@@ -62,7 +70,9 @@ registerKeptPlace(INDEX_DIRECTORY, {
  * resolves once all three are done, to true; to false when the storage or
  * the catalog refused, and the intent then stays for the sweep, the same
  * recovery as a crashed tab's. It never rejects, so a reader that ends
- * need not wait for it.
+ * need not wait for it. And `whenAsked(give)`: what the index does when the
+ * directory is asked for (`kept/locks.js` `onAskedFor`): closes its handles
+ * and calls `release`.
  *
  * @param {string[]} names
  * @param {Object} [environment]
@@ -70,12 +80,12 @@ registerKeptPlace(INDEX_DIRECTORY, {
  */
 export async function openIndexFiles(names, environment = globalThis) {
   const storage = environment?.navigator?.storage;
-  const locks = environment?.navigator?.locks;
   if (typeof storage?.getDirectory !== 'function') return null;
   const catalog = keptCatalog(environment);
   const directory = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
   const path = pathOf(directory);
   let releaseLock = null;
+  let hearNoMore = () => {};
   /** Remove the directory and settle its intent (gone already counts as removed), then let the lock go. */
   const letGo = async () => {
     try {
@@ -86,6 +96,7 @@ export async function openIndexFiles(names, environment = globalThis) {
       // The catalog refused: the intent stays, and the sweep finds the directory gone and settles it.
       return false;
     } finally {
+      hearNoMore();
       await releaseLock();
     }
   };
@@ -102,15 +113,15 @@ export async function openIndexFiles(names, environment = globalThis) {
     const root = await storage.getDirectory();
     const parent = await root.getDirectoryHandle(INDEX_DIRECTORY, { create: true });
     // Refused, it rejects, and the index stays in memory (null).
-    releaseLock = await holdLock(locks, path);
-    await catalog.begin({ path, op: 'tab' });
+    releaseLock = await holdLock(environment.navigator.locks, path);
+    await catalog.begin({ path, op: 'tab', gives: true });
     const folder = await parent.getDirectoryHandle(directory, { create: true });
     for (const name of names) {
       const file = await folder.getFileHandle(name, { create: true });
       if (typeof file.createSyncAccessHandle !== 'function') return await refuse();
-      handles[name] = await file.createSyncAccessHandle();
+      handles[name] = await openSyncAccess(file);
     }
-    return { ...handles, release: letGo };
+    return { ...handles, release: letGo, whenAsked: give => { hearNoMore = onAskedFor(environment, path, give); } };
   } catch {
     return await refuse();
   }
@@ -143,14 +154,31 @@ export async function diskFreeBytes(environment = globalThis, needed = 0, { make
 }
 
 /**
- * The store factory the reader worker's indexes use.
+ * The store factory the reader worker's indexes use. A gene waits for its
+ * index: where the storage gives no answer in time (`utils/storage-wait.js`)
+ * the index is placed in memory, and files opened later are let go. Once
+ * one of its indexes on disk was asked for, no storage is left to the others.
  *
+ * @param {Object} [environment]
  * @returns {Object}
  */
-export function createWorkerColumnStoreFactory() {
+export function createWorkerColumnStoreFactory(environment = globalThis) {
+  let asked = false;
+  /** Files whose index gives them up, and no other index on disk after it. */
+  const answering = files => files && {
+    ...files,
+    whenAsked: give => files.whenAsked(() => {
+      asked = true;
+      return give();
+    }),
+  };
   return createColumnStoreFactory({
-    memoryBudgetBytes: columnIndexMemoryBudget(),
-    openDiskFiles: names => openIndexFiles(names),
-    diskFreeBytes: (needed, options) => diskFreeBytes(globalThis, needed, options),
+    memoryBudgetBytes: columnIndexMemoryBudget(environment),
+    openDiskFiles: async names => (asked ? null : answering(await askStorage(environment, () => openIndexFiles(names, environment), null, late => {
+      if (late === null) return;
+      for (const name of names) late[name].close();
+      return late.release();
+    }))),
+    diskFreeBytes: async (needed, options) => (asked ? 0 : askStorage(environment, () => diskFreeBytes(environment, needed, options), null)),
   });
 }

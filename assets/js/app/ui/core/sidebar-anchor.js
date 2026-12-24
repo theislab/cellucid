@@ -20,7 +20,8 @@
  *   the element pressed the anchor at once, before the press acts, so the
  *   press and the release land on the same control;
  * - else the focused control while it is in view;
- * - else the first element in view.
+ * - else the first element in view (by its box when a dialog covers the
+ *   sidebar: a point there finds the dialog).
  * The focus in a menu or popup a control of the sidebar opened above the
  * page (the control `aria-expanded`, naming it by `aria-controls`: the
  * History ⋯ menu, a menu a menu button opens for the moment) is at that
@@ -40,9 +41,15 @@
  * choosing at the frame. A move of the mouse that does
  * not change where it is (the browser makes one up after a scroll or a
  * layout) is not a move.
+ * The view begins below the find field where that sticks to the sidebar's
+ * top: what is behind it is not seen.
  * The anchor is never inside a scroll box of its own or a sticky or fixed
  * element (its place there moves with that box's scroll, not with the
  * sidebar's content): that box itself, or what holds it, stands for it.
+ * Nor is it an element that begins above the view and holds others, as the
+ * one a gap between two sections belongs to: it stays where it is while
+ * what it holds above the view grows, so the first one in view inside it is
+ * taken.
  *
  * Its place is kept in the sidebar's content (its top plus the sidebar's
  * scroll), so a scroll by the person or by the page is never undone. After
@@ -152,6 +159,16 @@ export function keepSidebarInPlace(scroller) {
   /** An element's top in the sidebar's content: its place whatever the scroll. */
   const contentTop = element => element.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
 
+  /** What sticks to the sidebar's top while the rest scrolls under it (the find field). */
+  const head = [...scroller.children].find(child => win.getComputedStyle(child).position === 'sticky') ?? null;
+
+  /** Where the view begins, in the window's coordinates. */
+  function viewTop() {
+    const { top } = scroller.getBoundingClientRect();
+    const box = head?.getBoundingClientRect();
+    return box !== undefined && box.height > 0 && box.top <= top + 1 ? Math.max(top, box.bottom) : top;
+  }
+
   const paused = () => DRAGGING.some(name => doc.body.classList.contains(name));
 
   /**
@@ -170,21 +187,45 @@ export function keepSidebarInPlace(scroller) {
     return chosen === scroller || chosen === null ? null : chosen;
   }
 
-  /** The element in view nearest the sidebar's top edge, under its middle. */
+  /**
+   * The element in view nearest the sidebar's top edge, under its middle: the
+   * deepest whose box first reaches into the view, from the element a point
+   * there finds. Under a dialog over the sidebar (the start's window, while a
+   * dataset fills Session in behind it) the points find the dialog, so it is
+   * looked for from the sidebar itself.
+   */
   function firstInView() {
     const box = scroller.getBoundingClientRect();
     const x = box.left + box.width / 2;
-    for (let y = box.top + 1; y < Math.min(box.bottom, box.top + FIRST_IN_VIEW_REACH); y += FIRST_IN_VIEW_STEP) {
+    const top = viewTop();
+    for (let y = top + 1; y < Math.min(box.bottom, top + FIRST_IN_VIEW_REACH); y += FIRST_IN_VIEW_STEP) {
       const element = standIn(doc.elementFromPoint(x, y));
-      if (element !== null) return element;
+      if (element !== null) return startsAbove(element) ? standIn(deepestInView(element)) : element;
     }
-    return null;
+    return standIn(deepestInView(scroller));
   }
+
+  /** The deepest element in `from` whose box first reaches into the view, or `from`. */
+  function deepestInView(from) {
+    const top = viewTop();
+    const { bottom } = scroller.getBoundingClientRect();
+    let deepest = from;
+    for (let next = from; next !== undefined;) {
+      deepest = next;
+      next = [...deepest.children].find(child => {
+        const at = child.getBoundingClientRect();
+        return child !== head && at.height > 0 && at.bottom > top && at.top < bottom;
+      });
+    }
+    return deepest;
+  }
+
+  /** Whether `element` holds others and begins above the view: what grows in it there does not move it. */
+  const startsAbove = element => element.children.length > 0 && element.getBoundingClientRect().top < viewTop();
 
   const inView = element => {
     const box = element.getBoundingClientRect();
-    const view = scroller.getBoundingClientRect();
-    return box.height > 0 && box.bottom > view.top && box.top < view.bottom;
+    return box.height > 0 && box.bottom > viewTop() && box.top < scroller.getBoundingClientRect().bottom;
   };
 
   /**
@@ -208,6 +249,7 @@ export function keepSidebarInPlace(scroller) {
     if (focused !== null && !inView(focused)) focused = null;
     let element = keyed ? focused : null;
     if (element === null && pointer !== null) element = standIn(doc.elementFromPoint(pointer.x, pointer.y));
+    if (element !== null && startsAbove(element)) element = null;
     if (element === null) element = focused ?? firstInView();
     if (element !== anchor?.element) carried = 0;
     anchor = element === null ? null : { element, top: contentTop(element) - carried, scroll: scroller.scrollTop };

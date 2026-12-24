@@ -11,87 +11,116 @@ import { figureAutoTitle, gridPanelsDifferInField } from './utils/figure-title.j
 import { setControlAvailability } from '../../../utils/control-availability.js';
 import { createElement, clearElement } from '../../../utils/dom-utils.js';
 import { createButton, createDecimalInput, createDisclosure, createGroup, createInfoTip, createStatusLine, readDecimalInput, writeDecimalInput } from '../../components/controls.js';
-import { formatCount, formatCountOf } from '../../../../utils/format-units.js';
+import { UNREAD_NUMBER, formatBytes, formatCount, formatCountOf } from '../../../../utils/format-units.js';
 import { createVisibilityGatedRender } from '../../core/visibility-gate.js';
 import { clamp } from '../../../utils/number-utils.js';
 import { confirmExportFidelityWarnings } from './components/fidelity-warning-dialog.js';
 import { reportFigureExportFailure } from './figure-export-engine.js';
-import { fillSingleViewWidth } from './utils/layout.js';
+import { fillSingleViewFigure } from './utils/layout.js';
 import {
   FIGURE_DEFAULT_WIDTH_PRESET,
   FIGURE_STANDARD_TEXT_PT,
+  figureLabelPt,
   FIGURE_WIDTH_PRESETS,
   FIGURE_WIDTH_PRESET_LABELS,
   figurePxOfPt,
   devicePxOf,
   figureSizeText,
-  figureWidthPxOf,
+  figurePxOfMm,
   formatMm,
 } from '../../../exports/figure/figure-size.js';
-import { highlightLegendEntry } from './utils/highlight-legend.js';
-import { buildSelectionBadge, drawCanvasSelectionBadge } from './utils/selection-badge.js';
-import { buildRenderModeFidelityWarnings } from '../../../exports/figure/render-mode.js';
-import { buildInkFidelityWarnings } from '../../../exports/figure/ink-fidelity.js';
+import { drawnLegendModel, drawsMissing } from './utils/drawn-legend.js';
+import { HIGHLIGHT_RGB, highlightLegendEntry } from './utils/highlight-legend.js';
+import { drawCanvasSelectionBadge } from './utils/selection-badge.js';
+import { buildVectorFidelityWarnings } from '../../../exports/figure/vector-fidelity.js';
+import { vectorFileBytes } from '../../../exports/figure/vector-size.js';
 import { reducePointsByDensity } from './utils/density-reducer.js';
-import {
-  matchesLodMembershipPresentation,
-  MIN_VISIBLE_ALPHA_BYTE,
-  POINT_VISIBILITY_THRESHOLD,
-} from './utils/lod-membership.js';
+import { SELECTION_MUTED_RGB, markSequence } from './utils/drawn-cells.js';
+import { centroidDiscsOf, coverCentroidDiscs } from './utils/centroid-discs.js';
+import { MIN_VISIBLE_ALPHA_BYTE, POINT_VISIBILITY_THRESHOLD, UNREAD_ALPHA_BYTE } from '../../../../rendering/alpha-visibility.js';
+import { highlightedCellsDrawn } from '../../../../rendering/highlighted-cells.js';
+import { cellLayerColors, drawnCellRgb, groundUnderCells } from '../../../../rendering/read-cell-layer.js';
+import { VIEWER_BACKGROUND_LABELS } from '../../../../rendering/viewer-backgrounds.js';
 import { drawCanvasLegend } from './components/legend-builder.js';
-import { computeSourceAxisBounds, drawCanvasAxes, figureViewHasAxes } from './components/axes-builder.js';
-import { drawCanvasCentroidOverlay } from './components/centroid-overlay.js';
+import { computeSourceAxisBounds, drawCanvasAxes, figureAxisTitles, figureViewHasAxes } from './components/axes-builder.js';
+import { centroidLabelsOf, drawCanvasCentroidDiscs, drawCanvasCentroidLabels } from './components/centroid-overlay.js';
 import { drawCanvasVectorFieldOf, vectorFieldLegendKey } from './components/vector-field-figure.js';
 import { drawCanvasPagaOf, pagaLegendKey } from './components/paga-figure.js';
-import { readShownVectorFieldOverlay } from '../../../exports/figure/overlay-fidelity.js';
-import { createPlotPlacement, figureSourceAspect } from './utils/plot-fit.js';
-import { createViewportPointDiameter } from './utils/point-size.js';
+import { createPlotPlacement, figureSourceAspect, figureSourceRect, projectIntoSource } from './utils/plot-fit.js';
+import { createKeptDrawing } from './utils/kept-drawing.js';
+import { centroidPointSize, createDrawnDepth, createViewportPointDiameter, figureReadScale } from './utils/point-size.js';
+import { drawCanvasScaleBar } from './components/scale-bar.js';
+import { figureTissueImagesOf } from './components/tissue-image-figure.js';
 import { drawCanvasOrientationIndicator } from './components/orientation-indicator.js';
+import { cornerBoxes, plotCornersOf } from './renderers/figure-plots.js';
 import {
   buildReferenceGridModel,
   drawCanvasReferenceGrid,
   resolveReferenceGridSurface,
 } from './components/reference-grid.js';
 import {
+  backdropLookKey,
   figureDrawsBackdropLook,
-  peekBackdropLookPreview,
+  renderBackdropLookForPlot,
 } from './components/backdrop-look-export.js';
 import { applyColorblindSimulationToImageData } from '../../../exports/figure/colorblindness.js';
 import { assertCropRect01 } from '../../../exports/figure/crop.js';
 import { panelShapeAgainstCells } from './utils/cells-frame.js';
+import { createCellsMeasureKeeper } from './utils/cells-measure.js';
 import {
   assertFigureExportSessionSettings,
   changedFigureExportSettings,
   figureExportParamsOf,
   figureExportSettingsOf,
+  FIGURE_EXPORT_BACKGROUNDS,
+  FIGURE_EXPORT_DEFAULT_BACKGROUND,
   FIGURE_EXPORT_DEFAULT_SVG_STRATEGY,
+  FIGURE_EXPORT_DOWNLOADS,
   FIGURE_EXPORT_FRAME_CELLS,
   FIGURE_EXPORT_SESSION_SETTINGS_VERSION,
   FIGURE_EXPORT_SETTING_RANGES,
   FIGURE_EXPORT_SIZE_PRESETS,
+  referenceGridOf,
+  titleSettingsOf,
   trackCommittedNumber,
 } from '../../../exports/figure/session-settings.js';
+import { refuseField } from '../../core/focus-field.js';
 import { getActions } from '../../../actions/index.js';
 import { ActionRefused } from '../../../actions/dispatcher.js';
+import { dispatchFromControl } from '../../../actions/control-dispatch.js';
+import { ofViewInFocus } from '../../../actions/targets/views.js';
 import { hexOfRgb01, isHexColor } from '../../../../utils/hex-color.js';
-import { resolveFigureInk } from './utils/figure-ink.js';
-import { drawCanvasPlotFrame, drawPlotPoints, snapPlotRectToDevicePixels } from './renderers/plot-panel.js';
-import { SHADER_QUALITY_TRAITS } from '../../../../rendering/shader-quality.js';
+import { figurePaperRenderState, ownFigurePaper, resolveFigureInk } from './utils/figure-ink.js';
 import {
-  buildViewerBackgroundFidelityWarnings,
-  readActiveReferenceGridAppearance,
-  VIEWER_BACKGROUND_LABELS,
-} from '../../../exports/figure/viewer-background.js';
+  closePlotPoints,
+  drawCanvasPlotFrame,
+  drawPlotPoints,
+  pageLayersOf,
+  plotRasterAt,
+  snapPlotRectToDevicePixels,
+} from './renderers/plot-panel.js';
+import { SHADER_QUALITY_TRAITS } from '../../../../rendering/shader-quality.js';
+import { NO_DEPTH_MAX_DIMENSION, tintedChannel } from '../../../../rendering/shaders/high-perf-shaders.js';
+import { FIGURE_LAYERS } from '../../../../rendering/pane-layers.js';
+import { buildViewerBackgroundFidelityWarnings, readActiveReferenceGridAppearance } from '../../../exports/figure/viewer-background.js';
 import {
   buildOverlayFidelityWarnings,
+  NAMES_WITHOUT_ROOM,
+  readShownVectorFieldOverlay,
 } from '../../../exports/figure/overlay-fidelity.js';
 import { assertCameraState } from '../../../../rendering/camera-state-contract.js';
 import { cancel, onAbort } from '../../../../utils/abort.js';
 import { promiseWithResolvers } from '../../../../utils/promise-resolvers.js';
 import { positionsRefusal, positionsUnavailableReason, requirePositions } from '../../../dataset/positions-availability.js';
 import { debounce } from '../../../../utils/debounce.js';
+import { failureSentence } from '../../../../utils/errors.js';
+import { takeViewsWhole, viewsSteady } from '../../../state/managers/views-change.js';
 
 const PREVIEW_PRESENTATION_SETTLE_MS = 120;
+/** From how many bytes a vector file's size is said: what a mail or a drawing program takes without a thought is not. */
+const SIZE_TO_SAY = 5 * 2 ** 20;
+/** The label of the buttons that frame every cell drawn. */
+const FIT_CELLS_LABEL = 'Fit the cells';
 /** The preview's shape (width / height), and its bitmap's width until it is laid out (`fitPreviewBitmap`). */
 const PREVIEW_ASPECT = 3 / 2;
 const PREVIEW_BITMAP_WIDTH = 360;
@@ -224,8 +253,10 @@ export function mapFigurePreviewPointToPlot({
  * @param {object} options.viewer
  * @param {HTMLElement} options.container
  * @param {ReturnType<typeof import('./figure-export-engine.js').createFigureExportEngine>} options.engine
+ * @param {() => string|null} [options.shownDatasetName] - the name the Dataset box shows: the title's start
+ * @param {() => void} [options.openFigurePage] - opens the figure page's window (`ui/modules/figure-page/`)
  */
-export function initFigureExportUI({ state, viewer, container, engine }) {
+export function initFigureExportUI({ state, viewer, container, engine, shownDatasetName = () => null, openFigurePage = () => {} }) {
   if (!(container instanceof HTMLElement)) {
     throw new TypeError('Figure export container must be an HTMLElement.');
   }
@@ -234,11 +265,12 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     typeof engine !== 'object' ||
     typeof engine.exportFigure !== 'function' ||
     typeof engine.exportFigures !== 'function' ||
-    typeof engine.cellsFrame !== 'function' ||
-    typeof engine.figureViewIds !== 'function'
+    typeof engine.measureCells !== 'function' ||
+    typeof engine.figureViewIds !== 'function' ||
+    typeof engine.figureMarkCounts !== 'function'
   ) {
     throw new TypeError(
-      'Figure export engine must publish exportFigure(), exportFigures(), cellsFrame() and figureViewIds().'
+      'Figure export engine must publish exportFigure(), exportFigures(), measureCells(), figureViewIds() and figureMarkCounts().'
     );
   }
   if (
@@ -271,6 +303,8 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   const cleanupFns = [];
   let cleanupComplete = false;
   let previewDisposed = false;
+  // The camera moves: from the viewer's `camera-changing` until its burst ends, which draws the preview again.
+  let cameraMoving = false;
   let exportInFlight = false;
   let activeExportAbortController = null;
   /** Settles once the export under way (if any) has ended, stopped or not. */
@@ -323,7 +357,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   container.__cellucidCleanup = destroy;
 
   // The figure's width as a journal prints it (`app/exports/figure/figure-size.js`): the
-  // figure fills it at its own height, and its text keeps its point sizes.
+  // figure fills it at the height set or at its own, and its text keeps its point sizes.
   const presets = FIGURE_EXPORT_SIZE_PRESETS.map(value => ({
     value,
     label: value === 'custom'
@@ -340,7 +374,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   // Plot size + framing
   // ─────────────────────────────────────────────────────────────────────────
   const sizeRow = createElement('div', { className: 'control-block' });
-  sizeRow.appendChild(createElement('span', { className: 'field-label' }, ['Figure width']));
+  sizeRow.appendChild(createElement('span', { className: 'field-label' }, ['Figure size']));
 
   const presetSelect = createElement('select', { className: 'obs-select', ariaLabel: 'Figure width preset' });
   presets.forEach((p) => {
@@ -353,7 +387,15 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     className: 'obs-select figure-input-sm',
     value: FIGURE_WIDTH_PRESETS[FIGURE_DEFAULT_WIDTH_PRESET],
     ariaLabel: 'Figure width (mm)',
-    title: 'The figure is exactly this wide, at every resolution; its height follows from its plots\' shapes.',
+    title: 'The figure is exactly this wide, at every resolution.',
+  });
+  // Empty, the figure is as high as its plots make it.
+  const heightInput = createDecimalInput({
+    id: 'figure-export-height',
+    className: 'obs-select figure-input-sm',
+    placeholder: 'Auto',
+    ariaLabel: 'Figure height (mm)',
+    title: 'The figure is exactly this high: its plot keeps its shape and is as large as fits. Empty: as high as its plots make it.',
   });
 
   const sizeGrid = createElement('div', { className: 'figure-export-size-row' }, [
@@ -362,6 +404,10 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
       createElement('div', { className: 'figure-export-dim-field' }, [
         createElement('label', { className: 'figure-export-inline-label', htmlFor: widthInput.id }, ['W']),
         widthInput,
+      ]),
+      createElement('div', { className: 'figure-export-dim-field' }, [
+        createElement('label', { className: 'figure-export-inline-label', htmlFor: heightInput.id }, ['H']),
+        heightInput,
         createElement('span', { className: 'figure-export-inline-label' }, ['mm']),
       ]),
     ])
@@ -383,7 +429,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     type: 'button',
     className: 'btn btn-compact figure-export-framing-btn',
     title: 'Frame every cell drawn, with a small margin: the plot takes the cells\' shape instead of the pane\'s',
-  }, ['Fit the cells']);
+  }, [FIT_CELLS_LABEL]);
 
   const frameExportToggleLabel = createElement('label', { className: 'checkbox-inline', htmlFor: cropEnabledCheckbox.id }, [
     cropEnabledCheckbox,
@@ -410,13 +456,15 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   const styleSection = createElement('div', { className: 'control-block' });
 
   const backgroundSelect = createElement('select', { id: 'figure-export-background', className: 'obs-select' });
-  backgroundSelect.appendChild(createElement('option', { value: 'viewer' }, ['Match viewer']));
-  backgroundSelect.appendChild(createElement('option', { value: 'white' }, ['White']));
-  backgroundSelect.appendChild(createElement('option', { value: 'transparent' }, ['Transparent']));
-  backgroundSelect.appendChild(createElement('option', { value: 'custom' }, ['Custom…']));
+  const backgroundLabels = { viewer: 'Match viewer', white: 'White', transparent: 'Transparent', custom: 'Custom…' };
+  for (const value of FIGURE_EXPORT_BACKGROUNDS) {
+    backgroundSelect.appendChild(createElement('option', { value }, [backgroundLabels[value]]));
+  }
   const initialViewerBg = hexOfRgb01(viewer.getRenderState().bgColor);
   const backgroundColorInput = createElement('input', { type: 'color', className: 'figure-color-picker', value: initialViewerBg || '#ffffff', ariaLabel: 'Custom background color' });
-  backgroundSelect.value = 'viewer';
+  backgroundSelect.value = FIGURE_EXPORT_DEFAULT_BACKGROUND;
+  // The background the settings hold, for what follows a change of it (`referenceGridOf`).
+  let chosenBackground = backgroundSelect.value;
 
   const fontSelect = createElement('select', { id: 'figure-export-font', className: 'obs-select' });
   [
@@ -476,7 +524,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     createElement('label', {
       className: 'checkbox-inline',
       htmlFor: autoTextSizingCheckbox.id,
-      title: 'The sizes journals print figure text at: 7 pt, ticks and centroid labels 6 pt, the title 8 pt, at any width. Off: your own sizes, in points.',
+      title: 'The sizes journals print figure text at: 7 pt, ticks and centroid labels 6 pt, the title 8 pt, at any width. The labels follow Label size of the legend. Off: your own sizes, in points.',
     }, [
       autoTextSizingCheckbox,
       ' Auto text (pt)'
@@ -539,22 +587,26 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   });
   titleRow.appendChild(titleInput);
 
+  // Empty: each panel's axis is titled by the component its view shows
+  // (`figureAxisTitles`); what is typed titles every panel.
   const xLabelInput = createElement('input', {
     id: 'figure-export-xlabel',
     type: 'text',
     className: 'obs-select figure-export-axis-input',
-    value: 'X',
-    placeholder: 'e.g., UMAP_1',
-    ariaLabel: 'X axis label'
+    value: '',
+    placeholder: 'From each view',
+    title: 'Empty: each panel\'s x axis is titled by the component its view shows (UMAP 1, PC 1); typed: every panel\'s',
+    ariaLabel: 'X axis label (empty: the component each view shows)'
   });
 
   const yLabelInput = createElement('input', {
     id: 'figure-export-ylabel',
     type: 'text',
     className: 'obs-select figure-export-axis-input',
-    value: 'Y',
-    placeholder: 'e.g., UMAP_2',
-    ariaLabel: 'Y axis label'
+    value: '',
+    placeholder: 'From each view',
+    title: 'Empty: each panel\'s y axis is titled by the component its view shows (UMAP 2, PC 2); typed: every panel\'s',
+    ariaLabel: 'Y axis label (empty: the component each view shows)'
   });
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -566,9 +618,9 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   const includeLegendCheckbox = createElement('input', { type: 'checkbox', id: 'figure-export-legend', checked: true });
   const showOrientationCheckbox = createElement('input', { type: 'checkbox', id: 'figure-export-orientation', checked: true });
   const depthSortCheckbox = createElement('input', { type: 'checkbox', id: 'figure-export-depthsort', checked: true });
-  // Checked by default so the figure matches the viewer; unchecking it is the
-  // user deliberately composing a grid-free figure, not a silent difference.
-  const referenceGridCheckbox = createElement('input', { type: 'checkbox', id: 'figure-export-reference-grid', checked: true });
+  // The grid or floor behind the cells is part of the viewer's background: Match viewer
+  // checks it (`referenceGridOf`), and it can be drawn on any other background too.
+  const referenceGridCheckbox = createElement('input', { type: 'checkbox', id: 'figure-export-reference-grid' });
   const referenceGridLabel = createElement(
     'label',
     { className: 'checkbox-inline', htmlFor: referenceGridCheckbox.id },
@@ -580,7 +632,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
       className: 'checkbox-inline',
       htmlFor: includeAxesCheckbox.id,
       // An axis is drawn only where it is a ruler (`figureViewHasAxes`).
-      title: 'Embedding coordinates on a 1-D or 2-D view seen flat (planar). A 3-D view has none: its picture has no single scale; 3D orientation shows its directions.',
+      title: 'Embedding coordinates on a 1D or 2D view seen flat (planar). A 3D view has none: its picture has no single scale; 3D orientation shows its directions.',
     }, [includeAxesCheckbox, ' Axes']),
     createElement('label', { className: 'checkbox-inline', htmlFor: includeLegendCheckbox.id }, [includeLegendCheckbox, ' Legend']),
     referenceGridLabel,
@@ -634,23 +686,45 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     return referenceGridCheckbox.checked ? appearance : null;
   }
 
+  /** Whether the figure's paper is the viewer's own: chosen so, or a custom color equal to it. */
+  function figureHasViewerPaper(appearance) {
+    const background = backgroundSelect.value;
+    if (background === 'viewer') return true;
+    const backgroundColor = background === 'custom' ? backgroundColorInput.value : '#ffffff';
+    return resolveReferenceGridSurface({ appearance, background, backgroundColor }).viewerPaper;
+  }
+
   function syncAnnotationUi() {
     axisLabelSettings.hidden = !includeAxesCheckbox.checked;
     legendSettingsRow.hidden = !includeLegendCheckbox.checked;
     const appearance = readViewerReferenceGridAppearance();
-    const available = appearance !== null;
-    setControlAvailability(referenceGridCheckbox, available
-      ? null
-      : 'the viewer background draws no reference grid; choose a grid or studio background to include one');
-    referenceGridLabel.title = !available
+    const name = appearance === null ? null : VIEWER_BACKGROUND_LABELS[appearance.mode];
+    // A painted look is an image on its own paper: no other background can take it.
+    const unavailable = appearance === null
+      ? 'the viewer background draws no reference grid; choose a grid or studio background to include one'
+      : appearance.kind === 'look' && !figureHasViewerPaper(appearance)
+        ? `${name} is drawn with Background: Match viewer only`
+        : null;
+    setControlAvailability(referenceGridCheckbox, unavailable);
+    referenceGridLabel.title = appearance === null
       ? 'The viewer background draws no reference grid.'
-      : appearance.kind === 'studio'
-        ? `Include the viewer's ${VIEWER_BACKGROUND_LABELS[appearance.mode]} floor and dots.`
-        : `Include the viewer's ${VIEWER_BACKGROUND_LABELS[appearance.mode]} reference grid.`;
+      : unavailable !== null
+        ? `${unavailable}.`
+        : `Include the viewer's ${name} ${{ studio: 'floor and dots', look: 'picture' }[appearance.kind] ?? 'reference grid'}.`;
   }
   listen(includeAxesCheckbox, 'change', syncAnnotationUi);
   listen(includeLegendCheckbox, 'change', syncAnnotationUi);
   listen(referenceGridCheckbox, 'change', syncAnnotationUi);
+  listen(backgroundColorInput, 'change', syncAnnotationUi);
+  listen(backgroundSelect, 'change', () => {
+    const background = backgroundSelect.value;
+    referenceGridCheckbox.checked = referenceGridOf(
+      { background },
+      { background: chosenBackground, referenceGrid: referenceGridCheckbox.checked },
+    );
+    chosenBackground = background;
+    syncAnnotationUi();
+  });
   syncAnnotationUi();
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -712,7 +786,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   // (the chat open, a grid) gives a narrow plot of a wide embedding.
   const shapeNoteText = createElement('span', {}, ['']);
   const shapeNoteFitBtn = createButton({
-    label: 'Fit the cells',
+    label: FIT_CELLS_LABEL,
     variant: 'quiet',
     className: 'btn-compact figure-export-shape-fit',
     title: 'Frame every cell drawn: the plot takes the cells\' shape instead of the pane\'s',
@@ -724,9 +798,18 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     ariaLive: 'polite',
   }, [shapeNoteText, ' ', shapeNoteFitBtn]);
   shapeNote.hidden = true;
+  // Said when a part of the preview could not be drawn; why is its title.
+  const missingNote = createElement('p', {
+    className: 'status-line figure-export-missing-note',
+    'data-tone': 'warning',
+    role: 'status',
+    ariaLive: 'polite',
+  });
+  missingNote.hidden = true;
   const previewBox = createElement('div', { className: 'figure-export-preview-box' }, [
     previewCanvas,
     previewStatus,
+    missingNote,
     shapeNote,
   ]);
 
@@ -751,11 +834,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   const advancedSection = createElement('div', { className: 'control-block' });
 
   const downloadSelect = createElement('select', { className: 'obs-select', ariaLabel: 'Download format' });
-  downloadSelect.appendChild(createElement('option', { value: 'svg' }, ['SVG']));
-  downloadSelect.appendChild(createElement('option', { value: 'png' }, ['PNG']));
-  downloadSelect.appendChild(createElement('option', { value: 'svg+png' }, ['SVG + PNG']));
-  downloadSelect.appendChild(createElement('option', { value: 'png-multi' }, ['PNG (150/300/600)']));
-  downloadSelect.appendChild(createElement('option', { value: 'all' }, ['All']));
+  for (const [value, { label }] of Object.entries(FIGURE_EXPORT_DOWNLOADS)) downloadSelect.appendChild(createElement('option', { value }, [label]));
   downloadSelect.value = 'png';
 
   const dpiSelect = createElement('select', { className: 'obs-select', ariaLabel: 'PNG DPI' });
@@ -766,7 +845,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
 
   // Full vector by default (every point, editable), the choice a person or an
   // agent made whenever the panel asked first; never changed for them afterwards.
-  const strategySelect = createElement('select', { className: 'obs-select', ariaLabel: 'SVG point strategy' });
+  const strategySelect = createElement('select', { className: 'obs-select', ariaLabel: 'Vector point strategy' });
   strategySelect.appendChild(createElement('option', { value: 'full-vector' }, ['Full vector']));
   strategySelect.appendChild(createElement('option', { value: 'optimized-vector' }, ['Optimized vector']));
   strategySelect.appendChild(createElement('option', { value: 'hybrid' }, ['Hybrid']));
@@ -798,6 +877,8 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   ]);
   advancedSection.appendChild(advancedGrid);
   advancedSection.appendChild(densitySettingsRow);
+  const fileSizeLine = createStatusLine({ tone: 'muted', text: '' });
+  advancedSection.appendChild(fileSizeLine.root);
 
   const exportAllViewsCheckbox = createElement('input', { type: 'checkbox', id: 'figure-export-all-views' });
   advancedSection.appendChild(createElement('label', { className: 'checkbox-inline', htmlFor: exportAllViewsCheckbox.id }, [
@@ -805,22 +886,45 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     ' Export all views (split-view)'
   ]));
 
+  /** The size line once the views rest: a filter dragged counts the marks once. */
+  const syncFileSizeSoon = debounce(() => {
+    if (!cleanupComplete) syncFileSizeLine();
+  }, PREVIEW_PRESENTATION_SETTLE_MS);
+  cleanupFns.push(() => syncFileSizeSoon.cancel());
+
   const actionsRow = createElement('div', { className: 'figure-export-actions' });
   const exportBtn = createElement('button', { type: 'button', className: 'btn btn-primary', id: 'figure-export-btn' }, ['Export']);
   actionsRow.appendChild(exportBtn);
+  // The view as one panel of a figure of several (`app/figure-page/`).
+  const addToFigureBtn = createElement('button', { type: 'button', className: 'btn', id: 'figure-export-add' }, ['Add to figure']);
+  const figurePageBtn = createElement('button', { type: 'button', className: 'btn', id: 'figure-page-open', title: 'Open the figure page: several views and plots as one figure' }, ['Figure page']);
+  const pageRow = createElement('div', { className: 'figure-export-page-row' }, [addToFigureBtn, figurePageBtn]);
+
+  /**
+   * How large a vector file is at most, said before it is made once it is a
+   * size to think about: every cell a circle is the choice that makes it so.
+   */
+  function syncFileSizeLine() {
+    const { vector } = FIGURE_EXPORT_DOWNLOADS[downloadSelect.value];
+    const points = { strategy: strategySelect.value, keep: Number(optimizedTargetCountInput.value) };
+    const views = vector.length === 0 || points.strategy === 'hybrid' ? [] : engine.figureMarkCounts({ exportAllViews: exportAllViewsCheckbox.checked });
+    const sizes = vector.map(file => ({ file: file.toUpperCase(), bytes: vectorFileBytes(file, points, views) }));
+    const said = sizes.filter(({ bytes }) => bytes !== null && bytes >= SIZE_TO_SAY);
+    fileSizeLine.root.hidden = said.length === 0;
+    fileSizeLine.set(said.length === 0 ? '' : said.map(({ file, bytes }) => `${file} up to ${formatBytes(bytes)}`).join(' · '));
+    fileSizeLine.root.title = 'A circle a cell shown, and a line an edge. Optimized vector keeps fewer; Hybrid draws them as one picture.';
+  }
 
   function syncFormatDependentUi() {
-    const mode = downloadSelect.value;
-    const needsPng = mode === 'png' || mode === 'svg+png' || mode === 'png-multi' || mode === 'all';
-    const needsSvg = mode === 'svg' || mode === 'svg+png' || mode === 'all';
-    const multiPng = mode === 'png-multi' || mode === 'all';
+    const { vector, pngs } = FIGURE_EXPORT_DOWNLOADS[downloadSelect.value];
+    syncFileSizeLine();
 
     const strategy = strategySelect.value;
-    densitySettingsRow.hidden = !(needsSvg && strategy === 'optimized-vector');
+    densitySettingsRow.hidden = !(vector.length > 0 && strategy === 'optimized-vector');
     targetGroup.hidden = strategy !== 'optimized-vector';
 
-    dpiSelect.hidden = !(needsPng && !multiPng);
-    strategySelect.hidden = !needsSvg;
+    dpiSelect.hidden = !pngs.includes(null);
+    strategySelect.hidden = vector.length === 0;
     backgroundColorInput.hidden = backgroundSelect.value !== 'custom';
     selectionMutedOpacityInput.parentElement.hidden = !emphasizeSelectionCheckbox.checked;
 
@@ -830,6 +934,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     if (!previewOn) {
       previewStatus.textContent = 'Preview is off.';
       shapeNote.hidden = true;
+      missingNote.hidden = true;
     }
   }
 
@@ -838,6 +943,27 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     previewStatus.textContent =
       'Preview unavailable. Refresh after the view settles.';
     console.error(`[FigureExport] ${context} failed:`, error);
+  }
+
+  /** A part of the preview failed: the preview is drawn without it and says so (`syncMissingNote`). */
+  function drawPreviewWithout(part, error) {
+    if (cleanupComplete || previewDisposed) return;
+    console.error(`[FigureExport] The preview's ${part} failed:`, error);
+    schedulePreviewDraw();
+  }
+
+  /**
+   * Say what the preview was drawn without, and why.
+   *
+   * @param {Array<[part: string, error: unknown]>} parts - a null error: not missing
+   * @param {number} namesLeftOut - the names over groups that find no room, in the file either
+   */
+  function syncMissingNote(parts, namesLeftOut) {
+    const missing = parts.filter(([, error]) => error !== null).map(([part, error]) => [`the ${part}`, failureSentence(error)]);
+    if (namesLeftOut > 0) missing.push([formatCountOf(namesLeftOut, 'name'), NAMES_WITHOUT_ROOM]);
+    missingNote.hidden = missing.length === 0;
+    missingNote.textContent = missing.length === 0 ? '' : `Drawn without ${missing.map(([part]) => part).join(' and ')}.`;
+    missingNote.title = missing.map(([, why]) => why).join(' ');
   }
 
   async function runPreviewUiAction(context, action) {
@@ -857,7 +983,8 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   listen(dpiSelect, 'change', syncFormatDependentUi);
   // The PNG's pixels follow its DPI; the printed size does not.
   for (const control of [dpiSelect, downloadSelect]) listen(control, 'change', () => syncSizeReadout(lastPreviewFigure));
-  listen(exportAllViewsCheckbox, 'change', () => syncSizeReadout(null));
+  listen(exportAllViewsCheckbox, 'change', () => { syncSizeReadout(null); syncFileSizeLine(); });
+  listen(optimizedTargetCountInput, 'input', syncFileSizeLine);
   listen(strategySelect, 'change', syncFormatDependentUi);
   listen(previewEnabledCheckbox, 'change', () => {
     void runPreviewUiAction('Preview toggle', async () => {
@@ -902,6 +1029,9 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   listen(previewRefreshBtn, 'click', () => {
     void runPreviewUiAction('Preview refresh', async () => {
       if (!previewEnabledCheckbox.checked) return false;
+      // What failed is asked for again.
+      previewLook.release();
+      previewVectorField = NO_PREVIEW_VECTOR_FIELD;
       const needsCropPreview =
         cropEnabled && previewFramingMode === 'applied';
       const committed = await buildPreviewSample({
@@ -919,6 +1049,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   // preview reads, so it never shows a figure other than the file's.
   const previewInputs = [
     widthInput,
+    heightInput,
     titleInput,
     xLabelInput,
     yLabelInput,
@@ -1039,21 +1170,24 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   });
 
   /**
-   * Frame every cell the figure draws (`engine.cellsFrame`): Frame export
-   * on, the frame the cells' extent, its shape free. The preview is turned
-   * on, as a frame is drawn on it. False when no cell is drawn.
-   *
-   * @returns {boolean}
+   * Frame every cell the figure draws: Frame export on, the frame the cells'
+   * extent, its shape free. The buttons, which stand with the preview, say
+   * that the cells are being measured while they are.
    */
-  function fitFrameToCells() {
-    const rect = engine.cellsFrame({ exportAllViews: exportAllViewsCheckbox.checked });
+  async function fitFrameToCells() {
+    if (fitCellsBtn.hasAttribute('aria-busy')) return;
+    const asked = figureCellsSubject({ frame: null });
+    let rect;
+    sayFitting(true);
+    try {
+      rect = (await figureCells.ask(asked)).frame;
+    } finally {
+      sayFitting(false);
+    }
+    if (cleanupComplete || previewDisposed || !previewEnabledCheckbox.checked) return;
     if (rect === null) {
       previewStatus.textContent = 'No cell is drawn to fit.';
-      return false;
-    }
-    if (!previewEnabledCheckbox.checked) {
-      previewEnabledCheckbox.checked = true;
-      previewEnabledCheckbox.dispatchEvent(new Event('change', { bubbles: true }));
+      return;
     }
     cropEnabled = true;
     cropEnabledCheckbox.checked = true;
@@ -1062,23 +1196,43 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     previewFramingMode = 'edit';
     previewSampleCrop = null;
     cropRect01 = { ...rect };
-    cellsFrameRect = { ...rect };
+    keepCellsFrame(asked, rect);
     syncCropUi();
+    syncShapeNote();
     schedulePreviewDraw();
-    return true;
+    // The frame is set after the press's own events.
+    observeSettings();
   }
-  listen(fitCellsBtn, 'click', fitFrameToCells);
-  listen(shapeNoteFitBtn, 'click', fitFrameToCells);
+
+  /** @param {boolean} fitting */
+  function sayFitting(fitting) {
+    for (const button of [fitCellsBtn, shapeNoteFitBtn]) {
+      button.textContent = fitting ? 'Fitting…' : FIT_CELLS_LABEL;
+      if (fitting) button.setAttribute('aria-busy', 'true');
+      else button.removeAttribute('aria-busy');
+    }
+  }
+
+  /** The frame is the one every cell of `asked` makes: none of them lies outside. */
+  function keepCellsFrame(asked, rect) {
+    cellsFrameRect = { ...rect };
+    figureCells.set({ ...asked, frame: { ...rect } }, { frame: rect, outside: 0 });
+  }
+
+  for (const button of [fitCellsBtn, shapeNoteFitBtn]) {
+    listen(button, 'click', () => { void runPreviewUiAction('Fit the cells', fitFrameToCells); });
+  }
 
   // ---------------------------------------------------------------------------
-  // The figure's width (millimetres) and its text (points): `app/exports/figure/figure-size.js`
+  // The figure's size (millimetres) and its text (points): `app/exports/figure/figure-size.js`
   // ---------------------------------------------------------------------------
 
-  /** The width box's millimetres, or null while it holds no width (said on Export). */
-  function widthMmNow() {
-    const value = readDecimalInput(widthInput);
-    return Number.isFinite(value) && value >= FIGURE_EXPORT_SETTING_RANGES.widthMm[0] ? value : null;
+  /** A size box's millimetres, or null while it holds no side of a figure (said on Export). */
+  function sideMmOf(input) {
+    const value = readDecimalInput(input);
+    return Number.isFinite(value) && value >= FIGURE_EXPORT_SETTING_RANGES.sideMm[0] ? value : null;
   }
+  const widthMmNow = () => sideMmOf(widthInput);
 
   // The last valid width and text sizes while a box holds a value being typed
   // (`committedNumbers`, set up with the panel below).
@@ -1087,12 +1241,19 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
 
   /** The width the figure fills, in figure pixels (the last valid width while one is typed). */
   function figureWidthPx() {
-    return figureWidthPxOf(widthMmNow() ?? committedWidthMm());
+    return figurePxOfMm(widthMmNow() ?? committedWidthMm());
+  }
+
+  /** The height set, in figure pixels (the last valid one while one is typed); null: the one its plots make. */
+  function figureHeightPx() {
+    if (heightInput.value.trim() === '') return null;
+    const mm = sideMmOf(heightInput) ?? committedNumbers.height.read();
+    return mm === null ? null : figurePxOfMm(mm);
   }
 
   /** A text box's points as figure pixels (its last valid size while one is typed). */
   function textPx(input, key) {
-    const value = readDecimalInput(input);
+    const value = readDecimalInput(input, { reaches: FIGURE_EXPORT_SETTING_RANGES.fontSize[1] });
     const pt = Number.isFinite(value) && value > 0 ? value : committedTextPt(key);
     return figurePxOfPt(pt);
   }
@@ -1112,7 +1273,8 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     }
     if (!auto) return;
     // The same printed sizes at any width: text in points does not grow with the figure.
-    for (const [key, input] of Object.entries(inputs)) writeDecimalInput(input, FIGURE_STANDARD_TEXT_PT[key]);
+    const sizes = { ...FIGURE_STANDARD_TEXT_PT, centroidLabel: figureLabelPt(viewer.getCentroidLabelSize()) };
+    for (const [key, input] of Object.entries(inputs)) writeDecimalInput(input, sizes[key]);
   }
 
   listen(autoTextSizingCheckbox, 'change', () => {
@@ -1121,10 +1283,11 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   });
 
   /**
-   * The figure's printed size under the width, and a PNG's pixels at the
+   * The figure's printed size under the boxes, and a PNG's pixels at the
    * chosen DPI: the whole size once the preview has laid the figure out (one
-   * view), else its width (several panels make their own height; the export
-   * picture and Export say it).
+   * view) or once a height is set, else its width (several panels make their
+   * own height; the export picture and Export say it). A figure that its
+   * plots, title or legend make larger than asked says so.
    *
    * @param {{width: number, height: number}|null} [figure] - figure pixels
    */
@@ -1133,20 +1296,31 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     const dpi = dpiSelect.hidden ? null : Number(dpiSelect.value);
     const grid = engine.figureViewIds({ exportAllViews: exportAllViewsCheckbox.checked }).length > 1;
     // One short line (it never wraps); what it means is its title.
+    const height = figureHeightPx();
     if (figure !== null && !grid) {
+      if (figure.width > figureWidthPx() || (height !== null && figure.height > height)) {
+        sizeReadout.set(`${figureSizeText(figure)} · larger than asked`);
+        sizeReadout.root.title = 'Its plot\'s least readable size, its title or its legend needs the room: smaller text or no legend keeps it to the size.';
+        return;
+      }
       const pixels = dpi === null ? '' : ` · ${devicePxOf(figure.width, dpi)} × ${devicePxOf(figure.height, dpi)} px`;
       sizeReadout.set(`${figureSizeText(figure)}${pixels}`);
       sizeReadout.root.title = `The figure as printed${dpi === null ? '' : `, and the PNG's pixels at ${dpi} dpi`}.`;
       return;
     }
     const mm = widthMmNow();
+    if (mm !== null && height !== null) {
+      sizeReadout.set(figureSizeText({ width: figurePxOfMm(mm), height }));
+      sizeReadout.root.title = 'The figure as printed.';
+      return;
+    }
     sizeReadout.set(mm === null ? 'Give a width in mm.' : `${formatMm(mm)} mm wide · height from its ${grid ? 'panels' : 'plot'}`);
     sizeReadout.root.title = grid
       ? 'Several panels make their own height; the export picture and Export say it.'
       : 'The preview lays the figure out and says its height.';
   }
 
-  const onFigureWidthChange = () => {
+  const onFigureSizeChange = () => {
     lastPreviewFigure = null;
     syncSizeReadout();
     syncCropUi();
@@ -1159,15 +1333,17 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     if (mm !== null) {
       presetSelect.value = Object.keys(FIGURE_WIDTH_PRESETS).find(key => FIGURE_WIDTH_PRESETS[key] === mm) ?? 'custom';
     }
-    onFigureWidthChange();
+    onFigureSizeChange();
   };
   listen(widthInput, 'input', onWidthTyped);
   listen(widthInput, 'change', onWidthTyped);
+  listen(heightInput, 'input', onFigureSizeChange);
+  listen(heightInput, 'change', onFigureSizeChange);
 
   listen(presetSelect, 'change', () => {
     const value = presetSelect.value;
     if (Object.hasOwn(FIGURE_WIDTH_PRESETS, value)) writeDecimalInput(widthInput, FIGURE_WIDTH_PRESETS[value]);
-    onFigureWidthChange();
+    onFigureSizeChange();
   });
 
   syncTextSizingUi();
@@ -1178,9 +1354,8 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   let settingAutoTitle = false;
 
   function buildAutoTitle() {
-    const sidebarNameEl = typeof document !== 'undefined' ? document.getElementById('dataset-name') : null;
-    const datasetName = String(sidebarNameEl?.textContent || '').trim();
-    const safeDataset = datasetName && datasetName !== '–' && datasetName !== '—' ? datasetName : '';
+    // The name the Dataset box shows (not its text, which says "No dataset open" or what is opening).
+    const safeDataset = shownDatasetName() ?? '';
 
     const viewId = getActiveViewIdForPreview();
     const legendField = typeof state?.getFieldForView === 'function'
@@ -1281,53 +1456,39 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   });
   subscribePreviewInvalidation('highlight:changed');
   subscribePreviewInvalidation('view:representation-changed');
+  subscribePreviewInvalidation('tissue:changed');
   subscribePreviewInvalidation('view:changed', {
     title: true,
   });
   subscribePreviewInvalidation('page:changed', {
     title: true,
   });
-  if (typeof viewer.onLodChanged !== 'function') {
-    throw new TypeError(
-      'Figure export viewer must publish onLodChanged().'
-    );
-  }
-  const lodCleanup = viewer.onLodChanged(() => {
-    if (previewDisposed) return;
-    // Levels of detail step while the camera moves: drop the sample, and let
-    // the camera's settling rebuild it once instead of once per step.
-    if (viewer.isCameraInMotion()) invalidatePreviewSamples({ rebuild: false });
-    else invalidatePreviewSamples();
-  });
-  if (typeof lodCleanup !== 'function') {
-    throw new TypeError(
-      'Figure export LOD subscription must return a cleanup function.'
-    );
-  }
-  cleanupFns.push(lodCleanup);
   const presentedCleanup =
     viewer.onPresentedViewStateChanged((event) => {
       if (previewDisposed) return;
+      // The level of detail is the screen's: a figure draws every cell.
+      if (event?.reason === 'lod') return;
+      // The shape note's measure is of the views as they were: the next
+      // picture, once they rest, has it made again.
+      figureCells.stop();
       if (event?.reason === 'camera-changing') {
         // The viewer emits this once per motion burst. Drop the stale sample
         // immediately and do no preview work while the camera is moving.
+        cameraMoving = true;
         invalidatePreviewSamples({ rebuild: false });
         return;
       }
+      // Any other change ends the burst (`publishPresentedViewStateChange`).
+      cameraMoving = false;
       if (event?.reason === 'camera-settled') {
         // Viewer-side settling is authoritative; rebuild on the next task.
         invalidatePreviewSamples();
         return;
       }
-      if (event?.reason === 'lod' && viewer.isCameraInMotion()) {
-        invalidatePreviewSamples({ rebuild: false });
-        return;
-      }
       // A view named (`view.rename`): a named view titles the figure.
       if (event?.reason === 'names') syncAutoTitle();
-      // The panes' shapes may have changed (a resized window, a view kept or
-      // removed): the shape note follows them at once, not at the next picture.
-      if (!cleanupComplete) syncShapeNote();
+      // The labels' size on the plot may have changed, which the figure's follows while Auto text is on.
+      if (event?.reason === 'overlay' && !cleanupComplete) syncTextSizingUi();
       // Discrete layout/style publications can arrive in short bursts.
       invalidatePreviewSamples({
         rebuildDelayMs: PREVIEW_PRESENTATION_SETTLE_MS,
@@ -1378,6 +1539,8 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     const reason = positionsUnavailableReason(livePositions, 'export a figure');
     exportBtn.disabled = !exportBusy && reason !== null;
     exportBtn.title = reason ?? '';
+    addToFigureBtn.disabled = reason !== null;
+    addToFigureBtn.title = reason ?? 'Add the selected view to the figure page, as it is now and in this style';
   }
 
   function setBusy(busy) {
@@ -1441,9 +1604,9 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   const PREVIEW_TARGET_POINTS = 15000;
   const PREVIEW_MAX_SCAN_POINTS = 250000;
 
-  /** @type {{ viewId: string; renderState: any; reduced: any; dim: number; layoutKey: string; cameraState: any; navMode: string; certificate: any; ticket: any; mode: 'full' } | null} */
+  /** @type {{ viewId: string; renderState: any; reduced: any; dim: number; layoutKey: string; normTransform: any; micrometerLength: number|null; cameraState: any; navMode: string; certificate: any; ticket: any; mode: 'full' } | null} */
   let previewSampleFull = null;
-  /** @type {{ viewId: string; renderState: any; reduced: any; dim: number; layoutKey: string; cameraState: any; navMode: string; certificate: any; ticket: any; mode: 'crop'; crop: any } | null} */
+  /** @type {{ viewId: string; renderState: any; reduced: any; dim: number; layoutKey: string; normTransform: any; micrometerLength: number|null; cameraState: any; navMode: string; certificate: any; ticket: any; mode: 'crop'; crop: any } | null} */
   let previewSampleCrop = null;
   /** @type {'edit'|'applied'} */
   let previewFramingMode = 'edit';
@@ -1498,10 +1661,14 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   /** @type {{ mode: 'move'|'resize-nw'|'resize-ne'|'resize-sw'|'resize-se'; pointerId: number; startX: number; startY: number; start: any } | null} */
   let cropDrag = null;
 
+  /** Let go of the samples, and of what is drawn or being drawn from them: no other sample shows it. */
   function releasePreviewSamples() {
     previewSampleFull = null;
     previewSampleCrop = null;
     previewGeom = null;
+    previewPoints.release();
+    previewEdges.release();
+    previewTissue.release();
   }
 
   function cancelPendingPreviewFrame() {
@@ -1548,14 +1715,10 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   }
 
   function startPreviewRebuild(delayMs) {
-    if (
-      cleanupComplete ||
-      previewDisposed ||
-      !previewEnabledCheckbox.checked
-    ) {
-      return;
-    }
-    rebuildPreviewSoon(delayMs);
+    if (cleanupComplete || previewDisposed) return;
+    // The file's size follows the cells and edges shown, with the preview off too.
+    syncFileSizeSoon();
+    if (previewEnabledCheckbox.checked) rebuildPreviewSoon(delayMs);
   }
 
   function invalidatePreviewSamples({
@@ -1581,7 +1744,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     syncAutoTitleSoon.cancel();
     endCropDrag();
     releasePreviewSamples();
-    releasePreviewPoints();
+    previewLook.release();
     lastAutoTitle = '';
   });
 
@@ -1596,8 +1759,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
 
   /**
    * The shape the plot takes: the frame's while framing (a locked frame the
-   * shape it had when locked), else the view's. The figure fills its width at
-   * the height this shape gives (`fillSingleViewWidth`).
+   * shape it had when locked), else the view's (`fillSingleViewFigure`).
    */
   function getExportAspect() {
     if (cropEnabled && cropLockCheckbox.checked && lockedFrameAspect !== null) return lockedFrameAspect;
@@ -1607,10 +1769,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   function getViewportAspect() {
     const viewId = getActiveViewIdForPreview();
     const rs = getPreviewRenderStateForView(viewId);
-    if (rs?.viewportWidth && rs?.viewportHeight) {
-      return Math.max(0.0001, rs.viewportWidth) / Math.max(0.0001, rs.viewportHeight);
-    }
-    return 1;
+    return rs === null ? 1 : figureSourceAspect({ renderState: rs });
   }
 
   function formatAspectLabel(aspect) {
@@ -1638,18 +1797,12 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     const exportAspect = getExportAspect();
     const plotLabel = formatAspectLabel(exportAspect);
 
-    const viewId = getActiveViewIdForPreview();
-    const rs = getPreviewRenderStateForView(viewId);
-    const vw = Math.max(1, Number(rs?.viewportWidth) || 1);
-    const vh = Math.max(1, Number(rs?.viewportHeight) || 1);
-
     let frameLabel = '—';
     let zoomLabel = '';
     if (cropEnabled) {
       const c = assertCropRect01({ enabled: true, ...cropRect01 });
       if (Number.isFinite(c?.width) && Number.isFinite(c?.height) && c.width > 0 && c.height > 0) {
-        const frameAspect = (c.width * vw) / Math.max(1e-6, c.height * vh);
-        frameLabel = formatAspectLabel(frameAspect);
+        frameLabel = formatAspectLabel(frameAspectNow());
 
         // The plot fills the figure's width with the frame instead of the
         // whole view: the frame is magnified by the view's width over its own.
@@ -1747,31 +1900,62 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     return normalized ? { enabled: true, ...normalized } : null;
   }
 
+  /** Whether the frame is the one Fit the cells set: it asks for the cells, whichever they are, and not for that place. */
+  function frameFitsCells() {
+    return cropEnabled && cellsFrameRect !== null
+      && ['x', 'y', 'width', 'height'].every(key => Math.abs(cropRect01[key] - cellsFrameRect[key]) < 1e-9);
+  }
+
+  /** The figure's cells as the shape note speaks of them, measured once the views rest. */
+  const figureCells = createCellsMeasureKeeper({
+    measure: ({ exportAllViews, frame }, signal) => engine.measureCells({ exportAllViews, frame, signal }),
+    onMeasured: () => { if (!cleanupComplete && !previewDisposed) syncShapeNote(); },
+    onFailure: error => console.error('[FigureExport] Measuring the figure\'s cells failed:', error),
+  });
+  cleanupFns.push(figureCells.stop);
+
+  /** What `figureCells` measures now: the views as they show their cells, and the frame Fit the cells set while it is the frame. */
+  function figureCellsSubject({ exportAllViews = exportAllViewsCheckbox.checked, frame = frameFitsCells() ? { ...cropRect01 } : null } = {}) {
+    return {
+      views: engine.figureViewIds({ exportAllViews })
+        .map(viewId => getPresentedPreviewState(viewId).certificate.cacheKey).join('\u0000'),
+      exportAllViews,
+      frame,
+    };
+  }
+
   /**
    * The preview's one line when a panel is far from the shape of the cells
    * it draws: each panel's source (its pane, or the frame) against the frame
-   * that holds its cells (`engine.cellsFrame`, every panel's for Export all
+   * that holds its cells (`figureCells`, every panel's for Export all
    * views), with Fit the cells offered. The figure fills its width at the
    * height the panels' shapes give, so a narrow pane of a wide embedding is a
-   * tall figure with the cells in a band. Hidden while the frame is the one
-   * Fit the cells set, and with the preview off.
+   * tall figure with the cells in a band. While the frame is the one Fit the
+   * cells set, the line says instead that cells lie outside it: it was fitted
+   * to those of another view, filter or camera. Hidden with the preview off;
+   * while the cells are measured the line stays as it was.
    */
   function syncShapeNote() {
-    const fitted = cropEnabled && cellsFrameRect !== null
-      && ['x', 'y', 'width', 'height'].every(key => Math.abs(cropRect01[key] - cellsFrameRect[key]) < 1e-9);
     let text = null;
-    if (previewEnabledCheckbox.checked && !fitted) {
-      const exportAllViews = exportAllViewsCheckbox.checked;
-      const viewIds = engine.figureViewIds({ exportAllViews });
+    const measured = previewEnabledCheckbox.checked ? figureCells.read(figureCellsSubject()) : null;
+    if (measured === null && previewEnabledCheckbox.checked) return;
+    if (measured !== null && frameFitsCells()) {
+      const { outside } = measured;
+      if (outside > 0) {
+        text = 'Cells cut off:';
+        shapeNote.title = `${formatCountOf(outside, 'cell')} of the figure ${outside === 1 ? 'lies' : 'lie'} outside the frame, which was fitted to other cells and cuts ${outside === 1 ? 'it' : 'them'} off. Fit the cells fits it to those drawn now.`;
+      }
+    } else if (measured !== null) {
+      const viewIds = engine.figureViewIds({ exportAllViews: exportAllViewsCheckbox.checked });
       const grid = viewIds.length > 1;
-      const cells = engine.cellsFrame({ exportAllViews });
+      const cells = measured.frame;
       const crop = getCropOptionForExport();
       const panels = cells === null ? [] : viewIds
         .map(viewId => getPreviewRenderStateForView(viewId))
         .filter(renderState => renderState !== null)
         .map(renderState => ({
           source: figureSourceAspect({ renderState, crop }),
-          cells: (cells.width * renderState.viewportWidth) / Math.max(1e-6, cells.height * renderState.viewportHeight),
+          cells: (cells.width / Math.max(1e-6, cells.height)) * figureSourceAspect({ renderState }),
         }));
       const { far, narrower } = panelShapeAgainstCells(panels);
       if (far) {
@@ -1806,8 +1990,6 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
       !presented.renderState.mvpMatrix ||
       !Number.isFinite(presented.renderState.pointSize) ||
       presented.renderState.pointSize <= 0 ||
-      !Number.isFinite(presented.lodSizeMultiplier) ||
-      presented.lodSizeMultiplier <= 0 ||
       !Number.isInteger(presented.dimensionLevel) ||
       presented.dimensionLevel < 1 ||
       presented.dimensionLevel > 3 ||
@@ -1867,8 +2049,9 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
         ? state.getTotalHighlightedCellCount()
         : 0;
     return Object.freeze({
-      // The width the figure fills (figure pixels): a sample is of one figure.
+      // The size the figure fills (figure pixels): a sample is of one figure.
       figureWidth: figureWidthPx(),
+      figureHeight: figureHeightPx(),
       crop: crop === null
         ? null
         : Object.freeze({
@@ -1886,17 +2069,10 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
       geometryGeneration:
         exactPresented.geometryGeneration,
       highlighted,
-      lodGeneration:
-        exactPresented.lodMembership?.generationToken ?? null,
-      lodLevel:
-        exactPresented.lodMembership?.lodLevel ?? -1,
       mode,
       pointCount: state.pointCount,
       presentedCacheKey:
         exactPresented.certificate.cacheKey,
-      presentedLodToken:
-        exactPresented.certificate.lodGenerationToken ??
-        null,
       viewId,
     });
   }
@@ -1967,6 +2143,8 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
       ? 'Building framed preview…'
       : 'Building preview…';
     if (!await waitForPreviewFrame()) return false;
+    // The sample is of one state of the view: its cells, their frame and its scale bar.
+    while (viewsSteady() !== null) await takeViewsWhole(() => {});
     if (
       previewDisposed ||
       token !== previewBuildToken
@@ -1984,7 +2162,8 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
         pointCount,
         dimensionLevel,
         geometryGeneration,
-        lodMembership,
+        drawPlaceOf,
+        readProbes,
       }) => {
         if (
           !(positions instanceof Float32Array) ||
@@ -2017,10 +2196,6 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
           !Object.is(
             presented.geometryGeneration,
             geometryGeneration
-          ) ||
-          !matchesLodMembershipPresentation(
-            presented.lodMembership,
-            lodMembership
           )
         ) {
           throw new Error(
@@ -2059,9 +2234,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
         const reduced = reducePointsByDensity({
           positions,
           dimension: dimensionLevel,
-          colors,
           transparency,
-          lodMembership,
           highlightArray,
           highlightedIndices,
           renderState: presented.renderState,
@@ -2071,31 +2244,71 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
           crop
         });
         const cameraState = presented.cameraState;
-        const pointDiameterViewportPx =
-          presented.renderState.pointSize *
-          presented.lodSizeMultiplier;
+        const pointDiameterViewportPx = presented.renderState.pointSize;
+        const sampled = reduced.x.length;
+        // The sampled cells' colors, each with its layer in its alpha byte (`rendering/alpha-visibility.js`).
+        const dotColors = new Uint8Array(sampled * 4);
+        for (let i = 0; i < sampled; i++) {
+          const from = reduced.index[i] * 4;
+          for (let channel = 0; channel < 4; channel++) dotColors[i * 4 + channel] = colors[from + channel];
+        }
+        const readDiameterViewportPx = pointDiameterViewportPx * figureReadScale({
+          positions, dimension: dimensionLevel, probes: readProbes, transparency, renderState: presented.renderState,
+        });
         // Each sampled cell's sprite as the viewer draws it, at its depth
-        // (`createViewportPointDiameter`), as the export's circles are.
+        // (`createViewportPointDiameter`), a cell read larger while some are not,
+        // as the export's circles are, with its own depth and the one its dot is
+        // drawn at (`createDrawnDepth`).
         const diameterAt = createViewportPointDiameter(presented.renderState);
-        const pointDiameters = new Float32Array(reduced.x.length);
-        for (let i = 0; i < reduced.x.length; i++) {
+        const drawnDepthAt = createDrawnDepth(presented.renderState, dotColors);
+        const source = figureSourceRect({ renderState: presented.renderState, crop });
+        const local = new Float64Array(3);
+        const pointDiameters = new Float32Array(sampled);
+        const depths = new Float32Array(sampled);
+        const dotDepths = new Float32Array(sampled);
+        const drawPlaces = new Float64Array(sampled);
+        for (let i = 0; i < sampled; i++) {
           const at = reduced.index[i] * dimensionLevel;
           const x = positions[at];
           const y = dimensionLevel > 1 ? positions[at + 1] : 0;
           const z = dimensionLevel > 2 ? positions[at + 2] : 0;
-          pointDiameters[i] = diameterAt(x, y, z, pointDiameterViewportPx);
+          pointDiameters[i] = diameterAt(x, y, z, dotColors[i * 4 + 3] === UNREAD_ALPHA_BYTE ? pointDiameterViewportPx : readDiameterViewportPx);
+          projectIntoSource(presented.renderState.mvpMatrix, source, x, y, z, local);
+          depths[i] = local[2];
+          dotDepths[i] = drawnDepthAt(i, x, y, z, readDiameterViewportPx, local[2]);
+          drawPlaces[i] = drawPlaceOf(reduced.index[i]);
         }
+        // The sample's dots and highlights in the order the view draws them.
+        const marks = markSequence({
+          count: sampled,
+          drawOrder: Uint32Array.from(drawPlaces.keys()).sort((a, b) => drawPlaces[a] - drawPlaces[b]),
+          colors: dotColors,
+          isShown: () => true,
+          isHighlighted: i => reduced.highlighted[i] >= MIN_VISIBLE_ALPHA_BYTE,
+          depthOf: dimensionLevel > NO_DEPTH_MAX_DIMENSION ? (i, highlight) => (highlight ? depths : dotDepths)[i] : null,
+        });
+        const layoutKey = state.getViewLayoutKey(viewId);
         return {
           cameraState,
           certificate,
           crop,
           dim: dimensionLevel,
-          layoutKey: state.getViewLayoutKey(viewId),
+          dotColors,
+          dotDepths,
+          // The page's cells the view shows, as the export counts them.
+          highlightedShown: highlightedCellsDrawn({ highlightArray, transparency, positions, dimension: dimensionLevel }).drawn,
+          layoutKey,
+          marks,
+          // The frame of these cells: the axes and the scale bar of every draw of them.
+          normTransform: state.dimensionManager.getNormTransform(layoutKey),
+          micrometerLength: viewer.getPresentedScaleBarLength(viewId),
           mode,
           navMode: cameraState.navigationMode,
           pointDiameters,
           reduced,
           renderState: presented.renderState,
+          // The view shows the smoke cloud in place of its points.
+          smoke: viewer.getPresentedSmoke() !== null,
           ticket,
           viewId,
         };
@@ -2141,10 +2354,9 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     const emptyNote =
       sampleCount === 0 ? ' • no visible cells' : '';
     // One short line; how the sample was drawn is its detail, not part of the line.
-    if (SHADER_QUALITY_TRAITS[candidate.renderState.shaderQuality].ink) {
-      // The density ink is drawn as the file draws it, from every cell (`previewPlotPoints`).
+    if (drawnFromEveryCell(candidate)) {
       previewStatus.textContent = `${wantsCrop ? 'Framed preview' : 'Preview'}: every visible cell${emptyNote}`;
-      previewStatus.title = 'Density ink is a density of every cell: the preview draws it as the export does.';
+      previewStatus.title = `${candidate.smoke ? 'The smoke cloud' : 'Density ink'} is a density of every cell: the preview draws it as the export does.`;
       return true;
     }
     previewStatus.textContent =
@@ -2172,15 +2384,16 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
    * embedding, field and color scheme (`engine.figureVectorField`), and the
    * arrows are planned at each draw on the view's own cells, borrowed.
    */
-  let previewVectorField = { key: null, field: null, pending: null };
+  const NO_PREVIEW_VECTOR_FIELD = Object.freeze({ key: null, field: null, pending: null, failure: null });
+  let previewVectorField = NO_PREVIEW_VECTOR_FIELD;
   /**
-   * What the preview's vector field is read for (the sample's view and embedding, the field, its colors), or null
+   * What the preview's vector field is read for (the sample's view, its embedding and the cells' places in it, the field, its colors), or null
    * when the screen draws none in the sample's view (the switch off, another embedding, a draw that failed).
    */
   function previewVectorFieldKey(sample) {
     const shown = readShownVectorFieldOverlay(document);
-    if (shown === null || !sample || !viewer.isVectorFieldDrawnIn(sample.viewId)) return null;
-    return [sample.viewId, sample.layoutKey, shown.fieldId, shown.colormapId, state.getDatasetGeneration()].join('\u0000');
+    if (shown === null || !sample || sample.smoke || !viewer.isVectorFieldDrawnIn(sample.viewId)) return null;
+    return [sample.viewId, sample.layoutKey, sample.certificate.geometryGeneration, shown.fieldId, shown.colormapId, state.getDatasetGeneration()].join('\u0000');
   }
 
   /** The vector field the preview draws now, read for this sample, or null (none shown, or not read yet). */
@@ -2197,11 +2410,13 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
         previewVectorField = { ...previewVectorField, pending: key };
         engine.figureVectorField(sample.viewId).then((field) => {
           if (previewDisposed || previewVectorField.pending !== key) return;
-          previewVectorField = { key, field, pending: null };
+          previewVectorField = { key, field, pending: null, failure: null };
           schedulePreviewDraw();
         }, (error) => {
-          if (previewVectorField.pending === key) previewVectorField = { ...previewVectorField, pending: null };
-          reportPreviewFailure('vector field', error);
+          // A later read took this one's place: its failure is not the preview's.
+          if (previewVectorField.pending !== key) return;
+          previewVectorField = { key, field: null, pending: null, failure: error };
+          drawPreviewWithout('vector field', error);
         });
       }
       return;
@@ -2224,11 +2439,11 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
    * (`engine.figurePagaGraph`), asked again at each draw and drawn again
    * when it changed.
    */
-  let previewPaga = { viewId: null, graph: null, pending: false };
+  let previewPaga = { viewId: null, graph: null, pending: false, failure: null };
 
   /** The PAGA graph the preview draws now in the sample's view, or null (none drawn, or not read yet). */
   function previewPagaNow(sample) {
-    if (!sample || previewPaga.viewId !== sample.viewId || previewPaga.graph === null) return null;
+    if (!sample || sample.smoke || previewPaga.viewId !== sample.viewId || previewPaga.graph === null) return null;
     return previewPaga.graph.plan.layoutKey === sample.layoutKey ? previewPaga.graph : null;
   }
 
@@ -2243,53 +2458,78 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     const viewId = sample.viewId;
     engine.figurePagaGraph(viewId).then((graph) => {
       const changed = (previewPaga.graph?.plan ?? null) !== (graph?.plan ?? null);
-      previewPaga = { viewId, graph, pending: false };
+      previewPaga = { viewId, graph, pending: false, failure: null };
       if (!previewDisposed && changed) schedulePreviewDraw();
     }, (error) => {
-      previewPaga = { ...previewPaga, pending: false };
-      reportPreviewFailure('PAGA graph', error);
+      // Asked again at each draw, so only its first failure draws the preview again.
+      const said = previewPaga.failure !== null;
+      previewPaga = { viewId, graph: null, pending: false, failure: error };
+      if (!said) drawPreviewWithout('PAGA graph', error);
     });
   }
 
-  /**
-   * The preview's points in a look its sampled dots cannot stand for: the
-   * density ink is a density of every cell, so the preview draws it as the
-   * file does, through the figure's own point pass at the preview's pixels
-   * (`engine.figurePlotPoints`). Asked once for each sample and what the pass
-   * is drawn with (its pixels, the paper, the reference layer, the emphasis,
-   * the framing), and drawn again when it lands.
-   */
-  let previewPoints = { sample: null, key: null, points: null, pending: null };
-
-  /** Close the points the preview holds, and forget any asked for. */
-  function releasePreviewPoints() {
-    previewPoints.points?.raster.close();
-    previewPoints = { sample: null, key: null, points: null, pending: null };
+  /** Whether what the sample's view shows is a density of every cell, not dots: the smoke cloud, or the density ink. */
+  function drawnFromEveryCell(sample) {
+    return sample.smoke || SHADER_QUALITY_TRAITS[sample.renderState.shaderQuality].ink;
   }
 
   /**
-   * The points the preview draws now for `sample` and `request`
-   * (`figurePlotPoints`'s), or null while they are drawn.
+   * The preview's points in a look its sampled dots cannot stand for
+   * (`drawnFromEveryCell`): the preview draws it as the file does, through
+   * the figure's own point pass at the preview's pixels
+   * (`engine.figurePlotPoints`), once for each sample and what the pass is
+   * drawn with (its pixels, the paper, the reference layer, the emphasis, the
+   * framing).
    */
-  function previewPlotPoints(sample, request) {
-    const key = JSON.stringify(request);
-    if (previewPoints.sample === sample && previewPoints.key === key) return previewPoints.points;
-    if (previewPoints.pending?.sample === sample && previewPoints.pending.key === key) return null;
-    const pending = { sample, key };
-    previewPoints = { ...previewPoints, pending };
-    engine.figurePlotPoints(sample.viewId, request).then((points) => {
-      if (previewDisposed || previewPoints.pending !== pending) {
-        points.raster.close();
-        return;
-      }
-      previewPoints.points?.raster.close();
-      previewPoints = { sample, key, points, pending: null };
-      schedulePreviewDraw();
-    }, (error) => {
-      if (previewPoints.pending === pending) previewPoints = { ...previewPoints, pending: null };
-      reportPreviewFailure('points', error);
-    });
-    return null;
+  const previewPoints = createKeptDrawing({
+    draw: (sample, request, signal) => engine.figurePlotPoints(sample.viewId, { ...request, signal }),
+    close: closePlotPoints,
+    onDrawn: schedulePreviewDraw,
+    onFailure: error => drawPreviewWithout('cells', error),
+  });
+
+  /**
+   * The connectivity edges over the preview's dots
+   * (`engine.figureEdgeSketch`), once for each sample, framing and size: a
+   * graph has millions of them, and no letter of a title moves one. Asked for
+   * only while the view draws edges: an answer of none would read the cells
+   * and draw the whole preview again for the same picture.
+   */
+  const previewEdges = createKeptDrawing({
+    draw: (sample, request, signal) => engine.figureEdgeSketch(sample.viewId, { ...request, renderState: sample.renderState, signal }),
+    close: sketch => sketch?.close(),
+    onDrawn: schedulePreviewDraw,
+    onFailure: error => drawPreviewWithout('edges', error),
+  });
+
+  /** The images of the tissue under the cells (`engine.figureTissueImage`), once for each sample, framing and size. */
+  const previewTissue = createKeptDrawing({
+    draw: (sample, request, signal) => engine.figureTissueImage(sample.viewId, { ...request, renderState: sample.renderState, signal }),
+    close: drawn => drawn?.raster.close(),
+    onDrawn: schedulePreviewDraw,
+    onFailure: error => drawPreviewWithout('tissue image', error),
+  });
+
+  /** The pane's backdrop look (`renderBackdropLookForPlot`), once for each look, framing and size. */
+  const previewLook = createKeptDrawing({
+    draw: (renderState, request, signal) => renderBackdropLookForPlot({ ...request, renderState, signal }),
+    close: (raster) => {
+      raster.width = 0;
+      raster.height = 0;
+    },
+    onDrawn: schedulePreviewDraw,
+    onFailure: error => drawPreviewWithout('background', error),
+  });
+  /** The render state `previewLook` is of. */
+  let previewLookOf = { key: '', renderState: null };
+  /**
+   * The one render state that stands for every state of the same look: each
+   * sample, and each draw without a sample, reads the pane's state anew.
+   */
+  function previewLookSubject(renderState) {
+    const key = backdropLookKey(renderState);
+    if (previewLookOf.key !== key) previewLookOf = { key, renderState };
+    return previewLookOf.renderState;
   }
 
   /**
@@ -2310,6 +2550,19 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     previewPixelsPerCss = width / cssWidth;
   }
 
+  /** Whether each sample's view draws a cell without a value (`drawsMissing`), by whether the figure emphasizes the highlighted cells. */
+  const missingDrawnOf = new WeakMap();
+
+  /** `drawsMissing` of the sample's view, asked of its cells once a sample: a draw that only sets a size or a text walks none. */
+  function previewDrawsMissing(sample, field, cells) {
+    if (!sample) return false;
+    const known = missingDrawnOf.get(sample) ?? new Map();
+    missingDrawnOf.set(sample, known);
+    const emphasized = cells.emphasized !== null;
+    if (!known.has(emphasized)) known.set(emphasized, drawsMissing(field, cells));
+    return known.get(emphasized);
+  }
+
   function drawPreview() {
     if (
       previewDisposed ||
@@ -2317,9 +2570,11 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     ) {
       return;
     }
-    // The preview rests while the camera moves (a draw reads the view's
-    // cells for its shape note); the camera's settling draws it again.
-    if (viewer.isCameraInMotion()) return;
+    // The preview rests while the camera moves (a draw has the
+    // view's cells measured for its shape note); the end of that draws it again. A press held
+    // on the plot that has moved nothing is no motion: nothing would tell of
+    // its end.
+    if (cameraMoving) return;
     // Every picture of the preview says whether a panel is far from the shape
     // asked for, against the panes as they are now (a resized window, a view
     // kept or removed reaches here through the presented-state rebuild).
@@ -2361,7 +2616,40 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     const legendField = includeLegend && typeof state.getFieldForView === 'function'
       ? state.getFieldForView(legendViewId)
       : (includeLegend && typeof state.getActiveField === 'function' ? state.getActiveField() : null);
-    const legendModel = legendField && typeof state.getLegendModel === 'function' ? state.getLegendModel(legendField) : null;
+    // The smoke cloud draws no highlighted cell.
+    const highlightedTotal = !sample?.smoke && typeof state.getTotalHighlightedCellCount === 'function'
+      ? state.getTotalHighlightedCellCount()
+      : 0;
+    const background = backgroundSelect.value;
+    const previewBg = getPreviewRenderStateForView(legendViewId)?.bgColor;
+    const viewerBgHex = previewBg ? hexOfRgb01(previewBg) : '#ffffff';
+    const backgroundColor = background === 'custom'
+      ? String(backgroundColorInput.value || '#ffffff')
+      : (background === 'viewer' ? viewerBgHex : '#ffffff');
+    // The color bar is the paper's, as the file's.
+    const ownPaper = ownFigurePaper(background, backgroundColor);
+    const fieldLegendModel = legendField && typeof state.getLegendModel === 'function'
+      ? state.getLegendModel(legendField, ownPaper === null ? {} : { background: ownPaper })
+      : null;
+    const legendRenderState = sample?.renderState || getPreviewRenderStateForView(legendViewId);
+    // The legend lists what the file draws, as the file's does (`drawnLegendModel`).
+    const legendModel = fieldLegendModel === null
+      ? null
+      : viewer.withBorrowedViewData(legendViewId, (borrowed) => {
+        const cells = {
+          colors: borrowed.colors,
+          transparency: borrowed.transparency,
+          emphasized: emphasizeSelectionCheckbox.checked && highlightedTotal > 0 ? state.highlightArray : null,
+          highlightedColorsShown: SHADER_QUALITY_TRAITS[legendRenderState.shaderQuality].ink,
+        };
+        return drawnLegendModel(fieldLegendModel, cells, {
+          missing: previewDrawsMissing(sample, legendField, cells),
+          ground: groundUnderCells(
+            figurePaperRenderState(legendRenderState, background, backgroundColor).bgColor,
+            figureTissueImagesOf(viewer, legendViewId)
+          ),
+        });
+      });
     const legendFieldKey = legendField?.key || null;
 
     // The preview's source: the view, or the crop once framing is applied.
@@ -2391,23 +2679,20 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     // (`computeFigureLayout`): what they show is the sample's view.
     let previewAxes = null;
     if (axesEligible && sample) {
-      if (typeof state.dimensionManager?.getNormTransform !== 'function') {
-        throw new TypeError(
-          'Figure preview state must publish dimensionManager.getNormTransform().'
-        );
-      }
       const bounds = computeSourceAxisBounds({
         renderState: rs,
         crop: previewCrop,
         dimension: sample.dim,
         cameraState: sample.cameraState,
-        normTransform: state.dimensionManager.getNormTransform(sample.layoutKey),
+        normTransform: sample.normTransform,
       });
       if (bounds !== null) {
         previewAxes = {
           bounds,
-          xLabel: xLabelInput.value,
-          yLabel: yLabelInput.value,
+          ...figureAxisTitles(
+            { xLabel: xLabelInput.value, yLabel: yLabelInput.value },
+            state.componentNamesOf(state.dimensionManager.getLayout(sample.layoutKey))
+          ),
           tickFontPx: tickFontSizePx,
           labelFontPx: axisLabelFontSizePx,
         };
@@ -2415,16 +2700,13 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     }
     // The legend's entry for the highlighted cells the view draws, as the
     // export's (`figureHighlightLegend`).
-    const highlightedTotal = typeof state.getTotalHighlightedCellCount === 'function'
-      ? state.getTotalHighlightedCellCount()
-      : 0;
-    const legendHighlight = includeLegend && highlightedTotal > 0
-      && typeof state.getHighlightedCellCount === 'function' && state.getHighlightedCellCount() > 0
+    const legendHighlight = includeLegend && highlightedTotal > 0 && (sample?.highlightedShown ?? highlightedTotal) > 0
       ? highlightLegendEntry({ pageName: state.getActivePage?.()?.name ?? null, cellCount: highlightedTotal })
       : null;
-    // The export's layout of the figure that fills its width (`fillSingleViewWidth`).
-    const layout = fillSingleViewWidth({
+    // The export's layout of the figure (`fillSingleViewFigure`).
+    const layout = fillSingleViewFigure({
       width: exportW,
+      height: figureHeightPx(),
       plotAspect: figureSourceAspect({ renderState: rs, crop: previewCrop }),
       title: titleText,
       titleFontSizePx,
@@ -2455,14 +2737,9 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     const oy = (canvasH - totalH * s) / 2;
     ctx.setTransform(s, 0, 0, s, ox, oy);
 
-    const background = backgroundSelect.value || 'white';
-    const previewBg = getPreviewRenderStateForView(legendViewId)?.bgColor;
-    const viewerBgHex = previewBg ? hexOfRgb01(previewBg) : '#ffffff';
-    const backgroundColor = background === 'custom'
-      ? String(backgroundColorInput.value || '#ffffff')
-      : (background === 'viewer' ? viewerBgHex : '#ffffff');
     // The preview writes in the same ink the exported file will.
     const ink = resolveFigureInk({ background, backgroundColor });
+    const haloColor = background === 'transparent' ? ink.halo : backgroundColor;
     if (background !== 'transparent') {
       ctx.fillStyle = backgroundColor;
       ctx.fillRect(0, 0, totalW, totalH);
@@ -2482,13 +2759,14 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
 
     const plotRect = layout.plotRect;
 
-    // The on-screen (full) viewport's place in plot space: the plot itself
-    // unless a crop is applied (the source fills the plot).
+    // The whole view's place in plot space: the plot itself unless a crop is
+    // applied (the source fills the plot).
     const reduced = sample?.reduced || null;
     const placement = createPlotPlacement({ renderState: rs, plotRect, crop: previewCrop });
-    const fullViewportW = rs.viewportWidth;
-    const fullViewportH = rs.viewportHeight;
-    const viewportTopLeft = placement.viewportToPlot(0, 0);
+    const wholeView = figureSourceRect({ renderState: rs });
+    const fullViewportW = wholeView.width;
+    const fullViewportH = wholeView.height;
+    const viewportTopLeft = placement.viewportToPlot(wholeView.x, wholeView.y);
     const viewportRect = {
       x: viewportTopLeft.x,
       y: viewportTopLeft.y,
@@ -2501,6 +2779,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     // the points and before the "no sample yet" early return: a preview that
     // omitted it would misdescribe the file the button is about to write.
     const previewReferenceGrid = resolveExportReferenceGrid();
+    let lookFailure = null;
     if (previewReferenceGrid !== null && rs?.mvpMatrix && rs?.viewMatrix) {
       const previewSurface = resolveReferenceGridSurface({
         appearance: previewReferenceGrid,
@@ -2521,24 +2800,23 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
           surface: previewSurface,
         }),
       });
-      // A backdrop look is drawn offscreen; the preview shows the last
-      // raster for this exact state and redraws when a new one lands.
       if (figureDrawsBackdropLook(previewReferenceGrid, previewSurface, rs)) {
-        const raster = peekBackdropLookPreview({
-          renderState: rs,
-          plotRect,
-          crop: previewCrop,
-          width: Math.max(1, Math.round(plotRect.width * s)),
-          height: Math.max(1, Math.round(plotRect.height * s)),
-        }, schedulePreviewDraw);
-        if (raster !== null) {
-          ctx.drawImage(raster, plotRect.x, plotRect.y, plotRect.width, plotRect.height);
-        }
+        const look = previewLook.now(previewLookSubject(rs), {
+          settings: { crop: previewCrop },
+          size: {
+            plotRect,
+            width: Math.max(1, Math.round(plotRect.width * s)),
+            height: Math.max(1, Math.round(plotRect.height * s)),
+          },
+        });
+        if (look !== null) ctx.drawImage(look.drawing, plotRect.x, plotRect.y, plotRect.width, plotRect.height);
+        lookFailure = previewLook.failure();
       }
       ctx.restore();
     }
 
     if (!reduced) {
+      syncMissingNote([['background', lookFailure]], 0);
       drawCanvasPlotFrame(ctx, plotRect, ink.frame);
       if (!previewStatus.textContent || previewStatus.textContent === 'Preview is off.') {
         previewStatus.textContent = 'Click Refresh to build preview.';
@@ -2558,7 +2836,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     const usingCropSample = appliedFraming && Boolean(previewSampleCrop) && sample === previewSampleCrop && Boolean(previewSampleCrop?.crop);
 
     // Plot-space mapping for the sample's coordinates: a framed sample's are
-    // crop-local; a full sample's are viewport-local, and while framing is
+    // crop-local; a full sample's are the whole view's, and while framing is
     // applied before its framed sample exists, only its cells inside the crop
     // are drawn.
     let srcX0 = 0;
@@ -2590,73 +2868,96 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     const minPreviewRadiusPx = (1.2 * previewPixelsPerCss / Math.max(0.0001, s)) / 2; // 1.2 CSS px diameter on screen
     const pointDiameters = sample.pointDiameters;
 
-    // Points: the sample's dots, or in the density ink the figure's own pass of every cell.
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(plotRect.x, plotRect.y, plotRect.width, plotRect.height);
-    ctx.clip();
-
-    const totalHighlighted = typeof state?.getTotalHighlightedCellCount === 'function'
-      ? state.getTotalHighlightedCellCount()
-      : (typeof state?.getHighlightedCellCount === 'function' ? state.getHighlightedCellCount() : 0);
-    const emphasizeSelection = emphasizeSelectionCheckbox.checked && totalHighlighted > 0;
+    const emphasizeSelection = emphasizeSelectionCheckbox.checked && highlightedTotal > 0;
     // A decimal box: a point or a comma (`readDecimalInput`).
-    const mutedAlpha = readDecimalInput(selectionMutedOpacityInput);
+    const mutedAlpha = readDecimalInput(selectionMutedOpacityInput, { reaches: 1 });
     if (!(mutedAlpha >= 0 && mutedAlpha <= 1)) {
       throw new RangeError('Non-selected opacity must be a number from 0 to 1.');
     }
+    // The sample's highlighted cells: each covered by a dot in the highlight's color, as the file's disc covers it.
     const sampledHighlights =
-      emphasizeSelection &&
+      highlightedTotal > 0 &&
       reduced.highlighted instanceof Uint8Array &&
       reduced.highlighted.length === reduced.x.length
         ? reduced.highlighted
         : null;
 
-    // Centroids drawn as points: in the ink's pass, as the file draws them, or as vector dots over the sketch.
+    // Centroids drawn as points: in the figure's own pass, as the file draws them, or as vector dots over the sketch.
+    // The smoke cloud is drawn without them.
     const centroidFlags = viewer.getCentroidFlags(String(sample.viewId));
-    const showCentroidPoints = Boolean(centroidFlags?.points);
+    const showCentroidPoints = Boolean(centroidFlags?.points) && !sample.smoke;
     const showCentroidLabels = Boolean(centroidFlags?.labels);
-    let centroidPointsRasterized = false;
-    if (SHADER_QUALITY_TRAITS[sample.renderState.shaderQuality].ink) {
-      const deviceRect = snapPlotRectToDevicePixels(ctx, plotRect);
-      const points = previewPlotPoints(sample, {
-        deviceWidth: deviceRect.width,
-        deviceHeight: deviceRect.height,
-        crop: appliedFraming ? getCropOptionForExport() : null,
+    // What the file draws of the plot: its framing, and its device pixels.
+    const drawnCrop = appliedFraming ? getCropOptionForExport() : null;
+    const deviceRect = snapPlotRectToDevicePixels(ctx, plotRect);
+    const size = { deviceWidth: deviceRect.width, deviceHeight: deviceRect.height };
+    const everyCell = drawnFromEveryCell(sample);
+    // The other look's drawing is let go.
+    if (everyCell) previewEdges.release();
+    else previewPoints.release();
+
+    /** The figure's own pass of every cell, with the highlights, the edges and the centroids the view draws. */
+    const everyCellPoints = !everyCell ? null : previewPoints.now(sample, {
+      settings: {
+        crop: drawnCrop,
         background,
         backgroundColor,
         referenceGrid: previewReferenceGrid,
         emphasizeSelection,
         selectionMutedOpacity: mutedAlpha,
         includeCentroidPoints: showCentroidPoints,
-      });
-      if (points !== null) {
-        drawPlotPoints(ctx, points.raster, deviceRect, points.exact);
-        centroidPointsRasterized = points.centroidPointsRasterized;
-      }
-    } else {
-      // Another look draws the sample's dots: the ink's points are let go.
-      if (previewPoints.points !== null || previewPoints.pending !== null) releasePreviewPoints();
+        // Only the centroids stand above them: without, a graph that has just been read draws no cell again.
+        pageLayers: showCentroidPoints
+          ? pageLayersOf({ vectorField: previewVectorFieldNow(sample), paga: previewPagaNow(sample) })
+          : [],
+      },
+      size,
+    });
+
+    const centroids = showCentroidPoints || showCentroidLabels ? state.getCentroidsForView(String(sample.viewId)) : null;
+    // The centroids drawn over the sketch; the figure's own pass holds them.
+    const centroidDiscs = centroids === null || !showCentroidPoints || everyCellPoints !== null ? [] : centroidDiscsOf({
+      positions: centroids.positions,
+      colors: centroids.colors,
+      renderState: sample.renderState,
+      plotRect,
+      pointDiameterViewportPx: centroidPointSize(sample.renderState),
+      crop: drawnCrop,
+    });
+
+    /** The sample's dots and highlights. */
+    const drawDots = () => {
+      // The pane's tint while a highlight is shown in it, toward the paper,
+      // as the file's point pass draws it; an emphasized selection mutes the
+      // other cells instead.
+      const tint = emphasizeSelection ? 0 : sample.renderState.highlightTint;
+      const paper = figurePaperRenderState(sample.renderState, background, backgroundColor).bgColor;
+      // On the paper, as the file draws them: the scale's colors, and the lower layers' (`drawnCellRgb`).
+      const dotColors = state.coloringOnBackground(String(sample.viewId), paper)?.colorsOf(sample.dotColors, reduced.index)
+        ?? sample.dotColors;
+      const layerColors = cellLayerColors(groundUnderCells(paper, figureTissueImagesOf(viewer, String(sample.viewId))));
       const outN = reduced.x.length;
-      for (let i = 0; i < outN; i++) {
+      for (const mark of sample.marks) {
+        const highlight = mark >= outN;
+        const i = highlight ? mark - outN : mark;
         let a = reduced.alpha[i];
         a = Number.isFinite(a) ? a : 1.0;
         if (a < 0) a = 0;
         else if (a > 1) a = 1;
         const j = i * 4;
-        let r = reduced.rgba[j];
-        let g = reduced.rgba[j + 1];
-        let b = reduced.rgba[j + 2];
+        let [r, g, b] = drawnCellRgb(dotColors, i, layerColors);
 
-        if (
-          emphasizeSelection &&
-          sampledHighlights &&
-          sampledHighlights[i] < MIN_VISIBLE_ALPHA_BYTE
-        ) {
-          r = 160;
-          g = 160;
-          b = 160;
+        if (highlight) {
+          [r, g, b] = HIGHLIGHT_RGB;
+        } else if (emphasizeSelection && sampledHighlights !== null && sampledHighlights[i] < MIN_VISIBLE_ALPHA_BYTE) {
+          r = SELECTION_MUTED_RGB;
+          g = SELECTION_MUTED_RGB;
+          b = SELECTION_MUTED_RGB;
           a *= mutedAlpha;
+        } else if (tint > 0) {
+          r = tintedChannel(r, paper[0], tint);
+          g = tintedChannel(g, paper[1], tint);
+          b = tintedChannel(b, paper[2], tint);
         }
         if (a < POINT_VISIBILITY_THRESHOLD) continue;
 
@@ -2686,78 +2987,111 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
           ctx.arc(x, y, pointRadiusPx, 0, Math.PI * 2);
           ctx.fill();
         }
+        // The cells not read write no depth, and no highlight does.
+        if (!highlight && sample.dim > NO_DEPTH_MAX_DIMENSION && sample.dotColors[j + 3] !== UNREAD_ALPHA_BYTE) {
+          coverCentroidDiscs(centroidDiscs, x, y, pointRadiusPx, sample.dotDepths[i]);
+        }
       }
+    };
+
+    // What the files write in the plot's corners, over its cells.
+    const corners = plotCornersOf({
+      plotRect,
+      renderState: sample.renderState,
+      crop: drawnCrop,
+      fontSizePx: baseFontSizePx,
+      orientation: !showOrientationCheckbox.checked || !sample.renderState?.viewMatrix || sample.dim <= 2 || sample.navMode === 'planar'
+        ? null
+        : { cameraState: sample.cameraState, embeddingName: state.representationNameOf(state.dimensionManager.getLayout(sample.layoutKey)) },
+      highlighted: emphasizeSelection ? sample.highlightedShown : 0,
+      micrometerLength: sample.micrometerLength,
+      inPlot: {
+        pagaKey: previewPagaNow(sample) !== null && !layout.pagaKeyInLegend,
+        vectorKey: previewVectorFieldNow(sample) !== null && !layout.vectorKeyInLegend,
+      },
+    });
+    // The names over groups that find no room in the plot.
+    let namesLeftOut = 0;
+    // The plot's layers, stacked as the files stack them.
+    /** @type {Record<import('../../../../rendering/pane-layers.js').FigureLayer, () => void>} */
+    const layers = {
+      'tissue-image': () => {
+        if (viewer.getPresentedTissueImages(sample.viewId) === null) return;
+        const tissue = previewTissue.now(sample, { settings: { crop: drawnCrop }, size });
+        // Null: still on its way, or hidden since it was asked for.
+        if (tissue === null || tissue.drawing === null) return;
+        drawPlotPoints(ctx, tissue.drawing.raster, deviceRect, tissue.drawing.exact && !tissue.scaled);
+      },
+      cells: () => {
+        if (!everyCell) drawDots();
+      },
+      // Drawn with the dots: in 3-D each at its own depth among them.
+      highlights: () => {},
+      edges: () => {
+        if (everyCell || !viewer.drawsConnectivityEdges(sample.viewId)) return;
+        const edges = previewEdges.now(sample, {
+          settings: { crop: drawnCrop },
+          // No line thinner than a CSS pixel of the screen, as no cell is smaller than 1.2 (above).
+          size: { ...size, leastWidth: previewPixelsPerCss },
+        });
+        // Null: still on its way, or switched off since it was asked for.
+        if (edges === null || edges.drawing === null) return;
+        drawPlotPoints(ctx, edges.drawing, deviceRect, !edges.scaled);
+      },
+      // The vector field the view shows, as arrows on a grid.
+      'vector-field': () => drawPreviewVectorField(ctx, sample, plotRect, drawnCrop, {
+        ink, fontFamily, fontSizePx: baseFontSizePx, haloColor, inPlotKey: !layout.vectorKeyInLegend,
+      }),
+      paga: () => drawCanvasPagaOf(ctx, {
+        data: { paga: previewPagaNow(sample) }, renderState: sample.renderState, plotRect,
+        crop: drawnCrop, background, backgroundColor,
+        leastLine: previewPixelsPerCss / s, ink, fontFamily,
+        fontSizePx: baseFontSizePx, inPlotKey: !layout.pagaKeyInLegend,
+      }),
+      centroids: () => {
+        drawCanvasCentroidDiscs(ctx, centroidDiscs, ink.text);
+        if (centroids === null || !showCentroidLabels) return;
+        const { labels, leftOut } = centroidLabelsOf({
+          positions: centroids.positions,
+          colors: centroids.colors,
+          labelTexts: centroids.labels.map((entry) => String(entry?.el?.textContent ?? entry?.text ?? '')),
+          labelCells: centroids.labels.map((entry) => entry?.cells ?? 0),
+          renderState: sample.renderState,
+          plotRect,
+          crop: drawnCrop,
+          fontFamily,
+          labelFontSizePx: centroidLabelFontSizePx,
+          taken: cornerBoxes(corners, baseFontSizePx),
+        });
+        drawCanvasCentroidLabels({ ctx, labels, fontFamily, labelFontSizePx: centroidLabelFontSizePx, labelColor: ink.text, haloColor });
+        namesLeftOut = leftOut;
+      },
+    };
+    requestPreviewPaga(sample);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(plotRect.x, plotRect.y, plotRect.width, plotRect.height);
+    ctx.clip();
+    for (const layer of FIGURE_LAYERS) {
+      const raster = everyCellPoints === null ? null : plotRasterAt(everyCellPoints.drawing, layer);
+      if (raster !== null) drawPlotPoints(ctx, raster, deviceRect, everyCellPoints.drawing.exact && !everyCellPoints.scaled);
+      layers[layer]();
     }
     ctx.restore();
     drawCanvasPlotFrame(ctx, plotRect, ink.frame);
+    syncMissingNote([
+      ['background', lookFailure],
+      ['tissue image', previewTissue.failure()],
+      ['cells', previewPoints.failure()],
+      ['edges', previewEdges.failure()],
+      ['vector field', previewVectorField.key === previewVectorFieldKey(sample) ? previewVectorField.failure : null],
+      ['PAGA graph', previewPaga.viewId === sample.viewId ? previewPaga.failure : null],
+    ], namesLeftOut);
 
-    // The vector field the view shows, as the export draws it: arrows on a grid.
-    drawPreviewVectorField(ctx, sample, plotRect, appliedFraming ? getCropOptionForExport() : null, {
-      ink, fontFamily, fontSizePx: baseFontSizePx,
-      haloColor: background === 'transparent' ? ink.halo : backgroundColor,
-      inPlotKey: !layout.vectorKeyInLegend,
-    });
-
-    // The PAGA graph the view draws, as the export draws it.
-    requestPreviewPaga(sample);
-    drawCanvasPagaOf(ctx, {
-      data: { paga: previewPagaNow(sample) }, renderState: sample.renderState, plotRect,
-      crop: appliedFraming ? getCropOptionForExport() : null, background, backgroundColor,
-      // No line thinner than a CSS pixel of the screen, as no cell is smaller than 1.2 (above).
-      leastLine: previewPixelsPerCss / s, ink, fontFamily,
-      fontSizePx: baseFontSizePx, inPlotKey: !layout.pagaKeyInLegend,
-    });
-
-    // Centroid points + labels (matches the viewer overlay; no separate export toggles).
-
-    if (sample?.renderState?.mvpMatrix && (showCentroidPoints || showCentroidLabels)) {
-      const vctx = state?.viewContexts?.get?.(String(sample.viewId || 'live')) || state?.viewContexts?.get?.('live') || null;
-      const centroidPositions = vctx?.centroidPositions || null;
-      const centroidColors = vctx?.centroidColors || null;
-      const centroidLabelTexts = Array.isArray(vctx?.centroidLabels)
-        ? vctx.centroidLabels.map((entry) => String(entry?.el?.textContent ?? entry?.text ?? ''))
-        : null;
-
-      drawCanvasCentroidOverlay({
-        ctx,
-        positions: centroidPositions,
-        colors: centroidColors,
-        labelTexts: centroidLabelTexts,
-        flags: { points: showCentroidPoints && !centroidPointsRasterized, labels: showCentroidLabels },
-        renderState: sample.renderState,
-        plotRect,
-        pointDiameterViewportPx: sample.renderState.pointSize * 4,
-        crop: appliedFraming ? getCropOptionForExport() : null,
-        fontFamily,
-        labelFontSizePx: centroidLabelFontSizePx,
-        labelColor: ink.text,
-        haloColor: background === 'transparent' ? ink.halo : backgroundColor,
-      });
-    }
-
-    if (showOrientationCheckbox.checked && sample.renderState?.viewMatrix && sample.dim > 2 && sample.navMode !== 'planar') {
-      const orientationFontSize = clamp(Math.round(baseFontSizePx * 0.9), 11, 22);
-      drawCanvasOrientationIndicator({
-        ctx,
-        plotRect,
-        plotScale: placement.scale,
-        viewMatrix: sample.renderState.viewMatrix,
-        cameraState: sample.cameraState,
-        fontFamily,
-        fontSize: orientationFontSize,
-        ink
-      });
-    }
-
-    if (emphasizeSelection && typeof state?.getHighlightedCellCount === 'function') {
-      // The export's badge (`utils/selection-badge.js`), not a copy of it.
-      const badge = buildSelectionBadge({
-        count: state.getHighlightedCellCount(),
-        plotRect,
-        fontSizePx: baseFontSizePx,
-      });
-      if (badge) drawCanvasSelectionBadge(ctx, badge, fontFamily, baseFontSizePx, ink);
-    }
+    const { orientation, badge, scaleBar } = corners;
+    if (scaleBar !== null) drawCanvasScaleBar(ctx, scaleBar, { fontFamily, fontSizePx: baseFontSizePx, color: ink.text, haloColor });
+    if (orientation !== null) drawCanvasOrientationIndicator({ ctx, ...orientation, fontFamily, ink });
+    if (badge !== null) drawCanvasSelectionBadge(ctx, badge, fontFamily, baseFontSizePx, ink);
 
     // Legend.
     if (layout.legendRect) {
@@ -3228,8 +3562,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
 
   /** A control refuses its value: said on it, kept for the caller's refusal; null. */
   function refuseControl(input, message) {
-    input.setCustomValidity(message);
-    input.reportValidity();
+    refuseField(input, message);
     refusedBecause = message;
     return null;
   }
@@ -3253,9 +3586,9 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
 
   function readExactDecimalInput(input, label, minimum, maximum) {
     // A decimal box: a point or a comma (`readDecimalInput`).
-    const value = readDecimalInput(input);
+    const value = readDecimalInput(input, { reaches: maximum });
     if (Number.isNaN(value)) {
-      return refuseControl(input, `${label} must be a decimal number.`);
+      return refuseControl(input, `${label} ${UNREAD_NUMBER}.`);
     }
     if (!Number.isFinite(value) || value < minimum || value > maximum) {
       return refuseControl(input, maximum === Infinity
@@ -3269,6 +3602,10 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   listen(exportBtn, 'click', () => {
     void handleFigureExportClick();
   });
+  listen(addToFigureBtn, 'click', () => {
+    void dispatchFromControl('figure.panel.add', ofViewInFocus(viewer), { failure: 'The view could not be added to the figure', category: 'download' });
+  });
+  listen(figurePageBtn, 'click', () => openFigurePage());
 
   async function handleFigureExportClick() {
     if (cleanupComplete) return;
@@ -3287,9 +3624,11 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
    * button's export asks the person about anything the figure cannot
    * reproduce; the action's is refused with the same words (an agent cannot
    * answer the person's dialog), and a setting the form refuses is said in
-   * the refusal. `signal`: the action's own stop.
+   * the refusal. `signal`: the action's own stop; `saveFile`: takes its
+   * file (null: the browser's download, as the button's); `format`: the one
+   * file it asks for (left out: what Download is set to).
    */
-  async function runFigureExport({ forAction, signal = null }) {
+  async function runFigureExport({ forAction, signal = null, saveFile = null, format }) {
     exportInFlight = true;
     const abortController = new AbortController();
     activeExportAbortController = abortController;
@@ -3298,7 +3637,9 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     exportEnded = exportEnd;
     setBusy(true);
     try {
-      const written = await exportFigureFromUi(abortController.signal, { forAction });
+      // The button is no dispatch: pressed while a view is being kept, it downloads that view.
+      if (!forAction) await getActions().whenViewsSet(abortController.signal);
+      const written = await exportFigureFromUi(abortController.signal, { forAction, saveFile, format });
       if (forAction && written === null) throw invalidSettingsRefusal('figure.export');
       return written;
     } catch (error) {
@@ -3325,7 +3666,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   function invalidSettingsRefusal(type) {
     return new ActionRefused(
       `The figure export settings are not valid${refusedBecause === null ? '' : `: ${refusedBecause.replace(/\.$/, '')}`}; figure_export_set changes them.`,
-      { code: 'bad-value', type },
+      { code: 'figure-settings-form', type },
     );
   }
 
@@ -3339,19 +3680,24 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
    * will get (`view.picture` source "export").
    *
    * @param {{signal: AbortSignal}} how The caller's Stop
-   * @returns {Promise<{blob: Blob, notes: string[], plot: {width: number, height: number}|null, metadata: any}>}
-   *   `plot`: the one view's plot in the figure, null for a figure of every view;
+   * @returns {Promise<{blob: Blob, notes: string[], plot: {width: number, height: number}|null, frame: object|null, namesLeftOut: number, metadata: any}>}
+   *   `plot`: the one view's plot in the figure, null for a figure of every view; `frame`: where
+   *   that plot stands and the projection it was drawn with (`figure-export-engine.js` `renderFigure`);
    *   `metadata`: the figure's provenance (what each panel draws)
    */
   async function renderExportPicture({ signal }) {
     refusedBecause = null;
     const request = readFigureRequest();
     if (request === null) throw invalidSettingsRefusal('view.picture');
-    // What Download would write: its SVG strategy, when it writes an SVG.
-    const downloadsSvg = ['svg', 'svg+png', 'all'].includes(downloadSelect.value);
-    const notes = figureFidelityWarnings({ shaderAccurate: true, strategy: downloadsSvg ? strategySelect.value : null })
-      .map(warning => `${warning.title}: ${warning.detail}`);
-    const { blob, plot, legendMovedBelow, metadata } = await engine.renderFigure({
+    // What Download would write: how it draws its points, when it writes an SVG or a PDF.
+    const { vector } = FIGURE_EXPORT_DOWNLOADS[downloadSelect.value];
+    const warnings = await takeViewsWhole(() => figureFidelityWarnings({ shaderAccurate: true, strategy: vector.length > 0 ? strategySelect.value : null }), signal);
+    const notes = warnings.map(warning => `${warning.title}: ${warning.detail}`);
+    const { outside } = frameFitsCells()
+      ? await engine.measureCells({ exportAllViews: exportAllViewsCheckbox.checked, frame: { ...cropRect01 }, signal })
+      : { outside: 0 };
+    if (outside > 0) notes.push(`The frame was fitted to other cells and leaves out ${formatCountOf(outside, 'cell')} of the figure; "cells" as the frame fits it again.`);
+    const { blob, plot, frame, legendMovedBelow, namesLeftOut, metadata } = await engine.renderFigure({
       ...request,
       strategy: null,
       optimizedTargetCount: null,
@@ -3359,36 +3705,74 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
       format: 'png',
       dpi: 96,
     });
-    // The width asked, in figure pixels (the picture is the figure at 96 dpi, one pixel each), and the DPI a PNG download takes.
+    // The size asked, in figure pixels (the picture is the figure at 96 dpi, one pixel each), and the DPI a PNG download takes.
     return {
-      blob, notes, plot, legendMovedBelow, metadata,
-      asked: { width: request.width },
+      blob, notes, plot, frame, legendMovedBelow, namesLeftOut, metadata,
+      asked: { width: request.width, height: request.height },
       dpi: Number(dpiSelect.value),
       colorblindMode: previewEnabledCheckbox.checked ? (previewModeSelect.value || 'none') : 'none',
     };
   }
 
-  // An agent's, a notebook's or a replay's export (`figure.export`): the Download button's, with the settings as they are.
-  cleanupFns.push(getActions().provide('figure.export', async (params, { signal }) => {
+  /**
+   * One view as a panel of the figure page, kept to be drawn at the size of
+   * its place (`figure-export-engine.js` `captureView`): in the style the
+   * settings have now, its points an image and everything else vector. The
+   * page is paper: a background that follows the viewer's is white there, and
+   * the dataset's name, which titles a figure of its own, is left out. A frame
+   * that Fit the cells set is made again of this view's own cells: the one
+   * set holds those of the view the settings were made for. A view
+   * no figure can draw is refused as Download says it.
+   *
+   * @param {{viewId: string, signal: AbortSignal|null}} how
+   */
+  async function captureViewPanel({ viewId, signal }) {
+    refusedBecause = null;
+    const request = readFigureRequest();
+    if (request === null) throw invalidSettingsRefusal('figure.panel.add');
+    const followsViewer = request.background === 'viewer';
+    return engine.captureView({
+      ...request,
+      exportAllViews: false,
+      sizeOf: 'panel',
+      title: titleAutofillEnabled ? '' : request.title,
+      background: followsViewer ? 'white' : request.background,
+      referenceGrid: followsViewer ? null : request.referenceGrid,
+      strategy: 'hybrid',
+      optimizedTargetCount: null,
+      format: 'svg',
+      dpi: null,
+      signal,
+    }, { viewId, fitCells: frameFitsCells() });
+  }
+
+  // An agent's, a notebook's or a replay's export (`figure.export`): the Download button's, with the settings as they are;
+  // `format` asks for that one file in place of what Download is set to.
+  cleanupFns.push(getActions().provide('figure.export', async (params, { signal, saveFile }) => {
     const refusal = positionsRefusal(livePositions, 'export a figure');
-    if (refusal !== null) throw new ActionRefused(refusal, { code: 'unavailable', type: 'figure.export' });
+    if (refusal !== null) throw new ActionRefused(refusal, { code: 'no-positions', type: 'figure.export' });
     if (exportInFlight) {
-      throw new ActionRefused('A figure export is running already; wait for it to finish.', { code: 'busy', type: 'figure.export' });
+      throw new ActionRefused('A figure export is running already; wait for it to finish.', { code: 'figure-export-running', type: 'figure.export' });
     }
-    return runFigureExport({ forAction: true, signal });
+    return runFigureExport({ forAction: true, signal, saveFile, format: params.format });
   }));
 
   /**
    * The Figure export panel's settings as a figure request, without what
-   * Download adds (format, dpi, SVG strategy): what Export would draw. Null
+   * Download adds (format, dpi, strategy): what Export would draw. Null
    * when a control refused its value (said on the control).
    */
   function readFigureRequest() {
-    const widthMm = readExactDecimalInput(widthInput, 'Figure width (mm)', FIGURE_EXPORT_SETTING_RANGES.widthMm[0], Infinity);
+    const widthMm = readExactDecimalInput(widthInput, 'Figure width (mm)', ...FIGURE_EXPORT_SETTING_RANGES.sideMm);
     if (widthMm === null) return null;
-    // The figure fills its width (`height: null`), in figure pixels (1/96 inch).
-    const width = figureWidthPxOf(widthMm);
-    const height = null;
+    // An empty height is the one the figure's plots make.
+    const own = heightInput.value.trim() === '';
+    if (own) heightInput.setCustomValidity('');
+    const heightMm = own ? null : readExactDecimalInput(heightInput, 'Figure height (mm)', ...FIGURE_EXPORT_SETTING_RANGES.sideMm);
+    if (!own && heightMm === null) return null;
+    // In figure pixels (1/96 inch).
+    const width = figurePxOfMm(widthMm);
+    const height = heightMm === null ? null : figurePxOfMm(heightMm);
     // Text in points, drawn at its printed size: points as figure pixels.
     const textSize = (input, label) => {
       const pt = readExactDecimalInput(input, `${label} (pt)`, ...FIGURE_EXPORT_SETTING_RANGES.fontSize);
@@ -3418,7 +3802,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     if (!['right', 'bottom'].includes(legendPosSelect.value)) {
       throw new TypeError('Figure export legend position is not a current UI value.');
     }
-    if (!['viewer', 'white', 'transparent', 'custom'].includes(backgroundSelect.value)) {
+    if (!FIGURE_EXPORT_BACKGROUNDS.includes(backgroundSelect.value)) {
       throw new TypeError('Figure export background is not a current UI value.');
     }
     if (!isHexColor(backgroundColorInput.value)) {
@@ -3430,6 +3814,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     }
 
     return {
+      sizeOf: 'figure',
       width,
       height,
       exportAllViews: exportAllViewsCheckbox.checked,
@@ -3459,10 +3844,10 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   }
 
   /**
-   * What the figure cannot reproduce of what the view shows (a render mode,
-   * an unreadable background, an overlay; with `shaderAccurate`, a PNG's or a
-   * hybrid SVG's exact points without WebGL2; the density ink with an SVG
-   * `strategy` that writes circles): the person's dialog before a download,
+   * What the figure cannot reproduce of what the view shows (an unreadable
+   * background, an overlay; with `shaderAccurate`, a PNG's or a hybrid SVG's
+   * exact points without WebGL2; the smoke cloud or the density ink with an
+   * SVG `strategy` that writes circles): the person's dialog before a download,
    * the agent's refusal, a picture's notes.
    */
   function figureFidelityWarnings({ shaderAccurate, strategy }) {
@@ -3470,15 +3855,6 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
 
     /** @type {{ title: string; detail: string }[]} */
     const warnings = [];
-
-    // The render mode decides the entire draw pass, so it gates every format:
-    // a volumetric view exported as a point cloud is a different image, not a
-    // degraded one.
-    warnings.push(
-      ...buildRenderModeFidelityWarnings(
-        typeof document === 'undefined' ? null : document
-      )
-    );
 
     // The background decides the viewer's reference grid. An unreadable
     // background means the figure cannot know whether to draw one.
@@ -3501,19 +3877,18 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
       }
     }
 
-    // The look decides what a point is: the density ink is no circle.
-    warnings.push(...buildInkFidelityWarnings({
+    // Neither the smoke cloud nor the density ink is made of circles.
+    warnings.push(...buildVectorFidelityWarnings({
+      smoke: viewer.getPresentedSmoke() !== null,
       shaderQuality: getPreviewRenderStateForView(activeViewId)?.shaderQuality ?? null,
       strategy,
     }));
 
-    // Data overlays the export cannot draw: exporting past one would publish a
-    // figure that silently omits measurements the active view shows.
+    // Data overlays: the figure draws each, so only a switch that cannot be
+    // read blocks (whether its overlay is drawn cannot be confirmed).
     warnings.push(
       ...buildOverlayFidelityWarnings({
         documentRef: typeof document === 'undefined' ? null : document,
-        connectivityVisible:
-          viewer.getShowConnectivity() && viewer.hasConnectivityData(),
       })
     );
     return warnings;
@@ -3524,24 +3899,17 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
    * when the form refused a value (said on its control) or the person
    * declined what the figure cannot reproduce.
    */
-  async function exportFigureFromUi(signal, { forAction = false } = {}) {
+  async function exportFigureFromUi(signal, { forAction = false, saveFile = null, format } = {}) {
     refusedBecause = null;
     const request = readFigureRequest();
     if (request === null) return null;
 
-    const mode = downloadSelect.value;
-    if (!['svg', 'png', 'svg+png', 'png-multi', 'all'].includes(mode)) {
-      throw new TypeError('Figure export download mode is not a current UI value.');
-    }
-    const needsSvg = mode === 'svg' || mode === 'svg+png' || mode === 'all';
-    const needsPng = mode === 'png' || mode === 'svg+png' || mode === 'png-multi' || mode === 'all';
-    const multiPng = mode === 'png-multi' || mode === 'all';
-    const dpi = needsPng && !multiPng
-      ? readExactIntegerInput(dpiSelect, 'DPI', 72, 1200)
-      : null;
-    if (needsPng && !multiPng && dpi === null) return null;
+    const { vector, pngs } = FIGURE_EXPORT_DOWNLOADS[format ?? downloadSelect.value];
+    const asksDpi = pngs.includes(null);
+    const dpi = asksDpi ? readExactIntegerInput(dpiSelect, 'DPI', 72, 1200) : null;
+    if (asksDpi && dpi === null) return null;
 
-    const strategy = needsSvg ? strategySelect.value : null;
+    const strategy = vector.length > 0 ? strategySelect.value : null;
     const optimizedTargetCount = strategy === 'optimized-vector'
       ? readExactIntegerInput(
           optimizedTargetCountInput,
@@ -3552,13 +3920,13 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
       : null;
     if (strategy === 'optimized-vector' && optimizedTargetCount === null) return null;
 
-    const warnings = figureFidelityWarnings({ shaderAccurate: needsPng || (needsSvg && strategy === 'hybrid'), strategy });
+    const warnings = await takeViewsWhole(() => figureFidelityWarnings({ shaderAccurate: pngs.length > 0 || strategy === 'hybrid', strategy }), signal);
 
     if (forAction && warnings.length > 0) {
       // The person's dialog would block it: the agent hears the same words.
       throw new ActionRefused(
         `The figure cannot reproduce what the view shows: ${warnings.map(warning => `${warning.title}: ${warning.detail}`).join(' ')}`,
-        { code: 'unavailable', type: 'figure.export' },
+        { code: 'figure-unfaithful', type: 'figure.export' },
       );
     }
     const proceed = await confirmExportFidelityWarnings({
@@ -3569,13 +3937,8 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
 
     const baseOptions = { ...request, strategy, optimizedTargetCount };
 
-    /** @type {{ format: 'svg'|'png'; dpi: number|null }[]} */
-    const jobs = [];
-    if (needsSvg) jobs.push({ format: 'svg', dpi: null });
-    if (needsPng) {
-      if (multiPng) jobs.push(...[150, 300, 600].map((d) => ({ format: 'png', dpi: d })));
-      else jobs.push({ format: 'png', dpi });
-    }
+    /** @type {Array<{format: 'svg'|'pdf'|'png', dpi: number|null}>} */
+    const jobs = [...vector.map(format => ({ format, dpi: null })), ...pngs.map(at => /** @type {const} */ ({ format: 'png', dpi: at ?? dpi }))];
 
     const results = jobs.length === 1
       ? [await engine.exportFigure({
@@ -3583,12 +3946,12 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
         signal,
         format: jobs[0].format,
         dpi: jobs[0].dpi,
-      })]
+      }, { save: saveFile })]
       : await engine.exportFigures({
         ...baseOptions,
         signal,
         jobs
-      });
+      }, { save: saveFile });
     return {
       files: results.map((written, index) => ({ format: written.format, file: written.filename, dpi: jobs[index].dpi })),
       zip: results.length > 1,
@@ -3639,6 +4002,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   container.appendChild(header);
   container.appendChild(subAccordion);
   container.appendChild(actionsRow);
+  container.appendChild(pageRow);
 
   // The preview is a canvas drawn again: nothing a press holds is replaced,
   // and a drag across it shows each move.
@@ -3653,9 +4017,12 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   // records each box's last valid value instead (`trackCommittedNumber`).
   const committedNumber = (input, label, range, integer = true) =>
     trackCommittedNumber(input, { label, range, integer, signal: domLifecycle.signal });
-  // The width (millimetres) and the text sizes (points) are decimal boxes.
+  // The size (millimetres) and the text sizes (points) are decimal boxes.
   const committedNumbers = {
-    width: committedNumber(widthInput, 'width (mm)', FIGURE_EXPORT_SETTING_RANGES.widthMm, false),
+    width: committedNumber(widthInput, 'width (mm)', FIGURE_EXPORT_SETTING_RANGES.sideMm, false),
+    height: trackCommittedNumber(heightInput, {
+      label: 'height (mm)', range: FIGURE_EXPORT_SETTING_RANGES.sideMm, integer: false, empty: true, signal: domLifecycle.signal,
+    }),
     base: committedNumber(fontSizeInput, 'base text size (pt)', FIGURE_EXPORT_SETTING_RANGES.fontSize, false),
     legend: committedNumber(legendFontSizeInput, 'legend text size (pt)', FIGURE_EXPORT_SETTING_RANGES.fontSize, false),
     ticks: committedNumber(tickFontSizeInput, 'tick label size (pt)', FIGURE_EXPORT_SETTING_RANGES.fontSize, false),
@@ -3686,6 +4053,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
       version: FIGURE_EXPORT_SESSION_SETTINGS_VERSION,
       sizePreset: presetSelect.value,
       width: committedNumbers.width.read(),
+      height: committedNumbers.height.read(),
       frame: cropEnabled
         ? {
           lockAspect: cropLockCheckbox.checked,
@@ -3750,9 +4118,11 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
 
     presetSelect.value = exact.sizePreset;
     writeDecimalInput(widthInput, exact.width);
+    writeDecimalInput(heightInput, exact.height);
     lastPreviewFigure = null;
 
     backgroundSelect.value = exact.background;
+    chosenBackground = exact.background;
     backgroundColorInput.value = exact.backgroundColor;
     fontSelect.value = exact.fontFamily;
     autoTextSizingCheckbox.checked = exact.autoTextSize;
@@ -3845,25 +4215,29 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     const message = String(error?.message ?? error)
       .replace(/^Figure-export session settings\.?/, '')
       .replace(/\b[a-z]+(?:[A-Z][a-z0-9]*)+\b/g, word => Object.keys(figureExportParamsOf({ [word]: null }))[0]);
-    return new ActionRefused(`These figure export settings do not go together: ${message.trim()}`, { code: 'bad-value', type: 'figure-export.set' });
+    return new ActionRefused(`These figure export settings do not go together: ${message.trim()}`, { code: 'figure-settings-conflict', type: 'figure-export.set' });
   }
 
   // An agent's, a notebook's or a replay's step: the settings it names, the
   // rest as they are, applied whole through the session path.
-  cleanupFns.push(getActions().provide('figure-export.set', params => {
-    const current = exportSessionSettings();
+  cleanupFns.push(getActions().provide('figure-export.set', async (params, { signal }) => {
     const given = figureExportSettingsOf(params);
-    if (given.frame === FIGURE_EXPORT_FRAME_CELLS) {
-      // Fit the cells: the frame every cell the figure draws fills, as the
-      // panel's button sets it; a frame is drawn on the preview, so it is on.
-      const rect = engine.cellsFrame({ exportAllViews: given.exportAllViews ?? current.exportAllViews });
+    // Fit the cells: the frame every cell the figure draws fills, as the
+    // panel's button sets it; a frame is drawn on the preview, so it is on.
+    const asked = given.frame === FIGURE_EXPORT_FRAME_CELLS
+      ? figureCellsSubject({ exportAllViews: given.exportAllViews, frame: null })
+      : null;
+    const cells = asked && await figureCells.ask(asked, signal);
+    const current = exportSessionSettings();
+    if (cells !== null) {
+      const rect = cells.frame;
       if (rect === null) {
-        throw new ActionRefused('No cell is drawn in the figure\'s views, so there is nothing to fit the frame to.', { code: 'unavailable', type: 'figure-export.set' });
+        throw new ActionRefused('No cell is drawn in the figure\'s views, so there is nothing to fit the frame to.', { code: 'figure-fit-no-cells', type: 'figure-export.set' });
       }
       given.frame = { lockAspect: false, rect };
       if (!Object.hasOwn(given, 'preview')) given.preview = { ...current.preview, enabled: true };
     }
-    const next = { ...current, ...given };
+    const next = { ...current, ...given, ...titleSettingsOf(given, current, titleInput.value), referenceGrid: referenceGridOf(given, current) };
     // A width and its preset go together: a preset sets its width, a width
     // given alone is its preset's when it is one, else custom.
     if (Object.hasOwn(given, 'sizePreset') && !Object.hasOwn(given, 'width') && Object.hasOwn(FIGURE_WIDTH_PRESETS, given.sizePreset)) {
@@ -3877,9 +4251,6 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     if (Object.hasOwn(given, 'autoTextSize') && !Object.hasOwn(given, 'fontSizes')) {
       next.fontSizes = given.autoTextSize ? null : (current.fontSizes ?? shownFontSizes());
     }
-    if (Object.hasOwn(given, 'titleFollowsDataset') && !Object.hasOwn(given, 'title')) {
-      next.title = given.titleFollowsDataset ? null : (current.title ?? titleInput.value);
-    }
     let exact;
     try {
       exact = assertFigureExportSessionSettings(next);
@@ -3887,10 +4258,11 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
       throw refusalOf(error);
     }
     const changed = changedFigureExportSettings(current, exact);
-    if (params.frame === FIGURE_EXPORT_FRAME_CELLS) cellsFrameRect = { ...given.frame.rect };
+    if (asked !== null) keepCellsFrame(asked, given.frame.rect);
     if (Object.keys(changed).length === 0) return null;
     importSessionSettings(exact);
-    return { changed: Object.keys(changed).length };
+    // By their names: a setting given as it stood is not one the step changed, nor one an undo takes back.
+    return { changed: Object.keys(figureExportParamsOf(changed)).join(', ') };
   }));
 
   // The settings as an agent, a notebook or a script reads them back, by the
@@ -3903,7 +4275,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     } catch (error) {
       throw new ActionRefused(
         `A figure export setting holds a value it cannot use, so the settings cannot be read now: ${String(error?.message ?? error)}`,
-        { code: 'bad-value', type: 'figure-export.get' }
+        { code: 'figure-setting-unreadable', type: 'figure-export.get' }
       );
     }
     // The record's format version is no setting.
@@ -3944,5 +4316,5 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   }
   for (const type of ['input', 'change', 'click', 'pointerup', 'keyup']) listen(container, type, observeSettings);
 
-  return { setPositions, destroy, exportSessionSettings, importSessionSettings, renderExportPicture };
+  return { setPositions, destroy, exportSessionSettings, importSessionSettings, renderExportPicture, captureViewPanel };
 }

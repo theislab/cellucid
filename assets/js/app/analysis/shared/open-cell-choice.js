@@ -45,7 +45,8 @@ const NOT_THE_FILE = 'Open every cell, or a uniform subsample, to analyze the fi
  * every open cell's genes were read.
  *
  * @param {import('../../../data/cell-identity.js').CellIdentity|null|undefined} identity
- * @param {{genes?: {cells: number, of: number, groups?: Array<{name: string, used: number, of: number}>}|null}} [options]
+ * @param {{genes?: {cells: number, of: number, groups?: Array<{name: string, used: number, of: number}>}|null,
+ *   names?: import('../options/followed-names.js').NamesShown|null}} [options] - `names`: what the page calls the file's columns
  * @returns {null|{
  *   method: 'uniform'|'blocks'|'stratified'|'spatial'|'chunks'|'unknown'|'genes',
  *   open: number,
@@ -57,12 +58,12 @@ const NOT_THE_FILE = 'Open every cell, or a uniform subsample, to analyze the fi
  *   title: string|null,
  *   genes?: ReturnType<typeof describeGeneSampleUse>
  * }} `representative`: a random sample of the file at one rate, whose
- *   proportions and p-values estimate the file's; `field`: the field a
- *   stratified subsample was drawn by; `text` null: the open cells are every
+ *   proportions and p-values estimate the file's; `field`: the column a
+ *   stratified subsample was drawn by, by its key in the file; `text` null: the open cells are every
  *   cell, and only the gene sample is said.
  */
-export function describeOpenCellChoice(identity, { genes = null } = {}) {
-  const base = describeSubsetChoice(identity);
+export function describeOpenCellChoice(identity, { genes = null, names = null } = {}) {
+  const base = describeSubsetChoice(identity, names);
   if (genes === null || genes === undefined) return base;
   return Object.freeze({
     method: base?.method ?? 'genes',
@@ -75,6 +76,22 @@ export function describeOpenCellChoice(identity, { genes = null } = {}) {
     title: base?.title ?? null,
     genes: describeGeneSampleUse(genes),
   });
+}
+
+/**
+ * How the open cells were chosen and which of them genes were read for, as
+ * facts of a result (`shared/result-facts.js`): cautions
+ * where they are no random sample of the file.
+ *
+ * @param {ReturnType<typeof describeOpenCellChoice>} choice
+ * @returns {import('./result-facts.js').ResultFact[]}
+ */
+export function openCellFacts(choice) {
+  if (choice === null) return [];
+  return [
+    ...(choice.title === null ? [] : [{ label: 'Open cells', value: choice.title, tone: choice.tone }]),
+    ...(choice.genes === undefined ? [] : [{ label: 'Genes read for', value: choice.genes.detail, tone: /** @type {'warning'} */ ('warning') }]),
+  ];
 }
 
 /**
@@ -106,7 +123,7 @@ export function describeGeneSampleUse(genes) {
 }
 
 /** How a subsample's cells were chosen (`describeOpenCellChoice` without a gene sample). */
-function describeSubsetChoice(identity) {
+function describeSubsetChoice(identity, names) {
   if (identity === null || identity === undefined || identity.isSubset !== true) return null;
   const open = identity.n;
   const of = identity.nOriginal;
@@ -141,16 +158,16 @@ function describeSubsetChoice(identity) {
       return described('blocks', false, 'blocks',
         `Computed on ${cells}: whole blocks of ${spec.blockSize} neighboring cells, not a random sample of the file. A file stored by sample or by cell type loses whole samples or types, and the cells of one block are alike, so proportions can be far from the file's and p-values overstate the evidence. ${NOT_THE_FILE}`);
     case 'stratified': {
-      const field = spec.field;
+      const field = names?.shown.obs.get(spec.field) ?? spec.field;
       if (spec.allocation === 'proportional' && spec.minPerCategory === 0) {
         return described('stratified', true, `stratified by ${field}`,
-          `Computed on ${cells}: a uniform sample within each category of "${field}", in proportion. Proportions and p-values estimate the file's.`, field);
+          `Computed on ${cells}: a uniform sample within each category of "${field}", in proportion. Proportions and p-values estimate the file's.`, spec.field);
       }
       const how = spec.allocation === 'balanced'
         ? `every category of "${field}" kept at about the same size`
         : `each category of "${field}" kept in proportion, with at least ${formatCountOf(spec.minPerCategory, 'cell')} each`;
       return described('stratified', false, `stratified by ${field}`,
-        `Computed on ${cells}: ${how}, so rare categories are over-represented. Proportions of "${field}", and of any field related to it, are the subsample's design, not the data. ${NOT_THE_FILE}`, field);
+        `Computed on ${cells}: ${how}, so rare categories are over-represented. Proportions of "${field}", and of any field related to it, are the subsample's design, not the data. ${NOT_THE_FILE}`, spec.field);
     }
     case 'spatial':
       return described('spatial', false, 'spatial',

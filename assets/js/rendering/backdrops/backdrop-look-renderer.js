@@ -37,9 +37,21 @@
  */
 
 import { glStateOf } from '../gl-state-shadow.js';
+import { gpuPointSizeMax, pointSpriteCap } from '../point-sprite.js';
 import { BACKDROP_LOOK_PROGRAMS } from './backdrop-look-shaders.js';
+import { InternalError } from '../../utils/errors.js';
 import { onReducedMotionChange } from '../../utils/reduced-motion.js';
-import { deleteFence, deleteProgramReleasingUse, deleteTextureTracked, fenceHasPassed, placeFence } from '../gl-utils.js';
+import {
+  deleteFence,
+  deleteProgramReleasingUse,
+  deleteTextureTracked,
+  enableParallelCompile,
+  fenceHasPassed,
+  linkIsSettled,
+  placeFence,
+  readLinkStatus,
+  startLink,
+} from '../gl-utils.js';
 import {
   ATELIER_KEY_LIGHT,
   ATELIER_PAPER_GAP,
@@ -99,6 +111,8 @@ const BAKE_BAND_GPU_BUDGET_MS = 16;
 const BAKE_REFINE_BUDGET_MS = 2000;
 const TILE_SIZE = 512;
 const MOTE_COUNT = 3200;
+/** The widest a mote near the camera is drawn (soft bokeh), in CSS pixels. */
+const MOTE_SPRITE_MAX_CSS_PX = 64;
 
 /**
  * Per family: which bake program and which draw program, and what else it
@@ -248,11 +262,16 @@ function visibilitySignature(visibility) {
  * @param {(viewId: string) => null | {
  *   positions: Float32Array; dimension: number; colors: Uint8Array|null;
  *   visibility: Uint8Array|null; generation: number }} options.readViewSource
+ * @param {(error: unknown) => void} [options.onBakeFailed] - told why the look
+ *   cannot be drawn where nobody waits for it (`whenReady`): the panes keep
+ *   its plain surface
  */
-export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefersReducedMotion, readViewSource }) {
+export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefersReducedMotion, readViewSource, onBakeFailed = () => {} }) {
   const now = () => performance.now();
-  const parallelCompile = gl.getExtension('KHR_parallel_shader_compile');
-  const maxPointSize = Math.min(64, gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1] || 64);
+  const parallelCompile = enableParallelCompile(gl);
+  const gpuPointMax = gpuPointSizeMax(gl);
+  /** The motes' cap at `pixelRatio` drawn pixels per CSS pixel. */
+  const moteCap = pixelRatio => pointSpriteCap(gpuPointMax, pixelRatio, MOTE_SPRITE_MAX_CSS_PX);
 
   let disposed = false;
   let activeId = null;
@@ -312,7 +331,8 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
       try {
         step = job.iterator.next();
       } catch (error) {
-        jobs.shift();
+        // Still the first, unless its own failure let it go (`bakeFailed`).
+        if (jobs[0] === job) jobs.shift();
         console.error(`[backdrop-looks] ${job.name} failed:`, error);
         continue;
       }
@@ -468,7 +488,8 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
   // -------------------------------------------------------------------------
   function startProgram(key) {
     let record = programs.get(key);
-    if (record) return record;
+    if (record && !record.failed) return record;
+    if (record) deleteProgram(record);
     const source = BACKDROP_LOOK_PROGRAMS[key];
     const vs = gl.createShader(gl.VERTEX_SHADER);
     gl.shaderSource(vs, source.vs);
@@ -480,19 +501,23 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
     gl.attachShader(program, vs);
     gl.attachShader(program, fs);
     gl.bindAttribLocation(program, 0, key === 'draw:motes' ? 'a_seed' : 'a_corner');
-    gl.linkProgram(program);
+    startLink(gl, program);
     record = { key, program, vs, fs, ready: false, failed: false, uniforms: new Map(), startedAt: now(), readyAt: 0 };
     programs.set(key, record);
     return record;
   }
 
-  /** True once the program is settled (ready or failed). */
+  function deleteProgram(record) {
+    deleteProgramReleasingUse(gl, record.program);
+    gl.deleteShader(record.vs);
+    gl.deleteShader(record.fs);
+  }
+
+  /** True once the program is settled (ready or failed); a program that failed is started again by the next bake that needs it. */
   function pollProgram(record) {
     if (record.ready || record.failed) return true;
-    if (parallelCompile && !gl.getProgramParameter(record.program, parallelCompile.COMPLETION_STATUS_KHR)) {
-      return false;
-    }
-    if (!gl.getProgramParameter(record.program, gl.LINK_STATUS)) {
+    if (!linkIsSettled(gl, record.program)) return false;
+    if (!readLinkStatus(gl, record.program)) {
       record.failed = true;
       console.error(
         `[backdrop-looks] ${record.key} failed to link:`,
@@ -686,7 +711,10 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
     const records = yield* awaitPrograms(keys);
     job.stage = 'allocate';
     stats.programsReadyMs = now() - job.startedAt;
-    if (records.some((record) => record.failed)) return;
+    const failed = records.filter((record) => record.failed);
+    if (failed.length > 0) {
+      throw new InternalError('backdrop-look-program', `The background look's ${failed.map(record => record.key).join(', ')} did not link.`);
+    }
     if (spec.motes) {
       state.motes ??= createMotes();
       stats.motesBytes = state.motes.bytes;
@@ -707,6 +735,7 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
       let size = BAKE_FIRST_SIZE;
       const saved = saveState();
       let candidate = createCube(size);
+      state.candidateCube = candidate;
       restoreState(saved);
       yield;
       job.stage = 'bands';
@@ -714,13 +743,14 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
       const levelStart = now();
       for (let face = 0; face < 6; face++) {
         const done = yield* bakeTarget(state, bake, face, candidate, size, rowsPerBandFor(size, rate), job, level);
-        if (!done) { deleteTextureTracked(gl, candidate); return; }
+        if (!done) return;
       }
       level.wallMs = now() - levelStart;
       stats.levels.push(level);
       rate = texelRateOf(level);
       stats.texelRateMs = rate;
       state.cube = candidate;
+      state.candidateCube = null;
       state.cubeSize = size;
       stats.cubeSize = size;
       stats.bytes = size * size * 6 * 4 + tileBytes;
@@ -767,11 +797,7 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
         for (let face = 0; face < 6 && complete; face++) {
           complete = yield* bakeTarget(state, bake, face, candidate, next, rowsPerBandFor(next, rate), job, level);
         }
-        if (!complete) {
-          deleteTextureTracked(gl, candidate);
-          state.candidateCube = null;
-          return;
-        }
+        if (!complete) return;
         level.wallMs = now() - start;
         stats.levels.push(level);
         rate = texelRateOf(level);
@@ -805,8 +831,56 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
   function ensureFamily(family) {
     const state = familyState(family);
     if (state.ready || state.job !== null) return state;
-    state.job = enqueue(`bake ${family}`, (job) => bakeFamily(family, job), true);
+    state.job = enqueue(`bake ${family}`, function* (job) {
+      try {
+        yield* bakeFamily(family, job);
+      } catch (error) {
+        bakeFailed(state, error);
+        throw error;
+      }
+    }, true);
     return state;
+  }
+
+  /**
+   * A bake failed. A look that shows already keeps the sky it has; any other
+   * lets go of what it made, whoever waits for it is told (`whenReady`), else
+   * the viewer (`onBakeFailed`), and the next one to ask for the look bakes it
+   * again.
+   */
+  function bakeFailed(state, error) {
+    if (state.ready) {
+      state.job = null;
+      releaseCandidate(state);
+      return;
+    }
+    releaseFamily(state);
+    if (readyWaiters.size === 0) onBakeFailed(error);
+    for (const waiter of readyWaiters) waiter.reject(error);
+    readyWaiters.clear();
+  }
+
+  /** The level being baked, not shown yet. */
+  function releaseCandidate(state) {
+    if (state.candidateCube) deleteTextureTracked(gl, state.candidateCube);
+    state.candidateCube = null;
+  }
+
+  /** Everything a family holds: its baked textures and its motes. A bake still running is ended. */
+  function releaseFamily(state) {
+    cancelJob(state.job);
+    state.job = null;
+    if (state.cube || state.tile) textureBytes -= state.stats?.bytes ?? 0;
+    if (state.cube) deleteTextureTracked(gl, state.cube);
+    releaseCandidate(state);
+    if (state.tile) deleteTextureTracked(gl, state.tile);
+    if (state.framebuffer) gl.deleteFramebuffer(state.framebuffer);
+    releaseMotes(state);
+    state.cube = null;
+    state.cubeSize = 0;
+    state.tile = null;
+    state.framebuffer = null;
+    state.ready = false;
   }
 
   /**
@@ -817,21 +891,7 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
    */
   function evictFamiliesExcept(keep) {
     for (const [family, state] of families) {
-      if (family === keep) continue;
-      cancelJob(state.job);
-      state.job = null;
-      if (state.cube || state.tile) textureBytes -= state.stats?.bytes ?? 0;
-      if (state.cube) deleteTextureTracked(gl, state.cube);
-      if (state.candidateCube) deleteTextureTracked(gl, state.candidateCube);
-      if (state.tile) deleteTextureTracked(gl, state.tile);
-      if (state.framebuffer) gl.deleteFramebuffer(state.framebuffer);
-      releaseMotes(state);
-      state.cube = null;
-      state.cubeSize = 0;
-      state.candidateCube = null;
-      state.tile = null;
-      state.framebuffer = null;
-      state.ready = false;
+      if (family !== keep) releaseFamily(state);
     }
     if (keep === null || !FAMILY_PROGRAMS[keep].shadow) releaseShadows();
   }
@@ -1452,7 +1512,7 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
         setUniform1(motes, 'u_planar', p.planar);
         setUniform1(motes, 'u_dark', look.tone === 'dark' ? 1 : 0);
         setUniform1(motes, 'u_opacity', drawOpacity);
-        setUniform1(motes, 'u_maxPointSize', maxPointSize);
+        setUniform1(motes, 'u_maxPointSize', moteCap(p.pixelRatio));
         setUniform3(motes, 'u_tint0', _tintScratch[0]);
         setUniform3(motes, 'u_tint1', _tintScratch[1]);
         gl.bindVertexArray(family.motes.vao);
@@ -1519,11 +1579,7 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
     readyWaiters.clear();
     if (!deleteObjects) return;
     for (const job of outstanding) deleteFence(gl, job.fence);
-    for (const record of programs.values()) {
-      deleteProgramReleasingUse(gl, record.program);
-      gl.deleteShader(record.vs);
-      gl.deleteShader(record.fs);
-    }
+    for (const record of programs.values()) deleteProgram(record);
     for (const state of families.values()) {
       if (state.cube) deleteTextureTracked(gl, state.cube);
       if (state.candidateCube) deleteTextureTracked(gl, state.candidateCube);
@@ -1558,7 +1614,7 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
       families: familyStats,
       shadows: paneStats,
       ambient: ambientTimer !== null,
-      parallelCompile: parallelCompile !== null,
+      parallelCompile,
       programs: [...programs.values()].map((r) => ({
         key: r.key,
         ready: r.ready,
@@ -1607,15 +1663,31 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
   }
   const exportStateCache = new Map();
 
-  /** Resolves once the active look's bake has landed (figure export). */
+  /**
+   * Resolves once the active look's bake has landed, and rejects with what
+   * stopped it (figure export). A look whose bake failed before is baked again.
+   */
   function whenReady() {
     const check = () => isLookReady();
     if (check()) return Promise.resolve();
+    if (activeId !== null) ensureFamily(BACKDROP_LOOKS[activeId].program);
     return new Promise((resolve, reject) => readyWaiters.add({ check, resolve, reject }));
+  }
+
+  /**
+   * The largest raster scale (raster pixels per pane pixel) at which every
+   * sprite a look draws in a pane at `pixelRatio` still fits the GPU's
+   * largest point: above it a mote at its cap would be drawn narrower than
+   * the pane shows it. A GPU that does not say allows no zoom.
+   */
+  function spriteScaleLimit(id, pixelRatio) {
+    if (!FAMILY_PROGRAMS[BACKDROP_LOOKS[id].program].motes) return Infinity;
+    return gpuPointMax === null ? 1 : Math.max(1, gpuPointMax / moteCap(pixelRatio));
   }
 
   return {
     setLook,
+    spriteScaleLimit,
     advance,
     getExportState,
     whenReady,

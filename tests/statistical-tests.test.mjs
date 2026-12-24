@@ -5,18 +5,11 @@ import {
   mannWhitneyU as coreMannWhitneyU,
   welchTTestFromMoments
 } from '../assets/js/app/analysis/operations/math-utils.js';
-import { computeCorrelation } from '../assets/js/app/analysis/operations/operation-handlers.js';
+import { geneSampleOf, twoSampleDifferential } from '../assets/js/app/analysis/operations/gene-statistics.js';
+import { computeCorrelation } from '../assets/js/app/analysis/operations/correlation.js';
 import { inThreadPoolWorker } from './helpers/in-thread-pool-worker.mjs';
-import {
-  benjaminiHochbergAdjusted,
-  benjaminiHochbergTestable,
-  formatStatisticalResult,
-  kruskalWallis,
-  mannWhitneyU,
-  oneWayANOVA,
-  runStatisticalTests,
-  tTest
-} from '../assets/js/app/analysis/stats/statistical-tests.js';
+import { benjaminiHochbergAdjusted } from '../assets/js/app/analysis/stats/corrected-p-values.js';
+import { formatStatisticalResult, kruskalWallis, mannWhitneyU, oneWayANOVA, runStatisticalTests, tTest } from '../assets/js/app/analysis/stats/statistical-tests.js';
 
 function assertClose(actual, expected, tolerance = 1e-10) {
   assert.ok(
@@ -50,8 +43,10 @@ test('Welch test uses its finite-sample t distribution in every public path', ()
     { pageName: 'Second', values: new Float32Array([2, 3]) }
   ], 'continuous_obs')[0];
 
+  // Of two pages the second is said over the first, as in every comparison (words/over-reference.js).
+  assertClose(direct.statistic, -Math.sqrt(8));
+  assertClose(orchestrated.statistic, Math.sqrt(8));
   for (const result of [direct, orchestrated]) {
-    assertClose(result.statistic, -Math.sqrt(8));
     assertClose(result.df, 2);
     assertClose(result.pValue, expectedP);
   }
@@ -73,14 +68,14 @@ test('Welch test defines identical and distinct zero-variance groups exactly', (
 
   assert.equal(tTest([0, 0], [1, 1]).df, 2);
 
-  for (const result of [
-    tTest([0, 0], [1, 1]),
-    runStatisticalTests([
+  for (const [result, statistic] of [
+    [tTest([0, 0], [1, 1]), -Infinity],
+    [runStatisticalTests([
       { pageName: 'First', values: new Float32Array([0, 0]) },
       { pageName: 'Second', values: new Float32Array([1, 1]) }
-    ], 'continuous_obs')[0]
+    ], 'continuous_obs')[0], Infinity]
   ]) {
-    assert.equal(result.statistic, -Infinity);
+    assert.equal(result.statistic, statistic);
     assert.equal(result.pValue, 0);
     assert.equal(result.significance, '***');
     assert.equal(result.effectSize, null);
@@ -110,21 +105,14 @@ test('Mann-Whitney uses an exact two-sided probability for small untied samples'
   assert.equal(mannWhitneyU([3, 4, 5], [0, 1, 2]).effectSize, 1);
 });
 
-test('Mann-Whitney asymptotic probability corrects for ties and continuity', () => {
-  for (const result of [
-    coreMannWhitneyU([0, 1, 1, 2], [1, 2, 2, 3]),
-    mannWhitneyU([0, 1, 1, 2], [1, 2, 2, 3])
-  ]) {
-    assertClose(result.pValue, 0.1720337089218, 1e-6);
-  }
-  assert.equal(
-    coreMannWhitneyU([0, 1, 1, 2], [1, 2, 2, 3]).pValueMethod,
-    'asymptotic'
-  );
-  assert.match(
-    mannWhitneyU([0, 1, 1, 2], [1, 2, 2, 3]).pValueMethod,
-    /^Asymptotic/
-  );
+test('Mann-Whitney is exact for small tied samples too, and all one value is no evidence', () => {
+  // 20 of the 70 arrangements of the pooled mid-ranks are as extreme.
+  const tied = coreMannWhitneyU([0, 1, 1, 2], [1, 2, 2, 3]);
+  assert.equal(tied.pValue, 20 / 70);
+  assert.equal(tied.pValueMethod, 'exact');
+  const displayed = mannWhitneyU([0, 1, 1, 2], [1, 2, 2, 3]);
+  assert.equal(displayed.pValue, 20 / 70);
+  assert.equal(displayed.pValueMethod, 'Exact');
 
   const allTiedCore = coreMannWhitneyU([1, 1], [1, 1]);
   assert.equal(allTiedCore.pValue, 1);
@@ -217,7 +205,7 @@ test('Fisher odds-ratio references are deterministic and disclosed', () => {
   assert.equal(original.statistic, 9);
   assert.equal(permuted.statistic, 9);
   assert.equal(original.pValue, permuted.pValue);
-  assert.match(original.effectSizeType, /First vs Second; A vs B/);
+  assert.match(original.effectSizeType, /Second over First; B over A/);
 
   const separated = runStatisticalTests([
     { pageName: 'A page', values: ['A', 'A', 'A'] },
@@ -227,7 +215,7 @@ test('Fisher odds-ratio references are deterministic and disclosed', () => {
   assert.equal(separated.effectSize, Infinity);
   assert.equal(
     separatedDisplay.effectSize,
-    '∞ (sample OR (A page vs B page; A vs B))'
+    '∞ (sample OR (B page over A page; B over A))'
   );
 });
 
@@ -299,7 +287,7 @@ test('categorical inference rejects unsupported or missing labels without serial
         { pageName: 'First', values: ['reference', 'reference'] },
         { pageName: 'Second', values: [value, value] }
       ], 'categorical_obs'),
-      /categorical statistical value.*string, finite number, or boolean/i
+      { code: 'stats-categorical-value' }
     );
   }
 
@@ -310,7 +298,7 @@ test('categorical inference rejects unsupported or missing labels without serial
       { pageName: 'First', values: ['reference'] },
       { pageName: 'Second', values: [circular] }
     ], 'categorical_obs'),
-    /categorical statistical value.*string, finite number, or boolean/i
+    { code: 'stats-categorical-value' }
   );
 });
 
@@ -374,19 +362,19 @@ test('statistical APIs reject alternate schemas and preserve numeric zero', () =
       { values: [0, 1] },
       { pageName: 'Second', values: [2, 3] }
     ], 'continuous_obs'),
-    /requires a trimmed pageName/i
+    { code: 'stats-continuous-group' }
   );
   assert.throws(
     () => runStatisticalTests([], 'unknown'),
-    /unsupported statistical data type/i
+    { code: 'stats-data-type' }
   );
   assert.throws(
     () => tTest(null, [1, 2]),
-    /must be an Array or TypedArray/i
+    { code: 'stats-numeric-array' }
   );
   assert.throws(
     () => oneWayANOVA([[1, '2'], [3, 4]]),
-    /numeric value at every index/i
+    { code: 'stats-numeric-values' }
   );
 });
 
@@ -477,9 +465,8 @@ test('marker worker uses centered moments and preserves extreme p-values', async
 // The contract being pinned:
 //   * Mann-Whitney U is two-sided, tests H0 "the two samples come from the same
 //     distribution", uses average ranks for ties, and reports U = min(U1, U2).
-//   * Inference is exact only when the pooled sample has no ties and both
-//     groups hold fewer than 50 values; otherwise it is the normal
-//     approximation with the tie-corrected variance
+//   * Inference is exact, ties or not, when both groups hold fewer than 50
+//     values; otherwise it is the normal approximation with the tie-corrected variance
 //     (n1*n2/12)*((n+1) - sum(t^3-t)/(n(n-1))) and a 0.5 continuity correction.
 //   * Benjamini-Hochberg is the step-up procedure with the running minimum
 //     taken from the largest ordered p-value downward, the m/k multiplier, and
@@ -488,37 +475,39 @@ test('marker worker uses centered moments and preserves extreme p-values', async
 
 test('Mann-Whitney matches scipy.stats.mannwhitneyu on ties, zeros, and single-cell groups', () => {
   // scipy.stats.mannwhitneyu(x, y, alternative='two-sided', method=<branch>,
-  //                          use_continuity=True)
+  //                          use_continuity=True); a tied exact case is the
+  // share of arrangements of the observed mid-ranks, counted in whole numbers
+  // (`answer` of scripts/generate-exact-wilcoxon-reference.py), since SciPy's
+  // exact method leaves ties out.
   const cases = [
     {
       name: 'untied 5 vs 5',
       g1: [1, 2, 3, 4, 5],
       g2: [6, 7, 8, 9, 10],
       method: 'exact',
-      scipy: 0.007936507936507936
+      reference: 0.007936507936507936
     },
     {
       name: 'untied interleaved',
       g1: [1, 3, 5, 7, 9],
       g2: [2, 4, 6, 8, 10],
       method: 'exact',
-      scipy: 0.6904761904761905
+      reference: 0.6904761904761905
     },
     {
-      // Quantised counts: the realistic case. An implementation that omits the
-      // tie correction from the variance reports 0.0679 here instead.
+      // Quantised counts: the realistic case.
       name: 'heavy count ties',
       g1: [0, 0, 0, 0, 1, 1, 2, 3, 0, 0],
       g2: [0, 1, 1, 1, 2, 2, 3, 4, 5, 0],
-      method: 'asymptotic',
-      scipy: 0.06958804115458374
+      method: 'exact',
+      reference: 0.07783238433393232
     },
     {
       name: 'two distinct pooled values',
       g1: [0, 0, 0, 0, 0, 1, 1, 1],
       g2: [0, 1, 1, 1, 1, 1, 1, 1],
-      method: 'asymptotic',
-      scipy: 0.0526842533782829
+      method: 'exact',
+      reference: 0.11888111888111888
     },
     {
       name: 'all-zero group versus counts',
@@ -527,56 +516,64 @@ test('Mann-Whitney matches scipy.stats.mannwhitneyu on ties, zeros, and single-c
         1, 0, 0, 2, 3, 0, 1, 4, 0, 0, 2, 1, 0, 3, 0,
         1, 0, 0, 5, 2, 0, 1, 1, 0, 0, 3, 0, 2, 1, 0
       ],
-      method: 'asymptotic',
-      scipy: 2.534086896180356e-05
+      method: 'exact',
+      reference: 9.776560321653685e-06
     },
     {
       name: 'constant group at an interior value',
       g1: new Array(20).fill(5),
       g2: [1, 2, 3, 4, 5, 5, 6, 7, 8, 9, 10, 11],
-      method: 'asymptotic',
-      scipy: 0.3556977661530264
+      method: 'exact',
+      reference: 0.3198182369290364
     },
     {
       name: 'group of size one, untied',
       g1: [7],
       g2: [1, 2, 3, 4, 5, 6, 8, 9, 10],
       method: 'exact',
-      scipy: 0.8
+      reference: 0.8
     },
     {
       name: 'group of size one, tied',
       g1: [3],
       g2: [1, 2, 3, 3, 4, 5],
+      method: 'exact',
+      reference: 1
+    },
+    {
+      // An implementation that omits the tie correction from the variance
+      // reports another probability here.
+      name: 'count ties past the bound of exact inference',
+      g1: Array.from({ length: 60 }, (_, i) => i % 7),
+      g2: Array.from({ length: 55 }, (_, i) => (i * i) % 9),
       method: 'asymptotic',
-      scipy: 1
+      reference: 0.25120015264699025
     },
     {
       name: 'two versus two',
       g1: [1, 2],
       g2: [3, 4],
       method: 'exact',
-      scipy: 0.3333333333333333
+      reference: 0.3333333333333333
     },
     {
       name: 'two versus three with ties',
       g1: [1, 1],
       g2: [1, 2, 2],
-      method: 'asymptotic',
-      scipy: 0.31731050786291415
+      method: 'exact',
+      reference: 0.6
     }
   ];
 
-  for (const { name, g1, g2, method, scipy } of cases) {
+  for (const { name, g1, g2, method, reference } of cases) {
     const core = coreMannWhitneyU(g1, g2);
     assert.equal(core.pValueMethod, method, name);
-    assertRelative(core.pValue, scipy, 1e-12);
+    assertRelative(core.pValue, reference, 1e-12);
     // The displayed wrapper must not re-derive or round the probability.
     assert.equal(mannWhitneyU(g1, g2).pValue, core.pValue, name);
   }
 
-  // Degenerate: a fully tied pool has zero rank variance, so the asymptotic
-  // formula is unusable. It is not undefined — every arrangement is equally
+  // Degenerate: a fully tied pool. It is not undefined — every arrangement is equally
   // extreme, the statistic equals its null mean n1*n2/2, and the exact
   // permutation probability is 1. SciPy agrees:
   //   scipy.stats.mannwhitneyu([3,3,3], [3,3,3,3], alternative='two-sided',
@@ -638,31 +635,25 @@ test('Benjamini-Hochberg matches scipy.stats.false_discovery_control', () => {
   ];
 
   for (const { name, p, scipy } of vectors) {
-    const { adjustedPValues: adjusted } =
+    const { adjustedPValues: adjusted, testedCount, untestableCount } =
       benjaminiHochbergAdjusted(Float64Array.from(p));
     assert.equal(adjusted.length, scipy.length, name);
     for (let index = 0; index < scipy.length; index++) {
       assertRelative(adjusted[index], scipy[index], 1e-12);
     }
-
-    // Both public entry points must be the same procedure.
-    const testable = benjaminiHochbergTestable(Float64Array.from(p));
-    for (let index = 0; index < scipy.length; index++) {
-      assertRelative(testable.adjustedPValues[index], scipy[index], 1e-12);
-    }
-    assert.equal(testable.testedCount, p.length, name);
-    assert.equal(testable.untestableCount, 0, name);
+    assert.equal(testedCount, p.length, name);
+    assert.equal(untestableCount, 0, name);
   }
 
   // An untested gene is not a member of the family being corrected, so it is
   // excluded from the denominator instead of being given a fabricated value.
-  const partial = benjaminiHochbergTestable(
+  const partial = benjaminiHochbergAdjusted(
     Float64Array.from([0.01, NaN, 0.04, NaN, 0.03])
   );
   assert.equal(partial.testedCount, 3);
   assert.equal(partial.untestableCount, 2);
-  assert.equal(partial.adjustedPValues[1], null);
-  assert.equal(partial.adjustedPValues[3], null);
+  assert.ok(Number.isNaN(partial.adjustedPValues[1]));
+  assert.ok(Number.isNaN(partial.adjustedPValues[3]));
   // scipy.stats.false_discovery_control([0.01, 0.04, 0.03], method='bh')
   //   -> [0.03, 0.04, 0.04]; the denominator is 3, not 5.
   for (const [index, expected] of [[0, 0.03], [2, 0.04], [4, 0.04]]) {
@@ -745,15 +736,17 @@ test('marker worker one-vs-rest Wilcoxon ranks against the whole pooled sample',
     foldChange: { mode: 'stored' }
   }, 'one-vs-rest-gene');
 
-  // scipy.stats.mannwhitneyu(group, rest, alternative='two-sided',
-  //                          method='asymptotic', use_continuity=True)
-  const scipyPValues = [
-    6.500927773245818e-05,
-    0.70446206022802,
-    1.1053583171993454e-05
+  // The share of the 30 choose 10 arrangements of the pooled mid-ranks as
+  // extreme, and its z (`answer` of scripts/generate-exact-wilcoxon-reference.py).
+  const countedPValues = [
+    6.323844404803925e-06,
+    0.6979674997666002,
+    1.997003496253871e-07
   ];
+  const countedScores = [-4.515262297986022, -0.3880655843625681, 5.199616293722087];
   for (let group = 0; group < 3; group++) {
-    assertRelative(result.pValues[group], scipyPValues[group], 1e-12);
+    assertRelative(result.pValues[group], countedPValues[group], 1e-12);
+    assertRelative(result.scores[group], countedScores[group], 1e-6);
     assert.equal(result.nIn[group], 10);
     assert.equal(result.nOut[group], 20);
   }
@@ -831,31 +824,22 @@ test('rank inference is invariant to a strictly increasing affine map of its val
     reference: -1
   }, 'quantisation-context');
 
-  const rawResult = await runWorker('MARKERS_COMPUTE_GENES', {
-    columns: [Float32Array.from(quantCodes)],
-    method: 'wilcox',
-    minCells: 2,
-    pConvention: 'exact',
-    foldChange: { mode: 'stored' }
-  }, 'quantisation-raw');
-
-  for (const [bits, minValue, maxValue] of [
-    [8, 0, 400],
-    [16, 0, 400],
-    [8, -3, 9.5]
-  ]) {
-    const dequantised = await runWorker('MARKERS_COMPUTE_GENES', {
-      columns: [dequantize(quantCodes, minValue, maxValue, bits)],
+  for (const pConvention of ['exact', 'normal_tie']) {
+    const pValuesOf = async (values, name) => (await runWorker('MARKERS_COMPUTE_GENES', {
+      columns: [values],
       method: 'wilcox',
       minCells: 2,
-      pConvention: 'exact',
+      pConvention,
       foldChange: { mode: 'stored' }
-    }, `quantisation-${bits}-${minValue}`);
-    assert.deepEqual(
-      [...dequantised.pValues],
-      [...rawResult.pValues],
-      `uint${bits} dequantisation must not move the rank probability`
-    );
+    }, `quantisation-${pConvention}-${name}`)).pValues;
+    const raw = [...await pValuesOf(Float32Array.from(quantCodes), 'raw')];
+    for (const [bits, minValue, maxValue] of [[8, 0, 400], [16, 0, 400], [8, -3, 9.5]]) {
+      assert.deepEqual(
+        [...await pValuesOf(dequantize(quantCodes, minValue, maxValue, bits), `${bits}-${minValue}`)],
+        raw,
+        `${pConvention}: uint${bits} dequantisation must not move the rank probability`
+      );
+    }
   }
 
   delete globalThis.self;
@@ -865,9 +849,9 @@ test('every non-empty Mann-Whitney comparison reports a probability, never "unde
   // The wrapper carries no branch for "inference is undefined because all
   // values are tied", for no such state exists: `mannWhitneyU` filters to finite
   // values and returns early when either sample is empty, and for two non-empty
-  // samples the exact branch is a ratio of permutation counts while the
-  // asymptotic branch has a strictly positive tie-corrected variance unless the
-  // pool is fully tied — and a fully tied pool returns exactly 1.
+  // samples the exact branch is a share of arrangements while the asymptotic
+  // branch has a strictly positive tie-corrected variance unless the pool is
+  // fully tied — and a fully tied pool returns exactly 1.
   const multisets = [];
   for (let size = 1; size <= 4; size++) {
     const build = (prefix) => {
@@ -899,7 +883,7 @@ test('every non-empty Mann-Whitney comparison reports a probability, never "unde
       assert.equal(typeof result.effectSize, 'number', label);
       assert.equal(
         result.effectSizeType,
-        'rank-biserial r (group 1 vs 2)',
+        'rank-biserial r',
         label
       );
       assert.match(result.interpretation, /difference in distributions/, label);
@@ -917,7 +901,7 @@ test('every non-empty Mann-Whitney comparison reports a probability, never "unde
   assert.equal(tied.statistic, 6);
   assert.equal(tied.significance, 'ns');
   assert.equal(tied.effectSize, 0);
-  assert.equal(tied.pValueMethod, 'Asymptotic (tie/continuity corrected)');
+  assert.equal(tied.pValueMethod, 'Exact');
   assert.equal(
     tied.interpretation,
     'No significant difference in distributions'
@@ -995,13 +979,13 @@ test('the marker worker publishes probabilities, scores and effects, never U its
     columns: [values],
     method: 'wilcox',
     minCells: 2,
-    pConvention: 'exact',
+    pConvention: 'normal_tie',
     foldChange: { mode: 'stored' }
   }, 'statistic-free-gene');
 
   // The exact statistic for this fixture, from
   //   scipy.stats.mannwhitneyu(group, rest, alternative='two-sided',
-  //                            method='asymptotic', use_continuity=True)
+  //                            method='asymptotic', use_continuity=False)
   // is U1 = 16,777,559 and U2 = 16,832,941, so U = min = 16,777,559 — an odd
   // integer above 2^24 that Float32 cannot hold: stored in one and shipped to
   // the engine, it would be validated and thrown away.
@@ -1011,8 +995,8 @@ test('the marker worker publishes probabilities, scores and effects, never U its
   assert.equal(Math.fround(exactU), 16777560);
 
   // The probability is computed from the exact double and is unaffected.
-  assertRelative(result.pValues[0], 0.8797590880529592, 1e-12);
-  assertRelative(result.pValues[1], 0.8797590880529592, 1e-12);
+  assertRelative(result.pValues[0], 0.8797569334063354, 1e-12);
+  assertRelative(result.pValues[1], 0.8797569334063354, 1e-12);
 
   // The worker's published contract carries no U in any container: the
   // score is the rank-sum z, AUROC is U / (n1 n2) in [0, 1]. A task's genes
@@ -1055,8 +1039,8 @@ test('marker worker one-vs-rest Wilcoxon equals the shared two-sample kernel exa
   // The worker tabulates every cell once per gene and ranks all groups from
   // that one table. Each group's test is the two-sample test of the group
   // against the rest of the pooled sample, so its p-value must be the very
-  // number the shared Mann-Whitney kernel gives for that split — on the
-  // tabulated (few distinct values) and the sorted (many) strategy alike.
+  // number differential expression gives for that split — on the tabulated
+  // (few distinct values) and the sorted (many) strategy alike.
   const { run: runWorker } = await inThreadPoolWorker('shared-kernel-identity');
 
   let seed = 12345;
@@ -1098,7 +1082,9 @@ test('marker worker one-vs-rest Wilcoxon equals the shared two-sample kernel exa
         if (codes[i] === 65535) continue;
         (codes[i] === group ? inGroup : rest).push(values[i]);
       }
-      const reference = coreMannWhitneyU(inGroup, rest);
+      const reference = twoSampleDifferential(
+        geneSampleOf(Float32Array.from(inGroup), 0), geneSampleOf(Float32Array.from(rest), 1), 'wilcox', { pConvention: 'exact' }
+      );
       assert.ok(
         Object.is(result.pValues[group], reference.pValue),
         `${label} group ${group}: ${result.pValues[group]} !== ${reference.pValue}`

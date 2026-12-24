@@ -443,7 +443,7 @@ async function readSharedTable(file, { address, indexCount }, signal) {
   const indexes = [];
   for (let i = 0; i < indexCount; i++) {
     const version = cursor.u8();
-    if (version !== 0) throw cursor.error(`index version ${version} is unknown`);
+    if (version !== 0) throw cursor.error('hdf5-version-unknown', `index version ${version} is unknown`);
     cursor.u8(); // list or B-tree: the messages are read by heap ID either way
     const types = cursor.u16();
     cursor.skip(4 + 2 + 2 + 2);
@@ -462,11 +462,11 @@ async function sharedMessageData(loader, type, data, address, options) {
   const file = loader.file;
   const pointer = parseSharedMessage(file.cursor(data, address, 'Shared message'));
   if (pointer.kind === 'header') {
-    if (pointer.address === null) throw formatError('Shared message', file.absolute(address), 'it points to an undefined address');
+    if (pointer.address === null) throw formatError('hdf5-shared-message-address', 'Shared message', file.absolute(address), 'it points to an undefined address');
     const target = await loader.header(pointer.address, options);
     const message = target.messages.find(candidate => candidate.type === type);
     if (message === undefined) {
-      throw formatError('Shared message', file.absolute(address), `the object header at ${pointer.address} holds no message of type ${type}`);
+      throw formatError('hdf5-shared-message-missing', 'Shared message', file.absolute(address), `the object header at ${pointer.address} holds no message of type ${type}`);
     }
     if (message.flags & 2) return sharedMessageData(loader, type, message.data, message.address, options);
     return { data: message.data, address: message.address };
@@ -475,7 +475,7 @@ async function sharedMessageData(loader, type, data, address, options) {
   const bit = SHARED_INDEX_BITS.get(type);
   const index = indexes?.find(candidate => (candidate.types & bit) !== 0);
   if (index === undefined || index.heapAddress === null) {
-    throw formatError('Shared message', file.absolute(address), `no shared message index holds messages of type ${type}`);
+    throw formatError('hdf5-shared-message-index', 'Shared message', file.absolute(address), `no shared message index holds messages of type ${type}`);
   }
   const heap = await loader.heap(index.heapAddress, options);
   const [bytes] = await readHeapObjects(loader.fileOf(options), heap, [pointer.heapId], options.signal);
@@ -538,7 +538,7 @@ async function loadObject(loader, address, options) {
   if (info.layout !== undefined) {
     info.kind = 'dataset';
     if (info.space === undefined || info.type === undefined) {
-      throw formatError('Dataset object header', file.absolute(address), 'it has no dataspace or no datatype message');
+      throw formatError('hdf5-dataset-messages', 'Dataset object header', file.absolute(address), 'it has no dataspace or no datatype message');
     }
     info.filters ??= [];
   } else if (isGroup) {

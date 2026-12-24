@@ -35,7 +35,7 @@ test('loadPointsBinary requires the layout dimension and never reads it from the
     if (dimension !== undefined) options.dimension = dimension;
     await assert.rejects(
       loadPointsBinary('anndata://dataset/obsm/0/0-1', options),
-      /payload dimension: exactly 1, 2, or 3/i
+      { code: 'loader-position-dimension' }
     );
   }
 });
@@ -43,11 +43,11 @@ test('loadPointsBinary requires the layout dimension and never reads it from the
 test('loadPointsBinary reads only an AnnData dataset', async () => {
   await assert.rejects(
     loadPointsBinary('https://untrusted.test/data/obsm/0/0-1', { dimension: 2 }),
-    /anndata:\/\/ URL/
+    { code: 'loader-anndata-url' }
   );
   await assert.rejects(
     loadPointsBinary('anndata://dataset/obsm/0/0-1', { dimension: 2, expectedBytes: 16 }),
-    /may contain only: candidateAnnDataBinding, dimension, signal \(unexpected: expectedBytes\)/
+    { code: 'record-keys' }
   );
 });
 

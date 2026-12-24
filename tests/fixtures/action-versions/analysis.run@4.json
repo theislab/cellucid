@@ -1,0 +1,41 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "analysis": {
+        "enum": [
+          "markers",
+          "differential",
+          "enrichment",
+          "compare",
+          "dotplot",
+          "signature",
+          "samples",
+          "composition",
+          "clones",
+          "correlation"
+        ],
+        "type": "string"
+      },
+      "in": {
+        "default": "panel",
+        "oneOf": [
+          {
+            "const": "panel",
+            "type": "string"
+          },
+          {
+            "minimum": 1,
+            "type": "integer"
+          }
+        ]
+      }
+    },
+    "required": [
+      "analysis"
+    ],
+    "type": "object"
+  },
+  "type": "analysis.run",
+  "version": 4
+}

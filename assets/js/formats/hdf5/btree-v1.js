@@ -53,11 +53,11 @@ export async function readBtreeV1Nodes(file, nodes, nodeType, { rank = 0, signal
     const cursor = file.cursor(bytes, node.address, what);
     cursor.signature('TREE');
     const type = cursor.u8();
-    if (type !== nodeType) throw cursor.error(`node type ${type} where type ${nodeType} was expected`);
+    if (type !== nodeType) throw cursor.error('hdf5-btree-node-type', `node type ${type} where type ${nodeType} was expected`);
     const level = cursor.u8();
     const used = cursor.u16();
     if (node.level !== null && level !== node.level) {
-      throw cursor.error(`node level ${level} where level ${node.level} was expected`);
+      throw cursor.error('hdf5-btree-node-level', `node level ${level} where level ${node.level} was expected`);
     }
     cursor.skip(2 * O); // siblings
     const entries = [];
@@ -65,7 +65,7 @@ export async function readBtreeV1Nodes(file, nodes, nodeType, { rank = 0, signal
       const keyOffset = cursor.position;
       cursor.skip(keySize);
       const child = cursor.address();
-      if (child === null) throw cursor.error(`child ${i} has an undefined address`);
+      if (child === null) throw cursor.error('hdf5-btree-child-address', `child ${i} has an undefined address`);
       entries.push({ keyOffset, child });
     }
     return { address: node.address, level, bytes, entries, endKeyOffset: cursor.position };
@@ -94,7 +94,7 @@ export async function walkBtreeV1(file, address, nodeType, onEntry, { rank = 0, 
   const seen = new Set();
   while (level.length > 0) {
     for (const node of level) {
-      if (seen.has(node.address)) throw formatError(what, file.absolute(node.address), 'it is reached twice; the tree is corrupt');
+      if (seen.has(node.address)) throw formatError('hdf5-structure-loop', what, file.absolute(node.address), 'it is reached twice; the tree is corrupt');
       seen.add(node.address);
     }
     const nodes = await readBtreeV1Nodes(file, level, nodeType, { rank, signal });
@@ -129,7 +129,7 @@ export async function readSymbolNodes(file, addresses, onSymbol, signal = null) 
     const cursor = file.cursor(bytes, address, what);
     cursor.signature('SNOD');
     const version = cursor.u8();
-    if (version !== 1) throw cursor.error(`version ${version} is unknown`);
+    if (version !== 1) throw cursor.error('hdf5-version-unknown', `version ${version} is unknown`);
     cursor.skip(1);
     const count = cursor.u16();
     for (let i = 0; i < count; i++) {

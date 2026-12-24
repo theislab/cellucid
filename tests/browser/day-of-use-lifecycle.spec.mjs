@@ -40,13 +40,14 @@ import { expect, test } from './helpers/test.mjs';
 import { encodedAppUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
+import { ANALYSIS_MODES } from '../../assets/js/app/analysis/options/analysis-modes.js';
 import { installScriptedModel, openChat, queueReplies, say } from './helpers/agent-chat.mjs';
 
 const START_URL =
   `/?sampleCatalog=${encodedAppUrl('/tests/browser/fixtures/demo-catalog/')}`
   + '&dataset=synthetic-cell-types-2d&acceptance=day-of-use-lifecycle';
 const DATASETS = Object.freeze(['synthetic-development-3d', 'synthetic-cell-types-2d']);
-const ANALYSES = Object.freeze(['markers', 'differential', 'dotplot', 'signature', 'composition', 'quick', 'detailed', 'correlation']);
+const ANALYSES = Object.freeze(ANALYSIS_MODES.map(mode => mode.name));
 // Rounds 1 to 3 warm the page (each dataset's first and second visit, the
 // notification log filling): rounds 4 and 6 open the same dataset.
 const ROUNDS = 6;
@@ -58,7 +59,7 @@ const COMPARED = Object.freeze([4, 6]);
 const OBJECT_KINDS = Object.freeze([
   'WebGLBuffer', 'WebGLTexture', 'WebGLFramebuffer', 'WebGLRenderbuffer', 'WebGLProgram', 'WebGLShader',
   'WebGLVertexArrayObject', 'WebGL2RenderingContext', 'HTMLCanvasElement',
-  'ResizeObserver', 'MutationObserver',
+  'ResizeObserver', 'MutationObserver', 'IDBDatabase',
 ]);
 
 /**
@@ -70,10 +71,15 @@ const OBJECT_KINDS = Object.freeze([
  */
 function installLifecycleCensus() {
   const appLine = () => {
-    const frame = (new Error().stack ?? '').split('\n').find(line => line.includes('/assets/js/'));
-    if (frame === undefined) return 'outside the app';
-    const match = /\/assets\/js\/([^?:)\s]+)[^:)\s]*:(\d+)/.exec(frame);
-    return match === null ? frame.trim() : `${match[1]}:${match[2]}`;
+    const frames = (new Error().stack ?? '').split('\n').filter(line => line.includes('/assets/js/'));
+    if (frames.length === 0) return 'outside the app';
+    const named = frame => {
+      const match = /\/assets\/js\/([^?:)\s]+)[^:)\s]*:(\d+)/.exec(frame);
+      return match === null ? frame.trim() : `${match[1]}:${match[2]}`;
+    };
+    // A deadline is its user's: the line that asked for it is named too.
+    const user = frames.find(line => !line.includes('/utils/deadline.js'));
+    return user === undefined || user === frames[0] ? named(frames[0]) : `${named(frames[0])} for ${named(user)}`;
   };
   const listeners = new WeakMap();
   const targets = new Set();
@@ -262,7 +268,7 @@ async function playRound(page, round) {
 
   await look(page, 'color.by', { field: { source: 'var', key: fields.gene } });
   await look(page, 'color.by', { field: { source: 'obs', key: fields.continuous } });
-  await look(page, 'filter.continuous.range', { field: { source: 'obs', key: fields.continuous }, min: 0, max: 0.5 });
+  await look(page, 'filter.continuous.range', { field: { source: 'obs', key: fields.continuous }, min: 0, max: 0.8 });
   await dispatch(page, 'filter.continuous.reset', { field: { source: 'obs', key: fields.continuous } });
   await dispatch(page, 'color.by', { field: { source: 'obs', key: fields.category } });
 
@@ -348,9 +354,10 @@ async function census(page, cdp) {
     return getNotificationCenter().notifications.size;
   })).toBe(0);
   // Every pool's idle workers end (`terminate`, told to the page by each
-  // worker's close); the open dataset's reader stays.
+  // worker's close); the open dataset's reader stays, and the cache of the
+  // bytes fetched from its host.
   const workerScripts = () => page.workers().map(worker => new URL(worker.url()).pathname.split('/').pop()).sort();
-  await expect.poll(workerScripts).toEqual(['anndata-reader-worker.js']);
+  await expect.poll(workerScripts).toEqual(['anndata-reader-worker.js', 'byte-range-cache-worker.js']);
   const workers = workerScripts();
   await cdp.send('HeapProfiler.collectGarbage');
   const objects = {};

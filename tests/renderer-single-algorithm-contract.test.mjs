@@ -32,7 +32,7 @@ test('velocity spawn tables are deterministic samples without replacement', () =
     // The level is a renderer `LodMembership`, nothing else.
     assert.throws(
       () => spawnTableOf(overlay, transparency, 512, new Uint32Array([0, 1])),
-      /must be null or one frozen level-of-detail membership/
+      { code: 'render-lod-membership' }
     );
   } finally {
     Date.now = originalNow;

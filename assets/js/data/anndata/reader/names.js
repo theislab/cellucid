@@ -22,22 +22,76 @@ import { readNumbers, readStored } from '../values.js';
 import { gatheredArray, runsOfPositions } from '../views/cell-subset.js';
 import { formatCount, formatCountOf } from '../../../utils/format-units.js';
 import { requirePositions } from '../positions.js';
+import { ORIGINAL_NAME_COLUMN } from '../reserved-names.js';
+import { areOriginalNames } from '../../gene-names.js';
+import { ensemblStableId } from '../../gene-sets/ensembl-id.js';
 import { CELL_ORDER_BLOCK_ROWS, addCellOrderNameSums, cellOrderDigestOf } from '../../cell-order-digest.js';
 import { openOriginalsOf } from '../../cell-priority.js';
 import { setWorkingSet } from '../../memory-budget.js';
+import { ContractError } from '../../../utils/errors.js';
+import { throwIfAborted } from '../../../utils/abort.js';
 
 /**
  * Obs names one step of the names digest reads and folds: whole blocks of
  * the digest's rows, so the strings held at once stay a few megabytes
  * whatever the cell count.
  */
-const NAME_DIGEST_ROWS = 64 * CELL_ORDER_BLOCK_ROWS;
+export const NAME_DIGEST_ROWS = 64 * CELL_ORDER_BLOCK_ROWS;
 
 /** The bytes a block of names holds in this realm: each one's UTF-16 units, its string header and its slot. */
-function namesBytes(names) {
+export function namesBytes(names) {
   let bytes = 0;
   for (const name of names) bytes += 2 * name.length + 24;
   return bytes;
+}
+
+/**
+ * A var index with each empty entry named by its row's position, as AnnData
+ * names the rows of a table without names: a gene with no name keeps its
+ * expression in reach, and leaves every other gene its own name.
+ *
+ * @param {string[]} index
+ * @returns {string[]}
+ */
+function namedByPosition(index) {
+  return index.includes('') ? index.map((name, position) => (name === '' ? String(position) : name)) : index;
+}
+
+/**
+ * What a gene name is looked up by: its letters in any case, and an Ensembl
+ * accession without its version (a release of the annotation, not another
+ * gene), as the gene search matches names.
+ *
+ * @param {string} name
+ * @returns {string}
+ */
+function nameKey(name) {
+  return ensemblStableId(name) ?? name.trim().toLowerCase();
+}
+
+/**
+ * The keys of `asked` that `values`, one per gene, hold, where they name
+ * genes: most of the genes with a value share it with no other. A biotype or
+ * a chromosome holds text too, and a name found there names no gene.
+ *
+ * @param {ReadonlyArray<string|null>} values
+ * @param {ReadonlySet<string>} asked - Of `nameKey`
+ * @returns {Set<string>}
+ */
+function namesHeld(values, asked) {
+  const keys = values.map(value => (value === null || value === '' ? null : nameKey(value)));
+  const held = new Set(keys.filter(key => key !== null && asked.has(key)));
+  if (held.size === 0) return held;
+  const times = new Map();
+  let named = 0;
+  for (const key of keys) {
+    if (key === null) continue;
+    named += 1;
+    times.set(key, (times.get(key) ?? 0) + 1);
+  }
+  let alone = 0;
+  for (const count of times.values()) if (count === 1) alone += 1;
+  return 2 * alone > named ? held : new Set();
 }
 
 /**
@@ -51,11 +105,11 @@ function namesBytes(names) {
  * @returns {Promise<{kind: 'numbers'|'booleans', values: ArrayLike<number>}
  *   |{kind: 'nullable-integer'|'nullable-boolean', values: ArrayLike<number>, mask: Uint8Array}>}
  */
-async function readValueColumn(frame, key, format, label, nRows, options) {
+export async function readValueColumn(frame, key, format, label, nRows, options) {
   const item = frame.get(key);
   if (isGroup(item)) {
     const declared = encodingType(item);
-    if (declared !== 'nullable-integer' && declared !== 'nullable-boolean') throw new Error(`${label} holds no numbers: it is ${declared ?? 'a group'}`);
+    if (declared !== 'nullable-integer' && declared !== 'nullable-boolean') throw Object.assign(new Error(`${label} holds no numbers: it is ${declared ?? 'a group'}`), { code: 'var-column-not-numeric' });
     const contract = nullableContract(item, key, declared, format, nRows);
     const [mask, values] = await Promise.all([
       readBooleanMask(contract.maskArray, contract.valuesLength, `Nullable mask for '${key}'`, options),
@@ -68,7 +122,7 @@ async function readValueColumn(frame, key, format, label, nRows, options) {
   const length = validateOneDimensional(item, format, label, nRows);
   const kind = valueKind(item);
   if (kind === 'bool') return { kind: 'booleans', values: await readBooleanMask(item, length, label, options) };
-  if (kind !== 'float' && kind !== 'int' && kind !== 'uint') throw new Error(`${label} holds no numbers: its values are ${kind}`);
+  if (kind !== 'float' && kind !== 'int' && kind !== 'uint') throw Object.assign(new Error(`${label} holds no numbers: its values are ${kind}`), { code: 'var-column-not-numeric' });
   return { kind: 'numbers', values: await readNumbers(item, 0, length, label, options) };
 }
 
@@ -104,7 +158,7 @@ export class AnnDataReaderNameMethods {
       const { index } = await this.readVarNames(axis, null);
       const frame = this._varAxis(axis).frame;
       const { columnOrder } = validateDataFrame(frame, this._format, label);
-      if (!columnOrder.includes(column)) throw new Error(`${label} does not exist`);
+      if (!columnOrder.includes(column)) throw Object.assign(new Error(`${label} does not exist`), { code: 'var-column-missing' });
       await frame.load([column], readOptions);
       const flags = await readBooleanColumn(frame, column, this._format, label, index.length, readOptions);
       this._assertGeneration(generation, `reading ${label}`);
@@ -133,7 +187,7 @@ export class AnnDataReaderNameMethods {
       const { index } = await this.readVarNames(axis, null);
       const frame = this._varAxis(axis).frame;
       const { columnOrder } = validateDataFrame(frame, this._format, label);
-      if (!columnOrder.includes(column)) throw new Error(`${label} does not exist`);
+      if (!columnOrder.includes(column)) throw Object.assign(new Error(`${label} does not exist`), { code: 'var-column-missing' });
       await frame.load([column], readOptions);
       const read = await readValueColumn(frame, column, this._format, label, index.length, readOptions);
       this._assertGeneration(generation, `reading ${label}`);
@@ -153,7 +207,7 @@ export class AnnDataReaderNameMethods {
    */
   async readObsNames({ rows = null, cells = null } = {}) {
     this._ensureOpen();
-    if (rows !== null && cells !== null) throw new TypeError('Obs names are read for listed cells or a range of rows, not both');
+    if (rows !== null && cells !== null) throw new ContractError('read-cells-and-range', 'Obs names are read for listed cells or a range of rows, not both');
     const range = this._rowRange(rows, 'obs names');
     const cacheKey = 'obs_names';
     if (cells !== null) {
@@ -209,7 +263,7 @@ export class AnnDataReaderNameMethods {
    */
   async findObsNames(names) {
     this._ensureOpen();
-    if (!Array.isArray(names) || names.some(name => typeof name !== 'string')) throw new TypeError('Obs names are looked up as a list of names');
+    if (!Array.isArray(names) || names.some(name => typeof name !== 'string')) throw new ContractError('obs-names-list', 'Obs names are looked up as a list of names');
     const generation = this._generation;
     const index = await this.readObsNames();
     this._assertGeneration(generation, 'looking up obs names');
@@ -235,15 +289,18 @@ export class AnnDataReaderNameMethods {
 
   /**
    * The stored values of the obs index, checked as a whole read checks it
-   * (encoding, length, no missing name) without reading them.
+   * (encoding, length, no missing name) without reading them: of the open
+   * cells, or `of` another root of its rows (the store as stored).
    * @this {import('../reader.js').AnnDataReader}
-   * @private
+   * @param {Object} readOptions
+   * @param {{root: Object, rows: number}|null} [of]
    */
-  async _obsIndexValues(readOptions) {
-    const obs = this._root.get('obs');
+  async _obsIndexValues(readOptions, of = null) {
+    const { root, rows } = of ?? { root: this._root, rows: this._nObs };
+    const obs = root.get('obs');
     const { indexKey } = validateDataFrame(obs, this._format, `${this._format.file} obs`);
     const node = obs.get(indexKey);
-    await readDataFrameIndex(node, this._format, 'Observation index', this._nObs, false, readOptions);
+    await readDataFrameIndex(node, this._format, 'Observation index', rows, false, readOptions);
     return textArrayOf(node);
   }
 
@@ -273,7 +330,7 @@ export class AnnDataReaderNameMethods {
       const sums = { low: 0, high: 0 };
       const held = this._cache.get('obs_names');
       if (held !== undefined) {
-        addCellOrderNameSums(sums, held, originals === null ? row => row : row => originals[row]);
+        addCellOrderNameSums(sums, held, originals);
       } else {
         const values = await this._obsIndexValues(readOptions);
         // The block of names held while it is folded is in the working set.
@@ -284,7 +341,7 @@ export class AnnDataReaderNameMethods {
             const names = Array.from(await readStored(values, start, end, 'Observation index', readOptions), String);
             setWorkingSet(part, namesBytes(names));
             this._assertGeneration(generation, 'digesting the obs names');
-            addCellOrderNameSums(sums, names, originals === null ? row => start + row : row => originals[start + row]);
+            addCellOrderNameSums(sums, names, originals, start);
           }
         } finally {
           setWorkingSet(part, 0);
@@ -298,11 +355,14 @@ export class AnnDataReaderNameMethods {
   }
 
   /**
-   * The gene names of one var axis, as stored: the var index, or one var
-   * column as text (null where a value is missing), with the index that names
-   * the genes a column leaves empty. `axis` is `X` (shared by `X` and every
+   * The gene names of one var axis, as the file gives them: one var column
+   * as text (null where a value is missing), or the var index, with the index
+   * that names the genes a column leaves empty. Where a writer made the index
+   * unique, `values` are the names it kept beside it
+   * (`var['cellucid_original_name']`). `axis` is `X` (shared by `X` and every
    * layer) or `raw`, or a modality's (`mod/<name>`, `mod/<name>/raw`).
-   * Nothing is made unique here.
+   * Nothing is made unique here; an empty entry of the index is its row's
+   * position (`namedByPosition`).
    *
    * @this {import('../reader.js').AnnDataReader}
    * @param {string} axis
@@ -316,6 +376,35 @@ export class AnnDataReaderNameMethods {
     const { label: axisLabel } = this._varAxis(axis);
     const what = column === null ? `gene names of ${axisLabel}` : `gene names from ${axisLabel}['${column}']`;
     return this._track('names', what, readOptions => this._readVarNames(axis, column, cacheKey, readOptions));
+  }
+
+  /**
+   * Which of `sources` -- the var index (null) or var columns, each as
+   * `readVarNames` reads it -- holds the most of `names`, letter case apart:
+   * the first of them on a tie, null when none holds any. Each is read once
+   * and kept, and none after one that holds every name.
+   *
+   * @this {import('../reader.js').AnnDataReader}
+   * @param {string} axis
+   * @param {ReadonlyArray<string|null>} sources
+   * @param {ReadonlyArray<string>} names
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<{source: string|null, names: string[]}|null>} `names`: those of `names` it holds
+   */
+  async findVarNames(axis, sources, names, { signal = null } = {}) {
+    this._ensureOpen();
+    const generation = this._generation;
+    const asked = new Set(names.map(nameKey));
+    let best = null;
+    for (const source of sources) {
+      throwIfAborted(signal);
+      const { values } = await this.readVarNames(axis, source);
+      this._assertGeneration(generation, 'looking up gene names');
+      const held = namesHeld(values, asked);
+      if (held.size > (best?.held.size ?? 0)) best = { source, held };
+      if (best?.held.size === asked.size) break;
+    }
+    return best === null ? null : { source: best.source, names: names.filter(name => best.held.has(nameKey(name))) };
   }
 
   /**
@@ -335,10 +424,10 @@ export class AnnDataReaderNameMethods {
     }
     if (rest === 'raw') {
       const raw = child(group, 'raw');
-      if (!isGroup(raw) || !raw.has('var') || storedElement(raw, 'X') === null) throw new Error(`This file has no raw var axis${where}`);
+      if (!isGroup(raw) || !raw.has('var') || storedElement(raw, 'X') === null) throw Object.assign(new Error(`This file has no raw var axis${where}`), { code: 'var-axis-no-raw' });
       return { frame: raw.get('var'), label: `raw.var${where}`, element: `${base}raw/X`, root: false };
     }
-    throw new TypeError(`Unknown var axis '${String(axis)}'`);
+    throw new ContractError('var-axis-unknown', `Unknown var axis '${String(axis)}'`);
   }
 
   /** @this {import('../reader.js').AnnDataReader} @private */
@@ -365,17 +454,22 @@ export class AnnDataReaderNameMethods {
       const { indexKey } = validateDataFrame(frame, format, `${format.file} ${label}`);
       index = (await readDataFrameIndex(frame.get(indexKey), format, `${label} index`, nVars, true, readOptions)).values;
     }
-    let values;
-    if (column === null) {
-      values = index;
-    } else {
-      const { columnOrder } = validateDataFrame(frame, format, `${format.file} ${label}`);
-      if (!columnOrder.includes(column)) throw new Error(`${label} has no column '${column}'`);
-      await frame.load([column], readOptions);
-      values = await readGeneNameColumn(frame, column, format, `${label}['${column}']`, index.length, readOptions);
+    const names = namedByPosition(index);
+    const { columnOrder } = validateDataFrame(frame, format, `${format.file} ${label}`);
+    const readColumn = async key => {
+      await frame.load([key], readOptions);
+      return readGeneNameColumn(frame, key, format, `${label}['${key}']`, index.length, readOptions);
+    };
+    let values = names;
+    if (column !== null) {
+      if (!columnOrder.includes(column)) throw Object.assign(new Error(`${label} has no column '${column}'`), { code: 'var-column-missing' });
+      values = await readColumn(column);
+    } else if (columnOrder.includes(ORIGINAL_NAME_COLUMN)) {
+      const original = await readColumn(ORIGINAL_NAME_COLUMN);
+      if (areOriginalNames(names, original)) values = original;
     }
     this._assertGeneration(generation, `reading the gene names of ${label}`);
-    const result = Object.freeze({ index, values });
+    const result = Object.freeze({ index: names, values });
     this._cache.set(cacheKey, result);
     return result;
   }

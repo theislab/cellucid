@@ -1,7 +1,7 @@
 /**
  * No near fade: a cell near
  * the camera is drawn whole and opaque at its perspective size, up to the
- * 160 px cap (within the GPU's own largest point, rendering/point-sprite.js),
+ * cap of 160 CSS pixels (within the GPU's own largest point, rendering/point-sprite.js),
  * is picked, and is in the figure, however near the camera comes and in
  * every shader quality. The spec fails if any distance-based fade or shrink
  * returns. Density ink sums the cells rather than drawing one over another,
@@ -106,8 +106,8 @@ async function cameraOnTheLine(page, targetAt) {
 
 /**
  * Pixels of the near cell (red: its red channel well above the others, so a
- * lit or glossed red counts too) and of the subject (pure blue) in a PNG, and
- * the red ones' width.
+ * lit or glossed red counts too) and of the subject (pure blue) in a PNG, the
+ * red ones' width, and the PNG's own size, in the pixels all of them count.
  */
 function census(png) {
   const { width, height, channels, pixels } = decodePng(png);
@@ -125,7 +125,7 @@ function census(png) {
       } else if (b > 220 && r < 40 && g < 40) counts.blue++;
     }
   }
-  return { ...counts, redWidth: counts.red === 0 ? 0 : maxX - minX + 1 };
+  return { ...counts, redWidth: counts.red === 0 ? 0 : maxX - minX + 1, width, height };
 }
 
 async function screen(page) {
@@ -136,8 +136,11 @@ async function screen(page) {
   return census(await page.locator('#glcanvas').screenshot());
 }
 
+/** The plot of the figure `picture` asks for, in figure pixels; the PNG adds the figure's margins. */
+const FIGURE_PLOT = Object.freeze({ width: 640, height: 400 });
+
 async function picture(page) {
-  const { png } = await dispatch(page, 'view.picture', { width: 640, height: 400, legend: false });
+  const { png } = await dispatch(page, 'view.picture', { ...FIGURE_PLOT, legend: false });
   return census(Buffer.from(png, 'base64'));
 }
 
@@ -149,10 +152,15 @@ function pickAtCentre(page) {
   });
 }
 
+/**
+ * The cap in the device pixels a screenshot holds: 160 CSS pixels at the
+ * page's pixel ratio (WebKit's desktop runs at 2), within the GPU's largest
+ * point (rendering/point-sprite.js `pointSpriteCap`).
+ */
 async function gpuCap(page) {
   return page.evaluate(() => {
     const gl = document.createElement('canvas').getContext('webgl2');
-    return Math.min(160, gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1]);
+    return Math.min(160 * window.devicePixelRatio, gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1]);
   });
 }
 
@@ -171,23 +179,26 @@ test('a cell near the camera is drawn whole at the cap, picked and in the figure
     await dispatch(page, 'camera.set', { view, camera: await cameraOnTheLine(page, 0.15 / (1.15 * ratio)) });
     const frame = await screen(page);
     const at = `at ${ratio.toFixed(2)} of the orbit radius`;
-    // A square sprite of `cap` device pixels (Ultra-light, device pixel
-    // ratio 1); its edge columns may be shared with the background.
+    // A square sprite of `cap` device pixels (Ultra-light); its edge
+    // columns may be shared with the background.
     expect(Math.abs(frame.redWidth - cap), `${at}: ${frame.redWidth} px against the cap ${cap}`).toBeLessThanOrEqual(1);
     expect(Math.abs(frame.red / (cap * cap) - 1), `${at}: the whole sprite is drawn (${frame.red} px)`).toBeLessThan(0.03);
     expect(await pickAtCentre(page), `${at}: the near cell is picked`).toBe(NEAR_INDEX);
   }
 
-  // Target at the subject (0.13): the figure draws the near cell too, as
-  // large a share of the picture as the screen shows.
+  // Target at the subject (0.13): the figure draws the near cell too, as wide
+  // at the figure's scale as the screen does. A screenshot holds the page's
+  // device pixels (two a CSS pixel on WebKit's desktop), so the scale comes
+  // from the screenshot's own size, never from the canvas's CSS box.
   await dispatch(page, 'camera.set', { view, camera: await cameraOnTheLine(page, 1) });
   const onScreen = await screen(page);
   const figure = await picture(page);
-  expect(figure.red, 'the near cell is in the figure').toBeGreaterThan(0);
-  const canvas = await page.locator('#glcanvas').boundingBox();
-  const screenShare = onScreen.red / (canvas.width * canvas.height);
-  const figureShare = figure.red / (640 * 400);
-  expect(figureShare / screenShare, `figure ${figureShare} against screen ${screenShare}`).toBeGreaterThan(0.5);
+  const scale = Math.min(FIGURE_PLOT.width / onScreen.width, FIGURE_PLOT.height / onScreen.height);
+  const wide = onScreen.redWidth * scale;
+  const said = `the near cell is ${figure.redWidth} px wide in the figure's ${FIGURE_PLOT.width}×${FIGURE_PLOT.height} plot, `
+    + `${onScreen.redWidth} px in the ${onScreen.width}×${onScreen.height} view`;
+  expect(Math.abs(figure.redWidth - wide), said).toBeLessThanOrEqual(1);
+  expect(Math.abs(figure.red / (wide * wide) - 1), `${said}: drawn whole (${figure.red} px)`).toBeLessThan(0.05);
 
   await test.step('every shader quality draws and picks a cell near the camera whole', async () => {
     await dispatch(page, 'camera.set', { view, camera: await cameraOnTheLine(page, 1) });

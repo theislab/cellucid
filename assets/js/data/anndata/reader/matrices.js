@@ -21,11 +21,12 @@ import { isGroup } from '../../../formats/store.js';
 import { AnnDataFormatError, attributeValue, child, requireMapping, shapeFromAttribute, shapeOf, storedElement } from '../elements.js';
 import { sparseContract } from '../sparse.js';
 import { geneLayoutOf, openMatrixColumns, openMatrixRows, readsThroughRowIndex } from '../matrix-access.js';
-import { requirePrefixRows } from '../priority-layout.js';
+import { columnsBelowLevel, requirePrefixRows } from '../priority-layout.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { geneLayoutReason } from '../../gene-read-plan.js';
 import { openPrefixOf } from '../prefix-reads.js';
 import { keptRowsOf, denseOfSparse, composeCellMaps } from '../cell-maps.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /**
  * What a person reads while a matrix is indexed by gene (CSR, dense in row
@@ -51,39 +52,63 @@ export function geneIndexActivityLabel(label, rescan, layout) {
 
 export class AnnDataReaderMatrixMethods {
   /**
+   * The modality an expression matrix is of, and its name there. The root of
+   * a store of several modalities presents the matrices of its default one
+   * (`views/mudata.js`, `views/tenx-h5.js`): named at the root or below
+   * `mod/<name>/`, each is one stored matrix, and what is read of it (its
+   * rows, its gene index) is kept once, under its path. So both names read
+   * it one way, by the modality's rows and its cell map: the open cells'
+   * view of the root has the rows in another order.
+   * @this {import('../reader.js').AnnDataReader}
+   */
+  _splitMatrix(element) {
+    const named = this._splitModality(element);
+    if (named.modality !== null || this._defaultModality === null || typeof element !== 'string') return named;
+    return child(this._root, element) === null ? named : this._splitModality(`mod/${this._defaultModality}/${element}`);
+  }
+
+  /**
    * One expression matrix: its node, its label, its gene and cell counts,
    * and how it is read. `element` is `X`, `raw/X` or `layers/<name>`, of the
    * root or of a modality (`mod/<name>/X`, …). `source` is the matrix whose
    * columns are read (a column window's whole matrix) and `key` its
    * identity, which every element reading it shares; `start` the window's
    * first gene in it; `cells` the modality's cell map, null for the root's.
+   * A matrix the root presents of its default modality is that modality's.
+   * A corrected matrix (`corrected.js`) is the one it is made of, under its
+   * own label: its index, its rows and what a read of it costs are that one's.
    * @this {import('../reader.js').AnnDataReader}
    */
   _requireMatrixElement(element) {
+    const made = this._madeMatrixAt(element);
+    if (made !== null) {
+      const { key, modality } = made.entry;
+      return { ...this._requireMatrixElement(made.of), label: `layers['${key}']${element.startsWith('mod/') ? ` of modality '${modality}'` : ''}` };
+    }
     const format = this._format;
-    const { modality, rest } = this._splitModality(element);
+    const { modality, rest } = this._splitMatrix(element);
     const group = modality === null ? this._root : this._root.get(`mod/${modality.modality.name}`);
     const where = modality === null ? '' : ` of modality '${modality.modality.name}'`;
     let node;
     let label;
     if (rest === 'X') {
       node = storedElement(group, 'X');
-      if (node === null) throw new Error(`This file has no X expression matrix${where}`);
+      if (node === null) throw Object.assign(new Error(`This file has no X expression matrix${where}`), { code: 'matrix-x-missing' });
       label = `X${where}`;
     } else if (rest === 'raw/X') {
       node = storedElement(child(group, 'raw'), 'X');
-      if (node === null) throw new Error(`This file has no raw.X expression matrix${where}`);
+      if (node === null) throw Object.assign(new Error(`This file has no raw.X expression matrix${where}`), { code: 'matrix-raw-missing' });
       label = `raw.X${where}`;
     } else if (typeof rest === 'string' && rest.startsWith('layers/')) {
       const name = rest.slice('layers/'.length);
       const layers = group.has('layers') ? requireMapping(group.get('layers'), format, `${format.file} layers mapping`) : null;
       if (name.length === 0 || name.includes('/') || layers === null || !layers.has(name)) {
-        throw new Error(`This file has no layer '${name}'${where}`);
+        throw Object.assign(new Error(`This file has no layer '${name}'${where}`), { code: 'matrix-layer-missing' });
       }
       node = layers.get(name);
       label = `layers['${name}']${where}`;
     } else {
-      throw new TypeError(`Unknown expression matrix '${String(element)}'`);
+      throw new ContractError('matrix-spelling', `Unknown expression matrix '${String(element)}'`);
     }
     // The open cells' view of a CSR matrix (`views/cell-subset.js`, its
     // `rowPointersPending`) has its shape before their row pointers are read
@@ -98,7 +123,7 @@ export class AnnDataReaderMatrixMethods {
       : openCellsView ? shapeFromAttribute(attributeValue(node, 'shape'), label) : sparseContract(node, format, label).shape;
     const expectedRows = modality === null ? this._nObs : modality.modality.nCells;
     if (shape[0] !== expectedRows) {
-      throw new AnnDataFormatError(`${label} has ${formatCountOf(shape[0], 'row')} for ${formatCountOf(expectedRows, 'cell')}`);
+      throw new AnnDataFormatError('anndata-matrix-rows', `${label} has ${formatCountOf(shape[0], 'row')} for ${formatCountOf(expectedRows, 'cell')}`);
     }
     // A gene-major (CSC) matrix of a subsample is read as stored, through
     // the kept rows (`views/cell-subset.js`): its genes' entries are read
@@ -113,7 +138,7 @@ export class AnnDataReaderMatrixMethods {
       label,
       nVars: shape[1],
       nRows,
-      sourceVars: window === null ? shape[1] : (isGroup(source) ? sparseContract(source, format, label).shape[1] : shapeOf(source, label, 2)[1]),
+      sourceVars: window === null ? shape[1] : (!isGroup(source) ? shapeOf(source, label, 2) : openCellsView ? shapeFromAttribute(attributeValue(source, 'shape'), label) : sparseContract(source, format, label).shape)[1],
       start: window === null ? 0 : window.start,
       // The matrix's path in the store: `X`, `layers/counts`, `mod/rna/X`.
       key: source.path.replace(/^\/+/, ''),
@@ -172,21 +197,24 @@ export class AnnDataReaderMatrixMethods {
   }
 
   /**
-   * The row access of one matrix, opened once and shared (`openMatrixRows`).
+   * The row access of one matrix, opened once and shared (`openMatrixRows`),
+   * on the row pointers the reader keeps (`_openRowPointers`): held once,
+   * counted there, and let go with them (`_letGoOfRowPointers`).
    * @this {import('../reader.js').AnnDataReader}
    */
   async _matrixRows(matrix, signal) {
     const { node, label, nRows, sourceVars, key } = matrix;
     if (this._rows?.element !== key) {
       this._releaseRows();
-      const rows = openMatrixRows(node, {
+      const rows = this._openRowPointers(node).then(pointers => openMatrixRows(node, {
         format: this._format,
         label,
         nObs: nRows,
         nVars: sourceVars,
         indexOptions: this._indexOptions(),
         inFlightEntries: this._inFlightEntries(),
-      });
+        pointers,
+      }));
       rows.catch(() => {});
       this._rows = { element: key, rows };
     }
@@ -266,7 +294,7 @@ export class AnnDataReaderMatrixMethods {
     };
   }
 
-  /** Release row access (its row pointers). @this {import('../reader.js').AnnDataReader} */
+  /** Release row access (it holds the row pointers it reads by). @this {import('../reader.js').AnnDataReader} */
   _releaseRows() {
     this._rows = null;
   }
@@ -457,20 +485,13 @@ export class AnnDataReaderMatrixMethods {
     if (prefixRead === null) return columns;
     const { counts, levelRows } = prefixRead;
     if (counts.length !== resolved.sourceVars) {
-      throw new AnnDataFormatError(`varm['cellucid_prefix_counts'] of ${resolved.label} counts ${formatCountOf(counts.length, 'gene')} for ${resolved.sourceVars}; the file is damaged`);
+      throw new AnnDataFormatError('anndata-prefix-counts-genes', `varm['cellucid_prefix_counts'] of ${resolved.label} counts ${formatCountOf(counts.length, 'gene')} for ${resolved.sourceVars}; the file is damaged`);
     }
     const k = resolved.prefix;
-    /** The entries a read of gene `gene` takes: its counted ones and the next, when it has one. */
-    const counted = gene => {
-      const held = columns.entryCount(gene);
-      if (counts[gene] > held) {
-        throw new AnnDataFormatError(`varm['cellucid_prefix_counts'] of ${resolved.label} counts ${formatCountOf(counts[gene], 'value')} of gene ${gene}, which holds ${held}; the file is damaged`);
-      }
-      return Math.min(held, counts[gene] + 1);
-    };
+    const below = columnsBelowLevel(columns, counts, levelRows, resolved.label);
     const sparseColumn = async (gene, options = {}) => {
       const start = columns.entryStart(gene);
-      const end = start + counted(gene);
+      const end = start + below.entryCount(gene);
       const [rows, values] = end === start ? [new Int32Array(0), new Float32Array(0)] : await columns.readEntries(start, end, options);
       const checked = columns.checkedEntries(rows, values, 0, rows.length, start);
       requirePrefixRows(checked.rows, checked.count, counts[gene], levelRows, gene);
@@ -479,11 +500,9 @@ export class AnnDataReaderMatrixMethods {
       return sparseColumnOf(checked.rows, checked.values, kept, resolved.nRows);
     };
     return {
-      ...columns,
+      ...below,
       sparseColumn,
       column: async (gene, options = {}) => denseOfSparse(await sparseColumn(gene, options)),
-      entryCount: counted,
-      requireEntries: (gene, rows, from, to) => requirePrefixRows(rows.subarray(from, to), to - from, counts[gene], levelRows, gene),
     };
   }
 
@@ -520,7 +539,7 @@ export class AnnDataReaderMatrixMethods {
     }
     this._carried.clear();
     // Kept runs found and never taken: their locks go.
-    for (const found of this._keptRuns.values()) found.then(runs => runs.forEach(run => run.kept.release()), () => {});
+    for (const found of this._keptRuns.values()) this._underWay(found.then(runs => runs.forEach(run => run.kept.release())));
     this._keptRuns.clear();
     this._storeOrdered.clear();
     this._restricted.clear();

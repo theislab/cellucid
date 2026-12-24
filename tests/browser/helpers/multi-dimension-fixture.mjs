@@ -8,7 +8,9 @@
  * A spec that switches a view's dimension, or shows panes of different
  * dimensions side by side, installs this one. The cells form seven
  * deterministic clusters; the 1-D and 2-D embeddings are the leading axes of
- * the 3-D one. It has no genes.
+ * the 3-D one. It has no genes. With `session`, the bytes of a starting
+ * view (`session-files.mjs` `startingViewBytes`), it opens as a published
+ * sample does.
  */
 import { serveSyntheticCatalog } from './anndata-zarr-zip.mjs';
 
@@ -44,12 +46,16 @@ export async function installMultiDimensionFixture(page, {
   datasetId,
   name,
   cellCount,
+  obs = {},
+  session = null,
 }) {
   await serveSyntheticCatalog(page, root, {
     id: datasetId,
     name,
     description: 'Exact synthetic fixture with 1-D, 2-D and 3-D embeddings',
+    session,
     cells: cellCount,
+    obs,
     obsm: createEmbeddings(cellCount),
   });
 }

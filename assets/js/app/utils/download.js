@@ -21,10 +21,39 @@
  * file system refuses; `fileTimestamp` is the one time stamp a file name
  * carries.
  *
+ * Many files at once are handed over at the pace a browser takes them
+ * (`FILES_AT_ONCE`), so none is lost.
+ *
+ * Each file handed over, those that wait their turn included, leaves a mark in
+ * the page's performance timeline (`FILE_MARK`): whoever holds a page nobody
+ * sees (`cellucid mcp --headless`) waits until as many arrived.
+ *
  * @module utils/download
  */
 
 import { abortReason, requireSignalOrNull } from '../../utils/abort.js';
+
+/** The name of the mark each file handed over leaves (`performance.getEntriesByName`). */
+export const FILE_MARK = 'cellucid-file';
+
+/**
+ * Chromium takes this many downloads of a page within a second
+ * (`kBurstDownloadLimit`) and drops the next ones without a word: a file more
+ * is clicked once the one this many before it is longer ago than that.
+ */
+export const FILES_AT_ONCE = 10;
+const BURST_MS = 1100;
+
+/** When each of the last `FILES_AT_ONCE` files is clicked, the oldest first. */
+const clicks = [];
+
+/** How long the next file waits for its turn, in ms; it takes the turn. */
+function takeTurn() {
+  const now = performance.now();
+  const at = clicks.length < FILES_AT_ONCE ? now : Math.max(now, clicks.shift() + BURST_MS);
+  clicks.push(at);
+  return at - now;
+}
 
 /** Delay before a clicked download's Object URL is released, in ms. */
 export const OBJECT_URL_RELEASE_DELAY_MS = 1500;
@@ -52,6 +81,21 @@ export function safeFileName(name, whenEmpty = 'Cellucid') {
 }
 
 /**
+ * A name someone gave a file, as the file is saved: a name every system
+ * takes (`safeFileName`), with the kind's first ending added where it has
+ * none of them. The browser adds none to a type it does not know, and a file
+ * dropped on the page is known by its ending.
+ *
+ * @param {string} name
+ * @param {...string} endings - Those a file of the kind may have, each with its dot, in lower case
+ * @returns {string}
+ */
+export function fileNameEnding(name, ...endings) {
+  const safe = safeFileName(name);
+  return endings.some(ending => safe.toLowerCase().endsWith(ending)) ? safe : `${safe}${endings[0]}`;
+}
+
+/**
  * The moment a file is made, as its name carries it: local time,
  * `YYYYMMDD_HHMMSS` (sorts by time, and names the clock the person reads).
  *
@@ -69,12 +113,25 @@ function throwIfDownloadAborted(signal) {
   throw abortReason(signal);
 }
 
+/** Click `anchor`, in the document for as long as that takes; its Object URL is released once the browser has read it. */
+function click(anchor, url, signal) {
+  try {
+    document.body.appendChild(anchor);
+    throwIfDownloadAborted(signal);
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), OBJECT_URL_RELEASE_DELAY_MS);
+  } finally {
+    anchor.remove();
+  }
+}
+
 /**
  * Download a Blob as a file named `filename` (as `safeFileName` writes it).
  *
  * An abort before the click releases every staged owner immediately and
- * throws the signal's reason; once the click has happened the file is
- * committed and a later abort cannot roll it back.
+ * throws the signal's reason; once the click has happened, or waits its turn
+ * after many others, the file is committed and a later abort cannot roll it
+ * back.
  *
  * @param {Blob} blob
  * @param {string} filename
@@ -91,28 +148,18 @@ export function downloadBlob(blob, filename, { signal = null } = {}) {
   requireSignalOrNull(signal, 'Download signal');
   throwIfDownloadAborted(signal);
   const url = URL.createObjectURL(blob);
-  let anchor = null;
-  let appended = false;
-  let clicked = false;
+  let given = false;
   try {
     throwIfDownloadAborted(signal);
-    anchor = document.createElement('a');
+    const anchor = document.createElement('a');
     anchor.href = url;
     anchor.download = safeFileName(filename);
-    document.body.appendChild(anchor);
-    appended = true;
-    throwIfDownloadAborted(signal);
-    anchor.click();
-    clicked = true;
+    const wait = takeTurn();
+    if (wait > 0) setTimeout(() => click(anchor, url, null), wait);
+    else click(anchor, url, signal);
+    given = true;
+    performance.mark(FILE_MARK);
   } finally {
-    try {
-      if (appended) anchor.remove();
-    } finally {
-      if (clicked) {
-        setTimeout(() => URL.revokeObjectURL(url), OBJECT_URL_RELEASE_DELAY_MS);
-      } else {
-        URL.revokeObjectURL(url);
-      }
-    }
+    if (!given) URL.revokeObjectURL(url);
   }
 }

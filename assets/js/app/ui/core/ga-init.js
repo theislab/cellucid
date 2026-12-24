@@ -1,11 +1,20 @@
 /**
- * Google Analytics bootstrap for the declared production hosts.
+ * Google Analytics bootstrap of the two public sites: the app
+ * (www.cellucid.com) and its documentation (docs.cellucid.com), which loads a
+ * copy of this file (`scripts/shared-files.mjs`).
  *
- * Analytics runs only on the app's own pages on a production host. A viewer
- * page (any address with the `viewer` parameter: a notebook widget frames
- * `?viewer=embedded`, a Python or R browser-tab viewer serves
- * `?viewer=true…`; `data/viewer-protocol.js` `VIEWER_PAGE_MODE_PARAMETER`)
- * never loads it, whatever host serves it, and neither does any other host.
+ * Analytics runs only where a person opened the site itself, in a tab of its
+ * own. None of these loads it:
+ *
+ * - a page in a frame (the Share dialog's embed, a notebook widget): its
+ *   visitors are those of the page that holds it, whose owner was not asked;
+ * - a viewer page (any address with the `viewer` parameter: a notebook widget
+ *   frames `?viewer=embedded`, a Python or R browser-tab viewer serves
+ *   `?viewer=true…`; `data/viewer-protocol.js` `VIEWER_PAGE_MODE_PARAMETER`),
+ *   whatever host serves it;
+ * - any other host: a copy of the app or of the documentation, on this
+ *   computer or a mirror's. The sites' other addresses (cellucid.com,
+ *   theislab.github.io/cellucid, cellucid.readthedocs.io) only redirect here.
  *
  * What the page lets Google collect is fixed here, before the tag loads, so
  * a change in the Google Analytics property cannot widen it:
@@ -15,21 +24,20 @@
  *   signals and ad-personalization signals are off;
  * - the page location and referrer are origin and path only, set for every
  *   hit: the query string names what the page opens (`dataset`, `remote`,
- *   `data`, `sampleCatalog`, a subsample) and can carry a private server
- *   address or a signed link, so it is never part of either.
+ *   `data`, `sampleCatalog`, a subsample; in the documentation the words
+ *   searched for) and can carry a private server address or a signed link, so
+ *   it is never part of either.
  *
- * Every event is declared in `analytics/schema.js`.
+ * Every event the app sends is declared in `analytics/schema.js`; the
+ * documentation sends none of its own.
  */
 (() => {
   const MEASUREMENT_ID = 'G-K4774ZWGEQ';
-  const PRODUCTION_HOSTS = new Set([
-    'cellucid.com',
-    'www.cellucid.com',
-    'theislab.github.io',
-  ]);
+  const SITE_HOSTS = new Set(['www.cellucid.com', 'docs.cellucid.com']);
   const VIEWER_PAGE_PARAMETER = 'viewer';
   const viewerPage = new URLSearchParams(window.location.search).has(VIEWER_PAGE_PARAMETER);
-  const enabled = PRODUCTION_HOSTS.has(window.location.hostname) && !viewerPage;
+  const framed = window.top !== window;
+  const enabled = SITE_HOSTS.has(window.location.hostname) && !framed && !viewerPage;
   Object.defineProperty(window, 'cellucidAnalyticsEnabled', {
     configurable: false,
     enumerable: false,

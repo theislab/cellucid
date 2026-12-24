@@ -21,7 +21,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { ActionRefused } from '../assets/js/app/actions/dispatcher.js';
 import { indexOf } from '../assets/js/app/compute/computed-value.js';
 import { LEIDEN_KERNEL } from '../assets/js/app/compute/kernels/leiden.js';
 import { scopeRowsOf } from '../assets/js/app/compute/search.js';
@@ -64,7 +63,7 @@ const LADDER = Object.freeze([0.001, 0.01, 0.5, 2]);
 /** A page of the planted dataset with its graph, its labeling of the groups loaded (the categories a cut refines). */
 async function graphPage(t, isolated = true) {
   const page = await openComputePage(t, { isolated, dataset: { n: N, graph: true } });
-  const codes = Int8Array.from({ length: page.n }, (_, cell) => cell % GROUPS.length);
+  const codes = Uint8Array.from({ length: page.n }, (_, cell) => cell % GROUPS.length);
   Object.assign(page.state.obsData.fields.find(each => (each._originalKey ?? each.key) === 'cell_type'), { categories: [...GROUPS], codes, loaded: true });
   return page;
 }
@@ -132,7 +131,7 @@ test('a search that would compute a step first, or asked with a list of values, 
   const bare = await openComputePage(t, { dataset: { n: N } });
   const asked = { ladder: LADDER, refine: 0, share: 0.6, sides: { left: [0], right: [1] } };
   const events = heard(bare.compute);
-  await assert.rejects(bare.compute.search.search('compute.leiden', {}, asked), error => error instanceof ActionRefused && /^Compute neighbors first/.test(error.message));
+  await assert.rejects(bare.compute.search.search('compute.leiden', {}, asked), { code: 'search-needs-first' });
   assert.deepEqual(events, [], 'no place in the queue');
 
   const page = await graphPage(t);
@@ -141,11 +140,11 @@ test('a search that would compute a step first, or asked with a list of values, 
   const kept = await keptIds(page);
   const heardEnds = heard(compute);
   // A ladder: a search looks for one value.
-  await assert.rejects(compute.search.search('compute.leiden', { resolutions: [0.5, 1] }, asked), error => error instanceof ActionRefused && /without a list/.test(error.message));
+  await assert.rejects(compute.search.search('compute.leiden', { resolutions: [0.5, 1] }, asked), { code: 'search-list-given' });
   // A cut whose side holds a cell of another category than the one refined: its program refuses the run.
   const alpha = groupCells('alpha');
   const cut = { restrict_to: { field: 'cell_type', categories: ['alpha'] } };
-  await assert.rejects(compute.search.search('compute.leiden', cut, { ...asked, sides: { left: alpha.slice(0, 3), right: groupCells('beta').slice(0, 3) } }), /not among those clustered/);
+  await assert.rejects(compute.search.search('compute.leiden', cut, { ...asked, sides: { left: alpha.slice(0, 3), right: groupCells('beta').slice(0, 3) } }), { code: 'leiden-search-side-vertex-unclustered' });
   assert.equal(heardEnds.at(-1), 'ended leiden search failed');
 
   // Stopped while it reads the graph.

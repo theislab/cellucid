@@ -11,8 +11,14 @@ mean speed, alignment, direction, and the categories each one's arrows lead into
 nearest cells in the view's embedding), and a picture of a plot (`pictures.js`, `analysis.picture`:
 an analysis's plot where a read names it, or a computed result's diagnostic, drawn from its drawing
 by the plots' picture engine, open window or not; the analyses, Compute and the engine are handed
-in by `app/main.js`, so nothing here imports the interface). A view's picture with `source: "screen"` is the view's pane of the
-viewer's canvas, overlays included. Names resolve as every action's do (`app/actions/targets/`:
+in by `app/main.js`, so nothing here imports the interface), and the library's list (`library.js`,
+`library.list`: the entries of `data/library/` and the person's own files). A view's picture with `source: "screen"` is the view's pane of the
+viewer's canvas, overlays included. Every picture of one view's plot is numbered, and a box an
+agent draws on it as fractions of the picture (`highlight.box`, `picture-boxes.js`) holds the cells
+it showed there: the picture's frame (where its plot stands, what of the pane's viewport fills
+it, the projection and the positions it drew) maps the box onto the pane, the Box tool's own hit
+test (`rendering/selection-gesture-queries.js` `BoxHitTest`) reads it, and the cells are recorded
+as a person's Box (`highlight.cells`, tool `box`). Names resolve as every action's do (`app/actions/targets/`:
 a field by `{source, key}`, a gene by its exact name, a view `"live"` or `"View N"`).
 
 The other reads are provided by what they read: `history.get` by the history
@@ -33,4 +39,5 @@ and `ui/modules/layout-actions.js`, the analyses' by `analysis/actions.js`.
   whose marks are single cells is refused before it is drawn.
 
 **Tests:** `tests/actions-settings-layout-analysis.test.mjs`, `tests/analysis-picture-contract.test.mjs`,
-`tests/browser/actions-settings-layout-analysis.spec.mjs`.
+`tests/view-picture-screen.test.mjs`, `tests/action-highlights.test.mjs` (a box on a picture),
+`tests/browser/actions-settings-layout-analysis.spec.mjs`, `tests/browser/actions-highlights-views.spec.mjs`.

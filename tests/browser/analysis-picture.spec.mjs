@@ -1,21 +1,28 @@
 /**
- * A plot's picture is the plot panel's image of the same drawing at the same
- * size (`analysis/plots/plot-picture.js` `pictureOfDrawing`), for every plot
- * type: the panel draws the drawing in a box of its export's size and
- * downloads its PNG and SVG (`plot-panel.js` `exportPNG`, `exportSVG`); the
- * picture draws it off the page at that size.
+ * A plot's picture is Plotly's image of the same drawing in the plot panel
+ * at the same size (`analysis/plots/plot-picture.js` `pictureOfDrawing`), and
+ * a plot's file is its picture as a figure's panel (`plot-file.js`), for
+ * every plot type.
  *
- * - The picture's PNG holds the panel's PNG's pixels, every one, in each
- *   engine, and is its bytes in Chromium: Firefox writes a chunk of its own
- *   into every PNG a canvas encodes, other bytes each time, so its two
- *   images of one plot are compared by their pixels. Each is a PNG of the
- *   size asked for with more than a background in it; a heatmap, with its
- *   values or without, has its cells in the middle of its plot and names
- *   its pages and categories on its axes.
- * - The panel's downloads are what Plotly writes of the committed plot
- *   (`Plotly.toImage` at 1200 × 800, what its own `downloadImage` saved):
- *   the PNG its pixels in each engine and its bytes in Chromium, the SVG an
- *   SVG document of that size; each named for the panel's file.
+ * - The picture's PNG holds the pixels of Plotly's own image of the panel's
+ *   plot, every one, in each engine, and is its bytes in Chromium: Firefox
+ *   writes a chunk of its own into every PNG a canvas encodes, other bytes
+ *   each time, so its two images of one plot are compared by their pixels.
+ *   Each is a PNG of the size asked for with more than a background in it; a
+ *   heatmap, with its values or without, has its cells in the middle of its
+ *   plot.
+ * - The panel's downloads (`plot-panel.js` `exportPNG`, `exportSVG`,
+ *   `exportPDF`) are at
+ *   the printed size set, whatever the size of the window: the PNG its pixels
+ *   at its resolution, which it says (`pHYs`), the SVG in millimetres; on
+ *   white paper in the dark theme too, in a figure's font; in the view the
+ *   person zoomed to; each named for the panel's file. A heatmap's SVG names
+ *   its pages and categories on its axes. Of a result another version of
+ *   Cellucid computed, both say so. The files saved from the light theme and
+ *   from the dark one are the same bytes, but for the chunk Firefox adds to
+ *   a PNG.
+ * - The pointer on a heatmap's square without a number (a gene not tested, or
+ *   not measured) reads why, or nothing.
  * - An agent's read of a plot (`analysis.picture`) is that picture of the
  *   plot where it names it: an analysis's in the panel and in a window,
  *   folded or not, one picture; a computed result's diagnostic. Under names
@@ -36,134 +43,26 @@ import { readFile } from 'node:fs/promises';
 
 import { expect, test } from './helpers/test.mjs';
 import { openPlotHarness } from './helpers/plot-harness.mjs';
+import { CASES, HEIGHT, PLOT_TYPES, WIDTH, drawInPanel, setTheme } from './helpers/plot-drawings.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
-import { skipWithoutSample } from './helpers/datasets-host.mjs';
+import { expectPdfOfSvg } from './helpers/figure-files.mjs';
+import { skipWithoutSample, stopServing } from './helpers/datasets-host.mjs';
 import { watchFrames } from './helpers/compute-run-measure.mjs';
-import { openSuo, serveSuo, stopServing } from './helpers/suo-sample.mjs';
+import { openSuo, serveSuo } from './helpers/suo-sample.mjs';
 import { BROWSER_ALONE_TAG, SUO_TAG } from '../../scripts/test-suites.mjs';
 import { PREPARE_CELLS, PREPARE_FIXTURE, openRows } from './helpers/compute-rows.mjs';
 import { idle } from './helpers/compute-workflow.mjs';
 
-/** The panel's export size (`plot-panel.js`), at which both are drawn. */
-const WIDTH = 1200;
-const HEIGHT = 800;
-
-const PLOT_TYPES = Object.freeze([
-  'barplot', 'boxplot', 'composition-bars', 'densityplot', 'dotplot', 'gene-heatmap',
-  'heatmap', 'histogram', 'pieplot', 'scatterplot', 'violinplot', 'volcanoplot',
-]);
-
-/**
- * Each plot type with its default options, and the category heatmap without
- * its values (a cell then holds no text: its colour alone says it).
- */
-const CASES = Object.freeze([
-  ...PLOT_TYPES.map(type => ({ name: type, type, options: {} })),
-  { name: 'heatmap without its values', type: 'heatmap', options: { showValues: false } },
-]);
 /** The plots whose marks fill their whole plot area: the middle of it is a mark, not the background. */
-const FILLED = new Set(['heatmap', 'gene-heatmap']);
+const FILLED = new Set(['comparison-heatmap', 'heatmap', 'gene-heatmap']);
+/** The drawings asked for at 40 mm, which their names or their panels need more than. */
+const TALLER = new Set(['composition along a number', 'differential-counts', 'enrichment', 'samples-map']);
 
 test('every plot type that can be drawn has a drawing here', async ({ page }) => {
   await openPlotHarness(page);
   const types = await page.evaluate(async () => (await (await import('/assets/js/app/analysis/plots/plot-picture.js')).plotTypes()).map(type => type.id).sort());
   expect(types).toEqual([...PLOT_TYPES].sort());
 });
-
-/**
- * Draw `type`'s drawing in a plot panel in `#plot-host` at the export size,
- * kept on `window.__picturePanel` for the exports. Answers the notices the
- * panel published.
- */
-function drawInPanel(page, { type, options }) {
-  return page.evaluate(async ({ type: plotType, options: plotOptions, width, height }) => {
-    const [{ createPlotPanel }, { plotTypeOf }, { getPlotTheme }] = await Promise.all([
-      import('/assets/js/app/analysis/ui/components/plot-panel.js'),
-      import('/assets/js/app/analysis/plots/plot-picture.js'),
-      import('/assets/js/app/analysis/shared/plot-theme.js'),
-    ]);
-    await plotTypeOf(plotType);
-    // The plots' font loaded, as the app's own text has loaded it before any plot is drawn: this page has no text,
-    // and a plot laid out while it loads measures its names in another font than the next one.
-    await document.fonts.load(`10px ${getPlotTheme().fontFamily}`);
-    const wave = (n, scale, shift) => Float64Array.from({ length: n }, (_, i) => Math.sin(i * 0.37) * scale + Math.cos(i * 0.11) + shift);
-    const labels = (n, names) => Array.from({ length: n }, (_, i) => names[(i * 7 + (i % 3)) % names.length]);
-    const continuous = (pageName, values) => ({ pageId: pageName, pageName, values, variableInfo: { name: 'log1p_total_counts', kind: 'continuous' } });
-    const categorical = (pageName, values) => ({ pageId: pageName, pageName, values, cellCount: values.length, variableInfo: { name: 'cell_type', kind: 'category' } });
-    const types = ['T cells', 'B cells', 'NK cells', 'Monocytes', 'Dendritic cells'];
-    const valuesPages = () => [continuous('Selected', wave(400, 2, 5)), continuous('Rest', wave(300, 1.2, 3))];
-    const categoryPages = () => [categorical('Selected', labels(300, types)), categorical('Rest', labels(200, types.slice(1)))];
-    const dotplot = () => {
-      const groups = 12;
-      const genes = 8;
-      const n = groups * genes;
-      return {
-        genes: Array.from({ length: genes }, (_, i) => `GENE${i}`),
-        geneSets: [{ name: 'genes', start: 0, end: genes }],
-        groups: Array.from({ length: groups }, (_, i) => `${types[i % types.length]} ${Math.floor(i / types.length) + 1}`),
-        cellCounts: Array.from({ length: groups }, (_, i) => 100 + i * 37),
-        measured: Uint32Array.from({ length: n }, (_, i) => 100 + (i % groups) * 37),
-        color: Float64Array.from({ length: n }, (_, i) => (Math.sin(i) + 1) / 2),
-        fraction: Float64Array.from({ length: n }, (_, i) => (Math.cos(i * 0.7) + 1) / 2),
-        mean: Float64Array.from({ length: n }, (_, i) => (Math.sin(i * 0.3) + 1) * 1.5),
-        colorLabel: 'Mean expression', colorMap: 'Reds', maxDotSize: 'auto', cellSizePx: 40, layout: 'dot',
-        bins: 0, range: new Float64Array(0), density: new Float64Array(0), swap: false, showSingleSetName: true,
-      };
-    };
-    const volcano = () => ({
-      results: Array.from({ length: 260 }, (_, i) => {
-        const direction = i % 3 === 0 ? 1 : i % 3 === 1 ? -1 : 0;
-        const pValue = direction === 0 ? 0.2 + (i % 40) * 0.01 : 1e-8 * (i + 1);
-        return { gene: `G${i}`, log2FoldChange: direction * (1.5 + (i % 7) * 0.4) + (direction === 0 ? (i % 5) * 0.1 - 0.2 : 0), pValue, adjustedPValue: Math.min(1, pValue * 10) };
-      }),
-    });
-    const composition = () => {
-      const bars = [{ label: 's1', group: 'ctrl' }, { label: 's2', group: 'ctrl' }, { label: 's3', group: 'treated' }, { label: 's4', group: 'treated' }];
-      const shares = [[0.5, 0.3, 0.2], [0.4, 0.4, 0.2], [0.2, 0.3, 0.5], [0.1, 0.5, 0.4]];
-      return {
-        bars: {
-          types: types.slice(0, 3), typeColors: ['#1f77b4', '#ff7f0e', '#2ca02c'], bars,
-          values: Float64Array.from({ length: 3 * bars.length }, (_, k) => shares[k % bars.length][Math.floor(k / bars.length)]),
-          proportions: true,
-        },
-        strips: null,
-      };
-    };
-    const pageDataOf = {
-      barplot: categoryPages, pieplot: categoryPages, heatmap: categoryPages,
-      boxplot: valuesPages, violinplot: valuesPages, histogram: valuesPages, densityplot: valuesPages,
-      scatterplot: () => [{ pageId: 'genes', pageName: 'Selected', xLabel: 'means', yLabel: 'dispersions_norm', xValues: wave(300, 1, 2), yValues: Float64Array.from({ length: 300 }, (_, i) => Math.cos(i)) }],
-      'gene-heatmap': () => ({
-        matrix: {
-          values: Float32Array.from({ length: 12 }, (_, i) => Math.sin(i) * 2), genes: ['Ins1', 'Gcg', 'Sst', 'Ghrl'], groupNames: ['Alpha', 'Beta', 'Delta'],
-          nRows: 4, nCols: 3, transform: 'zscore',
-        },
-        clustering: null,
-      }),
-      dotplot, volcanoplot: volcano, 'composition-bars': composition,
-    };
-    const drawing = { plotType, pageData: pageDataOf[plotType](), options: plotOptions };
-    window.__pictureDrawing = drawing;
-    const notices = [];
-    window.__pictureNotices = notices;
-    const host = document.getElementById('plot-host');
-    host.style.width = `${width}px`;
-    host.style.height = `${height}px`;
-    const panel = createPlotPanel({
-      notifications: {
-        error: message => notices.push(`error: ${message}`),
-        success: message => notices.push(`success: ${message}`),
-      },
-      fileName: `picture_${plotType}`,
-    });
-    window.__picturePanel = panel;
-    const committed = await panel.render({ host, drawing });
-    if (committed === null) throw new Error(`The panel did not draw the ${plotType}`);
-    const graph = committed.querySelector('.js-plotly-plot') ?? committed;
-    const { l, t, w, h } = graph._fullLayout._size;
-    return { notices, middle: [Math.round(l + w / 2), Math.round(t + h / 2)], traces: graph._fullData.map(trace => trace.type) };
-  }, { type, options, width: WIDTH, height: HEIGHT });
-}
 
 /** The picture of the panel's drawing at the export size, and Plotly's own PNG of the panel's committed plot. */
 function pictureAndPlotlyImage(page) {
@@ -191,14 +90,16 @@ function pictureAndPlotlyImage(page) {
 async function downloaded(page, format) {
   const [download] = await Promise.all([
     page.waitForEvent('download'),
-    page.evaluate(name => window.__picturePanel[name](), format === 'png' ? 'exportPNG' : 'exportSVG'),
+    page.evaluate(name => window.__picturePanel[name](), `export${format.toUpperCase()}`)
+      .then(async () => expect(await page.evaluate(() => window.__pictureNotices.filter(notice => notice.startsWith('error')))).toEqual([])),
   ]);
   return { name: download.suggestedFilename(), bytes: await readFile(await download.path()) };
 }
 
 /**
  * A PNG's size, whether any pixel differs from its first (more than a
- * background), and whether the pixel at `middle` does.
+ * background), whether the pixel at `middle` does, and the opacity of its
+ * page (its first pixel, a corner outside the plot: 255 is opaque).
  */
 function pngFacts(bytes, middle) {
   const { width, height, pixels } = decodePng(bytes);
@@ -214,7 +115,7 @@ function pngFacts(bytes, middle) {
       }
     }
   }
-  return { width, height, drawn, markedAtMiddle };
+  return { width, height, drawn, markedAtMiddle, page: stride === 4 ? pixels[3] : 255 };
 }
 
 /** Whether two PNGs hold the same pixels, every one. */
@@ -224,59 +125,151 @@ function samePixels(a, b) {
   return x.width === y.width && x.height === y.height && x.pixels.equals(y.pixels);
 }
 
-for (const { name, type, options } of CASES) {
-  test(`a picture of a ${name} is the panel's PNG of it, and the panel's PNG and SVG are Plotly's own`, async ({ page, browserName }, testInfo) => {
+/** The resolution a PNG says (`pHYs`), in dots per inch; null when it says none. */
+function dpiOf(bytes) {
+  const at = bytes.indexOf('pHYs', 0, 'latin1');
+  return at < 0 ? null : Math.round(bytes.readUInt32BE(at + 4) * 0.0254);
+}
+
+for (const { name, type, data, options } of CASES) {
+  test(`a picture of a ${name} is Plotly's own image of the panel's plot, and the panel's PNG, SVG and PDF are it on paper at the printed size`, async ({ page, browserName }, testInfo) => {
     await openPlotHarness(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.stack || error.message));
-    const drawn = await drawInPanel(page, { type, options });
+    const drawn = await drawInPanel(page, { type, data, options });
     expect(drawn.notices).toEqual([]);
-    const png = await downloaded(page, 'png');
-    const svg = await downloaded(page, 'svg');
     const hostsBefore = await page.evaluate(() => document.body.children.length);
     const { picture, pictureType, plotly, graphs, hosts } = await pictureAndPlotlyImage(page);
     expect(graphs, 'the picture leaves no graph behind').toBe(1);
     expect(hosts, 'the picture leaves no host behind').toBe(hostsBefore);
     expect(pictureType).toBe('image/png');
-
-    expect(png.name).toBe(`picture_${type}.png`);
-    expect(svg.name).toBe(`picture_${type}.svg`);
-    const pictureBytes = Buffer.from(picture, 'base64');
-    const plotlyBytes = Buffer.from(plotly, 'base64');
-    for (const [source, bytes] of Object.entries({ picture: pictureBytes, panel: png.bytes, plotly: plotlyBytes })) {
+    const images = { picture: Buffer.from(picture, 'base64'), plotly: Buffer.from(plotly, 'base64') };
+    for (const [source, bytes] of Object.entries(images)) {
       const facts = pngFacts(bytes, drawn.middle);
       expect({ width: facts.width, height: facts.height, drawn: facts.drawn }, `the ${source}'s PNG`).toEqual({ width: WIDTH, height: HEIGHT, drawn: true });
+      // Its text is in the theme's colors, so its page is the theme's, opaque, wherever the file is opened.
+      expect(facts.page, `the ${source}'s PNG has an opaque page`).toBe(255);
       if (FILLED.has(type)) expect(facts.markedAtMiddle, `the ${source}'s PNG has its marks in the middle of its plot`).toBe(true);
     }
-    if (!samePixels(pictureBytes, png.bytes) || !samePixels(png.bytes, plotlyBytes)) {
-      for (const [source, body] of Object.entries({ picture: pictureBytes, panel: png.bytes, plotly: plotlyBytes })) {
-        await testInfo.attach(`${source}.png`, { body, contentType: 'image/png' });
-      }
+    if (!samePixels(images.picture, images.plotly)) {
+      for (const [source, body] of Object.entries(images)) await testInfo.attach(`${source}.png`, { body, contentType: 'image/png' });
     }
-    expect(samePixels(pictureBytes, png.bytes), 'the picture holds the panel\'s PNG\'s pixels').toBe(true);
-    expect(samePixels(png.bytes, plotlyBytes), 'the panel\'s PNG holds Plotly\'s own pixels').toBe(true);
-    if (browserName === 'chromium') {
-      expect(pictureBytes.equals(png.bytes), 'the picture is the panel\'s PNG, byte for byte').toBe(true);
-      expect(png.bytes.equals(plotlyBytes), 'the panel\'s PNG is Plotly\'s own, byte for byte').toBe(true);
-    }
+    expect(samePixels(images.picture, images.plotly), 'the picture holds Plotly\'s own pixels').toBe(true);
+    if (browserName === 'chromium') expect(images.picture.equals(images.plotly), 'the picture is Plotly\'s own image, byte for byte').toBe(true);
 
+    // The files: 89 × 60 mm, whatever the window's size and the app's theme.
+    const asked = TALLER.has(name) ? 40 : 60;
+    await page.evaluate(async height => {
+      const { setPlotFileSize } = await import('/assets/js/app/analysis/shared/plot-file-size.js');
+      setPlotFileSize({ width: 89, height, dpi: 300 });
+    }, asked);
+    const light = { png: await downloaded(page, 'png'), svg: await downloaded(page, 'svg'), pdf: await downloaded(page, 'pdf') };
+    await setTheme(page, 'dark');
+    const png = await downloaded(page, 'png');
+    const svg = await downloaded(page, 'svg');
+    const pdf = await downloaded(page, 'pdf');
+    expect(svg.bytes.toString('utf8'), 'the SVG saved from the dark theme is the one saved from the light').toBe(light.svg.bytes.toString('utf8'));
+    expect(pdf.bytes.equals(light.pdf.bytes), 'and so is the PDF').toBe(true);
+    expect(browserName === 'firefox' ? samePixels(png.bytes, light.png.bytes) : png.bytes.equals(light.png.bytes), 'and the PNG').toBe(true);
+    await testInfo.attach('file.png', { body: png.bytes, contentType: 'image/png' });
+    expect(png.name).toBe(`picture_${type}.png`);
+    expect(svg.name).toBe(`picture_${type}.svg`);
+    expect(pdf.name).toBe(`picture_${type}.pdf`);
+    const { width, height, pixels } = decodePng(png.bytes);
+    expect({ width, dpi: dpiOf(png.bytes) }).toEqual({ width: 1050, dpi: 300 });
+    // As high as asked; higher where its names or its panels would otherwise stand on one another, and it says so.
+    if (TALLER.has(name)) expect(height).toBeGreaterThan(asked / 25.4 * 300 + 1);
+    else expect(Math.abs(height - 709.5)).toBeLessThanOrEqual(0.5);
+    const notes = await page.evaluate(() => window.__pictureNotices.filter(notice => notice.includes(' mm: ')).length);
+    expect(notes).toBe(TALLER.has(name) ? 6 : 0);
+    expect([...pixels.subarray(0, 3)], 'its paper is white').toEqual([255, 255, 255]);
     const svgText = svg.bytes.toString('utf8');
-    const root = svgText.match(/^<svg\b[^>]*>/);
-    expect(root, 'the SVG download is an SVG document').not.toBeNull();
-    expect(root[0]).toContain(`width="${WIDTH}"`);
-    expect(root[0]).toContain(`height="${HEIGHT}"`);
+    expect(svgText.match(/^<svg\b[^>]*>/)?.[0], 'the SVG download is an SVG document of its printed size')
+      .toMatch(TALLER.has(name) ? / width="88\.9mm" .*viewBox="0 0 432 \d+"/ : / width="88\.9mm" height="60\.09mm" .*viewBox="0 0 432 292"/);
+    // Printed at that size: 432 px across 88.9 mm are 7/12 pt each.
+    const points = [...svgText.matchAll(/font-size: ?([\d.]+)px/g)].map(match => Number(match[1]) * 7 / 12);
+    expect(points.length, 'the file has its text as text').toBeGreaterThan(0);
+    expect(Math.min(...points), 'the smallest text of the file, in points').toBeGreaterThanOrEqual(5);
+    expect(Math.max(...points), 'the largest text of the file, in points').toBeLessThanOrEqual(7);
+    const layer = /<image[^>]*class="cellucid-points"[^>]*>/.exec(svgText)?.[0];
+    if (layer !== undefined) {
+      const across = Number(/ width="([\d.]+)"/.exec(layer)[1]);
+      const image = decodePng(Buffer.from(/base64,([^"]+)/.exec(layer)[1], 'base64'));
+      expect(Math.abs(image.width - across * 7 / 12 * 300 / 72), 'its points are drawn at the file\'s resolution').toBeLessThanOrEqual(1);
+    }
+    expect(svgText, 'its lines are as wide as the drawing says, at any size').not.toContain('non-scaling-stroke');
+    const { marks } = await expectPdfOfSvg(page, { svg: svgText, pdf: pdf.bytes, name: `plot ${name}` });
+    if (type === 'densityplot') {
+      const curves = marks.filter(({ stroke, dash, points }) => stroke !== null && dash.length === 0 && points.length > 100).map(({ stroke }) => stroke);
+      expect(marks.filter(({ dash }) => dash.length > 0).map(({ stroke }) => stroke), 'each page\'s mean is a dashed line of its curve\'s color').toEqual(curves);
+      expect(new Set(curves).size).toBe(2);
+    }
     expect(svgText).toContain('class="main-svg"');
+    expect(svgText, 'its text is in a figure\'s font').not.toMatch(/font-family: (?!Arial)/);
     if (type === 'heatmap') {
       const ticks = [...svgText.matchAll(/class="(?:x|y)tick"><text[^>]*>([^<]*)</g)].map(match => match[1]).sort();
       expect(ticks, 'the heatmap names its pages and categories').toEqual(['B cells', 'Dendritic cells', 'Monocytes', 'NK cells', 'Rest', 'Selected', 'T cells']);
     }
 
     // Each download says it succeeded, once (its kind, not its words).
-    expect(await page.evaluate(() => window.__pictureNotices.map(notice => notice.split(':')[0]))).toEqual(['success', 'success']);
+    expect(await page.evaluate(() => window.__pictureNotices.map(notice => notice.split(':')[0]))).toEqual(Array(6).fill('success'));
     await page.evaluate(() => window.__picturePanel.destroy());
     expect(errors).toEqual([]);
   });
 }
+
+test('a volcano zoomed by a person is saved as it is zoomed, and one put back whole is saved whole', async ({ page }) => {
+  await openPlotHarness(page);
+  await drawInPanel(page, { type: 'volcanoplot', data: 'volcanoplot', options: {} });
+  const xTicks = async () => [...(await downloaded(page, 'svg')).bytes.toString('utf8').matchAll(/class="xtick"><text[^>]*>([^<]*)</g)].map(match => match[1]);
+  const whole = await xTicks();
+  // A drag over the middle of the plot zooms to it; a double-click puts the plot back.
+  const plot = await page.locator('#plot-host .nsewdrag').first().boundingBox();
+  const middle = { x: plot.x + plot.width / 2, y: plot.y + plot.height / 2 };
+  await page.mouse.move(middle.x - 60, middle.y - 80);
+  await page.mouse.down();
+  await page.mouse.move(middle.x + 60, middle.y + 80, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(xTicks).not.toEqual(whole);
+  await page.mouse.dblclick(middle.x, middle.y);
+  await expect.poll(xTicks).toEqual(whole);
+});
+
+test('the pointer on a square of a heatmap that has no number reads why, or that it has none, and never 0', async ({ page }) => {
+  await openPlotHarness(page);
+  /** What the plot says of the square at a place of its axes. */
+  const saidAt = async (column, row) => {
+    const at = await page.evaluate(([across, down]) => {
+      const graph = document.querySelector('#plot-host .js-plotly-plot') ?? document.querySelector('#plot-host > *');
+      const { left, top } = graph.getBoundingClientRect();
+      const { xaxis, yaxis } = graph._fullLayout;
+      return { x: left + xaxis._offset + xaxis.c2p(across), y: top + yaxis._offset + yaxis.c2p(down) };
+    }, [column, row]);
+    await page.mouse.move(at.x - 4, at.y - 4);
+    await page.mouse.move(at.x, at.y, { steps: 3 });
+    return page.locator('#plot-host .hoverlayer');
+  };
+  await drawInPanel(page, { type: 'comparison-heatmap', data: 'comparison-heatmap', options: {} });
+  await expect(await saidAt(0, 0)).toContainText('log2FC: 3.00');
+  await expect(await saidAt(1, 3)).toContainText('Not tested');
+  await expect(await saidAt(1, 3)).toContainText('Too few measured cells');
+  await expect(await saidAt(1, 3)).not.toContainText('log2FC');
+
+  await page.evaluate(() => { window.__picturePanel.destroy(); document.getElementById('plot-host').replaceChildren(); });
+  await drawInPanel(page, { type: 'gene-heatmap', data: 'genes not measured everywhere', options: {} });
+  await expect(await saidAt(1, 0)).toContainText('Value: ');
+  await expect(await saidAt(0, 0)).toContainText('Value: none');
+});
+
+test('a plot of a result another version of Cellucid computed says so in its PNG and in its SVG', async ({ page }) => {
+  await openPlotHarness(page);
+  await drawInPanel(page, { type: 'volcanoplot', data: 'volcanoplot', options: {} });
+  const words = 'Made with Leiden of another version of Cellucid';
+  await page.evaluate(said => { window.__pictureOtherVersion = { words: said, reason: `${said}: Run again.` }; }, words);
+  for (const format of ['png', 'svg']) expect((await downloaded(page, format)).bytes.includes(`${words}.`), format).toBe(true);
+  // One answer a file: saved, and why it is not to be trusted as it is.
+  expect(await page.evaluate(() => window.__pictureNotices.map(notice => notice.split(':')[0]))).toEqual(['warning', 'warning']);
+});
 
 /**
  * Dispatch an action as an agent's tool call does (`meta`: the data guard's switch, as `tool-call.js` hands it):
@@ -310,7 +303,7 @@ test('an agent\'s picture of a plot: an analysis\'s in the panel and in a window
   // The same analysis copied into a window (a copy starts without a result: it runs its own), then folded: the one
   // drawing, the one picture.
   expect(await asAgent(page, 'analysis.open', { analysis: 'markers', window: true })).toEqual({ window: 1 });
-  expect((await asAgent(page, 'analysis.picture', { analysis: 'markers', in: 1 })).refused).toBe('no-result');
+  expect((await asAgent(page, 'analysis.picture', { analysis: 'markers', in: 1 })).refused).toBe('analysis-no-result');
   expect(await asAgent(page, 'analysis.run', { analysis: 'markers', in: 1 })).not.toHaveProperty('refused');
   const inWindow = await asAgent(page, 'analysis.picture', { analysis: 'markers', in: 1 });
   expect(inWindow.of.in).toBe(1);
@@ -330,7 +323,7 @@ test('an agent\'s picture of a plot: an analysis\'s in the panel and in a window
   expect([perCell.of.kind, perCell.of.diagnostic, perCell.marks]).toEqual(['diagnostic', 'distributions', 'cells']);
   expect(pngFacts(Buffer.from(perCell.png, 'base64'), [400, 300])).toMatchObject({ width: 800, height: 600, drawn: true });
   const refused = await asAgent(page, 'analysis.picture', { result: named('qc-metrics'), diagnostic: 'distributions' }, { summariesOnly: true });
-  expect(refused.refused).toBe('summaries-only');
+  expect(refused.refused).toBe('picture-summaries-only');
   const perGene = await asAgent(page, 'analysis.picture', { result: named('highly-variable-genes') }, { summariesOnly: true });
   expect(perGene).not.toHaveProperty('refused');
   expect(perGene.marks).toBe('groups');
@@ -342,7 +335,8 @@ test('an agent\'s picture of a plot: an analysis\'s in the panel and in a window
   ]);
   expect(download.suggestedFilename()).toBe(exported.file);
   const file = await readFile(await download.path());
-  expect(pngFacts(file, [600, 400])).toMatchObject({ width: WIDTH, height: HEIGHT, drawn: true });
+  // Its printed size until a person or an agent says another: 183 x 122 mm at 300 dpi.
+  expect(pngFacts(file, [1081, 720])).toMatchObject({ width: 2161, height: 1441, drawn: true });
   expect(errors).toEqual([]);
 });
 
@@ -397,7 +391,7 @@ const FRAME_BUDGET_MS = 50;
 const PICTURE = Object.freeze({ width: 800, height: 600 });
 /**
  * The plot types not held to the budget at Suo, by engine (measured rows, developer doc 40, a plot's picture: the
- * plots at Suo's scale). The composition bars, outside Chromium: Plotly draws and styles their 69 × 25 bars in one
+ * plots at Suo's scale). The composition bars, outside Chromium: Plotly draws and styles their 68 × 25 bars in one
  * step of its draw. In WebKit, the bar plot, the page's first Plotly draw, whose first axes take one step, and the
  * heatmap, whose margins are settled by a redraw whose start lays the page out.
  */
@@ -419,8 +413,9 @@ test.describe('at Suo', () => {
       // imported by path, which a bundled page does not share.
       await openSuo(page, server, { context, isolated: true });
       // The drawings, each of Suo's size: its cells' total counts and genes (cell-level plots, over every cell in
-      // two pages), its 69 cell types by its samples (composition, the bars), its cell types by its first 40
-      // genes (the dot plot's 2,760 dots, the gene heatmap's cells) and every gene (the volcano).
+      // two pages), its 68 cell types by its samples (composition, the bars; clones, a point each), its cell types by its first 40
+      // genes (the dot plot's 2,720 dots, the gene heatmap's cells), by 60 gene sets (the enrichment's 4,080
+      // dots) and by 1,760 windows of a genome, and every gene (the volcano, the running score of a set of 150).
       const types = await page.evaluate(async () => {
         const state = window._cellucidState;
         const fieldOf = async key => state.ensureFieldLoaded(state.obsData.fields.findIndex(field => field.key === key), { silent: true });
@@ -429,8 +424,11 @@ test.describe('at Suo', () => {
         const half = Math.floor(cells / 2);
         const names = cellType.categories.map(String);
         const labels = Array.from(cellType.codes, code => names[code]);
+        // The legend's colors of the cell types, which a categorical page carries (`DataLayer.categoryKeyOf`).
+        const { fieldCategoryCss } = await import('/assets/js/app/utils/category-state.js');
+        const categoryKey = names.map((name, index) => ({ value: name, name, color: fieldCategoryCss(cellType, index) }));
         const continuous = (pageName, values) => ({ pageId: pageName, pageName, values, variableInfo: { name: 'total_counts', kind: 'continuous' } });
-        const categorical = (pageName, values) => ({ pageId: pageName, pageName, values, cellCount: values.length, variableInfo: { name: 'cell_type', kind: 'category' } });
+        const categorical = (pageName, values) => ({ pageId: pageName, pageName, values, cellCount: values.length, variableInfo: { name: 'cell_type', kind: 'category' }, categoryKey });
         const valuesPages = [continuous('First half', Float64Array.from(totals.values.subarray(0, half))), continuous('Second half', Float64Array.from(totals.values.subarray(half)))];
         const categoryPages = [categorical('First half', labels.slice(0, half)), categorical('Second half', labels.slice(half))];
         const geneNames = state.varData.fields.map(field => String(field.key));
@@ -449,21 +447,72 @@ test.describe('at Suo', () => {
           for (let type = 0; type < names.length; type++) total += counts[type * samples.length + bar];
           for (let type = 0; type < names.length; type++) counts[type * samples.length + bar] /= total || 1;
         }
+        const sets = Array.from({ length: 60 }, (_, i) => `REGULATION OF PATHWAY ${i + 1}`);
+        const cellsOfSets = sets.length * names.length;
+        const { enrichmentScore, runningSum } = await import('/assets/js/numerics/enrichment/enrichment-score.js');
+        const ranked = Float64Array.from(geneNames, (_, i) => 8 - (16 * i) / geneNames.length);
+        const places = Int32Array.from({ length: 150 }, (_, i) => i + Math.floor((geneNames.length - 150) * (i / 150) ** 2));
+        const weights = ranked.map(Math.abs);
+        const es = enrichmentScore(places, places.length, weights);
+        const { at, sum } = runningSum(places, weights);
         const pages = {
           barplot: categoryPages, pieplot: categoryPages, heatmap: categoryPages,
           boxplot: valuesPages, violinplot: valuesPages, histogram: valuesPages, densityplot: valuesPages,
           scatterplot: [{ pageId: 'cells', pageName: 'Every cell', xLabel: 'total_counts', yLabel: 'n_genes', xValues: Float64Array.from(totals.values), yValues: Float64Array.from(genesOf.values) }],
           dotplot: {
-            genes: shown, geneSets: [{ name: 'genes', start: 0, end: shown.length }], groups: names,
+            ...(await import('/tests/helpers/dotplot-blocks.mjs')).drawnAlone(shown), geneSets: [{ name: 'genes', start: 0, end: shown.length }], groups: names,
             cellCounts: typeCounts,
             measured: Uint32Array.from({ length: n }, () => cells), color: wave(n, 0.7), fraction: wave(n, 0.3), mean: wave(n, 1.1),
-            colorLabel: 'Mean expression', colorMap: 'Reds', maxDotSize: 'auto', cellSizePx: Math.min(800 * 0.8 / shown.length, 600 * 0.8 / names.length), layout: 'dot',
-            bins: 0, range: new Float64Array(0), density: new Float64Array(0), swap: false, showSingleSetName: true,
+            maxDotSize: 'auto', layout: 'dot',
+            bins: 0, range: new Float64Array(0), density: new Float64Array(0), swap: false, splits: null, showSingleSetName: true,
           },
           'gene-heatmap': { matrix: { values: Float32Array.from(wave(n, 0.9), value => value * 4 - 2), genes: shown, groupNames: names, nRows: shown.length, nCols: names.length, transform: 'zscore' }, clustering: null },
+          'genome-heatmap': (await import('/tests/helpers/made-genome.mjs')).madeGenome(names, 40),
           volcanoplot: { results: geneNames.map((gene, i) => ({ gene, log2FoldChange: Math.sin(i * 0.37) * 4, pValue: 10 ** -(1 + (i % 97) / 6), adjustedPValue: Math.min(1, 10 ** -((i % 97) / 6)) })) },
+          'differential-counts': {
+            summary: { question: 'groups', number: null, foldChange: { mode: 'log2cpm', base: null } },
+            rows: names.map((name, i) => ({ name, refused: null, tested: geneNames.length, up: (i * 37) % 900, down: (i * 53) % 700, strongest: geneNames[i] })),
+          },
+          enrichment: {
+            layout: 'dots', effectLabel: 'NES', signed: true, strengthLabel: 'Adjusted p', strengthShort: 'adj. p', absentText: 'not tested', emptyText: 'No set to show', sets: sets.map((label, set) => ({ set, name: label, label })),
+            columns: names.map(name => ({ name, up: 'Higher', down: 'Lower' })),
+            effect: Float64Array.from({ length: cellsOfSets }, (_, i) => Math.sin(i * 1.7) * 2.4),
+            strength: Float64Array.from({ length: cellsOfSets }, (_, i) => 10 ** -((i * 7) % 12)),
+            facts: Array.from({ length: cellsOfSets }, () => ['100 genes']), pending: new Uint8Array(cellsOfSets),
+          },
+          'running-score': {
+            name: sets[0], column: names[0], up: 'Higher', down: 'Lower', valueLabel: 'z-score', nes: 2.1, adjusted: 3e-7, pending: false,
+            es, edge: sum.indexOf(es) >> 1, at, sum, places, genes: Array.from(places, place => geneNames[place]), values: ranked,
+          },
+          lineplot: {
+            x: Float64Array.from({ length: 20 }, (_, at) => (at + 1) * 10), xLabel: 'within this distance (units)', yLabel: 'pairs seen over chance',
+            curves: names.map((name, i) => ({ name, color: categoryKey[i].color, y: Float64Array.from({ length: 20 }, (_, at) => 1 + (i - 34) * 0.02 / (at + 1)), said: Array(20).fill('') })),
+          },
+          'donor-forecast': {
+            asked: { change: 2, threshold: 0.001 },
+            forecast: {
+              paired: false, samples: [samples.length, samples.length], genes: geneNames.length, today: 0.2, at: samples.length, twice: { donors: 2 * samples.length, share: 0.4 },
+              curve: { donors: Array.from({ length: 40 }, (_, i) => 3 + 2 * i), share: Array.from({ length: 40 }, (_, i) => 1 - Math.exp(-i / 30)) },
+            },
+          },
+          'clones-plot': {
+            groups: names, conditions: ['Samples'], conditionColors: ['#444444'],
+            points: {
+              group: Int32Array.from(counts, (_, i) => Math.floor(i / samples.length)), condition: new Int32Array(counts.length), cells: Uint32Array.from(counts, () => 500),
+              label: Array.from(counts, (_, i) => samples[i % samples.length]), same: Float64Array.from(counts, (_, i) => 10 ** (-2 + Math.sin(i * 1.7))), none: new Array(counts.length).fill(false),
+              expanded: Float64Array.from(counts, (_, i) => 0.5 + 0.4 * Math.sin(i * 1.7)),
+            },
+            marks: { same: { significance: names.map(() => ''), against: null }, expanded: { significance: names.map(() => ''), against: null } }, expandedFrom: 2, readAt: 500, reference: null, shared: null,
+          },
+          'samples-map': {
+            name: names[0], components: [0.5, 0.2, 0.1, 0.05, 0.02],
+            points: { names: samples, x: samples.map((_, i) => Math.sin(i * 1.3) * 9), y: samples.map((_, i) => Math.cos(i * 2.1) * 6), far: samples.map((_, i) => i === 0), hover: samples },
+            color: { field: 'sample_ID', values: null, categories: samples, colors: samples.map((_, i) => `hsl(${(i * 137) % 360} 60% 50%)`), ofPoints: samples.map((_, i) => i) },
+            rows: state.obsData.fields.map(({ key }, at) => ({ name: key, title: key, told: Array.from({ length: 5 }, (_, component) => Math.abs(Math.sin(at + component))) })),
+            alike: Float64Array.from({ length: state.obsData.fields.length ** 2 }, (_, i) => Math.abs(Math.cos(i))),
+          },
           'composition-bars': {
-            bars: { types: names, typeColors: names.map((_, i) => `hsl(${(i * 137) % 360} 60% 50%)`), bars: samples.map(label => ({ label, group: '' })), values: counts, proportions: true },
+            bars: { types: names, typeColors: names.map((_, i) => `hsl(${(i * 137) % 360} 60% 50%)`), bars: samples.map(label => ({ label, group: '' })), values: counts, among: '', proportions: true },
             strips: null,
           },
         };

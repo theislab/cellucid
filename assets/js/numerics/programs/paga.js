@@ -59,19 +59,18 @@
 import { formatCountOf } from '../../utils/format-units.js';
 import { forceLayoutStep, layoutEdges, reachesThreshold, requireGroupsLayout } from '../force-layout.js';
 import { AGAIN, defineProgram } from '../program.js';
+import { KernelRefusal } from '../refusal.js';
 import { unionFindJoin, unionFindReset } from '../union-find.js';
 import { graphBuffers, graphShapeOf } from './graph-input.js';
-
-/** The connectivity at or above which a pair is laid out and counted as an edge: scanpy's `pl.paga` threshold. */
-export const PAGA_THRESHOLD = 0.01;
+import { PAGA_THRESHOLD } from '../facts/paga.js';
 
 /** The numbers each phase hands the plan. */
-const COUNT_PARTS = 4;
+const COUNT_PARTS = 5;
 const CONNECT_PARTS = 3;
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'paga': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'paga': ${words}`), { code });
 }
 
 /**
@@ -137,10 +136,10 @@ export const PAGA = defineProgram({
   wasm: false,
   shape: (params, lengths) => {
     const { groups, dimensions, iterations } = params;
-    if (!Number.isSafeInteger(groups) || groups < 0) refuse(`groups is how many categories the labeling has, a whole number of 0 or more, not ${String(groups)}.`);
+    if (!Number.isSafeInteger(groups) || groups < 0) refuse('paga-groups', `groups is how many categories the labeling has, a whole number of 0 or more, not ${String(groups)}.`);
     requireGroupsLayout(params, refuse);
     const { n, entriesMost } = graphShapeOf('paga', lengths);
-    if (lengths.codes !== n) refuse(`the graph is of ${formatCountOf(n, 'cell')} and the labeling of ${formatCountOf(lengths.codes, 'cell')}.`);
+    if (lengths.codes !== n) refuse('paga-labeling-length', `the graph is of ${formatCountOf(n, 'cell')} and the labeling of ${formatCountOf(lengths.codes, 'cell')}.`);
     const pairs = pairsOf(entriesMost, groups);
     return {
       n, entriesMost, groups, dimensions, iterations,
@@ -211,7 +210,7 @@ export const PAGA = defineProgram({
             ungrouped++;
             continue;
           }
-          if (!(group >= 0 && group < K)) refuse(`cell ${cell} is in group ${group}; the labeling has ${formatCountOf(K, 'category', 'categories')}.`);
+          if (!(group >= 0 && group < K)) refuse('paga-group-outside', `cell ${cell} is in group ${group}; the labeling has ${formatCountOf(K, 'category', 'categories')}.`);
           groupSize[group]++;
         }
         for (let g = 0, at = 0; g < K; g++) {
@@ -259,6 +258,7 @@ export const PAGA = defineProgram({
         c.part[1] = ungrouped;
         c.part[2] = counted;
         c.part[3] = pairs;
+        for (let g = 0; g < K; g++) if (groupSize[g] > 0) c.part[4]++;
       },
     },
 
@@ -379,10 +379,13 @@ export const PAGA = defineProgram({
   },
 
   *plan(S) {
-    const [grouped, ungrouped, counted, directed] = yield ['count'];
+    const [grouped, ungrouped, counted, directed, present] = yield ['count'];
+    if (grouped === 0) throw new KernelRefusal('no-labeled-cell', { cells: S.n });
+    if (present === 1) throw new KernelRefusal('one-group', { cells: grouped });
+    if (counted === 0) throw new KernelRefusal('no-labeled-neighbor', { cells: grouped });
     const [entries, pairs, edges] = yield ['connect', grouped];
     const [treeEdges] = yield ['tree'];
-    if (S.groups > 0) yield ['layout'];
+    yield ['layout'];
     return {
       summary: { cells: S.n, grouped, ungrouped, counted, directed, pairs, edges, treeEdges, groups: S.groups },
       lengths: { connIndices: entries, connData: entries, treeIndices: treeEdges, treeData: treeEdges },
@@ -398,7 +401,7 @@ export const PAGA = defineProgram({
     { phase: 'count', count: S.n + S.entriesMost + 4 * S.directed, calls: 1 },
     { phase: 'connect', count: S.directed + S.groups, calls: 1 },
     { phase: 'tree', count: S.unordered * Math.max(1, Math.ceil(Math.log2(S.unordered + 1))), calls: 1 },
-    { phase: 'layout', count: S.iterations * ((S.groups * (S.groups - 1)) / 2 + S.unordered), calls: S.groups > 0 ? 1 : 0 },
+    { phase: 'layout', count: S.iterations * ((S.groups * (S.groups - 1)) / 2 + S.unordered), calls: 1 },
 
   ],
 
@@ -428,21 +431,6 @@ export const PAGA = defineProgram({
       inputs: () => graphOf([0, 1, 2, 3], [[1, 2, 3], [0, 2, 3], [0, 1, 3], [0, 1, 2]]),
     },
     {
-      name: 'one group',
-      params: exampleParams(1),
-      inputs: () => graphOf([0, 0, 0], [[1, 2], [0], [1]]),
-    },
-    {
-      name: 'no group: a labeling of no category',
-      params: exampleParams(0),
-      inputs: () => graphOf([-1, -1], [[1], [0]]),
-    },
-    {
-      name: 'no cell',
-      params: exampleParams(3),
-      inputs: () => graphOf([], []),
-    },
-    {
       name: 'a directed neighbor graph of 600 cells in 7 groups, spare room after the entries, laid out in 3D',
       params: { ...exampleParams(7), dimensions: 3, seed: 4 },
       inputs: rng => exampleCounted(rng, { n: 600, groups: 7, neighbors: 9, ungrouped: 11, spare: 13 }),
@@ -465,7 +453,7 @@ function bufferLength(S, name) {
     case 'treeIndices': case 'treeData': return S.treeMost;
     case 'layoutA': case 'layoutB': case 'layoutW': return S.unordered;
     case 'place': return S.groups * S.dimensions;
-    default: return refuse(`no unit writes '${name}'.`);
+    default: return refuse('paga-output-unwritten', `no unit writes '${name}'.`);
   }
 }
 

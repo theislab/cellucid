@@ -24,6 +24,7 @@ import { deferred, makePage } from './history-fake-page.mjs';
 import { until } from './helpers/until.mjs';
 import { virtualTime } from './helpers/virtual-time.mjs';
 import { undoLater } from './helpers/teardown.mjs';
+import { runStages } from './helpers/run-form.mjs';
 
 const SIZE = 1 << 20;
 const DISPLAY = 'https://graph.microsoft.com/v1.0/drives/d1/items/i1/content';
@@ -112,6 +113,7 @@ test('a second stale answer fails with its status, naming the display link only'
   };
   const source = httpByteSource({ url: DISPLAY, size: SIZE }, { fetch: fetchImpl, access, hosts });
   await assert.rejects(source.read(0, 10), error => {
+    assert.equal(error.code, 'http');
     assert.equal(error.status, 403);
     assert.match(error.message, /after its access was renewed/);
     assert.ok(!JSON.stringify({ m: error.message, d: error.details }).includes(SECRET));
@@ -130,6 +132,7 @@ test('a failed connection names the display link, never the target URL', async (
   const time = virtualTime();
   const link = new LinkMeter(REMOTE_POLICY, { clock: time.now, after: time.after });
   await assert.rejects(source.read(0, 10, { link }), error => {
+    assert.equal(error.code, 'network');
     assert.ok(error.message.includes(DISPLAY));
     assert.ok(!JSON.stringify({ m: error.message, d: error.details }).includes(SECRET));
     return true;
@@ -256,7 +259,7 @@ test('reads failing together share one check; an access naming an unreadable tex
   assert.equal(checks, 1);
   assert.throws(
     () => httpByteSource({ url: DISPLAY, size: SIZE }, { access: { target: async () => ({ url: 'https://x.test/' }), unreadable: HELD_TEXT } }),
-    /needs confirmUnreadable/
+    { code: 'http-source-confirm-unreadable' }
   );
 });
 
@@ -344,12 +347,12 @@ test('the page owns each access; a sign-out reaches every listener by ref', asyn
     stale: [403, 404],
     target: async ({ refresh }) => ({ url: `https://dl.example.org/${refresh ? 'fresh' : 'first'}` }),
   });
-  assert.deepEqual(Object.keys(descriptor).sort(), ['changed', 'limited', 'provider', 'ref', 'stale', 'unreadable', 'versioned']);
+  assert.deepEqual(Object.keys(descriptor).sort(), ['changed', 'limited', 'provider', 'ref', 'signedIn', 'stale', 'unreadable', 'versioned']);
   assert.equal(descriptor.unreadable, null);
   assert.throws(() => registerSourceAccess({ provider: 'gdrive', target: async () => ({ url: 'https://x.test/' }), unreadable: { text: ' ', confirm: async () => true } }),
-    /unreadable text is a sentence/);
+    { code: 'source-access-unreadable-text' });
   assert.throws(() => registerSourceAccess({ provider: 'gdrive', target: async () => ({ url: 'https://x.test/' }), unreadable: { text: 'Held back.' } }),
-    /confirms it/);
+    { code: 'source-access-unreadable-confirm' });
   // The provider's check: one at a time, shared; a failed one confirms nothing.
   let release;
   const answer = new Promise(resolve => { release = resolve; });
@@ -387,7 +390,7 @@ test('the page owns each access; a sign-out reaches every listener by ref', asyn
   revokeSourceAccess('onedrive');
   stop();
   assert.deepEqual(heard, [descriptor.ref]);
-  await assert.rejects(resolveSourceAccess('unknown'), /no longer held/);
+  await assert.rejects(resolveSourceAccess('unknown'), { code: 'source-access-released' });
 });
 
 test('the worker asks the page for targets and drops them on a revoke message', async () => {
@@ -414,6 +417,7 @@ test('the worker asks the page for targets and drops them on a revoke message', 
   // The page refuses: the open fails with the page's reason, never a target.
   assert.equal(await handle({ sourceAccess: ask.request, error: { name: 'Error', message: 'Sign in to OneDrive.', code: 'SIGN_IN' } }), null);
   const reply = await opening;
+  assert.equal(reply.reply.error.code, 'SIGN_IN');
   assert.match(reply.reply.error.message, /Sign in to OneDrive/);
   assert.equal(await handle({ sourceAccessRevoked: 'r1' }), null);
 });
@@ -448,6 +452,7 @@ test('the worker asks the page whether a read that got no answer is unreadable, 
     });
     assert.equal(await handle({ sourceUnreadable: ask.request, unreadable: true }), null);
     const reply = await opening;
+    assert.equal(reply.reply.error.code, 'unreadable');
     assert.match(reply.reply.error.message, /holds back downloads without a sign-in/);
   } finally {
     globalThis.fetch = original;
@@ -479,6 +484,7 @@ test('a reader client answers the worker from the provider\'s check: an unanswer
   const client = new AnnDataReaderClient();
   undoLater(t, () => client.close());
   await assert.rejects(client.open({ file: { url: DISPLAY, size: SIZE, name: 'a.h5ad', access } }), error => {
+    assert.equal(error.code, 'unreadable');
     assert.match(error.message, /holds back downloads without a sign-in/);
     assert.ok(!error.message.includes(SECRET));
     return true;
@@ -605,8 +611,11 @@ test('every action\'s own code claims the sign-ins its reads of the page\'s data
   const ui = {
     isShown: () => true,
     getOptions: () => ({}),
+    getOptionsNotRead: () => [],
+    getPlotOptions: () => [],
+    describeRun: () => null,
     describeResult: () => ({ total: 3 }),
-    runNow: () => shown.read(),
+    ...runStages(() => shown.read()),
   };
   const { dispatcher } = await makePage({
     extra: [...analysisActions, action('w.save', 'outside'), action('w.change', 'state'), action('w.prepared', 'state', { prepares: true, reads: ['filters'] })],
@@ -615,9 +624,9 @@ test('every action\'s own code claims the sign-ins its reads of the page\'s data
         actions,
         comparisonModule: {
           dataLayer: { getPages: () => [], getAvailableVariables: () => [] },
-          getPanelUI: () => ui, getOpenMode: () => 'genesPanel', openMode() {}, closeOpenMode() {}, listPanelUIs: () => [],
-          getAnalysisWindowManager: () => ({ listWindows: () => [] }), locateUI: () => null,
-          setChangeRecorder() {}, setRunRequester() {}, setComputedResults() {}, setOpenDatasetDescriber() {},
+          getPanelUI: () => ui, readPanelUI: (_id, read) => read(ui), isUntouched: () => false, getOpenMode: () => 'genesPanel', openMode() {}, closeOpenMode() {}, listPanelUIs: () => [],
+          getAnalysisWindowManager: () => ({ listWindows: () => [] }), locateUI: () => ({ modeId: 'genesPanel', where: 'panel' }),
+          setChangeRecorder() {}, setRunRequester() {}, setFigureAdder() {}, setComputedResults() {}, setOpenDatasetDescriber() {}, setHistoryReader() {},
         },
         dockable: { place() {} },
         section: null,
@@ -679,7 +688,7 @@ test('a preflighted target with a lane: each request in flight its own stable UR
     hosts,
     access: { target: async () => ({ url: base, headers: { Authorization: 'Bearer x' }, lane: 'a&b=' }) },
   });
-  await assert.rejects(bad.read(0, 10), /lane is the name of a query parameter/);
+  await assert.rejects(bad.read(0, 10), { code: 'access-target-lane' });
   // Without a header beyond Range nothing is preflighted: one URL, past the HTTP cache.
   calls.length = 0;
   const plain = httpByteSource({ url: base, size: SIZE }, {

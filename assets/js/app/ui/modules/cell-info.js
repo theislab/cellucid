@@ -23,7 +23,9 @@
  * - The card is an absolutely positioned DOM element moved with a transform. It
  *   never asks the scene to redraw.
  * - It reads only data that is already in memory: the pane's colors and the
- *   loaded fields. A hover never loads a field.
+ *   loaded fields. A hover never loads a field. Of labels a model gave, how
+ *   sure it is and the label that came next are four more fields, read in idle
+ *   time once such a pane is hovered.
  *
  * On a touch screen the card appears on a press held still for a moment, and
  * goes away with the next touch.
@@ -33,14 +35,15 @@
 
 import { formatCount, formatCountOf, formatSignificant } from '../../../utils/format-units.js';
 import { setControlAvailability } from '../../utils/control-availability.js';
+import { createGroupSwatch } from '../components/controls.js';
 import { POINT_VISIBILITY_THRESHOLD } from '../../../rendering/alpha-visibility.js';
 import { drawnCellRgb } from '../../../rendering/read-cell-layer.js';
 import { GENES_READ_PLACE, geneSampleText } from '../../../data/gene-read-plan.js';
-import { RAW_VALUES, geneValueLabel } from '../../../data/expression-transform.js';
+import { geneValueLabel } from '../../../data/expression-words.js';
 import { categoryCssAt } from '../../utils/category-state.js';
-import { MISSING_LABEL } from '../../state/managers/filter-manager.js';
-import { categoryDisplayName, isUnnamedCategory } from '../../actions/targets/names.js';
+import { MISSING_LABEL, categoryDisplayName, isUnnamedCategory } from '../../actions/targets/names.js';
 import { log10 } from '../../../numerics/det-math.js';
+import { requireMethod } from '../../../utils/exact-record.js';
 
 const PICK_MOVE_THRESHOLD_PX = 2;
 // A lookup runs only once the pointer has rested this long, like a tooltip:
@@ -62,18 +65,6 @@ function requireElement(value, label) {
     throw new TypeError(`${label} must be an element.`);
   }
   return value;
-}
-
-function requireMethods(owner, label, names) {
-  if (owner === null || typeof owner !== 'object') {
-    throw new TypeError(`${label} must be an object.`);
-  }
-  for (const name of names) {
-    if (typeof owner[name] !== 'function') {
-      throw new TypeError(`${label}.${name} must be a function.`);
-    }
-  }
-  return owner;
 }
 
 /**
@@ -127,11 +118,13 @@ function createCard(ownerDocument) {
   card.hidden = true;
 
   const head = el('div', 'cell-info-head');
-  const swatch = el('span', 'cell-info-swatch');
+  const swatch = createGroupSwatch(null, ownerDocument);
   const value = el('span', 'cell-info-value');
   const count = el('span', 'cell-info-count');
   head.append(swatch, value, count);
   const field = el('div', 'cell-info-field');
+  const prediction = el('div', 'cell-info-prediction');
+  prediction.hidden = true;
 
   const scale = el('div', 'cell-info-scale');
   const scaleBar = el('div', 'cell-info-scale-bar');
@@ -150,9 +143,9 @@ function createCard(ownerDocument) {
   const more = el('p', 'cell-info-more');
   more.hidden = true;
 
-  card.append(head, field, scale, rows, more);
+  card.append(head, field, prediction, scale, rows, more);
   return {
-    card, swatch, value, field, scale, scaleBar, scaleMarker, scaleMin, scaleMax,
+    card, swatch, value, field, prediction, scale, scaleBar, scaleMarker, scaleMin, scaleMax,
     rows, more, count
   };
 }
@@ -168,7 +161,7 @@ function createCard(ownerDocument) {
  * @param {HTMLCanvasElement} options.canvas - The plot canvas.
  */
 export function initCellInfo({ viewer, state, toggle, categoriesToggle, canvas }) {
-  requireMethods(viewer, 'Cell info viewer', [
+  for (const method of [
     'pickReadyCellRecordAtScreen',
     'isCameraInMotion',
     'onPresentedViewStateChanged',
@@ -176,7 +169,7 @@ export function initCellInfo({ viewer, state, toggle, categoriesToggle, canvas }
     'getCellLayerColors',
     'isContextLost',
     'onGraphicsReset'
-  ]);
+  ]) requireMethod(viewer, method, 'Cell info viewer');
   if (state === null || typeof state !== 'object') {
     throw new TypeError('Cell info requires the data state.');
   }
@@ -283,11 +276,8 @@ export function initCellInfo({ viewer, state, toggle, categoriesToggle, canvas }
     }
     const value = field.values[cellIndex];
     const domain = state.getContinuousColorDomain(field);
-    const colormaps = typeof state.getContinuousColormaps === 'function'
-      ? state.getContinuousColormaps()
-      : [];
-    const colormap = colormaps.find((entry) => entry.id === field._colormapId) ?? colormaps[0];
-    if (!colormap || !Number.isFinite(domain?.min) || !Number.isFinite(domain?.max)) {
+    const colormap = state.drawnColormapOf(field);
+    if (!Number.isFinite(domain?.min) || !Number.isFinite(domain?.max)) {
       parts.scale.hidden = true;
       return;
     }
@@ -361,6 +351,60 @@ export function initCellInfo({ viewer, state, toggle, categoriesToggle, canvas }
     countIdleHandle = 0;
   }
 
+  /** The idle read of the fields a prediction is said with, for one prediction: again only once another is hovered. */
+  let predictionRead = null;
+
+  /**
+   * What the model said of one cell of labels it gave: the cell's own label
+   * and how sure the model is of it, then the label that came next. Empty
+   * while the fields that hold them are not in memory (`readPrediction`).
+   */
+  function predictionText(prediction, cellIndex) {
+    const fields = state.obsData?.fields ?? [];
+    const at = name => fields.find(each => each !== null && each._isDeleted !== true && each._isUserDefined !== true && (each._originalKey ?? each.key) === prediction[name]);
+    const said = ['label', 'second'].map(name => {
+      const [labels, sure] = [at(name), at(name === 'label' ? 'confidence' : 'secondConfidence')];
+      if (!labels?.codes || !sure?.values) return null;
+      const label = categoryLabel(labels, cellIndex);
+      const confidence = formatSignificant(sure.values[cellIndex], 2);
+      return label === null ? null : `${label} · ${confidence}`;
+    });
+    if (said[0] === null) {
+      readPrediction(prediction, ['label', 'confidence', 'second', 'secondConfidence'].map(at));
+      return '';
+    }
+    return `Predicted: ${said[0]}${said[1] === null ? '' : `, then ${said[1]}`}`;
+  }
+
+  /** Have the fields of a prediction read in idle time, and the card still showing its cell filled in. */
+  function readPrediction(prediction, fields) {
+    if (predictionRead?.prediction === prediction || fields.includes(undefined)) return;
+    predictionRead?.controller.abort();
+    const controller = new AbortController();
+    predictionRead = { prediction, controller };
+    void (async () => {
+      for (const field of fields) {
+        await new Promise(resolve => {
+          if (typeof view.requestIdleCallback === 'function') view.requestIdleCallback(resolve, { timeout: 500 });
+          else view.setTimeout(resolve, 0);
+        });
+        const index = (state.obsData?.fields ?? []).indexOf(field);
+        if (!enabled || destroyed || index < 0) return;
+        if (field.loaded !== true) await state.ensureFieldLoaded(index, { silent: true, signal: controller.signal });
+      }
+      if (parts.card.hidden || lastPick === null || controller.signal.aborted) return;
+      shownKey = '';
+      show({ viewId: lastPick.viewId, cellIndex: lastPick.cellIndex }, lastPick.x, lastPick.y);
+    })().catch(error => {
+      if (!controller.signal.aborted) console.warn('[CellInfo] What the model said of a cell could not be read:', error);
+    });
+  }
+
+  function cancelPredictionRead() {
+    predictionRead?.controller.abort();
+    predictionRead = null;
+  }
+
   // Optional: the cell's label in every other categorical field already in
   // memory (never fetched).
   function fillRows(primary, cellIndex) {
@@ -383,7 +427,7 @@ export function initCellInfo({ viewer, state, toggle, categoriesToggle, canvas }
         continue;
       }
       const label = categoryLabel(field, cellIndex);
-      // A field no view has colored holds no colors yet: its row has no dot.
+      // A field no view has colored holds no colors yet: its row has no swatch.
       const color = label === null || field._categoryColors === undefined
         ? null
         : categoryCssAt(field._categoryColors, field.codes[cellIndex]);
@@ -397,12 +441,7 @@ export function initCellInfo({ viewer, state, toggle, categoriesToggle, canvas }
       const dt = ownerDocument.createElement('dt');
       dt.textContent = row.key;
       const dd = ownerDocument.createElement('dd');
-      if (row.color) {
-        const dot = ownerDocument.createElement('span');
-        dot.className = 'cell-info-dot';
-        dot.style.background = row.color;
-        dd.append(dot);
-      }
+      if (row.color) dd.append(createGroupSwatch(row.color, ownerDocument));
       // A cell without a category: the legend's Missing row names it so.
       dd.append(row.label ?? MISSING_LABEL);
       if (row.quiet) dd.classList.add('is-missing');
@@ -418,9 +457,10 @@ export function initCellInfo({ viewer, state, toggle, categoriesToggle, canvas }
     const field = typeof state.getFieldForView === 'function'
       ? state.getFieldForView(viewId)
       : null;
-    const color = cssColor(viewColors(viewId), cellIndex, viewer.getCellLayerColors());
-    parts.swatch.style.background = color ?? '';
+    const color = cssColor(viewColors(viewId), cellIndex, viewer.getCellLayerColors(viewId));
+    parts.swatch.style.backgroundColor = color ?? '';
     parts.swatch.hidden = color === null;
+    parts.prediction.textContent = '';
 
     if (field && field.kind === 'category' && field.codes && field.codes.length > cellIndex) {
       const label = categoryLabel(field, cellIndex);
@@ -431,20 +471,22 @@ export function initCellInfo({ viewer, state, toggle, categoriesToggle, canvas }
       const code = field.codes[cellIndex];
       const counts = label === null ? null : visibleCategoryCounts(viewId, field);
       parts.count.textContent = counts ? `${formatCountOf(counts[code], 'cell')}` : '';
+      const prediction = state.predictionOf?.(field) ?? null;
+      if (prediction !== null) parts.prediction.textContent = predictionText(prediction, cellIndex);
     } else if (field && field.kind === 'continuous' && field.values && field.values.length > cellIndex) {
       const value = field.values[cellIndex];
       // A gene read for a sample of the open cells (`gene-sample.js`) has no
       // value on the others: not read, which is neither 0 nor missing.
       const key = String(viewId || 'live');
       const source = key === String(state.activeViewId) ? state.activeFieldSource : state.viewContexts?.get(key)?.activeFieldSource;
-      const sample = source === 'var' ? (state.getGeneSample?.() ?? null) : null;
+      const sample = source === 'var' ? state.geneSampleOfField(field) : null;
       const unread = sample !== null && cellIndex >= sample.cells;
       parts.value.textContent = unread ? 'not read' : formatCellValue(value);
       parts.value.title = unread ? `${geneSampleText(sample)}; this cell is not among them (read genes for more cells in ${GENES_READ_PLACE}).` : '';
       parts.value.classList.toggle('is-missing', unread || !Number.isFinite(value));
       // A gene's values not as stored are named in their units (Data
-      // mapping › Expression values); a gene made in the app keeps its own.
-      parts.field.textContent = geneValueLabel(field.key, source === 'var' && field._isUserDefined !== true ? (state.getShownExpressionTransform?.() ?? RAW_VALUES) : null);
+      // mapping › Expression values).
+      parts.field.textContent = geneValueLabel(field.key, source === 'var' ? state.valuesShownOf(field) : null);
       fillScale(field, cellIndex);
       parts.count.textContent = '';
     } else {
@@ -455,6 +497,7 @@ export function initCellInfo({ viewer, state, toggle, categoriesToggle, canvas }
       parts.count.textContent = '';
     }
     fillRows(field, cellIndex);
+    parts.prediction.hidden = parts.prediction.textContent === '';
     parts.count.hidden = parts.count.textContent === '';
   }
 
@@ -526,6 +569,7 @@ export function initCellInfo({ viewer, state, toggle, categoriesToggle, canvas }
       parts.value.classList.remove('is-missing');
       parts.field.textContent = 'A large dataset needs a moment before hovering names a cell.';
       parts.scale.hidden = true;
+      parts.prediction.hidden = true;
       parts.rows.hidden = true;
       parts.more.hidden = true;
       parts.count.textContent = '';
@@ -637,6 +681,8 @@ export function initCellInfo({ viewer, state, toggle, categoriesToggle, canvas }
 
   function onPointerMove(event) {
     if (!enabled || event.pointerType === 'touch') return;
+    // Captured (Capture pointer, in free-fly), the pointer is drawn nowhere: its moves carry the place it was captured at.
+    if (ownerDocument.pointerLockElement === canvas) return;
     // A move with no button held means the press is over, even if its release
     // never reached us; the card must not stay suppressed for good.
     if (suppressedByPress && event.buttons === 0) suppressedByPress = false;
@@ -731,6 +777,7 @@ export function initCellInfo({ viewer, state, toggle, categoriesToggle, canvas }
     } else {
       cancelIdle();
       cancelCountIdle();
+      cancelPredictionRead();
       cancelRest();
       cancelFrame();
       clearHold();
@@ -756,7 +803,11 @@ export function initCellInfo({ viewer, state, toggle, categoriesToggle, canvas }
   listen(view, 'pointerup', onPointerUp, { passive: true, capture: true });
   listen(view, 'pointercancel', onPointerUp, { passive: true, capture: true });
   listen(canvas, 'wheel', onScrollOrWheel, { passive: true });
-  listen(view, 'blur', () => { pointer = null; hide(); });
+  const forgetPointer = () => { pointer = null; hide(); };
+  listen(view, 'blur', forgetPointer);
+  // Captured or let go, the pointer is not where its last move said, and not every browser sends the plot a
+  // `pointerleave` for it: the card waits for the next move.
+  listen(ownerDocument, 'pointerlockchange', forgetPointer);
 
   // Views are added, removed and re-dimensioned while the card is on; each
   // of those can present a pane whose index is not built yet.

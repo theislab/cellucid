@@ -1,15 +1,14 @@
 /**
- * Writes and reads through a file's synchronous access handle (the
- * origin-private file system, in a worker), each checked against what the
- * file holds.
+ * A file's synchronous access handle (the origin-private file system, in a
+ * worker): opened (`openSyncAccess`), and written and read through, each
+ * checked against what the file holds.
  *
  * A handle's `write` returns the bytes it wrote and `read` the bytes it read,
  * and a caller that trusts them both is wrong in one browser: Chromium's
  * off-the-record storage (a private window; a test browser's new context)
  * keeps a site's files in memory and, once its share is spent, reports a
  * write whole while keeping only part of it (`navigator.storage.estimate()`
- * still saying there is room), and a later read gives the short file back.
- * So
+ * still saying there is room), and a later read gives the short file back. So
  * a write is checked against the file's size (once, where a run of
  * appended writes ends), refused as the quota refusal it is
  * (`QuotaExceededError`, as the browser would have thrown it); and a read
@@ -20,6 +19,29 @@
  */
 
 import { formatCount, formatCountOf } from '../../utils/format-units.js';
+
+/** The files being opened (`openSyncAccess`). @type {Set<object>} */
+const opening = new Set();
+
+/**
+ * A synchronous access handle of `file` (a `FileSystemFileHandle`), which is
+ * held until the browser has answered. Chromium leaves some of these
+ * questions without any answer where nothing refers to the file meanwhile,
+ * and did none where something did (23_decisions_partial_reading.md has the
+ * counts; what in the browser loses it is not known).
+ *
+ * @template T
+ * @param {{createSyncAccessHandle: () => Promise<T>}} file
+ * @returns {Promise<T>}
+ */
+export async function openSyncAccess(file) {
+  opening.add(file);
+  try {
+    return await file.createSyncAccessHandle();
+  } finally {
+    opening.delete(file);
+  }
+}
 
 /** A read of a kept file that returned fewer bytes than its record names. */
 export class KeptBytesMissing extends Error {

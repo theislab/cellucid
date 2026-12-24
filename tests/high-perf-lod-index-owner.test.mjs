@@ -131,7 +131,7 @@ test('custom snapshot LOD lookup never falls back to a stale or mismatched owner
   snapshot.dimensionLevel = 3;
   assert.throws(
     () => fixture.renderer.getCurrentLodMembership('snap_custom', 2),
-    /snapshot "snap_custom".*owns 3D.*2D spatial-owner request/i
+    { code: 'render-spatial-dimension' }
   );
 
   snapshot.dimensionLevel = 2;
@@ -143,13 +143,13 @@ test('custom snapshot LOD lookup never falls back to a stale or mismatched owner
   };
   assert.throws(
     () => fixture.renderer.getCurrentLodMembership('snap_custom', 2),
-    /snapshot "snap_custom".*no current 2D spatial index or rank levels/i
+    { code: 'render-no-spatial-index' }
   );
 
   snapshot.spatialIndex = null;
   assert.throws(
     () => fixture.renderer.getCurrentLodMembership('snap_custom', 2),
-    /snapshot "snap_custom".*no current 2D spatial index or rank levels/i
+    { code: 'render-no-spatial-index' }
   );
 });
 
@@ -166,7 +166,7 @@ test('a new live generation detaches snapshots even when live array identity is 
   assert.equal(snapshot.positions, immutableSnapshotPositions);
   assert.throws(
     () => fixture.renderer.getCurrentLodMembership('snap_shared', 2),
-    /snapshot "snap_shared".*no current 2D spatial index or rank levels/i
+    { code: 'render-no-spatial-index' }
   );
 
   const snapshotIndices = Uint32Array.from([1, 2]);

@@ -45,6 +45,13 @@ export function sameSelection(a, b) {
       && group.enabled === b.groups[index].enabled);
 }
 
+/** Whether `value` is a selection read back (`selectionOf`, of a saved conversation): every field of its shape. */
+export function isSelection(value) {
+  const isCount = count => Number.isSafeInteger(count) && count >= 0;
+  return value !== null && typeof value === 'object' && typeof value.page === 'string' && isCount(value.cells) && Array.isArray(value.groups)
+    && value.groups.every(group => group !== null && typeof group === 'object' && typeof group.name === 'string' && isCount(group.cells) && typeof group.enabled === 'boolean');
+}
+
 /** The chip's words: "Selection: 1,234 cells". */
 export function selectionLabel(selection) {
   return `Selection: ${formatCountOf(selection.cells, 'cell')}`;

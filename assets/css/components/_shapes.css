@@ -34,9 +34,13 @@
   mask-size: contain;
   -webkit-mask-repeat: no-repeat;
   mask-repeat: no-repeat;
-  /* The mask carries the shape; the colour is the text's, which a forced
-     palette sets already. */
+  /* The mask carries the shape, so a forced palette must leave the box its
+     colour, and that colour must be the text's as the palette draws it. An
+     engine that forces colours when it paints hands down the page's own: there
+     "preserve-parent-color" asks for the drawn one. Firefox hands down the
+     drawn one, and does not know that word. */
   forced-color-adjust: none;
+  forced-color-adjust: preserve-parent-color;
   /* A mark is never what the pointer meets: a press on it is its element's
      (the button it draws on is the event's target). */
   pointer-events: none;
@@ -84,9 +88,6 @@
 .shape[data-shape="arrow-up"] { -webkit-mask-image: url("../../img/shapes/arrow-up.svg?v=8858aca2cb0c"); mask-image: url("../../img/shapes/arrow-up.svg?v=8858aca2cb0c"); }
 .shape[data-shape="expand"] { -webkit-mask-image: url("../../img/shapes/expand.svg?v=787917fc7bcb"); mask-image: url("../../img/shapes/expand.svg?v=787917fc7bcb"); }
 .shape[data-shape="crosshair"] { -webkit-mask-image: url("../../img/shapes/crosshair.svg?v=edb2c10a70ba"); mask-image: url("../../img/shapes/crosshair.svg?v=edb2c10a70ba"); }
-.shape[data-shape="sparkle"] { -webkit-mask-image: url("../../img/shapes/sparkle.svg?v=84eaa371f184"); mask-image: url("../../img/shapes/sparkle.svg?v=84eaa371f184"); }
-.shape[data-shape="ballot"] { -webkit-mask-image: url("../../img/shapes/ballot.svg?v=c8a732019eab"); mask-image: url("../../img/shapes/ballot.svg?v=c8a732019eab"); }
-.shape[data-shape="flag"] { -webkit-mask-image: url("../../img/shapes/flag.svg?v=14cbfd27c4ad"); mask-image: url("../../img/shapes/flag.svg?v=14cbfd27c4ad"); }
 
 /* The notification center's categories. */
 .shape[data-shape="sigma"] { -webkit-mask-image: url("../../img/shapes/sigma.svg?v=2ad2d7a038f8"); mask-image: url("../../img/shapes/sigma.svg?v=2ad2d7a038f8"); }

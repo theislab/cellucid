@@ -5,13 +5,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  parseGeneFile,
-  parseGeneTable,
-  parseGeneText,
-  parseGmt,
-  resolveGenes
-} from '../assets/js/app/analysis/shared/gene-sets.js';
+import { parseGeneFile, parseGeneTable, parseGeneText } from '../assets/js/data/gene-sets/gene-set-files.js';
+import { parseGmt } from '../assets/js/data/gene-sets/gmt.js';
+import { createGeneIndex, resolveGenes } from '../assets/js/app/analysis/shared/gene-sets.js';
 
 test('typed and pasted text splits on commas, semicolons, spaces, tabs and new lines', () => {
   assert.deepEqual(
@@ -50,6 +46,12 @@ test('a file is read by its extension', () => {
   assert.deepEqual(parseGeneFile('w.tsv', 'X\nA\n'), [{ name: 'w', genes: ['X', 'A'] }]);
 });
 
+test('a name with the modality of the genes read is that gene; one with another modality is reported', () => {
+  const index = createGeneIndex(['CD3', 'CD4', 'prot:odd'], { modality: 'prot', ids: new Map(), aliases: new Map(), clashes: new Map(), shared: new Map(), givenOf: name => name });
+  assert.deepEqual(resolveGenes(['prot:CD4', 'CD4', 'prot:odd', 'rna:CD3'], index), { resolved: ['CD4', 'prot:odd'], unmatched: ['rna:CD3'], ambiguous: [], renamed: [], shared: [] });
+  assert.deepEqual(resolveGenes(['prot:CD4'], ['CD4']).unmatched, ['prot:CD4'], 'genes of no modality said');
+});
+
 test('names resolve exactly, then by case when one gene matches; the rest are reported', () => {
   const available = ['CD3E', 'Cd3e_alt', 'MS4A1', 'Actb', 'ACTB'];
   const result = resolveGenes(['CD3E', 'ms4a1', 'actb', 'NOPE', 'CD3E', '', 7], available);
@@ -57,5 +59,5 @@ test('names resolve exactly, then by case when one gene matches; the rest are re
   assert.deepEqual(result.renamed, [{ requested: 'ms4a1', gene: 'MS4A1' }]);
   assert.deepEqual(result.ambiguous, [{ requested: 'actb', candidates: ['Actb', 'ACTB'] }]);
   assert.deepEqual(result.unmatched, ['NOPE']);
-  assert.deepEqual(resolveGenes(null, available), { resolved: [], unmatched: [], ambiguous: [], renamed: [] });
+  assert.deepEqual(resolveGenes(null, available), { resolved: [], unmatched: [], ambiguous: [], renamed: [], shared: [] });
 });

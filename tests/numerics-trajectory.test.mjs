@@ -116,7 +116,7 @@ import { symmetricEigen, symmetricEigenValuesAt, symmetricEigenWorkLength } from
 import { GRAPH_EIGEN, chebyshevDegree, productsMost } from '../assets/js/numerics/programs/graph-eigen.js';
 import { exampleGraph } from '../assets/js/numerics/programs/graph-input.js';
 import { GRAPH_ORDER, patternOfEdges } from '../assets/js/numerics/programs/graph-order.js';
-import { PAGA, PAGA_THRESHOLD, exampleCounted, graphOf } from '../assets/js/numerics/programs/paga.js';
+import { PAGA, exampleCounted, graphOf } from '../assets/js/numerics/programs/paga.js';
 import { buffersOf, checkedStreams, outputCutOf, rowsCut, shapeOf, workOf } from '../assets/js/numerics/program.js';
 import { NEIGHBOR_EXACT } from '../assets/js/numerics/programs/neighbor-exact.js';
 import { NEIGHBOR_WEIGHTS } from '../assets/js/numerics/programs/neighbor-weights.js';
@@ -125,6 +125,7 @@ import { PALANTIR_ORDER, examplePlanted } from '../assets/js/numerics/programs/p
 import { WAYPOINTS } from '../assets/js/numerics/programs/waypoints.js';
 import { ORDERED_GRAPH } from '../assets/js/numerics/programs/ordered-graph.js';
 import { SHORTEST_PATHS } from '../assets/js/numerics/programs/shortest-paths.js';
+import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { below, draw, key3, makeStream } from '../assets/js/numerics/rng.js';
 import { unionFindJoin, unionFindReset, unionFindRoot } from '../assets/js/numerics/union-find.js';
 import { floydWarshallDistances, heapDistances } from './helpers/heap-dijkstra.mjs';
@@ -132,6 +133,7 @@ import { assertCostsRise, costOf } from './helpers/numerics-fixtures.mjs';
 import { twin } from './helpers/numerics-twin.mjs';
 import { pearson, spearman } from './helpers/statistics.mjs';
 import { PALANTIR_REFERENCE, referenceArray } from './helpers/trajectory-reference.mjs';
+import { PAGA_THRESHOLD } from '../assets/js/numerics/facts/paga.js';
 
 /** The app's WebAssembly kernels, the 32-bit build. */
 const KERNELS = new WebAssembly.Module(readFileSync(new URL('../assets/wasm/numerics.wasm', import.meta.url)));
@@ -258,7 +260,7 @@ test('a path is laid out as two arms from its smallest vertex: each edge spans a
   assert.ok(bandwidthOf(graph, run.outputs.inv) <= 2);
 });
 
-test('a star, a cycle, one vertex and none', () => {
+test('a star and a cycle; a graph that joins no two vertices is refused', () => {
   const star = patternOfEdges(7, [[3, 0], [3, 1], [3, 2], [3, 4], [3, 5], [3, 6]]);
   const starOrder = orderOf(star);
   assertOrder(star, new Float32Array(0), starOrder);
@@ -270,15 +272,10 @@ test('a star, a cycle, one vertex and none', () => {
   assertOrder(cycle, new Float32Array(0), cycleOrder);
   assert.equal(bandwidthOf(cycle, cycleOrder.outputs.inv), 2, 'a cycle laid out as two arms');
 
-  const lone = orderOf({ indptr: new Int32Array(2), indices: new Int32Array(0) });
-  assert.deepEqual(lone.summary, { segments: 0, largest: 0, isolated: 1 });
-  assert.deepEqual([...lone.outputs.label], [-1]);
-  const own = orderOf({ indptr: new Int32Array(2), indices: new Int32Array(0) }, Float32Array.of(1));
-  assert.deepEqual(own.summary, { segments: 1, largest: 1, isolated: 0 });
-  assert.deepEqual([...own.outputs.segStart], [0, 1]);
-  const none = orderOf({ indptr: new Int32Array(1), indices: new Int32Array(0) });
-  assert.deepEqual(none.summary, { segments: 0, largest: 0, isolated: 0 });
-  assert.deepEqual([...none.outputs.segStart], [0]);
+  const apart = { indptr: new Int32Array(4), indices: new Int32Array(0) };
+  for (const selfWeight of [undefined, Float32Array.of(0, 1, 0)]) {
+    assert.throws(() => orderOf(apart, selfWeight), error => error instanceof KernelRefusal && error.code === 'no-neighbors' && error.facts.cells === 3);
+  }
 });
 
 test('every invariant on planted graphs with vertices alone, entries past the graph and many components', () => {
@@ -458,10 +455,10 @@ test('PAGA by hand: equal connectivities are taken into the tree by the smaller 
   assert.deepEqual(tree, kruskal);
 });
 
-test('PAGA: one group, no group, no cell; the same numbers for the cells renumbered', () => {
-  assert.deepEqual(pagaOf([0, 0, 0], [[1, 2], [0], [1]], 1).run.summary, { cells: 3, grouped: 3, ungrouped: 0, counted: 4, directed: 0, pairs: 0, edges: 0, treeEdges: 0, groups: 1 });
-  assert.deepEqual(pagaOf([-1, -1], [[1], [0]], 0).run.outputs.connIndptr, Int32Array.of(0));
-  assert.deepEqual(pagaOf([], [], 3).sizes, [0, 0, 0]);
+test('PAGA: one group, no group and no neighbor of a group are refused; the same numbers for the cells renumbered', () => {
+  assert.throws(() => pagaOf([0, 0, 0], [[1, 2], [0], [1]], 1), { code: 'one-group' });
+  assert.throws(() => pagaOf([-1, -1], [[1], [0]], 1), { code: 'no-labeled-cell' });
+  assert.throws(() => pagaOf([0, 1, -1], [[2], [2], [0, 1]], 2), { code: 'no-labeled-neighbor' });
   // The cells in another order, the graph with them: the same groups' graph.
   const graph = exampleCounted(makeStream(8), { n: 400, groups: 6, neighbors: 7, ungrouped: 5, spare: 0 });
   const rows = Array.from({ length: 400 }, (_, cell) => Array.from(graph.indices.subarray(graph.indptr[cell], graph.indptr[cell + 1])));
@@ -477,7 +474,7 @@ test('PAGA: one group, no group, no cell; the same numbers for the cells renumbe
 });
 
 test('PAGA: a code outside the labeling\'s categories is refused by name', () => {
-  assert.throws(() => runInline(PAGA, { params: { groups: 2, dimensions: 2, iterations: 3, threshold: PAGA_THRESHOLD, seed: 0 }, inputs: graphOf([0, 2], [[1], [0]]) }), /cell 1 is in group 2; the labeling has 2 categories/);
+  assert.throws(() => runInline(PAGA, { params: { groups: 2, dimensions: 2, iterations: 3, threshold: PAGA_THRESHOLD, seed: 0 }, inputs: graphOf([0, 2], [[1], [0]]) }), { code: 'paga-group-outside' });
 });
 
 test('PAGA: a share of the cells never costs more than a larger share', () => {
@@ -843,14 +840,12 @@ test('shortest paths: the heap\'s bits on any lengths, a least length far below 
   }
 });
 
-test('shortest paths by hand: a chain of lengths 0 and 1, two components, one vertex, no source', () => {
+test('shortest paths by hand: a chain of lengths 0 and 1, two components, no source', () => {
   // 0 —0— 1 —1— 2 —0— 3, and 4 —2.5— 5 apart.
   const graph = graphOfEdges(6, [[0, 1, 0], [1, 2, 1], [2, 3, 0], [4, 5, 2.5]]);
   const { outputs, summary } = pathsOf(graph, [0, 3, 5]);
   assert.deepEqual([...outputs.D], [0, 0, 1, 1, Infinity, Infinity, 1, 1, 0, 0, Infinity, Infinity, Infinity, Infinity, Infinity, Infinity, 2.5, 0]);
   assert.deepEqual(summary, { finite: 10, sum: 6.5, sumSquares: 10.25 });
-  const one = pathsOf({ indptr: new Int32Array(2), indices: new Int32Array(0), data: new Float32Array(0) }, [0, 0]);
-  assert.deepEqual([...one.outputs.D], [0, 0]);
   // No source: no row, and a summary of nothing.
   const none = pathsOf(graph, []);
   assert.equal(none.outputs.D.length, 0);
@@ -932,13 +927,13 @@ test('shortest paths refuse lengths that are no length, a source that is no vert
   for (const bad of [-1, NaN, Infinity]) {
     const weight = laid.weight.slice();
     weight[2] = bad;
-    assert.throws(() => run({ weight }), /1 edge of the graph has no length/, String(bad));
+    assert.throws(() => run({ weight }), { code: 'shortest-paths-edge-length' }, String(bad));
   }
-  assert.throws(() => run({ sources: Int32Array.of(4) }), /source 0 is vertex 4, and the graph has 4 vertices/);
-  assert.throws(() => run({ sources: Int32Array.of(-1) }), /source 0 is vertex -1/);
-  assert.throws(() => run({ inv: Int32Array.of(0, 1, 2) }), /inv holds 3 vertices/);
-  assert.throws(() => run({ weight: laid.weight.subarray(1) }), /6 columns and 5 weights/);
-  assert.throws(() => inOrder(graph, { ...order, perm: Int32Array.of(0, 1, 2) }), /perm and inv hold 3 vertices and 4 vertices/);
+  assert.throws(() => run({ sources: Int32Array.of(4) }), { code: 'shortest-paths-source-outside' });
+  assert.throws(() => run({ sources: Int32Array.of(-1) }), { code: 'shortest-paths-source-outside' });
+  assert.throws(() => run({ inv: Int32Array.of(0, 1, 2) }), { code: 'shortest-paths-inv-length' });
+  assert.throws(() => run({ weight: laid.weight.subarray(1) }), { code: 'ordered-graph-columns' });
+  assert.throws(() => inOrder(graph, { ...order, perm: Int32Array.of(0, 1, 2) }), { code: 'ordered-graph-permutation' });
 });
 
 test('shortest paths: a share of the cells never costs more than a larger share', () => {
@@ -1091,8 +1086,8 @@ test('waypoints: on evenly spaced values, the ends and then the halves; rows wit
   assert.ok([0, 1, 256].every(i => Number.isNaN(holed.outputs.space[i])));
   assert.equal(holed.outputs.space[2], 0);
   assert.equal(holed.outputs.space[255], 1);
-  assert.throws(() => runInline(WAYPOINTS, { params: { dims: 1, waypoints: 9, seed: 0, useEarlyCellAsStart: false, named: 0 }, inputs: { ms: holes, early: Int32Array.of(1), terminal: new Int32Array(0) } }), /the root \(cell 1\) has no coordinates in the space/);
-  assert.throws(() => runInline(WAYPOINTS, { params: { dims: 1, waypoints: 9, seed: 0, useEarlyCellAsStart: true, named: 0 }, inputs: { ms: new Float32Array(3).fill(NaN), early: Int32Array.of(0), terminal: new Int32Array(0) } }), /no cell of the 3 cells has coordinates/);
+  assert.throws(() => runInline(WAYPOINTS, { params: { dims: 1, waypoints: 9, seed: 0, useEarlyCellAsStart: false, named: 0 }, inputs: { ms: holes, early: Int32Array.of(1), terminal: new Int32Array(0) } }), { code: 'waypoints-root-unplaced' });
+  assert.throws(() => runInline(WAYPOINTS, { params: { dims: 1, waypoints: 9, seed: 0, useEarlyCellAsStart: true, named: 0 }, inputs: { ms: new Float32Array(3).fill(NaN), early: Int32Array.of(0), terminal: new Int32Array(0) } }), { code: 'waypoints-no-placed-cell' });
 });
 
 /** Palantir's refinement written out (the module overview of `palantir-order.js`), every cell at once from `D`. */
@@ -1333,7 +1328,7 @@ test('palantir-fates: fewer than two terminal states keep the outputs\' shape; a
   // A cell at an end that is not of its category is refused.
   const wrong = fatesInputsOf({ n: 300, waypoints: 20 }, [0.9, 0.9]).inputs();
   wrong.endCells[0] = [...wrong.terminal.keys()].find(i => wrong.terminal[i] === 1);
-  assert.throws(() => runInline(PALANTIR_FATES, { params: { dims: 2, knn: 9, named: 2 }, inputs: wrong }), /the end cell of terminal category 0 is \d+, not one of its cells/);
+  assert.throws(() => runInline(PALANTIR_FATES, { params: { dims: 2, knn: 9, named: 2 }, inputs: wrong }), { code: 'palantir-fates-end-cell' });
 });
 
 /**

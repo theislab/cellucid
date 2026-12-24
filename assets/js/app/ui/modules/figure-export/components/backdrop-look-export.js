@@ -28,8 +28,9 @@
  * KNOWN, BOUNDED DIFFERENCES FROM THE SCREEN
  * - The screen's sub-code-value dither is re-drawn, not copied: grain differs
  *   pixel by pixel at under one code value.
- * - A figure larger than the GPU's largest render target is drawn at that
- *   size and scaled up with high-quality smoothing.
+ * - A figure larger than the GPU's largest render target, or one whose motes
+ *   (Abyss) would pass its largest point, is drawn at that size and scaled up
+ *   with high-quality smoothing.
  * - The 0.35 s fade after selecting a look is not reproduced: an export shows
  *   the settled look.
  *
@@ -37,7 +38,7 @@
  */
 
 import { renderBackdropLookRaster } from '../../../../../rendering/backdrops/backdrop-look-raster.js';
-import { createPlotPlacement } from '../utils/plot-fit.js';
+import { createPlotPlacement, paneNdcTransform } from '../utils/plot-fit.js';
 
 /**
  * Whether a figure draws the pane's look: a look is active for the pane and
@@ -54,32 +55,6 @@ export function figureDrawsBackdropLook(appearance, surface, renderState) {
 }
 
 /**
- * The affine map from raster NDC (the plot rectangle, i.e. the view or the
- * crop) to the pane NDC it shows: `pane = raster * [sx, sy] + [ox, oy]`.
- *
- * @param {object} options
- * @param {{ viewportWidth: number; viewportHeight: number }} options.renderState
- * @param {{ x: number; y: number; width: number; height: number }} options.plotRect
- * @param {object|null} [options.crop]
- * @returns {{ ndcTransform: number[]; viewportPerPlot: number }}
- */
-export function resolveBackdropLookPlacement({ renderState, plotRect, crop = null }) {
-  const { source, scale } = createPlotPlacement({ renderState, plotRect, crop });
-  const vw = source.viewportWidth;
-  const vh = source.viewportHeight;
-  return {
-    ndcTransform: [
-      source.width / vw,
-      source.height / vh,
-      (2 * (source.x + source.width / 2)) / vw - 1,
-      1 - (2 * (source.y + source.height / 2)) / vh,
-    ],
-    // Pane pixels per plot unit.
-    viewportPerPlot: 1 / scale,
-  };
-}
-
-/**
  * Render the pane's look for a plot rectangle at `width` × `height` pixels.
  *
  * @returns {Promise<HTMLCanvasElement>}
@@ -92,14 +67,14 @@ export async function renderBackdropLookForPlot({
   height,
   signal = null,
 }) {
-  const { ndcTransform, viewportPerPlot } = resolveBackdropLookPlacement({ renderState, plotRect, crop });
+  const { source, scale } = createPlotPlacement({ renderState, plotRect, crop });
   // Raster pixels per pane pixel.
-  const pixelScale = (width / plotRect.width) / viewportPerPlot;
+  const pixelScale = (width / plotRect.width) * scale;
   return renderBackdropLookRaster({
     renderState,
     width,
     height,
-    ndcTransform,
+    ndcTransform: paneNdcTransform(source),
     pixelScale,
     signal,
   });
@@ -111,36 +86,17 @@ export function renderSvgBackdropLookImage(dataUrl, plotRect) {
     + `width="${plotRect.width}" height="${plotRect.height}" href="${dataUrl}" preserveAspectRatio="none"/>`;
 }
 
-// The export preview draws synchronously: it shows the last raster rendered
-// for the same pane state and size, and asks for a new one when it differs.
-const previewCache = { key: null, canvas: null, pending: null };
-
 /**
- * The preview's look raster for this state, or null while it is rendered;
- * `onReady` is called once a requested raster lands.
+ * What tells one pane's look from another: two render states of the same key
+ * draw the same raster at one framing and size.
+ *
+ * @param {object} renderState - whose `backdrop.look` is not null
+ * @returns {string}
  */
-export function peekBackdropLookPreview({ renderState, plotRect, crop, width, height }, onReady) {
-  const look = renderState.backdrop.look;
-  const key = JSON.stringify([
+export function backdropLookKey(renderState) {
+  const { look } = renderState.backdrop;
+  return JSON.stringify([
     look.id, look.tints, look.time, look.shadow?.window ?? null,
     Array.from(renderState.mvpMatrix), renderState.viewportWidth, renderState.viewportHeight,
-    plotRect, crop, width, height,
   ]);
-  if (previewCache.key === key && previewCache.canvas !== null) return previewCache.canvas;
-  if (previewCache.pending !== key) {
-    previewCache.pending = key;
-    renderBackdropLookForPlot({ renderState, plotRect, crop, width, height })
-      .then((canvas) => {
-        if (previewCache.pending !== key) return;
-        previewCache.key = key;
-        previewCache.canvas = canvas;
-        previewCache.pending = null;
-        onReady();
-      })
-      .catch((error) => {
-        if (previewCache.pending === key) previewCache.pending = null;
-        console.warn('[FigureExport] Background-look preview failed:', error);
-      });
-  }
-  return null;
 }

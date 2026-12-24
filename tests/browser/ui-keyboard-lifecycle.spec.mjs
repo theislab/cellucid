@@ -51,82 +51,39 @@ async function yieldPageTask(page) {
   await outlastPageTimers(page, 0);
 }
 
-test('the welcome, the highlight page tabs, the analysis dialog and the licence work from the keyboard', async ({
+test('the start\'s window, the highlight page tabs, the analysis dialog and the licence work from the keyboard', async ({
   page,
   browserName
 }) => {
   const productErrors = observeProductErrors(page);
   await page.goto(PREPARED_DATASET_URL, { waitUntil: 'domcontentloaded' });
 
-  await test.step('welcome modal owns focus, contains Tab, and returns it on close', async () => {
-
+  await test.step("the start's window, called up from the logo, owns the focus, contains Tab and returns it", async () => {
+    await dismissWelcome(page);
+    await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     const modal = page.locator('#welcome-modal');
-    const startButton = page.locator('#welcome-start-btn');
-    const learnMore = modal.getByRole('link', { name: /Learn more/ });
-
-    // A modal <dialog>: focus enters it and the page behind is inert. It lands
-    // on the dialog itself, so no choice opens looking pre-selected.
-    await expectWelcomeShown(page);
-    expect(await modal.evaluate(dialog => dialog.matches(':modal'))).toBe(true);
-    await expect(modal).toBeFocused();
-    await expect(startButton).not.toBeFocused();
-
-    const forward = await tabWalk(page, browserName, '#welcome-modal', 6);
-    expectContained(forward, 'Tab');
-    expect(forward[0]).toEqual({ at: 'welcome-start-btn', inside: true });
-    expect(forward.some(stop => stop.inside && stop.at === 'welcome-start-btn')).toBe(true);
-    expect(forward.some(stop => stop.inside && stop.at.includes('Learn more'))).toBe(true);
-    await learnMore.focus();
-    const backward = await tabWalk(page, browserName, '#welcome-modal', 6, { shift: true });
-    expectContained(backward, 'Shift+Tab');
-    expect(backward[0]).toEqual({ at: 'welcome-start-btn', inside: true });
-
-    await page.keyboard.press('Escape');
-    await expect(modal).toBeHidden();
-    await expect(page.locator('#dataset-name')).toHaveText(
-      'Current UI fixture'
-    );
-
-    // Reopened from a real invoker, closing must hand focus back to it.
-    await openCollapsedPanels(page);
-    const resetCamera = page.locator('#reset-camera-btn');
-    await resetCamera.focus();
-    await page.evaluate(async () => {
-      const { showWelcomeModal } = await import(
-        '/assets/js/app/ui/onboarding/welcome-modal.js'
-      );
-      if (showWelcomeModal() !== true) {
-        throw new Error('Welcome modal did not reopen');
-      }
-    });
-    await expect(modal).toBeVisible();
-    await expect(modal).toBeFocused();
-    await page.keyboard.press('Escape');
-    await expect(modal).toBeHidden();
-    await expect(resetCamera).toBeFocused();
-
-    // Start exploring closes it like Escape: from the keyboard (Enter, then
-    // Space) focus returns to the invoker, and nothing else is opened or
-    // focused; the Sample dataset dropdown is never activated for the user.
+    const logo = page.locator('#start-window-open');
+    const carryOn = modal.locator('.start-carry-on');
     const sessionOpen = await page.locator('#session-section').evaluate(section => section.open);
-    for (const key of ['Enter', 'Space']) {
-      await page.evaluate(async () => {
-        const { showWelcomeModal } = await import(
-          '/assets/js/app/ui/onboarding/welcome-modal.js'
-        );
-        if (showWelcomeModal() !== true) {
-          throw new Error('Welcome modal did not reopen');
-        }
-      });
-      await expect(modal).toBeFocused();
-      await startButton.focus();
-      await page.keyboard.press(key);
+
+    // A modal <dialog>: the page behind is inert, and the focus is on what Enter does.
+    for (const close of ['Escape', 'Enter', 'Space']) {
+      await logo.focus();
+      await page.keyboard.press('Enter');
+      await expectWelcomeShown(page);
+      expect(await modal.evaluate(dialog => dialog.matches(':modal'))).toBe(true);
+      await expect(carryOn).toBeFocused();
+      if (close === 'Escape') {
+        const controls = await modal.locator('button:visible, a[href]:visible').count();
+        expectContained(await tabWalk(page, browserName, '#welcome-modal', controls + 1), 'Tab');
+        expectContained(await tabWalk(page, browserName, '#welcome-modal', controls + 1, { shift: true }), 'Shift+Tab');
+      }
+      await page.keyboard.press(close);
       await expect(modal).toBeHidden();
-      await expect(resetCamera).toBeFocused();
-      await expect(page.locator('#dataset-select')).not.toBeFocused();
+      await expect(logo).toBeFocused();
       expect(await page.locator('#session-section').evaluate(section => section.open)).toBe(sessionOpen);
     }
-
+    await openCollapsedPanels(page);
     expect(productErrors).toEqual([]);
   });
   await test.step('highlight pages provide complete roving-tab keyboard workflows', async () => {
@@ -235,7 +192,7 @@ test('the welcome, the highlight page tabs, the analysis dialog and the licence 
         },
         {
           expectedCursor: 'col-resize',
-          selector: '.analysis-modal-resizer-vertical'
+          selector: '.analysis-modal-resizer-options'
         },
         {
           expectedCursor: 'move',
@@ -548,7 +505,8 @@ test('community profile modal owns focus, requests, timers, and global listeners
     await expect(
       dialog.getByRole('combobox', { name: 'ORCID', exact: true })
     ).toHaveAttribute('aria-describedby', disclosureId);
-    await expect(dialog.getByRole('button', { name: 'Close' })).toBeFocused();
+    // It opens where the person works: at its first field.
+    await expect(dialog.getByRole('combobox', { name: 'Name', exact: true })).toBeFocused();
     if (exit === 'close') {
       await dialog.getByRole('button', { name: 'Close' }).click();
     } else if (exit === 'cancel') {
@@ -1159,6 +1117,9 @@ test('a community panel built beside the page: its profile dialog, a pending lau
       const { initCommunityAnnotationControls } = await import(
         '/assets/js/app/ui/modules/community-annotation-controls.js'
       );
+      // Nothing has the focus, as after a press of the mouse where a button does not take it (Safari on macOS):
+      // the dialog has nowhere to give it back to.
+      document.activeElement.blur();
       const datasetListeners = new Set();
       const container = document.createElement('div');
       container.id = 'annotation-destroy-audit';
@@ -1207,6 +1168,8 @@ test('a community panel built beside the page: its profile dialog, a pending lau
       if (!(overlay instanceof HTMLElement)) {
         throw new Error('Synthetic annotation profile modal did not open');
       }
+      // The keyboard was used last, in the dialog.
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', bubbles: true }));
 
       const markupBeforeDestroy = container.innerHTML;
       const mutations = [];
@@ -1223,7 +1186,7 @@ test('a community panel built beside the page: its profile dialog, a pending lau
       observer.disconnect();
 
       const outcome = {
-        focusRetiredWithOwner: container.contains(document.activeElement),
+        focusOnThePage: document.activeElement === document.body,
         listenersRemaining: datasetListeners.size,
         markupStable: container.innerHTML === markupBeforeDestroy,
         postDestroyMutations: mutations.length,
@@ -1234,7 +1197,7 @@ test('a community panel built beside the page: its profile dialog, a pending lau
     });
 
     expect(result).toEqual({
-      focusRetiredWithOwner: false,
+      focusOnThePage: true,
       listenersRemaining: 0,
       markupStable: true,
       postDestroyMutations: 0,
@@ -1366,7 +1329,7 @@ test('a community panel built beside the page: its profile dialog, a pending lau
       const closeOnFocus = event => {
         if (
           event.target instanceof HTMLButtonElement &&
-          event.target.classList.contains('community-annotation-modal-close')
+          event.target.classList.contains('app-dialog-close')
         ) {
           event.target.click();
           settledAtPress ??= !event.target.isConnected;
@@ -1394,7 +1357,7 @@ test('a community panel built beside the page: its profile dialog, a pending lau
       const destroyOnFocus = event => {
         if (
           event.target instanceof HTMLButtonElement &&
-          event.target.classList.contains('community-annotation-modal-close')
+          event.target.classList.contains('app-dialog-close')
         ) {
           destroyOwner.controls.destroy();
           markupAfterReentrantDestroy = destroyOwner.container.innerHTML;
@@ -1436,7 +1399,7 @@ test('a community panel built beside the page: its profile dialog, a pending lau
         '/assets/js/app/community-annotations/session.js'
       );
       const { openCommunityAnnotationVotingModal } = await import(
-        '/assets/js/app/ui/modules/community-annotation-voting-modal.js'
+        '/assets/js/app/ui/modules/community-annotation/voting-modal.js'
       );
       const session = getCommunityAnnotationSession();
       const openingContext = {
@@ -1655,7 +1618,7 @@ test('the signed-in community panel names its legend, its settings and its GitHu
       .getByRole('button', { name: /^annotated columns/i })
       .click();
     const fieldSelect = manage.locator('.control-block > select.obs-select').first();
-    await expect(fieldSelect).toHaveAccessibleName('Categorical obs');
+    await expect(fieldSelect).toHaveAccessibleName('Categorical fields');
     await fieldSelect.selectOption({ label: 'cell_type' });
     await manage.getByRole('button', { name: 'Add', exact: true }).click();
     expect(await readGlErrorAfterFrames()).toBe(0);
@@ -1673,7 +1636,7 @@ test('the signed-in community panel names its legend, its settings and its GitHu
     ).toHaveAccessibleName('Min annotators');
 
     // Min annotators is bounded only by what the consensus contract carries: an author's 100 is not capped or
-    // clamped, a step up from it is not refused, and input the field cannot mean keeps the count in force.
+    // clamped, a step up from it is not refused, and input the field cannot mean is refused on it and by Apply.
     {
       const minInput = annotationSettings.locator('input[type="number"]');
       const before = await minInput.inputValue();
@@ -1687,11 +1650,17 @@ test('the signed-in community panel names its legend, its settings and its GitHu
       for (const typed of ['2.5', '-1', '1e3']) {
         await minInput.fill(typed);
         await minInput.blur();
-        await expect(minInput, typed).toHaveValue('101');
+        await expect(minInput, typed).toHaveValue(typed);
+        await expect(minInput).toHaveAttribute('aria-invalid', 'true');
       }
-      // Back to the count the rest of this walk reads.
+      const apply = annotationSettings.getByRole('button', { name: 'Apply', exact: true });
+      await apply.click();
+      await expect(minInput).toBeFocused();
+      await expect(minInput).toHaveValue('1e3');
+      // One press of Apply, straight from the field, applies what was typed (back to the count the rest of this walk reads).
       await minInput.fill(before);
-      await minInput.blur();
+      await apply.click();
+      await expect(apply).toBeDisabled();
       await expect(minInput).toHaveValue(before);
     }
 
@@ -1751,7 +1720,7 @@ test('the signed-in community panel names its legend, its settings and its GitHu
         throw new TypeError('Prepared fixture score values must be Float32');
       }
       state.applyContinuousFilter(
-        scoreIndex,
+        score,
         score.values[1],
         score.values[1]
       );
@@ -1786,7 +1755,7 @@ test('the signed-in community panel names its legend, its settings and its GitHu
       if (scoreIndex < 0) {
         throw new Error('Prepared fixture score field is unavailable');
       }
-      state.resetContinuousFilter(scoreIndex);
+      state.resetContinuousFilter(state.getFields()[scoreIndex]);
     });
     await expect(page.locator('#filter-count')).toHaveText(
       'Showing all 120 cells'
@@ -1897,7 +1866,7 @@ test('the signed-in community panel names its legend, its settings and its GitHu
 
     expect(productErrors).toEqual([]);
   });
-  await test.step('the consensus column is built under the Min annotators typed: a count its voters reach agrees, one they do not leaves the category pending, and what the field cannot mean keeps the count in force', async () => {
+  await test.step('the consensus column is built under the Min annotators typed: a count its voters reach agrees, one they do not leaves the category pending, and what the field cannot mean is refused there and builds nothing', async () => {
     const section = page.locator('#community-annotation-section');
     await section.evaluate(element => {
       element.open = true;
@@ -1935,8 +1904,13 @@ test('the signed-in community panel names its legend, its settings and its GitHu
     for (const typed of ['2.5', '-1']) {
       await minInput.fill(typed);
       await minInput.blur();
-      await expect(minInput, typed).toHaveValue('1');
+      await expect(minInput, typed).toHaveValue(typed);
+      await expect(minInput).toHaveAttribute('aria-invalid', 'true');
     }
+    // Refused, it holds the button that would build with it.
+    await build.click();
+    await expect(minInput).toBeFocused();
+    await expect(minInput).toHaveValue('-1');
     await minInput.fill('100');
     await minInput.blur();
     await expect(minInput).toHaveValue('100');

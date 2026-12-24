@@ -75,7 +75,7 @@ test('every engine rejects gzip inputs that are not one well-formed member', asy
         await gzipDecompress(decode(base64), { maxOutputBytes, signal: null });
         results[name] = 'accepted';
       } catch (error) {
-        results[name] = { message: String(error?.message ?? error) };
+        results[name] = { code: error?.code ?? String(error) };
       }
     }
     return results;
@@ -88,9 +88,7 @@ test('every engine rejects gzip inputs that are not one well-formed member', asy
   expect(outcome.good).toBe(input.byteLength);
   for (const name of Object.keys(cases)) {
     expect(outcome[name], name).not.toBe('accepted');
-    expect(outcome[name].message, name).toMatch(
-      /not exactly one well-formed member|Decompressed data (exceeds limit|produced)/,
-    );
+    expect(['gzip-member', 'gzip-output-over', 'gzip-output-short'], name).toContain(outcome[name].code);
   }
-  expect(outcome.forgedIsizeBomb.message).toMatch(/Decompressed data exceeds limit/);
+  expect(outcome.forgedIsizeBomb.code).toBe('gzip-output-over');
 });

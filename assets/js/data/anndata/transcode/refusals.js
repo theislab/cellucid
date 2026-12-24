@@ -21,3 +21,22 @@ export class RObjectRefusal extends LayoutRefusal {
     this.slot = slot;
   }
 }
+
+/**
+ * A part of an object that stands beside the one it is shown by (another
+ * assay of a Seurat object, an alternative experiment): `read()`, or null
+ * where it is refused. What it wrote in the opening's notes says why it was
+ * not read, and the rest opens without it.
+ *
+ * @template T
+ * @param {() => Promise<T>} read
+ * @returns {Promise<T|null>}
+ */
+export async function orLeftOut(read) {
+  try {
+    return await read();
+  } catch (error) {
+    if (error instanceof RObjectRefusal) return null;
+    throw error;
+  }
+}

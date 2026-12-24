@@ -10,6 +10,7 @@
  * @module data/anndata/uns
  */
 
+import { isCancellation } from '../../utils/abort.js';
 import { setOwnDataProperty } from '../../utils/exact-record.js';
 import { isGroup } from '../../formats/store.js';
 import { child, encodingType, textArrayOf, valueKind } from './elements.js';
@@ -40,34 +41,57 @@ const CELLUCID_UNREAD_KEYS = Object.freeze(['history_applied', 'gene_sets', 'pul
  */
 async function describeStoredOutlierQuantiles(node, readOptions) {
   const label = "uns['cellucid']['outlierQuantiles']";
-  if (!isGroup(node)) throw unsCellucidError(`${label} must be a mapping`);
+  if (!isGroup(node)) throw unsCellucidError('uns-cellucid-outliers', `${label} must be a mapping`);
   const scalar = async key => (node.has(key) ? readUnsTree(node.get(key), `${label}['${key}']`, readOptions) : undefined);
   const [latentKey, minPoints] = await Promise.all([scalar('latentKey'), scalar('minPoints')]);
   const description = { latentKey, minPoints, fields: {} };
   for (const key of node.keys()) {
     if (key !== 'latentKey' && key !== 'minPoints' && key !== 'fields') description[key] = null;
   }
-  if (node.has('fields')) {
-    const fields = node.get('fields');
-    if (!isGroup(fields)) throw unsCellucidError(`${label}['fields'] must be a mapping`);
-    for (const key of fields.keys()) {
-      const array = fields.get(key);
-      description.fields[key] = array?.kind === 'array'
-        ? { shape: [...array.shape], dtype: valueKind(array) === 'float' ? `float${8 * (array.dtype?.bytes ?? 0)}` : valueKind(array) }
-        : { shape: null, dtype: 'group' };
-    }
-  } else {
-    description.fields = undefined;
-  }
+  description.fields = describeOutlierFields(node, label);
   return description;
+}
+
+/**
+ * The shape and dtype of each field's stored outlier quantiles, from their
+ * metadata (undefined when `fields` is absent). A subsample's view gathers
+ * them to its open cells (`views/cell-subset.js`), so each opening of other
+ * cells describes them again.
+ */
+function describeOutlierFields(node, label) {
+  if (!node.has('fields')) return undefined;
+  const fields = node.get('fields');
+  if (!isGroup(fields)) throw unsCellucidError('uns-cellucid-outliers-fields', `${label}['fields'] must be a mapping`);
+  const described = {};
+  for (const key of fields.keys()) {
+    const array = fields.get(key);
+    described[key] = array?.kind === 'array'
+      ? { shape: [...array.shape], dtype: valueKind(array) === 'float' ? `float${8 * (array.dtype?.bytes ?? 0)}` : valueKind(array) }
+      : { shape: null, dtype: 'group' };
+  }
+  return described;
 }
 
 /**
  * `uns['cellucid']` as plain JSON values, its stored outlier quantiles
  * described (what opening checks; a copy checks the record it writes
  * against it, `write/changes.js`).
+ *
+ * `carried`: the record an earlier opening of the same store's bytes read
+ * (`AnnDataReader.open`'s `carry`). Its values are taken as they are and only
+ * the stored quantiles' fields, which are the open cells', are described
+ * again: a growth step reads none of the store's scalars a second time, which
+ * over a web host went back to the network whenever the page, busy drawing
+ * the step before, did not answer the worker's lookup within a round trip.
  */
-export async function readUnsCellucid(node, readOptions) {
+export async function readUnsCellucid(node, readOptions, carried = null) {
+  if (carried !== null) {
+    if (carried.outlierQuantiles === undefined || !isGroup(node) || !node.has('outlierQuantiles')) return carried;
+    const label = "uns['cellucid']['outlierQuantiles']";
+    const outliers = node.get('outlierQuantiles');
+    if (!isGroup(outliers)) throw unsCellucidError('uns-cellucid-outliers', `${label} must be a mapping`);
+    return { ...carried, outlierQuantiles: { ...carried.outlierQuantiles, fields: describeOutlierFields(outliers, label) } };
+  }
   const [cellucid, outliers] = await Promise.all([
     readUnsTree(node, "uns['cellucid']", readOptions, CELLUCID_UNREAD_KEYS),
     isGroup(node) && node.has('outlierQuantiles')
@@ -126,12 +150,13 @@ export async function launchExpressionOf(root, readOptions) {
  * the file and shown as it is (`explained`, which survives the worker's error
  * serialization).
  */
-function unsCellucidError(message) {
+function unsCellucidError(code, message) {
   const error = new TypeError(
     `${message}. uns['cellucid'] is what a file says about itself for Cellucid; ` +
     'write it again with cellucid.prepare() in Python or cellucid_prepare() in R, or remove it.'
   );
-  error.code = 'INVALID_FORMAT';
+  error.code = code;
+  error.kind = 'INVALID_FORMAT';
   error.details = { explained: true };
   return error;
 }
@@ -142,11 +167,11 @@ function unsScalar(value, kind, label) {
   if (kind === 'string') return value;
   if (typeof value === 'bigint') {
     const number = Number(value);
-    if (!Number.isSafeInteger(number)) throw unsCellucidError(`${label} is an integer beyond 2^53`);
+    if (!Number.isSafeInteger(number)) throw unsCellucidError('uns-cellucid-integer-unsafe', `${label} is an integer beyond 2^53`);
     return number;
   }
   if (typeof value === 'number') return value;
-  throw unsCellucidError(`${label} must hold text, numbers or booleans`);
+  throw unsCellucidError('uns-cellucid-value-type', `${label} must hold text, numbers or booleans`);
 }
 
 /**
@@ -166,7 +191,7 @@ async function readUnsTree(node, label, readOptions, unread = []) {
   if (isGroup(node)) {
     const declared = encodingType(node);
     if (declared !== '' && declared !== 'dict') {
-      throw unsCellucidError(`${label} is stored as '${declared}'; it must be a mapping (a dict), a list or a single value`);
+      throw unsCellucidError('uns-cellucid-encoding', `${label} is stored as '${declared}'; it must be a mapping (a dict), a list or a single value`);
     }
     const keys = node.keys().filter(key => !unread.includes(key));
     const values = await Promise.all(keys.map(key => readUnsTree(node.get(key), `${label}['${key}']`, readOptions)));
@@ -176,13 +201,13 @@ async function readUnsTree(node, label, readOptions, unread = []) {
     keys.forEach((key, index) => { setOwnDataProperty(object, key, values[index]); });
     return object;
   }
-  if (node?.kind !== 'array') throw unsCellucidError(`${label} must be a mapping, a list or a single value`);
+  if (node?.kind !== 'array') throw unsCellucidError('uns-cellucid-element', `${label} must be a mapping, a list or a single value`);
   const kind = valueKind(node);
   if (kind === 'unknown') {
-    throw unsCellucidError(`${label} must hold text, numbers or booleans`);
+    throw unsCellucidError('uns-cellucid-value-type', `${label} must hold text, numbers or booleans`);
   }
   if (node.shape.length > 1) {
-    throw unsCellucidError(`${label} is a ${node.shape.length}-dimensional array; it must be a list or a single value`);
+    throw unsCellucidError('uns-cellucid-dimensions', `${label} is a ${node.shape.length}-dimensional array; it must be a list or a single value`);
   }
   const value = await node.read(undefined, readOptions);
   if (node.shape.length === 0) return unsScalar(value, kind, label);
@@ -204,18 +229,35 @@ export async function readUnsTitle(root, readOptions) {
     if (typeof value !== 'string') value = value?.[0];
   } catch (error) {
     // A title only names the dataset: one that cannot be read is no title,
-    // and never stops the file from opening.
-    console.warn(`[AnnDataReader] uns['title'] could not be read; the file name is used instead (${error?.message ?? error})`);
+    // and never stops the file from opening. One whose read was stopped (its
+    // store closed, its opening stopped) is no title either, and no failure.
+    if (!isCancellation(error)) console.warn(`[AnnDataReader] uns['title'] could not be read; the file name is used instead (${error?.message ?? error})`);
     return null;
   }
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
 }
 
 /**
- * The colors Scanpy keeps for one categorical obs field,
- * `uns['<key>_colors']` (one color per category, in category order, as
- * `sc.pl.*` writes them; a MuData modality's column `<modality>:<column>`
- * its modality's `uns['<column>_colors']`), as the stored text; null when the
+ * Where the colors Scanpy keeps for one obs field are: `uns['<key>_colors']`,
+ * of a modality's column (`<modality>:<column>`, `views/mudata.js`) in that
+ * modality's own `uns`, where Scanpy run on the modality writes them, else in
+ * the root's under the name the cells present it; null when there are none.
+ *
+ * @param {Object} root
+ * @param {string} key
+ * @returns {Object|null}
+ */
+export function obsFieldColorsNode(root, key) {
+  const mod = child(root, 'mod');
+  const own = ownRef({ slot: 'obs', key }, isGroup(mod) ? mod.keys().map(String) : null);
+  const named = child(child(root, 'uns'), `${key}_colors`);
+  return own.modality === null ? named : child(child(child(mod, own.modality), 'uns'), `${own.key}_colors`) ?? named;
+}
+
+/**
+ * The colors Scanpy keeps for one categorical obs field
+ * (`obsFieldColorsNode`: one color per category, in category order, as
+ * `sc.pl.*` writes them), as the stored text; null when the
  * file has none.
  * Which entries are colors, and whether there are enough of them, is the
  * page's to judge (`scanpyCategoryPalette`). A palette that cannot be read
@@ -233,14 +275,7 @@ export async function readUnsTitle(root, readOptions) {
  * @returns {Promise<string[]|null>}
  */
 export async function readObsFieldColors(root, key, readOptions, at = null) {
-  // A modality's column pulled to the cells (`<modality>:<column>`,
-  // `views/mudata.js`) keeps its colors in that modality's own `uns`, where
-  // Scanpy run on the modality writes them.
-  const mod = child(root, 'mod');
-  const own = ownRef({ slot: 'obs', key }, isGroup(mod) ? mod.keys().map(String) : null);
-  const node = own.modality !== null
-    ? child(child(child(mod, own.modality), 'uns'), `${own.key}_colors`) ?? child(child(root, 'uns'), `${key}_colors`)
-    : child(child(root, 'uns'), `${key}_colors`);
+  const node = obsFieldColorsNode(root, key);
   try {
     // A nullable one is a group, its arrays known once it is loaded.
     if (encodingType(node) === 'nullable-string-array') await node.load([''], readOptions);
@@ -250,7 +285,7 @@ export async function readObsFieldColors(root, key, readOptions, at = null) {
     return colors.map(color => color ?? '');
   } catch (error) {
     if (readOptions.signal?.aborted) throw error;
-    console.warn(`[AnnDataReader] uns['${key}_colors'] could not be read; '${key}' is shown in Cellucid's colors (${error?.message ?? error})`);
+    if (!isCancellation(error)) console.warn(`[AnnDataReader] uns['${key}_colors'] could not be read; '${key}' is shown in Cellucid's colors (${error?.message ?? error})`);
     return null;
   }
 }

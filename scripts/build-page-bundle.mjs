@@ -1,10 +1,11 @@
 // The page bundle: the app's module graph (`assets/js/app/main.js` and every
 // module it imports, statically or on demand) built into a few files for a
-// deployed site.
+// deployed site and the Python and R packages' viewers.
 //
-// A page served from this machine runs its sources, as they are on disk: the
-// import map in index.html names each module's bytes (`?v=`), and nothing is
-// built while developing. A deployed site asked for those sources would need
+// A page a server of the working tree serves runs its sources, as they are on
+// disk (`scripts/lib/working-tree-page.mjs` marks it): the import map in
+// index.html names each module's bytes (`?v=`), and nothing is built while
+// developing. A deployed site asked for those sources would need
 // one request per module, found in waves (the browser discovers a module's
 // imports only once it has it, so a graph of hundreds of modules is many waves
 // deep), with every comment shipped. So the generator also builds the graph
@@ -34,7 +35,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, unlink } from 'node:fs/promises';
 import { join, posix, resolve } from 'node:path';
 
-import { SHIPPED_MODULE_ROOTS, WORKER_SCRIPTS_PATH } from './build-worker-bundles.mjs';
+import { SHIPPED_MODULE_ROOTS, WORKER_SCRIPTS_PATH, codeOf } from './build-worker-bundles.mjs';
 
 export const PAGE_DIR = 'assets/page';
 export const PAGE_ENTRY = 'assets/js/app/main.js';
@@ -102,11 +103,11 @@ export async function buildPageBundle({ rootDir, externalBytes = new Map() }) {
     externals.set(resolve(exactRoot, ...path.split('/')), externalSpecifier(path, versionOf(bytes)));
     for (const imported of externalImports(path, bytes.toString('utf8'))) {
       if (!PAGE_EXTERNALS.includes(imported)) {
-        throw new Error(
+        throw Object.assign(new Error(
           `${path} is imported at its own address (PAGE_EXTERNALS) and imports ${imported}, `
             + 'which a deployed page would then ask for from the sources beside its copy in the bundle: '
             + 'an external imports only other externals (add it to PAGE_EXTERNALS, or import nothing).'
-        );
+        ), { code: 'page-external-imports' });
       }
     }
   }
@@ -145,26 +146,26 @@ export async function buildPageBundle({ rootDir, externalBytes = new Map() }) {
       [...result.errors, ...result.warnings],
       { kind: 'warning' }
     );
-    throw new Error(`Bundling ${PAGE_ENTRY} reported:\n${messages.join('\n')}`);
+    throw Object.assign(new Error(`Bundling ${PAGE_ENTRY} reported:\n${messages.join('\n')}`), { code: 'page-bundle-messages' });
   }
   const inputs = Object.keys(result.metafile.inputs).sort();
   for (const input of inputs) {
     if (!SHIPPED_MODULE_ROOTS.some(root => input.startsWith(root))) {
-      throw new Error(`${PAGE_ENTRY} imports ${input}, which is not shipped under ${SHIPPED_MODULE_ROOTS.join(' or ')}.`);
+      throw Object.assign(new Error(`${PAGE_ENTRY} imports ${input}, which is not shipped under ${SHIPPED_MODULE_ROOTS.join(' or ')}.`), { code: 'page-input-not-shipped' });
     }
     const text = await readFile(join(exactRoot, ...input.split('/')), 'utf8');
     if (/\bimport\.meta\b/.test(codeOf(text))) {
-      throw new Error(
+      throw Object.assign(new Error(
         `${input} reads import.meta, which in the page bundle names the bundle: `
           + 'resolve files through assets/js/app/asset-url.js, or add the module to PAGE_EXTERNALS.'
-      );
+      ), { code: 'page-input-import-meta' });
     }
   }
   const files = new Map();
   for (const file of result.outputFiles) {
     const path = posix.relative(exactRoot.split('\\').join('/'), file.path.split('\\').join('/'));
     if (!PAGE_BUNDLE_FILE.test(posix.basename(path)) || posix.dirname(path) !== PAGE_DIR) {
-      throw new Error(`The page bundle wrote ${path}, which is not a page bundle file name.`);
+      throw Object.assign(new Error(`The page bundle wrote ${path}, which is not a page bundle file name.`), { code: 'page-bundle-file-name' });
     }
     files.set(path, Buffer.from(file.contents));
   }
@@ -202,14 +203,6 @@ export function externalImports(path, text) {
     found.push(posix.normalize(posix.join(posix.dirname(path), specifier.split('?')[0])));
   }
   return found;
-}
-
-/** The code of a module with its comments and string contents blanked. */
-function codeOf(text) {
-  return text
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/(^|[^:\\])\/\/.*$/gm, '$1')
-    .replace(/'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`/g, "''");
 }
 
 async function pageFilesOnDisk(rootDir) {

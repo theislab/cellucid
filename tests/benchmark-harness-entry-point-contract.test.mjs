@@ -14,16 +14,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import * as harness from '../assets/js/app/ui/modules/benchmark/index.js';
-import {
-  PerformanceTracker as LivePerformanceTracker,
-} from '../assets/js/app/ui/modules/benchmark/performance-tracker.js';
-import {
-  PerformanceTracker as PublicPerformanceTracker,
-} from '../assets/js/dev/benchmark.js';
+import { PerformanceTracker } from '../assets/js/app/ui/modules/benchmark/performance-tracker.js';
 
-test('the live tracker is the stable public PerformanceTracker', () => {
-  assert.strictEqual(PublicPerformanceTracker, LivePerformanceTracker);
-  const tracker = new LivePerformanceTracker({ warmupFrames: 0 });
+test('the live tracker records frames, pauses and resumes', () => {
+  const tracker = new PerformanceTracker({ warmupFrames: 0 });
   assert.equal(typeof tracker.recordFrame, 'function');
   assert.equal(typeof tracker.pause, 'function');
   assert.equal(typeof tracker.resume, 'function');
@@ -36,11 +30,11 @@ test('the published module is the one the harness is created from', () => {
   // context rather than to a detached one.
   assert.throws(
     () => harness.createBenchmarkHarness({ viewer: {}, canvas: null }),
-    /requires the viewer canvas/
+    { code: 'benchmark-canvas' }
   );
   assert.throws(
     () => harness.createBenchmarkHarness(null),
-    /must be one plain object/
+    { code: 'benchmark-options' }
   );
 
   for (const name of [

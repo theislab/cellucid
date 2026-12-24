@@ -232,7 +232,7 @@ test('velocity spawns exactly from the cells whose transparency is 1', () => {
       5,
       null
     ),
-    /one Uint8 transparency value per cell/
+    { code: 'velocity-transparency' }
   );
   const build = overlay._createSpawnTableBuild(
     transparency,

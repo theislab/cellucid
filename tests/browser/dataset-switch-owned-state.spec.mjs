@@ -17,6 +17,7 @@ import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
+import { waitForDatasetReady } from './helpers/dataset-ready.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
@@ -35,9 +36,10 @@ function collectBrowserErrors(page) {
   return errors;
 }
 
+/** Open `file` over the dataset shown, until its opening has ended: its cells stand before its first coloring is read. */
 async function openFile(page, file, cells) {
   await chooseFiles(page.locator('#user-data-file-input'), file);
-  await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount)).toBe(cells);
+  await waitForDatasetReady(page, cells);
 }
 
 async function openLarger(page) {

@@ -225,20 +225,20 @@ test("the movement is each iteration's mean step over the layout's root mean squ
   assert.equal(last.summary.movement, last.outputs.movement[11]);
 });
 
-test('what is no layout is refused, by name', () => {
+test('what is no layout is refused, each by its rule', () => {
   const graph = { indptr: Int32Array.of(0, 0), indices: new Int32Array(0), data: new Float32Array(0) };
   const start = Float32Array.of(1, 2);
-  for (const [settings, words] of [
-    [{ dim: 4 }, /2 or 3 dimensions/],
-    [{ iterations: 0 }, /iterations is 0/],
-    [{ scaling: 0 }, /scaling is 0/],
-    [{ gravity: -1 }, /gravity is -1/],
-    [{ tolerance: Infinity }, /tolerance is Infinity/],
-    [{ theta: NaN }, /theta is NaN/],
-    [{ levels: 17 }, /levels is 17/],
-    [{ leafPoints: 0 }, /leafPoints is 0/],
+  for (const [settings, code] of [
+    [{ dim: 4 }, 'forceatlas2-dimensions'],
+    [{ iterations: 0 }, 'forceatlas2-iterations'],
+    [{ scaling: 0 }, 'forceatlas2-scaling'],
+    [{ gravity: -1 }, 'forceatlas2-gravity'],
+    [{ tolerance: Infinity }, 'forceatlas2-tolerance'],
+    [{ theta: NaN }, 'forceatlas2-theta'],
+    [{ levels: 17 }, 'space-tree-levels'],
+    [{ leafPoints: 0 }, 'space-tree-leaf-points'],
   ]) {
-    assert.throws(() => layout(start, graph, { iterations: 1, ...settings }), error => /Program 'forceatlas2'/.test(error.message) && words.test(error.message), JSON.stringify(settings));
+    assert.throws(() => layout(start, graph, { iterations: 1, ...settings }), { code }, JSON.stringify(settings));
   }
-  assert.throws(() => layout(Float32Array.of(1, 2, 3), graph, { iterations: 1 }), /the start holds 3 values, not 2 for each of the graph's 1 vertex/);
+  assert.throws(() => layout(Float32Array.of(1, 2, 3), graph, { iterations: 1 }), { code: 'forceatlas2-start-length' });
 });

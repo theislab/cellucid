@@ -34,6 +34,8 @@ import {
   validateUserProperties,
 } from '../assets/js/analytics/schema.js';
 import { ANALYSIS_MODES } from '../assets/js/app/analysis/options/analysis-modes.js';
+import { ContractError, InternalError } from '../assets/js/utils/errors.js';
+import { DataSourceError } from '../assets/js/data/data-source.js';
 import { DATA_LOAD_METHODS } from '../assets/js/app/data-load-methods.js';
 import { runHeadScript } from './helpers/head-script.mjs';
 
@@ -138,28 +140,28 @@ test('no string parameter accepts a path, an email, a URL or free text', () => {
   }
   for (const name of Object.keys(USER_PROPERTIES)) {
     for (const value of PII_SHAPED) {
-      assert.throws(() => validateUserProperties({ [name]: value }));
+      assert.throws(() => validateUserProperties({ [name]: value }), { code: 'analytics-value-not-listed' });
     }
   }
 });
 
 test('the validator refuses undeclared, reserved and malformed payloads whole', () => {
   const cases = [
-    ['ui_button_click', { control_id: 'session:save' }],
-    ['session_start', {}],
-    ['google_event', {}],
-    ['data_load', { load_method: 'dataset-dropdown' }],
-    ['feature_used', { feature: 'analysis' }],
-    ['feature_used', { feature: 'analysis', variant: 'quick' }],
-    ['feature_used', { feature: 'figure_export', variant: 'png' }],
-    ['feature_used', { feature: 'benchmark', dataset_name: 'x' }],
-    ['web_vital', { metric_name: 'FID', metric_value: 1, navigation_type: 'navigate' }],
-    ['web_vital', { metric_name: 'LCP', metric_value: Number.NaN, navigation_type: 'navigate' }],
-    ['app_ready', { startup_ms: 1.5, startup_bucket: '<1s', has_dataset: 0 }],
-    ['app_ready', { startup_ms: 1, startup_bucket: '<1s', has_dataset: 2 }],
+    ['analytics-event-undeclared', 'ui_button_click', { control_id: 'session:save' }],
+    ['analytics-event-reserved', 'session_start', {}],
+    ['analytics-name-form', 'google_event', {}],
+    ['analytics-param-missing', 'data_load', { load_method: 'dataset-dropdown' }],
+    ['analytics-variant-missing', 'feature_used', { feature: 'analysis' }],
+    ['analytics-variant-undeclared', 'feature_used', { feature: 'analysis', variant: 'quick' }],
+    ['analytics-variant-undeclared', 'feature_used', { feature: 'figure_export', variant: 'png' }],
+    ['analytics-param-undeclared', 'feature_used', { feature: 'benchmark', dataset_name: 'x' }],
+    ['analytics-value-not-listed', 'web_vital', { metric_name: 'FID', metric_value: 1, navigation_type: 'navigate' }],
+    ['analytics-value-number', 'web_vital', { metric_name: 'LCP', metric_value: Number.NaN, navigation_type: 'navigate' }],
+    ['analytics-value-integer', 'app_ready', { startup_ms: 1.5, startup_bucket: '<1s', has_dataset: 0 }],
+    ['analytics-value-integer', 'app_ready', { startup_ms: 1, startup_bucket: '<1s', has_dataset: 2 }],
   ];
-  for (const [name, params] of cases) {
-    assert.throws(() => validateEvent(name, params), { name: 'AnalyticsSchemaError' }, name);
+  for (const [code, name, params] of cases) {
+    assert.throws(() => validateEvent(name, params), { name: 'AnalyticsSchemaError', code }, name);
   }
   assert.deepEqual(
     validateEvent('feature_used', { feature: 'benchmark', variant: undefined }),
@@ -197,6 +199,20 @@ test('descriptors map raw measurements onto declared enums', () => {
     describeError(Object.assign(new TypeError('/Users/alice'), { code: 'X' })),
     { error_code: 'other', error_name: 'TypeError', http_status: undefined }
   );
+  // The checks of the code's own contracts and its broken invariants are counted by their own
+  // names, not as `other`; a contract's rule code has no kind, so it is published as `other`.
+  assert.deepEqual(
+    describeError(new ContractError('record-keys', 'a record with an extra key')),
+    { error_code: 'other', error_name: 'ContractError', http_status: undefined }
+  );
+  assert.equal(describeError(new InternalError('gpu-transform-feedback-creation', 'VelocityOverlay could not allocate')).error_name, 'InternalError');
+  // A data source failure is published by the kind of the rule it broke, or `none` for one of no kind.
+  assert.deepEqual(describeError(new DataSourceError('/Users/alice is offline', 'host-offline', 'link')), {
+    error_code: 'NETWORK_ERROR',
+    error_name: 'DataSourceError',
+    http_status: undefined,
+  });
+  assert.equal(describeError(new DataSourceError('Failed to open /Users/alice', 'link-open-failed', 'link')).error_code, 'none');
   assert.deepEqual(describeError('a thrown string'), {
     error_code: 'none',
     error_name: 'other',
@@ -353,6 +369,8 @@ test('every control analytics counts is one the page or a module of the app make
     ...Object.keys(ANNOTATION_ACTIONS).filter(value => !made.action(value)).map(value => `data-community-annotation-action ${value}`),
   ];
   assert.deepEqual(missing, []);
+  // And the other way for the analyses, which are counted one by one.
+  assert.deepEqual(ANALYSIS_MODES.filter(({ id }) => CLICK_CONTROLS[`analysis-header-${id}`] === undefined).map(({ id }) => id), [], 'an analysis nobody would see used');
 });
 
 test('the code-load watch reports one schema-valid failure, only on production', async () => {

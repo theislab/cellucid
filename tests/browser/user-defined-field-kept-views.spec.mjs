@@ -29,6 +29,7 @@ import { serveSyntheticCatalog } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
+import { expectMapOf, showDimension as showDimensionOf, showMap } from './helpers/shown-map.mjs';
 
 const ROOT = appUrl('/tests/browser/fixtures/generated-user-defined-kept-views/');
 const DATASET_ID = 'user-defined-kept-views';
@@ -88,7 +89,8 @@ async function openWithKeptView(page) {
   await dismissWelcome(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-cells')).toHaveText(String(CELL_COUNT));
-  await expect(page.locator('#view-representation-select option:checked')).toHaveText(/ · 3D$/);
+  await showMap(page, 3);
+  await expectMapOf(page, 3);
 
   // The entry point the Category Builder's Create button calls.
   await page.evaluate(({ fieldKey, selections, uncoveredLabel }) => {
@@ -117,14 +119,11 @@ async function openWithKeptView(page) {
   await expect(page.locator('.split-badge')).toHaveCount(2);
   const keptId = await page.evaluate(() => window._cellucidState.activeViewId);
   expect(keptId).not.toBe('live');
-  await showLabels(page);
+  // The kept view shows the centroids and the names its source shows.
+  await expect(page.locator('#toggle-centroid-points')).toBeChecked();
+  await expect(page.locator('#toggle-centroid-labels')).toBeChecked();
+  await expect(page.locator(`.centroid-label[data-view-id="${keptId}"]`).first()).toBeAttached();
   return keptId;
-}
-
-/** Show the selected view's centroids and their labels. */
-async function showLabels(page) {
-  await page.locator('#toggle-centroid-points').check();
-  await page.locator('#toggle-centroid-labels').check();
 }
 
 async function selectView(page, number) {
@@ -139,10 +138,7 @@ async function selectView(page, number) {
  * fails here with what it said: an error notification, or a page error.
  */
 async function showDimension(page, errors, viewId, dimension) {
-  const option = page
-    .locator(`#view-representation-select optgroup[label="${dimension}D"] option`)
-    .first();
-  await page.locator('#view-representation-select').selectOption(await option.getAttribute('value'));
+  await showDimensionOf(page, dimension);
   const refusals = page.locator('#notification-center .notification-error .notification-message');
   await expect.poll(async () => {
     const refused = await refusals.allTextContents();
@@ -263,9 +259,10 @@ test('a category deleted through the legend of a kept view, then one renamed the
   const keptId = await openWithKeptView(page);
 
   await test.step('a category deleted in a kept view leaves the live view coherent', async () => {
-    // The legend's delete button, in the kept view.
+    // The legend's delete button, in the kept view: shown with the pointer over its row.
+    await legendRow(page, 'middle').hover();
     await legendRow(page, 'middle').locator('.legend-delete-btn').click();
-    await expect(page.locator('.confirm-dialog-title')).toHaveText('Delete category label');
+    await expect(page.locator('.confirm-dialog h2')).toHaveText('Delete category label');
     await page.locator('.confirm-dialog-confirm').click();
     await expect(legendRow(page, 'middle')).toHaveCount(0);
 

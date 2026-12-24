@@ -20,7 +20,7 @@ import test from 'node:test';
 import { DataState } from '../assets/js/app/state/core/data-state.js';
 import { createMappingLayoutProvider } from '../assets/js/app/state/managers/mapping-manager.js';
 import { AnnDataFileSource } from '../assets/js/data/anndata-file-source.js';
-import { createVarFieldLoader, loadDatasetGeneration, loadMappingCandidates, varLoaderMappingOf } from '../assets/js/data/data-loaders.js';
+import { createVarFieldLoader, loadDatasetGeneration, loadMappingCandidates } from '../assets/js/data/data-loaders.js';
 import { getDataSourceManager } from '../assets/js/data/data-source-manager.js';
 import { DimensionManager } from '../assets/js/data/dimension-manager.js';
 import { MAPPING_CANDIDATES_ROUTE, resolveAnnDataMapping } from '../assets/js/data/dataset-mapping.js';
@@ -28,6 +28,7 @@ import { getReadActivityLog } from '../assets/js/data/read-activity-log.js';
 import { recordReadActivities } from './helpers/read-activities.mjs';
 import { beginCellsChange, cellWorkRunning, cellWorkSettled } from '../assets/js/data/open-cells-work.js';
 import { settle } from './helpers/virtual-time.mjs';
+import { cancelled } from '../assets/js/utils/abort.js';
 
 const FIXTURES = new URL('./fixtures/gene-read/', import.meta.url);
 const EXPECTED = JSON.parse(readFileSync(new URL('cellxgene-shaped.expected.json', FIXTURES), 'utf8'));
@@ -96,7 +97,7 @@ function publish({ generation, candidates, mapping }) {
   state.setDimensionManager(dimensionManager);
   state.initVarData({ fields: [] });
   // The genes' loader as the app publishes it (`app/dataset/publication.js`): no gene name read.
-  state.setVarFieldLoader(createVarFieldLoader(`${BASE}var`, { pointCount: cells, mapping: varLoaderMappingOf(mapping) }));
+  state.setVarFieldLoader(createVarFieldLoader(`${BASE}var`, { pointCount: cells, highlyVariable: mapping.highlyVariable }));
   state.beginGeneListing(generation.identity.stats.n_genes > 0);
   state._resetViewContexts();
   state.publishDatasetMapping({ mapping, candidates, origin: 'default' });
@@ -105,14 +106,16 @@ function publish({ generation, candidates, mapping }) {
     createVectorFieldManager: () => { throw new Error('not exercised'); },
     getConnectivityGraph: () => ({ summary: null, url: null, edges: null }),
     replaceConnectivityGraph: () => { throw new Error('not exercised'); },
-    resetGeneAnalysis: () => { analysisResets += 1; },
+    resetGeneAnalysis: () => { analysisResets += 1; return analysesUnmade; },
   });
   let analysisResets = 0;
+  /** What the analyses' reset resolves with: held open by a test, a change of the genes ends after it. @type {Promise<void>} */
+  let analysesUnmade = Promise.resolve();
   const events = [];
   for (const name of ['mapping:changed', 'genes:listed', 'mapping:choices-changed']) {
     state.on(name, payload => events.push([name, payload]));
   }
-  return { state, events, analysisResets: () => analysisResets };
+  return { state, events, analysisResets: () => analysisResets, holdAnalyses: until => { analysesUnmade = until; } };
 }
 
 test('the first view reads no gene name: opening, the identity and the generation', async t => {
@@ -158,7 +161,7 @@ test('choosing a var column as gene names in Data mapping names the genes by it,
   await openActive(t);
   const { state } = publish(await stageFirstView());
   await state.listPublishedGenes();
-  assert.equal(await state.applyDataMapping({ ...state.getDataMapping(), geneNames: 'column:feature_name' }, { origin: 'user' }), true);
+  assert.equal((await state.applyDataMapping({ ...state.getDataMapping(), geneNames: 'column:feature_name' }, { origin: 'user' })).changed, true);
   assert.equal(state.getDataMapping().geneNames, 'column:feature_name');
   assert.deepEqual(state.varData.fields.map(field => field.key), EXPECTED.symbols);
   assert.deepEqual(state.varData.geneNames.ids, EXPECTED.ids);
@@ -168,9 +171,30 @@ test('choosing a var column as gene names in Data mapping names the genes by it,
   assert.deepEqual(opened.fields.map(field => field.key), EXPECTED.symbols);
 });
 
-test('the analyses are reset when the genes change; a change of the highly variable genes alone keeps the gene list, its values and the var axis, and its loader marks the new column', async t => {
+test('a name no gene shown has is found in the text column that holds it, read when asked, and naming by it lists the gene', async t => {
   await openActive(t);
-  const { state, analysisResets } = publish(await stageFirstView());
+  const { state } = publish(await stageFirstView());
+  await state.listPublishedGenes();
+  const signal = new AbortController().signal;
+  // A symbol of a file named by identifiers, in any case.
+  assert.deepEqual(await state.findGeneNamesChoice(['cd3e'], { signal }), { value: 'column:feature_name', label: 'feature_name', names: ['cd3e'] });
+  assert.deepEqual(nameReads(), ['gene names of var', "gene names from var['feature_name']"], 'no column after the one that holds it');
+  // Of a list, the names it holds; read once, it is not read again.
+  assert.deepEqual((await state.findGeneNamesChoice(['CD3E', 'NOTAGENE', 'LYZ'], { signal })).names, ['CD3E', 'LYZ']);
+  assert.equal(nameReads().filter(label => label.includes('feature_name')).length, 1);
+  // What a column says of many genes names none of them, and what no column holds is nowhere.
+  assert.equal(await state.findGeneNamesChoice(['protein_coding'], { signal }), null);
+  assert.equal(await state.findGeneNamesChoice(['NOTAGENE'], { signal }), null);
+  // Named by the column, the identifiers are in the index, whatever their version.
+  await state.applyDataMapping({ ...state.getDataMapping(), geneNames: 'column:feature_name' }, { origin: 'user' });
+  assert.ok(state.varData.fields.some(field => field.key === 'CD3E'));
+  const id = `${EXPECTED.ids[EXPECTED.symbols.indexOf('CD3E')]}.7`;
+  assert.deepEqual(await state.findGeneNamesChoice([id], { signal }), { value: 'index', label: 'var index', names: [id] });
+});
+
+test('the analyses are reset when the genes change; a change of the highly variable genes or of how the matrices are read keeps the gene list, its values and the var axis, and a loader marks the new column', async t => {
+  await openActive(t);
+  const { state, analysisResets, holdAnalyses } = publish(await stageFirstView());
   await state.listPublishedGenes();
   // What a listener reads when told: the gene loader of the column marked now.
   const marked = [];
@@ -184,7 +208,7 @@ test('the analyses are reset when the genes change; a change of the highly varia
   // which genes are marked now.
   assert.equal(state.getDataMapping().highlyVariable, null);
   assert.equal(await listed.loader.highlyVariableGenes(), null);
-  assert.equal(await state.applyDataMapping({ ...state.getDataMapping(), highlyVariable: 'feature_is_filtered' }, { origin: 'user' }), true);
+  assert.equal((await state.applyDataMapping({ ...state.getDataMapping(), highlyVariable: 'feature_is_filtered' }, { origin: 'user' })).changed, true);
   assert.equal(analysisResets(), 0);
   assert.equal(state.getDataMapping().highlyVariable, 'feature_is_filtered');
   assert.deepEqual(marked, [state.varFieldLoader]);
@@ -211,10 +235,20 @@ test('the analyses are reset when the genes change; a change of the highly varia
   assert.equal(analysisResets(), 0);
   assert.equal(state.varData, listed.varData);
   assert.deepEqual(axisChanges, []);
+  // Whether the matrix's values are logged, a person's word or what they tell once they are read, changes no gene
+  // and no value: the list and its loader stay, and so do the analyses, a run that waited for it among them.
+  const read = state.getDataMapping().log1p;
+  for (const log1p of [{ X: { base: 2 } }, read]) {
+    assert.equal((await state.applyDataMapping({ ...state.getDataMapping(), log1p }, { origin: 'user' })).changed, true);
+    assert.deepEqual(state.getDataMapping().log1p, log1p);
+    assert.deepEqual([analysisResets(), state.varFieldLoader === loaderBefore, state.varData === listed.varData, axisChanges], [0, true, true, []]);
+  }
   // Other gene names are another gene list: it is read and published, and what was computed from the earlier one
-  // is let go.
-  assert.equal(await state.applyDataMapping({ ...state.getDataMapping(), geneNames: 'column:feature_name' }, { origin: 'user' }), true);
-  assert.equal(analysisResets(), 1);
+  // is let go, before the change ends: whatever comes next finds the analyses whole.
+  let unmade = false;
+  holdAnalyses(new Promise(resolve => { setImmediate(() => { unmade = true; resolve(); }); }));
+  assert.equal((await state.applyDataMapping({ ...state.getDataMapping(), geneNames: 'column:feature_name' }, { origin: 'user' })).changed, true);
+  assert.deepEqual([analysisResets(), unmade], [1, true]);
   assert.ok(nameReads().length > listed.reads, 'the gene list of the other names is read');
   assert.equal(state.getVarAxisGeneration(), listed.generation + 1);
   assert.deepEqual(state.varData.fields.map(field => field.key), EXPECTED.symbols);
@@ -226,7 +260,7 @@ test('a mapping change waits for the gene list, then applies', async t => {
   const next = { ...state.getDataMapping(), geneNames: 'column:feature_name' };
   const applied = state.applyDataMapping(next, { origin: 'user' });
   await state.listPublishedGenes();
-  assert.equal(await applied, true);
+  assert.equal((await applied).changed, true);
   assert.equal(state.getDataMapping().geneNames, 'column:feature_name');
   assert.equal(state.varData.fields[0].key, EXPECTED.symbols[0]);
 });
@@ -252,13 +286,13 @@ test('a data-mapping change waits for a change of the open cells under way, and 
     if (!tracked) await Promise.resolve();
   }
   assert.equal(tracked, true, 'the change is work on the open cells');
-  assert.equal(await applied, true);
+  assert.equal((await applied).changed, true);
   await cellWorkSettled();
   assert.equal(state.getDataMapping().geneNames, 'column:feature_name');
   assert.deepEqual(state.varData.fields.map(field => field.key), EXPECTED.symbols);
 });
 
-test('a gene list that cannot be read says why, and a dataset replaced first supersedes it', async t => {
+test('a gene list that cannot be read says why, one whose read is stopped (the page left) stops unsaid, and a dataset replaced first supersedes it', async t => {
   quiet(t);
   const manager = getDataSourceManager();
   const previous = { activeSource: manager.activeSource, activeDatasetId: manager.activeDatasetId };
@@ -293,6 +327,18 @@ test('a gene list that cannot be read says why, and a dataset replaced first sup
   assert.match(state.getGeneListFailure().message, /the var index could not be read/);
   assert.equal(listed.length, 1);
   assert.match(listed[0].failure.message, /could not be read/);
+
+  // A read stopped under it is no failure: its waiters and its caller are
+  // handed the cancellation, and nothing is listed, failed or said.
+  const stop = cancelled('page-left', 'The page was left; its AnnData reads were ended.');
+  failing.getGeneList = async () => { throw stop; };
+  state.beginGeneListing(true);
+  const stopped = state.whenGenesListed();
+  await assert.rejects(state.listPublishedGenes(), error => error === stop);
+  await assert.rejects(stopped, error => error === stop);
+  assert.equal(state.areGenesPending(), false);
+  assert.equal(state.getGeneListFailure(), null);
+  assert.equal(listed.length, 1, 'genes:listed is not emitted for a stopped read');
 
   // Another dataset published while one is pending supersedes its waiters.
   state.beginGeneListing(true);

@@ -107,19 +107,25 @@ test('every page-wide key listener serves rows of the table, or is a widget\'s o
   const PAGE_WIDE = Object.freeze({
     'app/ui/onboarding/keyboard-shortcuts.js': 'the table\'s key presses',
     'app/ui/modules/state/keyboard.js': 'General: undo and redo',
+    'app/ui/components/beside-dialog.js': 'General: Esc folds the messages opened over a dialog, wherever the focus is, before it closes the dialog',
+    'app/ui/find/find-field.js': 'General: Ctrl K finds, wherever the focus is',
     'app/ui/modules/highlight/mode-ui.js': 'Selection: Esc cancels, then leaves Select mode',
-    'app/ui/modules/state/tour.js': 'History list: Esc stops a tour',
-    'rendering/viewer.js': 'the camera keys, Alt (selection) and Esc (pointer)',
+    'app/ui/modules/state/tour.js': 'History list: Esc stops a tour, the arrow and Page keys step it',
+    'rendering/viewer.js': 'the camera keys, Alt (selection), Esc (pointer) and the Box keys on the focused plot',
     'app/ui/components/info-popovers.js': 'an open (i) popover\'s own Escape and Tab',
     'app/ui/components/full-text-reveal.js': 'an open full-text popover\'s own Escape',
-    'app/ui/core/press-guard.js': 'no shortcut: a held Enter or Space does not press a primary button twice',
+    'app/ui/core/press-guard.js': 'no shortcut: a held Enter or Space presses once',
     'app/ui/core/sidebar-anchor.js': 'no shortcut: a key press makes the focused control the sidebar\'s anchor',
     'app/ui/modules/cinematic-camera/transport-bar.js': 'no shortcut: Tab shows the camera path bar',
+    'app/ui/modules/figure-page/sheet.js': 'a drag under way on the figure page: Esc gives it up',
   });
   const pageWide = /(?:document|documentRef|documentOwner|ownerDocument|doc|window|root)\??\.addEventListener\(\s*'key(?:down|up)'|listen\(\s*(?:document|documentOwner|ownerDocument|doc|window)\s*,\s*'key(?:down|up)'|addPageInputListenerWithCleanup\(window,\s*'key/;
   const found = [...sources].filter(([, source]) => pageWide.test(source)).map(([file]) => file).sort();
   assert.deepEqual(found, Object.keys(PAGE_WIDE).sort());
   assert.deepEqual(rowsSaying(/^stop a tour/i).map(comboKeys), [[['Esc']]]);
+  assert.deepEqual(rowsSaying(/step of a tour/i).map(comboKeys), [[['→'], ['←']]]);
+  assert.deepEqual(rowsSaying(/^fold the opened messages/i).map(comboKeys), [[['Esc']]]);
+  assert.deepEqual(rowsSaying(/^find/i).map(comboKeys), [[['Ctrl', 'K']]]);
 });
 
 // ---------------------------------------------------------------------------
@@ -304,6 +310,123 @@ test('the selection rows name the modifiers the one selection gate reads', async
   for (const row of rows.filter(each => each.combos.some(combo => combo.gesture === 'drag'))) {
     assert.doesNotMatch(row.label, /area/i);
   }
+});
+
+test('the Box rows\' keys draw on the focused plot the box a pointer draws from the view\'s centre, and Esc abandons it', async t => {
+  // A box from the focused pane's centre, by keys or by an Alt drag with the
+  // mouse to the same corner: the same step, combined as the pointer's.
+  const boxed = async (draw) => {
+    const harness = await cameraIn(t, 'orbit');
+    const steps = [];
+    harness.viewer.setLassoEnabled(true);
+    harness.viewer.setLassoShape('box');
+    harness.viewer.setLassoStepCallback(step => steps.push(step));
+    const pane = harness.viewer.getPresentedLayout().panes[0];
+    const centre = [pane.cssLeft + ((pane.projectionCenterNdcX + 1) / 2) * pane.cssWidth, pane.cssTop + pane.cssHeight / 2];
+    const before = pose(harness.viewer);
+    let prevented = 0;
+    const press = (keyName, held = {}) => harness.windowEvent('keydown', {
+      key: keyName, code: keyName, target: harness.canvas, timeStamp: harness.now(), repeat: false,
+      altKey: false, shiftKey: false, ctrlKey: false, metaKey: false,
+      preventDefault() { prevented++; }, stopPropagation() {}, ...held,
+    });
+    draw({ harness, centre, press });
+    harness.frame(16);
+    return {
+      steps: steps.map(step => (step.abandoned === undefined
+        ? { mode: step.mode, cells: Array.from(step.candidates) }
+        : { abandoned: step.abandoned })),
+      moved: distance(before, pose(harness.viewer)),
+      prevented,
+    };
+  };
+  const byKeys = held => boxed(({ press, harness }) => {
+    press('Enter', held);
+    for (let index = 0; index < 3; index++) press('ArrowRight', { shiftKey: true });
+    for (let index = 0; index < 3; index++) press('ArrowDown', { shiftKey: true });
+    for (let index = 0; index < 2; index++) press('ArrowUp');
+    harness.frame(16);
+    press('Enter');
+  });
+  const byMouse = held => boxed(({ harness, centre }) => {
+    const [x, y] = centre;
+    harness.canvas.dispatchEvent(mouse('pointerdown', x, y, { altKey: true, ...held }));
+    harness.canvas.dispatchEvent(mouse('mousedown', x, y, { altKey: true, ...held }));
+    harness.windowEvent('mousemove', mouse('mousemove', x + 60, y + 30, { altKey: true, ...held }));
+    harness.frame(16);
+    harness.windowEvent('mousemove', mouse('mousemove', x + 120, y + 104, { altKey: true, ...held }));
+    harness.frame(16);
+    harness.windowEvent('mouseup', mouse('mouseup', x + 120, y + 104, { altKey: true, ...held, buttons: 0 }));
+  });
+  for (const [held, mode] of [[{}, 'intersect'], [{ shiftKey: true }, 'union'], [{ ctrlKey: true }, 'subtract']]) {
+    const keys = await byKeys(held);
+    const pointer = await byMouse(held);
+    assert.equal(keys.steps.length, 1, JSON.stringify(held));
+    assert.equal(keys.steps[0].mode, mode, JSON.stringify(held));
+    // A subtract with nothing selected yet leaves nothing.
+    assert.equal(keys.steps[0].cells.length > 0, mode !== 'subtract', `${JSON.stringify(held)}: the box holds cells`);
+    assert.deepEqual(keys.steps, pointer.steps, `${JSON.stringify(held)}: the keys' box is the pointer's`);
+    assert.equal(keys.moved, 0, 'the keys leave the camera');
+    assert.equal(keys.prevented, 10, 'every key that drew the box is taken from the page');
+  }
+
+  // Esc abandons the box in flight and says so: no step, and the arrows are
+  // the page's again.
+  const abandoned = await boxed(({ press }) => {
+    press('Enter');
+    press('ArrowRight', { shiftKey: true });
+    press('ArrowDown', { shiftKey: true });
+    press('Escape');
+    press('ArrowRight');
+  });
+  assert.deepEqual(abandoned.steps, [{ abandoned: 'escaped' }]);
+  assert.equal(abandoned.prevented, 4, 'an arrow with no box in flight is the page\'s');
+
+  // The box is the keys' alone: a mouse moved with no button, or let go
+  // elsewhere, neither moves its corner nor ends it.
+  const corner = ({ press }) => {
+    press('Enter');
+    press('ArrowRight', { shiftKey: true });
+    press('ArrowDown', { shiftKey: true });
+  };
+  const alone = await boxed(draw => { corner(draw); draw.press('Enter'); });
+  const nudged = await boxed(draw => {
+    corner(draw);
+    draw.harness.windowEvent('mousemove', mouse('mousemove', 390, 290, { buttons: 0 }));
+    draw.harness.windowEvent('mouseup', mouse('mouseup', 390, 290, { buttons: 0 }));
+    draw.press('Enter');
+  });
+  assert.equal(alone.steps.length, 1);
+  assert.deepEqual(nudged.steps, alone.steps);
+
+  // What takes the plot from the keys lets the box go, and says so: a press
+  // on it, or the focus leaving it (Tab).
+  for (const [what, leave] of Object.entries({
+    'a press on the plot': harness => {
+      harness.canvas.dispatchEvent(mouse('pointerdown', 50, 50));
+      harness.canvas.dispatchEvent(mouse('mousedown', 50, 50));
+      harness.windowEvent('mouseup', mouse('mouseup', 50, 50, { buttons: 0 }));
+    },
+    'the focus leaving it': harness => harness.canvas.dispatchEvent({ type: 'blur' }),
+  })) {
+    const left = await boxed(draw => { corner(draw); leave(draw.harness); draw.press('ArrowRight'); });
+    assert.deepEqual(left.steps, [{ abandoned: 'keys-left' }], what);
+    assert.equal(left.prevented, 3, `${what}: the arrows are the page's again`);
+  }
+
+  // With another tool, or Box with Alt held, the keys are not the box's.
+  const lassoTool = await boxed(({ harness, press }) => {
+    harness.viewer.setLassoShape('freehand');
+    press('Enter');
+    press('ArrowRight');
+    press('Enter');
+  });
+  assert.deepEqual([lassoTool.steps, lassoTool.prevented], [[], 0]);
+
+  // The rows say so.
+  assert.deepEqual(rowsSaying(/^box: start/i).map(row => [row.group, row.handles]), [['selection', ['Enter']]]);
+  assert.deepEqual(rowsSaying(/^box: size/i).map(row => [row.group, [...row.handles].sort()]),
+    [['selection', ['ArrowDown', 'ArrowLeft', 'ArrowRight', 'ArrowUp']]]);
 });
 
 // What Escape does (a selection in progress first, then Select mode) is

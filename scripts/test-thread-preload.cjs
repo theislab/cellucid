@@ -22,7 +22,12 @@
  * - changing the working directory (Node refuses it in a thread);
  * - changing the environment (a thread's is its own copy, so a change
  *   reaches no native code: a new `TZ` changes no date);
- * - listening for a signal (no signal reaches a thread).
+ * - listening for a signal (no signal reaches a thread);
+ * - reading the process's resident memory (`process.memoryUsage().rss`,
+ *   `process.memoryUsage.rss()`): it counts the runner and every file's
+ *   thread under way beside this one, so a figure or a memory guard read
+ *   from it follows how many files run at once. The thread's own heap,
+ *   external and ArrayBuffer bytes stay readable.
  *
  * A worker a test starts is held to the first rule, not to the second: it is
  * the file's own.
@@ -105,6 +110,15 @@ if (!isMainThread && workerData === TEST_FILE_THREAD) {
       return listen.call(this, event, ...rest);
     };
   }
+  const memoryUsage = process.memoryUsage;
+  const residentMemory = () => refuse('The resident memory (process.memoryUsage().rss)');
+  /** This thread's `process.memoryUsage()`, its process-wide `rss` refused when read. */
+  function memoryUsageOfThisThread() {
+    const own = memoryUsage.call(process);
+    return Object.defineProperty(own, 'rss', { enumerable: true, get: residentMemory });
+  }
+  memoryUsageOfThisThread.rss = residentMemory;
+  process.memoryUsage = memoryUsageOfThisThread;
   // A write that changes nothing (a library's delete of a name that is not set) is no change.
   process.env = new Proxy(process.env, {
     set(env, name, value) {

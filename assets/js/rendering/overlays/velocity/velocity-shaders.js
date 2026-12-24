@@ -70,7 +70,7 @@ const CEILING_GLSL = `vec4(${TRAIL_ENERGY_CEILING.toFixed(1)})`;
  */
 export function gaussianBlurWeights(sigma, taps) {
   if (!(sigma > 0) || !Number.isInteger(taps) || taps < 2) {
-    throw new RangeError('A blur kernel needs a positive width and at least two taps.');
+    throw Object.assign(new RangeError('A blur kernel needs a positive width and at least two taps.'), { code: 'blur-kernel' });
   }
   const raw = Array.from({ length: taps }, (_, i) => Math.exp(-(i * i) / (2 * sigma * sigma)));
   const total = raw[0] + 2 * raw.slice(1).reduce((sum, weight) => sum + weight, 0);
@@ -436,10 +436,13 @@ uniform float u_fov;
 uniform float u_sizeAttenuation;
 uniform float u_rasterScale;
 
-// Particle appearance
+// Particle appearance, in CSS pixels; u_pointPixelRatio is the drawn pixels
+// per CSS pixel, so a particle is as wide on a 2x screen as on a 1x one
+// (the cells' rule, rendering/point-sprite.js).
 uniform float u_particleSize;
 uniform float u_minSize;
 uniform float u_maxSize;
+uniform float u_pointPixelRatio;
 uniform float u_cometStretch; // Velocity-based elongation amount
 
 // Velocity normalization
@@ -525,9 +528,11 @@ void main() {
   // Calculate perspective size (objects shrink with distance)
   float perspectiveSize = (worldSize * projectionFactor) / max(eyeDepth, 0.001);
 
-  // Blend between fixed screen-space size and perspective size
+  // Blend between fixed screen-space size and perspective size, in drawn
+  // pixels: the fixed size at the pixel ratio, the perspective size already
+  // follows the drawn viewport height.
   // u_sizeAttenuation: 0 = fixed size, 1 = full perspective
-  float finalSize = mix(baseSize, perspectiveSize, u_sizeAttenuation);
+  float finalSize = mix(baseSize * u_pointPixelRatio, perspectiveSize, u_sizeAttenuation);
 
   // Apply depth-based size boost for far particles
   // This helps maintain visibility of distant particles
@@ -541,7 +546,7 @@ void main() {
   finalSize *= sqrt(stretchFactor);
 
   // Apply min/max constraints
-  gl_PointSize = clamp(finalSize, u_minSize, u_maxSize) * u_rasterScale;
+  gl_PointSize = clamp(finalSize, u_minSize * u_pointPixelRatio, u_maxSize * u_pointPixelRatio) * u_rasterScale;
   v_pointSize = gl_PointSize;
 }
 `;
@@ -719,7 +724,12 @@ void main() {
 // =============================================================================
 
 /**
- * Soft threshold extraction with luminance-preserving algorithm
+ * Soft threshold extraction with luminance-preserving algorithm.
+ *
+ * One texel here covers `2 * u_taps` trail texels each way: `u_taps` ×
+ * `u_taps` bilinear samples, each at the corner of four trail texels, are
+ * their mean, so the glow of a trail is the same picture at every pixel ratio
+ * (a texel of it is a fixed number of CSS pixels, velocity-overlay.js).
  */
 export const THRESHOLD_FS = `#version 300 es
 precision highp float;
@@ -730,12 +740,22 @@ uniform sampler2D u_source;
 uniform float u_threshold;
 uniform float u_softness;
 uniform float u_knee;
+uniform float u_taps;
+// This texel's width and height, as shares of the pane.
+uniform vec2 u_texel;
 
 out vec4 fragColor;
 
 void main() {
-  // Clamped before any arithmetic (TRAIL_ENERGY_CEILING): the bloom is never infinite.
-  vec4 color = min(texture(u_source, v_uv), ${CEILING_GLSL});
+  vec4 color = vec4(0.0);
+  for (float y = 0.5; y < u_taps; y++) {
+    for (float x = 0.5; x < u_taps; x++) {
+      vec2 at = v_uv + (vec2(x, y) / u_taps - 0.5) * u_texel;
+      // Clamped before any arithmetic (TRAIL_ENERGY_CEILING): the bloom is never infinite.
+      color += min(texture(u_source, at), ${CEILING_GLSL});
+    }
+  }
+  color /= u_taps * u_taps;
 
   // Calculate perceptual luminance
   float luma = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));
@@ -762,15 +782,12 @@ precision highp float;
 in vec2 v_uv;
 
 uniform sampler2D u_source;
-uniform vec2 u_direction;
-uniform float u_blurSize;
+// From one tap to the next, as a share of the pane.
+uniform vec2 u_blurStep;
 
 out vec4 fragColor;
 
 void main() {
-  vec2 texelSize = 1.0 / vec2(textureSize(u_source, 0));
-  vec2 offset = u_direction * texelSize * u_blurSize;
-
   // 11-tap Gaussian (BLOOM_BLUR_WEIGHTS, gaussianBlurWeights): normalized to
   // one, no zero tap (a zero tap times an infinite texel is NaN).
   ${glslWeights(BLOOM_BLUR_WEIGHTS)}
@@ -778,7 +795,7 @@ void main() {
   vec4 result = texture(u_source, v_uv) * weights[0];
 
   for (int i = 1; i < ${BLOOM_BLUR_WEIGHTS.length}; i++) {
-    vec2 offsetI = offset * float(i);
+    vec2 offsetI = u_blurStep * float(i);
     result += texture(u_source, v_uv + offsetI) * weights[i];
     result += texture(u_source, v_uv - offsetI) * weights[i];
   }
@@ -797,15 +814,14 @@ in vec2 v_uv;
 
 uniform sampler2D u_source;
 uniform float u_anamorphicRatio; // > 1.0 = more horizontal stretch
-uniform float u_blurSize;
+// From one tap to the next before the stretch, as a share of the pane.
+uniform vec2 u_blurStep;
 
 out vec4 fragColor;
 
 void main() {
-  vec2 texelSize = 1.0 / vec2(textureSize(u_source, 0));
-
   // Anamorphic: stretch horizontally more than vertically
-  vec2 offset = texelSize * u_blurSize * vec2(u_anamorphicRatio, 1.0 / u_anamorphicRatio);
+  vec2 offset = u_blurStep * vec2(u_anamorphicRatio, 1.0 / u_anamorphicRatio);
 
   // 9-tap Gaussian (ANAMORPHIC_BLUR_WEIGHTS, gaussianBlurWeights), split 0.7
   // horizontal / 0.3 vertical: the pass still sums to one.
@@ -861,6 +877,9 @@ uniform float u_time;
 // Advanced options
 uniform float u_vignette;
 uniform float u_filmGrain;
+// The pane's grains each way: its size in CSS pixels, so a grain is as large
+// on a 2× screen as on a 1× one.
+uniform vec2 u_grainCells;
 uniform float u_chromaticAberration;
 uniform vec3 u_colorTint; // RGB multiplier for color grading
 uniform float u_highlights;
@@ -924,7 +943,7 @@ float hash12(vec2 p) {
 float filmGrainNoise(vec2 uv, float time) {
   // Slower time variation for more subtle grain
   float t = floor(time * 24.0) / 24.0; // 24fps-like grain refresh
-  vec2 seed = uv * 800.0 + t * 100.0;
+  vec2 seed = floor(uv * u_grainCells) + t * 100.0;
   float noise = hash12(seed) * 2.0 - 1.0;
   // Softer Gaussian-like distribution
   noise = sign(noise) * pow(abs(noise), 0.6);

@@ -94,7 +94,7 @@ export function isFftLength(n) {
  * @returns {number}
  */
 export function fftLengthAtLeast(n) {
-  if (!Number.isSafeInteger(n) || n < 1) throw new RangeError(`A length is an integer of 1 or more, not ${String(n)}.`);
+  if (!Number.isSafeInteger(n) || n < 1) throw Object.assign(new RangeError(`A length is an integer of 1 or more, not ${String(n)}.`), { code: 'fft-length' });
   let length = n;
   while (!isFftLength(length)) length++;
   return length;
@@ -201,7 +201,7 @@ const twiddlesAt = (table, at) => at + 2 + (table[at + 1] | 0);
  * nothing.
  */
 function radicesInto(n, table, at) {
-  if (!isFftLength(n)) throw new RangeError(`The transform takes a length whose prime factors are 2, 3 and 5, not ${String(n)}.`);
+  if (!isFftLength(n)) throw Object.assign(new RangeError(`The transform takes a length whose prime factors are 2, 3 and 5, not ${String(n)}.`), { code: 'fft-length-factors' });
   let twos = 0;
   let rest = n;
   while (rest % 2 === 0) {
@@ -1328,16 +1328,16 @@ function fftTableLengthAtMost(n) {
  * @returns {number[]}
  */
 export function convolutionGeometry(dims, fields, signal, radius, atMost = false) {
-  if (dims !== 2 && dims !== 3) throw new RangeError(`A convolution's grid is 2D or 3D, not ${String(dims)}D.`);
-  if (!Number.isSafeInteger(fields) || fields < 1) throw new RangeError(`A convolution convolves 1 or more fields, not ${String(fields)}.`);
+  if (dims !== 2 && dims !== 3) throw Object.assign(new RangeError(`A convolution's grid is 2D or 3D, not ${String(dims)}D.`), { code: 'convolution-dimensions' });
+  if (!Number.isSafeInteger(fields) || fields < 1) throw Object.assign(new RangeError(`A convolution convolves 1 or more fields, not ${String(fields)}.`), { code: 'convolution-fields' });
   const g = new Array(GEOMETRY.length).fill(0);
   g[GEOMETRY.dims] = dims;
   g[GEOMETRY.fields] = fields;
   for (let axis = 0; axis < 3; axis++) {
     const m = axis < dims ? signal[axis] : 1;
     const r = axis < dims ? radius[axis] : 0;
-    if (!Number.isSafeInteger(m) || m < 1) throw new RangeError(`Axis ${axis} of the signal holds 1 or more points, not ${String(m)}.`);
-    if (!Number.isSafeInteger(r) || r < 0 || r >= m) throw new RangeError(`Axis ${axis}'s kernel radius is from 0 to one less than its ${formatCountOf(m, 'point')}, not ${String(r)}.`);
+    if (!Number.isSafeInteger(m) || m < 1) throw Object.assign(new RangeError(`Axis ${axis} of the signal holds 1 or more points, not ${String(m)}.`), { code: 'convolution-axis-points' });
+    if (!Number.isSafeInteger(r) || r < 0 || r >= m) throw Object.assign(new RangeError(`Axis ${axis}'s kernel radius is from 0 to one less than its ${formatCountOf(m, 'point')}, not ${String(r)}.`), { code: 'convolution-kernel-radius' });
     g[GEOMETRY.m + axis] = m;
     g[GEOMETRY.r + axis] = r;
     g[GEOMETRY.n + axis] = axis < dims ? convolutionLength(m, r) : 1;
@@ -1426,7 +1426,7 @@ export const CONVOLUTION_PASSES = Object.freeze([
 /** The pass named `name`, and the buffer it writes on a grid of `dims`. */
 export function convolutionPassOf(name, dims) {
   const pass = CONVOLUTION_PASSES.find(each => each.name === name);
-  if (pass === undefined) throw new RangeError(`No convolution pass is named '${name}'.`);
+  if (pass === undefined) throw Object.assign(new RangeError(`No convolution pass is named '${name}'.`), { code: 'convolution-pass-unknown' });
   return { ...pass, reads: dims === 2 && pass.reads2 ? pass.reads2 : pass.reads, writes: dims === 2 && pass.writes2 ? pass.writes2 : pass.writes };
 }
 
@@ -1470,7 +1470,7 @@ export function convolutionItems(name, g) {
     case 'axis1':
     case 'axis1Back': return fields * m0 * blocks;
     case 'axis0': return dims === 2 ? fields * blocks : fields * blocks * g[GEOMETRY.n + 1];
-    default: throw new RangeError(`No convolution pass is named '${name}'.`);
+    default: throw Object.assign(new RangeError(`No convolution pass is named '${name}'.`), { code: 'convolution-pass-unknown' });
   }
 }
 
@@ -1535,7 +1535,7 @@ export function convolutionItemStart(name, g, item) {
       return 2 * (line * m1 * half + m1 * b * block);
     }
     case 'rowsBack': return item * g[GEOMETRY.m + dims - 1];
-    default: throw new RangeError(`No convolution pass is named '${name}'.`);
+    default: throw Object.assign(new RangeError(`No convolution pass is named '${name}'.`), { code: 'convolution-pass-unknown' });
   }
 }
 
@@ -1578,7 +1578,7 @@ export function convolutionRun(name, g, table, tAt, kernel, signal, first, secon
       break;
     case 'axis1Back': signalAxis1Back(g, table, tAt, first, second, scratch, from, to); break;
     case 'rowsBack': signalRowsBack(g, table, tAt, second, signal, scratch, from, to); break;
-    default: throw new RangeError(`No convolution pass is named '${name}'.`);
+    default: throw Object.assign(new RangeError(`No convolution pass is named '${name}'.`), { code: 'convolution-pass-unknown' });
   }
 }
 

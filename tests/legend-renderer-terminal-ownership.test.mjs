@@ -103,12 +103,17 @@ test('legend destroy retires permanent slider, centroid and color-edit event own
   const outlierInput = createControl({ value: '25' });
   const centroidPoints = createControl();
   const centroidLabels = createControl();
+  const showAll = Object.assign(new FakeHTMLButtonElement(), createControl());
+  const hideAll = Object.assign(new FakeHTMLButtonElement(), createControl());
   const legend = initLegendRenderer({
     state,
     viewer,
     dom: {
       optionsContainer: createControl(),
       legendEl,
+      legendVisibilityEl: new FakeHTMLElement(),
+      legendShowAllBtn: showAll,
+      legendHideAllBtn: hideAll,
       outlierFilterContainer: createControl(),
       outlierFilterInput: outlierInput,
       outlierFilterDisplay: createControl(),
@@ -133,6 +138,7 @@ test('legend destroy retires permanent slider, centroid and color-edit event own
   assert.equal(outlierInput.listeners('input').length, 0);
   assert.equal(centroidPoints.listeners('change').length, 0);
   assert.equal(centroidLabels.listeners('change').length, 0);
+  for (const button of [showAll, hideAll]) assert.equal(button.listeners('click').length, 0);
   for (const type of ['input', 'change', 'focusout']) assert.equal(legendEvents.listeners(type).length, 0, `the legend's ${type} listener`);
   retainedOutlier();
   retainedPoints();

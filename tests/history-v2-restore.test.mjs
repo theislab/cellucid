@@ -9,15 +9,17 @@
  * the report, and is itself journaled, so it can be undone. A branch made
  * main again by a restore is shown again when it was archived since, as any
  * branch made main is. A note taken off a squashed step that carried it (the
- * note removed, or its adding undone) is carried no more.
+ * note removed, or its adding undone) is carried no more. What undoing an
+ * entry is called follows what the edit did, also when undone in turn.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { beforeInvariantBreaks, historyProblem, makePage } from './history-fake-page.mjs';
+import { entryOf, undoKind } from '../assets/js/app/history/journal.js';
 import { branchSteps, valuesAt } from '../assets/js/app/history/tree.js';
 
-for (const kind of ['branch', 'group', 'bookmark', 'tracker']) {
+for (const kind of ['branch', 'group', 'bookmark', 'history']) {
   test(`undoing a ${kind} rename whose old name another ${kind} took since is refused with the name to use instead`, async () => {
     const { history, act, step } = await makePage();
     const s1 = await step('a.set', { v: 1 });
@@ -44,15 +46,15 @@ for (const kind of ['branch', 'group', 'bookmark', 'tracker']) {
       taken = 'Mark';
     } else {
       const first = history.active.id;
-      await act('history.tracker.start', { start: 'shown', name: 'Two' });
-      entry = (await act('history.tracker.rename', { tracker: first, name: 'Renamed' })).journal;
-      await act('history.tracker.rename', { tracker: 'Two', name: 'Tracker 1' });
-      await act('history.tracker.use', { tracker: first });
-      taken = 'Tracker 1';
+      await act('history.start', { start: 'shown', name: 'Two' });
+      entry = (await act('history.rename', { history: first, name: 'Renamed' })).journal;
+      await act('history.rename', { history: 'Two', name: 'History 1' });
+      await act('history.use', { history: first });
+      taken = 'History 1';
     }
     const before = JSON.stringify(history.snapshot());
     const refusal = await act('history.journal.undo', { entry }).catch(error => error);
-    assert.equal(refusal.code, 'name-taken');
+    assert.equal(refusal.code, 'restore-name-taken');
     assert.match(refusal.message, new RegExp(`already called "${taken}".*Rename to "${taken} \\(restored\\)"`));
     assert.deepEqual(refusal.suggestion, { name: `${taken} (restored)` });
     assert.equal(JSON.stringify(history.snapshot()), before, 'a refused restore changes nothing');
@@ -94,6 +96,31 @@ test('undoing "set main" after the old main branch was archived makes it main ag
   assert.equal(historyProblem(history), null);
 });
 
+for (const [what, edit, kinds, undone] of [
+  ['a deleted step', async ({ act, last }) => act('history.step.delete', { step: last }), ['restore', 'undo-restore', 'restore'], 'Restored: '],
+  ['an ungrouped run', async ({ act }) => { await act('history.group.create', { from: 's1', to: 's1', name: 'G' }); return act('history.group.remove', { group: 'G' }); }, ['restore', 'undo-restore', 'restore'], 'Restored: '],
+  ['a new group', async ({ act }) => act('history.group.create', { from: 's1', to: 's1', name: 'G' }), ['undo', 'redo', 'undo'], 'Undid: '],
+  ['a renamed branch', async ({ act }) => act('history.branch.rename', { branch: 'b0', name: 'First' }), ['undo', 'redo', 'undo'], 'Undid: '],
+]) {
+  test(`undoing ${what}, and undoing that, each says what it does`, async () => {
+    const { history, act, step } = await makePage();
+    await step('a.set', { v: 1 });
+    const last = await step('b.inc');
+    const said = [];
+    let { journal } = await edit({ act, last: last.id });
+    for (let turn = 0; ; turn += 1) {
+      const entry = entryOf(history.active, journal);
+      said.push([undoKind(entry), entry.label]);
+      if (turn === 2) break;
+      ({ journal } = await act('history.journal.undo', { entry: journal }));
+    }
+    assert.deepEqual(said.map(([kind]) => kind), kinds);
+    const [[, first], [, second], [, third]] = said;
+    assert.equal(second, `${undone}${first}`);
+    assert.equal(third, first, 'the edit done again has its own label, not one undoing on another');
+  });
+}
+
 for (const way of ['the note is removed', 'adding the note is undone']) {
   test(`a squashed step carries only notes it holds: ${way}`, async () => {
     const { history, act, step } = await makePage();
@@ -132,10 +159,10 @@ test('a deleted branch is restored exactly after a move elsewhere, and after a s
   const head = history.active.headId;
   const result = await act('history.journal.undo', { entry: deleted.journal });
   assert.equal(result.restored, 'exact');
-  const tracker = history.active;
-  assert.equal(tracker.headId, head, 'the head a move took elsewhere stays');
-  assert.ok(tracker.steps.has(x.id));
-  assert.ok(tracker.steps.get(s1.id).children.includes(x.id) && tracker.steps.get(s1.id).children.includes(head));
+  const tree = history.active;
+  assert.equal(tree.headId, head, 'the head a move took elsewhere stays');
+  assert.ok(tree.steps.has(x.id));
+  assert.ok(tree.steps.get(s1.id).children.includes(x.id) && tree.steps.get(s1.id).children.includes(head));
   assert.equal(historyProblem(history), null);
 });
 
@@ -148,14 +175,14 @@ test('a squash restored as new brings every squashed step back, ending where the
   // A note on the squashed step changes what the squash made: the restore cannot be exact.
   await act('history.note.add', { target: { step: squash.step }, text: 'kept' });
   const result = await act('history.journal.undo', { entry: squash.journal });
-  const tracker = history.active;
+  const tree = history.active;
   assert.equal(result.restored, 'as-new');
   assert.ok(result.branch !== null);
-  assert.deepEqual(branchSteps(tracker, result.branch.id).map(each => each.label), ['a = 1', 'a = 2', 'b + 1']);
+  assert.deepEqual(branchSteps(tree, result.branch.id).map(each => each.label), ['a = 1', 'a = 2', 'b + 1']);
   assert.deepEqual(result.report.map(entry => entry.outcome), ['applied', 'applied', 'applied']);
-  assert.deepEqual(valuesAt(tracker, tracker.branches.get(result.branch.id).tip), valuesAt(tracker, squash.step));
+  assert.deepEqual(valuesAt(tree, tree.branches.get(result.branch.id).tip), valuesAt(tree, squash.step));
   assert.equal(historyProblem(history), null);
-  assert.deepEqual(beforeInvariantBreaks(tracker), []);
+  assert.deepEqual(beforeInvariantBreaks(tree), []);
 });
 
 test('a deleted branch with a sub-branch restored as new: the sub-branch lands on its restored parent', async () => {
@@ -175,12 +202,12 @@ test('a deleted branch with a sub-branch restored as new: the sub-branch lands o
   // A note on the fork step changes a record the delete made: the restore is made as new.
   await act('history.note.add', { target: { step: s1.id }, text: 'changed' });
   const result = await act('history.journal.undo', { entry: deleted.journal });
-  const tracker = history.active;
+  const tree = history.active;
   assert.equal(result.restored, 'as-new');
-  const derive = [...tracker.steps.values()].filter(each => each.label === 'c = 10a + b');
+  const derive = [...tree.steps.values()].filter(each => each.label === 'c = 10a + b');
   assert.equal(derive.length, 1);
-  assert.equal(history.pool.get(valuesAt(tracker, derive[0].id).analysis), expected, 'computed on its restored parent\'s values');
-  const parent = tracker.steps.get(derive[0].parent);
+  assert.equal(history.pool.get(valuesAt(tree, derive[0].id).analysis), expected, 'computed on its restored parent\'s values');
+  const parent = tree.steps.get(derive[0].parent);
   assert.equal(parent.label, 'b + 1');
   assert.ok(idNumber(parent.id) > idNumber(y1.id), 'its parent is the restored step, not an old one');
   assert.equal(historyProblem(history), null);
@@ -195,11 +222,11 @@ test('a restore as new is journaled with what it made, so it can be undone exact
   const before = history.snapshot();
   const restored = await act('history.journal.undo', { entry: deleted.journal });
   assert.equal(restored.restored, 'as-new');
-  assert.ok(history.active.steps.size > before.trackers[0].steps.length);
+  assert.ok(history.active.steps.size > before.histories[0].steps.length);
   const undone = await act('history.journal.undo', { entry: restored.journal });
   assert.equal(undone.restored, 'exact');
   const now = history.snapshot();
-  assert.deepEqual(now.trackers[0].steps, before.trackers[0].steps, 'the steps it made are gone again');
+  assert.deepEqual(now.histories[0].steps, before.histories[0].steps, 'the steps it made are gone again');
   assert.equal(historyProblem(history), null);
 });
 

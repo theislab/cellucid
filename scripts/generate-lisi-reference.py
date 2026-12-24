@@ -14,6 +14,9 @@ then the ``lisi`` program) to what this script writes in ``tests/fixtures/comput
   by scib's arithmetic (``scib/metrics/lisi.py``, MIT: ``P = exp(-beta * d)`` on the plain distances), here in numpy.
   The two searches stop the precision at different places inside that window; harmony's lies in it.
 
+It runs only on the references' platform (``scripts/lib/reference_platform.py``
+says which, why, and what to do on another machine).
+
 Run in ``.environments/palantir-ref`` (harmonypy 2.1.0, anndata), from the repository root::
 
     ../.environments/palantir-ref/venv/bin/python scripts/generate-lisi-reference.py           # write
@@ -26,7 +29,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from importlib.metadata import version
 from pathlib import Path
@@ -35,6 +37,8 @@ import anndata as ad
 import harmonypy
 import numpy as np
 import pandas as pd
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import reference_platform  # noqa: E402  (the one platform these bytes hold on)
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURE = ROOT / "tests" / "fixtures" / "compute" / "lisi-reference.json"
@@ -43,14 +47,6 @@ NEIGHBOURS = 3 * PERPLEXITY
 TOLERANCE = 1e-5
 LATENT = "X_pca"
 ORIGINAL_POSITION = "cellucid_original_position"
-
-
-def datasets_root() -> Path:
-    """The cellucid-datasets checkout: CELLUCID_DATASETS_ROOT, else beside this repository."""
-    root = Path(os.environ.get("CELLUCID_DATASETS_ROOT", ROOT.parent / "cellucid-datasets"))
-    if not (root / "anndata" / "pancreas.zarr").exists():
-        raise SystemExit(f"No cellucid-datasets checkout at {root}: set CELLUCID_DATASETS_ROOT.")
-    return root
 
 
 def exact_neighbours(x: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
@@ -111,7 +107,7 @@ def lisi(p: np.ndarray, codes: np.ndarray, classes: int) -> float:
 
 
 def make() -> dict:
-    data = ad.read_zarr(datasets_root() / "anndata" / "pancreas.zarr")
+    data = ad.read_zarr(reference_platform.store("pancreas"))
     # The cells in the order the app presents them: by their original position (the file stores them in priority order).
     data = data[np.argsort(data.obs[ORIGINAL_POSITION].to_numpy())]
     x = np.asarray(data.obsm[LATENT], dtype=np.float32).astype(np.float64)
@@ -161,6 +157,7 @@ def make() -> dict:
 
 
 def main() -> int:
+    reference_platform.hold(__file__)
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--check", action="store_true", help="compare with the fixture, write nothing")
     args = parser.parse_args()

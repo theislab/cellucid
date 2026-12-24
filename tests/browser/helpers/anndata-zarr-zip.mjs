@@ -120,6 +120,8 @@ class StoreWriter {
       this.typed(path, values, [value.length]);
     } else if (ArrayBuffer.isView(value)) {
       this.typed(path, value, [value.length]);
+    } else if (ArrayBuffer.isView(value.data) && Array.isArray(value.shape)) {
+      this.typed(path, value.data, value.shape);
     } else {
       this.group(`${path}/`, DICT_ATTRS);
       for (const [key, item] of Object.entries(value)) this.value(`${path}/${key}`, item);
@@ -207,8 +209,9 @@ function storedZip(files) {
  * @property {Float32Array|{data: Float32Array, indices: Int32Array, indptr: Int32Array}} [X] - Dense
  *   cells x genes, row-major (zeros when omitted), or a CSR matrix's arrays (written as `csr_matrix`)
  * @property {Object<string, Categorical|Float32Array|string[]>} [obs]
- * @property {Object<string, {data: Float32Array, columns: number}>} [obsm]
- * @property {Object} [uns] - Plain values: text, numbers, lists, mappings
+ * @property {Object<string, {data: Float32Array, columns: number}|{table: Object<string, Float32Array>}>} [obsm] - Arrays,
+ *   or a data frame of named columns, as mudata writes one
+ * @property {Object} [uns] - Plain values: text, numbers, lists, mappings, and arrays of more dimensions as `{data, shape}`
  * @property {Object<string, Float32Array>} [layers] - Dense cells x genes, row-major
  * @property {{genes: string[], X: Float32Array}|null} [raw] - `raw`: its own genes (`raw.var`) and dense X
  * @property {Object<string, {data: Float32Array, indices: Int32Array, indptr: Int32Array}>} [obsp] - Cells x
@@ -229,8 +232,9 @@ function writeAnnData(store, at, { cells, names = Array.from({ length: cells }, 
     store.typed(`${at}X`, X ?? new Float32Array(cells * genes.length), [cells, genes.length]);
   }
   store.group(`${at}obsm/`, DICT_ATTRS);
-  for (const [key, { data, columns }] of Object.entries(obsm)) {
-    store.typed(`${at}obsm/${key}`, data, [cells, columns]);
+  for (const [key, { data, columns, table }] of Object.entries(obsm)) {
+    if (table !== undefined) store.dataframe(`${at}obsm/${key}`, names, table);
+    else store.typed(`${at}obsm/${key}`, data, [cells, columns]);
   }
   store.group(`${at}layers/`, DICT_ATTRS);
   for (const [key, data] of Object.entries(layers)) store.typed(`${at}layers/${key}`, data, [cells, genes.length]);

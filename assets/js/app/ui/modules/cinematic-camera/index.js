@@ -50,16 +50,18 @@ import { ICONS, readDecimalInput } from '../../components/controls.js';
 import { getActions } from '../../../actions/index.js';
 import { ActionRefused } from '../../../actions/dispatcher.js';
 import { dispatchFromControl } from '../../../actions/control-dispatch.js';
-import { viewNameOf } from '../../../actions/targets/views.js';
+import { ofViewInFocus } from '../../../actions/targets/views.js';
 import { formatCountOf } from '../../../../utils/format-units.js';
 import { plainSentence, quoteName } from '../../../actions/targets/names.js';
 import { onAbort } from '../../../../utils/abort.js';
 import { prefersReducedMotion } from '../../../../utils/reduced-motion.js';
 import { defineControlReadout } from '../../../utils/control-readout.js';
 import { positionsRefusal, positionsUnavailableReason } from '../../../dataset/positions-availability.js';
+import { watchEdits } from '../../components/edits.js';
 import { shapeMarkup } from '../../components/shape.js';
 import { createPressHold } from '../../core/press-hold.js';
-import { focusField } from '../../core/focus-field.js';
+import { acceptField, focusField, refuseEntry, refuseField } from '../../core/focus-field.js';
+import { ContractError, throwCombined } from '../../../../utils/errors.js';
 
 // Keyframe action glyphs. They are drawn at the shared icon-button size
 // (`.icon-btn svg`); delete uses the one shared delete glyph.
@@ -152,23 +154,23 @@ export function assertCameraPathState(saved) {
     !Array.isArray(data.keyframes) ||
     !data.keyframes.every(isValidCameraKeyframe)
   ) {
-    throw new TypeError('Camera Path state contains invalid keyframes.');
+    throw new ContractError('camera-path-keyframes', 'Camera Path state contains invalid keyframes.');
   }
   const ids = new Set(data.keyframes.map(({ id }) => id));
   if (ids.size !== data.keyframes.length) {
-    throw new TypeError('Camera Path keyframe ids must be unique.');
+    throw new ContractError('camera-path-keyframe-id-twice', 'Camera Path keyframe ids must be unique.');
   }
   if (!Number.isInteger(data.nextIndex) || data.nextIndex <= 0) {
-    throw new TypeError('Camera Path nextIndex must be a positive integer.');
+    throw new ContractError('camera-path-next-index', 'Camera Path nextIndex must be a positive integer.');
   }
   if (typeof data.defaultSpeed !== 'string') {
-    throw new TypeError('Camera Path defaultSpeed must be a range-input string.');
+    throw new ContractError('camera-path-default-speed', 'Camera Path defaultSpeed must be a range-input string.');
   }
   if (typeof data.autoplay !== 'boolean') {
-    throw new TypeError('Camera Path autoplay must be boolean.');
+    throw new ContractError('camera-path-autoplay', 'Camera Path autoplay must be boolean.');
   }
   if (typeof data.captions !== 'boolean') {
-    throw new TypeError('Camera Path captions must be boolean.');
+    throw new ContractError('camera-path-captions', 'Camera Path captions must be boolean.');
   }
   assertCameraPathOptions({
     positionMethod: data.positionMethod,
@@ -183,7 +185,7 @@ export function assertCameraPathState(saved) {
       data.keyframes.length < 3 ||
       data.keyframes[data.keyframes.length - 1].id !== data.loopBackKeyframeId
     ) {
-      throw new TypeError(
+      throw new ContractError('camera-path-loop-keyframe',
         'Camera Path loopBackKeyframeId must be null or identify the final keyframe of a complete loop.'
       );
     }
@@ -208,22 +210,22 @@ export function initCinematicCamera({
   representationNameOf
 }) {
   if (typeof representationNameOf !== 'function') {
-    throw new TypeError('Camera Path requires representationNameOf(): a representation\'s name, as every menu gives it.');
+    throw new ContractError('camera-path-representation-name', 'Camera Path requires representationNameOf(): a representation\'s name, as every menu gives it.');
   }
   if (typeof focusedRepresentation !== 'function') {
-    throw new TypeError(
+    throw new ContractError('camera-path-focused-representation',
       'Camera Path requires focusedRepresentation(): the embedding the focused view shows.'
     );
   }
   if (!dom || typeof dom !== 'object' || Array.isArray(dom)) {
-    throw new TypeError('Camera Path requires a DOM reference object.');
+    throw new ContractError('camera-path-dom', 'Camera Path requires a DOM reference object.');
   }
   if (typeof navigation?.syncNavigationMode !== 'function') {
-    throw new TypeError('Camera Path requires the Navigation panel\'s syncNavigationMode().');
+    throw new ContractError('camera-path-navigation-sync', 'Camera Path requires the Navigation panel\'s syncNavigationMode().');
   }
   for (const key of REQUIRED_DOM_KEYS) {
     if (!dom[key]) {
-      throw new Error(`Camera Path UI is missing its required "${key}" element.`);
+      throw Object.assign(new Error(`Camera Path UI is missing its required "${key}" element.`), { code: 'camera-path-element-missing' });
     }
   }
   if (
@@ -231,7 +233,7 @@ export function initCinematicCamera({
     typeof dataSourceManager.onDatasetChange !== 'function' ||
     typeof dataSourceManager.offDatasetChange !== 'function'
   ) {
-    throw new TypeError(
+    throw new ContractError('camera-path-dataset-subscription',
       'Camera Path requires dataset change subscription and unsubscription methods.'
     );
   }
@@ -246,7 +248,7 @@ export function initCinematicCamera({
 
   function requireCinematicActive(operation) {
     if (destroyed) {
-      throw new Error(`Camera Path cannot ${operation} after destruction.`);
+      throw Object.assign(new Error(`Camera Path cannot ${operation} after destruction.`), { code: 'camera-path-destroyed' });
     }
   }
 
@@ -566,9 +568,10 @@ export function initCinematicCamera({
    *
    * @param {HTMLInputElement} input
    * @param {string} revertValue
+   * @param {typeof refuseEntry} [refuse] - `refuseField` where a button asked
    * @returns {{ valid: true, value: number|null } | { valid: false }}
    */
-  function readTransitionDurationInput(input, revertValue) {
+  function readTransitionDurationInput(input, revertValue, refuse = refuseEntry) {
     // A decimal box (`createDecimalInput`): "1.5" or "1,5" in any locale;
     // empty is auto. No longest transition: any finite number of seconds.
     const typed = input.value.trim() === '' ? null : readDecimalInput(input);
@@ -577,14 +580,14 @@ export function initCinematicCamera({
       : undefined;
     if (value === undefined) {
       input.value = revertValue;
-      input.setCustomValidity(
+      refuse(
+        input,
         `Enter a duration of at least ${MIN_TRANSITION_DURATION_SECONDS} ` +
         'seconds, or leave it empty for auto.'
       );
-      input.reportValidity();
       return { valid: false };
     }
-    input.setCustomValidity('');
+    acceptField(input);
     return { valid: true, value };
   }
 
@@ -601,21 +604,15 @@ export function initCinematicCamera({
     const typed = input.value.trim() === '' ? 0 : readDecimalInput(input);
     if (!isValidKeyframeHold(typed)) {
       input.value = revertValue;
-      input.setCustomValidity('Enter the seconds the camera rests here, 0 or more, or leave it empty for none.');
-      input.reportValidity();
+      refuseEntry(input, 'Enter the seconds the camera rests here, 0 or more, or leave it empty for none.');
       return { valid: false };
     }
-    input.setCustomValidity('');
+    acceptField(input);
     return { valid: true, value: typed };
   }
 
-  // A rejected entry stays flagged only until the viewer edits it again.
-  listen(dom.setAllDuration, 'input', () => {
-    dom.setAllDuration.setCustomValidity('');
-  });
-
   listen(dom.setAllBtn, 'click', () => {
-    const duration = readTransitionDurationInput(dom.setAllDuration, '');
+    const duration = readTransitionDurationInput(dom.setAllDuration, '', refuseField);
     if (!duration.valid) return;
     void dispatchPath(
       'camera-path.duration.set',
@@ -676,14 +673,47 @@ export function initCinematicCamera({
     target?.focus({ preventScroll: true });
   }
 
+  /** The time boxes of the list a person is typing in. */
+  const timingEdits = dom.keyframeList
+    ? watchEdits(dom.keyframeList, { signal: lifecycleController.signal, onEnd: showTimings })
+    : null;
+
+  /** The keyframes the list shows, by id and label in their order, with the return to the first: what its rows are. */
+  let shownRows = null;
+
+  /** Write each stored time in its box, except the one being typed. */
+  function showTimings() {
+    const keyframes = keyframeStore.getAll();
+    const show = (box, seconds) => {
+      if (!timingEdits.editing(box)) box.value = seconds > 0 ? String(seconds) : '';
+    };
+    for (const box of dom.keyframeList.querySelectorAll('[data-hold-index]')) show(box, keyframeHold(keyframes[box.dataset.holdIndex]));
+    for (const box of dom.keyframeList.querySelectorAll('[data-pair-index]')) show(box, keyframes[box.dataset.pairIndex].transitionDuration);
+  }
+
+  /**
+   * Show the path. Its rows are drawn again only when they are others: a time
+   * taken is written in its box, so the keyboard is where Tab brought it, with
+   * the text of the next box selected as the browser selects it, and what is
+   * typed there replaces the time instead of being added to it.
+   */
   function renderKeyframeList() {
     if (destroyed) return;
     const listEl = dom.keyframeList;
     if (!listEl) return;
-    const focusSnapshot = captureKeyframeListFocus(listEl);
 
     const keyframes = keyframeStore.getAll();
     const hasLoopBack = hasLoopBackKeyframe();
+    const rows = JSON.stringify([keyframes.map(({ id, label }) => [id, label]), hasLoopBack]);
+    if (rows === shownRows) {
+      showTimings();
+      for (const box of listEl.querySelectorAll('.cinematic-duration-input')) if (!timingEdits.editing(box)) acceptField(box);
+      const toggle = listEl.querySelector('.cinematic-loopback-list-toggle');
+      if (toggle) toggle.checked = hasLoopBack;
+      return;
+    }
+    shownRows = rows;
+    const focusSnapshot = captureKeyframeListFocus(listEl);
     const nonLoopBackCount = getNonLoopBackCount();
     // Nothing to clear: dimmed, as Undo is with nothing to undo (a
     // click would do nothing at all).
@@ -704,16 +734,16 @@ export function initCinematicCamera({
       const actionButtons = isLoopBack
         ? ''
         : `<div class="cinematic-keyframe-actions">
-    <button type="button" class="icon-btn" data-action="up" aria-label="Move up" title="Move up"${i === 0 ? ' disabled' : ''}>${SVG_UP}</button>
-    <button type="button" class="icon-btn" data-action="down" aria-label="Move down" title="Move down"${i >= lastMovableIndex ? ' disabled' : ''}>${SVG_DOWN}</button>
-    <button type="button" class="icon-btn" data-action="goto" aria-label="Go to position" title="Go to position">${SVG_GOTO}</button>
-    <button type="button" class="icon-btn icon-btn-danger" data-action="delete" aria-label="Delete keyframe" title="Delete keyframe">${SVG_DELETE}</button>
+    <button type="button" class="icon-btn" data-action="up" aria-label="Move ${escapeHtml(kf.label)} up" title="Move up"${i === 0 ? ' disabled' : ''}>${SVG_UP}</button>
+    <button type="button" class="icon-btn" data-action="down" aria-label="Move ${escapeHtml(kf.label)} down" title="Move down"${i >= lastMovableIndex ? ' disabled' : ''}>${SVG_DOWN}</button>
+    <button type="button" class="icon-btn" data-action="goto" aria-label="Go to the position of ${escapeHtml(kf.label)}" title="Go to position">${SVG_GOTO}</button>
+    <button type="button" class="icon-btn icon-btn-danger" data-action="delete" aria-label="Delete keyframe ${escapeHtml(kf.label)}" title="Delete keyframe">${SVG_DELETE}</button>
   </div>`;
       html += `<div class="cinematic-keyframe-item${isLoopBack ? ' cinematic-keyframe-item-loopback' : ''}" data-id="${escapeHtml(kf.id)}">
   <span class="cinematic-keyframe-index">${i + 1}</span>
   ${isLoopBack
     ? `<span class="cinematic-keyframe-label cinematic-keyframe-label-static">${escapeHtml(kf.label)}</span>`
-    : `<button type="button" class="cinematic-keyframe-label" data-action="rename" title="${escapeHtml(kf.label)} (click to rename)" aria-label="Rename keyframe ${escapeHtml(kf.label)}">${escapeHtml(kf.label)}</button>`}
+    : `<button type="button" class="cinematic-keyframe-label" data-action="rename" title="Click to rename" aria-label="Rename keyframe ${escapeHtml(kf.label)}">${escapeHtml(kf.label)}</button>`}
   ${actionButtons}
 </div>`;
 
@@ -857,11 +887,6 @@ export function initCinematicCamera({
         if (result === null) renderKeyframeList();
       });
     });
-
-    listen(dom.keyframeList, 'input', (e) => {
-      const input = e.target.closest('.cinematic-duration-input');
-      if (input) input.setCustomValidity('');
-    });
   }
 
   // =========================================================================
@@ -903,11 +928,9 @@ export function initCinematicCamera({
       }
       const problem = keyframeLabelProblem(newLabel, kfId);
       if (problem !== null) {
-        input.setCustomValidity(plainSentence(problem));
-        input.reportValidity();
+        refuseEntry(input, plainSentence(problem.sentence));
         return false;
       }
-      input.setCustomValidity('');
       void dispatchPath(
         'camera-path.keyframe.rename',
         { keyframe: current.label, label: newLabel },
@@ -930,7 +953,6 @@ export function initCinematicCamera({
       );
     };
     armBlurCommit();
-    listen(input, 'input', () => input.setCustomValidity(''));
     listen(input, 'keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
@@ -963,20 +985,20 @@ export function initCinematicCamera({
     return `its keyframes are ${labels.length === 1 ? labels[0] : `${labels.slice(0, -1).join(', ')} and ${labels.at(-1)}`}`;
   }
 
-  /** Why `label` cannot be a keyframe's (other than `exceptId`'s), or null. */
+  /** Why `label` cannot be a keyframe's (other than `exceptId`'s), its refusal's code and sentence, or null. */
   function keyframeLabelProblem(label, exceptId) {
     if (label === LOOP_BACK_LABEL) {
-      return `${quoteName(LOOP_BACK_LABEL)} names the return to the first keyframe; choose another label.`;
+      return { code: 'keyframe-label-reserved', sentence: `${quoteName(LOOP_BACK_LABEL)} names the return to the first keyframe; choose another label.` };
     }
     if (keyframeStore.getAll().some(kf => kf.label === label && kf.id !== exceptId)) {
-      return `A keyframe is labeled ${quoteName(label)} already; choose another label.`;
+      return { code: 'keyframe-label-taken', sentence: `A keyframe is labeled ${quoteName(label)} already; choose another label.` };
     }
     return null;
   }
 
   function refuseLabel(label, exceptId) {
     const problem = keyframeLabelProblem(label, exceptId);
-    if (problem !== null) throw new ActionRefused(problem, { code: 'refused' });
+    if (problem !== null) throw new ActionRefused(problem.sentence, { code: problem.code });
   }
 
   /** The keyframe labeled `label`, or a refusal that names the keyframes there are. */
@@ -986,10 +1008,10 @@ export function initCinematicCamera({
     if (matches.length > 1) {
       throw new ActionRefused(
         `${formatCountOf(matches.length, 'keyframe')} are labeled ${quoteName(label)}; rename all but one first.`,
-        { code: 'ambiguous' }
+        { code: 'ambiguous-keyframe' }
       );
     }
-    throw new ActionRefused(`There is no keyframe ${quoteName(label)}; ${listKeyframes()}.`, { code: 'no-target' });
+    throw new ActionRefused(`There is no keyframe ${quoteName(label)}; ${listKeyframes()}.`, { code: 'no-such-keyframe' });
   }
 
   /** A keyframe a person edits: never the return to start, which follows its toggle. */
@@ -998,21 +1020,20 @@ export function initCinematicCamera({
     if (hasLoopBackKeyframe() && kf.id === loopBackKeyframeId) {
       throw new ActionRefused(
         `The return to the first keyframe cannot be ${verb}; turn it off with "End with a return to the first keyframe".`,
-        { code: 'refused' }
+        { code: 'keyframe-return-fixed' }
       );
     }
     return kf;
   }
 
   async function gotoKeyframe(kf) {
-    const result = await dispatchPath('camera.set', {
-      view: viewNameOf(viewer, viewer.getFocusedViewId()),
+    const result = await dispatchPath('camera.set', ofViewInFocus(viewer, {
       camera: cloneCameraState({
         navigationMode: kf.navigationMode,
         orbit: kf.orbit,
         freefly: kf.freefly
       }, 'Camera path keyframe')
-    }, 'Going to the keyframe failed');
+    }), 'Going to the keyframe failed');
     // Keep the navigation dropdown and sub-panels in sync with the
     // keyframe's mode so the user sees the correct controls after goto.
     if (result !== null && !destroyed) syncNavigationMode(kf.navigationMode);
@@ -1040,12 +1061,12 @@ export function initCinematicCamera({
   const handlers = {
     'camera-path.keyframe.add': (params) => {
       const unavailable = positionsRefusal(livePositions, 'save a camera position');
-      if (unavailable !== null) throw new ActionRefused(unavailable, { code: 'unavailable' });
+      if (unavailable !== null) throw new ActionRefused(unavailable, { code: 'no-positions' });
       const camera = params.camera === undefined ? viewer.getCameraState() : params.camera;
       if (!isValidCameraState(camera)) {
         throw new ActionRefused(
           'A keyframe needs a complete camera: a radius above 0 and finite angles and positions.',
-          { code: 'refused' }
+          { code: 'keyframe-camera-incomplete' }
         );
       }
       if (params.label !== undefined) refuseLabel(params.label, null);
@@ -1077,7 +1098,7 @@ export function initCinematicCamera({
           params.direction === 'up'
             ? `${quoteName(kf.label)} is the first keyframe already.`
             : `${quoteName(kf.label)} is the last keyframe${hasLoopBackKeyframe() ? ' before the return to start' : ''} already.`,
-          { code: 'refused' }
+          { code: 'keyframe-move-at-end' }
         );
       }
       keyframeStore.reorder(kf.id, params.direction === 'up' ? -1 : 1);
@@ -1096,7 +1117,7 @@ export function initCinematicCamera({
         if (all.length < 2) {
           throw new ActionRefused(
             'A transition needs two keyframes; save another camera position first.',
-            { code: 'refused' }
+            { code: 'transition-needs-two-keyframes' }
           );
         }
         keyframeStore.setAllDurations(params.seconds);
@@ -1107,7 +1128,7 @@ export function initCinematicCamera({
       if (index === all.length - 1) {
         throw new ActionRefused(
           `No transition starts at ${quoteName(kf.label)}: it is the last keyframe.`,
-          { code: 'refused' }
+          { code: 'transition-from-last-keyframe' }
         );
       }
       keyframeStore.setDuration(index, params.seconds);
@@ -1117,7 +1138,7 @@ export function initCinematicCamera({
       if (params.keyframe === undefined) {
         const count = keyframeStore.getCount();
         if (count === 0) {
-          throw new ActionRefused('The camera path has no keyframes; save a camera position first.', { code: 'refused' });
+          throw new ActionRefused('The camera path has no keyframes; save a camera position first.', { code: 'camera-path-empty' });
         }
         if (keyframeStore.getAll().every(kf => keyframeHold(kf) === params.seconds)) return null;
         keyframeStore.setAllHolds(params.seconds);
@@ -1132,7 +1153,7 @@ export function initCinematicCamera({
       if (params.enabled && !hasLoopBackKeyframe() && getNonLoopBackCount() < 2) {
         throw new ActionRefused(
           'A return to the first keyframe needs two keyframes; save another camera position first.',
-          { code: 'refused' }
+          { code: 'camera-path-return-needs-two' }
         );
       }
       setLoopBackEnabled(params.enabled);
@@ -1179,12 +1200,12 @@ export function initCinematicCamera({
    */
   function playPath(signal, meta, ongoing) {
     const unavailable = positionsRefusal(livePositions, 'play a camera path');
-    if (unavailable !== null) throw new ActionRefused(unavailable, { code: 'unavailable' });
+    if (unavailable !== null) throw new ActionRefused(unavailable, { code: 'no-positions' });
     const keyframes = keyframeStore.getAll();
     if (!isCameraPathReady(keyframes)) {
       throw new ActionRefused(
         `A camera path plays between two keyframes or more; ${listKeyframes()}.`,
-        { code: 'refused' }
+        { code: 'camera-path-needs-two' }
       );
     }
     const seconds = resolvePathTiming(keyframes, autoPaceSpeed).total;
@@ -1393,7 +1414,7 @@ export function initCinematicCamera({
         nextIndex: data.nextIndex
       });
       if (!imported) {
-        throw new TypeError('Camera Path keyframes failed exact import.');
+        throw new ContractError('camera-path-keyframe-import', 'Camera Path keyframes failed exact import.');
       }
       loopBackKeyframeId = data.loopBackKeyframeId;
 
@@ -1441,14 +1462,7 @@ export function initCinematicCamera({
     cleanup(() => captionOverlay.destroy());
     cleanup(() => playbackController.destroy());
 
-    const exactFailures = [...new Set(failures)];
-    if (exactFailures.length === 1) throw exactFailures[0];
-    if (exactFailures.length > 1) {
-      throw new AggregateError(
-        exactFailures,
-        'Camera Path failed to release every owned resource.'
-      );
-    }
+    throwCombined(failures, 'Camera Path failed to release every owned resource.');
   }
 
   // The camera path actions are this module's while it lives; provided last,

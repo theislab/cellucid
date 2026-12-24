@@ -45,7 +45,7 @@
  */
 
 import { formatCountOf } from '../../utils/format-units.js';
-import { log1p } from '../det-math.js';
+import { log1p, log1pFloat32 } from '../det-math.js';
 import { medianInPlace } from '../order-stats.js';
 import { BY_CELLS, BY_GENES } from '../pass/cuts.js';
 import { exampleCounts, firstAtOrAfter, passOrderOf, streamOfMatrix } from '../pass/blocks.js';
@@ -56,6 +56,7 @@ import {
 } from '../pass/stream.js';
 import { addGeneToCells, nonzeroOfRow, sumOfRow } from '../pass/sums.js';
 import { defineProgram } from '../program.js';
+import { ContractError } from '../../utils/errors.js';
 
 /** The most gene families the input's byte a gene marks. */
 const FAMILY_BITS = 8;
@@ -86,7 +87,7 @@ const pctTopOf = t => (PCT_TOP[t] ??= `pctTop${t}`);
  */
 const PLACE_ROWS = 1024;
 
-/** The owned state every worker sums its part of, gathered to the first worker once the traversal ends. */
+/** By genes, the owned state every worker sums its part of, gathered to the first worker once the traversal ends. */
 const QC_GATHERED = Object.freeze(['cellTotal', 'cellNonzero', 'cellMissing', 'familyTotal', 'topSum', 'heap', 'heapCount']);
 
 /**
@@ -206,24 +207,26 @@ export const QC_PASS = defineProgram({
   wasm: false,
   streams: { X: { traversals: () => 1 } },
   shape: (params, lengths, { X }) => {
-    const refuse = message => {
-      throw new TypeError(`Program 'qc-pass': ${message}`);
+    const refuse = (code, message) => {
+      throw new ContractError(code, `Program 'qc-pass': ${message}`);
     };
     const { tops, families } = params;
     if (!Array.isArray(tops) || tops.some((n, i) => !Number.isSafeInteger(n) || n < 1 || (i > 0 && n <= tops[i - 1]))) {
-      refuse(`tops are the numbers of largest values whose share is asked, whole numbers of 1 or more, ascending and distinct, not ${JSON.stringify(tops)}.`);
+      refuse('qc-pass-tops', `tops are the numbers of largest values whose share is asked, whole numbers of 1 or more, ascending and distinct, not ${JSON.stringify(tops)}.`);
     }
-    if (!Number.isSafeInteger(families) || families < 0 || families > FAMILY_BITS) refuse(`families is how many gene families a gene's byte marks, 0 to ${FAMILY_BITS}, not ${String(families)}.`);
+    if (!Number.isSafeInteger(families) || families < 0 || families > FAMILY_BITS) refuse('qc-pass-families', `families is how many gene families a gene's byte marks, 0 to ${FAMILY_BITS}, not ${String(families)}.`);
     const pass = streamShape(X, lengths, refuse);
-    if (lengths.families !== (families > 0 ? X.genes : 0)) refuse(`the families input holds ${formatCountOf(lengths.families, 'gene')}: one a gene of the stream (${X.genes}) with a family, none without.`);
+    if (lengths.families !== (families > 0 ? X.genes : 0)) refuse('qc-pass-families-length', `the families input holds ${formatCountOf(lengths.families, 'gene')}: one a gene of the stream (${X.genes}) with a family, none without.`);
     return { ...pass, P: tops.length, most: tops.length === 0 ? 0 : tops[tops.length - 1], F: families };
   },
   buffers: S => {
     const byCells = S.orientation === BY_CELLS;
-    // Owned per-cell state: `row` elements a pass row, cut by the row units (by cells, a grain is a row unit).
-    const owned = (type, row) => ({ type, length: S.rowUnits * S.rowUnit * row, role: 'state', owned: { by: S.rowUnits, row: S.rowUnit * row } });
+    // Per-cell state: `row` elements a pass row, cut by the row units (by cells, a grain is a row unit). By genes the
+    // row units own it (`cells`); by cells a grain's unit writes its rows (`rows`), which makes it state.
+    const cutBy = row => (byCells ? {} : { owned: { by: S.rowUnits, row } });
+    const owned = (type, row) => ({ type, length: S.rowUnits * S.rowUnit * row, role: 'state', ...cutBy(S.rowUnit * row) });
     // A part held in one form only is one element a unit in the other.
-    const ownedIn = (here, type, row) => (here ? owned(type, row) : { type, length: S.rowUnits, role: 'state', owned: { by: S.rowUnits, row: 1 } });
+    const ownedIn = (here, type, row) => (here ? owned(type, row) : { type, length: S.rowUnits, role: 'state', ...cutBy(1) });
     const buffers = {
       ...streamBuffers(S, 'X'),
       families: { type: 'u8', length: S.F > 0 ? S.G : 0, role: 'input' },
@@ -317,7 +320,7 @@ export const QC_PASS = defineProgram({
           cellTotal[row] = sumOfRow(val, from, to);
           const nonzero = nonzeroOfRow(val, from, to);
           cellNonzero[row] = nonzero;
-          addEntryKinds(c.part, 0, val, from, to);
+          addEntryKinds(c.part, 0, val, from, to, S.fractional);
           if (F > 0) {
             for (let f = 0; f < F; f++) familyTotal[row * widthF + f] = 0;
             for (let e = from; e < to; e++) {
@@ -393,20 +396,22 @@ export const QC_PASS = defineProgram({
         const F = S.F;
         const widthF = Math.max(1, F);
         const most = S.most;
+        // Every owned buffer is cut alike by the row units: element 0 of each is the same pass row's.
+        const held = c.from.cellTotal;
         for (let gene = 0; gene < head[1] - head[0]; gene++) {
           const low = firstAtOrAfter(minor, ptr[gene], ptr[gene + 1], from);
           const high = firstAtOrAfter(minor, low, ptr[gene + 1], to);
-          addGeneToCells(cellTotal, cellNonzero, minor, val, low, high);
-          addEntryKinds(c.part, 0, val, low, high);
+          addGeneToCells(cellTotal, cellNonzero, minor, val, low, high, held);
+          addEntryKinds(c.part, 0, val, low, high, S.fractional);
           const marks = F > 0 ? families[head[0] + gene] : 0;
           for (let e = low; e < high; e++) {
             const value = val[e];
             if (value - value !== 0) {
-              cellMissing[minor[e]]++;
+              cellMissing[minor[e] - held]++;
               continue;
             }
             if (value === 0 || (marks === 0 && most === 0)) continue;
-            const row = minor[e];
+            const row = minor[e] - held;
             if (marks !== 0) for (let f = 0; f < F; f++) if ((marks >> f) & 1) familyTotal[row * widthF + f] += value;
             if (most > 0) heapCount[row] = pushLargest(heap, row * most, heapCount[row], most, value);
           }
@@ -474,13 +479,14 @@ export const QC_PASS = defineProgram({
             const total = cellTotal[row];
             const total32 = Math.fround(total);
             totalCounts[at] = total32;
-            logTotalCounts[at] = Math.fround(log1p(total32));
+            logTotalCounts[at] = log1pFloat32(total32);
             genesByCounts[at] = cellNonzero[row];
             logGenesByCounts[at] = log1p(cellNonzero[row]);
             if (total === 0) zeroCells++;
             if (byGenes && S.P > 0) {
               sumsOfLargest(heap, row * S.most, heapCount[row], S.G - cellNonzero[row] - cellMissing[row], params.tops, sorted, sums, 0);
-              // scanpy's share: the sum over the total, then a hundredth (0/0, a cell with no count, is NaN).
+              // scanpy's share: the sum over the total, then a hundredth (0/0, a cell with no count, is NaN, made the
+              // quiet NaN as the output leaves the engine: `../engine/handoff.js`).
               for (let t = 0; t < S.P; t++) placed[(row - first) * S.P + t] = (sums[t] / total) * 100;
             }
             ordered[row] = total32;
@@ -509,7 +515,7 @@ export const QC_PASS = defineProgram({
             const at = scopeRowOf(S, scopeRow, row);
             const familyTotal32 = Math.fround(familyTotal[row * widthF + f]);
             out[at] = familyTotal32;
-            logOut[at] = Math.fround(log1p(familyTotal32));
+            logOut[at] = log1pFloat32(familyTotal32);
             // scanpy divides the float32 columns: a float32 quotient, then a float32 product.
             pctOut[at] = Math.fround(Math.fround(familyTotal32 / Math.fround(cellTotal[row])) * 100);
           }
@@ -527,7 +533,7 @@ export const QC_PASS = defineProgram({
           pctDropout[g] = (1 - geneNonzero[g] / cells) * 100;
           const total32 = Math.fround(geneSum[g]);
           geneTotal[g] = total32;
-          logGeneTotal[g] = Math.fround(log1p(total32));
+          logGeneTotal[g] = log1pFloat32(total32);
         }
       },
     },
@@ -543,7 +549,7 @@ export const QC_PASS = defineProgram({
       for (let i = 0; i < counted.length; i++) counted[i] += kinds[i];
       yield [perGene, j];
     }
-    for (const owned of QC_GATHERED) yield ['gather', owned];
+    if (S.orientation === BY_GENES) for (const owned of QC_GATHERED) yield ['gather', owned];
     const [medianTotal, medianGenes, zeroCells] = yield ['place'];
     const [counts, nonFinite, negative, nonInteger] = counted;
     const summary = {
@@ -560,7 +566,8 @@ export const QC_PASS = defineProgram({
     { phase: S.orientation === BY_GENES ? 'genes' : 'gsum', count: S.entries, calls: S.blocks },
     { phase: 'place', count: S.n * (1 + S.P + S.F) + S.G, calls: 1 },
 
-    ...QC_GATHERED.map(buffer => ({ exchange: 'gather', buffer, count: 1 })),
+    // By cells the per-cell numbers are state, which no gather moves.
+    ...(S.orientation === BY_GENES ? QC_GATHERED.map(buffer => ({ exchange: 'gather', buffer, count: 1 })) : []),
   ],
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of every worker the pool runs takes
   // it (the gang's time a count, times its workers), for a price before this machine has run the program: the

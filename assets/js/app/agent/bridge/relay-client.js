@@ -52,6 +52,7 @@ import {
 import { ensureTabSecret, forgetTabSecret, readTabSecret } from './tab-secret.js';
 import { stepOfReader } from '../../history/describe.js';
 import { stepName } from '../../history/model.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /**
  * The deployed relay (`wrangler.relay.jsonc`), on its custom domain. It answers
@@ -65,6 +66,11 @@ const RECONNECT_FIRST_MS = 1_000;
 const RECONNECT_DELAY_CEILING_MS = 60_000;
 /** A keep-alive ping this often; a ping still unanswered at the next one means the link is gone. */
 const KEEPALIVE_MS = 30_000;
+/**
+ * How long after its start a call that still waits for its turn is ended with what it waits for: under the relay's
+ * own time for a call (`relay/pairing.js` `TAB_CALL_WAIT_MS`), with time for the answer to travel.
+ */
+const CALL_WAIT_LIMIT_MS = 215_000;
 /** How long the relay may take to answer a claim, a decision or a list of connections. */
 const RELAY_REPLY_WAIT_MS = 20_000;
 
@@ -96,7 +102,7 @@ export function relayOriginForPage(win = globalThis.window) {
   const override = win?.__CELLUCID_RELAY_ORIGIN__;
   if (override === undefined || !isLocalDevHost()) return DEFAULT_RELAY_ORIGIN;
   const origin = exactRelayOrigin(override);
-  if (origin === null) throw new TypeError(`The relay override ${JSON.stringify(override)} is not an exact https (or loopback http) origin`);
+  if (origin === null) throw new ContractError('relay-override-origin', `The relay override ${JSON.stringify(override)} is not an exact https (or loopback http) origin`);
   return origin;
 }
 
@@ -175,7 +181,7 @@ export function createRelayClient({
     clearTimeout: handle => globalThis.clearTimeout(handle),
   },
 }) {
-  if (exactRelayOrigin(relayOrigin) === null) throw new TypeError(`Relay origin ${JSON.stringify(relayOrigin)} is not exact`);
+  if (exactRelayOrigin(relayOrigin) === null) throw new ContractError('relay-origin', `Relay origin ${JSON.stringify(relayOrigin)} is not exact`);
   const socketUrl = `${relayOrigin.replace(/^http/, 'ws')}/tab`;
 
   /** @type {WebSocket|null} */
@@ -207,6 +213,8 @@ export function createRelayClient({
     kind: 'connector',
     permissionFor,
     now: () => clock.now(),
+    timers: clock,
+    callLimitMs: CALL_WAIT_LIMIT_MS,
     // The view card (an MCP App) shows what dataset this is and opens it in Cellucid, and the step its picture is
     // after, said as the result it rides on was made: under the dataset's switch, as the data guard lets it out.
     decorate: (tool, result, { summariesOnly }) => {
@@ -218,6 +226,7 @@ export function createRelayClient({
     onResult: (id, result) => send({ type: 'result', id, result }),
     onAsking: (id, { detail }) => send({ type: 'asking', id, detail }),
     onAnswered: (id, allowed) => send({ type: 'answered', id, allowed }),
+    onProgress: (id, message) => send({ type: 'progress', id, message }),
   });
 
   function status() {
@@ -274,7 +283,7 @@ export function createRelayClient({
     else entry.reject(relayError(String(error?.message ?? 'The relay refused it'), String(error?.code ?? 'refused')));
   }
 
-  function runCall({ id, tool, args, agent, grant, client = null, host = null, known = false }) {
+  function runCall({ id, tool, args, agent, grant, client = null, host = null, known = false, progress = false }) {
     if (!calls.has(tool)) {
       send({ type: 'result', id, error: { code: 'unknown-tool', message: `Cellucid has no tool "${tool}"` } });
       return;
@@ -283,7 +292,7 @@ export function createRelayClient({
     // Manage… names the connection (`connect/model.js` `appName`): an app no site vouches for is its
     // host (or an app on this computer) with its own name quoted, so two of them are told apart.
     const named = known === true ? agent : appName(agent, client, false);
-    void calls.run({ id, tool, args, agent: named, connection: { id: grant, client, host, known: known === true } });
+    void calls.run({ id, tool, args, agent: named, connection: { id: grant, client, host, known: known === true }, progress: progress === true });
   }
 
   /** The tools: one list whatever the person's settings (`mcp-tools.js`; the agent is told them after its results). */

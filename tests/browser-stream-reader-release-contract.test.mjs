@@ -11,8 +11,7 @@
  * its page would then hang its teardown.
  *
  * A reader that has been read to its end or canceled holds nothing anyone
- * else needs: it is dropped. The community-annotation Cloudflare Worker
- * (`_worker-code.js`) runs on workerd, never in a browser.
+ * else needs: it is dropped.
  */
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
@@ -22,9 +21,6 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BROWSER_CODE = path.join(ROOT, 'assets', 'js');
-const NOT_IN_A_BROWSER = new Set([
-  path.join('app', 'community-annotations', '_worker-code.js'),
-]);
 const RELEASE_CALL = /\.releaseLock\s*(?:\?\.)?\s*\(/;
 
 async function* scripts(directory) {
@@ -40,7 +36,6 @@ test('browser code never calls releaseLock() on a stream reader', async () => {
   let scanned = 0;
   for await (const file of scripts(BROWSER_CODE)) {
     const relative = path.relative(BROWSER_CODE, file);
-    if (NOT_IN_A_BROWSER.has(relative)) continue;
     scanned += 1;
     const lines = (await readFile(file, 'utf8')).split('\n');
     lines.forEach((line, index) => {

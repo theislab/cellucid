@@ -34,11 +34,19 @@
  *    `d ← d·ln ½ / ln P(F > max; d, d)` from d₀ (§4, §10.5); where d₀ is
  *    infinite, the running maximum alone and `d₀ᵢ = π·n·d` while π < 1,
  *    infinite after.
+ * Fewer than ten values are too few to call one of them an outlier: the
+ * moment estimate is the answer whole, as limma's is.
+ *
  * The posterior variance is `(dᵢ·s²ᵢ + d₀ᵢ·s₀ᵢ²)/(dᵢ + d₀ᵢ)` (`s₀ᵢ²` where
  * `d₀ᵢ` is infinite). A value not estimated from takes the trend at its
  * covariate (linear between the values estimated from, the nearest end's
  * beyond them, in the log), the common d₀, and the prior as its
  * posterior.
+ *
+ * With one covariate for every value the trend is flat: limma's
+ * `eBayes(fit, robust = TRUE)` without a trend, as propeller tests the
+ * shares of cell types (`eBayesRobust`), of the rows that vary
+ * (`testVaryingRows`).
  *
  * Everything lies in the work, the moment estimate's work and the order
  * scratch the caller hands; nothing is made, so a kernel's unit may run it.
@@ -49,13 +57,21 @@
 import { cos, exp, log, pow } from '../det-math.js';
 import { lowess, lowessWorkLength } from '../lowess.js';
 import { ascendingOrderInto, ranksWithTies } from '../numeric-order.js';
-import { quantileLinear, sortInPlace } from '../order-stats.js';
+import { KernelRefusal } from '../refusal.js';
+import { medianInPlace, quantileLinear, sortInPlace } from '../order-stats.js';
 import { fDensity, fQuantile, fTail } from '../special.js';
-import { FIT_F_DIST_ROW, fitFDistAlone, fitFDistDf2At, fitFDistRowAt, fitFDistWorkLength, rMean } from './limma.js';
+import {
+  FIT_F_DIST_ROW, LIMMA_REFUSALS, LIMMA_ROW, LIMMA_VALUE, fitFDistAlone, fitFDistDf2At, fitFDistRowAt, fitFDistWorkLength, leaveUnmoderated, limmaRowAt,
+  limmaValueAt, lmFit, moderatedTests, poolResidualDf, rMean
+} from './limma.js';
 
 /** limma's Winsorizing tails (`winsor.tail.p`): 5% below, 10% above. */
 const WINSOR_LOW = 0.05;
 const WINSOR_HIGH = 0.1;
+/** The fewest values limma's robust estimate is made of. */
+const LEAST_VALUES = 10;
+/** The least share of the median a variance is read as, so that one of 0 has a logarithm: limma's. */
+const LEAST_SHARE_OF_MEDIAN = 1e-12;
 /** limma's `lowess` span of the robust trend. */
 const TREND_SPAN = 0.4;
 const TREND_ITERATIONS = 3;
@@ -217,7 +233,7 @@ function solveDf2(work, nodes, d, target) {
  * @param {number} n
  * @param {Uint32Array} order - `numeric-order.js` `ascendingOrderScratch(n).order` values
  * @param {Uint32Array} keys - `ascendingOrderScratch(n).keys` values
- * @throws {KernelRefusal} `LIMMA_REFUSALS.noPriorVariance` where no value can be estimated from
+ * @throws {KernelRefusal} `LIMMA_REFUSALS.noPriorVariance` where no value can be estimated from, or most are 0
  */
 export function squeezeVarRobust(work, momentWork, n, order, keys) {
   if (work.length < squeezeVarRobustWorkLength(n)) throw new RangeError('The robust work is too short for its values');
@@ -257,11 +273,27 @@ export function squeezeVarRobust(work, momentWork, n, order, keys) {
   fitFDistAlone(momentWork, n);
   const scaleM = fitFDistRowAt(FIT_F_DIST_ROW.scale, n);
   const momentDf2 = momentWork[fitFDistDf2At(n)];
+  const df2At = robustValueAt(ROBUST_VALUE.df2);
+  /** The moment estimate whole: its scales, its d₀ for every value. */
+  const takeMoment = () => {
+    work[df2At] = momentDf2;
+    for (let j = 0; j < m; j++) {
+      const i = work[position + j];
+      work[priorVariance + i] = momentWork[scaleM + i];
+      work[priorDf + i] = momentDf2;
+      work[estimatedScale + j] = log(momentWork[scaleM + i]);
+    }
+    finish(work, n, m, momentDf2, 0, order, keys);
+  };
+  if (m < LEAST_VALUES) return takeMoment();
   // 1. Each variance carried to the largest degrees of freedom.
   const carried = sRowAt(S_CARRIED, n);
+  for (let j = 0; j < m; j++) work[carried + j] = work[variance + work[position + j]];
+  const least = LEAST_SHARE_OF_MEDIAN * medianInPlace(work, m, carried);
+  if (!(least > 0)) throw new KernelRefusal(LIMMA_REFUSALS.noPriorVariance);
   for (let j = 0; j < m; j++) {
     const i = work[position + j];
-    const x = work[variance + i];
+    const x = Math.max(work[variance + i], least);
     // A value on the largest degrees of freedom is its own carried value (the round trip through the F
     // distribution and back gives it again, to rounding).
     if (equal || work[df + i] === d) {
@@ -304,20 +336,8 @@ export function squeezeVarRobust(work, momentWork, n, order, keys) {
   const nodes = nodesAt(n);
   gaussLegendreInto(work, nodes);
   let df2 = solveDf2(work, nodes, d, target);
-  const df2At = robustValueAt(ROBUST_VALUE.df2);
   if (df2 < momentDf2) {
-    if (momentDf2 === Infinity) {
-      // The moment estimate whole: its scales, an infinite d₀ everywhere.
-      work[df2At] = Infinity;
-      for (let j = 0; j < m; j++) {
-        const i = work[position + j];
-        work[priorVariance + i] = momentWork[scaleM + i];
-        work[priorDf + i] = Infinity;
-        work[estimatedScale + j] = log(momentWork[scaleM + i]);
-      }
-      finish(work, n, m, Infinity, 0, order, keys);
-      return;
-    }
+    if (momentDf2 === Infinity) return takeMoment();
     df2 = momentDf2;
   }
   work[df2At] = df2;
@@ -456,4 +476,128 @@ function runMean(work, xs, ys, n, at) {
   let sum = 0;
   for (let k = from; k <= to; k++) sum += work[ys + k];
   return sum / (to - from + 1);
+}
+
+/**
+ * limma's `eBayes(fit, robust = TRUE)` of the columns `lmFit` tested, no
+ * trend in the prior, on the work `lmFit` left: the same rows and values
+ * `eBayes` leaves (`limma.js`), each row its own prior degrees of freedom, so
+ * one that spreads beyond the others is moderated less and does not make the
+ * others' prior wide. Fewer than three rows are not moderated.
+ *
+ * @param {Float64Array} work - The work `lmFit` filled for the same rows
+ * @param {number} rows
+ * @param {number} tested - As `lmFit` was given it
+ * @param {Object} scratch
+ * @param {Float64Array} scratch.robust - `squeezeVarRobustWorkLength(rows)` values at least
+ * @param {Float64Array} scratch.moment - `squeezeVarRobustMomentLength(rows)` values at least
+ * @param {Uint32Array} scratch.order - `numeric-order.js` `ascendingOrderScratch(rows).order` values
+ * @param {Uint32Array} scratch.keys - `ascendingOrderScratch(rows).keys` values
+ * @throws {KernelRefusal} `LIMMA_REFUSALS`
+ */
+export function eBayesRobust(work, rows, tested, { robust, moment, order, keys }) {
+  poolResidualDf(work, rows);
+  if (rows < 3) {
+    leaveUnmoderated(work, rows);
+  } else {
+    const sigma = limmaRowAt(LIMMA_ROW.sigma, rows);
+    const df = limmaRowAt(LIMMA_ROW.dfResidual, rows);
+    const variance = robustRowAt(ROBUST_ROW.variance, rows);
+    const robustDf = robustRowAt(ROBUST_ROW.df, rows);
+    const covariate = robustRowAt(ROBUST_ROW.covariate, rows);
+    for (let i = 0; i < rows; i++) {
+      robust[variance + i] = work[sigma + i] * work[sigma + i];
+      robust[robustDf + i] = work[df + i];
+      robust[covariate + i] = 0;
+    }
+    squeezeVarRobust(robust, moment, rows, order, keys);
+    const priorVariance = robustRowAt(ROBUST_ROW.priorVariance, rows);
+    const priorDf = robustRowAt(ROBUST_ROW.priorDf, rows);
+    const posterior = robustRowAt(ROBUST_ROW.posterior, rows);
+    const s2Prior = limmaRowAt(LIMMA_ROW.s2Prior, rows);
+    const dfPriorOwn = limmaRowAt(LIMMA_ROW.dfPriorOwn, rows);
+    const s2Post = limmaRowAt(LIMMA_ROW.s2Post, rows);
+    for (let i = 0; i < rows; i++) {
+      work[s2Prior + i] = robust[priorVariance + i];
+      work[dfPriorOwn + i] = robust[priorDf + i];
+      work[s2Post + i] = robust[posterior + i];
+    }
+    work[limmaValueAt(LIMMA_VALUE.dfPrior, rows)] = robust[robustValueAt(ROBUST_VALUE.df2)];
+    work[limmaValueAt(LIMMA_VALUE.splineDf, rows)] = 1;
+  }
+  moderatedTests(work, rows, tested);
+}
+
+/** A logarithm of a ratio is off by this much of its size at most, with room to spare: samples no further apart hold one value. */
+const ROUNDING = 8 * Number.EPSILON;
+
+/**
+ * limma's `lmFit` of the design's last columns, then `eBayes(robust = TRUE)`,
+ * of the rows that vary: how the test of few rows across samples is made
+ * (the shares of cell types, the pairs of types beside each other).
+ *
+ * A row whose samples taken for alike hold one value does not vary: there is
+ * nothing to tell its change from chance by, so it is not tested and says
+ * nothing of how the rows vary. (limma, given it, lets its variance of 0
+ * into the shared one, and every other row's p then turns on how many rows
+ * stand still.) Fewer than three rows that vary have no variance to share:
+ * each is tested on its own.
+ *
+ * @param {Float64Array} values - rows × samples, row-major; NaN: not of this row's test
+ * @param {number} rows
+ * @param {number} samples
+ * @param {ArrayLike<number>} design - samples × columns, row-major
+ * @param {number} columns
+ * @param {number} tested - How many of its last columns are tested
+ * @param {Object} into
+ * @param {Uint8Array} into.varies - Receives 1 for each row that varies, and is tested
+ * @param {Float64Array} into.statistic - Receives the moderated t (one column tested) or F (several); NaN of a row that does
+ *   not vary, or whose samples leave nothing to judge by
+ * @param {Float64Array} into.pValue
+ * @param {Float64Array} into.coefficient - One column: receives how much each row changes; several: NaN
+ * @param {Object} scratch
+ * @param {Float64Array} scratch.work - `limmaWorkLength(rows, samples, columns)` values at least
+ * @param {Float64Array} scratch.taken - rows × samples: the rows that vary; may be `values`, which are then gone
+ * @param {Float64Array|null} [scratch.coefficients] - rows × tested, of several columns
+ * @param {Float64Array} scratch.robust - The rest as `eBayesRobust` takes it
+ * @param {Float64Array} scratch.moment
+ * @param {Uint32Array} scratch.order
+ * @param {Uint32Array} scratch.keys
+ * @returns {{varying: number, priorDf: number}} The rows that vary, and the degrees of freedom the variance they share is
+ *   worth: Infinity where they vary alike as far as chance tells, 0 of fewer than three rows
+ * @throws {KernelRefusal} `LIMMA_REFUSALS`
+ */
+export function testVaryingRows(values, rows, samples, design, columns, tested, { varies, statistic, pValue, coefficient }, { work, taken, coefficients = null, robust, moment, order, keys }) {
+  lmFit(values, rows, samples, design, columns, tested, work, { coefficients });
+  const sigma = limmaRowAt(LIMMA_ROW.sigma, rows);
+  const change = limmaRowAt(LIMMA_ROW.coefficient, rows);
+  let varying = 0;
+  for (let row = 0; row < rows; row++) {
+    let size = 1;
+    for (let k = row * samples; k < (row + 1) * samples; k++) if (Math.abs(values[k]) > size) size = Math.abs(values[k]);
+    varies[row] = work[sigma + row] <= ROUNDING * size ? 0 : 1;
+    varying += varies[row];
+    statistic[row] = NaN;
+    pValue[row] = NaN;
+    coefficient[row] = tested > 1 ? NaN : work[change + row];
+  }
+  if (varying === 0) return { varying, priorDf: 0 };
+  if (varying < rows) {
+    for (let row = 0, at = 0; row < rows; row++) {
+      if (varies[row] === 0) continue;
+      for (let k = 0; k < samples; k++) taken[at * samples + k] = values[row * samples + k];
+      at++;
+    }
+    lmFit(taken, varying, samples, design, columns, tested, work, { coefficients });
+  }
+  eBayesRobust(work, varying, tested, { robust, moment, order, keys });
+  const score = limmaRowAt(tested > 1 ? LIMMA_ROW.F : LIMMA_ROW.t, varying);
+  const p = limmaRowAt(LIMMA_ROW.pValue, varying);
+  for (let row = 0, at = 0; row < rows; row++) {
+    if (varies[row] === 0) continue;
+    statistic[row] = work[score + at];
+    pValue[row] = work[p + at];
+    at++;
+  }
+  return { varying, priorDf: work[limmaValueAt(LIMMA_VALUE.dfPrior, varying)] };
 }

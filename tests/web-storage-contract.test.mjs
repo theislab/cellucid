@@ -23,6 +23,7 @@ const JS = path.join(ROOT, 'assets/js');
 
 /** Classic scripts run before any module and cannot import the helper. */
 const CLASSIC_SCRIPTS = new Set([
+  'app/ui/core/auth-fragment-init.js',
   'app/ui/core/theme-init.js',
   'app/ui/core/viewport-init.js',
 ]);
@@ -86,7 +87,7 @@ test('webStorage answers null where the browser refuses the store, and the store
   assert.equal(webStorage('localStorage', null), null);
   const store = { getItem: () => null, setItem() {}, removeItem() {} };
   assert.equal(webStorage('localStorage', { localStorage: store }), store);
-  assert.throws(() => webStorage('indexedDB', {}), /localStorage.*sessionStorage/);
+  assert.throws(() => webStorage('indexedDB', {}), { code: 'web-storage-name' });
 });
 
 test('webStorageKeeps is false where nothing is kept or the store refuses a write', () => {

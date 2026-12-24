@@ -52,12 +52,9 @@ import {
   isTokenAuthFailure,
   isWorkerOriginSecurityError,
 } from './github-error-classification.js';
-import {
-  describeGitHubAuthReachabilityError,
-  openExternal,
-} from './browser-integration.js';
-import { onAbort } from '../../../../utils/abort.js';
-import { sayFailure } from '../../../../utils/errors.js';
+import { openExternal } from './browser-integration.js';
+import { cancel, onAbort } from '../../../../utils/abort.js';
+import { ContractError, sayFailure } from '../../../../utils/errors.js';
 import { NO_DATASET_OPEN } from '../../../../words/no-dataset.js';
 import { createShape, shapedText } from '../../components/shape.js';
 import { createPressHold } from '../../core/press-hold.js';
@@ -68,16 +65,6 @@ export const GITHUB_APP_INSTALL_URL = 'https://github.com/apps/cellucid-communit
 const SYNC_SKIPPED_MESSAGE =
   'Another GitHub sync is still running. Wait for it to finish, then try again.';
 
-/**
- * Status text for one Pull or Publish outcome returned by the controls.
- *
- * Only a `done` outcome produces the success text; a transaction that never
- * ran (`skipped`) or ended without completing says so explicitly.
- *
- * @param {{status: string, error?: string}} outcome
- * @param {string} doneText
- * @returns {string}
- */
 /**
  * What a finished Publish did: written to the repository, only a pull
  * request opened (the repository has it once its authors merge it), or
@@ -102,12 +89,22 @@ function showSyncOutcome(status, outcome, doneText) {
   status.replaceChildren(...(failed ? shapedText('warning', text) : [text]));
 }
 
+/**
+ * Status text for one Pull or Publish outcome returned by the controls.
+ *
+ * Only a `done` outcome produces the success text; a transaction that never
+ * ran (`skipped`) or ended without completing says so explicitly.
+ *
+ * @param {{status: string, error?: string}} outcome
+ * @param {string|((outcome: object) => string)} doneText - The success text, or what says it of the outcome
+ * @returns {string}
+ */
 export function describeSyncOutcome(outcome, doneText) {
   if (!(typeof doneText === 'function' || (typeof doneText === 'string' && doneText))) {
-    throw new TypeError('Sync outcome success text must be a non-empty string or a function of the outcome');
+    throw new ContractError('sync-outcome-success-text', 'Sync outcome success text must be a non-empty string or a function of the outcome');
   }
   if (outcome === null || typeof outcome !== 'object') {
-    throw new TypeError('GitHub sync must return an explicit outcome');
+    throw new ContractError('sync-outcome', 'GitHub sync must return an explicit outcome');
   }
   switch (outcome.status) {
     case 'done':
@@ -119,11 +116,11 @@ export function describeSyncOutcome(outcome, doneText) {
     case 'failed':
     case 'unknown':
       if (typeof outcome.error !== 'string' || !outcome.error) {
-        throw new TypeError('A failed GitHub sync outcome must carry its error message');
+        throw new ContractError('sync-outcome-error', 'A failed GitHub sync outcome must carry its error message');
       }
       return outcome.error;
     default:
-      throw new TypeError(
+      throw new ContractError('sync-outcome-unknown',
         `Unknown GitHub sync outcome status: ${String(outcome.status)}`
       );
   }
@@ -171,13 +168,13 @@ const REQUIRED_CONTROLLER_MEMBERS = Object.freeze([
  */
 export function createGitHubConnectionFlow(controller) {
   if (controller === null || typeof controller !== 'object') {
-    throw new TypeError(
+    throw new ContractError('connection-wizard-controls',
       'The GitHub connection wizard requires the community annotation controls interface'
     );
   }
   for (const member of REQUIRED_CONTROLLER_MEMBERS) {
     if (typeof controller[member] !== 'function') {
-      throw new TypeError(
+      throw new ContractError('connection-wizard-method',
         `The GitHub connection wizard requires controller.${member}()`
       );
     }
@@ -209,7 +206,7 @@ export function createGitHubConnectionFlow(controller) {
     dataSourceManager === null ||
     typeof dataSourceManager !== 'object'
   ) {
-    throw new TypeError(
+    throw new ContractError('connection-wizard-owners',
       'The GitHub connection wizard requires the access store, the GitHub auth session, and the data source manager'
     );
   }
@@ -246,8 +243,10 @@ export function createGitHubConnectionFlow(controller) {
         returnFocusResolver: () => controller.resolveConnectionTrigger(),
         buildContent: (content) => {
           const modalAbort = new AbortController();
-          // Allow outer scope to stop listeners when modal closes.
-          content.__cellucidCleanup = () => modalAbort.abort();
+          // Closing the dialog ends its listeners, and the Pull or Publish started in it.
+          content.__cellucidCleanup = () => {
+            cancel(modalAbort, 'user', 'Stopped when GitHub sync was closed. What is not published stays in this browser.');
+          };
 
           const did =
             datasetId !== null
@@ -272,6 +271,8 @@ export function createGitHubConnectionFlow(controller) {
           let repoListLoaded = false;
           let installationsLoaded = false;
           let isReloadingRepos = false;
+          /** Why the list is not here yet, in the transport's words (a rate limit GitHub names), or null. */
+          let repoListWait = null;
           /** @type {{full_name:string, private?:boolean, searchKey:string}[]} */
           let allRepos = [];
           /** @type {{id:number, account:{login:string}}[]} */
@@ -520,17 +521,17 @@ export function createGitHubConnectionFlow(controller) {
                 userId < 1 ||
                 effectiveUserKey !== `ghid_${userId}`
               ) {
-                throw new Error(
+                throw Object.assign(new Error(
                   'Auto-pull requires the exact current authenticated GitHub identity'
-                );
+                ), { code: 'auto-pull-identity' });
               }
               const repoRef = getAnnotationRepoForDataset(did, effectiveUserKey);
               if (repoRef === null) return null;
               const key = toCacheScopeKey({ datasetId: did, repoRef, userId });
               if (key === null) {
-                throw new Error(
+                throw Object.assign(new Error(
                   'Auto-pull requires a repository with an exact resolved branch'
-                );
+                ), { code: 'auto-pull-branch' });
               }
               return key;
             };
@@ -561,12 +562,12 @@ export function createGitHubConnectionFlow(controller) {
             const autoPullPreferenceError =
               controller.getLastAutoPullPreferenceError();
             if (autoPullPreferenceError !== null) {
-              throw new Error(autoPullPreferenceError);
+              throw Object.assign(new Error(autoPullPreferenceError), { code: 'auto-pull-preference-invalid' });
             }
             if (autoPullEnabled && active !== true) {
-              throw new Error(
+              throw Object.assign(new Error(
                 'Unable to start automatic annotation pulls for the exact current scope'
-              );
+              ), { code: 'auto-pull-not-started' });
             }
             return active;
           };
@@ -576,7 +577,7 @@ export function createGitHubConnectionFlow(controller) {
               intervalMs,
             }) => {
               if (typeof enabled !== 'boolean') {
-                throw new TypeError(
+                throw new ContractError('auto-pull-preference-enabled',
                   'Auto-pull enabled preference must be a boolean'
                 );
               }
@@ -584,9 +585,9 @@ export function createGitHubConnectionFlow(controller) {
                 assertAutoPullIntervalMs(intervalMs);
               const key = computeAutoPullScopeKey();
               if (key === null || key !== autoPullScopeKey) {
-                throw new Error(
+                throw Object.assign(new Error(
                   'Auto-pull preferences require the current exact cache scope'
-                );
+                ), { code: 'auto-pull-scope' });
               }
               const previousPrefs = readAutoPullPreferences();
               const previousEntry = previousPrefs[key];
@@ -642,9 +643,9 @@ export function createGitHubConnectionFlow(controller) {
             if (repoRef === null) return null;
             const parsed = parseOwnerRepo(repoRef);
             if (parsed === null) {
-              throw new Error(
+              throw Object.assign(new Error(
                 'Connected annotation repository must use the exact owner/repo[@branch] representation'
-              );
+              ), { code: 'annotation-repo-reference' });
             }
             return parsed.ownerRepo;
           };
@@ -817,9 +818,9 @@ export function createGitHubConnectionFlow(controller) {
 
             // An empty page says why once, in the pager's live status line
             // below the grid (the step help already says "Loading…" while
-            // the list loads).
+            // the list loads, and that it could not be read).
             const emptyMessage =
-              isReloadingRepos && !repoListLoaded
+              !repoListLoaded
                 ? ''
                 : (
                   selectable && q
@@ -1102,26 +1103,20 @@ export function createGitHubConnectionFlow(controller) {
               step1Actions.hidden = true;
             }
 
+            // Why there is no list: it is being read (and what it waits for), or could not be; null once there is one.
+            const noListReason = isReloadingRepos
+              ? repoListWait ?? 'Loading repositories…'
+              : repoListLoaded ? null : 'Your repositories could not be listed; Reload asks again.';
+
             if (authed && uiStep === 2) {
               const n = allRepos.length;
-              step2Help.textContent =
-                isReloadingRepos && !repoListLoaded
-                  ? 'Loading repositories…'
-                  : (
-                    n
-                      ? `${formatCountOf(n, 'repo')} available.`
-                      : 'No repos yet: Add repo, then Reload.'
-                  );
+              step2Help.textContent = repoListLoaded && n > 0
+                ? `${formatCountOf(n, 'repo')} available.`
+                : noListReason ?? 'No repos yet: Add repo, then Reload.';
             }
 
             if (authed && uiStep === 3) {
-              if (isReloadingRepos) {
-                step3Help.textContent = 'Loading repositories…';
-              } else if (repoListLoaded && allRepos.length === 0) {
-                step3Help.textContent = 'No repos yet: go back a step to add one.';
-              } else {
-                step3Help.textContent = '';
-              }
+              step3Help.textContent = noListReason ?? (allRepos.length === 0 ? 'No repos yet: go back a step to add one.' : '');
               step3Help.hidden = step3Help.textContent === '';
             }
 
@@ -1160,7 +1155,9 @@ export function createGitHubConnectionFlow(controller) {
             } else if (uiStep === 2) {
               nextText = 'Next';
               if (!nextBlocker && !(Boolean(connectedName) || (repoListLoaded && allRepos.length > 0))) {
-                nextBlocker = 'Enable at least one repo with Add repo, then Reload.';
+                nextBlocker = repoListLoaded
+                  ? 'Enable at least one repo with Add repo, then Reload.'
+                  : 'Reload your repositories first.';
               }
             } else if (uiStep === 3) {
               const selected = String(selectedRepoFullName || '').trim();
@@ -1202,8 +1199,13 @@ export function createGitHubConnectionFlow(controller) {
               isReloadingRepos = true;
               updateUi();
               status.textContent = '';
+              const onWait = (wait) => {
+                repoListWait = wait?.text ?? null;
+                if (isModalOwnerCurrent()) updateUi();
+              };
               const instData = await githubAuth.listInstallations({
                 signal: modalAbort.signal,
+                onWait,
               });
               if (!isModalOwnerCurrent()) return;
               installations = instData.installations;
@@ -1223,7 +1225,7 @@ export function createGitHubConnectionFlow(controller) {
                 if (!isModalOwnerCurrent()) return;
                 const repoData = await githubAuth.listInstallationRepos(
                   inst.id,
-                  { signal: modalAbort.signal },
+                  { signal: modalAbort.signal, onWait },
                 );
                 if (!isModalOwnerCurrent()) return;
                 for (const repo of repoData.repositories) {
@@ -1232,9 +1234,9 @@ export function createGitHubConnectionFlow(controller) {
                     seenRepoIds.has(repo.id) ||
                     seenRepoNames.has(nameKey)
                   ) {
-                    throw new Error(
+                    throw Object.assign(new Error(
                       `GitHub returned duplicate repository ${repo.full_name}`
-                    );
+                    ), { code: 'github-repository-twice' });
                   }
                   seenRepoIds.add(repo.id);
                   seenRepoNames.add(nameKey);
@@ -1274,9 +1276,10 @@ export function createGitHubConnectionFlow(controller) {
                 controller.forgetRefusedSignIn();
                 return;
               }
-              status.textContent = describeGitHubAuthReachabilityError(err);
+              status.textContent = sayFailure(err);
             } finally {
               isReloadingRepos = false;
+              repoListWait = null;
               if (isModalOwnerCurrent()) updateUi();
             }
           };
@@ -1311,8 +1314,7 @@ export function createGitHubConnectionFlow(controller) {
                 await ensureIdentityForUserKey({
                   userKey: authedUserKey,
                   login: authedLogin,
-                  githubUserId: githubAuth.getUser?.()?.id ?? null,
-                  promptIfMissing: false
+                  githubUserId: githubAuth.getUser?.()?.id ?? null
                 });
               }
               if (!isModalOwnerCurrent()) return;
@@ -1604,7 +1606,7 @@ export function createGitHubConnectionFlow(controller) {
       const setupClose = modalRef?.close ?? null;
       if (setupClose !== null) {
         if (typeof setupClose !== 'function') {
-          throw new TypeError(
+          throw new ContractError('connection-modal-close',
             'GitHub connection modal must expose an exact close function'
           );
         }

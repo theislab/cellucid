@@ -732,18 +732,78 @@ test('a pass over a Zarr folder whose every chunk is a request of its own is pri
   const { AnnDataReader } = await import('../assets/js/data/anndata/reader.js');
   const { ZARR_FORMAT } = await import('../assets/js/data/anndata/elements.js');
   const { matrixPassFacts } = await import('../assets/js/data/anndata/reader/matrix-pass.js');
+  const { LinkMeter } = await import('../assets/js/formats/io/link.js');
+  const { REMOTE_POLICY } = await import('../assets/js/formats/io/byte-source.js');
   const { tree, cells } = await interleavedAtlas();
-  const requestsOf = async objectRequests => {
+  // Over a link: of a source of this machine the row pointers are read with the first price, and no pass reads them.
+  // `compressed`: a chunk is read whole; else by its bytes (as the packages serve an object), and counted by its elements.
+  const requestsOf = async (objectRequests, compressed) => {
+    for (const array of Object.values(tree.children.X.children)) array.compressed = compressed;
     const { store } = countingStore(tree);
     const root = await openZarr(objectRequests ? { ...store, objectRequests: true } : store, { decodedChunkCacheBytes: 0 });
     const reader = new AnnDataReader();
-    await reader.open(root, { format: ZARR_FORMAT, name: 'pass.zarr' });
+    await reader.open(root, { format: ZARR_FORMAT, name: 'pass.zarr', link: new LinkMeter(REMOTE_POLICY) });
     const { cost } = await matrixPassFacts(reader, 'X', {});
     reader.close();
+    assert.equal(cost.laterKeptReads, cost.requests, 'a later traversal reads from the kept parts what the first fetched, read for read');
     return cost.requests;
   };
   // Every cell and gene: each chunk of the entries and of the row pointers the pass reads.
   const chunks = 2 * Math.ceil((cells * 30) / 6000) + Math.ceil((cells + 1) / 10_000);
-  assert.equal(await requestsOf(true), chunks, 'a web host\'s folder: a request a chunk');
-  assert.equal(await requestsOf(false), 3, 'one object an array: one run of chunks each');
+  for (const compressed of [true, false]) {
+    const what = compressed ? 'compressed chunks' : 'raw chunks';
+    assert.equal(await requestsOf(true, compressed), chunks, `${what}, a web host's folder: a request a chunk`);
+    assert.equal(await requestsOf(false, compressed), 3, `${what}, one object an array: one run of chunks each`);
+  }
+});
+
+test('a pass over a Zarr folder on a web host is priced at what its chunks store, from the size of one chunk of each array; at its decoded bytes only where the host names no size', async () => {
+  const { countingStore } = await import('./helpers/anndata-store.mjs');
+  const { openZarr } = await import('../assets/js/formats/zarr/index.js');
+  const { AnnDataReader } = await import('../assets/js/data/anndata/reader.js');
+  const { ZARR_FORMAT } = await import('../assets/js/data/anndata/elements.js');
+  const { matrixPassFacts } = await import('../assets/js/data/anndata/reader/matrix-pass.js');
+  const { LinkMeter } = await import('../assets/js/formats/io/link.js');
+  const { REMOTE_POLICY } = await import('../assets/js/formats/io/byte-source.js');
+  const { tree } = await interleavedAtlas();
+  for (const array of Object.values(tree.children.X.children)) array.compressed = true;
+  // `says`: what the store answers of a key's size without a request, and when asked.
+  const passOf = async says => {
+    const { store } = countingStore(tree);
+    const asked = [];
+    const root = await openZarr({ ...store, objectRequests: true, ...says(store, asked) }, { decodedChunkCacheBytes: 0 });
+    const reader = new AnnDataReader();
+    await reader.open(root, { format: ZARR_FORMAT, name: 'pass.zarr', link: new LinkMeter(REMOTE_POLICY) });
+    asked.length = 0;
+    const { cost } = await matrixPassFacts(reader, 'X', {});
+    await matrixPassFacts(reader, 'X', {});
+    reader.close();
+    return { stored: cost.storedBytes, decoded: cost.decodedBytes, asked };
+  };
+  const listed = await passOf(() => ({}));
+  assert.ok(listed.stored < 0.8 * listed.decoded, `the fixture compresses: ${listed.stored} of ${listed.decoded} bytes`);
+
+  const sizes = new Map();
+  const host = await passOf((store, asked) => ({
+    storedSize: key => sizes.get(key) ?? null,
+    fileSize: async key => {
+      if (!sizes.has(key)) {
+        asked.push(key);
+        sizes.set(key, store.storedSize(key));
+      }
+      return sizes.get(key);
+    },
+  }));
+  assert.ok(Math.abs(host.stored / listed.stored - 1) < 0.1, `${host.stored} bytes said of ${listed.stored}`);
+  assert.deepEqual(host.asked.map(key => key.replace(/\/c?\/?\d+$/, '')).sort(), ['X/data', 'X/indices', 'X/indptr'], 'one chunk of each array, for both prices');
+
+  const silent = await passOf((_store, asked) => ({
+    storedSize: () => null,
+    fileSize: async key => {
+      asked.push(key);
+      throw new Error('the host does not say how large it is');
+    },
+  }));
+  assert.equal(silent.stored, silent.decoded, 'nothing better is known than the decoded size');
+  assert.equal(silent.asked.length, 3, 'a host that named no size is not asked again');
 });

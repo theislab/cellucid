@@ -8,7 +8,7 @@
  * finished no test for `TEST_STALL_MS`: a machine slower than expected is not
  * a hang. A bound on a file's whole time (`--test-timeout`) would fail files
  * on a runner several times slower than its peers while every one of them was
- * making progress (measured: 38_decisions_testing_and_hosted_runners.md). No
+ * making progress (measured: 38_decisions_testing_and_hosted_runners/measurements.md). No
  * contract test takes more than seconds on a runner of the usual speed.
  * `CELLUCID_TEST_STALL_MS` sets the bound (`tests/web-test-runner-contract.test.mjs`).
  *

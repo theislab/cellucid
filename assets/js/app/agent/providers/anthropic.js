@@ -8,19 +8,19 @@
  *   effort levels it takes (`capabilities.effort`; the person's choice is
  *   sent as `output_config.effort`, none chosen leaves the model's own
  *   default; adaptive thinking is the model's), so no list in the code goes
- *   stale. `claude-opus-5-5` is chosen until the
- *   person picks another, when the key may use it.
+ *   stale. The newest Opus of the list (`line`; Anthropic lists the newest
+ *   first) is chosen until the person picks another.
  * - **A call** is `POST /v1/messages`, streamed. The instructions and the
  *   tools are the cached prefix (`cache_control` on the system text, which
  *   follows the tools), and the conversation is cached as it grows (the
- *   request's own `cache_control`). A model's reasoning (`thinking` blocks,
+ *   request's own `cache_control`); a prompt sent once is not (`cacheLength: null`). A model's reasoning (`thinking` blocks,
  *   with their signatures) comes back as `opaque` parts and is sent back
  *   unchanged, in its place, as Anthropic requires within a conversation.
  * - **Progress notes.** The models that write a short note for the person
  *   between tool calls (what they found, what they do next) return it as a
  *   `thinking` block, empty unless the request asks for it
  *   (`thinking.display: "updates"`, beta `thinking-display-updates-2026-08-18`):
- *   asked of those models (`PROGRESS_MODELS`), each note's text streams as
+ *   asked of the models that always think (`alwaysThinks`), each note's text streams as
  *   `progress` events the chat shows before the call it introduces, and its
  *   block goes back unchanged like any reasoning. Showing them costs nothing
  *   more: the notes are written and billed the same under every display.
@@ -58,21 +58,22 @@ function headersFor(key, betas = []) {
 export const PROGRESS_BETA = 'thinking-display-updates-2026-08-18';
 
 /**
- * The models that write progress notes between tool calls and take
- * `thinking.display: "updates"`, as Anthropic's Thinking page lists them
- * ("Progress updates between tool calls"). The model list
- * (`/v1/models`) does not say which models do, and the setting cannot be
- * sent to every model: it comes with `thinking: {type: "adaptive"}`, which
- * turns thinking on for a model that runs without it by default (Claude
- * Opus 4.8, 4.7, 4.6, Sonnet 4.6), a cost the person did not choose. A model
- * not listed is asked nothing and reads as before; one listed whose
+ * Whether a model always thinks, as its capabilities (`/v1/models`) say: it
+ * takes adaptive thinking, and neither a thinking budget (`enabled`) nor
+ * none (`disabled`). Those are the models that write progress notes between
+ * tool calls and take `thinking.display: "updates"` (Anthropic's Thinking
+ * page, "Progress updates between tool calls"), and the ones it can be asked
+ * of at no cost: it comes with `thinking: {type: "adaptive"}`, which would
+ * turn thinking on for a model that runs without it by default, a cost the
+ * person did not choose. Any other model is asked nothing; one asked whose
  * request is refused for the setting is asked again without it, and not
  * asked again (`refusesProgress`).
+ * @param {object|undefined} capabilities
  */
-export const PROGRESS_MODELS = Object.freeze([
-  'claude-opus-5-5', 'claude-sonnet-5-5',
-  'claude-fable-5-2', 'claude-mythos-5-2', 'claude-fable-5-1', 'claude-mythos-5-1', 'claude-fable-5',
-]);
+function alwaysThinks(capabilities) {
+  const types = capabilities?.thinking?.types;
+  return types?.adaptive?.supported === true && types.enabled?.supported === false && types.disabled?.supported === false;
+}
 
 /** The thinking setting that returns progress notes (sent with `PROGRESS_BETA`). */
 const PROGRESS_THINKING = Object.freeze({ type: 'adaptive', display: 'updates' });
@@ -108,6 +109,9 @@ async function anthropicErrorOf(response) {
   }
   if (status === 413 || /prompt is too long|too many tokens|context window|exceeds the maximum/i.test(message)) {
     return new ProviderError('too-long', `The conversation is too long for this model.${said}`, details);
+  }
+  if (/`signature` in `thinking` block/i.test(message)) {
+    return new ProviderError('reasoning', `Anthropic refused the reasoning sent back.${said}`, details);
   }
   if (status === 429 || type === 'rate_limit_error') {
     return new ProviderError('rate', 'Anthropic asked Cellucid to slow down; Cellucid tries again shortly.', details);
@@ -236,11 +240,13 @@ const STOPS = new Map([
 function usageOf(usage) {
   const cacheRead = usage?.cache_read_input_tokens ?? 0;
   const cacheWrite = usage?.cache_creation_input_tokens ?? 0;
+  const cacheWriteLong = usage?.cache_creation?.ephemeral_1h_input_tokens ?? 0;
   return {
     input: (usage?.input_tokens ?? 0) + cacheRead + cacheWrite,
     output: usage?.output_tokens ?? 0,
     cacheRead,
     cacheWrite,
+    ...(cacheWriteLong > 0 ? { cacheWriteLong } : {}),
   };
 }
 
@@ -257,7 +263,6 @@ export async function* anthropicEventsOf(events, { progress = false } = {}) {
   /** Anthropic's own usage fields: `message_start` gives them, `message_delta` updates some. */
   let raw = {};
   let stop = null;
-  let detail = null;
   for await (const { data } of events) {
     switch (data?.type) {
       case 'message_start':
@@ -309,7 +314,6 @@ export async function* anthropicEventsOf(events, { progress = false } = {}) {
       }
       case 'message_delta':
         if (data.delta?.stop_reason) stop = data.delta.stop_reason;
-        if (data.delta?.stop_details?.explanation) detail = data.delta.stop_details.explanation;
         for (const [field, value] of Object.entries(data.usage ?? {})) {
           if (typeof value === 'number') raw[field] = value;
         }
@@ -322,13 +326,15 @@ export async function* anthropicEventsOf(events, { progress = false } = {}) {
   }
   if (stop === null) throw new ProviderError('network', 'The answer from Anthropic ended early; Cellucid tries again.');
   yield { type: 'usage', ...usageOf(raw) };
-  yield { type: 'stop', reason: STOPS.get(stop) ?? 'end', ...(detail === null ? {} : { detail }) };
+  yield { type: 'stop', reason: STOPS.get(stop) ?? 'end' };
 }
 
 /**
  * @param {{fetch?: typeof fetch}} [options]
  */
 export function createAnthropicProvider({ fetch: fetchImpl = (input, init) => globalThis.fetch(input, init) } = {}) {
+  /** The listed models that always think (`alwaysThinks`), asked for their progress notes. */
+  const thinking = new Set();
   /** Models whose requests were refused for the progress-notes setting (`refusesProgress`): not asked again. */
   const withoutProgress = new Set();
 
@@ -340,7 +346,7 @@ export function createAnthropicProvider({ fetch: fetchImpl = (input, init) => gl
     keyLabel: 'Anthropic API key',
     keyPlaceholder: 'sk-ant-…',
     keyUrl: 'https://console.anthropic.com/settings/keys',
-    defaultModel: 'claude-opus-5-5',
+    startsWith: Object.freeze({ label: 'Newest Claude Opus', line: 'opus' }),
 
     async models({ key, signal = null }) {
       const out = [];
@@ -351,9 +357,11 @@ export function createAnthropicProvider({ fetch: fetchImpl = (input, init) => gl
         if (!response.ok) throw await anthropicErrorOf(response);
         const page = await response.json();
         for (const model of page.data ?? []) {
+          if (alwaysThinks(model.capabilities)) thinking.add(model.id);
           out.push(Object.freeze({
             id: model.id,
             label: model.display_name ?? model.id,
+            line: model.line ?? null,
             contextTokens: Number.isSafeInteger(model.max_input_tokens) ? model.max_input_tokens : null,
             outputTokens: Number.isSafeInteger(model.max_tokens) ? model.max_tokens : null,
             images: typeof model.capabilities?.image_input?.supported === 'boolean' ? model.capabilities.image_input.supported : null,
@@ -371,20 +379,20 @@ export function createAnthropicProvider({ fetch: fetchImpl = (input, init) => gl
     cacheLengths: Object.freeze(['5m', '1h']),
 
     async *stream({ key, model, system, messages, tools, signal = null, outputTokens = null, effort = null, cacheLength = '5m' }) {
-      const cache = cacheLength === '1h' ? { type: 'ephemeral', ttl: '1h' } : { type: 'ephemeral' };
+      const cache = cacheLength === null ? {} : { cache_control: { type: 'ephemeral', ...(cacheLength === '1h' ? { ttl: '1h' } : {}) } };
       const body = {
         model,
         max_tokens: outputTokens ?? FALLBACK_OUTPUT_TOKENS,
         stream: true,
         // The person's effort for the model; left out, the model's own default.
         ...(effort === null ? {} : { output_config: { effort } }),
-        cache_control: cache,
-        system: [{ type: 'text', text: system, cache_control: cache }],
+        ...cache,
+        system: [{ type: 'text', text: system, ...cache }],
         tools: anthropicToolsOf(tools),
         messages: anthropicMessagesOf(messages),
       };
       // The model's notes between tool calls, as text the chat shows (the module overview).
-      let progress = PROGRESS_MODELS.includes(model) && !withoutProgress.has(model);
+      let progress = thinking.has(model) && !withoutProgress.has(model);
       const send = () => anthropicFetch(fetchImpl, `${ANTHROPIC_API}/v1/messages`, {
         method: 'POST',
         headers: headersFor(key, progress ? [PROGRESS_BETA] : []),

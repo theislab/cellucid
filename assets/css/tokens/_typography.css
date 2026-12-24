@@ -24,7 +24,6 @@
   --text-lg: 13px;
   --text-xl: 14px;
   --text-2xl: 16px;
-  --text-3xl: 18px;
 
   /* Interface type roles, largest first (README "Type scale"). Every piece of
      interface text (sidebar, floating panels, dialogs, notifications, the
@@ -50,9 +49,12 @@
   --tracking-tight: -0.01em;
   --tracking-normal: 0em;
 
-  /* Line heights. */
+  /* Line heights. None that carries text is lower than the letters of its
+     font (1.21 in Inter, ascent and descent): a field, and a line cut with an
+     ellipsis, clip what stands out of their line, the feet of g, p and y.
+     --leading-none is for a glyph alone (×, +). */
   --leading-none: 1;
-  --leading-tight: 1.15;
+  --leading-tight: 1.25;
   --leading-normal: 1.3;
   --leading-relaxed: 1.5;
 }

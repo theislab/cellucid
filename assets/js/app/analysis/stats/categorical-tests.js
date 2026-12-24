@@ -43,7 +43,7 @@ function logChoose(n, k) {
  */
 export function fisherExact2x2(a, b, c, d) {
   for (const count of [a, b, c, d]) {
-    if (!Number.isSafeInteger(count) || count < 0) throw new RangeError('Fisher table counts must be whole numbers');
+    if (!Number.isSafeInteger(count) || count < 0) throw Object.assign(new RangeError('Fisher table counts must be whole numbers'), { code: 'fisher-counts' });
   }
   const oddsRatio = b * c > 0 ? (a * d) / (b * c) : (a * d > 0 ? Infinity : NaN);
   const row1 = a + b;

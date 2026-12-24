@@ -9,16 +9,24 @@
  * plot type.
  */
 
-import { formatCount, formatPValue } from '../../../../utils/format-units.js';
+import { NO_VALUE, formatCount, formatPValue } from '../../../../utils/format-units.js';
+import { createResultTable } from '../../../ui/components/result-table.js';
+import { formatDecimal } from '../../../ui/components/display-format.js';
 import { FormBasedAnalysisUI } from './base/form-based-analysis.js';
-import { correlationResultsToCSV } from '../../shared/analysis-utils.js';
-import { createVariableSelectorComponent } from '../shared/variable-selector.js';
+import { coefficientName, correlationResultsToCSV } from '../../shared/analysis-utils.js';
+import { createVariableControl } from '../shared/variable-selector.js';
 import { PageSelectorComponent } from '../shared/page-selector.js';
-import { CORRELATION_OPTIONS } from '../../options/correlation-options.js';
-import { isFiniteNumber } from '../../shared/number-utils.js';
-import { createResultEnvelope, requireDatasetGenes } from '../../shared/analysis-result-session.js';
+import { pageGroupsOf } from '../../data/page-groups.js';
+import { CORRELATION_OPTIONS, correlationGenes } from '../../options/correlation-options.js';
+import { PLAIN_QUOTE } from '../../../actions/targets/names.js';
+import { finiteOrNull, isFiniteNumber } from '../../../utils/number-utils.js';
+import { createResultEnvelope, requireNamedGenes } from '../../shared/analysis-result-session.js';
 import { correlationVariableProblem, restoredResultPayload } from '../../shared/analysis-result-checks.js';
+import { refusedAsSet } from '../../shared/run-refusals.js';
 import { failureDetails, sayFailure } from '../../../../utils/errors.js';
+import { PLACES, placePath } from '../../../../words/place-names.js';
+import { valuesNoteOfGenes } from '../../../../data/expression-words.js';
+import { transformKey } from '../../../../data/expression-transform.js';
 
 function requireCorrelationVariable(variable, label) {
   const problem = correlationVariableProblem(variable, label);
@@ -86,9 +94,21 @@ function constantCorrelationReason(result) {
   return `${result.constant === 'x' ? result.xLabel : result.yLabel} is constant in these cells`;
 }
 
+/** The page a correlation is of. */
+const pageOf = result => String(result.pageName || 'Page');
 
-/** A finite number, or null (JSON has no NaN). */
-const finiteOrNull = value => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+/** How strong a correlation is, in words, by its size whichever way it goes. */
+function strengthOf(r) {
+  const size = Math.abs(r);
+  if (size >= 0.8) return 'Very strong';
+  if (size >= 0.6) return 'Strong';
+  if (size >= 0.4) return 'Moderate';
+  return size >= 0.2 ? 'Weak' : 'Very weak or none';
+}
+
+
+/** A correlation's name, the options schema's own. */
+const METHOD_LABELS = Object.freeze(Object.fromEntries(CORRELATION_OPTIONS.entry('method').choices.map(choice => [choice.value, choice.label])));
 
 export class CorrelationAnalysisUI extends FormBasedAnalysisUI {
   static getRequirements() {
@@ -108,10 +128,6 @@ export class CorrelationAnalysisUI extends FormBasedAnalysisUI {
     return 'correlation-analysis';
   }
 
-  _getSuccessMessage() {
-    return 'Correlation analysis complete';
-  }
-
   constructor(options) {
     super(options);
     this._plotContainerIdBase = this._instanceId ? `${this._instanceId}-correlation-analysis-plot` : 'correlation-analysis-plot';
@@ -129,7 +145,7 @@ export class CorrelationAnalysisUI extends FormBasedAnalysisUI {
 
   _getOptionsContext() {
     return {
-      variableExists: (type, key) => this.dataLayer.getAvailableVariables(type).some(variable => variable.key === key),
+      variableExists: (type, key) => this._hasField(type, key),
       categoricalFields: this.dataLayer.getAvailableVariables('categorical_obs').map(variable => ({ key: variable.key })),
       createVariableControl: (entry, value, onChange) => this._createVariableControl(entry, value, onChange)
     };
@@ -137,35 +153,75 @@ export class CorrelationAnalysisUI extends FormBasedAnalysisUI {
 
   /** The X / Y picker: an obs field or a gene, as in Detailed. */
   _createVariableControl(entry, value, onChange) {
-    const root = document.createElement('div');
-    root.className = 'control-block';
     const axis = entry.key === 'variableX' ? 'x' : 'y';
-    const selector = createVariableSelectorComponent({
-      dataLayer: this.dataLayer,
-      container: root,
-      allowedTypes: ['continuous', 'gene'],
+    return createVariableControl({
+      dataLayer: this.dataLayer, entry, value, onChange,
       idPrefix: this._instanceId ? `${this._instanceId}-correlation-${axis}` : `correlation-${axis}`,
-      typeLabel: entry.label,
-      onVariableChange: () => {
-        const selected = selector.getSelectedVariable();
-        onChange(selected.type && selected.variable ? { type: selected.type, key: selected.variable } : null);
-      }
     });
-    const set = next => {
-      if (next === null) selector.clear();
-      else selector.setSelectedVariable(next.type, next.key);
-    };
-    set(value);
-    return { root, set, refresh: () => selector.refresh(), destroy: () => selector.destroy() };
   }
 
   _getRunBlocker(options) {
     if (options.variableX === null || options.variableY === null) return 'Choose the X and Y variables';
     if (options.variableX.type === options.variableY.type && options.variableX.key === options.variableY.key) {
-      return 'X and Y are the same variable';
+      return refusedAsSet('X and Y are the same variable');
     }
-    if (this._selectedPages.length === 0) return 'Select at least one page';
+    if (this.getSelectedPages().length === 0) return 'Select at least one page';
     return null;
+  }
+
+  /** Its values line, though it has no "Expression matrix" option: said while an axis is a gene. @override */
+  _showsValuesLine() {
+    return true;
+  }
+
+  /** Of each axis that is a gene: of two modalities, each is in its own values. @override */
+  _valuesNote(options) {
+    const genes = correlationGenes(options);
+    return genes.length === 0 ? null : valuesNoteOfGenes(genes.map(gene => ({ gene, ...this.dataLayer.valuesOfGene(gene) })), placePath(PLACES.dataMapping, PLACES.expressionValues));
+  }
+
+  /** Whether an axis is a gene of the mapped matrix. @private */
+  _readsMapped(options) {
+    return correlationGenes(options).some(key => (this.dataLayer.state.featureNamed?.(key) ?? null) === null);
+  }
+
+  /** None of the mapped matrix's where no axis is a gene of it: a feature's are said with it (`_arraysRead`). @override */
+  _valuesRead(options) {
+    return this._readsMapped(options) ? super._valuesRead(options) : null;
+  }
+
+  /** @override */
+  _codeOfMatrix(options) {
+    return this._readsMapped(options) ? super._codeOfMatrix(options) : '';
+  }
+
+  /**
+   * With the axes that are features of another modality, whose values the
+   * data mapping's roles say nothing of: the matrix they are read from, what
+   * it is shown in and the cells it is read for.
+   * @override
+   */
+  _arraysRead(options) {
+    const { state } = this.dataLayer;
+    const features = correlationGenes(options).flatMap(key => {
+      const modality = state.featureNamed?.(key)?.modality ?? null;
+      if (modality === null || !this.dataLayer.holdsGene(key)) return [];
+      const { expression, log1p } = state.featureMapping(modality);
+      const read = [modality, expression, JSON.stringify(log1p), transformKey(this.dataLayer.valuesOfGene(key).transform), this.dataLayer.geneSampleOf([key])?.cells ?? 'every cell'];
+      return [{ key, name: key, result: null, made: true, digest: read.join(' '), own: null, among: null, code: '' }];
+    });
+    return [...super._arraysRead(options), ...features];
+  }
+
+  /** @override */
+  _geneSampleNow(options) {
+    return this.dataLayer.geneSampleOf(correlationGenes(options));
+  }
+
+  /** Its genes are its axes'. @override */
+  _resultGeneSample(result) {
+    const sample = this._geneSampleNow(result?.metadata ?? null);
+    return sample === null ? null : { cells: sample.cells, of: sample.of, groups: [] };
   }
 
   _renderFormLead(wrapper) {
@@ -177,23 +233,15 @@ export class CorrelationAnalysisUI extends FormBasedAnalysisUI {
     this._pageSelector = new PageSelectorComponent({
       dataLayer: this.dataLayer,
       container: this._pageSelectContainer,
-      onSelectionChange: (pageIds, { byPerson }) => {
-        this._assignPages(pageIds || []);
-        // A page the selector let go as the pages changed is part of that change, not a step.
-        if (byPerson) this._recordPersonChange('pages', { pageIds: [...this._selectedPages] });
-        this._updateRunRow();
-        this._updateStale();
-      },
+      onSelectionChange: pageIds => this._takePersonsPages(pageIds),
       onColorChange: (pageId, color) => this.dataLayer?.setPageColor?.(pageId, color),
       showColorPicker: true,
       showCellCounts: true,
       showSelectAll: true,
-      initialSelection: this._pageSelectionToShow(),
+      initialSelection: this.getSelectedPages(),
       includeDerivedPages: true,
-      getCellCountForPageId: pageId => this.dataLayer.getCellCountForPageId(pageId),
-      label: 'Pages'
+      getCellCountForPageId: pageId => this.dataLayer.getCellCountForPageId(pageId)
     });
-    this._adoptSelectorDefault();
   }
 
   // ===========================================================================
@@ -205,18 +253,23 @@ export class CorrelationAnalysisUI extends FormBasedAnalysisUI {
     return true;
   }
 
-  async _runAnalysisImpl(options, requestId, job, sample = null) {
+  /** A variable is a gene, read whole, or a column of the cells. @override */
+  _runComputes(options) {
+    return [options.method, options.variableX?.type, options.variableY?.type].join(', ');
+  }
+
+  async _runAnalysisImpl(options, requestId, job, cells) {
     requireCorrelationVariable(options.variableX, 'Correlation X variable');
     requireCorrelationVariable(options.variableY, 'Correlation Y variable');
-    // A first pass correlates each page's cells in the sample.
-    const pageIds = sample === null ? [...this._selectedPages] : sample.pageIds([...this._selectedPages]);
+    // Each page's cells the run takes; a first pass correlates those in its sample.
+    const pages = pageGroupsOf(cells, this._comparedPages(options));
     // Every page in its swatch's color, whatever order the pages were picked in.
     const pageColors = new Map(this._pageSelector?.getPageColors?.() || []);
     const colorBy = options.colorBy === '' ? null : options.colorBy;
     const readinessRequests = [
-      { type: options.variableX.type, variableKey: options.variableX.key, pageIds },
-      { type: options.variableY.type, variableKey: options.variableY.key, pageIds },
-      ...(colorBy === null ? [] : [{ type: 'categorical_obs', variableKey: colorBy, pageIds }])
+      { type: options.variableX.type, variableKey: options.variableX.key, cellGroups: pages },
+      { type: options.variableY.type, variableKey: options.variableY.key, cellGroups: pages },
+      ...(colorBy === null ? [] : [{ type: 'categorical_obs', variableKey: colorBy, cellGroups: pages }])
     ];
     // Each variable is read in turn before the computation.
     for (const request of readinessRequests) {
@@ -225,49 +278,70 @@ export class CorrelationAnalysisUI extends FormBasedAnalysisUI {
         ...request,
         silent: true,
         signal: job?.signal ?? null,
-        owner: job?.id ?? null
+        owner: job?.id ?? null,
+        inputs: cells.inputs
       });
       if (!this._isCurrentAnalysisRequest(requestId)) return null;
-      requireReadyPageData(readyPageData, pageIds, request.variableKey);
+      requireReadyPageData(readyPageData, pages.groups.map(page => page.id), request.variableKey);
     }
     const correlationResults = await this.multiVariableAnalysis.correlationAnalysis({
       varX: options.variableX,
       varY: options.variableY,
-      pageIds,
+      pages,
       method: options.method,
       colorBy: colorBy === null ? null : { type: 'categorical_obs', key: colorBy },
+      inputs: cells.inputs,
       job,
       isCurrent: () => this._isCurrentAnalysisRequest(requestId),
       registerInvalidationCleanup: cleanup => this._registerAnalysisInvalidationCleanup(requestId, cleanup)
     });
     if (!this._isCurrentAnalysisRequest(requestId)) return null;
-    if (sample !== null) {
-      for (const result of correlationResults) {
-        if (result.pageId) result.pageId = sample.basePageId(result.pageId);
-      }
-    }
     for (const result of correlationResults) {
       if (result.pageId && pageColors.has(result.pageId)) result.pageColor = pageColors.get(result.pageId);
     }
+    if (colorBy !== null) {
+      // Each category of the field colored by, in its legend's color and name: the same key on every page.
+      const labels = new Set();
+      for (const result of correlationResults) for (const label of result.colorValues) labels.add(label);
+      const categoryKey = this.dataLayer.categoryKeyOf(colorBy, labels, (await cells.inputs.field(colorBy)).field);
+      for (const result of correlationResults) result.categoryKey = categoryKey;
+    }
+    return this._buildResult(correlationResults, { method: options.method, variableX: options.variableX, variableY: options.variableY, colorBy });
+  }
+
+  /** @override */
+  colorsDrawn() {
+    const { metadata = null, data = [] } = this._lastResult ?? {};
+    return metadata === null || metadata.colorBy === null ? [] : [{ field: metadata.colorBy, names: data[0].categoryKey.filter(({ value }) => value !== null).map(({ name }) => name) }];
+  }
+
+  /** @override */
+  _rebuildForDisplay() {
+    const result = this._lastResult;
+    return result ? this._buildResult(result.pages, result.metadata) : null;
+  }
+
+  /**
+   * The result as shown: each page's points and correlation as the run left
+   * them, the key of their colors as the legend of their field lists and
+   * colors its categories now.
+   */
+  _buildResult(pages, metadata) {
+    const { colorBy } = metadata;
     return {
       type: 'correlation',
       plotType: 'scatterplot',
-      data: correlationResults,
+      data: colorBy === null ? pages : pages.map(page => ({ ...page, colorVariable: colorBy, categoryKey: this.dataLayer.groupsListed(colorBy, page.categoryKey, ({ name }) => name) })),
       options: {
         showTrendline: true,
         showR2: true,
-        showConfidenceInterval: true,
-        colorBy: colorBy === null ? null : { type: 'categorical_obs', key: colorBy }
+        showConfidenceInterval: true
       },
       title: 'Correlation',
       // What each axis's values are, as read (a gene's with its units).
-      subtitle: `${correlationResults[0].xLabel} vs ${correlationResults[0].yLabel}`,
-      metadata: {
-        method: options.method,
-        variableX: options.variableX,
-        variableY: options.variableY,
-        colorBy
-      }
+      subtitle: `${pages[0].xLabel} vs ${pages[0].yLabel}`,
+      metadata,
+      pages
     };
   }
 
@@ -289,171 +363,42 @@ export class CorrelationAnalysisUI extends FormBasedAnalysisUI {
   // ===========================================================================
 
   _renderModalStats(container) {
-    const results = this._lastResult?.data;
-    container.replaceChildren();
-    if (!Array.isArray(results) || results.length === 0) return;
-
-    const table = document.createElement('table');
-    table.className = 'analysis-stats-table';
-
-    const thead = document.createElement('thead');
-    const headRow = document.createElement('tr');
-    for (const label of ['Page', 'r', 'r²', 'p', 'n']) {
-      const th = document.createElement('th');
-      th.textContent = label;
-      headRow.appendChild(th);
-    }
-    thead.appendChild(headRow);
-    table.appendChild(thead);
-
-    const tbody = document.createElement('tbody');
-    for (const r of results) {
-      const hasError = !!r?.error;
-      const rVal = isFiniteNumber(r?.r) ? r.r.toFixed(4) : (r?.constant ? 'Undefined' : 'N/A');
-      const r2Val = isFiniteNumber(r?.rSquared) ? r.rSquared.toFixed(4) : 'N/A';
-      const pVal = isFiniteNumber(r?.pValue) ? formatPValue(r.pValue) : 'N/A';
-      const nVal = typeof r?.n === 'number'
-        ? formatCount(r.n)
-        : (Array.isArray(r?.xValues) ? formatCount(r.xValues.length) : 'N/A');
-
-      const tr = document.createElement('tr');
-
-      const tdPage = document.createElement('td');
-      tdPage.textContent = String(r?.pageName || 'Page');
-      tr.appendChild(tdPage);
-
-      const tdR = document.createElement('td');
-      tdR.textContent = hasError ? '—' : rVal;
-      if (!hasError && r?.constant) tdR.title = constantCorrelationReason(r);
-      tr.appendChild(tdR);
-
-      const tdR2 = document.createElement('td');
-      tdR2.textContent = hasError ? '—' : r2Val;
-      tr.appendChild(tdR2);
-
-      const tdP = document.createElement('td');
-      tdP.textContent = hasError ? '—' : pVal;
-      if (!hasError && isFiniteNumber(r?.pValue) && r.pValue < 0.05) tdP.classList.add('significant');
-      tr.appendChild(tdP);
-
-      const tdN = document.createElement('td');
-      tdN.textContent = hasError ? '—' : nVal;
-      tr.appendChild(tdN);
-
-      tbody.appendChild(tr);
-    }
-    table.appendChild(tbody);
-    container.appendChild(table);
+    const results = this._lastResult?.data ?? [];
+    const coefficient = coefficientName(this._lastResult?.metadata?.method);
+    container.replaceChildren(createResultTable({
+      label: 'Correlation of each page',
+      columns: [
+        { key: 'page', title: 'Page', words: pageOf },
+        { key: 'r', title: coefficient, number: result => result.r ?? NaN, text: r => formatDecimal(r, 3) },
+        { key: 'r2', title: 'R²', number: result => result.rSquared ?? NaN, text: share => formatDecimal(share, 3) },
+        { key: 'p', title: 'p', number: result => result.pValue ?? NaN, text: formatPValue, ascending: true },
+        { key: 'n', title: 'n', hint: 'Cells with a value of both', number: result => result.n ?? result.xValues?.length ?? NaN, text: formatCount },
+      ],
+      rows: results,
+      empty: 'No page has a correlation.',
+    }).element);
   }
 
   _renderModalAnnotations(container) {
-    const results = this._lastResult?.data;
-    if (!Array.isArray(results) || results.length === 0) {
-      container.innerHTML = '<p class="empty-state">No correlation results</p>';
-      return;
-    }
-
-    container.innerHTML = '';
-
-    const table = document.createElement('table');
-    table.className = 'analysis-stats-table correlation-interpretation';
-
-    const thead = document.createElement('thead');
-    const headRow = document.createElement('tr');
-    for (const label of ['Page', 'Direction', 'Strength', 'r']) {
-      const th = document.createElement('th');
-      th.textContent = label;
-      headRow.appendChild(th);
-    }
-    thead.appendChild(headRow);
-    table.appendChild(thead);
-
-    const tbody = document.createElement('tbody');
-
-    const valid = results.filter(r => !r?.error && isFiniteNumber(r?.r));
-    // A variable constant in a page: no correlation there to read.
-    for (const r of results) {
-      if (r?.error || !r?.constant) continue;
-      const tr = document.createElement('tr');
-      const tdPage = document.createElement('td');
-      tdPage.textContent = String(r.pageName || 'Page');
-      const tdReason = document.createElement('td');
-      tdReason.colSpan = 3;
-      tdReason.textContent = `Undefined: ${constantCorrelationReason(r)}`;
-      tr.append(tdPage, tdReason);
-      tbody.appendChild(tr);
-    }
-    if (valid.length === 0 && !results.some(r => !r?.error && r?.constant)) {
-      const tr = document.createElement('tr');
-      const td = document.createElement('td');
-      td.colSpan = 4;
-      td.textContent = 'No valid correlation values';
-      tr.appendChild(td);
-      tbody.appendChild(tr);
-    } else {
-      for (const r of valid) {
-        const absR = Math.abs(r.r);
-        let strengthLabel;
-        let strengthClass;
-        if (absR >= 0.8) {
-          strengthLabel = 'Very strong';
-          strengthClass = 'very-strong';
-        } else if (absR >= 0.6) {
-          strengthLabel = 'Strong';
-          strengthClass = 'strong';
-        } else if (absR >= 0.4) {
-          strengthLabel = 'Moderate';
-          strengthClass = 'moderate';
-        } else if (absR >= 0.2) {
-          strengthLabel = 'Weak';
-          strengthClass = 'weak';
-        } else {
-          strengthLabel = 'Very weak or none';
-          strengthClass = 'none';
-        }
-
-        const direction = r.r > 0 ? 'Positive' : r.r < 0 ? 'Negative' : 'None';
-        const directionClass = r.r > 0 ? 'up' : r.r < 0 ? 'down' : '';
-
-        const tr = document.createElement('tr');
-
-        const tdPage = document.createElement('td');
-        tdPage.textContent = String(r.pageName || 'Page');
-        tr.appendChild(tdPage);
-
-        const tdDir = document.createElement('td');
-        const strongDir = document.createElement('strong');
-        if (directionClass) strongDir.className = directionClass;
-        strongDir.textContent = direction;
-        tdDir.appendChild(strongDir);
-        tr.appendChild(tdDir);
-
-        const tdStrength = document.createElement('td');
-        const strongStrength = document.createElement('strong');
-        strongStrength.className = `correlation-${strengthClass}`;
-        strongStrength.textContent = strengthLabel;
-        tdStrength.appendChild(strongStrength);
-        tr.appendChild(tdStrength);
-
-        const tdR = document.createElement('td');
-        const strongR = document.createElement('strong');
-        strongR.textContent = r.r.toFixed(3);
-        tdR.appendChild(strongR);
-        tr.appendChild(tdR);
-
-        tbody.appendChild(tr);
-      }
-    }
-
-    table.appendChild(tbody);
-    container.appendChild(table);
+    const read = (this._lastResult?.data ?? []).filter(result => !result.error && (result.constant || isFiniteNumber(result.r)));
+    container.replaceChildren(createResultTable({
+      label: 'What each correlation means',
+      columns: [
+        { key: 'page', title: 'Page', words: pageOf },
+        { key: 'direction', title: 'Direction', words: ({ r }) => (!isFiniteNumber(r) ? NO_VALUE : r > 0 ? 'Positive' : r < 0 ? 'Negative' : 'None') },
+        // A variable constant in a page: no correlation there to read.
+        { key: 'strength', title: 'Strength', words: result => (isFiniteNumber(result.r) ? strengthOf(result.r) : `Undefined: ${constantCorrelationReason(result)}`) },
+      ],
+      rows: read,
+      empty: 'No page has a correlation.',
+    }).element);
   }
 
   /** Every page's correlation: its statistics, the method and the cells. */
   tableFile() {
     const results = this._lastResult?.data;
     if (!Array.isArray(results) || results.length === 0) return null;
-    return { name: 'correlation_results', csv: correlationResultsToCSV(results, this._lastResult?.metadata || {}) };
+    return { name: this._fileNameOf(this._lastResult), csv: correlationResultsToCSV(results, this._lastResult?.metadata || {}) };
   }
 
   /**
@@ -461,6 +406,11 @@ export class CorrelationAnalysisUI extends FormBasedAnalysisUI {
    * points, variables by key.
    * @returns {null|{kind: 'correlation', version: number, payload: unknown}}
    */
+  /** @override */
+  _runWords({ data, metadata }) {
+    return `${PLAIN_QUOTE(data[0].xLabel)} against ${PLAIN_QUOTE(data[0].yLabel)}, ${METHOD_LABELS[metadata.method]} correlation, in ${data.map(page => PLAIN_QUOTE(page.pageName)).join(', ')}`;
+  }
+
   /**
    * One row per page: r, r squared, p and the cells, as an agent reads the
    * result (`describeResult`).
@@ -482,9 +432,14 @@ export class CorrelationAnalysisUI extends FormBasedAnalysisUI {
     };
   }
 
+  /** @override */
+  _keptParts() {
+    return ['pages', 'metadata'];
+  }
+
   _exportResult() {
-    if (this._lastResult === null || this._lastResult === undefined) return null;
-    return createResultEnvelope('correlation', this._lastResult);
+    const { pages, metadata, options } = this._lastResult;
+    return createResultEnvelope('correlation', { pages, metadata, options });
   }
 
   /**
@@ -500,33 +455,10 @@ export class CorrelationAnalysisUI extends FormBasedAnalysisUI {
       await this._discardFormResult();
       return;
     }
-    const result = restoredResultPayload(envelope, 'correlation');
-    const { metadata } = result;
-    const genes = [metadata.variableX, metadata.variableY]
-      .filter(variable => variable.type === 'gene_expression')
-      .map(variable => variable.key);
-    if (genes.length > 0) await requireDatasetGenes(this.dataLayer, genes, 'The correlation result');
-    await this._restoreAnalysisResult(result, envelope.provenance);
-  }
-
-  // ===========================================================================
-  // Sessions
-  // ===========================================================================
-
-  _getExtraSettingKeys() {
-    return ['customPageColors'];
-  }
-
-  _exportExtraSettings() {
-    return {
-      customPageColors: this._pageSelector === null ? [] : Array.from(this._pageSelector.getCustomColors().entries())
-    };
-  }
-
-  _importExtraSettings(settings) {
-    if (this._pageSelector !== null) {
-      this._applyCustomPageColors(this._requireCustomPageColors(settings.customPageColors));
-    }
+    const { pages, metadata, options } = restoredResultPayload(envelope, 'correlation');
+    const genes = correlationGenes(metadata);
+    if (genes.length > 0) await requireNamedGenes(this.dataLayer, genes, 'The correlation result');
+    await this._restoreAnalysisResult({ ...this._buildResult(pages, metadata), options }, envelope.provenance);
   }
 
   destroy() {

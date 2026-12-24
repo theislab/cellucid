@@ -17,10 +17,16 @@
  */
 
 import { powerOfTwo } from '../../../numerics/det-math.js';
+import { ContractError, markDamaged } from '../../../utils/errors.js';
+
+/** Stored bytes that break the uvarint encoding by the rule `code`: the file that holds them is damaged. */
+function damagedVarint(code, message) {
+  return markDamaged(new ContractError(code, message));
+}
 
 function assertUvarintValue(value) {
   if (!Number.isSafeInteger(value) || value < 0) {
-    throw new TypeError('Uvarint value must be a non-negative safe integer.');
+    throw new ContractError('varint-value', 'Uvarint value must be a non-negative safe integer.');
   }
 }
 
@@ -72,10 +78,10 @@ export function writeUvarint(out, offset, value) {
  */
 export function decodeUvarint(bytes, offset = 0) {
   if (!(bytes instanceof Uint8Array)) {
-    throw new TypeError('decodeUvarint: expected Uint8Array.');
+    throw new ContractError('varint-bytes', 'decodeUvarint: expected Uint8Array.');
   }
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > bytes.byteLength) {
-    throw new TypeError('decodeUvarint: offset must be an exact in-range byte offset.');
+    throw new ContractError('varint-offset', 'decodeUvarint: offset must be an exact in-range byte offset.');
   }
   let result = 0;
   let shift = 0;
@@ -84,22 +90,22 @@ export function decodeUvarint(bytes, offset = 0) {
   // Max 10 bytes covers up to 2^70, but we also enforce JS safe integer bounds.
   for (let i = 0; i < 10; i++) {
     if (pos >= bytes.byteLength) {
-      throw new Error('decodeUvarint: truncated varint.');
+      throw damagedVarint('varint-truncated', 'decodeUvarint: truncated varint.');
     }
     const b = bytes[pos++];
     const group = b & 0x7f;
     result += group * powerOfTwo(shift);
     if (!Number.isSafeInteger(result)) {
-      throw new Error('decodeUvarint: value exceeds JS safe integer range.');
+      throw damagedVarint('varint-unsafe', 'decodeUvarint: value exceeds JS safe integer range.');
     }
     if ((b & 0x80) === 0) {
       if (i > 0 && group === 0) {
-        throw new Error('decodeUvarint: non-canonical varint encoding.');
+        throw damagedVarint('varint-non-canonical', 'decodeUvarint: non-canonical varint encoding.');
       }
       return { value: result, nextOffset: pos };
     }
     shift += 7;
   }
 
-  throw new Error('decodeUvarint: varint too long.');
+  throw damagedVarint('varint-too-long', 'decodeUvarint: varint too long.');
 }

@@ -1,8 +1,8 @@
 /**
- * @fileoverview Group categories (Color by › Categorical obs, its toolbar's
- * Group button): a new categorical field whose categories are groups of the
- * selected field's (a lineage from cell types), made by the action
- * `field.group` as one step.
+ * @fileoverview Group categories (Color by › Categorical fields › New field from
+ * this one › Group categories): a new categorical field whose categories are
+ * groups of the selected field's (a lineage from cell types), made by the
+ * action `field.group` as one step.
  *
  * One row per category: its swatch, its label and a box for the group it
  * joins (the labels typed so far are offered); a category left empty keeps
@@ -16,7 +16,10 @@
  */
 
 import { wireAppDialog } from '../components/app-dialog.js';
+import { createGroupSwatch } from '../components/controls.js';
+import { fitNames } from '../components/name-list.js';
 import { setControlAvailability } from '../../utils/control-availability.js';
+import { categoryOrderOf } from '../../utils/category-order.js';
 import { getActions } from '../../actions/index.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
 import { isQuietFailure, reportActionFailure } from '../../actions/control-dispatch.js';
@@ -92,11 +95,11 @@ function groupStatusOf(params, categories) {
 
 /**
  * @param {{ownerDocument?: Document, state: object, actions?: ReturnType<typeof getActions>}} options
- * @returns {{open: (fieldIndex: number, opener?: HTMLElement|null) => void, destroy: () => void}}
+ * @returns {{open: (fieldIndex: number, opener?: HTMLElement|(() => HTMLElement|null)|null) => void, destroy: () => void}}
  */
 export function initGroupCategoriesDialog({ ownerDocument = document, state, actions = getActions() }) {
   const dom = Object.fromEntries(Object.entries(IDS).map(([key, id]) => [key, requireById(ownerDocument, id)]));
-  const owner = wireAppDialog(dom.dialog);
+  const owner = wireAppDialog(dom.dialog, { ofDataset: true });
   const controller = new AbortController();
   const { signal } = controller;
   /** The field the dialog groups: its key and categories as the legend shows them. */
@@ -131,12 +134,8 @@ export function initGroupCategoriesDialog({ ownerDocument = document, state, act
   }
 
   function swatchOf(field, index) {
-    const swatch = ownerDocument.createElement('span');
-    swatch.className = 'group-categories-swatch';
-    swatch.setAttribute('aria-hidden', 'true');
     const rgb = state.getColorForCategory(field, index);
-    swatch.style.backgroundColor = `rgb(${rgb.map(channel => Math.round(channel * 255)).join(', ')})`;
-    return swatch;
+    return createGroupSwatch(`rgb(${rgb.map(channel => Math.round(channel * 255)).join(', ')})`, ownerDocument);
   }
 
   /** Open the dialog for the categorical obs field at `fieldIndex`. */
@@ -146,7 +145,8 @@ export function initGroupCategoriesDialog({ ownerDocument = document, state, act
     const categories = field.categories.map(categoryLabel);
     shown = { key: field.key, categories };
     dom.source.textContent = `${field.key}: type the group each category joins; one left empty keeps its name.`;
-    dom.rows.replaceChildren(...categories.map((category, index) => {
+    dom.rows.replaceChildren(...categoryOrderOf(field).map(index => {
+      const category = categories[index];
       const row = ownerDocument.createElement('div');
       row.className = 'group-categories-row';
       const name = ownerDocument.createElement('span');
@@ -154,7 +154,6 @@ export function initGroupCategoriesDialog({ ownerDocument = document, state, act
       // Shown by its display name; the group plan keys it by `category` itself.
       const shownName = categoryDisplayName(field.categories[index]);
       name.textContent = shownName;
-      name.title = shownName;
       name.classList.toggle('is-unnamed', isUnnamedCategory(field.categories[index]));
       const input = ownerDocument.createElement('input');
       input.type = 'text';
@@ -166,6 +165,7 @@ export function initGroupCategoriesDialog({ ownerDocument = document, state, act
       row.append(swatchOf(field, index), name, input);
       return row;
     }));
+    fitNames(dom.rows.querySelectorAll('.group-categories-category'));
     dom.restOn.checked = false;
     dom.rest.value = 'Other';
     const taken = state.getFields().filter(each => each && each._isDeleted !== true).map(each => each.key);

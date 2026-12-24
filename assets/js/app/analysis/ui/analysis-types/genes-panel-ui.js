@@ -18,31 +18,40 @@
  */
 
 import { FormBasedAnalysisUI, figureOf as resultFigureOf } from './base/form-based-analysis.js';
-import { payloadOf } from '../../plots/plot-picture.js';
 import { GenesPanelController } from '../../genes-panel/genes-panel-controller.js';
-import { markerMatrix } from '../../genes-panel/expression-matrix-builder.js';
-import { MARKER_DISPLAY_KEYS, markerDisplayOf, rankGroupGenes, selectMarkers } from '../../genes-panel/marker-selection.js';
-import { HoverContext } from '../components/hover-context.js';
+import { markerFacts, markerGroupName, markerMatrix } from '../../genes-panel/expression-matrix-builder.js';
+import { cellScopeParts } from '../../shared/cell-scope.js';
+import { MARKER_DISPLAY_KEYS, markerDisplayOf, namedMarkerColumns, namedMarkerRows, rankGroupGenes, selectMarkers } from '../../genes-panel/marker-selection.js';
 import { downloadCSV } from '../../shared/analysis-utils.js';
+import { foldOfLog2 } from '../../shared/number-utils.js';
+import { finiteOrNull } from '../../../utils/number-utils.js';
 import { downloadBlob } from '../../../utils/download.js';
 import { geneNameColumns, toCSVCell } from '../../operations/csv-export.js';
 import { getComputeManager } from '../../operations/compute-manager.js';
 import { OperationType } from '../../operations/operations.js';
 import { DEFAULTS } from '../../genes-panel/constants.js';
-import { CORRECTION_LABELS, MARKER_OPTIONS, TEST_METHOD_LABELS } from '../../options/marker-options.js';
-import { HEATMAP_VIEW_CHOICES, HEATMAP_VIEW_KEYS, HEATMAP_VIEW_SWITCHES, MARKER_SHOW_CHOICES } from '../../options/analysis-views.js';
-import { listNames, namedError, quoteName } from '../../../actions/targets/names.js';
-import { countGeneFamilies, formatGmt, geneIdentities } from '../../shared/gene-sets.js';
-import { buttonClassName, createSegmented } from '../../../ui/components/controls.js';
+import { CORRECTION_LABELS, MARKER_OPTIONS, P_CONVENTION_LABELS, TEST_METHOD_LABELS } from '../../options/marker-options.js';
+import { GROUPS_LISTED_BY, HEATMAP_VIEW_CHOICES, HEATMAP_VIEW_KEYS, HEATMAP_VIEW_SWITCHES, MARKER_SHOW_CHOICES } from '../../options/analysis-views.js';
+import { PLAIN_QUOTE, categoryDisplayName, listNames, namedError, quoteName } from '../../../actions/targets/names.js';
+import { formatGmt } from '../../../../data/gene-sets/gmt.js';
+import { countGeneFamilies, geneIdentities } from '../../shared/gene-sets.js';
+import { buttonClassName, createFactList, createGroupSwatch, createSegmented } from '../../../ui/components/controls.js';
+import { bindListKeys } from '../../../ui/components/list-keys.js';
+import { createResultTable, createTableNote } from '../../../ui/components/result-table.js';
+import { formatDecimal } from '../../../ui/components/display-format.js';
 import { createResultEnvelope, requireDatasetGenes } from '../../shared/analysis-result-session.js';
 import { restoredResultPayload } from '../../shared/analysis-result-checks.js';
-import { formatBytes, formatDuration, formatCount, formatCountOf, formatPValue } from '../../../../utils/format-units.js';
+import { cellsOfDonorsCaution } from '../../stats/replicate-words.js';
+import { aboutChange, changeCaution, changeName, changeNames, changeTaken } from '../../stats/differential-words.js';
+import { formatBytes, formatDuration, formatCount, formatCountOf, formatNames, formatPValue, jsonNumber } from '../../../../utils/format-units.js';
 import { MARKER_RESULT_BYTES_PER_GROUP_GENE } from '../../genes-panel/marker-discovery-engine.js';
 import { residencyBudgetBytes } from '../../../../data/memory-budget.js';
 import { failureDetails, sayFailure } from '../../../../utils/errors.js';
-import { GENES_READ_PLACE } from '../../../../data/gene-read-plan.js';
-import { describeValues } from '../../../../data/expression-transform.js';
+import { READ_MORE, describeGroupsUnread } from '../../shared/gene-sample-cells.js';
+import { describeValues } from '../../../../data/expression-words.js';
 import { dendrogramOrderFact } from '../../shared/dendrogram-order.js';
+import { nameInResult } from '../../shared/result-names.js';
+import { refusedAsSet } from '../../shared/run-refusals.js';
 import { copyText } from '../../../utils/clipboard.js';
 import { loadAppCode } from '../../../app-code.js';
 
@@ -60,11 +69,6 @@ function figureOf(result) {
 
 /** The description of a marker gene set, in a GMT file and to a notebook. */
 const MARKER_GENE_SET_DESCRIPTION = 'Cellucid marker genes';
-
-/** The Wilcoxon p-value conventions as the form names them. */
-const P_CONVENTION_NAMES = Object.freeze(Object.fromEntries(
-  MARKER_OPTIONS.entry('pConvention').choices.map(choice => [choice.value, choice.label])
-));
 
 /** The labels the sentences of a marker result name its settings by: the options schema's own. */
 const MIN_CELLS_LABEL = MARKER_OPTIONS.entry('minCells').label;
@@ -119,7 +123,7 @@ export function describeSkippedGroups(metadata, minCells, minCellsOption = minCe
   const them = one ? 'it' : 'them';
   const where = `${SMALL_GROUPS.label} (More options › ${GROUPS_AND_CELLS})`;
   const remedy = bySample > 0
-    ? `Read genes for more cells (${GENES_READ_PLACE}), then run again to test ${them} on more cells.`
+    ? `${READ_MORE}, then run again to test ${them} on more cells.`
     : bySetting
       ? `To test ${them}, choose ${SMALL_GROUP_LABELS.pool} or ${SMALL_GROUP_LABELS.test} in ${where}, or lower ${MIN_CELLS_LABEL}.`
       : `To test ${them} with the other small groups, choose ${SMALL_GROUP_LABELS.pool} in ${where}.`;
@@ -128,8 +132,21 @@ export function describeSkippedGroups(metadata, minCells, minCellsOption = minCe
   return { text, title };
 }
 
-/** A finite number, or null (JSON has no NaN). */
-const finiteOrNull = value => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+/** How many groups a marker run was asked to test: those tested, those too small and those no cell is read of. */
+const groupsAsked = ({ testedCount, skippedGroups, unreadGroups }) => testedCount + skippedGroups.length + unreadGroups.length;
+
+/** "3 groups" of a marker run, or "3 of 47 groups" where no cell is read of some. */
+const groupsTested = metadata => (metadata.unreadGroups.length === 0 ? formatCountOf(metadata.testedCount, 'group')
+  : `${formatCount(metadata.testedCount)} of ${formatCountOf(groupsAsked(metadata), 'group')}`);
+
+/** The same for its files, whose every row says it: null where every group's cells are read. */
+const groupsTestedInFile = metadata => (metadata.unreadGroups.length === 0 ? null : groupsTested(metadata));
+
+/**
+ * The genes each group's correction is over: those with a p-value for it, the
+ * most of any group (a gene no cell of a group was measured for has none there).
+ */
+const mostGenesTested = stats => Math.max(0, ...stats.genesTestedByGroup);
 
 export class GenesPanelUI extends FormBasedAnalysisUI {
   static getRequirements() {
@@ -155,13 +172,11 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
     this._heatmap = {
       transform: DEFAULTS.transform,
       colorscale: DEFAULTS.colorscale,
-      clusterRows: DEFAULTS.clusterRows,
-      clusterCols: DEFAULTS.clusterCols,
+      clusterGenes: DEFAULTS.clusterGenes,
+      clusterGroups: DEFAULTS.clusterGroups,
       distance: DEFAULTS.distance,
       linkage: DEFAULTS.linkage
     };
-    /** @type {Map<HTMLElement, {context: HoverContext, binding: Object}>} */
-    this._hoverOwners = new Map();
   }
 
   _getTitle() {
@@ -172,14 +187,17 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
     return 'genes-panel';
   }
 
-  _getSuccessMessage(result) {
+  _getOutcome(result) {
     const meta = result?.metadata;
-    if (!meta) return 'Marker genes complete';
+    if (!meta) return null;
     const skipped = describeSkippedGroups(meta, meta.minCellsPerSide, this._options?.minCells ?? meta.minCellsPerSide);
-    return skipped === null
-      ? `Marker genes: ${formatCountOf(meta.testedCount, 'group')} tested`
-      : `Marker genes: ${formatCountOf(meta.testedCount, 'group')} tested, ${skipped.text} ` +
-        `(${meta.skippedGroups.map(group => group.name).join(', ')})`;
+    const unread = meta.unreadGroups.map(group => group.name);
+    const line = `${groupsTested(meta)} tested`;
+    const left = [
+      ...(skipped === null ? [] : [`${skipped.text} (${meta.skippedGroups.map(group => group.name).join(', ')})`]),
+      ...(unread.length === 0 ? [] : [`${formatCount(unread.length)} not read (${unread.join(', ')})`]),
+    ];
+    return { line, ...(left.length === 0 ? {} : { message: `${line}, ${left.join(', ')}` }) };
   }
 
   // ===========================================================================
@@ -191,21 +209,19 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
   }
 
   _getOptionsContext() {
-    const categoricalFields = this.dataLayer.getAvailableVariables('categorical_obs')
-      .filter(variable => (variable.categoryCount ?? variable.categories?.length ?? 2) >= 2)
-      .map(variable => ({ key: variable.key, categoryCount: variable.categoryCount ?? variable.categories?.length ?? null, obsm: variable.obsm ?? null }));
+    const categoricalFields = this._groupFields();
     const genes = this.dataLayer.getAvailableVariables('gene_expression');
     if (this._familyCounts?.of !== genes) {
-      this._familyCounts = { of: genes, counts: countGeneFamilies(genes.map(gene => gene.key)) };
+      const { givenOf } = geneIdentities(this.dataLayer.state?.varData);
+      this._familyCounts = { of: genes, counts: countGeneFamilies(genes.map(gene => givenOf(gene.key))) };
     }
     const groupsOf = record => {
       const described = this._groupState.key === this._groupKey(record) ? this._groupState.described : null;
       if (described === null) this._loadGroups(record);
-      return (described?.groups ?? []).map(group => ({
-        id: group.optionId,
-        name: String(group.groupName),
-        count: group.count,
-        color: group.color
+      // Every group with open cells can be chosen, with the cells of it a run takes: one with none read is said to be so once asked for.
+      const taken = new Map(described?.groups.map(group => [group.code, group.count]));
+      return this.dataLayer.groupsListed(record.groupBy, described?.whole ?? [], markerGroupName).map(group => ({
+        id: group.optionId, name: markerGroupName(group), count: taken.get(group.code) ?? 0, color: group.color
       }));
     };
     return {
@@ -218,9 +234,7 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
         return this._groupState.key === this._groupKey(record) && this._groupState.described !== null;
       },
       minCellsFor: (entry, record) => record.minCells,
-      pages: this.dataLayer.getPages()
-        .filter(page => this.dataLayer.getCellCountForPageId(page.id) > 0)
-        .map(page => ({ id: page.id, name: page.name })),
+      pages: this.dataLayer.getPages().map(page => ({ id: page.id, name: page.name })),
       geneFamilyCounts: this._familyCounts.counts,
       hasHighlyVariable: this._highlyVariableAvailable(),
       expressionMatrices: this.dataLayer.getExpressionMatrices()
@@ -236,31 +250,35 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
   }
 
   /**
-   * What the described groups depend on: the field and the cells, and the
-   * highlights only when the cells are a page's (the filters when they are
-   * the visible cells). With all cells, a highlight change keeps the groups
-   * (no re-read, no "Reading the groups…" flash).
+   * What the described groups depend on: the field and the cells a run takes,
+   * those genes are read for among them,
+   * and the highlights only when those are a page's, the filters only when
+   * they are visible ones. With all cells, a highlight change keeps the
+   * groups (no re-read, no "Reading the groups…" flash).
    */
   _groupKey(record) {
-    const revision = record.cells === 'all'
-      ? ''
-      : record.cells === 'visible' ? `v${this._visibleCellsRevision()}` : this._highlightRevision;
-    return `${record.groupBy}|${record.cells}|${revision}`;
+    const { groupBy, cells } = this._optionsTaken(record);
+    const { named, among } = cellScopeParts(cells);
+    return `${groupBy}|${cells}|${named === null ? '' : this._highlightRevision}|${among === 'visible' ? this._visibleCellsRevision() : ''}|${this._geneCells(record)?.cells ?? 'every'}`;
   }
 
   /** Describe the groups of the chosen field in the chosen cells (async), then redraw. */
   _loadGroups(record) {
     const key = this._groupKey(record);
-    // A field the dataset no longer holds has no groups to read (Run says it is gone, `_goneReason`).
-    if (this._groupState.pending === key || record.groupBy === '' || !this._datasetHolds('obs', record.groupBy)) return;
+    // A field the dataset no longer holds has no groups to read, nor has a page deleted (Run says it is gone, `_goneReason`).
+    if (this._groupState.pending === key || record.groupBy === '' || !this._datasetHolds('obs', record.groupBy) || this._pageGone(record)) return;
     // A read that failed for these groups is not retried on every redraw (it
     // posted its error each time): the next option, cells or highlight
     // change reads again (`_handleOptionsChanged`).
     if (this._groupState.key === key && this._groupState.error != null) return;
     this._groupState = { key, described: null, pending: key };
     const controller = this._ensureController();
+    const options = this._optionsTaken(record);
+    const cells = this._cellsNow(options);
+    // Counted on every open cell while genes are read for none yet (a matrix read after its map): a run waits for them (`_whenGenesHeld`).
+    const sample = this._geneCells(options);
     this._groupRead = Promise.resolve()
-      .then(() => controller.describeGroups(record.groupBy, controller.scopeOf(record.cells)))
+      .then(() => controller.describeGroups(options.groupBy, controller.scopeOf(options.cells, cells, null), sample === null ? null : { sample, scope: controller.scopeOf(options.cells, cells, sample) }))
       .then(described => {
         if (this._isDestroyed || this._groupState.pending !== key) return;
         this._groupState = { key, described, pending: null };
@@ -289,21 +307,26 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
   }
 
   _getRunBlocker(options) {
-    if (options.groupBy === '') return 'This dataset has no categorical field to group by';
+    if (options.groupBy === '') return refusedAsSet('No field to group by. This dataset has no field of categories.');
     const current = this._groupState.key === this._groupKey(options);
     if (current && this._groupState.error != null) {
-      return `The groups could not be read: ${this._groupState.error.message}`;
+      return refusedAsSet(`The groups could not be read. ${this._groupState.error.message}`);
     }
     const described = current ? this._groupState.described : null;
     if (described === null) {
       this._loadGroups(options);
       return 'Reading the groups…';
     }
-    return this._ensureController().plan(options, described).blocker;
+    const { blocker, asSet } = this._ensureController().plan(options, described);
+    return asSet ? refusedAsSet(blocker) : blocker;
   }
 
   /**
-   * The memory a run's result holds, said before Run when it exceeds this
+   * How many of the groups asked for a run would test, where genes are read
+   * for too few of the open cells of some: with none they would be in no test
+   * and not in the rest, with fewer than a test needs in the rest only.
+   *
+   * Else the memory a run's result holds, said before Run when it exceeds this
    * device's share for analyses: one value of each statistic per tested
    * group and gene, so a high-cardinality field can be narrowed to fewer
    * groups. No limit: the run goes ahead if asked. @override
@@ -312,13 +335,28 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
     const current = this._groupState.key === this._groupKey(options);
     const described = current ? this._groupState.described : null;
     if (described === null) return null;
-    const { testedCount } = this._ensureController().plan(options, described);
+    const { testedCount, skipped, unread, minCellsPerSide } = this._ensureController().plan(options, described);
+    const whole = new Map(described.whole.map(({ groupName, count }) => [String(groupName), count]));
+    const thin = described.sample === null ? [] : skipped.map(({ groupName, count }) => ({ name: String(groupName), cells: count })).filter(({ name }) => whole.get(name) >= minCellsPerSide);
+    if (unread.length + thin.length > 0) {
+      const lacks = [
+        ...(unread.length === 0 ? [] : [`${describeGroupsUnread(unread.map(({ groupName }) => String(groupName)), described.sample)} They would be in no test, and not in the rest.`]),
+        ...(thin.length === 0 ? [] : [`${formatCountOf(thin.length, 'group')} read for too few cells: ${formatNames(thin.map(group => groupWithCells(group, whole)))}. A test needs ${formatCount(minCellsPerSide)}, so they would be in the rest only.`]),
+      ];
+      return {
+        text: `${formatCount(testedCount)} of ${formatCountOf(testedCount + skipped.length + unread.length, 'group')} can be tested`,
+        warning: `${lacks.join(' ')} ${READ_MORE} first.`,
+      };
+    }
     const geneCount = this.dataLayer.state?.varData?.fields?.length ?? 0;
     const bytes = testedCount * geneCount * MARKER_RESULT_BYTES_PER_GROUP_GENE;
     const share = residencyBudgetBytes('analysis');
     if (bytes <= share) return null;
-    return `${formatCountOf(testedCount, 'group')} × ${formatCountOf(geneCount, 'gene')} hold about ${formatBytes(bytes)} of results, ` +
-      `more than this device keeps for analyses (${formatBytes(share)}). Test fewer groups or genes to need less.`;
+    return {
+      text: `This is a large result. ${formatCountOf(testedCount, 'group')} × ${formatCountOf(geneCount, 'gene')} hold about ${formatBytes(bytes)} of results, ` +
+        `more than this device keeps for analyses (${formatBytes(share)}). Test fewer groups or genes to need less.`,
+      warning: null,
+    };
   }
 
   /** Another set of open cells: the groups are described again on them. @override */
@@ -328,7 +366,7 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
 
   onHighlightChanged() {
     super.onHighlightChanged();
-    if (this._options !== null && this._options.cells !== 'all') this._loadGroups(this._options);
+    if (this._options !== null && this._groupKey(this._options) !== this._groupState.key) this._loadGroups(this._options);
   }
 
   // ===========================================================================
@@ -342,14 +380,14 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
     return this._controller;
   }
 
-  /** Every run reads genes (every gene it tests, whatever its options name). @override */
-  _readsGenes() {
+  /** @override */
+  _takesCellSample() {
     return true;
   }
 
   /** @override */
-  _takesCellSample() {
-    return true;
+  _foldChangeOf(options, transform) {
+    return this.dataLayer.foldChangeOf(options.foldChange, this._matrixOf(options), transform);
   }
 
   /** Its genes: a run reads every gene it tests (about the matrix's). @override */
@@ -357,18 +395,37 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
     return Math.max(1, this.dataLayer.state?.varData?.fields?.length ?? 1);
   }
 
-  async _runAnalysisImpl(options, requestId, job, sample = null) {
+  /** @override */
+  _runComputes(options) {
+    return options.method;
+  }
+
+  async _runAnalysisImpl(options, requestId, job, cells) {
     const controller = this._ensureController();
-    const run = await controller.runAnalysis({ options, job, sample });
+    const run = await controller.runAnalysis({ options, cells, job });
     if (!this._isCurrentAnalysisRequest(requestId)) return null;
     return this._buildResult(run.stats, run.metadata, options, job?.signal ?? null);
   }
 
+  /** A run on every open cell the marker cache keeps, drawn as a run's; null when it keeps none. @override */
+  async _knownResult(options, requestId, job, cells) {
+    const run = await this._ensureController().runAnalysis({ options, cells, job, keptOnly: true });
+    if (run === null || !this._isCurrentAnalysisRequest(requestId)) return null;
+    return this._buildResult(run.stats, run.metadata, options, job?.signal ?? null);
+  }
+
   /** The drawn result: the shown markers, the heatmap and its clustering. */
-  async _buildResult(stats, metadata, options, signal = null) {
+  async _buildResult(kept, metadata, options, signal = null) {
     const display = markerDisplayOf(options);
-    const selection = selectMarkers(stats, display);
-    const testedIndices = stats.groups.map((group, index) => (group.tested ? index : -1)).filter(index => index >= 0);
+    // The groups, and the genes under them, as their field's legend lists and colors them.
+    const names = kept.groups.map(markerGroupName);
+    const listed = this.dataLayer.placesOf(metadata.groupBy, names);
+    const colors = this.dataLayer.colorsOf(metadata.groupBy, names, kept.groups.map(({ color }) => color));
+    // The same numbers stay the same object, by which Enrichment knows the result it read (`resultKey`).
+    const stats = kept.groups.every(({ color }, index) => color === colors[index]) ? kept
+      : { ...kept, groups: kept.groups.map((group, index) => ({ ...group, color: colors[index] })) };
+    const selection = selectMarkers(stats, display, listed);
+    const testedIndices = listed.filter(index => stats.groups[index].tested);
     let matrix = null;
     let clustering = null;
     if (selection.shownGenes.length > 0 && testedIndices.length > 0) {
@@ -377,7 +434,7 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
         groupIndices: testedIndices,
         transform: this._heatmap.transform
       });
-      if (this._show === 'clustered' && (this._heatmap.clusterRows || this._heatmap.clusterCols)) {
+      if (this._show === 'clustered' && (this._heatmap.clusterGenes || this._heatmap.clusterGroups)) {
         const clusterable = this._clusterable(matrix);
         if (clusterable) {
           // The columns' categories, which their field's dendrogram orders them by.
@@ -390,20 +447,20 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
     return {
       type: 'genes_panel',
       plotType: 'gene-heatmap',
-      // `values`: what the heatmap's means are in (the run's, `metadata.values`).
-      data: { matrix, clustering, values: metadata.values ?? null },
+      // `values`: what the heatmap's means are in (the run's, `metadata.values`); `facts`: what a square says when pointed at.
+      data: { matrix, clustering, values: metadata.values ?? null, facts: matrix === null ? null : markerFacts(stats, matrix, metadata.foldChange) },
       stats,
       selection,
       options: {
         transform: this._heatmap.transform,
         colorscale: this._heatmap.colorscale,
         hasClustering: this._show === 'clustered',
-        clusterRows: this._heatmap.clusterRows,
-        clusterCols: this._heatmap.clusterCols,
+        clusterGenes: this._heatmap.clusterGenes,
+        clusterGroups: this._heatmap.clusterGroups,
         distance: this._heatmap.distance,
         linkage: this._heatmap.linkage,
         showValues: false,
-        reverseColorscale: true
+        reverseColorscale: false
       },
       title: 'Marker genes',
       subtitle: metadata.groupBy,
@@ -438,14 +495,12 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
 
   async _showResult(result, requestId) {
     if (!this._isCurrentAnalysisRequest(requestId)) return null;
-    this._teardownHoverContext();
     const container = this._resultContainer;
     const header = this._renderResultHeader(result);
     if (this._show === 'list' || result.data.matrix === null) {
-      if (this._previewPlotSlot != null) {
-        await this._previewPlotSlot.destroy();
-        this._previewPlotSlot = null;
-        this._previewPlotHost = null;
+      if (this._plotPanel.hasPreview) {
+        await this._plotPanel.dropPreview();
+        if (!this._isCurrentAnalysisRequest(requestId)) return null;
       }
       container.replaceChildren(header, this._renderRankedPreview(result));
       container.hidden = false;
@@ -460,8 +515,7 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
       requestId,
       containerId,
       expandable: true,
-      height: Math.min(560, 140 + 14 * result.data.matrix.nRows),
-      onRendered: candidate => this._setupHoverContext(candidate, result)
+      height: Math.min(560, 140 + 14 * result.data.matrix.nRows)
     });
     if (rendered !== null && this._isCurrentAnalysisRequest(requestId)) {
       container.querySelector(':scope > .analysis-result-header')?.remove();
@@ -471,11 +525,28 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
   }
 
   /**
+   * What its p-values take for granted where no donor has cells in two of the
+   * groups (`stats/replicate-words.js`): each group's markers are then its
+   * donors' as well. Groups that share their donors, as cell types do, have
+   * none.
+   */
+  _cautionOf({ metadata, stats }) {
+    const caution = cellsOfDonorsCaution(metadata.donors, {
+      names: stats.groups.filter((_, index) => metadata.groupCategories[index] !== -1).map(markerGroupName), compare: null,
+    });
+    return caution?.tone === 'warning' ? caution : null;
+  }
+
+  /** What is said of a run's p-values (`_cautionOf`) and of its change (`changeCaution`). */
+  _cautionsOf(result) {
+    return [this._cautionOf(result), changeCaution(result.metadata)].filter(caution => caution !== null);
+  }
+
+  /**
    * What the result line says of a marker result (`_showResultSummary`):
    * what was compared, in words of a known length that fit the narrowest
    * panel ("23 groups vs the rest", "23 of 24 groups tested" when a group
-   * was not tested), amber when a group was not tested or was tested on
-   * fewer cells than the minimum; behind its (i), each group not tested,
+   * was not tested); behind its (i), each group not read, not tested,
    * pooled or tested on few cells with why and what to do, and an answer
    * from memory with Recompute. The reference group's name, the test, the
    * matrix, the values and the genes are the Expand view's table
@@ -490,33 +561,37 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
     const tested = formatCountOf(metadata.testedCount, 'group');
     const facts = [{
       label: 'Compared',
-      value: `${tested}, each against ${reference === null ? 'the rest of the cells' : `the group ${reference.groupName}`}.`,
+      value: `${tested}, each against ${reference === null ? 'the cells of the other groups' : `the group ${markerGroupName(reference)}`}.`,
     }];
-    if (skipped !== null) facts.push({ label: 'Not tested', value: skipped.title });
+    const unread = metadata.unreadGroups.map(({ name }) => name);
+    if (unread.length > 0) facts.push({ label: 'Not read', value: `${describeGroupsUnread(unread, metadata.geneSample)} They are in no test, and not in the rest.`, tone: 'warning' });
+    if (skipped !== null) facts.push({ label: 'Not tested', value: skipped.title, tone: 'warning' });
     if (metadata.pooledGroups.length > 0) {
       facts.push({
         label: 'Pooled',
         value: `${inWords(metadata.pooledGroups.map(group => groupWithCells(group, new Map())))}, each under ${MIN_CELLS_LABEL}, are tested together as one group (${SMALL_GROUPS.label}: ${SMALL_GROUP_LABELS.pool}).`,
+        tone: 'info',
       });
     }
     if (metadata.lowNGroups.length > 0) {
       facts.push({
         label: 'Few cells',
         value: `${inWords(metadata.lowNGroups.map(group => groupWithCells(group, new Map())))} ${metadata.lowNGroups.length === 1 ? 'is' : 'are'} tested with fewer cells than ${MIN_CELLS_LABEL} (${SMALL_GROUPS.label}: ${SMALL_GROUP_LABELS.test}), so ${metadata.lowNGroups.length === 1 ? 'its' : 'their'} markers are less certain.`,
+        tone: 'warning',
       });
     }
     const ordered = dendrogramOrderFact(result.data?.clustering?.groupOrder ?? null, 'The groups are clustered by the genes shown instead.');
     if (ordered !== null) facts.push(ordered);
+    facts.push(...this._cautionsSay(this._cautionsOf(result)).facts);
     const actions = [];
     if (metadata.cached) {
       facts.push({ label: 'From memory', value: 'The same run was answered from memory. Recompute tests again.' });
-      actions.push({ label: 'Recompute', onClick: () => { this._controller?.clearCache(); this._runAgain(); } });
+      actions.push({ label: 'Recompute', onClick: () => { this._controller?.clearCache(); this._pressRun(); } });
     }
     return {
-      text: skipped === null
+      text: skipped === null && unread.length === 0
         ? `${tested} vs ${reference === null ? 'the rest' : 'a reference'}`
-        : `${formatCount(metadata.testedCount)} of ${formatCountOf(metadata.testedCount + metadata.skippedGroups.length, 'group')} tested`,
-      tone: skipped !== null || metadata.lowNGroups.length > 0 || (result.data?.clustering?.groupOrder?.problem ?? null) !== null ? 'warning' : 'muted',
+        : `${formatCount(metadata.testedCount)} of ${formatCountOf(groupsAsked(metadata), 'group')} tested`,
       facts,
       actions,
     };
@@ -551,23 +626,22 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
     controls.appendChild(show.root);
     const sendTo = document.createElement('span');
     sendTo.className = 'analysis-send-to';
-    const sendButton = (label, mode, presetOf) => {
+    const sendButton = (label, mode) => {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = buttonClassName('quiet');
       button.textContent = label;
       button.addEventListener('click', () => {
-        const preset = presetOf();
         void this._trackInteractiveTask(
-          Promise.resolve(this.comparisonModule?.openAnalysis?.(mode, preset)),
+          this._goOnIn(mode, { geneSets: this.getMarkerGeneSets(), groupBy: metadata.groupBy }),
           `Send to ${label.toLowerCase()}`
         );
       });
       sendTo.appendChild(button);
     };
     if (typeof this.comparisonModule?.openAnalysis === 'function') {
-      sendButton('Score as signature', 'signature', () => ({ options: { geneSets: this.getMarkerGeneSets() } }));
-      sendButton('Dot plot', 'dotplot', () => ({ options: { groupBy: metadata.groupBy, geneSets: this.getMarkerGeneSets() } }));
+      sendButton('Score as signature', 'signature');
+      sendButton('Dot plot', 'dotplot');
       controls.appendChild(sendTo);
     }
     header.appendChild(controls);
@@ -589,10 +663,7 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
       row.className = 'marker-ranked-row';
       const name = document.createElement('span');
       name.className = 'marker-ranked-group';
-      const swatch = document.createElement('span');
-      swatch.className = 'group-picker-swatch';
-      swatch.style.background = group.color;
-      name.append(swatch, String(group.groupName));
+      name.append(createGroupSwatch(group.color), markerGroupName(group));
       if (group.smallFate === null && group.small) name.title = 'Fewer cells than the minimum (low n)';
       const genes = document.createElement('span');
       genes.className = 'marker-ranked-genes';
@@ -608,6 +679,8 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
       row.append(name, genes);
       list.appendChild(row);
     }
+    // A group with no marker has nothing to focus: the arrows pass it.
+    bindListKeys(list, { row: '.marker-ranked-row:has(button)' });
     return list;
   }
 
@@ -620,8 +693,7 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
     const { stats, metadata } = result;
     const empty = document.createElement('div');
     empty.className = 'empty-state';
-    const genesTested = Math.max(0, ...stats.genesTestedByGroup);
-    empty.textContent = `No genes pass the filters (${formatCountOf(genesTested, 'gene')} tested in ${formatCountOf(metadata.testedCount, 'group')}).`;
+    empty.textContent = `No genes pass the filters (${formatCountOf(mostGenesTested(stats), 'gene')} tested in ${formatCountOf(metadata.testedCount, 'group')}).`;
     const relax = document.createElement('button');
     relax.type = 'button';
     relax.className = buttonClassName('quiet');
@@ -634,7 +706,7 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
   /** Show every tested gene ranked by score: the filters that hid them relaxed. */
   _relaxFilters() {
     const before = this._requireOptions();
-    this._setOptions({ ...this._options, direction: 'both', maxAdjP: 1, minLog2FC: 0, minPctIn: 0, maxPctRef: 100 });
+    this.setOptions({ direction: 'both', maxAdjP: 1, minLog2FC: 0, minPctIn: 0, maxPctRef: 100 });
     this._recordOptionsChange(before);
   }
 
@@ -642,22 +714,20 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
   // Expanded view
   // ===========================================================================
 
-  async _renderModalPlot(container, { isCurrent = () => true, modal = this._modal, result = this._lastResult } = {}) {
+  /** @override */
+  async _renderModalPlot(container, { isCurrent = () => true, result = this._lastResult, options = result?.options } = {}) {
     if (!result) return null;
-    const slot = this._ensureModalPlotSlot(modal);
     await loadAppCode(() => import('../../plots/types/gene-heatmap.js'));
-    const figure = this._figureOf(result);
+    if (!isCurrent()) return null;
+    if (this._figureOf(result) !== null) return super._renderModalPlot(container, { isCurrent, result, options });
     // No gene passes: the panel's own empty state, Relax filters included.
-    if (figure === null) {
-      return slot.render({
-        render: candidate => {
-          candidate.replaceChildren(this._noGenesPass(result));
-          return null;
-        },
-        onRendered: () => {}
-      }, { isCurrent });
-    }
-    return slot.render(payloadOf({ ...figure, onRendered: candidate => this._setupHoverContext(candidate, result) }), { isCurrent });
+    return this._plotPanel.slotOf('expanded').render({
+      render: candidate => {
+        candidate.replaceChildren(this._noGenesPass(result));
+        return null;
+      },
+      onRendered: () => {}
+    }, { isCurrent });
   }
 
   /** @override */
@@ -675,9 +745,14 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
     return task;
   }
 
+  /** @override The heatmap's look (`_heatmap`), which the history and a session keep as the view's. */
+  _holdsPlotOption(key) {
+    return HEATMAP_VIEW_KEYS.includes(key);
+  }
+
   _applyPlotOptionChange(key, value) {
     if (HEATMAP_VIEW_KEYS.includes(key)) this._heatmap = { ...this._heatmap, [key]: value };
-    if (['transform', 'clusterRows', 'clusterCols', 'distance', 'linkage'].includes(key)) {
+    if (['transform', 'clusterGenes', 'clusterGroups', 'distance', 'linkage'].includes(key)) {
       return this._trackInteractiveTask(this._redrawForDisplay(), 'Marker heatmap update');
     }
     return super._applyPlotOptionChange(key, value);
@@ -687,56 +762,44 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
     const result = this._lastResult;
     if (!result?.metadata) return;
     const { metadata } = result;
-    container.innerHTML = '';
-    const table = document.createElement('table');
-    table.className = 'analysis-stats-table';
-    const tbody = document.createElement('tbody');
-    table.appendChild(tbody);
-    const addRow = (label, value) => {
-      const tr = document.createElement('tr');
-      const tdLabel = document.createElement('td');
-      tdLabel.textContent = label;
-      const tdValue = document.createElement('td');
-      tdValue.textContent = String(value);
-      tr.append(tdLabel, tdValue);
-      tbody.appendChild(tr);
-    };
     const reference = result.stats.groups.find(group => group.reference);
-    addRow('Group by', metadata.groupBy);
-    addRow('Groups tested', `${formatCount(metadata.testedCount)} of ${formatCount(metadata.groupCount)}`);
-    addRow('Compared against', reference ? String(reference.groupName) : 'The rest of the cells');
-    addRow('Method', TEST_METHOD_LABELS[metadata.method]);
-    if (metadata.method === 'wilcox') addRow('p-values', P_CONVENTION_NAMES[metadata.pConvention]);
-    addRow('Multiple testing', CORRECTION_LABELS[metadata.correction]);
-    addRow('Expression matrix', metadata.matrixLabel);
-    addRow('Values', describeValues(metadata.values, { counts: metadata.counts }));
-    addRow('Fold change', metadata.foldChange.mode === 'log1p' ? 'Undo log1p' : 'As stored');
-    addRow('Genes tested', formatCount(metadata.geneCount));
-    addRow('Duration', metadata.cached ? 'Cached' : formatDuration(metadata.durationMs));
-    container.appendChild(table);
+    container.replaceChildren(createFactList([
+      { label: 'Group by', value: metadata.groupBy },
+      { label: 'Groups tested', value: `${formatCount(metadata.testedCount)} of ${formatCount(metadata.groupCount + metadata.unreadGroups.length)}` },
+      ...(metadata.unreadGroups.length === 0 ? [] : [{ label: 'Not read', value: describeGroupsUnread(metadata.unreadGroups.map(({ name }) => name), metadata.geneSample, { listed: names => names.join(', ') }) }]),
+      { label: 'Compared against', value: reference ? markerGroupName(reference) : 'The cells of the other groups' },
+      { label: 'Method', value: TEST_METHOD_LABELS[metadata.method] },
+      ...(metadata.method === 'wilcox' ? [{ label: 'p-values', value: P_CONVENTION_LABELS[metadata.pConvention] }] : []),
+      { label: 'Multiple testing', value: CORRECTION_LABELS[metadata.correction] },
+      { label: 'Expression matrix', value: metadata.matrixLabel },
+      { label: 'Values', value: describeValues(metadata.values, { counts: metadata.counts }) },
+      { label: 'Fold change', value: changeName(metadata.foldChange) },
+      { label: 'Genes tested', value: formatCount(mostGenesTested(result.stats)) },
+      { label: 'Duration', value: metadata.cached ? 'Cached' : formatDuration(metadata.durationMs) },
+    ]));
   }
 
   /** The ranked table of one group, sortable, with copy and exports. */
   _renderModalAnnotations(container) {
     const result = this._lastResult;
-    container.innerHTML = '';
+    container.replaceChildren();
     if (!result?.stats) return;
     const { stats } = result;
-    const testedGroups = stats.groups.filter(group => group.tested);
+    const testedGroups = result.selection.groups.map(entry => entry.group).filter(group => group.tested);
     if (testedGroups.length === 0) return;
     // The group listed: the one chosen, else the first tested (drawing it chooses nothing).
     const listedId = testedGroups.some(group => group.groupId === this._selectedGroupId)
       ? this._selectedGroupId
       : testedGroups[0].groupId;
     const header = document.createElement('div');
-    header.className = 'de-modal-genes-header';
+    header.className = 'data-table-tools';
     const groupSelect = document.createElement('select');
     groupSelect.className = 'obs-select';
     groupSelect.setAttribute('aria-label', 'Group');
     for (const group of testedGroups) {
       const option = document.createElement('option');
       option.value = group.groupId;
-      option.textContent = String(group.groupName);
+      option.textContent = markerGroupName(group);
       option.selected = group.groupId === listedId;
       groupSelect.appendChild(option);
     }
@@ -750,103 +813,38 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
     const order = rankGroupGenes(stats, groupIndex, markerDisplayOf(this._options));
     const shown = Array.from(order.subarray(0, Math.min(order.length, this._options.topN)));
 
-    const copy = document.createElement('button');
-    copy.type = 'button';
-    copy.className = buttonClassName('quiet');
-    copy.textContent = 'Copy genes';
-    copy.addEventListener('click', () => {
-      // Said either way, copied or not.
-      void copyText(shown.map(i => stats.genes[i]).join('\n'), {
-        what: formatCountOf(shown.length, 'gene'),
-        success: `Copied ${formatCountOf(shown.length, 'gene')}.`,
-        category: 'analysis',
-      });
+    const copyButton = document.createElement('button');
+    copyButton.type = 'button';
+    copyButton.className = buttonClassName('quiet');
+    copyButton.textContent = 'Copy genes';
+    copyButton.addEventListener('click', () => {
+      void copyText(shown.map(i => stats.genes[i]).join('\n'), { what: formatCountOf(shown.length, 'gene'), button: copyButton, category: 'analysis' });
     });
-    const allCsv = document.createElement('button');
-    allCsv.type = 'button';
-    allCsv.className = buttonClassName('quiet');
-    allCsv.textContent = 'All genes CSV';
-    allCsv.title = 'Every gene of every group, with scanpy rank_genes_groups_df column names';
-    allCsv.addEventListener('click', () => this._trackInteractiveTask(this._exportAllGenesCSV(), 'CSV export'));
-    const gmt = document.createElement('button');
-    gmt.type = 'button';
-    gmt.className = buttonClassName('quiet');
-    gmt.textContent = 'GMT';
-    gmt.title = 'The shown markers of each group as gene sets';
-    gmt.addEventListener('click', () => this._trackInteractiveTask(this._exportGMT(), 'GMT export'));
-    header.append(copy, allCsv, gmt);
+    const files = this._fileRow([
+      { label: 'All genes CSV', title: 'Every gene of every group, with scanpy rank_genes_groups_df column names', format: 'CSV', write: () => this._writeAllGenes() },
+      { label: 'GMT', title: 'The shown markers of each group as gene sets', format: 'GMT', write: () => this._writeGmt() },
+    ]);
+    header.append(copyButton, files.root);
     container.appendChild(header);
 
-    const summary = document.createElement('p');
-    summary.className = 'analysis-run-reason';
-    summary.textContent = `${formatCount(order.length)} of ${formatCount(stats.genesTestedByGroup[groupIndex])} tested genes pass the filters`;
-    container.appendChild(summary);
-
-    const columns = /** @type {const} */ ([
-      ['Gene', i => stats.genes[i], null],
-      ['Score', i => stats.scoresByGroup[groupIndex][i], 2],
-      ['log2FC', i => stats.log2FoldChangeByGroup[groupIndex][i], 2],
-      ['adj p', i => stats.adjustedPValuesByGroup[groupIndex][i], 'p'],
-      ['% in', i => stats.pctInByGroup[groupIndex][i], 0],
-      ['% ref', i => stats.pctRefByGroup[groupIndex][i], 0],
-      ['AUROC', i => stats.aurocByGroup[groupIndex][i], 3]
-    ]);
-    const table = document.createElement('table');
-    table.className = 'de-genes-table modal-de-genes';
-    const thead = document.createElement('thead');
-    const headRow = document.createElement('tr');
-    let sortColumn = -1;
-    let sortAscending = false;
-    const tbody = document.createElement('tbody');
-    const format = (value, digits) => {
-      if (typeof value === 'string') return value;
-      if (!Number.isFinite(value)) return '—';
-      if (digits === 'p') return formatPValue(value);
-      return value.toFixed(digits);
-    };
-    const renderRows = () => {
-      const rows = shown.slice();
-      if (sortColumn >= 0) {
-        const read = columns[sortColumn][1];
-        rows.sort((a, b) => {
-          const x = read(a);
-          const y = read(b);
-          const order = typeof x === 'string' ? x.localeCompare(y) : (x - y);
-          return sortAscending ? order : -order;
-        });
-      }
-      this._renderTableRows(tbody, rows, i => {
-        const tr = document.createElement('tr');
-        tr.className = stats.scoresByGroup[groupIndex][i] > 0 ? 'up' : 'down';
-        for (const [, read, digits] of columns) {
-          const td = document.createElement('td');
-          if (digits === null) td.appendChild(this._createGeneButton(read(i)));
-          else td.textContent = format(read(i), digits);
-          tr.appendChild(td);
-        }
-        return tr;
-      }, { chunked: rows.length > 500 });
-    };
-    columns.forEach(([label], index) => {
-      const th = document.createElement('th');
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'analysis-sort-btn';
-      button.textContent = label;
-      button.addEventListener('click', () => {
-        sortAscending = sortColumn === index ? !sortAscending : index === 0;
-        sortColumn = index;
-        for (const cell of headRow.children) cell.removeAttribute('aria-sort');
-        th.setAttribute('aria-sort', sortAscending ? 'ascending' : 'descending');
-        renderRows();
-      });
-      th.appendChild(button);
-      headRow.appendChild(th);
-    });
-    thead.appendChild(headRow);
-    table.append(thead, tbody);
-    container.appendChild(table);
-    renderRows();
+    const read = values => i => values[groupIndex][i];
+    container.append(createTableNote(`${formatCount(order.length)} of ${formatCount(stats.genesTestedByGroup[groupIndex])} tested genes pass the filters`));
+    copyButton.disabled = shown.length === 0;
+    if (shown.length === 0) return;
+    container.append(createResultTable({
+      label: `Marker genes of ${markerGroupName(stats.groups[groupIndex])}`,
+      columns: [
+        { key: 'gene', title: 'Gene', words: i => stats.genes[i], cell: i => this._createGeneButton(stats.genes[i], files.line) },
+        { key: 'score', title: 'Score', number: read(stats.scoresByGroup), text: value => formatDecimal(value, 2) },
+        { key: 'log2fc', title: changeNames(this._lastResult.metadata.foldChange).short, number: read(stats.log2FoldChangeByGroup), text: value => formatDecimal(value, 2) },
+        { key: 'adjusted', title: 'Adj. p', number: read(stats.adjustedPValuesByGroup), text: formatPValue, ascending: true },
+        { key: 'in', title: '% in', hint: 'Percent of the group\'s cells expressing the gene', number: read(stats.pctInByGroup), text: value => formatDecimal(value, 0) },
+        { key: 'ref', title: '% ref', hint: 'Percent of the cells compared against expressing the gene', number: read(stats.pctRefByGroup), text: value => formatDecimal(value, 0) },
+        { key: 'auroc', title: 'AUROC', number: read(stats.aurocByGroup), text: value => formatDecimal(value, 3) },
+      ],
+      rows: shown,
+      tone: i => (stats.scoresByGroup[groupIndex][i] > 0 ? 'up' : 'down'),
+    }).element);
   }
 
   // ===========================================================================
@@ -855,7 +853,8 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
 
   /**
    * The shown markers: one line per group and marker, scanpy's column names;
-   * with `all`, every gene of every group (the All genes CSV).
+   * with `all`, every gene of every group (the All genes CSV). A group none
+   * of whose cells genes were read for has no line: `groups_tested` counts it.
    */
   async tableFile({ all = false } = {}) {
     if (all) return this._allGenesFile();
@@ -865,12 +864,13 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
     const { idOf } = geneIdentities(this.dataLayer.state?.varData);
     const shown = result.selection.groups.flatMap(({ markers }) => markers.map(marker => marker.gene));
     const columns = geneNameColumns(shown, shown.map(gene => idOf(gene)));
-    const lines = [`group,rank,${columns.header},scores,logfoldchanges,pvals,pvals_adj,pct_nz_group,pct_nz_reference,auroc,small_group`];
+    const tested = groupsTestedInFile(result.metadata);
+    const lines = [`group,rank,${columns.header},scores,${changeNames(result.metadata.foldChange).file},pvals,pvals_adj,pct_nz_group,pct_nz_reference,auroc,small_group${tested === null ? '' : ',groups_tested'}`];
     let at = 0;
     for (const { group, markers } of result.selection.groups) {
       for (const marker of markers) {
         lines.push([
-          toCSVCell(String(group.groupName)),
+          toCSVCell(markerGroupName(group)),
           marker.rank,
           columns.cells(at++),
           toCSVCell(marker.score),
@@ -880,32 +880,35 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
           toCSVCell(marker.percentInGroup / 100),
           toCSVCell(marker.percentOutGroup / 100),
           toCSVCell(marker.auroc),
-          group.small ? 'true' : 'false'
+          group.small ? 'true' : 'false',
+          ...(tested === null ? [] : [toCSVCell(tested)])
         ].join(','));
       }
     }
-    return { name: 'marker_genes', csv: lines.join('\n') };
+    return { name: this._fileNameOf(result), csv: lines.join('\n') };
   }
 
-  /** The All genes CSV button: every gene of every group. */
-  async _exportAllGenesCSV() {
-    if (await this._refuseStaleExport('CSV')) return;
-    try {
-      const file = await this._allGenesFile();
-      if (file !== null) downloadCSV(file.csv, file.name, this._notifications);
-    } catch (error) {
-      this._notifications.error(`CSV export failed: ${sayFailure(error)}`, { ...failureDetails(error), category: 'download' });
-    }
+  /** The All genes CSV button: every gene of every group. @private */
+  async _writeAllGenes() {
+    const file = await this._allGenesFile();
+    if (file === null) return null;
+    downloadCSV(file.csv, file.name);
+    return [];
   }
 
-  /** Every gene of every group (long), written by the analysis workers; null with no result. */
+  /**
+   * Every gene of every group (long), the groups as their field's legend lists
+   * them, written by the analysis workers; null with no result.
+   */
   async _allGenesFile() {
     const stats = this._lastResult?.stats;
     if (!stats) return null;
+    const listed = this.dataLayer.placesOf(this._lastResult.metadata.groupBy, stats.groups.map(markerGroupName));
     // The lanes move to the worker as copies; the groups not tested share
     // one lane of each statistic, copied once.
     const copies = new Map();
-    const copied = lanes => lanes.map(lane => {
+    const copied = lanes => listed.map(place => {
+      const lane = lanes[place];
       if (!copies.has(lane)) copies.set(lane, lane.slice());
       return copies.get(lane);
     });
@@ -916,39 +919,38 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
         markers: {
           genes: stats.genes,
           ids: stats.genes.map(gene => geneIdentities(this.dataLayer.state?.varData).idOf(gene)),
-          groups: stats.groups.map(group => ({ name: String(group.groupName), tested: group.tested, small: group.small })),
+          groups: listed.map(place => stats.groups[place]).map(group => ({ name: markerGroupName(group), tested: group.tested, small: group.small })),
           scores: copied(stats.scoresByGroup),
-          logfoldchanges: copied(stats.log2FoldChangeByGroup),
+          change: { name: changeNames(this._lastResult.metadata.foldChange).file, values: copied(stats.log2FoldChangeByGroup) },
           pvals: copied(stats.pValuesByGroup),
           pvalsAdj: copied(stats.adjustedPValuesByGroup),
           pctIn: copied(stats.pctInByGroup),
           pctRef: copied(stats.pctRefByGroup),
-          auroc: copied(stats.aurocByGroup)
+          auroc: copied(stats.aurocByGroup),
+          groupsTested: groupsTestedInFile(this._lastResult.metadata)
         }
       },
       { transfer: true }
     );
-    return { name: 'marker_genes_all', csv: rows };
+    return { name: this._fileNameOf(this._lastResult, 'all genes'), csv: rows };
   }
 
-  /** The shown markers of each group as a GMT file. */
-  async _exportGMT() {
-    if (await this._refuseStaleExport('GMT')) return;
+  /** The shown markers of each group as a GMT file. @private */
+  _writeGmt() {
     const sets = this.getMarkerGeneSets();
     // Genes leave by their identifier (the var index), as every boundary names them.
     const { idOf } = geneIdentities(this.dataLayer.state?.varData);
-    try {
-      downloadBlob(
-        new Blob([formatGmt(sets.map(set => ({
-          ...set,
-          genes: set.genes.map(gene => idOf(gene)),
-          description: MARKER_GENE_SET_DESCRIPTION,
-        })))], { type: 'text/plain' }),
-        'marker_genes.gmt'
-      );
-    } catch (error) {
-      this._notifications.error(`GMT export failed: ${sayFailure(error)}`, { ...failureDetails(error), category: 'download' });
-    }
+    const other = this.otherVersion();
+    const description = other === null ? MARKER_GENE_SET_DESCRIPTION : `${MARKER_GENE_SET_DESCRIPTION}. ${other.words}.`;
+    downloadBlob(
+      new Blob([formatGmt(sets.map(set => ({
+        ...set,
+        genes: set.genes.map(gene => idOf(gene)),
+        description,
+      })))], { type: 'text/plain' }),
+      `${this._fileNameOf(this._lastResult)}.gmt`
+    );
+    return [];
   }
 
   /** The shown markers reach the dataset's derived results (and a notebook) as gene sets. */
@@ -963,7 +965,7 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
 
   /**
    * One gene set per tested group of the shown result: its shown markers in
-   * rank order, named after the group (Dot plot's and Gene signature's
+   * rank order, named as the group is shown (Dot plot's and Gene signature's
    * "From markers"). Empty when no result is shown.
    * @returns {Array<{name: string, genes: string[]}>}
    */
@@ -972,60 +974,15 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
     if (!selection) return [];
     return selection.groups
       .filter(({ group, markers }) => group.tested && markers.length > 0)
-      .map(({ group, markers }) => ({ name: String(group.groupName), genes: markers.map(marker => marker.gene) }));
+      .map(({ group, markers }) => ({ name: markerGroupName(group), genes: markers.map(marker => marker.gene) }));
   }
 
-  // ===========================================================================
-  // Hover
-  // ===========================================================================
-
-  _setupHoverContext(plotContainer, result) {
-    if (typeof plotContainer?.on !== 'function' || result?.data?.matrix === null) return null;
-    this._teardownHoverContext(plotContainer);
-    const { matrix } = result.data;
-    const { genes, groupIds, groupNames } = matrix;
-    const stats = result.stats;
-    const geneIndex = new Map(stats.genes.map((gene, index) => [gene, index]));
-    const groupIndex = new Map(stats.groups.map((group, index) => [group.groupId, index]));
-    const hoverContext = new HoverContext({ container: plotContainer.ownerDocument.body, offset: 10 });
-    const hoverHandler = data => {
-      const point = data?.points?.[0];
-      if (!point || !Array.isArray(point.pointNumber)) return;
-      const [col, row] = point.pointNumber;
-      const gene = genes[row];
-      const g = groupIndex.get(groupIds[col]);
-      const i = geneIndex.get(gene);
-      const markerInfo = g === undefined || i === undefined ? null : {
-        pValue: stats.pValuesByGroup[g][i],
-        adjustedPValue: stats.adjustedPValuesByGroup[g][i],
-        log2FoldChange: stats.log2FoldChangeByGroup[g][i],
-        percentInGroup: stats.pctInByGroup[g][i],
-        rank: null
-      };
-      hoverContext.show({
-        gene,
-        group: groupNames[col],
-        value: point.z,
-        position: { x: data.event.clientX, y: data.event.clientY },
-        markerInfo: markerInfo !== null && Number.isFinite(markerInfo.pValue) ? markerInfo : null
-      });
-    };
-    const unhoverHandler = () => hoverContext.hide(100);
-    plotContainer.on('plotly_hover', hoverHandler);
-    plotContainer.on('plotly_unhover', unhoverHandler);
-    this._hoverOwners.set(plotContainer, { context: hoverContext, binding: { hoverHandler, unhoverHandler } });
-    return () => this._teardownHoverContext(plotContainer);
-  }
-
-  _teardownHoverContext(plotContainer = null) {
-    const owners = plotContainer === null ? [...this._hoverOwners] : [[plotContainer, this._hoverOwners.get(plotContainer)]];
-    for (const [container, owner] of owners) {
-      if (!owner) continue;
-      container.removeListener?.('plotly_hover', owner.binding.hoverHandler);
-      container.removeListener?.('plotly_unhover', owner.binding.unhoverHandler);
-      owner.context.destroy();
-      this._hoverOwners.delete(container);
-    }
+  /** Every gene tested in every group (Enrichment ranks them). @override */
+  testedGenes() {
+    const result = this._lastResult;
+    if (!result?.stats) return null;
+    const { stats, metadata } = result;
+    return { analysis: 'markers', result: { stats, metadata }, options: this._resultInputs?.options ?? this._requireOptions(), matrix: metadata.matrix };
   }
 
   // ===========================================================================
@@ -1052,7 +1009,7 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
     const heatmap = view.heatmap;
     if (
       heatmap === null || typeof heatmap !== 'object' ||
-      Object.keys(heatmap).sort().join(',') !== 'clusterCols,clusterRows,colorscale,distance,linkage,transform'
+      Object.keys(heatmap).sort().join(',') !== 'clusterGenes,clusterGroups,colorscale,distance,linkage,transform'
     ) {
       throw new TypeError('Marker genes view heatmap must hold its transform, colors and clustering');
     }
@@ -1061,11 +1018,17 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
     this._heatmap = { ...heatmap };
   }
 
+  /** @override */
+  _followInView(before, after) {
+    const at = before.stats.groups.findIndex(({ groupId }) => groupId === this._selectedGroupId);
+    if (at >= 0) this._selectedGroupId = after.stats.groups[at].groupId;
+  }
+
   /** A group of the result by its id, named as the result names it (null when there is none). */
   _groupNameOf(groupId) {
     if (groupId === null) return null;
     const group = this._lastResult?.stats?.groups?.find(candidate => candidate.groupId === groupId);
-    return group === undefined ? null : String(group.groupName);
+    return group === undefined ? null : markerGroupName(group);
   }
 
   /** What the result shows, by name: list or heatmap, the group listed, the heatmap's look. @override */
@@ -1075,21 +1038,19 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
 
   /** @override */
   _prepareViewParams(rest) {
-    for (const key of Object.keys(rest)) {
-      if (!['show', 'group', 'heatmap'].includes(key)) {
-        throw new TypeError(`Marker genes has no view "${key}"; it takes "more", "groups", "plot", "show", "group" and "heatmap".`);
-      }
-    }
+    this._refuseOtherViews(rest, ['show', 'group', 'heatmap']);
     if (rest.show !== undefined && !MARKER_SHOW_CHOICES.includes(rest.show)) {
-      throw namedError(RangeError, `Marker genes shows ${listNames(MARKER_SHOW_CHOICES)}, not ${quoteName(rest.show)}.`);
+      throw namedError(RangeError, 'marker-view-unknown', `Marker genes shows ${listNames(MARKER_SHOW_CHOICES)}, not ${quoteName(rest.show)}.`);
     }
     let groupId;
     if (rest.group !== undefined && rest.group !== null) {
       const tested = this._lastResult?.stats?.groups?.filter(group => group.tested) ?? null;
-      if (tested === null) throw new RangeError('Marker genes has no result yet: run it, then choose the group its table lists.');
-      const match = tested.find(group => String(group.groupName) === rest.group);
+      if (tested === null) throw namedError(RangeError, 'analysis-no-result', 'Marker genes has no result yet: run it, then choose the group its table lists.');
+      const names = tested.map(markerGroupName);
+      const match = tested[names.indexOf(nameInResult(this._resultInputs?.provenance?.names, this._lastResult.metadata.groupBy, names, categoryDisplayName(rest.group)))];
       if (match === undefined) {
-        throw namedError(RangeError, `There is no tested group ${quoteName(rest.group)} in the marker genes result; its groups are ${listNames(tested.map(group => String(group.groupName)))}.`);
+        throw namedError(RangeError, 'marker-group-unknown', `There is no tested group ${quoteName(rest.group)} in the marker genes result; its groups are ${listNames(names)}.`,
+          this._groupMissing(rest.group, GROUPS_LISTED_BY.markers.group));
       }
       groupId = match.groupId;
     } else if (rest.group === null) {
@@ -1098,13 +1059,13 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
     if (rest.heatmap !== undefined) {
       for (const [key, value] of Object.entries(rest.heatmap)) {
         if (HEATMAP_VIEW_SWITCHES.includes(key)) {
-          if (typeof value !== 'boolean') throw new TypeError(`The marker heatmap's "${key}" is true or false.`);
+          if (typeof value !== 'boolean') throw namedError(RangeError, 'marker-heatmap-switch', `The marker heatmap's ${quoteName(key)} is true or false.`);
         } else if (Object.hasOwn(HEATMAP_VIEW_CHOICES, key)) {
           if (!HEATMAP_VIEW_CHOICES[key].includes(value)) {
-            throw namedError(RangeError, `The marker heatmap's ${key} is one of ${listNames(HEATMAP_VIEW_CHOICES[key])}, not ${quoteName(value)}.`);
+            throw namedError(RangeError, 'marker-heatmap-choice-unknown', `The marker heatmap's ${key} is one of ${listNames(HEATMAP_VIEW_CHOICES[key])}, not ${quoteName(value)}.`);
           }
         } else {
-          throw namedError(TypeError, `The marker heatmap has no ${quoteName(key)}; it takes ${listNames(HEATMAP_VIEW_KEYS)}.`);
+          throw namedError(RangeError, 'marker-heatmap-option-unknown', `The marker heatmap has no ${quoteName(key)}; it takes ${listNames(HEATMAP_VIEW_KEYS)}.`);
         }
       }
     }
@@ -1139,22 +1100,42 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
    */
   _resultTable(result, top, { withheld }) {
     const groups = result?.selection?.groups ?? [];
+    // The fold itself stands beside its log2; a ratio of the means as stored is no fold change.
+    const change = changeNames(result.metadata.foldChange).row;
+    const isFold = change === 'log2_fold_change';
     const rows = [];
     let total = 0;
     for (const { group, markers } of groups) {
       total += markers.length;
       for (const marker of markers.slice(0, top)) {
-        rows.push([String(group.groupName), marker.rank, marker.gene, finiteOrNull(marker.score),
-          finiteOrNull(marker.log2FoldChange), finiteOrNull(marker.adjustedPValue),
+        rows.push([markerGroupName(group), marker.rank, marker.gene, jsonNumber(marker.score),
+          finiteOrNull(marker.log2FoldChange), ...(isFold ? [finiteOrNull(foldOfLog2(marker.log2FoldChange))] : []), finiteOrNull(marker.adjustedPValue),
           finiteOrNull(marker.percentInGroup), finiteOrNull(marker.percentOutGroup), finiteOrNull(marker.auroc)]);
       }
     }
     return {
-      columns: ['group', 'rank', 'gene', 'score', 'log2_fold_change', 'p_adjusted', 'percent_in_group', 'percent_rest', 'auroc'],
+      columns: ['group', 'rank', 'gene', 'score', ...(isFold ? [change, 'fold_change'] : [change]), 'p_adjusted', 'percent_in_group', 'percent_rest', 'auroc'],
       rows,
       total,
-      about: this._resultAbout(result, top, withheld)
+      about: this._resultAbout(result, `each group's top ${top} shown markers, best first (its filters and Rank by): top counts each group`, withheld)
     };
+  }
+
+  /** @override */
+  _runWords({ metadata, stats }) {
+    const reference = stats.groups.find(group => group.reference) ?? null;
+    const cells = stats.groups.filter(group => group.tested).reduce((sum, group) => sum + group.cellCount, 0);
+    return [
+      `${groupsTested(metadata)} of ${PLAIN_QUOTE(metadata.groupBy)} with ${formatCountOf(cells, 'cell')}, each against ${reference === null ? 'the rest' : PLAIN_QUOTE(markerGroupName(reference))}`,
+      `${this._testWords(metadata)}, ${CORRECTION_LABELS[metadata.correction]} over ${formatCountOf(mostGenesTested(stats), 'gene')}`,
+      `${metadata.matrixLabel}: ${describeValues(metadata.values, { counts: metadata.counts, withheld: true })}`,
+      ...changeTaken(metadata.foldChange),
+    ].join('; ');
+  }
+
+  /** The run's test, as its `about` and its step say it. */
+  _testWords(metadata) {
+    return `${TEST_METHOD_LABELS[metadata.method]}, cells as observations${metadata.method === 'wilcox' ? ` (${P_CONVENTION_LABELS[metadata.pConvention]})` : ''}`;
   }
 
   /**
@@ -1162,26 +1143,50 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
    * with each tested group's cells (the weight of a marker's evidence) and
    * what each group is compared with.
    */
-  _resultAbout(result, top, withheld) {
+  _resultAbout(result, rows, withheld) {
     const metadata = result?.metadata;
     const groups = result?.stats?.groups;
     if (!metadata || !Array.isArray(groups)) return null;
     const reference = groups.find(group => group.reference) ?? null;
     return {
       group_by: metadata.groupBy,
-      cells_per_group: groups.filter(group => group.tested).map(group => ({ name: String(group.groupName), cells: group.cellCount })),
+      cells_per_group: groups.filter(group => group.tested).map(group => ({ name: markerGroupName(group), cells: group.cellCount })),
       compared_with: reference === null
-        ? 'the rest: the run\'s other cells (Rest includes)'
-        : `${String(reference.groupName)} (${formatCountOf(reference.cellCount, 'cell')})`,
-      groups_tested: `${metadata.testedCount} of ${metadata.groupCount}`,
-      test: `${TEST_METHOD_LABELS[metadata.method]}, cells as observations${metadata.method === 'wilcox' ? ` (${P_CONVENTION_NAMES[metadata.pConvention]})` : ''}`,
+        ? 'the rest: the run\'s cells of other groups (Rest includes); a cell without a category is in none'
+        : `${markerGroupName(reference)} (${formatCountOf(reference.cellCount, 'cell')})`,
+      groups_tested: `${metadata.testedCount} of ${metadata.groupCount + metadata.unreadGroups.length}`,
+      ...(metadata.unreadGroups.length === 0 ? {} : { groups_not_read: `${describeGroupsUnread(metadata.unreadGroups.map(({ name }) => name), metadata.geneSample, { listed: names => names.join(', ') })} ${READ_MORE}, then run again.` }),
+      test: this._testWords(metadata),
       multiple_testing: CORRECTION_LABELS[metadata.correction],
       expression_matrix: metadata.matrixLabel,
       values: describeValues(metadata.values, { counts: metadata.counts, withheld }),
-      fold_change: metadata.foldChange.mode === 'log1p' ? 'of the means after undoing log1p' : 'of the means as stored (log2 of their ratio; of log-scale values, such as log1p, a ratio of means is no fold change of expression)',
-      genes_tested: metadata.geneCount,
-      rows: `each group's top ${top} shown markers, best first (its filters and Rank by): top counts each group`
+      fold_change: aboutChange(metadata.foldChange),
+      genes_tested: mostGenesTested(result.stats),
+      rows
     };
+  }
+
+  /** Named genes in every group tested, whatever the filters show. @override */
+  _namedTable(result, genes, { withheld }) {
+    const { stats, metadata } = result;
+    const rows = namedMarkerRows(stats, genes);
+    return {
+      columns: namedMarkerColumns(changeNames(metadata.foldChange).row), rows, total: rows.length,
+      about: {
+        ...this._resultAbout(result, 'each gene named, in every group tested, whatever the filters; one with not_tested_because has no test there, which is not "no change"', withheld),
+        ...(metadata.skippedGroups.length === 0 ? {} : { nothing_tested_in: metadata.skippedGroups.map(({ name, cells }) => ({ name, because: `Too few cells (${formatCount(cells)})` })) }),
+      },
+    };
+  }
+
+  /** @override */
+  _matrixOfResult() {
+    return this._lastResult?.metadata.matrix ?? null;
+  }
+
+  /** @override */
+  _keptParts() {
+    return ['stats', 'metadata'];
   }
 
   /**
@@ -1223,11 +1228,6 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
 
   destroy() {
     if (this._destroyPromise != null) return this._destroyPromise;
-    try {
-      this._teardownHoverContext();
-    } catch {
-      // Hover listeners on a plot already gone.
-    }
     this._displayRebuild?.abort();
     const controller = this._controller;
     this._controller = null;

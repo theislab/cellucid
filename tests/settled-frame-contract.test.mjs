@@ -45,5 +45,9 @@ test('a hardware renderer\'s first difference is a defect, said at once with the
     compare: ([left, right]) => pixelParityVerdict(comparePixels(left, right, 1), 'pane'),
     timeout: 60_000,
     renderer: HARDWARE,
-  }), /pane: 1 of 1 lit pixels differ, max delta 1.*a hardware renderer must draw the same bytes at once/);
+  }), error => {
+    assert.equal(error.code, 'hardware-pictures-differ');
+    assert.match(error.message, /pane: 1 of 1 lit pixels differ, max delta 1/);
+    return true;
+  });
 });

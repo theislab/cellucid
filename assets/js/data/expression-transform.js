@@ -2,9 +2,9 @@
  * @fileoverview The expression transform: how the values of the mapped
  * expression matrix are shown and analyzed (Session › Data mapping ›
  * Expression values). One setting for the whole app: coloring, legends,
- * filters, highlights by value, the cell card, the agents' reads and every
- * analysis that reads genes follow it; obs fields never do, and a gene field
- * made in the app (a copy) keeps the values it was made with.
+ * filters, highlights by value, the cell card, the agents' reads and the
+ * analyses that read genes follow it (tests of counts excepted, below), and
+ * so does a copy a person makes of a gene; obs fields never do.
  *
  * Two switches, both off by default (nothing more is read for a simple
  * look), and the total normalizing scales to:
@@ -27,6 +27,22 @@
  *   normalize is off (the choice survives switching it off and on) and
  *   changes no value then.
  *
+ * **Proteins have a setting of their own** (`proteins`): their counts as
+ * stored (`raw`, the default), their centered log ratio within each cell
+ * (`clr`, `CLR_VALUES`), or their values normalized by dsb (`dsb`). The
+ * ratio is `ln(1 + x / g)`, `g` the exponential of the mean of
+ * `ln(1 + x)` over the cell's proteins (Seurat `NormalizeData(
+ * normalization.method = "CLR", margin = 2)`). A panel holds the few
+ * proteins somebody chose, so a cell's total of them says which of them it
+ * has, not how deep it was read: they are never normalized to a total. The
+ * ratio is a transform like the others, with `g` in the place of the cell's
+ * total and 1 of the target (`CLR_TARGET`), so whatever reads a transform
+ * reads it. The values of dsb are no transform of a count alone: they are a
+ * matrix of their own, computed or stored, which the proteins are then read
+ * from (`app/state/managers/expression-values.js`) and shown as it holds them
+ * (`DSB_VALUES`). Which setting a matrix takes is said by what its modality
+ * measures (`modality-roles.js`: proteins and hashtags).
+ *
  * Offered for a matrix of counts only (`DataLayer.matrixHoldsCounts`,
  * the Data mapping's `counts`): a matrix that is not counts is shown as
  * stored, whatever the setting (`effectiveTransform`).
@@ -40,18 +56,22 @@
  * (`numerics/det-math.js`), which every engine computes to the same bits,
  * so a transformed value is one value on every machine and a kernel that
  * reads it reads the same input everywhere. This module keeps the setting,
- * its keys, words and records, and the arrays the page's callers are given.
+ * its keys and records, and the arrays the page's callers are given; what is
+ * said of them is `expression-words.js`.
  *
- * Pseudobulk differential expression is the one exception: it sums each
- * sample's raw counts and normalizes the samples (TMM + log-CPM,
- * `numerics/linear-models/edger.js`), whatever this setting.
+ * A cell-level test of counts reads normalized log1p values, and of protein
+ * counts their centered log ratio, whatever this setting shows
+ * (`testTransform`), and pseudobulk differential expression
+ * sums each sample's raw counts and normalizes the samples (TMM + log-CPM,
+ * `numerics/linear-models/edger.js`).
  *
  * @module data/expression-transform
  */
 
 import { transformEntriesInto, transformRowsInto } from '../numerics/expression-values.js';
-import { formatCount, formatCountOf } from '../utils/format-units.js';
+import { countsAntibodies } from './modality-roles.js';
 import { allocateTypedArray } from '../utils/large-arrays.js';
+import { ContractError } from '../utils/errors.js';
 
 /** The common total each cell is scaled to by default (scanpy `target_sum`, Seurat `scale.factor`). */
 export const EXPRESSION_TARGET_SUM = 10_000;
@@ -65,8 +85,23 @@ export const EXPRESSION_TARGET_SUM = 10_000;
  */
 
 /**
- * @typedef {Readonly<{normalize: boolean, log1p: boolean, target: ExpressionTarget}>} ExpressionTransform
+ * What the values of one matrix are in: the setting it takes, a target of
+ * the centered log ratio or of dsb for proteins.
+ *
+ * @typedef {Readonly<{normalize: boolean, log1p: boolean, target: ExpressionTarget|Readonly<{rule: 'clr'|'dsb', sum: 1, cells: null}>}>} ExpressionTransform
  */
+
+/**
+ * The setting: the transform the genes take, and the values the proteins
+ * are in.
+ *
+ * @typedef {Readonly<{normalize: boolean, log1p: boolean, target: ExpressionTarget, proteins: ProteinValues}>} ExpressionSetting
+ */
+
+/** @typedef {'raw'|'clr'|'dsb'} ProteinValues */
+
+/** The values proteins can be shown in, the default first. @type {readonly ProteinValues[]} */
+export const PROTEIN_VALUES = Object.freeze(['raw', 'clr', 'dsb']);
 
 /** The fixed target: 10,000 counts per cell. */
 export const FIXED_TARGET = Object.freeze({ rule: 'fixed', sum: EXPRESSION_TARGET_SUM, cells: null });
@@ -74,7 +109,24 @@ export const FIXED_TARGET = Object.freeze({ rule: 'fixed', sum: EXPRESSION_TARGE
 /** The values as stored: the default. */
 export const RAW_VALUES = Object.freeze({ normalize: false, log1p: false, target: FIXED_TARGET });
 
-const TRANSFORM_KEYS = Object.freeze(['log1p', 'normalize', 'target']);
+/** The setting of a dataset just opened: every value as stored. @type {ExpressionSetting} */
+export const STORED_SETTING = Object.freeze({ ...RAW_VALUES, proteins: PROTEIN_VALUES[0] });
+
+/** The target of the centered log ratio: each cell's proteins divided by its own `clrSize`. */
+const CLR_TARGET = Object.freeze({ rule: 'clr', sum: 1, cells: null });
+
+/** The centered log ratio of a cell's proteins, as a transform. */
+export const CLR_VALUES = Object.freeze({ normalize: true, log1p: true, target: CLR_TARGET });
+
+/** A matrix of proteins normalized by dsb: its values as stored, called what they are. */
+export const DSB_VALUES = Object.freeze({ normalize: false, log1p: false, target: Object.freeze({ rule: 'dsb', sum: 1, cells: null }) });
+
+/** The values of `PROTEIN_VALUES` a transform shows proteins in. @param {ExpressionTransform} transform @returns {ProteinValues} */
+export function proteinValuesOf({ target }) {
+  return target.rule === 'clr' || target.rule === 'dsb' ? target.rule : 'raw';
+}
+
+const SETTING_KEYS = Object.freeze(['log1p', 'normalize', 'proteins', 'target']);
 const TARGET_KEYS = Object.freeze(['cells', 'rule', 'sum']);
 
 const exactKeys = (value, keys) => value !== null && typeof value === 'object' && !Array.isArray(value) &&
@@ -108,7 +160,7 @@ function targetOf(value) {
 function requireExpressionTarget(value, label = 'An expression target') {
   const target = targetOf(value);
   if (target === null) {
-    throw new TypeError(`${label} is exactly {rule: 'fixed', sum: ${EXPRESSION_TARGET_SUM}, cells: null} or {rule: 'median', sum: a number above 0, cells: a whole number from 1}`);
+    throw new ContractError('expression-target', `${label} is exactly {rule: 'fixed', sum: ${EXPRESSION_TARGET_SUM}, cells: null} or {rule: 'median', sum: a number above 0, cells: a whole number from 1}`);
   }
   return target;
 }
@@ -125,25 +177,32 @@ export function medianTargetOf(sum, cells) {
 }
 
 /**
- * A transform checked: exactly `{normalize, log1p, target}`, the switches
- * booleans and the target one `requireExpressionTarget` takes; frozen.
+ * A setting checked: exactly `{normalize, log1p, target, proteins}`, the
+ * switches booleans, the target one `requireExpressionTarget` takes and
+ * `proteins` one of `PROTEIN_VALUES`; frozen.
  *
  * @param {unknown} value
  * @param {string} [label]
- * @returns {ExpressionTransform}
+ * @returns {ExpressionSetting}
  */
-export function requireExpressionTransform(value, label = 'An expression transform') {
+export function requireExpressionSetting(value, label = 'An expression setting') {
   if (
-    !exactKeys(value, TRANSFORM_KEYS) ||
-    typeof (/** @type {any} */ (value)).normalize !== 'boolean' || typeof (/** @type {any} */ (value)).log1p !== 'boolean'
+    !exactKeys(value, SETTING_KEYS) ||
+    typeof (/** @type {any} */ (value)).normalize !== 'boolean' || typeof (/** @type {any} */ (value)).log1p !== 'boolean' ||
+    !PROTEIN_VALUES.includes(/** @type {any} */ (value).proteins)
   ) {
-    throw new TypeError(`${label} is exactly {normalize: boolean, log1p: boolean, target}`);
+    throw new ContractError('expression-transform', `${label} is exactly {normalize: boolean, log1p: boolean, target, proteins: ${PROTEIN_VALUES.map(each => `'${each}'`).join(' or ')}}`);
   }
-  const { normalize, log1p } = /** @type {{normalize: boolean, log1p: boolean}} */ (value);
+  const { normalize, log1p, proteins } = /** @type {ExpressionSetting} */ (value);
   const target = requireExpressionTarget(/** @type {any} */ (value).target, `${label}'s target`);
-  return !normalize && !log1p && target === FIXED_TARGET
-    ? RAW_VALUES
-    : Object.freeze({ normalize, log1p, target });
+  return !normalize && !log1p && target === FIXED_TARGET && proteins === STORED_SETTING.proteins
+    ? STORED_SETTING
+    : Object.freeze({ normalize, log1p, target, proteins });
+}
+
+/** Whether `setting` leaves every matrix's values as stored. */
+export function isStoredSetting(setting) {
+  return isRawValues(setting) && setting.proteins === STORED_SETTING.proteins;
 }
 
 /** Whether `transform` leaves the values as stored (the target held changes no value then). */
@@ -152,26 +211,52 @@ export function isRawValues(transform) {
 }
 
 /**
- * The transform that applies to a matrix: `transform` when it holds counts,
- * else the values as stored.
+ * The transform a matrix of `modality` takes of `setting`: the genes' or the
+ * proteins' part of it when the matrix holds counts, else the values as
+ * stored.
  *
- * @param {ExpressionTransform} transform
- * @param {boolean} holdsCounts
+ * @param {ExpressionSetting} setting
+ * @param {{holdsCounts: boolean, modality: string|null}} matrix - `modality`: null for a dataset of one feature space
  * @returns {ExpressionTransform}
  */
-export function effectiveTransform(transform, holdsCounts) {
-  return holdsCounts ? transform : RAW_VALUES;
+export function effectiveTransform(setting, { holdsCounts, modality }) {
+  if (!holdsCounts) return RAW_VALUES;
+  if (countsAntibodies(modality)) return setting.proteins === 'clr' ? CLR_VALUES : RAW_VALUES;
+  const { normalize, log1p, target } = setting;
+  return !normalize && !log1p && target === FIXED_TARGET ? RAW_VALUES : Object.freeze({ normalize, log1p, target });
 }
 
 /**
- * Whether two transforms are the same setting, the target held while not
+ * The transform a cell-level test computes from (Marker genes, Differential
+ * expression of cells, the dot plot, a gene signature's scores): on a matrix
+ * the transform applies to (counts, not log1p already: `holdsCounts`),
+ * normalized and log1p whatever `setting` (the one asked) shows, as scanpy's, Seurat's and the
+ * best-practices tests read counts; to `setting`'s target (10,000 unless
+ * the person chose the median, held while normalize is off), the target a
+ * Compute method normalizing counts takes too (`compute/resolve.js`). The
+ * proteins' counts are tested as their centered log ratio. A
+ * matrix that is not counts is tested as stored. A test's fold change is
+ * then of means of normalized values, never of raw counts.
+ *
+ * @param {ExpressionSetting} setting
+ * @param {{holdsCounts: boolean, modality: string|null}} matrix
+ * @returns {ExpressionTransform}
+ */
+export function testTransform(setting, { holdsCounts, modality }) {
+  if (!holdsCounts) return RAW_VALUES;
+  if (countsAntibodies(modality)) return CLR_VALUES;
+  return Object.freeze({ normalize: true, log1p: true, target: setting.target });
+}
+
+/**
+ * Whether two settings are the same, the target held while not
  * normalized included (`transformKey` compares the values they give).
  *
- * @param {ExpressionTransform} a
- * @param {ExpressionTransform} b
+ * @param {ExpressionSetting} a
+ * @param {ExpressionSetting} b
  */
-export function sameTransform(a, b) {
-  return a.normalize === b.normalize && a.log1p === b.log1p &&
+export function sameSetting(a, b) {
+  return a.normalize === b.normalize && a.log1p === b.log1p && a.proteins === b.proteins &&
     a.target.rule === b.target.rule && a.target.sum === b.target.sum && a.target.cells === b.target.cells;
 }
 
@@ -180,10 +265,12 @@ export function sameTransform(a, b) {
  * keep them by: `raw`, `log1p`, `normalized`, `normalized-log1p` at 10,000;
  * `normalized@<sum>`, `normalized-log1p@<sum>` at any other total (two
  * medians are two sets of values; a median of exactly 10,000 gives the
- * fixed target's values, so it has its key). The target is not in the key
+ * fixed target's values, so it has its key); `clr` the centered log ratio
+ * of proteins, `dsb` those of a matrix of dsb's. The target is not in the key
  * when not normalized: it changes no value then.
  */
 export function transformKey(transform) {
+  if (transform.target?.rule === 'clr' || transform.target?.rule === 'dsb') return transform.target.rule;
   if (!transform.normalize) return transform.log1p ? 'log1p' : 'raw';
   const base = transform.log1p ? 'normalized-log1p' : 'normalized';
   return transform.target.sum === EXPRESSION_TARGET_SUM ? base : `${base}@${String(transform.target.sum)}`;
@@ -192,131 +279,24 @@ export function transformKey(transform) {
 const KEY = /^(raw|log1p|normalized|normalized-log1p)(?:@(.+))?$/;
 
 /**
- * The values a key (`transformKey`) names: `{normalize, log1p, median}`
- * (`median` the total of a target other than 10,000, else null); null for
- * text that is not a key.
+ * The values a key (`transformKey`) names: `{normalize, log1p, median, clr,
+ * dsb}` (`median` the total of a target other than 10,000, else null; `clr`
+ * for the centered log ratio, `dsb` for values by dsb); null for text that is
+ * not a key.
  *
  * @param {unknown} key
- * @returns {{normalize: boolean, log1p: boolean, median: number|null}|null}
+ * @returns {{normalize: boolean, log1p: boolean, median: number|null, clr: boolean, dsb: boolean}|null}
  */
-function keyParts(key) {
+export function keyParts(key) {
+  if (key === 'clr' || key === 'dsb') return { normalize: key === 'clr', log1p: key === 'clr', median: null, clr: key === 'clr', dsb: key === 'dsb' };
   const match = typeof key === 'string' ? KEY.exec(key) : null;
   if (match === null) return null;
   const normalize = match[1].startsWith('normalized');
   const log1p = match[1].endsWith('log1p');
-  if (match[2] === undefined) return { normalize, log1p, median: null };
+  if (match[2] === undefined) return { normalize, log1p, median: null, clr: false, dsb: false };
   const sum = Number(match[2]);
   if (!normalize || !Number.isFinite(sum) || sum <= 0 || String(sum) !== match[2] || sum === EXPRESSION_TARGET_SUM) return null;
-  return { normalize, log1p, median: sum };
-}
-
-/**
- * A target's total as a person reads it, exactly the number used: grouped
- * thousands and every decimal it has ("10,000", "2,471.5").
- *
- * @param {number} sum
- */
-export function targetSumWords(sum) {
-  const text = String(sum);
-  if (!Number.isFinite(sum) || sum < 0 || text.includes('e')) return text;
-  const dot = text.indexOf('.');
-  return dot < 0 ? formatCount(sum) : `${formatCount(Number(text.slice(0, dot)))}${text.slice(dot)}`;
-}
-
-/**
- * The words of the values `{normalize, log1p, median}` give (`transformWords`, `transformKeyWords`); `withheld`:
- * a median without its sum ("Normalized to the median · log1p").
- */
-function valuesWords({ normalize, log1p, median }, withheld = false) {
-  if (!normalize) return log1p ? 'log1p' : 'Raw values';
-  const scaled = median === null ? 'Normalized' : `Normalized to the median${withheld ? '' : ` (${targetSumWords(median)})`}`;
-  return log1p ? `${scaled} · log1p` : scaled;
-}
-
-/**
- * A transform in a person's words: "Raw values", "Normalized", "log1p",
- * "Normalized · log1p", "Normalized to the median (2,471.5) · log1p".
- */
-export function transformWords(transform) {
-  const median = transform.normalize && transform.target.rule === 'median' ? transform.target.sum : null;
-  return valuesWords({ normalize: transform.normalize, log1p: transform.log1p, median });
-}
-
-/**
- * A transform in the fewest words: `transformWords` without the target
- * ("Normalized · log1p" for either target), of a known length, for a status
- * line that fits the narrowest panel; the target is said in its detail.
- */
-export function transformShortWords(transform) {
-  return valuesWords({ normalize: transform.normalize, log1p: transform.log1p, median: null });
-}
-
-/**
- * The words of the values a key (`transformKey`) names, as `transformWords`
- * says them; null for text that is not a key (what a result's provenance
- * keeps of its values is a key, `result-provenance.js`). `withheld`: said
- * for an agent while the dataset is set to names and summaries only, a
- * median without its sum (one cell's total, `app/agent/bridge/data-guard.js`).
- *
- * @param {unknown} key
- * @param {{withheld?: boolean}} [options]
- * @returns {string|null}
- */
-export function transformKeyWords(key, { withheld = false } = {}) {
-  const parts = keyParts(key);
-  return parts === null ? null : valuesWords(parts, withheld);
-}
-
-/**
- * The units a legend or an axis names values in: `norm.`, `log1p`,
- * `log1p(norm.)`; null for the values as stored.
- */
-export function transformUnits(transform) {
-  if (transform.normalize) return transform.log1p ? 'log1p(norm.)' : 'norm.';
-  return transform.log1p ? 'log1p' : null;
-}
-
-/**
- * The one name of a gene's values wherever they are shown, plotted or
- * exported: `label` with the units of the values it names when they are not
- * as stored ("Ins1 · log1p(norm.)", "Mean expression · norm."), else `label`
- * itself. `values` are what the values are in: a transform
- * (`{normalize, log1p}`, the setting shown), a result's record
- * (`valuesRecord`: what the run computed from, so a result keeps its own
- * units whatever the setting is now), or null (as stored: an obs field, a
- * gene made in the app, a matrix the transform does not apply to).
- *
- * Every label of gene values goes through here (the legend, the figure
- * legend, the cell card, Detailed, Correlation, the dot plot, the marker
- * heatmap, the CSV files): `tests/gene-value-labels-contract.test.mjs`.
- *
- * @param {string} label - A gene's name, or what a value of genes is ("Mean expression")
- * @param {{normalize: boolean, log1p: boolean}|null} values
- * @returns {string}
- */
-export function geneValueLabel(label, values) {
-  if (typeof label !== 'string' || label.length === 0) throw new TypeError('A gene value label names its values');
-  if (values === null) return label;
-  if (typeof values !== 'object' || typeof values.normalize !== 'boolean' || typeof values.log1p !== 'boolean') {
-    throw new TypeError('A gene value label takes a transform {normalize, log1p}, a values record, or null');
-  }
-  const units = transformUnits(values);
-  return units === null ? label : `${label} · ${units}`;
-}
-
-/**
- * The per-cell formula: `ln(1 + x · 10,000 / cell total)`,
- * `x · 2,471.5 / cell total` (the target's total), `ln(1 + x)`, `x`;
- * `withheld`: a median without its sum, `x · the median total / cell total`.
- *
- * @param {{normalize: boolean, log1p: boolean, target: {rule?: string, sum: number}|null}} transform - A transform, or a values record
- * @param {{withheld?: boolean}} [options]
- */
-export function transformFormula(transform, { withheld = false } = {}) {
-  const target = /** @type {{rule?: string, sum: number}} */ (transform.target);
-  const total = withheld && target?.rule === 'median' ? 'the median total' : transform.normalize ? targetSumWords(target.sum) : null;
-  const scaled = transform.normalize ? `x · ${total} / cell total` : 'x';
-  return transform.log1p ? `ln(1 + ${scaled})` : scaled;
+  return { normalize, log1p, median: sum, clr: false, dsb: false };
 }
 
 // ============================================================================
@@ -351,7 +331,7 @@ export function transformColumn(column, factors, log1p) {
     return { length: column.length, indices, values: transformEntriesInto(values, indices, factors, log1p, out) };
   }
   if (!ArrayBuffer.isView(column) && !Array.isArray(column)) {
-    throw new TypeError('A transformed gene is a numeric array or its entries {length, indices, values}');
+    throw new ContractError('transformed-gene-values', 'A transformed gene is a numeric array or its entries {length, indices, values}');
   }
   return transformRows(column, 0, factors, log1p);
 }
@@ -405,55 +385,52 @@ export function factorsOfCells(factors, cells) {
 /**
  * What a result keeps of the values it computed from: the transform, the
  * target normalized to and where the cells' totals came from when
- * normalized (`library-sizes.js` `source`). Null: the values as stored.
+ * normalized (`library-sizes.js` `source`, in words, and `field`, the obs
+ * column they were read from; null when summed over the matrix, as scanpy's
+ * `normalize_total` sums it). A centered log ratio says what each cell was
+ * divided by in the same places. Proteins normalized by dsb are stored so, and
+ * said to be by their target. Null: any other values as stored.
  *
  * @param {ExpressionTransform} transform
- * @param {{source: string}|null} sizes - The cells' totals (normalized only)
+ * @param {{source: string, field: string|null}|null} sizes - The cells' totals (normalized only)
  * @returns {ValuesRecord|null}
  */
 export function valuesRecord(transform, sizes) {
+  if (transform.target?.rule === 'dsb') return { normalize: false, log1p: false, totals: null, field: null, target: { ...DSB_VALUES.target } };
   if (isRawValues(transform)) return null;
-  if (!transform.normalize) return { normalize: false, log1p: transform.log1p, totals: null, target: null };
-  if (sizes === null || typeof sizes?.source !== 'string') {
-    throw new TypeError('Normalized values name where the cells\' totals came from');
+  if (!transform.normalize) return { normalize: false, log1p: transform.log1p, totals: null, field: null, target: null };
+  if (typeof sizes?.source !== 'string' || !(sizes.field === null || typeof sizes.field === 'string')) {
+    throw new ContractError('normalized-totals-source', 'Normalized values name where the cells\' totals came from');
   }
   const { rule, sum, cells } = transform.target;
-  return { normalize: true, log1p: transform.log1p, totals: sizes.source, target: { rule, sum, cells } };
+  return { normalize: true, log1p: transform.log1p, totals: sizes.source, field: sizes.field, target: { rule, sum, cells } };
 }
 
 /**
- * @typedef {{normalize: boolean, log1p: boolean, totals: string|null,
- *   target: {rule: 'fixed'|'median', sum: number, cells: number|null}|null}} ValuesRecord
+ * @typedef {{normalize: boolean, log1p: boolean, totals: string|null, field: string|null,
+ *   target: {rule: 'fixed'|'median'|'clr'|'dsb', sum: number, cells: number|null}|null}} ValuesRecord
  */
+
+/** Whether a record's `{normalize, log1p, target}` is of a normalization the app makes. */
+function isNormalization({ log1p, target }) {
+  return targetOf(target) !== null || (log1p === true && exactKeys(target, TARGET_KEYS) && target.rule === 'clr' && target.sum === 1 && target.cells === null);
+}
+
+/** Whether a record is of proteins normalized by dsb, as their matrix holds them. */
+function isDsbRecord({ normalize, log1p, totals, field, target }) {
+  return normalize === false && log1p === false && totals === null && field === null &&
+    exactKeys(target, TARGET_KEYS) && target.rule === 'dsb' && target.sum === 1 && target.cells === null;
+}
 
 /** Whether a saved result's values record is one `valuesRecord` made, or null. */
 export function isValuesRecord(record) {
-  return record === null || (
-    exactKeys(record, ['log1p', 'normalize', 'target', 'totals']) &&
+  return record === null || (exactKeys(record, ['field', 'log1p', 'normalize', 'target', 'totals']) && isDsbRecord(record)) || (
+    exactKeys(record, ['field', 'log1p', 'normalize', 'target', 'totals']) &&
     typeof record.normalize === 'boolean' && typeof record.log1p === 'boolean' &&
     (record.normalize || record.log1p) &&
     (record.normalize
-      ? typeof record.totals === 'string' && record.totals.length > 0 && targetOf(record.target) !== null
-      : record.totals === null && record.target === null)
+      ? typeof record.totals === 'string' && record.totals.length > 0 && isNormalization(record)
+        && (record.field === null || (typeof record.field === 'string' && record.field.length > 0))
+      : record.totals === null && record.field === null && record.target === null)
   );
-}
-
-/**
- * A result's values in words, as its `about` and Statistics say them: the
- * formula with the total used, where the cells' totals came from, and for
- * a median the cells it was taken over. `withheld`: said for an agent while
- * the dataset is set to names and summaries only, a median without its sum
- * (one cell's total, `app/agent/bridge/data-guard.js`); its cells stay.
- *
- * @param {ValuesRecord|null} record - `valuesRecord`
- * @param {{counts?: boolean, withheld?: boolean}} [options] - `counts`: the matrix holds counts
- * @returns {string}
- */
-export function describeValues(record, { counts = false, withheld = false } = {}) {
-  if (record === null) return counts ? 'raw counts as stored, not normalized' : 'values as stored';
-  const formula = transformFormula(record, { withheld });
-  if (!record.normalize) return formula;
-  if (record.target?.rule !== 'median') return `${formula}, cell totals from ${record.totals}`;
-  const cells = formatCountOf(/** @type {number} */ (record.target.cells), 'cell');
-  return `${formula}, cell totals from ${record.totals}, ${withheld ? `the median total taken over ${cells}` : `${targetSumWords(record.target.sum)} the median total of ${cells}`}`;
 }

@@ -75,6 +75,8 @@ import {
   lerpPoint,
   toClipSpace,
 } from '../utils/plot-projection.js';
+import { ContractError } from '../../../../../utils/errors.js';
+import { mixRgb } from '../../../../../rendering/shade-math.js';
 
 /** Screen samples used to find where each lattice family can be visible. */
 const SCREEN_SAMPLES_X = 64;
@@ -87,14 +89,6 @@ const TONE_STOPS = 12;
 const INVISIBLE_CONTRAST = 0.5 / 255;
 
 const LOG_RATIO = Math.log(STUDIO_LATTICE.ratio);
-
-function mixRgb(from, to, amount) {
-  return [
-    from[0] + (to[0] - from[0]) * amount,
-    from[1] + (to[1] - from[1]) * amount,
-    from[2] + (to[2] - from[2]) * amount,
-  ];
-}
 
 /** How many times `ratio` divides the lattice index `m` (capped). */
 function divisibilityDepth(m) {
@@ -139,7 +133,7 @@ export function buildStudioBackdropModel({
     backdrop === null ||
     typeof backdrop !== 'object'
   ) {
-    throw new TypeError(
+    throw new ContractError('studio-backdrop-input',
       'Studio backdrop export requires exact matrices, the camera position, and the pane backdrop.'
     );
   }
@@ -149,14 +143,14 @@ export function buildStudioBackdropModel({
     !Number.isFinite(plotRect?.height) ||
     plotRect.height <= 0
   ) {
-    throw new TypeError('Studio backdrop export requires a positive plot rectangle.');
+    throw new ContractError('studio-backdrop-rectangle', 'Studio backdrop export requires a positive plot rectangle.');
   }
   if (
     !Array.isArray(surface?.rgb) ||
     surface.rgb.length !== 3 ||
     typeof surface.viewerPaper !== 'boolean'
   ) {
-    throw new TypeError('Studio backdrop export requires the resolved figure surface.');
+    throw new ContractError('studio-backdrop-surface', 'Studio backdrop export requires the resolved figure surface.');
   }
 
   const palette = appearance.palette;
@@ -242,7 +236,7 @@ export function buildStudioBackdropModel({
     plane.normal[2] * plane.offset + plane.u[2] * u + plane.v[2] * v,
   ];
 
-  /** The shader's fade for a point on a plane (`fade` in STUDIO_FS_SOURCE). */
+  /** The shader's fade for a point on a plane (`fade` in STUDIO_FS_SOURCES). */
   const fadeAt = (plane, point) => {
     const dx = point[0] - eye[0];
     const dy = point[1] - eye[1];
@@ -637,7 +631,7 @@ function formatStops(stops) {
  */
 export function renderSvgStudioBackdrop(model, idPrefix) {
   if (typeof idPrefix !== 'string' || !/^[A-Za-z][\w-]*$/.test(idPrefix)) {
-    throw new TypeError('Studio backdrop SVG requires an exact element-id prefix.');
+    throw new ContractError('studio-backdrop-prefix', 'Studio backdrop SVG requires an exact element-id prefix.');
   }
   const defs = [];
   const body = [];

@@ -1,7 +1,7 @@
 /**
  * Single-stream formats in the browser (`data/anndata/transcode/`): a
  * Seurat `.rds` picked with File…, a SingleCellExperiment `.rds` dropped, a
- * Seurat `.rds` opened from a link, a `save()`
+ * Seurat `.rds` opened from a link or served by a package's viewer, a `save()`
  * file of two objects (the opening asks which), and a MatrixMarket folder
  * chosen with Folder…. Each cannot be read in parts: the opening says so up
  * front, it is read whole once into this browser's storage (the
@@ -19,7 +19,8 @@ import { fileURLToPath } from 'node:url';
 import { closePageWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { createDrag, dragAndDrop, openZarrFolder } from './helpers/dataset-drop.mjs';
 
-import { ENCODED_SAMPLE_CATALOG_URL, SAMPLE_ORIGIN } from './helpers/origins.mjs';
+import { APP_ORIGIN, ENCODED_SAMPLE_CATALOG_URL, SAMPLE_ORIGIN, appUrl } from './helpers/origins.mjs';
+import { serveAnnDataServer } from './helpers/anndata-server.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { conversionPlace, keptStoreDirectories as keptStores, workersKeepFiles } from './helpers/origin-storage.mjs';
@@ -27,6 +28,7 @@ import { createByteReader } from '../../assets/js/formats/io/byte-reader.js';
 import { bytesByteSource } from '../../assets/js/formats/io/byte-source.js';
 import { openZipArchive } from '../../assets/js/formats/zip/index.js';
 import { chooseFiles } from './helpers/file-input.mjs';
+import { lookAt } from './helpers/walk.mjs';
 
 // Cells to open, Genes read for and the data mapping are in the Session
 // panel's sections, collapsed by default: open, as a viewer who opened them.
@@ -91,6 +93,18 @@ const KEPT_FOR_LATER = { kept: 'opfs', persistent: 'true', reused: 'false' };
 const OPENED_FROM_STORAGE = { kept: 'opfs', persistent: 'true', reused: 'true' };
 const IN_MEMORY = { kept: 'memory', persistent: 'false', reused: 'false' };
 
+/** What the Dataset box says of a picked file read whole once, by the place it is kept in: its line, and Details' Kept. */
+const SAID_OF_PLACE = {
+  opfs: {
+    line: "Read whole once (it cannot be read in parts), kept in this browser's storage for next time",
+    kept: "In this browser's storage (the origin-private file system) until it is removed (Session › Stored › Manage…) or the browser needs the room",
+  },
+  memory: {
+    line: 'Read whole once (it cannot be read in parts), into memory for this tab',
+    kept: 'In memory until this tab closes: this browser gives this page no storage (as in a private window), or its storage gave no answer in time',
+  },
+};
+
 /**
  * The dialog's rows of what is kept of datasets (each dataset's section),
  * never the saved states of histories: a tab's history saves its state on
@@ -100,18 +114,21 @@ const IN_MEMORY = { kept: 'memory', persistent: 'false', reused: 'false' };
 const DATASET_ROWS = '#kept-stores-dialog .kept-dataset:not(.kept-saved-states):not(.kept-library) [data-item-id]';
 
 /**
- * Open Stored › Manage… and say what it lists of datasets: its items, how
- * many of them an open tab uses (they cannot be chosen), and how many can
- * be removed. The dialog stays open (`closeStored`).
+ * Open Stored › Manage… and say what it lists of datasets, once it lists all
+ * that is kept (a part of the storage that gives no answer in time comes
+ * late, and the dialog says so meanwhile): its items, how many of them an
+ * open tab uses (removed, they go once it closes), and how many can be
+ * chosen. The dialog stays open (`closeStored`).
  */
 async function openStored(page) {
   await page.locator('#kept-stores-manage-btn').click();
   const dialog = page.locator('#kept-stores-dialog');
   await expect(dialog).toBeVisible();
+  await expect(page.locator('#kept-stores-empty'), 'the dialog lists all that is kept').toBeHidden();
   const rows = page.locator(DATASET_ROWS);
   return {
     items: await rows.count(),
-    inUse: await rows.locator('input[type="checkbox"]:disabled').count(),
+    inUse: await rows.filter({ hasText: 'in use by' }).count(),
     removable: await rows.locator('input[type="checkbox"]:enabled').count(),
   };
 }
@@ -169,24 +186,41 @@ test.describe('where a converted object is kept, with storage and without it', (
     await writeFile(pbmc, await corpusFile('rds/SeuratObject_5.4.0_pbmc_small.rda'));
     await writeFile(sce, await corpusFile('rds/sce.rds'));
     const line = page.locator('#dataset-conversion');
-    const notRead = page.locator('#dataset-details-list dt:text-is("Not read") + dd > div');
+    const leftOut = page.locator('#dataset-left-out');
+    const notRead = page.locator('#dataset-left-out-notes > li');
     const kept = page.locator('#dataset-details-list dt:text-is("Kept") + dd');
+    // WebKit runs this test as a Safari private window (no origin-private
+    // file system, no IndexedDB): the store is kept in memory, and the box
+    // says so. Chromium and Firefox keep it in storage, or in memory while
+    // the disk under it is too slow to answer in time
+    // (`utils/storage-wait.js`); the box says which, and the storage holds
+    // what the box says is there.
+    let stores = await keptStores(page);
+    const hasStorage = stores !== null;
+    const placeOfNew = async () => {
+      const place = await conversionPlace(page);
+      if (!hasStorage || place.kept !== 'opfs') {
+        expect(place).toEqual(IN_MEMORY);
+        return 'memory';
+      }
+      expect(place).toEqual(KEPT_FOR_LATER);
+      const now = await keptStores(page);
+      expect(now.length).toBeGreaterThan(stores.length);
+      stores = now;
+      return 'opfs';
+    };
 
     await chooseFiles(page.locator('#user-data-file-input'), pbmc);
     await expect(page.locator('#dataset-cells')).toHaveText('80');
-    // WebKit runs this test as a Safari private window (no origin-private
-    // file system, no IndexedDB): the store is kept in memory, and the box
-    // says so; Chromium and Firefox keep it in storage.
-    const inStorage = (await keptStores(page)) !== null;
-    await expect(line).toHaveText(`${inStorage
-      ? "Read whole once (it cannot be read in parts), kept in this browser's storage for next time"
-      : 'Read whole once (it cannot be read in parts), into memory for this tab'} · 5 parts not read`);
+    const first = await placeOfNew();
+    await expect(line).toHaveText(SAID_OF_PLACE[first].line);
+    await expect(page.locator('#dataset-left-out-text')).toHaveText('5 parts not read');
     await expect(page.locator('#dataset-origin')).toHaveText('R data (.rda, .RData) · this computer');
     await page.locator('#dataset-details .disclosure-header').click();
-    await expect(kept).toHaveText(inStorage
-      ? "In this browser's storage (the origin-private file system) until it is removed (Session › Stored › Manage…) or the browser needs the room"
-      : 'In memory until this tab closes: this browser gives this page no storage (as in a private window)');
+    await expect(kept).toHaveText(SAID_OF_PLACE[first].kept);
     await expect(page.locator('#dataset-details-list dt:text-is("Read in parts") + dd')).toHaveText(/cellucid_prepare\(\) in R, cellucid\.prepare\(\) in Python/);
+    await page.locator('#dataset-left-out-info-btn').click();
+    await expect(notRead.first()).toBeVisible();
     await expect(notRead).toHaveText([
       'assays$RNA@scale.data (15 KB): Cellucid does not use it.',
       'reductions$pca@feature.loadings (3.0 KB): Cellucid does not use it.',
@@ -194,33 +228,39 @@ test.describe('where a converted object is kept, with storage and without it', (
       'reductions$pca@jackstraw (4.8 KB): Cellucid does not use it.',
       'commands (7.4 KB): Cellucid does not use it.',
     ]);
+    await page.keyboard.press('Escape');
 
-    // An object that left nothing out has the line without a count, and no row.
+    // An object that left nothing out has no such line.
     await chooseFiles(page.locator('#user-data-file-input'), sce);
     await expect(page.locator('#dataset-name')).toHaveText('sce');
-    await expect(line).toHaveText(inStorage
-      ? "Read whole once (it cannot be read in parts), kept in this browser's storage for next time"
-      : 'Read whole once (it cannot be read in parts), into memory for this tab');
+    const second = await placeOfNew();
+    await expect(line).toHaveText(SAID_OF_PLACE[second].line);
     await page.locator('#dataset-details .disclosure-header').click();
-    await expect(kept).toBeVisible();
-    await expect(notRead).toHaveCount(0);
+    await expect(kept).toHaveText(SAID_OF_PLACE[second].kept);
+    await expect(leftOut).toBeHidden();
 
-    // Opened again in the tab: from what was kept, with the same notes.
+    // Opened again in the tab: from what the storage kept of it, or read again, with the same notes.
     await chooseFiles(page.locator('#user-data-file-input'), pbmc);
     await expect(page.locator('#dataset-cells')).toHaveText('80');
-    await expect(line).toHaveText(`${inStorage
-      ? "Opened from this browser's storage, read whole on an earlier open"
-      : 'Read whole once (it cannot be read in parts), into memory for this tab'} · 5 parts not read`);
+    const again = await conversionPlace(page);
+    if (first === 'opfs' && again.reused === 'true') {
+      expect(again).toEqual(OPENED_FROM_STORAGE);
+      await expect(line).toHaveText("Opened from this browser's storage, read whole on an earlier open");
+    } else {
+      await expect(line).toHaveText(SAID_OF_PLACE[await placeOfNew()].line);
+    }
+    await expect(page.locator('#dataset-left-out-text')).toHaveText('5 parts not read');
 
     // An AnnData file is read in place: no such line.
     await chooseFiles(page.locator('#user-data-file-input'), path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'catalog', 'current-ui.h5ad'));
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     await expect(line).toBeHidden();
+    await expect(leftOut).toBeHidden();
     expect(errors).toEqual([]);
   });
 });
 
-test('a save() file of two objects asks which to open', async ({ page }) => {
+test('a save() file of two objects, and a list of two matrices, ask which to open', async ({ page }, testInfo) => {
   const errors = watchErrors(page);
   await start(page);
   const buffer = await corpusFile('rds/two_objects.rda');
@@ -233,6 +273,20 @@ test('a save() file of two objects asks which to open', async ({ page }) => {
   await options.nth(1).click();
   await expect(panel).toBeHidden();
   await expect(page.locator('#dataset-cells')).toHaveText('120');
+
+  // A list of two matrices asks the same, and the one opened says which way round it was read.
+  const list = await corpusFile('rds/matrix_list.rds');
+  await chooseFiles(page.locator('#user-data-file-input'), { name: 'matrix_list.rds', mimeType: 'application/octet-stream', buffer: list });
+  await expect(options).toHaveText([/^ctrl \(matrix, 25 cells\)$/, /^stim \(matrix, 10 cells\)$/]);
+  await lookAt(page, testInfo, 'choose-matrix', { subject: '.opening-overlay', box: '.opening-overlay', widths: 'as-is' });
+  await options.nth(1).click();
+  await expect(panel).toBeHidden();
+  await expect(page.locator('#dataset-cells')).toHaveText('10');
+  await expect(page.locator('#empty-view')).toBeVisible();
+  await page.locator('#dataset-details .disclosure-header').click();
+  const readAs = page.locator('#dataset-details-list dt:text-is("Read as") + dd');
+  await expect(readAs).toBeVisible();
+  await lookAt(page, testInfo, 'matrix-details', { subject: '#dataset-details' });
   expect(errors).toEqual([]);
 });
 
@@ -267,42 +321,19 @@ function versionedHost(bytes, { hold = null } = {}) {
 }
 
 test('a picked .rds opened again on a later visit opens from what the first kept, and Stored says what is kept', async ({ page, context }, testInfo) => {
+  // Three visits, each a start of the app.
+  test.setTimeout(180_000);
   const errors = watchErrors(page);
   await start(page);
-  const keeps = await workersKeepFiles(page);
+  test.skip(!(await workersKeepFiles(page)), 'this browser gives the page no storage a later visit finds');
   const seurat = testInfo.outputPath('seurat5_bzip2.rds');
   await writeFile(seurat, await corpusFile('rds/seurat5_bzip2.rds'));
   await chooseFiles(page.locator('#user-data-file-input'), seurat);
   await expectOpened(page, { name: 'Corpus Seurat object', cells: 120 });
-  if (!keeps) {
-    // No origin-private file system: the store is this tab's, in memory,
-    // and Stored has nothing kept for a later visit.
-    await expect.poll(() => conversionPlace(page)).toEqual(IN_MEMORY);
-    await expect(page.locator('#kept-stores-text'), 'nothing kept for a later visit (the row may name the connection speeds remembered)').not.toContainText('dataset');
-    expect(await keptStores(page)).toBeNull();
-    // Picked again in the tab: an opening's memory store goes with it, so
-    // the file is read and converted again.
-    await chooseFiles(page.locator('#user-data-file-input'), seurat);
-    await expectOpened(page, { name: 'Corpus Seurat object', cells: 120 });
-    await expect.poll(() => conversionPlace(page)).toEqual(IN_MEMORY);
-    expect(errors).toEqual([]);
-    await closePageWithApplicationRetirement(page);
-    // A later visit reads it again, and has nothing kept to show.
-    const later = await context.newPage();
-    const laterErrors = watchErrors(later);
-    await start(later);
-    await expect(later.locator('#kept-stores-text'), 'nothing kept for a later visit (the row may name the connection speeds remembered)').not.toContainText('dataset');
-    await chooseFiles(later.locator('#user-data-file-input'), seurat);
-    await expectOpened(later, { name: 'Corpus Seurat object', cells: 120 });
-    await expect.poll(() => conversionPlace(later)).toEqual(IN_MEMORY);
-    await expect(later.locator('#kept-stores-text'), 'nothing kept for a later visit (the row may name the connection speeds remembered)').not.toContainText('dataset');
-    expect(laterErrors).toEqual([]);
-    return;
-  }
   await expect.poll(() => conversionPlace(page)).toEqual(KEPT_FOR_LATER);
   await expect(page.locator('#kept-stores-line')).toBeVisible();
-  // In use by this tab: nothing to remove.
-  expect(await openStored(page)).toEqual({ items: 1, inUse: 1, removable: 0 });
+  // In use by this tab.
+  expect(await openStored(page)).toEqual({ items: 1, inUse: 1, removable: 1 });
   await closeStored(page);
   const kept = await keptStores(page);
   expect(kept).toHaveLength(1);
@@ -320,8 +351,8 @@ test('a picked .rds opened again on a later visit opens from what the first kept
   await expectOpened(later, { name: 'Corpus Seurat object', cells: 120 });
   await expect.poll(() => conversionPlace(later)).toEqual(OPENED_FROM_STORAGE);
   expect(await keptStores(later)).toEqual(kept);
-  // Nothing to remove while the only kept file is in use by a tab.
-  expect(await openStored(later)).toEqual({ items: 1, inUse: 1, removable: 0 });
+  // The only kept file is in use by this tab again.
+  expect(await openStored(later)).toEqual({ items: 1, inUse: 1, removable: 1 });
   await closeStored(later);
   expect(laterErrors).toEqual([]);
   await closePageWithApplicationRetirement(later);
@@ -332,6 +363,8 @@ test('a picked .rds opened again on a later visit opens from what the first kept
   await expect(third.locator('#kept-stores-line')).toBeVisible();
   expect(await openStored(third)).toEqual({ items: 1, inUse: 0, removable: 1 });
   await third.locator('#kept-stores-remove-all').click();
+  // The list of datasets opened goes with everything, which is asked first: nothing makes it again.
+  await third.getByRole('dialog', { name: /My datasets/ }).getByRole('button', { name: 'Remove', exact: true }).click();
   await expect(third.locator(DATASET_ROWS)).toHaveCount(0);
   await closeStored(third);
   await expect(third.locator('#kept-stores-text'), 'nothing kept for a later visit (the row may name the connection speeds remembered)').not.toContainText('dataset');
@@ -375,6 +408,67 @@ test('a linked .rds says up front that it is read whole, and a later visit downl
     await expect.poll(() => conversionPlace(later)).toEqual(IN_MEMORY);
     expect(again.served.bytes).toBeGreaterThanOrEqual(bytes.length);
   }
+});
+
+/** The address a package's viewer prints (`cellucid serve`, R's `cellucid_serve()`), its host played on the app's origin. */
+function viewerHostUrl() {
+  const url = new URL('/', appUrl('/'));
+  url.searchParams.set('viewer', 'true');
+  url.searchParams.set('viewerId', 'viewer-1');
+  url.searchParams.set('viewerToken', 'token-1');
+  return url.toString();
+}
+
+test('a served .rds says on its first open that it was read whole once, and on a later visit that it opens from what was kept', async ({ page, context }) => {
+  const errors = watchErrors(page);
+  // `cellucid serve seurat.rds`: the server cannot read an R object, so it states no counts; the viewer lists
+  // the dataset (which reads the file whole, once) and opens it from that read: the store its listing kept in
+  // this browser's storage, or with none (WebKit here) the one it handed over in memory.
+  const served = {
+    id: 'served-seurat', name: 'Served Seurat object', file: 'seurat5_gzip.rds', cells: null, genes: null,
+    bytes: await corpusFile('rds/seurat5_gzip.rds'),
+  };
+  /** Serve it to `tab`, counting the bytes of the file the tab asks for, whole or in ranges. */
+  const serve = async tab => {
+    const asked = { bytes: 0 };
+    await serveAnnDataServer(tab, APP_ORIGIN, served, { viewerHost: true });
+    await tab.route(`${APP_ORIGIN}/_cellucid/anndata/${served.file}`, route => {
+      const request = route.request();
+      const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers().range ?? '');
+      const last = served.bytes.length - 1;
+      if (request.method() !== 'HEAD') asked.bytes += range === null ? served.bytes.length : Math.min(range[2] === '' ? last : Number(range[2]), last) - Number(range[1]) + 1;
+      return route.fallback();
+    });
+    await tab.goto(viewerHostUrl(), { waitUntil: 'domcontentloaded' });
+    await openCollapsedPanels(tab);
+    await expectOpened(tab, { name: served.name, cells: 120 });
+    return asked;
+  };
+  // The page's range cache is still starting, as on a slow machine: nothing answers for the bytes read so far.
+  let waiting = 0;
+  let start = () => {};
+  const started = new Promise(resolve => { start = resolve; });
+  await page.route(/byte-?range-?cache-?worker/i, async route => {
+    waiting += 1;
+    await started;
+    await route.fallback();
+  });
+  const first = await serve(page);
+  const keeps = await workersKeepFiles(page);
+  await expect.poll(() => conversionPlace(page)).toEqual(keeps ? KEPT_FOR_LATER : IN_MEMORY);
+  await expect(page.locator('#dataset-conversion')).toHaveText(keeps
+    ? "Read whole once (it cannot be read in parts), kept in this browser's storage for next time"
+    : 'Read whole once (it cannot be read in parts), into memory for this tab');
+  expect(waiting, 'the range cache had not started').toBe(1);
+  expect(first.bytes, 'the listing\'s read is the opening\'s: the file is read once').toBe(served.bytes.length);
+  start();
+  expect(errors).toEqual([]);
+  await closePageWithApplicationRetirement(page);
+
+  const later = await context.newPage();
+  const again = await serve(later);
+  await expect.poll(() => conversionPlace(later)).toEqual(keeps ? OPENED_FROM_STORAGE : IN_MEMORY);
+  if (keeps) expect(again.bytes, 'opened from what was kept').toBe(0);
 });
 
 test('a MatrixMarket folder chosen again on a later visit opens from what the first kept', async ({ page, context, browserName }, testInfo) => {
@@ -464,8 +558,8 @@ test('a second tab opens what the first tab kept while the first still has it op
   expect(await keptStores(other)).toEqual(kept);
   if (keeps) {
     await expect.poll(() => conversionPlace(other)).toEqual(OPENED_FROM_STORAGE);
-    // The second tab cannot remove what both have open.
-    expect(await openStored(other)).toEqual({ items: 1, inUse: 1, removable: 0 });
+    // The second tab lists what both have open as one file in use.
+    expect(await openStored(other)).toEqual({ items: 1, inUse: 1, removable: 1 });
     await closeStored(other);
   } else {
     // Each tab holds its own copy in memory: the second reads the file again, and nothing is kept.

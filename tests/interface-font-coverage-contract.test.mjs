@@ -11,12 +11,12 @@
  *   `unicode-range`;
  * - the symbols face's `unicode-range` names exactly what its file maps, so
  *   Latin text never asks for it and no character it lacks is sent to it;
- * - where fontTools is at hand, the symbols face is what
+ * - where fontTools at the build's version is at hand, the symbols face is what
  *   `scripts/build-font-symbols.mjs` builds from the pinned Inter, byte for
  *   byte, with that range;
  * - every shape the code and the pages name is one `components/_shapes.css`
- *   draws, and each is a well-formed SVG (a mask the engine cannot read
- *   draws nothing, silently);
+ *   draws, every one it draws is named, and each is a well-formed SVG (a mask
+ *   the engine cannot read draws nothing, silently);
  * - every file the stylesheets of a shipped page name (a shape's mask, a
  *   face, an import) is one the page's Content-Security-Policy lets it load:
  *   a mask the policy refuses draws nothing, and the engine reports it.
@@ -32,7 +32,7 @@ import test from 'node:test';
 import {
   SHIPPED_PAGES, interfaceCharacters, interfaceFontCoverage, interfaceFontFaces, unicodeRangeCodePoints, woff2CodePoints,
 } from '../scripts/interface-text.mjs';
-import { SYMBOLS_FACE, buildSymbolsFace, findFontToolsPython, withSymbolsRange } from '../scripts/build-font-symbols.mjs';
+import { FONTTOOLS_VERSION, SYMBOLS_FACE, buildSymbolsFace, findFontToolsPython, withSymbolsRange } from '../scripts/build-font-symbols.mjs';
 import { ROW_MARKS } from '../assets/js/app/ui/modules/state/shared.js';
 import { CategoryIcons } from '../assets/js/app/notification-center/constants.js';
 import { parsePage } from './helpers/parsed-page.mjs';
@@ -56,7 +56,7 @@ test('the symbols face\'s range names exactly what its file maps, and the build 
   assert.deepEqual([...unicodeRangeCodePoints(face.unicodeRange)].sort((a, b) => a - b).map(hex), mapped.map(hex));
   const { python, passedOver } = findFontToolsPython();
   if (python === null) {
-    t.skip(`no Python with fontTools on this machine (${passedOver.join('; ')}); CELLUCID_PYTHON names one`);
+    t.skip(`no Python with fontTools ${FONTTOOLS_VERSION} on this machine (${passedOver.join('; ')}); CELLUCID_PYTHON names one`);
     return;
   }
   const built = await buildSymbolsFace(REPOSITORY_ROOT);
@@ -93,8 +93,9 @@ function drawnShapes() {
 /**
  * The shapes the code and the pages name: the names written as the first
  * argument of `createShape`, `shapedText` or `shapeMarkup` and as the `shape`
- * of `createButton` (either branch of a choice), the marks of a history row
- * and of a notification's category, and the pages' `data-shape`.
+ * of `createButton` (either branch of a choice, and every value of a table of
+ * the same module), the marks of a history row and of a notification's
+ * category, and the pages' `data-shape`.
  */
 function namedShapes() {
   const ts = createRequire(path.join(REPOSITORY_ROOT, 'package.json'))('typescript');
@@ -104,7 +105,17 @@ function namedShapes() {
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) note(node.text, place);
     else if (ts.isConditionalExpression(node)) [node.whenTrue, node.whenFalse].forEach(branch => literals(branch, place));
     else if (ts.isParenthesizedExpression(node)) literals(node.expression, place);
+    else if ((ts.isElementAccessExpression(node) || ts.isPropertyAccessExpression(node)) && ts.isIdentifier(node.expression)) {
+      for (const value of tableValues(node.getSourceFile(), node.expression.text)) literals(value, place);
+    }
   };
+  /** The values of the module's own table `name` (`const NAME = Object.freeze({ … })`, frozen or not). */
+  const tableValues = (tree, name) => tree.statements.filter(ts.isVariableStatement)
+    .flatMap(statement => [...statement.declarationList.declarations])
+    .filter(declaration => declaration.name.getText(tree) === name && declaration.initializer)
+    .map(({ initializer }) => (ts.isCallExpression(initializer) ? initializer.arguments[0] : initializer))
+    .filter(table => table && ts.isObjectLiteralExpression(table))
+    .flatMap(table => table.properties.filter(ts.isPropertyAssignment).map(property => property.initializer));
   for (const file of sourceFiles('assets/js')) {
     const source = readFileSync(file.path, 'utf8');
     if (!/createShape|shapedText|shapeMarkup|createButton/.test(source)) continue;
@@ -138,6 +149,7 @@ test('every shape the code and the pages name is one the shape set draws, from a
   const named = namedShapes();
   assert.ok(named.size > 20, `the shapes named are found (${named.size})`);
   assert.deepEqual([...named].filter(([name]) => !drawn.has(name)).map(([name, place]) => `${name} (${place})`), []);
+  assert.deepEqual([...drawn.keys()].filter(name => !named.has(name)), [], 'nothing draws this shape: drop its rule and its file');
   assert.deepEqual([...drawn].filter(([, file]) => file === null).map(([name]) => name), [],
     'each shape\'s rule names one file as its mask, prefixed and plain');
   const shipped = new Set(JSON.parse(readFileSync(repositoryPath('cellucid-web-assets.json'), 'utf8')).assets.map(asset => asset.path));

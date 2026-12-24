@@ -12,10 +12,11 @@
  * - The collapsible settings sections are native disclosures: a `<div>` with
  *   a click listener hides every control inside it from keyboard users.
  * - Selects built by the shared form helpers have an accessible name.
- * - The multi-select popup is appended to `<body>`, so it is a non-modal
- *   popover its button opens (`popovertarget`): next in the focus order, no
- *   Tab trap, no `aria-modal`; otherwise sequential focus never reaches it
- *   and Escape leaves focus stranded.
+ * - The list of fields Quick shows is a non-modal popover beside its button:
+ *   next in the focus order, no Tab trap, no `aria-modal`; otherwise
+ *   sequential focus never reaches it and Escape leaves focus stranded. What
+ *   is checked is taken as the list closes, and the keyboard stays on the
+ *   button, though Quick draws it again.
  * - Copying an analysis mode into a floating window makes no duplicate
  *   element ids: the copy's label toggles the copy's checkbox.
  * - The lazily built analysis controls stay out of the session UI-control
@@ -27,6 +28,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { tabKey } from './helpers/dialog-keys.mjs';
+import { pressWithoutFocus } from './helpers/press-without-focus.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { rowsOf } from '../../assets/js/app/analysis/options/analysis-rows.js';
 import { ACCORDION_SECTIONS } from '../../assets/js/app/compute/rows.js';
@@ -117,9 +119,8 @@ function readControlNames(page, selector) {
   }, selector);
 }
 
-// One opening. The control inventory is read before any panel has been opened; the step that
-// changes the marker genes form and the one that copies a window come last.
-test('the analysis panels by keyboard and by name: headers, every control, page chips, disclosures, the multi-select popup, kept settings, a copied window', async ({ page, browserName }) => {
+// The control inventory is read before any panel has been opened.
+test('the analysis panels by name: no part of the session\'s controls, the rows, their headers, every control', async ({ page }) => {
   const productErrors = observeProductErrors(page);
   await openDataset(page);
 
@@ -235,6 +236,12 @@ test('the analysis panels by keyboard and by name: headers, every control, page 
     }
     expect(productErrors).toEqual([]);
   });
+});
+
+// The step that changes the marker genes form and the one that copies a window come last.
+test('the analysis panels by keyboard: page chips, disclosures, the list of fields, kept settings, a copied window', async ({ page, browserName }) => {
+  const productErrors = observeProductErrors(page);
+  await openDataset(page);
 
   await test.step('page chips are operable and announced without a mouse', async () => {
     await openMode(page, 'detailed');
@@ -268,11 +275,9 @@ test('the analysis panels by keyboard and by name: headers, every control, page 
     await expect(afterSpace).toHaveAttribute('aria-pressed', 'true');
     await expect(afterSpace).toBeFocused();
 
-    // The color picker is a separate, individually named control, and no
-    // interactive control is nested inside the chip's toggle button.
-    await expect(
-      page.locator(`${panelFor('detailed')} .color-swatch-input`)
-    ).toHaveAccessibleName(/^Highlight color for /);
+    // The rest of a page takes the page's color, so its chip has none to
+    // choose, and no interactive control is nested inside the chip's toggle button.
+    await expect(page.locator(`${panelFor('detailed')} .color-swatch-input`)).toHaveCount(0);
     expect(await page.evaluate(selector => (
       [...document.querySelectorAll(`${selector} .analysis-page-tabs .chip`)].map(chip => ({
         tag: chip.tagName,
@@ -315,6 +320,32 @@ test('the analysis panels by keyboard and by name: headers, every control, page 
     );
     await expect(groups).toHaveCount(4);
     for (let index = 0; index < 4; index++) await toggleFromKeyboard(groups.nth(index));
+
+    // Closed in the narrow sidebar, "More options" and the group still say that an option in them is changed.
+    for (let index = 0; index < 4; index++) await groups.nth(index).click();
+    const minCells = page.locator(`${panel} [data-option="minCells"] input`).first();
+    const before = await minCells.inputValue();
+    const setMinCells = async value => {
+      await minCells.fill(value);
+      await minCells.press('Enter');
+    };
+    await setMinCells(String(Number(before) + 2));
+    await more.click();
+    await expect(more).toHaveAttribute('aria-expanded', 'false');
+    await expect(more.getByText('1 changed')).toBeVisible();
+    await more.click();
+    await setMinCells(before);
+
+    // A row opened below this long one: the form above closes, and the header clicked stays in sight.
+    const section = page.locator('#analysis-header-composition');
+    await section.click();
+    await expect(section).toHaveAttribute('aria-expanded', 'true');
+    // Whole but for the half pixel a scroll by whole pixels may leave (`ui/core/sidebar-anchor.js`).
+    await expect(section).toBeInViewport({ ratio: 0.95 });
+    await openMode(page, 'genesPanel');
+    for (let index = 0; index < 4; index++) {
+      if ((await groups.nth(index).getAttribute('aria-expanded')) === 'true') await groups.nth(index).click();
+    }
     await more.click();
 
     // The Quick Insights page-selection disclosure follows the same contract.
@@ -325,7 +356,7 @@ test('the analysis panels by keyboard and by name: headers, every control, page 
     );
     await expect(insights).toHaveRole('button');
     await expect(insights).toHaveAttribute('aria-expanded', 'false');
-    await expect(insights).toHaveAccessibleName(/^Page selection/);
+    await expect(insights).toHaveAccessibleName(/^Pages/);
     await insights.focus();
     await page.keyboard.press('Enter');
     await expect(insights).toHaveAttribute('aria-expanded', 'true');
@@ -333,33 +364,61 @@ test('the analysis panels by keyboard and by name: headers, every control, page 
     expect(productErrors).toEqual([]);
   });
 
-  await test.step('the multi-select popup takes focus, is next in the Tab order, and hands it back', async () => {
-    await openMode(page, 'simple');
-
+  await test.step('the list of fields takes focus, is next in the Tab order, and hands it back', async () => {
+    // Quick offers its fields once a page holds cells to summarize; until
+    // then it says how to get them.
     const trigger = page.getByRole('button', { name: 'Choose composition fields' });
+    await openMode(page, 'simple');
+    await expect(trigger).toHaveCount(0);
+    await page.evaluate(async () => {
+      const { getActions } = await import('/assets/js/app/actions/index.js');
+      await getActions().dispatch('highlight.category', {
+        field: { source: 'obs', key: 'cell_type' }, categories: ['alpha'], page: 'Page 1',
+      });
+    });
     await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      (await readControlNames(page, panelFor('simple')))
+        .filter(control => !control.named).map(control => control.description),
+      'unnamed controls in Quick over highlighted cells'
+    ).toEqual([]);
     await trigger.focus();
     await page.keyboard.press('Enter');
     await expect(trigger).toHaveAttribute('aria-expanded', 'true');
 
-    const panel = page.locator('.multi-select-dropdown-panel:popover-open');
+    const panel = page.getByRole('dialog', { name: 'Composition fields' });
     await expect(panel).toBeVisible();
     await expect(panel).not.toHaveAttribute('aria-modal', /.*/);
-    await expect(panel.locator('.multi-select-dropdown-search')).toBeFocused();
+    await expect(panel.getByRole('searchbox', { name: 'Search fields' })).toBeFocused();
 
     // Tab walks on through the popup's own controls (a non-modal popup: no
     // trap, the page stays usable).
     await page.keyboard.press(tabKey(browserName));
     await expect
       .poll(() => page.evaluate(
-        () => document.activeElement?.closest('.multi-select-dropdown-panel') !== null
+        () => document.activeElement?.closest('.group-picker-panel') !== null
       ))
       .toBe(true);
     await page.keyboard.press(tabKey(browserName, { shift: true }));
-    await expect(panel.locator('.multi-select-dropdown-search')).toBeFocused();
+    await expect(panel.getByRole('searchbox', { name: 'Search fields' })).toBeFocused();
 
     await page.keyboard.press('Escape');
     await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    await expect(trigger).toBeFocused();
+
+    const nothing = page.locator(panelFor('simple')).getByText('No composition fields selected.');
+    // From here on as in Safari on macOS: what a press leaves without the focus still closes on Escape and gives it back.
+    await pressWithoutFocus(page);
+    await page.keyboard.press('Enter');
+    await panel.getByRole('button', { name: 'None' }).click();
+    await expect(nothing).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(nothing).toBeVisible();
+    await expect(trigger).toBeFocused();
+    await page.keyboard.press('Enter');
+    await panel.getByRole('checkbox', { name: 'cell_type' }).check();
+    await panel.getByRole('button', { name: 'Done' }).click();
+    await expect(nothing).toHaveCount(0);
     await expect(trigger).toBeFocused();
 
     expect(productErrors).toEqual([]);

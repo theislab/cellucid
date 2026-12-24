@@ -33,6 +33,9 @@ scikit-learn, scipy and numpy, into ``tests/fixtures/numerics/labels-reference.j
 
 Every float is written exactly (Python's shortest repr of the double).
 
+It runs only on the references' platform (``scripts/lib/reference_platform.py``
+says which, why, and what to do on another machine).
+
 Runs in the reference environment (``.environments/compute-references``,
 built from ``scripts/compute-references.lock``), offline; nothing at test time
 imports it. Run from the repository root::
@@ -45,21 +48,19 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 import warnings
 from importlib.metadata import version
 from pathlib import Path
 
-for _name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
-    os.environ[_name] = "1"
-
-import numpy as np  # noqa: E402
-from scipy import sparse  # noqa: E402
-from scipy.optimize import linear_sum_assignment  # noqa: E402
-from sklearn.exceptions import ConvergenceWarning  # noqa: E402
-from sklearn.metrics import adjusted_rand_score, normalized_mutual_info_score  # noqa: E402
-from sklearn.semi_supervised import LabelSpreading  # noqa: E402
+import numpy as np
+from scipy import sparse
+from scipy.optimize import linear_sum_assignment
+from sklearn.exceptions import ConvergenceWarning
+from sklearn.metrics import adjusted_rand_score, normalized_mutual_info_score
+from sklearn.semi_supervised import LabelSpreading
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import reference_platform  # noqa: E402  (the one platform these bytes hold on)
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = ROOT / "tests" / "fixtures" / "numerics" / "labels-reference.json"
@@ -247,6 +248,7 @@ def reference() -> dict:
 
 
 def main() -> int:
+    reference_platform.hold(__file__)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="compare with the fixture and write nothing")
     arguments = parser.parse_args()

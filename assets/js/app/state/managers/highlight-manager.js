@@ -6,6 +6,7 @@
  * @module state/managers/highlight-manager
  */
 
+import { isUnplacedCell, unplacedCountOf } from '../../../data/unplaced-cells.js';
 import { CellSet, copyCellList, isCellList, requireCellList } from '../../../data/cell-set.js';
 import { BaseManager } from '../core/base-manager.js';
 import { getPageColor, nextPageColor } from '../../utils/page-colors.js';
@@ -18,12 +19,16 @@ import { isCategoricalCodes } from '../../../data/categorical-storage-contract.j
 import { formatBound, formatCountOf } from '../../../utils/format-units.js';
 import { lodMembershipAdmits } from '../../../rendering/high-perf/renderer-contracts.js';
 import { isHexColor } from '../../../utils/hex-color.js';
-import { geneValueLabel } from '../../../data/expression-transform.js';
+import { geneValueLabel } from '../../../data/expression-words.js';
 import { categoryDisplayName } from '../../actions/targets/names.js';
+import { ContractError } from '../../../utils/errors.js';
+
+/** How many open cells a group that follows a gene knows it for (`open-cells.js`), as the group says it; nothing for one that follows none. */
+const knownIn = known => (known === null ? {} : { known });
 
 function requireFieldSource(source) {
   if (source !== 'obs' && source !== 'var') {
-    throw new TypeError('Highlight field source must be exactly "obs" or "var".');
+    throw new ContractError('highlight-field-source', 'Highlight field source must be exactly "obs" or "var".');
   }
   return source;
 }
@@ -37,7 +42,7 @@ function requireFieldSource(source) {
 function requireCategorySelection(owner, fieldIndex, categoryIndex, source) {
   requireFieldSource(source);
   if (!Number.isSafeInteger(fieldIndex) || fieldIndex < 0) {
-    throw new TypeError(
+    throw new ContractError('highlight-field-index',
       'Highlight category field index must be a non-negative safe integer.'
     );
   }
@@ -48,12 +53,12 @@ function requireCategorySelection(owner, fieldIndex, categoryIndex, source) {
     || Array.isArray(data)
     || !Array.isArray(data.fields)
   ) {
-    throw new TypeError(
+    throw new ContractError('highlight-field-inventory',
       `Highlight category source "${source}" requires the current field inventory.`
     );
   }
   if (fieldIndex >= data.fields.length) {
-    throw new RangeError('Highlight category field index is outside the field inventory.');
+    throw Object.assign(new RangeError('Highlight category field index is outside the field inventory.'), { code: 'highlight-field-index-outside' });
   }
   const field = data.fields[fieldIndex];
   return { field, categoryName: requireCategoryOfField(field, categoryIndex) };
@@ -73,18 +78,18 @@ function requireCategoryOfField(field, categoryIndex) {
     || Array.isArray(field)
     || field.kind !== 'category'
   ) {
-    throw new TypeError('Highlight category field must be categorical.');
+    throw new ContractError('highlight-field-categorical', 'Highlight category field must be categorical.');
   }
   if (!Array.isArray(field.categories)) {
-    throw new TypeError('Highlight category field requires a category inventory.');
+    throw new ContractError('highlight-category-inventory', 'Highlight category field requires a category inventory.');
   }
   if (!Number.isSafeInteger(categoryIndex) || categoryIndex < 0) {
-    throw new TypeError(
+    throw new ContractError('highlight-category-index',
       'Highlight category index must be a non-negative safe integer.'
     );
   }
   if (categoryIndex >= field.categories.length) {
-    throw new RangeError('Highlight category index is outside the category inventory.');
+    throw Object.assign(new RangeError('Highlight category index is outside the category inventory.'), { code: 'highlight-category-index-outside' });
   }
   const categoryName = field.categories[categoryIndex];
   if (
@@ -95,7 +100,7 @@ function requireCategoryOfField(field, categoryIndex) {
       && Number.isFinite(categoryName)
     )
   ) {
-    throw new TypeError(
+    throw new ContractError('highlight-category-value',
       'Highlight category must be a string, finite number, or boolean.'
     );
   }
@@ -103,14 +108,8 @@ function requireCategoryOfField(field, categoryIndex) {
 }
 
 function requireCategoryFieldKey(field) {
-  if (
-    typeof field.key !== 'string'
-    || field.key.length === 0
-    || field.key !== field.key.trim()
-  ) {
-    throw new TypeError(
-      'Highlight category field key must be a nonempty trimmed string.'
-    );
+  if (typeof field.key !== 'string' || field.key.length === 0) {
+    throw new ContractError('highlight-field-key', 'Highlight category field key must be a nonempty string.');
   }
   return field.key;
 }
@@ -118,14 +117,14 @@ function requireCategoryFieldKey(field) {
 
 function requireActiveHighlightGroups(owner) {
   if (!Array.isArray(owner.highlightPages)) {
-    throw new TypeError('Highlight creation requires the current page inventory.');
+    throw new ContractError('highlight-pages-inventory', 'Highlight creation requires the current page inventory.');
   }
   if (
     typeof owner.activePageId !== 'string'
     || owner.activePageId.length === 0
     || owner.activePageId !== owner.activePageId.trim()
   ) {
-    throw new TypeError('Highlight creation requires an exact active page id.');
+    throw new ContractError('highlight-active-page-id', 'Highlight creation requires an exact active page id.');
   }
   const matchingPages = owner.highlightPages.filter(
     page => (
@@ -136,13 +135,13 @@ function requireActiveHighlightGroups(owner) {
     )
   );
   if (matchingPages.length !== 1) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'Highlight creation requires exactly one matching active page.'
-    );
+    ), { code: 'highlight-active-page' });
   }
   const groups = matchingPages[0].highlightedGroups;
   if (!Array.isArray(groups)) {
-    throw new TypeError('Active highlight page requires a group inventory.');
+    throw new ContractError('highlight-groups-inventory', 'Active highlight page requires a group inventory.');
   }
   return groups;
 }
@@ -150,9 +149,9 @@ function requireActiveHighlightGroups(owner) {
 function requireCreatedCellIndices(cellIndices, pointCount) {
   requireCellList(cellIndices, pointCount, 'Category highlight cell indices');
   if (cellIndices.length === 0) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'Category highlight requires at least one currently visible cell.'
-    );
+    ), { code: 'highlight-category-no-visible-cell' });
   }
   return cellIndices;
 }
@@ -195,13 +194,13 @@ function isHighlightCellIndex(cellIndex, pointCount) {
  */
 function rejectHighlightCellIndex(cellIndex, pointCount, label) {
   if (!Number.isSafeInteger(cellIndex) || cellIndex < 0) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `${label} must be a non-negative safe integer, received ${String(cellIndex)}.`
-    );
+    ), { code: 'highlight-cell-index' });
   }
-  throw new RangeError(
+  throw Object.assign(new RangeError(
     `${label} ${cellIndex} is outside the current dataset of ${formatCountOf(pointCount, 'cell')}.`
-  );
+  ), { code: 'highlight-cell-outside' });
 }
 
 /**
@@ -256,19 +255,19 @@ function enabledPageCellCapacity(page, label) {
   if (page === null || page === undefined) return 0;
   const groups = page.highlightedGroups;
   if (!Array.isArray(groups)) {
-    throw new TypeError(`${label} requires a group inventory.`);
+    throw new ContractError('highlight-groups-inventory', `${label} requires a group inventory.`);
   }
   let capacity = 0;
   for (let groupIndex = 0; groupIndex < groups.length; groupIndex++) {
     const group = groups[groupIndex];
     if (group === null || typeof group !== 'object' || Array.isArray(group)) {
-      throw new TypeError(`${label} group ${groupIndex} must be an object.`);
+      throw new ContractError('highlight-group-object', `${label} group ${groupIndex} must be an object.`);
     }
     if (group.enabled === false) continue;
     const indices = group.cellIndices;
     if (indices === null || indices === undefined) continue;
     if (!isHighlightIndexList(indices)) {
-      throw new TypeError(
+      throw new ContractError('highlight-group-cells',
         `${label} group "${group.id}" cellIndices must be a Uint32Array.`
       );
     }
@@ -345,30 +344,30 @@ function collectEnabledPageCells(
     // `membership`. If they disagree, an in-bounds index would be dropped by a
     // silent out-of-range typed-array write -- the exact failure this function
     // exists to prevent.
-    throw new TypeError(
+    throw new ContractError('highlight-membership-buffer',
       `${label} membership buffer must be a Uint8Array of ${formatCountOf(pointCount, 'entry', 'entries')}.`
     );
   }
   if (!(cells instanceof Uint32Array)) {
-    throw new TypeError(`${label} cell buffer must be a Uint32Array.`);
+    throw new ContractError('highlight-cell-buffer', `${label} cell buffer must be a Uint32Array.`);
   }
   if (page === null || page === undefined) return 0;
   const groups = page.highlightedGroups;
   if (!Array.isArray(groups)) {
-    throw new TypeError(`${label} requires a group inventory.`);
+    throw new ContractError('highlight-groups-inventory', `${label} requires a group inventory.`);
   }
   const capacity = cells.length;
   let written = outOffset;
   for (let groupIndex = 0; groupIndex < groups.length; groupIndex++) {
     const group = groups[groupIndex];
     if (group === null || typeof group !== 'object' || Array.isArray(group)) {
-      throw new TypeError(`${label} group ${groupIndex} must be an object.`);
+      throw new ContractError('highlight-group-object', `${label} group ${groupIndex} must be an object.`);
     }
     if (group.enabled === false) continue;
     const indices = group.cellIndices;
     if (indices === null || indices === undefined) continue;
     if (!isHighlightIndexList(indices)) {
-      throw new TypeError(
+      throw new ContractError('highlight-group-cells',
         `${label} group "${group.id}" cellIndices must be a Uint32Array.`
       );
     }
@@ -386,9 +385,9 @@ function collectEnabledPageCells(
           // An out-of-range typed-array write is silent. Refuse instead, so a
           // group inventory that grew between sizing and collecting can never
           // paint a cell the published index list omits.
-          throw new RangeError(
+          throw Object.assign(new RangeError(
             `${label} produced more cells than its ${capacity}-entry buffer holds.`
-          );
+          ), { code: 'highlight-buffer-full' });
         }
         membership[cellIndex] = 255;
         cells[written] = cellIndex;
@@ -400,21 +399,37 @@ function collectEnabledPageCells(
 }
 
 /**
- * Full highlight intensity for every cell of a cell list. A cell list is
- * ascending, so each run of consecutive cells is one `fill` (a whole-dataset
- * selection is one), and a scattered list costs one comparison a cell more.
+ * Full highlight intensity for every cell of a cell list. A list with no gap
+ * (the whole dataset, a sample stored together) is one `fill`: its ends, as
+ * far apart as it is long, say so. In any other each cell is written by
+ * itself; looking for the runs inside a scattered list costs more than
+ * the writes.
  */
 function paintCellList(intensity, cells) {
   const length = cells.length;
-  let start = 0;
-  while (start < length) {
-    let end = start + 1;
-    while (end < length && cells[end] === cells[end - 1] + 1) end++;
-    const first = cells[start];
-    if (end - start === 1) intensity[first] = 255;
-    else intensity.fill(255, first, first + (end - start));
-    start = end;
+  if (length > 0 && cells[length - 1] - cells[0] === length - 1) {
+    intensity.fill(255, cells[0], cells[length - 1] + 1);
+    return;
   }
+  for (let i = 0; i < length; i++) intensity[cells[i]] = 255;
+}
+
+/**
+ * Add a cell list to the cells painted and listed so far: each cell not
+ * painted yet is listed after them, in the list's order. `cells` has room for
+ * the whole list from `written` on.
+ *
+ * @returns {number} How many cells are listed now.
+ */
+function addCellList(intensity, cells, written, list) {
+  let next = written;
+  for (let i = 0; i < list.length; i++) {
+    const cell = list[i];
+    cells[next] = cell;
+    next += intensity[cell] === 0 ? 1 : 0;
+    intensity[cell] = 255;
+  }
+  return next;
 }
 
 /**
@@ -887,7 +902,7 @@ export const highlightStateMethods = {
       !isCategoricalCodes(codes)
       || codes.length !== this.pointCount
     ) {
-      throw new TypeError('Highlight category codes must match the current point count.');
+      throw new ContractError('highlight-codes-length', 'Highlight category codes must match the current point count.');
     }
     const transparency = requireSelectionTransparency(viewTransparency, this.pointCount);
     // Only cells visible in the target view (not filtered out there).
@@ -916,7 +931,7 @@ export const highlightStateMethods = {
       || !Number.isFinite(maxVal)
       || minVal > maxVal
     ) {
-      throw new RangeError('Highlight range must contain ordered finite bounds.');
+      throw Object.assign(new RangeError('Highlight range must contain ordered finite bounds.'), { code: 'highlight-range-bounds' });
     }
     if (
       field === null
@@ -924,14 +939,14 @@ export const highlightStateMethods = {
       || Array.isArray(field)
       || field.kind !== 'continuous'
     ) {
-      throw new TypeError('Highlight range field must be continuous.');
+      throw new ContractError('highlight-field-continuous', 'Highlight range field must be continuous.');
     }
     const values = field.values;
     if (
       (!(values instanceof Float32Array) && !(values instanceof Float64Array))
       || values.length !== this.pointCount
     ) {
-      throw new TypeError('Highlight continuous values must match the current point count.');
+      throw new ContractError('highlight-values-length', 'Highlight continuous values must match the current point count.');
     }
     const transparency = requireSelectionTransparency(viewTransparency, this.pointCount);
     // Only cells visible in the target view (not filtered out there).
@@ -966,7 +981,7 @@ export const highlightStateMethods = {
    */
   setPreviewHighlightFromIndices(cellIndices) {
     if (!(cellIndices instanceof Uint32Array)) {
-      throw new TypeError(
+      throw new ContractError('highlight-preview-cells',
         'Preview highlight cell indices must be a cell list (Uint32Array).'
       );
     }
@@ -975,55 +990,47 @@ export const highlightStateMethods = {
       return;
     }
 
-    this._ensureHighlightArray();
-    // Start with existing permanent highlights
-    this.highlightArray.fill(0);
+    if (!isCellList(cellIndices, this.pointCount)) {
+      throw Object.assign(new RangeError(
+        `Preview highlight cell list must be ascending and inside the current dataset of ${formatCountOf(this.pointCount, 'cell')}.`
+      ), { code: 'highlight-preview-order' });
+    }
 
-    // Collect all highlighted indices (avoids O(n) scan in renderer). The page
-    // cells and the preview cells share one buffer, so the union is built in a
-    // single pass with no intermediate array.
+    this._ensureHighlightArray();
+    this.highlightArray.fill(0);
     const page = this._getActivePage();
     const label = 'Active highlight page';
-    const previewCount = cellIndices.length;
-    const capacity = enabledPageCellCapacity(page, label) + previewCount;
-    const cells = new Uint32Array(capacity);
-    let written = collectEnabledPageCells(
-      page,
-      this.pointCount,
-      this.highlightArray,
-      label,
-      cells,
-      0
-    );
-
-    // Add preview highlights on top. The cell-list contract is checked in the
-    // same pass: ascending (so unique) and inside the dataset.
-    const pointCount = this.pointCount;
-    const highlightArray = this.highlightArray;
-    let previous = -1;
-    for (let i = 0; i < previewCount; i++) {
-      const idx = cellIndices[i];
-      if (idx >= pointCount || idx <= previous) {
-        throw new RangeError(
-          `Preview highlight cell list must be ascending and inside the current dataset of ${formatCountOf(pointCount, 'cell')}.`
-        );
+    const pageCapacity = enabledPageCellCapacity(page, label);
+    let allHighlightedIndices;
+    if (pageCapacity === 0) {
+      // Nothing under the selection: its own list is the published one, never
+      // written in place.
+      allHighlightedIndices = cellIndices;
+      paintCellList(this.highlightArray, cellIndices);
+    } else {
+      // The page's cells, then the preview's not among them, in one buffer.
+      const cells = new Uint32Array(pageCapacity + cellIndices.length);
+      const ofPage = collectEnabledPageCells(
+        page,
+        this.pointCount,
+        this.highlightArray,
+        label,
+        cells,
+        0
+      );
+      if (ofPage > pageCapacity) {
+        // The same refusal the collector makes: an out-of-range typed-array
+        // write is silent, and a painted cell missing from the published list
+        // is exactly the disagreement this module exists to prevent.
+        throw Object.assign(new RangeError(
+          `Preview highlight produced more cells than its ${cells.length}-entry buffer holds.`
+        ), { code: 'highlight-buffer-full' });
       }
-      previous = idx;
-      if (highlightArray[idx] === 0) {
-        if (written >= capacity) {
-          // The same refusal the collector makes: an out-of-range typed-array
-          // write is silent, and a painted cell missing from the published list
-          // is exactly the disagreement this module exists to prevent.
-          throw new RangeError(
-            `Preview highlight produced more cells than its ${capacity}-entry buffer holds.`
-          );
-        }
-        highlightArray[idx] = 255;
-        cells[written] = idx;
-        written++;
-      }
+      allHighlightedIndices = publishedHighlightIndices(
+        cells,
+        addCellList(this.highlightArray, cells, ofPage, cellIndices)
+      );
     }
-    const allHighlightedIndices = publishedHighlightIndices(cells, written);
     this._highlightedCellIndices = allHighlightedIndices;
     this._invalidateHighlightCountCache();
     this._pushHighlightToViewer(allHighlightedIndices);
@@ -1040,17 +1047,17 @@ export const highlightStateMethods = {
     );
     const fieldKey = requireCategoryFieldKey(field);
     if (typeof this.getCellIndicesForCategory !== 'function') {
-      throw new TypeError(
+      throw new ContractError('highlight-state-method',
         'Category highlight state must expose getCellIndicesForCategory().'
       );
     }
     if (typeof this._recomputeHighlightArray !== 'function') {
-      throw new TypeError(
+      throw new ContractError('highlight-state-method',
         'Category highlight state must expose _recomputeHighlightArray().'
       );
     }
     if (typeof this._notifyHighlightChange !== 'function') {
-      throw new TypeError(
+      throw new ContractError('highlight-state-method',
         'Category highlight state must expose _notifyHighlightChange().'
       );
     }
@@ -1058,7 +1065,7 @@ export const highlightStateMethods = {
       !Number.isSafeInteger(this.pointCount)
       || this.pointCount < 1
     ) {
-      throw new TypeError(
+      throw new ContractError('highlight-state-point-count',
         'Category highlight state requires a positive safe-integer point count.'
       );
     }
@@ -1067,7 +1074,7 @@ export const highlightStateMethods = {
       || this._highlightIdCounter < 0
       || this._highlightIdCounter === Number.MAX_SAFE_INTEGER
     ) {
-      throw new TypeError(
+      throw new ContractError('highlight-state-counter',
         'Category highlight state requires a current highlight id counter.'
       );
     }
@@ -1085,13 +1092,15 @@ export const highlightStateMethods = {
     const group = {
       id,
       type: 'category',
-      label: `${fieldKey}: ${categoryDisplayName(categoryName)}`,
+      // Names as the file has them, but no white space around the sentence they make.
+      label: `${fieldKey}: ${categoryDisplayName(categoryName)}`.trim(),
       enabled: true,
       fieldKey,
       fieldIndex,
       fieldSource: source,
       categoryIndex,
       categoryName,
+      ...knownIn(this.cellsKnownInColumn(source === 'obs' ? field : null)),
       cellIndices,
       cellCount: cellIndices.length
     };
@@ -1126,14 +1135,15 @@ export const highlightStateMethods = {
       // The bounds as every range bound is written (and the label a session
       // restores: `field/overlay-internals.js`), a gene's in the units of the
       // values shown ("Ins1 · log1p(norm.): 1 – 2", Data mapping › Expression
-      // values); a gene made in the app keeps its own values.
-      label: `${geneValueLabel(field.key, source === 'var' && field._isUserDefined !== true ? (this.getShownExpressionTransform?.() ?? null) : null)}: ${formatBound(minVal)} – ${formatBound(maxVal)}`,
+      // values).
+      label: `${geneValueLabel(field.key, source === 'var' ? this.valuesShownOf(field) : null)}: ${formatBound(minVal)} – ${formatBound(maxVal)}`.trim(),
       enabled: true,
       fieldKey: field.key,
       fieldIndex,
       fieldSource: source,
       rangeMin: minVal,
       rangeMax: maxVal,
+      ...knownIn(source === 'var' ? this.cellsKnownOf(field) : null),
       cellIndices,
       cellCount: cellIndices.length
     };
@@ -1156,25 +1166,26 @@ export const highlightStateMethods = {
       || Array.isArray(groupData)
       || Object.keys(groupData).sort().join(',') !== 'cellIndices,label,type'
     ) {
-      throw new TypeError(
+      throw new ContractError('highlight-direct-input',
         'Direct highlight input must contain exactly cellIndices, label, and type.'
       );
     }
     if (
       groupData.type !== 'annotation'
+      && groupData.type !== 'box'
       && groupData.type !== 'combined'
       && groupData.type !== 'knn'
       && groupData.type !== 'lasso'
       && groupData.type !== 'proximity'
     ) {
-      throw new TypeError('Direct highlight type is unsupported.');
+      throw new ContractError('highlight-direct-type', 'Direct highlight type is unsupported.');
     }
     if (
       typeof groupData.label !== 'string'
       || groupData.label.length === 0
       || groupData.label !== groupData.label.trim()
     ) {
-      throw new TypeError('Direct highlight label must be a nonempty trimmed string.');
+      throw new ContractError('highlight-direct-label', 'Direct highlight label must be a nonempty trimmed string.');
     }
     requireCellList(
       groupData.cellIndices,
@@ -1182,7 +1193,7 @@ export const highlightStateMethods = {
       'Direct highlight cellIndices'
     );
     if (groupData.cellIndices.length === 0) {
-      throw new TypeError('Direct highlight cellIndices must not be empty.');
+      throw new ContractError('highlight-direct-cells-empty', 'Direct highlight cellIndices must not be empty.');
     }
     // The group owns its own storage: a copy of the caller's cell list.
     const cellIndices = copyCellList(groupData.cellIndices);
@@ -1279,14 +1290,18 @@ export const highlightStateMethods = {
    * @param {string} [pageId]
    * @returns {Object|null} The new group, or null when the page has no such group
    */
-  replaceHighlightGroupCells(groupId, cellIndices, pageId = this.activePageId) {
+  replaceHighlightGroupCells(groupId, cellIndices, pageId = this.activePageId, { byRule = false } = {}) {
     requireCellList(cellIndices, this.pointCount, 'Highlight group cellIndices');
-    if (cellIndices.length === 0) throw new TypeError('Highlight group cellIndices must not be empty.');
+    if (cellIndices.length === 0) throw new ContractError('highlight-group-cells-empty', 'Highlight group cellIndices must not be empty.');
     const page = this._highlightPageOf(pageId);
     const old = page === null ? undefined : page.highlightedGroups.find((g) => g.id === groupId);
     if (old === undefined) return null;
     const copy = copyCellList(cellIndices);
     const group = { ...old, cellIndices: copy, cellCount: copy.length };
+    if (byRule && old.known !== undefined) {
+      const field = (old.fieldSource === 'var' ? this.varData : this.obsData).fields[old.fieldIndex];
+      group.known = (old.fieldSource === 'var' ? this.cellsKnownOf(field) : this.cellsKnownInColumn(field)) ?? old.known;
+    }
     page.highlightedGroups = page.highlightedGroups.map((g) => (g.id === groupId ? group : g));
     this._publishHighlightPageGroups(page);
     return group;
@@ -1308,14 +1323,14 @@ export const highlightStateMethods = {
       // them is the truthful outcome. A named-but-missing active page is a
       // violated invariant and is not treated as "nothing to do".
       if (this.highlightPages.length !== 0) {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           `Active highlight page "${this.activePageId}" was not found.`
-        );
+        ), { code: 'highlight-active-page' });
       }
       return 0;
     }
     if (!Array.isArray(page.highlightedGroups)) {
-      throw new TypeError('Active highlight page requires a group inventory.');
+      throw new ContractError('highlight-groups-inventory', 'Active highlight page requires a group inventory.');
     }
     const removed = page.highlightedGroups.length;
     page.highlightedGroups = [];
@@ -1354,7 +1369,7 @@ export const highlightStateMethods = {
     let removed = 0;
     for (const page of this.highlightPages) {
       if (!Array.isArray(page?.highlightedGroups)) {
-        throw new TypeError(`Highlight page "${page?.id}" requires a group inventory.`);
+        throw new ContractError('highlight-groups-inventory', `Highlight page "${page?.id}" requires a group inventory.`);
       }
       removed += page.highlightedGroups.length;
       page.highlightedGroups = [];
@@ -1387,9 +1402,14 @@ export const highlightStateMethods = {
     ) || null;
   },
 
-  /** @this {import('../core/data-state.js').DataState} */
+  /**
+   * How many highlighted cells the active view draws: not one its filters
+   * hide, its embedding gives no place, or the level of detail leaves out
+   * (`rendering/highlighted-cells.js` counts the same of any view). Cached.
+   * @this {import('../core/data-state.js').DataState}
+   * @returns {number}
+   */
   getHighlightedCellCount() {
-    // Returns count of highlighted cells that are currently visible (cached)
     if (!this.highlightArray) return 0;
     let highlightedIndices = this._highlightedCellIndices;
     if (!isHighlightIndexList(highlightedIndices)) {
@@ -1405,6 +1425,7 @@ export const highlightStateMethods = {
       this._cachedHighlightCount = 0;
       this._cachedTotalHighlightCount = 0;
       this._cachedHighlightLodMembership = null;
+      this._cachedHighlightPlaces = null;
       return 0;
     }
 
@@ -1415,10 +1436,15 @@ export const highlightStateMethods = {
     const lodMembership = dimensionLevel === null
       ? null
       : this.viewer.getCurrentLodMembership(viewId, dimensionLevel);
+    // The view's positions, where some cell has none; null when every cell has a place.
+    const places = dimensionLevel === null || unplacedCountOf(this.positionsArray, dimensionLevel) === 0
+      ? null
+      : this.positionsArray;
 
     if (
       this._cachedHighlightCount !== null &&
-      this._cachedHighlightLodMembership === lodMembership
+      this._cachedHighlightLodMembership === lodMembership &&
+      this._cachedHighlightPlaces === places
     ) {
       return this._cachedHighlightCount;
     }
@@ -1430,10 +1456,13 @@ export const highlightStateMethods = {
         !this.categoryTransparency ||
         this.categoryTransparency[index] >=
           POINT_VISIBILITY_THRESHOLD;
-      if (visibleByAlpha && lodMembershipAdmits(lodMembership, index)) count++;
+      if (!visibleByAlpha || !lodMembershipAdmits(lodMembership, index)) continue;
+      if (places !== null && isUnplacedCell(places, dimensionLevel, index)) continue;
+      count++;
     }
     this._cachedHighlightCount = count;
     this._cachedHighlightLodMembership = lodMembership;
+    this._cachedHighlightPlaces = places;
     return count;
   },
 
@@ -1460,6 +1489,7 @@ export const highlightStateMethods = {
   _invalidateHighlightCountCache(visibleOnly = false) {
     this._cachedHighlightCount = null;
     this._cachedHighlightLodMembership = null;
+    this._cachedHighlightPlaces = null;
     if (!visibleOnly) this._cachedTotalHighlightCount = null;
   },
 };

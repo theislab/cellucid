@@ -1,10 +1,12 @@
 /**
  * A dataset's GPU stores can be allocated ahead of its publication
- * (`HighPerfRenderer.prepareDataStores`), in a task of their own: WebGL
- * reports a refused allocation only through `getError`, which waits for the
- * GPU, so the wait is spent there and the publication itself reads no error
- * back. The publication adopts exactly the stores made for its size and
- * dimension, writes its values into them, and releases any it cannot use.
+ * (`HighPerfRenderer.prepareDataStores`): WebGL reports a refused allocation
+ * only through `getError`, which waits for the GPU, so it is read once the GPU
+ * has made them (`settlePreparedDataStores`) and the publication itself reads
+ * no error back. The positions are written ahead too, a part a task
+ * (`fillPreparedDataStores`). The publication adopts exactly the stores made
+ * for its size and dimension, writes into them what they do not hold yet, and
+ * releases any it cannot use.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -59,8 +61,8 @@ function createRecordingGl({ refuse = null } = {}) {
       calls.bufferData.push({ size: typeof dataOrSize === 'number' ? dataOrSize : dataOrSize.byteLength, usage });
       if (refuse === 'buffer') pendingError = gl.OUT_OF_MEMORY;
     },
-    bufferSubData(_target, offset, data) {
-      calls.bufferSubData.push({ offset, bytes: data.byteLength });
+    bufferSubData(_target, offset, data, _from, length) {
+      calls.bufferSubData.push({ offset, bytes: data.byteLength, length });
     },
     texStorage3D(...args) {
       calls.texStorage3D.push(args);
@@ -117,6 +119,10 @@ test('prepared stores are adopted by the publication of exactly their dataset, w
   renderer.prepareDataStores(pointCount, 3);
   assert.deepEqual(calls.bufferData.map(call => call.size), [pointCount * 12, pointCount * 4]);
   assert.equal(calls.texStorage3D.length, 1);
+  const readWhenAsked = calls.getError;
+  renderer.settlePreparedDataStores();
+  assert.equal(calls.bufferData.length, 2, 'stores the GPU made are not made again');
+  assert.ok(readWhenAsked <= 1, 'the allocations are not read back as they are asked for: that waits for the GPU');
   const prepared = renderer._preparedDataStores;
   const { positions: positionBuffer, colors: colorBuffer } = prepared.buffers;
   const alphaTexture = prepared.alphaTexture;
@@ -148,7 +154,7 @@ test('prepared stores are adopted by the publication of exactly their dataset, w
   assert.equal(renderer._colorsDirty, true);
   renderer._positions = positions;
   renderer._flushPendingPositionUpload();
-  assert.deepEqual(calls.bufferSubData, [{ offset: 0, bytes: positions.byteLength }]);
+  assert.deepEqual(calls.bufferSubData, [{ offset: 0, bytes: positions.byteLength, length: positions.length }]);
 });
 
 test('stores prepared for another size or dimension are released, not adopted', () => {
@@ -170,11 +176,36 @@ test('stores prepared for another size or dimension are released, not adopted', 
   assert.equal(renderer._preparedDataStores, null);
 });
 
-test('a dataset the device cannot hold is refused when it is prepared, and nothing is kept', () => {
+test('positions written ahead, a part a task, are not written again by the publication; those of another array are', () => {
+  const pointCount = 2 ** 19 + 3;
+  const positions = new Float32Array(pointCount * 2).map((_, i) => i);
+  for (const published of [positions, positions.slice()]) {
+    const { gl, calls } = createRecordingGl();
+    const renderer = createRenderer(gl);
+    renderer.prepareDataStores(pointCount, 2);
+    // A deadline already passed: one part a call.
+    let tasks = 1;
+    while (renderer.fillPreparedDataStores(positions, 0)) tasks += 1;
+    assert.equal(tasks, 3);
+    assert.deepEqual(calls.bufferSubData.map(call => call.offset), [0, 2 ** 18 * 8, 2 ** 19 * 8], 'each part where it belongs');
+    assert.deepEqual(calls.bufferSubData.map(call => call.length ?? null), [2 ** 19, 2 ** 19, 6], 'and only its own values');
+
+    const taken = renderer._takePreparedDataStores(pointCount, 2);
+    renderer.currentDimensionLevel = 2;
+    renderer._createPointStreams(published, new Uint8Array(pointCount * 4), 2, taken);
+    renderer._positions = published;
+    calls.bufferSubData.length = 0;
+    renderer._flushPendingPositionUpload();
+    assert.equal(calls.bufferSubData.length, published === positions ? 0 : 1);
+  }
+});
+
+test('a dataset the device cannot hold is refused once the GPU has tried it, and nothing is kept', () => {
   for (const refuse of ['buffer', 'texture']) {
     const { gl, calls } = createRecordingGl({ refuse });
     const renderer = createRenderer(gl);
-    assert.throws(() => renderer.prepareDataStores(8, 3), /could not allocate/);
+    renderer.prepareDataStores(8, 3);
+    assert.throws(() => renderer.settlePreparedDataStores(), { code: 'gpu-allocation-refused' });
     assert.equal(renderer._preparedDataStores, null);
     assert.ok(calls.created.length >= 1, `${refuse}: a store was made`);
     for (const handle of calls.created) {

@@ -10,7 +10,7 @@ import { dismissWelcome } from './welcome.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './panels.mjs';
 import { waitForPageAtRest, whenActionsDone } from './dataset-ready.mjs';
 import { waitForHistory } from './state-history.mjs';
-import { DATASETS, SAMPLES, serveDatasets } from './datasets-host.mjs';
+import { DATASETS, SAMPLES, serveDatasets, stopServing } from './datasets-host.mjs';
 
 /** The sample's store in the datasets checkout, which a walk skips without. */
 export const PANCREAS_STORE = path.join(DATASETS, SAMPLES.pancreas);
@@ -36,5 +36,5 @@ export async function openPancreas(page, acceptance, cells) {
   await whenActionsDone(page);
   await waitForPageAtRest(page);
   await openCollapsedPanels(page);
-  return { close: () => new Promise(resolve => server.close(resolve)) };
+  return { close: () => stopServing(server) };
 }

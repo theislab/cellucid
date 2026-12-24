@@ -18,7 +18,11 @@ that writer, so the tests read exactly what it writes:
 - ``tests/browser/fixtures/outliers-stored.expected.json``: the SHA-256 of
   each field's quantiles in each latent space, computed by the independent
   numpy reference (``scripts/generate-latent-outlier-conformance.py``), never
-  by the writer under test.
+  by the writer under test, on the cells in the order the files store them.
+  ``prepare()`` writes them in priority order, each row's given position in
+  ``obs['cellucid_original_position']``; a quantile is one value per row, and
+  a category's centroid adds its cells in row order, so the reference reads
+  the given inputs in that order (and checks both files hold them so).
 
 Run from the repository root, with cellucid-python installed::
 
@@ -37,6 +41,7 @@ import cellucid
 import h5py
 import numpy as np
 import pandas as pd
+import zarr
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "tests" / "browser" / "fixtures"
@@ -81,6 +86,20 @@ def _inputs() -> dict:
     }
 
 
+def _stored_order(h5ad: Path, zarr_zip: Path, given: np.ndarray) -> np.ndarray:
+    """Each stored row's position in the given order, the same in both files, whose latent rows are the given ones."""
+    with h5py.File(h5ad, "r") as file:
+        positions = file["obs/cellucid_original_position"][...]
+        stored = file["obsm/X_scVI"][...]
+    with zarr.storage.ZipStore(str(zarr_zip), mode="r") as store:
+        in_zip = zarr.open_group(store, mode="r")["obs/cellucid_original_position"][...]
+    if not np.array_equal(positions, in_zip):
+        raise SystemExit("outliers-stored.h5ad and outliers-stored.zarr.zip store their cells in different orders")
+    if not np.array_equal(np.sort(positions), np.arange(N_CELLS)) or not np.array_equal(stored, given[positions]):
+        raise SystemExit("outliers-stored.h5ad's rows are not the given cells in the order it records")
+    return positions.astype(np.int64)
+
+
 def _codes(column: pd.Series) -> tuple[np.ndarray, int]:
     if isinstance(column.dtype, pd.CategoricalDtype):
         return column.cat.codes.to_numpy().astype(np.int64), len(column.cat.categories)
@@ -91,7 +110,8 @@ def main() -> None:
     reference = _reference()
     arguments = _inputs()
     h5ad = cellucid.prepare(FIXTURES / "outliers-stored.h5ad", format="h5ad", force=True, **arguments)
-    cellucid.prepare(FIXTURES / "outliers-stored.zarr.zip", format="zarr.zip", force=True, **arguments)
+    zarr_zip = cellucid.prepare(FIXTURES / "outliers-stored.zarr.zip", format="zarr.zip", force=True, **arguments)
+    rows = _stored_order(h5ad, zarr_zip, np.asarray(arguments["embeddings"]["X_scVI"], dtype=np.float32))
 
     stale = FIXTURES / "outliers-stale.h5ad"
     shutil.copyfile(h5ad, stale)
@@ -104,17 +124,17 @@ def main() -> None:
     obs = arguments["obs"]
     expected: dict = {}
     for key, values in arguments["embeddings"].items():
-        latent = np.asarray(values, dtype=np.float32)
+        latent = np.asarray(values, dtype=np.float32)[rows]
         expected[key] = {}
         for field in ("cell_type", "batch", "rare", "doublet"):
             codes, n = _codes(obs[field])
-            quantiles = reference(latent, codes, n, MIN_POINTS).astype("<f4")
+            quantiles = reference(latent, codes[rows], n, MIN_POINTS).astype("<f4")
             expected[key][field] = hashlib.sha256(quantiles.tobytes()).hexdigest()
     (FIXTURES / "outliers-stored.expected.json").write_text(
         json.dumps(
             {
                 "_about": "SHA-256 of each field's outlier quantiles (little-endian float32, NaN where "
-                "none) in each latent space, by the numpy reference; written by "
+                "none) in each latent space, in the files' row order, by the numpy reference; written by "
                 "scripts/generate-outlier-quantile-fixtures.py.",
                 "minPoints": MIN_POINTS,
                 "stored": ["cell_type", "batch", "doublet"],

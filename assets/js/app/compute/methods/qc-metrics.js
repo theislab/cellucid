@@ -9,11 +9,11 @@
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
 import { PLACES } from '../../../words/place-names.js';
 import { GENE_FAMILIES, QC_FAMILY_KEYS } from '../../analysis/shared/gene-sets.js';
-import { formatCountOf, formatSignificant } from '../../../utils/format-units.js';
-import { PERCENT_TOPS, QC_FAMILIES, QC_METRICS_KERNEL } from '../kernels/qc-metrics.js';
-import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
+import { formatCount, formatCountOf } from '../../../utils/format-units.js';
+import { cellsWords, defineMethod, matrixWords, pythonLiteral } from './define-method.js';
 import { matrixCode } from './lines.js';
-import { MATRIX_OPTION, nonFiniteSentence } from './shared.js';
+import { ESTIMATED_RECORDED, MATRIX_OPTION, nonFiniteSentence } from './shared.js';
+import { PERCENT_TOPS, QC_FAMILIES } from '../kernels/facts/qc-metrics.js';
 
 /** A family's name in a sentence ("mitochondrial"), by scanpy's key. */
 const familyWords = family => GENE_FAMILIES[QC_FAMILY_KEYS[family]].label.toLowerCase();
@@ -23,6 +23,7 @@ const familyLine = (family, data, names) => `${data}.var[${pythonLiteral(family)
 
 export const QC_METRICS_METHOD = defineMethod({
   id: 'qc-metrics',
+  version: 2,
   family: 'prepare',
   scanpy: 'pp.calculate_qc_metrics',
   title: 'QC metrics',
@@ -82,8 +83,7 @@ export const QC_METRICS_METHOD = defineMethod({
       var_log1p_total_counts: 'log1p_total_counts',
     },
   },
-  kernel: QC_METRICS_KERNEL,
-  recorded: {},
+  recorded: ESTIMATED_RECORDED,
   summary: [
     { key: 'cells', label: 'Cells', type: 'integer' },
     { key: 'genes', label: 'Genes', type: 'integer' },
@@ -117,9 +117,9 @@ export const QC_METRICS_METHOD = defineMethod({
   describe: () => 'Computed QC metrics',
   sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     // The median is one cell's total (`cellValue`): said where the outcome holds it.
-    const median = typeof outcome?.median_total === 'number' ? `, median ${formatSignificant(outcome.median_total, 4)} counts` : '';
+    const median = typeof outcome?.median_total === 'number' ? `, median ${formatCount(Math.round(outcome.median_total))} counts` : '';
     const made = typeof outcome?.cells === 'number' ? `: ${formatCountOf(outcome.cells, 'cell')}${median}` : '';
-    return `Computed QC metrics${cellsWords(params.cells, quote)}${made}`;
+    return `Computed QC metrics${matrixWords(params.matrix, quote)}${cellsWords(params.cells, quote)}${made}`;
   },
   code: (params, read = {}) => {
     const { before, data, layer } = matrixCode(params, read);
@@ -132,7 +132,7 @@ export const QC_METRICS_METHOD = defineMethod({
     { text: 'Heumos, L. et al. Best practices for single-cell analysis across modalities. Nat. Rev. Genet. 24, 550-572 (2023).', doi: '10.1038/s41576-023-00586-w' },
   ],
   differsFromReference: [
-    'The gene families are Cellucid\'s patterns of the gene names (human and mouse; a ribosomal gene has a digit after RPS or RPL), not var columns a person writes first.',
+    'The gene families are Cellucid\'s patterns of the gene names (human and mouse; a ribosomal gene is any name that starts with RPS or RPL, as scanpy\'s tutorial and Seurat count them), not var columns a person writes first.',
     'A number of top genes above the genes is computed (100%), where scanpy raises.',
     'n_genes_by_counts and n_cells_by_counts are int32 and total_counts float32 on every matrix, where scanpy follows the matrix\'s type.',
     'A value of the matrix that is not a number is left out of every sum and counted, where scanpy\'s sums become not a number.',

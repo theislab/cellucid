@@ -7,7 +7,7 @@
  * them, chosen in its row's editor; one wider than three columns in as many
  * selections as wanted) -- and the user turns any number on, of any mix of 1D, 2D and 3D, and makes one per
  * dimension the default. Views then show any representation that is on (see
- * the Compare views picker). Choices are staged until Apply, so editing
+ * the line **Map**). Choices are staged until Apply, so editing
  * columns does not load an array once per axis; turning a representation on
  * loads nothing until a view shows it. Apply dispatches the action
  * `mapping.set` naming the groups it changes (`DataState.applyDataMapping`,
@@ -37,7 +37,7 @@ import {
   validateEmbeddingColumns,
 } from '../../../data/data-mapping.js';
 import { EmbeddingLoadError, MappingLoadError, obsmWidth } from '../../../data/data-mapping-candidates.js';
-import { LOG1P_AS_STORED, describeLog1pRefuted, log1pChoiceOf, withLog1pChoice } from '../../../data/dataset-mapping.js';
+import { describeLikeCounts, describeLog1pAssumed, describeLog1pRefuted, describeLog1pShown, log1pChoiceOf, log1pWordOf } from '../../../data/dataset-mapping.js';
 import { formatBytes, formatCountOf, formatRemaining } from '../../../utils/format-units.js';
 import { revealInSidebar } from './sidebar-controls.js';
 import { expandSessionSection } from './session-sections.js';
@@ -60,7 +60,9 @@ import {
 } from './data-mapping/groups.js';
 import { buildExpressionValuesSection } from './data-mapping/expression-values.js';
 import { dispatchFromControl } from '../../actions/control-dispatch.js';
-import { transformWords } from '../../../data/expression-transform.js';
+import { PROTEIN_VALUES } from '../../../data/expression-transform.js';
+import { PROTEIN_WORDS, refusedTotalsWords, transformShortWords, transformWords } from '../../../data/expression-words.js';
+import { countsAntibodies } from '../../../data/modality-roles.js';
 import { sameJson } from '../../utils/same-json.js';
 import { PLACES, placePath } from '../../../words/place-names.js';
 import { getActions } from '../../actions/index.js';
@@ -77,6 +79,7 @@ const RAW_REASON_TEXT = Object.freeze({
 const REQUIRED_STATE_METHODS = Object.freeze([
   'cellTotalsPlan',
   'expressionTransformCost',
+  'proteinValuesOffer',
   'expressionTransformOffer',
   'mappingTotalsCost',
   'getExpressionTransform',
@@ -93,15 +96,24 @@ const REQUIRED_STATE_METHODS = Object.freeze([
   'getHighlyVariableChoices',
   'getExpressionReason',
   'getGuessedMappingGroups',
-  'getLog1pRefuted',
+  'getLog1pChoices',
+  'getLog1pOfValues',
+  'getLog1pSaid',
   'getMappingCandidates',
   'getMappingGroupChoices',
   'getRepresentationChoices',
   'getVectorBindingChoices',
+  'log1pReadings',
+  'log1pSaidWith',
   'previewRepresentationMoves',
+  'shownTransformFor',
+  'withLog1pSaid',
   'on',
 ]);
 
+
+/** What the genes line says of a log1p the file does not record as read, where there is none. */
+const NO_LOG1P_HINTS = Object.freeze({ refuted: { text: '', detail: '' }, guessed: { text: '', detail: '' }, likeCounts: { text: '', detail: '' } });
 
 function cloneRef(ref) {
   return { key: ref.key, columns: ref.columns === null ? null : [...ref.columns] };
@@ -175,12 +187,10 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
   let notifiedMapping = null;
   let guessNotificationId = null;
   let loadError = null;
-  // The other groups' staged values, by group name (data-mapping/groups.js),
-  // and the load-time refusal each one last met.
+  // The other groups' staged values, by group name (data-mapping/groups.js), of `log1p` what is to be said of the
+  // matrices' values (`DataState.log1pSaidWith`); and the load-time refusal each one last met.
   const stagedGroups = new Map();
   const groupErrors = new Map();
-  // Genes the last gene-list change dropped from a view's coloring.
-  let droppedGenes = [];
   // How many datasets were published here (`datasetPublished`).
   let publications = 0;
 
@@ -197,6 +207,11 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
    * }}
    */
   let staged = null;
+  // The mapping the checklist and the groups' choices were staged from: a
+  // render that meets another (the next dataset's, read before it is
+  // published here) stages from it, never previews the last one's choices
+  // over it.
+  let stagedFor = null;
   // The rows staged last, kept while the checklist is restaged from a new
   // mapping (after Apply or Revert), so a representation that is listed
   // again keeps its row -- its DOM node and whether its editor is open.
@@ -215,7 +230,7 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
   const vectorNode = buildVectorSection(ownerDocument);
   // Expression values: a change made at once, right after Genes (the values
   // its matrix is shown in), never staged with Apply.
-  const expressionNode = buildExpressionValuesSection({ onChange: change => void onExpressionChange(change) });
+  const expressionNode = buildExpressionValuesSection({ onChange: change => void onExpressionChange(change), onOpen: () => renderExpression() });
   let expressionBusy = false;
   let expressionStatus = null;
   // What summing every gene would read, priced for one loader at a time.
@@ -304,7 +319,7 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
    * staged default whose row is gone is the mapping's again.
    */
   function restageChoices(mapping) {
-    if (staged === null) return;
+    if (staged === null || stagedFor !== mapping) return;
     const edited = staged;
     previousRows = edited.rows;
     const fresh = stageFromMapping(mapping);
@@ -348,11 +363,24 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
   }
 
   function nextMapping(mapping) {
-    return {
-      ...mapping,
-      embeddings: { enabled: enabledRefs(), defaults: staged.defaults },
-      ...Object.fromEntries(stagedGroups),
-    };
+    const groups = Object.fromEntries([...stagedGroups].filter(([group]) => group !== 'log1p'));
+    return state.withLog1pSaid({ ...mapping, embeddings: { enabled: enabledRefs(), defaults: staged.defaults }, ...groups }, stagedWords()).mapping;
+  }
+
+  /** What is staged to be said of the matrices' values, by matrix. */
+  function stagedWords() {
+    return stagedGroups.get('log1p') ?? {};
+  }
+
+  /** Whether what is staged reads a matrix's values otherwise than now, not only says of them how they are read already. */
+  function readsValuesOtherwise(mapping) {
+    const modality = shownGroupValue(mapping, 'modality') ?? null;
+    return !sameJson(state.log1pReadings(shownWords(mapping), modality), state.log1pReadings(state.getLog1pSaid(), modality));
+  }
+
+  /** What is said of the matrices of the modality shown, with what is staged. */
+  function shownWords(mapping) {
+    return state.log1pSaidWith(stagedWords(), shownGroupValue(mapping, 'modality') ?? null);
   }
 
   /** The value one group shows: its staged choice, else the mapping's. */
@@ -389,17 +417,17 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
         if (group === 'highlyVariable') {
           choices = state.getHighlyVariableChoices(expression);
         }
-        // The transform shown is the one of the expression matrix shown;
-        // without a matrix there is none to choose.
+        // The values shown are the ones of the expression matrix shown;
+        // without a matrix there are none to speak of.
         if (group === 'log1p' && expression === null) continue;
-        const value = group === 'log1p'
-          ? log1pChoiceOf(shownGroupValue(mapping, 'log1p'), expression)
-          : shownGroupValue(mapping, group);
-        // The header names what differs from a plain file: a transform and
-        // a highly variable column only when there is one.
-        const quiet = (group === 'highlyVariable' && value === null)
-          || (group === 'log1p' && value === LOG1P_AS_STORED);
-        if (!quiet) summary.push(choiceLabel(choices, value));
+        if (group === 'log1p') choices = state.getLog1pChoices(expression);
+        const value = group === 'log1p' ? log1pChoiceOf(shownWords(mapping)[expression]) : shownGroupValue(mapping, group);
+        // The header names what differs from a plain file: a log1p, whoever
+        // says it, a highly variable column only when there is one, the gene
+        // names when they are a column's.
+        const read = group === 'log1p' ? nextMapping(mapping).log1p[expression] ?? null : value;
+        const quiet = ((group === 'highlyVariable' || group === 'log1p') && read === null) || (group === 'geneNames' && value === 'index');
+        if (!quiet) summary.push(choiceLabel(choices, group === 'log1p' ? log1pChoiceOf(read) : value));
         fields.set(group, {
           options: choices.map(choice => ({
             value: encodeChoice(choice.value),
@@ -414,9 +442,9 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
         });
       }
       const genes = fields.size > 0 && section.id === 'genes';
-      const refuted = genes ? log1pRefutedHint(mapping) : { text: '', detail: '' };
-      const hint = genes ? [refuted.text, genesHint(mapping)].filter(Boolean).join(' ') : '';
-      renderGroupSection(groupNodes.get(section.id), { summary: summary.join(' · '), fields, hint, hintDetail: refuted.detail });
+      const values = genes ? log1pHints(mapping) : NO_LOG1P_HINTS;
+      const hint = genes ? [values.refuted.text, values.likeCounts.text, genesHint(mapping, values.guessed.text)].filter(Boolean).join(' ') : '';
+      renderGroupSection(groupNodes.get(section.id), { summary: summary.join(' · '), fields, hint, hintDetail: [values.refuted.detail, values.likeCounts.detail, values.guessed.detail].filter(Boolean).join(' ') });
     }
     // The vector fields of every embedding the panel shows, staged or not.
     const groups = state.getVectorBindingChoices(nextMapping(mapping));
@@ -434,21 +462,30 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
   }
 
   /**
-   * The matrices read as stored although the file records `uns['log1p']`,
-   * their values refuting it (`getLog1pRefuted`): a short clause for the
-   * genes line and why, behind it. Nothing while Values is being changed.
+   * What was decided of the matrices' log1p otherwise than the file records
+   * (`getLog1pOfValues`): those read as stored although it records one
+   * (`refuted`), and the matrix in use, the one Values speaks of, read as
+   * log1p although it records none (`guessed`: its values show it, or
+   * nothing says otherwise) or taken for counts by values a log1p could have
+   * too (`likeCounts`); for each a few words for the genes line and why,
+   * behind it. Nothing while Values is being changed.
    */
-  function log1pRefutedHint(mapping) {
-    if (changedGroups(mapping).length > 0) return { text: '', detail: '' };
-    return describeLog1pRefuted(state.getLog1pRefuted());
+  function log1pHints(mapping) {
+    if (changedGroups(mapping).length > 0) return NO_LOG1P_HINTS;
+    const { refuted, shown, assumed, likeCounts } = state.getLog1pOfValues();
+    const guessed = assumed.includes(mapping.expression)
+      ? describeLog1pAssumed([mapping.expression])
+      : describeLog1pShown(shown.filter(({ matrix }) => matrix === mapping.expression));
+    return { refuted: describeLog1pRefuted(refuted), guessed, likeCounts: describeLikeCounts(likeCounts.includes(mapping.expression), mapping.expression) };
   }
 
   /**
    * The one line under the genes: why the expression matrix is raw (when
    * the default chose it over X), what was guessed, and what making the
-   * names in use unique changed.
+   * names in use unique changed. `log1pGuessed`: how the log1p was guessed,
+   * where the file does not record it.
    */
-  function genesHint(mapping) {
+  function genesHint(mapping, log1pGuessed) {
     const pending = changedGroups(mapping).some(group => group === 'geneNames' || group === 'expression' || group === 'modality');
     const set = pending ? null : namesInUse();
     const note = set === null
@@ -463,7 +500,7 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
     // records, uns['log1p'] and var['highly_variable']), then the names note.
     const guessed = [
       guessedGroups.includes('expression') ? 'expression (no X)' : null,
-      guessedGroups.includes('log1p') ? 'log1p values' : null,
+      guessedGroups.includes('log1p') && Object.hasOwn(mapping.log1p, mapping.expression ?? '') ? `log1p ${log1pGuessed === '' ? 'values' : `(${log1pGuessed})`}` : null,
       guessedGroups.includes('highlyVariable') ? 'highly variable genes' : null,
     ].filter(Boolean);
     const guess = guessed.length === 0 ? '' : `Guessed: ${guessed.join(', ')}.`;
@@ -478,9 +515,9 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
 
   /** The groups whose staged value differs from the mapping's. */
   function changedGroups(mapping) {
-    return SECTION_GROUPS.filter(
-      group => stagedGroups.has(group) && !sameJson(stagedGroups.get(group), mapping[group])
-    );
+    return SECTION_GROUPS.filter(group => stagedGroups.has(group) && (group === 'log1p'
+      ? !sameJson(shownWords(mapping), state.getLog1pSaid())
+      : !sameJson(stagedGroups.get(group), mapping[group])));
   }
 
   /**
@@ -494,15 +531,6 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
   function setStatus(said, tone = 'muted') {
     panel.status.set(said.map(([, words]) => words).join(' '), tone);
     panel.status.root.dataset.reason = said.map(([reason]) => reason).join(' ');
-  }
-
-  /** The status after Apply, naming any gene a view lost. */
-  function describeApplied(dropped) {
-    if (dropped.length === 0) return ['applied', 'Applied.'];
-    const names = dropped.slice(0, 3).map(name => `'${name}'`).join(', ')
-      + (dropped.length > 3 ? ` and ${dropped.length - 3} more` : '');
-    return ['applied-genes-dropped', `Applied. ${names} ${dropped.length === 1 ? 'is' : 'are'} not on the new gene list; `
-      + `${dropped.length === 1 ? 'its' : 'their'} coloring was removed.`];
   }
 
   /**
@@ -534,9 +562,13 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
   function describeGroupConsequences(next, groupsChanged) {
     const parts = [];
     if (groupsChanged.includes('expression') || groupsChanged.includes('geneNames') || groupsChanged.includes('modality')) {
-      parts.push(['genes-kept', 'Apply keeps each colored gene it finds and closes analysis windows.']);
-    } else if (groupsChanged.includes('log1p') || groupsChanged.includes('highlyVariable')) {
-      parts.push(['analyses-closed', 'Apply closes analysis windows, which read these.']);
+      parts.push(['genes-kept', 'Apply keeps each colored gene it finds and clears the analyses\' results.']);
+    } else if (!sameJson(state.shownTransformFor(next), state.shownTransformFor(state.getDataMapping()))) {
+      parts.push(['values-change', 'Apply shows the genes in other values and clears the analyses\' results.']);
+    } else if (groupsChanged.includes('highlyVariable') || (groupsChanged.includes('log1p') && readsValuesOtherwise(state.getDataMapping()))) {
+      parts.push(['results-out-of-date', 'Apply puts results that read these out of date.']);
+    } else if (groupsChanged.includes('log1p')) {
+      parts.push(['values-said', 'Apply says how the values are read already: no result changes.']);
     }
     if (groupsChanged.includes('knn')) {
       parts.push(next.knn === null
@@ -637,17 +669,18 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
     return null;
   }
 
+  /**
+   * The Embeddings line, one line at the sidebar's narrowest: how many are
+   * on and which dimensions have a default ("5 on · defaults 3D, 2D, 1D");
+   * which embedding is each default is its row's Default mark in the
+   * checklist below, where every name already stands.
+   */
   function describeCurrent(mapping) {
-    const dimensionManager = state.getDimensionManager();
     const count = mapping.embeddings.enabled.length;
-    const defaults = [...DIMENSION_SLOTS].reverse()
+    const slots = [...DIMENSION_SLOTS].reverse()
       .filter(slot => mapping.embeddings.defaults[slot] !== null)
-      .map(slot => {
-        const ref = mapping.embeddings.defaults[slot];
-        const layout = dimensionManager.getLayout(dimensionManager.resolveRepresentation(ref));
-        return `${state.representationNameOf(layout)} ${slot.toUpperCase()}`;
-      });
-    const parts = [`${count} on`, ...defaults];
+      .map(slot => slot.toUpperCase());
+    const parts = [`${count} on`, ...(slots.length === 0 ? [] : [`defaults ${slots.join(', ')}`])];
     // The embeddings' own guesses; the other groups say theirs in their sections.
     if (state.getGuessedMappingGroups().some(group => group.startsWith('embeddings.'))) parts.push('guessed');
     return parts.join(' · ');
@@ -673,14 +706,21 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
     return parts.join(' · ');
   }
 
+  /** The columns named like the cells' totals that are not them, as a sentence after the source's; empty for none. */
+  const notTotals = ({ refused }) => (refused.length === 0 ? '' : ` ${refusedTotalsWords(refused)}.`);
+
   /**
    * Where each cell's total comes from, as the section's line says it in
    * one line (the sidebar's narrowest width): an obs column, or every gene
    * summed (what that reads, priced at the link once per loader,
-   * `expressionTransformCost`); what the totals cover is its detail.
+   * `expressionTransformCost`, which first asks the file whether a column
+   * only named like a total is one: some megabytes read, so not before the
+   * section is open); what the totals cover, and which column so named is
+   * not them, is its detail.
    */
   function expressionSource() {
     const plan = state.cellTotalsPlan();
+    if (countsAntibodies(state.getDataMapping()?.modality ?? null)) return { text: '', detail: '' };
     if (plan.field !== null) {
       return {
         text: `Totals: obs['${plan.field}']`,
@@ -688,12 +728,13 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
           ? 'The file sums the genes it stores: a gene panel\'s totals, not the whole transcriptome.'
           : plan.over === 'all genes' ? 'The file records each cell\'s total over every gene, before any was left out.'
             : plan.over === 'source panel' ? 'The file records each cell\'s total over its source\'s gene panel: more genes than it stores, not the whole transcriptome.'
-              : 'A column named like a cell\'s total count.',
+              : ['A column named like a cell\'s total count, and no less than the genes of any cell looked at.', notTotals(plan)].join(''),
       };
     }
+    if (plan.unasked !== null && !expressionNode.isOpen()) return { text: 'Totals: …', detail: '' };
     const loader = state.varFieldLoader ?? null;
     if (expressionCost.loader !== loader) {
-      expressionCost = { loader, text: `Totals: summed (${formatCountOf(plan.genes, 'gene')})`, detail: '' };
+      expressionCost = { loader, text: plan.unasked === null ? `Totals: summed (${formatCountOf(plan.genes, 'gene')})` : 'Totals: …', detail: '' };
       void state.expressionTransformCost({ normalize: true, log1p: false }).then(cost => {
         if (destroyed || expressionCost.loader !== loader) return;
         const reads = cost === null ? 'read already' : [
@@ -704,12 +745,24 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
         expressionCost = {
           loader,
           text: `Totals: summed${reads === '' ? '' : ` (${reads})`}`,
-          detail: 'No obs column holds each cell\'s total count: switching normalization on reads every gene once and sums it per cell. prepare() writes obs[\'total_counts\'] so this is free.',
+          detail: `No obs column holds each cell's total count: switching normalization on reads every gene once and sums it per cell. prepare() writes obs['total_counts'] so this is free.${notTotals(state.cellTotalsPlan())}`,
         };
         renderExpression();
-      }, () => {});
+      }, error => {
+        if (destroyed || expressionCost.loader !== loader || state.cellTotalsPlan().unasked === null) return;
+        expressionCost = { loader, text: 'Totals: not known', detail: `Whether an obs column holds each cell's total count could not be read: ${error?.message ?? String(error)}` };
+        renderExpression();
+      });
     }
     return { text: expressionCost.text, detail: expressionCost.detail };
+  }
+
+  /** The section's header: the values of what is mapped, and those of the proteins beside it once they are not their counts. */
+  function expressionSummary(mapping, proteins) {
+    const shown = state.getShownExpressionTransform();
+    const value = proteins.now;
+    if (proteins.modality === null || value === PROTEIN_VALUES[0] || countsAntibodies(mapping.modality ?? null)) return transformWords(shown);
+    return `${transformShortWords(shown)} · proteins ${PROTEIN_WORDS[value]}`;
   }
 
   /** The Expression values section, from the state. */
@@ -722,9 +775,12 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
     }
     const offer = state.expressionTransformOffer();
     const source = offer.offered ? expressionSource() : { text: '', detail: '' };
+    const proteins = state.proteinValuesOffer();
     expressionNode.render({
       shown: true,
-      summary: transformWords(state.getShownExpressionTransform()),
+      genes: !countsAntibodies(mapping.modality ?? null),
+      proteins: proteins.modality === null ? null : proteins,
+      summary: expressionSummary(mapping, proteins),
       asked: state.getExpressionTransform(),
       medianCells: state.medianCellsNow(),
       offered: offer.offered,
@@ -741,15 +797,14 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
     if (expressionBusy) return;
     expressionBusy = true;
     expressionStatus = {
-      text: change.target === 'median' ? 'Taking the median of the cells\' totals…' : change.normalize === true ? 'Reading each cell\'s total…' : 'Showing the genes again…',
+      text: change.target === 'median' ? 'Taking the median of the cells\' totals…' : change.normalize === true ? 'Reading each cell\'s total…' : change.proteins === 'clr' ? 'Reading every protein…' : change.proteins !== undefined ? 'Showing the proteins again…' : 'Showing the genes again…',
       tone: 'muted',
     };
     renderExpression();
     try {
-      const done = await dispatchFromControl('expression.transform.set', change, { failure: 'Could not change the expression values', category: 'data' });
-      const dropped = done?.outcome?.dropped ?? null;
-      expressionStatus = done === null ? null : dropped === null ? null : { text: `Color ranges and filters of ${dropped} dropped: they were in the other units.`, tone: 'muted' };
+      await dispatchFromControl('expression.transform.set', change, { failure: 'Could not change the expression values', category: 'data' });
     } finally {
+      expressionStatus = null;
       expressionBusy = false;
       renderExpression();
     }
@@ -774,6 +829,11 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
       for (const node of [...groupNodes.values(), vectorNode]) node.root.hidden = true;
       return;
     }
+    if (stagedFor !== mapping && !busy) {
+      unstage();
+      stagedGroups.clear();
+    }
+    stagedFor = mapping;
     stagedRows(mapping);
     writeText(panel.description, describeCurrent(mapping));
     onSummary(describeSection(mapping));
@@ -814,6 +874,7 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
         guessed: isDefault && slot !== null && guessed.has(`embeddings.${slot}`)
           && sameRef(mapping.embeddings.defaults[slot], row.ref),
         open: configurable && row.open,
+        tissue: configurable && state.getTissueArray(row.ref.key)?.tissue === true,
         widthNote: row.wide && row.width !== null && !row.enabled
           ? `${formatCountOf(row.width, 'column')}`
           : null,
@@ -926,6 +987,10 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
     if (busy || staged === null) return;
     const row = rowAt(target);
     if (row === null) return;
+    if (target instanceof HTMLInputElement && target.classList.contains('data-mapping-tissue')) {
+      void dispatchFromControl('view.tissue.set', { key: row.ref.key, tissue: target.checked }, { failure: 'Could not change how the array is shown', category: 'data' }).then(render);
+      return;
+    }
     loadError = null;
     if (target instanceof HTMLInputElement && target.classList.contains('data-mapping-enable')) {
       row.enabled = target.checked;
@@ -1008,19 +1073,16 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
     if (!SECTION_GROUPS.includes(group)) return;
     groupErrors.delete(group);
     if (group === 'log1p') {
-      // The menu sets the transform of the expression matrix shown only.
-      stagedGroups.set('log1p', withLog1pChoice(
-        shownGroupValue(mapping, 'log1p'),
-        shownGroupValue(mapping, 'expression'),
-        target.value
-      ));
+      // The menu speaks of the expression matrix shown only.
+      stagedGroups.set('log1p', { ...stagedWords(), [shownGroupValue(mapping, 'expression')]: log1pWordOf(target.value) });
       render();
       return;
     }
     const value = decodeChoice(target.value);
     if (group === 'modality' && value === mapping.modality) {
       // Back to the mapping's modality: back to its own matrix and columns.
-      for (const key of ['modality', 'expression', 'geneNames', 'log1p', 'highlyVariable']) stagedGroups.set(key, mapping[key]);
+      for (const key of ['modality', 'expression', 'geneNames', 'highlyVariable']) stagedGroups.set(key, mapping[key]);
+      stagedGroups.delete('log1p');
       render();
       return;
     }
@@ -1029,9 +1091,11 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
       // the rule `mapping.set` applies too (`followMappingChanges`).
       const shown = nextMapping(mapping);
       const followed = state.followMappingChanges(shown, { [group]: value });
-      for (const key of [group, 'expression', 'geneNames', 'log1p', 'highlyVariable']) {
+      for (const key of [group, 'expression', 'geneNames', 'highlyVariable']) {
         if (key === group || !sameJson(followed[key], shown[key])) stagedGroups.set(key, followed[key]);
       }
+      // What was to be said was of the other modality's matrices.
+      if (group === 'modality') stagedGroups.delete('log1p');
       render();
       return;
     }
@@ -1049,18 +1113,18 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
     // The open cells grown or cut in place are the same dataset.
     const publication = publications;
     const superseded = () => destroyed || publications !== publication;
-    droppedGenes = [];
     busy = true;
     setStatus([['loading', 'Loading…']], 'muted');
     render();
     try {
-      await getActions().dispatch('mapping.set', mappingParamsOf(mapping, next));
+      await getActions().dispatch('mapping.set', mappingParamsOf(mapping, next, changedGroups(mapping).includes('log1p') ? stagedWords() : {}));
       if (superseded()) return;
       unstage();
       stagedGroups.clear();
       groupErrors.clear();
       loadError = null;
-      setStatus([describeApplied(droppedGenes)], 'success');
+      // What the change removed (a filter in other units, a coloring by a gene that is gone) is said by the state, whoever asked.
+      setStatus([['applied', 'Applied.']], 'success');
     } catch (error) {
       if (superseded()) return;
       loadError = error instanceof Error ? error.message : String(error);
@@ -1209,9 +1273,6 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
   for (const node of [...groupNodes.values(), vectorNode]) {
     node.root.addEventListener('change', onGroupsChange, { signal: lifecycle.signal });
   }
-  const unsubscribeVarAxis = state.on('var-axis:changed', ({ dropped }) => {
-    droppedGenes = [...dropped];
-  });
   const unsubscribeMapping = state.on('mapping:changed', onMappingChanged);
   // The arrays offered changed: a computed one joined or left, or a choice
   // found unusable when it was read (a latent space with a NaN) is offered
@@ -1227,6 +1288,8 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
   const unsubscribeGenesListed = state.on('genes:listed', () => render());
   // The expression values changed (here, by an agent, a session or a step).
   const unsubscribeExpression = state.on('expression:changed', () => renderExpression());
+  // An array was marked as a tissue, or no longer.
+  const unsubscribeTissue = state.on('tissue:changed', () => render());
 
   datasetPublished();
 
@@ -1241,8 +1304,8 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
       unsubscribeMapping();
       unsubscribeGenesListed();
       unsubscribeExpression();
+      unsubscribeTissue();
       unsubscribeChoices();
-      unsubscribeVarAxis();
       root.replaceChildren();
     },
   };

@@ -119,16 +119,29 @@ export async function directoryFor(identity) {
 }
 
 /**
+ * @typedef {Object} DatasetSaid - What the reader says of a dataset besides its file, to whatever keeps something
+ *   of it (`keptAbout`)
+ * @property {string|null} [title] - The name it is opened or listed under (a catalog's name for one of its datasets)
+ * @property {boolean} [listing] - It is only read to list it in a catalog's picker
+ * @property {string|null} [opensAs] - Listed: the digest of the address an opening of it is filed under (`fileFields`
+ *   `address`), when that is another than the one the listing reads it at (its provider's)
+ */
+
+/**
  * What a kept directory is, for the person who manages what is kept: the
  * file's name (a file's or a folder's, else the last part of a link's path)
- * and its host (null for a file on this computer). Never a link: a signed
- * link's query (its credentials) and its path are not kept. Recorded in the
- * manifest as `about` by whoever keeps a directory.
+ * and its host (null for a file on this computer); the name the dataset was
+ * opened or listed under (`title`: a catalog's name for one of its
+ * datasets), when one was given; and `listing` when it was read only to list
+ * the dataset in a catalog's picker (its counts), not to open it, with what
+ * an opening of it is filed under (`opensAs`, `space.js` `placed`). Never a
+ * link: a signed link's query (its credentials) and its path are not kept.
+ * Recorded in the manifest as `about` by whoever keeps a directory.
  *
- * @param {{name?: string|null, url?: string|null}} [source]
- * @returns {{name: string|null, host: string|null}}
+ * @param {{name?: string|null, url?: string|null} & DatasetSaid} [source]
+ * @returns {{name: string|null, host: string|null, title?: string, listing?: true, opensAs?: string}}
  */
-export function keptAbout({ name = null, url = null } = {}) {
+export function keptAbout({ name = null, url = null, title = null, listing = false, opensAs = null } = {}) {
   // A name that is itself a link says only what a link does.
   const nameIsLink = typeof name === 'string' && /^[a-z][a-z0-9+.-]*:\/\//i.test(name);
   let host = null;
@@ -147,7 +160,13 @@ export function keptAbout({ name = null, url = null } = {}) {
   } catch {
     // Not a link: a file on this computer.
   }
-  return { name: typeof name === 'string' && name !== '' && !nameIsLink ? name : last, host };
+  return {
+    name: typeof name === 'string' && name !== '' && !nameIsLink ? name : last,
+    host,
+    ...(typeof title === 'string' && title !== '' ? { title } : {}),
+    ...(listing === true ? { listing: true } : {}),
+    ...(listing === true && typeof opensAs === 'string' ? { opensAs } : {}),
+  };
 }
 
 /**

@@ -148,9 +148,6 @@ test('highlight animation frames bind only the preconfigured per-view VAO', () =
         }],
       ]),
       gl,
-      highlightColor: [0.4, 0.85, 1],
-      highlightHaloShape: 0,
-      highlightHaloStrength: 0.7,
       highlightRingStyle: 0,
       highlightRingWidth: 0.4,
       highlightScale: 1.8,
@@ -175,8 +172,6 @@ test('highlight animation frames bind only the preconfigured per-view VAO', () =
         fogNear: null,
         fogScale: null,
         glow: null,
-        haloShape: null,
-        haloStrength: null,
         halfDir: null,
         highlightColor: null,
         highlightScale: null,
@@ -219,4 +214,36 @@ test('highlight animation frames bind only the preconfigured per-view VAO', () =
     [vertexArray, null, vertexArray, null]
   );
   assert.deepEqual(depthMasks, [false, true, false, true]);
+});
+
+test('a highlight is drawn as large as its cell: at the read cells\' size, and a cell not read at its own', () => {
+  const sizes = {};
+  let layers = Object.freeze({ unread: 2 });
+  const uniformLocations = new Proxy({}, { get: (_target, name) => name });
+  const renderer = Object.assign(Object.create(HighlightRenderer.prototype), {
+    _viewBuffers: new Map([['live', { buffer: {}, pointCount: 2, drawCount: 2, vertexArray: {}, recordLayers: layers }]]),
+    gl: new Proxy({}, {
+      get: (_target, name) => (name === 'uniform1f' ? (location, value) => { sizes[location] = value; } : () => null),
+    }),
+    hpRenderer: {
+      getCurrentLODSizeMultiplier: () => 1.5,
+      getCurrentPointLayers: () => ({ layers, colors: new Uint8Array(8), colorStore: null, sizeMultiplier: 1.5, readSizeMultiplier: 4 }),
+      getFogFar: () => 100,
+      getFogNear: () => 1,
+    },
+    program: {},
+    startTime: 0,
+    uniformLocations,
+    _shaderFrame: { modelView: new Float32Array(16), halfDir: new Float32Array(3) },
+  });
+  const draw = () => renderer.draw({
+    dimensionLevel: 2, fogDensity: 0, fov: 45, lightDir: [0, 0, 1], lightingStrength: 0,
+    modelMatrix: new Float32Array(16), mvpMatrix: new Float32Array(16), projectionMatrix: new Float32Array(16),
+    viewMatrix: new Float32Array(16), pointSize: 2, sizeAttenuation: 0, viewId: 'live', viewportHeight: 100,
+  });
+  draw();
+  assert.deepEqual([sizes.pointSize, sizes.unreadPointSize], [8, 3]);
+  layers = Object.freeze({ unread: 0 });
+  draw();
+  assert.deepEqual([sizes.pointSize, sizes.unreadPointSize], [3, 3], 'every cell read: one size');
 });

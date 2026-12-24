@@ -16,6 +16,7 @@ import {
 import { benchmarkGenerationWorkerScript } from '../../../../../workers/scripts.js';
 import { startWorker } from '../../../../workers/worker-script.js';
 import { explainWorkerFailure, noteWorkerScript } from '../../../../workers/worker-failure.js';
+import { publishFinitePositions } from '../../../../data/position-layout.js';
 import { PieceReceiver } from '../../../../utils/large-arrays.js';
 import { cancelled, onAbort } from '../../../../utils/abort.js';
 import { fromWire } from '../../../../utils/error-wire.js';
@@ -119,6 +120,7 @@ export function generateSyntheticDataOffThread(options = {}) {
       }
       try {
         assertGenerationResponse(payload, request.count);
+        publishFinitePositions(payload.positions, payload.dimensionLevel, payload.bounds);
       } catch (error) {
         finish(reject, error);
         return;

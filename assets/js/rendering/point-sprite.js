@@ -11,11 +11,19 @@
  *
  * A sprite is `mix(u_pointSize, u_pointSize · pointScale / eyeDepth, a)`
  * pixels (a: the perspective size scaling), clamped to
- * `[POINT_SPRITE_MIN_PX, cap]`. `POINT_SPRITE_MAX_PX` (160 px) bounds the sprite of a cell near the
- * camera. It is the only fixed number; the GPU's own largest point
+ * `[POINT_SPRITE_MIN_PX, cap]`, in the pixels drawn into. The point size is
+ * counted in CSS pixels: the plain part is drawn at the canvas's pixel ratio
+ * (`u_pointPixelRatio`, drawn pixels per CSS pixel) and the perspective part
+ * follows the viewport's drawn height (`pointScaleFor`), so a cell is as wide
+ * on a 2× screen as on a 1× one. `POINT_SPRITE_MAX_PX` (160 CSS pixels) bounds the sprite of a cell near
+ * the camera; counted in CSS pixels, so the largest cells are as wide on a 2× screen as on a 1× one and a
+ * session looks the same on every screen. It is the only fixed number; the GPU's own largest point
  * (`ALIASED_POINT_SIZE_RANGE`) bounds it from above wherever that is smaller
  * (`pointSpriteCap`), never more: asking for a larger point than the driver
- * allows is undefined, not clamped. Every pass sets the cap it draws with as
+ * allows is undefined, not clamped. The GPU's largest point is a property of
+ * the context: a viewer reads it once per context (`gpuPointSizeMax`), and the
+ * cap follows the canvas's pixel ratio with no call to the GPU, so a frame
+ * that changes size waits for nothing. Every pass sets the cap it draws with as
  * `u_pointSizeMax`; a figure export raster `s` times the screen sets `s`
  * times the viewer's cap (bounded by its own GPU), so a capped cell fills the
  * same share of the figure as of the screen.
@@ -26,12 +34,14 @@
  * shrink returns; 28_decisions_rendering_layers.md).
  */
 
+import { ContractError } from '../utils/errors.js';
+
 /** The smallest sprite drawn, in the pixels drawn into. */
 export const POINT_SPRITE_MIN_PX = 0.5;
 
 /**
- * The largest sprite the viewer draws, in device pixels, where the GPU
- * allows it (`pointSpriteCap`).
+ * The largest sprite the viewer draws, in CSS pixels, where the GPU allows
+ * it (`pointSpriteCap`).
  */
 export const POINT_SPRITE_MAX_PX = 160;
 
@@ -49,6 +59,21 @@ export function pointScaleFor(viewportHeight, fov) {
 }
 
 /**
+ * A pass's pixel ratio (`u_pointPixelRatio`): drawn pixels per CSS pixel, finite
+ * and positive.
+ *
+ * @param {number} pixelRatio
+ * @param {string} owner - what names the value in the error
+ * @returns {number}
+ */
+export function requirePointPixelRatio(pixelRatio, owner) {
+  if (!(Number.isFinite(pixelRatio) && pixelRatio > 0)) {
+    throw new ContractError('point-pixel-ratio', `${owner} must be a positive pixel ratio (drawn pixels per CSS pixel); received ${String(pixelRatio)}.`);
+  }
+  return pixelRatio;
+}
+
+/**
  * The GPU's largest point (`ALIASED_POINT_SIZE_RANGE[1]`), or null when the
  * context does not say.
  *
@@ -62,15 +87,25 @@ export function gpuPointSizeMax(gl) {
 }
 
 /**
- * The cap a viewer on this GPU draws with: `POINT_SPRITE_MAX_PX`, or the
- * GPU's largest point where that is smaller.
+ * The cap a viewer on this GPU draws sprites with, in the pixels drawn into:
+ * `maxCssPx` CSS pixels (a cell's `POINT_SPRITE_MAX_PX` unless told) at
+ * `pixelRatio` drawn pixels per CSS pixel, or the GPU's largest point where
+ * that is smaller.
  *
- * @param {WebGL2RenderingContext} gl
+ * @param {number|null} gpuMax - the GPU's largest point (`gpuPointSizeMax`,
+ *   read once per context), or null when the context does not say
+ * @param {number} pixelRatio - drawn pixels per CSS pixel (the canvas's
+ *   backing store over its CSS size)
+ * @param {number} [maxCssPx] - the widest sprite, in CSS pixels
  * @returns {number}
  */
-export function pointSpriteCap(gl) {
-  const gpu = gpuPointSizeMax(gl);
-  return gpu === null ? POINT_SPRITE_MAX_PX : Math.min(POINT_SPRITE_MAX_PX, gpu);
+export function pointSpriteCap(gpuMax, pixelRatio, maxCssPx = POINT_SPRITE_MAX_PX) {
+  requirePointPixelRatio(pixelRatio, 'The point sprite cap\'s pixel ratio');
+  if (!(gpuMax === null || (Number.isFinite(gpuMax) && gpuMax > 0))) {
+    throw new ContractError('point-gpu-max', `The point sprite cap needs the GPU's largest point or null; received ${String(gpuMax)}.`);
+  }
+  const cap = maxCssPx * pixelRatio;
+  return gpuMax === null ? cap : Math.min(cap, gpuMax);
 }
 
 /**
@@ -78,27 +113,35 @@ export function pointSpriteCap(gl) {
  * (`pointSpriteSize` in `POINT_SPRITE_GLSL`).
  *
  * @param {number} eyeDepth - Distance in front of the camera (clip w)
- * @param {{pointSize: number, pointScale: number, sizeAttenuation: number, pointSizeMax: number}} sprite -
- *   `pointScale`: pixels per world unit of point size at unit depth
- *   (`writePointShaderFrame`)
+ * @param {{pointSize: number, pointScale: number, sizeAttenuation: number, pointSizeMax: number, pixelRatio: number}} sprite -
+ *   the uniforms: `pointSize` in CSS pixels, `pointScale` pixels per world
+ *   unit of point size at unit depth (`writePointShaderFrame`), `pixelRatio`
+ *   drawn pixels per CSS pixel
  * @returns {number}
  */
-export function pointSpriteSize(eyeDepth, { pointSize, pointScale, sizeAttenuation, pointSizeMax }) {
+export function pointSpriteSize(eyeDepth, { pointSize, pointScale, sizeAttenuation, pointSizeMax, pixelRatio }) {
   const perspective = (pointSize * pointScale) / Math.max(eyeDepth, 0.001);
   // GLSL's mix(a, b, t) = a (1 - t) + b t, written as GLSL defines it.
-  const mixed = pointSize * (1 - sizeAttenuation) + perspective * sizeAttenuation;
+  const mixed = pointSize * pixelRatio * (1 - sizeAttenuation) + perspective * sizeAttenuation;
   return Math.min(Math.max(mixed, POINT_SPRITE_MIN_PX), pointSizeMax);
 }
 
 /**
  * GLSL for every vertex shader that sizes a point sprite. Declares
- * `u_pointSize`, `u_pointSizeMax`, `u_sizeAttenuation` and `u_pointScale`;
+ * `u_pointSize`, `u_pointPixelRatio`, `u_pointSizeMax`, `u_sizeAttenuation` and
+ * `u_pointScale`; every pass sets each (an unset `u_pointPixelRatio` is 0 and
+ * draws the plain part at nothing);
  * splice it at global scope, after the precision statement.
- * `pointSpriteSize(eyeDepth)` is the sprite's diameter.
+ * `pointSpriteSize(eyeDepth)` is the sprite's diameter, and
+ * `pointSpriteSizeOf(pointSize, eyeDepth)` that of a point of another size.
  */
 export const POINT_SPRITE_GLSL = `
 // Point sprite sizing, shared by every point shader (rendering/point-sprite.js).
+// The point size: CSS pixels (times a figure export's raster scale).
 uniform float u_pointSize;
+// Drawn pixels per CSS pixel: the plain part of the sprite is
+// u_pointSize CSS pixels; the perspective part follows the drawn viewport.
+uniform float u_pointPixelRatio;
 // The largest sprite this pass draws, in the pixels it draws into: the
 // viewer's cap (rendering/point-sprite.js, bounded by the GPU), times a
 // figure export's raster scale.
@@ -108,9 +151,13 @@ uniform float u_sizeAttenuation;
 // viewportHeight / (2 tan(fov / 2)) * 0.01.
 uniform float u_pointScale;
 
+float pointSpriteSizeOf(float pointSize, float eyeDepth) {
+  float perspectiveSize = (pointSize * u_pointScale) / max(eyeDepth, 0.001);
+  return clamp(mix(pointSize * u_pointPixelRatio, perspectiveSize, u_sizeAttenuation), ${POINT_SPRITE_MIN_PX.toFixed(1)}, u_pointSizeMax);
+}
+
 float pointSpriteSize(float eyeDepth) {
-  float perspectiveSize = (u_pointSize * u_pointScale) / max(eyeDepth, 0.001);
-  return clamp(mix(u_pointSize, perspectiveSize, u_sizeAttenuation), ${POINT_SPRITE_MIN_PX.toFixed(1)}, u_pointSizeMax);
+  return pointSpriteSizeOf(u_pointSize, eyeDepth);
 }
 `;
 

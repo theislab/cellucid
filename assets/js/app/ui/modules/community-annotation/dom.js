@@ -52,6 +52,34 @@ export function el(tag, props = {}, children = []) {
   return node;
 }
 
+/**
+ * Whether a key press is Enter as "done": not with Shift, a new line, nor the
+ * one that takes a character an input method is composing.
+ *
+ * @param {KeyboardEvent} event
+ * @returns {boolean}
+ */
+export function isEnter(event) {
+  return event.key === 'Enter' && !event.shiftKey && !event.isComposing;
+}
+
+/**
+ * Enter in each of these one-line fields presses `button`, as in a form of
+ * the browser's own.
+ *
+ * @param {HTMLButtonElement} button
+ * @param {ReadonlyArray<HTMLInputElement>} fields
+ */
+export function pressOnEnter(button, fields) {
+  for (const field of fields) {
+    field.addEventListener('keydown', event => {
+      if (!isEnter(event)) return;
+      event.preventDefault();
+      button.click();
+    });
+  }
+}
+
 export function hasAtLeastUnicodeCodePoints(value, minimum) {
   let count = 0;
   for (const _codePoint of value) {
@@ -87,7 +115,7 @@ const STATUS_TONES = new Set(['ok', 'warn', 'danger']);
 export function createStatusIcon(name) {
   const d = STATUS_ICON_PATHS[name];
   if (typeof d !== 'string') {
-    throw new TypeError(`Unknown community annotation status icon "${name}"`);
+    throw Object.assign(new TypeError(`Unknown community annotation status icon "${name}"`), { code: 'annotation-status-icon' });
   }
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
@@ -114,7 +142,7 @@ export function createStatusIcon(name) {
  */
 export function setStatusTone(chip, tone) {
   if (!STATUS_TONES.has(tone)) {
-    throw new TypeError(`Unknown community annotation status tone "${tone}"`);
+    throw Object.assign(new TypeError(`Unknown community annotation status tone "${tone}"`), { code: 'annotation-status-tone' });
   }
   chip.dataset.tone = tone;
 }

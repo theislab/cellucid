@@ -24,6 +24,8 @@ export async function workersKeepFiles(page) {
   return page.evaluate(() => {
     const source = 'onmessage = async () => { try { await navigator.storage.getDirectory(); postMessage(true); } catch { postMessage(false); } };';
     const worker = new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })));
+    // Held by the page: Firefox may collect a worker that only its own handler refers to while it waits for storage.
+    window.__keptProbe = worker;
     return new Promise(resolve => {
       worker.onmessage = event => {
         worker.terminate();
@@ -84,11 +86,64 @@ export async function conversionPlace(page) {
  * keepers hold, waits for it first: the collection removes a directory it
  * finds half written that nobody holds.
  *
+ * And until what the start waited for the storage has come back
+ * (`utils/storage-wait.js`: one budget, a first visit's writes to a slow disk
+ * use most of it): a dataset opened next begins with the whole of it, so its
+ * results are kept in this browser, as a spec that reads what is kept asks,
+ * and not in memory, as where the storage gives no answer.
+ *
  * @param {import('@playwright/test').Page} page
  */
 export async function keptCollected(page) {
   await expect.poll(() => page.evaluate(async () => {
     const { keptCatalog } = await import('/assets/js/data/kept/catalog.js');
-    return (await keptCatalog().meta('reconciledAt')) !== null;
+    return keptCatalog().meta('reconciledAt').then(at => at !== null, error => {
+      // A storage that has not answered yet is asked again, as the page waits for it.
+      if (error?.code !== 'storage-silent') throw error;
+      return false;
+    });
+  }), { timeout: 60_000 }).toBe(true);
+  await expect.poll(() => page.evaluate(async () => {
+    const [{ storageWaitOf }, { ANSWER_WITHIN_MS }] = await Promise.all([import('/assets/js/utils/storage-wait.js'), import('/assets/js/utils/indexed-db-open.js')]);
+    return storageWaitOf().remaining() === ANSWER_WITHIN_MS;
   }), { timeout: 60_000 }).toBe(true);
 }
+
+/**
+ * From the next document on, the page's opens of its databases (`only` the
+ * one of that name) and its question which there are get no answer, as in a
+ * browser whose storage process hangs, until `databasesAnswer`. The app's
+ * workers ask as they always do.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {{only?: string|null}} [options]
+ */
+export async function silenceDatabases(page, { only = null } = {}) {
+  await page.addInitScript(silent => {
+    const { open, databases } = IDBFactory.prototype;
+    let answering = false;
+    const waiting = [];
+    window.__databasesAnswer = () => {
+      answering = true;
+      for (const ask of waiting.splice(0)) ask();
+    };
+    IDBFactory.prototype.open = function openInTime(name, version) {
+      if (answering || (silent !== null && name !== silent)) return open.call(this, name, version);
+      const request = {};
+      waiting.push(() => {
+        const asked = open.call(this, name, version);
+        for (const key of ['result', 'transaction', 'error']) Object.defineProperty(request, key, { get: () => asked[key] });
+        for (const type of ['onupgradeneeded', 'onsuccess', 'onerror', 'onblocked']) asked[type] = event => request[type]?.(event);
+      });
+      return request;
+    };
+    if (silent !== null) return;
+    IDBFactory.prototype.databases = async function databasesInTime() {
+      if (!answering) await new Promise(resolve => { waiting.push(resolve); });
+      return databases.call(this);
+    };
+  }, only);
+}
+
+/** Answer every open `silenceDatabases` held, and each one from now on. */
+export const databasesAnswer = page => page.evaluate(() => window.__databasesAnswer());

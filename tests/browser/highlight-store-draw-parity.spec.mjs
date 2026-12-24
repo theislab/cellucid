@@ -11,13 +11,15 @@
  * so the two draws submit the same rings in the same order and must give
  * identical pixels. The level is forced, the store has adopted its tree's
  * order before either capture, the pulse is pinned to one phase and every
- * frame is drawn whole.
+ * frame is drawn whole. While some cells are not read each ring takes its own
+ * cell's size, from the record's byte or from the view's colors on the GPU.
  */
 
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { loadSyntheticDataset } from './helpers/synthetic-dataset.mjs';
+import { UNREAD_ALPHA_BYTE } from '../../assets/js/rendering/alpha-visibility.js';
 
 const FIXTURE_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}` +
@@ -77,9 +79,9 @@ function compareDraws(page) {
 test('highlights drawn from the point store are the highlights drawn from records', async ({ page }) => {
   test.setTimeout(300_000);
   await loadAtlas(page);
-  for (const [label, every] of [['every cell', 1], ['every other cell', 2]]) {
+  for (const [label, every, readEvery] of [['every cell', 1, 1], ['every other cell', 2, 1], ['every other cell while two in three are not read', 2, 3]]) {
     await test.step(`highlights of ${label} drawn from the point store are the highlights drawn from records`, async () => {
-      await page.evaluate(({ pointCount, every, level }) => {
+      await page.evaluate(({ pointCount, every, readEvery, level, unread }) => {
         const viewer = window._cellucidViewer;
         // One highlight at a time: the one of the step before is removed.
         window._cellucidState.clearHighlightsOnAllPages();
@@ -87,15 +89,22 @@ test('highlights drawn from the point store are the highlights drawn from record
         viewer.setAdaptiveLOD(true);
         viewer.setFrustumCulling(false);
         viewer.setForceLOD(level);
-        viewer.setPulseLayerCaching(false);
+        viewer.setBaseLayerCaching(false);
         viewer.setHighlightAnimationTime(12.375);
         const cells = new Uint32Array(Math.ceil(pointCount / every));
         for (let i = 0; i < cells.length; i++) cells[i] = i * every;
         window._cellucidState.addHighlightDirect({ type: 'annotation', label: 'store', cellIndices: cells });
-      }, { pointCount: POINT_COUNT, every, level: LEVEL });
-      // The tree has landed and the store drawn in its order at the level.
+        const colors = viewer.getViewColors('live');
+        for (let i = 0; i < pointCount; i++) colors[i * 4 + 3] = i % readEvery === 0 ? 255 : unread;
+        viewer.updateColors(colors);
+      }, { pointCount: POINT_COUNT, every, readEvery, level: LEVEL, unread: UNREAD_ALPHA_BYTE });
+      // The tree has landed and the store is drawn in its order at the level,
+      // which is drawn by rank before that.
       await expect
-        .poll(() => page.evaluate(() => window._cellucidViewer.getCurrentLODLevel('live')), { timeout: 60_000 })
+        .poll(() => page.evaluate(() => {
+          const viewer = window._cellucidViewer;
+          return viewer.isPresentedGeometrySettled() ? viewer.getCurrentLODLevel('live') : 'a tree to come';
+        }), { timeout: 60_000 })
         .toBe(LEVEL);
       // Nothing but the pulse still changes the frame (fades, bakes, levels).
       await expect

@@ -44,7 +44,7 @@ label or choice is too wide for one line of the history's narrowest row carries 
 
 ## Page chrome: kept in sessions, outside the history
 
-The selection tool (Annotation, KNN drag, Proximity drag, Lasso: `#highlight-mode`) decides what
+The selection tool (Same category, Neighbors, Within radius, Lasso, Box: `#highlight-mode`) decides what
 the next drag on the canvas does, so a session reopened in another tool would do something the
 person did not ask for. It is **page chrome kept outside the history**: no setting, no
 domain, never a step, never moved by undo or a jump, yet kept by a save and the autosave. A group
@@ -97,14 +97,38 @@ applies them in the same call. The returned function
 restores selects before checkboxes (the choice, then the switch that shows it): `Show overlay`
 switched on before `Vector field` holds its choice would show the field the page had.
 
-A slider marked `data-session-preference` saves a **preference its owner keeps**, not the value it
-shows. `#connectivity-limit` (Max edges) is the one in the interface today: its range follows the
-visible edges of the graph, which is read only when edges are switched on. The owner writes the
-preference into the attribute whenever it changes (`setUserEdgeLimit` in `ui/modules/connectivity-controls.js`); capture saves
-the attribute; validation checks the record in full (a positive whole number a person can choose);
-restore writes the attribute and dispatches `session-preference`, and the owner shows what the
-graph allows of it once the graph is read. An owner that does not take the preference fails the
-restore, as for every other control.
+A control marked `data-session-preference` saves a **preference its owner keeps**, not the value
+it shows. The owner writes the preference into the attribute whenever it changes; capture saves the
+attribute; validation checks the record in full, whatever the control shows now; restore (and
+`setting.set`) writes the attribute and dispatches `session-preference`, and the owner shows what
+the preference means now. An owner that does not take the preference fails the restore, as for
+every other control. Six are in the interface today:
+
+- `#connectivity-limit` (Max edges), a slider: its range follows the visible edges of the graph,
+  which is read only when edges are switched on. Its preference is a positive whole number a person
+  can choose (`setUserEdgeLimit` in `ui/modules/connectivity-controls.js`), shown within the graph
+  once it is read.
+- `#background-select` (Background), a select: its preference is the background the person chose,
+  or, while none is chosen, the word its `data-session-preference-unchosen` names (`theme`, read as
+  its `-unchosen-label`, "Automatic"), when the owner shows the theme's own background
+  (`ui/modules/render-controls.js`). So a theme change, which moves that background, changes no
+  setting and is a step of the layout alone. `settings.list` offers the word first among the
+  choices, and a history step names it by its label.
+- `#lighting-strength` (3D lighting) and `#fog-density` (Atmospheric fog), sliders: the preference is
+  the position the person chose, for every view, or, while none is chosen, its word (`dimension`,
+  "Automatic"), when each view is drawn as its dimension opens (`rendering/opening-depth-cues.js`:
+  neither in 1-D and 2-D, both in 3-D) and the slider shows the value of the view worked in. So a switch of dimension changes no setting and is
+  the one step it is. `settings.list` gives the word as the one option beside the slider's range.
+- `#point-size` (Point size), a slider: the position the person chose, or `automatic`, when the size
+  is the true size of the file's spots while a view shows their tissue, else the one the open cells'
+  count wants (`render-controls.js`).
+- `#hp-lod-enabled` and `#hp-frustum-culling`, switches: `on` or `off` as the person chose, or
+  `automatic`, when the page turns them on where it measures this machine's frames too slow. The
+  record is `{type: 'checkbox', checked: true | false | 'automatic'}`. So a state saved where the page
+  had turned them on is measured afresh where it is opened.
+
+The one rule behind them: what the page chooses for the theme, the data or the machine is recorded as
+not chosen, never as the value it chose. A new control the page sets itself takes this mark.
 
 ## What is not in the inventory
 

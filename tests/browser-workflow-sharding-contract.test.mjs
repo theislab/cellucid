@@ -60,7 +60,6 @@ test('browser CI shards every engine with bounded process generations', async ()
     const names = matrixCells('browsers', browsers, event).map(cell => expand(browsers.name, cell));
     assert.equal(new Set(names).size, names.length, `${event}: each job is named by its cell`);
   }
-  assert.equal(browsers['timeout-minutes'], 75);
   assert.equal(browsers.strategy['fail-fast'], false, 'a red shard stops no other');
 
   // One test at a time in one worker; the workflow sets no worker count of its own.
@@ -132,7 +131,6 @@ test('the control walk runs in a job of its own, a share a job, and not in the b
     const names = matrixCells('control-walk', walk, event).map(cell => expand(walk.name, cell));
     assert.equal(new Set(names).size, names.length, `${event}: each walk job is named by its cell`);
   }
-  assert.equal(walk['timeout-minutes'], 75);
   assert.equal(walk.strategy['fail-fast'], false);
   for (const cell of everyCell(workflow, 'control-walk')) {
     const runs = stepsIn(walk, cell).map(step => wordsOf(step, cell)).filter(runsBrowsers);
@@ -261,10 +259,14 @@ test('the determinism specs split each list into as many parts as a file\'s boun
   const more = parts + 1;
   for (const configuration of CONFIGURATIONS) {
     const named = Array.from({ length: more }, (_, at) => `compute-determinism-programs-${configuration.name}-${at + 1}-of-${more}.spec.mjs`);
-    assert.throws(() => declaredParts(files, grown), error => named.every(file => error.message.includes(file)), `${configuration.name}'s ${more} files are named`);
+    assert.throws(() => declaredParts(files, grown), error => error.code === 'determinism-parts' && named.every(file => error.message.includes(file)), `${configuration.name}'s ${more} files are named`);
   }
-  assert.throws(() => declaredParts([...files, 'compute-determinism-methods-shared-sources.spec.mjs']), /compute-determinism-methods-shared-sources-1-of-1\.spec\.mjs/);
-  assert.throws(() => declaredParts([...files, 'compute-determinism-methods-elsewhere-1-of-1.spec.mjs']), /compute-determinism-methods-elsewhere-1-of-1\.spec\.mjs/);
+  for (const [extra, named] of [
+    ['compute-determinism-methods-shared-sources.spec.mjs', declared.find(part => part.word === 'methods' && part.configuration.name === 'shared-sources').file],
+    ['compute-determinism-methods-elsewhere-1-of-1.spec.mjs', 'compute-determinism-methods-elsewhere-1-of-1.spec.mjs'],
+  ]) {
+    assert.throws(() => declaredParts([...files, extra]), error => error.code === 'determinism-parts' && error.message.includes(named), extra);
+  }
 });
 
 /**
@@ -358,12 +360,15 @@ test('the viewer specs run in CI against the real packages, with every interpret
     || job.steps.some(step => new RegExp(`(?<![A-Z_])${variable}=`).test(String(step.run ?? '')));
   for (const variable of variables) assert.ok(setIn(variable), `${variable} is set for the specs`);
 
-  // It runs exactly those specs, whole (no shard, no retry: a retried viewer spec would hide an intermittent
-  // defect), and every contract that asks for the viewers. It runs in two parts, one browser run each, over the same
-  // files: the tests that open Suo at full size (each computes for minutes at 561,947 cells, and carries `SUO_TAG`,
-  // which Suo's opener requires) in `suo`, every other in `packages`.
+  // It runs exactly those specs, every test of them in one part and never again (a retried viewer spec would hide an
+  // intermittent defect), and every contract that asks for the viewers. The browser parts run the same files: the
+  // tests that open Suo at full size (each computes for minutes at 560,646 cells, and carries `SUO_TAG`, which Suo's
+  // opener requires) in `suo`, every other in the shares of one count. The part `files` runs the contracts, and no
+  // browser.
   const cells = matrixCells(id, job, 'push');
-  assert.deepEqual(cells.map(cell => cell.matrix.part), ['packages', 'suo'], 'the viewer job\'s parts');
+  const parts = cells.map(cell => cell.matrix.part);
+  const shares = parts.filter(part => /^\d+\/\d+$/.test(part));
+  assert.deepEqual(parts, [...Array.from({ length: shares.length }, (_, at) => `${at + 1}/${shares.length}`), 'files', 'suo'], 'the viewer job\'s parts');
   const asked = [...new Set([...specs, ...samples.specs])].sort();
   const contracts = await askingFiles('', '.test.mjs');
   for (const variable of contracts.variables) assert.ok(setIn(variable), `${variable} is set for the contracts`);
@@ -371,17 +376,52 @@ test('the viewer specs run in CI against the real packages, with every interpret
     const { part } = cell.matrix;
     const runs = stepsIn(job, cell).map(step => wordsOf(step, cell));
     const browserRuns = runs.filter(runsBrowsers);
+    if (part === 'files') {
+      assert.equal(browserRuns.length, 0, 'the part files makes no browser run');
+      // Every contract that asks for an interpreter, itself or through what it imports.
+      const contractRuns = runs.filter(run => run[0] === 'node' && run[1] === '--test');
+      for (const file of contracts.specs) assert.ok(contractRuns.some(run => run.includes(file)), `the viewer job's part files runs ${file}`);
+      continue;
+    }
     assert.equal(browserRuns.length, 1, `the part ${part} makes one browser run`);
     const [words] = browserRuns;
     assert.deepEqual(words.filter(word => word.startsWith('tests/browser/')).sort(), asked, `the part ${part} runs every spec that asks for an interpreter or opens a sample`);
     const filter = words.indexOf(SUO_TAG) - 1;
     assert.equal(words[filter], part === 'suo' ? '--grep' : '--grep-invert', `the part ${part} runs ${part === 'suo' ? 'only' : 'none of'} the tests tagged ${SUO_TAG}`);
-    assert.ok(!words.some(word => word.startsWith('--shard') || word.startsWith('--retries')), 'the viewer specs run whole, never retried');
-    // Every contract that asks for an interpreter, itself or through what it imports, runs in the part `packages`.
-    if (part !== 'packages') continue;
-    const contractRuns = runs.filter(run => run[0] === 'node' && run[1] === '--test');
-    for (const file of contracts.specs) assert.ok(contractRuns.some(run => run.includes(file)), `the viewer job's part packages runs ${file}`);
+    assert.deepEqual(words.filter(word => word.startsWith('--shard')), part === 'suo' ? [] : [`--shard=${part}`], `the part ${part} runs ${part === 'suo' ? 'every test of Suo' : 'its own share'}`);
+    assert.ok(!words.some(word => word.startsWith('--retries')), 'the viewer specs are never retried');
   }
+});
+
+test('a browser run ends by its own limit before its step\'s, and a job leaves room for all its steps\' limits', () => {
+  // CI kills a step at its `timeout-minutes` and keeps nothing of the test that held it; Playwright stopped by its
+  // `--global-timeout` fails that test by name and keeps its trace and error context for the failure upload. A job
+  // stopped at its own bound is cancelled, which runs no failure upload: a step's limit has to come first.
+  const workflow = readWorkflow('test.yml');
+  const MARGIN_MINUTES = 5;
+  const running = new Set();
+  for (const [id, job] of Object.entries(workflow.jobs)) {
+    for (const cell of everyCell(workflow, id)) {
+      const steps = stepsIn(job, cell);
+      const runs = steps.filter(step => runsBrowsers(wordsOf(step, cell)));
+      if (runs.length === 0) continue;
+      running.add(id);
+      const where = `${id} (${JSON.stringify(cell.matrix)})`;
+      for (const step of runs) {
+        const what = `${where}: "${step.name}"`;
+        assert.ok(step['timeout-minutes'] > 0, `${what} has a time limit`);
+        const flags = wordsOf(step, cell).filter(word => word.startsWith('--global-timeout='));
+        assert.equal(flags.length, 1, `${what} passes one --global-timeout`);
+        const ms = Number(flags[0].slice('--global-timeout='.length));
+        assert.ok(Number.isInteger(ms) && ms > 0, `${what}: --global-timeout is a whole number of ms`);
+        assert.ok(ms <= (step['timeout-minutes'] - MARGIN_MINUTES) * 60_000, `${what}: the run stops ${MARGIN_MINUTES} min before its step is killed`);
+      }
+      // The steps without a limit (settings of the runner, the evidence) share the margin.
+      const limits = steps.reduce((sum, step) => sum + (step['timeout-minutes'] ?? 0), 0);
+      assert.ok(limits + MARGIN_MINUTES <= job['timeout-minutes'], `${where}: its steps may take ${limits} min, and the job is stopped at ${job['timeout-minutes']}`);
+    }
+  }
+  assert.deepEqual([...running].sort(), ['browsers', 'control-walk', 'smoke-served-the-other-way', 'viewers'], 'the jobs that run browsers');
 });
 
 test('an interpreter that is not named is a skip, and a failure where the viewers are required', async () => {
@@ -391,6 +431,6 @@ test('an interpreter that is not named is a skip, and a failure where the viewer
   assert.equal(viewerInterpreter('CELLUCID_RSCRIPT', { CELLUCID_REQUIRE_VIEWERS: '1', CELLUCID_RSCRIPT: '/usr/bin/Rscript' }), '/usr/bin/Rscript');
   assert.throws(
     () => viewerInterpreter('CELLUCID_RSCRIPT', { CELLUCID_REQUIRE_VIEWERS: '1', CELLUCID_PYTHON: '/usr/bin/python3' }),
-    /CELLUCID_RSCRIPT names no interpreter/,
+    /CELLUCID_RSCRIPT names no interpreter, and CELLUCID_REQUIRE_VIEWERS=1 asks for one/,
   );
 });

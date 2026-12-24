@@ -35,11 +35,11 @@ import { closePageWithApplicationRetirement, expect, test } from './helpers/test
 import { DATASETS, SAMPLES, skipWithoutSample } from './helpers/datasets-host.mjs';
 import { openPancreas } from './helpers/pancreas-sample.mjs';
 import { openStarted } from './helpers/dataset-loading.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { dismissWelcome, reopenFromStart } from './helpers/welcome.mjs';
 import { takeSteps } from './helpers/state-history.mjs';
 import { chooseCategoricalField, waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { act, move } from './helpers/computed.mjs';
-import { saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
+import { nextSaveEnd, saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { chooseSave, openFolder, saveIntoFolder } from './helpers/private-folder.mjs';
 import { answerFolderPicker, removeFolder, writeFolder } from './helpers/private-folder-page.mjs';
@@ -55,7 +55,7 @@ const FOLDER = SAMPLES.pancreas;
 const NAME = 'Pancreatic endocrinogenesis (scVelo)';
 const CELLS = 3696;
 const BROWSER_LINE = 'Needs Chrome or Edge.';
-const LINK_LINE = 'Only a Zarr folder opened from this computer.';
+const LINK_LINE = 'Only an AnnData Zarr folder opened from this computer.';
 const PICKED = 'cellucid_highlight__QC__Picked';
 
 /** What the folder in the private file system holds now, read with the app's opener as a picked folder is read. */
@@ -143,6 +143,7 @@ test('a save into the folder: asked where and what it does, leave to write in th
   const clusters = await openWithState(page);
 
   // Where: the folder offered and chosen, the copy beside it.
+  const ended = await nextSaveEnd(page);
   const where = await chooseSave(page);
   await expect(where.getByRole('radio', { name: `Into the folder ${FOLDER}` })).toBeChecked();
   await expect(where.getByRole('radio', { name: 'As a new file (.zarr.zip)' })).toBeEnabled();
@@ -152,7 +153,7 @@ test('a save into the folder: asked where and what it does, leave to write in th
 
   // What it does: one line a group, the names behind a click; nothing asked of the browser yet.
   const question = page.locator('dialog.save-anndata-dialog[open]');
-  await expect(question.locator('.confirm-dialog-title')).toHaveText(`Save into ${FOLDER}?`);
+  await expect(question.locator('h2')).toHaveText(`Save into ${FOLDER}?`);
   const adds = question.locator('.save-anndata-group[data-group="adds"]');
   await expect(adds).toHaveCount(1);
   await adds.locator('summary').click();
@@ -165,7 +166,8 @@ test('a save into the folder: asked where and what it does, leave to write in th
   await picture(page, question, testInfo, 'into-folder-chromium');
   expect(await page.evaluate(() => window.__folderAsked)).toEqual([]);
   await question.getByRole('button', { name: 'Save into the folder' }).click();
-  await expect(page.locator('.notification', { hasText: /Saved into pancreas\.zarr: 2 added/ })).toHaveCount(1, { timeout: 60_000 });
+  await ended();
+  await expect(page.locator('.notification', { hasText: /Saved into pancreas\.zarr: 2 added/ })).toHaveCount(1);
   expect(await page.evaluate(() => window.__folderAsked)).toEqual([{ mode: 'readwrite', inClick: true }]);
 
   // The folder: its own columns as they were, the new ones after them, each marked as the record names it.
@@ -179,12 +181,10 @@ test('a save into the folder: asked where and what it does, leave to write in th
   expect(written.picked).toBe(recorded.get(`obs/${PICKED}`));
   expect(written.journal).toBe(false);
 
-  // A reload offers the folder back by its kept handle: kept again as it is now, it reopens with the columns its own.
+  // Reloaded, the folder opens again from the start's window by its kept handle, kept again as it is now, with the columns its own.
   await page.reload({ waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
-  const reopen = page.locator('#notification-center .notification').filter({ hasText: `"${FOLDER}" was open in this tab before the page was reloaded.` });
-  await expect(reopen).toHaveCount(1, { timeout: 60_000 });
-  await reopen.getByRole('button', { name: `Reopen ${FOLDER}` }).click();
+  await reopenFromStart(page, NAME);
   await expect(page.locator('#dataset-name')).toHaveText(NAME, { timeout: 120_000 });
   await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount), { timeout: 120_000 }).toBe(CELLS);
   // The folder as the reader reopened it (its columns as a copy of it would be planned against): the columns the
@@ -210,6 +210,7 @@ test('told what only a copy saves, the person takes the copy instead: its file d
       return (await navigator.storage.getDirectory()).getFileHandle(suggestedName, { create: true });
     };
   });
+  const ended = await nextSaveEnd(page);
   await (await chooseSave(page)).getByRole('button', { name: 'Save', exact: true }).click();
   const question = page.locator('dialog.save-anndata-dialog[open]');
   await expect(question.locator('.save-anndata-group[data-group="copy-only"]').getByRole('listitem', { includeHidden: true })).toHaveCount(1);
@@ -218,7 +219,8 @@ test('told what only a copy saves, the person takes the copy instead: its file d
   await picture(page, question, testInfo, 'copy-instead-chromium');
   try {
     await instead.click();
-    await expect(page.locator('.notification', { hasText: /Saved .*\.zarr\.zip/ })).toHaveCount(1, { timeout: 60_000 });
+    await ended();
+    await expect(page.locator('.notification', { hasText: /Saved .*\.zarr\.zip/ })).toHaveCount(1);
     expect(await page.evaluate(() => window.__copyAsked)).toEqual([{ name: `${NAME} with this state.zarr.zip`, inClick: true }]);
     expect(await page.evaluate(() => window.__folderAsked)).toEqual([]);
     const folder = await readFolder(page);
@@ -246,12 +248,14 @@ test('a save an earlier one left, over a folder changed since, cannot be finishe
       await writable.close();
     }, FOLDER),
   });
+  const ended = await nextSaveEnd(page);
   const where = await chooseSave(page);
   await expect(where.locator('.save-anndata-choice-line').first()).toHaveAttribute('data-state', 'interrupted');
   await where.getByRole('button', { name: 'Save', exact: true }).click();
   await page.locator('dialog.save-anndata-dialog[open]').getByRole('button', { name: 'Save into the folder' }).click();
-  const refused = page.locator('.notification[data-reason="INTERRUPTED_CHANGED"]');
-  await expect(refused).toHaveCount(1, { timeout: 60_000 });
+  await ended();
+  const refused = page.locator('.notification[data-reason="folder-changed-since-interrupted"]');
+  await expect(refused).toHaveCount(1);
   const remove = refused.getByRole('button', { name: 'Remove the record' });
   await expect(remove).toBeVisible();
   await picture(page, refused, testInfo, 'remove-record-chromium');
@@ -261,7 +265,7 @@ test('a save an earlier one left, over a folder changed since, cannot be finishe
   expect((await readFolder(page)).journal).toBe(false);
   // The folder no longer says a save into it was cut short, and a save writes into it as it is.
   await saveIntoFolder(page, FOLDER);
-  await expect(page.locator('.notification', { hasText: /Saved into pancreas\.zarr: 2 added/ })).toHaveCount(1, { timeout: 60_000 });
+  await expect(page.locator('.notification', { hasText: /Saved into pancreas\.zarr: 2 added/ })).toHaveCount(1);
   expect((await readFolder(page)).order.slice(-2)).toEqual(['pushed_score', PICKED]);
 });
 
@@ -289,7 +293,7 @@ test('a save into the folder writes into the folder this tab opened, though anot
   try {
     // This tab's save asks about, and writes into, the folder this tab read.
     await saveIntoFolder(page, FOLDER);
-    await expect(page.locator('.notification', { hasText: /Saved into pancreas\.zarr: 2 added/ })).toHaveCount(1, { timeout: 60_000 });
+    await expect(page.locator('.notification', { hasText: /Saved into pancreas\.zarr: 2 added/ })).toHaveCount(1);
     const written = await readFolder(page);
     expect(written.order.slice(-2)).toEqual(['pushed_score', PICKED]);
     const copy = await readFolder(page, COPY);
@@ -304,7 +308,7 @@ test('a second save into the folder replaces only what the first wrote', async (
   test.setTimeout(240_000);
   const clusters = await openWithState(page);
   await saveIntoFolder(page, FOLDER);
-  await expect(page.locator('.notification', { hasText: /Saved into pancreas\.zarr: 2 added/ })).toHaveCount(1, { timeout: 60_000 });
+  await expect(page.locator('.notification', { hasText: /Saved into pancreas\.zarr: 2 added/ })).toHaveCount(1);
   const first = await readFolder(page);
   // The column pushed again: the element the first save wrote is replaced; nothing else it holds is written.
   await takeSteps(page, [['field.push', pushedScore(2), { origin: 'host', host: 'python' }]]);
@@ -316,7 +320,7 @@ test('a second save into the folder replaces only what the first wrote', async (
       await expect(question.locator('.save-anndata-group[data-group="adds"]')).toHaveCount(0);
     },
   });
-  await expect(page.locator('.notification', { hasText: /Saved into pancreas\.zarr: 1 replaced/ })).toHaveCount(1, { timeout: 60_000 });
+  await expect(page.locator('.notification', { hasText: /Saved into pancreas\.zarr: 1 replaced/ })).toHaveCount(1);
   const second = await readFolder(page);
   expect(second.pushed.largest).toBe((CELLS - 1) / 2);
   expect(second.order).toEqual(first.order);
@@ -329,6 +333,7 @@ test('where a save into the folder cannot be, the dialog says why in one line an
   test.setTimeout(180_000);
   const server = await openPancreas(page, 'anndata-in-place', CELLS);
   try {
+    const ended = await nextSaveEnd(page);
     const where = await chooseSave(page);
     const folder = where.getByRole('radio', { name: 'Into the folder' });
     await expect(folder).toBeDisabled();
@@ -354,7 +359,8 @@ test('where a save into the folder cannot be, the dialog says why in one line an
     }
     const downloaded = named ? null : page.waitForEvent('download');
     await where.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(page.locator('.notification', { hasText: /Saved .*\.zarr\.zip/ })).toHaveCount(1, { timeout: 60_000 });
+    await ended();
+    await expect(page.locator('.notification', { hasText: /Saved .*\.zarr\.zip/ })).toHaveCount(1);
     if (named) {
       await page.evaluate(async () => {
         const root = await navigator.storage.getDirectory();
@@ -381,7 +387,7 @@ async function clustered(page) {
   });
 }
 
-/** The cells colored by `leiden` from the Categorical obs menu, as a person picks it: its legend, one row a category. */
+/** The cells colored by `leiden` from the Categorical fields menu, as a person picks it: its legend, one row a category. */
 async function colorByLeiden(page, categories) {
   await chooseCategoricalField(page, NAME, 'leiden');
   await expect(page.locator('.legend-item')).toHaveCount(categories.length);
@@ -419,15 +425,13 @@ test('Pancreas clustered and saved into its folder: the clustering stays listed,
   await openFolder(page, { name: NAME, cells: CELLS });
   const categories = await clustered(page);
   await saveIntoFolder(page, FOLDER);
-  await expect(page.locator('.notification', { hasText: /Saved into pancreas\.zarr: \d+ added/ })).toHaveCount(1, { timeout: 60_000 });
+  await expect(page.locator('.notification', { hasText: /Saved into pancreas\.zarr: \d+ added/ })).toHaveCount(1);
   // The clustering is the folder's own now: still listed, and it colors the cells.
   await colorByLeiden(page, categories);
 
   await page.reload({ waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
-  const reopen = page.locator('#notification-center .notification').filter({ hasText: `"${FOLDER}" was open in this tab before the page was reloaded.` });
-  await expect(reopen).toHaveCount(1, { timeout: 60_000 });
-  await reopen.getByRole('button', { name: `Reopen ${FOLDER}` }).click();
+  await reopenFromStart(page, NAME);
   await expect(page.locator('#dataset-name')).toHaveText(NAME, { timeout: 120_000 });
   await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount), { timeout: 120_000 }).toBe(CELLS);
   await colorByLeiden(page, categories);
@@ -460,7 +464,7 @@ test('a column a save into the folder wrote, refined again, is what the page sho
   await openFolder(page, { name: NAME, cells: CELLS });
   const first = await refined(page, 'clusters', 'Ductal');
   await saveIntoFolder(page, FOLDER);
-  await expect(page.locator('.notification', { hasText: /Saved into pancreas\.zarr: \d+ added/ })).toHaveCount(1, { timeout: 60_000 });
+  await expect(page.locator('.notification', { hasText: /Saved into pancreas\.zarr: \d+ added/ })).toHaveCount(1);
 
   // Refined again: the cells of the part cut are parted under it, every other cell keeps its label of the folder's.
   const cut = first.find(label => label.startsWith('Ductal,'));
@@ -493,7 +497,7 @@ test('a save into the folder that fails while it removes a column an earlier sav
   await openFolder(page, { name: NAME, cells: CELLS });
   await refined(page, 'clusters', 'Ductal');
   await saveIntoFolder(page, FOLDER);
-  await expect(page.locator('.notification', { hasText: /Saved into pancreas\.zarr: \d+ added/ })).toHaveCount(1, { timeout: 60_000 });
+  await expect(page.locator('.notification', { hasText: /Saved into pancreas\.zarr: \d+ added/ })).toHaveCount(1);
   // The result removed from the state: the folder's column is still listed, and the next save removes it.
   const removed = await act(page, 'compute.remove', { result: 'obs/leiden_R' });
   expect(removed.refused, removed.refused).toBeUndefined();
@@ -517,7 +521,7 @@ test('a save into the folder that fails while it removes a column an earlier sav
       await expect(removes.getByRole('listitem')).toContainText(['obs/leiden_R']);
     },
   });
-  await expect(page.locator('.notification', { hasText: /disk is full/ })).toHaveCount(1, { timeout: 60_000 });
+  await expect(page.locator('.notification', { hasText: /disk is full/ })).toHaveCount(1);
   const folder = await readFolder(page);
   expect(folder.journal, 'the save undone').toBe(false);
   expect(folder.obsKeys, 'the column gone from the folder').not.toContain('leiden_R');

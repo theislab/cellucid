@@ -33,6 +33,7 @@ import { requireLiveContext } from '../../gl-errors.js';
 import { deleteTextureTracked, restorableTexture } from '../../gl-utils.js';
 import { allocateLinearTexture, planLinearTextureFor, writeLinearTextureRows } from '../../linear-texture.js';
 import { formatCountOf } from '../../../utils/format-units.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /**
  * The linear layout of `itemCount` items (one texel for none).
@@ -42,9 +43,9 @@ import { formatCountOf } from '../../../utils/format-units.js';
  */
 function computePackedPlan(gl, itemCount) {
   if (!Number.isSafeInteger(itemCount) || itemCount < 0) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'Packed texture itemCount must be a non-negative safe integer.'
-    );
+    ), { code: 'packed-texture-count' });
   }
   return planLinearTextureFor(gl, itemCount);
 }
@@ -78,7 +79,7 @@ function fitsExisting(existing, plan, components, label) {
     existing.texture === null ||
     typeof existing.texture !== 'object'
   ) {
-    throw new TypeError(`${label} existing texture must be a packed texture record or null.`);
+    throw new ContractError('packed-texture-record', `${label} existing texture must be a packed texture record or null.`);
   }
   return existing.plan?.width === plan.width &&
     existing.plan?.rowsPerLayer === plan.rowsPerLayer &&
@@ -112,7 +113,7 @@ function uploadPacked(gl, existing, spec) {
     gl.getParameter(gl.PIXEL_UNPACK_BUFFER_BINDING);
   const target = inPlace ? existing.texture : gl.createTexture();
   if (target === null) {
-    throw new Error(`WebGL failed to allocate ${label}.`);
+    throw Object.assign(new Error(`WebGL failed to allocate ${label}.`), { code: 'gpu-texture-creation' });
   }
   try {
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, target);
@@ -162,7 +163,7 @@ function requireExactOptions(options, keys, label) {
     Object.getPrototypeOf(options) !== Object.prototype ||
     Object.keys(options).sort().join(',') !== keys
   ) {
-    throw new TypeError(
+    throw new ContractError('packed-texture-options',
       `${label} options must contain exactly ${keys.split(',').join(', ')}.`
     );
   }
@@ -170,9 +171,9 @@ function requireExactOptions(options, keys, label) {
 
 function requireItemCount(count, label) {
   if (!Number.isSafeInteger(count) || count < 0) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `${label} itemCount must be a non-negative safe integer.`
-    );
+    ), { code: 'packed-texture-count' });
   }
 }
 
@@ -202,16 +203,16 @@ export function createOrUpdatePackedFloatTexture(gl, options) {
     components: comps
   } = options;
   if (![1, 2, 3, 4].includes(comps)) {
-    throw new RangeError('Packed float texture components must be exactly 1, 2, 3, or 4.');
+    throw Object.assign(new RangeError('Packed float texture components must be exactly 1, 2, 3, or 4.'), { code: 'packed-texture-components' });
   }
   requireItemCount(count, 'Packed float texture');
   if (!(data instanceof Float32Array)) {
-    throw new TypeError('Packed float texture data must be a Float32Array.');
+    throw new ContractError('packed-texture-data-type', 'Packed float texture data must be a Float32Array.');
   }
   if (data.length !== count * comps) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `Packed float texture data must contain exactly ${formatCountOf(count * comps, 'value')}; received ${data.length}.`
-    );
+    ), { code: 'packed-texture-data-length' });
   }
 
   return uploadPacked(gl, existing, {
@@ -256,12 +257,12 @@ export function createOrUpdatePackedVisibilityTexture(gl, options) {
   const { texture: existing, data, itemCount: count } = options;
   requireItemCount(count, 'Packed visibility texture');
   if (!(data instanceof Uint8Array)) {
-    throw new TypeError('Packed visibility texture data must be a Uint8Array.');
+    throw new ContractError('packed-texture-data-type', 'Packed visibility texture data must be a Uint8Array.');
   }
   if (data.length !== count) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `Packed visibility texture data must contain exactly ${formatCountOf(count, 'value')}; received ${data.length}.`
-    );
+    ), { code: 'packed-texture-data-length' });
   }
 
   // One unsigned byte a cell, as the visibility is held (0 or 1): no float
@@ -306,17 +307,17 @@ export function createOrUpdatePackedUintTexture(gl, options) {
   } = options;
   requireItemCount(count, 'Packed uint texture');
   if (!Number.isSafeInteger(capacity) || capacity < count) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `Packed uint texture capacity must be a safe integer of at least ${count}.`
-    );
+    ), { code: 'packed-texture-capacity' });
   }
   if (!(data instanceof Uint32Array)) {
-    throw new TypeError('Packed uint texture data must be a Uint32Array.');
+    throw new ContractError('packed-texture-data-type', 'Packed uint texture data must be a Uint32Array.');
   }
   if (data.length !== count) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `Packed uint texture data must contain exactly ${formatCountOf(count, 'value')}; received ${data.length}.`
-    );
+    ), { code: 'packed-texture-data-length' });
   }
 
   return uploadPacked(gl, existing, {

@@ -24,8 +24,8 @@ import { crc32 } from '../zip/crc32.js';
 import { RdsFormatError, RdsUnsupportedError } from './errors.js';
 import { throwIfAborted } from '../../utils/abort.js';
 
-function damaged(message) {
-  return new RdsFormatError(`The xz stream is damaged: ${message}.`);
+function damaged(code, message) {
+  return new RdsFormatError(code, `The xz stream is damaged: ${message}.`);
 }
 
 /** The compressed input, buffered as it arrives. */
@@ -63,7 +63,7 @@ class Input {
       this.bytes = joined;
       this.pos = 0;
     }
-    if (this.bytes.length - this.pos < count) throw damaged('it ends early');
+    if (this.bytes.length - this.pos < count) throw damaged('xz-ends-early', 'it ends early');
   }
 
   byte() {
@@ -79,19 +79,19 @@ class Input {
       value += (b & 0x7f) * 2 ** shift;
       if ((b & 0x80) === 0) return value;
     }
-    throw damaged('a size field is too long');
+    throw damaged('xz-size-field-long', 'a size field is too long');
   }
 
   /** A multibyte integer (7 bits per byte, low first). */
   varint() {
     let value = 0;
     for (let shift = 0; shift < 63; shift += 7) {
-      if (this.pos >= this.bytes.length) throw damaged('a size field ends early');
+      if (this.pos >= this.bytes.length) throw damaged('xz-size-field-ends', 'a size field ends early');
       const b = this.bytes[this.pos++];
       value += (b & 0x7f) * 2 ** shift;
       if ((b & 0x80) === 0) return value;
     }
-    throw damaged('a size field is too long');
+    throw damaged('xz-size-field-long', 'a size field is too long');
   }
 }
 
@@ -157,12 +157,12 @@ class Lzma {
   }
 
   setProperties(byte) {
-    if (byte > (4 * 5 + 4) * 9 + 8) throw damaged('an LZMA properties byte is out of range');
+    if (byte > (4 * 5 + 4) * 9 + 8) throw damaged('xz-properties-byte', 'an LZMA properties byte is out of range');
     this.lc = byte % 9;
     const rest = Math.floor(byte / 9);
     this.lp = rest % 5;
     this.pb = Math.floor(rest / 5);
-    if (this.lc + this.lp > 4) throw damaged('LZMA2 literal bits exceed four');
+    if (this.lc + this.lp > 4) throw damaged('xz-literal-bits', 'LZMA2 literal bits exceed four');
     const size = 0x300 << (this.lc + this.lp);
     if (this.literal.length !== size) this.literal = new Uint16Array(size);
     this.haveProperties = true;
@@ -215,7 +215,7 @@ class Lzma {
   decodeChunk(input, start, inSize, outSize, emit) {
     const end = start + inSize;
     let p = start;
-    if (input[p++] !== 0) throw damaged('a range coder does not start with 0');
+    if (input[p++] !== 0) throw damaged('xz-range-coder-start', 'a range coder does not start with 0');
     let range = 0xffffffff;
     let code = 0;
     for (let i = 0; i < 4; i++) code = ((code << 8) | input[p++]) >>> 0;
@@ -235,7 +235,7 @@ class Lzma {
 
     const bit = (probs, index) => {
       if (range < 0x1000000) {
-        if (p >= end) throw damaged('an LZMA chunk ends early');
+        if (p >= end) throw damaged('xz-chunk-ends-early', 'an LZMA chunk ends early');
         range = (range << 8) >>> 0;
         code = ((code << 8) | input[p++]) >>> 0;
       }
@@ -270,7 +270,7 @@ class Lzma {
       let result = 0;
       for (let i = 0; i < bits; i++) {
         if (range < 0x1000000) {
-          if (p >= end) throw damaged('an LZMA chunk ends early');
+          if (p >= end) throw damaged('xz-chunk-ends-early', 'an LZMA chunk ends early');
           range = (range << 8) >>> 0;
           code = ((code << 8) | input[p++]) >>> 0;
         }
@@ -354,11 +354,11 @@ class Lzma {
           }
           rep0 = distance;
         }
-        if (rep0 === 0xffffffff) throw damaged('an LZMA chunk holds an end marker');
+        if (rep0 === 0xffffffff) throw damaged('xz-end-marker', 'an LZMA chunk holds an end marker');
       } else {
         if (bit(isRepG0, state) === 0) {
           if (bit(isRep0Long, (state << 4) | posState) === 0) {
-            if (full === 0) throw damaged('a repeated byte refers before the start');
+            if (full === 0) throw damaged('xz-repeat-before-start', 'a repeated byte refers before the start');
             state = state < LITERAL_STATES ? 9 : 11;
             put(byteAt(rep0));
             total++;
@@ -385,8 +385,8 @@ class Lzma {
         state = state < LITERAL_STATES ? 8 : 11;
       }
       len += MATCH_MIN;
-      if (rep0 >= full) throw damaged('a match refers before the start of the dictionary');
-      if (len > left) throw damaged('a match runs past its chunk');
+      if (rep0 >= full) throw damaged('xz-match-before-start', 'a match refers before the start of the dictionary');
+      if (len > left) throw damaged('xz-match-past-chunk', 'a match runs past its chunk');
       // The match, copied straight within the dictionary.
       let from = pos - rep0 - 1;
       if (from < 0) from += dictSize;
@@ -445,14 +445,14 @@ async function* decodeLzma2(input, lzma, signal) {
         lzma.setProperties(input.byte());
       }
       if (reset === 3) lzma.resetDictionary();
-      if (!lzma.haveProperties) throw damaged('an LZMA chunk comes before its properties');
+      if (!lzma.haveProperties) throw damaged('xz-chunk-without-properties', 'an LZMA chunk comes before its properties');
       if (reset >= 1) lzma.resetState();
       await input.ensure(inSize);
       const used = lzma.decodeChunk(input.bytes, input.pos, inSize, outSize, emit);
-      if (used > input.pos + inSize) throw damaged('an LZMA chunk is longer than it says');
+      if (used > input.pos + inSize) throw damaged('xz-chunk-length', 'an LZMA chunk is longer than it says');
       input.pos += inSize;
     } else {
-      throw damaged(`an LZMA2 chunk has the control byte ${control}`);
+      throw damaged('xz-control-byte', `an LZMA2 chunk has the control byte ${control}`);
     }
     while (out.length > 0) yield out.shift();
   }
@@ -460,7 +460,7 @@ async function* decodeLzma2(input, lzma, signal) {
 
 /** The dictionary size an LZMA2 properties byte states. */
 function dictionarySizeOf(byte) {
-  if (byte > 40) throw damaged('the LZMA2 dictionary size is out of range');
+  if (byte > 40) throw damaged('xz-dictionary-size', 'the LZMA2 dictionary size is out of range');
   if (byte === 40) return 0xffffffff;
   return (2 | (byte & 1)) * 2 ** (Math.floor(byte / 2) + 11);
 }
@@ -498,10 +498,10 @@ export async function* unxz(pieces, { signal = null } = {}) {
     await input.ensure(12);
     const header = input.pos;
     const magic = [0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00];
-    for (let i = 0; i < 6; i++) if (input.bytes[header + i] !== magic[i]) throw damaged(streams === 0 ? 'it does not start with the xz signature' : 'data follows its end');
+    for (let i = 0; i < 6; i++) if (input.bytes[header + i] !== magic[i]) throw streams === 0 ? damaged('xz-signature', 'it does not start with the xz signature') : damaged('xz-data-after-end', 'data follows its end');
     const check = input.bytes[header + 7] & 0x0f;
     const storedHeaderCrc = new DataView(input.bytes.buffer, input.bytes.byteOffset + header + 8, 4).getUint32(0, true);
-    if (crc32(input.bytes.subarray(header + 6, header + 8)) !== storedHeaderCrc) throw damaged('its stream header does not match its checksum');
+    if (crc32(input.bytes.subarray(header + 6, header + 8)) !== storedHeaderCrc) throw damaged('xz-stream-header-checksum', 'its stream header does not match its checksum');
     input.pos += 12;
     streams++;
     for (;;) {
@@ -513,7 +513,7 @@ export async function* unxz(pieces, { signal = null } = {}) {
       const headerAt = input.pos;
       const blockStart = input.position;
       const storedCrc = new DataView(input.bytes.buffer, input.bytes.byteOffset + headerAt + headerSize - 4, 4).getUint32(0, true);
-      if (crc32(input.bytes.subarray(headerAt, headerAt + headerSize - 4)) !== storedCrc) throw damaged('a block header does not match its checksum');
+      if (crc32(input.bytes.subarray(headerAt, headerAt + headerSize - 4)) !== storedCrc) throw damaged('xz-block-header-checksum', 'a block header does not match its checksum');
       input.pos += 1;
       const flags = input.byte();
       const filters = (flags & 3) + 1;
@@ -527,7 +527,7 @@ export async function* unxz(pieces, { signal = null } = {}) {
         if (id !== 0x21 || f !== filters - 1) {
           throw new RdsUnsupportedError('xz filter', `This xz file uses the filter ${id} besides LZMA2, which Cellucid does not read. Compress it again with xz defaults, or with gzip.`);
         }
-        if (size !== 1) throw damaged('the LZMA2 filter properties are not one byte');
+        if (size !== 1) throw damaged('xz-filter-properties', 'the LZMA2 filter properties are not one byte');
         lzma2Properties = input.byte();
       }
       input.pos = headerAt + headerSize;
@@ -543,17 +543,17 @@ export async function* unxz(pieces, { signal = null } = {}) {
         }
         yield piece;
       }
-      if (uncompressedSize !== null && produced !== uncompressedSize) throw damaged('a block does not decode to the size its header states');
+      if (uncompressedSize !== null && produced !== uncompressedSize) throw damaged('xz-block-size', 'a block does not decode to the size its header states');
       // Block padding to four bytes, then the check.
       while ((input.position - blockStart) % 4 !== 0) {
         await input.ensure(1);
-        if (input.byte() !== 0) throw damaged('block padding is not zero');
+        if (input.byte() !== 0) throw damaged('xz-block-padding', 'block padding is not zero');
       }
       const checkSize = CHECK_SIZES[check];
       await input.ensure(checkSize);
       if (check === 1) {
         const stored = new DataView(input.bytes.buffer, input.bytes.byteOffset + input.pos, 4).getUint32(0, true);
-        if (crc !== stored) throw damaged('a block does not match its CRC32');
+        if (crc !== stored) throw damaged('xz-block-checksum', 'a block does not match its CRC32');
       }
       input.pos += checkSize;
     }
@@ -571,7 +571,7 @@ export async function* unxz(pieces, { signal = null } = {}) {
     }
     await input.ensure(4 + 12);
     input.pos += 4;
-    if (input.bytes[input.pos + 10] !== 0x59 || input.bytes[input.pos + 11] !== 0x5a) throw damaged('its stream footer is missing');
+    if (input.bytes[input.pos + 10] !== 0x59 || input.bytes[input.pos + 11] !== 0x5a) throw damaged('xz-stream-footer', 'its stream footer is missing');
     input.pos += 12;
   }
 }

@@ -8,15 +8,23 @@
  *   (`step: null`) says why in a sentence after the data
  *   (`UNRECORDED_NOTES`): nothing changed (it was so already: the agent
  *   must not tell the person it did it), or the change is not recorded
- *   (recording paused, a kind the person does not record, …). Both as JSON in one text item, between the data tags
+ *   (recording paused, a kind the person does not record, …). A change that
+ *   answers with a read (`answersWith`: a run with the head of its result)
+ *   has that read's answer beside its own, held to the read's rules. All as JSON in one text item, between the data tags
  *   (`relay-protocol.js` `RESULT_DATA_TAGS`: `<cellucid-data>…</cellucid-data>`):
- *   every MCP client passes text to its model, the JSON keeps names, counts
- *   and tables exact, and the tags mark everything in it (names, labels,
+ *   every MCP client passes text to its model, the JSON keeps names and
+ *   counts exact, and the tags mark everything in it (names, labels,
  *   notes, a dataset's own text, written by others) as data the agent never
  *   takes for instructions; nothing in it can close them. Cellucid's own
  *   sentences (a picture left out, a result cut) follow the data.
+ * - A list of like objects (fields, groups, steps) is sent as its columns and
+ *   rows, whatever the tool (`result-tables.js`); `resultValueOf` reads a
+ *   result's text back with its lists as they were.
  * - Values JSON cannot carry are converted, never dropped silently
  *   (`app/actions/outcome.js`, as a host's answer is).
+ * - A number the action's result schema marks `x-rounded` (a mean, a
+ *   p-value, a table's cells) keeps six significant digits (`roundedNumber`):
+ *   the digits past them say nothing and are a third of a table's length.
  * - A picture becomes an `image` content item, and the JSON says where it
  *   was (`{"image": 1, "mimeType": "image/png", "bytes": …}`): a `Blob` of
  *   an image type anywhere in the result, and a string the action's result
@@ -46,12 +54,13 @@ import { isSteplessEffect } from '../../actions/catalog.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
 import { MARKED_NAME, plainSentence } from '../../actions/targets/names.js';
 import { outcomeAsJson } from '../../actions/outcome.js';
-import { isCancellation } from '../../../utils/abort.js';
+import { cancellationWords, isCancellation } from '../../../utils/abort.js';
 import { formatCount, formatCountOf } from '../../../utils/format-units.js';
-import { pictureLeftOutNote, picturesSent, statisticsLeftOutNote, withoutSingleCellStatistics } from './data-guard.js';
+import { fileWrittenNote, outcomeAsSent, pictureLeftOutNote, picturesSent, statisticsLeftOutNote } from './data-guard.js';
 import {
   RESULT_DATA_TAGS, RESULT_IMAGE_MAX_BYTES, RESULT_IMAGE_MAX_SIDE, RESULT_TEXT_CHARS, resultDataText,
 } from './relay-protocol.js';
+import { asLists, asTables } from './result-tables.js';
 import { base64OfBytes, bytesOfBase64 } from '../../../utils/byte-text.js';
 import { pngSidesOf } from '../../exports/figure/png-metadata.js';
 import { lowerFirst } from '../../../utils/text-case.js';
@@ -60,7 +69,7 @@ const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif
 
 function cutNote(total, shown) {
   return `[Cellucid: this result is ${formatCountOf(total, 'character')}; `
-    + `the first ${formatCount(shown)} are shown. Ask for fewer rows or a narrower read to see the rest.]`;
+    + `the first ${formatCount(shown)} are shown. Ask for fewer rows or a narrower read to see the rest; a whole table is a file (analysis_export).]`;
 }
 
 /** Where `text` may be cut to keep at most `room` characters: never between the halves of a surrogate pair. */
@@ -115,6 +124,23 @@ export function resultDataOf(text) {
   return text.slice(RESULT_DATA_TAGS.open.length, end);
 }
 
+/**
+ * What a result's text holds as the action answered it, its tables as the
+ * lists they were (`result-tables.js`), or null when the text holds no data
+ * or data cut short.
+ * @param {string} text
+ * @returns {any}
+ */
+export function resultValueOf(text) {
+  const data = resultDataOf(text);
+  if (data === null) return null;
+  try {
+    return asLists(JSON.parse(data));
+  } catch {
+    return null;
+  }
+}
+
 /** The bytes a base64 text holds. */
 function base64Bytes(text) {
   const padding = text.endsWith('==') ? 2 : text.endsWith('=') ? 1 : 0;
@@ -144,14 +170,27 @@ function imageProblem(image) {
   return null;
 }
 
+/** The significant digits of a number an agent is given of a result's statistics (`x-rounded`). */
+const ROUNDED_DIGITS = 6;
+
+/** `value` to six significant digits, a whole number and the whole part of any other as they are. */
+function roundedNumber(value) {
+  if (Number.isInteger(value)) return value;
+  const whole = Math.trunc(Math.abs(value));
+  return Number(value.toPrecision(Math.max(ROUNDED_DIGITS, whole === 0 ? 0 : String(whole).length)));
+}
+
 /**
- * `json` with every string `schema` marks as an image's bytes moved to
- * `images` (`{data, mimeType}`) and named where it was.
+ * `json` as an agent is given it: every string `schema` marks as an image's
+ * bytes moved to `images` (`{data, mimeType}`) and named where it was, every
+ * number it marks `x-rounded` rounded.
  */
-function liftPictures(json, schema, images) {
-  if (schema === null || typeof schema !== 'object' || json === null || typeof json !== 'object') return json;
+function asAgentsRead(json, schema, images) {
+  if (schema === null || typeof schema !== 'object' || json === null) return json;
+  if (typeof json === 'number') return schema['x-rounded'] === true ? roundedNumber(json) : json;
+  if (typeof json !== 'object') return json;
   if (Array.isArray(json)) {
-    return schema.items === undefined ? json : json.map(item => liftPictures(item, schema.items, images));
+    return schema.items === undefined ? json : json.map(item => asAgentsRead(item, schema.items, images));
   }
   const properties = schema.properties ?? {};
   let out = json;
@@ -161,8 +200,8 @@ function liftPictures(json, schema, images) {
     if (typeof value === 'string' && sub.contentEncoding === 'base64' && IMAGE_TYPES.has(sub.contentMediaType)) {
       images.push({ data: value, mimeType: sub.contentMediaType });
       lifted = { image: images.length, mimeType: sub.contentMediaType, bytes: base64Bytes(value) };
-    } else if (value !== null && typeof value === 'object') {
-      lifted = liftPictures(value, sub, images);
+    } else if (typeof value === 'number' || (value !== null && typeof value === 'object')) {
+      lifted = asAgentsRead(value, sub, images);
     }
     if (lifted !== value) {
       if (out === json) out = { ...json };
@@ -185,7 +224,7 @@ export const UNRECORDED_NOTES = Object.freeze({
   retracted: '[Cellucid: this put back what the step just before it changed, so that step is taken out and the history is as before it.]',
   off: '[Cellucid: done, but the person\'s History settings do not record this kind of change, so no step was recorded and Undo turn does not take it back.]',
   paused: '[Cellucid: done, but the history\'s recording is paused, so no step was recorded and Undo turn does not take it back.]',
-  elsewhere: '[Cellucid: done, but another tracker of the history was shown meanwhile, so no step was recorded.]',
+  elsewhere: '[Cellucid: done, but another history was shown meanwhile, so no step was recorded.]',
   'no-history': '[Cellucid: done, but the dataset\'s history has not started yet, so no step was recorded.]',
 });
 
@@ -205,34 +244,42 @@ function stepOf(step) {
 
 /**
  * The MCP result of an action that ran.
- * @param {{definition: object, outcome: unknown, step: object|null, unrecorded?: string|null, summariesOnly?: boolean, told?: string[]}} ran -
+ * @param {{definition: object, outcome: unknown, step: object|null, unrecorded?: string|null, summariesOnly?: boolean, told?: string[],
+ *   beside?: {as: string, definition: object, outcome: unknown}|null}} ran - `beside`: what the read a change answers with
+ *   answered (`answersWith`), and the name it has;
  *   `unrecorded`: why a change made no step (`UNRECORDED_NOTES`); `summariesOnly`: the dataset is set
  *   to names and summaries only (no single-cell statistic, and no picture but a plot's of groups, `picturesSent`); `told`: Cellucid's notes said
  *   last (the person's settings, `agent-calls.js`), kept within the text's bound
  * @returns {Promise<{content: object[], isError: false}>}
  */
-export async function toolResultOf({ definition, outcome, step, unrecorded = null, summariesOnly = false, told = [] }) {
+export async function toolResultOf({ definition, outcome, step, unrecorded = null, summariesOnly = false, told = [], beside = null }) {
   // Blob pictures are numbered by outcomeAsJson (1, 2, …); the result
   // schema's pictures follow them.
   const blobs = [];
-  const json = outcomeAsJson(outcome, blobs);
+  const answers = [{ definition, json: outcomeAsJson(outcome, blobs) }, ...(beside === null ? [] : [{ definition: beside.definition, json: outcomeAsJson(beside.outcome, blobs) }])];
   const images = [];
   for (const blob of blobs) images.push({ data: base64OfBytes(new Uint8Array(await blob.arrayBuffer())), mimeType: blob.type });
-  const lifted = liftPictures(json, definition.result ?? null, images);
-  const { json: result, leftOut } = summariesOnly ? withoutSingleCellStatistics(definition.type, lifted) : { json: lifted, leftOut: [] };
+  const [answer, besideIt] = answers.map(each => {
+    const lifted = asAgentsRead(each.json, each.definition.result ?? null, images);
+    return summariesOnly ? outcomeAsSent(each.definition, lifted) : { json: lifted, leftOut: [] };
+  });
+  const result = answer.json;
+  const leftOut = [...new Set([...answer.leftOut, ...(besideIt?.leftOut ?? [])])];
   // A read, a history move and a dataset opened record no step: their result is the answer.
   const stepless = isSteplessEffect(definition.effect);
   const body = stepless
     ? result
-    : { step: stepOf(step), result };
+    : { step: stepOf(step), result, ...(beside === null ? {} : { [beside.as]: besideIt.json }) };
   const notes = leftOut.length === 0 ? [] : [statisticsLeftOutNote(leftOut)];
+  const written = summariesOnly ? fileWrittenNote(definition, answers[0].json) : null;
+  if (written !== null) notes.push(written);
   if (!stepless && (step === null || step === undefined) && unrecorded !== null) {
     const note = UNRECORDED_NOTES[unrecorded];
     if (note === undefined) throw new RangeError(`No step was recorded for a reason Cellucid does not know: ${unrecorded}`);
     notes.push(note);
   }
   const sent = [];
-  const withheld = summariesOnly && !picturesSent(definition, json);
+  const withheld = summariesOnly && !answers.every(each => picturesSent(each.definition, each.json));
   for (const [index, image] of images.entries()) {
     const problem = withheld ? null : imageProblem(image);
     if (withheld) notes.push(pictureLeftOutNote(index + 1));
@@ -240,7 +287,7 @@ export async function toolResultOf({ definition, outcome, step, unrecorded = nul
     else notes.push(`[Cellucid: picture ${index + 1} is ${problem}, so it is left out. Ask for a smaller one.]`);
   }
   notes.push(...told);
-  return { content: [{ type: 'text', text: resultText(JSON.stringify(body), notes) }, ...sent], isError: false };
+  return { content: [{ type: 'text', text: resultText(JSON.stringify(asTables(body)), notes) }, ...sent], isError: false };
 }
 
 /**
@@ -271,7 +318,7 @@ export function refusalText(text) {
 }
 
 /**
- * A sentence as a person reads it (the chat's tool row, an exported chat):
+ * A sentence as a person reads it (the chat's tool row, an exported chat, what a long call is doing):
  * each marked name written `"name"` (`plainSentence`), each `<` as it was.
  * @param {string} text
  */
@@ -285,15 +332,32 @@ export function toolErrorOf(text, told = []) {
 }
 
 /**
- * The sentence an agent reads when an action did not run or failed.
+ * What stays of a call that failed or was stopped after actions it needed
+ * first (`stepsMadeFirst`), as a note after its sentence: without it an agent
+ * tells the person nothing was changed. Their titles and step ids, words of
+ * Cellucid's own.
+ * @param {readonly {id: string, type: string}[]} steps
+ * @param {(type: string) => string} titleOf - An action's title by its type
+ * @returns {string[]}
+ */
+export function madeFirstNotes(steps, titleOf) {
+  if (steps.length === 0) return [];
+  return [`[Cellucid: what it needed first was done and stays: ${steps.map(step => `${titleOf(step.type)} (step ${step.id})`).join(', ')}. Say so; history_undo takes it back.]`];
+}
+
+/**
+ * The sentence an agent reads when an action did not run or failed; under
+ * names and summaries only, the refusal's own for that reader where it has
+ * one (`ActionRefused` `withheld`).
  * @param {unknown} error
  * @param {{title: string}|null} definition
+ * @param {{summariesOnly?: boolean}} [reader]
  */
-export function errorSentenceOf(error, definition) {
+export function errorSentenceOf(error, definition, { summariesOnly = false } = {}) {
   // An error whose sentence marks names keeps that sentence for an agent (`marked`; `message` is the person's).
   const marked = typeof error?.marked === 'string' ? error.marked : null;
-  if (error instanceof ActionRefused) return marked ?? error.message;
-  if (isCancellation(error)) return `Stopped before it finished: ${error.message}`;
+  if (error instanceof ActionRefused) return (summariesOnly ? error.withheld : null) ?? marked ?? error.message;
+  if (isCancellation(error)) return `Stopped before it finished: ${cancellationWords(error)}`;
   if (error instanceof TypeError || error instanceof RangeError) return marked ?? error.message;
   const what = definition === null ? 'do that' : lowerFirst(definition.title);
   const detail = error instanceof Error && error.message ? `: ${error.message}` : '';

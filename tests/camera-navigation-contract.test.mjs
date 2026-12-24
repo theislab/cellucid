@@ -22,7 +22,7 @@ test('unsupported dimensions and navigation modes reject without normalization',
   for (const invalidDimension of [undefined, null, 0, 4, '2', Number.NaN, 2.5]) {
     assert.throws(
       () => getDefaultNavigationMode(invalidDimension),
-      /dimension/i
+      { code: 'camera-dimension' }
     );
   }
 
@@ -32,7 +32,7 @@ test('unsupported dimensions and navigation modes reject without normalization',
   for (const invalidMode of [undefined, null, '', 'Orbit', 'teleport', 3]) {
     assert.throws(
       () => assertNavigationMode(invalidMode),
-      /navigation mode/i
+      { code: 'camera-navigation-mode' }
     );
   }
 });
@@ -70,7 +70,7 @@ test('camera range inputs reject coercive or partial numeric strings', async () 
         invalid,
         { minimum: 1, maximum: 30, label: 'Look sensitivity' }
       ),
-      /look sensitivity/i,
+      { code: 'numeric-input-decimal' },
       `must reject ${String(invalid)}`
     );
   }
@@ -80,14 +80,14 @@ test('camera range inputs reject coercive or partial numeric strings', async () 
       '0',
       { minimum: 1, maximum: 30, label: 'Look sensitivity' }
     ),
-    /from 1 through 30/i
+    { code: 'numeric-input-range' }
   );
   assert.throws(
     () => parseRangeInput(
       '31',
       { minimum: 1, maximum: 30, label: 'Look sensitivity' }
     ),
-    /from 1 through 30/i
+    { code: 'numeric-input-range' }
   );
   assert.throws(
     () => parseRangeInput(
@@ -99,7 +99,7 @@ test('camera range inputs reject coercive or partial numeric strings', async () 
         legacyDefault: 5
       }
     ),
-    /exactly/i
+    { code: 'numeric-range-options-keys' }
   );
 });
 
@@ -118,12 +118,12 @@ test('a navigation choice is recorded per view and per dimension', () => {
   assert.equal(owner.choiceFor('live', 2), 'orbit');
   assert.equal(owner.choiceFor('live', 3), 'free', 'dimensions are independent');
 
-  assert.throws(() => owner.record('live', 3, 'teleport'), /navigation mode/i);
-  assert.throws(() => owner.record('', 3, 'orbit'), /view id/i);
+  assert.throws(() => owner.record('live', 3, 'teleport'), { code: 'camera-navigation-mode' });
+  assert.throws(() => owner.record('', 3, 'orbit'), { code: 'renderer-view-id' });
   for (const dimension of [0, 4, 2.5, '3', null]) {
-    assert.throws(() => owner.record('live', dimension, 'orbit'), /dimension/i);
-    assert.throws(() => owner.choiceFor('live', dimension), /dimension/i);
-    assert.throws(() => owner.release('live', dimension), /dimension/i);
+    assert.throws(() => owner.record('live', dimension, 'orbit'), { code: 'camera-dimension' });
+    assert.throws(() => owner.choiceFor('live', dimension), { code: 'camera-dimension' });
+    assert.throws(() => owner.release('live', dimension), { code: 'camera-dimension' });
   }
 });
 
@@ -139,7 +139,7 @@ test('releasing a choice hands that view and dimension back to the dimension rul
   // Releasing what was never chosen is a no-op, not an error.
   owner.release('snap_2', 1);
   assert.equal(owner.choiceFor('snap_2', 1), null);
-  assert.throws(() => owner.release('', 3), /view id/i);
+  assert.throws(() => owner.release('', 3), { code: 'renderer-view-id' });
 });
 
 test('a kept view inherits the choices of its source view, and a removed view loses its own', () => {
@@ -163,9 +163,9 @@ test('a kept view inherits the choices of its source view, and a removed view lo
   owner.record('snap_2', 1, 'orbit');
   owner.clear();
   assert.equal(owner.choiceFor('snap_2', 1), null);
-  assert.throws(() => owner.copyView('', 'snap_1'), /view id/i);
-  assert.throws(() => owner.copyView('live', ''), /view id/i);
-  assert.throws(() => owner.deleteView(''), /view id/i);
+  assert.throws(() => owner.copyView('', 'snap_1'), { code: 'renderer-view-id' });
+  assert.throws(() => owner.copyView('live', ''), { code: 'renderer-view-id' });
+  assert.throws(() => owner.deleteView(''), { code: 'renderer-view-id' });
 });
 
 test('a camera gesture after a still page moves the camera by the time since the gesture, a running loop by the time since its last frame, and a stall by at most the cap', () => {

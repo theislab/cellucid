@@ -5,12 +5,12 @@
  * - Container creation and management for all analysis types
  * - Lazy instantiation of UIs on first access
  * - Mode switching with consistent API
- * - Page change notifications to active UI
+ * - The pages the analyses share, and telling each what became of the pages
  * - Unified lifecycle management
  *
  * Benefits:
  * - DRY: No more repetitive container/init code in ComparisonModule
- * - Consistent: All UIs use same interface (onPageSelectionChange)
+ * - Consistent: All UIs use same interface
  * - Flexible: Easy to add/remove analysis types
  * - Maintainable: Single place for UI management logic
  *
@@ -30,36 +30,12 @@
  *
  * manager.initContainers();
  * manager.switchToMode('quick');
- * manager.onPageSelectionChange(pageIds);
  */
 
-import { selectablePageIdSet } from '../shared/page-derivation-utils.js';
-import { promiseWithResolvers } from '../../../utils/promise-resolvers.js';
-
-function createOwnedOperation(assign, operation) {
-  const { promise: task, resolve: resolveOperation, reject: rejectOperation } = promiseWithResolvers();
-  assign(task);
-  void Promise.resolve()
-    .then(operation)
-    .then(resolveOperation, rejectOperation);
-  return task;
-}
-
-function appendRejectedOutcomes(errors, outcomes) {
-  for (const outcome of outcomes) {
-    if (outcome.status === 'rejected') {
-      errors.push(outcome.reason);
-    }
-  }
-}
-
-function throwLifecycleErrors(errors, message) {
-  const exactErrors = [...new Set(errors)];
-  if (exactErrors.length === 1) throw exactErrors[0];
-  if (exactErrors.length > 1) {
-    throw new AggregateError(exactErrors, message);
-  }
-}
+import { analysisModeNamed, analysisModeOfId } from '../options/analysis-modes.js';
+import { openedOptions } from '../options/opened-settings.js';
+import { ContractError, throwCombined } from '../../../utils/errors.js';
+import { appendRejectedOutcomes, createOwnedOperation } from './lifecycle-operations.js';
 
 function destroyUI(ui) {
   if (typeof ui?.destroy !== 'function') return Promise.resolve();
@@ -69,6 +45,28 @@ function destroyUI(ui) {
     return Promise.reject(error);
   }
 }
+
+/**
+ * Take a mode's analysis off the panel and hand it back for its destruction: from here the mode is unmade, so what is
+ * captured, listed or copied while the analysis is still being destroyed holds nothing of it. Its container stays.
+ * @param {{ui: Object|null, initialized: boolean}} entry
+ * @returns {Object|null}
+ */
+function takeUI(entry) {
+  const { ui } = entry;
+  entry.ui = null;
+  entry.initialized = false;
+  return ui;
+}
+
+/** Run `change`, by which `ui` follows the data or the panel (`BaseAnalysisUI.followData`). */
+function followData(ui, change) {
+  if (typeof ui.followData === 'function') ui.followData(change);
+  else change();
+}
+
+/** The analysis whose pages the panel's others compare until pages are chosen in them. */
+const SHARES_PAGES = analysisModeNamed('detailed').id;
 
 /**
  * AnalysisUIManager class
@@ -86,23 +84,20 @@ export class AnalysisUIManager {
     this._containerMap = options.containerMap || null;
 
     if (!this._containerMap) {
-      throw new Error('[AnalysisUIManager] containerMap is required');
+      throw Object.assign(new Error('[AnalysisUIManager] containerMap is required'), { code: 'analysis-manager-containers' });
     }
 
     // Registry of all analysis types (id -> config)
     this._registry = new Map();
 
-    // Active UI instances: id -> { config, container, ui, initialized }
+    // Active UI instances: id -> { config, container, ui, initialized, opened }
     this._uis = new Map();
 
     // Current active mode
     this._activeMode = null;
 
-    // Current page selection (shared across mode switches)
-    this._currentPages = [];
-    // Whether the shared selection was given (a person's, an action's, a
-    // page change's), not only seeded (`seedCurrentPages`).
-    this._currentPagesGiven = false;
+    // The pages there are, as the analyses were last offered them (`followPages`).
+    this._offeredPages = null;
 
     // Lifecycle ownership. Reset is reusable after settlement; destroy is
     // terminal and keeps its exact task for referential idempotency.
@@ -122,22 +117,20 @@ export class AnalysisUIManager {
    * @param {string} config.id - Unique identifier (used as mode key)
    * @param {string} config.name - Display name
    * @param {Function} config.factory - Factory function to create UI instance
-   * @param {Object} [config.factoryOptions] - Additional options passed to factory
    */
   register(config) {
     if (this._destroyRequested === true) {
-      throw new Error('Cannot register an analysis UI after manager destruction');
+      throw Object.assign(new Error('Cannot register an analysis UI after manager destruction'), { code: 'analysis-manager-destroyed' });
     }
     if (this._unregisterTasks?.has(config.id)) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Cannot register analysis UI "${config.id}" while it is unregistering`
-      );
+      ), { code: 'analysis-manager-unregistering' });
     }
     this._registry.set(config.id, {
       id: config.id,
       name: config.name,
-      factory: config.factory,
-      factoryOptions: config.factoryOptions || {}
+      factory: config.factory
     });
   }
 
@@ -153,10 +146,14 @@ export class AnalysisUIManager {
     const existingTask = this._unregisterTasks.get(id);
     if (existingTask !== undefined) return existingTask;
     const resetPrerequisite = this._resetPromise ?? null;
+    let taken = null;
 
     const task = createOwnedOperation(
       ownedTask => {
         this._unregisterTasks.set(id, ownedTask);
+        const entry = this._uis.get(id);
+        if (entry !== undefined) taken = takeUI(entry);
+        if (this._activeMode === id) this._activeMode = null;
       },
       async () => {
         const errors = [];
@@ -165,14 +162,10 @@ export class AnalysisUIManager {
           appendRejectedOutcomes(errors, resetOutcome);
         }
 
-        const entry = this._uis.get(id);
-        if (entry?.ui !== null && entry?.ui !== undefined) {
-          const destroyOutcomes = await Promise.allSettled([
-            destroyUI(entry.ui)
-          ]);
-          appendRejectedOutcomes(errors, destroyOutcomes);
-        }
+        const destroyOutcomes = await Promise.allSettled([destroyUI(taken)]);
+        appendRejectedOutcomes(errors, destroyOutcomes);
 
+        const entry = this._uis.get(id);
         if (entry?.container) {
           try {
             entry.container.remove();
@@ -182,10 +175,7 @@ export class AnalysisUIManager {
         }
         this._uis.delete(id);
         this._registry.delete(id);
-        if (this._activeMode === id) {
-          this._activeMode = null;
-        }
-        throwLifecycleErrors(
+        throwCombined(
           errors,
           `Analysis UI "${id}" unregistration failed`
         );
@@ -211,14 +201,14 @@ export class AnalysisUIManager {
    */
   initContainers() {
     if (this._destroyRequested === true) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Cannot initialize analysis containers after manager destruction'
-      );
+      ), { code: 'analysis-manager-destroyed' });
     }
     if (this._resetPromise !== null && this._resetPromise !== undefined) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Cannot initialize analysis containers while the manager is resetting'
-      );
+      ), { code: 'analysis-manager-resetting' });
     }
     for (const [id, config] of this._registry) {
       let container;
@@ -234,7 +224,7 @@ export class AnalysisUIManager {
           typeof container.classList.add !== 'function' ||
           typeof container.setAttribute !== 'function'
         ) {
-          throw new TypeError(
+          throw new ContractError('analysis-manager-container-element',
             `Analysis container "${id}" must expose a usable classList and setAttribute`
           );
         }
@@ -263,7 +253,11 @@ export class AnalysisUIManager {
         config,
         container,
         ui: null,
-        initialized: false
+        initialized: false,
+        // What it opens with when made again, where it is put back as it had opened (`resetMode`); null: as it opens here.
+        opened: null,
+        // What of its options form is open while its panel is not made (`exportFolds`); null: as a form opens, folded.
+        folds: null
       });
     }
   }
@@ -280,8 +274,7 @@ export class AnalysisUIManager {
   switchToMode(modeId) {
     // Skip if already active
     if (modeId === this._activeMode) {
-      // Still notify of current pages in case they changed
-      this._handCurrentPages(this._uis.get(modeId));
+      this._showPages(this._uis.get(modeId)?.ui);
       return true;
     }
 
@@ -297,10 +290,9 @@ export class AnalysisUIManager {
       this._initializeUI(modeId, entry);
     }
 
-    // Notify of current pages
-    this._handCurrentPages(entry);
+    this._showPages(entry.ui);
     // Changes it recorded while another mode was shown.
-    entry.ui?.onShown?.();
+    if (typeof entry.ui?.onShown === 'function') followData(entry.ui, () => entry.ui.onShown());
 
     this._activeMode = modeId;
     return true;
@@ -322,152 +314,64 @@ export class AnalysisUIManager {
     this._activeMode = null;
   }
 
-  /**
-   * Hand the shared selection to a mode. An analysis takes pages given to it
-   * as its own, none included (`BaseAnalysisUI._assignPages`); an empty
-   * selection only seeded is not given -- there is no selection to share --
-   * so the mode shows the default its page selector offers (a "Rest of" page
-   * when no base page has cells).
-   * @param {{ui?: Object}|undefined} entry
-   * @private
-   */
-  _handCurrentPages(entry) {
-    if (typeof entry?.ui?.onPageSelectionChange !== 'function') return;
-    entry.ui.onPageSelectionChange([...this._currentPages], {
-      given: this._currentPagesGiven || this._currentPages.length > 0,
-    });
-  }
-
   // ===========================================================================
-  // Page Change Notifications
+  // Pages
   // ===========================================================================
 
-  /**
-   * Set the shared selection to the module's default (its non-empty base
-   * pages, at start and when a page change leaves no selection): validated as
-   * `setCurrentPages`, but not a selection given (see `_handCurrentPages`).
-   * @param {string[]} pageIds - Selected page IDs
-   * @param {{notifyActiveUI?: boolean}} [options] - Hand it to the active UI.
-   */
-  seedCurrentPages(pageIds, { notifyActiveUI = false } = {}) {
-    this.setCurrentPages(pageIds, { notifyActiveUI: false });
-    this._currentPagesGiven = false;
-    if (notifyActiveUI) this._handCurrentPages(this._uis.get(this._activeMode));
+  /** Draw the shown mode of the pages there are now. @private */
+  _showPages(ui) {
+    if (typeof ui?.showPages === 'function') followData(ui, () => ui.showPages());
   }
 
   /**
-   * Set the current page selection used across modes.
-   *
-   * This is the canonical setter for `_currentPages`. Callers can optionally
-   * suppress notifying the active UI (e.g., when the active UI has already
-   * applied the selection via a local interaction).
-   *
-   * @param {string[]} pageIds - Selected page IDs
-   * @param {Object} [options]
-   * @param {boolean} [options.notifyActiveUI=true] - Whether to notify the active UI
+   * The pages an analysis of the panel compares while none are chosen in it:
+   * those chosen in Detailed, or null while none are chosen there either.
+   * Asked each time, kept nowhere: Detailed's settings hold them.
+   * @returns {string[]|null}
    */
-  setCurrentPages(pageIds, options = {}) {
-    if (!Array.isArray(pageIds)) {
-      throw new TypeError('Analysis manager current pages must be an array');
-    }
-    if (
-      options === null ||
-      typeof options !== 'object' ||
-      Array.isArray(options) ||
-      Object.keys(options).some(key => key !== 'notifyActiveUI')
-    ) {
-      throw new TypeError(
-        'Analysis manager page options may contain only notifyActiveUI'
-      );
-    }
-    const notifyActiveUI = Object.hasOwn(options, 'notifyActiveUI')
-      ? options.notifyActiveUI
-      : true;
-    if (typeof notifyActiveUI !== 'boolean') {
-      throw new TypeError('notifyActiveUI must be a boolean');
-    }
+  sharedPages() {
+    return this.peekUI(SHARES_PAGES)?.chosenPages() ?? null;
+  }
+
+  /**
+   * The pages, or the cells they hold, are others: every built analysis lets
+   * go of a chosen page that can be compared no more
+   * (`BaseAnalysisUI.followPages`), the shown one is drawn again where it
+   * now compares other pages, and the others' options that name a page are
+   * offered the pages there are now. So what an analysis holds changes with
+   * the change that moved it, inside that change's step, never when its row
+   * is next opened; and a history step and a session name no page that is gone.
+   * @param {{draw?: boolean}} [how] - `draw`: false where the shown one is drawn again whatever it compares
+   */
+  followPages({ draw = true } = {}) {
     const pages = this.dataLayer.getPages();
-    if (!Array.isArray(pages)) {
-      throw new TypeError('Analysis manager page inventory must be an array');
-    }
-    // Every analysis page selector offers the derived "Rest of X" pages
-    // alongside the base pages, so selecting one has to be a valid selection
-    // here too. Validating against the base pages alone would make choosing
-    // "Rest of Page 1" in Detailed analysis throw `page "restof__page_1" was
-    // not found`.
-    // This selection is then handed to whichever mode becomes active, so the
-    // per-UI validators resolve the same domain from the same function.
-    const availablePageIds = selectablePageIdSet(pages);
-    const nextPages = [];
-    const seenPageIds = new Set();
-    for (const pageId of pageIds) {
-      if (typeof pageId !== 'string' || pageId.length === 0) {
-        throw new TypeError(
-          'Analysis manager page IDs must be non-empty strings'
-        );
-      }
-      if (!availablePageIds.has(pageId)) {
-        throw new Error(
-          `Analysis manager page "${pageId}" was not found`
-        );
-      }
-      if (seenPageIds.has(pageId)) {
-        throw new TypeError(
-          `Analysis manager page "${pageId}" is selected more than once`
-        );
-      }
-      if (this.dataLayer.getCellCountForPageId(pageId) === 0) {
-        throw new RangeError(
-          `Analysis manager page "${pageId}" has zero cells and cannot be selected`
-        );
-      }
-      seenPageIds.add(pageId);
-      nextPages.push(pageId);
-    }
-    this._currentPages = nextPages;
-    this._currentPagesGiven = true;
-    this._dropUnselectablePages();
-
-    if (!notifyActiveUI) return;
-
-    // Only notify active UI
-    this._handCurrentPages(this._uis.get(this._activeMode));
-  }
-
-  /**
-   * Notify page selection change
-   * Only notifies the active UI for performance
-   * @param {string[]} pageIds - Selected page IDs
-   */
-  onPageSelectionChange(pageIds) {
-    this.setCurrentPages(pageIds, { notifyActiveUI: true });
-  }
-
-  /**
-   * The pages or their cells changed: every built analysis but the active
-   * one lets go of the pages it can no longer be given (one removed, one
-   * with no cell left), without drawing. The active one is handed the
-   * shared selection (`_handCurrentPages`), another when it is shown; until
-   * then its own selection is what a history step and a session keep of it,
-   * and a state that named a page that is gone could not be put back.
-   * @private
-   */
-  _dropUnselectablePages() {
-    const selectable = selectablePageIdSet(this.dataLayer.getPages());
-    const kept = pageId => selectable.has(pageId) && this.dataLayer.getCellCountForPageId(pageId) > 0;
-    for (const [id, entry] of this._uis) {
-      if (id !== this._activeMode) entry.ui?.dropPages?.(kept);
+    const offered = JSON.stringify(pages.map(page => [page.id, page.name, this.dataLayer.getCellCountForPageId(page.id) > 0]));
+    const others = offered !== this._offeredPages;
+    this._offeredPages = offered;
+    for (const [id, { ui }] of this._uis) {
+      if (ui === null || ui === undefined) continue;
+      const shown = id === this._activeMode;
+      followData(ui, () => {
+        ui.followPages?.({ shown: shown && draw });
+        if (others && !shown) ui.onPagesOffered?.();
+      });
     }
   }
 
+  /** The pages changed (one made, gone, renamed, recolored, shown): the shown analysis is drawn again of those there are. */
+  onPagesChanged() {
+    this.followPages({ draw: false });
+    this._showPages(this._uis.get(this._activeMode)?.ui);
+  }
+
   /**
-   * Notify highlight changed (cells added/removed). The active UI brings
-   * itself up to date now; every other built one records the change
-   * (`noteHiddenChange`) and catches up when it is shown, so a result it
-   * shows is marked stale and its groups are read again.
+   * Notify highlight changed (cells added/removed). Every built UI follows
+   * the pages. The active UI brings itself up to date now; every other built
+   * one records the change (`noteHiddenChange`) and catches up when it is
+   * shown, so a result it shows is marked stale and its groups are read again.
    */
   onHighlightChanged() {
-    this._dropUnselectablePages();
+    this.followPages();
     this._notifyInputChange('highlight', ui => ui.onHighlightChanged?.());
   }
 
@@ -481,15 +385,25 @@ export class AnalysisUIManager {
    * genes it showed loading (`BaseAnalysisUI.onGenesListed`).
    */
   onGenesListed() {
-    for (const entry of this._uis.values()) {
-      entry.ui?.onGenesListed();
+    for (const { ui } of this._uis.values()) {
+      if (ui !== null && ui !== undefined) followData(ui, () => ui.onGenesListed());
     }
+  }
+
+  /** Something was renamed: every built UI calls it so (`BaseAnalysisUI.followRenames`). */
+  followRenames() {
+    for (const entry of this._uis.values()) entry.ui?.followRenames();
+  }
+
+  /** A field's colors changed: every built UI draws its result in those of now (`BaseAnalysisUI.onColorsChanged`). */
+  onColorsChanged() {
+    for (const { ui } of this._uis.values()) if (ui !== null && ui !== undefined) followData(ui, () => ui.onColorsChanged());
   }
 
   /** The fields changed: every built UI offers the fields there are now (`BaseAnalysisUI.onFieldsChanged`). */
   onFieldsChanged() {
-    for (const entry of this._uis.values()) {
-      entry.ui?.onFieldsChanged();
+    for (const { ui } of this._uis.values()) {
+      if (ui !== null && ui !== undefined) followData(ui, () => ui.onFieldsChanged());
     }
   }
 
@@ -497,8 +411,10 @@ export class AnalysisUIManager {
   _notifyInputChange(kind, notifyActive) {
     for (const [id, entry] of this._uis) {
       if (entry.ui === null || entry.ui === undefined) continue;
-      if (id === this._activeMode) notifyActive(entry.ui);
-      else entry.ui.noteHiddenChange?.(kind);
+      followData(entry.ui, () => {
+        if (id === this._activeMode) notifyActive(entry.ui);
+        else entry.ui.noteHiddenChange?.(kind);
+      });
     }
   }
 
@@ -507,16 +423,8 @@ export class AnalysisUIManager {
    * @param {boolean} isVisible
    */
   onVisibilityChanged(isVisible) {
-    const entry = this._uis.get(this._activeMode);
-    entry?.ui?.onVisibilityChanged?.(isVisible);
-  }
-
-  /**
-   * Get current pages
-   * @returns {string[]}
-   */
-  getCurrentPages() {
-    return [...this._currentPages];
+    const ui = this._uis.get(this._activeMode)?.ui;
+    if (typeof ui?.onVisibilityChanged === 'function') followData(ui, () => ui.onVisibilityChanged(isVisible));
   }
 
   // ===========================================================================
@@ -549,6 +457,11 @@ export class AnalysisUIManager {
   peekUI(modeId) {
     const entry = this._uis.get(modeId);
     return entry?.initialized ? entry.ui : null;
+  }
+
+  /** The analyses made in the panel. */
+  madeUIs() {
+    return [...this._uis.values()].filter(({ initialized }) => initialized).map(({ ui }) => ui);
   }
 
   /**
@@ -593,14 +506,14 @@ export class AnalysisUIManager {
    */
   _initializeUI(id, entry) {
     if (this._destroyRequested === true) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Cannot initialize analysis UI "${id}" after manager destruction`
-      );
+      ), { code: 'analysis-manager-destroyed' });
     }
     if (this._resetPromise !== null && this._resetPromise !== undefined) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Cannot initialize analysis UI "${id}" while the manager is resetting`
-      );
+      ), { code: 'analysis-manager-resetting' });
     }
     const config = entry.config;
 
@@ -610,7 +523,7 @@ export class AnalysisUIManager {
       dataLayer: this.dataLayer,
       multiVariableAnalysis: this.comparisonModule.multiVariableAnalysis,
       container: entry.container,
-      ...config.factoryOptions
+      sharedPages: () => this.sharedPages()
     };
 
     const ui = config.factory(options);
@@ -619,13 +532,23 @@ export class AnalysisUIManager {
       typeof ui !== 'object' ||
       ui._container !== entry.container
     ) {
-      throw new TypeError(
+      throw new ContractError('analysis-factory-ui',
         `Analysis factory "${id}" must return a fully initialized UI in the supplied container`
       );
     }
 
     entry.ui = ui;
     entry.initialized = true;
+    ui.markOpened?.();
+    if (entry.folds !== null) ui.setFolds?.(entry.folds);
+    if (entry.opened === null) return;
+    try {
+      this.openAs(id, entry.opened);
+    } catch (error) {
+      // Names of another state (a field deleted there, a page not made yet): it opens as it opens here.
+      if (!(error instanceof RangeError || error instanceof TypeError)) throw error;
+      entry.opened = null;
+    }
   }
 
   // ===========================================================================
@@ -646,10 +569,13 @@ export class AnalysisUIManager {
       ...(this._resetPromise ? [this._resetPromise] : []),
       ...this._unregisterTasks.values()
     ];
+    let taken = [];
 
     return createOwnedOperation(
       ownedTask => {
         this._destroyPromise = ownedTask;
+        taken = [...this._uis.values()].map(takeUI);
+        this._activeMode = null;
       },
       async () => {
         const errors = [];
@@ -659,13 +585,10 @@ export class AnalysisUIManager {
           appendRejectedOutcomes(errors, prerequisiteOutcomes);
         }
 
-        const entries = [...this._uis.values()];
-        const destroyOutcomes = await Promise.allSettled(
-          entries.map(entry => destroyUI(entry.ui))
-        );
+        const destroyOutcomes = await Promise.allSettled(taken.map(destroyUI));
         appendRejectedOutcomes(errors, destroyOutcomes);
 
-        for (const entry of entries) {
+        for (const entry of this._uis.values()) {
           if (entry.container?.parentNode) {
             try {
               entry.container.remove();
@@ -676,10 +599,7 @@ export class AnalysisUIManager {
         }
         this._uis.clear();
         this._registry.clear();
-        this._activeMode = null;
-        this._currentPages = [];
-        this._currentPagesGiven = false;
-        throwLifecycleErrors(
+        throwCombined(
           errors,
           'Analysis UI manager destruction failed'
         );
@@ -688,10 +608,98 @@ export class AnalysisUIManager {
   }
 
   /**
+   * Whether nothing was chosen in a mode since it opened
+   * (`BaseAnalysisUI.isAsOpened`); a mode never made is so.
+   * @param {string} modeId - Mode ID
+   * @returns {boolean}
+   */
+  isAsOpened(modeId) {
+    return this.peekUI(modeId)?.isAsOpened() ?? true;
+  }
+
+  /**
+   * Whether nothing was chosen in a mode since it opened and it shows no
+   * result: the state then holds nothing of it (`exportSessionState`).
+   * @param {string} modeId - Mode ID
+   * @returns {boolean}
+   */
+  isUntouched(modeId) {
+    const ui = this.peekUI(modeId);
+    return ui === null || (ui.isAsOpened() && ui.exportResult() === null);
+  }
+
+  /**
+   * What of each mode's options form is open, by mode (`options/form-folds.js`);
+   * a mode whose form is folded, as every form opens, is left out. The
+   * `layout` state domain holds it: neither making a mode's panel again
+   * (`resetMode`) nor a restored setting folds the form a person works in.
+   * @returns {Record<string, import('../options/form-folds.js').FormFolds>}
+   */
+  exportFolds() {
+    /** @type {Record<string, import('../options/form-folds.js').FormFolds>} */
+    const folds = {};
+    for (const [id, entry] of this._uis) {
+      const held = entry.initialized ? entry.ui.getFolds?.() ?? null : entry.folds;
+      if (held !== null) folds[id] = held;
+    }
+    return folds;
+  }
+
+  /**
+   * Open and fold every mode's options form as `exportFolds` gave them; a
+   * mode it leaves out is folded, and one this version no longer has is
+   * passed over. A panel not made yet takes them when it is made.
+   * @param {Record<string, import('../options/form-folds.js').FormFolds>} folds
+   */
+  applyFolds(folds) {
+    for (const [id, entry] of this._uis) {
+      entry.folds = folds[id] ?? null;
+      if (entry.initialized) entry.ui.setFolds?.(entry.folds);
+    }
+  }
+
+  /**
+   * Set a mode nobody chose anything in to what it had opened with where a
+   * step was recorded, or before a step undone (`options/opened-settings.js`):
+   * it is as it opened after it too. A setting the dataset does not offer is
+   * refused, as a person's choice of it is, and changes nothing.
+   *
+   * @param {string} modeId
+   * @param {Record<string, unknown>} options - Pages by their ids
+   */
+  openAs(modeId, options) {
+    const ui = this.getUI(modeId);
+    ui.setOptions(options);
+    ui.markOpened();
+  }
+
+  /**
+   * Put a mode back as it had opened: what a restored state in which nothing
+   * was chosen in it holds (`ComparisonModule.importSessionState`). Its panel
+   * is unmade (`releaseMode`), and the open one's is made again in its place;
+   * made again, it opens with what it had opened with (`_initializeUI`), so
+   * an undone Run leaves the form a person pressed it in.
+   *
+   * @param {string} modeId
+   * @returns {Promise<void>}
+   */
+  async resetMode(modeId) {
+    const entry = this._uis.get(modeId);
+    const [mode, settings] = [analysisModeOfId(modeId), entry?.ui?.openedWith?.() ?? null];
+    if (mode !== undefined && settings !== null) entry.opened = openedOptions(mode, settings);
+    const open = this._activeMode === modeId;
+    if (open) this._activeMode = null;
+    const released = this.releaseMode(modeId);
+    if (open) {
+      this.switchToMode(modeId);
+      this.onVisibilityChanged(true);
+    }
+    await released;
+  }
+
+  /**
    * Unmake one mode's panel (it is made again, with its opening settings,
-   * when it is next opened): what a restored state that never opened it
-   * holds (`ComparisonModule.importSessionState`). The open mode is not
-   * released.
+   * when it is next opened). The open mode is not released.
    *
    * @param {string} modeId
    * @returns {Promise<void>}
@@ -700,12 +708,10 @@ export class AnalysisUIManager {
     const entry = this._uis.get(modeId);
     if (entry === undefined || entry.initialized !== true) return;
     if (this._activeMode === modeId) {
-      throw new Error(`The open analysis "${modeId}" cannot be released`);
+      throw Object.assign(new Error(`The open analysis "${modeId}" cannot be released`), { code: 'analysis-not-releasable' });
     }
-    const ui = entry.ui;
-    entry.ui = null;
-    entry.initialized = false;
-    await destroyUI(ui);
+    entry.folds = entry.ui.getFolds?.() ?? null;
+    await destroyUI(takeUI(entry));
   }
 
   /**
@@ -721,9 +727,12 @@ export class AnalysisUIManager {
     }
     this._unregisterTasks ??= new Map();
     const prerequisiteTasks = [...this._unregisterTasks.values()];
+    let taken = [];
     const task = createOwnedOperation(
       ownedTask => {
         this._resetPromise = ownedTask;
+        taken = [...this._uis.values()].map(takeUI);
+        this._activeMode = null;
       },
       async () => {
         const errors = [];
@@ -733,19 +742,13 @@ export class AnalysisUIManager {
           appendRejectedOutcomes(errors, prerequisiteOutcomes);
         }
 
-        const entries = [...this._uis.values()];
-        const destroyOutcomes = await Promise.allSettled(
-          entries.map(entry => destroyUI(entry.ui))
-        );
+        const destroyOutcomes = await Promise.allSettled(taken.map(destroyUI));
         appendRejectedOutcomes(errors, destroyOutcomes);
-        for (const entry of entries) {
-          entry.ui = null;
-          entry.initialized = false;
+        for (const entry of this._uis.values()) {
+          entry.opened = null;
+          entry.folds = null;
         }
-        this._activeMode = null;
-        this._currentPages = [];
-        this._currentPagesGiven = false;
-        throwLifecycleErrors(errors, 'Analysis UI manager reset failed');
+        throwCombined(errors, 'Analysis UI manager reset failed');
       }
     );
     const releaseTask = () => {

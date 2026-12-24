@@ -93,7 +93,7 @@ test('every format is well formed, and each container and layout has one format 
       stored.set(key, format.id);
     }
   }
-  assert.throws(() => inputFormat('loom-v9'), /Unknown input format 'loom-v9'/);
+  assert.throws(() => inputFormat('loom-v9'), { code: 'input-format-unknown' });
   assert.equal(isInputFormatId('h5ad'), true);
   assert.equal(isInputFormatId('anndata'), false);
 });
@@ -105,6 +105,7 @@ test('a name says its format and layout; the longest ending wins', () => {
   assert.deepEqual(fileFormatOfName('https://host/x/a.h5ad'), { format: 'h5ad', layout: 'file' });
   assert.deepEqual(fileFormatOfName('pbmc.rds'), { format: 'rds', layout: 'file' });
   assert.deepEqual(fileFormatOfName('objects.RData'), { format: 'rda', layout: 'file' });
+  assert.deepEqual(fileFormatOfName('facs_Kidney_seurat_tiss.Robj'), { format: 'rda', layout: 'file' });
   assert.deepEqual(fileFormatOfName('objects.rda'), { format: 'rda', layout: 'file' });
   assert.deepEqual(fileFormatOfName('pbmc.h5Seurat'), { format: 'h5seurat', layout: 'file' });
   // GEO gzips supplementary files: R objects arrive as .rds.gz, .rda.gz, .RData.gz.
@@ -156,7 +157,7 @@ test('a name says its format and layout; the longest ending wins', () => {
   ]) {
     assert.notEqual(defaultDatasetIdOf('h5ad', 'pbmc.h5ad', other), `h5ad_pbmc_${structure}`, JSON.stringify(other));
   }
-  assert.throws(() => defaultDatasetIdOf('h5ad', 'pbmc.h5ad', { nObs: 3, nVars: 2, varNames: ['a'] }), /one name per gene/);
+  assert.throws(() => defaultDatasetIdOf('h5ad', 'pbmc.h5ad', { nObs: 3, nVars: 2, varNames: ['a'] }), { code: 'dataset-structure' });
   assert.equal(readsFromHead({ format: 'h5ad', layout: 'file' }), true);
   assert.equal(readsFromHead({ format: 'zarr', layout: 'zip' }), false);
   assert.equal(readsFromHead(null), false);
@@ -177,8 +178,8 @@ test('Cellucid\'s own files are named, are no dataset, and say what they are and
     }
   }
   assert.match(cellucidFileOfName('x.cellucid-library').said, /library file.*Session › Open data › My datasets › All… › Import…\.$/);
-  // A session file opens in the web app, its dataset with it: no "open its dataset first".
-  assert.match(cellucidFileOfName('x.cellucid-session').said, /session file.*drop it on the page, or choose it with State › Session › Load… › Open a session file…; its dataset opens with it\..*cellucid\.read_session\(\).*cellucid_read_session\(\)\.$/);
+  // A session file opens in the web app, by hand or by its address, its dataset with it: no "open its dataset first".
+  assert.match(cellucidFileOfName('x.cellucid-session').said, /session file.*drop it on the page, choose it with State › Session › Open… › Open a session file…, or name its address in a link \(\?session=\); its dataset opens with it\..*cellucid\.read_session\(\).*cellucid_read_session\(\)\.$/);
   assert.doesNotMatch(cellucidFileOfName('x.cellucid-session').said, /Open its dataset, then/);
   // Python and R read them from the document.
   assert.deepEqual(JSON.parse(inputFormatsJson()).cellucidFiles, CELLUCID_FILES.map(file => ({ ...file, names: [...file.names] })));
@@ -196,6 +197,8 @@ test('a folder is a store by its name or by a marker file anywhere below it', ()
     { format: 'tenx-outs', layout: 'folder' }
   );
   assert.deepEqual(folderFormatOfPaths(['filtered_gene_bc_matrices_h5.h5']), { format: 'tenx-outs', layout: 'folder' });
+  // A Xenium folder, by its experiment file, whatever of the instrument's other files it holds, unpacked ones among them.
+  assert.deepEqual(folderFormatOfPaths(['region/cell_feature_matrix.h5', 'region/experiment.xenium', 'region/cell_feature_matrix/matrix.mtx.gz']), { format: 'xenium-outs', layout: 'folder' });
   // A MatrixMarket folder: a .mtx file, whatever its producer named it (its
   // lists are the transcoder's to pair, a missing one refused by name).
   assert.deepEqual(folderFormatOfPaths(['GSE1/GSM1_matrix.mtx.gz', 'GSE1/GSM1_barcodes.tsv.gz']), { format: 'mtx', layout: 'folder' });
@@ -261,8 +264,8 @@ test('a server may state every format in every layout it arrives in, and nothing
       assert.equal(served(format.id, layout).file.kind, format.id);
     }
   }
-  assert.throws(() => served('h5ad', 'zip'), /must name an input format this viewer reads and one of its layouts/);
-  assert.throws(() => served('loom-v9', 'file'), /must name an input format/);
+  assert.throws(() => served('h5ad', 'zip'), { code: 'served-file-format' });
+  assert.throws(() => served('loom-v9', 'file'), { code: 'served-file-format' });
 });
 
 test('catalogs, drops, the picker and the address bar take exactly the names the registry knows', () => {
@@ -280,12 +283,12 @@ test('catalogs, drops, the picker and the address bar take exactly the names the
   // A two-part ending is offered by its last part only when that part is an
   // ending of its own (`.zip` covers `.zarr.zip`); otherwise whole
   // (`.rds.gz`), never as a bare `.gz` that would offer every gzip file.
-  assert.equal(filePickerAccept(), '.h5ad,.zip,.loom,.h5,.h5mu,.rds.gz,.rds,.rdata.gz,.rda.gz,.rdata,.rda,.h5seurat,.cellucid-library,.h5ad.gz,.loom.gz,.h5.gz,.h5mu.gz');
+  assert.equal(filePickerAccept(), '.h5ad,.zip,.loom,.h5,.h5mu,.rds.gz,.rds,.rdata.gz,.robj.gz,.rda.gz,.rdata,.robj,.rda,.h5seurat,.cellucid-library,.cellucid-session,.h5ad.gz,.loom.gz,.h5.gz,.h5mu.gz');
   assert.ok(!filePickerAccept().split(',').includes('.gz'));
   assert.deepEqual(localFileLayout({ name: 'GSM1_seurat.rds.gz' }), 'file');
   assert.deepEqual(openableNamePhrases(), [
-    '.h5ad file', '.loom file', '.h5 file', '.h5mu file', '.rds file', '.rda/.rdata file',
-    '.zarr folder', 'Cell Ranger outs/ folder', 'MatrixMarket folder',
+    '.h5ad file', '.loom file', '.h5 file', '.h5mu file', '.rds file', '.rda/.robj/.rdata file',
+    '.zarr folder', 'Xenium output folder', 'Cell Ranger outs/ folder', 'MatrixMarket folder',
     '.zarr.zip archive',
   ]);
 
@@ -323,7 +326,7 @@ test('an address in a retired per-format scheme is refused, with the https:// ad
   const registry = getProviderRegistry();
   for (const address of ['h5ad://example.org/atlas.h5ad', 'zarr://example.org/atlas.zarr/']) {
     const scheme = address.slice(0, address.indexOf('://'));
-    assert.throws(() => registry.resolve(address), new RegExp(`cannot read ${scheme}:// addresses.*Paste the https:// address`), address);
+    assert.throws(() => registry.resolve(address), { code: 'link-not-web-address', message: new RegExp(`cannot read ${scheme}:// addresses.*Paste the https:// address`) }, address);
   }
 });
 
@@ -343,7 +346,7 @@ test('the Link or server tip names every link provider the registry holds', asyn
 
 test('a folder on this computer and a listing on a host tell a MatrixMarket matrix by the same names', async () => {
   const { matrixMarketFileSets } = await import('../assets/js/data/matrix-market-files.js');
-  const { matrixMarketSets } = await import('../assets/js/data/anndata/transcode/matrix-market.js');
+  const { matrixMarketSets } = await import('../assets/js/data/anndata/transcode/matrix-market-lists.js');
   const names = [
     'matrix.mtx.gz', 'GSM1_matrix.mtx.gz', 'GSE158055_covid19_counts.mtx.gz', 'GSM1_count_matrix.MTX', 'cells_x_genes.mtx',
     'GSE119945_gene_count.txt.gz', 'GSE228590_gene_count.run_13.mtx.gz', 'GSE1_gene_count.run_2.txt',
@@ -366,6 +369,6 @@ test('the single files Cellucid opens are named in one sentence, the packages\' 
   // pin the same words: each refuses a file it does not open with them.
   assert.equal(
     openableNamesText({ layouts: ['file', 'zip'] }),
-    'an .h5ad file, a .loom file, an .h5 file, an .h5mu file, an .rds file, an .rda/.rdata file or a .zarr.zip archive'
+    'an .h5ad file, a .loom file, an .h5 file, an .h5mu file, an .rds file, an .rda/.robj/.rdata file or a .zarr.zip archive'
   );
 });

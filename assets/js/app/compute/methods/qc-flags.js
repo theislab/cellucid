@@ -7,10 +7,10 @@
  */
 
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
-import { countNoun, formatCountOf } from '../../../utils/format-units.js';
-import { QC_FLAGS_KERNEL, flagsMitochondria, metricsRead } from '../kernels/qc-flags.js';
+import { countNoun, formatCount, formatCountOf, formatPercent, formatSignificant } from '../../../utils/format-units.js';
 import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
 import { cellsCode, firstCode } from './lines.js';
+import { flagsMitochondria, metricsRead } from '../kernels/facts/qc-flags.js';
 
 /** Best Practices' rule, said as the paper's code says it. */
 const REFERENCE = Object.freeze({ paper: '10.1038/s41576-023-00586-w', words: 'Single-cell best practices, quality control', call: 'is_outlier' });
@@ -40,13 +40,34 @@ function outlierCode(data, groups) {
   ];
 }
 
+/** The field the groups are read from: left to Automatic, the sample field by its name, else every cell together. */
+const SAMPLES = Object.freeze({
+  key: 'groupby', kind: 'labeling', automatic: 'sample', label: 'Samples', default: null, scanpy: null, when: params => params.per_sample === true,
+  defaultText: 'The sample field, else every cell together',
+  means: 'A categorical obs key (null: the sample field by its name, before the donor; else every cell together).',
+  help: 'The categorical field whose groups are thresholded each on their own. Left to Automatic, the field the data names as its sample, by its name, and the donor where it names none: two samples of one donor were captured apart. With neither, every cell together.',
+});
+
+/**
+ * Why Per sample is off for the data: Samples left to Automatic and no field named as a sample, so a run takes every
+ * cell together, as with the switch off (the kernel records `per_sample: false`).
+ *
+ * @param {{labelingChoices?: (entry: object, record: object) => {reads?: string|null}}} context - The form's
+ * @param {{groupby: string|null}} record
+ * @returns {string|null}
+ */
+function perSampleOff(context, record) {
+  if (record.groupby !== null || typeof context?.labelingChoices !== 'function') return null;
+  return context.labelingChoices(SAMPLES, record).reads === null ? 'no sample field' : null;
+}
+
 export const QC_FLAGS_METHOD = defineMethod({
   id: 'qc-flags',
   family: 'prepare',
   scanpy: null,
   reference: () => ({ ...REFERENCE }),
   title: 'QC flags',
-  does: 'outlier flags from the QC metrics, by median absolute deviations (Best Practices)',
+  does: 'flags for cleaning low-quality cells, by median absolute deviations of QC metrics',
   writes: 'obs outlier and mt_outlier, uns outlier_thresholds',
   tip: 'Flags cells whose total counts, genes or top-gene share lie more than 5 median absolute deviations from the median, and cells whose mitochondrial share is high, as Single-cell Best Practices does, per sample when the data has one. A flag removes nothing: filter on it, or compare the flagged cells.',
   options: [
@@ -63,15 +84,10 @@ export const QC_FLAGS_METHOD = defineMethod({
       help: 'The mitochondrial share, in percent, a cell must also be above to be flagged in mt_outlier: Best Practices flags only cells beyond both the deviations and this cut-off, since the share differs between cell types.',
     },
     {
-      key: 'per_sample', kind: 'boolean', label: 'Per sample', default: true, scanpy: null,
+      key: 'per_sample', kind: 'boolean', label: 'Per sample', default: true, scanpy: null, off: perSampleOff,
       help: 'Take the medians and deviations within each sample, so a sample sequenced deeper is not flagged as a whole. Off, every cell is held to one set of thresholds.',
     },
-    {
-      key: 'groupby', kind: 'labeling', automatic: 'sample', label: 'Samples', default: null, scanpy: null, when: params => params.per_sample === true,
-      defaultText: 'The sample field, else every cell together',
-      means: 'A categorical obs key (null: the sample field by its name, else every cell together).',
-      help: 'The categorical field whose groups are thresholded each on their own. Left to Automatic, the field the data names as its sample, by its name; with none, every cell together.',
-    },
+    SAMPLES,
     {
       key: 'metrics', kind: 'result', label: 'QC metrics', default: null, advanced: true, scanpy: null,
       defaultText: 'The newest QC metrics, else the file\'s own, else computed first',
@@ -87,24 +103,29 @@ export const QC_FLAGS_METHOD = defineMethod({
     { role: 'groups', kind: 'labeling', option: 'groupby' },
   ],
   outputs: [
-    { role: 'outlier', structure: 'obs.flags', final: true },
-    { role: 'mt_outlier', structure: 'obs.flags', final: true, when: flagsMitochondria, writtenWhen: 'with the mitochondrial deviations given' },
+    { role: 'outlier', structure: 'obs.flags', final: true, marksOut: 'outliers' },
+    { role: 'mt_outlier', structure: 'obs.flags', final: true, marksOut: 'mt_outliers', when: flagsMitochondria, writtenWhen: 'with the mitochondrial deviations given' },
     { role: 'thresholds', structure: 'uns.record', final: true },
   ],
   name: { form: 'set', keys: { outlier: 'outlier', mt_outlier: 'mt_outlier', thresholds: 'outlier_thresholds' } },
-  kernel: QC_FLAGS_KERNEL,
+  refusals: {
+    'no-metric': ({ cells }) => `None of the cells here (${formatCountOf(cells, 'cell')}) has a value of every QC metric read, so none can be flagged: compute QC metrics on these cells, or choose others (Cells).`,
+  },
   recorded: {},
   summary: [
     { key: 'cells', label: 'Cells', type: 'integer' },
     { key: 'outliers', label: 'Outliers', type: 'integer' },
     { key: 'mt_outliers', label: 'Mitochondrial outliers', type: 'integer' },
-    { key: 'flagged_total', label: 'Flagged by total counts', type: 'integer' },
-    { key: 'flagged_genes', label: 'Flagged by genes', type: 'integer' },
-    { key: 'flagged_top', label: 'Flagged by top 20 share', type: 'integer' },
+    { key: 'flagged_either', label: 'With either flag', type: 'integer' },
+    { key: 'flagged_by_total_counts', label: 'Flagged by total counts', type: 'integer' },
+    { key: 'flagged_by_genes', label: 'Flagged by genes', type: 'integer' },
+    { key: 'flagged_by_top_20', label: 'Flagged by top 20 share', type: 'integer' },
     { key: 'groups', label: 'Groups', type: 'integer' },
     { key: 'no_deviation', label: 'Metrics with no deviation', type: 'integer' },
   ],
+  // The two flags are two fields, and a cell to leave out may hold only the second: said while it does.
   notes: summary => [
+    summary.flagged_either > summary.outliers ? `Two flags: outlier is by total counts, genes and top 20 share alone, mt_outlier by the mitochondrial share. ${formatCountOf(summary.flagged_either, 'cell')} ${countNoun(summary.flagged_either, 'has', 'have')} one or both: to leave them all out, hide the cells that are true in either field.` : null,
     summary.no_deviation > 0 ? `${formatCountOf(summary.no_deviation, 'metric')} of a group ${countNoun(summary.no_deviation, 'has', 'have')} a median absolute deviation of 0, and flag no cell there.` : null,
     summary.groups > 1 ? `Thresholds per group: ${formatCountOf(summary.groups, 'group')}, each held to its own medians.` : null,
   ].filter(sentence => sentence !== null),
@@ -114,9 +135,13 @@ export const QC_FLAGS_METHOD = defineMethod({
   describe: () => 'Flagged QC outliers',
   sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const made = typeof outcome?.outliers === 'number'
-      ? `: ${formatCountOf(outcome.outliers, 'outlier')} of ${formatCountOf(outcome.cells, 'cell')}${flagsMitochondria(params) ? `, ${outcome.mt_outliers} mitochondrial` : ''}`
+      ? `: ${formatCountOf(outcome.outliers, 'outlier')} of ${formatCountOf(outcome.cells, 'cell')}${flagsMitochondria(params) ? `, ${formatCount(outcome.mt_outliers)} mitochondrial` : ''}`
       : '';
-    return `Flagged QC outliers${cellsWords(params.cells, quote)}${made}`;
+    // The rule, as a methods section states it: the mitochondrial flag needs both its deviations and its share.
+    const mitochondrial = flagsMitochondria(params)
+      ? `; mitochondrial where both above ${formatSignificant(params.mt_nmads)} deviations and above ${formatPercent(params.mt_percent, { figures: 3 })}` : '';
+    const samples = outcome?.groups > 1 ? `, each of ${formatCountOf(outcome.groups, 'sample')}${typeof params.groupby === 'string' ? ` of ${quote.bare(params.groupby)}` : ''} on its own` : '';
+    return `Flagged QC outliers (beyond ${formatSignificant(params.nmads)} median absolute deviations${mitochondrial}${samples})${cellsWords(params.cells, quote)}${made}`;
   },
   code: (params, read = {}) => {
     const { before, data } = cellsCode(params.cells);

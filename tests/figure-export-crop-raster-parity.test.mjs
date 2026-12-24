@@ -17,6 +17,7 @@ import {
   fitPlotSize,
   planPlotRaster,
   sourceRect01,
+  spriteZoomLimit,
 } from '../assets/js/app/ui/modules/figure-export/utils/plot-fit.js';
 import { forEachProjectedPoint } from '../assets/js/app/ui/modules/figure-export/utils/point-projector.js';
 import { viewRectClipTransform } from '../assets/js/app/ui/modules/figure-export/utils/webgl-point-rasterizer.js';
@@ -45,7 +46,9 @@ function projectVector({ ndc, viewport, plotRect, crop }) {
       fov: Math.PI / 4,
       sizeAttenuation: 0,
       pointSizeMax: 160,
+      pixelRatio: 1,
       viewportWidth: viewport.width,
+      coveredLeft: 0,
       viewportHeight: viewport.height,
       pointSize: 5,
     },
@@ -61,7 +64,7 @@ function projectVector({ ndc, viewport, plotRect, crop }) {
 
 /** The case's plot: the largest rectangle of the source's aspect in its box. */
 function fittedPlotRect({ viewport, box, crop }) {
-  const renderState = { viewportWidth: viewport.width, viewportHeight: viewport.height };
+  const renderState = { viewportWidth: viewport.width, coveredLeft: 0, viewportHeight: viewport.height };
   const fitted = fitPlotSize({ aspect: figureSourceAspect({ renderState, crop }), width: box.width, height: box.height });
   return { x: box.x, y: box.y, ...fitted };
 }
@@ -69,7 +72,7 @@ function fittedPlotRect({ viewport, box, crop }) {
 /** Where the raster pass draws `ndc`: the zoomed clip transform, then the device rectangle. */
 function projectRaster({ ndc, viewport, plotRect, crop }) {
   const source = figureSourceRect({
-    renderState: { viewportWidth: viewport.width, viewportHeight: viewport.height },
+    renderState: { viewportWidth: viewport.width, coveredLeft: 0, viewportHeight: viewport.height },
     crop,
   });
   // Device pixels equal CSS pixels here; the renderers snap the same way.
@@ -153,7 +156,7 @@ for (const testCase of CASES) {
 
 test('a source is rasterized at its own pixels, and scaled only past the sprite range', () => {
   const source = figureSourceRect({
-    renderState: { viewportWidth: 1000, viewportHeight: 500 },
+    renderState: { viewportWidth: 1000, coveredLeft: 0, viewportHeight: 500 },
     crop: { enabled: true, x: 0.25, y: 0.25, width: 0.5, height: 0.5 },
   });
   // 500x250 viewer pixels of crop onto 1000x500 device pixels: zoom 2.
@@ -162,12 +165,21 @@ test('a source is rasterized at its own pixels, and scaled only past the sprite 
   const limited = planPlotRaster({ source, deviceWidth: 1000, deviceHeight: 500, zoomLimit: 1 });
   assert.deepEqual(limited, { width: 500, height: 250, zoom: 1, exact: false });
   // The whole view: the raster's zoom is its device pixels per viewer pixel.
-  const whole = figureSourceRect({ renderState: { viewportWidth: 1440, viewportHeight: 900 }, crop: null });
+  const whole = figureSourceRect({ renderState: { viewportWidth: 1440, coveredLeft: 0, viewportHeight: 900 }, crop: null });
   assert.deepEqual(sourceRect01(whole), { x: 0, y: 0, width: 1, height: 1 });
   assert.deepEqual(
     planPlotRaster({ source: whole, deviceWidth: 720, deviceHeight: 450, zoomLimit: 8 }),
     { width: 720, height: 450, zoom: 0.5, exact: true }
   );
+});
+
+test('the raster may zoom until the pane\'s capped sprite reaches the export GPU\'s largest point', () => {
+  // The cap counts CSS pixels: 160 on a 1× screen, 320 viewport pixels on a 2× one.
+  assert.equal(spriteZoomLimit(1024, 160), 6.4);
+  assert.equal(spriteZoomLimit(1024, 320), 3.2, 'a 2× screen\'s pane zooms half as far');
+  assert.equal(spriteZoomLimit(100, 160), 1, 'never below its own pixels');
+  assert.equal(spriteZoomLimit(null, 160), 1, 'a GPU that does not say: no zoom');
+  assert.throws(() => spriteZoomLimit(1024, 0), TypeError);
 });
 
 test('the zoomed projection maps the crop onto the whole clip square', () => {
@@ -189,30 +201,39 @@ test('a plot\'s points are drawn at the plot plan, over the paper wherever nothi
     share: array => array,
     request: async (name, args) => {
       requests.push({ name, args });
-      return { width: args.outputWidthPx, height: args.outputHeightPx, close() {} };
+      return [{ layer: 'cells', raster: { width: args.outputWidthPx, height: args.outputHeightPx, close() {} } }];
     },
   };
-  const view = (shaderQuality) => ({
+  // One edge the pane draws (`figureEdgesOf`): the pass draws it with the line's color as the screen's uniform.
+  const edges = Object.freeze({
+    records: Uint32Array.of(0, 0, 0x3f800000), shownCount: 1, visibleCount: 1, edgeCount: 1,
+    lineWidth: 1.5, color: Object.freeze([77, 77, 77]), alpha: 0.6,
+  });
+  const view = (shaderQuality, viewEdges = null) => ({
     renderState: {
       antialias: true, bgColor: new Float32Array([0.1, 0.2, 0.3]), cameraPosition: [0, 0, 1],
-      fogColor: new Float32Array([0.1, 0.2, 0.3]), fogDensity: 0, fogFar: 2, fogNear: 1, fov: 45, ink: null,
+      fogColor: new Float32Array([0.1, 0.2, 0.3]), fogDensity: 0, fogFar: 2, fogNear: 1, fov: 45, highlightTint: 0, ink: null,
       lightDir: new Float32Array([0, 0, 1]), lightingStrength: 0.5, modelMatrix: IDENTITY, mvpMatrix: IDENTITY,
-      pointSize: 4, pointSizeMax: 64, projectionMatrix: IDENTITY, shaderQuality, sizeAttenuation: 0,
-      viewMatrix: IDENTITY, viewportHeight: 500, viewportWidth: 1000,
+      pointSize: 4, pointSizeMax: 64, pixelRatio: 1, projectionMatrix: IDENTITY, shaderQuality, sizeAttenuation: 0,
+      viewMatrix: IDENTITY, viewportHeight: 500, viewportWidth: 1000, coveredLeft: 0,
     },
     data: {
       positions: new Float32Array([0, 0, 0]), colors: new Uint8Array([255, 0, 0, 255]), transparency: new Uint8Array([255]),
       centroidPositions: new Float32Array([0, 0, 0]), centroidColors: new Uint8Array([0, 0, 255, 255]),
+      edges: viewEdges,
+      smoke: null,
+      tissueImages: null,
     },
     scientificState: {
-      dimensionLevel: 3, lodMembership: null, drawOrder: null, lodSizeMultiplier: 1.5,
-      pointLayers: { readScale: 1, readEveryLevel: true },
+      dimensionLevel: 3, drawOrder: null,
+      readScale: 1,
     },
   });
   const crop = { enabled: true, x: 0.25, y: 0.25, width: 0.5, height: 0.5 };
-  const draw = (look, figure) => requestPlotPoints(session, {
-    view: view(look), deviceWidth: 1000, deviceHeight: 500, zoomLimit: 4, crop, highlightArray: null,
-    emphasizeSelection: false, selectionMutedOpacity: 0.15, includeCentroidPoints: true,
+  const draw = (look, figure, viewEdges = null) => requestPlotPoints(session, {
+    // The export's GPU draws points up to 256 px: four times the pane's 64 px cap.
+    view: view(look, viewEdges), deviceWidth: 1000, deviceHeight: 500, gpuPointSizeMax: 256, crop, highlightArray: null,
+    emphasizeSelection: false, selectionMutedOpacity: 0.15, includeCentroidPoints: true, pageLayers: [],
     background: 'custom', backgroundColor: '#ffffff', referenceGrid: null, ...figure,
   });
   for (const look of ['full', 'sculpted', 'light', 'ultralight']) {
@@ -223,13 +244,18 @@ test('a plot\'s points are drawn at the plot plan, over the paper wherever nothi
     // 500x250 viewer pixels of crop onto 1000x500 device pixels: zoom 2.
     assert.deepEqual([args.outputWidthPx, args.outputHeightPx], [1000, 500], look);
     assert.deepEqual(args.viewRect01, { x: 0.25, y: 0.25, width: 0.5, height: 0.5 }, look);
-    assert.equal(args.pointSizePx, 4 * 1.5 * 2, `${look}: the pane's sprite at the plan's zoom`);
+    assert.equal(args.pointSizePx, 4 * 2, `${look}: the pane's sprite at the plan's zoom`);
     assert.equal(args.overlayPoints.pointSizePx, 4 * 4 * 2, `${look}: the centroids, four times the base size`);
     assert.equal(drawn.exact, true);
-    assert.equal(drawn.centroidPointsRasterized, true);
     // The figure's own paper: every look draws over it as the screen over its background.
     assert.deepEqual(Array.from(args.paper), [1, 1, 1], `${look}: drawn over the paper`);
     assert.deepEqual(Array.from(args.renderState.bgColor), [1, 1, 1], look);
+    assert.equal(args.edges, null, `${look}: no edges drawn where the pane draws none`);
+    requests.length = 0;
+    await draw(look, {}, edges);
+    assert.deepEqual(requests[0].args.edges, {
+      records: edges.records, lineWidth: 1.5, color: [77 / 255, 77 / 255, 77 / 255], alpha: 0.6,
+    }, `${look}: the pane's edges drawn by the pass`);
   }
   for (const [label, figure] of [
     ['a transparent figure', { background: 'transparent' }],
@@ -240,7 +266,7 @@ test('a plot\'s points are drawn at the plot plan, over the paper wherever nothi
     assert.equal(requests[0].args.paper, null, `${label}: drawn over transparent, to be composited`);
   }
   requests.length = 0;
-  const limited = await draw('full', { zoomLimit: 1 });
+  const limited = await draw('full', { gpuPointSizeMax: 64 });
   assert.deepEqual([requests[0].args.outputWidthPx, requests[0].args.outputHeightPx, limited.exact], [500, 250, false],
     'past the sprite range the raster is smaller, to be scaled up');
 });

@@ -10,7 +10,6 @@ import test from 'node:test';
 import {
   GRID_ACROSS,
   drawCanvasVectorField,
-  formatSpeed,
   planVectorFieldFigure,
   planVectorFieldKey,
   renderSvgVectorField,
@@ -36,6 +35,7 @@ function renderState() {
     bgColor: Float32Array.from([1, 1, 1]),
     cameraDistance: 3,
     pointSizeMax: 160,
+    pixelRatio: 1,
     cameraPosition: [0, 0, 3],
     far: 100,
     fogColor: Float32Array.from([1, 1, 1]),
@@ -51,11 +51,13 @@ function renderState() {
     pointSize: 4,
     projectionMatrix: new Float32Array(IDENTITY),
     shaderQuality: 'full',
+    highlightTint: 0,
     ink: null,
     sizeAttenuation: 0,
     viewMatrix: new Float32Array(IDENTITY),
     viewportHeight: 300,
     viewportWidth: 400,
+    coveredLeft: 0,
   };
 }
 
@@ -173,9 +175,8 @@ test('SVG and canvas draw one plan, with the key: the field, how it is drawn, th
   assert.match(svg, /velocity: mean arrows of nearby cells/);
   // 0.2 render units at 5 embedding units each.
   assert.match(svg, /speed 0 – 1</);
-  assert.equal(formatSpeed(0.00456), '0.00456');
   const calls = [];
-  const ctx = new Proxy({ measureText: text => ({ width: text.length * 6 }), createLinearGradient: () => ({ addColorStop() {} }) }, {
+  const ctx = new Proxy({ measureText: text => ({ width: text.length * 6 }), getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }) }, {
     get: (target, key) => target[key] ?? ((...args) => calls.push([key, args])),
     set: () => true,
   });
@@ -193,7 +194,7 @@ function payload({ vectorField }) {
     data: {
       centroidColors: null,
       centroidFlags: { labels: false, points: false },
-      centroidLabelTexts: [],
+      centroidLabelTexts: [], centroidLabelCells: [],
       centroidPositions: null,
       colors: new Uint8Array(pointCount * 4).fill(200),
       pointCount,
@@ -201,15 +202,19 @@ function payload({ vectorField }) {
       transparency,
       vectorField,
       paga: null,
+      edges: null,
+      smoke: null,
+      tissueImages: null,
     },
     id: 'live',
     label: 'Live',
     name: null,
     renderState: renderState(),
     scientificState: {
+      embedding: { name: 'UMAP', components: ['UMAP 1', 'UMAP 2'] },
       datasetGeneration: 1, dimensionLevel: 2, drawOrder: null, fieldKey: null, fieldKind: null, filters: [],
-      geometryGeneration: 1, legendModel: null, lodMembership: null, lodSizeMultiplier: 1,
-      normTransform: { center: [0, 0, 0], scale: 0.2 }, pointLayers: { readScale: 1, readEveryLevel: true },
+      geometryGeneration: 1, legendModel: null,
+      normTransform: { center: [0, 0, 0], scale: 0.2 }, micrometerLength: null, readScale: 1,
     },
   };
   return {
@@ -219,16 +224,16 @@ function payload({ vectorField }) {
     gridColumns: 1,
     meta: {
       datasetName: 'Flow', exportedAt: '2026-11-11T00:00:00.000Z',
-      views: [{ fieldKey: null, fieldKind: null, filters: [], id: 'live', label: 'Live', name: null, vectorField: vectorField === null ? null : vectorField.label, paga: null }],
+      views: [{ fieldKey: null, fieldKind: null, filters: [], id: 'live', label: 'Live', name: null, vectorField: vectorField === null ? null : vectorField.label, paga: null, edges: null, smoke: false, tissueImage: null }],
     },
     options: {
       axisLabelFontSizePx: 12, background: 'viewer', backgroundColor: '#ffffff', centroidLabelFontSizePx: 12, crop: null,
       depthSort3d: false, emphasizeSelection: false, fontFamily: 'Arial, sans-serif', fontSizePx: 12, height: 300,
       includeAxes: false, includeLegend: false, legendFontSizePx: 12, legendPosition: 'right', optimizedTargetCount: null,
-      referenceGrid: null, selectionMutedOpacity: 0.15, showOrientation: false, strategy: 'full-vector', tickFontSizePx: 12,
+      referenceGrid: null, selectionMutedOpacity: 0.15, showOrientation: false, sizeOf: 'plot', strategy: 'full-vector', tickFontSizePx: 12,
       title: '', titleFontSizePx: 15, width: 400, xLabel: 'X', yLabel: 'Y',
     },
-    selection: { highlightArray: null, pageName: null, totalCount: 0, visibleCount: 0 },
+    selection: { highlightArray: null, pageName: null, totalCount: 0 },
     title: '',
     views: [view],
     width: 400,
@@ -260,20 +265,21 @@ test('an SVG export of a view with the field shown draws it and names it in its 
 test('the payload holds one vector a cell, and its provenance names the field the panel draws', () => {
   assert.doesNotThrow(() => assertFigureExportPayload(payload({ vectorField: scene().vectorField })));
   const short = payload({ vectorField: { ...scene().vectorField, vectors: new Float32Array(4) } });
-  assert.throws(() => assertFigureExportPayload(short), /one vector per point/);
+  assert.throws(() => assertFigureExportPayload(short), { code: 'figure-vectors-length' });
   const unnamed = payload({ vectorField: scene().vectorField });
   unnamed.meta.views[0].vectorField = null;
-  assert.throws(() => assertFigureExportPayload(unnamed), /must name the vector field its view draws/);
+  assert.throws(() => assertFigureExportPayload(unnamed), { code: 'figure-view-vector-field' });
 });
 
 test('with the legend on, the key is the legend\'s rows, laid out with it; only a figure without a legend draws it in the plot', async () => {
   const { computeFigureLayout } = await import('../assets/js/app/ui/modules/figure-export/utils/layout.js');
-  const { figureWidthPxOf, figurePxOfPt } = await import('../assets/js/app/exports/figure/figure-size.js');
+  const { figurePxOfMm, figurePxOfPt } = await import('../assets/js/app/exports/figure/figure-size.js');
   // A single-column figure (89 mm) in print sizes: the key in its plot covered the cells.
   const legended = payload({ vectorField: scene().vectorField });
   legended.options.includeLegend = true;
-  legended.width = figureWidthPxOf(89);
+  legended.width = figurePxOfMm(89);
   legended.height = null;
+  legended.options.sizeOf = 'figure';
   for (const key of ['fontSizePx', 'legendFontSizePx', 'tickFontSizePx', 'axisLabelFontSizePx', 'centroidLabelFontSizePx']) legended.options[key] = figurePxOfPt(7);
   const { single } = computeFigureLayout(legended);
   assert.equal(single.vectorKeyInLegend, true);
@@ -285,7 +291,7 @@ test('with the legend on, the key is the legend\'s rows, laid out with it; only 
   // stands below it, as beside it the figure would be wider than the column (a grid's rule).
   const { legendRect, plotRect } = single;
   assert.equal(single.legendMovedBelow, true);
-  assert.equal(single.totalWidth, figureWidthPxOf(89));
+  assert.equal(single.totalWidth, figurePxOfMm(89));
   assert.ok(legendRect.y >= plotRect.y + plotRect.height, 'the legend stands below the plot');
   assert.ok(single.legendPlan.vectorKey.top + 2 * 11 <= single.legendPlan.height);
   assert.ok(single.legendPlan.width >= 16 + 'velocity: mean arrows of nearby cells'.length * figurePxOfPt(7) * 0.5);
@@ -301,7 +307,7 @@ test('with the legend on, the key is the legend\'s rows, laid out with it; only 
 
 test('in a grid, panels of one key share it in the shared legend; keys that differ each go in their own legend', async () => {
   const { computeGridFigureLayout } = await import('../assets/js/app/ui/modules/figure-export/utils/layout.js');
-  const { estimateTextWidth } = await import('../assets/js/app/ui/modules/figure-export/utils/text-measure.js');
+  const { estimateTextWidth } = await import('../assets/js/utils/text-measure.js');
   const key = { label: 'velocity: mean arrows of nearby cells', speed: 'speed 0 – 1', colormapId: 'viridis' };
   const other = { ...key, speed: 'speed 0 – 2.5' };
   const views = [{ scientificState: { fieldKey: null, legendModel: null } }, { scientificState: { fieldKey: null, legendModel: null } }];

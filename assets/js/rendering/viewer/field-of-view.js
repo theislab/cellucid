@@ -28,7 +28,7 @@ export const BASE_FIELD_OF_VIEW = 45 * Math.PI / 180;
  */
 export function fieldOfViewFor(aspect) {
   if (!(Number.isFinite(aspect) && aspect > 0)) {
-    throw new RangeError('The presented area aspect must be a positive finite number.');
+    throw Object.assign(new RangeError('The presented area aspect must be a positive finite number.'), { code: 'view-aspect' });
   }
   if (aspect >= 1) return BASE_FIELD_OF_VIEW;
   return 2 * Math.atan(Math.tan(BASE_FIELD_OF_VIEW / 2) / aspect);

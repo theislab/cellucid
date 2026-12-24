@@ -16,6 +16,7 @@
  */
 
 import { createListenerSet } from '../../utils/listener-set.js';
+import { ContractError } from '../../utils/errors.js';
 
 /** Who a set belongs to. */
 const DERIVED_RESULT_OWNERS = Object.freeze(['notebook', 'markers']);
@@ -28,14 +29,14 @@ const ORIGIN_OF_OWNER = Object.freeze({
 
 function requireText(value, label) {
   if (typeof value !== 'string' || value.length === 0 || value !== value.trim()) {
-    throw new TypeError(`${label} must be non-empty trimmed text`);
+    throw new ContractError('derived-result-text', `${label} must be non-empty trimmed text`);
   }
   return value;
 }
 
 function requireOwner(owner) {
   if (!DERIVED_RESULT_OWNERS.includes(owner)) {
-    throw new TypeError(`A derived result owner must be one of ${DERIVED_RESULT_OWNERS.join(', ')}`);
+    throw new ContractError('derived-result-owner', `A derived result owner must be one of ${DERIVED_RESULT_OWNERS.join(', ')}`);
   }
   return owner;
 }
@@ -47,12 +48,13 @@ function requireOwner(owner) {
  */
 function freezeGeneSet({ name, description, genes }) {
   requireText(name, 'A gene set name');
-  if (typeof description !== 'string') throw new TypeError('A gene set description must be text');
-  if (!Array.isArray(genes)) throw new TypeError('A gene set must list its genes');
+  if (typeof description !== 'string') throw new ContractError('gene-set-description', 'A gene set description must be text');
+  if (!Array.isArray(genes)) throw new ContractError('gene-set-genes', 'A gene set must list its genes');
   const seen = new Set();
   for (const gene of genes) {
-    requireText(gene, 'A gene name');
-    if (seen.has(gene)) throw new TypeError(`Gene set "${name}" lists ${gene} twice`);
+    // As its dataset has it, white space at an end included (`data/field-key.js`).
+    if (typeof gene !== 'string' || gene.length === 0) throw new ContractError('derived-result-text', 'A gene name must be non-empty text');
+    if (seen.has(gene)) throw new ContractError('gene-set-gene-twice', `Gene set "${name}" lists ${gene} twice`);
     seen.add(gene);
   }
   return Object.freeze({ name, description, genes: Object.freeze([...genes]) });
@@ -105,7 +107,7 @@ export class DerivedResultsRegistry {
    */
   replaceOwned(owner, { geneSets = [] } = {}) {
     requireOwner(owner);
-    if (owner === 'notebook') throw new TypeError('Notebook gene sets are replaced one at a time');
+    if (owner === 'notebook') throw new ContractError('gene-sets-replace-one', 'Notebook gene sets are replaced one at a time');
     const origin = ORIGIN_OF_OWNER[owner];
     for (const [id, entry] of this._geneSets) if (entry.owner === owner) this._geneSets.delete(id);
     for (const set of geneSets) {
@@ -131,11 +133,11 @@ export class DerivedResultsRegistry {
    * @param {Array<{name: string, description: string, genes: string[]}>} record
    */
   restoreSessionRecord(record) {
-    if (!Array.isArray(record)) throw new TypeError('Saved gene sets must be a list');
+    if (!Array.isArray(record)) throw new ContractError('gene-sets-list', 'Saved gene sets must be a list');
     const sets = record.map(freezeGeneSet);
     const names = new Set();
     for (const set of sets) {
-      if (names.has(set.name)) throw new TypeError(`Saved gene sets name "${set.name}" twice`);
+      if (names.has(set.name)) throw new ContractError('gene-set-name-twice', `Saved gene sets name "${set.name}" twice`);
       names.add(set.name);
     }
     for (const [id, entry] of this._geneSets) if (entry.owner === 'notebook') this._geneSets.delete(id);

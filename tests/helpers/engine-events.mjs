@@ -69,9 +69,12 @@ export function stallingFill(source) {
     named: named.promise,
     stopped: () => stopped,
     async fill(target, signal) {
-      // The gang's release reaches the target it was handed; block 0's writer is handed a copy whose wire ends there.
+      // The gang's release and landings reach the target it was handed; block 0's writer is handed a copy whose wire
+      // ends there, and hears the landings.
+      const writer = { ...target, wire: { ...target.wire, blocks: 1 } };
       target.free = () => named.resolve();
-      await fillStream({ ...target, wire: { ...target.wire, blocks: 1 } }, source, signal);
+      target.landed = upTo => writer.landed?.(upTo);
+      await fillStream(writer, source, signal);
       return new Promise((resolve, reject) => {
         onAbort(signal, () => {
           stopped = true;

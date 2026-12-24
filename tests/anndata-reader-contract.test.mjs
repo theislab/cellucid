@@ -61,8 +61,8 @@ import { edgeListOf, edgeWeightsFrom, edgeWeightsOf } from './helpers/connectivi
 import { withObsmPayloads } from './helpers/anndata-mapping-mocks.mjs';
 import { cancelled, isCancellation } from '../assets/js/utils/abort.js';
 
-const INVALIDATED_REQUEST =
-  /(dataset|cache|request).*(changed|cleared|closed|invalidated|superseded)|superseded/i;
+/** What a request ends with once its dataset was let go: a cancellation, never a failure of the read. */
+const INVALIDATED_REQUEST = error => error.name === 'AbortError' && ['released', 'closed'].includes(error.kind);
 
 const FIXTURES = new URL('./fixtures/anndata-contract/', import.meta.url);
 const SMOKE_H5AD = new URL('./browser/fixtures/current-ui-smoke.h5ad', import.meta.url);
@@ -225,7 +225,7 @@ test('a remote file without an exact size is refused before anything is fetched'
           { source: { file: { url: `https://example.org/${name}.h5ad`, size, name: `${name}.h5ad` } } },
           { decodedChunkCacheBytes: MiB }
         ),
-        /needs the exact size of the file/
+        { code: 'http-source-size' }
       );
       assert.equal(fetches, 0);
     });
@@ -233,7 +233,7 @@ test('a remote file without an exact size is refused before anything is fetched'
   await t.test('an empty local file', async () => {
     await assert.rejects(
       openDatasetStore({ source: { file: new File([], 'zero.h5ad') } }, { decodedChunkCacheBytes: MiB }),
-      /The selected H5AD file is empty/
+      { code: 'file-empty' }
     );
   });
   await t.test('an empty remote file', async () => {
@@ -273,8 +273,7 @@ test('an HDF5 file is found by its signature at byte zero or after a user block'
         { source: { file: new File([new TextEncoder().encode('not-an-hdf5-file')], 'corrupt.h5ad') } },
         { decodedChunkCacheBytes: MiB }
       ),
-      error => /^The selected file is not a valid HDF5 file, so it cannot be an AnnData \(\.h5ad\) file\. Save it again with anndata/.test(error.message)
-        && error.details?.explained === true
+      error => error.code === 'file-not-hdf5' && error.details?.explained === true
     );
   });
 
@@ -286,15 +285,8 @@ test('an HDF5 file is found by its signature at byte zero or after a user block'
           { source: { file: new File([new TextEncoder().encode('not-an-hdf5-file')], name) } },
           { decodedChunkCacheBytes: MiB }
         ),
-        error => {
-          assert.equal(
-            error.message,
-            `The selected file is not a valid HDF5 file, so it cannot be ${/^([aeiou]|r\b|h5)/i.test(format.label) ? 'an' : 'a'} ${format.label} file. ${format.writeAgain}`,
-            name
-          );
-          assert.equal(error.details?.explained, true);
-          return true;
-        },
+        error => error.code === 'file-not-hdf5' && error.details?.explained === true
+          && error.message.includes(` ${format.label} file`) && error.message.includes(format.writeAgain),
         name
       );
     }
@@ -305,8 +297,7 @@ test('an HDF5 file is found by its signature at byte zero or after a user block'
     bytes.set(signature);
     await assert.rejects(
       openDatasetStore({ source: { file: new File([bytes], 'truncated.h5ad') } }, { decodedChunkCacheBytes: MiB }),
-      error => /^This \.h5ad file could not be read \(.*\)\. It may be corrupted or truncated\. Save it again with anndata/s.test(error.message)
-        && error.details?.explained === true
+      error => error.code === 'file-hdf5-damaged' && error.details?.explained === true
     );
   });
 });
@@ -316,17 +307,17 @@ test('an HDF5 file is found by its signature at byte zero or after a user block'
 // ---------------------------------------------------------------------------
 
 test('sparse matrices require an explicit standard encoding and shape', async t => {
-  for (const [name, mutate, pattern] of [
-    ['missing encoding-type', X => delete X.attrs['encoding-type'], /encoding-type.*csr_matrix.*csc_matrix/i],
+  for (const [name, mutate, refusal] of [
+    ['missing encoding-type', X => delete X.attrs['encoding-type'], { code: 'anndata-sparse-encoding' }],
     ['unknown encoding-type', X => {
       X.attrs['encoding-type'] = 'compressed_matrix';
-    }, /encoding-type.*csr_matrix.*csc_matrix/i],
-    ['missing shape', X => delete X.attrs.shape, /shape.*required/i],
+    }, { code: 'anndata-sparse-encoding' }],
+    ['missing shape', X => delete X.attrs.shape, { code: 'anndata-shape-missing' }],
   ]) {
     await t.test(name, async () => {
       const X = sparse();
       mutate(X);
-      await assert.rejects(openReader(treeWithX(X, 1, 1)), pattern);
+      await assert.rejects(openReader(treeWithX(X, 1, 1)), refusal);
     });
   }
 
@@ -350,11 +341,26 @@ test('an observation column of an element type AnnData never stores is left out 
   assert.deepEqual(chunksUnder(fetched, 'obs/unsupported'), []);
 });
 
+test('a column whose name cannot be a field\'s (a tab) is left out with a note; one with a space at an end is a column of its own; the dataset opens', async () => {
+  const column = array(new Float32Array([1, 2]));
+  const tree = minimalAnnData({ nObs: 2, obs: { 'cell type ': column, 'n\tm': column, 'cell type': column } });
+  tree.children.obsm = mapping({ X_abundance: dataFrame({ 'T\tcells': column, 'B cells': column }) });
+  const { reader } = await openReader(tree);
+  assert.deepEqual(reader.obsKeys, ['cell type ', 'cell type']);
+  assert.deepEqual([...reader.notes], [
+    'obs column "n\\tm" was not read: a field\'s name cannot contain the control character U+0009. Rename it in the file to see it.',
+  ]);
+  assert.deepEqual(reader.obsmFields.fields.map(field => field.key), ['X_abundance[B cells]']);
+  assert.deepEqual(reader.obsmFields.unlisted.map(item => item.why), [
+    'obsm[\'X_abundance\'] column "T\\tcells" is not listed: a field\'s name cannot contain the control character U+0009.',
+  ]);
+});
+
 test('sparse matrices with a malformed structure are refused, never clamped', async t => {
   await t.test('data and indices lengths must match', async () => {
     await assert.rejects(
       openReader(treeWithX(sparse({ data: new Float32Array([1, 2]), indices: new Int32Array([0]) }), 1, 1)),
-      /data and indices lengths differ/i
+      { code: 'anndata-sparse-lengths' }
     );
   });
 
@@ -368,15 +374,15 @@ test('sparse matrices with a malformed structure are refused, never clamped', as
         shape: format === 'csr' ? [2, 1] : [1, 2],
       });
       const { reader } = await openReader(treeWithX(X, format === 'csr' ? 2 : 1, format === 'csr' ? 1 : 2));
-      await assert.rejects(reader.getMatrixColumn('X', 0), /indptr.*monotonic/i, format);
+      await assert.rejects(reader.getMatrixColumn('X', 0), { code: 'anndata-indptr-order' }, format);
     }
   });
 
   await t.test('out-of-range int64 indices are refused instead of clamped', async () => {
-    for (const format of ['csr', 'csc']) {
+    for (const [format, code] of [['csr', 'anndata-sparse-column-range'], ['csc', 'anndata-sparse-row-range']]) {
       const X = sparse({ format, indices: new BigInt64Array([2147483648n]), indicesDtype: '<i8' });
       const { reader } = await openReader(treeWithX(X, 1, 1));
-      await assert.rejects(reader.getMatrixColumn('X', 0), /index.*(range|outside)/i, format);
+      await assert.rejects(reader.getMatrixColumn('X', 0), { code }, format);
     }
   });
 });
@@ -399,7 +405,7 @@ test('the structure must be the one current AnnData layout, and a failed open pu
   await t.test('rejects an unversioned primitive dataframe index', async () => {
     const root = validRoot();
     root.children.obs.children._index.attrs = { 'encoding-type': 'string-array' };
-    await assert.rejects(openReader(root), /observation index.*encoding-version.*0\.2\.0/i);
+    await assert.rejects(openReader(root), { code: 'anndata-encoding-version' });
   });
 
   await t.test('accepts an empty column-order', async () => {
@@ -413,56 +419,56 @@ test('the structure must be the one current AnnData layout, and a failed open pu
   const invalidCases = [
     ['wrong root encoding-type', root => {
       root.attrs['encoding-type'] = 'not-anndata';
-    }, /root.*encoding-type.*anndata/i],
+    }, { code: 'anndata-encoding-type' }],
     ['wrong root encoding-version', root => {
       root.attrs['encoding-version'] = '9.9.9';
-    }, /root.*encoding-version.*0\.1\.0/i],
-    ['missing obs dataframe', root => delete root.children.obs, /obs.*required.*dataframe/i],
-    ['missing var dataframe', root => delete root.children.var, /var.*required.*dataframe/i],
+    }, { code: 'anndata-encoding-version' }],
+    ['missing obs dataframe', root => delete root.children.obs, { code: 'anndata-obs-var-required' }],
+    ['missing var dataframe', root => delete root.children.var, { code: 'anndata-obs-var-required' }],
     ['wrong obs dataframe encoding', root => {
       root.children.obs.attrs['encoding-type'] = 'mapping';
-    }, /obs.*encoding-type.*dataframe/i],
+    }, { code: 'anndata-encoding-type' }],
     ['wrong var dataframe version', root => {
       root.children.var.attrs['encoding-version'] = '0.1.0';
-    }, /var.*encoding-version.*0\.2\.0/i],
+    }, { code: 'anndata-encoding-version' }],
     ['missing obsm mapping identity', root => {
       root.children.obsm.attrs = {};
-    }, /obsm.*encoding-type.*dict|obsm.*mapping/i],
+    }, { code: 'anndata-encoding-type' }],
     ['wrong obsm mapping version', root => {
       root.children.obsm.attrs['encoding-version'] = '9.9.9';
-    }, /obsm.*encoding-version.*0\.1\.0/i],
-    ['missing index attribute', root => delete root.children.obs.attrs._index, /obs.*_index.*non-empty string/i],
+    }, { code: 'anndata-encoding-version' }],
+    ['missing index attribute', root => delete root.children.obs.attrs._index, { code: 'anndata-dataframe-index' }],
     ['empty index attribute', root => {
       root.children.obs.attrs._index = '';
-    }, /obs.*_index.*non-empty string/i],
+    }, { code: 'anndata-dataframe-index' }],
     ['an index attribute that is not a string', root => {
       root.children.obs.attrs._index = ['_index'];
-    }, /obs.*_index.*non-empty string/i],
+    }, { code: 'anndata-dataframe-index' }],
     ['a string column-order instead of a sequence', root => {
       root.children.obs.attrs['column-order'] = 'label';
-    }, /obs.*column-order.*array.*strings/i],
+    }, { code: 'anndata-column-order' }],
     ['duplicate column-order entry', root => {
       root.children.obs = dataFrame({ _index: strings(['cell']), label: strings(['A']) }, { columnOrder: ['label', 'label'] });
-    }, /obs.*column-order.*duplicate.*label/i],
+    }, { code: 'anndata-column-order-duplicate' }],
     ['non-string column-order entry', root => {
       root.children.obs.attrs['column-order'] = ['label', 7];
-    }, /obs.*column-order.*strings/i],
+    }, { code: 'anndata-column-order' }],
     ['missing index child', root => {
       root.children.obs.attrs._index = 'missing_index';
-    }, /obs.*index.*missing_index.*not found/i],
+    }, { code: 'anndata-index-missing' }],
     ['the anndata 0.7 __categories layout inside a current dataframe', root => {
       root.children.obs = dataFrame({
         _index: strings(['cell']),
         label: array(new Int8Array([0]), { dtype: '|i1' }),
         __categories: group({ label: strings(['A']) }),
       }, { columnOrder: ['label'] });
-    }, /declares the current dataframe encoding but keeps categories in '__categories'/i],
+    }, { code: 'anndata-old-categories' }],
   ];
-  for (const [name, mutate, pattern] of invalidCases) {
+  for (const [name, mutate, refusal] of invalidCases) {
     await t.test(name, async () => {
       const root = validRoot();
       mutate(root);
-      await assert.rejects(openReader(root), pattern);
+      await assert.rejects(openReader(root), refusal);
     });
   }
 
@@ -486,7 +492,7 @@ test('the structure must be the one current AnnData layout, and a failed open pu
         obs: stringFrame(['cell']),
         var: stringFrame(['gene-a', 'gene-b']),
       }), { reader }),
-      /variable index.*length 2.*match 1/i
+      { code: 'anndata-length' }
     );
     assert.equal(reader.nObs, 2);
     assert.equal(reader.nVars, 1);
@@ -513,28 +519,28 @@ test('opening enforces the X axes and keeps variable names as stored', async t =
   await t.test('an observation axis mismatch is refused', async () => {
     await assert.rejects(
       openReader(annData({ X: emptySparse([2, 1]), obs: frame(['only-one']), var: frame(['gene']) })),
-      /observation index length 1 does not match 2/i
+      { code: 'anndata-length' }
     );
   });
 
   await t.test('a dense X whose shape does not match the dataframes is refused', async () => {
     await assert.rejects(
       openReader(annData({ X: dense(new Float64Array([1]), [1, 1], { dtype: '<f8' }), obs: frame(['a', 'b']), var: frame(['gene']) })),
-      /observation index length 2 does not match 1/i
+      { code: 'anndata-length' }
     );
   });
 
   await t.test('a zero-cell X remains a known axis and cannot be overwritten', async () => {
     await assert.rejects(
       openReader(annData({ X: emptySparse([0, 1]), obs: frame(['unexpected']), var: frame(['gene']) })),
-      /observation index length 1 does not match 0/i
+      { code: 'anndata-length' }
     );
   });
 
   await t.test('a variable axis mismatch is refused', async () => {
     await assert.rejects(
       openReader(annData({ X: emptySparse([1, 1]), obs: frame(['cell']), var: frame(['gene-a', 'gene-b']) })),
-      /variable index length 2 does not match 1/i
+      { code: 'anndata-length' }
     );
   });
 
@@ -551,6 +557,17 @@ test('opening enforces the X axes and keeps variable names as stored', async t =
     const names = await reader.readVarNames('X', null);
     assert.deepEqual([...names.index], ['duplicate', 'duplicate']);
     assert.deepEqual([...names.values], ['duplicate', 'duplicate']);
+  });
+
+  await t.test('a variable with an empty name is named by its position, and the others keep theirs', async () => {
+    const { reader } = await openReader(annData({
+      X: emptySparse([1, 3]),
+      obs: frame(['cell']),
+      var: dataFrame({ index: strings(['a', '', 'c']), symbol: strings(['A', '', '']) }, { index: 'index', columnOrder: ['symbol'] }),
+    }));
+    assert.deepEqual(await reader.readVarNames('X', null), { index: ['a', '1', 'c'], values: ['a', '1', 'c'] });
+    // The column's own empty values stay empty: they take the index's names (`makeUniqueNames`).
+    assert.deepEqual(await reader.readVarNames('X', 'symbol'), { index: ['a', '1', 'c'], values: ['A', '', ''] });
   });
 
   await t.test('nullable-string observation and variable indices are accepted', async () => {
@@ -571,7 +588,7 @@ test('opening enforces the X axes and keeps variable names as stored', async t =
         obs: nullableStringFrame(['cell-a', 'ignored'], new Uint8Array([0, 1])),
         var: nullableStringFrame(['gene']),
       })),
-      /observation index cannot contain missing names/i
+      { code: 'anndata-names-missing' }
     );
   });
 
@@ -585,7 +602,7 @@ test('opening enforces the X axes and keeps variable names as stored', async t =
         }),
         var: nullableStringFrame(['gene']),
       })),
-      /observation index.*string/i
+      { code: 'anndata-array-dtype' }
     );
   });
 });
@@ -608,9 +625,9 @@ test('a file without X does not advertise gene expression', async () => {
   assert.deepEqual((await adapter.getGeneList()).fields, []);
   await assert.rejects(
     adapter.getGeneValues('var/0'),
-    /no expression matrix; gene expression is unavailable/i
+    { code: 'expression-matrix-missing' }
   );
-  await assert.rejects(reader.getMatrixColumn('X', 0), /no X expression matrix/i);
+  await assert.rejects(reader.getMatrixColumn('X', 0), { code: 'matrix-x-missing' });
 });
 
 // ---------------------------------------------------------------------------
@@ -820,7 +837,7 @@ test('a cell subset of a row-major matrix is read by cell, gene-major, and equal
   assert.deepEqual(Array.from(whole.pointers), [0, 2]);
   assert.deepEqual(Array.from(whole.cellIndex), [0, 3]);
   assert.deepEqual(Array.from(whole.values), [1, 6]);
-  await assert.rejects(reader.getMatrixCellSubset('X', [1, 1], [0]), /names a cell more than once/);
+  await assert.rejects(reader.getMatrixCellSubset('X', [1, 1], [0]), { code: 'cell-position-twice' });
 });
 
 test('a cell subset of a column-major matrix is read by gene', async () => {
@@ -925,7 +942,7 @@ test('embeddings check the cell axis and refuse values that cannot be plotted', 
     const { reader } = await openReader(tree);
     await assert.rejects(
       reader.readObsmColumns('X_umap_2d', [0, 1]),
-      /obsm\['X_umap_2d'\] has 2 rows but the dataset has 1 cell$/
+      { code: 'anndata-obsm-rows' }
     );
     assert.equal(reader._cache.size, 0);
   });
@@ -1027,7 +1044,7 @@ test('mapping probes describe every element from metadata, with the catalog reas
     ],
   });
   // X holds zeros: whole and non-negative, so counts.
-  assert.deepEqual(described.X, { storage: 'dense', dtype: 'float32', scaled: false, counts: true, notLog1p: null });
+  assert.deepEqual(described.X, { storage: 'dense', dtype: 'float32', scaled: false, counts: true, negative: false, corrected: false, estimated: false, notLog1p: null, log1p: null, mixed: null });
   assert.deepEqual(
     described.layers.map(({ key, counts, usable, reason }) => [key, counts, usable, reason]),
     [
@@ -1037,7 +1054,7 @@ test('mapping probes describe every element from metadata, with the catalog reas
   );
   assert.deepEqual(described.raw, {
     n_vars: 4,
-    X: { storage: 'csr', dtype: 'float32', scaled: null, counts: true, notLog1p: null },
+    X: { storage: 'csr', dtype: 'float32', scaled: null, counts: true, negative: false, corrected: false, estimated: false, notLog1p: null, log1p: null, mixed: null },
     var: { columns: [] },
   });
 });
@@ -1094,9 +1111,9 @@ test('obsm column reads select the narrowest column ranges and fetch only their 
 
   await t.test('columns outside the array or repeated are refused', async () => {
     const { reader } = await openReader(pca());
-    await assert.rejects(reader.readObsmColumns('X_pca', [0, 6]), /reads distinct columns between 0 and 5/);
-    await assert.rejects(reader.readObsmColumns('X_pca', [1, 1]), /distinct columns/);
-    await assert.rejects(reader.readObsmColumns('X_missing', [0, 1]), /obsm\['X_missing'\] does not exist/);
+    await assert.rejects(reader.readObsmColumns('X_pca', [0, 6]), { code: 'mapping-distinct-columns' });
+    await assert.rejects(reader.readObsmColumns('X_pca', [1, 1]), { code: 'mapping-distinct-columns' });
+    await assert.rejects(reader.readObsmColumns('X_missing', [0, 1]), { code: 'obsm-missing' });
   });
 });
 
@@ -1142,7 +1159,7 @@ test('direct AnnData slots follow the default rule, and a plain X_umap by width'
   await t.test('a malformed suffixed key cannot be skipped for another dimension', async () => {
     await assert.rejects(
       initializeOverObsm(2, { X_umap_2d: 3, X_umap_3d: 3 }),
-      /Embedding 'X_umap_2d' must have exactly 2 columns; got 3/
+      { code: 'mapping-embedding-width' }
     );
   });
 });
@@ -1604,7 +1621,7 @@ test('a category count beyond the ceiling refuses the column when it is read, be
       assert.deepEqual(reader.obsKeys, ['label']);
       assert.deepEqual(reader.notes, []);
       assert.equal((await reader.getObsFieldKind('label')).categoryCount, null);
-      await assert.rejects(reader.getObsField('label'), /4,294,967,296 categories.*at most 4,294,967,295.*reduce or merge/i);
+      await assert.rejects(reader.getObsField('label'), { code: 'categorical-too-many-categories' });
       assert.deepEqual(chunksUnder(fetched, 'obs/label'), []);
     });
   }
@@ -1656,7 +1673,7 @@ test('duplicate categorical labels are refused under exact primitive semantics',
   ]) {
     await t.test(name, async () => {
       const { reader } = await openReader(minimalAnnData({ nObs: 1, obs: { label: categorical(new Int8Array([0]), categories) } }));
-      await assert.rejects(reader.getObsFieldInfo('label'), /categorical categories.*label.*duplicate.*label/i);
+      await assert.rejects(reader.getObsFieldInfo('label'), { code: 'anndata-category-label-duplicate' });
       assert.equal(reader._cache.has('obs_categories:label'), false);
       assert.equal(reader._cache.has('obs_info:label'), false);
     });
@@ -1667,12 +1684,12 @@ test('missing categorical labels and out-of-bounds codes are refused', async t =
   await t.test('nullable category labels cannot be missing', async () => {
     const categories = nullable('nullable-string-array', ['alpha', 'sentinel'], [0, 1]);
     const { reader } = await openReader(minimalAnnData({ nObs: 2, obs: { label: categorical(new Int8Array([0, 0]), categories) } }));
-    await assert.rejects(reader.getObsField('label'), /categories.*missing labels/i);
+    await assert.rejects(reader.getObsField('label'), { code: 'anndata-category-label-missing' });
   });
 
   await t.test('categorical codes must stay within missing-or-label bounds', async () => {
     const { reader } = await openReader(minimalAnnData({ nObs: 2, obs: { label: categorical(new Int8Array([0, 2]), ['alpha', 'beta']) } }));
-    await assert.rejects(reader.getObsField('label'), /categorical code.*bounds/i);
+    await assert.rejects(reader.getObsField('label'), { code: 'anndata-code-range' });
   });
 
   await t.test('unsigned categorical codes read (other writers use them); codes of another kind refuse the column when it is read', async () => {
@@ -1687,7 +1704,7 @@ test('missing categorical labels and out-of-bounds codes are refused', async t =
     // Listed at open (its own encoding is right), refused when read.
     assert.deepEqual(reader.obsKeys, ['label']);
     assert.deepEqual(reader.notes, []);
-    await assert.rejects(reader.getObsField('label'), /^Error: Categorical codes for 'label' must use an integer dtype$|Categorical codes for 'label' must use an integer dtype/);
+    await assert.rejects(reader.getObsField('label'), { code: 'anndata-codes-dtype' });
   });
 });
 
@@ -1704,16 +1721,16 @@ test('a neighbour graph requires the exact obsp mapping identity', async t => {
   for (const [name, mutate, expected] of [
     ['missing identity', tree => {
       tree.children.obsp.attrs = {};
-    }, /obsp.*encoding-type.*dict|obsp.*mapping/i],
+    }, { code: 'anndata-encoding-type' }],
     ['wrong type', tree => {
       tree.children.obsp.attrs['encoding-type'] = 'mapping';
-    }, /obsp.*encoding-type.*dict/i],
+    }, { code: 'anndata-encoding-type' }],
     ['wrong version', tree => {
       tree.children.obsp.attrs['encoding-version'] = '9.9.9';
-    }, /obsp.*encoding-version.*0\.1\.0/i],
+    }, { code: 'anndata-encoding-version' }],
     ['an array instead of a group', tree => {
       tree.children.obsp = dense(new Float32Array([0]), [1]);
-    }, /obsp.*mapping group/i],
+    }, { code: 'anndata-mapping-group' }],
   ]) {
     await t.test(name, async () => {
       const tree = connectivityTree(sparse({ shape: [1, 1] }), 1);
@@ -1826,7 +1843,7 @@ test('the reader publishes no notifications, and a newer open supersedes an olde
   const olderOpen = reader.open(await openZarr(older.store), { format: ZARR_FORMAT, name: 'older.zarr' });
   await reader.open(await openZarr(newer.store), { format: ZARR_FORMAT, name: 'newer.zarr' });
   olderGate.resolve();
-  await assert.rejects(olderOpen, /superseded/i);
+  await assert.rejects(olderOpen, { name: 'AbortError', kind: 'superseded' });
   assert.equal(reader._name, 'newer.zarr');
   assert.equal(reader.nObs, 2);
   assert.deepEqual(events, []);
@@ -1898,7 +1915,7 @@ function fakeClientOpen({ pendingByName = new Map(), records = new Map() } = {})
       return new Float64Array([0, 0, 1, 1]);
     };
     withObsmPayloads(this);
-    if (file.fail) throw new Error(`invalid ${file.name}`);
+    if (file.fail) throw new Error(`the stub refuses ${file.name}`);
     const pending = pendingByName.get(file.name);
     if (pending) await pending.promise;
     return { name: file.name, format: 'h5ad', layout: 'file', zarrVersion: null };
@@ -1922,7 +1939,7 @@ test('AnnDataFileSource keeps a working dataset when a replacement fails', async
     const source = new AnnDataFileSource();
     await source.loadFile({ name: 'working.h5ad' });
     const originalAdapter = source.getAdapter();
-    await assert.rejects(source.loadFile({ fail: true, name: 'broken.h5ad' }), /invalid broken/i);
+    await assert.rejects(source.loadFile({ fail: true, name: 'broken.h5ad' }), /the stub refuses broken/);
     assert.match(source.datasetId, /^h5ad_working_[0-9a-f]{8}$/);
     assert.equal(source.getAdapter(), originalAdapter);
     assert.equal(await source.isAvailable(), true);
@@ -1956,7 +1973,7 @@ test('AnnDataFileSource makes overlapping selections latest-wins', async () => {
     await Promise.resolve();
     const newer = await source.loadFile({ name: 'newer.h5ad' });
     oldPending.resolve();
-    await assert.rejects(older, /superseded/i);
+    await assert.rejects(older, { name: 'AbortError', kind: 'superseded' });
     assert.match(newer.id, /^h5ad_newer_[0-9a-f]{8}$/);
     assert.equal(source.datasetId, newer.id);
     assert.equal(source.filename, 'newer.h5ad');
@@ -1985,7 +2002,7 @@ test('a superseded H5AD candidate leaves the opening to the newer one, which end
   const newer = await source.loadFile({ name: 'newer.h5ad' });
   olderGate.resolve();
 
-  await assert.rejects(older, /superseded/i);
+  await assert.rejects(older, { name: 'AbortError', kind: 'superseded' });
   assert.match(newer.id, /^h5ad_newer_[0-9a-f]{8}$/);
   // One opening on screen for both, ended once, opened.
   assert.equal(new Set(states.map(state => state.split(':')[0])).size, 1);

@@ -6,8 +6,8 @@
  * channel says names that program as its `runtime` does
  * (`viewerHostWords`).
  *
- * - `open()` connects, says `hello` with the viewer's id and token, and
- *   resolves on the host's `welcome`.
+ * - `open()` connects, says `hello` with the viewer's id and token and the
+ *   protocol's number, and resolves on the host's `welcome`.
  * - Commands from the host reach `onCommand` in the order they were sent: a
  *   text frame as its JSON object, a binary frame (an `action` whose
  *   parameters hold typed arrays) as its command with each array in place in
@@ -35,6 +35,7 @@ import {
   VIEWER_COMMAND_FIELDS,
   VIEWER_CHANNEL_PATH,
   VIEWER_CLOSE_CODES,
+  VIEWER_PROTOCOL_SCHEMA,
   VIEWER_WELCOME_FIELDS,
   decodeViewerBinaryCommand,
   encodeViewerBinaryFrame,
@@ -42,6 +43,8 @@ import {
   viewerHostWords,
 } from './viewer-protocol.js';
 import { isPlainRecord } from '../utils/exact-record.js';
+import { explainedFailure } from './data-source.js';
+import { ContractError } from '../utils/errors.js';
 
 /**
  * Why a channel ended: `stopped` (the host stopped this viewer, or the host
@@ -63,6 +66,12 @@ export function viewerStoppedMessage(runtime) {
   return `${viewerHostSentenceName(runtime)} stopped this viewer. The last complete view stays as it is.`;
 }
 
+/** Where each language's package says how to install and update it. */
+const INSTALLATION_PAGES = Object.freeze({
+  python: 'https://docs.cellucid.com/en/latest/user_guide/python_package/installation.html',
+  r: 'https://docs.cellucid.com/en/latest/user_guide/r_package/installation.html',
+});
+
 /**
  * Every sentence a channel that ended says, by why it ended, naming the host
  * as `runtime` does (`detail`: what the sentence quotes, a reason or an
@@ -71,13 +80,24 @@ export function viewerStoppedMessage(runtime) {
  * @param {string|null} runtime
  */
 export function viewerChannelMessages(runtime) {
-  const { name, reopen } = viewerHostWords(runtime);
+  const { name, language, restart, newestAtStart, reopen } = viewerHostWords(runtime);
   const Name = viewerHostSentenceName(runtime);
+  const installation = INSTALLATION_PAGES[language] ?? 'https://docs.cellucid.com';
+  const installed = newestAtStart ? name : `the cellucid package of ${name}`;
+  const update = newestAtStart
+    ? 'Quit the app and open it again while this computer can reach pypi.org: it then takes the newest Cellucid. '
+      + `If you installed Cellucid yourself, update it first (${installation}).`
+    : `Update the package (${installation})${restart === null ? '' : ` and restart ${restart}`}. ${reopen}`;
   return Object.freeze({
     stopped: viewerStoppedMessage(runtime),
     unreadable: detail => `${Name} sent something this viewer cannot read (${detail}); reload the page.`,
     replaced: `This viewer was opened again in another page; that page now talks to ${name}, and this one no longer does.`,
     closed: detail => `${Name} closed this viewer's channel: ${detail}.`,
+    // Page and package of different releases (`VIEWER_PROTOCOL_SCHEMA`): the older one is updated. An AI app
+    // passes the sentence on to a person who does not see the page.
+    olderPackage: `The viewer did not open: its page is newer than ${installed}. ${update}`,
+    olderPage: `The viewer did not open: its page is older than ${installed}. `
+      + `The current page comes from www.cellucid.com, a few minutes after a new release: check that it can be reached. ${reopen}`,
     forgotten: `${Name} no longer knows this viewer (it was stopped). ${reopen}`,
     unreachable: detail => `${Name} is running, but this viewer cannot open its channel (${detail}). `
       + 'Something between this page and the host does not pass WebSockets: a reverse proxy or firewall '
@@ -100,7 +120,7 @@ export function viewerChannelUrl(serverUrl, channelPath = VIEWER_CHANNEL_PATH) {
   const url = new URL(`${serverUrl}/${channelPath}`);
   if (url.protocol === 'http:') url.protocol = 'ws:';
   else if (url.protocol === 'https:') url.protocol = 'wss:';
-  else throw new TypeError('The viewer channel needs an http(s) server address');
+  else throw new ContractError('channel-address', 'The viewer channel needs an http(s) server address');
   return url.toString();
 }
 
@@ -144,6 +164,7 @@ export class ViewerChannel {
       type: 'hello',
       viewerId: options.viewerId,
       viewerToken: options.viewerToken,
+      schema: VIEWER_PROTOCOL_SCHEMA,
     });
     this._onCommand = options.onCommand;
     this._onEnd = options.onEnd;
@@ -172,7 +193,7 @@ export class ViewerChannel {
    */
   async open() {
     if (this.state !== 'idle') {
-      throw new Error('The viewer channel was already opened');
+      throw Object.assign(new Error('The viewer channel was already opened'), { code: 'channel-twice' });
     }
     this.state = 'connecting';
     try {
@@ -249,19 +270,19 @@ export class ViewerChannel {
     try {
       if (typeof event.data !== 'string') {
         if (!(event.data instanceof ArrayBuffer)) {
-          throw new TypeError('a binary frame must arrive as an ArrayBuffer');
+          throw new ContractError('channel-frame-type', 'a binary frame must arrive as an ArrayBuffer');
         }
         command = decodeViewerBinaryCommand(event.data);
       } else {
         command = JSON.parse(event.data);
         if (!isPlainRecord(command) || typeof command.type !== 'string') {
-          throw new TypeError('a command must be a JSON object with a type');
+          throw new ContractError('channel-command', 'a command must be a JSON object with a type');
         }
         // A command with a text form may come as text (an `action` without
         // arrays); one that only has a binary form may not.
         if (!Object.hasOwn(VIEWER_COMMAND_FIELDS, command.type)
           && Object.hasOwn(VIEWER_BINARY_COMMAND_HEADER_FIELDS, command.type)) {
-          throw new TypeError(`a ${command.type} command is sent as a binary frame`);
+          throw new ContractError('channel-command-binary', `a ${command.type} command is sent as a binary frame`);
         }
       }
     } catch (error) {
@@ -307,7 +328,10 @@ export class ViewerChannel {
   }
 
   /**
-   * Turn a failed connect into what the person can do about it.
+   * Turn a failed connect into what the person can do about it: a failure
+   * written for the person (`explainedFailure`), which every screen that
+   * says a failure says as it is (the startup page among them: a viewer tab
+   * reloaded after its session stopped).
    * @returns {Promise<Error & {kind: string}>}
    */
   async _explainFailure(error, reconnecting) {
@@ -336,7 +360,8 @@ export class ViewerChannel {
         message = this._messages.gone;
       }
     }
-    const explained = new Error(message, { cause: error });
+    const explained = explainedFailure(message, 'viewer-channel-lost', 'viewer', { kind });
+    explained.cause = error;
     explained.kind = kind;
     return explained;
   }
@@ -370,7 +395,7 @@ export class ViewerChannel {
 
   _send(frame, isHover) {
     if (this.state === 'ended') {
-      throw new Error('The viewer channel has ended');
+      throw Object.assign(new Error('The viewer channel has ended'), { code: 'channel-ended' });
     }
     if (this.state === 'open' && this._socket !== null) {
       this._socket.send(frame);
@@ -401,4 +426,36 @@ export class ViewerChannel {
     const prefix = encodeViewerBinaryFrame(header, new Uint8Array(0));
     this._send(new Blob([prefix, body]), false);
   }
+}
+
+/**
+ * The refusal of a host that speaks another number of the protocol
+ * (`VIEWER_PROTOCOL_SCHEMA`): it says which side is older and what to update.
+ *
+ * @param {number|null} hostSchema - The host's number; null when it says none, as older packages do
+ * @param {string|null} runtime
+ * @returns {import('./data-source.js').DataSourceError}
+ */
+export function viewerOtherRelease(hostSchema, runtime) {
+  const { olderPackage, olderPage } = viewerChannelMessages(runtime);
+  const newer = hostSchema !== null && hostSchema > VIEWER_PROTOCOL_SCHEMA;
+  return explainedFailure(newer ? olderPage : olderPackage, 'host-other-release', 'viewer');
+}
+
+/**
+ * Say `hello`, with this page's number, to a host that speaks another one. It
+ * refuses the hello and closes the channel, and so learns why no viewer opens:
+ * whoever waits for this viewer there is told, instead of waiting it out.
+ *
+ * @param {{serverUrl: string, viewerId: string, viewerToken: string,
+ *   runtime: string|null, WebSocketImpl?: typeof WebSocket}} connection
+ */
+export function sayHelloToOtherRelease(connection) {
+  const channel = new ViewerChannel({
+    ...connection,
+    onCommand: () => {},
+    onEnd: () => {},
+    isHostAlive: async () => false,
+  });
+  channel.open().then(() => channel.close(), () => {});
 }

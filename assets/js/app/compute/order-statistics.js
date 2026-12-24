@@ -25,9 +25,8 @@ export function finiteOf(values, keep = null) {
 
 /**
  * The median of the finite values among `values`, selected on an analysis
- * worker, the finite ones picked out there too (`COMPUTE_MEDIAN`: two order
- * statistics averaged in that order for an even count, as numpy's and
- * `numerics/order-stats.js` `medianInPlace` take it); NaN for none.
+ * worker, the finite ones picked out there too (`COMPUTE_MEDIAN`:
+ * `analysis/operations/finite-median.js`); NaN for none.
  * `values` is given away: it is moved to the worker.
  *
  * @param {Float32Array|Float64Array} values

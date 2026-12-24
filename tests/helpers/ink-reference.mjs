@@ -11,7 +11,7 @@
  * values a position on the colour map in its first channel), `lower` two
  * (Σ w beneath, Σ w not read).
  */
-import { INK_BLOCK, TYPICAL_INK } from '../../assets/js/rendering/ink/ink-shaders.js';
+import { INK_BLOCK_CSS_PX, TYPICAL_INK } from '../../assets/js/rendering/ink/ink-shaders.js';
 
 /** sRGB display value to linear light, as the ink's `linearOf`. */
 export function linearOf(channel) {
@@ -25,8 +25,8 @@ export function displayOf(channel) {
 }
 
 /**
- * A pane's typical density: over blocks of `INK_BLOCK` texels a side (the
- * last ones cut by the pane's edge), the blocks' mean densities' geometric
+ * A pane's typical density on a 1× screen, where a texel is a CSS pixel: over
+ * blocks of `INK_BLOCK_CSS_PX` a side (the last ones cut by the pane's edge), the blocks' mean densities' geometric
  * mean weighted by their cells; null for a pane with no ink.
  *
  * @param {{width: number, coloured: ArrayLike<number>, lower: ArrayLike<number>,
@@ -37,12 +37,12 @@ export function inkTypicalDensity({ width, coloured, lower, region, readShare })
   const [x0, y0, regionWidth, regionHeight] = region;
   let total = 0;
   let weightedLog = 0;
-  for (let by = 0; by < regionHeight; by += INK_BLOCK) {
-    for (let bx = 0; bx < regionWidth; bx += INK_BLOCK) {
+  for (let by = 0; by < regionHeight; by += INK_BLOCK_CSS_PX) {
+    for (let bx = 0; bx < regionWidth; bx += INK_BLOCK_CSS_PX) {
       let sum = 0;
       let texels = 0;
-      for (let y = by; y < Math.min(by + INK_BLOCK, regionHeight); y++) {
-        for (let x = bx; x < Math.min(bx + INK_BLOCK, regionWidth); x++) {
+      for (let y = by; y < Math.min(by + INK_BLOCK_CSS_PX, regionHeight); y++) {
+        for (let x = bx; x < Math.min(bx + INK_BLOCK_CSS_PX, regionWidth); x++) {
           const at = (y0 + y) * width + (x0 + x);
           sum += (coloured[at * 4 + 3] + lower[at * 2]) * readShare + lower[at * 2 + 1];
           texels++;

@@ -12,13 +12,18 @@
  *   Marker genes each group's cells; Gene signature the tests between pages;
  * - the composition result has numbers without a condition (each type's
  *   cells, pooled and per-donor proportions) and its test with one;
- * - a cell scope names a highlight page by its name (`page:<name>`).
+ * - a cell scope names a highlight page by its name (`page:<name>`);
+ * - an analysis run in the chat answers with the head of its result, and with
+ *   each caution the page shows on the result's line, in the same words; one
+ *   that has none carries none.
  */
 import { expect, test } from './helpers/test.mjs';
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
+import { callsOfChat, installScriptedModel, openChat, queueReplies, say } from './helpers/agent-chat.mjs';
+import { resultFacts } from './helpers/result-line.mjs';
 import { waitForDatasetReady, waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { CORRECTION_LABELS, TEST_METHOD_LABELS } from '../../assets/js/app/analysis/options/marker-options.js';
 
@@ -77,6 +82,7 @@ function observeProductErrors(page) {
 
 async function openFixture(page) {
   await serveDataset(page);
+  await page.addInitScript(installScriptedModel);
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
   await openCollapsedPanels(page);
@@ -93,7 +99,7 @@ function dispatch(page, type, params = {}) {
       const { outcome } = await getActions().dispatch(type, params);
       return { outcome };
     } catch (error) {
-      return { error: error.message };
+      return { error: error.message, code: error.code ?? null };
     }
   }, [type, params]);
 }
@@ -125,9 +131,9 @@ test('what an agent reads for research: how each analysis was tested, the compos
     });
     // The test and the correction in the words the form offers them in.
     expect(de.about.test.startsWith(`${TEST_METHOD_LABELS.wilcox}, cells as observations`)).toBe(true);
-    // The matrix, and the values it was read in (Data mapping › Expression values: as stored by default).
+    // The matrix, and the values it was tested in: counts normalized and log1p, though the views show them as stored.
     expect(de.about.expression_matrix).toMatch(/counts/);
-    expect(de.about.values).toBe('raw counts as stored, not normalized');
+    expect(de.about.values).toBe('ln(1 + x · 10,000 / cell total), cell totals from the sum of its 6 genes of X');
     expect(de.about.significant_up_in_a + de.about.significant_up_in_b).toBeGreaterThan(0);
     expect(de.about.rows).toBe('the top 3 genes by score up in A, then the top 3 up in B: top counts each direction');
     // T cells' genes (gene % 3 === 0: CD3E, LYZ) are up in A, B cells' (CD3D, NKG7) in B.
@@ -167,7 +173,7 @@ test('what an agent reads for research: how each analysis was tested, the compos
     // A cell scope names a page by its name, and reads it back so.
     await act(page, 'analysis.markers.set', { options: { cells: 'page:T' } });
     expect((await act(page, 'analysis.markers.get')).options.cells).toBe('page:T');
-    expect((await dispatch(page, 'analysis.markers.set', { options: { cells: 'page:Nope' } })).error).toMatch(/^There is no page "Nope"/);
+    expect((await dispatch(page, 'analysis.markers.set', { options: { cells: 'page:Nope' } })).code).toBe('no-such-page');
     expect(errors).toEqual([]);
   });
 
@@ -189,36 +195,60 @@ test('what an agent reads for research: how each analysis was tested, the compos
     await act(page, 'analysis.composition.set', { options: { condition: 'condition' } });
     await act(page, 'analysis.run', { analysis: 'composition' });
     composition = await act(page, 'analysis.result', { analysis: 'composition' });
-    expect(composition.columns.slice(0, 9)).toEqual([
-      'cell_type', 'cells', 'proportion', 'mean_proportion_healthy', 'mean_proportion_disease', 'log2_ratio', 'test', 'p_value', 'p_adjusted',
+    expect(composition.columns).toEqual([
+      'cell_type', 'cells', 'proportion', 'mean_proportion_healthy', 'mean_proportion_disease', 'ratio_disease_over_healthy', 'log2_ratio_disease_over_healthy', 'model_log2_difference_disease_over_healthy', 'test', 'p_value', 'p_adjusted',
     ]);
     expect(composition.about.samples_per_condition).toEqual([{ name: 'healthy', samples: 2 }, { name: 'disease', samples: 2 }]);
-    expect(composition.about.multiple_testing).toBe('Benjamini–Hochberg');
+    expect(composition.about.multiple_testing).toBe('Benjamini-Hochberg');
     expect(typeof composition.about.test).toBe('string');
     expect(errors).toEqual([]);
   });
 
-  await test.step('a list of genes is checked in one read; a field per category leaves out empty categories and takes those wanted', async () => {
+  await test.step('a run in the chat answers with the head of its result and the cautions the page shows', async () => {
+    await openChat(page);
+    const run = async options => {
+      await queueReplies(page, [{ calls: [{ name: 'analysis_differential_set', args: { options, show: true } }] }, { calls: [{ name: 'analysis_run', args: { analysis: 'differential' } }] }, { text: 'Read.' }]);
+      await say(page, 'Which genes differ?');
+      const [set, { isError, data, text }] = (await callsOfChat(page)).slice(-2);
+      expect(set.isError, set.text).toBe(false);
+      expect(isError, text).toBe(false);
+      expect(data.step.label).toMatch(/^Ran /);
+      expect(data.head.rows.length).toBeGreaterThan(0);
+      // A gene no higher in either group is in neither direction's rows.
+      expect(data.head.total_rows).toBeGreaterThanOrEqual(data.head.rows.length);
+      return data.head.about.cautions ?? [];
+    };
+    // T against B cells of the same donors: each cell counted as one more of its donor, then the donors compared, each with itself.
+    const cautions = await run({ replicates: '' });
+    const { facts } = await resultFacts(page, page.locator('#analysis-panel-differential'));
+    expect(cautions).toContain(`Cells as replicates: ${facts['Cells as replicates']}`);
+    expect(await run({ replicates: 'donor', paired: true })).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  await test.step('a list of genes is checked in one read; fields per category, several in one read, leave out empty categories and take those wanted', async () => {
     expect(await act(page, 'genes.search', { names: ['cd3e', 'GNLY', 'SFTPC', 'LYZ', 'CD3E', 'SFTPC'] }))
       .toEqual({ genes: ['CD3E', 'Gnly', 'LYZ'], matches: 3, total: GENES.length, lacks: ['SFTPC'] });
-    expect((await dispatch(page, 'genes.search', {})).error).toBe('Give either a query to search for, or names to look up.');
+    expect((await dispatch(page, 'genes.search', {})).code).toBe('search-query-or-names');
     expect((await act(page, 'genes.search', { query: 'CD3' })).genes).toEqual(['CD3E', 'CD3D']);
 
     await act(page, 'filter.category.visibility', { field: { source: 'obs', key: 'cell_type' }, categories: ['B cell', 'Monocyte'], visible: false });
-    const visible = await act(page, 'field.summary', { field: { source: 'var', key: 'CD3E' }, by: { source: 'obs', key: 'cell_type' }, visible_only: true });
-    expect(visible.groups.map(group => [group.label, group.cells])).toEqual([['T cell', 32]]);
-    expect(visible.empty).toBe(2);
+    const visible = await act(page, 'field.summary', { fields: [{ source: 'var', key: 'CD3E' }], by: { source: 'obs', key: 'cell_type' } });
+    expect(visible.summaries[0].groups.map(group => [group.label, group.cells])).toEqual([['T cell', 32]]);
+    // Of the cells the view shows, as the analyses take them, and it says how many it hides.
+    expect([visible.empty, visible.hidden]).toEqual([2, 64]);
     const byDonor = await act(page, 'field.summary', {
-      field: { source: 'var', key: 'CD3E' }, by: { source: 'obs', key: 'donor' }, categories: ['d4', 'd1'],
+      fields: [{ source: 'var', key: 'CD3E' }, { source: 'var', key: 'LYZ' }], by: { source: 'obs', key: 'donor' }, categories: ['d4', 'd1'], visible_only: false,
     });
-    // In the field's order, every cell (not only the visible ones).
-    expect(byDonor.groups.map(group => [group.label, group.cells])).toEqual([['d1', 24], ['d4', 24]]);
+    // In the field's order, every open cell.
+    expect(byDonor.summaries.map(({ field, groups }) => [field.key, groups.map(group => [group.label, group.cells])]))
+      .toEqual(['CD3E', 'LYZ'].map(gene => [gene, [['d1', 24], ['d4', 24]]]));
     expect(byDonor.empty).toBe(0);
     const d1 = cellsWhere(cell => donorOf(cell) === 0).map(cell => expressionOf(cell, 0));
-    expect(byDonor.groups[0].mean).toBeCloseTo(d1.reduce((sum, value) => sum + value, 0) / d1.length, 6);
+    expect(byDonor.summaries[0].groups[0].mean).toBeCloseTo(d1.reduce((sum, value) => sum + value, 0) / d1.length, 6);
     expect((await dispatch(page, 'field.summary', {
-      field: { source: 'var', key: 'CD3E' }, by: { source: 'obs', key: 'donor' }, categories: ['d9'],
-    })).error).toMatch(/^There is no category "d9" in "donor"/);
+      fields: [{ source: 'var', key: 'CD3E' }], by: { source: 'obs', key: 'donor' }, categories: ['d9'],
+    })).code).toBe('no-such-category');
     expect(errors).toEqual([]);
   });
 });

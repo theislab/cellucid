@@ -25,7 +25,7 @@ import {
   requirePositions,
 } from '../assets/js/app/dataset/positions-availability.js';
 import { noDatasetOpenTo, openADatasetTo } from '../assets/js/words/no-dataset.js';
-import { COMPUTE_ONE, NO_EMBEDDING_YET, noEmbeddingTo } from '../assets/js/app/compute/no-embedding.js';
+import { MAKE_ONE, NO_EMBEDDING_ON, NO_EMBEDDING_YET, noEmbeddingTo, showStored } from '../assets/js/app/compute/no-embedding.js';
 import { initEmptyView } from '../assets/js/app/ui/modules/empty-view.js';
 import { initHighlightModeUI } from '../assets/js/app/ui/modules/highlight/mode-ui.js';
 import { createHighlightSelectionState } from '../assets/js/app/ui/modules/highlight/selection-state.js';
@@ -89,7 +89,7 @@ function mountSelectMode(t) {
   const selectModes = [];
   const dom = {
     ...createSelectModeDom(),
-    modeButtons: ['annotation', 'knn', 'proximity', 'lasso'].map((mode, index) => createModeButton(mode, index === 0)),
+    modeButtons: ['annotation', 'knn', 'proximity', 'lasso', 'box'].map((mode, index) => createModeButton(mode, index === 0)),
     modeDescription: { textContent: '', style: {}, parentElement: { appendChild() {}, querySelector: () => null } },
   };
   const noSelection = Object.freeze({ inProgress: false, stepCount: 0, candidateCount: 0, candidates: new Uint32Array(0) });
@@ -100,13 +100,14 @@ function mountSelectMode(t) {
       cancelUnifiedSelection() {},
       getUnifiedSelectionState: () => noSelection,
       restoreUnifiedState() {},
-      setKnnEnabled() {}, setLassoEnabled() {}, setProximityEnabled() {},
+      setKnnEnabled() {}, setLassoEnabled() {}, setLassoShape() {}, setProximityEnabled() {},
       setSelectMode: mode => selectModes.push(mode.enabled),
     },
     dom,
     selectionState: createHighlightSelectionState(),
     modeHandlers: {
       restoreAnnotationSelection() {}, restoreKnnSelection() {}, restoreProximitySelection() {}, restoreLassoSelection() {},
+      restoreBoxSelection() {},
     },
   });
   t.after(() => modeUi.destroy());
@@ -185,7 +186,7 @@ for (const part of PARTS) {
       if (part.refusals !== undefined && refusalWords !== null) {
         assert.deepEqual(
           await mounted.refusals(),
-          part.refusals.map(purpose => ({ code: 'unavailable', message: refusalWords(purpose) })),
+          part.refusals.map(purpose => ({ code: 'no-positions', message: refusalWords(purpose) })),
           `${part.name} refuses its actions, ${positions}`
         );
       }
@@ -198,7 +199,7 @@ for (const part of PARTS) {
   });
 }
 
-test('the empty view shows exactly while the positions are "no embedding", in its module\'s words', t => {
+test('the empty view shows exactly while the positions are "no embedding", in its module\'s words, and offers the embedding the file stores', async t => {
   const hadElement = 'HTMLElement' in globalThis;
   const previousElement = globalThis.HTMLElement;
   class FakeElement {
@@ -207,33 +208,53 @@ test('the empty view shows exactly while the positions are "no embedding", in it
       this.textContent = '';
       this.attributes = new Map();
       this.style = { setProperty() {} };
+      this.listeners = {};
+      this.focused = 0;
     }
     setAttribute(name, value) { this.attributes.set(name, String(value)); }
-    addEventListener() {}
+    addEventListener(type, listener) { this.listeners[type] = listener; }
+    focus() { this.focused += 1; }
   }
   globalThis.HTMLElement = FakeElement;
   t.after(() => {
     if (hadElement) globalThis.HTMLElement = previousElement;
     else delete globalThis.HTMLElement;
   });
-  const dom = { root: new FakeElement(), text: new FakeElement(), compute: new FakeElement(), notes: new FakeElement(), canvas: new FakeElement() };
+  const dom = Object.fromEntries(['root', 'text', 'stored', 'show', 'showWords', 'compute', 'notes', 'canvas'].map(name => [name, new FakeElement()]));
   let notesAsked = 0;
+  let stored = null;
   const emptyView = initEmptyView({
     viewer: { onPresentedLayoutChange: () => () => {}, getPresentedLayout: () => null },
+    state: { getStoredEmbeddingToShow: () => stored },
     dom,
     getAdapter: () => ({ noEmbeddingNotes: () => { notesAsked += 1; return { hint: 'Open the outs/ folder.', detail: null }; } }),
   });
   t.after(() => emptyView.destroy());
   // The markup holds no words: the module says them.
-  assert.equal(dom.text.textContent, NO_EMBEDDING_YET);
-  assert.equal(dom.compute.textContent, COMPUTE_ONE);
+  assert.equal(dom.compute.textContent, MAKE_ONE);
   for (const [positions, shown] of [['no-dataset', false], ['no-embedding', true], ['shown', false], ['no-embedding', true], ['no-dataset', false]]) {
     emptyView.setPositions(positions);
     assert.equal(emptyView.isShown(), shown, positions);
+    if (shown) assert.deepEqual([dom.text.textContent, dom.stored.hidden], [NO_EMBEDDING_YET, true]);
     assert.equal(dom.canvas.attributes.get('aria-label'), shown ? `View 1: ${NO_EMBEDDING_YET.toLowerCase()}` : 'Single-cell embedding plot', positions);
   }
   // The notes are the dataset's, written each time the view is shown (another file with no embedding has others).
   assert.equal(notesAsked, 2);
   assert.equal(dom.notes.textContent, 'Open the outs/ folder.');
   assert.throws(() => emptyView.setPositions('nothing'), TypeError);
+
+  // A file that stores one nothing turned on: the line offers it, and its button is the data mapping's own change.
+  stored = { key: 'coords', columns: [0, 1] };
+  emptyView.setPositions('no-embedding');
+  assert.deepEqual([dom.text.textContent, dom.stored.hidden, dom.showWords.textContent], [NO_EMBEDDING_ON, false, showStored('coords')]);
+  const asked = [];
+  t.after(getActions().provide('mapping.set', params => {
+    asked.push(params);
+    emptyView.setPositions('shown');
+    return {};
+  }));
+  dom.show.listeners.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(asked, [{ embeddings: { enabled: [stored], defaults: { '1d': null, '2d': stored, '3d': null } } }]);
+  assert.equal(dom.canvas.focused, 1);
 });

@@ -20,7 +20,8 @@
  *   (`byPath`; a removal knows a path, not what it is of).
  * - `pending`, key the path: {@link Pending}, an intent written before the
  *   bytes it is about: work under way (`write`), a removal not finished
- *   (`remove`), a thing that goes with its tab (`tab`). `lock` names the
+ *   (`remove`; its record stays while it waits for a tab that uses it,
+ *   `mark`), a thing that goes with its tab (`tab`). `lock` names the
  *   Web Lock whose holder is doing the work or using the thing: an intent
  *   whose lock nobody holds was left by a tab that is gone, and is settled
  *   by whoever sweeps next (`room.js` `sweepPending`).
@@ -32,7 +33,11 @@
  *   history names that is not made yet: written with the reference). The
  *   transaction that removes the last record or reference that names a
  *   scope removes the scope (`sweepScopes`); nothing else does, and no
- *   scope is listed on its own.
+ *   scope is listed on its own. A holder told of the same dataset under
+ *   another file key (a host that names no version of a file gives it a new
+ *   one at every opening) has its scopes under the key it was told of: a
+ *   scope's digest says its cells, so they are found there (`scopeNamed`),
+ *   and a holder told anew takes them with it (`setRefs`).
  * - `refs`, key the holder's id: {@link Holder}, the results a kept history
  *   or an open tab refers to, and the scopes they are computed on.
  * - `meta`, key a name: a value (`reconciledAt`).
@@ -64,13 +69,18 @@ const STORES = Object.freeze(['kept', 'paths', 'pending', 'entries', 'scopes', '
 /** What stands for the address of a file on this computer in a record's key (it has none: `formats/io/identity.js` `addressOf`). */
 const LOCAL = 'local';
 
+/** The kind of the record of a link to a dataset (`link-copies.js`): it says what the link opened and holds none of its bytes. */
+export const LINK_KIND = 'link';
+
 /** The channel every tab and worker of this site tells the others on that what is kept changed. */
 const KEPT_CHANNEL = 'cellucid-kept';
 
 /**
  * @typedef {Object} KeptRecord - One kept thing
- * @property {string} kind - `converted`, `download`, `parts`, `gene-index`, `computed`; open to others
+ * @property {string} kind - `converted`, `download`, `parts`, `gene-index`, `computed`, `library`, `link`, `dataset-list`; open to others
  * @property {string} id - Its own name among the things of its kind kept of its file (a directory's name, a result's id)
+ * @property {string} [code] - The code behind its values, where one name is kept once a code (a computed result,
+ *   `result-code.js`): part of its key
  * @property {string} path - Where its bytes are, from the storage's root: also the name of the lock whoever uses it holds
  * @property {string} key - The digest of the identity it is filed under (`kept-format.js` `identityDigest`)
  * @property {string} fileKey - The digest of the file it is of, version included
@@ -85,6 +95,8 @@ const KEPT_CHANNEL = 'cellucid-kept';
  * @property {{ms: number|null}} cost - What making it took, so what making it again costs; null when not known
  * @property {0|1} rank - What may make room from it: 0, a copy that only spares later work; 1, anything else
  * @property {boolean} [byReference] - Kept only while a holder refers to it (`setRefs`)
+ * @property {boolean} [unlessReferred] - Never removed to make room while a holder refers to it: it cannot be made again
+ * @property {boolean} [gives] - A tab that uses it goes on without it when asked for it (`locks.js` `onAskedFor`)
  * @property {string} item - What the Stored dialog lists it under (several records may be one item)
  * @property {string} file - The file the Stored dialog lists it under
  * @property {Object|null} about - What it is, for a person: the file's name and host, never a link
@@ -95,6 +107,8 @@ const KEPT_CHANNEL = 'cellucid-kept';
  * @property {string} path
  * @property {'write'|'remove'|'tab'} op
  * @property {string} lock - The Web Lock whose holder does the work, or uses the thing
+ * @property {boolean} [gives] - Its holder goes on without it when asked for it (`locks.js` `onAskedFor`)
+ * @property {boolean} [leaving] - Of a write: removed meanwhile, so what it makes goes once nobody holds it (`mark`)
  * @property {number} at
  */
 
@@ -110,10 +124,13 @@ const KEPT_CHANNEL = 'cellucid-kept';
  * @property {number} at
  */
 
-/** The key of a record in `kept`. */
-export function keptKey({ address = null, fileKey, kind, id }) {
-  return [address ?? LOCAL, fileKey, kind, id];
+/** The key of a record in `kept`: with its code last, where it has one. */
+export function keptKey({ address = null, fileKey, kind, id, code = undefined }) {
+  return [address ?? LOCAL, fileKey, kind, id, ...(code === undefined ? [] : [code])];
 }
+
+/** The key of a kept thing's `entries`, likewise. */
+const entriesKey = ({ fileKey, id, code = undefined }) => [fileKey, id, ...(code === undefined ? [] : [code])];
 
 function requireRecord(record) {
   for (const name of ['kind', 'id', 'path', 'key', 'fileKey', 'codeFingerprint', 'item', 'file']) {
@@ -218,6 +235,14 @@ export function createKeptCatalog(database, { lasting = false, environment = nul
     }
     return keys.filter(([, digest]) => !named.has(digest));
   };
+  /** The cells of the scope `digest` beside whichever of `holders` names it, under the file key that holder was told of; or null. */
+  const scopeBeside = async (tx, holders, digest) => {
+    for (const holder of holders) {
+      const scope = (holder.scopes ?? []).includes(digest) ? await tx.get('scopes', [holder.fileKey, digest]) : undefined;
+      if (scope !== undefined) return /** @type {{digest: string}} */ (scope);
+    }
+    return null;
+  };
   /** Delete the scopes `unnamedScopes` found (after the transaction's reads). */
   const sweepScopes = (tx, keys) => {
     for (const key of keys) tx.delete('scopes', key);
@@ -227,12 +252,19 @@ export function createKeptCatalog(database, { lasting = false, environment = nul
     /**
      * Whether what this catalog records is there on a later visit, and for
      * every thread of this one: it is over IndexedDB and its database
-     * opens. Asked once.
+     * opens. Asked once, and answered once the browser has said so, however
+     * long it takes: a storage that is silent has not said "no", so whoever
+     * asks before something a person waits for asks through
+     * `utils/storage-wait.js`. A "no" for want of room is asked again: what a
+     * person made has room made for it (`room.js` `writeMade`).
      *
      * @returns {Promise<boolean>}
      */
     lasts() {
-      lasts ??= lasting ? read(['meta'], tx => tx.get('meta', 'reconciledAt')).then(() => true, () => false) : Promise.resolve(false);
+      lasts ??= lasting ? database.answered().then(() => read(['meta'], tx => tx.get('meta', 'reconciledAt'))).then(() => true, error => {
+        if (error?.name === 'QuotaExceededError') lasts = null;
+        return false;
+      }) : Promise.resolve(false);
       return lasts;
     },
 
@@ -246,9 +278,9 @@ export function createKeptCatalog(database, { lasting = false, environment = nul
       return read(['kept'], tx => /** @type {Promise<KeptRecord[]>} */ (tx.getAll('kept', { prefix: [address] })));
     },
 
-    /** Whether anything is kept of the file at `address`, of any version. @returns {Promise<boolean>} */
+    /** Whether anything of the file at `address` is kept, of any version: a link's record holds nothing of it. @returns {Promise<boolean>} */
     hasAddress(address) {
-      return read(['kept'], async tx => (await tx.getAllKeys('kept', { prefix: [address] })).length > 0);
+      return read(['kept'], async tx => (await tx.getAllKeys('kept', { prefix: [address] })).some(key => key[2] !== LINK_KIND));
     },
 
     /** Every record. @returns {Promise<KeptRecord[]>} */
@@ -267,6 +299,11 @@ export function createKeptCatalog(database, { lasting = false, environment = nul
     /** The record kept under `key` (`keptKey`), or null. @returns {Promise<KeptRecord|null>} */
     byKey(key) {
       return read(['kept'], async tx => /** @type {KeptRecord|null} */ (await tx.get('kept', key) ?? null));
+    },
+
+    /** Every record of one kind and name of a file, whatever its code. @returns {Promise<KeptRecord[]>} */
+    named({ address = null, fileKey, kind, id }) {
+      return read(['kept'], tx => /** @type {Promise<KeptRecord[]>} */ (tx.getAll('kept', { prefix: [address ?? LOCAL, fileKey, kind, id] })));
     },
 
     /**
@@ -300,7 +337,7 @@ export function createKeptCatalog(database, { lasting = false, environment = nul
           if (key !== undefined) found.push({ path, key, record });
         }
         const of = async store => {
-          const keys = /** @type {Array<[string, string]>} */ (await tx.getAllKeys(store, { prefix: [from.fileKey] }));
+          const keys = /** @type {Array<[string, ...string[]]>} */ (await tx.getAllKeys(store, { prefix: [from.fileKey] }));
           const values = await tx.getAll(store, { prefix: [from.fileKey] });
           return keys.map((key, i) => ({ key, value: values[i] }));
         };
@@ -316,7 +353,7 @@ export function createKeptCatalog(database, { lasting = false, environment = nul
         const move = (store, moving) => {
           for (const { key, value } of moving) {
             tx.delete(store, key);
-            tx.put(store, [to.fileKey, key[1]], value);
+            tx.put(store, [to.fileKey, ...key.slice(1)], value);
           }
         };
         move('entries', entries);
@@ -333,11 +370,11 @@ export function createKeptCatalog(database, { lasting = false, environment = nul
      * `lock` is the lock the writer holds while it writes (its path's, by
      * default).
      *
-     * @param {{path: string, op?: 'write'|'tab', lock?: string}} intent
+     * @param {{path: string, op?: 'write'|'tab', lock?: string, gives?: boolean}} intent
      */
-    begin({ path, op = 'write', lock = path }) {
+    begin({ path, op = 'write', lock = path, gives = false }) {
       return write(['pending'], async tx => {
-        tx.put('pending', path, { path, op, lock, at: now() });
+        tx.put('pending', path, { path, op, lock, ...(gives ? { gives } : {}), at: now() });
       });
     },
 
@@ -345,7 +382,8 @@ export function createKeptCatalog(database, { lasting = false, environment = nul
      * The bytes at `record.path` are whole: the record is put with its path
      * (and a result's `entries` and `scope`), and its intent goes; a record
      * kept for its tab only keeps an intent, `tab`, under the lock its tab
-     * holds on it (`lock`: its path's by default).
+     * holds on it (`lock`: its path's by default), and one removed while it
+     * was written the intent of that removal (`mark`).
      *
      * @param {KeptRecord} record
      * @param {{entries?: unknown, scope?: {digest: string}|null, lock?: string}} [beside]
@@ -354,12 +392,14 @@ export function createKeptCatalog(database, { lasting = false, environment = nul
       requireRecord(record);
       const key = keptKey(record);
       await write(['kept', 'paths', 'pending', 'entries', 'scopes'], async tx => {
+        const intent = /** @type {Pending|undefined} */ (await tx.get('pending', record.path));
         tx.put('kept', key, record);
         tx.put('paths', record.path, key);
-        if (entries !== null) tx.put('entries', [record.fileKey, record.id], entries);
+        if (entries !== null) tx.put('entries', entriesKey(record), entries);
         if (scope !== null) tx.put('scopes', [record.fileKey, scope.digest], scope);
-        if (record.persist) tx.delete('pending', record.path);
-        else tx.put('pending', record.path, { path: record.path, op: 'tab', lock, at: now() });
+        if (!record.persist) tx.put('pending', record.path, { path: record.path, op: 'tab', lock, at: now() });
+        else if (intent?.op === 'write' && intent.leaving === true) tx.put('pending', record.path, { path: record.path, op: 'remove', lock: record.path, at: now() });
+        else tx.delete('pending', record.path);
       });
       announce();
     },
@@ -431,13 +471,31 @@ export function createKeptCatalog(database, { lasting = false, environment = nul
         for (const { path, key, record } of found) {
           if (key !== undefined) tx.delete('kept', key);
           tx.delete('paths', path);
-          if (record !== undefined) tx.delete('entries', [record.fileKey, record.id]);
+          if (record !== undefined) tx.delete('entries', entriesKey(record));
           tx.put('pending', path, { path, op: 'remove', lock: path, at: now() });
         }
         return found.flatMap(({ record }) => (record === undefined ? [] : [record]));
       });
       announce();
       return removed;
+    },
+
+    /**
+     * Have the thing at `path`, which a tab uses, go once nobody holds
+     * `lock` (its own by default): it is kept as it is until then, and the
+     * intent to remove it stays for whoever sweeps next (`room.js`
+     * `sweepPending`). One still being written is written whole first, for
+     * the tab that needs it.
+     *
+     * @param {string} path
+     * @param {string} [lock]
+     */
+    async mark(path, lock = path) {
+      await write(['pending'], async tx => {
+        const intent = /** @type {Pending|undefined} */ (await tx.get('pending', path));
+        tx.put('pending', path, intent?.op === 'write' ? { ...intent, leaving: true } : { path, op: 'remove', lock, at: now() });
+      });
+      announce();
     },
 
     /** The bytes at `paths` are gone (or were never written): their intents go. */
@@ -455,22 +513,28 @@ export function createKeptCatalog(database, { lasting = false, environment = nul
       return read(['pending'], tx => /** @type {Promise<Pending[]>} */ (tx.getAll('pending')));
     },
 
-    /** Every path a record or an intent names. @returns {Promise<Set<string>>} */
+    /** Every path a record or an intent names, and whether a record does. @returns {Promise<Map<string, boolean>>} */
     knownPaths() {
-      return read(['paths', 'pending'], async tx => new Set([
-        ...(await tx.getAllKeys('paths')).map(String),
-        ...(await tx.getAllKeys('pending')).map(String),
-      ]));
+      return read(['paths', 'pending'], async tx => {
+        const recorded = await tx.getAllKeys('paths');
+        const intended = await tx.getAllKeys('pending');
+        return new Map([...intended.map(path => /** @type {[string, boolean]} */ ([String(path), false])), ...recorded.map(path => /** @type {[string, boolean]} */ ([String(path), true]))]);
+      });
     },
 
-    /** What a result's bytes are laid out as (`complete`), or null. */
-    entries(fileKey, id) {
-      return read(['entries'], async tx => (await tx.get('entries', [fileKey, id])) ?? null);
+    /** What the bytes of a kept thing are laid out as (`complete`), or null; `code`: where its record names one. */
+    entries(fileKey, id, code = undefined) {
+      return read(['entries'], async tx => (await tx.get('entries', entriesKey({ fileKey, id, code }))) ?? null);
     },
 
     /** The cells a scope of `fileKey` names (`complete`, `setRefs`), or null. */
     scope(fileKey, digest) {
       return read(['scopes'], async tx => (await tx.get('scopes', [fileKey, digest])) ?? null);
+    },
+
+    /** The cells of the scope `digest` that a holder names, whatever file key it was told of, or null. */
+    scopeNamed(digest) {
+      return read(['refs', 'scopes'], async tx => scopeBeside(tx, await holdersIn(tx), digest));
     },
 
     /** The digests of the scopes kept of `fileKey`. @returns {Promise<string[]>} */
@@ -484,7 +548,9 @@ export function createKeptCatalog(database, { lasting = false, environment = nul
      * and the scopes those results are computed on (`scopes.named`, their
      * digests): a scope it names is kept while it does, so a result that is
      * not made yet can be made on a later visit. `scopes.cells` are the
-     * cells of named scopes the catalog may not hold yet, written here.
+     * cells of named scopes the catalog may not hold yet, written here; one
+     * it holds beside another holder, or this one, under another file key
+     * is written under this one too.
      * Resolves to what it let go: the results it referred to before that no
      * holder refers to any more, with the file they are of. Its caller
      * removes them (`room.js` `removeUnreferred`). A scope that nothing
@@ -506,6 +572,14 @@ export function createKeptCatalog(database, { lasting = false, environment = nul
         const mine = before.find(holder => holder.id === id) ?? null;
         const value = { kind, fileKey, address, ids: referred, scopes, lock, at: now() };
         const after = [...before.filter(holder => holder.id !== id), { ...value, id }];
+        const wanted = scopes.filter(digest => !given.some(scope => scope.digest === digest));
+        if (wanted.length > 0) {
+          const here = new Set((/** @type {Array<[string, string]>} */ (await tx.getAllKeys('scopes', { prefix: [fileKey] }))).map(([, digest]) => digest));
+          for (const digest of wanted) {
+            const scope = here.has(digest) ? null : await scopeBeside(tx, before, digest);
+            if (scope !== null) given.push(scope);
+          }
+        }
         // The file it refers to now, and the one it referred to before when that is another.
         const unnamed = await unnamedScopes(tx, { address, fileKey }, after);
         if (mine !== null && mine.fileKey !== fileKey) unnamed.push(...await unnamedScopes(tx, { address: mine.address ?? null, fileKey: mine.fileKey }, after));

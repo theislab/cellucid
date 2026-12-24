@@ -17,7 +17,10 @@ import { createViewportPointDiameter } from '../assets/js/app/ui/modules/figure-
 import { POINT_SPRITE_MAX_PX } from '../assets/js/rendering/point-sprite.js';
 import { forEachProjectedPoint } from '../assets/js/app/ui/modules/figure-export/utils/point-projector.js';
 import { writeSvgPointMarkup } from '../assets/js/app/ui/modules/figure-export/renderers/svg-point-markup.js';
-import { renderSvgCentroidOverlay } from '../assets/js/app/ui/modules/figure-export/components/centroid-overlay.js';
+import { renderSvgCentroidLabels } from '../assets/js/app/ui/modules/figure-export/components/centroid-overlay.js';
+import { resolveFigureInk } from '../assets/js/app/ui/modules/figure-export/utils/figure-ink.js';
+import { CENTROID_OUTLINE_SHARE, centroidOutlineColorFor } from '../assets/js/rendering/shaders/centroid-shaders.js';
+import { rgb01OfHex } from '../assets/js/utils/hex-color.js';
 
 const IDENTITY = Float32Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 
@@ -51,6 +54,7 @@ function renderState({ sizeAttenuation = 0.8, pointSize = 5 } = {}) {
   const viewMatrix = Float32Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -3, 1]);
   return {
     viewportWidth: 1440,
+    coveredLeft: 0,
     viewportHeight: 900,
     fov,
     projectionMatrix,
@@ -61,6 +65,7 @@ function renderState({ sizeAttenuation = 0.8, pointSize = 5 } = {}) {
     sizeAttenuation,
     pointSize,
     pointSizeMax: POINT_SPRITE_MAX_PX,
+    pixelRatio: 1,
     shaderQuality: 'ultralight',
     fogDensity: 0,
     fogNear: 0,
@@ -95,7 +100,7 @@ test('a sprite is its shader size at its own depth', () => {
   // The shader's cap.
   assert.equal(diameterAt(0, 0, 2.999, 5), POINT_SPRITE_MAX_PX);
   assert.equal(flat(0, 0, 0, 0.1), 0.5);
-  assert.throws(() => createViewportPointDiameter({ ...renderState(), sizeAttenuation: 2 }), /size attenuation/);
+  assert.throws(() => createViewportPointDiameter({ ...renderState(), sizeAttenuation: 2 }), { code: 'figure-size-attenuation' });
 });
 
 test('full and optimized vector circles, and centroid discs, are the sprites the screen draws', async () => {
@@ -131,7 +136,6 @@ test('full and optimized vector circles, and centroid discs, are the sprites the
       dimension: 3,
       colors,
       transparency: null,
-      lodMembership: null,
       drawOrder: null,
       renderState: state,
       fogRenderState: state,
@@ -144,23 +148,55 @@ test('full and optimized vector circles, and centroid discs, are the sprites the
       sortByDepth: false,
       targetCount: 2,
       seed: 1,
-    }).text();
+    }).cells.text();
     const drawn = [...markup.matchAll(/ r="([\d.]+)"/g)].map(match => Number(match[1])).sort((a, b) => a - b);
     assert.deepEqual(drawn, expected.map(radius => Number(radius.toFixed(2))).sort((a, b) => a - b), strategy);
   }
 
   // A centroid is drawn with four times the point size, by the same law.
-  const svg = renderSvgCentroidOverlay({
-    positions: Float32Array.from([0, 0, 0]),
-    colors: Uint8Array.from([0, 128, 0, 255]),
-    flags: { points: true, labels: false },
+  const svg = await writeSvgPointMarkup({
+    strategy: 'full-vector',
+    positions,
+    dimension: 3,
+    colors,
+    transparency: null,
+    drawOrder: null,
     renderState: state,
+    fogRenderState: state,
+    highlightArray: null,
+    emphasizeSelection: false,
+    selectionMutedOpacity: 0.15,
     plotRect,
-    pointDiameterViewportPx: 20,
-  });
+    crop: null,
+    pointDiameterViewportPx: 5,
+    sortByDepth: false,
+    centroids: {
+      positions: Float32Array.from([0, 0, 0]),
+      colors: Uint8Array.from([0, 128, 0, 255]),
+      pointDiameterViewportPx: 20,
+      outline: '#111111',
+      idPrefix: 'centroid',
+    },
+  }).centroids.text();
   const [, centroidRadius] = svg.match(/ r="([\d.]+)"/);
   const sprite = shaderSprite({ pointSize: 20, eyeDepth: 3, attenuation: 0.8 });
-  assert.equal(Number(centroidRadius), Number((sprite / 2 * 0.5).toFixed(2)));
+  // Its outline lies inside the disc, as the shader draws it.
+  const outline = Number(svg.match(/ stroke-width="([\d.]+)"/)[1]);
+  const disc = sprite / 2 * 0.5;
+  assert.equal(outline, Number((disc * CENTROID_OUTLINE_SHARE).toFixed(2)));
+  assert.ok(Math.abs(Number(centroidRadius) + outline / 2 - disc) < 0.01, `${centroidRadius} and half of ${outline} are ${disc}`);
+  // The names are set in the size asked, half a point apart (8 2/3 and 9 1/3 px) and however small.
+  for (const labelFontSizePx of [4, 26 / 3, 28 / 3]) {
+    const names = renderSvgCentroidLabels({
+      labels: [{ text: 'Beta', x: 360, y: 225, line: null }], fontFamily: 'Arial', labelFontSizePx, labelColor: '#111111', haloColor: '#ffffff',
+    });
+    assert.deepEqual([...names.matchAll(/font-size="([^"]+)"/g)].map(([, size]) => Number(size)), [labelFontSizePx, labelFontSizePx]);
+  }
+  // In the ink of a figure's labels over each background.
+  for (const paper of ['#ffffff', '#000000', '#14171c', '#ececec']) {
+    const hex = centroidOutlineColorFor(rgb01OfHex(paper)).map(channel => Math.round(channel * 255).toString(16).padStart(2, '0')).join('');
+    assert.equal(`#${hex}`, resolveFigureInk({ background: 'custom', backgroundColor: paper }).text, paper);
+  }
 });
 
 test('a cell near the camera is in every vector figure whole, opaque and at the cap (no near fade)', async () => {
@@ -200,7 +236,6 @@ test('a cell near the camera is in every vector figure whole, opaque and at the 
       dimension: 3,
       colors,
       transparency: null,
-      lodMembership: null,
       drawOrder: null,
       renderState: state,
       fogRenderState: state,
@@ -213,7 +248,7 @@ test('a cell near the camera is in every vector figure whole, opaque and at the 
       sortByDepth: false,
       targetCount: 4,
       seed: 1,
-    }).text();
+    }).cells.text();
     assert.equal(markup.match(/<circle /g)?.length, 4, strategy);
     assert.doesNotMatch(markup, /opacity="/, `${strategy}: no circle is translucent`);
   }

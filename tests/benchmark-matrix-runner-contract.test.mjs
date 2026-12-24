@@ -177,7 +177,7 @@ test('view count is driven through the application controls and verified', async
   assert.equal(viewer.getSnapshotViews().length, 0);
 
   // No view is no layout.
-  await assert.rejects(runner.ensureViewCount(0), /view count must be one positive safe integer/);
+  await assert.rejects(runner.ensureViewCount(0), { code: 'benchmark-positive-integer' });
 });
 
 test('any view count is reached through the keep-view control', async () => {
@@ -206,7 +206,7 @@ test('a disabled keep-view control fails loudly instead of measuring one view', 
   });
   await assert.rejects(
     () => runner.ensureViewCount(2),
-    /keep-view control is disabled/
+    { code: 'benchmark-keep-view-disabled' }
   );
 });
 
@@ -394,23 +394,23 @@ test('a window starts only once every presented view draws from its final geomet
       forceLodLevel: -1,
       regime: 'static'
     }),
-    /every presented view to draw from its final geometry/
+    { code: 'benchmark-viewer-never-reported' }
   );
 });
 
 test('the runner refuses a viewer that cannot drive the axes', () => {
   assert.throws(
     () => createBenchmarkMatrixRunner({ viewer: null }),
-    /requires one viewer/
+    { code: 'benchmark-viewer' }
   );
   assert.throws(
     () => createBenchmarkMatrixRunner({ viewer: {} }),
-    /requires viewer\.getCameraState\(\)/
+    { code: 'benchmark-viewer-method' }
   );
   const { viewer } = createHarnessDouble();
   assert.throws(
     () => createBenchmarkMatrixRunner({ viewer, document: null }),
-    /requires one document/
+    { code: 'benchmark-document' }
   );
   assert.throws(
     () =>
@@ -421,6 +421,6 @@ test('the runner refuses a viewer that cannot drive the axes', () => {
         requestFrame: () => 1,
         cancelFrame: () => {}
       }),
-    /instrumentGlUploads/
+    { code: 'benchmark-upload-counters' }
   );
 });

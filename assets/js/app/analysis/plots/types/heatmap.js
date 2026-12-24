@@ -6,24 +6,52 @@
  * Refactored to use PlotFactory for reduced code duplication.
  */
 
-import { PlotFactory, PlotRegistry, PlotHelpers, BasePlot, COMMON_HOVER_STYLE } from '../plot-factory.js';
-import { getPlotTheme } from '../../shared/plot-theme.js';
+import { PlotFactory } from '../plot-factory.js';
+import { PlotRegistry } from '../../shared/plot-registry-utils.js';
+import { PlotHelpers } from '../../core/plugin-contract.js';
+import { BasePlot, hoverStyle } from '../plot-base.js';
+import { colorBarOf } from '../color-bar.js';
+import { gridAxis, gridFrame, leastGrid } from '../grid-frame.js';
+import { plotColorScale } from '../../shared/plot-theme.js';
 import { escapeHtml } from '../../../utils/dom-utils.js';
-import { formatPercent } from '../../../../utils/format-units.js';
+import { setOwnDataProperty } from '../../../../utils/exact-record.js';
+import { formatCount, formatPercent, formatSignificant } from '../../../../utils/format-units.js';
 
 /**
- * Category counts summed over pages, categories in first-occurrence order
- * across the pages in turn (the order counting every page's cells gives).
- * @param {Array<Map<unknown, number>>} pageCounts
- * @returns {Map<unknown, number>}
+ * The table the heatmap draws: each category's count in each page, or its
+ * share of the row, the column or the whole, with what the color bar says and,
+ * where the values are shown, what each cell writes.
+ * The counts are those each page was published with (no cell is visited on
+ * a redraw), and shares of nothing are counts of 0.
+ *
+ * @param {Object[]} pageData
+ * @param {{colorscale: string, normalize: 'none'|'row'|'column'|'total', sortRows: boolean, showValues: boolean}} options
  */
-function mergeCounts(pageCounts) {
-  const merged = new Map();
-  for (const counts of pageCounts) {
-    for (const [category, count] of counts) merged.set(category, (merged.get(category) || 0) + count);
-  }
-  return merged;
+function tableOf(pageData, { colorscale, normalize, sortRows, showValues }) {
+  const counts = pageData.map(pd => PlotHelpers.countCategories(pd.values));
+  const categories = PlotFactory.getSortedCategories(pageData, sortRows ? 'count' : 'none');
+  const pages = pageData.map(pd => pd.pageName);
+  const cells = categories.map(category => counts.map(page => page.get(category) || 0));
+  const sum = numbers => numbers.reduce((total, each) => total + each, 0);
+  const columns = pages.map((_, page) => sum(cells.map(row => row[page])));
+  const all = sum(columns);
+  const values = cells.map(row => row.map((count, page) => {
+    const of = normalize === 'row' ? sum(row) : normalize === 'column' ? columns[page] : normalize === 'total' ? all : 0;
+    return of > 0 ? (count / of) * 100 : count;
+  }));
+  const bar = colorBarOf(colorscale, { zauto: true }, values, normalize === 'none' ? formatCount : value => formatSignificant(value, 2));
+  const words = normalize === 'none' ? count => PlotHelpers.formatNumber(count, 0) : share => formatPercent(share, 1);
+  return { counts: cells, categories, pages, values, written: showValues ? values.map(row => row.map(words)) : null, bar, title: normalize === 'none' ? 'Count' : '%' };
 }
+
+/** The table as its frame knows it (`grid-frame.js`). */
+const gridOf = ({ categories, pages, bar, title, written }) => ({
+  rows: { names: categories, all: true },
+  columns: { names: pages, all: true },
+  trees: { above: false, beside: false },
+  scales: [{ title, ticks: bar.ticks }],
+  values: written,
+});
 
 const heatmapDefinition = {
   id: 'heatmap',
@@ -36,6 +64,12 @@ const heatmapDefinition = {
   marks: 'groups',
   supportedLayouts: ['single'],
   supportsLegend: false,
+  // Its frame names its axes for the box (`grid-frame.js`).
+  fitTickLabels: () => false,
+
+  // What a person can write of its axes (`plot-name-options.js`).
+  axes: { x: 'name', y: 'name' },
+  writesAxisNames: () => true,
 
   defaultOptions: { colorscale: 'Blues', showValues: true, normalize: 'row', sortRows: true },
 
@@ -45,7 +79,7 @@ const heatmapDefinition = {
       options: [
         { value: 'Blues', label: 'Blues' }, { value: 'Reds', label: 'Reds' },
         { value: 'Greens', label: 'Greens' }, { value: 'Viridis', label: 'Viridis' },
-        { value: 'YlOrRd', label: 'Yellow-Red' }, { value: 'RdBu', label: 'Red-Blue' }
+        { value: 'YlOrRd', label: 'Yellow-Red' }, { value: 'RdBu', label: 'Blue-Red' }
       ]
     },
     normalize: {
@@ -55,51 +89,14 @@ const heatmapDefinition = {
         { value: 'column', label: 'By column (%)' }, { value: 'total', label: 'By total (%)' }
       ]
     },
-    showValues: { type: 'checkbox', label: 'Show values' },
+    showValues: { type: 'checkbox', label: 'Show values where they fit' },
     sortRows: { type: 'checkbox', label: 'Sort categories' }
   },
 
-  buildTraces(pageData, options) {
-    const { colorscale = 'Blues', showValues = true, normalize = 'row', sortRows = true } = options;
-    const theme = getPlotTheme();
-
-    // Every category across all pages, merged from the counts each page was
-    // published with (no cell is visited on a redraw).
-    const pageCounts = pageData.map(pd => PlotHelpers.countCategories(pd.values));
-    const globalCounts = mergeCounts(pageCounts);
-
-    const categories = sortRows ? PlotHelpers.sortCategories(globalCounts, 'count') : Array.from(globalCounts.keys());
-    const pageNames = pageData.map(pd => pd.pageName);
-
-    // Calculate totals for normalization
-    const rowTotals = categories.map(cat => pageCounts.reduce((sum, pc) => sum + (pc.get(cat) || 0), 0));
-    const colTotals = pageCounts.map(pc => categories.reduce((sum, cat) => sum + (pc.get(cat) || 0), 0));
-    const grandTotal = rowTotals.reduce((a, b) => a + b, 0);
-
-    // Build matrix
-    const matrix = [];
-    const textMatrix = [];
-
-    for (let i = 0; i < categories.length; i++) {
-      const cat = categories[i];
-      const row = [], textRow = [];
-
-      for (let j = 0; j < pageData.length; j++) {
-        const count = pageCounts[j].get(cat) || 0;
-        let value = count, text = count.toString();
-
-        if (normalize === 'row' && rowTotals[i] > 0) { value = (count / rowTotals[i]) * 100; text = formatPercent(value, 1); }
-        else if (normalize === 'column' && colTotals[j] > 0) { value = (count / colTotals[j]) * 100; text = formatPercent(value, 1); }
-        else if (normalize === 'total' && grandTotal > 0) { value = (count / grandTotal) * 100; text = formatPercent(value, 1); }
-        else if (normalize === 'none') { text = PlotHelpers.formatNumber(count, 0); }
-
-        row.push(value);
-        textRow.push(showValues ? text : '');
-      }
-
-      matrix.push(row);
-      textMatrix.push(textRow);
-    }
+  buildTraces(pageData, options, _layoutEngine, viewport) {
+    const { colorscale } = options;
+    const table = tableOf(pageData, options);
+    const { colorbars: [colorbar], values } = gridFrame(gridOf(table), viewport);
 
     // Plotly's SVG heatmap, with or without the values: its WebGL one
     // (`heatmapgl`) draws no category axis and smooths the cells into one
@@ -110,90 +107,52 @@ const heatmapDefinition = {
     // lists stay behind for count lookups and CSV export.
     return [{
       type: 'heatmap',
-      z: matrix,
-      x: pageNames.map(name => escapeHtml(name)),
-      y: categories.map(cat => escapeHtml(cat)),
-      text: textMatrix,
-      texttemplate: showValues ? '%{text}' : '',
-      textfont: { family: theme.fontFamily, size: 10 },
-      colorscale,
-      showscale: true,
-      colorbar: {
-        thickness: 12, len: 0.8,
-        tickfont: { family: theme.fontFamily, size: 9, color: theme.textMuted },
-        title: { text: normalize === 'none' ? 'Count' : '%', font: { family: theme.fontFamily, size: 10, color: theme.text } }
-      },
+      z: table.values,
+      x: table.pages.map(name => escapeHtml(name)),
+      y: table.categories.map(cat => escapeHtml(cat)),
+      ...values,
+      colorscale: plotColorScale(colorscale),
+      ...table.bar.middle,
+      showscale: colorbar !== null,
+      colorbar,
       hovertemplate: '%{y}<br>%{x}: %{z:.1f}<extra></extra>',
-      hoverlabel: COMMON_HOVER_STYLE
+      hoverlabel: hoverStyle()
     }];
   },
 
-  /**
-   * The light figure Plotly's automatic margins are read from before the
-   * heatmap is drawn (`PlotFactory.settleMargins`): the same cells, axes and
-   * color bar without the values' text, which is inside the cells and pushes
-   * no margin. The heatmap then draws its text once, not again in a second
-   * pass.
-   */
-  marginFigure(traces) {
-    if (traces.length !== 1 || traces[0].type !== 'heatmap') return null;
-    const { text, texttemplate, ...cells } = traces[0];
-    return { traces: [cells], layout: {} };
+  buildLayout(pageData, options, _layoutEngine, viewport) {
+    const layout = BasePlot.createLayout({ showLegend: false });
+    const table = tableOf(pageData, options);
+    const frame = gridFrame(gridOf(table), viewport);
+    // Pages and categories by their names, numbers or not: Plotly makes an axis whose names are all numbers a linear one.
+    layout.xaxis = gridAxis(table.pages, frame.columns, frame.cells.x);
+    layout.yaxis = { ...gridAxis(table.categories, frame.rows, frame.cells.y), autorange: 'reversed' };
+    layout.margin = frame.margin;
+    if (viewport.onPaper === true && frame.note !== null) layout.meta = { cellucidNote: frame.note };
+    return layout;
   },
 
-  buildLayout(pageData, options) {
-    const theme = getPlotTheme();
-    const layout = BasePlot.createLayout({ showLegend: false });
-    const pageNames = pageData.map(pd => pd.pageName);
-
-    // Pages and categories by their names, numbers or not: Plotly makes an axis whose names are all numbers a linear one.
-    layout.xaxis = { title: '', type: 'category', tickangle: pageNames.length > 4 ? -45 : 0, automargin: true, tickfont: { size: 10, color: theme.text } };
-    layout.yaxis = { title: '', type: 'category', automargin: true, tickfont: { size: 10, color: theme.text }, autorange: 'reversed' };
-    layout.margin = { l: 100, r: 60, t: 30, b: 60 };
-
-    return layout;
+  /** The box that names every category and page (`plot-file.js`). */
+  leastSize(pageData, box, options) {
+    return leastGrid(gridOf(tableOf(pageData, options)), box);
   },
 
   async render(pageData, options, container, layoutEngine) {
     return PlotFactory.render({ definition: this, pageData, options, container, layoutEngine });
   },
 
-  async update(figure, pageData, options, layoutEngine) {
-    return PlotFactory.update({ definition: this, figure, pageData, options, layoutEngine });
-  },
-
   exportCSV(pageData, options) {
-    const { normalize = 'row', sortRows = true } = options;
-
-    const pageCounts = pageData.map(pd => PlotHelpers.countCategories(pd.values));
-    const globalCounts = mergeCounts(pageCounts);
-
-    const categories = sortRows ? PlotHelpers.sortCategories(globalCounts, 'count') : Array.from(globalCounts.keys());
-    const pageNames = pageData.map(pd => pd.pageName);
-    const rowTotals = categories.map(cat => pageCounts.reduce((sum, pc) => sum + (pc.get(cat) || 0), 0));
-    const colTotals = pageCounts.map(pc => categories.reduce((sum, cat) => sum + (pc.get(cat) || 0), 0));
-    const grandTotal = rowTotals.reduce((a, b) => a + b, 0);
-
-    const rows = [];
-    const columns = ['category', ...pageNames.map(n => `${n}_count`), ...pageNames.map(n => `${n}_normalized`)];
-
-    for (let i = 0; i < categories.length; i++) {
-      const cat = categories[i];
-      const row = { category: cat };
-
-      for (let j = 0; j < pageData.length; j++) {
-        const count = pageCounts[j].get(cat) || 0;
-        row[`${pageNames[j]}_count`] = count;
-
-        let normalizedValue = count;
-        if (normalize === 'row' && rowTotals[i] > 0) normalizedValue = (count / rowTotals[i]) * 100;
-        else if (normalize === 'column' && colTotals[j] > 0) normalizedValue = (count / colTotals[j]) * 100;
-        else if (normalize === 'total' && grandTotal > 0) normalizedValue = (count / grandTotal) * 100;
-        row[`${pageNames[j]}_normalized`] = normalizedValue.toFixed(2);
-      }
-
-      rows.push(row);
-    }
+    const { normalize } = options;
+    const { counts, values, categories, pages } = tableOf(pageData, options);
+    const columns = ['category', ...pages.map(n => `${n}_count`), ...pages.map(n => `${n}_normalized`)];
+    const rows = categories.map((category, i) => {
+      const row = { category };
+      pages.forEach((page, j) => {
+        setOwnDataProperty(row, `${page}_count`, counts[i][j]);
+        setOwnDataProperty(row, `${page}_normalized`, values[i][j].toFixed(2));
+      });
+      return row;
+    });
 
     return { rows, columns, metadata: { plotType: 'heatmap', normalize, categoryCount: categories.length, pageCount: pageData.length, exportDate: new Date().toISOString() } };
   }

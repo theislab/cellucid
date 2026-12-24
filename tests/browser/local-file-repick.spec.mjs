@@ -49,7 +49,7 @@ async function readyAnnouncements(page, cells) {
   const { notifications } = await readRecord(page);
   return new Set(
     notifications
-      .filter(entry => entry.type === 'success' && entry.text.includes(`: ${cells} cells`) && entry.text.startsWith('Opened '))
+      .filter(entry => entry.type === 'success' && new RegExp(`Opened .+: ${cells} cells`).test(entry.text))
       .map(entry => entry.id),
   ).size;
 }

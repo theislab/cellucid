@@ -73,7 +73,7 @@ test('no meta element, a same-origin catalog, or an unparsable one preconnects n
   assert.deepEqual(runPage({ href: 'https://www.cellucid.com/', meta: 'http://[' }), []);
 });
 
-test('index.html loads the bootstrap from the head, after the catalog meta and before the stylesheet, and ships no static preconnect', () => {
+test('index.html loads the bootstrap from the head, after the catalog meta, asks for it before any stylesheet, and ships no static preconnect', () => {
   // The head as the page's reader builds it, in document order.
   const head = parsePage(INDEX).querySelector('head').descendants();
   const at = (predicate, what) => {
@@ -88,8 +88,10 @@ test('index.html loads the bootstrap from the head, after the catalog meta and b
   // The first stylesheet request: a preload of one main.css imports, or main.css.
   const stylesheet = at(element => element.tagName === 'link' && element.getAttribute('href')?.startsWith('assets/css/')
     && (element.getAttribute('rel') === 'stylesheet' || (element.getAttribute('rel') === 'preload' && element.getAttribute('as') === 'style')), 'a stylesheet');
+  const asked = at(element => element.tagName === 'link' && element.getAttribute('rel') === 'preload' && element.getAttribute('as') === 'script'
+    && element.getAttribute('href') === bootstraps[0].getAttribute('src'), 'a preload of the bootstrap, at its address');
   assert.ok(meta < script, 'the meta element the bootstrap reads comes first');
-  assert.ok(stylesheet > script, 'the connection starts before the stylesheet is requested');
+  assert.ok(asked < stylesheet, 'the bootstrap that starts the connection is asked for before the stylesheets');
   for (const [name, text] of [['index.html', INDEX], ['404.html', NOT_FOUND]]) {
     assert.deepEqual(parsePage(text).querySelectorAll('link[rel="preconnect"]'), [], `${name} opens no connection unconditionally`);
   }

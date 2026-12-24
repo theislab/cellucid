@@ -40,6 +40,36 @@ export async function waitForAvailableSlot(inFlight, maxInFlight) {
 }
 
 /**
+ * Tasks in lanes: at most `width` run at once, and where a lane is free the
+ * task of the lowest rank starts next, of one rank the one asked first. So a
+ * run of several pieces, each a chain of tasks, finishes its first pieces
+ * before it lays out its last, and holds the arrays of few at a time.
+ *
+ * @param {number} width
+ * @returns {<T>(rank: number, start: () => Promise<T>) => Promise<T>} Asks for a task; settles as it does
+ */
+export function createTaskLanes(width) {
+  if (!Number.isSafeInteger(width) || width <= 0) throw new TypeError('width must be a positive safe integer');
+  /** @type {Array<{rank: number, begin: () => Promise<void>}>} By rank, ascending */
+  const waiting = [];
+  let running = 0;
+  const fill = () => {
+    while (running < width && waiting.length > 0) {
+      running += 1;
+      void /** @type {{begin: () => Promise<void>}} */ (waiting.shift()).begin().finally(() => {
+        running -= 1;
+        fill();
+      });
+    }
+  };
+  return (rank, start) => new Promise((resolve, reject) => {
+    const after = waiting.findIndex(task => task.rank > rank);
+    waiting.splice(after === -1 ? waiting.length : after, 0, { rank, begin: async () => { try { resolve(await start()); } catch (error) { reject(error); } } });
+    fill();
+  });
+}
+
+/**
  * Longest stretch, in milliseconds, a cooperative analysis loop runs before it
  * hands the event loop back. Below one 60 Hz frame, so input and painting keep
  * their turn while a long gene list streams.
@@ -219,4 +249,19 @@ export function createFrameThrottle(deliver, intervalMs = FRAME_MS, {
       pending = null;
     }
   };
+}
+
+/**
+ * `count` items cut into one range a worker, as even as whole items allow:
+ * every range holds one at least, so there are fewer ranges than `workers`
+ * where there are fewer items.
+ *
+ * @param {number} count
+ * @param {number} workers
+ * @returns {Array<[from: number, to: number]>} In order, each up to its `to`
+ */
+export function evenRanges(count, workers) {
+  const ranges = Math.max(1, Math.min(workers, count));
+  const start = index => Math.floor((index * count) / ranges);
+  return Array.from({ length: ranges }, (_, index) => [start(index), start(index + 1)]);
 }

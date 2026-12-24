@@ -1,6 +1,6 @@
 {
   "about": "What reading and applying history-golden-categoricals.cellucid-session must give (scripts/generate-history-golden.mjs).",
-  "sha256": "e730e371e6218385ea62460d82af06e2f7ba069c9169947c6277bf93ab6d070d",
+  "sha256": "20b4888923b0903e0b5ed0fb734118c9872ab5d8cbe8def8594128b29a664fe4",
   "dataset": {
     "id": "history_golden_categoricals",
     "name": "History golden categoricals",
@@ -46754,15 +46754,15 @@
     "created_at": "2026-12-09T12:00:00.000Z",
     "app": {
       "version": "0.9.6",
-      "catalog": "3a550c4c22c822712e142c5ff1d64e103bb08355e4976c7c0c668921f97ae6b9"
+      "catalog": "9e6547b1183c36bcf76dcd9f43b4f139bb3071d08d6f33e7685a7fc5f2d7a8cf"
     },
     "scope": {
-      "trackers": [
+      "histories": [
         "t-c47e9a12-6b3d-4f58-8e21-0d9c7b5a3f64"
       ],
       "branches": [
         {
-          "tracker": "t-c47e9a12-6b3d-4f58-8e21-0d9c7b5a3f64",
+          "history": "t-c47e9a12-6b3d-4f58-8e21-0d9c7b5a3f64",
           "branches": [
             "b0",
             "b1",
@@ -46779,13 +46779,21 @@
       "times": "exact",
       "source": "full"
     },
-    "active_tracker": "t-c47e9a12-6b3d-4f58-8e21-0d9c7b5a3f64",
+    "active_history": "t-c47e9a12-6b3d-4f58-8e21-0d9c7b5a3f64",
     "actions": [
       "category.rename",
       "field.rename"
+    ],
+    "library": [
+      {
+        "sha256": "8329a709e61dbc9af33d05213dc7bb6db1d94910b58e14f531fa09a7a935e20b",
+        "kind": "gene-sets",
+        "name": "meine Gensätze.gmt",
+        "text": "T zellen\tnach Müller\tCD3D\tCD3E\nB zellen\t\tMS4A1\n"
+      }
     ]
   },
-  "trackers": [
+  "histories": [
     {
       "id": "t-c47e9a12-6b3d-4f58-8e21-0d9c7b5a3f64",
       "name": "Categoricals",
@@ -47344,11 +47352,11 @@
     "sequence": [
       {
         "name": "relabel",
-        "tracker": null,
+        "history": null,
         "branch": "Relabel",
         "step": null,
         "expect": {
-          "tracker": "t-c47e9a12-6b3d-4f58-8e21-0d9c7b5a3f64",
+          "history": "t-c47e9a12-6b3d-4f58-8e21-0d9c7b5a3f64",
           "branch": "b0",
           "step": "s10"
         },
@@ -52515,11 +52523,11 @@
       },
       {
         "name": "relabel again",
-        "tracker": null,
+        "history": null,
         "branch": "Relabel",
         "step": null,
         "expect": {
-          "tracker": "t-c47e9a12-6b3d-4f58-8e21-0d9c7b5a3f64",
+          "history": "t-c47e9a12-6b3d-4f58-8e21-0d9c7b5a3f64",
           "branch": "b0",
           "step": "s10"
         },
@@ -52659,11 +52667,11 @@
       },
       {
         "name": "merge",
-        "tracker": null,
+        "history": null,
         "branch": "Merge",
         "step": null,
         "expect": {
-          "tracker": "t-c47e9a12-6b3d-4f58-8e21-0d9c7b5a3f64",
+          "history": "t-c47e9a12-6b3d-4f58-8e21-0d9c7b5a3f64",
           "branch": "b1",
           "step": "s15"
         },
@@ -56057,11 +56065,11 @@
       },
       {
         "name": "merge again",
-        "tracker": null,
+        "history": null,
         "branch": "Merge",
         "step": null,
         "expect": {
-          "tracker": "t-c47e9a12-6b3d-4f58-8e21-0d9c7b5a3f64",
+          "history": "t-c47e9a12-6b3d-4f58-8e21-0d9c7b5a3f64",
           "branch": "b1",
           "step": "s15"
         },
@@ -56193,7 +56201,7 @@
             "note": null
           },
           {
-            "kind": "categories-renamed",
+            "kind": "categories-merged",
             "domain": "field-overlays",
             "name": "early",
             "column": "stage",
@@ -56205,7 +56213,7 @@
             "note": null
           },
           {
-            "kind": "categories-renamed",
+            "kind": "categories-merged",
             "domain": "field-overlays",
             "name": "c000",
             "column": "many",
@@ -56217,7 +56225,7 @@
             "note": null
           },
           {
-            "kind": "categories-renamed",
+            "kind": "categories-merged",
             "domain": "field-overlays",
             "name": "1",
             "column": "numeric_labels",
@@ -56229,7 +56237,7 @@
             "note": null
           },
           {
-            "kind": "categories-renamed",
+            "kind": "categories-merged",
             "domain": "field-overlays",
             "name": "Café",
             "column": "case_unicode",
@@ -56241,7 +56249,7 @@
             "note": null
           },
           {
-            "kind": "categories-renamed",
+            "kind": "categories-merged",
             "domain": "field-overlays",
             "name": "A",
             "column": "merge_into",
@@ -56261,11 +56269,11 @@
       },
       {
         "name": "columns",
-        "tracker": null,
+        "history": null,
         "branch": "Columns",
         "step": null,
         "expect": {
-          "tracker": "t-c47e9a12-6b3d-4f58-8e21-0d9c7b5a3f64",
+          "history": "t-c47e9a12-6b3d-4f58-8e21-0d9c7b5a3f64",
           "branch": "b2",
           "step": "s17"
         },
@@ -56286,7 +56294,7 @@
             ],
             "cells": null,
             "status": "write",
-            "note": "Its colors and scanpy's records that name it (marker genes, dendrogram, PAGA, embedding density, doublet scores) name it anew; uns records of other structures are left as they are."
+            "note": "Its colors and the records that name it (marker genes, enrichment, dendrogram, PAGA, neighborhood enrichment, embedding density, doublet scores) name it anew; uns records of other structures are left as they are."
           },
           {
             "kind": "column-renamed",
@@ -56421,7 +56429,7 @@
             "note": null
           },
           {
-            "kind": "categories-renamed",
+            "kind": "categories-merged",
             "domain": "field-overlays",
             "name": "early",
             "column": "stage",
@@ -56433,7 +56441,7 @@
             "note": null
           },
           {
-            "kind": "categories-renamed",
+            "kind": "categories-merged",
             "domain": "field-overlays",
             "name": "c000",
             "column": "many",
@@ -56445,7 +56453,7 @@
             "note": null
           },
           {
-            "kind": "categories-renamed",
+            "kind": "categories-merged",
             "domain": "field-overlays",
             "name": "1",
             "column": "numeric_labels",
@@ -56457,7 +56465,7 @@
             "note": null
           },
           {
-            "kind": "categories-renamed",
+            "kind": "categories-merged",
             "domain": "field-overlays",
             "name": "Café",
             "column": "case_unicode",
@@ -56469,7 +56477,7 @@
             "note": null
           },
           {
-            "kind": "categories-renamed",
+            "kind": "categories-merged",
             "domain": "field-overlays",
             "name": "A",
             "column": "merge_into",
@@ -57099,11 +57107,11 @@
       },
       {
         "name": "columns again",
-        "tracker": null,
+        "history": null,
         "branch": "Columns",
         "step": null,
         "expect": {
-          "tracker": "t-c47e9a12-6b3d-4f58-8e21-0d9c7b5a3f64",
+          "history": "t-c47e9a12-6b3d-4f58-8e21-0d9c7b5a3f64",
           "branch": "b2",
           "step": "s17"
         },
@@ -57259,7 +57267,7 @@
             "note": null
           },
           {
-            "kind": "categories-renamed",
+            "kind": "categories-merged",
             "domain": "field-overlays",
             "name": "early",
             "column": "stage",
@@ -57271,7 +57279,7 @@
             "note": null
           },
           {
-            "kind": "categories-renamed",
+            "kind": "categories-merged",
             "domain": "field-overlays",
             "name": "c000",
             "column": "many",
@@ -57283,7 +57291,7 @@
             "note": null
           },
           {
-            "kind": "categories-renamed",
+            "kind": "categories-merged",
             "domain": "field-overlays",
             "name": "1",
             "column": "numeric_labels",
@@ -57295,7 +57303,7 @@
             "note": null
           },
           {
-            "kind": "categories-renamed",
+            "kind": "categories-merged",
             "domain": "field-overlays",
             "name": "Café",
             "column": "case_unicode",
@@ -57307,7 +57315,7 @@
             "note": null
           },
           {
-            "kind": "categories-renamed",
+            "kind": "categories-merged",
             "domain": "field-overlays",
             "name": "A",
             "column": "merge_into",

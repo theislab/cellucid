@@ -43,10 +43,10 @@ import { readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { expect, test, closeContextWithApplicationRetirement } from './helpers/test.mjs';
-import { observeProductErrors, openChat, stepFacts, waitForTurnEnd } from './helpers/agent-chat.mjs';
-import { DATASETS, SAMPLES, serveDatasets, skipWithoutSample } from './helpers/datasets-host.mjs';
+import { callsOfChat, observeProductErrors, openChat, sayAllowing, stepFacts } from './helpers/agent-chat.mjs';
+import { DATASETS, SAMPLES, serveDatasets, skipWithoutSample, stopServing } from './helpers/datasets-host.mjs';
 import { dismissWelcome, continueWhereLeftOff } from './helpers/welcome.mjs';
-import { waitForHistory } from './helpers/state-history.mjs';
+import { waitForHistory, whenHistoryKept } from './helpers/state-history.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { idle } from './helpers/compute-workflow.mjs';
 import { saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
@@ -70,23 +70,22 @@ const ASK = 'Cluster this atlas from its scVI latent, find each cluster\'s marke
 /** The field the person recolors by: He's cell types. */
 const CELL_TYPE = 'cell_type';
 
-// The machine's cores, as a person's browser has them: the walk computes on Garcia's 219,731 cells too.
-test.use({ device: { hardwareConcurrency: os.cpus().length } });
+// The cores this run may use (a job's cpuset, never the whole node's), as a person's browser has them: the walk
+// computes on Garcia's 219,731 cells too.
+test.use({ device: { hardwareConcurrency: os.availableParallelism() } });
 
 /**
  * The scripted model of workflow 4, installed before the page's modules run: the next call is chosen from the
  * results of the turn so far. A refused call ends the turn with its words, so a refusal is never asked again.
  */
 function installWorkflowModel() {
-  const dataOf = result => {
-    const text = result.content.find(item => item.type === 'text')?.text ?? '';
-    const open = '<cellucid-data>';
-    return text.startsWith(open) ? JSON.parse(text.slice(open.length, text.indexOf('</cellucid-data>'))) : null;
-  };
   const figureOf = result => result.content.map(item => item.text ?? '').join('\n').match(/this picture is figure (f\d+)/)?.[1] ?? null;
   window.__CELLUCID_AGENT_SCRIPT__ = {
     agent: 'Claude',
-    reply(messages) {
+    async reply(messages) {
+      // By its whole address: WebKit resolves a path in an init script against the script's own place, not the page.
+      const { resultValueOf } = await import(new URL('/assets/js/app/agent/bridge/mcp-content.js', location.href).href);
+      const dataOf = result => resultValueOf(result.content.find(item => item.type === 'text')?.text ?? '');
       const results = messages.slice(messages.findLastIndex(message => message.role === 'user'))
         .filter(message => message.role === 'tool').flatMap(message => message.results);
       const refused = results.find(result => result.isError);
@@ -124,31 +123,6 @@ function installWorkflowModel() {
   };
 }
 
-/** Send `text` and wait for the turn to end, letting the agent go on in this chat when the page asks (heavy work). */
-async function turn(page, text) {
-  await page.locator('#agent-chat-input').fill(text);
-  await page.locator('#agent-chat-input').press('Enter');
-  await expect(page.locator('#agent-chat-input')).toHaveValue('');
-  await expect.poll(async () => {
-    const card = page.locator('#agent-presence .agent-confirm').first();
-    if (await card.count() > 0) await card.locator('.agent-confirm-allow-here').click();
-    return page.locator('#agent-chat-send').isVisible();
-  }, { timeout: 15 * 60_000, intervals: [250] }).toBe(true);
-  await waitForTurnEnd(page);
-}
-
-/** The tool calls of the chat's conversation, each with its result's data and its figure id. */
-const callsOfChat = page => page.evaluate(() => {
-  const { messages } = window._cellucidUi.agents.chat.conversation;
-  const results = new Map(messages.filter(message => message.role === 'tool').flatMap(message => message.results).map(result => [result.id, result]));
-  return messages.filter(message => message.role === 'assistant').flatMap(message => message.parts.filter(part => part.type === 'tool-call')).map(part => {
-    const result = results.get(part.id);
-    const text = result?.content?.find(item => item.type === 'text')?.text ?? '';
-    const data = text.startsWith('<cellucid-data>') ? JSON.parse(text.slice('<cellucid-data>'.length, text.indexOf('</cellucid-data>'))) : null;
-    return { name: part.name, args: part.args, isError: result?.isError ?? null, data, figure: result?.figure ?? null };
-  });
-});
-
 /** Dispatch an action as the person does (the page's own dispatcher): its outcome. */
 const asPerson = (page, type, params = {}) => page.evaluate(async ([actionType, actionParams]) => {
   const { getActions } = await import('/assets/js/app/actions/index.js');
@@ -158,7 +132,7 @@ const asPerson = (page, type, params = {}) => page.evaluate(async ([actionType, 
 /** Whether a card's picture is drawn (its image decoded, not an empty box). */
 const pictureDrawn = card => card.locator('.chat-figure-open img').evaluate(image => image.complete && image.naturalWidth > 0);
 
-/** The id of the step the shown tracker is at, as a number. */
+/** The id of the step the shown history is at, as a number. */
 const headStep = async page => Number((await page.evaluate(() => window._cellucidHistories.current().active.headId)).slice(1));
 
 /** Open sample `id` from the served catalog and wait until every cell is open and the page is at rest. */
@@ -195,7 +169,7 @@ function decoded(page, bytes, mimeType = 'image/jpeg') {
 }
 
 /**
- * Share… with the conversations, the results' values as chosen (`include`, or `recompute`: computed on open) and
+ * Save… with the conversations, the results' values as chosen (`include`, or `recompute`: computed on open) and
  * the intermediates included, Save file: the file's bytes, written to the test's output as `name`.
  */
 async function shareWithChats(page, testInfo, name, { results }) {
@@ -213,6 +187,66 @@ async function shareWithChats(page, testInfo, name, { results }) {
   return { path: at, bytes: file.bytes };
 }
 
+/**
+ * What the page shows as each result is made again by a load, by the page's own signals: the history's `loading` and
+ * `loaded` events, and each make the compute queue starts (kind `make`) with whether the history said it was loading
+ * and what each figure card of the chat's log shows then (its `data-image` and `data-standing`).
+ */
+function watchLoadOrder() {
+  const history = window._cellucidHistories.current();
+  const order = { heard: [], makes: [], made: [] };
+  const waiting = new Set();
+  const changed = () => { for (const check of waiting) check(); };
+  window.__cellucidLoadOrder = order;
+  /** Resolves once the load ended and each of `methods` was made again. */
+  window.__cellucidLoadMade = methods => new Promise(resolve => {
+    const check = () => {
+      if (!order.heard.includes('loaded') || !methods.every(method => order.made.includes(method))) return;
+      waiting.delete(check);
+      resolve();
+    };
+    waiting.add(check);
+    check();
+  });
+  history.subscribe(event => {
+    if (event.kind === 'loading') order.heard.push(`loading ${event.shown}`);
+    if (event.kind === 'loaded') order.heard.push('loaded');
+    changed();
+  });
+  window._cellucidCompute.queue.subscribe(event => {
+    if (event.run.kind !== 'make') return;
+    if (event.kind === 'ended') order.made.push(event.run.method);
+    if (event.kind === 'started') {
+      order.makes.push({
+        method: event.run.method,
+        loaded: order.heard.includes('loaded'),
+        loading: history.loading,
+        cards: [...document.querySelectorAll('#agent-chat-log figure.chat-figure')].map(card => [card.dataset.figure, card.dataset.image, card.dataset.standing]),
+      });
+    }
+    changed();
+  });
+}
+
+/**
+ * Wait until the load watched (`watchLoadOrder`) ended and each of `made` was made again, however long this machine
+ * computes; then hold its order: it showed the file's histories, and every result it made again was made with the
+ * history loading and each card of `cards` ([figure, image]) on the page, saying so. Answers the methods the load
+ * made again before it ended.
+ */
+async function loadShownFirst(page, label, { cards, made }) {
+  await page.evaluate(methods => window.__cellucidLoadMade(methods), made);
+  const order = await page.evaluate(() => window.__cellucidLoadOrder);
+  console.log(`[agent-workflow4] ${label}, the load's order: ${JSON.stringify(order)}`);
+  expect(order.heard, 'the load showed its histories, then ended').toEqual(['loading true', 'loaded']);
+  const duringLoad = order.makes.filter(make => !make.loaded);
+  for (const make of duringLoad) {
+    expect({ loading: make.loading, cards: make.cards }, `${make.method} made again with the conversation shown`)
+      .toEqual({ loading: true, cards: cards.map(([figure, image]) => [figure, image, 'loading']) });
+  }
+  return duringLoad.map(make => make.method);
+}
+
 /** Another browser opens He and the session file: the page and its context. */
 async function openedElsewhere(browser, server, file) {
   const context = await browser.newContext();
@@ -220,6 +254,7 @@ async function openedElsewhere(browser, server, file) {
   const errors = observeProductErrors(page);
   await page.addInitScript(installWorkflowModel);
   await openSample(page, server, HE);
+  await page.evaluate(watchLoadOrder);
   const chooser = page.waitForEvent('filechooser');
   await clickLoadSession(page);
   await (await chooser).setFiles({ name: path.basename(file.path), mimeType: 'application/octet-stream', buffer: Buffer.from(file.bytes) });
@@ -245,7 +280,7 @@ test.describe('workflow 4: an agent clusters an atlas and shows it', () => {
       // 1–2. The person asks; the agent runs the chain on its own (where the page asks before heavy work, which
       // depends on the device's measured speed, the person lets it go on in this chat), then shows a view and a
       // diagnostic.
-      await turn(page, ASK);
+      await sayAllowing(page, ASK);
       const calls = await callsOfChat(page);
       expect(calls.filter(call => call.isError), 'no call was refused').toEqual([]);
       expect(calls.map(call => call.name)).toEqual([
@@ -268,9 +303,12 @@ test.describe('workflow 4: an agent clusters an atlas and shows it', () => {
       expect(paga.edges, 'PAGA joins clusters').toBeGreaterThan(0);
       expect(paga.labelings).toEqual([clusters]);
 
-      // One step a change, each the agent's of this turn.
+      // One step a change, each the agent's of this turn. Marker genes opened on the clusters just shown: grouping by them
+      // changes nothing and is no step, and the run says what it had opened with.
       const steps = (await stepFacts(page)).filter(step => Number(step.id.slice(1)) > before);
-      expect(steps.map(step => step.type)).toEqual(['compute.neighbors', 'compute.umap', 'compute.leiden', 'analysis.markers.set', 'analysis.run', 'compute.paga', 'setting.set']);
+      expect(steps.map(step => step.type)).toEqual(['compute.neighbors', 'compute.umap', 'compute.leiden', 'analysis.run', 'compute.paga', 'setting.set']);
+      const ran = steps.find(step => step.type === 'analysis.run').id;
+      expect(await page.evaluate(id => window._cellucidHistories.current().active.steps.get(id).params.opened.markers.groupBy, ran)).toBe(clusters);
       expect(steps.every(step => step.origin === 'agent' && step.agent === 'Claude' && step.turn === steps[0].turn), 'every step is the agent\'s, of the one turn').toBe(true);
       const step = await headStep(page);
 
@@ -299,12 +337,17 @@ test.describe('workflow 4: an agent clusters an atlas and shows it', () => {
 
       // 4. A reload: the chat reopens from its kept transcript, which holds the recipes and no picture; each card draws
       // again from its recipe (a diagnostic whose result's values are not here says so, and Make draws it).
-      await page.evaluate(() => window._cellucidHistories.flush());
+      await whenHistoryKept(page);
       await page.goto(page.url(), { waitUntil: 'domcontentloaded' });
       await dismissWelcome(page);
+      await waitForHistory(page);
+      await page.evaluate(watchLoadOrder);
       await continueWhereLeftOff(page);
       await expect(page.locator('#agent-chat-panel')).toBeVisible();
       await expect(viewCard).toBeVisible();
+      // The conversation is back, with no picture, before the page makes again any result the state shown needs
+      // that this browser did not keep (one that keeps nothing between pages makes them all).
+      await loadShownFirst(page, `${browserName} continued`, { cards: [[viewId, 'none'], [plotId, 'none']], made: [] });
       const kept = await page.evaluate(() => {
         const history = window._cellucidHistories.current();
         const [[, transcript]] = history.chatsOf(history.active.id);
@@ -368,6 +411,11 @@ test.describe('workflow 4: an agent clusters an atlas and shows it', () => {
         await expect(card).toHaveAttribute('data-image', 'shown');
         await expect.poll(() => pictureDrawn(card)).toBe(true);
       }
+      // PAGA, which the graph drawn on the view asks for, may be made as the load ends or just after it.
+      const madeOnOpen = await loadShownFirst(onOpen.page, `${browserName} computed on open`, {
+        cards: [[viewId, 'shown'], [plotId, 'shown']], made: ['neighbors', 'umap', 'leiden', 'paga'],
+      });
+      expect(madeOnOpen, 'the load itself made the results its state needs').toEqual(expect.arrayContaining(['neighbors', 'umap', 'leiden']));
       await idle(onOpen.page);
       expect((await asPerson(onOpen.page, 'compute.list')).results.map(row => [row.method, row.state]), 'every result computed on open')
         .toEqual([['neighbors', 'ready'], ['umap', 'ready'], ['leiden', 'ready'], ['paga', 'ready']]);
@@ -405,8 +453,7 @@ test.describe('workflow 4: an agent clusters an atlas and shows it', () => {
 
       // 8. The steps alone, kept in this browser, replayed on Garcia: every step runs there.
       const plan = await asPerson(page, 'history.save', { content: 'steps', name: 'Workflow 4 on He' });
-      server.closeAllConnections();
-      await new Promise(resolve => server.close(resolve));
+      await stopServing(server);
       const garcia = await serveDatasets({ held: [SAMPLES.garcia] });
       try {
         await openSample(page, garcia, GARCIA);
@@ -429,14 +476,12 @@ test.describe('workflow 4: an agent clusters an atlas and shows it', () => {
         expect(pagaThere.groups, 'PAGA of Garcia\'s own clusters').toBe(leidenThere.clusters);
         expect(pagaThere.edges, 'PAGA joins Garcia\'s clusters').toBeGreaterThan(0);
       } finally {
-        garcia.closeAllConnections();
-        await new Promise(resolve => garcia.close(resolve));
+        await stopServing(garcia);
       }
       expect(errors).toEqual([]);
     } finally {
       if (server.listening) {
-        server.closeAllConnections();
-        await new Promise(resolve => server.close(resolve));
+        await stopServing(server);
       }
     }
   });

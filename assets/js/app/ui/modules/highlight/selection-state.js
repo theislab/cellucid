@@ -11,6 +11,7 @@
 
 import { CellSet, cellListsEqual } from '../../../../data/cell-set.js';
 import { registerResidentHolder, residencyBudgetBytes } from '../../../../data/memory-budget.js';
+import { ContractError } from '../../../../utils/errors.js';
 
 const HISTORY_KEYS = Object.freeze([
   'annotationHistory',
@@ -31,7 +32,7 @@ function historyEntryBytes(entry) {
   if (candidates === null) return 0;
   if (candidates instanceof CellSet) return candidates.words.byteLength;
   if (candidates instanceof Uint32Array) return candidates.byteLength;
-  throw new TypeError('Selection history candidates must be a CellSet, a cell list, or null.');
+  throw new ContractError('selection-candidates', 'Selection history candidates must be a CellSet, a cell list, or null.');
 }
 
 /**
@@ -52,7 +53,7 @@ export function pushHistoryStep(
   budgetBytes = residencyBudgetBytes('undoHistory')
 ) {
   if (!HISTORY_KEYS.includes(key) || !Array.isArray(selectionState[key])) {
-    throw new TypeError(`Unknown selection history '${String(key)}'.`);
+    throw new ContractError('selection-history-unknown', `Unknown selection history '${String(key)}'.`);
   }
   selectionState[key].push(entry);
   trimHistory(selectionState, budgetBytes, key);
@@ -156,7 +157,7 @@ function candidateCount(candidates, label) {
   if (candidates === null) return 0;
   if (candidates instanceof CellSet) return candidates.size;
   if (candidates instanceof Uint32Array) return candidates.length;
-  throw new TypeError(
+  throw new ContractError('selection-candidates',
     `Selection ${label} candidates must be a CellSet, a cell list, or null.`
   );
 }

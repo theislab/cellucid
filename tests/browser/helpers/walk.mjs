@@ -2,10 +2,11 @@
  * The walk: `lookAt` holds a state of a piece of the interface to the
  * interface's rule (the piece is on the screen, a one-line part is neither
  * cut off nor wrapped, a select shows its chosen option whole, an empty
- * field its placeholder whole, a row of
- * controls stands on one row, nothing runs out of the box it stands in; a
- * part placed on the viewport, such as the notifications a dialog holds, is
- * not in the box) and,
+ * field its placeholder whole, a row of controls stands on one row, no
+ * framed control touches the one above it, a heading and its (i) stand on one
+ * line, nothing runs out of the box it stands in; a part placed on the
+ * viewport, such as the notifications a dialog holds, is not in the box; a
+ * plot's titles, legends and tick labels end inside its figure) and,
  * with `CELLUCID_WALK_DIR` set, saves a picture of it with its surroundings
  * in the light and the dark theme
  * (`<engine>/<spec>-<line of the test>-<its title>/<step>-<name>-<width>-<theme>.png`, a folder for each test, so
@@ -137,12 +138,26 @@ export async function lookAt(page, testInfo, name, {
         for (let at = control; at !== null && at !== node; at = at.parentElement) if (getComputedStyle(at).position === 'fixed') return true;
         return false;
       };
+      const framed = [...node.querySelectorAll('select, input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"]), textarea, .btn:not(.btn-quiet), .segmented')]
+        .filter(control => shown(control) && !onViewport(control)).map(control => ({ control, rect: control.getBoundingClientRect() }));
+      for (const { control, rect } of framed) {
+        const under = framed.find(({ rect: other }) => Math.abs(other.top - rect.bottom) < 1.5 && Math.min(rect.right, other.right) - Math.max(rect.left, other.left) > 8);
+        if (under !== undefined) out.push(`touches the control under it: ${control.getAttribute('aria-label') ?? (control.id || control.textContent)} > ${under.control.getAttribute('aria-label') ?? (under.control.id || under.control.textContent)}`);
+      }
+      const middle = part => { const rect = part.getBoundingClientRect(); return (rect.top + rect.bottom) / 2; };
+      for (const row of node.querySelectorAll('.disclosure-header-row')) {
+        const [title, about, said] = ['.disclosure-title', ':scope > .info-btn', '.disclosure-desc'].map(part => row.querySelector(part));
+        if (title === null || about === null || !shown(title) || !shown(about) || (said !== null && said.textContent !== '')) continue;
+        if (Math.abs(middle(title) - middle(about)) > 1.5) out.push(`its (i) is not on its line: ${title.textContent}`);
+      }
       for (const control of node.querySelectorAll(inside)) {
         const rect = control.getBoundingClientRect();
         if (shown(control) && !onViewport(control) && (rect.right > around.right + 1 || rect.left < around.left - 1)) out.push(`outside ${boxSelector}: ${control.textContent || control.getAttribute('aria-label')}`);
       }
       return out;
     }, [oneLine, oneRow, controls, box]);
+    // A plot whose box changed is laid out for it in calls of its own, the titles of its axes last.
+    await expect.configure({ soft: true }).poll(() => item.evaluate(textCutByPlots), `${name}: what the edge of a plot cuts off (${width === null ? 'as it stands' : `a sidebar of ${width} pixels`})`).toEqual([]);
     found.push(...faults.map(fault => `${fault} (${width === null ? 'as it stands' : `a sidebar of ${width} pixels`})`));
     if (WALK_DIR === null) continue;
     const dir = path.join(WALK_DIR, testInfo.project.name, testFolder(testInfo));
@@ -175,6 +190,8 @@ export async function lookAt(page, testInfo, name, {
     else document.documentElement.style.setProperty('--sidebar-user-width', was.width);
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   }, before);
+  // What the test presses next stands where it will stay.
+  await plotsFollowTheirBoxes(page, subject);
   if (WALK_DIR !== null) await setTheme(page, before.theme);
   await whenRecorded(page);
   expect(found, name).toEqual([]);
@@ -182,26 +199,50 @@ export async function lookAt(page, testInfo, name, {
 
 /**
  * A test's folder of pictures: its spec file, its line (so a file's tests sort as they were taken) and its title
- * in words a file name holds.
+ * in words a file name holds, as much of it as leaves the name under the 255 bytes a file system takes.
  *
  * @param {import('@playwright/test').TestInfo} testInfo
  */
 function testFolder(testInfo) {
   const spec = path.basename(testInfo.file).replace(/\.spec\.mjs$/, '');
   const title = testInfo.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-  return `${spec}-${String(testInfo.line).padStart(3, '0')}-${title}`;
+  return `${spec}-${String(testInfo.line).padStart(3, '0')}-${title}`.slice(0, 255);
 }
 
 /**
- * Every plot in `subject` that takes its box's size laid out again at its box's width after the sidebar's changed:
+ * Every plot in `subject` that takes its box's size laid out again at its box's size after the sidebar's changed:
  * such a plot follows its box through a resize observer, a frame and Plotly's own relayout
- * (`shared/plotly-render-slot.js`), after the frames a width change is waited for. A plot drawn at a width of its
- * own (its layout names one), or not shown, is as it is.
+ * (`shared/plotly-render-slot.js`), after the frames a width change is waited for, and a box as high as its rows
+ * need at its width follows that in a frame of its own (`ui/components/plot-room.js`). A plot that places its labels
+ * by its size is laid out once more after Plotly's relayout (`plots/size-fit.js`): until then it is as wide as its box
+ * but stands as laid out for the earlier one, and the slot holds it at a size in pixels. A plot drawn at a size of its
+ * own (its layout names one) is as wide as that; one not shown is as it is. Plotly lays a plot out anew where its
+ * box differs by more than a pixel, so one pixel apart is settled.
  */
 async function plotsFollowTheirBoxes(page, subject) {
   await page.waitForFunction(selector => [...document.querySelectorAll(`${selector} .js-plotly-plot`)].every(plot => (
-    plot._fullLayout === undefined || plot.getClientRects().length === 0 || plot.layout?.width !== undefined || Math.abs(plot._fullLayout.width - plot.clientWidth) < 1
+    plot._fullLayout === undefined || plot.getClientRects().length === 0
+      || (!plot.style.width.endsWith('px')
+        && (plot.layout?.width !== undefined || Math.abs(plot._fullLayout.width - plot.clientWidth) <= 1)
+        && (plot.layout?.height !== undefined || Math.abs(plot._fullLayout.height - plot.clientHeight) <= 1))
   )), subject);
+}
+
+/** The text of the plots in `node` (titles, legends, notes, tick labels) that runs past its plot, whose edge cuts it off. */
+async function textCutByPlots(node) {
+  const { around, glyphCells } = await import('/tests/browser/helpers/drawn-text.mjs');
+  const cut = [];
+  for (const plot of node.querySelectorAll('.js-plotly-plot')) {
+    if (plot.getClientRects().length === 0) continue;
+    const edge = plot.getBoundingClientRect();
+    for (const text of plot.querySelectorAll('.infolayer text, .xtick text, .ytick text')) {
+      const glyphs = glyphCells(text);
+      if (glyphs.length === 0) continue;
+      const drawn = around(glyphs);
+      if (drawn.left < edge.left - 1 || drawn.right > edge.right + 1 || drawn.top < edge.top - 1 || drawn.bottom > edge.bottom + 1) cut.push(text.textContent);
+    }
+  }
+  return cut;
 }
 
 /**
@@ -216,6 +257,19 @@ async function setTheme(page, theme) {
     else document.documentElement.setAttribute('data-theme', value);
     window.dispatchEvent(new CustomEvent('cellucid:theme-change', { detail: { theme: value } }));
   }, theme);
-  // The plots follow the change in their own tasks (`plot-theme.js` `applyThemeToAllPlots`).
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  // The plots in sight are drawn again one after another, each shown once it is whole (`shared/plotly-render-slot.js`).
+  await page.waitForFunction(async () => {
+    const plots = [...document.querySelectorAll('.js-plotly-plot')];
+    if (plots.length === 0) return true;
+    const inSight = await new Promise(resolve => {
+      const sight = new IntersectionObserver(entries => {
+        sight.disconnect();
+        resolve(entries.filter(({ isIntersecting }) => isIntersecting).map(({ target }) => target));
+      });
+      for (const plot of plots) sight.observe(plot);
+    });
+    const ground = getComputedStyle(document.documentElement).getPropertyValue('--color-surface-elevated').trim();
+    return inSight.every(plot => plot.layout?.paper_bgcolor === ground);
+  });
 }

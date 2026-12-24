@@ -39,6 +39,7 @@ import { ABSTRACTION_PARTS, abstractionProblem, isAbstraction, pagaAligned, paga
 import { listAbstractions } from '../assets/js/data/anndata/reader/compute-reads.js';
 import { canonicalJson } from '../assets/js/data/anndata/transcode/kept-format.js';
 import { sha256Hex } from '../assets/js/utils/sha256.js';
+import { resultCode } from '../assets/js/data/kept/result-code.js';
 import {
   array, categorical, dataFrame, dense, mapping, minimalAnnData, openReader, sparse, strings,
 } from './helpers/anndata-store.mjs';
@@ -114,7 +115,7 @@ test('a stored PAGA is what scipy reads of what scanpy wrote: the upper triangle
   // The sizes a computed result names under its own key, else scanpy's; one that is not one count a group is none.
   const call = await openFixture(t, 'scanpy.h5ad');
   assert.equal((await call('readPaga', 'paga', { sizes: 'absent_sizes' })).sizes, null);
-  await assert.rejects(call('readPaga', 'paga/connectivities'), /without "\/"/);
+  await assert.rejects(call('readPaga', 'paga/connectivities'), { code: 'uns-element-name' });
 });
 
 test('a record whose column changed since, or whose connectivities are not symmetric, is read with why it is not drawn', async t => {
@@ -301,7 +302,7 @@ test('a modality\'s graph of groups is listed and read under its modality, by it
   assert.deepEqual(listed(read.connectivities), { a: [0, 1], b: [1, 2], w: [0.5, 0.25] });
   assert.equal(read.problem, null);
   assert.equal(await call('readPaga', 'paga'), null, 'the dataset\'s own uns holds none');
-  await assert.rejects(call('readPaga', 'paga', { modality: 'absent' }), /no modality 'absent'/);
+  await assert.rejects(call('readPaga', 'paga', { modality: 'absent' }), { code: 'modality-unknown' });
 });
 
 // ---------------------------------------------------------------------------
@@ -320,11 +321,11 @@ function storage(t) {
 async function computeWith(call, elements, { scope = { digest: null }, n = CELLS } = {}) {
   const recipe = { method: 'paga', params: {}, inputs: [], scope: { cells: scope.digest, n }, seed: 0, keys: {} };
   const id = await idOf(recipe);
-  const claim = await call('computedClaim', id);
+  const claim = await call('computedClaim', id, resultCode('paga'));
   const stored = [];
   for (const element of elements) stored.push(await call('computedPut', claim.write, structuredClone(element)));
   await call('computedFinish', claim.write, { recipe, method: 'paga' });
-  return { id, scope, elements: stored.map(({ slot, key, modality, about }) => ({ slot, key, modality, about })) };
+  return { id, code: resultCode('paga'), scope, elements: stored.map(({ slot, key, modality, about }) => ({ slot, key, modality, about })) };
 }
 
 test('a computed graph of groups is listed and read as its stored twin is, and one whose values are not here is listed from its record, not made', async t => {
@@ -396,6 +397,7 @@ test('a stored element fits a structure by what it is: its form, its encoding, t
     neighbors: mapping({ connectivities_key: text('connectivities') }),
     iroot: array([3n], { dtype: '<i8', shape: [], attrs: { 'encoding-type': 'numeric-scalar', 'encoding-version': '0.2.0' } }),
     palantir_waypoints: strings(['cell-1', 'cell-4']),
+    liana_res: dataFrame({ _index: strings(['0']), source: strings(['x']), magnitude_rank: array(Float64Array.of(0.1)) }),
   }, { score: array(Float32Array.from({ length: CELLS }, (_, i) => i), { dtype: '<f4' }), kind: categorical(Int8Array.from({ length: CELLS }, (_, i) => i % 3), ['x', 'y', 'z']) });
   tree.children.obsm = mapping({
     X_diffmap: rows(3),
@@ -427,5 +429,7 @@ test('a stored element fits a structure by what it is: its form, its encoding, t
   assert.match((await fits('uns', 'diffmap_evals', 'uns.cell')).why, /no row of a cell/);
   assert.deepEqual(await fits('uns', 'palantir_waypoints', 'uns.cells'), yes);
   assert.match((await fits('uns', 'diffmap_evals', 'uns.cells')).why, /names no cells/);
+  assert.deepEqual(await fits('uns', 'liana_res', 'uns.table'), yes);
+  assert.match((await fits('uns', 'neighbors', 'uns.table')).why, /no table/);
   assert.match((await fits('obsm', 'X_absent', 'obsm.components')).why, /obsm\/X_absent is not stored/);
 });

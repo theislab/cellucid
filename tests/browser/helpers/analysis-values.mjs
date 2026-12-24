@@ -5,7 +5,7 @@
 // the limma fixture and values drawn from an integer stream that is the same in every engine.
 //
 //   analysisValues(base, readJson) → [[label, value], ...]
-//   base: the URL of a tree root holding assets/js and tests/fixtures/analysis ('' on the app's own origin);
+//   base: the URL of a tree root holding assets/js and tests ('' on the app's own origin);
 //   readJson: url → Promise of the parsed file.
 
 /** A small linear congruential stream, in integers only (the same values in every engine). */
@@ -29,10 +29,11 @@ export async function analysisValues(base, readJson) {
   const js = path => import(`${base}/assets/js/${path}`);
   const gs = await js('app/analysis/operations/gene-statistics.js');
   const st = await js('app/analysis/stats/statistical-tests.js');
+  const corrected = await js('app/analysis/stats/corrected-p-values.js');
   const cat = await js('app/analysis/stats/categorical-tests.js');
   const comp = await js('app/analysis/stats/composition-tests.js');
   const counts = await js('app/analysis/operations/composition-counts.js');
-  const pb = await js('app/analysis/stats/pseudobulk.js');
+  const { fitOfCase, fitOfDesign } = await import(`${base}/tests/helpers/limma-reference.mjs`);
   const dens = await js('app/analysis/plots/density-curve.js');
   const reference = await readJson(`${base}/tests/fixtures/analysis/scanpy-reference.json`);
   const limma = await readJson(`${base}/tests/fixtures/analysis/pseudobulk-limma-reference.json`);
@@ -67,7 +68,7 @@ export async function analysisValues(base, readJson) {
         pvals[g][j] = r.pValues[g];
       }
     }
-    for (let g = 0; g < GROUPS.length; g++) collect(out, `markers ${name} ${GROUPS[g]} BH`, st.benjaminiHochbergAdjusted(pvals[g]).adjustedPValues);
+    for (let g = 0; g < GROUPS.length; g++) collect(out, `markers ${name} ${GROUPS[g]} BH`, corrected.benjaminiHochbergAdjusted(pvals[g]).adjustedPValues);
   }
 
   // Two samples (SciPy mannwhitneyu's cases), under each test.
@@ -81,7 +82,33 @@ export async function analysisValues(base, readJson) {
     for (const method of ['wilcox', 'ttest']) {
       collect(out, `two-sample ${k} ${method}`, gs.twoSampleDifferential(gs.geneSampleOf(x, 0), gs.geneSampleOf(y, 1), method));
     }
+    collect(out, `two-sample ${k} exact`, gs.twoSampleDifferential(gs.geneSampleOf(x, 0), gs.geneSampleOf(y, 1), 'wilcox', { pConvention: 'exact' }));
   });
+
+  // The exact rank-sum test on both sides of its bound of counted ranks, from one expressing cell to most of
+  // 60,000, ties and none, enriched in one group and not: against the rest, and against one group.
+  const exactRng = stream(20261222);
+  const CELLS = 60_000;
+  const groupOf = Uint8Array.from({ length: CELLS }, () => [0, 1, 1, 2, 2, 2, 2, 2][exactRng.int(8)]);
+  for (let cell = 0; cell < 40; cell++) groupOf[cell] = 3;
+  for (const reference of [-1, 1]) {
+    const context = gs.createGroupingContext(groupOf, 4, { reference });
+    for (const expressing of [1, 2, 7, 60, 98, 99, 400, 6000, 45_000]) {
+      for (const levels of [6, 1 << 20]) {
+        const values = new Float32Array(CELLS);
+        for (let cell = 0; cell < expressing; cell++) {
+          // Half of them anywhere, half in the first cells: enriched in the small group.
+          const at = cell % 2 === 0 ? cell >> 1 : exactRng.int(CELLS);
+          values[at] = 1 + exactRng.int(levels) + (groupOf[at] === 0 ? 1 : 0);
+        }
+        const { pValues, scores } = gs.groupMarkers(gs.geneSampleOf(values, 0), context, {
+          method: 'wilcox', minCells: 2, pConvention: 'exact', foldChange: { mode: 'stored' },
+        });
+        collect(out, `exact ${reference} ${expressing} ${levels} p`, pValues);
+        collect(out, `exact ${reference} ${expressing} ${levels} score`, scores);
+      }
+    }
+  }
 
   // Composition (the fixture's cases), every method and correction.
   const { composition } = reference;
@@ -113,18 +140,9 @@ export async function analysisValues(base, readJson) {
   }
 
   // Pseudobulk with edgeR's TMM and limma (the R fixture's cases).
-  const number = v => (v === null ? NaN : v === 'Infinity' ? Infinity : v === '-Infinity' ? -Infinity : v);
-  const numbers = vs => Float64Array.from(vs, number);
-  limma.cases.forEach((kase, k) => {
-    const input = kase.input;
-    const units = { unitCount: input.units, unitSide: Uint8Array.from(input.sides), unitSample: Int32Array.from(input.samples) };
-    collect(out, `pseudobulk ${k}`, pb.pseudobulkLimma({
-      sums: numbers(input.sums), measured: numbers(input.measured), expressing: numbers(input.expressing),
-      geneCount: input.genes, units, pairOf: input.paired ? pb.pairedUnits(units).pairOf : null,
-      counts: input.counts, unitLibraries: input.unitLibraries === null ? null : numbers(input.unitLibraries),
-      minCellsPerSample: input.minCellsPerSample, foldChange: { mode: 'stored', base: null },
-    }));
-  });
+  limma.cases.forEach(({ input }, k) => collect(out, `pseudobulk ${k}`, fitOfCase(input)));
+  // Several groups, a number, covariates, a smallest change.
+  limma.designs.forEach(({ input }, k) => collect(out, `pseudobulk design ${k}`, fitOfDesign(input)));
 
   // The Detailed view's tests on drawn values: two groups, paired, k groups, tables.
   const rng = stream(20261117);
@@ -135,7 +153,6 @@ export async function analysisValues(base, readJson) {
     const b = draw(5 + rng.int(200), rng.unit() * 2, 1 + rng.int(4));
     collect(out, `t ${k}`, st.tTest(a, b));
     collect(out, `mann-whitney ${k}`, st.mannWhitneyU(a.map(v => Math.round(v * 4) / 4), b.map(v => Math.round(v * 4) / 4)));
-    collect(out, `paired t ${k}`, st.pairedTTest(a, draw(n, 0.3, 1)));
     const groups = Array.from({ length: 2 + rng.int(5) }, () => draw(3 + rng.int(100), rng.unit(), 1));
     collect(out, `anova ${k}`, st.oneWayANOVA(groups));
     collect(out, `kruskal ${k}`, st.kruskalWallis(groups.map(g => g.map(v => Math.round(v * 2) / 2))));

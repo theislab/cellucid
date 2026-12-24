@@ -3,13 +3,36 @@
  *
  * This registry is intentionally a *thin index layer*:
  * - Avoids repeated linear scans across thousands of fields/genes
- * - Uses `_originalKey` when present to make lookups stable across renames
+ * - Finds a field of the dataset by the name the dataset gave it, so a rename
+ *   changes nothing (`field-identity.js`; a field of the person's own is
+ *   found by its id, never by a name)
  * - Provides convenience filters (visible, deleted, categorical/continuous)
  *
  * Note: the registry is bound to a DataState instance (see bind()).
  */
 
 import { FieldSource } from './field-constants.js';
+import { datasetKeyOf, isDatasetField } from './field-identity.js';
+
+/**
+ * The fields `keep` keeps, each with its place among them all: one pass, and an entry only for a field kept,
+ * for a dataset's genes are tens of thousands and nearly none of them deleted.
+ */
+function entriesOf(fields, keep) {
+  const entries = [];
+  fields.forEach((field, index) => {
+    if (field && keep(field)) entries.push({ field, index });
+  });
+  return entries;
+}
+
+/** Give `index` the place of each of the dataset's `fields`, by the dataset's name of it. */
+function indexDatasetFields(index, fields) {
+  index.clear();
+  (fields || []).forEach((field, at) => {
+    if (field && isDatasetField(field)) index.set(datasetKeyOf(field), at);
+  });
+}
 
 class FieldRegistry {
   constructor() {
@@ -38,44 +61,30 @@ class FieldRegistry {
   _rebuild() {
     if (!this._dirty || !this._state) return;
 
-    this._obsIndex.clear();
-    this._varIndex.clear();
-
-    const obsFields = this._state.obsData?.fields || [];
-    obsFields.forEach((field, idx) => {
-      if (!field) return;
-      const originalKey = field._originalKey || field.key;
-      if (originalKey) this._obsIndex.set(String(originalKey), idx);
-    });
-
-    const varFields = this._state.varData?.fields || [];
-    varFields.forEach((field, idx) => {
-      if (!field) return;
-      const originalKey = field._originalKey || field.key;
-      if (originalKey) this._varIndex.set(String(originalKey), idx);
-    });
-
+    indexDatasetFields(this._obsIndex, this._state.obsData?.fields);
+    indexDatasetFields(this._varIndex, this._state.varData?.fields);
     this._dirty = false;
   }
 
+  /**
+   * Where the dataset's field `originalKey` is in its source's list, or -1.
+   * @param {string} source
+   * @param {string} originalKey - As the dataset named it
+   */
   getIndexByKey(source, originalKey) {
     this._rebuild();
     const map = source === FieldSource.VAR ? this._varIndex : this._obsIndex;
-    return map.get(String(originalKey)) ?? -1;
+    return map.get(originalKey) ?? -1;
   }
 
   getVisibleFields(source) {
     const fields = source === FieldSource.VAR ? this._state?.varData?.fields : this._state?.obsData?.fields;
-    return (fields || [])
-      .map((field, index) => ({ field, index }))
-      .filter(({ field }) => field && field._isDeleted !== true);
+    return entriesOf(fields || [], field => field._isDeleted !== true);
   }
 
   getDeletedFields(source) {
     const fields = source === FieldSource.VAR ? this._state?.varData?.fields : this._state?.obsData?.fields;
-    const result = (fields || [])
-      .map((field, index) => ({ field, index }))
-      .filter(({ field }) => field && field._isDeleted === true && field._isPurged !== true);
+    const result = entriesOf(fields || [], field => field._isDeleted === true && field._isPurged !== true);
 
     // Also check user-defined registry for deleted templates not yet in fields array
     const userDefinedRegistry = this._state?._userDefinedFields;

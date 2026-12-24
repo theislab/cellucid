@@ -21,18 +21,27 @@
  *   its read before it draws (`cellPictureRefusal`, told the switch by
  *   `meta.summariesOnly`), and its image is never sent under the switch.
  * - `summaries` (`SUMMARY_READS`, an analysis's settings, every move or edit
- *   of the history, `OUTSIDE_RESULTS`, a change that declares no result, a
- *   computation, `COMPUTE_RESULTS`: its step answers the numbers its method
- *   says of the whole result, counts and qualities, never a cell's value):
+ *   of the history, `OUTSIDE_RESULTS`, a change that says what its answer
+ *   holds, a computation, `COMPUTE_RESULTS`: its step answers the numbers its
+ *   method says of the whole result, counts and qualities, never a cell's value):
  *   names, counts, settings, statistics of groups. Sent, without its
  *   single-cell statistics (`SINGLE_CELL_STATISTICS`: a minimum, a maximum
  *   and a median are each one cell's own value, and a median absolute
  *   deviation and the bounds placed from a median are functions of a few
  *   cells' values; means, counts, sums and shares stay).
+ * - A change says itself what each member of its answer holds (its
+ *   definition's `outcome`, `actions/catalog.js`): what it declares is sent,
+ *   a member that is one cell's own value withheld, and a member it does not
+ *   declare left out (`outcomeAsSent`).
  * - Anything else (a read nobody classified, an act outside the state nobody
- *   classified, a change that declares a result) is refused while the switch
- *   is on, so an action added later is guarded before anyone classifies it;
- *   `tests/agent-data-guard.test.mjs` fails until it is.
+ *   classified, a change that does not say what it answers) is refused while
+ *   the switch is on, so an action added later is guarded before anyone
+ *   classifies it; `tests/agent-data-guard.test.mjs` fails until it is.
+ *
+ * **A refusal is an answer too.** Its sentence is made for its reader: one
+ * that says a cell's value carries the sentence without it (`ActionRefused`
+ * `withheld`), which is what an agent reads while the switch is on
+ * (`mcp-content.js` `errorSentenceOf`).
  *
  * **A file the person receives is not sent to the provider.** An export
  * (`figure.export`, `cells.export`, `field.export`, `analysis.export`, `history.report`,
@@ -40,6 +49,8 @@
  * browser; what the agent is told is its name, its size and counts
  * (`OUTSIDE_RESULTS`), so it runs with the switch on (the switch keeps
  * cell-level values out of tool results, not files the person receives).
+ * An agent on that computer can open files itself, so the answer that names
+ * one says that it holds what the switch withholds (`fileWrittenNote`).
  * The report given as text holds what `history.get` holds, never a picture.
  *
  * **Groups an agent shaped** by naming cells (`../data-scope.js`
@@ -48,8 +59,8 @@
  * computed on such a page or grouped by such a field, a computation on such
  * a page or on categories of such a field, a computed result's numbers,
  * tables and pictures where it was computed on or grouped by such groups or
- * is tabled by such a field (its `of`, `compute/methods/index.js`
- * `resultGroups`), and a labeling computed of such groups. Groups of the
+ * is tabled by such a field (its `of`, `compute/candidates.js`
+ * `groupsNamedNow`), and a labeling computed of such groups. Groups of the
  * dataset's categories and groups the person made stay summarizable.
  *
  * What it does not do: a summary of a very small group the person or the
@@ -65,7 +76,9 @@ import { ANALYSIS_MODES } from '../../analysis/options/analysis-modes.js';
 import { METHODS, resultMethodOf } from '../../compute/methods/index.js';
 import { TARGET_SUM, cellsNamedBy, groupingFields, medianTargetSum } from '../../compute/methods/define-method.js';
 import { DIAGNOSTIC_BUILDERS } from '../../compute/diagnostics.js';
-import { isSteplessEffect, sentenceOf } from '../../actions/catalog.js';
+import { sentenceOf } from '../../actions/catalog.js';
+import { CELL_VALUE_REFUSALS } from '../../actions/refusal-codes.js';
+import { withoutMarked } from '../../actions/schema.js';
 import { SUMMARIES_ONLY_LABEL, SUMMARIES_ONLY_PLACE } from '../data-scope.js';
 import { setOwnDataProperty } from '../../../utils/exact-record.js';
 
@@ -80,19 +93,21 @@ export const SUMMARY_READS = Object.freeze(new Set([
   'dataset.summary', 'fields.list', 'field.categories', 'genes.search', 'field.summary', 'views.state',
   // Where groups sit (means and spreads) and the cameras framing them; the camera path's keyframes.
   'camera.framing', 'camera-path.get',
-  'settings.list', 'figure-export.get', 'layout.get', 'datasets.list', 'dataset.open', 'history.saved.open',
+  'settings.list', 'figure-export.get', 'figure.page.get', 'layout.get', 'datasets.list', 'dataset.open', 'session.open', 'history.saved.open',
   'analysis.list', 'analysis.result',
   // A picture of a plot whose marks are groups (`PICTURES_BY_MARKS`; one of cells is refused by the read itself).
   'analysis.picture',
   // An analysis's settings (`analysis.<name>.get`, one per analysis with options).
   ...ANALYSIS_MODES.filter(mode => mode.options !== null).map(mode => `analysis.${mode.name}.get`),
   'history.get', 'history.summary', 'history.step', 'history.diff', 'history.stale', 'history.search',
-  'history.methods', 'history.pseudocode', 'history.saved.list',
+  'history.methods', 'history.pseudocode', 'history.script', 'history.saved.list',
   'stored.list', 'annotation.suggestions',
   // Where each category's arrows lead: means and shares over its cells.
   'vector-field.summary',
   // What was computed (methods, keys, cell counts, cluster sizes, qualities), a method's options, and what a computation would cost.
-  'compute.list', 'compute.result', 'compute.options', 'compute.price',
+  'compute.list', 'compute.result', 'compute.interactions', 'compute.options', 'compute.price',
+  // The library's entries and the person's own files, by name, size and count.
+  'library.list',
 ]));
 
 /**
@@ -115,7 +130,7 @@ const COMPUTE_RESULTS = Object.freeze(new Set([...METHODS.map(method => method.a
 export const OUTSIDE_RESULTS = Object.freeze(new Set([
   'history.share', 'history.save', 'history.saved.delete', 'history.report', 'history.anndata.save',
   'my-datasets.forget', 'dataset.share-link', 'stored.remove',
-  'figure.export', 'cells.export', 'field.export', 'analysis.export', 'annotation.publish', 'compute.make',
+  'figure.export', 'figure.page.export', 'cells.export', 'field.export', 'analysis.export', 'analysis.redraw', 'annotation.publish', 'compute.make',
 ]));
 
 /**
@@ -147,11 +162,6 @@ export function cellPictureRefusal(definition, instead) {
   return refusalSentence(definition, `its plot draws a mark for each cell, so its picture would send values of single cells (${instead} gives the plot's numbers by group)`);
 }
 
-/** Whether an action answers with its result rather than a step (a read, a move of the history, a dataset opened, an act outside the state). */
-function answersWithResult(definition) {
-  return isSteplessEffect(definition.effect);
-}
-
 /**
  * What an action's result holds of the data: `cells`, `summaries`, or null
  * when it is not known (a read nobody classified yet).
@@ -164,9 +174,8 @@ export function resultDataOf(definition) {
   // A move or an edit of the history answers with ids, labels and notes;
   // a stop of work under way (`control`), with whether it stopped.
   if (definition.effect === 'history' || definition.effect === 'control') return 'summaries';
-  // A change answers with its step and a short note of what changed; one that declares a result returns data, and is classified first.
-  if (!answersWithResult(definition)) return definition.result === null || definition.result === undefined ? 'summaries' : null;
-  return null;
+  // A change answers with its step and what it did, sent as far as it says what that holds (`outcomeAsSent`).
+  return definition.outcome === null || definition.outcome === undefined ? null : 'summaries';
 }
 
 /**
@@ -233,7 +242,8 @@ function cellValueKeys(methods) {
 const COMPUTED_TARGET = Object.freeze({ at: Object.freeze(['resolved', TARGET_SUM]), when: medianTargetSum });
 
 /**
- * The single-cell statistics each summary read's result holds: object keys
+ * The single-cell statistics each summary read's and each computation's
+ * result holds (another change says its own, `outcomeAsSent`): object keys
  * (`keys`, anywhere in the result), values at a path (`paths`, each `{at,
  * when?(value, holder)}`: a number, or words that say one, left out where
  * `when` holds of it and the record holding it, or always),
@@ -251,6 +261,7 @@ const COMPUTED_TARGET = Object.freeze({ at: Object.freeze(['resolved', TARGET_SU
 export const SINGLE_CELL_STATISTICS = Object.freeze({
   'field.summary': Object.freeze({ keys: Object.freeze(['min', 'max', 'median']) }),
   'analysis.result': Object.freeze({ columns: SINGLE_CELL_COLUMN }),
+  'compute.interactions': Object.freeze({ columns: SINGLE_CELL_COLUMN }),
   // The Expression values target as the dataset's summary reports it: a median's total and the words that say it,
   // never its rule or its cells.
   'dataset.summary': Object.freeze({
@@ -258,11 +269,6 @@ export const SINGLE_CELL_STATISTICS = Object.freeze({
       Object.freeze({ at: Object.freeze(['genes', 'values', 'target', 'sum']), when: (sum, target) => target?.rule === 'median' }),
       Object.freeze({ at: Object.freeze(['genes', 'values', 'shown']), when: (shown, values) => values?.target?.rule === 'median' }),
     ]),
-  }),
-  // The median a step of Expression values froze (its outcome names the sum of a median only), and its words.
-  'expression.transform.set': Object.freeze({
-    keys: Object.freeze(['target_sum']),
-    paths: Object.freeze([Object.freeze({ at: Object.freeze(['shown']), when: (shown, outcome) => outcome?.target === 'median' })]),
   }),
   // A computation's summary numbers declared one cell's value (QC metrics' median total), in its step's outcome, and
   // the median target its values were normalized to.
@@ -291,13 +297,14 @@ export const SINGLE_CELL_STATISTICS = Object.freeze({
  * null a number or whole words in a result, never a number inside a
  * sentence:
  *
- * - `compute.list` and `compute.result`: a result's recipe and the lines of
- *   its reference without a median target's sum, and the steps its stale
- *   reasons quote as the guard lets them out (`stepAsSent`);
+ * - `compute.list`, `compute.result` and `compute.interactions`: a result's
+ *   recipe and the lines of its reference without a median target's sum, and
+ *   the steps its stale reasons quote as the guard lets them out
+ *   (`stepAsSent`);
  * - `field.summary` and the analyses' reads (a result, the list, an
  *   analysis's settings with what its result was computed on and why it is
  *   stale): the expression values the genes are read in, a median target
- *   said without its sum (`data/expression-transform.js` `describeValues`,
+ *   said without its sum (`data/expression-words.js` `describeValues`,
  *   the provenance's words);
  * - `analysis.picture`: a picture whose marks are single cells is refused
  *   before it is drawn (`cellPictureRefusal`);
@@ -310,11 +317,11 @@ export const SINGLE_CELL_STATISTICS = Object.freeze({
  * reader, and is not sent.
  */
 export const SAID_FOR_THE_READER = Object.freeze(new Set([
-  'compute.list', 'compute.result',
+  'compute.list', 'compute.result', 'compute.interactions',
   // A picture refuses a plot of single cells before it draws.
   'analysis.picture',
   'field.summary', 'analysis.list', 'analysis.result', ...ANALYSIS_MODES.filter(mode => mode.options !== null).map(mode => `analysis.${mode.name}.get`),
-  'history.get', 'history.step', 'history.stale', 'history.search', 'history.diff', 'history.methods', 'history.report',
+  'history.get', 'history.step', 'history.stale', 'history.search', 'history.diff', 'history.methods', 'history.pseudocode', 'history.script', 'history.report',
   'history.verify', 'history.branch.without', 'history.branch.apply', 'history.replay', 'history.journal.undo',
 ]));
 
@@ -388,32 +395,75 @@ export function withoutSingleCellStatistics(type, json) {
 }
 
 /**
+ * What an action answered as an agent under names and summaries only is sent
+ * it: a change that says what each member of its answer holds (its
+ * definition's `outcome`) without the members that are one cell's own value
+ * (null) and without any it does not declare; any other answer without its
+ * single-cell statistics (`withoutSingleCellStatistics`). Returns the answer
+ * and the names left out (none: the same object).
+ *
+ * @param {{type: string, outcome?: Record<string, string|((value: unknown, outcome: object) => boolean)>|null}} definition
+ * @param {unknown} json
+ * @returns {{json: unknown, leftOut: string[]}}
+ */
+export function outcomeAsSent(definition, json) {
+  const kinds = definition.outcome ?? null;
+  if (kinds === null) return withoutSingleCellStatistics(definition.type, json);
+  if (json === null || typeof json !== 'object') return { json, leftOut: [] };
+  const sent = {};
+  const leftOut = [];
+  for (const [key, value] of Object.entries(json)) {
+    const declared = Object.hasOwn(kinds, key);
+    const kind = declared ? kinds[key] : null;
+    const withheld = !declared || kind === 'cell' || (typeof kind === 'function' && kind(value, json));
+    if (withheld && value !== null && value !== undefined) leftOut.push(key);
+    if (declared) setOwnDataProperty(sent, key, withheld ? null : value);
+  }
+  return leftOut.length === 0 ? { json, leftOut } : { json: sent, leftOut };
+}
+
+/**
  * A step as an agent under names and summaries only is sent it: its outcome
- * without the numbers the guard withholds (`withoutSingleCellStatistics`),
- * its label said again from that outcome, and its sentence too, with what
- * the history added to it (the views it changed, the action it was made
+ * without what the guard withholds (`outcomeAsSent`), its parameters without
+ * what a person's table says of categories (`x-table`: a donor's age is the
+ * value of every cell of that donor) and without one of the name of a member
+ * withheld (a range's bound a slider left at the field's own end), its label
+ * and its pseudocode line said again from those, and its sentence too, with
+ * what the history added to it (the views it changed, the action it was made
  * for) kept. A step's label and sentence are said from its parameters and
  * outcome alone (`describe`, `sentence`), so each is the same words but for
- * what is withheld. The step itself when its outcome holds none. The tool
+ * what is withheld. The step itself when it holds none of it. The tool
  * call sends a change's step so, and the history says every step so to such
- * a reader (`history/describe.js` `trackerAsSent`), and makes every name it
+ * a reader (`history/describe.js` `historyAsSent`), and makes every name it
  * takes from a label from this one, since a name is said to every reader as
  * it was made.
  *
- * @template {{label: string, sentence?: string|null, params: object|null, outcome: object|null}} Step
- * @param {{type: string, describe: (params: object, outcome: object|null) => string,
- *   sentence: ((params: object, outcome: object|null) => string)|null}} definition
+ * @template {{label: string, sentence?: string|null, code?: string|null, params: object|null, outcome: object|null}} Step
+ * @param {{type: string, outcome?: object|null, describe: (params: object, outcome: object|null) => string,
+ *   sentence: ((params: object, outcome: object|null) => string)|null, code?: (params: object, outcome?: object|null) => string, params?: object}} definition
  * @param {Step} step - The step as the history records it
  * @returns {Step}
  */
 export function stepAsSent(definition, step) {
+  const params = withoutMarked(step.params, definition.params, schema => schema['x-table'] === true);
+  return withoutOutcomeStatistics(definition, params === step.params ? step : { ...step, params });
+}
+
+/** `stepAsSent`'s outcome, label and sentence. */
+function withoutOutcomeStatistics(definition, step) {
   if (step.outcome === null || step.outcome === undefined) return step;
-  const { json: withheld, leftOut } = withoutSingleCellStatistics(definition.type, step.outcome);
+  const { json: withheld, leftOut } = outcomeAsSent(definition, step.outcome);
   if (leftOut.length === 0) return step;
-  const params = step.params ?? {};
+  const asked = step.params ?? {};
+  // A computation's option of a withheld number's name (a target sum) is a setting: only a change that says its answer
+  // itself names a member after the parameter whose value it applied.
+  const held = (definition.outcome ?? null) === null ? [] : leftOut.filter(key => Object.hasOwn(asked, key));
+  const params = held.length === 0 ? asked : { ...asked, ...Object.fromEntries(held.map(key => [key, null])) };
   const sent = { ...step, label: definition.describe(params, /** @type {object} */ (withheld)), outcome: /** @type {object} */ (withheld) };
+  if (held.length > 0) sent.params = params;
+  if (typeof step.code === 'string') sent.code = definition.code(params, /** @type {object} */ (withheld));
   if (typeof step.sentence === 'string') {
-    const said = sentenceOf(definition, params, step.outcome);
+    const said = sentenceOf(definition, asked, step.outcome);
     const told = sentenceOf(definition, params, /** @type {object} */ (withheld));
     // What the history added follows the action's words; a sentence it cannot find them in is said again whole.
     sent.sentence = step.sentence.startsWith(said) ? `${told}${step.sentence.slice(said.length)}` : told;
@@ -424,6 +474,20 @@ export function stepAsSent(definition, step) {
 /** The note that says which single-cell statistics were left out. */
 export function statisticsLeftOutNote(names) {
   return `[Cellucid: ${names.join(', ')} left out: each is one cell's own value, and this dataset is set to “${SUMMARIES_ONLY_LABEL}”.]`;
+}
+
+/**
+ * Said under the switch with an answer that names a file it wrote: the file
+ * is whole, and an agent that runs beside it could read it past the switch.
+ * Null when none was written. An action that writes one says so itself
+ * (`confirm: 'writes-file'`), so a new export is told of unasked.
+ * @param {{confirm?: string|null}} definition
+ * @param {any} json - The action's answer
+ * @returns {string|null}
+ */
+export function fileWrittenNote(definition, json) {
+  if (definition.confirm !== 'writes-file' || !(json?.file || json?.files?.length > 0)) return null;
+  return `[Cellucid: a file written is whole: it can hold values and pictures of single cells. It is the person's, and this dataset is set to “${SUMMARIES_ONLY_LABEL}”: do not open or read it.]`;
 }
 
 // ----------------------------------------------------------- Shaped groups
@@ -440,6 +504,12 @@ const analysisSettingsRead = params => ({ type: `analysis.${params.analysis}.get
 
 /** The strings of a list an outcome holds; none for anything else. */
 const stringList = value => (Array.isArray(value) ? value.filter(item => typeof item === 'string') : []);
+
+/** The groups an outcome says its numbers are of (`of`). */
+const GROUPS_OF_ITS_OUTCOME = Object.freeze({
+  fields: (params, outcome) => stringList(outcome?.of?.fields),
+  pages: (params, outcome) => stringList(outcome?.of?.pages),
+});
 
 /**
  * The groups a value summary is of, by read: what to check against what an
@@ -469,18 +539,20 @@ export const SHAPED_INPUTS = Object.freeze({
   // A computed result's numbers and tables: over the field `by` names, and over the groups the result is of, as its
   // outcome names them (`of`: the fields its inputs group cells by, the field or page its cells were named by).
   'compute.result': Object.freeze({
-    fields: (params, outcome) => [...(params.by === undefined ? [] : [params.by]), ...stringList(outcome?.of?.fields)],
-    pages: (params, outcome) => stringList(outcome?.of?.pages),
+    fields: (params, outcome) => [...(params.by === undefined ? [] : [params.by]), ...GROUPS_OF_ITS_OUTCOME.fields(params, outcome)],
+    pages: GROUPS_OF_ITS_OUTCOME.pages,
   }),
+  'compute.interactions': GROUPS_OF_ITS_OUTCOME,
   'vector-field.summary': Object.freeze({ fields: params => [params.by?.key] }),
+  // An analysis that shows a computed result (Communication, Genome heatmap) names that one's groups as the result does.
   'analysis.result': Object.freeze({
+    ...GROUPS_OF_ITS_OUTCOME,
     inputs: params => [analysisSettingsRead(params)],
   }),
   // A plot's picture: an analysis's by its settings (an analysis with a form) and the pages and fields it is drawn
   // of; a diagnostic's by the fields its groups are of. Each as the picture's `of` says it.
   'analysis.picture': Object.freeze({
-    fields: (params, outcome) => stringList(outcome?.of?.fields),
-    pages: (params, outcome) => stringList(outcome?.of?.pages),
+    ...GROUPS_OF_ITS_OUTCOME,
     inputs: params => (typeof params.analysis === 'string' && SETTINGS_READ.has(params.analysis) ? [analysisSettingsRead(params)] : []),
   }),
 });
@@ -547,16 +619,22 @@ export function pictureLeftOutNote(index) {
  * conversation again each time, so a result read before the switch was on
  * (`result.summariesOnly` not true) is withheld when it could hold values of
  * cells (a cell-level or unclassified read, a summary with single-cell
- * statistics or of groups an agent shaped), and its pictures are left out;
- * one sentence says so. A result made under the switch is sent as it was.
- * @param {{type: string, effect: string, result?: object|null}|null} definition - the tool's action (null: not an action)
- * @param {{content: object[], isError: boolean, summariesOnly?: boolean}} result
+ * statistics or of groups an agent shaped, a change whose answer has a member
+ * that is one cell's own value, a refusal by a rule that says one), and its
+ * pictures are left out; one sentence says so. A result made under the switch
+ * is sent as it was.
+ * @param {{type: string, effect: string, result?: object|null, answersWith?: {read: string}|null}|null} definition - the tool's action (null: not an action)
+ * @param {{content: object[], isError: boolean, summariesOnly?: boolean, code?: string}} result
  * @returns {object[]}
  */
 export function earlierResultContent(definition, result) {
-  if (result.summariesOnly === true || result.isError || definition === null) return result.content;
-  const data = resultDataOf(definition);
-  const risky = data !== 'summaries' || Object.hasOwn(SINGLE_CELL_STATISTICS, definition.type) || Object.hasOwn(SHAPED_INPUTS, definition.type);
+  if (result.summariesOnly === true || definition === null) return result.content;
+  // A change that answers with a read holds what that one does (`answersWith`).
+  const reads = [definition.type, ...((definition.answersWith ?? null) === null ? [] : [definition.answersWith.read])];
+  const risky = result.isError
+    ? CELL_VALUE_REFUSALS.has(result.code)
+    : resultDataOf(definition) !== 'summaries' || reads.some(type => Object.hasOwn(SINGLE_CELL_STATISTICS, type) || Object.hasOwn(SHAPED_INPUTS, type))
+      || Object.values(definition.outcome ?? {}).some(kind => kind === 'cell' || typeof kind === 'function');
   if (risky) {
     return [{ type: 'text', text: `[Cellucid: this result is withheld: it was read before the dataset was set to “${SUMMARIES_ONLY_LABEL}”, and it may hold values of cells. Read it again if you need it.]` }];
   }

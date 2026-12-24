@@ -15,7 +15,8 @@
  *   node (collapsed unless expanded), which says when the step shown or a
  *   fork is inside it; **runs** of consecutive view or layout steps (camera
  *   moves, panels, open sections, colors: never one that changes what is
- *   colored by or filtered) as one folded row, "Camera ×6 · Layout ×2":
+ *   colored by or filtered) as one folded row, "Moved the camera ×6" or
+ *   "3 display steps" (`model.js` `runLabel`):
  *   display only, undo still goes step by step;
  * - while recording is paused, a **paused** marker after the step shown.
  *
@@ -38,13 +39,15 @@
  * @module ui/modules/state/graph-layout
  */
 
-import { idNumber } from '../../../history/model.js';
+import { idNumber, onlyArranged } from '../../../history/model.js';
 import { METHOD_DOMAINS } from '../../../actions/domains.js';
 
 /**
  * Effects whose steps fold into runs: they present the analysis, they are
  * not it. A step of these effects that changes a part of the analysis (what
- * is colored by, the filters: `METHOD_DOMAINS`) stays a row of its own.
+ * is colored by, the filters: `METHOD_DOMAINS`) stays a row of its own, and
+ * one of any effect that only arranged the page (`onlyArranged`: a row of
+ * Analysis opened) folds too.
  */
 const FOLDED_EFFECTS = Object.freeze(new Set(['view', 'layout']));
 
@@ -83,7 +86,7 @@ const FOLDED_EFFECTS = Object.freeze(new Set(['view', 'layout']));
 const NONE = new Set();
 
 /**
- * The rows of the graph of `view` (`history-source.js` `trackerView`).
+ * The rows of the graph of `view` (`history-source.js` `historyView`).
  *
  * **Appends.** Given the layout before (`previous`, laid out with the same
  * options), a history that only took new steps at the tip it showed keeps
@@ -93,9 +96,9 @@ const NONE = new Set();
  * step costs the rows it touches, not the history's length. Anything else
  * (a move, an edit, a search, a pause, a new branch) lays everything out.
  *
- * @param {import('./history-source.js').TrackerView} view
+ * @param {import('./history-source.js').HistoryView} view
  * @param {GraphOptions} [options]
- * @param {{view: import('./history-source.js').TrackerView, layout: object}|null} [previous] - the layout before, with the same options
+ * @param {{view: import('./history-source.js').HistoryView, layout: object}|null} [previous] - the layout before, with the same options
  * @returns {{rows: GraphRow[], headRow: number, columns: number, steps: number, undone: number, matches: number|null, kept: number}}
  *   `steps`: the steps on the path (not the root); `undone`: those after the step shown; `matches`: steps
  *   matching the filter, or null; `kept`: the rows kept from `previous` (0 when all were laid out)
@@ -160,7 +163,7 @@ export function layoutGraph(view, {
       return !filter(step) && step.id !== view.headId && step.parent !== null
         && stubsAt(chain, index).every(stub => !chainMatches(stub.branch.id, stub.start));
     }
-    return step.kind === 'action' && FOLDED_EFFECTS.has(effectOf(step.type))
+    return step.kind === 'action' && (FOLDED_EFFECTS.has(effectOf(step.type)) || onlyArranged(step))
       && !step.touches.some(domain => METHOD_DOMAINS.has(domain)) && step.status !== 'unapplicable' && (step.notes?.length ?? 0) === 0 && (step.bookmark ?? null) === null
       && !stale.has(step.id) && stubsAt(chain, index).length === 0;
   };
@@ -569,7 +572,7 @@ export function rowOfStep(rows, stepId) {
  * and the groups holding it or any stub on that way. A turn, a run, or a
  * filter folding it are the graph's to open once these are.
  *
- * @param {import('./history-source.js').TrackerView} view
+ * @param {import('./history-source.js').HistoryView} view
  * @param {string} stepId
  * @returns {{forks: string[], groups: string[]}} branch ids and group ids
  */

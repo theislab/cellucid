@@ -19,7 +19,9 @@
  *
  * A slot may take more than one form (`ElementSlot.forms`, `ELEMENT_FORMS`):
  * `obsm` and `varm` a dense array or a data frame of named columns, `uns` a
- * value, one cell or cells. Its first form is the one an element takes when
+ * value, a table, one cell or cells. `layers` takes one, a matrix: an
+ * expression matrix a method makes of another, on its cells and its genes
+ * both, so on no one axis. Its first form is the one an element takes when
  * its structure names none (`formOf`). A form never moves an element: its
  * path is its slot's whatever its form.
  *
@@ -28,14 +30,22 @@
  * @module data/anndata/element-slots
  */
 
+import { ContractError } from '../../utils/errors.js';
+
 /**
  * What an element is as written, each in words. A `frame` is anndata's data
  * frame (`encoding-type: dataframe`), indexed by the object's names on its
  * slot's axis: its index is never kept with it, so its columns are what it
- * holds. A `cell` and `cells` name cells of the object, written as the
+ * holds. A `table` is anndata's data frame too, of rows that are neither the
+ * cells nor the genes (a pair of cell types and a ligand with its receptor):
+ * its index counts them, and its columns hold numbers, text, or the names of
+ * the categories it is by. A `cell` and `cells` name cells of the object, written as the
  * object's row of the one and the object's names of the others: a value kept
  * as a row would name another cell on an object whose rows are in another
- * order (a Cellucid-ready file stores its rows in priority order).
+ * order (a Cellucid-ready file stores its rows in priority order). A `matrix`
+ * holds no value of its own: it names the matrix it is made of and the
+ * elements of its result each value is worked out from, as it is read, and is
+ * written out in full where an object is written.
  */
 export const ELEMENT_FORMS = Object.freeze({
   column: 'A column of a frame: one value a row of its axis.',
@@ -43,19 +53,22 @@ export const ELEMENT_FORMS = Object.freeze({
   frame: 'A data frame: named columns, one row a row of its axis, indexed by the object\'s names on that axis.',
   sparse: 'A sparse matrix in rows, its axis by its axis.',
   value: 'An `uns` value: a record, or an array.',
+  table: 'A table: a data frame of rows of its own, counted from 0, on neither the cells nor the genes.',
   cell: 'One cell, written as its row on the object, counted from 0.',
   cells: 'Cells, written as the object\'s names of them, in their order.',
+  matrix: 'An expression matrix, cells by genes, each value worked out from the same entry of the matrix it is made of.',
 });
 
-/** @typedef {'column'|'array'|'frame'|'sparse'|'value'|'cell'|'cells'} ElementForm */
+/** @typedef {'column'|'array'|'frame'|'sparse'|'value'|'table'|'cell'|'cells'|'matrix'} ElementForm */
 
 /**
  * @typedef {Object} ElementSlot
  * @property {string} path - Its path in an AnnData (`raw/var`), below `mod/<name>/` for a modality's
- * @property {'column'|'array'|'sparse'|'value'} form - Its first form: what an element of a structure that
- *   names no form is (a frame's column, a dense array of rows, a sparse matrix, an `uns` value)
+ * @property {'column'|'array'|'sparse'|'value'|'matrix'} form - Its first form: what an element of a structure that
+ *   names no form is (a frame's column, a dense array of rows, a sparse matrix, an `uns` value, an expression matrix)
  * @property {ReadonlyArray<ElementForm>} forms - Every form an element of the slot may take, its first form first
- * @property {'cells'|'genes'|null} axis - What its rows are; null for a value, which has none
+ * @property {'cells'|'genes'|null} axis - What its rows are; null for a value, which has none, and for an expression
+ *   matrix, which is on both
  * @property {boolean} modality - Whether a modality's element of this slot is the modality's own
  */
 
@@ -81,7 +94,8 @@ export const ELEMENT_SLOTS = Object.freeze({
   varm: slotEntry('varm', ['array', 'frame'], 'genes', true),
   'raw.varm': slotEntry('raw/varm', ['array', 'frame'], 'genes', true),
   obsp: slotEntry('obsp', ['sparse'], 'cells', false),
-  uns: slotEntry('uns', ['value', 'cell', 'cells'], null, true),
+  layers: slotEntry('layers', ['matrix'], null, true),
+  uns: slotEntry('uns', ['value', 'table', 'cell', 'cells'], null, true),
 });
 
 /** Every slot, in the table's order. */
@@ -102,7 +116,7 @@ export const RAW_GENE_SLOTS = Object.freeze({ var: 'raw.var', varm: 'raw.varm' }
  */
 export function slotOf(slot) {
   if (typeof slot !== 'string' || !Object.hasOwn(ELEMENT_SLOTS, slot)) {
-    throw new TypeError(`A computed element is in one of ${ELEMENT_SLOT_NAMES.join(', ')}, not '${String(slot)}'.`);
+    throw new ContractError('element-slot', `A computed element is in one of ${ELEMENT_SLOT_NAMES.join(', ')}, not '${String(slot)}'.`);
   }
   return ELEMENT_SLOTS[slot];
 }
@@ -121,7 +135,7 @@ export function formOf(structureOrSlot) {
   const { forms } = slotOf(structureOrSlot?.slot);
   const form = structureOrSlot.form ?? forms[0];
   if (!forms.includes(/** @type {ElementForm} */ (form))) {
-    throw new TypeError(`An element of '${structureOrSlot.slot}' is ${forms.map(each => `a ${each}`).join(' or ')}, not '${String(form)}'.`);
+    throw new ContractError('element-form', `An element of '${structureOrSlot.slot}' is ${forms.map(each => `a ${each}`).join(' or ')}, not '${String(form)}'.`);
   }
   return /** @type {ElementForm} */ (form);
 }
@@ -179,6 +193,22 @@ export function ownRef({ slot, key, modality = null }, modalities) {
 }
 
 /**
+ * What the records of one `uns` call the obs column the cells present as
+ * `name`: the dataset's own (null) as the cells present it, a modality's by
+ * the column's key in the modality; null for a column of another frame,
+ * which a modality's records never name.
+ *
+ * @param {string} name
+ * @param {string|null} modality
+ * @returns {string|null}
+ */
+export function columnNameWithin(name, modality) {
+  if (modality === null) return name;
+  const prefix = modalityKey(modality, '');
+  return name.startsWith(prefix) ? name.slice(prefix.length) : null;
+}
+
+/**
  * The slot an element of a structure's slot is written in on a gene axis:
  * `var` (X and the layers) or `raw` (`raw.X`, whose genes are `raw/var`).
  * A slot that is not on the genes is itself.
@@ -189,7 +219,7 @@ export function ownRef({ slot, key, modality = null }, modalities) {
  */
 export function slotOnGeneAxis(slot, varAxis) {
   slotOf(slot);
-  if (varAxis !== 'var' && varAxis !== 'raw') throw new TypeError(`A gene axis is 'var' or 'raw', not '${String(varAxis)}'.`);
+  if (varAxis !== 'var' && varAxis !== 'raw') throw new ContractError('gene-axis-name', `A gene axis is 'var' or 'raw', not '${String(varAxis)}'.`);
   return varAxis === 'raw' && Object.hasOwn(RAW_GENE_SLOTS, slot) ? RAW_GENE_SLOTS[slot] : slot;
 }
 
@@ -209,7 +239,7 @@ const RAW_SLOTS = new Set(Object.values(RAW_GENE_SLOTS));
  * @returns {'var'|'raw'}
  */
 export function geneAxisOfSlot(slot) {
-  if (slotOf(slot).axis !== 'genes') throw new TypeError(`'${slot}' is not on the genes: it has no gene axis.`);
+  if (slotOf(slot).axis !== 'genes') throw new ContractError('element-not-on-genes', `'${slot}' is not on the genes: it has no gene axis.`);
   return RAW_SLOTS.has(slot) ? 'raw' : 'var';
 }
 
@@ -246,6 +276,25 @@ export function elementPath(element) {
   return `${elementGroupPath(element)}/${element.key}`;
 }
 
+/**
+ * The element at `path`, as `elementPath` writes it (`obs/leiden`,
+ * `mod/<name>/obsm/X_pca`), or null for a path that is no element's.
+ *
+ * @param {string} path
+ * @returns {{slot: string, key: string, modality: string|null}|null}
+ */
+export function elementAtPath(path) {
+  const own = /^mod\/([^/]+)\/(.+)$/.exec(path);
+  const [modality, rest] = own === null ? [null, path] : [own[1], own[2]];
+  let found = null;
+  for (const [slot, { path: at }] of Object.entries(ELEMENT_SLOTS)) {
+    if (rest.startsWith(`${at}/`) && (found === null || at.length > found.at.length)) found = { slot, at };
+  }
+  if (found === null) return null;
+  const key = rest.slice(found.at.length + 1);
+  return key.length === 0 || key.includes('/') ? null : { slot: found.slot, key, modality };
+}
+
 // ---------------------------------------------------------------------------
 // An expression matrix, spelled three ways: as an option and Data mapping's
 // Expression menu write it (`X`, `raw`, `layer:<name>`), as a recipe names it
@@ -270,19 +319,19 @@ const LAYER_PREFIX = 'layer:';
  * @returns {MatrixRef}
  */
 export function matrixRef(value, modality = null) {
-  if (modality !== null && (typeof modality !== 'string' || modality === '')) throw new TypeError('A matrix\'s modality is named, or null.');
+  if (modality !== null && (typeof modality !== 'string' || modality === '')) throw new ContractError('matrix-modality', 'A matrix\'s modality is named, or null.');
   if (value === 'X' || value === 'raw') return Object.freeze({ slot: value, key: null, modality });
   if (typeof value === 'string' && value.startsWith(LAYER_PREFIX) && value.length > LAYER_PREFIX.length) {
     return Object.freeze({ slot: 'layers', key: value.slice(LAYER_PREFIX.length), modality });
   }
-  throw new TypeError(`An expression matrix is "X", "raw" or "layer:<name>", not ${JSON.stringify(value)}.`);
+  throw new ContractError('matrix-spelling', `An expression matrix is "X", "raw" or "layer:<name>", not ${JSON.stringify(value)}.`);
 }
 
 function requireMatrixRef(ref) {
   const slot = ref?.slot;
   const key = ref?.key ?? null;
   if (slot === 'X' || slot === 'raw' ? key !== null : slot !== 'layers' || typeof key !== 'string' || key === '') {
-    throw new TypeError('An expression matrix is X, raw, or a layer named by its key.');
+    throw new ContractError('matrix-element', 'An expression matrix is X, raw, or a layer named by its key.');
   }
   return ref;
 }
@@ -296,6 +345,32 @@ function requireMatrixRef(ref) {
 export function matrixValue(ref) {
   const { slot, key } = requireMatrixRef(ref);
   return slot === 'layers' ? `${LAYER_PREFIX}${key}` : slot;
+}
+
+/**
+ * The matrix a computation's option names: `X`, `raw` or `layer:<name>` of
+ * the modality the data mapping maps, and one of another behind that
+ * modality's name (`prot:X`), as the page names its arrays.
+ *
+ * @param {string} name
+ * @param {string|null} [mapped] - The mapped modality; null in a dataset of one feature space
+ * @returns {MatrixRef}
+ */
+export function namedMatrix(name, mapped = null) {
+  const at = name.startsWith(LAYER_PREFIX) ? -1 : name.indexOf(':');
+  return at < 0 ? matrixRef(name, mapped) : matrixRef(name.slice(at + 1), name.slice(0, at));
+}
+
+/**
+ * The name an option knows a matrix by (`namedMatrix`).
+ *
+ * @param {MatrixRef} ref
+ * @param {string|null} [mapped] - The mapped modality
+ * @returns {string}
+ */
+export function matrixName(ref, mapped = null) {
+  const modality = ref.modality ?? null;
+  return modality === mapped ? matrixValue(ref) : `${modality}:${matrixValue(ref)}`;
 }
 
 /**

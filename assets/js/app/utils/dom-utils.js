@@ -27,6 +27,19 @@ export function escapeHtml(value) {
   return str.replace(/[&<>"']/g, (ch) => HTML_ESCAPE_MAP[ch]);
 }
 
+/** What each entity of `escapeHtml` stands for. */
+const HTML_UNESCAPE_MAP = Object.fromEntries(Object.entries(HTML_ESCAPE_MAP).map(([ch, entity]) => [entity, ch]));
+
+/**
+ * The text `escapeHtml` made `value` of: for whoever measures or cuts a text
+ * that is handed on as HTML.
+ * @param {string} value - What `escapeHtml` answered
+ * @returns {string}
+ */
+export function unescapeHtml(value) {
+  return value.replace(/&(?:amp|lt|gt|quot|#39);/g, entity => HTML_UNESCAPE_MAP[entity]);
+}
+
 /**
  * Characters XML 1.0 cannot carry at all, not even as a character reference:
  * C0 controls other than tab, line feed and carriage return, the
@@ -87,6 +100,27 @@ export function createElement(tag, attrs = {}, children = []) {
 }
 
 /**
+ * A link that opens an address a dataset, a session or a file names in a new
+ * tab, or null when that is not a web address: only `http(s)` is one, since a
+ * `javascript:` or `data:` address would run in the page.
+ *
+ * @param {unknown} address
+ * @param {string} text - What the link says
+ * @param {Document} [owner]
+ * @returns {HTMLAnchorElement|null}
+ */
+export function webLink(address, text, owner = document) {
+  if (typeof address !== 'string' || !/^https?:\/\//i.test(address)) return null;
+  const link = owner.createElement('a');
+  link.href = address;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.className = 'web-link';
+  link.textContent = text;
+  return link;
+}
+
+/**
  * Remove all children from an element.
  * @param {HTMLElement} el
  */
@@ -121,6 +155,20 @@ export function holdPlace(element) {
 }
 
 /**
+ * Give the body the focus still inside `container`, which was just hidden (a
+ * dialog closed, a menu or tip hidden): the browser moves focus off a hidden
+ * element only at its next update of the page, and the keys pressed before
+ * it does land in the hidden widget (35_decisions_interface.md, "Keyboard
+ * and focus"). Nothing happens when focus is elsewhere.
+ *
+ * @param {Element} container
+ */
+export function releaseFocusFrom(container) {
+  const focused = container.ownerDocument.activeElement;
+  if (focused !== null && container.contains(focused)) focused.blur();
+}
+
+/**
  * Show `text` in `element`, changing as little as it can: nothing when it
  * already shows it, the data of its one text node when it holds one, its
  * whole content otherwise. A text node replaced under a press makes WebKit
@@ -138,4 +186,38 @@ export function writeText(element, text) {
     return;
   }
   if (element.textContent !== text) element.textContent = text;
+}
+
+/**
+ * The part of an element a person can see: its box less what the boxes it
+ * scrolls or is clipped in leave out, and the window. Null when none of it is.
+ *
+ * @param {Element} element
+ * @returns {{left: number, top: number, right: number, bottom: number}|null} In the window's pixels
+ */
+export function rectInView(element) {
+  const view = element.ownerDocument.defaultView;
+  const box = element.getBoundingClientRect();
+  let left = Math.max(0, box.left);
+  let top = Math.max(0, box.top);
+  let right = Math.min(view.innerWidth, box.right);
+  let bottom = Math.min(view.innerHeight, box.bottom);
+  let inside = element;
+  // What is fixed to the window is clipped by it alone.
+  while (inside.parentElement !== null && view.getComputedStyle(inside).position !== 'fixed') {
+    inside = inside.parentElement;
+    const { overflowX, overflowY } = view.getComputedStyle(inside);
+    if (overflowX === 'visible' && overflowY === 'visible') continue;
+    const clip = inside.getBoundingClientRect();
+    // Inside the borders and without the scroll bars.
+    if (overflowX !== 'visible') {
+      left = Math.max(left, clip.left + inside.clientLeft);
+      right = Math.min(right, clip.left + inside.clientLeft + inside.clientWidth);
+    }
+    if (overflowY !== 'visible') {
+      top = Math.max(top, clip.top + inside.clientTop);
+      bottom = Math.min(bottom, clip.top + inside.clientTop + inside.clientHeight);
+    }
+  }
+  return left < right && top < bottom ? { left, top, right, bottom } : null;
 }

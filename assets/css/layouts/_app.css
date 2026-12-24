@@ -26,20 +26,69 @@
   width: 100%;
   height: 100%;
   pointer-events: none;
-  z-index: var(--z-overlay);
-  /* Centroid labels are part of the plot, not the interface: they keep one
-     size on every pointer, the size figure export reproduces. */
-  font-size: var(--text-sm);
-  color: var(--color-text-primary);
+  z-index: var(--z-plot);
+  /* The centroid labels' size is the plot's, not the interface's
+     (rendering/centroid-labels.js writes it): one on every pointer, which
+     figure export follows. So is their ink: the background's, whatever the
+     theme (rendering/plot-ink.js), as a figure's. */
+  color: var(--plot-ink);
 }
 
 .centroid-label {
   position: absolute;
   transform: translate(-50%, -50%);
   white-space: nowrap;
-  text-shadow:
-    0 0 3px color-mix(in srgb, var(--color-text-inverse) 85%, transparent),
-    0 0 2px rgba(var(--shadow-rgb), var(--opacity-60));
+  /* The halo of a figure's labels (centroid-overlay.js), so a name reads over
+     cells and markers of any color. */
+  -webkit-text-stroke: 0.28em var(--plot-halo);
+  paint-order: stroke fill;
+}
+
+/* The line from a label that stands away from its cells to them, under the
+   name, in the name's ink and halo (centroid-labels.js places it). */
+.centroid-label-line {
+  position: absolute;
+  z-index: -1;
+  transform-origin: 0 0;
+  background: currentColor;
+  box-shadow: 0 0 0 0.14em var(--plot-halo);
+}
+
+/* The scale bars of the tissues, one a pane, in its bottom left corner; part
+   of the plot, as the centroid labels are. The layer ends where the bars at
+   the window's foot begin, so none of them covers a length. */
+#scale-bar-layer {
+  position: fixed;
+  inset: 0;
+  bottom: max(var(--select-bar-block-size, 0px), var(--agent-dock-block-size, 0px));
+  pointer-events: none;
+  z-index: var(--z-plot);
+}
+
+.scale-bar {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  transform: translateY(-100%);
+  white-space: nowrap;
+  font-size: var(--type-body);
+  line-height: 1;
+  color: var(--plot-ink);
+  /* The halo of the centroid labels, so the length reads over a tissue picture of any color. */
+  -webkit-text-stroke: 0.28em var(--plot-halo);
+  paint-order: stroke fill;
+}
+
+.scale-bar[hidden] {
+  display: none;
+}
+
+.scale-bar-line {
+  height: 3px;
+  background: currentColor;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--plot-halo) 85%, transparent);
 }
 
 /* View title overlay for small multiples */
@@ -50,7 +99,7 @@
   width: 100%;
   height: 100%;
   pointer-events: none;
-  z-index: var(--z-overlay);
+  z-index: var(--z-plot);
   font-size: var(--type-label);
   color: var(--color-text-primary);
   /* The sidebar and its toggle tab overlay the left of the plot. No title chip

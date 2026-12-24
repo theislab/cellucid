@@ -15,7 +15,7 @@ import { PLACES, placePath } from '../../../words/place-names.js';
 import { defineAction } from '../catalog.js';
 import { PLAIN_QUOTE } from '../targets/names.js';
 import { formatCountOf } from '../../../utils/format-units.js';
-import { CATEGORY_FIELD, CATEGORY_LABEL, FIELD, VIEW } from './params.js';
+import { CATEGORY_FIELD, CATEGORY_LABEL, FIELD, GROUP_STATISTICS, STILL_OPENING, VIEW } from './params.js';
 import { PLOT_OF, PLOT_TARGET } from './analysis.js';
 
 
@@ -55,38 +55,71 @@ const FIELD_RESULT = Object.freeze({
   },
 });
 
+/** What the genes are named by (`reads/dataset.js` `geneNaming`). */
+const GENES_NAMED = Object.freeze({
+  type: 'object', additionalProperties: false, required: ['by', 'example', 'columns'],
+  description: 'What the genes are named by here. Ids (ENSG…) with a column of symbols beside them: mapping_set {gene_names: "column:<name>"} shows the genes by it, before an analysis is set up.',
+  properties: {
+    by: { type: 'string', description: 'index (the genes\' own index in the file) or column:<name>, as mapping_set takes it.' },
+    example: { type: 'array', items: { type: 'string' }, description: 'The first genes as they are named now.' },
+    columns: { type: 'array', items: { type: 'string' }, description: 'The other columns of the genes that could name them.' },
+  },
+});
+
 export const readActions = Object.freeze([
   defineAction({
     type: 'dataset.summary',
     title: 'Read the dataset summary',
-    summary: 'The open dataset: its name, description, citation, how many cells (and how many are open), genes, embeddings, vector fields and fields.',
+    summary: 'The open dataset: its name, description, citation, how many cells (and how many are open), genes, embeddings, vector fields, fields, its matrices (X, raw, the layers) and which hold counts, and what of the file was not read.',
     group: 'Dataset',
-    params: NO_PARAMS,
+    everyday: true,
+    params: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        when_open: { type: 'boolean', default: false, description: 'While a dataset is opening: true answers once every cell asked for is open and which matrices hold counts is known, false at once (cells.opening says what is to come).' },
+      },
+    },
     reads: [],
     effect: 'read',
+    awaitsOpening: params => params.when_open === true,
     result: {
       type: 'object', additionalProperties: false,
-      required: ['name', 'id', 'source', 'description', 'citation', 'cells', 'genes', 'embeddings', 'mapping_notes', 'vector_fields', 'fields'],
+      required: ['name', 'id', 'source', 'description', 'citation', 'cells', 'genes', 'embeddings', 'mapping_notes', 'vector_fields', 'fields', 'not_read', 'defaults_not_used'],
       properties: {
         name: { type: ['string', 'null'] },
         id: { type: ['string', 'null'], description: 'The dataset\'s id where it has one.' },
-        source: { type: ['string', 'null'], description: 'Where it was opened from (a sample, a link, a local file, a notebook).' },
+        source: { type: ['string', 'null'], description: 'Where it was opened from: "local-demo" (a sample), "link", "remote" (a server), "local-user" (a file or folder of this computer), or, for a viewer a package serves, what serves it: "jupyter" (a notebook), "python", "r", "cellucid-serve", "cellucid-mcp", "r-mcp" (cellucid_mcp() in R).' },
         description: { type: ['string', 'null'], description: 'What the dataset says of itself (its card\'s paragraph), as its authors wrote it.' },
         citation: { type: ['string', 'null'] },
         cells: {
-          type: 'object', additionalProperties: false, required: ['total', 'open', 'share', 'subsample', 'digest'],
+          type: 'object', additionalProperties: false, required: ['total', 'open', 'opening', 'share', 'subsample', 'digest'],
           properties: {
             total: COUNT,
             open: COUNT,
+            opening: STILL_OPENING,
             share: { type: 'number', description: 'open / total.' },
             subsample: { type: ['string', 'null'], description: 'How the open cells were chosen, when they are a subsample.' },
             digest: { type: 'string', description: 'Names the open cells: equal digests, same cells.' },
           },
         },
         genes: {
-          type: 'object', additionalProperties: false, required: ['count', 'read_for', 'values', 'modality', 'modalities'],
+          type: 'object', additionalProperties: false, required: ['count', 'read_for', 'values', 'modality', 'modalities', 'matrix', 'matrices', 'named'],
           properties: {
             count: COUNT,
+            named: GENES_NAMED,
+            matrix: { type: ['string', 'null'], description: 'The matrix the genes are read from (mapping_set {expression} reads another); null with none.' },
+            matrices: {
+              type: 'array',
+              description: 'Every matrix of the file (of the modality shown), by the name an option that reads one takes: X, raw, layer:<name>.',
+              items: {
+                type: 'object', additionalProperties: false, required: ['name', 'counts'],
+                properties: {
+                  name: { type: 'string' },
+                  counts: { type: ['boolean', 'null'], description: 'Whether it holds counts; null: not known, or not yet (when_open waits for it).' },
+                  reason: { type: 'string', description: 'Why the genes cannot be read from it, where they cannot.' },
+                },
+              },
+            },
             modality: { type: ['string', 'null'], description: 'The modality the genes (features) are read from, in a dataset of several (MuData); null with one.' },
             modalities: {
               type: ['array', 'null'],
@@ -108,8 +141,8 @@ export const readActions = Object.freeze([
             },
             values: {
               type: ['object', 'null'], additionalProperties: false,
-              required: ['normalize', 'log1p', 'target', 'shown', 'offered', 'reason', 'totals'],
-              description: `The expression transform (${EXPRESSION_PLACE}, expression_transform_set): what is asked, what the genes are shown and analyzed in, and where each cell's total comes from. Null without genes.`,
+              required: ['normalize', 'log1p', 'target', 'proteins', 'shown', 'offered', 'reason', 'totals'],
+              description: `The expression transform (${EXPRESSION_PLACE}, expression_transform_set): what is asked, what the genes are shown in, and where each cell's total comes from. Null without genes.`,
               properties: {
                 normalize: { type: 'boolean', description: 'Asked: each cell scaled to the target total.' },
                 log1p: { type: 'boolean', description: 'Asked: ln(1 + x), after the normalization.' },
@@ -122,12 +155,13 @@ export const readActions = Object.freeze([
                     cells: { type: ['integer', 'null'], minimum: 1, description: 'The cells a median was taken over (their totals above 0); null for fixed.' },
                   },
                 },
-                shown: { type: 'string', description: 'What every gene view, filter, read and analysis uses now: Raw values, Normalized, Normalized to the median (<total>), log1p, or either normalization · log1p (pseudobulk differential expression always sums raw counts).' },
+                proteins: { type: ['string', 'null'], enum: ['raw', 'clr', 'dsb', null], description: 'Asked: the values of the surface proteins and hashtags, raw counts, CLR (centered log ratio within each cell) or DSB (by the empty droplets); null for a dataset of none.' },
+                shown: { type: 'string', description: 'What every gene view, filter and read, and the Detailed and Correlation analyses, use now: Raw values, Normalized, Normalized to the median (<total>), log1p, or either normalization · log1p; CLR or DSB while proteins are mapped. Marker genes, differential expression of cells, the dot plot and gene signatures take counts normalized and log1p whatever is shown, to this target (pseudobulk sums raw counts).' },
                 offered: { type: 'boolean', description: 'Whether the mapped matrix takes the transform (it holds counts, not log1p values).' },
                 reason: { type: ['string', 'null'], description: 'Why it is not offered.' },
                 totals: {
-                  type: 'object', additionalProperties: false, required: ['stored', 'field', 'over', 'genes_summed'],
-                  description: 'Where the cells\' totals come from: an obs column (free) or every gene summed (one pass over the matrix, heavy work).',
+                  type: ['object', 'null'], additionalProperties: false, required: ['stored', 'field', 'over', 'genes_summed'],
+                  description: 'Where the cells\' totals come from: an obs column (free) or every gene summed (one pass over the matrix, heavy work). A column that is only named like a total is taken when no cell looked at has genes that add up to more. Null: that could not be read.',
                   properties: {
                     stored: { type: 'boolean' },
                     field: { type: ['string', 'null'], description: 'The obs column.' },
@@ -158,7 +192,7 @@ export const readActions = Object.freeze([
         },
         mapping_notes: {
           type: 'array', items: { type: 'string', enum: ['no_embedding'] },
-          description: 'Facts of the data mapping: "no_embedding" when no embedding is on, so no view draws the cells (they are all there to color, filter and analyze); compute_umap computes one, and the first one computed is shown.',
+          description: 'Facts of the data mapping: "no_embedding" when no embedding is on, so no view draws the cells (they are all there to color, filter and analyze); mapping_set turns on a usable one of `embeddings` (a table of coordinates is never on by itself), or compute_umap computes one, and the first one computed is shown.',
         },
         vector_fields: {
           type: 'array', items: { type: 'string' },
@@ -171,16 +205,25 @@ export const readActions = Object.freeze([
             obsm_columns: { ...COUNT, description: 'Columns of obsm elements that are fields too (X_pca[3]); fields.list lists them by element.' },
           },
         },
+        not_read: {
+          type: 'array', items: { type: 'string' },
+          description: 'What the file holds and was not read, a sentence each with the reason (a column whose name no field can have, or of a type no field holds): such a column is in no list of fields.',
+        },
+        defaults_not_used: {
+          type: 'array', items: { type: 'string' },
+          description: 'What the file says it opens with (an embedding, the columns listed) that names something it no longer holds, a sentence each: the automatic choice stands in for it.',
+        },
       },
     },
     describe: () => 'Read the dataset summary',
-    code: () => 'dataset_summary()',
+    code: params => `dataset_summary(${params.when_open === true ? 'when_open=True' : ''})`,
   }),
   defineAction({
     type: 'fields.list',
     title: 'List the fields',
-    summary: 'The cell annotations (obs fields) with their kind and, for a categorical one, how many categories it has; and the columns of obsm elements that are fields too, each element once.',
+    summary: 'The cell annotations (obs fields) with their kind and, for a categorical one, how many categories it has; the columns of obsm elements that are fields too, each element once; and the deleted fields and genes, which field_restore brings back.',
     group: 'Dataset',
+    everyday: true,
     params: {
       type: 'object', additionalProperties: false,
       properties: {
@@ -191,7 +234,7 @@ export const readActions = Object.freeze([
     reads: [],
     effect: 'read',
     result: {
-      type: 'object', additionalProperties: false, required: ['fields', 'obsm_columns'],
+      type: 'object', additionalProperties: false, required: ['fields', 'obsm_columns', 'deleted'],
       properties: {
         fields: {
           type: 'array',
@@ -207,7 +250,7 @@ export const readActions = Object.freeze([
         },
         obsm_columns: {
           type: 'array',
-          description: 'Columns of obsm elements that are fields: key "<obsm>[<column>]", an array\'s column from 0 (X_pca[3]), a data frame\'s by name (palantir_fate_probabilities[Beta]). Read only: never renamed or deleted.',
+          description: 'Columns of obsm elements that are fields: key "<obsm>[<column>]", an array\'s column from 0 (X_pca[3]), a data frame\'s, or an array\'s whose columns uns names, by name (palantir_fate_probabilities[Beta], protein_expression[CD3]). Read only: never renamed or deleted.',
           items: {
             type: 'object', additionalProperties: false, required: ['obsm', 'kind', 'count', 'columns'],
             properties: {
@@ -215,6 +258,19 @@ export const readActions = Object.freeze([
               kind: { type: 'string', enum: ['categorical', 'continuous'] },
               count: COUNT,
               columns: { type: ['string', 'array'], items: { type: 'string' }, description: 'An array\'s columns as runs ("0-49"), a data frame\'s by name.' },
+            },
+          },
+        },
+        deleted: {
+          type: 'array', description: 'The deleted fields, the last deleted first: field_restore takes the source and the key. The kind and query asked for narrow these too.',
+          items: {
+            type: 'object', additionalProperties: false, required: ['key', 'source', 'kind', 'at'],
+            properties: {
+              key: { type: 'string' },
+              source: { type: 'string', enum: ['obs', 'var'] },
+              kind: { type: 'string', enum: ['categorical', 'continuous'] },
+              at: { type: ['number', 'null'], description: 'When it was deleted (milliseconds since 1970), as the history has it; null when it does not say.' },
+              which: { type: 'integer', minimum: 1, description: 'Only when several deleted fields have this name: its place among them, as field_restore takes it.' },
             },
           },
         },
@@ -228,6 +284,7 @@ export const readActions = Object.freeze([
     title: 'Read the categories of a field',
     summary: 'Each category of a categorical field with its cells, the cells shown in the active view, its color and whether it is shown.',
     group: 'Dataset',
+    everyday: true,
     params: {
       type: 'object', additionalProperties: false, required: ['field'],
       properties: { field: FIELD },
@@ -247,6 +304,7 @@ export const readActions = Object.freeze([
               label: { type: 'string' },
               cells: COUNT,
               visible: { ...COUNT, description: 'Cells of it the view shows (every filter applied).' },
+              hidden_percent: { type: 'number', description: 'Of its cells, the percent the view hides; absent while it hides none of the field.' },
               color: { type: 'string', pattern: '^#[0-9a-f]{6}$' },
               shown: { type: 'boolean', description: 'False when the category is hidden in the view.' },
             },
@@ -261,15 +319,16 @@ export const readActions = Object.freeze([
   defineAction({
     type: 'genes.search',
     title: 'Search the genes',
-    summary: 'Gene names matching what is typed, best first, as the gene search box ranks them; or, given names, which of them the dataset has.',
+    summary: 'Gene names matching what is typed, best first, as the gene search box ranks them; or, given names, which of them the dataset has. A feature of a modality not mapped (a protein) is answered as <modality>:<feature>: every action on one gene takes that name, and a list of genes is of one modality. Common names (PD-1, HER2) find their gene.',
     group: 'Dataset',
+    everyday: true,
     params: {
       type: 'object', additionalProperties: false,
       properties: {
         query: { type: 'string', minLength: 1, examples: ['CD3'], description: 'What is typed (give it or names).' },
         names: {
           type: 'array', items: { type: 'string', minLength: 1 }, minItems: 1, examples: [['SOX9', 'SFTPC']],
-          description: 'Gene names to look up at once, exact in any case: genes lists those the dataset has, as it names them; lacks the rest.',
+          description: 'Gene names to look up at once, exact in any case, or common names (PD-1, CD20): genes lists those the dataset has, as it names them; lacks the rest.',
         },
         limit: { type: 'integer', minimum: 1, default: 20, description: 'At most this many names (for a query).' },
       },
@@ -283,6 +342,38 @@ export const readActions = Object.freeze([
         matches: { ...COUNT, description: 'How many genes match in all.' },
         total: { ...COUNT, description: 'How many genes the dataset has.' },
         lacks: { type: 'array', items: { type: 'string' }, description: 'Of the names asked for, those that are not genes of the dataset.' },
+        other_name: {
+          type: 'array', description: 'Of the names asked for, those a gene has beside the one it is shown under (its identifier, or its name before a person renamed it), each with the name shown.',
+          items: {
+            type: 'object', additionalProperties: false, required: ['name', 'gene'],
+            properties: { name: { type: 'string' }, gene: { type: 'string' } },
+          },
+        },
+        called: {
+          type: 'array', description: 'Common names found (PD-1 of PDCD1), each with the genes here it is of: with several, none was taken for a name asked: choose one, or ask the person.',
+          items: {
+            type: 'object', additionalProperties: false, required: ['name', 'genes'],
+            properties: {
+              name: { type: 'string' }, genes: { type: 'array', items: { type: 'string' } },
+              not_here: { type: 'array', items: { type: 'string' }, description: 'Genes it is a name of that the dataset does not have.' },
+            },
+          },
+        },
+        same_name: {
+          type: 'array', description: 'The names the file gives to several genes, each with the names those genes are shown under here: the name alone is the first of them.',
+          items: {
+            type: 'object', additionalProperties: false, required: ['name', 'genes'],
+            properties: { name: { type: 'string' }, genes: { type: 'array', items: { type: 'string' } } },
+          },
+        },
+        named_in: {
+          type: 'object', additionalProperties: false, required: ['gene_names', 'names'],
+          description: 'Where the file holds names asked for that no gene here has: another source of the gene names. mapping.set with this gene_names names the genes by it.',
+          properties: {
+            gene_names: { type: 'string', description: '"index", or "column:<var column>", as mapping.set takes it.' },
+            names: { type: 'array', items: { type: 'string' }, description: 'The names asked for that it holds.' },
+          },
+        },
       },
     },
     describe: (params, outcome, quote = PLAIN_QUOTE) => (params.names === undefined
@@ -324,7 +415,7 @@ export const readActions = Object.freeze([
           },
         },
         not_open: { type: 'array', items: COUNT, description: 'Cells asked for that are not open (a subsample).' },
-        gene_values: { type: ['string', 'null'], description: `The genes' values as shown and analyzed (${EXPRESSION_PLACE}): raw counts as stored, or the transform and where the cells' totals came from; null when no gene was read.` },
+        gene_values: { type: ['string', 'null'], description: `The genes' values as shown (${EXPRESSION_PLACE}): raw counts as stored, or the transform and where the cells' totals came from; null when no gene was read.` },
       },
     },
     describe: params => `Read ${formatCountOf(params.fields.length, 'field')} of ${formatCountOf(params.cells.length, 'cell')}`,
@@ -332,30 +423,34 @@ export const readActions = Object.freeze([
   }),
   defineAction({
     type: 'field.summary',
-    title: 'Summarize a field per category',
-    summary: 'A continuous field or a gene per category of a categorical field (cells, mean, median, range, share above zero), or a categorical field\'s top categories per category.',
+    title: 'Summarize fields per category',
+    summary: 'Fields and genes per category of a categorical field: of a numeric field or a gene the mean, median, range and share above zero, of a categorical field its top categories. Give every field you want in one call.',
     group: 'Dataset',
     params: {
-      type: 'object', additionalProperties: false, required: ['field', 'by'],
+      type: 'object', additionalProperties: false, required: ['fields', 'by'],
       properties: {
-        field: FIELD,
+        fields: { type: 'array', items: FIELD, minItems: 1, uniqueItems: true, description: 'The fields and genes to summarize: scores, activities, QC metrics, genes.' },
         by: { ...FIELD, description: 'The categorical obs field to group the cells by.' },
         categories: {
           type: 'array', items: { type: 'string', minLength: 1 }, minItems: 1, uniqueItems: true,
           description: 'Only these categories of `by`, by name (else every category with cells).',
         },
+        statistics: {
+          type: 'array', items: { type: 'string', enum: [...GROUP_STATISTICS] }, minItems: 1, uniqueItems: true,
+          description: 'For numeric fields and genes: only these per group (else all). For a table of many fields, mean alone.',
+        },
         top: TOP('For a categorical field: at most this many of its categories per group.'),
-        visible_only: { type: 'boolean', default: false, description: 'Only the cells the active view shows.' },
+        visible_only: { type: 'boolean', default: true, description: 'Only the cells the active view shows, as the analyses take them; false: every open cell.' },
         // `within` leaves the view as it is: without it an agent summarizes a subset by hiding the person's
         // cells with filter steps and then putting the view back.
         within: {
           type: 'object', additionalProperties: false, required: ['field'],
-          description: 'Only the cells of some categories of another categorical field, or in a range of a continuous field or gene (both ends included), leaving the view as it is: donors within one cell type, cell types per age range.',
+          description: 'Only the cells of some categories of another categorical field, or in a range of a numeric field or gene (both ends included), leaving the view as it is: donors within one cell type, cell types per age range.',
           properties: {
             field: FIELD,
             categories: { type: 'array', items: { type: 'string', minLength: 1 }, minItems: 1, uniqueItems: true, description: 'For a categorical field: its categories, by name.' },
-            min: { type: 'number', description: 'For a continuous field or a gene: the least value kept.' },
-            max: { type: 'number', description: 'For a continuous field or a gene: the largest value kept.' },
+            min: { type: 'number', description: 'For a numeric field or a gene: the least value kept.' },
+            max: { type: 'number', description: 'For a numeric field or a gene: the largest value kept.' },
           },
         },
       },
@@ -363,39 +458,49 @@ export const readActions = Object.freeze([
     reads: [],
     effect: 'read',
     result: {
-      type: 'object', additionalProperties: false, required: ['field', 'by', 'within', 'read_for', 'values', 'groups', 'empty'],
+      type: 'object', additionalProperties: false, required: ['by', 'within', 'hidden', 'gene_values', 'summaries', 'empty'],
       properties: {
-        field: FIELD_RESULT,
         by: { type: 'string' },
         within: {
           type: ['object', 'null'], additionalProperties: false, required: ['field', 'cells'],
-          description: 'The cells kept by `within`: its field and how many open cells it keeps; null without it.',
+          description: 'The cells kept by `within`: its field and how many it keeps, of the cells the view shows with visible_only, else of the open cells; null without it.',
           properties: { field: { type: 'string' }, cells: COUNT },
         },
-        values: { type: ['string', 'null'], description: `For a gene: its values as shown and analyzed (${EXPRESSION_PLACE}, expression_transform_set): raw counts as stored, or the transform and where the cells' totals came from; null for an obs field.` },
+        hidden: { ...COUNT, description: 'Cells left out because the view hides them (0 with visible_only false).' },
+        gene_values: { type: ['string', 'null'], description: `The genes' values as shown (${EXPRESSION_PLACE}, expression_transform_set): raw counts as stored, or the transform and where the cells' totals came from; null when no gene was summarized.` },
         empty: { ...COUNT, description: 'Categories of `by` left out for having no cells (none open, or none the view shows).' },
-        read_for: {
-          type: ['object', 'null'], additionalProperties: false, required: ['cells', 'of'],
-          description: 'For a gene read for a sample of the open cells: the cells its statistics are of.',
-          properties: { cells: COUNT, of: COUNT },
-        },
-        groups: {
-          type: 'array',
+        summaries: {
+          type: 'array', description: 'One per field, in the order asked.',
           items: {
-            type: 'object', additionalProperties: false, required: ['label', 'cells'],
+            type: 'object', additionalProperties: false, required: ['field', 'read_for', 'highest_mean', 'groups'],
             properties: {
-              label: { type: 'string' },
-              cells: COUNT,
-              mean: { type: ['number', 'null'] },
-              median: { type: ['number', 'null'] },
-              min: { type: ['number', 'null'] },
-              max: { type: ['number', 'null'] },
-              above_zero: { type: ['number', 'null'], description: 'Share of the cells with a value above zero.' },
-              top: {
+              field: FIELD_RESULT,
+              read_for: {
+                type: ['object', 'null'], additionalProperties: false, required: ['cells', 'of'],
+                description: 'For a gene read for a sample of the open cells: the cells its statistics are of.',
+                properties: { cells: COUNT, of: COUNT },
+              },
+              highest_mean: { type: ['string', 'null'], description: 'The group whose mean is highest; null for a categorical field.' },
+              groups: {
                 type: 'array',
                 items: {
                   type: 'object', additionalProperties: false, required: ['label', 'cells'],
-                  properties: { label: { type: 'string' }, cells: COUNT },
+                  properties: {
+                    label: { type: 'string' },
+                    cells: COUNT,
+                    mean: { type: ['number', 'null'], 'x-rounded': true },
+                    median: { type: ['number', 'null'] },
+                    min: { type: ['number', 'null'] },
+                    max: { type: ['number', 'null'] },
+                    above_zero: { type: ['number', 'null'], 'x-rounded': true, description: 'Share of the cells with a value above zero.' },
+                    top: {
+                      type: 'array',
+                      items: {
+                        type: 'object', additionalProperties: false, required: ['label', 'cells'],
+                        properties: { label: { type: 'string' }, cells: COUNT },
+                      },
+                    },
+                  },
                 },
               },
             },
@@ -403,8 +508,8 @@ export const readActions = Object.freeze([
         },
       },
     },
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Summarized ${quote.bare(params.field.key)} by ${quote.bare(params.by.key)}`,
-    code: params => `summarize(${JSON.stringify(params.field.key)}, by=${JSON.stringify(params.by.key)}${params.categories === undefined ? '' : `, categories=${JSON.stringify(params.categories)}`}${params.within === undefined ? '' : `, within=${JSON.stringify(params.within)}`})`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Summarized ${params.fields.length === 1 ? quote.bare(params.fields[0].key) : formatCountOf(params.fields.length, 'field')} by ${quote.bare(params.by.key)}`,
+    code: params => `summarize(${JSON.stringify(params.fields.map(field => field.key))}, by=${JSON.stringify(params.by.key)}${params.categories === undefined ? '' : `, categories=${JSON.stringify(params.categories)}`}${params.statistics === undefined ? '' : `, statistics=${JSON.stringify(params.statistics)}`}${params.within === undefined ? '' : `, within=${JSON.stringify(params.within)}`})`,
   }),
   defineAction({
     type: 'vector-field.summary',
@@ -419,14 +524,14 @@ export const readActions = Object.freeze([
         view: { ...VIEW, description: 'The view whose embedding the arrows are read in: "View N"; the selected view when left out.' },
         categories: { type: 'array', items: CATEGORY_LABEL, minItems: 1, uniqueItems: true, description: 'Only these categories of `by` (else every category with cells); their arrows still lead into every category.' },
         neighbors: { type: 'integer', minimum: 2, default: 30, description: 'How many nearest cells (in the embedding) each cell\'s arrow is shared among.' },
-        visible_only: { type: 'boolean', default: false, description: 'Only the cells the view shows (its filters and hidden categories), as cells and as neighbors.' },
+        visible_only: { type: 'boolean', default: true, description: 'Only the cells the view shows (its filters and hidden categories), as cells and as neighbors; false: every open cell.' },
       },
     },
     reads: [],
     effect: 'read',
     result: {
       type: 'object', additionalProperties: false,
-      required: ['vector_field', 'view', 'embedding', 'by', 'cells', 'without_vector', 'neighbors', 'groups', 'empty'],
+      required: ['vector_field', 'view', 'embedding', 'by', 'cells', 'hidden', 'without_vector', 'neighbors', 'groups', 'empty'],
       properties: {
         vector_field: { type: 'string' },
         view: { type: 'string' },
@@ -436,6 +541,7 @@ export const readActions = Object.freeze([
         },
         by: { type: 'string' },
         cells: { ...COUNT, description: 'Cells read (with a vector and a category).' },
+        hidden: { ...COUNT, description: 'Cells left out because the view hides them (0 with visible_only false).' },
         without_vector: { ...COUNT, description: 'Cells left out for having no vector.' },
         neighbors: COUNT,
         empty: { ...COUNT, description: 'Categories left out for having no cells read.' },
@@ -449,7 +555,7 @@ export const readActions = Object.freeze([
               speed: { type: 'number', description: 'Mean speed of its cells over the mean of all cells read (1: as fast as the average cell).' },
               coherence: { type: 'number', description: 'How aligned its arrows are, 0 to 1: the length of the mean of their unit vectors (1: all point the same way; near 0: every way, or still).' },
               direction: { type: 'array', items: { type: 'number' }, description: 'The mean direction as a unit vector in the embedding\'s axes (x, y[, z]).' },
-              heading: { type: ['string', 'null'], description: 'The direction in words on a 2-D view as drawn (right, up and right, …); null when not 2-D or not aligned (coherence below 0.2).' },
+              heading: { type: ['string', 'null'], description: 'The direction in words on a 2D view as drawn (right, up and right, …); null when not 2D or not aligned (coherence below 0.2).' },
               towards: {
                 type: 'array',
                 description: 'Where its arrows lead, largest first: each category\'s share of the flow (own category included), shares of 2% or more.',
@@ -469,23 +575,24 @@ export const readActions = Object.freeze([
   defineAction({
     type: 'views.state',
     title: 'Read the views',
-    summary: 'Each open view: its name (what actions name it by), the name it was given (view_rename), its title, the representation it shows, what it is colored by, its filters and camera; the layout; the highlight pages with their groups; whether the person\'s system asks for reduced motion.',
+    summary: 'Each open view: its name (what actions name it by), the name it was given (view_rename), its title, the representation it shows, what it is colored by, its filters and the cells they leave shown, and its camera; the layout, with how many views stand side by side (the window\'s width decides that, no action does); the highlight pages with their groups; whether the person\'s system asks for reduced motion. view_keep adds a view beside it, view_split one for each category of a field.',
     group: 'Views',
     params: NO_PARAMS,
     reads: [],
     effect: 'read',
     result: {
-      type: 'object', additionalProperties: false, required: ['active', 'layout', 'cameras_locked', 'views', 'highlights', 'reduced_motion'],
+      type: 'object', additionalProperties: false, required: ['active', 'layout', 'columns', 'cameras_locked', 'views', 'highlights', 'reduced_motion'],
       properties: {
         active: { type: 'string', description: 'The name of the view the controls act on ("View N").' },
         reduced_motion: { type: 'boolean', description: 'The person\'s system asks for reduced motion (an accessibility setting): a camera path goes to its last keyframe at once instead of playing, the camera stops when let go instead of gliding, a zoom arrives at once, the velocity flow is drawn as a still picture and highlights do not pulse. Say so when the person expects motion.' },
         layout: { type: 'string', enum: ['single', 'grid'] },
+        columns: { type: 'integer', minimum: 1, description: 'How many views stand side by side on the screen now, by the window\'s width: 1 in a grid is one above the other.' },
         cameras_locked: { type: 'boolean' },
         views: {
           type: 'array',
           items: {
             type: 'object', additionalProperties: false,
-            required: ['name', 'label', 'title', 'live', 'active', 'representation', 'colored_by', 'filters', 'camera'],
+            required: ['name', 'label', 'title', 'live', 'active', 'representation', 'colored_by', 'filters', 'cells_shown', 'cells_open', 'camera'],
             properties: {
               name: { type: 'string', description: 'What actions name the view by: "View N" as the Compare views list numbers it.' },
               label: { type: ['string', 'null'], description: 'The name the view was given (view_rename), shown beside its number in its row, on its pane and as its panel\'s title in a figure; null when it has none.' },
@@ -498,6 +605,8 @@ export const readActions = Object.freeze([
               },
               colored_by: { oneOf: [FIELD_RESULT, { type: 'null' }] },
               filters: { type: 'array', items: { type: 'string' } },
+              cells_shown: { ...COUNT, description: 'The cells the view shows, every filter applied.' },
+              cells_open: { ...COUNT, description: 'The open cells, which its filters choose from.' },
               camera: { oneOf: [CAMERA, { type: 'null' }] },
             },
           },
@@ -533,15 +642,16 @@ export const readActions = Object.freeze([
   defineAction({
     type: 'view.picture',
     title: 'Take a picture of a view',
-    summary: 'A PNG of a view as the figure export draws it (points, legend, the vector field as arrows, the PAGA graph), or as the screen shows it now (source "screen": the vector field\'s moving flow, the connectivity edges and a playing camera path\'s caption included, which a figure cannot draw), or the whole figure exactly as Export would download it now with the Figure export settings (source "export": size, frame, background, fonts, title, panel titles, legends, every view while Export all views is on: check a figure with it before the person downloads it); returned as base64; nothing is downloaded.',
+    summary: 'A PNG of a view as the figure export draws it (points, legend, the vector field as arrows, the PAGA graph, the connectivity edges), or as the screen shows it now (source "screen": the vector field\'s moving flow and a playing camera path\'s caption included, which a figure cannot draw), or the whole figure exactly as Export would download it now with the Figure export settings (source "export": size, frame, background, fonts, title, panel titles, legends, every view while Export all views is on: check a figure with it before the person downloads it), or the figure page with all its panels (source "page"); returned as base64; nothing is downloaded.',
     group: 'Views',
+    everyday: true,
     params: {
       type: 'object', additionalProperties: false,
       properties: {
-        view: { ...VIEW, description: 'The view: "View N" as the Compare views list numbers it; the selected view when left out. Not with source "export" (it draws what Export would).' },
+        view: { ...VIEW, description: 'The view: "View N" as the Compare views list numbers it; the selected view when left out. Not with source "export" or "page" (each draws a whole figure).' },
         source: {
-          enum: ['figure', 'screen', 'export'], default: 'figure',
-          description: 'figure: one view drawn as the figure export draws it (points, legend, the vector field as arrows and the PAGA graph; not the connectivity edges), with plain settings (no title, 12 px text, the screen\'s background). screen: the view\'s pane as the screen shows it now, overlays included (the moving flow caught at this instant), no legend; the view must be on screen. export: the figure Export would download now, with every Figure export setting (figure_export_set), scaled down into width × height (ask 1200 × 1200 or more to read a multi-panel figure\'s titles).',
+          enum: ['figure', 'screen', 'export', 'page'], default: 'figure',
+          description: 'figure: one view drawn as the figure export draws it (points, legend, the vector field as arrows, the PAGA graph and the connectivity edges), with plain settings (no title, 12 px text, the screen\'s background). screen: the view\'s pane as the screen shows it now, names and overlays included (the moving flow caught at this instant), no legend; the view must be on screen. export: the figure Export would download now, with every Figure export setting (figure_export_set), scaled down into width × height (ask 1200 × 1200 or more to read a multi-panel figure\'s titles). page: the figure page (figure_page_get), as figure_page_export would write it, as large as width × height holds.',
         },
         width: { type: 'integer', minimum: 100, maximum: 20000, default: 640, description: 'The width of the box the plot fits in, in pixels: the plot keeps the view\'s shape inside width × height, as the figure export frames it (the picture adds its margins and the legend). With source "export": the box the whole figure is scaled down into (never up).' },
         height: { type: 'integer', minimum: 100, maximum: 20000, default: 480, description: 'The height of the box the plot fits in, in pixels (source "export": of the box the figure is scaled into).' },
@@ -551,7 +661,7 @@ export const readActions = Object.freeze([
     reads: [],
     effect: 'read',
     result: {
-      type: 'object', additionalProperties: false, required: ['png', 'width', 'height', 'plot', 'view', 'label', 'notes'],
+      type: 'object', additionalProperties: false, required: ['png', 'width', 'height', 'picture', 'plot', 'view', 'label', 'notes'],
       properties: {
         png: {
           type: 'string', contentEncoding: 'base64', contentMediaType: 'image/png',
@@ -559,6 +669,10 @@ export const readActions = Object.freeze([
         },
         width: { type: 'integer', description: 'The image\'s width in pixels.' },
         height: { type: 'integer', description: 'The image\'s height in pixels.' },
+        picture: {
+          type: ['integer', 'null'],
+          description: 'The picture\'s number on this page: highlight_box draws a box on it, as fractions of the image, and highlights the cells it showed there; null for an "export" picture of every view.',
+        },
         plot: {
           type: ['object', 'null'], additionalProperties: false, required: ['width', 'height'],
           description: 'The plot\'s size in the image: the largest rectangle of the view\'s shape inside the width × height asked for; null for an "export" picture of every view.',
@@ -575,7 +689,7 @@ export const readActions = Object.freeze([
   defineAction({
     type: 'analysis.picture',
     title: 'Take a picture of a plot',
-    summary: 'A PNG of a plot, drawn from what it shows whether or not its window is open: an analysis\'s plot as its window or the panel draws it (analysis, in), or a computed result\'s diagnostic as its Computed details draw it (result, diagnostic, pick). Returned as base64; nothing is downloaded. Its numbers: analysis_result, compute_result.',
+    summary: 'A PNG of a plot, drawn from what it shows whether or not its window is open: an analysis\'s plot as its window or the panel draws it (analysis, in), or a computed result\'s diagnostic as its Computed details draw it (result, diagnostic, pick). Returned as base64; nothing is downloaded. Its numbers: analysis_result, compute_result. A histogram or a violin, box, density or pie plot of a field or a gene: choose it with analysis_detailed_set first.',
     group: 'Analysis',
     params: {
       type: 'object', additionalProperties: false,

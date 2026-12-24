@@ -1,19 +1,25 @@
 /**
- * @fileoverview The Stored dialog (Session › Open data › Stored › Manage…):
+ * @fileoverview The Stored dialog (Session › Stored › Manage…):
  * everything kept in this browser for later visits
  * (`data/anndata/transcode/space.js` `listKeptStores`), grouped by dataset —
- * its file's name and host, never a link — with a row per kind kept of it
- * (a converted R object or MatrixMarket folder, a file downloaded whole, the
- * gene index of a matrix stored cell by cell for one cell order, the data
- * computed from it, and any other kind the list carries), each with its
- * size, when it was last used, whether an open tab uses it and, where
- * known, what it spares the next opening. The person ticks rows and removes
+ * the name it was opened or listed under (a catalog's name for one of its
+ * datasets), then its file's name and host, never a link — with a row per
+ * kind kept of it (a converted R object or MatrixMarket folder, a file
+ * downloaded whole, the gene index of a matrix stored cell by cell for one
+ * cell order, the data computed from it, and any other kind the list
+ * carries; the files of the library, such as gene sets, are a group of their
+ * own, each by its name), each with its size, whether it was only listed (read for a
+ * catalog's picker, never opened), when it was last used, whether an open
+ * tab uses it and, where known, what it spares the next opening. The person ticks rows and removes
  * them, removes one dataset's whole, or everything no tab uses
  * (`removeKeptStores`). A row an open tab uses cannot be ticked, and says
  * so. A dataset's computed data is one row; *Results* under it opens the
  * table of them (`data/kept/computed-results.js` `listComputedResults`:
  * each result's method and keys, its size, when it was last used and how
- * many saved states use it), each ticked and removed like a row. Under the
+ * many saved states use it), each ticked and removed like a row. A removal
+ * that takes a saved state or My datasets asks first and says what goes
+ * (`removalQuestion`): nothing makes them again, where a kept file is read
+ * again at the next opening. Under the
  * datasets, the saved states
  * (`app/history/autosave.js`: the histories this browser autosaved and the
  * named saves, in IndexedDB: one row per saved state, its dataset, steps,
@@ -37,7 +43,8 @@
  * says it (`keptStoragePlace`): this site's private storage in the browser
  * profile, how much the browser lets the site use, and whether it keeps it
  * when the disk runs low, with the request to (`keepKeptStoresWhenSpaceIsLow`,
- * asked only on the person's click). A window that gives the site no
+ * asked only on the person's click), and whether Cellucid itself opens with
+ * no network (`app/opens-offline.js`). A window that gives the site no
  * storage says it keeps data only until the tab closes.
  *
  * An agent, a notebook and a replay list and remove the same rows with
@@ -50,29 +57,35 @@
  * @module ui/modules/kept-stores-dialog
  */
 
-import {
-  checkKeptStores, keepKeptStoresWhenSpaceIsLow, keptStoragePlace, listKeptStores, removeKeptStores,
-} from '../../../data/anndata/transcode/space.js';
+import { checkKeptStores, keepKeptStoresWhenSpaceIsLow, removeKeptStores } from '../../../data/anndata/transcode/space.js';
 import { onKeptChange } from '../../../data/kept/catalog.js';
+import { codeCacheBytes } from '../../../data/kept/code-cache.js';
 import { RESULT_ID, listComputedResults, removeComputedResults } from '../../../data/kept/computed-results.js';
 import { describeHostPace, forgetHostLinks, forgetHostPace, rememberedHostPaces, rememberedHosts } from '../../../data/host-link-memory.js';
 import { realmHosts } from '../../../formats/io/hosts.js';
 import { countDecoderDecisions, forgetDecoderDecisions } from '../../../formats/io/decoder-memory.js';
-import { listSavedStates, onSavedStatesChange, removeSavedStates } from '../../history/autosave.js';
-import { listLocalFiles, localHandlesAvailable, onLocalFilesChange } from '../../library/local-file-handles.js';
-import { forgetMyDatasets, listMyDatasets, onMyDatasetsChange } from '../../library/my-datasets.js';
+import { onSavedStatesChange, readSavedStates, removeSavedStates } from '../../history/autosave.js';
+import { localHandlesAvailable, onLocalFilesChange } from '../../library/local-file-handles.js';
+import { forgetMyDatasets, onMyDatasetsChange } from '../../library/my-datasets.js';
+import { LEAVING, REMOVED_ONCE_FREE, staysInUse } from '../../../words/in-use.js';
 import { PLACES } from '../../../words/place-names.js';
+import { NOT_ALL_YET, NO_ANSWER_YET, UNTIL_IT_ANSWERS, keepsAnything, readStored } from './kept-stores-reading.js';
 import { savedStateWords } from './state/model.js';
 import { describeSubsampleMethod } from '../../../data/subsample.js';
-import { formatBytes, formatCountOf, formatDuration, formatAgo } from '../../../utils/format-units.js';
+import { formatBytes, formatCount, formatCountOf, formatDuration, formatAgo } from '../../../utils/format-units.js';
+import { askStorage, readParts } from '../../../utils/storage-wait.js';
+import { upperFirst } from '../../../utils/text-case.js';
 import { createButton, createDisclosure, createSelectItem, renderFactList } from '../components/controls.js';
 import { wireAppDialog } from '../components/app-dialog.js';
+import { fitNames } from '../components/name-list.js';
+import { showConfirmDialog } from '../components/confirm-dialog.js';
+import { keepForOffline } from '../../opens-offline.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
 import { listNames, quoteName } from '../../actions/targets/names.js';
 import { pressEnded } from '../core/press-hold.js';
 
 /** The order a dataset's rows are listed in, by kind; a kind not named here comes last. */
-const KIND_ORDER = ['parts', 'gene-index', 'converted', 'download', 'computed'];
+const KIND_ORDER = ['link', 'parts', 'gene-index', 'converted', 'download', 'computed'];
 
 /**
  * What a kept item is, in a few words.
@@ -88,11 +101,14 @@ export function describeKeptKind(item) {
     case 'gene-index': {
       const cells = item.order == null
         ? null
-        : item.order.order === 'file' ? 'every cell' : describeSubsampleMethod(item.order);
+        : item.order.order === 'file' ? 'every cell' : 'part of the cells';
       const of = [item.matrix, cells].filter(Boolean).join(', ');
       return of === '' ? 'Gene index' : `Gene index (${of})`;
     }
     case 'computed': return item.count > 0 ? `Computed data (${formatCountOf(item.count, 'result')})` : 'Computed data';
+    case 'link': return 'What its link opens';
+    case 'dataset-list': return 'The list last read, and starting views';
+    case 'library': return item.what ?? 'A file of the library';
     default: return `Kept ${item.kind}`;
   }
 }
@@ -100,45 +116,56 @@ export function describeKeptKind(item) {
 /**
  * One computed result as a row of its dataset's table of results: its
  * method and the keys it made, its size, and the facts under it (when last
- * used, whether a tab uses it, how many saved states use it).
+ * used, whether another version of Cellucid made its values, whether a tab
+ * uses it, how many saved states use it).
  *
  * @param {import('../../../data/kept/computed-results.js').KeptResult} result
  * @param {number} [now]
  * @returns {{name: string, size: string, meta: string, removable: boolean}}
  */
 export function describeKeptResult(result, now = Date.now()) {
+  const use = result.histories > 0 ? `used by ${formatCountOf(result.histories, 'saved state')}` : result.held || result.tabs > 0 ? '' : 'not referred to';
   return {
     name: `${result.method}: ${result.keys.join(', ')}`,
     size: formatBytes(result.bytes),
     meta: [
       result.used > 0 ? `used ${formatAgo(result.used, now).long}` : '',
-      result.held ? 'in use by an open tab' : '',
-      result.histories > 0 ? `used by ${formatCountOf(result.histories, 'saved state')}` : result.held || result.tabs > 0 ? '' : 'not referred to',
+      result.otherVersion ? 'made by another version of Cellucid' : '',
+      ...(result.leaving ? [LEAVING] : [result.held ? 'in use by an open tab' : '', use]),
     ].filter(Boolean).join(' · '),
-    removable: !result.held,
+    removable: !result.leaving,
   };
 }
 
 /**
  * One kept item as a row of its dataset: what it is, its size, and the facts
- * under it (when last used, whether a tab uses it, what it spares).
+ * under it (when last used, whether a tab uses it, what it spares, how the
+ * cells of a gene index of part of them were chosen).
  *
  * @param {import('../../../data/anndata/transcode/space.js').KeptItem} item
  * @param {number} [now]
  * @returns {{name: string, size: string, meta: string, removable: boolean}}
  */
 export function describeKeptItem(item, now = Date.now()) {
-  const held = item.held === 'this-tab'
-    ? 'in use by this tab'
-    : item.held === 'other-tab' ? 'in use by another tab' : '';
+  const held = usedBy(item);
   const saves = Number.isFinite(item.saves) && item.saves > 0 ? `saves ${formatBytes(item.saves)} next open` : '';
+  // Which part of the cells: what tells two indexes of one matrix apart.
+  const chosen = item.kind === 'gene-index' && item.order != null && item.order.order !== 'file' ? `cells by ${describeSubsampleMethod(item.order)}` : '';
   return {
     name: describeKeptKind(item),
     size: formatBytes(item.bytes),
-    // How long ago, in the words every list of the app uses (`utils/format-units.js` `formatAgo`).
-    meta: [item.used > 0 ? `used ${formatAgo(item.used, now).long}` : '', held, saves].filter(Boolean).join(' · ') || 'not used yet',
-    removable: item.held === 'none',
+    // How long ago, in the words every list of the app uses (`utils/format-units.js` `formatAgo`);
+    // first, that it was read only to list the dataset in a catalog's picker.
+    meta: [item.listed === true ? 'only listed' : '', item.used > 0 ? `used ${formatAgo(item.used, now).long}` : '', held, saves, chosen]
+      .filter(Boolean).join(' · ') || 'not used yet',
+    removable: !item.leaving,
   };
+}
+
+/** Whether a tab uses a row's thing, and that it goes with that tab once it was removed: empty for one no tab uses. */
+function usedBy({ held, leaving }) {
+  if (leaving) return LEAVING;
+  return held === 'this-tab' ? 'in use by this tab' : held === 'other-tab' ? 'in use by another tab' : '';
 }
 
 /** The id a saved state's row carries (`saved:` and its id), apart from kept items' ids. */
@@ -147,12 +174,14 @@ const SAVED_ID = 'saved:';
 /**
  * A saved state as a row: its dataset, its size, and what it is (the
  * history this browser kept, or a save under its name), how many steps it
- * holds and when it was last written.
+ * holds, and when it was last written, or that an open tab writes it (then
+ * it changes as that tab works): one removed in use stays until that tab
+ * closes, as a kept item a tab uses does.
  *
  * @param {{kind: 'autosave'|'named', name: string|null, lastStep?: string|null, dataset: {name: string|null}, steps: number,
- *   bytes: number, updatedAt: number, openable: boolean}} saved - `listSavedStates`
+ *   bytes: number, updatedAt: number, openable: boolean, inFile?: boolean, held: 'this-tab'|'other-tab'|'none', leaving?: boolean}} saved - `readSavedStates`
  * @param {number} [now]
- * @returns {{name: string, size: string, meta: string}}
+ * @returns {{name: string, size: string, meta: string, removable: boolean}}
  */
 export function describeSavedState(saved, now = Date.now()) {
   return {
@@ -161,9 +190,10 @@ export function describeSavedState(saved, now = Date.now()) {
     meta: [
       savedStateWords(saved),
       formatCountOf(saved.steps, 'step'),
-      saved.updatedAt > 0 ? `${saved.kind === 'named' ? 'saved' : 'changed'} ${formatAgo(saved.updatedAt, now).long}` : '',
+      usedBy(saved) || (saved.updatedAt > 0 ? `${saved.kind === 'named' ? 'saved' : 'changed'} ${formatAgo(saved.updatedAt, now).long}` : ''),
       saved.openable ? '' : 'kept by another version',
     ].filter(Boolean).join(' · '),
+    removable: saved.leaving !== true,
   };
 }
 
@@ -189,11 +219,13 @@ export function describeMyDatasets(datasets, files = 0) {
 }
 
 /**
- * The kept items by dataset (`item.file`): its name and host, its rows in
- * kind order, its bytes, most recently used dataset first.
+ * The kept items by dataset (`item.file`): its file's name and host, the
+ * name it was opened or listed under (`title`: a catalog's name for one of
+ * its datasets; null when none was given), its rows in kind order, its
+ * bytes, most recently used dataset first.
  *
  * @param {ReadonlyArray<import('../../../data/anndata/transcode/space.js').KeptItem>} items
- * @returns {Array<{file: string, name: string, host: string, bytes: number, used: number,
+ * @returns {Array<{file: string, name: string, title: string|null, host: string, bytes: number, used: number,
  *   items: import('../../../data/anndata/transcode/space.js').KeptItem[]}>}
  */
 export function groupKeptItems(items) {
@@ -201,10 +233,11 @@ export function groupKeptItems(items) {
   for (const item of items) {
     let group = groups.get(item.file);
     if (group === undefined) {
-      group = { file: item.file, name: null, host: null, bytes: 0, used: 0, items: [] };
+      group = { file: item.file, name: null, title: null, host: null, bytes: 0, used: 0, items: [] };
       groups.set(item.file, group);
     }
     group.name ??= item.name;
+    group.title ??= item.title ?? null;
     group.host ??= item.host;
     group.bytes += item.bytes;
     group.used = Math.max(group.used, item.used);
@@ -221,24 +254,63 @@ export function groupKeptItems(items) {
     .sort((a, b) => b.used - a.used || (a.file < b.file ? -1 : 1));
 }
 
+/** The *Opens offline* row of each answer (`OfflineOpening`). */
+const OPENS_OFFLINE = Object.freeze({
+  kept: {
+    value: 'yes',
+    title: 'Cellucid itself is kept here, so it opens with no connection, and files on this computer open in it, with their analyses and charts. A dataset opened from a link opens as far as this browser keeps its parts; the rest needs the connection.',
+  },
+  later: {
+    value: 'from a later visit',
+    title: 'Not every file of Cellucid is kept here yet; the next visit with a connection keeps the rest.',
+  },
+  refused: {
+    value: 'no, this browser does not keep Cellucid',
+    title: 'The browser refused to keep the page: a private window, an address without https, or no room for it. With no connection it cannot open.',
+  },
+});
+
+/**
+ * Whether this browser opens Cellucid with no network, as a row. A window
+ * whose storage does not last keeps the app's files as long as it is open.
+ *
+ * @param {{opening: import('../../opens-offline.js').OfflineOpening, bytes: number}} offline
+ * @param {boolean} lasts - Whether what the window keeps outlives it (`keptStoragePlace` `available`)
+ * @returns {import('../components/controls.js').FactRow}
+ */
+function offlineFact({ opening, bytes }, lasts) {
+  const { value, title } = OPENS_OFFLINE[opening];
+  const until = opening === 'kept' && !lasts ? ', until the tab closes' : '';
+  const takes = bytes > 0 ? ` · ${formatBytes(bytes)}` : '';
+  return { label: 'Opens offline', value: `${value}${until}${takes}`, title: `${title} Cellucid's own files are the first to go when room is short.` };
+}
+
+/** What a browser that removes this site's storage takes for good, and what to do about it. */
+const NOWHERE_ELSE = `Saved states and ${PLACES.myDatasets.name} are nowhere else: Save… (State) puts a state in a file.`;
+
 /**
  * Where what is kept lives, as rows of the dialog's *Where it's kept*
  * table (`renderFactList`).
  *
- * @param {Awaited<ReturnType<typeof keptStoragePlace>>} place
- * @param {{asked?: boolean|null, handles?: boolean}} [request] - `asked`: what the browser
+ * @param {import('./kept-stores-reading.js').StoredReading['place']} place
+ * @param {{asked?: boolean|null, handles?: boolean, offline?: {opening: import('../../opens-offline.js').OfflineOpening, bytes: number}|null}} [request] - `asked`: what the browser
  *   answered when asked to keep it when space is low (null: not asked);
  *   `handles`: whether this browser gives handles of files to reopen
- *   (`localHandlesAvailable`), the only browsers where they are named
+ *   (`localHandlesAvailable`), the only browsers where they are named;
+ *   `offline`: whether it opens Cellucid with no network (`keepForOffline`)
+ *   and the bytes the app's own files take (`codeCacheBytes`); null, no row:
+ *   not answered yet, or a page that runs its sources
  * @returns {import('../components/controls.js').FactRow[]}
  */
-export function whereFacts(place, { asked = null, handles = false } = {}) {
+export function whereFacts(place, { asked = null, handles = false, offline = null } = {}) {
+  const opensOffline = offline === null ? [] : [offlineFact(offline, place?.available !== false)];
+  if (place === null) return [{ label: 'Place', value: 'This browser\'s storage gives no answer', title: UNTIL_IT_ANSWERS }, ...opensOffline];
   if (!place.available) {
     return [{
       label: 'Place',
       value: 'This browser window keeps data only until the tab closes',
       title: 'It gives this site no storage that lasts (a private window, or a browser without it): nothing is kept for a later visit.',
-    }];
+    }, ...opensOffline];
   }
   let host = null;
   try {
@@ -259,7 +331,12 @@ export function whereFacts(place, { asked = null, handles = false } = {}) {
         ? `Files in its private file system, the saved states of histories, ${PLACES.myDatasets.name} with the browser's handles of files to reopen and the decoder choices in its IndexedDB, connection speeds and request spacing in its localStorage: all of them this site's storage in this browser.`
         : `Files in its private file system, the saved states of histories, ${PLACES.myDatasets.name} and the decoder choices in its IndexedDB, connection speeds and request spacing in its localStorage: all of them this site's storage in this browser.`,
     },
-    { label: 'Removed by', value: 'this dialog, or the browser\'s Clear site data' },
+    {
+      label: 'Removed by',
+      value: 'this dialog, Clear site data, or the browser by itself',
+      title: `Safari removes what a site keeps once you have used Safari on seven days without a click, a tap or a key pressed there. Any browser can when the disk runs low. ${NOWHERE_ELSE}`,
+    },
+    ...opensOffline,
   ];
   if (place.estimate !== null) {
     const left = Math.max(0, place.estimate.quota - place.estimate.usage);
@@ -279,7 +356,7 @@ export function whereFacts(place, { asked = null, handles = false } = {}) {
         : place.persisted === false ? 'no, the browser may clear it' : 'not said by the browser',
     title: kept
       ? 'The browser keeps this site\'s storage when the disk runs low.'
-      : 'When the disk runs low the browser may clear this site\'s storage; what is kept is then read again when it is next opened.',
+      : `When the disk runs low the browser may clear this site's storage. Datasets are then read again when next opened. ${NOWHERE_ELSE}`,
   });
   return rows;
 }
@@ -376,10 +453,85 @@ export function spacedOriginsOf(hosts, paces) {
   if (unknown.length > 0) {
     throw new ActionRefused(
       `No request spacing is kept for ${listNames(unknown)}; ${paces.length === 0 ? 'none is kept' : `it is kept for ${listNames([...new Set(paces.map(hostOf))])}`} (stored_list).`,
-      { code: 'no-target', type: 'stored.remove' },
+      { code: 'stored-no-such-spacing', type: 'stored.remove' },
     );
   }
   return paces.filter(pace => hosts.includes(hostOf(pace))).map(pace => pace.origin);
+}
+
+/**
+ * The dataset `stored.remove` names: by the name the dialog shows it under
+ * or its file's name, and, where several are kept under that name, by the
+ * host each is read from.
+ *
+ * @param {ReturnType<typeof groupKeptItems>} groups
+ * @param {string} name
+ * @param {string} [host]
+ * @returns {ReturnType<typeof groupKeptItems>[number]}
+ */
+export function keptDatasetOf(groups, name, host) {
+  const type = 'stored.remove';
+  const named = groups.filter(group => group.title === name || group.name === name);
+  const found = host === undefined ? named : named.filter(group => group.host === host);
+  if (found.length === 1) return found[0];
+  if (found.length > 1) {
+    const hosts = [...new Set(found.map(group => group.host))];
+    throw new ActionRefused(
+      `${formatCountOf(found.length, 'dataset')} are kept as ${quoteName(name)}, ${hosts.length > 1 ? `read from ${listNames(hosts)}: name the host too` : `all read from ${quoteName(hosts[0])}: name their items by id`} (stored_list).`,
+      { code: 'ambiguous-dataset', type },
+    );
+  }
+  const kept = groups.length === 0 ? 'nothing is kept' : `kept are ${listNames([...new Set(groups.map(group => group.title ?? group.name))])}`;
+  throw new ActionRefused(
+    named.length > 0
+      ? `What is kept as ${quoteName(name)} is read from ${listNames([...new Set(named.map(group => group.host))])}, not from ${quoteName(host)} (stored_list).`
+      : `Nothing is kept of a dataset ${quoteName(name)}; ${kept} (stored_list).`,
+    { code: 'stored-no-such-dataset', type },
+  );
+}
+
+/**
+ * What to ask before a removal that takes what nothing makes again: the
+ * saved states (histories a person worked on) and the list of My datasets.
+ * Null when it takes neither: a kept file, a computed result and a measured
+ * speed come back by themselves. A save is a line of its own, first; several
+ * autosaves of a dataset are one, by the last of them. It says what has no way
+ * back: whatever no file holds, marked line by line where a file holds the rest.
+ *
+ * @param {{saved: Parameters<typeof describeSavedState>[0][], datasets?: number, everything?: boolean}} going - the saved
+ *   states that would go, how many datasets My datasets would forget, and whether the rest goes too (Remove all)
+ * @param {number} [now]
+ * @returns {{title: string, message: string, details: string[], confirmText: string}|null}
+ */
+export function removalQuestion({ saved, datasets = 0, everything = false }, now = Date.now()) {
+  if (saved.length === 0 && datasets === 0) return null;
+  const states = formatCountOf(saved.length, 'saved state');
+  const going = [saved.length > 0 ? states : '', datasets > 0 ? PLACES.myDatasets.name : ''].filter(Boolean).join(' and ');
+  const said = saved.map(state => ({ state, ...describeSavedState(state, now) }));
+  const lost = saved.filter(state => state.inFile !== true).length;
+  const marked = lost < saved.length && lost + datasets > 0;
+  /** How a line of the states `of` ends where only some have no way back. */
+  const mark = of => {
+    const here = of.filter(each => each.state.inFile !== true).length;
+    return !marked || here === 0 ? '' : ` · ${here < of.length ? `${formatCount(here)} ` : ''}only in this browser`;
+  };
+  const autosaves = new Map();
+  for (const each of said) if (each.state.kind !== 'named') autosaves.set(each.name, [...(autosaves.get(each.name) ?? []), each]);
+  return {
+    title: `Remove ${everything ? 'everything, with ' : ''}${going}?`,
+    message: marked ? 'Once removed, there is no way back for what is only in this browser.'
+      : lost + datasets > 0 ? 'Kept only in this browser: once removed, there is no way back.'
+        : saved.length === 1 ? 'A file holds all of it.' : 'A file holds all of each.',
+    details: [
+      ...said.filter(each => each.state.kind === 'named').map(each => `${each.name}: ${each.meta}${mark([each])}`),
+      ...[...autosaves].map(([name, of]) => {
+        const last = of.reduce((latest, each) => (each.state.updatedAt > latest.state.updatedAt ? each : latest));
+        return `${name}: ${of.length === 1 ? '' : `${formatCountOf(of.length, 'autosave')}, the last: `}${last.meta}${mark(of)}`;
+      }),
+      ...(datasets > 0 ? [`${PLACES.myDatasets.name}: the list of ${formatCountOf(datasets, 'dataset')} you opened, not the files${marked ? ' · only in this browser' : ''}`] : []),
+    ],
+    confirmText: 'Remove',
+  };
 }
 
 /**
@@ -397,8 +549,20 @@ export function describeRemoval({ removed, held, hosts = 0, paces = 0, decoders 
   if (hosts > 0) parts.push(`Forgot the connection speeds of ${formatCountOf(hosts, 'host')}.`);
   if (paces > 0) parts.push(`Forgot the request spacing of ${formatCountOf(paces, 'host')}.`);
   if (decoders > 0) parts.push('Forgot the decoder choices.');
-  if (held > 0) parts.push(`${formatCountOf(held, 'item')} in use by an open tab ${held === 1 ? 'stays' : 'stay'} until that tab closes.`);
+  if (held > 0) parts.push(staysInUse(held, formatCountOf(held, 'item')));
   return parts.length === 0 ? 'Nothing was removed.' : parts.join(' ');
+}
+
+/**
+ * A removal's question in the app's confirmation dialog, over this one.
+ *
+ * @param {NonNullable<ReturnType<typeof removalQuestion>>} question
+ * @returns {Promise<boolean>}
+ */
+function askInDialog(question) {
+  return new Promise(resolve => {
+    showConfirmDialog({ ...question, onConfirm: () => resolve(true), onCancel: () => resolve(false) });
+  });
 }
 
 /**
@@ -410,7 +574,7 @@ export function describeRemoval({ removed, held, hosts = 0, paces = 0, decoders 
  *   hosts?: () => Array<{origin: string, latencyMs: number, bytesPerMs: number}>, forgetHosts?: () => void,
  *   paces?: () => Array<{origin: string, paceMs: number, at: number}>, forgetPace?: (origin: string) => void,
  *   paceChanges?: (listener: () => void) => (() => void),
- *   savedStates?: () => Promise<Array>, removeSaved?: (ids: string[]|null) => Promise<number>,
+ *   savedStates?: () => Promise<Array>, removeSaved?: (ids: string[]|null) => Promise<{removed: number, held: number}>,
  *   savedChanges?: (listener: () => void) => (() => void),
  *   library?: () => Promise<Array>, forgetLibrary?: () => Promise<{datasets: number, handles: number}>,
  *   libraryChanges?: (listener: () => void) => (() => void),
@@ -418,8 +582,11 @@ export function describeRemoval({ removed, held, hosts = 0, paces = 0, decoders 
  *   onShowLibrary?: ((opener: HTMLElement) => void)|null,
  *   decoders?: () => Promise<number>, forgetDecoders?: () => Promise<boolean>,
  *   results?: () => Promise<Array>, removeResults?: (ids: string[]) => Promise<{removed: number, held: number}>,
+ *   ask?: (question: NonNullable<ReturnType<typeof removalQuestion>>) => Promise<boolean>,
  *   onRemoved?: () => void,
- *   actions?: {provide: (type: string, handler: Function) => () => void}|null}} [options] - `hosts`/`forgetHosts`: the connection speeds
+ *   actions?: {provide: (type: string, handler: Function) => () => void}|null}} [options] - `list`, `place`, `hosts`, `paces`,
+ *   `savedStates`, `library`, `localFiles` and `decoders` answer the parts of the reading (`readStored`);
+ *   `hosts`/`forgetHosts`: the connection speeds
  *   remembered per host; `paces`/`forgetPace`/`paceChanges`: the hosts whose requests a visit starts spaced apart, each
  *   forgotten on its own, and when a pace changed (the open dialog follows a visit relaxing one);
  *   `decoders`/`forgetDecoders`: the decoder choices kept;
@@ -428,7 +595,10 @@ export function describeRemoval({ removed, held, hosts = 0, paces = 0, decoders 
  *   `localFiles`/`localChanges`: the files of this computer whose handle is kept (counted in its row);
  *   `onShowLibrary`: open My datasets' own dialog (its row's Show…);
  *   `results`/`removeResults`: the computed results kept, each a row of its dataset's table of results;
+ *   `offline`: whether this browser opens Cellucid with no network, asked when the dialog opens, and
+ *   `ownBytes`: what the app's own files take here;
  *   `check`: settle what the list may not show yet (`space.js` `checkKeptStores`), asked when the dialog opens;
+ *   `ask`: put a removal's question (`removalQuestion`) to the person, whether they go on;
  *   `onRemoved`: after anything was removed (the Stored row follows);
  *   `actions`: the page's dispatcher, on which the dialog provides `stored.list` and `stored.remove`
  *   (what it lists, and its buttons' removal, for an agent, a notebook and a replay)
@@ -436,16 +606,17 @@ export function describeRemoval({ removed, held, hosts = 0, paces = 0, decoders 
  *   destroy: () => void}}
  */
 export function initKeptStoresDialog(dom, {
-  list = listKeptStores, remove = removeKeptStores, changes = onKeptChange, check = checkKeptStores, now = Date.now,
-  place = keptStoragePlace, persist = keepKeptStoresWhenSpaceIsLow,
+  list, remove = removeKeptStores, changes = onKeptChange, check = checkKeptStores, now = Date.now,
+  place, persist = keepKeptStoresWhenSpaceIsLow,
   hosts = rememberedHosts, forgetHosts = forgetHostLinks,
   paces = rememberedHostPaces, forgetPace = origin => forgetHostPace(origin), paceChanges = listener => realmHosts.watchPace(listener),
-  savedStates = listSavedStates, removeSaved = removeSavedStates, savedChanges = onSavedStatesChange,
-  library = listMyDatasets, forgetLibrary = () => forgetMyDatasets(null), libraryChanges = onMyDatasetsChange,
-  localFiles = listLocalFiles, localChanges = onLocalFilesChange, onShowLibrary = null,
+  savedStates = options => readSavedStates(undefined, { ...options, leaving: true }),
+  removeSaved = ids => removeSavedStates(ids, undefined, { whenFree: true }), savedChanges = onSavedStatesChange,
+  library, forgetLibrary = () => forgetMyDatasets(null), libraryChanges = onMyDatasetsChange,
+  localFiles, localChanges = onLocalFilesChange, onShowLibrary = null,
   decoders = countDecoderDecisions, forgetDecoders = forgetDecoderDecisions,
   results = listComputedResults, removeResults = removeComputedResults,
-  onRemoved = () => {}, actions = null,
+  offline = keepForOffline, ownBytes = codeCacheBytes, ask = askInDialog, onRemoved = () => {}, actions = null,
 } = {}) {
   for (const key of ['dialog', 'list', 'empty', 'status', 'removeSelected', 'removeAll', 'where', 'persist']) {
     if (!dom?.[key]) throw new TypeError(`The Stored dialog needs its ${key}.`);
@@ -457,11 +628,13 @@ export function initKeptStoresDialog(dom, {
   /** The ids ticked, kept across refreshes while their items stay removable. */
   const chosen = new Set();
   let items = [];
+  /** What the page says of an empty list. */
+  const nothingStored = dom.empty.textContent;
   /** The hosts whose connection speed is remembered (`rememberedHosts`). */
   let remembered = [];
   /** The hosts whose requests a visit starts spaced apart (`rememberedHostPaces`). */
   let paceList = [];
-  /** The saved states of histories (`listSavedStates`). */
+  /** The saved states of histories (`readSavedStates`). */
   let savedList = [];
   /** The files of this computer kept to reopen (`listLocalFiles`). */
   let localList = [];
@@ -477,25 +650,39 @@ export function initKeptStoresDialog(dom, {
   let busy = false;
   let generation = 0;
   // Where it is kept, as last asked, and the browser's answer to keeping it when space is low.
-  let where = null;
+  /** @type {import('./kept-stores-reading.js').StoredReading['place']|undefined} */
+  let where;
   let asked = null;
+  /** Whether it opens Cellucid with no network and what the app's own files take, once answered. */
+  let opensOffline = null;
 
-  const removableIds = within => within.filter(item => item.held === 'none').map(item => item.id);
-  const savedIds = () => savedList.map(saved => SAVED_ID + saved.id);
-  const removableResultIds = () => resultList.filter(result => !result.held).map(result => result.id);
+  // One a tab uses can be removed as any other: it goes once that tab lets it go. One removed so already cannot again.
+  const removableIds = within => within.filter(item => !item.leaving).map(item => item.id);
+  const removableSaved = within => within.filter(saved => !saved.leaving);
+  const savedIds = () => removableSaved(savedList).map(saved => SAVED_ID + saved.id);
+  const removableResultIds = () => resultList.filter(result => !result.leaving).map(result => result.id);
 
   function syncButtons() {
     dom.removeSelected.disabled = busy || chosen.size === 0;
-    dom.removeAll.disabled = busy || (removableIds(items).length === 0 && remembered.length === 0 && paceList.length === 0 && savedList.length === 0 && libraryList.length === 0 && localList.length === 0 && decoderCount === 0);
-    for (const button of dom.list.querySelectorAll('[data-dataset-remove]')) {
+    // It asks about the saved states and My datasets it lists: with a part unread, what that holds would go unasked.
+    const unread = where === null;
+    dom.removeAll.title = unread ? UNTIL_IT_ANSWERS : '';
+    dom.removeAll.disabled = busy || unread || (removableIds(items).length === 0 && remembered.length === 0 && paceList.length === 0 && removableSaved(savedList).length === 0 && libraryList.length === 0 && localList.length === 0 && decoderCount === 0);
+    for (const button of dom.list.querySelectorAll('[data-dataset-remove], [data-saved-remove]')) {
       button.disabled = busy || button.dataset.removable !== 'true';
     }
-    for (const button of dom.list.querySelectorAll('[data-hosts-remove], [data-pace-forget], [data-decoders-remove], [data-saved-remove], [data-library-remove], [data-library-show]')) button.disabled = busy;
+    for (const button of dom.list.querySelectorAll('[data-hosts-remove], [data-pace-forget], [data-decoders-remove], [data-library-remove], [data-library-show]')) button.disabled = busy;
   }
 
   /** A section's Remove: quiet, as every action in a row of the list (`createButton`). */
   function removeAction() {
     return createButton({ label: 'Remove', variant: 'quiet' });
+  }
+
+  /** Whether a section's Remove has anything to remove: of `rows` that can be, none left where each was removed while a tab uses it. */
+  function removesRows(button, rows) {
+    button.dataset.removable = String(rows > 0);
+    if (rows === 0) button.title = upperFirst(LEAVING);
   }
 
   /** A dataset's or the hosts' head: its name, the facts under it, and Remove. */
@@ -508,7 +695,6 @@ export function initKeptStoresDialog(dom, {
     name.className = 'kept-dataset-name';
     name.id = titleId;
     name.textContent = nameText;
-    name.title = nameText;
     const facts = doc.createElement('span');
     facts.className = 'kept-dataset-facts';
     facts.textContent = factsText;
@@ -517,35 +703,36 @@ export function initKeptStoresDialog(dom, {
     return { head, facts };
   }
 
-  /** One dataset: its name, host and size, Remove (its rows no tab uses), then a row per kind kept. */
+  /** One dataset: its name, host and size, Remove (every row of it), then a row per kind kept. */
   function datasetSection(group, index) {
     const section = doc.createElement('div');
     section.className = 'kept-dataset';
     section.setAttribute('role', 'group');
     const titleId = `kept-dataset-${index}`;
     section.setAttribute('aria-labelledby', titleId);
-    const removable = removableIds(group.items);
     const removeButton = removeAction();
     removeButton.dataset.datasetRemove = group.file;
-    removeButton.dataset.removable = String(removable.length > 0);
-    removeButton.setAttribute('aria-label', `Remove what is kept of ${group.name}`);
-    if (removable.length === 0) removeButton.title = 'In use by an open tab: it can be removed once that tab closes.';
-    section.appendChild(sectionHead(titleId, group.name, `${group.host} · ${formatBytes(group.bytes)}`, removeButton).head);
+    removesRows(removeButton, removableIds(group.items).length);
+    // Named as it was opened or listed (a catalog's name), its file's name beside its host.
+    const named = group.title ?? group.name;
+    const file = group.title !== null && group.title !== group.name ? `${group.name} · ` : '';
+    removeButton.setAttribute('aria-label', `Remove what is kept of ${named}`);
+    section.appendChild(sectionHead(titleId, named, `${file}${group.host} · ${formatBytes(group.bytes)}`, removeButton).head);
     for (const item of group.items) {
       const words = describeKeptItem(item, now());
       const { root, checkbox } = createSelectItem({
         name: words.name,
         size: words.size,
         meta: words.meta,
-        unavailable: words.removable ? null : 'in use by an open tab: it can be removed once that tab closes',
+        unavailable: words.removable ? null : LEAVING,
       });
       root.dataset.itemId = item.id;
       checkbox.checked = words.removable && chosen.has(item.id);
-      checkbox.setAttribute('aria-label', `${words.name} of ${group.name}, ${words.size}, ${words.meta}`);
-      if (!words.removable) root.title = 'In use by an open tab: it can be removed once that tab closes.';
+      checkbox.setAttribute('aria-label', `${words.name} of ${named}, ${words.size}, ${words.meta}`);
+      if (words.removable && item.held !== 'none') root.title = REMOVED_ONCE_FREE;
       section.appendChild(root);
       const made = resultList.filter(result => result.item === item.id);
-      if (made.length > 0) section.appendChild(resultsTable(item, made, group.name));
+      if (made.length > 0) section.appendChild(resultsTable(item, made, named));
     }
     return section;
   }
@@ -565,12 +752,12 @@ export function initKeptStoresDialog(dom, {
         name: words.name,
         size: words.size,
         meta: words.meta,
-        unavailable: words.removable ? null : 'in use by an open tab: it can be removed once that tab lets it go',
+        unavailable: words.removable ? null : LEAVING,
       });
       row.root.dataset.itemId = result.id;
       row.checkbox.checked = words.removable && chosen.has(result.id);
       row.checkbox.setAttribute('aria-label', `Computed result ${words.name} of ${datasetName}, ${words.size}, ${words.meta}`);
-      if (!words.removable) row.root.title = 'In use by an open tab: it can be removed once that tab lets it go.';
+      if (words.removable && result.held) row.root.title = REMOVED_ONCE_FREE;
       content.appendChild(row.root);
     }
     return root;
@@ -584,16 +771,24 @@ export function initKeptStoresDialog(dom, {
     section.setAttribute('aria-labelledby', 'kept-saved-title');
     const removeButton = removeAction();
     removeButton.dataset.savedRemove = 'true';
-    removeButton.setAttribute('aria-label', `Remove ${formatCountOf(savedList.length, 'saved state')}`);
+    const removable = removableSaved(savedList).length;
+    removesRows(removeButton, removable);
+    removeButton.setAttribute('aria-label', `Remove ${formatCountOf(removable === 0 ? savedList.length : removable, 'saved state')}`);
     const total = savedList.reduce((sum, saved) => sum + saved.bytes, 0);
     section.appendChild(sectionHead('kept-saved-title', 'Saved states', `histories of this browser · ${formatBytes(total)}`, removeButton).head);
     for (const saved of savedList) {
       const words = describeSavedState(saved, now());
       const id = SAVED_ID + saved.id;
-      const { root, checkbox } = createSelectItem({ name: words.name, size: words.size, meta: words.meta });
+      const { root, checkbox } = createSelectItem({
+        name: words.name,
+        size: words.size,
+        meta: words.meta,
+        unavailable: words.removable ? null : LEAVING,
+      });
       root.dataset.itemId = id;
-      checkbox.checked = chosen.has(id);
+      checkbox.checked = words.removable && chosen.has(id);
       checkbox.setAttribute('aria-label', `Saved state of ${words.name}, ${words.size}, ${words.meta}`);
+      if (words.removable && saved.held !== 'none') root.title = REMOVED_ONCE_FREE;
       section.appendChild(root);
     }
     return section;
@@ -681,27 +876,39 @@ export function initKeptStoresDialog(dom, {
     const decoderWords = describeDecoderDecisions(decoderCount);
     if (decoderWords !== null) sections.push(decodersSection(decoderWords));
     dom.list.replaceChildren(...sections);
-    dom.list.hidden = sections.length === 0;
-    dom.empty.hidden = sections.length !== 0;
+    fitNames(dom.list.querySelectorAll('.kept-dataset-name'));
+    const anything = keepsAnything({
+      kept: items, saved: savedList, local: localList, listed: libraryList, decoders: decoderCount, hosts: remembered, paces: paceList,
+    });
+    dom.list.hidden = !anything;
+    dom.empty.hidden = anything && where !== null;
+    dom.empty.textContent = where !== null ? nothingStored : anything ? NOT_ALL_YET : NO_ANSWER_YET;
     syncButtons();
   }
 
   function renderWhere() {
-    if (where === null) return;
-    renderFactList(dom.where, whereFacts(where, { asked, handles: localHandlesAvailable(doc.defaultView) }));
+    if (where === undefined) return;
+    renderFactList(dom.where, whereFacts(where, { asked, handles: localHandlesAvailable(doc.defaultView), offline: opensOffline }));
     // Offered while the browser may clear it and can be asked; asked only on this click.
-    dom.persist.hidden = !(where.canPersist && where.persisted !== true && asked !== true);
+    dom.persist.hidden = !(where?.canPersist && where.persisted !== true && asked !== true);
   }
 
   /** Everything the dialog lists, read once (its rows, and `stored.list`). */
-  async function readStored() {
-    const [kept, nextPlace, saved, local, listed, decoderTotal, made] = await Promise.all([list(), place(), savedStates(), localFiles(), library(), decoders(), results()]);
-    return { kept, place: nextPlace, saved, local, listed, decoders: decoderTotal, results: made, hosts: hosts(), paces: paces() };
+  async function readAll(late = null) {
+    const whole = ({ reading, results }) => ({ ...reading, results });
+    return whole(await readParts({
+      reading: late => readStored({ list, place, savedStates, localFiles, library, decoders, hosts, paces, late }),
+      results: late => askStorage(globalThis, results, [], late),
+    }, late === null ? null : parts => late(whole(parts))));
   }
 
   async function refresh() {
     const mine = ++generation;
-    const read = await readStored();
+    await show(await readAll(late => { void show(late, mine); }), mine);
+  }
+
+  /** Draw what the refresh `mine` read. */
+  async function show(read, mine) {
     // The rows are built again: never under a press in the dialog (`press-hold.js`).
     await pressEnded(dom.dialog);
     if (mine !== generation) return;
@@ -722,13 +929,13 @@ export function initKeptStoresDialog(dom, {
 
   /**
    * Remove the rows `ids` -- kept items, computed results and saved states
-   * (null: every kept item no tab uses, every saved state, and My datasets
-   * with the handles of its files) -- and, with `forgetSpeeds`, the connection speeds
+   * (null: every kept item, every saved state, and My datasets with the
+   * handles of its files; one a tab uses goes once that tab lets it go) -- and, with `forgetSpeeds`, the connection speeds
    * remembered, with `forgetPaces` the request spacing of the hosts it names
    * (their origins; true: of every host), with `forgetDecoderChoices` the
    * decoder choices kept, with `forgetList` My datasets. Every button's
-   * removal and `stored.remove`'s:
-   * resolves to what went and the sentence the dialog says of it (undefined
+   * removal (`removeAsked`) and `stored.remove`'s, which is confirmed before
+   * it runs: resolves to what went and the sentence the dialog says of it (undefined
    * while another removal runs).
    */
   async function removeChosen(ids, { forgetSpeeds = false, forgetPaces = false, forgetDecoderChoices = false, forgetList = false } = {}) {
@@ -749,13 +956,14 @@ export function initKeptStoresDialog(dom, {
       const resultIds = ids === null ? [] : ids.filter(id => id.startsWith(RESULT_ID) && !keptIds.includes(resultList.find(made => made.id === id)?.item));
       const stored = keptIds === null || keptIds.length > 0 ? await remove(keptIds) : { removed: 0, held: 0 };
       const made = resultIds.length > 0 ? await removeResults(resultIds) : { removed: 0, held: 0 };
-      const result = { removed: stored.removed + made.removed, held: stored.held + made.held };
-      const savedRemoved = savedKeys === null || savedKeys.length > 0 ? await removeSaved(savedKeys) : 0;
+      const states = savedKeys === null || savedKeys.length > 0 ? await removeSaved(savedKeys) : { removed: 0, held: 0 };
+      // A saved state an open tab writes is counted with the kept items a tab uses.
+      const result = { removed: stored.removed + made.removed, held: stored.held + made.held + states.held };
       // My datasets goes whole (its saved states are rows above): the list and the handles of its files.
       const listForgotten = ids === null || forgetList ? await forgetLibrary() : { datasets: 0, handles: 0 };
       const said = describeRemoval({
         ...result,
-        removed: result.removed + savedRemoved,
+        removed: result.removed + states.removed,
         hosts: speeds,
         paces: spaced.length,
         decoders: decodersForgotten,
@@ -766,7 +974,7 @@ export function initKeptStoresDialog(dom, {
       if (ids === null) chosen.clear();
       else for (const id of ids) chosen.delete(id);
       return {
-        removed: result.removed, held: result.held, savedStates: savedRemoved, datasets: listForgotten.datasets,
+        removed: result.removed, held: result.held, savedStates: states.removed, datasets: listForgotten.datasets,
         hosts: speeds, paces: spaced.length, decoders: decodersForgotten, said,
       };
     } finally {
@@ -780,6 +988,16 @@ export function initKeptStoresDialog(dom, {
     }
   }
 
+  /** A button's removal: asked first when it takes what nothing makes again (`removalQuestion`). */
+  async function removeAsked(ids, options = {}) {
+    const question = removalQuestion({
+      saved: removableSaved(savedList).filter(saved => ids === null || ids.includes(SAVED_ID + saved.id)),
+      datasets: ids === null || options.forgetList === true ? libraryList.length : 0,
+      everything: ids === null,
+    }, now());
+    if (question === null || await ask(question)) await removeChosen(ids, options);
+  }
+
   dom.list.addEventListener('change', event => {
     const row = event.target?.closest?.('[data-item-id]');
     if (!row || event.target.type !== 'checkbox') return;
@@ -789,24 +1007,24 @@ export function initKeptStoresDialog(dom, {
   }, { signal });
   dom.list.addEventListener('click', event => {
     if (event.target?.closest?.('[data-hosts-remove]')?.disabled === false) {
-      void removeChosen([], { forgetSpeeds: true });
+      void removeAsked([], { forgetSpeeds: true });
       return;
     }
     const forget = event.target?.closest?.('[data-pace-forget]');
     if (forget?.disabled === false) {
-      void removeChosen([], { forgetPaces: [forget.dataset.paceForget] });
+      void removeAsked([], { forgetPaces: [forget.dataset.paceForget] });
       return;
     }
     if (event.target?.closest?.('[data-decoders-remove]')?.disabled === false) {
-      void removeChosen([], { forgetDecoderChoices: true });
+      void removeAsked([], { forgetDecoderChoices: true });
       return;
     }
     if (event.target?.closest?.('[data-saved-remove]')?.disabled === false) {
-      void removeChosen(savedIds());
+      void removeAsked(savedIds());
       return;
     }
     if (event.target?.closest?.('[data-library-remove]')?.disabled === false) {
-      void removeChosen([], { forgetList: true });
+      void removeAsked([], { forgetList: true });
       return;
     }
     const show = event.target?.closest?.('[data-library-show]');
@@ -820,9 +1038,9 @@ export function initKeptStoresDialog(dom, {
     const button = event.target?.closest?.('[data-dataset-remove]');
     if (!button || button.disabled) return;
     const ids = removableIds(items.filter(item => item.file === button.dataset.datasetRemove));
-    if (ids.length > 0) void removeChosen(ids);
+    if (ids.length > 0) void removeAsked(ids);
   }, { signal });
-  dom.removeSelected.addEventListener('click', () => { void removeChosen([...chosen]); }, { signal });
+  dom.removeSelected.addEventListener('click', () => { void removeAsked([...chosen]); }, { signal });
   dom.persist.addEventListener('click', () => {
     dom.persist.disabled = true;
     void persist().then(granted => {
@@ -832,17 +1050,18 @@ export function initKeptStoresDialog(dom, {
       if (dom.persist.hidden) dom.where.closest?.('.kept-stores-where')?.querySelector?.('.section-title')?.focus?.();
     });
   }, { signal });
-  dom.removeAll.addEventListener('click', () => { void removeChosen(null, { forgetSpeeds: true, forgetPaces: true, forgetDecoderChoices: true }); }, { signal });
+  dom.removeAll.addEventListener('click', () => { void removeAsked(null, { forgetSpeeds: true, forgetPaces: true, forgetDecoderChoices: true }); }, { signal });
   // ------------------------------------------------ as actions (`stored.list`, `stored.remove`)
 
   /** `stored.list`: what the dialog lists, as data. */
   async function storedList() {
-    const read = await readStored();
+    const read = await readAll();
     const savedBytes = read.saved.reduce((sum, saved) => sum + saved.bytes, 0);
     const keptBytes = read.kept.reduce((sum, item) => sum + item.bytes, 0);
     return {
       datasets: groupKeptItems(read.kept).map(group => ({
         name: group.name,
+        title: group.title,
         host: group.host,
         bytes: group.bytes,
         items: group.items.map(item => ({
@@ -853,6 +1072,7 @@ export function initKeptStoresDialog(dom, {
           last_used: item.used > 0 ? new Date(item.used).toISOString() : null,
           in_use: item.held,
           saves: Number.isSafeInteger(item.saves) ? item.saves : null,
+          listed: item.listed === true,
         })),
       })),
       saved_states: { count: read.saved.length, bytes: savedBytes },
@@ -872,12 +1092,15 @@ export function initKeptStoresDialog(dom, {
   /** `stored.remove`: the rows its parameters name, removed as the dialog's buttons remove them. */
   async function storedRemove(params) {
     const type = 'stored.remove';
-    const { items: itemIds, dataset, everything, request_spacing: spacedHosts } = params;
+    const { items: itemIds, dataset, host, everything, request_spacing: spacedHosts } = params;
     const flags = ['saved_states', 'my_datasets', 'connection_speeds', 'decoder_choices'].filter(key => params[key] === true);
     if (itemIds === undefined && dataset === undefined && spacedHosts === undefined && flags.length === 0 && everything !== true) {
-      throw new ActionRefused('Name what to remove: items, a dataset, saved_states, my_datasets, connection_speeds, request_spacing, decoder_choices or everything (stored_list lists what there is).', { code: 'bad-value', type });
+      throw new ActionRefused('Name what to remove: items, a dataset, saved_states, my_datasets, connection_speeds, request_spacing, decoder_choices or everything (stored_list lists what there is).', { code: 'stored-remove-unnamed', type });
     }
-    const read = await readStored();
+    if (host !== undefined && dataset === undefined) {
+      throw new ActionRefused('host tells datasets of one name apart: name the dataset too (stored_list).', { code: 'stored-remove-unnamed', type });
+    }
+    const read = await readAll();
     const spacedOrigins = spacedHosts === undefined ? [] : spacedOriginsOf(spacedHosts, read.paces);
     let ids = [];
     if (everything === true) {
@@ -887,17 +1110,12 @@ export function initKeptStoresDialog(dom, {
         const known = new Map(read.kept.map(item => [item.id, item]));
         const unknown = itemIds.filter(id => !known.has(id));
         if (unknown.length > 0) {
-          throw new ActionRefused(`Nothing kept has the id ${listNames(unknown)}; ${read.kept.length === 0 ? 'nothing is kept' : `the ids are ${listNames(read.kept.map(item => item.id))}`} (stored_list).`, { code: 'no-target', type });
+          throw new ActionRefused(`Nothing kept has the id ${listNames(unknown)}; ${read.kept.length === 0 ? 'nothing is kept' : `the ids are ${listNames(read.kept.map(item => item.id))}`} (stored_list).`, { code: 'stored-no-such-item', type });
         }
         ids.push(...itemIds);
       }
       if (dataset !== undefined) {
-        const groups = groupKeptItems(read.kept);
-        const group = groups.find(entry => entry.name === dataset);
-        if (group === undefined) {
-          throw new ActionRefused(`Nothing is kept of a dataset ${quoteName(dataset)}; ${groups.length === 0 ? 'nothing is kept' : `kept are ${listNames(groups.map(entry => entry.name))}`} (stored_list).`, { code: 'no-target', type });
-        }
-        ids.push(...group.items.map(item => item.id));
+        ids.push(...keptDatasetOf(groupKeptItems(read.kept), dataset, host).items.map(item => item.id));
       }
       if (params.saved_states === true) ids.push(...read.saved.map(saved => SAVED_ID + saved.id));
       ids = [...new Set(ids)];
@@ -909,7 +1127,7 @@ export function initKeptStoresDialog(dom, {
       forgetList: params.my_datasets === true,
     });
     if (done === undefined) {
-      throw new ActionRefused('The Stored dialog is removing something now; try again once it has finished.', { code: 'busy', type });
+      throw new ActionRefused('The Stored dialog is removing something now; try again once it has finished.', { code: 'stored-removing', type });
     }
     return {
       removed: done.removed, held: done.held, saved_states: done.savedStates, my_datasets: done.datasets,
@@ -937,6 +1155,11 @@ export function initKeptStoresDialog(dom, {
       dom.status.hidden = true;
       chosen.clear();
       openedBy = opener ?? doc.activeElement;
+      // Never waited for: keeping what is missing can take as long as the network does.
+      offline().then(async opening => {
+        opensOffline = opening === null ? null : { opening, bytes: await ownBytes() };
+        if (!signal.aborted) renderWhere();
+      }).catch(() => {});
       await refresh();
       owner.open(opener);
       // What closed tabs left, and anything in the storage the catalog does

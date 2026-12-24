@@ -5,7 +5,7 @@
  * developer's Mac and on a loaded hosted runner with software GL.
  *
  * Why: the page measures the device and chooses on its own: level of detail
- * and frustum culling from the GPU's time for a frame of every cell
+ * and frustum culling from the time of a frame of every cell
  * (`rendering/full-detail-frame-cost.js`, `render-controls.js`), a
  * progressive opening from what showing a cell cost its earlier openings
  * (`data/opening-cost.js`), worker pools from the cores the browser reports
@@ -29,17 +29,23 @@
  * of its cells (`open-cells-in-place.spec.mjs`), where the same page at rest
  * reads them for every cell; `held-machine.spec.mjs` shows it in every
  * engine with the file's answers held back 370 ms
- * (measured: 38_decisions_testing_and_hosted_runners.md).
+ * (measured: 38_decisions_testing_and_hosted_runners/02_waiting_and_fixed_device.md).
  *
  * The defaults are a fast device whose measures nothing moves:
  * - `gpu`: the GPU's time for every frame, given exactly through the GPU
  *   timer the page reads where a browser offers one
  *   (`EXT_disjoint_timer_query_webgl2`, simulated in every engine: its
- *   queries report the simulated time, available at the first read): 1 ms,
- *   so nothing is ever too slow. A spec about the automatic choice sets
- *   another (`{frameMs, perThousandCellsMs, culledMs}`, below), at start or
- *   later (`setSimulatedGpu`). A spec whose subject is the real GPU's time
- *   (a benchmark of draws) says `'real'`.
+ *   queries report the simulated time, available at the first read): 1 ms.
+ *   A spec about the automatic choice sets another (`{frameMs,
+ *   perThousandCellsMs, culledMs}`, below), at start or later
+ *   (`setSimulatedGpu`). A spec whose subject is the real GPU's time (a
+ *   benchmark of draws) says `'real'`.
+ * - `framePageMs`: the page's share of every frame beside the GPU's (a
+ *   machine's measure, below): 0, so a frame lasts exactly what `gpu` says,
+ *   and by default none is ever too slow. A renderer that draws within the
+ *   page's own calls (WebKit on Linux) would otherwise make every large
+ *   frame slow. A spec whose subject is a frame as it really is says
+ *   `'measured'`, and `gpu: 'real'` with it.
  * - `hardwareConcurrency`: the cores the page and every worker see (4, a
  *   hosted Linux runner's), so their pools have the same size everywhere:
  *   the page's `navigator` reports them, and the workers, whose own
@@ -79,6 +85,9 @@
  *     frames taught: null, not lowered (every worker of the pool).
  *   - `kernelRuns`: the runs of a kernel program's phases measured: null,
  *     none measured (a price uses each program's own stated rates).
+ *   - `kernelPace`: how long this machine takes over what the kernel
+ *     programs state: null, none learnt (a phase never run is priced as
+ *     stated, whatever ran before it, and no short measure is made).
  *   - `workerStartMs`: what starting a worker of the pool took on this
  *     machine: null, none measured (a page's first start priced as the
  *     engine states one, a later one as the page's own latest).
@@ -87,6 +96,8 @@
  *     the reader's work an entry as the price states it).
  *   - `passIntakeNs`: what the reader spends on a decoded byte a pass takes
  *     in: null, none measured (as the price states it).
+ *   - `heldPassNs`: what the reader spends on an entry of a pass it holds:
+ *     null, none measured (as the price states it).
  *   - `openingMsPerCell`: what showing a cell costs (the machine's
  *     `shownCellMs`): null (nothing measured: an opening is priced by its
  *     reads alone), or milliseconds a cell; the page's own records are not
@@ -97,14 +108,16 @@
  * and what a test does with it") lists every rate the app measures, with
  * what holds it or why nothing needs to.
  *
- * The holds reach a page that runs its sources (this machine); a page
- * opened as a deployed site (`DEPLOYED_BROWSER_TEST_HOST`) runs its bundle,
+ * The holds reach a page that runs its sources (the test server's page under
+ * this machine's own names); a page opened as a deployed site
+ * (`DEPLOYED_BROWSER_TEST_HOST`), or a package's viewer, runs its bundle,
  * whose module instances an init script cannot name, and measures
  * everything: a spec opened there asserts nothing that follows from a plan.
  *
  * @module tests/browser/helpers/device
  */
 
+import { SOURCES_MARK } from '../../../assets/js/workers/worker-script.js';
 import { addInitScriptOnce } from './init-scripts.mjs';
 
 /**
@@ -117,17 +130,18 @@ import { addInitScriptOnce } from './init-scripts.mjs';
 /**
  * @typedef {{latencyMs: number, bytesPerMs: number}} HeldLink
  *
- * @typedef {{gpu?: SimulatedGpu|'real', openingMsPerCell?: number|null|'measured',
+ * @typedef {{gpu?: SimulatedGpu|'real', framePageMs?: number|'measured', openingMsPerCell?: number|null|'measured',
  *   hardwareConcurrency?: number, deviceMemory?: number,
  *   link?: HeldLink|'measured', decodeBytesPerMs?: number|'measured', orderMadeMs?: number|'measured',
  *   keptReadBytesPerMs?: number|null|'measured', keptWriteBytesPerMs?: number|null|'measured',
  *   indexPassMs?: {index?: number, view?: number, placeWhole?: number, placeOwn?: number}|null|'measured',
- *   gangWorkers?: number|null|'measured', kernelRuns?: Object<string, Array<[number, number, number]>>|null|'measured', workerStartMs?: number|null|'measured',
- *   passEntryNs?: number|null|'measured', passIntakeNs?: number|null|'measured'}} Device
+ *   gangWorkers?: number|null|'measured', kernelRuns?: Object<string, Array<[number, number, number]>>|null|'measured', kernelPace?: number|null|'measured', workerStartMs?: number|null|'measured',
+ *   passEntryNs?: number|null|'measured', passIntakeNs?: number|null|'measured', heldPassNs?: {pack: number, again: number}|null|'measured'}} Device
  */
 
 export const DEVICE_DEFAULTS = Object.freeze({
   gpu: Object.freeze({ frameMs: 1, perThousandCellsMs: 0, culledMs: null }),
+  framePageMs: 0,
   openingMsPerCell: null,
   hardwareConcurrency: 4,
   deviceMemory: 8,
@@ -139,9 +153,11 @@ export const DEVICE_DEFAULTS = Object.freeze({
   indexPassMs: null,
   gangWorkers: null,
   kernelRuns: null,
+  kernelPace: null,
   workerStartMs: null,
   passEntryNs: null,
   passIntakeNs: null,
+  heldPassNs: null,
 });
 
 /**
@@ -149,6 +165,7 @@ export const DEVICE_DEFAULTS = Object.freeze({
  * (`assets/js/utils/machine.js`), each under the measure's name.
  */
 const MACHINE_MEASURE_OF = Object.freeze({
+  framePageMs: 'framePageMs',
   link: 'link',
   decodeBytesPerMs: 'decodeBytesPerMs',
   orderMadeMs: 'orderMadeMs',
@@ -157,9 +174,11 @@ const MACHINE_MEASURE_OF = Object.freeze({
   indexPassMs: 'indexPassMs',
   gangWorkers: 'gangWorkers',
   kernelRuns: 'kernelRuns',
+  kernelPace: 'kernelPace',
   workerStartMs: 'workerStartMs',
   passEntryNs: 'passEntryNs',
   passIntakeNs: 'passIntakeNs',
+  heldPassNs: 'heldPassNs',
   openingMsPerCell: 'shownCellMs',
   hardwareConcurrency: 'cores',
 });
@@ -220,7 +239,10 @@ export async function installDevice(context, device) {
   // document has its prototypes patched once and its new page held
   // (`init-scripts.mjs`).
   await addInitScriptOnce(context, '__cellucidDeviceFixed', fixDevice, { arg: exact });
-  await addInitScriptOnce(context, '__cellucidMachineHolding', holdMachineInDocument, { per: 'document', arg: machineOf(exact) });
+  await addInitScriptOnce(context, '__cellucidMachineHolding', holdMachineInDocument, {
+    per: 'document',
+    arg: { machine: machineOf(exact), sourcesMark: SOURCES_MARK },
+  });
 }
 
 /** Contexts whose device is fixed already (once each: the init script patches prototypes). */
@@ -324,29 +346,30 @@ function fixDevice({ gpu, hardwareConcurrency, deviceMemory }) {
 }
 
 /** The document's init script: before any of its scripts, once a document. */
-function holdMachineInDocument(machine) {
+function holdMachineInDocument({ machine, sourcesMark }) {
   // The machine's measures, held in the page's own module
   // (`assets/js/utils/machine.js`), which hands them to every worker the
   // page starts: once the page's import map is parsed (an import before it
   // would load another instance), before the page's entry is imported (at
   // DOMContentLoaded, CELLUCID_PAGE_BOOT in index.html), and only where the
-  // page runs its sources through that map (this machine; the page bundle
-  // runs anywhere else, and any other document loads nothing of it).
-  const sources = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
-  if (sources) {
-    const hold = () => {
-      const map = document.querySelector('script[type="importmap"]');
-      if (map === null || !map.textContent.includes('"./assets/js/utils/machine.js"')) return;
-      window.__cellucidMachineHeld = import(new URL('./assets/js/utils/machine.js', document.baseURI).href)
-        .then(module => {
-          module.holdMachine(machine);
-          return module.heldMachine();
-        });
-    };
-    if (document.readyState === 'loading') {
-      document.addEventListener('readystatechange', hold, { once: true });
-    } else {
-      hold();
-    }
+  // page runs its sources through that map: its mark, read once the document
+  // is parsed, names its own origin (`SOURCES_MARK`,
+  // `assets/js/workers/worker-script.js`). A page that runs the page bundle,
+  // and any other document, loads nothing of it.
+  const hold = () => {
+    const mark = document.querySelector(`meta[name="${sourcesMark}"]`);
+    if (mark === null || mark.getAttribute('content') !== location.origin) return;
+    const map = document.querySelector('script[type="importmap"]');
+    if (map === null || !map.textContent.includes('"./assets/js/utils/machine.js"')) return;
+    window.__cellucidMachineHeld = import(new URL('./assets/js/utils/machine.js', document.baseURI).href)
+      .then(module => {
+        module.holdMachine(machine);
+        return module.heldMachine();
+      });
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('readystatechange', hold, { once: true });
+  } else {
+    hold();
   }
 }

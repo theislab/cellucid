@@ -11,7 +11,7 @@ import {
   decodeSpatialTreeJobResult,
   encodeSpatialTreeJobResult,
 } from '../assets/js/rendering/high-perf/spatial-tree-job.js';
-import { forEachLeafRun, leafIdsFollowDrawOrder } from '../assets/js/rendering/high-perf/draw-order.js';
+import { forEachLeafRun } from '../assets/js/rendering/high-perf/draw-order.js';
 
 function positionsOf(count, dimension, seed, spread) {
   const positions = new Float32Array(count * dimension);
@@ -34,10 +34,10 @@ function plain(node) {
   };
 }
 
-for (const [count, dimension, buildLOD] of [[20_000, 3, true], [12_000, 2, true], [3_000, 1, false], [1, 3, true], [5_000, 3, false]]) {
-  test(`a ${dimension}D tree of ${count} points crosses as typed arrays and decodes to the built tree (LOD ${buildLOD})`, () => {
+for (const [count, dimension] of [[20_000, 3], [12_000, 2], [3_000, 1], [1, 3]]) {
+  test(`a ${dimension}D tree of ${count} points crosses as typed arrays and decodes to the built tree`, () => {
     const positions = positionsOf(count, dimension, count + dimension, 60);
-    const request = { positions, dimensionLevel: dimension, maxPointsPerNode: 50, maxDepth: 8, buildLOD };
+    const request = { positions, dimensionLevel: dimension, maxPointsPerNode: 50, maxDepth: 8 };
     const built = buildSpatialTreeJob(request);
     const sent = buildSpatialTreeJob(request);
     const { reply, transfer } = encodeSpatialTreeJobResult(sent, dimension);
@@ -51,9 +51,11 @@ for (const [count, dimension, buildLOD] of [[20_000, 3, true], [12_000, 2, true]
     assert.deepEqual(plain(decoded.tree.root), plain(built.tree.root));
     assert.deepEqual(decoded.tree.bounds, built.tree.bounds);
     assert.strictEqual(decoded.tree.bounds, decoded.tree.root.bounds);
-    assert.deepEqual(Array.from(decoded.order.indices), Array.from(built.order.indices));
-    // Leaves share one buffer of ids, as the built tree's do; in 3D the
-    // draw order holds them (its units are the leaves) and none cross.
+    // A 3D tree brings the order its cells are drawn in, which holds the ids
+    // of its leaves (they are its units): none cross. A flat map's order is
+    // not its tree's (`map-orders.js`); its leaves share one buffer of ids.
+    assert.equal(decoded.order === null, dimension < 3);
+    assert.deepEqual(decoded.order?.indices, built.order?.indices);
     const buffers = new Set();
     const seen = new Uint8Array(count);
     const stack = [decoded.tree.root];
@@ -78,7 +80,7 @@ for (const [count, dimension, buildLOD] of [[20_000, 3, true], [12_000, 2, true]
       });
       assert.equal(cells, node.pointCount, 'a leaf reads its own cells');
     }
-    assert.equal(buffers.size, leafIdsFollowDrawOrder(dimension) ? 0 : 1);
+    assert.equal(buffers.size, dimension === 3 ? 0 : 1);
     assert.ok(seen.every(times => times === 1), 'every cell in exactly one leaf');
   });
 }

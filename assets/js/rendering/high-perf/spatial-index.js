@@ -3,9 +3,10 @@
  *
  * Depends on the renderer contracts, the tree builder (`spatial-tree.js`)
  * and the draw order (`draw-order.js`); the renderer depends on it, and
- * nothing in this module references HighPerfRenderer. A tree and its draw
- * order are usually built off the main thread (`spatial-tree-job.js`) and
- * handed in (`prebuiltTree`, `prebuiltOrder`).
+ * nothing in this module references HighPerfRenderer. A tree is usually built
+ * off the main thread (`spatial-tree-job.js`) and handed in with its draw
+ * order (`prebuiltTree`, `prebuiltOrder`); of a flat map, the order is the one
+ * the map is drawn in already (`map-orders.js`), which the tree culls with.
  */
 import {
   LOD_FULL_DETAIL_ADMISSION_LEVEL,
@@ -14,17 +15,45 @@ import {
   requireNumericVector,
 } from './renderer-contracts.js';
 import { buildSpatialTree, countPlacedPoints, requirePrebuiltSpatialTree } from './spatial-tree.js';
-import {
-  buildDrawOrder,
-  drawBands,
-  dropDerivableLeafIds,
-  forEachLeafRun,
-} from './draw-order.js';
+import { drawsByAreas, dropLeafIds, mapDrawOrder, forEachLeafRun, numberDrawAreas, treeDrawOrder } from './draw-order.js';
 import { adaptiveMinimumLevel, lodSizeMultiplier, selectLodLevel } from './lod-levels.js';
-import { DEFAULT_CELL_PRIORITY, buildPriorityOrder, requireCellPriority } from '../../data/cell-priority.js';
+import { DEFAULT_CELL_PRIORITY, requireCellPriority } from '../../data/cell-priority.js';
 import { formatCountOf, formatCount } from '../../utils/format-units.js';
-import { InternalError } from '../../utils/errors.js';
+import { ContractError, InternalError } from '../../utils/errors.js';
 
+
+/** How many of the values looked at have each byte (`nthLargest`). */
+const byteCounts = new Uint32Array(256);
+
+/**
+ * The `rank`-th largest (from 1) of `values[0, count)`, and how many are
+ * larger. Its bytes are found from the highest down, each by counting the
+ * values that share the ones before it: four passes and nothing sorted or
+ * moved, since a camera inside the cells asks this in every frame of every
+ * view.
+ *
+ * @param {Uint32Array} values
+ * @param {number} count
+ * @param {number} rank - 1 to `count`.
+ * @returns {{value: number, above: number}}
+ */
+export function nthLargest(values, count, rank) {
+  let value = 0;
+  let mask = 0;
+  let above = 0;
+  for (let shift = 24; shift >= 0; shift -= 8) {
+    byteCounts.fill(0);
+    for (let i = 0; i < count; i++) {
+      const candidate = values[i];
+      if (((candidate ^ value) & mask) === 0) byteCounts[(candidate >>> shift) & 0xff]++;
+    }
+    let byte = 255;
+    while (above + byteCounts[byte] < rank) above += byteCounts[byte--];
+    value = (value | (byte << shift)) >>> 0;
+    mask |= 0xff << shift;
+  }
+  return { value, above };
+}
 
 // ============================================================================
 // SPATIAL INDEX FOR LOD AND FRUSTUM CULLING (1D/2D/3D)
@@ -48,18 +77,16 @@ export class SpatialIndex {
    * @param {number} dimensionLevel - 1, 2, or 3: tree type and position stride
    * @param {number} maxPointsPerNode - Max points before subdivision
    * @param {number} maxDepth - Maximum tree depth
-   * @param {Object} options
-   * @param {boolean} options.buildLOD - Whether to generate LOD levels.
+   * @param {object} [options]
    * @param {{bounds: object, root: object}|null} [options.prebuiltTree] - A tree
    *   `buildSpatialTree` already built over exactly these positions.
-   * @param {object|null} [options.prebuiltOrder] - That tree's draw order,
-   *   computed with it off the main thread (`computeTreeDrawOrder`): banded by
-   *   LOD when `buildLOD`, else one band.
+   * @param {import('./draw-order.js').DrawOrder|null} [options.prebuiltOrder] - The draw order of
+   *   these positions: a flat map's, or the one made with the 3D tree handed in.
    * @param {Readonly<{seed: number|null, originals: Uint32Array|null}>} [options.priority] -
-   *   The cells' priority (`data/cell-priority.js`), the order LOD levels
-   *   admit them in; by default every point ranked under the default seed.
+   *   The cells' priority (`data/cell-priority.js`), which the order is made
+   *   by; by default every point ranked under the default seed.
    */
-  constructor(positions, colors, dimensionLevel, maxPointsPerNode, maxDepth, options) {
+  constructor(positions, colors, dimensionLevel, maxPointsPerNode, maxDepth, options = {}) {
     const exactDimensionLevel = requireDimensionLevel(
       dimensionLevel,
       'SpatialIndex dimensionLevel'
@@ -69,24 +96,21 @@ export class SpatialIndex {
       positions.length === 0 ||
       positions.length % exactDimensionLevel !== 0
     ) {
-      throw new TypeError(
+      throw new ContractError('spatial-index-positions',
         'SpatialIndex positions must be a non-empty Float32Array with exactly dimensionLevel values per point.'
       );
     }
     const pointCount = positions.length / exactDimensionLevel;
     if (!Number.isInteger(maxPointsPerNode) || maxPointsPerNode <= 0) {
-      throw new TypeError('SpatialIndex maxPointsPerNode must be a positive integer.');
+      throw new ContractError('spatial-index-node-size', 'SpatialIndex maxPointsPerNode must be a positive integer.');
     }
     if (!Number.isInteger(maxDepth) || maxDepth <= 0) {
-      throw new TypeError('SpatialIndex maxDepth must be a positive integer.');
+      throw new ContractError('spatial-index-depth', 'SpatialIndex maxDepth must be a positive integer.');
     }
     if (options === null || typeof options !== 'object' || Array.isArray(options)) {
-      throw new TypeError('SpatialIndex options must be an object.');
+      throw new ContractError('spatial-index-options', 'SpatialIndex options must be an object.');
     }
-    const { buildLOD, prebuiltTree, prebuiltOrder, priority = DEFAULT_CELL_PRIORITY } = options;
-    if (typeof buildLOD !== 'boolean') {
-      throw new TypeError('SpatialIndex buildLOD option must be a boolean.');
-    }
+    const { prebuiltTree = null, prebuiltOrder = null, priority = DEFAULT_CELL_PRIORITY } = options;
     if (
       colors !== null &&
       (
@@ -94,21 +118,19 @@ export class SpatialIndex {
         colors.length !== pointCount * 4
       )
     ) {
-      throw new TypeError(
+      throw new ContractError('spatial-index-colors',
         `SpatialIndex colors must be null or an RGBA Uint8Array with exactly ${formatCountOf(pointCount * 4, 'byte')}.`
       );
     }
 
-    this._buildLOD = buildLOD;
-    // The one order the GPU draws this tree's points in (see
-    // `buildDrawOrder`). Every reduced LOD level is a prefix of it.
+    // The one order the GPU draws these points in (`draw-order.js`). Every
+    // reduced LOD level is a prefix of it.
     this.drawOrder = null;
     // The levels' membership records, made when a consumer first asks
     // (`getLodMembership`): highlights, picking, connectivity, export.
     this._lodMembershipOwner = null;
     // The coarsest level adaptive selection may return, published by
-    // `_generateLODLevels`. Zero imposes no bound, which is unreachable before
-    // generation: `getLODLevel` answers -1 while there is no inventory.
+    // `_publishLevels`.
     this._adaptiveMinimumLevel = 0;
 
     this.maxPointsPerNode = maxPointsPerNode;
@@ -129,7 +151,7 @@ export class SpatialIndex {
 
     // The tree: built here, or built off the main thread by
     // spatial-tree-worker.js over the same positions and handed in.
-    if (prebuiltTree !== undefined && prebuiltTree !== null) {
+    if (prebuiltTree !== null) {
       requirePrebuiltSpatialTree(prebuiltTree, this.placedCount);
       this.bounds = prebuiltTree.bounds;
       this.root = prebuiltTree.root;
@@ -141,87 +163,39 @@ export class SpatialIndex {
       this.root = tree.root;
     }
 
-    // LOD is optional (many consumers just need the tree for queries/picking).
-    if (prebuiltOrder !== undefined && prebuiltOrder !== null) {
-      if (prebuiltTree === undefined || prebuiltTree === null) {
-        throw new TypeError('SpatialIndex prebuiltOrder requires the prebuilt tree it was computed with.');
+    const byAreas = drawsByAreas(exactDimensionLevel);
+    if (prebuiltOrder === null) {
+      this.drawOrder = byAreas
+        ? mapDrawOrder(positions, exactDimensionLevel, requireCellPriority(priority, pointCount))
+        : treeDrawOrder(this.root, pointCount, requireCellPriority(priority, pointCount));
+    } else {
+      if (!byAreas && prebuiltTree === null) {
+        throw new ContractError('spatial-index-order-without-tree', 'SpatialIndex prebuiltOrder of a 3D tree requires the prebuilt tree it was computed with.');
       }
-      const banded = prebuiltOrder.levelBands instanceof Uint8Array;
       if (
         prebuiltOrder.pointCount !== pointCount ||
         !(prebuiltOrder.indices instanceof Uint32Array) ||
         prebuiltOrder.indices.length !== pointCount ||
-        (this._buildLOD && !banded) ||
-        (!banded && prebuiltOrder.bandCount !== 1)
+        !(prebuiltOrder.levelBands instanceof Uint8Array)
       ) {
-        throw new TypeError(
-          `SpatialIndex prebuiltOrder must be the ${this._buildLOD ? 'LOD-banded' : 'banded or one-band'} draw order of these ${formatCountOf(pointCount, 'point')}.`
-        );
+        throw new ContractError('spatial-index-order', `SpatialIndex prebuiltOrder must be the draw order of these ${formatCountOf(pointCount, 'point')}.`);
       }
-      this._publishDrawOrder(prebuiltOrder);
-      // A banded order has levels whether or not they were asked for (the
-      // open cells were in priority order: banding cost nothing).
-      this._buildLOD = banded;
-      this.lodLevels = banded ? this._levelsFromDrawOrder() : [];
-    } else if (this._buildLOD) {
-      console.time('LOD generation');
-      this.lodLevels = this._generateLODLevels(requireCellPriority(priority, pointCount));
-      console.timeEnd('LOD generation');
-    } else {
-      this.lodLevels = [];
+      this.drawOrder = prebuiltOrder;
     }
+    // The nodes name their ranges of the order. Where it holds the leaves'
+    // ids (3D) the tree lets its own go: the queries read them from the order
+    // (`forEachLeafRun`).
+    if (byAreas) numberDrawAreas(this.root, exactDimensionLevel);
+    else dropLeafIds(this.root);
+    this.lodLevels = this._publishLevels();
   }
 
   /**
-   * Compute and publish the LOD-banded draw order, and return the levels.
+   * The LOD levels of the draw order: each reduced level a view of its
+   * prefix, the last every point.
    * @private
    */
-  _generateLODLevels(priority) {
-    this._publishDrawOrder({
-      ...buildDrawOrder(
-        this.root,
-        this.dimensionLevel,
-        this.pointCount,
-        drawBands(this.pointCount),
-        priority.seed === null ? null : buildPriorityOrder(this.pointCount, priority)
-      ),
-      ranked: priority.seed === null,
-    });
-    return this._levelsFromDrawOrder();
-  }
-
-  /**
-   * Publish a computed draw order as this index's (frozen, with a fresh
-   * token), dropping the LOD membership built for the previous one.
-   * @private
-   */
-  _publishDrawOrder(order) {
-    this._lodMembershipOwner = null;
-    // Where the order holds the leaves' ids (3D) the tree lets its own go:
-    // the queries read them from the order (`forEachLeafRun`).
-    dropDerivableLeafIds(this.root, this.dimensionLevel);
-    this.drawOrder = Object.freeze({
-      indices: order.indices,
-      bandCount: order.bandCount,
-      bandEnds: order.bandEnds,
-      levelBands: order.levelBands ?? null,
-      // Whether band `b` holds the cells of open positions
-      // `[bandEnds[b - 1], bandEnds[b])` (`computeTreeDrawOrder`).
-      ranked: order.ranked === true,
-      leafCount: order.leafCount,
-      leafOffsets: order.leafOffsets,
-      pointCount: order.pointCount,
-      token: Object.freeze({}),
-    });
-    return this.drawOrder;
-  }
-
-  /**
-   * The LOD levels of the published banded draw order: each reduced level a
-   * view of its prefix, the last every point.
-   * @private
-   */
-  _levelsFromDrawOrder() {
+  _publishLevels() {
     const totalPoints = this.pointCount;
     const drawOrder = this.drawOrder;
     const bandEnds = drawOrder.bandEnds;
@@ -271,21 +245,8 @@ export class SpatialIndex {
    */
   lastBandOf(lodLevel) {
     const order = this.drawOrder;
-    if (lodLevel < 0 || order.levelBands === null) return order.bandCount - 1;
+    if (lodLevel < 0) return order.bandCount - 1;
     return order.levelBands[lodLevel];
-  }
-
-  /**
-   * The draw order, built on first use. A tree without LOD gets the
-   * one-band order; generating LOD later replaces it with the banded one.
-   *
-   * @returns {object}
-   */
-  ensureDrawOrder() {
-    if (this.drawOrder !== null) return this.drawOrder;
-    return this._publishDrawOrder(
-      buildDrawOrder(this.root, this.dimensionLevel, this.pointCount, null, null)
-    );
   }
 
   /**
@@ -313,11 +274,8 @@ export class SpatialIndex {
    */
   writeDrawRanges(runs, runCount, lastBand, starts, counts, maxRanges = Infinity, scratch = {}) {
     const order = this.drawOrder;
-    if (order === null) {
-      throw new InternalError('SpatialIndex draw ranges require a published draw order.');
-    }
     if (!Number.isInteger(lastBand) || lastBand < 0 || lastBand >= order.bandCount) {
-      throw new RangeError(`SpatialIndex draw band ${String(lastBand)} is outside [0, ${order.bandCount - 1}].`);
+      throw Object.assign(new RangeError(`SpatialIndex draw band ${String(lastBand)} is outside [0, ${order.bandCount - 1}].`), { code: 'spatial-index-draw-band' });
     }
     const stride = order.leafCount + 1;
     const offsets = order.leafOffsets;
@@ -349,13 +307,15 @@ export class SpatialIndex {
       }
       const keep = Math.max(0, maxRanges - bandsWithPoints);
       if (gapCount > keep) {
-        const sorted = gaps.subarray(0, gapCount).slice().sort();
         // Keep the `keep` largest: everything above the threshold, plus as
         // many gaps equal to it as the budget still allows.
-        threshold = keep === 0 ? Infinity : sorted[gapCount - keep];
-        let above = 0;
-        for (let i = gapCount - 1; i >= 0 && sorted[i] > threshold; i--) above++;
-        tiesKept = keep - above;
+        if (keep === 0) {
+          threshold = Infinity;
+        } else {
+          const { value, above } = nthLargest(gaps, gapCount, keep);
+          threshold = value;
+          tiesKept = keep - above;
+        }
       }
     }
     let rangeCount = 0;
@@ -365,7 +325,7 @@ export class SpatialIndex {
     const close = () => {
       if (openEnd <= openStart) return;
       if (rangeCount >= starts.length) {
-        throw new RangeError('SpatialIndex draw range capacity is too small.');
+        throw Object.assign(new RangeError('SpatialIndex draw range capacity is too small.'), { code: 'spatial-index-range-capacity' });
       }
       starts[rangeCount] = openStart;
       counts[rangeCount] = openEnd - openStart;
@@ -411,12 +371,9 @@ export class SpatialIndex {
    * the ranks below a level's count, which are its open positions: each
    * record names its count and its prefix of the draw order, and nothing
    * per cell is built. Any other order admits by the cells' priority ranks:
-   * one byte a cell, `admissionLevels[cell]` the first reduced level that
-   * admits it (`LOD_FULL_DETAIL_ADMISSION_LEVEL` for full detail only),
-   * shared by every level. Because the levels are nested prefixes of one
-   * hierarchy, that one byte owner replaces a per-view mask; it is built
-   * with a full check that the hierarchy is one permutation, off-state,
-   * before `_lodMembershipOwner` changes.
+   * one byte a cell, the first reduced level that admits it, shared by every
+   * level and made with the order (`draw-order.js`), so the page never reads
+   * every cell for it.
    *
    * @private
    * @returns {{descriptorsByLevel: ReadonlyArray<object|null>, generationToken: object}}
@@ -429,23 +386,23 @@ export class SpatialIndex {
       !Array.isArray(this.lodLevels) ||
       this.lodLevels.length < 1
     ) {
-      throw new InternalError(
+      throw new InternalError('spatial-lod-inventory-unpublished',
         'SpatialIndex LOD membership requires a published LOD inventory.'
       );
     }
 
     const terminalLevel = this.lodLevels.length - 1;
     if (terminalLevel >= LOD_FULL_DETAIL_ADMISSION_LEVEL) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         'SpatialIndex LOD membership exceeds the Uint8 admission-level contract.'
-      );
+      ), { code: 'spatial-lod-level-byte' });
     }
     const fullDetail = this.lodLevels[terminalLevel];
     if (
       fullDetail?.isFullDetail !== true ||
       fullDetail.pointCount !== this.pointCount
     ) {
-      throw new InternalError(
+      throw new InternalError('spatial-lod-terminal-level',
         'SpatialIndex LOD membership requires one exact terminal full-detail level.'
       );
     }
@@ -455,14 +412,17 @@ export class SpatialIndex {
       !(hierarchy instanceof Uint32Array) ||
       hierarchy.length !== this.pointCount
     ) {
-      throw new InternalError(
+      throw new InternalError('spatial-lod-hierarchy',
         'SpatialIndex LOD membership requires one exact full point hierarchy.'
       );
     }
 
-    const ranked = this.drawOrder.ranked === true;
-    const admissionLevels = ranked ? null : new Uint8Array(this.pointCount);
-    admissionLevels?.fill(LOD_FULL_DETAIL_ADMISSION_LEVEL);
+    const admissionLevels = this.drawOrder.ranked ? null : this.drawOrder.admissionLevels;
+    if (!this.drawOrder.ranked && !(admissionLevels instanceof Uint8Array && admissionLevels.length === this.pointCount)) {
+      throw new InternalError('spatial-lod-admission',
+        'SpatialIndex LOD membership requires the admission level of every point of an order that is not ranked.'
+      );
+    }
     const generationToken = Object.freeze({});
     const descriptorsByLevel = new Array(this.lodLevels.length);
     let previousCount = 0;
@@ -478,7 +438,7 @@ export class SpatialIndex {
         level.pointCount < previousCount ||
         level.pointCount > this.pointCount
       ) {
-        throw new InternalError(
+        throw new InternalError('spatial-lod-prefix',
           `SpatialIndex LOD ${lodLevel} is not one exact monotonic reduced prefix.`
         );
       }
@@ -486,31 +446,9 @@ export class SpatialIndex {
         indices.buffer !== hierarchy.buffer ||
         indices.byteOffset !== hierarchy.byteOffset
       ) {
-        throw new InternalError(
+        throw new InternalError('spatial-lod-prefix-owner',
           `SpatialIndex LOD ${lodLevel} does not share the exact hierarchical prefix owner.`
         );
-      }
-
-      for (
-        let compactRank = previousCount;
-        admissionLevels !== null && compactRank < level.pointCount;
-        compactRank++
-      ) {
-        const originalId = hierarchy[compactRank];
-        if (originalId >= this.pointCount) {
-          throw new RangeError(
-            `SpatialIndex LOD ${lodLevel} contains source ID ${originalId} outside ${formatCountOf(this.pointCount, 'point')}.`
-          );
-        }
-        if (
-          admissionLevels[originalId] !==
-          LOD_FULL_DETAIL_ADMISSION_LEVEL
-        ) {
-          throw new InternalError(
-            `SpatialIndex LOD hierarchy repeats source ID ${originalId}.`
-          );
-        }
-        admissionLevels[originalId] = lodLevel;
       }
 
       descriptorsByLevel[lodLevel] = Object.freeze({
@@ -525,43 +463,6 @@ export class SpatialIndex {
       previousCount = level.pointCount;
     }
 
-    if (admissionLevels !== null) {
-      // Reduced descriptors only expose hierarchy prefixes, but the backing
-      // hierarchy must still be one exact full-point permutation. Validate
-      // the terminal tail without retaining another point-count allocation:
-      // use the unpublished admission candidate as a temporary visited
-      // table, then restore terminal-only points to the canonical 0xff
-      // sentinel.
-      for (
-        let compactRank = previousCount;
-        compactRank < this.pointCount;
-        compactRank++
-      ) {
-        const originalId = hierarchy[compactRank];
-        if (originalId >= this.pointCount) {
-          throw new RangeError(
-            `SpatialIndex LOD hierarchy tail contains source ID ${originalId} outside ${formatCountOf(this.pointCount, 'point')}.`
-          );
-        }
-        if (
-          admissionLevels[originalId] !==
-          LOD_FULL_DETAIL_ADMISSION_LEVEL
-        ) {
-          throw new InternalError(
-            `SpatialIndex LOD hierarchy repeats source ID ${originalId} in its full-detail tail.`
-          );
-        }
-        admissionLevels[originalId] = terminalLevel;
-      }
-      for (
-        let compactRank = previousCount;
-        compactRank < this.pointCount;
-        compactRank++
-      ) {
-        admissionLevels[hierarchy[compactRank]] =
-          LOD_FULL_DETAIL_ADMISSION_LEVEL;
-      }
-    }
     descriptorsByLevel[terminalLevel] = null;
 
     const candidate = Object.freeze({
@@ -586,9 +487,9 @@ export class SpatialIndex {
       lodLevel < 0 ||
       lodLevel >= this.lodLevels.length
     ) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `SpatialIndex LOD membership level ${String(lodLevel)} is outside the published inventory.`
-      );
+      ), { code: 'spatial-lod-level' });
     }
     if (this.lodLevels[lodLevel]?.isFullDetail === true) {
       return null;
@@ -596,7 +497,7 @@ export class SpatialIndex {
     const owner = this._ensureLodMembershipOwner();
     const descriptor = owner.descriptorsByLevel[lodLevel];
     if (descriptor === null || descriptor === undefined) {
-      throw new InternalError(
+      throw new InternalError('spatial-lod-membership-missing',
         `SpatialIndex LOD ${lodLevel} has no exact membership descriptor.`
       );
     }
@@ -647,12 +548,12 @@ export class SpatialIndex {
   visitRadiusCandidates(center, radius, visitor) {
     requireNumericVector(center, 3, 'SpatialIndex radius center');
     if (!Number.isFinite(radius) || radius < 0) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         'SpatialIndex radius must be a finite non-negative number.'
-      );
+      ), { code: 'spatial-query-radius' });
     }
     if (typeof visitor !== 'function') {
-      throw new TypeError('SpatialIndex radius visitor must be a function.');
+      throw new ContractError('spatial-query-visitor', 'SpatialIndex radius visitor must be a function.');
     }
     if (!this.root) return;
 
@@ -678,135 +579,71 @@ export class SpatialIndex {
     }
   }
 
-  _boundsIntersectsProjectedRect(bounds, mvpMatrix, clipPlanes) {
-    // Screen-space division reverses inequalities behind the eye. Only prune
-    // boxes proven wholly in front of the clip-W singularity; boxes touching
-    // or crossing it are traversed so the caller's exact projection predicate
-    // remains authoritative.
-    const wa = mvpMatrix[3];
-    const wb = mvpMatrix[7];
-    const wc = mvpMatrix[11];
-    const wd = mvpMatrix[15];
-    const minimumClipW =
-      wd +
-      wa * (wa >= 0 ? bounds.minX : bounds.maxX) +
-      wb * (wb >= 0 ? bounds.minY : bounds.maxY) +
-      wc * (wc >= 0 ? bounds.minZ : bounds.maxZ);
-    if (minimumClipW <= 1e-10) return true;
-
-    for (let planeOffset = 0; planeOffset < 24; planeOffset += 4) {
-      const a = clipPlanes[planeOffset];
-      const b = clipPlanes[planeOffset + 1];
-      const c = clipPlanes[planeOffset + 2];
-      const d = clipPlanes[planeOffset + 3];
-      const maximum =
-        d +
-        a * (a >= 0 ? bounds.maxX : bounds.minX) +
-        b * (b >= 0 ? bounds.maxY : bounds.minY) +
-        c * (c >= 0 ? bounds.maxZ : bounds.minZ);
-      if (maximum < 0) return false;
-    }
-    return true;
-  }
-
   /**
-   * Visit every point in leaves that can project into an NDC rectangle while
-   * passing the canonical near/far clip planes. The six object-space planes
-   * are derived exactly from the captured MVP matrix and rectangle. Boxes
-   * crossing clip-W=0 are deliberately retained for exact point testing.
+   * Visit every point whose drawn dot can reach a point of the screen: those
+   * of the leaves that can project, in front of the near and behind the far
+   * clip plane, no further from it than their own dots reach. A dot is
+   * largest nearest the camera, so each box is held to the reach of its
+   * nearest corner (`reachAt`), never to that of the largest dot a view may
+   * draw: a pointer over a dense layout then reads the cells under it and not
+   * the millions around it. Boxes that touch or cross clip-W = 0, where the
+   * screen-space division reverses, are kept: the caller tests the points.
    *
    * @param {ArrayLike<number>} mvpMatrix Column-major MVP matrix.
-   * @param {{minX:number,maxX:number,minY:number,maxY:number}} ndcBounds
+   * @param {{x: number, y: number}} centre The point of the screen, in NDC.
+   * @param {(clipW: number) => {x: number, y: number}} reachAt How far a dot
+   *   at that clip-space w reaches, in NDC; never less nearer the camera. The
+   *   record it returns is read before the next call.
    * @param {(cellIndex: number) => void} visitor
    */
-  visitProjectedRectCandidates(mvpMatrix, ndcBounds, visitor) {
-    requireNumericVector(
-      mvpMatrix,
-      16,
-      'SpatialIndex projected-rectangle MVP matrix'
-    );
-    if (
-      ndcBounds === null ||
-      typeof ndcBounds !== 'object' ||
-      Array.isArray(ndcBounds)
-    ) {
-      throw new TypeError(
-        'SpatialIndex projected-rectangle NDC bounds must be an object.'
-      );
+  visitDotCandidates(mvpMatrix, centre, reachAt, visitor) {
+    requireNumericVector(mvpMatrix, 16, 'SpatialIndex dot-query MVP matrix');
+    if (centre === null || typeof centre !== 'object') {
+      throw new ContractError('spatial-query-centre', 'SpatialIndex dot-query centre must be an object.');
     }
-    const minX = requireFiniteNumber(
-      ndcBounds.minX,
-      'SpatialIndex projected-rectangle minX'
-    );
-    const maxX = requireFiniteNumber(
-      ndcBounds.maxX,
-      'SpatialIndex projected-rectangle maxX'
-    );
-    const minY = requireFiniteNumber(
-      ndcBounds.minY,
-      'SpatialIndex projected-rectangle minY'
-    );
-    const maxY = requireFiniteNumber(
-      ndcBounds.maxY,
-      'SpatialIndex projected-rectangle maxY'
-    );
-    if (minX > maxX || minY > maxY) {
-      throw new RangeError(
-        'SpatialIndex projected-rectangle NDC bounds must be ordered.'
-      );
-    }
-    if (typeof visitor !== 'function') {
-      throw new TypeError(
-        'SpatialIndex projected-rectangle visitor must be a function.'
-      );
+    const centreX = requireFiniteNumber(centre.x, 'SpatialIndex dot-query centre x');
+    const centreY = requireFiniteNumber(centre.y, 'SpatialIndex dot-query centre y');
+    if (typeof reachAt !== 'function' || typeof visitor !== 'function') {
+      throw new ContractError('spatial-query-visitor', 'SpatialIndex dot-query reach and visitor must be functions.');
     }
     if (!this.root) return;
 
     // Column-major clip rows: X=(0,4,8,12), Y=(1,5,9,13),
     // Z=(2,6,10,14), W=(3,7,11,15).
-    const planes = new Float64Array(24);
-    const setPlane = (offset, xFactor, yFactor, zFactor, wFactor) => {
-      planes[offset] =
-        xFactor * mvpMatrix[0] +
-        yFactor * mvpMatrix[1] +
-        zFactor * mvpMatrix[2] +
-        wFactor * mvpMatrix[3];
-      planes[offset + 1] =
-        xFactor * mvpMatrix[4] +
-        yFactor * mvpMatrix[5] +
-        zFactor * mvpMatrix[6] +
-        wFactor * mvpMatrix[7];
-      planes[offset + 2] =
-        xFactor * mvpMatrix[8] +
-        yFactor * mvpMatrix[9] +
-        zFactor * mvpMatrix[10] +
-        wFactor * mvpMatrix[11];
-      planes[offset + 3] =
-        xFactor * mvpMatrix[12] +
-        yFactor * mvpMatrix[13] +
-        zFactor * mvpMatrix[14] +
-        wFactor * mvpMatrix[15];
+    const m = mvpMatrix;
+    // A layout's missing dimensions are 0 for every cell. The tree pads their
+    // extent for culling, which seen from an angle smears a box over the
+    // screen, so they count as the 0 they are.
+    const hasY = this.dimensionLevel > 1 ? 1 : 0;
+    const hasZ = this.dimensionLevel > 2 ? 1 : 0;
+    /** The largest value of `sign * row + factor * W` over a box. */
+    const largest = (bounds, row, sign, factor) => {
+      const a = sign * m[row] + factor * m[3];
+      const b = (sign * m[row + 4] + factor * m[7]) * hasY;
+      const c = (sign * m[row + 8] + factor * m[11]) * hasZ;
+      return sign * m[row + 12] + factor * m[15]
+        + a * (a >= 0 ? bounds.maxX : bounds.minX)
+        + b * (b >= 0 ? bounds.maxY : bounds.minY)
+        + c * (c >= 0 ? bounds.maxZ : bounds.minZ);
     };
-    setPlane(0, 1, 0, 0, -minX);   // clipX >= minX * clipW
-    setPlane(4, -1, 0, 0, maxX);   // clipX <= maxX * clipW
-    setPlane(8, 0, 1, 0, -minY);   // clipY >= minY * clipW
-    setPlane(12, 0, -1, 0, maxY);  // clipY <= maxY * clipW
-    setPlane(16, 0, 0, 1, 1);      // clipZ >= -clipW
-    setPlane(20, 0, 0, -1, 1);     // clipZ <= clipW
+    const canReach = bounds => {
+      const nearest = m[15]
+        + m[3] * (m[3] >= 0 ? bounds.minX : bounds.maxX)
+        + m[7] * hasY * (m[7] >= 0 ? bounds.minY : bounds.maxY)
+        + m[11] * hasZ * (m[11] >= 0 ? bounds.minZ : bounds.maxZ);
+      if (nearest <= 1e-10) return true;
+      if (largest(bounds, 2, 1, 1) < 0 || largest(bounds, 2, -1, 1) < 0) return false; // -clipW <= clipZ <= clipW
+      const reach = reachAt(nearest);
+      return largest(bounds, 0, 1, reach.x - centreX) >= 0 // clipX >= (centreX - reach) clipW
+        && largest(bounds, 0, -1, reach.x + centreX) >= 0
+        && largest(bounds, 1, 1, reach.y - centreY) >= 0
+        && largest(bounds, 1, -1, reach.y + centreY) >= 0;
+    };
 
     const stack = [this.root];
     while (stack.length > 0) {
       const node = stack.pop();
-      if (
-        !node ||
-        !this._boundsIntersectsProjectedRect(
-          node.bounds,
-          mvpMatrix,
-          planes
-        )
-      ) {
-        continue;
-      }
+      if (!node || !canReach(node.bounds)) continue;
       if (node.children === null) {
         forEachLeafRun(node, this.drawOrder, (ids, start, end) => {
           for (let index = start; index < end; index++) visitor(ids[index]);
@@ -875,12 +712,6 @@ export class SpatialIndex {
   }
 
   /**
-   * Publish one exact compact-rank-to-leaf mapping shared by every reduced
-   * LOD. A query marks its visible leaf ordinals, then scans only [0, K) for
-   * the requested prefix. The emitted EBO is therefore globally ordered by
-   * compact rank and costs O(visible leaves + K), independent of Kmax.
-   */
-  /**
    * Validate that spatial index contains all original points.
    * Returns the total count of points in all leaf nodes.
    */
@@ -891,7 +722,7 @@ export class SpatialIndex {
       if (node.children === null) {
         // A leaf whose ids the draw order holds counts its own: the order
         // placed exactly its points in each band when it was built
-        // (`buildDrawOrder`), and walking its runs would cost a pass per band.
+        // (`dealToUnits`), and walking its runs would cost a pass per band.
         count += node.indices === null ? node.pointCount : node.indices.length;
       } else {
         for (const child of node.children) {

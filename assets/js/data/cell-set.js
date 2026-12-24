@@ -15,6 +15,7 @@
 
 import { formatCountOf } from '../utils/format-units.js';
 import { allocateTypedArray } from '../utils/large-arrays.js';
+import { ContractError } from '../utils/errors.js';
 
 function popcount32(value) {
   let x = value - ((value >>> 1) & 0x55555555);
@@ -28,7 +29,7 @@ export class CellSet {
    */
   constructor(cellCount) {
     if (!Number.isSafeInteger(cellCount) || cellCount < 0 || cellCount > 0x1_0000_0000) {
-      throw new RangeError(`CellSet needs a cell count in [0, 2^32], not ${String(cellCount)}.`);
+      throw Object.assign(new RangeError(`CellSet needs a cell count in [0, 2^32], not ${String(cellCount)}.`), { code: 'cells-count' });
     }
     this.cellCount = cellCount;
     this.words = allocateTypedArray(Uint32Array, Math.ceil(cellCount / 32), 'A set of cells');
@@ -68,9 +69,9 @@ export class CellSet {
 
   _require(index) {
     if (!Number.isInteger(index) || index < 0 || index >= this.cellCount) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `Cell index ${String(index)} is outside the dataset of ${formatCountOf(this.cellCount, 'cell')}.`
-      );
+      ), { code: 'cells-outside-dataset' });
     }
   }
 
@@ -111,7 +112,7 @@ export class CellSet {
 
   _requireCompatible(other) {
     if (!(other instanceof CellSet) || other.cellCount !== this.cellCount) {
-      throw new TypeError('CellSet algebra needs another CellSet over the same cells.');
+      throw new ContractError('cells-other-dataset', 'CellSet algebra needs another CellSet over the same cells.');
     }
   }
 
@@ -161,7 +162,7 @@ export class CellSet {
     return out;
   }
 
-  /** Members in ascending order as a Uint32Array. */
+  /** Members in ascending order as a Uint32Array: a cell list (`requireCellList`), proven by how it is made. */
   toUint32Array() {
     const out = allocateTypedArray(Uint32Array, this.size, 'The cells of a set');
     let next = 0;
@@ -174,6 +175,7 @@ export class CellSet {
         bits ^= low;
       }
     }
+    PROVEN_ASCENDING.add(out);
     return out;
   }
 
@@ -215,8 +217,9 @@ export class CellSet {
 /**
  * Require a cell list: the one form a selection takes between modules -- a
  * `Uint32Array` of strictly ascending cell indices below `cellCount`.
- * Ascending order proves uniqueness, so one pass checks it all, and a list
- * made by `CellSet.toUint32Array()` is one by construction.
+ * Ascending order proves uniqueness, so one pass checks it all, once a list;
+ * one made by `CellSet.toUint32Array()` is one by construction and is not
+ * read.
  *
  * @param {unknown} list
  * @param {number} cellCount
@@ -225,20 +228,20 @@ export class CellSet {
  */
 export function requireCellList(list, cellCount, label) {
   if (!Number.isSafeInteger(cellCount) || cellCount < 0) {
-    throw new TypeError(`${label}: the dataset cell count must be a non-negative safe integer.`);
+    throw new ContractError('cells-dataset-count', `${label}: the dataset cell count must be a non-negative safe integer.`);
   }
   if (!(list instanceof Uint32Array)) {
-    throw new TypeError(`${label} must be a Uint32Array of ascending cell indices.`);
+    throw new ContractError('cells-ascending', `${label} must be a Uint32Array of ascending cell indices.`);
   }
   const length = list.length;
   if (length > 0 && list[length - 1] >= cellCount) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `${label} must be inside the current dataset of ${formatCountOf(cellCount, 'cell')}.`
-    );
+    ), { code: 'cells-outside-dataset' });
   }
   if (PROVEN_ASCENDING.has(list)) return list;
   if (firstOutOfOrder(list) >= 0) {
-    throw new TypeError(
+    throw new ContractError('cells-ascending',
       `${label} must hold unique cell indices in ascending order.`
     );
   }

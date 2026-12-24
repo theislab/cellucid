@@ -12,7 +12,7 @@ This guide describes the complete checked-in source contract. A deployed
 Worker is compatible only after its live health response and browser lifecycle
 checks match that source. The configuration and executable contract tests are:
 
-- `assets/js/app/community-annotations/_worker-code.js`
+- `annotation-worker/worker.js` (the Worker)
 - `assets/js/app/community-annotations/worker-contract.js` (the version, route
   inventory, headers and callback fragment the Worker and the page share)
 - `assets/js/app/community-annotations/wire-contract.js`
@@ -84,12 +84,16 @@ has connected (that lives in the browser), so it does not bind writes to it.
 
 Each sign-in stores its random 256-bit state in the name of one secure,
 HTTP-only, host-only, `SameSite=Lax` callback cookie for ten minutes. That
-cookie's strict JSON value owns the exact return URL and PKCE verifier. The
-callback returns exactly one access token with its lifetime
+cookie's value is the PKCE verifier, a dot and the return URL. Cellucid gives
+the Worker only its page's origin and path, with a random state in the
+fragment: the rest of the address (what is open, and any access key its link
+carries) stays in the browser tab, which is back at it when the answer comes.
+The callback returns exactly one access token with its lifetime
 (`cellucid_github_token_expires_in`, seconds: 8 hours for a GitHub App with
 token expiration), or one error, in the Cellucid URL fragment. GitHub's refresh
-token is never used and never leaves the Worker. Cellucid removes that fragment
-immediately and stores the token and when it expires in the tab's
+token is never used and never leaves the Worker. Cellucid takes the answer out
+of the address before anything else runs, uses it only when it names the state
+this tab sent, and stores the token and when it expires in the tab's
 `sessionStorage`: a reload keeps the sign-in until the token expires, and then
 it is forgotten. **Sign out** sends the token to `/auth/revoke`, so it stops
 working at GitHub, and forgets it.
@@ -316,7 +320,7 @@ page still cannot make insecure mixed-content requests. Separately, the client
 accepts a non-default Worker override only on a recognized development host,
 and the Worker refuses plain-HTTP origins outside canonical loopback.
 
-Using Node.js 22 or newer, from the `cellucid` repository root, install the
+Using Node.js 26 or newer, from the `cellucid` repository root, install the
 exact lockfile dependencies, then authenticate Wrangler and enter the actual
 value when each command prompts. `npx` resolves the repository-pinned Wrangler
 release:
@@ -473,7 +477,9 @@ targets.
 3. Open **Community annotation**.
 4. Select **Connect repo**, then **Continue with GitHub**.
 5. Complete GitHub authorization and confirm that the browser returns to the
-   same Cellucid dataset URL.
+   same Cellucid dataset URL, and that the address of the Worker's
+   `/auth/login` request held only the page's origin and path
+   (`return_to`).
 6. Confirm that the address bar contains no
    `cellucid_github_token`, `cellucid_github_token_expires_in`,
    `cellucid_github_error`, or `cellucid_github_auth` fragment.
@@ -502,12 +508,13 @@ targets.
 
 The OAuth flow uses top-level redirects rather than pop-up APIs. Worker cookies
 are secure, HTTP-only, host-only, short-lived, and used only on the callback
-path. Each sign-in owns one state-specific cookie containing its exact return
+path. Each sign-in owns one state-specific cookie containing its return
 URL and PKCE verifier, so concurrent tabs cannot overwrite or clear one
 another's flow. The return URL is stored as it is, with only the characters a
 cookie value cannot hold escaped. A browser keeps a cookie of at least 4,096
-bytes (RFC 6265 6.1); when the complete owner cookie would be longer (a page
-address of about 3,800 characters or more), the Worker does not start the
+bytes (RFC 6265 6.1); when the complete owner cookie would be longer (a return
+URL of about 3,800 characters or more, far longer than the origin and path
+Cellucid sends), the Worker does not start the
 sign-in and sends the browser back to the page with the reason in the
 callback fragment. These choices avoid browser pop-up and cookie-size failure
 modes while keeping the flow consistent across the supported desktop

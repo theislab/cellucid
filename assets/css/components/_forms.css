@@ -22,9 +22,21 @@
   width: 100%;
 }
 
-#gene-expression-row .searchable-dropdown {
+/* Beside the actions of a row the list takes the row's whole width, not only
+   the field's. */
+.field-selector-row {
+  position: relative;
+}
+
+.field-selector-row > .searchable-dropdown {
+  position: static;
   flex: 1;
   min-width: 0;
+}
+
+/* The name a search box holds ends with "…" when the box is narrower. */
+input[role="combobox"] {
+  text-overflow: ellipsis;
 }
 
 /* Dropdown list of genes */
@@ -46,12 +58,22 @@
 .dropdown-item {
   padding: var(--space-1-5) var(--space-2-5);
   font-size: var(--type-control);
+  /* An open list shows each name whole, however narrow the box over it. */
+  overflow-wrap: anywhere;
   cursor: pointer;
   border-bottom: var(--border-width-1) solid var(--color-border-faint);
 }
 
+/* With its text's line, a finger's row (`--control-row-min`) on a touch screen. */
+@media (pointer: coarse) {
+  .dropdown-item {
+    padding-block: var(--space-3);
+  }
+}
+
 .dropdown-item:last-child,
-.dropdown-item:has(+ .dropdown-spacer:last-child) {
+.dropdown-item:has(+ .dropdown-spacer:last-child),
+.dropdown-item:has(+ .dropdown-spacer + .dropdown-note) {
   border-bottom: none;
 }
 
@@ -86,6 +108,29 @@
   overflow-y: visible;
 }
 
+/* What sets a listed name apart from the others like it: which of the genes of
+   one name it is. */
+.dropdown-item-note {
+  font-size: var(--type-hint);
+  opacity: var(--opacity-70);
+}
+
+/* A line about a list, in sight wherever it is scrolled to. */
+.dropdown-note {
+  position: sticky;
+  bottom: 0;
+  padding: var(--space-1) var(--space-2);
+  border-top: var(--border-default);
+  background: var(--color-surface-elevated);
+  color: var(--color-text-secondary);
+  font-size: var(--type-hint);
+}
+
+.gene-namesakes {
+  margin-top: var(--space-1);
+  font-size: var(--type-hint);
+}
+
 .dropdown-no-results {
   padding: var(--space-2) var(--space-2-5);
   font-size: var(--type-hint);
@@ -108,7 +153,7 @@
 }
 
 /* One checklist row. First line: on/off, the representation's short name
-   (cut with an ellipsis; the full key is its title), its dimension and, for
+   (two lines at most; what it reads is its title), its dimension and, for
    an added selection, its remove button. A second line only while there is
    something on it: the Default toggle and "guessed" of a representation that
    is on, or why an array cannot be drawn. The editor -- dimension, a column
@@ -195,8 +240,8 @@
 }
 
 /* A long name ("PCA scale0 latents 1,2,3") takes a second line rather than
-   losing its columns to an ellipsis; past two lines it is cut, and the
-   label's title holds the array key and columns. */
+   losing its columns to an ellipsis; past two lines it is cut, and shows
+   whole where it is pointed at (full-text-reveal.js). */
 .data-mapping-row-main > .data-mapping-name {
   flex: 1 1 auto;
   display: -webkit-box;
@@ -371,6 +416,49 @@
   justify-self: end;
   max-width: 100%;
   white-space: nowrap;
+}
+
+.data-mapping-tissue-label {
+  margin-top: var(--space-1-5);
+}
+
+/* The length of a tissue's unit and its scale bar, on one line. */
+.tissue-scale-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  margin-top: var(--control-row-gap);
+}
+
+.tissue-scale-row > label:not(.checkbox-inline) {
+  flex: none;
+  margin: 0;
+}
+
+.tissue-scale-row > .obs-select {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.tissue-scale-row > .checkbox-inline {
+  flex: none;
+  margin: 0;
+}
+
+/* How strong the sections' images are drawn, on the same line as its name. */
+.tissue-controls > .slider-row,
+.tissue-controls > .status-line {
+  margin-top: var(--control-row-gap);
+}
+
+.tissue-controls > .slider-row > label {
+  flex: none;
+  margin: 0;
+}
+
+/* The way to the form that lays the sections out. */
+.tissue-controls > .btn {
+  margin-top: var(--control-row-gap);
 }
 
 /* Vector fields: one compact fieldset of checkboxes per embedding. */

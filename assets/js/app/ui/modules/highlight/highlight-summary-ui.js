@@ -25,6 +25,7 @@ import {
 import { formatCount, formatCountOf } from '../../../../utils/format-units.js';
 import { requireExactKeys } from '../../../../utils/exact-record.js';
 import { dispatchFromControl } from '../../../actions/control-dispatch.js';
+import { namedCellCount } from '../../../state/domains/cell-positions.js';
 
 function requireDomElementList(elements, label, methods = []) {
   if (!Array.isArray(elements) || elements.length === 0) {
@@ -122,6 +123,11 @@ export function initHighlightSummaryUI(options) {
     validatedGroups.set(group, state.pointCount);
   }
 
+  /** The cells a group names, the closed ones among them. */
+  function namedCells(group) {
+    return namedCellCount(state.cellIdentity, group.cellIndices);
+  }
+
   function rowGroupId(target) {
     const item = target !== null && typeof target === 'object' && typeof target.closest === 'function'
       ? target.closest('.list-item')
@@ -197,19 +203,14 @@ export function initHighlightSummaryUI(options) {
 
     let countText;
     if (totalCount === 0) {
-      countText = 'No cells highlighted';
+      countText = groups.some(group => group.enabled && namedCells(group) > 0) ? 'No highlighted cell is open' : 'No cells highlighted';
     } else if (visibleCount === totalCount) {
       countText = `${formatCountOf(totalCount, 'cell')} highlighted`;
     } else {
       countText = `${formatCount(visibleCount)} of ${formatCount(totalCount)} highlighted cells visible`;
     }
-    // One line each (CSS): the whole count is the title too, for a line
-    // too narrow for it.
     for (const countEl of highlightCountEls) {
-      if (countEl.textContent !== countText) {
-        countEl.textContent = countText;
-        countEl.title = countText;
-      }
+      if (countEl.textContent !== countText) countEl.textContent = countText;
     }
     // Clear hides itself once nothing is highlighted: the focus it had
     // moves to the list, not to the page.
@@ -224,7 +225,7 @@ export function initHighlightSummaryUI(options) {
     // The rows change only when a group is added, removed, renamed or
     // switched; a visibility frame that changed none of that leaves them.
     const groupsKey = JSON.stringify(
-      groups.map(group => [group.id, group.label, group.cellCount, group.enabled])
+      groups.map(group => [group.id, group.label, group.cellCount, namedCells(group), group.enabled])
     );
     if (groupsKey === renderedGroupsKey) return;
     renderedGroupsKey = groupsKey;
@@ -234,7 +235,8 @@ export function initHighlightSummaryUI(options) {
     syncListItems(highlightedGroupsEl, groups.map(group => ({
       id: group.id,
       text: group.label,
-      count: formatCount(group.cellCount),
+      // A highlight whose cells are all closed says how many come back with them.
+      count: group.cellCount === 0 ? `0 of ${formatCount(namedCells(group))} open` : formatCount(group.cellCount),
       enabled: group.enabled,
       noun: 'highlight'
     })), { idKey: 'highlightId', empty: null });

@@ -1,6 +1,7 @@
 /**
  * A file opened after another dataset opens on its own terms: its embedding,
- * the camera framing its cells, the point size its cell count wants, and the
+ * the camera framing its cells, the point size its cell count wants, the
+ * lighting its dimension wants (lit in 3-D, flat dots in 2-D), and the
  * colors its file stores. Nothing the previous dataset (or its published
  * preset) left behind carries over.
  *
@@ -14,6 +15,10 @@
  * matrices, no `X_umap`, no `uns['cellucid']`, and Scanpy's colors for
  * `cell_type`) is opened over it.
  *
+ * The lighting keeps following the view after the opening, until the person
+ * sets one: a view switched to another dimension takes that dimension's in
+ * the switch's own step, and each pane of a split view is drawn with its own.
+ *
  * Fixture: `scripts/generate-data-mapping-fixtures.py`.
  */
 
@@ -25,6 +30,7 @@ import { appUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
+import { outsideSteps, waitForHistory } from './helpers/state-history.mjs';
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
 const CROWDED_H5AD = path.join(FIXTURES, 'data-mapping-crowded.h5ad');
@@ -49,7 +55,8 @@ async function settleFrames(page) {
 
 /**
  * What the live view shows: its camera, where the corners of the normalized
- * box land in clip space, the point size, and its embedding.
+ * box land in clip space, the point size, the lighting (as the viewer draws
+ * it), and its embedding.
  */
 function readOpeningView(page) {
   return page.evaluate(() => {
@@ -68,13 +75,14 @@ function readOpeningView(page) {
       camera: viewer.getCameraState(),
       cornersInView: corners.every(([x, y]) => Math.abs(x) <= 1 && Math.abs(y) <= 1),
       pointSize: document.getElementById('point-size').value,
+      lighting: viewer.getRenderState().lightingStrength,
       layoutKey: state.getViewLayoutKey('live'),
       dimension: state.getViewDimensionLevel('live'),
     };
   });
 }
 
-test('a file opened after a 3D dataset with a close-up preset opens on its own embedding, camera, point size and palette', async ({ page }) => {
+test('a file opened after a 3D dataset with a close-up preset opens on its own embedding, camera, point size, lighting and palette', async ({ page }) => {
   test.setTimeout(180_000);
   const errors = collectBrowserErrors(page);
   const url = new URL(appUrl('/'));
@@ -85,6 +93,8 @@ test('a file opened after a 3D dataset with a close-up preset opens on its own e
   await openCollapsedPanels(page);
   await expect.poll(() => page.evaluate(() => window._cellucidViewer.getPointCount())).toBe(DEVELOPMENT.cells);
   await expect.poll(() => page.evaluate(() => window._cellucidState.getViewDimensionLevel('live'))).toBe(3);
+  // A 3-D view opens lit: the slider's own default, a depth cue.
+  expect((await readOpeningView(page)).lighting).toBe(0.6);
 
   // What Suo's preset leaves: an orbit camera inside the cloud and a small
   // point size.
@@ -119,6 +129,8 @@ test('a file opened after a 3D dataset with a close-up preset opens on its own e
     layoutKey: 'X_umap_scale0_latents',
     dimension: 2,
     pointSize: expectedSliderPosition,
+    // A planar view opens with flat dots, whatever the 3-D one before had.
+    lighting: 0,
     cornersInView: true,
   });
   const after = await readOpeningView(page);
@@ -145,6 +157,7 @@ test('a file opened after a 3D dataset with a close-up preset opens on its own e
   const fresh = await readOpeningView(page);
   expect(after.camera).toEqual(fresh.camera);
   expect(after.pointSize).toBe(fresh.pointSize);
+  expect(fresh.lighting).toBe(0);
 
   // Scanpy's colors: `cell_type` opens in the palette its file stores. The
   // fresh page opened with its panels folded, so the field's panel is opened
@@ -163,5 +176,90 @@ test('a file opened after a 3D dataset with a close-up preset opens on its own e
   })).toEqual(CELL_TYPE_COLORS);
 
   // The missing catalog of the fresh page is the one expected failure.
+  expect(errors.filter(error => !error.includes('missing-catalog') && !error.includes('404'))).toEqual([]);
+});
+
+/**
+ * The lighting as the person and the screen have it: the slider, what is
+ * recorded of it, the strength each open view is drawn with by its dimension,
+ * and how many steps the history holds up to the one shown.
+ */
+function readLighting(page) {
+  return page.evaluate(() => {
+    const viewer = window._cellucidViewer;
+    const state = window._cellucidState;
+    const slider = document.getElementById('lighting-strength');
+    const tree = window._cellucidHistories.current().active;
+    const steps = [];
+    // The step a tree starts from has no parent.
+    for (let step = tree.steps.get(tree.headId); step.parent !== null; step = tree.steps.get(step.parent)) steps.unshift(step.type);
+    return {
+      slider: slider.value,
+      readout: document.getElementById('lighting-strength-display').textContent,
+      recorded: slider.dataset.sessionPreference,
+      drawn: Object.fromEntries(['live', ...viewer.getSnapshotViews().map(view => view.id)]
+        .map(id => [`${state.getViewDimensionLevel(id)}D`, viewer.getViewRenderState(id, null).lightingStrength])),
+      steps,
+    };
+  });
+}
+
+test('the lighting follows a view between 2D and 3D in the switch\'s own step until the person sets one, and each pane has its own', async ({ page }) => {
+  test.setTimeout(180_000);
+  const errors = collectBrowserErrors(page);
+  const url = new URL(appUrl('/'));
+  url.searchParams.set('sampleCatalog', appUrl('/tests/browser/fixtures/missing-catalog/'));
+  await page.goto(url.toString(), { waitUntil: 'domcontentloaded' });
+  await dismissWelcome(page);
+  await chooseFiles(page.locator('#user-data-file-input'), CROWDED_H5AD);
+  await expect.poll(() => page.evaluate(() => window._cellucidViewer.getPointCount())).toBe(CROWDED_CELLS);
+  await openCollapsedPanels(page);
+  await waitForHistory(page);
+
+  const picker = page.locator('#view-representation-select');
+  const show = async dimension => {
+    const option = picker.locator(`optgroup[label="${dimension}D"] option`).first();
+    await picker.selectOption(await option.getAttribute('value'));
+  };
+  const flat = { slider: '0', readout: '0', recorded: 'dimension', drawn: { '2D': 0 }, steps: [] };
+  const lit = { slider: '60', readout: '60', recorded: 'dimension', drawn: { '3D': 0.6 }, steps: ['view.embedding.set'] };
+  await expect.poll(() => readLighting(page)).toEqual(flat);
+
+  await test.step('the switch lights the view in its own step, and undo and redo take both', async () => {
+    await show(3);
+    await expect.poll(() => readLighting(page)).toEqual(lit);
+    await page.locator('#history-undo-btn').click();
+    await expect.poll(() => readLighting(page)).toEqual(flat);
+    await page.locator('#history-redo-btn').click();
+    await expect.poll(() => readLighting(page)).toEqual(lit);
+  });
+
+  await test.step('panes of different dimensions are each drawn with their own, and the slider shows the one worked in', async () => {
+    // The view kept is the one worked in; the first stays in 3-D.
+    await page.locator('#split-keep-view-btn').click();
+    await show(2);
+    await expect.poll(() => readLighting(page)).toMatchObject({
+      slider: '0', recorded: 'dimension', drawn: { '2D': 0, '3D': 0.6 },
+    });
+    await page.locator('#split-view-badges-list .split-badge-select').nth(0).click();
+    await expect.poll(() => readLighting(page)).toMatchObject({
+      slider: '60', readout: '60', recorded: 'dimension', drawn: { '2D': 0, '3D': 0.6 },
+    });
+  });
+
+  await test.step('a lighting the person sets is theirs in every view, whatever the dimension', async () => {
+    const slider = page.locator('#lighting-strength');
+    await slider.fill('45');
+    await slider.dispatchEvent('change');
+    const chosen = { slider: '45', readout: '45', recorded: '45', drawn: { '2D': 0.45, '3D': 0.45 } };
+    await expect.poll(() => readLighting(page)).toMatchObject(chosen);
+    await page.locator('#split-view-badges-list .split-badge-select').nth(1).click();
+    await show(3);
+    await expect.poll(() => readLighting(page)).toMatchObject({ ...chosen, drawn: { '3D': 0.45 } });
+    await show(2);
+    await expect.poll(() => readLighting(page)).toMatchObject(chosen);
+  });
+
+  expect(await outsideSteps(page), 'every change belongs to a step').toEqual([]);
   expect(errors.filter(error => !error.includes('missing-catalog') && !error.includes('404'))).toEqual([]);
 });

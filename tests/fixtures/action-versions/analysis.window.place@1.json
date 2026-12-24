@@ -1,13 +1,4 @@
 {
-  "examples": [
-    {
-      "height": 1,
-      "left": 0,
-      "top": 0,
-      "width": 1,
-      "window": 1
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

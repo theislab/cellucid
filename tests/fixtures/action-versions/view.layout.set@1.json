@@ -1,9 +1,4 @@
 {
-  "examples": [
-    {
-      "layout": "grid"
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

@@ -13,7 +13,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { refusalSentence } from '../assets/js/app/compute/methods/define-method.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
+import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { readCodes } from './helpers/dataset-folder.mjs';
 import { REFERENCE, elementAt, pancreas, runAlone, same } from './helpers/graph-tools-reference.mjs';
 import { unpacked } from './helpers/numerics-fixtures.mjs';
@@ -68,15 +70,11 @@ test('labeling agreement against scikit-learn and scipy on Pancreas: ARI and NMI
   }
 });
 
-test('agreement of labelings no cell holds both of: the numbers finite, every flag missing, a note saying why', () => {
+test('agreement of labelings no cell holds both of is refused in the method\'s words', () => {
   const labels = Int32Array.of(0, -1, 1);
   const reference = Int32Array.of(-1, 0, -1);
-  const { made } = runAlone(AGREEMENT, { labels: 'a', reference: 'b' }, { cells: 3, labelings: { labels: { key: 'a', categories: 2 }, reference: { key: 'b', categories: 1 } } }, {
+  assert.throws(() => runAlone(AGREEMENT, { labels: 'a', reference: 'b' }, { cells: 3, labelings: { labels: { key: 'a', categories: 2 }, reference: { key: 'b', categories: 1 } } }, {
     labels: { key: 'a', parts: { codes: labels }, categories: ['x', 'y'] },
     reference: { key: 'b', parts: { codes: reference }, categories: ['u'] },
-  });
-  assert.equal(made.summary.cells, 0);
-  assert.equal(made.summary.agreeing, 0);
-  assert.deepEqual(Array.from(elementAt(made, 'a_vs_b_agreement', 'obs').column.mask), [1, 1, 1]);
-  assert.match(AGREEMENT.notes(made.summary).join(' '), /No cell has both labels/);
+  }), error => error instanceof KernelRefusal && error.code === 'no-cell-of-both' && refusalSentence(AGREEMENT, error).length > 0);
 });

@@ -1,0 +1,50 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "bottom": {
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "color": {
+        "pattern": "^#[0-9a-fA-F]{6}$",
+        "type": "string"
+      },
+      "left": {
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "page": {
+        "minLength": 1,
+        "pattern": "^\\S(?:.*\\S)?$",
+        "type": "string"
+      },
+      "picture": {
+        "minimum": 1,
+        "type": "integer"
+      },
+      "right": {
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "top": {
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      }
+    },
+    "required": [
+      "picture",
+      "left",
+      "top",
+      "right",
+      "bottom"
+    ],
+    "type": "object"
+  },
+  "type": "highlight.box",
+  "version": 1
+}

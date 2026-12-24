@@ -91,7 +91,6 @@ import math
 import numbers
 import sys
 import tempfile
-import zipfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -100,6 +99,9 @@ import numpy as np
 import pandas as pd
 from scipy import sparse
 
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import zarr_v2  # noqa: E402  (the one way a fixture's Zarr store is written)
+
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_DIRECTORY = REPOSITORY_ROOT / "tests" / "browser" / "fixtures"
 CELL_COUNT = 300
@@ -107,6 +109,30 @@ REPRESENTATION_CELL_COUNT = 12_000
 GENES = ["CD3E", "MS4A1", "LYZ", "NKG7", "PPBP"]
 CLUSTERS = ["T cells", "B cells", "Monocytes"]
 ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
+
+
+def log1p_float32(values: np.ndarray) -> np.ndarray:
+    """``log1p`` of float32 values, each the float32 nearest the exact result.
+
+    NumPy's float32 ``log1p`` is its own SIMD loop on a CPU with AVX-512 and
+    the C library's elsewhere, and the two differ in the last bit for some
+    inputs, so the fixtures would depend on the machine that wrote them.
+    Decimal arithmetic is the same on every machine.
+    """
+    import decimal
+
+    values = np.asarray(values, dtype=np.float32)
+    distinct, inverse = np.unique(values, return_inverse=True)
+    rounded = np.empty(distinct.shape, dtype=np.float32)
+    with decimal.localcontext(decimal.Context(prec=40)):
+        for index, value in enumerate(distinct.tolist()):
+            exact = (1 + decimal.Decimal(value)).ln()
+            near = np.float32(float(exact))
+            # The float32 nearest the exact value: rounding through float64
+            # can land one float32 off when the exact value is near a midpoint.
+            neighbours = (np.nextafter(near, np.float32(-np.inf)), near, np.nextafter(near, np.float32(np.inf)))
+            rounded[index] = min(neighbours, key=lambda candidate: abs(decimal.Decimal(float(candidate)) - exact))
+    return rounded[inverse].reshape(values.shape)
 
 
 def clustered(rng: np.random.Generator, labels: np.ndarray, width: int, spread: float) -> np.ndarray:
@@ -252,13 +278,13 @@ def full_fixture() -> anndata.AnnData:
     )
     subset = counts[:, : len(FULL_GENE_IDS)]
     adata = anndata.AnnData(
-        X=np.log1p(subset.astype(np.float32) * 2.0).astype(np.float32),
+        X=log1p_float32(subset.astype(np.float32) * 2.0),
         obs=obs,
         var=var,
     )
     adata.raw = raw
     adata.layers["counts"] = sparse.csr_matrix(subset)
-    adata.layers["log1p"] = np.log1p(subset.astype(np.float32)).astype(np.float32)
+    adata.layers["log1p"] = log1p_float32(subset.astype(np.float32))
     adata.obsm["X_umap"] = clustered(rng, labels, 2, 0.8)
     adata.obsm["X_tsne"] = clustered(rng, labels, 2, 1.0)
     adata.obsm["X_pca"] = clustered(rng, labels, 6, 1.2)
@@ -443,7 +469,7 @@ def gene_name_text(value: object) -> str | None:
 
 
 def make_unique_names(names: Sequence[str | None], index: Sequence[str]) -> tuple[list[str], list[list[str]], int]:
-    """anndata's ``make_index_unique`` rule, after empty names take the index name.
+    """anndata's ``make_index_unique`` rule, after empty names take the name of the index made unique by it.
 
     Returns the unique names, every ``[from, to]`` renaming in order, and the
     count of names taken from the index. The first occurrence keeps its name;
@@ -452,6 +478,8 @@ def make_unique_names(names: Sequence[str | None], index: Sequence[str]) -> tupl
     """
     filled: list[str] = []
     from_index = 0
+    if len(set(index)) < len(index):
+        index = make_unique_names(index, [str(position) for position in range(len(index))])[0]
     for position, name in enumerate(names):
         if is_missing_name(name):
             filled.append(index[position])
@@ -612,19 +640,8 @@ def write_zarr_zip(adata: anndata.AnnData, target: Path, root: str) -> None:
     """Write one AnnData Zarr v2 store into a ZIP with fixed entry metadata."""
     with tempfile.TemporaryDirectory(prefix="cellucid-data-mapping-") as temporary:
         store = Path(temporary) / root
-        with anndata.settings.override(zarr_write_format=2):
-            adata.write_zarr(store)
-        staged = Path(temporary) / target.name
-        with zipfile.ZipFile(staged, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-            for source in sorted(path for path in store.rglob("*") if path.is_file()):
-                info = zipfile.ZipInfo(
-                    filename=f"{root}/{source.relative_to(store).as_posix()}",
-                    date_time=ZIP_TIMESTAMP,
-                )
-                info.compress_type = zipfile.ZIP_DEFLATED
-                info.external_attr = 0o100644 << 16
-                archive.writestr(info, source.read_bytes(), compresslevel=9)
-        staged.replace(target)
+        zarr_v2.write_store(adata, store)
+        target.write_bytes(zarr_v2.deflated_zip(store, root, ZIP_TIMESTAMP))
 
 
 def write_fixtures(directory: Path) -> list[Path]:

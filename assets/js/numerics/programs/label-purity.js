@@ -31,6 +31,7 @@
 
 import { formatCountOf } from '../../utils/format-units.js';
 import { defineProgram } from '../program.js';
+import { KernelRefusal } from '../refusal.js';
 import { exampleGraph, graphBuffers, graphShapeOf } from './graph-input.js';
 
 /** Rows one unit of the purity reads: a cut of the data, not of the workers. */
@@ -40,8 +41,8 @@ const ROWS_A_UNIT = 4096;
 export const PURITY_TALLY = Object.freeze(['cells', 'sum', 'boundary']);
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'label-purity': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'label-purity': ${words}`), { code });
 }
 
 const unitFirst = u => u * ROWS_A_UNIT;
@@ -53,10 +54,10 @@ export const LABEL_PURITY = defineProgram({
 
   shape(params, lengths) {
     const { classes, boundary } = params;
-    if (!Number.isSafeInteger(classes) || classes < 0) refuse(`classes is how many categories the labeling has, a whole number of 0 or more, not ${String(classes)}.`);
-    if (typeof boundary !== 'number' || !(boundary >= 0 && boundary <= 1)) refuse(`boundary is a purity from 0 to 1, not ${String(boundary)}.`);
+    if (!Number.isSafeInteger(classes) || classes < 0) refuse('label-purity-classes', `classes is how many categories the labeling has, a whole number of 0 or more, not ${String(classes)}.`);
+    if (typeof boundary !== 'number' || !(boundary >= 0 && boundary <= 1)) refuse('label-purity-boundary', `boundary is a purity from 0 to 1, not ${String(boundary)}.`);
     const { n, entriesMost } = graphShapeOf('label-purity', lengths);
-    if (lengths.codes !== n) refuse(`the labeling holds ${formatCountOf(lengths.codes ?? 0, 'code')}, not one for each of the graph's ${formatCountOf(n, 'cell')}.`);
+    if (lengths.codes !== n) refuse('label-purity-codes-length', `the labeling holds ${formatCountOf(lengths.codes ?? 0, 'code')}, not one for each of the graph's ${formatCountOf(n, 'cell')}.`);
     return { n, entriesMost, classes, units: Math.ceil(n / ROWS_A_UNIT) };
   },
 
@@ -110,7 +111,7 @@ export const LABEL_PURITY = defineProgram({
     tally: {
       units: () => 1,
       scratch: [],
-      partial: 4,
+      partial: 5,
       sends: (S, b) => b.byCategory,
       writes: (S, a, u, P, into) => into.write('byCategory', 0, S.classes * PURITY_TALLY.length),
       run(c) {
@@ -142,21 +143,24 @@ export const LABEL_PURITY = defineProgram({
         c.part[1] = sum;
         c.part[2] = under;
         c.part[3] = labelled;
+        for (let category = 0; category < c.S.classes; category++) if (byCategory[category * width] > 0) c.part[4]++;
       },
     },
   },
 
   *plan(S) {
-    if (S.n === 0) return { summary: { cells: 0, labelled: 0, alone: 0, sum: 0, boundary: 0 } };
     const [alone, outside] = yield ['purity'];
-    if (outside > 0) refuse(`${formatCountOf(outside, 'cell')} hold a code past the labeling's ${formatCountOf(S.classes, 'category', 'categories')}.`);
-    const [cells, sum, boundary, labelled] = yield ['tally'];
+    if (outside > 0) refuse('label-purity-code-outside', `${formatCountOf(outside, 'cell')} hold a code past the labeling's ${formatCountOf(S.classes, 'category', 'categories')}.`);
+    const [cells, sum, boundary, labelled, present] = yield ['tally'];
+    if (labelled === 0) throw new KernelRefusal('no-labeled-cell', { cells: S.n });
+    if (cells === 0) throw new KernelRefusal('no-labeled-neighbor', { cells: labelled });
+    if (present === 1) throw new KernelRefusal('one-group', { cells });
     return { summary: { cells, labelled, alone, sum, boundary } };
   },
 
   work: S => [
-    { phase: 'purity', count: S.n + S.entriesMost, calls: S.n === 0 ? 0 : 1 },
-    { phase: 'tally', count: S.n, calls: S.n === 0 ? 0 : 1 },
+    { phase: 'purity', count: S.n + S.entriesMost, calls: 1 },
+    { phase: 'tally', count: S.n, calls: 1 },
   ],
 
   // One worker's nanoseconds for one cell or entry of the purity and one cell of the tally, for a price before this
@@ -174,18 +178,13 @@ export const LABEL_PURITY = defineProgram({
       inputs: rng => exampleInputs(rng, { n: 9000, classes: 7, alone: 4 }),
     },
     {
-      name: 'cells whose neighbours are all of no category, a row past the entries, one category',
-      params: { classes: 1, boundary: 0.9 },
+      name: 'cells whose neighbours are all of no category, a row past the entries, two categories',
+      params: { classes: 3, boundary: 0.9 },
       inputs: rng => {
-        const made = exampleInputs(rng, { n: 300, classes: 1, alone: 2, spare: 9 });
+        const made = exampleInputs(rng, { n: 300, classes: 3, alone: 2, spare: 9 });
         for (let i = 0; i < 300; i += 3) made.codes[i] = -1;
         return made;
       },
-    },
-    {
-      name: 'no cell',
-      params: { classes: 3, boundary: 0.5 },
-      inputs: () => ({ indptr: new Int32Array(1), indices: new Int32Array(0), data: new Float32Array(0), codes: new Int32Array(0) }),
     },
   ],
 });

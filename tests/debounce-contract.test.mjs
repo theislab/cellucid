@@ -2,7 +2,8 @@
  * The one debounce (`utils/debounce.js`): a debounce written by hand
  * (`clearTimeout(t); t = setTimeout(...)`) has its own idea of cancel and
  * flush. `tests/one-implementation-contract.test.mjs` finds a new
- * copy.
+ * copy. And the one coalescing timer (`utils/at-most-every.js`), for what
+ * changes without a pause.
  *
  * Its wait is the subject, so the timers run on the test's virtual clock
  * (`t.mock.timers`): each case moves time itself, and a run lands at the
@@ -12,6 +13,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { atMostEvery } from '../assets/js/utils/at-most-every.js';
 import { debounce } from '../assets/js/utils/debounce.js';
 
 test('runs once the calls stop, with the last call\'s arguments', t => {
@@ -100,4 +102,40 @@ test('a canceled or replaced timer\'s callback, called after all, runs nothing',
     globalThis.setTimeout = prior.set;
     globalThis.clearTimeout = prior.clear;
   }
+});
+
+test('asked without a pause, it runs soon after the first ask, then once an interval, and once after the last', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 5000;
+  t.mock.method(performance, 'now', () => now);
+  const pass = ms => { now += ms; t.mock.timers.tick(ms); };
+  const runs = [];
+  let changes = 0;
+  const tell = atMostEvery(() => runs.push(changes), 100);
+  for (let at = 0; at < 350; at += 1) {
+    changes += 1;
+    tell();
+    assert.equal(at > 0 || runs.length === 0, true, 'never within the ask');
+    pass(1);
+  }
+  assert.deepEqual(runs, [1, 101, 201, 301], 'a debounce would not have run yet');
+  pass(100);
+  assert.deepEqual(runs.at(-1), 350, 'the last change is told');
+  pass(1000);
+  assert.equal(runs.length, 5, 'and nothing after it');
+  // Told before a word that must not arrive ahead of it, or dropped.
+  assert.equal(tell.flush(), false);
+  changes = 400;
+  tell();
+  assert.equal(tell.flush(), true);
+  assert.equal(runs.at(-1), 400);
+  tell();
+  assert.equal(tell.cancel(), true);
+  pass(1000);
+  assert.equal(runs.length, 6);
+  // A clock that reads less than at the last run makes no wait longer than the interval.
+  now = 0;
+  tell();
+  pass(100);
+  assert.equal(runs.length, 7);
 });

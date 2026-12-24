@@ -35,7 +35,7 @@ export function decodeUtf8(bytes, start, end, what) {
   try {
     return utf8.decode(bytes.subarray(start, end));
   } catch (cause) {
-    throw new ZarrFormatError(`${what} holds a string that is not valid UTF-8.`, { cause });
+    throw new ZarrFormatError('zarr-string-utf8', `${what} holds a string that is not valid UTF-8.`, { cause });
   }
 }
 
@@ -87,26 +87,26 @@ export class VlenItems {
  * @returns {VlenItems}
  */
 export function vlenItems(input, count, what) {
-  if (input.length < 4) throw new ZarrFormatError(`${what}: a variable-length chunk is truncated.`);
+  if (input.length < 4) throw new ZarrFormatError('zarr-vlen-truncated', `${what}: a variable-length chunk is truncated.`);
   const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
   const stored = view.getUint32(0, true);
   if (stored !== count) {
-    throw new ZarrFormatError(`${what}: a chunk holds ${stored} strings, not the ${count} its shape declares.`);
+    throw new ZarrFormatError('zarr-vlen-count', `${what}: a chunk holds ${stored} strings, not the ${count} its shape declares.`);
   }
   // Each item takes at least its 4-byte length.
-  if (count > (input.length - 4) / 4) throw new ZarrFormatError(`${what}: a variable-length chunk is truncated.`);
+  if (count > (input.length - 4) / 4) throw new ZarrFormatError('zarr-vlen-truncated', `${what}: a variable-length chunk is truncated.`);
   // Offsets as wide as the chunk needs: 32 bits up to 4 GiB.
   const starts = allocateTypedArray(input.length + 4 <= 0xffffffff ? Uint32Array : Float64Array, count + 1, `${what} item offsets`);
   let at = 4;
   for (let i = 0; i < count; i++) {
-    if (at + 4 > input.length) throw new ZarrFormatError(`${what}: a variable-length chunk is truncated.`);
+    if (at + 4 > input.length) throw new ZarrFormatError('zarr-vlen-truncated', `${what}: a variable-length chunk is truncated.`);
     const length = view.getUint32(at, true);
     at += 4;
-    if (at + length > input.length) throw new ZarrFormatError(`${what}: a variable-length chunk is truncated.`);
+    if (at + length > input.length) throw new ZarrFormatError('zarr-vlen-truncated', `${what}: a variable-length chunk is truncated.`);
     starts[i] = at;
     at += length;
   }
-  if (at !== input.length) throw new ZarrFormatError(`${what}: a variable-length chunk has bytes after its last string.`);
+  if (at !== input.length) throw new ZarrFormatError('zarr-vlen-trailing-bytes', `${what}: a variable-length chunk has bytes after its last string.`);
   starts[count] = at + 4;
   return new VlenItems(input, starts, what);
 }

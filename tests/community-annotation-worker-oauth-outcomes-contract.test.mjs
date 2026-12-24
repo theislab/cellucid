@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import worker from '../assets/js/app/community-annotations/_worker-code.js';
+import worker from '../annotation-worker/worker.js';
 import { withMockedFetch } from './helpers/worker-fetch.mjs';
 
 const ENV = Object.freeze({

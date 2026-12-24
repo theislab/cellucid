@@ -19,12 +19,14 @@ import {
   awaitWithSignal,
   cancel,
   cancellationKind,
+  cancellationWords,
   cancelled,
   isCancellation,
 } from '../assets/js/utils/abort.js';
 import { fromWire, toWire } from '../assets/js/utils/error-wire.js';
-import { isReported, markReported, settleQuietly } from '../assets/js/utils/errors.js';
-import { describeHostFault, explainedFailure, isExplainedFailure, DataSourceErrorCode } from '../assets/js/data/data-source.js';
+import { ContractError, isReported, markReported, settleQuietly } from '../assets/js/utils/errors.js';
+import { postAnswer } from '../assets/js/workers/worker-answer.js';
+import { describeHostFault, explainedFailure, isExplainedFailure, DataSourceErrorKind } from '../assets/js/data/data-source.js';
 import { isSettledDataSourceFailure } from '../assets/js/app/ui/modules/dataset-connections.js';
 import {
   AnnDataReaderClient,
@@ -63,6 +65,9 @@ test('a cancellation has a kind, is made once, and is told apart by name alone',
   const platform = new AbortController();
   platform.abort();
   assert.equal(cancellationKind(abortReason(platform.signal)), 'user');
+  // A person reads our words of it, never the browser's.
+  assert.equal(cancellationWords(platform.signal.reason), 'The work was canceled.');
+  assert.equal(cancellationWords(reason), 'A newer choice replaced it.');
   // A deadline's TimeoutError is a failure: it is not relabeled.
   const timed = new AbortController();
   timed.abort(new DOMException('The operation timed out.', 'TimeoutError'));
@@ -109,12 +114,15 @@ test('an error crosses a thread with its class, kind, code, details, mark, cause
   assert.equal(cancellationKind(cancellation), 'released');
   const refused = fromWire(structuredClone(toWire(new RangeError('Array buffer allocation failed'))));
   assert.ok(refused instanceof RangeError, 'a refused allocation stays a RangeError');
-  const explained = markReported(explainedFailure('The file names two datasets.', DataSourceErrorCode.INVALID_FORMAT, 'link'));
+  const contract = fromWire(structuredClone(toWire(new ContractError('a-rule', 'A rule of the code was broken.'))));
+  assert.ok(contract instanceof TypeError, 'a check of the code\'s own contracts stays a TypeError');
+  assert.deepEqual([contract.name, contract.code], ['ContractError', 'a-rule']);
+  const explained = markReported(explainedFailure('The file names two datasets.', 'catalog-dataset-id-twice', 'link'));
   const outer = new Error('Opening failed', { cause: explained });
   const back = fromWire(structuredClone(toWire(outer)));
   assert.equal(back.message, 'Opening failed');
   assert.equal(isExplainedFailure(back.cause), true);
-  assert.equal(back.cause.code, DataSourceErrorCode.INVALID_FORMAT);
+  assert.equal(back.cause.kind, DataSourceErrorKind.INVALID_FORMAT);
   assert.equal(isReported(back.cause), true);
   // A DOMException's numeric code (the platform's, by name) is not a code of ours.
   assert.equal(Object.hasOwn(toWire(cancelled('user', 'x')), 'code'), false);
@@ -191,7 +199,7 @@ test('a reader worker whose script never loaded is retired: its calls fail sayin
   const client = new AnnDataReaderClient();
   const first = client._call('getDatasetMetadata');
   made[0].onerror({ message: 'Failed to load module script', preventDefault() {} });
-  await assert.rejects(first, /could not start .*Reload the page/s);
+  await assert.rejects(first, { code: 'reader-not-started' });
   assert.equal(made[0].terminated, true);
   assert.equal(client._worker, null);
   const second = client._call('getDatasetMetadata');
@@ -212,6 +220,16 @@ test('offline, a reader worker whose script never loaded fails its calls as this
   assert.equal(describeHostFault(error)?.kind, 'offline');
   assert.equal(isSettledDataSourceFailure(error), false, 'Try again, once connected, may cure it');
   assert.equal(made[0].terminated, true);
+});
+
+test('an answer the browser refuses to carry is answered with why', () => {
+  const posted = [];
+  const post = (message, transfer) => {
+    if (message.result !== undefined) throw new DOMException('Data cannot be cloned, out of memory.', 'DataCloneError');
+    posted.push([message, transfer]);
+  };
+  postAnswer(post, { id: 4, result: new Float32Array(8) }, [], refusal => ({ id: 4, error: refusal.name }));
+  assert.deepEqual(posted, [[{ id: 4, error: 'DataCloneError' }, undefined]]);
 });
 
 test('a stray error of a live reader worker fails none of the reads waiting on it', async t => {
@@ -254,6 +272,7 @@ test('an opening whose reader has not started says it waits for it; a reader tha
   assert.match(readersStarting().join(), /^the code of Cellucid's file reader \(.*anndata-reader-worker/);
   made[0].onerror({ message: 'Failed to load module script', preventDefault() {} });
   const error = await failed;
+  assert.equal(error.code, 'reader-not-started');
   assert.match(error.message, /^The AnnData reader could not start \(Failed to load module script\)\. Reload the page/);
   assert.equal(progress.snapshot().state, 'failed');
   assert.equal(progress.snapshot().message, error.message);
@@ -292,7 +311,7 @@ test('a reply of a reader that cannot be read fails every call waiting on it, an
   const first = client._call('getDatasetMetadata');
   assert.equal(progress.snapshot().step, READER_STARTING_STEP);
   made[0].onmessageerror(new Event('messageerror'));
-  await assert.rejects(first, /A reply of the AnnData reader could not be read/);
+  await assert.rejects(first, { code: 'reader-reply-unreadable' });
   assert.equal(progress.snapshot().step, 'Connecting to example.org');
   assert.deepEqual(readersStarting(), []);
   client.close();
@@ -491,8 +510,8 @@ test('work nobody waits for ends quietly when cancelled and reports a failure; a
   settleInBackground(Promise.resolve(1), error => reported.push(error));
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.deepEqual(reported, [failure]);
-  assert.throws(() => settleInBackground(null, () => {}), /a promise/);
-  assert.throws(() => settleInBackground(Promise.resolve(), null), /failures go/);
+  assert.throws(() => settleInBackground(null, () => {}), { code: 'background-work-promise' });
+  assert.throws(() => settleInBackground(Promise.resolve(), null), { code: 'background-work-sink' });
 
   // The page's net: an unhandled cancellation is prevented (quiet), anything else left as it is.
   const target = new EventTarget();
@@ -508,4 +527,36 @@ test('work nobody waits for ends quietly when cancelled and reports a failure; a
   assert.equal(event(new Error('a real failure')), false);
   remove();
   assert.equal(event(cancelledError('superseded', 'after removal')), false);
+});
+
+// --- a failure is said though what would explain it never answers -----------
+
+test('a part of the code that did not load is said even when the server never answers which build it serves', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const browser = {
+    location: { pathname: '/' },
+    document: { querySelector: () => ({ getAttribute: () => 'this-build' }) },
+  };
+  for (const [name, value] of Object.entries(browser)) {
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+    t.after(() => { delete globalThis[name]; });
+  }
+  let asked = 0;
+  t.mock.method(globalThis, 'fetch', (url, { signal }) => new Promise((resolve, reject) => {
+    asked += 1;
+    signal?.addEventListener('abort', () => reject(signal.reason));
+  }));
+  const { failedLoad } = await import('../assets/js/app/app-code.js');
+  // The second is asked about anew: the first check, unanswered, is not waited for again.
+  for (const failure of [new TypeError('the first part'), new TypeError('the second part')]) {
+    let said = null;
+    void failedLoad(failure).then(outcome => { said = outcome; });
+    for (let turns = 0; turns < 4; turns += 1) {
+      await turn();
+      t.mock.timers.tick(30_000);
+    }
+    await turn();
+    assert.equal(said, failure);
+  }
+  assert.equal(asked, 2);
 });

@@ -1,13 +1,4 @@
 {
-  "examples": [
-    {
-      "description": "",
-      "genes": [
-        "x"
-      ],
-      "name": "x"
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

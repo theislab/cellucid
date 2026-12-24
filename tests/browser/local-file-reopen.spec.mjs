@@ -1,11 +1,12 @@
 /**
  * A file or folder opened from this computer reopens with one click, where the
  * browser hands the page a handle of it (Chromium): after
- * a reload of the tab that showed it, and when a session saved on it is
- * loaded. The click on **Reopen <name>** is what lets the browser ask for
- * leave to read it again; a session whose file the browser already lets be
- * read opens it without asking. Firefox and WebKit give no handle: Open…
- * uses the file inputs as before, and nothing is kept, offered or said.
+ * a reload, from the start's window, and when a session saved on it is
+ * loaded. The click is what lets the browser ask for leave to read it again;
+ * what the browser already lets be read opens without one: by itself behind
+ * the window, and for a session saved on it. Firefox and WebKit give no
+ * handle: the file inputs are used, no handle is kept, and the window says
+ * that the file is chosen again.
  *
  * File… is answered with a file of the origin-private file system holding
  * the fixture (`helpers/local-file-pickers.mjs`). Leave to read it is the
@@ -21,19 +22,22 @@ import { expect, test } from './helpers/test.mjs';
 import {
   H5AD,
   H5AD_PATH,
+  NONE,
   START,
   ZARR_FOLDER,
   expectNoFailureAnnounced,
   expectSettledOn,
+  observePage,
   openStarted,
   chooseSessionFile,
   readRecord,
 } from './helpers/dataset-loading.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { dismissWelcome, publishSite, shownWelcome, visitSite } from './helpers/welcome.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { answerPickers as answerPickersWith, pickWithFileItem } from './helpers/local-file-pickers.mjs';
 import { appUrl } from './helpers/origins.mjs';
 import { clickSaveSession } from './helpers/session-buttons.mjs';
+import { databasesAnswer, silenceDatabases } from './helpers/origin-storage.mjs';
 
 // Cells to open, Genes read for and the data mapping are in the Session
 // panel's sections, collapsed by default: open, as a viewer who opened them.
@@ -44,7 +48,6 @@ test.beforeEach(async ({ page }) => {
 const CHROMIUM_ONLY = 'Only Chromium gives a page handles of the files it opens';
 const WITHOUT_HANDLES = 'Chromium gives handles: its own tests cover it';
 const NAME = path.basename(H5AD_PATH);
-const RELOAD_OFFER = `"${NAME}" was open in this tab before the page was reloaded.`;
 const SESSION_OFFER = `This session was saved on "${NAME}", opened from this computer.`;
 
 /** File… answered with the fixture's file of the origin-private file system. */
@@ -82,28 +85,38 @@ async function restores(page) {
   return new Set(notifications.filter(entry => /Session fully restored/.test(entry.text)).map(entry => entry.id)).size;
 }
 
-test('a file picked with File… is offered back after a reload, and its click reopens it', async ({ page, browserName }) => {
+test('a file picked in the start\'s window is first in it at the next visit, and its click reopens it', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', CHROMIUM_ONLY);
   await answerPickers(page);
-  const productErrors = await openStarted(page);
-  await pickWithFileItem(page);
+  const productErrors = await observePage(page);
+  await publishSite(page);
+  await visitSite(page);
+  await shownWelcome(page).locator('.start-open-file').click();
+  await expect(page.locator('#welcome-modal')).toBeHidden();
   await expectSettledOn(page, H5AD);
-  // The picker was offered the registry's endings it accepts, All files kept.
-  const { asked, registry } = await page.evaluate(async () => {
-    const { filePickerTypes } = await import('/assets/js/app/ui/modules/dataset-connections.js');
-    const { filePickerAccept } = await import('/assets/js/data/input-formats.js');
-    return { asked: window.__pickerAsked, registry: [{ types: filePickerTypes(filePickerAccept()) }] };
-  });
-  expect(asked).toEqual(registry);
+  // The picker shows every file: a filter would hide those whose ending it refuses (a session file's).
+  expect(await page.evaluate(() => window.__pickerAsked)).toEqual([null]);
   await expectFileToReopen(page);
 
-  await reload(page);
-  const reopen = offer(page, RELOAD_OFFER);
-  await expect(reopen).toHaveCount(1);
-  await reopen.getByRole('button', { name: `Reopen ${NAME}` }).click();
+  const first = shownWelcome(page).locator('.start-recent-row').first();
+  await visitSite(page);
+  await expect(page.locator('html')).toHaveAttribute('data-startup-phase', 'ready');
+  await expect(page.locator('#dataset-name')).toHaveText(NONE.name);
+  await expect(first).toContainText(H5AD.name);
+  await first.click();
   await expectSettledOn(page, H5AD);
   // Asked once, for reading, inside the click.
   expect(await page.evaluate(() => window.__reopenAsked)).toEqual([{ mode: 'read', inClick: true }]);
+
+  // A storage that answers later than anybody waits for it: the start waits no longer, and the click works once it does.
+  await silenceDatabases(page, { only: 'cellucid-local-files' });
+  await visitSite(page);
+  await expect(page.locator('html')).toHaveAttribute('data-startup-phase', 'ready');
+  await expect(first).toContainText(H5AD.name);
+  await databasesAnswer(page);
+  await expect(first).not.toContainText('choose it again');
+  await first.click();
+  await expectSettledOn(page, H5AD);
   await expectNoFailureAnnounced(page);
   expect(productErrors).toEqual([]);
 });
@@ -131,8 +144,6 @@ test('a session saved on a picked file reopens it with one click, then applies; 
   await reopen.getByRole('button', { name: `Reopen ${NAME}` }).click();
   await expectSettledOn(page, H5AD);
   await expect.poll(() => restores(page)).toBe(1);
-  // The reload's offer of the same file leaves once it is open.
-  await expect(offer(page, RELOAD_OFFER)).toHaveCount(0);
   expect(await page.evaluate(() => window.__reopenAsked)).toEqual([{ mode: 'read', inClick: true }]);
 
   // Another dataset open, the browser already lets the file be read: the
@@ -176,11 +187,17 @@ test('a real folder dropped on the viewer keeps its handle, and a session reads 
   // Dropped in this page, the folder may be read: no click is asked for.
   await expectSettledOn(page, ZARR_FOLDER);
   await expect.poll(() => restores(page)).toBe(1);
+
+  // The browser still lets it be read at the next visit: it opens by itself.
+  await publishSite(page);
+  await visitSite(page);
+  await expect(shownWelcome(page).locator('.start-carry-on')).toContainText(ZARR_FOLDER.name);
+  await expectSettledOn(page, ZARR_FOLDER);
   await expectNoFailureAnnounced(page);
   expect(productErrors).toEqual([]);
 });
 
-test('without handles, Open… uses the file inputs and a reload offers nothing', async ({ page, browserName }) => {
+test('without handles, Open… uses the file inputs, and the next visit says the file is chosen again', async ({ page, browserName }) => {
   test.skip(browserName === 'chromium', WITHOUT_HANDLES);
   const productErrors = await openStarted(page);
   await openCollapsedPanels(page);
@@ -196,10 +213,17 @@ test('without handles, Open… uses the file inputs and a reload offers nothing'
   await expectSettledOn(page, H5AD);
   await expect.poll(() => keptHandles(page)).toEqual([]);
 
-  await reload(page);
-  // The page says nothing of a feature this browser lacks.
-  await expect(page.locator('#notification-center')).not.toContainText('Reopen');
-  await expect(page.locator('#notification-center')).not.toContainText('was open in this tab');
+  await publishSite(page);
+  await visitSite(page);
+  await expect(page.locator('html')).toHaveAttribute('data-startup-phase', 'ready');
+  await expect(page.locator('#dataset-name')).toHaveText(NONE.name);
+  const row = shownWelcome(page).locator('.start-recent-row').first();
+  await expect(row).toContainText(H5AD.name);
+  await expect(row).toContainText('File · choose it again');
+  const again = page.waitForEvent('filechooser');
+  await row.click();
+  await (await again).setFiles(H5AD_PATH);
+  await expectSettledOn(page, H5AD);
   await expectNoFailureAnnounced(page);
   expect(productErrors).toEqual([]);
 });

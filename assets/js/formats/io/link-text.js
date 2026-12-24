@@ -1,8 +1,9 @@
 /**
  * What a message says of a link, built on its public form
  * (`link-credentials.js` `publicLink`): text with every web address in it
- * made public (`textWithPublicLinks`), and whether a link's public form
- * leaves something of it out (`linkLeavesOutParts`).
+ * made public (`textWithPublicLinks`), whether a link's public form leaves
+ * something of it out (`linkLeavesOutParts`), and the name of the file it
+ * leads to (`fileNameOfUrl`).
  *
  * Kept apart from `link-credentials.js` on purpose. That module says what a
  * link *is* (`linkIdentity`), which is what a directory kept in this browser
@@ -23,6 +24,30 @@ function parseLink(href) {
   } catch {
     return null;
   }
+}
+
+/** A part of an address as a person reads it. A percent sign that encodes nothing (`top 10%.h5ad`) is the name's own. */
+export function decodedPart(part) {
+  return part.replace(/(?:%[0-9a-f]{2})+/gi, encoded => {
+    try {
+      return decodeURIComponent(encoded);
+    } catch {
+      return encoded;
+    }
+  });
+}
+
+/**
+ * The file name a URL names: its last path segment, or the one before a
+ * trailing `content` segment (`.../files/<name>/content`, as Zenodo's API).
+ *
+ * @param {URL} url
+ * @returns {string}
+ */
+export function fileNameOfUrl(url) {
+  const segments = url.pathname.split('/').filter(Boolean).map(decodedPart);
+  const last = segments.at(-1) ?? url.host;
+  return last === 'content' && segments.length >= 2 ? segments[segments.length - 2] : last;
 }
 
 /** A web address inside text, up to whitespace or a quote or bracket. */

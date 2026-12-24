@@ -10,13 +10,13 @@
  * @module app/compute/methods/leiden
  */
 
-import { categoriesInSentence, categoriesWords } from '../../actions/definitions/params.js';
+import { categoriesInSentence, categoriesStepWords } from '../../actions/definitions/params.js';
 import { PLAIN_QUOTE, quoteName } from '../../actions/targets/names.js';
 import { formatCountOf, formatSignificant } from '../../../utils/format-units.js';
-import { LEIDEN_KERNEL, isRestricted } from '../kernels/leiden.js';
 import { cellsWords, defineMethod, pythonLiteral, rungParams, sweepValues } from './define-method.js';
-import { cellsCode } from './lines.js';
-import { GRAPH_INPUT, SEED_OPTION, graphOption } from './shared.js';
+import { asTextCode, cellsCode } from './lines.js';
+import { GRAPH_INPUT, GRAPH_REFUSALS, SEED_OPTION, graphOption, graphWords } from './shared.js';
+import { isRestricted } from '../kernels/facts/leiden.js';
 
 /** The name of a result when none is given, at the resolution scanpy defaults to: scanpy's. */
 const USUAL_NAME = 'leiden';
@@ -41,15 +41,22 @@ const LADDER_RESOLUTIONS = Object.freeze([0.1, 0.2, 0.4, 0.6, 0.8, 1, 1.5, 2]);
 const nameOf = params => (isRestricted(params) ? REFINED_NAME
   : params.resolution === USUAL_RESOLUTION ? USUAL_NAME : `${USUAL_NAME}_r${String(params.resolution)}`);
 
+/** The restriction of a run's lines, the AnnData `data` names: its argument, the categories in the order they were named (scanpy's labels join them so), and the lines before it. */
+function restrictionCode(restrict, data) {
+  const { before, field, categories } = asTextCode(restrict, data, 'scanpy')
+    ?? { before: [], field: pythonLiteral(restrict.field), categories: `[${restrict.categories.map(pythonLiteral).join(', ')}]` };
+  return { before, argument: `restrict_to=(${field}, ${categories})` };
+}
+
 /**
  * One `sc.tl.leiden` line of a run at one resolution, on the AnnData `data`
- * names, of the graph its run read (`read.graph`).
+ * names, of the graph its run read (`read.graph`); `restriction`: its
+ * argument (`restrictionCode`), null for a run of every cell it reads.
  */
-function leidenLine(params, data, read) {
+function leidenLine(params, data, read, restriction) {
   // Not scanpy's default flavor: its igraph flavor is the one it moves to, and takes a number of iterations.
   const args = [data, `resolution=${params.resolution}`];
-  // scanpy takes the field and its categories as text, in the order they were named (its labels join them so).
-  if (isRestricted(params)) args.push(`restrict_to=(${pythonLiteral(params.restrict_to.field)}, [${params.restrict_to.categories.map(category => pythonLiteral(String(category))).join(', ')}])`);
+  if (restriction !== null) args.push(restriction);
   args.push(`n_iterations=${params.n_iterations}`, 'flavor="igraph"', 'directed=False', `random_state=${params.random_state}`);
   // tl.leiden takes the graph itself, which needs no neighbors record.
   const graph = read.graph?.key ?? params.graph ?? null;
@@ -96,7 +103,7 @@ export const LEIDEN = defineMethod({
   inputs: [GRAPH_INPUT, { role: 'restrict', kind: 'categories', option: 'restrict_to', none: 'every cell' }],
   outputs: [
     // A refinement's categories are its labeling's but those it splits: each keeps the color it was shown in.
-    { role: 'labels', structure: 'obs.labels', final: true, carries: 'restrict' },
+    { role: 'labels', structure: 'obs.labels', final: true, groups: 'numbers', carries: 'restrict' },
     { role: 'leiden', structure: 'uns.record', final: true },
   ],
   name: {
@@ -108,8 +115,11 @@ export const LEIDEN = defineMethod({
   // Each fills in a run of this method: a cut its restriction and resolution, a separation its resolution, a scrub
   // the ladder's rung colored by; a join merges two categories of the labeling shown.
   gestures: ['cut', 'join', 'separate', 'scrub'],
-  kernel: LEIDEN_KERNEL,
   refusals: {
+    // A refinement's cells are those of its categories, which may hold none here.
+    'no-neighbors': facts => (facts.cells === 0
+      ? 'No cell here is in a category to refine: choose others (Restrict to), or other cells (Cells).'
+      : GRAPH_REFUSALS['no-neighbors'](facts)),
     'label-taken': ({ field, label }) => `${quoteName(field)} already has a category named ${quoteName(label)}, which a cluster of the categories refined would be named: rename it first (its legend), or refine other categories.`,
   },
   recorded: { quality: 'Quality', randomness: 'Randomness', weighted: 'Weighted' },
@@ -129,9 +139,7 @@ export const LEIDEN = defineMethod({
         : [];
     }
     if (summary.kept === 0) return [];
-    return [summary.clusters === 0
-      ? 'No cell of the categories refined has an edge to another of them: every one keeps its category.'
-      : `${formatCountOf(summary.kept, 'cell')} with no edge to another cell of the categories refined ${summary.kept === 1 ? 'keeps its' : 'keep their'} category.`];
+    return [`${formatCountOf(summary.kept, 'cell')} with no edge to another cell of the categories refined ${summary.kept === 1 ? 'keeps its' : 'keep their'} category.`];
   },
   diagnostics: [
     { id: 'ladder', title: 'Clusters by resolution', plot: 'barplot', reads: { summary: ['clusters', 'modularity', 'largest', 'smallest'], siblings: 'resolution' } },
@@ -140,7 +148,7 @@ export const LEIDEN = defineMethod({
     // A ladder by its count of resolutions; a sub-clustering by what it splits; else the resolution.
     const ladder = sweepValues(LEIDEN, params);
     if (ladder !== null) return `Leiden: ${formatCountOf(ladder.length, 'resolution')}`;
-    if (isRestricted(params)) return `Split ${categoriesWords(params.restrict_to.categories, quote)}`;
+    if (isRestricted(params)) return categoriesStepWords('Split', params.restrict_to.field, params.restrict_to.categories, quote);
     return `Leiden at ${formatSignificant(params.resolution ?? USUAL_RESOLUTION, 6)}`;
   },
   sentence: (params, outcome, quote = PLAIN_QUOTE) => {
@@ -150,22 +158,22 @@ export const LEIDEN = defineMethod({
       const span = ladder.length === 1 ? formatSignificant(ladder[0], 6) : `${formatSignificant(ladder[0], 6)} to ${formatSignificant(ladder.at(-1), 6)}`;
       const rungs = Array.isArray(outcome?.rungs) ? outcome.rungs.filter(rung => typeof rung?.name === 'string') : [];
       const names = rungs.length === 0 ? '' : `: ${rungs.length === 1 ? quote.bare(rungs[0].name) : `${quote.bare(rungs[0].name)} … ${quote.bare(rungs.at(-1).name)}`}`;
-      return `Computed Leiden clusters at ${formatCountOf(ladder.length, 'resolution')} (${span})${cellsWords(params.cells, quote)}${names}`;
+      return `Computed Leiden clusters at ${formatCountOf(ladder.length, 'resolution')} (${span})${graphWords(params, outcome, quote, { lead: 'from' })}${cellsWords(params.cells, quote)}${names}`;
     }
-    const at = params.resolution === USUAL_RESOLUTION || params.resolution === undefined ? '' : ` at resolution ${formatSignificant(params.resolution, 6)}`;
+    const at = ` at resolution ${formatSignificant(params.resolution ?? USUAL_RESOLUTION, 6)}`;
     const name = typeof outcome?.name === 'string' ? `: ${quote.bare(outcome.name)}` : '';
     const made = typeof outcome?.clusters === 'number' ? `, ${formatCountOf(outcome.clusters, 'cluster')} of ${formatCountOf(outcome.cells, 'cell')}` : '';
     const what = isRestricted(params)
       ? `Sub-clustered ${categoriesInSentence(params.restrict_to.categories, quote)} of ${quote.bare(params.restrict_to.field)}`
       : 'Computed Leiden clusters';
-    return `${what}${at}${cellsWords(params.cells, quote)}${name}${made}`;
+    return `${what}${at}${graphWords(params, outcome, quote, { lead: 'from' })}${cellsWords(params.cells, quote)}${name}${made}`;
   },
   code: (params, read = {}) => {
     const { before, data } = cellsCode(params.cells);
+    const restriction = isRestricted(params) ? restrictionCode(params.restrict_to, data) : { before: [], argument: null };
     // scanpy has no ladder: a line a resolution, each under the name its rung is written as.
-    const ladder = sweepValues(LEIDEN, params);
-    if (ladder !== null) return [...before, ...ladder.map(value => leidenLine(rungParams(LEIDEN, params, value), data, read))].join('\n');
-    return [...before, leidenLine(params, data, read)].join('\n');
+    const rungs = sweepValues(LEIDEN, params)?.map(value => rungParams(LEIDEN, params, value)) ?? [params];
+    return [...before, ...restriction.before, ...rungs.map(rung => leidenLine(rung, data, read, restriction.argument))].join('\n');
   },
   cite: [
     { text: 'Traag, V. A., Waltman, L. & van Eck, N. J. From Louvain to Leiden: guaranteeing well-connected communities. Sci. Rep. 9, 5233 (2019).', doi: '10.1038/s41598-019-41695-z' },

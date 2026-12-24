@@ -14,9 +14,8 @@ import { getProviderRegistry } from '../assets/js/data/sources/registry.js';
 import figshare from '../assets/js/data/sources/providers/figshare.js';
 import { createDriveProvider } from '../assets/js/data/sources/providers/gdrive.js';
 import { createOneDriveProvider, shareIdOf } from '../assets/js/data/sources/providers/onedrive.js';
-import { confirmSourceUnreadable, onSourceAccessRevoked, resolveSourceAccess, revokeSourceAccess } from '../assets/js/data/sources/access.js';
+import { confirmSourceUnreadable, confirmSourceVersion, onSourceAccessRevoked, resolveSourceAccess, revokeSourceAccess } from '../assets/js/data/sources/access.js';
 import { HEAD_BYTES } from '../assets/js/formats/io/byte-source.js';
-import { openableNamesText } from '../assets/js/data/input-formats.js';
 import { onVirtualTimeEach } from './helpers/virtual-time.mjs';
 
 // A request that gets no answer, or a busy one, is asked again after the
@@ -51,6 +50,8 @@ function installFetch(t, routes) {
       body = new Uint8Array(Math.min(SIZE, Number(end) + 1) - Number(start));
     } else if (answer.json !== undefined) {
       body = JSON.stringify(answer.json);
+    } else if (answer.text !== undefined) {
+      body = answer.text;
     }
     const response = new Response(body, { status: answer.status, headers: answer.headers ?? {} });
     Object.defineProperty(response, 'url', { value: answer.url ?? String(url) });
@@ -107,22 +108,21 @@ test('folders, documents, private Figshare links and bare download links are ref
   const drive = createDriveProvider({ google });
   const onedrive = createOneDriveProvider({ microsoft: fakeMicrosoft() });
   await assert.rejects(drive.open(drive.match(`https://drive.google.com/drive/folders/${DRIVE_ID}`, { explicit: false })),
-    error => error.message.startsWith('This link is a Google Drive folder. Cellucid opens single files from Google Drive: share the file itself ' +
-      `(${openableNamesText({ layouts: ['file', 'zip'] })})`));
+    { code: 'gdrive-folder' });
   await assert.rejects(drive.open(drive.match(`https://docs.google.com/document/d/${DRIVE_ID}/edit`, { explicit: false })),
-    /a Google document, not a file Cellucid opens/);
+    { code: 'gdrive-document' });
   await assert.rejects(onedrive.open(onedrive.match('https://1drv.ms/f/s!AhMqVPD44cDOhkPsOU2S', { explicit: false })),
-    /OneDrive folder\. Cellucid opens single files from OneDrive/);
+    { code: 'onedrive-folder' });
   // A page of OneDrive or SharePoint, not a share link: said so, before any sign-in.
   for (const page of ['https://contoso-my.sharepoint.com/personal/a_contoso_com/_layouts/15/onedrive.aspx?id=%2Fpersonal%2Fa',
     'https://onedrive.live.com/?view=0']) {
     await assert.rejects(onedrive.open(onedrive.match(page, { explicit: false })),
-      /the address of a OneDrive page, not a link to a file\. In OneDrive, select the file, click Share, then Copy link/);
+      { code: 'onedrive-page' });
   }
   await assert.rejects(figshare.open(figshare.match('https://figshare.com/s/abcdef', { explicit: false })),
-    /private Figshare link .* Figshare offers no way for a browser to read a private link/s);
+    { code: 'figshare-private-link' });
   await assert.rejects(figshare.open(figshare.match('https://ndownloader.figshare.com/files/1', { explicit: false })),
-    /Figshare file download link\. Paste the item's page or DOI/);
+    { code: 'figshare-download-link' });
 });
 
 const ITEM = {
@@ -198,7 +198,7 @@ test('Figshare: another repository\'s DOI is resolved by doi.org and refused, na
   installFetch(t, ({ url }) => (url === 'https://doi.org/api/handles/10.1038/x'
     ? { status: 200, json: { responseCode: 1, values: [{ type: 'URL', data: { value: 'https://www.nature.com/articles/x' } }] } }
     : null));
-  await assert.rejects(figshare.open('doi:10.1038/x'), /names a record on www\.nature\.com, which is not a Figshare item/);
+  await assert.rejects(figshare.open('doi:10.1038/x'), { code: 'figshare-doi-elsewhere' });
 });
 
 test('Figshare: an institutional DOI opens the item it resolves to', async t => {
@@ -248,6 +248,7 @@ function fakeGoogle({ apiKey = KEY, signIn = null, token = null, picks = [] } = 
     },
     signOut: () => {},
     signedIn: () => state.token !== null,
+    connection: () => (state.token === null ? null : 'CONNECTION'),
   });
 }
 
@@ -281,7 +282,7 @@ test('Drive, public: item and head go out together with the key, with no header 
   assert.equal(opened.file.resource.head.bytes.length, HEAD_BYTES);
   // The display link carries no key; the reads get it from the page.
   assert.ok(!opened.file.resource.url.includes('key='));
-  assert.deepEqual(Object.keys(opened.file.resource.access).sort(), ['changed', 'limited', 'provider', 'ref', 'stale', 'unreadable', 'versioned']);
+  assert.deepEqual(Object.keys(opened.file.resource.access).sort(), ['changed', 'limited', 'provider', 'ref', 'signedIn', 'stale', 'unreadable', 'versioned']);
   // A read Google holds back from the key is said for what it is.
   assert.match(opened.file.resource.access.unreadable, /without a Google sign-in for now/);
   const target = await resolveSourceAccess(opened.file.resource.access.ref);
@@ -303,6 +304,31 @@ test('Drive: a file is kept across visits only when Drive states a validator (a 
     assert.equal(persistsAcrossVisits(opened.file.resource.identity), !version.startsWith('size:'));
     calls.length = 0;
   }
+});
+
+test('Drive and OneDrive say another version only from an answer that names one: offline, a refusal or a web page is no answer to it', async t => {
+  const PAGE = { status: 200, text: '<!doctype html><html><body>Sign in</body></html>', headers: { 'Content-Type': 'text/html' } };
+  let item;
+  installFetch(t, ({ url }) => {
+    if (url.startsWith('https://graph.microsoft.com/')) return 'status' in item ? item : graphAnswer(url, item);
+    if (isMetadata(url)) return 'status' in item ? item : { status: 200, json: item };
+    return { status: 206 };
+  });
+  for (const { open, same, other } of [
+    { open: () => createDriveProvider({ google: fakeGoogle() }).open(DRIVE_ID), same: DRIVE_ITEM, other: { ...DRIVE_ITEM, md5Checksum: 'beef' } },
+    { open: () => createOneDriveProvider({ microsoft: fakeMicrosoft() }).open('drive1/item1'), same: GRAPH_ITEM, other: { ...GRAPH_ITEM, cTag: 'another' } },
+  ]) {
+    item = same;
+    const { access } = (await open()).file.resource;
+    assert.equal(await confirmSourceVersion(access.ref), true);
+    for (const answer of [{ status: 404, json: {} }, { status: 403, json: {} }, PAGE, { status: 0, unreadable: true }]) {
+      item = answer;
+      await assert.rejects(confirmSourceVersion(access.ref), access.provider);
+    }
+    item = other;
+    assert.equal(await confirmSourceVersion(access.ref), false);
+  }
+  await assert.rejects(confirmSourceVersion('unknown'), { code: 'source-access-released' });
 });
 
 test('Drive: a resource key goes in its header only on files whose link had one', async t => {
@@ -327,11 +353,11 @@ test('Drive: Google\'s per-file download quota and Google documents are refused 
   let answer = { status: 403, json: { error: { errors: [{ reason: 'downloadQuotaExceeded' }] } } };
   installFetch(t, ({ url }) => (isMetadata(url) ? answer : { status: 403 }));
   const drive = createDriveProvider({ google: fakeGoogle() });
-  await assert.rejects(drive.open(DRIVE_ID), /Google has limited downloads of this file for now/);
+  await assert.rejects(drive.open(DRIVE_ID), { code: 'gdrive-download-limited' });
   answer = { status: 200, json: { ...DRIVE_ITEM, mimeType: 'application/vnd.google-apps.spreadsheet', name: 'Sheet' } };
-  await assert.rejects(drive.open(DRIVE_ID), /Sheet is a Google document, not a file Cellucid opens/);
+  await assert.rejects(drive.open(DRIVE_ID), { code: 'gdrive-document' });
   answer = { status: 200, json: { ...DRIVE_ITEM, mimeType: 'application/vnd.google-apps.folder' } };
-  await assert.rejects(drive.open(DRIVE_ID), /Google Drive folder/);
+  await assert.rejects(drive.open(DRIVE_ID), { code: 'gdrive-folder' });
 });
 
 test('Drive: a refused file registers no access; one is registered only for a file described', async t => {
@@ -347,11 +373,11 @@ test('Drive: a refused file registers no access; one is registered only for a fi
   installFetch(t, ({ url }) => (isMetadata(url) ? answer : isMedia(url) ? { status: 206 } : null));
   const drive = createDriveProvider({ google: fakeGoogle() });
   const before = heldForDrive();
-  await assert.rejects(drive.open(DRIVE_ID), /Google document/);
+  await assert.rejects(drive.open(DRIVE_ID), { code: 'gdrive-document' });
   answer = { status: 200, json: { ...DRIVE_ITEM, mimeType: 'application/vnd.google-apps.folder' } };
-  await assert.rejects(drive.open(DRIVE_ID), /Google Drive folder/);
+  await assert.rejects(drive.open(DRIVE_ID), { code: 'gdrive-folder' });
   answer = { status: 200, json: { ...DRIVE_ITEM, capabilities: { canDownload: false } } };
-  await assert.rejects(drive.open(DRIVE_ID), /turned off downloading/);
+  await assert.rejects(drive.open(DRIVE_ID), { code: 'gdrive-download-off' });
   assert.equal(heldForDrive(), before, 'no refused file left an access behind');
   answer = { status: 200, json: DRIVE_ITEM };
   await drive.open(DRIVE_ID);
@@ -360,11 +386,11 @@ test('Drive: a refused file registers no access; one is registered only for a fi
 
 test('Drive: not configured on this site says so; a private file without sign-in names why', async t => {
   await assert.rejects(createDriveProvider({ google: fakeGoogle({ apiKey: '' }) }).open(DRIVE_ID),
-    /Google Drive is not configured on this site yet/);
+    { code: 'gdrive-not-configured' });
   installFetch(t, () => ({ status: 404, json: { error: { errors: [{ reason: 'notFound' }] } } }));
   const google = fakeGoogle({ signIn: 'Signing in to Google is not configured on this site yet.' });
   await assert.rejects(createDriveProvider({ google }).open(DRIVE_ID),
-    /This file is private on Google Drive, or the link is wrong\. Signing in to Google is not configured on this site yet\./);
+    { code: 'gdrive-private' });
   assert.equal(google.authorized, 0);
 });
 
@@ -469,12 +495,7 @@ test('Drive: a head read that fails once while its one-byte confirm is answered 
 test('Drive: held back where no sign-in is possible, the refusal says what Google does and what to do', async t => {
   installFetch(t, ({ url }) => (isMetadata(url) ? { status: 200, json: DRIVE_ITEM } : { unreadable: true }));
   const google = fakeGoogle({ signIn: 'Signing in to Google is not configured on this site yet.' });
-  await assert.rejects(createDriveProvider({ google }).open(DRIVE_ID), error => {
-    assert.match(error.message, /^Google Drive is not sending this file to this browser without a Google sign-in for now/);
-    assert.match(error.message, /Try again in a few minutes, or download the file from Google Drive/);
-    assert.doesNotMatch(error.message, /CORS/);
-    return true;
-  });
+  await assert.rejects(createDriveProvider({ google }).open(DRIVE_ID), { code: 'gdrive-held-back' });
   assert.equal(google.authorized, 0);
 });
 
@@ -548,7 +569,7 @@ function worldGoogle(world, { signedIn, pickCancelled = false }) {
     google.picked.push(id);
     if (pickCancelled) {
       const error = new Error('Google\'s file picker was closed without choosing the file.');
-      error.code = 'NOT_PICKED';
+      error.code = 'drive-no-file-picked';
       throw error;
     }
     world.granted = true;
@@ -607,12 +628,7 @@ test('Drive, signed in: the picker closed on a public file reads it with the key
       const opened = await opening;
       assert.ok((await resolveSourceAccess(opened.file.resource.access.ref)).url.includes(`key=${KEY}`));
     } else {
-      await assert.rejects(opening, error => {
-        assert.match(error.message, /^Google Drive is not sending this file to this browser without a Google sign-in for now/);
-        assert.match(error.message, /Choose the file in Google's file picker to read it with your Google account/);
-        assert.doesNotMatch(error.message, /Sign in to Google/);
-        return true;
-      });
+      await assert.rejects(opening, { code: 'gdrive-held-back' });
     }
     assert.equal(google.authorized, 0);
     assert.deepEqual(google.picked, [DRIVE_ID]);
@@ -720,6 +736,7 @@ function fakeMicrosoft({ signIn = null } = {}) {
     refused: token => state.refusedTokens.push(token),
     signOut: () => {},
     signedIn: () => state.token !== null,
+    connection: () => (state.token === null ? null : 'CONNECTION'),
   });
 }
 
@@ -750,7 +767,7 @@ function graphAnswer(url, item) {
 test('OneDrive: not configured says so; every file asks for a Microsoft sign-in', async () => {
   const onedrive = createOneDriveProvider({ microsoft: fakeMicrosoft({ signIn: 'Signing in to Microsoft is not configured on this site yet.' }) });
   await assert.rejects(onedrive.open(onedrive.match(SHARE, { explicit: false })),
-    /OneDrive files open only after a Microsoft sign-in\. Signing in to Microsoft is not configured on this site yet\./);
+    { code: 'onedrive-needs-sign-in' });
 });
 
 test('OneDrive: a share link is redeemed durably, then read from its download URL with Range only', async t => {
@@ -810,23 +827,19 @@ test('OneDrive: an answer without a download address is said as Graph\'s, and a 
     }
     return { status: 206 };
   });
-  await assert.rejects(createOneDriveProvider({ microsoft: fakeMicrosoft() }).open('drive1/item1'), error => {
-    assert.match(error.message, /^Microsoft Graph described atlas\.h5ad without a download address, so Cellucid cannot read it\./);
-    assert.doesNotMatch(error.message, /OneDrive lets/);
-    return true;
-  });
+  await assert.rejects(createOneDriveProvider({ microsoft: fakeMicrosoft() }).open('drive1/item1'), { code: 'onedrive-item-incomplete' });
   assert.ok(calls.every(call => !call.url.includes('$select')));
   // A drive item with no file content is said for what it is.
   installFetch(t, () => ({ status: 200, json: { id: 'x', name: 'Notes', package: { type: 'oneNote' }, parentReference: { driveId: 'd' } } }));
   await assert.rejects(createOneDriveProvider({ microsoft: fakeMicrosoft() }).open('drive1/item1'),
-    /^DataSourceError: Notes is not a file on OneDrive \(it is a oneNote with no file content\)|Notes is not a file on OneDrive \(it is a oneNote with no file content\)/);
+    { code: 'onedrive-not-a-file' });
 });
 
 test('OneDrive: a colleague\'s file asks for Files.Read.All once, then names why it cannot be opened', async t => {
   installFetch(t, () => ({ status: 403, json: { error: { code: 'accessDenied' } } }));
   const microsoft = fakeMicrosoft();
   const onedrive = createOneDriveProvider({ microsoft });
-  await assert.rejects(onedrive.open('drive1/item1'), /Your Microsoft account cannot open this file/);
+  await assert.rejects(onedrive.open('drive1/item1'), { code: 'onedrive-not-shared' });
   assert.deepEqual(microsoft.calls, [{ kind: 'sign-in', more: false }, { kind: 'more-access', more: true }]);
 });
 
@@ -870,11 +883,7 @@ test('Figshare: a bot challenge from the file host is said for what it is', asyn
   installFetch(t, ({ url }) => (url.startsWith('https://api.figshare.com/')
     ? { status: 200, json: ITEM }
     : { status: 202, headers: { 'x-amzn-waf-action': 'challenge' } }));
-  await assert.rejects(figshare.open('16566057'), error => {
-    assert.equal(error.message, "Figshare's file host refused this browser with a bot check, so squidpy-visium.h5ad cannot be read here. Try again in a minute, or open it in another browser. Download it and open it from your computer (Open… › File…).");
-    assert.ok(!error.message.includes('ndownloader'));
-    return true;
-  });
+  await assert.rejects(figshare.open('16566057'), { code: 'figshare-bot-check' });
 });
 
 test('a file republished on Figshare, Drive or OneDrive opens as a new version; unchanged, as the same one', async t => {

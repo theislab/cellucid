@@ -6,8 +6,9 @@
  *   is shown (the first load, from a link, a sample, a server or a notebook):
  *   what is opened, the step under way, a progress bar, how much has arrived,
  *   how fast and how long is left, and Cancel.
- * - **A notification with Cancel**, while another dataset stays on screen:
- *   the same words, updated as it goes.
+ * - **A job's card with Cancel** (`jobs/job-card.js`), while another dataset
+ *   stays on screen: how far, how fast and how long is left on its one line,
+ *   the rest behind its (i).
  *
  * While the requests to the host it reads from are spaced apart (a host
  * that stopped answering for a while: `formats/io/hosts.js`), the opening
@@ -16,8 +17,7 @@
  * opening is said where it slows it.
  *
  * How it ended goes to the notification center: opened (with how long it
- * took; over the empty viewer only what the layer that opened it said, the
- * dataset appearing says the rest), failed (one short sentence; the
+ * took; over the empty viewer the dataset appearing says it), failed (one short sentence; the
  * failure's own message is folded under its Details, and the layer that
  * failed logs it to the console), or cancelled. Nothing is written into the
  * sidebar.
@@ -25,7 +25,9 @@
  * An opening that waits for the person to pick one of the objects a file
  * holds (an `.rda` of several Seurat objects, `handle.choose()`) shows the
  * same panel with one button per object, wherever the opening is shown;
- * Cancel stays.
+ * Cancel stays. Where it asks for an amount (the molecules a droplet of a
+ * raw Cell Ranger file has at least), a number box stands above the buttons,
+ * and the first of them says how many things that opens as it is typed.
  *
  * A failed opening whose layer said what it means and offered ways on (the
  * data the page's address names, at startup) stays over the empty viewer:
@@ -36,23 +38,29 @@
  * refused file's card does not stay through later openings, reading as if the
  * dataset shown had failed.
  *
- * With no opening shown and no dataset on screen (None chosen, a link opened
- * without, an opening canceled), the same panel says so and where to open
- * one, with a button that shows that place (the viewer would otherwise be a
- * blank plane that says nothing). `refreshEmptyViewer` re-reads it when the cells
- * on screen come or go.
+ * With no opening shown and no dataset on screen (an ordinary start, None
+ * chosen, a link opened without, an opening canceled), the same panel is the
+ * beginning: the ways to open data the start's window offers
+ * (`beginning`, `ui/onboarding/start-window.js`). `refreshEmptyViewer`
+ * re-reads it when the cells on screen come or go. What waits for the person
+ * before anything can be shown (a session a link opened, whose data are
+ * theirs to open) is said there in place of the beginning, with its button
+ * (`sayInEmptyViewer`).
  *
  * @module app/opening-progress-view
  */
 
 import { notices } from '../utils/notices.js';
-import { createButton } from './ui/components/controls.js';
-import { NO_DATASET_LABEL, OPEN_DATASET_PLACE } from '../words/no-dataset.js';
-import { revealInSidebar } from './ui/modules/sidebar-controls.js';
+import { createButton, createInfoTip } from './ui/components/controls.js';
+import { NO_DATASET_LABEL } from '../words/no-dataset.js';
+import { setControlAvailability } from './utils/control-availability.js';
 import { getOpeningProgress } from '../data/opening-progress.js';
+import { readWaits } from '../data/read-activity-log.js';
+import { endedLine } from './jobs/job-parts.js';
 import { forgetHostPace } from '../data/host-link-memory.js';
-import { describeHostFault, isExplainedFailure } from '../data/data-source.js';
-import { formatBytes, formatDuration } from '../utils/format-units.js';
+import { describeHostFault, explainedSentence, isExplainedFailure } from '../data/data-source.js';
+import { refusalInBrief } from '../data/refusals-in-brief.js';
+import { formatBytes, formatCountOf, formatDuration } from '../utils/format-units.js';
 import { debounce } from '../utils/debounce.js';
 
 /** A running opening's figures are drawn at most this often (its name and its end at once); a second's tick keeps the elapsed time live. */
@@ -90,20 +98,24 @@ function rawText(error) {
  * What a failed opening's notification says: a layer's own sentence as it
  * is, a failure written for the person (`explainedFailure`) as it is with
  * what caused it under Details, and anything else as one short sentence
- * with the failure's message under Details.
+ * with the failure's message under Details. `brief`: the reason in the few
+ * words of the card's line, where the failure has some
+ * (`data/refusals-in-brief.js`).
  *
- * @returns {{message: string, details: string}}
+ * @returns {{message: string, details: string, brief: string|null}}
  */
 function failureNotice(snapshot) {
   const { error } = snapshot;
-  if (typeof error === 'string') return { message: error, details: '' };
+  if (typeof error === 'string') return { message: error, details: '', brief: null };
+  const brief = refusalInBrief(error);
   if (isExplainedFailure(error)) {
-    return { message: error.message, details: rawText(error?.cause ?? error?.details?.cause) };
+    const message = explainedSentence(error);
+    return { message, details: rawText(message === error.message ? error.cause ?? error.details?.cause : error), brief };
   }
   // A host's answer says whose problem it is; only a cause nobody can name
   // is the generic sentence.
   const fault = describeHostFault(error);
-  return { message: fault?.sentence ?? `Could not open ${snapshot.title}.`, details: rawText(error) };
+  return { message: fault?.sentence ?? `Could not open ${snapshot.title}.`, details: rawText(error), brief };
 }
 
 function buildOverlay(documentOwner, onCancel) {
@@ -153,26 +165,40 @@ function buildOverlay(documentOwner, onCancel) {
   const failureText = documentOwner.createElement('p');
   failureText.className = 'welcome-details-text';
   failure.append(failureSummary, failureText);
+  // What a person should know before they pick (`choice.facts`), its (i) beside it.
+  const facts = documentOwner.createElement('div');
+  facts.className = 'opening-facts';
+  facts.hidden = true;
   const actions = documentOwner.createElement('div');
   actions.className = 'opening-actions';
-  panel.append(title, step, bar, detail, pace, note, failure, actions, cancel);
+  panel.append(title, step, bar, detail, pace, note, failure, facts, actions, cancel);
   root.appendChild(panel);
-  return { root, panel, title, step, bar, fill, detail, pace, paceText, paceForget, note, cancel, failure, failureText, actions };
+  return { root, panel, title, step, bar, fill, detail, pace, paceText, paceForget, note, cancel, failure, failureText, facts, actions };
 }
 
-/**
- * Show every opening of the page.
- *
- * @param {Object} options
- * @param {() => boolean} options.hasDataset - Whether a dataset is on screen
- *   now (an opening begun then shows as a notification)
- * @param {Document} [options.documentOwner]
- * @param {Object} [options.progress] - Opening progress
- * @param {import('../utils/notices.js').NoticeCards} [options.notifications] - Where its notices are published (`utils/notices.js`)
- * @returns {() => void} Stop showing openings
- */
 /** The shown view's re-read of the empty viewer (one view per page). */
 let settleEmptyOfView = null;
+
+/**
+ * What the empty viewer says in place of its beginning: `run` is its button's.
+ * @typedef {{title: string, text: string, action: string, run: () => void}} EmptyViewerWords
+ */
+
+/** @type {EmptyViewerWords|null} */
+let waitingWords = null;
+/** The shown view's redraw of the empty viewer's panel, where it stands. @type {(() => void)|null} */
+let redrawEmptyOfView = null;
+
+/**
+ * Say in the empty viewer what waits for the person; null: its beginning
+ * again. A failure or an opening shown there stays until it ends.
+ *
+ * @param {EmptyViewerWords|null} words
+ */
+export function sayInEmptyViewer(words) {
+  waitingWords = words;
+  redrawEmptyOfView?.();
+}
 
 /**
  * The cells on screen came or went (a dataset published, None chosen): the
@@ -185,12 +211,21 @@ export function refreshEmptyViewer() {
 /** How long the viewer is empty before it says so: an opening's end and its first cells are not one moment. */
 const EMPTY_AFTER_MS = 250;
 
-/** What the empty viewer says. */
-const EMPTY_VIEWER_SENTENCE =
-  `Choose a sample, open a file or folder, or paste a link in ${OPEN_DATASET_PLACE}; a file can also be dropped here.`;
-
+/**
+ * Show every opening of the page.
+ *
+ * @param {Object} options
+ * @param {() => boolean} options.hasDataset - Whether a dataset is on screen
+ *   now (an opening begun then shows as a notification)
+ * @param {HTMLElement|null} [options.beginning] - The ways to open data, shown over the empty viewer
+ * @param {Document} [options.documentOwner]
+ * @param {Object} [options.progress] - Opening progress
+ * @param {import('../utils/notices.js').NoticeCards} [options.notifications] - Where its notices are published (`utils/notices.js`)
+ * @returns {() => void} Stop showing openings
+ */
 export function showOpeningProgress({
   hasDataset,
+  beginning = null,
   documentOwner = document,
   progress = getOpeningProgress(),
   notifications = notices,
@@ -198,7 +233,20 @@ export function showOpeningProgress({
 }) {
   if (typeof hasDataset !== 'function') throw new TypeError('The opening view needs hasDataset().');
   const overlay = buildOverlay(documentOwner, () => progress.cancel());
+  if (beginning !== null) {
+    beginning.classList.add('opening-beginning');
+    overlay.panel.append(beginning);
+  }
   documentOwner.body.appendChild(overlay.root);
+  // A question closes on Escape, as every dialog does: the opening that asks it is stopped.
+  overlay.panel.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || overlay.root.dataset.state !== 'choosing') return;
+    // The (i) that is open closes first.
+    if (overlay.facts.querySelector('[aria-expanded="true"]') !== null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    progress.cancel();
+  });
   /** The host whose pace the overlay's line shows, or null. */
   let pacedOrigin = null;
   overlay.paceForget.addEventListener('click', () => {
@@ -211,9 +259,34 @@ export function showOpeningProgress({
   let drawTimer = null;
   let tick = null;
 
-  function notificationMessage(snapshot) {
-    const running = snapshot.detail ? `${stepText(snapshot)} ${snapshot.detail}` : stepText(snapshot);
-    return [running, snapshot.pace ? `${snapshot.pace.line}.` : null, snapshot.note].filter(Boolean).join('\n');
+  /** The names of an opening's card: what is opened, or that a dataset is where its name is too long for a line. */
+  function cardNames(snapshot) {
+    return { title: `Opening ${snapshot.title}`, shortTitle: 'Opening a dataset' };
+  }
+
+  /**
+   * What an opening's card says once it opened: the dataset itself, its line
+   * that it opened and when; of a catalog whose datasets are only listed,
+   * the catalog, its line how many and what to do.
+   */
+  function openedCard(snapshot) {
+    return snapshot.listed === null
+      ? { title: snapshot.title, shortTitle: 'Dataset opened', line: `Opened in ${formatDuration(snapshot.elapsedMs)}` }
+      : { title: snapshot.title, shortTitle: 'Datasets listed', line: `${formatCountOf(snapshot.listed, 'dataset')} listed. Choose one.` };
+  }
+
+  /** What an opening's card says of it (`JobParts`, `jobs/job-card.js`). */
+  function cardParts(snapshot) {
+    const state = snapshot.retrying ? 'Retrying' : snapshot.waiting ? readWaits() : snapshot.stalled !== null ? 'Stalled' : null;
+    return {
+      step: snapshot.step,
+      rate: snapshot.rate,
+      remainingMs: snapshot.remainingMs,
+      amount: snapshot.amount,
+      state,
+      // Why nothing moves, how its host's requests are spaced, how it reads its data.
+      notes: [state === null ? null : snapshot.detail, snapshot.pace ? `${snapshot.pace.line}.` : null, snapshot.note].filter(Boolean).join('\n') || null,
+    };
   }
 
   /**
@@ -240,7 +313,73 @@ export function showOpeningProgress({
     overlay.note.hidden = !snapshot.note;
   }
 
-  /** The person's pick among a file's objects, in the panel, whatever the mode. */
+  /** The facts of a question, one a line, what each means behind one (i) for all of them. */
+  function drawFacts(facts) {
+    overlay.facts.hidden = facts.length === 0;
+    overlay.facts.replaceChildren();
+    if (facts.length === 0) return;
+    const lines = documentOwner.createElement('ul');
+    lines.className = 'opening-facts-lines';
+    lines.append(...facts.map(({ text, tone }) => {
+      const line = documentOwner.createElement('li');
+      line.textContent = text;
+      if (tone !== undefined) line.dataset.tone = tone;
+      return line;
+    }));
+    const { button, popover } = createInfoTip({ tip: 'samples-together', label: 'About the samples together' });
+    const detail = documentOwner.createElement('p');
+    detail.className = 'info-tip-now';
+    detail.dataset.infoTipLive = '';
+    detail.textContent = facts.map(fact => fact.detail).join('\n');
+    popover.querySelector('.info-tip-header')?.after(detail);
+    overlay.facts.append(lines, button, popover);
+  }
+
+  /** Answer the question shown, which goes at once: what the answer opens may take a while. */
+  function answerChoice(choice, answer) {
+    clearChoice();
+    choice.choose(answer);
+  }
+
+  /** The number box of a question that asks for an amount (`OpeningQuestion`), and the button that opens what has as much. */
+  function amountControls(choice) {
+    const { before, after, noun, value, note, levels, held } = choice.amount;
+    const row = documentOwner.createElement('label');
+    row.className = 'opening-amount';
+    const input = documentOwner.createElement('input');
+    input.type = 'number';
+    input.inputMode = 'numeric';
+    input.min = '1';
+    input.step = '1';
+    input.className = 'obs-select tabular-nums';
+    input.value = String(value);
+    input.setAttribute('aria-label', `${before} this many ${after}`);
+    row.append(before, input, after);
+    const typed = () => (input.value !== '' && input.validity.valid ? Number(input.value) : null);
+    const open = createButton({
+      label: 'Open',
+      variant: 'primary',
+      className: 'btn-compact',
+      onClick: () => answerChoice(choice, { amount: /** @type {number} */ (typed()) }),
+    });
+    const count = () => {
+      const amount = typed();
+      const things = amount === null ? 0 : held[levels.findIndex(level => level >= amount)] ?? 0;
+      setControlAvailability(open, amount === null ? 'Type a whole number of 1 or more.' : things === 0 ? `No ${noun} has as many.` : null);
+      open.textContent = amount === null ? 'Open' : `Open ${formatCountOf(things, noun)}`;
+    };
+    input.addEventListener('input', count);
+    input.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !open.disabled) open.click();
+    });
+    count();
+    const said = documentOwner.createElement('p');
+    said.className = 'opening-note';
+    said.textContent = note;
+    return { input, controls: [row, said, open] };
+  }
+
+  /** What the person is asked of the file, in the panel, whatever the mode. */
   function drawChoice(snapshot) {
     const { choice } = snapshot;
     const key = `${snapshot.id}:${choice.question}`;
@@ -251,17 +390,20 @@ export function showOpeningProgress({
     overlay.detail.textContent = snapshot.detail ?? '';
     if (overlay.actions.dataset.choice === key) return;
     overlay.actions.dataset.choice = key;
-    overlay.actions.replaceChildren(...choice.options.map((label, index) => createButton({
+    drawFacts(choice.facts);
+    const asked = choice.amount === null ? null : amountControls(choice);
+    overlay.actions.replaceChildren(...(asked?.controls ?? []), ...choice.options.map((label, index) => createButton({
       label,
-      variant: 'secondary',
+      variant: index === choice.preferred ? 'primary' : 'secondary',
       className: 'btn-compact',
-      onClick: () => {
-        delete overlay.actions.dataset.choice;
-        overlay.actions.replaceChildren();
-        choice.choose(index);
-      },
+      onClick: () => answerChoice(choice, index),
     })));
-    overlay.actions.firstElementChild?.focus();
+    if (asked === null) {
+      overlay.actions.children[choice.preferred ?? 0]?.focus();
+    } else {
+      asked.input.focus();
+      asked.input.select();
+    }
   }
 
   function clearChoice() {
@@ -293,11 +435,12 @@ export function showOpeningProgress({
       else overlay.bar.setAttribute('aria-valuenow', String(Math.round(percent)));
       return;
     }
-    const message = notificationMessage(snapshot);
+    const { title, shortTitle } = cardNames(snapshot);
     if (shown.notificationId === null) {
-      shown.notificationId = notifications.progress(message, snapshot.percent, {
+      shown.notificationId = notifications.progress(title, snapshot.percent, {
+        ...cardParts(snapshot),
+        shortTitle,
         category: 'data',
-        title: `Opening ${snapshot.title}`,
         onCancel: () => {
           progress.cancel();
         },
@@ -305,21 +448,18 @@ export function showOpeningProgress({
       return;
     }
     try {
-      notifications.updateProgress(shown.notificationId, snapshot.percent, {
-        message,
-        title: `Opening ${snapshot.title}`,
-      });
+      notifications.updateProgress(shown.notificationId, snapshot.percent, { ...cardParts(snapshot), title, shortTitle });
     } catch (error) {
       // Dismissed by hand: the opening goes on, without its notification.
-      if (!(error instanceof RangeError)) throw error;
+      if (error?.code !== 'notification-missing') throw error;
     }
   }
 
   /** The failed opening over the empty viewer, until it is acted on or replaced. */
   function drawFailure(snapshot) {
     overlay.root.dataset.state = 'failed';
-    overlay.panel.setAttribute('aria-label', 'Data not opened');
-    overlay.title.textContent = 'The data could not be opened';
+    overlay.panel.setAttribute('aria-label', snapshot.failed === 'session' ? 'Session not opened' : 'Data not opened');
+    overlay.title.textContent = `The ${snapshot.failed} could not be opened`;
     overlay.step.textContent = snapshot.summary;
     overlay.failure.open = false;
     // The failure's message and what caused it (a host's failure: the requests made).
@@ -340,30 +480,27 @@ export function showOpeningProgress({
     if (active === null || active === documentOwner.body) overlay.actions.firstElementChild?.focus();
   }
 
-  /** Open data, shown and focused: the way on from the empty viewer. */
-  function revealOpenData() {
-    void revealInSidebar(documentOwner, () => {
-      const session = documentOwner.getElementById('session-section');
-      if (session !== null && 'open' in session) session.open = true;
-      const target = documentOwner.getElementById('dataset-select');
-      target?.scrollIntoView?.({ block: 'nearest' });
-      target?.focus?.({ preventScroll: true });
-    });
-  }
+  /** Whether the panel stands for the empty viewer: its beginning, or what waits for the person there. */
+  const showsEmpty = () => overlay.root.dataset.state === 'empty' || overlay.root.dataset.state === 'waiting';
 
   function drawEmpty() {
-    overlay.root.dataset.state = 'empty';
-    overlay.panel.setAttribute('aria-label', NO_DATASET_LABEL);
-    overlay.title.textContent = NO_DATASET_LABEL;
-    overlay.step.textContent = EMPTY_VIEWER_SENTENCE;
-    overlay.actions.replaceChildren(createButton({
-      label: 'Show Open data',
-      variant: 'secondary',
-      className: 'btn-compact',
-      onClick: revealOpenData,
-    }));
+    const waiting = waitingWords;
+    overlay.root.dataset.state = waiting === null ? 'empty' : 'waiting';
+    overlay.panel.setAttribute('aria-label', waiting?.title ?? NO_DATASET_LABEL);
+    if (waiting !== null) {
+      overlay.title.textContent = waiting.title;
+      overlay.step.textContent = waiting.text;
+      overlay.actions.replaceChildren(createButton({
+        label: waiting.action,
+        variant: 'primary',
+        className: 'btn-compact',
+        onClick: waiting.run,
+      }));
+    }
     overlay.root.hidden = false;
   }
+  const redrawEmpty = () => { if (showsEmpty()) drawEmpty(); };
+  redrawEmptyOfView = redrawEmpty;
 
   // The empty viewer's panel is drawn once nothing else showed for EMPTY_AFTER_MS.
   const drawEmptySoon = debounce(() => {
@@ -374,18 +511,18 @@ export function showOpeningProgress({
     drawEmptySoon.cancel();
     const state = overlay.root.dataset.state;
     if (hasDataset()) {
-      if (state === 'empty') clearEmpty();
+      if (showsEmpty()) clearEmpty();
       return;
     }
-    if (shown !== null || state === 'failed' || state === 'choosing' || state === 'empty') return;
+    if (shown !== null || state === 'failed' || state === 'choosing' || showsEmpty()) return;
     drawEmptySoon();
   }
 
   function clearEmpty() {
-    if (overlay.root.dataset.state !== 'empty') return;
+    if (!showsEmpty()) return;
+    if (overlay.root.dataset.state === 'waiting') overlay.actions.replaceChildren();
     overlay.root.dataset.state = 'running';
     overlay.panel.setAttribute('aria-label', 'Opening data');
-    overlay.actions.replaceChildren();
     overlay.root.hidden = true;
   }
   settleEmptyOfView = settleEmpty;
@@ -406,7 +543,7 @@ export function showOpeningProgress({
       close(id);
       return true;
     } catch (error) {
-      if (!(error instanceof RangeError)) throw error;
+      if (error?.code !== 'notification-missing') throw error;
       return false;
     }
   }
@@ -419,12 +556,14 @@ export function showOpeningProgress({
     tick = null;
     switch (snapshot.state) {
       case 'done':
-        // Over the empty viewer, the dataset appearing says it opened; a
-        // message of the layer that opened it (`User data ready: …`) is
-        // still kept. Over a dataset already shown, the outcome is said even
+        // Over the empty viewer, the dataset appearing says it opened; what
+        // opened shows none (a catalog connected, whose datasets are now
+        // listed) says so in its layer's words. Over a dataset already shown, the outcome is said even
         // when the opening was too quick for its card to appear: the person
         // chose it, and what opened (and how many cells) is news.
-        if (!settleNotification(id => notifications.complete(id, finishedText(snapshot), { announce: true })) && snapshot.message !== null) {
+        if (!settleNotification(id => notifications.complete(id, finishedText(snapshot), {
+          ...openedCard(snapshot), announce: true,
+        })) && snapshot.message !== null && !(shown.mode === 'overlay' && hasDataset())) {
           notifications.success(snapshot.message, { category: 'data' });
         }
         break;
@@ -437,26 +576,30 @@ export function showOpeningProgress({
           drawFailure(snapshot);
           break;
         }
-        const { message, details } = failureNotice(snapshot);
+        const { message, details, brief } = failureNotice(snapshot);
         // Ways on the failing layer offered (Try again, for a host's
         // problem that may pass) ride on the card as its action.
         const way = snapshot.actions[0] ?? null;
+        // The opening's card, also where it failed before its card was made.
+        const card = { ...cardNames(snapshot), line: endedLine('failed', snapshot.elapsedMs) };
         if (way !== null) {
+          // A card keeps the buttons it was made with (its Cancel): this one gives way to one with the way on.
           settleNotification(id => notifications.dismiss(id));
-          progress.untilNextOpening(notifications.error(message, { category: 'data', details, action: { label: way.label, run: way.run } }));
+          progress.untilNextOpening(notifications.error(message, { ...card, category: 'data', details, brief, action: { label: way.label, run: way.run } }));
           break;
         }
         const progressCard = shown.notificationId;
-        if (settleNotification(id => notifications.fail(id, message, { details }))) {
+        if (settleNotification(id => notifications.fail(id, message, { details, brief }))) {
           progress.untilNextOpening(progressCard);
         } else {
-          progress.untilNextOpening(notifications.error(message, { category: 'data', details }));
+          progress.untilNextOpening(notifications.error(message, { ...card, category: 'data', details, brief }));
         }
         break;
       }
       case 'cancelled':
-        settleNotification(id => notifications.dismiss(id));
-        notifications.info(snapshot.message, { category: 'data', duration: 3000 });
+        if (!settleNotification(id => notifications.cancelled(id, snapshot.message, { announce: true }))) {
+          notifications.info(snapshot.message, { category: 'data', duration: 3000 });
+        }
         break;
       default:
         settleNotification(id => notifications.dismiss(id));
@@ -522,6 +665,7 @@ export function showOpeningProgress({
     drawEmptySoon.cancel();
     clearInterval(tick);
     if (settleEmptyOfView === settleEmpty) settleEmptyOfView = null;
+    if (redrawEmptyOfView === redrawEmpty) redrawEmptyOfView = null;
     overlay.root.remove();
   };
 }

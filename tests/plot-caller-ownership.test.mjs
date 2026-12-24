@@ -8,6 +8,10 @@ import { DEAnalysisUI } from '../assets/js/app/analysis/ui/analysis-types/de-ana
 import { DetailedAnalysisUI } from '../assets/js/app/analysis/ui/analysis-types/detailed-analysis-ui.js';
 import { GeneSignatureUI } from '../assets/js/app/analysis/ui/analysis-types/gene-signature-ui.js';
 import { GenesPanelUI } from '../assets/js/app/analysis/ui/analysis-types/genes-panel-ui.js';
+import { CardElement, cardText } from './helpers/card-dom.mjs';
+import { everyCellShown } from './helpers/every-cell-shown.mjs';
+import { noticeCards } from './helpers/recorded-notices.mjs';
+import { runForm } from './helpers/run-form.mjs';
 
 /** The page's notice cards, stood in for: what the analyses tell the person, in order. */
 const noticesShown = [];
@@ -34,203 +38,52 @@ async function waitFor(predicate, label) {
   throw new Error(`Timed out waiting for ${label}`);
 }
 
-class FakeClassList {
-  constructor(element) {
-    this.element = element;
-  }
-
-  _values() {
-    return new Set(this.element.className.split(/\s+/).filter(Boolean));
-  }
-
-  _write(values) {
-    this.element.className = [...values].join(' ');
-  }
-
-  add(...names) {
-    const values = this._values();
-    for (const name of names) values.add(name);
-    this._write(values);
-  }
-
-  remove(...names) {
-    const values = this._values();
-    for (const name of names) values.delete(name);
-    this._write(values);
-  }
-
-  contains(name) {
-    return this._values().has(name);
-  }
-}
-
-class FakeStyle {
-  constructor() {
-    this.cssText = '';
-  }
-
-  setProperty(name, value) {
-    this[name] = String(value);
-  }
-
-  getPropertyValue(name) {
-    return this[name] ?? '';
-  }
-
-  removeProperty(name) {
-    delete this[name];
-  }
-}
-
-class FakeElement {
-  constructor(tagName, ownerDocument) {
-    this.tagName = String(tagName).toUpperCase();
-    this.ownerDocument = ownerDocument;
-    this.nodeType = 1;
-    this.children = [];
-    this.parentNode = null;
-    this.isConnected = false;
-    this.className = '';
-    this.classList = new FakeClassList(this);
-    this.style = new FakeStyle();
-    this.dataset = {};
-    this.attributes = new Map();
-    this.listeners = new Map();
-    this.id = '';
-    this.textContent = '';
-    this.title = '';
-    this._innerHTML = '';
-    this._plotListeners = new Map();
-    this.offsetHeight = 100;
-    this.offsetWidth = 200;
-  }
+/** An element of these plots: a card's element (`helpers/card-dom.mjs`) with a size, Plotly's events, and its markup kept as text. */
+class FakeElement extends CardElement {
+  #plotListeners = new Map();
+  #html = '';
+  offsetHeight = 100;
+  offsetWidth = 200;
 
   set innerHTML(value) {
-    for (const child of this.children) {
-      child.parentNode = null;
-      child._setConnected(false);
-    }
-    this.children = [];
-    this._innerHTML = String(value);
+    this.replaceChildren();
+    this.#html = String(value);
   }
 
-  get innerHTML() {
-    return this._innerHTML;
+  get innerHTML() { return this.#html; }
+
+  insert(at, nodes) {
+    this.#html = '';
+    super.insert(at, nodes);
   }
 
-  _setConnected(value) {
-    this.isConnected = value;
-    for (const child of this.children) child._setConnected(value);
-  }
-
-  appendChild(child) {
-    if (child.parentNode) child.parentNode.removeChild(child);
-    this._innerHTML = '';
-    this.children.push(child);
-    child.parentNode = this;
-    child._setConnected(this.isConnected);
-    return child;
-  }
-
-  append(child) {
-    return this.appendChild(child);
+  get isConnected() {
+    const { body, documentElement, head } = this.ownerDocument;
+    return [body, documentElement, head].some(root => root?.contains(this));
   }
 
   removeChild(child) {
-    const index = this.children.indexOf(child);
-    if (index < 0) throw new Error('FakeElement child was not found');
-    this.children.splice(index, 1);
-    child.parentNode = null;
-    child._setConnected(false);
+    if (child.parentNode !== this) throw new Error('FakeElement child was not found');
+    child.remove();
     return child;
-  }
-
-  remove() {
-    if (this.parentNode) this.parentNode.removeChild(this);
   }
 
   // An anchor's click starts a download in a browser; here it downloads nothing.
   click() {}
 
-  setAttribute(name, value) {
-    this.attributes.set(name, String(value));
-  }
-
-  removeAttribute(name) {
-    this.attributes.delete(name);
-  }
-
-  getAttribute(name) {
-    return this.attributes.get(name) ?? null;
-  }
-
-  addEventListener(type, listener) {
-    const listeners = this.listeners.get(type) ?? [];
-    listeners.push(listener);
-    this.listeners.set(type, listeners);
-  }
-
-  removeEventListener(type, listener) {
-    const listeners = this.listeners.get(type) ?? [];
-    this.listeners.set(
-      type,
-      listeners.filter(candidate => candidate !== listener),
-    );
-  }
-
-  on(type, listener) {
-    this._plotListeners.set(type, listener);
-  }
+  on(type, listener) { this.#plotListeners.set(type, listener); }
 
   removeListener(type, listener) {
-    if (this._plotListeners.get(type) === listener) {
-      this._plotListeners.delete(type);
-    }
-  }
-
-  querySelector(selector) {
-    return this.querySelectorAll(selector)[0] ?? null;
-  }
-
-  querySelectorAll(selector) {
-    const matches = [];
-    const visit = element => {
-      if (matchesSelector(element, selector)) matches.push(element);
-      for (const child of element.children) visit(child);
-    };
-    for (const child of this.children) visit(child);
-    return matches;
+    if (this.#plotListeners.get(type) === listener) this.#plotListeners.delete(type);
   }
 
   getBoundingClientRect() {
-    return {
-      left: 0,
-      top: 0,
-      right: 640,
-      bottom: 480,
-      width: 640,
-      height: 480,
-    };
+    return { left: 0, top: 0, right: 640, bottom: 480, width: 640, height: 480 };
   }
 
   // The plot slot measures the layout box, not the transformed visual box.
-  get clientWidth() {
-    return 640;
-  }
-
-  get clientHeight() {
-    return 480;
-  }
-
-  focus() {}
-}
-
-function matchesSelector(element, selector) {
-  if (selector.startsWith('.')) {
-    return element.classList.contains(selector.slice(1));
-  }
-  if (selector.startsWith('#')) return element.id === selector.slice(1);
-  return element.tagName.toLowerCase() === selector.toLowerCase();
+  get clientWidth() { return 640; }
+  get clientHeight() { return 480; }
 }
 
 async function withFakeDOM(run) {
@@ -246,21 +99,21 @@ async function withFakeDOM(run) {
     window: globalThis.window,
   };
   const purgeCounts = new Map();
-  const imageCalls = [];
   const documentListeners = new Map();
   const document = {
     body: null,
     head: null,
     documentElement: null,
+    createTextNode: text => cardText(document, text),
     createElement(tagName) {
       // A PNG is drawn from the plot's SVG on a canvas (`plotly-loader.js` `imageOf`).
       if (tagName === 'canvas') {
         return { width: 0, height: 0, getContext: () => ({ drawImage() {} }), toBlob: done => done(new Blob([Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)], { type: 'image/png' })) };
       }
-      return new FakeElement(tagName, document);
+      return new FakeElement(document, tagName);
     },
     createDocumentFragment() {
-      return new FakeElement('fragment', document);
+      return new FakeElement(document, '#fragment');
     },
     getElementById(id) {
       for (const root of [document.head, document.body]) {
@@ -283,12 +136,9 @@ async function withFakeDOM(run) {
       );
     },
   };
-  document.head = new FakeElement('head', document);
-  document.body = new FakeElement('body', document);
-  document.documentElement = new FakeElement('html', document);
-  document.head._setConnected(true);
-  document.body._setConnected(true);
-  document.documentElement._setConnected(true);
+  document.head = new FakeElement(document, 'head');
+  document.body = new FakeElement(document, 'body');
+  document.documentElement = new FakeElement(document, 'html');
 
   class FakeMutationObserver {
     observe() {}
@@ -307,10 +157,6 @@ async function withFakeDOM(run) {
   const Plotly = {
     purge(container) {
       purgeCounts.set(container, (purgeCounts.get(container) ?? 0) + 1);
-    },
-    async toImage(container, options) {
-      imageCalls.push({ container, options });
-      return options.format === 'svg' ? '<svg xmlns="http://www.w3.org/2000/svg"/>' : 'iVBORw0KGgo=';
     },
   };
 
@@ -368,7 +214,6 @@ async function withFakeDOM(run) {
   try {
     return await run({
       document,
-      imageCalls,
       Plotly,
       purgeCounts,
     });
@@ -399,12 +244,12 @@ async function withPlotDefinition(plotDef, run) {
  * plot first.
  */
 /**
- * Open `modal` as the panel's expanded view, without drawing it. A view holds its content box and the three panes
+ * Open `modal` as the panel's expanded view, without drawing it. A view holds its status line, its plot, its content box and the three panes
  * the panel offers only while they hold something (`modal.js` `offerPanes`); a part the case leaves out is an empty
  * one, as a view just made has.
  */
 function openView(ui, modal) {
-  for (const part of ['_content', '_optionsContent', '_statsContent', '_annotationsContent']) {
+  for (const part of ['_status', '_plotContainer', '_content', '_optionsContent', '_statsContent', '_annotationsContent']) {
     modal[part] ??= document.createElement('div');
   }
   const panel = ui._plotPanel;
@@ -436,7 +281,12 @@ function analysisResult(owner) {
     options: { owner },
     title: owner,
     // What a gene signature result carries beside its plot data.
-    raw: { sets: [], unscored: [], method: 'mean' },
+    raw: { sets: [], unscored: [], shared: [], method: 'mean' },
+    // What a differential expression result is: here a comparison that found nothing.
+    full: {
+      results: [],
+      summary: { question: 'groups', compared: null, within: null, number: null, groupAName: 'A', groupBName: 'B', groupASize: 3, groupBSize: 4, method: 'wilcox', genesTested: 5, lowN: [], minCells: 10, donors: null, replicates: null },
+    },
   };
 }
 
@@ -593,7 +443,6 @@ test('Genes modal close waits for its running child candidate to settle', { conc
         dataLayer: {},
         multiVariableAnalysis: {},
       });
-      ui._setupHoverContext = () => {};
       ui._resultContainer = attachRoot(document, 'analysis-result');
       ui._container = ui._resultContainer;
       ui._lastResult = analysisResult('modal-running');
@@ -603,6 +452,7 @@ test('Genes modal close waits for its running child candidate to settle', { conc
       modal._cleanupFns = [];
       // Never opened through `openModal`, so no app dialog.
       modal._appDialog = null;
+      modal._title = document.createElement('h2');
       modal._plotContainer = document.createElement('div');
       modal.appendChild(modal._plotContainer);
       document.body.appendChild(modal);
@@ -678,6 +528,11 @@ test('form plot-option bursts keep one modal render running and coalesce the pen
       openView(ui, modal);
       ui._renderModalStats = () => {};
       ui._renderModalAnnotations = () => {};
+      const answering = [];
+      ui._marksOf = (result, plotType) => candidate => {
+        answering.push(`${candidate.parentNode.id}:${plotType}:${result === ui._lastResult}`);
+        return null;
+      };
 
       const first = ui._handlePlotOptionChange('mode', 'first');
       await waitFor(
@@ -710,95 +565,14 @@ test('form plot-option bursts keep one modal render running and coalesce the pen
         preview.querySelector('.analysis-preview-plot')?.dataset.owner,
         'third',
       );
+      assert.deepEqual(
+        answering.slice(-2),
+        ['option-modal:__transaction-probe__:true', 'option-preview:__transaction-probe__:true'],
+        'a press on a mark is still heard in both views once an option has drawn them again',
+      );
       await ui._plotPanel.invalidate('preview');
       await ui._plotPanel._retireExpanded(modal);
       modalPlot.remove();
-    });
-  });
-});
-
-test('Detailed exports lease the exact committed modal child across replacement', { concurrency: false }, async () => {
-  await withFakeDOM(async ({ document, Plotly }) => {
-    const replacementGate = deferred();
-    const replacementStarted = deferred();
-    const exportGate = deferred();
-    const exportStarted = deferred();
-    let renderCount = 0;
-    let exportTarget = null;
-    // A plot type with nothing to tune: its view offers no options column.
-    const plotDef = {
-      optionSchema: {},
-      defaultOptions: {},
-      async render(_data, _options, candidate) {
-        renderCount += 1;
-        candidate.dataset.owner = `render-${renderCount}`;
-        if (renderCount === 2) {
-          replacementStarted.resolve();
-          await replacementGate.promise;
-        }
-      },
-    };
-    Plotly.toImage = async target => {
-      exportTarget = target;
-      exportStarted.resolve();
-      await exportGate.promise;
-      return 'iVBORw0KGgo=';
-    };
-
-    await withPlotDefinition(plotDef, async () => {
-      const ui = new DetailedAnalysisUI({
-        comparisonModule: {},
-        dataLayer: {},
-      });
-      ui._notifications = {
-        error() {},
-        success() {},
-      };
-      const modalPlot = attachRoot(document, 'analysis-modal-plot');
-      openView(ui, { _plotContainer: modalPlot });
-      ui._currentPageData = [{ pageId: 'page-A', pageName: 'A', values: [1, 2, 3], variableInfo: { name: 'score', kind: 'continuous' } }];
-      ui._currentConfig = {
-        dataSource: {
-          type: 'continuous_obs',
-          variable: 'score',
-        },
-        pages: ['page-A'],
-        plotType: '__transaction-probe__',
-        plotOptions: {},
-      };
-      ui._committedView = Object.freeze({
-        config: structuredClone(ui._currentConfig),
-        pageData: ui._currentPageData,
-        layoutEngine: {},
-      });
-      const requestId = ui._startAnalysisRequest();
-      await ui._updateModal(requestId);
-      const committedChild = modalPlot.children[0];
-
-      const exporting = ui._plotPanel.exportPNG();
-      await exportStarted.promise;
-      const replacement = ui._updateModal(requestId);
-      for (let turn = 0; turn < 12; turn++) await Promise.resolve();
-      const replacementStartedBeforeExportSettled =
-        renderCount > 1;
-      const committedStayedConnectedDuringExport =
-        committedChild.isConnected;
-
-      exportGate.resolve();
-      await exporting;
-      await replacementStarted.promise;
-      replacementGate.resolve();
-      await replacement;
-
-      assert.equal(
-        exportTarget,
-        committedChild,
-        'Plotly export must receive the committed child, not its mutable host',
-      );
-      assert.equal(replacementStartedBeforeExportSettled, false);
-      assert.equal(committedStayedConnectedDuringExport, true);
-      assert.deepEqual(noticesShown.at(-1), ['success', 'Plot exported as PNG', 'download']);
-      ui._finishAnalysisRequest(requestId);
     });
   });
 });
@@ -808,7 +582,7 @@ test('Detailed invalid and failed reruns retire preview and modal scientific sta
     const createOwner = () => {
       const ui = new DetailedAnalysisUI({
         comparisonModule: {},
-        dataLayer: {},
+        dataLayer: { getAvailableVariables: () => [], getPages: () => [] },
       });
       // Its row is open: a rerun starts only where the analysis can draw.
       ui.isShown = () => true;
@@ -845,7 +619,7 @@ test('Detailed invalid and failed reruns retire preview and modal scientific sta
           return Promise.resolve();
         },
       };
-      ui._notifications = { error() {} };
+      ui._notifications = noticeCards();
       return { annotations, invalidations, stats, ui };
     };
 
@@ -856,7 +630,7 @@ test('Detailed invalid and failed reruns retire preview and modal scientific sta
       plotOptions: {},
       plotType: '',
     };
-    invalid.ui._selectedPages = [];
+    invalid.ui._chosenPages = [];
     await invalid.ui._runAnalysisIfValid();
 
     assert.deepEqual(invalid.invalidations, { modal: 1, preview: 1 });
@@ -886,7 +660,7 @@ test('Detailed invalid and failed reruns retire preview and modal scientific sta
     assert.equal(failed.annotations.innerHTML, '');
     // Why it failed is the run's job's to say, once.
     assert.equal(failed.ui._shownJob.state, 'failed');
-    assert.equal(failed.ui._shownJob.message, 'replacement failed');
+    assert.equal(failed.ui._shownJob.message, 'Replacement failed');
   });
 });
 
@@ -896,7 +670,7 @@ test('Detailed stale failure is a cancel once a newer request starts', { concurr
     const started = deferred();
     const ui = new DetailedAnalysisUI({
       comparisonModule: {},
-      dataLayer: {},
+      dataLayer: { getAvailableVariables: () => [], getPages: () => [] },
     });
     // Its row is open: a run starts only where the analysis can draw.
     ui.isShown = () => true;
@@ -907,11 +681,11 @@ test('Detailed stale failure is a cancel once a newer request starts', { concurr
     ui._actionsContainer = attachRoot(document, 'analysis-actions');
     ui._modal = null;
     let notifications = 0;
-    ui._notifications = {
+    ui._notifications = noticeCards({
       error() {
         notifications += 1;
       },
-    };
+    });
     ui._canRunAnalysis = () => true;
     ui._runAnalysis = () => {
       started.resolve();
@@ -949,16 +723,16 @@ for (const [label, UIClass] of [
       const started = deferred();
       const ui = new UIClass({
         comparisonModule: {},
-        dataLayer: {},
+        dataLayer: { state: everyCellShown(), getPages: () => [] },
         multiVariableAnalysis: {},
       });
       ui._resultContainer = attachRoot(document, 'analysis-result');
       let notifications = 0;
-      ui._notifications = {
+      ui._notifications = noticeCards({
         error() {
           notifications += 1;
         },
-      };
+      });
       ui._requireOptions = () => ({});
       ui._getRunBlocker = () => null;
       ui._runAnalysisImpl = () => {
@@ -966,7 +740,7 @@ for (const [label, UIClass] of [
         return gate.promise;
       };
 
-      const staleRun = ui._runForm();
+      const staleRun = runForm(ui);
       await started.promise;
       const staleJob = ui._shownJob;
       const currentRequest = ui._startAnalysisRequest();

@@ -12,6 +12,8 @@
  *   the same keys. A second builder (with its own look and no touch size)
  *   fails here.
  * - A menu button in the markup states whether its menu is open.
+ * - An item of a long list is found by every word typed, in any order, in its
+ *   label, what is beside it and what it is of (`menuItemMatches`).
  */
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
@@ -19,7 +21,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { menuKeyDown } from '../assets/js/app/ui/components/menu.js';
+import { menuItemMatches, menuKeyDown } from '../assets/js/app/ui/components/menu.js';
 import { parsePage } from './helpers/parsed-page.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -62,9 +64,26 @@ test('Tab closes the menu, returns focus to the opener and leaves the key to the
   assert.equal(menuKeyDown(tab, list, refocus => closes.push(refocus)), true);
   assert.deepEqual(closes, [true], 'focus goes back to the opener first');
   assert.equal(tab.prevented, false, 'the browser moves on from the opener');
-  const other = keyEvent('a', list[0]);
-  assert.equal(menuKeyDown(other, list, () => assert.fail('a letter closes nothing')), false);
-  assert.equal(other.prevented, false);
+});
+
+test('a letter goes to the next item that begins with it, letters typed together to the item that begins with them', () => {
+  const words = ['Hallmark', 'GO biological process', 'GO cellular component', 'Graph', 'Open a file…'];
+  let active = 0;
+  const list = words.map((textContent, index) => ({ textContent, focus() { active = index; } }));
+  let now = 1000;
+  const type = (key, wait = 5000) => {
+    now += wait;
+    const event = { ...keyEvent(key, list[active]), timeStamp: now };
+    const answered = menuKeyDown(event, list, () => assert.fail('a letter closes nothing'));
+    return [words[active], answered, event.prevented];
+  };
+  assert.deepEqual(type('g'), [words[1], true, true]);
+  assert.deepEqual(type('g', 100), [words[2], true, true], 'the same letter again: the next one');
+  assert.deepEqual(type('g', 100), [words[3], true, true]);
+  assert.deepEqual(type('g', 100), [words[1], true, true], 'round the end');
+  assert.deepEqual([type('g')[0], type('r', 100)[0]], [words[2], words[3]], 'letters typed together are one word');
+  assert.deepEqual(type('z'), [words[3], true, true], 'no such item: stays');
+  assert.deepEqual(type(' '), [words[3], false, false], 'Space chooses, as the button does');
 });
 
 async function sources(dir) {
@@ -76,6 +95,12 @@ async function sources(dir) {
   }
   return out;
 }
+
+test('an item is found by every word typed, in any order and case', () => {
+  const words = 'Healthy_COVID19_PBMC 51 types peripheral blood mononuclear cell types Human';
+  for (const typedText of ['pbmc', 'BLOOD human', 'covid healthy', '51']) assert.equal(menuItemMatches(typedText, words), true, typedText);
+  for (const typedText of ['pbmc mouse', 'lung']) assert.equal(menuItemMatches(typedText, words), false, typedText);
+});
 
 test('a menu is built only by the shared menu module', async () => {
   const builders = [];

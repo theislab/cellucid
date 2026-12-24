@@ -23,7 +23,7 @@ import ts from 'typescript';
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
 /** The folders and files whose comments are held to the rule, from the repository root. */
-const SCANNED = ['assets/js', 'assets/css', 'tests', 'scripts', 'relay', 'service-worker.js', 'types', '.github', 'docs'];
+const SCANNED = ['assets/js', 'assets/css', 'tests', 'scripts', 'relay', 'annotation-worker', 'service-worker.js', 'types', '.github', 'docs'];
 
 /** The pages the site ships: the root pages and the pages under `assets/`. A page of a test harness is not shipped. */
 const SHIPPED_PAGES = () => [
@@ -57,7 +57,7 @@ const RULES = [
   ['live pass', /\blive[- ](?:pass )?\d+\b/i],
   ['lens label', /\blens-[a-z0-9]+|\b(?:security|wording|a11y|accessibility|privacy|backend|coverage) lens\b/i],
   ['CI run', /\bactions\/runs\/\d+|\brun #?\d{8,}\b|\b4[0-4]\d{9}\b/],
-  ['private path', /\bcellucid-private\b/],
+  ['private path', /\bcellucid-private\b|\.cellucid-maintenance\b/],
   ['plan pointer', /\bHistory v2 ?§/],
   ['plan pointer', /\bbuild plan\b/i],
   ['plan pointer', /\b[A-Z]{1,2} §\s?\d/],
@@ -317,6 +317,7 @@ test('each rule fails on a planted id, in a comment, a JSDoc, a test title, a te
     ['CI run', '// run 12345678901 failed'],
     ['CI run', '// https://github.com/x/y/actions/runs/998877'],
     ['private path', '// in cellucid-private/plans'],
+    ['private path', '// measured in .cellucid-maintenance/runs'],
     ['plan pointer', '// History v2 §3.8'],
     ['plan pointer', '// the bars of the build plan'],
     ['plan pointer', '// as G §10 says'],

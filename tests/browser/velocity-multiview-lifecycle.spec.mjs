@@ -255,7 +255,7 @@ test(
       record => record.vertexArrayId,
     )).size).toBe(2);
 
-    const legend = page.locator('#legend');
+    const legend = page.locator('#display-options-container');
     await legend.getByRole('button', {
       name: 'Hide all',
       exact: true,

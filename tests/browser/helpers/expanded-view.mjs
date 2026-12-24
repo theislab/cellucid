@@ -17,6 +17,14 @@ export const emptyAreas = modal => modal.evaluate(view => {
   const shown = element => element !== null && element.getClientRects().length > 0;
   const options = view.querySelector('.analysis-modal-options');
   const optionsContent = view.querySelector('.analysis-options-content');
+  for (const button of view.querySelectorAll('.analysis-options-export-toolbar .btn')) {
+    const past = button.getBoundingClientRect().right - options.getBoundingClientRect().right;
+    if (shown(button) && past > 0) out.push(`the ${button.textContent} button is cut, ${Math.round(past)} px past the pane's end`);
+    const words = document.createRange();
+    words.selectNodeContents(button);
+    const wide = words.getBoundingClientRect().width;
+    if (shown(button) && wide > button.clientWidth) out.push(`the ${button.textContent} button's words are cut: ${Math.round(wide)} px in ${button.clientWidth}`);
+  }
   if (shown(options) && !(shown(optionsContent) && optionsContent.childElementCount > 0)) {
     // Nothing to choose: the pane is no taller than its Export row, and the plot takes the view's width.
     const title = view.querySelector('.analysis-options-title').getBoundingClientRect().height;

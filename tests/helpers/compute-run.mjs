@@ -7,13 +7,14 @@
  */
 import { defineAction } from '../../assets/js/app/actions/catalog.js';
 import { optionParamSchema } from '../../assets/js/app/actions/definitions/analysis.js';
-import { defineMethod, keysAt } from '../../assets/js/app/compute/methods/define-method.js';
+import { keysAt } from '../../assets/js/app/compute/methods/define-method.js';
 import { methodOf } from '../../assets/js/app/compute/methods/index.js';
 import { MATRIX_OPTION } from '../../assets/js/app/compute/methods/shared.js';
 import { createResolver } from '../../assets/js/app/compute/resolve.js';
 import { createComputeRun } from '../../assets/js/app/compute/run.js';
 import { MATRIX_TOTALS } from '../../assets/js/numerics/programs/matrix-totals.js';
 import { computeInline } from './compute-inline.mjs';
+import { defineExample } from './define-example.mjs';
 
 export const LATENT_KEY = 'X_latent';
 
@@ -117,7 +118,7 @@ export const TOTALS_SPEC = Object.freeze({
 });
 
 /** `TOTALS_SPEC` as a method. */
-export const TOTALS_METHOD = defineMethod(TOTALS_SPEC);
+export const TOTALS_METHOD = defineExample(TOTALS_SPEC);
 
 /**
  * The action of a method the app's Compute does not install (its catalog

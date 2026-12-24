@@ -15,7 +15,9 @@
  *   `reads`) is handed only what it says it reads of the block, cut as a
  *   member on handed-over buffers is delivered it (`share.js`), and fails
  *   the run if it changes any of it: a unit that reads more gives other
- *   bytes than a gang whose members hold more of the block. A unit of a
+ *   bytes than a gang whose members hold more of the block. What it says it
+ *   reads, and what it weighs, follow from the block of the call alone, or
+ *   the run fails: a member is delivered its share before any call. A unit of a
  *   call that overwrites its block (`overwrites`) is handed the block in
  *   its slot, and may change the entries it declares of the parts it
  *   overwrites, and nothing else of it. Of a pair (`../program.js`
@@ -25,8 +27,8 @@
  *   and of the other only the parts its own units write); and a unit that
  *   writes both of a pair, or another of them than its call's first unit
  *   to write one, fails the run. Of a buffer held by rows (`../program.js`
- *   `heldOf`), each unit is handed the entries of its own rows alone (of an
- *   input, by its row pointers; of an output, the hull of what it declares
+ *   `heldOf`), each unit is handed the entries of its own rows alone (by
+ *   its row pointers; of an output it writes, the hull of what it declares
  *   it writes), indexed from the first (`UnitContext.from`), and a unit of a
  *   phase that says no rows none: a unit that reads another's gives other
  *   bytes than a gang whose members hold their own rows' entries only.
@@ -66,14 +68,15 @@
 import { ContractError } from '../../utils/errors.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import {
-  FoldTile, UnitRead, buffersOf, bytesOfBuffers, callWidthsOf, checkedStreams, exchangesOf, foldTileOf, heldBlockOf, isOutputStream, isResident, outputStreamsOf,
-  mergeParts, outputCutsOf, outputLengths, pairWrittenBy, requireCounters, requireSent, rowsHead, shapeOf, startPlan, streamHeadOf, streamPlansOf, tilesOf, unitReadOf, unitRowsOf, unitStep, unitsOf, workOf,
+  FoldTile, UnitRead, buffersOf, bytesOfBuffers, callWidthsOf, callsKernels, checkedStreams, exchangesOf, foldTileOf, heldBlockOf, isOutputStream, isResident, keepOf, outputStreamsOf,
+  mergeParts, outputCutsOf, outputLengths, pairWrittenBy, requireCounters, requireSent, rowLengthsOf, rowsHead, runsOnFirst, shapeOf, startPlan, streamFormOf, streamHeadOf, streamPlansOf, tilesOf, unitReadOf, unitRowsOf, unitStep, unitsOf, workOf,
 } from '../program.js';
 import { entriesOf } from './held.js';
+import { keepIn } from './keep.js';
 import { wideMemoryAvailable } from '../../utils/large-arrays.js';
-import { checkStreamBlock } from './handoff.js';
+import { checkStreamBlock, outputPiece, quietNaNs } from './handoff.js';
 import { RangeList, WrittenRanges, joinedRanges, layoutOf, makeArena, slotViewsOf, tileBytes, unitWrites, unitWritesInto, viewsOf } from './layout.js';
-import { ScratchHeld, scratchSlotsOf } from './scratch.js';
+import { ScratchHeld, kernelScratchHere, partsViewed, scratchSlotsOf } from './scratch.js';
 import { shareBlock } from './share.js';
 
 /**
@@ -85,22 +88,23 @@ import { shareBlock } from './share.js';
 export const STREAM_SLOTS = 2;
 
 /**
- * The kernels a WebAssembly program's units call, for an arena: the binary
- * instantiated on the arena's memory (the 64-bit build on a 64-bit memory),
- * or what a twin's factory makes of the arena's buffer.
+ * The kernels a program's units call, for the memory they point into (the
+ * arena, or a memory of the worker's own: `scratch.js` `kernelScratchHere`):
+ * the binary instantiated on it (the 64-bit build on a 64-bit memory), or
+ * what a twin's factory makes of its buffer.
  *
  * @param {Readonly<import('../program.js').Program>} program
  * @param {WebAssembly.Module|((buffer: ArrayBuffer|SharedArrayBuffer) => Record<string, Function>)|null|undefined} kernels
- * @param {import('./layout.js').Arena} arena
+ * @param {{buffer: ArrayBuffer|SharedArrayBuffer, memory: WebAssembly.Memory|null}|null} on
  * @returns {Record<string, Function>|null}
  */
-function kernelsOn(program, kernels, arena) {
-  if (!program.wasm) return null;
-  if (typeof kernels === 'function') return kernels(arena.buffer);
+function kernelsOn(program, kernels, on) {
+  if (on === null || !callsKernels(program)) return null;
+  if (typeof kernels === 'function') return kernels(on.buffer);
   if (kernels instanceof WebAssembly.Module) {
-    return /** @type {Record<string, Function>} */ (new WebAssembly.Instance(kernels, { env: { memory: arena.memory } }).exports);
+    return /** @type {Record<string, Function>} */ (new WebAssembly.Instance(kernels, { env: { memory: on.memory } }).exports);
   }
-  throw new TypeError(`Program '${program.id}' calls the WebAssembly kernels: it runs with their module, or in a test with their twin.`);
+  throw new ContractError('program-needs-wasm', `Program '${program.id}' calls the WebAssembly kernels: it runs with their module, or in a test with their twin.`);
 }
 
 /**
@@ -116,12 +120,12 @@ function placeInputs(program, specs, v, inputs) {
     if (spec.role !== 'input') continue;
     const given = inputs[spec.name];
     if (!(given instanceof spec.Type) || given.length !== spec.length) {
-      throw new TypeError(`Program '${program.id}': input '${spec.name}' must be a ${spec.Type.name} of ${formatCountOf(spec.length, 'element')}.`);
+      throw new ContractError('program-input-type', `Program '${program.id}': input '${spec.name}' must be a ${spec.Type.name} of ${formatCountOf(spec.length, 'element')}.`);
     }
     v[spec.name].set(given);
   }
   for (const name of Object.keys(inputs)) {
-    if (specs[name]?.role !== 'input') throw new TypeError(`Program '${program.id}': '${name}' is not one of its inputs.`);
+    if (specs[name]?.role !== 'input') throw new ContractError('program-input-unknown', `Program '${program.id}': '${name}' is not one of its inputs.`);
   }
 }
 
@@ -149,12 +153,12 @@ export function splitInputs(program, inputs, params = null) {
   for (const [name, given] of Object.entries(inputs)) {
     if (!Object.hasOwn(program.streams, name)) arrays[name] = given;
     else if (isOutputStream(program, name)) {
-      if (given?.stream === true) throw new TypeError(`Program '${program.id}': stream '${name}' is an output stream, and is given as its cut (outputCutOf), or not at all, not as blocks.`);
+      if (given?.stream === true) throw new ContractError('program-output-stream-blocks', `Program '${program.id}': stream '${name}' is an output stream, and is given as its cut (outputCutOf), or not at all, not as blocks.`);
       cuts[name] = given;
-    } else if (given?.stream !== true || typeof given.block !== 'function') throw new TypeError(`Program '${program.id}': stream '${name}' is given as a block source.`);
+    } else if (given?.stream !== true || typeof given.block !== 'function') throw new ContractError('program-stream-source', `Program '${program.id}': stream '${name}' is given as a block source.`);
     else {
       sources[name] = given;
-      cuts[name] = { integers: given.integers, plan: given.plan };
+      cuts[name] = { integers: given.integers, plan: given.plan, keep: given.keep };
     }
   }
   // An output stream not given is cut as the program's own rows say, the default block a block.
@@ -232,7 +236,7 @@ class OutputStreams {
       list.clear();
       const bytes = elements * part.Type.BYTES_PER_ELEMENT;
       if (covered.length !== (bytes > 0 ? 1 : 0) || (bytes > 0 && (covered[0][0] !== from || covered[0][1] !== from + bytes))) {
-        throw new Error(`Program '${this.id}': block ${block} of stream '${name}' holds ${formatCountOf(elements, 'element')} of rows, and its units declared ${covered.map(([start, end]) => `[${(start - from) / part.Type.BYTES_PER_ELEMENT}, ${(end - from) / part.Type.BYTES_PER_ELEMENT})`).join(', ') || 'none'} of them: the units that write a block write every element of its rows.`);
+        throw Object.assign(new Error(`Program '${this.id}': block ${block} of stream '${name}' holds ${formatCountOf(elements, 'element')} of rows, and its units declared ${covered.map(([start, end]) => `[${(start - from) / part.Type.BYTES_PER_ELEMENT}, ${(end - from) / part.Type.BYTES_PER_ELEMENT})`).join(', ') || 'none'} of them: the units that write a block write every element of its rows.`), { code: 'program-block-rows-undeclared' });
       }
     }
     if (!held) this.rows[name].set(this.slotViews[name][slot].v[part.name].subarray(0, elements), first * integers.row);
@@ -449,7 +453,7 @@ class WriteGuard {
     claimed.sort((left, right) => left[0] - right[0]);
     for (let i = 1; i < claimed.length; i++) {
       if (claimed[i][0] < claimed[i - 1][1]) {
-        throw new Error(`Program '${this.program.id}', phase '${call.name}': units ${claimed[i - 1][2]} and ${claimed[i][2]} both declare ${byteOwner(this.specs, this.layout, claimed[i][0])}.`);
+        throw Object.assign(new Error(`Program '${this.program.id}', phase '${call.name}': units ${claimed[i - 1][2]} and ${claimed[i][2]} both declare ${byteOwner(this.specs, this.layout, claimed[i][0])}.`), { code: 'program-units-overlap' });
       }
     }
   }
@@ -469,7 +473,7 @@ class WriteGuard {
     claimed.sort((left, right) => left[0] - right[0]);
     for (let i = 1; i < claimed.length; i++) {
       if (claimed[i][0] < claimed[i - 1][1]) {
-        throw new Error(`Program '${this.program.id}', phase '${call.name}': tiles ${claimed[i - 1][2]} and ${claimed[i][2]} both hold ${byteOwner(this.specs, this.layout, claimed[i][0])}.`);
+        throw Object.assign(new Error(`Program '${this.program.id}', phase '${call.name}': tiles ${claimed[i - 1][2]} and ${claimed[i][2]} both hold ${byteOwner(this.specs, this.layout, claimed[i][0])}.`), { code: 'program-tiles-overlap' });
       }
     }
   }
@@ -496,7 +500,7 @@ class WriteGuard {
       for (const [from, to] of [...allowed, [last, last]]) {
         const changed = at < Math.min(from, last) ? this.firstChange(at, Math.min(from, last)) : -1;
         if (changed >= 0) {
-          throw new Error(`Program '${this.program.id}', phase '${call.name}', unit ${u}${t >= 0 ? ` over tile ${t}` : ''} wrote ${byteOwner(this.specs, this.layout, changed)}, which ${t >= 0 ? 'is outside its tile' : 'its writes do not declare'}.`);
+          throw Object.assign(new Error(`Program '${this.program.id}', phase '${call.name}', unit ${u}${t >= 0 ? ` over tile ${t}` : ''} wrote ${byteOwner(this.specs, this.layout, changed)}, which ${t >= 0 ? 'is outside its tile' : 'its writes do not declare'}.`), { code: 'program-unit-wrote-outside' });
         }
         at = Math.max(at, to);
       }
@@ -546,12 +550,13 @@ function requireOnePair(program, specs, call, S, P, paired) {
  * @param {string} stream
  * @param {Record<string, any>} slot - The slot's parts, the block in them
  * @param {UnitRead|null} read - What the unit reads (`unitReadOf`), or null: nothing
+ * @param {number} row - Elements of a row of a block of whole rows (`rowLengthsOf`), else 0
  * @returns {{seen: Record<string, any>, unchanged: () => boolean}}
  */
-function readOnly(specs, stream, slot, read) {
+function readOnly(specs, stream, slot, read, row) {
   const rects = read === null ? new Int32Array(0) : Int32Array.of(read.axis, read.from, read.to);
-  const seen = shareBlock(specs, stream, slot, rects);
-  const kept = shareBlock(specs, stream, slot, rects);
+  const seen = shareBlock(specs, stream, slot, rects, row);
+  const kept = shareBlock(specs, stream, slot, rects, row);
   const bytes = view => new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
   return { seen, unchanged: () => Object.keys(seen).every(part => bytes(seen[part]).every((byte, i) => byte === bytes(kept[part])[i])) };
 }
@@ -573,11 +578,44 @@ function namedScratchOnly(program, call, scratchNames, views) {
   return new Proxy(views, {
     get(target, key, receiver) {
       if (typeof key === 'string' && scratchNames.has(key) && !call.phase.scratch.includes(key)) {
-        throw new Error(`Program '${program.id}', phase '${call.name}' uses scratch '${key}', which its scratch does not name.`);
+        throw Object.assign(new Error(`Program '${program.id}', phase '${call.name}' uses scratch '${key}', which its scratch does not name.`), { code: 'program-scratch-unnamed' });
       }
       return Reflect.get(target, key, receiver);
     },
   });
+}
+
+/**
+ * What the units of a guarded call read of its block, and what each weighs,
+ * are what the call's block alone says: from the first the gang on
+ * handed-over buffers works out which entries each member is delivered, and
+ * from the second which units it runs, both before any call is made and so
+ * of the block alone (`share.js` `streamSharesOf`). A phase whose calls name
+ * more than the block (a batch of it, a part of the cells) gives its units
+ * reads that hold for every such call. Asked here of every call, so a
+ * program that breaks this fails in one thread.
+ *
+ * @param {Readonly<import('../program.js').Program>} program
+ * @param {{name: string, a: readonly number[], phase: import('../program.js').Phase}} call
+ * @param {Readonly<Record<string, number>>} S
+ * @param {import('../program.js').StreamPlans} P
+ * @param {number} blocks - Blocks of one traversal of its stream
+ */
+function requireReadsOfBlock(program, { name, a, phase }, S, P, blocks) {
+  if (phase.reads === undefined || (a.length === 1 && a[0] < blocks)) return;
+  const alone = Object.freeze([a[0] % blocks]);
+  const read = new UnitRead();
+  /** A unit's read and weight in a call of arguments `asked`, as text. */
+  const saidOf = (asked, u) => {
+    const reads = unitReadOf(program, name, S, asked, u, P, read) ? `${read.axis === 0 ? 'majors' : 'minors'} [${read.from}, ${read.to})` : 'nothing';
+    return phase.weight === undefined ? reads : `${reads}, weighing ${phase.weight(S, asked, u, P)}`;
+  };
+  for (let u = 0; u < unitsOf(program, name, S); u++) {
+    const [said, planned] = [saidOf(a, u), saidOf(alone, u)];
+    if (said !== planned) {
+      throw new ContractError('program-read-beyond-block', `Program '${program.id}', phase '${name}', call [${a.join(', ')}], unit ${u}: it reads ${said}, and by the block alone ${planned}. What a unit reads, and its weight, follow from the block alone.`);
+    }
+  }
 }
 
 /**
@@ -586,8 +624,10 @@ function namedScratchOnly(program, call, scratchNames, views) {
  * a price counts a part a call of each phase it states, and what an exchange
  * moves on handed-over buffers, from that statement (`workOf`,
  * `exchangesOf`), so a call or an exchange beyond it would be time no price
- * counts. An exchange it does not state at all is one too; a phase it does
- * not state at all is held by the programs' contract
+ * counts. An exchange it does not state at all is one too, and so is a
+ * phase that reads a stream, whose blocks a member of a gang on handed-over
+ * buffers then holds nothing of (`share.js` `streamReadersOf`); any other
+ * phase it does not state at all is held by the programs' contract
  * (`tests/helpers/compare-program.mjs`), as work every program states.
  *
  * @param {Readonly<import('../program.js').Program>} program
@@ -600,19 +640,20 @@ function requireStatedCalls(program, S, params, made) {
   const exchanges = new Map(exchangesOf(program, S, params).map(({ exchange, buffer, count }) => [`${exchange}:${buffer}`, count]));
   for (const [name, times] of made) {
     const phase = Object.hasOwn(program.phases, name);
-    if (phase && !calls.has(name)) continue;
+    if (phase && !calls.has(name) && ((program.phases[name].stream ?? null) === null || unitsOf(program, name, S) === 0)) continue;
     const most = (phase ? calls.get(name) : exchanges.get(name)) ?? 0;
     const what = phase ? `calls the phase '${name}'` : `makes the exchange '${name}'`;
-    if (times > most) throw new RangeError(`Program '${program.id}': its plan ${what} ${formatCountOf(times, 'time')}, more than the ${most} its work states.`);
+    if (times > most) throw Object.assign(new RangeError(`Program '${program.id}': its plan ${what} ${formatCountOf(times, 'time')}, more than the ${most} its work states.`), { code: 'program-plan-repeats' });
   }
 }
 
 /**
  * What unit `u` of `call` is handed of the buffers held by rows `byRows`,
- * guarded: of an input the entries of the unit's rows (`Phase.rows`, by
- * its row pointers), of an output the hull of what the unit declares it
- * writes of it, each a view of the buffer from its first entry (`from`);
- * none to a unit of a phase that says no rows.
+ * guarded: of an output it writes the hull of what it declares it writes
+ * of it, of any other the entries of its rows (`Phase.rows`) by the
+ * buffer's row pointers, which an output's earlier call made; each a view
+ * of the buffer from its first entry (`from`); none to a unit of a phase
+ * that says no rows.
  *
  * @param {Readonly<import('../program.js').Program>} program
  * @param {Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>} specs
@@ -645,8 +686,7 @@ function unitRowsHeld(program, specs, byRows, v, call, S, u, P) {
   const rows = call.phase.rows === undefined ? null : unitRowsOf(program, call.name, S, u);
   for (const spec of byRows) {
     let [first, end] = [0, 0];
-    if (rows !== null && spec.role === 'input') [first, end] = entriesOf(v[/** @type {{entries: string}} */ (spec.held).entries], rows[0], rows[1]);
-    if (rows !== null && spec.role === 'output') [first, end] = hulls.get(spec.name) ?? [0, 0];
+    if (rows !== null) [first, end] = hulls.get(spec.name) ?? entriesOf(v[/** @type {{entries: string}} */ (spec.held).entries], rows[0], rows[1]);
     views[spec.name] = v[spec.name].subarray(first, Math.max(first, end));
     from[spec.name] = first;
   }
@@ -667,11 +707,11 @@ function unitRowsHeld(program, specs, byRows, v, call, S, u, P) {
  * @param {boolean} [run.wide] - Lay the run out in a 64-bit memory (`kernels`: the kernels' 64-bit module)
  * @param {number} [run.slots] - Blocks of each stream the arena holds at once (as many as a traversal has, or more:
  *   the stream is resident, `isResident`; an output stream is then held)
- * @returns {{outputs: Record<string, any>, summary: Record<string, number>}} Each output at the length the run made,
+ * @returns {{outputs: Record<string, any>, summary: Record<string, number>}} Each output at the length the run made, every NaN the quiet NaN,
  *   and each output stream's rows, by its name
  */
 export function runInline(program, { params, inputs, kernels, order = 'forward', guard = false, wide = false, slots = STREAM_SLOTS }) {
-  if (order !== 'forward' && order !== 'reverse') throw new TypeError(`Units run 'forward' or 'reverse', not '${String(order)}'.`);
+  if (order !== 'forward' && order !== 'reverse') throw new ContractError('program-unit-order', `Units run 'forward' or 'reverse', not '${String(order)}'.`);
   const { arrays, sources, streams } = splitInputs(program, inputs, params);
   const streamSlots = Object.fromEntries(Object.keys(streams).map(name => [name, slots]));
   const S = shapeOf(program, params, inputLengthsOf(arrays), streams, streamSlots);
@@ -679,10 +719,11 @@ export function runInline(program, { params, inputs, kernels, order = 'forward',
   const bytes = bytesOfBuffers(specs);
   const outputHeld = Object.fromEntries(Object.keys(streams).filter(name => isOutputStream(program, name)).map(name => [name, isResident(streams[name], slots)]));
   const layout = layoutOf(specs, scratchSlotsOf(program, S, specs, 1), streamSlots, true, outputHeld);
-  if (wide && !wideMemoryAvailable()) throw new Error('This engine makes no 64-bit WebAssembly memory.');
+  if (wide && !wideMemoryAvailable()) throw Object.assign(new Error('This engine makes no 64-bit WebAssembly memory.'), { code: 'wasm-memory-64-missing' });
   const arena = makeArena(layout.bytes, { shared: false, memory: wide || (program.wasm && typeof kernels !== 'function'), wide });
   const { v, at, from, scratch: scratchInArena } = viewsOf(specs, layout, arena, 0);
-  const scratch = new ScratchHeld(program, specs, scratchInArena.v, scratchInArena.at);
+  const own = kernelScratchHere(specs, typeof kernels === 'function');
+  const scratch = new ScratchHeld(program, specs, scratchInArena.v, scratchInArena.at, own);
   const plain = { v, at };
   const scratchNames = new Set(Object.values(specs).filter(spec => spec.role === 'scratch').map(spec => spec.name));
   /** A call's views with its phase's scratch, made only where a unit of it runs. */
@@ -714,9 +755,20 @@ export function runInline(program, { params, inputs, kernels, order = 'forward',
     });
   const read = new UnitRead();
   const tile = new FoldTile();
+  const row = rowLengthsOf(specs, streams);
+  for (const rows of Object.keys(row)) from[rows] = 0;
   /** @type {import('../program.js').UnitContext} */
-  const c = { S, params, a: [], v, x: kernelsOn(program, kernels, arena), at, from, part: calls.part.subarray(0, 0), streams: P, member: 0, step: 0 };
+  const c = { S, params, a: [], v, x: kernelsOn(program, kernels, program.tileKernels ? own : arena), at, from, row, parts: partsViewed(specs, v, from), part: calls.part.subarray(0, 0), streams: P, member: 0, step: 0, keep: null };
   const watch = guard ? new WriteGuard(program, specs, layout, new Uint8Array(arena.buffer)) : null;
+  const keeping = keepOf(specs);
+  /** Guarded, whether the call under way owns what the run keeps, whose room its units may take. */
+  let mayKeep = false;
+  // Guarded, the room a unit takes is what it may write of it, as if it had declared it.
+  c.keep = keepIn(specs, v, null, !guard || keeping === null ? null : (first, count) => {
+    if (!mayKeep) throw new ContractError('keep-not-owning', `Program '${program.id}': a unit of a phase that does not own '${keeping.name}' takes room of it.`);
+    const size = keeping.Type.BYTES_PER_ELEMENT;
+    /** @type {RangeList} */ (written.owned).add(layout.at[keeping.name] + first * size, layout.at[keeping.name] + (first + count) * size);
+  });
   /** Guarded, the buffers held by rows: each unit is handed its own rows' entries of them alone (module overview). */
   const byRows = guard ? Object.values(specs).filter(spec => spec.held !== null) : [];
   /** By resident stream: the blocks of its first traversal in their slots. @type {Record<string, Set<number>>} */
@@ -734,6 +786,12 @@ export function runInline(program, { params, inputs, kernels, order = 'forward',
       step = steps.next(new Float64Array(0));
       continue;
     }
+    // A gang tells whoever fills the stream; here each block is placed as it is named.
+    if (call.kept !== undefined) {
+      step = steps.next(new Float64Array(0));
+      continue;
+    }
+    if (keeping !== null) mayKeep = call.phase.owns.includes(keeping.name);
     /** The slot of its stream the call reads, or -1. */
     let slot = -1;
     if (call.stream !== undefined) {
@@ -764,6 +822,7 @@ export function runInline(program, { params, inputs, kernels, order = 'forward',
     }
     const units = unitsOf(program, call.name, S);
     const width = call.phase.partial;
+    if (guard && call.stream !== undefined && program.streams[call.stream].byShare) requireReadsOfBlock(program, call, S, P, streams[call.stream].integers.blocks);
     const { part, parts, merged: answer } = calls.of(call.name);
     c.a = call.a;
     c.part = part;
@@ -774,15 +833,19 @@ export function runInline(program, { params, inputs, kernels, order = 'forward',
     const block = guard && call.stream !== undefined && program.streams[call.stream].byShare && call.phase.overwrites.length === 0 ? c.v : null;
     /** Unit `u` (of a fold, over tile `t`) run with what it reads of the block, guarded, as a member holds it. */
     const runChecked = (u, t) => {
-      const cut = block === null ? null : readOnly(specs, /** @type {string} */ (call.stream), block, unitReadOf(program, call.name, S, call.a, u, P, read) ? read : null);
+      const rows = block === null ? null : streamFormOf(specs, /** @type {string} */ (call.stream)).rows;
+      const cut = block === null ? null : readOnly(specs, /** @type {string} */ (call.stream), block, unitReadOf(program, call.name, S, call.a, u, P, read) ? read : null, rows === null ? 0 : row[rows]);
       if (cut !== null) c.v = namedScratchOnly(program, call, scratchNames, { ...block, ...cut.seen });
+      // Of a block of whole rows, each row from the first element the unit reads on.
+      c.from = rows === null ? from : { ...from, [rows]: read.told === 0 ? 0 : read.from };
+      c.row = rows === null ? row : { ...row, [rows]: read.told === 0 ? 0 : read.to - read.from };
       if (byRows.length > 0) {
         const own = unitRowsHeld(program, specs, byRows, v, call, S, u, P);
         c.v = { ...c.v, ...own.v };
-        c.from = { ...from, ...own.from };
+        c.from = { ...c.from, ...own.from };
       }
       runUnit(program, call, c, u, t);
-      if (cut !== null && !cut.unchanged()) throw new Error(`Program '${program.id}', phase '${call.name}', unit ${u} wrote a part of stream '${call.stream}', which no unit writes.`);
+      if (cut !== null && !cut.unchanged()) throw Object.assign(new Error(`Program '${program.id}', phase '${call.name}', unit ${u} wrote a part of stream '${call.stream}', which no unit writes.`), { code: 'program-stream-unwritten' });
     };
     /** What the call's units declare that crosses to other workers (`../program.js` `sendsOf`). */
     let sent = 0;
@@ -815,21 +878,22 @@ export function runInline(program, { params, inputs, kernels, order = 'forward',
       }
       for (let i = 0; i < units; i++) {
         const u = order === 'forward' ? i : units - 1 - i;
+        written.clear();
         runChecked(u);
         requireCounters(program, call, c.part);
         parts.set(c.part, u * width);
         // Every unit's declared writes are checked, as a worker checks them (`member.js`): a range past a buffer or
         // turned around fails here too. Guarded, what it wrote is held to them as well. What crosses is its state
-        // ranges (a consumed input's among them), and its outputs' unless they are scattered.
-        written.clear();
+        // ranges (a consumed input's among them), and its outputs' unless the call runs on the first worker, which holds
+        // the outputs.
         stateFlushed = 0;
         outputFlushed = 0;
-        const scattered = unitWritesInto(program, specs, layout, call, S, u, P, slot, written);
+        unitWritesInto(program, specs, layout, call, S, u, P, slot, written);
         watch?.checkUnit(call, u, written);
         if (guard && call.stream !== undefined && writes.has(call.stream)) writes.declare(call.stream, slot, written);
         const state = /** @type {RangeList} */ (written.state);
         const output = /** @type {RangeList} */ (written.output);
-        sent += stateFlushed + state.covered() + (scattered ? 0 : outputFlushed + output.covered());
+        sent += stateFlushed + state.covered() + (runsOnFirst(call.phase) ? 0 : outputFlushed + output.covered());
       }
     }
     requireSent(program, call.name, S, bytes, sent);
@@ -850,10 +914,11 @@ export function runInline(program, { params, inputs, kernels, order = 'forward',
   written.release();
   if (guard) requireStatedCalls(program, S, params, made);
   writes.finish();
+  // Every NaN of an output the quiet NaN, as the gang's first member hands it out (`handoff.js`).
   const outputs = {};
   for (const [name, length] of Object.entries(outputLengths(program, specs, step.done.lengths))) {
-    outputs[name] = v[name].slice(0, length);
+    outputs[name] = outputPiece(v[name], 0, length);
   }
-  Object.assign(outputs, writes.rows);
+  for (const [name, rows] of Object.entries(writes.rows)) outputs[name] = quietNaNs(rows);
   return { outputs, summary: step.done.summary };
 }

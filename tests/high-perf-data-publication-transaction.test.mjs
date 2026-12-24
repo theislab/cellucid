@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { HighPerfRenderer } from '../assets/js/rendering/high-perf-renderer.js';
+import { DEFAULT_CELL_PRIORITY, OPEN_ORDER_PRIORITY } from '../assets/js/data/cell-priority.js';
 import { SegmentedVertexArray } from '../assets/js/rendering/high-perf/point-store-segments.js';
 import { bufferOf, pointStoreOver, vaoOf } from './helpers/point-stores.mjs';
 
@@ -167,11 +168,14 @@ function createDataRenderer() {
     forceLODLevel: -1,
     vao: oldVertexArray,
     buffers,
+    // The size the live store was made at, as the renderer records it.
+    _positionGpuByteLength: positions.byteLength,
     _alphaTexture: old.texture,
     _alphaTexWidth: 2,
     _alphaTexHeight: 1,
     _useAlphaTexture: true,
     _currentAlphas: new Float32Array([1, 1]),
+    _cellPriority: DEFAULT_CELL_PRIORITY,
     _liveOrder: liveOrder,
     _liveColorOrder: liveOrder,
     spatialIndices: new Map(),
@@ -323,10 +327,7 @@ test('failed loadData candidate rollback retains cleanup failures without touchi
         dimensionLevel: 2,
       },
     ),
-    error => (
-      error instanceof AggregateError &&
-      /publication failed.*rollback/i.test(error.message)
-    ),
+    { code: 'renderer-publication-rollback' },
   );
 
   assert.equal(renderer.vao, previous.vao);
@@ -376,10 +377,7 @@ test('dispose drains current and pending data attempt-all, retaining only failur
 
   assert.throws(
     () => renderer.dispose(),
-    error => (
-      error instanceof AggregateError &&
-      /pending resource failure/i.test(error.message)
-    ),
+    { code: 'renderer-disposal-pending' },
   );
   assert.equal(renderer._pendingDataRetirements.size, 1);
   assert.equal(gl._state.buffers.has(old.buffer), true);
@@ -424,9 +422,11 @@ test('a live representation switch keeps per-cell owners and retains the geometr
   const { gl, old, positions, colors, renderer } = createSwitchRenderer();
   const alphas = renderer._currentAlphas;
   const flat = new Float32Array([-2, 0, 2, 0]);
+  renderer.setCellPriority(OPEN_ORDER_PRIORITY);
 
   renderer.updatePositions(flat, 2);
 
+  assert.equal(renderer.getCellPriority(), OPEN_ORDER_PRIORITY, 'the cells are drawn in their own order on every map');
   assert.equal(renderer._positions, flat);
   assert.equal(renderer.currentDimensionLevel, 2);
   assert.equal(renderer._colors, colors);

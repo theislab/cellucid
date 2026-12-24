@@ -13,7 +13,8 @@
  *   notification that says something, whenever it is published;
  * - a failed test names every console and page error once with how often, and what each open page showed (each
  *   notification's words now, where it is and what it said before, and the opening over the viewer), as annotations
- *   and on the test's output; a page that cannot be read any more is said so, and a closed one is passed over.
+ *   and on the test's output; a page that cannot be read any more is said so, and a closed one is passed over;
+ * - a test whose pages said that the WebAssembly kernels' warm-up failed fails, and only that test.
  *
  * The page's side runs here as a browser runs it (`tests/helpers/stand-in-page.mjs`): the init script and each read
  * are serialized by their text into a document of their own, with a stand-in DOM that delivers mutation records as
@@ -24,7 +25,9 @@ import test from 'node:test';
 import v8 from 'node:v8';
 import vm from 'node:vm';
 
-import { nameWhatPagesSaid, notificationsMark, notificationsShown, watchWhatPagesSay, whenNotified } from './browser/helpers/what-pages-said.mjs';
+import {
+  WARM_UP_FAILED, expectNoFailedWarmUp, forgetFailedWarmUps, nameWhatPagesSaid, notificationsMark, notificationsShown, watchWhatPagesSay, whenNotified,
+} from './browser/helpers/what-pages-said.mjs';
 import { standInContext, standInPage } from './helpers/stand-in-page.mjs';
 
 // A full collection on demand, to show what the record lets go is gone.
@@ -297,6 +300,19 @@ test('a failed test names every console and page error once with how often, and 
   ];
   assert.deepEqual(testInfo.annotations, expected.map(description => ({ type: 'said', description })));
   assert.deepEqual(logged, expected.map(line => `[said] a test -> ${line}`));
+});
+
+test('a test whose pages said the kernels\' warm-up failed fails with what they said, and the next one does not', async () => {
+  const context = standInContext();
+  await watchWhatPagesSay(context);
+  const message = (type, text) => ({ type: () => type, text: () => text });
+  context.emit('console', message('error', 'The dataset could not be read.'));
+  expectNoFailedWarmUp();
+  const said = `[Compute] 32-bit: ${WARM_UP_FAILED}: RuntimeError: access to a null reference`;
+  context.emit('console', message('error', said));
+  assert.throws(expectNoFailedWarmUp, { code: 'kernels-warm-up-failed', message: `The run went on, but its page said: ${said}` });
+  forgetFailedWarmUps();
+  expectNoFailedWarmUp();
 });
 
 test('a context never watched names only what its open pages show', async () => {

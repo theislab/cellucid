@@ -1,22 +1,4 @@
 {
-  "examples": [
-    {
-      "field": {
-        "key": "x",
-        "source": "obs"
-      },
-      "groups": [
-        {
-          "categories": [
-            "T cells"
-          ],
-          "label": "T cells"
-        }
-      ],
-      "name": "x",
-      "rest": null
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

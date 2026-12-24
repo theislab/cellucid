@@ -28,6 +28,8 @@ class StandInElement {
     this.height = height;
     this.parentElement = parent;
     this.attributes = new Map();
+    this.dataset = {};
+    this.tagName = 'DIV';
     this.children = [];
     this.style = { properties: {}, setProperty(name, value) { this.properties[name] = value; } };
     this.className = '';
@@ -53,12 +55,10 @@ class StandInElement {
     for (let at = node; at !== null && at !== undefined; at = at.parentElement) if (at === this) return true;
     return false;
   }
-  closest(selector) {
-    for (let at = this; at !== null; at = at.parentElement) {
-      if (selector === '[data-full-text]' && at.attributes.has('data-full-text')) return at;
-    }
-    return null;
-  }
+  /** No control, no dialog, no list: a row's name. */
+  closest() { return null; }
+  matches() { return false; }
+  showPopover() {}
   appendChild(child) { child.parentElement = this; this.children.push(child); }
   append(...nodes) { for (const node of nodes) this.appendChild(node); }
   insertBefore(node, before) { node.parentElement = this; this.children.splice(this.children.indexOf(before), 0, node); }
@@ -153,8 +153,11 @@ for (const engine of Object.keys(ENGINE_OFFSETS)) test(`${engine}: the sidebar t
   const scroller = doc.scroller;
   const row = new StandInElement(doc, { contentTop: 500, height: 20, parent: scroller });
   row.textContent = 'Proliferating double-negative thymocytes';
-  row.setAttribute('data-full-text', '');
   row.scrollWidth = 300;
+  view.getComputedStyle = () => ({ overflowX: 'hidden', textOverflow: 'ellipsis' });
+  view.setTimeout = run => { run(); return 0; };
+  view.clearTimeout = () => {};
+  doc.elementFromPoint = () => row;
   doc.activeElement = row;
   const place = keepSidebarInPlace(scroller);
   const reveal = initFullTextReveal({ root: doc });
@@ -163,7 +166,7 @@ for (const engine of Object.keys(ENGINE_OFFSETS)) test(`${engine}: the sidebar t
   const start = viewTop();
 
   // The row's full text, opened by a click.
-  page.docListeners.get('click')({ target: row });
+  page.docListeners.get('click')({ target: row, detail: 1, clientX: 0, clientY: 0 });
   const popover = () => doc.body.children.find(child => child.className === 'full-text-popover' && child.parentElement === doc.body);
   assert.notEqual(popover(), undefined, 'the full text is shown');
   const popoverTop = () => Number.parseFloat(popover().style.top);
@@ -244,6 +247,44 @@ test('firefox: an anchor that did not move scrolls nothing from a fractional off
   page.changed();
   assert.equal(at(), start);
   assert.equal(scroller.scrollTop - offset, 93, 'scrolled by exactly what moved');
+  place.destroy();
+});
+
+for (const [where, pointFinds, stuck = 0] of [
+  ['under a dialog that covers the sidebar', () => null],
+  ['with the gap between two sections at the top of the view', page => page.sections],
+  ['with the end of the one above it behind the field that sticks to the top', () => null, 28],
+]) test(`${where} the first section in view stays where it is while the one above it changes height`, () => {
+  const page = standInPage('chromium');
+  const { doc } = page;
+  const scroller = doc.scroller;
+  if (stuck > 0) {
+    const field = new StandInElement(doc, { height: stuck, parent: scroller });
+    field.getBoundingClientRect = () => ({ top: SIDEBAR_TOP, bottom: SIDEBAR_TOP + stuck, left: 0, right: 300, width: 300, height: stuck });
+    doc.defaultView.getComputedStyle = element => ({ position: element === field ? 'sticky' : 'static', overflowY: 'visible' });
+    scroller.children.push(field);
+    scroller.scrollTop = 200 - stuck;
+  }
+  const offset = scroller.scrollTop;
+  // Session above the view, Coloring & filtering at its top (the offset is 200, or less by what sticks there), its header inside it.
+  const sections = new StandInElement(doc, { contentTop: 0, height: 600, parent: scroller });
+  const session = new StandInElement(doc, { contentTop: 0, height: 200, parent: sections });
+  const coloring = new StandInElement(doc, { contentTop: 200, height: 400, parent: sections });
+  const header = new StandInElement(doc, { contentTop: 200, height: 30, parent: coloring });
+  coloring.children.push(header);
+  sections.children.push(session, coloring);
+  scroller.children.push(sections);
+  // A point at the view's top finds the dialog, no element of the sidebar, or what holds the sections.
+  doc.elementFromPoint = () => pointFinds({ sections });
+  const place = keepSidebarInPlace(scroller);
+  const start = header.getBoundingClientRect().top;
+  // Session loses 32 px above the view: the section and its header move up, and are taken back.
+  session.height -= 32;
+  coloring.contentTop -= 32;
+  header.contentTop -= 32;
+  page.changed();
+  assert.equal(header.getBoundingClientRect().top, start, 'the header stays at the top of the view');
+  assert.equal(scroller.scrollTop, offset - 32);
   place.destroy();
 });
 

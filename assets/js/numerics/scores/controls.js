@@ -18,8 +18,8 @@
  * sequential by design (one unit draws every bin, in order), so the control
  * set of a recipe is the same on any gang.
  *
- * `controlsInto` works by var position in arrays its caller holds and makes
- * nothing (a program's unit calls it, `../programs/gene-score.js`).
+ * `drawControlsInto` works by var position in arrays its caller holds and
+ * makes nothing (a program's unit calls it, `../programs/gene-score.js`).
  *
  * @module numerics/scores/controls
  */
@@ -82,28 +82,25 @@ export function expressionBinsInto(means, genes, binCount, binOf, sorted) {
 }
 
 /**
- * The control genes of one set, by var position, marked in `isControl`
- * (1 a control, else 0) and listed ascending in `controls`. It works in the
+ * The control genes of one set drawn by one seed from the genes' bins
+ * (`expressionBinsInto`), by var position, marked in `isControl` (1 a
+ * control, else 0) and listed ascending in `controls`. It works in the
  * scratch it is handed and makes nothing (its arguments are positional, so
  * a call makes no record either).
  *
- * @param {ArrayLike<number>} means - Every gene's mean, `genes` of them
+ * @param {ArrayLike<number>} binOf - Every gene's bin, `genes` of them (−1: none)
  * @param {number} genes
  * @param {ArrayLike<number>} setGenes - The set's var positions, distinct
  * @param {number} setSize - How many of `setGenes` are the set
  * @param {number} controlSize
- * @param {number} bins
- * @param {number} seed
+ * @param {number} seed - Its low 32 bits seed the stream
  * @param {Uint8Array} isControl - At least `genes` long, zero; receives 1 at each control
  * @param {Int32Array} controls - At least `genes` long; receives the controls ascending
- * @param {Int32Array} binOf - Scratch, `genes` long
- * @param {Float64Array} sorted - Scratch, `genes` long
  * @param {Int32Array} members - Scratch, `genes` long
  * @param {Int32Array} setBins - Scratch, `setSize` long
  * @returns {number} How many controls `controls` holds
  */
-export function controlsInto(means, genes, setGenes, setSize, controlSize, bins, seed, isControl, controls, binOf, sorted, members, setBins) {
-  expressionBinsInto(means, genes, bins, binOf, sorted);
+export function drawControlsInto(binOf, genes, setGenes, setSize, controlSize, seed, isControl, controls, members, setBins) {
   // The bins the set's genes fall in, ascending, each drawn from once.
   let binCount = 0;
   for (let k = 0; k < setSize; k++) {

@@ -125,6 +125,17 @@ export function zarrV2Dtype(of) {
 }
 
 /**
+ * The Zarr v2 dtype of a store's numbers kept as the bytes they are stored
+ * as: `zarrV2Dtype` in their own byte order.
+ *
+ * @param {{kind: 'int'|'uint'|'float', bytes: number, littleEndian: boolean|null}} stored
+ * @returns {string}
+ */
+export function zarrV2NumberType(stored) {
+  return String(zarrV2Dtype(stored)).replace('<', () => (stored.littleEndian === false ? '>' : '<'));
+}
+
+/**
  * The structured dtype of a compound (a NumPy record array, as scanpy's
  * `rank_genes_groups` stores its names): each field its own dtype, packed in
  * order, an array member with its shape; a text field fixed-width Unicode

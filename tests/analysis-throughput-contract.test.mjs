@@ -169,17 +169,17 @@ test('the page-data cache is bounded by the bytes of the values it holds', async
 });
 
 test('LRUCache byte budget accounting', () => {
-  assert.throws(() => new LRUCache({ maxBytes: 10 }), /sizeOf/);
-  assert.throws(() => new LRUCache({}), /maxBytes/, 'a cache without a byte budget would be unbounded');
-  assert.throws(() => new LRUCache({ maxBytes: 0, sizeOf: () => 0 }), /maxBytes/);
+  assert.throws(() => new LRUCache({ maxBytes: 10 }), { code: 'record-keys', missingKeys: ['sizeOf'] });
+  assert.throws(() => new LRUCache({}), { code: 'record-keys', missingKeys: ['maxBytes', 'sizeOf'] }, 'a cache without a byte budget would be unbounded');
+  assert.throws(() => new LRUCache({ maxBytes: 0, sizeOf: () => 0 }), { code: 'lru-max-bytes' });
   for (const made of ['maxSize', 'maxAge']) {
     assert.throws(
       () => new LRUCache({ maxBytes: 10, sizeOf: () => 0, [made]: 5 }),
-      /maxSize|maxAge|option/,
+      { code: 'record-keys', unexpectedKeys: [made] },
       `${made} is not an option: the byte budget is the one bound`
     );
   }
-  assert.throws(() => new LRUCache({ maxBytes: -1, sizeOf: () => 0 }), /maxBytes/);
+  assert.throws(() => new LRUCache({ maxBytes: -1, sizeOf: () => 0 }), { code: 'lru-max-bytes' });
   const cache = new LRUCache({
     maxBytes: 100,
     sizeOf: value => value.length,
@@ -202,7 +202,7 @@ test('LRUCache byte budget accounting', () => {
   assert.equal(cache.getStats().bytes, 0);
   assert.throws(
     () => new LRUCache({ maxBytes: 5, sizeOf: () => NaN }).set('k', 1),
-    /sizeOf/
+    { code: 'lru-size-of' }
   );
 });
 
@@ -236,7 +236,8 @@ test('the page-data cache keeps any number of small results while its bytes fit 
  * that replaced it.
  */
 async function legacyDensity(values, bandwidthMult) {
-  const { getFiniteMinMax, isFiniteNumber, std } = await import(
+  const { isFiniteNumber } = await import('../assets/js/app/utils/number-utils.js');
+  const { getFiniteMinMax, std } = await import(
     '../assets/js/app/analysis/shared/number-utils.js'
   );
   const { DistinctValueIndex, MAX_TABULATED_DISTINCT_VALUES } = await import(
@@ -330,7 +331,7 @@ test('density curves are bit-identical to the double computation and computed on
   }
 });
 
-test('a density, a histogram, a scatter\'s density, a category count, a box and a violin computed in slices are the whole run, to the bit; a cancelled run stops at a pause', async () => {
+test('a density, a histogram, a scatter\'s density, a category count, a box, a violin and order statistics computed in slices are the whole run, to the bit; a cancelled run stops at a pause', async () => {
   const { densitySteps, densityCurveOrPlan } = await import('../assets/js/app/analysis/plots/density-curve.js');
   const { histogramSampleSteps, histogramSamples } = await import('../assets/js/app/analysis/plots/plotly-histogram-bins.js');
   const { plotlyBoxCalc, plotlyBoxCalcSteps } = await import('../assets/js/app/analysis/plots/plotly-box-statistics.js');
@@ -380,7 +381,7 @@ test('a density, a histogram, a scatter\'s density, a category count, a box and 
   assert.ok(hasCategoryCounts(labels) && categoryCounts(labels) === counted, 'the count is kept');
   const along = tabulated.map(v => v * 0.4 + random());
   for (const logX of [false, true]) {
-    const options = { logX, logY: false, sampleSize: 500, gridMinPairs: 1001, fit: { slope: 0.4, intercept: 2 } };
+    const options = { logX, logY: false, sampleSize: 500, fit: { slope: 0.4, intercept: 2 } };
     pauses = 0;
     const slicedDensity = await finishStepsInSlices(scatterDensitySteps(tabulated, along, options), { yieldIfSliceSpent: pauseEveryStep });
     assert.ok(pauses > 2, 'the scatter density pauses');
@@ -400,6 +401,15 @@ test('a density, a histogram, a scatter\'s density, a category count, a box and 
     const density = await finishStepsInSlices(plotlyViolinDensitySteps(kernel, grid, 0, grid.count), { yieldIfSliceSpent: pauseEveryStep });
     assert.deepEqual(density, finishSteps(plotlyViolinDensitySteps(kernel, grid, 0, grid.count)));
     assert.ok(pauses > grid.count, 'the violin pauses at every grid point');
+  }
+
+  // Order statistics of a long column: of values all distinct (sorted), as float32 and as 64-bit numbers, and of a few hundred (a tabulation).
+  const { selectSorted, selectSortedSteps } = await import('../assets/js/app/analysis/operations/math-utils.js');
+  for (const values of [Float32Array.from({ length: 80_000 }, () => Math.fround(random() * 8 - 4)), Float64Array.from({ length: 80_000 }, () => random() * 8 - 4), Float32Array.from({ length: 80_000 }, (_, i) => tabulated[i % tabulated.length])]) {
+    const positions = [0, 20_000, 39_999, 40_000, 79_999];
+    pauses = 0;
+    assert.deepEqual(await finishStepsInSlices(selectSortedSteps(values, positions), { yieldIfSliceSpent: pauseEveryStep }), selectSorted(values, positions));
+    assert.ok(pauses >= 5, 'the order statistics pause within the column');
   }
 
   const controller = new AbortController();
@@ -452,6 +462,29 @@ test('a page share runs each page\'s steps in one slice series, skips a page a r
   assert.equal(started.includes(4), false, 'a share cancelled before its first slice starts nothing');
 });
 
+test('tasks in lanes: so many at once, the first run\'s before a later one\'s, and one that fails leaves the others theirs', async () => {
+  const { createTaskLanes } = await import('../assets/js/app/analysis/shared/concurrency-utils.js');
+  const inLane = createTaskLanes(2);
+  const [started, ends] = [[], new Map()];
+  const ask = (rank, name) => inLane(rank, () => { started.push(name); return new Promise((resolve, reject) => ends.set(name, { resolve, reject })); });
+  const settled = async () => { for (let turn = 0; turn < 8; turn++) await null; };
+  const answers = [ask(1, 'b1'), ask(1, 'b2'), ask(1, 'b3'), ask(2, 'c1'), ask(0, 'a1'), ask(0, 'a2')];
+  const failed = assert.rejects(answers[1], /no room/);
+  assert.deepEqual(started, ['b1', 'b2']);
+  ends.get('b2').reject(new Error('no room'));
+  await settled();
+  assert.deepEqual(started, ['b1', 'b2', 'a1']);
+  for (const name of ['a1', 'b1', 'a2', 'b3', 'c1']) {
+    ends.get(name).resolve(name);
+    await settled();
+  }
+  await failed;
+  assert.deepEqual(started, ['b1', 'b2', 'a1', 'a2', 'b3', 'c1']);
+  assert.deepEqual(await Promise.all(answers.toSpliced(1, 1)), ['b1', 'b3', 'c1', 'a1', 'a2']);
+  await assert.rejects(inLane(0, () => { throw new Error('at its start'); }), /at its start/);
+  assert.throws(() => createTaskLanes(0), TypeError);
+});
+
 test('kernel density slices computed apart join into the one-thread curve', async () => {
   const { executeOperation } = await import('../assets/js/app/analysis/operations/operation-handlers.js');
   const { OperationType } = await import('../assets/js/app/analysis/operations/operations.js');
@@ -473,14 +506,29 @@ test('kernel density slices computed apart join into the one-thread curve', asyn
     () => executeOperation(OperationType.COMPUTE_KERNEL_DENSITY, {
       support: [1], weights, xs, bandwidth: 1, count: 1,
     }),
-    /Float64Array/
+    { code: 'density-support' }
   );
   assert.throws(
     () => executeOperation(OperationType.COMPUTE_KERNEL_DENSITY, {
       support, weights, xs, bandwidth: 0, count: 1,
     }),
-    /bandwidth/
+    { code: 'density-bandwidth' }
   );
+});
+
+test('a grid is cut among any number of workers into ranges that hold a point each and cover it once', async () => {
+  const { evenRanges } = await import('../assets/js/app/analysis/shared/concurrency-utils.js');
+  for (const count of [1, 2, 13, 100, 113, 200, 512]) {
+    for (let workers = 1; workers <= 254; workers++) {
+      const ranges = evenRanges(count, workers);
+      const sizes = ranges.map(([from, to]) => to - from);
+      const what = `${count} points on ${workers} workers`;
+      assert.equal(ranges.length, Math.min(count, workers), what);
+      assert.deepEqual([ranges[0][0], ranges.at(-1)[1]], [0, count], what);
+      assert.ok(ranges.every(([from], index) => index === 0 || from === ranges[index - 1][1]), `${what}: each starts where the one before ends`);
+      assert.ok(Math.min(...sizes) >= 1 && Math.max(...sizes) - Math.min(...sizes) <= 1, `${what}: ${sizes}`);
+    }
+  }
 });
 
 test('order statistics are selected, not sorted, and stay the sorted values', async () => {

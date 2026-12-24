@@ -6,14 +6,16 @@
  * controls. `app/ui/core/ga-init.js` already denies advertising use of user
  * data and reduces every hit's page location to origin and path; this checks
  * that what the property adds stays within the privacy model. Enhanced
- * measurement (page changes, scrolls, outbound clicks, site search, video,
- * file downloads, form interactions) is on by design and is not
- * checked.
+ * measurement (page changes, scrolls, outbound clicks, video, file downloads,
+ * form interactions) is on by design and is not checked, but for its site
+ * search.
  *
  * Fails (exit 1, naming each setting) when the container has
  *
  * - automatic user-provided data collection (the `__ogt_1p_data_v2` tag with
  *   automatic detection of e-mail addresses, phone numbers or addresses);
+ * - site search (a `site_search` tag), which would send the words a person
+ *   searches the documentation for;
  * - a query-parameter redaction list that misses a parameter naming what the
  *   page opens (`DATA_PARAMETERS`).
  *
@@ -40,6 +42,7 @@ for (const [tag] of source.matchAll(/"function":"__ogt_1p_data_v2"[^}]*\}/g)) {
     problems.push('user-provided data collection: automatic detection is on');
   }
 }
+if (/"function":"__[a-z0-9_]*site_search"/.test(source)) problems.push('enhanced measurement: site search is on');
 const redacted = /"vtp_redactQueryParams":"([^"]*)"/.exec(source)?.[1] ?? '';
 const listed = new Set(redacted.split(',').map(name => name.trim().toLowerCase()).filter(Boolean));
 for (const name of DATA_PARAMETERS) {

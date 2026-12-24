@@ -9,7 +9,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { DataLayer, excludeMissingCategoricalValues } from '../assets/js/app/analysis/data/data-layer.js';
+import { DataLayer } from '../assets/js/app/analysis/data/data-layer.js';
+import { excludeMissingCategoricalValues } from '../assets/js/app/analysis/data/page-values.js';
 import { categoryCounts, pageValueAt } from '../assets/js/app/analysis/shared/category-counts.js';
 import {
   adoptFiniteNumbers,
@@ -23,7 +24,7 @@ import { OperationType } from '../assets/js/app/analysis/operations/operations.j
 import { runStatisticalTests } from '../assets/js/app/analysis/stats/statistical-tests.js';
 import { plotlyBoxCalc } from '../assets/js/app/analysis/plots/plotly-box-statistics.js';
 import { plotlyViolinDensitySteps, plotlyViolinSteps } from '../assets/js/app/analysis/plots/plotly-violin-density.js';
-import { finishSteps } from '../assets/js/app/analysis/shared/concurrency-utils.js';
+import { createSlicedYield, evenRanges, finishSteps } from '../assets/js/app/analysis/shared/concurrency-utils.js';
 import { histogramSamples } from '../assets/js/app/analysis/plots/plotly-histogram-bins.js';
 import { scatterDensity } from '../assets/js/app/analysis/plots/plotly-density-bins.js';
 import { densityCurveOrPlan } from '../assets/js/app/analysis/plots/density-curve.js';
@@ -94,7 +95,7 @@ test('adopted finite values are exactly what finiteNumbers computes', () => {
   const allFinite = Float32Array.from({ length: 100 }, (_, i) => i);
   adoptFiniteNumbers(allFinite, 100, null);
   assert.equal(finiteNumbers(allFinite), allFinite);
-  assert.throws(() => adoptFiniteNumbers(values.slice(), 3, new Float32Array(2)), /finite count/);
+  assert.throws(() => adoptFiniteNumbers(values.slice(), 3, new Float32Array(2)), { code: 'finite-values-count' });
 });
 
 test('worker operations return what the calling thread computes', () => {
@@ -122,8 +123,8 @@ test('worker operations return what the calling thread computes', () => {
   const { kernel, grid } = violin.plan;
   const whole = finishSteps(plotlyViolinDensitySteps(here.kernel, here.grid, 0, here.grid.count));
   const joined = new Float64Array(grid.count);
-  for (let from = 0; from < grid.count; from += 17) {
-    const { v } = executeOperation(OperationType.COMPUTE_VIOLIN_DENSITY, { kernel, grid, from, to: from + 17 });
+  for (const [from, to] of evenRanges(grid.count, 14)) {
+    const { v } = executeOperation(OperationType.COMPUTE_VIOLIN_DENSITY, { kernel, grid, from, to });
     joined.set(v, from);
   }
   assert.ok(whole.v.every((density, k) => Object.is(density, joined[k])));
@@ -134,13 +135,13 @@ test('worker operations return what the calling thread computes', () => {
   }
   // A scatter page's density, sample and band sums, on linear and log axes.
   for (const logX of [false, true]) {
-    const options = { logX, logY: false, sampleSize: 500, gridMinPairs: 1001, fit: { slope: 0.5, intercept: 1 } };
+    const options = { logX, logY: false, sampleSize: 500, fit: { slope: 0.5, intercept: 1 } };
     assert.deepEqual(
       executeOperation(OperationType.COMPUTE_SCATTER_DENSITY, { x: a.subarray(0, 25_000), y: b, ...options }),
       scatterDensity(a.subarray(0, 25_000), b, options)
     );
   }
-  assert.throws(() => executeOperation(OperationType.COMPUTE_SCATTER_DENSITY, { x: [1, 2], y: b, logX: false, logY: false, sampleSize: 500, gridMinPairs: 1, fit: null }), TypeError);
+  assert.throws(() => executeOperation(OperationType.COMPUTE_SCATTER_DENSITY, { x: [1, 2], y: b, logX: false, logY: false, sampleSize: 500, fit: null }), TypeError);
   const { finite, ...samples } = executeOperation(OperationType.COMPUTE_HISTOGRAM_SAMPLES, { pages: [a, b], nbins: 30 });
   assert.deepEqual(samples, histogramSamples([a, b], 30));
   assert.equal(finite.length, 2);
@@ -168,7 +169,7 @@ test('signature statistics of a large page are the same numbers when the median 
   const n = 600_000;
   const scores = Float32Array.from({ length: n }, () => (random() < 0.02 ? NaN : Math.fround(random() * 3)));
   const mva = new MultiVariableAnalysis({});
-  const stats = await mva._computeBasicStats(scores);
+  const stats = await mva._computeBasicStats(scores, null, createSlicedYield());
   const finite = Float32Array.from(Array.from(scores).filter(Number.isFinite));
   const sorted = Float64Array.from(finite).sort();
   const mid = Math.floor(finite.length / 2);

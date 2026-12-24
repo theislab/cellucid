@@ -4,6 +4,7 @@ import test from 'node:test';
 import { FieldSummaryMethods } from '../assets/js/app/state/managers/field/summary.js';
 import { DataStateFilterMethods } from '../assets/js/app/state/managers/filter-manager.js';
 import { viewContextCoreMethods } from '../assets/js/app/state/managers/view-context-core.js';
+import { countedInSlices } from './helpers/filter-cell-counts.mjs';
 
 function countOwner(fields, transparency) {
   const owner = {
@@ -21,7 +22,11 @@ function countOwner(fields, transparency) {
       return 1;
     },
   };
-  for (const key of ['computeCategoryCountsForField', 'getFilterCellCounts']) {
+  // The count the visibility pass keeps beside the transparency it wrote.
+  owner.getFilteredCount = function getFilteredCount() {
+    return { shown: this.categoryTransparency.reduce((sum, shown) => sum + shown, 0), total: this.pointCount };
+  };
+  for (const key of ['computeCategoryCountsForField', 'getFilterCellCounts', 'countFilterCells']) {
     owner[key] = FieldSummaryMethods.prototype[key];
   }
   return owner;
@@ -54,7 +59,7 @@ test('a category filter row keeps its available count after a view switch clone'
   assert.deepEqual(owner.getFilterCellCounts(CATEGORY_ROW), { available: 5, visible: 3 });
 });
 
-test('a non-active category filter row counts against the current filters', () => {
+test('a non-active category filter row counts against the current filters', async () => {
   const cellType = {
     kind: 'category',
     key: 'cell_type',
@@ -79,6 +84,7 @@ test('a non-active category filter row counts against the current filters', () =
   score._continuousFilter = { min: 0.5, max: 1 };
   owner.categoryTransparency = Uint8Array.from([0, 1, 0, 0]);
 
+  await countedInSlices(owner);
   assert.deepEqual(owner.getFilterCellCounts(CATEGORY_ROW), { available: 2, visible: 1 });
 });
 
@@ -110,9 +116,11 @@ function geneFilteredContext() {
 
 test('a view lists the same restrictions whether or not it is focused', () => {
   const context = geneFilteredContext();
-  const expected = ['CD3E: 1 – 2'];
+  const expected = ['CD3E: from 1'];
 
+  const asStored = { valuesShownOf: () => null, geneSampleOfField: () => null };
   const unfocused = {
+    ...asStored,
     activeViewId: 'live',
     viewContexts: new Map([['snap', context]]),
   };
@@ -125,6 +133,7 @@ test('a view lists the same restrictions whether or not it is focused', () => {
     ...context,
     activeViewId: 'snap',
     viewContexts: new Map(),
+    ...asStored,
     getActiveFiltersStructured: DataStateFilterMethods.prototype.getActiveFiltersStructured,
   };
   assert.deepEqual(

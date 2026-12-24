@@ -23,12 +23,12 @@ import { v2Pipeline, v3Pipeline } from './codecs/pipeline.js';
 
 function shapeOf(value, what, label, positive) {
   if (!Array.isArray(value) || !value.every(extent => Number.isSafeInteger(extent) && extent >= (positive ? 1 : 0))) {
-    throw new ZarrFormatError(`${what}: ${label} must list ${positive ? 'positive' : 'non-negative'} whole numbers.`);
+    throw new ZarrFormatError('zarr-dimension-list', `${what}: ${label} must list ${positive ? 'positive' : 'non-negative'} whole numbers.`);
   }
   let product = 1;
   for (const extent of value) {
     product *= extent;
-    if (!Number.isSafeInteger(product)) throw new ZarrFormatError(`${what}: ${label} holds more elements than can be addressed.`);
+    if (!Number.isSafeInteger(product)) throw new ZarrFormatError('zarr-element-count', `${what}: ${label} holds more elements than can be addressed.`);
   }
   return Object.freeze(value.slice());
 }
@@ -44,18 +44,18 @@ function keyPrefix(path) {
  * @param {string} what - For messages
  */
 export function parseV2Array(json, path, what) {
-  if (json === null || typeof json !== 'object' || Array.isArray(json)) throw new ZarrFormatError(`${what}: .zarray is not a JSON object.`);
-  if (json.zarr_format !== 2) throw new ZarrFormatError(`${what}: .zarray must declare "zarr_format": 2.`);
+  if (json === null || typeof json !== 'object' || Array.isArray(json)) throw new ZarrFormatError('zarr-zarray-object', `${what}: .zarray is not a JSON object.`);
+  if (json.zarr_format !== 2) throw new ZarrFormatError('zarr-zarray-format', `${what}: .zarray must declare "zarr_format": 2.`);
   for (const field of ['shape', 'chunks', 'dtype', 'fill_value']) {
-    if (!Object.hasOwn(json, field)) throw new ZarrFormatError(`${what}: .zarray has no '${field}'.`);
+    if (!Object.hasOwn(json, field)) throw new ZarrFormatError('zarr-zarray-field-missing', `${what}: .zarray has no '${field}'.`);
   }
   const shape = shapeOf(json.shape, what, 'shape', false);
   const chunkShape = shapeOf(json.chunks, what, 'chunks', true);
-  if (chunkShape.length !== shape.length) throw new ZarrFormatError(`${what}: shape and chunks have different lengths.`);
+  if (chunkShape.length !== shape.length) throw new ZarrFormatError('zarr-chunks-rank', `${what}: shape and chunks have different lengths.`);
   const order = json.order ?? 'C';
-  if (order !== 'C' && order !== 'F') throw new ZarrFormatError(`${what}: order must be 'C' or 'F'.`);
+  if (order !== 'C' && order !== 'F') throw new ZarrFormatError('zarr-order', `${what}: order must be 'C' or 'F'.`);
   const separator = json.dimension_separator ?? '.';
-  if (separator !== '.' && separator !== '/') throw new ZarrFormatError(`${what}: dimension_separator must be '.' or '/'.`);
+  if (separator !== '.' && separator !== '/') throw new ZarrFormatError('zarr-dimension-separator', `${what}: dimension_separator must be '.' or '/'.`);
   const pipeline = v2Pipeline(json, parseV2Dtype(json.dtype, what), shape.length, what);
   const type = pipeline.type;
   const fill = decodeFill(json.fill_value, type, 2, what);
@@ -82,10 +82,10 @@ const V3_ARRAY_FIELDS = new Set([
 function v3KeyEncoding(encoding, what) {
   const name = typeof encoding === 'string' ? encoding : encoding?.name;
   const separator = (typeof encoding === 'object' ? encoding?.configuration?.separator : undefined) ?? (name === 'v2' ? '.' : '/');
-  if (separator !== '.' && separator !== '/') throw new ZarrFormatError(`${what}: the chunk key separator must be '.' or '/'.`);
+  if (separator !== '.' && separator !== '/') throw new ZarrFormatError('zarr-chunk-key-separator', `${what}: the chunk key separator must be '.' or '/'.`);
   if (name === 'default') return coords => ['c', ...coords].join(separator);
   if (name === 'v2') return coords => (coords.length === 0 ? '0' : coords.join(separator));
-  throw new ZarrFormatError(`${what}: unknown chunk_key_encoding '${name}'.`);
+  throw new ZarrFormatError('zarr-chunk-key-encoding', `${what}: unknown chunk_key_encoding '${name}'.`);
 }
 
 /**
@@ -95,7 +95,7 @@ function v3KeyEncoding(encoding, what) {
  */
 export function parseV3Array(json, path, what) {
   for (const field of ['shape', 'data_type', 'chunk_grid', 'chunk_key_encoding', 'fill_value', 'codecs']) {
-    if (!Object.hasOwn(json, field)) throw new ZarrFormatError(`${what}: zarr.json has no '${field}'.`);
+    if (!Object.hasOwn(json, field)) throw new ZarrFormatError('zarr-json-field-missing', `${what}: zarr.json has no '${field}'.`);
   }
   const shape = shapeOf(json.shape, what, 'shape', false);
   let unsupported = null;
@@ -112,7 +112,7 @@ export function parseV3Array(json, path, what) {
     unsupported ??= new ZarrUnsupportedError(`chunk grid ${grid?.name}`, `${what} uses the '${grid?.name}' chunk grid; this reader reads regular chunk grids.`);
   }
   const outer = grid?.name === 'regular' ? shapeOf(grid.configuration?.chunk_shape, what, 'chunk_shape', true) : shape.map(extent => Math.max(1, extent));
-  if (outer.length !== shape.length) throw new ZarrFormatError(`${what}: shape and chunk_shape have different lengths.`);
+  if (outer.length !== shape.length) throw new ZarrFormatError('zarr-chunks-rank', `${what}: shape and chunk_shape have different lengths.`);
   const keyOf = v3KeyEncoding(json.chunk_key_encoding, what);
   const prefix = keyPrefix(path);
   const baseType = parseV3DataType(json.data_type, what);
@@ -126,7 +126,7 @@ export function parseV3Array(json, path, what) {
     const config = pipeline.sharding;
     const inner = shapeOf(config.chunk_shape, what, 'the inner chunk_shape', true);
     if (inner.length !== shape.length || inner.some((extent, axis) => outer[axis] % extent !== 0)) {
-      throw new ZarrFormatError(`${what}: the inner chunk shape must divide the shard shape.`);
+      throw new ZarrFormatError('zarr-shard-inner-shape', `${what}: the inner chunk shape must divide the shard shape.`);
     }
     readPipeline = v3Pipeline(config.codecs, baseType, shape.length, what, { inner: true });
     const chunksPerShard = Object.freeze(outer.map((extent, axis) => extent / inner[axis]));
@@ -136,7 +136,7 @@ export function parseV3Array(json, path, what) {
     let indexBytes = innerCount * 16;
     for (let i = indexPipeline.decoders.length - 1; i >= 0 && indexBytes !== null; i--) indexBytes = indexPipeline.decoders[i].inputSize(indexBytes);
     const location = config.index_location ?? 'end';
-    if (location !== 'start' && location !== 'end') throw new ZarrFormatError(`${what}: index_location must be 'start' or 'end'.`);
+    if (location !== 'start' && location !== 'end') throw new ZarrFormatError('zarr-shard-index-location', `${what}: index_location must be 'start' or 'end'.`);
     if (indexBytes === null) {
       unsupported ??= new ZarrUnsupportedError('compressed shard index', `${what} compresses its shard indexes, which this reader does not read.`);
     }

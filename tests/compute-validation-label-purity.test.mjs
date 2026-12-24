@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { plainSentence } from '../assets/js/app/actions/targets/names.js';
+import '../assets/js/app/compute/kernels/index.js';
 import { keysAt, refusalSentence } from '../assets/js/app/compute/methods/define-method.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { KernelRefusal } from '../assets/js/numerics/refusal.js';
@@ -61,13 +62,10 @@ test('label purity against numpy on Pancreas: each cell\'s purity bit for bit, o
   }
 });
 
-test('label purity of no labelled cell: no purity, the numbers finite, a note saying why', () => {
+test('label purity of no labelled cell is refused in the method\'s words', () => {
   const graph = { indptr: Int32Array.of(0, 1, 2), indices: Int32Array.of(1, 0), data: Float32Array.of(1, 1) };
-  const { made } = runAlone(PURITY, {}, { cells: 2, entriesMost: 2, labelings: { labels: { key: 'cell_type', categories: 2 } } }, {
+  assert.throws(() => runAlone(PURITY, {}, { cells: 2, entriesMost: 2, labelings: { labels: { key: 'cell_type', categories: 2 } } }, {
     labels: { key: 'cell_type', parts: { codes: Int32Array.of(-1, -1) }, categories: ['a', 'b'] },
     graph: { key: 'connectivities', parts: graph },
-  });
-  assert.deepEqual(made.summary, { cells: 0, labelled: 0, alone: 0, mean: 0, boundary: 0 });
-  assert.ok(Array.from(elementAt(made, 'cell_type_purity').column.values).every(Number.isNaN));
-  assert.match(PURITY.notes(made.summary).join(' '), /No cell has a purity/);
+  }), error => error instanceof KernelRefusal && error.code === 'no-labeled-cell' && refusalSentence(PURITY, error).length > 0);
 });

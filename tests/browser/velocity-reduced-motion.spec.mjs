@@ -3,12 +3,16 @@
  * still picture of the flow (`stillFlowTrace`, velocity-overlay.js) and the
  * viewer requests no further frame once it is drawn; the picture is the same
  * every time it is traced (a camera moved away and back, the flow resumed and
- * stilled again); clearing the preference resumes the flow at once.
+ * stilled again); clearing the preference resumes the flow at once. Being
+ * still, it also shows where the flow stands: over the neighbor edges, on the
+ * screen as in a figure (`rendering/pane-layers.js`).
  */
 import { closeContextWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
+import { act } from './helpers/compute-rows.mjs';
+import { EDGE_RGB, layNeighborEdges } from './helpers/neighbor-edges.mjs';
 import { sceneQuietness } from './helpers/frame-scheduling.mjs';
 import { comparePixels } from './helpers/pixel-parity.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
@@ -126,6 +130,31 @@ test('under reduced motion the velocity overlay is a still, repeatable picture t
     expect(
       await page.evaluate(() => window._cellucidViewer.getFrameScheduleState().animationCause),
     ).toBeNull();
+
+    // Over the neighbor edges: the flow lights pixels an opaque edge covers, on the screen and in a figure. An
+    // edge's color has no green, and the flow and its arrows are bright in it.
+    const figure = async () => decodePng(Buffer.from((await act(page, 'view.picture', { source: 'figure', width: 640, height: 480, legend: false })).png, 'base64'));
+    const showFlow = async on => {
+      await page.locator('#velocity-overlay-enabled').setChecked(on);
+      await page.mouse.move(2, VIEWPORT.height - 2);
+      await stopped(page, `the edges ${on ? 'under the flow' : 'alone'}`);
+    };
+    await layNeighborEdges(page);
+    await stopped(page, 'the edges under the flow');
+    const [flowOnScreen, flowInFigure] = [await canvasPixels(page), await figure()];
+    await showFlow(false);
+    const [edgesOnScreen, edgesInFigure] = [await canvasPixels(page), await figure()];
+    const flowOverEdges = (edges, flow, channels) => {
+      let count = 0;
+      for (let at = 0; at < edges.length; at += channels) {
+        if (EDGE_RGB.every((value, channel) => edges[at + channel] === value) && flow[at + 1] > 128) count += 1;
+      }
+      return count;
+    };
+    expect(flowOverEdges(edgesOnScreen.rgba, flowOnScreen.rgba, 4), 'the flow over the edges on the screen').toBeGreaterThan(100);
+    expect(flowOverEdges(edgesInFigure.pixels, flowInFigure.pixels, edgesInFigure.channels), 'the arrows over the edges in a figure').toBeGreaterThan(100);
+    await page.evaluate(() => window._cellucidViewer.setShowConnectivity(false));
+    await showFlow(true);
 
     // A camera moved away and back traces the picture again: the same one.
     const camera = await page.evaluate(() => window._cellucidViewer.getCameraState());

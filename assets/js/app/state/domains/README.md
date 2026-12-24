@@ -1,13 +1,15 @@
 # `app/state/domains/`: the owners of the state domains
 
 **Owns:** one owner `{capture, restore, describe}` (optionally `canonical`, `absent`,
-`settle`, `partRead`, `partMade` with `part`, and `holds`) for each state domain of
+`settle`, `followed`, `remake`, `partRead`, `partMade` with `part`, and `holds`) for each state domain of
 `app/actions/domains.js` (one module per domain), installed once by `main.js`
 (`installStateDomains`); the state fingerprint (`fingerprint.js`); the shared
 rules every owner follows: cells by original position (`cell-positions.js`),
 fields by name (`fields.js`), views by position (`view-list.js`), value
-equality (`same-value.js`); and the line that says which saved settings a restore
-could not use (`unread-settings.js`, `reportUnreadSettings`). Each per-view owner
+equality (`same-value.js`); and what a restore could not use, gathered for the restore that
+says how it ended (`gathering.js`): saved settings (`unread-settings.js`,
+`reportUnreadSettings`), and what is said of clusters that came out different here
+(`left-out.js`, `reportLeftOut`; "Numbered groups" below). Each per-view owner
 (`filters`, `visibility`, `active-field`, `colors`, `camera`, `views`) gives `partRead`
 (`view-list.js` `viewPartRead`: the view a step acted in) and `part`: that view's entry
 (`viewPart`), which staleness and a delete compare, except for `views`, whose part is that
@@ -16,19 +18,25 @@ step takes. `filters` gives its view's entry with each category named by what no
 changes, in the names of the value's own state (`filtersPart`, `named`). `computed` gives all three (the result a step made, by
 its id with the digests of the elements it presents; the results it was computed from, the
 keys it was mounted under and those of the stored arrays it names), `mapping` gives `partRead` and `part` (the mapping's keys a
-step says it followed, in its outcome's `followed`; for a step that says none and took the
+step says it followed, in its outcome's `followed`; for a step that says none and follows the
 visible cells, what those and the genes it names follow), and `analysis` gives `partMade` and
 `part` (`analysis.js` `analysisPartMade`, `analysisPart`: the result of the analysis a run
-ran, where it ran it, by the keys of its payload that hold what it computed). What decides
+ran, where it ran it, by the keys of its payload that hold what it computed, its texts left
+blank) and `partTaken` (`analysisPartTaken`: the run's own settings, their fields and
+categories by what no rename changes, `named`). `computed` also gives `partOver`
+(`compute/computed-value.js` `computedPartOver`: the keys a result is mounted under, whatever
+result holds them). What decides
 the cells a step took is what it is compared by, never a name, a color or an order:
 `field-overlays` gives the fields a step's cells and values are read through, by their
 values and whether they are deleted (`fieldOverlaysPartRead`, `fieldOverlaysPart`);
-`highlights` the cells of the pages (`highlightsPart`); `expression` the target a
+`highlights` the cells of the pages the step took (`highlightsPartRead`; an analysis's are
+those its result says, `analysis.js` `pagesTaken`); `expression` the target a
 computation normalizes to, the whole value where a gene's values decide what a step took,
 none for a highlight of the visible cells they do not decide; `cells` the open cells, and how
 many cells genes were read for only where the genes' values as shown decide what it took
 (`cellsPartRead`). The visible cells' rule is one: `actions/definitions/params.js`
-`visibleCellsFollow` (what they are read through) and `tookVisibleCells`.
+`visibleCellsFollow` (what they are read through) and `followsVisibleCells` (a highlight of them; a
+computation and an analysis capture which they were, `VIEW_SHOWN`).
 
 **The part of a value a step is about** (optional; `app/actions/domains.js`, the owner
 contract; `app/history/parts.js`). An owner whose value holds more than one thing a step can
@@ -37,7 +45,13 @@ make or read on its own says which, and gives that part of any value:
 ```js
 partRead(of)  -> which | undefined   // which part the step read; undefined: the whole value
 partMade(of)  -> which | undefined   // which part the step made; undefined: none that stands on its own
+partTaken(of) -> which | undefined   // optional: what a prepared step took, at its press, of a domain it changes itself
+partOver(of)  -> which | undefined   // optional: the place of what a prepared step made, whatever holds it
 part(value, which, names) -> part    // that part of `value`: plain data, compared by content; undefined when it has none
+canonical(value) -> value            // optional: `value` with its generated parts neutral (ids in order, times and code null), still a value `describe` reads
+canonicalPart(which, value) -> which // optional: `which` in the ids of `value`'s canonical form, for a part named by a generated id
+idNames(value) -> Map                // optional (`highlights`): each generated page id as other values write it -> its canonical name
+namesPages: true                     // optional (`analysis`): values name pages by id, so their canonical form takes `idNames`
 named: true                          // optional: `part` is told in `names`, the `field-overlays` value of `value`'s state
 // of = { type, params, outcome, views, before, after, found, arrays, genes }
 //   type, params, outcome: the step's action, parameters and outcome as recorded
@@ -55,8 +69,8 @@ compared whole. `part` is given exactly when `partRead` or `partMade` is.
 
 **Entry points:** `installStateDomains({state, viewer, sidebar, refreshUi,
 cinematicCamera, figureExport, analysis, analysisArrived, getDockable,
-openCells, sidebarLayout, computed})` (`index.js`, returns the uninstaller; `computed`: the
-page's computed data, `app/compute/computed-data.js`); `stateFingerprint(domains)`, `captureEveryDomain(domains)`,
+openCells, sidebarLayout, computed, figurePage})` (`index.js`, returns the uninstaller; `computed`: the
+page's computed data, `app/compute/computed-data.js`; `figurePage`: `app/figure-page/`); `stateFingerprint(domains)`, `captureEveryDomain(domains)`,
 `fingerprintOf(values)`, `differingDomains(a, b)` (`fingerprint.js`). The
 history (`app/history/history.js`), the session file and the agents' reads use
 the owners through the registry (`getStateDomains()` in `app/actions/index.js`).
@@ -64,22 +78,23 @@ the owners through the registry (`getStateDomains()` in `app/actions/index.js`).
 | Domain | Module | Value (plain data, typed arrays immutable) |
 | --- | --- | --- |
 | `cells` | `cells.js` | `{open: null or the subsample's specification, genes: null or the cells genes were asked to be read for}` |
-| `computed` | `computed.js` | `{results: [{id, method, asked, recipe, elements: [{slot, key, modality, role, structure, digest, about}], summary}], inputs: {id: {method, recipe}}}` (`app/compute/computed-value.js`): the results of computations the dataset is shown with, in the order their keys joined, and the recipes of the results those were computed from that are mounted no more; no array of values, nothing a machine decides |
+| `computed` | `computed.js` | `{results: [{id, code, method, asked, recipe, elements: [{slot, key, modality, role, structure, digest, about}], summary}], inputs: {id: {method, recipe}}}` (`app/compute/computed-value.js`): the results of computations the dataset is shown with, in the order their keys joined, and the recipes of the results those were computed from that are mounted no more; `code`, every method behind a result's values with its version (`data/kept/result-code.js`); no array of values, nothing a machine decides |
 | `mapping` | `mapping.js` | the canonical DataMapping, or null with no dataset |
 | `expression` | `expression.js` | `{normalize, log1p, target}`: the expression values asked (Data mapping › Expression values) and the total normalizing scales to (`{rule: 'fixed', sum: 10000, cells: null}`, or a median `{rule: 'median', sum, cells}` frozen when taken); both switches false and the fixed target by default and in a session without it. A Compute step reads its `target` part only (`partRead`, `part`) |
-| `field-overlays` | `field-overlays.js` | `{renamedFields, renamedCategories, deletedFields, userFields}`; user fields' codes and values as columns by original position. A step reads the fields it names and those a filter it took the visible cells by hides cells by, by their values and deletion (`partRead`, `part`) |
+| `field-overlays` | `field-overlays.js` | `{renamedFields, renamedCategories, deletedFields, userFields}`; user fields' codes and values as columns by original position, and which cells each category holds, by digest (`groups`). A step reads the fields it names and those a filter it took the visible cells by hides cells by, by their values and deletion, and of a field it reads some categories of (`among`) those alone (`partRead`, `part`) |
 | `gene-sets` | `gene-sets.js` | `{sets: [{name, description, genes}]}` (the notebook's sets) |
 | `views` | `views.js` | `{layout, focus, liveHidden, camerasLinked, views: [{embedding, followsDefault, centroids}]}`; the live view's `embedding` is null while it shows no layout, and the mapping's restore moves it. A step's read part is that the view it acted in is there (`viewShownRead`), not the view's entry |
 | `active-field` | `active-field.js` | `{views: [field ref or null]}` |
 | `filters` | `filters.js` | `{views: [[{field, off?, hidden?, limits?, missingHidden?, outlier?, outlierOff?, range?}]]}` (`limits`: filter by cell count) |
-| `colors` | `colors.js` | `{views: [[{field, colors?, colormap?, range?, log?, rescale?, zeroGray?}]]}` |
+| `colors` | `colors.js` | `{views: [[{field, colors?, colormap?, range?, log?, rescale?, zeroGray?, smallOnTop?}]]}` |
 | `visibility` | `visibility.js` | `{views: [Uint32Array of original positions hidden by hand]}` |
-| `highlights` | `highlights.js` | `{active, pages: [{id, name, color, groups: [{id, type, label, enabled, cells, field?, category?, range?}]}]}` |
+| `highlights` | `highlights.js` | `{active, pages: [{id, name, color, groups: [{id, type, label, enabled, cells, field?, category?, range?, known?}]}]}`; `known`: of a group that follows a gene, for how many open cells the gene was read when it was last brought up to date |
 | `camera` | `camera.js` | `{views: [camera state]}` (navigation mode included) |
 | `camera-path` | `camera-path.js` | the Camera Path's keyframes and playback settings, or null |
 | `settings` | `settings.js` | `{controls: {id: record}, figureExport}` (the generic control inventory) |
-| `analysis` | `analysis.js` | `{windows, docked}` (each analysis, its settings, how it is shown, its result; windows in the order they opened) |
-| `layout` | `layout.js` | `{theme, sections, panels: [{id, rect}], analysis: {windows: [{rect, open}], sizes}, sidebar}` (every panel's and analysis window's place, the sizes remembered per analysis, the sidebar shown or hidden as chosen and its width; not which is in front, nor the phone sheet open or closed: page chrome is no step) |
+| `analysis` | `analysis.js` | `{windows, docked}` (each analysis something was chosen or computed in, its settings, how it is shown, its result; windows in the order they opened) |
+| `figure` | `figure.js` | `{width, letters, rows: [{height, panels: [{id, share, of, title, text, picture, drawn, reads, data}]}]}` (the figure page, sizes in mm; a panel's `picture` is the SVG it was drawn as, its bytes a typed array, `reads` and `data` what of the dataset it was drawn from) |
+| `layout` | `layout.js` | `{theme, sections, panels: [{id, rect}], analysis: {row, folds: {mode: {more, groups}}, windows: [{rect, open, folds}], sizes}, sidebar}` (every panel's and analysis window's place, the open row of Analysis, what of the options forms is open, the sizes remembered per analysis, the sidebar shown or hidden as chosen and its width; not which is in front, nor the phone sheet open or closed: page chrome is no step) |
 
 Each module's header gives its value in full.
 
@@ -101,16 +116,20 @@ Each module's header gives its value in full.
   and place are: what it shows (its analysis, settings and result) is
   `analysis`'s, where it stands, its size and whether it is folded are
   `layout`'s (`layout.analysis.windows`, one place per window in window
-  order), with the sizes remembered per analysis. So History settings ›
-  "Panels, windows and theme" covers every window's geometry and never an
+  order), with the sizes remembered per analysis and what of its options form
+  is open (`folds`, `analysis/options/form-folds.js`). So History settings ›
+  "Panels and theme" covers every window's geometry and never an
   analysis. Opening, copying or closing a window touches both; moving,
-  resizing or folding one, and an expanded view's size, touch `layout` only.
+  resizing or folding one, an expanded view's size, and opening or closing a
+  row of the panel (`layout.analysis.row`) or an option group of a form
+  touch `layout` only.
   `analysis` restores first (a window it must open again keeps the place the
   window at its position had, else opens where a new one would), then
   `layout` puts every window at its place.
-- A read makes no state. The `analysis` domain holds every mode the panel
-  has made (a mode never made holds its opening settings and is left out), and
-  the panel makes a mode on first use, so a read of a mode (`analysis.<mode>.get`,
+- A read makes no state, and neither does looking. The `analysis` domain holds
+  every mode of the panel something was chosen or computed in (one never made,
+  or as it opened, is left out: `BaseAnalysisUI.isAsOpened`). The panel makes a
+  mode on first use, so a read of a mode (`analysis.<mode>.get`,
   `analysis.result`, `analysis.cancel`, the run's estimate, the copy button's
   data check) goes through `ComparisonModule.readPanelUI`, which unmakes a mode
   it had to make; one analysis reading another's results uses
@@ -123,6 +142,19 @@ Each module's header gives its value in full.
   position (`data/cell-identity.js`), so a value applies to whatever cells are
   open (cells not open are left out; columns give a newly open cell the missing
   marker).
+- **Numbered groups.** Cluster 3 of a Leiden means nothing in another run, so what names a
+  category of such a column says of which clusters it is: `of`, the digest of the column's
+  values, on the field of a filter's, a colors' or a category highlight's reference and on a
+  category's rename. `fields.js` `showsGroupsOf` is the one place that decides whether the
+  clusters here are those; where they are not, the filter, the colors and the names are left
+  out and said in one sentence (`left-out.js`), and a highlight keeps its cells and its label
+  and names no category. Which columns are numbered their methods say (`groups` on a labeling,
+  `app/compute/methods/define-method.js`); a category with a name of its own ("B cell") carries
+  no `of` and applies by its name. No cluster is ever matched to another by the cells they share.
+  An option of an analysis or of Compute that names clusters is held by the same function
+  (`app/analysis/options/named-groups.js`): it is kept, shown as missing, and chosen again.
+  So is a result: an analysis's by the digests of its provenance, Compute's by what it notes
+  of the clusters it read (`app/compute/clusters-read.js`); both keep the names those had last.
 - A value is never changed after capture: arrays the app replaces are taken by reference, the
   visibility mask, written in place, is copied, and capturing an unchanged domain again returns
   the same arrays (developer doc 29, `cellucid-python/docs/user_guide/web_app/p_developer_docs/29_action_layer_domains_and_history.md`,
@@ -155,13 +187,22 @@ Each module's header gives its value in full.
   what was mounted (one mount) and its settle mounts the value's alone (a
   second), once those are back. Neither computes: a result this browser does
   not hold is presented all the same and made when its values are first read
-  (`app/compute/computed-data.js`).
+  (`app/compute/computed-data.js`). `field-overlays` and `highlights` have one
+  too: a value put back takes in the cells whose value of a gene is known since
+  (`DataState.followCellsKnown`), by the number each cut and group holds
+  (`known`). A settle answers false where it moved nothing.
+- An owner whose value the page itself brings up to date gives
+  `followed(a, b)`: whether `b` differs from `a` by that alone. The history makes
+  no step of such a difference (`app/history/history.js` `healOutsideChange`).
 - What names a computed array follows `computed` (`app/actions/domains.js`
-  `DERIVED_DOMAINS`: `mapping`, `views`, `active-field`, `filters`, `colors`,
-  `highlights`): an array that leaves, or that another result replaces under
+  `DERIVED_DOMAINS`: `mapping`, `field-overlays`, `views`, `active-field`,
+  `filters`, `colors`, `highlights`): an array that leaves, or that another result replaces under
   its key, takes with it what was held of it, and the history captures those
   domains with `computed` after an action, a restore and a settle, so the
-  change is part of the step that caused it.
+  change is part of the step that caused it. The analyses follow the highlight
+  pages, and the names given in `field-overlays`. A restore of the views moves the
+  camera too (`movedByRestoreOf`): a view navigates as it last did at the
+  dimension it comes to show.
 - An owner whose value holds stored arrays a step can name gives
   `holds(value, {slot, key})` (`computed` does): a step whose parameters name
   an array the value shown holds reads the domain, whatever its action
@@ -204,7 +245,8 @@ required key or an unknown one is refused (a key a record no longer holds is
 unknown). Every domain's records are declared once in
 `records.js` (required, optional and added keys, and the shape of
 each nested record), and `installStateDomains` reads every value a domain
-restores or describes through its declaration and writes what it captures as
+restores or describes, and every value of another domain a restore reads beside its own,
+through its declaration and writes what it captures as
 before (`index.js` `readingRecords`); a record another module owns (the Camera
 Path's own state; the settings, read one control at a time; the
 data mapping; a camera state's parts; the analyses' windows and modes) is that

@@ -24,9 +24,10 @@ import { formatSignificant, tickFigures } from '../../../../../utils/format-unit
 import { escapeXml } from '../../../../utils/dom-utils.js';
 import { figureSourceRect } from '../utils/plot-fit.js';
 import { invertMatrix4 } from '../utils/plot-projection.js';
-import { denormalizeXY } from '../utils/coordinate-mapper.js';
+import { requireDisplayTransform, storedCoordinate } from '../../../../../data/display-transform.js';
 import { assertCameraState } from '../../../../../rendering/camera-state-contract.js';
 import { log10 } from '../../../../../numerics/det-math.js';
+import { ContractError } from '../../../../../utils/errors.js';
 
 /**
  * @typedef {object} AxisBounds
@@ -34,6 +35,8 @@ import { log10 } from '../../../../../numerics/det-math.js';
  * @property {number} maxX
  * @property {number} minY
  * @property {number} maxY
+ * @property {true} [yDown] - y grows downwards: `minY` is the plot's top (a tissue)
+ * @property {true} [xOnly] - the cells have no second coordinate (a 1-D view): there is no vertical axis to read
  */
 
 /** `inverse` · (ndcX, ndcY, ndcZ, 1), divided by w; null at infinity. */
@@ -90,6 +93,24 @@ export function figureViewHasAxes({ dimension, navigationMode }) {
 }
 
 /**
+ * The titles of a panel's axes: what the person typed, for every panel; an
+ * axis left empty is titled by the component its panel's view shows
+ * (`DataState.componentNamesOf`: "UMAP 1", "PC 2"), so each panel of a
+ * grid names its own embedding's components. A 1-D view has no vertical axis;
+ * only a title the person types stands at its side.
+ *
+ * @param {{ xLabel: string, yLabel: string }} typed - the Axis labels boxes
+ * @param {readonly string[]} components - the view's, one per dimension
+ * @returns {{ xLabel: string, yLabel: string }}
+ */
+export function figureAxisTitles({ xLabel, yLabel }, components) {
+  return {
+    xLabel: xLabel.trim() || components[0],
+    yLabel: yLabel.trim() || (components[1] ?? ''),
+  };
+}
+
+/**
  * Which panels of a figure carry axes: the person's Axes choice, for each view
  * that has them (`figureViewHasAxes`), in `views` order.
  *
@@ -107,8 +128,9 @@ export function figurePanelAxes(views, includeAxes) {
 /**
  * The axis bounds of a figure of the pane: the embedding coordinates the left
  * and right edges (`minX`, `maxX`) and the bottom and top edges (`minY`,
- * `maxY`) of the view — or of the framing crop — show, on the embedding's
- * plane (model z = 0), denormalized (`denormalizeXY`). The view fills the plot
+ * `maxY`; the other way round where the layout is shown turned, `yDown`) of
+ * the view — or of the framing crop — show, on the embedding's plane (model
+ * z = 0), in the file's own coordinates (`storedCoordinate`). The view fills the plot
  * exactly, so the axes drawn along the plot rectangle's edges frame exactly
  * what is drawn. Only a view with axes is measured (`figureViewHasAxes`).
  *
@@ -120,7 +142,7 @@ export function figurePanelAxes(views, includeAxes) {
  * @param {object|null} [options.crop]
  * @param {1|2|3} options.dimension
  * @param {object} options.cameraState - `assertCameraState`
- * @param {import('../utils/coordinate-mapper.js').NormTransform} options.normTransform - for embedding coordinates
+ * @param {import('../../../../../data/display-transform.js').DisplayTransform} options.normTransform - for embedding coordinates
  * @returns {{ minX: number, maxX: number, minY: number, maxY: number } | null}
  */
 export function computeSourceAxisBounds({
@@ -138,14 +160,15 @@ export function computeSourceAxisBounds({
   const bottom = 1 - (2 * (source.y + source.height)) / source.viewportHeight;
   const corners = [[left, bottom], [right, bottom], [left, top], [right, top]];
   if (!figureViewHasAxes({ dimension, navigationMode: camera.navigationMode })) {
-    throw new RangeError('Only a 1-D or 2-D view seen planar has axes (figureViewHasAxes).');
+    throw Object.assign(new RangeError('Only a 1D or 2D view seen planar has axes (figureViewHasAxes).'), { code: 'figure-axes-view' });
   }
+  const transform = requireDisplayTransform(normTransform, 'The transform of a figure\'s axes');
   const mvp = renderState.mvpMatrix;
   const inverse = invertMatrix4(mvp);
   if (inverse === null) return null;
   const toAxes = (ndcX, ndcY) => {
     const point = rayOnPlane(inverse, mvp, ndcX, ndcY, 0);
-    return point === null ? null : denormalizeXY(point[0], point[1], normTransform);
+    return point === null ? null : { x: storedCoordinate(point[0], 0, transform), y: storedCoordinate(point[1], 1, transform) };
   };
 
   let minX = Infinity;
@@ -161,7 +184,11 @@ export function computeSourceAxisBounds({
     if (point.y > maxY) maxY = point.y;
   }
   if (!(maxX > minX) || !(maxY > minY)) return null;
-  return { minX, maxX, minY, maxY };
+  return {
+    minX, maxX, minY, maxY,
+    ...(transform.turned === true ? { yDown: /** @type {true} */ (true) } : {}),
+    ...(dimension === 1 ? { xOnly: /** @type {true} */ (true) } : {}),
+  };
 }
 
 /**
@@ -222,10 +249,10 @@ function nextNiceStep(step) {
  */
 export function axisTicksAtStep(min, max, step) {
   if (!Number.isFinite(min) || !Number.isFinite(max) || !(max > min)) {
-    throw new RangeError('Figure axis bounds must be finite with max above min.');
+    throw Object.assign(new RangeError('Figure axis bounds must be finite with max above min.'), { code: 'figure-axis-bounds' });
   }
   if (!(step > 0) || !Number.isFinite(step)) {
-    throw new RangeError('Figure axis step must be a finite positive number.');
+    throw Object.assign(new RangeError('Figure axis step must be a finite positive number.'), { code: 'figure-axis-step' });
   }
   const span = max - min;
   // A tick a rounding error past an end is that end.
@@ -254,15 +281,15 @@ export function axisTicksAtStep(min, max, step) {
  * @param {number} options.lengthPx - the axis's length (the plot's side)
  * @param {'x'|'y'} options.direction
  * @param {number} options.fontPx - the tick labels' font size
- * @param {import('../utils/text-measure.js').MeasureText} options.measureText
+ * @param {import('../../../../../utils/text-measure.js').MeasureText} options.measureText
  * @returns {{ labels: string[], fractions: number[] }}
  */
 export function planAxisTicks({ min, max, lengthPx, direction, fontPx, measureText }) {
   if (!(lengthPx > 0) || !Number.isFinite(lengthPx)) {
-    throw new RangeError('Figure axis length must be a finite positive number.');
+    throw Object.assign(new RangeError('Figure axis length must be a finite positive number.'), { code: 'figure-axis-length' });
   }
   if (direction !== 'x' && direction !== 'y') {
-    throw new TypeError('Figure axis direction must be "x" or "y".');
+    throw new ContractError('figure-axis-direction', 'Figure axis direction must be "x" or "y".');
   }
   const gap = Math.max(4, fontPx * TICK_LABEL_GAP_EM);
   const extentOf = label => (direction === 'x' ? measureText(label, fontPx) : fontPx);
@@ -311,12 +338,12 @@ const AXIS_LABEL_GAP_EM = 0.4;
 /** Room kept between the axes' outermost ink and whatever lies past their margin (px). */
 const AXIS_MARGIN_PAD_PX = 4;
 
-/** A figure font size as the axes draw it: whole px, at least 6. */
+/** A figure font size, as the axes draw it: the one asked. */
 function axisFontOf(fontPx, what) {
   if (!(Number.isFinite(fontPx) && fontPx > 0)) {
-    throw new RangeError(`Figure axes are drawn with a positive ${what} font size, not ${fontPx}.`);
+    throw Object.assign(new RangeError(`Figure axes are drawn with a positive ${what} font size, not ${fontPx}.`), { code: 'figure-axis-font-size' });
   }
-  return Math.max(6, Math.round(fontPx));
+  return fontPx;
 }
 
 /**
@@ -382,7 +409,7 @@ function axisFontOf(fontPx, what) {
  * @param {string} [options.yLabel]
  * @param {number} options.tickFontPx
  * @param {number|null} [options.labelFontPx] - default: the tick font
- * @param {import('../utils/text-measure.js').MeasureText} options.measureText
+ * @param {import('../../../../../utils/text-measure.js').MeasureText} options.measureText
  * @returns {FigureAxes}
  */
 export function planFigureAxes({
@@ -396,12 +423,15 @@ export function planFigureAxes({
   measureText,
 }) {
   if (!(plotWidth > 0) || !(plotHeight > 0) || !Number.isFinite(plotWidth) || !Number.isFinite(plotHeight)) {
-    throw new RangeError('Figure axes are planned for a plot of finite positive size.');
+    throw Object.assign(new RangeError('Figure axes are planned for a plot of finite positive size.'), { code: 'figure-axes-plot-size' });
   }
   const tickFont = axisFontOf(tickFontPx, 'tick');
   const labelFont = labelFontPx === null ? tickFont : axisFontOf(labelFontPx, 'axis label');
   const x = planAxisTicks({ min: bounds.minX, max: bounds.maxX, lengthPx: plotWidth, direction: 'x', fontPx: tickFont, measureText });
-  const y = planAxisTicks({ min: bounds.minY, max: bounds.maxY, lengthPx: plotHeight, direction: 'y', fontPx: tickFont, measureText });
+  // Without a second coordinate, numbers up the side would be read as one.
+  const y = bounds.xOnly === true
+    ? { labels: [], fractions: [] }
+    : planAxisTicks({ min: bounds.minY, max: bounds.maxY, lengthPx: plotHeight, direction: 'y', fontPx: tickFont, measureText });
   const xLabelText = String(xLabel ?? '').trim();
   const yLabelText = String(yLabel ?? '').trim();
   const tickGap = Math.max(3, Math.round(tickFont * TICK_TEXT_GAP_EM));
@@ -412,11 +442,11 @@ export function planFigureAxes({
   /** @type {AxisLine[]} */
   const lines = [
     { x1: 0, y1: axisY, x2: plotWidth, y2: axisY },
-    { x1: axisX, y1: 0, x2: axisX, y2: plotHeight },
+    ...(bounds.xOnly === true ? [] : [{ x1: axisX, y1: 0, x2: axisX, y2: plotHeight }]),
   ];
   /** @type {AxisText[]} */
   const texts = [];
-  let minX = axisX - TICK_LENGTH_PX;
+  let minX = bounds.xOnly === true ? 0 : axisX - TICK_LENGTH_PX;
   let maxX = plotWidth;
   let minY = 0;
   let maxY = axisY + TICK_LENGTH_PX;
@@ -432,7 +462,7 @@ export function planFigureAxes({
   let yTickLeft = yTickRight;
   const yTickBoxes = [];
   y.fractions.forEach((fraction, index) => {
-    const at = plotHeight - fraction * plotHeight;
+    const at = bounds.yDown === true ? fraction * plotHeight : plotHeight - fraction * plotHeight;
     lines.push({ x1: axisX, y1: at, x2: axisX - TICK_LENGTH_PX, y2: at });
     const baseline = at + Y_TICK_BASELINE_DROP_EM * tickFont;
     const left = yTickRight - measureText(y.labels[index], tickFont);
@@ -512,7 +542,7 @@ export function placeFigureAxes(axes, plotRect) {
     Math.abs(plotRect.width - axes.plotWidth) > 1e-6
     || Math.abs(plotRect.height - axes.plotHeight) > 1e-6
   ) {
-    throw new RangeError('Figure axes are drawn on the plot they were planned for (planFigureAxes).');
+    throw Object.assign(new RangeError('Figure axes are drawn on the plot they were planned for (planFigureAxes).'), { code: 'figure-axes-other-plot' });
   }
   const { x: dx, y: dy } = plotRect;
   return {

@@ -1,5 +1,5 @@
 {
- "_about": "SHA-256 of each field's outlier quantiles (little-endian float32, NaN where none) in each latent space, by the numpy reference; written by scripts/generate-outlier-quantile-fixtures.py.",
+ "_about": "SHA-256 of each field's outlier quantiles (little-endian float32, NaN where none) in each latent space, in the files' row order, by the numpy reference; written by scripts/generate-outlier-quantile-fixtures.py.",
  "minPoints": 10,
  "stored": [
   "cell_type",
@@ -8,22 +8,22 @@
  ],
  "quantiles": {
   "X_umap": {
-   "cell_type": "521fe65ce7f43dd5ca4c435fafe99645d735452567957755316354edb9058fe8",
-   "batch": "4958ca633750b54c313dd5bf0a62d14b5794013258c9a0efbb8a71593feb50a4",
+   "cell_type": "882bd53b53c447be3d98c43be3a6163cf1fcae4e7b5dfe643b94cb13d70d07a1",
+   "batch": "76e77a985a0c8d04349594ad933bc543ddf19ef02159e5c6d8178d4ef808b112",
    "rare": "53b96b23d10ff8ea9bf70109a8e787b0a29687664281866b444e8046bf70de47",
-   "doublet": "85d7449320cd41c8f58145c4de51500427e864eb8bb1bc700e639d187a52c72f"
+   "doublet": "d49ac0b294c1777cfaf639a86f21c697ed3c456992b3428925a54b1d21725539"
   },
   "X_scVI": {
-   "cell_type": "798a7358078aa3bb6f3c0044f56e201e5534779db9eeecf7fe91022c832a35d7",
-   "batch": "36befa06ede690254d107c58746e8f7b96b6aa9b5dfa70f2b535dbab7cd2d896",
+   "cell_type": "9f1ef2824a841adcd49b07324fc1c2d610de1261c80768299bbc1dd5e6d1b23e",
+   "batch": "b26094ff64931759d616ac670060aabcfcd1e8bffa6c3deae7a988f9d333bd5e",
    "rare": "53b96b23d10ff8ea9bf70109a8e787b0a29687664281866b444e8046bf70de47",
-   "doublet": "2a9f1c28840878614f4082b2a5d2901aeb1b001a9f1fc8e7b222c4b061e2bb81"
+   "doublet": "7cda073d625601932299788fcf1ae695ed580e6d298df7e1ad580e8080edfcd1"
   },
   "X_pca": {
-   "cell_type": "b8f3dcfd421c98fb867c9bfcdbf7a822701ee5731b415bd8813541dc2d737945",
-   "batch": "095fb305227f4e786a7063180522b2904949a50a72f74936fa81bfbb77fdbc72",
+   "cell_type": "62f9a2afebdddd7a9418f53b009388ff33fd7fab1ffdff5a438044b35270e998",
+   "batch": "8fdcf207b582e45452ab9f0b4d038184fdbd513a66962643bd7f1e4ff7683e4b",
    "rare": "53b96b23d10ff8ea9bf70109a8e787b0a29687664281866b444e8046bf70de47",
-   "doublet": "c71405e6c6b3ec4f1ff3710496400273b588eb928d2ca6d0527ee989effd4076"
+   "doublet": "8d6b6491768bbbf717a0d7d23c89917bf8a6e76fdbf16b096bafa7dc67f7416d"
   }
  }
 }

@@ -22,18 +22,28 @@
  * no broadcast channel and no Web Lock, while a file's own workers share
  * its; and in a thread what belongs to the whole process fails the file at
  * once, as a request the network guard refused does.
+ *
+ * The runner times every file it runs and starts the next run's files
+ * longest first, those it has not timed before them
+ * (`scripts/lib/test-durations.mjs`); a table it cannot read costs only the
+ * order. It also keeps the most memory it saw each file hold, and starts no
+ * more files at once than the memory it may use holds, saying so, or none
+ * when one cannot fit (`scripts/lib/test-memory.mjs`).
  */
 // It runs the runner as a child process.
 import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getHeapStatistics } from 'node:v8';
+import { Worker } from 'node:worker_threads';
 
+import { durationsFile, longestFirst, readDurations, recordDurations } from '../scripts/lib/test-durations.mjs';
+import { SPARE_MB, plannedMb, usableMemory, watchGroup, watchThread } from '../scripts/lib/test-memory.mjs';
 import { runChild } from './helpers/sync-child.mjs';
 import { until } from './helpers/until.mjs';
 
@@ -41,7 +51,11 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 /** The line by which a planted file asks for a process of its own, as a test file of the tree writes it. */
 const OWN_PROCESS = `import ${JSON.stringify(pathToFileURL(path.join(ROOT, 'tests', 'helpers', 'process-of-its-own.mjs')).href)};\n`;
 
-/** `run-web-tests.mjs` on `files` with the stall bound `stallMs`, outside this run. */
+/**
+ * `run-web-tests.mjs` on `files` with the stall bound `stallMs`, outside this run, its test durations in this file's
+ * scratch space unless `env` names a table, and with memory for every planted file at once unless `env` says less:
+ * beside the rest of `npm test`, what is free here is not the subject.
+ */
 function runWebTests(files, stallMs, env = {}) {
   // Not a part of this run (`node --test` marks its files' processes).
   const { NODE_TEST_CONTEXT: _part, ...inherited } = process.env;
@@ -51,7 +65,10 @@ function runWebTests(files, stallMs, env = {}) {
   // its files' process trees before it ends.
   return runChild(process.execPath, [path.join(ROOT, 'scripts', 'run-web-tests.mjs'), ...files], {
     encoding: 'utf8',
-    env: { ...inherited, ...env, CELLUCID_TEST_STALL_MS: String(stallMs) },
+    env: {
+      ...inherited, CELLUCID_TEST_DURATIONS: path.join(tmpdir(), 'test-durations.json'), CELLUCID_TEST_MEMORY_MB: '65536', ...env,
+      CELLUCID_TEST_STALL_MS: String(stallMs),
+    },
   });
 }
 
@@ -166,7 +183,10 @@ test('an interrupted run removes its files\' scratch space; one killed outright 
     const file = path.join(dir, `${path.basename(note, '.scratch')}.test.mjs`);
     writeFileSync(file, `${scratchNoted(note)}import test from 'node:test';\ntest('waits', () => new Promise(() => { setInterval(() => {}, 1000); }));\n`);
     const { NODE_TEST_CONTEXT: _part, ...inherited } = process.env;
-    const runner = spawn(process.execPath, [path.join(ROOT, 'scripts', 'run-web-tests.mjs'), file], { stdio: 'ignore', env: { ...inherited, CELLUCID_TEST_STALL_MS: '300000' } });
+    const runner = spawn(process.execPath, [path.join(ROOT, 'scripts', 'run-web-tests.mjs'), file], {
+      stdio: 'ignore',
+      env: { ...inherited, CELLUCID_TEST_DURATIONS: path.join(dir, 'test-durations.json'), CELLUCID_TEST_STALL_MS: '300000' },
+    });
     const ended = new Promise(resolve => { runner.on('exit', (code, signal) => resolve({ code, signal })); });
     return { runner, ended };
   };
@@ -217,13 +237,14 @@ test('a file runs in a process of its own only when it imports the helper that a
   try {
     const where = "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { isMainThread } from 'node:worker_threads';\nimport { getHeapStatistics } from 'node:v8';\n";
     const planted = {
-      'in-a-thread': `${where}test('in a thread, with a process\\'s heap', () => { assert.equal(isMainThread, false); assert.equal(getHeapStatistics().heap_size_limit, Number(process.env.PROCESS_HEAP_LIMIT)); });\n`,
+      'in-a-thread': `${where}test('in a thread, with a process\\'s heap', () => { assert.equal(isMainThread, false); assert.equal(getHeapStatistics().heap_size_limit, Number(process.env.PROCESS_HEAP_LIMIT)); assert.ok(process.memoryUsage().heapUsed > 0); });\n`,
       'in-a-process': `${OWN_PROCESS}${where}test('in a process', () => assert.equal(isMainThread, true));\n`,
       // Each of these catches nothing: the error fails its test.
       'starts-a-child': "import test from 'node:test';\nimport { execFileSync } from 'node:child_process';\ntest('starts a child', () => execFileSync(process.execPath, ['-e', '']));\n",
       'changes-directory': "import test from 'node:test';\ntest('changes directory', () => process.chdir('..'));\n",
       'writes-environment': "import test from 'node:test';\ntest('writes the environment', () => { process.env.CELLUCID_PLANTED = '1'; });\n",
       'listens-for-a-signal': "import test from 'node:test';\ntest('listens for a signal', () => { process.on('SIGTERM', () => {}); });\n",
+      'reads-resident-memory': "import test from 'node:test';\ntest('reads the resident memory', () => process.memoryUsage().rss);\n",
       // A write that changes nothing changes nothing, as a library's delete of a name that is not set.
       'leaves-environment': "import test from 'node:test';\ntest('deletes what is not set', () => { delete process.env.CELLUCID_NEVER_SET; });\n",
       // A refusal the code caught fails the file all the same, when its thread exits.
@@ -246,14 +267,15 @@ test('a file runs in a process of its own only when it imports the helper that a
     for (const [name, what] of [
       ['starts-a-child', 'A child process \\(execFileSync\\)'], ['changes-directory', 'The working directory'],
       ['writes-environment', 'The environment \\(CELLUCID_PLANTED\\)'], ['listens-for-a-signal', 'A SIGTERM handler'],
+      ['reads-resident-memory', 'The resident memory \\(process\\.memoryUsage\\(\\)\\.rss\\)'],
     ]) {
       assert.match(output, new RegExp(`^# not ok .*${name}\\.test\\.mjs$`, 'm'), output);
       assert.match(output, refusal(what), `${name}:\n${output}`);
     }
     assert.match(output, /^# not ok .*asks-the-network\.test\.mjs$/m, output);
     assert.match(output, /\[network guard\] refused https:\/\/example\.invalid\//, output);
-    assert.match(output, /ℹ files 8/);
-    assert.match(output, /^ℹ fail 5$/m, output);
+    assert.match(output, /ℹ files 9/);
+    assert.match(output, /^ℹ fail 6$/m, output);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -309,10 +331,165 @@ test('files in threads at once share no broadcast channel and no Web Lock; a fil
       writeFileSync(file, source);
       return file;
     });
-    const run = runWebTests(files, 300_000);
+    // Side by side whatever this machine's CPUs: on two, the runner runs one
+    // file at a time, and the first would wait for the second without end.
+    const run = runWebTests(files, 300_000, { CELLUCID_TEST_FILES_AT_ONCE: '2' });
     const output = `${run.stdout}\n${run.stderr}`;
     assert.equal(run.status, 0, output);
     assert.match(output, /ℹ pass 2/, output);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the runner times each file it runs, and starts the next run\'s files longest first, the untimed before them', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cellucid-web-test-durations-'));
+  try {
+    const table = path.join(dir, 'durations', 'test-durations.json');
+    assert.equal(durationsFile(ROOT, { CELLUCID_TEST_DURATIONS: table }), table);
+    assert.equal(durationsFile(ROOT, {}), path.join(ROOT, 'node_modules', '.cache', 'cellucid', 'test-durations.json'));
+    const files = Object.fromEntries(['first', 'second', 'new', 'medium'].map(name => [name, path.join(dir, `${name}.test.mjs`)]));
+    for (const [name, file] of Object.entries(files)) writeFileSync(file, `import test from 'node:test';\ntest('${name}', () => {});\n`);
+    const given = [files.first, files.second, files.new, files.medium];
+    const key = file => path.relative(ROOT, file).split(path.sep).join('/');
+
+    // No table yet: every file starts as given, and the run writes one with the time of each file it ran, from its
+    // start to its end: at least the time node:test says the file's own tests took.
+    assert.deepEqual(longestFirst(given, ROOT, readDurations(table).records), given);
+    const first = runWebTests([files.first, files.second], 300_000, { CELLUCID_TEST_DURATIONS: table });
+    assert.equal(first.status, 0, `${first.stdout}\n${first.stderr}`);
+    const timed = readDurations(table);
+    assert.equal(timed.error, null);
+    assert.deepEqual([...timed.records.keys()].sort(), [key(files.first), key(files.second)].sort());
+    for (const file of [files.first, files.second]) {
+      const own = new RegExp(`^# ok ${path.relative(ROOT, file).replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&')}\n[\\s\\S]*?^# duration_ms ([\\d.]+)$`, 'm').exec(first.stdout);
+      assert.ok(own !== null, first.stdout);
+      assert.ok(timed.records.get(key(file)).ms >= Math.floor(Number(own[1])), `${file}: its wall time`);
+    }
+    // Then the untimed files first, as given, and the timed ones longest first.
+    const ms = file => timed.records.get(key(file)).ms;
+    const longer = ms(files.first) >= ms(files.second) ? files.first : files.second;
+    const shorter = longer === files.first ? files.second : files.first;
+    assert.deepEqual(longestFirst(given, ROOT, timed.records), [files.new, files.medium, longer, shorter]);
+    const took = ms => ({ ms, mb: null });
+    const equal = new Map([[key(files.second), took(5)], [key(files.first), took(5)], [key(files.medium), took(9)]]);
+    assert.deepEqual(longestFirst(given, ROOT, equal), [files.new, files.medium, files.first, files.second], 'equal times as given');
+
+    // A run merges its files into the table and keeps the others; an entry whose file is gone is dropped, and a run
+    // that measured no memory of a file keeps what was last measured.
+    assert.equal(recordDurations(table, ROOT, new Map([[files.medium, { ms: 50, mb: 70 }], [path.join(dir, 'gone.test.mjs'), took(9)]])), null);
+    assert.equal(recordDurations(table, ROOT, new Map([[files.medium, took(60)]])), null);
+    const merged = readDurations(table).records;
+    assert.deepEqual([...merged.keys()].sort(), [key(files.first), key(files.second), key(files.medium)].sort());
+    assert.deepEqual(merged.get(key(files.medium)), { ms: 60, mb: 70 });
+    assert.deepEqual(merged.get(key(files.second)), timed.records.get(key(files.second)));
+    assert.deepEqual(readdirSync(path.dirname(table)), ['test-durations.json'], 'written whole: nothing is left beside it');
+
+    // A table that cannot be read costs only the order: the run starts its files as given, passes, and writes it anew.
+    writeFileSync(table, '{"version": 2, "files": ');
+    assert.notEqual(readDurations(table).error, null);
+    assert.deepEqual(readDurations(table).records, new Map());
+    const unread = runWebTests([files.new], 300_000, { CELLUCID_TEST_DURATIONS: table });
+    assert.equal(unread.status, 0, `${unread.stdout}\n${unread.stderr}`);
+    assert.deepEqual([...readDurations(table).records.keys()], [key(files.new)]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('what a file holds is measured as it runs, its thread\'s heap and array buffers, or the processes of its group', async () => {
+  const hold = 'const held = new Uint8Array(100 * 2 ** 20).fill(1); setInterval(() => held.length, 1000);';
+  const thread = new Worker(hold, { eval: true });
+  const watched = watchThread(thread);
+  try {
+    await until(() => watched.mb >= 100, 'the thread\'s 100 MB measured');
+  } finally {
+    watched.stop();
+    await thread.terminate();
+  }
+  assert.ok(watched.mb < 300, `${watched.mb} MB`);
+
+  if (process.platform === 'win32') return; // No `ps`, nor process groups: such a file stays unmeasured.
+  // The group's leader holds nothing: the process it starts does.
+  const leader = spawn(process.execPath, ['-e', `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(hold)}], { stdio: 'ignore' }); setInterval(() => {}, 1000);`], { detached: true, stdio: 'ignore' });
+  const group = watchGroup(leader.pid);
+  try {
+    await until(() => group.mb >= 100, 'the group\'s 100 MB measured', { boundMs: 120_000 });
+  } finally {
+    group.stop();
+    process.kill(-leader.pid, 'SIGKILL');
+  }
+});
+
+test('the runner starts as many files at once as fit in its memory, saying so, and refuses when one cannot fit', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cellucid-web-test-memory-'));
+  try {
+    const table = path.join(dir, 'test-durations.json');
+    const log = path.join(dir, 'log');
+    const files = ['one', 'two', 'three'].map(name => path.join(dir, `${name}.test.mjs`));
+    for (const file of files) {
+      writeFileSync(file, "import { appendFileSync } from 'node:fs';\nimport test from 'node:test';\n"
+        + `appendFileSync(${JSON.stringify(log)}, '+');\ntest('ends', () => {});\nprocess.on('exit', () => appendFileSync(${JSON.stringify(log)}, '-'));\n`);
+    }
+    const held = mb => new Map(files.map(file => [file, { ms: 1, mb }]));
+    const env = { CELLUCID_TEST_DURATIONS: table, CELLUCID_TEST_FILES_AT_ONCE: '3' };
+    const run = (mb, memory) => {
+      writeFileSync(log, '');
+      if (mb === null) rmSync(table, { force: true });
+      else assert.equal(recordDurations(table, ROOT, held(mb)), null);
+      const { status, stdout, stderr } = runWebTests(files, 300_000, { ...env, CELLUCID_TEST_MEMORY_MB: String(memory) });
+      return { status, output: `${stdout}\n${stderr}`, log: readFileSync(log, 'utf8') };
+    };
+
+    // Room for all three, then for two, as the plan keeps for each: never three at once, and said.
+    const all = run(300, Math.ceil(3 * plannedMb(300)) + SPARE_MB);
+    assert.equal(all.status, 0, all.output);
+    assert.doesNotMatch(all.output, /of memory allows/);
+    const two = run(300, Math.ceil(2 * plannedMb(300)) + SPARE_MB);
+    assert.equal(two.status, 0, two.output);
+    assert.match(two.output, /^# [\d.]+ (?:GB|MB) of memory allows 2 test files at once, of up to 3$/m);
+    assert.equal(two.log.length, 6, two.log);
+    let underWay = 0;
+    for (const event of two.log) {
+      underWay += event === '+' ? 1 : -1;
+      assert.ok(underWay <= 2, `${two.log}: three files at once`);
+    }
+
+    // Less than one file holds, by its measure or, not measured, by what it may hold: refused, and none started.
+    for (const [mb, says] of [[300, /needs 300 MB/], [null, /may need \d+ MB/]]) {
+      const refused = run(mb, 200);
+      assert.equal(refused.status, 1, refused.output);
+      assert.match(refused.output, /^✖ not enough memory: .*\.test\.mjs .*, and these tests may use 200 MB/m);
+      assert.match(refused.output, says);
+      assert.equal(refused.log, '', 'a refused run starts no file');
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the memory a run may use is the tightest limit on its process, less what is in use under it and not its page cache', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cellucid-cgroup-'));
+  try {
+    const GB = 2 ** 30;
+    const plant = (folder, files) => {
+      mkdirSync(path.join(dir, folder), { recursive: true });
+      for (const [name, text] of Object.entries(files)) writeFileSync(path.join(dir, folder, name), `${text}\n`);
+    };
+    // A Slurm job on cgroup v2: the limit stands on the job, above the process's own cgroup.
+    plant('job/step/task', { 'memory.max': 'max', 'memory.current': 1 * GB, 'memory.stat': 'anon 0' });
+    plant('job/step', { 'memory.max': 'max' });
+    plant('job', { 'memory.max': 8 * GB, 'memory.current': 3 * GB, 'memory.stat': `anon ${GB / 2}\nactive_file ${GB}\ninactive_file ${GB}` });
+    const job = usableMemory({ cgroups: '0::/job/step/task\n', root: dir, machine: 64 * GB, held: GB / 4 });
+    assert.deepEqual(job, { limitMb: 8 * 1024, freeMb: 7 * 1024 });
+    // The machine's own memory where it is tighter, and where no cgroup bounds the process.
+    const machine = { limitMb: 4 * 1024, freeMb: 3.75 * 1024 };
+    assert.deepEqual(usableMemory({ cgroups: '0::/job/step/task\n', root: dir, machine: 4 * GB, held: GB / 4 }), machine);
+    assert.deepEqual(usableMemory({ cgroups: '', root: dir, machine: 4 * GB, held: GB / 4 }), machine);
+    // cgroup v1: the memory controller's own tree, `total_` lines, and near 2^63 for no limit.
+    plant('memory/box', { 'memory.limit_in_bytes': 2 * GB, 'memory.usage_in_bytes': GB, 'memory.stat': `total_active_file ${GB / 2}\ntotal_inactive_file 0\nactive_file 0` });
+    plant('memory', { 'memory.limit_in_bytes': '9223372036854771712' });
+    assert.deepEqual(usableMemory({ cgroups: '5:memory:/box\n1:cpu:/elsewhere\n', root: dir, machine: 64 * GB, held: 0 }), { limitMb: 2048, freeMb: 1536 });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

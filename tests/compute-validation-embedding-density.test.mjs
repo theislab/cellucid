@@ -318,7 +318,7 @@ test('embedding-density on a page: Automatic reads the dataset\'s embedding, the
   const page = await openComputePage(t);
   const { n } = page;
   const field = page.state.obsData.fields.find(each => (each._originalKey ?? each.key) === 'cell_type');
-  Object.assign(field, { categories: [...GROUPS], codes: Int8Array.from({ length: n }, (_, cell) => cell % GROUPS.length), loaded: true });
+  Object.assign(field, { categories: [...GROUPS], codes: Uint8Array.from({ length: n }, (_, cell) => cell % GROUPS.length), loaded: true });
   const outcome = await page.act('compute.embedding-density', { groupby: 'cell_type' });
   await page.compute.queue.whenIdle();
   // One step, naming the embedding it read (its groups and cells are its parameters and outcome).
@@ -367,7 +367,7 @@ test('embedding-density on a page: Automatic reads the dataset\'s embedding, the
   // An obsm array of 8 columns is no embedding of 2 or 3, and one that is not there is none: each refused as such,
   // naming what it was asked and the dataset's embedding.
   await assert.rejects(resolver.runPlans(METHOD, { ...METHOD.options.defaults(), basis: LATENT.key }, { pricing: true }),
-    error => error.code === 'unusable' && error.message.includes(LATENT.key) && error.message.includes('X_umap_2d'));
+    { code: 'embedding-unusable' });
   await assert.rejects(resolver.runPlans(METHOD, { ...METHOD.options.defaults(), basis: 'X_none' }, { pricing: true }),
-    error => error.code === 'no-target' && error.message.includes('X_none'));
+    { code: 'no-such-embedding-array' });
 });

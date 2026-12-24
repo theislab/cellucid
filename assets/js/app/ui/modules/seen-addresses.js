@@ -13,9 +13,11 @@
  * - **typed or pasted** into the address bar (Session › Open data) and
  *   submitted, or into the agent chat's message they sent (`noteSeenAddress`,
  *   `noteSeenAddressesIn`);
- * - **open now** or **listed** in My datasets (`isSeenAddress`'s `shown`:
- *   the opening's own record, which a link the person clicked to open this
- *   page is too).
+ * - **opened** in this tab: by an address, by the link the person clicked to
+ *   open this page, or by an agent they allowed. It is noted as its dataset
+ *   opens (`dataset-open-action.js`), so it stays seen when another dataset
+ *   takes its place;
+ * - **listed** in My datasets (`isSeenAddress`'s `shown`).
  *
  * Addresses are compared exactly, in one spelling (`addressKeyOf`: a server
  * by its address, a web address by its normalized href, anything else as
@@ -59,7 +61,7 @@ function addressKeyOf(text, options = {}) {
 
 /**
  * Note an address the person typed or pasted and submitted (the address
- * bar).
+ * bar), or one a dataset was opened at.
  * @param {string} text
  */
 export function noteSeenAddress(text) {

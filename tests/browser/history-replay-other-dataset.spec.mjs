@@ -9,25 +9,27 @@
  * epsilon), score is the same, and CD3E is CD3D. Steps taken on A are
  * replayed on B twice, from A's saved state (Saved states › Replay here) and
  * from A's session file (History menu › Replay a session file here…). Each
- * replay starts a new tracker on B linked to A's tracker; every step is
- * applied by name; the three that do not match (beta, alpha, CD3E) are kept
- * in the new tracker, flagged with the sentence that says why, and listed
- * under the status line; undo walks back step by step to exactly the state
- * the replay started on; B's own tracker keeps its steps; a session saved
- * on B and loaded again still says where its steps came from.
+ * replay starts a new history on B linked to A's history; every step is
+ * applied by name; the ones that do not match (beta, alpha, CD3E) and the
+ * run of an analysis set to compare one of them are kept in the new history,
+ * flagged with the sentence that says why, and listed under the status line;
+ * undo walks back step by step to exactly the state the replay started on;
+ * B's own history keeps its steps; a session saved on B and loaded again
+ * still says where its steps came from.
  */
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { notificationsShown } from './helpers/what-pages-said.mjs';
+import { lookAt } from './helpers/walk.mjs';
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { waitForDatasetReady, waitForPageAtRest } from './helpers/dataset-ready.mjs';
-import { takeSteps, waitForHistory } from './helpers/state-history.mjs';
+import { takeSteps, waitForHistory, whenHistoryKept } from './helpers/state-history.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
 
 const OTHER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'replay-other.h5ad');
@@ -43,9 +45,14 @@ const WORKFLOW = Object.freeze([
   [['highlight.category', { field: CELL_TYPE, categories: ['gamma'] }], null],
   [['filter.category.visibility', { field: CELL_TYPE, categories: ['beta'], visible: false }], /beta/],
   [['filter.category.visibility', { field: CELL_TYPE, categories: ['gamma'], visible: false }], null],
+  [['analysis.differential.set', { options: { compare: 'categories', field: 'cell_type', within: 'all' } }], null],
   [['color.category', { field: CELL_TYPE, category: 'alpha', color: '#ff0000' }], /alpha/],
   [['color.by', { field: { source: 'obs', key: 'score' } }], null],
   [['color.by', { field: { source: 'var', key: 'CD3E' } }], /CD3E/],
+  [['analysis.differential.set', { options: { categoriesA: { mode: 'subset', ids: ['alpha'] }, categoriesB: { mode: 'subset', ids: ['gamma'] } } }], /alpha/],
+  [['analysis.run', { analysis: 'differential' }], /was not applied\), so it was not run/],
+  // The groups alone: of the field Marker genes groups by as they are chosen.
+  [['analysis.markers.set', { options: { testGroups: { mode: 'subset', ids: ['beta', 'gamma'] } } }], /beta/],
   [['color.by', { field: { source: 'var', key: 'GAPDH' } }], null],
 ]);
 const UNMATCHED = WORKFLOW.filter(([, reason]) => reason !== null).length;
@@ -60,8 +67,8 @@ function collectProductErrors(page) {
 }
 
 
-/** The shown tracker and every tracker, as plain facts. */
-function trackerFacts(page) {
+/** The history shown and every one of the dataset, as plain facts. */
+function historyFacts(page) {
   return page.evaluate(() => {
     const history = window._cellucidHistories.current();
     const facts = tree => ({
@@ -73,7 +80,7 @@ function trackerFacts(page) {
         label: step.label, type: step.type, origin: step.by.origin, status: step.status, note: step.reason, touches: [...step.touches],
       })),
     });
-    return { active: facts(history.active), trackers: history.trackers().map(facts) };
+    return { active: facts(history.active), histories: history.histories().map(facts) };
   });
 }
 
@@ -110,7 +117,7 @@ function replayRow(page) {
 }
 
 /**
- * The banner above the graph (one line: where the tracker comes from) and
+ * The banner above the graph (one line: where the history comes from) and
  * the report it opens (Report…): each step not applied here, with why.
  */
 async function replayReport(page) {
@@ -131,10 +138,10 @@ async function replayReport(page) {
   return report;
 }
 
-/** Use another tracker, as a person does: the branch picker's tracker menu. */
-async function useTracker(page, name) {
+/** Use another history, as a person does: the branch picker's history menu. */
+async function useHistory(page, name) {
   await page.locator('#history-branch-btn').click();
-  await page.locator('#history-branches .history-tracker-btn').click();
+  await page.locator('#history-branches .history-choose-btn').click();
   await page.getByRole('menuitemcheckbox', { name }).click();
   await page.locator('#history-branch-btn').click();
 }
@@ -160,16 +167,9 @@ function expectReplayedSteps(steps, labelsOnA) {
   });
 }
 
-test('a history recorded on one dataset replays on another, in a new tracker linked to it, reporting every step that did not match', async ({ page }, testInfo) => {
+test('a history recorded on one dataset replays on another, in a new history linked to it, reporting every step that did not match', async ({ page }, testInfo) => {
   test.setTimeout(240_000);
   const errors = collectProductErrors(page);
-
-  // Panels, windows and theme are not recorded here (History settings): the
-  // sections this spec opens would otherwise be steps or not depending on
-  // whether they open before the history starts; the workflow is the history.
-  await page.addInitScript(() => {
-    try { localStorage.setItem('cellucid:history-settings', JSON.stringify({ recordLayout: false })); } catch { /* none kept */ }
-  });
 
   // ---- Dataset A: the workflow, kept in this browser and saved as a session file.
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=browser-ci`, { waitUntil: 'domcontentloaded' });
@@ -184,7 +184,7 @@ test('a history recorded on one dataset replays on another, in a new tracker lin
     const history = window._cellucidHistories.current();
     return {
       dataset: { id: history.dataset.id, name: history.dataset.name },
-      tracker: { id: history.active.id, name: history.active.name },
+      history: { id: history.active.id, name: history.active.name },
       head: history.active.headId,
       branch: { id: history.active.mainBranch, name: history.active.branches.get(history.active.mainBranch).name },
       labels: [...history.active.steps.values()].slice(1).map(step => step.label),
@@ -203,35 +203,43 @@ test('a history recorded on one dataset replays on another, in a new tracker lin
   await waitForHistory(page, { dataset: 'Replay fixture' });
   await takeSteps(page, [['color.by', { field: { source: 'obs', key: 'score' } }]]);
   await waitForPageAtRest(page);
-  const own = (await trackerFacts(page)).active;
+  const own = (await historyFacts(page)).active;
   expect(own.steps.map(step => step.label)).toEqual(['Color: score']);
   const startedOn = await shownAndRecorded(page);
   expect(startedOn.shown).toEqual(startedOn.recorded);
 
-  // ---- Replay A's saved state on B: Load… › Replay here.
+  // ---- Replay A's saved state on B: Open… › Replay here.
   await page.locator('#history-load-btn').click();
   await expect(page.locator('#saved-states-dialog')).toBeVisible();
   await expect(replayRow(page)).toHaveCount(1);
   // B's own history is the one shown: it offers no replay onto itself.
   await expect(page.locator('.saved-state[data-current="true"] [data-saved-action="replay"]')).toBeHidden();
-  await replayRow(page).getByRole('button', { name: /^Replay the steps of .* on the dataset shown$/ }).click();
+  // This tab keeps it as it changes: said in place of when it changed, and not offered to delete; A's is.
+  const shownRow = page.locator('.saved-state[data-current="true"]');
+  await expect(shownRow.locator('.saved-state-meta')).toHaveText(/ · in use by this tab$/);
+  await expect(shownRow.locator('[data-saved-action="delete"]')).toBeDisabled();
+  await expect(replayRow(page).locator('[data-saved-action="delete"]')).toBeEnabled();
+  await lookAt(page, testInfo, 'load-in-use-by-this-tab', {
+    subject: '#saved-states-dialog', box: '#saved-states-dialog', widths: 'as-is', oneLine: '.saved-state-meta, .saved-state-name',
+  });
+  await replayRow(page).getByRole('button', { name: /^Replay here: the steps of .* on the dataset shown$/ }).click();
   await expect(page.locator('#saved-states-dialog')).toBeHidden();
   await expect(page.locator('#history-banner')).toBeVisible({ timeout: 60_000 });
-  // The banner shows once the new tracker starts; its report opens once the replay has ended
+  // The banner shows once the new history starts; its report opens once the replay has ended
   // (steps did not match): only then are its steps all there.
   await expect(page.locator('#history-replay-dialog')).toBeVisible({ timeout: 60_000 });
   await waitForPageAtRest(page);
 
-  const first = await trackerFacts(page);
-  expect(first.trackers.map(tracker => tracker.name)).toEqual([own.name, 'Replay of Current UI fixture']);
+  const first = await historyFacts(page);
+  expect(first.histories.map(history => history.name)).toEqual([own.name, 'Replay of Current UI fixture']);
   expect(first.active.name).toBe('Replay of Current UI fixture');
   // It names the saved state it came from, so its report can replay it again with other names.
   expect(first.active.from).toEqual({
-    dataset: source.dataset, tracker: source.tracker, branch: source.branch, step: source.head, file: null, saved: expect.any(String),
+    dataset: source.dataset, history: source.history, branch: source.branch, step: source.head, file: null, saved: expect.any(String),
   });
   expectReplayedSteps(first.active.steps, source.labels);
-  // B's own tracker is as it was.
-  expect(first.trackers[0]).toEqual(own);
+  // B's own history is as it was.
+  expect(first.histories[0]).toEqual(own);
   // What matched is applied by name on B's cells; what did not changed nothing.
   expect(await liveState(page)).toEqual({
     hidden: [['gamma']],
@@ -277,9 +285,9 @@ test('a history recorded on one dataset replays on another, in a new tracker lin
   }
   expect((await shownAndRecorded(page)).shown).toEqual(finished.shown);
 
-  // ---- Replay A's session file on B, from B's own tracker: ⋯ › Replay a saved history… › Replay a session file here….
-  await useTracker(page, own.name);
-  await expect.poll(async () => (await trackerFacts(page)).active.id).toBe(own.id);
+  // ---- Replay A's session file on B, from B's own history: ⋯ › Replay a saved history… › Replay a session file here….
+  await useHistory(page, own.name);
+  await expect.poll(async () => (await historyFacts(page)).active.id).toBe(own.id);
   await expect(page.locator('#history-banner')).toBeHidden();
   expect((await shownAndRecorded(page)).shown).toEqual(startedOn.shown);
   await page.locator('#history-menu-btn').click();
@@ -287,18 +295,18 @@ test('a history recorded on one dataset replays on another, in a new tracker lin
   const chooser = page.waitForEvent('filechooser');
   await page.locator('#saved-states-replay-file').click();
   await (await chooser).setFiles(sessionA);
-  await expect.poll(async () => (await trackerFacts(page)).trackers.length, { timeout: 60_000 }).toBe(3);
+  await expect.poll(async () => (await historyFacts(page)).histories.length, { timeout: 60_000 }).toBe(3);
   await expect(page.locator('#history-banner')).toBeVisible();
   // Its report opens itself (steps did not match): closed, the page is the person's again.
   await expect(page.locator('#history-replay-dialog')).toBeVisible();
   await page.locator('#history-replay-dialog').getByRole('button', { name: 'Keep as is', exact: true }).click();
   await waitForPageAtRest(page);
-  const second = await trackerFacts(page);
+  const second = await historyFacts(page);
   // It names the session file it came from (by its name), and no saved state.
   expect(second.active.from).toEqual({ ...first.active.from, file: 'dataset-a.cellucid-session', saved: null });
   expectReplayedSteps(second.active.steps, source.labels);
   expect(second.active.steps).toEqual(first.active.steps.map(step => ({ ...step })));
-  expect(second.trackers.find(tracker => tracker.id === own.id)).toEqual(own);
+  expect(second.histories.find(history => history.id === own.id)).toEqual(own);
   expect(await liveState(page)).toEqual({
     hidden: [['gamma']], categoryColors: [], groups: [{ category: 'gamma', cells: 40 }], field: { source: 'var', key: 'GAPDH' },
   });
@@ -308,24 +316,24 @@ test('a history recorded on one dataset replays on another, in a new tracker lin
   await clickSaveSession(page);
   const sessionB = testInfo.outputPath('dataset-b.cellucid-session');
   await (await downloadB).saveAs(sessionB);
-  await useTracker(page, own.name);
+  await useHistory(page, own.name);
   await expect(page.locator('#history-banner')).toBeHidden();
   const load = page.waitForEvent('filechooser');
   await clickLoadSession(page);
   await (await load).setFiles(sessionB);
-  // Loaded beside the page's own trackers: the file's three, named apart, its active one shown.
-  await expect.poll(async () => (await trackerFacts(page)).trackers.length, { timeout: 60_000 }).toBe(second.trackers.length * 2);
-  const reloaded = await trackerFacts(page);
+  // Loaded beside the page's own histories: the file's three, named apart, its active one shown.
+  await expect.poll(async () => (await historyFacts(page)).histories.length, { timeout: 60_000 }).toBe(second.histories.length * 2);
+  const reloaded = await historyFacts(page);
   expect(reloaded.active.id).not.toBe(second.active.id);
   expect(reloaded.active.name).toBe(`${second.active.name} (shared)`);
-  // A replayed tracker loaded keeps where its steps came from.
+  // A replayed history loaded keeps where its steps came from.
   expect(reloaded.active.from).toEqual(second.active.from);
   expect(reloaded.active.steps).toEqual(second.active.steps);
   expect((await replayReport(page)).summary).toBe(report.summary);
 
   // No change was made outside the history anywhere.
-  for (const tracker of reloaded.trackers) {
-    expect(tracker.steps.filter(step => step.label === 'Changed outside the history'), tracker.name).toEqual([]);
+  for (const history of reloaded.histories) {
+    expect(history.steps.filter(step => step.label === 'Changed outside the history'), history.name).toEqual([]);
   }
   expect(errors).toEqual([]);
 });
@@ -333,23 +341,20 @@ test('a history recorded on one dataset replays on another, in a new tracker lin
 test('Use instead: the names that did not match are chosen in the report, and the steps replay again with them', async ({ page }) => {
   test.setTimeout(240_000);
   const errors = collectProductErrors(page);
-  await page.addInitScript(() => {
-    try { localStorage.setItem('cellucid:history-settings', JSON.stringify({ recordLayout: false })); } catch { /* none kept */ }
-  });
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=browser-ci`, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
   await openCollapsedPanels(page);
   await waitForDatasetReady(page, 120);
   await waitForHistory(page, { dataset: 'Current UI fixture' });
   await takeSteps(page, WORKFLOW.map(([step]) => step));
-  await page.evaluate(() => window._cellucidHistories.flush());
+  await whenHistoryKept(page);
 
   await chooseFiles(page.locator('#user-data-file-input'), OTHER);
   await expect(page.locator('#dataset-name')).toHaveText('Replay fixture');
   await waitForDatasetReady(page, 120);
   await waitForHistory(page, { dataset: 'Replay fixture' });
   await page.locator('#history-load-btn').click();
-  await replayRow(page).getByRole('button', { name: /^Replay the steps of .* on the dataset shown$/ }).click();
+  await replayRow(page).getByRole('button', { name: /^Replay here: the steps of .* on the dataset shown$/ }).click();
 
   // The report offers a name of B for each of A's names it lacks: two categories and a gene.
   const dialog = page.locator('#history-replay-dialog');
@@ -357,25 +362,34 @@ test('Use instead: the names that did not match are chosen in the report, and th
   const again = dialog.getByRole('button', { name: 'Replay again with these names' });
   await expect(again).toBeDisabled();
   await expect(dialog.getByRole('button', { name: 'Keep as is', exact: true })).toBeVisible();
-  const beta = dialog.getByRole('combobox', { name: 'Use instead of the category “beta”' });
+  // Two steps name beta, the test of its cells too: one choice, shown at both.
+  const betas = dialog.getByRole('combobox', { name: 'Use instead of the category “beta”' });
+  await expect(betas).toHaveCount(2);
+  const beta = betas.first();
   await expect(beta).toBeEnabled();
+  await expect(betas.last()).toBeEnabled();
   expect(await beta.locator('option').allTextContents()).toEqual(['Use instead…', 'gamma', 'delta', 'epsilon']);
   await beta.selectOption('delta');
+  await expect(betas.last()).toHaveValue('delta');
   await expect(again).toBeEnabled();
-  await dialog.getByRole('combobox', { name: 'Use instead of the category “alpha”' }).selectOption('epsilon');
+  // Two steps name alpha, the color and the analysis's group: chosen at one, it is chosen at both.
+  const alpha = dialog.getByRole('combobox', { name: 'Use instead of the category “alpha”' });
+  await expect(alpha).toHaveCount(2);
+  await alpha.first().selectOption('epsilon');
+  await expect(alpha.last()).toHaveValue('epsilon');
   const gene = dialog.getByRole('combobox', { name: 'Use instead of the gene “CD3E”' });
   await gene.fill('CD3D');
   await again.click();
   await expect(dialog).toBeHidden();
 
-  // A new tracker, every step applied with the names chosen; it keeps them (its mapping).
-  await expect.poll(async () => (await trackerFacts(page)).trackers.length, { timeout: 60_000 }).toBe(3);
-  // The tracker is there as the replay starts; its steps are made one by one. Every step matched: the
+  // A new history, every step applied with the names chosen; it keeps them (its mapping).
+  await expect.poll(async () => (await historyFacts(page)).histories.length, { timeout: 60_000 }).toBe(3);
+  // The history is there as the replay starts; its steps are made one by one. Every step matched: the
   // status line says so as it ends, and no report opens.
   await expect.poll(async () => (await notificationsShown(page)).map(notice => notice.text).join('\n'), { timeout: 60_000 }).toContain(`Replayed ${WORKFLOW.length} steps; every one matched.`);
   await waitForPageAtRest(page);
-  const replayed = await trackerFacts(page);
-  // A second replay of the same source is named apart, as every replayed tracker is.
+  const replayed = await historyFacts(page);
+  // A second replay of the same source is named apart, as every replayed history is.
   expect(replayed.active.name).toBe('Replay of Current UI fixture (replay)');
   // Replayed again from where the first replay started, every step applies with the names chosen.
   expect(replayed.active.steps.map(step => (step.status === 'applied' ? 'applied' : `${step.label}: ${step.note}`))).toEqual(WORKFLOW.map(() => 'applied'));
@@ -388,6 +402,13 @@ test('Use instead: the names that did not match are chosen in the report, and th
   expect(live.hidden.flat().sort()).toEqual(['delta', 'gamma']);
   expect(live.groups).toEqual([{ category: 'gamma', cells: 40 }]);
   expect(live.field).toEqual({ source: 'var', key: 'GAPDH' });
+  // The analysis compared the category chosen for A's, whose field an earlier step had set.
+  expect(await page.evaluate(async () => {
+    const { getStateDomains } = await import('/assets/js/app/actions/index.js');
+    const { docked } = await getStateDomains().owner('analysis').capture();
+    const { settings, result } = docked.modes.differential;
+    return [settings, result.provenance].map(({ options }) => [options.field, options.categoriesA.ids, options.categoriesB.ids]);
+  })).toEqual([['cell_type', ['epsilon'], ['gamma']], ['cell_type', ['epsilon'], ['gamma']]]);
   await expect(dialog).toBeHidden();
   expect(errors).toEqual([]);
 });

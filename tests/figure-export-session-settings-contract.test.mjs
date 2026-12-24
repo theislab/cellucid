@@ -10,6 +10,8 @@ import {
   FIGURE_EXPORT_SESSION_SETTINGS_VERSION,
   FIGURE_EXPORT_SETTING_RANGES,
   trackCommittedNumber,
+  referenceGridOf,
+  titleSettingsOf,
 } from '../assets/js/app/exports/figure/session-settings.js';
 
 function settings(overrides = {}) {
@@ -17,6 +19,7 @@ function settings(overrides = {}) {
     version: 3,
     sizePreset: 'custom',
     width: 160,
+    height: 90.5,
     frame: { lockAspect: true, rect: { x: 0.1, y: 0.2, width: 0.5, height: 0.4 } },
     background: 'custom',
     backgroundColor: '#123abc',
@@ -56,66 +59,67 @@ test('derived values are absent, never recorded', () => {
   assert.doesNotThrow(() => assertFigureExportSessionSettings(settings({ autoTextSize: true, fontSizes: null })));
   assert.throws(
     () => assertFigureExportSessionSettings(settings({ autoTextSize: true })),
-    /fontSizes must be null while autoTextSize derives them/
+    { code: 'figure-setting-font-sizes-auto' }
   );
   assert.doesNotThrow(() => assertFigureExportSessionSettings(settings({ titleFollowsDataset: true, title: null })));
   assert.throws(
     () => assertFigureExportSessionSettings(settings({ titleFollowsDataset: true })),
-    /title must be null while the title follows the dataset/
+    { code: 'figure-setting-title-follows' }
   );
   assert.doesNotThrow(() => assertFigureExportSessionSettings(settings({ frame: null, preview: { enabled: false, colorblindMode: 'none' } })));
 });
 
 test('unknown, missing or wrong-version keys are refused, never repaired', () => {
-  assert.throws(() => assertFigureExportSessionSettings(settings({ extra: 1 })), /\(unexpected: extra\)/);
+  assert.throws(() => assertFigureExportSessionSettings(settings({ extra: 1 })), { code: 'record-keys', unexpectedKeys: ['extra'] });
   const missing = settings();
   delete missing.dpi;
-  assert.throws(() => assertFigureExportSessionSettings(missing), /Figure-export session settings must contain exactly: .*\(missing: dpi\)/);
-  assert.throws(() => assertFigureExportSessionSettings(settings({ version: 1 })), /version must be 3/);
+  assert.throws(() => assertFigureExportSessionSettings(missing), { code: 'record-keys', missingKeys: ['dpi'] });
+  assert.throws(() => assertFigureExportSessionSettings(settings({ version: 1 })), { code: 'figure-setting-version' });
   assert.throws(
     () => assertFigureExportSessionSettings(settings({ fontSizes: { base: 14 } })),
-    /fontSizes must contain exactly: .*\(missing: /
+    { code: 'record-keys', missingKeys: ['axisLabel', 'centroidLabel', 'legend', 'ticks', 'title'] }
   );
   assert.throws(
     () => assertFigureExportSessionSettings(settings({ frame: { lockAspect: true, rect: { x: 0, y: 0, w: 1, h: 1 } } })),
-    /frame\.rect must contain exactly: height, width, x, y \(missing: height, width; unexpected: h, w\)/
+    { code: 'record-keys', missingKeys: ['height', 'width'], unexpectedKeys: ['h', 'w'] }
   );
-  assert.throws(() => assertFigureExportSessionSettings(null), /must be a plain object/);
-  assert.throws(() => assertFigureExportSessionSettings([]), /must be a plain object/);
+  assert.throws(() => assertFigureExportSessionSettings(null), { code: 'record-type' });
+  assert.throws(() => assertFigureExportSessionSettings([]), { code: 'record-type' });
 });
 
 test('every enumerated and ranged value is checked', () => {
   const invalid = [
-    [{ sizePreset: '1600x1200' }, /sizePreset/],
-    [{ width: 9.9 }, /width must be a width in millimetres, at least 10/],
-    [{ width: Number.NaN }, /width/],
-    [{ width: '160' }, /width/],
+    [{ sizePreset: '1600x1200' }, { code: 'figure-setting-choice' }],
+    [{ width: 9.9 }, { code: 'figure-setting-width-minimum' }],
+    [{ width: Number.NaN }, { code: 'figure-setting-width-minimum' }],
+    [{ width: '160' }, { code: 'figure-setting-width-minimum' }],
     // A preset is its own width; any other is custom.
-    [{ sizePreset: 'single-column', width: 90 }, /width must be 89 mm, the single-column width/],
-    [{ height: 120 }, /unexpected: height/],
-    [{ fontSizes: { base: 7.25, legend: 7, ticks: 6, axisLabel: 7, title: 8, centroidLabel: 6 } }, /fontSizes\.base must be a size in points from 1 to 375, in steps of 0\.5/],
-    [{ fontSizes: { base: 400, legend: 7, ticks: 6, axisLabel: 7, title: 8, centroidLabel: 6 } }, /fontSizes\.base/],
-    [{ background: 'black' }, /background must be one of/],
-    [{ backgroundColor: '#ABCDEF' }, /lowercase #rrggbb/],
-    [{ fontFamily: 'Comic Sans' }, /fontFamily/],
-    [{ fontSizes: { base: 0, legend: 6.5, ticks: 6, axisLabel: 7, title: 9, centroidLabel: 5.5 } }, /fontSizes\.base/],
-    [{ title: 3 }, /title must be a string/],
-    [{ includeAxes: 'true' }, /includeAxes must be a boolean/],
-    [{ legendPosition: 'left' }, /legendPosition/],
-    [{ selectionMutedOpacity: 1.5 }, /selectionMutedOpacity/],
-    [{ preview: { enabled: true, colorblindMode: 'mono' } }, /preview\.colorblindMode/],
-    [{ preview: { enabled: false, colorblindMode: 'none' } }, /frame requires preview\.enabled/],
-    [{ download: 'pdf' }, /download/],
-    [{ dpi: '300' }, /dpi/],
-    [{ svgStrategy: 'raster' }, /svgStrategy/],
-    [{ optimizedTargetCount: 999 }, /optimizedTargetCount/],
-    [{ frame: { lockAspect: false, rect: { x: 0.8, y: 0, width: 0.5, height: 1 } } }, /crop/i],
+    [{ sizePreset: 'single-column', width: 90 }, { code: 'figure-setting-width-preset' }],
+    [{ height: 9 }, { code: 'figure-setting-height-minimum' }],
+    [{ depth: 120 }, { code: 'record-keys', unexpectedKeys: ['depth'] }],
+    [{ fontSizes: { base: 7.25, legend: 7, ticks: 6, axisLabel: 7, title: 8, centroidLabel: 6 } }, { code: 'figure-setting-font-size' }],
+    [{ fontSizes: { base: 400, legend: 7, ticks: 6, axisLabel: 7, title: 8, centroidLabel: 6 } }, { code: 'figure-setting-font-size' }],
+    [{ background: 'black' }, { code: 'figure-setting-choice' }],
+    [{ backgroundColor: '#ABCDEF' }, { code: 'figure-setting-background' }],
+    [{ fontFamily: 'Comic Sans' }, { code: 'figure-setting-choice' }],
+    [{ fontSizes: { base: 0, legend: 6.5, ticks: 6, axisLabel: 7, title: 9, centroidLabel: 5.5 } }, { code: 'figure-setting-font-size' }],
+    [{ title: 3 }, { code: 'figure-setting-text' }],
+    [{ includeAxes: 'true' }, { code: 'figure-setting-boolean' }],
+    [{ legendPosition: 'left' }, { code: 'figure-setting-choice' }],
+    [{ selectionMutedOpacity: 1.5 }, { code: 'figure-setting-muted-opacity' }],
+    [{ preview: { enabled: true, colorblindMode: 'mono' } }, { code: 'figure-setting-choice' }],
+    [{ preview: { enabled: false, colorblindMode: 'none' } }, { code: 'figure-setting-frame-preview' }],
+    [{ download: 'gif' }, { code: 'figure-setting-choice' }],
+    [{ dpi: '300' }, { code: 'figure-setting-choice' }],
+    [{ svgStrategy: 'raster' }, { code: 'figure-setting-choice' }],
+    [{ optimizedTargetCount: 999 }, { code: 'figure-setting-whole-number' }],
+    [{ frame: { lockAspect: false, rect: { x: 0.8, y: 0, width: 0.5, height: 1 } } }, { code: 'figure-crop-outside' }],
   ];
   for (const [override, message] of invalid) {
     assert.throws(() => assertFigureExportSessionSettings(settings(override)), message, JSON.stringify(override));
   }
   // Full vector until another is chosen: never "none chosen".
-  assert.throws(() => assertFigureExportSessionSettings(settings({ svgStrategy: null })), /svgStrategy/);
+  assert.throws(() => assertFigureExportSessionSettings(settings({ svgStrategy: null })), { code: 'figure-setting-choice' });
   // Every journal column is its own width; a custom width has no widest.
   for (const [sizePreset, width] of [['single-column', 89], ['one-and-half-column', 120], ['double-column', 183], ['custom', 10], ['custom', 2400]]) {
     assert.doesNotThrow(() => assertFigureExportSessionSettings(settings({ sizePreset, width })), sizePreset);
@@ -133,7 +137,7 @@ test('a session saved mid-edit records the last valid width; the box keeps what 
   const width = numberBox('1200');
   const tracked = trackCommittedNumber(width, {
     label: 'width',
-    range: FIGURE_EXPORT_SETTING_RANGES.widthMm,
+    range: FIGURE_EXPORT_SETTING_RANGES.sideMm,
     integer: false,
   });
   assert.equal(tracked.read(), 1200);
@@ -154,6 +158,16 @@ test('a session saved mid-edit records the last valid width; the box keeps what 
   width.value = '1800';
   width.dispatchEvent(new Event('change'));
   assert.equal(tracked.read(), 1800);
+
+  // An empty height is a value: the one the figure's plots make.
+  const height = numberBox('');
+  const own = trackCommittedNumber(height, { label: 'height', range: FIGURE_EXPORT_SETTING_RANGES.sideMm, integer: false, empty: true });
+  assert.equal(own.read(), null);
+  for (const [typed, held] of [['6', null], ['60', 60], ['60,', 60], ['', null]]) {
+    height.value = typed;
+    height.dispatchEvent(new Event('input'));
+    assert.equal(own.read(), held, `"${typed}" typed`);
+  }
 });
 
 test('decimal controls track the same way, and a value never valid is an error', () => {
@@ -176,10 +190,10 @@ test('decimal controls track the same way, and a value never valid is an error',
 
   const never = trackCommittedNumber(numberBox('abc'), {
     label: 'width (mm)',
-    range: FIGURE_EXPORT_SETTING_RANGES.widthMm,
+    range: FIGURE_EXPORT_SETTING_RANGES.sideMm,
     integer: false,
   });
-  assert.throws(() => never.read(), /width \(mm\) has never held a number of at least 10/);
+  assert.throws(() => never.read(), { code: 'figure-setting-last-number' });
 });
 
 // ---------------------------------------------------------------------------
@@ -221,26 +235,49 @@ test('every setting of the record is a parameter of figure-export.set, in its sn
   assert.equal(getActionCatalog().get('figure-export.get').result, FIGURE_EXPORT_SETTINGS);
   assert.equal(schemaProblem(FIGURE_EXPORT_SETTINGS, params), null);
   assert.notEqual(schemaProblem(FIGURE_EXPORT_SETTINGS, { ...params, frame: 'cells' }), null, 'a setting read back is never "cells"');
-  // A step of version 1 that left the strategy unchosen comes up as full vector; a step of
-  // version 1 or 2 sized in CSS pixels (1/96 inch) comes up in millimetres and points:
-  // its box's width is the figure's width (691.65 px is 183 mm, double column), its height
-  // goes, its text sizes are points to the half point (12 px is 9 pt, 11 px 8.5).
-  const { upgradeParams } = await import('../assets/js/app/actions/catalog.js');
-  assert.deepEqual(upgradeParams(definition, 1, { svg_strategy: null, width: 900 }), { width: 238.1, size_preset: 'custom', svg_strategy: 'full-vector' });
-  assert.deepEqual(upgradeParams(definition, 1, { svg_strategy: 'hybrid' }), { svg_strategy: 'hybrid' });
-  assert.deepEqual(upgradeParams(definition, 2, { width: 691.65, height: 500, size_preset: '1600x1200' }), { width: 183, size_preset: 'double-column' });
-  assert.deepEqual(
-    upgradeParams(definition, 2, { auto_text_size: false, font_sizes: { base: 12, legend: 11, ticks: 10, axis_label: 12, title: 15, centroid_label: 9 } }),
-    { auto_text_size: false, font_sizes: { base: 9, legend: 8.5, ticks: 7.5, axis_label: 9, title: 11.5, centroid_label: 7 } },
-  );
-  assert.deepEqual(upgradeParams(definition, 2, { height: 900, include_axes: true }), { include_axes: true });
-  // A size that followed the window was no one's choice: it upgrades to the default, never to a
-  // custom width measured off the window that saved it (a 1440 px window's half was 190.5 mm).
-  assert.deepEqual(upgradeParams(definition, 2, { width: 720, height: 450, size_preset: 'screen-half', include_axes: true }), { include_axes: true });
-  assert.deepEqual(upgradeParams(definition, 2, { width: 1440, height: 900, size_preset: 'screen' }), {});
-  const upgraded = upgradeParams(definition, 2, { width: 1600, height: 1200, size_preset: '1600x1200', include_legend: true });
-  assert.equal(schemaProblem(FIGURE_EXPORT_PARAMS, upgraded), null);
   assert.equal(definition.coalesce({ title: 'a', title_follows_dataset: false }), 'title,title_follows_dataset');
+});
+
+test('a title given stops following the dataset, null is none, and the switch alone keeps what is shown or derives it again', () => {
+  const following = { titleFollowsDataset: true, title: null };
+  const own = { titleFollowsDataset: false, title: 'Mine' };
+  for (const [given, current, expected] of [
+    [{ title: 'Figure 2' }, following, { titleFollowsDataset: false, title: 'Figure 2' }],
+    // No title, said either way.
+    [{ title: null }, following, { titleFollowsDataset: false, title: '' }],
+    [{ title: null, titleFollowsDataset: false }, own, { titleFollowsDataset: false, title: '' }],
+    [{ title: '', titleFollowsDataset: false }, own, { titleFollowsDataset: false, title: '' }],
+    [{ titleFollowsDataset: false }, following, { titleFollowsDataset: false, title: 'PBMC · leiden' }],
+    [{ titleFollowsDataset: false }, own, own],
+    [{ titleFollowsDataset: true }, own, following],
+    // As a step of the person's recorded it.
+    [{ titleFollowsDataset: true, title: null }, own, following],
+    [{}, own, own],
+    [{}, following, following],
+  ]) {
+    const next = titleSettingsOf(given, current, 'PBMC · leiden');
+    assert.deepEqual(next, expected, JSON.stringify(given));
+    assert.doesNotThrow(() => assertFigureExportSessionSettings(settings(next)));
+  }
+  // A title of the caller's and the dataset's at once is refused, never one of the two.
+  assert.throws(() => assertFigureExportSessionSettings(settings(titleSettingsOf({ titleFollowsDataset: true, title: 'x' }, own, ''))), { code: 'figure-setting-title-follows' });
+});
+
+test('the grid behind the cells comes with the viewer\'s background and goes with it, and a call that names it decides it', () => {
+  const paper = { background: 'white', referenceGrid: false };
+  const viewer = { background: 'viewer', referenceGrid: true };
+  for (const [given, current, drawn] of [
+    [{ background: 'viewer' }, paper, true],
+    [{ background: 'transparent' }, viewer, false],
+    [{ background: 'viewer', referenceGrid: false }, paper, false],
+    [{ background: 'white', referenceGrid: true }, viewer, true],
+    // Chosen on paper, it stays from one paper to another, and with the viewer's background given again.
+    [{ background: 'custom' }, { background: 'white', referenceGrid: true }, true],
+    [{ background: 'viewer' }, { background: 'viewer', referenceGrid: false }, false],
+    [{ referenceGrid: true }, paper, true],
+    [{}, paper, false],
+    [{}, viewer, true],
+  ]) assert.equal(referenceGridOf(given, current), drawn, JSON.stringify([given, current]));
 });
 
 test('what changed between two records, settings that change together carried together', async () => {
@@ -276,6 +313,11 @@ test('a saved record is read one setting at a time: a record of another version 
     assert.match(refused.unread[0].reason, /reads version 3/);
   }
   assert.match(readSavedFigureExportSettings({ ...settings(), version: 2 }, current).unread[0].reason, /saved as version 2/);
+  // A setting the record does not have stays as the panel has it, unsaid.
+  const { height, ...before } = settings({ width: 160 });
+  assert.equal(height, 90.5);
+  const without = readSavedFigureExportSettings(before, settings({ width: 80, height: null }));
+  assert.deepEqual([without.unread, without.settings.width, without.settings.height], [[], 160, null]);
   // A value no version can use keeps the panel's, is named, and the rest is read.
   const odd = readSavedFigureExportSettings({ ...settings({ width: 160 }), dpi: 299, retired: true }, current);
   assert.equal(odd.settings.width, 160);

@@ -168,8 +168,8 @@ const SMALL_STEP_WORK = 2 ** 24;
 const NEXT_SEGMENT = 0;
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'graph-eigen': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'graph-eigen': ${words}`), { code });
 }
 
 const isCount = value => Number.isSafeInteger(value) && value >= 0;
@@ -178,6 +178,11 @@ const isCount = value => Number.isSafeInteger(value) && value >= 0;
 const groupsOfRows = rows => Math.ceil(rows / GROUP_ROWS);
 const unitFirst = (a, u) => Math.min(a[1], a[0] + u * GROUP_ROWS);
 const unitEnd = (a, u) => Math.min(a[1], a[0] + (u + 1) * GROUP_ROWS);
+/**
+ * A segment call's unit weighs its rows: its units are the whole graph's groups, so past a smaller segment's rows
+ * they weigh nothing, and handed over (units assigned by weight, `engine/share.js`) the members share each segment's.
+ */
+const unitRows = (S, a, u) => unitEnd(a, u) - unitFirst(a, u);
 /** The first and past the last row of group `u` of every row of the graph (`n` rows). */
 const allFirst = (S, u) => Math.min(S.n, u * GROUP_ROWS);
 const allEnd = (S, u) => Math.min(S.n, (u + 1) * GROUP_ROWS);
@@ -237,27 +242,27 @@ export const GRAPH_EIGEN = defineProgram({
   shape(params, lengths) {
     const { normalise, k, block, degree, rounds, smallSegment } = params;
     const kind = GRAPH_NORMALISATIONS.indexOf(normalise);
-    if (kind < 0) refuse(`normalise is '${String(normalise)}', not one of ${GRAPH_NORMALISATIONS.join(', ')}.`);
-    if (!(Number.isSafeInteger(k) && k >= 1)) refuse(`k is ${String(k)}: the pairs asked for are a whole number of 1 or more.`);
-    if (!(Number.isSafeInteger(block) && block >= k && block >= 2)) refuse(`block is ${String(block)}: the columns of the block, the trivial one included, are at least the pairs asked for (${k}) and at least 2.`);
-    if (!(Number.isSafeInteger(degree) && degree >= 1)) refuse(`degree is ${String(degree)}: a filter's degree is a whole number of 1 or more.`);
-    if (!isCount(rounds)) refuse(`rounds is ${String(rounds)}: a whole number of 0 or more.`);
-    if (!(Number.isSafeInteger(smallSegment) && smallSegment >= 1)) refuse(`smallSegment is ${String(smallSegment)}: a whole number of rows, 1 or more.`);
-    if (!Number.isSafeInteger(params.seed)) refuse(`seed is ${String(params.seed)}, not a whole number.`);
+    if (kind < 0) refuse('graph-eigen-normalise', `normalise is '${String(normalise)}', not one of ${GRAPH_NORMALISATIONS.join(', ')}.`);
+    if (!(Number.isSafeInteger(k) && k >= 1)) refuse('graph-eigen-k', `k is ${String(k)}: the pairs asked for are a whole number of 1 or more.`);
+    if (!(Number.isSafeInteger(block) && block >= k && block >= 2)) refuse('graph-eigen-block', `block is ${String(block)}: the columns of the block, the trivial one included, are at least the pairs asked for (${k}) and at least 2.`);
+    if (!(Number.isSafeInteger(degree) && degree >= 1)) refuse('graph-eigen-degree', `degree is ${String(degree)}: a filter's degree is a whole number of 1 or more.`);
+    if (!isCount(rounds)) refuse('graph-eigen-rounds', `rounds is ${String(rounds)}: a whole number of 0 or more.`);
+    if (!(Number.isSafeInteger(smallSegment) && smallSegment >= 1)) refuse('graph-eigen-small-segment', `smallSegment is ${String(smallSegment)}: a whole number of rows, 1 or more.`);
+    if (!Number.isSafeInteger(params.seed)) refuse('graph-eigen-seed', `seed is ${String(params.seed)}, not a whole number.`);
     const { vectors = 'symmetric' } = params;
     const answered = GRAPH_VECTORS.indexOf(vectors);
-    if (answered < 0) refuse(`vectors is '${String(vectors)}', not one of ${GRAPH_VECTORS.join(', ')}.`);
+    if (answered < 0) refuse('graph-eigen-vectors', `vectors is '${String(vectors)}', not one of ${GRAPH_VECTORS.join(', ')}.`);
     const { answer = 'top' } = params;
     const answerAt = GRAPH_EIGEN_ANSWERS.indexOf(answer);
-    if (answerAt < 0) refuse(`answer is '${String(answer)}', not one of ${GRAPH_EIGEN_ANSWERS.join(', ')}.`);
-    if (answerAt !== TOP && answered === RIGHT) refuse('each segment\'s own pairs (answer \'segments\') are its symmetric vectors, not its right ones.');
+    if (answerAt < 0) refuse('graph-eigen-answer', `answer is '${String(answer)}', not one of ${GRAPH_EIGEN_ANSWERS.join(', ')}.`);
+    if (answerAt !== TOP && answered === RIGHT) refuse('graph-eigen-segments-answer', 'each segment\'s own pairs (answer \'segments\') are its symmetric vectors, not its right ones.');
     const { n, entriesMost } = orderedGraphShapeOf('graph-eigen', lengths);
-    if (lengths.rowSelf !== 0 && lengths.rowSelf !== n) refuse(`rowSelf holds ${formatCountOf(lengths.rowSelf, 'value')}: one a row (${n}), or none.`);
+    if (lengths.rowSelf !== 0 && lengths.rowSelf !== n) refuse('graph-eigen-row-self-length', `rowSelf holds ${formatCountOf(lengths.rowSelf, 'value')}: one a row (${n}), or none.`);
     for (const name of ['perm', 'inv', 'label']) {
-      if (lengths[name] !== n) refuse(`${name} holds ${formatCountOf(lengths[name] ?? 0, 'value')}: one a vertex (${n}), as graph-order writes it.`);
+      if (lengths[name] !== n) refuse('graph-eigen-order-length', `${name} holds ${formatCountOf(lengths[name] ?? 0, 'value')}: one a vertex (${n}), as graph-order writes it.`);
     }
     // graph-order's segment starts: one more than its segments, or its whole declared n + 1 where a chain links them.
-    if (!(lengths.segStart >= 1 && lengths.segStart <= n + 1)) refuse(`segStart holds ${formatCountOf(lengths.segStart ?? 0, 'value')}: one more than the segments, at most n + 1 (${n + 1}), as graph-order writes it.`);
+    if (!(lengths.segStart >= 1 && lengths.segStart <= n + 1)) refuse('graph-eigen-seg-start-length', `segStart holds ${formatCountOf(lengths.segStart ?? 0, 'value')}: one more than the segments, at most n + 1 (${n + 1}), as graph-order writes it.`);
     const l = block - 1;
     const smallLimit = Math.max(smallSegment, 2 * block);
     return {
@@ -413,6 +418,7 @@ export const GRAPH_EIGEN = defineProgram({
     // Each group's part of the squared norm of the trivial vector on the segment's rows `[a[0], a[1])`.
     trivialNorm: {
       units: S => S.groups,
+      weight: unitRows,
       scratch: [],
       sends: (S, b) => 8 * S.groups,
       writes: (S, a, u, P, into) => {
@@ -428,6 +434,7 @@ export const GRAPH_EIGEN = defineProgram({
     // The trivial vector on the segment's rows times `a[2]` (one over its norm).
     trivialScale: {
       units: S => S.groups,
+      weight: unitRows,
       scratch: [],
       sends: (S, b) => b.trivial,
       writes: (S, a, u, P, into) => into.write('trivial', unitFirst(a, u), unitEnd(a, u)),
@@ -456,6 +463,7 @@ export const GRAPH_EIGEN = defineProgram({
     // the column.
     start: {
       units: S => S.groups,
+      weight: unitRows,
       scratch: [],
       sends: (S, b) => b.blocks / 3,
       writes: (S, a, u, P, into) => {
@@ -479,6 +487,7 @@ export const GRAPH_EIGEN = defineProgram({
     // Each group's part of the projection of block `a[2]` on the trivial vector, `tᵀX` (l values).
     project: {
       units: S => S.groups,
+      weight: unitRows,
       scratch: [],
       sends: (S, b) => 8 * S.groups * S.l,
       writes: (S, a, u, P, into) => {
@@ -494,6 +503,7 @@ export const GRAPH_EIGEN = defineProgram({
     // Block `a[2]` less the trivial vector times its folded projection: `X −= t·(tᵀX)`.
     deflate: {
       units: S => S.groups,
+      weight: unitRows,
       scratch: [],
       sends: (S, b) => b.blocks / 3,
       writes: (S, a, u, P, into) => {
@@ -509,6 +519,7 @@ export const GRAPH_EIGEN = defineProgram({
     // Each group's part of `XᵀY` (`a[2]` X, `a[3]` Y) and, with `a[4]`, of `YᵀY`.
     gram: {
       units: S => S.groups,
+      weight: unitRows,
       scratch: [],
       sends: (S, b) => b.parts,
       writes: (S, a, u, P, into) => {
@@ -582,6 +593,7 @@ export const GRAPH_EIGEN = defineProgram({
     // Block `a[2]` (and block `a[3]` where it is 0 or more) times the rotation, row by row in place.
     rotate: {
       units: S => S.groups,
+      weight: unitRows,
       scratch: ['lane'],
       sends: (S, b) => (2 * b.blocks) / 3,
       writes: (S, a, u, P, into) => {
@@ -601,6 +613,7 @@ export const GRAPH_EIGEN = defineProgram({
     // `a[6]` β, `a[7]` γ): each row's sum over its entries in their order, its own weight last.
     product: {
       units: S => S.groups,
+      weight: unitRows,
       scratch: ['lane', 'pieceWeight', 'pieceAt'],
       sends: (S, b) => b.blocks / 3,
       writes: (S, a, u, P, into) => {
@@ -639,6 +652,7 @@ export const GRAPH_EIGEN = defineProgram({
     // The filter's first term: Z = a·(Y + c·X) (`a[2]` X, `a[3]` Y, `a[4]` Z, `a[5]` a, `a[6]` c).
     combine: {
       units: S => S.groups,
+      weight: unitRows,
       scratch: [],
       sends: (S, b) => b.blocks / 3,
       writes: (S, a, u, P, into) => {
@@ -661,6 +675,7 @@ export const GRAPH_EIGEN = defineProgram({
     // Each group's part of the sign rule over block `a[2]`: each column's largest |value| and its vertex.
     largest: {
       units: S => S.groups,
+      weight: unitRows,
       scratch: [],
       sends: (S, b) => 16 * S.groups * S.l,
       writes: (S, a, u, P, into) => {
@@ -708,6 +723,7 @@ export const GRAPH_EIGEN = defineProgram({
     // `a[3]` the pairs counted with the trivial one).
     keep: {
       units: S => S.groups,
+      weight: unitRows,
       scratch: [],
       sends: (S, b) => b.kept,
       writes: (S, a, u, P, into) => into.write('kept', unitFirst(a, u) * S.k, unitEnd(a, u) * S.k),
@@ -966,6 +982,7 @@ export const GRAPH_EIGEN = defineProgram({
         const cut = (yield ['ritz', last])[0];
         yield ['rotate', first, end, x, y];
         if (round === params.rounds) break;
+        yield ['round', round + 1];
         const { degree, e, centre, sigma } = chebyshevDegree(cut, params.degree);
         if (e > 0) {
           // T₁ from X and Y = A·X, then each degree from the two before it (Zhou & Saad's scaled recurrence).
@@ -1067,6 +1084,8 @@ export const GRAPH_EIGEN = defineProgram({
     handed: { count: 131, strength: 7.99, scales: 28, segment: 100000, trivialNorm: 51.3, trivialScale: 35.6, fold: 3.1, start: 89.2, project: 3.81, deflate: 13.9, gram: { alone: 0.89, perOther: 0.094 }, ritz: 47.5, svqb: 31.7, rotate: { alone: 0.39, perOther: 0.109 }, product: { alone: 0.8, perOther: 0.138 }, combine: { alone: 0.3, perOther: 1.55 }, largest: 10.8, pairs: 148000, keep: 82, choose: 11.4, rightNorm: 61.3, place: 58.9, smallCuts: 3750, small: 376 },
   },
 
+  rounds: { word: 'round', most: (S, params) => params.rounds },
+
   examples: [
     {
       name: 'a connected graph past a group, its diffusion operator, entries past the graph',
@@ -1101,7 +1120,7 @@ export const GRAPH_EIGEN = defineProgram({
     {
       name: 'each segment its own pairs: components of 300, 40, 6 and 2 vertices and one with nothing',
       params: { normalise: 'symmetric', k: 3, block: 8, degree: 20, rounds: 3, seed: 0, smallSegment: 50, answer: 'segments' },
-      inputs: rng => exampleSegments(rng, 349, [300, 40, 6, 2, 1]),
+      inputs: rng => exampleSegments(rng, 349, [300, 40, 6, 2]),
     },
     {
       name: 'each segment its own pairs: one connected graph, past a group, weights of their own',
@@ -1438,5 +1457,9 @@ function exampleSegments(rng, n, sizes, { own = null, spare = 0 } = {}) {
   const sizeOf = new Int32Array(n);
   for (const vertices of components) for (const vertex of vertices) sizeOf[vertex] = vertices.length;
   const selfWeight = own === null ? new Float32Array(0) : Float32Array.from({ length: n }, (_, vertex) => own(vertex, sizeOf[vertex]));
+  // A vertex with no edge and no weight of its own is in no segment (graph-order.js): in one, its strength 0 has no scale.
+  for (const vertices of components) {
+    if (vertices.length === 1 && !(selfWeight[vertices[0]] > 0)) throw Object.assign(new RangeError('An example\'s component of one vertex needs a weight of its own: a vertex with nothing is in no segment (graph-order.js).'), { code: 'graph-eigen-example-lone-vertex' });
+  }
   return segmentedOf({ indptr: graph.indptr, indices, data }, components, selfWeight);
 }

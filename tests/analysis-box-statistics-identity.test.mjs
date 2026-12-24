@@ -101,7 +101,7 @@ test('a box calc is bit-identical to Plotly raw-value box calc', () => {
     const kept = cappedRuns(outsideFences.map(({ v }) => v));
     assert.deepEqual(Array.from(box.outliers, i => sorted[i]), kept);
   }
-  assert.throws(() => plotlyBoxCalc([]), /at least one value/);
+  assert.throws(() => plotlyBoxCalc([]), { code: 'box-no-values' });
 });
 
 test('signed zeros keep their input order, as a stable comparator sort leaves them', () => {
@@ -138,5 +138,5 @@ test('every box and violin carries its entry, the values in Plotly order at the 
   const kde = { bandwidth: 1, count: 7, t: new Float64Array(2), v: new Float64Array(2) };
   assert.equal(build('violin', {}, kde)._precomputedKDE, kde);
   assert.equal('_precomputedKDE' in build('violin', {}), false);
-  assert.throws(() => PlotFactory.buildDistributionTrace({ type: 'box', pd, color: '#123456', options: {} }), /box calc/);
+  assert.throws(() => PlotFactory.buildDistributionTrace({ type: 'box', pd, color: '#123456', options: {} }), { code: 'box-trace-calc' });
 });

@@ -117,8 +117,6 @@ def full_anndata(data: dict):
 
 
 def write_hdf5(path: Path, adata, **dataset_kwargs) -> None:
-    import anndata as ad
-
     with h5py.File(path, "w") as file:
         _write_root(file, adata, dataset_kwargs)
 

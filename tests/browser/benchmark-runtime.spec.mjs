@@ -7,6 +7,7 @@ import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { workerScriptPattern } from './helpers/worker-scripts.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
+import { expectDownloadNamed, watchDownloadNames } from './helpers/downloads.mjs';
 
 const VIEWPORT = { width: 1440, height: 1000 };
 const HARNESS_MODULE_PATH = '/assets/js/app/ui/modules/benchmark/index.js';
@@ -48,6 +49,7 @@ test.describe.serial('GLB benchmark runtime publication', () => {
     // route. No default context may exist beside that explicit owner.
     expect(browser.contexts()).toHaveLength(0);
     context = await browser.newContext({ viewport: VIEWPORT });
+    await watchDownloadNames(context);
     page = await context.newPage();
     browserErrors = [];
 
@@ -192,7 +194,13 @@ test.describe.serial('GLB benchmark runtime publication', () => {
       throw new Error('GLB benchmark publication owner was not initialized.');
     }
 
-    await page.locator('#benchmark-count').fill('1000');
+    // A count out of its range loads nothing: the box says which it takes.
+    const count = page.locator('#benchmark-count');
+    await count.fill('0');
+    await page.locator('#benchmark-run').click();
+    await expect(count).toBeFocused();
+    expect(await count.evaluate(input => input.validationMessage)).toBe('Enter a whole number from 1 to 250,000,000.');
+    await count.fill('1000');
     await page.locator('#benchmark-pattern').selectOption('glb');
     try {
       await page.locator('#benchmark-run').click();
@@ -271,6 +279,29 @@ test.describe.serial('GLB benchmark runtime publication', () => {
       webglError: 0
     });
 
+    // The cells drawn are no dataset: the menu invites a choice (as for a
+    // file opened), the Dataset box names them, nothing of the dataset they
+    // replaced is offered, and a figure of them is titled and named as the
+    // box names them.
+    await expect(page.locator('#dataset-name')).toHaveText('Synthetic · Model surface · 1K');
+    await expect(page.locator('#dataset-summary')).toBeHidden();
+    await expect(page.locator('#dataset-select')).toHaveValue('__dataset_unlisted__');
+    await expect(page.locator('#dataset-select option:checked')).toHaveText('Choose a sample…');
+    await expect(page.locator('#categorical-field option')).toHaveText(['None to choose']);
+    await expect(page.locator('#continuous-field option')).toHaveText(['None to choose']);
+    expect(new URL(page.url()).searchParams.get('dataset')).toBeNull();
+    const figureSection = page.locator('#figure-export-section');
+    if (await figureSection.getAttribute('open') === null) await figureSection.locator('> summary').click();
+    await expect(page.locator('#figure-export-title')).toHaveValue('Synthetic · Model surface · 1K');
+    const downloadGroup = page.getByRole('button', { name: /^Download\b/ });
+    if (await downloadGroup.getAttribute('aria-expanded') !== 'true') await downloadGroup.click();
+    await page.getByLabel('Download format').selectOption('png');
+    const downloadPromise = page.waitForEvent('download');
+    await page.locator('#figure-export-btn').click();
+    const download = await downloadPromise;
+    expect(await download.failure()).toBeNull();
+    await expectDownloadNamed(download, /^Synthetic_Model_surface_1K_[A-Za-z0-9._-]+\.png$/);
+
     await page.screenshot({
       path: testInfo.outputPath(
         `glb-benchmark-runtime-${testInfo.project.name}.png`
@@ -289,6 +320,7 @@ test.describe.serial('GLB benchmark runtime publication', () => {
     await page.locator('#dataset-select').selectOption('__none__');
     await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount)).toBe(0);
     await expect(page.locator('#bench-points')).toHaveText('0');
+    await expect(page.locator('#dataset-name')).toHaveText('No dataset open');
     await page.locator('#dataset-select').selectOption('dataset:local-demo:current-ui');
     await expect(page.locator('#filter-count')).toHaveText('Showing all 120 cells');
     await expect(page.locator('#bench-points')).toHaveText('120');
@@ -317,13 +349,71 @@ test.describe.serial('GLB benchmark runtime publication', () => {
     expect(await page.evaluate(() => window._cellucidState.getDimensionLevel())).toBe(2);
     await expect.poll(decided).toEqual({ checked: false, available: expect.any(Boolean) });
     // The 120-cell demo opened after it (the file path of publication): on, where the device can.
-    // (The menu still names the demo, so it is left for no dataset first, as a person would.)
-    await page.locator('#dataset-select').selectOption('__none__');
-    await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount)).toBe(0);
     await page.locator('#dataset-select').selectOption('dataset:local-demo:current-ui');
     await expect(page.locator('#filter-count')).toHaveText('Showing all 120 cells');
     const after = await decided();
     expect(after.checked).toBe(after.available);
     expect(browserErrors).toEqual([]);
   });
+});
+
+/**
+ * Move the view for so many of the page's frames. `readings`: the frames whose
+ * statistics were written, and the most there may be in the time they took.
+ * `everyFrame`: the elements of the page written in most of the frames.
+ * `noteHeights`: the heights the line under the frame time had.
+ */
+const moveView = (page, frames = 60) => page.evaluate(async count => {
+  const { _cellucidViewer: viewer } = window;
+  const statistics = document.getElementById('benchmark-stats');
+  const note = document.getElementById('bench-rendertime');
+  const nextFrame = () => new Promise(resolve => { requestAnimationFrame(resolve); });
+  const written = new Map(); const noteHeights = new Set();
+  let records = [];
+  const watch = new MutationObserver(seen => { records.push(...seen); });
+  watch.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+  const start = structuredClone(viewer.getCameraState());
+  const from = await nextFrame(); let to = from; let readings = 0;
+  watch.takeRecords(); records = [];
+  for (let at = 1; at <= count; at += 1) {
+    const camera = structuredClone(start);
+    camera.orbit.target[0] = start.orbit.target[0] + start.orbit.radius * at / count / 4;
+    viewer.setCameraState(camera);
+    to = await nextFrame();
+    const targets = new Set(records.map(({ target }) => target.nodeType === Node.ELEMENT_NODE ? target : target.parentElement));
+    records = [];
+    if ([...targets].some(target => statistics.contains(target))) readings += 1;
+    for (const target of targets) written.set(target, (written.get(target) ?? 0) + 1);
+    noteHeights.add(note.offsetHeight);
+  }
+  watch.disconnect();
+  viewer.setCameraState(start);
+  return {
+    readings, most: Math.floor((to - from) / 200) + 1,
+    everyFrame: [...written].filter(([, times]) => times > count / 2).map(([element]) => element.id || element.className),
+    noteHeights: [...noteHeights],
+  };
+}, frames);
+
+test('the readings of a moving view are written a few times a second, and only while the section is open', PROCESS_INTENSIVE, async ({ page }) => {
+  await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui`, { waitUntil: 'domcontentloaded' });
+  await dismissWelcome(page);
+  await expect(page.locator('#filter-count')).toHaveText('Showing all 120 cells');
+  await expect(page.locator('#benchmark-run')).toBeEnabled();
+  await page.locator('#benchmark-section > summary').click();
+  // Thirty frames are measured once the timing details are there.
+  await expect(page.locator('#bench-timing-details')).toBeVisible();
+
+  const open = await moveView(page);
+  expect(open.readings).toBeGreaterThan(0);
+  expect(open.readings).toBeLessThanOrEqual(open.most);
+  // A frame that took no measurable time empties the line and moves nothing.
+  expect(open.noteHeights).toEqual([expect.any(Number)]);
+  expect(open.noteHeights[0]).toBeGreaterThan(0);
+
+  await page.locator('#benchmark-section > summary').click();
+  await expect(page.locator('#benchmark-section')).not.toHaveAttribute('open');
+  const closed = await moveView(page);
+  expect(closed.readings).toBe(0);
+  expect(closed.everyFrame).toEqual([]);
 });

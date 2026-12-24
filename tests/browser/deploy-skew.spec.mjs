@@ -27,6 +27,7 @@ import { DEPLOYED_APP_ORIGIN, ENCODED_SAMPLE_CATALOG_URL } from './helpers/origi
 import { WORKER_SCRIPTS } from './helpers/worker-scripts.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
+import { goOffline } from './helpers/offline.mjs';
 
 const ROOT = new URL('../../', import.meta.url);
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui`;
@@ -110,6 +111,20 @@ async function startPoolWorker() {
   return started;
 }
 
+/**
+ * What a part of the app's code that `path` names says when it does not
+ * load, as every part loaded on demand says it (`app-code.js` `loadAppCode`),
+ * beside what the page says of a problem inside Cellucid.
+ */
+function partFailure(page, path) {
+  return page.evaluate(async part => {
+    const { loadAppCode } = await import('/assets/js/app/app-code.js');
+    const { INTERNAL_FAILURE, sayFailure } = await import('/assets/js/utils/errors.js');
+    const said = await loadAppCode(() => import(part)).then(() => null, error => sayFailure(error));
+    return { said, internal: INTERNAL_FAILURE };
+  }, path);
+}
+
 async function openAppAndBenchmarkReady(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
@@ -173,6 +188,10 @@ test('a page open across a deploy says Cellucid was updated when a part it impor
   await expect(page.locator('html')).toHaveAttribute('data-code-updated', 'true');
   // The app itself is still the one that started: nothing of it was replaced.
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+  // The part's own failure (a figure export's renderer, say) says Cellucid was updated, never a problem inside it.
+  const { said, internal } = await partFailure(page, `/${LAZY_MODULE}`);
+  expect(said).toContain('updated');
+  expect(said).not.toBe(internal);
 
   // Reload loads one build again.
   await page.unrouteAll({ behavior: 'wait' });
@@ -182,6 +201,15 @@ test('a page open across a deploy says Cellucid was updated when a part it impor
   ]);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await expect(page.locator('html')).not.toHaveAttribute('data-code-updated', /.*/);
+});
+
+test('a part that does not load while this browser is offline says so, never a problem inside Cellucid', async ({ page, context }) => {
+  await openAppAndBenchmarkReady(page);
+  await goOffline(context);
+  const { said, internal } = await partFailure(page, `/${LAZY_MODULE}`);
+  expect(said).toContain('offline');
+  expect(said).not.toBe(internal);
+  await expect(page.locator('#cellucid-code-updated')).toHaveCount(0);
 });
 
 test('a part that fails to load on the current build is not called an update', async ({ page }) => {

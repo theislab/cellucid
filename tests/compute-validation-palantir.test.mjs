@@ -404,29 +404,21 @@ test('palantir on maps with rows of NaN (cells with no latent value), by the exa
   }
 });
 
-test('palantir on a scope of fewer cells than the diffusion components asked: the maps\' columns past their pairs are read as none, and every cell is ordered; one cell, with no edge, is refused in words', () => {
-  for (const n of [1, 2, 3, 5]) {
+test('palantir on a scope of fewer cells than the diffusion components asked: the maps\' columns past their pairs are read as none, and every cell is ordered; one cell and copies of one have no map to read', () => {
+  for (const n of [2, 3, 5]) {
     // Cells at distinct places of 3 columns; the first the root's category.
     const latent = Float32Array.from({ length: n * 3 }, (_, i) => ((i * 7919) % 13) / 13);
     const field = { codes: Int32Array.from({ length: n }, (_, cell) => (cell === 0 ? 0 : 1)), categories: ['start', 'rest'] };
     const maps = diffusionOf(latent, 3, {});
     const root = { field: 'kind', category: 'start', cell: null };
-    if (n === 1) {
-      assert.equal(maps.multiscaled.shape[1], 0, 'one cell: no pair, no column of the space');
-      assert.throws(() => palantirFrom(maps, field, { root }), error => error instanceof KernelRefusal && error.code === 'no-space' && refusalSentence(METHOD, error).length > 0);
-      continue;
-    }
     assert.ok(Array.from(maps.evals).slice(n).every(Number.isNaN), `${n} cells: the columns past the pairs hold none`);
     const made = palantirFrom(maps, field, { root });
     const pseudotime = elementOf(made, 'obs', 'palantir_pseudotime').column.values;
     assert.deepEqual([made.summary.cells, made.summary.reached, made.summary.unreached], [n, n, 0], `${n} cells`);
     assert.deepEqual([Math.min(...pseudotime), Math.max(...pseudotime)], [0, 1], `${n} cells: the pseudotime spans its range`);
   }
-  // Copies of one cell are no edge of Palantir's kernel: their maps hold no pair, as one cell's, and are refused so.
-  const copies = diffusionOf(new Float32Array(4 * 3).fill(0.5), 3, {});
-  assert.equal(copies.multiscaled.shape[1], 0);
-  assert.throws(() => palantirFrom(copies, { codes: Int32Array.of(0, 1, 1, 1), categories: ['start', 'rest'] }, { root: { field: 'kind', category: 'start', cell: null } }),
-    error => error instanceof KernelRefusal && error.code === 'no-space');
+  assert.throws(() => diffusionOf(Float32Array.of(0, 0.5, 1), 3, {}), { code: 'too-few-placed' });
+  assert.throws(() => diffusionOf(new Float32Array(4 * 3).fill(0.5), 3, {}), { code: 'one-place' });
 });
 
 test('palantir-cells: the parts read off the stationary columns, the root\'s part kept, the named categories placed', () => {
@@ -516,7 +508,7 @@ test('palantir through the page\'s run: its diffusion maps made first, its chain
   const page = await openComputePage(t);
   // The groups' field as the page holds a field it loaded.
   const field = page.state.obsData.fields.find(each => (each._originalKey ?? each.key) === 'cell_type');
-  Object.assign(field, { categories: [...GROUPS], codes: Int8Array.from({ length: page.n }, (_, cell) => cell % GROUPS.length), loaded: true });
+  Object.assign(field, { categories: [...GROUPS], codes: Uint8Array.from({ length: page.n }, (_, cell) => cell % GROUPS.length), loaded: true });
   const root = { field: 'cell_type', category: GROUPS[0], cell: null };
   const price = await page.compute.priceRun('compute.palantir', { root, num_waypoints: 40, knn: 10 });
   assert.deepEqual(price.steps.map(step => step.method), ['palantir-diffmap', 'palantir']);
@@ -586,7 +578,7 @@ test('palantir through the page\'s run: its diffusion maps made first, its chain
 test('palantir priced again on the page: its refinements up to their most until its result\'s recipe ran, then at those that run made; on other cells, with another seed or other waypoints, up to their most again', async t => {
   const page = await openComputePage(t);
   const field = page.state.obsData.fields.find(each => (each._originalKey ?? each.key) === 'cell_type');
-  Object.assign(field, { categories: [...GROUPS], codes: Int8Array.from({ length: page.n }, (_, cell) => cell % GROUPS.length), loaded: true });
+  Object.assign(field, { categories: [...GROUPS], codes: Uint8Array.from({ length: page.n }, (_, cell) => cell % GROUPS.length), loaded: true });
   const asked = { root: { field: 'cell_type', category: GROUPS[0], cell: null }, num_waypoints: 40, knn: 10, terminal_states: { field: 'cell_type', categories: [GROUPS[1]] } };
   const priced = async (params = asked) => {
     const price = await page.compute.priceRun('compute.palantir', params);
@@ -611,7 +603,7 @@ test('palantir through the page\'s run, of categories no store names a column by
   const groups = ['alpha', 'NK/T', 'CD14: mono', 'delta'];
   const page = await openComputePage(t, { dataset: { groups } });
   const field = page.state.obsData.fields.find(each => (each._originalKey ?? each.key) === 'cell_type');
-  Object.assign(field, { categories: [...groups], codes: Int8Array.from({ length: page.n }, (_, cell) => cell % groups.length), loaded: true });
+  Object.assign(field, { categories: [...groups], codes: Uint8Array.from({ length: page.n }, (_, cell) => cell % groups.length), loaded: true });
   const notifications = getNotificationCenter();
   const kept = { loading: notifications.loading, complete: notifications.complete, fail: notifications.fail };
   Object.assign(notifications, { loading: () => 'loading', complete: () => {}, fail: () => {} });
@@ -642,11 +634,11 @@ test('palantir through the page\'s run, of categories no store names a column by
   // they land and say so; Palantir on them is refused in its words once the run knows their space has no column.
   const bare = await openComputePage(t);
   Object.assign(bare.state.obsData.fields.find(each => (each._originalKey ?? each.key) === 'cell_type'), {
-    categories: [...GROUPS], codes: Int8Array.from({ length: bare.n }, (_, cell) => cell % GROUPS.length), loaded: true,
+    categories: [...GROUPS], codes: Uint8Array.from({ length: bare.n }, (_, cell) => cell % GROUPS.length), loaded: true,
   });
   const flat = await bare.act('compute.palantir', { root: { field: 'cell_type', category: GROUPS[0], cell: null }, n_components: 3, num_waypoints: 40, knn: 10 }).then(() => null, error => error);
   assert.equal(flat?.name, 'ActionRefused', String(flat));
-  assert.deepEqual([flat.code, flat.message], ['bad-params', refusalSentence(METHOD, new KernelRefusal('no-space', { components: 3 }))]);
+  assert.deepEqual([flat.code, flat.message], ['kernel-refused', refusalSentence(METHOD, new KernelRefusal('no-space', { components: 3 }))]);
   assert.deepEqual(bare.computed.value().results.map(result => result.method), ['palantir-diffmap']);
   assert.equal(bare.computed.value().results[0].elements.find(element => element.key === 'DM_EigenVectors_multiscaled').about.shape[1], 0);
 });
@@ -655,7 +647,7 @@ test('palantir priced in a room that does not hold its distances at the most way
   // Enough cells that the distances at the most waypoints are more blocks than the arena holds of a spilled stream:
   // those of fewer cells it holds whatever the room.
   const page = await openComputePage(t, { dataset: { n: 40_000 } });
-  const codes = Int8Array.from({ length: page.n }, (_, cell) => cell % GROUPS.length);
+  const codes = Uint8Array.from({ length: page.n }, (_, cell) => cell % GROUPS.length);
   Object.assign(page.state.obsData.fields.find(each => (each._originalKey ?? each.key) === 'cell_type'), { categories: [...GROUPS], codes, loaded: true });
   // A small room lets the page's fields go: the root's is loaded again, its loading said to no card here.
   const notifications = getNotificationCenter();
@@ -677,7 +669,8 @@ test('palantir priced in a room that does not hold its distances at the most way
   const held = await priceIn(Number.MAX_SAFE_INTEGER);
   assert.equal(held.limit, null);
   assert.doesNotMatch(held.words, aside, 'a room that holds them keeps nothing aside');
-  // The least room that holds them at the most waypoints; a byte less keeps them aside there, on the same workers.
+  // The least room that holds them at the most waypoints; a byte less keeps them aside there: on as many workers, since on
+  // fewer the paths themselves, which are most of the time, take longer than reading them back.
   let low = 0;
   let high = held.peakBytes;
   while (high - low > 1) {

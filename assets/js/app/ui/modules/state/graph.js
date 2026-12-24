@@ -36,19 +36,18 @@
 import { layoutGraph, rowOfStep, revealPlan, selectedSteps } from './graph-layout.js';
 import { describeRow, rowMark } from './model.js';
 import { ROW_MARKS } from './shared.js';
+import { REST_MS } from '../../components/full-text-reveal.js';
 import { createShape, shapeMarkup } from '../../components/shape.js';
 import { isPanelShown } from '../../core/visibility-gate.js';
 import { StyleManager } from '../../../../utils/style-manager.js';
 import { isValueEntry } from '../../../../utils/key-ownership.js';
-import { stepName } from '../../../history/model.js';
+import { stepInWords } from '../../../history/model.js';
 import { debounce } from '../../../../utils/debounce.js';
 import { mediaMatches } from '../../../../utils/media-query.js';
 import { writeText } from '../../../utils/dom-utils.js';
 
 /** Rows drawn beyond the view on each side. */
 const OVERSCAN = 8;
-/** How long a pointer rests on a row before its hint shows (desktop only). */
-const HINT_DELAY_MS = 400;
 /** Two taps on one row within this long are a double tap. */
 const DOUBLE_TAP_MS = 350;
 const TIME_REFRESH_MS = 30_000;
@@ -94,9 +93,9 @@ export function createGraph({ container, where, handlers, expandAll = false, now
   hint.hidden = true;
   container.after(hint);
 
-  /** What the graph shows: the tracker, the layout and the state of the person's choices. */
+  /** What the graph shows: the history, the layout and the state of the person's choices. */
   let view = null;
-  let trackerId = null;
+  let historyId = null;
   let layout = { rows: [], headRow: -1, columns: 1, steps: 0, undone: 0, matches: null, kept: 0 };
   /** The last layout and the view it was laid out from (the next one may extend it). */
   let laidOut = null;
@@ -118,9 +117,13 @@ export function createGraph({ container, where, handlers, expandAll = false, now
   /** Row elements scrolled out of view, kept to draw the next rows in (scrolling builds no element). */
   const spare = [];
   let focusKey = null;
+  /** Whether a new layout took the row that has the keyboard's focus, and the next drawing gives it to `focusKey`'s. */
+  let focusMoves = false;
   let anchorKey = null;
   let detailsKey = null;
   let detailsElement = null;
+  /** Draws again when the tree, or the details open in it, are another size. */
+  const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => schedule()) : null;
   let detailsSignature = null;
   /**
    * The history changed since the details were built: they are built again,
@@ -149,6 +152,7 @@ export function createGraph({ container, where, handlers, expandAll = false, now
    */
   function relayout(changed = false) {
     const before = layout;
+    const focusedRow = focusKey === null ? undefined : before.rows[indexOf.get(focusKey)];
     if (view === null) {
       layout = { rows: [], headRow: -1, columns: 1, steps: 0, undone: 0, matches: null, kept: 0 };
     } else {
@@ -165,10 +169,22 @@ export function createGraph({ container, where, handlers, expandAll = false, now
     } else {
       indexOf = new Map(layout.rows.map((row, index) => [row.key, index]));
     }
-    if (focusKey !== null && !indexOf.has(focusKey)) focusKey = null;
+    if (focusKey !== null && !indexOf.has(focusKey)) focusKey = rowInPlaceOf(focusedRow);
     if (anchorKey !== null && !indexOf.has(anchorKey)) anchorKey = null;
     if (detailsKey !== null && !indexOf.has(detailsKey)) closeDetailsNow();
     computeOffsets(kept);
+  }
+
+  /**
+   * The row to focus for one the new layout has not: where the keyboard is on it, the row that holds its steps now
+   * (a run they were folded into), else the step shown; null where the focus is elsewhere.
+   */
+  function rowInPlaceOf(row) {
+    if (row === undefined || !(drawn.get(row.key)?.element.contains(ownerDocument.activeElement) ?? false)) return null;
+    const holder = row.stepIds.map(id => rowOfStep(layout.rows, id)).find(index => index !== -1);
+    const key = holder === undefined ? currentKey() : layout.rows[holder].key;
+    focusMoves = key !== null;
+    return key;
   }
 
   /** The domains not recorded now, as a key: a layout from another set lays out again. */
@@ -411,7 +427,7 @@ export function createGraph({ container, where, handlers, expandAll = false, now
 
   function detailsNoun(row) {
     switch (row.kind) {
-      case 'step': return stepName(row.step.id);
+      case 'step': return stepInWords(row.step);
       case 'fork': return `branch “${row.branch.name}”`;
       case 'turn': return 'this turn';
       case 'group': return `group “${row.group.name}”`;
@@ -582,7 +598,10 @@ export function createGraph({ container, where, handlers, expandAll = false, now
     const shown = viewHeight(box, offsets[rows.length]);
     writeWhere(Math.max(0, Math.min(scrollTop, offsets[rows.length] - shown)), shown);
     // A row moved while focused loses focus: give it back.
-    if (focused instanceof HTMLElement && focused !== ownerDocument.activeElement && focused.isConnected) focused.focus({ preventScroll: true });
+    if (focusMoves) {
+      focusMoves = false;
+      drawn.get(focusKey)?.element.focus({ preventScroll: true });
+    } else if (focused instanceof HTMLElement && focused !== ownerDocument.activeElement && focused.isConnected) focused.focus({ preventScroll: true });
     // The scroll last: the page lays the tree out at its new height to hold it, the layout the frame would make
     // anyway, with nothing written after it.
     if (scrollTop !== top) container.scrollTop = scrollTop;
@@ -642,9 +661,10 @@ export function createGraph({ container, where, handlers, expandAll = false, now
       next.setAttribute('role', 'group');
       next.setAttribute('aria-label', `Details of ${detailsNoun(row)}`);
       const keepFocus = detailsElement?.contains(ownerDocument.activeElement) ?? false;
-      detailsElement?.remove();
+      dropDetailsElement();
       detailsElement = next;
       detailsSignature = words;
+      resize?.observe(next);
       if (keepFocus) entry.element.focus({ preventScroll: true });
     }
     if (detailsElement.parentElement !== entry.element) entry.element.append(detailsElement);
@@ -658,15 +678,16 @@ export function createGraph({ container, where, handlers, expandAll = false, now
       const above = offsets[layout.headRow + 1] <= scrollTop;
       const below = offsets[layout.headRow] >= scrollTop + shown;
       if (above || below) {
-        const row = layout.rows[layout.headRow];
-        const at = stepName(row.kind === 'step' ? row.step.id : view.headId);
-        words = { text: `Shown: ${at} ${above ? '↑' : '↓'}`, label: `Scroll to the step shown, ${at}` };
+        words = { text: `Step shown ${above ? '↑' : '↓'}`, label: `Scroll to the step shown, ${stepInWords(view.step(view.headId))}` };
       }
     }
     if (where.hidden !== (words === null)) where.hidden = words === null;
     if (words === null) return;
     if (where.textContent !== words.text) where.textContent = words.text;
-    if (where.getAttribute('aria-label') !== words.label) where.setAttribute('aria-label', words.label);
+    if (where.title !== words.label) {
+      where.title = words.label;
+      where.setAttribute('aria-label', words.label);
+    }
   }
 
   let frame = null;
@@ -725,8 +746,14 @@ export function createGraph({ container, where, handlers, expandAll = false, now
     }
   }
 
+  function dropDetailsElement() {
+    if (detailsElement === null) return;
+    resize?.unobserve(detailsElement);
+    detailsElement.remove();
+  }
+
   function closeDetailsNow() {
-    detailsElement?.remove();
+    dropDetailsElement();
     detailsElement = null;
     detailsKey = null;
     detailsSignature = null;
@@ -904,7 +931,7 @@ export function createGraph({ container, where, handlers, expandAll = false, now
     const view = ownerDocument.defaultView;
     return typeof view?.matchMedia === 'function' && mediaMatches(view, '(hover: hover) and (pointer: fine)');
   };
-  // The hint shows once the pointer rested on a row for HINT_DELAY_MS, for the row under it then: a scroll moves the
+  // The hint shows once the pointer rested on a row for REST_MS, for the row under it then: a scroll moves the
   // rows under a pointer that stays where it is, and no engine is bound to say so by a pointer event (Firefox says
   // nothing until the pointer moves), so a scroll hides the hint and asks again from where the pointer last was.
   // The row's and the tree's boxes are read before the hint is written; the hint's own height, once its words
@@ -932,7 +959,7 @@ export function createGraph({ container, where, handlers, expandAll = false, now
     const under = box.top - host.top + Math.min(box.height, baseHeight);
     const at = under + height > host.height ? Math.max(0, box.top - host.top - height) : under;
     StyleManager.setVariable(hint, '--hg-hint-top', `${hostTop + at}px`);
-  }, HINT_DELAY_MS);
+  }, REST_MS);
   function hideHint() {
     showHintSoon.cancel();
     // Every scroll asks: written only when shown, so a scroll's draw reads a page laid out.
@@ -960,8 +987,8 @@ export function createGraph({ container, where, handlers, expandAll = false, now
   }, { signal });
   container.addEventListener('pointerdown', hideHint, { signal });
 
-  // A label longer than the row wraps again when the sidebar's width changes.
-  const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => schedule()) : null;
+  // A label longer than the row wraps again when the sidebar's width changes, and the rows below open details move
+  // as the details grow and shrink on their own (a note's editor opened, its field dragged taller: `placeDetails`).
   resize?.observe(container);
 
   // The clock moves a row's name on by itself ("4 minutes ago"): a draw
@@ -977,15 +1004,15 @@ export function createGraph({ container, where, handlers, expandAll = false, now
 
   return {
     /**
-     * Draw `next` (a tracker view, or null). A step not drawn by the person
+     * Draw `next` (a history view, or null). A step not drawn by the person
      * here moves the history: the details of the row left close, and the
      * step shown is scrolled into view.
-     * @param {import('./history-source.js').TrackerView|null} next
+     * @param {import('./history-source.js').HistoryView|null} next
      * @param {object} options - `layoutGraph` options: filter, offDomains, effectOf
      */
     render(next, options) {
-      if ((next?.id ?? null) !== trackerId) {
-        trackerId = next?.id ?? null;
+      if ((next?.id ?? null) !== historyId) {
+        historyId = next?.id ?? null;
         for (const set of [expandedForks, collapsedTurns, expandedGroups, expandedRuns]) set.clear();
         heights.clear();
         focusKey = null;

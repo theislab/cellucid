@@ -53,6 +53,9 @@ the whole search already starts with its own index (``_has_self_column`` asks ``
 nearly always does in Scrublet's search (a doublet of a cell with itself lies on that cell), and every list then
 holds the nearest others alone, at the score's same ``n``.
 
+It runs only on the references' platform (``scripts/lib/reference_platform.py``
+says which, why, and what to do on another machine).
+
 Runs in the reference environment (``.environments/compute-references``,
 built from ``scripts/compute-references.lock``), offline; nothing at test
 time imports it. Run from the repository root::
@@ -69,20 +72,18 @@ from __future__ import annotations
 import argparse
 import base64
 import json
-import os
 import sys
 from importlib.metadata import version
 from pathlib import Path
 
-for _name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "NUMBA_NUM_THREADS"):
-    os.environ[_name] = "1"
-
-import numpy as np  # noqa: E402
-import pandas as pd  # noqa: E402
-import scanpy as sc  # noqa: E402
-from scipy import sparse  # noqa: E402
-from scipy.stats import spearmanr  # noqa: E402
-from skimage.filters import threshold_minimum  # noqa: E402
+import numpy as np
+import pandas as pd
+import scanpy as sc
+from scipy import sparse
+from scipy.stats import spearmanr
+from skimage.filters import threshold_minimum
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import reference_platform  # noqa: E402  (the one platform these bytes hold on)
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = ROOT / "tests" / "fixtures" / "compute" / "scrublet-reference.json"
@@ -91,8 +92,6 @@ SEEDS = range(10)
 SYNTHETIC = ROOT / "tests" / "fixtures" / "compute" / "synthetic-counts.h5"
 PLANTED = 150
 PLANTED_SEED = 20261205
-DATASETS = Path(os.environ.get("CELLUCID_DATASETS_ROOT", ROOT.parent / "cellucid-datasets"))
-PBMC = DATASETS / "anndata" / "pbmc10k_v3_filtered_feature_bc_matrix.h5"
 
 
 def score(nd: np.ndarray, n: float, rho: float, r: float) -> np.ndarray:
@@ -142,7 +141,7 @@ def planted() -> list:
 
 
 def real() -> list:
-    adata = sc.read_10x_h5(PBMC)
+    adata = sc.read_10x_h5(reference_platform.store("pbmc10k"))
     adata.var_names_make_unique()
     runs = []
     one = adata.copy()
@@ -295,6 +294,7 @@ def write_or_check(target: Path, made, check: bool) -> bool:
 
 
 def main() -> None:
+    reference_platform.hold(__file__)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="compare with the fixtures, write nothing")
     parser.add_argument("--part", choices=("program", "method"), help="only the program's file or only the method's")

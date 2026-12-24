@@ -19,7 +19,9 @@ import {
   CATEGORICAL_CODE_DTYPES,
   categoricalStorageForDtype,
 } from './categorical-storage-contract.js';
+import { explainedFailure } from './data-source.js';
 import { validateFieldKey } from './field-key.js';
+import { lowerFirst } from '../utils/text-case.js';
 import { obsmColumnKey } from './obsm-column-fields.js';
 import { requireCategoryCodesInInventory } from './category-codes.js';
 import {
@@ -39,6 +41,7 @@ import {
   anndataLoadRows,
   anndataGetObsFields,
   anndataGetGeneList,
+  anndataDigestObsField,
   anndataLoadObsField,
   anndataLoadGeneValues,
   anndataLoadGeneSparse,
@@ -50,7 +53,9 @@ import {
   anndataDeliverGeneColumns,
   anndataDeliverGeneCellSubset,
   anndataLinkMeasurement,
+  anndataNamedTotalsAgree,
   anndataStoredTotals,
+  anndataCountedGeneEntries,
   anndataGeneReadPlan,
   anndataGeneSample,
   anndataGeneSampleOf,
@@ -68,6 +73,7 @@ import {
 } from './anndata-provider.js';
 import { isObjectRecord, requireExactObjectKeys, requireObjectKeys } from '../utils/exact-record.js';
 import { formatCountOf } from '../utils/format-units.js';
+import { ContractError } from '../utils/errors.js';
 
 /**
  * Require one anndata:// URL: every dataset is read by the AnnData reader.
@@ -76,7 +82,7 @@ import { formatCountOf } from '../utils/format-units.js';
  */
 function requireAnnDataUrl(url, label) {
   if (!isAnnDataUrl(url)) {
-    throw new TypeError(
+    throw new ContractError('loader-anndata-url',
       `${label} reads an AnnData dataset by its anndata:// URL; got ${String(url)}.`
     );
   }
@@ -100,14 +106,14 @@ function getLoadOwner(options, label) {
       Object.getPrototypeOf(options) !== null
     )
   ) {
-    throw new TypeError(`${label} options must be an object`);
+    throw new ContractError('loader-options-object', `${label} options must be an object`);
   }
   const supported = new Set(['candidateAnnDataBinding', 'signal']);
   const unexpected = Reflect.ownKeys(options).filter(
     key => typeof key !== 'string' || !supported.has(key)
   );
   if (unexpected.length > 0) {
-    throw new TypeError(
+    throw new ContractError('loader-options-keys',
       `${label} options contain unexpected key(s): ` +
       unexpected.map(key => String(key)).join(', ')
     );
@@ -115,7 +121,7 @@ function getLoadOwner(options, label) {
   for (const key of Reflect.ownKeys(options)) {
     const descriptor = Object.getOwnPropertyDescriptor(options, key);
     if (descriptor.enumerable !== true || !Object.hasOwn(descriptor, 'value')) {
-      throw new TypeError(`${label} options.${String(key)} must be an enumerable own data field.`);
+      throw new ContractError('loader-options-own-field', `${label} options.${String(key)} must be an enumerable own data field.`);
     }
   }
   const signal = getMetadataLoadSignal(
@@ -127,7 +133,7 @@ function getLoadOwner(options, label) {
     candidateAnnDataBinding !== null &&
     typeof candidateAnnDataBinding !== 'object'
   ) {
-    throw new TypeError(
+    throw new ContractError('loader-anndata-binding',
       `${label} candidateAnnDataBinding must be one binding or exact null.`
     );
   }
@@ -167,7 +173,7 @@ export async function loadPointsBinary(url, options) {
     'Cell position loader options'
   );
   if (dimension !== 1 && dimension !== 2 && dimension !== 3) {
-    throw new TypeError(
+    throw new ContractError('loader-position-dimension',
       'Cell position loader requires the payload dimension: exactly 1, 2, or 3.'
     );
   }
@@ -192,13 +198,14 @@ export async function loadPointsBinary(url, options) {
  * (`CELL_ORDER_NAMES_ROUTE`) digests the open cells' obs names instead.
  *
  * @param {string} url
- * @param {{candidateAnnDataBinding?: Object|null, signal?: AbortSignal|null}} [options]
+ * @param {{candidateAnnDataBinding?: Object|null, of?: {kept: Uint32Array|null}|null, signal?: AbortSignal|null}} [options] -
+ *   `of`: these cells of the file in place of the open ones
  * @returns {Promise<string>}
  */
-export async function loadCellOrderDigest(url, { candidateAnnDataBinding = null, signal = null } = {}) {
+export async function loadCellOrderDigest(url, { candidateAnnDataBinding = null, of = null, signal = null } = {}) {
   requireAnnDataUrl(url, 'Cell-order digest loader');
   throwIfAborted(signal);
-  return awaitWithSignal(anndataCellOrderDigest(url, { signal }, candidateAnnDataBinding), signal);
+  return awaitWithSignal(anndataCellOrderDigest(url, { of, signal }, candidateAnnDataBinding), signal);
 }
 
 /**
@@ -222,24 +229,24 @@ export async function loadCoordinateRows(kind, url, { dimension, rows, signal = 
 
 function requirePositivePointCount(value, label) {
   if (!Number.isSafeInteger(value) || value <= 0) {
-    throw new Error(`Invalid ${label}: n_points must be a positive safe integer`);
+    throw Object.assign(new Error(`Invalid ${label}: n_points must be a positive safe integer`), { code: 'identity-point-count' });
   }
 }
 
 /** Require one route: a non-empty relative path under the dataset base. */
 function requireRoute(value, label) {
   if (typeof value !== 'string' || value.length === 0 || value.startsWith('/') || value.includes('://')) {
-    throw new Error(`Invalid ${label}: expected a route under the dataset base`);
+    throw Object.assign(new Error(`Invalid ${label}: expected a route under the dataset base`), { code: 'identity-route' });
   }
   return value;
 }
 
 function validateCategoricalCodesDtype(dtype, fieldKey) {
   if (!CATEGORICAL_CODE_DTYPES.includes(dtype)) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Unsupported categorical codes dtype "${dtype}" for field "${fieldKey}"; ` +
       `expected one of ${CATEGORICAL_CODE_DTYPES.map(name => `"${name}"`).join(', ')}.`
-    );
+    ), { code: 'categorical-codes-dtype' });
   }
   return dtype;
 }
@@ -252,9 +259,9 @@ function validateCategoricalStorage({
 }) {
   validateCategoricalCodesDtype(dtype, fieldKey);
   if (!Array.isArray(categories)) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Invalid categorical field "${fieldKey}": categories must be an array`
-    );
+    ), { code: 'categorical-categories-list' });
   }
 
   const seen = new Set();
@@ -265,14 +272,14 @@ function validateCategoricalStorage({
       (type !== 'string' && type !== 'boolean' && type !== 'number') ||
       (type === 'number' && !Number.isFinite(category))
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Invalid categorical field "${fieldKey}": every category must be a finite JSON scalar`
-      );
+      ), { code: 'categorical-category-scalar' });
     }
     if (seen.has(category)) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Invalid categorical field "${fieldKey}": categories must be unique`
-      );
+      ), { code: 'categorical-categories-unique' });
     }
     seen.add(category);
   }
@@ -282,16 +289,16 @@ function validateCategoricalStorage({
     `Categorical field "${fieldKey}"`
   );
   if (missingValue !== storage.missingValue) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Invalid categorical field "${fieldKey}": ${dtype} codes require ` +
       `the exact missing sentinel ${storage.missingValue}`
-    );
+    ), { code: 'categorical-missing-sentinel' });
   }
   if (categories.length > storage.maxCategories) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Invalid categorical field "${fieldKey}": ${dtype} has capacity for ` +
       `at most ${formatCountOf(storage.maxCategories, 'category', 'categories')}`
-    );
+    ), { code: 'categorical-capacity' });
   }
 }
 
@@ -320,7 +327,7 @@ function categoriesFoundOnLoad({ categories, dtype, missingValue }) {
  */
 function adoptRuntimeOutlierQuantiles(quantiles, fieldKey) {
   if (!(quantiles instanceof Float32Array)) {
-    throw new TypeError(
+    throw new ContractError('outlier-quantiles-type',
       `Outlier quantiles for "${fieldKey}" must decode to Float32Array.`
     );
   }
@@ -331,9 +338,9 @@ function adoptRuntimeOutlierQuantiles(quantiles, fieldKey) {
       continue;
     }
     if (!Number.isFinite(quantile) || quantile < 0 || quantile > 1) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `Outlier quantile ${index} for "${fieldKey}" must be -1 or a finite value from 0 through 1.`
-      );
+      ), { code: 'outlier-quantile-value' });
     }
   }
   return quantiles;
@@ -342,23 +349,24 @@ function adoptRuntimeOutlierQuantiles(quantiles, fieldKey) {
 /**
  * Validate one field's sole identity: drawable text, unique on its axis
  * (`field-key.js` `validateFieldKey`, the rule every field inventory reader in
- * DataState applies).
+ * DataState applies). `of`: what the file calls it (`gene name`).
  */
-function validateFieldName(name, { names, label }) {
+function validateFieldName(name, { names, label, of }) {
   if (typeof name !== 'string' || name.length === 0) {
-    throw new Error(`Invalid ${label}: field name must be a non-empty string`);
+    throw Object.assign(new Error(`Invalid ${label}: field name must be a non-empty string`), { code: 'field-name-empty' });
   }
   try {
     validateFieldKey(name);
   } catch (error) {
-    throw new Error(
-      `Invalid ${label}: field name ${JSON.stringify(name)} ` +
-      `cannot be displayed exactly: ${error.message}`,
-      { cause: error }
+    // The person's own file: said to them, in their words for it.
+    throw explainedFailure(
+      `The ${of} ${JSON.stringify(name)} cannot be displayed exactly: ${lowerFirst(error.message)}. ` +
+      'Rename it in the file and open it again.',
+      'field-name-undisplayable', null, { cause: error }
     );
   }
   if (names.has(name)) {
-    throw new Error(`Invalid ${label}: field name "${name}" is duplicated`);
+    throw Object.assign(new Error(`Invalid ${label}: field name "${name}" is duplicated`), { code: 'field-name-duplicate' });
   }
   names.add(name);
   return name;
@@ -367,8 +375,9 @@ function validateFieldName(name, { names, label }) {
 /**
  * Validate what making a gene list's names unique changed (`geneNames`) and
  * resolve its complete name list: the list's `fields` names, its `source`
- * the var column they came from (null for the var index), and for names
- * from a column the var index name of each gene (`ids`), searched beside
+ * the var column they came from (null for the var index), and where the
+ * var index names are not the names the file gives (names from a column, or
+ * an index a writer made unique) that of each gene (`ids`), searched beside
  * the names.
  *
  * @param {unknown} geneNames
@@ -379,7 +388,7 @@ function validateFieldName(name, { names, label }) {
 function resolveGeneNames(geneNames, names) {
   requireExactObjectKeys(geneNames, ['source', 'filledFromIndex', 'renamed', 'ids'], 'gene list geneNames');
   if (geneNames.source !== null && (typeof geneNames.source !== 'string' || geneNames.source.length === 0)) {
-    throw new Error('Invalid gene list: geneNames.source must be null or a non-empty string');
+    throw Object.assign(new Error('Invalid gene list: geneNames.source must be null or a non-empty string'), { code: 'gene-list-source' });
   }
   if (
     !Number.isSafeInteger(geneNames.filledFromIndex) ||
@@ -387,10 +396,10 @@ function resolveGeneNames(geneNames, names) {
     geneNames.filledFromIndex > names.length ||
     (geneNames.source === null && geneNames.filledFromIndex !== 0)
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Invalid gene list: geneNames.filledFromIndex must count ' +
       'genes, and be 0 for names from the var index'
-    );
+    ), { code: 'gene-list-filled-from-index' });
   }
   if (
     !Array.isArray(geneNames.renamed) ||
@@ -400,19 +409,19 @@ function resolveGeneNames(geneNames, names) {
       pair.some(name => typeof name !== 'string' || name.length === 0)
     )
   ) {
-    throw new Error('Invalid gene list: geneNames.renamed must list [from, to] name pairs');
+    throw Object.assign(new Error('Invalid gene list: geneNames.renamed must list [from, to] name pairs'), { code: 'gene-list-renamed' });
   }
   if (
     geneNames.ids !== null &&
-    (geneNames.source === null ||
+    ((geneNames.source === null && geneNames.renamed.length === 0) ||
       !Array.isArray(geneNames.ids) ||
       geneNames.ids.length !== names.length ||
       geneNames.ids.some(id => typeof id !== 'string'))
   ) {
-    throw new Error(
-      'Invalid gene list: geneNames.ids must be null, or (for names from a var column) ' +
-      'the var index name of every gene'
-    );
+    throw Object.assign(new Error(
+      'Invalid gene list: geneNames.ids must be null, or (for names from a var column, or an index ' +
+      'made unique) the var index name of every gene'
+    ), { code: 'gene-list-ids' });
   }
   return Object.freeze({
     source: geneNames.source,
@@ -428,16 +437,16 @@ function requireDenseFieldIndices(indices, label) {
   const sorted = [...indices].sort((left, right) => left - right);
   for (let position = 0; position < sorted.length; position++) {
     if (sorted[position] !== position) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Invalid ${label}: field indices must be exactly 0..${sorted.length - 1}, each used once`
-      );
+      ), { code: 'field-indices' });
     }
   }
 }
 
 function requireFieldIndex(value, label) {
   if (!Number.isSafeInteger(value) || value < 0) {
-    throw new Error(`Invalid ${label}: fieldIndex must be a non-negative safe integer`);
+    throw Object.assign(new Error(`Invalid ${label}: fieldIndex must be a non-negative safe integer`), { code: 'field-index' });
   }
   return value;
 }
@@ -454,19 +463,19 @@ export function checkGeneList(list) {
   requireExactObjectKeys(list, ['n_points', 'fields', 'geneNames'], 'gene list');
   requirePositivePointCount(list.n_points, 'gene list');
   if (!Array.isArray(list.fields)) {
-    throw new Error('Invalid gene list: fields must be an array');
+    throw Object.assign(new Error('Invalid gene list: fields must be an array'), { code: 'gene-list-fields' });
   }
   const fields = [];
   const names = new Set();
   let listRoute = null;
   list.fields.forEach((field, gene) => {
     requireExactObjectKeys(field, ['key', 'kind', 'path'], 'gene');
-    const key = validateFieldName(field.key, { names, label: 'gene list' });
+    const key = validateFieldName(field.key, { names, label: 'gene list', of: 'gene name' });
     const path = requireRoute(field.path, `gene "${key}"`);
     const suffix = `/${gene}`;
     const route = path.endsWith(suffix) ? path.slice(0, -suffix.length) : null;
     if (field.kind !== 'continuous' || route === null || (listRoute !== null && route !== listRoute)) {
-      throw new Error(`Invalid gene "${key}": expected a continuous gene at {list}/${gene}`);
+      throw Object.assign(new Error(`Invalid gene "${key}": expected a continuous gene at {list}/${gene}`), { code: 'gene-descriptor-route' });
     }
     listRoute = route;
     fields.push({ key, kind: 'continuous', path });
@@ -494,9 +503,9 @@ function requireCategoryPalette(palette, categories, key) {
       color.some(channel => !(Number.isFinite(channel) && channel >= 0 && channel <= 1))
     ))
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Invalid obs field "${key}": palette must be null or one RGB color (0 to 1) per category`
-    );
+    ), { code: 'obs-field-palette' });
   }
 }
 
@@ -509,9 +518,9 @@ function requireCategoryPalette(palette, categories, key) {
 function requireCategoryCount(categoryCount, categories, key) {
   const said = categoryCount === null || (Number.isSafeInteger(categoryCount) && categoryCount >= 0);
   if (!said || (Array.isArray(categories) && categoryCount !== categories.length)) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Invalid obs field "${key}": categoryCount must be the number of the categories listed, or without them a whole number or null`
-    );
+    ), { code: 'obs-field-category-count' });
   }
 }
 
@@ -533,7 +542,7 @@ function requireObsmColumn(obsm, key) {
   const { key: element, column } = /** @type {{key: unknown, column: unknown}} */ (obsm);
   const columnOk = typeof column === 'string' || (Number.isSafeInteger(column) && /** @type {number} */ (column) >= 0);
   if (typeof element !== 'string' || element === '' || !columnOk || obsmColumnKey(element, /** @type {number|string} */ (column)) !== key) {
-    throw new Error(`Invalid obs field "${key}": obsm must be null or the obsm element and column the key names`);
+    throw Object.assign(new Error(`Invalid obs field "${key}": obsm must be null or the obsm element and column the key names`), { code: 'obs-field-obsm' });
   }
   return { key: element, column: /** @type {number|string} */ (column) };
 }
@@ -576,15 +585,15 @@ export function checkObsFields(list) {
   ], 'obs field list');
   requirePositivePointCount(list.n_points, 'obs field list');
   if (!Number.isSafeInteger(list.outlier_min_points) || list.outlier_min_points < 1) {
-    throw new Error('Invalid obs field list: outlier_min_points must be a positive integer');
+    throw Object.assign(new Error('Invalid obs field list: outlier_min_points must be a positive integer'), { code: 'obs-fields-outlier-min-points' });
   }
   for (const key of ['stored_outlier_latent_key', 'latent_key']) {
     if (list[key] !== null && (typeof list[key] !== 'string' || list[key].length === 0)) {
-      throw new Error(`Invalid obs field list: ${key} must be null or a non-empty string`);
+      throw Object.assign(new Error(`Invalid obs field list: ${key} must be null or a non-empty string`), { code: 'obs-fields-text' });
     }
   }
   if (!Array.isArray(list.fields)) {
-    throw new Error('Invalid obs field list: fields must be an array');
+    throw Object.assign(new Error('Invalid obs field list: fields must be an array'), { code: 'obs-fields-list' });
   }
 
   const fields = [];
@@ -593,10 +602,10 @@ export function checkObsFields(list) {
   for (const field of list.fields) {
     if (isObjectRecord(field) && field.kind === 'continuous') {
       requireExactObjectKeys(field, ['key', 'kind', 'fieldIndex', 'outlierQuantilesPath', 'obsm'], 'continuous obs field');
-      const key = validateFieldName(field.key, { names, label: 'obs field list' });
+      const key = validateFieldName(field.key, { names, label: 'obs field list', of: 'cell column' });
       const fieldIndex = requireFieldIndex(field.fieldIndex, `obs field "${key}"`);
       if (field.outlierQuantilesPath !== null) {
-        throw new Error(`Invalid obs field "${key}": a continuous field has no outlier quantiles`);
+        throw Object.assign(new Error(`Invalid obs field "${key}": a continuous field has no outlier quantiles`), { code: 'obs-field-outliers-kind' });
       }
       fieldIndices.push(fieldIndex);
       fields.push({ key, kind: 'continuous', fieldIndex, outlierQuantilesPath: null, obsm: requireObsmColumn(field.obsm, key) });
@@ -616,16 +625,16 @@ export function checkObsFields(list) {
       'obsm',
     ], 'categorical obs field');
     if (field.kind !== 'category') {
-      throw new Error('Invalid obs field list: kind must be "continuous" or "category"');
+      throw Object.assign(new Error('Invalid obs field list: kind must be "continuous" or "category"'), { code: 'obs-fields-kind' });
     }
-    const key = validateFieldName(field.key, { names, label: 'obs field list' });
+    const key = validateFieldName(field.key, { names, label: 'obs field list', of: 'cell column' });
     const fieldIndex = requireFieldIndex(field.fieldIndex, `obs field "${key}"`);
     const { categories, categoryCount, codesDtype, codesMissingValue, palette, discovered, outlierQuantilesPath } = field;
     const storage = { categories, dtype: codesDtype, missingValue: codesMissingValue, fieldKey: key };
     if (!categoriesFoundOnLoad(storage)) validateCategoricalStorage(storage);
     requireCategoryCount(categoryCount, categories, key);
     if (typeof discovered !== 'boolean') {
-      throw new Error(`Invalid obs field "${key}": discovered must be a boolean`);
+      throw Object.assign(new Error(`Invalid obs field "${key}": discovered must be a boolean`), { code: 'obs-field-discovered' });
     }
     requireCategoryPalette(palette, categories, key);
     // Outlier quantiles (float32) are computed in the dataset's latent
@@ -634,7 +643,7 @@ export function checkObsFields(list) {
       outlierQuantilesPath !== null &&
       parseMappingLatentPath(outlierQuantilesPath)?.fieldIndex !== fieldIndex
     ) {
-      throw new Error(`Invalid obs field "${key}": outlierQuantilesPath must be null or this field's outlier route`);
+      throw Object.assign(new Error(`Invalid obs field "${key}": outlierQuantilesPath must be null or this field's outlier route`), { code: 'obs-field-outlier-path' });
     }
     fieldIndices.push(fieldIndex);
     fields.push({
@@ -686,13 +695,13 @@ function textColumnDescriptor(descriptor, field) {
     !sameObsmColumn(requireObsmColumn(descriptor.obsm, descriptor.key), field.obsm ?? null) ||
     descriptor.discovered !== true || descriptor.categories !== null || descriptor.categoryCount !== null || descriptor.palette !== null
   ) {
-    throw new Error(`Invalid field "${field.key}": a column read as text is listed as a text column of the same place`);
+    throw Object.assign(new Error(`Invalid field "${field.key}": a column read as text is listed as a text column of the same place`), { code: 'field-text-column-twice' });
   }
   if (
     descriptor.outlierQuantilesPath !== null &&
     parseMappingLatentPath(descriptor.outlierQuantilesPath)?.fieldIndex !== descriptor.fieldIndex
   ) {
-    throw new Error(`Invalid obs field "${field.key}": outlierQuantilesPath must be null or this field's outlier route`);
+    throw Object.assign(new Error(`Invalid obs field "${field.key}": outlierQuantilesPath must be null or this field's outlier route`), { code: 'obs-field-outlier-path' });
   }
   return Object.freeze({ ...descriptor });
 }
@@ -703,7 +712,7 @@ function requireCategoricalDescriptor(field, label) {
     field.kind !== 'category' ||
     typeof field.key !== 'string'
   ) {
-    throw new Error(`Invalid ${label}: expected a categorical field descriptor`);
+    throw Object.assign(new Error(`Invalid ${label}: expected a categorical field descriptor`), { code: 'field-descriptor-categorical' });
   }
 }
 
@@ -713,14 +722,14 @@ function requireContinuousDescriptor(field, label) {
     field.kind !== 'continuous' ||
     typeof field.key !== 'string'
   ) {
-    throw new Error(`Invalid ${label}: expected a continuous field descriptor`);
+    throw Object.assign(new Error(`Invalid ${label}: expected a continuous field descriptor`), { code: 'field-descriptor-continuous' });
   }
 }
 
 function requireGeneDescriptor(field, label) {
   requireContinuousDescriptor(field, label);
   if (typeof field.path !== 'string') {
-    throw new Error(`Invalid ${label}: expected a gene descriptor with its route`);
+    throw Object.assign(new Error(`Invalid ${label}: expected a gene descriptor with its route`), { code: 'field-descriptor-gene' });
   }
 }
 
@@ -831,7 +840,7 @@ export async function loadCompleteMappingCandidates(url) {
  */
 export function getEmbeddingsMetadata(identity) {
   if (!identity?.embeddings) {
-    throw new Error('The dataset identity has no embeddings metadata');
+    throw Object.assign(new Error('The dataset identity has no embeddings metadata'), { code: 'identity-no-embeddings' });
   }
   return identity.embeddings;
 }
@@ -854,9 +863,9 @@ export async function loadDatasetGeneration(baseUrl, { candidateAnnDataBinding =
   const owner = { candidateAnnDataBinding, signal };
   const identity = await loadDatasetIdentity(baseUrl, owner);
   if (identity.id !== expectedIdentityId) {
-    throw new Error(
+    throw Object.assign(new Error(
       `The dataset opened as "${identity.id}", but "${expectedIdentityId}" was selected.`
-    );
+    ), { code: 'identity-other-dataset' });
   }
   const [obsFields, connectivitySummary] = await Promise.all([
     loadObsFields(`${baseUrl}obs`, owner),
@@ -871,9 +880,9 @@ export async function loadDatasetGeneration(baseUrl, { candidateAnnDataBinding =
     (connectivitySummary !== null && connectivitySummary.n_cells !== nCells) ||
     (identity.stats.has_connectivity && connectivitySummary === null)
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       `The dataset's identity, fields and graph do not describe the same ${formatCountOf(nCells, 'cell')}.`
-    );
+    ), { code: 'identity-cell-counts-disagree' });
   }
   return { identity, obsFields, connectivitySummary };
 }
@@ -897,16 +906,16 @@ async function loadOutlierQuantiles(obsUrl, field, { signal = null, pointCount, 
   requireCategoricalDescriptor(field, `obs field "${field?.key}"`);
   requireAnnDataUrl(obsUrl, 'Outlier quantile loader');
   if (field.outlierQuantilesPath === null) {
-    throw new Error(`Obs field "${field.key}" has no outlier quantiles.`);
+    throw Object.assign(new Error(`Obs field "${field.key}" has no outlier quantiles.`), { code: 'obs-field-no-outliers' });
   }
   const quantiles = await anndataLoadOutlierQuantiles(
     `${baseOf(obsUrl)}${field.outlierQuantilesPath}`,
     { signal, codes }
   );
   if (!(quantiles instanceof Float32Array) || quantiles.length !== pointCount) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Outlier quantiles of "${field.key}" must be one float32 per cell (${pointCount}).`
-    );
+    ), { code: 'outlier-quantiles-length' });
   }
   return adoptRuntimeOutlierQuantiles(quantiles, field.key);
 }
@@ -927,7 +936,7 @@ async function describeOutlierQuantiles(obsUrl, field, { signal = null } = {}) {
   requireCategoricalDescriptor(field, `obs field "${field?.key}"`);
   requireAnnDataUrl(obsUrl, 'Outlier quantile loader');
   if (field.outlierQuantilesPath === null) {
-    throw new Error(`Obs field "${field.key}" has no outlier quantiles.`);
+    throw Object.assign(new Error(`Obs field "${field.key}" has no outlier quantiles.`), { code: 'obs-field-no-outliers' });
   }
   return anndataDescribeOutlierQuantiles(`${baseOf(obsUrl)}${field.outlierQuantilesPath}`, { signal });
 }
@@ -947,7 +956,7 @@ async function describeOutlierQuantiles(obsUrl, field, { signal = null } = {}) {
  * @returns {Promise<Object>}
  */
 export async function loadObsFieldData(obsUrl, field, options = {}) {
-  if (!field) throw new Error('No field metadata provided for obs field fetch.');
+  if (!field) throw Object.assign(new Error('No field metadata provided for obs field fetch.'), { code: 'obs-field-fetch-no-metadata' });
   const { signal = null } = options;
   requireAnnDataUrl(obsUrl, 'Obs field loader');
   throwIfAborted(signal);
@@ -966,7 +975,7 @@ export async function loadObsFieldData(obsUrl, field, options = {}) {
   // column from now on, under the descriptor it is listed with now.
   if (data.asText !== undefined) {
     if (data.kind !== 'category' || typeof data.asText !== 'string' || data.asText.length === 0) {
-      throw new Error(`Invalid field "${field.key}": only a text column says why it is text`);
+      throw Object.assign(new Error(`Invalid field "${field.key}": only a text column says why it is text`), { code: 'field-text-reason' });
     }
     outputs.asText = data.asText;
   }
@@ -977,7 +986,7 @@ export async function loadObsFieldData(obsUrl, field, options = {}) {
 
   if (!isCategorical && data.kind === 'continuous') {
     if (!(data.data instanceof ArrayBuffer) || (data.dtype !== 'float32' && data.dtype !== 'float64')) {
-      throw new Error(`Invalid continuous payload for field "${field.key}"`);
+      throw Object.assign(new Error(`Invalid continuous payload for field "${field.key}"`), { code: 'payload-continuous' });
     }
     // float64 for an integer column float32 cannot hold exactly (`continuous-values.js`).
     const ArrayType = data.dtype === 'float64' ? Float64Array : Float32Array;
@@ -1008,7 +1017,7 @@ export async function loadObsFieldData(obsUrl, field, options = {}) {
       // lacks as one no open cell holds).
       if (data.storedCategoryCount !== undefined) {
         if (!Number.isSafeInteger(data.storedCategoryCount) || data.storedCategoryCount < data.categories.length) {
-          throw new Error(`Invalid categorical payload for field "${field.key}": storedCategoryCount must be a whole number of at least its categories`);
+          throw Object.assign(new Error(`Invalid categorical payload for field "${field.key}": storedCategoryCount must be a whole number of at least its categories`), { code: 'payload-categorical-stored-count' });
         }
         outputs.storedCategoryCount = data.storedCategoryCount;
       }
@@ -1018,13 +1027,13 @@ export async function loadObsFieldData(obsUrl, field, options = {}) {
       data.categories.length !== adopted.categories.length ||
       data.categories.some((category, index) => category !== adopted.categories[index])
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Invalid categorical payload for field "${field.key}": ` +
         'its categories and codes must exactly match the adopted field'
-      );
+      ), { code: 'payload-categorical-mismatch' });
     }
     if (!(data.data instanceof ArrayBuffer)) {
-      throw new Error(`Invalid categorical payload for field "${field.key}"`);
+      throw Object.assign(new Error(`Invalid categorical payload for field "${field.key}"`), { code: 'payload-categorical' });
     }
     const { TypedArrayClass } = categoricalStorageForDtype(
       codesDtype,
@@ -1042,9 +1051,9 @@ export async function loadObsFieldData(obsUrl, field, options = {}) {
     );
     outputs.codes = codes;
   } else {
-    throw new Error(
+    throw Object.assign(new Error(
       `Invalid field "${field.key}": its values must be of the adopted field's kind`
-    );
+    ), { code: 'payload-kind' });
   }
 
   return outputs;
@@ -1061,7 +1070,7 @@ export async function loadObsFieldData(obsUrl, field, options = {}) {
  * @returns {Promise<{loaded: true, values: Float32Array}>}
  */
 export async function loadVarFieldData(geneListUrl, field, options = {}) {
-  if (!field) throw new Error('No field metadata provided for var field fetch.');
+  if (!field) throw Object.assign(new Error('No field metadata provided for var field fetch.'), { code: 'var-field-fetch-no-metadata' });
   const { signal = null, priority = 'normal', owner = null, key = null, onPartial = null } = options;
   requirePriority(priority);
   requireAnnDataUrl(geneListUrl, 'Var field loader');
@@ -1153,55 +1162,11 @@ export function createObsFieldLoader(obsUrl, options = {}) {
   loader.readRows = (field, rows, { signal = null, categories = null } = {}) => (
     anndataLoadRows('obs', obsUrl, rows, { signal, key: field.key, categories })
   );
+  /** The digest of a loaded field's column over the open cells (`field-digest.js`), folded in the reader worker. */
+  loader.digest = column => anndataDigestObsField(obsUrl, column);
   /** The same loader for `n` open cells (the open cells grown or cut in place). */
   loader.resized = n => createObsFieldLoader(obsUrl, { ...options, pointCount: n });
   return loader;
-}
-
-/**
- * The part of a data mapping a gene loader answers for: the expression
- * matrix its genes come from, each matrix's `log1p` and the highly variable
- * genes' column. Null for a loader of genes no mapping names.
- *
- * @typedef {{expression: string, log1p: Record<string, {base: number|null}>, highlyVariable: string|null}} VarLoaderMapping
- */
-
-/**
- * What a gene loader answers for from one data mapping, or null when the
- * mapping names no expression matrix.
- *
- * @param {{expression: string|null, log1p: Object, highlyVariable: string|null}} mapping
- * @returns {VarLoaderMapping|null}
- */
-export function varLoaderMappingOf(mapping) {
-  if (mapping.expression === null) return null;
-  return {
-    expression: mapping.expression,
-    log1p: mapping.log1p,
-    highlyVariable: mapping.highlyVariable,
-  };
-}
-
-function requireVarLoaderMapping(mapping) {
-  if (mapping === null) return null;
-  if (
-    mapping === undefined ||
-    typeof mapping !== 'object' ||
-    Object.keys(mapping).sort().join(',') !== 'expression,highlyVariable,log1p' ||
-    typeof mapping.expression !== 'string' ||
-    mapping.log1p === null ||
-    typeof mapping.log1p !== 'object' ||
-    (mapping.highlyVariable !== null && typeof mapping.highlyVariable !== 'string')
-  ) {
-    throw new TypeError('A gene loader mapping is exactly {expression, log1p, highlyVariable}, or null.');
-  }
-  return Object.freeze({
-    expression: mapping.expression,
-    log1p: Object.freeze(Object.fromEntries(Object.entries(mapping.log1p).map(
-      ([matrix, entry]) => [matrix, Object.freeze({ base: entry.base })]
-    ))),
-    highlyVariable: mapping.highlyVariable,
-  });
 }
 
 /**
@@ -1216,45 +1181,35 @@ function requireVarLoaderMapping(mapping) {
  * `deliverCellSubset(fields, cells, delivery, {signal, owner, runGenes})`, with
  * `openGeneRoute`, `replaceGeneRoutePort`, `closeGeneRoute` and
  * `deliversGenes()`: `data/gene-delivery.js`); `readPlan(field)`: what
- * reading the gene costs now, before it is read (`geneReadPlan`); the gene
+ * reading the gene costs now, before it is read (`geneReadPlan`);
+ * `countedEntries(fields)`: the entries each holds, null for one not known
+ * without a read; the gene
  * sample (`geneSample()`, `geneSampleOf(field)`, `geneSampleCost(field,
  * target)`, `growGeneSample(field, target, {signal, onStep})`: the open
- * cells genes are read for, `subsample-plan.js` `genes`); and, as
- * the data mapping says
- * (`options.mapping`):
- *
- * - `log1p({matrix})`: `{base}` (null for e) when the data mapping says the
- *   expression matrix `matrix` (`X`, `raw`, `layer:<name>`; this loader's own
- *   when omitted) holds `log1p` values, else null;
- * - `highlyVariableGenes()`: the names, in this gene list, of the genes the
- *   mapped highly-variable column marks, or null when the mapping names
- *   none. The column is read on the first call and kept with the loader: a
- *   changed mapping makes a new loader, and another column under the same
- *   key (a computed selection run again, `app/compute/computed-data.js`) is
- *   read again on the call after `forgetHighlyVariableGenes()`.
+ * cells genes are read for, `subsample-plan.js` `genes`); and
+ * `highlyVariableGenes()`: the names, in this gene list, of the genes the
+ * var column `options.highlyVariable` marks (the data mapping's), or null
+ * without one. The column is read on the first call and kept with the
+ * loader: a changed mapping makes a new loader, and another column under the
+ * same key (a computed selection run again, `app/compute/computed-data.js`)
+ * is read again on the call after `forgetHighlyVariableGenes()`.
  *
  * @param {string} geneListUrl - `<base>var` or `<base>var/{axis}/{names}`
- * @param {FieldLoaderOptions & {mapping?: VarLoaderMapping|null}} [options]
+ * @param {FieldLoaderOptions & {highlyVariable?: string|null}} [options]
  * @returns {(field: any, runtimeOptions?: Object) => Promise<any>}
  */
 export function createVarFieldLoader(geneListUrl, options = {}) {
   requireAnnDataUrl(geneListUrl, 'Var field loader');
-  const { mapping: rawMapping = null, ...loadOptions } = options;
-  const mapping = requireVarLoaderMapping(rawMapping);
+  const { highlyVariable: column = null, ...loadOptions } = options;
   const loader = (field, runtimeOptions = {}) => loadVarFieldData(
     geneListUrl,
     field,
     mergeFieldLoaderOptions(loadOptions, runtimeOptions)
   );
-  loader.log1p = ({ matrix = mapping?.expression ?? null } = {}) => {
-    if (mapping === null || matrix === null) return null;
-    const entry = mapping.log1p[matrix];
-    return entry === undefined ? null : { base: entry.base };
-  };
   let highlyVariable = null;
   loader.highlyVariableGenes = () => {
-    if (mapping === null || mapping.highlyVariable === null) return Promise.resolve(null);
-    highlyVariable ??= anndataLoadMarkedGenes(geneListUrl, mapping.highlyVariable).then(
+    if (column === null) return Promise.resolve(null);
+    highlyVariable ??= anndataLoadMarkedGenes(geneListUrl, column).then(
       names => (names === null ? null : Object.freeze(names))
     ).catch(error => {
       highlyVariable = null;
@@ -1306,17 +1261,27 @@ export function createVarFieldLoader(geneListUrl, options = {}) {
   // The obs fields the file names as its cells' totals, by modality (the
   // expression transform's library sizes, `data/library-sizes.js`).
   loader.storedTotals = () => anndataStoredTotals(geneListUrl);
+  // Whether an obs field that is only named like them is the cells' totals of the matrix of `field`.
+  loader.namedTotalsAgree = (field, key, { signal = null } = {}) => {
+    requireGeneDescriptor(field, `var field "${field.key}"`);
+    return anndataNamedTotalsAgree(`${base}${field.path}`, key, { signal });
+  };
   // What reading one gene costs now, before it is read (`geneReadPlan`).
   loader.readPlan = field => {
     requireGeneDescriptor(field, `var field "${field.key}"`);
     return anndataGeneReadPlan(`${base}${field.path}`);
   };
+  // The entries genes hold, as far as they are known without a read.
+  loader.countedEntries = fields => {
+    for (const field of fields) requireGeneDescriptor(field, `var field "${field.key}"`);
+    return anndataCountedGeneEntries(fields.map(field => `${base}${field.path}`));
+  };
   // The gene sample (`subsample-plan.js`, `genes`): the open cells genes are
   // read for, what reading a matrix for more of them costs, and reading it.
   loader.geneSample = () => anndataGeneSample(geneListUrl);
-  loader.geneSampleOf = field => {
+  loader.geneSampleOf = (field, options = {}) => {
     requireGeneDescriptor(field, `var field "${field.key}"`);
-    return anndataGeneSampleOf(`${base}${field.path}`);
+    return anndataGeneSampleOf(`${base}${field.path}`, options);
   };
   loader.geneSampleCost = (field, target, options = {}) => {
     requireGeneDescriptor(field, `var field "${field.key}"`);
@@ -1353,17 +1318,17 @@ export async function loadEdges(graphUrl, summary, options) {
   const { readKey = null, ...signalOptions } = options;
   const signal = getMetadataLoadSignal(signalOptions, 'Connectivity edge loader');
   if (signal === null) {
-    throw new TypeError('Connectivity edge loader options.signal is required');
+    throw new ContractError('connectivity-signal', 'Connectivity edge loader options.signal is required');
   }
   requireAnnDataUrl(graphUrl, 'Connectivity edge loader');
   throwIfAborted(signal);
   const validated = validateConnectivitySummary(summary);
   if (validated === null) {
-    throw new Error('This dataset has no neighbor graph to load.');
+    throw Object.assign(new Error('This dataset has no neighbor graph to load.'), { code: 'connectivity-no-graph' });
   }
   const edgeData = await anndataLoadConnectivity(graphUrl, { signal, readKey });
   if (edgeData === null) {
-    throw new Error('The neighbor graph is absent despite its summary.');
+    throw Object.assign(new Error('The neighbor graph is absent despite its summary.'), { code: 'connectivity-graph-absent' });
   }
   validateConnectivityEdgeData(edgeData, validated);
   throwIfAborted(signal);
@@ -1382,7 +1347,7 @@ export async function loadEdges(graphUrl, summary, options) {
 export async function loadConnectivityRows(graphUrl, cells, options) {
   const signal = getMetadataLoadSignal(options, 'Connectivity row loader');
   if (signal === null) {
-    throw new TypeError('Connectivity row loader options.signal is required');
+    throw new ContractError('connectivity-signal', 'Connectivity row loader options.signal is required');
   }
   requireAnnDataUrl(graphUrl, 'Connectivity row loader');
   const rows = await anndataLoadConnectivityRows(graphUrl, cells, { signal });
@@ -1391,7 +1356,7 @@ export async function loadConnectivityRows(graphUrl, cells, options) {
     !(rows.offsets instanceof Uint32Array) || rows.offsets.length !== cells.length + 1 ||
     !(rows.neighbors instanceof Uint32Array) || rows.offsets[cells.length] !== rows.neighbors.length
   ) {
-    throw new TypeError('Connectivity rows must be Uint32 offsets (one a cell, plus one) over Uint32 neighbors.');
+    throw new ContractError('connectivity-rows', 'Connectivity rows must be Uint32 offsets (one a cell, plus one) over Uint32 neighbors.');
   }
   return rows;
 }

@@ -27,7 +27,12 @@
  *
  * As many tasks' genes are read ahead as the tuner says (`prefetchDepth`)
  * and as many tasks are in flight as it says (`computeInFlight`); each read
- * and each task report to it. What the genes read and not yet computed hold
+ * and each task report to it. A stream of whole genes adds the time it had a
+ * read under way to its job's reading time (`CancellableJob.addReadingTime`):
+ * a first pass on a sample of the cells reads every gene whole again, so
+ * that time is priced apart from what the run computes
+ * (`shared/progressive-cells.js`). A stream over some cells reads fewer of
+ * them for a sample, and adds none. What the genes read and not yet computed hold
  * (in the reader, on their way, in the workers) is counted in the `analysis`
  * share while the run goes (`GENES_IN_FLIGHT_LABEL`). A task whose worker
  * the pool replaced before its genes arrived answers `{lost: true}`, and its
@@ -48,6 +53,7 @@ import { analysisRunBudgetBytes } from '../../worker-pool/worker-pool.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { throwIfAborted, abortReason, cancelled, onAbort } from '../../../utils/abort.js';
 import { promiseWithResolvers } from '../../../utils/promise-resolvers.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /** The ledger label of a run's genes read and not yet computed (`memory-budget.js`, `analysis` share). */
 export const GENES_IN_FLIGHT_LABEL = 'analysis genes in flight';
@@ -145,13 +151,13 @@ function isSparseColumn(values) {
 }
 
 function requireGeneList(genes) {
-  if (!Array.isArray(genes)) throw new TypeError('A gene stream needs an array of genes');
+  if (!Array.isArray(genes)) throw new ContractError('gene-stream-genes', 'A gene stream needs an array of genes');
   const seen = new Set();
   for (const gene of genes) {
-    if (typeof gene !== 'string' || gene.length === 0 || gene !== gene.trim()) {
-      throw new TypeError('Every streamed gene must be one exact non-empty string');
+    if (typeof gene !== 'string' || gene.length === 0) {
+      throw new ContractError('gene-stream-gene', 'Every streamed gene must be one exact non-empty string');
     }
-    if (seen.has(gene)) throw new TypeError(`A gene stream lists gene "${gene}" twice`);
+    if (seen.has(gene)) throw new ContractError('gene-stream-gene-twice', `A gene stream lists gene "${gene}" twice`);
     seen.add(gene);
   }
   return genes;
@@ -174,7 +180,9 @@ function requireGeneList(genes) {
  *   values the genes read here are given in (`DataLayer.runValues`; null: as
  *   stored); the matrix's now when omitted. Delivered genes come as stored:
  *   `dispatch` names the run's values (`taskGenes(task, transform)`)
- * @param {string|null} [options.owner] - The job the reads are for
+ * @param {import('../../jobs/cancellable-job.js').CancellableJob|null} [options.job] -
+ *   The job the reads are for (its id their owner); the time a read of whole
+ *   genes was under way is added to its reading time
  * @param {'normal'|'bulk'} [options.priority='bulk'] - The reads' priority
  *   (`data/fetch-scheduler.js`): one of a long run's, or work the user
  *   started and watches (a dot plot's few genes)
@@ -197,7 +205,7 @@ export async function runGeneStream({
   cells = null,
   matrix = 'mapped',
   values: runValues = undefined,
-  owner = null,
+  job = null,
   priority = 'bulk',
   dispatch,
   onResult,
@@ -206,10 +214,11 @@ export async function runGeneStream({
   stop = null,
 }) {
   requireGeneList(genes);
-  if (route === undefined) throw new TypeError('A gene stream names its route, or null to read its genes here');
+  if (route === undefined) throw new ContractError('gene-stream-route', 'A gene stream names its route, or null to read its genes here');
   if (cells !== null && !(cells instanceof Uint32Array)) {
-    throw new TypeError('A gene stream over some cells names them as a Uint32Array');
+    throw new ContractError('gene-stream-cells', 'A gene stream over some cells names them as a Uint32Array');
   }
+  const owner = job?.id ?? null;
   const pointCount = dataLayer.state.pointCount;
   // Genes per task as the tuner sizes them now: from each gene's densest
   // form until a read is measured, then from the genes' bytes as read; one
@@ -232,6 +241,9 @@ export async function runGeneStream({
   const reads = new AbortController();
   const ready = [];
   const readsInFlight = new Set();
+  // The time a read was under way: from the first of the reads in flight together to the last one's end.
+  let readingMs = 0;
+  let readingSince = 0;
   /** Tasks whose genes are being read. */
   let tasksBeingRead = 0;
   const tasksInFlight = new Set();
@@ -320,7 +332,7 @@ export async function runGeneStream({
     const keys = indices.map(index => genes[index]);
     const block = await dataLayer.readGeneCellSubset(keys, cells, { signal: reads.signal, owner, matrix, values: runValues, runGenes: runGenesFrom(indices) });
     if (block === null) {
-      throw new TypeError(`This dataset cannot read ${formatCountOf(keys.length, 'gene')} in some cells`);
+      throw new ContractError('gene-stream-cells-unreadable', `This dataset cannot read ${formatCountOf(keys.length, 'gene')} in some cells`);
     }
     const tasks = [];
     for (let first = 0; first < indices.length; first += perTask) {
@@ -348,10 +360,10 @@ export async function runGeneStream({
         values: runValues,
       });
       if (!isSparseColumn(values) && !(values instanceof Float32Array)) {
-        throw new TypeError(`Gene "${genes[index]}" must read as one Float32Array or its non-zero entries`);
+        throw new ContractError('gene-stream-column-type', `Gene "${genes[index]}" must read as one Float32Array or its non-zero entries`);
       }
       if (values.length !== pointCount) {
-        throw new RangeError(`Gene "${genes[index]}" has ${formatCountOf(values.length, 'value')}; expected ${pointCount}`);
+        throw Object.assign(new RangeError(`Gene "${genes[index]}" has ${formatCountOf(values.length, 'value')}; expected ${pointCount}`), { code: 'gene-stream-column-length' });
       }
       return { values: ownedColumn(values, owned === true), bytes: owned === true ? columnBytes(values) : 0 };
     }));
@@ -395,6 +407,7 @@ export async function runGeneStream({
 
   const startRead = ({ indices, local: here }) => {
     const readStart = performance.now();
+    if (readsInFlight.size === 0) readingSince = readStart;
     const perTask = tuner.genesPerTask();
     const taskCount = here && cells === null ? 1 : Math.ceil(indices.length / perTask);
     tasksBeingRead += taskCount;
@@ -414,6 +427,7 @@ export async function runGeneStream({
     ).finally(() => {
       tasksBeingRead -= taskCount;
       readsInFlight.delete(read);
+      if (readsInFlight.size === 0) readingMs += performance.now() - readingSince;
       noteMemoryChanged();
       wake();
     });
@@ -436,8 +450,8 @@ export async function runGeneStream({
           // Its worker was replaced before its genes arrived: read them again, unless they were lost there before.
           const where = `${task.worker}:${task.delivery.generation}`;
           if (task.indices.some(index => lostAt.get(index) === where)) {
-            throw new Error(`${formatCountOf(task.indices.length, 'gene')} could not reach analysis worker ${task.worker + 1}: `
-              + 'they were lost on their way to it twice, with no new worker in between, so the run stops.');
+            throw Object.assign(new Error(`${formatCountOf(task.indices.length, 'gene')} could not reach analysis worker ${task.worker + 1}: `
+              + 'they were lost on their way to it twice, with no new worker in between, so the run stops.'), { code: 'gene-route-not-reached' });
           }
           for (const index of task.indices) lostAt.set(index, where);
           readAgain.push(...task.indices);
@@ -487,6 +501,7 @@ export async function runGeneStream({
     unsubscribe();
     stopCounting();
     noteMemoryChanged();
+    if (cells === null) job?.addReadingTime(readingMs);
   }
   throwIfAborted(signal);
   if (failure !== null) throw failure;

@@ -44,7 +44,7 @@
  * its page. The attached hold grows with the requests and chunks the
  * inspector observes, not with anything the app runs, so measured attached
  * the bound would be Playwright's
- * (measured: 38_decisions_testing_and_hosted_runners.md).
+ * (measured: 38_decisions_testing_and_hosted_runners/measurements.md).
  *
  * The run starts once the scene is quiet (`sceneQuietness`, and the same
  * test in `unattached.html`), and the viewer draws no frame during it. On
@@ -61,7 +61,7 @@ import { expect, test } from './helpers/test.mjs';
 import { anndataZarrZip } from './helpers/anndata-zarr-zip.mjs';
 import { writeServedFixture } from './helpers/served-fixture.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
-import { waitForDatasetReady } from './helpers/dataset-ready.mjs';
+import { waitForDatasetReady, whenStartupCodeLoaded } from './helpers/dataset-ready.mjs';
 import { QUIET_WINDOW_MS, sceneQuietness } from './helpers/frame-scheduling.mjs';
 import { reportFromUnattachedWebKit } from './helpers/unattached-webkit.mjs';
 import { PARALLEL_MIN_KERNEL_TERMS, WORKER_MIN_VALUES } from '../../assets/js/app/analysis/plots/types/densityplot.js';
@@ -129,6 +129,7 @@ const MAIN_THREAD_BUDGET_MS = 50;
 /** How long each step of opening the dataset may take (Playwright's waits use the same). */
 const OPENING_TIMEOUT_MS = 120_000;
 
+/** Whole counts, so a run first adds up every cell's total over all the genes and then normalizes: the most the page has to do for one. */
 function fixture() {
   const codes = Int8Array.from({ length: CELLS }, (_, cell) => cell % GROUPS.length);
   const X = new Float32Array(CELLS * GENES.length);
@@ -141,7 +142,7 @@ function fixture() {
     for (let gene = 0; gene < GENES.length; gene++) {
       const marker = gene % GROUPS.length === codes[cell];
       const r = random();
-      X[cell * GENES.length + gene] = r < 0.6 ? 0 : Math.round((marker ? 2 : 0.5) * r * 8) / 4;
+      X[cell * GENES.length + gene] = r < 0.6 ? 0 : Math.round((marker ? 2 : 0.5) * r * 8);
     }
   }
   return anndataZarrZip({
@@ -478,10 +479,11 @@ async function runFlowMeasured({ flowName, budget, reportedGap, sizes }) {
     if (flowName === 'markers') {
       const { GenesPanelController } = await import('/assets/js/app/analysis/genes-panel/genes-panel-controller.js');
       const { MARKER_OPTIONS } = await import('/assets/js/app/analysis/options/marker-options.js');
+      const { holdCells } = await import('/assets/js/app/analysis/shared/held-cells.js');
       const controller = new GenesPanelController({ dataLayer: cm.dataLayer });
       try {
-        const options = MARKER_OPTIONS.withDefaults({ groupBy: 'cluster' }, { categoricalFields: [{ key: 'cluster' }] });
-        const run = await controller.runAnalysis({ options });
+        const options = MARKER_OPTIONS.withDefaults({ groupBy: 'cluster', cells: 'all' }, { categoricalFields: [{ key: 'cluster' }] });
+        const run = await controller.runAnalysis({ options, cells: holdCells(cm.dataLayer) });
         covered = { genes: run.metadata.geneCount };
       } finally {
         controller.close();
@@ -658,6 +660,7 @@ async function openDataset(page, { dataset, cells }) {
   await dismissWelcome(page);
   // The runs name genes through the data layer: once they are read.
   await waitForDatasetReady(page, cells, { timeout: OPENING_TIMEOUT_MS });
+  await whenStartupCodeLoaded(page);
   // The frames the opening owes are drawn before the run, not during it.
   await expect.poll(() => sceneQuietness(page), { timeout: OPENING_TIMEOUT_MS }).toBe('quiet');
 }
@@ -710,14 +713,8 @@ async function measured() {
   const frame = document.createElement('iframe');
   frame.src = '/?sampleCatalog=' + encodeURIComponent(new URL('./', location.href).href) + '&dataset=' + encodeURIComponent(query.get('dataset'));
   document.body.append(frame);
-  const app = await until(() => frame.contentWindow?.document.getElementById('welcome-modal') && frame.contentWindow, 'the app did not start');
-  const modal = app.document.getElementById('welcome-modal');
-  const welcomeShown = () => modal.getClientRects().length > 0 && app.getComputedStyle(modal).visibility !== 'hidden';
-  await until(welcomeShown, 'the welcome was not shown');
-  // Start exploring (a script's Escape is no key press: a <dialog> closes
-  // only on the browser's own).
-  app.document.getElementById('welcome-start-btn').click();
-  await until(() => !welcomeShown(), 'Start exploring did not close the welcome');
+  const app = frame.contentWindow;
+  // In a frame the app shows no welcome: its opening is all there is to wait for.
   await until(() => app._comparisonModule?.state?.pointCount === Number(query.get('cells')), 'the dataset did not open');
   // The runs name genes through the data layer: once they are read.
   await app._comparisonModule.state.whenGenesListed();
@@ -735,7 +732,8 @@ async function measured() {
 }
 measured().then(
   result => ({ result }),
-  error => ({ error: String(error?.stack || error) }),
+  // WebKit's stack holds no message.
+  error => ({ error: String(error) + '\\n' + (error?.stack ?? '') }),
 ).then(report => fetch(query.get('report'), { method: 'POST', mode: 'no-cors', body: JSON.stringify(report) }));
 </script>
 `;

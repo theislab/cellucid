@@ -28,13 +28,14 @@ import { getNotificationCenter } from '../assets/js/app/notification-center.js';
 import { replayPlanOf } from '../assets/js/app/history/replay.js';
 import { createColorsDomain } from '../assets/js/app/state/domains/colors.js';
 import { categoricalStorageForCount } from '../assets/js/data/categorical-storage-contract.js';
+import { categoryPaletteColor } from '../assets/js/data/palettes.js';
 import { runInline } from '../assets/js/numerics/engine/inline.js';
 import { LEIDEN } from '../assets/js/numerics/programs/leiden.js';
 import { CODES_SUBSET } from '../assets/js/numerics/programs/codes-subset.js';
 import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { computeInline } from './helpers/compute-inline.mjs';
 import { adjustedRand, graphOfEdges, inducedGraph, modularityOf } from './helpers/cluster-quality.mjs';
-import { GROUPS, openComputePage } from './helpers/compute-page.mjs';
+import { GROUPS, openComputePage, ownCopyOf } from './helpers/compute-page.mjs';
 import { elementOf, resolvedMethod, runOnLatent } from './helpers/compute-run.mjs';
 import { graphReference, unpacked } from './helpers/numerics-fixtures.mjs';
 
@@ -71,8 +72,8 @@ test('leiden: its recipe records the resolution, the iterations, the quality it 
     params: { resolution: 0.5, n_iterations: 3, quality: 'modularity', randomness: 0.01, weighted: true }, seed: 8, columns: {},
   });
   // What the clustering program cannot compute is refused before anything is read.
-  assert.throws(() => LEIDEN_KERNEL.resolve({ ...DEFAULTS, resolution: 0 }, { cells: 100 }), /numbers above 0/);
-  assert.throws(() => LEIDEN_KERNEL.resolve({ ...DEFAULTS, n_iterations: 0 }, { cells: 100 }), /iterations is 0/);
+  assert.throws(() => LEIDEN_KERNEL.resolve({ ...DEFAULTS, resolution: 0 }, { cells: 100 }), { code: 'leiden-resolutions' });
+  assert.throws(() => LEIDEN_KERNEL.resolve({ ...DEFAULTS, n_iterations: 0 }, { cells: 100 }), { code: 'leiden-iterations' });
 });
 
 test('leiden: after neighbors of the same latent it writes a categorical of clusters by falling size and scanpy\'s record, as good as Louvain\'s', () => {
@@ -246,21 +247,16 @@ test('leiden restricted: a refined cell with no edge to another refined cell kee
   assert.deepEqual(both.column.categories, ['a', 'c-b,0', 'c-b,1', 'b']);
   assert.deepEqual(Array.from(both.column.codes), [1, 1, 1, 3, 2, 2, 2, -1, -1]);
   assert.equal(both.summary.kept, 1);
-  // No refined cell joined to another: every one keeps its category, no cluster.
-  const alone = refineTriangles({ restrict_to: { field: 'cell_type', categories: ['b'] } }, { labeling: { names: ['a', 'b', 'c'], codes: Int32Array.of(1, 2, 2, 1, 2, 1, 2, 0, 0) } });
-  assert.deepEqual(alone.column.categories, ['a', 'b', 'c']);
-  assert.deepEqual(Array.from(alone.column.codes), [1, 2, 2, 1, 2, 1, 2, 0, 0]);
-  assert.deepEqual(alone.summary, { cells: 0, clusters: 0, modularity: 0, largest: 0, smallest: 0, kept: 3 });
-  assert.match(alone.notes[0], /every one keeps its category/);
+  // No refined cell joined to another, of a category of several cells or of one: no cluster to tell.
+  for (const [category, codes] of [['b', [1, 2, 2, 1, 2, 1, 2, 0, 0]], ['a', [1, 1, 1, 1, 2, 2, 2, -1, 0]]]) {
+    assert.throws(() => refineTriangles({ restrict_to: { field: 'cell_type', categories: [category] } }, { labeling: { names: ['a', 'b', 'c'], codes: Int32Array.from(codes) } }),
+      error => error instanceof KernelRefusal && error.code === 'no-neighbors' && refusalSentence(METHOD, error).length > 0);
+  }
   // Every category refined, among cells of none.
   const every = refineTriangles({ restrict_to: { field: 'cell_type', categories: ['a', 'b', 'c'] } }, { labeling: { names: ['a', 'b', 'c'], codes: Int32Array.of(0, 1, 1, 1, 2, 2, 2, -1, 0) } });
   assert.deepEqual(every.column.categories, ['a-b-c,0', 'a-b-c,1', 'a', 'b']);
   assert.deepEqual(Array.from(every.column.codes), [0, 0, 0, 3, 1, 1, 1, -1, 2]);
   assert.equal(every.summary.kept, 2);
-  // A category of one cell: it has no other refined cell to join, and keeps its category.
-  const single = refineTriangles({ restrict_to: { field: 'cell_type', categories: ['a'] } }, { labeling: { names: ['a', 'b', 'c'], codes: Int32Array.of(1, 1, 1, 1, 2, 2, 2, -1, 0) } });
-  assert.deepEqual(single.column.categories, ['a', 'b', 'c']);
-  assert.deepEqual(single.summary, { cells: 0, clusters: 0, modularity: 0, largest: 0, smallest: 0, kept: 1 });
 });
 
 test('leiden restricted: its recipe records the categories as stored, its name is scanpy\'s leiden_R, and its words say the refinement', () => {
@@ -297,8 +293,8 @@ test('leiden restricted: a labeling that holds a category a cluster would be nam
     assert.doesNotThrow(() => LEIDEN_KERNEL.resolve({ ...DEFAULTS, restrict_to: { field: 'cell_type', categories: ['b'] } }, { cells: 9, categories: placed('cell_type', { ...labeling, names }, ['b']) }));
   }
   // The cells its subset was planned for are the cells the codes hold: a run on other codes is refused, not cut short.
-  assert.throws(() => runInline(CODES_SUBSET, { params: { chosen: [1], cells: 3 }, inputs: { codes: TRIANGLES.labeling.codes } }), /hold more cells of the chosen categories than the 3 cells/);
-  assert.throws(() => runInline(CODES_SUBSET, { params: { chosen: [1], cells: 5 }, inputs: { codes: TRIANGLES.labeling.codes } }), /hold 4 cells of the chosen categories, and the run was planned for 5 cells/);
+  assert.throws(() => runInline(CODES_SUBSET, { params: { chosen: [1], cells: 3 }, inputs: { codes: TRIANGLES.labeling.codes } }), { code: 'codes-subset-more-cells' });
+  assert.throws(() => runInline(CODES_SUBSET, { params: { chosen: [1], cells: 5 }, inputs: { codes: TRIANGLES.labeling.codes } }), { code: 'codes-subset-cell-count' });
 });
 
 /**
@@ -341,8 +337,9 @@ test('leiden restricted on a page: leiden_R in the colors of the categories it k
   readsFields(t, page);
   const colorsDomain = createColorsDomain({ state: page.state, viewer: page.viewer, refreshUi: () => {} });
   const [alpha, beta] = GROUPS;
-  // Beta shown in a color of the person's own: the refinement keeps it.
+  // Okabe–Ito chosen for the field, then beta shown in a color of the person's own: the refinement keeps both.
   const cellType = await loadedField(page, 'cell_type');
+  page.state.setCategoryPalette(cellType, 'okabe-ito');
   page.state.setCategoryStates(cellType, { visibility: [], colors: [{ index: cellType.categories.indexOf(beta), rgb: [0x12 / 255, 0x34 / 255, 0x56 / 255] }] });
   const parent = await shownColors(page, 'cell_type');
   assert.equal(parent[beta], '#123456');
@@ -354,9 +351,13 @@ test('leiden restricted on a page: leiden_R in the colors of the categories it k
   assert.ok(subLabels.length >= 2, `${alpha} is split (${subLabels.join(', ')})`);
   for (const kept of GROUPS.slice(1)) assert.equal(firstColors[kept], parent[kept], `${kept} keeps its color`);
   assert.equal(new Set(Object.values(firstColors)).size, Object.keys(firstColors).length, 'the new clusters take colors of their own');
+  // The new clusters take the chosen palette's colors, and the labeling keeps its name (its legend's Palette menu).
+  const okabe = new Set(Array.from({ length: 40 }, (_, at) => `#${categoryPaletteColor('okabe-ito', at).map(c => Math.round(c * 255).toString(16).padStart(2, '0')).join('')}`));
+  for (const label of subLabels) assert.ok(okabe.has(firstColors[label]), `${label} in an Okabe–Ito color, not ${firstColors[label]}`);
   // They are the colors domain's, which the computation's step touches: its Undo and a session hold them.
   const recorded = colorsDomain.capture().views[0].find(entry => entry.field.key === 'leiden_R');
   assert.ok(recorded.colors.some(({ category, color }) => category === beta && color === '#123456'), JSON.stringify(recorded));
+  assert.equal(recorded.colormap, 'okabe-ito');
 
   // Refined again: its first cluster split, under the same name; the result it refines leaves the mounted set and is
   // the new one's input.
@@ -379,7 +380,12 @@ test('leiden restricted on a page: leiden_R in the colors of the categories it k
   assert.equal(indexOf(page.computed.value()).byKey.get('obs/leiden_R').result.id, second.result);
 
   // A category the labeling no longer holds (a replay on another dataset, a category renamed away) is refused, by name.
-  await assert.rejects(page.act('compute.leiden', { restrict_to: { field: 'cell_type', categories: ['epsilon'] } }), /Restrict to: .*epsilon/);
+  await assert.rejects(page.act('compute.leiden', { restrict_to: { field: 'cell_type', categories: ['epsilon'] } }), { code: 'no-such-category' });
+  // One of the person's own, in colors of its own: its refinement keeps them too.
+  const mine = await ownCopyOf(page, 'cell_type', { name: 'mine' });
+  page.state.setCategoryStates(mine, { visibility: [], colors: [{ index: mine.categories.indexOf(beta), rgb: [0x65 / 255, 0x43 / 255, 0x21 / 255] }] });
+  await page.act('compute.leiden', { restrict_to: { field: 'mine', categories: [alpha] }, key_added: 'mine_R' });
+  assert.equal((await shownColors(page, 'mine_R'))[beta], '#654321');
   // Keep both writes the refinement beside it.
   const beside = await page.act('compute.leiden', { restrict_to: { field: 'cell_type', categories: [beta] }, if_exists: 'keep' });
   assert.equal(beside.name, 'leiden_R_2');
@@ -390,7 +396,7 @@ test('leiden restricted on a page: replayed where a category refined is not, ref
   await source.act('compute.leiden', { restrict_to: { field: 'cell_type', categories: [GROUPS[0]] } });
   // None of the categories refined among the cells it is computed on.
   await assert.rejects(source.act('compute.leiden', { restrict_to: { field: 'cell_type', categories: [GROUPS[0]] }, cells: { field: 'cell_type', categories: [GROUPS[1]] } }),
-    error => error.code === 'no-cells' && /Restrict to: no cell of .*alpha/.test(error.message));
+    { code: 'category-no-cells' });
   // Replayed on a dataset whose labeling has no category of that name: the step is not applied, and names it.
   const plan = replayPlanOf(source.history.snapshot());
   const other = readsFields(t, await openComputePage(t, { dataset: { groups: ['epsilon', ...GROUPS.slice(1)] } }));

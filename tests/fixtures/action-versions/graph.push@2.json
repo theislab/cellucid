@@ -1,0 +1,65 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "cells": {
+        "items": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": [
+          "array",
+          "null"
+        ],
+        "x-cells": true
+      },
+      "data": {
+        "items": {
+          "type": "number"
+        },
+        "type": "array",
+        "x-values": true
+      },
+      "indices": {
+        "items": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": "array",
+        "x-values": true
+      },
+      "indptr": {
+        "items": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "minItems": 1,
+        "type": "array",
+        "x-values": true
+      },
+      "key": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "n_obs": {
+        "minimum": 0,
+        "type": "integer"
+      },
+      "show": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "key",
+      "n_obs",
+      "cells",
+      "indptr",
+      "indices",
+      "data"
+    ],
+    "type": "object"
+  },
+  "type": "graph.push",
+  "version": 2
+}

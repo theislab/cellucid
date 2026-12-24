@@ -443,7 +443,7 @@ test('an ordered color write refuses an order that does not cover every point', 
   const colorStore = tracker.gl.createBuffer();
   assert.throws(
     () => renderer._writeOrderedColors(colorStore, renderer._colors, makeRecord(makeOrder(5, pointCount)), 'colors'),
-    /5 slots for 9 colors/,
+    { code: 'render-draw-order-size' },
   );
 });
 
@@ -457,6 +457,7 @@ test('a refused GPU allocation names the dataset it could not store', () => {
     () => renderer._createPointStreams(positions, colors, 3),
     error => (
       error instanceof RangeError &&
+      error.code === 'gpu-allocation-refused' &&
       error.message.includes(pointCount.toLocaleString('en-US')) &&
       error.message.includes((pointCount * 12).toLocaleString('en-US')) &&
       /0x505/.test(error.message)
@@ -482,11 +483,7 @@ test('loadData refuses only a dataset the device cannot address, never one above
 
   assert.throws(
     () => renderer.loadData(positions, colors, { dimensionLevel: 3 }),
-    error => (
-      error instanceof RangeError &&
-      error.message.includes(pointCount.toLocaleString('en-US')) &&
-      /3 texture layers; this GPU allows 2/.test(error.message)
-    ),
+    { code: 'linear-texture-layers-exceeded' },
   );
   // The refusal precedes every allocation: no handle, no upload, no staging.
   assert.equal(tracker.created.buffers.length, 0);
@@ -503,15 +500,11 @@ test('color publication refuses an RGBA array that is not word-aligned', () => {
 
   assert.throws(
     () => renderer.loadData(positions, unaligned, { dimensionLevel: 3 }),
-    error => (
-      error instanceof TypeError &&
-      /4-byte boundary/.test(error.message) &&
-      /byte offset 1/.test(error.message)
-    ),
+    { code: 'render-colors-alignment' },
   );
   assert.throws(
     () => renderer.updateColors(unaligned),
-    /4-byte boundary/,
+    { code: 'render-colors-alignment' },
   );
   assert.equal(tracker.created.buffers.length, 0);
 });

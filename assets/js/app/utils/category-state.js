@@ -26,7 +26,9 @@
  * @module utils/category-state
  */
 
-import { defaultCategoryColor } from '../../data/palettes.js';
+import { ContractError } from '../../utils/errors.js';
+import { categoryColorSequence, defaultCategoryColor } from '../../data/palettes.js';
+import { settleDistinctCategoryColors } from '../../data/distinct-colors.js';
 
 /** Arrays checked to be a field's colors or visibility, by the count they were checked for. */
 const CHECKED = new WeakMap();
@@ -60,15 +62,15 @@ export function markLabelsChecked(categories) {
 /** One color channel from 0 to 1 as the byte it is drawn in. */
 function channelByte(value, label) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) {
-    throw new TypeError(`${label} must be an RGB triplet of channels from 0 through 1.`);
+    throw new ContractError('category-color-channels', `${label} must be an RGB triplet of channels from 0 through 1.`);
   }
   return Math.round(value * 255);
 }
 
 /** Write `[r, g, b]` (channels from 0 to 1) as category `index`'s bytes. */
 function writeRgb(colors, index, rgb, label) {
-  if (!Array.isArray(rgb) && !ArrayBuffer.isView(rgb)) throw new TypeError(`${label} must be an RGB triplet.`);
-  if (rgb.length !== 3) throw new TypeError(`${label} must be an RGB triplet.`);
+  if (!Array.isArray(rgb) && !ArrayBuffer.isView(rgb)) throw new ContractError('category-color', `${label} must be an RGB triplet.`);
+  if (rgb.length !== 3) throw new ContractError('category-color', `${label} must be an RGB triplet.`);
   colors[index * 3] = channelByte(rgb[0], label);
   colors[index * 3 + 1] = channelByte(rgb[1], label);
   colors[index * 3 + 2] = channelByte(rgb[2], label);
@@ -94,6 +96,26 @@ export function defaultCategoryColors(field) {
   return checked(colors, count);
 }
 
+/**
+ * The palette `field`'s categories were last drawn in
+ * (`DataState.setCategoryPalette`, an id of `CATEGORY_PALETTES`), or
+ * `'default'`: the colors it opens with.
+ *
+ * @param {{_colormapId?: string}} field
+ * @returns {string}
+ */
+export function categoryPaletteOf(field) {
+  return typeof field._colormapId === 'string' ? field._colormapId : 'default';
+}
+
+/**
+ * One view's category state as it is carried from one category list to
+ * another: colors and visibility by category, the palette they were drawn in
+ * (`categoryPaletteOf`) and whether small groups are drawn on top.
+ *
+ * @typedef {{colors: Uint8Array, visible: Uint8Array, palette: string, smallOnTop: boolean}} CategoryState
+ */
+
 /** Every category of `count` shown. */
 function allCategoriesVisible(count) {
   return checked(new Uint8Array(count).fill(1), count);
@@ -113,16 +135,16 @@ export function checkCategoryState(field) {
   const colors = field._categoryColors;
   if (colors !== undefined && CHECKED.get(colors) !== count) {
     if (!(colors instanceof Uint8Array) || colors.length !== count * 3) {
-      throw new TypeError('Category colors must be one RGB triplet per category, as bytes.');
+      throw new ContractError('category-colors', 'Category colors must be one RGB triplet per category, as bytes.');
     }
   }
   const visible = field._categoryVisible;
   if (visible !== undefined && CHECKED.get(visible) !== count) {
     if (!(visible instanceof Uint8Array) || visible.length !== count) {
-      throw new TypeError('Category visibility must hold every category index exactly once, a byte each.');
+      throw new ContractError('category-visibility-bytes', 'Category visibility must hold every category index exactly once, a byte each.');
     }
     for (let index = 0; index < count; index++) {
-      if (visible[index] > 1) throw new TypeError(`Category visibility ${index} must be 0 or 1.`);
+      if (visible[index] > 1) throw new ContractError('category-visibility-byte', `Category visibility ${index} must be 0 or 1.`);
     }
   }
   field._categoryColors = colors === undefined ? defaultCategoryColors(field) : checked(colors, count);
@@ -179,6 +201,35 @@ export function fieldCategoryCss(field, index) {
   return `rgb(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)})`;
 }
 
+/**
+ * How a legend shows a categorical field: its categories, their order and
+ * their colors, by the arrays that hold them.
+ * @typedef {{categories: ReadonlyArray<unknown>, palette?: ReadonlyArray<ReadonlyArray<number>>|null, _categoryColors?: Uint8Array, order: ReadonlyArray<number>|null}} CategoryLook
+ */
+
+/** @param {any} field @returns {CategoryLook} The look of a categorical field now */
+export const categoryLookOf = ({ categories, palette = null, _categoryColors, _categoryOrder = null }) => ({ categories, palette, _categoryColors, order: _categoryOrder });
+
+/** Whether two looks of a field show it alike: each array as it is, else what it holds (a view's own copy of the colors). @param {CategoryLook} a @param {CategoryLook} b */
+function sameCategoryLook(a, b) {
+  const alike = (one, other) => one === other || (one !== null && other !== null && one.length === other.length && one.every((value, at) => value === other[at]));
+  return alike(a.categories, b.categories) && alike(a.order, b.order)
+    && ((a._categoryColors === b._categoryColors && a.palette === b.palette) || a.categories.every((_, index) => fieldCategoryCss(a, index) === fieldCategoryCss(b, index)));
+}
+
+/**
+ * Whether a field is shown otherwise now than a drawing of it was: its names,
+ * their order or their colors. One that is not there now, or not read, changes
+ * no drawing.
+ *
+ * @param {ReadonlyMap<string, CategoryLook|null>} drawn - By field, as they were when it was drawn
+ * @param {ReadonlyMap<string, CategoryLook|null>} now
+ */
+export const looksMoved = (drawn, now) => [...now].some(([key, look]) => {
+  const before = drawn.get(key) ?? null;
+  return look !== null && (before === null || !sameCategoryLook(before, look));
+});
+
 /** How many categories `visible` hides. */
 export function hiddenCategoryCount(visible) {
   let hidden = HIDDEN.get(visible);
@@ -223,7 +274,7 @@ export function withCategoryColor(field, index, rgb) {
  * view sharing the old one keeps its own.
  */
 export function withCategoryVisibility(field, index, visible) {
-  if (typeof visible !== 'boolean') throw new TypeError('Category visibility must be exactly true or false.');
+  if (typeof visible !== 'boolean') throw new ContractError('category-visibility', 'Category visibility must be exactly true or false.');
   checkCategoryState(field);
   if ((field._categoryVisible[index] === 1) === visible) return;
   const next = field._categoryVisible.slice();
@@ -260,13 +311,13 @@ export function withCategoryChanges(field, { visibility = [], colors = [] }) {
   checkCategoryState(field);
   const count = field.categories.length;
   const inRange = index => {
-    if (!Number.isSafeInteger(index) || index < 0 || index >= count) throw new RangeError('Category index is outside the category inventory.');
+    if (!Number.isSafeInteger(index) || index < 0 || index >= count) throw new ContractError('category-index', 'Category index is outside the category inventory.');
     return index;
   };
   if (visibility.length > 0) {
     const next = field._categoryVisible.slice();
     for (const { index, visible } of visibility) {
-      if (typeof visible !== 'boolean') throw new TypeError('Category visibility must be exactly true or false.');
+      if (typeof visible !== 'boolean') throw new ContractError('category-visibility', 'Category visibility must be exactly true or false.');
       next[inRange(index)] = visible ? 1 : 0;
     }
     field._categoryVisible = checked(next, count);
@@ -279,24 +330,79 @@ export function withCategoryChanges(field, { visibility = [], colors = [] }) {
 }
 
 /**
- * One view's colors and visibility carried to another category list:
- * category `index` of the new list takes old category `from(index)`'s
- * color and visibility; where that is -1 it opens in `opening(index)`'s
- * color (`[r, g, b]`, channels from 0 to 1), shown.
+ * One view's category state as it is carried to another category list
+ * (`carriedCategoryState`), its state made first.
  *
- * @param {{colors: Uint8Array, visible: Uint8Array}} state - By old index
+ * @param {Object} field - A categorical field with its categories
+ * @returns {CategoryState}
+ */
+export function categoryStateOf(field) {
+  checkCategoryState(field);
+  return { colors: field._categoryColors, visible: field._categoryVisible, palette: categoryPaletteOf(field), smallOnTop: field._smallGroupsOnTop === true };
+}
+
+/**
+ * What one view shows a categorical field in, for a column made from it: the view's own state where it made one,
+ * else what the field opens with (its opening colors, every category shown), the same in every view. The view's
+ * copy need not have been read: `field` is the copy that was.
+ *
+ * @param {Object} copy - The view's copy of the field
+ * @param {Object} field - A copy with its categories
+ * @returns {CategoryState}
+ */
+export function categoryStateIn(copy, field) {
+  if (copy._categoryColors !== undefined || copy._categoryVisible !== undefined) return categoryStateOf(copy);
+  return { colors: defaultCategoryColors(field), visible: allCategoriesVisible(field.categories.length), palette: 'default', smallOnTop: false };
+}
+
+/**
+ * Give `field` a category state carried to its categories
+ * (`carriedCategoryState`); its legend shows the palette, which its later
+ * categories take.
+ *
+ * @param {Object} field
+ * @param {CategoryState} state
+ */
+export function takeCategoryState(field, { colors, visible, palette, smallOnTop }) {
+  field._categoryColors = colors;
+  field._categoryVisible = visible;
+  if (palette === 'default') delete field._colormapId;
+  else field._colormapId = palette;
+  if (smallOnTop) field._smallGroupsOnTop = true;
+  else delete field._smallGroupsOnTop;
+}
+
+/**
+ * One view's category state carried to another category
+ * list, the one place a category a field gains gets its color: category
+ * `index` of the new list takes old category `from(index)`'s color and
+ * visibility. Where that is -1 the category is new: shown, in its index's
+ * color of the palette chosen for the field (`state.palette`), else of the
+ * colors the field opens with (`opening`, Cellucid's sequence unless given).
+ * Each category `settle` marks then keeps its color only where it can be
+ * told apart from the others, else takes the next color of the same palette
+ * that can (`distinct-colors.js`). Every path that gives a field a category
+ * comes here: an edit (delete to Unassigned, merge, group,
+ * `categorical-ops.js`), a column defined again, and the categories cells
+ * opened later hold (`category-growth.js`).
+ *
+ * @param {CategoryState} state - By old index (`categoryStateOf`)
  * @param {number} count - The new list's categories
  * @param {(index: number) => number} from
- * @param {(index: number) => ArrayLike<number>} opening - The color a new category opens with
- * @returns {{colors: Uint8Array, visible: Uint8Array}} By new index, checked
+ * @param {{opening?: (index: number) => ArrayLike<number>, settle?: (index: number) => boolean}} [rules]
+ *   `opening`: the color a new category opens with when no palette was chosen
+ *   (`[r, g, b]`, channels from 0 to 1); `settle`: the categories kept apart
+ * @returns {CategoryState} By new index, checked
  */
-export function carriedCategoryState({ colors, visible }, count, from, opening) {
+export function carriedCategoryState({ colors, visible, palette, smallOnTop }, count, from, { opening, settle } = {}) {
+  const sequence = categoryColorSequence(palette);
+  const colorOfNew = palette === 'default' && opening !== undefined ? opening : sequence.colorAt;
   const nextColors = new Uint8Array(count * 3);
   const nextVisible = new Uint8Array(count);
   for (let index = 0; index < count; index++) {
     const old = from(index);
     if (old < 0) {
-      writeRgb(nextColors, index, opening(index), `Category color ${index}`);
+      writeRgb(nextColors, index, colorOfNew(index), `Category color ${index}`);
       nextVisible[index] = 1;
       continue;
     }
@@ -305,5 +411,6 @@ export function carriedCategoryState({ colors, visible }, count, from, opening) 
     nextColors[index * 3 + 2] = colors[old * 3 + 2];
     nextVisible[index] = visible[old];
   }
-  return { colors: checked(nextColors, count), visible: checked(nextVisible, count) };
+  if (settle !== undefined) settleDistinctCategoryColors(nextColors, settle, sequence.colorAt, sequence.designed);
+  return { colors: checked(nextColors, count), visible: checked(nextVisible, count), palette, smallOnTop };
 }

@@ -26,9 +26,42 @@ function renderer(state) {
   });
 }
 
-test('a still smoke volume waiting for noise asks for no frames', () => {
+test('a smoke volume waiting for noise asks for no frames, whatever its speed; one drawn flows on', () => {
   assert.equal(renderer({}).needsContinuousFrames(), false);
-  assert.equal(renderer({ animationSpeed: 0.5 }).needsContinuousFrames(), true);
+  assert.equal(renderer({ animationSpeed: 0.5 }).needsContinuousFrames(), false);
+  assert.equal(renderer({ animationSpeed: 0.5, noiseTextures: {} }).needsContinuousFrames(), true);
+  assert.equal(renderer({ noiseTextures: {} }).needsContinuousFrames(), false);
+});
+
+test('while the noise of a flowing cloud is made the points on screen are not drawn again, and the cloud then flows', async t => {
+  const harness = await viewerInNode(t, { extensions: SMOKE_EXTENSIONS });
+  const { viewer } = harness;
+  const cells = 5000;
+  const { positions, colors } = harness.publishCells(cells, 3);
+  viewer.buildSmokeVolumeGPU(positions, {
+    colors, dimension: 3, gridSize: 32, gamma: 0.7,
+    visibility: { alpha: new Uint8Array(cells).fill(1), outlierQuantiles: null, outlierThreshold: null },
+  });
+  viewer.setSmokeParams({ animationSpeed: 1 });
+  viewer.start();
+  for (let frame = 0; frame < 40; frame++) {
+    harness.frame();
+    await harness.tasks();
+  }
+  viewer.setRenderMode('smoke');
+  let redraws = 0;
+  for (let frame = 0; frame < 400 && !viewer.hasSmokeNoiseTextures(); frame++) {
+    const from = harness.calls.length;
+    harness.frame();
+    const points = harness.calls.slice(from).reduce(
+      (sum, call) => sum + (call[0] === 'drawArrays' && call[1] === harness.gl.POINTS ? call[3] : 0), 0);
+    if (points >= cells) redraws += 1;
+    await harness.tasks();
+  }
+  assert.equal(viewer.hasSmokeNoiseTextures(), true, 'the noise is made');
+  assert.ok(redraws <= 1, `the change of look draws the points once, not ${redraws} times`);
+  for (let frame = 0; frame < 5; frame++) harness.frame();
+  assert.equal(viewer.getFrameScheduleState().animationCause, 'smoke', 'the cloud flows');
 });
 
 /**

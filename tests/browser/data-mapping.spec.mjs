@@ -138,7 +138,7 @@ for (const [format, input, file] of [
     await guessNotification(page).getByRole('button', { name: 'Show' }).click();
     await expect(header).toHaveAttribute('aria-expanded', 'true');
     await expect(guessNotification(page)).toHaveCount(0);
-    await expect(page.locator('#data-mapping-disclosure > .disclosure-header-row .disclosure-desc')).toHaveText('2 on · t-SNE 2D · guessed');
+    await expect(page.locator('#data-mapping-disclosure > .disclosure-header-row .disclosure-desc')).toHaveText('2 on · defaults 2D · guessed');
     const tsne = checklistRow(page, 't-SNE');
     await expect(tsne.locator('.data-mapping-tag')).toHaveText('guessed');
     await expect(tsne.locator('.data-mapping-tag')).toBeVisible();
@@ -219,7 +219,7 @@ test(`a ${opened} wide X_pca is guessed at columns 0 and 1, and a column swap re
   await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'applied');
   expect(await mappingDefault(page, '2d')).toEqual({ key: 'X_pca', columns: [1, 0] });
   expect(await viewLayout(page, 'live')).toBe('X_pca[1,0]');
-  await expect(page.locator('#data-mapping-disclosure > .disclosure-header-row .disclosure-desc')).toHaveText('1 on · PCA 2,1 2D');
+  await expect(page.locator('#data-mapping-disclosure > .disclosure-header-row .disclosure-desc')).toHaveText('1 on · defaults 2D');
   await expect(page.locator('.data-mapping-row .data-mapping-tag:visible')).toHaveCount(0);
 
   // Swapping the columns swaps every cell's coordinates exactly.
@@ -250,8 +250,10 @@ test('a grid shows t-SNE beside UMAP, and the velocity overlay follows each view
   await expect(guessNotification(page)).toHaveCount(0);
 
   const picker = page.locator('#view-representation-select');
-  await expect(page.locator('#representation-controls')).toBeVisible();
-  await expect(page.locator('#view-representation-label')).toHaveText('Shows');
+  await expect(picker).toBeVisible();
+  await expect(page.locator('#map-title')).toHaveText('Map');
+  // t-SNE is another map than UMAP, in 2D as it is: no other dimension to offer.
+  await expect(page.locator('#map-dimensions')).toBeHidden();
   // The default first, then every other representation that is on.
   await expect(picker.locator('option')).toHaveText(['UMAP · 2D', 't-SNE · 2D']);
   const velocity = page.locator('#velocity-overlay-enabled');
@@ -265,8 +267,8 @@ test('a grid shows t-SNE beside UMAP, and the velocity overlay follows each view
   await page.locator('#split-keep-view-btn').click();
   await expect(page.locator('.split-badge')).toHaveCount(2);
   const { active, other } = await viewIds(page);
-  // The kept view is selected, and the picker says it edits it.
-  await expect(page.locator('#view-representation-label')).toHaveText('View 2 shows');
+  // The kept view is selected, and the line says it edits it.
+  await expect(page.locator('#map-title')).toHaveText('View 2 map');
   await picker.selectOption('X_tsne');
   await expect.poll(() => viewLayout(page, active)).toBe('X_tsne');
   expect(await viewLayout(page, other)).toBe('X_umap');
@@ -350,7 +352,7 @@ test('a session restores the data mapping and every view’s embedding', async (
       id => [id === 'live' ? 'live' : 'kept', window._cellucidState.getViewLayoutKey(id)]
     )
   ))).toEqual(savedLayouts);
-  await expect(page.locator('#data-mapping-disclosure > .disclosure-header-row .disclosure-desc')).toHaveText('3 on · PCA 3,4 2D');
+  await expect(page.locator('#data-mapping-disclosure > .disclosure-header-row .disclosure-desc')).toHaveText('3 on · defaults 2D');
   expect(errors).toEqual([]);
 });
 

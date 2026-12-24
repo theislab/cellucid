@@ -2,20 +2,20 @@
  * @fileoverview Pseudobulk differential expression: replicates, not cells,
  * are the observations.
  *
- * With a sample field, each sample's cells of Group A form one unit and its
- * cells of Group B another (a sample with cells on both sides gives a unit to
- * each). A gene's sum over each unit's cells is read in one O(nnz) pass over
- * its non-zero entries by the analysis workers
- * (`operations/group-expression-summary.js`, one group a unit), for every gene
- * of the matrix; the model is fit once they are all in (`pseudobulkLimma`),
- * since the normalization and the variance moderation take every gene.
+ * Each sample's cells of a group are one unit (`sample-units.js`). A gene's
+ * sum over each unit's cells is read in one O(nnz) pass over its non-zero
+ * entries by the analysis workers (`operations/group-expression-summary.js`,
+ * one group a unit; held by `unit-sums.js`), for every gene of the matrix;
+ * the model is fit once they are all in (`pseudobulkLimma`), since the
+ * normalization and the variance moderation take every gene.
  *
  * A matrix of counts (the Data-mapping `counts` flag): each unit's summed
  * counts, normalized as edgeR normalizes samples
- * (`numerics/linear-models/edger.js`): TMM factors over every gene of the
- * matrix, on each unit's library size — the sum of its cells' stored totals
- * (`total_counts`: `unitLibrarySizes`) when the file stores them, else the
- * unit's summed counts over every gene (edgeR's default `colSums`) — then
+ * (`numerics/linear-models/edger.js`): TMM factors over the genes the
+ * expression filter keeps (every gene with it off), on each unit's library
+ * size — the sum of its cells' stored totals (`total_counts`:
+ * `unitLibrarySizes`) when the file stores them, else the unit's summed
+ * counts over those genes (edgeR's default `colSums`) — then
  * log-CPM with edgeR's library-scaled prior (`cpm(log = TRUE, prior.count =
  * 2)` on library × factor). The raw stored counts are always summed,
  * whatever the app's expression transform: normalizing cells before summing
@@ -24,462 +24,642 @@
  *
  * The values are then fit as limma fits them
  * (`numerics/linear-models/limma-trend.js` `limmaTrend`, in the work the
- * normalization took, allocated once for the run): a linear
- * model per gene, `~ group` unpaired, or `~ donor + group` paired (the same
- * donors in both groups: liver and bone marrow of one fetus — the donor a
- * blocking factor, so each donor's own level is taken out before the groups
- * are compared; a sample on one side only is left out of a paired fit, and
- * counted), then empirical-Bayes moderation of the variances, its prior
- * estimated from every gene (limma-trend: `eBayes(trend = TRUE)`); the
- * moderated t of the group coefficient on d + d0 degrees of freedom. The
- * fold change is the group coefficient: of log2-CPM for counts (A − B,
- * paired within donors), else of the means as stored (`foldChangeOfMeans`).
+ * normalization took, allocated once for the run): a linear model per gene
+ * on the design `sample-design.js` answers, whose last columns are what is
+ * compared, then empirical-Bayes moderation of the variances, its prior
+ * estimated from every gene fit (limma-trend: `eBayes(trend = TRUE)`). One
+ * column (two groups, or a number) is tested by its moderated t on d + d0
+ * degrees of freedom, against no change or, with a smallest change given, a
+ * larger one (limma's `treat`; McCarthy & Smyth 2009, Bioinformatics
+ * 25:765); several (any difference of the groups) by the moderated F. With a
+ * reference among them, each other group is compared with it too, by the
+ * moderated t of its column in the same model: the samples of every group
+ * say how much samples differ (limma's `topTable` of one coefficient). The
+ * effect is in the units of the values: of log2-CPM a log2 fold change, for
+ * a number the change for one more of it, for any difference the group
+ * highest in the fit less the lowest. Of two groups' means as stored it is
+ * the fold change of the means the model gives them (`foldChangeOfMeans`).
+ * Samples of a donor in several groups beside donors in one share a
+ * correlation, estimated first over every gene (`duplicateCorrelation`).
  * This is the limma-trend pipeline of the limma user's guide and of
  * pseudobulk benchmarks (Law et al. 2014, Genome Biol 15:R29; Crowell et
  * al. 2020, Nat Commun 11:6077; Squair et al. 2021, Nat Commun 12:5692).
+ * Counts can be fit as counts instead, by edgeR's quasi-likelihood
+ * (`quasi-likelihood.js`): what comes before the fit and what is said of
+ * each gene after it is here, the same for both (`samplesToFit`,
+ * `writeTests`, `modelOfFit`).
+ *
+ * A matrix of counts is filtered first as the edgeR and limma guides and
+ * Best Practices' DE chapter filter it (`filterByExpr`, on unless the
+ * person turns it off): a gene is kept with a CPM of at least 10 / the
+ * median library size × 10⁶ in at least the smallest group's worth of
+ * samples (1 / the design's largest leverage) and 15 counts over them, the
+ * rest reported untested. edgeR's `filterByExpr(y, design)` on the units'
+ * library sizes, then `y[keep, , keep.lib.sizes = FALSE]` (column sums
+ * become those of the genes kept; stored totals, the whole
+ * transcriptome's, stay) and TMM over the genes kept.
  *
  * A gene no cell of the compared samples expresses (no value above 0) has
  * nothing to fit: it is left out of the fit and of the moderation's prior,
  * as the minimal expression filter of an edgeR/limma pipeline leaves it
  * out, and reported untested.
  *
- * Every unit weighs the same in the fit, so a sample with a few cells of a
- * group — common for a rare cell type — would count as much as one with
- * thousands while its value is mostly noise. As pseudobulk practice does, a
- * unit with fewer cells than a minimum (10 by default) is left out; how many
- * were is part of the result.
- *
  * A cell with no value of a gene (NaN: a modality that did not measure it)
  * is left out of that gene's unit sum, as every analysis leaves it out, and
  * the minimum counts measured cells: a unit with fewer measured cells than
  * the minimum is missing (NA) for that gene only — limma fits each gene on
- * its observed units — and each gene says how many units it was fit on
- * (`nA`, `nB`). The TMM factors take the units' complete sums, as edgeR
- * takes a matrix without NA.
+ * its observed units — and each gene says how many units it was fit on.
+ * Counts are read against a library, so a gene that only some of a unit's
+ * measured cells hold (cells of two joined datasets, one of which did not
+ * measure it) is missing for that unit too, whatever the minimum: its sum
+ * is of fewer cells than the library is. Such a unit counts 0 of the gene
+ * in the expression filter and TMM, which leaves a gene with a 0 on either
+ * side out of a pair's factor. With no stored totals the library itself
+ * would be short of those genes, and the fit is refused
+ * (`pseudobulk-library-missing-values`).
  *
  * @module analysis/stats/pseudobulk
  */
 
 import { medianInPlace } from '../../../numerics/order-stats.js';
-import { LIMMA_REFUSALS, LIMMA_ROW, LIMMA_VALUE, limmaRowAt, limmaValueAt } from '../../../numerics/linear-models/limma.js';
-import { TMM_REFUSALS } from '../../../numerics/linear-models/edger.js';
+import { LIMMA_REFUSALS, LIMMA_ROW, LIMMA_VALUE, limmaRowAt, limmaValueAt, priorVarianceTrend } from '../../../numerics/linear-models/limma.js';
 import { limmaTrend, limmaTrendWorkLength, tmmLogCpm } from '../../../numerics/linear-models/limma-trend.js';
+import { columnLast } from '../../../numerics/linear-models/design.js';
 import { ascendingOrderScratch } from '../../../numerics/numeric-order.js';
 import { KernelRefusal } from '../../../numerics/refusal.js';
 import { foldChangeOfMeans } from '../operations/gene-statistics.js';
-import { formatCountOf } from '../../../utils/format-units.js';
+import { ContractError } from '../../../utils/errors.js';
 
-/** What the linear models refuse (`numerics/linear-models`), said of a pseudobulk fit's genes and samples. */
-const FIT_REFUSALS = Object.freeze({
-  [LIMMA_REFUSALS.noResidualDf]: () => 'No residual degrees of freedom in the linear model fits',
-  [LIMMA_REFUSALS.noFiniteSigma]: () => 'No finite residual standard deviations',
-  [LIMMA_REFUSALS.noPriorVariance]: () => 'No gene has a residual variance to estimate the prior from',
-  [LIMMA_REFUSALS.priorDfUnknown]: () => 'Could not estimate the prior degrees of freedom',
-  [LIMMA_REFUSALS.trendKnotsAtBoundary]: ({ side }) => (side === 'left'
-    ? 'All interior knots of the trend match its left boundary (more than two thirds of the genes share the lowest mean)'
-    : 'All interior knots of the trend match its right boundary'),
-  [TMM_REFUSALS.notCounts]: () => 'TMM counts must be finite and not negative',
-  [TMM_REFUSALS.libraryNotPositive]: () => 'Every sample needs a library size above 0'
-});
-
-/** A linear model's refusal in the words of a pseudobulk fit; any other error as it is. */
-function fitError(error) {
-  return error instanceof KernelRefusal && Object.hasOwn(FIT_REFUSALS, error.code)
-    ? new RangeError(FIT_REFUSALS[error.code](error.facts))
-    : error;
-}
+/** edgeR's `filterByExpr` defaults (edgeR 4.10, `filterByExpr.default`). */
+const FILTER_BY_EXPR = Object.freeze({ minCount: 10, minTotalCount: 15, largeN: 10, minProp: 0.7 });
+/** edgeR's tolerance on `filterByExpr`'s two thresholds. */
+const FILTER_TOLERANCE = 1e-14;
 
 /**
- * The units of a pseudobulk comparison.
- *
- * @param {Uint32Array} cellsA - Sorted cells of Group A
- * @param {Uint32Array} cellsB - Sorted cells of Group B, disjoint from A
- * @param {ArrayLike<number>} codes - Each cell's sample code
- * @param {number} missingCode - The code of a cell with no sample
- * @param {number} pointCount
- * @param {number} minCellsPerSample - A sample's cells of a side below this
- *   make no unit: they are left out
- * @returns {{cellUnit: Int32Array, unitCount: number, unitSide: Uint8Array, unitSample: Int32Array, unitsA: number, unitsB: number, cellsLeftOut: number, smallUnitsA: number, smallUnitsB: number, cellsInSmallUnits: number}}
- *   `cellUnit[cell]` is the cell's unit (-1: none); `unitSide[u]` 1 (A) or
- *   2 (B); `unitSample[u]` its sample code. Units are ordered A first, then
- *   by sample code. `cellsLeftOut` counts cells with no sample;
- *   `smallUnitsA`/`smallUnitsB` the samples of each side left out for having
- *   fewer cells than the minimum, and `cellsInSmallUnits` their cells.
+ * A share of a sum over cells that is rounding: over what adding them up
+ * rounds by, and far under a float32's step (2⁻²⁴), the least two stored
+ * values differ by.
  */
-export function pseudobulkUnits(cellsA, cellsB, codes, missingCode, pointCount, minCellsPerSample) {
-  if (codes.length !== pointCount) {
-    throw new RangeError(`The sample field has ${formatCountOf(codes.length, 'cell')}; the dataset has ${pointCount}`);
-  }
-  if (!Number.isSafeInteger(minCellsPerSample) || minCellsPerSample < 1) {
-    throw new RangeError('The minimum cells per sample must be a positive integer');
-  }
-  let maxCode = -1;
-  for (const cells of [cellsA, cellsB]) {
-    for (let i = 0; i < cells.length; i++) {
-      const code = codes[cells[i]];
-      if (code !== missingCode && code > maxCode) maxCode = code;
-    }
-  }
-  const cellUnit = new Int32Array(pointCount).fill(-1);
-  const sides = [];
-  const samples = [];
-  const small = [0, 0, 0];
-  let cellsLeftOut = 0;
-  let cellsInSmallUnits = 0;
-  for (const [side, cells] of /** @type {Array<[1 | 2, Uint32Array]>} */ ([[1, cellsA], [2, cellsB]])) {
-    // The side's cells per sample, then its samples with enough of them in
-    // code order, then each cell's unit.
-    const cellsOfCode = new Uint32Array(maxCode + 1);
-    for (let i = 0; i < cells.length; i++) {
-      const code = codes[cells[i]];
-      if (code !== missingCode) cellsOfCode[code] += 1;
-    }
-    const unitOfCode = new Int32Array(maxCode + 1).fill(-1);
-    for (let code = 0; code <= maxCode; code++) {
-      if (cellsOfCode[code] === 0) continue;
-      if (cellsOfCode[code] < minCellsPerSample) {
-        small[side] += 1;
-        cellsInSmallUnits += cellsOfCode[code];
-        continue;
-      }
-      unitOfCode[code] = sides.length;
-      sides.push(side);
-      samples.push(code);
-    }
-    for (let i = 0; i < cells.length; i++) {
-      const code = codes[cells[i]];
-      if (code === missingCode) cellsLeftOut += 1;
-      else cellUnit[cells[i]] = unitOfCode[code];
-    }
-  }
-  const unitSide = Uint8Array.from(sides);
-  let unitsA = 0;
-  for (const side of sides) if (side === 1) unitsA += 1;
-  return {
-    cellUnit,
-    unitCount: unitSide.length,
-    unitSide,
-    unitSample: Int32Array.from(samples),
-    unitsA,
-    unitsB: sides.length - unitsA,
-    cellsLeftOut,
-    smallUnitsA: small[1],
-    smallUnitsB: small[2],
-    cellsInSmallUnits
-  };
-}
+const SUM_ROUNDING = 2 ** -40;
+
+/** The fewest units a kept gene's CPM must reach the cutoff in: the whole number `minSamples` asks for. */
+export const samplesNeeded = minSamples => Math.ceil(minSamples - FILTER_TOLERANCE);
 
 /**
- * Each unit's library size: the sum of its cells' stored totals (an obs
- * column such as `total_counts`, over the whole transcriptome), a cell with
- * no total adding nothing.
+ * Each row's leverage in the column space of `design` (R's `hat(design)`),
+ * from the Cholesky factor of X'X: a fit's design has full column rank.
  *
- * @param {{cellUnit: Int32Array, unitCount: number}} units - `pseudobulkUnits`
- * @param {ArrayLike<number>} totals - Each cell's total (NaN: none)
+ * @param {Float64Array} design - rows × columns, row-major
+ * @param {number} rows
+ * @param {number} columns
  * @returns {Float64Array}
  */
-export function unitLibrarySizes(units, totals) {
-  if (totals.length !== units.cellUnit.length) {
-    throw new RangeError(`The cells' totals cover ${formatCountOf(totals.length, 'cell')}; the units ${units.cellUnit.length}`);
-  }
-  const libraries = new Float64Array(units.unitCount);
-  for (let cell = 0; cell < units.cellUnit.length; cell++) {
-    const unit = units.cellUnit[cell];
-    if (unit >= 0 && Number.isFinite(totals[cell])) libraries[unit] += totals[cell];
-  }
-  return libraries;
-}
-
-/**
- * The pairs of a paired comparison: a sample with a unit on each side (the
- * same donor in both groups) pairs its two units.
- *
- * @param {{unitSide: Uint8Array, unitSample: Int32Array, unitCount: number}} units - `pseudobulkUnits`
- * @returns {{pairOf: Int32Array, pairs: number, unpairedA: number, unpairedB: number}}
- *   `pairOf[u]` the other side's unit of the same sample for a unit of A,
- *   -1 otherwise; `unpairedA` / `unpairedB` the units of a side whose sample
- *   has none on the other (left out of a paired fit)
- */
-export function pairedUnits(units) {
-  const pairOf = new Int32Array(units.unitCount).fill(-1);
-  const unitBOf = new Map();
-  for (let unit = 0; unit < units.unitCount; unit++) {
-    if (units.unitSide[unit] === 2) unitBOf.set(units.unitSample[unit], unit);
-  }
-  let pairs = 0;
-  let unpairedA = 0;
-  for (let unit = 0; unit < units.unitCount; unit++) {
-    if (units.unitSide[unit] !== 1) continue;
-    const partner = unitBOf.get(units.unitSample[unit]);
-    if (partner === undefined) {
-      unpairedA += 1;
-      continue;
+function designLeverage(design, rows, columns) {
+  const gram = new Float64Array(columns * columns);
+  for (let r = 0; r < rows; r++) {
+    for (let i = 0; i < columns; i++) {
+      const xi = design[r * columns + i];
+      if (xi === 0) continue;
+      for (let j = 0; j <= i; j++) gram[i * columns + j] += xi * design[r * columns + j];
     }
-    pairOf[unit] = partner;
-    pairs += 1;
   }
-  return { pairOf, pairs, unpairedA, unpairedB: unitBOf.size - pairs };
+  // gram = L L' (lower).
+  for (let j = 0; j < columns; j++) {
+    let diagonal = gram[j * columns + j];
+    for (let k = 0; k < j; k++) diagonal -= gram[j * columns + k] * gram[j * columns + k];
+    if (!(diagonal > 0)) throw new ContractError('pseudobulk-design-dependent', 'The samples\' design has dependent columns');
+    const pivot = Math.sqrt(diagonal);
+    gram[j * columns + j] = pivot;
+    for (let i = j + 1; i < columns; i++) {
+      let value = gram[i * columns + j];
+      for (let k = 0; k < j; k++) value -= gram[i * columns + k] * gram[j * columns + k];
+      gram[i * columns + j] = value / pivot;
+    }
+  }
+  // h_r = |L⁻¹ x_r|².
+  const leverage = new Float64Array(rows);
+  const z = new Float64Array(columns);
+  for (let r = 0; r < rows; r++) {
+    let h = 0;
+    for (let i = 0; i < columns; i++) {
+      let value = design[r * columns + i];
+      for (let k = 0; k < i; k++) value -= gram[i * columns + k] * z[k];
+      z[i] = value / gram[i * columns + i];
+      h += z[i] * z[i];
+    }
+    leverage[r] = h;
+  }
+  return leverage;
+}
+
+/** The smallest group's worth of units a design has: 1 / its largest leverage. */
+export function smallestGroupOf(design, unitCount, columnCount) {
+  const leverage = designLeverage(design, unitCount, columnCount);
+  let largest = 0;
+  for (let k = 0; k < unitCount; k++) if (leverage[k] > largest) largest = leverage[k];
+  return 1 / largest;
 }
 
 /**
- * The fit of every gene of the matrix from its per-unit sums: edgeR's TMM
- * and log-CPM for counts, then limma's `lmFit` and `eBayes(trend = TRUE)`
- * of the group coefficient (the module's header).
+ * The genes edgeR's `filterByExpr(y, design, lib.size)` keeps of a fit's
+ * units: a CPM (`y × 10⁶ / lib.size`, as edgeR's `cpm` computes it) of at
+ * least `minCount` / the median library size × 10⁶ in at least the
+ * smallest group's worth of units (`smallestGroup`, eased above `largeN` by
+ * `minProp`), and at least `minTotalCount` counts over the units, each
+ * within edgeR's tolerance of 1e-14.
  *
- * @param {Object} input
- * @param {Float64Array} input.sums - genes × units, gene-major: each gene's
- *   sum over each unit's measured cells
- * @param {ArrayLike<number>} input.measured - genes × units: the unit's cells
- *   with a value of the gene
- * @param {ArrayLike<number>} input.expressing - genes × units: the unit's
- *   cells with a value above 0
- * @param {number} input.geneCount - Every gene of the matrix
- * @param {{unitSide: Uint8Array, unitSample: Int32Array, unitCount: number}} input.units - `pseudobulkUnits`
- * @param {Int32Array|null} [input.pairOf=null] - `pairedUnits(units).pairOf`
- *   for a paired fit (`~ donor + group`); null: unpaired (`~ group`)
- * @param {boolean} input.counts - The sums are counts: TMM + log-CPM; else
- *   each unit's mean, as stored
- * @param {Float64Array|null} [input.unitLibraries=null] - Each unit's
- *   library size, its cells' stored totals summed (`unitLibrarySizes`);
- *   null: each unit's summed counts over every gene (edgeR's `colSums`)
- * @param {number} input.minCellsPerSample - A unit with fewer measured cells
- *   of a gene is missing for that gene
- * @param {{mode: 'stored'|'log1p', base: number|null}} input.foldChange - The
- *   fold change of means as stored (not counts)
- * @returns {{genes: Object, model: Object}} `genes`: per gene of the matrix
- *   (Float64Array unless said), `meanA`/`meanB` the mean of the side's
- *   observed unit values (log2-CPM for counts), `pctA`/`pctB` the share of
- *   the side's measured cells above 0, `log2FoldChange`, `statistic` (the
- *   moderated t), `pValue`, `nA`/`nB` (Int32Array: the units fit),
- *   `expressed` (Uint8Array: in the fit), `missingUnits` (Int32Array: fit
- *   units missing for the gene); `model` what the result says of the fit
- *   (`describe…` keys: design, libraries, factors, prior)
+ * @param {Float64Array} sums - genes × units, gene-major
+ * @param {number} geneCount
+ * @param {number} unitCount
+ * @param {Float64Array} libraries - Each unit's library size
+ * @param {number} smallestGroup - The units of the smallest group a gene may be expressed in alone
+ * @returns {{keep: Uint8Array, kept: number, cpmCutoff: number, minSamples: number}}
  */
-export function pseudobulkLimma({
-  sums, measured, expressing, geneCount, units, pairOf = null, counts, unitLibraries = null, minCellsPerSample, foldChange
-}) {
-  const unitCount = units.unitCount;
-  if (sums.length !== geneCount * unitCount || measured.length !== sums.length || expressing.length !== sums.length) {
-    throw new RangeError('Pseudobulk sums, measured and expressing are genes × units');
+export function filterByExpr(sums, geneCount, unitCount, libraries, smallestGroup) {
+  const { minCount, minTotalCount, largeN, minProp } = FILTER_BY_EXPR;
+  const minSamples = smallestGroup > largeN ? largeN + (smallestGroup - largeN) * minProp : smallestGroup;
+  const cpmCutoff = (minCount / medianInPlace(Float64Array.from(libraries), unitCount)) * 1e6;
+  const keep = new Uint8Array(geneCount);
+  let kept = 0;
+  for (let gene = 0; gene < geneCount; gene++) {
+    let above = 0;
+    let total = 0;
+    for (let k = 0; k < unitCount; k++) {
+      const count = sums[gene * unitCount + k];
+      total += count;
+      if ((count * 1e6) / libraries[k] >= cpmCutoff) above += 1;
+    }
+    if (above >= minSamples - FILTER_TOLERANCE && total >= minTotalCount - FILTER_TOLERANCE) {
+      keep[gene] = 1;
+      kept += 1;
+    }
   }
-  if (!Number.isSafeInteger(minCellsPerSample) || minCellsPerSample < 1) {
-    throw new RangeError('The minimum cells per sample must be a positive integer');
+  return { keep, kept, cpmCutoff, minSamples };
+}
+
+/**
+ * Whether a gene was fit, and why not where it was not.
+ * @enum {number}
+ */
+export const GENE_STANDING = Object.freeze({ fit: 0, filteredOut: 1, notExpressed: 2, notInEverySample: 3 });
+
+/**
+ * @typedef {Object} PseudobulkInput
+ * @property {Float64Array} sums - genes × units, gene-major: each gene's sum over each unit's measured cells
+ * @property {ArrayLike<number>} measured - genes × units: the unit's cells with a value of the gene
+ * @property {ArrayLike<number>} expressing - genes × units: the unit's cells with a value above 0
+ * @property {number} geneCount - Every gene of the matrix
+ * @property {ArrayLike<number>} unitGroup - Each unit's group (`sample-units.js`)
+ * @property {number} groupCount
+ * @property {import('./sample-design.js').Question} question
+ * @property {{fitUnits: Int32Array, matrix: Float64Array, columns: number, tested: number, against: number[]|null, blocks: Int32Array|null}} design -
+ *   `sample-design.js` `sampleDesign`, its units by their place here
+ * @property {boolean} counts - The sums are counts: TMM + log-CPM; else each unit's mean, as stored
+ * @property {Float64Array|null} [unitLibraries] - Each unit's library size, its cells' stored totals summed (`unitLibrarySizes`);
+ *   null: each unit's summed counts (edgeR's `colSums`) over every gene, or over those the expression filter keeps
+ * @property {number} minCellsPerSample - A unit with fewer measured cells of a gene is missing for that gene (counts: also one some of whose
+ *   measured cells hold no value of it)
+ * @property {boolean} [filterByExpression] - Counts: keep the genes edgeR's `filterByExpr` keeps before TMM and the fit
+ *   (the column sums then of the genes kept); the rest untested
+ * @property {number|null} [smallestGroup] - The units of the smallest group that filter keeps a gene for; null: the design's
+ * @property {{mode: 'stored'|'log1p', base: number|null}} foldChange - The fold change of two groups' means as stored (not counts)
+ * @property {number} [change] - The smallest change tested (of one column, so of any difference in the comparisons with the
+ *   reference alone): p is of a change beyond it, either way
+ */
+
+/**
+ * What a fit says of each gene of the matrix (an entry a gene; `…ByGroup`: genes × groups).
+ *
+ * @typedef {Object} PseudobulkGenes
+ * @property {Float64Array} meanByGroup - The mean of the group's observed unit values (log2-CPM for counts)
+ * @property {Float64Array} pctByGroup - The share of the group's cells above 0, over the units its mean is of: the fit's that have
+ *   the gene (of a gene the filter leaves out, those it would be fit on)
+ * @property {Int32Array} unitsByGroup - The units fit
+ * @property {Int32Array} expressingByGroup - The cells above 0 of those units
+ * @property {Float64Array} mean - Of every observed unit
+ * @property {Float64Array|null} changeByCategory - Of two responses, genes × 2: the change in each category (`quasi-likelihood.js`)
+ * @property {Float64Array} log2FoldChange - The effect (the module's header)
+ * @property {Float64Array} statistic - The moderated t, or F
+ * @property {Float64Array} pValue
+ * @property {Int32Array} highest - Any difference: the group highest and the one lowest in the fit, −1 where the gene has none
+ * @property {Int32Array} lowest
+ * @property {Uint8Array} standing - `GENE_STANDING`
+ * @property {Int32Array} missingUnits - Fit units missing for the gene
+ */
+
+/**
+ * What one group's comparison with the reference says of each gene of the
+ * matrix, NaN where it has no test: its change over the reference, its
+ * moderated t (or a quasi-likelihood F's root with the change's sign) and p.
+ *
+ * @typedef {Object} ComparisonGenes
+ * @property {number} group - The group compared, the reference being the first
+ * @property {Float64Array} log2FoldChange
+ * @property {Float64Array} statistic
+ * @property {Float64Array} pValue
+ */
+
+/**
+ * The samples a fit takes, normalized, and the genes it is of.
+ *
+ * @typedef {Object} FitSamples
+ * @property {PseudobulkGenes} genes - Every gene's numbers but its test's
+ * @property {Int32Array} fitGenes - The genes fit, ascending
+ * @property {Int32Array} groupOf - The group of each fit unit
+ * @property {Float64Array} values - genes × fit units: the values the means are of (log2-CPM for counts), NaN where missing
+ * @property {Float64Array|null} libraries - Counts: each fit unit's library size, its TMM factor, the unit the factors are read
+ *   against and the expression filter
+ * @property {Float64Array|null} factors
+ * @property {number|null} reference
+ * @property {ReturnType<typeof filterByExpr>|null} filter
+ */
+
+/**
+ * What comes before a fit: the samples' values (counts: edgeR's TMM and
+ * log-CPM), each group's numbers of every gene, and which genes are fit.
+ *
+ * @param {PseudobulkInput} input
+ * @param {Float64Array} work - `limmaTrendWorkLength(genes, fit units, columns)` values
+ * @param {{complete: boolean}} takes - `complete`: only genes with every fit unit are fit
+ * @returns {FitSamples}
+ */
+export function samplesToFit({
+  sums, measured, expressing, geneCount, unitGroup, groupCount, question, design, counts, unitLibraries = null, minCellsPerSample, filterByExpression = false, smallestGroup = null
+}, work, { complete }) {
+  const unitCount = unitGroup.length;
+  if (sums.length !== geneCount * unitCount || measured.length !== sums.length || expressing.length !== sums.length) {
+    throw new ContractError('pseudobulk-sums-shape', 'Pseudobulk sums, measured and expressing are genes × units');
   }
   if (unitLibraries !== null && unitLibraries.length !== unitCount) {
-    throw new RangeError('The units\' library sizes need one a unit');
+    throw new ContractError('pseudobulk-library-sizes', 'The units\' library sizes need one a unit');
   }
-  // The fit's units: every unit, or (paired) those of donors in both groups.
-  const fitUnits = [];
-  for (let unit = 0; unit < unitCount; unit++) {
-    if (pairOf === null || pairOf[unit] >= 0 || (units.unitSide[unit] === 2 && pairOf.includes(unit))) fitUnits.push(unit);
-  }
+  const { fitUnits, matrix, columns } = design;
   const fitCount = fitUnits.length;
-  // The design: intercept, the donors past the first (paired), then the
-  // group (1 for A: its coefficient is A − B).
-  const donors = pairOf === null ? [] : [...new Set(fitUnits.map(unit => units.unitSample[unit]))];
-  const columnCount = 2 + Math.max(donors.length - 1, 0);
-  const design = new Float64Array(fitCount * columnCount);
-  fitUnits.forEach((unit, row) => {
-    design[row * columnCount] = 1;
-    const donor = donors.indexOf(units.unitSample[unit]);
-    if (donor > 0) design[row * columnCount + donor] = 1;
-    if (units.unitSide[unit] === 1) design[row * columnCount + columnCount - 1] = 1;
-  });
-  // One work for TMM, log-CPM and then limma (limma's for every gene serves the genes fit).
-  const work = new Float64Array(limmaTrendWorkLength(geneCount, fitCount, columnCount));
-  const fitSums = new Float64Array(geneCount * fitCount);
-  for (let gene = 0; gene < geneCount; gene++) {
-    for (let k = 0; k < fitCount; k++) fitSums[gene * fitCount + k] = sums[gene * unitCount + fitUnits[k]];
-  }
+  const groupOf = Int32Array.from(fitUnits, unit => unitGroup[unit]);
   // Each fit unit's values: log-CPM of its sums (counts), else its means.
-  let values;
-  let libraries = null;
-  let normalization = null;
-  if (counts) {
-    if (unitLibraries !== null) {
-      libraries = Float64Array.from(fitUnits, unit => unitLibraries[unit]);
-    } else {
-      libraries = new Float64Array(fitCount);
-      for (let gene = 0; gene < geneCount; gene++) {
-        for (let k = 0; k < fitCount; k++) libraries[k] += fitSums[gene * fitCount + k];
-      }
-    }
-    for (let k = 0; k < fitCount; k++) {
-      if (!(libraries[k] > 0)) {
-        throw new RangeError(unitLibraries === null
-          ? 'A sample has no counts over any gene: it has no library size'
-          : 'A sample\'s cells have no stored total counts: it has no library size');
-      }
-    }
-    const factors = new Float64Array(fitCount);
-    const scratch = ascendingOrderScratch(geneCount);
-    values = new Float64Array(geneCount * fitCount);
-    let reference;
-    try {
-      reference = tmmLogCpm(fitSums, geneCount, fitCount, libraries, factors, values, work, new Uint32Array(scratch.order), new Uint32Array(scratch.keys));
-    } catch (error) {
-      throw fitError(error);
-    }
-    normalization = { factors, reference };
-  } else {
-    values = new Float64Array(geneCount * fitCount);
-    for (let gene = 0; gene < geneCount; gene++) {
-      for (let k = 0; k < fitCount; k++) {
-        const at = gene * unitCount + fitUnits[k];
-        values[gene * fitCount + k] = measured[at] > 0 ? sums[at] / measured[at] : NaN;
-      }
-    }
-  }
-  // Missing units, and the genes some cell of the fit expresses.
+  const unitCells = counts ? mostMeasured({ measured, geneCount, unitCount, fitUnits }) : null;
+  const { values, libraries, factors, reference, filter } = counts
+    ? countValues({ sums, measured, unitCells, geneCount, unitCount, fitUnits, matrix, columns, unitLibraries, filterByExpression, smallestGroup, work })
+    : { values: meanValues({ sums, measured, geneCount, unitCount, fitUnits }), libraries: null, factors: null, reference: null, filter: null };
+
   const genes = {
-    meanA: new Float64Array(geneCount).fill(NaN),
-    meanB: new Float64Array(geneCount).fill(NaN),
-    pctA: new Float64Array(geneCount).fill(NaN),
-    pctB: new Float64Array(geneCount).fill(NaN),
+    meanByGroup: new Float64Array(geneCount * groupCount).fill(NaN),
+    pctByGroup: new Float64Array(geneCount * groupCount).fill(NaN),
+    unitsByGroup: new Int32Array(geneCount * groupCount),
+    expressingByGroup: new Int32Array(geneCount * groupCount),
+    mean: new Float64Array(geneCount).fill(NaN),
+    changeByCategory: null,
     log2FoldChange: new Float64Array(geneCount).fill(NaN),
     statistic: new Float64Array(geneCount).fill(NaN),
     pValue: new Float64Array(geneCount).fill(NaN),
-    nA: new Int32Array(geneCount),
-    nB: new Int32Array(geneCount),
-    expressed: new Uint8Array(geneCount),
+    highest: new Int32Array(geneCount).fill(-1),
+    lowest: new Int32Array(geneCount).fill(-1),
+    standing: new Uint8Array(geneCount),
     missingUnits: new Int32Array(geneCount)
   };
+  // Missing units, each group's numbers over the units the gene is fit on, so that every one of them is of the same cells
+  // (a unit the design left out, or one missing for this gene, is in none), and the genes some cell of the fit expresses.
   const fitGenes = [];
+  const cells = new Float64Array(groupCount);
+  const above = new Float64Array(groupCount);
+  const totals = new Float64Array(groupCount);
   for (let gene = 0; gene < geneCount; gene++) {
-    let cellsA = 0;
-    let cellsB = 0;
-    let aboveA = 0;
-    let aboveB = 0;
-    for (let unit = 0; unit < unitCount; unit++) {
-      const at = gene * unitCount + unit;
-      if (units.unitSide[unit] === 1) {
-        cellsA += measured[at];
-        aboveA += expressing[at];
-      } else {
-        cellsB += measured[at];
-        aboveB += expressing[at];
-      }
-    }
-    genes.pctA[gene] = cellsA > 0 ? (100 * aboveA) / cellsA : NaN;
-    genes.pctB[gene] = cellsB > 0 ? (100 * aboveB) / cellsB : NaN;
-    let expressedCells = 0;
-    let totalA = 0;
-    let totalB = 0;
+    cells.fill(0);
+    above.fill(0);
+    totals.fill(0);
+    const kept = filter === null || filter.keep[gene] !== 0;
+    let observed = 0;
+    let total = 0;
     for (let k = 0; k < fitCount; k++) {
       const at = gene * unitCount + fitUnits[k];
-      if (measured[at] < minCellsPerSample) {
+      if (measured[at] < minCellsPerSample || (unitCells !== null && measured[at] < unitCells[k])) {
+        if (!kept) continue;
         values[gene * fitCount + k] = NaN;
         genes.missingUnits[gene] += 1;
         continue;
       }
-      expressedCells += expressing[at];
+      cells[groupOf[k]] += measured[at];
+      above[groupOf[k]] += expressing[at];
+      if (!kept) continue;
       const value = values[gene * fitCount + k];
-      if (units.unitSide[fitUnits[k]] === 1) {
-        genes.nA[gene] += 1;
-        totalA += value;
-      } else {
-        genes.nB[gene] += 1;
-        totalB += value;
-      }
+      genes.unitsByGroup[gene * groupCount + groupOf[k]] += 1;
+      totals[groupOf[k]] += value;
+      total += value;
+      observed += 1;
     }
-    genes.meanA[gene] = genes.nA[gene] > 0 ? totalA / genes.nA[gene] : NaN;
-    genes.meanB[gene] = genes.nB[gene] > 0 ? totalB / genes.nB[gene] : NaN;
-    if (expressedCells > 0) {
-      genes.expressed[gene] = 1;
-      fitGenes.push(gene);
+    for (let group = 0; group < groupCount; group++) {
+      const units = genes.unitsByGroup[gene * groupCount + group];
+      if (units > 0) genes.meanByGroup[gene * groupCount + group] = totals[group] / units;
+      genes.expressingByGroup[gene * groupCount + group] = above[group];
+      if (cells[group] > 0) genes.pctByGroup[gene * groupCount + group] = (100 * above[group]) / cells[group];
     }
+    if (!kept) {
+      genes.standing[gene] = GENE_STANDING.filteredOut;
+      continue;
+    }
+    if (observed > 0) genes.mean[gene] = total / observed;
+    if (above.every(count => count === 0)) genes.standing[gene] = GENE_STANDING.notExpressed;
+    else if (complete && observed < fitCount) genes.standing[gene] = GENE_STANDING.notInEverySample;
+    else fitGenes.push(gene);
   }
-  if (fitGenes.length === 0) throw new RangeError('No gene is expressed in the compared samples');
-  // limma, on the expressed genes.
-  const fitValues = new Float64Array(fitGenes.length * fitCount);
-  fitGenes.forEach((gene, row) => fitValues.set(values.subarray(gene * fitCount, (gene + 1) * fitCount), row * fitCount));
-  const genesFit = fitGenes.length;
-  try {
-    limmaTrend(fitValues, genesFit, fitCount, design, columnCount, columnCount - 1, work);
-  } catch (error) {
-    throw fitError(error);
+  if (fitGenes.length === 0) {
+    throw genes.standing.includes(GENE_STANDING.notInEverySample)
+      ? new KernelRefusal('pseudobulk-no-gene-in-every-sample', { question })
+      : new KernelRefusal('pseudobulk-no-gene-expressed');
   }
-  const tAt = limmaRowAt(LIMMA_ROW.t, genesFit);
-  const pAt = limmaRowAt(LIMMA_ROW.pValue, genesFit);
-  const coefficientAt = limmaRowAt(LIMMA_ROW.coefficient, genesFit);
-  const priorAt = limmaRowAt(LIMMA_ROW.s2Prior, genesFit);
+  return { genes, fitGenes: Int32Array.from(fitGenes), groupOf, values, libraries, factors, reference, filter };
+}
+
+/**
+ * The numbers of a comparison with the reference, none written yet.
+ *
+ * @param {number} group
+ * @param {number} geneCount
+ * @returns {ComparisonGenes}
+ */
+export function comparisonGenes(group, geneCount) {
+  const none = () => new Float64Array(geneCount).fill(NaN);
+  return { group, log2FoldChange: none(), statistic: none(), pValue: none() };
+}
+
+/**
+ * Each gene's test into its numbers: the statistic, p and the change. Of any
+ * difference the change is the group highest in the fit less the lowest,
+ * with which they are. A gene with no p has no test.
+ *
+ * @param {PseudobulkGenes|ComparisonGenes} genes - A comparison's: of one column
+ * @param {{fitGenes: Int32Array, groupOf: Int32Array, question: import('./sample-design.js').Question}} fit
+ * @param {Object} test - Of a gene fit, by its place among those fit
+ * @param {(row: number) => number} test.pValue
+ * @param {(row: number) => number} test.statistic - A t, or for any difference an F
+ * @param {(row: number, column: number) => number} test.coefficient - Of each tested column
+ * @param {(coefficient: number, row: number, gene: number) => number} [test.change] - The change of one column's coefficient, itself unless given
+ */
+export function writeTests(genes, { fitGenes, groupOf, question }, { pValue, statistic, coefficient, change = value => value }) {
+  // The groups an F is of, as the design codes them: ascending, the first the one the others are read against.
+  const levels = question === 'any' ? [...new Set(groupOf)].sort((a, b) => a - b) : [];
+  const groups = /** @type {PseudobulkGenes} */ (genes);
+  const groupCount = question === 'any' ? groups.meanByGroup.length / groups.mean.length : 0;
   fitGenes.forEach((gene, row) => {
-    const p = work[pAt + row];
+    const p = pValue(row);
     if (!Number.isFinite(p)) return;
-    genes.statistic[gene] = work[tAt + row];
+    genes.statistic[gene] = statistic(row);
     genes.pValue[gene] = p;
-    if (counts) {
-      genes.log2FoldChange[gene] = work[coefficientAt + row];
-    } else {
-      let minimum = Infinity;
-      for (let k = 0; k < fitCount; k++) {
-        const value = fitValues[row * fitCount + k];
-        if (value < minimum) minimum = value;
-      }
-      genes.log2FoldChange[gene] = foldChangeOfMeans(genes.meanA[gene], genes.meanB[gene], minimum, foldChange);
+    if (question !== 'any') {
+      genes.log2FoldChange[gene] = change(coefficient(row, 0), row, gene);
+      return;
     }
+    // Two groups are one column, whose coefficient is the second less the first.
+    const estimates = levels.map((_, level) => (level === 0 ? 0 : coefficient(row, level - 1)));
+    const holds = level => groups.unitsByGroup[gene * groupCount + levels[level]] > 0;
+    // Without a unit of the first group in this gene, the others are read against the one left without a coefficient.
+    if (!holds(0)) estimates[estimates.findIndex((estimate, level) => holds(level) && Number.isNaN(estimate))] = 0;
+    const told = levels.map((_, level) => level).filter(level => holds(level) && Number.isFinite(estimates[level]));
+    const high = told.reduce((best, level) => (estimates[level] > estimates[best] ? level : best));
+    const low = told.reduce((best, level) => (estimates[level] < estimates[best] ? level : best));
+    genes.log2FoldChange[gene] = estimates[high] - estimates[low];
+    groups.highest[gene] = levels[high];
+    groups.lowest[gene] = levels[low];
   });
-  const s2Prior = work.slice(priorAt, priorAt + genesFit).sort();
-  const splineDf = work[limmaValueAt(LIMMA_VALUE.splineDf, genesFit)];
-  const model = {
-    design: pairOf === null ? '~ group' : '~ donor + group',
-    samples: fitCount,
-    donors: donors.length,
+}
+
+/**
+ * What a result says of a fit, whichever test it is of (`pseudobulk-words.js`):
+ * its samples and columns, how they were normalized, and the genes fit.
+ *
+ * @param {PseudobulkInput} input
+ * @param {Omit<FitSamples, 'values'>} samples
+ * @returns {Object}
+ */
+export function modelOfFit({ geneCount, groupCount, question, design: { fitUnits, columns, tested }, counts, unitLibraries = null, change = 0 }, { fitGenes, groupOf, libraries, factors, reference, filter, genes }) {
+  /** The median library size of each group's units fit: how deep it is; null for one with none. */
+  const medianLibraries = () => Array.from({ length: groupCount }, (_, group) => {
+    const sizes = libraries.filter((_size, k) => groupOf[k] === group);
+    return sizes.length === 0 ? null : medianInPlace(sizes, sizes.length);
+  });
+  return {
+    samples: fitUnits.length,
+    columns,
+    tested,
+    // Any difference is of any change: a smallest one is tested of one column.
+    change: question === 'any' ? 0 : change,
     counts,
     libraries: counts ? (unitLibraries === null ? 'column sums' : 'stored totals') : null,
     librarySizes: libraries === null ? null : Array.from(libraries),
-    normFactors: normalization === null ? null : Array.from(normalization.factors),
-    referenceSample: normalization === null ? null : normalization.reference,
+    medianLibrarySizes: libraries === null ? null : medianLibraries(),
+    // edgeR's filterByExpr (null: not applied): the genes it kept, and its cut.
+    filter: filter === null ? null : { kept: filter.kept, of: geneCount, cpmCutoff: filter.cpmCutoff, minSamples: filter.minSamples, ...FILTER_BY_EXPR },
+    normFactors: factors === null ? null : Array.from(factors),
+    referenceSample: reference,
     genesFit: fitGenes.length,
-    genesNotExpressed: geneCount - fitGenes.length,
-    priorDf: work[limmaValueAt(LIMMA_VALUE.dfPrior, genesFit)],
-    priorVariance: { min: s2Prior[0], median: medianInPlace(Float64Array.from(s2Prior), s2Prior.length), max: s2Prior[s2Prior.length - 1] },
+    genesNotExpressed: genes.standing.reduce((count, standing) => count + Number(standing === GENE_STANDING.notExpressed), 0),
+  };
+}
+
+/** The least, median and largest of the values, which it sorts. */
+export function spreadOf(values) {
+  values.sort();
+  return { min: values[0], median: medianInPlace(Float64Array.from(values), values.length), max: values[values.length - 1] };
+}
+
+/**
+ * Whether what a design leaves unexplained is rounding alone, in every gene
+ * with samples to tell: the samples it takes for alike are the same, so a t
+ * and its p would say nothing.
+ *
+ * @param {Float64Array} values - genes × units; NaN: no value
+ * @param {Float64Array} sigmas - Each gene's residual standard deviation; NaN: no samples to tell
+ * @param {boolean} logs - The values are logarithms, which round by a share of 1 where they are near 0
+ * @returns {boolean} False where no gene has samples to tell, which the fit itself refuses
+ */
+function onlyRoundingIsLeft(values, sigmas, logs) {
+  const units = values.length / sigmas.length;
+  let told = false;
+  for (let gene = 0; gene < sigmas.length; gene++) {
+    if (Number.isNaN(sigmas[gene])) continue;
+    told = true;
+    let size = logs ? 1 : 0;
+    for (let k = gene * units; k < (gene + 1) * units; k++) if (Math.abs(values[k]) > size) size = Math.abs(values[k]);
+    if (sigmas[gene] > SUM_ROUNDING * size) return false;
+  }
+  return told;
+}
+
+/**
+ * The fit of every gene of the matrix from its per-unit sums: edgeR's TMM
+ * and log-CPM for counts, then limma's `lmFit` and `eBayes(trend = TRUE)`,
+ * or `treat`, of what the design tests (the module's header).
+ *
+ * With a reference, each group's column is fit once more, last in the design
+ * and tested alone (`columnLast`): a gene whose samples say nothing of it (none of its group, or of the reference) has no
+ * test, where its coefficient among the others would be read against another group.
+ *
+ * @param {PseudobulkInput} input
+ * @returns {{genes: PseudobulkGenes, against: ComparisonGenes[]|null, model: Object}} `against`: each group compared with the
+ *   reference; null: there is none. `model`: what the result says of the fit (`pseudobulk-words.js`)
+ */
+export function pseudobulkLimma(input) {
+  const { geneCount, question, counts, foldChange, change = 0, design: { fitUnits, matrix, columns, tested, against, blocks } } = input;
+  const fitCount = fitUnits.length;
+  // One work for TMM, log-CPM and then limma (limma's for every gene serves the genes fit).
+  const work = new Float64Array(limmaTrendWorkLength(geneCount, fitCount, columns));
+  const samples = samplesToFit(input, work, { complete: false });
+  const { genes, fitGenes, groupOf, values } = samples;
+  // limma, on the expressed genes.
+  const genesFit = fitGenes.length;
+  const fitValues = new Float64Array(genesFit * fitCount);
+  fitGenes.forEach((gene, row) => fitValues.set(values.subarray(gene * fitCount, (gene + 1) * fitCount), row * fitCount));
+  const coefficients = tested > 1 ? new Float64Array(genesFit * tested) : null;
+  const { correlation } = limmaTrend(fitValues, genesFit, fitCount, matrix, columns, tested, work, { change: tested === 1 && question !== 'any' ? change : 0, coefficients, blocks });
+  if (onlyRoundingIsLeft(fitValues, work.subarray(limmaRowAt(LIMMA_ROW.sigma, genesFit), limmaRowAt(LIMMA_ROW.sigma, genesFit) + genesFit), counts)) throw new KernelRefusal(LIMMA_REFUSALS.noPriorVariance);
+  const statisticAt = limmaRowAt(tested > 1 ? LIMMA_ROW.F : LIMMA_ROW.t, genesFit);
+  const pAt = limmaRowAt(LIMMA_ROW.pValue, genesFit);
+  const coefficientAt = limmaRowAt(LIMMA_ROW.coefficient, genesFit);
+  const priorAt = limmaRowAt(LIMMA_ROW.s2Prior, genesFit);
+  writeTests(genes, { fitGenes, groupOf, question }, {
+    pValue: row => work[pAt + row],
+    // Of one column F is the square of its t, with the same p.
+    statistic: row => (tested === 1 && question === 'any' ? work[statisticAt + row] ** 2 : work[statisticAt + row]),
+    coefficient: (row, column) => (coefficients === null ? work[coefficientAt + row] : coefficients[row * tested + column]),
+    ...(counts || question !== 'groups' ? {} : {
+      change: (coefficient, row, gene) => foldChangeOfModel(coefficient, { mean: genes.mean[gene], units: [genes.unitsByGroup[gene * 2], genes.unitsByGroup[gene * 2 + 1]] }, fitValues.subarray(row * fitCount, (row + 1) * fitCount), foldChange)
+    })
+  });
+  const splineDf = work[limmaValueAt(LIMMA_VALUE.splineDf, genesFit)];
+  const priorDf = work[limmaValueAt(LIMMA_VALUE.dfPrior, genesFit)];
+  const model = {
+    ...modelOfFit(input, samples),
+    correlation,
+    // JSON has no infinity: null is an infinite prior df.
+    priorDf: Number.isFinite(priorDf) ? priorDf : null,
+    priorVariance: spreadOf(work.slice(priorAt, priorAt + genesFit)),
     trend: splineDf >= 2,
+    // What the samples of a gene of any mean would vary by (`donor-forecast.js`).
+    priorTrend: priorVarianceTrend(work, genesFit),
     splineDf,
     dfPooled: work[limmaValueAt(LIMMA_VALUE.dfPooled, genesFit)]
   };
-  return { genes, model };
+  const compared = against === null ? null : against.map((group, at) => {
+    limmaTrend(fitValues, genesFit, fitCount, columnLast(matrix, columns, columns - tested + at), columns, 1, work, { change, blocks, correlation });
+    const written = comparisonGenes(group, geneCount);
+    writeTests(written, { fitGenes, groupOf, question: 'groups' }, {
+      pValue: row => work[pAt + row],
+      statistic: row => work[limmaRowAt(LIMMA_ROW.t, genesFit) + row],
+      coefficient: row => work[coefficientAt + row],
+      ...(counts ? {} : {
+        change: (coefficient, row, gene) => foldChangeOfModel(coefficient, ofTheTwo(genes, gene, group), fitValues.subarray(row * fitCount, (row + 1) * fitCount).filter((_, k) => groupOf[k] === group || groupOf[k] === 0), foldChange)
+      })
+    });
+    return written;
+  });
+  return { genes, against: compared, model };
 }
 
-/** A number of a fit in words: four significant digits. */
-const fitNumber = value => (value === null ? '∞' : Number(value.toPrecision(4)).toString());
+/** The mean of a gene over the samples of a group and of the reference, and how many each has. */
+function ofTheTwo({ meanByGroup, unitsByGroup, mean }, gene, group) {
+  const groupCount = meanByGroup.length / mean.length;
+  const [at, first] = [gene * groupCount + group, gene * groupCount];
+  const units = [unitsByGroup[at], unitsByGroup[first]];
+  return { mean: (meanByGroup[at] * units[0] + meanByGroup[first] * units[1]) / (units[0] + units[1]), units };
+}
 
-/**
- * How a pseudobulk fit normalized its samples, in words (a result's
- * Statistics and `about`).
- *
- * @param {Object} model - `pseudobulkLimma`'s `model`, as a result keeps it
- *   (`priorDf` null: infinite; `libraryField` the stored totals' field)
- * @returns {string}
- */
-export function describePseudobulkNormalisation(model) {
-  if (!model.counts) return 'none: each sample\'s mean of the values as stored';
-  const factors = model.normFactors;
-  const libraries = model.libraries === 'stored totals'
-    ? `the samples' summed stored ${model.libraryField}`
-    : 'the samples\' summed counts over every gene';
-  return `raw counts summed per sample (the expression transform does not apply); TMM (edgeR calcNormFactors) on library sizes from ${libraries}, ` +
-    `factors ${fitNumber(Math.min(...factors))}–${fitNumber(Math.max(...factors))}; log-CPM (edgeR cpm, log = TRUE, prior.count = 2)`;
+/** Each fit unit's cells with a value of some gene: the most measured of any. */
+function mostMeasured({ measured, geneCount, unitCount, fitUnits }) {
+  const cells = new Float64Array(fitUnits.length);
+  for (let gene = 0; gene < geneCount; gene++) {
+    for (let k = 0; k < fitUnits.length; k++) cells[k] = Math.max(cells[k], measured[gene * unitCount + fitUnits[k]]);
+  }
+  return cells;
+}
+
+/** Each fit unit's mean of a gene over its measured cells, NaN where it has none. */
+function meanValues({ sums, measured, geneCount, unitCount, fitUnits }) {
+  const fitCount = fitUnits.length;
+  const values = new Float64Array(geneCount * fitCount);
+  for (let gene = 0; gene < geneCount; gene++) {
+    for (let k = 0; k < fitCount; k++) {
+      const at = gene * unitCount + fitUnits[k];
+      values[gene * fitCount + k] = measured[at] > 0 ? sums[at] / measured[at] : NaN;
+    }
+  }
+  return values;
 }
 
 /**
- * The pseudobulk fit's model in words: design and moderation.
- *
- * @param {Object} model - As `describePseudobulkNormalisation`
- * @param {string} field - The sample field
- * @returns {string}
+ * Each fit unit's log-CPM of a gene, NaN for a gene the expression filter
+ * leaves out, with the library sizes, TMM factors and the filter behind it.
+ * A gene fewer of a unit's cells hold than `unitCells` has no sum to set
+ * against the unit's library, and counts 0 of it.
  */
-export function describePseudobulkModel(model, field) {
-  const design = model.design === '~ group'
-    ? `~ group over ${model.samples} samples of ${field}`
-    : `~ donor + group over the ${model.donors} samples of ${field} in both groups (each its own level, blocked)`;
-  const prior = model.priorDf === null
-    ? 'prior df infinite (the variances spread no more than chance): each gene\'s variance is the prior\'s'
-    : `prior df d0 = ${fitNumber(model.priorDf)}`;
-  const variance = model.priorVariance.min === model.priorVariance.max
-    ? `s0² = ${fitNumber(model.priorVariance.median)}`
-    : `s0² ${fitNumber(model.priorVariance.min)}–${fitNumber(model.priorVariance.max)} (median ${fitNumber(model.priorVariance.median)})`;
-  return `limma lmFit ${design}, then eBayes${model.trend ? '(trend = TRUE): ' : ': '}${prior}, ${variance}` +
-    `${model.trend ? ` trending with the mean ${model.counts ? 'log-CPM' : 'value'}` : ''}, from ${model.genesFit} genes; ` +
-    `moderated t of the group coefficient on d + d0 df`;
+function countValues({ sums, measured, unitCells, geneCount, unitCount, fitUnits, matrix, columns, unitLibraries, filterByExpression, smallestGroup, work }) {
+  const fitCount = fitUnits.length;
+  const fitSums = new Float64Array(geneCount * fitCount);
+  for (let gene = 0; gene < geneCount; gene++) {
+    for (let k = 0; k < fitCount; k++) {
+      const at = gene * unitCount + fitUnits[k];
+      if (measured[at] === unitCells[k]) fitSums[gene * fitCount + k] = sums[at];
+      else if (unitLibraries === null) throw new KernelRefusal('pseudobulk-library-missing-values');
+    }
+  }
+  /** Each fit unit's column sum over the genes `keep` marks (every gene: null). */
+  const columnSums = keep => {
+    const out = new Float64Array(fitCount);
+    for (let gene = 0; gene < geneCount; gene++) {
+      if (keep !== null && keep[gene] === 0) continue;
+      for (let k = 0; k < fitCount; k++) out[k] += fitSums[gene * fitCount + k];
+    }
+    return out;
+  };
+  const requireLibraries = (libraries, code) => {
+    if (libraries.some(library => !(library > 0))) throw new KernelRefusal(code);
+    return libraries;
+  };
+  let libraries = unitLibraries === null
+    ? requireLibraries(columnSums(null), 'pseudobulk-sample-no-counts')
+    : requireLibraries(Float64Array.from(fitUnits, unit => unitLibraries[unit]), 'pseudobulk-sample-no-totals');
+  // edgeR's filterByExpr on these library sizes, then the column sums of the genes it keeps (keep.lib.sizes = FALSE).
+  let filter = null;
+  let rows = geneCount;
+  let tmmSums = fitSums;
+  if (filterByExpression) {
+    filter = filterByExpr(fitSums, geneCount, fitCount, libraries, smallestGroup ?? smallestGroupOf(matrix, fitCount, columns));
+    if (filter.kept === 0) {
+      throw new KernelRefusal('pseudobulk-filter-keeps-none', { cpmCutoff: filter.cpmCutoff, samples: samplesNeeded(filter.minSamples) });
+    }
+    if (unitLibraries === null) libraries = requireLibraries(columnSums(filter.keep), 'pseudobulk-sample-no-counts-kept');
+    rows = filter.kept;
+    tmmSums = new Float64Array(rows * fitCount);
+    for (let gene = 0, row = 0; gene < geneCount; gene++) {
+      if (filter.keep[gene] === 1) tmmSums.set(fitSums.subarray(gene * fitCount, (gene + 1) * fitCount), (row++) * fitCount);
+    }
+  }
+  const factors = new Float64Array(fitCount);
+  const scratch = ascendingOrderScratch(rows);
+  const rowValues = new Float64Array(rows * fitCount);
+  const reference = tmmLogCpm(tmmSums, rows, fitCount, libraries, factors, rowValues, work, new Uint32Array(scratch.order), new Uint32Array(scratch.keys));
+  if (filter === null) return { values: rowValues, libraries, factors, reference, filter };
+  const values = new Float64Array(geneCount * fitCount).fill(NaN);
+  for (let gene = 0, row = 0; gene < geneCount; gene++) {
+    if (filter.keep[gene] === 1) values.set(rowValues.subarray(row * fitCount, (row++ + 1) * fitCount), gene * fitCount);
+  }
+  return { values, libraries, factors, reference, filter };
+}
+
+/**
+ * The fold change of Group A's mean over Group B's as the model gives them:
+ * the mean of the gene's units in the two moved by each group's part of the
+ * coefficient, which with nothing adjusted for is each group's own mean. A
+ * mean below every value compared is none of theirs, so it is no lower.
+ *
+ * @param {number} coefficient - Group A less Group B
+ * @param {{mean: number, units: number[]}} of - The gene's mean over the units of the two, and how many each has
+ * @param {Float64Array} values - The gene's values of those units, NaN where missing
+ * @param {{mode: 'stored'|'log1p', base: number|null}} foldChange
+ */
+function foldChangeOfModel(coefficient, { mean, units: [a, b] }, values, foldChange) {
+  let minimum = Infinity;
+  for (const value of values) if (value < minimum) minimum = value;
+  const meanA = Math.max(mean + (coefficient * b) / (a + b), minimum);
+  const meanB = Math.max(mean - (coefficient * a) / (a + b), minimum);
+  return foldChangeOfMeans(meanA, meanB, minimum, foldChange);
 }

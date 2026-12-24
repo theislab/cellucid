@@ -1,0 +1,60 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "draw": {
+        "const": true,
+        "type": "boolean"
+      },
+      "heights": {
+        "items": {
+          "minimum": 10,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "minItems": 1,
+        "type": "array"
+      },
+      "letters": {
+        "enum": [
+          "lower",
+          "upper",
+          "none"
+        ]
+      },
+      "rows": {
+        "items": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "minItems": 1,
+        "type": "array"
+      },
+      "shares": {
+        "items": {
+          "items": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "minItems": 1,
+        "type": "array"
+      },
+      "width": {
+        "minimum": 10,
+        "type": "number"
+      }
+    },
+    "type": "object"
+  },
+  "type": "figure.page.set",
+  "version": 2
+}

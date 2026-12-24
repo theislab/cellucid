@@ -48,8 +48,8 @@ import { exampleQueryLists } from './query-weights.js';
 export const VOTE_WEIGHINGS = Object.freeze(['uniform', 'membership']);
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'label-vote': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'label-vote': ${words}`), { code });
 }
 
 export const LABEL_VOTE = defineProgram({
@@ -58,15 +58,15 @@ export const LABEL_VOTE = defineProgram({
 
   shape(params, lengths) {
     const { k, classes, weigh } = params;
-    if (!Number.isSafeInteger(k) || k < 1) refuse(`k is ${String(k)}, not a whole number of 1 or more (the reference cells a query cell's row holds).`);
-    if (!Number.isSafeInteger(classes) || classes < 0) refuse(`classes is how many categories the labeling has, a whole number of 0 or more, not ${String(classes)}.`);
-    if (!VOTE_WEIGHINGS.includes(weigh)) refuse(`weigh is ${String(weigh)}, not one of ${VOTE_WEIGHINGS.join(', ')}.`);
-    if (lengths.knnIndices % k !== 0) refuse(`the lists hold ${formatCountOf(lengths.knnIndices ?? 0, 'index', 'indices')}, which are not rows of ${k}.`);
+    if (!Number.isSafeInteger(k) || k < 1) refuse('label-vote-k', `k is ${String(k)}, not a whole number of 1 or more (the reference cells a query cell's row holds).`);
+    if (!Number.isSafeInteger(classes) || classes < 0) refuse('label-vote-classes', `classes is how many categories the labeling has, a whole number of 0 or more, not ${String(classes)}.`);
+    if (!VOTE_WEIGHINGS.includes(weigh)) refuse('label-vote-weigh', `weigh is ${String(weigh)}, not one of ${VOTE_WEIGHINGS.join(', ')}.`);
+    if (lengths.knnIndices % k !== 0) refuse('label-vote-lists-length', `the lists hold ${formatCountOf(lengths.knnIndices ?? 0, 'index', 'indices')}, which are not rows of ${k}.`);
     const n = lengths.knnIndices / k;
     const weighed = weigh === 'membership' ? 1 : 0;
     const weights = lengths.weights ?? 0;
     if (weights !== weighed * n * k) {
-      refuse(weighed
+      refuse('label-vote-weighed', weighed
         ? `a vote weighed by membership reads a weight an entry: the weights hold ${formatCountOf(weights, 'value')}, not the lists' ${formatCountOf(n * k, 'entry', 'entries')}.`
         : `a uniform vote reads no weight, and is handed ${formatCountOf(weights, 'value')}.`);
     }
@@ -174,8 +174,8 @@ export const LABEL_VOTE = defineProgram({
   *plan(S) {
     if (S.n === 0) return { summary: { cells: 0, voted: 0, unvoted: 0, tied: 0 } };
     const [unvoted, tied, outside, outsideCode] = yield ['vote'];
-    if (outside > 0) refuse(`${formatCountOf(outside, 'entry', 'entries')} of the lists name a cell past the labeling's ${formatCountOf(S.references, 'reference cell')}.`);
-    if (outsideCode > 0) refuse(`${formatCountOf(outsideCode, 'vote')} came from a reference cell whose code is past the labeling's ${formatCountOf(S.classes, 'category', 'categories')}.`);
+    if (outside > 0) refuse('label-vote-index-outside', `${formatCountOf(outside, 'entry', 'entries')} of the lists name a cell past the labeling's ${formatCountOf(S.references, 'reference cell')}.`);
+    if (outsideCode > 0) refuse('label-vote-code-outside', `${formatCountOf(outsideCode, 'vote')} came from a reference cell whose code is past the labeling's ${formatCountOf(S.classes, 'category', 'categories')}.`);
     return { summary: { cells: S.n, voted: S.n - unvoted, unvoted, tied } };
   },
 

@@ -15,6 +15,7 @@ import { isGeneratedDomId } from '../utils/dom-id.js';
 import { requireExactKeys, requirePlainRecord } from '../../utils/exact-record.js';
 import { requireSignalOrNull, throwIfAborted } from '../../utils/abort.js';
 import { HEX_COLOR, isHexColor } from '../../utils/hex-color.js';
+import { ContractError } from '../../utils/errors.js';
 
 const SERIALIZABLE_INPUT_TYPES = new Set([
   'checkbox',
@@ -55,13 +56,13 @@ export const DOMAIN_OWNED_IDS = new Set([
 
 function getUiRoots(sidebar) {
   if (!sidebar || typeof sidebar.querySelectorAll !== 'function') {
-    throw new TypeError('Session UI serialization requires the current sidebar root.');
+    throw new ContractError('controls-sidebar-root', 'Session UI serialization requires the current sidebar root.');
   }
   const roots = [sidebar];
   const floatingRoot = document.getElementById('floating-panels-root');
   if (floatingRoot !== null) {
     if (typeof floatingRoot.querySelectorAll !== 'function') {
-      throw new TypeError('The floating-panels root must support DOM queries.');
+      throw new ContractError('controls-panels-root', 'The floating-panels root must support DOM queries.');
     }
     roots.push(floatingRoot);
   }
@@ -87,7 +88,7 @@ function queryAll(sidebar, selector) {
  */
 function isStateSerializerSkipped(element) {
   if (typeof element.closest !== 'function') {
-    throw new TypeError('Every serialized UI element must support ancestor lookup.');
+    throw new ContractError('control-ancestor-lookup', 'Every serialized UI element must support ancestor lookup.');
   }
   return (
     element.closest('[data-state-serializer-skip]') !== null
@@ -96,27 +97,27 @@ function isStateSerializerSkipped(element) {
 }
 
 /**
- * A floating analysis window (`analysis/ui/analysis-window-manager.js`): an
- * accordion section the `analysis` domain holds, window and place, not the
- * layout.
+ * A floating window whose owner is not the layout: an analysis window, which
+ * the `analysis` domain holds (`analysis/ui/analysis-window-manager.js`), or
+ * the figure page's, which no state holds open (`ui/modules/figure-page/`).
  *
  * @param {Element} details
  */
-export function isAnalysisWindowSection(details) {
-  return details.classList?.contains('analysis-window-panel') === true
+export function isWindowSection(details) {
+  return details.classList?.contains('window-panel') === true
     || Object.hasOwn(details.dataset ?? {}, 'analysisWindowId');
 }
 
 function assertStableId(id, context) {
   if (!isStableId(id)) {
-    throw new TypeError(`${context} must have a stable nonempty DOM id.`);
+    throw new ContractError('control-id-missing', `${context} must have a stable nonempty DOM id.`);
   }
   return id;
 }
 
 function registerInventoryEntry(inventory, key, entry) {
   if (inventory.has(key)) {
-    throw new TypeError(`Session UI control id "${key}" is not unique.`);
+    throw new ContractError('control-id-twice', `Session UI control id "${key}" is not unique.`);
   }
   inventory.set(key, {
     ...entry,
@@ -138,7 +139,7 @@ function afterEmbeddingControlIds(inventory) {
  * a toolbelt, several buttons of which
  * exactly one is pressed at a time, marked with this attribute. Its value
  * is the id of its `aria-pressed="true"` button. The selection tool
- * (`#highlight-mode`: Annotation, KNN drag, Proximity drag, Lasso) is one: it
+ * (`#highlight-mode`: Same category, Neighbors, Within radius, Lasso, Box) is one: it
  * decides what the next drag on the canvas does, so a session reopened in
  * another tool would do something the person did not ask for. It is never a
  * history step and never moved by undo or a jump; a save and the autosave
@@ -153,15 +154,15 @@ const PRESSED_GROUP_SELECTOR = '[data-state-serializer-pressed-group]';
 
 /** The identified buttons of one pressed group, in document order. */
 function pressedGroupButtons(group, id) {
-  if (typeof group.querySelectorAll !== 'function') throw new TypeError(`Page chrome group "${id}" must support DOM queries.`);
+  if (typeof group.querySelectorAll !== 'function') throw new ContractError('chrome-group-queries', `Page chrome group "${id}" must support DOM queries.`);
   const buttons = [...group.querySelectorAll('button[id]')];
-  if (buttons.length === 0) throw new TypeError(`Page chrome group "${id}" has no identified buttons.`);
+  if (buttons.length === 0) throw new ContractError('chrome-group-empty', `Page chrome group "${id}" has no identified buttons.`);
   const seen = new Set();
   for (const button of buttons) {
     const buttonId = assertStableId(button.id, `Every button of page chrome group "${id}"`);
-    if (seen.has(buttonId)) throw new TypeError(`Page chrome group "${id}" button id "${buttonId}" is not unique.`);
+    if (seen.has(buttonId)) throw new ContractError('chrome-button-twice', `Page chrome group "${id}" button id "${buttonId}" is not unique.`);
     seen.add(buttonId);
-    if (typeof button.getAttribute !== 'function') throw new TypeError(`Page chrome group "${id}" button "${buttonId}" must expose its attributes.`);
+    if (typeof button.getAttribute !== 'function') throw new ContractError('chrome-button-attributes', `Page chrome group "${id}" button "${buttonId}" must expose its attributes.`);
   }
   return buttons;
 }
@@ -176,24 +177,24 @@ function pressedButtonId(buttons, id) {
   for (const button of buttons) {
     const pressed = button.getAttribute('aria-pressed');
     if (pressed !== null && pressed !== 'true' && pressed !== 'false') {
-      throw new TypeError(`Page chrome group "${id}" button "${button.id}" aria-pressed must be "true", "false", or absent.`);
+      throw new ContractError('chrome-button-pressed-value', `Page chrome group "${id}" button "${button.id}" aria-pressed must be "true", "false", or absent.`);
     }
     if (pressed !== 'true') continue;
-    if (pressedId !== null) throw new TypeError(`Page chrome group "${id}" has more than one pressed button.`);
+    if (pressedId !== null) throw new ContractError('chrome-group-several-pressed', `Page chrome group "${id}" has more than one pressed button.`);
     pressedId = button.id;
   }
-  if (pressedId === null) throw new TypeError(`Page chrome group "${id}" requires exactly one pressed button.`);
+  if (pressedId === null) throw new ContractError('chrome-group-none-pressed', `Page chrome group "${id}" requires exactly one pressed button.`);
   return pressedId;
 }
 
 /** The page's pressed groups not skipped, by id. */
 function pressedGroups(root) {
   const groups = new Map();
-  if (!root || typeof root.querySelectorAll !== 'function') throw new TypeError('Page chrome is read from the page (a root that supports DOM queries).');
+  if (!root || typeof root.querySelectorAll !== 'function') throw new ContractError('chrome-page-root', 'Page chrome is read from the page (a root that supports DOM queries).');
   for (const group of root.querySelectorAll(PRESSED_GROUP_SELECTOR)) {
     if (isStateSerializerSkipped(group)) continue;
     const id = assertStableId(group.id, 'Every page chrome group');
-    if (groups.has(id)) throw new TypeError(`Page chrome group id "${id}" is not unique.`);
+    if (groups.has(id)) throw new ContractError('chrome-group-twice', `Page chrome group id "${id}" is not unique.`);
     groups.set(id, group);
   }
   return groups;
@@ -254,7 +255,7 @@ export function planPageChrome(chrome, root = globalThis.document) {
         if (pressedButtonId(pressedGroupButtons(group, id), id) === target.id) continue;
         // The owner's own click listener tells the viewer which tool is live; writing aria-pressed would not.
         dispatchControlEvent(id, target, 'click');
-        if (pressedButtonId(pressedGroupButtons(group, id), id) !== target.id) throw new Error(`Page chrome group "${id}" rejected button "${target.id}".`);
+        if (pressedButtonId(pressedGroupButtons(group, id), id) !== target.id) throw Object.assign(new Error(`Page chrome group "${id}" rejected button "${target.id}".`), { code: 'chrome-button-rejected' });
       }
     },
   };
@@ -346,10 +347,10 @@ function buildCurrentInventory(sidebar, domains = null) {
   }
 
   // Every sidebar section's open state is the layout's: a section marked
-  // `data-state-serializer-skip` keeps its controls out, not itself. An
-  // analysis window is the `analysis` domain's.
+  // `data-state-serializer-skip` keeps its controls out, not itself. A
+  // window is its owner's.
   for (const details of queryAll(sidebar, 'details.accordion-section')) {
-    if (isAnalysisWindowSection(details)) continue;
+    if (isWindowSection(details)) continue;
     const marked = details.closest('[data-state-serializer-skip]');
     const markedAround = marked === details ? details.parentElement?.closest?.('[data-state-serializer-skip]') ?? null : marked;
     if (markedAround !== null || isGeneratedDomId(details.id)) continue;
@@ -370,32 +371,104 @@ function buildCurrentInventory(sidebar, domains = null) {
 }
 
 /**
- * Whether a slider's session value is a preference its owner keeps
- * (`data-session-preference`): one whose range follows data that may not be
- * read when a session is restored (the edge-count slider's, a graph's
- * visible edges). The session records the preference; restoring it hands it
- * to the owner (`session-preference`), which shows what the data allows of
- * it, so a range not known yet never refuses the session.
+ * Whether a control's session value is a preference its owner keeps
+ * (`data-session-preference`), not the value it shows. One kind is what the
+ * person chose, or, while nothing is chosen, the word the control's
+ * `data-session-preference-unchosen` names, when the owner shows a default of
+ * its own: the viewer background's `theme` (the theme's background), the 3D
+ * lighting's `dimension` (the lighting the view's dimension opens with), and
+ * `automatic` of the point size (by the open cells' count, or the shown
+ * tissue's spots) and of level of detail and frustum culling (by the frames
+ * measured on this machine; all `render-controls.js`). A change of what the default follows (the theme, the
+ * view's dimension, the cells, the machine) is then no change of the setting,
+ * and a state is shown by what the default means where it is opened: what the
+ * page chose is never recorded as a person's choice. A switch's preference is
+ * `on`, `off` or that word. The other is a count
+ * whose slider's range follows data that may not be read when a session is
+ * restored (the edge-count slider's, a graph's visible edges), so a range not
+ * known yet never refuses the session. The session records the preference;
+ * restoring it hands it to the owner (`session-preference`), which shows what
+ * it means now.
  */
 function holdsPreference(element) {
   return typeof element?.dataset?.sessionPreference === 'string';
 }
 
+/**
+ * A preference's word for "none chosen" and how it reads
+ * (`data-session-preference-unchosen`, `-unchosen-label`), or null for a
+ * control with none.
+ * @returns {{value: string, label: string}|null}
+ */
+function unchosenPreferenceOf(element) {
+  if (!holdsPreference(element)) return null;
+  const value = element.dataset.sessionPreferenceUnchosen;
+  const label = element.dataset.sessionPreferenceUnchosenLabel;
+  if (typeof value !== 'string' || value.length === 0 || typeof label !== 'string' || label.length === 0) return null;
+  return { value, label };
+}
+
+/**
+ * What a switch records: whether it is on, or, where it holds a preference
+ * (`on`, `off`) and none is chosen, the word for that.
+ * @param {HTMLInputElement} element
+ * @returns {boolean|string}
+ */
+function checkedOf(element) {
+  if (!holdsPreference(element)) return element.checked;
+  const preference = element.dataset.sessionPreference;
+  return preference === 'on' || preference === 'off' ? preference === 'on' : preference;
+}
+
+/** Whether a slider's or box's preference is a count (`holdsPreference`), not a value of its range or its word for none chosen. */
+function holdsCount(element) {
+  return holdsPreference(element) && unchosenPreferenceOf(element) === null;
+}
+
+/**
+ * What a preference's "none chosen" word reads as (its label), or null for
+ * any other value, and for a control that has none.
+ * @param {Element} element
+ * @param {string} value
+ * @returns {string|null}
+ */
+export function unchosenWordsOf(element, value) {
+  const unchosen = unchosenPreferenceOf(element);
+  return unchosen !== null && unchosen.value === value ? unchosen.label : null;
+}
+
+/**
+ * What a choice of a select reads as: its option's text (or, with
+ * `stepLabel`, the option's shorter `data-step-label`), the label of a
+ * preference select's "none chosen" word; null for a value it does not offer.
+ * @param {HTMLSelectElement} element
+ * @param {string} value
+ * @param {{stepLabel?: boolean}} [options]
+ * @returns {string|null}
+ */
+export function choiceWordsOf(element, value, { stepLabel = false } = {}) {
+  const unchosen = unchosenWordsOf(element, value);
+  if (unchosen !== null) return unchosen;
+  const option = Array.from(element?.options ?? []).find(candidate => candidate.value === value);
+  if (option === undefined) return null;
+  return (stepLabel ? option.dataset?.stepLabel : '') || textOf(option) || option.value;
+}
+
 function assertFiniteNumericControlValue(element, value, id) {
   if (value.length === 0 || !Number.isFinite(Number(value))) {
-    throw new TypeError(`Session UI control "${id}" value must be a finite numeric string.`);
+    throw new ContractError('control-value-not-number', `Session UI control "${id}" value must be a finite numeric string.`);
   }
   const numericValue = Number(value);
   if (typeof element.min === 'string' && element.min.length > 0) {
     const minimum = Number(element.min);
     if (!Number.isFinite(minimum) || numericValue < minimum) {
-      throw new RangeError(`Session UI control "${id}" value is below its current minimum.`);
+      throw Object.assign(new RangeError(`Session UI control "${id}" value is below its current minimum.`), { code: 'control-value-below-minimum' });
     }
   }
   if (typeof element.max === 'string' && element.max.length > 0) {
     const maximum = Number(element.max);
     if (!Number.isFinite(maximum) || numericValue > maximum) {
-      throw new RangeError(`Session UI control "${id}" value is above its current maximum.`);
+      throw Object.assign(new RangeError(`Session UI control "${id}" value is above its current maximum.`), { code: 'control-value-above-maximum' });
     }
   }
 }
@@ -411,15 +484,16 @@ function validateControlRecord(id, record, inventoryEntry, valueAgainstCurrent =
   const { element, type } = inventoryEntry;
 
   if (record.type !== type) {
-    throw new TypeError(
+    throw new ContractError('control-type-differs',
       `Session UI control "${id}" must declare current type "${type}".`,
     );
   }
 
   if (type === 'checkbox') {
     requireExactKeys(record, ['type', 'checked'], `Session UI control "${id}"`);
-    if (typeof record.checked !== 'boolean') {
-      throw new TypeError(`Session UI control "${id}" checked must be boolean.`);
+    const unchosen = unchosenPreferenceOf(element);
+    if (typeof record.checked !== 'boolean' && record.checked !== unchosen?.value) {
+      throw new ContractError('control-checked-type', `Session UI control "${id}" checked must be boolean${unchosen === null ? '' : ` or "${unchosen.value}"`}.`);
     }
     return;
   }
@@ -427,23 +501,34 @@ function validateControlRecord(id, record, inventoryEntry, valueAgainstCurrent =
   if (type === 'details') {
     requireExactKeys(record, ['type', 'open'], `Session UI control "${id}"`);
     if (typeof record.open !== 'boolean') {
-      throw new TypeError(`Session UI control "${id}" open must be boolean.`);
+      throw new ContractError('control-open-type', `Session UI control "${id}" open must be boolean.`);
     }
     return;
   }
 
   requireExactKeys(record, ['type', 'value'], `Session UI control "${id}"`);
   if (typeof record.value !== 'string') {
-    throw new TypeError(`Session UI control "${id}" value must be a string.`);
+    throw new ContractError('control-value-type', `Session UI control "${id}" value must be a string.`);
   }
 
-  if ((type === 'range' || type === 'number') && holdsPreference(element)) {
+  // Nothing chosen: its word, whatever the control shows now.
+  if (unchosenWordsOf(element, record.value) !== null) return;
+  if ((type === 'range' || type === 'number') && holdsCount(element)) {
     // A preference, whatever the data's range is now (`holdsPreference`), so
     // its record is checked here in full, before any current value: a count
     // a person can choose, at least one (the slider's smallest stop is one
     // edge or more wherever there is an edge to show).
     if (!/^[1-9][0-9]*$/.test(record.value) || !Number.isSafeInteger(Number(record.value))) {
-      throw new TypeError(`Session UI control "${id}" preference must be a positive whole number.`);
+      throw new ContractError('control-preference-number', `Session UI control "${id}" preference must be a positive whole number.`);
+    }
+    return;
+  }
+  if (type === 'select' && holdsPreference(element)) {
+    // One of its options, chosen.
+    if (choiceWordsOf(element, record.value) === null) {
+      throw Object.assign(new RangeError(
+        `Session UI select preference "${record.value}" is none of the choices of current control "${id}".`,
+      ), { code: 'control-preference-choice' });
     }
     return;
   }
@@ -456,14 +541,14 @@ function validateControlRecord(id, record, inventoryEntry, valueAgainstCurrent =
     );
     const exactUnavailableState = options.length === 0 && record.value === '';
     if (!optionExists && !exactUnavailableState) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `Session UI select option "${record.value}" is not available in current control "${id}".`,
-      );
+      ), { code: 'control-option-missing' });
     }
   } else if (type === 'range' || type === 'number') {
     assertFiniteNumericControlValue(element, record.value, id);
   } else if (type === 'color' && !HEX_COLOR.test(record.value)) {
-    throw new TypeError(
+    throw new ContractError('control-color',
       `Session UI control "${id}" color must be an exact lowercase six-digit hex value.`,
     );
   }
@@ -476,18 +561,18 @@ function validateCompleteControls(controls, inventory, laterValueIds = new Set()
 
   for (const key of candidateKeys) {
     if (!inventory.has(key)) {
-      throw new TypeError(
+      throw new ContractError('control-unknown',
         `Session UI control "${key}" does not exist in the current interface.`,
       );
     }
   }
   for (const key of currentKeys) {
     if (!Object.hasOwn(controls, key)) {
-      throw new TypeError(`Session UI state is missing current control "${key}".`);
+      throw new ContractError('control-missing', `Session UI state is missing current control "${key}".`);
     }
   }
   if (candidateKeys.length !== currentKeys.length) {
-    throw new TypeError('Session UI state must match the complete current control inventory.');
+    throw new ContractError('controls-incomplete', 'Session UI state must match the complete current control inventory.');
   }
 
   for (const key of currentKeys) {
@@ -532,11 +617,11 @@ function dispatchControlEventNow(id, element, type) {
     if (listenerFailure === null) {
       listenerFailure = event.error instanceof Error
         ? event.error
-        : new Error(
+        : Object.assign(new Error(
           typeof event.message === 'string' && event.message.length > 0
             ? event.message
             : `Session UI control "${id}" listener failed.`,
-        );
+        ), { code: 'control-listener-failed' });
     }
     if (event.cancelable) event.preventDefault();
   };
@@ -550,9 +635,9 @@ function dispatchControlEventNow(id, element, type) {
   } catch (error) {
     dispatchFailure = error instanceof Error
       ? error
-      : new Error(
+      : Object.assign(new Error(
         `Session UI control "${id}" dispatch failed with a non-Error value.`,
-      );
+      ), { code: 'control-dispatch-failed' });
   } finally {
     ownerWindow.removeEventListener('error', captureListenerFailure, true);
   }
@@ -561,16 +646,30 @@ function dispatchControlEventNow(id, element, type) {
 }
 
 
+/** The owner takes the preference and shows what it means here. */
+function restorePreference(id, element, preference) {
+  if (element.dataset.sessionPreference === preference) return;
+  element.dataset.sessionPreference = preference;
+  dispatchControlEvent(id, element, 'session-preference');
+  if (element.dataset.sessionPreference !== preference) {
+    throw Object.assign(new Error(`Session UI control "${id}" rejected restored preference "${preference}".`), { code: 'control-preference-rejected' });
+  }
+}
+
 function restoreValidatedControl(id, entry, data) {
   const { element, type } = entry;
   if (type === 'checkbox') {
+    if (holdsPreference(element)) {
+      restorePreference(id, element, typeof data.checked === 'string' ? data.checked : data.checked ? 'on' : 'off');
+      return;
+    }
     if (element.checked !== data.checked) {
       element.checked = data.checked;
       dispatchControlEvent(id, element, 'change');
       if (element.checked !== data.checked) {
-        throw new Error(
+        throw Object.assign(new Error(
           `Session UI control "${id}" rejected its restored checked state.`,
-        );
+        ), { code: 'control-checked-rejected' });
       }
     }
     return;
@@ -580,13 +679,7 @@ function restoreValidatedControl(id, entry, data) {
     return;
   }
   if (holdsPreference(element)) {
-    // The owner takes the preference and shows what the data allows of it.
-    if (element.dataset.sessionPreference === data.value) return;
-    element.dataset.sessionPreference = data.value;
-    dispatchControlEvent(id, element, 'session-preference');
-    if (element.dataset.sessionPreference !== data.value) {
-      throw new Error(`Session UI control "${id}" rejected restored preference "${data.value}".`);
-    }
+    restorePreference(id, element, data.value);
     return;
   }
   if (element.value === data.value) return;
@@ -603,9 +696,9 @@ function restoreValidatedControl(id, entry, data) {
     dispatchControlEvent(id, element, 'change');
   }
   if (element.value !== data.value) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Session UI control "${id}" rejected restored value "${data.value}".`,
-    );
+    ), { code: 'control-value-rejected' });
   }
 }
 
@@ -631,13 +724,13 @@ function assertRestoreOptions(options) {
   ]) {
     if (!Object.hasOwn(options, key)) continue;
     if (!Array.isArray(options[key])) {
-      throw new TypeError(`Session UI ${key} must be an array.`);
+      throw new ContractError('controls-list', `Session UI ${key} must be an array.`);
     }
     const ids = new Set();
     for (const id of options[key]) {
       assertStableId(id, `Every ${label} session UI control id`);
       if (ids.has(id)) {
-        throw new TypeError(
+        throw new ContractError('controls-listed-twice',
           `Session UI ${key} contains duplicate id "${id}".`,
         );
       }
@@ -675,7 +768,7 @@ const AFTER_EMBEDDING_RESTORE_ORDER = Object.freeze([
 export function createUiControlSerializer({ sidebar, domains = null }) {
   if (domains !== null && (!Array.isArray(domains) || domains.length === 0
     || domains.some(domain => !CONTROL_DOMAIN_IDS.includes(domain)))) {
-    throw new TypeError(`A UI control inventory is selected by state domains (${CONTROL_DOMAIN_IDS.join(', ')}).`);
+    throw new ContractError('control-domains', `A UI control inventory is selected by state domains (${CONTROL_DOMAIN_IDS.join(', ')}).`);
   }
   getUiRoots(sidebar);
 
@@ -684,7 +777,7 @@ export function createUiControlSerializer({ sidebar, domains = null }) {
     const inventory = buildCurrentInventory(sidebar, domains);
     for (const [id, { element, type }] of inventory) {
       if (type === 'checkbox') {
-        controls[id] = { type, checked: element.checked };
+        controls[id] = { type, checked: checkedOf(element) };
       } else if (type === 'details') {
         controls[id] = { type, open: element.open };
       } else {
@@ -716,7 +809,7 @@ export function createUiControlSerializer({ sidebar, domains = null }) {
     ]);
     for (const id of deferredIds) {
       if (withheldIds.has(id)) {
-        throw new TypeError(
+        throw new ContractError('control-deferred-and-withheld',
           `Session UI control "${id}" cannot be both deferred and withheld.`,
         );
       }
@@ -727,9 +820,9 @@ export function createUiControlSerializer({ sidebar, domains = null }) {
     validateCompleteControls(controls, inventory, laterValueIds);
     for (const id of [...deferredIds, ...withheldIds]) {
       if (!inventory.has(id)) {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           `Deferred session UI control "${id}" does not exist in the current interface.`,
-        );
+        ), { code: 'control-deferred-unknown' });
       }
     }
     const stagedControls = new Map();
@@ -862,7 +955,7 @@ export function createUiControlSerializer({ sidebar, domains = null }) {
    */
   function setSetting(key, value) {
     const entry = buildCurrentInventory(sidebar, domains).get(key);
-    if (entry === undefined) throw new RangeError(`There is no setting "${key}"`);
+    if (entry === undefined) throw Object.assign(new RangeError(`There is no setting "${key}"`), { code: 'setting-unknown' });
     const record = settingRecordOf(entry, value);
     validateControlRecord(key, record, entry);
     const before = describeSetting(key, entry).value;
@@ -872,7 +965,7 @@ export function createUiControlSerializer({ sidebar, domains = null }) {
       // Its owner put the old value back: what it needs is not there (a
       // graph not read, a field not shown), so it cannot be changed now.
       if (describeSetting(key, entry).value !== before) throw error;
-      throw new RangeError(`"${labelOf(entry.element)}" cannot be changed now: it keeps its value until what it needs is there`);
+      throw Object.assign(new RangeError(`"${labelOf(entry.element)}" cannot be changed now: it keeps its value until what it needs is there`), { code: 'setting-unavailable' });
     }
     return describeSetting(key, entry);
   }
@@ -926,15 +1019,15 @@ function sectionOf(element) {
 }
 
 /**
- * What a slider shows beside it (`aria-valuetext`, or the `.slider-value`
- * of its row): a log-scaled slider's position is not the value it means.
+ * What a slider shows beside it: a log-scaled slider's position is not the
+ * value it means. The `.slider-value` of its row, else what the slider says
+ * (`aria-valuetext`), which follows a row's readout only after the change that
+ * wrote it (`ui/components/slider-value-text.js`).
  */
 function shownOf(element) {
-  const valueText = element.getAttribute?.('aria-valuetext');
-  if (typeof valueText === 'string' && valueText.length > 0) return valueText;
-  const shown = element.closest?.('.slider-row')?.querySelector?.('.slider-value') ?? null;
-  const text = textOf(shown);
-  return text.length > 0 ? text : null;
+  const shown = textOf(element.closest?.('.slider-row')?.querySelector?.('.slider-value') ?? null);
+  if (shown.length > 0) return shown;
+  return element.getAttribute?.('aria-valuetext') || null;
 }
 
 function decimalsOf(step) {
@@ -946,20 +1039,34 @@ function decimalsOf(step) {
 }
 
 /**
+ * A sidebar section's name in a history step's label: its `data-step-label`
+ * where its title is too wide for one line of the history's narrowest row
+ * ("Coloring" for "Coloring & filtering"), else its title.
+ * @param {HTMLElement} details
+ * @returns {string}
+ */
+export function sectionStepName(details) {
+  return details.dataset.stepLabel || details.querySelector(':scope > summary')?.textContent?.replace(/\s+/g, ' ').trim() || details.id;
+}
+
+/**
  * A setting as its history step names it ("Shader: Density ink"): the
  * control's `data-step-label` where its label is too wide for one line of
  * the history's narrowest row, else its label; the value as the control
  * shows it, a choice by its option's `data-step-label`, else the option's
- * text (null for a switch and a color, which the step says itself).
+ * text (null for a switch chosen on or off and a color, which the step says itself).
  * @returns {{label: string, shown: string|null}}
  */
 function stepWordsOf({ element, type }) {
   const label = element.dataset?.stepLabel || labelOf(element);
   if (type === 'select') {
-    const chosen = Array.from(element.options).find(option => option.value === element.value);
-    return { label, shown: chosen === undefined ? null : (chosen.dataset?.stepLabel || textOf(chosen) || chosen.value) };
+    const value = holdsPreference(element) ? element.dataset.sessionPreference : element.value;
+    return { label, shown: choiceWordsOf(element, value, { stepLabel: true }) };
   }
-  return { label, shown: (type === 'range' || type === 'number') && !holdsPreference(element) ? shownOf(element) : null };
+  if (type === 'checkbox') return { label, shown: unchosenWordsOf(element, checkedOf(element)) };
+  if (type !== 'range' && type !== 'number') return { label, shown: null };
+  const shown = unchosenWordsOf(element, element.dataset?.sessionPreference) ?? (holdsCount(element) ? null : shownOf(element));
+  return { label, shown };
 }
 
 /**
@@ -971,21 +1078,34 @@ function describeSetting(key, { element, type }) {
   const out = { id: key, label: labelOf(element), section: sectionOf(element) };
   const disabled = element.disabled === true;
   if (type === 'checkbox') {
-    Object.assign(out, { kind: 'switch', value: element.checked === true });
+    Object.assign(out, { kind: 'switch', value: checkedOf(element) });
+    // Its word for none chosen is its one value beside on and off; `shown` is then what its owner chose.
+    const unchosen = unchosenPreferenceOf(element);
+    if (unchosen !== null) Object.assign(out, { options: [unchosen], shown: element.checked ? 'on' : 'off' });
   } else if (type === 'select') {
     const options = Array.from(element.options);
     const chosen = options.find(option => option.value === element.value);
+    // A preference select's value is the preference, its word for none
+    // chosen first among its choices; `shown` is the option it shows.
+    const unchosen = unchosenPreferenceOf(element);
     Object.assign(out, {
       kind: 'choice',
-      value: element.value,
-      options: options.map(option => ({ value: option.value, label: textOf(option) || option.value })),
+      value: holdsPreference(element) ? element.dataset.sessionPreference : element.value,
+      options: [
+        ...(unchosen === null ? [] : [unchosen]),
+        ...options.map(option => ({ value: option.value, label: textOf(option) || option.value })),
+      ],
     });
     if (chosen !== undefined) out.shown = textOf(chosen) || chosen.value;
   } else if (type === 'range' || type === 'number') {
-    const preference = holdsPreference(element);
-    const raw = preference ? element.dataset.sessionPreference : element.value;
-    Object.assign(out, { kind: preference ? 'count' : 'number', value: Number(raw) });
-    if (!preference) {
+    const count = holdsCount(element);
+    const raw = holdsPreference(element) ? element.dataset.sessionPreference : element.value;
+    // A preference's word for none chosen is its value, and the one choice
+    // beside its range; `shown` is then what its owner shows for it.
+    const unchosen = unchosenPreferenceOf(element);
+    Object.assign(out, { kind: count ? 'count' : 'number', value: raw === unchosen?.value ? raw : Number(raw) });
+    if (unchosen !== null) out.options = [unchosen];
+    if (!count) {
       for (const bound of ['min', 'max']) {
         if (typeof element[bound] === 'string' && element[bound].length > 0) out[bound] = Number(element[bound]);
       }
@@ -993,6 +1113,8 @@ function describeSetting(key, { element, type }) {
       if (typeof step === 'string' && step.length > 0 && step !== 'any') out.step = Number(step);
       const shown = shownOf(element);
       if (shown !== null) out.shown = shown;
+      // A word for none chosen hides where the slider stands, and with it which number is more and which is less.
+      if (raw === unchosen?.value) out.at = Number(element.value);
     } else {
       out.min = 1;
     }
@@ -1017,44 +1139,54 @@ function settingRecordOf({ element, type }, value) {
     // under way, another setting. Only the markup's own `disabled` (a control
     // no owner has started yet) has none.
     const reason = unavailableReasonOf(element) ?? 'it is not ready yet';
-    throw new RangeError(`"${label}" cannot be changed now: ${reason}`);
+    throw Object.assign(new RangeError(`"${label}" cannot be changed now: ${reason}`), { code: 'setting-unavailable' });
   }
   if (type === 'checkbox') {
-    if (typeof value !== 'boolean') throw new TypeError(`"${label}" is a switch: give true or false`);
+    const unchosen = unchosenPreferenceOf(element);
+    if (typeof value !== 'boolean' && value !== unchosen?.value) {
+      throw new ContractError('setting-not-switch-value', `"${label}" is a switch: give true or false${unchosen === null ? '' : ` or "${unchosen.value}"`}`);
+    }
     return { type, checked: value };
   }
   if (type === 'select') {
     const options = Array.from(element.options);
+    const unchosen = unchosenPreferenceOf(element);
+    if (unchosen !== null && value === unchosen.value) return { type, value };
     if (typeof value !== 'string' || !options.some(option => option.value === value)) {
-      throw new RangeError(`"${label}" has no choice ${JSON.stringify(value)}; its choices are ${
-        options.map(option => option.value).join(', ') || 'none now'}`);
+      const choices = [...(unchosen === null ? [] : [unchosen.value]), ...options.map(option => option.value)];
+      throw Object.assign(new RangeError(`"${label}" has no choice ${JSON.stringify(value)}; its choices are ${
+        choices.join(', ') || 'none now'}`), { code: 'setting-choice-unknown' });
     }
     // A choice its owner turned off says why (`setControlAvailability` on the
     // option: smoke while views are kept), as a control turned off does.
     const chosen = options.find(option => option.value === value);
     if (chosen.disabled === true && element.value !== value) {
       const reason = unavailableReasonOf(chosen) ?? 'it is not ready yet';
-      throw new RangeError(`"${label}" cannot be ${textOf(chosen) || value} now: ${reason}`);
+      throw Object.assign(new RangeError(`"${label}" cannot be ${textOf(chosen) || value} now: ${reason}`), { code: 'setting-choice-unavailable' });
     }
     return { type, value };
   }
   if (type === 'range' || type === 'number') {
-    if (typeof value !== 'number' || !Number.isFinite(value)) throw new TypeError(`"${label}" takes a number`);
-    if (holdsPreference(element)) {
-      if (!Number.isSafeInteger(value) || value < 1) throw new RangeError(`"${label}" takes a whole number of at least 1`);
+    const unchosen = unchosenPreferenceOf(element);
+    if (unchosen !== null && value === unchosen.value) return { type, value };
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      throw new ContractError('setting-not-number', `"${label}" takes a number${unchosen === null ? '' : ` or "${unchosen.value}"`}`);
+    }
+    if (holdsCount(element)) {
+      if (!Number.isSafeInteger(value) || value < 1) throw Object.assign(new RangeError(`"${label}" takes a whole number of at least 1`), { code: 'setting-whole-number' });
       return { type, value: String(value) };
     }
     const min = element.min === '' ? null : Number(element.min);
     const max = element.max === '' ? null : Number(element.max);
     if ((min !== null && value < min) || (max !== null && value > max)) {
-      throw new RangeError(`"${label}" goes from ${min ?? '−∞'} to ${max ?? '∞'}; ${value} is outside`);
+      throw Object.assign(new RangeError(`"${label}" goes from ${min ?? '−∞'} to ${max ?? '∞'}; ${value} is outside`), { code: 'setting-outside-range' });
     }
     const step = element.step === '' || element.step === 'any' ? null : Number(element.step);
     if (step !== null && Number.isFinite(step) && step > 0) {
       const base = min ?? 0;
       const steps = (value - base) / step;
       if (Math.abs(steps - Math.round(steps)) > 1e-6) {
-        throw new RangeError(`"${label}" moves in steps of ${step} from ${base}; ${value} is between two steps`);
+        throw Object.assign(new RangeError(`"${label}" moves in steps of ${step} from ${base}; ${value} is between two steps`), { code: 'setting-between-steps' });
       }
       const decimals = decimalsOf(step);
       return { type, value: String(Number((base + Math.round(steps) * step).toFixed(decimals))) };
@@ -1063,10 +1195,10 @@ function settingRecordOf({ element, type }, value) {
   }
   if (type === 'color') {
     if (!isHexColor(value)) {
-      throw new TypeError(`"${label}" takes a color as #rrggbb`);
+      throw new ContractError('setting-color', `"${label}" takes a color as #rrggbb`);
     }
     return { type, value: value.toLowerCase() };
   }
-  if (typeof value !== 'string') throw new TypeError(`"${label}" takes text`);
+  if (typeof value !== 'string') throw new ContractError('setting-text', `"${label}" takes text`);
   return { type, value };
 }

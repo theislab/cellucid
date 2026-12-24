@@ -20,16 +20,17 @@ import { INPUT_FORMATS, isInputFormatId } from './input-formats.js';
 import { VIEWER_HOST_RUNTIMES } from './viewer-protocol.js';
 import {
   DataSourceError,
-  DataSourceErrorCode,
+  datasetGoneFailure,
   explainedFailure,
   fetchAnswer,
-  readBoundedJson
+  ownRefusalOf,
+  readBoundedJson,
+  DataSourceErrorKind,
 } from './data-source.js';
 import {
   loadMetadataBatchAtomically,
 } from './metadata-load-contract.js';
 import {
-  describeServedAnnData,
   openServedAnnData,
   requireServedAnnData,
   servedReaderSource,
@@ -37,6 +38,8 @@ import {
 } from './served-anndata.js';
 import { requireKeys } from '../utils/exact-record.js';
 import { abortReason, isCancellation, cancel, cancelled, throwIfAborted, requireSignal } from '../utils/abort.js';
+import { ContractError } from '../utils/errors.js';
+import { ServedCatalog } from './served-catalog.js';
 
 /**
  * @typedef {import('./data-source.js').DatasetMetadata} DatasetMetadata
@@ -50,21 +53,21 @@ function requireExactText(value, label, { allowWhitespace = false } = {}) {
     /[\u0000-\u001f\u007f]/.test(value) ||
     (!allowWhitespace && /\s/.test(value))
   ) {
-    throw new TypeError(`${label} must be exact non-empty text`);
+    throw new ContractError('server-text', `${label} must be exact non-empty text`);
   }
   return value;
 }
 
 function requireCountOrNull(value, label) {
   if (value !== null && (!Number.isSafeInteger(value) || value < 0)) {
-    throw new TypeError(`${label} must be a non-negative safe integer or null`);
+    throw new ContractError('server-count', `${label} must be a non-negative safe integer or null`);
   }
   return value;
 }
 
 function requirePort(value, label) {
   if (!Number.isInteger(value) || value < 1 || value > 65535) {
-    throw new TypeError(`${label} must be an integer from 1 through 65535`);
+    throw new ContractError('server-port', `${label} must be an integer from 1 through 65535`);
   }
   return value;
 }
@@ -77,7 +80,7 @@ function requireCanonicalPathSegments(pathname, label) {
     try {
       decoded = decodeURIComponent(segment);
     } catch {
-      throw new TypeError(`${label} contains invalid percent encoding`);
+      throw new ContractError('server-url-percent-encoding', `${label} contains invalid percent encoding`);
     }
     if (
       segment.length === 0 ||
@@ -89,7 +92,7 @@ function requireCanonicalPathSegments(pathname, label) {
       /[\u0000-\u001f\u007f]/.test(decoded) ||
       encodeURIComponent(decoded) !== segment
     ) {
-      throw new TypeError(`${label} contains a noncanonical path segment`);
+      throw new ContractError('server-url-path-segment', `${label} contains a noncanonical path segment`);
     }
   }
 }
@@ -113,7 +116,7 @@ export function validateRemoteServerUrl(value) {
     /[\u0000-\u0020\u007f]/.test(value) ||
     value.endsWith('/')
   ) {
-    throw new TypeError(
+    throw new ContractError('server-url-spaces-or-slash',
       'Remote server URL must be one exact HTTP(S) base URL without whitespace or a trailing slash'
     );
   }
@@ -122,7 +125,7 @@ export function validateRemoteServerUrl(value) {
   try {
     parsed = new URL(value);
   } catch {
-    throw new TypeError('Remote server URL must be an absolute HTTP(S) URL');
+    throw new ContractError('server-url-absolute', 'Remote server URL must be an absolute HTTP(S) URL');
   }
   if (
     (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
@@ -131,14 +134,14 @@ export function validateRemoteServerUrl(value) {
     parsed.search ||
     parsed.hash
   ) {
-    throw new TypeError(
+    throw new ContractError('server-url-scheme-or-extras',
       'Remote server URL must use HTTP(S) without credentials, query, or fragment'
     );
   }
 
   const canonical = `${parsed.origin}${parsed.pathname === '/' ? '' : parsed.pathname}`;
   if (canonical !== value) {
-    throw new TypeError('Remote server URL must use one canonical spelling');
+    throw new ContractError('server-url-canonical', 'Remote server URL must use one canonical spelling');
   }
   requireCanonicalPathSegments(parsed.pathname, 'Remote server URL');
 
@@ -147,7 +150,7 @@ export function validateRemoteServerUrl(value) {
     globalThis.window.location.protocol === 'https:' &&
     parsed.protocol !== 'https:'
   ) {
-    throw new TypeError(
+    throw new ContractError('server-url-https-needed',
       'An HTTPS Cellucid page requires an explicit HTTPS remote server URL'
     );
   }
@@ -162,13 +165,13 @@ function requireRemoteHealthPayload(payload) {
     'Remote health response'
   );
   if (payload.status !== 'ok') {
-    throw new TypeError('Remote health response status must be exactly ok');
+    throw new ContractError('server-health-status', 'Remote health response status must be exactly ok');
   }
   if (payload.type !== 'anndata') {
-    throw new TypeError('Remote health response type must be exactly anndata');
+    throw new ContractError('server-health-type', 'Remote health response type must be exactly anndata');
   }
   if (!isInputFormatId(payload.format)) {
-    throw new TypeError('Remote health format must be an input format id this viewer reads (' +
+    throw new ContractError('server-health-format', 'Remote health format must be an input format id this viewer reads (' +
       `${INPUT_FORMATS.map(format => format.id).join(', ')})`);
   }
   // Null when the server cannot know without reading the data (an R
@@ -187,16 +190,16 @@ function requireRemoteServerInfo(payload, health) {
     'Remote server info'
   );
   if (!Object.hasOwn(VIEWER_HOST_RUNTIMES, payload.runtime)) {
-    throw new TypeError(
+    throw new ContractError('server-info-runtime',
       `Remote server info runtime must be one of ${Object.keys(VIEWER_HOST_RUNTIMES).join(', ')}`
     );
   }
   if (payload.type !== 'anndata') {
-    throw new TypeError('Remote server info type must be exactly anndata');
+    throw new ContractError('server-info-type', 'Remote server info type must be exactly anndata');
   }
   requireExactText(payload.version, 'Remote server version');
   if (payload.version !== health.version) {
-    throw new TypeError(
+    throw new ContractError('server-versions-differ',
       'Remote health and server info versions must match exactly'
     );
   }
@@ -205,7 +208,7 @@ function requireRemoteServerInfo(payload, health) {
     payload.n_cells !== health.n_cells ||
     payload.n_genes !== health.n_genes
   ) {
-    throw new TypeError(
+    throw new ContractError('server-datasets-differ',
       'Remote health and server info must describe the same dataset'
     );
   }
@@ -220,7 +223,7 @@ function requireRemoteServerInfo(payload, health) {
 function requireDatasetCatalogPayload(payload) {
   requireKeys(payload, ['datasets'], [], 'Remote dataset listing');
   if (!Array.isArray(payload.datasets) || payload.datasets.length !== 1) {
-    throw new TypeError(
+    throw new ContractError('server-one-dataset',
       'Remote dataset listing must declare exactly one dataset'
     );
   }
@@ -279,9 +282,10 @@ async function requestHealth(url, signal) {
     return await requestJson(`${url}/_cellucid/health`, signal, 'Remote health');
   } catch (error) {
     const status = error?.details?.status;
-    const notAServer = error instanceof DataSourceError && (
+    // (What refuses in a Cellucid server's own words is one.)
+    const notAServer = error instanceof DataSourceError && error.code !== 'server-refusal' && (
       (Number.isInteger(status) && status >= 400 && status < 500 && status !== 401 && status !== 403) ||
-      (error.code === DataSourceErrorCode.INVALID_FORMAT && Object.hasOwn(error.details ?? {}, 'contentType'))
+      (error.kind === DataSourceErrorKind.INVALID_FORMAT && Object.hasOwn(error.details ?? {}, 'contentType'))
     );
     if (!notAServer) throw error;
     throw explainedFailure(
@@ -289,7 +293,7 @@ async function requestHealth(url, signal) {
       'To open a server, start it with cellucid serve (Python) or cellucid_serve() (R) and type the address it prints. ' +
       'To open a folder of datasets on a web host, type the address of its datasets.json (the folder must hold one), ' +
       'or of one dataset file.',
-      DataSourceErrorCode.NOT_FOUND,
+      'server-not-cellucid',
       'remote',
       { url, cause: error }
     );
@@ -313,16 +317,18 @@ async function requestJson(url, signal, label) {
     const said = error instanceof Error ? error.message : String(error);
     throw new DataSourceError(
       error?.details?.phase === 'body' ? `${label} response body transfer failed: ${said}` : `${label} request failed: ${said}`,
-      DataSourceErrorCode.NETWORK_ERROR,
+      'server-request-failed',
       'remote',
       // The transport's own failure, so a caller can say who is at fault.
       { url, cause: error }
     );
   }
   if (response.status !== 200) {
+    const own = await ownRefusalOf(response, url);
+    if (own !== null) throw own;
     throw new DataSourceError(
       `${label} request failed with HTTP ${response.status}`,
-      DataSourceErrorCode.NETWORK_ERROR,
+      'server-http-error',
       'remote',
       { url, status: response.status }
     );
@@ -330,7 +336,7 @@ async function requestJson(url, signal, label) {
   if (response.headers.get('Content-Type') !== 'application/json') {
     throw new DataSourceError(
       `${label} response Content-Type must be exactly application/json`,
-      DataSourceErrorCode.INVALID_FORMAT,
+      'server-content-type',
       'remote',
       { url, contentType: response.headers.get('Content-Type') }
     );
@@ -356,7 +362,7 @@ async function requestJson(url, signal, label) {
     if (error instanceof SyntaxError && !signal.aborted) {
       throw new DataSourceError(
         `${label} response must contain valid JSON`,
-        DataSourceErrorCode.INVALID_FORMAT,
+        'server-answer-json',
         'remote',
         { url, cause: error.message }
       );
@@ -379,9 +385,10 @@ function serverFailure(error, signal, url) {
   if (isCancellation(error) || error instanceof DataSourceError) return error;
   return new DataSourceError(
     `Remote server contract validation failed: ${error instanceof Error ? error.message : String(error)}`,
-    DataSourceErrorCode.VALIDATION_ERROR,
+    'server-answer-contract',
     'remote',
-    { url }
+    // The rule it breaks is `cause.code`.
+    { url, cause: error }
   );
 }
 
@@ -411,7 +418,7 @@ async function requestDatasetCatalog(serverUrl, signal) {
  *   must serve (My datasets' id of it); null takes the one it serves
  * @returns {Promise<import('./anndata-reader-client.js').ReaderSource>}
  */
-export async function readerSourceOfServer(serverUrl, { signal, datasetId = null }) {
+export async function readerSourceOfServer(serverUrl, { signal, datasetId = null, key = null }) {
   validateRemoteServerUrl(serverUrl);
   requireSignal(signal, 'A served dataset\'s signal (its opening\'s)');
   try {
@@ -421,12 +428,12 @@ export async function readerSourceOfServer(serverUrl, { signal, datasetId = null
       throw explainedFailure(
         `The Cellucid server at ${serverUrl} serves ${JSON.stringify(dataset.name)} now, not the dataset ` +
         `${JSON.stringify(datasetId)}: serve that dataset again, or name the one it serves.`,
-        DataSourceErrorCode.NOT_FOUND,
+        'server-dataset-changed',
         'remote',
         { url: serverUrl, datasetId }
       );
     }
-    return servedReaderSource({ serverUrl, dataset, sourceType: 'remote' });
+    return servedReaderSource({ serverUrl, dataset, sourceType: 'remote', key });
   } catch (error) {
     throw serverFailure(error, signal, serverUrl);
   }
@@ -435,42 +442,14 @@ export async function readerSourceOfServer(serverUrl, { signal, datasetId = null
 /**
  * Data source for one explicit remote Cellucid server.
  */
-export class RemoteDataSource {
+export class RemoteDataSource extends ServedCatalog {
   constructor() {
+    super('remote');
     /** @type {string|null} */
     this._serverUrl = null;
     /** @type {Object|null} */
     this._serverInfo = null;
-    /** @type {Object|null} The adopted health response */
-    this._health = null;
     this._connected = false;
-    /**
-     * The open AnnData store of a server that serves one (`anndata` in its
-     * catalog entry), read in place by the browser's reader.
-     * @type {{key: string, datasetId: string, source: Object, metadata: Object, release: () => void}|null}
-     */
-    this._annData = null;
-    /** @type {string|null} Dataset whose base URL was handed out last */
-    this.datasetId = null;
-    /** @type {Map<string, Object>} Catalog entries by dataset id */
-    this._datasetEntries = new Map();
-    /**
-     * The metadata of each dataset opened on this connection, with the
-     * store it was read from (`servedStoreKey`): it stands only while the
-     * server's listing, asked at each opening, names that store.
-     * @type {Map<string, {key: string, metadata: DatasetMetadata}>}
-     */
-    this._datasetCache = new Map();
-    /**
-     * What the dataset list shows of each served store, by store
-     * (`servedStoreKey`): the list is read more than once (startup, then the
-     * data controls), and a store the server declares unchanged is described
-     * once. Cleared with the connection and on refresh.
-     * @type {Map<string, Promise<Object>>}
-     */
-    this._summaries = new Map();
-    /** @type {Map<string, Object>} */
-    this._metadataInFlight = new Map();
     this._connecting = false;
     this._operationId = 0;
     /** @type {AbortController|null} */
@@ -482,14 +461,6 @@ export class RemoteDataSource {
      * @type {AbortController|null}
      */
     this._connectionController = null;
-    this._catalogRevision = 0;
-    /** @type {AbortController|null} */
-    this._catalogController = null;
-    this.type = 'remote';
-  }
-
-  getType() {
-    return this.type;
   }
 
   /**
@@ -535,48 +506,6 @@ export class RemoteDataSource {
   }
 
   /**
-   * One served store as the dataset list shows it, described once per store.
-   * A failed description is forgotten, so listing again retries it.
-   * @private
-   */
-  _describeStore(serverUrl, dataset, signal) {
-    const key = servedStoreKey(serverUrl, dataset);
-    let summary = this._summaries.get(key);
-    if (summary === undefined) {
-      summary = describeServedAnnData({ serverUrl, dataset, sourceType: this.type, signal });
-      this._summaries.set(key, summary);
-      summary.catch(() => {
-        if (this._summaries.get(key) === summary) this._summaries.delete(key);
-      });
-    }
-    return summary;
-  }
-
-  _releaseAnnData() {
-    const previous = this._annData;
-    this._annData = null;
-    if (this.datasetId === previous?.datasetId) this.datasetId = null;
-    previous?.release();
-  }
-
-  _beginCatalogGeneration(reason) {
-    const previousController = this._catalogController;
-    const controller = new AbortController();
-    this._catalogController = controller;
-    const revision = ++this._catalogRevision;
-    cancel(previousController, 'superseded', reason);
-    return { controller, revision };
-  }
-
-  _endCatalogGeneration(reason) {
-    const previousController = this._catalogController;
-    this._catalogController = null;
-    this._catalogRevision += 1;
-    this._metadataInFlight = new Map();
-    cancel(previousController, 'closed', reason);
-  }
-
-  /**
    * Establish one exact remote connection.
    *
    * @param {{url: string}} config
@@ -587,7 +516,7 @@ export class RemoteDataSource {
     if (this._connecting) {
       throw new DataSourceError(
         'A remote connection attempt is already in progress',
-        DataSourceErrorCode.NETWORK_ERROR,
+        'server-connecting',
         this.type
       );
     }
@@ -620,7 +549,6 @@ export class RemoteDataSource {
       this._releaseAnnData();
       this._serverUrl = exactConfig.url;
       this._serverInfo = serverInfo;
-      this._health = health;
       this._datasetEntries = new Map(catalog.map(dataset => [dataset.id, dataset]));
       this._datasetCache = new Map();
       this._summaries = new Map();
@@ -657,7 +585,6 @@ export class RemoteDataSource {
     this._releaseAnnData();
     this._serverUrl = null;
     this._serverInfo = null;
-    this._health = null;
     this._datasetEntries = new Map();
     this._datasetCache = new Map();
     this._summaries = new Map();
@@ -682,7 +609,7 @@ export class RemoteDataSource {
     if (!this._connected || !this._serverUrl) {
       throw new DataSourceError(
         'Remote dataset listing requires an active connection',
-        DataSourceErrorCode.NETWORK_ERROR,
+        'server-not-connected',
         this.type
       );
     }
@@ -750,12 +677,7 @@ export class RemoteDataSource {
     }
     const dataset = catalog.find(entry => entry.id === id);
     if (dataset === undefined) {
-      throw new DataSourceError(
-        `Remote dataset ${JSON.stringify(id)} is not declared by the current listing`,
-        DataSourceErrorCode.NOT_FOUND,
-        this.type,
-        { datasetId: id }
-      );
+      throw datasetGoneFailure('This Cellucid server holds', 'server-no-such-dataset', this.type, id);
     }
     this._datasetEntries.set(id, dataset);
     return dataset;
@@ -764,12 +686,7 @@ export class RemoteDataSource {
   _requireDeclaredDataset(datasetId) {
     const id = this._requireDatasetId(datasetId);
     if (!this._datasetEntries.has(id)) {
-      throw new DataSourceError(
-        `Remote dataset ${JSON.stringify(id)} is not declared by the current listing`,
-        DataSourceErrorCode.NOT_FOUND,
-        this.type,
-        { datasetId: id }
-      );
+      throw datasetGoneFailure('This Cellucid server holds', 'server-no-such-dataset', this.type, id);
     }
     return this._datasetEntries.get(id);
   }
@@ -778,7 +695,7 @@ export class RemoteDataSource {
     if (!this._connected) {
       throw new DataSourceError(
         'Remote dataset lookup requires an active connection',
-        DataSourceErrorCode.NETWORK_ERROR,
+        'server-not-connected',
         this.type
       );
     }
@@ -792,7 +709,7 @@ export class RemoteDataSource {
     if (!this._connected || !this._serverUrl) {
       throw new DataSourceError(
         'Remote metadata loading requires an active connection',
-        DataSourceErrorCode.NETWORK_ERROR,
+        'server-not-connected',
         this.type
       );
     }
@@ -852,7 +769,7 @@ export class RemoteDataSource {
     if (!this._connected || !this._serverUrl) {
       throw new DataSourceError(
         'Remote dataset URL requires an active connection',
-        DataSourceErrorCode.NETWORK_ERROR,
+        'server-not-connected',
         this.type
       );
     }
@@ -860,7 +777,7 @@ export class RemoteDataSource {
     if (this._annData?.datasetId !== id) {
       throw new DataSourceError(
         `Remote dataset ${JSON.stringify(id)} is not open; load its metadata first`,
-        DataSourceErrorCode.NOT_FOUND,
+        'server-dataset-not-open',
         this.type,
         { datasetId: id }
       );
@@ -869,24 +786,12 @@ export class RemoteDataSource {
     return this._annData.source.getBaseUrl(id);
   }
 
-  /**
-   * The AnnData data source of the served store, once its metadata is loaded.
-   * @returns {Object|null}
-   */
-  getAnnDataSource() {
-    return this._annData?.source ?? null;
-  }
-
   refresh() {
     this._beginCatalogGeneration(
       'Remote metadata cache was refreshed'
     );
     this._datasetCache = new Map();
     this._summaries = new Map();
-  }
-
-  onDeactivate() {
-    return undefined;
   }
 }
 

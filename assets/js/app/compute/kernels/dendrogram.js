@@ -35,6 +35,7 @@ import { CORRELATION_METHODS, DENDROGRAM_COLORS, LINKAGE_METHODS } from '../../.
 import { exampleLatent } from '../../../numerics/programs/neighbor-exact.js';
 import { GROUP_MEANS } from '../../../numerics/programs/group-means.js';
 import { LATENT_COLUMNS } from '../../../numerics/programs/latent-columns.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /**
  * The groups a run is laid out for: the labeling's categories; for a
@@ -94,7 +95,7 @@ export const DENDROGRAM_KERNEL = Object.freeze({
    */
   resolve(params, shape) {
     const labeling = shape.labelings.groups;
-    if (labeling === null || typeof labeling.key !== 'string') throw new TypeError('A dendrogram is of the groups of a labeling, and the plan names none.');
+    if (labeling === null || typeof labeling.key !== 'string') throw new ContractError('dendrogram-labeling', 'A dendrogram is of the groups of a labeling, and the plan names none.');
     const { n_pcs = null, cor_method, linkage_method } = params;
     if (n_pcs !== null && n_pcs > shape.width) throw new KernelRefusal('too-few-columns', { columns: shape.width, asked: n_pcs });
     if (labeling.categories !== null && labeling.categories < 2) throw new KernelRefusal('one-group', { groups: labeling.categories });

@@ -23,6 +23,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { request as httpRequest } from 'node:http';
 import { connect, createServer } from 'node:net';
 import path from 'node:path';
 import test from 'node:test';
@@ -32,9 +33,11 @@ import {
   BROWSER_TEST_ISOLATED_VARIABLE,
   BROWSER_TEST_PORT_VARIABLE,
   BROWSER_TEST_SAMPLE_PORT_VARIABLE,
+  DEPLOYED_BROWSER_TEST_HOST,
   ISOLATION_COOKIE,
   ISOLATION_HEADERS,
 } from '../scripts/browser-test-ports.mjs';
+import { SOURCES_MARK } from '../assets/js/workers/worker-script.js';
 
 const REPOSITORY_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const SERVER_SCRIPT = path.join(
@@ -173,22 +176,16 @@ test('the browser-test server survives every abort a spec can cause', async t =>
   );
 });
 
-test('every asset of the inventory is served whole, an empty one too', async t => {
+test('an empty file is answered whole, not by a dropped connection', async t => {
   const server = await startServer();
   t.after(() => {
     server.child.kill('SIGKILL');
   });
-  // The inventory is what a Python or R host downloads from a web source; one
-  // empty asset (a `.gitkeep`) once dropped the connection unanswered.
-  const inventory = await (await fetch(`http://${HOST}:${server.port}/cellucid-web-assets.json`)).json();
-  const empty = inventory.assets.filter(asset => asset.bytes === 0);
-  assert.ok(empty.length > 0, 'the inventory lists an empty asset to serve');
-  for (const asset of empty) {
-    const response = await fetch(`http://${HOST}:${server.port}/${asset.path}`, { cache: 'no-store' });
-    assert.equal(response.status, 200, asset.path);
-    assert.equal(response.headers.get('content-length'), '0', asset.path);
-    assert.equal((await response.arrayBuffer()).byteLength, 0, asset.path);
-  }
+  // `.nojekyll` is the site's own empty file; a dataset's folder may hold one too.
+  const response = await fetch(`http://${HOST}:${server.samplePort}/.nojekyll`, { cache: 'no-store' });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-length'), '0');
+  assert.equal((await response.arrayBuffer()).byteLength, 0);
   assert.equal(server.child.exitCode, null, `the server exited: ${server.stderr.join('')}`);
   assert.deepEqual(server.stderr.filter(line => /request failed/.test(line)), []);
 });
@@ -222,22 +219,44 @@ test('the application origin serves one asset of every declared content type wit
   }
 });
 
-// The suite's server rewrites the page it serves (it names the suite's own sample catalog), and a web
-// cache given this origin as its source (the Python and R packages' `--web-source-url`) verifies every
-// byte it fetches against the inventory fetched from the same origin: the page must be what the
-// inventory says.
-test('the page the application origin serves is the one its inventory declares', async t => {
+/** The body of `pathname` on the server at `port`, asked for under the name `host` (its `Host` header). */
+async function bodyAs(port, pathname, host) {
+  const asked = httpRequest({ host: HOST, port, path: pathname, headers: { host } });
+  asked.end();
+  const [response] = await once(asked, 'response');
+  const chunks = [];
+  for await (const chunk of response) chunks.push(chunk);
+  return Buffer.concat(chunks);
+}
+
+/** The origin the page's sources mark names (`SOURCES_MARK`), or null when it carries none. */
+function markOf(page) {
+  return new RegExp(`<meta name="${SOURCES_MARK}" content="([^"]*)"`).exec(page.toString('utf8'))?.[1] ?? null;
+}
+
+// The suite's server rewrites the page it serves (it names the suite's own sample catalog and, under this
+// machine's own names, marks the page as the working tree's, which runs its sources), and a web cache given
+// this origin as its source (the Python and R packages' `--web-source-url`) verifies every byte it fetches
+// against the inventory fetched from the same origin: the page must be what the inventory says. Under the
+// deployed name the page is the one a deployed site serves: no mark, so it runs the page bundle.
+test('the page the application origin serves is the one its inventory declares, marked as the working tree\'s under this machine\'s names', async t => {
   const server = await startServer();
   t.after(() => {
     server.child.kill('SIGKILL');
   });
-  const origin = `http://${HOST}:${server.port}`;
-  const inventory = await (await fetch(`${origin}/cellucid-web-assets.json`, { cache: 'no-store' })).json();
-  const declared = inventory.assets.find(asset => asset.path === 'index.html');
-  assert.ok(declared, 'the inventory declares index.html');
-  const page = Buffer.from(await (await fetch(`${origin}/index.html`, { cache: 'no-store' })).arrayBuffer());
-  assert.equal(page.length, declared.bytes);
-  assert.equal(createHash('sha256').update(page).digest('hex'), declared.sha256);
+  for (const [name, mark] of [
+    [`${HOST}:${server.port}`, `http://${HOST}:${server.port}`],
+    [`localhost:${server.port}`, `http://localhost:${server.port}`],
+    [`${DEPLOYED_BROWSER_TEST_HOST}:${server.port}`, null],
+  ]) {
+    const inventory = JSON.parse(await bodyAs(server.port, '/cellucid-web-assets.json', name));
+    const declared = inventory.assets.find(asset => asset.path === 'index.html');
+    assert.ok(declared, 'the inventory declares index.html');
+    const page = await bodyAs(server.port, '/index.html', name);
+    assert.equal(page.length, declared.bytes, name);
+    assert.equal(createHash('sha256').update(page).digest('hex'), declared.sha256, name);
+    assert.equal(markOf(page), mark, name);
+  }
 });
 
 test('the CORS port serves every file of a dataset as its bytes; the application port types only the site', async t => {

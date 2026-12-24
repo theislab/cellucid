@@ -6,19 +6,21 @@
  * prefixes, clamp, coerce, or replace malformed input.
  */
 
+import { ContractError } from '../../../utils/errors.js';
+
 const DECIMAL_STRING = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 const RANGE_OPTION_KEYS = ['label', 'maximum', 'minimum'];
 
 function assertRangeOptions(options) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) {
-    throw new TypeError('Numeric range parsing options must be an object.');
+    throw new ContractError('numeric-range-options', 'Numeric range parsing options must be an object.');
   }
   const keys = Object.keys(options).sort();
   if (
     keys.length !== RANGE_OPTION_KEYS.length ||
     keys.some((key, index) => key !== RANGE_OPTION_KEYS[index])
   ) {
-    throw new TypeError(
+    throw new ContractError('numeric-range-options-keys',
       `Numeric range parsing options must contain exactly ${RANGE_OPTION_KEYS.join(', ')}.`
     );
   }
@@ -30,7 +32,7 @@ function assertRangeOptions(options) {
     typeof label !== 'string' ||
     label.length === 0
   ) {
-    throw new TypeError('Numeric range parsing requires finite bounds and a non-empty label.');
+    throw new ContractError('numeric-range-bounds', 'Numeric range parsing requires finite bounds and a non-empty label.');
   }
 }
 
@@ -44,14 +46,14 @@ export function parseRangeInput(raw, options) {
   const { minimum, maximum, label } = options;
 
   if (typeof raw !== 'string' || !DECIMAL_STRING.test(raw)) {
-    throw new TypeError(`${label} must be a complete decimal input string; received ${String(raw)}.`);
+    throw new ContractError('numeric-input-decimal', `${label} must be a complete decimal input string; received ${String(raw)}.`);
   }
 
   const value = Number(raw);
   if (!Number.isFinite(value) || value < minimum || value > maximum) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `${label} must be a finite number from ${minimum} through ${maximum}; received ${raw}.`
-    );
+    ), { code: 'numeric-input-range' });
   }
   return value;
 }
@@ -64,7 +66,7 @@ export function parseRangeInput(raw, options) {
 export function parseIntegerInput(raw, options) {
   const value = parseRangeInput(raw, options);
   if (!Number.isInteger(value)) {
-    throw new TypeError(`${options.label} must be an integer; received ${raw}.`);
+    throw new ContractError('numeric-input-integer', `${options.label} must be an integer; received ${raw}.`);
   }
   return value;
 }

@@ -18,7 +18,13 @@
  * also keeps the event loop alive meanwhile: a message on a port nothing
  * holds (the product unrefs its ports, as a browser's keep nothing alive)
  * would not, and Node would end the test as a promise pending on an empty
- * event loop (Node 22).
+ * event loop (Node 22). Its clock and timer are the host's own, taken when
+ * this module loads, so a test that puts a clock of its own in their place
+ * waits here all the same.
+ *
+ * A number of turns of the event loop is no bound either: how many pass
+ * while a thread hashes or reads depends on the machine
+ * (`findCountedWaits`, `fixed-waits.mjs`).
  *
  * Not for what a test checks does not happen ("nothing more is read"): no
  * condition proves an absence. Such a test first waits for what proves the
@@ -30,6 +36,8 @@
 import assert from 'node:assert/strict';
 
 const BOUND_MS = 30_000;
+const { setTimeout } = globalThis;
+const now = performance.now.bind(performance);
 
 /**
  * Resolves once `condition()` (sync or async) is true; fails the test when
@@ -41,9 +49,9 @@ const BOUND_MS = 30_000;
  * @returns {Promise<void>}
  */
 export async function until(condition, what, { boundMs = BOUND_MS } = {}) {
-  const deadline = performance.now() + boundMs;
+  const deadline = now() + boundMs;
   while (!(await condition())) {
-    if (performance.now() > deadline) assert.fail(`Not ${what} within ${boundMs} ms.`);
+    if (now() > deadline) assert.fail(`Not ${what} within ${boundMs} ms.`);
     await new Promise(resolve => setTimeout(resolve, 1));
   }
 }

@@ -27,6 +27,8 @@
  * - Room: kept runs make room only from other kept runs (never a converted
  *   store), try again after a QuotaExceededError, and live work removes
  *   runs before converted stores.
+ * - What a person made comes first: a run asked for goes, read from or half
+ *   written, and that opening reads its genes on, exact, keeping no more.
  * - Code: a run is stamped with the code fingerprint of gene indexes; one
  *   stamped by other code is removed, never read, and the index is built
  *   and kept again (which code that is:
@@ -43,18 +45,21 @@ import { annData, countingStore, dataFrame, dense, mapping, sparse, strings } fr
 import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
 import { openZarr } from '../assets/js/formats/zarr/index.js';
 import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
+import { MissingParts } from '../assets/js/data/anndata/missing-parts.js';
 import { ZARR_FORMAT } from '../assets/js/data/anndata/elements.js';
 import { createMulberry32 } from '../assets/js/app/utils/random-utils.js';
 import {
   TRANSCODED_DIRECTORY,
   holdTranscodedStore,
+  letGoTranscodedStore,
+  noteRead,
   listKeptStores,
   forgetOtherVersions,
   openTranscodeSpace,
   removeKeptStores,
 } from '../assets/js/data/anndata/transcode/space.js';
 import { onKeptChange } from '../assets/js/data/kept/catalog.js';
-import { sweepPending } from '../assets/js/data/kept/room.js';
+import { sweepPending, writeMade } from '../assets/js/data/kept/room.js';
 import { KEPT_CODE_FINGERPRINTS } from '../assets/js/data/anndata/transcode/kept-code-fingerprints.js';
 import { cacheKey, identityDigest } from '../assets/js/data/anndata/transcode/kept-format.js';
 import { persistsAcrossVisits, writeVersion } from '../assets/js/formats/io/identity.js';
@@ -62,6 +67,7 @@ import { diskFreeBytes } from '../assets/js/data/column-store-placement.js';
 import { initKeptStoresLine, summarizeKeptStores } from '../assets/js/app/ui/modules/kept-stores-line.js';
 import { formatBytes } from '../assets/js/utils/format-units.js';
 import { until } from './helpers/until.mjs';
+import { promiseWithResolvers } from '../assets/js/utils/promise-resolvers.js';
 import { onClock } from './helpers/virtual-time.mjs';
 import { findKeptRuns, keepRun, keptIndexGroup, orderKey } from '../assets/js/data/anndata/kept-column-index.js';
 import { INDEX_SLICE_MS } from '../assets/js/data/sparse-column-index.js';
@@ -165,7 +171,7 @@ const LOCAL = Object.freeze({ kind: 'file', name: 'wide.zarr', size: 1, lastModi
  * visits), the same storage. Returns the reader, the matrix chunks it read,
  * and the kept directories it wrote and completed.
  */
-async function visit(tree, environment, request, { identity = FILE, link = null, tab, decodedChunkBytes = 0, onComplete = null, onChunk = null } = {}) {
+async function visit(tree, environment, request, { identity = FILE, link = null, tab, decodedChunkBytes = 0, onComplete = null, onChunk = null, missing = null } = {}) {
   const { store, fetched } = countingStore(tree, { onChunk });
   if (onChunk !== null) {
     // Parts of chunks too.
@@ -184,6 +190,7 @@ async function visit(tree, environment, request, { identity = FILE, link = null,
     decodedChunkBytes,
     link,
     cellSubset: request,
+    missing,
     keptIndexes: {
       identity,
       environment,
@@ -475,6 +482,22 @@ test('every cell of a foreign file is indexed whole and kept whole', async t => 
   again.reader.close();
 });
 
+test('an index of a matrix read with parts missing is not kept: the next visit reads the file', async t => {
+  const disk = opfsOnDisk();
+  t.after(() => disk.cleanup());
+  const { tree } = wideTree('csr', 4);
+  for (const [label, missing, built] of [['parts missing', new MissingParts(), false], ['whole', null, true]]) {
+    missing?.take({ path: '/X/data', key: 'X/data/0', there: false, ask: async () => false });
+    const first = await visit(tree, disk.environment, { mode: 'all' }, { missing });
+    await first.reader.getMatrixColumn('X', 1);
+    await first.settled();
+    first.reader.close();
+    const again = await visit(tree, disk.environment, { mode: 'all' });
+    assert.equal((await again.reader.geneReadPlan('X')).built, built, label);
+    again.reader.close();
+  }
+});
+
 test('another version of the file, or another seed, never takes a kept run; a size-only file is its tab\'s', async t => {
   const disk = opfsOnDisk();
   t.after(() => disk.cleanup());
@@ -621,6 +644,42 @@ test('a damaged kept run is found out, removed, built again and kept again; valu
   }
 });
 
+test('a kept run whose check the closing of its reader cuts short is let go, not removed: a later opening takes it', async t => {
+  const disk = opfsOnDisk();
+  t.after(disk.cleanup);
+  const { tree, values } = wideTree('csr');
+  const first = await visit(tree, disk.environment, null);
+  await first.reader.getMatrixColumn('X', 7);
+  await first.settled();
+  first.reader.close();
+  const kept = () => keptDirectories(disk).map(({ name }) => name);
+  const [name] = kept();
+
+  // Closed while the row pointers its check compares with are read from the file.
+  const asked = promiseWithResolvers();
+  const held = promiseWithResolvers();
+  const second = await visit(tree, disk.environment, null, {
+    onChunk: key => {
+      if (!key.startsWith('X/indptr/')) return undefined;
+      asked.resolve();
+      return held.promise;
+    },
+  });
+  const reading = second.reader.getMatrixColumn('X', 7).then(() => 'read', () => 'stopped');
+  await asked.promise;
+  second.reader.close();
+  held.resolve();
+  assert.equal(await reading, 'stopped');
+  await indexesKept(second.reader);
+  assert.deepEqual(kept(), [name]);
+
+  const third = await visit(tree, disk.environment, null);
+  assertGene(await third.reader.getMatrixColumn('X', 7), values, Array.from({ length: N_OBS }, (_, i) => i), 7, 'taken');
+  assert.deepEqual(third.stores, [], 'nothing is built and kept again');
+  third.reader.close();
+  await assertNothingHeld(disk, 'after the third visit');
+});
+
 test('a dense run cut into a segment read by strips is let go: nothing is held once every reader closed', async t => {
   const { tree, values } = wideTree('dense', 4);
   // The whole matrix (2.9 MB) is over the budget (a row index); 200 rows x 300 genes (240 KB) within it (strips).
@@ -763,6 +822,119 @@ test('a kept run makes room only from other kept runs, and tries again after the
   assert.deepEqual(keptDirectories(tight).map(({ name }) => name), [store]);
 });
 
+test('the index of the dataset open now goes for what a person made: its genes are read on, exact, the index built once more and not kept', async t => {
+  for (const [layout, link] of [['csr', null], ['csr', SLOW_LINK], ['dense', null]]) {
+    const kind = `${layout}${link === null ? '' : ' over a slow link'}`;
+    const disk = opfsOnDisk();
+    t.after(() => disk.cleanup());
+    const { tree, values } = wideTree(layout, 14);
+    // The page, and its reader's worker: another client of the storage.
+    const page = disk.environment;
+    const worker = disk.as('worker', 'reader');
+    // Two openings keep an index of two parts; over a slow link the second would begin by a sample of the genes' cells: one.
+    const sizes = link === null ? [600, 1800] : [1800];
+    for (const k of sizes) {
+      const kept = await visit(tree, worker, blocks(k), { link });
+      await kept.reader.getMatrixColumn('X', 1);
+      await kept.settled();
+      kept.reader.close();
+    }
+    const open = await visit(tree, worker, blocks(1800), { link });
+    const order = open.reader.cellSubset.openOrder;
+    const parts = keptDirectories(disk);
+    assert.ok(parts.length >= sizes.length, `${kind}: ${parts.length} parts`);
+    for (const { name } of parts) await holdTranscodedStore(name, page);
+    assertGene(await open.reader.getMatrixColumn('X', 7), values, order, 7, kind);
+    const before = open.matrixReads().length;
+
+    // As the reader's client does: the page's hold goes once its reader says the store is let go of.
+    const letGo = open.stores.push.bind(open.stores);
+    open.stores.push = event => {
+      if (event.state === 'replaced') void letGoTranscodedStore(event.directory, page);
+      return letGo(event);
+    };
+    // Room for the write only once every part is gone; genes are read meanwhile.
+    const reading = Promise.all([30, 31, 32].map(gene => open.reader.getMatrixColumn('X', gene)));
+    let left = null;
+    await writeMade(async () => {
+      left = keptDirectories(disk).map(({ name }) => name);
+      if (left.length > 0) throw new DOMException('Not enough space.', 'QuotaExceededError');
+    }, page);
+    assert.deepEqual(left, []);
+    assert.deepEqual(open.stores.map(({ state }) => state), parts.map(() => 'replaced'), `${kind}: each let go, none kept`);
+    (await reading).forEach((column, i) => assertGene(column, values, order, 30 + i, kind));
+
+    assertGene(await open.reader.getMatrixColumn('X', 50), values, order, 50, `${kind}, after`);
+    await open.settled();
+    const rebuilt = open.matrixReads().length;
+    for (const gene of [51, 52, 0, N_VARS - 1]) assertGene(await open.reader.getMatrixColumn('X', gene), values, order, gene, `${kind}, after`);
+    const later = open.matrixReads().slice(rebuilt);
+    // A structure without values reads each gene's own values, as it does from the kept one.
+    assert.deepEqual(link === null ? later : later.filter(key => !key.startsWith('X/data/')), [], `${kind}: built once, not at each gene (${rebuilt - before} reads)`);
+    await indexesKept(open.reader);
+    assert.deepEqual([keptDirectories(disk).length, open.stores.length], [0, parts.length], `${kind}: not kept again in this opening`);
+    open.reader.close();
+
+    // The next opening has the room there is then: it keeps its index as ever.
+    const next = await visit(tree, worker, blocks(1800), { link });
+    await next.reader.getMatrixColumn('X', 1);
+    await next.settled();
+    assert.ok(keptDirectories(disk).length > 0, `${kind}: kept again by the next opening`);
+    next.reader.close();
+    await assertNothingHeld(disk, kind);
+  }
+});
+
+test('an index being written, or waiting for the page to hold it, ends for what a person made; the opening that built it reads it on from memory', async t => {
+  const disk = opfsOnDisk();
+  t.after(() => disk.cleanup());
+  const worker = disk.as('worker', 'reader');
+  const folders = () => {
+    const parent = path.join(disk.root, TRANSCODED_DIRECTORY);
+    return readdirSync(parent).filter(name => statSync(path.join(parent, name)).isDirectory());
+  };
+  /** A person's work, which fits once no index is there; answers how often it was refused. */
+  const refusals = async () => {
+    let refused = 0;
+    await writeMade(async () => {
+      if (folders().length === 0) return;
+      refused++;
+      throw new DOMException('Not enough space.', 'QuotaExceededError');
+    }, disk.environment);
+    return refused;
+  };
+
+  // Written a piece at a time; after the first, the reader's other work takes as long as it likes.
+  const [nRows, nCols] = [1000, 8];
+  const bytes = new Uint8Array(nRows * nCols * 4);
+  const parts = {
+    layout: 'dense', nRows, nCols, nnz: nRows * nCols, columnStart: null,
+    arrays: [{ name: 'values', type: 'f32', length: nRows * nCols, * pieces() { for (let at = 0; at < bytes.length; at += 4000) yield bytes.subarray(at, at + 4000); } }],
+  };
+  let made = null;
+  const directory = await keepRun(keptIndexGroup({ file: FILE, element: 'X', shape: [nRows, nCols], order: orderKey(null, false) }), { start: 0, fileRows: null, rowPointers: null, parts }, {
+    file: FILE, environment: worker, yieldControl: () => { made ??= refusals(); return new Promise(() => {}); },
+  });
+  assert.equal(directory, null, 'not kept');
+  assert.ok(await made > 0);
+  assert.deepEqual(folders(), []);
+
+  const { tree, values } = wideTree('csr', 15);
+  let complete;
+  const completed = new Promise(resolve => { complete = resolve; });
+  const open = await visit(tree, worker, blocks(900), { onComplete: () => { complete(); return new Promise(() => {}); } });
+  await open.reader.getMatrixColumn('X', 1);
+  await completed;
+  assert.ok(await refusals() > 0);
+  await indexesKept(open.reader);
+  assert.deepEqual(folders(), []);
+  const reads = open.matrixReads().length;
+  for (const gene of [2, 90]) assertGene(await open.reader.getMatrixColumn('X', gene), values, open.reader.cellSubset.openOrder, gene, 'after');
+  assert.equal(open.matrixReads().length, reads, 'the index stays where it was built');
+  open.reader.close();
+  await assertNothingHeld(disk, 'given');
+});
+
 test('live work makes room from the copies cheapest to make again first: index runs before converted stores', async t => {
   const disk = opfsOnDisk();
   t.after(() => disk.cleanup());
@@ -830,8 +1002,15 @@ test('the Stored row lists one gene index per file and cell order, refreshes on 
   t.after(stop);
   // A smaller subsample, then a larger one of the same seed: its new cells are other runs of the same file.
   let runs = 0;
+  /** The notes of what a reader of this page reads. */
+  const reads = [];
   for (const k of [600, 1800]) {
-    const opened = await visit(tree, disk.environment, blocks(k), { onComplete: event => holdTranscodedStore(event.directory, disk.environment) });
+    const opened = await visit(tree, disk.environment, blocks(k), {
+      onComplete: event => {
+        reads.push(noteRead(event.directory));
+        return holdTranscodedStore(event.directory, disk.environment);
+      },
+    });
     await opened.reader.getMatrixColumn('X', 1);
     await opened.settled();
     runs += opened.stores.filter(s => s.state === 'complete').length;
@@ -843,19 +1022,22 @@ test('the Stored row lists one gene index per file and cell order, refreshes on 
   assert.equal(items.length, 1, 'one item, however many runs');
   const [index] = items;
   assert.equal(index.kind, 'gene-index');
-  assert.equal(index.held, 'this-tab', 'held by this page');
+  assert.equal(index.held, 'this-tab', 'read by this page');
   assert.equal(index.matrix, 'X');
   assert.equal(index.order.method, 'blocks');
   assert.equal(index.order.seed, 3);
   assert.ok(index.bytes > 0 && index.used > 0);
   assert.equal(summarizeKeptStores(items).text, `1 dataset · ${formatBytes(index.bytes)} kept`);
   assert.deepEqual(await removeKeptStores([index.id], disk.environment), { removed: 0, held: 1 }, 'one item stays, however many runs');
-  assert.equal((await listKeptStores(disk.environment)).length, 1, 'what a tab holds is still listed');
+  assert.equal((await listKeptStores(disk.environment)).length, 1, 'what a tab reads is still listed');
+  // The dataset closed: the page still holds what it held, and none of it is in use.
+  for (const forget of reads) forget();
+  assert.equal((await listKeptStores(disk.environment))[0].held, 'none');
 
-  // The row: the summary, hidden while nothing is kept, refreshed when something is kept, and Manage… opens the dialog.
+  // The row: the summary ("Nothing stored yet", Manage… off, while nothing is kept), refreshed when something is kept, and Manage… opens the dialog.
   const element = () => {
     const listeners = new Map();
-    return { textContent: '', hidden: true, addEventListener: (type, f) => listeners.set(type, f), removeEventListener: type => listeners.delete(type), click: () => listeners.get('click')?.() };
+    return { textContent: '', addEventListener: (type, f) => listeners.set(type, f), removeEventListener: type => listeners.delete(type), click: () => listeners.get('click')?.() };
   };
   const dom = { root: element(), text: element(), manage: element() };
   let now = [];
@@ -873,11 +1055,12 @@ test('the Stored row lists one gene index per file and cell order, refreshes on 
     onManage: opener => { managed = opener; },
   });
   await line.refresh();
-  assert.equal(dom.root.hidden, true, 'hidden while nothing is kept');
+  assert.equal(dom.text.textContent, 'Nothing stored yet');
+  assert.equal(dom.manage.disabled, true, 'Manage… is off while nothing is kept');
   now = [{ ...index, bytes: 3_145_728 }, { id: 'converted:a', kind: 'converted', file: 'f', bytes: 1024 }, { id: 'download:a', kind: 'download', file: 'f', bytes: 1024 }];
   hear();
   await new Promise(resolve => setTimeout(resolve, 0));
-  assert.equal(dom.root.hidden, false);
+  assert.equal(dom.manage.disabled, false);
   assert.equal(dom.text.textContent, '2 datasets · 3.0 MB kept', 'a converted store and its download are one dataset; one line beside Manage…');
   dom.manage.click();
   assert.equal(managed, dom.manage, 'focus returns to Manage…');
@@ -888,7 +1071,7 @@ test('the Stored row lists one gene index per file and cell order, refreshes on 
   const bare = { root: element(), text: element(), manage: element() };
   const privateLine = initKeptStoresLine(bare, { opening: { subscribe: () => () => {} }, list: async () => [], place: async () => ({ available: false }), changes: () => () => {} });
   await privateLine.refresh();
-  assert.equal(bare.root.hidden, false);
+  assert.equal(bare.manage.disabled, false);
   assert.equal(bare.text.textContent, 'Kept for this tab only');
   privateLine.destroy();
 });

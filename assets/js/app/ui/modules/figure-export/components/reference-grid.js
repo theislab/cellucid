@@ -2,7 +2,7 @@
  * @fileoverview Vector reproduction of the viewer's reference grid box.
  *
  * WHAT THE VIEWER DRAWS
- * `drawGrid()` (`rendering/viewer.js`) rasterizes six quads forming a cube of
+ * `createGridPlanes` (`rendering/grid-planes.js`) rasterizes six quads forming a cube of
  * half-extent `GRID_SIZE`, shading each fragment with `GRID_FS_SOURCE`
  * (`rendering/shaders/edge-grid-shaders.js`). The shader is a pure line
  * pattern: minor rules every `u_gridSpacing`, major rules every fifth, a frame
@@ -73,6 +73,7 @@ import {
   drawCanvasStudioBackdrop,
   renderSvgStudioBackdrop,
 } from './studio-backdrop-export.js';
+import { mixRgb, smoothstep } from '../../../../../rendering/shade-math.js';
 
 /**
  * Line-strength curves, exactly as written in `GRID_FS_SOURCE`.
@@ -105,7 +106,7 @@ const MAJOR_HALF_WIDTH = 0.5 * 1.20;
 const FRAME_HALF_WIDTH = 1.4;
 const ORIGIN_HALF_WIDTH = 1.55;
 
-/** Per-plane fade, from `drawGrid()`'s `smoothstep(fadeStart, fadeEnd, dot)`. */
+/** Per-plane fade, from `grid-planes.js`'s `smoothstep(fadeStart, fadeEnd, dot)`. */
 const PLANE_FADE_START = -0.2;
 const PLANE_FADE_END = 0.05;
 const PLANE_MIN_ALPHA = 0.01;
@@ -114,7 +115,7 @@ const PLANE_MIN_ALPHA = 0.01;
 const AXIS_KEYS = Object.freeze(['x', 'y', 'z']);
 
 /**
- * The six grid planes, in `gridPlaneDescriptors` order so overdraw matches the
+ * The six grid planes, in `grid-planes.js`'s `gridPlaneDescriptors` order so overdraw matches the
  * viewer's draw order. `fixedAxis` is the axis the quad is perpendicular to;
  * `axisA`/`axisB` are the two axes its rules run along.
  */
@@ -132,19 +133,6 @@ const RULE_RANK_MINOR = 0;
 const RULE_RANK_MAJOR = 1;
 const RULE_RANK_FRAME = 2;
 const RULE_RANK_ORIGIN = 3;
-
-function smoothstep(edge0, edge1, x) {
-  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
-  return t * t * (3 - 2 * t);
-}
-
-function mixRgb(from, to, amount) {
-  return [
-    from[0] + (to[0] - from[0]) * amount,
-    from[1] + (to[1] - from[1]) * amount,
-    from[2] + (to[2] - from[2]) * amount,
-  ];
-}
 
 function assertRgb01(value, context) {
   if (
@@ -376,7 +364,7 @@ export function buildReferenceGridModel({
   const { toPlot } = createPlotProjection({ renderState, plotRect, crop });
 
   // The view matrix's third row is the camera's backward axis in world space;
-  // `drawGrid()` negates it to get the direction the camera looks along.
+  // `grid-planes.js` negates it to get the direction the camera looks along.
   const viewDir = [-view[2], -view[6], -view[10]];
 
   const rules = enumerateRuleCoordinates(size, spacing);

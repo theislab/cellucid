@@ -278,6 +278,33 @@ test(
       await expect(page.locator('#lasso-step-controls')).toHaveCount(0);
     });
 
+    await test.step('a card that comes up under the pointer takes no part in the lasso being drawn, and takes the next press', async () => {
+      await page.mouse.move(500, 300);
+      await page.keyboard.down('Alt');
+      await page.mouse.down();
+      await page.mouse.move(1000, 300, { steps: 2 });
+      const card = page.locator('#notification-center .notification').filter({ hasText: 'A run ended' });
+      const dismiss = card.getByRole('button', { name: 'Dismiss' });
+      await page.evaluate(async () => {
+        const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
+        getNotificationCenter().show({ type: 'info', message: 'A run ended', duration: 0 });
+      });
+      // It has slid in: a card starts outside the window and begins to move with
+      // the next frame, so that it moves at all is waited for first.
+      await expect(card).toHaveClass(/notification-enter/);
+      await card.evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)));
+      const { x, y, width, height } = await dismiss.boundingBox();
+      await page.mouse.move(x + width / 2, y + height / 2, { steps: 2 });
+      await page.mouse.up();
+      await page.keyboard.up('Alt');
+      await expect(page.locator('#lasso-step-controls')).toBeAttached();
+      expect(await unifiedState(page)).toMatchObject({ inProgress: true, stepCount: 1 });
+      await dismiss.click();
+      await expect(dismiss).toHaveCount(0);
+      await page.keyboard.press('Escape');
+      await expect(page.locator('#lasso-step-controls')).toHaveCount(0);
+    });
+
     await test.step('a drag that lets go on the sidebar is retired, not committed', async () => {
       const modeButton = page.locator('.highlight-mode-btn[data-mode="knn"]');
       await modeButton.scrollIntoViewIfNeeded();

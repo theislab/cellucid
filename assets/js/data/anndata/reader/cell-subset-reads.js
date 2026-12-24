@@ -62,9 +62,13 @@ export class AnnDataReaderCellSubsetMethods {
    */
   async getMatrixCellSubset(element, cells, genes, { signal = null, owner = null, runGenes = null, kind = 'analysis' } = {}) {
     this._ensureOpen();
+    const corrected = this._correctedMatrix(element);
+    if (corrected !== null) return this._correctedCellSubset(corrected, cells, genes, { signal, owner, runGenes, kind });
+    const normalized = this._normalizedMatrix(element);
+    if (normalized !== null) return this._normalizedCellSubset(normalized, cells, genes, { signal, owner, runGenes, kind });
     const generation = this._generation;
     if (runGenes !== null && !(Number.isSafeInteger(runGenes) && runGenes >= (genes?.length ?? 0))) {
-      throw new RangeError(`A cell subset read's run genes count its own genes and those after them, not ${String(runGenes)}`);
+      throw Object.assign(new RangeError(`A cell subset read's run genes count its own genes and those after them, not ${String(runGenes)}`), { code: 'cell-subset-run-genes' });
     }
     // Cells all among the gene sample's are read through its segments, from
     // the sample's row pointers; any other cell by its row, from every open
@@ -84,7 +88,7 @@ export class AnnDataReaderCellSubsetMethods {
       const { label, nVars } = this._requireMatrixElement(element);
       const genePositions = requirePositions(genes, nVars, `${label} gene column`);
       if (new Set(genePositions).size !== genePositions.length) {
-        throw new RangeError(`A cell subset of ${label} names a gene more than once`);
+        throw Object.assign(new RangeError(`A cell subset of ${label} names a gene more than once`), { code: 'cell-subset-gene-twice' });
       }
       return this._track(kind, `${formatCountOf(genePositions.length, 'gene')} in ${formatCountOf(checked.cells.length, 'cell')} of ${label}`,
         async () => genesOfCellSubset(held, genePositions), signal, owner);
@@ -105,7 +109,7 @@ export class AnnDataReaderCellSubsetMethods {
     const cellPositions = checked.cells;
     const genePositions = requirePositions(genes, nVars, `${label} gene column`);
     if (new Set(genePositions).size !== genePositions.length) {
-      throw new RangeError(`A cell subset of ${label} names a gene more than once`);
+      throw Object.assign(new RangeError(`A cell subset of ${label} names a gene more than once`), { code: 'cell-subset-gene-twice' });
     }
     // The reads the run makes of these cells at this read's size, this one included.
     const batches = runGenes === null ? 1 : Math.ceil(runGenes / Math.max(1, genePositions.length));
@@ -123,14 +127,14 @@ export class AnnDataReaderCellSubsetMethods {
     // A store holding the matrix rows of its first rows only (`held`): a
     // cell past them has no row to read yet (its row reads as empty, never
     // its values).
-    if (pastSample && this._held != null && !element.startsWith('mod/')) {
-      const held = this.heldOpenCells();
+    if (pastSample) {
+      const held = this.heldOpenCells(element);
       if (cellPositions.some(cell => cell >= held)) {
-        throw new RangeError(`${label} is read after its cells (a MatrixMarket matrix): it holds genes for the first ${formatCountOf(held, 'open cell')} so far`);
+        throw Object.assign(new RangeError(`${label} is read after its cells (a MatrixMarket matrix): it holds genes for the first ${formatCountOf(held, 'open cell')} so far`), { code: 'cell-subset-genes-held' });
       }
     }
     if (pastSample && !byCell) {
-      throw new RangeError(`Genes of ${label} are read for the first ${formatCountOf(readTo, 'open cell')} only (the gene sample), and its cells cannot be read by row`);
+      throw Object.assign(new RangeError(`Genes of ${label} are read for the first ${formatCountOf(readTo, 'open cell')} only (the gene sample), and its cells cannot be read by row`), { code: 'cell-subset-genes-read' });
     }
     return this._track(kind, `${formatCountOf(genePositions.length, 'gene')} in ${formatCountOf(cellPositions.length, 'cell')} of ${label}`, async readOptions => {
       if (pastSample) {
@@ -138,7 +142,7 @@ export class AnnDataReaderCellSubsetMethods {
         // The named cells' own rows are rows 0, 1, … of their matrix.
         const rowCells = named === null ? cellPositions : Array.from(cellPositions, (_, i) => i);
         if (typeof rows.subset !== 'function') {
-          throw new RangeError(`Genes of ${label} are read for the first ${formatCountOf(readTo, 'open cell')} only (the gene sample), and its cells cannot be read by row`);
+          throw Object.assign(new RangeError(`Genes of ${label} are read for the first ${formatCountOf(readTo, 'open cell')} only (the gene sample), and its cells cannot be read by row`), { code: 'cell-subset-genes-read' });
         }
         // Read by their rows whatever: a run of more reads reads them once, kept.
         const kept = await this._keptCellSubset(element, matrix, rows, cellPositions, generation, readOptions, rowCells, batches > 1);
@@ -150,8 +154,12 @@ export class AnnDataReaderCellSubsetMethods {
       // Cells that all lie among the first open cells -- an analysis's
       // first pass on a sample of them (`progressive-cells.js`) -- are read
       // from those rows of each gene only, where the layout can read fewer
-      // rows than the gene's (`_readsFewerColumnRows`): each gene's entries
-      // there, never a column of every row. Cells reaching the last of them
+      // rows than the gene's: a gene-major X by its counted entries
+      // (`_columnsOfFirstRows`), in the same runs of genes as the run's
+      // priced route, since a run reads every gene and a read, an array and
+      // a search a gene cost more than the entries they spare; a gene index
+      // in segments by the segments before the last (`_readsFewerColumnRows`),
+      // never a column of every row. Cells reaching the last of them
       // gain nothing there and are read by the run's priced route below
       // (rows, index, or the cells' rows kept): every cell's groups on a
       // share raised back read the last segment too, and through this read
@@ -159,8 +167,16 @@ export class AnnDataReaderCellSubsetMethods {
       const prefixEnd = checked.last + 1;
       if (prefixEnd < this._nObs) {
         const columns = await this._matrixColumns(matrix, generation, readOptions);
-        if (this._readsFewerColumnRows(matrix, columns, prefixEnd)) {
-          const parts = await Promise.all(genePositions.map(gene => this._sparseColumnRows(matrix, columns, matrix.start + gene, { start: 0, end: prefixEnd }, readOptions)));
+        const first = await this._columnsOfFirstRows(matrix, columns, prefixEnd, readOptions);
+        if (first !== null) {
+          const { block } = await readCellSubset(first, null, cellPositions, genePositions.map(gene => matrix.start + gene), {
+            nObs: matrix.nRows, label, inFlightEntries: this._inFlightEntries(), readOptions, link: this._link === null ? null : () => this._link.snapshot(),
+          });
+          this._assertGeneration(generation, `loading ${formatCountOf(genePositions.length, 'gene')} in ${formatCountOf(cellPositions.length, 'cell')} of ${label}`);
+          return block;
+        }
+        if (this._readsFewerColumnRows(columns, prefixEnd)) {
+          const parts = await Promise.all(genePositions.map(gene => this._sparseColumnRows(columns, matrix.start + gene, prefixEnd, readOptions)));
           this._assertGeneration(generation, `loading ${formatCountOf(genePositions.length, 'gene')} in ${formatCountOf(cellPositions.length, 'cell')} of ${label}`);
           return cellSubsetOfSparseColumns(parts, cellPositions);
         }

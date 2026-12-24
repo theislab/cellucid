@@ -73,11 +73,12 @@ import { cellFactor, transformValue } from '../expression-values.js';
 import { loessFit, loessWindowOf, loessWorkLengthOf } from '../loess.js';
 import { BY_CELLS } from '../pass/cuts.js';
 import { exampleCounts, firstAtOrAfter, passOrderOf, streamOfMatrix } from '../pass/blocks.js';
-import { addEntryKinds, ENTRY_COUNTERS } from '../pass/kinds.js';
+import { addEntryKinds, ENTRY_COUNTERS, notCounts } from '../pass/kinds.js';
 import { geneRunEnd, geneRunFirst, grainEnd, grainFirst, grainsOf } from '../pass/grain.js';
 import { blockOf, geneRunReads, geneUnitEnd, geneUnitFirst, geneUnitReads, geneUnitsOf, scopeRowOf, streamBuffers, streamShape } from '../pass/stream.js';
 import { AGAIN, defineProgram } from '../program.js';
 import { KernelRefusal } from '../refusal.js';
+import { ContractError } from '../../utils/errors.js';
 
 /**
  * Each cell's total for an example: any total above 0 makes a factor, and
@@ -225,25 +226,25 @@ export const GENE_TRENDS_PASS = defineProgram({
   wasm: false,
   streams: { X: { traversals: () => 1 } },
   shape: (params, lengths, { X }) => {
-    const refuse = message => {
-      throw new TypeError(`Program 'gene-trends-pass': ${message}`);
+    const refuse = (code, message) => {
+      throw new ContractError(code, `Program 'gene-trends-pass': ${message}`);
     };
     const { values, bins, span, lineages, axis } = params;
-    if (!Object.hasOwn(VALUES, values)) refuse(`values are one of ${Object.keys(VALUES).join(', ')}, not ${String(values)}.`);
-    if (values === 'lognorm' && !(params.targetSum > 0)) refuse(`log-normalised values need a target sum above 0, not ${String(params.targetSum)}.`);
-    if (!Number.isSafeInteger(bins) || bins < 1) refuse(`bins is how many bins the pseudotime is cut into, 1 or more, not ${String(bins)}.`);
-    if (!(span > 0 && span <= 1)) refuse(`the local regression's span is in (0, 1], not ${String(span)}.`);
-    if (!Number.isSafeInteger(lineages) || lineages < 1) refuse(`lineages is how many lineages the trends are of, 1 or more, not ${String(lineages)}.`);
+    if (!Object.hasOwn(VALUES, values)) refuse('gene-trends-pass-values', `values are one of ${Object.keys(VALUES).join(', ')}, not ${String(values)}.`);
+    if (values === 'lognorm' && !(params.targetSum > 0)) refuse('gene-trends-pass-target-sum', `log-normalised values need a target sum above 0, not ${String(params.targetSum)}.`);
+    if (!Number.isSafeInteger(bins) || bins < 1) refuse('gene-trends-pass-bins', `bins is how many bins the pseudotime is cut into, 1 or more, not ${String(bins)}.`);
+    if (!(span > 0 && span <= 1)) refuse('gene-trends-pass-span', `the local regression's span is in (0, 1], not ${String(span)}.`);
+    if (!Number.isSafeInteger(lineages) || lineages < 1) refuse('gene-trends-pass-lineages', `lineages is how many lineages the trends are of, 1 or more, not ${String(lineages)}.`);
     const pass = streamShape(X, lengths, refuse);
-    if (lengths.totals !== (values === 'lognorm' ? X.rows : 0)) refuse(`totals holds ${formatCountOf(lengths.totals, 'cell')}: ${values === 'lognorm' ? `one a cell (${X.rows})` : 'none, as the values are read as stored'}.`);
-    if (lengths.pseudotime !== X.rows) refuse(`pseudotime holds ${formatCountOf(lengths.pseudotime, 'cell')}: one a cell (${X.rows}).`);
+    if (lengths.totals !== (values === 'lognorm' ? X.rows : 0)) refuse('gene-trends-pass-totals-length', `totals holds ${formatCountOf(lengths.totals, 'cell')}: ${values === 'lognorm' ? `one a cell (${X.rows})` : 'none, as the values are read as stored'}.`);
+    if (lengths.pseudotime !== X.rows) refuse('gene-trends-pass-pseudotime-length', `pseudotime holds ${formatCountOf(lengths.pseudotime, 'cell')}: one a cell (${X.rows}).`);
     const weighted = lengths.weights === 0 ? 0 : 1;
-    if (weighted === 1 && lengths.weights !== X.rows * lineages) refuse(`weights hold ${formatCountOf(lengths.weights, 'value')}: one a cell and lineage (${X.rows} × ${lineages}), or none.`);
-    if (weighted === 0 && lineages !== 1) refuse(`${formatCountOf(lineages, 'lineage')} are named and no cell's weight in them is given.`);
-    if (!Number.isSafeInteger(axis) || axis < X.genes) refuse(`axis is how many genes the axis holds, at least the stream's ${X.genes}, not ${String(axis)}.`);
-    if (lengths.genes !== X.genes) refuse(`genes holds ${formatCountOf(lengths.genes, 'var position')}: one a gene of the stream (${X.genes}).`);
+    if (weighted === 1 && lengths.weights !== X.rows * lineages) refuse('gene-trends-pass-weights-length', `weights hold ${formatCountOf(lengths.weights, 'value')}: one a cell and lineage (${X.rows} × ${lineages}), or none.`);
+    if (weighted === 0 && lineages !== 1) refuse('gene-trends-pass-lineages-without-weights', `${formatCountOf(lineages, 'lineage')} are named and no cell's weight in them is given.`);
+    if (!Number.isSafeInteger(axis) || axis < X.genes) refuse('gene-trends-pass-axis', `axis is how many genes the axis holds, at least the stream's ${X.genes}, not ${String(axis)}.`);
+    if (lengths.genes !== X.genes) refuse('gene-trends-pass-genes-length', `genes holds ${formatCountOf(lengths.genes, 'var position')}: one a gene of the stream (${X.genes}).`);
     return {
-      ...pass, values: VALUES[values], B: bins, L: lineages, A: axis, weighted, grains: grainsOf(X.rows),
+      ...pass, values: VALUES[values], estimated: params.estimated === true ? 1 : 0, B: bins, L: lineages, A: axis, weighted, grains: grainsOf(X.rows),
       window: loessWindowOf(bins, span, FIT_DEGREE),
     };
   },
@@ -413,7 +414,7 @@ export const GENE_TRENDS_PASS = defineProgram({
           const from = firstAtOrAfter(minor, ptr[row], end, low);
           let to = from;
           while (to < end && minor[to] < high) to++;
-          addEntryKinds(c.part, 0, val, from, to);
+          addEntryKinds(c.part, 0, val, from, to, c.S.fractional);
           for (let e = from; e < to; e++) addEntry(c, minor[e], head[0] + row, val[e]);
         }
       },
@@ -444,7 +445,7 @@ export const GENE_TRENDS_PASS = defineProgram({
         for (let gene = geneUnitFirst(plan, j, u); gene < high; gene++) {
           const from = ptr[gene - head[0]];
           const to = ptr[gene - head[0] + 1];
-          addEntryKinds(c.part, 0, val, from, to);
+          addEntryKinds(c.part, 0, val, from, to, c.S.fractional);
           for (let e = from; e < to; e++) addEntry(c, gene, minor[e], val[e]);
         }
       },
@@ -512,11 +513,10 @@ export const GENE_TRENDS_PASS = defineProgram({
       for (let i = 0; i < counted.length; i++) counted[i] += kinds[i];
     }
     const [counts, nonFinite, negative, nonInteger] = counted;
-    const asCounts = S.values === VALUES.lognorm;
     const summary = {
       cells: S.n, binned, weighed, genes: S.G, lineages: S.L, bins: S.B,
       entries: counts + nonFinite + negative + nonInteger, nonFinite, negative, nonInteger,
-      notCounts: asCounts ? nonFinite + negative + nonInteger : 0,
+      notCounts: S.values === VALUES.lognorm ? notCounts(counted, S.estimated === 1) : 0,
     };
     // Values read as counts that are not counts end the run before the fit is paid.
     if (summary.notCounts > 0) return { summary };

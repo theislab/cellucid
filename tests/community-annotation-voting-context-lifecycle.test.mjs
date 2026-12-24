@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import {
   createCommunityAnnotationVotingContextLease,
-} from '../assets/js/app/ui/modules/community-annotation-voting-modal.js';
+} from '../assets/js/app/ui/modules/community-annotation/voting-modal.js';
 
 function context(overrides = {}) {
   return {
@@ -59,11 +59,11 @@ test('community voting context lease rejects alternate or partial identities', (
       userId: 42,
       userKey: 'ghid_42',
     }),
-    /exact cache-context keys/,
+    { code: 'voting-context-keys' },
   );
   const lease = createCommunityAnnotationVotingContextLease(context());
   assert.throws(
     () => lease.isCurrent(context({ userId: null, userKey: ' local ' })),
-    /userKey must be an exact string/,
+    { code: 'voting-context-user-key' },
   );
 });

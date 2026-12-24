@@ -28,19 +28,24 @@ import { requireExactKeys } from '../../../../utils/exact-record.js';
 import { isPageEscape } from '../../../../utils/key-ownership.js';
 import { setControlAvailability } from '../../../utils/control-availability.js';
 import { positionsUnavailableReason } from '../../../dataset/positions-availability.js';
+import { throwCombined } from '../../../../utils/errors.js';
 
 const MODE_HANDLER_NAMES = Object.freeze({
   annotation: 'restoreAnnotationSelection',
   knn: 'restoreKnnSelection',
   proximity: 'restoreProximitySelection',
-  lasso: 'restoreLassoSelection'
+  lasso: 'restoreLassoSelection',
+  box: 'restoreBoxSelection'
 });
 
+// The Box tool is the lasso's gesture drawn as a box (`lasso-selection.js`):
+// it keeps the lasso's history and the lasso's Cancel.
 const HISTORY_KEYS = Object.freeze({
   annotation: ['annotationHistory', 'annotationRedoStack'],
   knn: ['knnHistory', 'knnRedoStack'],
   proximity: ['proximityHistory', 'proximityRedoStack'],
-  lasso: ['lassoHistory', 'lassoRedoStack']
+  lasso: ['lassoHistory', 'lassoRedoStack'],
+  box: ['lassoHistory', 'lassoRedoStack']
 });
 
 /** The viewer call each mode's Cancel button already makes. */
@@ -48,7 +53,8 @@ const CANCEL_METHOD_NAMES = Object.freeze({
   annotation: 'cancelAnnotationSelection',
   knn: 'cancelKnnSelection',
   proximity: 'cancelProximitySelection',
-  lasso: 'cancelLassoSelection'
+  lasso: 'cancelLassoSelection',
+  box: 'cancelLassoSelection'
 });
 
 /**
@@ -124,6 +130,7 @@ export function initHighlightModeUI(options) {
       'restoreUnifiedState',
       'setKnnEnabled',
       'setLassoEnabled',
+      'setLassoShape',
       'setProximityEnabled',
       'setSelectMode'
     ]
@@ -252,7 +259,8 @@ export function initHighlightModeUI(options) {
       state.pointCount
     );
 
-    viewer.setLassoEnabled(exactMode === 'lasso');
+    viewer.setLassoShape(exactMode === 'box' ? 'box' : 'freehand');
+    viewer.setLassoEnabled(exactMode === 'lasso' || exactMode === 'box');
     viewer.setProximityEnabled(exactMode === 'proximity');
     viewer.setKnnEnabled(exactMode === 'knn');
 
@@ -404,14 +412,7 @@ export function initHighlightModeUI(options) {
         failures.push(error);
       }
     }
-    const exactFailures = [...new Set(failures)];
-    if (exactFailures.length === 1) throw exactFailures[0];
-    if (exactFailures.length > 1) {
-      throw new AggregateError(
-        exactFailures,
-        'Highlight mode UI failed to release every owned resource.'
-      );
-    }
+    throwCombined(failures, 'Highlight mode UI failed to release every owned resource.');
   }
 
   return {

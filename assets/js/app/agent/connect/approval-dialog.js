@@ -6,7 +6,7 @@
  * the dialog (the panel says so).
  *
  * Approvals wait in arrival order; one is asked at a time. Closing the
- * dialog without an answer (Escape, a click beside it) denies, so nothing
+ * dialog without an answer (the ×, Escape, a click beside it) denies, so nothing
  * stays half-answered;
  * an approval whose code expires meanwhile leaves the queue and says so.
  * A native `<dialog>` (`components/app-dialog.js`): focus trap, Escape and
@@ -96,7 +96,7 @@ export function createApprovalDialog(dom, { decide, decided, failed }) {
 
   dom.allow.addEventListener('click', () => void answer(true), { signal });
   dom.deny.addEventListener('click', () => void answer(false), { signal });
-  // Closed with a question open (Escape, a click beside it) denies it: the
+  // Closed with a question open (the ×, Escape, a click beside it) denies it: the
   // safe answer, and the app that asked can ask again.
   dom.dialog.addEventListener('close', () => {
     if (shown !== null && !answering) void answer(false);

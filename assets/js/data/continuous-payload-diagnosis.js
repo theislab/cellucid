@@ -27,6 +27,7 @@
  * leaving the person to wonder whether it was one cell or a million.
  */
 
+import { ContractError } from '../utils/errors.js';
 import { formatCountOf, countNoun, formatCount } from '../utils/format-units.js';
 
 /** How many offending cell indices to name. Enough to check, few enough to read. */
@@ -49,9 +50,9 @@ export const NON_FINITE_EXAMPLE_LIMIT = 5;
  */
 export function createNonFiniteTally(total) {
   if (!Number.isSafeInteger(total) || total < 0) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'Non-finite tally total must be a non-negative safe integer.'
-    );
+    ), { code: 'non-finite-tally-total' });
   }
   return {
     nan: 0,
@@ -116,7 +117,7 @@ function requireSubject(subject) {
     || typeof subject.name !== 'string'
     || subject.name.length === 0
   ) {
-    throw new TypeError(
+    throw new ContractError('continuous-payload-subject',
       'Continuous payload subject must name one gene or field.'
     );
   }
@@ -126,8 +127,8 @@ function requireSubject(subject) {
 const REMEDY_BY_KIND = Object.freeze({
   gene:
     'Repair the expression matrix before serving or exporting it — for example '
-    + '`adata.X.data[~np.isfinite(adata.X.data)] = 0` for a sparse matrix, or '
-    + '`np.nan_to_num(adata.X, copy=False)` for a dense one — then reload.',
+    + '`adata.X.data[np.isinf(adata.X.data)] = np.nan` for a sparse matrix, or '
+    + '`adata.X[np.isinf(adata.X)] = np.nan` for a dense one — then reload.',
   field:
     'Repair the column before serving or exporting it — for example '
     + '`adata.obs["<name>"] = adata.obs["<name>"].replace([np.inf, -np.inf], '
@@ -165,7 +166,7 @@ function describeUndrawablePayload({ subject, tally }) {
     );
   }
   lines.push(
-    'NaN is drawn as missing; an infinity is not a value on any scale.'
+    'NaN is drawn as missing; an infinity is not a value on any scale, and a number past ±3.4e38 counts as one (values are drawn as 32-bit floats).'
   );
   lines.push(REMEDY_BY_KIND[owner.kind].replaceAll('<name>', owner.name));
   return lines.join('\n');
@@ -283,7 +284,8 @@ export function explainContinuousPayloadFailure({ subject, error }) {
 
 /**
  * One error carrying the diagnosis, so a caller can present it without parsing
- * the message back apart.
+ * the message back apart. Its code is the rule: `continuous-payload-empty`
+ * (every value is NaN) or `continuous-payload-infinite`.
  */
 export class UndrawableContinuousPayloadError extends Error {
   /**
@@ -305,6 +307,6 @@ export class UndrawableContinuousPayloadError extends Error {
       ...tally,
       examples: Object.freeze([...tally.examples]),
     });
-    this.isEmptyPayload = empty;
+    this.code = empty ? 'continuous-payload-empty' : 'continuous-payload-infinite';
   }
 }

@@ -202,8 +202,8 @@ async function createDirectSource(format, id) {
 
   assert.deepEqual(
     loader.embeddingCalls,
-    ['X_umap_3d'],
-    'initial validation materializes only the advertised maximum/default embedding'
+    ['X_umap_2d'],
+    'initial validation materializes only the embedding the first view shows'
   );
   // Vector discovery reads the obsm probes, never a vector payload.
   assert.deepEqual(
@@ -227,7 +227,7 @@ async function createDirectSource(format, id) {
 
   assert.deepEqual(
     loader.embeddingCalls,
-    ['X_umap_3d'],
+    ['X_umap_2d'],
     'identity construction does not allocate non-default embeddings or vectors'
   );
 
@@ -277,7 +277,7 @@ test('H5AD and Zarr publish one exact identity before direct adoption', async t 
       // One item per resolved obsm embedding, keyed by its canonical id (the
       // obsm key), in (dimension, id) order, on its obsm route.
       assert.deepEqual(identity.embeddings, {
-        default_dimension: 3,
+        default_dimension: 2,
         defaults: {
           '2d': 'X_umap_2d',
           '3d': 'X_umap_3d',
@@ -373,7 +373,7 @@ test('H5AD and Zarr publish one exact identity before direct adoption', async t 
       );
       await assert.rejects(
         adapter.getGeneValues('var/0'),
-        /has no expression matrix; gene expression is unavailable/
+        { code: 'expression-matrix-missing' }
       );
 
       assert.strictEqual(await source.getMetadata(id), identity);
@@ -381,11 +381,11 @@ test('H5AD and Zarr publish one exact identity before direct adoption', async t 
       for (const wrongId of [undefined, '', `${id}-other`]) {
         await assert.rejects(
           source.getMetadata(wrongId),
-          /not the adopted dataset/
+          { code: 'file-source-other-dataset' }
         );
         assert.throws(
           () => source.getBaseUrl(wrongId),
-          /not the adopted dataset/
+          { code: 'file-source-other-dataset' }
         );
       }
 
@@ -424,7 +424,7 @@ test('H5AD and Zarr publish one exact identity before direct adoption', async t 
           description: '',
           source: { name: 'duplicate' },
         }),
-        /already finalized/
+        { code: 'identity-finalized-twice' }
       );
     });
   }
@@ -464,10 +464,10 @@ test('direct dispatch requires the exact protocol and adopted dataset id', async
         fixture.identity
       );
       const points = await loadPointsBinary(
-        `${baseUrl}${fixture.identity.embeddings.items.X_umap_2d.path}`,
-        { dimension: 2 }
+        `${baseUrl}${fixture.identity.embeddings.items.X_umap_3d.path}`,
+        { dimension: 3 }
       );
-      assert.equal(points.positions.length, 6);
+      assert.equal(points.positions.length, 9);
 
       const obsFields = await loadObsFields(
         `${baseUrl}obs`
@@ -521,20 +521,20 @@ test('direct dispatch requires the exact protocol and adopted dataset id', async
         loadDatasetIdentity(
           `anndata://${fixture.id}-other/`
         ),
-        /belongs to dataset|active dataset/
+        { code: 'direct-anndata-other-dataset' }
       );
       // A per-format scheme is no dataset address: every format is one scheme.
       await assert.rejects(
         loadDatasetIdentity(
           `${format}://${fixture.id}/`
         ),
-        /by its anndata:\/\/ URL/
+        { code: 'loader-anndata-url' }
       );
     }
 
     await assert.rejects(
       loadDatasetIdentity('https://ordinary.example/'),
-      /anndata:\/\/ URL/,
+      { code: 'loader-anndata-url' },
       'an ordinary URL is no dataset'
     );
     assert.equal(standardFetchCalls, 0);
@@ -622,14 +622,14 @@ test(
       );
 
       const points = await loadPointsBinary(
-        `${baseUrl}${fixture.identity.embeddings.items.X_umap_2d.path}`,
+        `${baseUrl}${fixture.identity.embeddings.items.X_umap_3d.path}`,
         {
           candidateAnnDataBinding: binding,
-          dimension: 2,
+          dimension: 3,
           signal,
         }
       );
-      assert.equal(points.positions.length, 6);
+      assert.equal(points.positions.length, 9);
       assert.equal(manager.activeSource, preparedSource);
       assert.equal(manager.activeDatasetId, 'active-prepared');
       assert.equal(
@@ -642,21 +642,21 @@ test(
           `${format}://${id}/`,
           candidate
         ),
-        /requires an exact anndata:\/\/ dataset URL/
+        { code: 'direct-anndata-binding-url' }
       );
       assert.throws(
         () => createCandidateAnnDataBinding(
           `anndata://${id}-other/`,
           candidate
         ),
-        /belongs to dataset|candidate source owns/i
+        { code: 'direct-anndata-candidate-dataset' }
       );
       await assert.rejects(
         loadDatasetIdentity(
           `anndata://${id}-other/`,
           options
         ),
-        /binding does not own.*protocol.*dataset id/i
+        { code: 'direct-anndata-binding-mismatch' }
       );
       await assert.rejects(
         loadDatasetIdentity(
@@ -669,7 +669,7 @@ test(
             signal,
           }
         ),
-        /must be created by createCandidateAnnDataBinding/i
+        { code: 'direct-anndata-binding-origin' }
       );
     }
   }

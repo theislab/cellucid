@@ -1,13 +1,14 @@
 /**
- * @fileoverview edgeR's negative-binomial quasi-likelihood test of one
- * coefficient, as Milo calls it: `estimateDisp(y, design)`, then
+ * @fileoverview edgeR's negative-binomial quasi-likelihood test of a
+ * design's last columns, one or several: `estimateDisp(y, design)`, then
  * `glmQLFit(y, design, robust = TRUE)` in its edgeR 3 form and
  * `glmQLFTest(fit, coef)` (Lund, Nettleton, McCarthy & Smyth 2012, Stat Appl Genet Mol Biol
  * 11(5):8; Lun, Chen & Smyth 2016, Methods Mol Biol 1418:391; Chen, Lun &
  * Smyth 2016, F1000Research 5:1438). edgeR 4's own default is a newer
  * pipeline (adjusted deviances); miloR 2.8.1's `testNhoods` asks
  * `glmQLFit` for edgeR 3's results (the argument for them set to TRUE),
- * which is what condition enrichment matches.
+ * which is what condition enrichment matches, and differential expression
+ * across samples is the same test.
  *
  * On counts (rows × samples) with each sample's library size and TMM
  * factor (`edger.js`), the offsets the logs of the effective libraries,
@@ -24,15 +25,16 @@
  * 4. `qlFits` (a range of rows): each row's fit at its trended dispersion
  *    (`nb-glm.js`): its deviance, its residual degrees of freedom with
  *    fitted zeros left out (`df.residual.zeros`), the reduced design's
- *    deviance (the design without the coefficient's column), and the log
- *    fold change from the fit of the counts plus the prior count 0.125
- *    scaled by library (`glmFit`'s `prior.count`), over `ln 2`.
+ *    deviance (the design without the tested columns), and each tested
+ *    column's log fold change from the fit of the counts plus the prior count
+ *    0.125 scaled by library (`glmFit`'s `prior.count`), over `ln 2`.
  * 5. `qlTest`: the quasi-dispersions `deviance / df` moderated by limma's
  *    robust empirical Bayes, trended in the average log-CPM
  *    (`limma-robust.js`); the F statistic, the deviances' difference (0
- *    where rounding makes it negative) over the posterior quasi-dispersion,
- *    on `min(d₀ᵢ + dᵢ, Σ residual df)` denominator degrees of freedom; its
- *    upper tail the p-value, raised to the χ² tail of the Poisson fits'
+ *    where rounding makes it negative) a tested column over the posterior
+ *    quasi-dispersion, on the tested columns and `min(d₀ᵢ + dᵢ, Σ residual
+ *    df)` degrees of freedom; its upper tail the p-value, raised to the χ²
+ *    tail of the Poisson fits'
  *    likelihood ratio when that is larger, for a row whose variance at its
  *    least fitted mean μ is below Poisson's, `s²_post·(1 + φμ) < 1`
  *    (`poisson.bound`; the rule measured against edgeR 4.10.7, whose
@@ -54,7 +56,7 @@ import {
   DISPERSION_GRID, DISPERSION_TABLE_LENGTH, dispersionCommon, dispersionKept, dispersionProfiles, dispersionTableInto,
   dispersionTrend, dispersionTrendLength
 } from './nb-dispersion.js';
-import { nbDesignInto, nbDesignLength, nbDeviance, nbFit, nbOneGroupLogRate, nbResidualDfZeros, nbScratchLength } from './nb-glm.js';
+import { nbCoefficient, nbDesignInto, nbDesignLength, nbDeviance, nbFit, nbKeptLength, nbOneGroupLogRate, nbResidualDfZeros, nbScratchLength } from './nb-glm.js';
 
 /** edgeR's prior count of `aveLogCPM` (taken at the common dispersion). */
 const AVE_PRIOR_COUNT = 2;
@@ -63,36 +65,36 @@ const FOLD_CHANGE_PRIOR_COUNT = 0.125;
 
 /** The per-row answers, each a row of `rows` values at `qlRowAt(row, rows)` of the state. */
 export const QL_ROW = Object.freeze({
-  /** log2 fold change of the coefficient (shrunk by the prior count 0.125). */
-  logFC: 0,
   /** Average log2 counts per million. */
-  logCPM: 1,
+  logCPM: 0,
   /** The quasi-likelihood F statistic. */
-  F: 2,
-  pValue: 3,
+  F: 1,
+  pValue: 2,
   /** The trended negative-binomial dispersion the row is fitted at. */
-  dispersion: 4,
+  dispersion: 3,
   /** The full design's deviance. */
-  deviance: 5,
+  deviance: 4,
   /** The residual degrees of freedom with fitted zeros left out. */
-  dfZeros: 6,
+  dfZeros: 5,
   /** The prior and posterior quasi-dispersions and the prior's degrees of freedom. */
-  s2Prior: 7,
-  s2Post: 8,
-  dfPrior: 9,
+  s2Prior: 6,
+  s2Post: 7,
+  dfPrior: 8,
   /** The F test's denominator degrees of freedom. */
-  dfTotal: 10,
-  /** The design without the coefficient's column: its deviance. */
-  devianceReduced: 11,
+  dfTotal: 9,
+  /** The design without the tested columns: its deviance. */
+  devianceReduced: 10,
   /** The least fitted mean of the full design. */
-  leastMean: 12
+  leastMean: 11,
+  /** log2 fold change of the first tested column (shrunk by the prior count 0.125); the other tested columns' rows follow it. */
+  logFC: 12
 });
-const ROWS = 13;
+const rowCount = tested => QL_ROW.logFC + tested;
 
-/** The rows `qlFits` writes for its range of rows. */
-export const QL_FITS_ROWS = Object.freeze([QL_ROW.deviance, QL_ROW.dfZeros, QL_ROW.leastMean, QL_ROW.devianceReduced, QL_ROW.logFC]);
+/** The rows `qlFits` writes for its range of rows, of a design's `tested` columns. */
+export const qlFitsRows = tested => [QL_ROW.deviance, QL_ROW.dfZeros, QL_ROW.leastMean, QL_ROW.devianceReduced, ...Array.from({ length: tested }, (_, c) => QL_ROW.logFC + c)];
 
-/** The fit's numbers, at `qlValueAt(value, rows)` of the state. */
+/** The fit's numbers, at `qlValueAt(value, rows, tested)` of the state. */
 export const QL_VALUE = Object.freeze({
   /** The common prior degrees of freedom of the quasi-dispersions (Infinity: none spread more than chance). */
   dfPrior: 0,
@@ -106,14 +108,14 @@ export const QL_VALUE = Object.freeze({
 const VALUES = 4;
 
 export const qlRowAt = (row, rows) => row * rows;
-export const qlValueAt = (value, rows) => ROWS * rows + value;
+export const qlValueAt = (value, rows, tested) => rowCount(tested) * rows + value;
 
 /*
  * The state after the rows and values: per sample its effective library
  * and offset, the libraries with `aveLogCPM`'s prior count and their
  * prior counts, the libraries and offsets with `glmFit`'s prior count and
- * their prior counts; the reduced design (samples × columns − 1); the two
- * designs' regions; the likelihoods' log-gamma table; the rows the trend is
+ * their prior counts; the reduced design (samples × columns not tested);
+ * the two designs' regions; the likelihoods' log-gamma table; the rows the trend is
  * estimated from (`rows`) and their profile likelihoods (`rows × 21`).
  */
 const P_LIBRARY = 0;
@@ -124,38 +126,39 @@ const P_FC_LIBRARY = 4;
 const P_FC_OFFSET = 5;
 const P_FC_PRIOR = 6;
 const P_ROWS = 7;
-const perSampleAt = (row, rows, samples) => ROWS * rows + VALUES + row * samples;
-const reducedAt = (rows, samples) => perSampleAt(P_ROWS, rows, samples);
-const fullDesignAt = (rows, samples, columns) => reducedAt(rows, samples) + samples * (columns - 1);
-const reducedDesignAt = (rows, samples, columns) => fullDesignAt(rows, samples, columns) + nbDesignLength(samples, columns);
-const tableAt = (rows, samples, columns) => reducedDesignAt(rows, samples, columns) + nbDesignLength(samples, columns);
-const keptAt = (rows, samples, columns) => tableAt(rows, samples, columns) + DISPERSION_TABLE_LENGTH;
-const profilesAt = (rows, samples, columns) => keptAt(rows, samples, columns) + rows;
+const perSampleAt = (row, rows, samples, tested) => qlValueAt(VALUES, rows, tested) + row * samples;
+const reducedAt = (rows, samples, tested) => perSampleAt(P_ROWS, rows, samples, tested);
+const fullDesignAt = (rows, samples, columns, tested) => reducedAt(rows, samples, tested) + samples * (columns - tested);
+const reducedDesignAt = (rows, samples, columns, tested) => fullDesignAt(rows, samples, columns, tested) + nbDesignLength(samples, columns, tested);
+const tableAt = (rows, samples, columns, tested) => reducedDesignAt(rows, samples, columns, tested) + nbDesignLength(samples, columns - tested);
+const keptAt = (rows, samples, columns, tested) => tableAt(rows, samples, columns, tested) + DISPERSION_TABLE_LENGTH;
+const profilesAt = (rows, samples, columns, tested) => keptAt(rows, samples, columns, tested) + rows;
 
 /**
  * The values of the state the steps take for `rows` rows of `samples`
- * samples and a design of `columns` columns.
+ * samples and a design of `columns` columns, its last `tested` tested.
  *
  * @param {number} rows
  * @param {number} samples
  * @param {number} columns
+ * @param {number} tested
  * @returns {number}
  */
-export function qlStateLength(rows, samples, columns) {
-  return profilesAt(rows, samples, columns) + DISPERSION_GRID * rows;
+export function qlStateLength(rows, samples, columns, tested) {
+  return profilesAt(rows, samples, columns, tested) + DISPERSION_GRID * rows;
 }
 
 /** Where what `qlPrepare` writes of the state begins (it ends where the profiles begin: `qlProfilesAt(…, 0)`). */
-export const qlPreparedAt = rows => qlValueAt(0, rows);
+export const qlPreparedAt = (rows, tested) => qlValueAt(0, rows, tested);
 
 /**
  * Where the profile likelihoods of the trend's row at place `from` of its
  * list lie in the state (21 values a row): what `qlProfiles` writes.
  */
-export const qlProfilesAt = (rows, samples, columns, from) => profilesAt(rows, samples, columns) + DISPERSION_GRID * from;
+export const qlProfilesAt = (rows, samples, columns, tested, from) => profilesAt(rows, samples, columns, tested) + DISPERSION_GRID * from;
 
-/** The values of a range step's scratch (`qlProfiles`, `qlFits`): a fit's, and two rows of a sample each. */
-export const qlRangeScratchLength = (samples, columns) => nbScratchLength(samples, columns) + 2 * samples;
+/** The values of a range step's scratch (`qlProfiles`, `qlFits`): a fit's, a row of means, then a row's kept samples or its counts. */
+export const qlRangeScratchLength = (samples, columns) => nbScratchLength(samples, columns) + samples + nbKeptLength(samples, columns);
 
 /** The values of a whole step's scratch (`qlPrepare`, `qlTrend`, `qlTest`). */
 export function qlWholeScratchLength(rows, samples, columns) {
@@ -176,21 +179,20 @@ export const qlMomentLength = rows => squeezeVarRobustMomentLength(rows);
  * @param {ArrayLike<number>} factors - Each sample's TMM factor
  * @param {ArrayLike<number>} design - samples × columns, row-major, full column rank
  * @param {number} columns - 2 or more
- * @param {number} coefficient - The column tested
- * @param {Float64Array} state - `qlStateLength(rows, samples, columns)` values
+ * @param {number} tested - How many of the design's last columns are tested: 1 or more, fewer than the columns
+ * @param {Float64Array} state - `qlStateLength(rows, samples, columns, tested)` values
  * @param {Float64Array} scratch - `qlWholeScratchLength` values
  * @returns {number} The rows the trend is estimated from
- * @throws {KernelRefusal} `DISPERSION_REFUSALS` (`nb-dispersion.js`)
  */
-export function qlPrepare(counts, rows, samples, librarySizes, factors, design, columns, coefficient, state, scratch) {
-  if (state.length < qlStateLength(rows, samples, columns)) throw new RangeError('The quasi-likelihood state is too short for its rows, samples and columns');
-  const library = perSampleAt(P_LIBRARY, rows, samples);
-  const offset = perSampleAt(P_OFFSET, rows, samples);
-  const aveLibrary = perSampleAt(P_AVE_LIBRARY, rows, samples);
-  const avePrior = perSampleAt(P_AVE_PRIOR, rows, samples);
-  const fcLibrary = perSampleAt(P_FC_LIBRARY, rows, samples);
-  const fcOffset = perSampleAt(P_FC_OFFSET, rows, samples);
-  const fcPrior = perSampleAt(P_FC_PRIOR, rows, samples);
+export function qlPrepare(counts, rows, samples, librarySizes, factors, design, columns, tested, state, scratch) {
+  if (state.length < qlStateLength(rows, samples, columns, tested)) throw new RangeError('The quasi-likelihood state is too short for its rows, samples and columns');
+  const library = perSampleAt(P_LIBRARY, rows, samples, tested);
+  const offset = perSampleAt(P_OFFSET, rows, samples, tested);
+  const aveLibrary = perSampleAt(P_AVE_LIBRARY, rows, samples, tested);
+  const avePrior = perSampleAt(P_AVE_PRIOR, rows, samples, tested);
+  const fcLibrary = perSampleAt(P_FC_LIBRARY, rows, samples, tested);
+  const fcOffset = perSampleAt(P_FC_OFFSET, rows, samples, tested);
+  const fcPrior = perSampleAt(P_FC_PRIOR, rows, samples, tested);
   for (let s = 0; s < samples; s++) {
     state[library + s] = librarySizes[s] * factors[s];
     state[offset + s] = log(state[library + s]);
@@ -202,17 +204,16 @@ export function qlPrepare(counts, rows, samples, librarySizes, factors, design, 
     state[fcLibrary + s] = state[library + s] + 2 * state[fcPrior + s];
     state[fcOffset + s] = log(state[fcLibrary + s]);
   }
-  // The two designs: the full one answers the coefficient; the reduced one lacks its column.
-  const reduced = reducedAt(rows, samples);
-  for (let s = 0; s < samples; s++) {
-    for (let k = 0, j = 0; k < columns; k++) if (k !== coefficient) state[reduced + s * (columns - 1) + j++] = design[s * columns + k];
-  }
-  const oneWay = nbDesignInto(design, 0, samples, columns, coefficient, state, fullDesignAt(rows, samples, columns), scratch, 0);
-  nbDesignInto(state, reduced, samples, columns - 1, -1, state, reducedDesignAt(rows, samples, columns), scratch, 0);
-  state[qlValueAt(QL_VALUE.oneWay, rows)] = oneWay ? 1 : 0;
-  dispersionTableInto(state, tableAt(rows, samples, columns));
-  const kept = dispersionKept(counts, rows, samples, state, keptAt(rows, samples, columns));
-  state[qlValueAt(QL_VALUE.trendRows, rows)] = kept;
+  // The two designs: the full one answers the tested columns' coefficients; the reduced one lacks them.
+  const reduced = reducedAt(rows, samples, tested);
+  const others = columns - tested;
+  for (let s = 0; s < samples; s++) for (let k = 0; k < others; k++) state[reduced + s * others + k] = design[s * columns + k];
+  const oneWay = nbDesignInto(design, 0, samples, columns, tested, state, fullDesignAt(rows, samples, columns, tested), scratch, 0);
+  nbDesignInto(state, reduced, samples, others, 0, state, reducedDesignAt(rows, samples, columns, tested), scratch, 0);
+  state[qlValueAt(QL_VALUE.oneWay, rows, tested)] = oneWay ? 1 : 0;
+  dispersionTableInto(state, tableAt(rows, samples, columns, tested));
+  const kept = dispersionKept(counts, rows, samples, state, keptAt(rows, samples, columns, tested));
+  state[qlValueAt(QL_VALUE.trendRows, rows, tested)] = kept;
   return kept;
 }
 
@@ -225,15 +226,16 @@ export function qlPrepare(counts, rows, samples, librarySizes, factors, design, 
  * @param {number} rows
  * @param {number} samples
  * @param {number} columns
+ * @param {number} tested
  * @param {number} from
  * @param {number} to
  * @param {Float64Array} state
  * @param {Float64Array} scratch - `qlRangeScratchLength(samples, columns)` values
  */
-export function qlProfiles(counts, rows, samples, columns, from, to, state, scratch) {
-  dispersionProfiles(counts, samples, state, keptAt(rows, samples, columns), from, to, state, profilesAt(rows, samples, columns),
-    state, perSampleAt(P_LIBRARY, rows, samples), state, perSampleAt(P_OFFSET, rows, samples), state, tableAt(rows, samples, columns),
-    state, fullDesignAt(rows, samples, columns), scratch, 0, nbScratchLength(samples, columns));
+export function qlProfiles(counts, rows, samples, columns, tested, from, to, state, scratch) {
+  dispersionProfiles(counts, samples, state, keptAt(rows, samples, columns, tested), from, to, state, profilesAt(rows, samples, columns, tested),
+    state, perSampleAt(P_LIBRARY, rows, samples, tested), state, perSampleAt(P_OFFSET, rows, samples, tested), state, tableAt(rows, samples, columns, tested),
+    state, fullDesignAt(rows, samples, columns, tested), scratch, 0, nbScratchLength(samples, columns));
 }
 
 /**
@@ -244,20 +246,22 @@ export function qlProfiles(counts, rows, samples, columns, from, to, state, scra
  * @param {number} rows
  * @param {number} samples
  * @param {number} columns
+ * @param {number} tested
  * @param {Float64Array} state
  * @param {Float64Array} scratch - `qlWholeScratchLength` values
  * @param {Uint32Array} order - `numeric-order.js` `ascendingOrderScratch(rows).order` values
  * @param {Uint32Array} keys - `ascendingOrderScratch(rows).keys` values
+ * @throws {KernelRefusal} `DISPERSION_REFUSALS` (`nb-dispersion.js`)
  */
-export function qlTrend(counts, rows, samples, columns, state, scratch, order, keys) {
-  const kept = keptAt(rows, samples, columns);
-  const count = state[qlValueAt(QL_VALUE.trendRows, rows)];
-  const profiles = profilesAt(rows, samples, columns);
+export function qlTrend(counts, rows, samples, columns, tested, state, scratch, order, keys) {
+  const kept = keptAt(rows, samples, columns, tested);
+  const count = state[qlValueAt(QL_VALUE.trendRows, rows, tested)];
+  const profiles = profilesAt(rows, samples, columns, tested);
   const common = dispersionCommon(state, profiles, count, scratch, 0);
-  state[qlValueAt(QL_VALUE.commonDispersion, rows)] = common;
+  state[qlValueAt(QL_VALUE.commonDispersion, rows, tested)] = common;
   const logCpm = qlRowAt(QL_ROW.logCPM, rows);
-  const aveLibrary = perSampleAt(P_AVE_LIBRARY, rows, samples);
-  const avePrior = perSampleAt(P_AVE_PRIOR, rows, samples);
+  const aveLibrary = perSampleAt(P_AVE_LIBRARY, rows, samples, tested);
+  const avePrior = perSampleAt(P_AVE_PRIOR, rows, samples, tested);
   const counted = dispersionTrendLength(rows);
   const logMillion = log(1e6);
   for (let row = 0; row < rows; row++) {
@@ -270,33 +274,29 @@ export function qlTrend(counts, rows, samples, columns, state, scratch, order, k
 
 /**
  * Step 4, for rows `from … to − 1`: each one's fits at its trended
- * dispersion, into its places of the state's rows `QL_FITS_ROWS`.
+ * dispersion, into its places of the state's rows `qlFitsRows`.
  *
  * @param {ArrayLike<number>} counts
  * @param {number} rows
  * @param {number} samples
  * @param {number} columns
+ * @param {number} tested
  * @param {number} from
  * @param {number} to
  * @param {Float64Array} state
  * @param {Float64Array} scratch - `qlRangeScratchLength(samples, columns)` values
  */
-export function qlFits(counts, rows, samples, columns, from, to, state, scratch) {
-  const library = perSampleAt(P_LIBRARY, rows, samples);
-  const offset = perSampleAt(P_OFFSET, rows, samples);
-  const fcLibrary = perSampleAt(P_FC_LIBRARY, rows, samples);
-  const fcOffset = perSampleAt(P_FC_OFFSET, rows, samples);
-  const fcPrior = perSampleAt(P_FC_PRIOR, rows, samples);
-  const full = fullDesignAt(rows, samples, columns);
-  const reduced = reducedDesignAt(rows, samples, columns);
+export function qlFits(counts, rows, samples, columns, tested, from, to, state, scratch) {
+  const library = perSampleAt(P_LIBRARY, rows, samples, tested);
+  const offset = perSampleAt(P_OFFSET, rows, samples, tested);
+  const full = fullDesignAt(rows, samples, columns, tested);
+  const reduced = reducedDesignAt(rows, samples, columns, tested);
   const means = nbScratchLength(samples, columns);
-  const counted = means + samples;
   const dispersion = qlRowAt(QL_ROW.dispersion, rows);
   const deviance = qlRowAt(QL_ROW.deviance, rows);
   const devianceReduced = qlRowAt(QL_ROW.devianceReduced, rows);
   const dfZeros = qlRowAt(QL_ROW.dfZeros, rows);
   const leastMean = qlRowAt(QL_ROW.leastMean, rows);
-  const logFC = qlRowAt(QL_ROW.logFC, rows);
   for (let row = from; row < to; row++) {
     const y = row * samples;
     const phi = state[dispersion + row];
@@ -308,8 +308,38 @@ export function qlFits(counts, rows, samples, columns, from, to, state, scratch)
     state[leastMean + row] = least;
     nbFit(counts, y, state, library, state, offset, phi, state, reduced, scratch, 0, scratch, means);
     state[devianceReduced + row] = nbDeviance(counts, y, scratch, means, samples, phi);
-    for (let s = 0; s < samples; s++) scratch[counted + s] = counts[y + s] + state[fcPrior + s];
-    state[logFC + row] = nbFit(scratch, counted, state, fcLibrary, state, fcOffset, phi, state, full, scratch, 0, scratch, means) / Math.LN2;
+  }
+  qlChanges(counts, rows, samples, columns, tested, from, to, state, scratch);
+}
+
+/**
+ * The log2 fold changes of step 4 alone, for rows `from … to − 1`: the
+ * coefficients of the design's last columns with edgeR's prior count added,
+ * at each row's dispersion.
+ *
+ * @param {ArrayLike<number>} counts
+ * @param {number} rows
+ * @param {number} samples
+ * @param {number} columns
+ * @param {number} tested
+ * @param {number} from
+ * @param {number} to
+ * @param {Float64Array} state
+ * @param {Float64Array} scratch - `qlRangeScratchLength(samples, columns)` values
+ */
+export function qlChanges(counts, rows, samples, columns, tested, from, to, state, scratch) {
+  const library = perSampleAt(P_FC_LIBRARY, rows, samples, tested);
+  const offset = perSampleAt(P_FC_OFFSET, rows, samples, tested);
+  const prior = perSampleAt(P_FC_PRIOR, rows, samples, tested);
+  const full = fullDesignAt(rows, samples, columns, tested);
+  const means = nbScratchLength(samples, columns);
+  const counted = means + samples;
+  const dispersion = qlRowAt(QL_ROW.dispersion, rows);
+  const logFC = qlRowAt(QL_ROW.logFC, rows);
+  for (let row = from; row < to; row++) {
+    for (let s = 0; s < samples; s++) scratch[counted + s] = counts[row * samples + s] + state[prior + s];
+    nbFit(scratch, counted, state, library, state, offset, state[dispersion + row], state, full, scratch, 0, scratch, means);
+    for (let c = 0; c < tested; c++) state[logFC + c * rows + row] = nbCoefficient(state, full, scratch, 0, c) / Math.LN2;
   }
 }
 
@@ -322,6 +352,7 @@ export function qlFits(counts, rows, samples, columns, from, to, state, scratch)
  * @param {number} rows
  * @param {number} samples
  * @param {number} columns
+ * @param {number} tested
  * @param {Float64Array} state
  * @param {Float64Array} scratch - `qlWholeScratchLength` values
  * @param {Float64Array} moment - `qlMomentLength(rows)` values
@@ -329,7 +360,7 @@ export function qlFits(counts, rows, samples, columns, from, to, state, scratch)
  * @param {Uint32Array} keys - `ascendingOrderScratch(rows).keys` values
  * @throws {KernelRefusal} `LIMMA_REFUSALS.noPriorVariance`
  */
-export function qlTest(counts, rows, samples, columns, state, scratch, moment, order, keys) {
+export function qlTest(counts, rows, samples, columns, tested, state, scratch, moment, order, keys) {
   const deviance = qlRowAt(QL_ROW.deviance, rows);
   const devianceReduced = qlRowAt(QL_ROW.devianceReduced, rows);
   const dfZeros = qlRowAt(QL_ROW.dfZeros, rows);
@@ -352,12 +383,12 @@ export function qlTest(counts, rows, samples, columns, state, scratch, moment, o
     state[s2Post + row] = scratch[robustRowAt(ROBUST_ROW.posterior, rows) + row];
     state[dfPrior + row] = scratch[robustRowAt(ROBUST_ROW.priorDf, rows) + row];
   }
-  state[qlValueAt(QL_VALUE.dfPrior, rows)] = scratch[robustValueAt(ROBUST_VALUE.df2)];
+  state[qlValueAt(QL_VALUE.dfPrior, rows, tested)] = scratch[robustValueAt(ROBUST_VALUE.df2)];
   // The F test; the Poisson fits (in the scratch, the moderation done with it) where the bound applies.
-  const library = perSampleAt(P_LIBRARY, rows, samples);
-  const offset = perSampleAt(P_OFFSET, rows, samples);
-  const full = fullDesignAt(rows, samples, columns);
-  const reduced = reducedDesignAt(rows, samples, columns);
+  const library = perSampleAt(P_LIBRARY, rows, samples, tested);
+  const offset = perSampleAt(P_OFFSET, rows, samples, tested);
+  const full = fullDesignAt(rows, samples, columns, tested);
+  const reduced = reducedDesignAt(rows, samples, columns, tested);
   const means = nbScratchLength(samples, columns);
   const dispersion = qlRowAt(QL_ROW.dispersion, rows);
   const leastMean = qlRowAt(QL_ROW.leastMean, rows);
@@ -367,17 +398,17 @@ export function qlTest(counts, rows, samples, columns, state, scratch, moment, o
   const dfPooled = rows * (samples - columns);
   for (let row = 0; row < rows; row++) {
     const ratio = Math.max(0, state[devianceReduced + row] - state[deviance + row]);
-    const f = ratio / state[s2Post + row];
+    const f = ratio / tested / state[s2Post + row];
     const total = Math.min(state[dfPrior + row] + state[dfZeros + row], dfPooled);
     state[F + row] = f;
     state[dfTotal + row] = total;
-    let p = fTail(f, 1, total, true);
+    let p = fTail(f, tested, total, true);
     if (state[s2Post + row] * (1 + state[dispersion + row] * state[leastMean + row]) < 1) {
       const y = row * samples;
       nbFit(counts, y, state, library, state, offset, 0, state, full, scratch, 0, scratch, means);
       const poissonFull = nbDeviance(counts, y, scratch, means, samples, 0);
       nbFit(counts, y, state, library, state, offset, 0, state, reduced, scratch, 0, scratch, means);
-      const poisson = chiSquaredSurvival(Math.max(0, nbDeviance(counts, y, scratch, means, samples, 0) - poissonFull), 1);
+      const poisson = chiSquaredSurvival(Math.max(0, nbDeviance(counts, y, scratch, means, samples, 0) - poissonFull), tested);
       if (poisson > p) p = poisson;
     }
     state[pValue + row] = p;

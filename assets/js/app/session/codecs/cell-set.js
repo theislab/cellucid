@@ -23,6 +23,16 @@ import { yieldToMacrotask } from '../../../utils/yield-macrotask.js';
 import { decodeUvarint, uvarintLength, writeUvarint } from './varint.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { throwIfAborted, requireSignalOrNull } from '../../../utils/abort.js';
+import { ContractError, markDamaged } from '../../../utils/errors.js';
+
+/**
+ * Stored bytes that break the cell-set encoding by the rule `code`: the file
+ * that holds them is damaged (`utils/errors.js` `markDamaged`). The packages'
+ * codecs refuse the same bytes by the same code.
+ */
+function damagedCells(code, message) {
+  return markDamaged(new ContractError(code, message));
+}
 
 export const CELL_SET_SORTED_DELTA = 0;
 export const CELL_SET_BITSET = 1;
@@ -46,7 +56,7 @@ function toSortedCellIndices(indices, cellCount) {
     || typeof indices !== 'object'
     || !Number.isSafeInteger(indices.length)
   ) {
-    throw new TypeError('Cell-set indices must be an exact array-like collection.');
+    throw new ContractError('cell-set-indices', 'Cell-set indices must be an exact array-like collection.');
   }
   let sorted = indices instanceof Uint32Array ? indices : null;
   if (sorted !== null) {
@@ -59,19 +69,19 @@ function toSortedCellIndices(indices, cellCount) {
     for (let i = 0; i < indices.length; i++) {
       const value = indices[i];
       if (!Number.isInteger(value) || value < 0 || value > 0xffff_ffff) {
-        throw new TypeError(`Cell-set index at ${i} must be an unsigned 32-bit integer.`);
+        throw new ContractError('cell-set-index', `Cell-set index at ${i} must be an unsigned 32-bit integer.`);
       }
       sorted[i] = value;
     }
     sorted.sort();
     for (let i = 1; i < sorted.length; i++) {
       if (sorted[i] === sorted[i - 1]) {
-        throw new TypeError('Cell-set indices must be a set without duplicates.');
+        throw new ContractError('cell-set-duplicate', 'Cell-set indices must be a set without duplicates.');
       }
     }
   }
   if (sorted.length > 0 && sorted[sorted.length - 1] >= cellCount) {
-    throw new RangeError('Cell-set index exceeds the dataset cell count.');
+    throw new ContractError('cell-set-index-range', 'Cell-set index exceeds the dataset cell count.');
   }
   return sorted;
 }
@@ -109,7 +119,7 @@ function measureEncodings(sorted) {
  */
 export function encodeCellSet(indices, { cellCount }) {
   if (!Number.isSafeInteger(cellCount) || cellCount < 0) {
-    throw new TypeError('Cell-set cellCount must be a non-negative safe integer.');
+    throw new ContractError('cell-set-cell-count', 'Cell-set cellCount must be a non-negative safe integer.');
   }
   const sorted = toSortedCellIndices(indices, cellCount);
 
@@ -163,10 +173,10 @@ export function encodeCellSet(indices, { cellCount }) {
  */
 export async function decodeCellSet(bytes, { cellCount, signal }) {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
-    throw new TypeError('Cell set must be a non-empty Uint8Array.');
+    throw damagedCells('cell-set-empty', 'Cell set must be a non-empty Uint8Array.');
   }
   if (!Number.isSafeInteger(cellCount) || cellCount < 0) {
-    throw new TypeError('Cell-set cellCount must be a non-negative safe integer.');
+    throw new ContractError('cell-set-cell-count', 'Cell-set cellCount must be a non-negative safe integer.');
   }
   requireSignalOrNull(signal, 'Cell-set signal');
   throwIfAborted(signal);
@@ -176,10 +186,10 @@ export async function decodeCellSet(bytes, { cellCount, signal }) {
   if (encoding === CELL_SET_BITSET) {
     const bitsetLength = Math.ceil(cellCount / 8);
     if (bytes.byteLength !== 1 + bitsetLength) {
-      throw new Error('Cell-set bitset has the wrong length for the dataset cell count.');
+      throw damagedCells('cell-set-bitset-length', 'Cell-set bitset has the wrong length for the dataset cell count.');
     }
     if (cellCount % 8 !== 0 && (bytes[bytes.byteLength - 1] >>> (cellCount % 8)) !== 0) {
-      throw new Error('Cell-set bitset sets bits past the dataset cell count.');
+      throw damagedCells('cell-set-bitset-past-end', 'Cell-set bitset sets bits past the dataset cell count.');
     }
     let count = 0;
     for (let b = 1; b < bytes.byteLength; b++) {
@@ -206,7 +216,7 @@ export async function decodeCellSet(bytes, { cellCount, signal }) {
   if (encoding === CELL_SET_SORTED_DELTA) {
     let { value: count, nextOffset: offset } = decodeUvarint(bytes, 1);
     if (count > cellCount) {
-      throw new RangeError(`Cell set holds ${formatCountOf(count, 'cell')}; the dataset has ${cellCount}.`);
+      throw damagedCells('cell-set-count', `Cell set holds ${formatCountOf(count, 'cell')}; the dataset has ${cellCount}.`);
     }
     const out = new Uint32Array(count);
     let acc = 0;
@@ -216,18 +226,18 @@ export async function decodeCellSet(bytes, { cellCount, signal }) {
       let scale = 1;
       let b;
       do {
-        if (offset >= bytes.byteLength) throw new Error('Cell set is truncated.');
+        if (offset >= bytes.byteLength) throw damagedCells('cell-set-truncated', 'Cell set is truncated.');
         b = bytes[offset++];
         delta += (b & 0x7f) * scale;
         scale *= 0x80;
       } while ((b & 0x80) !== 0 && scale <= 0x8000_0000_0000);
-      if ((b & 0x80) !== 0) throw new Error('Cell-set delta is too long.');
+      if ((b & 0x80) !== 0) throw damagedCells('cell-set-delta-long', 'Cell-set delta is too long.');
       if (i > 0 && delta === 0) {
-        throw new Error('Cell-set indices must be strictly increasing.');
+        throw damagedCells('cell-set-order', 'Cell-set indices must be strictly increasing.');
       }
       acc += delta;
       if (acc >= cellCount) {
-        throw new RangeError('Cell-set index exceeds the dataset cell count.');
+        throw damagedCells('cell-set-index-range', 'Cell-set index exceeds the dataset cell count.');
       }
       out[i] = acc;
       if ((i + 1) % COOPERATIVE_DECODE_BUDGET === 0 && i + 1 < count) {
@@ -235,7 +245,7 @@ export async function decodeCellSet(bytes, { cellCount, signal }) {
         throwIfAborted(signal);
       }
     }
-    if (offset !== bytes.byteLength) throw new Error('Cell set has trailing bytes.');
+    if (offset !== bytes.byteLength) throw damagedCells('cell-set-trailing-bytes', 'Cell set has trailing bytes.');
     return out;
   }
 
@@ -249,18 +259,18 @@ export async function decodeCellSet(bytes, { cellCount, signal }) {
       const length = decodeUvarint(bytes, gap.nextOffset);
       offset = length.nextOffset;
       if (length.value < 1 || (r > 0 && gap.value < 1)) {
-        throw new Error('Cell-set runs must be non-empty and separated.');
+        throw damagedCells('cell-set-runs', 'Cell-set runs must be non-empty and separated.');
       }
       const start = previousEnd + gap.value;
       previousEnd = start + length.value;
       if (previousEnd > cellCount) {
-        throw new RangeError('Cell-set run exceeds the dataset cell count.');
+        throw damagedCells('cell-set-index-range', 'Cell-set run exceeds the dataset cell count.');
       }
       runs[r * 2] = start;
       runs[r * 2 + 1] = length.value;
       total += length.value;
     }
-    if (offset !== bytes.byteLength) throw new Error('Cell set has trailing bytes.');
+    if (offset !== bytes.byteLength) throw damagedCells('cell-set-trailing-bytes', 'Cell set has trailing bytes.');
     const out = new Uint32Array(total);
     let n = 0;
     for (let r = 0; r < runCount; r++) {
@@ -271,5 +281,5 @@ export async function decodeCellSet(bytes, { cellCount, signal }) {
     return out;
   }
 
-  throw new TypeError(`Cell-set encoding ${encoding} is not one this version reads.`);
+  throw damagedCells('cell-set-encoding', `Cell-set encoding ${encoding} is not one this version reads.`);
 }

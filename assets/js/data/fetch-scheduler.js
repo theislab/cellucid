@@ -34,6 +34,11 @@
  * download's priority without joining it, for a load whose callers share it
  * before they reach the scheduler.
  *
+ * A download that needs others first (a normalized gene, whose cells' totals
+ * are every gene summed) waits for them `aside`: it holds no place while it
+ * waits, since they would wait for its place and it for them, for ever. One
+ * canceled meanwhile ends there: what it would read next never starts.
+ *
  * A scheduler belongs to one dataset generation (`field/loading.js` keeps one
  * per generation): when the dataset is replaced it is closed, which aborts and
  * rejects everything it holds, so a download of the old dataset that never
@@ -42,9 +47,10 @@
  * @module data/fetch-scheduler
  */
 
-import { onAbort, abortReason, cancelled, requireSignalOrNull } from '../utils/abort.js';
+import { onAbort, abortReason, cancelled, requireSignalOrNull, throwIfAborted } from '../utils/abort.js';
 import { REMOTE_POLICY } from '../formats/io/byte-source.js';
 import { promiseWithResolvers } from '../utils/promise-resolvers.js';
+import { ContractError } from '../utils/errors.js';
 
 /** @typedef {'high'|'normal'|'bulk'|'low'} DownloadPriority */
 
@@ -55,7 +61,7 @@ const followers = new Set();
 
 function requireConcurrency(value) {
   if (!(value === Infinity || (Number.isSafeInteger(value) && value >= 1))) {
-    throw new TypeError('Background concurrency must be a positive whole number or Infinity.');
+    throw new ContractError('download-background-concurrency', 'Background concurrency must be a positive whole number or Infinity.');
   }
   return value;
 }
@@ -88,7 +94,7 @@ function isForeground(priority) {
  */
 export function requirePriority(priority) {
   if (typeof priority !== 'string' || !Object.hasOwn(RANK, priority)) {
-    throw new TypeError(
+    throw new ContractError('download-priority',
       'Download priority must be exactly "high", "normal", "bulk" or "low".'
     );
   }
@@ -101,14 +107,21 @@ export function requirePriority(priority) {
  *   key: string|object,
  *   priority: DownloadPriority,
  *   sequence: number,
- *   start: (signal: AbortSignal, priority: DownloadPriority) => Promise<T>,
+ *   start: (signal: AbortSignal, priority: DownloadPriority, aside: Aside) => Promise<T>,
  *   controller: AbortController,
  *   waiters: number,
  *   promise: Promise<T>,
  *   resolve: (value: T) => void,
  *   reject: (reason: unknown) => void,
- *   state: 'queued'|'running',
+ *   state: 'queued'|'running'|'ended',
+ *   waitsAside: number,
  * }} Download
+ */
+
+/**
+ * Wait for downloads this one needs first, without a place of its own
+ * meanwhile (module doc).
+ * @typedef {<R>(wait: () => Promise<R>) => Promise<R>} Aside
  */
 
 /** Whether `left` starts before `right`: higher priority, then first come. */
@@ -187,10 +200,10 @@ export class FetchScheduler {
    *   key: string|object,
    *   priority: DownloadPriority,
    *   signal?: AbortSignal|null,
-   *   start: (signal: AbortSignal, priority: DownloadPriority) => Promise<T>,
+   *   start: (signal: AbortSignal, priority: DownloadPriority, aside: Aside) => Promise<T>,
    * }} request - `start` performs the download under the shared signal, at
-   *   the download's priority when it starts; it is called at most once per
-   *   key and download.
+   *   the download's priority when it starts, and waits for other downloads
+   *   only `aside`; it is called at most once per key and download.
    * @returns {Promise<T>}
    */
   run({ key, priority, signal = null, start }) {
@@ -198,11 +211,11 @@ export class FetchScheduler {
       !(typeof key === 'string' && key.length > 0) &&
       !(key !== null && typeof key === 'object')
     ) {
-      throw new TypeError('A download needs a non-empty string or object key.');
+      throw new ContractError('download-key', 'A download needs a non-empty string or object key.');
     }
     requirePriority(priority);
     if (typeof start !== 'function') {
-      throw new TypeError('A download needs a start function.');
+      throw new ContractError('download-start', 'A download needs a start function.');
     }
     requireSignalOrNull(signal, 'A download signal');
     if (signal?.aborted) return Promise.reject(abortReason(signal));
@@ -249,6 +262,7 @@ export class FetchScheduler {
       resolve,
       reject,
       state: 'queued',
+      waitsAside: 0,
     };
     this._downloads.set(key, download);
     if (isForeground(priority)) this._start(download);
@@ -305,7 +319,7 @@ export class FetchScheduler {
     if (download.state === 'queued') {
       if (isForeground(priority)) this._start(download);
       else this._enqueue(download);
-    } else if (!wasForeground && isForeground(priority)) {
+    } else if (!wasForeground && isForeground(priority) && download.waitsAside === 0) {
       // A running background download the user now waits for holds the
       // background back like any foreground download.
       this._foregroundInFlight += 1;
@@ -313,8 +327,8 @@ export class FetchScheduler {
     }
   }
 
-  _start(download) {
-    download.state = 'running';
+  /** Give a running download its place, at its priority now. @private */
+  _take(download) {
     if (isForeground(download.priority)) {
       this._foregroundInFlight += 1;
       download.countedForeground = true;
@@ -322,12 +336,44 @@ export class FetchScheduler {
       this._backgroundInFlight += 1;
       download.countedBackground = true;
     }
+  }
+
+  /** Take the place of a download back. @private */
+  _release(download) {
+    if (download.countedForeground) {
+      download.countedForeground = false;
+      this._foregroundInFlight -= 1;
+    }
+    if (download.countedBackground) {
+      download.countedBackground = false;
+      this._backgroundInFlight -= 1;
+    }
+  }
+
+  /** `Aside` of one running download. @private */
+  async _waitAside(download, wait) {
+    download.waitsAside += 1;
+    this._release(download);
+    this._drain();
+    try {
+      const needed = await wait();
+      throwIfAborted(download.controller.signal);
+      return needed;
+    } finally {
+      download.waitsAside -= 1;
+      if (download.waitsAside === 0 && download.state === 'running' && this._closedReason === null) this._take(download);
+    }
+  }
+
+  _start(download) {
+    download.state = 'running';
+    this._take(download);
     const signal = download.controller.signal;
     // Started in the caller's own turn: the download begins exactly when it
     // would have without the scheduler.
     let started;
     try {
-      started = download.start(signal, download.priority);
+      started = download.start(signal, download.priority, wait => this._waitAside(download, wait));
     } catch (error) {
       started = Promise.reject(error);
     }
@@ -337,18 +383,12 @@ export class FetchScheduler {
   }
 
   _finish(download) {
+    download.state = 'ended';
     if (this._closedReason !== null) return;
     if (this._downloads.get(download.key) === download) {
       this._downloads.delete(download.key);
     }
-    if (download.countedForeground) {
-      download.countedForeground = false;
-      this._foregroundInFlight -= 1;
-    }
-    if (download.countedBackground) {
-      download.countedBackground = false;
-      this._backgroundInFlight -= 1;
-    }
+    this._release(download);
     this._drain();
   }
 

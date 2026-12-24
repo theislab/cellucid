@@ -2,12 +2,12 @@
  * The first property test of the history (the shared body; `history-tree-properties-*.test.mjs` run its seeds in shards): seeded random sequences of every operation on the
  * history (actions, undo, redo, jumps, branch here, switch, rename, archive,
  * main, lock, delete a step, delete a branch in both modes, squash, groups,
- * notes, bookmarks, the journal's undo and emptying, trackers started, used
+ * notes, bookmarks, the journal's undo and emptying, histories started, used
  * and removed, pausing and resuming, save and load), on fake domains whose
  * actions declare what they read. About one operation in ten runs while the
  * long work of a prepared action does (`c.sum`, which requires `b.inc` first
  * while b is 0), whose result lands after it: on whatever the operation left
- * (another branch, another tracker, a paused recording, a cleared history).
+ * (another branch, another history, a paused recording, a cleared history).
  * About one in four is preceded by a result made in a keyed domain
  * (`keyed.make`: every result in one value, each made from others) or by a
  * read of one (`keyed.read`). After every operation the history's invariants
@@ -17,7 +17,7 @@
  *   consistent, unique names, the head on the active branch's path, …);
  * - the head's values kept by the history equal the plain reading from the
  *   root, and what is shown equals them (while recording);
- * - every value a tracker refers to is in the pool, and after emptying
+ * - every value a history refers to is in the pool, and after emptying
  *   Recently deleted no value is left that nothing refers to;
  * - undoing a journaled edit from Recently deleted gives back exactly what
  *   was there before it;
@@ -38,8 +38,8 @@ import { createActionCatalog, defineAction } from '../assets/js/app/actions/cata
 import { createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { createDomainRegistry } from '../assets/js/app/actions/domains.js';
 import { historyActions } from '../assets/js/app/actions/definitions/history.js';
-import { createHistory } from '../assets/js/app/history/history.js';
-import { validateHistory } from '../assets/js/app/history/model.js';
+import { createHistoryController } from '../assets/js/app/history/history.js';
+import { validateHistories } from '../assets/js/app/history/model.js';
 import { pathTo, referencedHashes, valuesAt } from '../assets/js/app/history/tree.js';
 import { isCancellation } from '../assets/js/utils/abort.js';
 import { promiseWithResolvers } from '../assets/js/utils/promise-resolvers.js';
@@ -104,7 +104,7 @@ function apply(state, step) {
   }
 }
 
-function trackerId(n) {
+function historyId(n) {
   return `t-00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 }
 
@@ -130,12 +130,12 @@ async function makePage() {
   provideKeyed(dispatcher, page.state);
   let n = 0;
   let t = 0;
-  const history = createHistory({
+  const history = createHistoryController({
     dispatcher, domains: page.domains, dataset: { id: 'd1', name: 'Demo', cellOrder: null },
-    newTrackerId: () => trackerId(++n), now: () => ++t * 1000,
+    newHistoryId: () => historyId(++n), now: () => ++t * 1000,
   });
-  await history.startTracker();
-  return { page, dispatcher, history };
+  await history.startHistory();
+  return { page, dispatcher, history, opened: history.shownHashes() };
 }
 
 function pick(random, list) {
@@ -171,22 +171,22 @@ function comparable(snapshot) {
 /** The snapshot without what a restore itself changes: the journal, and the id counters (ids are never reused). */
 function withoutJournal(snapshot) {
   const copy = comparable(snapshot);
-  for (const tracker of copy.trackers) {
-    for (const key of ['journal', 'nextJournal', 'nextStep', 'nextBranch', 'nextGroup', 'nextNote']) delete tracker[key];
+  for (const history of copy.histories) {
+    for (const key of ['journal', 'nextJournal', 'nextStep', 'nextBranch', 'nextGroup', 'nextNote']) delete history[key];
   }
   return copy;
 }
 
-async function checkInvariants({ page, history }, label) {
+async function checkInvariants({ page, history, opened }, label) {
   const snapshot = history.snapshot();
   try {
-    validateHistory(snapshot);
+    validateHistories(snapshot);
   } catch (error) {
     throw new Error(`${label}: ${error.message}`);
   }
-  const tracker = history.active;
-  const head = valuesAt(tracker, tracker.headId);
-  for (const each of history.allTrackers()) {
+  const tree = history.active;
+  const head = valuesAt(tree, tree.headId);
+  for (const each of history.allHistories()) {
     for (const hash of referencedHashes(each)) assert.ok(history.pool.has(hash), `${label}: the pool holds ${hash.slice(0, 8)}`);
     // Every step's before-values are its parent's values (what every move relies on): one walk, values carried down.
     const stack = [[each.rootId, {}]];
@@ -200,11 +200,13 @@ async function checkInvariants({ page, history }, label) {
   }
   // §3.5: the pool holds no value nothing refers to (a merged gesture, an action that changed nothing or a
   // paused change keeps none).
-  const referenced = new Set([...Object.values(history.shownHashes()), ...Object.values(head)]);
-  for (const each of history.allTrackers()) referencedHashes(each, referenced);
+  // What the dataset opened with is referred to: a new history can start from it.
+  const referenced = new Set([...Object.values(history.shownHashes()), ...Object.values(head), ...Object.values(opened)]);
+  for (const hash of Object.values(opened)) assert.ok(history.pool.has(hash), `${label}: the pool holds what the dataset opened with`);
+  for (const each of history.allHistories()) referencedHashes(each, referenced);
   const loose = history.pool.hashes().filter(hash => !referenced.has(hash));
   assert.deepEqual(loose, [], `${label}: the pool keeps only values something refers to`);
-  if (tracker.paused === null) {
+  if (tree.paused === null) {
     for (const [domain, key] of Object.entries(KEYS)) {
       assert.equal(history.pool.get(head[domain]), page.state[key], `${label}: ${domain} shows the head's value`);
     }
@@ -228,9 +230,9 @@ function staleKeyedSteps(history) {
  * them. A step applied again that changed nothing is left out of both.
  */
 function expectedStaleKeyedSteps(history) {
-  const tracker = history.active;
-  const path = pathTo(tracker, tracker.headId);
-  const head = valuesAt(tracker, tracker.headId);
+  const tree = history.active;
+  const path = pathTo(tree, tree.headId);
+  const head = valuesAt(tree, tree.headId);
   const idsIn = hash => new Set(Object.values(history.pool.get(hash) ?? {}).map(result => result.id));
   const shown = idsIn(head[KEYED_DOMAIN]);
   const out = [];
@@ -267,8 +269,8 @@ async function keyedOperation(ctx, side, log) {
 
 /** The values at the head computed by applying every action again from the root, or null when a step is not an action. */
 function fullReapply(history) {
-  const tracker = history.active;
-  const [root, ...rest] = pathTo(tracker, tracker.headId);
+  const tree = history.active;
+  const [root, ...rest] = pathTo(tree, tree.headId);
   let state = Object.fromEntries(Object.entries(KEYS).map(([domain, key]) => [key, history.pool.get(root.after[domain])]));
   for (const step of rest) {
     if (step.kind !== 'action' || step.status !== 'applied') return null;
@@ -295,17 +297,17 @@ const JOURNALED = new Set([
 
 async function randomOperation(ctx, random, log) {
   const { history } = ctx;
-  const tracker = history.active;
-  const steps = [...tracker.steps.keys()];
-  const nonRoot = steps.filter(id => id !== tracker.rootId);
-  const branches = [...tracker.branches.values()];
+  const tree = history.active;
+  const steps = [...tree.steps.keys()];
+  const nonRoot = steps.filter(id => id !== tree.rootId);
+  const branches = [...tree.branches.values()];
   const roll = random();
   if (roll < 0.03) {
-    // Load this history's own snapshot beside its trackers (ids re-issued, names "(shared)").
+    // Load this history's own snapshot beside its histories (ids re-issued, names "(shared)").
     log.push('load beside');
     const saved = history.snapshot();
     const values = new Map(history.pool.hashes().map(hash => [hash, history.pool.get(hash)]));
-    await history.importTrackers(saved, { file: 'beside.cellucid', values });
+    await history.importHistories(saved, { file: 'beside.cellucid', values });
     return null;
   }
   if (roll < 0.06) {
@@ -359,34 +361,34 @@ async function randomOperation(ctx, random, log) {
     ['history.bookmark.set', { step: pick(random, steps), name: random() < 0.3 ? null : `Mark ${Math.floor(random() * 4)}` }],
     ['history.journal.empty', {}],
     random() < 0.6 ? ['history.recording.resume', {}] : ['history.recording.pause', {}],
-    ['history.tracker.start', { start: random() < 0.5 ? 'opened' : 'shown' }],
+    ['history.start', { start: random() < 0.5 ? 'opened' : 'shown' }],
     ['history.clear', { keep_state: random() < 0.7 }],
     ['history.turn.undo', { turn: `turn-${Math.floor(random() * 2)}`, only_own: random() < 0.5 }],
   ];
   if (nonRoot.length > 0) {
     ops.push(['history.step.delete', { step: pick(random, nonRoot) }]);
     const from = pick(random, nonRoot);
-    const run = pathTo(tracker, branches.find(b => b.id === tracker.steps.get(from).branch).tip).map(step => step.id);
+    const run = pathTo(tree, branches.find(b => b.id === tree.steps.get(from).branch).tip).map(step => step.id);
     const to = run[Math.min(run.length - 1, run.indexOf(from) + Math.floor(random() * 3))];
     ops.push(['history.squash', { from, to }]);
     ops.push(['history.group.create', { from, to, name: `G ${Math.floor(random() * 3)}` }]);
     ops.push(['history.step.revert', { step: pick(random, nonRoot) }]);
     ops.push(['history.branch.without', { step: pick(random, nonRoot) }]);
   }
-  if (tracker.groups.size > 0) {
-    ops.push(['history.group.remove', { group: pick(random, [...tracker.groups.keys()]) }]);
-    ops.push(['history.group.rename', { group: pick(random, [...tracker.groups.keys()]), name: `G ${Math.floor(random() * 3)}` }]);
+  if (tree.groups.size > 0) {
+    ops.push(['history.group.remove', { group: pick(random, [...tree.groups.keys()]) }]);
+    ops.push(['history.group.rename', { group: pick(random, [...tree.groups.keys()]), name: `G ${Math.floor(random() * 3)}` }]);
   }
   // Restores of older entries (not only the one just made), twice as likely.
-  const open = tracker.journal.filter(entry => !entry.purged);
+  const open = tree.journal.filter(entry => !entry.purged);
   if (open.length > 0) {
     ops.push(['history.journal.undo', { entry: pick(random, open).id }]);
     ops.push(['history.journal.undo', { entry: pick(random, open).id }]);
   }
-  const others = history.trackers().filter(each => each !== tracker);
+  const others = history.histories().filter(each => each !== tree);
   if (others.length > 0) {
-    ops.push(['history.tracker.use', { tracker: pick(random, others).id }]);
-    ops.push(['history.tracker.remove', { tracker: pick(random, history.trackers()).id }]);
+    ops.push(['history.use', { history: pick(random, others).id }]);
+    ops.push(['history.remove', { history: pick(random, history.histories()).id }]);
   }
   const [type, params] = pick(random, ops);
   log.push(`${type} ${JSON.stringify(params)}`);
@@ -439,8 +441,8 @@ export function runSeeds(from, to) {
         }
         // Undo of the edit just made puts back exactly what was there (from Recently deleted).
         if (done?.before && done.outcome?.journal && random() < 0.5) {
-          const tracker = ctx.history.active;
-          const restored = await act(ctx, 'history.journal.undo', { entry: done.outcome.journal, tracker: tracker.id });
+          const history = ctx.history.active;
+          const restored = await act(ctx, 'history.journal.undo', { entry: done.outcome.journal, history: history.id });
           if (restored?.restored === 'exact') {
             await ctx.history.idle();
             assert.deepEqual(withoutJournal(ctx.history.snapshot()), done.before, `${label}: the restore gives back what was there`);
@@ -468,7 +470,7 @@ export function runPoolTest() {
     await act(ctx, 'history.journal.empty', {});
     await ctx.history.idle();
     const kept = new Set(Object.values(ctx.history.shownHashes()));
-    for (const tracker of ctx.history.allTrackers()) referencedHashes(tracker, kept);
+    for (const history of ctx.history.allHistories()) referencedHashes(history, kept);
     for (const hash of ctx.history.pool.hashes()) assert.ok(kept.has(hash), `the pool keeps ${hash.slice(0, 8)} only while something refers to it`);
   });
 }

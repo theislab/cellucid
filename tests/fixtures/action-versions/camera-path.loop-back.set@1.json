@@ -1,9 +1,4 @@
 {
-  "examples": [
-    {
-      "enabled": false
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

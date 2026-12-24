@@ -1,23 +1,59 @@
 /* components/_opening.css
    The startup overlay: the opening under way while no dataset is shown
-   (app/opening-progress-view.js). It is centered over the empty viewer and
-   takes pointer events only on its panel, so the sidebar stays usable. The
-   bar is the shared job progress bar (_jobs.css). */
+   (app/opening-progress-view.js). It is centered in what the empty viewer
+   leaves free: beside the sidebar and the agents' side panel, below the
+   sidebar's button, above the selection bar and the chat's button. It takes
+   pointer events only on its panel, so what stands around it stays usable.
+   The bar is the shared job progress bar (_jobs.css). */
 
 .opening-overlay {
   position: fixed;
-  inset: 0;
+  inset: 0 var(--agent-panel-inline-size, 0px) 0 calc(var(--space-2-5) + var(--sidebar-width));
   z-index: var(--z-overlay);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: var(--space-6);
+  padding: calc(var(--space-2-5) + var(--sidebar-toggle-height) + var(--space-2)) var(--space-6)
+    calc(var(--space-2) + max(
+      var(--select-bar-block-size, 0px),
+      var(--agent-dock-block-size, 0px),
+      var(--phone-bar-space, 0px)
+    ));
   pointer-events: none;
   animation: opening-in var(--duration-fast) var(--easing-out);
 }
 
 .opening-overlay[hidden] {
   display: none;
+}
+
+:root[data-sidebar="hidden"] .opening-overlay {
+  left: 0;
+}
+
+/* The start's window says itself what opens, and shows the same ways to open
+   data: while it is open, neither stands behind it a second time. */
+.start-window[open] ~ .opening-overlay {
+  visibility: hidden;
+}
+
+/* A phone's sidebar covers the plot or is put away, and its button stands at
+   the top only while it covers it. */
+@media (max-width: 720px) {
+  .opening-overlay {
+    left: 0;
+    padding-inline: var(--space-3);
+    padding-top: var(--space-3);
+  }
+}
+
+/* A short screen (a phone on its side): the panel stands beside the
+   sidebar's button, not below it, and has the height. */
+@media (min-width: 721px) and (max-height: 480px) {
+  .opening-overlay {
+    padding-inline: calc(var(--sidebar-toggle-width) + var(--space-2));
+    padding-top: var(--space-2);
+  }
 }
 
 .opening-panel {
@@ -32,6 +68,8 @@
   color: var(--color-text-primary);
   font-family: var(--font-sans);
   pointer-events: auto;
+  /* A file's name, a link and a host are often one long word. */
+  overflow-wrap: anywhere;
 }
 
 /* Titled like every dialog (components/_modals.css, Dialog chrome). */
@@ -40,7 +78,6 @@
   font-size: var(--type-title);
   font-weight: var(--font-weight-medium);
   line-height: var(--leading-tight);
-  overflow-wrap: anywhere;
 }
 
 .opening-step {
@@ -58,7 +95,6 @@
   min-height: 1.4em;
   font-size: var(--type-hint);
   color: var(--color-text-tertiary);
-  overflow-wrap: anywhere;
 }
 
 /* How the opening reads its data, said up front (a file that cannot be read
@@ -67,7 +103,33 @@
   margin: 0;
   font-size: var(--type-hint);
   color: var(--color-text-secondary);
-  overflow-wrap: anywhere;
+}
+
+/* What a person should know before they pick one of the samples of a folder:
+   a short line each, what they mean behind the (i) beside them. */
+.opening-facts {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.opening-facts-lines {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--type-hint);
+  color: var(--color-text-secondary);
+}
+
+.opening-facts-lines > [data-tone="warning"] {
+  color: var(--color-warning-text);
+}
+
+.opening-facts[hidden],
+.opening-overlay:not([data-state="choosing"]) .opening-facts {
+  display: none;
 }
 
 /* The pace the opening's host is read at, while its requests are spaced
@@ -94,27 +156,58 @@
    folded, and the ways on, in place of the progress. */
 .opening-overlay[data-state="running"] .opening-failure,
 .opening-overlay[data-state="running"] .opening-actions,
-.opening-overlay[data-state="failed"] .opening-bar,
-.opening-overlay[data-state="failed"] .opening-detail,
-.opening-overlay[data-state="failed"] .opening-pace,
-.opening-overlay[data-state="failed"] .opening-note,
-.opening-overlay[data-state="failed"] .opening-cancel {
+.opening-overlay[data-state="waiting"] .opening-failure,
+.opening-overlay:is([data-state="failed"], [data-state="waiting"]) .opening-bar,
+.opening-overlay:is([data-state="failed"], [data-state="waiting"]) .opening-detail,
+.opening-overlay:is([data-state="failed"], [data-state="waiting"]) .opening-pace,
+.opening-overlay:is([data-state="failed"], [data-state="waiting"]) .opening-note,
+.opening-overlay:is([data-state="failed"], [data-state="waiting"]) .opening-cancel {
   display: none;
 }
 
-/* No dataset on screen and no opening: what the viewer is waiting
-   for and where to open one, with the button that shows that place. */
-.opening-overlay[data-state="empty"] .opening-bar,
-.opening-overlay[data-state="empty"] .opening-detail,
-.opening-overlay[data-state="empty"] .opening-pace,
-.opening-overlay[data-state="empty"] .opening-note,
-.opening-overlay[data-state="empty"] .opening-failure,
-.opening-overlay[data-state="empty"] .opening-cancel {
+/* No dataset on screen and no opening: the beginning, the start's ways to
+   open data (app/ui/onboarding/start-ways.js) in place of the opening. Taller
+   than its room, it scrolls inside its panel, and a file and a folder stay in
+   sight at the panel's top. The panel's inset above and below scrolls with
+   the ways, so no row shows above the two. */
+.opening-overlay:not([data-state="empty"]) .opening-beginning,
+.opening-overlay[data-state="empty"] .opening-panel > :not(.opening-beginning) {
   display: none;
+}
+
+.opening-overlay[data-state="empty"] .opening-panel {
+  width: min(520px, 100%);
+  max-height: 100%;
+  padding: 0 var(--space-3);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* A row the keyboard comes to stops below a file and a folder, which may
+     stand one under the other, with a row's height more: Firefox leaves a row
+     where it is while any part of it is in this room. */
+  scroll-padding-top: calc(4 * var(--space-11));
+}
+
+.opening-beginning {
+  padding-block: var(--space-3);
+}
+
+.opening-beginning .start-open {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  /* The gaps above and below it are its own: a row passes behind both. */
+  margin-block: calc(-1 * var(--space-2));
+  padding-block: var(--space-2);
+  background: var(--color-surface-elevated);
 }
 
 /* An opening waiting for the person to pick one of a file's objects: the
-   question, one button per object, and Cancel. */
+   question, one button per object, and Cancel. A folder of many samples has
+   more buttons than fit: they scroll, the question and Cancel stay. */
+.opening-overlay[data-state="choosing"] .opening-panel {
+  max-height: 100%;
+}
+
 .opening-overlay[data-state="choosing"] .opening-failure,
 .opening-overlay[data-state="choosing"] .opening-pace,
 .opening-overlay[data-state="choosing"] .opening-bar {
@@ -122,8 +215,32 @@
 }
 
 .opening-overlay[data-state="choosing"] .opening-actions {
-  flex-direction: column;
+  flex-flow: column nowrap;
+  /* From the top: what overflows at the start cannot be scrolled to. */
+  justify-content: flex-start;
   align-items: stretch;
+  min-height: 0;
+  overflow-y: auto;
+  /* Room for the focus ring, which a scrolling box cuts off. */
+  margin: calc(-1 * var(--space-1));
+  padding: var(--space-1);
+}
+
+.opening-overlay[data-state="choosing"] .opening-actions > * {
+  flex: none;
+}
+
+/* A question that asks for an amount: its number box within its words, above the buttons. */
+.opening-amount {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--type-body);
+  white-space: nowrap;
+}
+
+.opening-amount > input {
+  width: 8em;
 }
 
 /* A failed opening, or one waiting for a pick, waits for the person, so it
@@ -133,8 +250,7 @@
   z-index: var(--z-floating);
 }
 
-.opening-overlay[data-state="failed"] .opening-step,
-.opening-overlay[data-state="empty"] .opening-step {
+.opening-overlay[data-state="failed"] .opening-step {
   color: var(--color-text-secondary);
 }
 

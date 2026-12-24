@@ -47,9 +47,10 @@
  * relay's `SameSite=Strict` approver cookie: for the deployed relay the page
  * is served as https://www.cellucid.com (Playwright answers that origin from
  * the local server; the relay allows it), for a local relay (`--relay
- * http://127.0.0.1:8787`, `wrangler dev`) it is http://127.0.0.1:8000,
- * pointed at it with `__CELLUCID_RELAY_ORIGIN__`. Each waiting page is opened
- * in the tab's browser (another tab of its context), as Claude opens it in
+ * http://127.0.0.1:8787`, `wrangler dev` with `--host 127.0.0.1:8787`:
+ * relay/README.md, "A local relay") it is http://127.0.0.1:8000, pointed at
+ * it with `__CELLUCID_RELAY_ORIGIN__`. Each waiting page is opened in the
+ * tab's browser (another tab of its context), as Claude opens it in
  * the person's browser, then closed: its code and secret are read from it.
  * Nothing secret is printed: tokens and codes stay in memory. It is not part
  * of CI (it needs the network and the deployed relay).
@@ -62,7 +63,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
-import { plainText, resultDataOf } from '../assets/js/app/agent/bridge/mcp-content.js';
+import { plainText, resultValueOf } from '../assets/js/app/agent/bridge/mcp-content.js';
 import { VIEW_APP } from '../assets/js/app/agent/bridge/relay-protocol.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -203,8 +204,8 @@ async function call(accessToken, name, toolArgs = {}) {
 }
 
 const textOf = result => result.content.find(item => item.type === 'text')?.text ?? '';
-/** A result's data: the text between its data marks (`mcp-content.js`), as JSON. */
-const dataOf = result => JSON.parse(resultDataOf(textOf(result)) ?? textOf(result));
+/** What a result holds: the JSON between its data marks, its tables as lists (`mcp-content.js`), or its whole text as JSON. */
+const dataOf = result => resultValueOf(textOf(result)) ?? JSON.parse(textOf(result));
 
 function startServer() {
   const server = spawn(process.execPath, ['scripts/serve-browser-tests.mjs'], {
@@ -244,17 +245,7 @@ async function openTab(browser) {
   page.on('pageerror', error => console.log(`  page error: ${error.message}`));
   await page.goto(PAGE_URL, { waitUntil: 'domcontentloaded' });
   await page.locator('html[data-startup-phase="ready"]').waitFor({ timeout: 60_000 });
-  await dismissWelcome(page);
   return { context, page };
-}
-
-/** The first visit's welcome, closed as a person closes it. */
-async function dismissWelcome(page) {
-  const welcome = page.locator('#welcome-modal');
-  if (await welcome.isVisible()) {
-    await page.keyboard.press('Escape');
-    await welcome.waitFor({ state: 'hidden' });
-  }
 }
 
 /** Approve in the tab: by the relay page's link (a fresh load with the fragment) or by typing the code. */
@@ -275,7 +266,6 @@ async function approveInTab(page, display, { via, expectWho }) {
   must((await page.locator('#agent-approval-code').textContent()) === display, 'the tab shows another code');
   await page.locator('#agent-approval-allow').click();
   await dialog.waitFor({ state: 'hidden' });
-  await dismissWelcome(page);
   return who;
 }
 
@@ -360,7 +350,6 @@ async function main() {
         const notice = page.locator('#notification-center').filter({ hasText: 'started in another browser' });
         await notice.waitFor({ timeout: 30_000 });
         must(!(await page.locator('#agent-approval-dialog').isVisible()), 'the tab asks to allow it');
-        await dismissWelcome(page);
         return 'refused: "This connect code was started in another browser…"';
       } finally {
         await other.close();

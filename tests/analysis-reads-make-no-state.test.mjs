@@ -24,6 +24,7 @@ import { createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { ACTION_DEFINITIONS } from '../assets/js/app/actions/definitions/index.js';
 import { installAnalysisActions } from '../assets/js/app/analysis/actions.js';
 import { ANALYSIS_MODES } from '../assets/js/app/analysis/options/analysis-modes.js';
+import { ComparisonModule } from '../assets/js/app/analysis/comparison-module.js';
 import { AnalysisUIManager } from '../assets/js/app/analysis/ui/analysis-ui-manager.js';
 
 test('no read of the analyses, no stop and no estimate makes a mode: each reads through readPanelUI', async () => {
@@ -31,25 +32,35 @@ test('no read of the analyses, no stop and no estimate makes a mode: each reads 
   const read = [];
   const ui = {
     getOptions: () => ({}),
-    getSelectedPages: () => [],
+    cellsWords: () => null,
+    getOptionsNotRead: () => [],
+    getPlotOptions: () => [],
+    pagesCompared: () => [],
+    describeRun: () => null,
+    prepareDescription: async () => {},
     describeResult: () => ({ columns: [], rows: [], total: 0 }),
     getLastResult: () => null,
+    resultNeeded: () => 'It has no result yet; run it first (analysis_run).',
     isRunning: () => false,
     cancelRun: () => false,
     estimateRun: () => ({ ms: 1, bytes: null, what: 'a run' }),
     requiredSteps: () => [],
     isShown: () => false,
     getResultProvenance: () => null,
-    getStaleReasons: async () => [],
+    readyToRun: async () => null,
     exportSettings: () => ({}),
-    setOptions() {},
+    withFeaturesNamed: async options => ({ options, said: [] }),
+    readCategoriesNamed: async () => {},
+    setOptions: options => Object.keys(options),
     whenSettled: async () => {},
   };
   const comparisonModule = {
     dataLayer: { getPages: () => [], getAvailableVariables: () => [] },
     getAnalysisWindowManager: () => ({ listWindows: () => [] }),
     getPanelUI: modeId => { made.push(modeId); return ui; },
-    readPanelUI: (modeId, reader) => { read.push(modeId); return reader(ui); },
+    // The module's own, so a read that does not end at once is refused here as on the page.
+    readPanelUI(modeId, reader) { read.push(modeId); return ComparisonModule.prototype.readPanelUI.call(this, modeId, reader); },
+    _uiManager: { isInitialized: () => true, getUI: () => ui },
     listPanelUIs: () => [],
     getRows: () => [],
     getOpenMode: () => null,
@@ -58,14 +69,16 @@ test('no read of the analyses, no stop and no estimate makes a mode: each reads 
     locateUI: () => null,
     setChangeRecorder() {},
     setRunRequester() {},
+    setFigureAdder() {},
     setComputedResults() {},
     setOpenDatasetDescriber() {},
+    setHistoryReader() {},
   };
   const catalog = createActionCatalog(ACTION_DEFINITIONS);
   const dispatcher = createActionDispatcher({ catalog });
   const estimators = new Map();
   const actions = { ...dispatcher, provideEstimate: (type, estimator) => { estimators.set(type, estimator); return dispatcher.provideEstimate(type, estimator); } };
-  const remove = installAnalysisActions({ actions, comparisonModule, dockable: { place() {} }, section: null, describeOpenDataset: () => null, pictures: null, diagnosticTarget: () => null });
+  const remove = installAnalysisActions({ actions, comparisonModule, dockable: { place() {} }, section: null, describeOpenDataset: () => null, pictures: null });
   try {
     const reads = catalog.list()
       .filter(({ type, effect }) => type.startsWith('analysis.') && ['read', 'control'].includes(effect) && dispatcher.provided(type))

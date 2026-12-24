@@ -14,6 +14,10 @@ import test from 'node:test';
 
 import { DataState } from '../assets/js/app/state/core/data-state.js';
 import { createInMemoryDimensionManager } from '../assets/js/data/dimension-manager.js';
+import { recordNotices } from './helpers/recorded-notices.mjs';
+
+// Work that runs as long as work in progress waits to be shown publishes its card.
+recordNotices();
 
 const N = 4;
 

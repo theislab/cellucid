@@ -3,12 +3,15 @@
  * wrong: a host that hides paths starting with `_` or `.` (Jekyll, GitHub
  * Pages without `.nojekyll`) is refused instead of reading anndata's
  * `obs/_index` as empty, at no round trip in sequence for a host that serves
- * everything; and a canceled open or read leaves no unhandled rejection.
+ * everything; a host that serves nothing of the store any more (its sign-in
+ * page, a 404 for everything) fails the read, and is asked once for many
+ * absent chunks; and a canceled open or read leaves no unhandled rejection.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { ZarrFormatError, httpStore, openZarr } from '../assets/js/formats/zarr/index.js';
+import { httpStore, openZarr } from '../assets/js/formats/zarr/index.js';
+import { ZarrStoreWriter, v2Codecs } from '../assets/js/formats/zarr/writer.js';
 import { openDatasetStore } from '../assets/js/data/anndata/open.js';
 import { REMOTE_POLICY } from '../assets/js/formats/io/byte-source.js';
 import { LinkMeter } from '../assets/js/formats/io/link.js';
@@ -23,14 +26,15 @@ const HIDDEN = /(^|\/)[_.]/;
 /**
  * A fetch serving `entries` as a static host, `latencyMs` late on `time` (a
  * `virtualTime()`, `helpers/virtual-time.mjs`): `hides` answers 404 for a
- * key it matches (Jekyll hides `_` and `.` segments). Records each request
+ * key it matches (Jekyll hides `_` and `.` segments); `missing()` answers
+ * for an object it does not hold. Records each request
  * with when it started and ended on that clock, so they count round trips in
  * a row whatever the load on the machine.
  */
-function hostFetch(entries, { hides = null, latencyMs = 0, log = [], time = virtualTime(), missingStatus = 404 } = {}) {
+function hostFetch(entries, { hides = null, latencyMs = 0, log = [], time = virtualTime(), missingStatus = 404, missing = () => new Response(null, { status: missingStatus }) } = {}) {
   return async (url, init = {}) => {
     const key = decodeURIComponent(new URL(url).pathname.replace(/^\/host\//, ''));
-    const entry = { key, start: time.now(), end: null };
+    const entry = { key, method: init.method ?? 'GET', start: time.now(), end: null };
     log.push(entry);
     if (latencyMs > 0) {
       await new Promise((resolve, reject) => {
@@ -44,10 +48,16 @@ function hostFetch(entries, { hides = null, latencyMs = 0, log = [], time = virt
     if (init.signal?.aborted) throw init.signal.reason;
     entry.end = time.now();
     const bytes = hides?.test(key) ? undefined : entries.get(key);
-    if (bytes === undefined) return new Response(null, { status: missingStatus });
-    return new Response(bytes, { status: 200 });
+    if (bytes === undefined) return missing();
+    return new Response(entry.method === 'HEAD' ? null : bytes, { status: 200 });
   };
 }
+
+/** A site's own page, sent for any address it has nothing at (or while it asks for a sign-in). */
+const sitePage = () => new Response('<!doctype html><title>Site</title>', { status: 200, headers: { 'Content-Type': 'text/html' } });
+
+/** The chunks of `count` columns no writer wrote (every value the fill value), and one it did. */
+const absentChunks = count => Array.from({ length: count }, (_, i) => `X/c/${i}/9999`);
 
 test('an S3 or GCS bucket that answers 403 for a missing object: the root document a store lacks, and a chunk once the bucket served the store', async () => {
   for (const store of ['anndata/v2.zarr', 'anndata/v3.zarr']) {
@@ -67,10 +77,89 @@ test('an S3 or GCS bucket that answers 403 for a missing object: the root docume
     await assert.rejects((async () => {
       const web = await openZarr(httpStore('https://pages.test/host/', { fetch: hostFetch(withoutChunk, { missingStatus: 403 }) }));
       await web.get('obs/n_genes').read();
-    })(), /HTTP 403/);
+    })(), { code: 'http', status: 403 });
     // A bucket that refuses its metadata is private: refused, never read as empty.
-    await assert.rejects(openZarr(httpStore('https://bucket.s3.us-west-2.amazonaws.com/host/', { fetch: hostFetch(new Map(), { missingStatus: 403 }) })), /403/);
+    await assert.rejects(openZarr(httpStore('https://bucket.s3.us-west-2.amazonaws.com/host/', { fetch: hostFetch(new Map(), { missingStatus: 403 }) })), { code: 'http', status: 403 });
   }
+});
+
+for (const [how, host, gone, refusal] of [
+  ['answers everything with its page', 'https://pages.test/host/', sitePage, { code: 'unreadable', status: 200 }],
+  ['answers everything 404', 'https://pages.test/host/', () => new Response(null, { status: 404 }), { code: 'http', status: 404 }],
+  ['is a bucket made private (403)', 'https://bucket.s3.us-west-2.amazonaws.com/host/', () => new Response(null, { status: 403 }), { code: 'http', status: 404 }],
+]) {
+  test(`a host that ${how} once the store was opened: a read fails, no value is made of it, and the store reads on when it is served again`, async () => {
+    for (const name of ['anndata/v2.zarr', 'anndata/v3.zarr']) {
+      const entries = await corpusEntries(name);
+      let serving = true;
+      const served = hostFetch(entries);
+      const root = await openZarr(httpStore(host, { fetch: (url, init) => (serving ? served(url, init) : gone()) }));
+      const right = Array.from(await (await openZarr(httpStore(host, { fetch: served }))).get('obs/n_genes').read());
+      serving = false;
+      await assert.rejects(root.get('obs/n_genes').read(), refusal, name);
+      await assert.rejects(root.get('obs/_index').read(), refusal, `${name}: a hidden path is not what the host is blamed for`);
+      serving = true;
+      assert.deepEqual(Array.from(await root.get('obs/n_genes').read()), right, `${name}: nothing was taken as absent`);
+    }
+  });
+}
+
+test('a web page in place of one chunk, at a host that says 404 for what it has nothing at: the read fails, and the next one reads the values', async () => {
+  for (const name of ['anndata/v2.zarr', 'anndata/v3.zarr']) {
+    const entries = await corpusEntries(name);
+    const chunk = [...entries.keys()].find(key => /^obs\/n_genes\/(c\/)?0$/.test(key));
+    const served = hostFetch(entries);
+    const right = Array.from(await (await openZarr(httpStore('https://pages.test/host/', { fetch: served }))).get('obs/n_genes').read());
+    let page = true;
+    const root = await openZarr(httpStore('https://pages.test/host/', { fetch: (url, init) => (page && url.endsWith(`/${chunk}`) ? sitePage() : served(url, init)) }));
+    await assert.rejects(root.get('obs/n_genes').read(), { code: 'unreadable', status: 200 }, name);
+    page = false;
+    assert.deepEqual(Array.from(await root.get('obs/n_genes').read()), right, name);
+  }
+});
+
+test('absent chunks of a store that is served: read as absent whatever the host answers for them, its metadata asked about once a round trip, never once each', async () => {
+  const entries = await corpusEntries('anndata/v3.zarr');
+  for (const missing of [() => new Response(null, { status: 404 }), sitePage]) {
+    const log = [];
+    const latencyMs = 30;
+    const time = virtualTime();
+    const store = httpStore('https://pages.test/host/', { fetch: hostFetch(entries, { latencyMs, log, time, missing }), concurrency: 64 });
+    await store.get('zarr.json');
+    const from = log.length;
+    const started = time.now();
+    const keys = absentChunks(300);
+    assert.ok((await store.getMany(keys)).every(bytes => bytes === null));
+    const asked = log.slice(from).filter(entry => entry.key === 'zarr.json');
+    assert.ok(asked.every(entry => entry.method === 'HEAD'), 'the metadata is asked about, not read again');
+    const roundTrips = (time.now() - started) / latencyMs;
+    assert.ok(asked.length >= 1 && asked.length <= roundTrips, `${asked.length} questions in ${roundTrips} round trips`);
+    assert.ok(roundTrips <= Math.ceil(300 / 64) + 2, `${roundTrips} round trips for 300 chunks, 64 at once`);
+    const after = log.length;
+    await store.getMany(keys);
+    assert.equal(log.length, after, 'known absent: nothing is asked again');
+  }
+});
+
+test('an absence is believed by an object asked for after it, not by one asked for before', async () => {
+  const entries = await corpusEntries('anndata/v3.zarr');
+  let serving = true;
+  const answers = [];
+  const served = hostFetch(entries);
+  // `slow` was asked for while the store was served, and arrives once it is not.
+  const fetch = async (url, init) => {
+    if (!url.endsWith('/slow')) return serving ? served(url, init) : sitePage();
+    return new Promise(resolve => answers.push(() => resolve(new Response(new Uint8Array(8), { status: 200 }))));
+  };
+  const store = httpStore('https://pages.test/host/', { fetch });
+  await store.get('zarr.json');
+  const slow = store.get('slow');
+  await until(() => answers.length === 1, 'the slow object asked for');
+  serving = false;
+  const absent = store.get('X/c/0/9999');
+  answers[0]();
+  assert.equal((await slow).length, 8);
+  await assert.rejects(absent, { code: 'unreadable' });
 });
 
 for (const store of ['anndata/v2.zarr', 'anndata/v3.zarr']) {
@@ -79,17 +168,30 @@ for (const store of ['anndata/v2.zarr', 'anndata/v3.zarr']) {
     // Dot files stay served: a v2 store needs its .zmetadata to get this far.
     const hides = store.includes('v3') ? HIDDEN : /(^|\/)_/;
     const root = await openZarr(httpStore('https://pages.test/host/', { fetch: hostFetch(entries, { hides }) }));
-    await assert.rejects(root.get('obs/_index').read(), error => {
-      assert.ok(error instanceof ZarrFormatError);
-      assert.match(error.message, /hides paths that start with "_" or "\."/);
-      assert.match(error.message, /\.nojekyll/);
-      assert.match(error.message, /raw\.githubusercontent\.com|gh:/);
-      return true;
-    });
+    await assert.rejects(root.get('obs/_index').read(), { code: 'zarr-host-hides-paths' });
     // Arrays on served paths read as before.
     assert.equal((await root.get('obs/n_genes').read()).length, root.get('obs/n_genes').shape[0]);
   });
 }
+
+test('a store whose writer stored every chunk asks a host nothing about hidden paths until a chunk is missing, and then says why it is', async () => {
+  const written = new Map();
+  const store = new ZarrStoreWriter({ put: async (key, bytes) => { written.set(key, bytes); } }, { format: 2 });
+  store.group('');
+  store.group('obs');
+  for (const path of ['obs/_index', 'obs/kind']) {
+    const array = store.array(path, { shape: [2], chunks: [2], dtype: '|O', ...v2Codecs('|O') });
+    await array.appendRows(['one', 'two']);
+    await array.end();
+  }
+  await store.finish();
+  const log = [];
+  const read = async fetch => (await openZarr(httpStore('https://pages.test/host/', { fetch }))).get('obs/_index').read();
+  assert.deepEqual(await read(hostFetch(written, { log })), ['one', 'two']);
+  assert.deepEqual(log.map(entry => entry.key), ['.zmetadata', 'obs/_index/0'], 'the read asks for its chunk alone');
+  await assert.rejects(read(hostFetch(written, { hides: /(^|\/)_/ })), { code: 'zarr-host-hides-paths' });
+  await assert.rejects(read(hostFetch(new Map([...written].filter(([key]) => key !== 'obs/_index/0')))), { code: 'zarr-chunk-missing', key: 'obs/_index/0' });
+});
 
 test('a host that serves everything costs no round trip in sequence for the check, and opening none', async () => {
   const entries = await corpusEntries('anndata/v3.zarr');
@@ -205,7 +307,31 @@ test('a store with mirrors spreads its requests over their hosts and drops a mir
   const hosts = new Set(asked);
   assert.ok(hosts.has('own.test') && hosts.has('other.test'), `requests went to ${[...hosts].join(', ')}`);
   assert.ok(!asked.slice(burst).includes('broken.test'), 'a dropped mirror is not asked again');
-  assert.throws(() => httpStore('https://own.test/host/', { mirrors: ['ftp://x/'] }), /mirrors/);
+  assert.throws(() => httpStore('https://own.test/host/', { mirrors: ['ftp://x/'] }), { code: 'http-store-mirror' });
+});
+
+test('a mirror that serves nothing of the store any more is no evidence of an absent chunk: the store\'s own address is asked', async () => {
+  const entries = await corpusEntries('anndata/v3.zarr');
+  const served = hostFetch(entries);
+  const asked = [];
+  let mirrorServes = true;
+  const fetch = (url, init) => {
+    const mirror = new URL(url).host === 'other.test';
+    asked.push(mirror);
+    if (mirror && !mirrorServes) return Promise.resolve(sitePage());
+    return served(url.replace(/^https:\/\/[^/]+\/(mirror|host)\//, 'https://own.test/host/'), init);
+  };
+  const store = httpStore('https://own.test/host/', { fetch, mirrors: ['https://other.test/mirror/'], concurrency: 18 });
+  await store.get('zarr.json');
+  const keys = [...entries.keys()].filter(key => key !== 'zarr.json');
+  await store.getMany(keys.slice(0, 4));
+  assert.ok(asked.includes(true), 'the mirror served its share');
+  mirrorServes = false;
+  const rest = keys.slice(4, 12);
+  assert.deepEqual(await store.getMany(rest), rest.map(key => entries.get(key)));
+  const before = asked.length;
+  assert.deepEqual(await store.getMany(keys.slice(12, 16)), keys.slice(12, 16).map(key => entries.get(key)));
+  assert.ok(!asked.slice(before).includes(true), 'and the mirror is not asked again');
 });
 
 test('a store refuses a range answered as another range', async () => {
@@ -243,7 +369,7 @@ test('cancelling one read of a merged range leaves the others waiting for it; th
   await until(() => pending.length > 0, 'the request made');
   assert.equal(pending.length, 1, 'the two ranges are one request');
   a.abort(new DOMException('gene A no longer wanted', 'AbortError'));
-  await assert.rejects(readA, /gene A no longer wanted/);
+  await assert.rejects(readA, error => error === a.signal.reason);
   assert.equal(aborted, 0, 'the request goes on for B');
   pending[0]();
   assert.deepEqual((await readB)[0], data.subarray(200, 300));
@@ -283,7 +409,7 @@ test('a served store whose file changed on disk (409 from cellucid serve) is ref
   });
   changed = false;
   // Nothing of the store is read any more, even where the host answers again.
-  await assert.rejects(root.get('obsm/X_umap').read(), error => error.message === why);
+  await assert.rejects(root.get('obsm/X_umap').read(), { code: 'changed', message: why });
   // A 409 without a sentence of its own is said in Cellucid's words.
   const { changedWhereServed } = await import('../assets/js/formats/io/byte-source.js');
   assert.equal(changedWhereServed('atlas.zarr', null).message,

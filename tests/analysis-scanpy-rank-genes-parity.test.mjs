@@ -5,7 +5,9 @@
  * `scripts/generate-analysis-fixtures.py` with pinned scanpy, SciPy, numpy):
  *
  * - `groupMarkers` against `sc.tl.rank_genes_groups`: Wilcoxon without and
- *   with tie correction (the `normal` and `normal_tie` conventions), t-test,
+ *   with tie correction (the `normal` and `normal_tie` conventions; a case
+ *   that leaves `tie_correct` at scanpy's default runs under the Marker genes
+ *   form's default convention, so a form left as it opens is scanpy's), t-test,
  *   t-test with overestimated variance; against the rest, against `g2`, for a
  *   subset of groups (the others stay in the rest); on negative (scaled)
  *   values; scores, log fold changes (log1p undone, scanpy's 1e-9), p-values,
@@ -14,9 +16,12 @@
  *   the test and correction its scanpy names map to in the table a saved
  *   `uns['rank_genes_groups']` is written by (`shared/rank-genes-groups.js`),
  *   and the cases cover every row of it;
- * - `twoSampleDifferential` under the default `exact` convention against
- *   SciPy `mannwhitneyu` (exact when both sides are under 50 and untied, else
- *   asymptotic with tie and continuity correction).
+ * - `twoSampleDifferential`'s U and AUROC and the two-sample test of the
+ *   Detailed analysis (`math-utils.js` `mannWhitneyU`) against SciPy
+ *   `mannwhitneyu`: exact for untied samples under 50, asymptotic with tie
+ *   and continuity correction where a sample holds 50 or more. SciPy's exact
+ *   method leaves ties out, so a tied sample under 50 is held elsewhere, to
+ *   its permutation test (`analysis-exact-rank-sum.test.mjs`).
  *
  * Tolerances, each for a stated reason:
  * - scanpy stores `scores` and `logfoldchanges` as float32 and the kernel
@@ -42,11 +47,10 @@ import {
   groupMarkers,
   twoSampleDifferential,
 } from '../assets/js/app/analysis/operations/gene-statistics.js';
-import {
-  benjaminiHochbergAdjusted,
-  bonferroniAdjusted,
-} from '../assets/js/app/analysis/stats/statistical-tests.js';
-import { SCANPY_CORRECTIONS, SCANPY_METHODS } from '../assets/js/app/analysis/shared/rank-genes-groups.js';
+import { benjaminiHochbergAdjusted, bonferroniAdjusted } from '../assets/js/app/analysis/stats/corrected-p-values.js';
+import { mannWhitneyU } from '../assets/js/app/analysis/operations/math-utils.js';
+import { MARKER_OPTIONS } from '../assets/js/app/analysis/options/marker-options.js';
+import { SCANPY_CORRECTIONS, SCANPY_METHODS } from '../assets/js/app/analysis/shared/scanpy-names.js';
 
 const FIXTURE_URL = new URL('./fixtures/analysis/scanpy-reference.json', import.meta.url);
 const FIXTURE_TEXT = readFileSync(FIXTURE_URL, 'utf8');
@@ -114,7 +118,9 @@ const ADJUSTED = { bh: benjaminiHochbergAdjusted, bonferroni: bonferroniAdjusted
 function runCase(options) {
   const method = METHODS[options.method];
   assert.ok(method !== undefined, `scanpy's ${options.method} is no row of SCANPY_METHODS`);
-  const pConvention = options.tie_correct === true ? 'normal_tie' : 'normal';
+  const pConvention = options.tie_correct === undefined
+    ? MARKER_OPTIONS.entry('pConvention').default
+    : options.tie_correct === true ? 'normal_tie' : 'normal';
   const reference = options.reference === undefined ? -1 : GROUP_NAMES.indexOf(options.reference);
   const chosen = options.groups ?? GROUP_NAMES;
   const tested = Uint8Array.from(GROUP_NAMES, name => (chosen.includes(name) && name !== options.reference ? 1 : 0));
@@ -184,6 +190,9 @@ for (const [name, { options, groups }] of Object.entries(REFERENCE.rank_genes_gr
         assertFloat32Close(lane.pctIn[i] / 100, expected.pct_nz_group[rank], `${label} % in group`);
         if (expected.pct_nz_reference !== null) {
           assertFloat32Close(lane.pctRef[i] / 100, expected.pct_nz_reference[rank], `${label} % in rest`);
+        } else {
+          // scanpy gives no share of a chosen reference: it is that group's own, wherever the group is listed.
+          assert.equal(lane.pctRef[i], lanes[GROUP_NAMES.indexOf(options.reference)].pctIn[i], `${label} % in the reference`);
         }
       });
       // scanpy's order is the score's, largest first.
@@ -195,21 +204,30 @@ for (const [name, { options, groups }] of Object.entries(REFERENCE.rank_genes_gr
   });
 }
 
-test('the two-sample test under the default convention equals SciPy mannwhitneyu', () => {
+test('the two-sample test equals SciPy mannwhitneyu, exact and asymptotic', () => {
   const groupValues = (gene, groupName) => {
     const values = column(gene);
     return Float32Array.from(values.filter((_value, cell) => obs.group[cell] === groupName));
   };
   let exactCases = 0;
+  let asymptoticCases = 0;
   for (const entry of REFERENCE.mannwhitneyu) {
     const x = entry.x !== undefined ? Float64Array.from(entry.x) : groupValues(entry.gene, entry.a);
     const y = entry.y !== undefined ? Float64Array.from(entry.y) : groupValues(entry.gene, entry.b);
     const label = entry.gene ? `${entry.a} vs ${entry.b} ${entry.gene}` : `${x.length} vs ${y.length} untied`;
-    const result = twoSampleDifferential(geneSampleOf(x, 0), geneSampleOf(y, 1), 'wilcox');
+    const result = twoSampleDifferential(geneSampleOf(x, 0), geneSampleOf(y, 1), 'wilcox', { pConvention: 'exact' });
     assert.equal(result.statistic, Math.min(entry.U, x.length * y.length - entry.U), `${label} U`);
     assert.equal(result.auroc, entry.U / (x.length * y.length), `${label} AUROC`);
-    assertRelative(result.pValue, entry.p, P_TOLERANCE_RANK, `${label} p (${entry.method})`);
-    if (entry.method === 'exact') exactCases++;
+    const { pValue, pValueMethod } = mannWhitneyU(x, y);
+    assert.equal(pValueMethod, x.length < 50 && y.length < 50 ? 'exact' : 'asymptotic', label);
+    if (pValueMethod !== entry.method) continue;
+    assertRelative(pValue, entry.p, P_TOLERANCE_RANK, `${label} p (${entry.method})`);
+    if (entry.method === 'exact') {
+      exactCases++;
+      assertRelative(result.pValue, entry.p, P_TOLERANCE_RANK, `${label} p of differential expression`);
+    } else {
+      asymptoticCases++;
+    }
   }
-  assert.ok(exactCases >= 3, 'the exact distribution is exercised');
+  assert.ok(exactCases >= 3 && asymptoticCases >= 10, 'both are exercised');
 });

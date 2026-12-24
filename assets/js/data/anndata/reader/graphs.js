@@ -19,6 +19,7 @@ import { isGroup } from '../../../formats/store.js';
 import { AnnDataFormatError } from '../elements.js';
 import { graphLinesOn, readGraphRows, readPlacedGraphRows, storedGraph } from '../graph-lines.js';
 import { formatCountOf } from '../../../utils/format-units.js';
+import { ContractError } from '../../../utils/errors.js';
 
 export class AnnDataReaderGraphMethods {
   /**
@@ -101,9 +102,9 @@ export class AnnDataReaderGraphMethods {
   async getConnectivityRows(key, cells, { signal = null } = {}) {
     this._ensureOpen();
     await this._ready([`obsp/${requireObspKey(key)}`], { signal });
-    if (!(cells instanceof Uint32Array)) throw new TypeError('Connectivity rows are asked for by a Uint32Array of open cells.');
+    if (!(cells instanceof Uint32Array)) throw new ContractError('graph-row-cells-type', 'Connectivity rows are asked for by a Uint32Array of open cells.');
     for (let i = 0; i < cells.length; i++) {
-      if (cells[i] >= this._nObs) throw new RangeError(`Cell ${cells[i]} is outside the ${formatCountOf(this._nObs, 'open cell')}.`);
+      if (cells[i] >= this._nObs) throw Object.assign(new RangeError(`Cell ${cells[i]} is outside the ${formatCountOf(this._nObs, 'open cell')}.`), { code: 'graph-row-cell-outside' });
     }
     const metadata = this._connectivityMetadata(key);
     if (metadata === null) return null;
@@ -116,7 +117,7 @@ export class AnnDataReaderGraphMethods {
       const order = Uint32Array.from(cells.keys()).sort((a, b) => stored[a] - stored[b]);
       const lines = Uint32Array.from(order, slot => stored[slot]);
       for (let i = 1; i < lines.length; i++) {
-        if (lines[i] === lines[i - 1]) throw new RangeError('Connectivity rows are asked for distinct cells.');
+        if (lines[i] === lines[i - 1]) throw Object.assign(new RangeError('Connectivity rows are asked for distinct cells.'), { code: 'graph-row-cell-twice' });
       }
       const rowOptions = this._graphLineOptions(readOptions);
       // The rows alone, or the whole graph streamed when that costs less
@@ -138,7 +139,7 @@ export class AnnDataReaderGraphMethods {
         for (let entry = read.pointers[line]; entry < read.pointers[line + 1]; entry++) {
           const column = Number(read.indices[entry]);
           if (!(column >= 0 && column < nStored) || !Number.isInteger(column)) {
-            throw new AnnDataFormatError(`Connectivity index ${String(read.indices[entry])} is outside axis bounds [0, ${nStored})`);
+            throw new AnnDataFormatError('anndata-graph-index-range', `Connectivity index ${String(read.indices[entry])} is outside axis bounds [0, ${nStored})`);
           }
           const neighbor = positions === null ? column : positions.get(column);
           kept[entry] = neighbor < 0 || column === lines[line] || Number(read.data[entry]) === 0 ? -1 : neighbor;

@@ -13,7 +13,17 @@
  * slot, as in the byte reader. An object the host answers 404 (or 410) for is absent, so
  * it reads as the fill value; so is one it answers with a web page (a
  * single-page site's page for any path it has nothing at, sent as 200:
- * `isWebPageAnswer`), since no Zarr object is HTML. An S3 or Google Cloud Storage bucket that does
+ * `isWebPageAnswer`), since no Zarr object is HTML. But a host that has
+ * nothing of the store any more answers the same for every object of it: a
+ * sign-in page once a session ran out, a site taken down, a folder moved. So
+ * an absence is believed only once the store answered something asked for
+ * after it (`requireServed`), its root document asked again (one `HEAD` for
+ * all the absences before it) unless another object came first; where that
+ * is a page or absent too, the read fails with what answered, and nothing is
+ * kept or forgotten. And a page is an absence only at a host that answers a
+ * path nobody has with one (`requirePageOfNothing`, asked once): at any other
+ * it stands in for an object that is there (a proxy's or a portal's page for
+ * one request), and the read fails. An S3 or Google Cloud Storage bucket that does
  * not let the reader list it answers 403 for a missing object
  * (`io/s3.js` `bucketHidesMissing`). On such a bucket a 403 is that object
  * being absent for the two root metadata documents opening asks for in
@@ -51,8 +61,8 @@
  * judged as `httpByteSource` judges one (`io/mirrors.js`): dropped when it
  * answers as the store's own URL would not, struck when silent or
  * unreachable (dropped at the second strike in a row), kept when busy, and the request asked of the
- * store's own URL at once; a mirror's "absent" (404) counts only once it
- * has answered an object.
+ * store's own URL at once; a mirror's "absent" (404) counts as the store's
+ * own does, once that mirror served the store after it.
  *
  * A range's answer that names another range, or another size of an object
  * whose size is known, is refused (`requireAnsweredRange`).
@@ -83,8 +93,9 @@
  * metadata and one read of each array read so far are compared, once per
  * deployment of the metadata. The same bytes read on, silently. Any other
  * bytes, another size or an object gone are the store rewritten: the read is
- * refused as changed, every kept copy of the store forgotten, and every later
- * read of this store refused too.
+ * refused as changed, and every later read of this store too. Other bytes and
+ * another size make every kept copy of the store stale, and it is forgotten;
+ * an object gone shows no other version of it, and what is kept stays.
  *
  * Requests go through `routedFetch`: a store of a notebook widget's host
  * (`EMBEDDED_HOST_ORIGIN`) is read through the page that embeds the viewer.
@@ -122,8 +133,10 @@ import {
   isTransientAnswer,
   isTransientStatus,
   isWebPageAnswer,
+  ownFaultOf,
   requireAnsweredRange,
   changedWhereServed,
+  refusedStatusError,
   spreadOf,
   transientStatusError,
   withRetries,
@@ -137,6 +150,8 @@ import { realmHosts } from '../../io/hosts.js';
 import { storeObjects, storeObjectsKey } from '../../io/range-cache.js';
 import { batchedRanges, createLimiter, normalizeKey } from './common.js';
 import { formatCountOf } from '../../../utils/format-units.js';
+import { ContractError } from '../../../utils/errors.js';
+import { SharedWorks, awaitWithSignal } from '../../../utils/abort.js';
 
 /**
  * What this browser keeps of a store's objects across visits, as the store
@@ -159,7 +174,11 @@ import { formatCountOf } from '../../../utils/format-units.js';
  *   Kept bytes, every one of them kept; rejects when a kept page is damaged
  * @property {(start: number, bytes: Uint8Array, key: string, facts: {size: number|null, validator: string|null}) => void} keep
  *   Keep bytes fetched at `start`, with what the host said of the object
- * @property {() => void} changed - The store changed on its host: every kept copy of it is stale
+ * @property {(start: number, bytes: Uint8Array, key: string, facts: {size: number|null, validator: string|null}) => void} replace
+ *   Keep bytes read again (`io/anew.js`) in place of the damaged ones kept
+ * @property {() => Promise<void>} letGo - Forget every kept byte of the store, and go on keeping
+ * @property {() => void} changed - The store's host showed another version of it: every kept copy of it is stale
+ * @property {() => Promise<void>} close - Complete what is being kept and let it all go
  */
 
 /** The objects that name a store's version: its consolidated metadata. */
@@ -167,6 +186,12 @@ const METADATA_KEYS = new Set(['.zmetadata', 'zarr.json']);
 
 /** The root documents opening asks for in turn, one of which a store lacks (`zarr/open.js`). */
 const ROOT_PROBES = METADATA_KEYS;
+
+/** A path no store has an object at. */
+const NOWHERE = 'cellucid-nothing-is-here';
+
+/** What `requestFrom` gives for an object a web page was answered in place of. */
+const WEB_PAGE = Symbol('a web page in place of an object');
 
 /**
  * A response's validators, as one string: its strong `ETag` (a weak one
@@ -197,7 +222,10 @@ function totalOfAnswer(response) {
  *          onTransfer?: (progress: {url: string, bytes: number, requests: number, ms: number}) => void,
  *          mirrors?: string[],
  *          hosts?: ReturnType<import('../../io/hosts.js').createHostBook>,
- *          keeping?: {version: string, open: () => Promise<StoreKeptParts|null>}|null}} [options]
+ *          keeping?: {version: string, open: () => Promise<StoreKeptParts|null>}|null,
+ *          allowed?: (() => Promise<void>)|null}} [options]
+ *   `allowed`: what the first request waits for (what is kept is read
+ *   without it), and fails with; asked again until it lets one go;
  *   `keeping`: a store whose version names its content (`version`, its
  *   provider's) and what this browser keeps of it (`open`);
  *   `mergeGapBytes` and `maxRequestBytes` hold until a link given as
@@ -220,15 +248,16 @@ export function httpStore(baseUrl, {
   onTransfer = null,
   mirrors = [],
   hosts = realmHosts,
+  allowed = null,
 } = {}) {
   let base;
   try {
     base = new URL(baseUrl);
   } catch {
-    throw new TypeError('httpStore needs an absolute URL.');
+    throw new ContractError('http-store-url', 'httpStore needs an absolute URL.');
   }
-  if (base.protocol !== 'https:' && base.protocol !== 'http:') throw new TypeError('httpStore reads http(s) URLs only.');
-  if (typeof fetchImpl !== 'function') throw new TypeError('httpStore needs fetch.');
+  if (base.protocol !== 'https:' && base.protocol !== 'http:') throw new ContractError('http-store-scheme', 'httpStore reads http(s) URLs only.');
+  if (typeof fetchImpl !== 'function') throw new ContractError('http-store-fetch', 'httpStore needs fetch.');
   if (!base.pathname.endsWith('/')) base.pathname += '/';
   /** The store's URL, then its mirrors; requests asked of each; mirrors proven or dropped. */
   const bases = [base, ...mirrors.map(mirror => {
@@ -236,16 +265,28 @@ export function httpStore(baseUrl, {
     try {
       parsed = new URL(mirror);
     } catch {
-      throw new TypeError('httpStore mirrors are absolute http(s) URLs.');
+      throw new ContractError('http-store-mirror', 'httpStore mirrors are absolute http(s) URLs.');
     }
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new TypeError('httpStore mirrors are absolute http(s) URLs.');
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new ContractError('http-store-mirror', 'httpStore mirrors are absolute http(s) URLs.');
     if (!parsed.pathname.endsWith('/')) parsed.pathname += '/';
     return parsed;
   })];
   /** Which address each request goes to, and which mirrors are still asked (`io/mirrors.js`). */
   const addresses = createMirrorSet(bases.length);
-  /** Mirrors that have answered an object: their "absent" counts. */
-  const provenMirrors = new Set();
+  /**
+   * The absences each address answered, counted, and how many of them it
+   * answered something of the store after: those are believed
+   * (`requireServed`).
+   */
+  const absences = bases.map(() => ({ answered: 0, believed: 0 }));
+  /** Whether each address is known to answer a path nobody has with a web page (`requirePageOfNothing`). */
+  const pageOfNothing = bases.map(() => false);
+  /** The question whether an address still serves the store, shared by every read whose absence waits on it. */
+  const asking = new SharedWorks();
+  /** The first object the store answered, its root document: what `requireServed` asks for again. */
+  let root = null;
+  /** Its validator when it was last asked for again. */
+  let rootNow = null;
   const storeName = name ?? (decodeURIComponent(base.pathname.split('/').filter(Boolean).pop() ?? '') || base.host);
   const absent = new Set(absentStatuses);
   /** A bucket answering 403 for a missing object, at every address (`bucketHidesMissing`). */
@@ -296,11 +337,29 @@ export function httpStore(baseUrl, {
    * the store's other openings of this version (`pageObjects`).
    */
   const absentKeys = new Set();
-  /** The host answered `key` as absent (after `requireNotGone`): remembered here, across visits under a content version, and in the page. */
-  const noteAbsent = (key, parts) => {
-    absentKeys.add(key);
+  /** The root documents a web page was answered in place of, when last asked, each with its host (`webPageAt`). */
+  const webPages = new Map();
+  const keepAbsent = (key, parts) => {
     parts?.keepAbsent(key);
     if (!METADATA_KEYS.has(normalizeKey(key))) pageObjects()?.keepAbsent(key);
+  };
+  /**
+   * `key` is absent (after `requireNotGone`): remembered here, across visits
+   * under a content version, and in the page. What was asked for before the
+   * store served anything (a root document it lacks) is kept once it has.
+   * An object that may be a piece this copy lacks (`required`) never is:
+   * once it was mended the next read finds it.
+   */
+  const noteAbsent = (key, parts, { required = false }) => {
+    if (required) return;
+    absentKeys.add(key);
+    if (root !== null) keepAbsent(key, parts);
+  };
+  /** The store served `key`: the first it serves is its root document. */
+  const noteServed = (key, parts) => {
+    if (root !== null) return;
+    root = normalizeKey(key);
+    for (const lacked of absentKeys) keepAbsent(lacked, parts);
   };
   /** Whether `key` is known absent: by this store, across visits, or by the page for this version (metadata is always the host's). */
   const knownAbsent = async (key, parts, signal) => {
@@ -314,6 +373,8 @@ export function httpStore(baseUrl, {
     return false;
   };
   let suffixRanges = true;
+  /** Whether `allowed` let a request go. */
+  let allowedOnce = false;
   /**
    * What this browser keeps of the store's objects (`keeping`), asked at
    * the store's first read: a promise of the kept parts (null: nothing
@@ -348,11 +409,20 @@ export function httpStore(baseUrl, {
 
   const metadataKey = () => [...METADATA_KEYS].find(key => validators.has(key)) ?? null;
 
-  /** Refuse `key`'s read: the store was rewritten. Every later read is refused too. */
+  /**
+   * Refuse `key`'s read: the store was rewritten. Every later read is
+   * refused too. `parts`: what is kept of the store, stale now that its host
+   * showed other bytes; null where it showed none (an object is gone).
+   */
   const refuseRewritten = (parts, key) => {
     rewritten = `${storeName} changed on the host while it was open ('${key}' is not what was read before); open it again to read the new version.`;
-    if (parts !== null) parts.changed();
+    parts?.changed();
     return new ByteSourceError(BYTE_SOURCE_FAILURES.CHANGED, rewritten);
+  };
+  /** Refuse `key`'s read for what the store is found to hold (`storeHolds`), unless it is what was read. */
+  const requireHeld = async (parts, key, holding) => {
+    const holds = await holding;
+    if (holds !== 'same') throw refuseRewritten(holds === 'gone' ? null : parts, key);
   };
 
   /** A witness's bytes as the host holds them now, or null when it holds no such object. */
@@ -364,48 +434,47 @@ export function httpStore(baseUrl, {
   };
 
   /**
-   * Whether the store still holds what was read: its consolidated metadata
-   * compared whole, and one read of each array read. Asked once per
-   * deployment of the metadata (one `HEAD` tells it is known); concurrent
-   * reads share one asking.
+   * What the store holds of what was read: `same`, `different` (other
+   * bytes), or `gone` (an object read before is absent now). Its
+   * consolidated metadata is compared whole, and one read of each array
+   * read. Asked once per deployment of the metadata (one `HEAD` tells it is
+   * known); concurrent reads share one asking. Fails where the host serves
+   * the store no more: that says nothing of what it holds.
    *
    * @param {string|null|undefined} [answered] - The metadata's validator when the caller just asked it
-   * @returns {Promise<boolean>}
+   * @returns {Promise<'same'|'different'|'gone'>}
    */
-  const storeHoldsWhatWasRead = answered => {
+  const storeHolds = answered => {
     // Shared by every read waiting on it, so no one read's Stop ends it.
     proving ??= (async () => {
       const key = metadataKey();
       let now = null;
       if (key !== null) {
-        if (answered === undefined) {
-          const head = await request(key, { method: 'HEAD' });
-          if (head === null) return false;
-          now = validatorOf(head.response);
-        } else {
-          now = answered;
-        }
-        if (now !== null && now === provenAt) return true;
-        const metadata = await request(key, {});
-        if (metadata === null || witness.compare(normalizeKey(key), 0, metadata.bytes) === 'different' || witness.sizeDiffers(normalizeKey(key), metadata.bytes.length)) return false;
+        now = answered === undefined ? validatorOf((await requestRoot(key, 'HEAD')).response) : answered;
+        if (now !== null && now === provenAt) return 'same';
+        const { bytes } = await requestRoot(key, 'GET');
+        if (witness.compare(normalizeKey(key), 0, bytes) === 'different' || witness.sizeDiffers(normalizeKey(key), bytes.length)) return 'different';
       }
       const asked = witness.witnessesOfArrays().filter(each => !METADATA_KEYS.has(each.key));
-      const holds = await Promise.all(asked.map(async each => witnessHolds(each, await askWitness(each, null))));
-      if (holds.includes(false)) return false;
+      const holds = await Promise.all(asked.map(async each => {
+        const bytes = await askWitness(each, null);
+        return bytes === null ? 'gone' : witnessHolds(each, bytes) ? 'same' : 'different';
+      }));
+      for (const other of /** @type {const} */ (['different', 'gone'])) if (holds.includes(other)) return other;
       provenAt = now;
-      return true;
+      return 'same';
     })().finally(() => {
       proving = null;
     });
     return proving;
   };
 
-  /** Whether what was fetched of `key`, under a validator that moved, is what was read of it before. */
-  const sameObject = async (parts, key, start, result, size, signal) => {
+  /** What the store holds (`storeHolds`), by what was fetched of `key` under a validator that moved and what was read of it before. */
+  const holdsObject = async (parts, key, start, result, size, signal) => {
     const id = normalizeKey(key);
-    if (witness.sizeDiffers(id, size)) return false;
+    if (witness.sizeDiffers(id, size)) return 'different';
     const held = parts?.objectInfo(key)?.size ?? null;
-    if (held !== null && size !== null && held !== size) return false;
+    if (held !== null && size !== null && held !== size) return 'different';
     // Its own bytes first: the same range read before, what is kept of it, or a read of it before.
     let own = start === null ? 'unknown' : witness.compare(id, start, result.bytes);
     if (own === 'unknown' && start !== null) {
@@ -417,7 +486,7 @@ export function httpStore(baseUrl, {
       if (read !== null) own = witnessHolds(read, await askWitness(read, signal)) ? 'same' : 'different';
     }
     // Nothing of its own to compare proves nothing of it.
-    return own === 'same' && await storeHoldsWhatWasRead();
+    return own === 'same' ? storeHolds() : 'different';
   };
 
   /** Refuse every read once the store was found rewritten, whatever is held of it: nothing mixes two versions. */
@@ -425,9 +494,18 @@ export function httpStore(baseUrl, {
     if (rewritten !== null) throw new ByteSourceError(BYTE_SOURCE_FAILURES.CHANGED, rewritten);
   };
 
-  /** The host answered `key` as absent: an object read before and gone is a store rewritten; otherwise it is only absent. */
-  const requireNotGone = async (key) => {
-    if (witness.has(normalizeKey(key))) throw refuseRewritten(await keptParts(), key);
+  /**
+   * `key` is absent. An object read before (or on an earlier visit, by what
+   * is kept of it) and gone is a store rewritten; one never read is only
+   * absent, in the store that was opened: where its root document was
+   * deployed again meanwhile, what was read decides.
+   */
+  const requireNotGone = async (parts, key) => {
+    requireNotRewritten();
+    if (witness.has(normalizeKey(key)) || (parts?.objectInfo(key) ?? null) !== null) throw refuseRewritten(null, key);
+    const read = validators.get(root) ?? null;
+    if (rootNow !== null && read !== null && rootNow !== read && rootNow !== provenAt) await requireHeld(parts, key, storeHolds(rootNow));
+    requireNotRewritten();
   };
 
   /**
@@ -442,11 +520,11 @@ export function httpStore(baseUrl, {
     const before = answered.get(key) ?? parts?.objectInfo(key)?.validator ?? null;
     const size = whole ? result.bytes.length : totalOfAnswer(result.response);
     if (before !== null && validator !== null && before !== validator) {
-      if (!await sameObject(parts, key, start, result, size, signal)) throw refuseRewritten(parts, key);
+      await requireHeld(parts, key, holdsObject(parts, key, start, result, size, signal));
     } else {
       const written = Date.parse(result.response?.headers?.get?.('Last-Modified') ?? '');
       if (written > knownWrittenBy) {
-        if (!await storeHoldsWhatWasRead()) throw refuseRewritten(parts, key);
+        await requireHeld(parts, key, storeHolds());
         knownWrittenBy = Math.max(written, Date.now());
       }
     }
@@ -460,9 +538,9 @@ export function httpStore(baseUrl, {
   };
 
   /** `checkFetched`, then keep it (unless it is the metadata, read anew every time). */
-  const keepFetched = async (parts, key, start, result, { whole = false, signal = null } = {}) => {
+  const keepFetched = async (parts, key, start, result, { whole = false, signal = null, anew = false } = {}) => {
     const validator = await checkFetched(parts, key, start, result, { whole, signal });
-    parts?.keep(start, result.bytes, key, { size: whole ? result.bytes.length : null, validator });
+    parts?.[anew ? 'replace' : 'keep'](start, result.bytes, key, { size: whole ? result.bytes.length : null, validator });
   };
   /** The kept bytes `[start, end)` of `key`, or null when they are not all kept (or a kept page is damaged). */
   const fromKept = async (parts, key, start, end) => {
@@ -481,16 +559,100 @@ export function httpStore(baseUrl, {
   }
 
   /**
-   * One request, made again after a transient failure (`withRetries`). A
+   * The store's root document, asked for again: a failure where the host
+   * answers it with a web page, or as absent, says that it serves the store
+   * no more, whatever it answers for its other objects.
+   *
+   * @param {string} key
+   * @param {'HEAD'|'GET'} method
+   * @param {{at?: number, signal?: AbortSignal|null}} [options]
+   */
+  async function requestRoot(key, method, { at = 0, signal = null } = {}) {
+    let result = null;
+    try {
+      // A mirror is asked once, as for any object (`requestOfMirror`).
+      result = await requestFrom(at, key, { method, signal, once: at !== 0 });
+    } catch (error) {
+      // A host that takes no `HEAD` (405, or an address signed for reads alone) is asked for the document.
+      if (method !== 'HEAD' || !Number.isInteger(error?.details?.status) || isTransientStatus(error.details.status)) throw error;
+    }
+    if (result !== null && result !== WEB_PAGE) return result;
+    // A `HEAD` shows no bytes: a document its host labels HTML is read before it is taken for a page.
+    if (method === 'HEAD') return requestRoot(key, 'GET', { at, signal });
+    const { host } = bases[at];
+    if (webPages.has(normalizeKey(key))) {
+      throw new ByteSourceError(BYTE_SOURCE_FAILURES.UNREADABLE,
+        `${storeName}: ${host} now answers with a web page instead of the store's files (a sign-in or error page). Open ${host} in another tab to see what it asks for, then try again.`,
+        { status: 200, url: urlOf(key, bases[at]), explained: true });
+    }
+    throw new ByteSourceError(BYTE_SOURCE_FAILURES.HTTP,
+      `${storeName}: ${host} no longer serves this store ('${key}', read when it was opened, answers as not found now).`,
+      { status: 404, url: urlOf(key, bases[at]), explained: true });
+  }
+
+  // What the link asks this host to be measured at rest (`link.js` `measureAtRest`): the root document's first byte.
+  link?.askedBy(({ signal }) => (root === null ? Promise.resolve() : requestFrom(0, root, { range: 'bytes=0-0', signal })));
+
+  /**
+   * Returns once an object that the address `at` just answered as absent may
+   * be believed so: once it served something of the store that was asked for
+   * after that answer. One question is asked at a time, for every absence
+   * answered before it was sent, so the absent chunks of a read cost about
+   * one more request a round trip, not one each. Fails where the store is not
+   * served any more.
+   */
+  async function requireServed(at, signal) {
+    const counts = absences[at];
+    const own = ++counts.answered;
+    while (counts.believed < own) {
+      await asking.run(at, async options => {
+        rootNow = validatorOf((await requestRoot(root, 'HEAD', { at, signal: options.signal })).response);
+      }, { signal });
+    }
+  }
+
+  /**
+   * Returns where the address `at`, which serves the store, answers a path
+   * nobody has with a web page, as it just answered `key`: so `key` is absent.
+   * Fails where it does not: the page came in place of an object.
+   */
+  async function requirePageOfNothing(at, key, signal) {
+    if (pageOfNothing[at]) return;
+    await asking.run(`${at}/${NOWHERE}`, async options => {
+      pageOfNothing[at] = await requestFrom(at, NOWHERE, { signal: options.signal, once: at !== 0 }) === WEB_PAGE;
+    }, { signal });
+    if (pageOfNothing[at]) return;
+    const { host } = bases[at];
+    throw new ByteSourceError(BYTE_SOURCE_FAILURES.UNREADABLE,
+      `${storeName}: ${host} answered with a web page instead of '${key}' (a sign-in or error page). Try again; if it says so again, open ${host} in another tab to see what it asks for.`,
+      { status: 200, url: urlOf(key, bases[at]), explained: true });
+  }
+
+  /** What the address `at` answered for `key`: null for an absence, once it may be believed. */
+  async function believed(at, key, result, signal) {
+    if (result !== null && result !== WEB_PAGE) return result;
+    if (root !== null) {
+      await requireServed(at, signal);
+      if (result === WEB_PAGE) await requirePageOfNothing(at, key, signal);
+    }
+    return null;
+  }
+
+  /**
+   * One request, made again after a transient failure (`withRetries`); null
+   * when the object is absent (`believed`). A
    * request holds its concurrency slot until its body has arrived, and never
    * while it waits to be made again. It goes to the address with the fewest
    * requests asked of it (`io/mirrors.js`).
    */
   async function request(key, options = {}) {
+    if (allowed !== null && !allowedOnce) {
+      await awaitWithSignal(allowed(), options.signal ?? null);
+      allowedOnce = true;
+    }
     const chosen = addresses.take();
     try {
-      if (chosen === 0) return await requestFrom(0, key, options);
-      return await requestOfMirror(chosen, key, options);
+      return chosen === 0 ? await requestOwn(0, key, options) : await requestOfMirror(chosen, key, options);
     } catch (error) {
       // The host answered another size: every later read is refused too.
       if (error?.code === BYTE_SOURCE_FAILURES.CHANGED && rewritten === null) {
@@ -507,37 +669,38 @@ export function httpStore(baseUrl, {
    * A request asked of a mirror, once: a stall or no connection strikes
    * it, a busy answer leaves it be, an answer the store's own URL would not
    * give drops it (`io/mirrors.js`); either way the store's own URL is asked at
-   * once. A mirror's "absent" counts only once it has answered an object.
+   * once.
    */
   async function requestOfMirror(chosen, key, options) {
     let result;
     try {
-      result = await requestFrom(chosen, key, { ...options, once: true });
+      result = await believed(chosen, key, await requestFrom(chosen, key, { ...options, once: true }), options.signal ?? null);
     } catch (error) {
       if (options.signal?.aborted) throw error;
       const status = error?.details?.status ?? error?.status;
       if (error?.code === BYTE_SOURCE_FAILURES.RANGE_IGNORED || error?.code === BYTE_SOURCE_FAILURES.CHANGED ||
           (Number.isInteger(status) && !isTransientStatus(status))) addresses.wrong(chosen);
       else if (!Number.isInteger(status)) addresses.failed(chosen);
-      return requestOwn(key, options);
+      return requestInstead(key, options);
     }
-    if (result !== null) {
-      provenMirrors.add(chosen);
-      addresses.succeeded(chosen);
-      return result;
-    }
-    if (provenMirrors.has(chosen)) return null;
-    return requestOwn(key, options);
+    if (result === null && root === null) return requestInstead(key, options);
+    addresses.succeeded(chosen);
+    return result;
   }
 
   /** A request of the store's own URL, after a mirror failed it. */
-  async function requestOwn(key, options) {
+  async function requestInstead(key, options) {
     const own = addresses.takeOwn();
     try {
-      return await requestFrom(own, key, options);
+      return await requestOwn(own, key, options);
     } finally {
       addresses.release(own);
     }
+  }
+
+  /** A request of the store's own URL. */
+  async function requestOwn(own, key, options) {
+    return believed(own, key, await requestFrom(own, key, options), options.signal ?? null);
   }
 
   async function requestFrom(at, key, { method = 'GET', range = null, signal = null, activity = null, retryNetwork = true, once = false } = {}) {
@@ -558,7 +721,10 @@ export function httpStore(baseUrl, {
       // (taken back if this attempt fails), so a long request's progress
       // stays live.
       let arrived = 0;
+      // The absences this request is sent after: something served now is an answer to them (`requireServed`).
+      let after = 0;
       const { response, bytes, said } = await limit(async () => {
+        after = absences[at].answered;
         // A request of background work (a pass, an index built ahead) is timed as one (`link.js` `passRequestMs`).
         const background = activity?.background === true;
         const started = link?.begin({ background }) ?? clock.now();
@@ -605,7 +771,13 @@ export function httpStore(baseUrl, {
         if (arrived > 0) activity.fetched(-arrived, 0);
       }
       if (transient) throw transientStatusError(response, url, said);
-      if (page || absent.has(status)) return null;
+      if (METADATA_KEYS.has(normalizeKey(key)) || normalizeKey(key) === root) {
+        if (page) webPages.set(normalizeKey(key), new URL(url).host);
+        else webPages.delete(normalizeKey(key));
+      }
+      if (page) return WEB_PAGE;
+      // A Cellucid server that refuses says so (a stopped viewer's 410): nothing is absent by it.
+      if (absent.has(status) && ownFaultOf(response, said, url) === null) return null;
       if (status === 403 && hidesMissing && (served || ROOT_PROBES.has(normalizeKey(key)))) return null;
       if (status === 409) {
         // The file its server made the store from changed on disk: every
@@ -616,13 +788,16 @@ export function httpStore(baseUrl, {
         throw changed;
       }
       if (status !== 200 && status !== 206) {
-        throw new ByteSourceError(BYTE_SOURCE_FAILURES.HTTP, `${url}: the host answered HTTP ${status}.`, { status, url });
+        const refused = refusedStatusError(response, url, said);
+        refused.details.url = url;
+        throw refused;
       }
       if (status === 206 && bounds !== null) {
         const offset = Number(bounds[1]);
         requireAnsweredRange(response, offset, expectedBytes, sizes.get(key) ?? null, urlOf(key));
       }
       served = true;
+      absences[at].believed = Math.max(absences[at].believed, after);
       stats.requests++;
       stats.bytes += bytes?.length ?? 0;
       activity?.fetched?.((bytes?.length ?? 0) - arrived, 1);
@@ -646,15 +821,29 @@ export function httpStore(baseUrl, {
     });
   }
 
-  async function get(key, { signal = null, activity = null } = {}) {
+  /** Object `key` broke its format as it was read (`io/anew.js`): what this store and the page hold of it is let go of. */
+  function letGoOf(key) {
+    const held = whole.get(key);
+    if (held !== undefined) {
+      whole.delete(key);
+      wholeBytes -= held.length;
+    }
+    pageObjects()?.forget(key);
+    witness.forget(normalizeKey(key), 0, Infinity);
+  }
+
+  /** The reads that doubt every copy kept of the store, running now (`doubtCopies`). */
+  let doubts = 0;
+
+  async function get(key, { signal = null, activity = null, required = false, anew = doubts > 0 } = {}) {
     requireNotRewritten();
     const metadata = METADATA_KEYS.has(normalizeKey(key));
-    if (absentKeys.has(key)) return null;
     const parts = await keptParts();
+    if (anew) letGoOf(key);
     // Answered absent before (by this store, under a version naming the store's content, or in this tab): absent still.
-    if (await knownAbsent(key, parts, signal)) return null;
+    if (!required && await knownAbsent(key, parts, signal)) return null;
     const size = parts?.objectInfo(key)?.size ?? null;
-    const local = size === null ? null : await fromKept(parts, key, 0, size);
+    const local = size === null || anew ? null : await fromKept(parts, key, 0, size);
     if (local !== null) {
       sizes.set(key, local.length);
       // The metadata as read before: its validator then is the store's version now.
@@ -662,6 +851,7 @@ export function httpStore(baseUrl, {
         validators.set(normalizeKey(key), parts.objectInfo(key)?.validator ?? null);
         witness.note(normalizeKey(key), 0, local);
         witness.noteSize(normalizeKey(key), local.length);
+        noteServed(key, parts);
       }
       activity?.held?.(local.length);
       return local;
@@ -677,13 +867,14 @@ export function httpStore(baseUrl, {
     }
     const result = await request(key, { signal, activity });
     if (result === null) {
-      await requireNotGone(key);
-      noteAbsent(key, parts);
+      await requireNotGone(parts, key);
+      noteAbsent(key, parts, { required });
       return null;
     }
     sizes.set(key, result.bytes.length);
     if (metadata) validators.set(normalizeKey(key), validatorOf(result.response));
-    await keepFetched(parts, key, 0, result, { whole: true, signal });
+    noteServed(key, parts);
+    await keepFetched(parts, key, 0, result, { whole: true, signal, anew });
     objects?.keepWhole(key, result.bytes);
     return result.bytes;
   }
@@ -703,9 +894,12 @@ export function httpStore(baseUrl, {
     // provider's) names its objects too, whether or not its host shows a
     // validator (GitHub's raw host shows none): every reader of the store in
     // this tab -- the next generation of a growing opening -- shares them.
-    const prefix = storeObjectsKey(base.href, keeping?.version ?? version());
-    if (prefix === null) return null;
-    if (objectsOf === null || objectsOf.prefix !== prefix) objectsOf = { prefix, objects: storeObjects(prefix) };
+    // Their key is made once a version: a pass asks for every chunk it plans whether it is in memory.
+    const named = keeping?.version ?? version();
+    if (objectsOf === null || objectsOf.version !== named) {
+      const prefix = storeObjectsKey(base.href, named);
+      objectsOf = { version: named, objects: prefix === null ? null : storeObjects(prefix) };
+    }
     return objectsOf.objects;
   }
 
@@ -730,18 +924,17 @@ export function httpStore(baseUrl, {
 
   /**
    * Whether the store is still the version it was opened as: its metadata's
-   * validator asked again (one `HEAD`). False when its host names none.
+   * validator asked again (one `HEAD`). False when its host names none;
+   * fails where the host serves the store no more.
    */
   async function unchanged({ signal = null } = {}) {
     for (const key of METADATA_KEYS) {
       if (!validators.has(key)) continue;
       const opened = validators.get(key);
       if (opened === null || rewritten !== null) return false;
-      const result = await request(key, { method: 'HEAD', signal });
-      if (result === null) return false;
-      const now = validatorOf(result.response);
+      const now = validatorOf((await requestRoot(key, 'HEAD', { signal })).response);
       // Another validator is a deployment or a rewrite: what was read decides.
-      return now === opened || now === provenAt || await storeHoldsWhatWasRead(now);
+      return now === opened || now === provenAt || await storeHolds(now) === 'same';
     }
     return false;
   }
@@ -749,9 +942,8 @@ export function httpStore(baseUrl, {
   /** The size of `key` (from a fetch already made, what is kept of it, or a HEAD request), or null when absent. */
   async function sizeOf(key, options) {
     if (sizes.has(key)) return sizes.get(key);
-    if (absentKeys.has(key)) return null;
     const parts = await keptParts();
-    if (await knownAbsent(key, parts, options?.signal ?? null)) return null;
+    if (options?.required !== true && await knownAbsent(key, parts, options?.signal ?? null)) return null;
     const keptSize = parts?.objectInfo(key)?.size ?? null;
     if (keptSize !== null) {
       sizes.set(key, keptSize);
@@ -759,8 +951,8 @@ export function httpStore(baseUrl, {
     }
     const result = await request(key, { ...options, method: 'HEAD' });
     if (result === null) {
-      await requireNotGone(key);
-      noteAbsent(key, parts);
+      await requireNotGone(parts, key);
+      noteAbsent(key, parts, options ?? {});
       return null;
     }
     const size = Number(result.response.headers.get('Content-Length'));
@@ -784,12 +976,13 @@ export function httpStore(baseUrl, {
       activity?.held?.(bytes.length);
       return bytes;
     };
+    const { anew = false } = options;
+    if (anew) letGoOf(key);
     const whole = fromWhole(key);
     if (whole !== undefined) return answered(whole.subarray(start, Math.min(end, whole.length)));
-    if (absentKeys.has(key)) return null;
     const parts = await keptParts();
-    if (await knownAbsent(key, parts, options.signal ?? null)) return null;
-    const local = await fromKept(parts, key, start, end);
+    if (options.required !== true && await knownAbsent(key, parts, options.signal ?? null)) return null;
+    const local = anew ? null : await fromKept(parts, key, start, end);
     if (local !== null) return answered(local);
     const objects = pageObjects();
     const held = objects === null ? null : await objects.range(key, start, end, { link: link ?? { responses: clock }, signal: options.signal ?? null });
@@ -805,13 +998,13 @@ export function httpStore(baseUrl, {
     }
     if (result === null) {
       activity?.planned?.(-(end - start));
-      await requireNotGone(key);
-      noteAbsent(key, parts);
+      await requireNotGone(parts, key);
+      noteAbsent(key, parts, options);
       return null;
     }
     if (result.response.status === 200) {
       // The host ignored the range and sent the whole object: held once it is checked.
-      await keepFetched(parts, key, 0, result, { whole: true, signal: options.signal ?? null });
+      await keepFetched(parts, key, 0, result, { whole: true, signal: options.signal ?? null, anew });
       sizes.set(key, result.bytes.length);
       keepWhole(key, result.bytes);
       objects?.keepWhole(key, result.bytes);
@@ -820,18 +1013,18 @@ export function httpStore(baseUrl, {
     if (result.bytes.length !== end - start) {
       throw new ByteSourceError(BYTE_SOURCE_FAILURES.SHORT_READ, `${urlOf(key)}: asked for ${formatCountOf(end - start, 'byte')}, received ${result.bytes.length}.`);
     }
-    await keepFetched(parts, key, start, result, { signal: options.signal ?? null });
+    await keepFetched(parts, key, start, result, { signal: options.signal ?? null, anew });
     objects?.keepRange(key, start, result.bytes);
     return result.bytes;
   }
 
   async function suffixOf(key, length, options) {
     requireNotRewritten();
+    if (options.anew === true) letGoOf(key);
     const whole = fromWhole(key);
     if (whole !== undefined) return whole.subarray(Math.max(0, whole.length - length));
-    if (absentKeys.has(key)) return null;
     const keptOf = await keptParts();
-    if (await knownAbsent(key, keptOf, options.signal ?? null)) return null;
+    if (options.required !== true && await knownAbsent(key, keptOf, options.signal ?? null)) return null;
     // An object whose size is kept: its last bytes are a range.
     const keptSize = keptOf?.objectInfo(key)?.size ?? null;
     if (keptSize !== null && !sizes.has(key)) sizes.set(key, keptSize);
@@ -845,8 +1038,8 @@ export function httpStore(baseUrl, {
       try {
         const result = await request(key, { ...options, range: `bytes=-${length}`, retryNetwork: false });
         if (result === null) {
-          await requireNotGone(key);
-          noteAbsent(key, keptOf);
+          await requireNotGone(keptOf, key);
+          noteAbsent(key, keptOf, options);
           return null;
         }
         const parts = await keptParts();
@@ -890,13 +1083,16 @@ export function httpStore(baseUrl, {
     url: base.href,
     get,
     getMany: (keys, options) => Promise.all(keys.map(key => get(key, options))),
-    async getRanges(key, ranges, options = {}) {
+    async getRanges(key, ranges, asked = {}) {
+      const options = doubts > 0 ? { ...asked, anew: true } : asked;
       const out = new Array(ranges.length);
       const pending = [];
       ranges.forEach((range, index) => {
         pending.push((range.suffix !== undefined
           ? suffixOf(key, range.suffix, options)
-          : batchedRange(key, range.offset, range.length, options)
+          : options.anew === true
+            ? rangeOf(key, range.offset, range.offset + range.length, options)
+            : batchedRange(key, range.offset, range.length, options)
         ).then(bytes => {
           out[index] = bytes;
         }));
@@ -904,7 +1100,28 @@ export function httpStore(baseUrl, {
       await Promise.all(pending);
       return out.some(part => part === null) ? null : out;
     },
+    readsAnew: true,
+    /** Until the function returned is called, reads go past every copy kept of the store, which what arrives replaces (`io/anew.js`). */
+    doubtCopies() {
+      doubts++;
+      return () => { doubts--; };
+    },
+    /** What was read of the store broke its format: every copy kept of it is let go of, here, in the page and in this browser. */
+    letGoOfCopies() {
+      whole.clear();
+      wholeBytes = 0;
+      pageObjects()?.letGo();
+      return held?.letGo();
+    },
+    fileSize: (key, options = {}) => sizeOf(key, options),
     storedSize: key => (sizes.has(key) ? sizes.get(key) : null),
+    /**
+     * The host that answered the root document `key` (`.zmetadata`,
+     * `zarr.json`) with a web page, read as absent (a sign-in, preview or
+     * error page, a site's page for an address it has nothing at); null
+     * when none did.
+     */
+    webPageAt: key => webPages.get(normalizeKey(key)) ?? null,
     // Each object is a GET of its own (`common.js`).
     objectRequests: true,
     /**
@@ -919,6 +1136,8 @@ export function httpStore(baseUrl, {
       if (size === null) return null;
       return held === null ? size : held.bytesToFetch(0, size, key);
     },
+    inMemory: key => whole.has(key) || pageObjects()?.holdsWhole(key) === true,
+    keepsInMemory: () => pageObjects() !== null,
     /** Resolves once what this browser keeps of the store is known (asked at the store's first read). */
     get keptReady() {
       return keptParts().then(() => {});
@@ -928,5 +1147,10 @@ export function httpStore(baseUrl, {
     /** The bytes one request costs on this link (its merge gap, as measured). */
     mergeGapBytes: mergeGap,
     stats: () => ({ ...stats }),
+    /** The store is read no more: what this browser keeps of it is completed and let go. */
+    close: () => {
+      if (held !== null) void held.close();
+      else void kept?.then(parts => parts?.close());
+    },
   });
 }

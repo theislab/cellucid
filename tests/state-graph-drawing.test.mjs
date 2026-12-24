@@ -12,8 +12,8 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 
-import { trackerBuilder } from './helpers/history-v2-builder.mjs';
-import { createTrackerView } from '../assets/js/app/ui/modules/state/history-source.js';
+import { historyBuilder } from './helpers/history-v2-builder.mjs';
+import { createHistoryView } from '../assets/js/app/ui/modules/state/history-source.js';
 import { createNote, idOf } from '../assets/js/app/history/model.js';
 
 const HOUR = 3_600_000;
@@ -195,9 +195,9 @@ test('the clock\'s refresh writes only the rows whose words it moved on, and non
   const { createGraph } = await import('../assets/js/app/ui/modules/state/graph.js');
 
   const start = Date.UTC(2026, 10, 4, 9, 12);
-  const b = trackerBuilder({ at: start });
+  const b = historyBuilder({ at: start });
   for (const label of ['A', 'B', 'C', 'D']) b.step(label);
-  const view = createTrackerView(b.build());
+  const view = createHistoryView(b.build());
   // Steps one minute apart from `start`; three hours on, every row reads "3 h".
   let clock = start + 3 * HOUR;
   const doc = standInDocument();
@@ -240,10 +240,10 @@ test('a row is written again as soon as anything it shows changes: its Details b
   standInGlobals(t);
   const { createGraph } = await import('../assets/js/app/ui/modules/state/graph.js');
   const start = Date.UTC(2026, 10, 4, 9, 12);
-  const b = trackerBuilder({ at: start });
+  const b = historyBuilder({ at: start });
   const [first, second] = ['A', 'B', 'C'].map(label => b.step(label));
   b.group(first, second, 'QC');
-  const view = createTrackerView(b.build());
+  const view = createHistoryView(b.build());
   const doc = standInDocument();
   const container = doc.createElement('div');
   container.id = 'history-graph';
@@ -278,7 +278,7 @@ test('a row is written again as soon as anything it shows changes: its Details b
   const noted = structuredClone(b.build());
   noted.groups[0].notes.push(createNote({ id: idOf('note', noted.nextNote), text: 'Checked', by: noted.groups[0].by, at: start }));
   noted.nextNote += 1;
-  graph.render(createTrackerView(noted), { effectOf: () => 'state' });
+  graph.render(createHistoryView(noted), { effectOf: () => 'state' });
   assert.equal(flags().dataset.marks, 'note', 'the group\'s row shows its note');
 });
 
@@ -286,7 +286,7 @@ test('a step taken lays the page out twice in the graph\'s frame, its box and th
   const { runFrames } = standInGlobals(t);
   const { createGraph } = await import('../assets/js/app/ui/modules/state/graph.js');
   const start = Date.UTC(2026, 10, 4, 9, 12);
-  const b = trackerBuilder({ at: start });
+  const b = historyBuilder({ at: start });
   for (let at = 0; at < 12; at++) b.step(`Step ${at}`);
   // The opening and twelve steps, 28 px each: 364 px of rows in a tree at most 100 px tall.
   const doc = standInDocument({ treeMost: TREE_MOST });
@@ -300,23 +300,23 @@ test('a step taken lays the page out twice in the graph\'s frame, its box and th
     now: () => start + 3 * 3_600_000,
   });
   t.after(() => graph.destroy());
-  graph.render(createTrackerView(b.build()), { effectOf: () => 'state' });
+  graph.render(createHistoryView(b.build()), { effectOf: () => 'state' });
   assert.equal(container.scrollTop, 13 * 28 - TREE_MOST, 'the step shown, the last, is in view from the first drawing');
 
   // The person scrolls to the top; a step is taken (by an agent, a notebook): the next frame draws it.
   container.scrollTop = 0;
   b.step('Step 12');
   frameStarts();
-  const layout = graph.render(createTrackerView(b.build()), { effectOf: () => 'state' });
+  const layout = graph.render(createHistoryView(b.build()), { effectOf: () => 'state' });
   assert.equal(layout.rows.length, 14);
   assert.equal(layouts, 2, 'the tree\'s box, then the heights of the rows written: no measure read after a write besides');
   assert.equal(container.scrollTop, 14 * 28 - TREE_MOST, 'the new step shown is scrolled into view');
-  assert.equal(where.hidden, true, 'the step shown is in view: no "Shown: step 13 ↓"');
+  assert.equal(where.hidden, true, 'the step shown is in view: no "Step shown ↓"');
 
   // A step whose label wraps to two lines: the row is measured taller than one line, and the scroll that shows it
   // whole is the draw's last write, so the frame's own layout is the one that holds it.
   b.step('Step 13');
-  const wrapped = createTrackerView(b.build());
+  const wrapped = createHistoryView(b.build());
   doc.rowHeight = element => (element.dataset.key === `s:${wrapped.headId}` ? 56 : 28);
   frameStarts();
   graph.render(wrapped, { effectOf: () => 'state' });
@@ -328,7 +328,7 @@ test('a step taken lays the page out twice in the graph\'s frame, its box and th
   // A redraw that changes nothing (the panel's clock, a scroll) writes nothing and lays nothing out.
   frameStarts();
   writes = [];
-  graph.render(createTrackerView(b.build()), { effectOf: () => 'state' });
+  graph.render(createHistoryView(b.build()), { effectOf: () => 'state' });
   assert.equal(layouts, 0);
   assert.deepEqual([...rowsWritten()], []);
 
@@ -339,7 +339,8 @@ test('a step taken lays the page out twice in the graph\'s frame, its box and th
   runFrames();
   assert.equal(layouts, 1, 'a scroll draws on the layout the browser made: one layout, for the rows it brought into view');
   assert.equal(where.hidden, false);
-  assert.equal(where.textContent, 'Shown: step 14 ↓');
+  assert.equal(where.textContent, 'Step shown ↓');
+  assert.equal(where.title, 'Scroll to the step shown, step 14 (“Step 13”)');
 });
 
 /** `KeyboardEvent.key` of a key as the shortcuts panel prints it. */
@@ -353,7 +354,7 @@ test('a focused row answers every chord the shortcuts panel lists for the Histor
   const { createGraph } = await import('../assets/js/app/ui/modules/state/graph.js');
   const { shortcutGroup } = await import('../assets/js/app/ui/onboarding/shortcut-table.js');
   const start = Date.UTC(2026, 10, 4, 9, 12);
-  const b = trackerBuilder({ at: start });
+  const b = historyBuilder({ at: start });
   for (const label of ['A', 'B', 'C', 'D']) b.step(label);
   /** A History list of four steps, a middle row focused; `press(key, modifiers)` answers whether the row took it. */
   const focusedList = () => {
@@ -371,7 +372,7 @@ test('a focused row answers every chord the shortcuts panel lists for the Histor
       now: () => start + 3 * HOUR,
     });
     t.after(() => graph.destroy());
-    const layout = graph.render(createTrackerView(b.build()), { effectOf: () => 'state' });
+    const layout = graph.render(createHistoryView(b.build()), { effectOf: () => 'state' });
     const key = layout.rows[2].key;
     const row = () => container.children[0].children.find(element => element.dataset.key === key);
     return (pressed, modifiers = {}) => {

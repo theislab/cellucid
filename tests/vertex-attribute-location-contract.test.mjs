@@ -73,14 +73,14 @@ test('the sweep finds the vertex shaders it is meant to check', async () => {
   const vertexShaders = modules.flatMap(module => shaderSources(module.source))
     .filter(shader => /\bgl_Position\b/.test(shader.text));
   // Points, highlight, centroids, edges, grid, orbit anchor, smoke, smoke
-  // composite, density splats, normalize, noise, velocity overlay.
+  // composite, density splats, normalize, noise, velocity overlay, tissue image.
   assert.ok(
     vertexShaders.length >= 15,
     `found ${vertexShaders.length} vertex shaders; the sweep would otherwise assert nothing`
   );
   assert.ok(
-    vertexShaders.every(shader => attributesOf(shader.text).length > 0),
-    'every vertex shader in the tree reads at least one attribute'
+    vertexShaders.every(shader => attributesOf(shader.text).length > 0 || /\bgl_VertexID\b/.test(shader.text)),
+    'every vertex shader in the tree reads at least one attribute, or makes its corners from the number of the vertex'
   );
 });
 

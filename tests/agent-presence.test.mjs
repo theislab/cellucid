@@ -23,7 +23,10 @@ import {
 } from '../assets/js/app/agent/presence/permissions.js';
 import { ACTION_CONFIRMS, createActionCatalog, defineAction } from '../assets/js/app/actions/catalog.js';
 import { ActionRefused, createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
+import { ACTION_DEFINITIONS } from '../assets/js/app/actions/definitions/index.js';
+import { exampleOf, withDefaults } from '../assets/js/app/actions/schema.js';
 import { cancelled, onAbort } from '../assets/js/utils/abort.js';
+import { lowerFirst } from '../assets/js/utils/text-case.js';
 import { setup } from './helpers/history-fixtures.mjs';
 import { until } from './helpers/until.mjs';
 import { appName } from '../assets/js/app/agent/connect/model.js';
@@ -33,7 +36,7 @@ const CLAUDE = Object.freeze({ origin: 'agent', agent: 'Claude', turn: 'turn-1' 
 
 test('the dispatcher tells every dispatch, reads included, as it starts and ends, with its meta', async () => {
   const page = setup();
-  await page.history.startTracker();
+  await page.history.startHistory();
   const catalog = createActionCatalog([
     ...page.dispatcher.catalog.list(),
     defineAction({ type: 'fields.list', title: 'List fields', summary: 'x', group: 'Reads', params: NO_PARAMS, reads: [], effect: 'read', describe: () => 'x', code: () => 'x' }),
@@ -56,7 +59,7 @@ test('the dispatcher tells every dispatch, reads included, as it starts and ends
 
 test('stop reaches the running work of one agent turn only: a read ends, a change is rolled back', async () => {
   const page = setup();
-  await page.history.startTracker();
+  await page.history.startHistory();
   const { state, history } = page;
   const catalog = createActionCatalog([
     ...page.dispatcher.catalog.list(),
@@ -73,7 +76,7 @@ test('stop reaches the running work of one agent turn only: a read ends, a chang
   };
   dispatcher.provide('fields.list', (params, { signal }) => waitForStop(signal));
   dispatcher.provide('color.by', ({ field }, { signal }) => waitForStop(signal, () => { state.colors = { ...state.colors, by: field }; }));
-  assert.throws(() => dispatcher.stop({}, new Error('x')), /names whose work/);
+  assert.throws(() => dispatcher.stop({}, new Error('x')), { code: 'stop-work-keys' });
   const reading = dispatcher.dispatch('fields.list', {}, CLAUDE);
   const changing = dispatcher.dispatch('color.by', { field: 'leiden' }, CLAUDE);
   const other = dispatcher.dispatch('fields.list', {}, { origin: 'agent', agent: 'ChatGPT', turn: 'turn-2' });
@@ -160,9 +163,9 @@ test('the confirmer\'s answer is what the agent reads: Allow runs it, Deny refus
   assert.deepEqual((await dispatcher.dispatch('demo.write', { name: 'a.csv' }, CLAUDE)).outcome, { written: true });
   answer = false;
   await assert.rejects(dispatcher.dispatch('demo.write', { name: 'b.csv' }, CLAUDE),
-    error => error instanceof ActionRefused && error.code === 'declined' && error.message === 'The person declined, so this was not done: Write a report file (Wrote b.csv).');
-  dispatcher.setConfirmer(() => { throw new ActionRefused('The Cellucid tab was closed before the person answered; nothing was done.', { code: 'closed' }); });
-  await assert.rejects(dispatcher.dispatch('demo.write', { name: 'c.csv' }, CLAUDE), error => error.code === 'closed');
+    { code: 'action-declined' });
+  dispatcher.setConfirmer(() => { throw new ActionRefused('The Cellucid tab was closed before the person answered; nothing was done.', { code: 'ask-closed' }); });
+  await assert.rejects(dispatcher.dispatch('demo.write', { name: 'c.csv' }, CLAUDE), error => error.code === 'ask-closed');
   // The person's own action is not asked about.
   await dispatcher.dispatch('demo.write', { name: 'd.csv' });
   assert.deepEqual(asked, [['demo.write', 'a.csv', 'Claude'], ['demo.write', 'b.csv', 'Claude']]);
@@ -185,6 +188,25 @@ test('a confirm card says who asks, what, why, and the parameters; every kind of
     why: 'It downloads a lot of data, which takes time and may cost on a metered connection.',
     facts: [{ label: 'Url', value: 'https://x.org/a.h5ad' }, { label: 'Cells', value: '3 cells' }],
   });
+});
+
+test('a question names what is asked and never a parameter left at its default; a null that was chosen is said', () => {
+  const asks = (type, params) => {
+    const definition = ACTION_DEFINITIONS.find(each => each.type === type);
+    const { what } = confirmTextOf({ definition, params, meta: { agent: 'Claude' } });
+    assert.ok(what.startsWith(`Claude asks to ${lowerFirst(definition.title)}`), what);
+    return what.slice(`Claude asks to ${lowerFirst(definition.title)}`.length);
+  };
+  // As the dispatcher asks: with every default filled in.
+  for (const { type, params } of ACTION_DEFINITIONS) {
+    const given = exampleOf(params);
+    assert.equal(asks(type, withDefaults(params, given)), asks(type, given), `${type} says more once its defaults are filled in`);
+  }
+  assert.equal(asks('dataset.open', { name: 'https://x.org/a.h5ad', method: null, seed: null }), ': https://x.org/a.h5ad.');
+  // The coloring taken away; every cell shown, where "no cells" would say the opposite; a number is how, not what.
+  assert.equal(asks('color.by', { field: null }), ': no field.');
+  assert.equal(asks('cells.visibility.set', { cells: null }), ': every cell.');
+  assert.equal(asks('camera-path.duration.set', { keyframe: 1, seconds: null }), '.');
 });
 
 test('the activity of agent turns: acting, done with its steps, read-only turns going, the person acting, a new turn, stopped, undone', () => {
@@ -270,8 +292,6 @@ test('two agents of one name at once (the chat\'s Claude, Claude Desktop through
     params: { type: 'object', additionalProperties: false, properties: {} }, touches: ['colors'], reads: [], effect: 'view', describe: () => 'x', code: () => 'x',
   });
   assert.equal(confirmTextOf({ definition, params: {}, meta: { agent: 'Claude', connection: desktop } }).what, 'Claude (Claude Desktop) asks to color the cells by a field or gene.');
-  // Null is a request too: the coloring taken away.
-  assert.equal(confirmTextOf({ definition, params: { field: null }, meta: { agent: 'Claude', connection: chat } }).what, 'Claude (chat) asks to color the cells by a field or gene: no field.');
   assert.equal(confirmTextOf({ definition, params: {}, meta: { agent: 'Claude', connection: chat } }).who, 'Claude');
 });
 
@@ -332,7 +352,7 @@ test('every agent change asks the confirmer with its estimate; reads do not; a m
     return true;
   });
   const remove = dispatcher.provideEstimate('demo.run', ({ cells }) => ({ ms: cells * 2, bytes: null, what: `${cells} cells` }));
-  assert.throws(() => dispatcher.provideEstimate('demo.run', () => null), /already has an estimate/);
+  assert.throws(() => dispatcher.provideEstimate('demo.run', () => null), { code: 'action-estimate-twice' });
   assert.throws(() => dispatcher.provideEstimate('no.such', () => null));
   dispatcher.provideEstimate('demo.paint', () => { throw new Error('no measure yet'); });
   const logged = console.error;
@@ -433,7 +453,7 @@ test('permissions: a question\'s kinds, the strictest setting decides, heavy fro
   assert.equal(permissionFor({ kind: 'writes-file', connection: connector }, settings), 'ask');
   assert.equal(permissionFor({ kind: 'writes-file', connection: connector }, settings, new Set([grantKey({ connection: connector }, 'writes-file')])), 'allow');
   assert.equal(permissionFor({ kind: 'change', connection: connector }, readOnly), 'deny');
-  assert.throws(() => permissionFor({ kind: 'telepathy', connection: connector }, settings), /no permission kind "telepathy"/);
+  assert.throws(() => permissionFor({ kind: 'telepathy', connection: connector }, settings), { code: 'permission-kind-unknown' });
 });
 
 test('permissions: what a refused agent reads, what every agent is told, and the estimate on the card', () => {
@@ -466,9 +486,9 @@ test('permissions: kept in this browser, set by mode or kind, told to listeners;
   store.set({ mode: 'read-only' });
   store.set({ kinds: { change: 'allow' } });
   assert.deepEqual(told, ['read-only', 'custom']);
-  assert.throws(() => store.set({ mode: 'yolo' }), /no permission mode "yolo"/);
-  assert.throws(() => store.set({ kinds: { change: 'maybe' } }), /"change: maybe" is not a permission/);
-  assert.throws(() => store.set({ kinds: { telepathy: 'allow' } }), /is not a permission/);
+  assert.throws(() => store.set({ mode: 'yolo' }), { code: 'permission-mode-unknown' });
+  assert.throws(() => store.set({ kinds: { change: 'maybe' } }), { code: 'permission-choice-unknown' });
+  assert.throws(() => store.set({ kinds: { telepathy: 'allow' } }), { code: 'permission-choice-unknown' });
   unsubscribe();
   store.set({ mode: 'allow-undoable', kinds: { publishes: 'deny' } });
   assert.equal(told.length, 2);
@@ -482,6 +502,21 @@ test('permissions: kept in this browser, set by mode or kind, told to listeners;
   const blocked = createPermissionStore({ storage: throwing });
   assert.deepEqual(blocked.get(), DEFAULT_PERMISSIONS);
   assert.equal(modeOf(blocked.set({ mode: 'read-only' })), 'read-only');
+});
+
+test('permissions: what a person withdraws in one tab holds for the agents of the others, and is not written over by them', () => {
+  const storage = memoryStorage();
+  const handlers = new Set();
+  const here = createPermissionStore({ storage, win: { addEventListener: (_name, handler) => handlers.add(handler) } });
+  here.set({ mode: 'allow-undoable' });
+  const there = createPermissionStore({ storage, win: null });
+  there.set({ mode: 'read-only' });
+  const told = [];
+  here.subscribe(settings => told.push(modeOf(settings)));
+  for (const handler of handlers) handler({ key: PERMISSIONS_STORAGE_KEY });
+  assert.deepEqual([modeOf(here.get()), told], ['read-only', ['read-only']]);
+  here.set({ kinds: { publishes: 'ask' } });
+  assert.deepEqual(here.get().kinds, { ...PERMISSION_MODES['read-only'].kinds, publishes: 'ask' });
 });
 
 test('the history applying its own steps again (an undone turn\'s others) is no one acting: no line moves', () => {
@@ -549,7 +584,7 @@ test('a notebook is asked before it publishes, as an agent is; nothing else of i
   await dispatcher.dispatch('demo.write', {}, { origin: 'host', host: 'python' });
   // A notebook's vote is asked (at the handler, once it knows where it goes).
   await dispatcher.dispatch('demo.publish', { label: 'T cell' }, { origin: 'host', host: 'r' });
-  await assert.rejects(dispatcher.dispatch('demo.publish', { label: 'deny' }, { origin: 'host', host: 'python' }), error => error.code === 'declined');
+  await assert.rejects(dispatcher.dispatch('demo.publish', { label: 'deny' }, { origin: 'host', host: 'python' }), error => error.code === 'action-declined');
   // The person's own click is never asked.
   await dispatcher.dispatch('demo.publish', { label: 'T cell' }, { origin: 'user' });
   assert.deepEqual(asked, [

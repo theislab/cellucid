@@ -80,6 +80,9 @@ on the file as stored:
     app's gene trends are binned means smoothed by LOESS on the analyses'
     expression transform, not a Gaussian process on MAGIC's values.
 
+It runs only on the references' platform (``scripts/lib/reference_platform.py``
+says which, why, and what to do on another machine).
+
 Offline only; nothing at test time imports it. From the repository root::
 
     python scripts/generate-palantir-reference.py          # write
@@ -97,24 +100,18 @@ import importlib.util
 import io
 import itertools
 import json
-import os
 import sys
 import warnings
 from importlib.metadata import version
 from pathlib import Path
 
-# One thread everywhere, set before numpy and jax load: Palantir's neighbours, its shortest paths and the gene
-# trends' Gaussian processes then do not depend on how a sum is split across threads.
-for _name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
-              "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS", "NUMBA_NUM_THREADS"):
-    os.environ[_name] = "1"
-os.environ["XLA_FLAGS"] = "--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1"
-
-import anndata as ad  # noqa: E402
-import numpy as np  # noqa: E402
-import pandas as pd  # noqa: E402
-import scipy.sparse as sp  # noqa: E402
-from scipy.stats import spearmanr  # noqa: E402
+import anndata as ad
+import numpy as np
+import pandas as pd
+import scipy.sparse as sp
+from scipy.stats import spearmanr
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import reference_platform  # noqa: E402  (the one platform these bytes hold on)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -496,6 +493,7 @@ def write(target: Path) -> list[str]:
 
 
 def main() -> int:
+    reference_platform.hold(__file__)
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--check", action="store_true", help="compare with the committed references, write nothing")
     if parser.parse_args().check:

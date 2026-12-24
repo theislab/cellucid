@@ -2,7 +2,8 @@
  * The Pull pipeline (`github-sync.js`: snapshot, users tree, blob batches,
  * the file cache) against an in-memory GitHub behind the Worker (contract
  * 3), on virtual time: requests per Pull, resumption, per-file exclusion,
- * stall timeouts without a total deadline, retries paced by the host.
+ * stall timeouts without a total deadline, retries paced by the host, and
+ * damaged records of the cache read again in the same Pull.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -55,7 +56,8 @@ function repositoryOf(count, extra = {}) {
 
 function harness(github, { fetch = github.fetch, time = createVirtualTime() } = {}) {
   const { transport } = virtualTransport(fetch, time);
-  const fileCache = new CommunityAnnotationFileCache({ indexedDB: createFakeIndexedDB(), keyRange: FakeKeyRange });
+  const indexedDB = createFakeIndexedDB();
+  const fileCache = new CommunityAnnotationFileCache({ indexedDB, keyRange: FakeKeyRange });
   const cacheScope = { datasetId: 'ds', repoRef: 'owner/repo@main', userId: 42 };
   const sync = () => new CommunityAnnotationGitHubSync({
     datasetId: 'ds',
@@ -79,7 +81,7 @@ function harness(github, { fetch = github.fetch, time = createVirtualTime() } = 
     const folded = await foldCachedFiles({ fileCache, cacheScope, remoteUserFiles });
     return { ...folded, added };
   };
-  return { time, transport, fileCache, cacheScope, sync, pull: (options) => time.run(pull(options)), fold };
+  return { time, transport, databases: indexedDB.held, fileCache, cacheScope, sync, pull: (options) => time.run(pull(options)), fold };
 }
 
 const requestsOf = (log, from) => log.slice(from).map((line) => line.replace(/\?.*$/, ''));
@@ -223,7 +225,7 @@ test('a file the session refuses when folding is left out on its own', async () 
   await h.pull();
   const added = [];
   const refused = new Error('ghid_2 uses an id owned by ghid_1');
-  refused.code = 'COMMUNITY_ANNOTATION_FILE_REJECTED';
+  refused.code = 'annotation-file-rejected';
   const remoteUserFiles = {
     add(view) {
       if (view.username === 'ghid_2') throw refused;
@@ -332,7 +334,7 @@ test('an answer that falls silent is stalled, asked again, and the Pull complete
   assert.equal(silenced, 1);
 });
 
-test('a body cut after its headers is COMMUNITY_ANNOTATION_RESPONSE_CUT, not an unreachable Worker', async () => {
+test('a body cut after its headers is an answer cut off, not an unreachable Worker', async () => {
   const github = repositoryOf(2);
   const cutFetch = async (url, init) => {
     if (!String(url).endsWith('/graphql/snapshot')) return github.fetch(url, init);
@@ -350,7 +352,7 @@ test('a body cut after its headers is COMMUNITY_ANNOTATION_RESPONSE_CUT, not an 
     return new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } });
   };
   const h = harness(github, { fetch: cutFetch });
-  await assert.rejects(h.pull(), (error) => error.code === 'COMMUNITY_ANNOTATION_RESPONSE_CUT' && error.transient === true);
+  await assert.rejects(h.pull(), (error) => error.code === 'github-answer-cut' && error.transient === true);
 });
 
 test('a Worker that answered before and now sends nothing readable is said apart from one never reached', async () => {
@@ -364,9 +366,9 @@ test('a Worker that answered before and now sends nothing readable is said apart
   await h.pull();
   answering = false;
   github.commitFiles({ [userPath(1)]: userFile(1, { label: 'B cell' }) });
-  await assert.rejects(h.pull(), (error) => error.code === 'GITHUB_WORKER_UNREACHABLE' && error.answeredBefore === true);
+  await assert.rejects(h.pull(), (error) => error.code === 'github-worker-unreachable' && error.answeredBefore === true);
   const never = harness(github, { fetch: async () => { throw new TypeError('Failed to fetch'); } });
-  await assert.rejects(never.pull(), (error) => error.code === 'GITHUB_WORKER_UNREACHABLE' && error.answeredBefore === false);
+  await assert.rejects(never.pull(), (error) => error.code === 'github-worker-unreachable' && error.answeredBefore === false);
 });
 
 test('a 503 carrying X-RateLimit-Reset with budget left is asked again soon, not held until the reset', async () => {
@@ -386,6 +388,16 @@ test('a 503 carrying X-RateLimit-Reset with budget left is asked again soon, not
   await h.pull();
   assert.equal(refused, 1);
   assert.ok(h.time.now() < 30_000, `asked again after ${h.time.now()} ms, not after the hour-long reset`);
+});
+
+test('a web page in the Worker\'s place is no refusal of the repository, whatever its status', async () => {
+  for (const status of [200, 403, 404]) {
+    const github = repositoryOf(1);
+    github.intercept = async () => new Response('<!DOCTYPE html><title>Sign in</title>', { status, headers: { 'Content-Type': 'text/html' } });
+    await assert.rejects(harness(github).pull(), (error) =>
+      error.code === 'github-worker-foreign' && error.kind === 'github-worker-incompatible' && error.transient === true &&
+      error.rateLimited === undefined && error.message.includes('is a web page'));
+  }
 });
 
 test('blob batches are halved when refused for their size, and a truncated blob is read through REST', async () => {
@@ -417,13 +429,11 @@ test('blob batches are halved when refused for their size, and a truncated blob 
 test('the repository layout is checked from the snapshot: schemas by blob id, users folder, truncated tree', async () => {
   const wrongSchema = repositoryOf(1, { 'annotations/schema.json': opaqueBlob('f'.repeat(40)) });
   await assert.rejects(harness(wrongSchema).pull(), (error) =>
-    error.code === 'COMMUNITY_ANNOTATION_REPOSITORY_LAYOUT_INVALID' &&
-    error.message.includes('annotations/schema.json') &&
-    error.message.includes('cellucid-annotation'));
+    error.code === 'annotation-repository-schema' && error.kind === 'annotation-layout-invalid' &&
+    error.message.includes('annotations/schema.json') && error.message.includes('cellucid-annotation'));
 
   const noUsers = new MockAnnotationGitHub({ files: { 'annotations/config.json': configFor('ds') } });
-  await assert.rejects(harness(noUsers).pull(), (error) =>
-    error.code === 'COMMUNITY_ANNOTATION_REPOSITORY_LAYOUT_INVALID' && error.message.includes('annotations/users/'));
+  await assert.rejects(harness(noUsers).pull(), { code: 'annotation-users-folder-missing' });
 
   const truncated = repositoryOf(2);
   truncated.intercept = async (request) => {
@@ -433,8 +443,7 @@ test('the repository layout is checked from the snapshot: schemas by blob id, us
       headers: { 'Content-Type': 'application/json' },
     });
   };
-  await assert.rejects(harness(truncated).pull(), (error) =>
-    error.code === 'COMMUNITY_ANNOTATION_REPOSITORY_LAYOUT_INVALID' && /truncated/.test(error.message));
+  await assert.rejects(harness(truncated).pull(), { code: 'annotation-users-listing-cut' });
 });
 
 test('files gone from the repository are pruned from the cache', async () => {
@@ -445,4 +454,37 @@ test('files gone from the repository are pruned from the cache', async () => {
   await h.pull();
   const known = await h.fileCache.getKnownShas(h.cacheScope);
   assert.deepEqual([...known.keys()].sort(), [userPath(1), userPath(3), userPath(5)]);
+});
+
+test('kept files that are damaged are read again in the same Pull, and only once', async () => {
+  const github = repositoryOf(5);
+  const h = harness(github);
+  await h.pull();
+  const { stores } = h.databases.get('cellucid_community_annotation_file_cache');
+  /** A Pull and its fold, as the controls run them. */
+  const pullAndFold = () => h.fileCache.throughDamage(h.cacheScope, async () => {
+    const { files } = await h.pull();
+    return { files, ...await h.fold() };
+  });
+  const damaged = {
+    'the marker of the last Pull': () => { stores.get('pulls').rows[0].value = { scopeKey: stores.get('pulls').rows[0].key }; },
+    'a file': () => { stores.get('files').rows[2].value.view = { version: 'none' }; },
+  };
+  for (const [what, damage] of Object.entries(damaged)) {
+    damage();
+    const { files, added } = await pullAndFold();
+    assert.equal(files.fetchedCount, 5, what);
+    assert.equal(added.length, 5, what);
+    assert.equal((await h.pull()).files.unchanged, true, `${what}: kept again`);
+  }
+
+  // Damage that comes back with what was just read is no damage a second reading mends.
+  let read = 0;
+  await assert.rejects(h.fileCache.throughDamage(h.cacheScope, async () => {
+    read++;
+    await h.pull();
+    damaged['a file']();
+    return h.fold();
+  }), { kind: 'annotation-cache-corrupt' });
+  assert.equal(read, 2);
 });

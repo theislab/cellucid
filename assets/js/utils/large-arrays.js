@@ -14,16 +14,16 @@
  * the engine makes those (`wideMemoryAvailable`). Every consumer sees the
  * same kind of typed array whichever buffer holds it.
  *
- * A memory is used only where an `ArrayBuffer` is refused: Chromium keeps
- * about 120 memories alive in one page (each reserves address space far
- * beyond its size; the 121st is refused), while arrays an engine refuses are
- * each gigabytes, so only a few can ever exist.
+ * A memory is used only where an `ArrayBuffer` is refused: an engine keeps
+ * so many alive in one page (`MEMORIES_A_PAGE`), while arrays an engine
+ * refuses are each gigabytes, so only a few can ever exist.
  *
  * A memory's buffer cannot be detached: it never moves by transfer (engines
- * throw), and cloning a typed array copies its whole buffer. Such an array
- * crosses threads in pieces (`arrayPieces`, `ArrayAssembly`) of at most
- * `ARRAY_PIECE_BYTES`, each in its own buffer and transferred, assembled at
- * the other end by `allocateLargeArray`. Two rules follow for every holder of
+ * throw), and cloning a typed array copies its whole buffer. An engine may
+ * also make a larger `ArrayBuffer` than it transfers, which is asked too
+ * (`engineTransfers`). Either array crosses threads in pieces (`arrayPieces`,
+ * `ArrayAssembly`) of at most `ARRAY_PIECE_BYTES`, each in its own buffer and
+ * transferred, assembled at the other end by `allocateLargeArray`. Two rules follow for every holder of
  * a per-cell array: never put its buffer in a transfer list unless
  * `canTransfer` says so, and never post it whole.
  *
@@ -33,12 +33,23 @@
 import { formatCountOf } from './format-units.js';
 import { setOwnDataProperty } from './exact-record.js';
 import { createListenerSet } from './listener-set.js';
+import { ContractError } from './errors.js';
 
 /** Bytes of one WebAssembly page. */
 const MEMORY_PAGE_BYTES = 65536;
 
 /** The most a 32-bit WebAssembly memory holds: 65,536 pages (every engine refuses one page more). */
 export const MEMORY_MAX_BYTES = 2 ** 32;
+
+/**
+ * The WebAssembly memories a page and its workers may count on being alive
+ * at once: Chromium refuses one past about 125, whatever their size, for
+ * each reserves gigabytes of address space; the other engines grant many
+ * more. The workers that make one each share them out: the decode pool runs
+ * on at most a third as many (`formats/io/decode-pool.js`), a gang makes at
+ * most two thirds (`app/worker-pool/kernel-run.js`).
+ */
+export const MEMORIES_A_PAGE = 120;
 
 /**
  * A WebAssembly memory of exactly `pages`, never grown. `wide`: a 64-bit
@@ -139,13 +150,13 @@ const memoryBuffers = new WeakSet();
 export function allocateInMemory(ArrayType, length) {
   const bytes = length * ArrayType.BYTES_PER_ELEMENT;
   if (!Number.isSafeInteger(length) || length < 0) {
-    throw new RangeError(`A typed array holds a non-negative whole number of elements, not ${length}.`);
+    throw Object.assign(new RangeError(`A typed array holds a non-negative whole number of elements, not ${length}.`), { code: 'array-length' });
   }
   const wide = bytes > MEMORY_MAX_BYTES;
   if (wide && !wideMemoryAvailable()) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `${formatCountOf(bytes, 'byte')} is more than one 32-bit WebAssembly memory holds (${formatCountOf(MEMORY_MAX_BYTES, 'byte')}), and this browser makes no 64-bit one.`
-    );
+    ), { code: 'array-memory-limit' });
   }
   const memory = makeMemory(Math.ceil(bytes / MEMORY_PAGE_BYTES), { wide });
   memoryBuffers.add(memory.buffer);
@@ -196,6 +207,42 @@ export function onAllocation(listener) {
 }
 
 /**
+ * A refused allocation, as every one is told: what it was for and the bytes
+ * it needed (null where whoever asked does not say, a decoder's own tables).
+ *
+ * @param {string} label
+ * @param {number|null} [bytes]
+ * @returns {RangeError}
+ */
+export function refusedAllocation(label, bytes = null) {
+  const failure = new RangeError(`${label} needs ${bytes === null ? '' : `${formatCountOf(bytes, 'byte')}, `}more memory than the browser could allocate.`);
+  return Object.assign(failure, { code: 'allocation-refused', kind: 'TOO_LARGE', ...(bytes === null ? {} : { bytes }) });
+}
+
+/** The code of an answer its thread made and the engine would not move to the thread that asked, whatever it calls that. */
+export const ANSWER_NOT_MOVED = 'answer-not-moved';
+
+/**
+ * Whether `error` is the engine refusing `bytes` in one buffer for their size
+ * alone: it would not move them between threads (`ANSWER_NOT_MOVED`), or it
+ * would not allocate them and does not now either. Memory that was short and
+ * is there again is no such refusal.
+ *
+ * @param {unknown} error
+ * @param {number} bytes
+ * @returns {boolean}
+ */
+export function refusedForSize(error, bytes) {
+  if (/** @type {any} */ (error)?.code === ANSWER_NOT_MOVED) return true;
+  if (!(error instanceof RangeError)) return false;
+  try {
+    return new ArrayBuffer(bytes).byteLength !== bytes;
+  } catch {
+    return true;
+  }
+}
+
+/**
  * Allocate one typed array (`allocateLargeArray`: a WebAssembly memory where
  * the engine refuses one `ArrayBuffer`), reporting a refused allocation with
  * the bytes it needed and what it was for; whoever listens
@@ -216,13 +263,7 @@ export function allocateTypedArray(ArrayType, length, label) {
     if (!(error instanceof RangeError)) throw error;
     // The memory model takes the refusal as its signal, in every thread.
     allocationListeners.notify(bytes, false);
-    const failure = /** @type {RangeError & {code?: string, bytes?: number}} */ (new RangeError(
-      `${label} needs ${formatCountOf(bytes, 'byte')}, more memory than ` +
-      'the browser could allocate.'
-    ));
-    failure.code = 'TOO_LARGE';
-    failure.bytes = bytes;
-    throw failure;
+    throw refusedAllocation(label, bytes);
   }
   allocationListeners.notify(bytes, true);
   return array;
@@ -275,17 +316,54 @@ export function isMemoryBacked(view) {
   return ArrayBuffer.isView(view) && memoryBuffers.has(view.buffer);
 }
 
+/** The largest buffer this engine is known to transfer (a piece is always one), and the smallest it refused. */
+let transferredBytes = ARRAY_PIECE_BYTES;
+let refusedBytes = Infinity;
+
+/**
+ * Whether the engine takes an `ArrayBuffer` of `bytes` in a transfer list.
+ * Asked with an empty buffer of that size, which no page of memory backs;
+ * an answer holds for every size it settles.
+ *
+ * @param {number} bytes
+ * @returns {boolean}
+ */
+function engineTransfers(bytes) {
+  if (bytes <= transferredBytes) return true;
+  if (bytes >= refusedBytes) return false;
+  try {
+    structuredClone(null, { transfer: [new ArrayBuffer(bytes)] });
+    transferredBytes = bytes;
+    return true;
+  } catch {
+    refusedBytes = bytes;
+    return false;
+  }
+}
+
+/**
+ * Whether `view` crosses to another thread in pieces, neither transferred
+ * nor cloned: a memory's array, or one whose buffer is larger than the
+ * engine transfers.
+ */
+export function crossesInPieces(view) {
+  return isMemoryBacked(view) ||
+    (ArrayBuffer.isView(view) && view.buffer instanceof ArrayBuffer && !engineTransfers(view.buffer.byteLength));
+}
+
 /**
  * Whether `view` can move to another thread by transferring its buffer: it
- * views the whole of an `ArrayBuffer` that is not a memory's. A view of part
- * of a buffer would move (or clone) the rest of it with it.
+ * views the whole of an `ArrayBuffer` that is not a memory's and that the
+ * engine transfers. A view of part of a buffer would move (or clone) the
+ * rest of it with it.
  */
 export function canTransfer(view) {
   return ArrayBuffer.isView(view) &&
     view.buffer instanceof ArrayBuffer &&
     !memoryBuffers.has(view.buffer) &&
     view.byteOffset === 0 &&
-    view.byteLength === view.buffer.byteLength;
+    view.byteLength === view.buffer.byteLength &&
+    engineTransfers(view.byteLength);
 }
 
 /**
@@ -297,7 +375,7 @@ export function canTransfer(view) {
  * @returns {number}
  */
 export function pieceElements(ArrayType, width = 1) {
-  if (!Number.isSafeInteger(width) || width < 1) throw new RangeError(`A piece holds whole groups of 1 or more elements, not ${width}.`);
+  if (!Number.isSafeInteger(width) || width < 1) throw Object.assign(new RangeError(`A piece holds whole groups of 1 or more elements, not ${width}.`), { code: 'array-piece-width' });
   return Math.floor(ARRAY_PIECE_BYTES / ArrayType.BYTES_PER_ELEMENT / width) * width;
 }
 
@@ -319,7 +397,7 @@ export function* arrayPieces(view, width = 1) {
 /** The constructor a piece message names. */
 function typedArrayOf(name) {
   const ArrayType = Object.hasOwn(TYPED_ARRAYS, name) ? TYPED_ARRAYS[name] : undefined;
-  if (ArrayType === undefined) throw new TypeError(`'${String(name)}' is not a typed array a piece can hold.`);
+  if (ArrayType === undefined) throw new ContractError('array-piece-type-name', `'${String(name)}' is not a typed array a piece can hold.`);
   return ArrayType;
 }
 
@@ -336,28 +414,36 @@ export class ArrayAssembly {
    */
   constructor(ArrayType, length) {
     if (!Number.isSafeInteger(length) || length < 0) {
-      throw new RangeError(`An assembled array holds a non-negative whole number of elements, not ${length}.`);
+      throw Object.assign(new RangeError(`An assembled array holds a non-negative whole number of elements, not ${length}.`), { code: 'array-length' });
     }
     this.ArrayType = ArrayType;
     this.length = length;
     /** @type {ArrayBufferView|null} */
     this.array = null;
     this.filled = 0;
+    /** @type {Array<[number, number]>} The elements each piece filled, `[from, to)`. */
+    this.ranges = [];
   }
 
   /**
-   * Copy one piece in.
+   * Copy one piece in. No two pieces hold the same element, so `filled`
+   * reaches `length` only once every element has arrived.
    *
    * @param {number} offset - Its first element in the whole array
    * @param {ArrayBufferView} values
    */
   put(offset, values) {
     if (!(values instanceof this.ArrayType)) {
-      throw new TypeError(`A piece of a ${this.ArrayType.name} is one too, not ${values?.constructor?.name}.`);
+      throw new ContractError('array-piece-type', `A piece of a ${this.ArrayType.name} is one too, not ${values?.constructor?.name}.`);
     }
     if (!Number.isSafeInteger(offset) || offset < 0 || offset + values.length > this.length) {
-      throw new RangeError(`A piece at ${offset} of ${formatCountOf(values.length, 'element')} lies outside an array of ${formatCountOf(this.length, 'element')}.`);
+      throw Object.assign(new RangeError(`A piece at ${offset} of ${formatCountOf(values.length, 'element')} lies outside an array of ${formatCountOf(this.length, 'element')}.`), { code: 'array-piece-outside' });
     }
+    const end = offset + values.length;
+    if (values.length > 0 && this.ranges.some(([from, to]) => offset < to && end > from)) {
+      throw new ContractError('array-piece-overlap', `A piece at ${offset} of ${formatCountOf(values.length, 'element')} holds elements another piece already filled.`);
+    }
+    this.ranges.push([offset, end]);
     if (this.array === null && offset === 0 && values.length === this.length) {
       this.array = values;
     } else {
@@ -370,7 +456,7 @@ export class ArrayAssembly {
   /** The whole array, once every element arrived. */
   get result() {
     if (this.filled !== this.length) {
-      throw new RangeError(`An array of ${formatCountOf(this.length, 'element')} was assembled from ${formatCountOf(this.filled, 'element')}.`);
+      throw Object.assign(new RangeError(`An array of ${formatCountOf(this.length, 'element')} was assembled from ${formatCountOf(this.filled, 'element')}.`), { code: 'array-incomplete' });
     }
     return this.array ?? new this.ArrayType(0);
   }
@@ -408,7 +494,7 @@ function isPlaceholder(value) {
 
 /**
  * `value` with every array that cannot be transferred and may not be cloned
- * (a memory's, `isMemoryBacked`) replaced by a placeholder, each such array
+ * (`crossesInPieces`) replaced by a placeholder, each such array
  * handed to `send(index, view)` to cross in pieces before the message. The
  * walk covers what a reply carries: plain records and arrays of them, a few
  * levels deep. Records are copied with their property descriptors, so a
@@ -421,7 +507,7 @@ function isPlaceholder(value) {
  */
 export function placeArrays(value, send, depth = 0) {
   if (value === null || typeof value !== 'object' || depth > 4) return value;
-  if (ArrayBuffer.isView(value)) return isMemoryBacked(value) ? send(value) : value;
+  if (ArrayBuffer.isView(value)) return crossesInPieces(value) ? send(value) : value;
   if (Array.isArray(value)) return mapChanged(value, item => placeArrays(item, send, depth + 1));
   if (Object.getPrototypeOf(value) !== Object.prototype) return value;
   let copy = null;
@@ -449,7 +535,7 @@ function assembledArrays(value, assemblies, depth = 0) {
   if (value === null || typeof value !== 'object' || depth > 4 || ArrayBuffer.isView(value)) return value;
   if (isPlaceholder(value)) {
     const assembly = assemblies.get(value.arrayPieces);
-    if (assembly === undefined) throw new RangeError(`The pieces of array ${value.arrayPieces} never arrived.`);
+    if (assembly === undefined) throw Object.assign(new RangeError(`The pieces of array ${value.arrayPieces} never arrived.`), { code: 'array-pieces-missing' });
     // Each array is handed out once: the receiver lets go of it.
     assemblies.delete(value.arrayPieces);
     return assembly.result;
@@ -497,7 +583,7 @@ export class PieceSender {
     typedArrayOf(type);
     return {
       put: (offset, values) => {
-        if (!canTransfer(values)) throw new TypeError('A piece is a whole buffer of its own.');
+        if (!canTransfer(values)) throw new ContractError('array-piece-buffer', 'A piece is a whole buffer of its own.');
         this._post({ array, type, length, offset, values }, [values.buffer]);
       },
       result: placeholder(array),

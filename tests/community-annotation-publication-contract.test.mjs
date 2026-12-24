@@ -190,14 +190,14 @@ test('publication mode is explicit and validated before network access', async (
   });
   await assert.rejects(
     () => sync.pushMyUserFile({ userDoc: validUserDocument() }),
-    /publicationMode must equal "direct" or "fork-pull-request"/
+    { code: 'annotation-publication-mode' }
   );
   await assert.rejects(
     () => sync.pushMyUserFile({
       userDoc: validUserDocument(),
       publicationMode: 'automatic',
     }),
-    /publicationMode must equal "direct" or "fork-pull-request"/
+    { code: 'annotation-publication-mode' }
   );
   assert.equal(fetchCount, 0);
 });
@@ -218,7 +218,7 @@ test('canonical annotation publication enforces its exact UTF-8 byte boundary be
       userDoc: exact,
       publicationMode: 'direct',
     })),
-    /exact annotation byte boundary reached network/
+    { code: 'github-http-error' }
   );
   assert.deepEqual(requested, ['/auth/user'], 'the exact boundary reaches the network, starting with auth');
 
@@ -235,7 +235,7 @@ test('canonical annotation publication enforces its exact UTF-8 byte boundary be
     error => {
       assert.equal(
         error?.code,
-        'COMMUNITY_ANNOTATION_FILE_TOO_LARGE'
+        'annotation-file-too-large'
       );
       assert.equal(error?.maxBytes, ANNOTATION_FILE_MAX_UTF8_BYTES);
       assert.equal(
@@ -279,7 +279,7 @@ test('an incomplete streamed users tree fails the Pull before any annotation fil
   };
   const h = pullHarness(github);
   await assert.rejects(h.pull(), (error) => {
-    assert.equal(error.code, 'COMMUNITY_ANNOTATION_RESPONSE_CUT');
+    assert.equal(error.code, 'github-answer-cut');
     assert.equal(error.transient, true);
     return true;
   });
@@ -288,7 +288,7 @@ test('an incomplete streamed users tree fails the Pull before any annotation fil
 });
 
 test('malformed base64 from the REST blob fallback fails the Pull before the file is kept', async () => {
-  for (const content of ['\n', 'e30= ', 'e31=']) {
+  for (const [content, code] of [['\n', 'base64-content'], ['e30= ', 'base64-content'], ['e31=', 'base64-padding']]) {
     const text = '{}';
     const github = repository({ files: { [USER_PATH]: text } });
     github.intercept = async (request) => {
@@ -309,7 +309,7 @@ test('malformed base64 from the REST blob fallback fails the Pull before the fil
       return undefined;
     };
     const h = pullHarness(github);
-    await assert.rejects(h.pull(), /base64|padding bits/);
+    await assert.rejects(h.pull(), { code });
     assert.equal((await h.fileCache.getKnownShas(h.cacheScope)).has(USER_PATH), false);
   }
 });
@@ -324,14 +324,12 @@ test('an oversized own file read through Contents keeps its typed, path-aware er
     return undefined;
   };
   const h = harness({ fetch: github.fetch });
-  await assert.rejects(h.run(h.sync.pullUserFile({ userKey: 'ghid_42' })), (error) => {
-    assert.equal(error?.code, 'COMMUNITY_ANNOTATION_FILE_TOO_LARGE');
-    assert.equal(error?.path, USER_PATH);
-    assert.equal(error?.phase, 'remote-read');
-    assert.equal(error?.maxBytes, ANNOTATION_FILE_MAX_UTF8_BYTES);
-    assert.equal(error?.actualBytes, ANNOTATION_FILE_MAX_UTF8_BYTES + 1);
-    assert.doesNotMatch(String(error), /ReferenceError/);
-    return true;
+  await assert.rejects(h.run(h.sync.pullUserFile({ userKey: 'ghid_42' })), {
+    code: 'annotation-file-too-large',
+    path: USER_PATH,
+    phase: 'remote-read',
+    maxBytes: ANNOTATION_FILE_MAX_UTF8_BYTES,
+    actualBytes: ANNOTATION_FILE_MAX_UTF8_BYTES + 1,
   });
 });
 
@@ -348,7 +346,7 @@ test('an oversized user file in the tree is excluded by its blob id, typed and p
   assert.equal(result.userCount, 1);
   const record = await h.fileCache.getRecord(h.cacheScope, USER_PATH);
   assert.equal(record.view, null);
-  assert.equal(record.rejection.code, 'COMMUNITY_ANNOTATION_FILE_TOO_LARGE');
+  assert.equal(record.rejection.code, 'annotation-file-too-large');
   assert.match(record.rejection.message, /annotations\/users\/ghid_42\.json/);
   assert.ok(!asked.includes(record.sha), 'the oversized blob is never downloaded');
   const { excluded } = await foldCachedFiles({
@@ -374,12 +372,11 @@ test('direct publication never recovers through a branch, Pull Request, or fork'
       userDoc: validUserDocument(),
       publicationMode: 'direct',
     })),
-    (error) => {
-      assert.match(error.message, /write denied/);
-      assert.equal(error.status, 403);
-      assert.equal(error.operation.outcome, 'not-applied');
-      return true;
-    }
+    // Publish tells the person by these: 403 is a lost access, an unknown outcome may be published.
+    error => error.code === 'github-http-error'
+      && error.status === 403
+      && error.operation.outcome === 'not-applied'
+      && error.message.includes('write denied')
   );
   assert.deepEqual(requestLines(github.log), [
     'GET /auth/user',
@@ -437,7 +434,7 @@ test('session mutations reject aliases and invalid vote directions', () => {
       githubUserId: 42,
       login: 'researcher',
     }),
-    /username/
+    { code: 'annotation-username-form' }
   );
   assert.throws(
     () => session.setProfile({
@@ -446,7 +443,7 @@ test('session mutations reject aliases and invalid vote directions', () => {
       login: 'researcher',
       legacyLogin: 'researcher',
     }),
-    /unknown field/
+    { code: 'annotation-unknown-field' }
   );
   assert.throws(
     () => session.setProfile({
@@ -455,11 +452,11 @@ test('session mutations reject aliases and invalid vote directions', () => {
       login: 'researcher',
       orcid: 'https://orcid.org/0000-0002-1825-0097',
     }),
-    /ORCID/i
+    { code: 'annotation-orcid' }
   );
   assert.throws(
     () => session.setFieldAnnotated(' cell_type ', true),
-    /leading or trailing whitespace/
+    { code: 'annotation-exact-text' }
   );
 
   session.setProfile({
@@ -476,7 +473,7 @@ test('session mutations reject aliases and invalid vote directions', () => {
   const before = session.getStateSnapshot();
   assert.throws(
     () => session.vote('cell_type', 0, suggestionId, 'sideways'),
-    /direction must equal "up" or "down"/
+    { code: 'annotation-vote' }
   );
   assert.deepEqual(session.getStateSnapshot(), before);
 });

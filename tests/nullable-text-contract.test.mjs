@@ -172,8 +172,8 @@ test('a record a copy wrote is the same record once anndata has written its text
 
 test('a missing name is refused: of a cell or a gene as the file opens, of a modality\'s cell where it is named', async t => {
   const tree = (obs, genes) => annData({ X: dense(new Float32Array(4), [2, 2]), obs: dataFrame({ _index: obs }, { columnOrder: [] }), var: dataFrame({ _index: genes }, { columnOrder: [] }) });
-  await assert.rejects(openReader(tree(text(['a', ''], [0, 1]), strings(['g', 'h']))), /Observation index cannot contain missing names/);
-  await assert.rejects(openReader(tree(strings(['a', 'b']), text(['g', ''], [0, 1]))), /Variable index cannot contain missing names/);
+  await assert.rejects(openReader(tree(text(['a', ''], [0, 1]), strings(['g', 'h']))), { code: 'anndata-names-missing' });
+  await assert.rejects(openReader(tree(strings(['a', 'b']), text(['g', ''], [0, 1]))), { code: 'anndata-names-missing' });
 
   // A modality's own index is read where a result names its cells.
   const rna = annData({ X: dense(new Float32Array(3), [3, 1]), obs: dataFrame({ _index: text(['a', '', 'c'], [0, 1, 0]) }, { columnOrder: [] }), var: stringFrame(['g']) });
@@ -187,14 +187,14 @@ test('a missing name is refused: of a cell or a gene as the file opens, of a mod
   const computed = createComputedStore({ identity: null, opening: 'nullable-text' });
   t.after(() => computed.close());
   reader.computed = computed;
-  const claim = await computed.claim('0'.repeat(64));
+  const claim = await computed.claim('0'.repeat(64), '');
   const kept = [];
   for (const [key, cells] of [['named', [2, 0]], ['unnamed', [1, 2]]]) kept.push(await computed.put(claim.write, { slot: 'uns', key, modality: 'rna', role: 'final', cells: Uint32Array.from(cells) }));
   await computed.finish(claim.write, { recipe: { method: 'm', params: {}, inputs: [], scope: { cells: null, n: 3 }, seed: 0, keys: {} }, method: 'm' });
-  await reader.mount([{ id: '0'.repeat(64), scope: { digest: null, cells: null }, elements: kept.map(({ slot, key, modality, form, about }) => ({ slot, key, modality, form, about })) }]);
+  await reader.mount([{ id: '0'.repeat(64), code: '', scope: { digest: null, cells: null }, elements: kept.map(({ slot, key, modality, form, about }) => ({ slot, key, modality, form, about })) }]);
   const names = key => reader.storedRoot().get(`mod/rna/uns/${key}`).read();
   assert.deepEqual(Array.from(await names('named')), ['c', 'a']);
-  await assert.rejects(names('unnamed'), /uns\['unnamed'\] names a cell that has no name in modality 'rna'/);
+  await assert.rejects(names('unnamed'), { code: 'anndata-cell-unnamed' });
 });
 
 test('a store without X is described and subsampled by its nullable index', async t => {

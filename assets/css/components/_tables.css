@@ -1,0 +1,182 @@
+/* components/_tables.css - The table of results (`ui/components/result-table.js`):
+   the genes, sets, cell types or pages an analysis or a computation answers
+   with. Every table of results is this one; facts of a label and a value are
+   a `.fact-list` (`_controls.css`). */
+
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--type-control);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
+}
+
+.data-table th,
+.data-table td {
+  padding: var(--control-row-gap) var(--space-1-5);
+  border-bottom: var(--border-width-1) solid var(--color-border-light);
+  text-align: start;
+}
+
+/* Words take the lines they need, a heading too, so that every column stays in the pane: a heading may hold a long name
+   of the data. A number stands whole on one line ("< 1e-300"): a pane narrower than the numbers scrolls the table sideways. */
+.data-table td[data-number]:not([data-none]),
+.data-table-one-line {
+  white-space: nowrap;
+}
+
+/* What names the row may break inside a word: some names are one long one. */
+.data-table tr > :is(:first-child, [colspan]) {
+  overflow-wrap: anywhere;
+}
+
+/* A short name that is read as one, such as a clone's. */
+.data-table-name {
+  white-space: nowrap;
+}
+
+.data-table tbody th {
+  min-width: calc(2 * var(--space-12));
+  font-weight: var(--font-weight-regular);
+  color: var(--color-text-primary);
+}
+
+.data-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--color-surface-tertiary);
+  font-size: var(--type-label);
+  font-weight: var(--font-weight-medium);
+  vertical-align: bottom;
+  text-wrap: balance;
+}
+
+/* A number stands under its heading, at the right, so that its places line up. */
+.data-table [data-number] {
+  text-align: end;
+}
+
+/* The whole heading sorts. Its arrow stands between two columns, on the side its text does not end on: it takes no
+   room, so no column moves when it is shown. */
+.data-table-sort {
+  position: relative;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
+
+.data-table-sort:hover {
+  color: var(--color-text-primary);
+}
+
+.data-table-sort:focus-visible {
+  outline: var(--border-width-2) solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+.data-table-sort > .shape {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 100%;
+  margin-inline: var(--space-0-5);
+  font-size: var(--type-compact);
+  visibility: hidden;
+}
+
+.data-table [data-number] .data-table-sort > .shape {
+  inset-inline: auto 100%;
+}
+
+.data-table th[aria-sort] .data-table-sort > .shape {
+  visibility: visible;
+}
+
+/* Higher or lower than what the row is compared with, in the plots' two hues. */
+.data-table tr[data-tone="up"] > th {
+  color: var(--color-side-up);
+}
+
+.data-table tr[data-tone="down"] > th {
+  color: var(--color-side-down);
+}
+
+/* A number the run still refines: read as it is now, and not yet to be quoted. */
+.data-table td[data-settling] {
+  color: var(--color-text-tertiary);
+}
+
+/* What stands under a row (the genes of a set). */
+.data-table-under > td {
+  background: var(--color-surface-tertiary);
+}
+
+/* Why a row has no numbers, under its name. */
+.data-table-why {
+  display: block;
+  font-size: var(--type-hint);
+  color: var(--color-text-tertiary);
+}
+
+/* What the table lists: its own choices and what is done with its rows, over it. Every control stays in the pane, onto
+   a second row when the pane is narrower than all of them. */
+.data-table-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--control-row-gap) var(--control-block-gap);
+  margin-bottom: var(--control-block-gap);
+}
+
+/* A list there is as wide as its names where the pane has the room, before anything else in the row has more (its grow
+   factor beside the 1 of the rest), and gives way before a control goes to a second row. */
+.data-table-tools .obs-select {
+  flex: 1000 1 140px;
+  width: auto;
+  min-width: 140px;
+  max-width: max-content;
+  margin-top: 0;
+}
+
+/* Its files stand in the row, with the room of what a press of them says ("CSV not saved" and its (i)), and of a gene in
+   full ("Map colored by CD3E") where the list leaves it. */
+.data-table-tools > .press-answer-row {
+  flex: 1 1 auto;
+  width: auto;
+}
+
+.data-table-tools > .press-answer-row > .press-answer {
+  flex: 1 0 calc(2 * var(--space-12));
+}
+
+.data-table-note {
+  margin: 0 0 var(--control-row-gap);
+  font-size: var(--type-hint);
+  color: var(--color-text-tertiary);
+}
+
+/* With its (i) beside it, the two on one line. */
+.checkbox-info-row:has(> .data-table-note) {
+  margin-bottom: var(--control-row-gap);
+}
+
+.checkbox-info-row > .data-table-note {
+  margin: 0;
+}
+
+/* In the sidebar a table gives its room to its numbers. */
+@container disclosure (max-width: 320px) {
+  .data-table th,
+  .data-table td {
+    padding-inline: var(--space-1);
+  }
+
+  .data-table tbody th {
+    min-width: var(--space-16);
+  }
+}

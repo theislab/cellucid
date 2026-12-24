@@ -12,7 +12,6 @@ import { PLAIN_QUOTE } from '../../actions/targets/names.js';
 import { EMBEDDING_KEY_PREFIX, basisKey, basisName } from '../../../data/data-mapping.js';
 import { portableElementName } from '../../../data/anndata/write/names.js';
 import { countNoun, formatCountOf } from '../../../utils/format-units.js';
-import { EMBEDDING_DENSITY_KERNEL } from '../kernels/embedding-density.js';
 import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
 import { cellsCode } from './lines.js';
 
@@ -62,7 +61,7 @@ export const EMBEDDING_DENSITY_METHOD = defineMethod({
   title: 'density',
   does: 'the density of cells in an embedding of 2 or 3 dimensions, over every cell or within each group',
   writes: 'obs <basis>_density[_<groupby>], uns <basis>_density[_<groupby>]_params',
-  tip: 'How crowded each cell\'s neighbourhood is in an embedding: a Gaussian kernel density over its positions, scaled to 0 (the sparsest cell) to 1 (the densest). By groups, each group is scaled on its own, so two conditions are compared by where their cells gather, not by how many there are. A new numeric field to color and filter by.',
+  tip: 'How crowded each cell\'s neighborhood is in an embedding: a Gaussian kernel density over its positions, scaled to 0 (the sparsest cell) to 1 (the densest). By groups, each group is scaled on its own, so two conditions are compared by where their cells gather, not by how many there are. A new numeric field to color and filter by.',
   options: [
     {
       key: 'basis', kind: 'embedding', label: 'Embedding', default: null, scanpy: 'basis',
@@ -91,7 +90,11 @@ export const EMBEDDING_DENSITY_METHOD = defineMethod({
     // scanpy's keys: the density under its name, and its record under the name with _params.
     keys: base => ({ density: base, params: `${base}_params` }),
   },
-  kernel: EMBEDDING_DENSITY_KERNEL,
+  refusals: {
+    'no-density': ({ cells, groups, dimensions }) => (groups === 0
+      ? `None of the cells here (${formatCountOf(cells, 'cell')}) has both a finite position in the embedding and a group: choose another embedding, other groups or other cells (Cells).`
+      : `No density can be told: ${groups === 1 ? 'a density needs' : 'each group needs'} at least ${formatCountOf(dimensions + 1, 'cell')} that do not lie on one ${dimensions === 2 ? 'line' : 'line or plane'} of the embedding. Choose more cells (Cells), or another embedding.`),
+  },
   recorded: { dimensions: 'Dimensions', per_width: 'Grid points to a kernel width', cut: 'Kernel widths summed each side' },
   summary: [
     { key: 'cells', label: 'Cells with a density', type: 'integer' },

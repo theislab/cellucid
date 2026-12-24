@@ -45,14 +45,14 @@ export function resolveCategoricalColumn(frame, key, format) {
   if (!isGroup(item) || encodingType(item) !== 'categorical') return null;
   const ordered = requireCategoricalOrdered(item, `Categorical field '${key}'`);
   if (!item.has('codes') || !item.has('categories')) {
-    throw new AnnDataFormatError(`Categorical field '${key}' must contain codes and categories`);
+    throw new AnnDataFormatError('anndata-categorical-parts', `Categorical field '${key}' must contain codes and categories`);
   }
   const codes = item.get('codes');
   const categories = item.get('categories');
   validateArrayEncoding(codes, format, `Categorical codes for '${key}'`, 'array');
   if (isGroup(categories)) {
     if (encodingType(categories) !== 'nullable-string-array') {
-      throw new AnnDataFormatError(
+      throw new AnnDataFormatError('anndata-categories-encoding',
         `Categorical categories for '${key}' must use a current array or nullable-string-array encoding`
       );
     }
@@ -75,7 +75,7 @@ export function validateColumnEncoding(item, format, label) {
     requireEncoding(item, declared, '0.1.0', label);
     return declared;
   }
-  throw new AnnDataFormatError(`${label} uses unsupported encoding '${declared || 'unknown'}'`);
+  throw new AnnDataFormatError('anndata-column-encoding', `${label} uses unsupported encoding '${declared || 'unknown'}'`);
 }
 
 /**
@@ -84,10 +84,10 @@ export function validateColumnEncoding(item, format, label) {
  * @returns {{maskArray: Object, valuesArray: Object, valuesKind: string, valuesLength: number}}
  */
 export function nullableContract(item, key, declared, format, expectedLength = null) {
-  if (!isGroup(item)) throw new AnnDataFormatError(`Nullable field '${key}' must be a ${format.storage} group`);
+  if (!isGroup(item)) throw new AnnDataFormatError('anndata-nullable-group', `Nullable field '${key}' must be a ${format.storage} group`);
   requireEncoding(item, declared, '0.1.0', `Nullable field '${key}'`);
   if (!item.has('values') || !item.has('mask')) {
-    throw new AnnDataFormatError(`Nullable field '${key}' must contain values and mask datasets`);
+    throw new AnnDataFormatError('anndata-nullable-parts', `Nullable field '${key}' must contain values and mask datasets`);
   }
   const valuesArray = item.get('values');
   const maskArray = item.get('mask');
@@ -100,20 +100,20 @@ export function nullableContract(item, key, declared, format, expectedLength = n
   validateArrayEncoding(maskArray, format, `Nullable mask for '${key}'`, 'array');
   const valuesLength = validateOneDimensional(valuesArray, format, `Nullable values for '${key}'`, expectedLength);
   const maskLength = validateOneDimensional(maskArray, format, `Nullable mask for '${key}'`, expectedLength ?? valuesLength);
-  if (valuesLength !== maskLength) throw new AnnDataFormatError(`Nullable values and mask lengths differ for '${key}'`);
+  if (valuesLength !== maskLength) throw new AnnDataFormatError('anndata-nullable-lengths', `Nullable values and mask lengths differ for '${key}'`);
   const valuesKind = valueKind(valuesArray);
-  if (valueKind(maskArray) !== 'bool') throw new AnnDataFormatError(`Nullable mask for '${key}' must use a boolean dtype`);
+  if (valueKind(maskArray) !== 'bool') throw new AnnDataFormatError('anndata-nullable-mask-dtype', `Nullable mask for '${key}' must use a boolean dtype`);
   if (declared === 'nullable-integer' && valuesKind !== 'int' && valuesKind !== 'uint') {
-    throw new AnnDataFormatError(`Nullable integer values for '${key}' must use an integer dtype`);
+    throw new AnnDataFormatError('anndata-nullable-values-dtype', `Nullable integer values for '${key}' must use an integer dtype`);
   }
   if (declared === 'nullable-boolean' && valuesKind !== 'bool') {
-    throw new AnnDataFormatError(`Nullable boolean values for '${key}' must use a boolean dtype`);
+    throw new AnnDataFormatError('anndata-nullable-values-dtype', `Nullable boolean values for '${key}' must use a boolean dtype`);
   }
   if (declared === 'nullable-string-array' && valuesKind !== 'string') {
-    throw new AnnDataFormatError(`Nullable string values for '${key}' must use a string dtype`);
+    throw new AnnDataFormatError('anndata-nullable-values-dtype', `Nullable string values for '${key}' must use a string dtype`);
   }
   if (!NULLABLE_ENCODINGS.has(declared)) {
-    throw new AnnDataFormatError(`Unsupported nullable encoding-type '${declared}' for '${key}'`);
+    throw new AnnDataFormatError('anndata-nullable-encoding', `Unsupported nullable encoding-type '${declared}' for '${key}'`);
   }
   return { maskArray, valuesArray, valuesKind, valuesLength };
 }
@@ -203,7 +203,7 @@ async function readNames(array, length, label, options) {
   const names = new Array(length);
   for (let i = 0; i < length; i++) {
     const value = raw[i];
-    if (value === null || value === undefined) throw new AnnDataFormatError(`${label} cannot contain missing names`);
+    if (value === null || value === undefined) throw new AnnDataFormatError('anndata-names-missing', `${label} cannot contain missing names`);
     names[i] = typeof value === 'string' ? value : String(value);
   }
   return names;
@@ -219,11 +219,11 @@ export async function readDataFrameIndex(indexNode, format, label, expectedLengt
     await indexNode.load([''], options);
     const declared = encodingType(indexNode);
     if (declared !== 'nullable-string-array') {
-      throw new AnnDataFormatError(`${label} group uses unsupported encoding '${declared || 'unknown'}'`);
+      throw new AnnDataFormatError('anndata-names-encoding', `${label} group uses unsupported encoding '${declared || 'unknown'}'`);
     }
     const contract = nullableContract(indexNode, label, declared, format, expectedLength);
     const mask = await readBooleanMask(contract.maskArray, contract.valuesLength, `Nullable mask for '${label}'`, options);
-    if (mask.some(value => value !== 0)) throw new AnnDataFormatError(`${label} cannot contain missing names`);
+    if (mask.some(value => value !== 0)) throw new AnnDataFormatError('anndata-names-missing', `${label} cannot contain missing names`);
     return {
       length: contract.valuesLength,
       values: materialize ? await readNames(contract.valuesArray, contract.valuesLength, label, options) : null,
@@ -231,7 +231,7 @@ export async function readDataFrameIndex(indexNode, format, label, expectedLengt
   }
   validateArrayEncoding(indexNode, format, label, 'string-array');
   const length = validateOneDimensional(indexNode, format, label, expectedLength);
-  if (valueKind(indexNode) !== 'string') throw new AnnDataFormatError(`${label} must use a string dtype`);
+  if (valueKind(indexNode) !== 'string') throw new AnnDataFormatError('anndata-names-dtype', `${label} must use a string dtype`);
   return { length, values: materialize ? await readNames(indexNode, length, label, options) : null };
 }
 
@@ -240,12 +240,12 @@ function freezeUniqueCategories(categories, key) {
   for (const category of categories) {
     const type = typeof category;
     if (type !== 'string' && type !== 'number' && type !== 'boolean') {
-      throw new AnnDataFormatError(`Categorical categories for '${key}' contain an unsupported label type`);
+      throw new AnnDataFormatError('anndata-category-label-type', `Categorical categories for '${key}' contain an unsupported label type`);
     }
     if (type === 'number' && !Number.isFinite(category)) {
-      throw new AnnDataFormatError(`Categorical categories for '${key}' contain a non-finite numeric label`);
+      throw new AnnDataFormatError('anndata-category-label-not-finite', `Categorical categories for '${key}' contain a non-finite numeric label`);
     }
-    if (seen.has(category)) throw new AnnDataFormatError(`Categorical categories for '${key}' contain a duplicate label`);
+    if (seen.has(category)) throw new AnnDataFormatError('anndata-category-label-duplicate', `Categorical categories for '${key}' contain a duplicate label`);
     seen.add(category);
   }
   return Object.freeze(categories);
@@ -256,7 +256,7 @@ export function categoryCount(categories, key, format) {
   if (isGroup(categories)) {
     const declared = encodingType(categories);
     if (declared !== 'nullable-string-array') {
-      throw new AnnDataFormatError(`Categorical categories for '${key}' use unsupported encoding '${declared}'`);
+      throw new AnnDataFormatError('anndata-categories-encoding', `Categorical categories for '${key}' use unsupported encoding '${declared}'`);
     }
     const contract = nullableContract(categories, `${key}' categories`, declared, format, null);
     return requireCategoricalCategoryCount(contract.valuesLength, `Categorical observation field "${key}"`);
@@ -265,7 +265,7 @@ export function categoryCount(categories, key, format) {
   const length = validateOneDimensional(categories, format, `Categorical categories for '${key}'`);
   requireCategoricalCategoryCount(length, `Categorical observation field "${key}"`);
   if (valueKind(categories) === 'unknown') {
-    throw new AnnDataFormatError(`Categorical categories for '${key}' must use a numeric, boolean, or string dtype`);
+    throw new AnnDataFormatError('anndata-categories-dtype', `Categorical categories for '${key}' must use a numeric, boolean, or string dtype`);
   }
   return length;
 }
@@ -275,14 +275,14 @@ export async function readCategories(categories, key, format, options = {}) {
   if (isGroup(categories)) {
     const declared = encodingType(categories);
     if (declared !== 'nullable-string-array') {
-      throw new AnnDataFormatError(`Categorical categories for '${key}' use unsupported encoding '${declared}'`);
+      throw new AnnDataFormatError('anndata-categories-encoding', `Categorical categories for '${key}' use unsupported encoding '${declared}'`);
     }
     const nullableKey = `${key}' categories`;
     const contract = nullableContract(categories, nullableKey, declared, format, null);
     requireCategoricalCategoryCount(contract.valuesLength, `Categorical observation field "${key}"`);
     const result = await readNullableValues(categories, nullableKey, declared, format, null, contract, options);
     if (result.values.some(value => value === null)) {
-      throw new AnnDataFormatError(`Categorical categories for '${key}' cannot contain missing labels`);
+      throw new AnnDataFormatError('anndata-category-label-missing', `Categorical categories for '${key}' cannot contain missing labels`);
     }
     return freezeUniqueCategories(result.values, key);
   }
@@ -337,7 +337,7 @@ function categoryLabels(raw, kind, key) {
   return Array.from(raw, value => {
     const numeric = Number(value);
     if (!Number.isFinite(numeric)) {
-      throw new AnnDataFormatError(`Categorical categories for '${key}' cannot contain non-finite numeric labels`);
+      throw new AnnDataFormatError('anndata-category-label-not-finite', `Categorical categories for '${key}' cannot contain non-finite numeric labels`);
     }
     return numeric;
   });
@@ -352,7 +352,7 @@ export function validateCodes(codes, key, format, nRows) {
   validateArrayEncoding(codes, format, `Categorical codes for '${key}'`, 'array');
   const length = validateOneDimensional(codes, format, `Categorical codes for '${key}'`, nRows);
   const kind = valueKind(codes);
-  if (kind !== 'int' && kind !== 'uint') throw new AnnDataFormatError(`Categorical codes for '${key}' must use an integer dtype`);
+  if (kind !== 'int' && kind !== 'uint') throw new AnnDataFormatError('anndata-codes-dtype', `Categorical codes for '${key}' must use an integer dtype`);
   return length;
 }
 
@@ -367,7 +367,7 @@ export async function readCodes(codes, nCategories, key, format, nRows, options 
   for (let i = 0; i < values.length; i++) {
     const code = values[i];
     if (code < -1 || code >= nCategories) {
-      throw new AnnDataFormatError(`Categorical code ${code} for '${key}' is outside missing-or-category bounds`);
+      throw new AnnDataFormatError('anndata-code-range', `Categorical code ${code} for '${key}' is outside missing-or-category bounds`);
     }
   }
   return values;
@@ -383,7 +383,7 @@ export async function readCodes(codes, nCategories, key, format, nRows, options 
  * which refuses a column whose parts are wrong with the same words.
  */
 function validateColumnAxis(frame, key, format, frameLabel, expectedLength) {
-  if (!frame.has(key)) throw new AnnDataFormatError(`${frameLabel} declared column '${key}' was not found`);
+  if (!frame.has(key)) throw new AnnDataFormatError('anndata-column-missing', `${frameLabel} declared column '${key}' was not found`);
   const item = frame.get(key);
   const label = `${frameLabel} column '${key}'`;
   validateColumnEncoding(item, format, label);
@@ -467,7 +467,7 @@ export function probeColumns(frame, format, label, expectedLength = null) {
 export async function readBooleanColumn(frame, key, format, label, nRows, options = {}) {
   const item = frame.get(key);
   if (isGroup(item)) {
-    if (encodingType(item) !== 'nullable-boolean') throw new Error(`${label} is not a true/false column`);
+    if (encodingType(item) !== 'nullable-boolean') throw Object.assign(new Error(`${label} is not a true/false column`), { code: 'var-column-not-boolean' });
     const contract = nullableContract(item, key, 'nullable-boolean', format, nRows);
     const [mask, values] = await Promise.all([
       readBooleanMask(contract.maskArray, contract.valuesLength, `Nullable mask for '${key}'`, options),
@@ -478,7 +478,7 @@ export async function readBooleanColumn(frame, key, format, label, nRows, option
     return flags;
   }
   const length = validateOneDimensional(item, format, label, nRows);
-  if (valueKind(item) !== 'bool') throw new Error(`${label} is not a true/false column`);
+  if (valueKind(item) !== 'bool') throw Object.assign(new Error(`${label} is not a true/false column`), { code: 'var-column-not-boolean' });
   return readBooleanMask(item, length, label, options);
 }
 
@@ -513,11 +513,11 @@ export async function readGeneNameColumn(frame, key, format, label, nRows, optio
       declared === 'nullable-string-array' ? String(value) : value
     )));
   }
-  if (isGroup(item)) throw new Error(`${label} cannot name genes`);
+  if (isGroup(item)) throw Object.assign(new Error(`${label} cannot name genes`), { code: 'mapping-gene-names-column' });
   const length = validateOneDimensional(item, format, label, nRows);
   const kind = valueKind(item);
   if (kind !== 'string' && kind !== 'int' && kind !== 'uint') {
-    throw new Error(`${label} cannot name genes: its values are ${kind}`);
+    throw Object.assign(new Error(`${label} cannot name genes: its values are ${kind}`), { code: 'mapping-gene-names-column' });
   }
   const raw = await readStored(item, 0, length, label, options);
   return Array.from(raw, value => geneNameText(kind === 'string' ? String(value) : value));

@@ -4,7 +4,6 @@ import test from 'node:test';
 
 import { BaseAnnDataAdapter } from '../assets/js/data/base-anndata-adapter.js';
 import {
-  MappingLoadError,
   assembleAnnDataCandidates,
   describeAnnDataProbes,
   resolveVectorBinding,
@@ -18,8 +17,8 @@ import { edgeListOf } from './helpers/connectivity-edges.mjs';
 /** The graph a launch names: these loaders hold one without describing their obsp. */
 const GRAPH_DEFAULT = Object.freeze({ defaults: { knn: 'connectivities' } });
 
-const INVALIDATED_REQUEST =
-  /(dataset|adapter|cache|request).*(changed|cleared|closed|invalidated|superseded)|superseded|no longer active/i;
+/** What a request ends with once its dataset was let go: a cancellation, never a failure of the read. */
+const INVALIDATED_REQUEST = error => error.name === 'AbortError' && ['released', 'closed'].includes(error.kind);
 
 const BASE_EMBEDDING = {
   data: Float32Array.from([-1, -1, 0, 0, 1, 1]),
@@ -940,8 +939,7 @@ test('initialize rejects an embedding that places no cell before anything is cac
   // The default rule's X_umap_2d is reported, never replaced by a guess.
   await assert.rejects(
     adapter.initialize(),
-    error => error.name === 'EmbeddingLoadError' &&
-      /Embedding 'X_umap_2d' cannot be plotted: every cell's coordinates are missing \(NaN or infinite\)\./.test(error.message)
+    { name: 'EmbeddingLoadError', key: 'X_umap_2d', reason: "every cell's coordinates are missing (NaN or infinite)" }
   );
   assert.equal(reads, 1);
   assert.equal(adapter._embeddingCache.size, 0);
@@ -1006,7 +1004,7 @@ test('public coordinate reads leave a non-finite row\'s cell unplaced, and rejec
 
       await assert.rejects(
         adapter.getEmbeddingForRef(UMAP_REF),
-        new RegExp(`Embedding 'X_umap_2d' cannot be plotted: ${defect} at cell 0`)
+        { name: 'EmbeddingLoadError', key: 'X_umap_2d', reason: `${defect} at cell 0` }
       );
       assert.equal(adapter._embeddingCache.size, 0);
       assert.equal(adapter._embeddingInfo.size, 0);
@@ -1018,10 +1016,7 @@ test('public coordinate reads leave a non-finite row\'s cell unplaced, and rejec
 
       await assert.rejects(
         readVector(adapter, 'velocity_umap_2d'),
-        error => error instanceof MappingLoadError &&
-          error.key === 'velocity_umap_2d' &&
-          error.reason === `${defect} at cell 0` &&
-          error.message === `Vector field 'velocity_umap_2d' cannot be drawn: ${defect} at cell 0.`
+        { name: 'MappingLoadError', key: 'velocity_umap_2d', reason: `${defect} at cell 0` }
       );
       assert.equal(hasVectorCache(adapter, 'velocity_umap_2d'), false);
       // Only the embedding's normalized result stays charged.
@@ -1189,11 +1184,11 @@ test('coordinate requests name exactly what the file and its identity hold', asy
     const { adapter, loader } = adapterWithReads();
     await assert.rejects(
       adapter.getEmbeddingForRef({ key: 'X_umap', columns: [0, 1] }),
-      /obsm\['X_umap'\] does not exist/
+      { code: 'embedding-unplottable' }
     );
     await assert.rejects(
       adapter.getEmbeddingForRef({ key: 'X_pca', columns: [0, 4] }),
-      /column 4 does not exist/i
+      { code: 'embedding-unplottable' }
     );
     assert.equal(loader.payloadReads, 0);
   });
@@ -1202,20 +1197,20 @@ test('coordinate requests name exactly what the file and its identity hold', asy
     const { adapter, loader } = adapterWithReads();
     await assert.rejects(
       adapter.getEmbeddingPayload('obsm/1', 2),
-      /no embedding 'obsm\/1'/
+      { code: 'embedding-missing' }
     );
     // The caller's layout dimension is checked against the payload, never clamped.
     await assert.rejects(
       adapter.getEmbeddingPayload('obsm/2/0-1', 3),
-      /holds 2D coordinates, not 3D/
+      { code: 'embedding-dimension' }
     );
     await assert.rejects(
       adapter.getEmbeddingPayload('obsm/9/0-1', 2),
-      /no embedding 'obsm\/9\/0-1'/
+      { code: 'embedding-missing' }
     );
     await assert.rejects(
       adapter.getEmbeddingPayload('obs', 2),
-      /no embedding 'obs'/
+      { code: 'embedding-missing' }
     );
     assert.equal(loader.payloadReads, 0);
 
@@ -1240,22 +1235,22 @@ test('coordinate requests name exactly what the file and its identity hold', asy
     const { adapter, loader } = adapterWithReads();
     // obsm 0 is X_umap_2d, 1 velocity_umap_2d, 2 X_pca (4 columns).
     assert.equal(vectorRoute(adapter, 'velocity_umap_2d'), VELOCITY_ROUTE);
-    for (const [route, dimension, pattern] of [
+    for (const [route, dimension, refusal] of [
       // Not a vector route, or an obsm entry the catalog does not list.
-      ['vectors/0/0-1', 2, /no vector route 'vectors\/0\/0-1'/],
-      ['vectors/9/0-1/0/0-1', 2, /no vector route/],
-      ['vectors/1/0-1/9/0-1', 2, /no vector route/],
+      ['vectors/0/0-1', 2, { code: 'vector-route-missing' }],
+      ['vectors/9/0-1/0/0-1', 2, { code: 'vector-route-missing' }],
+      ['vectors/1/0-1/9/0-1', 2, { code: 'vector-route-missing' }],
       // A vector array is never its own embedding.
-      ['vectors/0/0-1/0/0-1', 2, /Cannot draw this vector field: obsm\['X_umap_2d'\] is the embedding itself/],
+      ['vectors/0/0-1/0/0-1', 2, { code: 'vector-field-unusable' }],
       // A 4-column array is neither 2 wide nor as wide as X_umap_2d.
-      ['vectors/2/0-1/0/0-1', 2, /obsm\['X_pca'\] has 4 columns; it needs 2, or 2 like obsm\['X_umap_2d'\]/],
+      ['vectors/2/0-1/0/0-1', 2, { code: 'vector-field-unusable' }],
       // The vector columns are the ones the binding rule picks, nothing else.
-      ['vectors/1/1-0/0/0-1', 2, /obsm\['velocity_umap_2d'\] cannot be bound to obsm\['X_umap_2d'\] at these columns/],
-      ['vectors/2/2-3/2/2-3', 2, /obsm\['X_pca'\] is the embedding itself/],
+      ['vectors/1/1-0/0/0-1', 2, { code: 'vector-field-binding' }],
+      ['vectors/2/2-3/2/2-3', 2, { code: 'vector-field-unusable' }],
       // The caller's layout dimension is checked against the payload.
-      [VELOCITY_ROUTE, 3, /holds 2D vectors, not 3D/],
+      [VELOCITY_ROUTE, 3, { code: 'vector-field-dimension' }],
     ]) {
-      await assert.rejects(adapter.getVectorPayload(route, dimension), pattern, route);
+      await assert.rejects(adapter.getVectorPayload(route, dimension), refusal, route);
     }
     assert.equal(loader.payloadReads, 0);
     assert.equal(adapter._vectorFieldCache.size, 0);

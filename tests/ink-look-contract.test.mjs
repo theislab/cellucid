@@ -40,7 +40,6 @@ import {
 } from '../assets/js/rendering/ink/ink-coloring.js';
 import { INK_MIXES } from '../assets/js/rendering/ink/ink-shaders.js';
 import { inkTargetBytes } from '../assets/js/rendering/ink/ink-pass.js';
-import { formatBytes } from '../assets/js/utils/format-units.js';
 import { CONTINUOUS_COLORMAPS } from '../assets/js/data/palettes.js';
 import { BENEATH_ALPHA_BYTE, UNREAD_ALPHA_BYTE } from '../assets/js/rendering/alpha-visibility.js';
 import {
@@ -186,8 +185,6 @@ test('a figure draws the pane\'s ink passes: its weights, points, sizes and mix,
     colorMap: live.coloring.colorMap.map(stop => [...stop]),
     values: live.coloring.readValues(),
     neutral: false,
-    sizeMultiplier: 1,
-    readSizeMultiplier: 1,
   };
   const figure = ({ colors, pointLayers = null, paper = null, look = ink, overlayPoints = null }) => {
     const from = rasterContexts.at(-1)?.calls.length ?? 0;
@@ -203,7 +200,7 @@ test('a figure draws the pane\'s ink passes: its weights, points, sizes and mix,
       pointLayers,
       paper,
       overlayPoints,
-    }).close();
+    })[0].raster.close();
     return rasterContexts.at(-1).calls.slice(from);
   };
 
@@ -233,8 +230,8 @@ test('a figure draws the pane\'s ink passes: its weights, points, sizes and mix,
   const layered = new Uint8Array(viewer.getColors());
   for (let cell = 0; cell < cells; cell += 4) layered[cell * 4 + 3] = UNREAD_ALPHA_BYTE;
   const background = [1, 1, 1];
-  const pointLayers = { readScale: 2, readEveryLevel: false, unreadColor: [0.9, 0.9, 0.9], zeroColor: [0.8, 0.8, 0.8] };
-  const passes = inkPasses(figure({ colors: layered, pointLayers, paper: background, look: { ...ink, readSizeMultiplier: 2 } }));
+  const pointLayers = { readScale: 2, unreadColor: [0.9, 0.9, 0.9], zeroColor: [0.8, 0.8, 0.8] };
+  const passes = inkPasses(figure({ colors: layered, pointLayers, paper: background }));
   const unread = cells / 4;
   const weights = inkPassWeights({
     cells, drawn: cells, sizeMultiplier: 1, readCells: cells - unread, readDrawn: cells - unread, readSizeMultiplier: 2,
@@ -289,7 +286,6 @@ test('a continuous field of the view\'s cells mixes its values, read once; any o
   viewer.setViewLayout('grid', 'live');
   viewer.setShaderQuality('ink');
   viewer.start();
-  harness.frame();
   const colours = INK_MIXES.colors;
   const values = INK_MIXES.values;
   assert.deepEqual(paneMixes(drawFrame(harness)), [colours, colours], 'no coloring published: colours');
@@ -346,7 +342,7 @@ test('the look\'s targets and positions are made on entering it, counted, and de
 
   viewer.setShaderQuality('ink');
   const { drawingBufferWidth: width, drawingBufferHeight: height } = context.gl;
-  const frameBytes = inkTargetBytes(width, height);
+  const frameBytes = inkTargetBytes(width, height, 1);
   const entered = gpuBytes(viewer);
   assert.equal(entered - bytesBefore, frameBytes, 'the targets are counted on entering, as many bytes as they hold');
   assert.ok(frameBytes > width * height * 24, 'with their blocks and the blocks\' levels');
@@ -384,8 +380,7 @@ test('a GPU that cannot hold the targets is refused in words naming the bytes th
   const { drawingBufferWidth: width, drawingBufferHeight: height } = context.gl;
   const targets = heldTargets(context);
   context.gl.getError = () => GL.OUT_OF_MEMORY;
-  assert.throws(() => viewer.setShaderQuality('ink'), error => error instanceof RangeError
-    && error.message.includes(`${width}×${height}`) && error.message.includes(formatBytes(inkTargetBytes(width, height))));
+  assert.throws(() => viewer.setShaderQuality('ink'), { code: 'ink-targets-refused' });
   context.gl.getError = () => GL.NO_ERROR;
   assert.equal(heldTargets(context), targets, 'nothing is left behind');
   assert.equal(inkPasses(drawFrame(harness)).length, 0, 'the look it had draws on');
@@ -400,7 +395,7 @@ test('a browser that cannot sum into float targets is refused the look in words,
     harness.frame();
     const targets = heldTargets(context);
     const missing = extensions.length === 0 ? 'EXT_color_buffer_float' : 'EXT_float_blend';
-    assert.throws(() => viewer.setShaderQuality('ink'), error => error instanceof RangeError && error.message.includes(missing));
+    assert.throws(() => viewer.setShaderQuality('ink'), { code: 'ink-float-targets', message: new RegExp(missing) });
     assert.equal(heldTargets(context), targets, 'nothing is left behind');
     const calls = drawFrame(harness);
     assert.equal(inkPasses(calls).length, 0, 'the look it had draws on');
@@ -466,16 +461,18 @@ test('the state records what coloured each colors array and publishes it with th
   const values = Float32Array.from([0, 2, 4, NaN, 8, 6]);
   const domain = { min: 0, max: 8, scale: 'linear' };
   const state = {
+    __proto__: DataStateColorMethods.prototype,
     pointCount: cells,
     activeFieldSource: 'obs',
     colorsArray: createNeutralColors(cells),
     getContinuousColorDomain: () => domain,
+    colormapOf: () => VIRIDIS,
     _zeroGrayApplies: () => false,
     _isGeneField: () => false,
   };
   assert.equal(inkColoringOf(state.colorsArray), NEUTRAL_INK_COLORING, 'neutral colours: no field');
 
-  DataStateColorMethods.prototype.updateColorsContinuous.call(state, { _colormapId: 'viridis', values });
+  state.updateColorsContinuous({ values });
   const coloring = inkColoringOf(state.colorsArray);
   assert.equal(coloring.field, 'continuous');
   assert.equal(coloring.cells, cells);

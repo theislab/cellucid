@@ -1,14 +1,17 @@
 /**
- * The highlight pulse draws only the layer over the points.
+ * What moves over the cells (the highlight pulse, a flow) draws only the
+ * layers over them.
  *
  * In Full quality highlights pulse, and a pulse frame does not draw the
  * whole pane, every point included. While they pulse, each pane's base layer
- * (backdrop, grid, points, overlays) is kept and reused
- * (`rendering/pulse-layer-cache.js`): a frame that only moves the pulse draws
- * the highlights, edges, centroids and the orbit anchor over a copy of the
+ * (backdrop, grid, points) is kept and reused
+ * (`rendering/base-layer-cache.js`): a frame that only moves the pulse draws
+ * the highlights and every layer over them (`rendering/pane-layers.js`; here a
+ * PAGA graph, the centroids and the orbit anchor) over a copy of the
  * kept base. Such a frame must be the frame drawn whole, pixel for pixel: the
  * pulse is pinned to one phase, and the same frame is captured drawn whole and
- * drawn over the kept base, in one view and in a grid of two.
+ * drawn over the kept base, in one view and in a grid of two; then the same
+ * under a vector field, held to the one picture reduced motion draws of it.
  *
  * With antialiasing on the scene target keeps every sample between frames,
  * and a pulse frame draws again only the samples the rings cover, which the
@@ -32,6 +35,64 @@ async function loadAtlas(page) {
   await page.goto(FIXTURE_URL, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
   await loadSyntheticDataset(page, { pointCount: POINT_COUNT, pattern: 'atlas' });
+}
+
+/** Show a PAGA graph in every view: it lies over the highlights, so every pulse frame draws it. */
+function showGraph(page) {
+  return page.evaluate(async () => {
+    const { PAGA_DEFAULT_STYLE, planPagaGraph } = await import('/assets/js/rendering/overlays/paga/paga-plan.js');
+    const viewer = window._cellucidViewer;
+    const groups = ['a', 'b', 'c'];
+    const places = [[-0.4, -0.2, 0.1], [0.4, -0.1, 0], [0, 0.4, -0.1]];
+    viewer.setPagaOverlay(new Map(['live', ...viewer.getSnapshotViews().map(view => view.id)].map(viewId => {
+      const dimension = viewer.getViewDimension(viewId);
+      return [viewId, planPagaGraph({
+        record: {
+          n: groups.length,
+          connectivities: { a: Uint32Array.of(0, 1), b: Uint32Array.of(1, 2), w: Float32Array.of(1, 1) },
+          tree: null,
+          transitions: null,
+        },
+        categories: groups,
+        centroids: groups.map((category, group) => ({ category, position: places[group].slice(0, dimension), n_points: 50 })),
+        sizes: null,
+        colors: [[220, 40, 40], [40, 170, 60], [60, 80, 220]],
+        visibleCounts: null,
+        style: PAGA_DEFAULT_STYLE,
+        layoutKey: viewer.getViewLayoutKey(viewId),
+        dimension,
+      })];
+    })));
+  });
+}
+
+/**
+ * Show a vector field in every view. With reduced motion a flow is one still
+ * picture; once it is drawn, the overlays say that they move, as a flowing
+ * field does, so that frame after frame draws the same picture.
+ */
+async function showFlow(page) {
+  await page.evaluate(pointCount => {
+    const viewer = window._cellucidViewer;
+    const vectors = new Float32Array(pointCount * 3);
+    for (let cell = 0; cell < pointCount; cell++) {
+      vectors[cell * 3] = 0.02 * Math.sin(cell);
+      vectors[cell * 3 + 1] = 0.02 * Math.cos(cell);
+    }
+    viewer.setVectorFieldData('flow', viewer.getViewLayoutKey('live'), {
+      vectors, components: 3, cellCount: pointCount, maxMagnitude: 0.02,
+    });
+    viewer.setActiveVectorField('flow');
+    viewer.setVectorFieldOverlayEnabled(true);
+  }, POINT_COUNT);
+  await expect.poll(() => page.evaluate(() => {
+    const { animationCause, invalidated } = window._cellucidViewer.getFrameScheduleState();
+    return { drawn: window._cellucidViewer.isVectorFieldDrawnIn('live'), animationCause, invalidated };
+  })).toEqual({ drawn: true, animationCause: null, invalidated: false });
+  await page.evaluate(async () => {
+    const { OverlayManager } = await import('/assets/js/rendering/overlays/overlay-manager.js');
+    OverlayManager.prototype.needsContinuousFrames = () => true;
+  });
 }
 
 /**
@@ -69,17 +130,17 @@ function compareLayers(page, label) {
       } while (viewer.getFrameScheduleState().invalidated);
     };
     const capture = async caching => {
-      viewer.setPulseLayerCaching(caching);
+      viewer.setBaseLayerCaching(caching);
       if (caching) {
         // Frames until a pulse frame has reused the base (pulse-only frames
         // are paced: ambient-frame-pacing.js); then the next one is captured.
         // As many animation frames as that takes: on a slow renderer the
         // pulse's frames are far apart, and a count of animation frames runs
         // out before them, leaving a frame that has reused nothing.
-        const startReused = viewer.getPulseLayerStats().basesReused;
+        const startReused = viewer.getBaseLayerStats().basesReused;
         do {
           await frames(1);
-        } while (viewer.getPulseLayerStats().basesReused < startReused + 3);
+        } while (viewer.getBaseLayerStats().basesReused < startReused + 3);
       } else {
         await drawn();
       }
@@ -98,9 +159,9 @@ function compareLayers(page, label) {
     const { verdict, report } = await untilSamePixels({
       draw: async () => {
         const whole = await capture(false);
-        before = viewer.getPulseLayerStats();
+        before = viewer.getBaseLayerStats();
         const layered = await capture(true);
-        after = viewer.getPulseLayerStats();
+        after = viewer.getBaseLayerStats();
         return [whole.pixels, layered.pixels];
       },
       width: gl.drawingBufferWidth,
@@ -127,21 +188,21 @@ test('a pulse frame over the kept base is the frame drawn whole', async ({ page 
         const step = () => (count-- <= 0 ? resolve() : requestAnimationFrame(step));
         requestAnimationFrame(step);
       });
-      const start = viewer.getPulseLayerStats();
+      const start = viewer.getBaseLayerStats();
       viewer.setPointSize(5);
       // Frames until the change made is drawn: the viewer clears its
       // invalidation when it draws the frame that shows it.
       do {
         await frames(1);
       } while (viewer.getFrameScheduleState().invalidated);
-      return { start, still: viewer.getPulseLayerStats() };
+      return { start, still: viewer.getBaseLayerStats() };
     });
     expect(stats.still.basesDrawn).toBe(stats.start.basesDrawn);
   });
   await page.evaluate(pointCount => {
     const viewer = window._cellucidViewer;
     const state = window._cellucidState;
-    // The kept base serves single-sampled frames (pulse-layer-cache.js).
+    // The kept base serves single-sampled frames (base-layer-cache.js).
     viewer.setAntialiasing(false);
     viewer.setAdaptiveLOD(false);
     viewer.setHighlightAnimationTime(12.375);
@@ -149,6 +210,7 @@ test('a pulse frame over the kept base is the frame drawn whole', async ({ page 
     for (let i = 0; i < cells.length; i++) cells[i] = i * 13;
     state.addHighlightDirect({ type: 'annotation', label: 'pulse', cellIndices: cells });
   }, POINT_COUNT);
+  await showGraph(page);
   await expect.poll(() => onlyThePulseLeft(page)).toBe('pulse');
 
   const single = await compareLayers(page, 'one view: kept base vs whole frame');
@@ -160,11 +222,19 @@ test('a pulse frame over the kept base is the frame drawn whole', async ({ page 
   // A grid of two views: each pane keeps its own base.
   await page.evaluate(() => document.getElementById('split-keep-view-btn').click());
   await expect.poll(() => page.evaluate(() => window._cellucidViewer.getSnapshotViews().length)).toBe(1);
+  await showGraph(page);
   await expect.poll(() => onlyThePulseLeft(page)).toBe('pulse');
   const grid = await compareLayers(page, 'grid: kept bases vs whole frame');
   expect(grid.drawn).toBeGreaterThanOrEqual(2);
   expect(grid.reused).toBeGreaterThanOrEqual(3);
   expect(grid.verdict).toBeNull();
+
+  // A flow over the still cells, without the pulse (reduced motion stops it).
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await showFlow(page);
+  const flow = await compareLayers(page, 'a flow: kept bases vs whole frame');
+  expect(flow.reused).toBeGreaterThanOrEqual(3);
+  expect(flow.verdict).toBeNull();
 });
 
 /**
@@ -192,10 +262,10 @@ function compareMaskedSamples(page, from, phase, label) {
     // As many animation frames as that takes: a count of them runs out on a
     // slow renderer and the frame read is not one drawn under its rings.
     const maskedFrames = async count => {
-      const start = viewer.getPulseLayerStats().panesMasked;
+      const start = viewer.getBaseLayerStats().panesMasked;
       do {
         await frames(1);
-      } while (viewer.getPulseLayerStats().panesMasked < start + count);
+      } while (viewer.getBaseLayerStats().panesMasked < start + count);
     };
     const read = () => {
       const width = gl.drawingBufferWidth;
@@ -213,19 +283,19 @@ function compareMaskedSamples(page, from, phase, label) {
     const { verdict, report } = await untilSamePixels({
       draw: async () => {
         viewer.setHighlightAnimationTime(phase);
-        viewer.setPulseLayerCaching(false);
+        viewer.setBaseLayerCaching(false);
         await drawn();
         const whole = read();
-        before = viewer.getPulseLayerStats();
+        before = viewer.getBaseLayerStats();
         // Caching on draws one whole frame (the change invalidates it), then
         // frames under the rings: at `from`, and then at `phase`.
         viewer.setHighlightAnimationTime(from);
-        viewer.setPulseLayerCaching(true);
+        viewer.setBaseLayerCaching(true);
         await maskedFrames(3);
         viewer.setHighlightAnimationTime(phase);
         await maskedFrames(3);
         const masked = read();
-        after = viewer.getPulseLayerStats();
+        after = viewer.getBaseLayerStats();
         return [whole.pixels, masked.pixels];
       },
       width: gl.drawingBufferWidth,
@@ -258,6 +328,7 @@ test('an antialiased pulse frame drawn only under its rings is the frame drawn w
     for (let i = 0; i < cells.length; i++) cells[i] = i * 13;
     state.addHighlightDirect({ type: 'annotation', label: 'pulse', cellIndices: cells });
   }, POINT_COUNT);
+  await showGraph(page);
   await expect.poll(() => onlyThePulseLeft(page)).toBe('pulse');
 
   // Two phases far apart in the glow (0.83 and 0.15 of full).
@@ -271,6 +342,7 @@ test('an antialiased pulse frame drawn only under its rings is the frame drawn w
   // A grid of two views: each pane is marked and drawn on its own.
   await page.evaluate(() => document.getElementById('split-keep-view-btn').click());
   await expect.poll(() => page.evaluate(() => window._cellucidViewer.getSnapshotViews().length)).toBe(1);
+  await showGraph(page);
   await expect.poll(() => onlyThePulseLeft(page)).toBe('pulse');
   const grid = await compareMaskedSamples(page, 11.6, 12.375, 'grid: under the rings vs whole');
   expect(grid.masked).toBeGreaterThanOrEqual(6);

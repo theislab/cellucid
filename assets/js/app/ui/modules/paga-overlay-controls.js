@@ -20,7 +20,10 @@
  *
  * **What is drawn.** Only a PAGA whose groups are still the categories it
  * was computed on (`paga-record.js` `pagaAligned`, the apply's rule): one
- * that is not draws nothing, and the status line says why. Its nodes sit
+ * that is not draws nothing, and the status line says why. One computed by a
+ * field of the person's own is drawn by that field while it says the same of
+ * the cells, under the names it and its categories have now
+ * (`app/compute/own-groups.js`). Its nodes sit
  * at its groups' centroids in the embedding each view shows, computed by
  * the one function the centroid labels use, over the cells it was computed
  * on (every open cell, or its scope's), sliced so no task holds the main
@@ -68,6 +71,9 @@ import { presentedRef } from '../../../data/anndata/element-slots.js';
 import { computeCentroidsForDimensionInSlices } from '../../registries/user-defined-fields/centroids.js';
 import { tallyByCodeInSlices } from '../../state/managers/field/summary.js';
 import { PAGA_DEFAULT_STYLE, planPagaGraph } from '../../../rendering/overlays/paga/paga-plan.js';
+import { PLAIN_QUOTE } from '../../actions/targets/names.js';
+import { ownFieldOf } from '../../compute/candidates.js';
+import { clustersOf, showsGroupsRead } from '../../compute/clusters-read.js';
 import { elementKey } from '../../compute/computed-value.js';
 import { noEmbeddingTo } from '../../compute/no-embedding.js';
 import { coalesceToFrame, createDetailedStatusLine } from '../components/controls.js';
@@ -103,8 +109,11 @@ const EDGE_MEMBERS = Object.freeze({ connectivities: 'connectivities', tree: 'tr
  *
  * @typedef {Readonly<{
  *   value: string, key: string, modality: string|null, groups: string|null,
- *   sizes: string|null, result: string|null
- * }>} PagaSource
+ *   sizes: string|null, result: string|null, own: {result: Object, role: string, ran: ReadonlyArray<string>}|null,
+ *   clusters: import('../../compute/computed-value.js').ClustersNote|undefined
+ * }>} PagaSource - `own`: a computed one by a field of the person's own, by the input that read it, with what its
+ *   categories were called at the run; null for one by a column of the dataset. `clusters`: of a computed one by a
+ *   column of numbered clusters, which they were
  */
 
 /**
@@ -115,14 +124,15 @@ const EDGE_MEMBERS = Object.freeze({ connectivities: 'connectivities', tree: 'tr
  * value: `elementKey` of its `uns` element.
  *
  * @param {ReadonlyArray<{key: string, modality: string|null, groups: string|null}>} stored
- * @param {{results: ReadonlyArray<{id: string, elements: ReadonlyArray<{slot: string, key: string, modality: string|null, structure: string, about: any}>}>}|null} computed
+ * @param {{results: ReadonlyArray<any>}|null} computed - The computed value (`app/compute/computed-value.js`)
+ * @param {(id: string) => string|null} [ownNameOf] - What a field of the person's own is called now; null for one not shown
  * @returns {PagaSource[]}
  */
-export function pagaSources(stored, computed) {
+export function pagaSources(stored, computed, ownNameOf = () => null) {
   const byValue = new Map();
   for (const entry of stored) {
     const value = elementKey({ slot: 'uns', key: entry.key, modality: entry.modality });
-    byValue.set(value, Object.freeze({ value, key: entry.key, modality: entry.modality, groups: entry.groups, sizes: null, result: null }));
+    byValue.set(value, Object.freeze({ value, key: entry.key, modality: entry.modality, groups: entry.groups, sizes: null, result: null, own: null, clusters: undefined }));
   }
   for (const result of computed?.results ?? []) {
     for (const element of result.elements) {
@@ -130,13 +140,18 @@ export function pagaSources(stored, computed) {
       const modality = element.modality ?? null;
       const sizes = result.elements.find(each => each.structure === SIZES_STRUCTURE && (each.modality ?? null) === modality) ?? null;
       const value = elementKey({ slot: 'uns', key: element.key, modality });
+      const groups = typeof element.about?.groups === 'string' ? element.about.groups : null;
+      const role = Object.keys(result.own ?? {}).find(each => result.recipe.inputs.find(input => input.role === each).key === groups);
+      const own = role === undefined ? null : result.own[role];
       byValue.set(value, Object.freeze({
         value,
         key: element.key,
         modality,
-        groups: typeof element.about?.groups === 'string' ? element.about.groups : null,
+        groups: own === null || own.field === null ? groups : ownNameOf(own.field) ?? groups,
         sizes: sizes === null ? null : sizes.key,
         result: result.id,
+        own: own === null ? null : Object.freeze({ result, role, ran: own.categories }),
+        clusters: clustersOf(result, groups),
       }));
     }
   }
@@ -327,7 +342,8 @@ export function createPagaPlacements(slicing) {
  * @param {object} options.state - DataState
  * @param {object} options.viewer
  * @param {() => object|null} options.getAdapter - The shown dataset's reader
- * @param {{mounted: () => object, subscribe: (listener: () => void) => () => void}} options.computed - The page's
+ * @param {{mounted: () => object, subscribe: (listener: () => void) => () => void,
+ *   ownGroups: (result: object, role: string) => Promise<import('../../compute/own-groups.js').OwnGroups|null>}} options.computed - The page's
  *   computed data (`app/compute/computed-data.js`)
  * @param {AbortSignal} options.applicationSignal - Ends the controls' listeners with the application
  */
@@ -355,6 +371,8 @@ export function initializePagaOverlayControls({ state, viewer, getAdapter, compu
   // start them again.
   /** @type {Map<string, Promise<object|null>>} */
   let records = new Map();
+  /** By source, the field of the person's own that groups it now, while no field changes. @type {Map<string, Promise<any>>} */
+  let grouped = new Map();
   /**
    * The open positions of the cells of the scope drawn now, by the open
    * cells they were found among; let go whenever nothing is drawn.
@@ -428,8 +446,14 @@ export function initializePagaOverlayControls({ state, viewer, getAdapter, compu
     settings.hidden = !enabled.checked;
   }
 
+  /** The sources as they are named now. */
+  function findSources() {
+    grouped = new Map();
+    sources = pagaSources(stored, computed.mounted(), id => ownFieldOf(state, id)?.key ?? null);
+  }
+
   function sourcesChanged() {
-    sources = pagaSources(stored, computed.mounted());
+    findSources();
     records = new Map();
     failed = false;
     letGo();
@@ -442,7 +466,8 @@ export function initializePagaOverlayControls({ state, viewer, getAdapter, compu
   function recordOf(source, adapter) {
     let record = records.get(source.value);
     if (record === undefined) {
-      record = adapter.readPaga(source.key, { modality: source.modality, sizes: source.sizes });
+      // The dataset holds no field of the person's own: the groups are those it had at the run, and which they are now is `groupsFieldOf`'s.
+      record = adapter.readPaga(source.key, { modality: source.modality, sizes: source.sizes, grouping: source.own?.ran ?? null });
       records.set(source.value, record);
       record.catch(() => records.delete(source.value));
     }
@@ -469,14 +494,30 @@ export function initializePagaOverlayControls({ state, viewer, getAdapter, compu
     placements.letGo();
   }
 
-  /** The groups field of a record, loaded; null when the dataset holds no such categorical field. */
-  async function groupsFieldOf(record, signal) {
+  /**
+   * The groups field of a record, loaded; null when the dataset holds no such categorical field, when it shows other
+   * groups than the graph is of, or, for one by a field of the person's own, when nothing shown says the same of its cells.
+   */
+  async function groupsFieldOf(source, record, signal) {
+    if (source.own !== null) {
+      let now = grouped.get(source.value);
+      if (now === undefined) {
+        now = computed.ownGroups(source.own.result, source.own.role);
+        grouped.set(source.value, now);
+        now.catch(() => grouped.delete(source.value));
+      }
+      const field = (await now)?.field ?? null;
+      if (field !== null) await state.ensureFieldLoaded(state.getFields().indexOf(field), { silent: true, signal });
+      return field;
+    }
     const key = presentedRef({ slot: 'obs', key: record.groups, modality: record.modality ?? null }).key;
     const index = state.getFields().findIndex(field => (field._originalKey || field.key) === key && field._isUserDefined !== true);
     if (index < 0) return null;
     await state.ensureFieldLoaded(index, { silent: true, signal });
     const field = state.getFields()[index];
-    return field?.kind === 'category' ? field : null;
+    if (field?.kind !== 'category') return null;
+    // A graph the file holds is of the file's own column, not of the one a computation put under its key.
+    return (source.result === null ? !state.isComputedArray('obs', key) : showsGroupsRead(field, source.clusters)) ? field : null;
   }
 
   /**
@@ -528,8 +569,12 @@ export function initializePagaOverlayControls({ state, viewer, getAdapter, compu
       off(`Not drawn: it has no ${edgesSelect.selectedOptions[0]?.textContent.toLowerCase() ?? style.edges}`, `uns['${record.key}'] records no ${EDGE_MEMBERS[style.edges]}: choose other Edges.`);
       return;
     }
-    const field = await groupsFieldOf(record, signal);
+    const field = await groupsFieldOf(source, record, signal);
     if (!owns()) return;
+    if (field === null && source.result !== null) {
+      off(`Not drawn: ${source.groups} changed`, `It was computed by the ${formatCountOf(record.n, 'group')} ${PLAIN_QUOTE(source.groups)} had then; the field has other groups now, or is deleted. Undo that, or compute PAGA again.`);
+      return;
+    }
     if (field === null || field.categories.length !== record.n) {
       off(`Not drawn: ${record.groups} changed`, `Its groups are the ${formatCountOf(record.n, 'category', 'categories')} of obs['${record.groups}'], which this dataset does not hold now.`);
       return;
@@ -576,7 +621,7 @@ export function initializePagaOverlayControls({ state, viewer, getAdapter, compu
         dimension: view.dimension,
       }));
     }
-    hand(plans, { name: pagaSourceName(source), groups: record.groups, categories: Object.freeze([...field.categories]) });
+    hand(plans, { name: pagaSourceName(source), groups: source.own === null ? record.groups : field.key, categories: Object.freeze([...field.categories]) });
     const active = plans.get(state.getActiveViewId()) ?? plans.values().next().value;
     if (active === undefined) {
       setStatus('Waiting for the embedding', 'The embedding these views show is still being read.');
@@ -587,7 +632,7 @@ export function initializePagaOverlayControls({ state, viewer, getAdapter, compu
       ? formatCountOf(active.nodes.length, 'group')
       : `${active.nodes.length} of ${formatCountOf(record.n, 'group')}`;
     setStatus(`${groups} · ${active.edges.length} of ${formatCountOf(total, 'edge')}`, [
-      `${pagaSourceLabel(source)}: the PAGA of obs['${record.groups}'] on ${record.cells === 'all' ? 'every cell' : formatCountOf(record.cells.n ?? 0, 'cell')}.`,
+      `${pagaSourceLabel(source)}: the PAGA of ${source.own === null ? `obs['${record.groups}']` : PLAIN_QUOTE(field.key)} on ${record.cells === 'all' ? 'every cell' : formatCountOf(record.cells.n ?? 0, 'cell')}.`,
       `Edges: ${edgesSelect.selectedOptions[0]?.textContent ?? style.edges}, each of weight ${formatDecimal(style.threshold, 2)} or more.`,
       active.dropped.groups > 0 ? `${formatCountOf(active.dropped.groups, 'group')} with no cell placed in this embedding ${active.dropped.groups === 1 ? 'has' : 'have'} no node.` : '',
       active.nodes.some(node => node.hollow) ? 'A hollow node is a group this view hides every cell of.' : '',
@@ -668,9 +713,17 @@ export function initializePagaOverlayControls({ state, viewer, getAdapter, compu
   };
   state.on('view:representation-changed', viewsChanged);
   onAbort(applicationSignal, () => state.off('view:representation-changed', viewsChanged));
-  for (const event of ['field:changed', 'colors:changed', 'representations:changed']) {
-    state.on(event, replan);
-    onAbort(applicationSignal, () => state.off(event, replan));
+  // A field of the person's own renamed or edited: what groups a graph by it is looked for again, and it is listed by its name.
+  const fieldsChanged = () => {
+    if (sources.some(source => source.own !== null)) {
+      findSources();
+      listSources();
+    }
+    replan();
+  };
+  for (const [event, changed] of [['field:changed', fieldsChanged], ['colors:changed', replan], ['representations:changed', replan]]) {
+    state.on(event, changed);
+    onAbort(applicationSignal, () => state.off(event, changed));
   }
   // The only event that changes the cells a view shows: the counts are made again, once.
   const visibilityChanged = () => {

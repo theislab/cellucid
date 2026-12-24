@@ -3,7 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 import {
   BROWSER_TEST_PORT_VARIABLE,
@@ -11,6 +11,8 @@ import {
   isBrowserBlockedPort,
   resolveBrowserTestPorts,
 } from './browser-test-ports.mjs';
+import { ContractError } from '../assets/js/utils/errors.js';
+import { wasStarted } from './lib/started.mjs';
 
 const REPOSITORY_ROOT = fileURLToPath(new URL('../', import.meta.url));
 export const PLAYWRIGHT_CLI = fileURLToPath(
@@ -82,13 +84,17 @@ function readOption(argument, name) {
 /**
  * Parse the deliberately small public surface used by CI.
  *
+ * `--global-timeout=<ms>`, Playwright's own option, bounds the whole shard: each
+ * browser process is given what is left of it (`playwrightRunArguments`).
+ *
  * @param {string[]} arguments_
- * @returns {Readonly<{project: string, shard: string, headed: boolean}>}
+ * @returns {Readonly<{project: string, shard: string, headed: boolean, globalTimeoutMs: number|null}>}
  */
 export function parseBoundedShardArguments(arguments_) {
   let project = null;
   let shard = null;
   let headed = false;
+  let globalTimeoutMs = null;
 
   for (let index = 0; index < arguments_.length; index += 1) {
     const argument = arguments_[index];
@@ -96,59 +102,84 @@ export function parseBoundedShardArguments(arguments_) {
     const shardValue = readOption(argument, 'shard');
 
     if (projectValue !== null) {
-      if (project !== null) throw new TypeError('--project may be supplied once.');
+      if (project !== null) throw new ContractError('script-option-twice', '--project may be supplied once.');
       project = projectValue;
       continue;
     }
     if (shardValue !== null) {
-      if (shard !== null) throw new TypeError('--shard may be supplied once.');
+      if (shard !== null) throw new ContractError('script-option-twice', '--shard may be supplied once.');
       shard = shardValue;
       continue;
     }
+    const timeoutValue = readOption(argument, 'global-timeout');
+    if (timeoutValue !== null) {
+      if (globalTimeoutMs !== null) throw new ContractError('script-option-twice', '--global-timeout may be supplied once.');
+      if (!/^[1-9][0-9]*$/.test(timeoutValue)) throw new ContractError('shard-time-form', '--global-timeout must be a whole number of milliseconds above 0.');
+      globalTimeoutMs = Number(timeoutValue);
+      continue;
+    }
     if (argument === '--headed') {
-      if (headed) throw new TypeError('--headed may be supplied once.');
+      if (headed) throw new ContractError('script-option-twice', '--headed may be supplied once.');
       headed = true;
       continue;
     }
     if (argument === '--project' || argument === '--shard') {
       const value = arguments_[index + 1];
       if (value === undefined || value.startsWith('--')) {
-        throw new TypeError(`${argument} requires a value.`);
+        throw new ContractError('shard-option-value', `${argument} requires a value.`);
       }
       if (argument === '--project') {
-        if (project !== null) throw new TypeError('--project may be supplied once.');
+        if (project !== null) throw new ContractError('script-option-twice', '--project may be supplied once.');
         project = value;
       } else {
-        if (shard !== null) throw new TypeError('--shard may be supplied once.');
+        if (shard !== null) throw new ContractError('script-option-twice', '--shard may be supplied once.');
         shard = value;
       }
       index += 1;
       continue;
     }
-    throw new TypeError(`Unknown bounded browser-shard option: ${argument}`);
+    throw new ContractError('shard-option-unknown', `Unknown bounded browser-shard option: ${argument}`);
   }
 
   if (!project || !PROJECT_PATTERN.test(project)) {
-    throw new TypeError(
+    throw new ContractError('shard-project-name',
       '--project must name one Playwright project using letters, digits, _ or -.'
     );
   }
   const shardMatch = shard?.match(SHARD_PATTERN);
   if (!shardMatch) {
-    throw new TypeError('--shard must use the positive-integer form N/M.');
+    throw new ContractError('shard-form', '--shard must use the positive-integer form N/M.');
   }
   const current = Number(shardMatch.groups.current);
   const total = Number(shardMatch.groups.total);
   if (!Number.isSafeInteger(current) || !Number.isSafeInteger(total)) {
-    throw new RangeError('--shard values must be safe positive integers.');
+    throw Object.assign(new RangeError('--shard values must be safe positive integers.'), { code: 'shard-values' });
   }
   if (current > total) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `--shard numerator ${current} cannot exceed denominator ${total}.`
-    );
+    ), { code: 'shard-numerator' });
   }
 
-  return Object.freeze({ project, shard: `${current}/${total}`, headed });
+  return Object.freeze({ project, shard: `${current}/${total}`, headed, globalTimeoutMs });
+}
+
+/**
+ * Playwright's arguments for one batch of a shard. With `remainingMs`, the time
+ * left of the shard's own limit, a test that hangs in it is failed and named by
+ * Playwright, its trace and page kept, before CI's step is killed with neither.
+ *
+ * @param {{ project: string, headed: boolean, files: ReadonlyArray<string>, remainingMs: number|null }} batch
+ * @returns {string[]}
+ */
+export function playwrightRunArguments({ project, headed, files, remainingMs }) {
+  return [
+    'test',
+    `--project=${project}`,
+    ...(headed ? ['--headed'] : []),
+    ...(remainingMs === null ? [] : [`--global-timeout=${remainingMs}`]),
+    ...files,
+  ];
 }
 
 /** A child's environment with color off, so its output reads as plain text. */
@@ -197,7 +228,7 @@ function listTests(project, selection, headed, environment) {
     }
   );
   if (result.error || result.status !== 0) {
-    throw new Error(describeFailedProcess(result, 'Playwright shard discovery'));
+    throw Object.assign(new Error(describeFailedProcess(result, 'Playwright shard discovery')), { code: 'shard-discovery-failed' });
   }
 
   try {
@@ -226,9 +257,9 @@ function repositoryRelativeTestFile(testDirectory, file) {
     relativeFile.startsWith(`..${sep}`) ||
     isAbsolute(relativeFile)
   ) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `Playwright shard file is outside the repository: ${absoluteFile}`
-    );
+    ), { code: 'shard-file-outside' });
   }
   return relativeFile.split(sep).join('/');
 }
@@ -257,18 +288,18 @@ function repositoryRelativeTestFile(testDirectory, file) {
  */
 export function extractBoundedShardInventory(report, project) {
   if (!report || typeof report !== 'object') {
-    throw new TypeError('Playwright shard report must be an object.');
+    throw new ContractError('shard-report-object', 'Playwright shard report must be an object.');
   }
   if (Array.isArray(report.errors) && report.errors.length > 0) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Playwright shard discovery reported ${report.errors.length} error(s).`
-    );
+    ), { code: 'shard-discovery-errors' });
   }
   const projectConfig = report.config?.projects?.find(
     candidate => candidate?.name === project
   );
   if (!projectConfig || typeof projectConfig.testDir !== 'string') {
-    throw new Error(`Playwright project ${project} has no resolved testDir.`);
+    throw Object.assign(new Error(`Playwright project ${project} has no resolved testDir.`), { code: 'shard-project-test-dir' });
   }
 
   const listedSpecs = [];
@@ -279,14 +310,14 @@ export function extractBoundedShardInventory(report, project) {
       typeof fileSuite.file !== 'string' ||
       fileSuite.file === ''
     ) {
-      throw new TypeError(
+      throw new ContractError('shard-suite-file',
         'Every top-level Playwright shard suite must name its test file.'
       );
     }
     collectSuiteSpecs([fileSuite], fileSuite.file, listedSpecs);
   }
   if (listedSpecs.length === 0) {
-    throw new Error(`Playwright assigned no files to ${project} shard.`);
+    throw Object.assign(new Error(`Playwright assigned no files to ${project} shard.`), { code: 'shard-no-files' });
   }
 
   const inventoryByFile = new Map();
@@ -299,7 +330,7 @@ export function extractBoundedShardInventory(report, project) {
       !Array.isArray(spec.tests) ||
       spec.tests.length === 0
     ) {
-      throw new TypeError(
+      throw new ContractError('shard-spec-tags',
         'Every Playwright shard spec must publish string tags and at least one test.'
       );
     }
@@ -310,9 +341,9 @@ export function extractBoundedShardInventory(report, project) {
           test.projectName !== project
       )
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Playwright shard discovery mixed projects inside ${project}.`
-      );
+      ), { code: 'shard-projects-mixed' });
     }
     const file = repositoryRelativeTestFile(projectConfig.testDir, owner);
     const previous = inventoryByFile.get(file) ?? {
@@ -322,7 +353,7 @@ export function extractBoundedShardInventory(report, project) {
     };
     const nextCount = previous.tests + spec.tests.length;
     if (!Number.isSafeInteger(nextCount)) {
-      throw new RangeError(`Playwright test count overflowed for ${file}.`);
+      throw Object.assign(new RangeError(`Playwright test count overflowed for ${file}.`), { code: 'shard-test-count-overflow' });
     }
     const specIsHostTerminal = spec.tags.includes(
       HOST_GPU_TERMINAL_REPORT_TAG
@@ -363,14 +394,14 @@ export function shouldIsolateProcessIntensiveFiles(
   platform = process.platform
 ) {
   if (typeof project !== 'string' || !PROJECT_PATTERN.test(project)) {
-    throw new TypeError('Browser isolation project name is invalid.');
+    throw new ContractError('shard-isolation-project', 'Browser isolation project name is invalid.');
   }
   if (environment === null || typeof environment !== 'object') {
-    throw new TypeError('Browser isolation environment must be an object.');
+    throw new ContractError('shard-environment-object', 'Browser isolation environment must be an object.');
   }
   const runnerOs = environment.RUNNER_OS;
   if (runnerOs !== undefined && typeof runnerOs !== 'string') {
-    throw new TypeError('RUNNER_OS must be a string when supplied.');
+    throw new ContractError('shard-runner-os', 'RUNNER_OS must be a string when supplied.');
   }
   const linux = runnerOs === undefined
     ? platform === 'linux'
@@ -403,14 +434,14 @@ export function resolveBrowserShardLimits(
   platform = process.platform,
 ) {
   if (environment === null || typeof environment !== 'object') {
-    throw new TypeError('Browser shard environment must be an object.');
+    throw new ContractError('shard-environment-object', 'Browser shard environment must be an object.');
   }
   if (typeof platform !== 'string' || platform === '') {
-    throw new TypeError('Browser shard platform must be a non-empty string.');
+    throw new ContractError('shard-platform', 'Browser shard platform must be a non-empty string.');
   }
   const runnerOs = environment.RUNNER_OS;
   if (runnerOs !== undefined && typeof runnerOs !== 'string') {
-    throw new TypeError('RUNNER_OS must be a string when supplied.');
+    throw new ContractError('shard-runner-os', 'RUNNER_OS must be a string when supplied.');
   }
   const windows = runnerOs === undefined
     ? platform === 'win32'
@@ -450,7 +481,7 @@ function assertBrowserShardLimits(limits) {
       limits.maxFilesPerProcess * limits.maxProcessesPerShard,
     )
   ) {
-    throw new TypeError(
+    throw new ContractError('shard-limits',
       'Browser shard limits must contain positive safe file, test, ordinary-process, and absolute-process bounds.',
     );
   }
@@ -526,12 +557,12 @@ export function partitionBrowserShardInventory(
   limits = DEFAULT_BROWSER_SHARD_LIMITS,
 ) {
   if (!Array.isArray(inventory) || inventory.length === 0) {
-    throw new TypeError(
+    throw new ContractError('shard-inventory-list',
       'Bounded browser shard inventory must be a non-empty array.'
     );
   }
   if (typeof isolateProcessIntensiveFiles !== 'boolean') {
-    throw new TypeError(
+    throw new ContractError('shard-intensive-flag',
       'Process-intensive browser isolation must be a boolean.'
     );
   }
@@ -564,20 +595,20 @@ export function partitionBrowserShardInventory(
       !Number.isSafeInteger(item.tests) ||
       item.tests < 1
     ) {
-      throw new TypeError(
+      throw new ContractError('shard-inventory-item',
         'Every bounded browser shard item must contain one file, host-terminal and intensive flags, and a positive safe test count.'
       );
     }
     if (item.tests > limits.maxTestsPerProcess) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `${item.file} owns ${item.tests} tests, exceeding the per-process ` +
           `maximum of ${limits.maxTestsPerProcess}; split the spec file.`,
-      );
+      ), { code: 'shard-file-too-many-tests' });
     }
   }
   const files = inventory.map(item => item.file);
   if (new Set(files).size !== inventory.length) {
-    throw new TypeError('Bounded browser shard files must be unique.');
+    throw new ContractError('shard-files-unique', 'Bounded browser shard files must be unique.');
   }
 
   const hasIntensiveIsolation =
@@ -588,10 +619,10 @@ export function partitionBrowserShardInventory(
     : limits.maxOrdinaryProcessesPerShard;
   const fileCapacity = limits.maxFilesPerProcess * processCapacity;
   if (inventory.length > fileCapacity) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `Browser shard assigns ${inventory.length} files, exceeding the bounded ` +
         `capacity of ${fileCapacity}; increase the CI shard count.`,
-    );
+    ), { code: 'shard-file-capacity' });
   }
 
   const batches = [];
@@ -616,10 +647,10 @@ export function partitionBrowserShardInventory(
     ? inventory.filter(item => item.hostTerminal)
     : [];
   if (hostTerminalInventory.length > 1) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `Browser shard contains ${hostTerminalInventory.length} host-terminal ` +
         'GPU files; place each in a separate CI shard.',
-    );
+    ), { code: 'shard-host-terminal-files' });
   }
   for (const item of ordinaryInventory) {
     if (
@@ -646,11 +677,11 @@ export function partitionBrowserShardInventory(
     publishBatch();
   }
   if (batches.length > processCapacity) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `Browser shard requires ${batches.length} bounded processes, exceeding ` +
         `the maximum of ${processCapacity}; increase the CI ` +
         `shard count.`,
-    );
+    ), { code: 'shard-process-capacity' });
   }
   return Object.freeze(batches);
 }
@@ -740,13 +771,13 @@ export function planBrowserBatchPorts(
   probePorts = probeFreeLoopbackPorts,
 ) {
   if (!Number.isInteger(batchCount) || batchCount < 1) {
-    throw new RangeError('Bounded browser shard batchCount must be positive.');
+    throw Object.assign(new RangeError('Bounded browser shard batchCount must be positive.'), { code: 'shard-batch-count' });
   }
   if (batchCount > MAX_BROWSER_PROCESSES_PER_SHARD) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `Bounded browser shard cannot launch ${batchCount} processes; maximum ` +
         `is ${MAX_BROWSER_PROCESSES_PER_SHARD}.`,
-    );
+    ), { code: 'shard-batch-count-maximum' });
   }
   const { port, samplePort } = resolveBrowserTestPorts(environment);
   const stride = Math.abs(samplePort - port) + 1;
@@ -787,12 +818,12 @@ export function planBrowserBatchPorts(
     .filter(candidate => free.has(candidate.port) && free.has(candidate.samplePort))
     .slice(0, batchCount);
   if (plan.length < batchCount) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `Bounded browser shard cannot allocate one free port pair per batch: ` +
         `wanted ${batchCount}, found ${plan.length} between ${port} and ` +
         `${candidates.at(-1)?.samplePort ?? port}. Set ` +
         `${BROWSER_TEST_PORT_VARIABLE} to a free range.`
-    );
+    ), { code: 'shard-ports' });
   }
   return Object.freeze(plan);
 }
@@ -827,7 +858,7 @@ function recordHostStateAfterFailure(environment) {
   );
 }
 
-function runBatch(project, files, ports, headed, environment) {
+function runBatch(batch, ports, environment) {
   const childEnvironment = {
     ...environmentWithoutForcedColor(environment),
     [BROWSER_TEST_PORT_VARIABLE]: String(ports.port),
@@ -835,13 +866,7 @@ function runBatch(project, files, ports, headed, environment) {
   };
   return spawnSync(
     process.execPath,
-    [
-      PLAYWRIGHT_CLI,
-      'test',
-      `--project=${project}`,
-      ...(headed ? ['--headed'] : []),
-      ...files,
-    ],
+    [PLAYWRIGHT_CLI, ...playwrightRunArguments(batch)],
     {
       cwd: REPOSITORY_ROOT,
       env: childEnvironment,
@@ -851,9 +876,11 @@ function runBatch(project, files, ports, headed, environment) {
 }
 
 export function runBoundedBrowserShard(
-  { project, shard, headed },
+  { project, shard, headed, globalTimeoutMs },
   environment
 ) {
+  // Monotonic: a stepped wall clock is no time of the shard's.
+  const endsAt = globalTimeoutMs === null ? null : performance.now() + globalTimeoutMs;
   const report = listTests(project, [`--shard=${shard}`], headed, environment);
   const inventory = extractBoundedShardInventory(report, project);
   const limits = resolveBrowserShardLimits(environment);
@@ -882,6 +909,10 @@ export function runBoundedBrowserShard(
         : ''}.`,
   );
   batches.forEach((batch, index) => {
+    if (endsAt !== null && performance.now() >= endsAt) {
+      failures.push({ files: batch.files, termination: `not run: the shard's ${globalTimeoutMs} ms were over` });
+      return;
+    }
     console.log(
       `\n[bounded ${index + 1}/${batches.length}: ` +
         `${batch.testCount} tests]\n` +
@@ -894,14 +925,10 @@ export function runBoundedBrowserShard(
         project,
       ),
     );
-    if (mismatch !== null) throw new Error(mismatch);
-    const result = runBatch(
-      project,
-      batch.files,
-      portPlan[index],
-      headed,
-      environment
-    );
+    if (mismatch !== null) throw Object.assign(new Error(mismatch), { code: 'shard-mismatch' });
+    // Playwright reads a limit of 0 as none.
+    const remainingMs = endsAt === null ? null : Math.max(1, Math.floor(endsAt - performance.now()));
+    const result = runBatch({ project, headed, files: batch.files, remainingMs }, portPlan[index], environment);
     if (result.error || result.status !== 0) {
       failures.push({
         files: batch.files,
@@ -917,9 +944,9 @@ export function runBoundedBrowserShard(
         `  - ${failure.files.join(', ')} (${failure.termination})`
       )
       .join('\n');
-    throw new Error(
+    throw Object.assign(new Error(
       `${failures.length} bounded browser batch(es) failed:\n${details}`
-    );
+    ), { code: 'shard-batches-failed' });
   }
   console.log(
     `Completed all ${fileCount} files and ${testCount} tests in ${project} ` +
@@ -933,10 +960,7 @@ function main() {
   runBoundedBrowserShard(options, process.env);
 }
 
-const invokedPath = process.argv[1]
-  ? pathToFileURL(resolve(process.argv[1])).href
-  : null;
-if (invokedPath === import.meta.url) {
+if (wasStarted(import.meta)) {
   try {
     main();
   } catch (error) {

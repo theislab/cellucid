@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { histogramSamples } from '../assets/js/app/analysis/plots/plotly-histogram-bins.js';
+import { histogramBins, histogramSamples } from '../assets/js/app/analysis/plots/plotly-histogram-bins.js';
 import histogramDefinition from '../assets/js/app/analysis/plots/types/histogram.js';
 
 /** Plotly `Lib.findBin` for `{start, size}` bins, and histogram calc's per-bin bookkeeping. */
@@ -73,16 +73,17 @@ test('representatives bin exactly like every raw value', () => {
         if (value < min) min = value;
         if (value > max) max = value;
       }
-      const bins = { start: min, size: (max - min) / binCount };
+      const bins = histogramBins(min, max, binCount);
       const raw = plotlyBinning(values, null, bins, binCount);
       const shared = histogramSamples([values], binCount);
-      assert.deepEqual({ start: shared.min, size: shared.size }, bins, `${name}: the bins the trace names`);
+      assert.deepEqual({ start: shared.min, end: shared.max, size: shared.size }, bins, `${name}: the bins the trace names`);
       const [sample] = shared.samples;
       assert.ok(sample.x.length <= 3 * (binCount + 1), `${name}: at most three values per bin`);
       const drawn = plotlyBinning(sample.x, sample.y, bins, binCount);
       const label = `${name} ${binCount} bins`;
       assert.deepEqual(drawn.counts, raw.counts, `${label} counts`);
       assert.equal(drawn.total, raw.total, `${label} total`);
+      assert.equal(drawn.total, values.length, `${label}: every value is in a bin, the largest too`);
       assert.equal(drawn.uniform, raw.uniform, `${label} single-value bins`);
       assert.ok(Object.is(drawn.leftGap, raw.leftGap), `${label} left gap`);
       assert.ok(Object.is(drawn.rightGap, raw.rightGap), `${label} right gap`);
@@ -112,4 +113,36 @@ test('the histogram trace carries the sample with summed weights', () => {
   const [raw] = histogramDefinition.buildTraces(constant, histogramDefinition.defaultOptions, null);
   assert.equal(raw.histfunc, undefined);
   assert.equal(raw.x.length, 50);
+});
+
+test('a value on a bin\'s edge is in the bin that starts there, the largest in the last', () => {
+  for (const binCount of [1, 5, 20, 37, 50, 100]) {
+    // One value on every edge, and three times the largest, as an oldest donor's cells.
+    for (const [min, width] of [[0, 1], [-4, 0.5], [1e6, 0.125], [0.25, 2 ** -20]]) {
+      const max = min + binCount * width;
+      const values = [...Array.from({ length: binCount }, (_, bin) => min + bin * width), max, max, max];
+      const { counts, total } = plotlyBinning(values, null, histogramBins(min, max, binCount), binCount);
+      assert.equal(total, values.length, `${binCount} bins from ${min}`);
+      assert.deepEqual(counts, Array.from({ length: binCount }, (_, bin) => (bin === binCount - 1 ? 4 : 1)), `${binCount} bins from ${min}`);
+    }
+  }
+});
+
+test('the exported table holds the counts of the bars', () => {
+  const page = (pageName, values) => ({
+    pageId: pageName, pageName, values: Float32Array.from(values), cellCount: values.length,
+    variableInfo: { key: 'age', name: 'age', kind: 'continuous' },
+  });
+  const pages = [page('Female', [4, 5, 5, 9, 15, 15, 15]), page('Male', [6, 7, 9, NaN])];
+  const options = { ...histogramDefinition.defaultOptions, nbins: 11 };
+  const { rows, columns } = histogramDefinition.exportCSV(pages, options);
+  assert.deepEqual(columns, ['bin_start', 'bin_end', 'Female_count', 'Female_percent', 'Male_count', 'Male_percent']);
+  assert.deepEqual(rows.map(row => row.Female_count), [1, 2, 0, 0, 0, 1, 0, 0, 0, 0, 3]);
+  assert.deepEqual(rows.map(row => row.Male_count), [0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0]);
+  assert.equal(rows.at(-1).bin_end, 15);
+  assert.equal(rows.at(-1).Female_percent, '42.86');
+
+  // Cells that all hold one value are one bin of no width.
+  const constant = histogramDefinition.exportCSV([page('All', [2, 2, 2])], options);
+  assert.deepEqual(constant.rows, [{ bin_start: 2, bin_end: 2, All_count: 3, All_percent: '100.00' }]);
 });

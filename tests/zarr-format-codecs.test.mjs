@@ -71,7 +71,7 @@ test('Zstandard: frames with checksums, without content size, and several frames
   // A content checksum is verified: a frame whose checksum does not match is refused.
   const wrong = checked.slice();
   wrong[wrong.length - 1] ^= 0xff;
-  await assert.rejects(zstdDecompress(wrong, data.length), /wrong checksum/);
+  await assert.rejects(zstdDecompress(wrong, data.length), { code: 'zstd-native-refused' });
 });
 
 test('Zstandard: a match more than 2^25 bytes back decodes exactly', async () => {
@@ -92,9 +92,9 @@ test('Zstandard: damaged frames are refused, never decoded short, long or out of
   await assert.rejects(zstdDecompress(frame, data.length + 1), ZarrFormatError);
   await assert.rejects(zstdDecompress(frame, data.length - 1), ZarrFormatError);
   await assert.rejects(zstdDecompress(frame.subarray(0, frame.length - 5), data.length), ZarrFormatError);
-  await assert.rejects(zstdDecompress(Uint8Array.of(1, 2, 3, 4, 5), null), /does not start with a Zstandard frame/);
+  await assert.rejects(zstdDecompress(Uint8Array.of(1, 2, 3, 4, 5), null), { code: 'zstd-not-a-frame' });
   // A size the frame does not state is bounded: more than the bound is refused.
-  await assert.rejects(zstdDecompress(new Uint8Array(zstdCompressSync(data, { params: { [constants.ZSTD_c_contentSizeFlag]: 0 } })), null, { bound: data.length - 1 }), /more than/);
+  await assert.rejects(zstdDecompress(new Uint8Array(zstdCompressSync(data, { params: { [constants.ZSTD_c_contentSizeFlag]: 0 } })), null, { bound: data.length - 1 }), { code: 'zstd-native-refused' });
   // Flip bytes all over the frame: each result is an error or, rarely, other
   // bytes of exactly the expected size; never a crash.
   const next = random(3);
@@ -116,18 +116,18 @@ test('Zstandard: damaged frames are refused, never decoded short, long or out of
 
 test('LZ4: a block must end with literals and stay inside its buffers', async () => {
   const one = (block, size) => lz4DecodeBlocks(block, [{ at: 0, stored: block.length, start: 0, size }], size);
-  await assert.rejects(one(Uint8Array.of(0x10, 0x41, 0x01, 0x00), 5), /LZ4 data is corrupt/);
-  await assert.rejects(one(Uint8Array.of(0x1f, 0x41, 0x05, 0x00, 0x00), 30), /LZ4 data is corrupt/);
-  await assert.rejects(one(Uint8Array.of(0x50, 0x41, 0x42), 5), /LZ4 data is corrupt/);
+  await assert.rejects(one(Uint8Array.of(0x10, 0x41, 0x01, 0x00), 5), { code: 'lz4-block-size' });
+  await assert.rejects(one(Uint8Array.of(0x1f, 0x41, 0x05, 0x00, 0x00), 30), { code: 'lz4-block-size' });
+  await assert.rejects(one(Uint8Array.of(0x50, 0x41, 0x42), 5), { code: 'lz4-block-size' });
   // A segment outside its buffers is refused before anything is decoded.
-  await assert.rejects(lz4DecodeBlocks(Uint8Array.of(0x10, 0x62), [{ at: 1, stored: 2, start: 0, size: 1 }], 1), /outside its buffers/);
+  await assert.rejects(lz4DecodeBlocks(Uint8Array.of(0x10, 0x62), [{ at: 1, stored: 2, start: 0, size: 1 }], 1), { code: 'lz4-block-size' });
   // An overlapping match (a run) followed by the final literals (twelve or
   // more: LZ4's end-of-block rule, which lz4 enforces).
   const run = Uint8Array.of(0x13, 0x61, 0x01, 0x00, 0xc0, ...new TextEncoder().encode('b'.repeat(12)));
   assert.equal(new TextDecoder().decode(await one(run, 20)), `${'a'.repeat(8)}${'b'.repeat(12)}`);
   // The same with one final literal breaks that rule: refused, as lz4 refuses it.
-  await assert.rejects(one(Uint8Array.of(0x13, 0x61, 0x01, 0x00, 0x10, 0x62), 9), /LZ4 data is corrupt/);
-  await assert.rejects(numcodecsLz4Decode(Uint8Array.of(100, 0, 0, 0, 0x10, 0x61), 1), /declares 100 bytes/);
+  await assert.rejects(one(Uint8Array.of(0x13, 0x61, 0x01, 0x00, 0x10, 0x62), 9), { code: 'lz4-block-size' });
+  await assert.rejects(numcodecsLz4Decode(Uint8Array.of(100, 0, 0, 0, 0x10, 0x61), 1), { code: 'lz4-declared-size' });
 });
 
 test('Blosc: headers that contradict the frame are refused', async () => {
@@ -141,10 +141,10 @@ test('Blosc: headers that contradict the frame are refused', async () => {
   view.setUint32(4, 8, true);
   view.setUint32(8, 8, true);
   view.setUint32(12, 24, true);
-  await assert.rejects(bloscDecode(header, 8), /declares 24 bytes and holds 16/);
+  await assert.rejects(bloscDecode(header, 8), { code: 'blosc-frame-size' });
   view.setUint32(12, 16, true);
   view.setUint32(4, 0, true);
-  await assert.rejects(bloscDecode(header, 8), /decodes to 0 bytes, not the 8/);
+  await assert.rejects(bloscDecode(header, 8), { code: 'blosc-decoded-size' });
   header[0] = 3;
   await assert.rejects(bloscDecode(header, null), error => error.name === 'ZarrUnsupportedError');
   // The delta filter (flag 0x08, c-blosc2's): undone after the blocks are
@@ -184,7 +184,7 @@ test('CRC-32C matches its reference value, and a damaged chunk is refused', () =
   const framed = new Uint8Array([...text, 0x83, 0x92, 0x06, 0xe3]);
   assert.deepEqual(crc32cDecode(framed), text);
   framed[0] ^= 1;
-  assert.throws(() => crc32cDecode(framed), /CRC-32C/);
+  assert.throws(() => crc32cDecode(framed), { code: 'zarr-crc32c-mismatch' });
 });
 
 test('variable-length strings must hold exactly the declared items', () => {
@@ -206,13 +206,13 @@ test('variable-length strings must hold exactly the declared items', () => {
   // Each item decoded when read, by itself.
   assert.equal(items.at(2), 'üñí');
   assert.equal(items.length, 4);
-  assert.throws(() => vlenItems(encode(['a']), 2, 'x'), /holds 1 strings, not the 2/);
+  assert.throws(() => vlenItems(encode(['a']), 2, 'x'), { code: 'zarr-vlen-count' });
   const bad = encode(['ok', 'ab']);
   bad[14] = 0xff;
   const badItems = vlenItems(bad, 2, 'x');
   // An invalid string is refused when it is read; the others read.
   assert.equal(badItems.at(0), 'ok');
-  assert.throws(() => badItems.at(1), /not valid UTF-8/);
+  assert.throws(() => badItems.at(1), { code: 'zarr-string-utf8' });
   const truncated = encode(['abc']).subarray(0, 9);
-  assert.throws(() => vlenItems(truncated, 1, 'x'), /truncated/);
+  assert.throws(() => vlenItems(truncated, 1, 'x'), { code: 'zarr-vlen-truncated' });
 });

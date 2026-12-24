@@ -34,6 +34,7 @@
 import { sha256Hex } from '../../utils/sha256.js';
 import { formatBytes, formatCountOf } from '../../utils/format-units.js';
 import { onNextMacrotask } from '../../utils/yield-macrotask.js';
+import { ContractError } from '../../utils/errors.js';
 
 const arrayDigests = new WeakMap();
 
@@ -62,7 +63,7 @@ export const PART_KEY = '$part';
 /** Refuse a value's own object that uses a key the canonical text and the skeleton keep for themselves. */
 export function requireUnreservedKeys(node, path) {
   if (Object.hasOwn(node, ARRAY_KEY) || Object.hasOwn(node, NUMBER_KEY) || Object.hasOwn(node, PART_KEY)) {
-    throw new TypeError(`A state value uses the reserved key "${ARRAY_KEY}", "${NUMBER_KEY}" or "${PART_KEY}" at ${path}`);
+    throw new ContractError('value-reserved-key', `A state value uses the reserved key "${ARRAY_KEY}", "${NUMBER_KEY}" or "${PART_KEY}" at ${path}`);
   }
 }
 
@@ -103,6 +104,19 @@ export function arrayNamed(node) {
 }
 
 /**
+ * How many elements the array at a node of a value, or of its shape, has;
+ * null for a node that is none.
+ *
+ * @param {unknown} node
+ * @returns {number|null}
+ */
+export function arrayLengthOf(node) {
+  if (ArrayBuffer.isView(node)) return /** @type {any} */ (node).length;
+  const digest = arrayNamed(node);
+  return digest === null ? null : Number(digest.split(':')[1]);
+}
+
+/**
  * The shape of `value`: the value with each typed array named by its digest
  * (which is known: the value was hashed, or its arrays digested). Only the
  * objects and lists on the way to an array are made anew; everything else is
@@ -116,7 +130,7 @@ export function shapeOf(value) {
   if (value === null || typeof value !== 'object') return value;
   if (ArrayBuffer.isView(value)) {
     const digest = arrayDigests.get(value);
-    if (digest === undefined) throw new TypeError('The shape of a value is taken once its arrays are digested (hashValue, typedArrayDigest)');
+    if (digest === undefined) throw new ContractError('value-not-digested', 'The shape of a value is taken once its arrays are digested (hashValue, typedArrayDigest)');
     return Object.freeze({ [ARRAY_KEY]: digest });
   }
   return rebuilt(value, shapeOf);
@@ -137,6 +151,16 @@ function filledShape(shape, arrayOf) {
     return digest === null ? rebuilt(node, fill) : arrayOf(digest);
   };
   return fill(shape);
+}
+
+/** The digests `shape` names, each once: the arrays `filledShape` asks for. An array it holds is not one of them. */
+function arraysNamedIn(shape) {
+  const named = new Set();
+  filledShape(shape, digest => {
+    named.add(digest);
+    return null;
+  });
+  return [...named];
 }
 
 /** `node` (a list or a plain object) with each child as `change` gives it; `node` itself when no child changed. */
@@ -177,7 +201,7 @@ export function shapeArrays(shape) {
     if (node === null || typeof node !== 'object') continue;
     if (ArrayBuffer.isView(node)) {
       const digest = arrayDigests.get(node);
-      if (digest === undefined) throw new TypeError('A shape holds an array that was not digested');
+      if (digest === undefined) throw new ContractError('value-not-digested', 'A shape holds an array that was not digested');
       out.add(digest);
       continue;
     }
@@ -196,7 +220,7 @@ export function shapeArrays(shape) {
 function bytesOfDigest(digest) {
   const [type, length] = digest.split(':');
   const bytesPerElement = globalThis[type]?.BYTES_PER_ELEMENT;
-  if (!Number.isSafeInteger(bytesPerElement) || !/^(0|[1-9]\d*)$/.test(length ?? '')) throw new TypeError(`"${digest.slice(0, 80)}" is not the digest of a typed array`);
+  if (!Number.isSafeInteger(bytesPerElement) || !/^(0|[1-9]\d*)$/.test(length ?? '')) throw new ContractError('value-array-digest', `"${digest.slice(0, 80)}" is not the digest of a typed array`);
   return bytesPerElement * Number(length);
 }
 
@@ -213,7 +237,7 @@ function arraysToDigest(value, shape = false) {
     const [node, path] = stack.pop();
     if (node === null || typeof node !== 'object') {
       if (node !== null && typeof node !== 'boolean' && typeof node !== 'string' && typeof node !== 'number') {
-        throw new TypeError(`A state value holds a ${typeof node} at ${path}`);
+        throw new ContractError('value-type', `A state value holds a ${typeof node} at ${path}`);
       }
       continue;
     }
@@ -227,7 +251,7 @@ function arraysToDigest(value, shape = false) {
     }
     const proto = Object.getPrototypeOf(node);
     if (proto !== Object.prototype && proto !== null) {
-      throw new TypeError(`A state value holds a ${proto?.constructor?.name ?? 'non-plain'} object at ${path}`);
+      throw new ContractError('value-object-not-plain', `A state value holds a ${proto?.constructor?.name ?? 'non-plain'} object at ${path}`);
     }
     if (shape && arrayNamed(node) !== null) continue;
     requireUnreservedKeys(node, path);
@@ -355,7 +379,7 @@ function arraysOfParams(node, path, found, named) {
   if (node === null || typeof node !== 'object') return;
   if (ArrayBuffer.isView(node)) {
     if (node instanceof DataView || globalThis[node.constructor.name] !== node.constructor) {
-      throw new TypeError(`An action's parameters hold a ${node.constructor.name} at ${path}, which cannot be kept`);
+      throw new ContractError('value-params-array', `An action's parameters hold a ${node.constructor.name} at ${path}, which cannot be kept`);
     }
     found.add(node);
     return;
@@ -391,7 +415,7 @@ function arraysOfParams(node, path, found, named) {
  */
 
 /**
- * The pool of values one or more trackers refer to.
+ * The pool of values one or more histories refer to.
  *
  * A value nothing refers to any more goes: at a `prune` (the history names
  * every value it refers to), or at once when the history knows it made it
@@ -524,7 +548,7 @@ export function createValuePool({ storage = null, budgetBytes = () => Infinity, 
     const digests = new Set();
     for (const array of arraysOf(value)) {
       const digest = arrayDigests.get(array);
-      if (digest === undefined) throw new TypeError('The pool keeps a value once its arrays are digested (its hash was taken or checked)');
+      if (digest === undefined) throw new ContractError('value-not-digested', 'The pool keeps a value once its arrays are digested (its hash was taken or checked)');
       arrayEntry(digest, array).values.add(hash);
       digests.add(digest);
       if (held.includes(array.buffer)) continue;
@@ -726,7 +750,7 @@ export function createValuePool({ storage = null, budgetBytes = () => Infinity, 
   /** The array of `digest` in memory, read back from storage and checked against its digest when it was out. */
   async function bring(digest) {
     const entry = arrays.get(digest);
-    if (entry === undefined) throw new RangeError(`The history has no array ${digest.slice(0, 40)}…`);
+    if (entry === undefined) throw Object.assign(new RangeError(`The history has no array ${digest.slice(0, 40)}…`), { code: 'value-pool-no-array' });
     entry.used = ++clock;
     if (entry.array !== null) return;
     entry.reading ??= (async () => {
@@ -742,7 +766,7 @@ export function createValuePool({ storage = null, budgetBytes = () => Infinity, 
           );
         }
         if (array === null || array === undefined) throw lost(digest, entry);
-        if (await typedArrayDigest(array) !== digest) throw lost(digest, entry, new RangeError(`A stored array does not match its digest ${digest.slice(0, 40)}…`));
+        if (await typedArrayDigest(array) !== digest) throw lost(digest, entry, new ContractError('value-array-mismatch', `A stored array does not match its digest ${digest.slice(0, 40)}…`));
         counts.read++;
         if (arrays.get(digest) === entry && entry.array === null) {
           entry.array = array;
@@ -874,7 +898,7 @@ export function createValuePool({ storage = null, budgetBytes = () => Infinity, 
       }
       if (wanted.size > 0) {
         const missing = storage === null || closed ? [...wanted] : await storage.claim([...wanted]);
-        if (missing.length > 0) throw new RangeError('A saved history does not hold an array its values name');
+        if (missing.length > 0) throw Object.assign(new RangeError('A saved history does not hold an array its values name'), { code: 'value-saved-array-missing' });
       }
       for (const digest of wanted) {
         const entry = arrays.get(digest);
@@ -905,9 +929,9 @@ export function createValuePool({ storage = null, budgetBytes = () => Infinity, 
      */
     get(hash) {
       const entry = values.get(hash);
-      if (entry === undefined) throw new RangeError(`The history has no value ${String(hash).slice(0, 12)}`);
+      if (entry === undefined) throw Object.assign(new RangeError(`The history has no value ${String(hash).slice(0, 12)}`), { code: 'value-pool-no-value' });
       if (entry.value === undefined) {
-        throw new RangeError(`The history's value ${String(hash).slice(0, 12)} is kept in this browser's storage: load it before it is read (pool.load)`);
+        throw Object.assign(new RangeError(`The history's value ${String(hash).slice(0, 12)} is kept in this browser's storage: load it before it is read (pool.load)`), { code: 'value-pool-not-loaded' });
       }
       for (const digest of entry.digests) arrays.get(digest).used = ++clock;
       return entry.value;
@@ -918,7 +942,7 @@ export function createValuePool({ storage = null, budgetBytes = () => Infinity, 
      */
     shape(hash) {
       const entry = values.get(hash);
-      if (entry === undefined) throw new RangeError(`The history has no value ${String(hash).slice(0, 12)}`);
+      if (entry === undefined) throw Object.assign(new RangeError(`The history has no value ${String(hash).slice(0, 12)}`), { code: 'value-pool-no-value' });
       if (entry.digests.length === 0) return entry.value;
       entry.shape ??= shapeOf(entry.value);
       return entry.shape;
@@ -974,7 +998,7 @@ export function createValuePool({ storage = null, budgetBytes = () => Infinity, 
       });
       if (wanted.length > 0) {
         const missing = storage === null || closed ? wanted : await storage.claim(wanted);
-        if (missing.length > 0) throw new RangeError('A saved history does not hold an array its steps\' parameters name');
+        if (missing.length > 0) throw Object.assign(new RangeError('A saved history does not hold an array its steps\' parameters name'), { code: 'value-saved-params-array-missing' });
       }
       for (const digest of wanted) {
         const entry = arrays.get(digest);
@@ -998,14 +1022,16 @@ export function createValuePool({ storage = null, budgetBytes = () => Infinity, 
     },
     /**
      * Parameters as an action takes them: each array their shape names put
-     * back (read from storage when it is out). The caller holds what it was
+     * back (read from storage when it is out). An array they hold already is
+     * left as it is: a step read whole from a file or a saved state holds
+     * its own, which this pool has never kept. The caller holds what it was
      * given.
      *
      * @param {unknown} shape
      * @returns {Promise<unknown>}
      */
     async fillParams(shape) {
-      const digests = shapeArrays(shape);
+      const digests = arraysNamedIn(shape);
       if (digests.length === 0) return shape;
       const unpin = pin(filling, digests);
       try {
@@ -1038,7 +1064,7 @@ export function createValuePool({ storage = null, budgetBytes = () => Infinity, 
     get stores() { return storage !== null && !closed && !broken; },
     /** `shownBy(hashes)`: the history says which values shown state uses now (asked whenever the pool trims). */
     shownBy(hashes) {
-      if (typeof hashes !== 'function') throw new TypeError('shownBy needs a function that answers the hashes in use');
+      if (typeof hashes !== 'function') throw new ContractError('value-shown-by', 'shownBy needs a function that answers the hashes in use');
       shown = hashes;
     },
     trim,

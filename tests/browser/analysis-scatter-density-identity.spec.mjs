@@ -1,5 +1,5 @@
 /**
- * A scatter plot draws a page of many points as its density, a `contour` of
+ * A scatter plot draws a page as its density when asked, a `contour` of
  * the grid Plotly's `histogram2dcontour` would bin of the page's pairs, made
  * beforehand on an analysis worker or in slices
  * (assets/js/app/analysis/plots/plotly-density-bins.js). This spec draws each
@@ -23,11 +23,9 @@ test('a scatter plot\'s density is the contour Plotly bins of every pair, grid a
   await openPlotHarness(page);
   const report = await page.evaluate(async () => {
     const scatter = (await import('/assets/js/app/analysis/plots/types/scatterplot.js')).default;
-    const { createMinimalPlotly, getPlotlyConfig } = await import('/assets/js/app/analysis/plots/plot-base.js');
+    const { createMinimalPlotly, getPlotlyConfig } = await import('/assets/js/app/analysis/plots/plotly-loader.js');
     const { getComputeManager } = await import('/assets/js/app/analysis/operations/compute-manager.js');
-    const { getPlotTheme } = await import('/assets/js/app/analysis/shared/plot-theme.js');
     const Plotly = await createMinimalPlotly();
-    await document.fonts.load(`10px ${getPlotTheme().fontFamily}`);
     let state = 99;
     const random = () => {
       state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
@@ -54,6 +52,7 @@ test('a scatter plot\'s density is the contour Plotly bins of every pair, grid a
       { name: 'log axes', pages: [page('Cells', correlated(8_000, () => Math.exp(normal() + 3), () => Math.abs(normal()) * 4))], options: { logScaleX: true, logScaleY: true } },
       { name: 'values on the edges', pages: [page('Cells', correlated(5_000, () => Math.round(normal() * 8) / 4, () => Math.round(normal() * 4) / 4))] },
       { name: 'a constant axis', pages: [page('Cells', { x: new Float64Array(2_000).fill(5), y: Float64Array.from({ length: 2_000 }, normal) })] },
+      { name: 'a dozen cells', pages: [page('Cells', correlated(12, () => normal() * 3 + 10, () => normal()))] },
       { name: 'values that are no number', pages: [page('Cells', { x: gapX, y: gapY })] },
       { name: 'two pages, the band shown', pages: [page('First', correlated(4_000, normal, normal)), page('Second', correlated(2_500, () => normal() + 2, normal))], options: { showConfidenceInterval: true } },
       { name: 'made on a worker', pages: [page('Cells', correlated(260_000, () => normal() * 5 + 20, () => normal() * 2))], worker: true },
@@ -88,7 +87,7 @@ test('a scatter plot\'s density is the contour Plotly bins of every pair, grid a
     const failures = [];
     const drawn = [];
     for (const fixture of fixtures) {
-      const options = { ...scatter.defaultOptions, ...fixture.options };
+      const options = { ...scatter.defaultOptions, showDensity: true, ...fixture.options };
       const before = dispatched;
       // What the plot hands Plotly, before Plotly reads it.
       let handed = null;

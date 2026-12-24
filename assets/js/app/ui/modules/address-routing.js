@@ -1,7 +1,8 @@
 /**
  * @fileoverview What the Session panel's address bar opens: a Cellucid
- * server (`cellucid serve`) or linked data (a file, a Zarr store, a dataset
- * catalog, or a repository record a provider knows).
+ * server (`cellucid serve`), linked data (a file, a Zarr store, a dataset
+ * catalog, or a repository record a provider knows) or a session file
+ * (`session/linked-session.js`).
  *
  * The decision is made from the text alone wherever the text settles it, in
  * this order:
@@ -17,6 +18,8 @@
  *    Zenodo, Figshare, Google Drive, OneDrive, Dropbox, Hugging Face or
  *    GitHub address, `owner/repo/path`) is
  *    linked data.
+ *    Any of these that names a session file (`.cellucid-session`) is that
+ *    session.
  * 4. A web address that names a file or store (a name `data/input-formats.js`
  *    knows: `.h5ad`, `.zip`, `.zarr`; or `datasets.json`), carries a query
  *    string or a fragment is linked data.
@@ -26,14 +29,19 @@
  *    behind a download link) is linked data.
  *
  * So the same text always goes to the same place, and the one case the text
- * cannot settle is settled by what the address answers.
+ * cannot settle is settled by what the address answers. The link of a
+ * Cellucid page (`?data=…`) is itself no data: it is answered with the
+ * address it opens (`pageLinkAnswer`), so that what is requested is always an
+ * address the person, or an agent, has named and seen.
  *
  * @module ui/modules/address-routing
  */
 
 import { getProviderRegistry } from '../../../data/sources/registry.js';
-import { fileFormatOfName, folderFormatOfName } from '../../../data/input-formats.js';
+import { cellucidFileOfName, fileFormatOfName, folderFormatOfName } from '../../../data/input-formats.js';
 import { isLoopbackHostname } from '../../../utils/loopback.js';
+import { publicLink } from '../../../formats/io/link-credentials.js';
+import { linkLeavesOutParts } from '../../../formats/io/link-text.js';
 
 /** A port number, as `cellucid serve --port` takes it. */
 function asPort(text) {
@@ -83,8 +91,43 @@ function server(url) {
   return Object.freeze({ kind: 'server', url });
 }
 
+/** What an opening of a dataset by its address says of a session file's: the action that opens it. */
+export const SESSION_ADDRESS = 'This is the address of a session file, not of a dataset: session_open opens it, its dataset with it.';
+
+/** Linked data, or a session file, by the name its address ends in. */
 function link(value) {
-  return Object.freeze({ kind: 'link', value });
+  const session = cellucidFileOfName(value.replace(/[?#].*$/s, ''))?.id === 'session';
+  return Object.freeze({ kind: session ? 'session' : 'link', value });
+}
+
+/**
+ * What to open in place of the link of a Cellucid page (`url-state.js`),
+ * which any host may serve: known by its path (a folder's or its
+ * `index.html`, which are no data when they carry a query) and its
+ * parameters. Null for any other address.
+ *
+ * @param {URL} url
+ * @returns {string|null}
+ */
+function pageLinkAnswer(url) {
+  const params = url.searchParams;
+  if (!/\/(?:index\.html)?$/i.test(url.pathname)) return null;
+  const answer = opens => `This is the link of a Cellucid page. It opens ${opens}`;
+  const dataset = params.get('dataset');
+  const session = params.get('session');
+  if (session !== null && session !== '') return answer(`the session ${publicLink(session)}: open that address.`);
+  const place = params.get('data') ?? params.get('remote') ??
+    (params.get('source') === 'remote' || params.get('anndata') === 'true' ? serverBase(new URL('.', url)) : null);
+  if (place !== null && place !== '') {
+    const parts = [
+      ...(dataset === null ? [] : [`its dataset "${dataset}"`]),
+      ...(params.has('cells') ? [`cells ${params.get('cells')}`] : []),
+    ];
+    const open = linkLeavesOutParts(place) ? 'open the address after "data=" in it, which has more than is shown here' : 'open that address';
+    return answer(`${publicLink(place)}${parts.length === 0 ? '' : ` (${parts.join(', ')})`}: ${open}.`);
+  }
+  if (params.get('source') === 'local-demo' && dataset !== null) return answer(`the sample dataset "${dataset}": open it by that name.`);
+  return null;
 }
 
 /**
@@ -95,6 +138,7 @@ function link(value) {
  * @returns {Readonly<
  *   {kind: 'server', url: string} |
  *   {kind: 'link', value: string} |
+ *   {kind: 'session', value: string} |
  *   {kind: 'ask', url: string, value: string} |
  *   {kind: 'invalid', message: string}
  * >} `ask`: a server when `url` answers as one, else the link `value`.
@@ -120,7 +164,7 @@ export function routeAddress(text, { registry = getProviderRegistry() } = {}) {
       }
       const hasPort = match[2] !== undefined;
       // A path naming data is that data at the address, not a server.
-      const pathNamesData = match[3] !== undefined && namesData(match[3]);
+      const pathNamesData = match[3] !== undefined && (namesData(match[3]) || link(match[3]).kind === 'session');
       // `zenodo:123` is a provider's short form, not a host and port.
       if ((isLoopbackHostname(host) || hasPort) && registry.get(host) === null && !pathNamesData) {
         return server(serverBase(new URL(`http://${value}`)));
@@ -136,6 +180,8 @@ export function routeAddress(text, { registry = getProviderRegistry() } = {}) {
     return link(value);
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return link(value);
+  const pageLink = pageLinkAnswer(url);
+  if (pageLink !== null) return invalid(pageLink);
   let provider = null;
   try {
     provider = registry.resolve(value).provider;
@@ -144,6 +190,7 @@ export function routeAddress(text, { registry = getProviderRegistry() } = {}) {
   }
   if (provider !== null && provider.id !== 'url') return link(value);
   if (
+    link(url.pathname).kind === 'session' ||
     namesData(url.pathname) ||
     url.search !== '' ||
     url.hash !== '' ||

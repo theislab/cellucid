@@ -17,7 +17,9 @@
  *   the dimension keys) says why it is off; its cells are colored, filtered
  *   and highlighted as on any view, and a session saved there is told by
  *   the cells' obs names and loads back; the Cell Ranger `outs/` folder it
- *   came from opens with Cell Ranger's own projections.
+ *   came from opens with Cell Ranger's own projections;
+ * - a file whose coordinates are a table, which nothing turns on by itself,
+ *   offers them on the empty view's line, and one press draws them.
  *
  * Fixtures are the layout-view corpus (`tests/fixtures/{loom,tenx,mudata}/`,
  * `scripts/formats-corpus/`), unpacked for the page.
@@ -30,7 +32,7 @@ import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { createDrag, dragAndDrop, folderPayload } from './helpers/dataset-drop.mjs';
-import { fulfillFile } from './helpers/anndata-zarr-zip.mjs';
+import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { SAMPLE_ORIGIN } from './helpers/origins.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { removeUnpacked, unpackedCorpus } from './helpers/formats-corpus.mjs';
@@ -39,7 +41,7 @@ import { sessionManifest } from './helpers/session-files.mjs';
 import { lookAt } from './helpers/walk.mjs';
 import { tabKey } from './helpers/dialog-keys.mjs';
 import { expectPositionsOff, expectPositionsOn } from './helpers/positions.mjs';
-import { COMPUTE_ONE, NO_EMBEDDING_YET, noEmbeddingTo } from '../../assets/js/app/compute/no-embedding.js';
+import { MAKE_ONE, NO_EMBEDDING_ON, NO_EMBEDDING_YET, noEmbeddingTo, showStored } from '../../assets/js/app/compute/no-embedding.js';
 import { embeddingHintOf } from '../../assets/js/data/anndata/views/refusal.js';
 
 // Cells to open, Genes read for and the data mapping are in the Session
@@ -181,7 +183,8 @@ async function expectEmptyView(page, testInfo, name) {
   const emptyView = page.locator('#empty-view');
   await expect(emptyView).toBeVisible();
   await expect(page.locator('#empty-view-text')).toHaveText(NO_EMBEDDING_YET);
-  await expect(page.locator('#empty-view-compute')).toHaveText(COMPUTE_ONE);
+  await expect(page.locator('#empty-view-show')).toBeHidden();
+  await expect(page.locator('#empty-view-compute')).toHaveText(MAKE_ONE);
   await expect(page.locator('#glcanvas')).toHaveAttribute('aria-label', `View 1: ${NO_EMBEDDING_YET.toLowerCase()}`);
   // One line, never wrapped, at the sidebar's narrowest and widest widths.
   await lookAt(page, testInfo, name, {
@@ -230,7 +233,7 @@ test('a 10x .h5 alone opens to the empty view, which says why and where to compu
     await expectPositionsUnavailable(page);
   });
 
-  await test.step('Compute one opens the row that computes an embedding, and runs nothing', async () => {
+  await test.step('Make a UMAP opens the row that computes an embedding, and runs nothing', async () => {
     await page.locator('#empty-view-compute').click();
     await expect(page.locator('#analysis-panel-neighbors')).toBeVisible();
     expect(await page.evaluate(() => window._cellucidCompute.queue.state().runs.length)).toBe(0);
@@ -304,7 +307,7 @@ test('on the empty view, coloring, filtering and highlighting by category work a
     expect(await page.evaluate(() => window._cellucidViewer.hasLayout('live'))).toBe(false);
   });
 
-  await test.step('by keyboard alone: Tab reaches Compute one, and Enter opens its row', async () => {
+  await test.step('by keyboard alone: Tab reaches Make a UMAP, and Enter opens its row', async () => {
     await page.locator('#glcanvas').focus();
     let reached = false;
     for (let presses = 0; presses < 40 && !reached; presses++) {
@@ -323,8 +326,7 @@ test('on the empty view, coloring, filtering and highlighting by category work a
 
   await test.step('at phone width the line stays one line', async () => {
     await page.setViewportSize({ width: 320, height: 640 });
-    // On a phone the panel is a sheet over the plot: closed, its bar waits at the foot.
-    await page.locator('#sidebar-toggle').click();
+    // On a phone the panel is a sheet over the plot, closed until it is opened: its bar waits at the foot.
     await expect(page.locator('#phone-sheet-bar')).toBeVisible();
     await expect(page.locator('#empty-view')).toBeVisible();
     await lookAt(page, testInfo, 'empty-view-phone', {
@@ -335,9 +337,62 @@ test('on the empty view, coloring, filtering and highlighting by category work a
   expect(errors).toEqual([]);
 });
 
-test('a 10x .h5 linked at startup opens to the empty view, saying it was opened from a link', async ({ page }, testInfo) => {
+test('a file whose coordinates are a table offers them on the empty view: one press draws them, by keyboard alone, and Undo empties it again', async ({ page }, testInfo) => {
+  const errors = collectBrowserErrors(page);
+  const cells = 60;
+  const axis = turn => Float32Array.from({ length: cells }, (_, cell) => (turn === 0 ? cell % 10 : Math.floor(cell / 10)));
+  const stored = obsm => ({ name: 'tissue.zarr.zip', mimeType: 'application/zip', buffer: anndataZarrZip({ cells, genes: ['g0', 'g1'], obsm }) });
+  const line = {
+    subject: '#empty-view', part: '.empty-view-line', box: '#empty-view',
+    oneLine: '.empty-view-line', oneRow: '.empty-view-line', controls: '.empty-view-line button',
+  };
+  await openStart(page);
+  await chooseFiles(page.locator('#user-data-file-input'), stored({ coords: { table: { x: axis(0), y: axis(1) } } }));
+  await expectOpened(page, cells);
+  const show = page.locator('#empty-view-show');
+  await expect(page.locator('#empty-view-text')).toHaveText(NO_EMBEDDING_ON);
+  await expect(show).toHaveText(showStored('coords'));
+  await expect(page.locator('#empty-view-compute')).toHaveText(MAKE_ONE);
+  await lookAt(page, testInfo, 'empty-view-stored', line);
+
+  await show.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#empty-view')).toBeHidden();
+  await expect(page.locator('#glcanvas')).toBeFocused();
+  await expectPositionsOn(page);
+  expect(await page.evaluate(() => window._cellucidState.getDataMapping().embeddings)).toEqual({
+    enabled: [{ key: 'coords', columns: [0, 1] }],
+    defaults: { '1d': null, '2d': { key: 'coords', columns: [0, 1] }, '3d': null },
+  });
+  await expect.poll(async () => (await frameIsBackground(page)).other).toBeGreaterThan(0);
+
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(show).toBeVisible();
+  await expect(show).toHaveText(showStored('coords'));
+  expect(await page.evaluate(() => window._cellucidViewer.hasLayout('live'))).toBe(false);
+
+  await test.step('a long name gives way on a phone, and nothing else does', async () => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await expect(page.locator('#phone-sheet-bar')).toBeVisible();
+    // The line's room grows as the sidebar slides away.
+    await expect.poll(() => show.locator('span').evaluate(words => words.scrollWidth <= words.clientWidth), 'the offer is whole').toBe(true);
+    await lookAt(page, testInfo, 'empty-view-stored-phone', { ...line, widths: 'as-is' });
+    await page.locator('#phone-sheet-bar').click();
+    await chooseFiles(page.locator('#user-data-file-input'), stored({ registered_to_the_reference_tissue: { table: { x: axis(0), y: axis(1) } } }));
+    await expect(show).toHaveAttribute('title', /registered_to_the_reference_tissue/);
+    if (await page.locator('#sidebar-toggle').isVisible()) await page.locator('#sidebar-toggle').click();
+    await expect(page.locator('#phone-sheet-bar')).toBeVisible();
+    await lookAt(page, testInfo, 'empty-view-stored-long', { ...line, widths: 'as-is' });
+  });
+  expect(errors).toEqual([]);
+});
+
+test('a 10x .h5 linked at startup opens to the empty view, saying it was opened from a link; Compute one pressed before the analysis tools are here opens its row once they are', async ({ page }, testInfo) => {
   const errors = collectBrowserErrors(page);
   const url = `${SAMPLE_ORIGIN}/formats/filtered_feature_bc_matrix.h5`;
+  const tools = '**/assets/js/app/analysis/comparison-module.js?v=*';
+  const held = [];
+  await page.route(tools, route => { held.push(route); });
   const bytes = await readFile(await unpacked('tenx', 'tenx', 'v3-gex.h5'));
   await page.route(url, route => fulfillFile(route, bytes));
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&data=${encodeURIComponent(url)}`, { waitUntil: 'domcontentloaded' });
@@ -347,5 +402,13 @@ test('a 10x .h5 linked at startup opens to the empty view, saying it was opened 
   await page.locator('#empty-view-info-btn').click();
   // From a link, which brings one file and no folder: the outs/ folder is downloaded first.
   await expect(page.locator('#empty-view-notes')).toHaveText(embeddingHintOf({ format: 'tenx-h5', fromLink: true }));
+  await page.keyboard.press('Escape');
+
+  await expect.poll(() => held.length).toBeGreaterThan(0);
+  await page.locator('#empty-view-compute').click();
+  await expect(page.locator('#analysis-panel-neighbors')).toHaveCount(0);
+  await page.unroute(tools);
+  await Promise.all(held.splice(0).map(route => route.fallback()));
+  await expect(page.locator('#analysis-panel-neighbors')).toBeVisible();
   expect(errors).toEqual([]);
 });

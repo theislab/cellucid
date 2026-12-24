@@ -2,7 +2,7 @@
  * @fileoverview The agents' part of the page: the dock at the foot of the
  * plot with the agent presence (`presence/`: the questions an agent asks
  * first, which agent is acting) and the chat bar (`chat/`). Whether a shared
- * session carries the conversations is the Share dialog's choice
+ * session carries the conversations is the Save dialog's choice
  * (`ui/modules/state/share-dialog.js`).
  *
  * What agents may be sent of each dataset (`data-scope.js`: the switch
@@ -27,12 +27,14 @@ import { initAgentPresence } from './presence/index.js';
 import { initAgentChat } from './chat/index.js';
 import { createSelectionSource } from './chat/selection.js';
 import { agentDataStore, createShapeTracker, setShapeTracker } from './data-scope.js';
+import { setPositionsNow } from './unseen-steps.js';
+import { positionsOf } from '../dataset/positions-availability.js';
 import { afterWelcome } from '../../utils/startup-sequence.js';
 
 /**
  * @param {{
  *   dom: Record<string, HTMLElement>,
- *   viewer: {onPresentedLayoutChange: Function},
+ *   viewer: {onPresentedLayoutChange: Function, hasLayout: (viewId: string) => boolean},
  *   actions: object,
  *   state?: object|null,
  *   computed: {subscribe: (listener: () => void) => () => void, value: () => import('../compute/computed-value.js').ComputedValue},
@@ -50,6 +52,7 @@ export function initAgents({ dom, viewer, actions, state = null, computed, notif
   // the tool call's guard.
   const shapes = createShapeTracker({ actions, state, computed });
   setShapeTracker(shapes);
+  setPositionsNow(() => positionsOf({ cells: (state?.pointCount ?? 0) > 0, layout: viewer.hasLayout('live') }));
   const presence = initAgentPresence({
     root: dom.presence,
     dialog: { dialog: dom.permissionsDialog, body: dom.permissionsBody },
@@ -82,6 +85,7 @@ export function initAgents({ dom, viewer, actions, state = null, computed, notif
     openPermissions: opener => presence.openPermissions(opener),
     destroy() {
       setShapeTracker(null);
+      setPositionsNow(null);
       shapes.destroy();
       unbindConnectLine();
       chat?.destroy();

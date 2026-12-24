@@ -13,6 +13,7 @@
  */
 
 import { isObjectRecord, setOwnDataProperty } from '../../../utils/exact-record.js';
+import { ContractError } from '../../../utils/errors.js';
 
 // =============================================================================
 // TYPE DEFINITIONS (JSDoc for IDE support)
@@ -236,6 +237,11 @@ export function validatePluginContract(plugin, pluginType = 'plugin') {
   };
 }
 
+/** Whether a value is what a plot option of type `pairs` holds: a list of two names each, no pair of one with itself. */
+export const isListOfPairs = value => Array.isArray(value) && value.every(pair => (
+  Array.isArray(pair) && pair.length === 2 && pair.every(name => typeof name === 'string' && name !== '') && pair[0] !== pair[1]
+));
+
 /**
  * Validate an option schema
  * @param {OptionSchema} schema
@@ -243,7 +249,7 @@ export function validatePluginContract(plugin, pluginType = 'plugin') {
  */
 export function validateOptionSchema(schema) {
   const errors = [];
-  const validTypes = ['select', 'checkbox', 'number', 'range', 'text', 'color', 'multiselect'];
+  const validTypes = ['select', 'checkbox', 'number', 'range', 'text', 'limit', 'pairs', 'color', 'multiselect'];
 
   if (!isObjectRecord(schema)) {
     return ['Schema must be an object'];
@@ -489,6 +495,18 @@ export function validateOptionsAgainstSchema(options, schema, defaults = {}) {
         }
         break;
 
+      case 'limit':
+        if (value !== null && !Number.isFinite(value)) {
+          errors.push(`${label || key}: must be a number or nothing`);
+        }
+        break;
+
+      case 'pairs':
+        if (!isListOfPairs(value)) {
+          errors.push(`${label || key}: must be a list of pairs of names`);
+        }
+        break;
+
       case 'multiselect':
         if (!Array.isArray(value)) {
           errors.push(`${label || key}: must be an array`);
@@ -535,10 +553,10 @@ export function validateOptionsAgainstSchema(options, schema, defaults = {}) {
  */
 export function mergeOptions(defaults, overrides) {
   if (!isObjectRecord(defaults)) {
-    throw new TypeError('Defaults must be an object');
+    throw new ContractError('analysis-defaults', 'Defaults must be an object');
   }
   if (!isObjectRecord(overrides)) {
-    throw new TypeError('Overrides must be an object');
+    throw new ContractError('analysis-overrides', 'Overrides must be an object');
   }
   const result = { ...defaults };
 

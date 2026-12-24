@@ -12,7 +12,7 @@
  *   the recorded steps use that this catalog knows, sorted; `params` is the
  *   SHA-256 of that version's parameters shape (`actionParamsShape`) as
  *   canonical JSON (keys sorted, no white space) when this catalog is at
- *   that version, null for an earlier one. A step whose type and version are
+ *   that version, null for another one. A step whose type and version are
  *   not listed was recorded with another version.
  *
  * Pure; importable in Node.
@@ -111,7 +111,7 @@ function paramsDigest(definition) {
  * The `actions` stamp: one per action type and version the recorded steps
  * use (`kind: 'action'`), sorted by type then version, with the digest of
  * that version's parameters shape when this catalog is at that version,
- * null for an earlier one (its upgraders take it forward). A type this
+ * null for another one (a step kept from another Cellucid). A type this
  * catalog lacks is not stamped: a reader shows its steps as recorded with
  * another version.
  *
@@ -137,10 +137,9 @@ export async function actionStamps(steps, catalog) {
  * from what wrote it (`stamps`: a session file's `app` and `actions`; a saved
  * state of this browser names no action stamps), each with the sentence the
  * history says of it: a type this catalog lacks, or the file did not stamp
- * at the step's version; a version newer than this catalog's; the version
- * this catalog is at, with another parameters shape. An older version is
- * upgraded by a replay (`upgradeParams`). A squashed step and a change made
- * outside an action name no action and are never named.
+ * at the step's version; a version newer than this catalog's, or older; the
+ * version this catalog is at, with another parameters shape. A squashed step
+ * and a change made outside an action name no action and are never named.
  *
  * @param {{app: {version: string}, actions: Array<{type: string, version: number, params: string|null}>|null}} stamps
  * @param {{has: Function, get: Function}} catalog
@@ -159,10 +158,10 @@ export async function foreignActions(stamps, catalog) {
     if (type === null || type === OUTSIDE_CHANGE_TYPE || v === null) return null;
     const definition = catalog.has(type) ? catalog.get(type) : null;
     if (definition !== null && v > definition.version) return newer;
-    if (definition === null) return other;
+    if (definition === null || v !== definition.version) return other;
     if (stamped === null) return null;
     const key = `${type}\u0000${v}`;
     if (!stamped.has(key)) return other;
-    return v === definition.version && stamped.get(key) !== shapes.get(type) ? other : null;
+    return stamped.get(key) !== shapes.get(type) ? other : null;
   };
 }

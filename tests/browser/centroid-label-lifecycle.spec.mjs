@@ -46,10 +46,7 @@ test('centroid labels: aliasing refused and staging rolled back, a replacement c
           { el: oldElement, position: [1, 1, 1] },
         ], 'live');
       } catch (error) {
-        duplicateError = {
-          message: error.message,
-          name: error.name,
-        };
+        duplicateError = { code: error.code };
       }
 
       let crossViewError = null;
@@ -58,10 +55,7 @@ test('centroid labels: aliasing refused and staging rolled back, a replacement c
           { el: oldElement, position: [0, 0, 0] },
         ], snapshot.id);
       } catch (error) {
-        crossViewError = {
-          message: error.message,
-          name: error.name,
-        };
+        crossViewError = { code: error.code };
       }
 
       const externalParent = document.createElement('div');
@@ -123,6 +117,7 @@ test('centroid labels: aliasing refused and staging rolled back, a replacement c
         ], 'live');
       } catch (error) {
         incompleteRollbackError = {
+          code: error.code,
           errorCount: error instanceof AggregateError
             ? error.errors.length
             : 0,
@@ -166,12 +161,8 @@ test('centroid labels: aliasing refused and staging rolled back, a replacement c
       return result;
     });
 
-    expect(proof.duplicateError?.name).toBe('TypeError');
-    expect(proof.duplicateError?.message).toMatch(/aliases an element/);
-    expect(proof.crossViewError?.name).toBe('TypeError');
-    expect(proof.crossViewError?.message).toContain(
-      `already owned by view "live"`,
-    );
+    expect(proof.duplicateError?.code).toBe('centroid-label-twice');
+    expect(proof.crossViewError?.code).toBe('centroid-label-owned');
     expect(proof.appendAttempts).toBe(2);
     expect(proof.stagingError?.message).toBe(
       'synthetic centroid candidate append-after-mutation failure',
@@ -183,9 +174,7 @@ test('centroid labels: aliasing refused and staging rolled back, a replacement c
     expect(proof.candidateBParent).toBeNull();
     expect(proof.candidateBHasViewId).toBe(false);
     expect(proof.incompleteRollbackError?.name).toBe('AggregateError');
-    expect(proof.incompleteRollbackError?.message).toMatch(
-      /were not published and rollback was incomplete/,
-    );
+    expect(proof.incompleteRollbackError?.code).toBe('centroid-labels-rollback-failed');
     expect(proof.incompleteRollbackError?.errorCount).toBe(2);
     expect(proof.rollbackOrphanHidden).toBe(true);
     expect(proof.rollbackOrphanRetired).toBe(true);
@@ -240,6 +229,7 @@ test('centroid labels: aliasing refused and staging rolled back, a replacement c
         ], 'live');
       } catch (error) {
         committedRetirementError = {
+          code: error.code,
           errorCount: error instanceof AggregateError
             ? error.errors.length
             : 0,
@@ -313,9 +303,7 @@ test('centroid labels: aliasing refused and staging rolled back, a replacement c
 
     expect(proof.retirementAttempts).toBe(2);
     expect(proof.committedRetirementError?.name).toBe('AggregateError');
-    expect(proof.committedRetirementError?.message).toMatch(
-      /published, but prior-generation settlement was incomplete/,
-    );
+    expect(proof.committedRetirementError?.code).toBe('centroid-labels-retirement-pending');
     expect(proof.committedRetirementError?.errorCount).toBe(2);
     expect(proof.committedBeforeRetry).toBe(true);
     expect(proof.failedOldHidden).toBe(true);

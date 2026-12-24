@@ -14,6 +14,8 @@ import { CorrelationAnalysisUI } from '../assets/js/app/analysis/ui/analysis-typ
 import { DetailedAnalysisUI } from '../assets/js/app/analysis/ui/analysis-types/detailed-analysis-ui.js';
 import { GeneSignatureUI } from '../assets/js/app/analysis/ui/analysis-types/gene-signature-ui.js';
 import { QuickInsights } from '../assets/js/app/analysis/ui/analysis-types/quick-insights-ui.js';
+import { everyCellShown } from './helpers/every-cell-shown.mjs';
+import { runForm } from './helpers/run-form.mjs';
 
 function deferred() {
   let resolve;
@@ -94,6 +96,8 @@ test('the Detailed preview is busy while its run fetches and renders', async () 
   const preview = region();
   ui._previewContainer = preview;
   const run = deferred();
+  // Of every cell: which cells it takes is `cells-taken-contract.test.mjs`'s.
+  ui._takeCells = async () => ({ set: null });
   ui._runPreviewAnalysis = () => run.promise;
   const requestId = ui._startAnalysisRequest();
   const running = ui._runAnalysis(requestId);
@@ -109,16 +113,16 @@ for (const [label, UIClass] of [
   ['Gene Signature', GeneSignatureUI],
 ]) {
   test(`${label} runs are busy until their result settles`, async () => {
-    const ui = new UIClass({ comparisonModule: {}, dataLayer: {} });
+    const ui = new UIClass({ comparisonModule: {}, dataLayer: { state: everyCellShown(), getPageInfo: () => ({ name: 'Page 1' }), getCellIndicesForPage: () => Uint32Array.of(0) } });
     const container = region();
     ui._container = container;
-    ui._selectedPages = ['page-1'];
+    ui._chosenPages = [];
     ui._options = {};
     ui._getRunBlocker = () => null;
     ui._startAnalysisJob = () => ({ cancel() {}, succeed() {}, step() {}, subscribe: () => () => {}, running: true });
     const computation = deferred();
     ui._runAnalysisImpl = () => computation.promise;
-    const running = ui._runForm();
+    const running = runForm(ui);
     await nextTurn();
     assert.equal(container.busy, 'true');
     computation.resolve(null);

@@ -23,7 +23,7 @@ import { LINK_AT_REST, holdMachineAtRest } from './helpers/machine-at-rest.mjs';
 import { until } from './helpers/until.mjs';
 
 import { annData, array, categorical, dataFrame, dense, mapping, sparse, strings, zarrEntries } from './helpers/anndata-store.mjs';
-import { priorityPositions } from '../assets/js/data/anndata/priority-layout.js';
+import { prefixLevels, priorityPositions } from '../assets/js/data/anndata/priority-layout.js';
 import { cellsToOpen, createAnnDataReaderHandler } from '../assets/js/data/anndata-reader-worker.js';
 import { createMulberry32 } from '../assets/js/app/utils/random-utils.js';
 
@@ -32,13 +32,16 @@ holdMachineAtRest({ link: LINK_AT_REST });
 const CELLS = 1200;
 const PRIORITY_SEED = 11;
 const scalar = value => array([BigInt(value)], { dtype: '<i8', shape: [], chunks: [], attrs: { 'encoding-type': 'numeric-scalar', 'encoding-version': '0.2.0' } });
+const text = value => array([value], { dtype: '|O', shape: [], chunks: [], attrs: { 'encoding-type': 'string', 'encoding-version': '0.2.0' } });
 const GENES = 60;
 const BASE = 'https://host.example/store.zarr/';
 
 /**
  * The store; `priority`: in a priority order (`prepare()`'s: its cells
  * ordered by a seed, `uns['cellucid']['priority']`), so each step of a
- * growth reads the next rows of its columns.
+ * growth reads the next rows of its columns, and with each gene's counts in
+ * the first cells of each prefix level (`varm['cellucid_prefix_counts']`,
+ * a chunk a level), of which each step reads its own level's.
  */
 function storeFiles({ priority = false } = {}) {
   const random = createMulberry32(11);
@@ -55,6 +58,13 @@ function storeFiles({ priority = false } = {}) {
     indptr.push(data.length);
   }
   const X = sparse({ format: 'csr', data: Float32Array.from(data), indices: Int32Array.from(indices), indptr: Int32Array.from(indptr), shape: [CELLS, GENES] });
+  const levels = prefixLevels(CELLS);
+  const counts = new Uint32Array(GENES * levels.length);
+  for (let cell = 0; cell < CELLS; cell++) {
+    for (let entry = indptr[cell]; entry < indptr[cell + 1]; entry++) {
+      for (let level = 0; level < levels.length; level++) if (cell < levels[level]) counts[indices[entry] * levels.length + level]++;
+    }
+  }
   X.children.data.chunks = [512];
   X.children.indices.chunks = [512];
   X.children.indptr.chunks = [128];
@@ -64,9 +74,23 @@ function storeFiles({ priority = false } = {}) {
       cluster: categorical(Int8Array.from({ length: CELLS }, (_, i) => i % 3), ['a', 'b', 'c']),
       ...(priority ? { cellucid_original_position: array(priorityPositions(PRIORITY_SEED, CELLS), { dtype: '<u4', chunks: [64] }) } : {}),
     }),
-    ...(priority ? { uns: mapping({ cellucid: mapping({ priority: mapping({ seed: scalar(PRIORITY_SEED), specVersion: scalar(1), nObs: scalar(CELLS) }) }) }) } : {}),
+    // What the file says about itself: scalars of the store, and stored
+    // outlier quantiles, one value per cell (a subsample's view gathers them).
+    uns: mapping({
+      cellucid: mapping({
+        name: text('store'),
+        schema: scalar(1),
+        outlierQuantiles: mapping({
+          latentKey: text('X_umap'),
+          minPoints: scalar(10),
+          fields: mapping({ cluster: array(Float32Array.from({ length: CELLS }, (_, i) => i / CELLS), { chunks: [200] }) }),
+        }),
+        ...(priority ? { priority: mapping({ seed: scalar(PRIORITY_SEED), specVersion: scalar(1), nObs: scalar(CELLS), levels: array(BigInt64Array.from(levels, BigInt), { dtype: '<i8' }) }) } : {}),
+      }),
+    }),
     var: dataFrame({ _index: strings(Array.from({ length: GENES }, (_, g) => `g${g}`)) }),
     obsm: mapping({ X_umap: dense(Float32Array.from({ length: CELLS * 2 }, () => random()), [CELLS, 2], { chunks: [200, 2] }) }),
+    ...(priority ? { varm: mapping({ cellucid_prefix_counts: dense(counts, [GENES, levels.length], { dtype: '<u4', chunks: [GENES, 1] }) }) } : {}),
     X,
   }));
   // Consolidated, as a store on a web host must be.
@@ -152,6 +176,14 @@ for (const [label, validatorOf] of [
     const asked = requests.slice(before).filter(item => item.key === '.zmetadata');
     assert.deepEqual(asked.map(item => item.method), ['HEAD'], 'the store is taken over');
     assert.equal(raised.nObs, 900);
+    // Nor what the store says about itself: its values are the first
+    // opening's, and only its stored quantiles, the open cells', are
+    // described again. (Each growth step of Suo on a web host fetched its 22
+    // scalars again, in four round trips.)
+    assert.deepEqual(requests.slice(before).filter(item => item.key.startsWith('uns/')).map(item => item.key), [], 'no scalar of uns read again');
+    const { cellucid } = await call('getDatasetMetadata');
+    assert.equal(cellucid.name, 'store');
+    assert.deepEqual(cellucid.outlierQuantiles.fields.cluster, { shape: [900], dtype: 'float32' }, 'the stored quantiles of the cells open now');
     const plan = await call('geneReadPlan', 'X');
     assert.equal(plan.progressive?.done, 300, 'the index of the first 300 cells is taken over');
     // Deployed again with the same bytes: its validators moved, what was read decides.

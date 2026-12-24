@@ -8,18 +8,21 @@
  *
  * Opening a dataset of the list runs inside the person's click:
  *
- * - a sample, a link or a server opens through its connection
+ * - a link or a server opens through its connection
  *   (`openDatasetSource`), a file or folder of this computer through its
  *   kept handle (`reopenLocalFile`: the browser asks for leave to read it
  *   then, unless given); either with the cells it was last open with when
  *   they were chosen (`reopenRequestOf`, the next opening's request,
  *   withdrawn when the opening ends without taking it);
  * - a file or folder this browser keeps no handle of is chosen again: the
- *   click opens Open… › File… (or Folder…), and says which to choose;
- * - Continue opens the dataset (a file through its handle, in the click),
- *   then its latest saved state (`openSavedState`, which opens a dataset
- *   first when another is shown), so the history is put back at once,
- *   never offered.
+ *   click opens the browser's dialog for it (`pickLocal`);
+ * - a dataset chosen from the menu, or from the start's list
+ *   (`ui/onboarding/start-window.js`), goes on with the work on it
+ *   (`goOnWith`: `history/dataset-history.js`);
+ * - in All…, Open offers that work, and Continue opens the dataset (a file
+ *   through its handle, in the click), then its latest saved state
+ *   (`openSavedState`, which opens a dataset first when another is shown),
+ *   so the history is put back at once, never offered.
  *
  * All… also writes and reads library files (`app/library/library-file.js`):
  * Export downloads a `.cellucid-library` of the datasets and saved states
@@ -36,10 +39,11 @@
  */
 
 import {
-  forgetMyDatasets, listMyDatasets, myDatasets, onMyDatasetsChange, reopenRequestOf,
+  forgetMyDatasets, listMyDatasets, myDatasets, onMyDatasetsChange, readMyDatasets, reopenRequestOf,
 } from '../../../library/my-datasets.js';
 import { listLocalFiles, localHandlesAvailable, onLocalFilesChange } from '../../../library/local-file-handles.js';
-import { listSavedStates, onSavedStatesChange } from '../../../history/autosave.js';
+import { rememberTabDataset } from '../../../library/last-dataset.js';
+import { markInFile, onSavedStatesChange, readSavedStates } from '../../../history/autosave.js';
 import { LIBRARY_FILE_EXTENSION, exportLibrary, importLibrary } from '../../../library/library-file.js';
 import { downloadBlob, fileTimestamp } from '../../../utils/download.js';
 import { getSavedHistories, subscribeCurrentHistory } from '../../../history/current.js';
@@ -47,10 +51,13 @@ import { keptStoragePlace, listKeptStores } from '../../../../data/anndata/trans
 import { onKeptChange } from '../../../../data/kept/catalog.js';
 import { setNextCellSubsetRequest, withdrawNextCellSubsetRequest } from '../../../../data/cell-subset-policy.js';
 import { notices } from '../../../../utils/notices.js';
+import { askDatabase, askStorage, readParts } from '../../../../utils/storage-wait.js';
 import { initMyDatasetsMenu } from './menu.js';
 import { createMyDatasetsDialog } from './dialog.js';
 import { datasetKind, reopenWay } from './model.js';
+import { NO_ANSWER } from '../kept-stores-reading.js';
 import { PLACES } from '../../../../words/place-names.js';
+import { createListenerSet } from '../../../../utils/listener-set.js';
 import { resolveMyDataset } from '../../../actions/targets/datasets.js';
 
 /**
@@ -103,32 +110,38 @@ const KEPT_UNTIL_WINDOW_CLOSES = 'Kept only until this window closes.';
  * @param {{
  *   menu: {root: HTMLElement, button: HTMLButtonElement, menu: HTMLElement, status: HTMLElement},
  *   dialog: {dialog: HTMLDialogElement, filter: HTMLInputElement, status: HTMLElement, list: HTMLElement, empty: HTMLElement},
- *   fileItem: HTMLButtonElement, folderItem: HTMLButtonElement,
- * }} dom - `fileItem`/`folderItem`: Open…'s File… and Folder…, which choose a file again
+ * }} dom
  * @param {{
  *   currentId: () => string|null,
  *   onDatasetChange: (listener: () => void) => (() => void),
- *   openDatasetSource: (record: Object) => Promise<boolean>,
+ *   openDatasetSource: (record: Object, options?: {name?: string|null}) => Promise<boolean>,
  *   reopenLocalFile: (datasetId: string) => Promise<boolean>,
+ *   pickLocal: (kind: 'file'|'folder') => Promise<import('../local-picks.js').LocalPick|null>,
+ *   openLocalPick: (pick: import('../local-picks.js').LocalPick) => Promise<boolean>,
  *   openSavedState: (id: string) => Promise<{opened: boolean, problem: string|null, code: string|null}>,
+ *   goOnWith?: (id: string, opened: Promise<unknown>) => void,
  *   library?: ReturnType<typeof myDatasets>,
  *   view?: Window,
  *   now?: () => number,
  * }} options - `currentId`: the identity of the dataset shown; `onDatasetChange`: be told when
  *   another is shown; the openers are the dataset controls' and the session controls'
- * @returns {{openAll: (opener?: HTMLElement|null) => void, refresh: () => Promise<void>, destroy: () => void}}
+ * @returns {{openAll: (opener?: HTMLElement|null) => void, refresh: () => Promise<void>, destroy: () => void,
+ *   open: (entry: Object, options?: {goesOn?: boolean, chosen?: () => void}) => Promise<boolean>,
+ *   follow: (listener: (view: Object) => void) => (() => void)}} `open`: a dataset of the list, inside the person's
+ *   click; `goesOn`: with the work on it; `chosen`: told once nothing more is asked before it opens (a file chosen
+ *   again was chosen); it resolves whether it is shown. `follow`: hear the list at each change of it, as the menu
+ *   draws it (`menu.js` `render`)
  */
 export function initMyDatasets(dom, {
-  currentId, onDatasetChange, openDatasetSource, reopenLocalFile, openSavedState,
+  currentId, onDatasetChange, openDatasetSource, reopenLocalFile, pickLocal, openLocalPick, openSavedState, goOnWith = () => {},
   library = myDatasets(), view = globalThis, now = Date.now, actions = null,
 }) {
-  for (const [name, value] of Object.entries({ currentId, onDatasetChange, openDatasetSource, reopenLocalFile, openSavedState })) {
+  for (const [name, value] of Object.entries({ currentId, onDatasetChange, openDatasetSource, reopenLocalFile, pickLocal, openLocalPick, openSavedState })) {
     if (typeof value !== 'function') throw new TypeError(`My datasets needs ${name}().`);
   }
-  if (!dom?.fileItem || !dom?.folderItem) throw new TypeError('My datasets needs Open…\'s File… and Folder….');
   const handlesAvailable = localHandlesAvailable(view);
-  /** The datasets whose file's handle is kept, as last read. */
-  let handles = new Set();
+  /** The datasets whose file's handle is kept, as last read; null while the storage has not said. @type {Set<string>|null} */
+  let handles = null;
   let destroyed = false;
   let generation = 0;
   /** Whether this window keeps what the site stores beyond it (asked once: a private window does not). */
@@ -143,72 +156,82 @@ export function initMyDatasets(dom, {
     });
   }
 
-  /** Choose a file or folder again with Open…'s own pickers, inside the click, saying which. */
-  function chooseAgain(entry) {
-    (datasetKind(entry) === 'folder' ? dom.folderItem : dom.fileItem).click();
-    notices.info(
-      `Choose "${entry.source.name}" to open it again: this browser does not let a page reopen a file by itself.`,
-      { category: 'data' }
-    );
+  /** Choose a file or folder again, inside the click, and open what was chosen. */
+  async function chooseAgain(entry, chosen) {
+    const pick = await pickLocal(datasetKind(entry) === 'folder' ? 'folder' : 'file');
+    if (pick === null || destroyed) return false;
+    chosen();
+    return openLocalPick(pick);
   }
 
   /**
-   * Open `entry` again (with `state`: then its saved state). Runs inside the
-   * person's click: a file's leave to read it is asked in it.
+   * Open `entry` again (with `state`: then its saved state; `goesOn`: with
+   * the work on it). Runs inside the person's click: a file's leave to read
+   * it is asked in it.
+   *
+   * @returns {Promise<boolean>} Whether it is shown; a failure is said
    */
-  function reopen(entry, state = null) {
-    if (destroyed) return;
-    if (way(entry) === 'choose') {
-      chooseAgain(entry);
-      return;
-    }
+  function open(entry, { state = null, goesOn = false, chosen = () => {} } = {}) {
+    if (destroyed) return Promise.resolve(false);
+    // One of its places chosen (All…'s other places) opens from there, whichever it is open from.
     const opensAnother = currentId() !== entry.id;
-    void openWithLastCells(entry, opensAnother, async () => {
+    const opening = way(entry) === 'choose' ? chooseAgain(entry, chosen) : openWithLastCells(entry, opensAnother, async () => {
       if (entry.source.kind === 'file' && opensAnother) {
         // In the click: the browser asks for leave to read it now, not after a later await.
         const opened = await reopenLocalFile(entry.source.dataset);
-        if (!opened || state === null) return;
+        if (!opened || state === null) return opened;
       } else if (state === null) {
-        await openDatasetSource(entry.source);
-        return;
+        return openDatasetSource(entry.source, { name: entry.name });
+      } else if (opensAnother && state.dataset.id !== entry.id) {
+        // A state kept while the same data were open from elsewhere continues on this entry, not there.
+        if (!await openDatasetSource(entry.source, { name: entry.name })) return false;
       }
       // Its history at once: the saved state opens its dataset first when another is shown.
-      await openSavedState(state.id);
-    }).catch(error => failed(entry, error));
+      return (await openSavedState(state.id)).opened;
+    });
+    if (way(entry) !== 'choose') chosen();
+    if (goesOn) goOnWith(entry.id, opening);
+    return opening.catch(error => {
+      failed(entry, error);
+      return false;
+    });
   }
 
-  /** Forget, as the row's Forget does: the entry, its file's handle, its saved states only when asked. */
+  /** Forget, as the row's Forget does: the dataset with every place it opens from, its files' handles, its saved states only when asked. */
   async function forget(entry, { savedStates }) {
-    return forgetMyDatasets([entry.id], { savedStates, library });
+    return forgetMyDatasets(entry.ways.map(way => way.id), { savedStates, library });
   }
 
   // An agent's, a notebook's or a replay's Forget (`my-datasets.forget`), by the name the list shows.
   const unprovide = actions === null ? () => {} : actions.provide('my-datasets.forget', async ({ name, saved_states: savedStates }) => {
-    const entry = resolveMyDataset(name, await listMyDatasets(library), 'my-datasets.forget');
+    const entry = resolveMyDataset(name, await readMyDatasets(library), 'my-datasets.forget');
     const forgotten = await forget(entry, { savedStates });
-    return { name: entry.name, handles: forgotten.handles, saved_states: forgotten.savedStates };
+    return { name: entry.name, handles: forgotten.handles, saved_states: forgotten.savedStates, held: forgotten.savedStatesHeld };
   });
 
   const menu = initMyDatasetsMenu(dom.menu, {
-    onChoose: entry => reopen(entry),
+    onChoose: entry => void open(entry, { goesOn: true }),
     onAll: opener => openAll(opener),
   });
   const dialog = createMyDatasetsDialog(dom.dialog, {
-    onOpen: (entry, state) => reopen(entry, state),
+    onOpen: (entry, state) => void open(entry, { state }),
     onForget: (entry, options) => forget(entry, options),
     onExport: async ({ datasets, savedStates }) => {
-      const written = await exportLibrary({ datasets, savedStates, library });
+      const chosen = new Set(datasets);
+      const ways = (await readMyDatasets(library)).filter(entry => chosen.has(entry.id)).flatMap(entry => entry.ways.map(way => way.id));
+      const written = await exportLibrary({ datasets: ways, savedStates, library });
       downloadBlob(written.blob, `cellucid-library-${fileTimestamp()}${LIBRARY_FILE_EXTENSION}`);
+      await markInFile(written.whole);
       return written;
     },
     onImport: file => importLibrary(file, { library }),
   });
 
   /** The saved states, the history shown marked (`current`). */
-  async function savedStates() {
+  async function savedStates(late) {
     const published = getSavedHistories();
     try {
-      return published === null ? await listSavedStates() : await published.list();
+      return await (published === null ? readSavedStates(undefined, { late }) : published.list({ late }));
     } catch {
       return [];
     }
@@ -222,25 +245,40 @@ export function initMyDatasets(dom, {
    * it replaced refused, while the read goes on.
    */
   let drawn = null;
+  const followers = createListenerSet('the list of datasets');
+  /** The list as last drawn: in the menu, and by whoever else shows it (`follow`). */
+  function drawList() {
+    menu.render(drawn.menu);
+    followers.notify(drawn.menu);
+  }
 
   async function refresh() {
     if (destroyed) return;
     const mine = ++generation;
     const all = dialog.isOpen;
-    const [entries, saved, local, kept, lastingHere] = await Promise.all([
-      listMyDatasets(library),
-      all ? savedStates() : Promise.resolve([]),
-      handlesAvailable ? listLocalFiles() : Promise.resolve([]),
-      all ? listKeptStores().catch(() => []) : Promise.resolve([]),
-      lastingWindow,
-    ]);
-    if (destroyed || mine !== generation) return;
-    handles = new Set(local.map(file => file.key));
-    const note = !library.lasting ? KEPT_FOR_THIS_PAGE : lastingHere ? '' : KEPT_UNTIL_WINDOW_CLOSES;
+    const show = parts => { if (!destroyed && mine === generation) draw(parts); };
+    // A part with no answer yet stands as if nothing were there; the list itself and the files kept as null.
+    show(await readParts({
+      listed: late => askDatabase(globalThis, () => listMyDatasets(library), null, late),
+      saved: late => (all ? savedStates(late) : []),
+      local: late => (handlesAvailable ? askDatabase(globalThis, () => listLocalFiles(), null, late) : []),
+      kept: late => (all ? askStorage(globalThis, () => listKeptStores(), [], late).catch(() => []) : []),
+      lastingHere: late => askStorage(globalThis, () => lastingWindow, true, late),
+    }, show));
+  }
+
+  /** Draw what a refresh read, in the list and, while it is open, All…. */
+  function draw({ listed, saved, local, kept, lastingHere }) {
+    const all = dialog.isOpen;
+    const entries = listed ?? [];
+    // The browser's storage gives no answer about the list (`utils/storage-wait.js`): shown once it does.
+    const unread = listed === null;
+    handles = local === null ? null : new Set(local.map(file => file.key));
+    const note = unread ? NO_ANSWER : !library.lasting ? KEPT_FOR_THIS_PAGE : lastingHere ? '' : KEPT_UNTIL_WINDOW_CLOSES;
     const at = now();
     const id = currentId();
-    drawn = { menu: { entries, currentId: id, now: at, way, note }, dialog: all ? { entries, saved, kept, currentId: id, way, now: at } : null };
-    menu.render(drawn.menu);
+    drawn = { menu: { entries, unread, currentId: id, now: at, way, note }, dialog: all ? { entries, unread, saved, kept, currentId: id, way, now: at } : null };
+    drawList();
     if (drawn.dialog !== null && dialog.isOpen) dialog.render(drawn.dialog);
   }
 
@@ -249,7 +287,7 @@ export function initMyDatasets(dom, {
     const id = currentId();
     if (destroyed || drawn === null || drawn.menu.currentId === id) return;
     drawn = { menu: { ...drawn.menu, currentId: id }, dialog: drawn.dialog === null ? null : { ...drawn.dialog, currentId: id } };
-    menu.render(drawn.menu);
+    drawList();
     if (drawn.dialog !== null && dialog.isOpen) dialog.render(drawn.dialog, { read: false });
   }
 
@@ -269,6 +307,7 @@ export function initMyDatasets(dom, {
     onMyDatasetsChange(() => void refresh(), library),
     onLocalFilesChange(() => void refresh()),
     onDatasetChange(() => {
+      rememberTabDataset(currentId());
       markCurrent();
       void refresh();
     }),
@@ -286,8 +325,13 @@ export function initMyDatasets(dom, {
   pageImport = importHere;
 
   return {
+    open: (entry, options) => open(entry, options),
     openAll,
     refresh,
+    follow(listener) {
+      if (drawn !== null) listener(drawn.menu);
+      return followers.add(listener);
+    },
     destroy() {
       destroyed = true;
       unprovide();

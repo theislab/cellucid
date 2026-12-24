@@ -29,12 +29,20 @@ export function captureViewActiveField(owner) {
   return fieldRef(field, source);
 }
 
-async function restoreFocusedActiveField(state, ref, signal) {
+/**
+ * Color the view in focus by the field `ref` names, read first when needed;
+ * null clears its coloring.
+ *
+ * @param {object} state
+ * @param {object|null} ref - A field reference (`fieldRef`)
+ * @param {AbortSignal|null} signal
+ */
+export async function colorFocusedView(state, ref, signal) {
   if (ref === null) {
     if (state.activeFieldSource !== null) state.clearActiveField();
     return;
   }
-  if (ref.source === 'var') await whenGenesListed(state, signal);
+  if (ref.source === 'var') await whenGenesListed(state, [ref], signal);
   const found = requireField(state, ref, {}, 'the field a view is colored by');
   await loadField(state, ref, found, signal);
   // Read again: loading may have published another gene list.
@@ -61,7 +69,7 @@ export function createActiveFieldDomain({ state, viewer, refreshUi }) {
       requireViewsFit(value, ids, 'fields the views are colored by');
       const current = ids.map(id => captureViewActiveField(viewOwner(state, id)));
       const indices = differingViews(current, value.views);
-      await inEachView(state, ids, indices, (_viewId, index) => restoreFocusedActiveField(state, value.views[index], signal));
+      await inEachView(state, ids, indices, (_viewId, index) => colorFocusedView(state, value.views[index], signal));
       if (indices.length > 0) refreshUi();
     },
     /** `context.liveHidden`: the live view is hidden at the later value (`views` domain), so the list numbers the kept views from 1; `context.viewLabels`: the views' names there (`viewLabelsInValue`). */

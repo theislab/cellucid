@@ -13,6 +13,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  browserGl,
   browserLaunchOptions,
   requireHardwareRenderer,
   softwareGlRequested,
@@ -26,9 +27,16 @@ function pageReporting(identity) {
 }
 
 test('Chromium starts on the GPU, and on SwiftShader only when asked', () => {
-  const gpu = browserLaunchOptions('chromium', { args: ['--remote-debugging-port=1'], softwareGl: false });
+  const gpu = browserLaunchOptions('chromium', { args: ['--remote-debugging-port=1'], softwareGl: false, hardwareGl: false });
   assert.ok(gpu.args.includes('--enable-gpu') && gpu.args.includes('--ignore-gpu-blocklist'));
   assert.equal(gpu.args.includes('--use-angle=metal'), process.platform === 'darwin');
+  // On Linux the GPU's switches come only when the run says the machine has one.
+  const onEgl = options => ['--use-gl=angle', '--use-angle=gl-egl'].every(arg => options.args.includes(arg));
+  assert.equal(onEgl(browserLaunchOptions('chromium', { softwareGl: false, hardwareGl: true })), process.platform === 'linux');
+  assert.equal(onEgl(browserLaunchOptions('chromium', { softwareGl: false, hardwareGl: false })), false);
+  assert.equal(browserGl({}), '');
+  assert.equal(browserGl({ CELLUCID_BROWSER_GL: 'hardware' }), 'hardware');
+  assert.throws(() => browserGl({ CELLUCID_BROWSER_GL: 'gpu' }), { code: 'browser-gl-setting' });
   assert.ok(!gpu.args.includes('--enable-unsafe-swiftshader'));
   assert.ok(gpu.args.includes('--remote-debugging-port=1'), 'extra switches kept');
   const software = browserLaunchOptions('chromium', { softwareGl: true });
@@ -36,7 +44,7 @@ test('Chromium starts on the GPU, and on SwiftShader only when asked', () => {
   assert.ok(!software.args.includes('--enable-gpu'));
   assert.equal(browserLaunchOptions('firefox', { softwareGl: false }).firefoxUserPrefs['webgl.force-enabled'], true);
   assert.deepEqual(browserLaunchOptions('webkit', { headless: false }), { headless: false });
-  assert.throws(() => browserLaunchOptions('netscape'), /Unknown browser engine/);
+  assert.throws(() => browserLaunchOptions('netscape'), { code: 'browser-engine-unknown' });
   assert.equal(softwareGlRequested(['node', 'x.mjs', '--software-gl']), true);
   assert.equal(softwareGlRequested(['node', 'x.mjs']), false);
 });
@@ -45,11 +53,15 @@ test('a run on a software or unidentified rasteriser is refused, and a hardware 
   const metal = { unmaskedRenderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Pro, Unspecified Version)', unmaskedVendor: 'Google Inc. (Apple)', maskedRenderer: 'WebKit WebGL' };
   assert.equal(await requireHardwareRenderer(pageReporting(metal), { softwareGl: false }), metal.unmaskedRenderer);
   const swiftShader = { unmaskedRenderer: 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)', unmaskedVendor: 'Google Inc. (Google)', maskedRenderer: 'WebKit WebGL' };
-  await assert.rejects(requireHardwareRenderer(pageReporting(swiftShader), { softwareGl: false }), /swiftshader/i);
+  await assert.rejects(requireHardwareRenderer(pageReporting(swiftShader), { softwareGl: false }), { code: 'browser-software-rasterizer' });
   assert.equal(await requireHardwareRenderer(pageReporting(swiftShader), { softwareGl: true }), swiftShader.unmaskedRenderer);
   const masked = { unmaskedRenderer: null, unmaskedVendor: null, maskedRenderer: 'WebKit WebGL' };
-  await assert.rejects(requireHardwareRenderer(pageReporting(masked), { softwareGl: false }), /cannot be identified/);
-  await assert.rejects(requireHardwareRenderer(pageReporting(null), { softwareGl: false }), /no WebGL 2/);
+  await assert.rejects(requireHardwareRenderer(pageReporting(masked), { softwareGl: false }), { code: 'browser-software-rasterizer' });
+  // WebKit's one string for every renderer is refused where it may be the CPU's.
+  const webkit = platform => ({ unmaskedRenderer: 'Apple GPU', unmaskedVendor: 'Apple Inc.', maskedRenderer: 'WebKit WebGL', platform });
+  await assert.rejects(requireHardwareRenderer(pageReporting(webkit('Linux x86_64')), { softwareGl: false }), { code: 'browser-software-rasterizer' });
+  assert.equal(await requireHardwareRenderer(pageReporting(webkit('MacIntel')), { softwareGl: false }), 'Apple GPU');
+  await assert.rejects(requireHardwareRenderer(pageReporting(null), { softwareGl: false }), { code: 'browser-no-webgl2' });
 });
 
 test('every script that launches a browser launches it through browser-launch.mjs', () => {

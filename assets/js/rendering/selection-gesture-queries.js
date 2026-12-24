@@ -18,6 +18,10 @@
  *   of the tiles that triangle covers, with the very crossing expression the
  *   full even-odd test evaluates, so the result is the full test's result
  *   bit for bit, at any number of vertices.
+ * - Box: one corner is fixed for the gesture and the other follows the
+ *   pointer; a cell changes sides only in the strips between the old box and
+ *   the new one, so each move tests the cells of those strips' tiles. A box
+ *   encloses exactly the cells a lasso drawn along its sides does.
  * - Proximity: the center is fixed for the gesture, so every cell's squared
  *   distance is bucketed once by a monotone function of it; a radius change
  *   re-tests only the buckets between the old and the new radius.
@@ -45,6 +49,7 @@ import { CellSet } from '../data/cell-set.js';
 import { POINT_VISIBILITY_THRESHOLD } from './alpha-visibility.js';
 import { cancel, throwIfAborted } from '../utils/abort.js';
 import { yieldToMacrotask } from '../utils/yield-macrotask.js';
+import { ContractError } from '../utils/errors.js';
 
 /**
  * The longest stretch, in milliseconds, one slice of a selection pass keeps
@@ -86,7 +91,7 @@ function requirePositions(positions, dimensionLevel, label) {
     dimensionLevel > 3 ||
     positions.length % dimensionLevel !== 0
   ) {
-    throw new TypeError(
+    throw new ContractError('gesture-positions',
       `${label} needs Float32Array positions of 1, 2 or 3 components a cell.`
     );
   }
@@ -95,14 +100,14 @@ function requirePositions(positions, dimensionLevel, label) {
 
 function requireTransparency(transparency, pointCount, label) {
   if (!(transparency instanceof Uint8Array) || transparency.length !== pointCount) {
-    throw new TypeError(`${label} needs one Uint8Array transparency byte a cell.`);
+    throw new ContractError('gesture-transparency', `${label} needs one Uint8Array transparency byte a cell.`);
   }
   return transparency;
 }
 
 function requireDeadline(deadline) {
   if (typeof deadline !== 'number' || Number.isNaN(deadline)) {
-    throw new TypeError('A selection pass deadline must be a number (Infinity to finish).');
+    throw new ContractError('gesture-deadline', 'A selection pass deadline must be a number (Infinity to finish).');
   }
   return deadline;
 }
@@ -195,7 +200,7 @@ export class ProjectedCells {
     const pointCount = requirePositions(positions, dimensionLevel, 'Projected cells');
     requireTransparency(transparency, pointCount, 'Projected cells');
     if (!(mvpMatrix instanceof Float32Array) || mvpMatrix.length !== 16) {
-      throw new TypeError('Projected cells need a 16-entry Float32Array MVP matrix.');
+      throw new ContractError('gesture-matrix', 'Projected cells need a 16-entry Float32Array MVP matrix.');
     }
     const numbers = [
       'vpOffsetX', 'vpOffsetY', 'vpWidth', 'vpHeight',
@@ -203,7 +208,7 @@ export class ProjectedCells {
     ];
     for (const key of numbers) {
       if (!Number.isFinite(viewport?.[key])) {
-        throw new TypeError(`Projected cells' viewport ${key} must be finite.`);
+        throw new ContractError('gesture-viewport', `Projected cells' viewport ${key} must be finite.`);
       }
     }
     this.positions = positions;
@@ -412,14 +417,14 @@ export function paneCaptureCells(capture) {
 
 function requireProjected(projected, label) {
   if (!(projected instanceof ProjectedCells)) {
-    throw new TypeError(`${label} reads a pane's ProjectedCells.`);
+    throw new ContractError('gesture-projected-cells', `${label} reads a pane's ProjectedCells.`);
   }
   return projected;
 }
 
 function requireReady(projected, label) {
   if (!projected.ready) {
-    throw new Error(`${label} needs the pane's cells projected; call prepare() first.`);
+    throw Object.assign(new Error(`${label} needs the pane's cells projected; call prepare() first.`), { code: 'gesture-not-prepared' });
   }
 }
 
@@ -485,7 +490,7 @@ export class LassoHitTest {
    */
   appendVertex(canvasX, canvasY) {
     if (!Number.isFinite(canvasX) || !Number.isFinite(canvasY)) {
-      throw new TypeError('Lasso vertices must be finite.');
+      throw new ContractError('lasso-vertices', 'Lasso vertices must be finite.');
     }
     this._xs.push(this.projected.toPaneX(canvasX));
     this._ys.push(this.projected.toPaneY(canvasY));
@@ -592,10 +597,167 @@ export class LassoHitTest {
    */
   hits() {
     if (!this.ready) {
-      throw new Error('Lasso hit test is still projecting; call prepare() first.');
+      throw Object.assign(new Error('Lasso hit test is still projecting; call prepare() first.'), { code: 'gesture-not-prepared' });
     }
     if (this._xs.length < 3) return new CellSet(this.pointCount);
     return this._parity;
+  }
+}
+
+/**
+ * The smallest interval holding the symmetric difference of the half-open
+ * intervals [a1, b1) and [a2, b2); empty (low >= high) when they are equal.
+ */
+function differenceHull(a1, b1, a2, b2) {
+  return [
+    a1 === a2 ? Math.min(b1, b2) : Math.min(a1, a2),
+    b1 === b2 ? Math.max(a1, a2) : Math.max(b1, b2),
+  ];
+}
+
+/**
+ * The cells a box encloses on one pane, under the camera captured when the
+ * gesture started: a cell drawn at (x, y) is in the box with corners
+ * (x0, y0) and (x1, y1) when min(x0, x1) <= x < max(x0, x1) and
+ * min(y0, y1) <= y < max(y0, y1). That is the even-odd rule over the box's
+ * four sides, so a box encloses exactly the cells a lasso drawn along them
+ * does, bit for bit.
+ *
+ * The box is set again on every move (`setCorners`), and a cell changes
+ * sides only between the old box and the new one: each move tests the cells
+ * of the tiles in the strips between them, so a move costs the cells near
+ * the change, not the box's.
+ */
+export class BoxHitTest {
+  /**
+   * Built over a projection already made for the gesture (`projected`), or
+   * over the pane's cells and captured camera, as `ProjectedCells` takes
+   * them.
+   *
+   * @param {{projected: ProjectedCells} | ConstructorParameters<typeof ProjectedCells>[0]} options
+   */
+  constructor(options) {
+    this.projected = 'projected' in options
+      ? requireProjected(options.projected, 'Box hit test')
+      : new ProjectedCells(options);
+    this.pointCount = this.projected.pointCount;
+    // Pane-local [minX, maxX) × [minY, maxY): asked for, and applied to `_inside`.
+    this._target = null;
+    this._applied = null;
+    this._inside = new CellSet(this.pointCount);
+  }
+
+  /** True once the projection pass is complete. */
+  get ready() {
+    return this.projected.ready;
+  }
+
+  /**
+   * Advance the projection pass until `deadline` (a `performance.now()`
+   * time; Infinity finishes it). A box set meanwhile is applied as soon as
+   * it completes.
+   *
+   * @param {number} deadline
+   * @returns {boolean} true when the hit test is ready
+   */
+  prepare(deadline) {
+    if (!this.projected.prepare(deadline)) return false;
+    this._applyPending();
+    return true;
+  }
+
+  /**
+   * Set the box from two opposite corners in canvas-local CSS pixels (the
+   * pane's offset is removed here, as the pointer reports canvas
+   * coordinates).
+   *
+   * @param {number} x0
+   * @param {number} y0
+   * @param {number} x1
+   * @param {number} y1
+   */
+  setCorners(x0, y0, x1, y1) {
+    if (![x0, y0, x1, y1].every(Number.isFinite)) {
+      throw new ContractError('box-corners', 'Box corners must be finite.');
+    }
+    const projected = this.projected;
+    const ax = projected.toPaneX(x0);
+    const bx = projected.toPaneX(x1);
+    const ay = projected.toPaneY(y0);
+    const by = projected.toPaneY(y1);
+    this._target = {
+      minX: Math.min(ax, bx), maxX: Math.max(ax, bx),
+      minY: Math.min(ay, by), maxY: Math.max(ay, by),
+    };
+    if (this.ready) this._applyPending();
+  }
+
+  _applyPending() {
+    const next = this._target;
+    if (next === null || next === this._applied) return;
+    // Nothing applied yet reads as an empty box at the new one's corner, so
+    // the first pass reads the new box's tiles alone.
+    const before = this._applied
+      ?? { minX: next.minX, maxX: next.minX, minY: next.minY, maxY: next.minY };
+    this._applied = next;
+    const projected = this.projected;
+    const minX = projected.visibleMinX;
+    const minY = projected.visibleMinY;
+    const columns = projected.tileColumns;
+    const lastColumn = columns - 1;
+    const lastRow = projected.tileRows - 1;
+    // Rows where the boxes' y ranges differ read the x extent of both boxes;
+    // rows inside both read only where their x ranges differ.
+    const [rowLow, rowHigh] = [Math.min(before.minY, next.minY), Math.max(before.maxY, next.maxY)];
+    const bothLow = Math.max(before.minY, next.minY);
+    const bothHigh = Math.min(before.maxY, next.maxY);
+    const unionLeft = Math.min(before.minX, next.minX);
+    const unionRight = Math.max(before.maxX, next.maxX);
+    const [diffLeft, diffRight] = differenceHull(before.minX, before.maxX, next.minX, next.maxX);
+    if (rowLow >= rowHigh) return;
+    const firstRow = Math.max(0, Math.floor((rowLow - TILE_MARGIN_PX - minY) / SCREEN_TILE_PX));
+    const finalRow = Math.min(lastRow, Math.floor((rowHigh + TILE_MARGIN_PX - minY) / SCREEN_TILE_PX));
+    const { start, order, xs: cellXs, ys: cellYs } = projected;
+    const words = this._inside.words;
+    let sizeChange = 0;
+    for (let row = firstRow; row <= finalRow; row++) {
+      const top = minY + row * SCREEN_TILE_PX - TILE_MARGIN_PX;
+      const bottom = minY + (row + 1) * SCREEN_TILE_PX + TILE_MARGIN_PX;
+      const insideBoth = top >= bothLow && bottom < bothHigh;
+      const left = insideBoth ? diffLeft : unionLeft;
+      const right = insideBoth ? diffRight : unionRight;
+      if (left >= right) continue;
+      const firstColumn = Math.max(0, Math.floor((left - TILE_MARGIN_PX - minX) / SCREEN_TILE_PX));
+      const finalColumn = Math.min(lastColumn, Math.floor((right + TILE_MARGIN_PX - minX) / SCREEN_TILE_PX));
+      if (firstColumn > finalColumn) continue;
+      const end = start[row * columns + finalColumn + 1];
+      for (let k = start[row * columns + firstColumn]; k < end; k++) {
+        const x = cellXs[k];
+        const y = cellYs[k];
+        const wasInside = x >= before.minX && x < before.maxX && y >= before.minY && y < before.maxY;
+        const isInside = x >= next.minX && x < next.maxX && y >= next.minY && y < next.maxY;
+        if (wasInside !== isInside) {
+          const cell = order[k];
+          const word = cell >>> 5;
+          words[word] ^= 1 << (cell & 31);
+          sizeChange += isInside ? 1 : -1;
+        }
+      }
+    }
+    this._inside.size += sizeChange;
+  }
+
+  /**
+   * The enclosed cells, live (the caller copies what it keeps). Only once
+   * `ready`.
+   *
+   * @returns {CellSet}
+   */
+  hits() {
+    if (!this.ready) {
+      throw Object.assign(new Error('Box hit test is still projecting; call prepare() first.'), { code: 'gesture-not-prepared' });
+    }
+    return this._inside;
   }
 }
 
@@ -635,17 +797,17 @@ export class StrokeBandHitTest {
   constructor({ projected, points, band }) {
     this.projected = requireProjected(projected, 'Stroke band hit test');
     if (!Array.isArray(points) || points.length < 2) {
-      throw new TypeError('A stroke band is drawn along at least two vertices.');
+      throw new ContractError('stroke-vertex-count', 'A stroke band is drawn along at least two vertices.');
     }
     if (!Number.isFinite(band) || band <= 0) {
-      throw new RangeError('A stroke band is a positive finite number of pixels wide.');
+      throw Object.assign(new RangeError('A stroke band is a positive finite number of pixels wide.'), { code: 'stroke-width' });
     }
     const xs = new Float64Array(points.length);
     const ys = new Float64Array(points.length);
     for (let index = 0; index < points.length; index++) {
       const point = points[index];
       if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) {
-        throw new TypeError('Stroke vertices must be finite.');
+        throw new ContractError('stroke-vertices', 'Stroke vertices must be finite.');
       }
       xs[index] = projected.toPaneX(point.x);
       ys[index] = projected.toPaneY(point.y);
@@ -854,7 +1016,7 @@ export class StrokeBandHitTest {
    */
   sides() {
     if (this._sides === null) {
-      throw new Error('Stroke band hit test is still measuring; call prepare() first.');
+      throw Object.assign(new Error('Stroke band hit test is still measuring; call prepare() first.'), { code: 'gesture-not-prepared' });
     }
     return this._sides;
   }
@@ -886,10 +1048,10 @@ export function nearCells({ projected, point, radius }) {
   requireProjected(projected, 'Near cells');
   requireReady(projected, 'Near cells');
   if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) {
-    throw new TypeError('Near cells are found around a finite point.');
+    throw new ContractError('near-cells-point', 'Near cells are found around a finite point.');
   }
   if (!Number.isFinite(radius) || radius < 0) {
-    throw new RangeError('Near cells are found within a finite non-negative radius.');
+    throw Object.assign(new RangeError('Near cells are found within a finite non-negative radius.'), { code: 'near-cells-radius' });
   }
   const x = projected.toPaneX(point.x);
   const y = projected.toPaneY(point.y);
@@ -961,7 +1123,7 @@ export class ProximityHitTest {
       !Number.isFinite(center[1]) ||
       !Number.isFinite(center[2])
     ) {
-      throw new TypeError('Proximity hit test needs a center of three finite numbers.');
+      throw new ContractError('proximity-center', 'Proximity hit test needs a center of three finite numbers.');
     }
     this.positions = positions;
     this.dimensionLevel = dimensionLevel;
@@ -1098,7 +1260,7 @@ export class ProximityHitTest {
    */
   setRadius(radius) {
     if (!Number.isFinite(radius) || radius < 0) {
-      throw new RangeError('Proximity radius must be a finite non-negative number.');
+      throw Object.assign(new RangeError('Proximity radius must be a finite non-negative number.'), { code: 'proximity-radius' });
     }
     this._pendingRadius = radius;
     if (this.ready) this._applyRadius(radius);
@@ -1140,7 +1302,7 @@ export class ProximityHitTest {
    */
   hits() {
     if (!this.ready) {
-      throw new Error('Proximity hit test is still measuring; call prepare() first.');
+      throw Object.assign(new Error('Proximity hit test is still measuring; call prepare() first.'), { code: 'gesture-not-prepared' });
     }
     return this._hits;
   }
@@ -1192,7 +1354,7 @@ export class KnnExpansion {
     const cellCount = graph.nCells;
     requireTransparency(transparency, cellCount, 'KNN expansion');
     if (!Number.isSafeInteger(seed) || seed < 0 || seed >= cellCount) {
-      throw new RangeError(`KNN seed must be a cell in [0, ${cellCount}).`);
+      throw Object.assign(new RangeError(`KNN seed must be a cell in [0, ${cellCount}).`), { code: 'knn-seed' });
     }
     this.graph = graph;
     this.transparency = transparency;
@@ -1266,7 +1428,7 @@ export class KnnExpansion {
           !(rows?.offsets instanceof Uint32Array) || rows.offsets.length !== cells.length + 1 ||
           !(rows.neighbors instanceof Uint32Array) || rows.offsets[cells.length] !== rows.neighbors.length
         ) {
-          throw new TypeError('KNN rows must be Uint32 offsets (one a cell, plus one) over Uint32 neighbors.');
+          throw new ContractError('knn-rows', 'KNN rows must be Uint32 offsets (one a cell, plus one) over Uint32 neighbors.');
         }
         batch.rows = rows;
       }, error => {
@@ -1311,7 +1473,7 @@ export class KnnExpansion {
    */
   expandTo(degree, deadline) {
     if (!Number.isSafeInteger(degree) || degree < 0) {
-      throw new RangeError('KNN degree must be a non-negative integer.');
+      throw Object.assign(new RangeError('KNN degree must be a non-negative integer.'), { code: 'knn-degree' });
     }
     requireDeadline(deadline);
     if (this._failure !== null) throw this._failure;
@@ -1438,7 +1600,7 @@ export function requireKnnGraph(graph) {
     nCells > 0xffff_ffff ||
     typeof graph.readRows !== 'function'
   ) {
-    throw new TypeError(
+    throw new ContractError('knn-graph-source',
       'The KNN graph needs its cell count and a reader of its rows by cell.'
     );
   }

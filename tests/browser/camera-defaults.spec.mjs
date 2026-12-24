@@ -4,6 +4,8 @@ import { appUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { chooseNavigationMode } from './helpers/dataset-ready.mjs';
+import { clickOnEdge } from './helpers/split-clicks.mjs';
+import { showMap } from './helpers/shown-map.mjs';
 import { drawBands, lodLadder } from '../../assets/js/rendering/high-perf/draw-order.js';
 import { formatCountOf } from '../../assets/js/utils/format-units.js';
 
@@ -129,6 +131,31 @@ async function waitForTargetVisualCenter(page, expectedSidebarWidth = null) {
   return settledSample;
 }
 
+/** The farthest a cell of the view lies from the middle of the plot, as a share of the way to its edge. */
+function farthestCellInPicture(page) {
+  return page.evaluate(() => {
+    const viewer = window._cellucidViewer;
+    const { mvpMatrix: m } = viewer.getRenderState();
+    const [pane] = viewer.getPresentedLayout().panes;
+    const canvas = document.getElementById('glcanvas').getBoundingClientRect();
+    return viewer.withBorrowedViewData('live', ({ positions, pointCount }) => {
+      let farthest = 0;
+      for (let cell = 0; cell < pointCount; cell++) {
+        const [x, y, z] = positions.subarray(cell * 3, cell * 3 + 3);
+        const clip = row => m[row] * x + m[4 + row] * y + m[8 + row] * z + m[12 + row];
+        const px = ((clip(0) / clip(3) + 1) / 2) * canvas.width;
+        const py = ((1 - clip(1) / clip(3)) / 2) * canvas.height;
+        farthest = Math.max(
+          farthest,
+          Math.abs(px - pane.visibleCssLeft - pane.visibleCssWidth / 2) / (pane.visibleCssWidth / 2),
+          Math.abs(py - pane.visibleCssTop - pane.visibleCssHeight / 2) / (pane.visibleCssHeight / 2),
+        );
+      }
+      return farthest;
+    });
+  });
+}
+
 async function keepCurrentViewThroughUi(page) {
   await page.locator('#split-keep-view-btn').click();
   await expect.poll(() => page.evaluate(() => {
@@ -181,6 +208,7 @@ test('the viewer keeps its renderer whole: invalid calls and a failed GPU public
   await expect(page.locator('#dataset-name')).toHaveText(
     'Deterministic 3-D orbit fixture',
   );
+  await showMap(page, 3);
 
   await test.step('public viewer controls reject invalid values before renderer mutation', async () => {
     const result = await page.evaluate(async () => {
@@ -430,6 +458,8 @@ test('the viewer keeps its renderer whole: invalid calls and a failed GPU public
       const { viewerData } = await import('/tests/browser/helpers/viewer-payloads.mjs');
       const viewer = window._cellucidViewer;
       const gl = viewer.getGLContext();
+      // The flat map's store, kept for a switch back, makes room for any publication: let go of before it is compared.
+      viewer.getHPRenderer().evictRetainedGeometry(Infinity);
       const before = {
         pointCount: viewer.getPointCount(),
         dimension: viewer.getViewDimension('live'),
@@ -577,7 +607,7 @@ test('the viewer keeps its renderer whole: invalid calls and a failed GPU public
   });
 });
 
-test('Orbit and Planar targets follow the sidebar-aware visual center', async ({
+test('Orbit and Planar targets follow the sidebar-aware visual center, the sidebar toggled by a click on its edge', async ({
   page,
 }) => {
   const productErrors = observeProductErrors(page);
@@ -593,6 +623,7 @@ test('Orbit and Planar targets follow the sidebar-aware visual center', async ({
   await expect(page.locator('#dataset-name')).toHaveText(
     'Deterministic 3-D orbit fixture',
   );
+  await showMap(page, 3);
 
   const initial = await waitForTargetVisualCenter(page, 280);
   expect(initial.navigationMode).toBe('orbit');
@@ -612,20 +643,59 @@ test('Orbit and Planar targets follow the sidebar-aware visual center', async ({
   expect(resized.sidebarWidth).toBeGreaterThan(initial.sidebarWidth);
   expect(resized.camera).toEqual(initial.camera);
 
-  await page.locator('#sidebar-toggle').click();
+  // The toggle takes a click on its top edge, shown and hidden: its hover moves its look, never its box.
+  await clickOnEdge(page, page.locator('#sidebar-toggle'), 'top');
   await expect(page.locator('#sidebar')).toHaveClass(/hidden/);
   const collapsed = await waitForTargetVisualCenter(page);
   expect(collapsed.camera).toEqual(initial.camera);
 
-  await page.locator('#sidebar-toggle').click();
+  await clickOnEdge(page, page.locator('#sidebar-toggle'), 'top');
   await expect(page.locator('#sidebar')).not.toHaveClass(/hidden/);
   // The target is centred in orbit too: the mode is waited for as applied.
   await chooseNavigationMode(page, 'planar');
   const planar = await waitForTargetVisualCenter(page);
   expect(planar.navigationMode).toBe('planar');
 
-  await page.mouse.move(planar.expectedX, planar.expectedY);
-  const beforeZoom = planar.camera;
+  // A drag carries the cells under the pointer with it: the point grabbed is under the pointer where it is let go.
+  const onScreen = point => page.evaluate(([x, y, z]) => {
+    const matrix = window._cellucidViewer.getRenderState().mvpMatrix;
+    const clipX = matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12];
+    const clipY = matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13];
+    const clipW = matrix[3] * x + matrix[7] * y + matrix[11] * z + matrix[15];
+    const rect = document.getElementById('glcanvas').getBoundingClientRect();
+    return [rect.left + ((clipX / clipW + 1) * rect.width) / 2, rect.top + ((1 - clipY / clipW) * rect.height) / 2];
+  }, point);
+  const drawn = () => page.evaluate(() => new Promise(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+  }));
+  const grabbed = planar.camera.orbit.target;
+  const [fromX, fromY] = (await onScreen(grabbed)).map(Math.round);
+  /** Drag from one point to another and say where the grabbed point is drawn before the drag is let go. */
+  const drag = async ([startX, startY], [endX, endY]) => {
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(endX, endY, { steps: 5 });
+    await drawn();
+    const at = await onScreen(grabbed);
+    await page.mouse.up();
+    return at;
+  };
+  // A release soon after a move throws the camera on (`viewer.js` `releaseCameraDrag`), and the next frame moves it by
+  // what was thrown. Under reduced motion that frame drops it (`updateInertia`) and a zoom arrives at once, so from
+  // here on the camera is where the drags and the wheel put it, however soon each is let go.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect.poll(() => page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)).toBe(true);
+  const [toX, toY] = await drag([fromX, fromY], [fromX + 150, fromY + 60]);
+  expect(toX, 'the grabbed point moved as far as the pointer, across').toBeCloseTo(fromX + 150, 2);
+  expect(toY, 'and down').toBeCloseTo(fromY + 60, 2);
+  // And back: the cells are where they were.
+  const [backX, backY] = await drag([fromX + 150, fromY + 60], [fromX, fromY]);
+  expect(backX).toBeCloseTo(fromX, 2);
+  expect(backY).toBeCloseTo(fromY, 2);
+  const panned = await waitForTargetVisualCenter(page);
+
+  await page.mouse.move(panned.expectedX, panned.expectedY);
+  const beforeZoom = panned.camera;
   await page.mouse.wheel(0, -80);
   await page.evaluate(() => new Promise(resolve => {
     requestAnimationFrame(() => requestAnimationFrame(resolve));
@@ -740,14 +810,16 @@ test('coarse LOD picking follows the rendered live and snapshot prefixes', async
   await expect(page.locator('#dataset-name')).toHaveText(
     'Deterministic 3-D orbit fixture',
   );
+  await showMap(page, 3);
 
   const proof = await page.evaluate(async () => {
     const { createInMemoryDimensionManager } = await import(
       '/assets/js/data/dimension-manager.js'
     );
-    const { buildPriorityOrder, DEFAULT_CELL_PRIORITY } = await import(
+    const { DEFAULT_CELL_PRIORITY } = await import(
       '/assets/js/data/cell-priority.js'
     );
+    const { priorityOrderOf } = await import('/tests/helpers/priority-order.mjs');
     const { lodLadder } = await import(
       '/assets/js/rendering/high-perf/draw-order.js'
     );
@@ -760,7 +832,7 @@ test('coarse LOD picking follows the rendered live and snapshot prefixes', async
     // almost one world unit nearer, but its priority rank (the scene's cells
     // are ranked under the default seed) is the first past the coarsest
     // level; the farther one is the first cell of that level.
-    const order = buildPriorityOrder(pointCount, DEFAULT_CELL_PRIORITY);
+    const order = priorityOrderOf(pointCount, DEFAULT_CELL_PRIORITY);
     const coarsestCount = lodLadder(pointCount)[0];
     const closer = order[coarsestCount];
     const farther = order[0];
@@ -969,6 +1041,7 @@ test('unlocked mixed-mode panes render orbit anchors only in Orbit panes', async
   await expect(page.locator('#dataset-name')).toHaveText(
     'Deterministic 3-D orbit fixture',
   );
+  await showMap(page, 3);
 
   const snapshotId = await keepCurrentViewThroughUi(page);
   await page.locator('#camera-lock-btn').click();
@@ -1053,8 +1126,9 @@ test('responsive sidebar CSS remains live and republishes the target center', as
   await expect(page.locator('#dataset-name')).toHaveText(
     'Deterministic 3-D orbit fixture',
   );
+  await showMap(page, 3);
 
-  const compact = await waitForTargetVisualCenter(page, 260);
+  const compact = await waitForTargetVisualCenter(page, 280);
   const resizeHandle = page.locator('#sidebar-resize-handle');
   await expect(resizeHandle).toBeHidden();
   const hiddenDragResult = await page.evaluate(() => {
@@ -1063,7 +1137,7 @@ test('responsive sidebar CSS remains live and republishes the target center', as
     handle.dispatchEvent(new MouseEvent('mousedown', {
       bubbles: true,
       button: 0,
-      clientX: 260,
+      clientX: 280,
     }));
     document.dispatchEvent(new MouseEvent('mousemove', {
       bubbles: true,
@@ -1092,7 +1166,7 @@ test('responsive sidebar CSS remains live and republishes the target center', as
   expect(userSizedWide.camera).toEqual(compact.camera);
 
   await page.setViewportSize({ width: 800, height: 720 });
-  const compactAgain = await waitForTargetVisualCenter(page, 260);
+  const compactAgain = await waitForTargetVisualCenter(page, 280);
   expect(compactAgain.camera).toEqual(compact.camera);
 
   await page.setViewportSize({ width: 700, height: 720 });
@@ -1105,6 +1179,8 @@ test('responsive sidebar CSS remains live and republishes the target center', as
   const userSizedWideAgain = await waitForTargetVisualCenter(page, 400);
   expect(userSizedWideAgain.camera).toEqual(compact.camera);
 
+  // The panel, closed while the window was a phone's, slides back in beside the plot.
+  await expect.poll(() => page.locator('#sidebar').evaluate(sidebar => sidebar.getAnimations().length)).toBe(0);
   const resumedHandleBox = await resizeHandle.boundingBox();
   expect(resumedHandleBox).not.toBeNull();
   await page.mouse.move(
@@ -1178,7 +1254,8 @@ test('the resize handle shown after the window widens takes a drag and a width b
   await dismissWelcome(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Deterministic 3-D orbit fixture');
-  await waitForTargetVisualCenter(page, 260);
+  await showMap(page, 3);
+  await waitForTargetVisualCenter(page, 280);
   const resizeHandle = page.locator('#sidebar-resize-handle');
   await expect(resizeHandle).toBeHidden();
 
@@ -1238,6 +1315,7 @@ test('sidebar drag coalesces camera geometry without synchronous layout reads', 
   await expect(page.locator('#dataset-name')).toHaveText(
     'Deterministic 3-D orbit fixture',
   );
+  await showMap(page, 3);
 
   const burst = await page.evaluate(() => {
     const sidebar = document.getElementById('sidebar');
@@ -1276,5 +1354,49 @@ test('sidebar drag coalesces camera geometry without synchronous layout reads', 
   expect(readsAfterSettlement).toBeLessThanOrEqual(2);
 
   await waitForTargetVisualCenter(page, 400);
+  expect(productErrors).toEqual([]);
+});
+
+test('a 3-D dataset opens with every open cell in the picture, from any side and in a window of any shape, and Reset gives that back', async ({ page }) => {
+  const productErrors = observeProductErrors(page);
+  // The corners of the box every layout is scaled to: the cloud that reaches farthest.
+  const corners = Float32Array.from({ length: 8 * 3 }, (_, at) => ((Math.floor(at / 3) >> (at % 3)) & 1 ? 1 : -1));
+  await serveSyntheticCatalog(page, SYNTHETIC_3D_ROOT, {
+    id: DATASET_ID, name: 'Corners of the box', cells: 8, obsm: { X_umap_3d: { data: corners, columns: 3 } },
+  });
+  await page.goto(
+    `/?sampleCatalog=${encodeURIComponent(SYNTHETIC_3D_ROOT)}&dataset=${DATASET_ID}`,
+    { waitUntil: 'domcontentloaded' },
+  );
+  await dismissWelcome(page);
+  await expect(page.locator('#dataset-name')).toHaveText('Corners of the box');
+  await waitForTargetVisualCenter(page);
+  expect(await farthestCellInPicture(page)).toBeLessThan(1);
+
+  const turned = () => page.evaluate(() => {
+    const viewer = window._cellucidViewer;
+    const camera = viewer.getCameraState();
+    viewer.setCameraState({ ...camera, orbit: { ...camera.orbit, theta: camera.orbit.theta + 1.1, phi: 1.2 } });
+    return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  for (const viewport of [{ width: 1440, height: 700 }, { width: 900, height: 1000 }]) {
+    await page.setViewportSize(viewport);
+    await waitForTargetVisualCenter(page);
+    await expect.poll(() => farthestCellInPicture(page), JSON.stringify(viewport)).toBeLessThan(1);
+    await turned();
+    expect(await farthestCellInPicture(page), `turned, ${JSON.stringify(viewport)}`).toBeLessThan(1);
+  }
+
+  const opened = await page.evaluate(() => window._cellucidViewer.getDefaultCameraState('live').orbit.radius);
+  await page.evaluate(() => {
+    const viewer = window._cellucidViewer;
+    const camera = viewer.getCameraState();
+    viewer.setCameraState({ ...camera, orbit: { ...camera.orbit, radius: 1, targetRadius: 1 } });
+    document.activeElement?.blur();
+  });
+  expect(await farthestCellInPicture(page), 'close up, cells lie outside').toBeGreaterThan(1);
+  await page.keyboard.press('r');
+  await expect.poll(() => page.evaluate(() => window._cellucidViewer.getCameraState().orbit.radius)).toBeCloseTo(opened, 6);
+  expect(await farthestCellInPicture(page)).toBeLessThan(1);
   expect(productErrors).toEqual([]);
 });

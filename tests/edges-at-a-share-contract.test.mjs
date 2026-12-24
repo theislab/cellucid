@@ -241,5 +241,5 @@ test('edges built over lines in another order are placed on the cells exactly as
   data[3] *= 2;
   const lines = { nnz: data.length, float32: true, relabel: { positions: Uint32Array.from({ length: 50 }, (_, i) => 49 - i), nCells: 50 },
     slabs: (async function* () { yield { start: 0, end: 50, pointers: Float64Array.from(graph.indptr), indices: graph.indices, data }; })() };
-  await assert.rejects(connectivityEdgesFromLines(lines, 50), /exactly symmetric/);
+  await assert.rejects(connectivityEdgesFromLines(lines, 50), { code: 'connectivity-not-symmetric' });
 });

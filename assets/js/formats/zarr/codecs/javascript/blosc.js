@@ -59,8 +59,8 @@ const LZ4_MAX_EXPANSION = 255;
 
 const CODEC_NAMES = ['blosclz', 'lz4', 'snappy', 'zlib', 'zstd'];
 
-function corrupt(detail) {
-  return new ZarrFormatError(`Blosc data is corrupt: ${detail}.`);
+function corrupt(code, detail) {
+  return new ZarrFormatError(code, `Blosc data is corrupt: ${detail}.`);
 }
 
 /**
@@ -70,7 +70,7 @@ function corrupt(detail) {
  */
 function blosclzDecodeInto(input, output, start, end) {
   const limit = input.length;
-  if (limit === 0) throw corrupt('a blosclz stream is empty');
+  if (limit === 0) throw corrupt('blosc-blosclz-stream-empty', 'a blosclz stream is empty');
   const view = new DataView(output.buffer, output.byteOffset, output.length);
   let ip = 0;
   let op = start;
@@ -82,31 +82,31 @@ function blosclzDecodeInto(input, output, start, end) {
       if (length === 6) {
         let code;
         do {
-          if (ip + 1 >= limit) throw corrupt('a blosclz match is truncated');
+          if (ip + 1 >= limit) throw corrupt('blosc-blosclz-match-truncated', 'a blosclz match is truncated');
           code = input[ip++];
           length += code;
         } while (code === 255);
       } else if (ip + 1 >= limit) {
-        throw corrupt('a blosclz match is truncated');
+        throw corrupt('blosc-blosclz-match-truncated', 'a blosclz match is truncated');
       }
       const code = input[ip++];
       length += 3;
       let ref = op - distance - code;
       if (code === 255 && distance === (31 << 8)) {
-        if (ip + 1 >= limit) throw corrupt('a blosclz match is truncated');
+        if (ip + 1 >= limit) throw corrupt('blosc-blosclz-match-truncated', 'a blosclz match is truncated');
         distance = (input[ip] << 8) + input[ip + 1];
         ip += 2;
         ref = op - distance - BLOSCLZ_MAX_DISTANCE;
       }
-      if (op + length > end) throw corrupt('a blosclz match exceeds its block');
-      if (ref - 1 < start) throw corrupt('a blosclz match reaches before its block');
+      if (op + length > end) throw corrupt('blosc-blosclz-match-exceeds-block', 'a blosclz match exceeds its block');
+      if (ref - 1 < start) throw corrupt('blosc-blosclz-match-before-block', 'a blosclz match reaches before its block');
       if (ip >= limit) break;
       control = input[ip++];
       copyMatch(output, view, op, op - (ref - 1), length);
       op += length;
     } else {
       const run = control + 1;
-      if (op + run > end || ip + run > limit) throw corrupt('a blosclz literal run exceeds its bounds');
+      if (op + run > end || ip + run > limit) throw corrupt('blosc-blosclz-literal-run-exceeds-bounds', 'a blosclz literal run exceeds its bounds');
       if (run > 16) output.set(input.subarray(ip, ip + run), op);
       else for (let k = 0; k < run; k++) output[op + k] = input[ip + k];
       op += run;
@@ -115,7 +115,7 @@ function blosclzDecodeInto(input, output, start, end) {
       control = input[ip++];
     }
   }
-  if (op !== end) throw corrupt(`a blosclz stream decodes to ${formatCountOf(op - start, 'byte')}, not ${end - start}`);
+  if (op !== end) throw corrupt('blosc-blosclz-decoded-size', `a blosclz stream decodes to ${formatCountOf(op - start, 'byte')}, not ${end - start}`);
 }
 
 /** Decode one compressed stream into `output[start, end)`. */
@@ -188,7 +188,7 @@ function bitUnshuffle(src, dest, at, size, typesize, version) {
  * @returns {Promise<Uint8Array>}
  */
 export async function bloscDecode(input, expectedSize) {
-  if (input.length < HEADER_BYTES) throw corrupt('the header is truncated');
+  if (input.length < HEADER_BYTES) throw corrupt('blosc-header-truncated', 'the header is truncated');
   const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
   const version = input[0];
   const codecVersion = input[1];
@@ -200,29 +200,29 @@ export async function bloscDecode(input, expectedSize) {
   if (version < 1 || version > 2) {
     throw new ZarrUnsupportedError(`Blosc format version ${version}`, `This array uses Blosc format version ${version}; this reader reads Blosc 1 frames (versions 1 and 2), as numcodecs writes them.`);
   }
-  if (cbytes !== input.length) throw corrupt(`the frame declares ${formatCountOf(cbytes, 'byte')} and holds ${input.length}`);
+  if (cbytes !== input.length) throw corrupt('blosc-frame-size', `the frame declares ${formatCountOf(cbytes, 'byte')} and holds ${input.length}`);
   if (expectedSize !== null && nbytes !== expectedSize) {
-    throw corrupt(`the frame decodes to ${formatCountOf(nbytes, 'byte')}, not the ${expectedSize} expected`);
+    throw corrupt('blosc-decoded-size', `the frame decodes to ${formatCountOf(nbytes, 'byte')}, not the ${expectedSize} expected`);
   }
   if (expectedSize === null && nbytes > input.length * LZ4_MAX_EXPANSION + 64) {
-    throw corrupt(`the frame declares more bytes than its codecs can encode in ${input.length}`);
+    throw corrupt('blosc-declared-size-impossible', `the frame declares more bytes than its codecs can encode in ${input.length}`);
   }
-  if (typesize === 0) throw corrupt('the element size is zero');
+  if (typesize === 0) throw corrupt('blosc-element-size-zero', 'the element size is zero');
   const codec = flags >>> 5;
   if ((flags & MEMCPYED) !== 0) {
-    if (cbytes !== HEADER_BYTES + nbytes) throw corrupt('a plain-copy frame has the wrong size');
+    if (cbytes !== HEADER_BYTES + nbytes) throw corrupt('blosc-plain-copy-frame-wrong-size', 'a plain-copy frame has the wrong size');
     return input.slice(HEADER_BYTES);
   }
-  if (codec > 4) throw corrupt(`the codec format ${codec} is unknown`);
+  if (codec > 4) throw corrupt('blosc-codec-format-unknown', `the codec format ${codec} is unknown`);
   if (codecVersion !== 1 && codec !== 4 && codec !== 3) {
     throw new ZarrUnsupportedError(`Blosc ${CODEC_NAMES[codec]} format ${codecVersion}`, `This array uses Blosc ${CODEC_NAMES[codec]} stream format ${codecVersion}, which this reader does not read.`);
   }
   const output = new Uint8Array(nbytes);
   if (nbytes === 0) return output;
-  if (blocksize === 0 || blocksize > nbytes) throw corrupt('the block size is invalid');
+  if (blocksize === 0 || blocksize > nbytes) throw corrupt('blosc-block-size-invalid', 'the block size is invalid');
   const blocks = Math.ceil(nbytes / blocksize);
   const tableEnd = HEADER_BYTES + blocks * 4;
-  if (tableEnd > cbytes) throw corrupt('the block table is truncated');
+  if (tableEnd > cbytes) throw corrupt('blosc-block-table-truncated', 'the block table is truncated');
   const byteShuffle = (flags & DO_SHUFFLE) !== 0 && typesize > 1;
   const bitShuffle = !byteShuffle && (flags & DO_BITSHUFFLE) !== 0 && blocksize >= typesize;
   const shuffled = byteShuffle || bitShuffle;
@@ -237,18 +237,18 @@ export async function bloscDecode(input, expectedSize) {
     const splits = !dontSplit && !leftover && typesize <= MAX_SPLITS && Math.floor(blocksize / typesize) >= MIN_SPLIT_ELEMENTS
       ? typesize
       : 1;
-    if (size % splits !== 0) throw corrupt('a block cannot be divided into its streams');
+    if (size % splits !== 0) throw corrupt('blosc-block-cannot-divided-into-streams', 'a block cannot be divided into its streams');
     const streamBytes = size / splits;
     const target = shuffled ? scratch : output;
     const targetStart = shuffled ? 0 : outStart;
     let cursor = view.getUint32(HEADER_BYTES + block * 4, true);
-    if (cursor < tableEnd || cursor >= cbytes) throw corrupt('a block offset is outside the frame');
+    if (cursor < tableEnd || cursor >= cbytes) throw corrupt('blosc-block-offset-outside-frame', 'a block offset is outside the frame');
     const streams = [];
     for (let split = 0; split < splits; split++) {
-      if (cursor + 4 > cbytes) throw corrupt('a stream length is truncated');
+      if (cursor + 4 > cbytes) throw corrupt('blosc-stream-length-truncated', 'a stream length is truncated');
       const length = view.getInt32(cursor, true);
       cursor += 4;
-      if (length <= 0 || length > streamBytes || cursor + length > cbytes) throw corrupt('a stream length is invalid');
+      if (length <= 0 || length > streamBytes || cursor + length > cbytes) throw corrupt('blosc-stream-length-invalid', 'a stream length is invalid');
       const stream = input.subarray(cursor, cursor + length);
       cursor += length;
       const from = targetStart + split * streamBytes;

@@ -97,7 +97,7 @@ function figureTooLargeSentence({ width, height, legendCategories }) {
  */
 export function createFigureCanvas({ width, height, legendCategoriesIfTooLarge }) {
   if (typeof document === 'undefined') {
-    throw new Error('PNG export requires an HTML document.');
+    throw Object.assign(new Error('PNG export requires an HTML document.'), { code: 'figure-canvas-document' });
   }
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -105,9 +105,9 @@ export function createFigureCanvas({ width, height, legendCategoriesIfTooLarge }
   if (canvasDraws(canvas, width, height)) return canvas;
   canvas.width = 0;
   canvas.height = 0;
-  throw new RangeError(figureTooLargeSentence({
+  throw Object.assign(new RangeError(figureTooLargeSentence({
     width,
     height,
     legendCategories: legendCategoriesIfTooLarge(),
-  }));
+  })), { code: 'figure-too-large' });
 }

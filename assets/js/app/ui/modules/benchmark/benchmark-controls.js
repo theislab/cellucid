@@ -19,14 +19,17 @@
  */
 
 
-import { pointSpriteCap } from '../../../../rendering/point-sprite.js';
+import { gpuPointSizeMax, pointSpriteCap } from '../../../../rendering/point-sprite.js';
 import { createInMemoryDimensionManager } from '../../../../data/dimension-manager.js';
 import { isCancellation } from '../../../../utils/abort.js';
 import { debug } from '../../../../utils/debug.js';
-import { failureDetails, joinFailure, sayFailure } from '../../../../utils/errors.js';
-import { countNoun, formatDuration, formatCompactCount as formatNumber } from '../../../../utils/format-units.js';
+import { failureDetails, failureSentence, joinFailure, sayFailure } from '../../../../utils/errors.js';
+import { countNoun, formatCount, formatDuration, formatCompactCount as formatNumber } from '../../../../utils/format-units.js';
 import { loadAppCode } from '../../../app-code.js';
+import { makeStoresAhead } from '../../../dataset/stores-ahead.js';
+import { acceptField, refuseField } from '../../core/focus-field.js';
 import { settlePublishedDatasetUi } from '../../../dataset-reload-outcome.js';
+import { prepareUrlForDataSource } from '../../../url-state.js';
 import { copyText } from '../../../utils/clipboard.js';
 import { PLACES } from '../../../../words/place-names.js';
 import { syntheticRepresentations } from './representations.js';
@@ -34,6 +37,8 @@ import { syntheticRepresentations } from './representations.js';
 
 const BENCHMARK_GPU_ESTIMATE_BYTES_PER_POINT = 28;
 const MEBIBYTE = 1024 * 1024;
+/** Every frame is measured, but the readings are written at most this often: a write in each frame would add its own layout and painting to what it reads. */
+const READINGS_EVERY_MS = 200;
 
 function estimateBenchmarkGpuMemoryMB(pointCount) {
   return Number.isSafeInteger(pointCount) && pointCount >= 0
@@ -43,6 +48,11 @@ function estimateBenchmarkGpuMemoryMB(pointCount) {
       MEBIBYTE
     )
     : null;
+}
+
+/** The level of detail as a reader is told it: the renderer's -1 is every cell drawn. */
+function lodLevelText(level) {
+  return level === -1 ? 'Full' : `Level ${level}`;
 }
 
 function formatBenchmarkGpuMemory(rendererStats, pointCount) {
@@ -77,6 +87,7 @@ function formatBenchmarkGpuMemory(rendererStats, pointCount) {
  *   commitSyntheticRuntimeStage: (stage: Object, options?: Object) => Object,
  *   restorePreviousRuntime: (stage: Object|null, publication: Object, options?: Object) => void,
  *   assertCurrentDatasetPublication: (publication: Object) => void,
+ *   dataSourceManager: import('../../../../data/data-source-manager.js').DataSourceManager,
  *   applicationSignal: AbortSignal,
  * }} options - The getters read what the publication and the start-up assign later;
  *   `applicationSignal` ends the controls' listeners with the application.
@@ -103,6 +114,7 @@ export function initBenchmarkControls({
   commitSyntheticRuntimeStage,
   restorePreviousRuntime,
   assertCurrentDatasetPublication,
+  dataSourceManager,
   applicationSignal
 }) {
   // benchmarkReporter will be created lazily when benchmark report is requested
@@ -348,69 +360,46 @@ export function initBenchmarkControls({
     }
   };
 
+  /** Write a reading where it differs from the one shown, so a view at rest paints nothing. */
+  const writeReading = (element, text) => {
+    if (element && element.textContent !== text) element.textContent = text;
+  };
+
   const renderBenchmarkStats = (stats, hpStats, datasetSnapshot) => {
     const pointCount = datasetSnapshot?.pointCount ?? 0;
-    const visiblePoints = datasetSnapshot?.visiblePoints ?? pointCount;
+    const visiblePoints = hpStats?.visiblePoints ?? datasetSnapshot?.visiblePoints ?? pointCount;
     const generationMs = datasetSnapshot?.generationMs ?? null;
 
-    if (benchPointsEl) benchPointsEl.textContent = formatNumber(visiblePoints ?? pointCount ?? 0);
-    if (benchVisibleEl) benchVisibleEl.textContent = formatNumber(visiblePoints ?? pointCount ?? 0);
-
-    if (benchMemoryEl) {
-      benchMemoryEl.textContent =
-        formatBenchmarkGpuMemory(hpStats, pointCount);
-    }
+    writeReading(benchPointsEl, formatNumber(pointCount));
+    writeReading(benchVisibleEl, formatNumber(visiblePoints));
+    writeReading(benchMemoryEl, formatBenchmarkGpuMemory(hpStats, pointCount));
+    writeReading(benchLodEl, hpStats ? lodLevelText(hpStats.lodLevel) : '-');
 
     if (benchGenInfoEl && benchGenTimeEl) {
-      if (generationMs != null) {
-        benchGenTimeEl.textContent = formatDuration(generationMs);
-        benchGenInfoEl.hidden = false;
-      } else {
-        benchGenInfoEl.hidden = true;
-      }
+      if (generationMs != null) writeReading(benchGenTimeEl, formatDuration(generationMs));
+      benchGenInfoEl.hidden = generationMs == null;
     }
 
-    if (stats && stats.samples > 1) {
-      const displayFps = stats?.fps ?? hpStats?.fps ?? 0;
-      const displayFrameTime = formatMs(stats?.avgFrameTime ?? hpStats?.lastFrameTime);
-      const renderFrameTime = formatMs(hpStats?.lastFrameTime);
-
-      if (benchFpsEl) {
-        benchFpsEl.textContent = displayFps ?? '-';
-      }
-      if (benchFrametimeEl) {
-        benchFrametimeEl.textContent = displayFrameTime != null ? `${displayFrameTime} ms` : '-';
-      }
-      if (benchRendertimeEl) {
-        // Main-thread time spent issuing the last frame, not GPU time. Under
-        // the page's coarse timer it often reads 0.00, which says nothing.
-        const cpuShown = renderFrameTime != null && renderFrameTime !== '0.00';
-        benchRendertimeEl.textContent = cpuShown ? `CPU ${renderFrameTime} ms` : '';
-        benchRendertimeEl.hidden = !cpuShown;
-      }
-
-      if (stats.samples >= 30 && benchTimingDetailsEl) {
-        benchTimingDetailsEl.hidden = false;
-        // Format timing values with 2 decimal places
-        const formatTiming = (val) => typeof val === 'number' ? val.toFixed(2) : val;
-        if (benchMinFtEl) benchMinFtEl.textContent = formatTiming(stats.minFrameTime) + ' ms';
-        if (benchP95FtEl) benchP95FtEl.textContent = formatTiming(stats.p95FrameTime) + ' ms';
-        if (benchMaxFtEl) benchMaxFtEl.textContent = formatTiming(stats.maxFrameTime) + ' ms';
-      } else if (benchTimingDetailsEl) {
-        benchTimingDetailsEl.hidden = true;
-      }
-    } else {
-      if (benchFpsEl) benchFpsEl.textContent = '-';
-      if (benchFrametimeEl) benchFrametimeEl.textContent = '-';
-      if (benchRendertimeEl) benchRendertimeEl.hidden = true;
-      if (benchTimingDetailsEl) benchTimingDetailsEl.hidden = true;
+    const measured = stats != null && stats.samples > 1;
+    const frameTime = measured ? formatMs(stats.avgFrameTime ?? hpStats?.lastFrameTime) : null;
+    writeReading(benchFpsEl, measured ? String(stats.fps ?? hpStats?.fps ?? 0) : '-');
+    writeReading(benchFrametimeEl, frameTime != null ? `${frameTime} ms` : '-');
+    if (benchRendertimeEl) {
+      // Main-thread time spent issuing the last frame, not GPU time. Under
+      // the page's coarse timer it often reads 0.00, which says nothing: the
+      // line is empty then and keeps its place, so nothing below it moves.
+      const renderFrameTime = measured ? formatMs(hpStats?.lastFrameTime) : null;
+      writeReading(benchRendertimeEl, renderFrameTime != null && renderFrameTime !== '0.00' ? `CPU ${renderFrameTime} ms` : '');
+      benchRendertimeEl.hidden = !measured;
     }
-
-    if (hpStats) {
-      if (benchLodEl) benchLodEl.textContent = hpStats.lodLevel === -1 ? 'Full' : `Level ${hpStats.lodLevel}`;
-      if (benchVisibleEl) benchVisibleEl.textContent = formatNumber(hpStats.visiblePoints ?? visiblePoints ?? 0);
-    } else {
-      if (benchLodEl) benchLodEl.textContent = '-';
+    if (benchTimingDetailsEl) {
+      const detailed = measured && stats.samples >= 30;
+      if (detailed) {
+        writeReading(benchMinFtEl, `${formatMs(stats.minFrameTime)} ms`);
+        writeReading(benchP95FtEl, `${formatMs(stats.p95FrameTime)} ms`);
+        writeReading(benchMaxFtEl, `${formatMs(stats.maxFrameTime)} ms`);
+      }
+      benchTimingDetailsEl.hidden = !detailed;
     }
   };
 
@@ -437,13 +426,14 @@ export function initBenchmarkControls({
     }
     synchronizePerfTrackerVisibility();
 
-    const tick = () => {
+    let writtenAt = -Infinity;
+    const tick = (now) => {
       if (!benchmarkActive) {
         perfLoopHandle = null;
         return;
       }
 
-      const stats = perfTracker.recordFrame();
+      const stats = perfTracker.recordFrame({ drawn: !viewer.getFrameScheduleState().rested });
       const activeViewId = state.getActiveViewId();
       const hpStats = viewer.hasRendererStats(activeViewId)
         ? viewer.getRendererStats(activeViewId)
@@ -451,8 +441,10 @@ export function initBenchmarkControls({
       if (stats) latestPerfSample = stats;
       if (hpStats) latestRendererStats = hpStats;
 
-      const datasetSnapshot = buildDatasetSnapshot();
-      renderBenchmarkStats(stats, hpStats, datasetSnapshot);
+      if (now - writtenAt >= READINGS_EVERY_MS) {
+        writtenAt = now;
+        renderBenchmarkStats(stats, hpStats, buildDatasetSnapshot());
+      }
 
       perfLoopHandle = requestAnimationFrame(tick);
     };
@@ -641,24 +633,17 @@ export function initBenchmarkControls({
       return false;
     }
 
-    // The control's declared range is only advertised until something
-    // enforces it. Check before the run is announced, so an out-of-range
-    // request is refused by name rather than surfacing as a failed
-    // multi-gigabyte allocation.
-    try {
-      assertSyntheticCount(pointCount);
-    } catch (error) {
-      notifications.error(
-        error instanceof Error ? error.message : String(error),
-        { category: 'benchmark', title: 'Point count out of range' }
-      );
-      return false;
-    }
+    // Held to its range before the run is announced, never by a failed
+    // multi-gigabyte allocation (a typed count is refused at its box, below).
+    assertSyntheticCount(pointCount);
 
     debug.log(`Running benchmark: ${formatNumber(pointCount)} ${countNoun(pointCount, 'point')} (${pattern})`);
 
     // Show notification for benchmark data generation
-    const benchNotifId = notifications.startDataGeneration(pattern, pointCount);
+    const benchNotifId = notifications.loading(
+      `Generate ${formatNumber(pointCount)} ${countNoun(pointCount, 'point')}`,
+      { category: 'benchmark', step: `Pattern ${pattern}` }
+    );
     let candidateDimensionManager = null;
     const dismissSupersededBenchmark = ({ retireCandidate = false } = {}) => {
       try {
@@ -695,7 +680,7 @@ export function initBenchmarkControls({
     const genStart = performance.now();
     try {
       if (pattern === 'glb') {
-        notifications.updateBenchmark(benchNotifId, 10, 'Loading the 3D model…');
+        notifications.updateProgress(benchNotifId, null, { step: 'Loading the 3D model' });
       }
       data = await generateSyntheticDataOffThread({
         pattern,
@@ -709,7 +694,7 @@ export function initBenchmarkControls({
       console.error('Failed to generate data:', err);
       notifications.fail(
         benchNotifId,
-        `Benchmark failed: ${pattern === 'glb' ? 'the model file could not be read: ' : ''}${sayFailure(err)}`,
+        pattern === 'glb' ? joinFailure('The model file could not be read', sayFailure(err)) : failureSentence(err),
         failureDetails(err)
       );
       return false;
@@ -746,10 +731,14 @@ export function initBenchmarkControls({
       });
     } catch (error) {
       console.error('Failed to stage benchmark data:', error);
-      notifications.fail(benchNotifId, `Benchmark failed: ${sayFailure(error)}`, failureDetails(error));
+      notifications.fail(benchNotifId, failureSentence(error), failureDetails(error));
       return false;
     }
 
+    // What the Dataset box, a figure's title and its file name call these cells.
+    const patternName = [...(benchmarkPatternSelect?.options ?? [])]
+      .find(option => option.value === pattern)?.textContent ?? pattern;
+    const syntheticName = `Synthetic · ${patternName} · ${formatNumber(pointCount)}`;
     const syntheticStage = Object.freeze({
       colors: data.colors,
       dimensionLevel: data.dimensionLevel,
@@ -768,6 +757,10 @@ export function initBenchmarkControls({
         });
       }
       syntheticTransaction.assertCurrent();
+      await makeStoresAhead(viewer, { positions: data.positions, dimension: data.dimensionLevel }, {
+        signal: syntheticTransaction.signal,
+        assertCurrent: () => syntheticTransaction.assertCurrent()
+      });
     } catch (error) {
       if (!syntheticTransaction.isCurrent()) {
         return dismissSupersededBenchmark({
@@ -779,14 +772,11 @@ export function initBenchmarkControls({
       } catch (retirementError) {
         throw new AggregateError(
           [error, retirementError],
-          'Published state cancellation and benchmark retirement failed.'
+          'Preparing the benchmark cells and retiring them both failed.'
         );
       }
-      console.error(
-        'Failed to cancel the current dataset state:',
-        error
-      );
-      notifications.fail(benchNotifId, `Benchmark failed: ${sayFailure(error)}`, failureDetails(error));
+      console.error('Failed to prepare the benchmark cells:', error);
+      notifications.fail(benchNotifId, failureSentence(error), failureDetails(error));
       return false;
     }
     try {
@@ -811,7 +801,7 @@ export function initBenchmarkControls({
             'Synthetic benchmark publication, restoration, or retirement failed.'
           );
       console.error('Failed to publish benchmark data:', exactError);
-      notifications.fail(benchNotifId, `Benchmark failed: ${sayFailure(exactError)}`, failureDetails(exactError));
+      notifications.fail(benchNotifId, failureSentence(exactError), failureDetails(exactError));
       return false;
     }
 
@@ -827,6 +817,13 @@ export function initBenchmarkControls({
           assertCurrentDatasetPublication(syntheticPublication);
         }
         connectivityRuntimeOwner.synchronizeDatasetPublication();
+        // Synthetic cells are no dataset: none is selected and the address
+        // names none, so the dataset menu, Save session, Share and a reload
+        // describe what is drawn (the dataset they replace is closed, as a
+        // clear closes it), and the Dataset box names the cells instead.
+        dataSourceManager.clearActiveDataset({ loadMethod: null });
+        prepareUrlForDataSource(null, {}).commit();
+        ui.refreshDatasetUI(null, syntheticName);
         // A synthetic scene has no data mapping; the panel says so.
         ui?.refreshDataMapping?.();
         if (getComparisonModule() !== null) {
@@ -878,7 +875,7 @@ export function initBenchmarkControls({
       }
     }
 
-    notifications.completeDataGeneration(benchNotifId, genTime);
+    notifications.complete(benchNotifId, `${formatNumber(pointCount)} ${countNoun(pointCount, 'point')} generated in ${formatDuration(genTime)}`);
 
     const syntheticDimLevel = data.dimensionLevel;
 
@@ -941,14 +938,14 @@ export function initBenchmarkControls({
     }
 
     // Show notification for report generation
-    const reportNotifId = notifications.startReport();
+    const reportNotifId = notifications.loading('Performance report', { category: 'benchmark', step: 'Collecting system information' });
 
     const datasetSnapshot = buildDatasetSnapshot();
     const activeViewId = state.getActiveViewId();
     if (!viewer.hasRendererStats(activeViewId)) {
-      notifications.failCalculation(
+      notifications.fail(
         reportNotifId,
-        'Renderer statistics are not ready; wait for the first rendered frame'
+        'The cells are still being drawn. Copy the report again in a moment.'
       );
       return;
     }
@@ -981,23 +978,33 @@ export function initBenchmarkControls({
     });
 
     // Complete notification
-    notifications.completeReport(reportNotifId, copiedToClipboard);
+    notifications.complete(reportNotifId, copiedToClipboard ? 'Report copied to the clipboard' : 'Report ready', copiedToClipboard ? { line: 'Copied to the clipboard' } : {});
   }
 
   /**
    * Read the requested point count from the control.
    *
    * The field is an exact integer count, so it is parsed as one (`parseInt`
-   * would read a typed `1e9` as one point and accept a trailing suffix) and
-   * `runBenchmark` refuses anything the declared range excludes.
+   * would read a typed `1e9` as one point and accept a trailing suffix); one
+   * outside the range the markup declares is refused on the field.
    *
-   * @returns {number} The requested count, or NaN when the field is unusable.
+   * @returns {number|null} The requested count, or null when it is refused.
    */
   function readBenchmarkPointCount() {
-    const raw = (benchmarkCountInput?.value ?? '').trim();
+    acceptField(benchmarkCountInput);
+    if (!benchmarkCountInput.validity.valid) {
+      refuseField(
+        benchmarkCountInput,
+        `Enter a whole number from ${formatCount(Number(benchmarkCountInput.min))} to ${formatCount(Number(benchmarkCountInput.max))}.`
+      );
+      return null;
+    }
+    if (benchmarkCountInput.value.trim() !== '') return Number(benchmarkCountInput.value);
     // A cleared field means the control's own default, which is declared in
-    // the markup beside its min and max rather than restated here.
-    return Number(raw === '' ? benchmarkCountInput?.defaultValue : raw);
+    // the markup beside its min and max rather than restated here, and which
+    // the field then shows: what is loaded is what stands there.
+    benchmarkCountInput.value = benchmarkCountInput.defaultValue;
+    return Number(benchmarkCountInput.value);
   }
 
   /**
@@ -1023,8 +1030,8 @@ export function initBenchmarkControls({
   // Wire up run button
   if (benchmarkRunBtn) {
     benchmarkRunBtn.addEventListener('click', () => {
-      const pattern = benchmarkPatternSelect?.value || 'clusters';
-      startBenchmarkRun(readBenchmarkPointCount(), pattern);
+      const count = readBenchmarkPointCount();
+      if (count !== null) startBenchmarkRun(count, benchmarkPatternSelect?.value || 'clusters');
     }, { signal: applicationSignal });
   }
 
@@ -1094,13 +1101,17 @@ export function initBenchmarkControls({
 
       // Show progress
       bottleneckAnalyzeBtn.disabled = true;
+      // The analysis turns the drawing's settings on and off: a report taken meanwhile would describe none of them.
+      if (benchmarkReportBtn) benchmarkReportBtn.disabled = true;
       bottleneckAnalyzeBtn.textContent = 'Analyzing…';
       if (bottleneckProgress) bottleneckProgress.hidden = false;
       if (bottleneckResults) bottleneckResults.hidden = true;
 
       try {
+        const pixelRatio = canvas.width / canvas.clientWidth;
         const analyzer = new BottleneckAnalyzer(gl, hpRenderer, viewer, {
-          pointSizeMax: pointSpriteCap(gl),
+          pointSizeMax: pointSpriteCap(gpuPointSizeMax(gl), pixelRatio),
+          pixelRatio,
         });
 
         const results = await analyzer.runAnalysis({
@@ -1122,20 +1133,22 @@ export function initBenchmarkControls({
         const verdictTitle = document.getElementById('bn-verdict-title');
         const verdictDetail = document.getElementById('bn-verdict-detail');
 
+        // What slow frames are put down to: where no one cause was measured, the first cost the sweeps found, if any.
+        const limit = fps < supportModule.SMOOTH_FPS ? b.primary ?? b.contributing[0] ?? null : null;
         let verdictText, detailText, status;
 
         if (fps >= supportModule.SMOOTH_FPS) {
           status = 'good';
           verdictText = 'Performance is good';
-          detailText = 'Running smoothly at ' + fps.toFixed(0) + ' FPS. No issues detected.';
+          detailText = `Running smoothly at ${fps.toFixed(0)} FPS.`;
         } else if (fps >= 30) {
           status = 'warning';
           verdictText = 'Performance could be better';
-          detailText = b.primary.type + ' is the main bottleneck. ' + (b.primary.evidence || '');
+          detailText = limit ? `${limit.type} is the main bottleneck. ${limit.evidence}` : 'What limits it could not be measured here.';
         } else {
           status = 'danger';
           verdictText = 'Serious performance problem';
-          detailText = b.primary.type + ' is severely limiting performance. ' + (b.primary.evidence || '');
+          detailText = limit ? `${limit.type} is severely limiting performance. ${limit.evidence}` : 'What limits it could not be measured here.';
         }
 
         // The status drives both the panel tint and which decorative glyph
@@ -1158,6 +1171,7 @@ export function initBenchmarkControls({
         }
 
         // Build problem list
+        const TOLD_BY_THEMSELVES = new Set(['Frame Stuttering', 'JS/CPU Pressure', 'Garbage Collection']);
         const problemList = document.getElementById('bn-problem-list');
         if (problemList) {
           /**
@@ -1177,25 +1191,26 @@ export function initBenchmarkControls({
           const items = [];
 
           // Add main bottleneck
-          if (fps < supportModule.SMOOTH_FPS) {
+          if (limit) {
             const el = document.createElement('div');
             el.className = 'bn-list-item';
             el.dataset.status = status;
             el.append('• ');
             const strong = document.createElement('strong');
-            strong.textContent = b.primary.type;
+            strong.textContent = limit.type;
             el.append(strong);
-            el.append(`: ${b.primary.evidence || 'Main limiting factor'}`);
+            el.append(`: ${limit.evidence}`);
             items.push(el);
           }
 
-          // Add contributing factors
+          // Add contributing factors; the stutter and the page's memory have lines of their own below.
           for (const c of b.contributing) {
+            if (c === limit || TOLD_BY_THEMSELVES.has(c.type)) continue;
             items.push(createListItem(`• ${c.type}: ${c.evidence}`, { status: 'warning' }));
           }
 
           // Add jank/stuttering issues
-          if (s.frameStability && s.frameStability.hasJank) {
+          if (s.frameStability && s.frameStability.hasJank && limit?.type !== 'Frame Stuttering') {
             const severity = s.frameStability.jankSeverity;
             const stutterStatus = severity === 'mild' ? 'warning' : 'danger';
             // Severity is stated in words, not color or an icon character.
@@ -1204,13 +1219,15 @@ export function initBenchmarkControls({
 
           // Add CPU/JS health issues
           if (s.cpuHealth && s.cpuHealth.issues && s.cpuHealth.issues.length > 0) {
-            for (const issue of s.cpuHealth.issues.slice(0, 2)) {
+            for (const issue of s.cpuHealth.issues.filter(text => text !== limit?.evidence).slice(0, 2)) {
               items.push(createListItem(`• ${issue}`, { status: 'warning' }));
             }
           }
 
           if (items.length === 0) {
-            items.push(createListItem('No significant problems found', { status: 'good' }));
+            items.push(fps >= supportModule.SMOOTH_FPS
+              ? createListItem('No significant problems found', { status: 'good' })
+              : createListItem('What limits the frame rate could not be measured here.', { status: 'warning' }));
           }
 
           problemList.innerHTML = '';
@@ -1229,7 +1246,7 @@ export function initBenchmarkControls({
             title.textContent = rec.title;
             const action = document.createElement('div');
             action.className = 'bn-fix-action';
-            action.textContent = rec.actions?.[0] || '';
+            action.textContent = rec.action;
             item.append(title, action);
             fixList.appendChild(item);
           }
@@ -1261,7 +1278,7 @@ export function initBenchmarkControls({
               ? ' (estimate)'
               : '');
         }
-        if (bnLodLevel) bnLodLevel.textContent = Math.round(s.rendering.lodLevel);
+        if (bnLodLevel) bnLodLevel.textContent = lodLevelText(Math.round(s.rendering.lodLevel));
         if (bnDrawCalls) bnDrawCalls.textContent = Math.round(s.rendering.drawCalls);
         if (bnFrametime) bnFrametime.textContent = s.performance.avgFrameTimeMs.toFixed(1) + 'ms';
         if (bnP95) bnP95.textContent = s.performance.p95FrameTimeMs.toFixed(1) + 'ms';
@@ -1302,6 +1319,7 @@ export function initBenchmarkControls({
         });
       } finally {
         bottleneckAnalyzeBtn.disabled = false;
+        if (benchmarkReportBtn) benchmarkReportBtn.disabled = false;
         bottleneckAnalyzeBtn.textContent = analyzeLabel;
       }
     }, { signal: applicationSignal });

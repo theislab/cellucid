@@ -22,6 +22,9 @@ import { cancellationKind, cancelled, isCancellation } from '../assets/js/utils/
 import { ContractError } from '../assets/js/utils/errors.js';
 import { DataState } from '../assets/js/app/state/core/data-state.js';
 import { createInMemoryDimensionManager } from '../assets/js/data/dimension-manager.js';
+import { getActions } from '../assets/js/app/actions/index.js';
+import { beginCellsChangeOnceSettled } from '../assets/js/data/open-cells-work.js';
+import { mountFieldSelector } from './helpers/field-selector-harness.mjs';
 import { recordNotices } from './helpers/recorded-notices.mjs';
 import { sceneOf } from './helpers/scene.mjs';
 
@@ -77,7 +80,6 @@ function replaceVarGeneration(state, field, descriptor, loader) {
 
 test('inline field editors expose exact synchronous cancellation ownership', t => {
   const previousDocument = globalThis.document;
-  const previousAnimationFrame = globalThis.requestAnimationFrame;
   const listeners = new Map();
   let removed = false;
   const input = {
@@ -87,6 +89,7 @@ test('inline field editors expose exact synchronous cancellation ownership', t =
     addEventListener(type, listener) {
       listeners.set(type, listener);
     },
+    setAttribute() {},
     focus() {},
     scrollIntoView() {},
     remove() {
@@ -99,18 +102,9 @@ test('inline field editors expose exact synchronous cancellation ownership', t =
       return input;
     },
   };
-  globalThis.requestAnimationFrame = callback => {
-    callback();
-    return 1;
-  };
   t.after(() => {
     if (previousDocument === undefined) delete globalThis.document;
     else globalThis.document = previousDocument;
-    if (previousAnimationFrame === undefined) {
-      delete globalThis.requestAnimationFrame;
-    } else {
-      globalThis.requestAnimationFrame = previousAnimationFrame;
-    }
   });
   let saves = 0;
   let cancels = 0;
@@ -163,6 +157,7 @@ test('inline field editors replace one exact target owner and clean up callback 
         addEventListener(type, listener) {
           listeners.set(type, listener);
         },
+        setAttribute() {},
         focus() {},
         scrollIntoView() {},
         remove() {
@@ -312,7 +307,7 @@ test(
     );
 
     oldLoad.resolve({ codes: Uint16Array.from([0, 0]) });
-    await assert.rejects(loadTask, /dataset|superseded|generation/i);
+    await assert.rejects(loadTask, { name: 'AbortError', kind: 'superseded' });
 
     assert.equal(oldField.loaded, false);
     assert.equal(Object.hasOwn(oldField, 'codes'), false);
@@ -347,7 +342,7 @@ test(
     );
 
     oldLoad.resolve({ values: Float32Array.from([1, 2]) });
-    await assert.rejects(loadTask, /dataset|superseded|generation/i);
+    await assert.rejects(loadTask, { name: 'AbortError', kind: 'superseded' });
 
     assert.equal(oldField.loaded, false);
     assert.equal(Object.hasOwn(oldField, 'values'), false);
@@ -526,7 +521,7 @@ test(
 
     await assert.rejects(
       state.ensureFieldLoaded(0, { silent: true }),
-      /length mismatch/i,
+      { code: 'field-values-length' },
     );
 
     assert.equal(field.loaded, false);
@@ -584,7 +579,7 @@ test(
 
     await assert.rejects(
       duplication,
-      /dataset|superseded|generation/i,
+      { name: 'AbortError', kind: 'superseded' },
     );
     assert.equal(registryMutations, 0);
     assert.equal(state.obsData.fields.length, 1);
@@ -689,7 +684,7 @@ test('unloading a gene aborts its shared backend generation immediately', async 
   const abortedSynchronously = backendSignal.aborted;
   load.resolve({ values: Float32Array.from([1, 2]) });
 
-  await assert.rejects(loading, /abort|superseded|consumer/i);
+  await assert.rejects(loading, { name: 'AbortError', kind: 'closed' });
   assert.equal(abortedSynchronously, true);
   assert.equal(field.loaded, false);
   assert.equal(field.values, null);
@@ -735,7 +730,7 @@ test(
     await settlement;
     assert.deepEqual(published, ['second']);
 
-    const releaseSuspension = owner.acquireSuspension('the view is being saved');
+    const releaseSuspension = owner.acquireSuspension('a saved view is being restored');
     assert.equal(owner.isSuspended(), true);
     assert.throws(
       () => owner.run(async () => {}),
@@ -765,80 +760,6 @@ test(
 );
 
 test(
-  'session suspension drains the current token and intent without invalidating either',
-  async () => {
-    const { createFieldInteractionOwner } = await import(
-      '../assets/js/app/ui/modules/field-interaction-owner.js'
-    );
-    const tokenOwner = createFieldInteractionOwner();
-    const intentOwner = createFieldInteractionOwner();
-    const tokenGate = deferred();
-    const intentGate = deferred();
-    let tokenSignal = null;
-    let tokenPublished = false;
-    let intentPublished = false;
-
-    const tokenTask = tokenOwner.run(async token => {
-      tokenSignal = token.signal;
-      await tokenGate.promise;
-      tokenOwner.assertCurrent(token);
-      tokenPublished = true;
-    });
-    const intent = intentOwner.beginIntent();
-    const intentTask = (async () => {
-      await intentGate.promise;
-      intentOwner.assertIntentCurrent(intent);
-      intentPublished = true;
-    })();
-    intentOwner.track(intentTask);
-
-    const releaseTokenSuspension = tokenOwner.acquireSuspension('the view is being saved');
-    const releaseIntentSuspension = intentOwner.acquireSuspension('the view is being saved');
-    assert.equal(tokenOwner.isSuspended(), true);
-    assert.equal(intentOwner.isSuspended(), true);
-    assert.equal(tokenSignal.aborted, false);
-    assert.equal(intentOwner.isIntentCurrent(intent), true);
-    assert.throws(
-      () => tokenOwner.run(async () => {}),
-      isCancellation,
-    );
-    assert.throws(
-      () => intentOwner.beginIntent(),
-      isCancellation,
-    );
-
-    let tokenDrained = false;
-    let intentDrained = false;
-    const tokenSettlement = tokenOwner.settleAll().then(() => {
-      tokenDrained = true;
-    });
-    const intentSettlement = intentOwner.settleAll().then(() => {
-      intentDrained = true;
-    });
-    await Promise.resolve();
-    assert.equal(tokenDrained, false);
-    assert.equal(intentDrained, false);
-
-    tokenGate.resolve();
-    intentGate.resolve();
-    await Promise.all([
-      tokenTask,
-      intentTask,
-      tokenSettlement,
-      intentSettlement,
-    ]);
-    assert.equal(tokenPublished, true);
-    assert.equal(intentPublished, true);
-
-    releaseTokenSuspension();
-    releaseIntentSuspension();
-    assert.equal(tokenOwner.isSuspended(), false);
-    assert.equal(intentOwner.isSuspended(), false);
-    await Promise.all([tokenOwner.destroy(), intentOwner.destroy()]);
-  },
-);
-
-test(
   'restore suspension retires the current token and intent before draining',
   async () => {
     const { createFieldInteractionOwner } = await import(
@@ -858,7 +779,7 @@ test(
     );
 
     const releaseTokenSuspension =
-      tokenOwner.acquireRetiringSuspension('a saved view is being restored');
+      tokenOwner.acquireSuspension('a saved view is being restored');
     assert.equal(tokenOwner.isSuspended(), true);
     assert.equal(tokenSignal.aborted, true);
     tokenGate.resolve();
@@ -868,7 +789,7 @@ test(
     const intentOwner = createFieldInteractionOwner();
     const intent = intentOwner.beginIntent();
     const releaseIntentSuspension =
-      intentOwner.acquireRetiringSuspension('a saved view is being restored');
+      intentOwner.acquireSuspension('a saved view is being restored');
     assert.equal(intentOwner.isSuspended(), true);
     assert.equal(intentOwner.isIntentCurrent(intent), false);
     releaseIntentSuspension();
@@ -1009,7 +930,7 @@ test(
   },
 );
 
-test('a session save and a session load wait for the gene list, then hold the fields: a save their choice under way, a load retiring it', async () => {
+test('a session save and a session load wait for the gene list; a load then holds the fields, retiring their choice under way', async () => {
   const settlements = {};
   const genes = deferred();
   const events = [];
@@ -1020,7 +941,6 @@ test('a session save and a session load wait for the gene list, then hold the fi
     },
     state: { whenGenesListed: () => { events.push('genes?'); return genes.promise; } },
     fieldSelector: {
-      acquireSessionCaptureOperation: async () => { events.push('hold for a save'); return () => events.push('released'); },
       acquireSessionRestoreOperation: async () => { events.push('retire for a load'); return () => events.push('released'); },
     },
   });
@@ -1030,10 +950,10 @@ test('a session save and a session load wait for the gene list, then hold the fi
   assert.deepEqual(events, ['genes?', 'genes?'], 'nothing is held while the genes are being listed');
   genes.resolve();
   const [releaseSave, releaseLoad] = await Promise.all([saving, loading]);
-  assert.deepEqual(events.slice(2), ['hold for a save', 'retire for a load']);
-  releaseSave();
+  assert.deepEqual(events.slice(2), ['retire for a load']);
+  assert.equal(releaseSave, undefined, 'a save holds no choice: one made while it is written is shown');
   releaseLoad();
-  assert.deepEqual(events.slice(4), ['released', 'released']);
+  assert.deepEqual(events.slice(3), ['released']);
   assert.throws(() => settleSessionsOnFields({ sessionSerializer: {}, state: {}, fieldSelector: {} }), error => error instanceof ContractError && error.code === 'session-settlement-owner');
 });
 
@@ -1044,6 +964,7 @@ test('a field whose categories are found on load adopts them, renamed, and every
   const state = createFieldLoadingState({ obsFields: [field], obsDescriptors: [descriptor] });
   state._renameRegistry = {
     getDisplayCategory: (_source, _key, label) => (label === 'a' ? 'Alpha' : label),
+    getCategoryOrder: () => null,
   };
   state._applyCategoryOverlay = FieldOverlayInternalMethods.prototype._applyCategoryOverlay;
   state._syncCentroidCategoryLabels = () => {};
@@ -1064,4 +985,300 @@ test('a field whose categories are found on load adopts them, renamed, and every
   await state.ensureFieldLoaded(0, { silent: true });
   assert.equal(loads, 1);
   assert.deepEqual(clone.categories, ['Alpha', 'b']);
+});
+
+/* A field chosen in the menus or duplicated, by the selector the page mounts and the dispatcher that runs its actions. */
+
+/** Every phase of the actions `types`, as `type kind` with a failure's code, until `stop()`. */
+function hearActions(...types) {
+  const events = [];
+  const stop = getActions().subscribe(({ type, kind, error }) => {
+    if (types.includes(type) && ['start', 'done', 'failed'].includes(kind)) events.push(`${type} ${kind}${error ? ` ${error.code}` : ''}`);
+  });
+  return { events, stop };
+}
+
+/** Let the turns between a choice, its read and its landing pass. */
+const settleTurns = async () => { for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve)); };
+
+test('a field chosen is shown on the cells it was read on, before a change of them asked for meanwhile', async t => {
+  const said = recordNotices();
+  const actions = getActions();
+  for (const field of ['pseudotime', 'CD3E', null]) {
+    await t.test(field ?? 'Duplicate', async t => {
+      const mounted = mountFieldSelector();
+      t.after(() => mounted.selector.destroy());
+      const { log } = mounted;
+      const { events, stop } = hearActions('color.by', 'field.duplicate', 'cells.open');
+      t.after(stop);
+      // As Subsample's Apply: it waits for work on the cells, then replaces them and refreshes the selector.
+      t.after(actions.provide('cells.open', async () => {
+        const end = await beginCellsChangeOnceSettled();
+        mounted.changeCells();
+        end();
+        mounted.selector.syncFromState();
+        return { cells: 5, of: 10 };
+      }));
+
+      const chosen = field === null
+        ? actions.dispatch('field.duplicate', { field: { source: 'obs', key: 'pseudotime' } })
+        : actions.dispatch('color.by', { field: { source: field === 'CD3E' ? 'var' : 'obs', key: field } });
+      await settleTurns();
+      assert.equal(mounted.reading().length, 1);
+      const applied = actions.dispatch('cells.open', { mode: 'subsample', count: 5 });
+      await settleTurns();
+      assert.ok(!log.includes('cells changed'), 'the change waits for the field');
+
+      mounted.release();
+      await Promise.all([chosen, applied]);
+      const shown = field ?? 'pseudotime (copy)';
+      assert.ok(log.indexOf(`shown ${shown}`) > 0 && log.indexOf(`shown ${shown}`) < log.indexOf('cells changed'), log.join(', '));
+      assert.equal(mounted.shown(), shown);
+      assert.deepEqual(events.filter(event => event.includes('failed')), []);
+      assert.deepEqual(said, []);
+    });
+  }
+});
+
+test('the menus name a field chosen and are held from its choice until it is shown or its action has ended', async t => {
+  recordNotices();
+  const actions = getActions();
+  const mounted = mountFieldSelector();
+  t.after(() => mounted.selector.destroy());
+  const { menus } = mounted;
+  // Another action on what coloring changes is in its turn, so the field read waits to be shown.
+  let endOther;
+  t.after(actions.provide('filter.category.all', () => new Promise(resolve => { endOther = () => resolve(null); })));
+  const holdTurn = async () => {
+    const other = actions.dispatch('filter.category.all', { field: { source: 'obs', key: 'stage' }, visible: true });
+    await settleTurns();
+    return other;
+  };
+
+  const before = { categorical: 'stage', continuous: null, gene: '', held: false };
+  assert.deepEqual(menus(), before);
+  mounted.choose('pseudotime');
+  const chosen = { categorical: null, continuous: 'pseudotime', gene: '', held: true };
+  await settleTurns();
+  assert.deepEqual(menus(), chosen, 'being read');
+  const first = holdTurn();
+  await settleTurns();
+  mounted.release();
+  await settleTurns();
+  assert.equal(mounted.shown(), 'stage');
+  assert.deepEqual(menus(), chosen, 'read, waiting to be shown');
+  endOther();
+  await first;
+  await settleTurns();
+  assert.equal(mounted.shown(), 'pseudotime');
+  assert.deepEqual(menus(), { ...chosen, held: false });
+
+  // A gene an agent chooses, ended while it waits: the menus name what is shown.
+  const stop = new AbortController();
+  const gene = actions.dispatch('color.by', { field: { source: 'var', key: 'CD3E' } }, { signal: stop.signal });
+  await settleTurns();
+  const second = holdTurn();
+  await settleTurns();
+  mounted.release();
+  await settleTurns();
+  assert.deepEqual(menus(), { categorical: null, continuous: null, gene: 'CD3E', held: true });
+  stop.abort(cancelled('user', 'Stopped.'));
+  await assert.rejects(gene, isCancellation);
+  assert.deepEqual(menus(), { ...chosen, held: false });
+  endOther();
+  await second;
+});
+
+test('a copy a restored view ends is not made, and says so once; a newer choice ends it without a word', async t => {
+  const said = recordNotices();
+  const actions = getActions();
+  const duplicate = () => assert.rejects(
+    actions.dispatch('field.duplicate', { field: { source: 'obs', key: 'pseudotime' } }),
+    { code: 'coloring-not-shown' }
+  );
+  const mounted = mountFieldSelector();
+  t.after(() => mounted.selector.destroy());
+
+  // While its field is read.
+  const reading = duplicate();
+  await settleTurns();
+  const release = await mounted.selector.acquireSessionRestoreOperation();
+  await reading;
+  assert.equal(said.length, 1);
+  // While choices are held.
+  await duplicate();
+  assert.equal(said.length, 2);
+  release();
+
+  const replaced = duplicate();
+  await settleTurns();
+  mounted.choose('stage');
+  await replaced;
+  await settleTurns();
+  assert.equal(said.length, 2);
+  assert.ok(!mounted.log.some(line => line.startsWith('copied')));
+});
+
+const NOTEBOOK = Object.freeze({ origin: 'host', host: 'python' });
+
+/** The parameters of each step recorded until the test ends. */
+function recordSteps(t) {
+  const steps = [];
+  const recorder = {
+    before: async ({ definition }) => ({ type: definition.type }),
+    after: async ({ type }, _outcome, params) => { steps.push([type, params]); return { id: steps.length }; },
+    failed: async () => {},
+  };
+  getActions().setRecorder(recorder);
+  t.after(() => getActions().setRecorder(null));
+  return steps;
+}
+
+test('a field, a gene and a copy color the view they were asked for when another is selected before they are read, and the step names it', async t => {
+  const said = recordNotices();
+  const actions = getActions();
+  const steps = recordSteps(t);
+  for (const [name, type, field, shown] of [
+    ['a field', 'color.by', { source: 'obs', key: 'pseudotime' }, 'pseudotime'],
+    ['a gene', 'color.by', { source: 'var', key: 'CD3E' }, 'CD3E'],
+    ['a copy of a field', 'field.duplicate', { source: 'obs', key: 'pseudotime' }, 'pseudotime (copy)'],
+    ['a copy of a gene', 'field.duplicate', { source: 'var', key: 'CD3E' }, 'CD3E (copy)'],
+  ]) {
+    await t.test(name, async t => {
+      const mounted = mountFieldSelector();
+      t.after(() => mounted.selector.destroy());
+      const { log, menus } = mounted;
+      const early = mounted.keepView('Early');
+      const chosen = actions.dispatch(type, { field });
+      await settleTurns();
+      mounted.focus(early);
+      // The menus are the selected view's, and free, while the other's choice is read.
+      assert.deepEqual(menus(), { categorical: 'stage', continuous: null, gene: '', held: false });
+      if (type === 'color.by') {
+        mounted.focus('live');
+        assert.equal(menus().held, true, 'the choice under way is that view\'s');
+        mounted.focus(early);
+      }
+      mounted.release();
+      const { outcome } = await chosen;
+      assert.deepEqual([mounted.shown('live'), mounted.shown(early)], [shown, 'stage'], log.join(', '));
+      assert.equal(log.at(-1), 'other view refreshed');
+      assert.equal(log.filter(line => line.startsWith('copied')).length, type === 'field.duplicate' ? 1 : 0);
+      assert.equal(outcome.label, undefined, 'the live view has no name of its own');
+      assert.deepEqual(steps.splice(0), [[type, { field, view: 'View 1' }]]);
+      assert.deepEqual(menus(), { categorical: 'stage', continuous: null, gene: '', held: false });
+    });
+  }
+  await t.test('nothing, and a view named', async t => {
+    const mounted = mountFieldSelector();
+    t.after(() => mounted.selector.destroy());
+    const early = mounted.keepView('Early');
+    // Two lines of one cell, one for each view: both land.
+    const named = [
+      actions.dispatch('color.by', { field: { source: 'var', key: 'CD3E' }, view: 'View 2' }, NOTEBOOK),
+      actions.dispatch('color.by', { field: null, view: 'View 1' }, NOTEBOOK),
+    ];
+    await settleTurns();
+    mounted.release();
+    assert.equal((await named[0]).outcome.label, 'Early');
+    await named[1];
+    assert.deepEqual([mounted.shown('live'), mounted.shown(early)], [null, 'CD3E']);
+    // The one in focus as it lands is not named in its step.
+    assert.deepEqual(steps.splice(0).map(([, params]) => params), [{ field: { source: 'var', key: 'CD3E' }, view: 'View 2' }, { field: null }]);
+    const reads = mounted.log.length;
+    await assert.rejects(actions.dispatch('color.by', { field: null, view: 'View 3' }), { code: 'no-such-view' });
+    assert.equal(mounted.log.length, reads);
+  });
+  for (const [name, pick, menusOf, shown] of [
+    ['a field', mounted => mounted.choose('pseudotime'), { categorical: null, continuous: 'pseudotime', gene: '' }, 'pseudotime'],
+    ['a gene', mounted => mounted.type('CD3E'), { categorical: null, continuous: null, gene: 'CD3E' }, 'CD3E'],
+  ]) {
+    await t.test(`${name} chosen while a view is being kept is of the kept view: named in the menus from the choice on, in whichever view is in focus`, async t => {
+      const mounted = mountFieldSelector();
+      t.after(() => mounted.selector.destroy());
+      const making = deferred();
+      let kept = null;
+      t.after(actions.provide('view.keep', async () => {
+        await making.promise;
+        kept = mounted.keepView();
+        mounted.focus(kept);
+        return { view: 'View 2' };
+      }));
+      const keeping = actions.dispatch('view.keep', {});
+      pick(mounted);
+      await settleTurns();
+      const chosen = { ...menusOf, held: true };
+      assert.deepEqual([mounted.menus(), mounted.reading()], [chosen, []], 'named, and not yet read');
+      making.resolve();
+      await keeping;
+      assert.deepEqual(mounted.menus(), chosen, 'the kept view takes the focus, its choice still named');
+      await settleTurns();
+      // Read now, for the kept view alone.
+      assert.deepEqual(mounted.menus(), chosen);
+      mounted.focus('live');
+      assert.deepEqual(mounted.menus(), { categorical: 'stage', continuous: null, gene: '', held: false });
+      mounted.focus(kept);
+      mounted.release();
+      await actions.idle();
+      await settleTurns();
+      assert.deepEqual([mounted.shown('live'), mounted.shown(kept)], ['stage', shown]);
+      assert.deepEqual(mounted.menus(), { ...chosen, held: false });
+      assert.deepEqual(steps.splice(0).map(([type]) => type), ['view.keep', 'color.by']);
+    });
+  }
+  await t.test('a field that is not there: refused, and the gene being read is shown', async t => {
+    const mounted = mountFieldSelector();
+    t.after(() => mounted.selector.destroy());
+    const gene = actions.dispatch('color.by', { field: { source: 'var', key: 'CD3E' } });
+    await settleTurns();
+    await assert.rejects(actions.dispatch('color.by', { field: { source: 'obs', key: 'stag' } }), { code: 'no-such-field' });
+    await assert.rejects(actions.dispatch('color.by', { field: { source: 'var', key: 'CD3Z' } }), { code: 'no-such-gene' });
+    mounted.release();
+    await gene;
+    assert.equal(mounted.shown(), 'CD3E');
+    steps.splice(0);
+  });
+  assert.deepEqual(said, []);
+});
+
+test('a coloring or a copy whose view was closed before it was read is refused, said once with both names', async t => {
+  const actions = getActions();
+  for (const type of ['color.by', 'field.duplicate']) {
+    await t.test(type, async t => {
+      const said = recordNotices();
+      const mounted = mountFieldSelector();
+      t.after(() => mounted.selector.destroy());
+      const early = mounted.keepView('Early');
+      mounted.focus(early);
+      const chosen = actions.dispatch(type, { field: { source: 'var', key: 'CD3E' } });
+      await settleTurns();
+      mounted.focus('live');
+      mounted.closeView(early);
+      mounted.release();
+      await assert.rejects(chosen, error => error.code === 'coloring-view-closed' && error.message.includes('"CD3E"') && error.message.includes('View 2 "Early"'));
+      assert.equal(said.length, 1);
+      assert.equal(mounted.shown(), 'stage');
+      assert.ok(!mounted.log.some(line => /^(copied|shown CD3E)/.test(line)), mounted.log.join(', '));
+    });
+  }
+});
+
+test('a gene read in parts is drawn so far in its own view alone, and the view\'s colors come back when it ends unshown, stopped too', async t => {
+  recordNotices();
+  const mounted = mountFieldSelector();
+  t.after(() => mounted.selector.destroy());
+  const { log } = mounted;
+  const early = mounted.keepView();
+  const stop = new AbortController();
+  const chosen = getActions().dispatch('color.by', { field: { source: 'var', key: 'CD3E' } }, { signal: stop.signal });
+  await settleTurns();
+  mounted.partly('CD3E');
+  mounted.focus(early);
+  mounted.partly('CD3E');
+  assert.deepEqual(log.filter(line => line.startsWith('partly')), ['partly CD3E in live']);
+  stop.abort(cancelled('user', 'Stopped.'));
+  await assert.rejects(chosen, isCancellation);
+  await settleTurns();
+  assert.deepEqual(log.filter(line => line.startsWith('colors back')), ['colors back in live']);
+  assert.equal(mounted.shown(early), 'stage');
 });

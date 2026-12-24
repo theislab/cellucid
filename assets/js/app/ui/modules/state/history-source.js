@@ -2,10 +2,10 @@
  * @fileoverview The State panel's one seam to the history core: what it
  * reads of the history shown, and the one way it acts on it.
  *
- * **Reads.** The tracker in use (`history.active`) holds the records of
+ * **Reads.** The history in use (`history.active`) holds the records of
  * `app/history/model.js`: its steps, branches, groups and
  * turns by id, its notes and journal, the step shown (`headId`), the active
- * and main branches and the recording switch. {@link trackerView} wraps it in
+ * and main branches and the recording switch. {@link historyView} wraps it in
  * the accessors the panel draws from (`step(id)`, `branch(id)`, …) and in the
  * facts derived from it once per change (the path shown, the branches each
  * step starts, the steps a branch owns), each computed lazily and only for
@@ -69,31 +69,31 @@ function sizeOf(collection) {
 }
 
 /**
- * The tracker in use as the panel reads it, or null before a dataset is
+ * The history in use as the panel reads it, or null before a dataset is
  * open. A new view per change of the history: the facts it derives are
  * computed at most once each, and only when asked.
  *
  * @param {object|null} history - the page's current history
- * @returns {TrackerView|null}
+ * @returns {HistoryView|null}
  */
-export function trackerView(history) {
-  const tracker = history?.active ?? null;
-  return tracker === null ? null : createTrackerView(tracker, history);
+export function historyView(history) {
+  const tree = history?.active ?? null;
+  return tree === null ? null : createHistoryView(tree, history);
 }
 
 /**
- * @typedef {ReturnType<typeof createTrackerView>} TrackerView
+ * @typedef {ReturnType<typeof createHistoryView>} HistoryView
  */
 
 /**
- * @param {object} tracker - a `Tracker` record (model.js)
+ * @param {object} tree - a `History` record (model.js)
  * @param {object|null} [history] - the history it is of (its runtime state)
  */
-export function createTrackerView(tracker, history = null) {
-  const step = lookupOf(tracker.steps);
-  const branch = lookupOf(tracker.branches);
-  const group = lookupOf(tracker.groups);
-  const turn = lookupOf(tracker.turns);
+export function createHistoryView(tree, history = null) {
+  const step = lookupOf(tree.steps);
+  const branch = lookupOf(tree.branches);
+  const group = lookupOf(tree.groups);
+  const turn = lookupOf(tree.turns);
   const cache = new Map();
   const once = (key, compute) => {
     if (!cache.has(key)) cache.set(key, compute());
@@ -101,30 +101,30 @@ export function createTrackerView(tracker, history = null) {
   };
 
   const view = {
-    tracker,
-    id: tracker.id,
-    name: tracker.name,
-    headId: tracker.headId,
-    rootId: tracker.rootId,
-    activeBranch: tracker.activeBranch,
-    mainBranch: tracker.mainBranch,
-    /** The recording switch (`Tracker.paused`: null while it records). */
-    recording: tracker.paused === null,
-    pausedAt: tracker.paused?.at ?? null,
+    history: tree,
+    id: tree.id,
+    name: tree.name,
+    headId: tree.headId,
+    rootId: tree.rootId,
+    activeBranch: tree.activeBranch,
+    mainBranch: tree.mainBranch,
+    /** The recording switch (`History.paused`: null while it records). */
+    recording: tree.paused === null,
+    pausedAt: tree.paused?.at ?? null,
     step,
     branch,
     group,
     turn,
-    /** The tracker's steps, the opening not counted (as everywhere in the panel). */
-    get stepCount() { return Math.max(0, sizeOf(tracker.steps) - 1); },
-    branches: () => valuesOf(tracker.branches),
-    groups: () => valuesOf(tracker.groups),
-    turns: () => valuesOf(tracker.turns),
-    steps: () => valuesOf(tracker.steps),
-    journal: () => valuesOf(tracker.journal),
-    /** How many conversations are kept with the tracker (a map by conversation id, or the model's pairs). */
-    get chatCount() { return sizeOf(tracker.chats); },
-    notes: () => tracker.notes ?? [],
+    /** The history's steps, the opening not counted (as everywhere in the panel). */
+    get stepCount() { return Math.max(0, sizeOf(tree.steps) - 1); },
+    branches: () => valuesOf(tree.branches),
+    groups: () => valuesOf(tree.groups),
+    turns: () => valuesOf(tree.turns),
+    steps: () => valuesOf(tree.steps),
+    journal: () => valuesOf(tree.journal),
+    /** How many conversations are kept with the history (a map by conversation id, or the model's pairs). */
+    get chatCount() { return sizeOf(tree.chats); },
+    notes: () => tree.notes ?? [],
 
     /** "Branch here" waiting for the next change: `{name, from}`, or null. */
     pending: typeof history?.pending === 'function' ? history.pending() : null,
@@ -163,7 +163,7 @@ export function createTrackerView(tracker, history = null) {
      * input's own cause).
      */
     stale: () => once('stale', () => {
-      const read = typeof history?.stale === 'function' && view.tracker === history.active ? history.stale() : [];
+      const read = typeof history?.stale === 'function' && view.history === history.active ? history.stale() : [];
       return new Map(read.map(entry => [entry.step.id, { cause: entry.cause ?? null, inputs: entry.inputs ?? [], causes: entry.causes ?? {} }]));
     }),
     /** While paused, what a move would ask about: `{domains, remembered}`, or null (nothing to ask). */
@@ -188,12 +188,28 @@ export function canUndo(view) {
   return view !== null && (view.step(view.headId)?.parent ?? null) !== null;
 }
 
-/** The step redo shows: the head's child on the path to the active branch's tip, or null. */
+/** The step redo starts with: the head's child on the path to the active branch's tip, or null. */
 export function redoTarget(view) {
   if (view === null) return null;
   const index = view.pathIndex().get(view.headId);
   if (index === undefined) return null;
   return view.path()[index + 1]?.id ?? null;
+}
+
+/**
+ * What Undo from `stepId`, or Redo to it, is called: the step, or the press
+ * it is one of several steps of (`Group.asOne`), which both take whole.
+ *
+ * @param {(id: string) => {label: string, group: string|null}|undefined} stepOf
+ * @param {(id: string) => {name: string, asOne?: boolean}|undefined} groupOf
+ * @param {string} stepId
+ * @returns {string|null}
+ */
+export function pressLabel(stepOf, groupOf, stepId) {
+  const step = stepOf(stepId);
+  if (step === undefined) return null;
+  const group = step.group === null ? undefined : groupOf(step.group);
+  return group?.asOne === true ? group.name : step.label;
 }
 
 // ---------------------------------------------------------------------------
@@ -230,7 +246,7 @@ export function createHistoryActions(dispatch) {
  * Why a step cannot be reverted as a new step, or null: a later
  * step on the path to the step shown changed one of its parts too.
  *
- * @param {TrackerView} view
+ * @param {HistoryView} view
  * @param {string} stepId
  * @param {(domain: string) => string} domainName
  */
@@ -252,7 +268,7 @@ export function revertProblem(view, stepId, domainName) {
  * Consecutive steps of one branch, `from` to `to` (inclusive), as a list, or
  * a problem: the steps a group or a squash takes.
  *
- * @param {TrackerView} view
+ * @param {HistoryView} view
  * @param {string} from
  * @param {string} to
  * @returns {{steps: object[], problem: string|null}}
@@ -279,7 +295,7 @@ function stepRun(view, from, to) {
  * The steps a group of `from`..`to` takes: widened to whole turns,
  * with the sentence that says so, or the reason it cannot be made.
  *
- * @param {TrackerView} view
+ * @param {HistoryView} view
  * @param {string} from
  * @param {string} to
  * @returns {{from: string, to: string, steps: object[], widened: string|null, problem: string|null}}
@@ -318,20 +334,12 @@ export function groupRange(view, from, to) {
 }
 
 /**
- * Why `from`..`to` cannot be squashed into one step, or null: a
- * branch starts inside the run (anywhere but its last step).
- *
- * @param {TrackerView} view
- * @param {string} from
- * @param {string} to
- */
-/**
  * The group a step can be added to (`history.group.extend`): the nearest
  * group before it on its own branch, with nothing grouped between, so the
  * group grows to it taking in every step between. Null when the step is
  * grouped itself, or no group comes before it on its branch.
  *
- * @param {TrackerView} view
+ * @param {HistoryView} view
  * @param {string} to - the step the group would end at
  * @returns {{group: object, steps: number}|null} - `steps`: how many it takes in
  */
@@ -349,6 +357,14 @@ export function extendableGroup(view, to) {
   return null;
 }
 
+/**
+ * Why `from`..`to` cannot be squashed into one step, or null: it is no run of
+ * two or more steps, or a branch starts inside it (anywhere but its last step).
+ *
+ * @param {HistoryView} view
+ * @param {string} from
+ * @param {string} to
+ */
 export function squashProblem(view, from, to) {
   const run = stepRun(view, from, to);
   if (run.problem !== null) return run.problem;

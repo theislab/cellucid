@@ -46,7 +46,7 @@ function assertExactString(value, label, { max = Number.POSITIVE_INFINITY } = {}
     /^\s|\s$/.test(value) ||
     Array.from(value).length > max
   ) {
-    throw new Error(`${label} must be an exact nonblank string`);
+    throw Object.assign(new Error(`${label} must be an exact nonblank string`), { code: 'annotation-lock-text' });
   }
   return value;
 }
@@ -55,7 +55,7 @@ function storageFailure(storageName, operation, cause) {
   const error = new Error(
     `${storageName} ${operation} failed for the annotation scope lock`
   );
-  error.code = 'LOCK_STORAGE_FAILED';
+  error.code = 'annotation-lock-storage-failed';
   error.cause = cause;
   return error;
 }
@@ -73,13 +73,13 @@ function createTabId() {
     const error = new Error(
       'crypto.randomUUID is required for exact cross-tab annotation locking'
     );
-    error.code = 'LOCK_PLATFORM_UNAVAILABLE';
+    error.code = 'random-uuid-unavailable';
     throw error;
   }
   const id = crypto.randomUUID();
   if (!UUID_PATTERN.test(id)) {
     const error = new Error('crypto.randomUUID returned an invalid UUID');
-    error.code = 'LOCK_PLATFORM_INVALID';
+    error.code = 'annotation-lock-invalid-uuid';
     throw error;
   }
   return id;
@@ -89,7 +89,7 @@ function readSessionItem(key) {
   try {
     const kept = webStorage('sessionStorage');
     if (kept === null) {
-      throw new Error('sessionStorage is unavailable');
+      throw Object.assign(new Error('sessionStorage is unavailable'), { code: 'session-storage-unavailable' });
     }
     return kept.getItem(key);
   } catch (cause) {
@@ -101,7 +101,7 @@ function writeSessionItem(key, value) {
   try {
     const kept = webStorage('sessionStorage');
     if (kept === null) {
-      throw new Error('sessionStorage is unavailable');
+      throw Object.assign(new Error('sessionStorage is unavailable'), { code: 'session-storage-unavailable' });
     }
     kept.setItem(key, value);
   } catch (cause) {
@@ -113,7 +113,7 @@ function readLocalItem(key) {
   try {
     const kept = webStorage('localStorage');
     if (kept === null) {
-      throw new Error('localStorage is unavailable');
+      throw Object.assign(new Error('localStorage is unavailable'), { code: 'local-storage-unavailable' });
     }
     return kept.getItem(key);
   } catch (cause) {
@@ -125,7 +125,7 @@ function writeLocalItem(key, value) {
   try {
     const kept = webStorage('localStorage');
     if (kept === null) {
-      throw new Error('localStorage is unavailable');
+      throw Object.assign(new Error('localStorage is unavailable'), { code: 'local-storage-unavailable' });
     }
     kept.setItem(key, value);
   } catch (cause) {
@@ -137,7 +137,7 @@ function removeLocalItem(key) {
   try {
     const kept = webStorage('localStorage');
     if (kept === null) {
-      throw new Error('localStorage is unavailable');
+      throw Object.assign(new Error('localStorage is unavailable'), { code: 'local-storage-unavailable' });
     }
     kept.removeItem(key);
   } catch (cause) {
@@ -157,7 +157,7 @@ function lockStorageKey(scopeKey) {
 function parseLockRecord(raw) {
   if (raw === null) return null;
   if (typeof raw !== 'string' || raw === '') {
-    throw new Error('Annotation scope lock record must be nonempty JSON text');
+    throw Object.assign(new Error('Annotation scope lock record must be nonempty JSON text'), { code: 'annotation-lock-record-text' });
   }
   const parsed = parseExactJson(raw, { path: 'annotation scope lock record' });
   if (
@@ -169,13 +169,13 @@ function parseLockRecord(raw) {
     !Object.hasOwn(parsed, 'acquiredAt') ||
     !Object.hasOwn(parsed, 'expiresAtMs')
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Annotation scope lock record must contain exactly owner, acquiredAt, and expiresAtMs'
-    );
+    ), { code: 'annotation-lock-record-keys' });
   }
   const owner = assertExactString(parsed.owner, 'Annotation lock owner', { max: 36 });
   if (!UUID_PATTERN.test(owner)) {
-    throw new Error('Annotation lock owner must be an exact UUID');
+    throw Object.assign(new Error('Annotation lock owner must be an exact UUID'), { code: 'annotation-lock-owner' });
   }
   const acquiredAt = assertExactString(
     parsed.acquiredAt,
@@ -186,10 +186,10 @@ function parseLockRecord(raw) {
     !UTC_INSTANT_PATTERN.test(acquiredAt) ||
     new Date(acquiredAt).toISOString() !== acquiredAt
   ) {
-    throw new Error('Annotation lock acquisition time must be an exact UTC instant');
+    throw Object.assign(new Error('Annotation lock acquisition time must be an exact UTC instant'), { code: 'annotation-lock-acquired' });
   }
   if (!Number.isSafeInteger(parsed.expiresAtMs) || parsed.expiresAtMs < 1) {
-    throw new Error('Annotation lock expiry must be a positive safe integer');
+    throw Object.assign(new Error('Annotation lock expiry must be a positive safe integer'), { code: 'annotation-lock-expiry' });
   }
   return { owner, acquiredAt, expiresAtMs: parsed.expiresAtMs };
 }
@@ -203,16 +203,16 @@ export class CommunityAnnotationScopeLock extends EventEmitter {
   constructor({ leaseMs = DEFAULT_LEASE_MS, renewMs = DEFAULT_RENEW_MS } = {}) {
     super();
     if (!Number.isSafeInteger(leaseMs) || leaseMs < 8_000) {
-      throw new Error('Annotation lock leaseMs must be a safe integer of at least 8000');
+      throw Object.assign(new Error('Annotation lock leaseMs must be a safe integer of at least 8000'), { code: 'annotation-lock-lease' });
     }
     if (
       !Number.isSafeInteger(renewMs) ||
       renewMs < 2_000 ||
       renewMs > leaseMs - 1_000
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Annotation lock renewMs must be a safe integer from 2000 through leaseMs - 1000'
-      );
+      ), { code: 'annotation-lock-renew' });
     }
     this._tabId = null;
     this._scopeKey = null;
@@ -232,7 +232,7 @@ export class CommunityAnnotationScopeLock extends EventEmitter {
     if (stored !== null) {
       const existing = assertExactString(stored, 'Annotation tab id', { max: 36 });
       if (!UUID_PATTERN.test(existing)) {
-        throw new Error('Stored annotation tab id must be an exact UUID');
+        throw Object.assign(new Error('Stored annotation tab id must be an exact UUID'), { code: 'annotation-lock-tab-id' });
       }
       this._tabId = existing;
       return existing;
@@ -295,7 +295,7 @@ export class CommunityAnnotationScopeLock extends EventEmitter {
     } catch (cause) {
       return {
         ok: false,
-        code: cause?.code || 'LOCK_RECORD_INVALID',
+        code: cause?.code || 'annotation-lock-record',
         scopeKey: nextScopeKey ?? null,
         message: `Unable to establish the exact annotation scope lock: ${cause?.message || cause}`,
         cause,
@@ -317,7 +317,7 @@ export class CommunityAnnotationScopeLock extends EventEmitter {
     let key = null;
     try {
       key = normalizeScopeKey(scopeKey);
-      if (!key) throw new Error('A lock is taken over by its exact scope key');
+      if (!key) throw Object.assign(new Error('A lock is taken over by its exact scope key'), { code: 'annotation-lock-scope' });
       this.release();
       writeLocalItem(lockStorageKey(key), JSON.stringify({
         owner: this.getTabId(),
@@ -328,7 +328,7 @@ export class CommunityAnnotationScopeLock extends EventEmitter {
     } catch (cause) {
       return {
         ok: false,
-        code: cause?.code || 'LOCK_RECORD_INVALID',
+        code: cause?.code || 'annotation-lock-record',
         scopeKey: key,
         message: `Unable to take over the annotation scope lock: ${cause?.message || cause}`,
       };
@@ -344,7 +344,7 @@ export class CommunityAnnotationScopeLock extends EventEmitter {
     if (existing && !isExpired(existing, now) && existing.owner !== tabId) {
       return {
         ok: false,
-        code: 'LOCK_HELD',
+        code: 'annotation-lock-held',
         scopeKey,
           message:
           'Another browser tab/window is already connected to this annotation project.\n' +
@@ -367,7 +367,7 @@ export class CommunityAnnotationScopeLock extends EventEmitter {
     if (!confirmed || confirmed.owner !== tabId || isExpired(confirmed, nowMs())) {
       return {
         ok: false,
-        code: 'LOCK_VERIFY_FAILED',
+        code: 'annotation-lock-not-verified',
         scopeKey,
         message:
           'Failed to acquire the cross-tab lock for this annotation project.\n' +
@@ -382,7 +382,7 @@ export class CommunityAnnotationScopeLock extends EventEmitter {
     if (!this.isHolding(scopeKey)) {
       return {
         ok: false,
-        code: 'LOCK_VERIFY_FAILED',
+        code: 'annotation-lock-not-verified',
         scopeKey,
         message: 'The annotation scope lock was lost during renewal setup',
       };
@@ -524,7 +524,7 @@ export class CommunityAnnotationScopeLock extends EventEmitter {
     }
     this.emit('lost', {
       scopeKey,
-      code: 'LOCK_LOST',
+      code: 'annotation-lock-lost',
       message:
         'This tab lost the cross-tab lock for the current annotation project.\n' +
         'To prevent accidental overwrites or silent data loss, the app must disconnect from the annotation repo.\n\n' +

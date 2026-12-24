@@ -1,25 +1,26 @@
 /**
- * The app must accept every field key the writers publish.
+ * The app must accept every field key a file brings, and hold every name it
+ * is given to the writers' rule.
  *
- * A field key reaches validateFieldKey() (`data/field-key.js`) from two directions:
- * the reader types one (rename, user-defined field), and a producer writes one
- * as an obs column or a gene name, which requireField() checks on every overlay
- * and rename path. The field list check (data-loaders.js) accepts the producer's
- * key long before those paths run, so a key the writers allow and this
- * validator rejects loads fine and then throws the first time the reader
- * touches the field.
+ * A field key reaches `data/field-key.js` from two directions. A file brings
+ * one, as an obs column or a gene name, which requireField() checks on every
+ * overlay and rename path; the field list check (data-loaders.js) accepts it
+ * long before those paths run, so a key validateFieldKey() rejects loads fine
+ * and then throws the first time the reader touches the field. And a person
+ * gives one (rename, user-defined field), which validateNewFieldKey() checks.
  *
- * The rule is therefore the writers' identity rule, character for character:
+ * The second rule is the writers' identity rule, character for character:
  * cellucid-python's _require_field_identities() and cellucid-r's
  * .require_field_identities() require a non-empty string, distinct on its
  * axis, with no leading or trailing whitespace and no character that has no
- * glyph. Nothing narrower, and nothing wider.
+ * glyph. The first is wider by the white space alone: a file neither writer
+ * made may hold it.
  */
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { validateFieldKey } from '../assets/js/data/field-key.js';
+import { validateFieldKey, validateNewFieldKey } from '../assets/js/data/field-key.js';
 
 // Keys both writers publish without complaint. Each one is a name a real
 // dataset carries.
@@ -38,28 +39,31 @@ const WRITER_ACCEPTED = [
 ];
 
 // Keys both writers reject, because the stored value differs from the drawn
-// one: a control character, a zero-width character, or edge whitespace.
+// one: a control character, a zero-width character, or edge whitespace; each
+// with the code of the rule it breaks.
 const WRITER_REJECTED = [
-  ['leading space', ' Liver'],
-  ['trailing space', 'Liver '],
-  ['trailing non-breaking space', 'Liver\u00A0'],
-  ['ideographic space at the end', 'Liver\u3000'],
-  ['tab inside', 'Li\u0009ver'],
-  ['newline inside', 'Li\u000Aver'],
-  ['C1 control inside', 'Li\u0085ver'],
-  ['delete inside', 'Li\u007Fver'],
-  ['zero width space inside', 'Li\u200Bver'],
-  ['word joiner inside', 'Li\u2060ver'],
-  ['byte order mark inside', 'Li\uFEFFver'],
+  ['leading space', ' Liver', 'field-name-space'],
+  ['trailing space', 'Liver ', 'field-name-space'],
+  ['trailing non-breaking space', 'Liver\u00A0', 'field-name-space'],
+  ['ideographic space at the end', 'Liver\u3000', 'field-name-space'],
+  ['tab inside', 'Li\u0009ver', 'field-name-control-character'],
+  ['newline inside', 'Li\u000Aver', 'field-name-control-character'],
+  ['C1 control inside', 'Li\u0085ver', 'field-name-control-character'],
+  ['delete inside', 'Li\u007Fver', 'field-name-control-character'],
+  ['zero width space inside', 'Li\u200Bver', 'field-name-zero-width-character'],
+  ['word joiner inside', 'Li\u2060ver', 'field-name-zero-width-character'],
+  ['byte order mark inside', 'Li\uFEFFver', 'field-name-zero-width-character'],
 ];
 
 test('every key the writers publish is accepted', () => {
   for (const key of WRITER_ACCEPTED) {
-    assert.equal(
-      validateFieldKey(key),
-      true,
-      `the writers publish ${JSON.stringify(key)} and the app rejected it`,
-    );
+    for (const validate of [validateFieldKey, validateNewFieldKey]) {
+      assert.equal(
+        validate(key),
+        true,
+        `the writers publish ${JSON.stringify(key)} and the app rejected it`,
+      );
+    }
   }
 });
 
@@ -73,13 +77,15 @@ test('no length cap rejects a name a producer may publish', () => {
   assert.equal(validateFieldKey('g'.repeat(4096)), true);
 });
 
-test('every key the writers reject is rejected', () => {
-  for (const [description, key] of WRITER_REJECTED) {
+test('every key the writers reject is rejected as a name given, and only its white space is taken from a file', () => {
+  for (const [description, key, code] of WRITER_REJECTED) {
     assert.throws(
-      () => validateFieldKey(key),
-      /Field name/,
+      () => validateNewFieldKey(key),
+      { code },
       `the writers reject ${description} and the app accepted it`,
     );
+    if (code === 'field-name-space') assert.equal(validateFieldKey(key), true, `a file may bring a ${description}`);
+    else assert.throws(() => validateFieldKey(key), { code });
   }
 });
 
@@ -87,7 +93,7 @@ test('a key that is not a non-empty string is rejected', () => {
   for (const key of ['', null, undefined, 0, 1, {}, [], Symbol('k')]) {
     assert.throws(
       () => validateFieldKey(key),
-      /Field name must be a non-empty string/,
+      { code: 'field-name-empty' },
     );
   }
 });
@@ -95,10 +101,10 @@ test('a key that is not a non-empty string is rejected', () => {
 test('a rejected key is reported with the code point that caused it', () => {
   assert.throws(
     () => validateFieldKey('Li\u200Bver'),
-    /zero-width character U\+200B/,
+    { code: 'field-name-zero-width-character' },
   );
   assert.throws(
     () => validateFieldKey('Li\u0007ver'),
-    /control character U\+0007/,
+    { code: 'field-name-control-character' },
   );
 });

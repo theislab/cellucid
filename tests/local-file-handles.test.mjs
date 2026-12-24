@@ -6,8 +6,7 @@
  * a reopen asks the browser for leave to read it unless given, and refuses,
  * saying to choose it again with Open…, when leave is refused, when it is
  * gone or when it changed (a gone or changed one is forgotten). My datasets
- * lists the datasets they open and forgets them; a tab notes which local dataset it shows,
- * in its own sessionStorage, so its reload can offer it. Browsers without
+ * lists the datasets they open and forgets them. Browsers without
  * handles keep and offer nothing. A save into a folder asks leave to write
  * only when not given, and keeps the folder again as it is once written.
  */
@@ -26,8 +25,6 @@ import {
   onLocalFilesChange,
   readKeptLocalFile,
   readPermissionOf,
-  rememberTabDataset,
-  tabLocalDataset,
   writePermission,
 } from '../assets/js/app/library/local-file-handles.js';
 
@@ -138,6 +135,7 @@ test('a reopen asks for leave inside the click; refused, it says to choose the f
   await assert.rejects(readKeptLocalFile('id', record, { store }), error => {
     assert.equal(isExplainedFailure(error), true);
     assert.equal(error.details.reopen, 'refused');
+    assert.equal(error.code, 'handle-refused');
     assert.equal(error.message, 'Reading "cells.h5ad" was not allowed. Choose it with Open… › File… to open it.');
     return true;
   });
@@ -169,6 +167,7 @@ test('a file gone or changed since is not reopened under its dataset\'s name, an
   current = fileOf('cells.h5ad', 3, T0 + 1000);
   await assert.rejects(readKeptLocalFile('id', await keptLocalFile('id', store), { store }), error => {
     assert.equal(error.details.reopen, 'changed');
+    assert.equal(error.code, 'handle-changed');
     assert.equal(error.message, '"cells.h5ad" changed since it was opened here. Choose it with Open… › File… to open it as it is now.');
     return true;
   });
@@ -176,12 +175,8 @@ test('a file gone or changed since is not reopened under its dataset\'s name, an
 
   await keepLocalFile('id', { handle, files: [current], kind: 'file' }, store);
   current = null;
-  await assert.rejects(readKeptLocalFile('id', await keptLocalFile('id', store), { store }), error => {
-    assert.equal(error.details.reopen, 'gone');
-    assert.match(error.message, /^"cells\.h5ad" is no longer where it was opened from \(moved, renamed or deleted\)\. Choose it with Open… › File… where it is now\.$/);
-    assert.equal(error.cause.name, 'NotFoundError');
-    return true;
-  });
+  await assert.rejects(readKeptLocalFile('id', await keptLocalFile('id', store), { store }),
+    error => error.code === 'handle-gone' && error.details.reopen === 'gone' && error.cause.name === 'NotFoundError');
   assert.equal(await keptLocalFile('id', store), null);
 });
 
@@ -201,6 +196,7 @@ test('a file that cannot be read now, or whose leave was withdrawn, is said so a
   failure = 'NotReadableError';
   await assert.rejects(readKeptLocalFile('id', await keptLocalFile('id', store), { store }), error => {
     assert.equal(error.details.reopen, 'unreadable');
+    assert.equal(error.code, 'handle-unreadable');
     assert.equal(error.message, '"cells.h5ad" could not be read just now: it may be in use by another program, or not on this ' +
       'computer yet (a file in a cloud folder before it downloads). Try again in a moment, or choose it with Open… › File… to open it.');
     return true;
@@ -233,11 +229,9 @@ test('a folder is kept with the digest of every file\'s path, size and time, and
   assert.deepEqual(files.map(file => file.webkitRelativePath), ['cells.zarr/.zgroup', 'cells.zarr/.zmetadata']);
 
   contents = { ...contents, '.zmetadata': fileOf('.zmetadata', 10) };
-  await assert.rejects(readKeptLocalFile('zarr_cells', record, { store }), error => {
-    assert.equal(error.details.reopen, 'changed');
-    assert.match(error.message, /Choose it with Open… › Folder… to open it as it is now\.$/);
-    return true;
-  });
+  await assert.rejects(readKeptLocalFile('zarr_cells', record, { store }),
+    error => error.code === 'handle-changed' && error.details.reopen === 'changed' && error.message.includes('Folder…'),
+    'the person is sent to the menu\'s folder, not to a file');
   assert.equal(await keptLocalFile('zarr_cells', store), null);
 });
 
@@ -300,22 +294,4 @@ test('the kept files are listed, most recently opened first, and forgotten by ke
   const failing = { ...mapStore(), entries: async () => { throw new Error('blocked'); } };
   assert.deepEqual(await listLocalFiles(failing), []);
   assert.equal(await forgetLocalFiles(null, failing), 0);
-});
-
-test('a tab notes the local dataset it shows, in its own storage, and forgets it when another is shown', () => {
-  const values = new Map();
-  const storage = {
-    getItem: key => values.get(key) ?? null,
-    setItem: (key, value) => values.set(key, String(value)),
-    removeItem: key => values.delete(key),
-  };
-  assert.equal(tabLocalDataset(storage), null);
-  rememberTabDataset({ sourceType: 'local-user', datasetId: 'h5ad_cells_1a2b3c4d' }, storage);
-  assert.equal(tabLocalDataset(storage), 'h5ad_cells_1a2b3c4d');
-  rememberTabDataset({ sourceType: 'local-demo', datasetId: 'suo' }, storage);
-  assert.equal(tabLocalDataset(storage), null);
-  const blocked = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); }, removeItem() {} };
-  rememberTabDataset({ sourceType: 'local-user', datasetId: 'x' }, blocked);
-  assert.equal(tabLocalDataset(blocked), null);
-  assert.equal(tabLocalDataset(null), null);
 });

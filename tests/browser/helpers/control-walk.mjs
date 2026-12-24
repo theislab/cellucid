@@ -31,8 +31,12 @@
  *   action that requires another first (a Compute method that computes the
  *   neighbors it needs) makes one step for each as one chain in one group,
  *   and as many undos put every domain back;
- * - a history control (a step shown, a tracker, a deleted step, a rename)
+ * - a history control (a step shown, a history, a deleted step, a rename)
  *   moved the history, which shows exactly the values it records.
+ *
+ * Every domain is recorded (History settings › "Panels and theme",
+ * off by default, is on), so a panel's or the theme's control is judged as
+ * a step and its undo like any other.
  *
  * A control that changes nothing (an info button, a menu, a dialog, a
  * download, a file picker, an expander) is recognized by that effect, not
@@ -89,7 +93,7 @@ import { expect } from './test.mjs';
 import { APP_ORIGIN, ENCODED_SAMPLE_CATALOG_URL, SAMPLE_ORIGIN } from './origins.mjs';
 import { dismissWelcome } from './welcome.mjs';
 import { waitForDatasetReady, waitForPageAtRest } from './dataset-ready.mjs';
-import { takeSteps, waitForHistory } from './state-history.mjs';
+import { recordLayoutSteps, takeSteps, waitForHistory } from './state-history.mjs';
 import { chooseFiles } from './file-input.mjs';
 import {
   COUNTS, GRAPH_AND_VECTORS, LEFT_OUT, OUTSIDE_SECTIONS, PARTS, PART_TESTS, SECTIONS, TRAJECTORY, WALK_TESTS, readWalkWeights, recordWalkWeight,
@@ -119,7 +123,7 @@ function sectionOf(control) {
  * overlay flowing or smoke animating takes about half a second, and each
  * such control tens of seconds where a GPU takes under one, so no fixed
  * budget a control fits both (measured:
- * 38_decisions_testing_and_hosted_runners.md).
+ * 38_decisions_testing_and_hosted_runners/measurements.md).
  *
  * What bounds the walk is progress, measured on the page it walks: a wait of
  * the walk (`timed`) that has not ended after `HANG_FACTOR` times the slowest
@@ -245,6 +249,7 @@ async function installWalker(page) {
     const { stateFingerprint } = await import('/assets/js/app/state/domains/fingerprint.js');
     const { isGeneratedDomId } = await import('/assets/js/app/utils/dom-id.js');
     const { historySettings, setHistorySetting } = await import('/assets/js/app/history/history-settings.js');
+    const { createStillness, elementWords } = await import('/tests/browser/helpers/stillness.mjs');
 
     const INTERACTIVE = [
       'button', 'input', 'select', 'textarea', 'summary', 'a[href]', '[role="button"]', '[role="menuitem"]',
@@ -253,7 +258,7 @@ async function installWalker(page) {
     ].join(', ');
     // Not controls of the app: the page's own frame (welcome, license, the
     // text for search engines, the footer) and the notifications.
-    const OUTSIDE = '#welcome-modal, #license-modal, main.sr-only, #copyright, #notification-center';
+    const OUTSIDE = '#welcome-modal, #license-modal, section.sr-only, #copyright, #notification-center';
     const INPUT_ROLES = {
       checkbox: 'checkbox', radio: 'radio', range: 'slider', number: 'spinbutton', color: 'color', file: 'file',
       button: 'button', submit: 'button', reset: 'button', search: 'searchbox',
@@ -392,16 +397,16 @@ async function installWalker(page) {
       return window._cellucidHistories?.current() ?? null;
     }
 
-    /** The history's facts: which history, tracker, head, steps. */
+    /** The history's facts: the same page's histories, the one in use, its head and steps. */
     function tree() {
       const current = history();
       const active = current?.active ?? null;
       if (active === null) return null;
       const steps = [...active.steps.values()];
       return {
-        history: current === window.__walk.history ? 'same' : 'replaced',
-        tracker: active.id,
-        trackers: current.trackers().map(item => `${item.id}:${item.name}`),
+        owner: current === window.__walk.history ? 'same' : 'replaced',
+        history: active.id,
+        histories: current.histories().map(item => `${item.id}:${item.name}`),
         head: active.headId,
         branch: active.activeBranch,
         tip: active.branches.get(active.activeBranch).tip,
@@ -428,6 +433,9 @@ async function installWalker(page) {
 
     const frame = () => new Promise(resolve => requestAnimationFrame(() => resolve()));
 
+    /** The facts of `record`, each under the name of what it is a fact of. */
+    const prefixed = (of, record) => Object.fromEntries(Object.entries(record ?? {}).map(([name, value]) => [`${of}'s ${name}`, value]));
+
     /**
      * Wait until nothing is under way (`underWay`: but a run the walk holds,
      * `holdRuns`) (the dispatcher's actions, long work
@@ -436,11 +444,11 @@ async function installWalker(page) {
      * the history's operations and observed changes: `history.idle()`), no
      * camera moves, and three reads of the fingerprint and the history, two
      * frames apart, agree: a control's own work that starts a frame later (a
-     * module it loads first) is waited for too.
+     * module it loads first) is waited for too. One that gives up says what
+     * never came to rest.
      */
     async function settle({ underWay = false } = {}) {
-      let last = null;
-      let agreed = 0;
+      const stillness = createStillness();
       // The slowest frame waited for: how fast the page draws now (the walk's `actionTimeout`).
       let frameMs = 0;
       window.__walk.stats.settles += 1;
@@ -463,14 +471,18 @@ async function installWalker(page) {
         const now = await facts();
         window.__walk.stats.factsMs += performance.now() - start;
         // A part of the page that says it is busy (the State panel making a report) is under way too.
-        const moving = window._cellucidViewer?.isCameraInMotion?.() === true
-          || document.querySelector('[aria-busy="true"]') !== null;
-        const key = JSON.stringify([now.fingerprint.digest, now.tree, now.shown]);
-        agreed = !moving && key === last ? agreed + 1 : 0;
+        const agreed = stillness.take({
+          underWay: [
+            ...(window._cellucidViewer?.isCameraInMotion?.() === true ? ['the camera'] : []),
+            ...[...document.querySelectorAll('[aria-busy="true"]')].map(elementWords),
+          ],
+          facts: {
+            ...prefixed('the state', now.fingerprint.domains), ...prefixed('the history', now.tree), ...prefixed('the state shown', now.shown),
+          },
+        });
         if (agreed >= 2) return { ...now, frameMs };
-        last = key;
       }
-      throw new Error('the state never settled');
+      throw new Error(`the state never settled, ${stillness.words()}`);
     }
 
     /** The history as it is now, with every value its steps name. */
@@ -478,8 +490,8 @@ async function installWalker(page) {
       const current = history();
       const saved = current.snapshot();
       const values = new Map();
-      for (const tracker of saved.trackers) {
-        for (const step of tracker.steps) {
+      for (const history of saved.histories) {
+        for (const step of history.steps) {
           for (const hash of [...Object.values(step.before), ...Object.values(step.after)]) {
             if (!values.has(hash)) values.set(hash, current.pool.get(hash));
           }
@@ -659,23 +671,25 @@ async function installWalker(page) {
        * the notifications aside) and two reads two frames apart agree.
        */
       async transientSettled(allowed) {
-        let last = null;
+        const stillness = createStillness();
+        // An animation that ran in the last read: what it leaves is read twice.
+        let ran = false;
         for (let round = 0; round < 600; round++) {
           await frame();
           await frame();
           const running = document.getAnimations().filter(animation => animation.playState === 'running'
             && Number.isFinite(animation.effect?.getComputedTiming().endTime ?? Infinity)
             && !(animation.effect?.target instanceof Element && animation.effect.target.closest(OUTSIDE) !== null));
-          if (running.length > 0) {
-            await Promise.all(running.map(animation => animation.finished.catch(() => {})));
-            last = null;
-            continue;
-          }
-          const now = this.transientOpen(allowed);
-          if (now === last) return now;
-          last = now;
+          const open = this.transientOpen(allowed);
+          const agreed = stillness.take({
+            underWay: running.map(({ effect }) => `an animation of ${effect?.target instanceof Element ? elementWords(effect.target) : 'nothing'}`),
+            facts: { 'what is open': open },
+          });
+          if (agreed >= (ran ? 2 : 1)) return open;
+          ran = running.length > 0;
+          await Promise.all(running.map(animation => animation.finished.catch(() => {})));
         }
-        throw new Error('what a control opened never stood still');
+        throw new Error(`what a control opened never stood still, ${stillness.words()}`);
       },
     };
   });
@@ -769,6 +783,7 @@ async function operate(page, control) {
         numeric: ['decimal', 'numeric'].includes(input.inputMode) || (input.value !== '' && Number.isFinite(Number(input.value))),
         value: input.value ?? '',
         gene: input.id === 'gene-expression-search',
+        lines: input.tagName === 'TEXTAREA',
       }));
       if (field.readOnly) {
         // All a person does with a read-only field: select it to copy.
@@ -784,7 +799,9 @@ async function operate(page, control) {
       }
       await target.fill(text, options);
       await target.press('Enter', options);
-      return `typed ${JSON.stringify(text)} and Enter`;
+      // Enter is a line of a text of several: what is typed there is kept as the person goes on elsewhere.
+      if (field.lines) await page.evaluate(() => /** @type {HTMLElement|null} */ (document.querySelector('[data-walk-target]'))?.blur());
+      return `typed ${JSON.stringify(text)} and Enter${field.lines ? ', and left it' : ''}`;
     }
     default:
       return press(page, target);
@@ -1068,7 +1085,7 @@ function createWalk(page) {
   /** What one operation did, judged from the facts before and after it. */
   async function judge(entry, how, before, after, errorsBefore) {
     const problems = [];
-    if (after.tree?.history !== 'same') throw new Error('replaced the dataset\'s history (another dataset was opened)');
+    if (after.tree?.owner !== 'same') throw new Error('replaced the dataset\'s history (another dataset was opened)');
     // Drift the controls that showed this one left (reported for them) is not this control's.
     const driftBefore = drifted(before);
     const drift = drifted(after).filter(id => !driftBefore.includes(id) || before.fingerprint.domains[id] !== after.fingerprint.domains[id]);
@@ -1088,13 +1105,14 @@ function createWalk(page) {
     const newParents = after.tree.branch === before.tree.branch || newSteps.length === 0 ? []
       : await page.evaluate(ids => ids.map(id => window.__walk.step(id)?.parent ?? null), newSteps);
     const otherBranch = newParents.length > 0 && !newParents.includes(before.tree.head);
-    const sameTrackers = after.tree.tracker === before.tree.tracker && after.tree.trackers.join() === before.tree.trackers.join();
+    const sameHistories = after.tree.history === before.tree.history && after.tree.histories.join() === before.tree.histories.join();
     entry.detail = how;
-    if (newSteps.length > 0 && sameTrackers && removedSteps.length === 0 && !otherBranch) {
+    if (newSteps.length > 0 && sameHistories && removedSteps.length === 0 && !otherBranch) {
       const step = await page.evaluate(id => window.__walk.step(id), after.tree.head);
       // One action that requires another first (a method that computes the neighbors it needs) makes a step for
       // each, as one chain: the steps follow one another from the step shown before, in one group of the history
-      // (`history.js`, a chain's group), and the last is the action asked for. Anything else is more than one step.
+      // (`history.js`, a chain's group), and the last is the action asked for. So does one press that sets an analysis
+      // and runs it (`landing.js` `dispatchAsOne`). Anything else is more than one step.
       const made = newSteps.length === 1 ? [] : await page.evaluate(ids => ids.map(id => ({ id, ...window.__walk.step(id) })), newSteps);
       const chain = [];
       for (let parent = before.tree.head, next; (next = made.find(each => each.parent === parent)) !== undefined; parent = next.id) chain.push(next);
@@ -1107,18 +1125,18 @@ function createWalk(page) {
       if (changed.length === 0) problems.push('made a step that changed nothing');
       entry.outcome = 'step';
       entry.detail = `${how} → "${step?.label}" (${step?.type}; ${changed.join(', ')})`;
-      if (oneChain) entry.detail += `, after ${chain.length - 1} step(s) it required first`;
+      if (oneChain) entry.detail += `, after ${chain.length - 1} step(s) of the same press`;
       if (problems.length === 0) {
-        // Undo, once a step made: a chain is taken back step by step.
+        // Undo until the step shown before: a chain is taken back step by step, the steps of one press together (`Group.asOne`).
         let undone = null;
-        for (let taken = 0; taken < newSteps.length; taken++) undone = await timed('undo', () => page.evaluate(() => window.__walk.undo()));
+        for (let taken = 0; taken < newSteps.length && undone?.tree.head !== before.tree.head; taken++) undone = await timed('undo', () => page.evaluate(() => window.__walk.undo()));
         const back = differing(before.fingerprint, undone.fingerprint);
         if (back.length > 0) problems.push(`undo did not put back ${back.join(', ')}`);
         if (undone.tree.head !== before.tree.head) problems.push(`undo shows ${undone.tree.head}, not ${before.tree.head}`);
       }
     } else if (JSON.stringify(before.tree) !== JSON.stringify(after.tree)) {
       entry.outcome = 'history';
-      const what = !sameTrackers ? 'changed its trackers'
+      const what = !sameHistories ? 'changed its histories'
         : after.tree.ids.length < before.tree.ids.length ? 'lost a step'
           : removedSteps.length > 0 ? `replaced ${removedSteps.length} step(s) with ${newSteps.length}`
             : otherBranch ? `shows branch ${after.tree.branch} (${newSteps.length} new step${newSteps.length === 1 ? '' : 's'})`
@@ -1248,8 +1266,16 @@ function createWalk(page) {
         shownBefore = surface.map(item => item.key);
         seen = new Set([...known, ...surface.filter(item => item.enabled).map(item => item.key)]);
         if (!await mark(page, control.key)) {
-          entry.outcome = 'failed';
-          entry.detail = `was ${await markState(page, control.key)} once the page settled`;
+          const state = await markState(page, control.key);
+          entry.detail = `was ${state} once the page settled`;
+          if (path.length > 0 && state === 'disabled') {
+            // The control it was shown through chose what it cannot run on (a matrix without counts), which the page
+            // says once it has read it: listed, not judged, and walked where the page leaves it enabled.
+            entry.outcome = 'unreached';
+            visited.delete(control.key);
+          } else {
+            entry.outcome = 'failed';
+          }
           return;
         }
         external.length = 0;
@@ -1422,6 +1448,7 @@ const BLOCKED = [];
 const REFUSED = new Set();
 
 async function openFixture(page) {
+  await recordLayoutSteps(page);
   // A copy (pseudocode, a methods paragraph, a link) writes to the clipboard, as a person's page may.
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_ORIGIN });
   // Nothing outside the test servers is reached (a sign-in, a link).
@@ -1631,7 +1658,7 @@ function declareGraphAndVectorsTest(test) {
  * its four methods' forms and Normalized to, the Computed list with a QC
  * result, a gene selection and a PCA open on their diagnostics (Plot,
  * Metric, Expand and the expanded view's PNG, SVG and CSV), and the empty
- * view's Compute one. Each control makes one step or none (a method that
+ * view's Make a UMAP. Each control makes one step or none (a method that
  * computes what it needs first makes one group of steps), and undo puts the
  * state back exactly.
  */
@@ -1674,7 +1701,7 @@ function declareCountsTest(test) {
       PROGRESS.onProgress = null;
     }
     expect(walk.report.length, 'the rows of a file of counts show controls').toBeGreaterThan(20);
-    for (const shown of ['Median', 'Expand', 'PNG', 'CSV', 'Compute one']) expect(walk.report.some(entry => entry.name === shown), `${shown} is walked`).toBe(true);
+    for (const shown of ['Median', 'Expand', 'PNG', 'CSV', 'Make a UMAP']) expect(walk.report.some(entry => entry.name === shown), `${shown} is walked`).toBe(true);
     const failed = walk.report.filter(entry => entry.outcome === 'failed');
     expect(failed.map(line), 'every control either changes nothing or makes one undoable step').toEqual([]);
     if (recordsWalkWeights()) recordWalkWeight(COUNTS, walk.report);

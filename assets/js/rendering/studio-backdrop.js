@@ -35,6 +35,8 @@
  * Everything here is pure: no WebGL, no DOM, no viewer state.
  */
 
+import { smoothstep } from './shade-math.js';
+
 /** The nested mark lattice. Lengths are in normalized data units. */
 export const STUDIO_LATTICE = Object.freeze({
   /** Spacing of family 0; integer coordinates are always on the lattice. */
@@ -161,11 +163,6 @@ export function studioColor01(rgb8) {
   return [rgb8[0] / 255, rgb8[1] / 255, rgb8[2] / 255];
 }
 
-function smoothstep(edge0, edge1, x) {
-  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
-  return t * t * (3 - 2 * t);
-}
-
 /**
  * The weight of one lattice family on one surface.
  *
@@ -258,7 +255,7 @@ export function studioMarkStrength({
 /**
  * The falloff of the glow and of the pool at a radius normalized to their
  * ellipse: 1 at the center, 0 on and outside it. Mirrors `studioFalloff` in
- * `STUDIO_FS_SOURCE`.
+ * `STUDIO_FS_SOURCES`.
  *
  * @param {number} radius
  */

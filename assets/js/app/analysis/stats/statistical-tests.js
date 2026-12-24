@@ -5,33 +5,33 @@
  * - Categorical: Chi-squared test (Yates's correction on a 2x2 table), Fisher's
  *   exact test (2x2), both from the kernel Composition uses
  *   (`categorical-tests.js`)
- * - Continuous: t-test, Mann-Whitney U, ANOVA, Kruskal-Wallis
+ * - Continuous: t-test, Mann-Whitney U, ANOVA, Kruskal-Wallis; of one value a
+ *   sample in groups that share samples, paired t-test, Wilcoxon signed-rank,
+ *   Friedman
  *
- * All tests return p-values, test statistics, and effect sizes where applicable.
+ * All tests return p-values, test statistics, and effect sizes where
+ * applicable, computed in `group-tests.js` and `categorical-tests.js` and
+ * said here.
  */
 
-// Import mathematical functions from centralized math-utils (DRY principle)
-import { ascendingOrder } from '../../../numerics/numeric-order.js';
-import {
-  centredMoments,
-  sampleMoments,
-  computeRanksWithTies,
-  mannWhitneyU as computeMannWhitneyU,
-  welchTTestFromMoments
-} from '../operations/math-utils.js';
-import { chiSquaredSurvival, fSurvival, tTwoSidedP } from '../../../numerics/special.js';
-import { isFiniteNumber } from '../shared/number-utils.js';
+import { isFiniteNumber } from '../../utils/number-utils.js';
+import { finiteValues, requireNumericArrayLike, requireProbability } from './test-values.js';
+import { friedmanTest, pairedTest, rankSumTest, rankVarianceTest, varianceTest, welchTest, wilcoxonSignedRank } from './group-tests.js';
+import { valuesBySample } from './sample-means.js';
+import { starsOf } from './significance.js';
 import { chiSquaredIndependence, fisherExact2x2 } from './categorical-tests.js';
 import { categoryCounts } from '../shared/category-counts.js';
+import { ContractError } from '../../../utils/errors.js';
 import { requireClonedRecord } from '../../../utils/exact-record.js';
-import { formatPValue } from '../../../utils/format-units.js';
+import { NO_VALUE, endlessText, formatPValue } from '../../../utils/format-units.js';
+import { comparedFirst, overReference } from '../../../words/over-reference.js';
 
 /**
  * @typedef {Object} StatisticalResult
  * @property {string} testName - Name of the statistical test
  * @property {number} statistic - Test statistic value
  * @property {number} pValue - p-value
- * @property {string} significance - Significance level (* p<0.05, ** p<0.01, *** p<0.001)
+ * @property {string} significance - Its stars (`significance.js`), `ns`, or `N/A`
  * @property {number|null} effectSize - Effect size (if applicable)
  * @property {string|null} effectSizeType - Type of effect size (e.g., "Cohen's d", "Cramér's V")
  * @property {string} [pValueMethod] - Inference method used for the p-value
@@ -42,74 +42,9 @@ import { formatPValue } from '../../../utils/format-units.js';
 // Helper Functions
 // ============================================================================
 
-
-/**
- * Get significance stars from p-value
- */
-function getSignificance(pValue) {
-  if (!isFiniteNumber(pValue)) return 'N/A';
-  if (pValue < 0.001) return '***';
-  if (pValue < 0.01) return '**';
-  if (pValue < 0.05) return '*';
-  return 'ns';
-}
-
-
-function requireProbability(value, label) {
-  if (!Number.isFinite(value) || value < 0 || value > 1) {
-    throw new RangeError(`${label} must be finite and between 0 and 1`);
-  }
-  return value;
-}
-
-function requireNumericArrayLike(values, label) {
-  const isTypedArray = ArrayBuffer.isView(values) && !(values instanceof DataView);
-  const supported = Array.isArray(values) || isTypedArray;
-  if (!supported || !Number.isSafeInteger(values.length)) {
-    throw new TypeError(`${label} must be an Array or TypedArray`);
-  }
-  if (isTypedArray) {
-    // A numeric TypedArray cannot hold a hole or a non-number: every index in
-    // [0, length) reads back a number by construction. The two views that do
-    // not are the BigInt ones, which read back `bigint`, so they are the only
-    // case that still has to be rejected — and rejecting them by constructor
-    // is exactly as strict as scanning every element, at O(1) instead of O(n).
-    // This matters: the scan would run twice per group on every gene of a
-    // differential-expression run.
-    if (values instanceof BigInt64Array || values instanceof BigUint64Array) {
-      throw new TypeError(`${label} must contain a numeric value at every index`);
-    }
-    return values;
-  }
-  for (let index = 0; index < values.length; index++) {
-    if (
-      !Object.hasOwn(values, index)
-      || typeof values[index] !== 'number'
-    ) {
-      throw new TypeError(`${label} must contain a numeric value at every index`);
-    }
-  }
-  return values;
-}
-
-/**
- * Return the original ArrayLike when every value is finite, otherwise a
- * finite-only Array. Avoiding an unconditional copy matters for large pages.
- */
-function finiteValues(values, label = 'Statistical values') {
-  requireNumericArrayLike(values, label);
-
-  let filtered = null;
-  for (let index = 0; index < values.length; index++) {
-    const value = values[index];
-    if (isFiniteNumber(value)) {
-      if (filtered) filtered.push(value);
-    } else if (!filtered) {
-      filtered = [];
-      for (let prior = 0; prior < index; prior++) filtered.push(values[prior]);
-    }
-  }
-  return filtered ?? values;
+/** The stars a p-value is given, `ns` for none and `N/A` where there is no p-value. */
+export function significanceOf(pValue) {
+  return isFiniteNumber(pValue) ? starsOf(pValue) || 'ns' : 'N/A';
 }
 
 const CATEGORY_TYPE_ORDER = new Map([
@@ -127,7 +62,7 @@ function requireCategoricalValue(value, groupIndex = null, valueIndex = null) {
     const location = groupIndex === null
       ? ''
       : ` at group ${groupIndex + 1}, value ${valueIndex + 1}`;
-    throw new TypeError(
+    throw new ContractError('stats-categorical-value',
       `Categorical statistical value${location} must be a string, ` +
       'finite number, or boolean'
     );
@@ -162,7 +97,7 @@ function compareCategoryValues(left, right) {
 
 function buildCategoricalTable(pageData) {
   if (!Array.isArray(pageData)) {
-    throw new TypeError('Categorical statistical page data must be an array');
+    throw new ContractError('stats-categorical-pages', 'Categorical statistical page data must be an array');
   }
   const pageCounts = [];
   for (let groupIndex = 0; groupIndex < pageData.length; groupIndex++) {
@@ -183,7 +118,7 @@ function buildCategoricalTable(pageData) {
         )
       )
     ) {
-      throw new TypeError(
+      throw new ContractError('stats-categorical-group',
         `Categorical statistical group ${groupIndex + 1} requires a trimmed ` +
         'pageName and array-like values'
       );
@@ -287,7 +222,7 @@ function chiSquaredTestFromTable(table) {
   else if (cramersV < 0.4) effectInterpretation = 'medium';
   else effectInterpretation = 'large';
 
-  const significance = getSignificance(pValue);
+  const significance = significanceOf(pValue);
   return {
     testName,
     statistic: chiSq,
@@ -296,7 +231,7 @@ function chiSquaredTestFromTable(table) {
     effectSize: cramersV,
     effectSizeType: "Cramér's V",
     df,
-    interpretation: pValue < 0.05
+    interpretation: starsOf(pValue) !== ''
       ? `Significant difference in distributions (${effectInterpretation} effect)`
       : 'No significant difference in distributions'
   };
@@ -316,9 +251,9 @@ function fisherExactTestFromTable(table) {
 
   const [[a, b], [c, d]] = observed;
   const { oddsRatio, pValue } = fisherExact2x2(a, b, c, d);
-  const significance = getSignificance(pValue);
-  const oddsRatioContrast = `${rowLabels[0]} vs ${rowLabels[1]}; ` +
-    `${categoryText(categoryValues[0])} vs ${categoryText(categoryValues[1])}`;
+  const significance = significanceOf(pValue);
+  // The odds of the second category over the first are as many times higher in the second group as the other way round.
+  const oddsRatioContrast = [rowLabels, categoryValues.map(categoryText)].map(two => overReference(...comparedFirst(two))).join('; ');
 
   return {
     testName: "Fisher's exact test",
@@ -328,7 +263,7 @@ function fisherExactTestFromTable(table) {
     effectSize: Number.isNaN(oddsRatio) ? null : oddsRatio,
     effectSizeType: `sample OR (${oddsRatioContrast})`,
     pValueMethod: 'Exact (two-sided)',
-    interpretation: pValue < 0.05
+    interpretation: starsOf(pValue) !== ''
       ? 'Significant association between group and category'
       : 'No significant association between group and category'
   };
@@ -346,461 +281,168 @@ function shouldUseFisherExact(table) {
 // Statistical Tests for Continuous Data
 // ============================================================================
 
+/** Why a test was not made, said (`group-tests.js` `TestRefusal`). */
+const REFUSED = Object.freeze({
+  'few-groups': 'Need at least 2 groups',
+  'few-groups-with-values': 'Need at least 2 non-empty groups',
+});
+
+/** The word for an effect's size: the first of `steps` (`[below, word]`) it is under, `most` past them all. */
+const effectWord = (size, steps, most) => steps.find(([below]) => size < below)?.[1] ?? most;
+/** An effect that is a share of the variance (eta-squared, epsilon-squared). */
+const shareWord = share => effectWord(share, [[0.01, 'negligible'], [0.06, 'small'], [0.14, 'medium']], 'large');
+
 /**
- * Independent samples t-test
- * Compares means of two groups
- * @param {number[]} group1 - First group values
- * @param {number[]} group2 - Second group values
+ * A test's numbers as the comparison shows them (`StatisticalResult`).
+ *
+ * @param {string} testName
+ * @param {import('./group-tests.js').GroupTest} test
+ * @param {{refused: Record<string, string>, effectSizeType: string, pValueMethod?: string, found: () => string, none: string}} words -
+ *   `found` and `none`: what a p-value below 0.05 and one that is not mean
  * @returns {StatisticalResult}
  */
-export function tTest(group1, group2) {
-  const values1 = finiteValues(group1);
-  const values2 = finiteValues(group2);
-  const n1 = values1.length;
-  const n2 = values2.length;
-
-  if (n1 < 2 || n2 < 2) {
-    return {
-      testName: "Welch's t-test",
-      statistic: NaN,
-      pValue: NaN,
-      significance: 'N/A',
-      effectSize: null,
-      effectSizeType: null,
-      interpretation: 'Need at least 2 samples in each group'
-    };
-  }
-
-  // One moment pair per group, shared by the test and by Cohen's d: two passes
-  // per group (`sampleMoments`).
-  // One pivot for both groups (the first value): t and d take the
-  // difference of the means less it, so a large common offset keeps its
-  // digits.
-  const pivot = values1[0];
-  const momentsA = sampleMoments(values1, pivot);
-  const momentsB = sampleMoments(values2, pivot);
-  const m1 = momentsA.shifted;
-  const m2 = momentsB.shifted;
-  const v1 = momentsA.variance;
-  const v2 = momentsB.variance;
-
-  const {
-    statistic: t,
-    pValue,
-    df
-  } = welchTTestFromMoments(m1, v1, n1, m2, v2, n2);
-
-  // Both groups being constant does *not* land here: a zero standard error with
-  // equal means reports p = 1 and with unequal means reports p = 0. The only way
-  // the Welch test yields a non-finite probability once both groups hold at least
-  // two finite values is a sample moment that is itself not finite — a mean or a
-  // variance that overflowed to Infinity on extreme-magnitude input. Naming the
-  // real condition matters: this string is the interpretation the comparison UI
-  // shows the reader.
-  if (!isFiniteNumber(pValue)) {
-    return {
-      testName: "Welch's t-test",
-      statistic: t,
-      pValue,
-      significance: 'N/A',
-      effectSize: null,
-      effectSizeType: null,
-      df,
-      interpretation:
-        'Welch inference is undefined because the sample moments are not finite'
-    };
-  }
-
-  // Effect size: Cohen's d
-  const pooledStd = Math.sqrt(((n1 - 1) * v1 + (n2 - 1) * v2) / (n1 + n2 - 2));
-  const cohensD = pooledStd > 0
-    ? (m1 - m2) / pooledStd
-    : (m1 === m2 ? 0 : null);
-
-  // Interpretation
-  let effectInterpretation = '';
-  if (cohensD === null) {
-    effectInterpretation = 'effect size undefined because within-group variance is zero';
-  } else {
-    const absD = Math.abs(cohensD);
-    if (absD < 0.2) effectInterpretation = 'negligible effect';
-    else if (absD < 0.5) effectInterpretation = 'small effect';
-    else if (absD < 0.8) effectInterpretation = 'medium effect';
-    else effectInterpretation = 'large effect';
-  }
-
-  const significance = getSignificance(pValue);
-
+function said(testName, { statistic, pValue, effectSize, df, refused }, words) {
   return {
-    testName: "Welch's t-test",
-    statistic: t,
-    pValue: pValue,
-    significance: significance,
-    effectSize: cohensD,
-    effectSizeType: "Cohen's d",
-    df: df,
-    interpretation: pValue < 0.05
-      ? `Significant difference between means (${effectInterpretation})`
-      : `No significant difference between means`
+    testName,
+    statistic,
+    pValue,
+    significance: refused === null ? significanceOf(pValue) : 'N/A',
+    effectSize,
+    effectSizeType: refused === null ? words.effectSizeType : null,
+    ...(df === null ? {} : { df }),
+    ...(refused === null && words.pValueMethod !== undefined ? { pValueMethod: words.pValueMethod } : {}),
+    interpretation: refused !== null ? words.refused[refused] : starsOf(pValue) !== '' ? words.found() : words.none
   };
 }
 
 /**
- * Student's t of paired differences `a[i] - b[i]` (`scipy.stats.ttest_rel`):
- * `mean(d) / (sd(d) / √n)` on n - 1 degrees of freedom. Fewer than two pairs,
- * or differences all equal, give no test (NaN).
- *
- * @param {ArrayLike<number>} a
- * @param {ArrayLike<number>} b
- * @returns {{statistic: number, pValue: number, n: number}}
+ * Welch's t-test of two groups' means.
+ * @param {ArrayLike<number>} group1 - First group values
+ * @param {ArrayLike<number>} group2 - Second group values
+ * @returns {StatisticalResult}
  */
-export function pairedTTest(a, b) {
-  const d = [];
-  for (let i = 0; i < a.length; i++) if (Number.isFinite(a[i]) && Number.isFinite(b[i])) d.push(a[i] - b[i]);
-  const n = d.length;
-  if (n < 2) return { statistic: NaN, pValue: NaN, n };
-  const mean = d.reduce((sum, value) => sum + value, 0) / n;
-  const squares = d.reduce((sum, value) => sum + (value - mean) * (value - mean), 0);
-  const standardError = Math.sqrt(squares / (n - 1) / n);
-  if (!(standardError > 0)) return { statistic: NaN, pValue: NaN, n };
-  const statistic = mean / standardError;
-  return { statistic, pValue: tTwoSidedP(statistic, n - 1), n };
+export function tTest(group1, group2) {
+  const test = welchTest(group1, group2);
+  return said("Welch's t-test", test, {
+    refused: {
+      'few-values': 'Need at least 2 samples in each group',
+      'moments-not-finite': 'Welch inference is undefined because the sample moments are not finite'
+    },
+    effectSizeType: "Cohen's d",
+    found: () => `Significant difference between means (${test.effectSize === null
+      ? 'effect size undefined because within-group variance is zero'
+      : `${effectWord(Math.abs(test.effectSize), [[0.2, 'negligible'], [0.5, 'small'], [0.8, 'medium']], 'large')} effect`})`,
+    none: 'No significant difference between means'
+  });
 }
 
 /**
  * Mann-Whitney U test (non-parametric alternative to t-test)
- * @param {number[]} group1 - First group values
- * @param {number[]} group2 - Second group values
+ * @param {ArrayLike<number>} group1 - First group values
+ * @param {ArrayLike<number>} group2 - Second group values
  * @returns {StatisticalResult}
  */
 export function mannWhitneyU(group1, group2) {
-  const values1 = finiteValues(group1);
-  const values2 = finiteValues(group2);
-  const n1 = values1.length;
-  const n2 = values2.length;
-
-  if (n1 < 1 || n2 < 1) {
-    return {
-      testName: 'Mann-Whitney U',
-      statistic: NaN,
-      pValue: NaN,
-      significance: 'N/A',
-      effectSize: null,
-      effectSizeType: null,
-      interpretation: 'Need at least 1 sample in each group'
-    };
-  }
-
-  // Both samples are non-empty here, so the probability is always finite. A
-  // fully tied pool is the only degenerate case, and it is not undefined: every
-  // arrangement is equally extreme, the statistic equals its null mean, and the
-  // exact permutation probability is 1 — which is what `mannWhitneyU` returns.
-  // The exact branch is a ratio of counts and the asymptotic branch has a
-  // strictly positive tie-corrected variance whenever the pool is not fully
-  // tied, so neither can produce NaN.
-  const {
-    statistic: U,
-    pValue,
-    pValueMethod,
-    u1
-  } = computeMannWhitneyU(values1, values2);
-
-  // Effect size: rank-biserial correlation
-  const rbc = (2 * u1) / (n1 * n2) - 1;
-
-  // Interpretation
-  let effectInterpretation = '';
-  const absR = Math.abs(rbc);
-  if (absR < 0.1) effectInterpretation = 'negligible';
-  else if (absR < 0.3) effectInterpretation = 'small';
-  else if (absR < 0.5) effectInterpretation = 'medium';
-  else effectInterpretation = 'large';
-
-  const significance = getSignificance(pValue);
-
-  return {
-    testName: 'Mann-Whitney U',
-    statistic: U,
-    pValue: pValue,
-    significance: significance,
-    effectSize: rbc,
-    effectSizeType: 'rank-biserial r (group 1 vs 2)',
-    pValueMethod: pValueMethod === 'exact'
-      ? 'Exact'
-      : 'Asymptotic (tie/continuity corrected)',
-    interpretation: pValue < 0.05
-      ? `Significant difference in distributions (${effectInterpretation} effect)`
-      : `No significant difference in distributions`
-  };
+  const test = rankSumTest(group1, group2);
+  return said('Mann-Whitney U', test, {
+    refused: { 'few-values': 'Need at least 1 sample in each group' },
+    effectSizeType: 'rank-biserial r',
+    pValueMethod: test.exact ? 'Exact' : 'Asymptotic (tie/continuity corrected)',
+    found: () => `Significant difference in distributions (${effectWord(Math.abs(test.effectSize), [[0.1, 'negligible'], [0.3, 'small'], [0.5, 'medium']], 'large')} effect)`,
+    none: 'No significant difference in distributions'
+  });
 }
 
 /**
- * One-way ANOVA
- * Compares means across multiple groups
- * @param {number[][]} groups - Array of group value arrays
+ * One-way ANOVA: the means of several groups.
+ * @param {ArrayLike<number>[]} groups - Array of group value arrays
  * @returns {StatisticalResult}
  */
 export function oneWayANOVA(groups) {
-  if (!Array.isArray(groups)) {
-    throw new TypeError('One-way ANOVA groups must be an array');
-  }
-  const k = groups.length;
-
-  if (k < 2) {
-    return {
-      testName: 'One-way ANOVA',
-      statistic: NaN,
-      pValue: NaN,
-      significance: 'N/A',
-      effectSize: null,
-      effectSizeType: null,
-      interpretation: 'Need at least 2 groups'
-    };
-  }
-
-  // Normalize direct API callers as well as the UI orchestrator.
-  const validGroups = groups
-    .map((group, index) => finiteValues(group, `ANOVA group ${index + 1}`))
-    .filter(group => group.length > 0);
-  if (validGroups.length < 2) {
-    return {
-      testName: 'One-way ANOVA',
-      statistic: NaN,
-      pValue: NaN,
-      significance: 'N/A',
-      effectSize: null,
-      effectSizeType: null,
-      interpretation: 'Need at least 2 non-empty groups'
-    };
-  }
-
-  // Group means less one pivot (the first value) and centered sums of
-  // squares, as SciPy's f_oneway shifts the data: a large common offset
-  // keeps its digits. And sizes.
-  const pivot = validGroups[0][0];
-  const groupMoments = validGroups.map(g => centredMoments(g, pivot));
-  const groupMeans = groupMoments.map(moments => moments.shifted);
-  const groupSizes = validGroups.map(g => g.length);
-  const N = groupSizes.reduce((a, b) => a + b, 0);
-  const firstValue = validGroups[0][0];
-  let allValuesIdentical = true;
-  for (const group of validGroups) {
-    for (const value of group) {
-      if (value !== firstValue) {
-        allValuesIdentical = false;
-        break;
-      }
-    }
-    if (!allValuesIdentical) break;
-  }
-
-  // Grand mean less the pivot: the size-weighted group means
-  let weighted = 0;
-  for (let i = 0; i < validGroups.length; i++) weighted += groupSizes[i] * groupMeans[i];
-  const grandMean = weighted / N;
-
-  // Sum of squares between groups (SSB)
-  let SSB = 0;
-  for (let i = 0; i < validGroups.length; i++) {
-    SSB += groupSizes[i] * ((groupMeans[i] - grandMean) * (groupMeans[i] - grandMean));
-  }
-
-  // Sum of squares within groups (SSW)
-  let SSW = 0;
-  for (const moments of groupMoments) SSW += moments.m2;
-
-  // Degrees of freedom
-  const dfB = validGroups.length - 1;
-  const dfW = N - validGroups.length;
-
-  if (dfW <= 0) {
-    return {
-      testName: 'One-way ANOVA',
-      statistic: NaN,
-      pValue: NaN,
-      significance: 'N/A',
-      effectSize: null,
-      effectSizeType: null,
-      interpretation: 'Insufficient degrees of freedom'
-    };
-  }
-
-  // Mean squares
-  const MSB = SSB / dfB;
-  const MSW = SSW / dfW;
-
-  if (allValuesIdentical || (MSW === 0 && MSB === 0)) {
-    return {
-      testName: 'One-way ANOVA',
-      statistic: NaN,
-      pValue: NaN,
-      significance: 'N/A',
-      effectSize: null,
-      effectSizeType: null,
-      df: [dfB, dfW],
-      interpretation: 'ANOVA is undefined because all groups have identical constant values'
-    };
-  }
-
-  // F statistic
-  const F = MSW > 0 ? MSB / MSW : Infinity;
-
-  // p-value
-  const pValue = fSurvival(F, dfB, dfW);
-
-  // Effect size: eta-squared
-  const SST = SSB + SSW;
-  const etaSquared = SST > 0 ? SSB / SST : 0;
-
-  // Interpretation
-  let effectInterpretation = '';
-  if (etaSquared < 0.01) effectInterpretation = 'negligible';
-  else if (etaSquared < 0.06) effectInterpretation = 'small';
-  else if (etaSquared < 0.14) effectInterpretation = 'medium';
-  else effectInterpretation = 'large';
-
-  const significance = getSignificance(pValue);
-
-  return {
-    testName: 'One-way ANOVA',
-    statistic: F,
-    pValue: pValue,
-    significance: significance,
-    effectSize: etaSquared,
+  const test = varianceTest(groups);
+  return said('One-way ANOVA', test, {
+    refused: {
+      ...REFUSED,
+      'no-residual-df': 'Insufficient degrees of freedom',
+      constant: 'ANOVA is undefined because all groups have identical constant values'
+    },
     effectSizeType: 'η²',
-    df: [dfB, dfW],
-    interpretation: pValue < 0.05
-      ? `Significant difference among group means (${effectInterpretation} effect)`
-      : `No significant difference among group means`
-  };
+    found: () => `Significant difference among group means (${shareWord(test.effectSize)} effect)`,
+    none: 'No significant difference among group means'
+  });
 }
 
 /**
  * Kruskal-Wallis H test (non-parametric alternative to ANOVA)
- * @param {number[][]} groups - Array of group value arrays
+ * @param {ArrayLike<number>[]} groups - Array of group value arrays
  * @returns {StatisticalResult}
  */
 export function kruskalWallis(groups) {
-  if (!Array.isArray(groups)) {
-    throw new TypeError('Kruskal-Wallis groups must be an array');
-  }
-  const k = groups.length;
-
-  if (k < 2) {
-    return {
-      testName: 'Kruskal-Wallis H',
-      statistic: NaN,
-      pValue: NaN,
-      significance: 'N/A',
-      effectSize: null,
-      effectSizeType: null,
-      interpretation: 'Need at least 2 groups'
-    };
-  }
-
-  // Normalize direct API callers as well as the UI orchestrator.
-  const validGroups = groups
-    .map((group, index) => finiteValues(group, `Kruskal-Wallis group ${index + 1}`))
-    .filter(group => group.length > 0);
-  if (validGroups.length < 2) {
-    return {
-      testName: 'Kruskal-Wallis H',
-      statistic: NaN,
-      pValue: NaN,
-      significance: 'N/A',
-      effectSize: null,
-      effectSizeType: null,
-      interpretation: 'Need at least 2 non-empty groups'
-    };
-  }
-
-  // Pool the values in group order. Concatenation order is what carries the
-  // group label: the first group owns pooled positions [0, n0), the second
-  // [n0, n0+n1), and so on — the same association a per-value `{v, group}`
-  // record carried, without one object per observation.
-  const groupSizes = validGroups.map(g => g.length);
-  let N = 0;
-  for (const size of groupSizes) N += size;
-
-  const values = new Float64Array(N);
-  let write = 0;
-  for (let i = 0; i < validGroups.length; i++) {
-    const group = validGroups[i];
-    for (let j = 0; j < group.length; j++) values[write++] = group[j];
-  }
-
-  // Ranks and the tie term come from one ranking of the pooled sample. The tie
-  // term is summed over the distinct values in first-occurrence order, as a
-  // value-keyed count map enumerates them.
-  const { ranks, tieTerm } = computeRanksWithTies(values);
-
-  // Calculate rank sums for each group
-  const rankSums = new Array(validGroups.length).fill(0);
-  let read = 0;
-  for (let i = 0; i < validGroups.length; i++) {
-    const size = groupSizes[i];
-    let sum = 0;
-    for (let j = 0; j < size; j++) sum += ranks[read++];
-    rankSums[i] = sum;
-  }
-
-  // H statistic
-  let H = 0;
-  for (let i = 0; i < validGroups.length; i++) {
-    if (groupSizes[i] > 0) {
-      H += (rankSums[i] * rankSums[i]) / groupSizes[i];
-    }
-  }
-  H = (12 / (N * (N + 1))) * H - 3 * (N + 1);
-
-  // Correct H for tied ranks. This is essential for zero-inflated expression
-  // and categorical-like continuous fields where repeated values are common.
-  const tieCorrection = 1 - tieTerm / (N * N * N - N);
-  if (!(tieCorrection > 0)) {
-    return {
-      testName: 'Kruskal-Wallis H',
-      statistic: NaN,
-      pValue: NaN,
-      significance: 'N/A',
-      effectSize: null,
-      effectSizeType: null,
-      df: validGroups.length - 1,
-      interpretation: 'Kruskal-Wallis is undefined because all values are tied'
-    };
-  }
-  H /= tieCorrection;
-  H = Math.max(0, H);
-
-  // Degrees of freedom
-  const df = validGroups.length - 1;
-
-  // p-value (chi-squared approximation)
-  const pValue = chiSquaredSurvival(H, df);
-
-  // Effect size: epsilon-squared
-  const epsilonSquared = Math.min(1, Math.max(0, H / (N - 1)));
-
-  // Interpretation
-  let effectInterpretation = '';
-  if (epsilonSquared < 0.01) effectInterpretation = 'negligible';
-  else if (epsilonSquared < 0.06) effectInterpretation = 'small';
-  else if (epsilonSquared < 0.14) effectInterpretation = 'medium';
-  else effectInterpretation = 'large';
-
-  const significance = getSignificance(pValue);
-
-  return {
-    testName: 'Kruskal-Wallis H',
-    statistic: H,
-    pValue: pValue,
-    significance: significance,
-    effectSize: epsilonSquared,
+  const test = rankVarianceTest(groups);
+  return said('Kruskal-Wallis H', test, {
+    refused: { ...REFUSED, tied: 'Kruskal-Wallis is undefined because all values are tied' },
     effectSizeType: 'ε²',
-    df: df,
-    interpretation: pValue < 0.05
-      ? `Significant difference among group distributions (${effectInterpretation} effect)`
-      : `No significant difference among group distributions`
-  };
+    found: () => `Significant difference among group distributions (${shareWord(test.effectSize)} effect)`,
+    none: 'No significant difference among group distributions'
+  });
+}
+
+/** Why the groups' shared samples make no test. */
+const FEW_PAIRS = 'Need at least 2 samples with a value in every group';
+
+/**
+ * Paired t-test: the mean of what each sample differs by.
+ * @param {ArrayLike<number>} group1 - Each sample's value in the one group, NaN for none
+ * @param {ArrayLike<number>} group2 - And in the other
+ * @returns {StatisticalResult}
+ */
+function pairedTTest(group1, group2) {
+  const test = pairedTest(group1, group2);
+  return said('Paired t-test', test, {
+    refused: {
+      'few-pairs': FEW_PAIRS,
+      'moments-not-finite': 'The paired t-test is undefined because the moments of the differences are not finite'
+    },
+    effectSizeType: "Cohen's d of the differences",
+    found: () => `Significant difference within the samples${test.effectSize === null
+      ? ', the same in each of them'
+      : ` (${effectWord(Math.abs(test.effectSize), [[0.2, 'negligible'], [0.5, 'small'], [0.8, 'medium']], 'large')} effect)`}`,
+    none: 'No significant difference within the samples'
+  });
+}
+
+/**
+ * Wilcoxon signed-rank test: the paired t-test's by ranks.
+ * @param {ArrayLike<number>} group1
+ * @param {ArrayLike<number>} group2
+ * @param {number} pairs - The samples with a value in both
+ * @returns {StatisticalResult}
+ */
+function signedRankTest(group1, group2, pairs) {
+  const { statistic, pValue, effectSize, n, exact } = wilcoxonSignedRank(group1, group2);
+  const refused = pairs < 2 ? 'few-pairs' : n === 0 ? 'no-difference' : null;
+  return said('Wilcoxon signed-rank', { statistic, pValue: refused === null ? pValue : NaN, effectSize: refused === null ? effectSize : null, df: null, refused }, {
+    refused: { 'few-pairs': FEW_PAIRS, 'no-difference': 'Every sample has the same value in both groups' },
+    effectSizeType: 'rank-biserial r',
+    pValueMethod: exact ? 'Exact' : 'Asymptotic (tie/continuity corrected)',
+    found: () => `Significant difference within the samples (${effectWord(Math.abs(effectSize), [[0.1, 'negligible'], [0.3, 'small'], [0.5, 'medium']], 'large')} effect)`,
+    none: 'No significant difference within the samples'
+  });
+}
+
+/**
+ * Friedman's test: several groups of the same samples, by ranks within each.
+ * @param {ArrayLike<number>[]} groups - By group: each sample's value, NaN for none
+ * @returns {StatisticalResult}
+ */
+function friedman(groups) {
+  const test = friedmanTest(groups);
+  return said('Friedman', test, {
+    refused: { ...REFUSED, 'few-pairs': FEW_PAIRS, tied: "Friedman's test is undefined because every sample has one value in all groups" },
+    effectSizeType: "Kendall's W",
+    found: () => `Significant difference among the groups within the samples (${effectWord(test.effectSize, [[0.1, 'negligible'], [0.3, 'small'], [0.5, 'medium']], 'large')} effect)`,
+    none: 'No significant difference among the groups within the samples'
+  });
 }
 
 // ============================================================================
@@ -816,7 +458,7 @@ const CONTINUOUS_DATA_TYPES = new Set([
 
 function requireContinuousPageData(pageData) {
   if (!Array.isArray(pageData)) {
-    throw new TypeError('Continuous statistical page data must be an array');
+    throw new ContractError('stats-continuous-pages', 'Continuous statistical page data must be an array');
   }
   for (let index = 0; index < pageData.length; index++) {
     const page = requireClonedRecord(
@@ -828,7 +470,7 @@ function requireContinuousPageData(pageData) {
       || page.pageName.length === 0
       || page.pageName !== page.pageName.trim()
     ) {
-      throw new TypeError(
+      throw new ContractError('stats-continuous-group',
         `Continuous statistical group ${index + 1} requires a trimmed pageName`
       );
     }
@@ -840,19 +482,32 @@ function requireContinuousPageData(pageData) {
   return pageData;
 }
 
+/** A test of two groups with which of them its statistic and its effect are over, said beside the effect. */
+const saidOver = (result, sides) => (result.effectSizeType === null ? result
+  : { ...result, effectSizeType: `${result.effectSizeType} (${overReference(...sides)})` });
+
+/** The place of the reference among pages or groups: the one marked (`isReference`), else the first listed. */
+export const referencePlace = (/** @type {ReadonlyArray<{isReference?: boolean}>} */ pageData) => Math.max(0, pageData.findIndex(({ isReference }) => isReference === true));
+
+/** Of two pages or groups, the reference first; more as they are listed. @param {Object[]} listed */
+const referenceFirst = listed => (Array.isArray(listed) && listed.length === 2 && referencePlace(listed) === 1 ? [listed[1], listed[0]] : listed);
+
 /**
- * Run appropriate statistical test based on data type and number of groups
- * @param {Object[]} pageData - Array of page data objects
+ * Run appropriate statistical test based on data type and number of groups.
+ * Of two, one is the reference the other is over (`words/over-reference.js`,
+ * `referencePlace`).
+ * @param {Object[]} listed - Array of page data objects, as they are listed
  * @param {string} dataType - 'categorical' or 'continuous'
  * @returns {StatisticalResult[]} Array of test results
  */
-export function runStatisticalTests(pageData, dataType) {
+export function runStatisticalTests(listed, dataType) {
   if (
     !CATEGORICAL_DATA_TYPES.has(dataType)
     && !CONTINUOUS_DATA_TYPES.has(dataType)
   ) {
-    throw new TypeError(`Unsupported statistical data type: ${String(dataType)}`);
+    throw new ContractError('stats-data-type', `Unsupported statistical data type: ${String(dataType)}`);
   }
+  const pageData = referenceFirst(listed);
 
   const categoricalTable = CATEGORICAL_DATA_TYPES.has(dataType)
     ? buildCategoricalTable(pageData)
@@ -888,9 +543,9 @@ export function runStatisticalTests(pageData, dataType) {
     );
 
     if (groups.length === 2) {
-      // Two-group comparisons
-      results.push(tTest(groups[0], groups[1]));
-      results.push(mannWhitneyU(groups[0], groups[1]));
+      const sides = comparedFirst(pageData.map(({ pageName }) => pageName));
+      const [compared, reference] = comparedFirst(groups);
+      results.push(saidOver(tTest(compared, reference), sides), saidOver(mannWhitneyU(compared, reference), sides));
     } else {
       // Multi-group comparisons
       results.push(oneWayANOVA(groups));
@@ -902,6 +557,29 @@ export function runStatisticalTests(pageData, dataType) {
 }
 
 /**
+ * The tests between groups of one value a sample (`sample-means.js`). Groups
+ * that share no sample are compared as any groups; where some are in two of
+ * them or more, the groups are not independent, and each sample is compared
+ * with itself, over those with a value in every group.
+ *
+ * @param {Object[]} listed - As they are listed; of two, one is the reference (`referencePlace`)
+ * @returns {{results: StatisticalResult[], samples: number, within: number|null}} `samples`: those of the groups; `within`:
+ *   how many of them are compared with themselves, null where none is in two groups
+ */
+export function runSampleTests(listed) {
+  const pageData = referenceFirst(listed);
+  const { groups, samples, inSeveral, inEvery } = valuesBySample(requireContinuousPageData(pageData));
+  if (inSeveral === 0) return { results: runStatisticalTests(pageData, 'continuous'), samples, within: null };
+  if (groups.length > 2) return { results: [friedman(groups)], samples, within: inEvery };
+  const sides = comparedFirst(pageData.map(({ pageName }) => pageName));
+  const [compared, reference] = comparedFirst(groups);
+  return {
+    results: [saidOver(pairedTTest(compared, reference), sides), saidOver(signedRankTest(compared, reference, inEvery), sides)],
+    samples, within: inEvery,
+  };
+}
+
+/**
  * Format statistical result for display
  * @param {StatisticalResult} result
  * @returns {Object} Formatted display object
@@ -910,7 +588,7 @@ export function formatStatisticalResult(result) {
   requireClonedRecord(result, 'Statistical result');
   for (const key of ['testName', 'significance', 'interpretation']) {
     if (typeof result[key] !== 'string' || result[key].length === 0) {
-      throw new TypeError(`Statistical result ${key} must be a non-empty string`);
+      throw new ContractError('stats-result-text', `Statistical result ${key} must be a non-empty string`);
     }
   }
   if (
@@ -928,7 +606,7 @@ export function formatStatisticalResult(result) {
       )
     )
   ) {
-    throw new TypeError('Statistical result contains an invalid numeric contract');
+    throw new ContractError('stats-result-numbers', 'Statistical result contains an invalid numeric contract');
   }
   if (
     Object.hasOwn(result, 'pValueMethod')
@@ -937,21 +615,18 @@ export function formatStatisticalResult(result) {
       || result.pValueMethod.length === 0
     )
   ) {
-    throw new TypeError(
+    throw new ContractError('stats-result-p-value-method',
       'Statistical result pValueMethod must be a non-empty string when present'
     );
   }
 
-  let statistic = 'N/A';
-  if (result.statistic === Infinity) statistic = '∞';
-  else if (result.statistic === -Infinity) statistic = '-∞';
+  let statistic = NO_VALUE;
+  if (Math.abs(result.statistic) === Infinity) statistic = endlessText(result.statistic);
   else if (isFiniteNumber(result.statistic)) statistic = result.statistic.toFixed(3);
 
-  let effectSize = 'N/A';
-  if (result.effectSize === Infinity) {
-    effectSize = `∞ (${result.effectSizeType})`;
-  } else if (result.effectSize === -Infinity) {
-    effectSize = `-∞ (${result.effectSizeType})`;
+  let effectSize = NO_VALUE;
+  if (Math.abs(result.effectSize) === Infinity) {
+    effectSize = `${endlessText(result.effectSize)} (${result.effectSizeType})`;
   } else if (result.effectSize !== null && isFiniteNumber(result.effectSize)) {
     effectSize = `${result.effectSize.toFixed(3)} (${result.effectSizeType})`;
   }
@@ -959,183 +634,12 @@ export function formatStatisticalResult(result) {
   return {
     test: result.testName,
     statistic,
-    pValue: !isFiniteNumber(result.pValue) ? 'N/A' : formatPValue(requireProbability(result.pValue, 'Displayed p-value')),
+    pValue: !isFiniteNumber(result.pValue) ? NO_VALUE : formatPValue(requireProbability(result.pValue, 'Displayed p-value')),
     significance: result.significance,
     effectSize,
     method: Object.hasOwn(result, 'pValueMethod')
       ? result.pValueMethod
       : null,
     interpretation: result.interpretation
-  };
-}
-
-// ============================================================================
-// Multiple Testing Correction
-// ============================================================================
-
-/**
- * Benjamini-Hochberg step-up kernel — the single implementation of the
- * procedure in the analysis module.
- *
- * `family` holds the family's p-values, already known to be finite and in
- * [0, 1], and `indices` the position each came from, ascending. They are
- * ranked by ascending p-value and then ascending index, so tied p-values
- * resolve deterministically; the ranking is the linear-time stable order of
- * the p-values (`ascendingOrder`), with no record or comparator per p-value —
- * marker discovery corrects one family of every gene per group.
- * `assign(index, adjustedPValue)` is called once per member.
- *
- * The running minimum is carried unclamped and only the emitted value is
- * clamped to 1, so a saturated large rank can never drag a smaller rank up.
- * That is what makes the output match R's `p.adjust(method = "BH")`, including
- * on ties (tied p-values necessarily receive the same adjusted value, because
- * `p * m / k` is decreasing in `k` for equal `p`).
- *
- * Every exported Benjamini-Hochberg wrapper below routes through this kernel;
- * the wrappers differ only in input validation, in what they do with
- * non-finite p-values, and in the shape they return.
- *
- * @param {{family: Float64Array, indices: Uint32Array}} members
- * @param {(index: number, adjustedPValue: number) => void} assign
- */
-function benjaminiHochbergStepUp({ family, indices }, assign) {
-  const m = family.length;
-  if (m === 0) return;
-
-  const order = ascendingOrder(family);
-
-  // Start from the largest p-value: its adjusted value is p * m / m = p.
-  let runningMin = family[order[m - 1]];
-  assign(indices[order[m - 1]], Math.min(runningMin, 1));
-
-  for (let rank = m - 2; rank >= 0; rank--) {
-    const rawAdjusted = family[order[rank]] * m / (rank + 1);
-    if (rawAdjusted < runningMin) runningMin = rawAdjusted;
-    assign(indices[order[rank]], Math.min(runningMin, 1));
-  }
-}
-
-/**
- * Select the members of the correcting family from a batch of p-values.
- *
- * A gene that never reached a test carries `NaN`. It is not a member of the
- * family being corrected, so it is left out of the family and therefore out
- * of the denominator `m`. A finite p-value outside [0, 1] is a genuinely broken
- * probability and still throws, so a defect can never be quietly reclassified as
- * "untestable".
- *
- * @param {number[]|Float64Array} pValues
- * @returns {{family: Float64Array, indices: Uint32Array}}
- */
-function benjaminiHochbergFamily(pValues) {
-  let count = 0;
-  for (let index = 0; index < pValues.length; index++) {
-    const pValue = pValues[index];
-    if (!Number.isFinite(pValue)) continue;
-    requireProbability(pValue, `Benjamini-Hochberg p-value ${index + 1}`);
-    count++;
-  }
-  const family = new Float64Array(count);
-  const indices = new Uint32Array(count);
-  let member = 0;
-  for (let index = 0; index < pValues.length; index++) {
-    const pValue = pValues[index];
-    if (!Number.isFinite(pValue)) continue;
-    // +0 for a p-value of -0, so the order sees one zero.
-    family[member] = pValue + 0;
-    indices[member++] = index;
-  }
-  return { family, indices };
-}
-
-/**
- * Benjamini-Hochberg adjusted p-values in a dense Float64 lane.
- *
- * This is the marker-discovery hot path: one lane per group, one slot per gene
- * in the panel. The container is a `Float64Array` so that finite extreme tails
- * (p ~ 1e-300) stay distinguishable and no per-gene wrapper object survives the
- * call — see `benjaminiHochbergTestable` for the same procedure over a boxed
- * result list.
- *
- * A group that held fewer cells with a measured value than the test needs
- * produces no p-value for that gene. Those slots are `NaN` on the way in and
- * stay `NaN` on the way out: an untested gene is not a gene with p = 1, it is
- * not in the family, and it must not inflate `m`. `testedCount` is exactly the
- * denominator the correction used and `untestableCount` is the remainder, so
- * the reported FDR can be reconstructed from what the panel shows.
- *
- * @param {number[]|Float64Array} pValues
- * @returns {{ adjustedPValues: Float64Array, testedCount: number, untestableCount: number }}
- */
-export function benjaminiHochbergAdjusted(pValues) {
-  requireNumericArrayLike(pValues, 'Benjamini-Hochberg p-values');
-
-  const total = pValues.length;
-  const adjustedPValues = new Float64Array(total);
-  adjustedPValues.fill(NaN);
-  const members = benjaminiHochbergFamily(pValues);
-
-  const testedCount = members.family.length;
-  benjaminiHochbergStepUp(members, (index, adjusted) => {
-    adjustedPValues[index] = adjusted;
-  });
-
-  return {
-    adjustedPValues,
-    testedCount,
-    untestableCount: total - testedCount
-  };
-}
-
-/**
- * Bonferroni over the testable subset: `min(1, p × m)`, `m` the number of
- * finite p-values (an untested gene, NaN, is not in the family and stays
- * NaN). Same shape as {@link benjaminiHochbergAdjusted}.
- *
- * @param {ArrayLike<number>} pValues
- * @returns {{ adjustedPValues: Float64Array, testedCount: number, untestableCount: number }}
- */
-export function bonferroniAdjusted(pValues) {
-  requireNumericArrayLike(pValues, 'Bonferroni p-values');
-  const total = pValues.length;
-  let testedCount = 0;
-  for (let i = 0; i < total; i++) {
-    if (Number.isFinite(pValues[i])) testedCount++;
-  }
-  const adjustedPValues = new Float64Array(total);
-  for (let i = 0; i < total; i++) {
-    const p = pValues[i];
-    adjustedPValues[i] = Number.isFinite(p) ? Math.min(1, p * testedCount) : NaN;
-  }
-  return { adjustedPValues, testedCount, untestableCount: total - testedCount };
-}
-
-/**
- * Benjamini-Hochberg over the testable subset of a batch, as a boxed list.
- *
- * Differential expression returns a row object per gene, so the adjusted value
- * travels as `number|null` alongside the row rather than in a typed lane. The
- * family selection, the denominator and the counts are identical to
- * `benjaminiHochbergAdjusted`; only the container differs.
- *
- * @param {number[]|Float64Array} pValues
- * @returns {{ adjustedPValues: (number|null)[], testedCount: number, untestableCount: number }}
- */
-export function benjaminiHochbergTestable(pValues) {
-  requireNumericArrayLike(pValues, 'Benjamini-Hochberg p-values');
-
-  const total = pValues.length;
-  const adjustedPValues = new Array(total).fill(null);
-  const members = benjaminiHochbergFamily(pValues);
-
-  const testedCount = members.family.length;
-  benjaminiHochbergStepUp(members, (index, adjusted) => {
-    adjustedPValues[index] = adjusted;
-  });
-
-  return {
-    adjustedPValues,
-    testedCount,
-    untestableCount: total - testedCount
   };
 }

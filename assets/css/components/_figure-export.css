@@ -139,25 +139,24 @@
   flex: 1;
 }
 
+/* The figure of several panels: this view as one of them, and its window. */
+.figure-export-page-row {
+  display: flex;
+  gap: var(--control-row-gap);
+  margin-top: var(--control-block-gap);
+}
+
+.figure-export-page-row .btn {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
 /* The figure export's dialog (components/modal.js): an app dialog
    (components/_modals.css, App dialogs) wider, scrolling as one piece under
    its header band. */
 .app-dialog.figure-export-modal {
   width: min(680px, calc(100vw - 2 * var(--space-4)));
-  max-height: min(80dvh, calc(100dvh - 2 * var(--space-4)));
-}
-
-.figure-export-modal-content {
-  padding: var(--control-dialog-padding);
-}
-
-.figure-export-modal-actions {
-  display: flex;
-  gap: var(--space-2);
-  justify-content: flex-end;
-  margin-top: var(--space-3);
-  padding-top: var(--space-3);
-  border-top: var(--border-width-1) solid var(--color-border-light);
+  max-height: min(80dvh, calc(100dvh - var(--space-4) - var(--dialog-foot-room)));
 }
 
 /* One blocking difference in the fidelity dialog. */
@@ -235,7 +234,8 @@
   cursor: nwse-resize;
 }
 
-.figure-export-preview-status {
+.figure-export-preview-status,
+.figure-export-missing-note {
   margin: 0;
 }
 

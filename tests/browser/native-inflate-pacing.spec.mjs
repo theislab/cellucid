@@ -122,7 +122,7 @@ test('native inflate stops a DEFLATE bomb within a few slices of input or output
     // output are counted; `onInput` may react to the running input total.
     const measure = async (operation, onInput = () => {}) => {
       const Native = globalThis.DecompressionStream;
-      const counts = { input: 0, output: 0, error: null };
+      const counts = { input: 0, output: 0, error: null, code: null, name: null };
       globalThis.DecompressionStream = class CountingDecompressionStream {
         constructor(format) {
           const native = new Native(format);
@@ -150,6 +150,8 @@ test('native inflate stops a DEFLATE bomb within a few slices of input or output
         await operation();
       } catch (error) {
         counts.error = `${error.name}: ${error.message}`;
+        counts.code = error.code ?? null;
+        counts.name = error.name;
       } finally {
         globalThis.DecompressionStream = Native;
       }
@@ -222,7 +224,7 @@ test('native inflate stops a DEFLATE bomb within a few slices of input or output
     results.gzip.input,
     `gzip inflate consumed ${results.gzip.input} of ${results.gzip.compressed} input bytes`,
   ).toBeLessThanOrEqual(4 * results.slice);
-  expect(results.gzip.error).toMatch(/Decompressed data exceeds limit/);
+  expect(results.gzip.code).toBe('gzip-output-over');
 
   // The format readers pace their input as the session codec does: the
   // decoder is stopped within a few input slices of passing the declared
@@ -239,14 +241,9 @@ test('native inflate stops a DEFLATE bomb within a few slices of input or output
       `${id} inflate produced ${result.output} bytes (bomb: ${BOMB_BYTES})`,
     ).toBeLessThan(BOMB_BYTES / 2);
   }
-  expect(results['zarr-gzip'].error)
-    .toMatch(/^ZarrFormatError: A gzip chunk decompresses to more than the 1,024 bytes it declares/);
-  expect(results['zarr-zlib'].error)
-    .toMatch(/^ZarrFormatError: A zlib chunk decompresses to more than the 1,024 bytes it declares/);
-  expect(results.zip.error)
-    .toMatch(/^ZipFormatError: .*'bomb\.zarr\/\.zgroup' decompresses to more than the 64 bytes it declares/);
+  for (const id of ['zarr-gzip', 'zarr-zlib', 'zip']) expect(results[id].code, id).toBe('inflate-output-too-long');
 
-  expect(results.abort.error).toMatch(/^AbortError/);
+  expect(results.abort.name).toBe('AbortError');
   expect(
     results.abort.input,
     `abort must stop inflation early, wrote ${results.abort.input} of ${results.abort.compressed}`,

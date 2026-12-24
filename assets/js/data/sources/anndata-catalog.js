@@ -14,6 +14,8 @@
  *           "id": "<id>",
  *           "path": "<relative URL>",
  *           "version": "<what names a store folder's content>",
+ *           "cells": <n>,
+ *           "dimensions": [2, 3],
  *           "session": {"path": "<relative URL>", "bytes": <n>, "sha256": "<hex>"},
  *           "citation": {"text": "<how to cite it>", "url": "<http(s) address>"},
  *           "license": "<its licence>"
@@ -22,7 +24,9 @@
  *     }
  *
  * - `schema` is the integer 2.
- * - `default` is the id of the dataset the catalog opens on.
+ * - `default` (optional) is the id of the dataset the catalog opens on. A
+ *   catalog that names none opens its one dataset, or waits for a choice
+ *   among several (`defaultDatasetId`).
  * - `datasets` lists one entry or more; ids are distinct, and so are paths.
  * - `id` is the dataset's stable id (`isPortableDatasetId`). A file whose
  *   `uns['cellucid']['id']` states an id must state this one.
@@ -41,6 +45,10 @@
  *   version is stale (`data/anndata/open.js`, `source.version`). A file has
  *   a version of its own, its host's or its provider's, so a file entry names
  *   none.
+ * - `cells` and `dimensions` (optional, together) are what a list says of the
+ *   dataset beside its name: how many cells the file holds, and the
+ *   dimensions of the embeddings it can be shown on (`[2, 3]`; `[]`: none).
+ *   A dataset that states them is listed without reading its file.
  * - `session` (optional) is the dataset's default view: a `.cellucid-session`
  *   file applied when the dataset is opened from the catalog, with its exact
  *   byte length and lowercase SHA-256, which pin it to this catalog.
@@ -56,39 +64,42 @@
  *
  * No other key is read, and an unknown key is refused. A dataset's name,
  * description, citation and source are its file's own (`uns['cellucid']`,
- * else `uns['title']`; else the entry's `name`, else the file name): listing the catalog reads each
- * file's metadata and `uns` (`describeAnnDataStore`), never its data.
+ * else `uns['title']`; else the entry's `name`, else the file name). Describing the catalog (`describe`: a
+ * linked folder) reads the metadata and `uns` of each file whose entry does not state `cells` and `dimensions`
+ * (`describeAnnDataStore`), never its data; the page's samples are listed by their entries alone (`entries`).
  *
  * @module data/sources/anndata-catalog
  */
 
 import {
   DataSourceError,
-  DataSourceErrorCode,
   explainedFailure,
+  explainedSentence,
   fetchJson,
+  isExplainedFailure,
   resolveUrl,
+  dataSourceCodeOf,
 } from '../data-source.js';
-import { loadMetadataBatchAtomically } from '../metadata-load-contract.js';
 import { AnnDataReaderClient } from '../anndata-reader-client.js';
 import {
   PORTABLE_DATASET_ID_RULE,
+  citationText,
   isPortableDatasetId,
   requireCellucidFileMetadata,
 } from '../anndata-cellucid-metadata.js';
-import { citationText } from '../anndata-cellucid-metadata.js';
 import { describeRemoteFile } from './remote-file.js';
 import { getProviderRegistry } from './registry.js';
+import { UncheckedCopy, askOrCopy, copyAccess, openingOrCopy } from '../link-copy.js';
+import { keepDatasetList, keepsAnyOf, keptDatasetList } from '../kept/link-copies.js';
+import { releaseSourceAccessesOf } from './access.js';
+import { storeIdentityOf } from './store-identity.js';
 import { afterWholeFileOpened, downloadReason, keptCopyOf, wholeFileOf } from '../whole-download.js';
 import { formatBytes } from '../../utils/format-units.js';
-import { SharedWork, abortReason, isCancellation, cancel, onAbort, requireSignalOrNull } from '../../utils/abort.js';
+import { SharedWork, SharedWorks, abortReason, isCancellation, cancel, onAbort, requireSignalOrNull, throwIfAborted } from '../../utils/abort.js';
 import { ANNDATA_SOURCE_TYPE, createAnnDataFileSource } from '../anndata-file-source.js';
-import { fileFormatOfName, folderFormatOfName, openableNamesText, titleOfName } from '../input-formats.js';
+import { CATALOG_FILENAME, fileFormatOfName, folderFormatOfName, openableNamesText, titleOfName } from '../input-formats.js';
 import { getTransferLog } from '../transfer-log.js';
 import { requireObjectKeys } from '../../utils/exact-record.js';
-
-/** The catalog file of a folder. */
-export const CATALOG_FILENAME = 'datasets.json';
 
 /** The one catalog schema this viewer reads. */
 export const CATALOG_SCHEMA = 2;
@@ -96,10 +107,11 @@ export const CATALOG_SCHEMA = 2;
 const SESSION_EXTENSION = '.cellucid-session';
 const SHA256 = /^[0-9a-f]{64}$/;
 
-function invalidCatalog(message, sourceType, details = {}) {
+/** A refusal of what a catalog says: `code` names the rule it breaks (`DATA_SOURCE_ERROR_CODES`). */
+function invalidCatalog(code, message, sourceType, details = {}) {
   return explainedFailure(
     `Invalid ${CATALOG_FILENAME}: ${message}.`,
-    DataSourceErrorCode.INVALID_FORMAT,
+    code,
     sourceType,
     details
   );
@@ -107,7 +119,7 @@ function invalidCatalog(message, sourceType, details = {}) {
 
 function requireCatalogKeys(value, required, optional, label, sourceType) {
   return requireObjectKeys(value, required, optional, label, (message, detail) =>
-    invalidCatalog(message.replace(/\.$/, ''), sourceType, detail));
+    invalidCatalog(detail.reason === 'keys' ? 'catalog-keys' : 'catalog-record', message.replace(/\.$/, ''), sourceType, detail));
 }
 
 /**
@@ -123,7 +135,7 @@ function requireRelativePath(value, label, baseUrl, sourceType) {
     /^[A-Za-z][A-Za-z0-9+.-]*:/.test(value) ||
     /[?#\\\u0000-\u001f\u007f\s]/.test(value)
   ) {
-    throw invalidCatalog(`${label} must be a relative address below the catalog folder; got ${JSON.stringify(value)}`, sourceType);
+    throw invalidCatalog('catalog-address', `${label} must be a relative address below the catalog folder; got ${JSON.stringify(value)}`, sourceType);
   }
   const segments = (value.endsWith('/') ? value.slice(0, -1) : value).split('/');
   for (const segment of segments) {
@@ -142,6 +154,7 @@ function requireRelativePath(value, label, baseUrl, sourceType) {
       encodeURIComponent(decoded) !== segment
     ) {
       throw invalidCatalog(
+        'catalog-address-spelling',
         `${label} ${JSON.stringify(value)} must spell each part canonically (as encodeURIComponent writes it), ` +
         "without '.' or '..'",
         sourceType
@@ -150,7 +163,7 @@ function requireRelativePath(value, label, baseUrl, sourceType) {
   }
   const url = resolveUrl(baseUrl, value);
   if (!url.startsWith(baseUrl)) {
-    throw invalidCatalog(`${label} ${JSON.stringify(value)} must stay below the catalog folder`, sourceType);
+    throw invalidCatalog('catalog-address-outside', `${label} ${JSON.stringify(value)} must stay below the catalog folder`, sourceType);
   }
   return url;
 }
@@ -187,6 +200,11 @@ function isTrimmedText(value) {
   return typeof value === 'string' && value.trim() !== '' && value === value.trim();
 }
 
+/** Whether a value is a list of dimensions as an entry states them: rising, each once, from 1, 2 and 3; empty for none. */
+function isDimensionList(value) {
+  return Array.isArray(value) && value.every((dimension, index) => [1, 2, 3].includes(dimension) && (index === 0 || dimension > value[index - 1]));
+}
+
 /** Whether a value is an absolute http(s) address. */
 function isWebAddress(value) {
   if (typeof value !== 'string') return false;
@@ -218,76 +236,87 @@ export function catalogAttribution({ citation, license }) {
  * @param {unknown} catalog
  * @param {string} baseUrl - The catalog folder's URL, ending in '/'
  * @param {string} sourceType
- * @returns {Readonly<{default: string, datasets: ReadonlyArray<Readonly<Object>>}>}
+ * @returns {Readonly<{default: string|null, datasets: ReadonlyArray<Readonly<Object>>}>}
  */
 export function validateAnnDataCatalog(catalog, baseUrl, sourceType) {
-  requireCatalogKeys(catalog, ['schema', 'default', 'datasets'], [], 'the catalog', sourceType);
+  requireCatalogKeys(catalog, ['schema', 'datasets'], ['default'], 'the catalog', sourceType);
   if (catalog.schema !== CATALOG_SCHEMA) {
     throw invalidCatalog(
+      'catalog-schema',
       `schema is ${JSON.stringify(catalog.schema)}; this viewer reads schema ${CATALOG_SCHEMA}` +
       (Number.isSafeInteger(catalog.schema) && catalog.schema > CATALOG_SCHEMA ? ', so open it in a newer Cellucid' : ''),
       sourceType
     );
   }
   if (!Array.isArray(catalog.datasets) || catalog.datasets.length === 0) {
-    throw invalidCatalog('datasets must list one dataset or more', sourceType);
+    throw invalidCatalog('catalog-empty', 'datasets must list one dataset or more', sourceType);
   }
   const ids = new Set();
   const urls = new Set();
   const datasets = catalog.datasets.map((entry, index) => {
     const label = `datasets[${index}]`;
-    requireCatalogKeys(entry, ['id', 'path'], ['version', 'session', 'name', 'citation', 'license'], label, sourceType);
+    requireCatalogKeys(entry, ['id', 'path'], ['version', 'cells', 'dimensions', 'session', 'name', 'citation', 'license'], label, sourceType);
     // Its name as a person reads it (the dataset's own, `uns['cellucid']['name']`): what the picker
     // and the opening say before its file is read, so neither shows the dataset's id.
     if (Object.hasOwn(entry, 'name') && (typeof entry.name !== 'string' || entry.name.trim() === '' || entry.name !== entry.name.trim())) {
-      throw invalidCatalog(`${label}.name must be the dataset's name, a trimmed nonempty text`, sourceType);
+      throw invalidCatalog('catalog-name', `${label}.name must be the dataset's name, a trimmed nonempty text`, sourceType);
+    }
+    if (Object.hasOwn(entry, 'cells') !== Object.hasOwn(entry, 'dimensions')) {
+      throw invalidCatalog('catalog-list-facts', `${label} states ${Object.hasOwn(entry, 'cells') ? 'cells without dimensions' : 'dimensions without cells'}: what a list says of a dataset is both or neither`, sourceType);
+    }
+    if (Object.hasOwn(entry, 'cells') && !(Number.isSafeInteger(entry.cells) && entry.cells > 0)) {
+      throw invalidCatalog('catalog-cells', `${label}.cells must be how many cells the dataset holds, a positive whole number; got ${JSON.stringify(entry.cells)}`, sourceType);
+    }
+    if (Object.hasOwn(entry, 'dimensions') && !isDimensionList(entry.dimensions)) {
+      throw invalidCatalog('catalog-dimensions', `${label}.dimensions must be the dimensions of the dataset's embeddings, rising and each once, from 1, 2 and 3; got ${JSON.stringify(entry.dimensions)}`, sourceType);
     }
     let citation = null;
     if (Object.hasOwn(entry, 'citation')) {
       requireCatalogKeys(entry.citation, ['text'], ['url'], `${label}.citation`, sourceType);
-      if (!isTrimmedText(entry.citation.text)) throw invalidCatalog(`${label}.citation.text must be how to cite the dataset, a trimmed nonempty text`, sourceType);
+      if (!isTrimmedText(entry.citation.text)) throw invalidCatalog('catalog-citation-text', `${label}.citation.text must be how to cite the dataset, a trimmed nonempty text`, sourceType);
       if (Object.hasOwn(entry.citation, 'url') && !isWebAddress(entry.citation.url)) {
-        throw invalidCatalog(`${label}.citation.url must be an absolute http(s) address; got ${JSON.stringify(entry.citation.url)}`, sourceType);
+        throw invalidCatalog('catalog-citation-url', `${label}.citation.url must be an absolute http(s) address; got ${JSON.stringify(entry.citation.url)}`, sourceType);
       }
       citation = Object.freeze({ text: entry.citation.text, url: entry.citation.url ?? null });
     }
     if (Object.hasOwn(entry, 'license') && !isTrimmedText(entry.license)) {
-      throw invalidCatalog(`${label}.license must name the dataset's licence, a trimmed nonempty text`, sourceType);
+      throw invalidCatalog('catalog-license', `${label}.license must name the dataset's license, a trimmed nonempty text`, sourceType);
     }
     if (!isPortableDatasetId(entry.id)) {
-      throw invalidCatalog(`${label}.id ${JSON.stringify(entry.id)} must be ${PORTABLE_DATASET_ID_RULE}`, sourceType);
+      throw invalidCatalog('catalog-dataset-id', `${label}.id ${JSON.stringify(entry.id)} must be ${PORTABLE_DATASET_ID_RULE}`, sourceType);
     }
-    if (ids.has(entry.id)) throw invalidCatalog(`dataset id '${entry.id}' is listed twice`, sourceType);
+    if (ids.has(entry.id)) throw invalidCatalog('catalog-dataset-id-twice', `dataset id '${entry.id}' is listed twice`, sourceType);
     ids.add(entry.id);
     const url = requireRelativePath(entry.path, `dataset '${entry.id}' path`, baseUrl, sourceType);
     const form = catalogEntryForm(entry.path);
     if (form === null) {
       throw invalidCatalog(
+        'catalog-path-format',
         `dataset '${entry.id}' path ${JSON.stringify(entry.path)} must name a store folder (ending in "/") or ` +
         `${openableNamesText({ layouts: ['file', 'zip'] })}`,
         sourceType
       );
     }
-    if (urls.has(url)) throw invalidCatalog(`dataset '${entry.id}' path is listed twice`, sourceType);
+    if (urls.has(url)) throw invalidCatalog('catalog-path-twice', `dataset '${entry.id}' path is listed twice`, sourceType);
     urls.add(url);
     if (Object.hasOwn(entry, 'version')) {
       if (form.layout !== 'folder') {
-        throw invalidCatalog(`dataset '${entry.id}' names a version, which only a store folder's entry names: a file's version is its host's or its provider's`, sourceType);
+        throw invalidCatalog('catalog-file-version', `dataset '${entry.id}' names a version, which only a store folder's entry names: a file's version is its host's or its provider's`, sourceType);
       }
-      if (!isTrimmedText(entry.version)) throw invalidCatalog(`dataset '${entry.id}' version must name the store's content, a trimmed nonempty text`, sourceType);
+      if (!isTrimmedText(entry.version)) throw invalidCatalog('catalog-version', `dataset '${entry.id}' version must name the store's content, a trimmed nonempty text`, sourceType);
     }
     let session = null;
     if (Object.hasOwn(entry, 'session')) {
       requireCatalogKeys(entry.session, ['path', 'bytes', 'sha256'], [], `dataset '${entry.id}' session`, sourceType);
       const sessionUrl = requireRelativePath(entry.session.path, `dataset '${entry.id}' session path`, baseUrl, sourceType);
       if (!entry.session.path.endsWith(SESSION_EXTENSION)) {
-        throw invalidCatalog(`dataset '${entry.id}' session path must name a ${SESSION_EXTENSION} file`, sourceType);
+        throw invalidCatalog('catalog-session-path', `dataset '${entry.id}' session path must name a ${SESSION_EXTENSION} file`, sourceType);
       }
       if (!Number.isSafeInteger(entry.session.bytes) || entry.session.bytes < 1) {
-        throw invalidCatalog(`dataset '${entry.id}' session bytes must be the file's exact positive byte length`, sourceType);
+        throw invalidCatalog('catalog-session-bytes', `dataset '${entry.id}' session bytes must be the file's exact positive byte length`, sourceType);
       }
       if (typeof entry.session.sha256 !== 'string' || !SHA256.test(entry.session.sha256)) {
-        throw invalidCatalog(`dataset '${entry.id}' session sha256 must be one lowercase SHA-256 digest`, sourceType);
+        throw invalidCatalog('catalog-session-sha256', `dataset '${entry.id}' session sha256 must be one lowercase SHA-256 digest`, sourceType);
       }
       session = Object.freeze({ url: sessionUrl, bytes: entry.session.bytes, sha256: entry.session.sha256 });
     }
@@ -299,77 +328,145 @@ export function validateAnnDataCatalog(catalog, baseUrl, sourceType) {
       title: entry.name ?? null,
       form,
       version: entry.version ?? null,
+      cells: entry.cells ?? null,
+      dimensions: entry.dimensions === undefined ? null : Object.freeze([...entry.dimensions]),
       session,
       citation,
       license: entry.license ?? null,
     });
   });
-  if (typeof catalog.default !== 'string' || !ids.has(catalog.default)) {
-    throw invalidCatalog(`default ${JSON.stringify(catalog.default)} must be the id of a listed dataset`, sourceType);
+  if (Object.hasOwn(catalog, 'default') && !ids.has(catalog.default)) {
+    throw invalidCatalog('catalog-default', `default ${JSON.stringify(catalog.default)} must be the id of a listed dataset`, sourceType);
   }
-  return Object.freeze({ default: catalog.default, datasets: Object.freeze(datasets) });
+  return Object.freeze({ default: catalog.default ?? null, datasets: Object.freeze(datasets) });
 }
 
 /**
  * Fetch and check the catalog of one folder. A folder without one is a
  * NOT_FOUND `DataSourceError`, which each caller explains in its own words.
+ * When its host does not answer, the list last read there is checked as it
+ * is and marked `unchecked` (`../link-copy.js`).
  *
  * @param {string} baseUrl - The folder's URL, ending in '/'
  * @param {string} sourceType
  * @param {AbortSignal|null} signal
  * @param {{askOnce?: boolean}} [options] - `askOnce` for a person's retry:
  *   a busy host is reported at once, not asked again (`fetchCatalogFile`)
- * @returns {Promise<ReturnType<typeof validateAnnDataCatalog>>}
+ * @returns {Promise<ReturnType<typeof validateAnnDataCatalog> & {unchecked?: UncheckedList}>}
  */
 export async function fetchAnnDataCatalog(baseUrl, sourceType, signal, { askOnce = false } = {}) {
-  const catalog = await fetchJson(resolveUrl(baseUrl, CATALOG_FILENAME), sourceType, { signal, askOnce });
-  return validateAnnDataCatalog(catalog, baseUrl, sourceType);
+  const url = resolveUrl(baseUrl, CATALOG_FILENAME);
+  const read = async (asked, once) => {
+    const list = await fetchJson(url, sourceType, { signal: asked, askOnce: once });
+    const catalog = validateAnnDataCatalog(list, baseUrl, sourceType);
+    void keepDatasetList(url, list);
+    return catalog;
+  };
+  const { value } = await askOrCopy({
+    ask: asked => read(asked, askOnce),
+    async copy({ why, asking }) {
+      const kept = await keptDatasetList(url);
+      if (kept === null) return null;
+      const catalog = validateAnnDataCatalog(kept.list, baseUrl, sourceType);
+      // Read again once for every dataset that asks for it, first by the request still under way.
+      const again = new SharedWorks({ keep: true });
+      let first = asking;
+      const start = ({ signal: asked }) => {
+        const running = first;
+        first = null;
+        if (running === null) return read(asked, false);
+        onAbort(asked, () => running.going.abort(asked.reason));
+        return running.answer;
+      };
+      return Object.freeze({
+        ...catalog,
+        unchecked: Object.freeze({ checkedAt: kept.checkedAt, why, ask: asked => again.run(url, start, { signal: asked }) }),
+      });
+    },
+  }, { signal });
+  return value;
 }
 
 /**
- * The datasets of one catalog: listed from their files' metadata, opened one
- * at a time when chosen, and released when another is shown.
+ * A dataset list that is this browser's copy: when its host last answered
+ * with it, why it does not now, and the list asked for again.
+ *
+ * @typedef {Readonly<{checkedAt: number, why: import('../link-copy.js').NoAnswer,
+ *   ask: (signal: AbortSignal|null) => Promise<ReturnType<typeof validateAnnDataCatalog>>}>} UncheckedList
  */
-
 
 /**
- * The providers whose catalog entries an opening asks for the entry's
- * version: those that name a file's or a folder's content (GitHub: the
- * commit that last wrote it; Hugging Face: its LFS hash or git tree), which
- * a plain request to the entry's address cannot see.
+ * The provider an opening asks for an entry's version, `{provider, value}`:
+ * the one its address belongs to, when it names a file's or a folder's
+ * content (its `keyOf`; GitHub: the commit that last wrote it; Hugging Face:
+ * its LFS hash or git tree), which a plain request to the entry's address
+ * cannot see. Else null.
  */
-const CONTENT_NAMING_PROVIDERS = new Set(['gh', 'hf']);
+function contentProviderOf(entry) {
+  try {
+    const resolved = getProviderRegistry().resolve(entry.url);
+    return typeof resolved.provider.keyOf === 'function' ? resolved : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * An entry's source as its provider opens it (`providers/github.js`,
  * `providers/huggingface.js`), or null when its address belongs to no
  * provider that names content. A file: `{file}` (or the copy downloaded
  * whole, for a host that serves no part, its bytes counted in Transfers
- * under `transferKeyOf(url)`); a folder: `{url, name, version, key}`.
+ * under `transferKeyOf(url)`); a folder: `{url, name, version, key}`. With
+ * `keep`, a reader source's.
  */
 async function providerSourceOf(entry, signal, opening, transferKeyOf) {
-  let resolved;
-  try {
-    resolved = getProviderRegistry().resolve(entry.url);
-  } catch {
-    return null;
-  }
-  if (!CONTENT_NAMING_PROVIDERS.has(resolved.provider.id)) return null;
-  const opened = await resolved.provider.open(resolved.value, { signal });
+  const resolved = contentProviderOf(entry);
+  if (resolved === null) return null;
+  const { opening: opened, keep } = await openingOrCopy({
+    provider: resolved.provider, locator: resolved.locator, ask: asked => resolved.provider.open(resolved.value, { signal: asked }),
+  }, { signal });
   if (entry.form.layout === 'folder') {
     const store = opened?.store ?? null;
     if (store === null) return null;
     return {
-      url: store.url,
-      name: entry.name,
-      ...(typeof store.version === 'string' ? { version: store.version } : {}),
-      ...(typeof store.key === 'string' ? { key: store.key } : {}),
+      source: {
+        url: store.url,
+        name: entry.name,
+        ...(typeof store.version === 'string' ? { version: store.version } : {}),
+        ...(typeof store.key === 'string' ? { key: store.key } : {}),
+        ...(store.access == null ? {} : { access: store.access }),
+      },
+      keep,
     };
   }
   const described = opened?.file ?? null;
   if (described?.resource == null) return null;
-  if (described.transport !== 'download') return { file: described.resource };
-  return { file: await wholeFileOf(described.resource, { format: entry.form.format, signal, opening, transferKey: transferKeyOf(described.resource.url) }) };
+  if (described.transport !== 'download') return { source: { file: described.resource }, keep };
+  return { source: { file: await wholeEntry(described.resource, entry, { signal, opening, transferKeyOf }) }, keep };
+}
+
+/** An entry's file, whole (`wholeFileOf`); one that does not arrive lets its access go. */
+async function wholeEntry(resource, entry, { signal, opening, transferKeyOf }) {
+  try {
+    return await wholeFileOf(resource, { format: entry.form.format, title: titleOf(entry), signal, opening, transferKey: transferKeyOf(resource.url) });
+  } catch (error) {
+    releaseSourceAccessesOf({ file: resource });
+    throw error;
+  }
+}
+
+/** What a dataset is called when its file does not name itself: the catalog's name for it, else its file's. */
+const titleOf = entry => entry.title ?? nameOfPath(entry.path);
+
+/** What a list says of an entry by the catalog alone: its counts and its dimensions null where the entry states none. */
+function summaryOf(entry) {
+  return Object.freeze({
+    id: entry.id,
+    name: titleOf(entry),
+    description: '',
+    stats: Object.freeze({ n_cells: entry.cells, n_genes: null }),
+    dimensions: entry.dimensions,
+  });
 }
 
 /** The Transfers entry an opening of a catalog entry reads into (`transfer-log.js`), but its label. */
@@ -388,6 +485,32 @@ function transferOf(entry) {
 function attributionOf(entry) {
   const citation = catalogAttribution(entry);
   return citation === null ? {} : { citation };
+}
+
+/**
+ * @typedef {Object} UnlistedDataset - A dataset of a catalog whose file could not be read to list it. The catalog
+ *   still holds it: opening it reads the file again, and fails with that file's own reason.
+ * @property {string} id
+ * @property {string} name - As the catalog names it
+ * @property {DataSourceError} error
+ */
+
+/**
+ * @typedef {Object} CatalogListing
+ * @property {ReadonlyArray<Object>} datasets
+ * @property {ReadonlyArray<Readonly<UnlistedDataset>>} unlisted
+ */
+
+/**
+ * The datasets of a listing; a catalog none of whose files can be read is
+ * itself what failed, with the reason of its first one.
+ *
+ * @param {CatalogListing} listing
+ * @returns {ReadonlyArray<Object>}
+ */
+export function requireListed({ datasets, unlisted }) {
+  if (datasets.length === 0) throw unlisted[0].error;
+  return datasets;
 }
 
 export class AnnDataCatalog {
@@ -416,14 +539,17 @@ export class AnnDataCatalog {
     this._opened = new Map();
     /** @type {Map<string, Object>} The AnnData source of each dataset whose opening finished */
     this._settled = new Map();
+    /** @type {Map<string, Object>} What `describe` read of each dataset, by id: a later listing reads the others only */
+    this._listed = new Map();
     /** @type {WeakMap<Promise<Object>, Object>} Who still wants each opening (`open`) */
     this._wanted = new WeakMap();
     this._closed = false;
   }
 
-  /** The default dataset id. */
+  /** The dataset the catalog opens on: the one it names, else its only one; null where it leaves the choice to the person. */
   get defaultDatasetId() {
-    return this.catalog.default;
+    const { default: named, datasets } = this.catalog;
+    return named ?? (datasets.length === 1 ? datasets[0].id : null);
   }
 
   /** Whether the catalog lists `datasetId`. */
@@ -437,7 +563,7 @@ export class AnnDataCatalog {
     if (entry === undefined) {
       throw new DataSourceError(
         `Dataset '${datasetId}' is not in ${CATALOG_FILENAME}`,
-        DataSourceErrorCode.NOT_FOUND,
+        'catalog-no-such-dataset',
         this._sourceType,
         { datasetId }
       );
@@ -470,13 +596,13 @@ export class AnnDataCatalog {
   async readerSourceOf(datasetId, { signal = null, listing = false, opening = null, counting = null } = {}) {
     const entry = this._entry(datasetId);
     const transfer = transferOf(entry);
-    // The catalog's name, else its file's, stands in for a name the file does not state.
-    const title = entry.title ?? nameOfPath(entry.path);
+    const title = titleOf(entry);
     counting?.begin(transfer, title);
     const transferKeyOf = counting === null ? url => url : counting.keyOf;
-    const source = await this._sourceOf(entry, signal, { listing, opening, transferKeyOf });
+    const { source, keep } = await this._sourceOf(entry, signal, { listing, opening, transferKeyOf });
     return Object.freeze({
       source,
+      keep,
       expect: entry.form,
       // A catalog is on a web host: a refusal's advice is what can be done from a link.
       fromLink: true,
@@ -489,7 +615,7 @@ export class AnnDataCatalog {
     });
   }
 
-  /** The reader's `source` of one entry (`readerSourceOf`). @private */
+  /** The reader's `source` of one entry, and its `keep` (`readerSourceOf`). @private */
   async _sourceOf(entry, signal, { listing, opening, transferKeyOf }) {
     // An opening of an entry its provider names by content (a catalog on
     // GitHub or Hugging Face) asks the provider, as a link to it does: the
@@ -499,7 +625,65 @@ export class AnnDataCatalog {
     const routed = listing ? null : await providerSourceOf(entry, signal, opening, transferKeyOf);
     if (routed !== null) return routed;
     // A store folder is known across visits by the version its catalog names, else by this opening alone.
-    if (entry.form.layout === 'folder') return { url: entry.url, name: entry.name, ...(entry.version === null ? {} : { version: entry.version }) };
+    if (entry.form.layout === 'folder') return { source: await this._storeOf(entry), keep: async () => {} };
+    const { opening: opened, keep } = await openingOrCopy({
+      provider: { id: 'url' }, locator: entry.url, ask: async asked => {
+        const file = await this._describeFile(entry, asked);
+        return { title: file.title, file, attribution: file.attribution };
+      },
+    }, { signal });
+    const { resource, transport } = opened.file;
+    if (transport !== 'download') return { source: { file: resource }, keep };
+    // A host that serves no part of the file. The listing reads only what
+    // an earlier opening kept of it, never the whole file; an opening
+    // downloads it whole, once (`whole-download.js`), saying so up front.
+    if (!listing) return { source: { file: await wholeEntry(resource, entry, { signal, opening, transferKeyOf }) }, keep };
+    const kept = await keptCopyOf(resource, { format: entry.form.format });
+    if (kept !== null) return { source: { file: kept }, keep };
+    releaseSourceAccessesOf({ file: resource });
+    throw explainedFailure(
+      `${resource.compression === undefined ? `${new URL(entry.url).host} serves ${entry.path}` : `${entry.path} can be read`} ` +
+      `only whole (${downloadReason(resource, 'its host')}), so the ` +
+      `catalog cannot read what it holds without downloading all of it (${formatBytes(resource.size)}). Open the ` +
+      `file by its own link, which downloads it once and keeps it, or host the catalog where parts of files are ` +
+      'served (GitHub, Zenodo, Hugging Face, a static web server).',
+      'catalog-compression-unreadable',
+      this._sourceType,
+      { datasetId: entry.id, url: entry.url }
+    );
+  }
+
+  /**
+   * One entry's store folder. Its version is the one the catalog names, so
+   * under a list that is this browser's copy (`unchecked`) nothing is asked
+   * of its host before the list, read again, names the same one.
+   * @private
+   */
+  async _storeOf(entry) {
+    const store = { url: entry.url, name: entry.name, ...(entry.version === null ? {} : { version: entry.version }) };
+    const list = this.catalog.unchecked;
+    if (list === undefined || entry.version === null) return store;
+    const { host } = new URL(entry.url);
+    const copy = new UncheckedCopy({
+      name: titleOf(entry),
+      host,
+      checkedAt: list.checkedAt,
+      why: list.why,
+      held: await keepsAnyOf(storeIdentityOf(store)),
+      ask: async signal => {
+        const now = (await list.ask(signal)).datasets.find(({ id }) => id === entry.id);
+        if (now === undefined) {
+          throw explainedFailure(`${titleOf(entry)} is no longer in the dataset list at ${host}.`, 'catalog-no-such-dataset', this._sourceType, { datasetId: entry.id });
+        }
+        return { store: { url: now.url, version: now.version } };
+      },
+      compare: ({ store: now }) => (now.version === null ? null : now.version === entry.version && now.url === entry.url),
+    });
+    return { ...store, access: copyAccess(copy, null, answer => answer.store) };
+  }
+
+  /** One entry's file, described by its host: asked once by a listing and an opening under way at once. @private */
+  _describeFile(entry, signal) {
     let described = this._resources.get(entry.id);
     if (described === undefined || described.abandoned) {
       const work = new SharedWork(workSignal => describeRemoteFile({
@@ -518,24 +702,7 @@ export class AnnDataCatalog {
       work.promise.then(made, made);
       described = work;
     }
-    const { resource, transport } = await described.join(signal);
-    if (transport !== 'download') return { file: resource };
-    // A host that serves no part of the file. The listing reads only what
-    // an earlier opening kept of it, never the whole file; an opening
-    // downloads it whole, once (`whole-download.js`), saying so up front.
-    if (!listing) return { file: await wholeFileOf(resource, { format: entry.form.format, signal, opening, transferKey: transferKeyOf(resource.url) }) };
-    const kept = await keptCopyOf(resource, { format: entry.form.format });
-    if (kept !== null) return { file: kept };
-    throw explainedFailure(
-      `${resource.compression === undefined ? `${new URL(entry.url).host} serves ${entry.path}` : `${entry.path} can be read`} ` +
-      `only whole (${downloadReason(resource, 'its host')}), so the ` +
-      `catalog cannot read what it holds without downloading all of it (${formatBytes(resource.size)}). Open the ` +
-      `file by its own link, which downloads it once and keeps it, or host the catalog where parts of files are ` +
-      'served (GitHub, Zenodo, Hugging Face, a static web server).',
-      DataSourceErrorCode.UNSUPPORTED,
-      this._sourceType,
-      { datasetId: entry.id, url: entry.url }
-    );
+    return described.join(signal);
   }
 
   /**
@@ -547,7 +714,7 @@ export class AnnDataCatalog {
       throw explainedFailure(
         `${CATALOG_FILENAME} lists ${entry.path} as dataset '${entry.id}', but the file states the id ` +
         `'${fileId}' (uns['cellucid']['id']). List it under the id the file states.`,
-        DataSourceErrorCode.VALIDATION_ERROR,
+        'catalog-id-mismatch',
         this._sourceType,
         { datasetId: entry.id, fileId }
       );
@@ -555,73 +722,105 @@ export class AnnDataCatalog {
   }
 
   /**
-   * The datasets as `datasets.json` itself lists them, in catalog order:
-   * `{id, name}`, the name the catalog gives it, else one taken from its
-   * path. Nothing is read, so the picker can list them, and an opening name
-   * them, while their files are still being described.
+   * The datasets as `datasets.json` itself lists them, in catalog order: the
+   * name the catalog gives it, else one taken from its path, with its cells
+   * and dimensions where its entry states them, else null. Nothing is read.
    *
-   * @returns {ReadonlyArray<Readonly<{id: string, name: string}>>}
+   * @returns {ReadonlyArray<import('../data-source.js').DatasetSummary>}
    */
   entries() {
-    return Object.freeze(this.catalog.datasets.map(entry => Object.freeze({
-      id: entry.id,
-      name: entry.title ?? nameOfPath(entry.path),
-    })));
+    return Object.freeze(this.catalog.datasets.map(summaryOf));
   }
 
   /**
-   * What the dataset picker lists about every dataset, in catalog order:
-   * `{id, name, description, stats: {n_cells, n_genes}}`, read from each
-   * file's metadata and `uns`. One file that cannot be described fails the
-   * listing, naming it.
+   * What the dataset picker lists about every dataset, in catalog order: its
+   * entry where that states the cells and dimensions, else what its file's
+   * metadata and `uns` say. A file that cannot be described takes none of
+   * the others with it: its dataset is among the `unlisted`, by the name the
+   * catalog gives it and why (`requireListed` is the rule for a catalog none
+   * of whose files can). Called again, it reads only what it has not listed.
    *
    * @param {AbortSignal|null} signal
-   * @returns {Promise<Object[]>}
+   * @returns {Promise<CatalogListing>}
    */
   async describe(signal) {
+    requireSignalOrNull(signal, 'A catalog listing signal');
+    throwIfAborted(signal);
+    // Its worker starts with the first file read: none where every entry says its own.
     const client = new AnnDataReaderClient();
+    /** @type {Map<string, DataSourceError>} */
+    const failures = new Map();
+    let stopped = null;
     try {
-      return await loadMetadataBatchAtomically(
-        this.catalog.datasets,
-        signal,
-        async (entry, entrySignal) => {
-          try {
-            const listed = await this._listedFromOpen(entry);
-            if (listed !== null) return listed;
-            const { source } = await this.readerSourceOf(entry.id, { signal: entrySignal, listing: true });
-            const described = await client.describe(source, { signal: entrySignal, expect: entry.form });
-            const file = requireCellucidFileMetadata(described.cellucid, ANNDATA_SOURCE_TYPE);
-            this._requireAgreeingId(entry, file.id);
-            return Object.freeze({
-              id: entry.id,
-              name: file.name ?? described.title ?? entry.title ?? nameOfPath(entry.path),
-              description: file.description ?? '',
-              stats: Object.freeze({
-                n_cells: described.nObs,
-                n_genes: described.hasExpressionMatrix ? described.nVars : 0,
-              }),
-            });
-          } catch (error) {
-            if (isCancellation(error)) throw error;
-            // The message (Details, the log) keeps the cause's own words; the
-            // person is told which dataset by its id (`unlisted`) and why in
-            // the cause's terms (`describeDataSourceFailure`), never by a URL.
-            const first = error instanceof AggregateError && error.errors[0] instanceof Error
-              ? error.errors[0]
-              : error;
-            throw new DataSourceError(
-              `Dataset '${entry.id}' (${entry.path}) cannot be listed: ${error?.message ?? error}`,
-              first?.code ?? DataSourceErrorCode.INVALID_FORMAT,
-              this._sourceType,
-              { ...first?.details, datasetId: entry.id, path: entry.path, unlisted: entry.id, cause: error }
-            );
-          }
-        },
-        'Catalog listing'
-      );
+      await Promise.all(this.catalog.datasets.filter(entry => !this._listed.has(entry.id)).map(async entry => {
+        try {
+          this._listed.set(entry.id, await this._describeEntry(client, entry, signal));
+        } catch (error) {
+          if (isCancellation(error)) stopped ??= error;
+          else failures.set(entry.id, this._unlistedError(entry, error));
+        }
+      }));
     } finally {
       client.close();
     }
+    throwIfAborted(signal);
+    if (stopped !== null) throw stopped;
+    const datasets = [];
+    const unlisted = [];
+    for (const entry of this.catalog.datasets) {
+      const listed = this._listed.get(entry.id);
+      if (listed !== undefined) datasets.push(listed);
+      else unlisted.push(Object.freeze({ id: entry.id, name: titleOf(entry), error: failures.get(entry.id) }));
+    }
+    return Object.freeze({ datasets: Object.freeze(datasets), unlisted: Object.freeze(unlisted) });
+  }
+
+  /** What the picker lists about one entry (`describe`). @private */
+  async _describeEntry(client, entry, signal) {
+    if (entry.cells !== null) return summaryOf(entry);
+    const listed = await this._listedFromOpen(entry);
+    if (listed !== null) return listed;
+    const { source, title, keep } = await this.readerSourceOf(entry.id, { signal, listing: true });
+    // What it keeps is named as the catalog names the dataset, and said to be only listed (`keptAbout`):
+    // the opened dataset's once one is kept, wherever its opening files it (`opensAs`).
+    const provided = contentProviderOf(entry);
+    const opensAs = provided === null ? null : provided.provider.keyOf(provided.value);
+    let described;
+    try {
+      described = await client.describe(source, { signal, expect: entry.form, title, opensAs });
+    } finally {
+      releaseSourceAccessesOf(source);
+    }
+    void keep({ title, listing: true, opensAs });
+    const file = requireCellucidFileMetadata(described.cellucid, ANNDATA_SOURCE_TYPE);
+    this._requireAgreeingId(entry, file.id);
+    return Object.freeze({
+      id: entry.id,
+      name: file.name ?? described.title ?? entry.title ?? nameOfPath(entry.path),
+      description: file.description ?? '',
+      stats: Object.freeze({
+        n_cells: described.nObs,
+        n_genes: described.hasExpressionMatrix ? described.nVars : 0,
+      }),
+    });
+  }
+
+  /**
+   * Why one entry could not be listed. The message (Details, the log) keeps
+   * the cause's own words; the person is told which dataset (`unlisted`) and
+   * why in the cause's terms (`describeDataSourceFailure`), never by a URL.
+   * @private
+   */
+  _unlistedError(entry, error) {
+    const first = error instanceof AggregateError && error.errors[0] instanceof Error
+      ? error.errors[0]
+      : error;
+    return new DataSourceError(
+      `Dataset '${entry.id}' (${entry.path}) cannot be listed: ${error?.message ?? error}`,
+      dataSourceCodeOf(first, 'catalog-entry-unlisted'),
+      this._sourceType,
+      { ...first?.details, datasetId: entry.id, path: entry.path, unlisted: entry.id, cause: error }
+    );
   }
 
   /**
@@ -735,6 +934,7 @@ export class AnnDataCatalog {
           await source.loadFile(read.source.file, options);
           await afterWholeFileOpened(read.resources, source.describeStorage()?.conversion ?? null);
         }
+        void read.keep({ title: read.title });
       } catch (error) {
         throw this._namedOpenFailure(entry, error);
       }
@@ -756,7 +956,8 @@ export class AnnDataCatalog {
    * lists many files, and what a format package says ("The selected file is
    * not a valid HDF5/H5AD file") does not say which one. The cause's code and
    * details (an HTTP status, `explained`) are kept, so it is classified and
-   * shown as before; a canceled open stays a cancellation.
+   * shown as before, an explained one in its own sentence
+   * (`explainedSentence`); a canceled open stays a cancellation.
    * @private
    */
   _namedOpenFailure(entry, error) {
@@ -766,9 +967,15 @@ export class AnnDataCatalog {
       : error;
     return new DataSourceError(
       `${entry.path} (dataset '${entry.id}' in ${CATALOG_FILENAME}): ${first.message}`,
-      first.code,
+      dataSourceCodeOf(first, 'catalog-entry-unopened'),
       this._sourceType,
-      { ...first.details, datasetId: entry.id, path: entry.path, cause: error }
+      {
+        ...first.details,
+        ...(isExplainedFailure(first) ? { sentence: explainedSentence(first) } : {}),
+        datasetId: entry.id,
+        path: entry.path,
+        cause: error,
+      }
     );
   }
 
@@ -782,6 +989,11 @@ export class AnnDataCatalog {
     return this._settled.get(datasetId) ?? null;
   }
 
+  /** Whether it holds no dataset, open or opening. */
+  get idle() {
+    return this._opened.size === 0;
+  }
+
   /**
    * The default view of one dataset (`session`), or null.
    *
@@ -793,13 +1005,13 @@ export class AnnDataCatalog {
   }
 
   /**
-   * Release every open dataset but `keepId` (null releases all).
+   * Release every dataset open or opening but `needed`.
    *
-   * @param {string|null} keepId
+   * @param {ReadonlySet<string>} needed - Dataset ids
    */
-  releaseExcept(keepId) {
+  releaseExcept(needed) {
     for (const [datasetId, opening] of this._opened) {
-      if (datasetId === keepId) continue;
+      if (needed.has(datasetId)) continue;
       this._opened.delete(datasetId);
       this._settled.delete(datasetId);
       // Released while still opening: it stops where it is.
@@ -820,6 +1032,6 @@ export class AnnDataCatalog {
   /** Release everything; the catalog cannot open datasets afterwards. */
   close() {
     this._closed = true;
-    this.releaseExcept(null);
+    this.releaseExcept(new Set());
   }
 }

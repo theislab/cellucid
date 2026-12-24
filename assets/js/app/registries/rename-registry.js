@@ -1,5 +1,6 @@
 /**
- * RenameRegistry - tracks display renames for fields and category labels.
+ * RenameRegistry - tracks how fields and categories are shown: the names given
+ * to fields and category labels, and the order a field's categories are listed in.
  *
  * The registry stores *original* identifiers as keys so it can be safely applied
  * after any reload/restore, regardless of current display names.
@@ -19,13 +20,19 @@
  * field key and tags the label's primitive type. That makes the composite
  * injective: ("a", "b:c") and ("a:b", "c") cannot collide, and the number 1
  * cannot collide with the string "1".
+ *
+ * A category of numbered groups (cluster 3 of a Leiden) is one of the values
+ * it was numbered in, and so is a numbered column (program 3 of a table of
+ * gene programs): its rename, and an order of such categories, hold their
+ * digest (`of`), and are left out where the column shows others
+ * (`state/domains/fields.js`).
  */
 
 import { makeFieldId } from '../utils/field-constants.js';
 import { BaseRegistry } from './base-registry.js';
 import { FieldSource } from '../utils/field-constants.js';
 import { StateValidator } from '../utils/state-validator.js';
-import { validateFieldKey } from '../../data/field-key.js';
+import { validateFieldKey, validateNewFieldKey } from '../../data/field-key.js';
 import { requirePlainRecord } from '../../utils/exact-record.js';
 
 function requireSource(source) {
@@ -33,6 +40,13 @@ function requireSource(source) {
     throw new TypeError('Rename source must be exactly obs or var');
   }
   return source;
+}
+
+/** Category labels, each once, as a list no one writes. */
+function requireLabels(labels) {
+  if (!Array.isArray(labels) || new Set(labels).size !== labels.length) throw new TypeError('A category order must list each category label once');
+  for (const label of labels) StateValidator.validateCategoryLabel(label);
+  return Object.freeze([...labels]);
 }
 
 /** Primitive-type tags, so `1` and `'1'` are different category identities. */
@@ -85,12 +99,20 @@ function parseCategoryId(id) {
   return { source: id.slice(0, sourceEnd), field, category };
 }
 
+/** The parts of a field's key here (`makeFieldId`): its source, and the field's own key. */
+function parseFieldId(id) {
+  const at = id.indexOf(':');
+  return { source: id.slice(0, at), field: id.slice(at + 1) };
+}
+
 export class RenameRegistry extends BaseRegistry {
   constructor() {
     super();
-    this._fieldRenames = new Map(); // 'source:originalKey' -> displayKey
-    // 'source:<len>:originalFieldKey:<type>:originalLabel' -> displayLabel
+    this._fieldRenames = new Map(); // 'source:originalKey' -> {name: displayKey, of: the numbered column's digest, or undefined}
+    // 'source:<len>:originalFieldKey:<type>:originalLabel' -> {name: displayLabel, of: the groups' digest, or undefined}
     this._categoryRenames = new Map();
+    // 'source:originalKey' -> {labels: the original labels in the order listed, of: the groups' digest, or undefined}
+    this._categoryOrders = new Map();
     // Alias the canonical map so common BaseRegistry helpers apply.
     this._data = this._fieldRenames;
   }
@@ -99,15 +121,21 @@ export class RenameRegistry extends BaseRegistry {
   // Field renames
   // ---------------------------------------------------------------------------
 
-  setFieldRename(source, originalKey, displayKey) {
+  /**
+   * @param {string} source - 'obs' | 'var'
+   * @param {string} originalKey
+   * @param {string} displayKey
+   * @param {string} [of] - The digest of the values the column is numbered in, where it is
+   */
+  setFieldRename(source, originalKey, displayKey, of = undefined) {
     requireSource(source);
     validateFieldKey(originalKey);
-    validateFieldKey(displayKey);
+    if (displayKey !== originalKey) validateNewFieldKey(displayKey);
     const mapKey = makeFieldId(source, originalKey);
     if (displayKey === originalKey) {
       this._fieldRenames.delete(mapKey);
     } else {
-      this._fieldRenames.set(mapKey, displayKey);
+      this._fieldRenames.set(mapKey, { name: displayKey, of });
     }
     this._recordEdit(source, originalKey);
   }
@@ -117,7 +145,7 @@ export class RenameRegistry extends BaseRegistry {
     validateFieldKey(originalKey);
     const mapKey = makeFieldId(source, originalKey);
     return this._fieldRenames.has(mapKey)
-      ? this._fieldRenames.get(mapKey)
+      ? this._fieldRenames.get(mapKey).name
       : originalKey;
   }
 
@@ -138,8 +166,9 @@ export class RenameRegistry extends BaseRegistry {
    * @param {string} originalFieldKey
    * @param {string|number|boolean} originalLabel - The category's own identity.
    * @param {string|number|boolean} displayLabel
+   * @param {string} [of] - The digest of the values whose numbered groups the category is of
    */
-  setCategoryRename(source, originalFieldKey, originalLabel, displayLabel) {
+  setCategoryRename(source, originalFieldKey, originalLabel, displayLabel, of = undefined) {
     requireSource(source);
     validateFieldKey(originalFieldKey);
     StateValidator.validateCategoryLabel(originalLabel);
@@ -148,7 +177,7 @@ export class RenameRegistry extends BaseRegistry {
     if (displayLabel === originalLabel) {
       this._categoryRenames.delete(mapKey);
     } else {
-      this._categoryRenames.set(mapKey, displayLabel);
+      this._categoryRenames.set(mapKey, { name: displayLabel, of });
     }
     this._recordEdit(source, originalFieldKey);
   }
@@ -165,8 +194,40 @@ export class RenameRegistry extends BaseRegistry {
     StateValidator.validateCategoryLabel(originalLabel);
     const mapKey = makeCategoryId(source, originalFieldKey, originalLabel);
     return this._categoryRenames.has(mapKey)
-      ? this._categoryRenames.get(mapKey)
+      ? this._categoryRenames.get(mapKey).name
       : originalLabel;
+  }
+
+  /**
+   * The numbered groups and columns of `source` that were given names or an
+   * order, each field once for each: its original key, the digest of the
+   * values, and which of the two.
+   * @param {string} source - 'obs' | 'var'
+   * @returns {Array<{field: string, of: string, what: 'names'|'order'}>}
+   */
+  groupsNamed(source) {
+    requireSource(source);
+    const { fields, categories, orders } = this.toEntries();
+    const columns = fields.map(({ key, ...entry }) => ({ ...entry, field: key }));
+    const groups = new Map();
+    for (const [entries, what] of /** @type {const} */ ([[columns, 'names'], [categories, 'names'], [orders, 'order']])) {
+      for (const { source: its, field, of } of entries) {
+        if (of !== undefined && its === source) groups.set(JSON.stringify([field, of, what]), { field, of, what });
+      }
+    }
+    return [...groups.values()];
+  }
+
+  /** Drop the names given to a field and to its categories, and their order, in the values `of`. */
+  leaveOutNames(source, originalFieldKey, of) {
+    requireSource(source);
+    const fieldId = makeFieldId(source, originalFieldKey);
+    for (const held of [this._fieldRenames, this._categoryOrders]) if (held.get(fieldId)?.of === of) held.delete(fieldId);
+    for (const [id, held] of [...this._categoryRenames]) {
+      const entry = parseCategoryId(id);
+      if (held.of === of && entry.source === source && entry.field === originalFieldKey) this._categoryRenames.delete(id);
+    }
+    this._recordEdit(source, originalFieldKey);
   }
 
   /**
@@ -184,61 +245,103 @@ export class RenameRegistry extends BaseRegistry {
     this._recordEdit(source, originalFieldKey);
   }
 
+  // ---------------------------------------------------------------------------
+  // Category order
+  // ---------------------------------------------------------------------------
+
+  /**
+   * @param {string} source - 'obs' | 'var'
+   * @param {string} originalFieldKey
+   * @param {ReadonlyArray<string|number|boolean>|null} originalLabels - In the order listed; null: the file's
+   * @param {string} [of] - The digest of the values whose numbered groups the categories are
+   */
+  setCategoryOrder(source, originalFieldKey, originalLabels, of = undefined) {
+    requireSource(source);
+    validateFieldKey(originalFieldKey);
+    const mapKey = makeFieldId(source, originalFieldKey);
+    if (originalLabels === null) this._categoryOrders.delete(mapKey);
+    else this._categoryOrders.set(mapKey, { labels: requireLabels(originalLabels), of });
+    this._recordEdit(source, originalFieldKey);
+  }
+
+  /**
+   * @param {string} source - 'obs' | 'var'
+   * @param {string} originalFieldKey
+   * @returns {ReadonlyArray<string|number|boolean>|null} The original labels in the order listed; null: the file's
+   */
+  getCategoryOrder(source, originalFieldKey) {
+    return this._categoryOrders.get(makeFieldId(requireSource(source), originalFieldKey))?.labels ?? null;
+  }
+
   clear() {
     this._fieldRenames.clear();
     this._categoryRenames.clear();
+    this._categoryOrders.clear();
     this._recordReplacement();
   }
 
   /**
    * Every rename by name, in the order made: a field by its source and
    * original key, a category by its field's original key and its original
-   * label (of its own type), each with the name it is shown under.
+   * label (of its own type), each with the name it is shown under; and every
+   * field with an order of its own, with its original labels in that order.
+   * What names numbered groups, or a numbered column, holds the digest of
+   * the values (`of`).
    *
-   * @returns {{fields: Array<{source: string, key: string, name: string}>,
-   *   categories: Array<{source: string, field: string, category: string|number|boolean, name: string|number|boolean}>}}
+   * @returns {{fields: Array<{source: string, key: string, name: string, of?: string}>,
+   *   categories: Array<{source: string, field: string, category: string|number|boolean, name: string|number|boolean, of?: string}>,
+   *   orders: Array<{source: string, field: string, categories: Array<string|number|boolean>, of?: string}>}}
    */
   toEntries() {
+    const ofGroups = of => (of === undefined ? {} : { of });
     return {
-      fields: [...this._fieldRenames].map(([id, name]) => {
-        const at = id.indexOf(':');
-        return { source: id.slice(0, at), key: id.slice(at + 1), name };
+      fields: [...this._fieldRenames].map(([id, { name, of }]) => {
+        const { source, field: key } = parseFieldId(id);
+        return { source, key, name, ...ofGroups(of) };
       }),
-      categories: [...this._categoryRenames].map(([id, name]) => ({ ...parseCategoryId(id), name })),
+      categories: [...this._categoryRenames].map(([id, { name, of }]) => ({ ...parseCategoryId(id), name, ...ofGroups(of) })),
+      orders: [...this._categoryOrders].map(([id, { labels, of }]) => ({ ...parseFieldId(id), categories: [...labels], ...ofGroups(of) })),
     };
   }
 
   /**
-   * Replace every rename with `entries` (`toEntries`'s shape), checked whole
-   * before anything changes.
+   * Replace every rename and order with `entries` (`toEntries`'s shape),
+   * checked whole before anything changes.
    *
    * @param {ReturnType<RenameRegistry['toEntries']>} entries
    */
   fromEntries(entries) {
     requirePlainRecord(entries, 'Rename entries');
     const fields = new Map();
-    for (const { source, key, name } of entries.fields) {
+    for (const { source, key, name, of } of entries.fields) {
       requireSource(source);
       validateFieldKey(key);
-      validateFieldKey(name);
-      fields.set(makeFieldId(source, key), name);
+      validateNewFieldKey(name);
+      fields.set(makeFieldId(source, key), { name, of });
     }
     const categories = new Map();
-    for (const { source, field, category, name } of entries.categories) {
+    for (const { source, field, category, name, of } of entries.categories) {
       requireSource(source);
       validateFieldKey(field);
       StateValidator.validateCategoryLabel(category);
       StateValidator.validateCategoryLabel(name);
-      categories.set(makeCategoryId(source, field, category), name);
+      categories.set(makeCategoryId(source, field, category), { name, of });
+    }
+    const orders = new Map();
+    for (const { source, field, categories: labels, of } of entries.orders) {
+      requireSource(source);
+      validateFieldKey(field);
+      orders.set(makeFieldId(source, field), { labels: requireLabels(labels), of });
     }
     this._fieldRenames = fields;
     this._categoryRenames = categories;
+    this._categoryOrders = orders;
     this._data = this._fieldRenames;
     this._recordReplacement();
   }
 
   /**
-   * Whether any field or category of `source` is renamed.
+   * Whether any field or category of `source` is renamed or ordered.
    * @param {string} source - 'obs' | 'var'
    * @returns {boolean}
    */
@@ -247,6 +350,7 @@ export class RenameRegistry extends BaseRegistry {
     const prefix = `${source}:`;
     for (const key of this._fieldRenames.keys()) if (key.startsWith(prefix)) return true;
     for (const key of this._categoryRenames.keys()) if (key.startsWith(prefix)) return true;
+    for (const key of this._categoryOrders.keys()) if (key.startsWith(prefix)) return true;
     return false;
   }
 }

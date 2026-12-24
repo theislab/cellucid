@@ -70,6 +70,7 @@ export const layoutActions = Object.freeze([
     touches: ['layout'],
     reads: [],
     effect: 'layout',
+    outcome: { panel: 'name' },
     describe: (params, outcome, quote = PLAIN_QUOTE) => `Floated ${panelName(params, outcome, quote)}`,
     code: params => `float_panel(${JSON.stringify(params.panel)}${params.left === undefined ? ''
       : `, left=${params.left}, top=${params.top}, width=${params.width}, height=${params.height}`})`,
@@ -86,6 +87,7 @@ export const layoutActions = Object.freeze([
     touches: ['layout'],
     reads: [],
     effect: 'layout',
+    outcome: { panel: 'name' },
     describe: (params, outcome, quote = PLAIN_QUOTE) => `Docked ${panelName(params, outcome, quote)}`,
     code: params => `dock_panel(${JSON.stringify(params.panel)})`,
   }),
@@ -98,6 +100,7 @@ export const layoutActions = Object.freeze([
     touches: ['layout'],
     reads: [],
     effect: 'layout',
+    outcome: { panels: 'name' },
     describe: () => 'Docked all sections',
     code: () => 'dock_all_panels()',
   }),
@@ -113,6 +116,7 @@ export const layoutActions = Object.freeze([
     touches: ['layout'],
     reads: [],
     effect: 'layout',
+    outcome: { panel: 'name' },
     // A drag, a resize, arrow keys: one step per panel while it is the last
     // thing moved.
     coalesce: params => params.panel,
@@ -134,6 +138,7 @@ export const layoutActions = Object.freeze([
     touches: ['layout'],
     reads: [],
     effect: 'layout',
+    outcome: { panel: 'name' },
     describe: (params, outcome, quote = PLAIN_QUOTE) => `${params.open ? 'Opened' : 'Closed'} ${quote.bare(typeof outcome?.panel === 'string' ? outcome.panel : params.section)}`,
     code: params => `open_section(${JSON.stringify(params.section)}, ${params.open ? 'True' : 'False'})`,
   }),
@@ -149,6 +154,7 @@ export const layoutActions = Object.freeze([
     touches: ['layout'],
     reads: [],
     effect: 'layout',
+    outcome: { shown: 'setting' },
     describe: params => `Sidebar: ${params.shown ? 'shown' : 'hidden'}`,
     code: params => `show_sidebar(${params.shown ? 'True' : 'False'})`,
   }),
@@ -164,6 +170,7 @@ export const layoutActions = Object.freeze([
     touches: ['layout'],
     reads: [],
     effect: 'layout',
+    outcome: { width: 'setting' },
     coalesce: () => 'sidebar',
     describe: params => `Sidebar: ${Math.round(params.width)} px`,
     code: params => `sidebar_width(${params.width})`,
@@ -177,11 +184,12 @@ export const layoutActions = Object.freeze([
       type: 'object', additionalProperties: false, required: ['theme'],
       properties: { theme: { type: 'string', enum: ['light', 'dark'] } },
     },
-    // A viewer background never chosen follows the theme (`render-controls.js`
-    // `followTheme`): the step holds that change of the settings too.
-    touches: ['layout', 'settings'],
+    // A viewer background never chosen follows the theme, and its setting
+    // stays `theme` (`render-controls.js`): only the layout changes.
+    touches: ['layout'],
     reads: [],
     effect: 'layout',
+    outcome: { theme: 'setting' },
     describe: params => `Theme: ${params.theme}`,
     code: params => `set_theme(${JSON.stringify(params.theme)})`,
   }),

@@ -28,6 +28,7 @@
  */
 
 import { allocateTypedArray } from '../utils/large-arrays.js';
+import { ContractError } from '../utils/errors.js';
 
 /**
  * Bytes one entry of a cell-subset block holds (`subsetRun`): its position
@@ -38,14 +39,14 @@ export const CELL_SUBSET_ENTRY_BYTES = 8;
 
 function requireName(value, label) {
   if (typeof value !== 'string' || value.length === 0) {
-    throw new TypeError(`${label} must be a non-empty string.`);
+    throw new ContractError('gene-delivery-text', `${label} must be a non-empty string.`);
   }
   return value;
 }
 
 function requireIndex(value, label) {
   if (!Number.isSafeInteger(value) || value < 0) {
-    throw new TypeError(`${label} must be a non-negative integer.`);
+    throw new ContractError('gene-delivery-count', `${label} must be a non-negative integer.`);
   }
   return value;
 }
@@ -61,7 +62,7 @@ function requireIndex(value, label) {
  */
 export function requireRunDelivery(delivery, geneCount) {
   if (delivery === null || typeof delivery !== 'object' || !Array.isArray(delivery.runs) || delivery.runs.length === 0) {
-    throw new TypeError('A gene delivery names its route and its runs of genes.');
+    throw new ContractError('gene-delivery-form', 'A gene delivery names its route and its runs of genes.');
   }
   requireName(delivery.route, 'A gene delivery route');
   let next = 0;
@@ -70,11 +71,11 @@ export function requireRunDelivery(delivery, geneCount) {
     requireIndex(run.worker, 'A gene delivery worker');
     requireIndex(run.generation, 'A gene delivery port generation');
     if (run.first !== next || !Number.isSafeInteger(run.last) || run.last <= run.first) {
-      throw new RangeError('A gene delivery\'s runs must cover its genes in order.');
+      throw Object.assign(new RangeError('A gene delivery\'s runs must cover its genes in order.'), { code: 'gene-delivery-runs' });
     }
     next = run.last;
   }
-  if (next !== geneCount) throw new RangeError('A gene delivery\'s runs must cover its genes in order.');
+  if (next !== geneCount) throw Object.assign(new RangeError('A gene delivery\'s runs must cover its genes in order.'), { code: 'gene-delivery-runs' });
   return delivery;
 }
 

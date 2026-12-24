@@ -48,7 +48,7 @@ export class DecodedChunks {
    *   the store's decoded-chunk budget, shared with its own cache
    */
   constructor(budget) {
-    if (typeof budget === 'number' && !(budget >= 0)) throw new RangeError(`Decoded chunks are kept within a budget of 0 or more bytes, not ${budget}.`);
+    if (typeof budget === 'number' && !(budget >= 0)) throw Object.assign(new RangeError(`Decoded chunks are kept within a budget of 0 or more bytes, not ${budget}.`), { code: 'decoded-chunks-budget' });
     this._budget = DecodedBudget.of(budget);
     this.bytes = 0;
     /** Chunks decoded through `get` (not served from the kept ones). */
@@ -137,7 +137,7 @@ export class DecodedChunks {
 
   /** One more opening holds these chunks (returned, for chaining). */
   retain() {
-    if (this._holders === 0) throw new Error('Decoded chunks let go by every opening are not held again.');
+    if (this._holders === 0) throw Object.assign(new Error('Decoded chunks let go by every opening are not held again.'), { code: 'decoded-chunks-let-go' });
     this._holders++;
     return this;
   }

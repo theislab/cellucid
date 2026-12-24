@@ -7,20 +7,46 @@
  */
 
 import { PLACES } from '../../../../words/place-names.js';
+import { SELECTION_TOOLS } from '../../../../words/selection-tool-names.js';
+import { ContractError } from '../../../../utils/errors.js';
 
 /**
  * One line per tool: the gesture and nothing else, shown first in the
  * Selection (i) tip (`publishToolHint`), above the modifier keys (Shift adds,
  * Ctrl subtracts), Select mode for screens with no Alt key and each tool's
  * details (`ui/components/info-tips.js`). The panel under the Tool buttons
- * shows only what a gesture did, so the sidebar stays short.
+ * says the gesture in one short line while nothing is in progress
+ * (`TOOL_IDLE_COPY`), so a chosen tool never leaves a plain drag turning the
+ * camera unexplained, and what a gesture did once it ran.
  */
 export const HIGHLIGHT_MODE_COPY = {
   annotation: 'Alt+click a cell to select its group.',
   knn: 'Alt+drag up from a cell to grow along neighbors.',
   proximity: 'Alt+drag from a cell to select nearby cells.',
-  lasso: 'Alt+draw around cells to select them.'
+  lasso: 'Alt+draw around cells to select them.',
+  box: 'Alt+drag a box around cells to select them.'
 };
+
+/**
+ * The panel's line under the Tool buttons while the tool has nothing in
+ * progress: the gesture with Alt, and Select mode as the way without it
+ * (`keys`; `SELECT_MODE_FIRST_COPY` on a touch screen, which has no Alt); while Select mode is on, the plain gesture it makes (`selectMode`).
+ * Which shows follows the switch at once (`components/_filters.css`). Each
+ * fits one line of the sidebar; the details are the Selection (i)'s.
+ * `annotationNeedsField` stands for the annotation tool's while no presented
+ * pane is colored by a field (ANNOTATION_NEEDS_FIELD_COPY says it in full).
+ */
+export const TOOL_IDLE_COPY = Object.freeze({
+  annotation: Object.freeze({ keys: 'Alt+click a cell · or Select mode', selectMode: 'Tap or click a cell' }),
+  knn: Object.freeze({ keys: 'Alt+drag up from a cell · or Select mode', selectMode: 'Drag up from a cell' }),
+  proximity: Object.freeze({ keys: 'Alt+drag from a cell · or Select mode', selectMode: 'Drag from a cell' }),
+  lasso: Object.freeze({ keys: 'Alt+draw around cells · or Select mode', selectMode: 'Draw around cells' }),
+  box: Object.freeze({ keys: 'Alt+drag a box · or Select mode', selectMode: 'Drag a box around cells' }),
+  annotationNeedsField: Object.freeze({ keys: 'Color by a field first', selectMode: 'Color by a field first' }),
+});
+
+/** What stands for the Alt keys on a touch screen while Select mode is off. */
+export const SELECT_MODE_FIRST_COPY = 'Turn on Select mode to select';
 
 /** How a gesture combines with the selection, by the keys held (no Select mode). */
 export const COMBINE_KEYS_COPY = Object.freeze({
@@ -33,11 +59,18 @@ export const COMBINE_SELECT_MODE_COPY =
   'Select mode: Intersect, Add or Subtract under the tools combines each gesture';
 
 /**
- * The step line's help on combining, as HTML: both sentences, the one that
- * holds shown. Which holds follows the Select mode switch at once, without a
- * new gesture (`components/_filters.css`: the section with its switch on
- * hides the keys, else the Select mode line), so the step line never says the
- * Alt keys while Select mode chooses the combine.
+ * What the panel says of a gesture as HTML, in every form, the one that holds
+ * shown (`components/_filters.css`): with Select mode on, `selectMode`; off,
+ * `keys`, or `touch` on a screen with neither a mouse nor keys. It follows the
+ * switch at once, without a new gesture.
+ */
+const gestureHtml = ({ keys, touch, selectMode }) =>
+  `<span class="combine-help-keys">${keys}</span><span class="combine-help-touch">${touch}</span>`
+  + `<span class="combine-help-select">${selectMode}</span>`;
+
+/**
+ * The step line's help on combining, as HTML (`gestureHtml`), so the step line
+ * never says the Alt keys while Select mode chooses the combine.
  *
  * @param {{categorical?: boolean}} [options] - an annotation step on a
  *   categorical field replaces with plain Alt
@@ -45,7 +78,7 @@ export const COMBINE_SELECT_MODE_COPY =
  */
 export function combineHelpHtml({ categorical = false } = {}) {
   const keys = categorical ? COMBINE_KEYS_COPY.categorical : COMBINE_KEYS_COPY.range;
-  return `<span class="combine-help-keys">${keys}</span><span class="combine-help-select">${COMBINE_SELECT_MODE_COPY}</span>`;
+  return gestureHtml({ keys, touch: SELECT_MODE_FIRST_COPY, selectMode: COMBINE_SELECT_MODE_COPY });
 }
 
 /**
@@ -94,6 +127,10 @@ export const SELECTION_NOTICE = Object.freeze({
   interrupted:
     'That gesture was interrupted before it ended, by a second finger or by '
     + 'the browser, so nothing was selected.',
+  escaped: 'Esc let that gesture go, so nothing was selected.',
+  keysLeft:
+    'The box drawn by keys was let go when the plot was clicked or left, so '
+    + 'nothing was selected.',
   unchanged: 'That gesture did not change the selection.'
 });
 
@@ -104,10 +141,11 @@ export const SELECTION_NOTICE = Object.freeze({
  * phone, so it names the tool and the gesture a finger or a plain click makes.
  */
 export const SELECT_BAR_HINT = Object.freeze({
-  annotation: 'Annotation: tap or click a cell to select its group.',
-  knn: 'KNN: press a cell and drag up to grow along neighbors.',
-  proximity: 'Proximity: press a cell and drag to select nearby cells.',
-  lasso: 'Lasso: draw around cells to select them.'
+  annotation: `${SELECTION_TOOLS.annotation.name}: tap or click a cell to select its group.`,
+  knn: `${SELECTION_TOOLS.knn.name}: press a cell and drag up to grow along neighbors.`,
+  proximity: `${SELECTION_TOOLS.proximity.name}: press a cell and drag to select nearby cells.`,
+  lasso: `${SELECTION_TOOLS.lasso.name}: draw around cells to select them.`,
+  box: `${SELECTION_TOOLS.box.name}: drag a box around cells to select them.`
 });
 
 /**
@@ -116,7 +154,7 @@ export const SELECT_BAR_HINT = Object.freeze({
  * ANNOTATION_NEEDS_FIELD_COPY).
  */
 export const SELECT_BAR_ANNOTATION_NEEDS_FIELD_HINT =
-  'Annotation: color by a field in the menu first, then tap a cell.';
+  `${SELECTION_TOOLS.annotation.name}: color by a field in the menu first, then tap a cell.`;
 
 /**
  * The selection bar's short form of each SELECTION_NOTICE. The panel keeps the
@@ -129,6 +167,8 @@ const SELECT_BAR_NOTICE = new Map([
   [SELECTION_NOTICE.noCellUnderPointer, 'No cell there. Nothing changed; zoom in to hit cells.'],
   [SELECTION_NOTICE.releasedOffView, 'Ended outside the view. Nothing changed.'],
   [SELECTION_NOTICE.interrupted, 'Gesture interrupted. Nothing changed.'],
+  [SELECTION_NOTICE.escaped, 'Let go with Esc. Nothing changed.'],
+  [SELECTION_NOTICE.keysLeft, 'Box by keys let go. Nothing changed.'],
   [SELECTION_NOTICE.unchanged, 'That gesture changed nothing.']
 ]);
 
@@ -139,7 +179,7 @@ const SELECT_BAR_NOTICE = new Map([
 export function selectBarNotice(notice) {
   if (notice === '') return '';
   if (!SELECT_BAR_NOTICE.has(notice)) {
-    throw new TypeError(
+    throw new ContractError('selection-notice',
       'Selection notice must be exactly "" or one SELECTION_NOTICE value.'
     );
   }
@@ -163,14 +203,18 @@ const ABANDONED_GESTURE_NOTICE = Object.freeze({
   'no-cell-under-pointer': SELECTION_NOTICE.noCellUnderPointer,
   'no-field-in-pane': SELECTION_NOTICE.noPanelField,
   'released-off-view': SELECTION_NOTICE.releasedOffView,
-  interrupted: SELECTION_NOTICE.interrupted
+  interrupted: SELECTION_NOTICE.interrupted,
+  escaped: SELECTION_NOTICE.escaped,
+  'keys-left': SELECTION_NOTICE.keysLeft
 });
 
 /** Every reason any selection tool will accept from the renderer. */
 export const ABANDONED_GESTURE_REASONS = Object.freeze([
   'no-cell-under-pointer',
   'released-off-view',
-  'interrupted'
+  'interrupted',
+  'escaped',
+  'keys-left'
 ]);
 
 /**
@@ -188,7 +232,7 @@ export const ANNOTATION_ABANDONED_GESTURE_REASONS = Object.freeze([
  */
 export function abandonedGestureNotice(reason) {
   if (!Object.hasOwn(ABANDONED_GESTURE_NOTICE, reason)) {
-    throw new TypeError(
+    throw new ContractError('selection-abandon-reason',
       `Unknown abandoned gesture reason: ${reason}.`
     );
   }
@@ -212,7 +256,7 @@ function requireSelectionNotice(notice) {
     || notice !== notice.trim()
     || !Object.values(SELECTION_NOTICE).includes(notice)
   ) {
-    throw new TypeError(
+    throw new ContractError('selection-notice',
       'Selection notice must be exactly "" or one SELECTION_NOTICE value.'
     );
   }
@@ -225,13 +269,19 @@ export function selectionNoticeHtml(notice) {
 }
 
 /**
- * The panel line of a tool with nothing in progress: the notice alone, or
- * nothing (the tool's gesture is in the Selection (i): `publishToolHint`).
+ * The panel line of a tool with nothing in progress: the notice of the
+ * gesture that just ended, else the tool's gesture (`TOOL_IDLE_COPY`,
+ * `gestureHtml`).
  *
+ * @param {keyof TOOL_IDLE_COPY} idle - the tool, or `annotationNeedsField`
  * @param {string} notice
  * @returns {string}
  */
-export function idleSelectionNoticeHtml(notice) {
-  if (notice === '') return '';
-  return `<small>${requireSelectionNotice(notice)}</small>`;
+export function idleSelectionNoticeHtml(idle, notice) {
+  if (!Object.hasOwn(TOOL_IDLE_COPY, idle)) {
+    throw new ContractError('selection-idle-line', `Unknown selection tool idle line: ${idle}.`);
+  }
+  if (notice !== '') return `<small>${requireSelectionNotice(notice)}</small>`;
+  const copy = TOOL_IDLE_COPY[idle];
+  return gestureHtml({ ...copy, touch: idle === 'annotationNeedsField' ? copy.keys : SELECT_MODE_FIRST_COPY });
 }

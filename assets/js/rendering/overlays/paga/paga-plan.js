@@ -45,6 +45,7 @@
 import { highlightRingColorFor } from '../../shaders/high-perf-shaders.js';
 import { NO_COLOR } from '../shared/disc-program.js';
 import { formatCountOf } from '../../../utils/format-units.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /** The edges a plan can draw: the record's members of a graph of groups. */
 const PAGA_EDGE_KINDS = Object.freeze(['connectivities', 'tree', 'transitions']);
@@ -97,11 +98,11 @@ export const PAGA_INK = Object.freeze({
  */
 export function pagaInk(background) {
   if (background === null || typeof background !== 'object' || background.length !== 3) {
-    throw new TypeError('A surface\'s background is three numbers, RGB from 0 to 1.');
+    throw new ContractError('paga-background', 'A surface\'s background is three numbers, RGB from 0 to 1.');
   }
   for (let channel = 0; channel < 3; channel++) {
     const value = background[channel];
-    if (!(value >= 0 && value <= 1)) throw new RangeError('A surface\'s background is three numbers, RGB from 0 to 1.');
+    if (!(value >= 0 && value <= 1)) throw Object.assign(new RangeError('A surface\'s background is three numbers, RGB from 0 to 1.'), { code: 'paga-background' });
   }
   const ring = highlightRingColorFor(background);
   return ring[0] === 0 ? PAGA_INK.light : PAGA_INK.dark;
@@ -159,33 +160,33 @@ export function isPagaPlan(value) {
 }
 
 function requireStyle(style) {
-  if (style === null || typeof style !== 'object') throw new TypeError('A PAGA plan\'s style is an object.');
+  if (style === null || typeof style !== 'object') throw new ContractError('paga-style', 'A PAGA plan\'s style is an object.');
   const { edges, threshold, nodeSize, edgeWidth, opacity } = style;
-  if (!PAGA_EDGE_KINDS.includes(edges)) throw new RangeError(`A PAGA plan draws one of ${PAGA_EDGE_KINDS.join(', ')}; received ${String(edges)}.`);
-  if (!(Number.isFinite(threshold) && threshold >= 0)) throw new RangeError('A PAGA plan\'s threshold is a finite number of at least 0.');
+  if (!PAGA_EDGE_KINDS.includes(edges)) throw Object.assign(new RangeError(`A PAGA plan draws one of ${PAGA_EDGE_KINDS.join(', ')}; received ${String(edges)}.`), { code: 'paga-edges-kind' });
+  if (!(Number.isFinite(threshold) && threshold >= 0)) throw Object.assign(new RangeError('A PAGA plan\'s threshold is a finite number of at least 0.'), { code: 'paga-threshold' });
   for (const [label, value] of [['node size', nodeSize], ['edge width', edgeWidth]]) {
-    if (!(Number.isFinite(value) && value > 0)) throw new RangeError(`A PAGA plan's ${label} is a finite number above 0.`);
+    if (!(Number.isFinite(value) && value > 0)) throw Object.assign(new RangeError(`A PAGA plan's ${label} is a finite number above 0.`), { code: 'paga-positive-number' });
   }
-  if (!(opacity > 0 && opacity <= 1)) throw new RangeError('A PAGA plan\'s opacity is above 0 and at most 1.');
+  if (!(opacity > 0 && opacity <= 1)) throw Object.assign(new RangeError('A PAGA plan\'s opacity is above 0 and at most 1.'), { code: 'paga-opacity' });
   return Object.freeze({ edges, threshold, nodeSize, edgeWidth, opacity });
 }
 
 function requireCounts(values, n, label) {
   if (values === null) return null;
-  if (typeof values !== 'object' || values.length !== n) throw new RangeError(`A PAGA plan's ${label} hold one number a group, ${n}.`);
+  if (typeof values !== 'object' || values.length !== n) throw Object.assign(new RangeError(`A PAGA plan's ${label} hold one number a group, ${n}.`), { code: 'paga-per-group-length' });
   for (let group = 0; group < n; group++) {
     if (!(Number.isFinite(values[group]) && values[group] >= 0)) {
-      throw new RangeError(`A PAGA plan's ${label} hold a finite number of at least 0 a group; group ${group} holds ${values[group]}.`);
+      throw Object.assign(new RangeError(`A PAGA plan's ${label} hold a finite number of at least 0 a group; group ${group} holds ${values[group]}.`), { code: 'paga-per-group-number' });
     }
   }
   return values;
 }
 
 function requireRgb(color, group) {
-  if (color === null || typeof color !== 'object' || color.length !== 3) throw new TypeError(`Group ${group}'s color is three bytes, RGB.`);
+  if (color === null || typeof color !== 'object' || color.length !== 3) throw new ContractError('paga-group-color', `Group ${group}'s color is three bytes, RGB.`);
   for (let channel = 0; channel < 3; channel++) {
     const value = color[channel];
-    if (!Number.isInteger(value) || value < 0 || value > 255) throw new RangeError(`Group ${group}'s color is three bytes, RGB, from 0 to 255.`);
+    if (!Number.isInteger(value) || value < 0 || value > 255) throw Object.assign(new RangeError(`Group ${group}'s color is three bytes, RGB, from 0 to 255.`), { code: 'paga-group-color' });
   }
   return Object.freeze([color[0], color[1], color[2], 255]);
 }
@@ -200,11 +201,11 @@ const unitWeight = weight => Math.min(1, Math.max(0, weight));
 function edgesOfKind(record, kind) {
   if (kind === 'transitions') {
     const transitions = record.transitions;
-    if (transitions === null) throw new RangeError('This graph of groups records no transitions.');
+    if (transitions === null) throw Object.assign(new RangeError('This graph of groups records no transitions.'), { code: 'paga-no-transitions' });
     return { a: transitions.from, b: transitions.to, w: transitions.w, arrow: true };
   }
   const edges = kind === 'tree' ? record.tree : record.connectivities;
-  if (edges === null) throw new RangeError('This graph of groups records no tree.');
+  if (edges === null) throw Object.assign(new RangeError('This graph of groups records no tree.'), { code: 'paga-no-tree' });
   return { ...edges, arrow: false };
 }
 
@@ -233,36 +234,36 @@ function edgesOfKind(record, kind) {
  */
 export function planPagaGraph({ record, categories, centroids, sizes, colors, visibleCounts, style, layoutKey, dimension }) {
   const n = record?.n;
-  if (!Number.isSafeInteger(n) || n < 1) throw new TypeError('A PAGA plan is made of a graph of at least one group.');
-  if (!Array.isArray(categories)) throw new TypeError('A PAGA plan\'s categories are its groups field\'s, an array.');
+  if (!Number.isSafeInteger(n) || n < 1) throw new ContractError('paga-graph', 'A PAGA plan is made of a graph of at least one group.');
+  if (!Array.isArray(categories)) throw new ContractError('paga-categories-list', 'A PAGA plan\'s categories are its groups field\'s, an array.');
   if (categories.length !== n) {
-    throw new RangeError(`A PAGA plan's record has ${formatCountOf(n, 'group')} and its groups field ${formatCountOf(categories.length, 'category', 'categories')}: only a record aligned with its field is drawn.`);
+    throw Object.assign(new RangeError(`A PAGA plan's record has ${formatCountOf(n, 'group')} and its groups field ${formatCountOf(categories.length, 'category', 'categories')}: only a record aligned with its field is drawn.`), { code: 'paga-categories-count' });
   }
-  if (typeof layoutKey !== 'string' || layoutKey.length === 0) throw new TypeError('A PAGA plan names the layout its centroids are of.');
-  if (dimension !== 1 && dimension !== 2 && dimension !== 3) throw new RangeError('A PAGA plan\'s view has 1, 2 or 3 dimensions.');
+  if (typeof layoutKey !== 'string' || layoutKey.length === 0) throw new ContractError('paga-layout-key', 'A PAGA plan names the layout its centroids are of.');
+  if (dimension !== 1 && dimension !== 2 && dimension !== 3) throw Object.assign(new RangeError('A PAGA plan\'s view has 1, 2 or 3 dimensions.'), { code: 'paga-view-dimensions' });
   const exactStyle = requireStyle(style);
   const storedSizes = requireCounts(sizes, n, 'sizes');
   const visible = requireCounts(visibleCounts, n, 'visible counts');
-  if (!Array.isArray(colors) || colors.length !== n) throw new RangeError(`A PAGA plan's colors are one a group, ${n}.`);
+  if (!Array.isArray(colors) || colors.length !== n) throw Object.assign(new RangeError(`A PAGA plan's colors are one a group, ${n}.`), { code: 'paga-colors-length' });
   const rgba = colors.map(requireRgb);
 
   const groupOf = new Map(categories.map((category, group) => [category, group]));
-  if (groupOf.size !== n) throw new RangeError('A PAGA plan\'s categories are distinct.');
+  if (groupOf.size !== n) throw Object.assign(new RangeError('A PAGA plan\'s categories are distinct.'), { code: 'paga-categories-distinct' });
   /** @type {Array<{position: number[], cells: number}|undefined>} */
   const placed = new Array(n);
   for (const centroid of centroids) {
     const group = groupOf.get(centroid.category);
-    if (group === undefined) throw new RangeError(`A centroid names the category ${String(centroid.category)}, which the groups field does not hold.`);
-    if (placed[group] !== undefined) throw new RangeError(`Two centroids name the category ${String(centroid.category)}.`);
+    if (group === undefined) throw Object.assign(new RangeError(`A centroid names the category ${String(centroid.category)}, which the groups field does not hold.`), { code: 'paga-centroid-category' });
+    if (placed[group] !== undefined) throw Object.assign(new RangeError(`Two centroids name the category ${String(centroid.category)}.`), { code: 'paga-centroid-twice' });
     const position = [0, 0, 0];
-    if (centroid.position?.length !== dimension) throw new RangeError(`A centroid of a ${dimension}-dimensional view has ${dimension} numbers.`);
+    if (centroid.position?.length !== dimension) throw Object.assign(new RangeError(`A centroid of a ${dimension}-dimensional view has ${dimension} numbers.`), { code: 'paga-centroid-dimensions' });
     for (let axis = 0; axis < dimension; axis++) {
       const value = centroid.position[axis];
-      if (!Number.isFinite(value)) throw new RangeError(`The centroid of ${String(centroid.category)} is not a finite position.`);
+      if (!Number.isFinite(value)) throw Object.assign(new RangeError(`The centroid of ${String(centroid.category)} is not a finite position.`), { code: 'paga-centroid-position' });
       position[axis] = value;
     }
     if (!(Number.isSafeInteger(centroid.n_points) && centroid.n_points >= 0)) {
-      throw new RangeError(`The centroid of ${String(centroid.category)} holds no count of cells: ${centroid.n_points}.`);
+      throw Object.assign(new RangeError(`The centroid of ${String(centroid.category)} holds no count of cells: ${centroid.n_points}.`), { code: 'paga-centroid-cells' });
     }
     placed[group] = { position, cells: centroid.n_points };
   }
@@ -301,7 +302,7 @@ export function planPagaGraph({ record, categories, centroids, sizes, colors, vi
     if (!(weight >= threshold)) continue;
     const groupA = kind.a[index];
     const groupB = kind.b[index];
-    if (!(groupA < n && groupB < n)) throw new RangeError(`An edge of this graph names a group outside its ${n}.`);
+    if (!(groupA < n && groupB < n)) throw Object.assign(new RangeError(`An edge of this graph names a group outside its ${n}.`), { code: 'paga-edge-group' });
     const a = nodeOf[groupA];
     const b = nodeOf[groupB];
     if (a < 0 || b < 0) {
@@ -375,7 +376,7 @@ export function pagaNodeDisc(node, ink) {
  * @param {number} capacity
  */
 export function createPagaNodeOrder(capacity) {
-  if (!Number.isSafeInteger(capacity) || capacity < 0) throw new RangeError('A node order holds a non-negative whole number of nodes.');
+  if (!Number.isSafeInteger(capacity) || capacity < 0) throw Object.assign(new RangeError('A node order holds a non-negative whole number of nodes.'), { code: 'paga-node-order-capacity' });
   return {
     capacity,
     /** The nodes' indices, back to front once ordered. */
@@ -400,7 +401,7 @@ export function createPagaNodeOrder(capacity) {
  */
 export function orderPagaNodes(plan, mvpMatrix, into) {
   const count = plan.nodes.length;
-  if (count > into.capacity) throw new RangeError(`A node order of ${formatCountOf(into.capacity, 'node')} cannot order ${count}.`);
+  if (count > into.capacity) throw Object.assign(new RangeError(`A node order of ${formatCountOf(into.capacity, 'node')} cannot order ${count}.`), { code: 'paga-node-order-full' });
   const { order, depth } = into;
   for (let index = 0; index < count; index++) order[index] = index;
   if (plan.dimension < 3) return order;

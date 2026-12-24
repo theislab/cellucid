@@ -27,8 +27,9 @@ const VALUE_UNIT = 6;
  *
  * @param {number} width
  * @param {number} height
+ * @param {number} [pixelRatio] - Drawn pixels per CSS pixel.
  */
-export function createInkCanvas(width, height) {
+export function createInkCanvas(width, height, pixelRatio = 1) {
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -37,7 +38,7 @@ export function createInkCanvas(width, height) {
   if (!(gl instanceof WebGL2RenderingContext)) throw new Error('No WebGL2 context.');
   glStateOf(gl);
   const ink = new InkPass(gl);
-  ink.resize(width, height);
+  ink.resize(width, height, pixelRatio);
   const program = createProgram(gl, INK_VS, INK_FS);
   const u = name => gl.getUniformLocation(program, name);
   gl.useProgram(program);
@@ -45,6 +46,7 @@ export function createInkCanvas(width, height) {
   gl.uniformMatrix4fv(u('u_modelViewMatrix'), false, identity);
   gl.uniformMatrix4fv(u('u_projectionMatrix'), false, identity);
   gl.uniform1f(u('u_pointSizeMax'), 160);
+  gl.uniform1f(u('u_pointPixelRatio'), 1);
   gl.uniform1f(u('u_sizeAttenuation'), 0);
   gl.uniform1f(u('u_pointScale'), 1);
   gl.uniform1f(u('u_fogNear'), 0);

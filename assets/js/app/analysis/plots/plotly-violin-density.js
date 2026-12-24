@@ -9,9 +9,9 @@
  * 37_decisions_analysis.md). Every step is mirrored here operation for
  * operation — the box `calc` entry over the same ascending order
  * (plotly-box-statistics.js), the bandwidth (Silverman's rule as Plotly applies
- * it), the soft span and its range cleaning, the grid accumulation, and the
- * (patched, bit-identical-to-upstream) kernel sum — so every density value is
- * the same double. The vendored bundle carries a second local patch: `makeKDE`
+ * it), the span (the values' own range) and its range cleaning, the grid
+ * accumulation, and the (patched, bit-identical-to-upstream) kernel sum — so
+ * every density value is the same double. The vendored bundle carries a second local patch: `makeKDE`
  * returns these precomputed values for the grid points it is asked for, in
  * order, when the trace carries them and the bandwidth and sample size are the
  * ones Plotly computed itself; any other point (a hover) is summed as Plotly does.
@@ -49,9 +49,10 @@ function kernel(t) {
 
 /**
  * The bandwidth and evaluation grid Plotly's violin `calc` derives from a box
- * entry (`spanmode: 'soft'`, no explicit bandwidth): Silverman's rule over the
- * entry's sample deviation and quartiles, the span cleaned as a linear axis
- * range, and the grid counted as Plotly's loop steps through it.
+ * entry (`spanmode: 'hard'`, no explicit bandwidth): Silverman's rule over the
+ * entry's sample deviation and quartiles, the span (the values' own range,
+ * `plot-factory.js`) cleaned as a linear axis range, and the grid counted as
+ * Plotly's loop steps through it.
  *
  * @param {number} n - Values the entry was computed from
  * @param {import('./plotly-box-statistics.js').PlotlyBoxEntry} box
@@ -64,7 +65,7 @@ function violinGridOf(n, box) {
     1.059 * Math.min(box.sampleSd, (box.q3 - box.q1) / 1.349) * Math.pow(n, -0.2),
     spread / 100
   );
-  const span = [box.min - 2 * bandwidth, box.max + 2 * bandwidth];
+  const span = [box.min, box.max];
   for (let i = 0; i < 2; i++) {
     if (span[i] < -FP_SAFE) span[i] = -FP_SAFE;
     else if (span[i] > FP_SAFE) span[i] = FP_SAFE;

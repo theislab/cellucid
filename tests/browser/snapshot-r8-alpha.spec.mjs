@@ -551,6 +551,7 @@ test('snapshot R8 alpha stays exact through every draw and resource lifecycle', 
         cameraDistance: 3,
         // The sprite cap (rendering/point-sprite.js).
         pointSizeMax: 160,
+        pixelRatio: 1,
         cameraPosition: Float32Array.from([0, 0, 3]),
         dimensionLevel: 2,
         fogColor: Float32Array.from([0, 0, 0]),
@@ -1527,8 +1528,9 @@ test('snapshot R8 alpha stays exact through every draw and resource lifecycle', 
     positionBufferDeleted: true,
     retained: false,
   });
+  // The positions, and the slot map of the order they are stored in.
   expect(proof.evictionDelta.deleteBuffer).toBe(1);
-  expect(proof.evictionDelta.deleteTexture).toBe(0);
+  expect(proof.evictionDelta.deleteTexture).toBe(1);
   expect(proof.evictionDelta.deleteVertexArray).toBe(0);
   expect(proof.glError).toBe(0);
   expect(proof.timingDiagnostic).toMatchObject({

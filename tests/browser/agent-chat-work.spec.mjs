@@ -118,10 +118,11 @@ test.describe('agent chat: a long turn', () => {
       expect(markdown.match(/^- `/gm)).toHaveLength(8);
       expect(markdown).toContain('Reading the design first.');
 
-      // Undo turn still takes the folded turn's step back (Show opened the State section since: a change of the person's, so it asks).
+      // Undo turn still takes the folded turn's step back, asking nothing: Show opened the State section since, which
+      // is no step (History settings › Panels and theme is off by default), so no change came after the turn.
       await foot.locator('.agent-turn-undo').click();
-      await page.getByRole('dialog', { name: 'Undo Claude\'s turn?' }).getByRole('button', { name: /^All \d+ steps since$/ }).click();
       await expect(foot.locator('.agent-turn-undo')).toHaveText('Undone');
+      await expect(page.getByRole('dialog', { name: 'Undo Claude\'s turn?' })).toHaveCount(0);
       expect(errors).toEqual([]);
     });
 

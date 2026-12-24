@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { OrbitAnchorRenderer } from '../assets/js/rendering/orbit-anchor.js';
+import { ORBIT_ANCHOR_VS } from '../assets/js/rendering/shaders/orbit-anchor-shaders.js';
+import { glslFloatFunction } from './helpers/glsl-scalar.mjs';
 
 function createRecordingGl() {
   const calls = [];
@@ -32,7 +34,7 @@ function createRecordingGl() {
     detachShader() {},
     deleteShader() {},
     getError: () => 0,
-    getAttribLocation: (_program, name) => ({ a_position: 0, a_normal: 1, a_color: 2 })[name],
+    getAttribLocation: (_program, name) => ({ a_position: 0, a_normal: 1, a_color: 2, a_hairline: 3 })[name],
     getUniformLocation(_program, name) {
       const location = { name };
       uniformNames.set(location, name);
@@ -42,7 +44,7 @@ function createRecordingGl() {
     createVertexArray: () => ({ id: nextId++, vao: true }),
     bindVertexArray(vao) { boundVao = vao; calls.push(['bindVertexArray', vao]); },
     bindBuffer() {},
-    bufferData(target, data) { calls.push(['bufferData', target, data.length]); },
+    bufferData(target, data) { calls.push(['bufferData', target, data.length, data]); },
     enableVertexAttribArray(location) { calls.push(['enable', boundVao, location]); },
     disableVertexAttribArray(location) { calls.push(['disable', boundVao, location]); },
     vertexAttribPointer() {},
@@ -50,7 +52,8 @@ function createRecordingGl() {
     uniformMatrix4fv(location, _transpose, value) {
       calls.push(['matrix', location.name, Array.from(value)]);
     },
-    uniform1f() {},
+    uniform1f(location, value) { calls.push(['uniform', location.name, value]); },
+    uniform2f(location, ...values) { calls.push(['uniform', location.name, ...values]); },
     uniform3f() {},
     uniform3fv() {},
     enable() {},
@@ -90,6 +93,9 @@ function drawParams(overrides) {
     lightingStrength: 0.6,
     lightDir: [0, 0, 1],
     navigationMode: 'orbit',
+    viewportWidth: 640,
+    viewportHeight: 480,
+    pixelRatio: 1,
     ...overrides,
   };
 }
@@ -106,7 +112,7 @@ test('orbit and target motion moves the anchor through uniforms without rebuildi
 
   renderer.draw(drawParams());
   const firstUploads = calls.filter(call => call[0] === 'bufferData');
-  assert.equal(firstUploads.length, 7, 'the first draw uploads the mesh and the crosshair once');
+  assert.equal(firstUploads.length, 8, 'the first draw uploads the mesh and the crosshair once');
 
   calls.length = 0;
   for (let frame = 1; frame <= 30; frame++) {
@@ -162,7 +168,7 @@ test('the anchor rebuilds only for a shader-mode or palette change', () => {
   renderer.draw(drawParams({ bgColor: [0.3, 0.3, 0.3] }));
   assert.equal(calls.filter(call => call[0] === 'bufferData').length, 0);
   renderer.draw(drawParams({ bgColor: [1, 1, 1] }));
-  assert.equal(calls.filter(call => call[0] === 'bufferData').length, 7);
+  assert.equal(calls.filter(call => call[0] === 'bufferData').length, 8);
   calls.length = 0;
   renderer.draw(drawParams({ bgColor: [1, 1, 1], use3D: false }));
   assert.equal(
@@ -170,6 +176,46 @@ test('the anchor rebuilds only for a shader-mode or palette change', () => {
     4,
     'the flat compass has no crosshair line buffers'
   );
+});
+
+test('the crosshair\'s two hairlines are quads one CSS pixel wide at every pixel ratio', () => {
+  const lineHalfWidth = glslFloatFunction(ORBIT_ANCHOR_VS, 'lineHalfWidth');
+  for (const pixelRatio of [1, 2, 3]) {
+    const { calls, gl } = createRecordingGl();
+    const renderer = new OrbitAnchorRenderer(gl, {});
+    renderer.draw(drawParams({ viewportWidth: 640 * pixelRatio, viewportHeight: 480 * pixelRatio, pixelRatio }));
+    const drawAt = calls.findIndex(call => call[0] === 'drawArrays');
+    const [, , mode, first, count] = calls[drawAt];
+    assert.deepEqual([mode, first, count], [gl.TRIANGLES, 0, 12], 'two triangles a line');
+    /** What a uniform holds at the call `at`. */
+    const held = (name, at) => calls.slice(0, at).findLast(call => call[0] === 'uniform' && call[1] === name)?.slice(2);
+    assert.deepEqual(held('u_viewportSize', drawAt), [640 * pixelRatio, 480 * pixelRatio]);
+    const [width] = held('u_hairlineWidth', drawAt);
+    const [ratio] = held('u_pixelRatio', drawAt);
+    assert.equal(2 * lineHalfWidth(width, ratio) / pixelRatio, 1, `CSS pixels wide at ratio ${pixelRatio}`);
+    // The mesh, drawn by the same program, has no hairline.
+    calls.forEach((call, at) => {
+      if (call[0] === 'drawElements') assert.deepEqual(held('u_hairlineWidth', at), [0]);
+    });
+    // Each corner names its line's other end and its side of the line as seen from its own end: from one end
+    // of a line the side it is on is the mirror of what it is from the other.
+    const uploads = calls.filter(call => call[0] === 'bufferData').map(call => call[3]);
+    const hairlines = uploads.at(-1);
+    const positions = uploads.at(-4);
+    assert.deepEqual([positions.length, hairlines.length], [12 * 3, 12 * 4]);
+    for (let line = 0; line < 2; line++) {
+      const corners = new Set();
+      const [start] = [Array.from(positions.subarray(line * 18, line * 18 + 3))];
+      for (let corner = line * 6; corner < line * 6 + 6; corner++) {
+        const at = Array.from(positions.subarray(corner * 3, corner * 3 + 3));
+        const [x, y, z, side] = hairlines.subarray(corner * 4, corner * 4 + 4);
+        const atStart = at.every((value, axis) => value === start[axis]);
+        assert.notDeepEqual([x, y, z], at, 'the other end of the line');
+        corners.add(`${atStart ? 'start' : 'end'} ${atStart ? side : -side}`);
+      }
+      assert.deepEqual([...corners].sort(), ['end -1', 'end 1', 'start -1', 'start 1'], 'the four corners of a quad');
+    }
+  }
 });
 
 test('the anchor draws through its own vertex arrays and leaves none bound', () => {

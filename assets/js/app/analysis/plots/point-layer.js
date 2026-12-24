@@ -119,12 +119,12 @@ function rasterWorker() {
     };
     worker.onerror = event => {
       event.preventDefault?.();
-      retireWorker(created, explainWorkerFailure(worker, event).then(reason => new Error(`The point raster worker failed: ${reason}`)));
+      retireWorker(created, explainWorkerFailure(worker, event).then(reason => Object.assign(new Error(`The point raster worker failed: ${reason}`), { code: 'worker-failed' })));
     };
     // An answer that cannot be read here lost one raster, and which cannot
     // be told: every raster waiting on the worker fails rather than waits forever.
     worker.onmessageerror = () => {
-      retireWorker(created, Promise.resolve(new Error('An answer of the point raster worker could not be read; draw the plot again.')));
+      retireWorker(created, Promise.resolve(Object.assign(new Error('An answer of the point raster worker could not be read; draw the plot again.'), { code: 'worker-failed' })));
     };
     rasterWorkers.push(created);
     slot = created;
@@ -144,7 +144,15 @@ function layOutAndRasterize(request) {
     pendingRasters.set(id, { resolve, reject, slot });
     // The values are Plotly's calcdata (and the plot's cached statistics):
     // copied, never moved.
-    slot.worker.postMessage({ ...request, id });
+    try {
+      slot.worker.postMessage({ ...request, id });
+    } catch (error) {
+      // No memory to copy them: nothing was asked of the worker, so nothing of it is waited for.
+      pendingRasters.delete(id);
+      slot.pending--;
+      if (pendingRasters.size === 0) idleRasters.idle();
+      reject(error);
+    }
   });
 }
 
@@ -153,7 +161,7 @@ function dataUrlOf(blob) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(/** @type {string} */ (reader.result));
-    reader.onerror = () => reject(reader.error ?? new Error('Reading the point image failed'));
+    reader.onerror = () => reject(reader.error ?? Object.assign(new Error('Reading the point image failed'), { code: 'plot-image-unread' }));
     reader.readAsDataURL(blob);
   });
 }
@@ -206,6 +214,15 @@ const layers = new WeakMap();
 
 function plotDivOf(node) {
   return node.closest?.('.js-plotly-plot') ?? null;
+}
+
+/**
+ * The device pixels a CSS px of a layer's image: the screen's, at least 2, or
+ * the resolution its plot's image file is taken at (`plotly-loader.js`
+ * `imageOf`), which Plotly's configuration carries to the copy it exports.
+ */
+function imageScale(node) {
+  return Math.max(2, globalThis.devicePixelRatio || 1, plotDivOf(node)?._context?.plotGlPixelRatio ?? 1);
 }
 
 /**
@@ -275,7 +292,7 @@ function renderLayer(node, style) {
   layer.styleKey = style.key;
   const task = layOutAndRasterize({
     ...layer.request,
-    scale: Math.max(2, globalThis.devicePixelRatio || 1),
+    scale: imageScale(node),
     radius: style.radius,
     rgb: style.rgb,
     alpha: style.alpha
@@ -424,7 +441,7 @@ function renderValues(node) {
     width: layer.width,
     height: layer.height,
     radius: shape.radius,
-    scale: Math.max(2, globalThis.devicePixelRatio || 1)
+    scale: imageScale(node)
   }).then(async ({ blob, index }) => {
     if (scatterLayers.get(node) !== layer || layer.generation !== generation) return;
     layer.index = index;

@@ -99,8 +99,8 @@ test('paga: its recipe records the groups it ran by, the model, the graph counte
   assert.deepEqual(at({}), { paga: 'paga', sizes: 'cell_type_sizes' });
   assert.deepEqual(at({}, 2), { paga: 'paga_2', sizes: 'cell_type_sizes_2' });
   assert.deepEqual(at({ key_added: 'raw' }), { paga: 'paga_raw', sizes: 'cell_type_sizes_raw' });
-  assert.throws(() => PAGA_KERNEL.resolve(DEFAULTS, { cells: 10, entriesMost: 9, labelings: { groups: null }, distances: true }), /by the groups of a labeling/);
-  assert.throws(() => PAGA_KERNEL.resolve(DEFAULTS, { cells: 10, entriesMost: 9, labelings: { groups: { key: 'a', categories: 2 } } }), /its distances or as itself/);
+  assert.throws(() => PAGA_KERNEL.resolve(DEFAULTS, { cells: 10, entriesMost: 9, labelings: { groups: null }, distances: true }), { code: 'paga-labeling' });
+  assert.throws(() => PAGA_KERNEL.resolve(DEFAULTS, { cells: 10, entriesMost: 9, labelings: { groups: { key: 'a', categories: 2 } } }), { code: 'paga-graph-reading' });
 });
 
 test('paga against scanpy on Pancreas: the connectivities number for number on the neighbours\' distances and on the stored graph, the tree where no tie decides, the sizes and the pairs at each threshold', async t => {

@@ -23,8 +23,9 @@ import {
 import { formatCountOf } from '../../../utils/format-units.js';
 import { namesCellsToOpen } from '../definitions/params.js';
 
-function refuse(message) {
-  return new ActionRefused(message, { code: 'bad-params' });
+/** A refusal by the rule `code` (`refusal-codes.js`). */
+function refuse(message, code) {
+  return new ActionRefused(message, { code });
 }
 
 /** The method's settings the parameters give beyond their defaults. */
@@ -51,10 +52,11 @@ export function openingCellsRequestOf(params) {
 /**
  * The cell subset request the parameters ask for: `{mode: 'all'}`, or an
  * exact subsample (`{mode: 'subsample', k | fraction, method?, seed?, …,
- * strict: true}`). Refused (one sentence) when count and fraction are both
- * given or neither, when the method's settings are given without a size, when
- * the size is under the fewest cells drawn, or a stratified subsample names no
- * field.
+ * strict: true}`). Refused (one sentence, each rule its code) when count and
+ * fraction are both given (`cells-to-open-count-and-fraction`), when neither
+ * is, with or without the method's settings (`cells-to-open-no-size`), when
+ * the size is under the fewest cells drawn (`cells-to-open-too-few`), or when
+ * a stratified subsample names no field (`cells-to-open-stratified-no-field`).
  *
  * @param {{count?: number, fraction?: number, method: string|null, seed: number|null,
  *   field?: string, allocation: string, embedding?: string}} params
@@ -63,13 +65,13 @@ export function openingCellsRequestOf(params) {
  */
 export function cellsToOpenRequestOf(params, nObs) {
   if (params.count !== undefined && params.fraction !== undefined) {
-    throw refuse('Give how many cells to open as count or as fraction, not both.');
+    throw refuse('Give how many cells to open as count or as fraction, not both.', 'cells-to-open-count-and-fraction');
   }
   if (!namesCellsToOpen(params)) {
     const named = settingsNamed(params);
     throw refuse(named.length === 0
       ? 'A subsample names how many cells to open: count, or fraction.'
-      : `A subsample names how many cells to open (count, or fraction) beside its ${named.join(' and ')}.`);
+      : `A subsample names how many cells to open (count, or fraction) beside its ${named.join(' and ')}.`, 'cells-to-open-no-size');
   }
   let size;
   if (params.fraction !== undefined) {
@@ -80,11 +82,11 @@ export function cellsToOpenRequestOf(params, nObs) {
   }
   if (size.k !== undefined && nObs !== null && size.k >= nObs) return Object.freeze({ mode: 'all' });
   if (size.k !== undefined && size.k < FEWEST_OPEN_CELLS) {
-    throw refuse(`Open at least ${formatCountOf(FEWEST_OPEN_CELLS, 'cell')}: ${FEWEST_OPEN_CELLS_REASON}.`);
+    throw refuse(`Open at least ${formatCountOf(FEWEST_OPEN_CELLS, 'cell')}: ${FEWEST_OPEN_CELLS_REASON}.`, 'cells-to-open-too-few');
   }
   const method = params.method;
   if (method === 'stratified' && params.field === undefined) {
-    throw refuse('A stratified subsample names the categorical column it is stratified by (field).');
+    throw refuse('A stratified subsample names the categorical column it is stratified by (field).', 'cells-to-open-stratified-no-field');
   }
   return Object.freeze({
     mode: 'subsample',

@@ -37,6 +37,7 @@ import {
   workingSetBytes,
 } from '../assets/js/data/memory-budget.js';
 import { DECODE_WORKER_BYTES, decodeWorkerCount } from '../assets/js/formats/io/decode-pool.js';
+import { MEMORIES_A_PAGE } from '../assets/js/utils/large-arrays.js';
 
 import { until } from './helpers/until.mjs';
 import { settle } from './helpers/virtual-time.mjs';
@@ -98,7 +99,7 @@ test('the device estimate takes what the browser reports, and the heap limit pas
 test('budgets are shares only: no floor and no ceiling of their own', () => {
   assert.equal(residencyBudgetBytes('positions', { navigator: { deviceMemory: 2 } }), 128 * MiB);
   assert.equal(residencyBudgetBytes('columnIndex', { performance: { memory: { jsHeapSizeLimit: 16 * GiB } } }), 11 * GiB);
-  assert.throws(() => residencyBudgetBytes('unknown'), /Unknown residency budget/);
+  assert.throws(() => residencyBudgetBytes('unknown'), { code: 'budget-unknown' });
 });
 
 test('the working set and the caches divide one allowance: the open cells and a shown graph leave the caches less', () => {
@@ -161,7 +162,7 @@ test('a release level empties every cache of it: caches keep the gene index and 
   assert.equal(kept('columnIndex'), 0);
   assert.equal(kept('undoHistory'), 1, 'the person\'s undo steps are never let go on their own');
   assert.equal(kept('history'), 1, 'the history\'s arrays leave memory only once storage holds them, never on a release');
-  assert.throws(() => releaseResidentMemory('everything'), /Unknown release level/);
+  assert.throws(() => releaseResidentMemory('everything'), { code: 'budget-release-level' });
 });
 
 test('a refused allocation halves the allowance at once, trims what is over, says what went; evidence raises it back a step at a time', () => {
@@ -252,6 +253,33 @@ test('a worker evaluates the page\'s state, reports what its caches keep, and it
   worker.resetMemoryModel();
 });
 
+test('what a thread holds is told on at most every quarter of a second however often it changes, and its last change too', async t => {
+  const worker = await import('../assets/js/data/memory-budget.js?thread=busy-reader');
+  worker.resetMemoryModel();
+  // A matrix read ends thousands of requests a second, each changing what the caches keep: time moves only here.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 1000;
+  t.mock.method(performance, 'now', () => now);
+  const pass = ms => { now += ms; t.mock.timers.tick(ms); };
+  const reports = [];
+  worker.setMemoryReporter(message => reports.push(message));
+  t.after(() => worker.resetMemoryModel());
+  reports.length = 0;
+  let kept = 0;
+  worker.registerResidentHolder('columnIndex', { label: 'gene index', bytes: () => kept, trim: () => null });
+  for (let request = 0; request < 1000; request += 1) {
+    kept += 1;
+    worker.noteMemoryChanged();
+    pass(1);
+  }
+  assert.ok(reports.length <= 5, `${reports.length} reports in one second of 1,000 changes`);
+  pass(250);
+  assert.equal(JSON.stringify(reports.at(-1)).includes('1000'), true, 'the last change is told');
+  const settled = reports.length;
+  pass(1000);
+  assert.equal(reports.length, settled, 'nothing changed, nothing told');
+});
+
 test('a worker\'s part of the working set (a graph it builds) is counted by the page under its name, and every thread makes room', async () => {
   const worker = await import('../assets/js/data/memory-budget.js?thread=graph-builder');
   worker.resetMemoryModel();
@@ -268,7 +296,7 @@ test('a worker\'s part of the working set (a graph it builds) is counted by the 
   assert.equal(Object.entries(memoryReport().workingSet).find(([part]) => part.endsWith(': graph build'))?.[1], Math.floor(room / 2));
   assert.equal(worker.workingSetBytes(), workingSetBytes(), 'the worker evaluates the page\'s working set, its build included');
   assert.ok(index.length < kept, 'the worker\'s cache made room for its build');
-  assert.throws(() => worker.setWorkingSet('graph build', 1, {}), /draws no object/);
+  assert.throws(() => worker.setWorkingSet('graph build', 1, {}), { code: 'budget-worker-part' });
   // Ended: dropped on the page.
   worker.setWorkingSet('graph build', 0);
   assert.equal(Object.keys(memoryReport().workingSet).some(part => part.endsWith(': graph build')), false);
@@ -383,6 +411,8 @@ test('the decode pool reads its own share', () => {
   assert.equal(decodeWorkerCount(128 * MiB, cores(10)), 3);
   assert.equal(decodeWorkerCount(DECODE_WORKER_BYTES - 1, cores(10)), 0);
   assert.equal(decodeWorkerCount(Infinity, cores(2)), 1);
+  // Each makes a WebAssembly memory, of which a page may have so many, its computations' among them.
+  assert.equal(decodeWorkerCount(Infinity, cores(256)), MEMORIES_A_PAGE / 3);
   assert.equal(decodeWorkerCount(Infinity, {}), 2);
   assert.equal(residencyBudgetBytes('analysis', { navigator: { deviceMemory: 8 } }), 256 * MiB);
   assert.equal(residencyBudgetBytes('analysisPages', { navigator: { deviceMemory: 2 } }), 64 * MiB);

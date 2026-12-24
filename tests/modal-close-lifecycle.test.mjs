@@ -148,9 +148,11 @@ test('analysis modal is a <dialog> opened modally (the browser holds Tab and Esc
       assert.equal(modal.classList.contains('closing'), true);
       assert.equal(modal.isConnected, true);
       assert.equal(document.activeElement, trigger);
+      // What the person goes to while it fades keeps the focus: taken back as the view is detached, an (i) opened there closed at once.
+      elsewhere.focus();
       runAllTimers();
       await closing;
-      assert.equal(document.activeElement, trigger);
+      assert.equal(document.activeElement, elsewhere);
       assert.equal(modal.isConnected, false);
     });
   });
@@ -179,7 +181,7 @@ test('closing during edge resize, panel resize, or header drag restores exact in
         },
         {
           name: 'panel resize',
-          selector: '.analysis-modal-resizer-vertical',
+          selector: '.analysis-modal-resizer-options',
           start(element) {
             element.dispatchEvent({
               clientX: 400,

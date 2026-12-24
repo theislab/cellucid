@@ -77,20 +77,13 @@ test('page values label every uint32 code as its own category', async () => {
   assert.deepEqual(published, EXPECTED);
 });
 
-test('bulk observation fields keep the width of the field in every page', async () => {
+test('fields read together keep their own width', async () => {
   const layer = layerOver(wideField());
   const whole = await layer.fetchBulkObsFields({
-    pageIds: ['P1'], obsFields: ['wide'], subsetPages: false,
+    obsFields: ['wide'],
   });
   assert.strictEqual(whole.fields.wide.codes, codes);
-
-  const paged = await layer.fetchBulkObsFields({
-    pageIds: ['P1'], obsFields: ['wide'], subsetPages: true,
-  });
-  const page = paged.fields.wide.P1;
-  assert.ok(page.codes instanceof Uint32Array);
-  assert.deepEqual([...page.codes], CELL_CODES);
-  assert.equal(page.values, undefined, 'pages publish codes only');
+  assert.equal(whole.fields.wide.values, undefined, 'codes only');
 });
 
 test('marker groups from a uint32 field carry the exact codes and cell counts', async () => {
@@ -146,8 +139,7 @@ test('Quick Insights counts a uint32 field by its own codes', async () => {
   const summary = await insights._summarizeCategoricalAcrossPages(
     'wide',
     { categories, codes },
-    ['P1'],
-    { P1: { cellIndices: allCells } },
+    [{ cellIndices: allCells }],
   );
   assert.equal(summary.total, CELL_CODES.length - 2);
   assert.deepEqual(

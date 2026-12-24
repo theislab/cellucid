@@ -10,23 +10,24 @@
  *   used off-thread by `app/ui/modules/benchmark/generation-worker.js`.
  * - `GLBParser` / `MeshSurfaceSampler` — mesh sampling behind the GLB pattern.
  * - `GPUTimer` — EXT_disjoint_timer_query_webgl2 timing.
- * - `PerformanceTracker` — the rolling frame-rate readout shown on screen.
  * - `BottleneckAnalyzer` — the CPU/GPU phase breakdown behind "Analyze".
  * - `BenchmarkReporter` — environment capture and report generation.
  *
  * Generation is deterministic: see `DEFAULT_SYNTHETIC_SEED`.
  */
 
-import {
-  MAX_SYNTHETIC_COUNT,
-  MIN_SYNTHETIC_COUNT
-} from '../app/ui/modules/benchmark/generation-contract.js';
-import { PLACES } from '../words/place-names.js';
+// The generators bound a request by the one rule the point-count control and the off-thread contract declare.
+import { assertSyntheticCount } from '../app/ui/modules/benchmark/generation-contract.js';
+// The camera path and the dataset draw from one seeded stream.
+import { createSeededUnitStream } from '../app/ui/modules/benchmark/camera-path.js';
+import { PLACES, placePath } from '../words/place-names.js';
 import { formatCountOf, formatCount, countNoun, formatCompactCount as formatNumber } from '../utils/format-units.js';
 import { allocateLargeArray } from '../utils/large-arrays.js';
 import { webStorage, webStorageKeeps } from '../utils/web-storage.js';
 import { mediaMatches } from '../utils/media-query.js';
 import { realmHosts } from '../formats/io/hosts.js';
+import { streamBytes } from '../formats/io/whole-bytes.js';
+import { ContractError } from '../utils/errors.js';
 
 const glbBufferPromises = new Map();
 
@@ -42,6 +43,17 @@ const BOUND_RESPONSE = 1.5;
  * panel names a primary bottleneck and frame-time advice.
  */
 export const SMOOTH_FPS = 55;
+
+/** The pace down to which a measurement draws its whole count of frames, as milliseconds a frame. */
+const WHOLE_COUNT_FRAME_MS = 50;
+
+/** The controls the advice names, as their labels in `index.html` write them. */
+export const ADVISED_CONTROLS = Object.freeze({
+  pointSize: 'Point size',
+  levelOfDetail: 'Level of detail (LOD)',
+  frustumCulling: 'Frustum culling',
+  antialiasing: 'Antialiasing'
+});
 
 /**
  * `callback` as a frame or timer callback of a measurement whose promise it
@@ -88,32 +100,6 @@ function estimatePrePublicationGpuMemoryMB(pointCount, dimension) {
   return pointCount * bytesPerPoint / MEBIBYTE;
 }
 
-/**
- * Bound a generation request by the one rule the whole product declares.
- *
- * The bounds are imported rather than restated: the point-count control, the
- * off-thread message contract and these generators would otherwise carry
- * three different rules, so a value could be accepted here, rejected at the
- * worker boundary, and advertised as out of range by the control.
- *
- * @param {unknown} count - Candidate point count.
- * @returns {number} The exact point count.
- */
-function requireSyntheticPointCount(count) {
-  if (
-    !Number.isSafeInteger(count) ||
-    count < MIN_SYNTHETIC_COUNT ||
-    count > MAX_SYNTHETIC_COUNT
-  ) {
-    throw new RangeError(
-      `Synthetic point count must be one integer between ` +
-      `${MIN_SYNTHETIC_COUNT} and ${MAX_SYNTHETIC_COUNT}; ` +
-      `received ${String(count)}.`
-    );
-  }
-  return count;
-}
-
 function hueToRgbChannel(p, q, rawT) {
   let t = rawT;
   if (t < 0) t += 1;
@@ -140,30 +126,6 @@ function normalizedByte(value) {
  * of the measurement rather than a variable of it.
  */
 export const DEFAULT_SYNTHETIC_SEED = 0x5EED1E;
-
-/**
- * One deterministic unit-interval stream (splitmix32 finalizer).
- *
- * Matches `createSeededUnitStream` in `app/ui/modules/benchmark/camera-path.js`
- * so the camera path and the dataset share one notion of a seeded stream.
- *
- * @param {number} seed - Safe-integer seed.
- * @returns {() => number} Successive values in [0, 1).
- */
-function createSeededUnitStream(seed) {
-  if (!Number.isSafeInteger(seed)) {
-    throw new TypeError('Synthetic generation seed must be one safe integer.');
-  }
-  let state = seed >>> 0;
-  return function nextUnit() {
-    state = (state + 0x9e3779b9) >>> 0;
-    let z = state;
-    z = Math.imul(z ^ (z >>> 16), 0x21f0aaad) >>> 0;
-    z = Math.imul(z ^ (z >>> 15), 0x735a2d97) >>> 0;
-    z = (z ^ (z >>> 15)) >>> 0;
-    return z / 4294967296;
-  };
-}
 
 let syntheticUnitRandom = createSeededUnitStream(DEFAULT_SYNTHETIC_SEED);
 
@@ -192,12 +154,12 @@ export class GLBParser {
     // GLB Header (12 bytes)
     const magic = view.getUint32(0, true);
     if (magic !== 0x46546C67) { // 'glTF'
-      throw new Error('Invalid GLB magic number');
+      throw Object.assign(new Error('Invalid GLB magic number'), { code: 'glb-magic' });
     }
 
     const version = view.getUint32(4, true);
     if (version !== 2) {
-      throw new Error(`Unsupported GLB version: ${version}`);
+      throw Object.assign(new Error(`Unsupported GLB version: ${version}`), { code: 'glb-version' });
     }
 
     // Parse chunks
@@ -221,7 +183,7 @@ export class GLBParser {
     }
 
     if (!jsonChunk || !binChunk) {
-      throw new Error('GLB missing JSON or BIN chunk');
+      throw Object.assign(new Error('GLB missing JSON or BIN chunk'), { code: 'glb-chunks' });
     }
 
     return this._extractMeshData(jsonChunk, binChunk);
@@ -290,7 +252,7 @@ export class GLBParser {
     }
 
     if (allPositions.length === 0) {
-      throw new Error('No meshes with positions found in GLB');
+      throw Object.assign(new Error('No meshes with positions found in GLB'), { code: 'glb-no-meshes' });
     }
 
     // Merge all positions
@@ -337,7 +299,7 @@ export class MeshSurfaceSampler {
       positions.length < 9 ||
       positions.length % 3 !== 0
     ) {
-      throw new TypeError(
+      throw new ContractError('mesh-positions',
         'Mesh surface positions must be non-empty Float32 XYZ vertices.'
       );
     }
@@ -349,22 +311,22 @@ export class MeshSurfaceSampler {
         indices instanceof Uint32Array
       )
     ) {
-      throw new TypeError(
+      throw new ContractError('mesh-indices',
         'Mesh surface indices must be null or an unsigned integer array.'
       );
     }
     if (indices !== null && (indices.length < 3 || indices.length % 3 !== 0)) {
-      throw new TypeError(
+      throw new ContractError('mesh-triangles-indexed',
         'Mesh surface indices must contain complete triangles.'
       );
     }
     if (indices === null && positions.length % 9 !== 0) {
-      throw new TypeError(
+      throw new ContractError('mesh-triangles',
         'A non-indexed mesh must contain complete triangle vertices.'
       );
     }
     if (unitRandom !== null && typeof unitRandom !== 'function') {
-      throw new TypeError(
+      throw new ContractError('mesh-random-source',
         'Mesh surface unit-random source must be null or a function.'
       );
     }
@@ -398,9 +360,9 @@ export class MeshSurfaceSampler {
         ? triangleOffset + 2
         : indices[triangleOffset + 2];
       if (i0 >= vertexCount || i1 >= vertexCount || i2 >= vertexCount) {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           `Mesh triangle ${i} references a vertex outside the mesh.`
-        );
+        ), { code: 'mesh-index-outside' });
       }
 
       const v0Offset = i0 * 3;
@@ -421,9 +383,9 @@ export class MeshSurfaceSampler {
       const crossLength = Math.sqrt(cx * cx + cy * cy + cz * cz);
       const area = 0.5 * crossLength;
       if (!Number.isFinite(area)) {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           `Mesh triangle ${i} has non-finite geometry.`
-        );
+        ), { code: 'mesh-non-finite' });
       }
 
       const dataOffset = i * 12;
@@ -447,9 +409,9 @@ export class MeshSurfaceSampler {
       this.cumulativeAreas[i] = this.totalArea;
     }
     if (!Number.isFinite(this.totalArea) || this.totalArea <= 0) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         'Mesh surface must contain at least one finite non-degenerate triangle.'
-      );
+      ), { code: 'mesh-degenerate' });
     }
   }
 
@@ -534,7 +496,7 @@ export class MeshSurfaceSampler {
         normalTarget instanceof Float64Array
       )
     ) {
-      throw new TypeError(
+      throw new ContractError('mesh-sample-targets',
         'Mesh samples require floating-point position and normal targets.'
       );
     }
@@ -546,9 +508,9 @@ export class MeshSurfaceSampler {
       normalOffset < 0 ||
       normalOffset + 3 > normalTarget.length
     ) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         'Mesh sample target offsets must own three writable values.'
-      );
+      ), { code: 'mesh-sample-offsets' });
     }
     this._sampleIntoUnchecked(
       positionTarget,
@@ -591,7 +553,7 @@ export class SyntheticDataGenerator {
    * Generate octopus-like structure with body and tentacles
    */
   static octopus(count, numTentacles = 10) {
-    requireSyntheticPointCount(count);
+    assertSyntheticCount(count);
     restartSyntheticStream();
     console.log(`Generating ${formatCountOf(count, 'point')} (octopus with ${numTentacles} tentacles)...`);
     const startTime = performance.now();
@@ -712,7 +674,7 @@ export class SyntheticDataGenerator {
    * Generate 3D spiral/helix structures
    */
   static spirals(count, numSpirals = 7) {
-    requireSyntheticPointCount(count);
+    assertSyntheticCount(count);
     restartSyntheticStream();
     console.log(`Generating ${formatCountOf(count, 'point')} (${numSpirals} spirals)...`);
     const startTime = performance.now();
@@ -817,7 +779,7 @@ export class SyntheticDataGenerator {
    * Generate 2D UMAP-like flat structure with clusters
    */
   static flatUMAP(count, numClusters = 25) {
-    requireSyntheticPointCount(count);
+    assertSyntheticCount(count);
     restartSyntheticStream();
     console.log(`Generating ${formatCountOf(count, 'point')} (2D UMAP, ${formatCountOf(numClusters, 'cluster')})...`);
     const startTime = performance.now();
@@ -935,7 +897,7 @@ export class SyntheticDataGenerator {
    * Designed to look closer to real embeddings while stressing LOD/culling.
    */
   static atlasLike(count, options = {}) {
-    requireSyntheticPointCount(count);
+    assertSyntheticCount(count);
     restartSyntheticStream();
     const {
       batches = 3,
@@ -1163,7 +1125,7 @@ export class SyntheticDataGenerator {
    * Generate Gaussian clusters (100-200 clusters by default)
    */
   static gaussianClusters(count, numClusters = 150, clusterSpread = 0.06) {
-    requireSyntheticPointCount(count);
+    assertSyntheticCount(count);
     restartSyntheticStream();
     // Random number of clusters between 100-200 if using default
     const actualClusters = numClusters === 150 ? 100 + Math.floor(syntheticUnitRandom() * 100) : numClusters;
@@ -1243,7 +1205,7 @@ export class SyntheticDataGenerator {
    * Generate uniform random distribution
    */
   static uniformRandom(count, scale = 2.0) {
-    requireSyntheticPointCount(count);
+    assertSyntheticCount(count);
     restartSyntheticStream();
     console.log(`Generating ${formatCount(count)} random ${countNoun(count, 'point')}...`);
     const startTime = performance.now();
@@ -1278,10 +1240,10 @@ export class SyntheticDataGenerator {
    * @returns {Object} - { positions: Float32Array, colors: Uint8Array (RGBA), dimensionLevel: number }
    */
   static fromGLB(count, glbBuffer) {
-    requireSyntheticPointCount(count);
+    assertSyntheticCount(count);
     restartSyntheticStream();
     if (!(glbBuffer instanceof ArrayBuffer) || glbBuffer.byteLength === 0) {
-      throw new TypeError(
+      throw new ContractError('glb-input',
         'GLB benchmark input must be one non-empty ArrayBuffer.'
       );
     }
@@ -1384,13 +1346,13 @@ export class SyntheticDataGenerator {
    * @returns {Promise<Object>} - { positions: Float32Array, colors: Uint8Array (RGBA), dimensionLevel: number }
    */
   static async fromGLBUrl(count, url) {
-    requireSyntheticPointCount(count);
+    assertSyntheticCount(count);
     if (
       typeof url !== 'string' ||
       url.length === 0 ||
       url !== url.trim()
     ) {
-      throw new TypeError(
+      throw new ContractError('glb-url',
         'GLB benchmark URL must be one non-empty exact string.'
       );
     }
@@ -1400,13 +1362,14 @@ export class SyntheticDataGenerator {
       bufferPromise = (async () => {
         const response = await fetch(url, { cache: 'default' });
         if (!response.ok) {
-          throw new Error(
+          throw Object.assign(new Error(
             `Failed to load GLB: ${response.status} ${response.statusText}`
-          );
+          ), { code: 'glb-fetch-status' });
         }
-        const buffer = await response.arrayBuffer();
+        // In a buffer of its own: a body of one piece may be a view of a larger one.
+        const { buffer } = (await streamBytes(response.body)).slice();
         if (buffer.byteLength === 0) {
-          throw new Error('Failed to load GLB: response body is empty');
+          throw Object.assign(new Error('Failed to load GLB: response body is empty'), { code: 'glb-body-empty' });
         }
         return buffer;
       })();
@@ -1630,11 +1593,6 @@ export class GPUTimer {
   }
 }
 
-// Keep the public developer-support surface stable while the live tracker
-// remains independently loadable by the running application.
-export { PerformanceTracker } from
-  '../app/ui/modules/benchmark/performance-tracker.js';
-
 /**
  * ====================================================================
  * BOTTLENECK ANALYZER
@@ -1666,10 +1624,10 @@ export class BottleneckAnalyzer {
    * @param {WebGL2RenderingContext|null} gl - The viewer's context
    * @param {Object} renderer - The viewer's HighPerfRenderer
    * @param {Object|null} host - The viewer (paused while the analysis draws)
-   * @param {{pointSizeMax: number}} [sprite] -
-   *   The sprite cap the analysis draws with, as the viewer draws
-   *   (`rendering/point-sprite.js` `pointSpriteCap`: handed in by the panel,
-   *   since this module reaches no renderer module)
+   * @param {{pointSizeMax: number, pixelRatio: number}} [sprite] -
+   *   The sprite cap and pixel ratio the analysis draws with, as the viewer
+   *   draws (`rendering/point-sprite.js` `pointSpriteCap`: handed in by the
+   *   panel, since this module reaches no renderer module)
    */
   constructor(gl, renderer, host, sprite = null) {
     this.gl = gl;
@@ -1691,6 +1649,9 @@ export class BottleneckAnalyzer {
 
     // GPU timing results
     this.gpuTimings = [];
+
+    // How often the page was hidden or shown again during the analysis
+    this.timesHidden = 0;
 
     // Configuration
     this.config = {
@@ -1729,12 +1690,16 @@ export class BottleneckAnalyzer {
       typeof host.isPaused !== 'function' ||
       typeof this.renderer?.clearViewState !== 'function'
     ) {
-      throw new TypeError(
+      throw new ContractError('bottleneck-host',
         'Bottleneck analysis requires a pausable viewer host and a renderer that can release its benchmark view.'
       );
     }
     const hostWasPaused = host.isPaused();
     if (!hostWasPaused) host.pause();
+    // A hidden page gets no frame callbacks: the interval across such a time is no frame's.
+    this.timesHidden = 0;
+    const onVisibility = () => { this.timesHidden += 1; };
+    globalThis.document?.addEventListener('visibilitychange', onVisibility);
     let analysisFailure = null;
     try {
       return await this._runAnalysisPhases(options);
@@ -1742,6 +1707,7 @@ export class BottleneckAnalyzer {
       analysisFailure = error;
       throw error;
     } finally {
+      globalThis.document?.removeEventListener('visibilitychange', onVisibility);
       const settlementFailures = [];
       try {
         this.renderer.clearViewState('benchmark');
@@ -1865,19 +1831,14 @@ export class BottleneckAnalyzer {
     // Default render params
     const renderParams = this._getDefaultRenderParams();
 
+    const warmup = this._frames(config.warmupFrames);
+    const measured = this._frames(config.testFrames);
+
     return new Promise((resolve, reject) => {
-      let frameCount = 0;
-      let warmupCount = 0;
-      let lastTime = performance.now();
-
       const measure = rejectingOnThrow(() => {
-        const now = performance.now();
-        const frameTime = now - lastTime;
-        lastTime = now;
-
         // Warmup phase
-        if (warmupCount < config.warmupFrames) {
-          warmupCount++;
+        if (!warmup.enough()) {
+          warmup.begin();
           if (this.gpuTimer) {
             const query = this.gpuTimer.begin('warmup');
             this.renderer.render(renderParams);
@@ -1891,7 +1852,8 @@ export class BottleneckAnalyzer {
         }
 
         // Measurement phase
-        if (frameCount < config.testFrames) {
+        if (!measured.enough()) {
+          const frameTime = measured.begin();
           // Start GPU timing
           let gpuQuery = null;
           if (this.gpuTimer) {
@@ -1913,8 +1875,7 @@ export class BottleneckAnalyzer {
             this.gpuTimings.push(...completed);
           }
 
-          // Skip first frame (may include setup)
-          if (frameCount > 0 && frameTime > 0.1 && frameTime < 1000) {
+          if (frameTime !== null) {
             frameTimes.push(frameTime);
             rendererStats.push({
               ...this.renderer.getStats('benchmark'),
@@ -1922,7 +1883,6 @@ export class BottleneckAnalyzer {
             });
           }
 
-          frameCount++;
           requestAnimationFrame(measure);
           return;
         }
@@ -1988,9 +1948,9 @@ export class BottleneckAnalyzer {
       ) ||
       typeof this.renderer.setForceLOD !== 'function'
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Bottleneck CPU analysis requires exact compatible renderer feature, forced-LOD, and quality state.'
-      );
+      ), { code: 'bottleneck-cpu-state' });
     }
     // render() owns the shader selection too. Keep its stable parameter record
     // synchronized with the explicitly measured renderer quality.
@@ -2108,12 +2068,12 @@ export class BottleneckAnalyzer {
     // Run focused GPU measurement
     const gpuFrameTimes = [];
     const cpuFrameTimes = [];
+    const frames = this._frames(config.testFrames / 2);
 
     return new Promise((resolve, reject) => {
-      let frameCount = 0;
-
       const measure = rejectingOnThrow(() => {
-        if (frameCount < config.testFrames / 2) {
+        if (!frames.enough()) {
+          frames.begin();
           const cpuStart = performance.now();
           const gpuQuery = this.gpuTimer.begin('gpu_analysis');
 
@@ -2129,7 +2089,6 @@ export class BottleneckAnalyzer {
             gpuFrameTimes.push(result.gpuTimeMs);
           }
 
-          frameCount++;
           requestAnimationFrame(measure);
           return;
         }
@@ -2195,9 +2154,9 @@ export class BottleneckAnalyzer {
       renderParams.dimensionLevel
     );
     if (!Number.isSafeInteger(lodLevels) || lodLevels <= 0) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Bound analysis requires at least one published LOD level.'
-      );
+      ), { code: 'bottleneck-no-lod' });
     }
     const testLevels = [0, Math.floor(lodLevels / 4), Math.floor(lodLevels / 2), lodLevels - 1];
 
@@ -2221,15 +2180,15 @@ export class BottleneckAnalyzer {
     // If doubling point size doubles frame time -> fragment bound
     // If halving vertices halves frame time -> vertex bound
     const fragmentBoundScore = pointSizeScaling.scalingFactor;
-    const vertexBoundScore = lodScaling.scalingFactor;
+    const vertexBoundScore = lodScaling?.scalingFactor ?? null;
 
     // Each score is the frame-time multiplier its sweep measured. A frame
     // drawn within the display's refresh shows neither (every frame of the
     // sweep lasts one refresh), so nothing is called a bound then.
     let boundType = 'balanced';
-    if (fragmentBoundScore > BOUND_RESPONSE && fragmentBoundScore > vertexBoundScore) {
+    if (fragmentBoundScore > BOUND_RESPONSE && fragmentBoundScore > (vertexBoundScore ?? 0)) {
       boundType = 'fragment';
-    } else if (vertexBoundScore > BOUND_RESPONSE && vertexBoundScore > fragmentBoundScore) {
+    } else if (vertexBoundScore !== null && vertexBoundScore > BOUND_RESPONSE && vertexBoundScore > fragmentBoundScore) {
       boundType = 'vertex';
     }
 
@@ -2413,8 +2372,9 @@ export class BottleneckAnalyzer {
     const jankPercent = (jankFrames / frameTimes.length) * 100;
     const severeJankPercent = (severeJankFrames / frameTimes.length) * 100;
 
-    // Count long frames (>50ms = potential long task)
-    const longFrames = frameTimes.filter(t => t > 50).length;
+    // Count long frames (>50ms = potential long task) that stand out from the run's own pace: frames that all take as
+    // long are slow, not stuttering.
+    const longFrames = frameTimes.filter(t => t > 50 && t > jankThreshold).length;
     const longFramePercent = (longFrames / frameTimes.length) * 100;
 
     // Calculate coefficient of variation (stddev / mean)
@@ -2480,7 +2440,7 @@ export class BottleneckAnalyzer {
   /**
    * Phase 8: JS/CPU pressure analysis - detect main thread issues
    *
-   * @param {{avgFrameTime?: number}} baseline - Phase 1's measurement
+   * @param {{rendererStats?: {avgCpuRenderTime?: number}}} baseline - Phase 1's measurement
    */
   _analyzeJSPressure(baseline) {
     const result = {
@@ -2523,12 +2483,12 @@ export class BottleneckAnalyzer {
       }
     }
 
-    // Check for PerformanceObserver long task data (if we had collected it)
-    // For now, estimate from frame times
-    const avgFrameTime = baseline.avgFrameTime ?? 0;
-    if (avgFrameTime > 100) {
+    // The time drawing held the main thread. The interval between frames would count a slow GPU as well.
+    const drawTime = baseline.rendererStats?.avgCpuRenderTime ?? 0;
+    if (drawTime > 100) {
       result.mainThreadBlocked = true;
-      result.issues.push('Main thread appears blocked - frames taking >100ms');
+      result.drawHold = `Drawing a frame holds the main thread for ${drawTime.toFixed(0)}ms`;
+      result.issues.push(result.drawHold);
     }
 
     // Check navigator.hardwareConcurrency for CPU info
@@ -2657,12 +2617,13 @@ export class BottleneckAnalyzer {
       bottlenecks.push({
         type: 'Main Thread Blocked',
         severity: 'primary',
-        evidence: 'Long tasks (>100ms) blocking the main thread'
+        evidence: jsAnalysis.drawHold
       });
     }
 
     return {
-      primary: bottlenecks.find(b => b.severity === 'primary') || { type: 'Unknown', severity: 'unknown' },
+      // Null where nothing was measured as the one cause: without a GPU timer the processor's share is not told from the GPU's.
+      primary: bottlenecks.find(b => b.severity === 'primary') ?? null,
       contributing: bottlenecks.filter(b => b.severity === 'contributing'),
       minor: bottlenecks.filter(b => b.severity === 'minor'),
       all: bottlenecks
@@ -2670,158 +2631,90 @@ export class BottleneckAnalyzer {
   }
 
   /**
-   * Generate actionable recommendations
+   * What a person can do about what was measured: one action each, by the names of the controls it needs. Advice on the
+   * frame time is for frames slower than smooth only: a frame drawn within the refresh is bound by the display, and
+   * lowering its quality gains nothing a person sees. No shader quality is advised: the three measure within noise of
+   * each other, so a switch would be a change of look called a speed fix.
    */
   _generateRecommendations(baseline, cpuPhases, gpuAnalysis, boundAnalysis, memoryAnalysis, jankAnalysis = {}, jsAnalysis = {}) {
     const recommendations = [];
     const fps = baseline.fps;
     const targetFps = 60;
+    const slow = fps < SMOOTH_FPS;
+    const performancePlace = placePath(PLACES.visualization, PLACES.performance);
+    const subsamplingPlace = placePath(PLACES.session, PLACES.subsampling);
 
     // FPS-based urgency
     const urgency = fps < 15 ? 'critical' : fps < 30 ? 'high' : fps < 45 ? 'medium' : 'low';
 
-    // GPU bound recommendations: only for frames slower than smooth. A frame
-    // drawn within the refresh is bound by the display, whatever the GPU's
-    // share of it, and lowering its quality gains nothing a person sees.
-    if (gpuAnalysis.available && gpuAnalysis.boundBy === 'GPU' && fps < SMOOTH_FPS) {
+    if (slow && gpuAnalysis.available && gpuAnalysis.boundBy === 'GPU') {
       recommendations.push({
         priority: 1,
-        category: 'GPU',
-        title: 'Reduce GPU workload',
-        actions: [
-          'Reduce point size to decrease fill rate requirements',
-          'Make the window smaller — fewer pixels is the biggest immediate win',
-          `Turn antialiasing off under ${PLACES.performance.name} — it applies to the next frame`,
-          'Enable more aggressive LOD to reduce vertex count'
-        ]
+        title: 'Give the GPU less to draw',
+        action: `Make the window smaller, or turn ${ADVISED_CONTROLS.antialiasing} off in ${performancePlace}`
       });
     }
 
-    // Fragment/fill rate bound
     if (boundAnalysis.boundType === 'fragment') {
       recommendations.push({
         priority: 2,
-        category: 'Fill Rate',
-        title: 'Optimize fragment processing',
-        actions: [
-          'Reduce point size (current scaling shows fragment sensitivity)',
-          `Turn antialiasing off under ${PLACES.performance.name} — it costs per pixel covered`,
-          'Make the window smaller, or use fewer views',
-          'Filter down to the cells you are looking at — hidden points are free'
-        ]
+        title: 'Cover fewer pixels',
+        action: `Lower ${ADVISED_CONTROLS.pointSize} in ${PLACES.visualization.name}, or make the window smaller`
       });
     }
 
-    // Vertex bound
     if (boundAnalysis.boundType === 'vertex') {
+      const off = [
+        ...(this.renderer.useAdaptiveLOD ? [] : [ADVISED_CONTROLS.levelOfDetail]),
+        ...(this.renderer.useFrustumCulling ? [] : [ADVISED_CONTROLS.frustumCulling])
+      ];
       recommendations.push({
         priority: 2,
-        category: 'Vertex Processing',
-        title: 'Reduce vertex count',
-        actions: [
-          'Enable adaptive LOD for automatic detail reduction',
-          'Force a coarser LOD level for distant views',
-          'Consider spatial culling to reduce visible points',
-          'Use frustum culling to skip off-screen points'
-        ]
+        title: 'Draw fewer cells',
+        action: off.length > 0
+          ? `Turn on ${off.join(' and ')} in ${performancePlace}, or filter to the cells you look at`
+          : `Filter to the cells you look at, or open fewer with ${subsamplingPlace}`
       });
     }
 
-    // There is deliberately no shader-quality recommendation here. The three
-    // qualities measured within noise at every point size tested, so advising a
-    // switch would be advising a look change and calling it a speed fix. When
-    // the sweep does separate above its own floor it is reported as a
-    // contributing bottleneck, which is a measurement, not a suggestion.
-
-    // Memory pressure
     if (memoryAnalysis.memoryPressure.level !== 'low') {
       recommendations.push({
         priority: memoryAnalysis.memoryPressure.level === 'critical' ? 1 : 3,
-        category: 'Memory',
-        title: 'Address memory pressure',
-        actions: [
-          memoryAnalysis.gpuMemoryEstimated
-            ? `Estimated GPU memory: ~${memoryAnalysis.totalEstimatedMB.toFixed(0)}MB`
-            : `Managed GPU memory: ${memoryAnalysis.totalEstimatedMB.toFixed(0)}MB`,
-          'Consider reducing dataset size or using streaming',
-          'Clear unused buffers and textures',
-          'Use more aggressive LOD to reduce active memory'
-        ]
+        title: 'Use less memory',
+        action: `Close other tabs, or open fewer cells with ${subsamplingPlace}`
       });
     }
 
-    // CPU bound
-    if (!gpuAnalysis.available || gpuAnalysis.boundBy === 'CPU') {
+    if (jsAnalysis.mainThreadBlocked || (slow && gpuAnalysis.available && gpuAnalysis.boundBy === 'CPU')) {
       recommendations.push({
-        priority: 2,
-        category: 'CPU',
-        title: 'Optimize CPU-side processing',
-        actions: [
-          'Ensure spatial index is built (amortizes culling cost)',
-          'Consider Web Workers for heavy computations',
-          'Reduce draw call count by batching',
-          'Minimize per-frame uniform updates'
-        ]
+        priority: jsAnalysis.mainThreadBlocked ? 1 : 2,
+        title: 'Reduce the work of each frame',
+        action: 'Use fewer views, and wait for running analyses to finish'
       });
     }
 
-    // Jank/stuttering issues
     if (jankAnalysis.hasJank) {
       recommendations.push({
         priority: jankAnalysis.severity === 'severe' ? 1 : 2,
-        category: 'Stuttering',
-        title: 'Fix frame stuttering',
-        actions: [
-          `${jankAnalysis.jankPercent?.toFixed(1) || 0}% of frames are stuttering`,
-          'Avoid heavy computations during rendering',
-          'Use requestIdleCallback for non-critical work',
-          'Consider breaking up large data processing into chunks'
-        ]
+        title: 'Steady the frame rate',
+        action: 'Wait until loading and analyses are done, then analyze again'
       });
     }
 
-    // JS/CPU pressure
-    if (jsAnalysis.gcPressure === 'high') {
-      recommendations.push({
-        priority: 2,
-        category: 'Memory',
-        title: 'Reduce garbage collection pressure',
-        actions: [
-          `JS heap is ${jsAnalysis.heap?.utilization || 0}% full`,
-          'Reuse objects instead of creating new ones',
-          'Use typed arrays instead of regular arrays',
-          'Clear references to unused large objects'
-        ]
-      });
-    }
-
-    // Main thread blocking
-    if (jsAnalysis.mainThreadBlocked) {
-      recommendations.push({
-        priority: 1,
-        category: 'Main Thread',
-        title: 'Unblock main thread',
-        actions: [
-          'Move heavy computations to Web Workers',
-          'Break up long-running tasks into smaller chunks',
-          'Use async/await with setTimeout to yield to browser',
-          'Consider using OffscreenCanvas for rendering'
-        ]
-      });
-    }
-
-    // Low-end device warnings
-    if (jsAnalysis.cpuCores && jsAnalysis.cpuCores <= 2) {
+    if (slow && jsAnalysis.cpuCores && jsAnalysis.cpuCores <= 2) {
       recommendations.push({
         priority: 3,
-        category: 'Hardware',
-        title: 'Low-end device detected',
-        actions: [
-          `Only ${jsAnalysis.cpuCores} CPU cores available`,
-          `Turn antialiasing off under ${PLACES.performance.name} — it applies to the next frame`,
-          'Reduce data size or enable aggressive LOD',
-          'Consider showing fewer points on mobile'
-        ]
+        title: 'Give a small device less to do',
+        action: `Open fewer cells with ${subsamplingPlace}`
+      });
+    }
+
+    // Slow frames that no phase explains still get something to try.
+    if (slow && recommendations.length === 0) {
+      recommendations.push({
+        priority: 2,
+        title: 'Draw less in each frame',
+        action: 'Use fewer views, filter to the cells you look at, or make the window smaller'
       });
     }
 
@@ -2892,11 +2785,38 @@ export class BottleneckAnalyzer {
   // Helper methods
   // ========================
 
-  async _measureFrameTimes(frames, renderParams) {
+  /**
+   * The frames of one measurement of `count` of them. It is over at its count or, where frames are slower than
+   * `WHOLE_COUNT_FRAME_MS`, once it has lasted as long as its count does at that pace and has a quarter of it: the
+   * slower a machine draws, the more each frame tells, and the longer a person would wait for a fixed count.
+   */
+  _frames(count) {
+    let drawn = 0;
+    let lasted = 0;
+    let last = 0;
+    let hidden = 0;
+    return {
+      /** Called as a frame begins: the time since the one before, or null where that was no frame's (the first; the page hidden between). */
+      begin: () => {
+        const now = performance.now();
+        const frameTime = now - last;
+        const isFrames = drawn > 0 && this.timesHidden === hidden && frameTime > 0.1;
+        last = now;
+        hidden = this.timesHidden;
+        drawn += 1;
+        if (!isFrames) return null;
+        lasted += frameTime;
+        return frameTime;
+      },
+      enough: () => drawn >= count || (drawn >= count / 4 && lasted >= count * WHOLE_COUNT_FRAME_MS)
+    };
+  }
+
+  async _measureFrameTimes(count, renderParams) {
+    // One more than the times asked for: each is from one frame to the next.
+    const frames = this._frames(count + 1);
     return new Promise((resolve, reject) => {
       const times = [];
-      let count = 0;
-      let lastTime = performance.now();
       let settled = false;
 
       const rejectOnce = error => {
@@ -2917,22 +2837,15 @@ export class BottleneckAnalyzer {
       const measure = () => {
         if (settled) return;
         try {
-          const now = performance.now();
-          const frameTime = now - lastTime;
-          lastTime = now;
-
+          const frameTime = frames.begin();
           this.renderer.render(renderParams);
+          if (frameTime !== null) times.push(frameTime);
 
-          if (count > 0 && frameTime > 0.1 && frameTime < 1000) {
-            times.push(frameTime);
-          }
-
-          count++;
-          if (count < frames + 1) {
-            scheduleNext();
-          } else {
+          if (frames.enough()) {
             settled = true;
             resolve(times);
+          } else {
+            scheduleNext();
           }
         } catch (error) {
           rejectOnce(error);
@@ -2945,10 +2858,10 @@ export class BottleneckAnalyzer {
 
   _getDefaultRenderParams() {
     const sprite = this.sprite;
-    if (sprite === null || sprite === undefined || !Number.isFinite(sprite.pointSizeMax)) {
-      throw new TypeError(
+    if (sprite === null || sprite === undefined || !Number.isFinite(sprite.pointSizeMax) || !(sprite.pixelRatio > 0)) {
+      throw new ContractError('bottleneck-sprite',
         'Bottleneck analysis draws with the viewer\'s sprite: construct it with ' +
-        '{pointSizeMax} as the Benchmark panel does (benchmark-controls.js); received ' + String(sprite && JSON.stringify(sprite)) + '.'
+        '{pointSizeMax, pixelRatio} as the Benchmark panel does (benchmark-controls.js); received ' + String(sprite && JSON.stringify(sprite)) + '.'
       );
     }
     const identityMatrix = new Float32Array([
@@ -2976,9 +2889,10 @@ export class BottleneckAnalyzer {
       lightingStrength: 0.0,
       cameraPosition: [0, 0, 5],
       cameraDistance: 5.0,
-      // The sprite cap every pass draws with (the constructor's `sprite`):
-      // the cap this GPU allows.
+      // The sprite cap and pixel ratio every pass draws with (the
+      // constructor's `sprite`): the cap this GPU allows.
       pointSizeMax: sprite.pointSizeMax,
+      pixelRatio: sprite.pixelRatio,
       forceLOD: -1,
       quality: this.renderer.activeQuality,
       viewId: 'benchmark',
@@ -3007,10 +2921,10 @@ export class BottleneckAnalyzer {
     // A single sample cannot express a scaling, and returning a fabricated 1
     // would be reported downstream as a measured "balanced" verdict.
     if (sizes.length < 2) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Point size scaling requires at least two measured point sizes; ' +
         `received ${sizes.length}.`
-      );
+      ), { code: 'point-size-scaling-too-few' });
     }
 
     // How much longer a frame takes with the largest points than with the
@@ -3033,26 +2947,23 @@ export class BottleneckAnalyzer {
     };
   }
 
+  /**
+   * What drawing more cells costs, or null where the sweep drew no two
+   * different numbers of them: a small dataset has one level of detail, and
+   * a view turned away from its cells draws none at any level. The other
+   * measurements stand without it.
+   */
   _calculateLODScaling(lodTests) {
-    const levels = Object.keys(lodTests).map(Number).sort((a, b) => a - b);
-    // Same reason as the point size sweep above: one level is not a scaling.
-    if (levels.length < 2) {
-      throw new Error(
-        'LOD scaling requires at least two measured LOD levels; ' +
-        `received ${levels.length}.`
-      );
-    }
-
     // Ordered by the points each level drew, not by its index: level 0 is
     // the smallest sample and the last level every cell, so ordering by
     // index would read a frame that does not follow the point count (a GPU with
     // room to spare) as the most vertex-bound one.
-    const byPoints = levels.map(level => lodTests[level]).sort((a, b) => a.visiblePoints - b.visiblePoints);
+    const byPoints = Object.values(lodTests)
+      .filter(({ visiblePoints, avg }) => visiblePoints > 0 && avg > 0)
+      .sort((a, b) => a.visiblePoints - b.visiblePoints);
     const fewest = byPoints[0];
     const most = byPoints[byPoints.length - 1];
-    if (!(fewest.visiblePoints > 0) || !(fewest.avg > 0)) {
-      throw new Error('LOD scaling requires a level that drew points in a measured time.');
-    }
+    if (fewest === undefined || fewest.visiblePoints === most.visiblePoints) return null;
 
     // How much longer a frame of the most points takes than one of the
     // fewest: the points' share of the frame, as a multiplier of it.
@@ -4017,7 +3928,7 @@ export class BenchmarkReporter {
           ? context.viewId
           : this.state?.getActiveViewId?.();
         if (typeof viewId !== 'string' || viewId.length === 0) {
-          throw new TypeError(
+          throw new ContractError('benchmark-view-id',
             'Benchmark renderer collection requires an exact active view id.'
           );
         }
@@ -4029,7 +3940,7 @@ export class BenchmarkReporter {
       }
     }
     if (rendererStats !== null && typeof rendererStats !== 'object') {
-      throw new TypeError('Benchmark rendererStats must be an object or null.');
+      throw new ContractError('benchmark-renderer-stats', 'Benchmark rendererStats must be an object or null.');
     }
     const perfStats = context.perfStats ?? null;
     const rendererConfig = context.rendererConfig || {};

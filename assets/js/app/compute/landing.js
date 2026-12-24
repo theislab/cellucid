@@ -9,12 +9,33 @@
  * - a **color** element (a labeling, a score) with `show` colors the view
  *   in focus; a labeling that carries the categories of a field it read (a
  *   refinement's) shows each of them in the color that field showed it in,
- *   in every view (`carried-colors.js`);
+ *   in every view (`carried-colors.js`); a table of the cells (the activity
+ *   of each pathway, the probability of each fate) is a color of each of its
+ *   columns (`colorFields`): the one the view in focus is colored by stays,
+ *   else its first is shown;
  * - a **graph** is the data mapping's neighbor graph when it names none,
  *   or with `show`; never one made for one method's own use (a name a
  *   method sets for its own input, `methods/index.js` `isOwnResult`: t-SNE's
  *   neighbors), which only Use as graph maps;
  * - a **latent** space is the data mapping's when it names none;
+ * - of a graph or a latent space that does not become the mapping's, the
+ *   landing says what the steps left to Automatic read: the mapped one on
+ *   the cells that one is of, and on this one's own cells what the rule of
+ *   `input-cells.js` answers; where that is not this one, how to have them
+ *   read it (`besideMapped`). It points to the button that maps it only
+ *   where it serves every cell the mapped one does: the mapping is for
+ *   every cell, and an array of a part of them would take the place of one
+ *   of all;
+ * - a latent space or a graph **corrected for batches**, or a graph of two
+ *   modalities (`methods/index.js` `replacesMapped`), is the data mapping's
+ *   whatever it named before, a file's own integrated space too: every later
+ *   step left to Automatic reads the mapped one, and would pass the
+ *   correction, or the second modality, over in silence. A
+ *   corrected latent space also lets the mapped graph go, unless that graph
+ *   was computed from it (the correction run again under its key): the next
+ *   layout or clustering then makes its neighbors in the corrected space
+ *   first, as on a dataset with none. The landing says what the next steps
+ *   read (`nextReads`), and Undo of the step puts the mapping back;
  * - a **genes** selection (a boolean column of the genes) is the data
  *   mapping's highly variable genes when it names none, or with `show`,
  *   when it is of the genes the mapping reads (its modality, the gene axis
@@ -29,14 +50,21 @@
  *   skips too). Without `show` no picker fills with every diffusion map;
  * - an **overlay** (a graph of groups) is offered by the overlay itself,
  *   which lists every one the dataset has; asked to show it, the page's
- *   overlay draws it (`overlay.show`), set in the computation's own step.
+ *   overlay draws it (`overlay.show`), set in the computation's own step;
+ * - **vectors** (the arrows of a velocity) are a vector field of the data
+ *   mapping, bound to the embedding they were drawn on (the one the
+ *   method's output names, `drawnOn`), which is enabled with them. Asked to
+ *   show them, the view in focus shows that embedding and the page's vector
+ *   field overlay draws them (`vectorField.show`), set in the computation's
+ *   own step.
  *
  * **Show when done shows one element for each thing the view in focus
  * holds** (`shownElements`): the first that it shows as its embedding (an
  * embedding or components) and the first it is colored by (a color element),
  * in the order the method lists its outputs, which puts its main one first
  * (Palantir's pseudotime before its entropy, QC metrics' total counts before
- * the rest). Each other element lands as one not asked to be shown, offered
+ * the rest). Arrows are read over the colors the cells have, so a result of
+ * arrows leaves the view its coloring, and its other fields are offered. Each other element lands as one not asked to be shown, offered
  * by its row's buttons. A column that holds no value to draw (Palantir's
  * entropy where no terminal state stands out) is not colored by: the view
  * stays as it was, the result still lands, and the landing says why
@@ -73,9 +101,11 @@
  *
  * `showActions` says the same the other way round: the existing action
  * that shows or uses each element (`view.embedding.set`, `color.by`,
- * `mapping.set` of the graph, the latent space or the highly variable
- * genes, `setting.set` of the overlay), which a control dispatches so that
- * showing a result later is a step like any other. Where showing needs the
+ * `mapping.set` of the graph, the latent space, the highly variable
+ * genes or the expression matrix, `setting.set` of an overlay), which a control dispatches so that
+ * showing a result later is a step like any other; and, of a result an
+ * analysis draws (`analysis-modes.js` `shows`), that analysis opened on it
+ * (`analysis.communication.set`). Where showing needs the
  * page in another state first (components the mapping has not enabled, the
  * overlay set to another result), the actions that make it so come first
  * (`before`), each its own step, and only those that change something:
@@ -86,17 +116,27 @@
  * @module app/compute/landing
  */
 
+import { analysisShowing } from '../analysis/options/analysis-modes.js';
 import { UndrawableContinuousPayloadError } from '../../data/continuous-payload-diagnosis.js';
-import { obsmIndexOf, obsmWidth } from '../../data/data-mapping-candidates.js';
-import { compareEmbeddingRefs, defaultColumns, dimensionSlot } from '../../data/data-mapping.js';
-import { viewNameOf } from '../actions/targets/views.js';
+import { obsmIndexOf, obsmWidth, resolveVectorBinding } from '../../data/data-mapping-candidates.js';
+import { compareEmbeddingRefs, defaultColumns, dimensionSlot, sortVectorBindings } from '../../data/data-mapping.js';
+import { ofViewInFocus } from '../actions/targets/views.js';
+import { fieldRef, whenGenesListed } from '../state/domains/fields.js';
 import { carryCategoryColors, shownCategoryColors } from './carried-colors.js';
 import { onMappedGenes } from './computed-data.js';
-import { elementKey } from './computed-value.js';
+import { elementKey, indexOf, outputOfElement, pageKey } from './computed-value.js';
 import { presentedRef } from '../../data/anndata/element-slots.js';
-import { METHODS, isOwnResult } from './methods/index.js';
+import { datasetKeyOf, isDatasetField } from '../utils/field-identity.js';
+import { obsmColumnKey, obsmColumnName } from '../../data/obsm-column-fields.js';
+import { METHODS, isOwnResult, methodOf, replacesMapped } from './methods/index.js';
+import { GRAPH_INPUT } from './methods/shared.js';
 import { STRUCTURES } from './structures.js';
 import { suffixedName } from '../history/model.js';
+import { PLACES, placePath } from '../../words/place-names.js';
+import { isIntegratedLatent, latentRepresentation } from '../utils/field-roles.js';
+import { formatCount, formatCountOf } from '../../utils/format-units.js';
+import { latentCandidates } from './candidates.js';
+import { untilGraphicsBack } from '../../rendering/graphics-return.js';
 
 /** What an element lands as, or null. */
 const landsAs = element => STRUCTURES[element.structure]?.lands ?? null;
@@ -104,15 +144,16 @@ const landsAs = element => STRUCTURES[element.structure]?.lands ?? null;
 /**
  * What of the view in focus a shown element takes, by what it lands as:
  * the embedding it shows, or what it is colored by. Each takes one element
- * of a result.
+ * of a result. Arrows take the embedding they are drawn on, and leave the
+ * colors they are read over as they are.
  */
-const VIEW_PART = Object.freeze({ embedding: 'embedding', components: 'embedding', color: 'color' });
+const VIEW_PART = Object.freeze({ embedding: 'embedding', components: 'embedding', vectors: 'embedding', color: 'color', gene: 'color' });
 
 /**
  * The elements a landing asked to show its result shows (`lands`): for each
  * part of the view in focus (`VIEW_PART`), the first element of the result
  * that takes it, in the order of its elements. Each is loaded and drawn,
- * which is what the price of a shown landing counts (`price.js`
+ * which is what the price of a shown landing counts (`landing-cost.js`
  * `landingMs`). A graph, a latent space or a gene selection asked to be
  * shown changes the data mapping only; an overlay is handed to the overlay,
  * which reads and draws it in its own time.
@@ -122,13 +163,28 @@ const VIEW_PART = Object.freeze({ embedding: 'embedding', components: 'embedding
  * @returns {E[]}
  */
 export function shownElements(elements) {
-  const taken = new Set();
+  const taken = new Set(elements.some(element => landsAs(element) === 'vectors') ? [VIEW_PART.color] : []);
   return elements.filter(element => {
     const part = VIEW_PART[landsAs(element)];
     if (part === undefined || taken.has(part)) return false;
     taken.add(part);
     return true;
   });
+}
+
+/**
+ * The elements of a result that showing it later acts on, in their order:
+ * for each part of the view in focus the one a landing asked to show it
+ * shows (`shownElements`), and each that acts on the data mapping or the
+ * overlay.
+ *
+ * @template {{structure: string}} E
+ * @param {ReadonlyArray<E>} elements - A result's
+ * @returns {E[]}
+ */
+export function elementsToShow(elements) {
+  const shown = new Set(shownElements(elements));
+  return elements.filter(element => shown.has(element) || !Object.hasOwn(VIEW_PART, landsAs(element) ?? ''));
 }
 
 const sameRef = (a, b) => compareEmbeddingRefs(a, b) === 0;
@@ -142,18 +198,48 @@ const mergedOf = step => step?.merged ?? 0;
 /**
  * @typedef {Object} Attention - What a person looked at when a run was asked
  * @property {string} view - The view in focus
- * @property {object|null} history - The history of the dataset shown (null: none yet)
- * @property {string|null} tracker - Its tracker in use (null: none records yet, the dataset still opening)
+ * @property {object|null} histories - The histories of the dataset shown (null: none yet)
+ * @property {string|null} history - Its history in use (null: none records yet, the dataset still opening)
  * @property {string|null} head - Its last step
  * @property {number} merged - The changes that step holds (a gesture going on adds to its step)
  */
 
 /**
- * Whether a tracker is the one a dataset's opening starts (`history.js`
- * `startTracker`, called once the starting view is applied): it starts from
+ * Whether a history is the one a dataset's opening starts (`history.js`
+ * `startHistory`, called once the starting view is applied): it starts from
  * what is shown, its root no step of anyone's.
  */
-const startedByOpening = tracker => tracker.by.origin === 'startup' && tracker.start.kind === 'opened';
+const startedByOpening = history => history.by.origin === 'startup' && history.start.kind === 'opened';
+
+/** What the steps after a correction read of the data mapping, by what it lands as: who reads it, in words. */
+const NEXT_READERS = Object.freeze({ latent: 'neighbors, UMAP and clusters', graph: 'UMAP and clusters' });
+
+/**
+ * Of a computed array the data mapping does not name, by what it lands as:
+ * who would read it, by which input, and what its row offers it as.
+ */
+const BESIDE_MAPPED = Object.freeze({
+  latent: { readers: 'neighbors', input: methodOf('neighbors').inputs.find(input => input.kind === 'latent'), use: 'Use as latent space' },
+  graph: { readers: NEXT_READERS.graph, input: GRAPH_INPUT, use: 'Use as graph' },
+});
+
+/**
+ * What the steps left to Automatic read, an array just computed or the one
+ * the data mapping names, and how to have them read the new one where they
+ * do not.
+ *
+ * @param {'latent'|'graph'} as - What the array lands as
+ * @param {string} mapped - What the data mapping names
+ * @param {string} key - The array computed, as the page names it
+ * @param {{read: string|null, cells: number, of: number, serves: boolean}} beside - `resolve.js` `readBeside`
+ * @returns {string}
+ */
+function besideMapped(as, mapped, key, { read, cells, of, serves }) {
+  const { readers, use } = BESIDE_MAPPED[as];
+  if (read === key) return `The next ${readers} read ${key} on its ${formatCountOf(cells, 'cell')}, ${mapped} on its ${formatCount(of)}.`;
+  const there = read === mapped ? '' : `, and on these ${formatCountOf(cells, 'cell')} ${read ?? 'one made like it'}`;
+  return `The next ${readers} read ${mapped}${there}, not ${key}: name ${key} in them to read it${serves ? `, or press ${use} on its row` : ''}.`;
+}
 
 /** The first column of components that is shown: the one before it is the stationary vector. */
 const FIRST_SHOWN_COMPONENT = 1;
@@ -167,51 +253,91 @@ const FIRST_SHOWN_COMPONENT = 1;
 const OVERLAY_SETTINGS = Object.freeze({ result: 'paga-overlay-result', enabled: 'paga-overlay-enabled' });
 
 /**
- * Dispatch a show-action (`showActions`) as a control does: the actions it
- * needs first, then its own, each a step; a refusal stops the rest. The
- * steps it recorded, when they are two or more, become one group of the
- * history named by the show ("Show X_diffmap", a free name), so the History
- * panel lists one Show as one run of steps.
+ * The settings of the page's vector field overlay
+ * (`ui/modules/velocity-overlay-controls.js`, its block in `index.html`):
+ * which field it draws, by its id, and whether it draws.
+ */
+const VECTOR_SETTINGS = Object.freeze({ field: 'velocity-field', enabled: 'velocity-overlay-enabled' });
+
+/**
+ * Dispatch actions one after another, each a step; a refusal stops the
+ * rest. The steps they recorded, when they are two or more, become one
+ * group of the history under `name` (the next free one of it), so the
+ * History panel lists one press as one run of steps, and one Undo takes the
+ * press back (`Group.asOne`). A group one of them
+ * made of its own steps (of what it needed first) gives way to it, since a
+ * step is in one group; steps that something else was done between stay as
+ * they are, since a group is consecutive steps.
  *
- * @param {{label: string, name: string, type: string, params: object, before: Array<{type: string, params: object}>}} shows
- * @param {(type: string, params: object) => Promise<{step: {id: string}|null}|null>} dispatch - A dispatch's result, or
+ * @param {ReadonlyArray<{type: string, params: object|(() => object)}>} actions
+ * @param {{name: string, dispatch: (type: string, params: object|(() => object)) => Promise<{outcome?: any, step: {id: string}|null}|null>,
+ *   history: {active?: any}|null}} options - `dispatch`: null for a refusal the caller has said; `history`: the
+ *   history of the dataset shown, or null while none records
+ * @returns {Promise<Array<{outcome?: any, step: {id: string}|null}>>} What each one dispatched answered, up to the refused one
+ */
+export async function dispatchAsOne(actions, { name, dispatch, history }) {
+  const groupsBefore = new Set((history?.active ?? null)?.groups.keys() ?? []);
+  const done = [];
+  for (const { type, params } of actions) {
+    const result = await dispatch(type, params);
+    if (result === null) break;
+    done.push(result);
+  }
+  const tree = history?.active ?? null;
+  const own = new Set(done.map(result => result.step?.id ?? null).filter(id => id !== null));
+  if (done.length < 2 || own.size === 0 || tree === null) return done;
+  // From the last step back to the first: each one of these actions, or of a group one of them made of its own.
+  const made = new Set([...own].map(id => tree.steps.get(id)?.group ?? null).filter(group => group !== null));
+  const isOwn = step => (step.group === null ? own.has(step.id) : made.has(step.group) && !groupsBefore.has(step.group));
+  const run = [];
+  for (let step = tree.steps.get([...own].at(-1)); step !== undefined && isOwn(step); step = tree.steps.get(step.parent)) run.unshift(step);
+  if (run.length < 2 || ![...own].every(id => run.some(step => step.id === id))) return done;
+  const [from, to] = [run[0].id, run.at(-1).id];
+  for (const group of made) await dispatch('history.group.remove', { group });
+  await dispatch('history.group.create', { from, to, name: suffixedName(name, 'again', [...tree.groups.values()].map(group => group.name)), as_one: true });
+  return done;
+}
+
+/**
+ * Dispatch a show-action (`showActions`) as a control does: the actions it
+ * needs first, then its own, as one run of steps named by the show ("Show
+ * X_diffmap", `dispatchAsOne`).
+ *
+ * @param {{label: string, name: string, type: string, params: object|(() => object), before: Array<{type: string, params: object|(() => object)}>}} shows
+ * @param {(type: string, params: object|(() => object)) => Promise<{step: {id: string}|null}|null>} dispatch - A dispatch's result, or
  *   null for a refusal the caller has said
  * @param {{active?: {groups: Map<string, {name: string}>}|null}|null} history - The history of the dataset shown, or
  *   null while none records
  * @returns {Promise<boolean>} Whether every action of the show was dispatched
  */
 export async function dispatchShowAction(shows, dispatch, history) {
-  const steps = [];
-  for (const each of [...shows.before, { type: shows.type, params: shows.params }]) {
-    const done = await dispatch(each.type, each.params);
-    if (done === null) return false;
-    const id = done.step?.id ?? null;
-    if (id !== null && !steps.includes(id)) steps.push(id);
-  }
-  const tracker = history?.active ?? null;
-  if (steps.length < 2 || tracker === null) return true;
-  const name = suffixedName(`${shows.label} ${shows.name}`, 'again', [...tracker.groups.values()].map(group => group.name));
-  await dispatch('history.group.create', { from: steps[0], to: steps.at(-1), name });
-  return true;
+  const actions = [...shows.before, { type: shows.type, params: shows.params }];
+  return (await dispatchAsOne(actions, { name: `${shows.label} ${shows.name}`, dispatch, history })).length === actions.length;
 }
 
 /**
- * @param {{state: object, viewer: object, statusOf: (id: string) => ({made: boolean}|null), getHistory: () => (object|null),
+ * @param {{state: object, viewer: object, statusOf: (id: string) => ({made: boolean}|null),
+ *   computedValue: () => import('./computed-value.js').ComputedValue, getHistory: () => (object|null),
+ *   readBeside: ReturnType<typeof import('./resolve.js').createResolver>['readBeside'],
  *   catalog: {get: (type: string) => {touches: ReadonlyArray<string>}},
- *   overlay?: {show: (element: {key: string, modality: string|null}, options: {signal: AbortSignal|null}) => Promise<void>}|null}} owners -
+ *   overlay?: {show: (element: {key: string, modality: string|null}, options: {signal: AbortSignal|null}) => Promise<void>}|null,
+ *   vectorField?: {show: (field: string) => Promise<void>}|null}} owners -
+ *   `computedValue()`: the `computed` value shown, whose results say what a mapped array was computed from;
+ *   `readBeside`: which runs read an array computed beside the mapped one;
  *   `getHistory()`: the history of the dataset shown, or null before one records; `catalog`: the action catalog;
  *   `overlay`: the page's overlay of a graph of groups, which `show` turns on with one result's (its settings, set in
- *   the step being recorded); null on a page that draws none
+ *   the step being recorded), and `vectorField` its vector field overlay, by a field's id, likewise; null on a page that
+ *   draws none
  */
-export function createLanding({ state, viewer, statusOf, getHistory, catalog, overlay = null }) {
+export function createLanding({ state, viewer, statusOf, computedValue, readBeside, getHistory, catalog, overlay = null, vectorField = null }) {
   /** The state domains a landing can change: what a result shown would take from someone using them. */
   const taken = new Set(METHODS.flatMap(method => catalog.get(method.action).touches));
 
-  /** The history of the dataset shown, its tracker in use and that tracker's last step; nulls while none records. */
+  /** The histories of the dataset shown, the one in use and its last step; nulls while none records. */
   function recorded() {
-    const history = getHistory() ?? null;
-    const tracker = history?.active ?? null;
-    return { history, tracker, head: tracker === null ? null : tracker.steps.get(tracker.headId) };
+    const histories = getHistory() ?? null;
+    const history = histories?.active ?? null;
+    return { histories, history, head: history === null ? null : history.steps.get(history.headId) };
   }
 
   /** Whether a step is someone doing something else: it changed what a landing can change, and is no landing itself. */
@@ -244,6 +370,89 @@ export function createLanding({ state, viewer, statusOf, getHistory, catalog, ov
     return { key, columns: defaultColumns(dimension).map(column => column + FIRST_SHOWN_COMPONENT) };
   }
 
+  /**
+   * The vector field an element of arrows is: its key bound to the
+   * embedding the run drew them on, at the columns that embedding is shown
+   * at, with the id the overlay lists it by. Null while the catalog cannot
+   * plot either.
+   *
+   * @param {import('./computed-value.js').MountedResult} result
+   * @param {{slot: string, key: string, modality?: string|null, structure: string}} element
+   * @returns {{binding: {key: string, embedding: {key: string, columns: number[]}}, fieldId: string, layoutKey: string}|null}
+   */
+  function vectorsOf(result, element) {
+    const role = outputOfElement(methodOf(result.method), result, element)?.drawnOn ?? null;
+    const read = result.recipe.inputs.find(input => input.role === role) ?? null;
+    if (typeof read?.key !== 'string') return null;
+    const embedding = embeddingRef(presentedRef({ slot: 'obsm', key: read.key, modality: read.modality ?? null }).key);
+    if (embedding === null) return null;
+    const binding = { key: presentedRef(element).key, embedding };
+    const resolved = resolveVectorBinding(state.getMappingCandidates(), binding);
+    return resolved.ok ? { binding, fieldId: resolved.fieldId, layoutKey: resolved.layoutKey } : null;
+  }
+
+  /**
+   * `mapping` with a vector field bound and its embedding enabled: the one
+   * array drawn as that field on that embedding.
+   */
+  function binding(mapping, { binding: own, fieldId }) {
+    const next = enabling(mapping, own.embedding);
+    if (next.vectorFields.some(other => other.key === own.key && sameRef(other.embedding, own.embedding))) return next;
+    const candidates = state.getMappingCandidates();
+    const kept = next.vectorFields.filter(other => {
+      const resolved = sameRef(other.embedding, own.embedding) ? resolveVectorBinding(candidates, other) : null;
+      return resolved === null || !resolved.ok || resolved.fieldId !== fieldId;
+    });
+    return { ...next, vectorFields: sortVectorBindings([...kept, own]) };
+  }
+
+  /**
+   * The fields a color element is colored by: its own column, or each
+   * column of a table by the name rule of obsm's columns
+   * (`data/obsm-column-fields.js`). Each by its key in the dataset (`own`),
+   * with the key it is shown under, which an action names it by, and the
+   * column's name as shown.
+   *
+   * @param {{slot: string, key: string, modality?: string|null, structure: string}} element
+   * @returns {Array<{own: string, key: string, label: string}>}
+   */
+  function colorFields(element) {
+    const { key } = presentedRef(element);
+    const table = STRUCTURES[element.structure].form === 'frame';
+    const columns = table ? indexOf(computedValue()).byKey.get(pageKey(element))?.element.about.columns ?? [] : [];
+    const listed = new Map(state.getFields().filter(field => isDatasetField(field) && field._isDeleted !== true).map(field => [datasetKeyOf(field), field]));
+    return (table ? columns.map(column => obsmColumnKey(key, column)) : [key]).map((own, at) => {
+      const field = listed.get(own);
+      const shown = field?.key ?? own;
+      return { own, key: shown, label: !table ? shown : field === undefined ? columns[at] : String(obsmColumnName(field)) };
+    });
+  }
+
+  /** Of the fields a color element offers, the one the view in focus is colored by; null where it is none of them. */
+  function coloredBy(fields) {
+    const field = state.activeFieldSource === 'obs' ? state.getActiveField() : null;
+    return field === null || !isDatasetField(field) ? null : fields.find(each => each.own === datasetKeyOf(field)) ?? null;
+  }
+
+  /** The one of them to show: the one the view in focus is colored by, else the first; null for a table of no column. */
+  const fieldToShow = fields => coloredBy(fields) ?? fields[0] ?? null;
+
+  /**
+   * The gene a ranking of the genes puts first (its `highest`), as the
+   * fields hold it: null where the data mapping reads other genes than it
+   * ranks, where it ranks none, and while the genes are not listed.
+   *
+   * @param {{slot: string, key: string, modality?: string|null}} element
+   * @returns {{index: number, field: Object}|null}
+   */
+  function leadingGene(element) {
+    const mapping = state.getDataMapping();
+    if (mapping === null || !onMappedGenes(element, mapping)) return null;
+    const index = indexOf(computedValue()).byKey.get(pageKey(element))?.element.about.highest ?? null;
+    const field = index === null ? undefined : state.getVarFields()[index];
+    return field === undefined || field._isDeleted === true ? null : { index, field };
+  }
+
   /** `ref` among the enabled embeddings, and the default of its dimension when the mapping has none. */
   function enabling(mapping, ref) {
     const slot = dimensionSlot(ref.columns.length);
@@ -262,14 +471,46 @@ export function createLanding({ state, viewer, statusOf, getHistory, catalog, ov
     for (const output of method?.outputs.filter(each => each.carries !== null) ?? []) {
       const from = result.recipe.inputs.find(input => input.role === output.carries);
       if (typeof from?.key !== 'string') continue;
-      const field = presentedRef({ slot: 'obs', key: from.key, modality: from.modality ?? null }).key;
-      const shown = shownBefore.get(field) ?? shownCategoryColors(state, field);
-      // The output's own key, or each instance's of a family of labelings (`<role>.<value>`).
-      const keys = Object.entries(result.recipe.keys).filter(([role]) => role === output.role || role.startsWith(`${output.role}.`)).map(([, key]) => key);
-      for (const element of result.elements.filter(each => each.slot === 'obs' && keys.includes(each.key))) {
+      const own = result.own?.[from.role]?.field ?? null;
+      const key = presentedRef({ slot: 'obs', key: from.key, modality: from.modality ?? null }).key;
+      const shown = own !== null ? shownCategoryColors(state, { user: own }) : shownBefore.get(key) ?? shownCategoryColors(state, { key });
+      for (const element of result.elements.filter(each => outputOfElement(method, result, each) === output)) {
         await carryCategoryColors(state, presentedRef(element).key, shown, { signal });
       }
     }
+  }
+
+  /** Whether a computation here made the graph `knn` from the latent space `latent`, each as the page names it. */
+  function graphIsOf(knn, latent) {
+    const graph = indexOf(computedValue()).byKey.get(pageKey({ slot: 'obsp', key: knn }));
+    return graph?.result.recipe.inputs.some(input => input.slot === 'obsm' && pageKey(input) === pageKey({ slot: 'obsm', key: latent })) === true;
+  }
+
+  /**
+   * The data mapping once it names the correction `key`, whatever it named
+   * before, and the sentence that says so. An integrated latent space (its
+   * name says so, or a correction here made it) the next steps would have
+   * read, mapped or with none mapped the best by its name, is said to be
+   * replaced; one they would not have read, to be passed over.
+   *
+   * @param {object} mapping
+   * @param {'latent'|'graph'} as - What the correction lands as
+   * @param {string} key - As the page names it
+   * @returns {{mapping: object, nextReads: string}}
+   */
+  function correctedBy(mapping, as, key) {
+    const reads = `The next ${NEXT_READERS[as]} read ${key}`;
+    if (as === 'graph') return { mapping: { ...mapping, knn: key }, nextReads: `${reads}.` };
+    const next = { ...mapping, latent: key, knn: mapping.knn !== null && graphIsOf(mapping.knn, key) ? mapping.knn : null };
+    if (mapping.latent === key) return { mapping: next, nextReads: `${reads}.` };
+    const integrated = latent => {
+      const held = indexOf(computedValue()).byKey.get(pageKey({ slot: 'obsm', key: latent }));
+      return isIntegratedLatent(latent) || (held !== undefined && replacesMapped(held.result, held.element));
+    };
+    const best = latentRepresentation(latentCandidates(state).filter(candidate => candidate.key !== key), { modality: mapping.modality ?? null });
+    const before = mapping.latent ?? best;
+    if (integrated(before)) return { mapping: next, nextReads: `${reads} in place of ${before}, which Undo brings back.` };
+    return { mapping: next, nextReads: integrated(best) ? `${reads}, not ${best}.` : `${reads}.` };
   }
 
   /** The obs field of a computed column among the fields shown, or -1. */
@@ -282,38 +523,55 @@ export function createLanding({ state, viewer, statusOf, getHistory, catalog, ov
      * @returns {Readonly<Attention>}
      */
     attention() {
-      const { history, tracker, head } = recorded();
-      return Object.freeze({ view: state.getActiveViewId(), history, tracker: tracker?.id ?? null, head: head?.id ?? null, merged: mergedOf(head) });
+      const { histories, history, head } = recorded();
+      return Object.freeze({ view: state.getActiveViewId(), histories, history: history?.id ?? null, head: head?.id ?? null, merged: mergedOf(head) });
+    },
+    /**
+     * Calls `over` once, when the data mapping no longer has the next steps
+     * read the correction `element`: another one took its place, Undo or
+     * the person mapped another array, or the dataset closed.
+     *
+     * @param {import('./computed-value.js').MountedElement} element
+     * @param {() => void} over
+     */
+    whileRead(element, over) {
+      const { key } = presentedRef(element);
+      const role = landsAs(element) === 'graph' ? 'knn' : 'latent';
+      const stop = state.on?.('mapping:changed', () => {
+        if (state.getDataMapping()?.[role] === key) return;
+        stop();
+        over();
+      });
     },
     /**
      * Whether the person is still where `asked` found them: the same view
      * in focus, and no step recorded since that is someone doing something
      * else (`elsewhere`). A history moved off the step it was asked at (an
-     * undo, a jump, another tracker or another dataset's history in use) is
+     * undo, a jump, another history or another dataset's history in use) is
      * the person doing something else, and so is a selection gesture they
      * have not let go of.
      *
      * Asked while the dataset still opens, before its history records, the
-     * run is judged from the root of the tracker the opening has started
+     * run is judged from the root of the history the opening has started
      * since (`startedByOpening`): its root is what was shown, so only the
      * steps after it say what was done. The opening's own changes before it
      * (its starting view, its first coloring) are not recorded and are no
-     * one's doing. Any other tracker started since is.
+     * one's doing. Any other history started since is.
      *
      * @param {Readonly<Attention>} asked
      */
     undisturbed(asked) {
       if (state.getActiveViewId() !== asked.view || viewer.isSelectionGestureActive()) return false;
-      const { history, tracker, head } = recorded();
-      if (history !== asked.history) return false;
-      if (tracker === null) return asked.tracker === null;
-      const since = tracker.id === asked.tracker ? asked.head
-        : asked.tracker === null && startedByOpening(tracker) ? tracker.rootId : null;
+      const { histories, history, head } = recorded();
+      if (histories !== asked.histories) return false;
+      if (history === null) return asked.history === null;
+      const since = history.id === asked.history ? asked.head
+        : asked.history === null && startedByOpening(history) ? history.rootId : null;
       if (since === null) return false;
       let step = head;
       while (step.id !== since) {
         if (step.parent === null || elsewhere(step)) return false;
-        step = tracker.steps.get(step.parent);
+        step = history.steps.get(step.parent);
       }
       // The step it was asked at grew since: a gesture that went on (a drag merges into its step).
       return mergedOf(step) === asked.merged || !elsewhere(step);
@@ -337,8 +595,10 @@ export function createLanding({ state, viewer, statusOf, getHistory, catalog, ov
      * @param {import('./computed-value.js').MountedResult} result
      * @param {{show?: boolean, signal?: AbortSignal|null, heavy?: Function|null,
      *   shownBefore?: Map<string, import('./carried-colors.js').ShownColors>}} [options]
-     * @returns {Promise<{notes: string[], shown: boolean}>} Why an element asked to be shown is not, and whether it was
-     *   shown as asked
+     * @returns {Promise<{notes: string[], shown: boolean, nextReads: string|null, column: {label: string, of: number}|null, offers?: string}>} Why
+     *   an element asked to be shown is not, whether it was shown as asked, what the next steps read now where it is a
+     *   correction, a sentence, and which of a table's columns the view is colored by now, where there were more to choose;
+     *   `offers`: how to see the values it holds of the proteins, which are shown in others
      */
     async lands(result, { show = false, signal = null, heavy = null, shownBefore = new Map() } = {}) {
       /** @type {string[]} */
@@ -346,7 +606,7 @@ export function createLanding({ state, viewer, statusOf, getHistory, catalog, ov
       const mapping = state.getDataMapping();
       if (mapping === null) {
         if (show) notes.push('No dataset is shown now, so it is not shown.');
-        return { notes, shown: false };
+        return { notes, shown: false, nextReads: null, column: null };
       }
       // Its values are read to give it its colors: only where they are here (a landing never computes).
       if (statusOf(result.id)?.made === true) await carryColors(result, shownBefore, signal);
@@ -358,10 +618,16 @@ export function createLanding({ state, viewer, statusOf, getHistory, catalog, ov
         if (shows && shownOf.has(element)) notes.push(`obsm['${key}'] is not among the embeddings a view can show, so it is not shown.`);
       };
       let next = mapping;
+      /** @type {string|null} */
+      let nextReads = null;
       const own = isOwnResult(result);
       const shown = [];
       /** The overlays asked to be drawn, as the page names them. */
       const drawn = [];
+      /** @type {string|null} The vector field asked to be drawn. */
+      let arrows = null;
+      const offers = result.elements.some(element => landsAs(element) === 'proteins') && state.getExpressionTransform().proteins !== 'dsb'
+        ? { offers: `Choose DSB in a protein's legend to see its values (or for all in ${placePath(PLACES.dataMapping, PLACES.expressionValues)}).` } : {};
       for (const element of result.elements) {
         const as = landsAs(element);
         const { key } = presentedRef(element);
@@ -386,39 +652,75 @@ export function createLanding({ state, viewer, statusOf, getHistory, catalog, ov
         } else if (as === 'overlay') {
           if (shows) drawn.push({ key: element.key, modality: element.modality ?? null });
           continue;
+        } else if (as === 'vectors') {
+          const vectors = vectorsOf(result, element);
+          if (vectors === null) {
+            if (shows && shownOf.has(element)) notes.push(`The arrows of obsm['${key}'] have no embedding a view can show, so they are not shown.`);
+            continue;
+          }
+          next = binding(next, vectors);
+          ref = vectors.binding.embedding;
+          if (shownOf.has(element)) arrows = vectors.fieldId;
+        } else if (replacesMapped(result, element)) {
+          ({ mapping: next, nextReads } = correctedBy(next, /** @type {'latent'|'graph'} */ (as), key));
         } else if (as === 'graph') {
           // A graph made for one method's own use (t-SNE's neighbors) is never the dataset's: only Use as graph maps it.
-          if (!own && (next.knn === null || (shows && next.knn !== key))) next = { ...next, knn: key };
+          if (!own && next.knn !== key) {
+            if (next.knn === null || shows) next = { ...next, knn: key };
+            else notes.push(besideMapped(as, next.knn, key, await readBeside(BESIDE_MAPPED[as].input, next.knn, { result, element }, signal)));
+          }
         } else if (as === 'latent') {
-          if (next.latent === null) next = { ...next, latent: key };
+          // One of a modality that is not mapped (the proteins', made for the weighted neighbors) is no latent space of what is.
+          if (next.latent === null && [null, next.modality ?? null].includes(element.modality ?? null)) next = { ...next, latent: key };
+          else if (!own && next.latent !== null && next.latent !== key) {
+            notes.push(besideMapped(as, next.latent, key, await readBeside(BESIDE_MAPPED[as].input, next.latent, { result, element }, signal)));
+          }
         } else if (as === 'genes') {
           if (onMappedGenes(element, next) && (next.highlyVariable === null || (shows && next.highlyVariable !== key))) next = { ...next, highlyVariable: key };
         }
-        if (shownOf.has(element)) shown.push({ as, key, ref });
+        if (!shownOf.has(element)) continue;
+        if (as === 'gene') {
+          shown.push({ as, key, ref: null, column: null, element });
+          continue;
+        }
+        const fields = as === 'color' ? colorFields(element) : [];
+        const field = fieldToShow(fields);
+        if (as !== 'color' || field !== null) shown.push({ as, key: field?.own ?? key, ref, column: fields.length > 1 ? { label: field.label, of: fields.length } : null });
       }
       if (next !== mapping) await state.applyDataMapping(next, { origin: 'user', heavy, signal });
-      if (!shows) return { notes, shown: false };
+      if (!shows) return { notes, shown: false, nextReads, column: null, ...offers };
       let shownAsAsked = true;
+      /** @type {{label: string, of: number}|null} */
+      let column = null;
       if (overlay !== null) for (const each of drawn) await overlay.show(each, { signal });
       const viewId = state.getActiveViewId();
       for (const each of shown) {
-        if (each.as === 'embedding' || each.as === 'components') {
+        if (each.as === 'embedding' || each.as === 'components' || each.as === 'vectors') {
           await state.setViewEmbeddingRef(viewId, each.ref, { signal });
+          if (each.as === 'vectors' && vectorField !== null) await vectorField.show(/** @type {string} */ (arrows));
         } else {
-          const index = fieldIndexOf(each.key);
+          if (each.as === 'gene') await whenGenesListed(state, [], signal);
+          const gene = each.as === 'gene' ? leadingGene(each.element) : null;
+          const index = each.as === 'gene' ? gene?.index ?? -1 : fieldIndexOf(each.key);
           if (index < 0) {
-            notes.push(`Field "${each.key}" is not among the fields, so the view is not colored by it.`);
+            notes.push(each.as === 'gene'
+              ? `The genes ${each.key} ranks are not the ones shown now, so the view is not colored by the first of them.`
+              : `Field "${each.key}" is not among the fields, so the view is not colored by it.`);
             continue;
           }
-          await state.ensureFieldLoaded(index, { silent: true, signal });
+          const name = gene?.field.key ?? each.key;
+          await (gene === null ? state.ensureFieldLoaded(index, { silent: true, signal }) : state.ensureVarFieldLoaded(index, { silent: true, signal }));
+          await untilGraphicsBack(signal);
           // Another view came into focus while its column loaded: the person moved on, and is not overruled.
           if (state.getActiveViewId() !== viewId) {
-            notes.push(`Another view came into focus while it landed, so no view is colored by "${each.key}".`);
+            notes.push(`Another view came into focus while it landed, so no view is colored by "${name}".`);
             shownAsAsked = false;
             continue;
           }
           try {
-            state.setActiveField(index);
+            if (gene === null) state.setActiveField(index);
+            else state.setActiveVarField(index);
+            column = each.column;
           } catch (error) {
             // The coloring refuses a column with no value to draw before it changes anything: the result has landed,
             // and the view stays as it was.
@@ -428,18 +730,21 @@ export function createLanding({ state, viewer, statusOf, getHistory, catalog, ov
           }
         }
       }
-      return { notes, shown: shownAsAsked };
+      return { notes, shown: shownAsAsked, nextReads, column, ...offers };
     },
     /**
      * The actions that show or use the elements of a result's row
      * (`results.js`), each as a control dispatches it: `before` the ones it
-     * needs first, then its own (`type`, `params`). A gene selection is
-     * offered as the highly variable genes only when it is of the genes the
-     * data mapping reads. `name`: the element each acts on, as the page
-     * names it.
+     * needs first, then its own (`type`, `params`; a function for one of the
+     * view in focus as it is dispatched). A gene selection is offered as the
+     * highly variable genes only when it is of the genes the data mapping
+     * reads. `name`: the element each acts on, as the page names it. A table's is by one of its columns: `fields` are all of them
+     * to choose among, `shown` the one the view in focus is colored by now. A
+     * ranking of the genes is offered as a coloring by its first.
      *
-     * @param {{elements: Array<{slot: string, key: string, modality?: string|null, lands: string|null}>}} row
-     * @returns {Array<{label: string, name: string, type: string, params: object, before: Array<{type: string, params: object}>}>}
+     * @param {{id?: string, result?: string, method?: string|null, elements: Array<{slot: string, key: string, modality?: string|null, structure: string, lands: string|null}>}} row
+     * @returns {Array<{label: string, name: string, type: string, params: object|(() => object), before: Array<{type: string, params: object|(() => object)}>,
+     *   fields?: Array<{key: string, label: string}>, shown?: string|null}>}
      */
     showActions(row) {
       const out = [];
@@ -449,29 +754,86 @@ export function createLanding({ state, viewer, statusOf, getHistory, catalog, ov
         const { key } = presentedRef(element);
         if (element.lands === 'embedding') {
           const ref = embeddingRef(key);
-          if (ref !== null) offer('Show', key, 'view.embedding.set', { view: viewNameOf(viewer, state.getActiveViewId()), embedding: ref });
+          if (ref !== null) offer('Show', key, 'view.embedding.set', ofViewInFocus(viewer, { embedding: ref }));
         } else if (element.lands === 'components') {
           // As Show when done shows them: enabled first where the mapping has not, then shown in the view in focus.
           const ref = componentsRef(key);
           if (ref === null || mapping === null) continue;
           const enabled = enabling(mapping, ref);
           const before = enabled.embeddings.enabled === mapping.embeddings.enabled ? [] : [{ type: 'mapping.set', params: { embeddings: enabled.embeddings } }];
-          offer('Show', key, 'view.embedding.set', { view: viewNameOf(viewer, state.getActiveViewId()), embedding: ref }, before);
+          offer('Show', key, 'view.embedding.set', ofViewInFocus(viewer, { embedding: ref }), before);
         } else if (element.lands === 'overlay') {
           // Shown on the plot: the overlay set to this graph of groups, then switched on; a page that draws none offers
           // nothing.
           if (overlay === null) continue;
           const value = elementKey({ slot: 'uns', key: element.key, modality: element.modality ?? null });
           offer('Show', key, 'setting.set', { setting: OVERLAY_SETTINGS.enabled, value: true }, [{ type: 'setting.set', params: { setting: OVERLAY_SETTINGS.result, value } }]);
+        } else if (element.lands === 'vectors') {
+          // Shown on the plot: the arrows' embedding in the view in focus, the overlay set to them, then switched on.
+          const result = indexOf(computedValue()).byId.get(/** @type {string} */ (row.id));
+          const vectors = vectorField === null || mapping === null || result === undefined ? null : vectorsOf(result, element);
+          if (vectors === null) continue;
+          const bound = binding(/** @type {object} */ (mapping), vectors);
+          const view = state.getActiveViewId();
+          const before = [];
+          if (bound !== mapping) before.push({ type: 'mapping.set', params: { embeddings: bound.embeddings, vector_fields: bound.vectorFields } });
+          if (state.getViewLayoutKey(view) !== vectors.layoutKey) before.push({ type: 'view.embedding.set', params: ofViewInFocus(viewer, { embedding: vectors.binding.embedding }) });
+          before.push({ type: 'setting.set', params: { setting: VECTOR_SETTINGS.field, value: vectors.fieldId } });
+          offer('Show', key, 'setting.set', { setting: VECTOR_SETTINGS.enabled, value: true }, before);
         } else if (element.lands === 'color') {
-          offer('Color by', key, 'color.by', { field: { source: 'obs', key } });
+          const fields = colorFields(element);
+          const field = fieldToShow(fields);
+          if (field === null) continue;
+          offer('Color by', key, 'color.by', { field: { source: 'obs', key: field.key } });
+          if (STRUCTURES[element.structure].form === 'frame') Object.assign(out[out.length - 1], { fields: fields.map(({ key: shown, label }) => ({ key: shown, label })), shown: coloredBy(fields)?.key ?? null });
+        } else if (element.lands === 'gene') {
+          const gene = leadingGene(element);
+          if (gene !== null) offer('Color by', gene.field.key, 'color.by', { field: fieldRef(gene.field, 'var') });
         } else if (element.lands === 'graph') {
           offer('Use as graph', key, 'mapping.set', { knn: key });
         } else if (element.lands === 'latent') {
           offer('Use as latent space', key, 'mapping.set', { latent: key });
         } else if (element.lands === 'genes') {
           if (mapping !== null && onMappedGenes(element, mapping)) offer('Use as highly variable genes', key, 'mapping.set', { highly_variable: key });
+        } else if (element.lands === 'matrix') {
+          // Offered alone: the counts as they were measured are what is read until someone chooses these.
+          if (mapping !== null && (element.modality ?? null) === (mapping.modality ?? null)) offer('Use as expression matrix', element.key, 'mapping.set', { expression: `layer:${element.key}` });
+        } else if (element.lands === 'proteins') {
+          // The control's own values are of the newest; an earlier one is chosen as a matrix of its modality.
+          const expression = `layer:${element.key}`;
+          if (state.dsbMatrixOf(element.modality) === expression) offer('Show the proteins as', element.key, 'expression.transform.set', { proteins: 'dsb' });
+          else if (mapping !== null && element.modality === mapping.modality) offer('Use as expression matrix', element.key, 'mapping.set', { expression });
         }
+      }
+      const drawnBy = analysisShowing(row.method);
+      if (drawnBy !== null) offer('Show', row.result, `analysis.${drawnBy.name}.set`, { show: true, options: { result: row.result } });
+      return out;
+    },
+    /**
+     * What a result's row offers to do with the cells its elements tell
+     * apart, in the form of `showActions`: a highlight page of those a
+     * confidence is not sure of (`sureFrom`), and those its flags mark to
+     * leave out (`marksOut`) hidden, by all of its flags in one step. Showing
+     * the result does none of it.
+     *
+     * @param {{elements: Array<{slot: string, key: string, modality?: string|null, structure: string, sureFrom?: number|null, marksOut?: boolean}>}} row
+     * @returns {Array<{label: string, name: string, type: string, params: object, before: Array<{type: string, params: object}>}>}
+     */
+    cellActions(row) {
+      const out = [];
+      const offer = (label, name, type, params, before = []) => out.push({ label, name, type, params, before });
+      const fieldOf = element => ({ source: 'obs', key: presentedRef(element).key });
+      for (const element of row.elements) {
+        if (typeof element.sureFrom !== 'number') continue;
+        const field = fieldOf(element);
+        offer('Highlight the unsure cells of', field.key, 'highlight.range', { field, min: 0, max: element.sureFrom, page: `Unsure: ${field.key}` });
+      }
+      const flagged = row.elements.filter(element => element.marksOut === true).map(fieldOf);
+      if (flagged.length > 0) {
+        // The flagged cells are the category a yes-or-no column shows as "true".
+        const hides = flagged.map(field => ({ type: 'filter.category.visibility', params: { field, categories: ['true'], visible: false } }));
+        const last = hides.pop();
+        offer('Hide the flagged cells of', flagged.map(field => field.key).join(' and '), last.type, last.params, hides);
       }
       return out;
     },

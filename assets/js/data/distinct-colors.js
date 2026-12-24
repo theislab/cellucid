@@ -21,11 +21,13 @@
  *   it stays apart from the colors kept and given before
  *   (`categorical-ops.js` `carryCategoryStateThroughGroup`);
  * - a category a field gains (Unassigned after a deletion, a label a
- *   relabel adds) and a field made from highlight pages' categories beyond
- *   its pages (`category-state.js` `carriedCategoryState`,
+ *   relabel adds), in the palette chosen for the field if any, and a field
+ *   made from highlight pages' categories beyond its pages
+ *   (`category-state.js` `carriedCategoryState`,
  *   `user-defined-fields.js` `pageFieldPalette`, `overlay-internals.js`);
  * - a computed labeling's categories beside those it carries of the field it
- *   refined (`app/compute/carried-colors.js`);
+ *   refined, in the palette chosen for that field if any
+ *   (`app/compute/carried-colors.js`);
  * - a new highlight page (`highlight-manager.js`).
  *
  * A batch of choices, each beside the ones before it (`fillDistinctColors`,
@@ -216,16 +218,19 @@ export function distinctColor(taken, preferred, sequence = getCategoryColor, des
 
 /**
  * Colors for categories in order, some given: each given color stays, and
- * each missing one (null) takes, in order, its place's color in Cellucid's
- * category sequence when that can be told apart from every given color and
- * the ones taken before it, else `distinctColor`'s. A category's color thus
- * depends only on the given colors and the categories before it.
+ * each missing one (null) takes, in order, its place's color in `sequence`
+ * (Cellucid's category sequence unless a palette was chosen) when that can
+ * be told apart from every given color and the ones taken before it, else
+ * `distinctColor`'s. A category's color thus depends only on the given
+ * colors and the categories before it.
  *
  * @param {ReadonlyArray<[number, number, number]|null>} given - Channels 0 to 1, a category each
+ * @param {(index: number) => ArrayLike<number>} [sequence]
+ * @param {number} [designed] - How many of `sequence`'s colors are designed (searched first)
  * @returns {Array<[number, number, number]>}
  */
-export function fillDistinctColors(given) {
-  const chooser = new DistinctChooser(given.filter(color => color !== null), getCategoryColor, getCategoryColorSeedCount());
+export function fillDistinctColors(given, sequence = getCategoryColor, designed = getCategoryColorSeedCount()) {
+  const chooser = new DistinctChooser(given.filter(color => color !== null), sequence, designed);
   return given.map((color, place) => (color !== null ? color : chooser.chooseAt(place)));
 }
 
@@ -234,13 +239,16 @@ export function fillDistinctColors(given) {
  * from the others, in place: the categories it does not mark keep theirs
  * (a person's or a file's choice); each marked one, in index order, keeps
  * its color when it can be told apart from the kept ones and the marked ones
- * before it, else takes `distinctColor`'s.
+ * before it, else takes `distinctColor`'s from `sequence` (the palette the
+ * field is drawn in: `category-state.js` `carriedCategoryState`).
  *
  * @param {Uint8Array} colors - RGB bytes, three a category
  * @param {(index: number) => boolean} settle
+ * @param {(index: number) => ArrayLike<number>} [sequence]
+ * @param {number} [designed] - How many of `sequence`'s colors are designed (searched first)
  * @returns {Uint8Array} `colors`
  */
-export function settleDistinctCategoryColors(colors, settle) {
+export function settleDistinctCategoryColors(colors, settle, sequence = getCategoryColor, designed = getCategoryColorSeedCount()) {
   const count = colors.length / 3;
   const rgbAt = index => [colors[index * 3] / 255, colors[index * 3 + 1] / 255, colors[index * 3 + 2] / 255];
   const kept = [];
@@ -249,7 +257,7 @@ export function settleDistinctCategoryColors(colors, settle) {
     if (settle(index)) settled.push(index);
     else kept.push(rgbAt(index));
   }
-  const chooser = new DistinctChooser(kept, getCategoryColor, getCategoryColorSeedCount());
+  const chooser = new DistinctChooser(kept, sequence, designed);
   for (const index of settled) {
     const color = chooser.choose(rgbAt(index));
     colors[index * 3] = Math.round(color[0] * 255);

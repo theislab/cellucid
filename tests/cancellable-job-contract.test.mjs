@@ -9,13 +9,17 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { CancellableJob, JOB_READ_KINDS, isJobRead } from '../assets/js/app/jobs/cancellable-job.js';
+import { createJobWatch } from '../assets/js/app/jobs/job-watch.js';
 import { awaitWithSignal, cancelled, isCancellation } from '../assets/js/utils/abort.js';
 import { ABANDONED_TASK_GRACE_MS, WorkerPool } from '../assets/js/app/worker-pool/worker-pool.js';
 import { showReadProgress } from '../assets/js/app/read-progress-notifications.js';
 import { DataLayer } from '../assets/js/app/analysis/data/data-layer.js';
 import { MultiVariableAnalysis } from '../assets/js/app/analysis/stats/multi-variable-analysis.js';
+import { createComputeQueue, roundsLeft } from '../assets/js/app/compute/queue.js';
+import { runRows } from '../assets/js/app/compute/ui/family-row.js';
 import { undoLater } from './helpers/teardown.mjs';
 import { settle } from './helpers/virtual-time.mjs';
+import { isReported } from '../assets/js/utils/errors.js';
 
 const FIXTURE = new URL('./browser/fixtures/current-ui-smoke.h5ad', import.meta.url);
 
@@ -24,22 +28,25 @@ function fakeNotifications() {
   let nextId = 1;
   return {
     calls,
-    progress(message, percent, options) {
+    progress(title, share, options) {
       const id = `n${nextId++}`;
-      calls.push(['progress', id, message, options]);
+      calls.push(['progress', id, title, { share, ...options }]);
       return id;
     },
     reveal(id) {
       calls.push(['reveal', id]);
     },
-    updateProgress(id, percent, { message }) {
-      calls.push(['update', id, message]);
+    updateProgress(id, share, parts) {
+      calls.push(['update', id, { share, ...parts }]);
     },
     complete(id, message) {
       calls.push(['complete', id, message]);
     },
     fail(id, message) {
       calls.push(['fail', id, message]);
+    },
+    cancelled(id) {
+      calls.push(['cancelled', id]);
     },
     dismiss(id) {
       calls.push(['dismiss', id]);
@@ -101,7 +108,7 @@ test('a cancelled job aborts its signal with an AbortError and is never a failur
   assert.equal(job.signal.reason.name, 'AbortError');
   assert.equal(isCancellation(job.signal.reason), true);
   assert.equal(cancels, 1);
-  assert.deepEqual(notifications.calls.at(-1), ['dismiss', 'n1'], 'dismissed, not failed');
+  assert.deepEqual(notifications.calls.at(-1), ['cancelled', 'n1'], 'said as canceled, not failed');
 
   // Ending it again changes nothing; a failure after a cancel is no failure.
   assert.equal(job.cancel(), false);
@@ -110,6 +117,12 @@ test('a cancelled job aborts its signal with an AbortError and is never a failur
   assert.equal(job.state, 'cancelled');
   assert.equal(cancels, 1);
   assert.equal(notifications.calls.filter(call => call[0] === 'fail' || call[0] === 'error').length, 0);
+
+  // Stopped by its owner (a newer run took its place), it goes without a word.
+  const replaced = new CancellableJob({ title: 'Markers', notifications, log: fakeLog(), notifyAfterMs: 0 });
+  await elapse(t, 0);
+  replaced.cancel();
+  assert.deepEqual(notifications.calls.at(-1), ['dismiss', 'n2']);
 });
 
 test('a job whose work answers a cancel runs on once asked: it ends as its work says, done or cancelled', async t => {
@@ -125,6 +138,7 @@ test('a job whose work answers a cancel runs on once asked: it ends as its work 
     assert.equal(job.signal.aborted, true, 'the work is asked to stop');
     assert.equal(isCancellation(job.signal.reason), true);
     assert.equal(job.state, 'running', 'it runs until its work answers');
+    assert.ok(job.parts().state !== null, 'and says it is stopping');
     assert.equal(cancels, 1);
     if (answer === 'done') {
       job.succeed('Saved into the folder.');
@@ -135,10 +149,127 @@ test('a job whose work answers a cancel runs on once asked: it ends as its work 
       assert.equal(job.state, 'running', 'asked again, it still waits on its work');
       job.fail(job.signal.reason);
       assert.equal(job.state, 'cancelled', 'its work stopped: the job ends cancelled');
-      assert.deepEqual(notifications.calls.at(-1), ['dismiss', 'n1']);
+      assert.deepEqual(notifications.calls.at(-1), ['cancelled', 'n1'], 'the person pressed Cancel: its card says so');
     }
     assert.equal(cancels, 1, 'asked once');
   }
+});
+
+test('a computation\'s card says it was canceled only when its Cancel was asked for: one whose dataset closed, or whose asker went away, just goes', async t => {
+  onVirtualTime(t);
+  /** How the card of a run ended by `end` closed. */
+  const closedBy = async end => {
+    const notifications = fakeNotifications();
+    const queue = createComputeQueue({ now: () => 0, makeJob: options => new CancellableJob({ ...options, notifyAfterMs: 1, notifications }) });
+    const ticket = queue.join({
+      key: null, kind: 'action', method: { id: 'neighbors', title: 'neighbors', family: 'graph' }, origin: 'ui',
+      steps: [{ method: 'neighbors', title: 'neighbors', why: 'asked', ms: 1000 }], price: null,
+    });
+    await ticket.turn();
+    t.mock.timers.tick(1);
+    assert.equal(notifications.calls[0]?.[0], 'progress', 'the run has its card');
+    await end({ queue, ticket, card: notifications.calls[0][3] });
+    assert.equal(ticket.ended, true);
+    queue.close();
+    return notifications.calls.filter(([method]) => method === 'cancelled' || method === 'dismiss').map(([method]) => method);
+  };
+  /** Its owner ends a stopped run once its work has stopped. */
+  const stopped = ticket => ticket.fail(ticket.signal.reason);
+  assert.deepEqual(await closedBy(({ ticket }) => ticket.fail(cancelled('closed', 'The dataset was closed.'))), ['dismiss']);
+  assert.deepEqual(await closedBy(({ ticket }) => {
+    ticket.cancel();
+    stopped(ticket);
+  }), ['dismiss'], 'a search whose tool was left');
+  assert.deepEqual(await closedBy(({ queue }) => queue.close()), ['dismiss'], 'the page goes');
+  assert.deepEqual(await closedBy(({ queue, ticket }) => {
+    assert.equal(queue.cancel(), true);
+    stopped(ticket);
+  }), ['cancelled'], 'the Cancel of the row');
+  assert.deepEqual(await closedBy(({ queue, ticket }) => {
+    assert.equal(queue.cancelRun(ticket.id), true);
+    stopped(ticket);
+  }), ['cancelled']);
+  assert.deepEqual(await closedBy(({ ticket, card }) => {
+    card.onCancel();
+    stopped(ticket);
+  }), ['cancelled'], 'the Cancel of the card');
+});
+
+test('a run whose step goes in rounds says which it is in, on its card and in its row\'s table; a new round alone is told with the run\'s progress', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  let job = null;
+  const queue = createComputeQueue({ now: () => 0, makeJob: options => (job = new CancellableJob({ ...options, notifyAfterMs: Infinity, notifications: fakeNotifications() })) });
+  const step = (method, title) => ({ method, title, why: 'asked', ms: 1000 });
+  const ticket = queue.join({
+    key: null, kind: 'action', method: { id: 'harmony', title: 'Harmony', family: 'integration' }, origin: 'ui', steps: [step('pca', 'PCA'), step('harmony', 'Harmony')], price: null,
+  });
+  await ticket.turn();
+  let told = 0;
+  queue.subscribe(() => { told++; });
+  const rows = () => runRows(queue.state().runs[0]).filter(row => row.label !== 'Time left').map(row => row.value);
+  ticket.begin(0);
+  ticket.done(0);
+  ticket.begin(1);
+  ticket.say('Reading X_pca');
+  assert.deepEqual(rows(), ['done', 'running · Reading X_pca']);
+  told = 0;
+  for (const round of [null, 'iteration 1 of up to 10', 'iteration 2 of up to 10', 'iteration 3 of up to 10']) ticket.say('Harmony', round);
+  assert.equal(told, 1, 'what it does changed once, its round however often');
+  t.mock.timers.tick(200);
+  assert.deepEqual([told, job.parts().step, rows()], [2, 'Harmony · iteration 3 of up to 10', ['done', 'running · iteration 3 of up to 10']]);
+  // The next thing it does is in no round until it says one.
+  ticket.say('Storing the result');
+  t.mock.timers.tick(200);
+  assert.deepEqual([job.parts().step, rows()], ['Storing the result', ['done', 'running · Storing the result']]);
+  ticket.end('done');
+  queue.close();
+});
+
+test('what is left of a step is told from the rounds it did where they say how much of their work is behind: by its own time a round, once a tenth of it is, and its card and queue follow it', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  let now = 0;
+  const left = roundsLeft(() => now);
+  const round = (at, behind) => ({ word: 'restart', at, most: 5, atMost: false, behind });
+  // 1000 ms before the first round (reading, setting up) are no round's.
+  now = 1000;
+  assert.equal(left(null), null, 'in no round yet');
+  assert.equal(left(round(1, 0)), null, 'one round alone says no time a round');
+  now = 1500;
+  assert.equal(left(round(1, 0)), null, 'nor a call within it');
+  now = 2500;
+  assert.equal(left(round(2, 0.05)), null, 'too little is behind to say the rest by');
+  now = 3000;
+  // Two seconds for a tenth of the work: eighteen for the rest, though this is the third of five rounds.
+  assert.equal(left(round(3, 0.1)), 18_000);
+  now = 3500;
+  assert.equal(left(round(3, 0.1)), null, 'the same round: what was said counts down');
+  now = 11_000;
+  assert.equal(left(round(4, 0.5)), 10_000);
+  // Rounds that say nothing of their work leave the time as it was priced.
+  assert.equal(roundsLeft(() => now)(round(2, null)), null);
+
+  now = 0;
+  let job = null;
+  const queue = createComputeQueue({ now: () => now, makeJob: options => (job = new CancellableJob({ ...options, notifyAfterMs: Infinity, notifications: fakeNotifications() })) });
+  const step = (method, title, ms) => ({ method, title, why: 'asked', ms });
+  const ticket = queue.join({
+    key: null, kind: 'action', method: { id: 'umap', title: 'UMAP', family: 'embedding' }, origin: 'ui', steps: [step('gene-programs', 'Gene programs', 100_000), step('umap', 'UMAP', 5000)], price: null,
+  });
+  await ticket.turn();
+  const { runs: [run] } = queue.state();
+  assert.equal(run.remainingMs, 105_000, 'as priced');
+  ticket.begin(0);
+  now = 10_000;
+  ticket.say('Gene programs', 'restart 2 of 5', 18_000);
+  t.mock.timers.tick(200);
+  assert.equal(queue.state().runs[0].remainingMs, 23_000, 'what its rounds say is left, and the step after it as priced');
+  assert.ok(Math.abs(job.parts().share - 1000 / 33) < 1, `${job.parts().share}: ten seconds of thirty-three`);
+  now = 14_000;
+  ticket.say('Gene programs', 'restart 2 of 5');
+  t.mock.timers.tick(200);
+  assert.equal(queue.state().runs[0].remainingMs, 19_000, 'counted down within a round');
+  ticket.end('done');
+  queue.close();
 });
 
 test('a job failing with an AbortError is cancelled; a real failure says why once', async t => {
@@ -153,24 +284,103 @@ test('a job failing with an AbortError is cancelled; a real failure says why onc
   failed.fail(new Error('No values'));
   assert.equal(failed.state, 'failed');
   assert.equal(failed.message, 'No values');
-  assert.deepEqual(notifications.calls, [['error', 'Correlation failed: No values']]);
+  assert.deepEqual(notifications.calls, [['error', 'No values']]);
 
   const shown = new CancellableJob({ title: 'Markers', notifications, log: fakeLog(), notifyAfterMs: 0 });
   await elapse(t, 0);
   shown.fail(new Error('Worker died'));
-  assert.deepEqual(notifications.calls.at(-1), ['fail', 'n1', 'Markers failed: Worker died']);
+  assert.deepEqual(notifications.calls.at(-1), ['fail', 'n1', 'Worker died']);
 
   // A failure with a code is told with it as the card's key, on a card of its own and on the job's card alike.
   const keyed = [];
   notifications.error = (message, options) => keyed.push(['error', options.reason]);
   notifications.fail = (id, message, options) => keyed.push(['fail', options.reason]);
-  const changed = () => Object.assign(new Error('The folder changed'), { code: 'INTERRUPTED_CHANGED' });
+  const changed = () => Object.assign(new Error('The folder changed'), { code: 'folder-changed-since-interrupted' });
   new CancellableJob({ title: 'Save', notifications, log: fakeLog(), notifyAfterMs: Infinity }).fail(changed());
   const saving = new CancellableJob({ title: 'Save', notifications, log: fakeLog(), notifyAfterMs: 0 });
   await elapse(t, 0);
   saving.fail(changed());
   new CancellableJob({ title: 'Save', notifications, log: fakeLog(), notifyAfterMs: Infinity }).fail(new Error('No code'));
-  assert.deepEqual(keyed, [['error', 'INTERRUPTED_CHANGED'], ['fail', 'INTERRUPTED_CHANGED'], ['error', undefined]]);
+  assert.deepEqual(keyed, [['error', 'folder-changed-since-interrupted'], ['fail', 'folder-changed-since-interrupted'], ['error', undefined]]);
+});
+
+test('the panel of a run says it once it has gone on for a moment, then how it ended without a result; a quick one says nothing', t => {
+  onVirtualTime(t);
+  const said = [];
+  const watch = createJobWatch(says => said.push(says));
+  const job = (title = 'Marker genes') => {
+    const made = new CancellableJob({ title, notifications: fakeNotifications(), log: fakeLog(), notifyAfterMs: Infinity });
+    watch.follow(made);
+    return made;
+  };
+  const now = () => {
+    const says = said.at(-1);
+    return says === null ? null : says.state === 'running' ? [says.title, says.parts.steady, says.parts.moving[0] ?? null] : [says.state, ...says.words, says.tone];
+  };
+  const quick = job();
+  t.mock.timers.tick(100);
+  quick.succeed();
+  t.mock.timers.tick(1000);
+  assert.ok(said.every(says => says === null), 'a quick run does not flicker');
+
+  // What a run needs goes first, under the run's own name; its own job takes over in place.
+  watch.begin('Marker genes');
+  assert.equal(now(), null);
+  t.mock.timers.tick(300);
+  assert.deepEqual(now(), ['Marker genes', 'Marker genes', null]);
+  const long = job();
+  long.step('Testing genes');
+  long.items(42, 100, 'gene');
+  t.mock.timers.tick(200);
+  assert.deepEqual(now(), ['Marker genes', 'Testing genes', '42%']);
+  watch.ended();
+  watch.forget();
+  assert.equal(now()?.[1], 'Testing genes', 'neither the end of what it needed nor a changed form hides a run');
+  long.cancel();
+  const [state, line, tone] = now();
+  assert.deepEqual([state, tone], ['cancelled', 'muted']);
+  assert.match(line, /^Canceled after /);
+  assert.match(said.at(-1).sentence, /42.*Nothing was kept\.$/);
+  watch.forget();
+  assert.equal(now(), null, 'the form changed: how the last run ended is said no more');
+
+  const failing = job();
+  failing.fail(new Error('The file could not be read. Open it again.'));
+  assert.deepEqual([now()[0], now().at(-1), said.at(-1).sentence], ['failed', 'danger', 'The file could not be read. Open it again.'], 'at once');
+  // What it needed was canceled: there never was a job of its own.
+  watch.begin('Marker genes');
+  t.mock.timers.tick(300);
+  watch.ended();
+  assert.equal(now(), null);
+  const last = job();
+  watch.destroy();
+  const until = said.length;
+  last.cancel();
+  t.mock.timers.tick(1000);
+  assert.equal(said.length, until, 'a panel that is gone says nothing');
+});
+
+test('work begun again takes back the card that said it failed; other work, and a later failure of it, keep theirs', async t => {
+  onVirtualTime(t);
+  const notifications = fakeNotifications();
+  const cards = new Map();
+  let next = 1;
+  Object.assign(notifications, {
+    error: message => { const id = `e${next++}`; cards.set(id, message); return id; },
+    fail: (id, message) => { cards.set(id, message); },
+    dismiss: id => { cards.delete(id); },
+  });
+  const job = (title, notifyAfterMs = Infinity) => new CancellableJob({ title, notifications, log: fakeLog(), notifyAfterMs });
+  job('Dot plot').fail(new Error('No gene of the set'));
+  job('Correlation').fail(new Error('No values'));
+  assert.deepEqual([...cards.values()], ['No gene of the set', 'No values']);
+  const again = job('Dot plot', 0);
+  assert.deepEqual([...cards.values()], ['No values'], 'gone as the work begins, before anything comes of it');
+  await elapse(t, 0);
+  again.fail(new Error('Worker died'));
+  assert.deepEqual([...cards.values()], ['No values', 'Worker died']);
+  job('Dot plot').succeed();
+  assert.deepEqual([...cards.values()], ['No values']);
 });
 
 test('a quick job shows no notification; a long one is updated and completed', async t => {
@@ -186,9 +396,41 @@ test('a quick job shows no notification; a long one is updated and completed', a
   long.step('Reading genes').items(3, 10, 'genes');
   await elapse(t, 260);
   const update = notifications.calls.find(call => call[0] === 'update');
-  assert.match(update[2], /^Signature: Reading genes: 3 of 10 genes/);
+  const { share, step, amount } = update[2];
+  assert.deepEqual({ share, step, amount }, { share: 30, step: 'Reading genes', amount: '3 of 10 genes' });
   long.succeed('Signature done');
   assert.deepEqual(notifications.calls.at(-1), ['complete', 'n1', 'Signature done']);
+});
+
+test('a failure a job told is marked as told, so whoever hears of it next does not say it again; one it left to them is not', async t => {
+  onVirtualTime(t);
+  const notifications = fakeNotifications();
+  /** Whether a job's failure is marked, its card shown first or not. */
+  const marked = async ({ card, ...options }) => {
+    const job = new CancellableJob({ title: 'Save', notifications, log: fakeLog(), notifyAfterMs: card ? 0 : Infinity, ...options });
+    await elapse(t, 0);
+    const error = new Error('No space left');
+    job.fail(error);
+    return isReported(error);
+  };
+  assert.deepEqual([await marked({ card: false }), await marked({ card: true })], [true, true]);
+  assert.deepEqual([await marked({ card: false, failureNotice: false }), await marked({ card: true, failureNotice: false })], [false, true]);
+
+  // A computation's asker hears of its failure while its workers are still being closed: before its card says it.
+  for (const card of [true, false]) {
+    const queue = createComputeQueue({ now: () => 0, makeJob: options => new CancellableJob({ ...options, notifyAfterMs: card ? 1 : Infinity, notifications }) });
+    const ticket = queue.join({
+      key: null, kind: 'action', method: { id: 'neighbors', title: 'neighbors', family: 'graph' }, origin: 'ui',
+      steps: [{ method: 'neighbors', title: 'neighbors', why: 'asked', ms: 1000 }], price: null,
+    });
+    await ticket.turn();
+    t.mock.timers.tick(1);
+    const error = new Error('Out of memory');
+    ticket.failing(error);
+    assert.equal(isReported(error), card);
+    ticket.fail(error);
+    queue.close();
+  }
 });
 
 test('a job follows only its own reads, and the generic read notifications skip job reads', () => {
@@ -208,9 +450,9 @@ test('a job follows only its own reads, and the generic read notifications skip 
   log.record(read(2, 'job-other', 900));
   log.record({ ...read(3, job.id, 100), kind: 'genes' });
   assert.equal(job.readTotals().fetched, 400, 'another job\'s reads and view reads are not this job\'s');
-  assert.match(job.describe(), /400 B of 1000 B \(40%\)/, 'one running read is described as it goes');
+  assert.deepEqual([job.parts().amount, job.parts().share], ['400 B of 1000 B', 40], 'one running read is told as it goes');
   job.items(2, 8, 'genes');
-  assert.match(job.describe(), /2 of 8 genes, 400 B read/);
+  assert.deepEqual([job.parts().amount, job.parts().share], ['2 of 8 genes · 400 B read', 25]);
   job.cancel();
   assert.equal(log.listeners, 0, 'an ended job stops following the log');
 
@@ -225,7 +467,7 @@ test('a job follows only its own reads, and the generic read notifications skip 
   generic.record({ ...read(5, null, 10), kind: 'genes', elapsedMs: 5000, requests: 1 });
   stop();
   assert.equal(shown.calls.length, 1, 'only the view read is shown generically');
-  assert.match(shown.calls[0][2], /^Reading genes/);
+  assert.match(shown.calls[0][2], /^Read genes/);
 });
 
 test('a job follows the reads of every cell it owns (a copy of the dataset), and a saved file\'s outcome is told even when quick', () => {
@@ -237,19 +479,37 @@ test('a job follows the reads of every cell it owns (a copy of the dataset), and
   log.record(copyRead);
   log.record({ ...copyRead, id: 2, owner: null, label: 'cells' });
   assert.equal(job.readTotals().fetched, 10, 'its own reads only');
+  assert.equal(job.percent(), 10, 'a share of what it planned while some is to come');
+  // A copy plans its reads slab by slab: all it planned can have arrived while it goes on. Its steps (the values
+  // copied of all) say how far it is; without them nothing does.
+  log.record({ ...copyRead, bytesFetched: 100, progress: { done: 40, total: 100 }, remainingMs: 3000 });
+  assert.equal(job.percent(), 40);
+  assert.equal(job.parts().amount, '100 B read', 'the bytes planned so far are no total');
+  log.record({ ...copyRead, bytesFetched: 100, progress: null });
+  assert.equal(job.percent(), null);
+  assert.deepEqual([job.parts().amount, job.parts().share], ['100 B read', null]);
   assert.equal(isJobRead(copyRead), true, 'shown by the job, not the generic notifications');
   assert.equal(isJobRead({ ...copyRead, owner: null }), false, 'an export\'s reads of every cell stay the generic notifications\'');
-  job.succeed('Saved copy.zarr.zip (1 MB): 3 changes applied.', { details: 'Left out:\n• Colors' });
+  job.succeed('Saved copy.zarr.zip (1 MB): 3 changes applied.', { line: 'Saved in 4 s · 1 MB', details: 'Left out:\n• Colors' });
   assert.equal(isJobRead(copyRead), false, 'an ended job shows nothing');
-  assert.deepEqual(notifications.calls.at(-1), ['success', 'Saved copy.zarr.zip (1 MB): 3 changes applied.', { category: 'calculation', details: 'Left out:\n• Colors', duration: 0 }]);
-  assert.throws(() => new CancellableJob({ title: 'x', readKind: 'genes', notifications, log }), /Unknown job read kind/);
+  assert.deepEqual(notifications.calls.at(-1), ['success', 'Saved copy.zarr.zip (1 MB): 3 changes applied.', {
+    title: 'Save AnnData with this state', category: 'calculation', line: 'Saved in 4 s · 1 MB', details: 'Left out:\n• Colors',
+  }]);
+  assert.throws(() => new CancellableJob({ title: 'x', readKind: 'genes', notifications, log }), { code: 'job-read-kind' });
 
   // A job that ends with something left to do says so with that button, whether it was quick or its card was up:
   // the card of work in progress goes, and the outcome's card with the button takes its place.
   const show = { label: 'Show', run: () => {} };
-  const quick = new CancellableJob({ title: 'Computing UMAP', notifications, log, notifyAfterMs: Infinity });
+  const quick = new CancellableJob({ title: 'UMAP', notifications, log, notifyAfterMs: Infinity });
   quick.succeed('UMAP computed', { action: show });
-  assert.deepEqual(notifications.calls.at(-1), ['success', 'UMAP computed', { category: 'calculation', action: show, duration: 0 }], 'it stays until taken or closed');
+  assert.deepEqual(notifications.calls.at(-1), ['success', 'UMAP computed', {
+    title: 'UMAP', category: 'calculation', line: quick.endedLine(), action: show, duration: 0,
+  }], 'it stays until taken or closed');
+
+  // One whose outcome a person must hear of though nothing is left to do says it, however quick it was.
+  const heard = new CancellableJob({ title: 'Harmony', notifications, log, notifyAfterMs: Infinity });
+  assert.equal(heard.succeed('10 batches corrected.', { notice: true }), null);
+  assert.deepEqual(notifications.calls.at(-1), ['success', '10 batches corrected.', { title: 'Harmony', category: 'calculation', line: heard.endedLine() }]);
 });
 
 test('a long job that ends with something left to do: its card goes and the outcome is a card with the button', async t => {
@@ -257,10 +517,12 @@ test('a long job that ends with something left to do: its card goes and the outc
   const notifications = fakeNotifications();
   notifications.success = (message, options) => notifications.calls.push(['success', message, options]);
   const show = { label: 'Show', run: () => {} };
-  const long = new CancellableJob({ title: 'Computing UMAP', notifications, log: fakeLog(), notifyAfterMs: 0 });
+  const long = new CancellableJob({ title: 'UMAP', notifications, log: fakeLog(), notifyAfterMs: 0 });
   await elapse(t, 0);
   long.succeed('UMAP computed', { action: show });
-  assert.deepEqual(notifications.calls.slice(-2), [['dismiss', 'n1'], ['success', 'UMAP computed', { category: 'calculation', action: show, duration: 0 }]]);
+  assert.deepEqual(notifications.calls.slice(-2), [['dismiss', 'n1'], ['success', 'UMAP computed', {
+    title: 'UMAP', category: 'calculation', line: long.endedLine(), action: show, duration: 0,
+  }]]);
 });
 
 test('a job joining a gene load a view started adopts its reads: one notification for the run, the job\'s', async t => {
@@ -426,6 +688,30 @@ test('a cancelled running task answers its caller at once and its late result is
   assert.equal(pool.isReady(), true);
 });
 
+test('an answer that waited while the page was held keeps its worker, though the grace ran out first', async t => {
+  const { pool, created } = poolOverFakeWorkers(t, 1);
+  await pool.init();
+  const run = new AbortController();
+  const running = pool.execute('COMPUTE_CORRELATION', { a: 1 }, { transfer: false, signal: run.signal });
+  const next = pool.execute('COMPUTE_CORRELATION', { a: 2 }, { transfer: false });
+  await tick();
+  const timers = [];
+  t.mock.method(globalThis, 'setTimeout', (callback, ms) => timers.push({ callback, ms }));
+  run.abort(cancelled('user', 'Marker genes was cancelled.'));
+  await assert.rejects(running, error => error.name === 'AbortError');
+  // The page is free again: the grace's timer is due, and the answer is the task behind it.
+  assert.deepEqual(timers.map(timer => timer.ms), [ABANDONED_TASK_GRACE_MS]);
+  timers.shift().callback();
+  await tick();
+  created[0].answer({ value: 'dropped' });
+  for (const timer of timers.splice(0)) timer.callback();
+  await tick();
+  assert.equal(created[0].terminated, false);
+  assert.equal(created.length, 1, 'no worker was replaced');
+  created[0].answer({ value: 2 });
+  assert.deepEqual(await next, { value: 2 });
+});
+
 test('a cancelled task outliving its grace is cut short: its worker is replaced and kept state restored', async t => {
   onVirtualTime(t);
   const { pool, created } = poolOverFakeWorkers(t, 2);
@@ -472,6 +758,27 @@ test('a cancelled task outliving its grace is cut short: its worker is replaced 
   assert.equal(stats.replacedWorkers, 1);
   assert.ok(stats.lastReplacementMs >= 0, 'what replacing cost is measured');
   assert.equal(pool.isReady(), true);
+});
+
+test('a pool the browser refuses a worker as it replaces one fails every task, and the next asked for is another', async t => {
+  onVirtualTime(t);
+  const { pool, created } = poolOverFakeWorkers(t, 2);
+  await pool.init();
+  const Started = globalThis.Worker;
+  const run = new AbortController();
+  const stuck = pool.executeOnWorker(0, 'COMPUTE_AGGLOMERATION', { a: 1 }, { transfer: false, signal: run.signal });
+  const afterwards = pool.executeOnWorker(0, 'COMPUTE_CORRELATION', { a: 2 }, { transfer: false });
+  const elsewhere = pool.executeOnWorker(1, 'COMPUTE_CORRELATION', { a: 3 }, { transfer: false });
+  const outcomes = Promise.allSettled([afterwards, elsewhere]);
+  await tick();
+  run.abort(cancelled('user', 'Clustering was cancelled.'));
+  await assert.rejects(stuck, error => error.name === 'AbortError');
+  globalThis.Worker = class { constructor() { throw new RangeError('Out of memory'); } };
+  await elapse(t, ABANDONED_TASK_GRACE_MS);
+  assert.deepEqual((await outcomes).map(outcome => outcome.status), ['rejected', 'rejected'], 'nothing waits for a worker that is not there');
+  assert.ok(created.every(worker => worker.terminated));
+  globalThis.Worker = Started;
+  await assert.rejects(pool.execute('COMPUTE_CORRELATION', { a: 4 }, { transfer: false }));
 });
 
 // ---------------------------------------------------------------------------
@@ -616,7 +923,7 @@ function differentialHarness({ execute }) {
     state: { pointCount: 6 },
     resolveExpressionMatrix: () => ({ matrix: 'X', read: null, label: 'Mapped (X)' }),
     // Genes are read for every open cell (no gene sample).
-    geneCellsOf: async () => null,
+    geneCellsOf: async () => null, geneCellsNow: () => null,
     matrixHoldsCounts: () => false,
     expressionTransformOf: () => ({ normalize: false, log1p: false }),
     runValues: async () => ({ transform: { normalize: false, log1p: false }, sizes: null, key: 'raw', record: null }),

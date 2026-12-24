@@ -26,6 +26,7 @@ import { fileURLToPath } from 'node:url';
 import { getCategoryColor, getCategoryColorSeedCount } from '../assets/js/data/palettes.js';
 import { hexOfRgb01 } from '../assets/js/utils/hex-color.js';
 import { copyPaths, sharedFile } from './shared-files.mjs';
+import { wasStarted } from './lib/started.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const CATEGORY_DEFAULT_COLORS_PATH = path.join(ROOT, 'tests', 'fixtures', 'category-default-colors.json');
@@ -81,6 +82,6 @@ async function main() {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (wasStarted(import.meta)) {
   await main();
 }

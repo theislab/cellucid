@@ -5,8 +5,8 @@
  * - the cell counts per type and unit, from the per-cell codes, in one pass
  *   (`operations/composition-counts.js`), with a sample split across two
  *   conditions counted as two units;
- * - per type, Welch's t / one-way ANOVA on logit proportions and on CLR,
- *   Wilcoxon / Kruskal-Wallis on proportions, BH and Bonferroni;
+ * - per type, Wilcoxon / Kruskal-Wallis on proportions, BH and Bonferroni
+ *   (the linear model: `analysis-composition-model.test.mjs`);
  * - without samples, χ² of type × condition and per type, Fisher's exact
  *   test for a 2 × 2 table with an expected count below 5.
  *
@@ -22,9 +22,10 @@ import {
   presentCompositionUnits
 } from '../assets/js/app/analysis/operations/composition-counts.js';
 import {
-  MIN_PAIRS_WITH_CELLS, TOO_FEW_PAIRS, testComposition, transformedProportions, wilcoxonSignedRank
+  MIN_PAIRS_WITH_CELLS, TOO_FEW_PAIRS, isTested, testComposition, transformedProportions
 } from '../assets/js/app/analysis/stats/composition-tests.js';
-import { benjaminiHochbergAdjusted, pairedTTest } from '../assets/js/app/analysis/stats/statistical-tests.js';
+import { wilcoxonSignedRank } from '../assets/js/app/analysis/stats/group-tests.js';
+import { benjaminiHochbergAdjusted } from '../assets/js/app/analysis/stats/corrected-p-values.js';
 import { chiSquaredIndependence, fisherExact2x2 } from '../assets/js/app/analysis/stats/categorical-tests.js';
 
 const FIXTURE = new URL('./fixtures/analysis/scanpy-reference.json', import.meta.url);
@@ -99,42 +100,31 @@ test('a scope and a cell-type subset leave the other cells out, renormalising th
   assert.deepEqual([...counted.counts], expected);
 });
 
-test('per-type tests across samples match SciPy', () => {
+test('the rank tests across samples match SciPy', () => {
   for (const kase of composition.cases.filter(c => c.samples)) {
     const present = countCase(kase);
     const k = kase.conditionNames.length;
-    for (const method of ['logit', 'clr', 'rank']) {
-      const expected = kase.tests[method];
-      for (const correction of ['bh', 'bonferroni']) {
-        const out = testComposition({
-          counts: present.counts,
-          typeCount: composition.types.length,
-          unitCount: present.unitCount,
-          conditionOfUnit: present.unitCondition,
-          conditionCount: k,
-          samples: true,
-          method,
-          correction
-        });
-        expected.pvalue.forEach((p, type) => {
-          const label = `${kase.name} ${method} ${composition.types[type]}`;
-          close(out.pValue[type], p, `${label} p`);
-          close(out.adjustedP[type], expected[correction][type], `${label} ${correction}`);
-          if (method === 'rank' && k === 2) {
-            // SciPy reports U of the first sample; R and Cellucid may report
-            // either tail. The two are U and n1·n2 − U.
-            const n1 = [...present.unitCondition].filter(c => c === 0).length;
-            const n2 = present.unitCount - n1;
-            const u = out.statistic[type];
-            assert.ok(
-              Math.abs(u - expected.statistic[type]) < 1e-9 || Math.abs(n1 * n2 - u - expected.statistic[type]) < 1e-9,
-              `${label} U ${u} vs ${expected.statistic[type]}`
-            );
-          } else {
-            close(out.statistic[type], expected.statistic[type], `${label} statistic`);
-          }
-        });
-      }
+    const expected = kase.ranks;
+    for (const correction of ['bh', 'bonferroni']) {
+      const out = testComposition({
+        counts: present.counts,
+        typeCount: composition.types.length,
+        unitCount: present.unitCount,
+        conditionOfUnit: present.unitCondition,
+        conditionCount: k,
+        samples: true,
+        method: 'rank',
+        correction
+      });
+      expected.pvalue.forEach((p, type) => {
+        const label = `${kase.name} ${composition.types[type]}`;
+        close(out.pValue[type], p, `${label} p`);
+        close(out.adjustedP[type], expected[correction][type], `${label} ${correction}`);
+        // SciPy reports U of the first condition; R and Cellucid may report either tail: U and n1·n2 − U.
+        const n2 = present.unitCondition.reduce((sum, condition) => sum + condition, 0);
+        const others = (present.unitCount - n2) * n2 - expected.statistic[type];
+        close(out.statistic[type], k === 2 && Math.abs(out.statistic[type] - others) < 1e-9 ? others : expected.statistic[type], `${label} statistic`);
+      });
     }
   }
 });
@@ -158,7 +148,8 @@ test('without samples: χ² of type × condition, and per type χ² or Fisher', 
     kase.perType.forEach((row, type) => {
       const label = `${kase.name} ${composition.types[type]}`;
       assert.equal(out.typeTest[type], row.test === 'fisher' ? "Fisher's exact" : 'χ²', label);
-      close(out.statistic[type], row.statistic, `${label} statistic`);
+      // SciPy's odds ratio is of the first condition over the second.
+      close(out.statistic[type], row.test === 'fisher' ? 1 / row.statistic : row.statistic, `${label} statistic`);
       close(out.pValue[type], row.pvalue, `${label} p`);
     });
   }
@@ -166,6 +157,29 @@ test('without samples: χ² of type × condition, and per type χ² or Fisher', 
     composition.cases.some(c => !c.samples && c.perType.some(row => row.test === 'fisher')),
     'the fixture exercises Fisher\'s exact test'
   );
+});
+
+test('with a reference, ranks and cells compare each other condition with it as a run of the two would', () => {
+  for (const kase of composition.cases.filter(({ conditionNames }) => conditionNames.length > 2)) {
+    const present = countCase(kase);
+    const typeCount = composition.types.length;
+    const all = {
+      counts: present.counts, typeCount, unitCount: present.unitCount, conditionOfUnit: present.unitCondition, conditionCount: kase.conditionNames.length,
+      samples: kase.samples, method: /** @type {const} */ ('rank'), correction: /** @type {const} */ ('bh'),
+    };
+    const { against } = testComposition({ ...all, reference: true });
+    assert.equal(against.length, kase.conditionNames.length - 1);
+    for (const compared of against) {
+      const units = [...present.unitCondition.keys()].filter(unit => [0, compared.condition].includes(present.unitCondition[unit]));
+      const two = testComposition({
+        ...all, unitCount: units.length, conditionCount: 2, conditionOfUnit: Int32Array.from(units, unit => Number(present.unitCondition[unit] !== 0)),
+        counts: Uint32Array.from({ length: typeCount * units.length }, (_, at) => present.counts[Math.floor(at / units.length) * present.unitCount + units[at % units.length]]),
+      });
+      for (const key of ['statistic', 'pValue', 'adjustedP', 'log2Ratio']) assert.deepEqual([...compared[key]], [...two[key]], `${kase.name}: ${key}`);
+      if (kase.samples) assert.deepEqual(compared.typeTest.map(isTested), two.typeTest.map(isTested));
+      else assert.deepEqual(compared.typeTest, two.typeTest);
+    }
+  }
 });
 
 test('the small tests by hand: Fisher two-sided, Yates on 2 × 2, empty rows dropped', () => {
@@ -216,9 +230,8 @@ test('a type with no cells is not tested and leaves every other type as without 
 });
 
 test('paired, a type whose cells are all in units outside the pairs is not tested', () => {
-  // One Langerhans cell in a spleen-only donor (liver vs spleen, 7 donors with both): in the
-  // pairs its logit pseudo-proportions are the units' sizes alone, every liver unit larger
-  // than its spleen, so a paired t would call it a change.
+  // One Langerhans cell in a spleen-only donor (liver vs spleen, 7 donors with both): the
+  // pairs say nothing of it.
   // Units: 4 donors × (liver, spleen), liver 10× the spleen, then one spleen-only donor.
   const unitCount = 9;
   const unitSample = Int32Array.of(0, 0, 1, 1, 2, 2, 3, 3, 4);
@@ -246,10 +259,9 @@ test('paired, a type whose cells are all in units outside the pairs is not teste
 
 test('paired, a type is tested over the pairs holding its cells, and not below 3 of them', () => {
   // Myelocytes (liver vs spleen, seven donors with both), cells in one donor's spleen
-  // only, must not come out significant. In each pair without one on either side the two
-  // logit pseudo-proportions are the units' sizes alone, every liver unit larger than its
-  // spleen, so the differences agree in sign and a paired t calls a change of a type that
-  // is not there. Units: seven donors × (liver, spleen), liver ten times the spleen.
+  // only: a pair without one on either side says nothing of how the type changes, and is
+  // no donor in whom it does not. Units: seven donors × (liver, spleen), liver ten times
+  // the spleen.
   const pairCount = 7;
   const unitCount = 2 * pairCount;
   const unitSample = Int32Array.from({ length: unitCount }, (_, unit) => unit >> 1);
@@ -277,29 +289,22 @@ test('paired, a type is tested over the pairs holding its cells, and not below 3
     for (const lane of ['statistic', 'pValue', 'adjustedP']) assert.ok(Number.isNaN(out[lane][0]), `${method}: its ${lane} is NaN`);
     // Still a type with cells: its mean proportion shows where they are.
     assert.ok(out.meanProportion[1] > 0);
-    // The four-pair type's test is the paired test of exactly those four pairs' values
-    // (the transformed proportions themselves are unchanged: it has cells, so it counts
-    // in the CLR center and the pseudo-proportions' K).
-    const values = transformedProportions(method, counts, typeCount, unitCount, totals, Uint8Array.of(1, 1, 1, 1));
-    const withCells = [0, 2, 5, 6];
-    const a = withCells.map(pair => values[1 * unitCount + 2 * pair]);
-    const b = withCells.map(pair => values[1 * unitCount + 2 * pair + 1]);
-    const expected = method === 'rank' ? wilcoxonSignedRank(a, b) : pairedTTest(a, b);
-    assert.equal(out.statistic[1], expected.statistic, `${method}: statistic over its four pairs`);
-    assert.equal(out.pValue[1], expected.pValue, `${method}: p over its four pairs`);
+    // The four-pair type's test is that of a study of those four pairs alone, with the transformed proportions
+    // unchanged (it has cells, so it counts in the CLR center and the prior's K).
+    if (method === 'rank') {
+      const values = transformedProportions(method, counts, typeCount, unitCount, totals, Uint8Array.of(1, 1, 1, 1));
+      const withCells = [0, 2, 5, 6];
+      const expected = wilcoxonSignedRank(withCells.map(pair => values[unitCount + 2 * pair + 1]), withCells.map(pair => values[unitCount + 2 * pair]));
+      assert.deepEqual([out.statistic[1], out.pValue[1]], [expected.statistic, expected.pValue], 'the ranks of its four pairs');
+    }
     // The family is the three tested types: the two-pair type is out of the correction.
     const tested = [...out.pValue].filter(Number.isFinite);
     assert.equal(tested.length, 3, `${method}: three types tested`);
     assert.deepEqual([...out.adjustedP.subarray(1)], [...benjaminiHochbergAdjusted(tested).adjustedPValues], `${method}: a family of three`);
   }
-  // Without the rule the two-pair type was "significant" on the logit scale: its seven
-  // differences are the units' size ratios, all one sign.
+  // A type without cells in either half of a pair has one logarithm in both, whatever their sizes.
   const logit = transformedProportions('logit', counts, typeCount, unitCount, totals, Uint8Array.of(1, 1, 1, 1));
-  const all = pairedTTest(
-    Array.from({ length: pairCount }, (_, pair) => logit[2 * pair]),
-    Array.from({ length: pairCount }, (_, pair) => logit[2 * pair + 1])
-  );
-  assert.ok(all.pValue < 0.05, `the artefact the rule removes (p ${all.pValue})`);
+  for (let pair = 2; pair < pairCount; pair++) close(logit[2 * pair], logit[2 * pair + 1], `pair ${pair}`, 1e-13);
 });
 
 test('one categorical kernel: the Detailed view and Composition give one answer for one table', async () => {
@@ -344,5 +349,5 @@ test("Fisher's exact test equals the exact rational two-sided p (R's relative 1e
   ]) {
     close(fisherExact2x2(...table).pValue, exact, `Fisher ${table}`, 1e-9);
   }
-  assert.throws(() => fisherExact2x2(1.5, 2, 3, 4), /whole numbers/);
+  assert.throws(() => fisherExact2x2(1.5, 2, 3, 4), { code: 'fisher-counts' });
 });

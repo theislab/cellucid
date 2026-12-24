@@ -1,31 +1,4 @@
 {
-  "examples": [
-    {
-      "intersection_labels": [
-        {
-          "label": "T cells",
-          "pages": [
-            "x",
-            "x1"
-          ]
-        }
-      ],
-      "key": "x",
-      "overlap": "first",
-      "overlap_label": "Overlap",
-      "pages": [
-        {
-          "label": "T cells",
-          "page": "x"
-        }
-      ],
-      "rest": {
-        "key": "x",
-        "source": "obs"
-      },
-      "uncovered_label": "Unassigned"
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

@@ -273,7 +273,7 @@ async function memory(page, cdp) {
     await window._cellucidHistories.flush();
     const estimate = await navigator.storage.estimate();
     return {
-      steps: history.trackers().reduce((sum, tree) => sum + tree.steps.size - 1, 0),
+      steps: history.histories().reduce((sum, tree) => sum + tree.steps.size - 1, 0),
       poolValues: history.pool.size, poolBytes: history.pool.byteLength(), storageUsage: estimate.usage ?? null,
     };
   });
@@ -405,7 +405,7 @@ test('the branch graph and memory at 1 000 and 10 000 steps', async ({ page }) =
 });
 
 /**
- * The branch graph at 10 000 steps and 100 branches (the graph scrolls at the display's frame rate). The tracker is built of
+ * The branch graph at 10 000 steps and 100 branches (the graph scrolls at the display's frame rate). The history is built of
  * history records (`helpers/history-v2-fake.mjs`): 100 branches of 10
  * steps each, forking from the first 100 steps, and a main line to 10 000
  * steps, a third of them camera moves; one more step is appended as the core

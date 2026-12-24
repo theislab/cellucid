@@ -3,33 +3,42 @@
  * view, remembered per analysis.
  *
  * A new window of an analysis opens at the size its last window was resized
- * to, and its expanded view at the size and splits it was last given. The
+ * to, and its expanded view with what it was last given of its size and
+ * splits: what nobody gave stays the view's own and follows the window. The
  * record lives for the dataset (a dataset change clears it) and travels in
  * the session (`analysis/windows` chunk, `sizes`); it is never in the URL.
  *
  * @module analysis/shared/analysis-view-sizes
  */
 
-import { isPlainRecord, requireExactKeys } from '../../../utils/exact-record.js';
+import { isPlainRecord, requireExactKeys, requireKeys } from '../../../utils/exact-record.js';
 import { createListenerSet } from '../../../utils/listener-set.js';
+import { ContractError } from '../../../utils/errors.js';
 
 
 const WINDOW_KEYS = ['height', 'width'];
-const EXPANDED_VIEW_KEYS = ['footerHeight', 'height', 'optionsWidth', 'statsWidth', 'width'];
+const EXPANDED_VIEW_KEYS = ['columnWidth', 'footerHeight', 'height', 'optionsWidth', 'statsHeight', 'statsWidth', 'width'];
 
-function requireSize(value, keys, label) {
-  requireExactKeys(value, keys, label);
-  for (const key of keys) {
-    if (!Number.isFinite(value[key]) || value[key] <= 0) {
-      throw new TypeError(`${label} ${key} must be a positive finite number`);
+/**
+ * @typedef {Partial<Record<'width'|'height'|'optionsWidth'|'footerHeight'|'statsWidth'|'columnWidth'|'statsHeight', number>>} ExpandedViewSize
+ *   What a person gave of an expanded view's box and splits (`ui/components/modal.js` `SPLITS`), in px
+ */
+
+function requireLengths(value, label) {
+  for (const [key, length] of Object.entries(value)) {
+    if (!Number.isFinite(length) || length <= 0) {
+      throw new ContractError('analysis-size-length', `${label} ${key} must be a positive finite number`);
     }
   }
-  return Object.fromEntries(keys.map(key => [key, value[key]]));
+  return { ...value };
 }
+
+const requireWindowSize = (value, label) => requireLengths(requireExactKeys(value, WINDOW_KEYS, label), label);
+const requireExpandedViewSize = (value, label) => requireLengths(requireKeys(value, [], EXPANDED_VIEW_KEYS, label), label);
 
 function requireModeId(modeId) {
   if (typeof modeId !== 'string' || modeId.length === 0) {
-    throw new TypeError('An analysis size needs a non-empty analysis id');
+    throw new ContractError('analysis-size-id', 'An analysis size needs a non-empty analysis id');
   }
 }
 
@@ -37,7 +46,7 @@ class AnalysisViewSizes {
   constructor() {
     /** @type {Map<string, {width: number, height: number}>} */
     this._window = new Map();
-    /** @type {Map<string, {width: number, height: number, optionsWidth: number, footerHeight: number, statsWidth: number}>} */
+    /** @type {Map<string, ExpandedViewSize>} */
     this._expandedView = new Map();
     this._listeners = createListenerSet('an expanded view resized');
   }
@@ -54,7 +63,7 @@ class AnalysisViewSizes {
    */
   rememberWindowSize(modeId, size) {
     requireModeId(modeId);
-    this._window.set(modeId, requireSize(size, WINDOW_KEYS, `Window size of "${modeId}"`));
+    this._window.set(modeId, requireWindowSize(size, `Window size of "${modeId}"`));
   }
 
   /** @param {string} modeId */
@@ -65,14 +74,13 @@ class AnalysisViewSizes {
 
   /**
    * @param {string} modeId
-   * @param {{width: number, height: number, optionsWidth: number, footerHeight: number, statsWidth: number}} size
+   * @param {ExpandedViewSize} size - An empty one: the view has its own size again
    */
   rememberExpandedViewSize(modeId, size) {
     requireModeId(modeId);
-    this._expandedView.set(
-      modeId,
-      requireSize(size, EXPANDED_VIEW_KEYS, `Expanded view size of "${modeId}"`)
-    );
+    const given = requireExpandedViewSize(size, `Expanded view size of "${modeId}"`);
+    if (Object.keys(given).length === 0) this._expandedView.delete(modeId);
+    else this._expandedView.set(modeId, given);
   }
 
   /**
@@ -81,7 +89,7 @@ class AnalysisViewSizes {
    * as a step, `analysis.size.set`). An action and a restore remember through
    * `rememberExpandedViewSize` / `importSizes`, which tell nobody.
    * @param {string} modeId
-   * @param {{width: number, height: number, optionsWidth: number, footerHeight: number, statsWidth: number}} size
+   * @param {ExpandedViewSize} size
    */
   personResizedExpandedView(modeId, size) {
     this.rememberExpandedViewSize(modeId, size);
@@ -118,16 +126,16 @@ class AnalysisViewSizes {
     requireExactKeys(sizes, ['expandedView', 'window'], 'Analysis view sizes');
     const windowSizes = new Map();
     const expandedViewSizes = new Map();
-    for (const [target, record, keys, label] of [
-      [windowSizes, sizes.window, WINDOW_KEYS, 'Window size'],
-      [expandedViewSizes, sizes.expandedView, EXPANDED_VIEW_KEYS, 'Expanded view size']
+    for (const [target, record, requireSize, label] of [
+      [windowSizes, sizes.window, requireWindowSize, 'Window size'],
+      [expandedViewSizes, sizes.expandedView, requireExpandedViewSize, 'Expanded view size']
     ]) {
-      if (!isPlainRecord(record)) throw new TypeError(`${label}s must be an object`);
+      if (!isPlainRecord(record)) throw new ContractError('analysis-sizes-object', `${label}s must be an object`);
       for (const [modeId, size] of Object.entries(record)) {
         if (!isKnownMode(modeId)) {
-          throw new Error(`${label} names an unknown analysis "${modeId}"`);
+          throw Object.assign(new Error(`${label} names an unknown analysis "${modeId}"`), { code: 'analysis-size-unknown-analysis' });
         }
-        target.set(modeId, requireSize(size, keys, `${label} of "${modeId}"`));
+        target.set(modeId, requireSize(size, `${label} of "${modeId}"`));
       }
     }
     this._window = windowSizes;

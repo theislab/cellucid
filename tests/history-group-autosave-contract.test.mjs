@@ -20,7 +20,7 @@ import test from 'node:test';
 
 import { createHistoryStore } from '../assets/js/app/history/autosave-store.js';
 import { createAutosave, openSavedState } from '../assets/js/app/history/autosave.js';
-import { validateHistory } from '../assets/js/app/history/model.js';
+import { validateHistories } from '../assets/js/app/history/model.js';
 import { makePage } from './history-fake-page.mjs';
 import { preparedPage } from './helpers/prepared-actions.mjs';
 import { HEADER } from './helpers/history-records.mjs';
@@ -41,7 +41,7 @@ async function kept(make = makePage) {
     await writes.run();
     const source = await openSavedState(autosave.entryId, store);
     const { history: loaded } = await source.readEager();
-    validateHistory(loaded);
+    validateHistories(loaded);
     assert.deepEqual(loaded, history.snapshot());
   };
   return { history, act, step, continued };

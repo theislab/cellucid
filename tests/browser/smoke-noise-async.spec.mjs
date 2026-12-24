@@ -10,9 +10,11 @@ test('first smoke render allocates no noise and multiview renders share one sche
     const [
       { createProgram },
       { SmokeRenderer },
+      { holdProgramLinks },
     ] = await Promise.all([
       import('/assets/js/rendering/gl-utils.js'),
       import('/assets/js/rendering/smoke-cloud/smoke-renderer.js'),
+      import('/tests/browser/helpers/held-links.mjs'),
     ]);
     const canvas = document.createElement('canvas');
     const gl = canvas.getContext('webgl2', {
@@ -30,6 +32,18 @@ test('first smoke render allocates no noise and multiview renders share one sche
     const originalCancelAnimationFrame = globalThis.cancelAnimationFrame;
     const prototype = WebGL2RenderingContext.prototype;
     const originalCreateTexture = prototype.createTexture;
+    const originalCreateProgram = prototype.createProgram;
+    // The GPU links every noise program until the proof says it has, as a
+    // GPU that links slower than the turns run does
+    // (28_decisions_rendering_layers.md): every engine walks that one path.
+    const links = holdProgramLinks();
+    const programs = [];
+    prototype.createProgram = function (...args) {
+      const program = Reflect.apply(originalCreateProgram, this, args);
+      if (this === gl && program) programs.push(program);
+      return program;
+    };
+    const livePrograms = () => programs.filter(program => gl.isProgram(program)).length;
     let nextFrameId = 1;
     let textureAllocations = 0;
     let scheduleCalls = 0;
@@ -86,33 +100,58 @@ test('first smoke render allocates no noise and multiview renders share one sche
           scheduleCalls,
         });
       }
+      const [batchBeforeDispose] = callbacks.keys();
+      const scheduleCallsBeforeDispose = scheduleCalls;
       const disposeResult = renderer.dispose();
       await Promise.resolve();
+      const afterDispose = {
+        batchCancelled: !callbacks.has(batchBeforeDispose),
+        livePrograms: livePrograms(),
+        scheduleCalls: scheduleCalls - scheduleCallsBeforeDispose,
+        scheduledCallbacks: callbacks.size,
+      };
+      // One frame: every callback scheduled for it runs.
+      const runFrame = () => {
+        const scheduled = [...callbacks];
+        callbacks.clear();
+        for (const [, callback] of scheduled) callback(performance.now());
+        return {
+          livePrograms: livePrograms(),
+          scheduledCallbacks: callbacks.size,
+        };
+      };
+      const frameWhileLinking = runFrame();
+      // The link ends. Reading its status waits for the GPU's own link, so
+      // the stand-in's answer is the GPU's.
+      for (const program of programs) {
+        gl.getProgramParameter(program, gl.LINK_STATUS);
+      }
+      links.release();
+      const frameAfterLink = runFrame();
       result = {
+        afterDispose,
         cancellationCalls,
         disposeResult,
         firstRender,
-        phaseOrder: [
-          'initialize',
-          'shape-program-create',
-          'shape-program-await',
-          'detail-program-create',
-          'detail-program-await',
-          'blue-program-create',
-          'blueNoise-program-await',
-          'uniforms-initialize',
-          'quad-initialize',
-          'shape-allocate',
-          'shape-slices',
-        ],
+        frameAfterLink,
+        frameWhileLinking,
+        noiseAfterDispose: {
+          cancelled: transaction.cancelled,
+          phase: transaction._phase,
+          settled: transaction.settled,
+          textureAllocations,
+        },
         phaseProgression,
-        scheduledAfterDispose: callbacks.size,
+        programsCreated: programs.length,
       };
     } finally {
+      links.release();
+      if (!renderer.disposed) renderer.dispose();
       prototype.createTexture = originalCreateTexture;
+      prototype.createProgram = originalCreateProgram;
+      links.restore();
       globalThis.requestAnimationFrame = originalRequestAnimationFrame;
       globalThis.cancelAnimationFrame = originalCancelAnimationFrame;
-      if (!renderer.disposed) renderer.dispose();
     }
     return result;
   });
@@ -125,23 +164,51 @@ test('first smoke render allocates no noise and multiview renders share one sche
     transactionStarted: true,
   });
   // Each turn advances the one transaction and leaves exactly one batch
-  // scheduled, however many views rendered in between. How far a turn gets
-  // depends on how fast this browser compiles the noise programs: a turn
-  // runs every cheap phase that fits its budget and stops at a program
-  // still compiling.
-  expect(proof.phaseProgression.map(({ phase, ...rest }) => rest)).toEqual([
-    { sameTransaction: true, scheduleCalls: 2, scheduledCallbacks: 1 },
-    { sameTransaction: true, scheduleCalls: 3, scheduledCallbacks: 1 },
+  // scheduled, however many views rendered in between. A turn runs every
+  // cheap phase that fits its budget and stops at a program the GPU still
+  // links.
+  expect(proof.phaseProgression).toEqual([
+    {
+      phase: 'shape-program-await',
+      sameTransaction: true,
+      scheduleCalls: 2,
+      scheduledCallbacks: 1,
+    },
+    {
+      phase: 'shape-program-await',
+      sameTransaction: true,
+      scheduleCalls: 3,
+      scheduledCallbacks: 1,
+    },
   ]);
-  const order = proof.phaseOrder;
-  const [afterFirst, afterSecond] = proof.phaseProgression.map(
-    ({ phase }) => order.indexOf(phase),
-  );
-  expect(afterFirst).toBeGreaterThan(order.indexOf('initialize'));
-  expect(afterSecond).toBeGreaterThanOrEqual(afterFirst);
   expect(proof.disposeResult).toBe(true);
   expect(proof.cancellationCalls).toBe(1);
-  expect(proof.scheduledAfterDispose).toBe(0);
+  // Disposal cancels the batch, and the noise does no work after it. The
+  // shape program it was linking outlives it: deleted while the GPU links
+  // it, Chromium leaves INVALID_VALUE for the next owner that reads the
+  // error queue, so it is kept and asked once a frame, and deleted in the
+  // frame that finds its link complete (`deleteWhenLinked`, gl-utils.js).
+  expect(proof.afterDispose).toEqual({
+    batchCancelled: true,
+    livePrograms: 1,
+    scheduleCalls: 1,
+    scheduledCallbacks: 1,
+  });
+  expect(proof.frameWhileLinking).toEqual({
+    livePrograms: 1,
+    scheduledCallbacks: 1,
+  });
+  expect(proof.frameAfterLink).toEqual({
+    livePrograms: 0,
+    scheduledCallbacks: 0,
+  });
+  expect(proof.programsCreated).toBe(1);
+  expect(proof.noiseAfterDispose).toEqual({
+    cancelled: true,
+    phase: 'shape-program-await',
+    settled: true,
+    textureAllocations: 0,
+  });
 });
 
 test('frame-batched GPU noise restores fresh hostile state and settles exactly once', async ({

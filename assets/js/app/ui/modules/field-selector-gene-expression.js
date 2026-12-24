@@ -1,9 +1,16 @@
 /**
  * @fileoverview Exact gene-expression (var field) selector UI contract.
  *
+ * In a dataset of several modalities the search finds the features of every
+ * one (`DataState.otherFeatures`): the mapped modality's genes and, by the
+ * same ranking, the others' (`CD3` of `prot`), each hit with its modality
+ * beside it. Choosing one of another modality colors by it under its full
+ * name (`prot:CD3`), which nothing here renames or deletes.
+ *
  * @module ui/modules/field-selector-gene-expression
  */
 
+import { isModalityFeature } from '../../utils/field-identity.js';
 import { createIntentPrefetcher } from '../../utils/intent-prefetch.js';
 import { setControlAvailability } from '../../utils/control-availability.js';
 import { notices } from '../../../utils/notices.js';
@@ -14,23 +21,38 @@ import {
 import { FieldSource } from '../../utils/field-constants.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { createWindowedListbox } from '../components/windowed-listbox.js';
-import { validateFieldKey } from '../../../data/field-key.js';
+import { createCommonNamesLookup } from '../components/common-names-lookup.js';
+import { NO_GENES } from '../find/find-ranking.js';
+import { createGeneNamesLookup, geneNamesPlace } from '../components/gene-names-offer.js';
+import { handFocus, isFocusGiven } from '../core/kept-focus.js';
+import { openNewFieldMenu } from './new-field-menu.js';
+import { createControlMark } from '../components/control-mark.js';
+import { renamedMark } from './field-marks.js';
+import { countedSharedNames, sharedNameText } from '../../../data/gene-names.js';
+import { commonNameNote, commonNameTitle } from '../../../data/library/common-names.js';
 import {
   GeneUnavailableError,
   describeUnavailableGene,
-  rankGeneMatches,
+  describeCommonName,
+  isListed,
+  otherNamesOf,
+  rankGenesNamed,
   resolveExactGene,
   resolveTypedGene,
 } from '../../utils/gene-lookup.js';
-import { requireExactKeys } from '../../../utils/exact-record.js';
-import { isReported } from '../../../utils/errors.js';
+import { requireExactKeys, requireMethod } from '../../../utils/exact-record.js';
+import { ContractError, isReported } from '../../../utils/errors.js';
 import { useOpenCells } from '../../../data/open-cells-work.js';
+import { inView } from '../../state/domains/view-list.js';
 import { PLACES, placePath } from '../../../words/place-names.js';
 import { describeUnshownField, unshownChoiceReason } from './field-interaction-owner.js';
+import { geneIdentities } from '../../analysis/shared/gene-sets.js';
+import { namesakesOfGene } from '../../actions/targets/fields.js';
+import { readOnlyFieldRefusal } from '../../actions/definitions/fields.js';
 import { quoteName } from '../../actions/targets/names.js';
 import { getActions } from '../../actions/index.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
-import { isQuietFailure } from '../../actions/control-dispatch.js';
+import { dispatchFromControl, isQuietFailure, viewOfChoice } from '../../actions/control-dispatch.js';
 
 const INIT_KEYS = new Set([
   'state',
@@ -43,8 +65,9 @@ const INIT_KEYS = new Set([
 const DOM_TYPES = new Map([
   ['geneContainer', 'HTMLElement'],
   ['geneSearch', 'HTMLInputElement'],
+  ['geneMark', 'HTMLElement'],
   ['geneDropdown', 'HTMLElement'],
-  ['geneCopyBtn', 'HTMLButtonElement'],
+  ['geneNewBtn', 'HTMLButtonElement'],
   ['geneRenameBtn', 'HTMLButtonElement'],
   ['geneDeleteBtn', 'HTMLButtonElement'],
   ['geneClearBtn', 'HTMLButtonElement']
@@ -55,6 +78,7 @@ const OBS_DOM_TYPES = new Map([
 ]);
 const CALLBACK_KEYS = new Set([
   'onActiveFieldChanged',
+  'onCutField',
   'onStartFieldRename',
   'onStartFieldDelete',
   'onBusyChanged',
@@ -69,6 +93,7 @@ const RETURN_KEYS = new Set([
   'colorByGene',
   'clearLocalSelectionUI',
   'destroy',
+  'featuresFound',
   'initGeneExpressionDropdown',
   'isChoosing',
   'selectGene',
@@ -87,7 +112,9 @@ const RETURN_KEYS = new Set([
 
    So this copy states that count, says the panel is fixed upstream, and stops
    there. It must never assert that a searched gene was removed, nor guess how
-   many genes are absent: the app cannot know either one.
+   many genes are absent: the app cannot know either one. The one thing more it
+   says is read from the file: that another name source of its genes holds the
+   name (`gene-names-offer.js`), with the button that names them by it.
    --------------------------------------------------------------------------- */
 const GENE_PANEL_HELP_URL = 'https://docs.cellucid.com/en/latest/'
   + 'user_guide/web_app/d_fields_coloring_legends/'
@@ -95,43 +122,33 @@ const GENE_PANEL_HELP_URL = 'https://docs.cellucid.com/en/latest/'
   + '#symptom-gene-search-returns-nothing-enter-selects-the-wrong-gene';
 const GENE_PANEL_HELP_LABEL = 'Why a gene may be missing';
 
-function requireMethod(owner, methodName, label) {
-  if (
-    owner === null
-    || typeof owner !== 'object'
-    || typeof owner[methodName] !== 'function'
-  ) {
-    throw new TypeError(`${label} must implement ${methodName}()`);
-  }
-}
-
 function requireError(error, label) {
   if (!(error instanceof Error)) {
-    throw new TypeError(`${label} must reject with an Error`);
+    throw new ContractError('gene-selector-failure', `${label} must reject with an Error`);
   }
   if (typeof error.message !== 'string' || error.message.length === 0) {
-    throw new TypeError(`${label} Error must have a non-empty message`);
+    throw new ContractError('gene-selector-failure', `${label} Error must have a non-empty message`);
   }
   return error;
 }
 
 function requireBoolean(value, label) {
   if (typeof value !== 'boolean') {
-    throw new TypeError(`${label} must be exactly boolean`);
+    throw new ContractError('gene-selector-flag', `${label} must be exactly boolean`);
   }
   return value;
 }
 
 function requireIndex(value, label) {
   if (!Number.isSafeInteger(value) || value < 0) {
-    throw new TypeError(`${label} must be a non-negative safe integer`);
+    throw new ContractError('gene-selector-index', `${label} must be a non-negative safe integer`);
   }
   return value;
 }
 
 function requireActiveIndex(value, label) {
   if (!Number.isSafeInteger(value) || value < -1) {
-    throw new TypeError(`${label} must be -1 or a non-negative safe integer`);
+    throw new ContractError('gene-selector-active-index', `${label} must be -1 or a non-negative safe integer`);
   }
   return value;
 }
@@ -161,21 +178,25 @@ function countPublishedGenes(inventory) {
  *
  * @param {number} publishedGeneCount
  * @param {string|null} namesColumn - The var column naming the genes, null for the var index
+ * @param {ReadonlyArray<{modality: string}>} others - The features of other modalities searched too
  * @returns {string}
  */
-function formatGenePanelNote(publishedGeneCount, namesColumn) {
+function formatGenePanelNote(publishedGeneCount, namesColumn, others) {
   const source = namesColumn === null ? 'its var index' : `var['${namesColumn}']`;
-  return `Searched the ${formatCountOf(publishedGeneCount, 'gene')} of this dataset, named by ${source}; `
+  const counts = new Map();
+  for (const { modality } of others) counts.set(modality, (counts.get(modality) ?? 0) + 1);
+  const beside = [...counts].map(([modality, count]) => ` and the ${formatCountOf(count, 'feature')} of ${modality}`).join('');
+  return `Searched the ${formatCountOf(publishedGeneCount, 'gene')} of this dataset, named by ${source}${beside}; `
     + 'another var column of the file (symbols) can name them instead.';
 }
 
 // The state's var inventory is checked field by field when it is published
-// and as it grows (state/managers/field/overlay-internals.js `requireFields`),
+// and as it grows (state/managers/field/field-checks.js `requireFields`),
 // so the gene list reads it as it is: every gene list refresh walks the genes
 // once, without checking each one again.
 function requireVarInventory(value) {
   if (!Array.isArray(value)) {
-    throw new TypeError('Var field inventory must be an array');
+    throw new ContractError('gene-selector-genes-list', 'Var field inventory must be an array');
   }
   return value;
 }
@@ -197,7 +218,7 @@ function searchKeyOf(field) {
 
 function requireVisibleVarEntries(value, inventory) {
   if (!Array.isArray(value)) {
-    throw new TypeError('Visible var fields must be an array');
+    throw new ContractError('gene-selector-visible-list', 'Visible var fields must be an array');
   }
   const entries = new Array(value.length);
   for (let entryIndex = 0; entryIndex < value.length; entryIndex++) {
@@ -211,12 +232,12 @@ function requireVisibleVarEntries(value, inventory) {
       || index >= inventory.length
       || inventory[index] !== entry.field
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Visible var fields[${entryIndex}] must reference its exact inventory slot`
-      );
+      ), { code: 'gene-selector-visible-gene' });
     }
     if (entry.field._isDeleted === true) {
-      throw new Error('Visible var fields cannot contain a deleted field');
+      throw Object.assign(new Error('Visible var fields cannot contain a deleted field'), { code: 'gene-selector-visible-deleted' });
     }
     entries[entryIndex] = { field: entry.field, originalIdx: index };
   }
@@ -230,17 +251,17 @@ function requireFieldInfo(value, field) {
     'Activate var field result'
   );
   if (value.field !== field) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Activate var field result.field must equal the selected gene'
-    );
+    ), { code: 'gene-selector-result-gene' });
   }
   if (!Number.isSafeInteger(value.pointCount) || value.pointCount < 0) {
-    throw new TypeError(
+    throw new ContractError('gene-selector-result-count',
       'Activate var field result.pointCount must be a non-negative safe integer'
     );
   }
   if (value.centroidInfo !== '') {
-    throw new TypeError(
+    throw new ContractError('gene-selector-result-centroids',
       'Activate var field result.centroidInfo must be the empty string'
     );
   }
@@ -259,10 +280,16 @@ export function initGeneExpressionSelector(options) {
   } = options;
   for (const methodName of [
     'ensureVarFieldLoaded',
+    'featureModalities',
+    'measuresProteins',
+    'getActiveViewId',
     'getDatasetGeneration',
+    'getVarAxisGeneration',
     'getVarFields',
     'getVisibleFields',
     'locateVarField',
+    'otherFeatures',
+    'otherFeaturesRead',
     'setActiveVarField'
   ]) {
     requireMethod(state, methodName, 'Gene expression selector state');
@@ -285,13 +312,13 @@ export function initGeneExpressionSelector(options) {
   requireExactKeys(callbacks, CALLBACK_KEYS, 'Gene selector callbacks');
   for (const callbackName of CALLBACK_KEYS) {
     if (typeof callbacks[callbackName] !== 'function') {
-      throw new TypeError(
+      throw new ContractError('gene-selector-callback',
         `Gene selector callbacks.${callbackName} must be a function`
       );
     }
   }
   if (noneFieldValue !== '-1') {
-    throw new TypeError(
+    throw new ContractError('gene-selector-none-value',
       'Gene selector noneFieldValue must be exactly "-1"'
     );
   }
@@ -305,7 +332,7 @@ export function initGeneExpressionSelector(options) {
   const ownerDocument = dom.geneSearch?.ownerDocument;
   const view = ownerDocument?.defaultView;
   if (view === null || view === undefined) {
-    throw new TypeError(
+    throw new ContractError('gene-selector-document',
       'Gene selector DOM must belong to a document with a window'
     );
   }
@@ -317,7 +344,7 @@ export function initGeneExpressionSelector(options) {
       || !(value instanceof Constructor)
       || value.ownerDocument !== ownerDocument
     ) {
-      throw new TypeError(
+      throw new ContractError('gene-selector-element',
         `Gene selector ${name} must be one ${constructorName} from the shared document`
       );
     }
@@ -326,32 +353,55 @@ export function initGeneExpressionSelector(options) {
   const {
     geneContainer,
     geneSearch,
+    geneMark,
     geneDropdown,
-    geneCopyBtn,
+    geneNewBtn,
     geneRenameBtn,
     geneDeleteBtn,
     geneClearBtn
   } = dom;
   const { categoricalSelect, continuousSelect } = obsDom;
+  const mark = createControlMark(geneSearch, geneMark);
   const lifecycle = new view.AbortController();
   let destroyed = false;
   let hasGeneExpressionFields = false;
   let geneFieldList = [];
-  // Lower-cased keys, built once per inventory, so a keystroke filters a
+  // The genes of the mapped modality among them, as the search lists them
+  // (a feature of another modality is found with its modality's), and their
+  // lower-cased keys, built once per inventory, so a keystroke filters a
   // 30,000-gene panel without allocating 30,000 strings.
+  let searchedGenes = [];
   let geneSearchKeys = [];
+  /** Their names as shown, in the same places. @type {string[]} */
+  let geneKeys = [];
+  /** By a list of them, what else the genes are known by (`knownOtherwise`). @type {WeakMap<object, import('../../utils/gene-lookup.js').OtherNames>} */
+  const otherNames = new WeakMap();
   let publishedGeneCount = 0;
   let selectedGeneOriginalIdx = -1;
-  // The gene being chosen (`selectGene`), with its choice's token: while it
-  // is the latest choice, a refresh of the selector (the gene list
-  // republished, another field's change) names it, not what is shown.
+  // The gene being chosen (`selectGene`), with its choice's token and the view
+  // it is for (`viewId`): while it is the latest choice, a refresh of the
+  // selector (the gene list republished, another field's change) names it,
+  // not what is shown; with another view in focus, what that one shows.
   let choosing = null;
   // Gene choices dispatched and not ended (`chooseGene`): the field menus
   // stay held while any is, and a refresh names the latest one's gene
-  // (`queuedKey`) while its action waits its turn.
+  // (`queuedKey`) while its action waits its turn, in the view it is for
+  // (`queuedView`; null: `viewOfChoice`).
   let queuedChoices = 0;
   let queuedKey = null;
+  let queuedView = null;
+  // The box holds what the person types from their first keystroke until
+  // they choose (Enter, the list), give up (Escape) or leave it: a refresh
+  // meanwhile (a choice landing, an agent's, the gene list republished)
+  // names what is shown in it only then (`nameInBox`), and takes none of
+  // their words away.
+  let typing = false;
   let forceDisabled = false;
+
+  /** Name `text` in the box, unless the person is typing in it. */
+  function nameInBox(text) {
+    if (!typing) geneSearch.value = text;
+  }
 
   /* The dropdown is rebuilt on every keystroke, so it cannot host the live
      region itself: a region that arrives with its own text is not reliably
@@ -363,11 +413,21 @@ export function initGeneExpressionSelector(options) {
   geneSearchStatus.setAttribute('aria-live', 'polite');
   geneContainer.appendChild(geneSearchStatus);
 
+  /* Which of the genes the file gives one name is chosen, under the box; its
+     title says how the others are shown and where the values are. The status
+     beside the box announces it. */
+  const namesakeLine = ownerDocument.createElement('div');
+  namesakeLine.className = 'gene-namesakes text-secondary';
+  namesakeLine.hidden = true;
+  geneContainer.appendChild(namesakeLine);
+  /** @type {import('../../../data/gene-names.js').SharedName|null} */
+  let namesakesSaid = null;
+
   /* The search box and its results are one windowed combobox list
      (components/windowed-listbox.js): every match is listed, only the options
      near what is shown are built, and focus stays in the box while the arrow
      keys move the active option. */
-  /** @type {Array<{ field: any, originalIdx: number }>} */
+  /** @type {Array<{ field: any, originalIdx: number, called?: import('../../../data/library/common-names.js').CommonName|null }|{ feature: { name: string, feature: string, modality: string } }>} */
   let geneResults = [];
 
   geneSearch.setAttribute('aria-expanded', 'false');
@@ -376,6 +436,33 @@ export function initGeneExpressionSelector(options) {
   }
   geneDropdown.hidden = true;
   geneDropdown.setAttribute('aria-label', 'Matching genes');
+
+  // Where a name that finds no gene is, once the file has said it: the
+  // empty state is drawn again with it.
+  let naming = false;
+  const geneNamesLookup = createGeneNamesLookup({
+    find: (names, options) => state.findGeneNamesChoice(names, options),
+    onFound: () => {
+      if (!geneDropdown.hidden) renderGeneDropdownResults(geneSearch.value);
+    },
+    signal: lifecycle.signal,
+  });
+  // The names people use for a gene (`PD-1`), read once one is typed.
+  const commonNames = createCommonNamesLookup({
+    genes: () => ({ names: geneKeys, identities: geneIdentities(state.varData) }),
+    onRead: () => {
+      if (geneDropdown.hidden) {
+        onMoreElsewhere?.();
+        return;
+      }
+      // What the person has moved to stays the active one, wherever the names put it.
+      const active = geneResults[geneList.getActiveIndex()];
+      const moved = active === undefined ? null : nameOfResult(active);
+      renderGeneDropdownResults(geneSearch.value);
+      if (moved !== null) geneList.setActive(geneResults.findIndex(result => nameOfResult(result) === moved));
+    },
+    signal: lifecycle.signal,
+  });
 
   // Prefetch on intent (utils/intent-prefetch.js): the gene kept active or
   // under the pointer is loaded before it is chosen.
@@ -394,13 +481,24 @@ export function initGeneExpressionSelector(options) {
     listbox: geneDropdown,
     idPrefix: `${geneDropdown.getAttribute('id') ?? 'gene-expression-dropdown'}-option`,
     buildOption: index => buildGeneOption(geneResults[index]),
-    onActive: index => scheduleGenePrefetch(geneResults[index].originalIdx),
+    // Left (a press elsewhere, Tab), the box names what is shown -- the gene,
+    // the choice under way, or nothing -- never text that chose no gene; a
+    // choice is made only by Enter or a click in the list.
+    onLeave: () => {
+      typing = false;
+      hideGeneDropdown();
+      syncFromState();
+    },
+    onActive: index => {
+      // A feature of another modality is no field until it is chosen.
+      if (geneResults[index].feature === undefined) scheduleGenePrefetch(geneResults[index].originalIdx);
+    },
     signal: lifecycle.signal,
   });
 
   function assertAlive() {
     if (destroyed) {
-      throw new Error('Gene expression selector has been destroyed');
+      throw Object.assign(new Error('Gene expression selector has been destroyed'), { code: 'gene-selector-destroyed' });
     }
   }
 
@@ -426,10 +524,10 @@ export function initGeneExpressionSelector(options) {
       || typeof task.then !== 'function'
       || typeof task.catch !== 'function'
     ) {
-      throw new TypeError('Gene selector UI task must be a Promise');
+      throw new ContractError('gene-selector-task', 'Gene selector UI task must be a Promise');
     }
     if (typeof geneKey !== 'string' || geneKey.length === 0) {
-      throw new TypeError('Gene selection failure requires the gene key.');
+      throw new ContractError('gene-selector-failure-gene', 'Gene selection failure requires the gene key.');
     }
     task.catch((error) => {
       // A cancellation or a newer choice is no failure; a failure the gene's
@@ -456,7 +554,7 @@ export function initGeneExpressionSelector(options) {
   function readDatasetGeneration() {
     const generation = state.getDatasetGeneration();
     if (!Number.isSafeInteger(generation) || generation < 0) {
-      throw new TypeError(
+      throw new ContractError('dataset-generation',
         'Gene selector dataset generation must be a non-negative safe integer'
       );
     }
@@ -475,21 +573,54 @@ export function initGeneExpressionSelector(options) {
     );
     const hasSelection = selectedGeneOriginalIdx >= 0;
     const disableAll = forceDisabled || !hasGeneExpressionFields;
-    geneCopyBtn.disabled = disableAll || !hasSelection;
-    geneRenameBtn.disabled = disableAll || !hasSelection;
-    geneDeleteBtn.disabled = disableAll || !hasSelection;
+    const readOnly = hasSelection && readOnlyFieldRefusal(readVarInventory()[selectedGeneOriginalIdx]) !== null;
+    geneNewBtn.disabled = disableAll || !hasSelection;
+    geneRenameBtn.disabled = disableAll || !hasSelection || readOnly;
+    geneDeleteBtn.disabled = disableAll || !hasSelection || readOnly;
     geneClearBtn.disabled = forceDisabled || !hasSelection;
+    sayAboutName();
+    handFocus([geneDeleteBtn, geneClearBtn], geneSearch);
+  }
+
+  /** Say what the name in the box leaves open: that a person gave it, which of several genes of it is chosen (`namesakeLine`). */
+  function sayAboutName() {
+    const field = selectedGeneOriginalIdx < 0 ? null : readVarInventory()[selectedGeneOriginalIdx];
+    mark.set(field === null ? null : renamedMark(field));
+    const shared = field === null ? null : namesakesOfGene(state, field);
+    const line = shared === null ? '' : `${placeAmong(shared, field)} genes named ${shared.requested}`;
+    if (line !== '' && line !== namesakeLine.textContent) geneSearchStatus.textContent = line;
+    namesakesSaid = shared;
+    namesakeLine.hidden = shared === null;
+    namesakeLine.textContent = line;
+    namesakeLine.title = shared === null ? '' : sharedNameText(shared);
+    if (shared === null) return;
+    // The values each holds are known once a gene of the matrix was read.
+    countedSharedNames([shared], { fields: state.varData.fields, loader: state.varFieldLoader }).then(([counted]) => {
+      if (!destroyed && namesakesSaid === shared) namesakeLine.title = sharedNameText(counted);
+    }, error => {
+      if (!destroyed && !isCancellation(error)) console.warn(`The values of the genes named ${shared.requested} are not known:`, error);
+    });
+  }
+
+  /** Where a gene is among those of its name, in the file's order: "1 of 2". */
+  function placeAmong(shared, field) {
+    return `${shared.genes.indexOf(field.key) + 1} of ${shared.genes.length}`;
   }
 
   function initGeneExpressionDropdown() {
     assertAlive();
+    // Listed again: where a name was found was said of the names listed before.
+    geneNamesLookup.forget();
     const inventory = readVarInventory();
     geneFieldList = requireVisibleVarEntries(
       state.getVisibleFields(FieldSource.VAR),
       inventory
     );
     publishedGeneCount = countPublishedGenes(inventory);
-    geneSearchKeys = geneFieldList.map(({ field }) => searchKeyOf(field));
+    searchedGenes = geneFieldList.filter(({ field }) => !isModalityFeature(field));
+    geneSearchKeys = searchedGenes.map(({ field }) => searchKeyOf(field));
+    geneKeys = searchedGenes.map(({ field }) => field.key);
+    commonNames.forget();
     hasGeneExpressionFields = geneFieldList.length > 0;
     // A dataset just shown lists its genes after its first view: the search
     // says they are loading (or why they could not be read) until then.
@@ -502,7 +633,7 @@ export function initGeneExpressionSelector(options) {
       : failure !== null ? 'the gene names could not be read; open the dataset again to retry' : null);
     geneSearch.placeholder = pending
       ? 'Reading gene names…'
-      : failure !== null ? 'Gene names could not be read' : 'Search genes…';
+      : failure !== null ? 'Gene names could not be read' : searchWords();
     geneSearch.title = failure === null ? '' : failure.message;
     if (
       selectedGeneOriginalIdx >= 0
@@ -515,34 +646,124 @@ export function initGeneExpressionSelector(options) {
     updateGeneActionButtons();
   }
 
-  function buildGeneOption({ field, originalIdx }) {
+  /** What the box offers to search: the genes, and the proteins of a dataset that measured them too. */
+  function searchWords() {
+    return state.measuresProteins() ? 'Genes or proteins…' : 'Search genes…';
+  }
+
+  /** The modality a hit is of, beside its name, in a dataset of several. */
+  function modalityNote(modality) {
+    const note = ownerDocument.createElement('span');
+    note.className = 'dropdown-item-note';
+    note.textContent = modality;
+    return note;
+  }
+
+  function buildGeneOption(result) {
     const item = ownerDocument.createElement('div');
     item.className = 'dropdown-item';
+    if (result.feature !== undefined) {
+      const { name, feature, modality } = result.feature;
+      if (selectedGeneOriginalIdx >= 0 && readVarInventory()[selectedGeneOriginalIdx]?.key === name) item.classList.add('selected');
+      item.append(feature, ' ', modalityNote(modality));
+      item.title = name;
+      item.dataset.feature = name;
+      return item;
+    }
+    const { field, originalIdx, called = null } = result;
     if (originalIdx === selectedGeneOriginalIdx) {
       item.classList.add('selected');
     }
-    let label = field.key;
-    if (Object.hasOwn(field, '_originalKey')) {
-      validateFieldKey(field._originalKey);
-      label = `${field.key} *`;
-      item.title = `Original: ${field._originalKey}`;
-    }
-    item.textContent = label;
+    item.textContent = field.key;
+    const note = (words, why) => {
+      const element = ownerDocument.createElement('span');
+      element.className = 'dropdown-item-note';
+      element.textContent = words;
+      item.append(' ', element);
+      item.title = [item.title, why].filter(Boolean).join('\n');
+    };
+    if (called !== null) note(commonNameNote(called), commonNameTitle(called));
+    const renamed = renamedMark(field);
+    if (renamed !== null) note(renamed.text, renamed.why);
+    const shared = namesakesOfGene(state, field);
+    if (shared !== null) note(placeAmong(shared, field), sharedNameText(shared));
+    if (state.featureModalities().length > 0) item.append(' ', modalityNote(state.getDataMapping().modality));
     item.dataset.originalIdx = String(originalIdx);
     return item;
+  }
+
+  /** The features of the other modalities, by what is read of them. */
+  function otherFeatures() {
+    return state.otherFeaturesRead() ?? [];
+  }
+
+  /** What a search looks through: the mapped genes, then the other modalities' features (`utils/gene-lookup.js`). */
+  function searchList() {
+    return { keys: geneKeys, loweredKeys: geneSearchKeys, features: otherFeatures(), others: knownOtherwise(searchedGenes) };
+  }
+
+  /** A place among the mapped genes, then the other modalities' features. */
+  function resultAt(index, others) {
+    return index < searchedGenes.length ? searchedGenes[index] : { feature: others[index - searchedGenes.length] };
+  }
+
+  /** The name a hit is colored by: a gene's own, a feature's with its modality. */
+  function nameOfResult(result) {
+    return result.feature === undefined ? readVarInventory()[result.originalIdx].key : result.feature.name;
+  }
+
+  /** Why the other modalities' names could not be read, or null. @type {Error|null} */
+  let othersUnread = null;
+
+  /** The find field's: told when more names are read than its list looked through. @type {(() => void)|null} */
+  let onMoreElsewhere = null;
+
+  /**
+   * Read the names of the other modalities' features, which a search looks
+   * through too, once: from the first look at the list. The list shown is
+   * made again when they are read.
+   *
+   * @returns {Promise<void>}
+   */
+  async function readOtherFeatures() {
+    if (state.otherFeaturesRead() !== null) return;
+    othersUnread = null;
+    try {
+      await state.otherFeatures();
+    } catch (error) {
+      if (destroyed || isCancellation(error)) return;
+      othersUnread = requireError(error, 'Other modalities\' names');
+    }
+    if (destroyed) return;
+    if (geneDropdown.hidden) onMoreElsewhere?.();
+    else if (geneList.getActiveIndex() < 0) renderGeneDropdownResults(geneSearch.value);
+  }
+
+  /** What `typed` finds in `list` (`rankGenesNamed`), and what is known of the common names it was looked for among. */
+  function genesNamed(list, typed) {
+    // A gene or a protein named so needs no other name looked up.
+    const itself = typed === '' || isListed(list, typed);
+    if (itself) commonNames.leave();
+    const known = itself ? { names: null, said: null } : commonNames.ask();
+    return { known, ...rankGenesNamed({ ...list, commonNames: known.names }, typed) };
   }
 
   function renderGeneDropdownResults(query) {
     assertAlive();
     if (typeof query !== 'string') {
-      throw new TypeError('Gene search query must be a string');
+      throw new ContractError('gene-search-query', 'Gene search query must be a string');
     }
     const normalizedQuery = query.toLowerCase().trim();
     // Best match first: Enter with no option active takes the first one.
+    const typed = query.trim();
+    const list = searchList();
+    const others = list.features;
+    const { known, matches, meant } = genesNamed(list, typed);
     const filtered = normalizedQuery.length === 0
-      ? geneFieldList
-      : rankGeneMatches(geneSearchKeys, normalizedQuery).map(index => geneFieldList[index]);
+      ? [...searchedGenes, ...others.map(feature => ({ feature }))]
+      : matches.map(({ position, called }) => ({ ...resultAt(position, others), called }));
     geneResults = filtered;
+    const line = known.said ?? describeCommonName(`“${typed}”`, meant);
 
     if (filtered.length === 0) {
       const noResults = ownerDocument.createElement('div');
@@ -560,27 +781,41 @@ export function initGeneExpressionSelector(options) {
            being allowed to push the sidebar sideways. */
         const echo = ownerDocument.createElement('div');
         echo.className = 'truncate';
-        echo.textContent = `“${query.trim()}”.`;
+        echo.textContent = `“${typed}”.`;
         headline.appendChild(echo);
+        const named = geneNamesLookup.ask([typed]);
         const note = ownerDocument.createElement('div');
         note.className = 'mt-1';
-        note.textContent = formatGenePanelNote(publishedGeneCount, state.varData?.geneNames?.source ?? null);
+        note.textContent = named === null
+          ? [
+          formatGenePanelNote(publishedGeneCount, state.varData?.geneNames?.source ?? null, others),
+          othersUnread === null ? '' : `The names of the other modalities could not be read: ${othersUnread.message}`,
+        ].filter(Boolean).join(' ')
+          : `Found in ${geneNamesPlace(named)}.`;
+        if (line !== null) note.textContent = `${line} ${note.textContent}`;
         const choose = ownerDocument.createElement('button');
         choose.type = 'button';
         choose.className = 'btn btn-compact';
-        choose.textContent = 'Choose gene names…';
-        choose.addEventListener('click', () => callbacks.onChooseGeneNames());
-        const help = ownerDocument.createElement('a');
-        help.className = 'text-link';
-        help.href = GENE_PANEL_HELP_URL;
-        help.target = '_blank';
-        help.rel = 'noopener noreferrer';
-        help.textContent = GENE_PANEL_HELP_LABEL;
+        choose.textContent = named === null ? 'Choose gene names…' : 'Name genes by it';
+        if (named !== null) choose.title = `Name genes by ${geneNamesPlace(named)}`;
+        choose.addEventListener('click', () => {
+          if (named === null) callbacks.onChooseGeneNames();
+          else void nameGenesBy(named);
+        });
         // The action and the explanation share one line, wrapping only
         // where the sidebar is too narrow for both.
         const actions = ownerDocument.createElement('div');
         actions.className = 'd-flex flex-wrap items-center gap-2 mt-1';
-        actions.append(choose, help);
+        actions.append(choose);
+        if (named === null) {
+          const help = ownerDocument.createElement('a');
+          help.className = 'text-link';
+          help.href = GENE_PANEL_HELP_URL;
+          help.target = '_blank';
+          help.rel = 'noopener noreferrer';
+          help.textContent = GENE_PANEL_HELP_LABEL;
+          actions.append(help);
+        }
         noResults.append(headline, note, actions);
         /* Announced without the query, so extending a query that still finds
            nothing does not repeat the whole explanation on every keystroke. */
@@ -590,8 +825,29 @@ export function initGeneExpressionSelector(options) {
       }
       geneList.showMessage(noResults);
     } else {
-      geneSearchStatus.textContent = '';
-      geneList.reset(filtered.length);
+      geneSearchStatus.textContent = line ?? '';
+      geneList.reset(filtered.length, { note: line });
+    }
+  }
+
+  /**
+   * Name the genes by the source that holds the name typed, as Data mapping
+   * does, and list what it finds there: the search is still the person's.
+   */
+  async function nameGenesBy(named) {
+    if (naming) return;
+    const query = geneSearch.value;
+    naming = true;
+    const done = await dispatchFromControl('mapping.set', { gene_names: named.value }, {
+      failure: `The genes could not be named by ${geneNamesPlace(named)}`,
+      category: 'data',
+    });
+    naming = false;
+    if (destroyed || done === null) return;
+    if (!geneDropdown.hidden && geneSearch.value === query) {
+      // Pressed with the keyboard, the button that goes hands its focus back to the box.
+      if (geneDropdown.contains(ownerDocument.activeElement)) geneSearch.focus();
+      showGeneDropdown();
     }
   }
 
@@ -601,9 +857,12 @@ export function initGeneExpressionSelector(options) {
     geneDropdown.hidden = false;
     geneSearch.setAttribute('aria-expanded', 'true');
     renderGeneDropdownResults(geneSearch.value);
+    void readOtherFeatures();
   }
 
   function hideGeneDropdown() {
+    geneNamesLookup.forget();
+    commonNames.closed();
     geneDropdown.hidden = true;
     geneSearch.setAttribute('aria-expanded', 'false');
     geneList.setActive(-1);
@@ -617,28 +876,19 @@ export function initGeneExpressionSelector(options) {
    * `setActiveView` swaps them in), so the entries listed for the search name
    * a gene by position and key, never as the field to read: the field is
    * taken from the inventory in use when the gene is chosen: a field of the
-   * view the list was built in would, after `view.keep`, make a gene chosen on
-   * the kept view "no longer on the gene list" (`locateVarField` finds no such
-   * object), not shown, and `color.by` would answer null.
+   * view the list was built in would, after `view.keep`, be read for that view
+   * and leave the kept one, where the gene was chosen, with a gene not read.
    *
    * @param {number} originalIdx
    * @returns {{field: object, originalIdx: number}}
    */
   function findGeneEntry(originalIdx) {
     const index = requireIndex(originalIdx, 'Gene field index');
-    const entry = geneFieldList.find(
-      candidate => candidate.originalIdx === index
-    );
-    if (entry === undefined) {
-      throw new RangeError(
-        'Gene field index is absent from the visible gene inventory'
-      );
-    }
     const field = readVarInventory()[index];
     if (field === undefined || field._isDeleted === true) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         'Gene field index is absent from the gene list in use'
-      );
+      ), { code: 'gene-not-visible' });
     }
     return { field, originalIdx: index };
   }
@@ -651,7 +901,7 @@ export function initGeneExpressionSelector(options) {
       && source !== FieldSource.OBS
       && source !== FieldSource.VAR
     ) {
-      throw new TypeError('Active field source must be exactly obs, var, or null');
+      throw new ContractError('active-field-source', 'Active field source must be exactly obs, var, or null');
     }
     const varIdx = requireActiveIndex(
       state.activeVarFieldIndex,
@@ -659,54 +909,60 @@ export function initGeneExpressionSelector(options) {
     );
     const chosenAt = choiceUnderWay();
     if (source === FieldSource.VAR && varIdx < 0) {
-      throw new Error('Active var source requires one active var index');
+      throw Object.assign(new Error('Active var source requires one active var index'), { code: 'active-field-index' });
     }
     if (source !== FieldSource.VAR && varIdx !== -1) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Inactive var source requires active var field index -1'
-      );
+      ), { code: 'active-field-inactive-index' });
     }
     if (chosenAt >= 0) {
       selectedGeneOriginalIdx = chosenAt;
-      geneSearch.value = readVarInventory()[chosenAt].key;
-    } else if (queuedKey !== null) {
+      nameInBox(readVarInventory()[chosenAt].key);
+    } else if (queuedKey !== null && isQueuedFor(state.getActiveViewId())) {
       selectedGeneOriginalIdx = -1;
-      geneSearch.value = queuedKey;
+      nameInBox(queuedKey);
     } else if (source === FieldSource.VAR) {
       const inventory = readVarInventory();
       if (varIdx >= inventory.length) {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           'Active var field index is outside its exact inventory'
-        );
+        ), { code: 'gene-selector-active-outside' });
       }
       selectedGeneOriginalIdx = varIdx;
-      geneSearch.value = inventory[varIdx].key;
+      nameInBox(inventory[varIdx].key);
     } else {
       selectedGeneOriginalIdx = -1;
-      geneSearch.value = '';
+      nameInBox('');
     }
     updateGeneActionButtons();
   }
 
   /**
    * Where the gene being chosen is on the gene list in use, while its choice
-   * is the latest; -1 otherwise.
+   * is the latest and its view is in focus; -1 otherwise.
    * @returns {number}
    */
   function choiceUnderWay() {
-    if (choosing === null || !interactionOwner.isCurrent(choosing.token)) return -1;
+    if (choosing === null || choosing.viewId !== state.getActiveViewId() || !interactionOwner.isCurrent(choosing.token)) return -1;
     return state.locateVarField(choosing.field);
   }
 
+  /** Whether the latest gene choice waiting its turn is for `viewId`. */
+  function isQueuedFor(viewId) {
+    return queuedView === null || queuedView === viewId;
+  }
+
   /**
-   * Whether a gene choice is under way: dispatched and waiting its turn
-   * (`chooseGene`), or the latest choice and being read (`selectGene`). The
+   * Whether a gene choice is under way for the view in focus: dispatched and
+   * waiting its turn (`chooseGene`), or the latest choice and being read (`selectGene`). The
    * field selector holds its menus and shows no obs field while it is.
    * @returns {boolean}
    */
   function isChoosing() {
-    return queuedChoices > 0
-      || (choosing !== null && interactionOwner.isCurrent(choosing.token));
+    const viewId = state.getActiveViewId();
+    return (queuedChoices > 0 && isQueuedFor(viewId))
+      || (choosing !== null && choosing.viewId === viewId && interactionOwner.isCurrent(choosing.token));
   }
 
   /**
@@ -730,18 +986,28 @@ export function initGeneExpressionSelector(options) {
    * except a newer choice, Cancel or another dataset.
    *
    * It is the implementation of the action `color.by` for a gene (the
-   * field selector provides it): the controls dispatch the action.
+   * field selector provides it): the controls dispatch the action. Its load
+   * reads the gene as the choice under way, drawing it on the cells read so
+   * far while a subsample's gene index is built, and stops before showing
+   * it (`loadEnd`); its landing shows it. The search names the gene and the
+   * menus are held until its action has ended.
+   *
+   * A load goes on when the person selects another view, whose menus and
+   * colors it leaves alone; the view it is for has the partial colors.
    *
    * @param {number} originalIdx
-   * @param {{signal?: AbortSignal|null, onUnshown?: ((message: string) => void)|null}} [options] -
-   *   The action's signal; `onUnshown` hears the sentence said when the gene
+   * @param {{viewId?: string, signal?: AbortSignal|null, onUnshown?: ((message: string) => void)|null, loadEnd?: ((end: () => void) => void)|null}} [options] -
+   *   The view it is for, the one in focus by default; the action's signal; `onUnshown` hears the sentence said when the gene
    *   is not shown, its name marked as data (`quoteName`), so the action can
-   *   refuse with it
-   * @returns {Promise<Object|null>} The activation, or null when not shown
+   *   refuse with it; `loadEnd`, for the action's load alone: takes what to
+   *   do once the action has ended (the load's `ctx.onEnd`)
+   * @returns {Promise<Object|null>} The activation (the choice's token for a
+   *   load), or null when not shown
    */
-  function selectGene(originalIdx, { signal = null, onUnshown = null } = {}) {
+  function selectGene(originalIdx, { viewId = state.getActiveViewId(), signal = null, onUnshown = null, loadEnd = null } = {}) {
     assertAlive();
     const chosen = findGeneEntry(originalIdx);
+    const inFocus = () => state.getActiveViewId() === viewId;
     // `sentence(name)`: told the person with the gene's name, handed to the
     // action with it marked as data.
     const unshown = (key, sentence) => {
@@ -759,16 +1025,19 @@ export function initGeneExpressionSelector(options) {
       // gene is no longer wanted.
       if (genePrefetch.current() !== index) cancelGenePrefetch();
       // The choice shows at once, while the cells it is read on settle.
-      hideGeneDropdown();
-      geneSearchStatus.textContent = '';
-      selectedGeneOriginalIdx = index;
-      categoricalSelect.value = noneFieldValue;
-      continuousSelect.value = noneFieldValue;
-      geneSearch.value = field.key;
-      updateGeneActionButtons();
+      if (inFocus()) {
+        hideGeneDropdown();
+        geneSearchStatus.textContent = '';
+        selectedGeneOriginalIdx = index;
+        categoricalSelect.value = noneFieldValue;
+        continuousSelect.value = noneFieldValue;
+        nameInBox(field.key);
+        updateGeneActionButtons();
+      }
       // Named before the field selector is told, so the menus it renders
       // from the choices under way see this one.
-      choosing = { token, field };
+      choosing = { token, field, viewId };
+      if (queuedKey === field.key) queuedView ??= viewId;
       callbacks.onBusyChanged(true);
       let datasetGeneration = null;
       // The gene list in use came to have no such gene.
@@ -776,8 +1045,18 @@ export function initGeneExpressionSelector(options) {
       const chosenKey = field.key;
       // A gene of a subsample's cell-major matrix shows on more cells as
       // they are read (`showPartialVarField`); the colors of the field
-      // shown come back if it is not shown in the end.
+      // shown come back if it is not shown in the end, however it ended.
       let partial = false;
+      // Ended, however (shown, failed, a newer choice, Stop, a session
+      // restore): the field selector names and holds its menus from the
+      // choices under way now.
+      const end = () => {
+        if (choosing?.token === token) choosing = null;
+        if (destroyed) return;
+        if (interactionOwner.isCurrent(token)) updateGeneActionButtons(false);
+        callbacks.onBusyChanged(false);
+      };
+      loadEnd?.(end);
       try {
         return await useOpenCells(async () => {
           datasetGeneration = callbacks.onAdoptDatasetGeneration();
@@ -786,6 +1065,7 @@ export function initGeneExpressionSelector(options) {
           // a default): the choice follows its gene to the list in use
           // (`DataState.locateVarField`) and reads it there.
           for (;;) {
+            const list = state.getVarAxisGeneration();
             const at = state.locateVarField(field);
             if (at < 0) {
               gone = true;
@@ -794,16 +1074,18 @@ export function initGeneExpressionSelector(options) {
             if (at !== index || readVarInventory()[at] !== field) {
               index = at;
               field = readVarInventory()[at];
-              choosing = { token, field };
-              selectedGeneOriginalIdx = index;
-              geneSearch.value = field.key;
+              choosing = { token, field, viewId };
+              if (inFocus()) {
+                selectedGeneOriginalIdx = index;
+                nameInBox(field.key);
+              }
             }
             try {
               await state.ensureVarFieldLoaded(index, {
                 signal: token.signal,
                 priority: 'high',
                 onPartial: column => {
-                  if (interactionOwner.isCurrent(token) && readDatasetGeneration() === datasetGeneration) {
+                  if (inFocus() && interactionOwner.isCurrent(token) && readDatasetGeneration() === datasetGeneration) {
                     partial = state.showPartialVarField(index, column) || partial;
                   }
                 }
@@ -816,7 +1098,7 @@ export function initGeneExpressionSelector(options) {
                 || cancellationKind(error) === 'user'
                 || !interactionOwner.isCurrent(token)
                 || readDatasetGeneration() !== datasetGeneration
-                || readVarInventory()[index] === field
+                || state.getVarAxisGeneration() === list
               ) {
                 throw error;
               }
@@ -826,8 +1108,10 @@ export function initGeneExpressionSelector(options) {
             if (readDatasetGeneration() !== datasetGeneration) {
               throw cancelled('superseded', 'Field loading was superseded by a replacement dataset generation.');
             }
-            if (readVarInventory()[index] === field) break;
+            if (state.getVarAxisGeneration() === list) break;
           }
+          // Read: the action's landing shows it (the cells read so far stay drawn until then).
+          if (loadEnd !== null) return token;
           const info = requireFieldInfo(
             state.setActiveVarField(index),
             field
@@ -839,8 +1123,8 @@ export function initGeneExpressionSelector(options) {
         // Ended: a refresh names what is shown again.
         if (choosing?.token === token) choosing = null;
         const sameDataset = datasetGeneration === null || readDatasetGeneration() === datasetGeneration;
-        if (partial && sameDataset && !isCancellation(error)) {
-          state.restoreActiveFieldColors();
+        if (partial && sameDataset && state.viewContexts.has(viewId)) {
+          await inView(state, viewId, () => state.restoreActiveFieldColors());
         }
         if (isCancellation(error)) {
           const reason = unshownChoiceReason(
@@ -854,6 +1138,8 @@ export function initGeneExpressionSelector(options) {
             selectedGeneOriginalIdx = -1;
             syncFromState();
           }
+          // Its view closed: its action says so.
+          if (!state.viewContexts.has(viewId)) return null;
           if (gone && interactionOwner.isCurrent(token)) {
             unshown(chosenKey, name => `${name} is not shown: the gene list changed while it was read (${placePath(PLACES.session, PLACES.dataMapping)}) and no longer has it.`);
           } else if (reason !== null) {
@@ -876,12 +1162,7 @@ export function initGeneExpressionSelector(options) {
         }
         throw selectionError;
       } finally {
-        if (choosing?.token === token) choosing = null;
-        if (interactionOwner.isCurrent(token)) updateGeneActionButtons(false);
-        // Ended, however (shown, failed, a newer choice, Stop, a session
-        // restore): the field selector names and holds its menus from the
-        // choices under way now.
-        if (!destroyed) callbacks.onBusyChanged(false);
+        if (loadEnd === null) end();
       }
     }, { signal });
   }
@@ -899,9 +1180,11 @@ export function initGeneExpressionSelector(options) {
     // field menus are held until it ends, as while its gene is read.
     hideGeneDropdown();
     geneSearchStatus.textContent = '';
+    typing = false;
     geneSearch.value = geneKey;
     queuedChoices++;
     queuedKey = geneKey;
+    queuedView = viewOfChoice(state);
     callbacks.onBusyChanged(true);
     return getActions().dispatch('color.by', { field: { source: FieldSource.VAR, key: geneKey } }).then(
       ({ outcome }) => outcome,
@@ -916,6 +1199,12 @@ export function initGeneExpressionSelector(options) {
       syncFromState();
       callbacks.onBusyChanged(false);
     });
+  }
+
+  /** What the genes of `list` are known by beside their names, made when a name is first looked for in it. */
+  function knownOtherwise(list) {
+    if (!otherNames.has(list)) otherNames.set(list, otherNamesOf(list.map(({ field }) => field.key), geneIdentities(state.varData)));
+    return otherNames.get(list);
   }
 
   /** The gene list as the lookup reads it (`utils/gene-lookup.js`). */
@@ -939,11 +1228,12 @@ export function initGeneExpressionSelector(options) {
   function colorByGene(geneKey) {
     assertAlive();
     if (typeof geneKey !== 'string' || geneKey.length === 0) {
-      throw new TypeError('Gene to color by must be its exact key');
+      throw new ContractError('gene-key', 'Gene to color by must be its exact key');
     }
     const list = geneListForLookup();
     const outcome = resolveExactGene(geneKey, {
       keys: geneFieldList.map(entry => entry.field.key),
+      others: knownOtherwise(geneFieldList),
       ...list,
     });
     if (outcome.kind !== 'match') {
@@ -952,9 +1242,51 @@ export function initGeneExpressionSelector(options) {
     return chooseGene(geneFieldList[outcome.position].field.key);
   }
 
+  /**
+   * What a query typed in another box finds here (the find field), as this
+   * list finds it, best first. `name`: lower-cased; `called`: the common name
+   * it was found by, or null; `option`: the row this list draws; `choose`:
+   * color by it, as a press of that row does; `sure`: whether Enter takes the
+   * first; `said`: this list's line about the names; `leave`: what is typed
+   * needs no gene's common name; `closed`: the list that shows them closed.
+   *
+   * @param {string} query - Not blank
+   * @param {() => void} onMore - Told when more names are read than this answer looked through
+   * @returns {import('../find/find-ranking.js').GenesFound}
+   */
+  function featuresFound(query, onMore) {
+    assertAlive();
+    if (state.areGenesPending() || geneFieldList.length === 0) return NO_GENES;
+    onMoreElsewhere = onMore;
+    // Read once, and not again for each letter where they cannot be.
+    if (othersUnread === null) void readOtherFeatures();
+    const list = searchList();
+    const others = list.features;
+    const { known, matches, chosen, meant } = genesNamed(list, query.trim());
+    const resultOf = at => ({ ...resultAt(matches[at].position, others), called: matches[at].called });
+    return {
+      count: matches.length,
+      name: at => {
+        const { position } = matches[at];
+        return position < geneSearchKeys.length ? geneSearchKeys[position] : others[position - geneSearchKeys.length].feature.toLowerCase();
+      },
+      called: at => matches[at].called,
+      option: at => buildGeneOption(resultOf(at)),
+      choose: at => {
+        const name = nameOfResult(resultOf(at));
+        reportGeneSelectionFailure(chooseGene(name), name);
+      },
+      sure: chosen !== null,
+      said: known.said ?? describeCommonName(`“${query.trim()}”`, meant),
+      leave: commonNames.leave,
+      closed: commonNames.closed,
+    };
+  }
+
   async function clearGeneSelection() {
     assertAlive();
     selectedGeneOriginalIdx = -1;
+    typing = false;
     geneSearch.value = '';
     updateGeneActionButtons();
     try {
@@ -981,14 +1313,17 @@ export function initGeneExpressionSelector(options) {
     // A gene being chosen stays named until its choice ends.
     if (choiceUnderWay() >= 0) return;
     selectedGeneOriginalIdx = -1;
-    geneSearch.value = '';
+    nameInBox('');
     updateGeneActionButtons();
   }
 
-  geneCopyBtn.addEventListener('click', () => {
-    if (selectedGeneOriginalIdx >= 0) {
-      callbacks.onDuplicateField(FieldSource.VAR, selectedGeneOriginalIdx);
-    }
+  geneNewBtn.addEventListener('click', () => {
+    const index = selectedGeneOriginalIdx;
+    if (index < 0) return;
+    openNewFieldMenu(geneNewBtn, {
+      duplicate: { run: () => callbacks.onDuplicateField(FieldSource.VAR, index) },
+      cut: { run: () => callbacks.onCutField(FieldSource.VAR, index, geneNewBtn) },
+    });
   }, { signal: lifecycle.signal });
   geneRenameBtn.addEventListener('click', () => {
     if (selectedGeneOriginalIdx >= 0) {
@@ -1022,27 +1357,31 @@ export function initGeneExpressionSelector(options) {
   // Options carry no listeners: the list handles the click.
   geneDropdown.addEventListener('click', (event) => {
     const item = event.target instanceof view.Element
-      ? event.target.closest('.dropdown-item[data-original-idx]')
+      ? event.target.closest('.dropdown-item[data-original-idx], .dropdown-item[data-feature]')
       : null;
     if (item === null || !geneDropdown.contains(item)) return;
-    const entry = findGeneEntry(Number(item.dataset.originalIdx));
-    reportGeneSelectionFailure(chooseGene(entry.field.key), entry.field.key);
+    const name = item.dataset.feature ?? findGeneEntry(Number(item.dataset.originalIdx)).field.key;
+    reportGeneSelectionFailure(chooseGene(name), name);
   }, { signal: lifecycle.signal });
 
   geneSearch.addEventListener('focus', () => {
     geneSearch.select();
-    showGeneDropdown();
+    // Given by the page (the × or the trash pressed has nothing left to act on), the focus asks for no gene.
+    if (!isFocusGiven(geneSearch)) showGeneDropdown();
+  }, { signal: lifecycle.signal });
+  // The box may hold the focus with its list shut: a click on it opens the list.
+  geneSearch.addEventListener('click', () => {
+    if (geneDropdown.hidden) showGeneDropdown();
   }, { signal: lifecycle.signal });
   geneSearch.addEventListener('input', () => {
+    typing = true;
     showGeneDropdown();
   }, { signal: lifecycle.signal });
   geneSearch.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
       // Given up: the box names the gene shown again (or the choice under
       // way), and what was said of the name typed goes with it.
-      hideGeneDropdown();
       geneSearchStatus.textContent = '';
-      syncFromState();
       geneSearch.blur();
       return;
     }
@@ -1055,45 +1394,39 @@ export function initGeneExpressionSelector(options) {
     if (event.key !== 'Enter') return;
     event.preventDefault?.();
     // Enter chooses the active option; with none active, the best match for
-    // what is typed (`rankGeneMatches`: the gene itself, then names starting
-    // with it), read from the box itself, so a paste or a value set without
-    // a keystroke chooses what it says. A name that chooses nothing is said.
+    // what is typed (`rankGenesNamed`: the gene itself, then the gene it is a
+    // common name of, then names starting with it), read from the box itself,
+    // so a paste or a value set without a keystroke chooses what it says. A name that chooses nothing is said.
     const active = geneList.getActiveIndex();
     if (active >= 0 && geneResults[active] !== undefined) {
-      const entry = geneResults[active];
-      reportGeneSelectionFailure(chooseGene(entry.field.key), entry.field.key);
+      const name = nameOfResult(geneResults[active]);
+      reportGeneSelectionFailure(chooseGene(name), name);
       return;
     }
-    const query = geneSearch.value;
-    const list = geneListForLookup();
-    const outcome = resolveTypedGene(query, { loweredKeys: geneSearchKeys, ...list });
+    if (state.otherFeaturesRead() !== null) {
+      chooseTyped(geneSearch.value);
+      return;
+    }
+    // A name typed or pasted before the other modalities' names are read is looked up once they are.
+    const typed = geneSearch.value;
+    void readOtherFeatures().then(() => {
+      if (!destroyed && geneSearch.value === typed) chooseTyped(typed);
+    });
+  }, { signal: lifecycle.signal });
+
+  /** Choose the best match of a name typed, or say why it chooses none. */
+  function chooseTyped(query) {
+    const list = { ...searchList(), ...geneListForLookup() };
+    const outcome = resolveTypedGene(query, { ...list, commonNames: isListed(list, query) ? null : commonNames.ask().names });
     if (outcome.kind === 'empty') return;
     if (outcome.kind !== 'match') {
       if (geneDropdown.hidden) showGeneDropdown();
       geneSearchStatus.textContent = describeUnavailableGene(query, outcome, list.failure);
       return;
     }
-    const entry = geneFieldList[outcome.position];
-    reportGeneSelectionFailure(chooseGene(entry.field.key), entry.field.key);
-  }, { signal: lifecycle.signal });
-  // Left (a click elsewhere, Tab), the box names what is shown -- the gene,
-  // the choice under way, or nothing -- never text that chose no gene; a
-  // choice is made only by Enter or the list (whose click follows this).
-  geneSearch.addEventListener('blur', () => {
-    syncFromState();
-  }, { signal: lifecycle.signal });
-
-  ownerDocument.addEventListener('click', (event) => {
-    if (!(event.target instanceof view.Node)) {
-      throw new TypeError('Gene selector click target must be a Node');
-    }
-    if (
-      !geneSearch.contains(event.target)
-      && !geneDropdown.contains(event.target)
-    ) {
-      hideGeneDropdown();
-    }
-  }, { signal: lifecycle.signal });
+    const name = nameOfResult(resultAt(outcome.position, list.features));
+    reportGeneSelectionFailure(chooseGene(name), name);
+  }
 
   function destroy() {
     if (destroyed) return;
@@ -1102,12 +1435,14 @@ export function initGeneExpressionSelector(options) {
     lifecycle.abort();
     geneDropdown.replaceChildren();
     geneSearchStatus.remove();
+    namesakeLine.remove();
   }
 
   const api = {
     initGeneExpressionDropdown,
     selectGene,
     colorByGene,
+    featuresFound,
     clearGeneSelection,
     clearLocalSelectionUI,
     isChoosing,

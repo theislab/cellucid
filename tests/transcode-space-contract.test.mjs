@@ -18,24 +18,34 @@
  *   directory behind; what a closed tab left (an intent in the catalog of
  *   kept data whose lock nobody holds) is removed when the page idles, and
  *   a directory the catalog does not know is adopted when it is whole,
- *   else removed.
+ *   else removed;
+ * - a file is held until its opening is answered (`openSyncAccess`);
+ * - a pass whose storage gives no answer to the opening of any one of its
+ *   files is made again in memory, in time, asking the person nothing twice.
  */
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import v8 from 'node:v8';
+import vm from 'node:vm';
 
 import { TRANSCODERS } from '../assets/js/data/anndata/transcode/index.js';
+import { transcodeOnce } from '../assets/js/data/anndata/transcode/session.js';
 import {
   TRANSCODED_DIRECTORY, findKeptStore, findKeptStores, holdTranscodedStore, keepDownload, listKeptStores, openKeptJournal, openTranscodeSpace,
   refileKept,
 } from '../assets/js/data/anndata/transcode/space.js';
+import { openIndexFiles } from '../assets/js/data/column-store-placement.js';
 import { keptCatalog } from '../assets/js/data/kept/catalog.js';
 import { collectKept, reconcileNames, sweepPending } from '../assets/js/data/kept/room.js';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { blobByteSource, bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { openZipArchive } from '../assets/js/formats/zip/index.js';
+import { ANSWER_WITHIN_MS } from '../assets/js/utils/indexed-db-open.js';
 import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
+import { until } from './helpers/until.mjs';
+import { onTimers } from './helpers/virtual-time.mjs';
 
 const archive = await openZipArchive(createByteReader(bytesByteSource(new Uint8Array(readFileSync(new URL('./fixtures/rds/corpus.zip', import.meta.url))), { name: 'corpus.zip' })));
 const fileOf = async name => new File([(await archive.entry(`rds/${name}`).read()).slice()], name, { lastModified: 1 });
@@ -88,6 +98,117 @@ test('one pass writes one kept directory whose store reads as the store kept in 
   assert.deepEqual(Object.keys(manifest.checks.files).sort(), blobs.sort(), 'every kept file is checked');
   assert.deepEqual(files, [...blobs, ...blobs.map(name => `${name}.sums`), 'manifest.json'].sort(), 'only what the store refers to is kept');
   assert.deepEqual(await allKeys(kept.store), await allKeys(memory.store));
+});
+
+// A full collection on demand, from a turn of its own: nothing of the code under way is on the stack.
+v8.setFlagsFromString('--expose-gc');
+const collectGarbage = vm.runInNewContext('gc');
+const collected = async () => {
+  await new Promise(resolve => { setImmediate(resolve); });
+  collectGarbage();
+};
+
+test('a file is held until its opening is answered: a pass, a journal, a download, a gene index', async t => {
+  const disk = opfsOnDisk({ meanwhile: collected });
+  t.after(disk.cleanup);
+  const { environment } = disk;
+  /** What `asked` answers; lost, a word of it (an answer that never comes ends no test by itself). */
+  const answerOf = asked => Promise.race([asked, new Promise((_, reject) => { setTimeout(reject, 20_000, new Error('The storage was asked and its answer was lost.')).unref(); })]);
+  const file = await fileOf('seurat5_gzip.rds');
+  const { byteReaderOf } = counted();
+  const kept = await answerOf(TRANSCODERS.rds.transcode({ file }, { byteReaderOf, environment }));
+  const memory = await TRANSCODERS.rds.transcode({ file }, { byteReaderOf, memory: true });
+  assert.deepEqual(await allKeys(kept.store), await allKeys(memory.store));
+  // A large vector goes to a file of its own as it streams.
+  const space = await answerOf(openTranscodeSpace({ kind: 'file', name: 'large' }, { environment }));
+  for (let at = 0; at < 3; at++) {
+    const writer = await answerOf(space.sink.open(4));
+    writer.write(Uint8Array.of(1, 2, 3, 4));
+    assert.equal(writer.close().byteLength, 4);
+  }
+  await space.discard();
+  const journal = await answerOf(openKeptJournal({ parts: { kind: 'remote', key: 'url:a' }, size: 10 }, { environment, tab: 'tab', manifest: { kind: 'parts', size: 10 } }));
+  await journal.discard();
+  const download = await answerOf(keepDownload({ kind: 'remote', key: 'url:b' }, (async function* pieces() { yield Uint8Array.of(5, 6); })(), { name: 'b.h5ad', url: 'https://host.test/b.h5ad', size: 2, environment }));
+  assert.deepEqual([...new Uint8Array(await download.file.arrayBuffer())], [5, 6]);
+  const index = await answerOf(openIndexFiles(['i.bin', 'v.bin'], environment));
+  index['i.bin'].close();
+  index['v.bin'].close();
+  await index.release();
+});
+
+test('a pass whose storage gives no answer to the opening of a file is made again in memory, in time, whichever file it is', async t => {
+  const file = await fileOf('seurat5_gzip.rds');
+  const { byteReaderOf } = counted();
+  const expected = await allKeys((await TRANSCODERS.rds.transcode({ file }, { byteReaderOf, memory: true })).store);
+  /** One pass of the file, the opening numbered `silent` never answered (none for -1): the names opened, what it made, the timer that ended the wait. */
+  const passWith = async silent => {
+    const opened = [];
+    let answer = () => {};
+    // Time stands still but for the wait of the opening that is not answered: how busy the machine is ends no other.
+    const timers = new Set();
+    let waited = null;
+    const clock = {
+      after(ms, callback) {
+        const timer = { ms, callback };
+        if (ms === 0) setImmediate(() => { if (timers.delete(timer)) callback(); });
+        timers.add(timer);
+        return () => timers.delete(timer);
+      },
+    };
+    const never = new Promise(resolve => { answer = resolve; });
+    const disk = opfsOnDisk({
+      meanwhile(name) {
+        if (opened.push(name) - 1 !== silent) return undefined;
+        setImmediate(() => {
+          waited = Math.max(...[...timers].map(timer => timer.ms));
+          for (const timer of [...timers]) if (timers.delete(timer)) timer.callback();
+        });
+        return never;
+      },
+    });
+    t.after(disk.cleanup);
+    const reads = [];
+    const made = await onTimers(clock, () => TRANSCODERS.rds.transcode({ file }, { byteReaderOf, environment: disk.environment, onWholeRead: ({ kept }) => reads.push(kept) }));
+    // Answered after all, it is let go of, and nothing of the pass that ended stays.
+    answer();
+    if (silent >= 0) await until(() => disk.environment.navigator.locks.held.size === 0 && directories(disk.root).length === 0, `nothing left of the pass whose ${opened[silent]} was not answered`);
+    return { opened, made, waited, reads };
+  };
+  const { opened, made, waited, reads } = await passWith(-1);
+  assert.equal(made.conversion.kept, 'opfs');
+  assert.deepEqual([waited, reads], [null, ['opfs']]);
+  assert.ok(opened.includes('p0.bin') && opened.includes('manifest.json') && opened.some(name => name.endsWith('.sums')), opened.join());
+  for (let silent = 0; silent < opened.length; silent++) {
+    const again = await passWith(silent);
+    assert.equal(again.made.conversion.kept, 'memory', opened[silent]);
+    assert.deepEqual(await allKeys(again.made.store), expected, opened[silent]);
+    assert.ok(again.waited > 0 && again.waited <= ANSWER_WITHIN_MS, `${opened[silent]}: ${again.waited} ms`);
+    // The person hears where it is kept in the end.
+    assert.equal(again.reads.at(-1), 'memory', opened[silent]);
+  }
+});
+
+test('a source made again, in memory or after room was made, asks the person once how it is read', async t => {
+  const disk = opfsOnDisk();
+  t.after(disk.cleanup);
+  for (const [ended, passes] of [[() => Object.assign(new Error('No answer.'), { code: 'storage-silent' }), ['opfs', 'memory']], [() => new RangeError('Not the storage.'), ['opfs']]]) {
+    const kinds = [];
+    let asked = 0;
+    const pass = transcodeOnce({
+      identity: { kind: 'file', name: `asked-${passes.length}` }, fileName: 'asked', about: { name: 'asked', host: null }, link: null,
+      decide: async () => { asked++; return { kind: 'file', name: `answered-${passes.length}` }; },
+      context: { environment: disk.environment },
+      build: async space => {
+        kinds.push(space.kind);
+        if (space.kind === 'opfs') throw ended();
+        return [{ name: '', label: 'asked', kind: 'asked', version: null, notes: [], written: { entries: new Map(), used: new Set() } }];
+      },
+    });
+    if (passes.length === 2) assert.equal((await pass).conversion.kept, 'memory');
+    else await assert.rejects(pass, RangeError);
+    assert.deepEqual([kinds, asked], [passes, 1]);
+  }
 });
 
 /** What each record of the catalog of kept data counts beside what its directory holds on disk: `{id, counted, stored}`. */
@@ -226,7 +347,7 @@ test('a refused file, a stopped pass and a full storage leave no directory', asy
   // What a pass keeps is bounded by what the browser's storage takes: a write it refuses is the limit.
   disk.setQuota(4000);
   const space = await openTranscodeSpace({ kind: 'file', name: 'big' }, { environment: disk.environment });
-  await assert.rejects(space.put(new Uint8Array(5000)), error => error.details?.reason === 'storage-full' && /storage for this site is full/.test(error.message));
+  await assert.rejects(space.put(new Uint8Array(5000)), error => error.code === 'storage-full' && error.details.reason === 'storage-full');
   await space.discard();
   assert.deepEqual(directories(disk.root), []);
   assert.deepEqual(await keptCatalog(disk.environment).pending(), [], 'a pass that ended leaves no intent behind');
@@ -273,7 +394,7 @@ test('a payload the parser gives back is deleted at once and no longer counts ag
   const region = writer.close();
   assert.deepEqual(Array.from(await memory.read(region)), [1, 2, 3, 4]);
   memory.sink.release(region);
-  await assert.rejects(memory.read(region), /missing/);
+  await assert.rejects(memory.read(region), { code: 'kept-bytes-missing' });
 });
 
 test('what a closed tab left is removed when the page idles; what a tab holds stays', async t => {

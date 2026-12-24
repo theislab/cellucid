@@ -45,7 +45,7 @@ export const PLACES = Object.freeze({
   history: place('History', { heading: 'history-title' }),
   // The Agents panel and its block.
   agents: place('Agents', { panel: 'agents-section' }),
-  agentConnect: place('Claude and ChatGPT', { heading: 'agent-connect-title' }),
+  agentConnect: place('Your AI app', { heading: 'agent-connect-title' }),
   // Blocks of the Visualization panel.
   performance: place('Performance', { heading: 'renderer-settings-title' }),
   vectorField: place('Vector field', { heading: 'vector-field-title' }),

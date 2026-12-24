@@ -12,22 +12,23 @@
  * @module ui/modules/state/compare
  */
 
-import { trackerView } from './history-source.js';
+import { historyView } from './history-source.js';
+import { ContractError } from '../../../../utils/errors.js';
 
 /**
  * @param {{dispatch: (type: string, params: object) => Promise<{outcome: unknown}>}} options -
  *   the page's dispatcher (`getActions().dispatch`)
  * @returns {(history: object, branchA: string, branchB: string) => Promise<string[]>} the kept views' names
- *   (branches by id, of the tracker in use)
+ *   (branches by id, of the history in use)
  */
 export function createBranchComparison({ dispatch }) {
-  if (typeof dispatch !== 'function') throw new TypeError('Comparing branches needs the action dispatcher.');
+  if (typeof dispatch !== 'function') throw new ContractError('branch-compare-dispatcher', 'Comparing branches needs the action dispatcher.');
   return async function compareBranches(history, branchA, branchB) {
-    const tracker = trackerView(history);
+    const tree = historyView(history);
     const views = [];
     for (const id of [branchA, branchB]) {
-      const branch = tracker?.branch(id);
-      if (branch === undefined) throw new RangeError(`There is no branch "${id}"`);
+      const branch = tree?.branch(id);
+      if (branch === undefined) throw Object.assign(new RangeError(`There is no branch "${id}"`), { code: 'branch-unknown' });
       const { outcome } = await dispatch('view.keep', { branch: branch.name });
       views.push(outcome.view);
     }

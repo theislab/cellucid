@@ -14,7 +14,7 @@
  */
 
 import {
-  compareNames, isGroup, loadBelow, loadSpecsOf, normalizeSelection, numericDtype, pathParts, selectionSize, valueArrayClass,
+  compareNames, isArrayNode, isGroup, loadBelow, loadSpecsOf, normalizeSelection, numericDtype, pathParts, selectionSize, stringDtype, valueArrayClass,
 } from '../../../formats/store.js';
 import { allocateTypedArray, copyTypedArray } from '../../../utils/large-arrays.js';
 import { sharedOnce } from '../../../utils/abort.js';
@@ -128,8 +128,8 @@ export function viewGroup({ path, attrs, children, real = null, sources = real =
  * added child is made on its first access, once. A name the group has is
  * refused: an element is never presented in place of a stored one.
  * `within` names children of the group's own that are presented with
- * children added in turn (a root's `obs` with a column more): each keeps
- * its name and its place.
+ * children added in turn (a root's `obs` with a column more), or read from
+ * elsewhere (`groupWithArrays`): each keeps its name and its place.
  *
  * @param {Object} group
  * @param {Map<string, () => Object>} added - Each added child's name and what makes it
@@ -176,6 +176,28 @@ export function groupWith(group, added, { attrs = null, within = new Map() } = {
   };
   const view = Object.create(group, Object.fromEntries(Object.entries(members).map(([name, value]) => [name, { value, enumerable: true }])));
   return Object.freeze(view);
+}
+
+/**
+ * A group with the arrays at some paths below it read from elsewhere: the
+ * same arrays under the same names, stored another way (an HDF5 file's
+ * matrix kept uncompressed in this browser, `transcode/large-chunks.js`).
+ *
+ * @param {Object} group - Loaded as far as the paths go
+ * @param {Map<string, Object>} arrays - Each path's array node
+ * @returns {Object}
+ */
+export function groupWithArrays(group, arrays) {
+  const own = new Map();
+  const below = new Map();
+  for (const [path, node] of arrays) {
+    const [name, ...rest] = pathParts(path);
+    if (rest.length === 0) own.set(name, () => node);
+    else if (below.has(name)) below.get(name).set(rest.join('/'), node);
+    else below.set(name, new Map([[rest.join('/'), node]]));
+  }
+  for (const [name, inside] of below) own.set(name, () => groupWithArrays(group.get(name), inside));
+  return groupWith(group, new Map(), { within: own });
 }
 
 /**
@@ -228,7 +250,7 @@ export function viewArray(real, { attrs = {}, dtype = real.dtype, shape = real.s
  */
 export function frameIndex(frame) {
   const index = frameIndexNode(frame);
-  if (textArrayOf(index) === null) throw new AnnDataFormatError(`${frame?.path ?? 'A data frame'} has no index of text to name its rows by.`);
+  if (textArrayOf(index) === null) throw new AnnDataFormatError('anndata-frame-index', `${frame?.path ?? 'A data frame'} has no index of text to name its rows by.`);
   return index;
 }
 
@@ -418,6 +440,46 @@ export function sparseColumnOf({ format, shape, indptr, indices, data }, j, { pa
       return out;
     },
   });
+}
+
+/**
+ * An array whose axes after the second hold one entry each (`n × k × 1`) as
+ * the `n × k` array it is: the same values in the same order.
+ *
+ * @param {Object} real - An array node
+ * @returns {Object} `real` itself when it has no such axis
+ */
+export function withoutUnitAxes(real) {
+  const extra = real.shape.slice(2);
+  if (extra.length === 0 || extra.some(extent => extent !== 1)) return real;
+  const shape = real.shape.slice(0, 2);
+  const whole = selection => (selection === undefined ? undefined
+    : [selection[0] ?? [0, shape[0]], selection[1] ?? [0, shape[1]], ...extra.map(() => [0, 1])]);
+  return Object.freeze({
+    ...viewArray(real, { shape, read: (selection, options) => real.read(whole(selection), options) }),
+    chunks: Array.isArray(real.chunks) ? real.chunks.slice(0, 2) : real.chunks,
+    storedBytes: (selection, options) => real.storedBytes(whole(selection), options),
+  });
+}
+
+/**
+ * An AnnData group with each `obsm` array of `n × k × 1` presented as the
+ * `n × k` one it is (`withoutUnitAxes`; loompy's column vectors stacked into
+ * coordinates leave such a t-SNE), so it is listed, drawn and read as any
+ * other. A copy writes the file's own array.
+ *
+ * @param {Object} root - Its `obsm` loaded to its elements
+ * @returns {Object} `root` itself when no array of it has such an axis
+ */
+export function withFlatObsm(root) {
+  const obsm = root.get('obsm');
+  if (!isGroup(obsm)) return root;
+  const flat = new Map(obsm.keys().filter(key => {
+    const node = obsm.get(key);
+    return isArrayNode(node) && withoutUnitAxes(node) !== node;
+  }).map(key => [key, () => withoutUnitAxes(obsm.get(key))]));
+  if (flat.size === 0) return root;
+  return groupWith(root, new Map(), { within: new Map([['obsm', () => groupWith(obsm, new Map(), { within: flat })]]) });
 }
 
 /**
@@ -620,6 +682,76 @@ export function valueArray({ path, dtype, shape, values, attrs = {} }) {
 }
 
 /**
+ * What makes an obs column of values in memory: numbers (whole ones as they
+ * are, an `Int32Array`), or a categorical.
+ *
+ * @param {string} name
+ * @param {{kind: 'numbers', values: Float64Array|Int32Array}|{kind: 'categorical', codes: Int8Array|Int16Array|Int32Array, categories: string[]}} column
+ * @returns {() => Object}
+ */
+export function obsColumn(name, column) {
+  const path = joinPath('/obs', name);
+  const array = (at, values) => valueArray({
+    path: at, shape: [values.length], values, attrs: encodingAttrs('array'),
+    dtype: values instanceof Float64Array ? numericDtype('float', 8) : numericDtype('int', values.BYTES_PER_ELEMENT),
+  });
+  if (column.kind === 'numbers') return () => array(path, column.values);
+  const { codes, categories } = column;
+  return () => viewGroup({
+    path,
+    attrs: { ...encodingAttrs('categorical'), ordered: false },
+    children: new Map([
+      ['codes', () => array(joinPath(path, 'codes'), codes)],
+      ['categories', () => valueArray({
+        path: joinPath(path, 'categories'),
+        dtype: stringDtype({ variable: true, encoding: 'utf-8' }),
+        shape: [categories.length],
+        values: categories,
+        attrs: encodingAttrs('string-array'),
+      })],
+    ]),
+  });
+}
+
+/**
+ * What makes an obsm array of values in memory, `width` a cell.
+ *
+ * @param {string} key
+ * @param {Float64Array} values - Row-major
+ * @param {number} width
+ * @returns {() => Object}
+ */
+export function obsmArray(key, values, width) {
+  return () => valueArray({
+    path: joinPath('/obsm', key), dtype: numericDtype('float', 8), shape: [values.length / width, width], values, attrs: encodingAttrs('array'),
+  });
+}
+
+/**
+ * What makes the tissue an object keeps in `uns`, as scanpy keeps its
+ * sections: of each its images and its scale factors.
+ *
+ * @param {Array<{name: string, images: Map<string, () => Object>, scaleFactors: Array<[string, number|number[]]>}>} sections -
+ *   `name`: the one it is kept under
+ * @returns {Map<string, () => Object>} `uns` entries: `spatial`
+ */
+export function tissueEntries(sections) {
+  const mapping = (at, children) => () => viewGroup({ path: at, attrs: encodingAttrs('dict'), children: new Map(children) });
+  const numbers = (path, value) => () => valueArray({
+    path, dtype: numericDtype('float', 8), ...(Array.isArray(value) ? { shape: [value.length], values: Float64Array.from(value), attrs: encodingAttrs('array') } : { shape: [], values: [value], attrs: encodingAttrs('numeric-scalar') }),
+  });
+  return new Map([['spatial', mapping('/uns/spatial', sections.map(({ name, images, scaleFactors }) => {
+    // A key of a store holds no slash.
+    const key = name.replaceAll('/', '_');
+    const path = joinPath('/uns/spatial', key);
+    return [key, mapping(path, [
+      ['images', mapping(`${path}/images`, images)],
+      ['scalefactors', mapping(`${path}/scalefactors`, scaleFactors.map(([factor, value]) => [factor, numbers(`${path}/scalefactors/${factor}`, value)]))],
+    ])];
+  }))]]);
+}
+
+/**
  * A column window of a cells × features sparse matrix: features `[start,
  * start + count)` of the CSR matrix `matrix` as a matrix of their own (one
  * feature type of a 10x file, whose features are stored together). The node
@@ -627,7 +759,8 @@ export function valueArray({ path, dtype, shape, values, attrs = {} }) {
  * matrix and the window; the expression readers read it through the real
  * matrix (`matrix-access.js`), so every window of one matrix shares its
  * gene index. Its arrays are the real matrix's: a reader that does not know
- * windows must not read them.
+ * windows must not read them. A window of a matrix whose arrays wait for its
+ * row pointers (`cell-subset.js`) says that they do, as the matrix does.
  *
  * @param {Object} matrix - A `csr_matrix` group (cells × features)
  * @param {{start: number, count: number, path: string}} window
@@ -641,6 +774,9 @@ export function columnWindowMatrix(matrix, { start, count, path }) {
     attrs: { ...matrix.attrs, shape: [Number(shape[0]), count] },
     ownAttributes: ['shape'],
     children: () => new Map(matrix.keys().map(key => [key, () => matrix.get(key)])),
-    extra: { columnWindow: Object.freeze({ matrix, start, count }) },
+    extra: {
+      columnWindow: Object.freeze({ matrix, start, count }),
+      ...(typeof matrix.rowPointersPending === 'function' ? { rowPointersPending: matrix.rowPointersPending, load: matrix.load } : {}),
+    },
   });
 }

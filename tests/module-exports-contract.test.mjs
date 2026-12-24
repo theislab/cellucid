@@ -19,8 +19,11 @@
  *   that calls a member the application never calls only tests dead code. A
  *   member a developer could call from the console through a page global is
  *   not read by that alone either: what nothing calls goes.
+ * - a name has one address: the module that makes it exports it, and a
+ *   folder's `index.js` may give it again as the folder's own. Another module
+ *   that passes on a name it imports gives one thing two homes.
  *
- * Both are read from the module graph (`tests/helpers/module-exports.mjs`:
+ * All are read from the module graph (`tests/helpers/module-exports.mjs`:
  * TypeScript's parser over every source, imports followed through
  * re-exports and dynamic imports). Planted graphs, first, show that each
  * way a name is imported counts and that a name nothing imports is found.
@@ -62,6 +65,13 @@ const NOT_IMPORTED = Object.freeze([
       + '`tests/testthat/test-session-layout.R`)',
   },
   {
+    module: 'assets/js/app/history/value-parts.js',
+    name: 'MAX_VALUE_TEXT',
+    reason: "the longest text a session's value may expand to, which the Python and R session readers refuse past too: "
+      + "their tests read it through Node and compare (cellucid-python `tests/test_session_layout.py`, cellucid-r "
+      + '`tests/testthat/test-session-layout.R`)',
+  },
+  {
     module: 'assets/js/analytics/schema.js',
     name: 'GA4_CUSTOM_DEFINITIONS',
     reason: "the owner's list of what GA4 admin registers so each parameter shows in reports, held complete against `EVENTS` by its contract; nothing in the page reads it",
@@ -75,6 +85,11 @@ const NOT_IMPORTED = Object.freeze([
     module: 'assets/js/app/ui/modules/figure-export/utils/figure-export-worker-client.js',
     name: 'setFigureExportWorkerFactory',
     reason: "Node has no Web Worker: a test runs the worker's handler in its own thread (`tests/helpers/figure-export-worker-in-process.mjs`)",
+  },
+  {
+    module: 'assets/js/data/byte-range-cache-client.js',
+    name: 'setByteRangeCacheWorkerFactory',
+    reason: "Node has no Web Worker: a test runs the cache's worker in its own thread (`tests/helpers/byte-range-cache-in-process.mjs`), or ends the one a test started on real threads",
   },
   {
     module: 'assets/js/app/ui/modules/seen-addresses.js',
@@ -126,6 +141,12 @@ const NOT_IMPORTED = Object.freeze([
     name: 'usePriorsOf',
     reason: "the decoders' priors are read once from the browser's user agent; a test seeds another engine's",
   },
+  {
+    module: 'assets/js/numerics/engine/member.js',
+    name: 'warmKernels',
+    reason: 'a member warms the kernels inside its own module; only a process run with V8\'s natives can say whether that '
+      + 'left them optimised, so a test imports it by its URL in a child of its own (`tests/numerics-neighbors.test.mjs`)',
+  },
 ]);
 
 /** A graph of planted sources under `assets/js/` and `tests/`, every file of it present. */
@@ -138,6 +159,12 @@ function planted(files) {
 /** The repository's graph, read once for the tests that read it. */
 let repositoryGraph = null;
 const repository = () => (repositoryGraph ??= readModuleExports());
+
+/** Every name a module passes on (`export { a } from`, or an import exported again), an `index.js` apart. */
+const passedOn = graph => [...graph.modules]
+  .filter(([module]) => module.startsWith('assets/js/') && !module.endsWith('/index.js'))
+  .flatMap(([module, { passedOn: names }]) => names.map(name => `${module} ${name}`))
+  .sort();
 
 const unimportedOf = graph => graph.unimported().map(({ module, name }) => `${module} ${name}`).sort();
 
@@ -228,6 +255,20 @@ test('every name a module exports is imported by what runs it, or has a reason o
     assert.ok(reportedNames.has(`${module} ${name}`), `${module} ${name}: listed, and now imported by the application`);
     assert.ok(reason.length > 0, `${module} ${name}: listed with its reason`);
   }
+});
+
+test('a name passed on by another module than an index.js is found, by either way of writing it', () => {
+  const graph = planted({
+    'assets/js/a.js': 'export const one = 1;\nexport const two = 2;\nexport const three = 3;',
+    'assets/js/passing.js': "import { two } from './a.js';\nexport { one } from './a.js';\nexport { two };\nconst own = two;\nexport { own };",
+    'assets/js/folder/index.js': "export { three } from '../a.js';",
+  });
+  assert.deepEqual(passedOn(graph), ['assets/js/passing.js one', 'assets/js/passing.js two']);
+});
+
+test('a name has one address: only an index.js passes on what another module makes', () => {
+  assert.deepEqual(passedOn(repository()), [],
+    'import the name where it is read from the module that makes it, and drop the second export');
 });
 
 test('a member nothing reads is found, and a member called, passed on or named in a list is not', () => {

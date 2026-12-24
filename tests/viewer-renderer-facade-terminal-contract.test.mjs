@@ -324,18 +324,18 @@ test('renderer facade recursively fences cached ownership and reflection escapes
 
   assert.throws(
     () => programs.mutateArgument(programs),
-    /read-only/,
+    { code: 'facade-read-only' },
   );
   const returnedMutation = programs.getReturnedMutation();
   assert.throws(
     () => Reflect.apply(returnedMutation, null, [programs]),
-    /read-only/,
+    { code: 'facade-read-only' },
   );
   assert.equal(renderer.programs.nested.value, 1);
   assert.equal(renderer.programs.injected, undefined);
   assert.equal(renderer.programs.returnInjected, undefined);
 
-  assert.throws(() => programs.hostileAccessor, /read-only/);
+  assert.throws(() => programs.hostileAccessor, { code: 'facade-read-only' });
   const hostileProgramsAccessor =
     Object.getOwnPropertyDescriptor(
       programs,
@@ -343,7 +343,7 @@ test('renderer facade recursively fences cached ownership and reflection escapes
     );
   assert.throws(
     () => hostileProgramsAccessor.get(),
-    /read-only/,
+    { code: 'facade-read-only' },
   );
   const nonConfigOwner = programs.nonConfigOwner;
   const nonConfigAccessor =
@@ -353,11 +353,11 @@ test('renderer facade recursively fences cached ownership and reflection escapes
     );
   assert.throws(
     () => nonConfigOwner.hostileAccessor,
-    /non-configurable accessor/,
+    { code: 'facade-non-configurable-accessor' },
   );
   assert.throws(
     () => nonConfigAccessor.get(),
-    /non-configurable accessor/,
+    { code: 'facade-non-configurable-accessor' },
   );
   assert.equal(renderer.programs.accessorNested.value, 5);
   assert.equal(renderer.programs.accessorInjected, undefined);
@@ -386,11 +386,11 @@ test('renderer facade recursively fences cached ownership and reflection escapes
   lockedDataDescriptor.value[1] = 99;
   assert.throws(
     () => invariantOwner.lockedAccessor,
-    /non-configurable accessor/,
+    { code: 'facade-non-configurable-accessor' },
   );
   assert.throws(
     () => lockedAccessorDescriptor.get(),
-    /non-configurable accessor/,
+    { code: 'facade-non-configurable-accessor' },
   );
   assert.deepEqual([...renderer.invariantOwnerData], [21, 22]);
   assert.deepEqual(
@@ -414,7 +414,7 @@ test('renderer facade recursively fences cached ownership and reflection escapes
   assert.equal(returnedInstance.value, 51);
   assert.throws(
     () => { returnedInstance.value = 52; },
-    /read-only/,
+    { code: 'facade-read-only' },
   );
   assert.equal(
     facade.acceptsReturnedConstructor(ReturnedConstructor),
@@ -439,9 +439,9 @@ test('renderer facade recursively fences cached ownership and reflection escapes
     configurable: true,
     value: privateMethodBound,
   });
-  assert.throws(() => privateMethod(), /Private renderer method/);
-  assert.throws(() => facade.privateAlias(), /Private renderer method/);
-  assert.throws(() => facade.privateDefinedAlias(), /Private renderer method/);
+  assert.throws(() => privateMethod(), { code: 'facade-private-method' });
+  assert.throws(() => facade.privateAlias(), { code: 'facade-private-method' });
+  assert.throws(() => facade.privateDefinedAlias(), { code: 'facade-private-method' });
 
   const ownPrivateDescriptor =
     Object.getOwnPropertyDescriptor(
@@ -460,27 +460,27 @@ test('renderer facade recursively fences cached ownership and reflection escapes
     );
   assert.throws(
     () => ownPrivateDescriptor.value.call(facade),
-    /Private renderer (?:method|callable)/,
+    { code: 'facade-private-method' },
   );
   assert.throws(
     () => rendererPrototype._mutateFromPrototype(),
-    /Private renderer callable/,
+    { code: 'facade-private-method' },
   );
   assert.throws(
     () => prototypePrivateDescriptor.value.call(facade),
-    /Private renderer callable/,
+    { code: 'facade-private-method' },
   );
   assert.throws(
     () => facade._hostilePrivateAccessor,
-    /Private renderer callable/,
+    { code: 'facade-private-method' },
   );
   assert.throws(
     () => privateAccessorDescriptor.get.call(facade),
-    /Private renderer callable/,
+    { code: 'facade-private-method' },
   );
   assert.throws(
     () => privateAccessorDescriptor.set.call(facade, () => {}),
-    /Private renderer callable/,
+    { code: 'facade-private-method' },
   );
   assert.equal(renderer.privateAccessorCalls, 0);
   assert.equal(renderer.quality, undefined);
@@ -488,7 +488,7 @@ test('renderer facade recursively fences cached ownership and reflection escapes
 
   assert.throws(
     () => rendererPrototype.mutatePrototypeReceiver('raw-prototype'),
-    /read-only/,
+    { code: 'facade-read-only' },
   );
   assert.equal(rawRendererPrototype.prototypeMutation, undefined);
   const publicPrototypeDescriptor =
@@ -533,20 +533,20 @@ test('renderer facade recursively fences cached ownership and reflection escapes
       'escaped',
       { value: { id: 'raw' } },
     ),
-    /read-only/,
+    { code: 'facade-read-only' },
   );
-  assert.throws(() => Object.freeze(programs), /non-extensible/);
-  assert.throws(() => Object.freeze(facade), /non-extensible/);
+  assert.throws(() => Object.freeze(programs), { code: 'facade-non-extensible' });
+  assert.throws(() => Object.freeze(facade), { code: 'facade-non-extensible' });
   assert.throws(
     () => { rendererPrototype.injected = () => renderer._positions; },
-    /read-only/,
+    { code: 'facade-read-only' },
   );
   assert.equal(Object.isExtensible(renderer), true);
   assert.equal(Object.isExtensible(renderer.programs), true);
 
   assert.throws(
     () => { programs.full = { id: 'replacement' }; },
-    /read-only/,
+    { code: 'facade-read-only' },
   );
   assert.throws(
     () => { constructorPrototype.dispose = () => {}; },
@@ -578,10 +578,7 @@ test('renderer facade recursively fences cached ownership and reflection escapes
   for (const mutate of terminalMutations) {
     assert.throws(
       mutate,
-      error => (
-        error?.name === 'ViewerContextLostError' &&
-        /unavailable after WebGL context loss/.test(error.message)
-      ),
+      { name: 'ViewerContextLostError' },
     );
   }
 
@@ -645,6 +642,6 @@ test('renderer facade reports every drawing mutation and no read', () => {
 
   assert.throws(
     () => createViewerRendererFacade(new Renderer(), () => null),
-    /mutation observer/,
+    { code: 'facade-mutation-observer' },
   );
 });

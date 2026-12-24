@@ -6,7 +6,9 @@
  * - Resize from every edge and corner, by pointer (mouse, pen, touch) and keyboard
  * - Internal panel splitters, by pointer and keyboard
  * - Moving by the header; a double-click on it maximizes
- * - Size and splits remembered per analysis (shared/analysis-view-sizes.js)
+ * - The room of the window, until it is given a size
+ * - The statistics under the plot, or in a column beside it in a wide view (`statisticsBeside`)
+ * - What a person gave of its size and splits remembered per analysis (shared/analysis-view-sizes.js)
  * - A pane offered only while it holds something (`offerPanes`): no options
  *   column, statistics or statistical analysis that would stand empty
  * - Full screen on a narrow screen, with a touch grip on its split
@@ -14,10 +16,10 @@
  */
 
 import { purgePlot } from '../../plots/plotly-loader.js';
-import { createExportToolbar } from './export.js';
-import { coalesceToFrame } from '../../../ui/components/controls.js';
+import { createExportToolbar, createPlotFileSize } from './export.js';
+import { createPressLine } from './press-answer.js';
+import { coalesceToFrame, createButton } from '../../../ui/components/controls.js';
 import {
-  FLOATING_MARGIN,
   RESIZE_EDGES,
   clampFloatingPosition,
   keyboardResizeTravel,
@@ -27,6 +29,7 @@ import {
 import { analysisViewSizes } from '../../shared/analysis-view-sizes.js';
 import { capturePointer } from '../../../ui/pointer-capture.js';
 import { wireAppDialog } from '../../../ui/components/app-dialog.js';
+import { combineErrors, throwCombined } from '../../../../utils/errors.js';
 import { formatCountOf } from '../../../../utils/format-units.js';
 import { promiseWithResolvers } from '../../../../utils/promise-resolvers.js';
 import { mediaMatches } from '../../../../utils/media-query.js';
@@ -35,17 +38,21 @@ import { mediaMatches } from '../../../../utils/media-query.js';
 // CONSTANTS
 // =============================================================================
 
+/** The least each part of a view keeps, in px, as its stylesheet has it. */
 const MIN_SIZES = {
-  optionsWidth: 200,      // Right panel min width
-  plotWidth: 250,         // Left plot area min width
-  footerHeight: 200,      // Bottom panels min height
-  bodyHeight: 200,        // Main body min height
-  statsWidth: 200,        // Stats panel min width
-  annotationsWidth: 200,  // Annotations panel min width
+  optionsWidth: 200,      // The options column
+  plotWidth: 250,         // The plot
+  bodyHeight: 224,        // The plot with its options: the plot's 200 and the padding around it
+  footerHeight: 200,      // The statistics under the plot
+  columnWidth: 280,       // The statistics beside it
+  pane: 200,              // Each of the two panes of the statistics, along their split
 };
+/** The most the options column takes, in px, and the statistics of a view's height or width, as its stylesheet has them. */
+const MAX_OPTIONS_WIDTH = 400;
+const MOST_STATISTICS = 0.5;
+/** What a splitter takes, in px. */
+const SPLITTER = 8;
 
-const FOCUSABLE_SELECTOR =
-  'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 let analysisModalIdCounter = 0;
 
 /**
@@ -60,49 +67,29 @@ const OFFERED_PANES = Object.freeze({
 });
 
 /**
- * The splits whose size a drag or a remembered size writes, each an inline
- * custom property of its pane, read back by `rememberModalSizes` while the
- * pane is not offered: the stylesheet gives each its default (_modals.css).
+ * The splits a person moves, each an inline custom property of what lays it
+ * out that stands only once one is given: the stylesheet has each pane's own
+ * share of the view (_modals.css). The statistics' height and the summary's
+ * width are of a view that has them under the plot, their width and the
+ * summary's height of one that has them beside it.
  */
-const OPTIONS_WIDTH = '--analysis-modal-options-width';
-const FOOTER_HEIGHT = '--analysis-modal-footer-height';
+const SPLITS = Object.freeze({
+  optionsWidth: ['.analysis-modal-options', '--analysis-modal-options-width'],
+  footerHeight: ['.analysis-modal-footer-area', '--analysis-modal-footer-height'],
+  statsWidth: ['.analysis-modal-stats-panel', '--analysis-modal-stats-width'],
+  columnWidth: ['.analysis-modal-footer-area', '--analysis-modal-column-width'],
+  statsHeight: ['.analysis-modal-footer-area', '--analysis-modal-stats-height'],
+});
 
-function getFocusableElements(modal) {
-  return [...modal.querySelectorAll(FOCUSABLE_SELECTOR)].filter(element => {
-    if (
-      element.disabled === true ||
-      element.hidden === true ||
-      element.getAttribute?.('aria-hidden') === 'true' ||
-      element.getAttribute?.('tabindex') === '-1'
-    ) {
-      return false;
-    }
-    if (
-      typeof element.getClientRects === 'function' &&
-      element.getClientRects().length === 0
-    ) {
-      return false;
-    }
-    return true;
-  });
-}
+/**
+ * From this width a view wider than high has its statistics in a column beside
+ * the plot, in px: the plot has the larger room that way. A narrower one, or
+ * one that stands upright, has them under it.
+ */
+const COLUMN_FROM = 1400;
 
-function restoreModalFocus(modal) {
-  const previous = modal._previouslyFocusedElement ?? null;
-  modal._previouslyFocusedElement = null;
-  if (
-    previous === null ||
-    typeof previous.focus !== 'function' ||
-    previous.isConnected === false
-  ) {
-    return;
-  }
-  try {
-    previous.focus({ preventScroll: true });
-  } catch {
-    previous.focus();
-  }
-}
+/** Whether a view of a size has its statistics beside the plot. */
+const statisticsBeside = ({ width, height }) => width >= COLUMN_FROM && width > height;
 
 function captureInlineStyle(style, property) {
   return {
@@ -135,6 +122,20 @@ function restoreUserSelectStyles(style, snapshots) {
   restoreInlineStyle(style, '-webkit-user-select', snapshots.webkit);
 }
 
+/** The arrows that move a splitter: across a standing one, along the height a lying one, all of them the corner where two cross (null). */
+const SPLITTER_KEYS = Object.freeze({ vertical: 'ArrowLeft ArrowRight', horizontal: 'ArrowUp ArrowDown', null: 'ArrowLeft ArrowRight ArrowUp ArrowDown' });
+
+/**
+ * A splitter stands (`vertical`) between panes beside each other, or lies (`horizontal`) between one above the other.
+ *
+ * @param {Element} splitter
+ * @param {'vertical'|'horizontal'} orientation
+ */
+function orient(splitter, orientation) {
+  splitter.setAttribute('aria-orientation', orientation);
+  splitter.setAttribute('aria-keyshortcuts', SPLITTER_KEYS[orientation]);
+}
+
 /**
  * An internal splitter: a focusable separator, moved by pointer or arrows.
  *
@@ -148,14 +149,9 @@ function createSplitter(className, orientation, label) {
   const splitter = document.createElement('div');
   splitter.className = className;
   splitter.setAttribute('role', 'separator');
-  if (orientation !== null) splitter.setAttribute('aria-orientation', orientation);
+  if (orientation === null) splitter.setAttribute('aria-keyshortcuts', SPLITTER_KEYS.null);
+  else orient(splitter, orientation);
   splitter.setAttribute('aria-label', label);
-  splitter.setAttribute(
-    'aria-keyshortcuts',
-    orientation === 'vertical'
-      ? 'ArrowLeft ArrowRight'
-      : orientation === 'horizontal' ? 'ArrowUp ArrowDown' : 'ArrowLeft ArrowRight ArrowUp ArrowDown'
-  );
   splitter.tabIndex = 0;
   return splitter;
 }
@@ -176,7 +172,9 @@ function createSplitter(className, orientation, label) {
  * @param {Function} [options.onCloseError] - Observer for event-triggered close failures
  * @param {Function} [options.onExportPNG] - Export PNG callback; without it the toolbar has no PNG button
  * @param {Function} [options.onExportSVG] - Export SVG callback; without it the toolbar has no SVG button
+ * @param {Function} [options.onExportPDF] - Export PDF callback; without it the toolbar has no PDF button
  * @param {Function} [options.onExportCSV] - Export CSV callback; without it the toolbar has no CSV button
+ * @param {Function} [options.onAddToFigure] - Adds the plot to the figure page; without it the toolbar has no such button
  * @returns {HTMLElement}
  */
 export function createAnalysisModal(options = {}) {
@@ -186,7 +184,9 @@ export function createAnalysisModal(options = {}) {
     onCloseError,
     onExportPNG,
     onExportSVG,
-    onExportCSV
+    onExportPDF,
+    onExportCSV,
+    onAddToFigure
   } = options;
   for (const [name, callback] of [
     ['beforeClose', beforeClose],
@@ -215,7 +215,6 @@ export function createAnalysisModal(options = {}) {
   modal._onClose = onClose ?? null;
   modal._onCloseError = onCloseError ?? null;
   modal._closePromise = null;
-  modal._previouslyFocusedElement = null;
   // The app dialog it is opened through (`openModal`); null until then.
   modal._appDialog = null;
 
@@ -249,9 +248,22 @@ export function createAnalysisModal(options = {}) {
     requestModalClose(modal);
   });
 
+  // The view may fill the window, and a message that comes meanwhile never
+  // changes its size: with no room beside it, the line that stands for the
+  // messages takes this empty part of the header (`beside-dialog.js`).
+  const lineRoom = document.createElement('div');
+  lineRoom.className = 'analysis-modal-header-room';
+  lineRoom.setAttribute('data-line-room', '');
+
   header.appendChild(title);
+  header.appendChild(lineRoom);
   header.appendChild(closeBtn);
   content.appendChild(header);
+
+  // What is said of the result shown: the line it has in its panel (`base-analysis-ui.js` `_expandedLine`).
+  const status = document.createElement('div');
+  status.className = 'analysis-modal-status';
+  content.appendChild(status);
 
   // Main body with resizable grid: plot + options
   const body = document.createElement('div');
@@ -266,13 +278,13 @@ export function createAnalysisModal(options = {}) {
   plotSection.appendChild(plotContainer);
   body.appendChild(plotSection);
 
-  // Vertical resizer between plot and options
-  const verticalResizer = createSplitter(
-    'analysis-modal-resizer analysis-modal-resizer-vertical',
+  // Between the plot and its options
+  const optionsSplitter = createSplitter(
+    'analysis-modal-resizer analysis-modal-resizer-options',
     'vertical',
     'Plot and plot options split'
   );
-  body.appendChild(verticalResizer);
+  body.appendChild(optionsSplitter);
 
   // Right side: Options panel
   const optionsPanel = document.createElement('div');
@@ -280,7 +292,7 @@ export function createAnalysisModal(options = {}) {
 
   const optionsTitle = document.createElement('div');
   optionsTitle.className = 'analysis-options-title';
-  const exportToolbar = createExportToolbar({ onExportPNG, onExportSVG, onExportCSV });
+  const exportToolbar = createExportToolbar({ onExportPNG, onExportSVG, onExportPDF, onExportCSV });
   if (exportToolbar.childElementCount > 0) {
     exportToolbar.classList.add('analysis-options-export-toolbar');
 
@@ -299,6 +311,26 @@ export function createAnalysisModal(options = {}) {
     exportRow.appendChild(exportToolbar);
     optionsTitle.appendChild(exportRow);
   }
+  if (onExportPNG || onExportSVG || onExportPDF) {
+    const fileSize = createPlotFileSize();
+    optionsTitle.appendChild(fileSize.root);
+    modal._cleanupFns.push(fileSize.stop);
+  }
+  // What a press of these did stands on one line with the last of them.
+  modal._answers = null;
+  if (exportToolbar.childElementCount > 0 || onAddToFigure) {
+    modal._answers = createPressLine({ label: 'About the last press' });
+    const row = document.createElement('div');
+    row.className = 'press-answer-row analysis-options-answer';
+    if (onAddToFigure) {
+      row.appendChild(createButton({
+        label: 'Add to figure', title: 'Add the whole plot to the figure page, beside your views and other plots',
+        className: 'btn-compact', onClick: onAddToFigure,
+      }));
+    }
+    row.appendChild(modal._answers.root);
+    optionsTitle.appendChild(row);
+  }
 
   const optionsTitleText = document.createElement('span');
   optionsTitleText.className = 'analysis-options-title-text';
@@ -313,27 +345,26 @@ export function createAnalysisModal(options = {}) {
   body.appendChild(optionsPanel);
   content.appendChild(body);
 
-  // Horizontal resizer between body and footer
-  const horizontalResizer = createSplitter(
-    'analysis-modal-resizer analysis-modal-resizer-horizontal',
+  // Between the plot and the statistics, under it or beside it
+  const statisticsSplitter = createSplitter(
+    'analysis-modal-resizer analysis-modal-resizer-statistics',
     'horizontal',
     'Plot and statistics split'
   );
-  content.appendChild(horizontalResizer);
+  content.appendChild(statisticsSplitter);
 
-  // Intersection resizer (corner handle for both vertical and horizontal resize)
-  const intersectionResizer = createSplitter(
+  // Where the two cross, while the statistics are under the plot
+  const cornerSplitter = createSplitter(
     'analysis-modal-resizer-intersection',
     null,
     'Plot, plot options and statistics split'
   );
-  content.appendChild(intersectionResizer);
+  content.appendChild(cornerSplitter);
 
-  // Footer area with two panels: Summary Stats (left) + Statistical Annotations (right)
+  // The statistics: the summary, then the statistical analysis
   const footerArea = document.createElement('div');
   footerArea.className = 'analysis-modal-footer-area';
 
-  // Summary stats panel (left)
   const statsPanel = document.createElement('div');
   statsPanel.className = 'analysis-modal-stats-panel';
 
@@ -348,15 +379,14 @@ export function createAnalysisModal(options = {}) {
 
   footerArea.appendChild(statsPanel);
 
-  // Footer panel resizer
-  const footerResizer = createSplitter(
-    'analysis-modal-resizer analysis-modal-resizer-vertical',
+  // Between the two
+  const summarySplitter = createSplitter(
+    'analysis-modal-resizer analysis-modal-resizer-summary',
     'vertical',
     'Summary statistics and statistical analysis split'
   );
-  footerArea.appendChild(footerResizer);
+  footerArea.appendChild(summarySplitter);
 
-  // Statistical annotations panel (right)
   const annotationsPanel = document.createElement('div');
   annotationsPanel.className = 'analysis-modal-annotations-panel';
 
@@ -395,7 +425,7 @@ export function createAnalysisModal(options = {}) {
 
   // Initialize internal panel resizers
   modal._cleanupFns.push(
-    initializeResizers(content, body, footerArea, verticalResizer, horizontalResizer, footerResizer, intersectionResizer, optionsPanel, () => rememberModalSizes(modal))
+    initializeResizers(content, { options: optionsSplitter, statistics: statisticsSplitter, summary: summarySplitter, corner: cornerSplitter }, () => rememberModalSizes(modal))
   );
 
   // Initialize modal dragging
@@ -408,6 +438,7 @@ export function createAnalysisModal(options = {}) {
   modal._statsContent = statsContent;
   modal._annotationsContent = annotationsContent;
   modal._title = title;
+  modal._status = status;
   // The region every expanded-view render replaces (plot, stats, annotations).
   modal._body = body;
 
@@ -499,23 +530,24 @@ function modalViewport() {
 
 /**
  * The least size the content still lays out in: the plot's and the options'
- * least widths beside each other, and the header, the plot's least height
- * and the footer's least height above each other; a pane the view does not
+ * least widths beside each other, and the header, the line of the result, the
+ * plot's least height and the statistics' least height above each other; a pane the view does not
  * offer takes no room (`offerPanes`).
  *
  * @param {HTMLElement} content
  */
 function contentMinimum(content) {
   const header = content.querySelector('.analysis-modal-header');
-  const vertical = content.querySelector('.analysis-modal-resizer-vertical');
-  const horizontal = content.querySelector('.analysis-modal-resizer-horizontal');
-  const options = offers(content, 'options') ? MIN_SIZES.optionsWidth + (vertical?.offsetWidth ?? 0) : 0;
-  const footer = offersFooter(content) ? MIN_SIZES.footerHeight + (horizontal?.offsetHeight ?? 0) : 0;
+  const options = offers(content, 'options') ? MIN_SIZES.optionsWidth + SPLITTER : 0;
+  const footer = offersFooter(content) ? MIN_SIZES.footerHeight + SPLITTER : 0;
   return {
     minWidth: MIN_SIZES.plotWidth + options + 2,
-    minHeight: (header?.offsetHeight ?? 0) + MIN_SIZES.bodyHeight + footer + 2
+    minHeight: (header?.offsetHeight ?? 0) + statusHeight(content) + MIN_SIZES.bodyHeight + footer + 2
   };
 }
+
+/** The height of the line of the result under the header (0: none is said). */
+const statusHeight = content => content.querySelector('.analysis-modal-status')?.offsetHeight ?? 0;
 
 /** Give the content its least size (`contentMinimum`), which its stylesheet holds it to. */
 function writeContentMinimum(content) {
@@ -539,20 +571,38 @@ function writeContentBox(content, rect) {
   content.style.top = `${Math.round(rect.top)}px`;
   content.style.width = `${Math.round(rect.width)}px`;
   content.style.height = `${Math.round(rect.height)}px`;
-  capContentToViewport(content);
+  placeStatistics(content);
 }
 
-/**
- * A view keeps the size it was given; a smaller window only cuts it to the
- * screen less the margins, as a floating panel is (`_accordion.css`), so
- * widening the window again gives the size back. A cap of `none` (to lift
- * the stylesheet's 860 px) would let a view sized on a large window run past
- * a smaller one's edges. The phone layout's full screen
- * overrides it (`_modals.css`).
- */
-function capContentToViewport(content) {
-  content.style.maxWidth = `calc(100vw - ${2 * FLOATING_MARGIN}px)`;
-  content.style.maxHeight = `calc(100dvh - ${2 * FLOATING_MARGIN}px)`;
+/** The statistics stand where the view's size puts them (`statisticsBeside`), which its stylesheet lays out, their splitters with them. */
+function placeStatistics(content) {
+  const beside = statisticsBeside({ width: content.offsetWidth, height: content.offsetHeight });
+  content.toggleAttribute('data-statistics-beside', beside);
+  orient(content.querySelector('.analysis-modal-resizer-statistics'), beside ? 'vertical' : 'horizontal');
+  orient(content.querySelector('.analysis-modal-resizer-summary'), beside ? 'horizontal' : 'vertical');
+}
+
+/** The style that holds a size of a view, and its property: the view's own box, or a pane's split. */
+function sizeAt(content, name) {
+  const [selector, property] = SPLITS[name] ?? [null, name];
+  return { style: (selector === null ? content : content.querySelector(selector)).style, property };
+}
+
+/** What a person gave of a view's size and splits, in px: what stands inline. */
+function givenSizes(content) {
+  const given = {};
+  for (const name of ['width', 'height', ...Object.keys(SPLITS)]) {
+    const { style, property } = sizeAt(content, name);
+    const value = parseFloat(style.getPropertyValue(property));
+    if (value > 0) given[name] = value;
+  }
+  return given;
+}
+
+/** Give a view a size, in whole px. */
+function giveSize(content, name, value) {
+  const { style, property } = sizeAt(content, name);
+  style.setProperty(property, `${Math.round(value)}px`);
 }
 
 /**
@@ -572,34 +622,17 @@ function syncModalHandles(content, handles) {
 }
 
 /**
- * Remember this view's size and splits for the next expanded view of the
- * same analysis. A full-screen phone layout is not a size the user chose.
+ * Remember what a person gave of this view's size and splits for the next
+ * expanded view of the same analysis; what was not given stays the view's own
+ * and follows the window. A full-screen phone layout is not a size the user
+ * chose.
  *
  * @param {HTMLElement} modal
  */
 function rememberModalSizes(modal) {
   const key = modal._sizeKey ?? null;
   if (key === null || isFullScreenLayout()) return;
-  const content = modal._content;
-  const options = modal.querySelector('.analysis-modal-options');
-  const footer = modal.querySelector('.analysis-modal-footer-area');
-  const stats = modal.querySelector('.analysis-modal-stats-panel');
-  // A split the view does not show (a pane not offered, `offerPanes`) is not the person's now: it is remembered as
-  // the view holds it (the size a drag or the opening gave it, else the stylesheet's), the statistics' share as last
-  // remembered, else half the view.
-  const before = analysisViewSizes.expandedViewSize(key);
-  const held = (element, property) => parseFloat(getComputedStyle(element).getPropertyValue(property));
-  const size = {
-    width: content.offsetWidth,
-    height: content.offsetHeight,
-    optionsWidth: offers(content, 'options') ? options.offsetWidth : held(options, OPTIONS_WIDTH),
-    footerHeight: offersFooter(content) ? footer.offsetHeight : held(footer, FOOTER_HEIGHT),
-    statsWidth: offers(content, 'stats') && offers(content, 'annotations')
-      ? stats.offsetWidth
-      : before?.statsWidth ?? Math.round(content.offsetWidth / 2)
-  };
-  if (Object.values(size).some(value => !(value > 0))) return;
-  analysisViewSizes.personResizedExpandedView(key, size);
+  analysisViewSizes.personResizedExpandedView(key, givenSizes(modal._content));
 }
 
 /**
@@ -612,10 +645,13 @@ function rememberModalSizes(modal) {
 function toggleModalMaximize(modal, content) {
   if (isFullScreenLayout()) return;
   if (modal._restoreRect) {
-    writeContentBox(content, modal._restoreRect);
+    // A view that had not been given a size has the window's room again.
+    Object.assign(content.style, modal._restoreRect);
+    placeStatistics(content);
     modal._restoreRect = null;
   } else {
-    modal._restoreRect = contentBox(content);
+    const { left, top, width, height } = content.style;
+    modal._restoreRect = { left, top, width, height };
     const { viewportWidth, viewportHeight } = modalViewport();
     writeContentBox(content, maximizedFloatingRect({
       sidebarRight: 0,
@@ -671,7 +707,9 @@ function initializeModalResize(modal, content, handles) {
   const onPointerDown = (e) => {
     if (active !== null || e.button !== 0 || isFullScreenLayout()) return;
     const handle = e.currentTarget;
-    e.preventDefault();
+    // The press keeps its default, which focuses the handle (a separator
+    // keys move too), so Ctrl/⌘+Z next undoes the history, not a field typed
+    // in before; the page selects no text while it resizes (below).
     e.stopPropagation();
     previousBodyCursor = captureInlineStyle(document.body.style, 'cursor');
     previousBodyUserSelect = captureUserSelectStyles(document.body.style);
@@ -804,345 +842,201 @@ function layoutOffsetWithin(element, ancestor) {
   return { left, top };
 }
 
+/** The pointer over a splitter being moved, by the way it moves. */
+const SPLIT_CURSORS = Object.freeze({ x: 'col-resize', y: 'row-resize', xy: 'nwse-resize' });
+
 /**
- * Initialize internal panel resizable behavior using flexbox and direct pixel manipulation
- * This approach is more predictable than CSS Grid fr units for resizing
- * @param {HTMLElement} content - Modal content element
- * @param {HTMLElement} body - Modal body element
- * @param {HTMLElement} footerArea - Footer area element
- * @param {HTMLElement} verticalResizer - Vertical resizer between plot and options
- * @param {HTMLElement} horizontalResizer - Horizontal resizer between body and footer
- * @param {HTMLElement} footerResizer - Footer panel resizer
- * @param {HTMLElement} intersectionResizer - Corner intersection resizer
- * @param {HTMLElement} optionsPanel - Options panel element
+ * Move the splits of an expanded view, by pointer and by arrows: the options'
+ * width, the statistics' height under the plot or their width beside it
+ * (`statisticsBeside`), the summary's share of the statistics, and, at the
+ * corner where the first two cross, both. What is given stands on the panes
+ * (`SPLITS`).
+ *
+ * @param {HTMLElement} content
+ * @param {{options: HTMLElement, statistics: HTMLElement, summary: HTMLElement, corner: HTMLElement}} splitters
  * @param {() => void} onCommit - Runs when a drag or a key has changed a split.
+ * @returns {() => void} Teardown.
  */
-function initializeResizers(content, body, footerArea, verticalResizer, horizontalResizer, footerResizer, intersectionResizer, optionsPanel, onCommit) {
-  // State tracking
-  let activeResizer = null; // 'vertical' | 'horizontal' | 'footer' | 'intersection'
-  let startX = 0;
-  let startY = 0;
-  let startOptionsWidth = 0;
-  let startFooterHeight = 0;
-  let startStatsWidth = 0;
-  /** Sizes measured once at pointerdown; see `startResize`. */
-  let resizeBounds = null;
-  let capturedPointerId = null;
-  let capturedPointerTarget = null;
-  let intersectionFrame = null;
+function initializeResizers(content, splitters, onCommit) {
+  /** @type {{type: string, startX: number, startY: number, target: Element, pointerId: number}|null} */
+  let active = null;
+  /** The sizes as a move starts, measured once; see `measureStart`. */
+  let start = null;
+  let cornerFrame = null;
   let previousBodyCursor = null;
   let previousBodyUserSelect = null;
 
-  // Get elements
-  const statsPanel = footerArea.querySelector('.analysis-modal-stats-panel');
+  const optionsPanel = content.querySelector('.analysis-modal-options');
+  const statistics = content.querySelector('.analysis-modal-footer-area');
+  const summary = content.querySelector('.analysis-modal-stats-panel');
+  const body = content.querySelector('.analysis-modal-body');
+  const isBeside = () => content.hasAttribute('data-statistics-beside');
+  /** The way a splitter moves now. */
+  const wayOf = type => (type === 'corner' ? 'xy' : splitters[type].getAttribute('aria-orientation') === 'vertical' ? 'x' : 'y');
 
-  // Position the intersection resizer at the corner of vertical and horizontal
-  // resizers. Layout offsets, not client rectangles: the content box is under
+  // The corner stands where the splitters of the options and of the statistics
+  // cross. Layout offsets, not client rectangles: the content box is under
   // a `scale()` open transition, and a rectangle read while it runs is scaled
   // about the box center, so the corner landed somewhere different on every
   // open depending on how far the transition had got.
-  const updateIntersectionPosition = () => {
-    // The narrow layout hides every internal resizer (`display: none`), and a
-    // box that is not rendered has no offset parent and no corner to mark.
-    if (
-      verticalResizer.offsetParent === null ||
-      horizontalResizer.offsetParent === null
-    ) {
-      return;
-    }
-    const intersectionSize = 16;
-    const vertical = layoutOffsetWithin(verticalResizer, content);
-    const horizontal = layoutOffsetWithin(horizontalResizer, content);
-    const leftPos =
-      vertical.left + (verticalResizer.offsetWidth / 2) - (intersectionSize / 2);
-    const topPos =
-      horizontal.top + (horizontalResizer.offsetHeight / 2) - (intersectionSize / 2);
-
-    intersectionResizer.style.left = `${leftPos}px`;
-    intersectionResizer.style.top = `${topPos}px`;
-    intersectionResizer.style.right = 'auto';
+  const placeCorner = () => {
+    // A box that is not rendered has no offset parent and no corner to mark:
+    // the narrow layout hides these splitters, a wide view its corner.
+    if (splitters.corner.offsetParent === null || splitters.options.offsetParent === null || splitters.statistics.offsetParent === null) return;
+    const size = splitters.corner.offsetWidth;
+    const { left } = layoutOffsetWithin(splitters.options, content);
+    const { top } = layoutOffsetWithin(splitters.statistics, content);
+    splitters.corner.style.left = `${left + (splitters.options.offsetWidth - size) / 2}px`;
+    splitters.corner.style.top = `${top + (splitters.statistics.offsetHeight - size) / 2}px`;
   };
 
-  const scheduleIntersectionPosition = () => {
-    if (intersectionFrame !== null) return;
-    intersectionFrame = requestAnimationFrame(() => {
-      intersectionFrame = null;
-      updateIntersectionPosition();
+  const scheduleCorner = () => {
+    if (cornerFrame !== null) return;
+    cornerFrame = requestAnimationFrame(() => {
+      cornerFrame = null;
+      placeCorner();
     });
   };
 
-  // Everything a resize measures is fixed for its duration, so it is
-  // measured once at its start; moves then only compute and write.
+  // Everything a move measures is fixed for its duration, so it is measured
+  // once at its start; moves then only compute and write.
   const measureStart = () => {
-    startOptionsWidth = optionsPanel.offsetWidth;
-    startFooterHeight = footerArea.offsetHeight;
-    startStatsWidth = statsPanel ? statsPanel.offsetWidth : 0;
-    const headerEl = content.querySelector('.analysis-modal-header');
-    resizeBounds = {
-      bodyWidth: body.getBoundingClientRect().width,
-      verticalResizerWidth: verticalResizer.offsetWidth,
-      contentHeight: content.getBoundingClientRect().height,
-      headerHeight: headerEl ? headerEl.offsetHeight : 0,
-      horizontalResizerHeight: horizontalResizer.offsetHeight,
-      footerWidth: footerArea.getBoundingClientRect().width,
-      footerResizerWidth: footerResizer.offsetWidth
+    start = {
+      beside: isBeside(),
+      options: optionsPanel.offsetWidth,
+      body: body.offsetWidth,
+      statistics: { width: statistics.offsetWidth, height: statistics.offsetHeight },
+      summary: { width: summary.offsetWidth, height: summary.offsetHeight },
+      content: { width: content.clientWidth, height: content.clientHeight },
+      header: content.querySelector('.analysis-modal-header').offsetHeight + statusHeight(content),
     };
   };
 
-  // Each splitter reports the size of the panel it moves.
+  // Each splitter reports the size of the panes it moves.
   const syncSplitterValues = () => {
-    verticalResizer.setAttribute('aria-valuenow', String(Math.round(optionsPanel.offsetWidth)));
-    verticalResizer.setAttribute('aria-valuetext', `Plot options ${formatCountOf(Math.round(optionsPanel.offsetWidth), 'pixel')} wide`);
-    horizontalResizer.setAttribute('aria-valuenow', String(Math.round(footerArea.offsetHeight)));
-    horizontalResizer.setAttribute('aria-valuetext', `Statistics ${formatCountOf(Math.round(footerArea.offsetHeight), 'pixel')} tall`);
-    if (statsPanel) {
-      footerResizer.setAttribute('aria-valuenow', String(Math.round(statsPanel.offsetWidth)));
-      footerResizer.setAttribute('aria-valuetext', `Summary statistics ${formatCountOf(Math.round(statsPanel.offsetWidth), 'pixel')} wide`);
+    const beside = isBeside();
+    for (const [type, size, words] of [
+      ['options', optionsPanel.offsetWidth, value => `Plot options ${value} wide`],
+      ['statistics', beside ? statistics.offsetWidth : statistics.offsetHeight, value => `Statistics ${value} ${beside ? 'wide' : 'tall'}`],
+      ['summary', beside ? summary.offsetHeight : summary.offsetWidth, value => `Summary statistics ${value} ${beside ? 'tall' : 'wide'}`],
+    ]) {
+      splitters[type].setAttribute('aria-valuenow', String(Math.round(size)));
+      splitters[type].setAttribute('aria-valuetext', words(formatCountOf(Math.round(size), 'pixel')));
     }
   };
 
-  // Start resize handler using pointer events
-  const startResize = (e, type) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (activeResizer !== null) return;
-
-    activeResizer = type;
-    startX = e.clientX;
-    startY = e.clientY;
-    measureStart();
-
-    // Add resizing class for visual feedback
-    if (type === 'vertical' || type === 'intersection') {
-      verticalResizer.classList.add('resizing');
-    }
-    if (type === 'horizontal' || type === 'intersection') {
-      horizontalResizer.classList.add('resizing');
-    }
-    if (type === 'footer') {
-      footerResizer.classList.add('resizing');
-    }
-    if (type === 'intersection') {
-      intersectionResizer.classList.add('resizing');
-    }
-
-    // Set cursor based on resize type
-    const cursors = {
-      vertical: 'col-resize',
-      horizontal: 'row-resize',
-      footer: 'col-resize',
-      intersection: 'nwse-resize'
-    };
-    previousBodyCursor = captureInlineStyle(
-      document.body.style,
-      'cursor'
-    );
-    previousBodyUserSelect = captureUserSelectStyles(document.body.style);
-    document.body.style.setProperty('cursor', cursors[type]);
-    setUserSelect(document.body.style, 'none');
-
-    // Capture pointer for reliable tracking
-    capturedPointerTarget = e.currentTarget ?? e.target;
-    capturedPointerId = e.pointerId;
-    try {
-      capturedPointerTarget.setPointerCapture(capturedPointerId);
-    } catch (error) {
-      activeResizer = null;
-      capturedPointerTarget = null;
-      capturedPointerId = null;
-      verticalResizer.classList.remove('resizing');
-      horizontalResizer.classList.remove('resizing');
-      footerResizer.classList.remove('resizing');
-      intersectionResizer.classList.remove('resizing');
-      restoreInlineStyle(
-        document.body.style,
-        'cursor',
-        previousBodyCursor
-      );
-      restoreUserSelectStyles(
-        document.body.style,
-        previousBodyUserSelect
-      );
-      previousBodyCursor = null;
-      previousBodyUserSelect = null;
-      throw error;
-    }
-  };
+  const give = (name, size, least, most) => giveSize(content, name, Math.max(least, Math.min(size, most)));
 
   // Pointer moves arrive several times per frame. Each one only computes the
-  // target sizes from the bounds measured at pointerdown; the sizes are
-  // written once per frame, followed by the intersection handle's position.
-  const applyResize = coalesceToFrame((deltaX, deltaY, type) => {
-    const bounds = resizeBounds;
-    if (bounds === null) return;
-
-    // Vertical resizer (options panel width). Dragging left (negative deltaX)
-    // widens the options panel.
-    if (type === 'vertical' || type === 'intersection') {
-      const maxOptionsWidth = bounds.bodyWidth - MIN_SIZES.plotWidth - bounds.verticalResizerWidth;
-      const newOptionsWidth = Math.max(
-        MIN_SIZES.optionsWidth,
-        Math.min(startOptionsWidth - deltaX, maxOptionsWidth)
-      );
-      optionsPanel.style.setProperty(OPTIONS_WIDTH, `${newOptionsWidth}px`);
+  // target sizes from what was measured as the move started; the sizes are
+  // written once per frame, followed by the corner's place. The options, the
+  // statistics beside the plot and those under it all grow toward the plot.
+  const applyMove = coalesceToFrame((dx, dy, type) => {
+    if (start === null) return;
+    if (type === 'options' || type === 'corner') {
+      give('optionsWidth', start.options - dx, MIN_SIZES.optionsWidth, Math.min(MAX_OPTIONS_WIDTH, start.body - MIN_SIZES.plotWidth - SPLITTER));
     }
-
-    // Horizontal resizer (footer height). Dragging up raises the footer.
-    if (type === 'horizontal' || type === 'intersection') {
-      const maxFooterHeight = bounds.contentHeight - bounds.headerHeight
-        - MIN_SIZES.bodyHeight - bounds.horizontalResizerHeight;
-      const newFooterHeight = Math.max(
-        MIN_SIZES.footerHeight,
-        Math.min(startFooterHeight - deltaY, maxFooterHeight)
-      );
-      footerArea.style.setProperty(FOOTER_HEIGHT, `${newFooterHeight}px`);
+    if ((type === 'statistics' || type === 'corner') && start.beside) {
+      give('columnWidth', start.statistics.width - dx, MIN_SIZES.columnWidth, start.content.width * MOST_STATISTICS);
+    } else if (type === 'statistics' || type === 'corner') {
+      give('footerHeight', start.statistics.height - dy, MIN_SIZES.footerHeight, Math.min(start.content.height * MOST_STATISTICS, start.content.height - start.header - MIN_SIZES.bodyHeight - SPLITTER));
     }
-
-    // Footer resizer (stats/annotations split)
-    if (type === 'footer' && statsPanel) {
-      const maxStatsWidth = bounds.footerWidth - MIN_SIZES.annotationsWidth - bounds.footerResizerWidth;
-      const newStatsWidth = Math.max(
-        MIN_SIZES.statsWidth,
-        Math.min(startStatsWidth + deltaX, maxStatsWidth)
-      );
-      statsPanel.style.flex = 'none';
-      statsPanel.style.width = `${newStatsWidth}px`;
+    if (type === 'summary') {
+      const [name, size, room] = start.beside ? ['statsHeight', start.summary.height + dy, start.statistics.height] : ['statsWidth', start.summary.width + dx, start.statistics.width];
+      give(name, size, MIN_SIZES.pane, room - MIN_SIZES.pane - SPLITTER);
     }
-
-    if (type === 'vertical' || type === 'horizontal' || type === 'intersection') {
-      updateIntersectionPosition();
-    }
+    placeCorner();
   });
 
-  // Pointer move handler
-  const handlePointerMove = (e) => {
-    if (!activeResizer) return;
-    applyResize(e.clientX - startX, e.clientY - startY, activeResizer);
-  };
-
-  const finishResize = ({ updatePosition = true } = {}) => {
-    if (
-      activeResizer === null &&
-      capturedPointerTarget === null
-    ) {
-      return;
-    }
-
-    // The last move of the drag is applied before the drag ends.
-    applyResize.flush();
-    resizeBounds = null;
-
-    // Remove resizing classes
-    verticalResizer.classList.remove('resizing');
-    horizontalResizer.classList.remove('resizing');
-    footerResizer.classList.remove('resizing');
-    intersectionResizer.classList.remove('resizing');
-
-    const pointerTarget = capturedPointerTarget;
-    const pointerId = capturedPointerId;
-    activeResizer = null;
-    capturedPointerTarget = null;
-    capturedPointerId = null;
-    restoreInlineStyle(
-      document.body.style,
-      'cursor',
-      previousBodyCursor
-    );
-    restoreUserSelectStyles(
-      document.body.style,
-      previousBodyUserSelect
-    );
+  const release = () => {
+    const { target, pointerId } = active;
+    active = null;
+    for (const splitter of Object.values(splitters)) splitter.classList.remove('resizing');
+    restoreInlineStyle(document.body.style, 'cursor', previousBodyCursor);
+    restoreUserSelectStyles(document.body.style, previousBodyUserSelect);
     previousBodyCursor = null;
     previousBodyUserSelect = null;
-
     if (
-      pointerTarget !== null &&
-      pointerId !== null &&
-      typeof pointerTarget.releasePointerCapture === 'function' &&
-      (
-        typeof pointerTarget.hasPointerCapture !== 'function' ||
-        pointerTarget.hasPointerCapture(pointerId)
-      )
+      typeof target.releasePointerCapture === 'function' &&
+      (typeof target.hasPointerCapture !== 'function' || target.hasPointerCapture(pointerId))
     ) {
-      pointerTarget.releasePointerCapture(pointerId);
-    }
-
-    // Final position update for intersection
-    if (updatePosition) {
-      updateIntersectionPosition();
-      syncSplitterValues();
-      onCommit();
+      target.releasePointerCapture(pointerId);
     }
   };
-  const handlePointerUp = () => finishResize();
-  const handlePointerCancel = () => finishResize();
-  const handleWindowBlur = () => finishResize();
 
-  // Attach pointer event handlers to resizers
-  const onVerticalDown = (e) => startResize(e, 'vertical');
-  const onHorizontalDown = (e) => startResize(e, 'horizontal');
-  const onFooterDown = (e) => startResize(e, 'footer');
-  const onIntersectionDown = (e) => startResize(e, 'intersection');
-
-  // Arrows move a splitter as a drag would: left or up moves it left or up.
-  const keyResize = (type) => (e) => {
-    if (e.altKey || e.ctrlKey || e.metaKey || activeResizer !== null) return;
-    const step = e.shiftKey ? 64 : 16;
-    const horizontalKeys = type !== 'horizontal';
-    const verticalKeys = type === 'horizontal' || type === 'intersection';
-    let dx = 0;
-    let dy = 0;
-    if (horizontalKeys && e.key === 'ArrowLeft') dx = -step;
-    else if (horizontalKeys && e.key === 'ArrowRight') dx = step;
-    else if (verticalKeys && e.key === 'ArrowUp') dy = -step;
-    else if (verticalKeys && e.key === 'ArrowDown') dy = step;
-    else return;
-    e.preventDefault();
+  const onPointerDown = type => (e) => {
+    // The press keeps its default, which focuses the splitter, as a window
+    // edge's does (`onPointerDown` above).
     e.stopPropagation();
+    if (active !== null) return;
+    const target = e.currentTarget ?? e.target;
+    target.setPointerCapture(e.pointerId);
+    active = { type, startX: e.clientX, startY: e.clientY, target, pointerId: e.pointerId };
     measureStart();
-    applyResize(dx, dy, type);
-    applyResize.flush();
-    resizeBounds = null;
+    for (const part of type === 'corner' ? ['options', 'statistics', 'corner'] : [type]) splitters[part].classList.add('resizing');
+    previousBodyCursor = captureInlineStyle(document.body.style, 'cursor');
+    previousBodyUserSelect = captureUserSelectStyles(document.body.style);
+    document.body.style.setProperty('cursor', SPLIT_CURSORS[wayOf(type)]);
+    setUserSelect(document.body.style, 'none');
+  };
+
+  const onPointerMove = (e) => {
+    if (active !== null) applyMove(e.clientX - active.startX, e.clientY - active.startY, active.type);
+  };
+
+  const finishMove = ({ commit = true } = {}) => {
+    if (active === null) return;
+    // The last move of the drag is applied before the drag ends.
+    applyMove.flush();
+    start = null;
+    release();
+    if (!commit) return;
+    placeCorner();
     syncSplitterValues();
     onCommit();
   };
-  const onVerticalKey = keyResize('vertical');
-  const onHorizontalKey = keyResize('horizontal');
-  const onFooterKey = keyResize('footer');
-  const onIntersectionKey = keyResize('intersection');
-  verticalResizer.addEventListener('keydown', onVerticalKey);
-  horizontalResizer.addEventListener('keydown', onHorizontalKey);
-  footerResizer.addEventListener('keydown', onFooterKey);
-  intersectionResizer.addEventListener('keydown', onIntersectionKey);
-  verticalResizer.addEventListener('focus', syncSplitterValues);
-  horizontalResizer.addEventListener('focus', syncSplitterValues);
-  footerResizer.addEventListener('focus', syncSplitterValues);
+  const onEnd = () => finishMove();
 
-  verticalResizer.addEventListener('pointerdown', onVerticalDown);
-  horizontalResizer.addEventListener('pointerdown', onHorizontalDown);
-  footerResizer.addEventListener('pointerdown', onFooterDown);
-  intersectionResizer.addEventListener('pointerdown', onIntersectionDown);
+  // Arrows move a splitter as a drag would: left or up moves it left or up.
+  const onKeyDown = type => (e) => {
+    if (e.altKey || e.ctrlKey || e.metaKey || active !== null) return;
+    const step = e.shiftKey ? KEY_STEP_LARGE_PX : KEY_STEP_PX;
+    const [way, dx, dy] = { ArrowLeft: ['x', -step, 0], ArrowRight: ['x', step, 0], ArrowUp: ['y', 0, -step], ArrowDown: ['y', 0, step] }[e.key] ?? [null, 0, 0];
+    if (way === null || !wayOf(type).includes(way)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    measureStart();
+    applyMove(dx, dy, type);
+    applyMove.flush();
+    start = null;
+    syncSplitterValues();
+    onCommit();
+  };
 
-  // Global pointer move/up handlers
-  document.addEventListener('pointermove', handlePointerMove);
-  document.addEventListener('pointerup', handlePointerUp);
-  document.addEventListener('pointercancel', handlePointerCancel);
-  window.addEventListener('blur', handleWindowBlur);
+  // What listens: each splitter to its own press, keys and focus, the page to a move and its end.
+  const listeners = [
+    ...Object.entries(splitters).flatMap(([type, splitter]) => [
+      [splitter, 'pointerdown', onPointerDown(type)],
+      [splitter, 'keydown', onKeyDown(type)],
+      [splitter, 'focus', syncSplitterValues],
+    ]),
+    [document, 'pointermove', onPointerMove],
+    [document, 'pointerup', onEnd],
+    [document, 'pointercancel', onEnd],
+    [window, 'blur', onEnd],
+    [window, 'resize', scheduleCorner],
+  ];
+  for (const [target, name, listener] of listeners) target.addEventListener(name, listener);
 
-  // Update intersection position on window resize
-  const onWindowResize = scheduleIntersectionPosition;
-  window.addEventListener('resize', onWindowResize);
-
-  // Create a ResizeObserver to update intersection position when content changes.
-  // It also fires when the modal is first added to the DOM and laid out, and
-  // because the position is read from layout offsets, that first layout is
-  // final: the open transition cannot move it afterwards.
+  // Follows the view's size, whatever changes it: where the statistics stand,
+  // then the corner. It also fires when the view is first laid out, and because
+  // the corner's place is read from layout offsets, that first layout is final:
+  // the open transition cannot move it afterwards.
   const resizeObserver = new ResizeObserver(() => {
-    scheduleIntersectionPosition();
+    if (content.isConnected) placeStatistics(content);
+    scheduleCorner();
   });
-  resizeObserver.observe(content);
-  resizeObserver.observe(body);
-  resizeObserver.observe(footerArea);
+  for (const element of [content, body, statistics]) resizeObserver.observe(element);
 
   return () => {
     const errors = [];
@@ -1153,44 +1047,14 @@ function initializeResizers(content, body, footerArea, verticalResizer, horizont
         errors.push(error);
       }
     };
-
-    run(() => finishResize({ updatePosition: false }));
-    run(() => verticalResizer.removeEventListener('pointerdown', onVerticalDown));
-    run(() => horizontalResizer.removeEventListener('pointerdown', onHorizontalDown));
-    run(() => footerResizer.removeEventListener('pointerdown', onFooterDown));
-    run(() => intersectionResizer.removeEventListener('pointerdown', onIntersectionDown));
-    run(() => verticalResizer.removeEventListener('keydown', onVerticalKey));
-    run(() => horizontalResizer.removeEventListener('keydown', onHorizontalKey));
-    run(() => footerResizer.removeEventListener('keydown', onFooterKey));
-    run(() => intersectionResizer.removeEventListener('keydown', onIntersectionKey));
-    run(() => verticalResizer.removeEventListener('focus', syncSplitterValues));
-    run(() => horizontalResizer.removeEventListener('focus', syncSplitterValues));
-    run(() => footerResizer.removeEventListener('focus', syncSplitterValues));
-
-    run(() => document.removeEventListener('pointermove', handlePointerMove));
-    run(() => document.removeEventListener('pointerup', handlePointerUp));
-    run(() => document.removeEventListener('pointercancel', handlePointerCancel));
-    run(() => window.removeEventListener('blur', handleWindowBlur));
-    run(() => window.removeEventListener('resize', onWindowResize));
-
-    if (typeof resizeObserver.disconnect !== 'function') {
-      errors.push(new TypeError('Analysis modal ResizeObserver must expose disconnect()'));
-    } else {
-      run(() => resizeObserver.disconnect());
+    run(() => finishMove({ commit: false }));
+    for (const [target, name, listener] of listeners) run(() => target.removeEventListener(name, listener));
+    run(() => resizeObserver.disconnect());
+    if (cornerFrame !== null) {
+      run(() => cancelAnimationFrame(cornerFrame));
+      cornerFrame = null;
     }
-
-    if (intersectionFrame !== null) {
-      run(() => cancelAnimationFrame(intersectionFrame));
-      intersectionFrame = null;
-    }
-
-    if (errors.length === 1) throw errors[0];
-    if (errors.length > 1) {
-      throw new AggregateError(
-        errors,
-        `Analysis modal resize teardown failed in ${formatCountOf(errors.length, 'operation')}`
-      );
-    }
+    throwCombined(errors, 'Analysis modal resize teardown failed.');
   };
 }
 
@@ -1234,7 +1098,8 @@ function initializeModalDrag(modal, content, header) {
     document.body.style.setProperty('cursor', 'move');
     setUserSelect(document.body.style, 'none');
     capturePointer(header, e.pointerId);
-    e.preventDefault();
+    // The press keeps its default, which takes the focus from a field typed
+    // in before, as a window edge's does (`onPointerDown` above).
   };
 
   const onPointerMove = (e) => {
@@ -1281,8 +1146,8 @@ function initializeModalDrag(modal, content, header) {
     toggleModalMaximize(modal, content);
   };
 
-  // A smaller window moves the view inside it, whole (its size is cut to the
-  // screen by its cap), once per frame; a view still inside stays where it
+  // A smaller window moves the view inside it, whole (its stylesheet cuts it
+  // to the screen), once per frame; a view still inside stays where it
   // is. Without this a view placed on a large window would be left past a smaller
   // one's edges, its header and close button out of reach.
   let reclampFrame = null;
@@ -1320,27 +1185,14 @@ function initializeModalDrag(modal, content, header) {
 }
 
 /**
- * Give a new expanded view the size and splits the last one of its analysis
- * was given, within the viewport.
+ * Give a new expanded view what a person gave the last one of its analysis;
+ * a smaller window cuts it (_modals.css).
  *
- * @param {HTMLElement} modal
  * @param {HTMLElement} content
- * @param {{width: number, height: number, optionsWidth: number, footerHeight: number, statsWidth: number}} size
+ * @param {Partial<Record<'width'|'height'|keyof typeof SPLITS, number>>} size
  */
-function applyRememberedSizes(modal, content, size) {
-  const { viewportWidth, viewportHeight } = modalViewport();
-  content.style.width = `${Math.round(Math.min(size.width, viewportWidth - 16))}px`;
-  content.style.height = `${Math.round(Math.min(size.height, viewportHeight - 16))}px`;
-  capContentToViewport(content);
-  const options = modal.querySelector('.analysis-modal-options');
-  const footer = modal.querySelector('.analysis-modal-footer-area');
-  const stats = modal.querySelector('.analysis-modal-stats-panel');
-  if (options) options.style.setProperty(OPTIONS_WIDTH, `${Math.round(size.optionsWidth)}px`);
-  if (footer) footer.style.setProperty(FOOTER_HEIGHT, `${Math.round(size.footerHeight)}px`);
-  if (stats) {
-    stats.style.flex = 'none';
-    stats.style.width = `${Math.round(size.statsWidth)}px`;
-  }
+function applyRememberedSizes(content, size) {
+  for (const [name, value] of Object.entries(size)) giveSize(content, name, value);
 }
 
 // =============================================================================
@@ -1377,10 +1229,9 @@ export function openModal(modal, { opener }) {
   if (opener !== null && typeof opener?.focus !== 'function') {
     throw new TypeError('openModal names the control that opens it, or null');
   }
-  modal._previouslyFocusedElement = opener;
 
   // The analysis this view belongs to, read off the control that opened it.
-  const scope = modal._previouslyFocusedElement?.closest?.(
+  const scope = opener?.closest?.(
     '[data-analysis-mode], .analysis-mode-content[data-mode]'
   ) ?? null;
   modal._sizeKey = scope?.getAttribute('data-analysis-mode')
@@ -1392,16 +1243,16 @@ export function openModal(modal, { opener }) {
   // Escape and the end of every other way out close the dialog, which asks
   // the view to close (`requestModalClose`, a no-op once closing began).
   modal._appDialog = wireAppDialog(modal, { onClose: () => requestModalClose(modal) });
-  modal._appDialog.open(modal._previouslyFocusedElement);
+  // At its close button: a view is looked at first, and a key pressed over it changes none of its options.
+  modal._appDialog.open(opener, { focus: modal.querySelector('.analysis-modal-close') });
   // Closed while it opened (`wireAppDialog`): its close has begun already.
   if (!modal.open) return false;
-  const content = modal.querySelector('.analysis-modal-content');
+  const content = modal._content;
   const remembered = modal._sizeKey === null
     ? null
     : analysisViewSizes.expandedViewSize(modal._sizeKey);
-  if (content && remembered !== null && !isFullScreenLayout()) {
-    applyRememberedSizes(modal, content, remembered);
-  }
+  if (remembered !== null && !isFullScreenLayout()) applyRememberedSizes(content, remembered);
+  placeStatistics(content);
   // Force reflow for animation
   modal.offsetHeight;
 
@@ -1410,26 +1261,14 @@ export function openModal(modal, { opener }) {
   // never changes, so it is read now rather than after the `scale()` open
   // transition: a client rectangle read while that transition runs is scaled
   // about the box center, and a timer cannot know when it has finished.
-  if (content) {
-    writeContentMinimum(content);
-    const { left, top } = layoutOffsetWithin(content, modal);
-    content.style.position = 'absolute';
-    content.style.left = `${left}px`;
-    content.style.top = `${top}px`;
-    content.style.margin = '0';
-  }
+  writeContentMinimum(content);
+  const { left, top } = layoutOffsetWithin(content, modal);
+  content.style.position = 'absolute';
+  content.style.left = `${left}px`;
+  content.style.top = `${top}px`;
+  content.style.margin = '0';
   modal.classList.add('open');
-
-  const focusableEls = getFocusableElements(modal);
-  (focusableEls[0] ?? modal).focus();
   return true;
-}
-
-function combineErrors(errors, message) {
-  const present = [...new Set(errors.filter(Boolean))];
-  if (present.length === 0) return null;
-  if (present.length === 1) return present[0];
-  return new AggregateError(present, message);
 }
 
 function requireCloseError(error) {
@@ -1515,10 +1354,9 @@ function beginModalCleanup(modal) {
   run(() => { modal.inert = true; });
   if (modal._appDialog !== null) run(() => modal._appDialog.close());
   run(() => modal.classList.remove('open'));
-  let detachTask = Promise.resolve();
   if (!modal.parentNode && modal._appDialog !== null) run(() => modal._appDialog.destroy());
   if (modal.parentNode) {
-    detachTask = new Promise((resolve, reject) => {
+    tasks.push(new Promise((resolve, reject) => {
       modal._detachTimeout = setTimeout(() => {
         modal._detachTimeout = null;
         try {
@@ -1532,13 +1370,8 @@ function beginModalCleanup(modal) {
           reject(requireCloseError(error));
         }
       }, 200);
-    });
-    tasks.push(detachTask);
+    }));
   }
-  tasks.push(detachTask.then(
-    () => restoreModalFocus(modal),
-    () => restoreModalFocus(modal)
-  ));
 
   if (typeof modal._onClose === 'function') {
     const onCloseResult = run(() => modal._onClose());

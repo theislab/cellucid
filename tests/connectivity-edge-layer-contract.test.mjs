@@ -11,23 +11,33 @@ import {
   CONNECTIVITY_DEFAULT_VISIBLE_TARGET,
   CONNECTIVITY_RECORD_BYTES,
   createConnectivityEdgeLayer,
+  createEdgeQuads,
+  EDGES_AS_VERTICES,
 } from '../assets/js/rendering/connectivity-edge-layer.js';
 import { createConnectivityEdgeOrder } from '../assets/js/rendering/connectivity-edge-selection.js';
+import { drawnLineWidth, LINE_QUAD_GLSL } from '../assets/js/rendering/shaders/edge-grid-shaders.js';
 import { connectivityEdgesFromPairs, edgeListOf } from './helpers/connectivity-edges.mjs';
+import { drawUniforms } from './helpers/fake-webgl2.mjs';
+import { glslFloatFunction } from './helpers/glsl-scalar.mjs';
+import { viewerInNode } from './helpers/viewer-in-node.mjs';
 
 function createFakeGl() {
   let next = 1;
   const live = { buffers: new Set(), vaos: new Set(), programs: new Set(), textures: new Set(), feedbacks: new Set() };
   const stores = new Map();
   const textures = new Map();
-  const bound = { array: null, vao: null, texture: null, unit: 0 };
+  const bound = { array: null, elements: null, vao: null, texture: null, unit: 0, offsets: [], divisors: [] };
   const calls = { bufferData: 0, bufferSubData: 0, texSubImage3D: 0, draws: [], gathers: [], lastSubData: null };
   const gl = {
     ARRAY_BUFFER: 0x8892,
+    ELEMENT_ARRAY_BUFFER: 0x8893,
     STATIC_DRAW: 0x88e4,
     DYNAMIC_DRAW: 0x88e8,
     FLOAT: 0x1406,
+    SHORT: 0x1402,
+    UNSIGNED_SHORT: 0x1403,
     UNSIGNED_INT: 0x1405,
+    TRIANGLES: 4,
     TRIANGLE_STRIP: 5,
     NO_ERROR: 0,
     VERTEX_SHADER: 1,
@@ -93,10 +103,13 @@ function createFakeGl() {
       return buffer;
     },
     deleteBuffer(buffer) { live.buffers.delete(buffer); stores.delete(buffer); },
-    bindBuffer(target, buffer) { if (target === gl.ARRAY_BUFFER) bound.array = buffer; },
-    bufferData(_target, data) {
+    bindBuffer(target, buffer) {
+      if (target === gl.ARRAY_BUFFER) bound.array = buffer;
+      if (target === gl.ELEMENT_ARRAY_BUFFER) bound.elements = buffer;
+    },
+    bufferData(target, data) {
       calls.bufferData++;
-      stores.set(bound.array, typeof data === 'number' ? new Uint32Array(data / 4) : new Uint32Array(Float32Array.from(data).buffer));
+      stores.set(target === gl.ARRAY_BUFFER ? bound.array : bound.elements, typeof data === 'number' ? new Uint32Array(data / 4) : data.slice());
     },
     bufferSubData(_target, offset, data, srcOffset, length) {
       calls.bufferSubData++;
@@ -111,9 +124,9 @@ function createFakeGl() {
     deleteVertexArray(vao) { live.vaos.delete(vao); },
     bindVertexArray(vao) { bound.vao = vao; },
     enableVertexAttribArray() {},
-    vertexAttribPointer() {},
+    vertexAttribPointer(location, _size, _type, _normalized, _stride, offset) { bound.offsets[location] = offset; },
     vertexAttribIPointer() {},
-    vertexAttribDivisor() {},
+    vertexAttribDivisor(location, divisor) { bound.divisors[location] = divisor; },
     createTexture() {
       const texture = { id: next++ };
       live.textures.add(texture);
@@ -136,10 +149,8 @@ function createFakeGl() {
     beginTransformFeedback() { bound.capturing = true; },
     endTransformFeedback() { bound.capturing = false; },
     disable() {},
-    // A gather point writes its record's two cells' texels and its strength
-    // bits, as the gather shader does.
     drawArrays(_mode, first, count) {
-      calls.gathers.push({ vao: bound.vao, count, texture: bound.texture });
+      calls.gathers.push({ vao: bound.vao, first, count, texture: bound.texture, bytes: bound.feedbackBytes });
     },
     texSubImage3D(_target, _level, x, y, layer, width, height, depth, _format, _type, data, offset) {
       calls.texSubImage3D++;
@@ -155,8 +166,13 @@ function createFakeGl() {
     uniform2f() {},
     uniform1f() {},
     uniform3fv() {},
+    drawElements(mode, count, type, offset) {
+      assert.deepEqual([mode, type, offset], [gl.TRIANGLES, gl.UNSIGNED_SHORT, 0]);
+      calls.draws.push({ vao: bound.vao, as: 'vertices', edges: count / 6, firstEdge: bound.offsets[1] / (4 * 28), divisor: bound.divisors[1] });
+    },
     drawArraysInstanced(mode, first, count, instances) {
-      calls.draws.push({ vao: bound.vao, texture: bound.texture, count, instances });
+      assert.deepEqual([mode, first, count], [gl.TRIANGLE_STRIP, 0, 4]);
+      calls.draws.push({ vao: bound.vao, as: 'instances', edges: instances, firstEdge: bound.offsets[1] / 28, divisor: bound.divisors[1] });
     },
   };
   return { gl, live, stores, textures, calls };
@@ -189,6 +205,7 @@ const FRAME = Object.freeze({
   widthPx: 100,
   heightPx: 100,
   lineWidth: 1,
+  pixelRatio: 1,
   lineColor: new Float32Array(3),
   lineAlpha: 1,
   fogDensity: 0,
@@ -196,9 +213,8 @@ const FRAME = Object.freeze({
   fogFar: 1,
 });
 
-function setup({ cellCount = 400, edgeCount = 3000, dimension = 3 } = {}) {
+function setup({ cellCount = 400, edgeCount = 3000, dimension = 3, graph = makeGraph(cellCount, edgeCount) } = {}) {
   const fake = createFakeGl();
-  const graph = makeGraph(cellCount, edgeCount);
   const geometry = {
     positions: Float32Array.from({ length: cellCount * dimension }, (_value, index) => index * 0.5 - 7),
     dimension,
@@ -221,7 +237,7 @@ function setup({ cellCount = 400, edgeCount = 3000, dimension = 3 } = {}) {
   return { ...fake, graph, geometry, layer, jobs, runJobs, counts, retained };
 }
 
-/** The selection records last uploaded (the gather writes the instance records on the GPU). */
+/** The selection records last uploaded (the gather writes the draw records on the GPU). */
 function records(fake) {
   return fake.stores.get(fake.calls.lastSubData);
 }
@@ -243,11 +259,68 @@ test('a pane draws exactly the first K edges of the order, each record holding i
       [edgeListOf(graph).sources[edge], edgeListOf(graph).destinations[edge], bitsOf((1 + (edge % 7)) / 7)],
     );
   }
-  assert.equal(fake.calls.draws.at(-1).count, 4);
-  assert.equal(fake.calls.draws.at(-1).instances, 250);
+  assert.deepEqual(fake.calls.draws.map(({ firstEdge, edges }) => [firstEdge, edges]), [[0, 250]]);
   // One gather point an edge, reading the geometry's position texture.
   assert.equal(fake.calls.gathers.at(-1).count, 250);
-  assert.deepEqual(fake.calls.varyings, ['v_source', 'v_destination', 'v_strength']);
+  assert.equal(fake.calls.gathers.at(-1).bytes, 250 * 4 * 28, 'a draw record of 28 bytes for each corner');
+});
+
+test('the corners and indices of a draw call give each edge two triangles over its four corners, and never the index that restarts a primitive', () => {
+  const { gl, stores, live } = createFakeGl();
+  const quads = createEdgeQuads(gl);
+  const corners = stores.get(quads.corners);
+  const indices = stores.get(quads.indices);
+  const edges = indices.length / 6;
+  assert.equal(corners.length, edges * 8);
+  assert.ok(indices instanceof Uint16Array);
+  // 65,535 restarts the primitive in every WebGL 2 draw of 16-bit indices.
+  assert.equal(indices.reduce((most, index) => Math.max(most, index), 0), edges * 4 - 1);
+  assert.ok(edges * 4 - 1 < 0xffff);
+  for (const edge of [0, 1, edges - 1]) {
+    const triangles = Array.from(indices.subarray(edge * 6, edge * 6 + 6));
+    assert.ok(triangles.every(index => Math.floor(index / 4) === edge), 'an edge reads its own four vertices');
+    const cornersOf = triangles.map(index => Array.from(corners.subarray(index * 2, index * 2 + 2)));
+    // Source to destination and side to side, the two sharing one diagonal.
+    assert.deepEqual(cornersOf, [[-1, -1], [-1, 1], [1, -1], [1, -1], [-1, 1], [1, 1]]);
+  }
+  assert.equal(live.buffers.size, 2);
+});
+
+test('an edge\'s draw record is held for each corner until a pane shows more edges than are drawn as vertices, once past it, and a camera move gathers neither again', () => {
+  const nEdges = EDGES_AS_VERTICES + 20_000;
+  const nCells = 2000;
+  // Every edge ends at the last cell: a graph this long is not built pair by pair.
+  const forwardOffsets = Uint32Array.from({ length: nCells + 1 }, (_value, cell) => Math.min(nEdges, cell * Math.ceil(nEdges / (nCells - 1))));
+  const fake = setup({ graph: { nCells, nEdges, forwardOffsets, partners: new Uint32Array(nEdges).fill(nCells - 1), strengths: new Float32Array(nEdges).fill(1), maxWeight: 1 }, cellCount: nCells });
+  const { layer, calls } = fake;
+  const shows = target => {
+    layer.setVisibleTarget(target);
+    layer.refresh('live');
+    for (const list of [calls.draws, calls.gathers]) list.length = 0;
+    assert.equal(layer.draw('live', FRAME), target);
+    assert.equal(layer.draw('live', FRAME), target);
+    assert.equal(calls.gathers.length, 1, 'the second frame reads what the first gathered');
+    assert.equal(calls.gathers[0].count, target);
+    const frame = calls.draws.slice(0, calls.draws.length / 2);
+    assert.deepEqual(calls.draws.slice(frame.length), frame);
+    return { frame, recordBytes: calls.gathers[0].bytes / target, gpuBytes: layer.describeMemory().panes[0].gpuBytes };
+  };
+  const vertices = shows(EDGES_AS_VERTICES);
+  assert.equal(vertices.recordBytes, 4 * 28);
+  // Every edge once: each call starts where the last one ended.
+  let next = 0;
+  for (const { as, firstEdge, edges, divisor } of vertices.frame) {
+    assert.deepEqual([as, firstEdge, divisor], ['vertices', next, 0]);
+    next += edges;
+  }
+  assert.equal(next, EDGES_AS_VERTICES);
+  assert.equal(vertices.gpuBytes, EDGES_AS_VERTICES * 124);
+  const instances = shows(nEdges);
+  assert.equal(instances.recordBytes, 28);
+  assert.deepEqual(instances.frame.map(({ as, firstEdge, edges, divisor }) => [as, firstEdge, edges, divisor]), [['instances', 0, nEdges, 1]]);
+  // The room for the vertices stays: the next filter may show few enough again.
+  assert.equal(instances.gpuBytes, nEdges * 12 + EDGES_AS_VERTICES * 4 * 28);
+  assert.equal(shows(1000).recordBytes, 4 * 28);
 });
 
 test('the positions texture holds the pane geometry bit for bit, one texel a cell', () => {
@@ -271,10 +344,10 @@ test('GPU memory is K records a pane plus one position texture a geometry; a cam
   layer.draw('live', FRAME);
   assert.equal(CONNECTIVITY_RECORD_BYTES, 12);
   const memory = layer.describeMemory();
-  // 12 bytes of selection record and 28 of instance record an edge.
-  assert.equal(memory.panes[0].gpuBytes, 1000 * 40);
+  // 12 bytes of selection record and four draw records of 28 an edge.
+  assert.equal(memory.panes[0].gpuBytes, 1000 * 124);
   assert.equal(memory.positionTextureBytes, 64 * 32 * 3 * 4);
-  assert.equal(memory.gpuBytes, 1000 * 40 + memory.positionTextureBytes);
+  assert.equal(memory.gpuBytes, 1000 * 124 + memory.positionTextureBytes);
   const before = { ...fake.calls, draws: fake.calls.draws.length, gathers: fake.calls.gathers.length };
   layer.draw('live', FRAME);
   layer.draw('live', FRAME);
@@ -314,6 +387,30 @@ test('a filter re-selects the first K visible edges; the visible count is report
   runJobs();
   assert.deepEqual(counts, [['live', visible]]);
   assert.equal(layer.getStats('live').visibleCount, visible);
+});
+
+test('a figure\'s edges are those between every visible cell, whatever the pane\'s level of detail, which goes on drawing its own', () => {
+  const { layer, graph } = setup();
+  layer.setVisibleTarget(100);
+  const transparency = Uint8Array.from({ length: graph.nCells }, (_value, cell) => (cell % 3 === 0 ? 0 : 1));
+  const edgesOf = ({ records, shownCount, visibleCount, edgeCount }) => ({ records: Array.from(records), shownCount, visibleCount, edgeCount });
+  layer.publishVisibility('live', { transparency, lodMembership: null });
+  layer.refresh('live');
+  const { records, shownCount } = edgesOf(layer.figureEdges('live'));
+  const { sources, destinations } = edgeListOf(graph);
+  const visible = sources.reduce((count, source, edge) => count + (transparency[source] & transparency[destinations[edge]]), 0);
+
+  // A reduced level draws the first 60 cells, and so other edges.
+  const count = 60;
+  const lodMembership = Object.freeze({
+    admissionLevels: null, count, dimensionLevel: 3, generationToken: Object.freeze({}), indices: null, lodLevel: 0, pointCount: graph.nCells,
+  });
+  layer.publishVisibility('live', { transparency, lodMembership });
+  const pane = layer.refresh('live');
+  assert.ok(pane.shownCount < shownCount);
+  assert.deepEqual(edgesOf(layer.figureEdges('live')), { records, shownCount, visibleCount: visible, edgeCount: graph.nEdges });
+  assert.equal(layer.figureEdges('live', { counted: false }).visibleCount, null);
+  assert.equal(layer.draw('live', FRAME), pane.shownCount, 'the pane draws its level\'s edges still');
 });
 
 test('a newer visibility supersedes a running count; every cell visible counts without a pass', () => {
@@ -426,4 +523,55 @@ test('a new graph shows the default K, and a pane draws on its first frame witho
   assert.equal(layer.draw('live', FRAME), 3000);
   layer.addView('snap_1');
   assert.equal(layer.draw('snap_1', FRAME), 3000);
+});
+
+/** `lineHalfWidth` of LINE_QUAD_GLSL, the half width every line program draws, run on its two inputs. */
+const glslLineHalfWidth = glslFloatFunction(LINE_QUAD_GLSL, 'lineHalfWidth');
+
+test('an edge is as wide in CSS pixels on a 2× screen as on a 1× one, and never under one drawn pixel', async t => {
+  /** The width the viewer's edge draw is given and draws, in CSS pixels, for each line width set. */
+  const drawnCss = async (pixelRatio, widths) => {
+    const harness = await viewerInNode(t, { width: 400, height: 300 });
+    const { viewer, canvas } = harness;
+    window.devicePixelRatio = pixelRatio;
+    harness.resize(400, 300);
+    harness.publishCells(64, 2);
+    const sources = Array.from({ length: 63 }, (_, cell) => cell);
+    viewer.setupEdgesV2(connectivityEdgesFromPairs(sources, sources.map(cell => cell + 1), 64));
+    viewer.setShowConnectivity(true);
+    viewer.start();
+    harness.frame();
+    const css = [];
+    for (const width of widths) {
+      viewer.setConnectivityLineWidth(width);
+      const from = harness.calls.length;
+      harness.frame();
+      const edgeDraws = drawUniforms(harness.context, from).filter(draw => draw.values.has('u_lineWidth'));
+      assert.equal(edgeDraws.length, 1, `${pixelRatio}×, width ${width}: one edge draw`);
+      const [lineWidth] = edgeDraws[0].values.get('u_lineWidth');
+      const [ratio] = edgeDraws[0].values.get('u_pixelRatio');
+      assert.equal(canvas.width, 400 * pixelRatio, `${pixelRatio}×: the drawing buffer`);
+      css.push((2 * glslLineHalfWidth(lineWidth, ratio)) / (canvas.width / canvas.clientWidth));
+    }
+    return css;
+  };
+  const widths = [1, 1.5, 3, 10];
+  const [one, two] = [await drawnCss(1, widths), await drawnCss(2, widths)];
+  assert.deepEqual(one, widths);
+  assert.deepEqual(two, widths, 'a 2× screen draws each line twice as many drawn pixels wide');
+  // Under a drawn pixel a line is one drawn pixel wide: a CSS pixel on a 1× screen, half of one on a 2× screen.
+  assert.deepEqual([...await drawnCss(1, [0.25]), ...await drawnCss(2, [0.25])], [1, 0.5]);
+  // A figure's vector line is the quad the shader draws (`drawnLineWidth`).
+  for (const pixelRatio of [1, 2, 1.5]) {
+    for (const width of [0.1, 0.25, 0.5, 1, 1.5, 3, 10]) {
+      assert.equal(drawnLineWidth(width, pixelRatio), 2 * glslLineHalfWidth(width, pixelRatio), JSON.stringify({ width, pixelRatio }));
+    }
+  }
+});
+
+test('an edge draw without the pane\'s pixel ratio is refused', () => {
+  const { layer } = setup({ edgeCount: 10 });
+  for (const pixelRatio of [undefined, 0, -1, Number.NaN, Infinity]) {
+    assert.throws(() => layer.draw('live', { ...FRAME, pixelRatio }), { code: 'render-pixel-ratio' }, String(pixelRatio));
+  }
 });

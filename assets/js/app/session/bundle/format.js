@@ -2,19 +2,19 @@
  * @fileoverview Session bundle container framing constants.
  *
  * A `.cellucid-session` file is a single binary container:
- *  1) MAGIC bytes (ASCII `CELLUCID_SESSION/4\n`: the format version is part
+ *  1) MAGIC bytes (ASCII `CELLUCID_SESSION/5\n`: the format version is part
  *     of the signature)
  *  2) manifestByteLength (u32 LE)
  *  3) manifest JSON bytes (UTF-8)
  *  4) repeated chunks: [chunkByteLength (u32 LE), chunkBytes...]
  *
- * What the manifest and the chunks of format 4 hold (the history: trackers,
- * their steps, every value of the history's pool, conversations) is
+ * What the manifest and the chunks of format 5 hold (the histories,
+ * their steps, every value of the pool, conversations) is
  * `session/history-file.js`.
  *
  * The framing is shared: a `.cellucid-library` file (My datasets' export,
  * `app/library/library-file.js`) is the same container with its own
- * signature (`CELLUCID_LIBRARY/1\n`). The writer and the reader take the
+ * signature (`CELLUCID_LIBRARY/2\n`). The writer and the reader take the
  * signature of the file they frame ({@link SESSION_SIGNATURE} by default), so
  * a file of one kind given where the other is read is refused naming what it
  * is.
@@ -24,7 +24,7 @@
  *   signature of another format version is refused with the sentence
  *   {@link sessionSignatureRefusal} gives (saved by an earlier, or a newer,
  *   Cellucid); any other file with {@link NOT_A_SESSION_FILE_MESSAGE}.
- * - Format 4 (this one) holds the history of steps; a file of another
+ * - Format 5 (this one) holds the history of steps; a file of another
  *   format names its version, so it is refused with that version, never
  *   misread. It records the cell-order digest over an embedding's stored
  *   values by original position (`data/cell-order-digest.js`).
@@ -38,9 +38,30 @@
  */
 
 import { PLACES, placePath } from '../../../words/place-names.js';
+import { ContractError } from '../../../utils/errors.js';
 
-/** The session format this release writes and reads. */
-export const SESSION_FORMAT_VERSION = 4;
+/**
+ * The session format this release writes and reads: the shape of what a
+ * session holds, in a file, in a library file and in this browser alike. So
+ * three numbers move together, each by one, once a file of the last release
+ * no longer reads whole, or that release would take a file of this one for a
+ * damaged one (a key required, dropped or renamed, an option an analysis must
+ * have, a new key of the manifest; a record's added key with a default,
+ * `state/domains/record-keys.js`, needs none):
+ *
+ * - this one;
+ * - `SAVED_STATE_SCHEMA` (`history/autosave-store.js`): the browser keeps the
+ *   same values. Left behind, it lets an earlier state in, and saving that
+ *   writes its values into a file that names this format;
+ * - `LIBRARY_FORMAT_VERSION` (`library/library-file.js`): its chunks are
+ *   session files. Left behind, a library file of another release is said to
+ *   be damaged.
+ *
+ * `tests/session-history-file.test.mjs` holds the three together, and
+ * `tests/state-record-added-keys.test.mjs` reads the sessions every release
+ * of this format published.
+ */
+export const SESSION_FORMAT_VERSION = 5;
 
 /** The file kind every session format's signature starts with. */
 const SESSION_SIGNATURE_PREFIX = 'CELLUCID_SESSION/';
@@ -65,21 +86,15 @@ export const LIBRARY_FILE_NOT_A_SESSION_MESSAGE =
   + `Import it with ${placePath(PLACES.session, PLACES.openData, PLACES.myDatasets)} › All… › Import….`;
 
 /**
- * The sentence a session file of another format version is refused with:
- * one saved by an earlier Cellucid (a saved state, where this version keeps
- * the history of every step), or by a newer one.
+ * The sentence a session file of another format version is refused with.
  *
  * @param {number} version
  * @returns {string}
  */
 export function otherSessionFormatMessage(version) {
-  return version < SESSION_FORMAT_VERSION
-    ? `This session was saved by an earlier version of Cellucid (session format ${version}), `
-      + `which this version no longer reads: a session file now holds the history of every step `
-      + `(session format ${SESSION_FORMAT_VERSION}). It was not opened. Open it in the version `
-      + 'of Cellucid that saved it, or re-create the session in this version.'
-    : `This session was saved by a newer version of Cellucid (session format ${version}), `
-      + 'which this version cannot read. Open it in that version of Cellucid.';
+  return `This is a Cellucid session file of format ${version}, and this version of Cellucid reads `
+    + `session format ${SESSION_FORMAT_VERSION}. It was not opened. `
+    + 'Open it in the version of Cellucid that saved it.';
 }
 
 /**
@@ -116,8 +131,8 @@ function otherSessionFormatOf(magic) {
  * Whether a read was refused because the file is whole but of another session
  * format (`bundle/reader.js`). What a person is told depends on who chose the
  * file: their own file says which format and what to do; a dataset's published
- * sample view, met while the app and the datasets are deployed minutes apart,
- * is only not available yet.
+ * sample view, met while the datasets are live and the app that reads their new
+ * views is not, is only not available yet.
  *
  * @param {unknown} error
  * @returns {boolean}
@@ -163,7 +178,7 @@ export const MAX_FRAME_BYTES = 0xffff_ffff;
  */
 export function u32ToBytesLE(value) {
   if (!Number.isInteger(value) || value < 0 || value > 0xffff_ffff) {
-    throw new TypeError('u32ToBytesLE: value must be an exact unsigned 32-bit integer.');
+    throw new ContractError('bundle-u32', 'u32ToBytesLE: value must be an exact unsigned 32-bit integer.');
   }
   const out = new Uint8Array(U32_BYTES);
   const view = new DataView(out.buffer);
@@ -178,7 +193,7 @@ export function u32ToBytesLE(value) {
  */
 export function bytesToU32LE(bytes) {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength !== U32_BYTES) {
-    throw new Error('bytesToU32LE: expected exactly 4 bytes.');
+    throw new ContractError('bundle-u32', 'bytesToU32LE: expected exactly 4 bytes.');
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   return view.getUint32(0, true);

@@ -18,6 +18,12 @@
  *    edit.
  * 3. Renaming a label is a label-sized operation. It must not walk the cell
  *    axis, because at 562k cells that walk is the whole cost of the edit.
+ * 4. What is read of a field is that field's, whatever another one is called:
+ *    a name a rename left free is taken by a pushed column, a copy or a
+ *    computed one, and each keeps its own numbers.
+ * 5. A copy is kept. A copy of what can be replaced or go holds its own
+ *    numbers; one of a column of the file or of a gene names it, through any
+ *    renames and copies on the way.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -38,8 +44,13 @@ import {
   categoricalStorageForCount
 } from '../assets/js/data/categorical-storage-contract.js';
 import { getCategoryColor } from '../assets/js/data/palettes.js';
+import { checkCategoryState } from '../assets/js/app/utils/category-state.js';
+import { getFieldRegistry } from '../assets/js/app/utils/field-registry.js';
 import { viewContextCoreMethods } from '../assets/js/app/state/managers/view-context-core.js';
 import { highlightStateMethods } from '../assets/js/app/state/managers/highlight-manager.js';
+import { releaseInactiveFieldsOverBudget } from '../assets/js/app/state/managers/field/residency.js';
+import { array } from './helpers/anndata-store.mjs';
+import { openFieldsPage } from './helpers/compute-page.mjs';
 
 const POINTS = 24;
 
@@ -130,22 +141,10 @@ function makeState({ pointCount = POINTS, obsFields = [] } = {}) {
   state.unloadVarField = () => true;
   state.ensureFieldLoaded = async () => {};
   state.ensureVarFieldLoaded = async () => {};
+  // Each category's color and visibility as the app holds them (`category-state.js`).
   state.ensureCategoryMetadata = (field) => {
     if (field.kind !== 'category') return;
-    if (
-      !Array.isArray(field._categoryColors)
-      || field._categoryColors.length !== field.categories.length
-    ) {
-      field._categoryColors = field.categories.map(
-        (_category, index) => [...getCategoryColor(index)]
-      );
-    }
-    if (!field._categoryVisible || typeof field._categoryVisible !== 'object') {
-      field._categoryVisible = {};
-      for (let index = 0; index < field.categories.length; index++) {
-        field._categoryVisible[index] = true;
-      }
-    }
+    checkCategoryState(field);
     if (typeof field._categoryFilterEnabled !== 'boolean') {
       field._categoryFilterEnabled = false;
     }
@@ -482,7 +481,7 @@ test('a categorical update that changes the inventory still validates every code
   );
   assert.throws(
     () => registry.updateField(id, { categories: ['a', 'b'] }),
-    /outside the category inventory/
+    { code: 'user-field-code-outside' }
   );
 });
 
@@ -514,7 +513,7 @@ test('a field made from pages opens in its pages\' colors, and keeps them by lab
   assert.deepEqual(edited.palette.map(hex), ['#dc2626', '#9333ea', rest]);
 });
 
-test('a field the person made has no original name: renamed, it shows no `*` and offers no "Put name back", before and after a session round trip', async () => {
+test('a field the person made has no original name: renamed, it shows no `*`, before and after a session round trip', async () => {
   const { createCellIdentity } = await import('../assets/js/data/cell-identity.js');
   const everyCell = () => createCellIdentity({ nObs: POINTS, kept: null, openOrder: null });
   const source = makeState({ obsFields: [categoricalField('ct', ['a', 'b'], POINTS)] });
@@ -524,10 +523,10 @@ test('a field the person made has no original name: renamed, it shows no `*` and
   const made = source.obsData.fields[newFieldIndex];
   assert.equal(made.key, 'S score');
   assert.equal(Object.hasOwn(made, '_originalKey'), false, 'no original name in the page (it showed "S score *")');
-  // A dataset field renamed keeps its original name: the `*` and Put name back are for it.
+  // A dataset field renamed keeps its original name: the `*` and `revertFieldRename` are for it.
   source.renameField('obs', 0, 'cell type');
   assert.equal(source.obsData.fields[0]._originalKey, 'ct');
-  // Put name back has nothing to do for the made field.
+  // There is nothing to put back for the made field.
   assert.equal(source.revertFieldRename('obs', newFieldIndex), true);
   assert.equal(made.key, 'S score');
   // The session's round trip says the same.
@@ -540,4 +539,133 @@ test('a field the person made has no original name: renamed, it shows no `*` and
   // Renamed back to the name it was made with, it is simply renamed (no original name to "restore").
   source.renameField('obs', newFieldIndex, 'ct (copy)');
   assert.equal(Object.hasOwn(made, '_originalKey'), false);
+});
+
+/** The place of the field shown as `key` in a source's list. */
+const shownAt = (state, key, source = 'obs') => (source === 'var' ? state.varData : state.obsData).fields.findIndex(field => field.key === key && field._isDeleted !== true);
+
+/** What the page reads of the field shown as `key`: its first three values, as a view, a legend and an analysis take them. */
+async function readOf(state, key, source = 'obs') {
+  const field = await (source === 'var' ? state.ensureVarFieldLoaded(shownAt(state, key, source), { silent: true }) : state.ensureFieldLoaded(shownAt(state, key), { silent: true }));
+  return Array.from(field.values.subarray(0, 3));
+}
+
+const pushOf = (n, of) => ({ kind: 'continuous', n_obs: n, cells: null, categories: null, values: Float32Array.from({ length: n }, (_, cell) => of(cell)) });
+
+test('what is read of a field is its own, whatever another field is called', async t => {
+  const n = 240;
+  const genes = { first: cell => 1 + cell, second: cell => 100 + cell };
+  for (const pushedReadFirst of [true, false]) {
+    const page = await openFieldsPage(t, { dataset: { n, obs: { depth: array(Float32Array.from({ length: n }, (_, cell) => cell + 0.5), { dtype: '<f4' }) } } });
+    const { state, act } = page;
+    state.initVarData({ fields: Object.keys(genes).map(key => ({ key, kind: 'continuous' })) });
+    state.setVarFieldLoader(async ({ key }) => ({ values: Float32Array.from({ length: n }, (_, cell) => genes[key](cell)) }));
+    // The file's column under another name before its values were read, and its name taken by a pushed one.
+    await act('field.rename', { field: { source: 'obs', key: 'depth' }, name: 'Depth of the file' });
+    await act('field.push', { key: 'depth', ...pushOf(n, cell => -cell) });
+    const own = { depth: [-0, -1, -2], 'Depth of the file': [0.5, 1.5, 2.5] };
+    const keys = pushedReadFirst ? ['depth', 'Depth of the file'] : ['Depth of the file', 'depth'];
+    for (const key of keys) assert.deepEqual(await readOf(state, key), own[key], key);
+    // Let go for room, and read again.
+    releaseInactiveFieldsOverBudget(state, 0);
+    for (const key of keys) assert.deepEqual(await readOf(state, key), own[key], `${key}, read again`);
+    // Taken back, the rename is of the file's column, not of the one that has its name.
+    await act('field.rename', { field: { source: 'obs', key: 'depth' }, name: 'pushed' });
+    await act('field.rename', { field: { source: 'obs', key: 'Depth of the file' }, name: 'depth' });
+    assert.deepEqual([await readOf(state, 'depth'), await readOf(state, 'pushed')], [own['Depth of the file'], own.depth]);
+
+    // A gene, and a copy of another gene under the name it had.
+    state.renameField('var', 0, 'renamed gene');
+    await state.duplicateField('var', 1, { newKey: 'first' });
+    assert.deepEqual([await readOf(state, 'first', 'var'), await readOf(state, 'renamed gene', 'var')], [[100, 101, 102], [1, 2, 3]]);
+  }
+});
+
+test('a kept view shows the file\'s column as it is now named and deleted while a field of the person\'s own has its name', () => {
+  const state = makeState({ obsFields: [categoricalField('ct', ['a', 'b'], POINTS)] });
+  getFieldRegistry().bind(state);
+  state.renameField('obs', 0, 'cell type');
+  state.upsertUserDefinedCategoricalField({ key: 'ct', categories: ['x', 'y'], codes: codesFor(POINTS, 2) });
+  const kept = state.obsData.fields.map(field => ({ ...field }));
+  state._applyOverlaysToFields(kept, 'obs');
+  state.renameField('obs', 0, 'type of the file');
+  state.deleteField('obs', 0);
+  state._applyOverlaysToFields(kept, 'obs');
+  assert.deepEqual(kept.map(field => [field.key, field._isDeleted === true]), [['type of the file', true], ['ct', false]]);
+});
+
+test('a copy of what can be replaced or go keeps its own numbers, one of a column of the file names it, and each is the same after a session', async t => {
+  const n = 240;
+  const dataset = { n, graph: true, obs: { depth: array(Float32Array.from({ length: n }, (_, cell) => cell + 0.5), { dtype: '<f4' }), donor: array(Int32Array.from({ length: n }, (_, cell) => 16777217 + cell), { dtype: '<i4' }) } };
+  const page = await openFieldsPage(t, { dataset });
+  const { state, act } = page;
+  const duplicate = (key, name) => act('field.duplicate', { field: { source: 'obs', key }, name });
+  const said = key => state.obsData.fields[shownAt(state, key)]._sourceField;
+
+  // Pushed, copied, and pushed again; the copy copied, and the first copy gone.
+  await act('field.push', { key: 'score', ...pushOf(n, cell => cell / 2) });
+  await duplicate('score', 'score old');
+  await duplicate('score old', 'score older');
+  await act('field.push', { key: 'score', ...pushOf(n, cell => -cell) });
+  await act('field.delete', { field: { source: 'obs', key: 'score old' } });
+  // Computed, copied, and computed again of other labels.
+  const purityOf = async labels => {
+    await act('field.push', { key: 'mixed', kind: 'categorical', n_obs: n, cells: null, categories: ['x', 'y'], values: Uint8Array.from({ length: n }, (_, cell) => labels(cell)) });
+    await act('compute.label-purity', { labels: 'mixed' });
+    await page.compute.queue.whenIdle();
+  };
+  const computed = 'mixed_purity';
+  await purityOf(cell => (cell % 3 === 0 ? 1 : 0));
+  const once = await readOf(state, computed);
+  await duplicate(computed, 'computed old');
+  await purityOf(cell => (cell < 2 ? cell : 0));
+  const now = await readOf(state, computed);
+  assert.notDeepEqual(now, once);
+  // The file's column: renamed, copied, the copy renamed and copied, and its name taken.
+  await act('field.rename', { field: { source: 'obs', key: 'depth' }, name: 'Depth of the file' });
+  await duplicate('Depth of the file', 'copy');
+  await act('field.rename', { field: { source: 'obs', key: 'copy' }, name: 'copy renamed' });
+  await duplicate('copy renamed', 'copy of a copy');
+  await act('field.push', { key: 'depth', ...pushOf(n, cell => -10 * cell) });
+  await act('field.push', { key: 'copy', ...pushOf(n, () => 7) });
+  await duplicate('donor', 'donor copy');
+
+  const own = {
+    score: [-0, -1, -2], 'score older': [0, 0.5, 1], [computed]: now, 'computed old': once,
+    'Depth of the file': [0.5, 1.5, 2.5], depth: [-0, -10, -20], 'copy renamed': [0.5, 1.5, 2.5], 'copy of a copy': [0.5, 1.5, 2.5],
+    'donor copy': [16777217, 16777218, 16777219],
+  };
+  for (const [key, values] of Object.entries(own)) assert.deepEqual(await readOf(state, key), values, key);
+  for (const key of ['copy renamed', 'copy of a copy']) assert.deepEqual([said(key).kind, said(key).sourceKey], ['continuous-obs', 'depth'], key);
+  for (const key of ['score older', 'computed old']) assert.equal(said(key), null, key);
+
+  // A session holds the numbers of the two that hold their own and the names of the others, and gives each back.
+  const value = captureFieldOverlays(state);
+  const item = key => value.userFields.find(each => each.key === key && !each.deleted);
+  assert.deepEqual(['score older', 'computed old', 'copy of a copy', 'donor copy'].map(key => item(key).values !== undefined), [true, true, false, false]);
+  await act('compute.remove', { result: `obs/${computed}` });
+  delete own[computed];
+  const reopened = await openFieldsPage(t, { dataset });
+  await createFieldOverlaysDomain({ state: reopened.state, viewer: reopened.viewer, refreshUi: () => {} }).restore(structuredClone(value));
+  for (const at of [state, reopened.state]) {
+    releaseInactiveFieldsOverBudget(at, 0);
+    for (const [key, values] of Object.entries(own)) assert.deepEqual(await readOf(at, key), values, `${key}${at === state ? '' : ', reopened'}`);
+  }
+});
+
+test('an edit, a grouping or a cut of a field of the person\'s own names no column of the dataset; one made from an edit names what the edit was made from', async () => {
+  const state = makeState({ obsFields: [categoricalField('ct', ['a', 'b', 'c'], POINTS)] });
+  const at = key => state.obsData.fields.findIndex(field => field.key === key);
+  const sourceOf = key => state.obsData.fields[at(key)]._sourceField;
+  // The file's column renamed, and labels of the person's own under its name: they say nothing of the file's.
+  state.renameField('obs', 0, 'cell type');
+  state.upsertUserDefinedCategoricalField({ key: 'ct', categories: ['x', 'y', 'z'], codes: codesFor(POINTS, 3) });
+  await state.duplicateField('obs', at('ct'), { newKey: 'labels' });
+  state.groupCategoriesToNewField(at('ct'), { groups: [{ label: 'xy', members: [0, 1] }], restLabel: null, newKey: 'grouped' });
+  assert.deepEqual([sourceOf('labels'), sourceOf('grouped')], [null, null]);
+  // Of the file's, through a copy and its rename.
+  await state.duplicateField('obs', at('cell type'), { newKey: 'copy' });
+  state.renameField('obs', at('copy'), 'renamed');
+  state.groupCategoriesToNewField(at('renamed'), { groups: [{ label: 'ab', members: [0, 1] }], restLabel: null, newKey: 'coarse' });
+  assert.deepEqual([sourceOf('renamed').sourceKey, sourceOf('coarse').sourceKey], ['ct', 'ct']);
 });

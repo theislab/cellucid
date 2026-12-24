@@ -21,10 +21,9 @@
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
 import { EMBEDDING_KEY_PREFIX, basisName } from '../../../data/data-mapping.js';
 import { countNoun, formatCountOf, formatSignificant } from '../../../utils/format-units.js';
-import { LAYOUT_QUALITY_KERNEL } from '../kernels/layout-quality.js';
 import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
 import { cellsCode, firstCode } from './lines.js';
-import { SEED_OPTION } from './shared.js';
+import { SEED_OPTION, graphWords } from './shared.js';
 
 /**
  * The names of the two layouts a usual key is made of before the layout is
@@ -125,8 +124,8 @@ export const LAYOUT_QUALITY = defineMethod({
       versus: { from: params => `${nameOfBasis(params.basis)}_vs_${nameOfBasis(params.basis2, UNNAMED_BASIS2)}_quality` },
     },
   },
-  kernel: LAYOUT_QUALITY_KERNEL,
   refusals: {
+    'no-cell-compared': ({ cells }) => `None of the cells here (${formatCountOf(cells, 'cell')}) has both a place in the layout and a neighbor in the graph that has one: choose another layout, another graph or other cells (Cells).`,
     'no-distances': () => 'Layout quality reads each cell\'s nearest cells from the neighbors\' distances, and the graph named holds none beside it: leave Neighbor graph to Automatic, or name a neighbors result\'s graph.',
     'same-layout': () => 'Second layout is the layout judged: a layout compared with itself differs nowhere. Name another layout, or choose None.',
   },
@@ -159,7 +158,7 @@ export const LAYOUT_QUALITY = defineMethod({
     const against = !compares(params) ? '' : typeof params.basis2 === 'string' ? ` against ${quote.bare(params.basis2)}` : ' against its other dimension';
     const second = typeof outcome?.compared_share === 'number' ? `, ${formatSignificant(outcome.compared_share)} in the second` : '';
     const made = typeof outcome?.share === 'number' ? `: ${formatSignificant(outcome.share)} of the ${params.n_neighbors - 1} nearest kept${second}` : '';
-    return `Computed the layout quality${layout}${against}${cellsWords(params.cells, quote)}${made}`;
+    return `Computed the layout quality${layout}${against}${graphWords(params, outcome, quote, { lead: 'by' })}${cellsWords(params.cells, quote)}${made}`;
   },
   // Each cell's nearest in the latent space from its row of the graph's distances, and in each layout by scikit-learn.
   code: (params, read = {}) => {

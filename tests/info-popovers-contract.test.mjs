@@ -52,7 +52,7 @@ test('popover geometry rejects inconsistent or unrenderable measurements', () =>
       viewportWidth: 400,
       viewportHeight: 300
     }),
-    /edges must exactly match/
+    { code: 'popover-rectangle-edges' }
   );
   assert.throws(
     () => computeInfoPopoverPosition({
@@ -61,6 +61,6 @@ test('popover geometry rejects inconsistent or unrenderable measurements', () =>
       viewportWidth: 400,
       viewportHeight: 300
     }),
-    /must fit inside/
+    { code: 'popover-width' }
   );
 });

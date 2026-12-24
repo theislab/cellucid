@@ -20,6 +20,9 @@
  *   with the refusal, and the page lowers the memory it may use;
  * - a price follows the pool, what the page's frames taught, the room the
  *   memory model leaves and the rates measured, and says a limit;
+ * - a short measure says the pace of a machine that ran nothing here or only
+ *   small runs, a stalled one among them, until larger ones outweigh it; a
+ *   chain that opens stops it;
  * - the pool holds one gang at a time, sends its tasks to workers outside
  *   it first, and never retires a held worker;
  * - what the page's frames teach lowers and raises the workers of a gang,
@@ -35,11 +38,12 @@
  *   slots priced and counted while the chain is open, its arena given back
  *   with the gang's workers on any path, and a room a byte too small for every copy of
  *   it (once on shared memory, once a worker handed over) reads it on every
- *   traversal at the same workers, as its price says;
+ *   traversal, as its price says;
  * - an output stream a later step reads is held where the room holds all of
- *   it, read in place; a room a byte smaller spills it at the same workers,
- *   its blocks taken as they are written and the later step filled from
- *   them, with the bytes of one thread either way and a price that says
+ *   it, read in place, on fewer workers where a smaller room holds it on
+ *   those and the chain is over sooner; a room that holds it on none spills
+ *   it, its blocks taken as they are written and the later step filled from
+ *   them, with the bytes of one thread each way and a price that says
  *   which and counts the spill; a run whose taker fails, or that is stopped
  *   while it spills, settles the taker and the next chain runs as new;
  * - the engines' records of the browser spec are compared run by run.
@@ -49,10 +53,11 @@ import test from 'node:test';
 
 import { OperationType } from '../assets/js/app/analysis/operations/operations.js';
 import { GeneRoute } from '../assets/js/app/analysis/data/gene-route.js';
-import { FRAME_BUDGET_MS, forgetGangWorkers, learnFromFrames, setPageDrawingProbe, taughtGangWorkers, watchFrames } from '../assets/js/app/worker-pool/frame-watch.js';
+import { forgetGangWorkers, learnFromFrames, setPageDrawingProbe, taughtGangWorkers, watchFrames } from '../assets/js/app/worker-pool/frame-watch.js';
 import {
-  COMPUTE_PART, STATED_PHASE_NS, STATED_WORKER_START_MS, chainTransport, forgetKernelRuns, measuredKernelRuns, openChain, passEntryNs, passIntakeNs, runKernel,
+  COMPUTE_PART, KERNEL_RUNS_STORAGE_KEY, STATED_CROWDING, STATED_PACE_MOST, STATED_PHASE_NS, STATED_WORKER_START_MS, chainTransport, forgetKernelRuns, kernelPace, measureKernelPace, measuredKernelRuns, openChain, passEntryNs, passIntakeNs, runKernel,
 } from '../assets/js/app/worker-pool/kernel-run.js';
+import { learnMachinePace } from '../assets/js/app/worker-pool/pace-measure.js';
 import { KERNEL_RUN } from '../assets/js/app/worker-pool/task-types.js';
 import { getWorkerPool, poolWorkerCount } from '../assets/js/app/worker-pool/worker-pool.js';
 import { memoryAllowanceBytes, memoryReport, resetMemoryModel, setWorkingSet } from '../assets/js/data/memory-budget.js';
@@ -60,18 +65,25 @@ import { planChain } from '../assets/js/numerics/engine/chain.js';
 import { fillHandoff, fillStream, heldRows, readHandoff, rowsSource } from '../assets/js/numerics/engine/handoff.js';
 import { ARENA_PAGE_BYTES, ARENA_REFUSED } from '../assets/js/numerics/engine/layout.js';
 import { STREAM_SLOTS, inputLengthsOf, runInline, splitInputs } from '../assets/js/numerics/engine/inline.js';
+import { DISTINCT_PRICED } from '../assets/js/numerics/pass/pearson.js';
 import { defineProgram, rateOn, shapeOf, workAtMost, workOf } from '../assets/js/numerics/program.js';
 import { loadPrograms } from '../assets/js/numerics/programs/index.js';
 import { FORCEATLAS2 } from '../assets/js/numerics/programs/forceatlas2.js';
 import { LABEL_SPREADING } from '../assets/js/numerics/programs/label-spreading.js';
+import { LOGGED_TOTALS } from '../assets/js/numerics/programs/logged-totals.js';
 import { NEIGHBOR_EXACT, exampleLatent } from '../assets/js/numerics/programs/neighbor-exact.js';
 import { NEIGHBOR_SEARCH } from '../assets/js/numerics/programs/neighbor-search.js';
+import { GRAPH_ORDER } from '../assets/js/numerics/programs/graph-order.js';
+import { PCA_KRYLOV } from '../assets/js/numerics/programs/pca-krylov.js';
+import { NEIGHBOR_WEIGHTS } from '../assets/js/numerics/programs/neighbor-weights.js';
 import { PALANTIR_ORDER } from '../assets/js/numerics/programs/palantir-order.js';
 import { SHORTEST_PATHS } from '../assets/js/numerics/programs/shortest-paths.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
 import { priceChain } from './helpers/chain-price.mjs';
 import { twin } from './helpers/numerics-twin.mjs';
+import { sourcesPage } from './helpers/sources-page.mjs';
 import { cancel, cancellationKind, isCancellation, onAbort } from '../assets/js/utils/abort.js';
+import { MEMORIES_A_PAGE } from '../assets/js/utils/large-arrays.js';
 import { heldMachine, holdMachine } from '../assets/js/utils/machine.js';
 import { watchPageLeave } from '../assets/js/utils/page-leave.js';
 import { determinismDifferences } from '../scripts/compare-determinism.mjs';
@@ -216,8 +228,8 @@ for (const [transport, isolated] of TRANSPORTS) {
     const one = runInline(NEIGHBOR_EXACT, { params: steps[0].params, inputs: { latent }, kernels: twin });
     const two = runInline(NEIGHBOR_SEARCH, { params: steps[2].params, inputs: { latent: one.outputs.knnDistances }, kernels: twin });
     const read = async outputs => Object.fromEntries(await Promise.all(Object.entries(outputs).map(async ([name, handoff]) => [name, await readHandoff(handoff)])));
-    /** A read of an output the chain holds no longer fails at once, naming it and the step that took its place. */
-    const gone = (output, step) => new RegExp(`output '${output}' of step 0 of this computation is held no longer: step ${step} \\('${steps[step].program.id}'\\) started`);
+    // A read of an output the chain holds no longer fails at once: a later step took its place.
+    const gone = { code: 'kernel-output-released' };
 
     for (const round of [1, 2]) {
       const price = priceChain(steps);
@@ -235,16 +247,16 @@ for (const [transport, isolated] of TRANSPORTS) {
         // The distances the last step reads are held through the step between, and are read whole after it.
         assert.deepEqual(await readHandoff(first.outputs.knnDistances), one.outputs.knnDistances);
         // The indices no later step reads went with the step between: their read fails at once, and says why.
-        await assert.rejects(readHandoff(first.outputs.knnIndices), gone('knnIndices', 1));
+        await assert.rejects(readHandoff(first.outputs.knnIndices), gone);
       }
       const second = await chain.run(2);
       // The last step overwrote the distances: a read of them now fails at once.
-      if (round === 2) await assert.rejects(readHandoff(first.outputs.knnDistances), gone('knnDistances', 2));
+      if (round === 2) await assert.rejects(readHandoff(first.outputs.knnDistances), gone);
       // Each round's steps start from zero in an arena of their own.
       assertSameRun(two, { summary: second.summary, outputs: await read(second.outputs) }, `the last step, ${transport}, round ${round}`);
       if (round === 2) assert.deepEqual(indices, one.outputs.knnIndices);
       assert.deepEqual(first.summary, one.summary);
-      await assert.rejects(chain.run(1), /one after the other/);
+      await assert.rejects(chain.run(1), { code: 'chain-step-order' });
       const workers = getWorkerPool().workers.slice(0, chain.price.workers);
       countedAtEnd.length = 0;
       await chain.close();
@@ -273,15 +285,15 @@ for (const [transport, isolated] of TRANSPORTS) {
       const { outputs } = await chain.run(0, { inputs: { latent: filling(latent) } });
       return { chain, outputs };
     };
-    const held = why => error => error.message.startsWith("The output 'knnDistances' of step 0 of this computation is held no longer: ") && why.test(error.message);
+    const released = { code: 'kernel-output-released' };
 
     // Closed: a read begun after it, and one begun before that no piece of has come to.
     const closed = await opened();
     const pending = readHandoff(closed.outputs.knnIndices);
-    const ending = assert.rejects(pending, /output 'knnIndices' of step 0 .* held no longer: the computation closed/);
+    const ending = assert.rejects(pending, released);
     await closed.chain.close();
     await ending;
-    await assert.rejects(readHandoff(closed.outputs.knnDistances), held(/the computation closed/));
+    await assert.rejects(readHandoff(closed.outputs.knnDistances), released);
 
     // Stopped in a later step that keeps it: the read is canceled as the run was.
     const stopped = await opened();
@@ -296,7 +308,7 @@ for (const [transport, isolated] of TRANSPORTS) {
     const lost = await opened();
     getWorkerPool().terminate();
     await promiseJobsRun();
-    await assert.rejects(readHandoff(lost.outputs.knnDistances), held(/./));
+    await assert.rejects(readHandoff(lost.outputs.knnDistances), released);
     await lost.chain.close().catch(() => {});
   });
 
@@ -366,7 +378,7 @@ for (const [transport, isolated] of TRANSPORTS) {
 
     stopper.abort();
     await assert.rejects(run, isCancellation);
-    await assert.rejects(chain.run(0, { inputs: { latent: filling(latent) } }), /broken/);
+    await assert.rejects(chain.run(0, { inputs: { latent: filling(latent) } }), { code: 'chain-ended' });
     await chain.close();
     assert.equal(pool.getStats().gangWorkers, 0);
     assert.equal(pool.isReady(), true, 'a stop is no failure of the pool');
@@ -413,6 +425,14 @@ test('a price follows the pool, the frames, the room and the rates, and names a 
   holdMachine({ cores: 12, gangWorkers: null });
   getWorkerPool().terminate();
   assert.equal(priceChain(steps).workers, NEIGHBOR_SEARCH.workers('handed', 10), 'the search runs on six workers at most where no memory is shared');
+  // Where each worker has a WebAssembly memory of its own, no more than a page may have beside its decoders'.
+  const exact = [{ program: NEIGHBOR_EXACT, params: { ...NEIGHBOR_EXACT.examples[0].params, d: 12, k: 5 }, inputLengths: { latent: latent.length } }];
+  holdMachine({ cores: 256, gangWorkers: null });
+  getWorkerPool().terminate();
+  assert.equal(priceChain(exact).workers, (2 * MEMORIES_A_PAGE) / 3);
+  Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: true });
+  assert.equal(priceChain(exact).workers, 254, 'on shared memory they have one between them');
+  Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: false });
   holdMachine({ cores: 5, gangWorkers: null });
   getWorkerPool().terminate();
 
@@ -484,6 +504,21 @@ test('a price follows the pool, the frames, the room and the rates, and names a 
   near(priceWith([1, 2, 4], workers => ({ 1: 12, 2: 5, 4: 1 })[workers]), priceWith([1, 2, 3], workers => ({ 1: 12, 2: 5, 3: divided / 3 })[workers]), 'no fixed part');
 });
 
+/** A step run as a chain of its own, its inputs filled from arrays and stream sources, once its gang is given back. */
+async function runFrom(step, { arrays, sources }) {
+  const chain = await openChain([step]);
+  try {
+    const fills = {
+      ...Object.fromEntries(Object.entries(arrays).map(([name, view]) => [name, (target, stop) => fillHandoff(target, view, stop)])),
+      ...Object.fromEntries(Object.entries(sources).map(([name, source]) => [name, (target, stop) => fillStream(target, source, stop)])),
+    };
+    return await chain.run(0, { inputs: fills });
+  } finally {
+    await chain.close();
+    await closesSettled();
+  }
+}
+
 test('a step whose work the data decide is priced up to its most until the page ran its result\'s recipe, then at the work that run did, which is what the run is measured at; another result of it is priced up to its most', async t => {
   page(t, true);
   assert.equal(priceChain([{ program: NEIGHBOR_EXACT, params: { d: 4, k: 3 }, inputLengths: { latent: 400 } }]).upTo, false);
@@ -507,18 +542,7 @@ test('a step whose work the data decide is priced up to its most until the page 
     const made = { id: `${program.id}-result`, step: 0 };
     const first = priceChain([step(made)]);
     assert.equal(first.upTo, true, `${program.id}: a price of a step whose work the data decide is of the most`);
-    const chain = await openChain([step(made)]);
-    let summary;
-    try {
-      const fills = {
-        ...Object.fromEntries(Object.entries(arrays).map(([name, view]) => [name, (target, stop) => fillHandoff(target, view, stop)])),
-        ...Object.fromEntries(Object.entries(sources).map(([name, source]) => [name, (target, stop) => fillStream(target, source, stop)])),
-      };
-      ({ summary } = await chain.run(0, { inputs: fills }));
-    } finally {
-      await chain.close();
-    }
-    await closesSettled();
+    const { summary } = await runFrom(step(made), { arrays, sources });
     assert.ok(took(summary) >= 1 && took(summary) < most(params), `${program.id} stopped at ${took(summary)} of ${most(params)}`);
     // Measured at the work it did, not the most: the next price of the most is its time a step, as many times as the most.
     const runs = measuredKernelRuns();
@@ -540,6 +564,29 @@ test('a step whose work the data decide is priced up to its most until the page 
   }
 });
 
+test('PCA of Pearson residuals is priced at the totals a price takes many cells to share, and measured at those the run counted', async t => {
+  page(t, true);
+  const example = PCA_KRYLOV.examples.find(({ params }) => params.values === 'pearson_residuals');
+  const { params } = example;
+  const inputs = example.inputs(makeStream(5));
+  const { arrays, sources, streams } = splitInputs(PCA_KRYLOV, inputs, params);
+  const lengths = inputLengthsOf(arrays);
+  const S = shapeOf(PCA_KRYLOV, params, lengths, streams, Object.fromEntries(Object.keys(streams).map(name => [name, STREAM_SLOTS])));
+  const ofNoEntry = (shape, done) => workOf(PCA_KRYLOV, shape, params, done).find(({ phase }) => phase === 'residualBasis').count;
+  // Few cells may hold a total each; a million more cells share the totals of the first thousands.
+  const cells = n => ofNoEntry({ ...S, n });
+  assert.equal(cells(90) / 90, cells(1) / 1);
+  assert.equal(cells(1_000_000), cells(DISTINCT_PRICED));
+  const { summary } = await runFrom({ program: PCA_KRYLOV, params, inputLengths: lengths, streams }, { arrays, sources });
+  const totals = new Set(arrays.totals.filter(Number.isFinite));
+  assert.ok(totals.size < S.n, 'the example has cells that share a total');
+  assert.equal(summary.groups, totals.size);
+  const [key] = Object.keys(measuredKernelRuns()).filter(each => each.startsWith('pca-krylov.residualBasis@'));
+  const [[, count]] = measuredKernelRuns()[key];
+  assert.equal(count, ofNoEntry(S, summary));
+  assert.equal(count / totals.size, cells(1));
+});
+
 test('a run whose work the data decide without a bound is priced as estimated and measured at the work it did: ForceAtlas2\'s walks at their visits, in 2D and 3D', async t => {
   page(t, true);
   for (const example of FORCEATLAS2.examples.slice(0, 2)) {
@@ -559,7 +606,90 @@ test('a run whose work the data decide without a bound is priced as estimated an
   }
 });
 
-test('while a chain is open its memory is taken, and a price for once it is closed (what it makes, made again) counts that memory given back', async t => {
+test('a step that reads what an earlier one makes is priced and measured by what that is expected to hold, on the memory of all it can hold', async t => {
+  page(t, true);
+  // A list of eight elements of which two are filled, and a step whose work is the elements it reads.
+  const program = (id, shape, buffers, from) => defineProgram({
+    id, wasm: false, shape, buffers,
+    phases: {
+      fill: {
+        units: () => 1, scratch: [], writes: (S, a, u, P, into) => into.write('out', 0, S.n), sends: (S, b) => b.out,
+        run(c) { for (let i = 0; i < c.S.n; i++) c.v.out[i] = from(c, i); },
+      },
+    },
+    *plan() {
+      yield ['fill'];
+      return { summary: {} };
+    },
+    work: S => [{ phase: 'fill', count: 1e9 * S.n, calls: 1 }],
+    rates: { shared: { fill: 1 }, handed: { fill: 1 } },
+  });
+  const maker = program('expected-maker', () => ({ n: 8 }), S => ({ out: { type: 'i32', length: S.n, role: 'output', expected: 2 } }), (c, i) => i);
+  const reader = program(
+    'expected-reader', (params, lengths) => ({ n: lengths.list }),
+    S => ({ list: { type: 'i32', length: S.n, role: 'input' }, out: { type: 'i32', length: S.n, role: 'output' } }), (c, i) => c.v.list[i],
+  );
+  const alone = list => priceChain([{ program: reader, params: {}, inputLengths: { list } }]);
+  const chain = priceChain([{ program: maker, params: {}, inputLengths: {} }, { program: reader, params: {}, inputLengths: {}, links: { list: { step: 0, output: 'out' } } }]);
+  const made = priceChain([{ program: maker, params: {}, inputLengths: {} }]);
+  const reading = (chain.ms - chain.startMs) - (made.ms - made.startMs);
+  const stated = price => price.ms - price.startMs;
+  assert.ok(Math.abs(reading - stated(alone(2))) < 1, `the reader of a list expected to hold two: ${reading} ms, of a list of two ${stated(alone(2))}`);
+  assert.ok(stated(alone(8)) > 3 * reading);
+
+  // A graph of neighbours has room for two entries a neighbour listed and holds fewer, and its order reads them all.
+  const example = NEIGHBOR_WEIGHTS.examples[0];
+  const lists = example.inputs(makeStream(5));
+  const steps = [
+    { program: NEIGHBOR_WEIGHTS, params: example.params, inputLengths: Object.fromEntries(Object.entries(lists).map(([name, values]) => [name, values.length])) },
+    { program: GRAPH_ORDER, params: {}, inputLengths: { selfWeight: 0 }, links: { indptr: { step: 0, output: 'indptr' }, indices: { step: 0, output: 'indices' } } },
+  ];
+  const [weights, order] = planChain(steps, { transport: 'shared', workers: 3 }).steps;
+  assert.equal(order.S.entriesMost, 2 * lists.knnIndices.length, 'laid out for all the graph can hold');
+  const opened = await openChain(steps);
+  try {
+    const { summary } = await opened.run(0, { inputs: Object.fromEntries(Object.entries(lists).map(([name, values]) => [name, filling(values)])) });
+    await opened.run(1, { inputs: { selfWeight: filling(new Float32Array(0)) } });
+    const { n } = order.S;
+    const { expected } = weights.specs.indices;
+    const [[, count]] = measuredKernelRuns()['graph-order.components@1'];
+    assert.equal(count, n + expected);
+    assert.ok(Math.abs(expected / summary.entries - 1) < 0.2, `${expected} entries expected of a graph that held ${summary.entries}`);
+  } finally {
+    await opened.close();
+  }
+});
+
+test('a ceiling allows for the most work or for a slow machine where a phase says what most runs do of its most, with the time of that beside it, and for both where it says only the most', t => {
+  page(t, true);
+  const stated = work => {
+    const program = defineProgram({
+      id: 'ceiling-probe', wasm: false, shape: () => ({ n: 1 }), buffers: S => ({ out: { type: 'i32', length: S.n, role: 'output' } }),
+      phases: { fill: { units: () => 1, scratch: [], writes: (S, a, u, P, into) => into.write('out', 0, S.n), sends: (S, b) => b.out, run(c) { c.v.out[0] = 1; } } },
+      *plan() {
+        yield ['fill'];
+        return { summary: {} };
+      },
+      work: () => [{ phase: 'fill', calls: 1, ...work }],
+      rates: { shared: { fill: 1 }, handed: { fill: 1 } },
+    });
+    const at = kernelPace => {
+      holdMachine({ ...heldMachine(), kernelPace });
+      const { ms, startMs, upTo, usualMs } = priceChain([{ program, params: {}, inputLengths: {} }]);
+      return { seconds: Math.round((ms - startMs) / 1000), upTo, usual: usualMs === null ? null : Math.round((usualMs - startMs) / 1000) };
+    };
+    return [at(null), at(1), at(3)];
+  };
+  const ceiling = (seconds, usual = null) => ({ seconds, upTo: true, usual });
+  const count = 1e11;
+  assert.deepEqual(stated({ count }), [100, 100, 300].map(seconds => ({ seconds, upTo: false, usual: null })), 'work that is known: at the stated pace, then the machine\'s');
+  assert.deepEqual(stated({ count, atMost: true }), [ceiling(100 * STATED_PACE_MOST), ceiling(100), ceiling(300)]);
+  // Its most, far past what most runs do: at the stated pace. Not so far: what most do, on a slow machine.
+  assert.deepEqual(stated({ count, atMost: true, expected: 0.1 * count }), [ceiling(100, 10), ceiling(100, 10), ceiling(300, 30)]);
+  assert.deepEqual(stated({ count, atMost: true, expected: 0.8 * count }), [ceiling(80 * STATED_PACE_MOST, 80), ceiling(100, 80), ceiling(300, 240)]);
+});
+
+test('while a chain is open its memory is taken, once what its run held before is bounded, and a price for once it is closed (what it makes, made again) counts that memory given back', async t => {
   page(t, true);
   const latent = exampleLatent(makeStream(5), 4000, 12);
   const steps = [{ program: NEIGHBOR_SEARCH, params: { ...NEIGHBOR_SEARCH.examples[0].params, d: 12, k: 5 }, inputLengths: { latent: latent.length } }];
@@ -568,8 +698,20 @@ test('while a chain is open its memory is taken, and a price for once it is clos
   t.after(() => setWorkingSet('elsewhere', 0));
   const alone = priceChain(steps);
   assert.equal(alone.limit, null);
-  const chain = await openChain(steps);
+  // What the run holds as the chain opens is let go first: the two are never counted together.
+  const ownBytes = Math.ceil(1.2 * alone.peakBytes);
+  setWorkingSet('held before', ownBytes);
+  t.after(() => setWorkingSet('held before', 0));
+  const counted = [];
+  const chain = await openChain(steps, {
+    ownBytes,
+    async bound(passBytes) {
+      counted.push(memoryReport().workingSet[COMPUTE_PART] ?? 0, passBytes(0, 'latent'));
+      setWorkingSet('held before', 0);
+    },
+  });
   try {
+    assert.deepEqual([counted, chain.price.peakBytes], [[0, 0], alone.peakBytes], 'planned in all the room there is, and counted once that is free');
     const meanwhile = priceChain(steps);
     assert.ok(meanwhile.workers < alone.workers || meanwhile.limit !== null, 'while it is open, its memory is taken');
     const after = priceChain(steps, { ownBytes: chain.price.peakBytes });
@@ -579,20 +721,20 @@ test('while a chain is open its memory is taken, and a price for once it is clos
   }
 });
 
-test('a price before any run is made of the rates a program states for the page\'s transport, its phases\' warm-up, and the engine\'s parts: a run, a call on the gang\'s members, and the call\'s partials merged', t => {
+test('a price before any run is made of the rates a program states for the page\'s transport, its phases\' warm-up, and the engine\'s parts: a run, a call on the gang\'s members, and the call\'s partials merged; a phase that runs on the first worker where no memory is shared has that one worker', t => {
   page(t, true);
   // Eight counts of work in four units, each unit with five partial values, called twice: on the pool's three
-  // workers, a count takes a third of what one worker states; the run adds the engine's part, and each call its part
+  // workers, one takes two of the units, so the call takes half of what one worker states; the run adds the engine's part, and each call its part
   // for a gang of three (two members past the first) and its twenty partial values merged; the program states what
   // the phase's code takes to come up to speed once a run.
-  const probe = defineProgram({
-    id: 'priced-probe',
+  const probeOf = first => defineProgram({
+    id: `priced-probe-${first}`,
     wasm: false,
     shape: () => ({ n: 8 }),
     buffers: S => ({ out: { type: 'i32', length: S.n, role: 'output' } }),
     phases: {
       fill: {
-        units: () => 4, scratch: [], partial: 5, writes: (S, a, u, P, into) => into.write('out', 2 * u, 2 * u + 2), sends: (S, b) => b.out,
+        units: () => 4, first, scratch: [], partial: 5, writes: (S, a, u, P, into) => into.write('out', 2 * u, 2 * u + 2), sends: (S, b) => b.out,
         run(c, u) { c.v.out[2 * u] = u; c.part[0] = u; },
       },
     },
@@ -605,18 +747,21 @@ test('a price before any run is made of the rates a program states for the page\
     rates: { shared: { fill: 3 }, handed: { fill: 12 } },
     warmup: { fill: 7_000_000 },
   });
-  const steps = [{ program: probe, params: {}, inputLengths: {} }];
-  const stated = (transport, rate, members) => {
+  const steps = [{ program: probeOf(false), params: {}, inputLengths: {} }];
+  const onFirst = [{ program: probeOf(true), params: {}, inputLengths: {} }];
+  const stated = (transport, rate, members, share = 1 / 2) => {
     const { run, call, member, partial } = STATED_PHASE_NS[transport];
-    return (run + 7_000_000 + 2 * (call + (members - 1) * member + 4 * 5 * partial) + (8 * rate) / 3) / 1e6;
+    return (run + 7_000_000 + 2 * (call + (members - 1) * member + 4 * 5 * partial) + 8 * rate * share) / 1e6;
   };
   const shared = priceChain(steps);
   assert.deepEqual([shared.transport, shared.workers, shared.estimated], ['shared', 3, true]);
   assert.equal(shared.ms, shared.startMs + stated('shared', 3, 3));
+  assert.equal(priceChain(onFirst).ms, shared.ms, 'on shared memory every worker takes its units');
   Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: false });
   const handed = priceChain(steps);
   assert.deepEqual([handed.transport, handed.workers, handed.estimated], ['handed', 3, true]);
   assert.equal(handed.ms, handed.startMs + stated('handed', 12, 3));
+  assert.equal(priceChain(onFirst).ms, handed.startMs + stated('handed', 12, 3, 1), 'handed over, the first alone');
   // On a gang of one, no member past the first: the call's part alone, and the count whole on the one worker.
   holdMachine({ cores: 5, gangWorkers: 1 });
   const alone = priceChain(steps);
@@ -744,6 +889,270 @@ for (const [transport, isolated] of TRANSPORTS) {
     for (const each of [many, few, between]) assert.equal(priced(each), ns(took(each)), `${each.calls} calls of ${each.perCall}, priced from the runs of both shapes`);
   });
 }
+
+for (const [transport, isolated] of TRANSPORTS) {
+  test(`${transport}: what the runs took of their stated time prices the phases never run, a phase that ran is priced at its own, and the next visit in this browser on these cores prices as this page did; another browser or core count, or a forget, starts from the stated rates`, async t => {
+    // A gang of one worker whose clock moves only by the toy's steps, on a machine that takes three times what the
+    // engine and the program state, for every part.
+    page(t, isolated, { gangWorkers: 1 }, { toys: true, clock: 'virtual' });
+    const stored = keptAcrossVisits(t);
+    const { run, call } = STATED_PHASE_NS[transport];
+    const shape = { calls: 4, perCall: 5000, runUs: (3 * run) / 1000, callUs: (3 * call) / 1000, countUs: 3 };
+    const unseen = [{ program: TOY_MADE, params: { made: true, madeUs: 0, sumUs: 0, fixedUs: 0 }, inputLengths: { data: 64 } }];
+    const seen = [{ program: TOY_CALLS, params: shape, inputLengths: {} }];
+    const priced = steps => {
+      const price = priceChain(steps);
+      return { ms: price.ms - price.startMs, estimated: price.estimated };
+    };
+    const near = (said, ms, what) => assert.ok(Math.abs(said.ms - ms) <= 1e-9 * ms, `${what}: ${said.ms} against ${ms}`);
+    assert.equal(kernelPace(), null, 'no run yet');
+    const [unseenStated, seenStated] = [priced(unseen).ms, priced(seen).ms];
+    await runKernel(TOY_CALLS, { params: shape, inputs: {} });
+    assert.ok(Math.abs(kernelPace() - 3) < 1e-9, `${kernelPace()}`);
+    near(priced(unseen), 3 * unseenStated, 'a program never run, at the pace of the one that did');
+    assert.equal(priced(unseen).estimated, true, 'another phase\'s pace is an estimate of this one');
+    near(priced(seen), 3 * seenStated, 'the phase that ran, at its own time');
+    assert.equal(priced(seen).estimated, false);
+    // Held, the pace prices what never ran, and nothing of what did.
+    holdMachine({ ...heldMachine(), kernelPace: 7 });
+    near(priced(unseen), 7 * unseenStated, 'held at seven times');
+    near(priced(seen), 3 * seenStated, 'measured: its own time, whatever the pace');
+    holdMachine({ cores: 5, gangWorkers: 1 });
+    // Kept with the phases' runs, the pace prices the next visit as it priced this page.
+    const learnt = priced(unseen).ms;
+    forgetKernelRuns({ recall: true });
+    assert.equal(priced(seen).estimated, false);
+    assert.ok(Math.abs(kernelPace() - 3) < 1e-9, `the next visit: ${kernelPace()}`);
+    near(priced(unseen), learnt, 'the next visit, at the pace the page before learnt');
+    // Another core count, or another browser, starts from the stated rates.
+    holdMachine({ cores: 6, gangWorkers: 1 });
+    forgetKernelRuns({ recall: true });
+    assert.equal(kernelPace(), null, 'another core count');
+    near(priced(unseen), unseenStated, 'as stated on another core count');
+    holdMachine({ cores: 5, gangWorkers: 1 });
+    const navigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'another browser', hardwareConcurrency: 5 } });
+    forgetKernelRuns({ recall: true });
+    const elsewhere = kernelPace();
+    if (navigator === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, 'navigator', navigator);
+    assert.equal(elsewhere, null, 'another browser');
+    forgetKernelRuns({ recall: true });
+    assert.ok(Math.abs(kernelPace() - 3) < 1e-9, 'kept for this browser on these cores all the while');
+    // A pace kept in a shape not known is not read, and the runs beside it are.
+    const kept = JSON.parse(stored.get(KERNEL_RUNS_STORAGE_KEY));
+    stored.set(KERNEL_RUNS_STORAGE_KEY, JSON.stringify({ ...kept, paces: Object.fromEntries(Object.keys(kept.paces).map(key => [key, { ratio: 3 }])) }));
+    forgetKernelRuns({ recall: true });
+    assert.equal(kernelPace(), null, 'a pace of a shape not known');
+    assert.equal(priced(seen).estimated, false, 'the runs beside it');
+    // Forgotten, it prices as stated.
+    stored.set(KERNEL_RUNS_STORAGE_KEY, JSON.stringify(kept));
+    forgetKernelRuns({ recall: true });
+    assert.ok(Math.abs(kernelPace() - 3) < 1e-9);
+    forgetKernelRuns();
+    assert.equal(kernelPace(), null, 'forgotten');
+    near(priced(unseen), unseenStated, 'as stated once forgotten');
+  });
+}
+
+for (const [transport, isolated] of TRANSPORTS) {
+  test(`${transport}: a short measure says the pace of a machine that ran nothing, prices no phase as a run does and is kept for the next visit; a small run that stalled leaves the pace to it, before or after, and a large one outweighs it`, async t => {
+    page(t, isolated, { gangWorkers: 1 }, { toys: true, clock: 'virtual' });
+    const stored = keptAcrossVisits(t);
+    const { run, call } = STATED_PHASE_NS[transport];
+    const taking = (times, perCall = 5000) => ({ calls: 4, perCall, runUs: (times * run) / 1000, callUs: (times * call) / 1000, countUs: times });
+    const steps = [{ program: TOY_CALLS, params: taking(3), inputLengths: {} }];
+    const priced = () => {
+      const price = priceChain(steps);
+      return { ms: price.ms - price.startMs, estimated: price.estimated };
+    };
+    const paceIs = (times, what) => assert.ok(Math.abs(kernelPace() - times) < 1e-9, `${what}: ${kernelPace()}`);
+    const stated = priced().ms;
+    assert.equal(await measureKernelPace(TOY_CALLS, { params: taking(3), inputs: {} }), true);
+    paceIs(3, 'as the measure took');
+    assert.equal(measuredKernelRuns(), null, 'it is no run of the phase it ran');
+    assert.ok(Math.abs(priced().ms - 3 * stated) <= 1e-9 * stated && priced().estimated, 'the price takes the pace, as an estimate');
+    assert.equal(memoryReport().workingSet[COMPUTE_PART] ?? 0, 0, 'its memory is given back');
+    assert.equal(await measureKernelPace(TOY_CALLS, { params: taking(9), inputs: {} }), false, 'measured once');
+    forgetKernelRuns({ recall: true });
+    paceIs(3, 'the next visit');
+    assert.equal(await measureKernelPace(TOY_CALLS, { params: taking(9), inputs: {} }), false, 'nor by the next visit');
+    // A run of a few counts, stated at little but its calls, that stalled: thirty times its stated time.
+    await runKernel(TOY_CALLS, { params: taking(30, 100), inputs: {} });
+    paceIs(3, 'after a small run that stalled');
+    forgetKernelRuns({ recall: true });
+    paceIs(3, 'after it, on the next visit');
+    await runKernel(TOY_CALLS, { params: taking(5, 50_000), inputs: {} });
+    paceIs(5, 'after a run of more work than the measure');
+    forgetKernelRuns({ recall: true });
+    paceIs(5, 'after it, on the next visit');
+    // The small run first, on a page that measured nothing: its pace is all there is until the measure is made.
+    forgetKernelRuns();
+    await runKernel(TOY_CALLS, { params: taking(30, 100), inputs: {} });
+    paceIs(30, 'a small run alone');
+    assert.equal(await measureKernelPace(TOY_CALLS, { params: taking(3), inputs: {} }), true, 'measured where only a small run was made');
+    paceIs(3, 'as the measure took, the small run before it');
+    // Kept in a shape not known, it is measured again.
+    stored.set(KERNEL_RUNS_STORAGE_KEY, JSON.stringify({ ...JSON.parse(stored.get(KERNEL_RUNS_STORAGE_KEY)), runs: {}, paces: {}, measured: 3 }));
+    forgetKernelRuns({ recall: true });
+    assert.equal(kernelPace(), null);
+  });
+
+  test(`${transport}: a chain that opens stops a short measure under way and runs as on a page that measured nothing, and none starts beside a chain or where the pace is held`, async t => {
+    page(t, isolated);
+    const exact = { params: { d: 4, k: 5 }, inputs: { latent: exampleLatent(makeStream(3, 0), 40, 4) } };
+    const measured = measureKernelPace(NEIGHBOR_EXACT, exact);
+    const beside = measureKernelPace(NEIGHBOR_EXACT, exact);
+    const { outputs } = await runKernel(NEIGHBOR_EXACT, exact);
+    assert.deepEqual([await measured, await beside], [false, false]);
+    assert.deepEqual(outputs, runInline(NEIGHBOR_EXACT, { ...exact, kernels: twin }).outputs);
+    assert.ok(measuredKernelRuns() !== null && kernelPace() !== null, 'the run is measured');
+    forgetKernelRuns();
+    const chain = await openChain([{ program: NEIGHBOR_EXACT, params: exact.params, inputLengths: inputLengthsOf(exact.inputs) }]);
+    assert.equal(await measureKernelPace(NEIGHBOR_EXACT, exact), false, 'a chain is open');
+    await chain.close();
+    holdMachine({ ...heldMachine(), kernelPace: null });
+    assert.equal(await measureKernelPace(NEIGHBOR_EXACT, exact), false, 'held as not known');
+    holdMachine({ cores: 5, gangWorkers: null });
+    assert.equal(await measureKernelPace(NEIGHBOR_EXACT, exact), true, 'the chain closed');
+  });
+
+  test(`${transport}: a page learns its machine's pace once it is idle, once for whoever asks meanwhile, and its price of a program never run follows it`, async t => {
+    page(t, isolated);
+    let goIdle = null;
+    const scope = { requestIdleCallback: callback => { goIdle = callback; } };
+    const asked = [learnMachinePace(scope), learnMachinePace(scope)];
+    await promiseJobsRun();
+    assert.equal(getWorkerPool().getStats().gangWorkers, 0, 'nothing starts before the page is idle');
+    const steps = [{ program: NEIGHBOR_EXACT, params: { d: 10, k: 15 }, inputLengths: { latent: 20_000 * 10 } }];
+    const stated = priceChain(steps);
+    goIdle();
+    assert.deepEqual(await Promise.all(asked), [true, true]);
+    const pace = kernelPace();
+    assert.ok(pace > 0);
+    const learnt = priceChain(steps);
+    assert.ok(Math.abs((learnt.ms - learnt.startMs) / (stated.ms - stated.startMs) - pace) < 1e-6 * pace, `${learnt.ms} for ${stated.ms} at ${pace}`);
+    assert.equal(await learnMachinePace(scope), false, 'known');
+  });
+}
+
+for (const [transport, isolated] of TRANSPORTS) {
+  test(`${transport}: a phase slow for a reason of its own does not set the machine's pace`, async t => {
+    // On a machine at twice its stated time, one phase takes forty times its own: it is by far the longest of the run,
+    // and stated the shorter of the two.
+    page(t, isolated, { gangWorkers: 1 }, { toys: true, clock: 'virtual' });
+    const fixedMs = (STATED_PHASE_NS[transport].run + STATED_PHASE_NS[transport].call) / 1e6;
+    const data = Float64Array.from({ length: 64 }, (_, i) => i);
+    await runKernel(TOY_MADE, { params: { made: true, madeUs: 40 * 250, sumUs: 2 * 500, fixedUs: 2 * fixedMs * 1000 }, inputs: { data } });
+    const took = Object.fromEntries(Object.entries(measuredKernelRuns()).map(([key, [[, , ms]]]) => [key, ms]));
+    assert.ok(took['toy-made.make@1'] > 9 * took['toy-made.sum@1'], JSON.stringify(took));
+    assert.ok(Math.abs(kernelPace() - 2) < 1e-3, `${kernelPace()}`);
+  });
+}
+
+for (const [transport, isolated] of TRANSPORTS) {
+  test(`${transport}: the phases that read a matrix's blocks and those that read none each say the pace of their own kind, whatever the other took; a kind nothing ran of takes the pace of what did`, async t => {
+    page(t, isolated, { gangWorkers: 1 }, { toys: true, clock: 'virtual' });
+    const stored = keptAcrossVisits(t);
+    const { params, inputs: made } = LOGGED_TOTALS.examples[0];
+    const { X, scopeRow } = made(makeStream(1));
+    const steps = {
+      reading: [{ program: LOGGED_TOTALS, params, inputLengths: { scopeRow: scopeRow.length }, streams: { X: { ...X, slots: STREAM_SLOTS } } }],
+      computing: [{ program: TOY_MADE, params: { made: true, madeUs: 0, sumUs: 0, fixedUs: 0 }, inputLengths: { data: 64 } }],
+    };
+    const priced = name => {
+      const price = priceChain(steps[name]);
+      return price.ms - price.startMs;
+    };
+    const stated = { reading: priced('reading'), computing: priced('computing') };
+    await runKernel(TOY_CALLS, { params: { calls: 1, perCall: 1, runUs: 0, callUs: 0, countUs: 1 }, inputs: {} });
+    const kept = JSON.parse(stored.get(KERNEL_RUNS_STORAGE_KEY));
+    /** The paces of both kinds, and what a program of each is priced at of its stated time, where the runs kept took `paces`. */
+    const at = paces => {
+      stored.set(KERNEL_RUNS_STORAGE_KEY, JSON.stringify({ ...kept, paces }));
+      forgetKernelRuns({ recall: true });
+      return { stream: kernelPace(true), own: kernelPace(), reading: priced('reading') / stated.reading, computing: priced('computing') / stated.computing };
+    };
+    const near = (value, wanted, what) => assert.ok(Math.abs(value - wanted) < 1e-9 * wanted, `${what}: ${value}, not ${wanted}`);
+    const both = at({ 'one.read@1': [1, 8, 1, true], 'one.make@1': [1, 3, 1, false] });
+    near(both.stream, 8, 'of those that read a stream');
+    near(both.own, 3, 'of the rest');
+    near(both.computing, 3, 'a program that reads no matrix');
+    assert.ok(both.reading > 3 && both.reading < 8, `one of both kinds of phases: ${both.reading}`);
+    for (const stream of [true, false]) {
+      for (const [name, value] of Object.entries(at({ 'one.part@1': [1, 5, 1, stream] }))) near(value, 5, `${name}, by what alone ran`);
+    }
+  });
+}
+
+test('a gang past the size the rates are stated on slows its workers, in the price of a phase whose rate does not say how; more workers are still never priced longer', t => {
+  page(t, true);
+  const probe = (id, rate) => defineProgram({
+    id,
+    wasm: false,
+    shape: () => ({ n: 1 }),
+    buffers: () => ({ out: { type: 'i32', length: 1024, role: 'output' } }),
+    phases: {
+      fill: {
+        units: () => 1024, scratch: [], writes: (S, a, u, P, into) => into.write('out', u, u + 1), sends: (S, b) => b.out,
+        run(c, u) { c.v.out[u] = u; },
+      },
+    },
+    *plan() {
+      yield ['fill'];
+      return { summary: {} };
+    },
+    work: () => [{ phase: 'fill', count: 1e12, calls: 1 }],
+    rates: { shared: { fill: rate }, handed: { fill: rate } },
+  });
+  const plain = probe('crowd-plain', 100);
+  const says = probe('crowd-says', { alone: 100, perOther: 1 });
+  const { run, call, member } = STATED_PHASE_NS.shared;
+  const priced = (program, workers) => {
+    holdMachine({ cores: 256, gangWorkers: workers });
+    getWorkerPool().terminate();
+    const price = priceChain([{ program, params: {}, inputLengths: {} }]);
+    assert.equal(price.workers, workers);
+    return price.ms - price.startMs;
+  };
+  const engineMs = workers => (run + call + (workers - 1) * member) / 1e6;
+  const near = (said, ms, what) => assert.ok(Math.abs(said - ms) <= 1e-9 * ms, `${what}: ${said} against ${ms}`);
+  let before = Infinity;
+  for (const workers of [1, 2, 8, 9, 16, 34, 88, 200]) {
+    const crowded = Math.max(1, workers / STATED_CROWDING.workers) ** STATED_CROWDING.power;
+    const said = priced(plain, workers);
+    // A unit is one worker's: the call takes as long as the most of its 1,024 units one of them runs.
+    const share = Math.ceil(1024 / workers) / 1024;
+    near(said, engineMs(workers) + (1e14 * crowded * share) / 1e6, `${workers} workers`);
+    near(priced(says, workers), engineMs(workers) + (1e12 * (100 + workers - 1) * share) / 1e6, `${workers} workers, as the rate says`);
+    assert.ok(said < before, `${workers} workers: ${said} ms, over the ${before} ms of fewer`);
+    before = said;
+  }
+});
+
+test('what a price has learnt changes its time and nothing of the run: the same plan, workers, memory and bytes at any pace', async t => {
+  for (const [transport, isolated] of TRANSPORTS) {
+    await t.test(transport, async t => {
+      page(t, isolated);
+      const example = NEIGHBOR_EXACT.examples[1];
+      const inputs = example.inputs(makeStream(1));
+      const steps = [{ program: NEIGHBOR_EXACT, params: example.params, inputLengths: inputLengthsOf(inputs) }];
+      const alone = runInline(NEIGHBOR_EXACT, { params: example.params, inputs, kernels: twin });
+      const said = [];
+      for (const pace of [null, 0.01, 100]) {
+        forgetKernelRuns();
+        holdMachine({ cores: 5, gangWorkers: null, kernelPace: pace });
+        const { ms, startMs, steps: timed, ...plan } = priceChain(steps);
+        const made = await runKernel(NEIGHBOR_EXACT, { params: example.params, inputs });
+        await closesSettled();
+        assertSameRun(alone, made, `pace ${pace}`);
+        said.push({ ms: ms - startMs, plan: { ...plan, steps: timed.map(({ ms: own, ...rest }) => rest) }, workers: made.made.workers });
+      }
+      for (const other of said.slice(1)) assert.deepEqual([other.plan, other.workers], [said[0].plan, said[0].workers]);
+      assert.ok(said[1].ms < said[0].ms && said[0].ms < said[2].ms, said.map(({ ms }) => ms).join(', '));
+    });
+  }
+});
 
 test('a share never costs more than a larger share: shares of one shape priced after two runs of other shapes, each taking another share of its stated time, never fall, and each run\'s shape is priced at its time', t => {
   page(t, true, { gangWorkers: 1 }, { toys: true });
@@ -898,9 +1307,11 @@ test('a pool starts its workers one a frame: at its start, and when a closed gan
   // A page that draws a frame when the test says so, and counts the workers started.
   const frames = [];
   const draw = () => frames.splice(0).forEach(callback => callback());
-  const before = { requestAnimationFrame: globalThis.requestAnimationFrame, document: globalThis.document, Worker: globalThis.Worker };
+  const before = { requestAnimationFrame: globalThis.requestAnimationFrame, document: globalThis.document, location: globalThis.location, Worker: globalThis.Worker };
   globalThis.requestAnimationFrame = callback => frames.push(callback);
-  globalThis.document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+  const { location, querySelector } = sourcesPage();
+  globalThis.location = location;
+  globalThis.document = Object.assign(new EventTarget(), { visibilityState: 'visible', querySelector });
   let started = 0;
   globalThis.Worker = class extends before.Worker {
     constructor(...args) {
@@ -938,9 +1349,11 @@ test('a page being left starts no worker of its pool: the starts wait until it s
   page(t, false);
   const frames = [];
   const draw = () => frames.splice(0).forEach(callback => callback());
-  const before = { requestAnimationFrame: globalThis.requestAnimationFrame, document: globalThis.document, Worker: globalThis.Worker };
+  const before = { requestAnimationFrame: globalThis.requestAnimationFrame, document: globalThis.document, location: globalThis.location, Worker: globalThis.Worker };
   globalThis.requestAnimationFrame = callback => frames.push(callback);
-  globalThis.document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+  const { location, querySelector } = sourcesPage();
+  globalThis.location = location;
+  globalThis.document = Object.assign(new EventTarget(), { visibilityState: 'visible', querySelector });
   let started = 0;
   globalThis.Worker = class extends before.Worker {
     constructor(...args) {
@@ -992,9 +1405,11 @@ test('a pool worker that cannot load fails the pool\'s start, saying why, with n
   page(t, false);
   const frames = [];
   const draw = () => frames.splice(0).forEach(callback => callback());
-  const before = { requestAnimationFrame: globalThis.requestAnimationFrame, document: globalThis.document, Worker: globalThis.Worker };
+  const before = { requestAnimationFrame: globalThis.requestAnimationFrame, document: globalThis.document, location: globalThis.location, Worker: globalThis.Worker };
   globalThis.requestAnimationFrame = callback => frames.push(callback);
-  globalThis.document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+  const { location, querySelector } = sourcesPage();
+  globalThis.location = location;
+  globalThis.document = Object.assign(new EventTarget(), { visibilityState: 'visible', querySelector });
   let started = 0;
   let failing = true;
   globalThis.Worker = class extends before.Worker {
@@ -1021,7 +1436,8 @@ test('a pool worker that cannot load fails the pool\'s start, saying why, with n
   await until(() => pool.getStats().state === 'failed', 'the pool failed');
   draw();
   const failure = await outcome;
-  assert.match(String(failure?.message), /worker 0 failed: its code could not be loaded/);
+  assert.equal(failure?.code, 'worker-failed');
+  assert.match(failure.message, /worker 0 failed: its code could not be loaded/);
   // Every task of the macrotask after the failure has run: an unhandled rejection would be said by now.
   await new Promise(resolve => setTimeout(resolve, 0));
   draw();
@@ -1043,7 +1459,7 @@ test('the pool holds one gang at a time, sends tasks outside it first, and keeps
   page(t, false);
   const pool = getWorkerPool();
   const gang = await pool.holdGang(2);
-  await assert.rejects(pool.holdGang(1), /one gang at a time/);
+  await assert.rejects(pool.holdGang(1), { code: 'pool-one-gang' });
   await assert.rejects(pool.holdGang(4), RangeError);
   assert.equal(pool.getStats().gangWorkers, 2);
   assert.equal(pool._isIdle(), false, 'a held worker is not retired as idle');
@@ -1058,7 +1474,7 @@ test('the pool holds one gang at a time, sends tasks outside it first, and keeps
   gang.release();
   gang.release();
   assert.equal(pool.getStats().gangWorkers, 0);
-  assert.throws(() => gang.ends[0].run({}, [], () => {}), /released/);
+  assert.throws(() => gang.ends[0].run({}, [], () => {}), { code: 'pool-gang-released' });
   (await pool.holdGang(3)).release();
 });
 
@@ -1101,61 +1517,6 @@ test('a worker started in a closed gang\'s place gets each kept state once, as l
   }
   gang.release();
   await route.close();
-});
-
-test('frames teach how many workers a gang takes: fewer after a long wait for a frame, by how long it was; one more after two chains without', t => {
-  t.after(() => {
-    holdMachine(null);
-    forgetGangWorkers();
-  });
-  holdMachine({ cores: 10 });
-  forgetGangWorkers();
-  const frames = (before, during) => ({ before: { frames: 60, longestWaitMs: before }, during: { frames: 600, longestWaitMs: during } });
-  assert.equal(taughtGangWorkers(8), 8);
-  // A wait just over the budget: one worker fewer than the chain ran on (which a program may have held under the pool's).
-  learnFromFrames(frames(17, FRAME_BUDGET_MS + 7), 6, 8);
-  assert.equal(taughtGangWorkers(8), 5);
-  // A wait three times the budget: a third of the workers.
-  forgetGangWorkers();
-  learnFromFrames(frames(17, 3 * FRAME_BUDGET_MS), 6, 8);
-  assert.equal(taughtGangWorkers(8), 2);
-  learnFromFrames(frames(17, 400), 2, 8);
-  assert.equal(taughtGangWorkers(8), 1);
-  learnFromFrames(frames(17, 400), 1, 8);
-  assert.equal(taughtGangWorkers(8), 1, 'never under one');
-  // A page that already waited for its frames before the run teaches nothing of the gang; nor do too few frames, nor no frames at all.
-  learnFromFrames(frames(900, 30), 1, 8);
-  learnFromFrames({ before: { frames: 60, longestWaitMs: 17 }, during: { frames: 3, longestWaitMs: 20 } }, 1, 8);
-  learnFromFrames(null, 1, 8);
-  learnFromFrames(frames(17, 30), 1, 8);
-  assert.equal(taughtGangWorkers(8), 1, 'one chain without a long wait is not two');
-  learnFromFrames(frames(17, 30), 1, 8);
-  assert.equal(taughtGangWorkers(8), 2);
-  for (let chain = 0; chain < 12; chain++) learnFromFrames(frames(17, 30), taughtGangWorkers(8), 8);
-  assert.equal(taughtGangWorkers(8), 8, 'never more than the pool');
-  assert.equal(taughtGangWorkers(2), 2);
-  // A machine that holds three workers and no more: the fourth is asked for after two chains, then four, then eight.
-  forgetGangWorkers();
-  learnFromFrames(frames(17, 2 * FRAME_BUDGET_MS), 6, 8);
-  assert.equal(taughtGangWorkers(8), 3);
-  const chainsUntilRaised = () => {
-    let chains = 0;
-    while (taughtGangWorkers(8) === 3) {
-      learnFromFrames(frames(17, 30), 3, 8);
-      chains++;
-    }
-    learnFromFrames(frames(17, 70), 4, 8);
-    return chains;
-  };
-  assert.deepEqual([chainsUntilRaised(), chainsUntilRaised(), chainsUntilRaised()], [2, 4, 8]);
-  // A raise a chain confirms is followed by the next after two chains again.
-  while (taughtGangWorkers(8) === 3) learnFromFrames(frames(17, 30), 3, 8);
-  learnFromFrames(frames(17, 30), 4, 8);
-  learnFromFrames(frames(17, 30), 4, 8);
-  assert.equal(taughtGangWorkers(8), 5);
-  holdMachine({ cores: 10, gangWorkers: 3 });
-  assert.equal(taughtGangWorkers(8), 3, 'held, it is the held count');
-  assert.equal(taughtGangWorkers(2), 2);
 });
 
 /**
@@ -1229,14 +1590,124 @@ function simulatedThread() {
   };
 }
 
-test('the frame watch counts a frame the page waited for with its thread free, and nothing of a frame the page made late itself', t => {
+/**
+ * The workers the next gang takes after a chain of `seconds` on a simulated thread, watched and taught from as a chain
+ * of the page is: a frame every 16 ms, and in each second, where asked, a hold of the page's thread of `held(second)`
+ * ms with a frame behind it, then one frame the page waits `late(second)` ms for with its thread free.
+ */
+function afterChain(workers, seconds, { late = () => 0, held = () => 0, poolSize = 8 } = {}) {
+  const thread = simulatedThread();
+  const watch = watchFrames(thread.scope);
+  watch.running(true);
+  let at = 0;
+  thread.frame(at);
+  for (let second = 0; second < seconds; second++) {
+    const ends = at + 1000;
+    if (held(second) > 0) {
+      at += held(second);
+      thread.held(at);
+      thread.frame(at);
+    }
+    if (late(second) > 0) {
+      at += late(second);
+      thread.frame(at);
+    }
+    while (at < ends) {
+      at += 16;
+      thread.frame(at);
+    }
+  }
+  learnFromFrames(watch.stop(), workers, poolSize);
+  return taughtGangWorkers(poolSize);
+}
+
+test('a gang keeps its workers through late frames that come now and then, however late each is', t => {
   t.after(() => {
     holdMachine(null);
     forgetGangWorkers();
-    setPageDrawingProbe(null);
+  });
+  holdMachine({ cores: 46 });
+  forgetGangWorkers();
+  const poolSize = 44;
+  // The frames of WebKit's runs over 561,947 cells, as traced: a UMAP with five waits of 75 to 132 ms in 30 s; a Leiden
+  // with one of 459 ms in 18 s, cores idle; and a run of 90 s that the browser's own collector holds up every 30 s, the
+  // frame behind each hold late too, with the thread free.
+  assert.equal(afterChain(44, 30, { poolSize, late: second => ({ 0: 105, 1: 102, 9: 75, 10: 101, 19: 132 })[second] ?? 0 }), 44);
+  assert.equal(afterChain(44, 18, { poolSize, late: second => (second === 3 ? 459 : 0) }), 44);
+  assert.equal(afterChain(44, 90, { poolSize, held: second => (second % 30 === 1 ? 110 : 0), late: second => (second % 30 === 1 ? 83 : 0) }), 44);
+  // Late in fewer than half the seconds of a run is now and then; a run of two seconds has no typical one.
+  assert.equal(afterChain(44, 20, { poolSize, late: second => (second % 3 === 0 ? 200 : 0) }), 44);
+  assert.equal(afterChain(44, 2, { poolSize, late: () => 400 }), 44);
+});
+
+test('where the page waits for a frame in most seconds of a run, the next gang is half as large, while that helps, and comes back once it is not needed', t => {
+  t.after(() => {
+    holdMachine(null);
+    forgetGangWorkers();
   });
   holdMachine({ cores: 10 });
-  /** A watch on a thread whose frames came every 16 ms before the first run, with a run under way from 400 ms on. */
+  const chain = (workers, waitMs) => afterChain(workers, 10, { late: () => waitMs });
+
+  // A gang that keeps the page from its frames: the wait grows with the workers, 25 ms each.
+  forgetGangWorkers();
+  assert.equal(chain(8, 200), 4);
+  assert.equal(chain(4, 100), 2, 'it helped, and the page still waits');
+  assert.equal(chain(2, 48), 2, 'in time: it stays');
+  // Two chains in time ask for twice the workers; they are late again, so the raise is undone and the next waits for four.
+  assert.equal(chain(2, 48), 4);
+  assert.equal(chain(4, 100), 2);
+  const chainsToRaise = () => {
+    let chains = 0;
+    while (taughtGangWorkers(8) === 2) {
+      chain(2, 48);
+      chains++;
+    }
+    return chains;
+  };
+  assert.equal(chainsToRaise(), 4);
+  assert.equal(chain(4, 100), 2);
+  assert.equal(chainsToRaise(), 8);
+  // What slowed the page has ended: the raise holds, and the next brings back the pool.
+  assert.equal(chain(4, 20), 4);
+  assert.equal(chain(4, 20), 8);
+
+  // Something else keeps the page from its frames (another program, a page composited on the CPU): as long on half the
+  // workers as on all, so the gang has them back, and the next chains that are as late take none.
+  forgetGangWorkers();
+  assert.equal(chain(8, 200), 4);
+  assert.equal(chain(4, 190), 8, 'half the workers did not help');
+  assert.equal(chain(8, 200), 8);
+  assert.equal(chain(8, 200), 8);
+  assert.equal(chain(8, 200), 4, 'tried again after two late chains');
+  assert.equal(chain(4, 200), 8);
+
+  // One worker is never lowered, and one is not where the count ends.
+  forgetGangWorkers();
+  assert.equal(chain(2, 400), 1);
+  assert.equal(chain(1, 200), 1);
+  assert.equal(chain(1, 16), 1);
+  assert.equal(chain(1, 16), 2);
+  assert.equal(chain(2, 16), 2);
+  assert.equal(chain(2, 16), 4);
+
+  // A chain the plan gave fewer workers than the count says nothing of a raise it was not part of.
+  forgetGangWorkers();
+  chain(8, 200);
+  chain(4, 20);
+  assert.equal(chain(4, 20), 8);
+  assert.equal(chain(1, 20), 8);
+  assert.equal(chain(8, 200), 4, 'the raise was still on trial, and is undone');
+
+  holdMachine({ cores: 10, gangWorkers: 3 });
+  assert.equal(taughtGangWorkers(8), 3, 'held, it is the held count');
+  assert.equal(taughtGangWorkers(2), 2);
+});
+
+test('the frame watch counts a frame the page waited for with its thread free, and nothing of a frame the page made late itself', t => {
+  t.after(() => {
+    setPageDrawingProbe(null);
+  });
+  /** A watch on a thread whose frames come every 16 ms, with a run under way from 400 ms on. */
   const watched = () => {
     const thread = simulatedThread();
     const watch = watchFrames(thread.scope);
@@ -1245,11 +1716,10 @@ test('the frame watch counts a frame the page waited for with its thread free, a
     for (let at = 400; at <= 720; at += 16) thread.frame(at);
     return { thread, watch };
   };
-  const learnt = (watch, workers = 8) => {
-    forgetGangWorkers();
-    const seen = watch.stop();
-    learnFromFrames(seen, workers, 8);
-    return { seen, workers: taughtGangWorkers(8) };
+  /** What a watch judged: the frames of its runs, and the longest the page waited for one. */
+  const judged = watch => {
+    const { frames, longestWaitMs } = watch.stop();
+    return { frames, longestWaitMs };
   };
 
   // The page is ready and its frame does not come: the gang's doing, counted whole.
@@ -1257,9 +1727,7 @@ test('the frame watch counts a frame the page waited for with its thread free, a
     const { thread, watch } = watched();
     thread.frame(920);
     for (let at = 936; at <= 1000; at += 16) thread.frame(at);
-    const { seen, workers } = learnt(watch);
-    assert.deepEqual(seen, { before: { frames: 20, longestWaitMs: 16 }, during: { frames: 26, longestWaitMs: 200 } });
-    assert.equal(workers, 2, 'a wait of four budgets on eight workers leaves two');
+    assert.deepEqual(judged(watch), { frames: 26, longestWaitMs: 200 }, 'the frames of the run, none from before it');
     assert.deepEqual(thread.pending(), { timers: 0, frames: 0 }, 'a stopped watch leaves no timer and no frame behind');
   }
 
@@ -1271,10 +1739,7 @@ test('the frame watch counts a frame the page waited for with its thread free, a
     thread.held(2724);
     thread.frame(2730);
     for (let at = 2746; at <= 2800; at += 16) thread.frame(at);
-    const { seen, workers } = learnt(watch);
-    assert.equal(seen.during.frames, 26);
-    assert.equal(seen.during.longestWaitMs, 16, 'a frame two seconds late behind the page\'s own work is no wait');
-    assert.equal(workers, 8, 'and teaches nothing');
+    assert.deepEqual(judged(watch), { frames: 26, longestWaitMs: 16 }, 'a frame two seconds late behind the page\'s own work is no wait');
   }
 
   // The thread is held a part of a late frame only: what is left of it is what the page waited.
@@ -1283,9 +1748,7 @@ test('the frame watch counts a frame the page waited for with its thread free, a
     thread.held(820);
     thread.frame(920);
     for (let at = 936; at <= 1000; at += 16) thread.frame(at);
-    const { seen, workers } = learnt(watch);
-    assert.equal(seen.during.longestWaitMs, 108, '200 ms between two frames, the thread held 100 ms of them less the heartbeat\'s period');
-    assert.equal(workers, 4);
+    assert.equal(judged(watch).longestWaitMs, 108, '200 ms between two frames, the thread held 100 ms of them less the heartbeat\'s period');
   }
 
   // A thread the machine keeps busy answers a little late all the while (every 20 ms here) and is not held: the
@@ -1298,9 +1761,7 @@ test('the frame watch counts a frame the page waited for with its thread free, a
     }
     thread.frame(920);
     for (let at = 936; at <= 1000; at += 16) thread.frame(at);
-    const { seen, workers } = learnt(watch);
-    assert.equal(seen.during.longestWaitMs, 200);
-    assert.equal(workers, 2);
+    assert.equal(judged(watch).longestWaitMs, 200);
   }
 
   // A frame is as long as the shorter of its two clocks says. A callback a short task put off (47 ms between two
@@ -1313,10 +1774,10 @@ test('the frame watch counts a frame the page waited for with its thread free, a
     thread.held(820);
     thread.frame(820, 800);
     thread.frame(836, 836);
-    assert.equal(watch.stop().during.longestWaitMs, 47);
+    assert.equal(judged(watch).longestWaitMs, 47);
     const lagging = watched();
     for (const [at, stamp] of [[780, 730], [840, 740], [900, 750], [960, 950]]) lagging.thread.frame(at, stamp);
-    assert.equal(lagging.watch.stop().during.longestWaitMs, 60);
+    assert.equal(judged(lagging.watch).longestWaitMs, 60);
   }
 
   // The page draws a frame of the scene, off its thread: the frames that close while its last frame is on the GPU,
@@ -1335,22 +1796,20 @@ test('the frame watch counts a frame the page waited for with its thread free, a
     thread.frame(1900);
     for (let at = 1916; at <= 2000; at += 16) thread.frame(at);
     watch.stop();
-    const { seen, workers } = learnt(own);
-    assert.deepEqual(seen.during, { frames: 10, longestWaitMs: 16 }, 'three frames of the page\'s own are left out: two that close while its frame is on the GPU, and the one after');
-    assert.equal(workers, 8);
-    // With nothing of the page's own being drawn, a frame as late is the gang's.
+    assert.deepEqual(judged(own), { frames: 10, longestWaitMs: 16 }, 'three frames of the page\'s own are left out: two that close while its frame is on the GPU, and the one after');
+    // With nothing of the page's own being drawn, a frame as late is one the page waited for.
     const idle = watchFrames(thread.scope);
     idle.running(true);
     for (let at = 2016; at <= 2160; at += 16) thread.frame(at);
     thread.frame(2560);
-    assert.equal(learnt(idle).workers, 1);
+    assert.equal(judged(idle).longestWaitMs, 400);
     // A viewer that is gone answers nothing, and nothing is taken for the page's own.
     setPageDrawingProbe(() => null);
     const gone = watchFrames(thread.scope);
     gone.running(true);
     for (let at = 2576; at <= 2720; at += 16) thread.frame(at);
     thread.frame(2920);
-    assert.equal(learnt(gone).workers, 2);
+    assert.equal(judged(gone).longestWaitMs, 200);
     setPageDrawingProbe(null);
   }
 
@@ -1361,7 +1820,7 @@ test('the frame watch counts a frame the page waited for with its thread free, a
     thread.frame(5000);
     watch.running(true);
     for (let at = 5016; at <= 5080; at += 16) thread.frame(at);
-    assert.equal(learnt(watch).seen.during.longestWaitMs, 16);
+    assert.equal(judged(watch).longestWaitMs, 16);
     const hidden = watched();
     hidden.thread.hide();
     assert.equal(hidden.watch.stop(), null);
@@ -1430,7 +1889,7 @@ for (const [transport, isolated] of TRANSPORTS) {
       },
     }), error => error === broken);
     assert.equal(typeof handed.deliver, 'function', 'the blocks go to the gang through the page');
-    await assert.rejects(chain.run(0, { inputs: {} }), /broken/);
+    await assert.rejects(chain.run(0, { inputs: {} }), { code: 'chain-ended' });
     await chain.close();
     assert.equal(getWorkerPool().getStats().gangWorkers, 0);
   });
@@ -1507,6 +1966,15 @@ function ranAt(phase, calls, count, ms) {
   return Object.fromEntries([1, 2, 3, 4, 5, 6].map(workers => [`${phase}@${workers}`, [[calls, count, ms]]]));
 }
 
+/** Two traversals of `toy-pass` over `X` by rows as measured: `ms` in `rows`, and no time in what else reads the stream. */
+function toyRan({ integers: { blocks, rows, genes } }, ms) {
+  return {
+    ...ranAt('toy-pass.rows', 2 * blocks, 2 * rows, ms),
+    ...ranAt('toy-pass.gsum', 2 * blocks, 2 * genes, 0),
+    ...ranAt('toy-pass.weigh', blocks, rows, 0),
+  };
+}
+
 function residentSteps(slots) {
   const { params, inputs } = passRun(0);
   const X = slots === undefined ? inputs.X : { ...inputs.X, slots };
@@ -1523,6 +1991,30 @@ function toyFills(inputs, wrote = []) {
       return fill;
     },
   };
+}
+
+/**
+ * A stream's target as its fill is given it, with the bytes posted and not
+ * landed pushed to `posted` as each piece goes.
+ */
+function watchPosted(target, posted) {
+  const flying = new Map();
+  const land = upTo => {
+    for (const b of flying.keys()) if (b <= upTo) flying.delete(b);
+  };
+  const watched = {
+    wire: target.wire,
+    deliver(message, transfer) {
+      if (message.values !== undefined) {
+        flying.set(message.block, (flying.get(message.block) ?? 0) + message.values.byteLength);
+        posted.push([...flying.values()].reduce((sum, bytes) => sum + bytes, 0));
+      }
+      target.deliver(message, transfer);
+    },
+  };
+  target.free = upTo => { land(upTo); watched.free?.(upTo); };
+  target.landed = upTo => { land(upTo); watched.landed?.(upTo); };
+  return watched;
 }
 
 /** A run's outputs, read into this thread. */
@@ -1552,8 +2044,14 @@ for (const [transport, isolated] of TRANSPORTS) {
       const chain = await openChain(asked);
       assert.equal(memoryReport().workingSet[COMPUTE_PART], chain.price.peakBytes, `${what}: counted while open`);
       const wrote = [];
-      const ran = await chain.run(0, { inputs: toyFills(inputs, wrote) });
+      const fills = toyFills(inputs, wrote);
+      const posted = [];
+      const ran = await chain.run(0, { inputs: { ...fills, X: (target, signal) => fills.X(watchPosted(target, posted), signal) } });
       assert.deepEqual(wrote, [what === 'held' ? B : 2 * B], `${what}: the blocks its fill wrote`);
+      // What a price counts beside the chain for the stream's filler: no more is ever on its way.
+      const { postedBytes, streamBytes } = planChain(residentSteps(what === 'held' ? B : STREAM_SLOTS).steps, { transport, workers: chain.price.workers }).steps[0];
+      assert.ok(posted.length > 0 && Math.max(...posted) <= postedBytes.X, `${what}: ${Math.max(...posted)} bytes on their way at most, of the ${postedBytes.X} its plan says`);
+      if (what === 'held') assert.ok(postedBytes.X < streamBytes.X, 'a held stream is not posted whole at once');
       assertSameRun(one, { summary: ran.summary, outputs: await readOutputs(ran.outputs) }, `${transport}, ${what}`);
       const workers = getWorkerPool().workers.slice(0, chain.price.workers);
       await chain.close();
@@ -1599,7 +2097,7 @@ for (const [transport, isolated] of TRANSPORTS) {
     }
   });
 
-  test(`${transport}: a stream is held only where the room holds all of it: a room a byte smaller reads it on every traversal at the same workers, and its price says so`, async t => {
+  test(`${transport}: a stream is held only where the room holds all of it: a room a byte smaller reads it on every traversal where that is over sooner than holding it on fewer workers, and its price says so`, async t => {
     page(t, isolated, {}, { toys: true });
     const { params, inputs, steps } = residentSteps();
     const held = priceChain(steps);
@@ -1620,7 +2118,8 @@ for (const [transport, isolated] of TRANSPORTS) {
     const tight = priceIn(held.peakBytes - 1);
     assert.deepEqual([tight.workers, tight.peakBytes, tight.residentBytes, tight.limit], [each.workers, each.peakBytes, 0, null], 'a byte less: read on every traversal');
     assert.deepEqual(tight.steps.map(step => [step.traversals, step.reads]), [[2, 2]], 'priced as read on each traversal');
-    // Handed over, each worker holds an arena: fewer workers would hold the stream in that room, and the run keeps its workers.
+    // Handed over, each worker holds an arena: fewer workers would hold the stream in that room. No reader's time is said
+    // here, so reading it again costs nothing and the most workers are over soonest.
     const fewer = planChain(residentSteps(inputs.X.integers.blocks).steps, { transport, workers: held.workers - 1 }).heldBytes;
     if (!isolated) assert.ok(fewer <= held.peakBytes - 1, `${held.workers - 1} workers that hold the stream fit the room: ${fewer} bytes`);
     // The run follows its price, and the memory model counts what the price said.
@@ -1716,7 +2215,7 @@ test('a share is planned with the choices of the plan of every cell: no more wor
     const readMs = rows => () => rows / 100;
     const shares = sizes.map(rows => toyShare(rows, readMs(rows)));
     const { inputs: wholeInputs, steps: wholeSteps } = toyShare(3000, readMs(3000));
-    holdMachine({ cores: 5, gangWorkers: null, kernelRuns: ranAt('toy-pass.rows', 2 * wholeInputs.X.integers.blocks, 2 * 3000, 6) });
+    holdMachine({ cores: 5, gangWorkers: null, kernelRuns: toyRan(wholeInputs.X, 6) });
     const read = planned(transport, shares.map(share => share.steps), wholeSteps);
     assert.equal(read.bounded.at(-1).residentBytes, 0, `${transport}: the whole reads its stream on every traversal`);
     assert.ok(read.alone.some((price, at) => at > 0 && read.alone[at - 1].peakBytes > price.peakBytes && read.alone[at - 1].residentBytes > 0),
@@ -1759,7 +2258,7 @@ test('a step that holds its stream is priced from the reader\'s first traversal 
   const { inputs, steps } = residentSteps();
   const n = inputs.scopeRow.length;
   const kernelMs = (2 * n * 1e4) / 1e6;
-  holdMachine({ cores: 5, gangWorkers: null, kernelRuns: ranAt('toy-pass.rows', 2 * inputs.X.integers.blocks, 2 * n, kernelMs) });
+  holdMachine({ cores: 5, gangWorkers: null, kernelRuns: toyRan(inputs.X, kernelMs) });
   const asked = [];
   const priced = readMs => priceChain([{ ...steps[0], streams: { X: { ...steps[0].streams.X, readMs } } }]);
   const first = priced(traversal => {
@@ -1767,7 +2266,7 @@ test('a step that holds its stream is priced from the reader\'s first traversal 
     return 40;
   });
   assert.deepEqual(first.steps.map(step => [step.traversals, step.reads]), [[2, 1]]);
-  assert.deepEqual(asked, [0], 'the reader is asked for the traversal it reads');
+  assert.deepEqual([...new Set(asked)], [0], 'the reader is asked for the traversal it reads');
   // The first traversal takes the longer of its kernels and the reader; the second, its kernels alone. A price of one
   // step is its step's time with the workers' start added once, compared as it is made: taking the start off again
   // would round.
@@ -1783,7 +2282,7 @@ test('a step that reads a stream is priced traversal by traversal: the longer of
   // Two traversals of `rows`, measured at 1e4 ns a count on whatever workers its calls take: 6 ms of kernels, 3 ms a
   // traversal.
   const kernelMs = (2 * n * 1e4) / 1e6;
-  holdMachine({ cores: 5, gangWorkers: null, kernelRuns: ranAt('toy-pass.rows', 2 * inputs.X.integers.blocks, 2 * n, kernelMs) });
+  holdMachine({ cores: 5, gangWorkers: null, kernelRuns: toyRan(inputs.X, kernelMs) });
   const asked = [];
   // Two slots: the stream is read on each traversal (a stream held resident is priced in its own case below).
   const reading = readMs => [{ program: TOY_PASS, params, inputLengths: { scopeRow: n }, streams: { X: { ...inputs.X, readMs, slots: STREAM_SLOTS } } }];
@@ -1798,10 +2297,23 @@ test('a step that reads a stream is priced traversal by traversal: the longer of
     return traversal === 0 ? 40 : 0.5;
   });
   assert.equal(first.ms, first.startMs + (40 + kernelMs / 2));
-  assert.deepEqual(asked, [0, 1], 'each traversal once');
+  assert.deepEqual([...new Set(asked)], [0, 1], 'the reader is asked for each traversal');
   // A reader slower than the kernels on every traversal: the reader's time.
   const slow = priced(() => 80);
   assert.equal(slow.ms, slow.startMs + 160);
+  // A pass the reader holds in part, its first blocks: a later traversal takes those at the kernels' pace, with nothing
+  // read beside them, and only then reads the rest.
+  holdMachine({ cores: 5, gangWorkers: null, kernelRuns: toyRan(inputs.X, kernelMs), heldPassNs: { pack: 2, again: 1 } });
+  const [step] = reading(() => 80);
+  const pass = { name: 'X', readers: 1, first: true, entries: 1000, packedBytes: 1 << 20, exact: true, fetches: true };
+  t.after(() => setWorkingSet('elsewhere', 0));
+  setWorkingSet('elsewhere', memoryAllowanceBytes() - without.peakBytes - pass.packedBytes / 2);
+  const part = priceChain([{ ...step, streams: { X: { ...step.streams.X, pass } } }]);
+  const held = part.residentBytes / pass.packedBytes;
+  assert.ok(held > 0.49 && held < 0.51, `about half of it held: ${held}`);
+  const packMs = (held * pass.entries * 2) / 1e6;
+  assert.ok(Math.abs(part.ms - part.startMs - (80 + packMs + held * (kernelMs / 2) + (1 - held) * 80)) < 1e-9, `${part.ms - part.startMs} ms`);
+  setWorkingSet('elsewhere', 0);
   // No rate for a kernel phase: no time, whatever the reader's.
   holdMachine({ cores: 5, gangWorkers: null });
   getWorkerPool().terminate();
@@ -1874,8 +2386,11 @@ async function runRows(chain, { x, w, cut }, { take = null } = {}) {
 }
 
 for (const [transport, isolated] of TRANSPORTS) {
-  test(`${transport}: an output stream a later step reads is held where the room holds all of it and read in place; a room a byte smaller spills it at the same workers, its blocks taken as they are written and the later step filled from them; the bytes of one thread either way, as the price says`, async t => {
+  test(`${transport}: an output stream a later step reads is held where the room holds all of it and read in place, on fewer workers where a smaller room holds it on those and the chain is over sooner; a room that holds it on none spills it, its blocks taken as they are written and the later step filled from them; the bytes of one thread each way, as the price says`, async t => {
     page(t, isolated, {}, { toys: true });
+    // Kernels that take no time, whatever the runs here take: what the chain waits for is the store, where it spills.
+    const phases = [TOY_ROWS_OUT, TOY_ROWS_IN].flatMap(program => Object.keys(program.phases).map(phase => `${program.id}.${phase}`));
+    holdMachine({ cores: 5, gangWorkers: null, kernelRuns: Object.assign({}, ...phases.map(phase => ranAt(phase, 1, 1, 0))) });
     const run = rowsChain();
     const held = priceChain(run.steps);
     const spilled = priceChain(rowsChain(2).steps);
@@ -1897,19 +2412,31 @@ for (const [transport, isolated] of TRANSPORTS) {
       setWorkingSet('elsewhere', memoryAllowanceBytes() - room);
       return priceChain(run.steps);
     };
-    // The least room that holds it is the run that holds it; a byte less spills it, at the same workers.
-    assert.deepEqual(priceIn(held.peakBytes).outputStreams[0].held, true);
-    const tight = priceIn(held.peakBytes - 1);
-    assert.deepEqual([tight.outputStreams[0].held, tight.workers, tight.limit], [false, held.workers, null], 'a byte less: spilled');
-    assert.ok(tight.peakBytes <= held.peakBytes - 1 && tight.spilledBytes === bytes, 'what it holds spilled fits the room');
+    // The least room that holds it is the run that holds it. In a byte less, down to the room that holds it on no number of
+    // workers: held on fewer of them, since each spill is read back three times.
+    let room = held.peakBytes;
+    let tight = priceIn(room);
+    const rooms = [];
+    while (tight.outputStreams[0].held) {
+      assert.ok(tight.peakBytes <= room && tight.limit === null, 'what it holds fits the room');
+      if (rooms.length > 0) assert.ok(tight.workers < rooms.at(-1).workers, 'no room to hold it on as many workers');
+      rooms.push({ room, workers: tight.workers });
+      room = tight.peakBytes - 1;
+      tight = priceIn(room);
+    }
+    assert.ok(rooms.length > 1 && rooms[0].workers === held.workers, `held on ${rooms.map(({ workers }) => workers).join(', ')} workers`);
+    assert.deepEqual([tight.limit, tight.spilledBytes], [null, bytes], 'spilled where no number of workers holds it');
     // The run follows its price: held, nothing is taken; spilled, every row is, and the bytes are one thread's.
-    for (const [what, room] of [['held', held.peakBytes], ['spilled', held.peakBytes - 1]]) {
-      setWorkingSet('elsewhere', memoryAllowanceBytes() - room);
-      const chain = await openChain(run.steps);
-      assert.equal(chain.price.outputStreams[0].held, what === 'held', what);
-      const ran = await runRows(chain, run, { take: what === 'held' ? () => Promise.reject(new Error('A held stream is taken by nobody.')) : null });
+    const ways = [...rooms.map(({ room: within, workers }) => ({ what: `held on ${workers}`, within, workers, asked: run, spills: false })),
+      { what: 'spilled for want of room', within: room, workers: tight.workers, asked: run, spills: true },
+      { what: 'spilled as the caller said', within: spilled.peakBytes, workers: spilled.workers, asked: rowsChain(2), spills: true }];
+    for (const { what, within, workers, asked, spills } of ways) {
+      setWorkingSet('elsewhere', memoryAllowanceBytes() - within);
+      const chain = await openChain(asked.steps);
+      assert.deepEqual([chain.price.outputStreams[0].held, chain.price.workers], [!spills, workers], what);
+      const ran = await runRows(chain, asked, { take: spills ? null : () => Promise.reject(new Error('A held stream is taken by nobody.')) });
       await chain.close();
-      assert.equal(ran.taken === null, what === 'held', `${what}: taken where spilled only`);
+      assert.equal(ran.taken === null, !spills, `${what}: taken where spilled only`);
       if (ran.taken !== null) assert.deepEqual(ran.taken, run.written.outputs.D, `${what}: its rows, taken whole`);
       assert.deepEqual(ran.first.summary, run.written.summary, what);
       assert.deepEqual(ran.total, run.written.outputs.total, what);

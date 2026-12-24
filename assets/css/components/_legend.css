@@ -83,6 +83,22 @@
   color: var(--color-text-secondary);
 }
 
+/* Of numbers that compare two groups: what each end is more of, under its tick; the right one on a line of its own
+   where the two do not fit on one. */
+.colorbar-ends {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  font-size: var(--type-hint);
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.colorbar-ends > :last-child {
+  margin-left: auto;
+  text-align: right;
+}
+
 /* Colormap dropdown (opened and closed with the `hidden` attribute). */
 .colormap-menu {
   position: absolute;
@@ -147,16 +163,41 @@
   letter-spacing: var(--tracking-normal);
 }
 
-/* Legend controls row */
-.legend-controls {
+/* Show all and Hide all, beside the legend's heading. */
+.legend-visibility {
   display: flex;
-  gap: var(--space-2);
-  margin-bottom: var(--space-1-5);
-  padding-bottom: 0;
+  gap: var(--space-1);
 }
 
-.legend-controls button {
-  flex: 1;
+.legend-visibility[hidden] {
+  display: none;
+}
+
+/* Centroids and labels on one line; the labels' size under them. */
+#centroid-controls:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--space-3);
+}
+
+#centroid-controls > .checkbox-inline {
+  margin-top: 0;
+}
+
+#centroid-controls > #label-size-block {
+  flex: 1 0 100%;
+}
+
+/* The categorical legend's palette and order side by side, each menu under its name. */
+.legend-menus {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.legend-menu select {
+  width: 100%;
+  min-width: 0;
 }
 
 /* Category legend line items */
@@ -336,14 +377,61 @@
   border-color: var(--color-accent-strong);
 }
 
+/* A row's count and actions stand at its end while the row is hovered or
+   holds the focus (a tap on the name focuses it): at rest the name takes the
+   row's whole width, so two long names are told apart. Shown, they take
+   their width from the name, never cover it: it ends with an ellipsis, and
+   shows whole beside the row (full-text-reveal.js). They take no height, so
+   the row stays as high as it was. */
+.legend-item-tools {
+  display: none;
+  flex: none;
+  align-items: center;
+  height: 0;
+}
+
+.legend-item:hover > .legend-item-tools,
+.legend-item:focus-within > .legend-item-tools {
+  display: flex;
+}
+
+/* While a name is typed its row's tools are away: they lie over the end of
+   the box, where the typing is. */
+.legend-item:has(> .inline-rename-input) > .legend-item-tools {
+  display: none;
+}
+
+/* A voting row is two lines, the name and then its consensus with the
+   highlight button at its end: its count stays beside them, always shown,
+   so nothing covers that button. */
+.legend-item.legend-item-annotating > .legend-item-tools {
+  display: flex;
+  height: auto;
+}
+
+/* A count that keeps only some of its category's cells always shows: the
+   row says so at a glance. The actions beside it come with the row's. */
+.legend-item-tools:has(> .legend-count.is-limited) {
+  display: flex;
+}
+
+.legend-item:not(:hover, :focus-within) > .legend-item-tools > .icon-btn {
+  display: none;
+}
+
+/* While a name is typed its row's tools are away: the box has the row. */
+.legend-item:has(> .inline-rename-input) > .legend-item-tools {
+  display: none;
+}
+
 /* The row's rename and delete actions sit a step apart from the count. */
-.legend-item > .icon-btn {
+.legend-item-tools > .icon-btn {
   margin-left: var(--space-1);
 }
 
 /* Legend rows are stacked edge to edge, so their actions keep the row as
    their whole target instead of reaching into the next row. */
-.legend-item > .icon-btn::after {
+.legend-item-tools > .icon-btn::after {
   inset: calc(-1 * var(--border-width-1));
 }
 
@@ -429,7 +517,6 @@ button.legend-count:hover {
   max-height: 288px; /* ~16 items × 18px height */
   overflow-y: auto;
   overflow-x: hidden;
-  padding-right: var(--space-1);
   /* Fade mask at bottom to indicate scrollability */
   mask-image: linear-gradient(to bottom, var(--black) calc(100% - var(--space-6)), transparent 100%);
   -webkit-mask-image: linear-gradient(to bottom, var(--black) calc(100% - var(--space-6)), transparent 100%);

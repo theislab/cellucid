@@ -2,6 +2,7 @@ import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL, SAMPLE_CATALOG_URL, SAMPLE_ORIGIN } from './helpers/origins.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
+import { lookAt } from './helpers/walk.mjs';
 
 // The sample server answers single-range requests with 206 and allows any
 // origin, as a bucket or a repository's file host does. A link to one of its
@@ -12,7 +13,7 @@ const FIXTURE = `${SAMPLE_ORIGIN}/tests/browser/fixtures/current-ui-smoke.h5ad`;
 // network for the published one.
 const PINNED = `sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&`;
 
-test('an .h5ad link opens in place and the address bar says what it cannot open', async ({ page }) => {
+test('an .h5ad link opens in place and the address bar says what it cannot open', async ({ page }, testInfo) => {
   const browserErrors = [];
   page.on('console', message => {
     if (message.type() === 'error') browserErrors.push(`console: ${message.text()}`);
@@ -26,13 +27,31 @@ test('an .h5ad link opens in place and the address bar says what it cannot open'
     }
     if (request.url().startsWith(SAMPLE_CATALOG_URL)) catalogRequests.push(request.url());
   });
-  // A web host that holds no catalog, for the last step.
-  await page.route('https://example.org/**', route => route.fulfill({
-    status: 404,
-    contentType: 'text/html',
-    headers: { 'Access-Control-Allow-Origin': '*' },
-    body: '<html>Not Found</html>',
-  }));
+  // A web host that holds no catalog, and a GitHub repository whose catalog
+  // is one folder down, for the last step.
+  for (const host of ['https://example.org/**', 'https://raw.githubusercontent.com/**']) {
+    await page.route(host, route => route.fulfill({
+      status: 404,
+      contentType: 'text/html',
+      headers: { 'Access-Control-Allow-Origin': '*' },
+      body: '<html>Not Found</html>',
+    }));
+  }
+  const githubApi = [];
+  await page.route('https://api.github.com/**', route => {
+    githubApi.push(route.request().url());
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      headers: { 'Access-Control-Allow-Origin': '*' },
+      body: JSON.stringify({ tree: [
+        { path: 'README.md', type: 'blob' },
+        { path: 'catalog/datasets.json', type: 'blob' },
+        { path: 'catalog/atlas.zarr', type: 'tree' },
+        { path: 'stores/lung.zarr', type: 'tree' },
+      ], truncated: false }),
+    });
+  });
 
   await page.goto(`/?${PINNED}data=${encodeURIComponent(FIXTURE)}`, { waitUntil: 'domcontentloaded' });
   await openCollapsedPanels(page);
@@ -49,7 +68,10 @@ test('an .h5ad link opens in place and the address bar says what it cannot open'
     await expect(page.locator('#dataset-read')).toHaveText(/^(Reading… )?[\d.]+ (B|KB|MB) read in \d+ requests?$/);
     await expect(page.locator('#data-link-disconnect-container')).toBeVisible();
     await expect(page.locator('#data-link-connection-target')).toHaveText(`${new URL(FIXTURE).host}/…/current-ui-smoke.h5ad`);
-    await expect(page.locator('#data-link-connection-target')).toHaveAttribute('title', FIXTURE);
+    await expect(page.locator('#data-link-connection-target')).toHaveAttribute('data-full-text', FIXTURE);
+    // A link to one file is forgotten, not disconnected.
+    await expect(page.locator('#data-link-disconnect-btn')).toHaveText('Forget');
+    await lookAt(page, testInfo, 'link-line-forget', { subject: '#open-data-controls', part: '#data-link-disconnect-container', oneRow: '#data-link-disconnect-container' });
     await page.locator('#dataset-details .disclosure-header').click();
     await expect(page.locator('#dataset-details-list')).toContainText('In place from');
     await expect(page.locator('#transfers-list')).toHaveCount(0);
@@ -61,17 +83,12 @@ test('an .h5ad link opens in place and the address bar says what it cannot open'
     expect(browserErrors).toEqual([]);
   });
 
-  await test.step('a link open reads no sample file until the picker is reached for', async () => {
-    // The picker names the samples as `datasets.json` lists them; their files
-    // are not read.
+  await test.step('the samples are listed by their catalog, their files unread, the picker reached for or not', async () => {
     const sample = page.locator('#dataset-select option[value="dataset:local-demo:current-ui"]');
-    await expect(sample).toHaveText('current-ui');
+    await expect(sample).toHaveText('Current UI fixture (120 cells · 2D)');
+    await page.locator('#dataset-select').focus();
     await page.waitForLoadState('networkidle');
     expect(catalogRequests).toEqual([`${SAMPLE_CATALOG_URL}datasets.json`]);
-    // Reaching for the picker reads them, and each option gains its name and count.
-    await page.locator('#dataset-select').focus();
-    await expect(sample).toHaveText('Current UI fixture (120 cells)');
-    expect(catalogRequests.some(url => url.endsWith('current-ui.h5ad'))).toBe(true);
     // The link's dataset stays the one on screen.
     await expect(page.locator('#dataset-cells')).toHaveText('120');
     expect(new URL(page.url()).searchParams.get('data')).toBe(FIXTURE);
@@ -104,8 +121,36 @@ test('an .h5ad link opens in place and the address bar says what it cannot open'
     });
     await expect(notServer).toHaveCount(1);
     await expect(notServer).toContainText('type the address of its datasets.json');
+    await notServer.locator('.notification-dismiss').click();
+    // A GitHub repository whose top folder holds no catalog: the refusal
+    // names what below it opens, listed with one request to GitHub's API.
+    await page.locator('#data-address').fill('https://github.com/owner/repo');
+    await page.locator('#data-address-open-btn').click();
+    const below = page.locator('#notification-center .notification[data-type="error"]').filter({
+      hasText: 'holds no datasets.json, so it is not a dataset catalog. Below it, these open: owner/repo/catalog (a catalog), owner/repo/stores/lung.zarr. Link one of them.',
+    });
+    await expect(below).toHaveCount(1);
+    expect(githubApi).toEqual(['https://api.github.com/repos/owner/repo/git/trees/HEAD?recursive=1']);
     // The dataset on screen stays.
     await expect(page.locator('#dataset-name')).toHaveText('current-ui-smoke');
+    await below.locator('.notification-dismiss').click();
+  });
+
+  await test.step('the link\'s line follows the dataset shown: a sample chosen hides it, the link opened again shows it, Forget forgets it', async () => {
+    await waitForPageAtRest(page);
+    const line = page.locator('#data-link-disconnect-container');
+    await page.locator('#dataset-select').selectOption('dataset:local-demo:current-ui');
+    await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+    await expect(line).toBeHidden();
+    // Its address opened again shows the link's dataset, and the line with it.
+    await page.locator('#data-address').fill(FIXTURE);
+    await page.locator('#data-address-open-btn').click();
+    await expect(page.locator('#dataset-name')).toHaveText('current-ui-smoke');
+    await expect(line).toBeVisible();
+    await waitForPageAtRest(page);
+    await page.locator('#data-link-disconnect-btn').click();
+    await expect(page.locator('#notification-center .notification[data-type="success"]').filter({ hasText: 'The link is forgotten.' })).toHaveCount(1);
+    await expect(line).toBeHidden();
   });
 });
 
@@ -150,5 +195,18 @@ test('a catalog link opens its default, dataset= picks another, the picker lists
     await page.locator('#dataset-select').selectOption('dataset:link:forms-zarr');
     await expect(page.locator('#dataset-name')).toHaveText('Forms — Zarr folder');
     await expect(page.locator('#filter-count')).toHaveText('Showing all 48 cells');
+  });
+
+  await test.step('with no dataset of the catalog shown, its line stays while the list offers its datasets, and Disconnect brings the samples back', async () => {
+    const disconnect = page.locator('#data-link-disconnect-btn');
+    const samples = page.locator('#dataset-select option[value^="dataset:local-demo:"]');
+    await waitForPageAtRest(page);
+    await page.locator('#dataset-select').selectOption('__none__');
+    await expect(page.locator('#dataset-select option[value^="dataset:link:"]')).not.toHaveCount(0);
+    await expect(samples).toHaveCount(0);
+    await expect(disconnect).toHaveText('Disconnect');
+    await disconnect.click();
+    await expect(disconnect).toBeHidden();
+    await expect(samples).not.toHaveCount(0);
   });
 });

@@ -36,10 +36,8 @@ const DESIGN_PREFIXES = [
   'viewer-',
   // Scales / layout
   'space-',
-  'breakpoint-',
   'sidebar-',
   'accordion-',
-  'header-',
   'control-',
   'type-',
   // Typography
@@ -96,7 +94,7 @@ function readText(filePath) {
  * @returns {boolean}
  */
 function isDesignTokenName(name) {
-  if (name === 'white' || name === 'black' || name === 'transparent') return true;
+  if (name === 'white' || name === 'black') return true;
   return DESIGN_PREFIXES.some((prefix) => name.startsWith(prefix));
 }
 
@@ -147,7 +145,7 @@ function collectTypeTokenNames() {
 // A failure sets process.exitCode and returns rather than calling
 // process.exit(): Node can deadlock in process.exit(), joining a V8 background
 // compile thread that waits for a garbage collection only the exiting main
-// thread could run (measured: 38_decisions_testing_and_hosted_runners.md).
+// thread could run (measured: 38_decisions_testing_and_hosted_runners/01_contract_suite.md).
 function main() {
   const defined = collectDefinedTokenNames();
   if (defined.size === 0) {

@@ -17,12 +17,19 @@
  */
 
 import { pow } from '../../numerics/det-math.js';
+import { ContractError } from '../../utils/errors.js';
 
 /** A MatrixMarket file that is damaged or not one Cellucid reads. */
 export class MatrixMarketError extends Error {
-  constructor(message, { unsupported = false } = {}) {
+  /**
+   * @param {string} code - The rule of the format broken, or what is not read: `matrix-market-…`
+   * @param {string} message
+   * @param {{unsupported?: boolean}} [options] - `unsupported`: a valid file Cellucid does not read
+   */
+  constructor(code, message, { unsupported = false } = {}) {
     super(message);
     this.name = 'MatrixMarketError';
+    this.code = code;
     this.unsupported = unsupported;
   }
 }
@@ -48,7 +55,7 @@ function parseNumber(bytes, start, end) {
   let text = '';
   for (let k = start; k < end; k++) text += String.fromCharCode(bytes[k]);
   const parsed = Number(text);
-  if (Number.isNaN(parsed) && !/^[+-]?nan$/i.test(text)) throw new MatrixMarketError(`'${text}' is not a number.`);
+  if (Number.isNaN(parsed) && !/^[+-]?nan$/i.test(text)) throw new MatrixMarketError('matrix-market-not-a-number', `'${text}' is not a number.`);
   return parsed;
 }
 
@@ -103,8 +110,8 @@ let joined = new Uint8Array(0);
  * says why as `failure`, with the entries before it: the reader numbers the
  * entries across blocks, so the failure is data, not a message:
  * `{kind: 'outside', row, column}` (0-based), `{kind: 'not-whole', row,
- * column}`, `{kind: 'no-value'}`, or `{kind: 'message', message}` (a token
- * that is not a number).
+ * column}`, `{kind: 'no-value'}`, or `{kind: 'message', code, message}` (a
+ * token that is not a number).
  *
  * @param {{parts: Uint8Array[], pattern: boolean, rows: number, columns: number, values: 'float32'|'float64',
  *   out: {rows: Int32Array, columns: Int32Array, values: Float32Array|Float64Array}|null}} block
@@ -119,9 +126,9 @@ let joined = new Uint8Array(0);
  */
 export function scanEntryBlock({ parts, pattern, rows: nRows, columns: nColumns, values: valueType, out = null }) {
   const Values = VALUE_TYPES[valueType];
-  if (Values === undefined) throw new TypeError(`MatrixMarket values cannot be stored as '${valueType}'.`);
+  if (Values === undefined) throw new ContractError('matrix-market-value-type', `MatrixMarket values cannot be stored as '${valueType}'.`);
   if (!Array.isArray(parts) || parts.some(part => !(part instanceof Uint8Array))) {
-    throw new TypeError('A MatrixMarket entry block is a list of byte pieces.');
+    throw new ContractError('matrix-market-block-pieces', 'A MatrixMarket entry block is a list of byte pieces.');
   }
   let end = 0;
   for (const part of parts) end += part.length;
@@ -132,7 +139,7 @@ export function scanEntryBlock({ parts, pattern, rows: nRows, columns: nColumns,
     bytes.set(part, at);
     at += part.length;
   }
-  if (end > 0 && bytes[end - 1] !== 0x0a) throw new TypeError('A MatrixMarket entry block must be whole lines of bytes.');
+  if (end > 0 && bytes[end - 1] !== 0x0a) throw new ContractError('matrix-market-block-whole-lines', 'A MatrixMarket entry block must be whole lines of bytes.');
   const capacity = entryCapacity(end);
   const outRows = out?.rows instanceof Int32Array && out.rows.length >= capacity ? out.rows : new Int32Array(capacity);
   const outColumns = out?.columns instanceof Int32Array && out.columns.length >= capacity ? out.columns : new Int32Array(capacity);
@@ -224,7 +231,7 @@ export function scanEntryBlock({ parts, pattern, rows: nRows, columns: nColumns,
       entry = slowLine(bytes, lineStart, lineEnd, pattern);
     } catch (error) {
       if (!(error instanceof MatrixMarketError)) throw error;
-      failure = { kind: 'message', message: error.message };
+      failure = { kind: 'message', code: error.code, message: error.message };
       break;
     }
     p = newline + 1;

@@ -14,8 +14,10 @@
  *   zarr-python read it: a listing (a folder, a ZIP) only says which of the
  *   nodes it names exist; a metadata file it does not name is no node of
  *   the store (what a save into a folder writes before its commit,
- *   `data/anndata/write/in-place.js`). A store that cannot be listed (a web
- *   host) must be consolidated.
+ *   `data/anndata/write/in-place.js`). An array whose writer stored every
+ *   chunk (`every-chunk.js`) is a node whether or not the listing shows it: a
+ *   folder that lacks one was copied in part, and its read says so. A store
+ *   that cannot be listed (a web host) must be consolidated.
  * - Without consolidated metadata, every metadata file the listing shows is
  *   read at once (a ZIP archive serves them in a few merged requests). A
  *   Zarr v2 node is declared by its `.zgroup` or `.zarray`: attributes alone
@@ -46,8 +48,9 @@
  * @module formats/zarr/open
  */
 
-import { ZarrFormatError } from './errors.js';
+import { ZarrFormatError, ZarrNotServedError } from './errors.js';
 import { deepFreeze, parseJson } from './json.js';
+import { storesEveryChunk } from './every-chunk.js';
 import { parseV2Array, parseV3Array } from './metadata.js';
 import { createArrayNode } from './array.js';
 import { createGroupNode } from './group.js';
@@ -58,20 +61,27 @@ import { releaseIdleDecodeWorkers } from '../io/decode-pool.js';
 import { SharedWorks, cancelled, withinLifetime } from '../../utils/abort.js';
 import { isObjectRecord } from '../../utils/exact-record.js';
 import { reportedCores } from '../../utils/machine.js';
+import { ContractError } from '../../utils/errors.js';
 
 const MiB = 1024 * 1024;
 const V2_FILES = ['.zgroup', '.zarray', '.zattrs'];
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
-/** Chunks decoded at once: enough to use every core, few enough to bound transient memory. */
-const DECODE_CONCURRENCY = Math.max(4, Math.min(16, reportedCores() ?? 4));
+/**
+ * Chunks a store decodes at once: enough to use every core, few enough to
+ * bound transient memory. Read as each store opens, so a machine held
+ * after this module loaded (`utils/machine.js`) sizes it too.
+ */
+export function decodeConcurrency() {
+  return Math.max(4, Math.min(16, reportedCores() ?? 4));
+}
 
 function jsonOf(bytes, what) {
   let text;
   try {
     text = utf8.decode(bytes);
   } catch (cause) {
-    throw new ZarrFormatError(`${what} is not UTF-8 text.`, { cause });
+    throw new ZarrFormatError('zarr-text-utf8', `${what} is not UTF-8 text.`, { cause });
   }
   return parseJson(text, what);
 }
@@ -84,6 +94,26 @@ function joinPath(directory, file) {
 function splitKey(key) {
   const slash = key.lastIndexOf('/');
   return slash < 0 ? ['', key] : [key.slice(0, slash), key.slice(slash + 1)];
+}
+
+/**
+ * Which nodes that consolidated metadata names a listed store has: those its
+ * listing shows (`listed`, keys in one Unicode form; null for a store that
+ * cannot be listed: every one), and each array whose writer stored every
+ * chunk (`attrsByPath`), with the groups around it (module overview).
+ *
+ * @param {Set<string>|null} listed
+ * @param {Map<string, Object|undefined>} attrsByPath - Each array's attributes, by its path
+ * @returns {(path: string, key: string) => boolean} Whether the node at `path`, whose document is `key`, is one
+ */
+function nodesHeld(listed, attrsByPath) {
+  if (listed === null) return () => true;
+  const whole = new Set();
+  for (const [path, attrs] of attrsByPath) {
+    if (!storesEveryChunk(attrs)) continue;
+    for (let at = path; at !== '' && !whole.has(at); at = splitKey(at)[0]) whole.add(at);
+  }
+  return (path, key) => whole.has(path) || listed.has(sameForm(key));
 }
 
 /** Metadata documents of a Zarr v2 store: path -> {zarray, zgroup, zattrs}. */
@@ -106,11 +136,13 @@ async function readV2(store, keys, rootFetched, consolidatedWanted, options, sto
   if (consolidatedWanted && consolidatedBytes) {
     const consolidated = jsonOf(consolidatedBytes, `${storeName}/.zmetadata`);
     if (!isObjectRecord(consolidated) || !isObjectRecord(consolidated.metadata)) {
-      throw new ZarrFormatError(`${storeName}/.zmetadata has no 'metadata' object.`);
+      throw new ZarrFormatError('zarr-zmetadata-object', `${storeName}/.zmetadata has no 'metadata' object.`);
     }
-    for (const [key, json] of Object.entries(consolidated.metadata)) {
-      // A listed store is the authority on what exists.
-      if (listed !== null && !listed.has(sameForm(key))) continue;
+    const { metadata } = consolidated;
+    const held = nodesHeld(listed, new Map(Object.keys(metadata).filter(key => splitKey(key)[1] === '.zarray')
+      .map(key => [splitKey(key)[0], metadata[joinPath(splitKey(key)[0], '.zattrs')]])));
+    for (const [key, json] of Object.entries(metadata)) {
+      if (!held(splitKey(key)[0], key)) continue;
       put(key, json);
       covered.add(sameForm(key));
     }
@@ -122,13 +154,20 @@ async function readV2(store, keys, rootFetched, consolidatedWanted, options, sto
       // A web host cannot list: only a store that is one array can be read
       // without consolidated metadata.
       const [zarray, zattrs, zgroup] = await store.getMany(['.zarray', '.zattrs', '.zgroup'], options);
+      // A web host's page in place of `.zmetadata` (`webPageAt`) is what answered.
+      const page = store.webPageAt?.('.zmetadata') ?? null;
       if (zarray === null && zgroup === null) {
-        // Not even a root group: nothing is published at this address, or
-        // the host hides files whose names start with '.'.
-        throw new ZarrFormatError(`${storeName}: no Zarr store is at this address (no zarr.json, .zmetadata, .zgroup or .zarray). Check the address; a GitHub Pages site serves a store's dot-files only when its repository has a .nojekyll file.`);
+        // Not even a root group: nothing is published at this address, the
+        // host answers with a page of its own, or it hides files whose
+        // names start with '.'.
+        throw new ZarrNotServedError('zarr-no-store', page !== null
+          ? `${storeName}: no Zarr store is at this address: ${page} answered with a web page instead of the store's files (a sign-in, preview or error page, or the site's own page for an address it has nothing at). Check the address, and that the store is shared publicly.`
+          : `${storeName}: no Zarr store is at this address (no zarr.json, .zmetadata, .zgroup or .zarray). Check the address; a GitHub Pages site serves a store's dot-files only when its repository has a .nojekyll file.`, { page });
       }
       if (zarray === null) {
-        throw new ZarrFormatError(`${storeName} has no consolidated metadata (.zmetadata), and a web host cannot list its contents. Consolidate the store (zarr.consolidate_metadata) before publishing it.`);
+        throw new ZarrNotServedError('zarr-not-consolidated', page !== null
+          ? `${storeName} has no consolidated metadata: ${page} answered .zmetadata with a web page, and a web host cannot list its contents. Consolidate the store (zarr.consolidate_metadata) before publishing it.`
+          : `${storeName} has no consolidated metadata (.zmetadata), and a web host cannot list its contents. Consolidate the store (zarr.consolidate_metadata) before publishing it.`, { page });
       }
       put('.zarray', jsonOf(zarray, `${storeName}/.zarray`));
       if (zattrs !== null) put('.zattrs', jsonOf(zattrs, `${storeName}/.zattrs`));
@@ -171,19 +210,21 @@ async function readV3(store, keys, rootFetched, consolidatedWanted, options, sto
   const docs = new Map();
   let rootBytes = rootFetched.get('zarr.json');
   if (rootBytes === undefined) rootBytes = await store.get('zarr.json', options);
-  if (rootBytes === null) throw new ZarrFormatError(`${storeName} has no root zarr.json.`);
+  if (rootBytes === null) throw new ZarrFormatError('zarr-root-missing', `${storeName} has no root zarr.json.`);
   const root = jsonOf(rootBytes, `${storeName}/zarr.json`);
-  if (!isObjectRecord(root)) throw new ZarrFormatError(`${storeName}/zarr.json is not a JSON object.`);
+  if (!isObjectRecord(root)) throw new ZarrFormatError('zarr-json-object', `${storeName}/zarr.json is not a JSON object.`);
   docs.set('', root);
   const listed = keys === null ? null : new Set([...keys].map(sameForm));
   const covered = new Set(['zarr.json']);
   const consolidated = consolidatedWanted ? root.consolidated_metadata?.metadata : undefined;
   if (isObjectRecord(consolidated)) {
     const add = (prefix, entries) => {
+      const held = nodesHeld(listed, new Map(Object.entries(entries).filter(([, json]) => json?.node_type === 'array')
+        .map(([relative, json]) => [joinPath(prefix, relative), json.attributes])));
       for (const [relative, json] of Object.entries(entries)) {
         const path = joinPath(prefix, relative);
         const key = joinPath(path, 'zarr.json');
-        if (listed !== null && !listed.has(sameForm(key))) continue;
+        if (!held(path, key)) continue;
         if (!docs.has(path)) docs.set(path, json);
         covered.add(sameForm(key));
         // A nested group may carry its own consolidated listing, relative to it.
@@ -194,7 +235,7 @@ async function readV3(store, keys, rootFetched, consolidatedWanted, options, sto
     // A consolidated store is the tree its consolidated metadata describes.
     return docs;
   } else if (keys === null && root.node_type === 'group') {
-    throw new ZarrFormatError(`${storeName} has no consolidated metadata, and a web host cannot list its contents. Consolidate the store (zarr.consolidate_metadata) before publishing it.`);
+    throw new ZarrNotServedError('zarr-not-consolidated', `${storeName} has no consolidated metadata, and a web host cannot list its contents. Consolidate the store (zarr.consolidate_metadata) before publishing it.`);
   }
   if (keys !== null) {
     const missing = [...keys].filter(key => splitKey(key)[1] === 'zarr.json' && !covered.has(sameForm(key)));
@@ -207,7 +248,7 @@ async function readV3(store, keys, rootFetched, consolidatedWanted, options, sto
 }
 
 /**
- * `store` with every read (`get`, `getMany`, `getRanges`) run within
+ * `store` with every read (`get`, `getMany`, `getRanges`, `fileSize`) run within
  * `lifetime` as well as its caller's signal (`withinLifetime`); every other
  * member is the store's own.
  */
@@ -218,6 +259,9 @@ function storeWithin(store, lifetime) {
   };
   if (typeof store.getRanges === 'function') {
     reads.getRanges = { value: (key, ranges, options = {}) => withinLifetime(lifetime, options.signal, signal => store.getRanges(key, ranges, { ...options, signal })) };
+  }
+  if (typeof store.fileSize === 'function') {
+    reads.fileSize = { value: (key, options = {}) => withinLifetime(lifetime, options.signal, signal => store.fileSize(key, { ...options, signal })) };
   }
   return Object.freeze(Object.create(store, reads));
 }
@@ -239,7 +283,8 @@ const HIDDEN_SEGMENT = /^[_.]/;
  * alongside its own fetches: a host that serves everything costs one
  * parallel request per hidden node actually read, no round trip in sequence,
  * and opening or listing a store fetches nothing for it. A host that answers
- * it as absent is refused.
+ * it as absent is refused. An array whose absent chunks are refused anyway is
+ * checked only when one is absent (`array.js`), for the reason.
  *
  * @returns {Map<string, () => Promise<void>>} array path -> its check
  */
@@ -252,7 +297,7 @@ function hiddenPathChecks(store, nodes, storeName) {
     const check = () => {
       running ??= store.get(docKey).then(bytes => {
         if (bytes !== null) return;
-        throw new ZarrFormatError(`${storeName}: the host hides paths that start with "_" or "." ('${docKey}' answers as absent, so '/${prefix}' would read as empty). On GitHub Pages, add an empty .nojekyll file at the root of the site, or open the store through raw.githubusercontent.com or a gh: link, which serve these paths.`);
+        throw new ZarrFormatError('zarr-host-hides-paths', `${storeName}: the host hides paths that start with "_" or "." ('${docKey}' answers as absent, so '/${prefix}' would read as empty). On GitHub Pages, add an empty .nojekyll file at the root of the site, or open the store through raw.githubusercontent.com or a gh: link, which serve these paths.`);
       }, error => {
         // A failed request (not an answer) is asked again by the next read.
         running = null;
@@ -284,27 +329,39 @@ function hiddenPathChecks(store, nodes, storeName) {
  * @param {Object} store - A store backend (`directoryStore`, `zipStore`, `httpStore`, `memoryStore`)
  * @param {{decodedChunkCacheBytes?: number|import('../io/decoded-budget.js').DecodedBudget,
  *          shardIndexCacheBytes?: number, version?: 2|3|null, consolidated?: boolean,
+ *          absence?: (path: string, shape: number[], attrsOf: (path: string) => Object|null) => import('./array.js').ChunkAbsence,
+ *          onAbsent?: ((told: import('./array.js').AbsentChunk) => void)|null,
  *          signal?: AbortSignal|null, activity?: Object|null}} [options]
  *   `decodedChunkCacheBytes` (default 64 MiB) budgets the decoded chunks kept
  *   between reads (a `DecodedBudget`: shared with the other caches of the
  *   store's decoded chunks); `version` forces a format when a store holds both;
- *   `consolidated: false` ignores consolidated metadata (listed stores only).
+ *   `consolidated: false` ignores consolidated metadata (listed stores only);
+ *   `absence`: of an array that does not say itself that every chunk is
+ *   stored (`every-chunk.js`: an absent one is refused then,
+ *   `ZarrIncompleteError`), what a chunk that is not there is
+ *   (`array.js` `ChunkAbsence`), told by what the array at `path` is
+ *   (`attrsOf`: the attributes of any node, null for a path with none);
+ *   `onAbsent` hears of those that are 'told'.
  * @returns {Promise<Object>} The root node (a Group, or an ArrayNode for a
- *   store that is a single array), with `close(reason?)`, `stats()` and
+ *   store that is a single array), with `close(reason?)`, `stats()`,
  *   `refresh({files, removed}, {signal, activity})` (a folder of this
  *   computer whose files changed in place: the store's new root; module
- *   overview)
+ *   overview) and `file(key, {signal, activity})` (a file the store keeps
+ *   beside its arrays, as a SpatialData store keeps its shapes: `{size,
+ *   read(offset, length, options)}`, null where there is none)
  */
 export async function openZarr(store, {
   decodedChunkCacheBytes = 64 * MiB,
   shardIndexCacheBytes = 16 * MiB,
   version = null,
   consolidated = true,
+  absence = () => 'filled',
+  onAbsent = null,
   signal = null,
   activity = null,
 } = {}) {
   if (store === null || typeof store !== 'object' || typeof store.get !== 'function' || typeof store.getMany !== 'function') {
-    throw new TypeError('openZarr needs a store backend (directoryStore, zipStore, httpStore or memoryStore).');
+    throw new ContractError('zarr-store-backend', 'openZarr needs a store backend (directoryStore, zipStore, httpStore or memoryStore).');
   }
   const options = { signal, activity };
   const storeName = store.name ?? 'The Zarr store';
@@ -338,10 +395,10 @@ export async function openZarr(store, {
       }
     }
     if (format === null) {
-      throw new ZarrFormatError(`${storeName} is not a Zarr store: it has no zarr.json, .zgroup, .zarray or .zmetadata at its root.`);
+      throw new ZarrFormatError('zarr-not-a-store', `${storeName} is not a Zarr store: it has no zarr.json, .zgroup, .zarray or .zmetadata at its root.`);
     }
   }
-  if (format !== 2 && format !== 3) throw new TypeError('openZarr: version must be 2 or 3.');
+  if (format !== 2 && format !== 3) throw new ContractError('zarr-version-option', 'openZarr: version must be 2 or 3.');
 
   const context = {
     decoded: new ByteCache(decodedChunkCacheBytes),
@@ -350,7 +407,7 @@ export async function openZarr(store, {
     indexes: new ByteCache(new DecodedBudget(shardIndexCacheBytes, { structure: true })),
     // Chunks and shard indexes being read, shared by every read asking (`SharedWorks`).
     inflight: new SharedWorks(),
-    decodeLimit: createLimiter(DECODE_CONCURRENCY),
+    decodeLimit: createLimiter(decodeConcurrency()),
     stats: { chunksDecoded: 0, decodedBytes: 0, cacheHits: 0, sharedChunks: 0 },
     closed: false,
   };
@@ -378,7 +435,7 @@ export async function openZarr(store, {
     const refuse = key => {
       for (let i = generation; i < changes.length; i++) {
         if (underAny(changes[i], key)) {
-          throw new ZarrFormatError(`${storeName}: '${key}' changed in the folder after it was read; read it again.`);
+          throw new ZarrFormatError('zarr-key-changed', `${storeName}: '${key}' changed in the folder after it was read; read it again.`);
         }
       }
     };
@@ -388,6 +445,9 @@ export async function openZarr(store, {
     };
     if (typeof reads.getRanges === 'function') {
       checked.getRanges = { value: (key, ranges, options) => { refuse(key); return reads.getRanges(key, ranges, options); } };
+    }
+    if (typeof reads.fileSize === 'function') {
+      checked.fileSize = { value: (key, options) => { refuse(key); return reads.fileSize(key, options); } };
     }
     return Object.freeze(Object.create(reads, checked));
   };
@@ -400,13 +460,13 @@ export async function openZarr(store, {
       for (const [path, doc] of docs) {
         const what = `The Zarr array '/${path}'`;
         if (doc['.zarray'] !== undefined && doc['.zgroup'] !== undefined) {
-          throw new ZarrFormatError(`'/${path}' is both an array (.zarray) and a group (.zgroup).`);
+          throw new ZarrFormatError('zarr-array-and-group', `'/${path}' is both an array (.zarray) and a group (.zgroup).`);
         }
         if (doc['.zgroup'] !== undefined && doc['.zgroup']?.zarr_format !== 2) {
-          throw new ZarrFormatError(`'/${path}/.zgroup' must declare "zarr_format": 2.`);
+          throw new ZarrFormatError('zarr-zgroup-format', `'/${path}/.zgroup' must declare "zarr_format": 2.`);
         }
         const attrs = doc['.zattrs'] ?? {};
-        if (!isObjectRecord(attrs)) throw new ZarrFormatError(`'/${path}/.zattrs' is not a JSON object.`);
+        if (!isObjectRecord(attrs)) throw new ZarrFormatError('zarr-zattrs-object', `'/${path}/.zattrs' is not a JSON object.`);
         const docFile = ['.zarray', '.zgroup', '.zattrs'].find(file => doc[file] !== undefined);
         nodes.set(path, doc['.zarray'] !== undefined
           ? { kind: 'array', attrs, meta: parseV2Array(doc['.zarray'], `/${path}`, what), docKey: joinPath(path, docFile), document: doc }
@@ -416,22 +476,22 @@ export async function openZarr(store, {
       const docs = await readV3(store, keys, rootFetched, consolidated, readOptions, storeName);
       for (const [path, doc] of docs) {
         if (!isObjectRecord(doc) || doc.zarr_format !== 3) {
-          throw new ZarrFormatError(`'/${joinPath(path, 'zarr.json')}' must declare "zarr_format": 3.`);
+          throw new ZarrFormatError('zarr-json-format', `'/${joinPath(path, 'zarr.json')}' must declare "zarr_format": 3.`);
         }
         const attrs = doc.attributes ?? {};
-        if (!isObjectRecord(attrs)) throw new ZarrFormatError(`'/${path}': attributes must be a JSON object.`);
+        if (!isObjectRecord(attrs)) throw new ZarrFormatError('zarr-attributes-object', `'/${path}': attributes must be a JSON object.`);
         const docKey = joinPath(path, 'zarr.json');
         if (doc.node_type === 'array') {
           nodes.set(path, { kind: 'array', attrs, meta: parseV3Array(doc, `/${path}`, `The Zarr array '/${path}'`), docKey, document: doc });
         } else if (doc.node_type === 'group') {
           nodes.set(path, { kind: 'group', attrs, docKey, document: doc });
         } else {
-          throw new ZarrFormatError(`'/${path}': node_type must be 'group' or 'array'.`);
+          throw new ZarrFormatError('zarr-node-type', `'/${path}': node_type must be 'group' or 'array'.`);
         }
       }
     }
     if (!nodes.has('')) {
-      if (nodes.size === 0) throw new ZarrFormatError(`${storeName} holds no Zarr metadata.`);
+      if (nodes.size === 0) throw new ZarrFormatError('zarr-no-metadata', `${storeName} holds no Zarr metadata.`);
       nodes.set('', { kind: 'group', attrs: {} });
     }
     // Parents that have no metadata of their own.
@@ -469,6 +529,8 @@ export async function openZarr(store, {
         context.decoded.clear();
         context.indexes.clear();
         context.inflight.clear();
+        // What is being kept of the store (`data/kept/kept-parts.js`) is completed now.
+        store.close?.();
         releaseIdleDecodeWorkers();
       },
       stats() {
@@ -479,6 +541,18 @@ export async function openZarr(store, {
         };
       },
       refresh: (changed, refreshOptions) => refresh(nodes, built, changed, refreshOptions),
+      async file(key, fileOptions = {}) {
+        const size = await reads.fileSize(key, fileOptions);
+        if (size === null) return null;
+        return {
+          size,
+          async read(offset, length, readOptions = {}) {
+            const parts = await reads.getRanges(key, [{ offset, length }], readOptions);
+            if (parts === null) throw new ZarrFormatError('zarr-file-gone', `${storeName}: '${key}' is not there any more; open it again.`);
+            return parts[0];
+          },
+        };
+      },
     };
     // Parents before children: sorting by depth.
     const ordered = [...nodes.keys()].sort((a, b) => (a === '' ? 0 : a.split('/').length) - (b === '' ? 0 : b.split('/').length));
@@ -498,6 +572,8 @@ export async function openZarr(store, {
           // Made again after a refresh: its pieces are cached under a name of their own (`createArrayNode`'s `cacheId`).
           const arrayNode = createArrayNode({
             path: absolute, name, attrs, meta: info.meta, store: reads, context, served: served.get(path) ?? null,
+            absence: storesEveryChunk(info.attrs) ? 'refused' : absence(path, info.meta.shape, at => nodes.get(at)?.attrs ?? null),
+            onAbsent,
             ...(generation === 0 ? {} : { cacheId: `${absolute}#${generation}#` }),
           });
           node = path === '' ? Object.freeze({ ...arrayNode, ...rootExtra }) : arrayNode;
@@ -511,7 +587,7 @@ export async function openZarr(store, {
       if (path !== '') {
         const parentPath = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
         const siblings = childrenOf.get(parentPath);
-        if (siblings === undefined) throw new ZarrFormatError(`'/${path}' lies inside the array '/${parentPath}'.`);
+        if (siblings === undefined) throw new ZarrFormatError('zarr-node-inside-array', `'/${path}' lies inside the array '/${parentPath}'.`);
         siblings.set(name, node);
       }
     }
@@ -528,10 +604,10 @@ export async function openZarr(store, {
    * kept with what was read and cached of it.
    */
   const refresh = async (nodes, built, { files = new Map(), removed = [] } = {}, { signal: refreshSignal = null, activity: refreshActivity = null } = {}) => {
-    if (context.closed) throw new ZarrFormatError(`${storeName} was closed.`);
-    if (built !== newest) throw new TypeError(`${storeName} is refreshed from its newest root.`);
+    if (context.closed) throw new ZarrFormatError('zarr-store-closed', `${storeName} was closed.`);
+    if (built !== newest) throw new ContractError('zarr-refresh-from-newest', `${storeName} is refreshed from its newest root.`);
     if (typeof store.update !== 'function' || typeof store.list !== 'function') {
-      throw new TypeError(`${storeName} is not a folder of this computer: no file of it changes in place.`);
+      throw new ContractError('zarr-refresh-folder-only', `${storeName} is not a folder of this computer: no file of it changes in place.`);
     }
     store.update({ files, removed });
     const changed = new Set([...files.keys(), ...removed]);
@@ -539,7 +615,7 @@ export async function openZarr(store, {
     const listed = new Set(await store.list());
     keys = listed;
     const fresh = await describe(listed, new Map(), { signal: refreshSignal, activity: refreshActivity });
-    if (fresh.get('')?.kind !== nodes.get('')?.kind) throw new ZarrFormatError(`${storeName}: its root is no longer a ${nodes.get('').kind}.`);
+    if (fresh.get('')?.kind !== nodes.get('')?.kind) throw new ZarrFormatError('zarr-root-kind-changed', `${storeName}: its root is no longer a ${nodes.get('').kind}.`);
     return build(fresh, { nodes, built, changed }).root;
   };
 

@@ -19,7 +19,8 @@
 const TWO_32 = 4294967296;
 
 /**
- * MurmurHash3's 32-bit finalizer.
+ * MurmurHash3's 32-bit finalizer, a bijection on uint32 with full avalanche:
+ * every draw and every subsampling rank.
  *
  * @param {number} h - Read as a 32-bit integer
  * @returns {number} An unsigned 32-bit integer
@@ -29,6 +30,21 @@ export function fmix32(h) {
   h = Math.imul(h, 0x85ebca6b);
   h ^= h >>> 13;
   h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
+/**
+ * The inverse of `fmix32`: a rank turned back into the value it hashes.
+ *
+ * @param {number} h - uint32
+ * @returns {number} uint32
+ */
+export function unfmix32(h) {
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x7ed1b41d);
+  h ^= (h >>> 13) ^ (h >>> 26);
+  h = Math.imul(h, 0xa5cb9243);
   h ^= h >>> 16;
   return h >>> 0;
 }

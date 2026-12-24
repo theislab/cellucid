@@ -15,6 +15,8 @@
  * @module utils/web-storage
  */
 
+import { ContractError } from './errors.js';
+
 const NAMES = new Set(['localStorage', 'sessionStorage']);
 
 /** What a page whose browser keeps nothing for the site is told, once. */
@@ -31,7 +33,7 @@ export const STORAGE_NOT_KEPT =
  */
 export function webStorage(name, scope = globalThis) {
   if (!NAMES.has(name)) {
-    throw new TypeError('Web storage is "localStorage" or "sessionStorage".');
+    throw new ContractError('web-storage-name', 'Web storage is "localStorage" or "sessionStorage".');
   }
   try {
     const storage = scope?.[name] ?? null;
@@ -59,4 +61,22 @@ export function webStorageKeeps(scope = globalThis) {
   } catch {
     return false;
   }
+}
+
+/**
+ * Hear that another tab changed what is kept under `key` in `localStorage`,
+ * or cleared all of it: a page that holds what it read there shows and does
+ * the old for as long as it is open. (A page is not told of its own writes.)
+ *
+ * @param {string} key
+ * @param {() => void} heard
+ * @param {{addEventListener?: Function, removeEventListener?: Function}|null} [win] - Whose events (a test's stand-in)
+ * @returns {() => void} Stops it
+ */
+export function onKeptElsewhere(key, heard, win = globalThis.window ?? null) {
+  const listen = event => {
+    if (event.key === null || event.key === key) heard();
+  };
+  win?.addEventListener?.('storage', listen);
+  return () => win?.removeEventListener?.('storage', listen);
 }

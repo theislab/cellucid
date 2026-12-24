@@ -19,16 +19,33 @@ export const DEFAULT_BROWSER_TEST_PORT = 4173;
 export const BROWSER_TEST_PORT_VARIABLE = 'CELLUCID_BROWSER_TEST_PORT';
 export const BROWSER_TEST_SAMPLE_PORT_VARIABLE =
   'CELLUCID_BROWSER_TEST_SAMPLE_PORT';
-// The name the application is opened at. A page served from this machine
-// (`127.0.0.1`) starts its workers from their sources; under any other name it
-// is a deployed site and starts them from their bundles
-// (`assets/js/workers/worker-script.js`). Every engine resolves `<name>.localhost`
-// to this machine itself, so `CELLUCID_BROWSER_TEST_APP_HOST=deployed.localhost`
-// runs the specs against the same server as a deployed site. The servers bind
-// `BROWSER_TEST_HOST` either way.
+// The name the application is opened at. Under this machine's own names
+// (`127.0.0.1`, `localhost`, `[::1]`: `servesSources`) the server serves the
+// working tree's page, marked to run its sources and start its workers from
+// theirs (`scripts/lib/working-tree-page.mjs`); under any other name it serves
+// the page as deployed, which runs the page bundle and starts its workers
+// from their bundles (`assets/js/workers/worker-script.js`). Every engine
+// resolves `<name>.localhost` to this machine itself, so
+// `CELLUCID_BROWSER_TEST_APP_HOST=deployed.localhost` runs the specs against
+// the same server as a deployed site. The servers bind `BROWSER_TEST_HOST`
+// either way.
 export const BROWSER_TEST_APP_HOST_VARIABLE = 'CELLUCID_BROWSER_TEST_APP_HOST';
 /** The name a spec opens to see the app as a deployed site, whatever the run's own. */
 export const DEPLOYED_BROWSER_TEST_HOST = 'deployed.localhost';
+/** This machine's own names, as `URL.hostname` spells them: the names the server serves the sources under. */
+const SOURCES_HOSTS = new Set([BROWSER_TEST_HOST, 'localhost', '[::1]']);
+
+/**
+ * Whether the browser tests' server serves the working tree's sources to a
+ * page it is asked for under `hostname` (`URL.hostname`), rather than the
+ * page as deployed.
+ *
+ * @param {string} hostname
+ * @returns {boolean}
+ */
+export function servesSources(hostname) {
+  return SOURCES_HOSTS.has(hostname);
+}
 
 /**
  * Whether the application is served under the isolation headers
@@ -65,6 +82,27 @@ export const ISOLATION_HEADERS = Object.freeze({
  * policy matters: the document and each worker's script.
  */
 export const ISOLATION_COOKIE = 'cellucid-browser-test-isolated';
+/**
+ * A cookie of the application's origin that serves one browser the page as a
+ * later deploy of the same files: the page names this build id
+ * (`cellucid-web-build-id`), and so does every page it registers the code
+ * cache from. A spec sets it to deploy a new build while a browser holds the
+ * code cache of the earlier one (`tests/browser/code-cache.spec.mjs`).
+ */
+export const BUILD_COOKIE = 'cellucid-browser-test-build';
+
+/**
+ * The build id the request's cookie deploys (`BUILD_COOKIE`), or null.
+ *
+ * @param {string} [cookie] the request's `Cookie` header
+ * @returns {string | null}
+ */
+export function deployedBuild(cookie = '') {
+  const asked = cookie.split(';')
+    .map(pair => pair.trim().split('='))
+    .find(([name]) => name === BUILD_COOKIE)?.[1];
+  return asked !== undefined && /^\d{4}-\d{2}-\d{2}\.[0-9a-f]{8}$/.test(asked) ? asked : null;
+}
 
 const LOWEST_PORT = 1024;
 const HIGHEST_PORT = 65535;
@@ -93,9 +131,9 @@ function readPort(environment, variable, fallback) {
   const raw = environment[variable];
   if (raw === undefined || raw === '') return fallback;
   if (!/^[0-9]+$/.test(raw)) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `${describePortRange(variable)}; received ${JSON.stringify(raw)}.`
-    );
+    ), { code: 'test-port-value' });
   }
   return Number(raw);
 }
@@ -107,7 +145,7 @@ function assertPortInRange(value, variable, derivedFrom) {
   const origin = derivedFrom === undefined
     ? `received ${value}`
     : `derived ${value} from ${derivedFrom}`;
-  throw new RangeError(`${describePortRange(variable)}; ${origin}.`);
+  throw Object.assign(new RangeError(`${describePortRange(variable)}; ${origin}.`), { code: 'test-port-range' });
 }
 
 /**
@@ -122,9 +160,9 @@ export function isBrowserBlockedPort(port) {
 
 function assertPortUsableByBrowsers(value, variable) {
   if (isBrowserBlockedPort(value)) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `${variable} must not use browser-blocked HTTP(S) port ${value}.`
-    );
+    ), { code: 'test-port-blocked' });
   }
 }
 
@@ -132,10 +170,10 @@ function readIsolated(environment) {
   const raw = environment[BROWSER_TEST_ISOLATED_VARIABLE];
   if (raw === undefined || raw === '') return ISOLATED_BY_DEFAULT;
   if (raw !== '0' && raw !== '1') {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `${BROWSER_TEST_ISOLATED_VARIABLE} must be 1 (served under the isolation headers) or 0 ` +
         `(without them); received ${JSON.stringify(raw)}.`
-    );
+    ), { code: 'test-isolation-flag' });
   }
   return raw === '1';
 }
@@ -167,10 +205,10 @@ function readAppHost(environment) {
   const raw = environment[BROWSER_TEST_APP_HOST_VARIABLE];
   if (raw === undefined || raw === '') return BROWSER_TEST_HOST;
   if (raw !== BROWSER_TEST_HOST && !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.localhost$/.test(raw)) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `${BROWSER_TEST_APP_HOST_VARIABLE} must be ${BROWSER_TEST_HOST} or a <name>.localhost ` +
         `name, which every engine resolves to this machine; received ${JSON.stringify(raw)}.`
-    );
+    ), { code: 'test-app-host' });
   }
   return raw;
 }
@@ -221,10 +259,10 @@ export function resolveBrowserTestPorts(environment = process.env) {
   );
   assertPortUsableByBrowsers(samplePort, BROWSER_TEST_SAMPLE_PORT_VARIABLE);
   if (samplePort === port) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `${BROWSER_TEST_SAMPLE_PORT_VARIABLE} must differ from ` +
         `${BROWSER_TEST_PORT_VARIABLE}; both resolved to ${port}.`
-    );
+    ), { code: 'test-ports-equal' });
   }
 
   const appHost = readAppHost(environment);

@@ -55,8 +55,22 @@ export function annotationKeyable(categories) {
 }
 
 /**
+ * Why the repository cannot hold votes on a field of this name, as said where
+ * voting is opened, or null when it can: its files hold no name with white
+ * space at an end. Such a field is shown and colored as any other.
+ * @param {string} fieldKey - The field's key in the dataset (`annotationFieldKey`)
+ * @returns {string|null}
+ */
+export function unvotableNameReason(fieldKey) {
+  return isAnnotationExactNonblank(fieldKey)
+    ? null
+    : `"${fieldKey}" cannot be opened for voting: its name starts or ends with a space. Rename the column in the file.`;
+}
+
+/**
  * Hand the annotation session a field's categories as the repository keys
- * them (`annotationCategories`), when it can key them (`annotationKeyable`):
+ * them (`annotationCategories`), when it can key them (`annotationKeyable`)
+ * and the field's name (`unvotableNameReason`):
  * the one way a field is opened to community annotation. A field it cannot
  * key is left out, and the session is not asked.
  * @param {{setFieldCategories: (fieldKey: string, categories: string[]) => unknown}} session
@@ -66,7 +80,7 @@ export function annotationKeyable(categories) {
  */
 export function keyFieldCategories(session, field, fieldKey = annotationFieldKey(field)) {
   const categories = annotationCategories(field);
-  if (!annotationKeyable(categories)) return null;
+  if (unvotableNameReason(fieldKey) !== null || !annotationKeyable(categories)) return null;
   session.setFieldCategories(fieldKey, categories);
   return categories;
 }

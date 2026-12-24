@@ -37,7 +37,7 @@ import ts from 'typescript';
 import { REPOSITORY_ROOT, repositoryPath, relativePath, sourceFiles } from './source-files.mjs';
 
 /** The folders and files whose sources import, from the repository's root. */
-const IMPORTING = ['assets/js', 'assets/workers/scripts.js', 'tests', 'scripts', 'relay', 'types', 'service-worker.js'];
+const IMPORTING = ['assets/js', 'assets/workers/scripts.js', 'tests', 'scripts', 'relay', 'annotation-worker', 'types', 'service-worker.js'];
 /**
  * The tests' folder, and the browser specs' within it. A member is kept by
  * what the application runs and by what a browser spec reads off the running
@@ -472,6 +472,9 @@ function readUnit({ file, text, base }, isFile) {
     forwards: new Map(),
     /** Modules every name of which this module re-exports (`export *`). */
     stars: [],
+    /** The names this module binds by an import, and each name of an `export { local as name }` with its local one. */
+    bound: new Set(),
+    listed: new Map(),
     /** `{ module, name }` this file imports; `module` null for a specifier that names no file. */
     uses: [],
     /** Modules this file uses whole. */
@@ -581,9 +584,13 @@ function readUnit({ file, text, base }, isFile) {
       const clause = node.importClause;
       const names = [];
       if (clause?.name) names.push('default');
+      if (clause?.name) unit.bound.add(clause.name.text);
       const bindings = clause?.namedBindings;
       if (bindings && ts.isNamedImports(bindings)) {
-        for (const element of bindings.elements) names.push((element.propertyName ?? element.name).text);
+        for (const element of bindings.elements) {
+          names.push((element.propertyName ?? element.name).text);
+          unit.bound.add(element.name.text);
+        }
       }
       take(node.moduleSpecifier, names, false);
       if (bindings && ts.isNamespaceImport(bindings)) {
@@ -607,7 +614,10 @@ function readUnit({ file, text, base }, isFile) {
           }
         }
       } else if (node.exportClause && ts.isNamedExports(node.exportClause)) {
-        for (const element of node.exportClause.elements) unit.exports.set(element.name.text, lineOf(element));
+        for (const element of node.exportClause.elements) {
+          unit.exports.set(element.name.text, lineOf(element));
+          unit.listed.set(element.name.text, (element.propertyName ?? element.name).text);
+        }
       }
       return;
     }
@@ -758,7 +768,7 @@ function observingUnits(units) {
  *   The sources to read (every importing source of the repository) and the files a specifier may name (the
  *   repository's): a test plants its own.
  * @returns {{
- *   modules: Map<string, { exports: Map<string, number>, forwards: Map<string, object> }>,
+ *   modules: Map<string, { exports: Map<string, number>, forwards: Map<string, object>, passedOn: string[] }>,
  *   isImported: (module: string, name: string) => boolean,
  *   unimported: () => { module: string, name: string, line: number, by: 'tests' | null }[],
  *   unreadMembers: (folder: string) => { module: string, owner: string, name: string, line: number }[],
@@ -815,7 +825,12 @@ export function readModuleExports({ sources = importingSources(), isFile = isRep
 
   const modules = new Map(
     [...units].filter(([file]) => file.startsWith('assets/js/'))
-      .map(([file, unit]) => [file, { exports: unit.exports, forwards: unit.forwards }]),
+      .map(([file, unit]) => [file, {
+        exports: unit.exports,
+        forwards: unit.forwards,
+        // Names another module makes: `export { a } from './a.js'`, or an import exported again.
+        passedOn: [...unit.forwards.keys(), ...[...unit.listed].filter(([, local]) => unit.bound.has(local)).map(([name]) => name)],
+      }]),
   );
   /**
    * The exports the export rule reports: each name no file imports, and each

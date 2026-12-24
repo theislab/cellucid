@@ -75,8 +75,10 @@
  * @module data/memory-budget
  */
 
+import { atMostEvery } from '../utils/at-most-every.js';
 import { createListenerSet } from '../utils/listener-set.js';
 import { onAllocation } from '../utils/large-arrays.js';
+import { ContractError } from '../utils/errors.js';
 
 const GIB = 1024 ** 3;
 
@@ -117,7 +119,8 @@ export const RESIDENCY_SHARES = Object.freeze({
   /**
    * A gene-column index held in memory before it spills to disk (8 bytes per
    * stored entry), with the row pointers of the cell-major matrices it is
-   * built from (8 bytes a stored row).
+   * built from (8 bytes a stored row). On the page, the files a dataset list
+   * converted in memory (`listed-stores.js`), which cost a pass to make again too.
    */
   columnIndex: 11 / 32,
   /** Decoded embedding positions of layouts no view shows. */
@@ -204,16 +207,16 @@ const RELEASE_LEVELS = Object.freeze({
 
 if (RELEASE_ORDER.length !== Object.keys(RESIDENCY_SHARES).length ||
     !RELEASE_ORDER.every(name => Object.hasOwn(RESIDENCY_SHARES, name))) {
-  throw new Error('Every residency share has one place in the release order.');
+  throw Object.assign(new Error('Every residency share has one place in the release order.'), { code: 'budget-release-order' });
 }
 
 function requireShare(name) {
-  if (!Object.hasOwn(RESIDENCY_SHARES, name)) throw new TypeError(`Unknown residency budget '${String(name)}'`);
+  if (!Object.hasOwn(RESIDENCY_SHARES, name)) throw new ContractError('budget-unknown', `Unknown residency budget '${String(name)}'`);
   return name;
 }
 
 function requireBytes(bytes, label) {
-  if (!Number.isFinite(bytes) || bytes < 0) throw new TypeError(`${label} must be a non-negative number of bytes.`);
+  if (!Number.isFinite(bytes) || bytes < 0) throw new ContractError('budget-bytes', `${label} must be a non-negative number of bytes.`);
   return bytes;
 }
 
@@ -339,7 +342,7 @@ export function openCellCount() {
  * @param {number} count
  */
 export function setOpenCells(count) {
-  if (!Number.isSafeInteger(count) || count < 0) throw new TypeError('An open cell count is a non-negative integer.');
+  if (!Number.isSafeInteger(count) || count < 0) throw new ContractError('budget-open-cells', 'An open cell count is a non-negative integer.');
   if (count === openCells) return;
   openCells = count;
   setWorkingSet('cells', count * CELL_WORKING_SET_BYTES);
@@ -366,17 +369,17 @@ const workerParts = new Map();
  * @param {Object|null} [object]
  */
 export function setWorkingSet(part, bytes, object = null) {
-  if (typeof part !== 'string' || part.length === 0) throw new TypeError('A working-set part is named.');
+  if (typeof part !== 'string' || part.length === 0) throw new ContractError('budget-part-name', 'A working-set part is named.');
   requireBytes(bytes, `The working set's ${part}`);
   if (reporter !== null) {
-    if (object !== null) throw new Error('A worker\'s part of the working set draws no object of the page.');
+    if (object !== null) throw Object.assign(new Error('A worker\'s part of the working set draws no object of the page.'), { code: 'budget-worker-part' });
     if ((workerParts.get(part) ?? 0) === bytes) return;
     if (bytes === 0) workerParts.delete(part);
     else workerParts.set(part, bytes);
     report({ working: Object.fromEntries(workerParts) });
     return;
   }
-  if (handed !== null) throw new Error('The working set is the page\'s to set.');
+  if (handed !== null) throw Object.assign(new Error('The working set is the page\'s to set.'), { code: 'budget-page-only' });
   if (bytes === 0 || object === null) drawnObjects.delete(part);
   else drawnObjects.set(part, object);
   if ((workingSet.get(part) ?? 0) === bytes) return;
@@ -429,7 +432,7 @@ export function typedArrayBytes(value) {
  * @param {{count: number, heldBytes: number}} others
  */
 export function setOtherInstances({ count, heldBytes }) {
-  if (!Number.isSafeInteger(count) || count < 0) throw new TypeError('An instance count is a non-negative integer.');
+  if (!Number.isSafeInteger(count) || count < 0) throw new ContractError('budget-instance-count', 'An instance count is a non-negative integer.');
   requireBytes(heldBytes, 'What other pages hold');
   if (count === otherInstances.count && heldBytes === otherInstances.heldBytes) return;
   otherInstances = Object.freeze({ count, heldBytes });
@@ -462,9 +465,9 @@ const workerHeld = new Map();
 export function registerResidentHolder(share, holder) {
   requireShare(share);
   if (holder === null || typeof holder !== 'object' || typeof holder.bytes !== 'function' || typeof holder.trim !== 'function') {
-    throw new TypeError('A resident holder has bytes() and trim(budget).');
+    throw new ContractError('budget-holder', 'A resident holder has bytes() and trim(budget).');
   }
-  if (typeof holder.label !== 'string' || holder.label.length === 0) throw new TypeError('A resident holder is labeled.');
+  if (typeof holder.label !== 'string' || holder.label.length === 0) throw new ContractError('budget-holder-label', 'A resident holder is labeled.');
   const entry = { share, label: holder.label, bytes: holder.bytes, trim: holder.trim };
   holders.add(entry);
   return () => {
@@ -547,7 +550,7 @@ export function settleMemory(reason = 'settle') {
  */
 export function releaseResidentMemory(level, reason = level) {
   const shares = RELEASE_LEVELS[level];
-  if (shares === undefined) throw new TypeError(`Unknown release level '${String(level)}'`);
+  if (shares === undefined) throw new ContractError('budget-release-level', `Unknown release level '${String(level)}'`);
   const released = [];
   for (const share of shares) trimShare(share, 0, released);
   for (const connection of connections) connection.post({ memoryRelease: level, reason });
@@ -734,8 +737,8 @@ let nextWorker = 1;
  *   `receive` a `{event: 'memory'}` message of the worker's
  */
 export function connectMemoryWorker(worker, { label = 'worker' } = {}) {
-  if (handed !== null) throw new Error('Only the page hands its memory state to workers.');
-  if (typeof label !== 'string' || !/^[a-z][a-z-]*$/.test(label)) throw new TypeError('A worker\'s memory label is a lower-case word.');
+  if (handed !== null) throw Object.assign(new Error('Only the page hands its memory state to workers.'), { code: 'budget-page-only' });
+  if (typeof label !== 'string' || !/^[a-z][a-z-]*$/.test(label)) throw new ContractError('budget-worker-label', 'A worker\'s memory label is a lower-case word.');
   const key = `${label}-${nextWorker++}`;
   const connection = { post: message => worker.postMessage(message) };
   connections.add(connection);
@@ -772,7 +775,6 @@ function setWorkerParts(key, parts) {
 
 /** How a worker reports to the page, or null (the page, an unconnected thread). */
 let reporter = null;
-let reportScheduled = false;
 
 /**
  * A worker reports through `post` (`{event: 'memory', ...}` to the page).
@@ -780,7 +782,7 @@ let reportScheduled = false;
  * @param {(message: Object) => void} post
  */
 export function setMemoryReporter(post) {
-  if (typeof post !== 'function') throw new TypeError('A memory reporter is a function.');
+  if (typeof post !== 'function') throw new ContractError('budget-reporter', 'A memory reporter is a function.');
   reporter = post;
 }
 
@@ -807,19 +809,23 @@ function localHeldByShare() {
 const heldListeners = createListenerSet('the memory this page holds');
 
 /**
- * What a holder keeps changed (a request ended, a cache emptied when idle):
- * a worker reports what its holders keep to the page, soon; the page tells
- * whoever counts what it holds.
+ * How often what is held is told on, at most, in milliseconds: a matrix read
+ * ends thousands of requests a second, each changing what the caches keep,
+ * and every telling is a task of the page's thread and a word to every other
+ * page. What must be known at once (a refusal, a part of the working set) is
+ * reported by itself (`report`).
  */
-export function noteMemoryChanged() {
-  if (reportScheduled) return;
-  reportScheduled = true;
-  setTimeout(() => {
-    reportScheduled = false;
-    if (reporter !== null) report();
-    else if (heldListeners.size > 0) heldListeners.notify(workingSetBytes() + heldBytes());
-  }, 0);
-}
+const HELD_INTERVAL_MS = 250;
+
+/**
+ * What a holder keeps changed (a request ended, a cache emptied when idle):
+ * a worker reports what its holders keep to the page, soon and at most every
+ * `HELD_INTERVAL_MS`; the page tells whoever counts what it holds.
+ */
+export const noteMemoryChanged = atMostEvery(() => {
+  if (reporter !== null) report();
+  else if (heldListeners.size > 0) heldListeners.notify(workingSetBytes() + heldBytes());
+}, HELD_INTERVAL_MS);
 
 /**
  * Be told, soon after it changes, what this page holds in all, drawn and
@@ -984,6 +990,7 @@ export function resetMemoryModel() {
   changeListeners.clear();
   releaseListeners.clear();
   heldListeners.clear();
+  noteMemoryChanged.cancel();
 }
 
 // Every typed array this thread allocates (`utils/large-arrays.js`

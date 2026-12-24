@@ -11,6 +11,7 @@
  * - A matrix stored by rows and the same one stored by genes give the same
  *   per-cell sums, per-gene moments and `matrix-totals` bits, read either
  *   way and under any cut: the trees of a pass depend on neither.
+ * - A block a run holds packed comes back as it was, whatever its values.
  * - A cut is whole majors, never more entries a block than its slot unless
  *   one major is larger, and the integers a program is handed say so.
  *
@@ -19,20 +20,30 @@
  * same file stored by cells, with nothing to say so.
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { sparseColumnOf } from '../assets/js/data/sparse-column-index.js';
 import { runInline } from '../assets/js/numerics/engine/inline.js';
-import { BY_CELLS, BY_GENES, SLOT_ENTRIES, passCuts, passPlan } from '../assets/js/numerics/pass/cuts.js';
+import { BY_CELLS, BY_GENES, SLOT_ENTRIES, passCuts, passPlan, passPlanAtMost } from '../assets/js/numerics/pass/cuts.js';
 import { blocksOf, exampleCounts, firstAtOrAfter, inMemoryMatrix, passOrderOf, streamOfMatrix } from '../assets/js/numerics/pass/blocks.js';
 import { canonicalInto } from '../assets/js/numerics/pass/entries.js';
 import { COUNT, ENTRY_COUNTERS, NEGATIVE, NON_FINITE, NOT_INTEGER, addEntryKinds, entryKind } from '../assets/js/numerics/pass/kinds.js';
 import { CELL_GRAIN, GENE_GROUP, GENE_RUNS_MOST, geneRunEnd, geneRunFirst, geneRunsOf, grainsOf, groupsOf, rowUnitOf } from '../assets/js/numerics/pass/grain.js';
+import { majorsAt, majorsOf, majorsOfMost, passCutOf } from '../assets/js/numerics/pass/majors.js';
 import { MOMENT_WIDTH, addMoment, finishMoments } from '../assets/js/numerics/pass/moments.js';
+import { packBlock, packedMostBytes, unpackBlock } from '../assets/js/numerics/pass/packed.js';
 import { pearsonResidual } from '../assets/js/numerics/pass/pearson.js';
 import { addGeneToCells, nonzeroOfRow, sumOfRow } from '../assets/js/numerics/pass/sums.js';
+import { PIECE_HEAD, TABLE_WIDTH, keptBytesOf, loadPiece, packGene, pieceBytesMost, pieceWords, storePiece } from '../assets/js/numerics/pass/tiles.js';
 import { MATRIX_TOTALS } from '../assets/js/numerics/programs/matrix-totals.js';
+import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
+import { ARENA_PAGE_BYTES } from '../assets/js/numerics/engine/layout.js';
+import { makeMemory } from '../assets/js/utils/large-arrays.js';
+import { twin } from './helpers/numerics-twin.mjs';
+
+const KERNELS = new WebAssembly.Module(readFileSync(new URL('../assets/wasm/numerics.wasm', import.meta.url)));
 
 const bitsOf = array => Buffer.from(array.buffer, array.byteOffset, array.byteLength);
 const sameBits = (actual, expected, what) => assert.ok(bitsOf(actual).equals(bitsOf(expected)), `${what}: the bytes differ`);
@@ -169,7 +180,9 @@ test('grains, gene groups and the row unit', () => {
   assert.equal(rowUnitOf(43_691_461, 561_947), 2048);
   assert.equal(rowUnitOf(10 ** 9, 1000), 64, 'a dense matrix: a grain');
   assert.equal(rowUnitOf(100, 10 ** 6), 4096, 'a very sparse one: the most');
-  assert.equal(rowUnitOf(0, 0), 4096);
+  assert.equal(rowUnitOf(100, 3000), 64, 'of few rows, no fewer units than a gang shares');
+  assert.equal(rowUnitOf(100, 64 * 512), 512, 'exactly 64 units');
+  assert.equal(rowUnitOf(0, 0), 64);
   assert.equal(rowUnitOf(2 ** 18 * 1000, 1000 * 512), 512, 'exactly 2^18 entries a unit of 512 rows');
   for (const [entries, rows] of [[1e7, 3e4], [5e5, 7e3], [1e8, 1e6]]) {
     const unit = rowUnitOf(entries, rows);
@@ -196,12 +209,12 @@ test('a cut is whole majors fitting a slot; one larger than a slot is a block al
   const byCells = passPlan({ orientation: BY_CELLS, rows: 200, genes: 30, majorEntries: [10, 30, 25, 5], slotEntries: 40 });
   assert.deepEqual([...byCells.plan.cuts], [0, 2, 4]);
   // The last block's grains hold rows 128 to 199: 72 rows.
-  assert.deepEqual(byCells.integers, { orientation: 0, rows: 200, genes: 30, genesWithEntries: 30, entries: 70, blocks: 2, blockMajors: 128, slotEntries: 40, blockUnits: 2, rowUnit: 64, rowUnits: 4, grains: 4 });
+  assert.deepEqual(byCells.integers, { orientation: 0, rows: 200, genes: 30, genesWithEntries: 30, entries: 70, entriesMost: 70, blocks: 2, blockMajors: 128, slotEntries: 40, blockUnits: 2, rowUnit: 64, rowUnits: 4, grains: 4, fractional: 0 });
   // The genes that hold an entry: by cells as the reader says (every selected gene where it says nothing), by genes
   // the majors that hold one unless said.
   assert.equal(passPlan({ orientation: BY_CELLS, rows: 200, genes: 30, majorEntries: [10, 30, 25, 5], genesWithEntries: 12 }).integers.genesWithEntries, 12);
   assert.equal(passPlan({ orientation: BY_GENES, rows: 10, genes: 4, majorEntries: [0, 3, 0, 1] }).integers.genesWithEntries, 2);
-  assert.throws(() => passPlan({ orientation: BY_CELLS, rows: 10, genes: 4, majorEntries: [1], genesWithEntries: 5 }), /from 0 to its 4 selected genes/);
+  assert.throws(() => passPlan({ orientation: BY_CELLS, rows: 10, genes: 4, majorEntries: [1], genesWithEntries: 5 }), { code: 'pass-gene-count' });
 
   const byGenes = passPlan({ orientation: BY_GENES, rows: 1000, genes: 6, majorEntries: [4, 4, 4, 12, 1, 1], slotEntries: 12, unitEntries: 5 });
   assert.deepEqual([...byGenes.plan.cuts], [0, 3, 4, 6]);
@@ -219,6 +232,98 @@ test('a cut is whole majors fitting a slot; one larger than a slot is a block al
   assert.throws(() => passPlan({ orientation: BY_GENES, rows: 10, genes: 2, majorEntries: [1] }), RangeError);
   assert.throws(() => passPlan({ orientation: BY_GENES, rows: 10, genes: 1, majorEntries: [1], rowUnit: 100 }), RangeError);
   assert.throws(() => passPlan({ orientation: 2, rows: 10, genes: 1, majorEntries: [1] }), RangeError);
+});
+
+test('the most a cut can be bounds every cut of as many entries: its blocks, its slots and its units, however the entries lie over the majors', () => {
+  const rng = makeStream(11, 'majors');
+  const slotEntries = 100;
+  const unitEntries = 20;
+  let past = 0;
+  for (let round = 0; round < 400; round++) {
+    const orientation = rng.below(2) === 0 ? BY_CELLS : BY_GENES;
+    const count = 1 + rng.below(60);
+    // Majors of every size: far below a slot, about half of one (which leave a slot emptiest), larger than one, none.
+    const size = [5, 60, 130, 51][rng.below(4)];
+    const majorEntries = Float64Array.from({ length: count }, () => (rng.below(6) === 0 ? 0 : rng.below(size + 1)));
+    const pass = { orientation, rows: count * CELL_GRAIN, genes: count, slotEntries, unitEntries };
+    const cut = passPlan({ ...pass, majorEntries });
+    const majors = majorsOf(pass.rows, majorEntries);
+    const most = passPlanAtMost({ ...pass, entriesMost: majors.entriesMost, largestMajor: majors.largestMajor });
+    for (const name of ['entries', 'entriesMost', 'blocks', 'slotEntries', 'blockUnits', ...(orientation === BY_GENES ? ['blockMajors'] : [])]) {
+      if (name === 'blockUnits' && orientation === BY_CELLS) continue;
+      assert.ok(most.integers[name] >= cut.integers[name], `round ${round}: ${name} ${most.integers[name]} against ${cut.integers[name]} of ${majorEntries.join(' ')}`);
+    }
+    assert.deepEqual([most.plan.cuts.length, most.plan.cuts[0], most.plan.cuts.at(-1)], [most.integers.blocks + 1, 0, count], 'its plan arrays are of its blocks');
+    // The same entries spread evenly are cut into fewer blocks than these: what a price may not be worked out from.
+    if (passPlan({ ...pass, majorEntries: new Float64Array(count).fill(majors.entriesMost / count) }).integers.blocks < cut.integers.blocks) past++;
+  }
+  assert.ok(past > 100, `${past} cuts of more blocks than an even spread's`);
+});
+
+test('the majors of a pass at another share of the cells, and at genes no one has chosen yet, hold what a pass over those can', () => {
+  const rng = makeStream(5, 'share');
+  const rows = 6400;
+  const entries = Float64Array.from({ length: 200 }, (_, gene) => (gene % 7 === 0 ? rows : rng.below(rows)));
+  const majors = majorsOf(rows, entries);
+  assert.deepEqual([majors.entriesMost, majors.largestMajor], [entries.reduce((sum, count) => sum + count, 0), rows]);
+  // A share of the cells drawn at random: each gene holds no more than its majors say, nor they more than a cell each.
+  const share = 640;
+  const at = majorsAt(majors, share, BY_GENES);
+  const drawn = Float64Array.from(entries, count => Array.from({ length: share }, () => (rng.unit() < count / rows ? 1 : 0)).reduce((sum, one) => sum + one, 0));
+  drawn.forEach((count, gene) => assert.ok(count <= at.majorEntries[gene] && at.majorEntries[gene] <= Math.min(share, entries[gene]), `gene ${gene}: ${count} of ${at.majorEntries[gene]}`));
+  assert.ok(at.entriesMost < 0.25 * majors.entriesMost, `${at.entriesMost} of ${majors.entriesMost}: about its share`);
+  // By cells the rows' own grains; more cells than anyone counted, the same rate and no major known.
+  const grains = majorsOf(200, Float64Array.of(10, 30, 25, 5));
+  assert.deepEqual([...majorsAt(grains, 128, BY_CELLS).majorEntries], [10, 30]);
+  assert.equal(majorsAt(grains, 200, BY_CELLS), grains);
+  assert.deepEqual(majorsAt(grains, 400, BY_CELLS), { rows: 400, majorEntries: null, entriesMost: 140, largestMajor: 30, geneMost: null });
+  // Any choice of as many genes holds at most what the fullest ones do, and is cut into no more.
+  const most = majorsOfMost(majors, 50, BY_GENES);
+  for (let round = 0; round < 20; round++) {
+    const chosen = Array.from(entries.keys()).sort(() => rng.unit() - 0.5).slice(0, 50).sort((a, b) => a - b);
+    const of = majorsOf(rows, Float64Array.from(chosen, gene => entries[gene]));
+    assert.ok(of.entriesMost <= most.entriesMost && of.largestMajor <= most.largestMajor);
+    const pass = { orientation: BY_GENES, rows, genes: 50, slotEntries: 20_000 };
+    assert.ok(passCutOf({ ...pass, majors: of }).integers.blocks <= passCutOf({ ...pass, majors: most }).integers.blocks);
+  }
+  assert.equal(majorsOfMost(majors, 200, BY_GENES), majors, 'every gene is every gene');
+  // What a traversal is expected to read is a program's work; the most it can read is its room.
+  const { integers } = passCutOf({ orientation: BY_GENES, rows, genes: 200, majors, entries: 1000 });
+  assert.deepEqual([integers.entries, integers.entriesMost], [1000, majors.entriesMost]);
+});
+
+test('by cells, whose rows hold every gene\'s entries, what the selected genes hold bounds what a pass over them reads, at any share of the cells and of genes no one has chosen yet, and moves no block', () => {
+  const rng = makeStream(6, 'selected');
+  const rows = 100 * CELL_GRAIN;
+  const every = Float64Array.from({ length: 100 }, () => 2000 + rng.below(2000));
+  const selected = Float64Array.from({ length: 20 }, () => rng.below(rows));
+  const sum = values => values.reduce((total, value) => total + value, 0);
+  const pass = { orientation: BY_CELLS, rows, genes: selected.length, slotEntries: 20_000 };
+  const unknown = passCutOf({ ...pass, majors: majorsOf(rows, every) });
+  const known = passCutOf({ ...pass, majors: majorsOf(rows, every, selected), entries: 100 });
+  assert.deepEqual([unknown.integers.entriesMost, known.integers.entriesMost, known.integers.entries], [sum(every), sum(selected), 100]);
+  assert.deepEqual([...known.plan.cuts], [...unknown.plan.cuts], 'the blocks are cut by what the rows hold');
+  assert.equal(known.integers.slotEntries, unknown.integers.slotEntries, 'and hold it until they are filtered');
+  // Rows that hold less than the genes' own bounds together: theirs.
+  assert.equal(passCutOf({ ...pass, majors: majorsOf(rows, new Float64Array(100).fill(1), selected) }).integers.entriesMost, 100);
+  // A share of the cells drawn at random holds of each gene no more than its share says, nor than a cell each.
+  const share = rows / 10;
+  const at = majorsAt(majorsOf(rows, every, selected), share, BY_CELLS);
+  selected.forEach((entries, gene) => {
+    const drawn = Array.from({ length: share }, () => (rng.unit() < entries / rows ? 1 : 0)).reduce((total, one) => total + one, 0);
+    assert.ok(drawn <= at.geneMost[gene] && at.geneMost[gene] <= Math.min(share, entries), `gene ${gene}: ${drawn} of ${at.geneMost[gene]}`);
+  });
+  assert.ok(sum(at.geneMost) < 0.25 * sum(selected));
+  // More cells than anyone counted: the same rate, at most one a cell, in a cut no major is known of.
+  const more = majorsAt(majorsOf(rows, every, selected), 3 * rows, BY_CELLS);
+  assert.equal(more.majorEntries, null);
+  selected.forEach((entries, gene) => assert.ok(more.geneMost[gene] >= 3 * entries && more.geneMost[gene] <= 3 * rows, `gene ${gene}`));
+  assert.equal(passCutOf({ ...pass, rows: 3 * rows, majors: more }).integers.entriesMost, sum(more.geneMost));
+  // Genes a selection the run makes first will choose: at most the fullest ones.
+  const most = majorsOfMost(majorsOf(rows, every, selected), 5, BY_CELLS);
+  assert.deepEqual([...most.geneMost], [...selected].sort((a, b) => a - b).slice(15));
+  assert.equal(most.majorEntries, every, 'the rows as they are');
+  assert.equal(majorsOfMost(majorsOf(rows, every), 5, BY_CELLS).geneMost, null, 'nothing known, nothing bounded');
 });
 
 test('the blocks of a matrix: the scope\'s cells in stored order, the selected genes, each major ascending', () => {
@@ -269,6 +374,89 @@ test('the blocks of a matrix: the scope\'s cells in stored order, the selected g
   const stream = streamOfMatrix(matrix, { slotEntries: 9 });
   assert.equal(stream.integers.blocks, blocksOf(matrix, { slotEntries: 9 }).integers.blocks, 'a stream example reads as it is given');
   assert.equal(stream.cut({ orientation: BY_GENES, slotEntries: undefined }).integers.slotEntries, blocksOf(matrix, { orientation: BY_GENES, slotEntries: 9 }).integers.slotEntries);
+});
+
+test('a block packed and unpacked is the block, bit for bit: whole numbers small and large, any other value, -0, a NaN\'s own bits, a stored zero, minors on every side of 65,536; and it holds no more than said', () => {
+  const rng = makeStream(20261222, 3);
+  const odd = [-0, 0, NaN, Infinity, -Infinity, 255, 256, 65_535, 65_536, 16_777_216, 3e9, 1e-45, -1, 0.5];
+  let narrowest = Infinity;
+  for (let round = 0; round < 600; round++) {
+    const minors = [50, 65_536, 65_537, 200_000, 560_646][round % 5];
+    const majors = 1 + rng.below(20);
+    // Blocks of counts alone, of few values that are none, and of many.
+    const others = [0, 0.02, 0.5, 1][round % 4];
+    const largest = [3, 300, 70_000][round % 3];
+    const ptr = [0];
+    const minor = [];
+    const val = [];
+    for (let major = 0; major < majors; major++) {
+      const held = new Set(Array.from({ length: rng.below(60) }, () => rng.below(minors)));
+      for (const each of [...held].sort((left, right) => left - right)) {
+        minor.push(each);
+        val.push(rng.unit() < others ? odd[rng.below(odd.length)] : rng.below(largest));
+      }
+      ptr.push(minor.length);
+    }
+    const entries = minor.length;
+    // As the reader's slots are: longer than the block they hold.
+    const block = { ptr: Int32Array.from([...ptr, 7]), minor: Int32Array.from([...minor, 7]), val: Float32Array.from([...val, 7]) };
+    if (entries > 0 && round % 7 === 0) new Uint32Array(block.val.buffer)[rng.below(entries)] = 0x7fc12345;
+    const packed = packBlock(block, { majors, entries, minors, rounded: 2 });
+    assert.ok(packed.bytes <= packedMostBytes({ blocks: 1, majors, entries, minors }), `${packed.bytes} bytes of ${entries} entries`);
+    assert.deepEqual([packed.entries, packed.rounded], [entries, 2]);
+    const out = { ptr: new Int32Array(majors + 1), minor: new Int32Array(entries), val: new Float32Array(entries) };
+    unpackBlock(packed, out);
+    sameBits(out.ptr, block.ptr.subarray(0, majors + 1), 'where each major starts');
+    sameBits(out.minor, block.minor.subarray(0, entries), 'the minors');
+    sameBits(out.val, block.val.subarray(0, entries), 'the values');
+    if (entries > 200) narrowest = Math.min(narrowest, packed.bytes / entries);
+  }
+  assert.ok(narrowest < 4, `small counts take about 3 bytes an entry: ${narrowest}`);
+});
+
+test('a gene kept is read back the very values in the very rows: few values a cell and many, rows close together and far apart, any float32; and a piece holds no more than said, nor all the pieces than the most said', () => {
+  const rng = makeStream(20261223, 5);
+  const odd = [-0, 0, NaN, Infinity, -Infinity, Math.fround(1e-45), -1, 0.5, 3e9];
+  for (let round = 0; round < 300; round++) {
+    const rowUnit = [1, 15, 16, 64, 512][round % 5];
+    const genes = 1 + rng.below(12);
+    const share = [0.002, 0.05, 0.4, 1][round % 4];
+    // Fewer values than a cell's table holds, more of them, and one an entry.
+    const drawn = [() => 1 + rng.below(9), () => 1 + rng.below(60), () => Math.fround(rng.unit() * 10), () => odd[rng.below(odd.length)]][round % 7 % 4];
+    const lists = Array.from({ length: genes }, () => {
+      const kept = Array.from({ length: rowUnit }, (_, row) => row).filter(() => rng.unit() < share);
+      return { rows: kept, values: kept.map(() => drawn()) };
+    });
+    const table = new Float32Array(rowUnit * TABLE_WIDTH);
+    const piece = new Uint8Array(pieceBytesMost(genes, rowUnit));
+    let bytes = PIECE_HEAD;
+    for (const { rows, values } of lists) bytes = packGene(piece, bytes, Int32Array.from(rows), Float64Array.from(values), 0, rows.length, table, 0);
+    const entries = lists.reduce((sum, { rows }) => sum + rows.length, 0);
+    assert.ok(bytes <= piece.length, `${bytes} bytes of a piece of ${piece.length} at the most`);
+    const { least, most, expected } = keptBytesOf({ byGenes: true, entries, rows: rowUnit, genes, rowUnits: 1, rowUnit, blocks: 1, runs: 1, counts: true });
+    assert.ok(least <= bytes && bytes <= most && least <= expected && expected <= most, `${bytes} bytes of ${entries} entries, ${least} said at the least and ${most} at the most`);
+    // Read by the kernel, and by its twin, where the kernels' memory holds them.
+    const at = { piece: 64, table: 64 + Math.ceil(piece.length / 64) * 64 };
+    at.rows = at.table + table.byteLength;
+    at.values = Math.ceil((at.rows + 4 * (rowUnit + 1)) / 64) * 64;
+    const memory = makeMemory(Math.ceil((at.values + 8 * rowUnit) / ARENA_PAGE_BYTES), { shared: true });
+    const { exports } = new WebAssembly.Instance(KERNELS, { env: { memory } });
+    // Kept in whole words, somewhere in the room, and brought there.
+    const words = pieceWords(bytes);
+    const kept = new Int32Array(words + 5);
+    storePiece(kept, 3, piece, words);
+    loadPiece(kept, 3, new Int32Array(memory.buffer, at.piece, piece.length / 4));
+    new Float32Array(memory.buffer).set(table, at.table / 4);
+    for (const [reader, kernels] of [['the kernel', exports], ['its twin', twin(memory.buffer)]]) {
+      let from = PIECE_HEAD;
+      for (const [gene, list] of lists.entries()) {
+        const count = kernels.tile_gene(at.piece, from, at.table, at.rows, rowUnit, at.values);
+        from = new Int32Array(memory.buffer, at.rows, rowUnit + 1)[rowUnit];
+        assert.deepEqual([[...new Int32Array(memory.buffer, at.rows, count)], [...new Float64Array(memory.buffer, at.values, count)]], [list.rows, list.values], `gene ${gene}, read by ${reader}`);
+      }
+      assert.equal(from, bytes);
+    }
+  }
 });
 
 test('a CSR and its CSC: the same canonical entries, per-cell sums, moments and matrix-totals, read either way', () => {
@@ -376,9 +564,9 @@ test('the Pearson residual: the negative binomial\'s, clipped, and 0 where nothi
   assert.equal(pearsonResidual(0, 1e6, 1e9, Math.sqrt(400)), -20);
 });
 
-test('matrix-totals: a cell\'s total and genes, a gene\'s total, and the counts of entries that are not counts', () => {
+test('matrix-totals: a cell\'s total and genes, a gene\'s total, and the counts of entries that are not counts; a value that is not finite is refused', () => {
   const rng = makeStream(9);
-  const matrix = exampleCounts(rng, { rows: 90, genes: 14, density: 0.4, values: { 0: -1, 3: 2.5, 6: NaN, 9: Infinity } });
+  const matrix = exampleCounts(rng, { rows: 90, genes: 14, density: 0.4, values: { 0: -1, 3: 2.5 } });
   const { indptr, indices, values } = matrix.byRows;
   for (const orientation of [BY_CELLS, BY_GENES]) {
     const { outputs, summary } = runInline(MATRIX_TOTALS, {
@@ -388,7 +576,6 @@ test('matrix-totals: a cell\'s total and genes, a gene\'s total, and the counts 
       let total = 0;
       let genes = 0;
       for (let e = indptr[row]; e < indptr[row + 1]; e++) {
-        if (!Number.isFinite(values[e])) continue;
         total += values[e];
         genes++;
       }
@@ -397,13 +584,21 @@ test('matrix-totals: a cell\'s total and genes, a gene\'s total, and the counts 
     }
     for (const [k, gene] of [[0, 0], [1, 13]]) {
       let total = 0;
-      for (let e = 0; e < indices.length; e++) if (indices[e] === gene && Number.isFinite(values[e])) total += values[e];
+      for (let e = 0; e < indices.length; e++) if (indices[e] === gene) total += values[e];
       assert.equal(outputs.geneTotal[k], total, `gene ${gene}'s total`);
     }
     assert.equal(summary.cells, 90);
     assert.equal(summary.entries, indices.length);
-    assert.deepEqual([summary.nonFinite, summary.negative, summary.nonInteger], [2, 1, 1]);
+    assert.deepEqual([summary.nonFinite, summary.negative, summary.nonInteger], [0, 1, 1]);
     assert.equal(summary.total, outputs.total.reduce((sum, value) => sum + value, 0));
   }
-  assert.throws(() => runInline(MATRIX_TOTALS, { params: {}, inputs: { X: blocksOf(matrix), scopeRow: new Uint32Array(3), genes: new Int32Array(0) } }), /scopeRow/);
+  assert.throws(() => runInline(MATRIX_TOTALS, { params: {}, inputs: { X: blocksOf(matrix), scopeRow: new Uint32Array(3), genes: new Int32Array(0) } }), { code: 'stream-scope-row-length' });
+  // The other genes of a cell with a missing value are not its library.
+  const missing = exampleCounts(makeStream(9), { rows: 90, genes: 14, density: 0.4, values: { 0: -1, 6: NaN, 9: Infinity } });
+  for (const orientation of [BY_CELLS, BY_GENES]) {
+    assert.throws(
+      () => runInline(MATRIX_TOTALS, { params: {}, inputs: { X: blocksOf(missing, { orientation, slotEntries: 30 }), scopeRow: new Uint32Array(0), genes: new Int32Array(0) } }),
+      error => error instanceof KernelRefusal && error.code === 'matrix-not-finite' && error.facts.count === 2,
+    );
+  }
 });

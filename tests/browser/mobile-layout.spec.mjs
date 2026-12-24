@@ -10,7 +10,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
-import { chooseCategoricalField, waitForPageAtRest } from './helpers/dataset-ready.mjs';
+import { chooseCategoricalField, waitForPageAtRest, whenStartupCodeLoaded } from './helpers/dataset-ready.mjs';
 import { expectFloatingSettled, openPhoneSheet } from './helpers/panels.mjs';
 
 const DATASET_URL =
@@ -30,9 +30,7 @@ function topmostAt(page, selectorAtPoint) {
   }, selectorAtPoint);
 }
 
-test('on a phone the panel is a sheet behind a bar: before the first dataset has loaded, from the bar and back, by a swipe, with the selection bar and under a notification', async ({
-  page,
-}) => {
+test('on a phone the panel is a sheet behind a bar: before the first dataset has loaded, from the bar and back, by a swipe, with the selection bar and a notice beside it', async ({ page }) => {
   await test.step('the full-screen menu opens and closes before the first dataset has loaded', async () => {
     // Hold every export request, so the first dataset cannot finish loading
     // while the menu is tried: its ✕ is the only way to the plot on a phone.
@@ -168,66 +166,57 @@ test('on a phone the panel is a sheet behind a bar: before the first dataset has
     expect(box.width).toBeLessThan(viewport.width / 2);
   });
 
-  await test.step('a swipe that starts on a notification still reaches the sidebar menu', async () => {
+  await test.step('a notice covers neither the open menu nor the open chat: a line beside them opens it', async () => {
     await openPhoneSheet(page);
-    // An error stays until dismissed, so it is on screen for the whole check.
+    // An error stays until dismissed, so it is there for the whole check.
     await page.evaluate(async () => {
-      const { getNotificationCenter } = await import(
-        '/assets/js/app/notification-center.js'
-      );
+      const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
       getNotificationCenter().error('Mobile layout probe notification');
     });
-    const card = page.locator('.notification', {
-      hasText: 'Mobile layout probe notification',
+    const card = page.locator('.notification', { hasText: 'Mobile layout probe notification' });
+    const line = page.locator('.notification-overflow-toggle');
+    /** What of the notices lies over the menu's scroll box or the chat, over the close button or outside the window. */
+    const over = () => page.evaluate(() => {
+      const shown = element => element !== null && element.checkVisibility({ visibilityProperty: true }) && element.getClientRects().length > 0;
+      const notices = [...document.querySelectorAll('.notification, .notification-overflow')].filter(shown).map(node => node.getBoundingClientRect());
+      const kept = ['.sidebar-scroll', '#sidebar-toggle', '#agent-dock', '#phone-sheet-bar']
+        .map(selector => document.querySelector(selector)).filter(node => shown(node) && node.closest('#sidebar.hidden') === null);
+      const meets = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+      return {
+        notices: notices.length,
+        over: kept.filter(node => notices.some(box => meets(box, node.getBoundingClientRect()))).map(node => node.id || node.className),
+        inside: notices.every(box => box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight),
+      };
     });
+    await expect(line).toHaveText('Show 1 earlier message · 1 failed');
+    await expect(card).toBeHidden();
+    expect(await over()).toEqual({ notices: 1, over: [], inside: true });
+    // The line opens the notice over the menu, until it is folded again.
+    await line.click();
     await expect(card).toBeVisible();
-    // Measure once the card has finished sliding in.
+    await page.keyboard.press('Escape');
+    await expect(card).toBeHidden();
+    await expect(page.locator('#sidebar')).not.toHaveClass(/hidden/);
+
+    // The menu closed, the notice stands on the plot, and a finger on its words reaches what is under it.
+    await page.locator('#sidebar-toggle').click();
+    await expect(card).toBeVisible();
     await expect(card).toHaveClass(/notification-enter/);
-    await expect.poll(() => card.evaluate(element => getComputedStyle(element).transform))
-      .toMatch(/^(none|matrix\(1, 0, 0, 1, 0, 0\))$/);
-    const hits = await card.evaluate(element => {
-      const box = element.getBoundingClientRect();
-      const body = document.elementFromPoint(box.left + box.width / 3, box.top + box.height / 2);
+    await expect.poll(() => card.evaluate(element => getComputedStyle(element).transform)).toMatch(/^(none|matrix\(1, 0, 0, 1, 0, 0\))$/);
+    expect(await over()).toEqual({ notices: 1, over: [], inside: true });
+    expect(await card.evaluate(element => {
+      const hit = (box, along) => document.elementFromPoint(box.left + box.width * along, box.top + box.height / 2);
       const button = element.querySelector('button');
-      const buttonBox = button.getBoundingClientRect();
-      const onButton = document.elementFromPoint(
-        buttonBox.left + buttonBox.width / 2,
-        buttonBox.top + buttonBox.height / 2,
-      );
       return {
-        bodyReachesSidebar: Boolean(body?.closest('#sidebar')),
-        buttonStillHit: onButton === button || button.contains(onButton),
+        wordsLetThrough: !element.contains(hit(element.getBoundingClientRect(), 1 / 3)),
+        buttonHit: button.contains(hit(button.getBoundingClientRect(), 1 / 2)),
       };
-    });
-    // The card's body passes the finger to the menu under it; its dismiss
-    // button still takes the tap.
-    expect(hits).toEqual({ bodyReachesSidebar: true, buttonStillHit: true });
+    })).toEqual({ wordsLetThrough: true, buttonHit: true });
 
-    const scroller = page.locator('.sidebar-scroll');
-    const before = await scroller.evaluate(element => element.scrollTop);
-    const box = await card.boundingBox();
-    await page.mouse.move(box.x + box.width / 3, box.y + box.height / 2);
-    await page.mouse.wheel(0, 400);
-    await expect.poll(() => scroller.evaluate(element => element.scrollTop))
-      .toBeGreaterThan(before);
-
-    // The menu's scroll end grows by how far up the cards reach, so its last
-    // control scrolls clear of them. Only the scroll box holds that reach:
-    // the cards come and go while the page works, and nothing else in the
-    // document is to compute its style again for them.
-    const reach = () => scroller.evaluate(element => {
-      element.scrollTo(0, element.scrollHeight);
-      const shown = [...element.children].filter(child => child.getClientRects().length > 0);
-      const held = holder => getComputedStyle(holder).getPropertyValue('--notification-stack-block-size').trim();
-      return {
-        lastControlClear: shown.at(-1).getBoundingClientRect().bottom
-          <= document.getElementById('notification-center').getBoundingClientRect().top,
-        onScrollBox: parseFloat(held(element)) > 0,
-        onItsContent: held(shown[0]),
-        onRoot: held(document.documentElement),
-      };
-    });
-    await expect.poll(reach).toEqual({ lastControlClear: true, onScrollBox: true, onItsContent: '0px', onRoot: '0px' });
+    // The chat open, too.
+    await page.locator('#agent-chat-toggle').click();
+    await expect(page.locator('#agent-chat-input')).toBeVisible();
+    await expect.poll(over).toEqual({ notices: 1, over: [], inside: true });
   });
 });
 
@@ -306,6 +295,7 @@ test('on a phone the controls are sized for a finger, shown without hover, and a
     // The analysis copy buttons (35% opacity), the page-tab buttons (50%) and the
     // plot toolbar (invisible) wait for a pointer to hover them, so on a phone they
     // would look disabled for good.
+    await whenStartupCodeLoaded(page);
     expect(await page.evaluate(() => matchMedia('(hover: none)').matches))
       .toBe(true);
     const opacities = await page.evaluate(() =>
@@ -315,6 +305,10 @@ test('on a phone the controls are sized for a finger, shown without hover, and a
       )].map(element => Number(getComputedStyle(element).opacity)));
     expect(opacities.length).toBeGreaterThan(5);
     for (const opacity of opacities) expect(opacity).toBeGreaterThanOrEqual(0.9);
+    // It has no Alt key either: the tool's line names Select mode alone.
+    const gesture = page.locator('#highlight-mode-description');
+    expect(await gesture.locator('.combine-help-touch').evaluate(line => getComputedStyle(line).display)).toBe('inline');
+    expect(await gesture.locator('.combine-help-keys').evaluate(line => getComputedStyle(line).display)).toBe('none');
   });
 
   await test.step('a floating panel as tall as a phone fits it, upright and turned, its content scrolling inside', async () => {

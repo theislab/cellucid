@@ -2,7 +2,7 @@
  * @fileoverview The figure's plot takes the on-screen view's shape.
  *
  * A figure shows exactly what the pane frames on screen: its source is the
- * pane's viewport, or the framing crop inside it. The plot rectangle has the
+ * part of the pane's viewport the sidebar leaves, or the framing crop inside it. The plot rectangle has the
  * source's aspect — the largest rectangle of that aspect inside the size the
  * person asked for (`fitPlotSize`; the requested width × height is the plot's
  * bounding box) — and the figure is laid out around it (`utils/layout.js`).
@@ -14,7 +14,7 @@
  * centroids, labels, the reference grid, the studio backdrop, a backdrop
  * look, the preview — and decides whether a point is drawn with
  * `projectIntoSource`, so the layers stay registered with each other and the
- * axes (`computeSourceAxisBounds` in `coordinate-mapper.js`) frame exactly
+ * axes (`computeSourceAxisBounds` in `components/axes-builder.js`) frame exactly
  * what is drawn.
  *
  * Point sizes stay WYSIWYG: a viewport pixel is `scale` plot units, so a
@@ -25,6 +25,7 @@
  */
 
 import { assertCropRect01, cropRect01ToPx } from '../../../../exports/figure/crop.js';
+import { ContractError } from '../../../../../utils/errors.js';
 
 /**
  * How far a plot rectangle's aspect may differ from its source's: float
@@ -44,32 +45,56 @@ const ASPECT_TOLERANCE = 1e-6;
 
 function requirePositive(value, label) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-    throw new TypeError(`${label} must be a finite positive number.`);
+    throw new ContractError('plot-fit-length', `${label} must be a finite positive number.`);
   }
   return value;
 }
 
 /**
- * What a figure of the pane shows, in its viewport pixels: the whole
- * viewport, or the framing crop.
+ * What a figure of the pane shows, in its viewport pixels: the part of the
+ * viewport on screen (a single view is drawn under the sidebar too, its center
+ * in the part beside it), or the framing crop, a share of that part.
  *
  * @param {object} options
- * @param {{ viewportWidth: number; viewportHeight: number }} options.renderState
+ * @param {{ viewportWidth: number; viewportHeight: number; coveredLeft: number }} options.renderState
  * @param {object|null} [options.crop] - the framing crop (`assertCropRect01`)
  * @returns {Readonly<FigureSource>}
  */
 export function figureSourceRect({ renderState, crop = null }) {
   const viewportWidth = requirePositive(renderState?.viewportWidth, 'Figure source viewport width');
   const viewportHeight = requirePositive(renderState?.viewportHeight, 'Figure source viewport height');
-  const cropPx = cropRect01ToPx(assertCropRect01(crop), viewportWidth, viewportHeight);
+  const { coveredLeft } = renderState;
+  if (!(coveredLeft >= 0 && coveredLeft < viewportWidth)) {
+    throw new ContractError('plot-fit-covered', 'Figure source covered left must be a length inside the viewport.');
+  }
+  const shownWidth = viewportWidth - coveredLeft;
+  const cropPx = cropRect01ToPx(assertCropRect01(crop), shownWidth, viewportHeight);
   return Object.freeze({
     viewportWidth,
     viewportHeight,
-    x: cropPx === null ? 0 : cropPx.x,
+    x: cropPx === null ? coveredLeft : coveredLeft + cropPx.x,
     y: cropPx === null ? 0 : cropPx.y,
-    width: cropPx === null ? viewportWidth : cropPx.width,
+    width: cropPx === null ? shownWidth : cropPx.width,
     height: cropPx === null ? viewportHeight : cropPx.height,
   });
+}
+
+/**
+ * The affine map from a raster's NDC (the plot rectangle: the pane, or its
+ * crop) to the pane NDC it shows: `pane = raster * [sx, sy] + [ox, oy]`,
+ * with y up.
+ *
+ * @param {Readonly<FigureSource>} source
+ * @returns {number[]} [sx, sy, ox, oy]
+ */
+export function paneNdcTransform(source) {
+  const { viewportWidth, viewportHeight } = source;
+  return [
+    source.width / viewportWidth,
+    source.height / viewportHeight,
+    (2 * (source.x + source.width / 2)) / viewportWidth - 1,
+    1 - (2 * (source.y + source.height / 2)) / viewportHeight,
+  ];
 }
 
 /**
@@ -121,9 +146,9 @@ export function createPlotPlacement({ renderState, plotRect, crop = null }) {
   const scaleX = requirePositive(plotRect?.width, 'Figure plot width') / source.width;
   const scaleY = requirePositive(plotRect?.height, 'Figure plot height') / source.height;
   if (Math.abs(scaleX / scaleY - 1) > ASPECT_TOLERANCE) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'Figure plot rectangle must have its view\'s aspect (fitPlotSize); a figure is never letterboxed.'
-    );
+    ), { code: 'plot-fit-aspect' });
   }
   const originX = plotRect.x - source.x * scaleX;
   const originY = plotRect.y - source.y * scaleY;
@@ -209,23 +234,38 @@ export function sourceRect01(source) {
 }
 
 /**
+ * The largest raster scale (export pixels per viewer pixel) at which every
+ * sprite the pane drew still fits the export GPU's largest point: a sprite at
+ * the pane's cap drawn larger than the driver allows would be clamped smaller
+ * than the view it reproduces. A GPU that does not say allows no zoom.
+ *
+ * @param {number|null} gpuPointSizeMax - the export GPU's largest point
+ * @param {number} viewerCap - the cap the pane drew with (`renderState.pointSizeMax`), in viewport pixels
+ * @returns {number}
+ */
+export function spriteZoomLimit(gpuPointSizeMax, viewerCap) {
+  requirePositive(viewerCap, 'Figure source sprite cap');
+  return gpuPointSizeMax === null ? 1 : Math.max(1, gpuPointSizeMax / viewerCap);
+}
+
+/**
  * Size the point raster of a source that lands on `deviceWidth` ×
  * `deviceHeight` whole pixels (its plot rectangle on device pixels).
  *
  * The source is rasterized on its own, at the destination's resolution:
  * every point is drawn at the pixels it is shown at. One limit is real: the
- * GPU's largest point sprite. Viewer sprites reach the cap
- * (`POINT_SPRITE_MAX_PX`, 160 pixels, rendering/point-sprite.js), so above
- * `zoomLimit` raster pixels per viewer pixel a large sprite could not be
- * drawn at its size; the source is then rasterized at `zoomLimit` and scaled
- * the rest of the way when it is copied.
+ * GPU's largest point sprite. Viewer sprites reach the pane's cap
+ * (`POINT_SPRITE_MAX_PX`, 160 CSS pixels, rendering/point-sprite.js), so above
+ * `zoomLimit` raster pixels per viewer pixel (`spriteZoomLimit`) a large
+ * sprite could not be drawn at its size; the source is then rasterized at
+ * `zoomLimit` and scaled the rest of the way when it is copied.
  *
  * @param {object} options
  * @param {Readonly<FigureSource>} options.source
  * @param {number} options.deviceWidth - integer device pixels
  * @param {number} options.deviceHeight
  * @param {number} options.zoomLimit - raster pixels per viewer pixel the GPU's
- *   point sprites allow (`exportSpriteZoomLimit`)
+ *   point sprites allow (`spriteZoomLimit`)
  * @returns {{width: number, height: number, zoom: number, exact: boolean}}
  *   raster size, raster pixels per viewer pixel, and whether the raster is
  *   copied one to one
@@ -234,7 +274,7 @@ export function planPlotRaster({ source, deviceWidth, deviceHeight, zoomLimit })
   requirePositive(zoomLimit, 'Figure raster zoom limit');
   for (const [label, value] of [['width', deviceWidth], ['height', deviceHeight]]) {
     if (!Number.isSafeInteger(value) || value <= 0) {
-      throw new TypeError(`Figure raster device ${label} must be a positive integer.`);
+      throw new ContractError('plot-fit-device-size', `Figure raster device ${label} must be a positive integer.`);
     }
   }
   const zoom = Math.min(deviceWidth / source.width, deviceHeight / source.height);

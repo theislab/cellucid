@@ -14,6 +14,8 @@ import {
 import {
   DataStateViewMethods,
 } from '../assets/js/app/state/managers/view-manager.js';
+import { cellSampleFilterOf, withCategoryCellLimit } from '../assets/js/app/state/managers/category-cell-sample.js';
+import { createCellIdentity } from '../assets/js/data/cell-identity.js';
 import { visibleOf } from './helpers/category-state.mjs';
 
 /**
@@ -48,20 +50,26 @@ function countingFloat32(values) {
   return { counter, proxy, target };
 }
 
+function rangeField(key, values, filter) {
+  const counted = countingFloat32(values);
+  const known = values.filter(value => !Number.isNaN(value));
+  return {
+    counter: counted.counter,
+    field: {
+      key,
+      kind: 'continuous',
+      values: counted.proxy,
+      _filterEnabled: true,
+      _continuousStats: { min: Math.min(...known), max: Math.max(...known) },
+      _continuousFilter: { min: filter.min, max: filter.max },
+    },
+  };
+}
+
 function continuousState({ mask, values, filter }) {
   const pointCount = mask.length;
-  const counted = countingFloat32(values);
-  const field = {
-    key: 'score',
-    kind: 'continuous',
-    values: counted.proxy,
-    _filterEnabled: true,
-    _continuousStats: {
-      min: Math.min(...values),
-      max: Math.max(...values),
-    },
-    _continuousFilter: { min: filter.min, max: filter.max },
-  };
+  const counted = rangeField('score', values, filter);
+  const { field } = counted;
   const state = Object.assign(Object.create(DataStateFilterMethods.prototype), {
     pointCount,
     obsData: { fields: [field] },
@@ -86,7 +94,7 @@ function continuousState({ mask, values, filter }) {
   return { counter: counted.counter, field, state };
 }
 
-test('filter predicates are not evaluated for cells the visibility mask already hides', () => {
+test('one range filter reads each value once, whatever the mask hides', () => {
   const values = [0, 1, 2, 3, 4, 5, 6, 7];
   const mask = [1, 0, 0, 1, 0, 0, 0, 1];
   const { counter, state } = continuousState({
@@ -95,19 +103,14 @@ test('filter predicates are not evaluated for cells the visibility mask already 
     values,
   });
   const pointCount = values.length;
-  const visible = mask.filter(entry => entry === 1).length;
 
   counter.reads = 0;
   state.computeGlobalVisibility();
 
-  // `ensureContinuousMetadata` re-derives min/max over the whole field on every
-  // filter change, which is one unavoidable full pass here. The filter
-  // predicate itself must only look at cells the mask still admits.
-  assert.equal(
-    counter.reads,
-    pointCount + visible,
-    'the continuous predicate must read only unmasked cells',
-  );
+  // `ensureContinuousMetadata` derives min/max over the whole field the first
+  // time, one full pass; the filter is another. Its loop tests no mask entry
+  // before it reads a value: a guess about a cell costs more than the value.
+  assert.equal(counter.reads, 2 * pointCount, 'one read a cell in each pass');
   assert.deepEqual(
     Array.from(state.categoryTransparency),
     [0, 0, 0, 1, 0, 0, 0, 0],
@@ -243,6 +246,85 @@ test('every mask and filter shape produces the identical published generation', 
   }
 });
 
+test('of several filters only the one that moves is read again, and the visibility is the whole rule\'s', () => {
+  const pointCount = 64;
+  // Values from 0 to 49, both ends held by a cell.
+  const at = (seed, i) => (i === 10 ? 0 : i === 11 ? 49 : (Math.imul(i + seed, 2654435761) >>> 0) % 50);
+  const columns = [1, 2, 3].map(seed => Array.from({ length: pointCount }, (_, i) => (i % 13 === seed ? NaN : at(seed, i))));
+  const mask = Array.from({ length: pointCount }, (_, i) => (i % 9 === 4 ? 0 : 1));
+  const { state } = continuousState({ filter: { min: 5, max: 45 }, mask, values: columns[0] });
+  const ranges = columns.map((values, k) => rangeField(`range ${k}`, values, { min: 5, max: 45 }));
+  const kinds = { ...categoryFilterState(pointCount, columns[0].map((_, i) => i % 3), [1]).field, outlierQuantiles: Float32Array.from(columns[1], (_, i) => (i % 7 === 0 ? -1 : (i % 10) / 10)) };
+  kinds._outlierFilterEnabled = true;
+  kinds._outlierThreshold = 0.8;
+  withCategoryCellLimit(kinds, 0, { count: 9, seed: 3 });
+  state.cellIdentity = createCellIdentity({ nObs: pointCount });
+  state.ensureCategoryMetadata = () => {};
+  state.obsData.fields = [...ranges.map(range => range.field), kinds];
+
+  const whole = () => Array.from({ length: pointCount }, (_, i) => {
+    const inRanges = ranges.every(({ field }, k) => {
+      const value = columns[k][i];
+      return !field._filterEnabled || (value >= field._continuousFilter.min && value <= field._continuousFilter.max);
+    });
+    const q = kinds.outlierQuantiles[i];
+    const kept = kinds.codes[i] !== 0 || (cellSampleFilterOf(kinds, state.cellIdentity)?.bits[i >>> 3] & (1 << (i & 7))) !== 0;
+    return mask[i] === 1 && inRanges && (kinds._categoryCellLimits === undefined || kept) && kinds._categoryVisible[kinds.codes[i]] === 1 && !(q > kinds._outlierThreshold) ? 1 : 0;
+  });
+  const check = (name) => {
+    ranges.forEach(range => { range.counter.reads = 0; });
+    state.computeGlobalVisibility();
+    const reads = ranges.map(range => range.counter.reads);
+    const expected = whole();
+    assert.deepEqual(Array.from(state.categoryTransparency), expected, name);
+    assert.deepEqual(state.filteredCount, { shown: expected.reduce((sum, shown) => sum + shown, 0), total: pointCount }, name);
+    return reads;
+  };
+
+  check('every filter');
+  for (const [moving, other] of [[0, 1], [2, 0]]) {
+    ranges[moving].field._continuousFilter = { min: 8, max: 44 };
+    check('the first move reads the others once, to keep what they show');
+    for (const min of [10, 20, 30, 12, 49]) {
+      ranges[moving].field._continuousFilter = { min, max: 49 };
+      const reads = check(`range ${moving} from ${min}`);
+      assert.equal(reads[moving], pointCount, 'one read a cell of the filter that moves');
+      assert.equal(reads[other], 0, 'the others are not read');
+    }
+    ranges[moving].field._continuousFilter = { min: 5, max: 45 };
+    check('back where it was');
+  }
+  kinds._categoryVisible = visibleOf([true, false, false]);
+  check('a category moves');
+  kinds._categoryVisible = visibleOf([true, true, false]);
+  assert.deepEqual(check('and moves again'), [0, 0, 0]);
+  for (const threshold of [0.6, 0.3, 0.1]) {
+    kinds._outlierThreshold = threshold;
+    check(`the outlier threshold at ${threshold}`);
+  }
+
+  withCategoryCellLimit(kinds, 0, { count: 5, seed: 3 });
+  check('a category keeps fewer of its cells');
+  withCategoryCellLimit(kinds, 0, { count: 3, seed: 3 });
+  assert.deepEqual(check('and fewer again'), [0, 0, 0]);
+
+  // What the others show is not taken for a mask, a value or a filter that is another now.
+  mask[0] = 0;
+  writableCellVisibilityMask(state)[0] = 0;
+  check('a cell hidden by hand');
+  ranges[0].field._continuousFilter = { min: 20, max: 49 };
+  ranges[1].field._continuousFilter = { min: 20, max: 49 };
+  check('two filters at once');
+  ranges[1].field._filterEnabled = false;
+  ranges[1].field._continuousFilter = { min: 0, max: 49 };
+  check('a filter switched off');
+  ranges.forEach(({ field }) => { field._filterEnabled = false; field._continuousFilter = { min: 0, max: 49 }; });
+  kinds._categoryVisible = visibleOf([true, true, true]);
+  delete kinds._categoryCellLimits;
+  check('one filter left');
+  assert.equal(state._standingVisibility ?? null, null, 'what was kept is let go with the last of several filters');
+});
+
 test('a mask written after its proof is proven again: a value above one is then rejected', () => {
   const pointCount = 9;
   const { state } = continuousState({
@@ -256,7 +338,7 @@ test('a mask written after its proof is proven again: a value above one is then 
     writableCellVisibilityMask(state)[index] = 2;
     assert.throws(
       () => state.computeGlobalVisibility(),
-      new RegExp(`Cell visibility mask entry ${index} must be exactly 0 or 1\\.`),
+      { code: 'visibility-mask-value', message: new RegExp(`entry ${index} `) },
     );
     writableCellVisibilityMask(state)[index] = 1;
     state.computeGlobalVisibility();
@@ -273,7 +355,7 @@ test('a mask value that is neither zero nor one is still rejected before anythin
   const before = Array.from(state.categoryTransparency);
   assert.throws(
     () => state.computeGlobalVisibility(),
-    /Cell visibility mask entry 2 must be exactly 0 or 1\./,
+    { code: 'visibility-mask-value' },
   );
   assert.deepEqual(
     Array.from(state.categoryTransparency),

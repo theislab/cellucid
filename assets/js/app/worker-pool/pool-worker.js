@@ -30,6 +30,9 @@
 
 /* eslint-env worker */
 
+// Holds the lock by which its starter hears it end unheard (`startWorker`).
+import '../../workers/worker-script.js';
+import { postAnswer } from '../../workers/worker-answer.js';
 import { deliverToMember, runMember } from '../../numerics/engine/member.js';
 import { loadProgram } from '../../numerics/programs/index.js';
 import { toWire } from '../../utils/error-wire.js';
@@ -77,10 +80,23 @@ function answer(requestId, type, run) {
   try {
     result = run();
   } catch (error) {
-    self.postMessage({ requestId, success: false, error: toWire(error, { thread: threadName(), request: type }) });
+    self.postMessage(failureOf(requestId, type, error));
     return;
   }
-  self.postMessage({ requestId, success: true, result }, resultBuffers(result));
+  succeed(requestId, type, result, resultBuffers(result));
+}
+
+/** The answer that says the request failed. */
+function failureOf(requestId, type, error) {
+  return { requestId, success: false, error: toWire(error, { thread: threadName(), request: type }) };
+}
+
+/** Answer a request with its result, or with the failure to carry it. */
+function succeed(requestId, type, result, transfer) {
+  postAnswer(
+    (message, moved = []) => self.postMessage(message, moved), { requestId, success: true, result }, transfer,
+    refusal => failureOf(requestId, type, refusal)
+  );
 }
 
 self.onmessage = function(e) {
@@ -107,13 +123,13 @@ self.onmessage = function(e) {
   }
   if (type === KERNEL_RUN) {
     runMember(payload, { load: loadProgram, post: (event, transfer = []) => self.postMessage({ requestId, event }, transfer) }).then(
-      result => self.postMessage({ requestId, success: true, result }),
-      error => self.postMessage({ requestId, success: false, error: toWire(error, { thread: threadName(), request: 'a kernel run' }) })
+      result => succeed(requestId, 'a kernel run', result, []),
+      error => self.postMessage(failureOf(requestId, 'a kernel run', error))
     );
     return;
   }
 
-  const failed = error => self.postMessage({ requestId, success: false, error: toWire(error, { thread: threadName(), request: type }) });
+  const failed = error => self.postMessage(failureOf(requestId, type, error));
   tasksOf().then(({ runTask, takeDelivery }) => {
     if (payload !== null && typeof payload === 'object' && payload.delivery !== undefined) {
       // The task's genes come over its run's route: it runs once they are

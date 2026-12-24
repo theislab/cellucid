@@ -10,7 +10,7 @@
 #   scanpy==1.11.5 anndata==0.12.19 scikit-misc==0.5.2 scipy==1.16.3
 #   scikit-learn==1.9.0 statsmodels==0.14.6 pandas==2.3.3
 #   numpy h5py mudata networkx umap-learn==0.5.12 pynndescent==0.6.0
-#   openTSNE==1.0.4 scikit-image==0.25.2
+#   openTSNE==1.0.4 scikit-image==0.25.2 cnmf==1.7.1
 # umap-learn and pynndescent are held at the versions scanpy 1.11.5 reads:
 # pynndescent 0.7 (which umap-learn 0.6 requires) answers its neighbours as a
 # csr_array, on which scanpy's approximate neighbors (above 8,192 points)
@@ -22,6 +22,8 @@
 # (skimage.filters.threshold_minimum; scripts/generate-scrublet-reference.py),
 # at the version the doublet measurements ran with. It adds imageio,
 # lazy-loader and tifffile and moved no other version.
+# cnmf (MIT, scripts/generate-gene-programs-reference.py) adds palettable and
+# moved no other version.
 # scib is not here: it requires igraph and leidenalg, which are GPL. Its
 # source (MIT; scib 1.1.7, scib/metrics/lisi.py) is read for LISI's
 # arithmetic.
@@ -32,6 +34,7 @@ anndata==0.12.19
 annotated-types==0.8.0
 array-api-compat==1.16.0
 cloudpickle==3.1.2
+cnmf==1.7.1
 contourpy==1.4.0
 cycler==0.12.1
 donfig==0.8.1.post1
@@ -55,6 +58,7 @@ numcodecs==0.17.1
 numpy==2.5.5
 openTSNE==1.0.4
 packaging==26.3
+palettable==3.3.3
 pandas==2.3.3
 patsy==1.0.3
 pillow==13.0.0

@@ -50,10 +50,12 @@ import { INPUT_FORMATS } from '../assets/js/data/input-formats.js';
 import { priorityPositions } from '../assets/js/data/anndata/priority-layout.js';
 import { highlightColumn, uniqueColumnName } from '../assets/js/app/history/model.js';
 import { categoryLabelText } from '../assets/js/app/history/model.js';
+import { ANALYSIS_RECORDS } from '../assets/js/app/analysis/shared/analysis-records.js';
 import { GROUPINGS } from '../assets/js/data/anndata/structure-homes.js';
 import { valuesAtStep, openHistoryFile } from '../assets/js/app/session/history-file.js';
 import { structuresDocument } from '../assets/js/app/compute/structures.js';
 import { latentRepresentation, unrankedLatents } from '../assets/js/app/utils/field-roles.js';
+import { wasStarted } from './lib/started.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const ROUND_TRIP_CASES_PATH = path.join(ROOT, 'tests', 'fixtures', 'anndata-round-trip.json');
@@ -71,7 +73,7 @@ const HOLDS = Object.freeze({
   anndata: dataset => ['X', 'obs_names', 'var_names', ...Object.keys(dataset.obs).map(key => `obs/${key}`), ...Object.keys(dataset.var ?? {}).map(key => `var/${key}`), ...Object.keys(dataset.obsm ?? {}).map(key => `obsm/${key}`)],
   // Loom keeps a column's labels as text: its categories' order is not kept.
   loom: dataset => ['X', 'obs_names', 'var_names', ...Object.keys(dataset.obs).map(key => `obs/${key}:labels`)],
-  // Cell Ranger keeps the counts, the barcodes and the features.
+  // Cell Ranger and Xenium keep the counts, the barcodes and the features.
   matrix: () => ['X', 'obs_names', 'var_names'],
   mudata: dataset => ['obs_names', ...Object.keys(dataset.obs).map(key => `obs/${key}`), ...Object.keys(dataset.obsm ?? {}).map(key => `obsm/${key}`), ...Object.keys(dataset.mod).map(name => `mod/${name}`)],
   r: dataset => ['X', 'obs_names', 'var_names', ...Object.keys(dataset.obs).map(key => `obs/${key}`), ...Object.keys(dataset.var ?? {}).map(key => `var/${key}`), ...Object.keys(dataset.obsm ?? {}).map(key => `obsm/${key}`)],
@@ -101,6 +103,8 @@ const INPUTS = Object.freeze({
   'loom': { format: 'loom', layout: 'file', dataset: 'golden', holds: 'loom', fixture: 'golden.loom', made: 'python' },
   'tenx-h5': { format: 'tenx-h5', layout: 'file', dataset: 'golden', holds: 'matrix', fixture: 'golden.h5', made: 'python' },
   'tenx-outs': { format: 'tenx-outs', layout: 'folder', dataset: 'golden', holds: 'matrix', fixture: 'golden-outs', made: 'python' },
+  'xenium-outs': { format: 'xenium-outs', layout: 'folder', dataset: 'golden', holds: 'matrix', fixture: 'golden-xenium', made: 'python' },
+  'spatialdata-folder': { format: 'spatialdata', layout: 'folder', zarr: 3, dataset: 'golden', matrix: 'csr', holds: 'anndata', fixture: 'golden-spatialdata.zarr', made: 'python' },
   'mtx': { format: 'mtx', layout: 'folder', dataset: 'golden', holds: 'matrix', fixture: 'golden-mtx', made: 'python' },
   'h5mu': { format: 'h5mu', layout: 'file', dataset: 'mudata', holds: 'mudata', fixture: 'golden-mudata.h5mu', made: 'python' },
   'mudata-zarr-folder': { format: 'mudata-zarr', layout: 'folder', dataset: 'mudata', holds: 'mudata', fixture: 'golden-mudata.zarr', made: 'python' },
@@ -204,7 +208,8 @@ function relabeled(categories, from, to) {
  * renamed moves under its new name; a computed element is the golden's
  * value of the result that wrote it (`from`: `computed.elements`, or
  * `computed.replaced` / `computed.removed` of the result an apply replaced
- * or took off), its categories relabeled as the rows relabel the column;
+ * or took off), its categories relabeled as the rows relabel the column, a
+ * table's names of a column's categories with it (`names`, old to new);
  * the domains' elements name the row that writes them. Saved into the
  * folder it was opened from (`inPlace`), the object's own columns are never
  * renamed or relabeled: what a save into the folder never does.
@@ -266,8 +271,8 @@ function projections(session, expected, { inPlace = false } = {}) {
         const column = entry.var_columns.find(each => each.name.endsWith(row.name.replaceAll(' ', '_')))?.name ?? null;
         if (column !== null) elements.set(`${entry.var_axis === 'raw' ? 'raw/var' : 'var'}/${column}`, { content: 'domain', domain: row.domain, kind: row.kind, row: row.name, from: `apply.sequence[${at}].var_columns` });
       } else if (row.kind === 'analysis-result') {
-        // A Marker genes result is scanpy's record, read by the calls the structure table's grouping of it names.
-        elements.set(row.name, { content: 'domain', domain: row.domain, kind: row.kind, row: row.name, from: 'apply.analyses', key: row.name.slice('uns/'.length), consumers: MARKER_CONSUMERS });
+        const key = row.name.slice('uns/'.length);
+        elements.set(row.name, { content: 'domain', domain: row.domain, kind: row.kind, row: row.name, from: 'apply.analyses', key, consumers: { scanpy: ANALYSIS_CALLS[ANALYSIS_KEY.exec(key)[1]] } });
       }
     }
     // A categoricals golden says each column it wrote as the object then holds it; a save into the folder writes
@@ -290,8 +295,20 @@ function projections(session, expected, { inPlace = false } = {}) {
         if (JSON.stringify(value.categories) === JSON.stringify(held.categories)) delete held.categories;
       }
     }
+    for (const held of each.elements.values()) {
+      const names = held.content === 'computed' ? categoriesNamed(expected, each.elements, computedValue(expected, held).groups ?? null) : {};
+      if (Object.keys(names).length > 0) held.names = names;
+    }
   }
   return out;
+}
+
+/** The categories of a column (`groups`) an apply renamed, by the name a result knows each by: a table of the result follows them. */
+function categoriesNamed(expected, elements, groups) {
+  const column = elements.get(`obs/${groups}`);
+  if (column?.categories === undefined) return {};
+  const { categories } = column.content === 'computed' ? computedValue(expected, column) : expected.dataset.obs[groups];
+  return Object.fromEntries(categories.flatMap((category, at) => (column.categories[at] === category ? [] : [[category, column.categories[at]]])));
 }
 
 function computedValue(expected, held) {
@@ -391,8 +408,8 @@ async function sessionSteps(session, expected) {
   const pool = new Map([...eager.values, ...(rest.values ?? new Map())]);
   return name => {
     const entry = expected.apply.sequence.find(each => each.name === name);
-    const tracker = eager.history.trackers.find(each => each.id === entry.expect.tracker);
-    const hashes = valuesAtStep(tracker.steps, entry.expect.step);
+    const history = eager.history.histories.find(each => each.id === entry.expect.history);
+    const hashes = valuesAtStep(history.steps, entry.expect.step);
     return Object.fromEntries(Object.entries(hashes).map(([domain, hash]) => [domain, pool.get(hash)]));
   };
 }
@@ -426,11 +443,17 @@ async function subsampleRows(session, expected, entries, known) {
  * passes the elements a mark names, which fails the case until the mark is dropped.
  */
 /**
- * The scanpy calls that read a Marker genes result (`uns['rank_genes_groups*']`, a record of the session, not a
- * computed result, so no structure holds it): the calls the structure table's grouping of scanpy's record names
- * (`GROUPINGS.rank_genes_groups`, names of its `CONSUMERS`), in the form a structure's consumers take.
+ * The scanpy calls that read an analysis's record (`uns['rank_genes_groups']`, `uns['enrichment']` and their numbered
+ * ones: records of the session, not computed results, so no structure holds them), by the record's first key: the
+ * calls the structure table's grouping of that record names (`GROUPINGS`, names of its `CONSUMERS`; none of an
+ * enrichment, Cellucid's own), in the form a structure's consumers take.
  */
-const MARKER_CONSUMERS = Object.freeze({ scanpy: GROUPINGS.rank_genes_groups.calls.map(call => ({ call, key: GROUPINGS.rank_genes_groups.key })) });
+const ANALYSIS_CALLS = Object.freeze(Object.fromEntries(Array.from(ANALYSIS_RECORDS.values(), ({ key }) => [key, GROUPINGS[key].calls.map(call => ({ call, key: GROUPINGS[key].key }))])));
+/** An analysis's key in `uns`: its first, and the number of a later one. */
+const ANALYSIS_KEY = /^(.+?)(?:_\d+)?$/;
+/** Whether an element is an analysis's record that holds record arrays (a Marker genes result's names and statistics). */
+const holdsRecordArrays = ([, held], golden) => held.content === 'domain' && held.domain === 'analysis'
+  && Object.values(golden.apply.analyses[held.key]).some(part => part?.$records !== undefined);
 
 const OUTSIDE = Object.freeze({
   shuffle: {
@@ -449,9 +472,9 @@ const OUTSIDE = Object.freeze({
     evidence: 'raw/X and raw/var_names are not in what read_h5ad gives',
   },
   'null-fill': {
-    tool: 'Rarr 2.0.1',
-    limit: 'reads a Zarr v2 scalar with a null fill_value and no chunk as NA; anndata (zarr-python 3) writes an integer scalar equal to 0 so, which Python and the web read as 0',
-    evidence: 'anndataR reads a missing value (NA) as an int64: params/random_state of an uns record',
+    tool: 'anndata 0.12.19, zarr-python 3.4.2, Rarr 2.0.1',
+    limit: 'anndata declares a Zarr v2 number or boolean scalar with a null fill_value, and zarr-python leaves out the chunk of one equal to 0 or False: the store holds the value nowhere. Python and the web read the type\'s default, Rarr NA',
+    evidence: 'anndataR reads a missing value (NA) as a value of type int64: params/random_state of an uns record; of type bool: params/use_raw of a Marker genes record',
   },
   'RunUMAP(graph=)': {
     tool: 'Seurat 6.0.1, umap-learn 0.5.12 and 0.6.0',
@@ -495,19 +518,19 @@ function openDefects({ steps, readers, input, expectation, golden, notHeld = [],
     if (shuffles) outside('shuffle', 'anndataR', ['outside:shuffle']);
     // Zarr v3 written by anndata or by the web: a Marker genes record's rec-arrays.
     if (written === 3 && (last.writer === 'python' || last.writer === 'in-place')) {
-      outside('zarr3-records', 'anndataR', [...expectation.elements].filter(([, held]) => held.content === 'domain' && held.domain === 'analysis').map(([name]) => name));
+      outside('zarr3-records', 'anndataR', [...expectation.elements].filter(each => holdsRecordArrays(each, golden)).map(([name]) => name));
     }
     // A file an apply wrote keeps the input's raw. A copy's raw/X holds arrays numcodecs' shuffle encodes, which
     // `outside:shuffle` says.
     if (INPUTS[INPUTS[input].of ?? input].raw === true && (last.writer === 'python' || last.writer === 'copy')) {
       outside('raw', 'anndataR', [...(shuffles ? [] : ['raw/X']), 'raw/var_names', ...Object.keys(golden?.dataset.raw?.var ?? {}).map(key => `raw/var/${key}`)]);
     }
-    // Zarr v2 anndata wrote: every computed uns record holding an integer scalar 0.
+    // Zarr v2 anndata wrote: every uns record of a result or an analysis with a scalar 0 or false anywhere in it.
     if (written === 2 && last.writer === 'python' && golden !== null) {
       const zero = value => value !== null && typeof value === 'object' && !Array.isArray(value)
-        && Object.values(value).some(each => (Number.isInteger(each) && each === 0) || zero(each));
-      outside('null-fill', 'anndataR', [...expectation.elements].filter(([name, held]) => name.startsWith('uns/') && held.content === 'computed'
-        && zero(golden.computed.elements[held.key]?.value)).map(([name]) => name));
+        && Object.values(value).some(each => each === 0 || each === false || zero(each));
+      const recordOf = held => (held.content === 'computed' ? golden.computed.elements[held.key]?.value : held.domain === 'analysis' ? golden.apply.analyses[held.key] : null);
+      outside('null-fill', 'anndataR', [...expectation.elements].filter(([name, held]) => name.startsWith('uns/') && zero(recordOf(held))).map(([name]) => name));
     }
   }
   // anndataR reads a Zarr store cellucid_prepare() wrote through Rarr, which drops every array the shuffle filter
@@ -838,7 +861,7 @@ export async function roundTripCases() {
       const written = new Set(expected[session].apply.sequence.filter(entry => step.entries.includes(entry.name))
         .flatMap(entry => entry.rows).filter(row => row.kind === 'analysis-result').map(row => row.name));
       recordsRead[index] = [...(elements instanceof Map ? elements : Object.entries(elements))]
-        .filter(([name, held]) => held.content === 'domain' && held.domain === 'analysis' && !written.has(name)).map(([name]) => name);
+        .filter(each => holdsRecordArrays(each, expected[session]) && !written.has(each[0])).map(([name]) => name);
     }
     const open = openDefects({ steps, readers, input, expectation: view, golden: session === null ? null : expected[session], notHeld, recordsRead });
     if (open.length > 0) made.open = open;
@@ -860,15 +883,16 @@ export async function roundTripCases() {
       // A session's computed element never takes a key the file holds of its own, and what `prepare()` wrote beside
       // the dataset is the file's own (no record names it a computed result's): the page refuses to show the step
       // whose result writes one (the reader's mount, `decideKeys`), so nothing of it is saved. A copy applies the
-      // golden until the entry before it.
+      // golden until the entry before it, and the highlighted cells are exported at the last entry the page shows.
       const prepared = new Set(INPUTS[INPUTS[input].of ?? input].prepared ?? []);
-      const over = writer === 'copy' ? sequence.findIndex(name => expected[session].apply.sequence.find(entry => entry.name === name).rows
-        .some(row => row.kind === 'computed' && prepared.has(row.name))) : -1;
+      const refused = name => expected[session].apply.sequence.find(entry => entry.name === name).rows
+        .some(row => row.kind === 'computed' && prepared.has(row.name));
+      const over = writer === 'copy' ? sequence.findIndex(refused) : -1;
       const shown = over < 0 ? sequence : sequence.slice(0, over);
       for (const slice of slices) {
         // A subsample's plan is counted over the cells the Annotation and the first computations know.
         const entries = slice === 'subsample' ? sequence.slice(0, sequence.indexOf('computed again') + 1)
-          : slice === 'highlighted' ? (session === null ? [] : [sequence.at(-1)]) : shown;
+          : slice === 'highlighted' ? (session === null ? [] : [sequence.findLast(name => !refused(name))]) : shown;
         const readers = readersOf(writer, input);
         const byDriver = new Map();
         for (const reader of readers) {
@@ -951,4 +975,4 @@ async function main() {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) await main();
+if (wasStarted(import.meta)) await main();

@@ -35,6 +35,7 @@ import { isCameraPathReady } from './keyframe-store.js';
 import { readCameraBooleanOption } from '../camera-input-contract.js';
 import { prefersReducedMotion } from '../../../../utils/reduced-motion.js';
 import { createListenerSet } from '../../../../utils/listener-set.js';
+import { ContractError, throwCombined } from '../../../../utils/errors.js';
 
 const STOPPED = 'STOPPED';
 const PLAYING = 'PLAYING';
@@ -48,7 +49,7 @@ const PAUSED = 'PAUSED';
  */
 export function createPlaybackController({ viewer, keyframeStore, getInterpolationOptions }) {
   if (!viewer || typeof viewer.setCameraState !== 'function') {
-    throw new TypeError('Camera path playback requires viewer.setCameraState().');
+    throw new ContractError('playback-viewer', 'Camera path playback requires viewer.setCameraState().');
   }
   if (
     !keyframeStore ||
@@ -56,10 +57,10 @@ export function createPlaybackController({ viewer, keyframeStore, getInterpolati
     typeof keyframeStore.on !== 'function' ||
     typeof keyframeStore.off !== 'function'
   ) {
-    throw new TypeError('Camera path playback requires the exact keyframe-store contract.');
+    throw new ContractError('playback-keyframe-store', 'Camera path playback requires the exact keyframe-store contract.');
   }
   if (typeof getInterpolationOptions !== 'function') {
-    throw new TypeError('Camera path playback requires getInterpolationOptions().');
+    throw new ContractError('playback-interpolation-options', 'Camera path playback requires getInterpolationOptions().');
   }
 
   let state = STOPPED;
@@ -83,29 +84,29 @@ export function createPlaybackController({ viewer, keyframeStore, getInterpolati
 
   function requireActive(operation) {
     if (destroyed) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Camera path playback cannot ${operation} after destruction.`
-      );
+      ), { code: 'playback-destroyed' });
     }
   }
 
   function on(event, fn) {
     requireActive('register listeners');
     if (!Object.hasOwn(listeners, event)) {
-      throw new RangeError(`Unsupported camera playback event: ${String(event)}.`);
+      throw Object.assign(new RangeError(`Unsupported camera playback event: ${String(event)}.`), { code: 'playback-event' });
     }
     if (typeof fn !== 'function') {
-      throw new TypeError('Camera playback listeners must be functions.');
+      throw new ContractError('playback-listener', 'Camera playback listeners must be functions.');
     }
     listeners[event].add(fn);
   }
 
   function off(event, fn) {
     if (!Object.hasOwn(listeners, event)) {
-      throw new RangeError(`Unsupported camera playback event: ${String(event)}.`);
+      throw Object.assign(new RangeError(`Unsupported camera playback event: ${String(event)}.`), { code: 'playback-event' });
     }
     if (typeof fn !== 'function') {
-      throw new TypeError('Camera playback listeners must be functions.');
+      throw new ContractError('playback-listener', 'Camera playback listeners must be functions.');
     }
     if (destroyed) return;
     listeners[event].delete(fn);
@@ -235,16 +236,16 @@ export function createPlaybackController({ viewer, keyframeStore, getInterpolati
   function play() {
     requireActive('play');
     if (!isCameraPathReady(keyframeStore.getAll())) {
-      throw new Error('Camera path playback requires at least two valid keyframes.');
+      throw Object.assign(new Error('Camera path playback requires at least two valid keyframes.'), { code: 'playback-keyframes-too-few' });
     }
     if (state === PLAYING) {
-      throw new Error('Camera path playback is already playing.');
+      throw Object.assign(new Error('Camera path playback is already playing.'), { code: 'playback-already-playing' });
     }
 
     const now = performance.now() / 1000;
     adoptPlan(now);
     if (!Number.isFinite(totalDuration) || totalDuration <= 0) {
-      throw new Error('Camera path playback requires a positive finite duration.');
+      throw Object.assign(new Error('Camera path playback requires a positive finite duration.'), { code: 'playback-duration' });
     }
 
     if (prefersReducedMotion()) {
@@ -272,7 +273,7 @@ export function createPlaybackController({ viewer, keyframeStore, getInterpolati
   function pause() {
     requireActive('pause');
     if (state !== PLAYING) {
-      throw new Error('Camera path playback can pause only while it is playing.');
+      throw Object.assign(new Error('Camera path playback can pause only while it is playing.'), { code: 'playback-not-playing' });
     }
     if (rafId != null) rafId();
     rafId = null;
@@ -329,18 +330,18 @@ export function createPlaybackController({ viewer, keyframeStore, getInterpolati
   function seekTo(globalT) {
     requireActive('seek');
     if (!isCameraPathReady(keyframeStore.getAll())) {
-      throw new Error('Camera path seeking requires at least two valid keyframes.');
+      throw Object.assign(new Error('Camera path seeking requires at least two valid keyframes.'), { code: 'playback-keyframes-too-few' });
     }
     if (!Number.isFinite(globalT) || globalT < 0 || globalT > 1) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `Camera path progress must be a finite number from 0 through 1; received ${String(globalT)}.`
-      );
+      ), { code: 'camera-path-progress' });
     }
 
     const now = performance.now() / 1000;
     const active = adoptPlan(now);
     if (!Number.isFinite(totalDuration) || totalDuration <= 0) {
-      throw new Error('Camera path seeking requires a positive finite duration.');
+      throw Object.assign(new Error('Camera path seeking requires a positive finite duration.'), { code: 'playback-duration' });
     }
 
     viewer.setCameraState(interpolatePlannedCameraState(active, globalT));
@@ -366,9 +367,9 @@ export function createPlaybackController({ viewer, keyframeStore, getInterpolati
   function getProgress() {
     if (state === STOPPED) return totalDuration > 0 ? Math.min(1, pauseElapsed / totalDuration) : 0;
     if (!Number.isFinite(totalDuration) || totalDuration <= 0) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Camera path playback progress requires a positive finite duration.'
-      );
+      ), { code: 'playback-duration' });
     }
     const elapsed = state === PLAYING
       ? performance.now() / 1000 - startTime
@@ -418,14 +419,7 @@ export function createPlaybackController({ viewer, keyframeStore, getInterpolati
     }
     listeners.stateChange.clear();
     listeners.timeUpdate.clear();
-    const exactFailures = [...new Set(failures)];
-    if (exactFailures.length === 1) throw exactFailures[0];
-    if (exactFailures.length > 1) {
-      throw new AggregateError(
-        exactFailures,
-        'Camera path playback failed to release every owned resource.'
-      );
-    }
+    throwCombined(failures, 'Camera path playback failed to release every owned resource.');
   }
 
   return {

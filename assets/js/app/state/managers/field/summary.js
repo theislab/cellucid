@@ -41,19 +41,20 @@ import { cellSampleFilterOf } from '../category-cell-sample.js';
  * spanning its whole range can never hide a cell, so they are left out.
  *
  * @param {object} owner - DataState (its `obsData`, `varData`, `pointCount`)
- * @param {(field: object) => boolean} skip - A filter of this field (its
+ * @param {(field: object) => boolean} [skip] - A filter of this field (its
  *   category visibility, or its range) left out; never its outlier filter
- * @returns {{categories: Array<{codes: ArrayLike<number>, hidden: Uint8Array}>,
- *   ranges: Array<{values: ArrayLike<number>, min: number, max: number}>,
+ * @returns {{categories: Array<{field: object, codes: ArrayLike<number>, hidden: Uint8Array}>,
+ *   ranges: Array<{field: object, values: ArrayLike<number>, min: number, max: number}>,
  *   outliers: Array<{quantiles: Float32Array, threshold: number}>}}
  */
-function resolveCellFilters(owner, skip) {
+function resolveCellFilters(owner, skip = () => false) {
   const categories = [];
   const ranges = [];
   const outliers = [];
   const addRange = field => {
     if (field._filterEnabled === false || !hasRangeFilter(field)) return;
     ranges.push({
+      field,
       values: field.values || [],
       min: field._continuousFilter.min,
       max: field._continuousFilter.max,
@@ -78,6 +79,7 @@ function resolveCellFilters(owner, skip) {
       const sample = isCategoricalCodes(field.codes) ? cellSampleFilterOf(field, owner.cellIdentity) : null;
       if (missingHidden || hiddenCategoryCount(shown) > 0 || sample !== null) {
         categories.push({
+          field,
           codes: field.codes || [],
           // One byte per category, 1 where hidden (made once per visibility).
           hidden: hiddenCategoryBytes(shown),
@@ -97,41 +99,70 @@ function resolveCellFilters(owner, skip) {
 }
 
 /**
- * Whether one cell survives every resolved filter.
+ * Whether a category filter keeps one cell.
  *
  * `hidden[codes[cell]] === 1` is the whole category test: a missing value, a
  * code outside the inventory, a hole or a non-integer reads `undefined` from
  * the per-code table and is never hidden, exactly as the explicit range checks
  * it replaces decided.
  */
+function passesCategory(filter, cell) {
+  const code = filter.codes[cell];
+  if (code === filter.missingCode ? filter.missingHidden : filter.hidden[code] === 1) return false;
+  const sample = filter.sample;
+  return sample === null
+    || code >= sample.limited.length
+    || sample.limited[code] !== 1
+    || (sample.bits[cell >>> 3] & (1 << (cell & 7))) !== 0;
+}
+
+function passesRange(filter, cell) {
+  const value = filter.values[cell];
+  return value !== null && value === value && !(value < filter.min || value > filter.max);
+}
+
+function passesOutlier(filter, cell) {
+  const q = filter.quantiles[cell];
+  return !(q >= 0 && q > filter.threshold);
+}
+
+/** Whether one cell survives every resolved filter. */
 function cellPassesFilters(categories, ranges, outliers, cell) {
-  for (let index = 0; index < categories.length; index++) {
-    const filter = categories[index];
-    const code = filter.codes[cell];
-    if (code === filter.missingCode ? filter.missingHidden : filter.hidden[code] === 1) return false;
-    const sample = filter.sample;
-    if (
-      sample !== null
-      && code < sample.limited.length
-      && sample.limited[code] === 1
-      && (sample.bits[cell >>> 3] & (1 << (cell & 7))) === 0
-    ) {
-      return false;
-    }
-  }
-  for (let index = 0; index < ranges.length; index++) {
-    const filter = ranges[index];
-    const value = filter.values[cell];
-    if (value === null || value !== value || value < filter.min || value > filter.max) {
-      return false;
-    }
-  }
-  for (let index = 0; index < outliers.length; index++) {
-    const filter = outliers[index];
-    const q = filter.quantiles[cell];
-    if (q >= 0 && q > filter.threshold) return false;
-  }
+  for (let index = 0; index < categories.length; index++) if (!passesCategory(categories[index], cell)) return false;
+  for (let index = 0; index < ranges.length; index++) if (!passesRange(ranges[index], cell)) return false;
+  for (let index = 0; index < outliers.length; index++) if (!passesOutlier(outliers[index], cell)) return false;
   return true;
+}
+
+/**
+ * A count under way of the cells that pass every filter (`all`), and of those
+ * each category and range filter alone hides (`hiddenByOne`, the categories'
+ * first): what lifting that filter would show, so one pass answers for every
+ * filter.
+ */
+const startPassing = ({ categories, ranges }) => ({ all: 0, hiddenByOne: new Float64Array(categories.length + ranges.length) });
+
+/** Add cells `[from, to)` to a count under way (`startPassing`). */
+function addPassing(count, { categories, ranges, outliers }, from, to) {
+  const { hiddenByOne } = count;
+  let all = 0;
+  for (let cell = from; cell < to; cell++) {
+    let hiding = 0;
+    let last = -1;
+    for (let index = 0; hiding < 2 && index < categories.length; index++) {
+      if (!passesCategory(categories[index], cell)) { hiding++; last = index; }
+    }
+    for (let index = 0; hiding < 2 && index < ranges.length; index++) {
+      if (!passesRange(ranges[index], cell)) { hiding++; last = categories.length + index; }
+    }
+    // No row counts an outlier filter's cells: one hides the cell for every row.
+    for (let index = 0; hiding < 2 && index < outliers.length; index++) {
+      if (!passesOutlier(outliers[index], cell)) hiding = 2;
+    }
+    if (hiding === 0) all++;
+    else if (hiding === 1) hiddenByOne[last]++;
+  }
+  count.all += all;
 }
 
 /**
@@ -198,7 +229,7 @@ function sumCounts(counts) {
  */
 const CATEGORY_TOTALS = new WeakMap();
 
-function categoryTotals(codes, categoryCount, n) {
+export function categoryTotals(codes, categoryCount, n) {
   const cached = CATEGORY_TOTALS.get(codes);
   if (cached !== undefined && cached.categoryCount === categoryCount && cached.n === n) {
     return cached.total;
@@ -210,6 +241,8 @@ function categoryTotals(codes, categoryCount, n) {
 
 /** Cells tallied between two looks at the clock (a scheduling choice). */
 const TALLY_CELLS_PER_CHECK = 1 << 20;
+/** The same for a count through every filter, tens of times a tally's work a cell. */
+const PASSING_CELLS_PER_CHECK = 1 << 16;
 
 /**
  * A per-category tally of `codes` under way: its counts and, for Uint8 and
@@ -258,7 +291,7 @@ function finishTally(tally, categoryCount) {
  * Per-category sum of `weights` (0 or 1 a cell), or of 1 when `weights` is
  * null, over the first `n` cells, in one pass.
  */
-function tallyVisibleByCode(codes, weights, categoryCount, n) {
+export function tallyVisibleByCode(codes, weights, categoryCount, n) {
   const tally = startTally(codes, categoryCount);
   addToTally(tally, codes, weights, categoryCount, 0, n);
   return finishTally(tally, categoryCount);
@@ -442,11 +475,10 @@ function missingCounts(codes, alpha, resolved, n) {
 const COUNT_MEMO_OWNERS = Object.freeze([
   '_categoryCountsMemos',
   '_availableCountsMemos',
-  '_continuousCountsMemos',
 ]);
 
 /**
- * Give a copy of a field the count answers its original holds. A memo names
+ * Give a copy of a categorical field the count answers its original holds. A memo names
  * every array and table it was counted from, so it stays exact for the copy
  * for as long as those are the copy's inputs too (a kept view starts out
  * sharing its source view's transparency).
@@ -462,6 +494,26 @@ export function carryFieldCountMemos(owner, from, to) {
     const memo = memos.get(from);
     if (memo !== undefined) memos.set(to, memo);
   }
+}
+
+/**
+ * The counts of the filters' rows as last answered, by the view's list of
+ * obs fields: a view shown again asks no pass over the cells while its
+ * filters are what they were.
+ * @type {WeakMap<object, {filters: object, n: number, count: {all: number, hiddenByOne: Float64Array}}>}
+ */
+const FILTER_COUNTS = new WeakMap();
+
+/** Give a view's copied list of obs fields the rows' counts of the list it is copied from. */
+export function carryFilterCounts(from, to) {
+  const answered = FILTER_COUNTS.get(from);
+  if (answered !== undefined) FILTER_COUNTS.set(to, answered);
+}
+
+/** The count of the cells exactly these filters keep, when it was made; else null. */
+function answeredFilterCount(owner, filters) {
+  const answered = FILTER_COUNTS.get(owner.obsData);
+  return answered !== undefined && answered.n === owner.pointCount && sameResolvedFilters(answered.filters, filters) ? answered.count : null;
 }
 
 export class FieldSummaryMethods {
@@ -489,6 +541,21 @@ export class FieldSummaryMethods {
   }
 
   /**
+   * The centroids of one view (without switching to it): their positions,
+   * colors and label entries. The state's own buffers are the focused view's
+   * alone; every other view, the live one too, keeps its own in its context.
+   * @this {import('../../core/data-state.js').DataState}
+   * @param {string} viewId
+   * @returns {{positions: Float32Array|null, colors: Uint8Array|null, labels: Array<object>}|null} null: no such view
+   */
+  getCentroidsForView(viewId) {
+    const key = String(viewId);
+    const owner = key === String(this.activeViewId) ? this : this.viewContexts.get(key);
+    if (!owner) return null;
+    return { positions: owner.centroidPositions ?? null, colors: owner.centroidColors ?? null, labels: owner.centroidLabels ?? [] };
+  }
+
+  /**
    * The restrictions in force in one view (without switching to it), as
    * figure-export provenance records them. Active and stored views go through
    * the same structured definition; a disabled filter hides nothing, so it is
@@ -501,7 +568,7 @@ export class FieldSummaryMethods {
       ? this
       : this.viewContexts.get(key);
     if (!view) return [];
-    const lines = collectViewFilters(view, { geneSampled: (this.getGeneSample?.() ?? null) !== null, geneValues: this.getShownExpressionTransform?.() ?? null })
+    const lines = collectViewFilters(view, { geneSampled: field => this.geneSampleOfField(field) !== null, geneValues: field => this.valuesShownOf(field) })
       .filter((filter) => filter.enabled)
       .map((filter) => filter.text);
     return lines.length > 0 ? lines : ['No filters active'];
@@ -510,6 +577,20 @@ export class FieldSummaryMethods {
   /** @this {import('../../core/data-state.js').DataState} */
   getFilteredCount() {
     return this.filteredCount || { shown: this.pointCount, total: this.pointCount };
+  }
+
+  /**
+   * The cells one view shows, every filter applied, of the open cells
+   * (without switching to it): the focused view's count, or the one a kept
+   * view was last drawn with. What `views.state` says of each view.
+   * @this {import('../../core/data-state.js').DataState}
+   * @returns {{shown: number, total: number}}
+   */
+  getFilteredCountForView(viewId) {
+    const key = String(viewId || 'live');
+    if (key === String(this.activeViewId)) return this.getFilteredCount();
+    const counted = this.viewContexts.get(key)?.filteredCount;
+    return counted ? { shown: counted.shown, total: counted.total } : { shown: this.pointCount, total: this.pointCount };
   }
 
   /** @this {import('../../core/data-state.js').DataState} */
@@ -607,104 +688,72 @@ export class FieldSummaryMethods {
     return counts;
   }
 
-  /** @this {import('../../core/data-state.js').DataState} */
-  _computeCountsForContinuous(field, source, { ignoreSelfFilter = false } = {}) {
-    if (!field || field.kind !== 'continuous') return null;
-    const n = this.pointCount || 0;
-    if (!n) return { available: 0, visible: 0 };
-    const targetValues = field.values || [];
-    let available = 0;
-    let visible = 0;
-    // With `ignoreSelfFilter`, the field's own range is left out of
-    // "available" and applied below for "visible".
-    const filters = resolveCellFilters(this, candidate => ignoreSelfFilter && candidate === field);
-
-    // The self filter skipped above, applied for "visible" only.
-    const selfFilter = (
-      ignoreSelfFilter &&
-      field._filterEnabled !== false &&
-      hasRangeFilter(field)
-    )
-      ? field._continuousFilter
-      : null;
-
-    // The Active filters list asks for every row's counts on each render; an
-    // unchanged question (same filters, values, outliers and self range) is
-    // answered from the previous pass for that field.
-    if (!(this._continuousCountsMemos instanceof WeakMap)) {
-      this._continuousCountsMemos = new WeakMap();
+  /**
+   * How many cells one filter's row says: those that pass every filter
+   * (`visible`), of those that pass every other filter (`available`). A
+   * category's row counts as visible the cells the view shows, one hidden by
+   * hand left out; a range's row, the cells its range and the others keep.
+   *
+   * A row is drawn at each move of a slider, so no pass is made over the
+   * cells for `available`: it is null where only a pass tells it, until that
+   * is counted (`countFilterCells`). `visible` is the count the visibility
+   * was written with; a range's row takes the pass here only where some cell
+   * is hidden by hand or a gene is read for a sample of the cells.
+   *
+   * @this {import('../../core/data-state.js').DataState}
+   * @param {{type: string, source: string, fieldIndex: number}|null} filter - A row of `getActiveFiltersStructured`
+   * @returns {{available: number|null, visible: number}|null} Null for a row with no counts
+   */
+  getFilterCellCounts(filter) {
+    if (!filter || (filter.type !== 'category' && filter.type !== 'continuous')) return null;
+    const field = (filter.source === 'var' ? this.varData : this.obsData)?.fields?.[filter.fieldIndex];
+    if (!field || field.kind !== filter.type || (filter.type === 'category' && !isCategoricalCodes(field.codes))) return null;
+    const n = this.pointCount;
+    const filters = resolveCellFilters(this);
+    const { shown } = this.getFilteredCount();
+    const at = [...filters.categories, ...filters.ranges].findIndex(entry => entry.field === field);
+    let count = answeredFilterCount(this, filters);
+    if (count === null) {
+      const others = filters.categories.length + filters.ranges.length + filters.outliers.length - (at === -1 ? 0 : 1);
+      const written = filter.type === 'category'
+        || (isAllShownCellVisibilityMask(this.cellVisibilityMask) && (this.getGeneSample?.() ?? null) === null);
+      if (written) return { available: others === 0 ? n : null, visible: shown };
+      count = startPassing(filters);
+      addPassing(count, filters, 0, n);
+      FILTER_COUNTS.set(this.obsData, { filters, n, count });
     }
-    const memo = this._continuousCountsMemos.get(field);
-    if (
-      memo !== undefined
-      && memo.source === source
-      && memo.ignoreSelfFilter === ignoreSelfFilter
-      && memo.n === n
-      && memo.targetValues === targetValues
-      && memo.selfMin === (selfFilter === null ? null : selfFilter.min)
-      && memo.selfMax === (selfFilter === null ? null : selfFilter.max)
-      && sameResolvedFilters(memo.filters, filters)
-    ) {
-      return { ...memo.counts };
-    }
-
-    const { categories: categoryFilters, ranges, outliers } = filters;
-    for (let i = 0; i < n; i++) {
-      if (!cellPassesFilters(categoryFilters, ranges, outliers, i)) continue;
-
-      available++;
-
-      if (selfFilter !== null) {
-        const v = targetValues[i];
-        if (v === null || Number.isNaN(v) || v < selfFilter.min || v > selfFilter.max) {
-          continue;
-        }
-      }
-      visible++;
-    }
-    const counts = { available, visible };
-    this._continuousCountsMemos.set(field, {
-      source,
-      ignoreSelfFilter,
-      n,
-      targetValues,
-      selfMin: selfFilter === null ? null : selfFilter.min,
-      selfMax: selfFilter === null ? null : selfFilter.max,
-      filters,
-      counts,
-    });
-    return { ...counts };
+    // A filter switched off hides nothing: every cell the others keep passes.
+    return { available: count.all + (at === -1 ? 0 : count.hiddenByOne[at]), visible: filter.type === 'category' ? shown : count.all };
   }
 
-  /** @this {import('../../core/data-state.js').DataState} */
-  getFilterCellCounts(filter) {
-    if (!filter) return null;
-    if (filter.type === 'category') {
-      const field =
-        filter.source === 'var'
-          ? this.varData?.fields?.[filter.fieldIndex]
-          : this.obsData?.fields?.[filter.fieldIndex];
-      // Counted now, from the current filters: `_categoryCounts` is refreshed
-      // only while its field is the active one, so a row for any other field
-      // would otherwise report the counts from when it was last colored.
-      if (
-        !field
-        || !isCategoricalCodes(field.codes)
-      ) {
-        return null;
-      }
-      const counts = this.computeCategoryCountsForField(field);
-      return { available: counts.availableTotal, visible: counts.visibleTotal };
+  /**
+   * Count, for every filter's row, the cells the other filters keep
+   * (`getFilterCellCounts`' `available`), in slices of about `sliceMs` of
+   * main-thread time with a macrotask between them. The answer is kept for
+   * the filters it was counted for, so one that changed meanwhile is never
+   * given it. Nothing is kept when `signal` is aborted.
+   *
+   * @this {import('../../core/data-state.js').DataState}
+   * @param {{signal: AbortSignal, sliceMs: number, yieldToMacrotask: () => Promise<void>}} options
+   * @returns {Promise<void>}
+   */
+  async countFilterCells({ signal, sliceMs, yieldToMacrotask }) {
+    const filters = resolveCellFilters(this);
+    const inventory = this.obsData;
+    const n = this.pointCount;
+    if (answeredFilterCount(this, filters) !== null) return;
+    const count = startPassing(filters);
+    for (let from = 0; from < n;) {
+      const deadline = performance.now() + sliceMs;
+      do {
+        const to = Math.min(n, from + PASSING_CELLS_PER_CHECK);
+        addPassing(count, filters, from, to);
+        from = to;
+      } while (from < n && performance.now() < deadline);
+      if (from < n) await yieldToMacrotask();
+      if (signal.aborted) return;
     }
-    if (filter.type === 'continuous') {
-      const field =
-        filter.source === 'var'
-          ? this.varData?.fields?.[filter.fieldIndex]
-          : this.obsData?.fields?.[filter.fieldIndex];
-      if (!field) return null;
-      return this._computeCountsForContinuous(field, filter.source, { ignoreSelfFilter: true });
-    }
-    return null;
+    FILTER_COUNTS.set(inventory, { filters, n, count });
   }
 
   /** @this {import('../../core/data-state.js').DataState} */

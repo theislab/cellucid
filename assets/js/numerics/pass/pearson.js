@@ -14,6 +14,13 @@
  */
 
 /**
+ * How many different totals a price takes the cells to have (at most one a cell) until the run counts them. The residuals
+ * of no count are summed a distinct total at a time, and totals are whole numbers: many cells share one, so their number
+ * grows far slower than the cells' (developer doc 40, the prepare methods).
+ */
+export const DISTINCT_PRICED = 4096;
+
+/**
  * The clipped Pearson residual of count `y` with expected value `mu`. An
  * expected value of 0 (a gene with no count, or a cell with none) gives 0.
  *

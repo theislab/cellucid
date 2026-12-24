@@ -48,6 +48,24 @@ export function plotlyFindBin(value, start, size) {
   return Math.floor((value - start) / size + FIND_BIN_ROUNDING);
 }
 
+/**
+ * A histogram's bins: `nbins` equal ones that hold every value from `min` to
+ * `max`. A bin of Plotly's holds its lower edge and not its upper one, and a
+ * value on the last edge is in no bin: its cells would be drawn nowhere, nor
+ * counted in a percentage. So a bin is wider than `(max - min) / nbins` by a
+ * share just past what `plotlyFindBin` forgives on the last edge and just
+ * short of it on every edge before: the largest value falls inside the last
+ * bin, and a value on another edge stays in the bin that starts there.
+ *
+ * @param {number} min
+ * @param {number} max
+ * @param {number} nbins
+ * @returns {{start: number, end: number, size: number}} The trace's `xbins`; a `size` of 0 when `min` is `max`
+ */
+export function histogramBins(min, max, nbins) {
+  return { start: min, end: max, size: ((max - min) / nbins) * (1 + FIND_BIN_ROUNDING / (nbins - 0.5)) };
+}
+
 /** Bins counted in flat arrays; the histogram draws at most 100. */
 const DIRECT_BINS = 1024;
 
@@ -133,7 +151,7 @@ function* plotlyHistogramSampleSteps(values, bins) {
  * @typedef {Object} HistogramSamples
  * @property {number} min - Smallest finite value over every page
  * @property {number} max - Largest finite value over every page
- * @property {number} size - Bin width, `(max - min) / nbins`
+ * @property {number} size - Bin width (`histogramBins`)
  * @property {Array<{x: Float64Array, y: Float64Array}|null>} samples - Per page;
  *   null for a page with no finite value or when the bins have no width
  */
@@ -168,9 +186,9 @@ export function* histogramSampleSteps(pages, nbins) {
     }
   }
   if (!Number.isFinite(min) || !Number.isFinite(max)) {
-    throw new RangeError('Plot range requires at least one finite numeric value');
+    throw Object.assign(new RangeError('Plot range requires at least one finite numeric value'), { code: 'plot-range-no-values' });
   }
-  const size = (max - min) / nbins;
+  const { size } = histogramBins(min, max, nbins);
   const binned = size > 0 && Number.isFinite(size);
   const samples = [];
   for (const values of finitePages) {

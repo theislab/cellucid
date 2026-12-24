@@ -6,7 +6,7 @@
  * - Notification integration
  * - Page change handling
  * - Modal management
- * - Export functionality (PNG, SVG, CSV)
+ * - Export functionality (PNG, SVG, PDF, CSV)
  * - Cleanup and lifecycle management
  * - Page requirements validation system
  *
@@ -54,25 +54,36 @@ import {
   splitPerCellRows
 } from '../operations/csv-export.js';
 import { analysisWorkerCount } from '../shared/performance-config.js';
-import { selectablePageIdSet } from '../shared/page-derivation-utils.js';
+import { defaultPageIds, expandPagesWithDerived } from '../shared/page-derivation-utils.js';
+import { isRunRefusal } from '../shared/run-refusals.js';
 import { closeModal } from './components/modal.js';
 import { createControlScope } from './components/control-accessibility.js';
 import { purgePlot } from '../plots/plotly-loader.js';
+import { labelNow, namesShown, renames } from '../options/followed-names.js';
 import { CancellableJob, createRequestIdTracker } from '../../jobs/cancellable-job.js';
 import { isCancellation, onAbort, throwIfAborted } from '../../../utils/abort.js';
-import { createJobStatusView } from '../../jobs/job-status-view.js';
+import { createJobWatch } from '../../jobs/job-watch.js';
 import { createStatusLine } from '../../ui/components/controls.js';
+import { runLineWords } from '../../ui/components/run-line.js';
 import { createResultLine, mostPressingTone } from './components/result-line.js';
 import { describeCellsUsed } from '../shared/progressive-cells.js';
-import { describeOpenCellChoice } from '../shared/open-cell-choice.js';
+import { CELLS_APART_SHORT, againWords } from '../shared/cells-taken.js';
+import { describeOpenCellChoice, openCellFacts } from '../shared/open-cell-choice.js';
 import { revealGeneReadControl } from '../../ui/modules/gene-read-control.js';
+import { sameValue } from '../../state/domains/same-value.js';
 import { isPlainRecord, requireExactKeys } from '../../../utils/exact-record.js';
-import { failureDetails, joinFailure, sayFailure } from '../../../utils/errors.js';
+import { ContractError, combineErrors, failureDetails, joinFailure, sayFailure } from '../../../utils/errors.js';
 import { noDatasetOpenTo } from '../../../words/no-dataset.js';
 import { debounce } from '../../../utils/debounce.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { promiseWithResolvers } from '../../../utils/promise-resolvers.js';
-import { listNames, plainSentence } from '../../actions/targets/names.js';
+import { upperFirst } from '../../../utils/text-case.js';
+import { PARTS_WERE_MISSING } from '../../compute/describe.js';
+import { listNames, plainSentence, quoteName } from '../../actions/targets/names.js';
+import { chooseAsText } from '../../utils/other-modality.js';
+
+/** What a result says of values it was computed from that were missing where the dataset is read from. */
+export const PARTS_MISSING_FACT = Object.freeze({ label: 'Parts missing', value: PARTS_WERE_MISSING, tone: /** @type {'warning'} */ ('warning') });
 
 /**
  * A per-cell CSV file written by the analysis workers (operations/csv-export.js),
@@ -87,9 +98,9 @@ import { listNames, plainSentence } from '../../actions/targets/names.js';
  * translated by `identity` (`pageInOriginalOrder`), so a subsample, or a file
  * stored in priority order, joins back to the right rows in the dataset's order.
  *
- * @param {'page-data'|'signature-scores'} layout
- * @param {Array<{pageName: string, values: ArrayLike<unknown>, cellIndices?: ArrayLike<number>, categories?: string[], missingCode?: number}>} pageData
- * @param {string} column - 'page-data': the value column's name; 'signature-scores': `page` or `group` (`perCellCSVHeader`)
+ * @param {'page-data'|'group-data'|'split-data'|'signature-scores'} layout
+ * @param {Array<{pageName: string, series?: string, values: ArrayLike<unknown>, cellIndices?: ArrayLike<number>, categories?: string[], missingCode?: number}>} pageData
+ * @param {string} column - 'page-data', 'group-data', 'split-data': the value column's name; 'signature-scores': `page` or `group` (`perCellCSVHeader`)
  * @param {import('../../../data/cell-identity.js').CellIdentity} identity - The open dataset's cells
  * @returns {Promise<Blob>}
  */
@@ -99,6 +110,7 @@ export async function writePerCellCSV(layout, pageData, column, identity) {
     const { values, cellIndices } = pageInOriginalOrder(pd, identity);
     return {
       pageName: pd.pageName,
+      series: pd.series ?? null,
       values,
       cellIndices,
       setName: pd.setName ?? null,
@@ -121,17 +133,25 @@ function cloneSettings(value) {
   return structuredClone(value);
 }
 
+/**
+ * The analysis each container was last drawn by. One let go empties its
+ * container some time after (`destroy`), when another may stand there already
+ * (`AnalysisUIManager.resetMode`): it empties only its own.
+ * @type {WeakMap<HTMLElement, BaseAnalysisUI>}
+ */
+const drawnIn = new WeakMap();
+
 function requirePageIds(pageIds, label) {
   if (!Array.isArray(pageIds)) {
-    throw new TypeError(`${label} must be an array`);
+    throw new ContractError('analysis-pages-list', `${label} must be an array`);
   }
   const seen = new Set();
   for (const pageId of pageIds) {
     if (typeof pageId !== 'string' || pageId.length === 0) {
-      throw new TypeError(`${label} must contain non-empty string page IDs`);
+      throw new ContractError('analysis-page-id', `${label} must contain non-empty string page IDs`);
     }
     if (seen.has(pageId)) {
-      throw new TypeError(`${label} contains duplicate page ID "${pageId}"`);
+      throw new ContractError('analysis-page-id-twice', `${label} contains duplicate page ID "${pageId}"`);
     }
     seen.add(pageId);
   }
@@ -140,7 +160,7 @@ function requirePageIds(pageIds, label) {
 function requireAnalysisConfig(config) {
   requireExactKeys(
     config,
-    ['dataSource', 'pages', 'plotOptions', 'plotType'],
+    ['dataSource', 'plotOptions', 'plotType'],
     'Analysis config'
   );
   requireExactKeys(
@@ -158,36 +178,24 @@ function requireAnalysisConfig(config) {
     typeof config.dataSource.type !== 'string' ||
     !allowedTypes.has(config.dataSource.type)
   ) {
-    throw new TypeError('Analysis config dataSource.type is unsupported');
+    throw new ContractError('analysis-config-source-type', 'Analysis config dataSource.type is unsupported');
   }
   if (typeof config.dataSource.variable !== 'string') {
-    throw new TypeError('Analysis config dataSource.variable must be a string');
+    throw new ContractError('analysis-config-variable', 'Analysis config dataSource.variable must be a string');
   }
   if (
     (config.dataSource.type.length === 0) !==
     (config.dataSource.variable.length === 0)
   ) {
-    throw new TypeError(
+    throw new ContractError('analysis-config-source-incomplete',
       'Analysis config dataSource type and variable must both be empty or both be selected'
     );
   }
-  requirePageIds(config.pages, 'Analysis config pages');
   if (typeof config.plotType !== 'string') {
-    throw new TypeError('Analysis config plotType must be a string');
+    throw new ContractError('analysis-config-plot-type', 'Analysis config plotType must be a string');
   }
   if (!isPlainRecord(config.plotOptions)) {
-    throw new TypeError('Analysis config plotOptions must be an object');
-  }
-}
-
-function requireMatchingPages(selectedPages, configPages) {
-  if (
-    selectedPages.length !== configPages.length ||
-    selectedPages.some((pageId, index) => pageId !== configPages[index])
-  ) {
-    throw new TypeError(
-      'Analysis settings selectedPages must exactly match config.pages'
-    );
+    throw new ContractError('analysis-config-plot-options', 'Analysis config plotOptions must be an object');
   }
 }
 
@@ -209,13 +217,6 @@ function publishBusyClaims(region) {
   }
 }
 
-function combineLifecycleErrors(errors, message) {
-  const present = [...new Set(errors.filter(Boolean))];
-  if (present.length === 0) return null;
-  if (present.length === 1) return present[0];
-  return new AggregateError(present, message);
-}
-
 /**
  * Abstract base class for all analysis UI components
  */
@@ -224,13 +225,16 @@ export class BaseAnalysisUI {
    * @param {Object} options
    * @param {Object} options.comparisonModule - Reference to main comparison module
    * @param {Object} options.dataLayer - Enhanced data layer
-   * @param {Function} [options.onConfigChange] - Callback when config changes
+   * @param {() => string[]|null} [options.sharedPages] - The pages the panel's analyses share
+   *   (`AnalysisUIManager.sharedPages`); a window's analysis shares none
    */
   constructor(options) {
     this.comparisonModule = options.comparisonModule;
     this.dataLayer = options.dataLayer;
-    this.onConfigChange = options.onConfigChange;
+    this._sharedPages = options.sharedPages ?? null;
     this._instanceId = options.instanceId || '';
+    /** What the page called the fields, the genes and the categories when the settings were last held to it (`_renamedSince`). */
+    this._pageNames = namesShown(this.dataLayer?.state ?? null);
 
     // Every element id this UI generates is prefixed with this scope. The
     // sidebar panel and each floating copy of the same analysis mode are
@@ -254,20 +258,23 @@ export class BaseAnalysisUI {
     /** @type {ReturnType<typeof import('./components/plot-panel.js').createPlotPanel>|null} */
     this._plotPanel = null;
 
-    // Selected pages - UNIFIED across all analysis types
-    this._selectedPages = [];
-    // Whether the pages are the analysis's own (a person's, an action's, a
-    // restored value's, even none): a redraw then shows exactly them. Until
-    // then a page selector shows its default (`_pageSelectionToShow`).
-    this._pagesChosen = false;
+    /**
+     * The highlight pages chosen in it (a person's click, an action, a
+     * restored value; an empty list: none of them), null until some are:
+     * `getSelectedPages` says which it compares then. The one record of
+     * them, and all its settings hold of the pages.
+     * @type {string[]|null}
+     */
+    this._chosenPages = null;
+    // The settings it opened with (`markOpened`), null for an analysis that is no row of the panel and where they are not known.
+    this._openedWith = null;
 
-    // Current analysis configuration (pages mirrored from _selectedPages).
+    // What it plots and how.
     this._currentConfig = {
       dataSource: {
         type: '',
         variable: ''
       },
-      pages: [],
       plotType: '',
       plotOptions: {}
     };
@@ -289,16 +296,23 @@ export class BaseAnalysisUI {
     // whose signal stops its reads and worker tasks; invalidating the request
     // cancels the job.
     this._analysisRequestTracker = createRequestIdTracker();
-    /** @type {ReturnType<typeof createJobStatusView>|null} */
-    this._jobStatus = null;
-    /** @type {CancellableJob|null} The job the status view shows */
+    /** @type {ReturnType<typeof createJobWatch>|null} */
+    this._jobWatch = null;
+    /** @type {CancellableJob|null} The job the panel says of */
     this._shownJob = null;
+    /** What the result line says of a run of a panel that has no Run. @type {import('../../jobs/job-watch.js').RunningSaid|import('../../jobs/job-watch.js').EndedSaid|null} */
+    this._runOnLine = null;
     // What the result line says (`_renderResultLine`): the cells the shown
     // result used, the gene sample it read genes for and how the open cells
     // were chosen, what the analysis says of it, and whether it is stale.
     this._resultLine = null;
+    /** The same line under the title of the expanded view, while that is open. @type {{modal: any, line: ReturnType<typeof createResultLine>}|null} */
+    this._expandedLine = null;
     this._cellsUsed = null;
     this._cellsUsedGenes = null;
+    this._cellsOf = null;
+    this._cellsApart = null;
+    this._partsMissing = false;
     this._cellChoice = null;
     this._resultSummary = null;
     this._resultStale = null;
@@ -388,11 +402,68 @@ export class BaseAnalysisUI {
    * categories edited (`field:changed`). Each analysis follows it in its own
    * way: a form offers the fields there are now
    * (`FormBasedAnalysisUI.onFieldsChanged`), Quick and Detailed compute
-   * again on them. None rewrites a setting that names a field the dataset no
+   * again on them. A setting follows what the person renames
+   * (`_renamedSince`). None rewrites one that names a field the dataset no
    * longer holds: it is kept, said as such (`_goneText`), and the person's
    * to change.
    */
   onFieldsChanged() {}
+
+  /** A field's colors changed (`colors:changed`): what is drawn in them follows. */
+  onColorsChanged() {}
+
+  /**
+   * The person renamed a field, a category or a highlight page: what holds
+   * its name is called so too, in the step that renames
+   * (`FormBasedAnalysisUI.followRenames`; Detailed has its own). Quick reads
+   * the names of now each time it draws.
+   */
+  followRenames() {}
+
+  /**
+   * Hear the computed data's changes once a result is held, which may have
+   * read some of it (one removed or made again with other values makes the
+   * result stale), or an option names clusters of it. @protected
+   */
+  _watchComputed() {
+    if (this._stopComputedWatch !== null) return;
+    const link = this.comparisonModule?.computedResults?.() ?? null;
+    if (link === null) return;
+    this._stopComputedWatch = link.subscribe(() => {
+      if (!this._isDestroyed) this._onComputedChanged(link);
+    });
+  }
+
+  /**
+   * The computed data changed (`link`, `ComparisonModule.computedResults`).
+   * @param {{value: Function, statusOf: Function}} _link
+   * @protected
+   */
+  _onComputedChanged(_link) {}
+
+  /**
+   * What was renamed since the settings were last held to the page's names
+   * (`options/followed-names.js`), or null; asked once a change, by what
+   * then puts the new names in its settings.
+   * @protected
+   */
+  _renamedSince() {
+    const before = this._pageNames;
+    this._pageNames = namesShown(this.dataLayer?.state ?? null);
+    return renames(before, this._pageNames);
+  }
+
+  /**
+   * What the page calls the category of `field` that is `label` in the file
+   * (`options/followed-names.js` `labelNow`).
+   * @param {string} field - As the page calls it
+   * @param {string} label
+   * @param {string|undefined} of - The digest of the field's numbered groups; undefined for groups with names
+   * @protected
+   */
+  _categoryNow(field, label, of) {
+    return labelNow(this._pageNames, this._pageNames.lasting.obs.get(field) ?? field, label, of);
+  }
 
   /**
    * Whether the open dataset has the variable `key` of `type`
@@ -406,7 +477,7 @@ export class BaseAnalysisUI {
    * @protected
    */
   _hasField(type, key) {
-    return this.dataLayer.getVariableInfo(type, key) !== null;
+    return type === 'gene_expression' ? this.dataLayer.holdsGene(key) : this.dataLayer.getVariableInfo(type, key) !== null;
   }
 
   /**
@@ -421,17 +492,43 @@ export class BaseAnalysisUI {
   }
 
   /**
+   * `_goneText` of a gene: one that is a feature of another modality since
+   * the data mapping changed is said with the name to choose it by.
+   * @param {string} gene
+   * @returns {string}
+   * @protected
+   */
+  _goneGeneText(gene) {
+    const feature = this.dataLayer.state?.featuresAmong?.([gene])[0];
+    return feature === undefined ? this._goneText([gene]) : plainSentence(chooseAsText(feature));
+  }
+
+  /**
    * The same in the few words a status line has room for at any width of
    * the sidebar: `Group by: not in this dataset` after the control that
-   * names it, `2 fields not in this dataset` after a count. The name itself
+   * names it, `Genes: a deleted gene` when it names a gene the person
+   * deleted, `2 fields not in this dataset` after a count. The name itself
    * is in the control, which shows the value held, and in the sentence
-   * behind the line (`_goneText`, its tooltip).
-   * @param {{control: string}|{count: number}} what - The label of the one control that names it, or how many chosen fields do
+   * behind the line (`_goneText`, `_deletedGeneText`, its tooltip).
+   * @param {{control: string, deleted?: boolean}|{count: number}} what - The label of the one control that names it (and whether it names a deleted gene), or how many chosen fields do
    * @returns {string}
    * @protected
    */
   _goneWords(what) {
-    return 'control' in what ? `${what.control}: not in this dataset` : `${formatCountOf(what.count, 'field')} not in this dataset`;
+    if (!('control' in what)) return `${formatCountOf(what.count, 'field')} not in this dataset`;
+    return `${what.control}: ${what.deleted === true ? 'a deleted gene' : 'not in this dataset'}`;
+  }
+
+  /**
+   * The one sentence that says a setting names a gene the person deleted,
+   * which they can restore: `"CD3E" was deleted; restore it from Deleted
+   * fields, or choose another gene.`
+   * @param {string} gene
+   * @returns {string}
+   * @protected
+   */
+  _deletedGeneText(gene) {
+    return `${plainSentence(quoteName(gene))} was deleted; restore it from Deleted fields, or choose another gene.`;
   }
 
   /**
@@ -478,7 +575,7 @@ export class BaseAnalysisUI {
    * @abstract
    */
   _render() {
-    throw new Error('_render() must be implemented by subclass');
+    throw Object.assign(new Error('_render() must be implemented by subclass'), { code: 'analysis-ui-render-missing' });
   }
 
   /**
@@ -486,7 +583,7 @@ export class BaseAnalysisUI {
    * @abstract
    */
   _renderControls() {
-    throw new Error('_renderControls() must be implemented by subclass');
+    throw Object.assign(new Error('_renderControls() must be implemented by subclass'), { code: 'analysis-ui-controls-missing' });
   }
 
   // ===========================================================================
@@ -499,22 +596,13 @@ export class BaseAnalysisUI {
    */
   init(container) {
     this._isDestroyed = false;
-    this._container = container;
+    this._standIn(container);
     this._highlightGate?.destroy();
     this._highlightGate = createVisibilityGatedRender(
       container,
       () => this._applyHighlightChange()
     );
     this._render();
-
-    if (this._selectedPages.length === 0) {
-      const pages = this.dataLayer.getPages();
-      const selectablePageIds = pages
-        .filter(page => this.dataLayer.getCellCountForPageId(page.id) > 0)
-        .map(page => page.id);
-      this._selectedPages = selectablePageIds;
-      this._currentConfig.pages = [...selectablePageIds];
-    }
   }
 
   /**
@@ -523,29 +611,109 @@ export class BaseAnalysisUI {
    */
   setConfig(config) {
     requireAnalysisConfig(config);
-    requireMatchingPages(this._selectedPages, config.pages);
     this._currentConfig = cloneSettings(config);
     this._renderControls();
     this._scheduleUpdate();
   }
 
+  /** The analysis is drawn in `container` from now on. @protected */
+  _standIn(container) {
+    this._container = container;
+    drawnIn.set(container, this);
+  }
+
+  /**
+   * The settings as they are held, not copied and not checked: what
+   * `exportSettings` writes a copy of, and what `isAsOpened` compares.
+   * @returns {{ selectedPages?: string[]|null, config: Object }}
+   * @protected
+   */
+  _heldSettings() {
+    return { ...this._heldPages(), config: this._currentConfig };
+  }
+
+  /**
+   * What its settings hold of the highlight pages: those chosen in it, null
+   * for none chosen; nothing for an analysis that compares none
+   * (`offersPages`). So no change of the highlights is one of its settings,
+   * but that of a page it was given.
+   * @returns {{selectedPages?: string[]|null}}
+   * @protected
+   */
+  _heldPages() {
+    return this.offersPages() ? { selectedPages: this._chosenPages } : {};
+  }
+
+  /**
+   * Take `settings`, those it holds now when not given, as those it opened
+   * with; null where they are not known, and it is then not as it opened.
+   * @param {Object|null} [settings]
+   */
+  markOpened(settings = this._heldSettings()) {
+    this._openedWith = structuredClone(settings);
+  }
+
+  /** The settings it opened with (`markOpened`), or null. @returns {Object|null} */
+  openedWith() {
+    return this._openedWith;
+  }
+
+  /**
+   * Whether its settings are those it opened with: nothing was chosen in it
+   * since. What the data moved meanwhile (`followData`) is no choice.
+   * @returns {boolean}
+   */
+  isAsOpened() {
+    return this._openedWith !== null && sameValue(this._openedWith, this._heldSettings());
+  }
+
+  /**
+   * Run `change`, by which the analysis follows the data or the panel (a page
+   * made, a field gone, the pages chosen in another analysis): one that was
+   * as it opened is so after it.
+   * @param {() => void} change
+   */
+  followData(change) {
+    const asOpened = this.isAsOpened();
+    change();
+    if (asOpened) this.markOpened();
+  }
+
+  /**
+   * What of its options form is open (`options/form-folds.js`), or null:
+   * nothing is, or it has no options form.
+   * @returns {import('../options/form-folds.js').FormFolds|null}
+   */
+  getFolds() {
+    return null;
+  }
+
+  /**
+   * Open and fold its options form as `getFolds` gave it; nothing without one.
+   * @param {import('../options/form-folds.js').FormFolds|null} _folds
+   */
+  setFolds(_folds) {}
+
   /**
    * Export a settings-only snapshot for cloning/copying.
    * Results (plots/data) are intentionally excluded.
-   * @returns {{ selectedPages: string[], config: Object }}
+   * @returns {{ selectedPages?: string[]|null, config: Object }}
    */
   exportSettings() {
-    requirePageIds(this._selectedPages, 'Analysis selectedPages');
-    this._requireAvailableSelectedPages(
-      this._selectedPages,
-      'Analysis selectedPages'
-    );
     requireAnalysisConfig(this._currentConfig);
-    requireMatchingPages(this._selectedPages, this._currentConfig.pages);
-    return {
-      selectedPages: [...this._selectedPages],
-      config: cloneSettings(this._currentConfig)
-    };
+    return cloneSettings(this._heldSettings());
+  }
+
+  /**
+   * The settings of a copy of it that stands by itself (a window's): the
+   * pages it compares are the copy's own where they are those the panel's
+   * analyses share, which a window does not follow.
+   * @returns {Object}
+   */
+  exportSettingsApart() {
+    const settings = this.exportSettings();
+    if (settings.selectedPages === null) settings.selectedPages = this._sharedChoice();
+    return settings;
   }
 
   /**
@@ -562,45 +730,56 @@ export class BaseAnalysisUI {
   /**
    * Validate the settings fields owned by BaseAnalysisUI.
    * @param {unknown} settings
-   * @returns {{ selectedPages: string[], config: Object }}
+   * @returns {{ selectedPages?: string[]|null, config: Object }}
    * @protected
    */
   _requireBaseSettings(settings) {
     if (!isPlainRecord(settings)) {
-      throw new TypeError('Analysis settings must be an object');
+      throw new ContractError('analysis-settings-object', 'Analysis settings must be an object');
     }
-    requirePageIds(settings.selectedPages, 'Analysis settings selectedPages');
-    this._requireAvailableSelectedPages(
-      settings.selectedPages,
-      'Analysis settings selectedPages'
-    );
+    this._requireHeldPages(settings, 'Analysis settings selectedPages');
     requireAnalysisConfig(settings.config);
-    requireMatchingPages(settings.selectedPages, settings.config.pages);
 
     return {
-      selectedPages: [...settings.selectedPages],
+      ...(this.offersPages() ? { selectedPages: settings.selectedPages } : {}),
       config: cloneSettings(settings.config)
     };
   }
 
+  /** The keys its settings hold the pages under (`_heldPages`). @returns {string[]} @protected */
+  _heldPageKeys() {
+    return this.offersPages() ? ['selectedPages'] : [];
+  }
+
+  /**
+   * The pages settings hold (`_heldPages`), checked: none chosen, or pages
+   * there are, each with cells.
+   * @param {{selectedPages?: unknown}} settings
+   * @param {string} label
+   * @protected
+   */
+  _requireHeldPages({ selectedPages }, label) {
+    if (this.offersPages() && selectedPages !== null) this._requireAvailableSelectedPages(selectedPages, label);
+  }
+
   /**
    * Apply settings after a concrete subclass validates its complete schema.
-   * @param {{ selectedPages: string[], config: Object }} settings
+   * @param {{ selectedPages?: string[]|null, config: Object }} settings
    * @protected
    */
   _applyBaseSettings(settings) {
-    this.onPageSelectionChange([...settings.selectedPages]);
+    this._choosePages(settings.selectedPages ?? null);
     this.setConfig(cloneSettings(settings.config));
   }
 
   /**
    * Import a settings snapshot previously produced by exportSettings().
-   * @param {{ selectedPages: string[], config: Object }} settings
+   * @param {{ selectedPages?: string[]|null, config: Object }} settings
    */
   importSettings(settings) {
     requireExactKeys(
       settings,
-      ['config', 'selectedPages'],
+      ['config', ...this._heldPageKeys()],
       'Analysis settings'
     );
     this._applyBaseSettings(this._requireBaseSettings(settings));
@@ -624,7 +803,7 @@ export class BaseAnalysisUI {
    */
   async importResult(result) {
     if (result !== null) {
-      throw new TypeError(
+      throw new ContractError('analysis-result-not-null',
         `${this.constructor.name} recomputes its result from its settings; ` +
         'a session result for it must be null'
       );
@@ -639,7 +818,7 @@ export class BaseAnalysisUI {
    * @returns {Promise<void>}
    */
   async importLeftOutResult(_record) {
-    throw new TypeError(
+    throw new ContractError('analysis-result-left-out',
       `${this.constructor.name} recomputes its result from its settings; ` +
       'a session cannot leave a result of it out'
     );
@@ -650,109 +829,121 @@ export class BaseAnalysisUI {
   // ===========================================================================
 
   /**
-   * Handle page selection change - UNIFIED METHOD
-   * All analysis UIs should use this method for page change notifications.
-   * This is the primary method called by AnalysisUIManager.
-   * @param {string[]} pageIds - Selected page IDs
-   * @param {{given?: boolean}} [options] - `given: false`: no pages were
-   *   chosen (an empty shared selection only seeded, `AnalysisUIManager`); a
-   *   page selector then shows its default.
+   * Choose the pages it compares (an action's, a person's from another
+   * analysis; an empty list: none of them), and draw it with them.
+   * @param {string[]} pageIds - Page IDs
    */
-  onPageSelectionChange(pageIds, { given = true } = {}) {
-    requirePageIds(pageIds, 'Analysis selectedPages');
+  onPageSelectionChange(pageIds) {
+    if (!this.offersPages()) throw new ContractError('analysis-pages-none', `${this.constructor.name} compares no highlight pages`);
     this._requireAvailableSelectedPages(pageIds, 'Analysis selectedPages');
-    this._assignPages(pageIds, { given });
+    this._choosePages(pageIds);
+    this.showPages();
+  }
+
+  /** @param {string[]|null} pageIds - As `_chosenPages` holds them @protected */
+  _choosePages(pageIds) {
+    this._chosenPages = pageIds === null ? null : [...pageIds];
+  }
+
+  /** The pages chosen in it, null while none are. @returns {string[]|null} */
+  chosenPages() {
+    return this._chosenPages === null ? null : [...this._chosenPages];
+  }
+
+  /** Whether pages are chosen in it (`analysis-modes.js` `pages`): its form offers the highlight pages to compare. @returns {boolean} */
+  offersPages() {
+    return false;
+  }
+
+  /** The highlight pages it compares as its settings are now; none where it compares none. @returns {string[]} */
+  pagesCompared() {
+    return this.getSelectedPages();
+  }
+
+  /** The pages offered to choose from: the highlight pages, and the rest of each. @returns {Array<{id: string, name: string}>} */
+  pagesOffered() {
+    return expandPagesWithDerived(this.dataLayer.getPages(), { includeRestOf: true });
+  }
+
+  /** The pages the panel's analyses share, null while none are, or it shares none. @returns {string[]|null} @protected */
+  _sharedChoice() {
+    return this._sharedPages?.() ?? null;
+  }
+
+  /** The pages it compares while none are chosen in it. @returns {string[]} @protected */
+  _pagesByDefault() {
+    return this._sharedChoice() ?? defaultPageIds(this.pagesOffered(), pageId => this.dataLayer.getCellCountForPageId(pageId));
+  }
+
+  /** Whether its form shows other pages than it compares. @returns {boolean} @protected */
+  _showsOtherPages() {
+    return this._pageSelector != null && !sameValue(this._pageSelector.getSelectedPages(), this.getSelectedPages());
+  }
+
+  /** A person chose pages in its form: a step of theirs (`analysis.pages.set`). @param {string[]} pageIds @protected */
+  _takePersonsPages(pageIds) {
+    this._choosePages(pageIds);
+    this._recordPersonChange('pages', { pageIds: [...pageIds] });
+  }
+
+  /** Draw its form and what it shows again, of the pages there are and of those it compares. */
+  showPages() {
     this._renderControls();
     this._scheduleUpdate();
   }
 
   /**
-   * The pages this analysis compares, given (by a person, an action, a
-   * restored value, even none): its one record of them (`_selectedPages`,
-   * mirrored in `_currentConfig.pages`), shown exactly by every redraw.
-   * With `given: false` (no pages chosen) a redraw shows the selector's
-   * default instead, which the analysis takes (`_adoptSelectorDefault`).
-   * @param {string[]} pageIds
-   * @param {{given?: boolean}} [options]
-   * @protected
+   * The highlight pages there are, the cells they hold or the pages the
+   * panel shares are others. A chosen page that can be compared no more
+   * (gone, or without a cell) is let go, whether it is read now or not, and
+   * with the last of them the choice: so its settings, which a history step
+   * and a session keep, never name such a page. While it is shown, its form
+   * is drawn again where it now compares other pages than the form shows.
+   * @param {{shown: boolean}} how - `shown`: it is the analysis on the screen; another is drawn when it is next shown
    */
-  _assignPages(pageIds, { given = true } = {}) {
-    this._selectedPages = [...pageIds];
-    this._currentConfig.pages = this._selectedPages;
-    this._pagesChosen = given;
+  followPages({ shown }) {
+    if (this._chosenPages !== null) {
+      const there = new Set(this.pagesOffered().map(page => page.id));
+      const kept = this._chosenPages.filter(id => there.has(id) && this.dataLayer.getCellCountForPageId(id) > 0);
+      if (kept.length < this._chosenPages.length) this._choosePages(kept.length === 0 ? null : kept);
+    }
+    if (shown && this._showsOtherPages()) this.showPages();
   }
 
-  /**
-   * Let go of the selected pages `kept` refuses (a page removed, one with no
-   * cell left), without drawing: for an analysis that is not the shown one
-   * (`AnalysisUIManager._dropUnselectablePages`), whose own selection is what
-   * a history step and a session keep of it.
-   * @param {(pageId: string) => boolean} kept
-   */
-  dropPages(kept) {
-    const pages = this._selectedPages.filter(kept);
-    if (pages.length !== this._selectedPages.length) this._assignPages(pages, { given: this._pagesChosen });
-  }
+  /** The highlight pages are others, or one of them gained or lost its cells: an analysis with options offers them again. */
+  onPagesOffered() {}
 
   /**
-   * What a page selector made by a redraw shows: the pages given, exactly
-   * (none included), or, for an analysis never given pages, undefined (the
-   * selector's default, which the analysis then takes as its pages).
-   * @returns {string[]|undefined}
-   * @protected
-   */
-  _pageSelectionToShow() {
-    return this._pagesChosen ? [...this._selectedPages] : undefined;
-  }
-
-  /**
-   * After a redraw made a page selector: an analysis never given pages takes
-   * the selector's default; one given pages keeps them (a redraw changes no
-   * state).
-   * @protected
-   */
-  _adoptSelectorDefault() {
-    if (this._pagesChosen || this._pageSelector === null || this._pageSelector === undefined) return;
-    this._selectedPages = this._pageSelector.getSelectedPages();
-    this._currentConfig.pages = [...this._selectedPages];
-  }
-
-  /**
-   * Get the currently selected page IDs
+   * The pages it compares where it compares pages: those chosen in it, else
+   * those the panel's analyses share, else every page with cells
+   * (`defaultPageIds`). Worked out from what was chosen and the pages there
+   * are, never kept: opening its row, a page made or a jump in the history
+   * leaves nothing of them behind.
    * @returns {string[]}
    */
   getSelectedPages() {
-    return [...this._selectedPages];
+    return this.offersPages() ? this.chosenPages() ?? this._pagesByDefault() : [];
   }
 
   /**
-   * Require selected pages to exist in the current UI inventory and contain
-   * cells.
-   *
-   * The inventory is the shared selectable domain, not this mode's own view of
-   * it. `AnalysisUIManager` hands the same selection to whichever mode becomes
-   * active, so a mode that answered from its page selector — or, when it owns
-   * none, from the base pages alone — would refuse a page the manager had
-   * already accepted.
+   * Require selected pages to be among those offered (`pagesOffered`) and to
+   * contain cells.
    *
    * @param {string[]} pageIds
    * @param {string} label
    * @protected
    */
   _requireAvailableSelectedPages(pageIds, label) {
-    const pages = this.dataLayer.getPages();
-    if (!Array.isArray(pages)) {
-      throw new TypeError('Analysis page inventory must be an array');
-    }
-    const availablePageIds = selectablePageIdSet(pages);
+    requirePageIds(pageIds, label);
+    const availablePageIds = new Set(this.pagesOffered().map(page => page.id));
     for (const pageId of pageIds) {
       if (!availablePageIds.has(pageId)) {
-        throw new Error(`${label} page "${pageId}" was not found`);
+        throw Object.assign(new Error(`${label} page "${pageId}" was not found`), { code: 'analysis-page-missing' });
       }
       if (this.dataLayer.getCellCountForPageId(pageId) === 0) {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           `${label} page "${pageId}" has zero cells and cannot be selected`
-        );
+        ), { code: 'analysis-page-empty' });
       }
     }
   }
@@ -785,15 +976,24 @@ export class BaseAnalysisUI {
   _applyHighlightChange() {
     this._updatePageSelectorCounts();
 
-    if (this._selectedPages.length > 0 && this._currentConfig.dataSource.variable) {
+    if (this.getSelectedPages().length > 0 && this._currentConfig.dataSource.variable) {
       this._scheduleUpdate();
     }
   }
 
   /**
-   * The name its plot's image and table files are written under, without
-   * extension (its plot panel's, as its PNG, SVG and CSV buttons write
-   * them); null for an analysis that draws no plot.
+   * The categories its plot draws in the colors of their fields' legends, by
+   * their names: what the picture of it says of them. None, of one that draws none.
+   * @returns {Array<{field: string, names: string[]}>}
+   */
+  colorsDrawn() {
+    return [];
+  }
+
+  /**
+   * The name its plot's image files are written under, without extension
+   * (its plot panel's, as its PNG, SVG and PDF buttons write them); null for
+   * an analysis that draws no plot.
    * @returns {string|null}
    */
   plotFileName() {
@@ -806,6 +1006,11 @@ export class BaseAnalysisUI {
    */
   getLastResult() {
     return this._lastResult;
+  }
+
+  /** Whether it shows a result, one it runs or one it draws as it is asked. */
+  showsResult() {
+    return this._lastResult !== null;
   }
 
   /**
@@ -828,17 +1033,17 @@ export class BaseAnalysisUI {
   cancelRun() {
     const job = this._shownJob ?? null;
     if (job === null || !job.running) return false;
-    job.cancel();
+    job.cancel({ pressed: true });
     return true;
   }
 
   /**
-   * A change the person made in this analysis (its pages, its options, a
-   * run, `kind`): the comparison module records it as the matching action's
+   * A change the person made in this analysis (its pages, its options,
+   * `kind`): the comparison module records it as the matching action's
    * step (`analysis/actions.js`). A change an action made is recorded by the
    * dispatcher instead, so the action paths never call this.
    *
-   * @param {'pages'|'set'|'run'|'view'} kind - 'view': how it is shown (`analysis.view.set`)
+   * @param {'pages'|'set'|'view'} kind - 'view': how it is shown (`analysis.view.set`)
    * @param {Object} detail
    * @protected
    */
@@ -872,25 +1077,37 @@ export class BaseAnalysisUI {
    * its run's job canceled, an update still in its delay dropped), and once
    * that work has ended the wait throws why it stopped: the change ends
    * promptly, and nothing it set off lands after it is put back.
+   *
+   * Work that failed (a redraw that threw) is said to the person by its
+   * toast (`_trackInteractiveTask`), and the wait throws its first failure:
+   * a change waiting on it is not told it drew what it did not.
    * @param {{signal?: AbortSignal|null}} [how]
    * @returns {Promise<void>}
    */
   async whenSettled({ signal = null } = {}) {
+    // The work under way at the call, taken now: a task that fails before the
+    // next microtask has left `_interactiveTasks` by then, and is heard still.
+    const atCall = [...(this._interactiveTasks ?? [])];
     await Promise.resolve();
     const stop = onAbort(signal, () => this._stopInteractiveWork());
+    let failure = null;
     try {
       // Each task once: a destroyed analysis keeps a failed task for its owner.
       const awaited = new Set();
+      let pending = new Set(atCall);
       for (;;) {
-        const pending = [...(this._interactiveTasks ?? [])].filter(task => !awaited.has(task));
-        if (pending.length === 0) break;
+        for (const task of this._interactiveTasks ?? []) if (!awaited.has(task)) pending.add(task);
+        if (pending.size === 0) break;
         for (const task of pending) awaited.add(task);
-        await Promise.allSettled(pending);
+        const settled = await Promise.allSettled(pending);
+        failure ??= settled.find(outcome => outcome.status === 'rejected') ?? null;
+        pending = new Set();
       }
     } finally {
       stop();
     }
     throwIfAborted(signal);
+    if (failure !== null) throw failure.reason;
   }
 
   /**
@@ -928,7 +1145,7 @@ export class BaseAnalysisUI {
   _canRunAnalysis() {
     return (
       this._currentConfig.dataSource.variable &&
-      this._selectedPages.length > 0 &&
+      this.getSelectedPages().length > 0 &&
       this._currentConfig.plotType
     );
   }
@@ -976,17 +1193,24 @@ export class BaseAnalysisUI {
   /**
    * Observe user-triggered asynchronous work without replacing the exact task
    * returned to direct callers. Destruction drains every still-active task.
+   *
+   * `sent`: the task ends with an action this analysis sent (a run that takes
+   * other steps first, its plot to the figure page). That is the dispatcher's
+   * work: it may wait for its turn behind a change that waits for this
+   * analysis (`whenSettled`, `destroy`), so neither waits for it. Its failure
+   * is said as any other's.
    * @param {Promise<*>} task
    * @param {string} context
+   * @param {{sent?: boolean}} [how]
    * @returns {Promise<*>}
    * @protected
    */
-  _trackInteractiveTask(task, context) {
+  _trackInteractiveTask(task, context, { sent = false } = {}) {
     if (task === null || task === undefined || typeof task.then !== 'function') {
-      throw new TypeError(`${context} must return a Promise`);
+      throw new ContractError('analysis-promise', `${context} must return a Promise`);
     }
     this._interactiveTasks ??= new Set();
-    this._interactiveTasks.add(task);
+    if (!sent) this._interactiveTasks.add(task);
     const releaseTask = () => {
       this._interactiveTasks.delete(task);
     };
@@ -1006,7 +1230,7 @@ export class BaseAnalysisUI {
         } catch (reportingError) {
           this._interactiveFailures ??= [];
           this._interactiveFailures.push(
-            combineLifecycleErrors(
+            combineErrors(
               [error, reportingError],
               `${context} and failure reporting failed`
             )
@@ -1080,7 +1304,7 @@ export class BaseAnalysisUI {
    */
   _registerAnalysisInvalidationCleanup(requestId, cleanup) {
     if (typeof cleanup !== 'function') {
-      throw new TypeError(
+      throw new ContractError('analysis-invalidation-cleanup',
         'Analysis invalidation cleanup must be a function'
       );
     }
@@ -1144,18 +1368,28 @@ export class BaseAnalysisUI {
   // Cancellable jobs
   // ===========================================================================
 
+  /** What says the job of this panel (`jobs/job-watch.js`), made on first use. @protected */
+  _watchOfJob() {
+    this._jobWatch ??= createJobWatch(said => this._sayRun(said));
+    return this._jobWatch;
+  }
+
+  /** Follow `job`: the panel says how it goes, and how it ended without a result. @param {CancellableJob} job @protected */
+  _followJob(job) {
+    this._shownJob = job;
+    this._watchOfJob().follow(job);
+  }
+
   /**
-   * The view of this UI's running, canceled or failed job (Cancel, Run
-   * again), created on first use; the UI places `root` where its result
-   * appears.
-   * @returns {ReturnType<typeof createJobStatusView>}
+   * Say the panel's run, or how it ended without a result (null: nothing of
+   * either): on the result line, with Cancel, where a panel draws by itself.
+   * A form says it at its Run.
+   * @param {import('../../jobs/job-watch.js').RunningSaid|import('../../jobs/job-watch.js').EndedSaid|null} said
    * @protected
    */
-  _getJobStatusView() {
-    this._jobStatus ??= createJobStatusView({
-      onRunAgain: () => this._runAgain()
-    });
-    return this._jobStatus;
+  _sayRun(said) {
+    this._runOnLine = said;
+    this._renderResultLine();
   }
 
   /**
@@ -1188,19 +1422,34 @@ export class BaseAnalysisUI {
    */
   _getResultLine() {
     if (this._resultLine == null) {
-      this._resultLine = createResultLine();
+      this._resultLine = createResultLine(this._resultInfo());
       this._renderResultLine();
     }
     return this._resultLine;
   }
 
   /**
+   * Say of the shown result in its expanded view what its line says in the
+   * panel, for as long as the view is open; null: it closed. A result out of
+   * date is dimmed there as it is in the panel.
+   * @param {any} modal - `components/modal.js`
+   * @protected
+   */
+  _sayInExpanded(modal) {
+    this._expandedLine = modal === null ? null : { modal, line: createResultLine(this._resultInfo()) };
+    if (this._expandedLine === null) return;
+    modal._status.replaceChildren(this._expandedLine.line.root);
+    this._renderResultLine();
+  }
+
+  /**
    * What the analysis says of its shown result, on the result line: its
-   * words of a known length (what was compared or drawn), the tone of the
-   * most pressing thing it decided, the rows of the (i)'s table (a group
-   * left out and why, in words a first-time user reads) and the buttons
-   * that act on it (Recompute). Null when it says nothing of its own.
-   * @param {import('./components/result-line.js').ResultSay|null} summary
+   * words of a known length (what was compared or drawn), the rows of the
+   * (i)'s table (a group left out and why, in words a first-time user
+   * reads; the line takes the tone of the most pressing) and the buttons
+   * that act on it (Recompute). Null when it says nothing of its own; without
+   * words, the line has those of what else is said of the result.
+   * @param {Partial<import('./components/result-line.js').ResultSay>|null} summary
    * @protected
    */
   _showResultSummary(summary) {
@@ -1234,7 +1483,7 @@ export class BaseAnalysisUI {
   _showCellChoice(identity, genes = null) {
     // The cells used say the first pass on the gene sample (`describeCellsUsed`).
     this._cellsUsedGenes = genes;
-    this._cellChoice = describeOpenCellChoice(identity, { genes: identity === null ? null : genes });
+    this._cellChoice = describeOpenCellChoice(identity, { genes: identity === null ? null : genes, names: namesShown(this.dataLayer?.state ?? null) });
     this._renderResultLine();
   }
 
@@ -1255,78 +1504,179 @@ export class BaseAnalysisUI {
     this._renderResultLine();
   }
 
+  /** The run that refined the first pass on screen, if one did, goes no further: the first pass stays, said to be one. @protected */
+  _stopRefining() {
+    const { sample = null, openCells = 0, state = null } = this._cellsUsed ?? {};
+    if (state === 'refining') this._showCellsUsed(sample, openCells, 'stopped');
+  }
+
+  /**
+   * Say which of the open cells the shown result is of, where it is not
+   * every one (`shared/cells-taken.js` `cellsOfResult`); null: every one, or
+   * no result.
+   * @param {{text: string, words: string}|null} of
+   * @protected
+   */
+  _showCellsOf(of) {
+    this._cellsOf = of;
+    this._renderResultLine();
+  }
+
+  /**
+   * Say that a run asked the same would take other cells now than the shown
+   * result is of (`shared/cells-taken.js` `cellsApart`); null: the same, or
+   * no result. It is no reason to dim the result: it stays what it was.
+   * @param {(import('../shared/cells-taken.js').CellsApart & {again?: string})|null} apart - `again`: what makes one of those cells,
+   *   where that is not a run of this analysis alone
+   * @protected
+   */
+  _showOtherCells(apart) {
+    if ((apart?.sentence ?? null) === (this._cellsApart?.sentence ?? null)) return;
+    this._cellsApart = apart;
+    this._renderResultLine();
+  }
+
+  /**
+   * Say that parts of the values the shown result was computed from were
+   * missing (`data/anndata/missing-parts.js`).
+   * @param {boolean} missing
+   * @protected
+   */
+  _showPartsMissing(missing) {
+    if (missing === this._partsMissing) return;
+    this._partsMissing = missing;
+    this._renderResultLine();
+  }
+
+  /** The tip under the facts of the result line's (i): how a run's result is read. @protected */
+  _resultInfo() {
+    return { tip: 'analysis-result' };
+  }
+
+  /** What the shown result says by another name than its run did, a clause each. @protected @returns {string[]} */
+  _renamedSaid() {
+    return [];
+  }
+
+  /** What makes an out-of-date result anew, as a sentence about it begins: "Run it again to export it." */
+  runAgainWords() {
+    return 'Run it again';
+  }
+
+  /**
+   * The press the line of a result of other cells than are shown has on it,
+   * where the analysis has no Run to do it; null where it has.
+   * @returns {import('./components/result-line.js').ResultAction|null}
+   * @protected
+   */
+  _lineAction() {
+    return null;
+  }
+
+  /**
+   * That the shown result is of a first pass's cells, one that goes on or was
+   * stopped before every cell; null for a result of all of them.
+   * @returns {import('../shared/result-facts.js').ResultFact|null}
+   * @protected
+   */
+  _firstPassFact() {
+    const { sample = null, openCells = 0, state = null } = this._cellsUsed ?? {};
+    if (sample === null) return null;
+    return { label: 'So far', value: describeCellsUsed(sample, openCells, state, this._cellsUsedGenes ?? null).detail, tone: state === 'stopped' ? 'warning' : 'info' };
+  }
+
   /**
    * Draw the result line from what was said of the shown result, whichever
-   * was said last. Its words are the first of: out of date; a first pass
-   * under way or stopped; what the analysis says of its result; the cells it
-   * used; how the open cells were chosen. Its tone is the most pressing of
-   * them all, and its (i) holds each. The line carries its state as
-   * attributes beside its words: the cells it used (`data-cells-used`), how
-   * the open cells were chosen (`data-cell-choice`) and whether the result
-   * is out of date (`data-stale`, "true" or "false").
+   * was said last. Its words are the first of: the run of a panel without a
+   * Run, or how it ended without a result, unless a first pass is on screen
+   * which that run refines or was canceled at (what is on screen is said, the
+   * run is behind the (i)); out of date; a first pass under way or stopped;
+   * of other cells than are shown; what the analysis
+   * says of its result; the cells it is of, or used; how the open cells were
+   * chosen. Its tone is the most pressing of them all, and its (i) holds
+   * each. The line carries its state as attributes beside its words: the
+   * cells it used (`data-cells-used`: every open cell, `all`; those it is of,
+   * `some`; a first pass's; those genes are read for), how the open cells
+   * were chosen (`data-cell-choice`), whether the result is out of date
+   * (`data-stale`, "true" or "false") and whether it is of other cells than
+   * are shown (`data-other-cells`, likewise).
    * @private
    */
   _renderResultLine() {
-    const line = this._resultLine;
-    if (line == null) return;
+    const expanded = this._expandedLine ?? null;
+    const lines = [this._resultLine ?? null, expanded?.line ?? null].filter(line => line !== null);
+    if (lines.length === 0) return;
     const used = this._cellsUsed ?? null;
     const shown = used !== null && (used.sample !== null || used.shown);
     const cells = shown ? describeCellsUsed(used.sample, used.openCells, used.state, this._cellsUsedGenes ?? null) : null;
+    const of = this._cellsOf ?? null;
     const choice = this._cellChoice ?? null;
     const summary = this._resultSummary ?? null;
     const stale = this._resultStale ?? null;
+    const apart = this._cellsApart ?? null;
+    const renamed = this._renamedSaid();
+    const press = this._lineAction();
+    const run = this._runOnLine ?? null;
+    const ofFirstPass = (run?.state === 'running' && used?.state === 'refining') || (run?.state === 'cancelled' && used?.state === 'stopped');
     const words = [
+      run === null || ofFirstPass ? null : run.state === 'running' ? runLineWords(run.parts) : run.words,
       stale === null ? null : 'Out of date',
       used?.state === null || used?.state === undefined ? null : cells?.text ?? null,
+      this._partsMissing ? 'Computed with parts missing' : null,
+      // The line, its (i) and its button stand on one row of the narrowest sidebar.
+      apart === null ? null : upperFirst(press === null ? apart.text : CELLS_APART_SHORT),
       summary?.text ?? null,
+      of?.text ?? null,
       cells?.text ?? null,
       choice?.text ?? null,
       choice?.genes?.text ?? null,
+      renamed.length === 0 ? null : 'Renamed since the run',
     ].find(text => text !== null && text !== undefined) ?? null;
-    line.line.dataset.cellsUsed = !shown ? '' : used.sample !== null ? 'sample' : this._cellsUsedGenes == null ? 'all' : 'genes';
-    line.line.dataset.cellChoice = choice?.method ?? '';
-    line.line.dataset.stale = String(stale !== null);
+    for (const { line } of lines) {
+      line.dataset.cellsUsed = !shown ? '' : used.sample !== null ? 'sample' : this._cellsUsedGenes != null ? 'genes' : of === null ? 'all' : 'some';
+      line.dataset.cellChoice = choice?.method ?? '';
+      line.dataset.stale = String(stale !== null);
+      line.dataset.otherCells = String(apart !== null);
+    }
+    expanded?.modal._plotContainer.classList.toggle('analysis-result-stale', stale !== null);
     if (words === null) {
-      line.set(null);
+      for (const line of lines) line.set(null);
       return;
     }
     const facts = [];
-    if (stale !== null) facts.push({ label: 'Out of date', value: `${stale} Run it again to bring it up to date.` });
+    if (run?.state === 'running') facts.push(...run.rows);
+    else if (run !== null) facts.push({ label: run.state === 'failed' ? 'Failed' : 'Canceled', value: run.sentence });
+    if (stale !== null) facts.push({ label: 'Out of date', value: `${stale} ${this.runAgainWords()} to bring it up to date.`, tone: 'warning' });
+    if (this._partsMissing) facts.push(PARTS_MISSING_FACT);
     facts.push(...(summary?.facts ?? []));
-    if (cells !== null) facts.push({ label: 'Cells', value: cells.detail });
-    if (choice?.title !== null && choice?.title !== undefined) facts.push({ label: 'Open cells', value: choice.title });
-    if (choice?.genes !== null && choice?.genes !== undefined) facts.push({ label: 'Genes read for', value: choice.genes.detail });
+    for (const words of renamed) facts.push({ label: 'Renamed since', value: `${upperFirst(words)}.` });
+    if (of !== null) facts.push({ label: 'Cells', value: `Computed on ${of.words}.` });
+    if (apart !== null) facts.push({ label: 'Cells shown', value: `${apart.sentence} ${againWords(apart, `${apart.again ?? this.runAgainWords()} to have it of those.`, this.runAgainWords())}` });
+    if (cells !== null && (of === null || used.sample !== null)) facts.push(this._firstPassFact() ?? { label: 'Cells', value: cells.detail });
+    facts.push(...openCellFacts(choice));
     const actions = [...(summary?.actions ?? [])];
     if (choice?.genes !== null && choice?.genes !== undefined) {
       actions.push({ label: 'Read genes for more cells', onClick: () => { revealGeneReadControl(document); } });
     }
-    line.set({
+    const say = {
       text: words,
-      tone: mostPressingTone([
-        stale === null ? null : 'warning',
-        used?.state === 'stopped' ? 'warning' : null,
-        summary?.tone,
-        choice?.tone,
-        choice?.genes === null || choice?.genes === undefined ? null : 'warning',
+      announced: run?.state === 'running' && !ofFirstPass ? run.parts.announced : null,
+      tone: run?.state === 'running' ? 'info' : mostPressingTone([
+        run === null ? null : run.tone,
+        ...facts.map(({ tone }) => tone),
       ]),
       facts,
       actions,
-    });
-  }
-
-  /**
-   * Run the analysis again after it was canceled or failed (Run again).
-   * @protected
-   */
-  _runAgain() {
-    if (this._isDestroyed) return;
-    this._trackInteractiveTask(this._runAnalysisIfValid(), 'Analysis');
+      press: run?.state === 'running' ? { label: 'Cancel', onClick: () => { this.cancelRun(); } }
+        : run === null && (apart === null || apart.none) ? null : press,
+    };
+    for (const line of lines) line.set(say);
   }
 
   /**
    * Run request `requestId`'s computation as a cancellable job
    * (`app/jobs/cancellable-job.js`): its signal goes to every read and worker
-   * task; Cancel (in the status view or the job's notification), a new
+   * task; Cancel (in the panel or the job's notification), a new
    * request, closing the window or switching the dataset cancel it.
    * Canceling invalidates the request, so nothing of it is published.
    *
@@ -1346,16 +1696,16 @@ export class BaseAnalysisUI {
       }
     });
     this._registerAnalysisInvalidationCleanup(requestId, () => job.cancel());
-    this._shownJob = job;
-    // A UI without a document (a headless test) has no view to show.
-    if (typeof document !== 'undefined') this._getJobStatusView().show(job);
+    this._followJob(job);
     return job;
   }
 
   /**
-   * End `job` by the outcome of its request: a failure is shown in the
-   * status view and its notification (once), a cancellation is a calm
-   * Canceled. Returns whether it failed.
+   * End `job` by the outcome of its request: a failure is said in the
+   * panel and its notification (once), a cancellation is a calm
+   * Canceled. The console has the error too, but for a refusal
+   * (`shared/run-refusals.js`): the data have no such result to give, and
+   * its sentence is all there is to it. Returns whether it failed.
    *
    * @param {CancellableJob} job
    * @param {unknown} error
@@ -1367,19 +1717,29 @@ export class BaseAnalysisUI {
       job.cancel();
       return false;
     }
-    console.error(`[${this.constructor.name}] ${job.title} failed:`, error);
+    if (!isRunRefusal(/** @type {{code?: string}} */ (error)?.code)) console.error(`[${this.constructor.name}] ${job.title} failed:`, error);
     job.fail(error);
     return true;
   }
 
   /**
-   * Stop showing an ended job (the inputs changed): a running one stays.
+   * Say no more of a job that ended (the inputs changed): a running one stays.
    * @protected
    */
-  _clearJobStatus() {
+  _forgetRun() {
     if (this._shownJob?.running) return;
     this._shownJob = null;
-    this._jobStatus?.show(null);
+    this._jobWatch?.forget();
+  }
+
+  /**
+   * Run when the panel is shown again: a row of the panel is handed its
+   * pages then (`AnalysisUIManager.switchToMode`), a folded window or a
+   * closed section runs through the visibility gate.
+   * @protected
+   */
+  _runOnceShown() {
+    if (this._highlightGate !== null && this._container != null && !isPanelShown(this._container)) this._highlightGate.request();
   }
 
   /**
@@ -1395,18 +1755,16 @@ export class BaseAnalysisUI {
     }
     if (!this._canRunAnalysis()) {
       const invalidationRequestId = this._invalidateAnalysisRequest();
-      this._clearJobStatus();
+      this._forgetRun();
       await this._hidePreview(invalidationRequestId);
       return;
     }
     // Where it cannot draw (its row closed, its window folded, the sidebar
     // hidden) no job starts: a plot's job waits for a place to draw in, and
     // a change of the open cells waits for every job
-    // (`data/open-cells-work.js`). It runs when it is shown: a row of the
-    // panel is handed its pages then (`AnalysisUIManager.switchToMode`), a
-    // folded window or a closed section through the visibility gate.
+    // (`data/open-cells-work.js`). It runs when it is shown.
     if (!this.isShown()) {
-      if (this._highlightGate !== null && this._container != null && !isPanelShown(this._container)) this._highlightGate.request();
+      this._runOnceShown();
       return;
     }
 
@@ -1422,7 +1780,12 @@ export class BaseAnalysisUI {
     if (requestId === null) return;
     const job = this._startAnalysisJob(requestId, { title: this._getJobTitle() });
     try {
-      await this._runAnalysis(requestId, job);
+      const held = this._runReadsGenes() ? this.dataLayer?.whenGenesHeld?.(job.signal) ?? null : null;
+      if (held !== null) {
+        job.step('Reading the matrix');
+        await held;
+      }
+      if (this._isCurrentAnalysisRequest(requestId)) await this._runAnalysis(requestId, job);
       if (this._isCurrentAnalysisRequest(requestId)) job.succeed();
       else job.cancel();
     } catch (err) {
@@ -1430,7 +1793,7 @@ export class BaseAnalysisUI {
         job.cancel();
         return;
       }
-      // The job's status view and notification say why; what the previous
+      // The panel's line and the job's notification say why; what the previous
       // run showed no longer answers the inputs.
       this._failAnalysisJob(job, err);
       await this._hidePreview(requestId);
@@ -1466,7 +1829,7 @@ export class BaseAnalysisUI {
    * @param {import('../../jobs/cancellable-job.js').CancellableJob} job
    */
   async _runAnalysis(requestId, job) {
-    throw new Error('_runAnalysis() must be implemented by subclass');
+    throw Object.assign(new Error('_runAnalysis() must be implemented by subclass'), { code: 'analysis-ui-run-missing' });
   }
 
   // ===========================================================================
@@ -1517,7 +1880,7 @@ export class BaseAnalysisUI {
       typeof region.setAttribute !== 'function' ||
       typeof region.removeAttribute !== 'function'
     ) {
-      throw new TypeError('Analysis busy region must be an element');
+      throw new ContractError('analysis-busy-region', 'Analysis busy region must be an element');
     }
     busyClaimCounts.set(region, (busyClaimCounts.get(region) ?? 0) + 1);
     publishBusyClaims(region);
@@ -1636,8 +1999,8 @@ export class BaseAnalysisUI {
     } catch (error) {
       errors.push(error);
     }
-    this._jobStatus?.destroy();
-    this._jobStatus = null;
+    this._jobWatch?.destroy();
+    this._jobWatch = null;
     this._shownJob = null;
     this._pendingUpdate.cancel();
     // The update that will not run now is settled, so nothing waits for it.
@@ -1671,8 +2034,9 @@ export class BaseAnalysisUI {
         }
         if (this._modal === modal) this._modal = null;
       }
+      this._expandedLine = null;
 
-      if (this._container) {
+      if (this._container && (drawnIn.get(this._container) ?? this) === this) {
         try {
           this._container.innerHTML = '';
         } catch (error) {
@@ -1680,13 +2044,13 @@ export class BaseAnalysisUI {
         }
       }
 
-      this._selectedPages = [];
+      this._chosenPages = null;
       this._lastResult = null;
       this._publishDerivedResultsSafely(null);
       this._currentPageData = null;
       this._isLoading = false;
 
-      const failure = combineLifecycleErrors(
+      const failure = combineErrors(
         errors,
         'Analysis UI destruction failed'
       );

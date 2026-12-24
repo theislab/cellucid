@@ -1,23 +1,19 @@
 /**
  * @fileoverview A history's step records as the session file, the autosave
- * and its store keep them, in one place: which values a step names (the
- * history's own rule, `tree.js` `stepHashes`: before, after and every input
- * it read), every step of a tracker with those its Recently deleted holds,
- * and a step or a journal entry as stored, its parameters and outcome as
- * skeletons (`value-parts.js`).
+ * and its store keep them, in one place: every step of a history with those
+ * its Recently deleted holds, and a step or a journal entry as stored, its
+ * parameters and outcome as skeletons (`value-parts.js`). Which values a step
+ * names is the history's own rule (`tree.js` `stepHashes`).
  *
  * @module app/history/step-records
  */
 
-import { stepHashes } from './tree.js';
 import { splitValue } from './value-parts.js';
 
-export { stepHashes };
-
-/** Every step of a tracker (a record, or a live tracker with a map of steps), those its journal holds included. */
-export function everyStep(tracker) {
-  const steps = tracker.steps instanceof Map ? [...tracker.steps.values()] : [...tracker.steps];
-  for (const entry of tracker.journal ?? []) {
+/** Every step of a history (a record, or a live history with a map of steps), those its journal holds included. */
+export function everyStep(history) {
+  const steps = history.steps instanceof Map ? [...history.steps.values()] : [...history.steps];
+  for (const entry of history.journal ?? []) {
     if (entry.purged) continue;
     steps.push(...entry.before.steps, ...entry.after.steps);
   }

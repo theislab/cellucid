@@ -7,8 +7,8 @@
  * of it is used), and the graph a transform of the UMAP layout reads.
  *
  * A query cell's row of the lists holds its `k` nearest reference cells,
- * nearest first (the neighbour search's query phase, or the exact search of
- * queries: `knnIndices` reference positions, `knnDistances` squared, `−1`
+ * nearest first (`set-search.js`, the reference its one set: `knnIndices`
+ * reference positions, `knnDistances` squared, `−1`
  * past the end of a row that holds fewer; `engine/README.md`, "Between the
  * neighbour search and the neighbour weights"). Its weights, in umap-learn's
  * arithmetic (`../umap-strength.js` computes both kernels' strengths):
@@ -62,8 +62,8 @@ import { ROW_RANGES, boundsOf, countsThenSums, listedOf, rangeFirst } from './ne
 const POINTER_MOST = 2 ** 31 - 1;
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'query-weights': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'query-weights': ${words}`), { code });
 }
 
 export const QUERY_WEIGHTS = defineProgram({
@@ -72,14 +72,14 @@ export const QUERY_WEIGHTS = defineProgram({
 
   shape(params, lengths) {
     const { k, references } = params;
-    if (!Number.isSafeInteger(k) || k < 1) refuse(`k is ${String(k)}, not a whole number of 1 or more (the reference cells a query cell's row holds).`);
-    if (!Number.isSafeInteger(references) || references < 0) refuse(`references is ${String(references)}, not a whole number of 0 or more (the reference cells the lists name).`);
+    if (!Number.isSafeInteger(k) || k < 1) refuse('query-weights-k', `k is ${String(k)}, not a whole number of 1 or more (the reference cells a query cell's row holds).`);
+    if (!Number.isSafeInteger(references) || references < 0) refuse('query-weights-references', `references is ${String(references)}, not a whole number of 0 or more (the reference cells the lists name).`);
     if (lengths.knnIndices % k !== 0 || lengths.knnDistances !== lengths.knnIndices) {
-      refuse(`the lists hold ${formatCountOf(lengths.knnIndices ?? 0, 'index', 'indices')} and ${formatCountOf(lengths.knnDistances ?? 0, 'distance')}, which are not rows of ${k} of each.`);
+      refuse('query-weights-lists-length', `the lists hold ${formatCountOf(lengths.knnIndices ?? 0, 'index', 'indices')} and ${formatCountOf(lengths.knnDistances ?? 0, 'distance')}, which are not rows of ${k} of each.`);
     }
     const n = lengths.knnIndices / k;
     if (n * k > POINTER_MOST || references + n + 1 > POINTER_MOST) {
-      refuse(`${formatCountOf(n, 'query cell')} with ${formatCountOf(k, 'neighbour')} each beside ${formatCountOf(references, 'reference cell')} make a graph a 32-bit row pointer does not count.`);
+      refuse('query-weights-row-pointer-range', `${formatCountOf(n, 'query cell')} with ${formatCountOf(k, 'neighbour')} each beside ${formatCountOf(references, 'reference cell')} make a graph a 32-bit row pointer does not count.`);
     }
     return { n, k, references };
   },
@@ -212,7 +212,7 @@ export const QUERY_WEIGHTS = defineProgram({
 
   *plan(S) {
     const [sum, listed, outside] = yield ['mean'];
-    if (outside > 0) refuse(`${formatCountOf(outside, 'entry', 'entries')} of the lists name a cell past the reference's ${formatCountOf(S.references, 'cell')}.`);
+    if (outside > 0) refuse('query-weights-index-outside', `${formatCountOf(outside, 'entry', 'entries')} of the lists name a cell past the reference's ${formatCountOf(S.references, 'cell')}.`);
     const meanDistance = listed > 0 ? sum / listed : 0;
     const strengths = yield ['strengths', UMAP_SIGMA_MEAN_SHARE * meanDistance];
     // A call's answer is the plan's until its next call: what the summary keeps of it is read now.

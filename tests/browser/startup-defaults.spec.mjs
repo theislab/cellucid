@@ -1,11 +1,27 @@
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome, expectWelcomeShown } from './helpers/welcome.mjs';
+import { dismissWelcome } from './helpers/welcome.mjs';
+
+/** The sidebar's view: its scroll, its top, the end of the find field that stands there, and the headers of Session and Coloring & filtering. */
+function sidebarView(page) {
+  return page.evaluate(() => {
+    const scroller = document.querySelector('#sidebar .sidebar-scroll');
+    const header = id => document.querySelector(`#${id} > summary`).getBoundingClientRect();
+    const coloring = header('coloring-filtering-section');
+    return {
+      scroll: scroller.scrollTop,
+      top: scroller.getBoundingClientRect().top,
+      findFieldBottom: document.querySelector('.find-field').getBoundingClientRect().bottom,
+      sessionHeaderBottom: header('session-section').bottom,
+      coloringHeader: { top: coloring.top, height: coloring.height },
+    };
+  });
+}
 
 const DEFAULT_STARTUP_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&acceptance=startup-defaults-ci`;
 
-test('a plain start: onboarding and the exact defaults, the catalog\'s name on the opening line, and the light studio in the framebuffer', async ({
+test('a catalog\'s default sample opens with the exact defaults, the catalog\'s name on the opening line, and the light studio in the framebuffer', async ({
   page,
 }, testInfo) => {
   const browserErrors = [];
@@ -44,8 +60,8 @@ test('a plain start: onboarding and the exact defaults, the catalog\'s name on t
   });
   await page.goto(DEFAULT_STARTUP_URL, { waitUntil: 'domcontentloaded' });
 
-  await test.step('every startup shows onboarding and adopts the catalog default with exact UI defaults', async () => {
-    await expectWelcomeShown(page);
+  await test.step('every start adopts the default of the catalog the address names, with exact UI defaults', async () => {
+    await dismissWelcome(page);
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     await expect(page.locator('#dataset-select')).toHaveValue(
       'dataset:local-demo:current-ui',
@@ -60,6 +76,23 @@ test('a plain start: onboarding and the exact defaults, the catalog\'s name on t
     for (const id of ['session-section', 'coloring-filtering-section', 'highlighted-cells-section', 'page-analysis-section']) {
       await expect(page.locator(`#${id}`)).toHaveAttribute('open', '');
     }
+    // Coloring & filtering, with the legend of the field the dataset opens
+    // colored by, is the section right under Session.
+    const [session, coloring] = await Promise.all(['#session-section', '#coloring-filtering-section'].map(selector => page.locator(selector).boundingBox()));
+    const between = await page.evaluate(() => [...document.querySelectorAll('#sidebar .accordion-section')]
+      .filter(section => section.getClientRects().length > 0)
+      .map(section => section.getBoundingClientRect())
+      .filter(box => box.top >= document.getElementById('session-section').getBoundingClientRect().bottom
+        && box.top < document.getElementById('coloring-filtering-section').getBoundingClientRect().top).length);
+    expect(coloring.y).toBeGreaterThanOrEqual(session.y + session.height);
+    expect(between).toBe(0);
+    // A first visit opens the sidebar scrolled to it: Session's header is
+    // above the view, the section's header the first row under the find field.
+    const firstVisit = await sidebarView(page);
+    const headerMiddle = firstVisit.coloringHeader.top + firstVisit.coloringHeader.height / 2;
+    expect(firstVisit.sessionHeaderBottom).toBeLessThanOrEqual(firstVisit.top);
+    expect(firstVisit.coloringHeader.top).toBeGreaterThanOrEqual(firstVisit.findFieldBottom);
+    expect(headerMiddle).toBeLessThan(firstVisit.findFieldBottom + firstVisit.coloringHeader.height);
     await expect(page.locator('html')).toHaveAttribute('data-viewer-background', 'studio');
     await expect(page.locator('#background-select')).toHaveValue('studio');
     // The Background menu offers the enum, in its groups and order, with its labels.
@@ -89,14 +122,13 @@ test('a plain start: onboarding and the exact defaults, the catalog\'s name on t
     expect(buildIdentity.meta).toMatch(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
     expect(buildIdentity.footer).toBe(buildIdentity.meta);
 
-    await page.keyboard.press('Escape');
-    await expect(page.locator('#welcome-modal')).toBeHidden();
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await expectWelcomeShown(page);
+    // A later visit opens the sidebar at its top, at Session.
+    await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+    expect((await sidebarView(page)).scroll).toBe(0);
   });
 
   await test.step('a sample opening says the name its catalog gives it from the catalog\'s answer on, never its id', async () => {
-    await expectWelcomeShown(page);
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     const openings = await page.evaluate(() => window.__openings);
     expect(openings.some(text => text.includes('Opening Current UI (named by its catalog)'))).toBe(true);
@@ -104,11 +136,6 @@ test('a plain start: onboarding and the exact defaults, the catalog\'s name on t
   });
 
   await test.step('the default light studio publishes stable light framebuffer pixels', async () => {
-    await dismissWelcome(page);
-    await expect(page.locator('#dataset-name')).toHaveText(
-      'Current UI fixture',
-    );
-
     const evidence = await page.evaluate(async () => {
       const canvas = document.getElementById('glcanvas');
       const gl = canvas.getContext('webgl2');

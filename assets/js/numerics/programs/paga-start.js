@@ -42,8 +42,8 @@ import { draw, key3, unit } from '../rng.js';
 import { rowUnitOf, unitRowEnd, unitRowFirst } from './neighbor-exact.js';
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'paga-start': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'paga-start': ${words}`), { code });
 }
 
 const PLACE_WRITES = ['place', 'nearest', 'centre', 'layoutA', 'layoutB', 'layoutW'];
@@ -55,15 +55,15 @@ export const PAGA_START = defineProgram({
   shape(params, lengths) {
     const { dim, groups, iterations, threshold, seed } = params;
     requireGroupsLayout({ dimensions: dim, iterations, threshold, seed }, refuse);
-    if (!Number.isSafeInteger(groups) || groups < 0) refuse(`groups is how many groups the record has, a whole number of 0 or more, not ${String(groups)}.`);
+    if (!Number.isSafeInteger(groups) || groups < 0) refuse('paga-start-groups', `groups is how many groups the record has, a whole number of 0 or more, not ${String(groups)}.`);
     const n = lengths.codes;
-    if (!Number.isSafeInteger(n) || n < 0) refuse(`codes holds ${formatCountOf(n ?? 0, 'value')}: one a cell.`);
+    if (!Number.isSafeInteger(n) || n < 0) refuse('paga-start-codes-length', `codes holds ${formatCountOf(n ?? 0, 'value')}: one a cell.`);
     const edges = lengths.edgeA;
     if (!Number.isSafeInteger(edges) || lengths.edgeB !== edges || lengths.edgeW !== edges) {
-      refuse(`the edges are three lists of one length, not ${String(lengths.edgeA)}, ${String(lengths.edgeB)} and ${String(lengths.edgeW)}.`);
+      refuse('paga-start-edges-length', `the edges are three lists of one length, not ${String(lengths.edgeA)}, ${String(lengths.edgeB)} and ${String(lengths.edgeW)}.`);
     }
-    if (edges > (groups * (groups - 1)) / 2) refuse(`${formatCountOf(edges, 'edge')} are more than the pairs of ${formatCountOf(groups, 'group')}.`);
-    if (lengths.pos !== 0 && lengths.pos !== groups * dim) refuse(`pos holds ${formatCountOf(lengths.pos, 'value')}: ${dim} for each of ${formatCountOf(groups, 'group')}, or none.`);
+    if (edges > (groups * (groups - 1)) / 2) refuse('paga-start-edges-count', `${formatCountOf(edges, 'edge')} are more than the pairs of ${formatCountOf(groups, 'group')}.`);
+    if (lengths.pos !== 0 && lengths.pos !== groups * dim) refuse('paga-start-pos-length', `pos holds ${formatCountOf(lengths.pos, 'value')}: ${dim} for each of ${formatCountOf(groups, 'group')}, or none.`);
     const rowUnit = rowUnitOf(n);
     return {
       n, dim, groups, edges, iterations, given: lengths.pos === 0 ? 0 : 1,

@@ -35,6 +35,7 @@ import { runInline } from '../assets/js/numerics/engine/inline.js';
 import { GRAPH_EIGEN } from '../assets/js/numerics/programs/graph-eigen.js';
 import { GRAPH_ORDER } from '../assets/js/numerics/programs/graph-order.js';
 import { ORDERED_GRAPH } from '../assets/js/numerics/programs/ordered-graph.js';
+import { MIN_DIST_SPREADS_MOST } from '../assets/js/numerics/facts/umap-layout.js';
 import { exampleGraph } from '../assets/js/numerics/programs/graph-input.js';
 import { draw, key3, makeStream, unit } from '../assets/js/numerics/rng.js';
 import { computeInline } from './helpers/compute-inline.mjs';
@@ -75,17 +76,24 @@ test('umap: its recipe records umap-learn\'s curve for the distances asked, the 
   assert.deepEqual([spectral.start_block, spectral.start_degree, spectral.start_rounds, spectral.start_small_segment], [8, 20, 10, 160]);
   const paga = resolve({ init_pos: 'paga', n_components: 3 }).params;
   assert.deepEqual([paga.paga_iterations, paga.paga_threshold, paga.dimensions], [500, 0.01, undefined]);
-  assert.throws(() => resolve({ init_pos: 'random' }), /starts from pca, spectral, paga/);
+  assert.throws(() => resolve({ init_pos: 'random' }), { code: 'layout-start-unknown' });
   assert.equal(seed, 4);
   assert.deepEqual(columns, {});
   // The learning rate is scanpy's `alpha`, 1 unless asked: a value the numbers depend on, so the recipe holds it.
   assert.equal(METHOD.options.entry('alpha').scanpy, 'alpha');
   assert.equal(resolve({ alpha: 0.5 }).params.alpha, 0.5);
-  assert.throws(() => resolve({ alpha: 0 }), /alpha is 0/);
+  assert.throws(() => resolve({ alpha: 0 }), { code: 'umap-layout-alpha' });
+  // The farthest minimum distance the option takes is one the layout computes, at any spread; past it the option refuses.
+  for (const spread of [0.01, 0.1, 0.5, 1, 2, 10]) {
+    const most = MIN_DIST_SPREADS_MOST * spread;
+    assert.equal(METHOD.options.entry('min_dist').check(most, { spread }), null);
+    assert.doesNotThrow(() => resolve({ spread, min_dist: most }), `spread ${spread}`);
+    assert.match(METHOD.options.entry('min_dist').check(most * 1.01, { spread }), /at most 1\.8 times/);
+  }
   // What the layout program cannot compute is refused before anything is read.
-  assert.throws(() => resolve({ min_dist: 3, spread: 1 }), /min_dist from 0 to under three times/);
-  assert.throws(() => resolve({ n_components: 4 }), /2 or 3 dimensions/);
-  assert.throws(() => resolve({ maxiter: 0 }), /epochs is 0/);
+  assert.throws(() => resolve({ min_dist: 3, spread: 1 }), { code: 'umap-layout-curve-spread' });
+  assert.throws(() => resolve({ n_components: 4 }), { code: 'umap-layout-dimensions' });
+  assert.throws(() => resolve({ maxiter: 0 }), { code: 'umap-layout-count' });
 });
 
 test('umap: after neighbors of the same latent it writes scanpy\'s keys and record, and a layout as true to the latent as umap-learn\'s', () => {

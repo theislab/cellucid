@@ -3,16 +3,22 @@
  *
  * Core selection components for analysis:
  * - Variable selector (categorical/continuous obs fields)
- * - Gene expression selector (searchable dropdown)
+ * - Searchable selector (a long list by typing), and the gene expression selector made of it
  * - Plot type selector
  */
 
 import { createIntentPrefetcher } from '../../../utils/intent-prefetch.js';
 import { setControlAvailability } from '../../../utils/control-availability.js';
 import { NONE_VALUE } from '../../shared/dom-utils.js';
-import { createField, markMissingChoice, missingChoiceLabel } from '../../../ui/components/controls.js';
+import { createControlMark, missingMark } from '../../../ui/components/control-mark.js';
+import { createField } from '../../../ui/components/controls.js';
+import { missingOption } from './select-options.js';
 import { createWindowedListbox } from '../../../ui/components/windowed-listbox.js';
-import { describeUnavailableGene, rankGeneMatches } from '../../../utils/gene-lookup.js';
+import { isFocusGiven } from '../../../ui/core/kept-focus.js';
+import { describeCommonName, describeUnavailableGene, isListed, otherNamesOf, rankGenesNamed } from '../../../utils/gene-lookup.js';
+import { createCommonNamesLookup } from '../../../ui/components/common-names-lookup.js';
+import { commonNameNote, commonNameTitle } from '../../../../data/library/common-names.js';
+import { createGeneNamesLookup, describeGeneNamesPlace } from '../../../ui/components/gene-names-offer.js';
 
 // =============================================================================
 // PLOT REGISTRY - Imported from centralized location
@@ -71,12 +77,11 @@ export function createVariableSelector(options = {}) {
   // missing: the select never shows another choice than the one kept.
   const held = Boolean(selectedValue) && selectedValue !== NONE_VALUE && !variables.some(v => v.key === selectedValue);
   if (held) {
-    const option = document.createElement('option');
-    option.value = selectedValue;
-    option.textContent = missingChoiceLabel(selectedValue);
-    option.selected = true;
-    select.appendChild(option);
+    select.appendChild(missingOption(selectedValue));
+    select.value = selectedValue;
   }
+  const mark = createControlMark(select);
+  mark.set(held ? missingMark() : null);
 
   select.addEventListener('change', () => {
     if (onChange) onChange(select.value === NONE_VALUE ? '' : select.value);
@@ -88,53 +93,62 @@ export function createVariableSelector(options = {}) {
     select.setAttribute('aria-label', ariaLabel);
     container = document.createElement('div');
     container.className = 'control-block field-select';
-    container.appendChild(select);
+    container.append(mark.root, select);
   } else {
-    container = createField({ label, control: select, className: 'field-select' });
+    container = createField({ label, control: select, mark: mark.root, className: 'field-select' });
   }
-  markMissingChoice(select, held);
   return container;
 }
 
 // =============================================================================
-// GENE EXPRESSION SELECTOR
+// SEARCHABLE SELECTOR
 // =============================================================================
 
+/** @typedef {ReadonlyArray<import('../../../state/managers/modality-features.js').SearchableFeature>} GeneFeatures */
+
 /**
- * Create a gene expression searchable dropdown - exactly matches the filtering section pattern
+ * Create a searchable dropdown of one long list (genes, the columns of a
+ * computed table): what is typed is matched as gene names are
+ * (`utils/gene-lookup.js`), best match first, and None stands above every
+ * entry, unless one of them is always chosen (`required`).
  * @param {Object} options
- * @param {Object[]} options.genes - Array of gene variable info objects
- * @param {Function} options.onChange - Callback when selection changes
- * @param {((gene: string, signal: AbortSignal) => Promise<unknown>)|null} [options.prefetch]
- *   Loads a gene the user is about to choose (see utils/intent-prefetch.js)
- * @param {string} options.selectedValue - Currently selected gene
- * @param {string} options.label - Label text
- * @param {string} options.id - Element ID
- * @returns {HTMLElement}
+ * @param {ReadonlyArray<{key: string, label?: string}>} options.entries - What is chosen, each by its key and shown by its label (its key when left out)
+ * @param {(key: string) => void} options.onChange - Called with the key chosen, '' for None
+ * @param {((key: string, signal: AbortSignal) => Promise<unknown>)|null} [options.prefetch]
+ *   Loads an entry the user is about to choose (see utils/intent-prefetch.js)
+ * @param {string} [options.selectedValue] - The key chosen now, '' for None
+ * @param {boolean} [options.required] - Whether an entry is always chosen: no None
+ * @param {string} options.label - Label text; '' for none, where `ariaLabel` names the box
+ * @param {string} options.ariaLabel - What the list is of: names its options, and the box where it has no label
+ * @param {string} options.id - Element ID the box, its list and its container are named by
+ * @param {string} options.nothingListed - What an empty list says
+ * @param {(typed: string, again: () => void) => string} options.nothingMatches - What the list says of a name nothing
+ *   matches; `again` has it asked again, once more is known
+ * @param {GeneFeatures} [options.features] - Of a list of genes: those of its last entries that are features of other modalities
+ * @param {import('../../../../data/gene-names.js').GeneIdentities} [options.identities] - Of genes: what they are known by beside their keys
+ * @param {typeof import('../../../../data/library/dataset-common-names.js').readCommonNames|null} [options.readNames] - Of genes: reads
+ *   their common names (`PD-1`), which find them too
+ * @returns {{root: HTMLElement, select: (key: string) => void, list: (offered: {entries: ReadonlyArray<{key: string, label?: string}>, features?: GeneFeatures}) => void}}
+ *   `select` shows another key as chosen, without `onChange`; `list` offers other entries, a search under way among them too
  */
-export function createGeneExpressionSelector(options = {}) {
-  const {
-    genes = [],
-    onChange,
-    prefetch = null,
-    selectedValue = '',
-    label = 'Gene expression',
-    id = 'analysis-gene-expression'
-  } = options;
-  // Prefetch on intent (utils/intent-prefetch.js): a gene kept active or
+export function createSearchableSelector({ entries: given, features: givenFeatures = [], onChange, prefetch = null, selectedValue = '', required = false, label, ariaLabel, id, nothingListed, nothingMatches, identities = undefined, readNames = null }) {
+  // Prefetch on intent (utils/intent-prefetch.js): an entry kept active or
   // under the pointer is loaded before it is chosen.
-  const genePrefetch = prefetch === null ? null : createIntentPrefetcher(prefetch);
+  const intent = prefetch === null ? null : createIntentPrefetcher(prefetch);
   const intendOption = element => {
     const key = element?.dataset.optionKey;
-    if (genePrefetch !== null && key) genePrefetch.intend(key);
+    if (intent !== null && key) intent.intend(key);
   };
+  const labelOf = entry => entry.label ?? entry.key;
+  let entries = given;
+  let features = givenFeatures;
 
   const wrapper = document.createElement('div');
   wrapper.className = 'searchable-dropdown';
 
   // Search input - styled like obs-select.
   // The list takes Enter, Escape and the arrow keys and carries combobox
-  // semantics, so a gene is picked without a pointer.
+  // semantics, so an entry is picked without a pointer.
   const input = document.createElement('input');
   input.type = 'text';
   input.id = `${id}-search`;
@@ -143,115 +157,171 @@ export function createGeneExpressionSelector(options = {}) {
   input.autocomplete = 'off';
   input.setAttribute('aria-expanded', 'false');
   input.setAttribute('aria-controls', `${id}-dropdown`);
-  if (!label) input.setAttribute('aria-label', 'Gene expression');
+  if (!label) input.setAttribute('aria-label', ariaLabel);
 
   // Dropdown list
   const dropdown = document.createElement('div');
   dropdown.id = `${id}-dropdown`;
   dropdown.className = 'dropdown-list';
-  dropdown.setAttribute('aria-label', 'Gene expression options');
+  dropdown.setAttribute('aria-label', `${ariaLabel} options`);
   dropdown.hidden = true;
 
-  let currentSelectedGene = selectedValue;
+  let chosen = '';
+  /** What the box shows of the key chosen: its entry's label, or the key of one the list does not hold. */
+  let chosenLabel = '';
 
   /**
-   * One windowed combobox list (ui/components/windowed-listbox.js): entry 0
-   * is None, then every gene that matches the search, in gene order. The
-   * chosen gene (None when there is none) is marked `selected`.
+   * One windowed combobox list (ui/components/windowed-listbox.js): option 0
+   * is None (where nothing need be chosen), then every entry that matches the
+   * search, in the list's order.
+   * The chosen entry (None when there is none) is marked `selected`.
    */
-  /** @type {Object[]} Matches of the current search, in gene order. */
+  /** @type {ReadonlyArray<{key: string, label?: string, called?: import('../../../../data/library/common-names.js').CommonName|null}>} Matches of the current search. */
   let matches = [];
 
-  const entryKey = index => (index === 0 ? '' : matches[index - 1].key);
+  /** The options before the matches: None, or nothing. */
+  const before = required ? 0 : 1;
+  const optionKey = index => (index < before ? '' : matches[index - before].key);
 
-  const geneList = createWindowedListbox({
+  const optionList = createWindowedListbox({
     input,
     listbox: dropdown,
     idPrefix: `${id}-option`,
     buildOption: index => {
       const item = document.createElement('div');
-      item.className = index === 0 ? 'dropdown-item text-tertiary' : 'dropdown-item';
-      if (entryKey(index) === currentSelectedGene) item.classList.add('selected');
-      item.dataset.optionKey = entryKey(index);
-      item.textContent = index === 0 ? 'None' : matches[index - 1].key;
+      item.className = index < before ? 'dropdown-item text-tertiary' : 'dropdown-item';
+      if (optionKey(index) === chosen) item.classList.add('selected');
+      item.dataset.optionKey = optionKey(index);
+      item.textContent = index < before ? 'None' : labelOf(matches[index - before]);
+      const called = index < before ? null : matches[index - before].called ?? null;
+      if (called !== null) {
+        const goesBy = document.createElement('span');
+        goesBy.className = 'dropdown-item-note';
+        goesBy.textContent = commonNameNote(called);
+        item.append(' ', goesBy);
+        item.title = commonNameTitle(called);
+      }
       return item;
     },
+    // Left, the box says what is chosen again.
+    onLeave: () => {
+      closeDropdown();
+      showChosen();
+    },
     onActive: index => {
-      if (genePrefetch !== null && index > 0) genePrefetch.intend(entryKey(index));
+      if (intent !== null && index >= before) intent.intend(optionKey(index));
     },
   });
 
-  const updateSelectedDisplay = () => {
-    if (currentSelectedGene) {
-      input.value = currentSelectedGene;
-      input.classList.add('has-selection');
-    } else {
-      input.value = '';
-      input.classList.remove('has-selection');
-    }
+  const showChosen = () => {
+    input.value = chosenLabel;
+    // Emptied for a search, the box says beneath what is chosen still.
+    if (required) input.placeholder = chosenLabel;
+    input.classList.toggle('has-selection', chosen !== '');
   };
 
   const isOpen = () => !dropdown.hidden;
 
-  const commit = (gene) => {
-    // A prefetch of this gene is the load its choice joins; any other is no
+  /** Take `key` as chosen: what the box shows once its list is closed. */
+  const choose = key => {
+    chosen = key;
+    const entry = key === '' ? null : entries.find(each => each.key === key) ?? { key };
+    chosenLabel = entry === null ? '' : labelOf(entry);
+  };
+
+  const commit = key => {
+    // A prefetch of this entry is the load its choice joins; any other is no
     // longer wanted.
-    if (genePrefetch !== null && genePrefetch.current() !== gene) genePrefetch.cancel();
-    currentSelectedGene = gene;
+    if (intent !== null && intent.current() !== key) intent.cancel();
+    choose(key);
     closeDropdown();
-    updateSelectedDisplay();
-    if (onChange) onChange(gene);
+    showChosen();
+    onChange(key);
   };
 
   function closeDropdown() {
     dropdown.hidden = true;
     input.setAttribute('aria-expanded', 'false');
-    geneList.setActive(-1);
+    optionList.setActive(-1);
+    commonNames?.closed();
   }
 
-  // Lower-cased once per list, so a keystroke allocates nothing per gene.
-  const loweredKeys = genes.map(gene => gene.key.toLowerCase());
+  // Lower-cased once per list, so a keystroke allocates nothing per entry.
+  /**
+   * What a search looks through (`utils/gene-lookup.js`), lower-cased once per
+   * list, so a keystroke allocates nothing per entry: of genes their names and
+   * those of other modalities' features, whatever stands beside them in the
+   * list (`CD3 · prot`); of any other list what it shows.
+   */
+  const searchedOf = () => {
+    const named = features.length === 0 ? entries : entries.slice(0, entries.length - features.length);
+    const keys = named.map(identities === undefined ? labelOf : entry => entry.key);
+    return { keys, loweredKeys: keys.map(key => key.toLowerCase()), features, others: identities === undefined ? null : otherNamesOf(keys, identities) };
+  };
+  let searched = searchedOf();
+  const commonNames = readNames === null ? null : createCommonNamesLookup({
+    genes: () => ({ names: searched.keys, identities }),
+    onRead: () => {
+      if (!isOpen() || !isSearching()) return;
+      // The entry the person has moved to stays the active one, wherever the names put it.
+      const at = optionList.getActiveIndex();
+      const moved = at >= before && at !== byDefault ? matches[at - before].key : null;
+      openDropdown();
+      if (moved !== null) optionList.setActive(matches.findIndex(({ key }) => key === moved) + before);
+    },
+    read: readNames,
+  });
+  /** The entry of the open search that Enter takes with nothing done in the list; -1 for none. */
+  let byDefault = -1;
+
+  /** Whether the box holds what is looked for, not what is chosen. */
+  const isSearching = () => input.value.trim().length > 0 && !(chosen !== '' && input.value === chosenLabel);
 
   /**
-   * Open the list for the search in the input (every gene while the input
+   * Open the list for the search in the input (every entry while the input
    * is empty or shows the chosen one), best match first
    * (`utils/gene-lookup.js`). What Enter would choose is active: the best
-   * match of what is typed, else the chosen gene wherever it is listed, else
-   * None. (A gene typed is active over None, so Enter takes it and does not
-   * clear the choice.)
+   * match of what is typed, else the chosen entry wherever it is listed, else
+   * None. (A name typed is active over None, so Enter takes it and does not
+   * clear the choice; a common name of several genes makes none active, and
+   * a line says to choose one.)
    */
   const openDropdown = () => {
     dropdown.hidden = false;
     input.setAttribute('aria-expanded', 'true');
     const filter = input.value.trim();
-    const isShowingSelection = currentSelectedGene && input.value === currentSelectedGene;
-    const searching = filter.length > 0 && !isShowingSelection;
-    matches = searching
-      ? rankGeneMatches(loweredKeys, filter).map(index => genes[index])
-      : genes;
+    const searching = isSearching();
+    // An entry named so needs no other name looked up.
+    const itself = !searching || isListed(searched, filter);
+    if (itself) commonNames?.leave();
+    const known = itself ? null : commonNames?.ask() ?? null;
+    const found = searching ? rankGenesNamed({ ...searched, commonNames: known?.names }, filter) : null;
+    matches = found === null ? entries : found.matches.map(({ position, called }) => ({ ...entries[position], called }));
+    const line = known?.said ?? (found === null ? null : describeCommonName(filter, found.meant));
 
     if (matches.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'dropdown-no-results';
       empty.textContent = searching
-        ? describeUnavailableGene(filter, { kind: 'absent' })
-        : 'This dataset has no gene expression.';
+        ? [line, nothingMatches(filter, () => {
+          if (isOpen() && input.value.trim() === filter) openDropdown();
+        })].filter(Boolean).join(' ')
+        : nothingListed;
       empty.setAttribute('role', 'option');
       empty.setAttribute('aria-disabled', 'true');
       empty.setAttribute('aria-selected', 'false');
-      geneList.showMessage(empty);
+      optionList.showMessage(empty);
       return;
     }
 
-    geneList.reset(matches.length + 1);
-    if (searching) {
-      geneList.setActive(1);
+    optionList.reset(matches.length + before, { note: line });
+    if (found !== null) {
+      byDefault = found.chosen === null ? -1 : found.chosen + before;
+      optionList.setActive(byDefault);
       return;
     }
-    const currentIndex = currentSelectedGene
-      ? matches.findIndex(match => match.key === currentSelectedGene)
-      : -1;
-    geneList.setActive(currentIndex >= 0 ? currentIndex + 1 : 0);
+    const currentIndex = chosen === '' ? -1 : matches.findIndex(match => match.key === chosen);
+    optionList.setActive(currentIndex >= 0 ? currentIndex + before : 0);
   };
 
   dropdown.addEventListener('pointerover', (e) => {
@@ -267,16 +337,23 @@ export function createGeneExpressionSelector(options = {}) {
       ? e.target.closest('.dropdown-item[data-option-key]')
       : null;
     if (item === null || !dropdown.contains(item)) return;
-    e.preventDefault();
     commit(item.dataset.optionKey);
   });
 
-  input.addEventListener('focus', () => {
-    // Clear input to allow searching, but remember selection
-    if (currentSelectedGene) {
+  /** The box emptied for a search, what is chosen remembered, and the whole list open. */
+  const startSearch = () => {
+    if (chosen !== '') {
       input.value = '';
     }
     openDropdown();
+  };
+  input.addEventListener('focus', () => {
+    // Given back by the page (the form was drawn again), the focus starts no search.
+    if (!isFocusGiven(input)) startSearch();
+  });
+  // The box keeps the focus once an entry is chosen: a click on it opens the list again.
+  input.addEventListener('click', () => {
+    if (!isOpen()) startSearch();
   });
 
   input.addEventListener('input', () => {
@@ -288,7 +365,7 @@ export function createGeneExpressionSelector(options = {}) {
       if (!isOpen()) return;
       event.preventDefault();
       closeDropdown();
-      updateSelectedDisplay();
+      showChosen();
       return;
     }
     if (event.key === 'Enter') {
@@ -296,23 +373,14 @@ export function createGeneExpressionSelector(options = {}) {
       // A list closed, or showing why nothing matches, is opened on what is
       // typed: Enter never leaves the box as if nothing happened.
       if (!isOpen()) {
-        if (input.value === currentSelectedGene) return;
+        if (input.value === chosenLabel) return;
         openDropdown();
       }
-      if (geneList.getActiveIndex() < 0) return;
-      commit(entryKey(geneList.getActiveIndex()));
+      if (optionList.getActiveIndex() < 0) return;
+      commit(optionKey(optionList.getActiveIndex()));
       return;
     }
-    geneList.handleKeydown(event, { isOpen, open: openDropdown });
-  });
-
-  input.addEventListener('blur', () => {
-    // Small delay to allow mousedown on items to fire
-    requestAnimationFrame(() => {
-      closeDropdown();
-      // Restore selected value display
-      updateSelectedDisplay();
-    });
+    optionList.handleKeydown(event, { isOpen, open: openDropdown });
   });
 
   const container = label
@@ -325,13 +393,68 @@ export function createGeneExpressionSelector(options = {}) {
   wrapper.appendChild(dropdown);
   if (!label) container.appendChild(wrapper);
 
-  // Set initial state
-  if (selectedValue) {
-    currentSelectedGene = selectedValue;
-    updateSelectedDisplay();
-  }
+  choose(selectedValue);
+  showChosen();
 
-  return container;
+  return {
+    root: container,
+    select: key => {
+      if (key === chosen) return;
+      choose(key);
+      // A search under way is the person's: its box takes the choice when it closes.
+      if (!isOpen()) showChosen();
+    },
+    list: offered => {
+      ({ entries, features = [] } = offered);
+      searched = searchedOf();
+      commonNames?.forget();
+      choose(chosen);
+      if (isOpen()) openDropdown();
+      else showChosen();
+    },
+  };
+}
+
+/**
+ * The searchable dropdown of the dataset's genes.
+ * @param {Object} options
+ * @param {ReadonlyArray<{key: string, label?: string}>} options.genes - The genes, then the features of other modalities (`data/named-gene.js` `geneChoices`)
+ * @param {GeneFeatures} [options.features] - Those features
+ * @param {Function} options.onChange - Callback when selection changes
+ * @param {((gene: string, signal: AbortSignal) => Promise<unknown>)|null} [options.prefetch]
+ *   Loads a gene the user is about to choose (see utils/intent-prefetch.js)
+ * @param {((names: string[], options: {signal: AbortSignal}) => Promise<import('../../../ui/components/gene-names-offer.js').GeneNamesChoice|null>)|null} [options.findNames] -
+ *   Where a name no gene has is in the file (`DataState.findGeneNamesChoice`)
+ * @param {typeof import('../../../../data/library/dataset-common-names.js').readCommonNames|null} [options.readNames] - Reads the common
+ *   names of genes (`PD-1`), which find them too; without it they are found by their own names
+ * @param {string} options.selectedValue - Currently selected gene
+ * @param {string} options.label - Label text
+ * @param {string} [options.ariaLabel] - What the box is named by without a label
+ * @param {string} options.id - Element ID
+ * @param {import('../../../../data/gene-names.js').GeneIdentities} [options.identities] - What the genes are known by beside their names
+ * @returns {ReturnType<typeof createSearchableSelector>}
+ */
+export function createGeneExpressionSelector({ genes = [], features = [], identities = undefined, onChange = () => {}, prefetch = null, findNames = null, readNames = null, selectedValue = '', label = 'Gene expression', ariaLabel = 'Gene expression', id = 'analysis-gene-expression' } = {}) {
+  let foundElsewhere = () => {};
+  const lookup = findNames === null ? null : createGeneNamesLookup({ find: findNames, onFound: () => foundElsewhere() });
+  return createSearchableSelector({
+    entries: genes,
+    features,
+    identities,
+    readNames,
+    onChange,
+    prefetch,
+    selectedValue,
+    label,
+    ariaLabel,
+    id,
+    nothingListed: 'This dataset has no gene expression.',
+    nothingMatches: (typed, again) => {
+      foundElsewhere = again;
+      const found = lookup?.ask([typed]) ?? null;
+      return found === null ? describeUnavailableGene(typed, { kind: 'absent' }) : describeGeneNamesPlace(typed, true, found);
+    },
+  });
 }
 
 // =============================================================================

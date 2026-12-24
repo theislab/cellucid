@@ -41,6 +41,10 @@ function createElement(tagName = 'div') {
     setAttribute(name, value) {
       this.attributes[name] = String(value);
     },
+    removeAttribute(name) {
+      delete this.attributes[name];
+      if (name === 'title') this.title = '';
+    },
     appendChild(child) {
       child.parentElement = this;
       this.children.push(child);
@@ -157,5 +161,68 @@ test('filter-control destroy detaches and fences the delegated list listeners', 
   } finally {
     globalThis.document = previousDocument;
     for (const remove of unprovide) remove();
+  }
+});
+
+test('while a filter moves a row says the cells shown at once, and of how many once the filters rest', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const previousDocument = globalThis.document;
+  globalThis.document = { createElement };
+  try {
+    const activeFiltersEl = createElement();
+    const passes = [];
+    let visible = 900;
+    let counted = null;
+    let finish = null;
+    const ended = async () => { finish(); await Promise.resolve(); await Promise.resolve(); };
+    const controls = initFilterControls({
+      state: {
+        getActiveFiltersStructured: () => [{ id: 'obs-continuous-0', source: 'obs', fieldKey: 'score', type: 'continuous', text: 'score: 1 – 2', enabled: true }],
+        getFilterCellCounts: () => ({ visible, available: counted === visible ? 1500 : null }),
+        countFilterCells({ signal }) {
+          passes.push(signal);
+          return new Promise(resolve => { finish = () => { if (!signal.aborted) counted = visible; resolve(); }; });
+        },
+        getFilteredCount: () => ({ shown: visible, total: 2000 }),
+      },
+      viewer: { hasSnapshots: () => false },
+      dom: { countEl: createElement(), activeFiltersEl },
+    });
+    const count = () => activeFiltersEl.children[0].children[2];
+    controls.render();
+    for (visible of [800, 700, 600]) {
+      t.mock.timers.tick(100);
+      controls.render();
+      assert.equal(count().textContent, String(visible));
+      assert.ok(!count().title, 'no words of a move before');
+    }
+    assert.equal(passes.length, 0, 'no pass while the filter moves');
+    t.mock.timers.tick(150);
+    assert.equal(passes.length, 1, 'one, once it rests');
+    assert.ok(!count().title);
+    await ended();
+    assert.equal(count().title, '600 of 1,500 cells pass this filter');
+    t.mock.timers.tick(1000);
+    assert.equal(passes.length, 1, 'and no other');
+
+    visible = 500;
+    controls.render();
+    t.mock.timers.tick(150);
+    visible = 400;
+    controls.render();
+    assert.equal(passes[1].aborted, true, 'a move stops the count under way');
+    await ended();
+    assert.ok(!count().title);
+    t.mock.timers.tick(150);
+    await ended();
+    assert.equal(count().title, '400 of 1,500 cells pass this filter');
+
+    visible = 300;
+    controls.render();
+    controls.destroy();
+    t.mock.timers.tick(1000);
+    assert.equal(passes.length, 3, 'nothing is counted after the list is gone');
+  } finally {
+    globalThis.document = previousDocument;
   }
 });

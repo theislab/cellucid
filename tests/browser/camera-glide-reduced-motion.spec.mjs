@@ -25,6 +25,9 @@ const camera = page => page.evaluate(() => JSON.stringify(window._cellucidViewer
 /**
  * A fast drag across the canvas, released at once: every event in one task,
  * so the release always lands inside the window that hands it to inertia.
+ * Answers the camera as the release leaves it, read in that task: a glide
+ * lasts a second or so, and on a busy machine a question asked from here can
+ * come after its end.
  */
 function flick(page) {
   return page.evaluate(() => {
@@ -39,6 +42,7 @@ function flick(page) {
     at('mousedown', canvas, 0);
     for (let step = 1; step <= 4; step += 1) at('mousemove', window, step * 24);
     at('mouseup', window, 96);
+    return JSON.stringify(window._cellucidViewer.getCameraState());
   });
 }
 
@@ -59,9 +63,7 @@ test('a flick glides until reduced motion is asked for; under it nothing glides 
   const { context, page } = await open(browser, 'no-preference');
   try {
     await test.step('without the preference a flick glides on, and asking for reduced motion stops it at once', async () => {
-      await flick(page);
-      await frames(page, 1);
-      const released = await camera(page);
+      const released = await flick(page);
       await frames(page, 4);
       expect(await camera(page), 'the camera glides after the release').not.toBe(released);
       await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -73,9 +75,7 @@ test('a flick glides until reduced motion is asked for; under it nothing glides 
 
     await test.step('under reduced motion a flick stops at the release and a zoom arrives at once', async () => {
       await expect.poll(() => sceneQuietness(page), { timeout: 60_000 }).toBe('quiet');
-      await flick(page);
-      await frames(page, 1);
-      const released = await camera(page);
+      const released = await flick(page);
       await frames(page, 8);
       expect(await camera(page), 'no glide after the release').toBe(released);
       expect(

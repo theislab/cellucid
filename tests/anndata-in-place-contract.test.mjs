@@ -19,204 +19,34 @@
  *   folder without consolidated metadata, a group the folder holds but does
  *   not list, and a journal of a newer Cellucid are refused before a byte is
  *   written; a cancelled save is undone at once;
- * - **a crash at every operation in turn**, on every folder kind: the app's
- *   reader reads the folder an adding save left as before (before its
- *   commit) or with each new element whole (after it), a replacing save's
- *   with each element whole or absent, never mixed; every file of the
- *   folder's own keeps its bytes; and the next save finishes it, unless
- *   another program changed the folder since, when it is refused and writes
- *   nothing.
+ * - a table an earlier save wrote is written over itself with its columns or
+ *   its categories named anew, and a modality's column, on the modality's own
+ *   cells;
+ * - a save cut short is not finished over a folder another program changed
+ *   since: the next save is refused, and writes nothing.
+ *
+ * A crash at every operation in turn, on every folder kind, is
+ * `anndata-in-place-crashes.mjs`'s (run in the files
+ * `anndata-in-place-crashes-<k>-of-3.test.mjs`, beside one another). The
+ * folders and the saves are `helpers/in-place-fixtures.mjs`'.
  *
  * What anndata, zarr-python, mudata, scanpy and cellucid-r read of these
- * folders is `anndata-in-place-cross-language.test.mjs`'s.
+ * folders is `anndata-round-trip-cross-language-folders.mjs`'s.
  */
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import test from 'node:test';
 
-import { IN_PLACE_ATTRIBUTE, IN_PLACE_JOURNAL, IN_PLACE_RECORD, inPlaceEntries, removeInterruptedRecord, writeInPlace } from '../assets/js/data/anndata/write/in-place.js';
+import { IN_PLACE_JOURNAL, removeInterruptedRecord } from '../assets/js/data/anndata/write/in-place.js';
+import { IN_PLACE_ATTRIBUTE } from '../assets/js/data/anndata/write/copy.js';
 import { REPLACING_SUFFIX } from '../assets/js/formats/zarr/stores/folder-writer.js';
-import { folderFilesAfter } from '../assets/js/formats/zarr/stores/directory.js';
-import { isArrayNode, isGroup } from '../assets/js/formats/store.js';
 import { frameRows } from '../assets/js/data/anndata/elements.js';
 import { elementPath } from '../assets/js/data/anndata/element-slots.js';
 import { copyFolder, diskOperations, filesOf, folderFiles, folderHandle, memoryFolder } from './helpers/folder-handle.mjs';
-import { directoryStore, openZarr } from '../assets/js/formats/zarr/index.js';
-import { copyEntries, elementsStore, extractStore, openFolder, presentedWith } from './helpers/in-place-fixtures.mjs';
+import { copyToMemory, openCopy } from './helpers/anndata-copy.mjs';
+import { additions, asRead, consolidatedKeys, copyEntries, elementsStore, FOLDERS, makeFolder, open, ownValues, planned, presentedWith, recordKey, rewritable, sameValues, save, storedColumns, takenIn, valuesBelow } from './helpers/in-place-fixtures.mjs';
 import { mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from './helpers/volume.mjs';
 
-// ---------------------------------------------------------------------------
-// The folders.
-
-const ANNDATA = 'anndata/anndata-0.12.19.zip';
-
-/** Each folder a save is made into: where it comes from, and what is taken out of it. */
-const FOLDERS = [
-  { name: 'Zarr v2, consolidated (anndata 0.12)', corpus: ANNDATA, inner: 'obs_categoricals.v2.zarr.zip' },
-  { name: 'Zarr v3, consolidated (anndata 0.12)', corpus: ANNDATA, inner: 'obs_categoricals.v3.zarr.zip' },
-  { name: 'Zarr v2 without .zmetadata', corpus: ANNDATA, inner: 'obs_categoricals.v2.zarr.zip', listed: true },
-  { name: 'Zarr v3 without consolidated metadata', corpus: ANNDATA, inner: 'obs_categoricals.v3.zarr.zip', listed: true },
-  { name: 'frames with no columns', corpus: ANNDATA, inner: 'obs_no_columns.v2.zarr.zip' },
-  { name: 'a Cellucid-ready store', corpus: null, inner: 'cellucid-ready/ready.zarr.zip' },
-  { name: 'a MuData (Zarr v3)', corpus: 'mudata/mudata-0.4.1.zip', inner: 'citeseq.zarr.zip' },
-];
-
-/** The folder of `spec`, extracted into `directory`, its consolidated metadata taken out where it is listed. */
-async function makeFolder(directory, spec) {
-  await extractStore(directory, spec.corpus, spec.inner);
-  if (spec.listed) {
-    if (readdirSync(directory).includes('.zmetadata')) unlinkSync(path.join(directory, '.zmetadata'));
-    else {
-      const root = JSON.parse(readFileSync(path.join(directory, 'zarr.json'), 'utf8'));
-      delete root.consolidated_metadata;
-      writeFileSync(path.join(directory, 'zarr.json'), JSON.stringify(root, null, 2));
-    }
-  }
-  return directory;
-}
-
-// ---------------------------------------------------------------------------
-// The elements a save adds, presented beside the folder's own.
-
-/**
- * What a save adds to the folder open as `opened`, at `generation` (values
- * differ by it): mounted results (an obs categorical, an obsm array, a
- * graph, an uns record; in a MuData a modality's obsm), and the changes'
- * own (an obs column, colours, Cellucid's records).
- */
-async function additions(opened, generation = 1, { few = false } = {}) {
-  const nObs = frameRows(opened.root.get('obs'));
-  const modality = Array.isArray(opened.root.modalities) ? opened.root.modalities[0] : null;
-  const entries = 3 * nObs;
-  const store = await elementsStore(async writer => {
-    for (const group of ['obs', 'obsm', 'obsp', 'uns']) writer.dict(group);
-    await writer.column('obs/leiden', { kind: 'categorical', codes: Int8Array.from({ length: nObs }, (_, i) => (i + generation) % 3), categories: ['0', '1', '2'], ordered: false }, 'cell');
-    await writer.array('obsm/X_new', { values: Float32Array.from({ length: nObs * 2 }, (_, i) => i / 7 + generation), shape: [nObs, 2], role: 'cell-rows' });
-    await writer.sparse('obsp/new_graph', {
-      format: 'csr',
-      shape: [nObs, nObs],
-      data: { values: Float32Array.from({ length: entries }, (_, i) => (i % 5) / 4 + generation) },
-      indices: { values: Int32Array.from({ length: entries }, (_, i) => (Math.floor(i / 3) + 1 + (i % 3)) % nObs) },
-      indptr: { values: Int32Array.from({ length: nObs + 1 }, (_, i) => 3 * i) },
-    });
-    await writer.unsValue('uns/leiden', { params: { resolution: generation, n_iterations: -1 } });
-    if (modality !== null) {
-      writer.dict('mod');
-      writer.dict(`mod/${modality.name}`);
-      writer.dict(`mod/${modality.name}/obsm`);
-      await writer.array(`mod/${modality.name}/obsm/X_mod`, { values: Float64Array.from({ length: modality.nCells * 3 }, (_, i) => -i * generation), shape: [modality.nCells, 3], role: 'cell-rows' });
-    }
-  });
-  const mounted = [
-    { slot: 'obs', key: 'leiden' },
-    { slot: 'obsm', key: 'X_new' },
-    { slot: 'obsp', key: 'new_graph' },
-    { slot: 'uns', key: 'leiden' },
-    ...(modality === null ? [] : [{ slot: 'obsm', key: 'X_mod', modality: modality.name }]),
-  ].filter(element => !few || element.slot === 'obs' || element.slot === 'obsm');
-  const root = presentedWith(opened.root, mounted.map(element => ({ path: elementPath(element), node: store.get(elementPath(element)) })));
-  const changes = {
-    obs: [{ name: 'mine', column: { kind: 'numbers', values: Float32Array.from({ length: nObs }, (_, i) => i * generation) } }],
-    uns: { mine_colors: ['#ff0000', `#00ff0${generation}`] },
-    cellucid: { computed: JSON.stringify([{ id: `leiden-${generation}`, method: 'leiden', recipe: {}, keys: ['obs/leiden', 'uns/leiden'] }]) },
-  };
-  const ids = element => (element.key === 'mine' || element.key === 'mine_colors' ? `field-${generation}` : `result-${generation}`);
-  const write = [...mounted, { slot: 'obs', key: 'mine' }, { slot: 'uns', key: 'mine_colors' }].map(element => ({ ...element, modality: element.modality ?? null, id: ids(element) }));
-  return { root, store, write, changes };
-}
-
-/** The key of an element in the `in_place` record. */
-const recordKey = element => `${element.modality === null ? '' : `${element.modality}:`}${element.slot}/${element.key}`;
-
-/**
- * A save planned against the folder as opened, as a plan of the page plans
- * one: each element replaced where an earlier save wrote it (both marks name
- * it alike), else written; each of `remove` removed where an earlier save
- * wrote it.
- */
-function planned(opened, adding, { remove = [] } = {}) {
-  const marks = new Map(opened.recorded.map(entry => [entry.key, entry.id]));
-  const ours = element => marks.has(recordKey(element)) && attributeOf(opened, element) === marks.get(recordKey(element));
-  return {
-    root: adding.root,
-    write: adding.write,
-    replace: adding.write.filter(ours).map(element => ({ ...element, id: marks.get(recordKey(element)) })),
-    remove: remove.filter(ours).map(element => ({ ...element, id: marks.get(recordKey(element)) })),
-    changes: adding.changes,
-  };
-}
-
-function attributeOf(opened, element) {
-  return opened.root.get(elementPath(element))?.attrs?.[IN_PLACE_ATTRIBUTE] ?? null;
-}
-
-/** Open a folder as the app does, with its `in_place` record read. */
-async function open(directory) {
-  const opened = await openFolder(directory);
-  const node = opened.root.get(`uns/cellucid/${IN_PLACE_RECORD}`);
-  return { ...opened, recorded: node === null || node === undefined ? [] : inPlaceEntries(await node.read()) };
-}
-
-/** Save into the folder at `directory` as opened (`onRecovered`: told what undoing a failed save changed). */
-function save(directory, opened, request, { disk = diskOperations(), readOptions = {}, onRecovered = null } = {}) {
-  return writeInPlace(request.root, folderHandle(directory, disk), request, { read: opened.files, zarrFormat: opened.zarrVersion, readOptions, onRecovered });
-}
-
-/** Each file of `files` as a save checks the folder against it: its size and time, by key. */
-const asRead = files => Object.fromEntries([...files].map(([key, file]) => [key, [file.size, file.lastModified]]).sort(([a], [b]) => (a < b ? -1 : 1)));
-
-/** The folder as opened, with what a save, or the undoing of one, says it changed: as the reader takes it in. */
-const takenIn = (opened, { files, gone }) => ({ ...opened, files: folderFilesAfter(opened.files, { files, removed: gone }) });
-
-// ---------------------------------------------------------------------------
-// Reading what a folder holds.
-
-/** Every array below `node`, by its path, read whole. */
-async function valuesBelow(node, at = '', out = new Map()) {
-  if (isArrayNode(node)) {
-    out.set(at, await node.read());
-    return out;
-  }
-  if (!isGroup(node)) return out;
-  for (const key of node.keys()) await valuesBelow(node.get(key), at === '' ? key : `${at}/${key}`, out);
-  return out;
-}
-
-function bitsOf(values) {
-  if (ArrayBuffer.isView(values)) return Buffer.from(values.buffer, values.byteOffset, values.byteLength).toString('hex');
-  return JSON.stringify(values, (_, value) => (typeof value === 'bigint' ? `${value}n` : value));
-}
-
-function sameValues(actual, expected, label) {
-  assert.ok(actual !== undefined, `${label} is there`);
-  assert.equal(bitsOf(actual), bitsOf(expected), `${label} holds the same values`);
-}
-
-/** The keys of the consolidated metadata of a folder, or null without one. */
-function consolidatedKeys(directory) {
-  const names = readdirSync(directory);
-  if (names.includes('.zmetadata')) return Object.keys(JSON.parse(readFileSync(path.join(directory, '.zmetadata'), 'utf8')).metadata);
-  if (!names.includes('zarr.json')) return null;
-  const root = JSON.parse(readFileSync(path.join(directory, 'zarr.json'), 'utf8'));
-  return root.consolidated_metadata == null ? null : Object.keys(root.consolidated_metadata.metadata);
-}
-
-/** The `column-order` the folder's `obs` stores (a MuData's global obs: its own columns only). */
-function storedColumns(files) {
-  const document = JSON.parse(new TextDecoder().decode(files.get('obs/.zattrs') ?? files.get('obs/zarr.json')));
-  return document.attributes?.['column-order'] ?? document['column-order'];
-}
-
-/** Whether a key is a document the protocol may rewrite: the consolidated metadata, a frame's, a record's file. */
-function rewritable(key, frames) {
-  return key === '.zmetadata' || key === 'zarr.json' || key.startsWith('uns/cellucid/') ||
-    frames.some(frame => key === `${frame}/.zattrs` || key === `${frame}/zarr.json`);
-}
-
-/** The values of every array of the folder's own elements, as the app reads them. */
-async function ownValues(opened) {
-  return valuesBelow(opened.root);
-}
 
 // ---------------------------------------------------------------------------
 
@@ -335,6 +165,124 @@ test('a second save replaces and removes only what an earlier save wrote, as bot
   }
 });
 
+test('a table an earlier save wrote is written over itself with its columns named anew, as a copy names them: their values and the rest of the folder as they were', async t => {
+  for (const spec of [FOLDERS[0], FOLDERS[1]]) {
+    const directory = await makeFolder(path.join(memoryFolder(t), 'store.zarr'), spec);
+    const first = await open(directory);
+    const rows = frameRows(first.root.get('obs'));
+    const columns = ['Program 1', 'Program 2'];
+    const valueOf = (row, place) => row / 4 + 100 * place;
+    const store = await elementsStore(async writer => {
+      writer.dict('obsm');
+      writer.group('obsm/X_found', { 'encoding-type': 'dataframe', 'encoding-version': '0.2.0', _index: '_index', 'column-order': columns });
+      await writer.column('obsm/X_found/_index', { kind: 'strings', values: Array.from({ length: rows }, (_, row) => `cell-${row}`) });
+      for (const [place, name] of columns.entries()) {
+        await writer.column(`obsm/X_found/${name}`, { kind: 'numbers', values: Float32Array.from({ length: rows }, (_, row) => valueOf(row, place)) });
+      }
+    });
+    const table = { slot: 'obsm', key: 'X_found', modality: null, id: 'result-1' };
+    const saved = { write: [table], replace: [], remove: [] };
+    const record = { computed: JSON.stringify([{ id: 'result-1', code: '', method: 'gene-programs', recipe: {}, keys: ['obsm/X_found'] }]) };
+    await save(directory, first, { root: presentedWith(first.root, [{ path: 'obsm/X_found', node: store.get('obsm/X_found') }]), ...saved, changes: { cellucid: record } });
+
+    // A name another column gives up: the values stay in their places.
+    const second = await open(directory);
+    const before = filesOf(directory);
+    const named = { tableColumns: { 'obsm/X_found': ['Program 2', 'Interferon'] } };
+    const copied = await openCopy((await copyToMemory(second.root, { changes: named })).bytes);
+    t.after(() => copied.root.close?.());
+    await save(directory, second, { root: second.root, ...saved, replace: [table], changes: { ...named, cellucid: record } });
+    const again = await open(directory);
+    for (const [root, where] of [[copied.root, 'the copy'], [again.root, 'the folder']]) {
+      const held = root.get('obsm/X_found');
+      assert.deepEqual(Array.from(held.attrs['column-order']), named.tableColumns['obsm/X_found'], `${spec.name}: ${where}`);
+      assert.deepEqual([...held.keys()].sort(), ['Interferon', 'Program 2', '_index'], `${spec.name}: ${where}`);
+      for (const [place, name] of named.tableColumns['obsm/X_found'].entries()) {
+        assert.deepEqual(Array.from(await held.get(name).read()), Array.from({ length: rows }, (_, row) => Math.fround(valueOf(row, place))), `${spec.name}: ${where}, ${name}`);
+      }
+    }
+    assert.equal(again.root.get('obsm/X_found').attrs[IN_PLACE_ATTRIBUTE], 'result-1', spec.name);
+    const after = filesOf(directory);
+    for (const [key, bytes] of before) {
+      if (!key.startsWith('obsm/X_found/') && !rewritable(key, [])) assert.ok(Buffer.from(after.get(key)).equals(Buffer.from(bytes)), `${spec.name}: ${key}`);
+    }
+    // One name a column, no two alike, of a table the dataset holds.
+    for (const [given, code] of [
+      [{ 'obsm/X_found': ['Interferon'] }, 'copy-table-columns'], [{ 'obsm/X_found': ['a', 'a'] }, 'copy-table-columns'], [{ 'obsm/X_absent': ['a', 'b'] }, 'copy-table-absent'],
+      [{ 'obsm/X_found': ['a/b', 'c'] }, 'store-name-path'],
+    ]) await assert.rejects(copyToMemory(second.root, { changes: { tableColumns: given } }), { code });
+  }
+});
+
+test('a table an earlier save wrote is written over itself with its categories named anew: its other columns and the rest of the folder as they were', async t => {
+  for (const spec of [FOLDERS[0], FOLDERS[1]]) {
+    const directory = await makeFolder(path.join(memoryFolder(t), 'store.zarr'), spec);
+    const first = await open(directory);
+    const store = await elementsStore(async writer => {
+      writer.dict('uns');
+      writer.group('uns/pairs', { 'encoding-type': 'dataframe', 'encoding-version': '0.2.0', _index: '_index', 'column-order': ['source', 'target', 'rank'] });
+      await writer.column('uns/pairs/_index', { kind: 'numbers', values: BigInt64Array.of(0n, 1n, 2n) });
+      await writer.column('uns/pairs/source', { kind: 'strings', values: ['T', 'B', 'T'] });
+      await writer.column('uns/pairs/target', { kind: 'categorical', codes: Int8Array.of(1, 0, 0), categories: ['B', 'T'], ordered: false });
+      await writer.column('uns/pairs/rank', { kind: 'numbers', values: Float32Array.of(0.5, NaN, 1) });
+    });
+    const pairs = { slot: 'uns', key: 'pairs', modality: null, id: 'result-1' };
+    const saved = { write: [pairs], replace: [], remove: [] };
+    const record = { computed: JSON.stringify([{ id: 'liana-1', code: '', method: 'liana', recipe: {}, keys: ['uns/pairs'] }]) };
+    await save(directory, first, { root: presentedWith(first.root, [{ path: 'uns/pairs', node: store.get('uns/pairs') }]), ...saved, changes: { cellucid: record } });
+
+    const second = await open(directory);
+    const before = filesOf(directory);
+    const names = { T: 'B', B: 'B cell' };
+    await save(directory, second, { root: second.root, ...saved, replace: [pairs], changes: { tableNames: { 'uns/pairs': { columns: ['source', 'target'], names } }, cellucid: record } });
+    const again = await open(directory);
+    const table = again.root.get('uns/pairs');
+    assert.equal(table.attrs[IN_PLACE_ATTRIBUTE], 'result-1', spec.name);
+    assert.deepEqual(Array.from(table.attrs['column-order']), ['source', 'target', 'rank']);
+    assert.deepEqual(Array.from(await table.get('source').read(), String), ['B', 'B cell', 'B']);
+    assert.deepEqual(Array.from(await table.get('target/categories').read(), String), ['B cell', 'B']);
+    const after = filesOf(directory);
+    for (const [key, bytes] of before) {
+      if (!key.startsWith('uns/pairs/source') && !key.startsWith('uns/pairs/target/categories') && !rewritable(key, [])) assert.ok(Buffer.from(after.get(key)).equals(Buffer.from(bytes)), `${spec.name}: ${key}`);
+    }
+  }
+});
+
+test('a column of a modality an earlier save wrote is written over itself relabeled, on the modality\'s own cells, its colors in the modality\'s uns', async t => {
+  const directory = await makeFolder(path.join(memoryFolder(t), 'store.zarr'), FOLDERS[6]);
+  const first = await open(directory);
+  const modality = first.root.modalities.at(-1).name;
+  const measured = frameRows(first.root.get(`mod/${modality}/obs`));
+  const at = `mod/${modality}/obs/clusters`;
+  const codes = Int8Array.from({ length: measured }, (_, row) => row % 3);
+  const store = await elementsStore(async writer => {
+    for (const group of ['mod', `mod/${modality}`, `mod/${modality}/obs`]) writer.dict(group);
+    await writer.column(at, { kind: 'categorical', codes, categories: ['0', '1', '2'], ordered: false });
+  });
+  const clusters = { slot: 'obs', key: 'clusters', modality, id: 'result-1' };
+  const record = { computed: JSON.stringify([{ id: 'result-1', code: '', method: 'leiden', recipe: {}, keys: [`${modality}:obs/clusters`] }]) };
+  await save(directory, first, { root: presentedWith(first.root, [{ path: at, node: store.get(at) }]), write: [clusters], replace: [], remove: [], changes: { cellucid: record } });
+
+  const second = await open(directory);
+  // Every cell's code as the page holds it: the modality's row of the cell, none on one it did not measure.
+  const held = await second.root.get(`obs/${modality}:clusters/codes`).read();
+  const column = { kind: 'categorical', codes: Int8Array.from(held), categories: ['zero', '1', '2'], ordered: false };
+  const colors = { slot: 'uns', key: 'clusters_colors', modality, id: 'field-1' };
+  const before = filesOf(directory);
+  await save(directory, second, {
+    root: second.root, write: [clusters, colors], replace: [clusters], remove: [],
+    changes: { obs: [{ name: 'clusters', modality, column }], modalityUns: { [modality]: { clusters_colors: ['#111111', '#222222', '#333333'] } }, cellucid: record },
+  });
+  const again = await open(directory);
+  assert.deepEqual(Array.from(await again.root.get(`${at}/categories`).read(), String), ['zero', '1', '2']);
+  assert.deepEqual(Array.from(await again.root.get(`${at}/codes`).read(), Number), [...codes]);
+  assert.deepEqual(Array.from(await again.root.get(`mod/${modality}/uns/clusters_colors`).read(), String), ['#111111', '#222222', '#333333']);
+  const after = filesOf(directory);
+  for (const [key, bytes] of before) {
+    if (!key.startsWith(`${at}/`) && !rewritable(key, [`mod/${modality}/obs`])) assert.ok(Buffer.from(after.get(key)).equals(Buffer.from(bytes)), key);
+  }
+});
+
 test("a file's own element, and one whose mark another program took away, is never replaced or removed", async t => {
   const directory = await makeFolder(path.join(memoryFolder(t), 'store.zarr'), FOLDERS[0]);
   const first = await open(directory);
@@ -349,12 +297,12 @@ test("a file's own element, and one whose mark another program took away, is nev
   // Each refusal says which element by its path, and why by its key.
   const refused = (code, path) => error => error.code === code && error.message.startsWith(`${path} `);
   await assert.rejects(save(directory, opened, { ...planned(opened, theirs), write: [...theirs.write, own], replace: [own] }),
-    refused('FOLDERS_OWN', 'obs/plain'));
+    refused('folder-element-own', 'obs/plain'));
   assert.deepEqual(filesOf(directory), before, 'nothing is written');
   // Written over without a replace: refused as a key the folder holds.
-  await assert.rejects(save(directory, opened, { ...planned(opened, theirs), replace: [] }), { code: 'IN_FOLDER_ALREADY' });
+  await assert.rejects(save(directory, opened, { ...planned(opened, theirs), replace: [] }), { code: 'folder-element-there' });
   assert.deepEqual(filesOf(directory), before, 'nothing is written');
-  await assert.rejects(save(directory, opened, { root: theirs.root, write: [], remove: [own], changes: {} }), refused('FOLDERS_OWN', 'obs/plain'));
+  await assert.rejects(save(directory, opened, { root: theirs.root, write: [], remove: [own], changes: {} }), refused('folder-element-own', 'obs/plain'));
 
   // Another program rewrote obs/leiden's attributes, as anndata writes them: its mark is gone.
   const attributes = path.join(directory, 'obs/leiden/.zattrs');
@@ -364,11 +312,11 @@ test("a file's own element, and one whose mark another program took away, is nev
   opened = await open(directory);
   before = filesOf(directory);
   const leiden = { slot: 'obs', key: 'leiden', modality: null, id: 'result-1' };
-  await assert.rejects(save(directory, opened, { ...planned(opened, theirs), replace: [leiden] }), refused('FOLDERS_OWN', 'obs/leiden'));
-  await assert.rejects(save(directory, opened, { root: theirs.root, write: [], remove: [leiden], changes: {} }), refused('FOLDERS_OWN', 'obs/leiden'));
+  await assert.rejects(save(directory, opened, { ...planned(opened, theirs), replace: [leiden] }), refused('folder-element-own', 'obs/leiden'));
+  await assert.rejects(save(directory, opened, { root: theirs.root, write: [], remove: [leiden], changes: {} }), refused('folder-element-own', 'obs/leiden'));
   // The record names another id than the element's mark: the folder's own too.
   await assert.rejects(save(directory, opened, { root: theirs.root, write: [], remove: [{ slot: 'obsm', key: 'X_new', modality: null, id: 'result-9' }], changes: {} }),
-    refused('FOLDERS_OWN', 'obsm/X_new'));
+    refused('folder-element-own', 'obsm/X_new'));
   assert.deepEqual(filesOf(directory), before, 'nothing is written');
 });
 
@@ -382,7 +330,7 @@ test('a folder changed since it was read, another tab saving into it, and a jour
   const text = readFileSync(attributes, 'utf8');
   writeFileSync(attributes, `${text}\n`);
   let before = filesOf(directory);
-  await assert.rejects(save(directory, opened, planned(opened, adding)), { code: 'FOLDER_CHANGED' });
+  await assert.rejects(save(directory, opened, planned(opened, adding)), { code: 'folder-changed' });
   assert.deepEqual(filesOf(directory), before, 'nothing is written');
   writeFileSync(attributes, text);
 
@@ -391,7 +339,7 @@ test('a folder changed since it was read, another tab saving into it, and a jour
   writeFileSync(path.join(directory, 'obsm', 'X_new'), 'not a node');
   before = filesOf(directory);
   await assert.rejects(save(directory, fresh, planned(fresh, await additions(fresh))),
-    error => error.code === 'IN_FOLDER_ALREADY' && error.message.startsWith('obsm/X_new '));
+    error => error.code === 'folder-element-there' && error.message.startsWith('obsm/X_new '));
   assert.deepEqual(filesOf(directory), before, 'nothing is written');
   unlinkSync(path.join(directory, 'obsm', 'X_new'));
 
@@ -400,18 +348,18 @@ test('a folder changed since it was read, another tab saving into it, and a jour
   const request = planned(reopened, await additions(reopened));
   const [a, b] = await Promise.allSettled([save(directory, reopened, request), save(directory, reopened, request)]);
   assert.equal([a, b].filter(outcome => outcome.status === 'fulfilled').length, 1, 'one of two saves at once runs');
-  assert.equal([a, b].find(outcome => outcome.status === 'rejected').reason.code, 'FOLDER_BUSY');
+  assert.equal([a, b].find(outcome => outcome.status === 'rejected').reason.code, 'folder-save-elsewhere');
 
   // A journal of a newer Cellucid: refused, never taken for none.
   const later = await open(directory);
   writeFileSync(path.join(directory, IN_PLACE_JOURNAL), JSON.stringify({ cellucid: 'cellucid-in-place', version: 99, stage: 'write' }));
   before = filesOf(directory);
-  await assert.rejects(save(directory, later, planned(later, await additions(later, 2))), { code: 'JOURNAL_UNREADABLE' });
+  await assert.rejects(save(directory, later, planned(later, await additions(later, 2))), { code: 'folder-journal-unreadable' });
   assert.deepEqual(filesOf(directory), before, 'nothing is written');
   // A journal of a save in another Zarr format than the folder's: refused, never finished as this format.
   writeFileSync(path.join(directory, IN_PLACE_JOURNAL), JSON.stringify({ cellucid: 'cellucid-in-place', version: 1, zarr_format: 3, stage: 'write', add: [], hide: [], frames: {} }));
   before = filesOf(directory);
-  await assert.rejects(save(directory, later, planned(later, await additions(later, 2))), { code: 'JOURNAL_OTHER_FORMAT' });
+  await assert.rejects(save(directory, later, planned(later, await additions(later, 2))), { code: 'folder-journal-other-format' });
   assert.deepEqual(filesOf(directory), before, 'nothing is written');
 
   // Two tabs that read a folder without consolidated metadata alike, saving one after the other: the first makes
@@ -424,7 +372,7 @@ test('a folder changed since it was read, another tab saving into it, and a jour
     const recorded = [{ key: 'obsm/X_new', id: 'result-1' }];
     assert.deepEqual((await open(listed)).recorded, recorded, `${spec.name}: the first tab's save is recorded`);
     before = filesOf(listed);
-    await assert.rejects(save(listed, tabB, savingOnly(await additions(tabB, 2), ['obsp/new_graph'])), { code: 'FOLDER_CHANGED' }, `${spec.name}: the second tab is refused`);
+    await assert.rejects(save(listed, tabB, savingOnly(await additions(tabB, 2), ['obsp/new_graph'])), { code: 'folder-changed' }, `${spec.name}: the second tab is refused`);
     assert.deepEqual(filesOf(listed), before, `${spec.name}: nothing is written`);
   }
 
@@ -437,7 +385,7 @@ test('a folder changed since it was read, another tab saving into it, and a jour
     writeGroup(unlisted, 'uns/cellucid/notes', opened.zarrVersion, { kept: true });
     const holding = await open(unlisted);
     before = filesOf(unlisted);
-    await assert.rejects(save(unlisted, holding, planned(holding, await additions(holding))), error => error.code === 'FOLDER_HOLDS_UNLISTED' && error.message.includes('uns/cellucid'), `${spec.name}: refused`);
+    await assert.rejects(save(unlisted, holding, planned(holding, await additions(holding))), error => error.code === 'folder-holds-unlisted' && error.message.includes('uns/cellucid'), `${spec.name}: refused`);
     assert.deepEqual(filesOf(unlisted), before, `${spec.name}: nothing is written`);
   }
 });
@@ -468,7 +416,7 @@ test('a save cancelled, or failing, while it writes is undone at once', async t 
     const controller = new AbortController();
     let files = 0;
     const disk = diskOperations({ fail: kind => { if (kind === 'make file' && ++files === 6) controller.abort(new DOMException('Cancelled', 'AbortError')); } });
-    await assert.rejects(save(directory, opened, planned(opened, await additions(opened)), { disk, readOptions: { signal: controller.signal } }), /Cancelled|abort/i);
+    await assert.rejects(save(directory, opened, planned(opened, await additions(opened)), { disk, readOptions: { signal: controller.signal } }), error => error === controller.signal.reason);
     assert.deepEqual(filesOf(directory), before, `${spec.name}: the folder is as it was`);
 
     let closes = 0;
@@ -536,7 +484,7 @@ test('a save undone after it hid what it replaces says what the undoing changed:
     assert.deepEqual(asRead(takenIn(opened, changes).files), asRead(folderFiles(directory)), `${spec.name}: the files as said`);
     const adding = await additions(opened, 3);
     const fresh = { root: adding.root, write: adding.write, replace: [], remove: [], changes: adding.changes };
-    await assert.rejects(save(directory, opened, fresh), error => error.code === 'FOLDER_CHANGED');
+    await assert.rejects(save(directory, opened, fresh), error => error.code === 'folder-changed');
     const result = await save(directory, takenIn(opened, changes), fresh);
     assert.deepEqual(result.written.map(key).sort(), fresh.write.map(key).sort(), `${spec.name}: every element written again`);
   }
@@ -565,7 +513,7 @@ async function crashWhere(directory, scratch, plan, where) {
   rmSync(trial, { recursive: true, force: true });
   assert.ok(at !== null, 'the save makes the operation it is cut short at');
   const opened = await open(directory);
-  await assert.rejects(save(directory, opened, await plan(opened), { disk: diskOperations({ crashAt: at }) }), /Crashed at operation/);
+  await assert.rejects(save(directory, opened, await plan(opened), { disk: diskOperations({ crashAt: at }) }), { name: 'AbortError' });
 }
 
 /**
@@ -605,6 +553,36 @@ function writeOwnArray(directory, at, rows) {
   writeFileSync(path.join(folder, '0.0'), new Uint8Array(rows * 8));
 }
 
+test('a save that finished an interrupted one says to open the folder again when the open dataset could not take the finish, and only then', async t => {
+  const scratch = memoryFolder(t);
+  const source = await makeFolder(path.join(scratch, 'source.zarr'), FOLDERS[0]);
+  // The disk operation at which the journal has recorded the commit, found on a copy.
+  const trial = copyFolder(source, path.join(scratch, 'trial.zarr'));
+  const tried = await open(trial);
+  let made = 0;
+  let commit = null;
+  await save(trial, tried, planned(tried, await additions(tried)), {
+    disk: diskOperations({ fail: () => { made++; if (commit === null && journalStage(trial) === 'show') commit = made; } }),
+  });
+  for (const taken of [true, false]) {
+    const directory = copyFolder(source, path.join(scratch, `${taken}.zarr`));
+    const first = await open(directory);
+    await assert.rejects(save(directory, first, planned(first, await additions(first)), { disk: diskOperations({ crashAt: commit }) }));
+    assert.equal(journalStage(directory), 'show', 'cut short past its commit');
+    const opened = await open(directory);
+    const failure = new Error('its metadata could not be read');
+    await assert.rejects(
+      save(directory, opened, planned(opened, await additions(opened, 2)), { onRecovered: () => { if (!taken) throw failure; } }),
+      error => {
+        assert.equal(error.code, taken ? 'folder-save-finished' : 'save-folder-open-again');
+        assert.equal(error.cause, taken ? undefined : failure);
+        return true;
+      }
+    );
+    assert.equal(journalStage(directory), null, 'finished either way');
+  }
+});
+
 test('a save cut short is not finished over a folder another program changed since: the next save is refused, and writes nothing', async t => {
   const adding = async opened => planned(opened, await additions(opened));
   // Cut short while writing (before its commit), and once its show is recorded (after it); another program then
@@ -621,7 +599,7 @@ test('a save cut short is not finished over a folder another program changed sin
       dropColumn(directory, 'single', (await open(directory)).zarrVersion);
       const before = filesOf(directory);
       const opened = await open(directory);
-      await assert.rejects(save(directory, opened, await adding(opened)), { code: 'INTERRUPTED_CHANGED' }, `${label}: refused`);
+      await assert.rejects(save(directory, opened, await adding(opened)), { code: 'folder-changed-since-interrupted' }, `${label}: refused`);
       assert.deepEqual(filesOf(directory), before, `${label}: nothing is written, the journal left`);
       // The person removes the record: the journal goes, nothing else; the folder no longer holds one to finish.
       assert.equal(await removeInterruptedRecord(folderHandle(directory), { read: opened.files }), true, `${label}: it held one`);
@@ -641,183 +619,6 @@ test('a save cut short is not finished over a folder another program changed sin
   writeOwnArray(directory, 'obsm/X_new', frameRows(opened.root.get('obs')));
   const before = filesOf(directory);
   const again = await open(directory);
-  await assert.rejects(save(directory, again, await adding(again)), { code: 'INTERRUPTED_CHANGED' }, 'refused');
+  await assert.rejects(save(directory, again, await adding(again)), { code: 'folder-changed-since-interrupted' }, 'refused');
   assert.deepEqual(filesOf(directory), before, 'the other program\'s element keeps every file');
 });
-
-/** A store that cannot be listed: read as its consolidated metadata says, as anndata and zarr-python read it. */
-function unlisted(store) {
-  const { list: _list, ...rest } = store;
-  return rest;
-}
-
-/** The arrays below each element of `elements` in a folder's values, by element path. */
-function byElement(values, paths) {
-  const out = new Map(paths.map(at => [at, new Map()]));
-  for (const [at, value] of values) {
-    const owner = paths.find(path => at === path || at.startsWith(`${path}/`));
-    if (owner !== undefined) out.get(owner).set(at, value);
-  }
-  return out;
-}
-
-/** Whether two sets of arrays are the same arrays with the same values. */
-function same(a, b) {
-  return a.size === b.size && [...a].every(([at, value]) => b.has(at) && bitsOf(b.get(at)) === bitsOf(value));
-}
-
-/**
- * The operations a save makes, crashed in turn, are split among this many
- * tests (operation `n` in test `n % CRASH_SLICES`): each test runs a few
- * dozen crashes and finishes well within the runner's bound on a test
- * however loaded the machine, and together they crash every operation.
- */
-const CRASH_SLICES = 6;
-
-/**
- * Crash a save at every operation in turn of `slice` (operations `slice`,
- * `slice + CRASH_SLICES`, …), on a copy of the folder each time; read what
- * it left as the app reads it; then save again, as the next save is
- * planned from the folder as opened, until the save is done.
- */
-async function crashEverywhere(t, spec, { replacing, slice }) {
-  const scratch = memoryFolder(t);
-  const base = await makeFolder(path.join(scratch, 'base.zarr'), spec);
-  const remove = replacing ? [{ slot: 'obsm', key: 'X_new', modality: null }] : [];
-  if (replacing) {
-    const first = await open(base);
-    await save(base, first, planned(first, await additions(first, 1, { few: true })));
-  }
-  const saveInto = async (directory, disk) => {
-    const opened = await open(directory);
-    const adding = await additions(opened, 2, { few: true });
-    if (replacing) adding.write = adding.write.filter(element => element.key !== 'X_new');
-    return save(directory, opened, planned(opened, adding, { remove }), { disk });
-  };
-  const values = async directory => valuesBelow((await open(directory)).root);
-  const baseValues = await values(base);
-  const baseFiles = filesOf(base);
-  const consolidatedKey = baseFiles.has('.zmetadata') ? '.zmetadata' : baseFiles.has('zarr.json') && consolidatedKeys(base) !== null ? 'zarr.json' : null;
-
-  // A save that is not cut short: how many operations it makes, and what it leaves.
-  const whole = path.join(scratch, 'whole.zarr');
-  copyFolder(base, whole);
-  const counted = diskOperations();
-  await saveInto(whole, counted);
-  const operations = counted.operations();
-  const finalValues = await values(whole);
-  // The save's elements, a modality's also where the reader places it in the global slot (`obsm/<modality>:<key>`).
-  const modality = (await open(base)).root.modalities?.[0]?.name ?? null;
-  const elements = ['obs/leiden', 'obsm/X_new', 'obs/mine', 'uns/mine_colors',
-    ...(modality === null ? [] : [`mod/${modality}/obsm/X_mod`, `obsm/${modality}:X_mod`])];
-  // Every file the folder held of its own keeps its bytes, whatever the save, its crash and the next save did.
-  const ownFilesKept = (directory, label) => {
-    const now = filesOf(directory);
-    for (const [key, bytes] of baseFiles) {
-      if (rewritable(key, ['obs']) || elements.some(element => key.startsWith(`${element}/`))) continue;
-      assert.ok(now.has(key) && Buffer.from(now.get(key)).equals(Buffer.from(bytes)), `${label}: the folder's own ${key} keeps its bytes`);
-    }
-  };
-  const finalBy = byElement(finalValues, elements);
-  const baseBy = byElement(baseValues, elements);
-  assert.ok(operations > 20, `${spec.name}: a save makes ${operations} operations`);
-  // The store as a reader of its consolidated metadata reads it: every array below the root, by path.
-  const rawElements = elements;
-  const rawBase = consolidatedKey === null ? null : await valuesBelow(await openZarr(unlisted(directoryStore(folderFiles(base)))));
-  const rawFinal = consolidatedKey === null ? null : await valuesBelow(await openZarr(unlisted(directoryStore(folderFiles(whole)))));
-  const rawBaseBy = rawBase === null ? null : byElement(rawBase, rawElements);
-  const rawFinalBy = rawFinal === null ? null : byElement(rawFinal, rawElements);
-
-  let committedSeen = false;
-  for (let crashAt = slice === 0 ? CRASH_SLICES : slice; crashAt <= operations; crashAt += CRASH_SLICES) {
-    const label = `${spec.name}${replacing ? ', replacing' : ''}, a crash at operation ${crashAt} of ${operations}`;
-    const directory = path.join(scratch, `at-${crashAt}.zarr`);
-    copyFolder(base, directory);
-    const disk = diskOperations({ crashAt });
-    await assert.rejects(saveInto(directory, disk), /Crashed at operation/, `${label}: the page dies there`);
-    assert.ok(disk.crashed);
-
-    ownFilesKept(directory, label);
-    // As a reader of the consolidated metadata reads it (anndata, zarr-python), where the folder has one: an
-    // adding save before its commit, as before; else each element whole as before, whole as after, or absent.
-    const committed = consolidatedKey !== null && !Buffer.from(filesOf(directory).get(consolidatedKey)).equals(Buffer.from(baseFiles.get(consolidatedKey)));
-    committedSeen ||= committed;
-    if (consolidatedKey !== null) {
-      const raw = await openZarr(unlisted(directoryStore(folderFiles(directory))));
-      // Every column a frame lists is a node the consolidated metadata holds (anndata reads no frame otherwise).
-      for (const name of raw.get('obs').attrs['column-order'] ?? []) assert.ok(raw.get('obs').has(name), `${label}: obs lists '${name}', which the consolidated metadata holds`);
-      const left = await valuesBelow(raw);
-      const leftBy = byElement(left, rawElements);
-      for (const at of rawElements) {
-        const [now, was, then] = [leftBy.get(at), rawBaseBy.get(at), rawFinalBy.get(at)];
-        assert.ok(same(now, was) || same(now, then) || now.size === 0, `${label}: ${at}, read by its consolidated metadata, is whole as before, whole as after, or absent`);
-        if (!replacing && !committed) assert.ok(same(now, was), `${label}: ${at}, read by its consolidated metadata, reads as before the save`);
-      }
-      for (const [at, value] of rawBase) {
-        if (at.startsWith('uns/cellucid/') || rawElements.some(element => at === element || at.startsWith(`${element}/`))) continue;
-        if (!replacing && !committed) assert.ok(left.has(at) && bitsOf(left.get(at)) === bitsOf(value), `${label}: ${at} reads as before`);
-      }
-      if (!replacing && !committed) assert.deepEqual([...left.keys()].sort(), [...rawBase.keys()].sort(), `${label}: nothing new is read before the commit`);
-    }
-
-    // As the app opens it: it opens; the folder's own elements read as before. A consolidated folder is read
-    // by its consolidated metadata, so each element is whole as before, whole as after, or absent; a listed one
-    // shows each node as its documents land (no directory moves), so each array is whole, as before or after.
-    const opened = await open(directory);
-    const left = await valuesBelow(opened.root);
-    const leftBy = byElement(left, elements);
-    for (const at of elements) {
-      const [now, was, then] = [leftBy.get(at), baseBy.get(at), finalBy.get(at)];
-      if (consolidatedKey !== null) {
-        assert.ok(same(now, was) || same(now, then) || now.size === 0, `${label}: ${at}, as the app reads it, is whole as before, whole as after, or absent`);
-      } else {
-        for (const [inner, value] of now) {
-          assert.ok(bitsOf(value) === bitsOf(was.get(inner)) || bitsOf(value) === bitsOf(then.get(inner)), `${label}: ${inner}, as the app reads it, is whole as before or as after`);
-        }
-      }
-    }
-    for (const [at, value] of baseValues) {
-      if (at.startsWith('uns/cellucid/') || elements.some(element => at === element || at.startsWith(`${element}/`))) continue;
-      assert.ok(left.has(at) && bitsOf(left.get(at)) === bitsOf(value), `${label}: the folder's own ${at} reads as before`);
-    }
-    for (const [at, value] of left) {
-      if (!at.startsWith('uns/cellucid/')) continue;
-      assert.ok(bitsOf(value) === bitsOf(baseValues.get(at)) || bitsOf(value) === bitsOf(finalValues.get(at)), `${label}: the record ${at} is old or new, whole`);
-    }
-
-    // The next save finishes it: one that finds it finished stops there, and the folder is opened again.
-    let done = false;
-    for (let attempt = 0; attempt < 2 && !done; attempt++) {
-      try {
-        await saveInto(directory, diskOperations());
-        done = true;
-      } catch (error) {
-        assert.equal(error.code, 'SAVE_FINISHED', `${label}: the next save finishes it (${error.message})`);
-      }
-    }
-    assert.ok(done, `${label}: a save after it is done`);
-    ownFilesKept(directory, `${label}, saved again`);
-    const finished = filesOf(directory);
-    assert.ok(!finished.has(IN_PLACE_JOURNAL) && ![...finished.keys()].some(key => key.endsWith(REPLACING_SUFFIX)), `${label}: nothing of the crash is left`);
-    const after = await values(directory);
-    assert.deepEqual([...after.keys()].sort(), [...finalValues.keys()].sort(), `${label}: the folder holds what a whole save leaves`);
-    for (const [at, value] of finalValues) assert.equal(bitsOf(after.get(at)), bitsOf(value), `${label}: ${at} as a whole save leaves it`);
-    rmSync(directory, { recursive: true, force: true });
-  }
-  if (consolidatedKey !== null) assert.ok(committedSeen, `${spec.name}: some crash falls after the commit`);
-}
-
-// A save of some 150 operations a folder, each crashed and its stop read and finished, in CRASH_SLICES tests.
-for (let slice = 0; slice < CRASH_SLICES; slice++) {
-  const which = `operations ≡ ${slice} mod ${CRASH_SLICES}`;
-  for (const spec of [FOLDERS[0], FOLDERS[1], FOLDERS[2], FOLDERS[4], FOLDERS[5], FOLDERS[6]]) {
-    test(`a save that adds into ${spec.name}, cut short at each operation (${which}), leaves the folder as it was read before its commit and each element whole after it; the next save finishes it`, async t => {
-      await crashEverywhere(t, spec, { replacing: false, slice });
-    });
-  }
-  for (const spec of [FOLDERS[0], FOLDERS[1], FOLDERS[3], FOLDERS[4], FOLDERS[6]]) {
-    test(`a save that replaces and removes in ${spec.name}, cut short at each operation (${which}), leaves each element whole or absent; the next save finishes it`, async t => {
-      await crashEverywhere(t, spec, { replacing: true, slice });
-    });
-  }
-}

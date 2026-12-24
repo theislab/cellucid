@@ -1,7 +1,7 @@
 {
   "name": "Cellucid",
   "short_name": "Cellucid",
-  "description": "Interactive single-cell data visualization in your browser: millions of cells in 2D and 3D UMAP and other embeddings.",
+  "description": "Explore and analyze single-cell data in your browser: find cell types, compare conditions and samples, and make figures.",
   "start_url": "/",
   "id": "/",
   "display": "standalone",

@@ -433,12 +433,16 @@ test.describe('on a phone', () => {
       expect(productErrors).toEqual([]);
     });
 
-    await test.step('with Select mode on, a one-finger drag draws a lasso', async () => {
+    await test.step('with Select mode on, a one-finger drag draws a lasso, and with Box a box of the same cells', async () => {
       const cameraBefore = await cameraOf(page);
+      // Above the selection bar: a box ends where the finger lifts, and one
+      // lifted on the bar selects nothing.
+      const bottom = Math.floor((await page.locator('#select-bar').boundingBox()).y) - 10;
+      expect(bottom).toBeGreaterThan(400);
 
       await armSelection(page, 'lasso', () => touchGesture(page, [loop([
-        { x: 20, y: 70 }, { x: 370, y: 70 }, { x: 370, y: 740 },
-        { x: 20, y: 740 }, { x: 20, y: 70 },
+        { x: 20, y: 70 }, { x: 370, y: 70 }, { x: 370, y: bottom },
+        { x: 20, y: bottom }, { x: 20, y: 70 },
       ])]));
 
       const state = await unifiedState(page);
@@ -447,10 +451,24 @@ test.describe('on a phone', () => {
       const cameraAfter = await cameraOf(page);
       expect(cameraAfter.orbit.theta).toBeCloseTo(cameraBefore.orbit.theta, 6);
       expect(cameraAfter.orbit.phi).toBeCloseTo(cameraBefore.orbit.phi, 6);
+      await page.keyboard.press('Escape');
+      await expect(page.locator('#lasso-step-controls')).toHaveCount(0);
+
+      // Box: one finger from corner to corner holds the cells the lasso
+      // drawn along the box's sides held, and turns no camera.
+      await openSidebar(page);
+      await page.locator('.highlight-mode-btn[data-mode="box"]').tap();
+      await closeSidebar(page);
+      await armSelection(page, 'box', () => touchGesture(page, [line({ x: 20, y: 70 }, { x: 370, y: bottom })]));
+      const boxed = await unifiedState(page);
+      expect(boxed.candidates).toEqual(state.candidates);
+      const cameraAfterBox = await cameraOf(page);
+      expect(cameraAfterBox.orbit.theta).toBeCloseTo(cameraBefore.orbit.theta, 6);
+      expect(cameraAfterBox.orbit.phi).toBeCloseTo(cameraBefore.orbit.phi, 6);
 
       // Escape cancels the selection in progress first, then leaves the mode.
       await page.keyboard.press('Escape');
-      await expect(page.locator('#lasso-step-controls')).toHaveCount(0);
+      await expect(page.locator('#box-step-controls')).toHaveCount(0);
       expect((await selectModeOf(page)).enabled).toBe(true);
       await page.keyboard.press('Escape');
       expect((await selectModeOf(page)).enabled).toBe(false);
@@ -569,10 +587,40 @@ test.describe('with a mouse', () => {
     await expect(bySelectMode).toBeHidden();
     await page.keyboard.press('Escape');
     await expect(page.locator('#annotation-step-controls')).toHaveCount(0);
+    // With nothing in progress the line under Tool says the gesture, on one
+    // line: with Alt, or Select mode as the way without it; with Select mode
+    // on, the plain gesture.
+    await expect(byKeys).toHaveText('Alt+click a cell · or Select mode');
+    await expect(byKeys).toBeVisible();
+    expect(await byKeys.evaluate(line => line.getClientRects().length)).toBe(1);
+    await expect(bySelectMode).toBeHidden();
+    // Box, the fifth tool, says its gesture on one line too, and the five
+    // tools take two rows of the sidebar, each name whole on one line.
+    await page.locator('.highlight-mode-btn[data-mode="box"]').click();
+    await expect(byKeys).toHaveText('Alt+drag a box · or Select mode');
+    expect(await byKeys.evaluate(line => line.getClientRects().length)).toBe(1);
+    const tools = await page.locator('.highlight-mode-btn').evaluateAll(buttons => buttons.map(button => {
+      const drawn = button.getBoundingClientRect();
+      const name = document.createRange();
+      name.selectNodeContents(button);
+      const text = name.getBoundingClientRect();
+      return {
+        top: Math.round(drawn.top),
+        lines: name.getClientRects().length,
+        whole: text.left >= drawn.left && text.right <= drawn.right,
+      };
+    }));
+    expect(new Set(tools.map(tool => tool.top)).size).toBe(2);
+    expect(tools.map(tool => [tool.lines, tool.whole])).toEqual(tools.map(() => [1, true]));
+    await page.locator('.highlight-mode-btn[data-mode="annotation"]').click();
+    await expect(byKeys).toHaveText('Alt+click a cell · or Select mode');
 
     // Select mode is offered to a mouse as well: a plain click then selects,
     // and the selection bar appears over the plot.
     await page.locator('#highlight-select-mode').click();
+    await expect(bySelectMode).toHaveText('Tap or click a cell');
+    await expect(bySelectMode).toBeVisible();
+    await expect(byKeys).toBeHidden();
     await expect(page.locator('#select-bar')).toBeVisible();
     await armSelection(page, 'annotation', async () => {
       await page.mouse.move(point.x, point.y);
@@ -627,7 +675,7 @@ test.describe('in both themes on a phone', () => {
             track: trackStyle.backgroundColor,
             knob: knobStyle.backgroundColor,
             knobAt: knobStyle.transform,
-            width: trackStyle.width,
+            size: `${trackStyle.width}x${trackStyle.height}`,
           };
         });
         // A color sampled mid-transition is neither state, so every sample
@@ -654,7 +702,7 @@ test.describe('in both themes on a phone', () => {
         await expect.poll(async () => {
           const [bar, panel] = [await trackOf('select-bar-mode'), await trackOf('highlight-select-mode')];
           return bar === panel ? panel : `${bar} vs ${panel}`;
-        }).toBe(`${on.track} ${on.width}x20px`);
+        }).toBe(`${on.track} ${on.size}`);
       });
     }
   });

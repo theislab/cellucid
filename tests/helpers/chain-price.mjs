@@ -6,7 +6,8 @@ import { finishSteps } from '../../assets/js/app/analysis/shared/concurrency-uti
 import { priceChainSteps } from '../../assets/js/app/worker-pool/kernel-run.js';
 
 /**
- * @param {Parameters<typeof priceChainSteps>} asked
+ * @param {Parameters<typeof priceChainSteps>[0][number]['steps']} steps
+ * @param {Omit<Parameters<typeof priceChainSteps>[0][number], 'steps'> & Parameters<typeof priceChainSteps>[1]} [options]
  * @returns {import('../../assets/js/app/worker-pool/kernel-run.js').ChainPrice}
  */
-export const priceChain = (...asked) => finishSteps(priceChainSteps(...asked));
+export const priceChain = (steps, { ownBytes, opensAfterMs, ...chain } = {}) => finishSteps(priceChainSteps([{ ...chain, steps }], { ownBytes, opensAfterMs }))[0];

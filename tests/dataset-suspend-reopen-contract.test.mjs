@@ -1,7 +1,7 @@
 /**
  * A dataset no longer shown keeps only what opens it again: one rule for every source (`data-source-manager.js`):
  *
- * - deactivating a source suspends the dataset it showed
+ * - a source whose dataset is no longer shown suspends it
  *   (`AnnDataFileSource.suspend`): its page caches are cleared, its reader
  *   worker ends with everything it held (store, gene indexes, row pointers,
  *   caches, decode workers); requests under way end as cancellations;
@@ -12,17 +12,26 @@
  *   version first, one request, as every opening does);
  * - another dataset opening makes every open one give back its rebuildable
  *   caches first (the reader's decoded chunks, latent hold and decode
- *   workers; the adapter's cached copies), keeping what is shown.
+ *   workers; the adapter's cached copies), keeping what is shown;
+ * - whatever starts its reader anew opens it as it was opened, by the same
+ *   name; what is asked meanwhile waits for that, and a reader the browser
+ *   ended fails what it was asked and leaves nothing open behind it.
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import './helpers/anndata-reader-in-process.mjs';
+import { createInProcessAnnDataReaderWorker } from './helpers/anndata-reader-in-process.mjs';
+import { createInProcessByteRangeCacheWorker } from './helpers/byte-range-cache-in-process.mjs';
 import { AnnDataFileSource } from '../assets/js/data/anndata-file-source.js';
+import { AnnDataReaderClient, setAnnDataReaderWorkerFactory } from '../assets/js/data/anndata-reader-client.js';
+import { setByteRangeCacheWorkerFactory } from '../assets/js/data/byte-range-cache-client.js';
 import { DataSourceManager } from '../assets/js/data/data-source-manager.js';
+import { getReadActivityLog } from '../assets/js/data/read-activity-log.js';
 import { selectDataset } from './helpers/dataset-selection.mjs';
-import { cancellationKind, isCancellation } from '../assets/js/utils/abort.js';
+import { cancel, cancellationKind, isCancellation } from '../assets/js/utils/abort.js';
+import { undoLater } from './helpers/teardown.mjs';
+import { until } from './helpers/until.mjs';
 
 const BYTES = new Uint8Array(readFileSync(new URL('./fixtures/gene-read/cellxgene-shaped.h5ad', import.meta.url)));
 const URL_OF_FILE = 'https://host.test/data/lung.h5ad';
@@ -92,10 +101,15 @@ test('a suspended dataset ends its reader, keeps what it is, and reopens the sam
   assert.equal(source.getCellIdentity(), identity);
   assert.equal(source.getAdapter()._obsFieldDataCache.size, 0, 'its page caches are cleared');
 
-  // Read again: the reader reopens with exactly the same cells, from the
-  // bytes the page kept (`byte-range-cache.js`): nothing is fetched.
+  // Read again, two reads at once: the reader reopens with exactly the same
+  // cells, from the bytes the page kept (`byte-range-cache.js`): nothing is
+  // fetched. The read asked while it reopens waits for it.
   const before = { requests: log.requests, bytes: log.bytes };
-  const again = await source.getAdapter().getObsFieldData(key);
+  const [metadata, again] = await Promise.all([
+    source._loader._call('getDatasetMetadata'),
+    source.getAdapter().getObsFieldData(key),
+  ]);
+  assert.ok(metadata !== null);
   assert.ok(source._loader._worker !== null, 'reopened on demand');
   assert.deepEqual(source._loader.cellSubset.kept, cells.kept, 'the same cells');
   assert.deepEqual(new Uint8Array(again.data), new Uint8Array(first.data), 'the same values');
@@ -111,7 +125,7 @@ test('a suspended dataset ends its reader, keeps what it is, and reopens the sam
   assert.equal(log.requests, settled.requests, 'reads after it fetch nothing');
 });
 
-test('deactivating a source suspends the dataset it showed: one rule for every source', async () => {
+test('a dataset no longer shown is suspended: one rule for every source', async () => {
   const manager = new DataSourceManager();
   const metadata = id => Object.freeze({
     id, name: id, description: '',
@@ -124,7 +138,6 @@ test('deactivating a source suspends the dataset it showed: one rule for every s
     async getMetadata(id) { return metadata(id); },
     getBaseUrl(id) { return `anndata://${id}/`; },
     getType() { return type; },
-    onDeactivate() { calls.push(`${type}: onDeactivate`); },
     getAnnDataSource(id) { return { suspend: () => calls.push(`${type}: suspend ${id}`) }; },
   });
   // Every kind of source: a file from this computer, a link, a served
@@ -135,9 +148,9 @@ test('deactivating a source suspends the dataset it showed: one rule for every s
   await selectDataset(manager, 'remote', 'c');
   await selectDataset(manager, 'jupyter', 'd');
   assert.deepEqual(calls, [
-    'local-user: onDeactivate', 'local-user: suspend a',
-    'link: onDeactivate', 'link: suspend b',
-    'remote: onDeactivate', 'remote: suspend c',
+    'local-user: suspend a',
+    'link: suspend b',
+    'remote: suspend c',
   ]);
 });
 
@@ -219,4 +232,175 @@ test('a page really left ends its reader: reads under way end as page-left cance
   const key = source.getObsFields().fields[0].key;
   assert.ok(await source.getAdapter().getObsFieldData(key));
   assert.deepEqual(source._loader.cellSubset.kept, cells.kept);
+});
+
+/** Reader workers that only record what they are sent, each request answered when the test says; by the order they were started. */
+function scriptedReaders(t) {
+  const workers = [];
+  setAnnDataReaderWorkerFactory(() => {
+    const listeners = [];
+    const worker = {
+      onmessage: null,
+      onerror: null,
+      posted: [],
+      terminate() {},
+      addEventListener(type, listener) { listeners.push({ type, listener }); },
+      postMessage(message) { worker.posted.push(message); },
+      asked: method => worker.posted.filter(message => message?.method === method),
+      async answer(method, result) {
+        await until(() => worker.asked(method).length > 0, `the ${method} request`);
+        worker.onmessage({ data: { event: 'started' } });
+        worker.onmessage({ data: { id: worker.asked(method).at(-1).id, ...(result instanceof Error ? { error: { name: 'Error', message: result.message } } : { result }) } });
+      },
+      /** The browser ends it: `startWorker` says so as an `error` of its own. */
+      end() {
+        const event = Object.assign(new Event('error', { cancelable: true }), { error: Object.assign(new Error('it ended'), { code: 'worker-ended' }) });
+        worker.onerror?.(event);
+        for (const { type, listener } of listeners) if (type === 'error') listener(event);
+      },
+    };
+    workers.push(worker);
+    return worker;
+  });
+  undoLater(t, () => setAnnDataReaderWorkerFactory(createInProcessAnnDataReaderWorker));
+  return workers;
+}
+
+const SNAPSHOT = Object.freeze({ name: 'lung.h5ad', format: 'h5ad', layout: 'file', zarrVersion: null, obsKeys: [], conversion: null, sameVersion: true });
+
+/** A client on `workers`, its dataset open under a catalog's name. */
+async function openedByName(t, workers) {
+  const client = new AnnDataReaderClient();
+  undoLater(t, () => client.close());
+  const opening = client.open({ file: remoteFile() }, { fromLink: true, title: 'Lung atlas' });
+  await until(() => workers.length > 0, 'its reader');
+  await workers[0].answer('open', SNAPSHOT);
+  await opening;
+  return client;
+}
+
+test('whatever opens the dataset again asks for it as the first opening did: other cells, and a reader started anew', async t => {
+  const workers = scriptedReaders(t);
+  const client = await openedByName(t, workers);
+  /** What a request says of the dataset, besides its cells and where the bytes are. */
+  const said = request => ({ expect: request.args[0].expect, fromLink: request.args[0].fromLink, title: request.args[0].title });
+  const first = said(workers[0].asked('open')[0]);
+  assert.equal(first.title, 'Lung atlas');
+  const other = client.reopenCells({ cellSubset: sub(100) });
+  await workers[0].answer('open', SNAPSHOT);
+  await other;
+  assert.deepEqual(said(workers[0].asked('open')[1]), first, 'with other cells');
+  client.suspend();
+  const read = client._call('getDatasetMetadata');
+  await until(() => workers.length === 2, 'a new reader');
+  await workers[1].answer('open', SNAPSHOT);
+  await workers[1].answer('getDatasetMetadata', {});
+  await read;
+  assert.deepEqual(said(workers[1].asked('open')[0]), first, 'by a new reader');
+  assert.deepEqual(workers[1].asked('open')[0].args[0].source.file, remoteFile());
+});
+
+test('what the person chose of a file of several datasets stands when it is opened again: asked once', async t => {
+  const workers = scriptedReaders(t);
+  const client = new AnnDataReaderClient();
+  undoLater(t, () => client.close());
+  const asked = [];
+  const answered = async (worker, options) => {
+    await until(() => worker.asked('open').length > 0, 'the opening');
+    const before = worker.posted.length;
+    worker.onmessage({ data: { event: 'choose', request: 7, question: 'Which one should open?', options } });
+    await until(() => worker.posted.length > before, 'the answer');
+    return worker.posted.at(-1);
+  };
+  const opening = client.open({ file: remoteFile() }, { choose: async choice => { asked.push(choice.options); return 1; } });
+  await until(() => workers.length === 1, 'its reader');
+  assert.deepEqual(await answered(workers[0], ['cells', 'nuclei']), { choice: 7, answer: 1 });
+  await workers[0].answer('open', { ...SNAPSHOT, dataset: 'nuclei' });
+  assert.equal((await opening).dataset, 'nuclei');
+
+  client.suspend();
+  const read = client._call('getDatasetMetadata');
+  await until(() => workers.length === 2, 'a new reader');
+  assert.deepEqual(await answered(workers[1], ['cells', 'nuclei']), { choice: 7, answer: 1 });
+  assert.deepEqual(asked, [['cells', 'nuclei']], 'the person is not asked again');
+  // Another question (the store holds other datasets now) is asked.
+  await answered(workers[1], ['cells', 'nuclei', 'bins']);
+  assert.equal(asked.length, 2);
+  await workers[1].answer('open', SNAPSHOT);
+  await workers[1].answer('getDatasetMetadata', {});
+  await read;
+});
+
+test('what is asked while the file is opened again waits for it: other cells too, a cancelled read not at all, another file whatever becomes of it', async t => {
+  const workers = scriptedReaders(t);
+  const client = await openedByName(t, workers);
+  client.suspend();
+  const read = client._call('getDatasetMetadata');
+  await until(() => workers.length === 2, 'a new reader');
+  const [, reopening] = workers;
+  const cells = client.reopenCells({ cellSubset: sub(100) });
+  const stop = new AbortController();
+  const given = client._callWith({ signal: stop.signal }, 'listObsKeys');
+  cancel(stop, 'user', 'Stopped.');
+  assert.equal(cancellationKind(await given.then(() => null, error => error)), 'user', 'answered while the file is still being opened');
+  assert.equal(reopening.asked('open').length, 1, 'other cells are asked of a reader that holds the file');
+  await reopening.answer('open', SNAPSHOT);
+  await until(() => reopening.asked('open').length === 2, 'the other cells');
+  assert.equal(reopening.asked('open')[1].args[0].heldSource, true);
+  await reopening.answer('open', SNAPSHOT);
+  await cells;
+  await reopening.answer('getDatasetMetadata', {});
+  await read;
+  assert.deepEqual(reopening.asked('listObsKeys'), [], 'the cancelled read was never sent');
+
+  // The file cannot be opened again: what reads it fails so, and another file opens.
+  client.suspend();
+  const failing = client._call('getDatasetMetadata').then(() => null, error => error);
+  await until(() => workers.length === 3, 'a reader for the read');
+  const another = client.open({ file: { ...remoteFile(), url: 'https://host.test/data/heart.h5ad', name: 'heart.h5ad' } });
+  await workers[2].answer('open', new Error('The file is gone.'));
+  assert.match((await failing).message, /The file is gone/);
+  await until(() => workers.length === 4, 'a reader for the other file');
+  await workers[3].answer('open', { ...SNAPSHOT, name: 'heart.h5ad' });
+  assert.equal((await another).name, 'heart.h5ad');
+});
+
+test('a reader the browser ended fails what it was asked, and the next request starts another; one ended while it left closes its channel to the page\'s bytes', async t => {
+  const workers = scriptedReaders(t);
+  const cache = [];
+  setByteRangeCacheWorkerFactory(() => ({ addEventListener() {}, terminate() {}, postMessage(message) { cache.push(message); } }));
+  undoLater(t, () => setByteRangeCacheWorkerFactory(createInProcessByteRangeCacheWorker));
+  const client = await openedByName(t, workers);
+  const read = client._call('getDatasetMetadata').then(() => null, error => error);
+  await until(() => workers[0].asked('getDatasetMetadata').length === 1, 'the read');
+  // What it reported of the read ends with it: whoever shows the read shows no work nobody does.
+  const log = getReadActivityLog();
+  const reported = () => {
+    log.flush();
+    return log.entries().map(activity => activity.label);
+  };
+  workers[0].onmessage({
+    data: {
+      event: 'activity', id: 1, label: 'obs', status: 'running', bytesFetched: 0, decodedBytes: 0, chunksDecoded: 0, requests: 0,
+      elapsedMs: 0, bytesTotal: null, detail: null,
+    },
+  });
+  assert.deepEqual(reported(), ['obs']);
+  workers[0].end();
+  assert.equal((await read).code, 'reader-stopped');
+  assert.deepEqual(reported(), []);
+  const again = client._call('getDatasetMetadata');
+  await until(() => workers.length === 2, 'a new reader');
+  await workers[1].answer('open', SNAPSHOT);
+  await workers[1].answer('getDatasetMetadata', { asked: 'again' });
+  assert.deepEqual(await again, { asked: 'again' });
+
+  // The two readers' channels: the page may have others open, of readers before these.
+  const connected = cache.filter(message => message.connect !== undefined).map(message => message.connect).slice(-2);
+  const closed = () => cache.filter(message => message.disconnect !== undefined).map(message => message.disconnect);
+  client.suspend();
+  assert.ok(workers[1].posted.some(message => message.leave === true));
+  assert.deepEqual(closed(), connected.slice(0, 1), 'open while it leaves: its last ranges are on their way');
+  workers[1].end();
+  assert.deepEqual(closed(), connected);
 });

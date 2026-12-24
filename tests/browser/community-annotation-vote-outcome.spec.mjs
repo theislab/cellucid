@@ -24,7 +24,7 @@ async function prepareVotingHarness(page) {
       '/assets/js/app/community-annotations/session.js'
     );
     const { openCommunityAnnotationVotingModal } = await import(
-      '/assets/js/app/ui/modules/community-annotation-voting-modal.js'
+      '/assets/js/app/ui/modules/community-annotation/voting-modal.js'
     );
     const session = getCommunityAnnotationSession();
     session.setProfile({
@@ -53,6 +53,8 @@ async function prepareVotingHarness(page) {
       getFields() {
         return [field];
       },
+      // No field here was predicted by a model.
+      predictionOf: () => null,
     };
     const modal = openCommunityAnnotationVotingModal({
       defaultCatIdx: 1,

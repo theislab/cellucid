@@ -26,6 +26,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { wasStarted } from '../lib/started.mjs';
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
 const argument = (name, fallback = null) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : fallback);
@@ -39,7 +41,7 @@ export const DEFAULT_SHARES = ['100%', '1%u', '10%u', '50%u', '1%b', '10%b', '50
 /** `10%u` → `{cells: '10%', sample: 'uniform', fraction: 0.1}`; `100%` is every cell. */
 export function parseShare(text) {
   const match = /^(\d+(?:\.\d+)?)%([ub]?)$/.exec(text);
-  if (match === null) throw new Error(`a share is a percentage and u or b (10%u, 1%b, 100%): ${text}`);
+  if (match === null) throw Object.assign(new Error(`a share is a percentage and u or b (10%u, 1%b, 100%): ${text}`), { code: 'share-text' });
   const fraction = Number(match[1]) / 100;
   return { text, cells: `${match[1]}%`, sample: match[2] === 'u' ? 'uniform' : match[2] === 'b' ? 'blocks' : null, fraction };
 }
@@ -187,13 +189,13 @@ function printTable(rows, markdown) {
 }
 
 // ---- main -------------------------------------------------------------------
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (wasStarted(import.meta)) {
   const table = argument('--table');
   if (table !== null) {
     printTable(readFileSync(table, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(row => row.step !== undefined), argv.includes('--markdown'));
   } else {
     const out = argument('--out');
-    if (out === null) throw new Error('--out results.jsonl');
+    if (out === null) throw Object.assign(new Error('--out results.jsonl'), { code: 'share-grid-usage' });
     const shares = argument('--shares', DEFAULT_SHARES.join(',')).split(',').map(parseShare);
     const steps = argument('--steps', GRID_STEPS.join(','));
     const timeout = Number(argument('--timeout', '1800'));

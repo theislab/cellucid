@@ -44,10 +44,14 @@
       ".zmetadata",
       "zarr.json"
     ],
+    "xenium-outs": [
+      "experiment.xenium"
+    ],
     "tenx-outs": [
       "filtered_feature_bc_matrix.h5",
       "sample_filtered_feature_bc_matrix.h5",
-      "filtered_gene_bc_matrices_h5.h5"
+      "filtered_gene_bc_matrices_h5.h5",
+      "filtered_feature_cell_matrix.h5"
     ]
   },
   "folderMarkerPatterns": {
@@ -110,6 +114,16 @@
       }
     },
     {
+      "id": "xenium-outs",
+      "label": "Xenium output folder",
+      "ecosystem": "any",
+      "access": "ranges",
+      "container": "hdf5",
+      "names": {
+        "folder": []
+      }
+    },
+    {
       "id": "tenx-outs",
       "label": "Cell Ranger outs/ folder",
       "ecosystem": "any",
@@ -143,6 +157,17 @@
       }
     },
     {
+      "id": "spatialdata",
+      "label": "SpatialData Zarr",
+      "ecosystem": "python",
+      "access": "ranges",
+      "container": "zarr",
+      "names": {
+        "zip": [],
+        "folder": []
+      }
+    },
+    {
       "id": "rds",
       "label": "R object (.rds)",
       "ecosystem": "r",
@@ -164,8 +189,10 @@
       "names": {
         "file": [
           ".rdata.gz",
+          ".robj.gz",
           ".rda.gz",
           ".rdata",
+          ".robj",
           ".rda"
         ]
       }
@@ -209,7 +236,7 @@
       "names": [
         ".cellucid-session"
       ],
-      "said": "This is a Cellucid session file: the history of one dataset, not a dataset. Open it in the web app: drop it on the page, or choose it with State › Session › Load… › Open a session file…; its dataset opens with it. In Python read it with cellucid.read_session(), in R with cellucid_read_session()."
+      "said": "This is a Cellucid session file: the history of one dataset, not a dataset. Open it in the web app: drop it on the page, choose it with State › Session › Open… › Open a session file…, or name its address in a link (?session=); its dataset opens with it. In Python read it with cellucid.read_session(), in R with cellucid_read_session()."
     }
   ]
 }

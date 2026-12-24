@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import worker from '../assets/js/app/community-annotations/_worker-code.js';
+import worker from '../annotation-worker/worker.js';
 import { getGitHubWorkerOrigin } from '../assets/js/app/community-annotations/github-auth.js';
 import { parseExactJson } from '../assets/js/app/community-annotations/wire-contract.js';
 import { runChild } from './helpers/sync-child.mjs';

@@ -11,14 +11,18 @@
  * star cores, grain and motes keep their on-screen size in CSS pixels.
  *
  * One context is kept for the page's life and reused by every export and by
- * the export preview; it holds at most one look family's bake.
+ * the export preview; it holds at most one look family's bake, and no
+ * picture-sized buffer outlives its picture.
  */
 
 import { createBackdropLookRenderer } from './backdrop-look-renderer.js';
 import { isBackdropLook } from './backdrop-looks.js';
-import { throwIfAborted } from '../../utils/abort.js';
+import { pictureMemoryRefusal, requirePictureDrawn } from '../gl-errors.js';
+import { awaitWithSignal, throwIfAborted } from '../../utils/abort.js';
 
 let shared = null;
+/** The last picture asked for: each is drawn after the one before, since the context holds one look at a time. */
+let turn = Promise.resolve();
 
 function getSharedContext() {
   if (shared !== null && !shared.gl.isContextLost()) return shared;
@@ -88,7 +92,11 @@ function invert4(m) {
 }
 
 /**
- * Draw one pane's look into a new 2D canvas of `width` × `height` pixels.
+ * Draw one pane's look into a new 2D canvas of `width` × `height` pixels, or
+ * refuse in words: where the GPU has no memory for it
+ * (`backdrop-look-memory`), or could not make the look
+ * (`backdrop-look-failed`, its cause the failure). The next picture asked for
+ * makes the look afresh.
  *
  * @param {object} options
  * @param {object} options.renderState - the pane's presented render state;
@@ -100,7 +108,13 @@ function invert4(m) {
  * @param {AbortSignal|null} [options.signal]
  * @returns {Promise<HTMLCanvasElement>}
  */
-export async function renderBackdropLookRaster({
+export function renderBackdropLookRaster(options) {
+  const picture = turn.then(() => drawRaster(options));
+  turn = picture.then(() => {}, () => {});
+  return awaitWithSignal(picture, options.signal);
+}
+
+async function drawRaster({
   renderState,
   width,
   height,
@@ -115,55 +129,82 @@ export async function renderBackdropLookRaster({
   if (!(Number.isInteger(width) && width > 0 && Number.isInteger(height) && height > 0)) {
     throw new TypeError('Figure export background-look raster needs a positive integer size.');
   }
+  throwIfAborted(signal);
   const { canvas, gl, renderer } = getSharedContext();
   renderer.setLook(frozen.id);
-  await renderer.whenReady();
-  throwIfAborted(signal);
+  try {
+    await awaitWithSignal(renderer.whenReady(), signal);
+  } catch (error) {
+    throwIfAborted(signal);
+    throw Object.assign(new Error(
+      'The figure\'s background could not be drawn on this graphics card. Export the figure again, or choose another background.',
+      { cause: error }
+    ), { code: 'backdrop-look-failed' });
+  }
 
-  // The context draws at most its largest renderbuffer; a larger figure is
-  // drawn at that size and scaled up (every look is smooth at that scale).
+  const backdrop = renderState.backdrop;
+  // The context draws at most its largest renderbuffer, and a sprite of at
+  // most its largest point; a figure past either is drawn at that size and
+  // scaled up (every look is smooth at that scale).
   const limit = Math.min(
     gl.getParameter(gl.MAX_RENDERBUFFER_SIZE),
     ...gl.getParameter(gl.MAX_VIEWPORT_DIMS)
   );
-  const fit = Math.min(1, limit / width, limit / height);
+  const fit = Math.min(
+    1,
+    limit / width,
+    limit / height,
+    renderer.spriteScaleLimit(frozen.id, backdrop.pixelRatio) / pixelScale
+  );
   const drawWidth = Math.max(1, Math.floor(width * fit));
   const drawHeight = Math.max(1, Math.floor(height * fit));
-  canvas.width = drawWidth;
-  canvas.height = drawHeight;
-  gl.viewport(0, 0, drawWidth, drawHeight);
+  const picture = { picture: 'The figure\'s background', width: drawWidth, height: drawHeight, code: 'backdrop-look-memory' };
+  try {
+    canvas.width = drawWidth;
+    canvas.height = drawHeight;
+    // A browser gives a smaller buffer than asked where it has no room for one.
+    if (gl.drawingBufferWidth !== drawWidth || gl.drawingBufferHeight !== drawHeight) throw pictureMemoryRefusal(picture);
+    gl.viewport(0, 0, drawWidth, drawHeight);
 
-  const mvp = Float32Array.from(renderState.mvpMatrix);
-  const invMvp = invert4(mvp);
-  if (invMvp === null) {
-    throw new Error('Figure export cannot draw the background look: the camera is singular.');
+    const mvp = Float32Array.from(renderState.mvpMatrix);
+    const invMvp = invert4(mvp);
+    if (invMvp === null) {
+      throw new Error('Figure export cannot draw the background look: the camera is singular.');
+    }
+    const scale = pixelScale * fit;
+    const drawn = renderer.draw({
+      viewId: 'figure-export',
+      invMvp,
+      mvp,
+      projection: Float32Array.from(renderState.projectionMatrix),
+      eye: Float32Array.from(renderState.cameraPosition),
+      pixelRatio: backdrop.pixelRatio * scale,
+      glowCenterX: backdrop.glowCenterX,
+      viewportWidth: renderState.viewportWidth * scale,
+      viewportHeight: renderState.viewportHeight * scale,
+      planar: backdrop.planarity >= 0.5 ? 1 : 0,
+      geometry: backdrop,
+      ndcTransform: ndcTransform,
+      frozen,
+    });
+    if (!drawn) {
+      throw new Error(`Figure export could not draw the "${frozen.id}" background look.`);
+    }
+    requirePictureDrawn(gl, picture);
+    const out = document.createElement('canvas');
+    out.width = width;
+    out.height = height;
+    const ctx = out.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(canvas, 0, 0, width, height);
+    return out;
+  } catch (error) {
+    // What the look is drawn from may have been refused with it.
+    renderer.setLook(null);
+    throw error;
+  } finally {
+    canvas.width = 1;
+    canvas.height = 1;
   }
-  const backdrop = renderState.backdrop;
-  const scale = pixelScale * fit;
-  const drawn = renderer.draw({
-    viewId: 'figure-export',
-    invMvp,
-    mvp,
-    projection: Float32Array.from(renderState.projectionMatrix),
-    eye: Float32Array.from(renderState.cameraPosition),
-    pixelRatio: backdrop.pixelRatio * scale,
-    glowCenterX: backdrop.glowCenterX,
-    viewportWidth: renderState.viewportWidth * scale,
-    viewportHeight: renderState.viewportHeight * scale,
-    planar: backdrop.planarity >= 0.5 ? 1 : 0,
-    geometry: backdrop,
-    ndcTransform: ndcTransform,
-    frozen,
-  });
-  if (!drawn) {
-    throw new Error(`Figure export could not draw the "${frozen.id}" background look.`);
-  }
-  const out = document.createElement('canvas');
-  out.width = width;
-  out.height = height;
-  const ctx = out.getContext('2d');
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(canvas, 0, 0, width, height);
-  return out;
 }

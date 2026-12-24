@@ -30,7 +30,7 @@ import test from 'node:test';
 import { bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { ReadActivity } from '../assets/js/formats/io/activity.js';
-import { openHdf5, Hdf5FormatError } from '../assets/js/formats/hdf5/index.js';
+import { openHdf5 } from '../assets/js/formats/hdf5/index.js';
 import { booleanAttribute, group, numericDataset, stringDataset, writeHdf5 } from '../assets/js/formats/hdf5/writer.js';
 import { StoreNotLoadedError } from '../assets/js/formats/store.js';
 import { ANNDATA_OPENING_PATHS } from '../assets/js/data/anndata/elements.js';
@@ -163,7 +163,7 @@ test('a DEFLATE chunk that inflates past its chunk size is refused without infla
   // Deflate alone: the stream must restore exactly the chunk's bytes.
   await assert.rejects(
     unfilter(bomb, [deflate], 0, chunkBytes, 'Chunk [0] of /bomb'),
-    error => error instanceof Hdf5FormatError && /Chunk \[0\] of \/bomb/.test(error.message) && /more than the 4,096 bytes/.test(error.message)
+    { code: 'inflate-output-too-long' }
   );
   assert.ok(produced < 1024 * 1024, `inflated ${produced} bytes of a ${bombSize}-byte bomb`);
 
@@ -172,7 +172,7 @@ test('a DEFLATE chunk that inflates past its chunk size is refused without infla
   produced = 0;
   await assert.rejects(
     unfilter(new Uint8Array(deflateSync(bomb)), [deflate, deflate], 0, chunkBytes, 'Chunk [0] of /bomb'),
-    error => error instanceof Hdf5FormatError && /more than the 4,110 bytes/.test(error.message)
+    { code: 'inflate-output-too-long' }
   );
   assert.ok(produced < 1024 * 1024, `inflated ${produced} bytes of a ${bomb.length}-byte inner stream`);
 
@@ -230,14 +230,14 @@ test('corruption is caught: a chunk failing Fletcher-32, a metadata checksum', a
   const corrupt = bytes.slice();
   corrupt[chunkAddress + 5] ^= 0xff;
   const damaged = await open(corrupt);
-  await assert.rejects(damaged.get('fletcher32/le_i4').read([[0, 10]]), error => error instanceof Hdf5FormatError && /Fletcher-32|corrupt/.test(error.message));
+  await assert.rejects(damaged.get('fletcher32/le_i4').read([[0, 10]]), { code: 'hdf5-fletcher32' });
   // The other chunks still read.
   assert.equal((await damaged.get('fletcher32/le_i4').read([[300, 310]])).length, 10);
 
   const latest = fixture('latest-format.h5');
   const header = Buffer.from(latest).indexOf('OHDR', 1000);
   latest[header + 12] ^= 0x01;
-  await assert.rejects(open(latest), error => error instanceof Hdf5FormatError && /checksum/.test(error.message));
+  await assert.rejects(open(latest), { code: 'hdf5-checksum' });
 });
 
 /* ---------- round trips ---------- */
@@ -380,7 +380,7 @@ test('loads asked for at once share their reads, stop only when every asker with
   assert.ok(shared > 0);
   root.close();
   // A closed file loads nothing more.
-  await assert.rejects(root.get('uns').load(), /closed/);
+  await assert.rejects(root.get('uns').load(), { code: 'hdf5-file-closed' });
 });
 
 test('loading follows soft links and hard-link cycles: what a link leads to loads with the group holding it', async () => {
@@ -894,7 +894,7 @@ test('reads can be aborted; other reads of the same chunks still complete', asyn
   await assert.rejects(aborted, { name: 'AbortError' });
   assert.equal((await kept).length, 4000);
   root.close();
-  await assert.rejects(node.read([[0, 4]]), /closed/);
+  await assert.rejects(node.read([[0, 4]]), { code: 'hdf5-file-closed' });
 });
 
 test('activities count what a read fetched and decoded', async () => {
@@ -958,6 +958,27 @@ test('a failed chunk read reaches every read waiting on it, is not kept, and the
   assert.equal(root.stats().decodedCache.bytes, keptBefore, 'a failure is never kept');
   assert.deepEqual(Array.from(await chunked.read([[5, 15]])), reference.slice(5, 15));
   assert.ok(root.stats().decodedCache.bytes > keptBefore, 'the success is kept');
+  root.close();
+});
+
+test('a failed read of the chunk index above its leaves is not kept: the next read of those chunks asks for it again', async () => {
+  // One request at a time: nothing below the root of this three-level index is read until a read needs it.
+  const base = bytesByteSource(fixture('default-format.h5'), { name: 'failing.h5', policy: { concurrency: 1 } });
+  let failing = false;
+  const reader = createByteReader(Object.freeze({
+    ...base,
+    read: (offset, length, options) => (failing ? Promise.reject(new Error('index fetch failed')) : base.read(offset, length, options)),
+  }));
+  const root = await openHdf5(reader, { load: [''] });
+  const node = root.get('many_chunks/btree_levels');
+  const table = await node.reader.chunkTable(null);
+  assert.deepEqual(table.indexReadsFor([[0, 9]]).steps, [1, 1], 'a node below the root, then a leaf');
+  // Read from the file, not from what came in with the opening's reads.
+  reader.clear();
+  failing = true;
+  await assert.rejects(node.read([[0, 40]]), /index fetch failed/);
+  failing = false;
+  assert.deepEqual(Array.from(await node.read([[0, 40]])), Array.from({ length: 40 }, (_, i) => i));
   root.close();
 });
 

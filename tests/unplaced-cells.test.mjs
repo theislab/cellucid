@@ -26,7 +26,7 @@ import {
   readPositionBounds,
 } from '../assets/js/data/position-layout.js';
 import { HP_VS_FULL, HP_VS_LIGHT, HP_VS_HIGHLIGHT } from '../assets/js/rendering/shaders/high-perf-shaders.js';
-import { LINE_INSTANCED_VS_SOURCE } from '../assets/js/rendering/shaders/edge-grid-shaders.js';
+import { EDGE_LINE_VS_SOURCE } from '../assets/js/rendering/shaders/edge-grid-shaders.js';
 import {
   connectivityVisibleCells,
   countVisibleConnectivityEdges,
@@ -58,10 +58,10 @@ test('a row is placed (finite) or unplaced (NaN in every axis), nothing between'
   assert.equal(isUnplacedCell(positions, 3, 1), false);
   const partial = cloud(4, () => false);
   partial[5] = NaN;
-  assert.throws(() => requirePlacedOrUnplacedRows(partial, 3, 'P'), /must be finite, or NaN in every axis/);
+  assert.throws(() => requirePlacedOrUnplacedRows(partial, 3, 'P'), { code: 'position-not-finite' });
   const half = cloud(4, () => false);
   half[3] = NaN;
-  assert.throws(() => requirePlacedOrUnplacedRows(half, 3, 'P'), /NaN in one axis but not in every axis/);
+  assert.throws(() => requirePlacedOrUnplacedRows(half, 3, 'P'), { code: 'unplaced-one-axis' });
 });
 
 test('NaN never goes up: positions take the stand-in, vectors a zero; placed data is not copied', () => {
@@ -89,10 +89,10 @@ test('the tree holds placed cells only; each band ends with its unplaced cells, 
   const unplacedOf = cell => cell % 10 < 3;
   const positions = cloud(n, unplacedOf);
   for (const build of [
-    () => new SpatialIndex(positions, null, 3, 64, 12, { buildLOD: true }),
+    () => new SpatialIndex(positions, null, 3, 64, 12),
     () => {
-      const { tree, order } = buildSpatialTreeJob({ positions: positions.slice(), dimensionLevel: 3, maxPointsPerNode: 64, maxDepth: 12, buildLOD: true });
-      return new SpatialIndex(positions, null, 3, 64, 12, { buildLOD: true, prebuiltTree: tree, prebuiltOrder: order });
+      const { tree, order } = buildSpatialTreeJob({ positions: positions.slice(), dimensionLevel: 3, maxPointsPerNode: 64, maxDepth: 12 });
+      return new SpatialIndex(positions, null, 3, 64, 12, { prebuiltTree: tree, prebuiltOrder: order });
     },
   ]) {
     const index = build();
@@ -117,7 +117,7 @@ test('the tree holds placed cells only; each band ends with its unplaced cells, 
 });
 
 test('every vertex shader that reads a cell\'s position rejects an unplaced one', () => {
-  for (const [name, source] of Object.entries({ HP_VS_FULL, HP_VS_LIGHT, HP_VS_HIGHLIGHT, LINE_INSTANCED_VS_SOURCE })) {
+  for (const [name, source] of Object.entries({ HP_VS_FULL, HP_VS_LIGHT, HP_VS_HIGHLIGHT, EDGE_LINE_VS_SOURCE })) {
     assert.match(source, /bool isUnplacedPosition\(vec3 position\)/, name);
     assert.match(source, /isUnplacedPosition\(a_(position|source)\)/, name);
   }

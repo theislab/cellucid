@@ -173,10 +173,10 @@ test('vector fields list their bindings, with a default only when one field exis
   // A dimension name is not a layout key.
   assert.equal(manager.hasFieldLayout('alpha', '2d'), false);
   assert.equal(manager.hasFieldLayout('alpha', 'X_umap_3d'), false);
-  assert.throws(() => manager.hasField(7), /non-empty string/);
+  assert.throws(() => manager.hasField(7), { code: 'vector-field-text' });
   assert.throws(
     () => manager.hasFieldLayout('alpha', 2),
-    /layoutKey must be a non-empty string/
+    { code: 'vector-field-text' }
   );
 
   // The only field is the default.
@@ -215,17 +215,17 @@ test('vector bindings name one layout per bound embedding, several per dimension
 test('vector manager requires the sole exact constructor shape', () => {
   assert.throws(
     () => new VectorFieldManager(),
-    /plain object/
+    { code: 'record-type' }
   );
   assert.throws(
     () => new VectorFieldManager({ ...managerOptions(), extra: {} }),
-    /must contain exactly: baseUrl, dimensionManager, vectorFields \(unexpected: extra\)/
+    { code: 'record-keys' }
   );
   {
     const { vectorFields: _vectorFields, ...withoutVectorFields } = managerOptions();
     assert.throws(
       () => new VectorFieldManager(withoutVectorFields),
-      /vectorFields/
+      { code: 'record-keys' }
     );
   }
   // Anything but a resolved vector-field set is refused.
@@ -237,7 +237,7 @@ test('vector manager requires the sole exact constructor shape', () => {
   ]) {
     assert.throws(
       () => new VectorFieldManager({ ...managerOptions(), vectorFields }),
-      /vectorFields must come from resolveVectorFields\(\)/
+      { code: 'vector-field-list' }
     );
   }
   assert.throws(
@@ -245,7 +245,7 @@ test('vector manager requires the sole exact constructor shape', () => {
       ...managerOptions(),
       baseUrl: 'anndata://vector-direct',
     }),
-    /ending in/
+    { code: 'vector-field-base-url' }
   );
   // The dimension manager must be able to say which layouts exist.
   const { hasLayout: _hasLayout, ...withoutHasLayout } = dimensionManager();
@@ -254,7 +254,7 @@ test('vector manager requires the sole exact constructor shape', () => {
       ...managerOptions(),
       dimensionManager: withoutHasLayout,
     }),
-    /must provide getPositions\(\), getNormTransform\(\), getLayout\(\), and hasLayout\(\)/
+    { code: 'vector-field-dimension-manager' }
   );
   // Only an AnnData data mapping binds vector fields.
   assert.throws(
@@ -263,7 +263,7 @@ test('vector manager requires the sole exact constructor shape', () => {
       candidates: null,
       dimensionManager: dimensionManager(),
     }),
-    /resolved from an AnnData data mapping/
+    { code: 'vector-field-mapping' }
   );
 });
 
@@ -332,7 +332,7 @@ test('resolveVectorFields lists exactly the bindings the data mapping uses', () 
       candidates: narrow,
       dimensionManager: dimensionManager(),
     }),
-    /Vector field obsm\['wide'\] cannot be drawn: obsm\['wide'\] has 5 columns/
+    { code: 'vector-field-unusable' }
   );
   // Two arrays that are one field of the same layout are refused:
   // `velocity_umap` is the field `velocity` on X_umap, and so is the array
@@ -350,7 +350,7 @@ test('resolveVectorFields lists exactly the bindings the data mapping uses', () 
       candidates: twin,
       dimensionManager: dimensionManager(),
     }),
-    /Two vector arrays are the vector field "velocity" of X_umap; bind only one\./
+    { code: 'vector-field-bound-twice' }
   );
   // A bound embedding no layout plots is refused.
   assert.throws(
@@ -359,7 +359,7 @@ test('resolveVectorFields lists exactly the bindings the data mapping uses', () 
       candidates,
       dimensionManager: { ...dimensionManager(), resolveProvenanceLayout: () => null },
     }),
-    /bound to obsm\['X_umap'\], which cannot be plotted/
+    { code: 'vector-field-embedding-unplottable' }
   );
 });
 
@@ -401,11 +401,11 @@ test('a field is loaded per bound layout with that layout\'s own dimension and r
     assert.deepEqual(reads.map(([route, dimension]) => [vectorIndexOf(route), dimension]), [[4, 3], [3, 2]]);
     await assert.rejects(
       manager.loadField('velocity', 'X_pca'),
-      /field "velocity" declares no data for layout "X_pca"/
+      { code: 'vector-field-unbound' }
     );
     await assert.rejects(
       manager.loadField('missing', 'X_umap'),
-      /unknown field "missing"/
+      { code: 'vector-field-unknown' }
     );
   });
 });
@@ -484,7 +484,7 @@ test('a vector payload without a finite largest magnitude is refused', async () 
     const manager = new VectorFieldManager(managerOptions());
     await assert.rejects(
       manager.loadField('alpha', 'X_umap'),
-      /field "alpha" must carry a finite non-negative largest magnitude/
+      { code: 'vector-field-magnitude' }
     );
   });
 });
@@ -577,7 +577,7 @@ test('a replaced direct AnnData dataset cannot publish delayed vector data', asy
     releaseVector();
     await assert.rejects(
       pending,
-      /not read by a direct AnnData source|ownership changed/
+      { code: 'direct-anndata-not-active' }
     );
   } finally {
     dataSourceManager.activeSource = previous.activeSource;

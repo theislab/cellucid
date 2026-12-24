@@ -363,7 +363,7 @@ test('a gather above one chunk is byte-exact, from page memory a chunk at a time
           try {
             permuter.writeWords(fresh, { buffer: fresh, words: array.length }, record, wordsPerPoint);
           } catch (error) {
-            refusedWithoutPage = /page memory/.test(error.message);
+            refusedWithoutPage = error.code === 'gpu-permute-page-words';
           }
         }
         for (const handle of [fresh, inPlace, ...segments.map(segment => segment.buffer)]) gl.deleteBuffer(handle);

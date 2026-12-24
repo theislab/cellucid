@@ -228,21 +228,14 @@ test('dpt: from a cell named outright, which is the root whatever its category\'
   assert.deepEqual([line({ field: 'everyone', category: 'all', cell: 17 }, made.summary), line({ field: 'clusters', category: 'Ductal', cell: null }, null)], ['Computed DPT', 'Computed DPT']);
 });
 
-test('dpt: a root with no edge reaches no other cell, and says so', () => {
+test('dpt: a root with no edge reaches no other cell, and is refused in the method\'s words', () => {
   const graph = { indptr: Int32Array.of(0, 0, 1, 2), indices: Int32Array.of(2, 1), data: Float32Array.of(1, 1) };
   const width = 3;
   const map = Float32Array.of(NaN, NaN, NaN, 0.5, 0.1, 0.2, 0.5, -0.1, -0.2);
-  const run = runInline(DIFFUSION_PSEUDOTIME, {
+  assert.throws(() => runInline(DIFFUSION_PSEUDOTIME, {
     params: { category: 0, cell: 0, width, dcs: 3 },
     inputs: { codes: Int32Array.of(0, 1, 1), label: partsOf({ ...graph, diagonal: new Float32Array(3) }), diffmap: map, evals: Float64Array.of(1, 0.9, 0.8) },
-  });
-  assert.deepEqual([...run.outputs.pseudotime].map(value => (Number.isNaN(value) ? null : value)), [0, null, null]);
-  assert.deepEqual({ reached: run.summary.reached, unreached: run.summary.unreached }, { reached: 1, unreached: 2 });
-  // One note, which says the root has no edge: not the note of cells in another part of the graph.
-  const notes = METHOD.notes({ cells: 3, root_cell: 0, reached: 1, unreached: 2 });
-  assert.equal(notes.length, 1);
-  assert.ok(notes[0].startsWith('The root has no edge'), notes[0]);
-  assert.notDeepEqual(notes, METHOD.notes({ cells: 3, root_cell: 0, reached: 2, unreached: 1 }));
+  }), error => error instanceof KernelRefusal && error.code === 'root-alone' && error.facts.cells === 3 && refusalSentence(METHOD, error).length > 0);
 });
 
 test('dpt: a root whose connected part none of the components read varies on is refused in the method\'s words, from the program and through the page\'s run, where scanpy divides by 0', async t => {
@@ -263,10 +256,10 @@ test('dpt: a root whose connected part none of the components read varies on is 
   // diffusion map made first is what lands.
   const page = await openComputePage(t);
   const field = page.state.obsData.fields.find(each => (each._originalKey ?? each.key) === 'cell_type');
-  Object.assign(field, { categories: [...GROUPS], codes: Int8Array.from({ length: page.n }, (_, cell) => cell % GROUPS.length), loaded: true });
+  Object.assign(field, { categories: [...GROUPS], codes: Uint8Array.from({ length: page.n }, (_, cell) => cell % GROUPS.length), loaded: true });
   const refused = await page.act('compute.dpt', { root: { field: 'cell_type', category: GROUPS[3], cell: null }, n_dcs: 2 }).then(() => null, error => error);
   assert.equal(refused?.name, 'ActionRefused', String(refused));
-  assert.equal(refused.code, 'bad-params');
+  assert.equal(refused.code, 'kernel-refused');
   assert.equal(refused.message, refusalSentence(METHOD, new KernelRefusal('root-part-at-one-point', { cells: page.n / GROUPS.length, components: 2 })));
   assert.deepEqual(page.computed.value().results.map(result => result.method), ['neighbors', 'diffmap']);
 });

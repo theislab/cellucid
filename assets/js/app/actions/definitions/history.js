@@ -9,25 +9,25 @@
  *   effect `outside`, asked of an agent as `deletes-saved`): nothing in the
  *   history shown changes, and nothing brings it back.
  * - **Opening a saved state to continue it** (`history.saved.open`, effect
- *   `dataset`: Load…'s Open, its dataset first when another is shown, then
+ *   `dataset`: the Session's Open…, its dataset first when another is shown, then
  *   its history; a whole-file download asked of an agent as
  *   `large-download`): provided with the dataset opening
  *   (`ui/modules/dataset-open-action.js`), whose download gate and opening
  *   it shares.
  * - **Moves** (effect `history`, nothing to undo but the move itself):
- *   undo, redo, a jump, switching branch, using another tracker, starting a
+ *   undo, redo, a jump, switching branch, using another history, starting a
  *   branch from a step (`history.branch.create`, which names the branch the
  *   next step starts) and canceling it; the recording switch
  *   (`history.recording.pause`: changes apply without a step, asked of an
  *   agent as `pauses-recording`; `history.recording.resume`: one squashed
  *   step holds what differs, never asked).
- * - **Edits** (effect `history`, kept in the tracker's journal, undoable from
+ * - **Edits** (effect `history`, kept in the history's journal, undoable from
  *   Recently deleted): renaming, archiving, making main and locking a
  *   branch; notes and bookmarks; groups (a named folder over consecutive
  *   steps: made, renamed, extended, removed); squashing consecutive steps
  *   into one (`history.squash`) and clearing the history while keeping the
  *   state (`history.clear`); deleting a step or a branch; renaming and
- *   removing a tracker; undoing a turn's own steps; a restore itself
+ *   removing a history; undoing a turn's own steps; a restore itself
  *   (`app/history/model.js` `JOURNAL_OPS`: each op is its action's type
  *   without `history.`).
  * - **Writing it out** (effect `outside`, nothing recorded): a session file
@@ -50,14 +50,14 @@
  *   shown before): the panel's Tour, started and stopped.
  * - **Work that makes steps** (effect `history`): replaying a saved state,
  *   branching without a step, applying a branch's steps here, verifying a
- *   branch, and starting another tracker. Their steps are recorded as any
+ *   branch, and starting another history. Their steps are recorded as any
  *   other (origin `replay`); what they cost is told to the agent's
  *   permissions by their estimate (`provideEstimate`), not by `confirm`.
  * - **Revert** (`history.step.revert`, effect `state`): a step like any other,
  *   whose after-values are the reverted step's before-values.
  *
  * `confirm` (`deletes-saved`) asks the person before an agent's delete of a
- * step, a branch or a tracker, a squash, a clear, an emptying of Recently
+ * step, a branch or a history, a squash, a clear, an emptying of Recently
  * deleted, or a saved state of this browser; `writes-file` before it writes a session file or an AnnData copy; a host's call is
  * its person's own code, and the panel asks with its own dialog. Every other
  * history action of an agent is asked as a `change`, but pausing the
@@ -72,7 +72,7 @@
  * report, which the State panel provides (`ui/modules/state/index.js`,
  * through `tour.js` and `share.js`).
  *
- * Branches, groups and trackers are named by name or by id (`b3`, `g1`,
+ * Branches, groups and histories are named by name or by id (`b3`, `g1`,
  * `t-…`), which cannot be confused (`app/history/model.js` `nameProblem`);
  * steps by id (`s12`), notes `n4`, journal entries `j2`, turns by their id.
  *
@@ -84,9 +84,9 @@ import { PLAIN_QUOTE } from '../targets/names.js';
 import { DOMAIN_IDS } from '../domains.js';
 import { ACTION_HOSTS } from '../dispatcher.js';
 import {
-  APPLY_ROW_KINDS, APPLY_ROW_STATUSES, BY_ORIGINS, HISTORY_ID_PATTERNS, idNumber, REPLAY_MISSING_KINDS, REPLAY_OUTCOMES, SHARE_CONTENTS, SHARE_INTERMEDIATES,
-  SHARE_RESULTS, SHARE_SOURCES,
-  SHARE_TIMES, SQUASH_CAUSES, STEP_KINDS, STEP_STATUSES, TRACKER_START_KINDS,
+  APPLY_ROW_KINDS, APPLY_ROW_STATUSES, BY_ORIGINS, HISTORY_ID_PATTERNS, idNumber, REPLAY_MISSING_KINDS, REPLAY_OUTCOMES, SHARE_CONTENTS, STARTING_VIEW, SHARE_INTERMEDIATES,
+  SHARE_LIBRARY, SHARE_RESULTS, SHARE_SOURCES,
+  SHARE_TIMES, SQUASH_CAUSES, STEP_KINDS, STEP_STATUSES, HISTORY_START_KINDS,
 } from '../../history/model.js';
 import { RESULT_TEXT_CHARS } from '../../agent/bridge/relay-protocol.js';
 
@@ -101,6 +101,8 @@ const GROUP = 'History';
  * answered.
  */
 export const HISTORY_PAGE_STEPS = 150;
+/** The entries of Recently deleted `history.summary` lists unless asked for more: a line each, beside a summary of a few lines. */
+export const HISTORY_SUMMARY_DELETED = 20;
 if (HISTORY_PAGE_STEPS * 450 > RESULT_TEXT_CHARS / 2) throw new Error('A page of history_get must stay well under a tool result');
 
 const NO_PARAMS = Object.freeze({ type: 'object', additionalProperties: false, properties: {} });
@@ -109,17 +111,17 @@ function pattern(kind, example, description) {
   return Object.freeze({ type: 'string', pattern: HISTORY_ID_PATTERNS[kind].source, examples: [example], description });
 }
 
-/** A step of the tracker in use, by its id (`history.get` lists them). */
-const STEP_ID = pattern('step', 's3', 'A step of the tracker in use, by its id (history_get lists the steps).');
-/** A step of a tracker named beside it. */
+/** A step of the history in use, by its id (`history.get` lists them). */
+const STEP_ID = pattern('step', 's3', 'A step of the history in use, by its id (history_get lists the steps).');
+/** A step of a history named beside it. */
 const ANY_STEP_ID = pattern('step', 's3', 'A step, by its id (history_get lists the steps).');
 const NOTE_ID = pattern('note', 'n0', 'A note, by its id (history_step and history_summary list them).');
-const JOURNAL_ID = pattern('journal', 'j0', 'An entry of Recently deleted, by its id (history_summary counts them).');
-const TRACKER = Object.freeze({
-  type: 'string', minLength: 1, examples: ['Tracker 1'],
-  description: 'A tracker by its name or its id (history_summary lists them); the tracker in use when left out.',
+const JOURNAL_ID = pattern('journal', 'j0', 'An entry of Recently deleted, by its id (history_summary lists them, with the history each is of).');
+const HISTORY = Object.freeze({
+  type: 'string', minLength: 1, examples: ['History 1'],
+  description: 'A history by its name or its id (history_summary lists them); the history in use when left out.',
 });
-const TRACKER_REQUIRED = Object.freeze({ ...TRACKER, description: 'A tracker by its name or its id (history_summary lists them).' });
+const HISTORY_REQUIRED = Object.freeze({ ...HISTORY, description: 'A history by its name or its id (history_summary lists them).' });
 const BRANCH = Object.freeze({
   type: 'string', minLength: 1, examples: ['Main'],
   description: 'A branch by its name or its id (history_summary lists them).',
@@ -167,9 +169,11 @@ const NOTE = Object.freeze({
   },
 });
 
+const READ_AT = Object.freeze({ type: ['string', 'null'], description: 'Long work: the last step whose state held all it read. A change recorded between that step and this one was made while it was computed, and is not in its result. Null for every other step.' });
+
 const STEP = Object.freeze({
   type: 'object', additionalProperties: false,
-  required: ['id', 'parent', 'kind', 'squash', 'label', 'sentence', 'type', 'v', 'code', 'origin', 'agent', 'host', 'turn', 'at', 'status', 'note', 'touches', 'group', 'shown'],
+  required: ['id', 'parent', 'kind', 'squash', 'label', 'sentence', 'type', 'v', 'code', 'origin', 'agent', 'host', 'turn', 'at', 'read_at', 'status', 'note', 'touches', 'group', 'shown'],
   properties: {
     id: { type: 'string' },
     parent: { type: ['string', 'null'] },
@@ -185,6 +189,7 @@ const STEP = Object.freeze({
     host: { type: ['string', 'null'], description: 'The notebook host (Python, R), for a host\'s step.' },
     turn: { type: ['string', 'null'], description: 'The agent turn it belongs to (one click undoes a turn).' },
     at: { type: 'number', description: 'When, in milliseconds since 1970.' },
+    read_at: READ_AT,
     status: { type: 'string', enum: ['applied', 'unapplicable'] },
     note: { type: ['string', 'null'], description: 'Why a step no longer applies.' },
     touches: { type: 'array', items: { type: 'string' }, description: 'The state it changed.' },
@@ -226,7 +231,7 @@ const REPLAY_REPORT = Object.freeze({
         ],
         description: 'The name it gave that resolves to nothing here (a field, a category or a gene): replay again with a mapping that uses another.',
       },
-      note: { type: ['string', 'null'], description: 'What it was applied with here that it was not recorded with (a cell of the recorded dataset, left out on another).' },
+      note: { type: ['string', 'null'], description: 'What to check of a step applied on another dataset: a cell it named, left out; a category it names by a number alone (a cluster), which is another group of cells there.' },
     },
   },
 });
@@ -239,8 +244,8 @@ const NEW_BRANCH = Object.freeze({
   },
 });
 const TEXT_RESULT = Object.freeze({
-  type: 'object', additionalProperties: false, required: ['tracker', 'branch', 'text'],
-  properties: { tracker: ID_NAME, branch: ID_NAME, text: { type: 'string' } },
+  type: 'object', additionalProperties: false, required: ['history', 'branch', 'to', 'text'],
+  properties: { history: ID_NAME, branch: ID_NAME, to: { type: 'string', description: 'The last step covered.' }, text: { type: 'string' } },
 });
 const NAME_MAP = Object.freeze({
   type: 'array',
@@ -250,34 +255,34 @@ const NAME_MAP = Object.freeze({
   },
 });
 const MAPPING = Object.freeze({
-  type: 'object', additionalProperties: false, required: ['fields', 'categories', 'genes'],
+  type: 'object', additionalProperties: false, required: [],
   description: 'Names to use in place of the recorded ones, each from its recorded name (the replay report offers them: a step\'s missing names what matched nothing here). A category is named by its field\'s recorded key.',
   properties: {
-    fields: { ...NAME_MAP, description: 'obs fields: recorded key → key here.' },
+    fields: { ...NAME_MAP, default: [], description: 'obs fields: recorded key → key here.' },
     categories: {
-      type: 'array', description: 'Categories: in a field (its recorded key), recorded label → label here.',
+      type: 'array', default: [], description: 'Categories: in a field (its recorded key), recorded label → label here.',
       items: {
         type: 'object', additionalProperties: false, required: ['field', 'from', 'to'],
         properties: { field: { type: 'string', minLength: 1 }, from: { type: 'string', minLength: 1 }, to: { type: 'string', minLength: 1 } },
       },
     },
-    genes: { ...NAME_MAP, description: 'Genes: recorded name → name here.' },
+    genes: { ...NAME_MAP, default: [], description: 'Genes: recorded name → name here.' },
   },
 });
 const NOTE_TARGET = Object.freeze({
-  description: 'What the note is on: a step, a branch, a group, a turn, or a tracker itself.',
+  description: 'What the note is on: a step, a branch, a group, a turn, or a history itself.',
   examples: [{ step: 's3' }],
   oneOf: [
-    { type: 'object', additionalProperties: false, required: ['step'], properties: { step: ANY_STEP_ID, tracker: TRACKER } },
-    { type: 'object', additionalProperties: false, required: ['branch'], properties: { branch: BRANCH, tracker: TRACKER } },
-    { type: 'object', additionalProperties: false, required: ['group'], properties: { group: GROUP_REF, tracker: TRACKER } },
-    { type: 'object', additionalProperties: false, required: ['turn'], properties: { turn: TURN_ID, tracker: TRACKER } },
-    { type: 'object', additionalProperties: false, required: ['tracker'], properties: { tracker: TRACKER_REQUIRED } },
+    { type: 'object', additionalProperties: false, required: ['step'], properties: { step: ANY_STEP_ID, history: HISTORY } },
+    { type: 'object', additionalProperties: false, required: ['branch'], properties: { branch: BRANCH, history: HISTORY } },
+    { type: 'object', additionalProperties: false, required: ['group'], properties: { group: GROUP_REF, history: HISTORY } },
+    { type: 'object', additionalProperties: false, required: ['turn'], properties: { turn: TURN_ID, history: HISTORY } },
+    { type: 'object', additionalProperties: false, required: ['history'], properties: { history: HISTORY_REQUIRED } },
   ],
 });
 const STEP_REF = Object.freeze({
   type: 'object', additionalProperties: false, required: ['step'],
-  properties: { step: ANY_STEP_ID, tracker: TRACKER },
+  properties: { step: ANY_STEP_ID, history: HISTORY },
 });
 const SQUASHED = Object.freeze({
   oneOf: [
@@ -299,7 +304,12 @@ const SQUASHED = Object.freeze({
 });
 const CONTENT = Object.freeze({
   enum: [...SHARE_CONTENTS], default: 'history',
-  description: 'history: the trackers and branches with their values; state: the current state only, without its history (one squashed step "Shared state"); steps: the steps only, no cells or values (a replay plan for any dataset).',
+  description: 'history: the histories and branches with their values; state: the current state only, without its history (one squashed step "Shared state"); steps: the steps only, no cells or values (a replay plan for any dataset).',
+});
+/** What a file can be: a share's contents, or the starting view of a catalog. */
+const FILE_CONTENT = Object.freeze({
+  enum: [...SHARE_CONTENTS, STARTING_VIEW], default: 'history',
+  description: `${CONTENT.description.replace(/\.$/, '')}; starting-view: what is shown now as the view a catalog (datasets.json) opens this dataset in, with nothing a person made and every cell open; of the other parameters it takes dataset_id and file only.`,
 });
 const RESULTS = Object.freeze({
   enum: [...SHARE_RESULTS], default: 'include',
@@ -308,6 +318,10 @@ const RESULTS = Object.freeze({
 const INTERMEDIATES = Object.freeze({
   enum: [...SHARE_INTERMEDIATES], default: 'recompute',
   description: 'What was computed on the way to a result (a neighbor graph): leave its values out to compute again when first needed, or include them (larger; never for steps).',
+});
+const LIBRARY = Object.freeze({
+  enum: [...SHARE_LIBRARY], default: 'include',
+  description: 'The person\'s own library files (gene sets, networks, interactions, cell type models) the steps name: include them, so a result can be made again from the file, or leave them out (their names stay in the steps).',
 });
 
 function object(required, properties) {
@@ -319,8 +333,8 @@ function args(params, order) {
   return order.filter(key => params[key] !== undefined).map(key => `${key}=${JSON.stringify(params[key])}`).join(', ');
 }
 
-function onTracker(params, quote = PLAIN_QUOTE) {
-  return params.tracker === undefined ? '' : ` of tracker ${quote(params.tracker)}`;
+function onHistory(params, quote = PLAIN_QUOTE) {
+  return params.history === undefined ? '' : ` of history ${quote(params.history)}`;
 }
 
 /**
@@ -344,7 +358,7 @@ function targetText(target, quote = PLAIN_QUOTE) {
   if (target.step !== undefined) return stepWords(target.step, quote);
   if (target.branch !== undefined) return `branch ${quote(target.branch)}`;
   if (target.turn !== undefined) return 'a turn';
-  return `tracker ${quote(target.tracker)}`;
+  return `history ${quote(target.history)}`;
 }
 
 /**
@@ -361,7 +375,7 @@ export const historyActions = Object.freeze([
     params: {
       type: 'object', additionalProperties: false,
       properties: {
-        tracker: TRACKER,
+        history: HISTORY,
         branch: { ...BRANCH, description: 'The path to this branch\'s tip (by its name or id) instead of the path to the step shown; not with all_branches.' },
         all_branches: { type: 'boolean', default: false, description: 'Every branch, not only the path to the step shown.' },
         since: { type: 'number', description: 'Only the steps recorded at or after this time (milliseconds since 1970: a step\'s "at"), so a second read lists what came since.' },
@@ -376,13 +390,13 @@ export const historyActions = Object.freeze([
     reads: [],
     effect: 'read',
     result: {
-      type: 'object', additionalProperties: false, required: ['tracker', 'trackers', 'head', 'branches', 'steps', 'total', 'next'],
+      type: 'object', additionalProperties: false, required: ['history', 'histories', 'head', 'now', 'branches', 'steps', 'total', 'next'],
       properties: {
-        tracker: {
+        history: {
           type: 'object', additionalProperties: false, required: ['id', 'name'],
           properties: { id: { type: 'string' }, name: { type: 'string' } },
         },
-        trackers: {
+        histories: {
           type: 'array',
           items: {
             type: 'object', additionalProperties: false, required: ['id', 'name', 'active'],
@@ -390,6 +404,7 @@ export const historyActions = Object.freeze([
           },
         },
         head: { type: 'string', description: 'The step shown now.' },
+        now: { type: 'number', description: 'The time of this answer, in milliseconds since 1970 as a step\'s "at".' },
         branches: {
           type: 'array',
           items: {
@@ -397,7 +412,7 @@ export const historyActions = Object.freeze([
             properties: { name: { type: 'string' }, tip: { type: 'string' }, active: { type: 'boolean' } },
           },
         },
-        steps: { type: 'array', items: STEP, description: 'One page: root first; parents before children.' },
+        steps: { type: 'array', items: STEP, description: 'One page, root first: a path in the order the work was computed (a step that landed after later changes stands where it read its inputs, read_at); every branch as recorded, parents before children.' },
         total: { type: 'integer', description: 'Steps on every page (the path to the step shown, or every branch).' },
         next: { type: ['string', 'null'], description: 'The cursor of the next page; null on the last.' },
       },
@@ -408,21 +423,24 @@ export const historyActions = Object.freeze([
   defineAction({
     type: 'history.summary',
     title: 'Summarize the history',
-    summary: 'The history at a glance: trackers, branches (fork step, tip, steps, main, locked, archived), bookmarks, turns, stale results and Recently deleted, without the steps; the notes on the tracker, each branch, group and turn in full (a shared session\'s notes are its sender\'s account). Read it before acting on the history.',
+    summary: 'The history at a glance: histories, branches (fork step, tip, steps, main, locked, archived), bookmarks, turns, stale results and what is in Recently deleted, the newest first, without the steps; the notes on the history, each branch, group and turn in full (a shared session\'s notes are its sender\'s account). Read it before acting on the history.',
     group: GROUP,
-    params: object([], { tracker: TRACKER }),
+    params: object([], {
+      history: HISTORY,
+      deleted: { type: 'integer', minimum: 1, default: HISTORY_SUMMARY_DELETED, description: `How many entries of Recently deleted to list, the newest first (${HISTORY_SUMMARY_DELETED} when left out).` },
+    }),
     reads: [],
     effect: 'read',
     result: object(
-      ['tracker', 'notes', 'trackers', 'head', 'active_branch', 'main_branch', 'recording', 'pending', 'steps', 'branches', 'groups', 'bookmarks', 'turns', 'stale', 'recently_deleted'],
+      ['history', 'notes', 'histories', 'head', 'active_branch', 'main_branch', 'recording', 'pending', 'steps', 'branches', 'groups', 'bookmarks', 'turns', 'stale', 'recently_deleted'],
       {
-        tracker: ID_NAME,
-        notes: { type: 'array', items: NOTE, description: 'The notes on the tracker itself (the methods paragraph\'s opening).' },
-        trackers: {
-          type: 'array', description: 'Every tracker not removed.',
+        history: ID_NAME,
+        notes: { type: 'array', items: NOTE, description: 'The notes on the history itself (the methods paragraph\'s opening).' },
+        histories: {
+          type: 'array', description: 'Every history not removed.',
           items: object(['id', 'name', 'active', 'steps', 'start'], {
             id: { type: 'string' }, name: { type: 'string' }, active: { type: 'boolean' }, steps: { type: 'integer' },
-            start: { enum: [...TRACKER_START_KINDS], description: 'What it started from.' },
+            start: { enum: [...HISTORY_START_KINDS], description: 'What it started from.' },
           }),
         },
         head: HEAD,
@@ -438,7 +456,7 @@ export const historyActions = Object.freeze([
             { type: 'null' },
           ],
         },
-        steps: { type: 'integer', description: 'Steps of the tracker, the root included.' },
+        steps: { type: 'integer', description: 'Steps of the history, the root included.' },
         branches: {
           type: 'array', description: 'Every branch, in id order (archived ones flagged).',
           items: object(['id', 'name', 'base', 'tip', 'steps', 'main', 'locked', 'archived', 'active', 'notes'], {
@@ -466,25 +484,38 @@ export const historyActions = Object.freeze([
           }),
         },
         stale: { type: 'integer', description: 'Results whose inputs changed since (history_stale lists them).' },
-        recently_deleted: { type: 'integer', description: 'Entries that can be undone.' },
+        recently_deleted: {
+          description: 'What Recently deleted holds, of every history (removed ones too) or of the one named. A deleted field is not here: fields_list lists those.',
+          ...object(['total', 'entries'], {
+            total: { type: 'integer', description: 'Edits of the histories (a delete, a rename, a note) that can still be undone.' },
+            entries: {
+              type: 'array', description: 'The newest of them, newest first; history_journal_undo restores one by its entry and history.',
+              items: object(['entry', 'history', 'label', 'at'], {
+                entry: { type: 'string' }, history: { type: 'string', description: 'The id of the history it is of.' },
+                label: { type: 'string', description: 'What was done (Deleted branch "Try 2" (4 steps)).' },
+                at: { type: ['number', 'null'], description: 'When, in milliseconds since 1970.' },
+              }),
+            },
+          }),
+        },
       },
     ),
     describe: () => 'Read the history\'s summary',
-    code: params => `history_summary(${args(params, ['tracker'])})`,
+    code: params => `history_summary(${args(params, ['history'])})`,
   }),
   defineAction({
     type: 'history.step',
     title: 'Read a step',
     summary: 'One step in full: its sentence, parameters, pseudocode, who took it and when, what it changed and read, its notes and bookmark, and why it is stale.',
     group: GROUP,
-    params: object(['step'], { step: ANY_STEP_ID, tracker: TRACKER }),
+    params: object(['step'], { step: ANY_STEP_ID, history: HISTORY }),
     reads: [],
     effect: 'read',
     result: object(
-      ['tracker', 'id', 'parent', 'children', 'branch', 'kind', 'type', 'v', 'label', 'sentence', 'code', 'params', 'by', 'at', 'until', 'merged', 'ms',
-        'touches', 'views', 'reads', 'status', 'reason', 'squashed', 'notes', 'bookmark', 'group', 'replay_of', 'stale', 'shown'],
+      ['history', 'id', 'parent', 'children', 'branch', 'kind', 'type', 'v', 'label', 'sentence', 'code', 'params', 'by', 'at', 'until', 'merged', 'ms',
+        'touches', 'views', 'reads', 'read_at', 'status', 'reason', 'squashed', 'notes', 'bookmark', 'group', 'replay_of', 'stale', 'shown'],
       {
-        tracker: ID_NAME, id: { type: 'string' }, parent: { type: ['string', 'null'] },
+        history: ID_NAME, id: { type: 'string' }, parent: { type: ['string', 'null'] },
         children: { type: 'array', items: { type: 'string' } }, branch: ID_NAME, kind: { enum: [...STEP_KINDS] },
         type: { type: ['string', 'null'] }, v: { type: ['integer', 'null'] }, label: { type: 'string' },
         sentence: { type: ['string', 'null'], description: 'What it did in full, as the methods text says it: on which cells and fields, with which inputs and results (null but for an action).' },
@@ -500,11 +531,12 @@ export const historyActions = Object.freeze([
         touches: { type: 'array', items: { enum: [...DOMAIN_IDS] } },
         views: { type: 'array', items: { type: 'string' }, description: 'The views it changed, when several were open and it changed some of them, not all.' },
         reads: { type: 'array', items: { type: 'string' }, description: 'The inputs its result depends on.' },
+        read_at: READ_AT,
         status: { enum: [...STEP_STATUSES] }, reason: { type: ['string', 'null'] }, squashed: SQUASHED,
         notes: { type: 'array', items: NOTE }, bookmark: { type: ['string', 'null'] },
         group: { oneOf: [ID_NAME, { type: 'null', description: 'In no group.' }] },
         replay_of: {
-          oneOf: [object(['tracker', 'step'], { tracker: { type: 'string' }, step: { type: 'string' } }), { type: 'null' }],
+          oneOf: [object(['history', 'step'], { history: { type: 'string' }, step: { type: 'string' } }), { type: 'null' }],
         },
         stale: {
           oneOf: [
@@ -519,12 +551,12 @@ export const historyActions = Object.freeze([
       },
     ),
     describe: (params, outcome, quote = PLAIN_QUOTE) => `Read ${stepWords(params.step, quote)}`,
-    code: params => `history_step(${args(params, ['step', 'tracker'])})`,
+    code: params => `history_step(${args(params, ['step', 'history'])})`,
   }),
   defineAction({
     type: 'history.diff',
     title: 'Compare two steps',
-    summary: 'What differs between the state after two steps, part by part (filters, labels, highlights, …); the steps may be of two trackers.',
+    summary: 'What differs between the state after two steps, part by part (filters, labels, highlights, …); the steps may be of two histories.',
     group: GROUP,
     params: object(['a', 'b'], {
       a: { ...STEP_REF, examples: [{ step: 's1' }], description: 'The first step.' },
@@ -533,9 +565,9 @@ export const historyActions = Object.freeze([
     reads: [],
     effect: 'read',
     result: object(['a', 'b', 'common', 'domains'], {
-      a: object(['tracker', 'step'], { tracker: ID_NAME, step: { type: 'string' } }),
-      b: object(['tracker', 'step'], { tracker: ID_NAME, step: { type: 'string' } }),
-      common: { type: ['string', 'null'], description: 'Their last common step (null across trackers).' },
+      a: object(['history', 'step'], { history: ID_NAME, step: { type: 'string' } }),
+      b: object(['history', 'step'], { history: ID_NAME, step: { type: 'string' } }),
+      common: { type: ['string', 'null'], description: 'Their last common step (null across histories).' },
       domains: {
         type: 'array',
         items: object(['domain', 'name', 'lines'], {
@@ -551,11 +583,11 @@ export const historyActions = Object.freeze([
     title: 'List stale results',
     summary: 'Steps whose result no longer matches its inputs (the cells, the mapping, a highlight changed since), each with the step that made it stale and why.',
     group: GROUP,
-    params: object([], { tracker: TRACKER }),
+    params: object([], { history: HISTORY }),
     reads: [],
     effect: 'read',
-    result: object(['tracker', 'stale'], {
-      tracker: ID_NAME,
+    result: object(['history', 'stale'], {
+      history: ID_NAME,
       stale: {
         type: 'array',
         items: object(['step', 'label', 'cause', 'reasons'], {
@@ -566,7 +598,7 @@ export const historyActions = Object.freeze([
       },
     }),
     describe: () => 'Listed stale results',
-    code: params => `history_stale(${args(params, ['tracker'])})`,
+    code: params => `history_stale(${args(params, ['history'])})`,
   }),
   defineAction({
     type: 'history.search',
@@ -582,46 +614,69 @@ export const historyActions = Object.freeze([
       has_note: { type: 'boolean' },
       bookmarked: { type: 'boolean' },
       flagged: { type: 'boolean', description: 'Stale, or no longer applying.' },
-      tracker: TRACKER,
+      history: HISTORY,
     }),
     reads: [],
     effect: 'read',
-    result: object(['tracker', 'steps', 'total'], {
-      tracker: ID_NAME,
+    result: object(['history', 'steps', 'total'], {
+      history: ID_NAME,
       steps: { type: 'array', items: { type: 'string' }, description: 'The matching steps, in step order.' },
-      total: { type: 'integer', description: 'Steps in the tracker.' },
+      total: { type: 'integer', description: 'Steps in the history.' },
     }),
     describe: () => 'Searched the history',
-    code: params => `history_search(${args(params, ['text', 'by', 'kind', 'step_kind', 'domain', 'has_note', 'bookmarked', 'flagged', 'tracker'])})`,
+    code: params => `history_search(${args(params, ['text', 'by', 'kind', 'step_kind', 'domain', 'has_note', 'bookmarked', 'flagged', 'history'])})`,
   }),
   defineAction({
     type: 'history.methods',
     title: 'Write the methods paragraph',
-    summary: 'The methods paragraph of a branch (main when left out): the dataset and its citation, the cells used, each step that changed the analysis, the tracker\'s notes as its opening, and the Cellucid version.',
+    summary: 'The methods paragraph of what is shown (the branch shown up to the step shown), or of a branch named, to its last step: the dataset and its citation, the cells used, each step that changed the analysis, the history\'s notes as its opening, and the Cellucid version.',
     group: GROUP,
-    params: object([], { branch: BRANCH, tracker: TRACKER }),
+    params: object([], { branch: BRANCH, history: HISTORY }),
     reads: [],
     effect: 'read',
     result: TEXT_RESULT,
     describe: () => 'Wrote the methods paragraph',
-    code: params => `history_methods(${args(params, ['branch', 'tracker'])})`,
+    code: params => `history_methods(${args(params, ['branch', 'history'])})`,
   }),
   defineAction({
     type: 'history.pseudocode',
     title: 'Write the pseudocode',
-    summary: 'A branch\'s steps (main when left out) as pseudocode, one line each, as recorded.',
+    summary: 'The steps of what is shown (the branch shown up to the step shown), or of a branch named, to its last step, as pseudocode: one line each, as recorded.',
     group: GROUP,
-    params: object([], { branch: BRANCH, tracker: TRACKER }),
+    params: object([], { branch: BRANCH, history: HISTORY }),
     reads: [],
     effect: 'read',
     result: TEXT_RESULT,
     describe: () => 'Wrote the pseudocode',
-    code: params => `history_pseudocode(${args(params, ['branch', 'tracker'])})`,
+    code: params => `history_pseudocode(${args(params, ['branch', 'history'])})`,
+  }),
+  defineAction({
+    type: 'history.script',
+    title: 'Write the history as a script',
+    summary: 'The steps of what is shown (the branch shown up to the step shown), or of a branch named, to its last step, as a Python script for scanpy that a person runs on their own file: the cells hidden as conditions on obs, each computation with the lines of its method, the names given to clusters, then marker genes, the comparison of samples (pseudobulk), enrichment and composition, each with the package that does it. It opens with what to install and names what it does not do.',
+    group: GROUP,
+    params: object([], {
+      branch: BRANCH,
+      history: HISTORY,
+      file: { type: 'string', minLength: 1, examples: ['pbmc.h5ad'], description: 'The file the script reads, a path on the computer it is run on: .h5ad, .zarr or .h5mu. The name the page knows the dataset by when left out.' },
+    }),
+    reads: [],
+    effect: 'read',
+    result: object(['history', 'branch', 'to', 'text', 'packages', 'left_out'], {
+      ...TEXT_RESULT.properties,
+      packages: { type: 'array', items: { type: 'string' }, description: 'What it calls, by the names pip installs.' },
+      left_out: {
+        type: 'array', description: 'What it does not do, by step.',
+        items: object(['step', 'what'], { step: { type: 'integer', description: 'The step\'s number in the methods text and the script.' }, what: { type: 'string' } }),
+      },
+    }),
+    describe: () => 'Wrote the history as a script',
+    code: params => `history_script(${args(params, ['branch', 'history', 'file'])})`,
   }),
   defineAction({
     type: 'history.saved.list',
     title: 'List saved states',
-    summary: 'The histories kept in this browser (each dataset\'s autosave and the named saves): name, dataset, trackers, steps, size, and whether this version opens them.',
+    summary: 'The histories kept in this browser (each dataset\'s autosave and the named saves): name, dataset, the histories each holds, steps, size, and whether this version opens them.',
     group: GROUP,
     params: NO_PARAMS,
     reads: [],
@@ -629,13 +684,14 @@ export const historyActions = Object.freeze([
     result: object(['saved'], {
       saved: {
         type: 'array', description: 'Most recently written first.',
-        items: object(['id', 'kind', 'name', 'dataset', 'this_dataset', 'created_at', 'updated_at', 'steps', 'trackers', 'bytes', 'openable'], {
+        items: object(['id', 'kind', 'name', 'dataset', 'this_dataset', 'created_at', 'updated_at', 'steps', 'histories', 'bytes', 'openable', 'in_file'], {
           id: { type: 'string' }, kind: { enum: ['autosave', 'named'] }, name: { type: ['string', 'null'] },
           dataset: object(['id', 'name'], { id: { type: ['string', 'null'] }, name: { type: ['string', 'null'] } }),
-          this_dataset: { type: 'boolean', description: 'Of the dataset open now.' },
+          this_dataset: { type: 'boolean', description: 'Kept on the cells of the dataset open now.' },
           created_at: { type: 'number' }, updated_at: { type: 'number' }, steps: { type: 'integer' },
-          trackers: { type: 'array', items: object(['id', 'name', 'steps'], { id: { type: 'string' }, name: { type: 'string' }, steps: { type: 'integer' } }) },
+          histories: { type: 'array', items: object(['id', 'name', 'steps'], { id: { type: 'string' }, name: { type: 'string' }, steps: { type: 'integer' } }) },
           bytes: { type: 'integer' }, openable: { type: 'boolean' },
+          in_file: { type: 'boolean', description: 'A file holds all of it; false: it is only in this browser, which can remove it.' },
         }),
       },
     }),
@@ -645,7 +701,7 @@ export const historyActions = Object.freeze([
   defineAction({
     type: 'history.saved.delete',
     title: 'Delete a saved state',
-    summary: 'Remove one saved state of this browser (an autosave or a named save, by its id from history_saved_list) with every value only it held; it cannot be brought back. The history shown stays open.',
+    summary: 'Remove one saved state of this browser (an autosave or a named save, by its id from history_saved_list) with every value only it held; it cannot be brought back. The history shown stays open. One an open tab keeps writing, this tab\'s included, is refused (busy) until that tab closes.',
     group: GROUP,
     params: object(['saved'], {
       saved: { type: 'string', minLength: 1, examples: ['state-1'], description: 'Its id (history_saved_list).' },
@@ -664,7 +720,7 @@ export const historyActions = Object.freeze([
   defineAction({
     type: 'history.saved.open',
     title: 'Open a saved state',
-    summary: 'Open one saved state of this browser (by its id from history_saved_list) to continue it, as Load…\'s Open does: its dataset first when another is shown (with the cells it was saved on), then its history, which goes on where it left off (an autosave keeps being written; a named save stays as it was and the history goes on as a new autosave). The history shown before stays kept in this browser while Autosave keeps it (steps it does not keep are asked about first). To apply its steps to the dataset shown instead, use history_replay. A whole-file download is asked about first.',
+    summary: 'Open one saved state of this browser (by its id from history_saved_list) to continue it, as the Session\'s Open… does for the person: its dataset first when another is shown (with the cells it was saved on), then its history, which goes on where it left off (an autosave keeps being written; a named save stays as it was and the history goes on as a new autosave). The history shown before stays kept in this browser while Autosave keeps it (steps it does not keep are asked about first). To apply its steps to the dataset shown instead, use history_replay. A whole-file download is asked about first.',
     group: GROUP,
     params: object(['saved'], {
       saved: { type: 'string', minLength: 1, examples: ['state-1'], description: 'Its id (history_saved_list).' },
@@ -680,7 +736,7 @@ export const historyActions = Object.freeze([
       steps: { type: 'integer' },
       dataset_opened: { type: 'boolean', description: 'Its dataset was opened first (another one was shown).' },
       already_shown: { type: 'boolean', description: 'It is the history shown already, which goes on; nothing was opened.' },
-      not_restored: { type: ['string', 'null'], description: 'Null when every part was restored. Otherwise each part that could not be (a state domain such as the Expression values, a tracker\'s steps), one sentence each, as the person was told: that part is left as it was shown (a part saved by another version of Cellucid that this one cannot read says so), the rest is restored, and the saved state is kept as it was while the history goes on beside it.' },
+      not_restored: { type: ['string', 'null'], description: 'Null when every part was restored on the values it was saved with. Otherwise what differs, as the person was told: the fields whose cells carry other values now, and each part that could not be restored (a state domain such as the Expression values, a history\'s steps), one sentence each: that part is left as it was shown (a part saved by another version of Cellucid that this one cannot read says so), the rest is restored, and the saved state is kept as it was while the history goes on beside it.' },
     }),
     describe: (params, outcome, quote = PLAIN_QUOTE) => `Opened the saved state ${quote.bare(params.saved)}`,
     code: params => `history_saved_open(${JSON.stringify(params.saved)})`,
@@ -688,7 +744,7 @@ export const historyActions = Object.freeze([
   defineAction({
     type: 'history.undo',
     title: 'Undo',
-    summary: 'Show the state before the step shown now, as the State panel\'s Undo does; the step stays in the history, to redo.',
+    summary: 'Show the state before the step shown now (before all of them, when one press made several), as the State panel\'s Undo does; what is undone stays in the history, to redo.',
     group: GROUP,
     params: NO_PARAMS,
     reads: [],
@@ -718,7 +774,7 @@ export const historyActions = Object.freeze([
   defineAction({
     type: 'history.jump',
     title: 'Show a step',
-    summary: 'Show the state after any step of the tracker in use, on any branch, as clicking it in the timeline does; nothing is undone or lost. Name exactly one of step, bookmark or at.',
+    summary: 'Show the state after any step of the history in use, on any branch, as clicking it in the timeline does; nothing is undone or lost. Name exactly one of step, bookmark or at.',
     group: GROUP,
     params: object([], {
       step: STEP_ID,
@@ -737,12 +793,12 @@ export const historyActions = Object.freeze([
     title: 'Switch branch',
     summary: 'Show a branch\'s last step and continue on it; an agent\'s turn continues on it too.',
     group: GROUP,
-    params: object(['branch'], { branch: BRANCH, tracker: TRACKER }),
+    params: object(['branch'], { branch: BRANCH, history: HISTORY }),
     reads: [],
     effect: 'history',
     result: object(['branch', 'head'], { branch: ID_NAME, head: HEAD }),
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Switched to branch ${quote(params.branch)}${onTracker(params, quote)}`,
-    code: params => `switch_branch(${args(params, ['branch', 'tracker'])})`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Switched to branch ${quote(params.branch)}${onHistory(params, quote)}`,
+    code: params => `switch_branch(${args(params, ['branch', 'history'])})`,
   }),
   defineAction({
     type: 'history.branch.create',
@@ -773,50 +829,50 @@ export const historyActions = Object.freeze([
   defineAction({
     type: 'history.branch.rename',
     title: 'Rename a branch',
-    summary: 'Give a branch another name, unique in its tracker.',
+    summary: 'Give a branch another name, unique in its history.',
     group: GROUP,
-    params: object(['branch', 'name'], { branch: BRANCH, name: NAME, tracker: TRACKER }),
+    params: object(['branch', 'name'], { branch: BRANCH, name: NAME, history: HISTORY }),
     reads: [],
     effect: 'history',
     result: object(['branch', 'journal'], { branch: ID_NAME, journal: { type: 'string', description: 'Its Recently changed entry.' } }),
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Renamed branch ${quote(params.branch)} to ${quote(params.name)}${onTracker(params, quote)}`,
-    code: params => `rename_branch(${args(params, ['branch', 'name', 'tracker'])})`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Renamed branch ${quote(params.branch)} to ${quote(params.name)}${onHistory(params, quote)}`,
+    code: params => `rename_branch(${args(params, ['branch', 'name', 'history'])})`,
   }),
   defineAction({
     type: 'history.branch.archive',
     title: 'Archive a branch',
     summary: 'Hide a branch from the graph and the pickers, or show it again; it is kept and can be shared. Main cannot be archived.',
     group: GROUP,
-    params: object(['branch', 'archived'], { branch: BRANCH, archived: { type: 'boolean', examples: [true] }, tracker: TRACKER }),
+    params: object(['branch', 'archived'], { branch: BRANCH, archived: { type: 'boolean', examples: [true] }, history: HISTORY }),
     reads: [],
     effect: 'history',
     result: object(['branch', 'archived', 'journal'], { branch: ID_NAME, archived: { type: 'boolean' }, journal: { type: 'string' } }),
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `${params.archived ? 'Archived' : 'Unarchived'} branch ${quote(params.branch)}${onTracker(params, quote)}`,
-    code: params => `archive_branch(${args(params, ['branch', 'archived', 'tracker'])})`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `${params.archived ? 'Archived' : 'Unarchived'} branch ${quote(params.branch)}${onHistory(params, quote)}`,
+    code: params => `archive_branch(${args(params, ['branch', 'archived', 'history'])})`,
   }),
   defineAction({
     type: 'history.branch.set-main',
     title: 'Make a branch main',
-    summary: 'Make a branch the tracker\'s main one, what sharing, replay and loading default to.',
+    summary: 'Make a branch the history\'s main one, what sharing, replay and loading default to.',
     group: GROUP,
-    params: object(['branch'], { branch: BRANCH, tracker: TRACKER }),
+    params: object(['branch'], { branch: BRANCH, history: HISTORY }),
     reads: [],
     effect: 'history',
     result: object(['branch', 'journal'], { branch: ID_NAME, journal: { type: 'string' } }),
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Made branch ${quote(params.branch)} main${onTracker(params, quote)}`,
-    code: params => `set_main_branch(${args(params, ['branch', 'tracker'])})`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Made branch ${quote(params.branch)} main${onHistory(params, quote)}`,
+    code: params => `set_main_branch(${args(params, ['branch', 'history'])})`,
   }),
   defineAction({
     type: 'history.branch.lock',
     title: 'Lock a branch',
     summary: 'Lock a branch (no new step, rename, delete or compaction until unlocked; a change at its tip starts a new branch), or unlock it.',
     group: GROUP,
-    params: object(['branch', 'locked'], { branch: BRANCH, locked: { type: 'boolean', examples: [true] }, tracker: TRACKER }),
+    params: object(['branch', 'locked'], { branch: BRANCH, locked: { type: 'boolean', examples: [true] }, history: HISTORY }),
     reads: [],
     effect: 'history',
     result: object(['branch', 'locked', 'journal'], { branch: ID_NAME, locked: { type: 'boolean' }, journal: { type: 'string' } }),
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `${params.locked ? 'Locked' : 'Unlocked'} branch ${quote(params.branch)}${onTracker(params, quote)}`,
-    code: params => `lock_branch(${args(params, ['branch', 'locked', 'tracker'])})`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `${params.locked ? 'Locked' : 'Unlocked'} branch ${quote(params.branch)}${onHistory(params, quote)}`,
+    code: params => `lock_branch(${args(params, ['branch', 'locked', 'history'])})`,
   }),
   defineAction({
     type: 'history.branch.delete',
@@ -826,7 +882,7 @@ export const historyActions = Object.freeze([
     params: object(['branch'], {
       branch: BRANCH,
       with_sub_branches: { type: 'boolean', default: false, description: 'Also delete every branch that starts from it.' },
-      tracker: TRACKER,
+      history: HISTORY,
     }),
     reads: [],
     effect: 'history',
@@ -836,13 +892,13 @@ export const historyActions = Object.freeze([
       steps: { type: 'integer', description: 'Steps moved to Recently deleted.' },
       results: { type: 'integer', description: 'Results computed on them.' },
       kept_views: { type: 'integer', description: 'Kept views elsewhere made from it (they keep their picture).' },
-      replays: { type: 'integer', description: 'Trackers replayed from it.' },
+      replays: { type: 'integer', description: 'Histories replayed from it.' },
       absorbed_by: { oneOf: [ID_NAME, { type: 'null' }], description: 'The branch that keeps its shared steps.' },
       head: HEAD,
       journal: { type: 'string', description: 'Its Recently deleted entry.' },
     }),
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Deleted branch ${quote(params.branch)}${params.with_sub_branches ? ' and the branches that start from it' : ''}${onTracker(params, quote)}`,
-    code: params => `delete_branch(${args(params, ['branch', 'with_sub_branches', 'tracker'])})`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Deleted branch ${quote(params.branch)}${params.with_sub_branches ? ' and the branches that start from it' : ''}${onHistory(params, quote)}`,
+    code: params => `delete_branch(${args(params, ['branch', 'with_sub_branches', 'history'])})`,
   }),
   defineAction({
     type: 'history.branch.without',
@@ -861,24 +917,25 @@ export const historyActions = Object.freeze([
     title: 'Apply a branch\'s steps here',
     summary: 'Apply a branch\'s own steps again, by name, on top of the step shown, as a new branch (no values are merged; a step that does not apply here is flagged).',
     group: GROUP,
-    params: object(['branch'], { branch: BRANCH, name: NAME, tracker: TRACKER }),
+    params: object(['branch'], { branch: BRANCH, name: NAME, history: HISTORY }),
     reads: [],
     effect: 'history',
     result: NEW_BRANCH,
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Applied the steps of branch ${quote(params.branch)} here${onTracker(params, quote)}`,
-    code: params => `apply_branch(${args(params, ['branch', 'name', 'tracker'])})`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Applied the steps of branch ${quote(params.branch)} here${onHistory(params, quote)}`,
+    code: params => `apply_branch(${args(params, ['branch', 'name', 'history'])})`,
   }),
   defineAction({
     type: 'history.verify',
     title: 'Verify a branch',
-    summary: 'Replay a branch on this dataset into a scratch tracker and compare every part of the state at the end with its last step: reproduced exactly, or the first step whose values differ.',
+    summary: 'Replay a branch on this dataset into a scratch history and compare every part of the state at the end with its last step: reproduced exactly, or the first step whose values differ.',
     group: GROUP,
     params: object(['branch'], {
-      branch: BRANCH, tracker: TRACKER,
-      keep: { type: 'boolean', default: false, description: 'Keep the scratch tracker afterwards.' },
+      branch: BRANCH, history: HISTORY,
+      keep: { type: 'boolean', default: false, description: 'Keep the scratch history afterwards.' },
     }),
     reads: [],
     effect: 'history',
+    awaitsOpening: true,
     result: object(['reproduced', 'steps', 'domains', 'scratch'], {
       reproduced: { type: 'boolean' },
       steps: { type: 'integer', description: 'Steps replayed.' },
@@ -890,8 +947,8 @@ export const historyActions = Object.freeze([
       },
       scratch: { oneOf: [ID_NAME, { type: 'null', description: 'Removed.' }] },
     }),
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Verified branch ${quote(params.branch)}${onTracker(params, quote)}`,
-    code: params => `verify_branch(${args(params, ['branch', 'tracker', 'keep'])})`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Verified branch ${quote(params.branch)}${onHistory(params, quote)}`,
+    code: params => `verify_branch(${args(params, ['branch', 'history', 'keep'])})`,
   }),
   defineAction({
     type: 'history.step.delete',
@@ -924,6 +981,7 @@ export const historyActions = Object.freeze([
     reads: [],
     context: ['history'],
     effect: 'state',
+    outcome: { reverted: 'name' },
     describe: revertedWords,
     sentence: revertedWords,
     code: params => `revert_step(${JSON.stringify(params.step)})`,
@@ -972,9 +1030,9 @@ export const historyActions = Object.freeze([
   defineAction({
     type: 'history.recording.pause',
     title: 'Pause recording',
-    summary: 'Pause the history of a tracker: changes still apply but make no step until it is resumed, and an agent\'s change cannot be undone on its own meanwhile.',
+    summary: 'Pause a history: changes still apply but make no step until it is resumed, and an agent\'s change cannot be undone on its own meanwhile.',
     group: GROUP,
-    params: object([], { tracker: TRACKER }),
+    params: object([], { history: HISTORY }),
     reads: [],
     effect: 'history',
     confirm: 'pauses-recording',
@@ -982,23 +1040,23 @@ export const historyActions = Object.freeze([
       since: { type: ['number', 'null'], description: 'When it was paused (milliseconds since 1970).' },
       head: HEAD,
     }),
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Paused recording${onTracker(params, quote)}`,
-    code: params => `pause_history(${args(params, ['tracker'])})`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Paused recording${onHistory(params, quote)}`,
+    code: params => `pause_history(${args(params, ['history'])})`,
   }),
   defineAction({
     type: 'history.recording.resume',
     title: 'Resume recording',
     summary: 'Record again: what differs from the step shown becomes one squashed step ("While paused: …"), by everyone who acted meanwhile; nothing when nothing differs.',
     group: GROUP,
-    params: object([], { tracker: TRACKER }),
+    params: object([], { history: HISTORY }),
     reads: [],
     effect: 'history',
     result: object(['squashed', 'head'], {
       squashed: { type: ['string', 'null'], description: 'The squashed step resuming made; null when nothing differed.' },
       head: HEAD,
     }),
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Resumed recording${onTracker(params, quote)}`,
-    code: params => `resume_history(${args(params, ['tracker'])})`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Resumed recording${onHistory(params, quote)}`,
+    code: params => `resume_history(${args(params, ['history'])})`,
   }),
   defineAction({
     type: 'history.group.create',
@@ -1009,6 +1067,7 @@ export const historyActions = Object.freeze([
       from: { ...STEP_ID, examples: ['s4'], description: 'Its first step.' },
       to: { ...STEP_ID, examples: ['s9'], description: 'Its last step.' },
       name: { ...NAME, examples: ['QC'] },
+      as_one: { type: 'boolean', default: false, description: 'Undo and redo take its steps together.' },
     }),
     reads: [],
     effect: 'history',
@@ -1016,19 +1075,19 @@ export const historyActions = Object.freeze([
       group: ID_NAME, steps: { type: 'integer', description: 'Steps in it.' }, journal: { type: 'string', description: 'Its Recently changed entry.' },
     }),
     describe: (params, outcome, quote = PLAIN_QUOTE) => `Grouped ${stepsWords(params.from, params.to, quote)} as ${quote(params.name)}`,
-    code: params => `group_steps(${JSON.stringify(params.from)}, ${JSON.stringify(params.to)}, ${JSON.stringify(params.name)})`,
+    code: params => `group_steps(${JSON.stringify(params.from)}, ${JSON.stringify(params.to)}, ${JSON.stringify(params.name)}${params.as_one === true ? ', as_one=True' : ''})`,
   }),
   defineAction({
     type: 'history.group.rename',
     title: 'Rename a group',
-    summary: 'Give a group another name, unique in its tracker.',
+    summary: 'Give a group another name, unique in its history.',
     group: GROUP,
-    params: object(['group', 'name'], { group: GROUP_REF, name: NAME, tracker: TRACKER }),
+    params: object(['group', 'name'], { group: GROUP_REF, name: NAME, history: HISTORY }),
     reads: [],
     effect: 'history',
     result: object(['group', 'journal'], { group: ID_NAME, journal: { type: 'string' } }),
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Renamed the group ${quote(params.group)} to ${quote(params.name)}${onTracker(params, quote)}`,
-    code: params => `rename_group(${args(params, ['group', 'name', 'tracker'])})`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Renamed the group ${quote(params.group)} to ${quote(params.name)}${onHistory(params, quote)}`,
+    code: params => `rename_group(${args(params, ['group', 'name', 'history'])})`,
   }),
   defineAction({
     type: 'history.group.extend',
@@ -1038,30 +1097,30 @@ export const historyActions = Object.freeze([
     params: object(['group', 'to'], {
       group: GROUP_REF,
       to: { ...ANY_STEP_ID, examples: ['s12'], description: 'Its new last step.' },
-      tracker: TRACKER,
+      history: HISTORY,
     }),
     reads: [],
     effect: 'history',
     result: object(['group', 'steps', 'journal'], { group: ID_NAME, steps: { type: 'integer', description: 'Steps in it now.' }, journal: { type: 'string' } }),
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Extended the group ${quote(params.group)} to ${stepWords(params.to, quote)}${onTracker(params, quote)}`,
-    code: params => `extend_group(${args(params, ['group', 'to', 'tracker'])})`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Extended the group ${quote(params.group)} to ${stepWords(params.to, quote)}${onHistory(params, quote)}`,
+    code: params => `extend_group(${args(params, ['group', 'to', 'history'])})`,
   }),
   defineAction({
     type: 'history.group.remove',
     title: 'Ungroup',
     summary: 'Remove a group; its steps stay as they are.',
     group: GROUP,
-    params: object(['group'], { group: GROUP_REF, tracker: TRACKER }),
+    params: object(['group'], { group: GROUP_REF, history: HISTORY }),
     reads: [],
     effect: 'history',
     result: object(['group', 'journal'], { group: ID_NAME, journal: { type: 'string' } }),
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Ungrouped ${quote(params.group)}${onTracker(params, quote)}`,
-    code: params => `ungroup(${args(params, ['group', 'tracker'])})`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Ungrouped ${quote(params.group)}${onHistory(params, quote)}`,
+    code: params => `ungroup(${args(params, ['group', 'history'])})`,
   }),
   defineAction({
     type: 'history.note.add',
     title: 'Add a note',
-    summary: 'Write a note on a step, a branch, a turn or a tracker. End each turn that changed something with a one-line summary note on the turn.',
+    summary: 'Write a note on a step, a branch, a turn or a history. End each turn that changed something with a one-line summary note on the turn.',
     group: GROUP,
     params: object(['target', 'text'], {
       target: NOTE_TARGET, text: TEXT,
@@ -1078,29 +1137,29 @@ export const historyActions = Object.freeze([
     title: 'Edit a note',
     summary: 'Change a note\'s text. An agent edits only its own notes; the person edits any.',
     group: GROUP,
-    params: object(['note', 'text'], { note: NOTE_ID, text: TEXT, tracker: TRACKER }),
+    params: object(['note', 'text'], { note: NOTE_ID, text: TEXT, history: HISTORY }),
     reads: [],
     effect: 'history',
     result: object(['note', 'journal'], { note: { type: 'string' }, journal: { type: 'string' } }),
     describe: (params, outcome, quote = PLAIN_QUOTE) => 'Edited a note',
-    code: params => `edit_note(${args(params, ['note', 'text', 'tracker'])})`,
+    code: params => `edit_note(${args(params, ['note', 'text', 'history'])})`,
   }),
   defineAction({
     type: 'history.note.remove',
     title: 'Remove a note',
     summary: 'Remove a note. An agent removes only its own notes; the person removes any.',
     group: GROUP,
-    params: object(['note'], { note: NOTE_ID, tracker: TRACKER }),
+    params: object(['note'], { note: NOTE_ID, history: HISTORY }),
     reads: [],
     effect: 'history',
     result: object(['note', 'journal'], { note: { type: 'string' }, journal: { type: 'string' } }),
     describe: (params, outcome, quote = PLAIN_QUOTE) => 'Removed a note',
-    code: params => `remove_note(${args(params, ['note', 'tracker'])})`,
+    code: params => `remove_note(${args(params, ['note', 'history'])})`,
   }),
   defineAction({
     type: 'history.bookmark.set',
     title: 'Bookmark a step',
-    summary: 'Give a step a bookmark name, unique in its tracker (jump to it by name), or remove it with null. Bookmark before destructive or heavy work.',
+    summary: 'Give a step a bookmark name, unique in its history (jump to it by name), or remove it with null. Bookmark before destructive or heavy work.',
     group: GROUP,
     params: object(['step', 'name'], {
       step: STEP_ID,
@@ -1113,9 +1172,9 @@ export const historyActions = Object.freeze([
     code: params => `bookmark(${JSON.stringify(params.step)}, ${JSON.stringify(params.name)})`,
   }),
   defineAction({
-    type: 'history.tracker.start',
-    title: 'Start another tracker',
-    summary: 'Start a new tracker, an independent tree of steps on this dataset: from the dataset as opened (the default), or from what is shown.',
+    type: 'history.start',
+    title: 'Start another history',
+    summary: 'Start a new history, an independent tree of steps on this dataset: from the dataset as opened (the default), or from what is shown.',
     group: GROUP,
     params: object([], {
       start: { enum: ['opened', 'shown'], default: 'opened', description: 'opened: the dataset as it was opened; shown: what is shown now.' },
@@ -1123,46 +1182,46 @@ export const historyActions = Object.freeze([
     }),
     reads: [],
     effect: 'history',
-    result: object(['tracker', 'head'], { tracker: ID_NAME, head: HEAD }),
-    describe: (params, outcome, quote = PLAIN_QUOTE) => (params.name === undefined ? 'Started another tracker' : `Started the tracker ${quote(params.name)}`),
-    code: params => `start_tracker(${args(params, ['start', 'name'])})`,
+    result: object(['history', 'head'], { history: ID_NAME, head: HEAD }),
+    describe: (params, outcome, quote = PLAIN_QUOTE) => (params.name === undefined ? 'Started another history' : `Started the history ${quote(params.name)}`),
+    code: params => `start_history(${args(params, ['start', 'name'])})`,
   }),
   defineAction({
-    type: 'history.tracker.use',
-    title: 'Use another tracker',
-    summary: 'Show another tracker\'s step shown and record into it.',
+    type: 'history.use',
+    title: 'Use another history',
+    summary: 'Show another history\'s step shown and record into it.',
     group: GROUP,
-    params: object(['tracker'], { tracker: TRACKER_REQUIRED }),
+    params: object(['history'], { history: HISTORY_REQUIRED }),
     reads: [],
     effect: 'history',
-    result: object(['tracker', 'head'], { tracker: ID_NAME, head: HEAD }),
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Used the tracker ${quote(params.tracker)}`,
-    code: params => `use_tracker(${JSON.stringify(params.tracker)})`,
+    result: object(['history', 'head'], { history: ID_NAME, head: HEAD }),
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Used the history ${quote(params.history)}`,
+    code: params => `use_history(${JSON.stringify(params.history)})`,
   }),
   defineAction({
-    type: 'history.tracker.rename',
-    title: 'Rename a tracker',
-    summary: 'Give a tracker another name, unique among this dataset\'s trackers.',
+    type: 'history.rename',
+    title: 'Rename a history',
+    summary: 'Give a history another name, unique among this dataset\'s histories.',
     group: GROUP,
-    params: object(['tracker', 'name'], { tracker: TRACKER_REQUIRED, name: NAME }),
+    params: object(['history', 'name'], { history: HISTORY_REQUIRED, name: NAME }),
     reads: [],
     effect: 'history',
-    result: object(['tracker', 'journal'], { tracker: ID_NAME, journal: { type: 'string' } }),
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Renamed the tracker ${quote(params.tracker)} to ${quote(params.name)}`,
-    code: params => `rename_tracker(${JSON.stringify(params.tracker)}, ${JSON.stringify(params.name)})`,
+    result: object(['history', 'journal'], { history: ID_NAME, journal: { type: 'string' } }),
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Renamed the history ${quote(params.history)} to ${quote(params.name)}`,
+    code: params => `rename_history(${JSON.stringify(params.history)}, ${JSON.stringify(params.name)})`,
   }),
   defineAction({
-    type: 'history.tracker.remove',
-    title: 'Remove a tracker',
-    summary: 'Move a tracker to Recently deleted, where it can be restored; when it is the one in use, the one used before it is shown first.',
+    type: 'history.remove',
+    title: 'Remove a history',
+    summary: 'Move a history to Recently deleted, where it can be restored; when it is the one in use, the one used before it is shown first.',
     group: GROUP,
-    params: object(['tracker'], { tracker: TRACKER_REQUIRED }),
+    params: object(['history'], { history: HISTORY_REQUIRED }),
     reads: [],
     effect: 'history',
     confirm: 'deletes-saved',
-    result: object(['tracker', 'shown', 'journal'], { tracker: ID_NAME, shown: ID_NAME, journal: { type: 'string' } }),
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Removed the tracker ${quote(params.tracker)}`,
-    code: params => `remove_tracker(${JSON.stringify(params.tracker)})`,
+    result: object(['history', 'shown', 'journal'], { history: ID_NAME, shown: ID_NAME, journal: { type: 'string' } }),
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Removed the history ${quote(params.history)}`,
+    code: params => `remove_history(${JSON.stringify(params.history)})`,
   }),
   defineAction({
     type: 'history.turn.undo',
@@ -1189,7 +1248,7 @@ export const historyActions = Object.freeze([
     title: 'Restore from Recently deleted',
     summary: 'Undo an edit of the history (a delete, a rename, a note, …) from Recently deleted: exactly as it was when nothing changed it since, else as new objects ("X (restored)", removed steps applied again as a branch). Undoing a rename whose old name was taken since is refused, naming the name to use instead.',
     group: GROUP,
-    params: object(['entry'], { entry: JOURNAL_ID, tracker: TRACKER }),
+    params: object(['entry'], { entry: JOURNAL_ID, history: HISTORY }),
     reads: [],
     effect: 'history',
     result: object(['entry', 'restored', 'journal', 'branch', 'report'], {
@@ -1199,79 +1258,92 @@ export const historyActions = Object.freeze([
       branch: { oneOf: [ID_NAME, { type: 'null', description: 'Restored exactly, or no step was applied again.' }], description: 'The first branch a restore as new made of the steps it applied again.' },
       report: { ...REPLAY_REPORT, description: 'The steps a restore as new applied again and what became of each (empty for an exact restore).' },
     }),
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Restored an entry of Recently deleted${onTracker(params, quote)}`,
-    code: params => `restore(${args(params, ['entry', 'tracker'])})`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Restored an entry of Recently deleted${onHistory(params, quote)}`,
+    code: params => `restore(${args(params, ['entry', 'history'])})`,
   }),
   defineAction({
     type: 'history.journal.empty',
     title: 'Empty Recently deleted',
     summary: 'Drop what Recently deleted keeps (one entry, or all of them) so its values can be freed; it can no longer be restored.',
     group: GROUP,
-    params: object([], { entry: JOURNAL_ID, tracker: TRACKER }),
+    params: object([], { entry: JOURNAL_ID, history: HISTORY }),
     reads: [],
     effect: 'history',
     confirm: 'deletes-saved',
     result: object(['purged', 'bytes'], { purged: { type: 'integer' }, bytes: { type: 'integer', description: 'Memory freed.' } }),
     describe: (params, outcome, quote = PLAIN_QUOTE) => (params.entry === undefined ? 'Emptied Recently deleted' : 'Emptied an entry of Recently deleted'),
-    code: params => `empty_recently_deleted(${args(params, ['entry', 'tracker'])})`,
+    code: params => `empty_recently_deleted(${args(params, ['entry', 'history'])})`,
   }),
   defineAction({
     type: 'history.replay',
     title: 'Replay a saved history',
-    summary: 'Apply a saved state\'s branch (its main branch when left out) again here, step by step by name, in a new tracker linked to it; with a mapping, other names are used for fields, categories and genes. The report says what did not match.',
+    summary: 'Apply a saved state\'s branch (its main branch when left out) again here, step by step by name, in a new history linked to it; with a mapping, other names are used for fields, categories and genes. The report says what did not match.',
     group: GROUP,
     params: object(['saved'], {
-      saved: { type: 'string', minLength: 1, examples: ['state-1'], description: 'A saved state of this browser (history_saved_list).' },
-      tracker: { ...TRACKER, description: 'Its tracker, by name or id; its tracker shown when left out.' },
+      saved: { type: 'string', minLength: 1, examples: ['state-1'], description: 'The id of a saved state of this browser (history_saved_list).' },
+      history: { ...HISTORY, description: 'Its history, by name or id; its history shown when left out.' },
       branch: { ...BRANCH, description: 'Its branch; its main branch when left out.' },
       mapping: MAPPING,
       name: NAME,
     }),
     reads: [],
     effect: 'history',
-    result: object(['tracker', 'report'], { tracker: ID_NAME, report: REPLAY_REPORT }),
+    awaitsOpening: true,
+    result: object(['history', 'report'], { history: ID_NAME, report: REPLAY_REPORT }),
     describe: (params, outcome, quote = PLAIN_QUOTE) => `Replayed the saved state ${quote(params.saved)}`,
-    code: params => `replay(${args(params, ['saved', 'tracker', 'branch', 'mapping', 'name'])})`,
+    code: params => `replay(${args(params, ['saved', 'history', 'branch', 'mapping', 'name'])})`,
   }),
   defineAction({
     type: 'history.share',
     title: 'Share the history as a file',
-    summary: 'Write a session file to share: the history (trackers and branches chosen; the tracker in use, its main and shown branches by default), the current state only, or the steps only; with or without notes, conversations, Recently deleted, times and where the dataset opens from.',
+    summary: 'Write a session file to share: the histories and branches chosen (the history in use, its main and shown branches by default), the current state only, or the steps only; with or without notes, conversations, Recently deleted, times and where the dataset opens from. Or the starting view of one\'s own dataset catalog, with the entry to paste into its datasets.json.',
     group: GROUP,
+    everyday: true,
     params: object([], {
       include: {
         type: 'array', minItems: 1,
-        description: 'The trackers to include, each with its branches (its main and shown branches when left out); the tracker in use when left out.',
-        items: object(['tracker'], {
-          tracker: TRACKER_REQUIRED,
+        description: 'The histories to include, each with its branches (its main and shown branches when left out); the history in use when left out.',
+        items: object(['history'], {
+          history: HISTORY_REQUIRED,
           branches: { type: 'array', items: BRANCH, minItems: 1, uniqueItems: true },
         }),
       },
-      content: CONTENT,
+      content: FILE_CONTENT,
       results: { ...RESULTS, description: `${RESULTS.description} Steps only always recompute, whatever is given.` },
       intermediates: INTERMEDIATES,
+      library: LIBRARY,
       notes: { type: 'boolean', default: true, description: 'Notes and bookmarks (never with a state).' },
-      chats: { type: 'boolean', default: false, description: 'Conversations kept with the trackers (never with a state).' },
+      chats: { type: 'boolean', default: false, description: 'Conversations kept with the histories (never with a state).' },
       journal: { type: 'boolean', default: false, description: 'Recently deleted (never with a state).' },
       times: { enum: [...SHARE_TIMES], description: 'exact; dates (each rounded down to its day); none. When left out: exact for a history or steps, none for a state.' },
-      source: { enum: [...SHARE_SOURCES], default: 'full', description: 'full: the dataset\'s name and where it opens from; name: its name only.' },
-      file: { type: 'string', minLength: 1, examples: ['T cell analysis.cellucid-session'], description: 'The file\'s name; the dataset\'s name when left out.' },
+      source: { enum: [...SHARE_SOURCES], default: 'full', description: 'full: the dataset\'s name, its citation and where it opens from; name: its name only.' },
+      file: { type: 'string', minLength: 1, examples: ['T cell analysis.cellucid-session'], description: 'The file\'s name (.cellucid-session is added when it does not end so); the dataset\'s name when left out (a starting view\'s: its dataset id).' },
+      dataset_id: { type: 'string', minLength: 1, examples: ['islets'], description: 'A starting view only: the id the catalog lists this dataset under; the open dataset\'s own when left out.' },
     }),
     reads: [],
     effect: 'outside',
+    awaitsOpening: true,
+    awaitsLoads: true,
     confirm: 'writes-file',
     acts: { one: 'file written', other: 'files written' },
-    result: object(['file', 'bytes', 'content', 'trackers', 'steps'], {
-      file: { type: 'string' }, bytes: { type: 'integer' }, content: { enum: [...SHARE_CONTENTS] },
-      trackers: { type: 'array', items: ID_NAME }, steps: { type: 'integer', description: 'Steps written.' },
+    result: object(['file', 'bytes', 'content', 'histories', 'steps'], {
+      file: { type: 'string' }, bytes: { type: 'integer' }, content: { enum: [...FILE_CONTENT.enum] },
+      histories: { type: 'array', items: ID_NAME }, steps: { type: 'integer', description: 'Steps written.' },
+      catalog_entry: {
+        ...object(['id', 'session'], {
+          id: { type: 'string', description: 'The dataset\'s id in the catalog.' },
+          session: object(['path', 'bytes', 'sha256'], { path: { type: 'string' }, bytes: { type: 'integer' }, sha256: { type: 'string' } }),
+        }),
+        description: 'A starting view only: what its dataset\'s entry of datasets.json then holds as session, the file lying beside it.',
+      },
     }),
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Shared ${params.content === 'state' ? 'the current state' : params.content === 'steps' ? 'the steps' : 'the history'} as a file`,
-    code: params => `share_history(${args(params, ['include', 'content', 'results', 'intermediates', 'notes', 'chats', 'journal', 'times', 'source', 'file'])})`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Shared ${{ state: 'the current state', steps: 'the steps', [STARTING_VIEW]: 'the starting view' }[params.content] ?? 'the history'} as a file`,
+    code: params => `share_history(${args(params, ['include', 'content', 'results', 'intermediates', 'library', 'notes', 'chats', 'journal', 'times', 'source', 'file', 'dataset_id'])})`,
   }),
   defineAction({
     type: 'history.save',
     title: 'Save the history in this browser',
-    summary: 'Keep the history (every tracker), the current state only, or the steps only as a named saved state of this browser (history_saved_list lists them; replay or load it later).',
+    summary: 'Keep every history of this dataset, the current state only, or the steps only as a named saved state of this browser (history_saved_list lists them; replay or load it later).',
     group: GROUP,
     params: object([], {
       name: { ...NAME, examples: ['Before reclustering'], description: 'Its name; the dataset\'s name and the time when left out.' },
@@ -1280,6 +1352,8 @@ export const historyActions = Object.freeze([
     }),
     reads: [],
     effect: 'outside',
+    awaitsOpening: true,
+    awaitsLoads: true,
     result: object(['saved', 'name', 'content', 'bytes', 'steps'], {
       saved: { type: 'string', description: 'Its id (history_saved_list).' }, name: { type: 'string' }, content: { enum: [...SHARE_CONTENTS] },
       bytes: { type: 'integer' }, steps: { type: 'integer' },
@@ -1308,17 +1382,19 @@ export const historyActions = Object.freeze([
     }),
     reads: [],
     effect: 'outside',
+    awaitsOpening: true,
+    awaitsLoads: true,
     confirm: 'writes-file',
     // Asked once it knows where it writes: a new file (`writes-file`), or the dataset's folder (`writes-dataset`).
     confirmAt: 'handler',
     acts: { one: 'AnnData saved', other: 'AnnData saves' },
-    result: object(['file', 'to', 'bytes', 'layout', 'cells', 'tracker', 'branch', 'step', 'applied', 'rows', 'left_out'], {
+    result: object(['file', 'to', 'bytes', 'layout', 'cells', 'history', 'branch', 'step', 'applied', 'rows', 'left_out'], {
       file: { type: 'string', description: 'The file\'s name, or the folder\'s.' },
-      to: { enum: ['file', 'download', 'folder'], description: 'file: a file the person chose in the save dialog; download: the browser\'s downloads; folder: the dataset\'s own Zarr folder (in_place).' },
+      to: { enum: ['file', 'download', 'folder'], description: 'file: a file the person chose in the save dialog; download: the browser\'s downloads, or where a script\'s save_to says; folder: the dataset\'s own Zarr folder (in_place).' },
       bytes: { type: ['integer', 'null'], description: 'The new file\'s size; null for a save into the folder.' },
       layout: { enum: ['anndata', 'mudata'], description: 'A Cellucid-ready AnnData, or a MuData for a dataset of several modalities.' },
       cells: { type: 'integer', description: 'Cells written: every cell of the dataset, whichever were open.' },
-      tracker: ID_NAME,
+      history: ID_NAME,
       branch: ID_NAME,
       step: { type: 'string', description: 'The step applied: the one shown.' },
       applied: { type: 'boolean', description: 'False when every change was in the dataset already (no record added).' },
@@ -1340,10 +1416,11 @@ export const historyActions = Object.freeze([
   defineAction({
     type: 'history.report',
     title: 'Make the printable report',
-    summary: 'The State panel\'s printable report of the branch shown up to the step shown (the dataset, the methods text, every step with who took it, its parameters, what it changed and its notes, then the pseudocode), as an .html file the person receives (asked first) or as its text; with pictures of the views after the steps chosen (a file only).',
+    summary: 'The State panel\'s printable report of the branch shown up to the step shown (the dataset, the methods text, every step with who took it, its parameters, what it changed and its notes, then the pseudocode), as an .html file the person receives (asked first) or as its text; with pictures of the views after the steps chosen (a file only). Or the methods text alone, as a .txt file.',
     group: GROUP,
+    everyday: true,
     params: object([], {
-      as: { enum: ['file', 'text'], default: 'file', description: 'file: an .html file downloaded to the person\'s computer, which they open, print or save as PDF; text: the same HTML document in the result (no pictures).' },
+      as: { enum: ['file', 'text', 'methods', 'script'], default: 'file', description: 'file: an .html file downloaded to the person\'s computer, which they open, print or save as PDF; text: the same HTML document in the result (no pictures); methods: a .txt file of the methods text alone (what history_methods answers); script: a .py file of the steps as a script for scanpy (what history_script answers).' },
       pictures: {
         oneOf: [
           { enum: ['none', 'default'], description: 'none; or default: the bookmarks, the last step of each group and the step shown.' },
@@ -1352,25 +1429,26 @@ export const historyActions = Object.freeze([
         default: 'none',
         description: 'The steps that get a picture of the views after them (each is shown in turn and drawn, then the history returns to the step shown). A file only.',
       },
-      file: { type: 'string', minLength: 1, examples: ['T cell analysis report.html'], description: 'The file\'s name; the dataset\'s name and "history report" when left out.' },
+      file: { type: 'string', minLength: 1, examples: ['T cell analysis report.html'], description: 'The file\'s name (its ending is added when it has none: .html, .txt for the methods, which may be .md, or .py for the script); the dataset\'s name and "history report" ("methods", "script") when left out.' },
     }),
     reads: [],
     effect: 'outside',
+    awaitsOpening: true,
     confirm: 'writes-file',
     acts: { one: 'report written', other: 'reports written', when: params => params.as !== 'text' },
     confirmAt: 'handler',
-    result: object(['as', 'tracker', 'branch', 'to', 'steps', 'pictures', 'file', 'bytes', 'html'], {
-      as: { enum: ['file', 'text'] },
-      tracker: ID_NAME,
+    result: object(['as', 'history', 'branch', 'to', 'steps', 'pictures', 'file', 'bytes', 'html'], {
+      as: { enum: ['file', 'text', 'methods', 'script'] },
+      history: ID_NAME,
       branch: ID_NAME,
       to: { type: ['string', 'null'], description: 'The last step it covers, or null at the branch\'s tip.' },
       steps: { type: 'integer', description: 'Steps in it.' },
       pictures: { type: 'integer', description: 'Pictures in it.' },
-      file: { type: ['string', 'null'], description: 'The file written (as file).' },
+      file: { type: ['string', 'null'], description: 'The file written (none as text).' },
       bytes: { type: 'integer', description: 'Its size.' },
       html: { type: ['string', 'null'], description: 'The report as one HTML document (as text).' },
     }),
-    describe: (params, outcome, quote = PLAIN_QUOTE) => (params.as === 'text' ? 'Read the printable report' : 'Wrote the printable report as a file'),
+    describe: params => ({ text: 'Read the printable report', methods: 'Wrote the methods text as a file', script: 'Wrote the history as a script file' }[params.as] ?? 'Wrote the printable report as a file'),
     code: params => `history_report(${args(params, ['as', 'pictures', 'file'])})`,
   }),
   defineAction({
@@ -1381,8 +1459,8 @@ export const historyActions = Object.freeze([
     params: NO_PARAMS,
     reads: [],
     effect: 'history',
-    result: object(['tracker', 'branch', 'steps', 'returns_to'], {
-      tracker: ID_NAME,
+    result: object(['history', 'branch', 'steps', 'returns_to'], {
+      history: ID_NAME,
       branch: ID_NAME,
       steps: { type: 'integer', description: 'Steps the tour shows after the opening.' },
       returns_to: { type: 'string', description: 'The step shown again when the tour ends.' },
@@ -1412,19 +1490,23 @@ export const historyActions = Object.freeze([
  * catalog's defaults applied): one rule for the panel, agents, Python and R.
  * A state names nobody and keeps no notes, conversations, Recently deleted or
  * times unless asked; steps only never hold results, nor the values of
- * computed intermediates.
+ * computed intermediates. A person's own gene-set files go unless left out.
  *
- * @param {{content?: string, results?: string, intermediates?: string, notes?: boolean, chats?: boolean, journal?: boolean,
+ * @param {{content?: string, results?: string, intermediates?: string, library?: string, notes?: boolean, chats?: boolean, journal?: boolean,
  *   times?: string, source?: string}} params
- * @returns {{content: string, results: string, intermediates: string, notes: boolean, chats: boolean, journal: boolean,
+ * @returns {{content: string, results: string, intermediates: string, library: string, notes: boolean, chats: boolean, journal: boolean,
  *   times: string, source: string}}
  */
-export function shareScopeOf({ content = 'history', results = 'include', intermediates = 'recompute', notes = true, chats = false, journal = false, times, source = 'full' }) {
+export function shareScopeOf({
+  content = 'history', results = 'include', intermediates = 'recompute', library = 'include', notes = true, chats = false, journal = false, times,
+  source = 'full',
+}) {
   const state = content === 'state';
   return {
     content,
     results: content === 'steps' ? 'recompute' : results,
     intermediates: content === 'steps' ? 'recompute' : intermediates,
+    library,
     notes: state ? false : notes,
     chats: state ? false : chats,
     journal: state ? false : journal,

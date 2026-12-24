@@ -97,6 +97,10 @@ export function keyedOwner(state) {
       const made = Object.entries(of.after ?? {}).find(([, result]) => result.id === of.outcome?.result);
       return made === undefined ? undefined : { results: made[1].from, key: made[0] };
     },
+    partOver: of => {
+      const made = Object.entries(of.after ?? {}).find(([, result]) => result.id === of.outcome?.result);
+      return made === undefined ? undefined : { results: [], key: made[0] };
+    },
     part: (value, which) => (which.result !== undefined
       ? resultOf(value, which.result)
       : { results: which.results.map(id => resultOf(value, id)), under: which.key === null ? null : value?.[which.key] ?? null }),
@@ -111,7 +115,7 @@ export function provideKeyed(dispatcher, state, prepare = async planned => plann
   }, {
     plan: ({ key, from, v }) => {
       const missing = from.find(each => state.made[each] === undefined);
-      if (missing !== undefined) throw new ActionRefused(`There is no result under ${missing} yet`);
+      if (missing !== undefined) throw new ActionRefused(`There is no result under ${missing} yet`, { code: 'no-such-result' });
       const ids = from.map(each => state.made[each].id);
       const id = `${key}${v}~${digest(ids.join('+'))}`;
       return { key, id, from: ids };
@@ -119,7 +123,7 @@ export function provideKeyed(dispatcher, state, prepare = async planned => plann
     prepare,
   });
   dispatcher.provide('keyed.read', ({ key }) => {
-    if (state.made[key] === undefined) throw new ActionRefused(`There is no result under ${key} yet`);
+    if (state.made[key] === undefined) throw new ActionRefused(`There is no result under ${key} yet`, { code: 'no-such-result' });
     state.c = state.made[key].id;
     return { read: state.made[key].id };
   });
@@ -166,7 +170,7 @@ export function providePrepared(dispatcher, state, { hold = true } = {}) {
     ],
     plan: ({ of }) => {
       log.push('sum.run plan');
-      if (state.a < 0) throw new ActionRefused('a is negative, so there is nothing to sum');
+      if (state.a < 0) throw new ActionRefused('a is negative, so there is nothing to sum', { code: 'method-option-value' });
       return { reads: READS_OF[of], of, a: state.a, b: state.b };
     },
     prepare: prepare('sum.run'),
@@ -183,7 +187,7 @@ export function providePrepared(dispatcher, state, { hold = true } = {}) {
     prepare: prepare('base.run'),
   });
   dispatcher.provide('mark.set', ({ fail }) => {
-    if (fail) throw new ActionRefused('The theme is locked');
+    if (fail) throw new ActionRefused('The theme is locked', { code: 'theme-not-shown' });
     log.push('mark.set apply');
     state.theme = state.theme === 'dark' ? 'light' : 'dark';
   });
@@ -206,10 +210,10 @@ export async function preparedPage({ hold = true, extra = [], provide = () => {}
   return { ...made, ...toys };
 }
 
-/** The values the pool holds that no tracker's record, nothing shown and no head refers to. */
+/** The values the pool holds that no history's record, nothing shown and no head refers to. */
 export function looseValues(history) {
   const head = history.active === null ? {} : valuesAt(history.active, history.active.headId);
   const referenced = new Set([...Object.values(history.shownHashes()), ...Object.values(head)]);
-  for (const tracker of history.allTrackers()) referencedHashes(tracker, referenced);
+  for (const tree of history.allHistories()) referencedHashes(tree, referenced);
   return history.pool.hashes().filter(hash => !referenced.has(hash));
 }

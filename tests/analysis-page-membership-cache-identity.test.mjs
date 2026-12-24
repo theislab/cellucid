@@ -9,6 +9,9 @@
  * Correlation, Detailed Analysis, Quick Insights, Gene Signature and the
  * comparison module would all serve results computed over the previous cell
  * set.
+ *
+ * What the cells were read of is a field, never its name: a rename gives a
+ * name to another gene.
  */
 
 import assert from 'node:assert/strict';
@@ -477,4 +480,27 @@ test('every page cell list is a Uint32Array, and the lists the data layer makes 
   // The union is the data layer's: counted once, however many reads share it.
   layer.getCellIndicesForPage('page_1');
   assert.equal(layer._heldPageCellBytes(), union.byteLength);
+});
+
+test('the values kept of a gene are that gene\'s, whatever is called by its name since', async t => {
+  const layer = makeLayer(singleGroupPages([0, 1, 2]), 4);
+  t.after(() => layer.destroy());
+  const gene = (key, first, more = {}) => ({ key, kind: 'continuous', loaded: true, values: Float32Array.of(first, first + 1, first + 2, first + 3), ...more });
+  const { fields } = layer.state.varData;
+  fields.push(gene('A', 1), gene('B', 10));
+  const read = async key => [...(await layer.getDataForPages({ type: 'gene_expression', variableKey: key, pageIds: ['page_1'] }))[0].values];
+  assert.deepEqual([await read('A'), await read('B')], [[1, 2, 3], [10, 11, 12]]);
+
+  // A shown under another name, and a copy of B under the name it had.
+  Object.assign(fields[0], { key: 'was A', _originalKey: 'A' });
+  fields.push(gene('A', 10, { _isUserDefined: true, _userDefinedId: 'copy' }));
+  layer.forgetObsFieldValues();
+  assert.deepEqual([await read('A'), await read('was A')], [[10, 11, 12], [1, 2, 3]]);
+
+  // The copy deleted, and the gene's name put back: the name is the gene's that is shown.
+  fields[2]._isDeleted = true;
+  fields[0].key = 'A';
+  delete fields[0]._originalKey;
+  layer.forgetObsFieldValues();
+  assert.deepEqual(await read('A'), [1, 2, 3]);
 });

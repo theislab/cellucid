@@ -10,7 +10,7 @@ the list this browser keeps (`app/library/my-datasets.js`), the saved states of 
 | --- | --- |
 | `index.js` | `initMyDatasets`: follows every change (a dataset recorded or forgotten, another shown, a handle kept or forgotten; while All… is open, a saved state written or removed, the history shown and what is stored) and opens a dataset again inside the person's click |
 | `menu.js` | the dropdown: its button names the dataset open now when it is listed; the five most recent (`RECENT_DATASETS`), the one open now marked and not offered again, then All… (alone while the list is empty: shown even then, for Import…); the status line when the list is not kept beyond this page or window |
-| `dialog.js` | All…: every dataset as a compact row (name, kind, when; one line under it), its name opens the facts behind it; Open, Continue (its latest saved state), Forget (asked in the row, saying what goes and what stays; saved states only when ticked); the filter by name; Export… (in place of the rows: every dataset ticked with its saved states under it, saved states of datasets not listed unticked, one line of what is ticked, saying conversations go too and changes made while paused do not) and Import… of a library file (`app/library/library-file.js`), the status line saying what was added and what was already there |
+| `dialog.js` | All…: every dataset as a compact row (name, kind, when; one line under it), its name opens the facts behind it and each other place it opens from, with an Open of its own; Open (the place it was last opened from), Continue (its latest saved state), Forget (asked in the row, saying what goes and what stays; saved states only when ticked); the filter by name; Export… (in place of the rows: every dataset ticked with its saved states under it, saved states of datasets not listed unticked, one line of what is ticked, saying conversations go too and changes made while paused do not) and Import… of a library file (`app/library/library-file.js`), the status line saying what was added and what was already there |
 | `model.js` | pure: each dataset's kind and origin, how it opens again (`click`, `ask`, `choose`), its menu item, its row's line and facts, its saved states and the one Continue opens, what is stored of it (as the Stored dialog names a dataset: its file's name and host), the filter and the status line, what an export chose and wrote and what an import added |
 
 **Entry points:** `initMyDatasets` (from `ui/core/ui-coordinator.js`), `importLibraryFile` (a
@@ -20,11 +20,16 @@ dialog's Show…), `openWithLastCells` (opening a listed dataset with the cells 
 with; an agent's `dataset.open` opens one this way too, `../dataset-open-action.js`).
 
 **Invariants:**
+- It lists what was opened: links, servers, files, folders and samples
+  (`app/library/my-datasets.js`).
 - Opening runs inside the click: a file of this computer is read through its kept handle (the
   browser asks for leave to read it then), or, where no handle is kept, the click opens Open… ›
   File… (or Folder…) and says which to choose.
 - Continue opens the dataset, then its latest saved state (`openSavedState`), so the history is
-  back at once and never offered.
+  back at once and never offered. The start's window opens one with its work the same way
+  (`goesOn`), and is asked only where the data's fields differ.
+- One dataset is one row, whatever places it opens from (`asDatasets`, its `ways`): its saved states
+  are those of all of them, and Forget forgets every one.
 - Nothing here keeps a list of its own: every drawing reads the stores again.
 - All… draws the rows of the last read at once and holds its list `aria-busy` until the read its
   opening starts is drawn; that drawing replaces every row.

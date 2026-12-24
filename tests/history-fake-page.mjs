@@ -11,8 +11,8 @@ import { createActionCatalog, defineAction } from '../assets/js/app/actions/cata
 import { createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { createDomainRegistry } from '../assets/js/app/actions/domains.js';
 import { historyActions } from '../assets/js/app/actions/definitions/history.js';
-import { createHistory } from '../assets/js/app/history/history.js';
-import { validateHistory } from '../assets/js/app/history/model.js';
+import { createHistoryController } from '../assets/js/app/history/history.js';
+import { validateHistories } from '../assets/js/app/history/model.js';
 import { valuesAt } from '../assets/js/app/history/tree.js';
 
 const KEYS = { filters: 'a', colors: 'b', analysis: 'c', camera: 'cam', layout: 'theme' };
@@ -39,7 +39,7 @@ export const definitions = [
   defineAction({ type: 'cam.set', title: 'Camera', summary: 'Camera.', group: 'T', params: NUMBER, touches: ['camera'], reads: [], effect: 'view', coalesce: () => 'cam', describe: p => `cam ${p.v}`, code: p => `cam(${p.v})` }),
 ];
 
-export function trackerId(n) {
+export function historyId(n) {
   return `t-00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 }
 
@@ -68,14 +68,14 @@ export function deferred() {
   return { promise, resolve };
 }
 
-let trackers = 0;
+let histories = 0;
 
 /**
  * A history on the fake page; `act` answers an action's outcome, `step` the step it made. `started`: whether its
- * first tracker has started (as a dataset's does once its starting view is applied); not started, a test starts it
- * (`history.startTracker()`).
+ * first history has started (as a dataset's does once its starting view is applied); not started, a test starts it
+ * (`history.startHistory()`). `dataset`: the one it shows.
  */
-export async function makePage({ offDomains = () => [], slow = null, extra = [], provide = () => {}, openSaved = null, owners = () => ({}), pool = undefined, reapplyMs = undefined, started = true } = {}) {
+export async function makePage({ offDomains = () => [], slow = null, extra = [], provide = () => {}, openSaved = null, owners = () => ({}), pool = undefined, reapplyMs = undefined, started = true, dataset = { id: 'd1', name: 'Demo' } } = {}) {
   const page = fakePage(owners);
   const dispatcher = createActionDispatcher({ catalog: createActionCatalog([...definitions, ...extra, ...historyActions]) });
   dispatcher.provide('a.set', ({ v }) => { page.state.a = v; });
@@ -87,23 +87,23 @@ export async function makePage({ offDomains = () => [], slow = null, extra = [],
   dispatcher.provide('cam.set', ({ v }) => { page.state.cam = v; });
   provide(dispatcher, page);
   let t = 0;
-  const history = createHistory({
-    dispatcher, domains: page.domains, dataset: { id: 'd1', name: 'Demo', cellOrder: null },
-    newTrackerId: () => trackerId(++trackers), now: () => ++t * 1000, offDomains, openSaved, pool,
+  const history = createHistoryController({
+    dispatcher, domains: page.domains, dataset: { ...dataset, cellOrder: null },
+    newHistoryId: () => historyId(++histories), now: () => ++t * 1000, offDomains, openSaved, pool,
     ...(reapplyMs === undefined ? {} : { reapplyMs }),
   });
-  if (started) await history.startTracker();
+  if (started) await history.startHistory();
   const act = async (type, params = {}, meta = {}) => (await dispatcher.dispatch(type, params, meta)).outcome;
   const step = async (type, params = {}, meta = {}) => (await dispatcher.dispatch(type, params, meta)).step;
   return { page, dispatcher, history, act, step };
 }
 
 /** Every step whose before-value of a domain is not its parent's value there (the invariant moves rely on). */
-export function beforeInvariantBreaks(tracker) {
+export function beforeInvariantBreaks(history) {
   const out = [];
-  for (const step of tracker.steps.values()) {
+  for (const step of history.steps.values()) {
     if (step.parent === null) continue;
-    const at = valuesAt(tracker, step.parent);
+    const at = valuesAt(history, step.parent);
     for (const [domain, hash] of Object.entries(step.before)) if (at[domain] !== hash) out.push(`${step.id}.before.${domain}`);
   }
   return out;
@@ -112,7 +112,7 @@ export function beforeInvariantBreaks(tracker) {
 /** The model's validator's complaint about the whole history, or null. */
 export function historyProblem(history) {
   try {
-    validateHistory(history.snapshot());
+    validateHistories(history.snapshot());
     return null;
   } catch (error) {
     return error.message;

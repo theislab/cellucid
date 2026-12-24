@@ -113,7 +113,8 @@ function relativeError(a, b) {
 
 /**
  * The repulsion one iteration makes and the Z its divergence uses, at a box
- * width, on a layout (`layout`, scaled by 1): with no affinity, momentum 0
+ * width, on a layout (`layout`, scaled by 1): with one pair held by an
+ * affinity that moves neither (a layout with none is refused), momentum 0
  * and gains of 1.2 (the first iteration's), the step is `1.2 · rate ·
  * repulsion` less its mean (the layout is moved to mean 0); the divergence
  * at the start is the exact one but for log Z.
@@ -121,14 +122,14 @@ function relativeError(a, b) {
 function repulsionAt(boxWidth, layout, P) {
   const n = layout.length / 2;
   const rate = 1000;
-  const empty = { indptr: new Int32Array(n + 1), indices: new Int32Array(0), data: new Float32Array(0) };
+  const unheld = { indptr: new Int32Array(n + 1).fill(2, 2).fill(1, 1, 2), indices: Int32Array.of(1, 0), data: new Float32Array(2).fill(1e-30) };
   let mean = 0;
   for (let i = 0; i < n; i++) mean += layout[2 * i] / n;
   let variance = 0;
   for (let i = 0; i < n; i++) variance += (layout[2 * i] - mean) ** 2 / n;
   const params = { iterations: 0, exaggerated: 0, momentum: 0, learningRate: rate, boxWidth, startStd: Math.sqrt(variance) };
-  const before = layOut(params, empty, layout).outputs.positions;
-  const after = layOut({ ...params, iterations: 1 }, empty, layout).outputs.positions;
+  const before = layOut(params, unheld, layout).outputs.positions;
+  const after = layOut({ ...params, iterations: 1 }, unheld, layout).outputs.positions;
   const exact = exactRepulsion(before, n);
   const step = Float64Array.from(after, (value, k) => value - before[k]);
   const expected = centred(exact.force.map(force => 1.2 * rate * force));
@@ -348,12 +349,19 @@ test('each cell\'s kept share, torn and crushed are their definitions, and the s
   }
 });
 
-test('the kept share refuses lists that are not k (3k with split) a cell, by name', () => {
+test('the kept share refuses lists that are not k (3k with split) a cell, each by its rule', () => {
   const inputs = { indptr: Int32Array.of(0, 0, 0), indices: new Int32Array(0), data: new Float32Array(0), near: new Int32Array(6), positions: new Float32Array(4) };
   const run = params => () => runInline(KEPT_SHARE, { params: { k: 3, dim: 2, split: false, ...params }, inputs });
-  assert.doesNotThrow(run({}));
-  for (const params of [{ split: true }, { k: 2 }, { dim: 3 }, { split: 1 }, { k: 0 }]) assert.throws(run(params), /Program 'kept-share'/, JSON.stringify(params));
-  assert.doesNotThrow(() => runInline(KEPT_SHARE, { params: { k: 1, dim: 2, split: true }, inputs }));
+  // Lists of the length asked, which hold no neighbor of a cell: no cell is compared.
+  assert.throws(run({}), { name: 'KernelRefusal', code: 'no-cell-compared' });
+  for (const [params, code] of [
+    [{ split: true }, 'kept-share-lists-length'],
+    [{ k: 2 }, 'kept-share-lists-length'],
+    [{ dim: 3 }, 'kept-share-layout-length'],
+    [{ split: 1 }, 'kept-share-split'],
+    [{ k: 0 }, 'kept-share-k'],
+  ]) assert.throws(run(params), { code }, JSON.stringify(params));
+  assert.throws(() => runInline(KEPT_SHARE, { params: { k: 1, dim: 2, split: true }, inputs }), { code: 'no-cell-compared' });
 });
 
 test(`t-SNE's kept share is the exact share of its own neighbours and its layout, past ${EXACT_BELOW_CELLS} cells too`, () => {

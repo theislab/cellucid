@@ -7,8 +7,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import worker from '../assets/js/app/community-annotations/_worker-code.js';
+import worker from '../annotation-worker/worker.js';
 import { withMockedFetch } from './helpers/worker-fetch.mjs';
+import { until } from './helpers/until.mjs';
 
 const ENV = Object.freeze({
   ALLOWED_ORIGINS: 'https://app.example',
@@ -58,15 +59,6 @@ function installVirtualClock() {
       globalThis.clearTimeout = previousClearTimeout;
     },
   };
-}
-
-/** Let queued work run until `condition` holds (a bounded number of macrotasks). */
-async function until(condition, label) {
-  for (let turn = 0; turn < 200; turn += 1) {
-    if (condition()) return;
-    await new Promise(resolve => setImmediate(resolve));
-  }
-  assert.fail(`never reached: ${label}`);
 }
 
 /** A byte stream that hands out one piece each time the test lets it. */

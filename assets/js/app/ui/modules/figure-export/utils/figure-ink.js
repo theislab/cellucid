@@ -22,12 +22,8 @@
  */
 
 import { rgb01OfHex } from '../../../../../utils/hex-color.js';
-
-/** Rec. 709 luma weights, matching the viewer's own background test. */
-const LUMA_WEIGHTS = Object.freeze([0.2126, 0.7152, 0.0722]);
-
-/** Backgrounds at or above this luma take the light palette. */
-const LIGHT_BACKGROUND_LUMA = 0.5;
+import { ContractError } from '../../../../../utils/errors.js';
+import { PLOT_INK, isLightBackground } from '../../../../../rendering/plot-ink.js';
 
 /**
  * @typedef {object} FigureInk
@@ -42,21 +38,21 @@ const LIGHT_BACKGROUND_LUMA = 0.5;
 
 const LIGHT_INK = Object.freeze({
   scheme: 'light',
-  text: '#111111',
+  text: PLOT_INK.onLight,
   mutedText: '#6b7280',
   frame: '#e5e7eb',
   surface: '#ffffff',
-  surfaceInk: '#111111',
+  surfaceInk: PLOT_INK.onLight,
   halo: '#ffffff',
 });
 
 const DARK_INK = Object.freeze({
   scheme: 'dark',
-  text: '#f3f4f6',
+  text: PLOT_INK.onDark,
   mutedText: '#9ca3af',
   frame: '#374151',
   surface: '#111827',
-  surfaceInk: '#f3f4f6',
+  surfaceInk: PLOT_INK.onDark,
   halo: '#111827',
 });
 
@@ -72,13 +68,43 @@ export function resolveFigureInk({ background, backgroundColor }) {
   if (background === 'transparent') return LIGHT_INK;
   const rgb = rgb01OfHex(backgroundColor);
   if (rgb === null) {
-    throw new TypeError(
+    throw new ContractError('figure-ink-background',
       'Figure ink requires an exact #RRGGBB background color.'
     );
   }
-  const luma =
-    rgb[0] * LUMA_WEIGHTS[0] + rgb[1] * LUMA_WEIGHTS[1] + rgb[2] * LUMA_WEIGHTS[2];
-  return luma >= LIGHT_BACKGROUND_LUMA ? LIGHT_INK : DARK_INK;
+  return isLightBackground(rgb) ? LIGHT_INK : DARK_INK;
 }
 
 export { LIGHT_INK };
+
+/**
+ * The paper a figure has of its own, white or a custom colour (sRGB, 0..1);
+ * null for one on the viewer's background or on none (transparent).
+ *
+ * @param {string} background - the figure's background choice
+ * @param {string} backgroundColor - the custom colour, `#rrggbb`; not read for white
+ * @returns {Float32Array|null}
+ */
+export function ownFigurePaper(background, backgroundColor) {
+  if (background === 'viewer' || background === 'transparent') return null;
+  const rgb = rgb01OfHex(background === 'white' ? '#ffffff' : backgroundColor);
+  if (rgb === null) {
+    throw new ContractError('figure-ink-background', 'A figure\'s background color must be an exact #rrggbb color.');
+  }
+  return new Float32Array(rgb);
+}
+
+/**
+ * The render state a view's points are drawn with in a figure: the view's,
+ * with the figure's own paper (`ownFigurePaper`) as the background and the
+ * fog's colour where it has one.
+ *
+ * @param {object} renderState - a view's render state, as the payload holds it
+ * @param {string} background
+ * @param {string} backgroundColor
+ * @returns {object}
+ */
+export function figurePaperRenderState(renderState, background, backgroundColor) {
+  const paper = ownFigurePaper(background, backgroundColor);
+  return paper === null ? renderState : { ...renderState, fogColor: paper, bgColor: paper };
+}

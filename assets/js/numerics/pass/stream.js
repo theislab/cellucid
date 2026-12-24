@@ -5,7 +5,7 @@
  * a call reads, which grain or gene unit of that block a unit owns, what a
  * unit of each kind reads of a block (a phase's `reads`, by which a member
  * on handed-over buffers is delivered only that: `engine/share.js`), and
- * where a pass row is in the scope. Every pass program uses these, so a
+ * where a pass row is in the scope, and a scope row in the pass. Every pass program uses these, so a
  * change to the block form or the cut is made here once.
  *
  * @module numerics/pass/stream
@@ -18,28 +18,29 @@ import { CELL_GRAIN, geneRunEnd, geneRunFirst, geneRunsOf, grainEnd, grainFirst,
 /**
  * The integers every pass program's shape holds of its stream's cut
  * (`cuts.js` `PassCut`): `n` pass rows, `G` selected genes, the cut's
- * `orientation`, `entries`, `blocks` of a traversal, `blockMajors`,
+ * `orientation`, `entries` and `entriesMost`, `blocks` of a traversal, `blockMajors`,
  * `slotEntries`, `blockUnits`, `rowUnit` and `rowUnits`; the runs of genes
  * a by-cells call over genes is cut into (`geneUnits` of `genesAUnit`
- * genes, `grain.js` `geneRunsOf`); and `permuted`, 1 where the run is
+ * genes, `grain.js` `geneRunsOf`); `fractional`, 1 where the matrix's counts
+ * need not be whole numbers; and `permuted`, 1 where the run is
  * handed where each pass row is in the scope (`scopeRow`, one a pass row),
  * 0 where pass rows are the scope's order (no `scopeRow`). A `scopeRow` of
  * any other length is refused.
  *
  * @param {Readonly<Record<string, number>>} X - The stream's integers, as `shape` is handed them
  * @param {Readonly<Record<string, number>>} lengths - The run's input lengths
- * @param {(message: string) => never} refuse - The program's refusal, naming it
- * @returns {{n: number, G: number, orientation: number, entries: number, blocks: number, blockMajors: number,
+ * @param {(code: string, message: string) => never} refuse - The program's refusal, naming it, by the rule's code
+ * @returns {{n: number, G: number, orientation: number, entries: number, entriesMost: number, blocks: number, blockMajors: number,
  *   slotEntries: number, blockUnits: number, rowUnit: number, rowUnits: number, geneUnits: number, genesAUnit: number,
- *   permuted: number}}
+ *   permuted: number, fractional: number}}
  */
 export function streamShape(X, lengths, refuse) {
-  if (lengths.scopeRow !== 0 && lengths.scopeRow !== X.rows) refuse(`scopeRow holds ${formatCountOf(lengths.scopeRow, 'row')}: one a pass row (${X.rows}), or none.`);
+  if (lengths.scopeRow !== 0 && lengths.scopeRow !== X.rows) refuse('stream-scope-row-length', `scopeRow holds ${formatCountOf(lengths.scopeRow, 'row')}: one a pass row (${X.rows}), or none.`);
   const { units: geneUnits, genesAUnit } = geneRunsOf(X.genes);
   return {
-    n: X.rows, G: X.genes, orientation: X.orientation, entries: X.entries, blocks: X.blocks, blockMajors: X.blockMajors,
+    n: X.rows, G: X.genes, orientation: X.orientation, entries: X.entries, entriesMost: X.entriesMost, blocks: X.blocks, blockMajors: X.blockMajors,
     slotEntries: X.slotEntries, blockUnits: X.blockUnits, rowUnit: X.rowUnit, rowUnits: X.rowUnits, geneUnits, genesAUnit,
-    permuted: lengths.scopeRow === 0 ? 0 : 1,
+    permuted: lengths.scopeRow === 0 ? 0 : 1, fractional: X.fractional,
   };
 }
 
@@ -72,6 +73,36 @@ export function streamBuffers(S, name) {
  * @returns {number}
  */
 export const scopeRowOf = (S, scopeRow, row) => (S.permuted === 1 ? scopeRow[row] : row);
+
+/**
+ * The pass row of the cell at scope row `cell`: `scopeRowOf` the other way,
+ * for a sum over the cells that is made in the scope's order whatever order
+ * the pass has them in. `passRow` is made by `PASS_ROWS_PHASE`.
+ *
+ * @param {{permuted: number}} S
+ * @param {Int32Array} passRow
+ * @param {number} cell
+ * @returns {number}
+ */
+export const passRowOf = (S, passRow, cell) => (S.permuted === 1 ? passRow[cell] : cell);
+
+/** The buffer `passRowOf` reads, as a program declares it: empty where pass rows are the scope's order. @param {{permuted: number, n: number}} S */
+export const passRowsBuffer = S => ({ passRow: { type: 'i32', length: S.permuted * S.n, role: 'state' } });
+
+/** The phase that makes it, one call where the pass is permuted (`S.permuted`), none elsewhere. */
+export const PASS_ROWS_PHASE = Object.freeze({
+  units: () => 1,
+  scratch: [],
+  sends: (S, b) => b.passRow,
+  writes: (S, a, u, P, into) => into.write('passRow', 0, S.n),
+  run(c) {
+    const { scopeRow, passRow } = c.v;
+    for (let row = 0; row < c.S.n; row++) passRow[scopeRow[row]] = row;
+  },
+});
+
+/** `PASS_ROWS_PHASE`'s work (`work`), under the name a program gives the phase. */
+export const passRowsWork = S => ({ phase: 'passRows', count: S.permuted * S.n, calls: S.permuted });
 
 /**
  * Block `b`'s place within its traversal (blocks are numbered `traversal ×
@@ -175,6 +206,24 @@ export function grainReads(S, a, u, plan, into) {
   if (S.orientation !== BY_CELLS) return;
   const grain = grainOf(plan, blockOf(S, a[0]), u);
   if (grain >= 0) into.majors(grainFirst(S, grain), grainEnd(S, grain));
+}
+
+/**
+ * By cells, a row unit (`grain.js` `rowUnitFirst`): every entry of its pass
+ * rows that block `a[0]` holds.
+ *
+ * @param {{orientation: number, n: number, blocks: number, rowUnit: number}} S
+ * @param {readonly number[]} a
+ * @param {number} u
+ * @param {{cuts: Int32Array}} plan - The stream's plan arrays
+ * @param {import('../program.js').UnitRead} into
+ */
+export function blockRowsReads(S, a, u, plan, into) {
+  if (S.orientation !== BY_CELLS) return;
+  const j = blockOf(S, a[0]);
+  const from = Math.max(rowUnitFirst(S, u), blockFirstRow(plan, j));
+  const to = Math.min(rowUnitEnd(S, u), blockEndRow(S, plan, j));
+  if (from < to) into.majors(from, to);
 }
 
 /**

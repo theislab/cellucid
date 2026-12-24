@@ -1,6 +1,6 @@
 /**
  * @fileoverview The history's own catalog actions (`definitions/history.js`)
- * for `history.js`: each resolves its parameters (trackers, branches, steps,
+ * for `history.js`: each resolves its parameters (histories, branches, steps,
  * groups, notes by name or id), runs inside the history's exclusive
  * operation when it changes anything, and answers as its result schema says;
  * and the estimates of the long ones (a delete's re-apply, a replay).
@@ -10,12 +10,12 @@
 
 import { DOMAIN_IDS, domainName } from '../actions/domains.js';
 import { formatCountOf } from '../../utils/format-units.js';
-import { createBy, createNote, FRESH_START_BRANCH_NAME, HISTORY_SENTENCES, idNumber, idOf, nameKey, suffixedName } from './model.js';
+import { createBy, createNote, FRESH_START_BRANCH_NAME, HISTORY_SENTENCES, idNumber, idOf, nameKey, stepName, suffixedName } from './model.js';
 import { branchOf, branchSteps, isOnPath, orderedDomains, pathBetween, pathTo, setStepNotes, stepOf, valuesAt } from './tree.js';
 import { applyBranchDelete, archiveBranch, bookmarked, branchNamed, checkedName, createGroupOver, extendGroup, groupNamed, lockBranch, planBranchDelete, removeGroup, renameBranch, renameGroup, setBookmark, setMainBranch, squashableRun, squashRun, stepNamed, authorsOf } from './branches.js';
 import { purgeEntries } from './journal.js';
 import { staleOnPath, staleReasons, stalenessOptions } from './provenance.js';
-import { describeStep, historyPage, historySummary, reportAsSent, stepOfReader, trackerAsSent } from './describe.js';
+import { describeStep, historyPage, historySummary, reportAsSent, stepOfReader, historyAsSent } from './describe.js';
 import { readReplayPlan, replayPlanOf } from './replay.js';
 import { ActionRefused } from '../actions/dispatcher.js';
 import { quoteName } from '../actions/targets/names.js';
@@ -35,52 +35,52 @@ function unverifiedSentence(branch, { step, error }, label) {
  */
 export function createHistoryActions(h) {
   const {
-    appendRecord, beginTracker, byOf, carryTurn, catalog, dataset, domains, exclusive, journaled, jumpNow, liveTrackers, notify, now, off, openSaved, parts, pool, prune, putBack, replayAsBranch, replaySteps, requireStarted, restoreEntry, restoreTo, sameCanonical, settleBeforeMove, show, startTracker, trackerNamed, trackerOf, trackers, use, useTrackerNow, withoutOff,
+    appendRecord, beginHistory, byOf, canonicalValue, carryTurn, catalog, dataset, domains, exclusive, journaled, jumpNow, liveHistories, notify, now, off, openSaved, parts, pool, prune, putBack, replayAsBranch, replaySteps, requireStarted, restoreEntry, restoreTo, sameCanonical, settleBeforeMove, show, startHistory, historyNamed, historyOf, histories, settled, use, useHistoryNow, withoutOff,
   } = h;
 
   /**
-   * What a history read is said from for its reader: `tracker` itself, or,
+   * What a history read is said from for its reader: `history` itself, or,
    * for an agent while the dataset is set to names and summaries only
    * (`meta.summariesOnly`), each step as the data guard lets it out
-   * (`describe.js` `trackerAsSent`).
+   * (`describe.js` `historyAsSent`).
    */
-  const readerTracker = (tracker, meta) => (meta?.summariesOnly === true ? trackerAsSent(tracker, catalog) : tracker);
-  /** A step's label as `meta`'s reader reads it (`readerTracker`). */
+  const readerHistory = (history, meta) => (meta?.summariesOnly === true ? historyAsSent(history, catalog) : history);
+  /** A step's label as `meta`'s reader reads it (`readerHistory`). */
   const readerLabel = (step, meta) => (meta?.summariesOnly === true ? stepOfReader(step, catalog).label : step.label);
-  /** A replay's report as `meta`'s reader reads it: each entry's label that of the step it replayed in `source` (`readerTracker`). */
+  /** A replay's report as `meta`'s reader reads it: each entry's label that of the step it replayed in `source` (`readerHistory`). */
   const readerReport = (report, source, meta) => (meta?.summariesOnly === true ? reportAsSent(report, id => source(id) ?? null, catalog) : report);
 
   /** Whether a kept view's branch has moved on since it was kept (or is gone). */
   function branchMoved(read) {
-    const tracker = trackers.get(read.tracker);
-    const branch = tracker?.branches.get(read.branch);
+    const history = histories.get(read.history);
+    const branch = history?.branches.get(read.branch);
     return branch === undefined || branch.tip !== read.tip;
   }
 
-  /** What staleness asks (`provenance.js` `stalenessOptions`), over this history's trackers and parts. */
-  const staleness = stalenessOptions({ catalog, parts, branchMoved });
+  /** What staleness asks (`provenance.js` `stalenessOptions`), over the dataset's histories and parts. */
+  const staleness = stalenessOptions({ catalog, parts, branchMoved, settled });
 
   /** The dry run of a branch delete in the result's words. */
-  function describeBranchDelete(tracker, plan) {
+  function describeBranchDelete(history, plan) {
     const removedIds = new Set(plan.removed.map(step => step.id));
     const deletedBranches = new Set(plan.branches.map(branch => branch.id));
     let keptViews = 0;
-    for (const each of trackers.values()) {
+    for (const each of histories.values()) {
       for (const step of each.steps.values()) {
         const read = step.reads.history;
-        if (read !== undefined && read.tracker === tracker.id && deletedBranches.has(read.branch) && !removedIds.has(step.id)) keptViews++;
+        if (read !== undefined && read.history === history.id && deletedBranches.has(read.branch) && !removedIds.has(step.id)) keptViews++;
       }
     }
-    const replays = [...trackers.values()].filter(each => each.start.kind === 'replay' && each.start.from?.tracker.id === tracker.id
+    const replays = [...histories.values()].filter(each => each.start.kind === 'replay' && each.start.from?.history.id === history.id
       && each.start.from.branch !== null && deletedBranches.has(each.start.from.branch.id)).length;
     return {
       branches: plan.branches.map(branch => ({ id: branch.id, name: branch.name })),
       steps: plan.removed.length,
       first: plan.removed[0]?.id ?? null,
       last: plan.removed.at(-1)?.id ?? null,
-      // A result: an analysis's, or the part of a domain its owner says the step made (`parts.js`).
+      // A result: the part of a domain its owner says the step made (`parts.js`), an analysis run's among them.
       results: plan.removed.filter(step => step.kind === 'action'
-        && (step.touches.includes('analysis') || step.touches.some(domain => parts.which('made', domain, step, undefined) !== undefined))).length,
+        && step.touches.some(domain => parts.which('made', domain, step, undefined) !== undefined)).length,
       kept_views: keptViews,
       replays,
       absorbed_by: plan.absorber === null ? null : { id: plan.absorber.id, name: plan.absorber.name },
@@ -97,44 +97,41 @@ export function createHistoryActions(h) {
 
   const handlers = {
     'history.get': (params, { meta }) => {
-      const tracker = trackerOf(params, 'history.get');
-      const branch = params.branch === undefined ? null : branchNamed(tracker, params.branch);
-      try {
-        return historyPage(readerTracker(tracker, meta), { ...params, branch }, { trackers: liveTrackers(), active: h.active, catalog });
-      } catch (error) {
-        if (error instanceof RangeError) throw refuse(error.marked ?? error.message, 'no-target', 'history.get');
-        throw error;
-      }
+      const history = historyOf(params, 'history.get');
+      const branch = params.branch === undefined ? null : branchNamed(history, params.branch);
+      return historyPage(readerHistory(history, meta), { ...params, branch }, { histories: liveHistories(), active: h.active, catalog, now: now() });
     },
     'history.summary': params => {
-      const tracker = trackerOf(params, 'history.summary');
-      return historySummary(tracker, {
-        trackers: liveTrackers(), active: h.active, pending: h.pending, stale: staleOnPath(tracker, tracker.headId, staleness).length,
+      const history = historyOf(params, 'history.summary');
+      return historySummary(history, {
+        histories: liveHistories(), active: h.active, pending: h.pending, stale: staleOnPath(history, history.headId, staleness).length,
+        // As the page's own list: a removed history's removal is restored from there too.
+        restorable: params.history === undefined ? [...histories.values()] : [history], deleted: params.deleted,
       });
     },
     'history.step': async (params, { meta }) => {
-      const tracker = readerTracker(trackerOf(params, 'history.step'), meta);
-      const step = stepNamed(tracker, params.step);
-      const stale = staleOnPath(tracker, tracker.headId, staleness).find(entry => entry.step.id === step.id) ?? null;
-      return describeStep(tracker, step, { catalog, stale, onPath: isOnPath(tracker, step.id, tracker.headId) });
+      const history = readerHistory(historyOf(params, 'history.step'), meta);
+      const step = stepNamed(history, params.step);
+      const stale = staleOnPath(history, history.headId, staleness).find(entry => entry.step.id === step.id) ?? null;
+      return describeStep(history, step, { catalog, stale, onPath: isOnPath(history, step.id, history.headId) });
     },
     'history.diff': async (params, { meta }) => {
       requireStarted('history.diff');
-      const ta = params.a.tracker === undefined ? h.active : trackerNamed(params.a.tracker);
-      const tb = params.b.tracker === undefined ? h.active : trackerNamed(params.b.tracker);
-      const result = await h.api.diff({ tracker: ta.id, step: params.a.step }, { tracker: tb.id, step: params.b.step }, { withheld: meta?.summariesOnly === true });
+      const ta = params.a.history === undefined ? h.active : historyNamed(params.a.history);
+      const tb = params.b.history === undefined ? h.active : historyNamed(params.b.history);
+      const result = await h.api.diff({ history: ta.id, step: params.a.step }, { history: tb.id, step: params.b.step }, { withheld: meta?.summariesOnly === true });
       return {
-        a: { tracker: { id: ta.id, name: ta.name }, step: params.a.step },
-        b: { tracker: { id: tb.id, name: tb.name }, step: params.b.step },
+        a: { history: { id: ta.id, name: ta.name }, step: params.a.step },
+        b: { history: { id: tb.id, name: tb.name }, step: params.b.step },
         common: result.common,
         domains: result.domains.map(entry => ({ domain: entry.domain, name: domainName(entry.domain), lines: entry.lines })),
       };
     },
     'history.stale': (params, { meta }) => {
-      const tracker = readerTracker(trackerOf(params, 'history.stale'), meta);
+      const history = readerHistory(historyOf(params, 'history.stale'), meta);
       return {
-        tracker: { id: tracker.id, name: tracker.name },
-        stale: staleOnPath(tracker, tracker.headId, staleness).map(entry => ({
+        history: { id: history.id, name: history.name },
+        stale: staleOnPath(history, history.headId, staleness).map(entry => ({
           step: entry.step.id, label: entry.step.label,
           cause: entry.cause === null ? null : { step: entry.cause.id, label: entry.cause.label },
           reasons: staleReasons(entry),
@@ -142,12 +139,12 @@ export function createHistoryActions(h) {
       };
     },
     'history.search': (params, { meta }) => {
-      const tracker = trackerOf(params, 'history.search');
-      const { tracker: _ref, ...criteria } = params;
+      const history = historyOf(params, 'history.search');
+      const { history: _ref, ...criteria } = params;
       return {
-        tracker: { id: tracker.id, name: tracker.name },
-        steps: h.api.search(criteria, tracker.id, { withheld: meta?.summariesOnly === true }),
-        total: tracker.steps.size,
+        history: { id: history.id, name: history.name },
+        steps: h.api.search(criteria, history.id, { withheld: meta?.summariesOnly === true }),
+        total: history.steps.size,
       };
     },
     'history.undo': async (params, { meta, signal }) => {
@@ -161,21 +158,21 @@ export function createHistoryActions(h) {
       return { moved, head: h.active.headId };
     },
     'history.jump': (params, { meta, signal }) => exclusive(async () => {
-      const tracker = requireStarted('history.jump');
+      const history = requireStarted('history.jump');
       const given = ['step', 'bookmark', 'at'].filter(key => params[key] !== undefined);
-      if (given.length !== 1) throw refuse('Name one of step, bookmark or at.', 'refused', 'history.jump');
+      if (given.length !== 1) throw refuse('Name one of step, bookmark or at.', 'jump-one-target', 'history.jump');
       let target;
-      if (params.step !== undefined) target = stepNamed(tracker, params.step).id;
+      if (params.step !== undefined) target = stepNamed(history, params.step).id;
       else if (params.bookmark !== undefined) {
-        const step = bookmarked(tracker, params.bookmark);
+        const step = bookmarked(history, params.bookmark);
         if (step === null) {
-          const names = [...tracker.steps.values()].filter(each => each.bookmark !== null).map(each => each.bookmark);
-          throw refuse(`There is no bookmark ${quoteName(params.bookmark)}${names.length ? `; the bookmarks are ${names.map(name => `${quoteName(name)}`).join(', ')}` : '; the tracker has no bookmark'}.`, 'no-target', 'history.jump');
+          const names = [...history.steps.values()].filter(each => each.bookmark !== null).map(each => each.bookmark);
+          throw refuse(`There is no bookmark ${quoteName(params.bookmark)}${names.length ? `; the bookmarks are ${names.map(name => `${quoteName(name)}`).join(', ')}` : '; the history has no bookmark'}.`, 'no-such-bookmark', 'history.jump');
         }
         target = step.id;
       } else {
-        const tip = branchOf(tracker, tracker.activeBranch).tip;
-        const path = pathTo(tracker, tip);
+        const tip = branchOf(history, history.activeBranch).tip;
+        const path = pathTo(history, tip);
         let found = null;
         for (const step of path) if (step.at !== null && step.at <= params.at) found = step;
         target = (found ?? path[0]).id;
@@ -184,106 +181,106 @@ export function createHistoryActions(h) {
       return { head: h.active.headId };
     }, { signal }),
     'history.branch.switch': (params, { meta, signal }) => exclusive(async () => {
-      const tracker = trackerOf(params, 'history.branch.switch');
-      const branch = branchNamed(tracker, params.branch);
-      if (tracker !== h.active) await useTrackerNow(tracker.id, meta, { signal });
-      settleBeforeMove(tracker, byOf(meta));
-      await show(tracker, branch.tip, { signal });
-      tracker.activeBranch = branch.id;
+      const history = historyOf(params, 'history.branch.switch');
+      const branch = branchNamed(history, params.branch);
+      if (history !== h.active) await useHistoryNow(history.id, meta, { signal });
+      settleBeforeMove(history, byOf(meta));
+      await show(history, branch.tip, { signal });
+      history.activeBranch = branch.id;
       // The agent's own switch carries its turn on with it.
-      carryTurn(tracker, meta);
-      return { branch: { id: branch.id, name: branch.name }, head: tracker.headId };
+      carryTurn(history, meta);
+      return { branch: { id: branch.id, name: branch.name }, head: history.headId };
     }, { signal }),
     'history.branch.create': (params, { meta, signal }) => exclusive(async () => {
-      const tracker = requireStarted('history.branch.create');
-      stepNamed(tracker, params.step);
+      const history = requireStarted('history.branch.create');
+      stepNamed(history, params.step);
       const name = params.name === undefined ? null : checkedName('branch', params.name);
       if (name !== null) {
-        const clash = [...tracker.branches.values()].find(branch => nameKey(branch.name) === nameKey(name));
-        if (clash) throw refuse(HISTORY_SENTENCES.nameTaken({ kind: 'branch', name: clash.name, where: clash.base === null ? null : `from step ${idNumber(clash.base)}` }), 'name-taken', 'history.branch.create');
+        const clash = [...history.branches.values()].find(branch => nameKey(branch.name) === nameKey(name));
+        if (clash) throw refuse(HISTORY_SENTENCES.nameTaken({ kind: 'branch', name: clash.name, where: clash.base === null ? null : `from step ${idNumber(clash.base)}` }), 'branch-name-taken', 'history.branch.create');
       }
       await jumpNow(params.step, meta, { signal });
       // An agent's unnamed branch is named after it and its next change ("Claude: Colored by leiden"),
       // as any branch its change starts; the person's takes the next "Branch n".
       const agentNamed = name === null && meta.origin === 'agent';
-      h.pending = agentNamed ? { name: null, from: params.step, agent: meta.agent } : { name: name ?? defaultBranchName(tracker), from: params.step };
+      h.pending = agentNamed ? { name: null, from: params.step, agent: meta.agent } : { name: name ?? defaultBranchName(history), from: params.step };
       const shownName = h.pending.name ?? `${meta.agent}: …`;
-      notify('pending', { tracker: tracker.id, pending: { ...h.pending }, sentence: HISTORY_SENTENCES.pending({ name: shownName, step: h.pending.from }) });
-      return { pending: shownName, from: params.step, head: tracker.headId };
+      notify('pending', { history: history.id, pending: { ...h.pending }, sentence: HISTORY_SENTENCES.pending({ name: shownName, from: stepName(h.pending.from) }) });
+      return { pending: shownName, from: params.step, head: history.headId };
     }, { signal }),
     'history.branch.cancel': () => {
-      const tracker = requireStarted('history.branch.cancel');
+      const history = requireStarted('history.branch.cancel');
       const forgotten = h.pending === null ? null : (h.pending.name ?? `${h.pending.agent}: …`);
       h.pending = null;
-      if (forgotten !== null) notify('pending', { tracker: tracker.id, pending: null });
+      if (forgotten !== null) notify('pending', { history: history.id, pending: null });
       return { cancelled: forgotten };
     },
     'history.branch.rename': (params, { meta, signal }) => exclusive(async () => {
-      const tracker = trackerOf(params, 'history.branch.rename');
-      const branch = branchNamed(tracker, params.branch);
+      const history = historyOf(params, 'history.branch.rename');
+      const branch = branchNamed(history, params.branch);
       const was = branch.name;
-      const { entry } = await journaled(tracker, { op: 'branch.rename', label: `Renamed branch "${was}" to "${params.name}"`, meta }, edit => renameBranch(tracker, edit, branch, params.name));
+      const { entry } = await journaled(history, { op: 'branch.rename', label: `Renamed branch "${was}" to "${params.name}"`, meta }, edit => renameBranch(history, edit, branch, params.name));
       return { branch: { id: branch.id, name: branch.name }, journal: journalResult(entry) };
     }, { signal }),
     'history.branch.archive': (params, { meta, signal }) => exclusive(async () => {
-      const tracker = trackerOf(params, 'history.branch.archive');
-      const branch = branchNamed(tracker, params.branch);
-      const { entry } = await journaled(tracker, { op: 'branch.archive', label: `${params.archived ? 'Archived' : 'Unarchived'} branch "${branch.name}"`, meta }, edit => archiveBranch(tracker, edit, branch, params.archived));
+      const history = historyOf(params, 'history.branch.archive');
+      const branch = branchNamed(history, params.branch);
+      const { entry } = await journaled(history, { op: 'branch.archive', label: `${params.archived ? 'Archived' : 'Unarchived'} branch "${branch.name}"`, meta }, edit => archiveBranch(history, edit, branch, params.archived));
       return { branch: { id: branch.id, name: branch.name }, archived: branch.archived, journal: journalResult(entry) };
     }, { signal }),
     'history.branch.set-main': (params, { meta, signal }) => exclusive(async () => {
-      const tracker = trackerOf(params, 'history.branch.set-main');
-      const branch = branchNamed(tracker, params.branch);
-      const { entry } = await journaled(tracker, { op: 'branch.set-main', label: `Made branch "${branch.name}" main`, meta }, edit => setMainBranch(tracker, edit, branch));
+      const history = historyOf(params, 'history.branch.set-main');
+      const branch = branchNamed(history, params.branch);
+      const { entry } = await journaled(history, { op: 'branch.set-main', label: `Made branch "${branch.name}" main`, meta }, edit => setMainBranch(history, edit, branch));
       return { branch: { id: branch.id, name: branch.name }, journal: journalResult(entry) };
     }, { signal }),
     'history.branch.lock': (params, { meta, signal }) => exclusive(async () => {
-      const tracker = trackerOf(params, 'history.branch.lock');
-      const branch = branchNamed(tracker, params.branch);
-      const { entry } = await journaled(tracker, { op: 'branch.lock', label: `${params.locked ? 'Locked' : 'Unlocked'} branch "${branch.name}"`, meta }, edit => lockBranch(tracker, edit, branch, params.locked));
+      const history = historyOf(params, 'history.branch.lock');
+      const branch = branchNamed(history, params.branch);
+      const { entry } = await journaled(history, { op: 'branch.lock', label: `${params.locked ? 'Locked' : 'Unlocked'} branch "${branch.name}"`, meta }, edit => lockBranch(history, edit, branch, params.locked));
       return { branch: { id: branch.id, name: branch.name }, locked: branch.locked, journal: journalResult(entry) };
     }, { signal }),
     'history.branch.delete': (params, { meta, signal }) => exclusive(async () => {
-      const tracker = trackerOf(params, 'history.branch.delete');
-      const branch = branchNamed(tracker, params.branch);
+      const history = historyOf(params, 'history.branch.delete');
+      const branch = branchNamed(history, params.branch);
       // Refused before anything changes; paused changes kept as a step first are planned with.
       const withSubBranches = params.with_sub_branches === true;
-      let plan = planBranchDelete(tracker, branch, { withSubBranches });
-      if (tracker === h.active && settleBeforeMove(tracker, byOf(meta)) !== null) plan = planBranchDelete(tracker, branch, { withSubBranches });
-      const facts = describeBranchDelete(tracker, plan);
+      let plan = planBranchDelete(history, branch, { withSubBranches });
+      if (history === h.active && settleBeforeMove(history, byOf(meta)) !== null) plan = planBranchDelete(history, branch, { withSubBranches });
+      const facts = describeBranchDelete(history, plan);
       const names = plan.branches.length > 1 ? `"${branch.name}" and ${plan.branches.length - 1} branch${plan.branches.length === 2 ? '' : 'es'} from it` : `"${branch.name}"`;
-      const { entry } = await journaled(tracker, {
+      const { entry } = await journaled(history, {
         op: 'branch.delete', label: `Deleted branch ${names} (${formatCountOf(plan.removed.length, 'step')})`, meta,
-      }, edit => applyBranchDelete(tracker, edit, plan));
-      if (tracker === h.active) notify('moved', { tracker: tracker.id, head: tracker.headId, branch: tracker.activeBranch });
+      }, edit => applyBranchDelete(history, edit, plan));
+      if (history === h.active) notify('moved', { history: history.id, head: history.headId, branch: history.activeBranch });
       const { first: _first, last: _last, ...result } = facts;
-      return { ...result, head: tracker.headId, journal: journalResult(entry) };
+      return { ...result, head: history.headId, journal: journalResult(entry) };
     }, { signal }),
     'history.branch.without': (params, { meta, signal }) => exclusive(async () => {
-      const tracker = requireStarted('history.branch.without');
-      const step = stepNamed(tracker, params.step);
-      if (step.parent === null) throw refuse('The first step of a history cannot be left out.', 'refused', 'history.branch.without');
-      const end = isOnPath(tracker, step.id, tracker.headId) ? tracker.headId : branchOf(tracker, tracker.activeBranch).tip;
-      if (!isOnPath(tracker, step.id, end)) throw refuse(`Step ${idNumber(step.id)} is not on the branch shown; show a step after it first.`, 'refused', 'history.branch.without');
-      const later = pathBetween(tracker, step.id, end);
-      const taken = [...tracker.branches.values()].map(branch => branch.name);
+      const history = requireStarted('history.branch.without');
+      const step = stepNamed(history, params.step);
+      if (step.parent === null) throw refuse('The first step of a history cannot be left out.', 'step-leave-out-first', 'history.branch.without');
+      const end = isOnPath(history, step.id, history.headId) ? history.headId : branchOf(history, history.activeBranch).tip;
+      if (!isOnPath(history, step.id, end)) throw refuse(`Step ${idNumber(step.id)} is not on the branch shown; show a step after it first.`, 'step-off-branch', 'history.branch.without');
+      const later = pathBetween(history, step.id, end);
+      const taken = [...history.branches.values()].map(branch => branch.name);
       // A name is said to every reader as it was made: from the label as the data guard lets it out.
       const name = params.name === undefined ? suffixedName(`Without "${stepOfReader(step, catalog).label}"`, 'more', taken) : checkedName('branch', params.name);
-      const made = await replayAsBranch(tracker, step.parent, later, name, { signal, meta });
-      return { ...made, report: readerReport(made.report, id => tracker.steps.get(id), meta) };
+      const made = await replayAsBranch(history, step.parent, later, name, { signal, meta });
+      return { ...made, report: readerReport(made.report, id => history.steps.get(id), meta) };
     }, { signal }),
     'history.branch.apply': (params, { meta, signal }) => exclusive(async () => {
-      const tracker = trackerOf(params, 'history.branch.apply');
-      if (tracker !== h.active) throw refuse('A branch is applied here from the tracker in use; use its tracker first.', 'refused', 'history.branch.apply');
-      const branch = branchNamed(tracker, params.branch);
-      const own = branchSteps(tracker, branch.id).filter(step => step.parent !== null);
-      const taken = [...tracker.branches.values()].map(each => each.name);
+      const history = historyOf(params, 'history.branch.apply');
+      if (history !== h.active) throw refuse('A branch is applied here from the history in use; use its history first.', 'branch-other-history', 'history.branch.apply');
+      const branch = branchNamed(history, params.branch);
+      const own = branchSteps(history, branch.id).filter(step => step.parent !== null);
+      const taken = [...history.branches.values()].map(each => each.name);
       const name = params.name === undefined ? suffixedName(`${branch.name} applied`, 'more', taken) : checkedName('branch', params.name);
-      const made = await replayAsBranch(tracker, tracker.headId, own, name, { signal, meta });
-      return { ...made, report: readerReport(made.report, id => tracker.steps.get(id), meta) };
+      const made = await replayAsBranch(history, history.headId, own, name, { signal, meta });
+      return { ...made, report: readerReport(made.report, id => history.steps.get(id), meta) };
     }, { signal }),
     'history.verify': (params, { meta, signal }) => exclusive(async () => {
-      const source = trackerOf(params, 'history.verify');
+      const source = historyOf(params, 'history.verify');
       const branch = branchNamed(source, params.branch);
       const path = pathTo(source, branch.tip);
       const before = h.active;
@@ -291,7 +288,7 @@ export function createHistoryActions(h) {
       // A domain switched off is never moved by the history: what it shows now comes back at the end.
       const offShown = Object.fromEntries(off().filter(id => h.shown[id] !== undefined).map(id => [id, h.shown[id]]));
       const rootValues = { ...path[0].after };
-      // Nothing has moved when this fails: what was shown is put back, on the same tracker. A state
+      // Nothing has moved when this fails: what was shown is put back, on the same history. A state
       // that cannot be shown (a read failing) gives no verdict, said as a step that could not run is
       // (never the read's own error, with its address).
       try {
@@ -299,13 +296,13 @@ export function createHistoryActions(h) {
       } catch (error) {
         if (signal?.aborted) throw error;
         throw Object.assign(
-          refuse(`${joinFailure(`${quoteName(branch.name)} was not verified, because the state it starts from could not be shown`, sayFailure(error))}`, 'unavailable', 'history.verify'),
+          refuse(`${joinFailure(`${quoteName(branch.name)} was not verified, because the state it starts from could not be shown`, sayFailure(error))}`, 'branch-verify-start-unreadable', 'history.verify'),
           { reason: error },
         );
       }
-      const scratch = beginTracker({
-        name: suffixedName(`Verify ${branch.name}`, 'more', liveTrackers().map(each => each.name)),
-        start: { kind: 'replay', from: { dataset: { id: dataset.id ?? null, name: dataset.name ?? null }, tracker: { id: source.id, name: source.name }, branch: { id: branch.id, name: branch.name }, step: branch.tip, file: null, saved: null }, report: [], mapping: null },
+      const scratch = beginHistory({
+        name: suffixedName(`Verify ${branch.name}`, 'more', liveHistories().map(each => each.name)),
+        start: { kind: 'replay', from: { dataset: { id: dataset.id ?? null, name: dataset.name ?? null }, history: { id: source.id, name: source.name }, branch: { id: branch.id, name: branch.name }, step: branch.tip, file: null, saved: null }, report: [], mapping: null },
         rootValues, by: createBy({ origin: 'replay' }),
       });
       scratch.paused = null;
@@ -313,13 +310,13 @@ export function createHistoryActions(h) {
       let failure = null;
       try {
         const failures = [];
-        const report = await replaySteps(scratch, path.slice(1), { source: { tracker: source.id, dataset: { id: dataset.id ?? null, name: dataset.name ?? null }, own: true }, signal, failures });
+        const report = await replaySteps(scratch, path.slice(1), { source: { history: source.id, dataset: { id: dataset.id ?? null, name: dataset.name ?? null }, own: true }, signal, failures });
         scratch.start.report = report;
         // A step that could not run (its field unreadable now) says nothing about the branch: no verdict is given.
         if (failures.length > 0) {
           // The step's own failure goes with it (`reason`, not `cause`: the sentence says it once): a
           // problem inside Cellucid keeps its words under Details.
-          throw Object.assign(refuse(unverifiedSentence(branch, failures[0], readerLabel(failures[0].step, meta)), 'unavailable', 'history.verify'), { reason: failures[0].error });
+          throw Object.assign(refuse(unverifiedSentence(branch, failures[0], readerLabel(failures[0].step, meta)), 'branch-not-verified', 'history.verify'), { reason: failures[0].error });
         }
         const expected = valuesAt(source, branch.tip);
         const got = valuesAt(scratch, scratch.headId);
@@ -327,23 +324,28 @@ export function createHistoryActions(h) {
         for (const id of DOMAIN_IDS) {
           // A domain switched off is not replayed, so it is not compared; values are compared but for
           // generated ids and times (`canonicalOf`).
-          if (offIds.has(id) || await sameCanonical(id, expected[id], got[id], expected['field-overlays'], got['field-overlays'])) continue;
+          if (offIds.has(id) || await sameCanonical(id, expected, got)) continue;
           let first = null;
+          // A step that changed nothing here made none: what it left is what it found.
+          let madeAt = rootValues;
           for (const entry of report) {
-            if (entry.step === null) continue;
-            const made = stepOf(scratch, entry.step);
+            // Steps are applied in the order they were computed, not the one they landed in: what neither of the two
+            // changed here says nothing of where they part.
+            const made = entry.step === null ? null : stepOf(scratch, entry.step);
+            if (made !== null) madeAt = valuesAt(scratch, made.id);
             const src = stepOf(source, entry.source);
-            const madeAt = valuesAt(scratch, made.id);
-            const srcAt = valuesAt(source, src.id);
-            if (!await sameCanonical(id, madeAt[id], srcAt[id], madeAt['field-overlays'], srcAt['field-overlays'])) { first = entry.source; break; }
+            if (!src.touches.includes(id) && made?.touches.includes(id) !== true) continue;
+            if (!await sameCanonical(id, madeAt, valuesAt(source, src.id))) { first = entry.source; break; }
           }
           const owner = domains.owner(id);
+          // What an owner has no words for differs all the same.
           let lines = ['differs'];
           if (typeof owner.describe === 'function') {
             // An owner describes values whole: both are in memory while it does.
             const loaded = await pool.load([expected[id], got[id]]);
             try {
-              lines = await owner.describe(pool.get(expected[id]), pool.get(got[id]), { withheld: meta?.summariesOnly === true });
+              const said = await owner.describe(canonicalValue(id, expected, pool.get), canonicalValue(id, got, pool.get), { withheld: meta?.summariesOnly === true });
+              if (said.length > 0) lines = said;
             } finally {
               loaded();
             }
@@ -357,20 +359,20 @@ export function createHistoryActions(h) {
         await restoreTo(offShown);
         return { reproduced: domainsDiffering.length === 0, steps: path.length - 1, domains: domainsDiffering, scratch: { id: scratch.id, name: scratch.name } };
       }
-      // Back to what the person was looking at, then the scratch tracker goes: on a failure to go
-      // back, what is shown and the tracker in use still agree, and they are told.
+      // Back to what the person was looking at, then the scratch history goes: on a failure to go
+      // back, what is shown and the history in use still agree, and they are told.
       const head = valuesAt(before, before.headId);
       try {
         await restoreTo({ ...head, ...(before.paused?.draft ?? {}), ...offShown });
       } catch (error) {
-        throw refuse(`${joinFailure(`What ${quoteName(before.name)} shows could not be put back, so ${quoteName(scratch.name)} stays in use until ${quoteName(before.name)} is used again`, sayFailure(error))}`, 'unavailable', 'history.verify');
+        throw refuse(`${joinFailure(`What ${quoteName(before.name)} shows could not be put back, so ${quoteName(scratch.name)} stays in use until ${quoteName(before.name)} is used again`, sayFailure(error))}`, 'branch-not-put-back', 'history.verify');
       }
-      trackers.delete(scratch.id);
+      histories.delete(scratch.id);
       h.usedOrder = h.usedOrder.filter(id => id !== scratch.id);
       use(before);
       h.headValues = head;
       prune();
-      notify('tracker', { tracker: before.id });
+      notify('history', { history: before.id });
       if (failure !== null) throw failure;
       return { reproduced: domainsDiffering.length === 0, steps: path.length - 1, domains: domainsDiffering, scratch: null };
     }, { signal }),
@@ -381,13 +383,13 @@ export function createHistoryActions(h) {
     },
     'history.step.revert': async (params, { meta }) => {
       // A state action: the values put back are the reverted step's before-values, exactly.
-      const tracker = requireStarted('history.step.revert');
-      const step = stepNamed(tracker, params.step);
-      if (step.parent === null) throw refuse('The first step of a history cannot be reverted.', 'refused', 'history.step.revert');
-      if (!isOnPath(tracker, step.id, tracker.headId)) throw refuse(`Step ${idNumber(step.id)} is not on the path to the step shown; show a step after it first.`, 'not-revertible', 'history.step.revert');
-      const later = pathBetween(tracker, step.id, tracker.headId);
+      const history = requireStarted('history.step.revert');
+      const step = stepNamed(history, params.step);
+      if (step.parent === null) throw refuse('The first step of a history cannot be reverted.', 'step-revert-first', 'history.step.revert');
+      if (!isOnPath(history, step.id, history.headId)) throw refuse(`Step ${idNumber(step.id)} is not on the path to the step shown; show a step after it first.`, 'step-revert-off-path', 'history.step.revert');
+      const later = pathBetween(history, step.id, history.headId);
       const clash = orderedDomains(step.touches.filter(domain => later.some(each => each.touches.includes(domain))));
-      if (clash.length > 0) throw refuse(HISTORY_SENTENCES.notRevertible({ domains: clash.map(domainName) }), 'not-revertible', 'history.step.revert');
+      if (clash.length > 0) throw refuse(HISTORY_SENTENCES.notRevertible({ domains: clash.map(domainName) }), 'step-not-revertible', 'history.step.revert');
       h.restoringDepth++;
       try {
         await putBack(step.before, null);
@@ -397,149 +399,149 @@ export function createHistoryActions(h) {
       return { reverted: step.id };
     },
     'history.squash': (params, { meta, signal }) => exclusive(async () => {
-      const tracker = requireStarted('history.squash');
+      const history = requireStarted('history.squash');
       const by = byOf(meta);
-      const run = squashableRun(tracker, params.from, params.to, by);
+      const run = squashableRun(history, params.from, params.to, by);
       if (run.length === 1 && run[0].kind === 'squashed' && run[0].squashed.cause === 'steps') {
-        throw refuse(`Step ${idNumber(run[0].id)} is one squashed step already; squash it with the steps beside it.`, 'not-consecutive', 'history.squash');
+        throw refuse(`Step ${idNumber(run[0].id)} is one squashed step already; squash it with the steps beside it.`, 'step-squashed-already', 'history.squash');
       }
       let made;
-      const { entry } = await journaled(tracker, { op: 'squash', label: `Merged ${formatCountOf(run.length, 'step')} into one`, meta }, edit => {
-        made = squashRun(tracker, edit, run, { cause: 'steps', by, domainName });
+      const { entry } = await journaled(history, { op: 'squash', label: `Merged ${formatCountOf(run.length, 'step')} into one`, meta }, edit => {
+        made = squashRun(history, edit, run, { cause: 'steps', by, domainName });
         edit.relabel(`${made.step.label}`);
       });
-      if (tracker === h.active) h.headValues = valuesAt(tracker, tracker.headId);
-      return { step: made.step.id, squashed: run.length, groups_removed: made.groupsRemoved, head: tracker.headId, journal: journalResult(entry) };
+      if (history === h.active) h.headValues = valuesAt(history, history.headId);
+      return { step: made.step.id, squashed: run.length, groups_removed: made.groupsRemoved, head: history.headId, journal: journalResult(entry) };
     }, { signal }),
     'history.clear': (params, { meta, signal }) => exclusive(async () => {
-      const tracker = requireStarted('history.clear');
+      const history = requireStarted('history.clear');
       const by = byOf(meta);
-      settleBeforeMove(tracker, by);
-      const taken = [...tracker.branches.values()].map(branch => branch.name);
+      settleBeforeMove(history, by);
+      const taken = [...history.branches.values()].map(branch => branch.name);
       const name = suffixedName(FRESH_START_BRANCH_NAME, 'more', taken);
       if (!params.keep_state) {
         // Starting over: the opening is shown and "Fresh start" begins with the next change; every
         // branch stays, and the move is kept in Recently changed (undo shows where it was).
-        const { entry } = await journaled(tracker, { op: 'clear', label: `Cleared the history, starting over ("${name}")`, meta }, edit => {
+        const { entry } = await journaled(history, { op: 'clear', label: `Cleared the history, starting over ("${name}")`, meta }, edit => {
           edit.field('headId');
           edit.field('activeBranch');
-          tracker.headId = tracker.rootId;
-          tracker.activeBranch = stepOf(tracker, tracker.rootId).branch;
+          history.headId = history.rootId;
+          history.activeBranch = stepOf(history, history.rootId).branch;
         });
-        h.pending = { name, from: tracker.rootId };
-        carryTurn(tracker, meta);
-        notify('moved', { tracker: tracker.id, head: tracker.headId, branch: tracker.activeBranch });
-        notify('pending', { tracker: tracker.id, pending: { ...h.pending } });
-        return { branch: null, head: tracker.headId, journal: journalResult(entry) };
+        h.pending = { name, from: history.rootId };
+        carryTurn(history, meta);
+        notify('moved', { history: history.id, head: history.headId, branch: history.activeBranch });
+        notify('pending', { history: history.id, pending: { ...h.pending } });
+        return { branch: null, head: history.headId, journal: journalResult(entry) };
       }
-      const rootValues = stepOf(tracker, tracker.rootId).after;
-      const path = pathTo(tracker, tracker.headId).slice(1);
+      const rootValues = stepOf(history, history.rootId).after;
+      const path = pathTo(history, history.headId).slice(1);
       let made = null;
-      const { entry } = await journaled(tracker, { op: 'clear', label: `Cleared the history, keeping the state ("${name}")`, meta }, edit => {
-        const id = idOf('step', tracker.nextStep);
-        const branchId = idOf('branch', tracker.nextBranch);
+      const { entry } = await journaled(history, { op: 'clear', label: `Cleared the history, keeping the state ("${name}")`, meta }, edit => {
+        const id = idOf('step', history.nextStep);
+        const branchId = idOf('branch', history.nextBranch);
         edit.step(id);
-        edit.step(tracker.rootId);
+        edit.step(history.rootId);
         edit.branch(branchId);
         edit.field('headId');
         edit.field('activeBranch');
         const touches = orderedDomains(Object.keys(h.headValues).filter(domain => h.headValues[domain] !== rootValues[domain]));
-        tracker.headId = tracker.rootId;
-        h.pending = { name, from: tracker.rootId };
-        made = appendRecord(tracker, {
+        history.headId = history.rootId;
+        h.pending = { name, from: history.rootId };
+        made = appendRecord(history, {
           kind: 'squashed', by, at: now(), touches,
           before: Object.fromEntries(touches.map(domain => [domain, rootValues[domain]])),
           after: Object.fromEntries(touches.map(domain => [domain, h.headValues[domain]])),
           squashed: { cause: 'clear', count: Math.max(1, path.length), by: path.length ? authorsOf(path) : [by], carried: { notes: [], bookmarks: [] } },
         }, {});
       });
-      return { branch: { id: made.branch, name: branchOf(tracker, made.branch).name }, head: tracker.headId, journal: journalResult(entry) };
+      return { branch: { id: made.branch, name: branchOf(history, made.branch).name }, head: history.headId, journal: journalResult(entry) };
     }, { signal }),
     'history.recording.pause': async (params, { meta }) => {
       requireStarted('history.recording.pause');
-      const { since, head } = await h.api.setRecording(false, { tracker: params.tracker ?? null, meta });
+      const { since, head } = await h.api.setRecording(false, { history: params.history ?? null, meta });
       return { since, head };
     },
     'history.recording.resume': async (params, { meta }) => {
       requireStarted('history.recording.resume');
-      const { squashed, head } = await h.api.setRecording(true, { tracker: params.tracker ?? null, meta });
+      const { squashed, head } = await h.api.setRecording(true, { history: params.history ?? null, meta });
       return { squashed, head };
     },
     'history.group.create': (params, { meta, signal }) => exclusive(async () => {
-      const tracker = requireStarted('history.group.create');
+      const history = requireStarted('history.group.create');
       let made;
-      const { entry } = await journaled(tracker, { op: 'group.create', label: `Grouped steps ${idNumber(params.from)} to ${idNumber(params.to)} as "${params.name}"`, meta }, edit => {
-        made = createGroupOver(tracker, edit, { from: params.from, to: params.to, name: params.name, by: byOf(meta), at: now() });
+      const { entry } = await journaled(history, { op: 'group.create', label: `Grouped steps ${idNumber(params.from)} to ${idNumber(params.to)} as "${params.name}"`, meta }, edit => {
+        made = createGroupOver(history, edit, { from: params.from, to: params.to, name: params.name, by: byOf(meta), at: now(), asOne: params.as_one === true });
       });
       return { group: { id: made.group.id, name: made.group.name }, steps: made.steps, journal: journalResult(entry) };
     }, { signal }),
     'history.group.rename': (params, { meta, signal }) => exclusive(async () => {
-      const tracker = trackerOf(params, 'history.group.rename');
-      const group = groupNamed(tracker, params.group);
+      const history = historyOf(params, 'history.group.rename');
+      const group = groupNamed(history, params.group);
       const was = group.name;
-      const { entry } = await journaled(tracker, { op: 'group.rename', label: `Renamed the group "${was}" to "${params.name}"`, meta }, edit => renameGroup(tracker, edit, group, params.name));
+      const { entry } = await journaled(history, { op: 'group.rename', label: `Renamed the group "${was}" to "${params.name}"`, meta }, edit => renameGroup(history, edit, group, params.name));
       return { group: { id: group.id, name: group.name }, journal: journalResult(entry) };
     }, { signal }),
     'history.group.extend': (params, { meta, signal }) => exclusive(async () => {
-      const tracker = trackerOf(params, 'history.group.extend');
-      const group = groupNamed(tracker, params.group);
+      const history = historyOf(params, 'history.group.extend');
+      const group = groupNamed(history, params.group);
       let steps;
-      const { entry } = await journaled(tracker, { op: 'group.extend', label: `Extended the group "${group.name}" to step ${idNumber(params.to)}`, meta }, edit => {
-        steps = extendGroup(tracker, edit, group, params.to);
+      const { entry } = await journaled(history, { op: 'group.extend', label: `Extended the group "${group.name}" to step ${idNumber(params.to)}`, meta }, edit => {
+        steps = extendGroup(history, edit, group, params.to);
       });
       return { group: { id: group.id, name: group.name }, steps, journal: journalResult(entry) };
     }, { signal }),
     'history.group.remove': (params, { meta, signal }) => exclusive(async () => {
-      const tracker = trackerOf(params, 'history.group.remove');
-      const group = groupNamed(tracker, params.group);
-      const { entry } = await journaled(tracker, { op: 'group.remove', label: `Ungrouped "${group.name}"`, meta }, edit => removeGroup(tracker, edit, group));
+      const history = historyOf(params, 'history.group.remove');
+      const group = groupNamed(history, params.group);
+      const { entry } = await journaled(history, { op: 'group.remove', label: `Ungrouped "${group.name}"`, meta }, edit => removeGroup(history, edit, group));
       return { group: { id: group.id, name: group.name }, journal: journalResult(entry) };
     }, { signal }),
     'history.note.add': (params, { meta, signal }) => exclusive(async () => {
       const target = params.target;
-      const tracker = trackerOf(target, 'history.note.add');
+      const history = historyOf(target, 'history.note.add');
       const by = byOf(meta);
-      if (params.from_reply && by.origin !== 'agent') throw refuse('Only a note written for an agent is taken from its reply.', 'refused', 'history.note.add');
-      const id = idOf('note', tracker.nextNote);
+      if (params.from_reply && by.origin !== 'agent') throw refuse('Only a note written for an agent is taken from its reply.', 'note-not-for-agent', 'history.note.add');
+      const id = idOf('note', history.nextNote);
       let where;
-      const { entry } = await journaled(tracker, { op: 'note.add', label: 'Added a note', meta }, edit => {
+      const { entry } = await journaled(history, { op: 'note.add', label: 'Added a note', meta }, edit => {
         const note = createNote({ id, text: params.text, by, at: now(), fromReply: params.from_reply === true });
         edit.field('notes');
         if (target.step !== undefined) {
-          const step = stepNamed(tracker, target.step);
+          const step = stepNamed(history, target.step);
           edit.step(step.id);
           step.notes.push(note);
           where = `step ${idNumber(step.id)}`;
         } else if (target.branch !== undefined) {
-          const branch = branchNamed(tracker, target.branch);
+          const branch = branchNamed(history, target.branch);
           edit.branch(branch.id);
           branch.notes.push(note);
           where = `branch "${branch.name}"`;
         } else if (target.group !== undefined) {
-          const group = groupNamed(tracker, target.group);
+          const group = groupNamed(history, target.group);
           edit.group(group.id);
           group.notes.push(note);
           where = `group "${group.name}"`;
         } else if (target.turn !== undefined) {
-          const turn = tracker.turns.get(target.turn);
-          if (turn === undefined) throw refuse(HISTORY_SENTENCES.noTurn({ turn: target.turn, tracker: tracker.name, then: 'no record to hold a note' }), 'no-target', 'history.note.add');
+          const turn = history.turns.get(target.turn);
+          if (turn === undefined) throw refuse(HISTORY_SENTENCES.noTurn({ turn: target.turn, history: history.name, then: 'no record to hold a note' }), 'no-such-turn', 'history.note.add');
           edit.turn(turn.id);
           turn.notes.push(note);
           where = `the turn "${turn.label}"`;
         } else {
-          tracker.notes.push(note);
-          where = `tracker "${tracker.name}"`;
+          history.notes.push(note);
+          where = `history "${history.name}"`;
         }
-        tracker.nextNote++;
+        history.nextNote++;
         edit.relabel(`Added a note on ${where}`);
       });
       return { note: id, journal: journalResult(entry) };
     }, { signal }),
     'history.note.edit': (params, { meta, signal }) => exclusive(async () => {
-      const tracker = trackerOf(params, 'history.note.edit');
-      const { note, holder } = noteOf(tracker, params.note);
+      const history = historyOf(params, 'history.note.edit');
+      const { note, holder } = noteOf(history, params.note);
       requireNoteAuthor(note, meta);
-      const { entry } = await journaled(tracker, { op: 'note.edit', label: `Edited note ${params.note}`, meta }, edit => {
+      const { entry } = await journaled(history, { op: 'note.edit', label: `Edited note ${params.note}`, meta }, edit => {
         holder.tell(edit);
         const held = holder.notes().find(each => each.id === params.note);
         held.text = params.text;
@@ -548,53 +550,53 @@ export function createHistoryActions(h) {
       return { note: params.note, journal: journalResult(entry) };
     }, { signal }),
     'history.note.remove': (params, { meta, signal }) => exclusive(async () => {
-      const tracker = trackerOf(params, 'history.note.remove');
-      const { note, holder } = noteOf(tracker, params.note);
+      const history = historyOf(params, 'history.note.remove');
+      const { note, holder } = noteOf(history, params.note);
       requireNoteAuthor(note, meta);
-      const { entry } = await journaled(tracker, { op: 'note.remove', label: `Removed note ${params.note}`, meta }, edit => {
+      const { entry } = await journaled(history, { op: 'note.remove', label: `Removed note ${params.note}`, meta }, edit => {
         holder.tell(edit);
         holder.set(holder.notes().filter(each => each.id !== params.note));
       });
       return { note: params.note, journal: journalResult(entry) };
     }, { signal }),
     'history.bookmark.set': (params, { meta, signal }) => exclusive(async () => {
-      const tracker = requireStarted('history.bookmark.set');
-      const step = stepNamed(tracker, params.step);
+      const history = requireStarted('history.bookmark.set');
+      const step = stepNamed(history, params.step);
       let name;
       const label = params.name === null ? `Removed the bookmark of step ${idNumber(step.id)}` : `Bookmarked step ${idNumber(step.id)} "${params.name}"`;
-      const { entry } = await journaled(tracker, { op: 'bookmark.set', label, meta }, edit => { name = setBookmark(tracker, edit, step, params.name); });
-      if (step.id === tracker.headId) h.coalesceStep = null;
+      const { entry } = await journaled(history, { op: 'bookmark.set', label, meta }, edit => { name = setBookmark(history, edit, step, params.name); });
+      if (step.id === history.headId) h.coalesceStep = null;
       return { step: step.id, bookmark: name, journal: journalResult(entry) };
     }, { signal }),
-    'history.tracker.start': async (params, { meta, signal }) => {
-      requireStarted('history.tracker.start');
-      const tracker = await exclusive(() => startTracker({ start: params.start ?? 'opened', name: params.name ?? null, meta }), { signal });
-      return { tracker: { id: tracker.id, name: tracker.name }, head: tracker.headId };
+    'history.start': async (params, { meta, signal }) => {
+      requireStarted('history.start');
+      const history = await exclusive(() => startHistory({ start: params.start ?? 'opened', name: params.name ?? null, meta }), { signal });
+      return { history: { id: history.id, name: history.name }, head: history.headId };
     },
-    'history.tracker.use': async (params, { meta, signal }) => {
-      requireStarted('history.tracker.use');
-      await h.api.useTracker(params.tracker, meta, { signal });
-      return { tracker: { id: h.active.id, name: h.active.name }, head: h.active.headId };
+    'history.use': async (params, { meta, signal }) => {
+      requireStarted('history.use');
+      await h.api.useHistory(params.history, meta, { signal });
+      return { history: { id: h.active.id, name: h.active.name }, head: h.active.headId };
     },
-    'history.tracker.rename': (params, { meta, signal }) => exclusive(async () => {
-      requireStarted('history.tracker.rename');
-      const tracker = trackerNamed(params.tracker);
-      const name = checkedName('tracker', params.name);
-      const clash = liveTrackers().find(other => other !== tracker && nameKey(other.name) === nameKey(name));
-      if (clash) throw refuse(HISTORY_SENTENCES.nameTaken({ kind: 'tracker', name: clash.name }), 'name-taken', 'history.tracker.rename');
-      const was = tracker.name;
-      const { entry } = await journaled(tracker, { op: 'tracker.rename', label: `Renamed the tracker "${was}" to "${name}"`, meta }, edit => {
+    'history.rename': (params, { meta, signal }) => exclusive(async () => {
+      requireStarted('history.rename');
+      const history = historyNamed(params.history);
+      const name = checkedName('history', params.name);
+      const clash = liveHistories().find(other => other !== history && nameKey(other.name) === nameKey(name));
+      if (clash) throw refuse(HISTORY_SENTENCES.nameTaken({ kind: 'history', name: clash.name }), 'history-name-taken', 'history.rename');
+      const was = history.name;
+      const { entry } = await journaled(history, { op: 'rename', label: `Renamed the history "${was}" to "${name}"`, meta }, edit => {
         edit.field('name');
-        tracker.name = name;
+        history.name = name;
       });
-      notify('tracker', { tracker: tracker.id });
-      return { tracker: { id: tracker.id, name: tracker.name }, journal: journalResult(entry) };
+      notify('history', { history: history.id });
+      return { history: { id: history.id, name: history.name }, journal: journalResult(entry) };
     }, { signal }),
-    'history.tracker.remove': (params, { meta, signal }) => exclusive(async () => {
-      requireStarted('history.tracker.remove');
-      const tracker = trackerNamed(params.tracker);
-      const entry = await h.removeTracker(tracker, byOf(meta), 'history.tracker.remove');
-      return { tracker: { id: tracker.id, name: tracker.name }, shown: { id: h.active.id, name: h.active.name }, journal: entry.id };
+    'history.remove': (params, { meta, signal }) => exclusive(async () => {
+      requireStarted('history.remove');
+      const history = historyNamed(params.history);
+      const entry = await h.removeHistory(history, byOf(meta), 'history.remove');
+      return { history: { id: history.id, name: history.name }, shown: { id: h.active.id, name: h.active.name }, journal: entry.id };
     }, { signal }),
     'history.turn.undo': async (params, { meta, signal }) => {
       requireStarted('history.turn.undo');
@@ -602,74 +604,77 @@ export function createHistoryActions(h) {
       return { head, removed, other_branches: otherBranches, journal };
     },
     'history.journal.undo': (params, { meta, signal }) => exclusive(async () => {
-      const tracker = trackerOf(params, 'history.journal.undo', { removed: true });
-      const restored = await restoreEntry(tracker, params.entry, { meta, signal });
+      const history = historyOf(params, 'history.journal.undo', { removed: true });
+      const restored = await restoreEntry(history, params.entry, { meta, signal });
       // A restore as new replays the steps its entry removed.
-      const removed = new Map((tracker.journal.find(entry => entry.id === restored.entry)?.before.steps ?? []).map(step => [step.id, step]));
+      const removed = new Map((history.journal.find(entry => entry.id === restored.entry)?.before.steps ?? []).map(step => [step.id, step]));
       return { ...restored, report: readerReport(restored.report, id => removed.get(id), meta) };
     }, { signal }),
     'history.journal.empty': (params, { signal }) => exclusive(async () => {
       requireStarted('history.journal.empty');
       const bytesBefore = pool.byteLength();
-      const scope = params.tracker !== undefined || params.entry !== undefined
-        ? [trackerOf(params, 'history.journal.empty', { removed: true })] : [...trackers.values()];
+      const scope = params.history !== undefined || params.entry !== undefined
+        ? [historyOf(params, 'history.journal.empty', { removed: true })] : [...histories.values()];
       let purged = 0;
-      for (const tracker of scope) {
-        purged += purgeEntries(tracker, params.entry ?? null).length;
-        // A tracker whose removal is emptied is gone for good.
-        if (tracker.removed !== null && !tracker.journal.some(entry => entry.op === 'tracker.remove' && !entry.purged)) {
-          trackers.delete(tracker.id);
+      for (const history of scope) {
+        purged += purgeEntries(history, params.entry ?? null).length;
+        // A history whose removal is emptied is gone for good.
+        if (history.removed !== null && !history.journal.some(entry => entry.op === 'remove' && !entry.purged)) {
+          histories.delete(history.id);
         }
-        notify('edited', { tracker: tracker.id, op: 'journal.empty', journal: null, label: 'Emptied Recently deleted', steps: [], removed: [] });
+        notify('edited', { history: history.id, op: 'journal.empty', journal: null, label: 'Emptied Recently deleted', steps: [], removed: [] });
       }
+      // It ends a gesture, as every other edit does (`journaled`): a value the gesture's step found held
+      // by Recently deleted may be its alone now, and the gesture's next change would replace it unseen.
+      h.coalesceStep = null;
       prune();
       return { purged, bytes: Math.max(0, bytesBefore - pool.byteLength()) };
     }, { signal }),
     'history.replay': async (params, { meta, signal }) => {
       requireStarted('history.replay');
-      if (openSaved === null) throw refuse('Saved states cannot be read on this page.', 'unavailable', 'history.replay');
+      if (openSaved === null) throw refuse('Saved states cannot be read on this page.', 'saved-states-not-kept', 'history.replay');
       // Read as Replay… reads it (every record checked); a Stop ends the read at once, wherever it is.
       const source = await awaitWithSignal(openSaved(params.saved), signal);
-      const plan = await readReplayPlan(source, { signal, tracker: params.tracker ?? null, branch: params.branch ?? null, saved: params.saved });
+      const plan = await readReplayPlan(source, { signal, history: params.history ?? null, branch: params.branch ?? null, saved: params.saved });
       const mapping = params.mapping ?? null;
       const result = await h.api.replay({ ...plan, name: params.name ?? plan.name, mapping }, { signal, meta });
-      const tracker = trackers.get(result.tracker);
+      const history = histories.get(result.history);
       const replayed = new Map(plan.steps.map(step => [step.id, step]));
-      return { tracker: { id: tracker.id, name: tracker.name }, report: readerReport(result.report, id => replayed.get(id), meta) };
+      return { history: { id: history.id, name: history.name }, report: readerReport(result.report, id => replayed.get(id), meta) };
     },
   };
 
-  /** The default name of the next new branch of `tracker`. */
-  function defaultBranchName(tracker) {
-    const taken = [...tracker.branches.values()].map(branch => branch.name);
-    let n = tracker.nextBranch;
+  /** The default name of the next new branch of `history`. */
+  function defaultBranchName(history) {
+    const taken = [...history.branches.values()].map(branch => branch.name);
+    let n = history.nextBranch;
     while (taken.some(name => nameKey(name) === nameKey(`Branch ${n}`))) n++;
     return `Branch ${n}`;
   }
 
-  /** A note by id and what holds it (a step, a branch, a group, a turn or the tracker). */
-  function noteOf(tracker, noteId) {
+  /** A note by id and what holds it (a step, a branch, a group, a turn or the history). */
+  function noteOf(history, noteId) {
     const holders = [
-      { notes: () => tracker.notes, set: list => { tracker.notes = list; }, tell: edit => edit.field('notes') },
-      ...[...tracker.branches.values()].map(branch => ({ notes: () => branch.notes, set: list => { branch.notes = list; }, tell: edit => edit.branch(branch.id) })),
-      ...[...tracker.groups.values()].map(group => ({ notes: () => group.notes, set: list => { group.notes = list; }, tell: edit => edit.group(group.id) })),
-      ...[...tracker.turns.values()].map(turn => ({ notes: () => turn.notes, set: list => { turn.notes = list; }, tell: edit => edit.turn(turn.id) })),
+      { notes: () => history.notes, set: list => { history.notes = list; }, tell: edit => edit.field('notes') },
+      ...[...history.branches.values()].map(branch => ({ notes: () => branch.notes, set: list => { branch.notes = list; }, tell: edit => edit.branch(branch.id) })),
+      ...[...history.groups.values()].map(group => ({ notes: () => group.notes, set: list => { group.notes = list; }, tell: edit => edit.group(group.id) })),
+      ...[...history.turns.values()].map(turn => ({ notes: () => turn.notes, set: list => { turn.notes = list; }, tell: edit => edit.turn(turn.id) })),
     ];
     for (const holder of holders) {
       const note = holder.notes().find(each => each.id === noteId);
       if (note) return { note, holder };
     }
-    for (const step of tracker.steps.values()) {
+    for (const step of history.steps.values()) {
       const note = step.notes.find(each => each.id === noteId);
       if (note) return { note, holder: { notes: () => step.notes, set: list => setStepNotes(step, list), tell: edit => edit.step(step.id) } };
     }
-    throw refuse(`There is no note ${quoteName(noteId)} in the tracker ${quoteName(tracker.name)}.`, 'no-target');
+    throw refuse(`There is no note ${quoteName(noteId)} in the history ${quoteName(history.name)}.`, 'no-such-note');
   }
 
   /** An agent edits and removes only its own notes; the person (and their notebook) any. */
   function requireNoteAuthor(note, meta) {
     if ((meta?.origin ?? 'user') !== 'agent') return;
-    if (note.by.origin !== 'agent' || note.by.agent !== meta.agent) throw refuse(HISTORY_SENTENCES.notAuthor(), 'not-author');
+    if (note.by.origin !== 'agent' || note.by.agent !== meta.agent) throw refuse(HISTORY_SENTENCES.notAuthor(), 'note-not-own');
   }
 
   // What a delete or a squash would refuse is refused here, before the person is asked about it
@@ -682,8 +687,8 @@ export function createHistoryActions(h) {
     }],
     ['history.branch.delete', params => {
       if (h.active === null) return null;
-      const tracker = params.tracker === undefined ? h.active : trackerOf(params, 'history.branch.delete');
-      const plan = planBranchDelete(tracker, branchNamed(tracker, params.branch), { withSubBranches: params.with_sub_branches === true });
+      const history = params.history === undefined ? h.active : historyOf(params, 'history.branch.delete');
+      const plan = planBranchDelete(history, branchNamed(history, params.branch), { withSubBranches: params.with_sub_branches === true });
       return { ms: null, bytes: null, what: `removes ${formatCountOf(plan.removed.length, 'step')}` };
     }],
     ['history.step.delete', params => {
@@ -719,7 +724,7 @@ export function createHistoryActions(h) {
       try {
         source = await awaitWithSignal(openSaved(params.saved), signal);
         const eager = await awaitWithSignal(source.readEager(), signal);
-        const { steps } = replayPlanOf(eager.history, { tracker: params.tracker ?? null, branch: params.branch ?? null, saved: params.saved });
+        const { steps } = replayPlanOf(eager.history, { history: params.history ?? null, branch: params.branch ?? null, saved: params.saved });
         return { ms: steps.reduce((sum, step) => sum + (step.ms ?? 0), 0), bytes: null, what: `replays ${formatCountOf(steps.length, 'step')}` };
       } catch (error) {
         if (signal?.aborted) throw error;

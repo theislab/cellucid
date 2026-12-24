@@ -70,7 +70,8 @@ test('one file input, its value cleared and clicked again, opens a chooser at ev
   // picker is created, never closed, and the input's next click opens none
   // (`playwright.config.mjs`, `widget.disable_file_pickers`). Without that
   // preference a pick is now and then lost, never a page's first, and the pick
-  // after a lost one has no chooser (measured: 38_decisions_testing_and_hosted_runners.md).
+  // after a lost one has no chooser (measured:
+  // 38_decisions_testing_and_hosted_runners/03_hosted_runners_and_engines.md).
   await page.route('**/file-chooser-reused.html', route => route.fulfill({ contentType: 'text/html', body: REUSED_PAGE }));
   await page.goto('/file-chooser-reused.html');
   const names = Array.from({ length: 20 }, (_, index) => `pick-${index}.txt`);

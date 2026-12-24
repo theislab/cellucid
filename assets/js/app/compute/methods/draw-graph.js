@@ -8,14 +8,14 @@
 
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
 import { formatCountOf, formatPercent } from '../../../utils/format-units.js';
-import { DRAW_GRAPH_KERNEL, DRAW_GRAPH_LAYOUT, movementIterations } from '../kernels/draw-graph.js';
-import { LAYOUT_STARTS } from '../kernels/layout-start.js';
 import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
 import {
   PAGA_START_OPTION, START_CITES, START_INPUTS, START_OPTION, START_RECORDED, START_REFUSALS, START_SUMMARY, pagaCode, startNotes, startWords,
 } from './layout-start.js';
 import { cellsCode, graphCode } from './lines.js';
-import { GRAPH_INPUT, SEED_OPTION, graphOption } from './shared.js';
+import { GRAPH_INPUT, GRAPH_REFUSALS, SEED_OPTION, graphOption, graphWords } from './shared.js';
+import { DRAW_GRAPH_LAYOUT, movementIterations } from '../kernels/facts/draw-graph.js';
+import { LAYOUT_STARTS } from '../kernels/facts/layout-start.js';
 
 /**
  * The name of a result when none is given, by its dimensions: the data
@@ -120,11 +120,11 @@ export const DRAW_GRAPH = defineMethod({
     },
     {
       key: 'gravity', kind: 'number', min: 0, label: 'Gravity', default: 1, advanced: true, scanpy: null,
-      help: 'How strongly every cell is pulled towards the centre, which keeps the parts of a graph that are not joined near each other. scanpy fixes it at 1.',
+      help: 'How strongly every cell is pulled towards the center, which keeps the parts of a graph that are not joined near each other. scanpy fixes it at 1.',
     },
     {
-      key: 'theta', kind: 'number', min: 0, label: 'Barnes–Hut θ', default: 0.7, advanced: true, scanpy: null,
-      help: 'How far a region of cells must be before its push is counted as one: 0 counts every pair exactly, which is slowest; larger values are faster and coarser. 0.7 keeps as many of each cell\'s neighbours as the exact sum does; scanpy uses 1.2.',
+      key: 'theta', kind: 'number', min: 0, label: 'Barnes-Hut θ', default: 0.7, advanced: true, scanpy: null,
+      help: 'How far a region of cells must be before its push is counted as one: 0 counts every pair exactly, which is slowest; larger values are faster and coarser. 0.7 keeps as many of each cell\'s neighbors as the exact sum does; scanpy uses 1.2.',
     },
     // A start from the principal components draws nothing.
     { ...SEED_OPTION, when: params => params.init_pos !== LAYOUT_STARTS.pca },
@@ -141,14 +141,14 @@ export const DRAW_GRAPH = defineMethod({
     // scanpy names the embedding X_draw_graph_<key_added_ext>.
     argument: 'key_added_ext',
   },
-  kernel: DRAW_GRAPH_KERNEL,
   refusals: {
     ...START_REFUSALS,
+    ...GRAPH_REFUSALS,
     'forces-past-double': ({ iteration }) => `The forces of the layout passed what a number holds at iteration ${iteration + 1}: lower the scaling.`,
   },
   recorded: {
     tolerance: 'Jitter tolerance',
-    tree_levels: 'Levels of the Barnes–Hut tree',
+    tree_levels: 'Levels of the Barnes-Hut tree',
     tree_leaf_points: 'Cells of a leaf of the tree at most',
     ...START_RECORDED,
   },
@@ -171,7 +171,7 @@ export const DRAW_GRAPH = defineMethod({
   sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const name = typeof outcome?.name === 'string' ? `: ${quote.bare(outcome.name)}` : '';
     const made = typeof outcome?.cells === 'number' ? `, ${formatCountOf(outcome.cells, 'cell')}` : '';
-    return `Computed a ForceAtlas2 layout in ${params.n_components === 3 ? '3D' : '2D'}${startWords(params)}${cellsWords(params.cells, quote)}${name}${made}`;
+    return `Computed a ForceAtlas2 layout in ${params.n_components === 3 ? '3D' : '2D'}${graphWords(params, outcome, quote)}${startWords(params)}${cellsWords(params.cells, quote)}${name}${made}`;
   },
   code: (params, read = {}) => {
     const { before, data } = cellsCode(params.cells);
@@ -202,7 +202,7 @@ export const DRAW_GRAPH = defineMethod({
   ],
   differsFromReference: [
     'The layout starts from the principal components of the latent space the graph was made from unless another start is asked, not from scanpy\'s random start (init_pos=None); a spectral start, which scanpy does not offer, is another choice, and a PAGA start is scanpy\'s.',
-    'The repulsion is summed with a Barnes–Hut θ of 0.7 unless another is asked, where scanpy\'s call of fa2-modified fixes 1.2: at 1.2 the layout keeps fewer of each cell\'s neighbours than the exact sum does, and 0.7 is the largest θ that keeps as many. The scaling and the gravity, which scanpy fixes at 2 and 1, are options.',
+    'The repulsion is summed with a Barnes-Hut θ of 0.7 unless another is asked, where scanpy\'s call of fa2-modified fixes 1.2: at 1.2 the layout keeps fewer of each cell\'s neighbors than the exact sum does, and 0.7 is the largest θ that keeps as many. The scaling and the gravity, which scanpy fixes at 2 and 1, are options.',
     'A layout in 3 dimensions is offered, written as X_draw_graph_fa_3d with its record as uns draw_graph_3d; scanpy lays ForceAtlas2 out in 2 dimensions only, and writes every layout\'s record as uns draw_graph.',
     'A PAGA start in 3 dimensions lays the groups out in 3 dimensions from PAGA\'s connectivities, and one from a PAGA that was never laid out lays its groups out first, where scanpy needs sc.pl.paga to have laid them out; the draws that spread a group\'s cells are Cellucid\'s, and a cell of no group starts at the middle of the groups.',
     'The speed rule is written from the paper; the constants the paper leaves open are chosen so the first steps match fa2-modified\'s. Each iteration moves every cell from the positions the iteration before left, its sums in one order: the result is the same in every browser and on any number of cores.',

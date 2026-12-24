@@ -1,5 +1,6 @@
 /**
- * @fileoverview Agents › Claude and ChatGPT: this page's connection to the
+ * @fileoverview Agents › Your AI app: the app the person uses and how it
+ * gets Cellucid (`app-choice.js`), and this page's connection to the
  * Cellucid relay (`bridge/relay-client.js`), through which Claude and
  * ChatGPT, added as a connector, work in this browser's Cellucid tabs.
  *
@@ -7,15 +8,13 @@
  *   connected and who is, offline and when it tries again, the page to
  *   reload, a browser that keeps no site data); the whole sentence is its
  *   title.
- * - **Connector address**: what to add in Claude (Customize › Connectors ›
- *   Add custom connector) or ChatGPT, with Copy.
  * - **A code**: typed in a Cellucid tab of the browser that shows the page
  *   that asks (only that browser can claim it: `bridge/relay-client.js`);
  *   the relay says who asks, and the approval dialog asks the person.
  * - **The approval link's arrival** (`#cellucid_connect=…`, taken out of the
  *   address before any module ran: `bridge/connect-fragment.js`): claimed at
- *   once, the panel opened, the approval asked; a code that cannot be
- *   claimed (expired, claimed elsewhere) is said.
+ *   once, the panel opened at the app that asks, the approval asked; a code
+ *   that cannot be claimed (expired, claimed elsewhere) is said.
  * - **Manage…**: the connections with Remove, and Forget this browser.
  * - The open dataset's name goes to the relay as it changes (what
  *   `cellucid_status` tells an agent).
@@ -32,11 +31,11 @@ import { normalizeConnectCode } from '../bridge/connect-code.js';
 import { readTabSecret } from '../bridge/tab-secret.js';
 import { buildShareUrl } from '../../ui/modules/share-dialog.js';
 import { getCurrentHistory } from '../../history/current.js';
+import { NO_RELAY, createAppChoice } from './app-choice.js';
 import { createApprovalDialog } from './approval-dialog.js';
 import { createConnectionsDialog } from './connections-dialog.js';
 import { describeConnectStatus } from './model.js';
 import { failureDetails, failureText, joinFailure, sayFailure } from '../../../utils/errors.js';
-import { copyText } from '../../utils/clipboard.js';
 
 /** How often the line counts down to the next try while offline. */
 const COUNTDOWN_MS = 1000;
@@ -44,7 +43,7 @@ const COUNTDOWN_MS = 1000;
 /**
  * @param {{
  *   section: HTMLDetailsElement,
- *   status: HTMLElement, address: HTMLInputElement, copy: HTMLButtonElement,
+ *   status: HTMLElement, choice: Parameters<typeof createAppChoice>[0],
  *   codeForm: HTMLFormElement, code: HTMLInputElement, codeStatus: HTMLElement,
  *   manage: HTMLButtonElement,
  *   approval: object, connections: object,
@@ -70,7 +69,7 @@ export function initAgentConnect(dom, {
   pairedNow = () => { try { return readTabSecret() !== null; } catch { return false; } },
   now = () => Date.now(),
 }) {
-  for (const key of ['section', 'status', 'address', 'copy', 'codeForm', 'code', 'codeStatus', 'manage', 'approval', 'connections']) {
+  for (const key of ['section', 'status', 'choice', 'codeForm', 'code', 'codeStatus', 'manage', 'approval', 'connections']) {
     if (!dom?.[key]) throw new TypeError(`The Connect panel needs its ${key}.`);
   }
   const controller = new AbortController();
@@ -80,20 +79,20 @@ export function initAgentConnect(dom, {
   let countdown = null;
   let client = null;
 
-  let address = null;
+  let relay = null;
   try {
     // The relay answers MCP at its root: the connector address is its origin.
-    address = relayOriginForPage();
+    relay = relayOriginForPage();
   } catch (error) {
     // A local page told to use a relay that is not an exact origin.
-    dom.status.textContent = 'The relay address of this page is wrong.';
+    dom.status.textContent = NO_RELAY;
     dom.status.title = failureText(error);
     dom.status.dataset.tone = 'warning';
   }
-  dom.address.value = address ?? '';
-  dom.copy.disabled = address === null;
-  dom.copy.addEventListener('click', () => void copyText(dom.address.value, { what: 'the connector address', button: dom.copy, category: 'connectivity' }), { signal });
-  dom.address.addEventListener('focus', () => dom.address.select(), { signal });
+  const choice = createAppChoice(dom.choice, {
+    relay,
+    ownFile: () => (dataSourceManager?.getCurrentSourceType?.() === 'local-user' ? dataSourceManager.getSource('local-user').getPath() : null),
+  });
 
   function render() {
     if (client === null) return;
@@ -172,6 +171,7 @@ export function initAgentConnect(dom, {
 
   function ask(approval) {
     dom.section.open = true;
+    choice.showConnectionOf(approval.client.agent);
     approvalDialog.ask(approval);
   }
 
@@ -249,8 +249,11 @@ export function initAgentConnect(dom, {
     void readConnections();
   }, { signal });
 
-  // The relay tells agents which dataset this tab shows.
-  const reportDataset = () => client?.reportState();
+  // The relay tells agents which dataset this tab shows; the question to ask names a file of the person's own.
+  const reportDataset = () => {
+    client?.reportState();
+    choice.render();
+  };
   if (typeof dataSourceManager?.onDatasetChange === 'function') dataSourceManager.onDatasetChange(reportDataset);
 
   return {
@@ -259,6 +262,7 @@ export function initAgentConnect(dom, {
       controller.abort();
       if (countdown !== null) clearInterval(countdown);
       if (typeof dataSourceManager?.offDatasetChange === 'function') dataSourceManager.offDatasetChange(reportDataset);
+      choice.destroy();
       approvalDialog.destroy();
       connectionsDialog.destroy();
       client?.destroy();

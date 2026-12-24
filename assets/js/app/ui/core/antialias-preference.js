@@ -28,6 +28,8 @@
  * notification center exists.
  */
 
+import { ContractError } from '../../../utils/errors.js';
+
 /** The `localStorage` key. */
 export const ANTIALIAS_STORAGE_KEY = 'cellucid_antialias';
 
@@ -77,7 +79,7 @@ function assertStorage(storage, operation) {
     || typeof storage.setItem !== 'function'
     || typeof storage.removeItem !== 'function'
   ) {
-    throw new TypeError(
+    throw new ContractError('antialias-storage',
       `${operation} requires one current key/value storage, or null.`
     );
   }
@@ -143,7 +145,7 @@ export function resolveAntialiasPreference(storage) {
 export function writeAntialiasPreference(storage, mode) {
   const kept = assertStorage(storage, 'Storing the antialiasing preference');
   if (!ANTIALIAS_MODES.includes(mode)) {
-    throw new TypeError(
+    throw new ContractError('antialias-preference',
       'Antialiasing preference must be exactly "auto", "on", or "off".'
     );
   }
@@ -166,14 +168,14 @@ export function writeAntialiasPreference(storage, mode) {
  */
 export function automaticAntialiasing(cellCount, dimension) {
   if (!Number.isSafeInteger(cellCount) || cellCount <= 0) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'Automatic antialiasing requires one positive safe integer cell count.'
-    );
+    ), { code: 'cell-count' });
   }
   if (dimension !== 1 && dimension !== 2 && dimension !== 3) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'Automatic antialiasing requires a view dimension of 1, 2, or 3.'
-    );
+    ), { code: 'antialias-dimension' });
   }
   const limit = dimension === 3
     ? AUTOMATIC_ANTIALIAS_CELL_LIMIT
@@ -192,7 +194,7 @@ export function automaticAntialiasing(cellCount, dimension) {
  */
 export function antialiasingInForce(mode, cellCount, dimension) {
   if (!ANTIALIAS_MODES.includes(mode)) {
-    throw new TypeError(
+    throw new ContractError('antialias-preference',
       'Antialiasing preference must be exactly "auto", "on", or "off".'
     );
   }

@@ -15,18 +15,20 @@
  *   ({@link SAVED_STATE_SCHEMA}): its kind (`autosave` or `named`), name,
  *   dataset, the session header that says how to reopen it (fingerprint,
  *   source, cells, genes, requires; `app/session/history-file.js`), when it
- *   was made and last written, its active tracker and trackers listed (id,
+ *   was made and last written, which history is active and each listed (id,
  *   name, steps), what it keeps (steps, conversations, notes, a paused
- *   draft), its size, and which page writes it (`owner`).
- * - `trackers` (`[state, tracker]`): a tracker's record (the model's
- *   `Tracker`, `app/history/model.js`) without its steps, turns, journal and
+ *   draft), the array of the cells of each scope its computed results name
+ *   (`scopes`: scope digest → array digest), its size, and which page writes
+ *   it (`owner`).
+ * - `histories` (`[state, history]`): a history's record (the model's
+ *   `History`, `app/history/model.js`) without its steps, turns, journal and
  *   conversations, which have stores of their own.
- * - `steps` (`[state, tracker, step]`): one step, its parameters and outcome
+ * - `steps` (`[state, history, step]`): one step, its parameters and outcome
  *   as skeletons (`value-parts.js`).
- * - `turns` (`[state, tracker, turn]`), `journal` (`[state, tracker,
+ * - `turns` (`[state, history, turn]`), `journal` (`[state, history,
  *   entry]`, its patches' steps as skeletons).
- * - `chats` (`[state, tracker, conversation]`): a conversation's transcript
- *   without its messages, and how many it has; `messages` (`[state, tracker,
+ * - `chats` (`[state, history, conversation]`): a conversation's transcript
+ *   without its messages, and how many it has; `messages` (`[state, history,
  *   conversation, index]`): one message each, so a message added writes one
  *   record, not the whole conversation again.
  * - `values` (key: the value's hash): `{skeleton, arrays, parts}`, written
@@ -60,18 +62,23 @@
  * @module app/history/autosave-store
  */
 
-import { stepHashes } from './step-records.js';
+import { stepHashes } from './tree.js';
+import { writeMade } from '../../data/kept/room.js';
 import { indexedDbDatabase } from '../../utils/indexed-db-database.js';
 import { skeletonArrays, skeletonParts } from './value-parts.js';
 
 export const HISTORY_DATABASE = 'cellucid-history';
-const HISTORY_DATABASE_VERSION = 3;
-const STORES = Object.freeze(['entries', 'trackers', 'steps', 'turns', 'journal', 'chats', 'messages', 'values', 'parts', 'arrays', 'held']);
-/** The stores keyed by `[state, tracker, …]`: what one saved state's trackers hold. */
-const TRACKER_STORES = Object.freeze(['trackers', 'steps', 'turns', 'journal', 'chats', 'messages']);
+const HISTORY_DATABASE_VERSION = 4;
+const STORES = Object.freeze(['entries', 'histories', 'steps', 'turns', 'journal', 'chats', 'messages', 'values', 'parts', 'arrays', 'held']);
+/** The stores keyed by `[state, history, …]`: what one saved state's histories hold. */
+const HISTORY_STORES = Object.freeze(['histories', 'steps', 'turns', 'journal', 'chats', 'messages']);
 
-/** The layout of a saved state's records; a record of another layout is listed, never opened. */
-export const SAVED_STATE_SCHEMA = 2;
+/**
+ * The layout of a saved state's records and of the values they hold; a record
+ * of another layout is listed, never opened. It moves with the session format
+ * (`session/bundle/format.js` `SESSION_FORMAT_VERSION` says when).
+ */
+export const SAVED_STATE_SCHEMA = 3;
 
 /** A saved state written in part was removed meanwhile: it is written whole again. */
 export class SavedStateGone extends Error {
@@ -155,15 +162,15 @@ export function defaultHistoryStore() {
  *   entry: object,
  *   owner: string,
  *   mode: 'update'|'whole'|'claim',
- *   trackers: Array<object>,
- *   removedTrackers: string[],
- *   steps: Array<{tracker: string, step: object}>,
- *   removedSteps: Array<{tracker: string, step: string}>,
- *   turns: Array<{tracker: string, turn: object}>,
- *   removedTurns: Array<{tracker: string, turn: string}>,
- *   journal: Array<{tracker: string, entry: object}>,
- *   removedJournal: Array<{tracker: string, entry: string}>,
- *   chats: Array<{tracker: string, conversation: string, head: unknown, messages: Array<{index: number, message: unknown}>, count: number}>,
+ *   histories: Array<object>,
+ *   removedHistories: string[],
+ *   steps: Array<{history: string, step: object}>,
+ *   removedSteps: Array<{history: string, step: string}>,
+ *   turns: Array<{history: string, turn: object}>,
+ *   removedTurns: Array<{history: string, turn: string}>,
+ *   journal: Array<{history: string, entry: object}>,
+ *   removedJournal: Array<{history: string, entry: string}>,
+ *   chats: Array<{history: string, conversation: string, head: unknown, messages: Array<{index: number, message: unknown}>, count: number}>,
  *   values: Array<{hash: string, record: object}>,
  *   parts: Array<{name: string, record: object}>,
  *   arrays: Array<{digest: string, record: {encoding: string, data: ArrayBufferView}}>,
@@ -205,29 +212,29 @@ async function planWrite(tx, batch) {
   for (const item of batch.values) if (!await tx.has('values', item.hash)) values.push(item);
   return () => {
     if (mode === 'claim' || (mode === 'whole' && stored !== undefined)) {
-      for (const name of TRACKER_STORES) tx.delete(name, { prefix: [entry.id] });
+      for (const name of HISTORY_STORES) tx.delete(name, { prefix: [entry.id] });
     }
     for (const { digest, record } of arrays) tx.put('arrays', digest, record);
     for (const { name, record } of parts) tx.put('parts', name, record);
     for (const { hash, record } of values) tx.put('values', hash, record);
-    for (const tracker of batch.removedTrackers) {
-      for (const name of TRACKER_STORES) {
-        if (name === 'trackers') tx.delete(name, [entry.id, tracker]);
-        else tx.delete(name, { prefix: [entry.id, tracker] });
+    for (const history of batch.removedHistories) {
+      for (const name of HISTORY_STORES) {
+        if (name === 'histories') tx.delete(name, [entry.id, history]);
+        else tx.delete(name, { prefix: [entry.id, history] });
       }
     }
-    for (const { tracker, step } of batch.removedSteps) tx.delete('steps', [entry.id, tracker, step]);
-    for (const { tracker, turn } of batch.removedTurns) tx.delete('turns', [entry.id, tracker, turn]);
-    for (const { tracker, entry: id } of batch.removedJournal) tx.delete('journal', [entry.id, tracker, id]);
-    for (const record of batch.trackers) tx.put('trackers', [entry.id, record.id], record);
-    for (const { tracker, step } of batch.steps) tx.put('steps', [entry.id, tracker, step.id], step);
-    for (const { tracker, turn } of batch.turns) tx.put('turns', [entry.id, tracker, turn.id], turn);
-    for (const { tracker, entry: record } of batch.journal) tx.put('journal', [entry.id, tracker, record.id], record);
-    for (const { tracker, conversation, head, messages, count } of batch.chats) {
-      tx.put('chats', [entry.id, tracker, conversation], { head, count });
-      for (const { index, message } of messages) tx.put('messages', [entry.id, tracker, conversation, index], message);
+    for (const { history, step } of batch.removedSteps) tx.delete('steps', [entry.id, history, step]);
+    for (const { history, turn } of batch.removedTurns) tx.delete('turns', [entry.id, history, turn]);
+    for (const { history, entry: id } of batch.removedJournal) tx.delete('journal', [entry.id, history, id]);
+    for (const record of batch.histories) tx.put('histories', [entry.id, record.id], record);
+    for (const { history, step } of batch.steps) tx.put('steps', [entry.id, history, step.id], step);
+    for (const { history, turn } of batch.turns) tx.put('turns', [entry.id, history, turn.id], turn);
+    for (const { history, entry: record } of batch.journal) tx.put('journal', [entry.id, history, record.id], record);
+    for (const { history, conversation, head, messages, count } of batch.chats) {
+      tx.put('chats', [entry.id, history, conversation], { head, count });
+      for (const { index, message } of messages) tx.put('messages', [entry.id, history, conversation, index], message);
       // Messages past the count (a conversation cut short) go.
-      tx.delete('messages', { prefix: [entry.id, tracker, conversation], from: count });
+      tx.delete('messages', { prefix: [entry.id, history, conversation], from: count });
     }
     tx.put('entries', entry.id, { ...entry, owner });
   };
@@ -240,6 +247,9 @@ async function planWrite(tx, batch) {
  * @param {import('../../utils/indexed-db-database.js').Database} database
  */
 export function createHistoryStore(database) {
+  // All of it is what a person made: a browser with no room left for it, or not even to open its database, is given some.
+  const answered = () => writeMade(() => database.answered());
+  const transaction = (stores, mode, work) => writeMade(() => database.transaction(stores, mode, work));
   return Object.freeze({
     /**
      * Write one batch, all of it or none.
@@ -261,7 +271,7 @@ export function createHistoryStore(database) {
      * @param {HistoryWrite} batch
      */
     write(batch) {
-      return database.transaction([...STORES], 'readwrite', async tx => {
+      return transaction([...STORES], 'readwrite', async tx => {
         const write = await planWrite(tx, batch);
         write();
       });
@@ -273,22 +283,25 @@ export function createHistoryStore(database) {
      * @param {HistoryWrite[]} batches
      */
     writeAll(batches) {
-      return database.transaction([...STORES], 'readwrite', async tx => {
+      return transaction([...STORES], 'readwrite', async tx => {
         const writes = [];
         for (const batch of batches) writes.push(await planWrite(tx, batch));
         for (const write of writes) write();
       });
     },
-    /** Every saved state's record. */
-    list() {
-      return database.transaction(['entries'], 'readonly', tx => tx.getAll('entries'));
+    /** Settles once the browser has opened the store, however long that takes; rejects where it refuses. @returns {Promise<unknown>} */
+    answered,
+    /** Every saved state's record, however long the browser takes to open them. */
+    async list() {
+      await answered();
+      return transaction(['entries'], 'readonly', tx => tx.getAll('entries'));
     },
     /**
-     * One saved state whole: its record and every record of its trackers
-     * (each with the tracker's id), or null when it is gone.
+     * One saved state whole: its record and every record of its histories
+     * (each with the history's id), or null when it is gone.
      */
     read(id) {
-      return database.transaction(['entries', ...TRACKER_STORES], 'readonly', async tx => {
+      return transaction(['entries', ...HISTORY_STORES], 'readonly', async tx => {
         const entry = await tx.get('entries', id);
         if (entry === undefined) return null;
         const keyed = async name => {
@@ -298,18 +311,18 @@ export function createHistoryStore(database) {
         };
         return {
           entry,
-          trackers: (await keyed('trackers')).map(({ record }) => record),
-          steps: (await keyed('steps')).map(({ key, record }) => ({ tracker: key[1], step: record })),
-          turns: (await keyed('turns')).map(({ key, record }) => ({ tracker: key[1], turn: record })),
-          journal: (await keyed('journal')).map(({ key, record }) => ({ tracker: key[1], entry: record })),
-          chats: (await keyed('chats')).map(({ key, record }) => ({ tracker: key[1], conversation: key[2], ...record })),
-          messages: (await keyed('messages')).map(({ key, record }) => ({ tracker: key[1], conversation: key[2], index: key[3], message: record })),
+          histories: (await keyed('histories')).map(({ record }) => record),
+          steps: (await keyed('steps')).map(({ key, record }) => ({ history: key[1], step: record })),
+          turns: (await keyed('turns')).map(({ key, record }) => ({ history: key[1], turn: record })),
+          journal: (await keyed('journal')).map(({ key, record }) => ({ history: key[1], entry: record })),
+          chats: (await keyed('chats')).map(({ key, record }) => ({ history: key[1], conversation: key[2], ...record })),
+          messages: (await keyed('messages')).map(({ key, record }) => ({ history: key[1], conversation: key[2], index: key[3], message: record })),
         };
       });
     },
     /** The records of `keys` in `store` (`values`, `parts` or `arrays`); a key not stored is missing from the map. */
     readMany(store, keys) {
-      return database.transaction([store], 'readonly', async tx => {
+      return transaction([store], 'readonly', async tx => {
         const out = new Map();
         for (const key of keys) {
           const record = await tx.get(store, key);
@@ -320,7 +333,7 @@ export function createHistoryStore(database) {
     },
     /** Change one saved state's record (`change(record)` returns the new one); false when it is gone. */
     update(id, change) {
-      return database.transaction(['entries'], 'readwrite', async tx => {
+      return transaction(['entries'], 'readwrite', async tx => {
         const entry = await tx.get('entries', id);
         if (entry === undefined) return false;
         tx.put('entries', id, change(entry));
@@ -336,14 +349,14 @@ export function createHistoryStore(database) {
      */
     remove(ids) {
       const wanted = [...ids];
-      return database.transaction([...STORES], 'readwrite', async tx => {
+      return transaction([...STORES], 'readwrite', async tx => {
         let removed = 0;
         for (const id of wanted) if (await tx.has('entries', id)) removed++;
         // What no saved state refers to once these are gone, read before anything is removed.
         const collect = await planCollect(tx, new Set(wanted));
         for (const id of wanted) {
           tx.delete('entries', id);
-          for (const name of TRACKER_STORES) tx.delete(name, { prefix: [id] });
+          for (const name of HISTORY_STORES) tx.delete(name, { prefix: [id] });
         }
         collect();
         return removed;
@@ -357,14 +370,14 @@ export function createHistoryStore(database) {
      * @param {{dead?: Set<string>}} [options]
      */
     collect({ dead = new Set() } = {}) {
-      return database.transaction([...STORES], 'readwrite', async tx => {
+      return transaction([...STORES], 'readwrite', async tx => {
         const collect = await planCollect(tx, new Set(), dead);
         collect();
       });
     },
     /** The pools that hold arrays here, each once. */
     pools() {
-      return database.transaction(['held'], 'readonly', async tx => [...new Set((await tx.getAllKeys('held')).map(key => key[0]))]);
+      return transaction(['held'], 'readonly', async tx => [...new Set((await tx.getAllKeys('held')).map(key => key[0]))]);
     },
     /**
      * Keep `record` as the array `digest` (unless it is stored already) and
@@ -376,7 +389,7 @@ export function createHistoryStore(database) {
      * @param {{encoding: string, data: ArrayBufferView}} record
      */
     holdArray(pool, digest, record) {
-      return database.transaction(['arrays', 'held'], 'readwrite', async tx => {
+      return transaction(['arrays', 'held'], 'readwrite', async tx => {
         const stored = await tx.has('arrays', digest);
         if (!stored) tx.put('arrays', digest, record);
         tx.put('held', [pool, digest], true);
@@ -391,7 +404,7 @@ export function createHistoryStore(database) {
      * @returns {Promise<string[]>}
      */
     claimArrays(pool, digests) {
-      return database.transaction(['arrays', 'held'], 'readwrite', async tx => {
+      return transaction(['arrays', 'held'], 'readwrite', async tx => {
         const missing = [];
         for (const digest of digests) if (!await tx.has('arrays', digest)) missing.push(digest);
         const gone = new Set(missing);
@@ -407,7 +420,7 @@ export function createHistoryStore(database) {
      * @param {string[]|null} digests
      */
     releaseArrays(pool, digests) {
-      return database.transaction(['held'], 'readwrite', async tx => {
+      return transaction(['held'], 'readwrite', async tx => {
         if (digests === null) tx.delete('held', { prefix: [pool] });
         else for (const digest of digests) tx.delete('held', [pool, digest]);
       });
@@ -415,11 +428,11 @@ export function createHistoryStore(database) {
   });
 }
 
-/** What the trackers' records name: value hashes, and the parts and arrays their skeletons name directly. */
-function referencedBy({ steps, journal, trackers }) {
+/** What the saved states' records name: value hashes, the arrays of their scopes, and the parts and arrays their skeletons name directly. */
+function referencedBy({ entries, steps, journal, histories }) {
   const hashes = new Set();
   const parts = new Set();
-  const arrays = new Set();
+  const arrays = new Set(entries.flatMap(entry => Object.values(entry.scopes ?? {})));
   const stepRefs = step => {
     for (const hash of stepHashes(step)) hashes.add(hash);
     for (const skeleton of [step.params, step.outcome]) {
@@ -430,7 +443,7 @@ function referencedBy({ steps, journal, trackers }) {
   steps.forEach(stepRefs);
   for (const entry of journal) if (!entry.purged) for (const step of [...entry.before.steps, ...entry.after.steps]) stepRefs(step);
   // A paused draft's values are the person's work too.
-  for (const tracker of trackers) for (const hash of Object.values(tracker.paused?.draft ?? {})) hashes.add(hash);
+  for (const history of histories) for (const hash of Object.values(history.paused?.draft ?? {})) hashes.add(hash);
   return { hashes, parts, arrays };
 }
 
@@ -453,7 +466,8 @@ async function planCollect(tx, without = new Set(), dead = new Set()) {
     return records.filter((_, index) => !without.has(keys[index][0]));
   };
   const { hashes, parts, arrays } = referencedBy({
-    steps: await kept('steps'), journal: await kept('journal'), trackers: await kept('trackers'),
+    entries: (await tx.getAll('entries')).filter(entry => !without.has(entry.id)),
+    steps: await kept('steps'), journal: await kept('journal'), histories: await kept('histories'),
   });
   const gone = { values: [], parts: [], arrays: [] };
   const valueKeys = await tx.getAllKeys('values');

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { combineAnnotationCandidates } from '../assets/js/app/ui/modules/highlight/annotation-cells.js';
 import { initAnnotationSelection } from '../assets/js/app/ui/modules/highlight/annotation-selection.js';
 import { initContinuousSelectionPreview } from '../assets/js/app/ui/modules/highlight/continuous-selection-preview.js';
 import { initLassoSelection } from '../assets/js/app/ui/modules/highlight/lasso-selection.js';
@@ -11,6 +12,7 @@ import {
   annotationGestureType
 } from '../assets/js/app/ui/modules/highlight/annotation-cells.js';
 import { SELECTION_NOTICE } from '../assets/js/app/ui/modules/highlight/mode-copy.js';
+import { CellSet } from '../assets/js/data/cell-set.js';
 import { provideStubHighlightActions, settleActions, withHighlightPage } from './helpers/highlight-state-pages.mjs';
 
 const CATEGORY_CODES = Uint8Array.from([0, 0, 1, 1, 2, 2]);
@@ -354,6 +356,14 @@ test('the categorical preview is exactly what releasing commits', () => {
   }
 });
 
+test('with no cell selected any more, a range gesture starts the selection, and a subtract still selects none', () => {
+  const none = new CellSet(4);
+  const combined = mode => combineAnnotationCandidates({ candidates: none, cellIndices: Uint32Array.of(1, 2), mode, fieldKind: 'continuous', cellCount: 4 }).candidates;
+  assert.deepEqual([...combined('intersect').toUint32Array()], [1, 2]);
+  assert.deepEqual([...combined('union').toUint32Array()], [1, 2]);
+  assert.equal(combined('subtract').size, 0);
+});
+
 test('a continuous preview under the drag threshold matches the click it commits', () => {
   const previewTool = buildAnnotationTool(CONTINUOUS_FIELD);
   const commitTool = buildAnnotationTool(CONTINUOUS_FIELD);
@@ -540,7 +550,7 @@ test('the lasso preview contract demands the combined-set payload', () => {
       cellCount: 2,
       polygon
     }),
-    /lasso preview event must contain exactly/i,
+    { code: 'record-keys' },
     'a raw-hits payload without mode and newCellCount must be refused'
   );
 
@@ -567,7 +577,7 @@ test('the lasso preview contract demands the combined-set payload', () => {
       mode: 'replace',
       polygon
     }),
-    /lasso preview mode must be exactly/i
+    { code: 'highlight-combine-mode' }
   );
 });
 
@@ -649,7 +659,7 @@ test('a proximity step centred on empty space still lands', () => {
         radius: 3
       });
     }),
-    /inside the current dataset/i,
+    { code: 'highlight-cell-index' },
     'a centre past the end of the dataset is still refused'
   );
 });

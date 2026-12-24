@@ -50,3 +50,8 @@ export function makeUniqueLabel(baseLabel, existingLabels, options = {}) {
   }
   return `${base}${separator}${suffix}`;
 }
+
+/** What a combination of categories is called, one of each column: "CD14+ Monocytes · stimulated". */
+export function labelOfParts(names) {
+  return names.join(' · ');
+}

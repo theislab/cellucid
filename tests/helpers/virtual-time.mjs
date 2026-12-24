@@ -176,7 +176,10 @@ export function virtualTime({ from = 0 } = {}) {
 
   function after(ms, callback) {
     if (!(ms >= 0)) throw new RangeError(`a sleep of ${ms} ms`);
-    const sleeper = { at: current + ms, order: order++, wake: callback, cancelled: false };
+    // A wait moves the clock, as it does a real one: one too short to change its reading (what rounding left of a
+    // longer wait) ends at the next reading, or code that waits out a rest would wait for ever.
+    const at = ms > 0 && current + ms === current ? current * (1 + Number.EPSILON) : current + ms;
+    const sleeper = { at, order: order++, wake: callback, cancelled: false };
     sleepers.push(sleeper);
     if (!driving) drive();
     return () => {
@@ -262,8 +265,12 @@ let virtualTimeReached = 0;
  * clock (where a request's stall timer would keep the file running for its
  * whole length).
  *
+ * `body` is given the clock: a wait of the test's own is its `sleep`, so
+ * the test says which clock it waits on (`fixed-waits-contract.test.mjs`
+ * reads a promise a timer resolves as a real wait).
+ *
  * @template T
- * @param {() => T|Promise<T>} body
+ * @param {(clock: ReturnType<typeof virtualTime>) => T|Promise<T>} body
  * @returns {Promise<T>}
  */
 export async function onVirtualTime(body) {
@@ -283,9 +290,10 @@ export async function onVirtualTime(body) {
         cancel();
       };
     },
+    sleep: ms => new Promise(wake => { scoped.after(ms, wake); }),
   };
   try {
-    return await onTimers(scoped, () => onClock(time.now, body));
+    return await onTimers(scoped, () => onClock(time.now, () => body(scoped)));
   } finally {
     for (const cancel of pending) cancel();
     virtualTimeReached = time.now();

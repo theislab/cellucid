@@ -166,9 +166,9 @@ test('an unchanged candidate set is recognised however it is spelled', () => {
   assert.equal(selectionUnchanged(list(1, 2), list(1, 3)), false);
   assert.equal(selectionUnchanged(list(1, 2), list(1, 2, 3)), false);
   assert.equal(selectionUnchanged(null, list(1)), false);
-  assert.throws(() => selectionUnchanged('nope', list()), /CellSet, a cell list, or null/);
-  assert.throws(() => selectionUnchanged(new Set([1]), list(1)), /CellSet, a cell list, or null/);
-  assert.throws(() => selectionUnchanged([1], list(1)), /CellSet, a cell list, or null/);
+  assert.throws(() => selectionUnchanged('nope', list()), { code: 'selection-candidates' });
+  assert.throws(() => selectionUnchanged(new Set([1]), list(1)), { code: 'selection-candidates' });
+  assert.throws(() => selectionUnchanged([1], list(1)), { code: 'selection-candidates' });
 });
 
 // ---------------------------------------------------------------------------
@@ -439,11 +439,11 @@ test('repeating an abandoned gesture repaints the same panel, not a second '
 test('the tools reject an abandonment reason they have no wording for', () => {
   assert.throws(
     () => abandonedGestureNotice('whatever'),
-    /Unknown abandoned gesture reason/
+    { code: 'selection-abandon-reason' }
   );
   assert.throws(
     () => abandonedGestureNotice('__proto__'),
-    /Unknown abandoned gesture reason/
+    { code: 'selection-abandon-reason' }
   );
   for (const tool of ['annotation', 'knn', 'proximity', 'lasso']) {
     assert.throws(
@@ -452,7 +452,7 @@ test('the tools reject an abandonment reason they have no wording for', () => {
         tool,
         6
       ),
-      /abandoned step reason must be exactly/
+      { code: 'highlight-step-abandoned-reason' }
     );
     assert.throws(
       () => requireSelectionStepEvent(
@@ -460,7 +460,7 @@ test('the tools reject an abandonment reason they have no wording for', () => {
         tool,
         6
       ),
-      /abandoned step must publish zero counts/
+      { code: 'highlight-step-abandoned-counts' }
     );
   }
   assert.throws(
@@ -468,7 +468,7 @@ test('the tools reject an abandonment reason they have no wording for', () => {
       { abandoned: 'no-cell-under-pointer', step: 0 },
       6
     ),
-    /abandoned step event must contain exactly/
+    { code: 'record-keys' }
   );
   // Only the annotation tool reads a pane's field, so only it can be told a
   // press landed in a pane colored by none.
@@ -490,7 +490,7 @@ test('the tools reject an abandonment reason they have no wording for', () => {
         tool,
         6
       ),
-      /abandoned step reason must be exactly/
+      { code: 'highlight-step-abandoned-reason' }
     );
   }
 });
@@ -637,7 +637,7 @@ function buildModeUi({ selectDom = createSelectModeDom() } = {}) {
   const modeDescription = createElementStub('highlight-mode-description');
   modeDescription.parentElement = dom.parent;
   const cancels = [];
-  const buttons = ['annotation', 'knn', 'proximity', 'lasso'].map(
+  const buttons = ['annotation', 'knn', 'proximity', 'lasso', 'box'].map(
     mode => createModeButton(mode, mode === 'annotation')
   );
   const viewer = {
@@ -665,6 +665,7 @@ function buildModeUi({ selectDom = createSelectModeDom() } = {}) {
     restoreUnifiedState() {},
     setKnnEnabled() {},
     setLassoEnabled() {},
+    setLassoShape() {},
     setProximityEnabled() {},
     setSelectMode(selectMode) {
       selectModes.push(selectMode);
@@ -679,7 +680,8 @@ function buildModeUi({ selectDom = createSelectModeDom() } = {}) {
       restoreAnnotationSelection() {},
       restoreKnnSelection() {},
       restoreProximitySelection() {},
-      restoreLassoSelection() {}
+      restoreLassoSelection() {},
+      restoreBoxSelection() {}
     }
   }));
   const press = (event = {}) => {
@@ -735,6 +737,11 @@ test(
       ['lasso', state => {
         state.lastLassoCandidates = [0, 1];
         state.lastLassoStep = 1;
+      }],
+      // Box is the lasso's gesture drawn as a box: the lasso's Cancel.
+      ['box', state => {
+        state.lastLassoCandidates = [0, 1];
+        state.lastLassoStep = 1;
       }]
     ];
     for (const [mode, arm] of cases) {
@@ -746,7 +753,7 @@ test(
 
       assert.deepEqual(
         owner.cancels,
-        [mode],
+        [mode === 'box' ? 'lasso' : mode],
         `Escape in ${mode} mode must call exactly that tool's cancel`
       );
       assert.equal(event.prevented, true);
@@ -799,11 +806,11 @@ test('every mode button keeps the aria-pressed contract across mode switches', (
     button.dataset.mode,
     button.getAttribute('aria-pressed')
   ]);
-  const onlyPressed = mode => ['annotation', 'knn', 'proximity', 'lasso']
+  const onlyPressed = mode => ['annotation', 'knn', 'proximity', 'lasso', 'box']
     .map(name => [name, name === mode ? 'true' : 'false']);
   assert.deepEqual(pressedState(), onlyPressed('annotation'));
 
-  for (const mode of ['knn', 'proximity', 'lasso', 'annotation', 'lasso', 'lasso']) {
+  for (const mode of ['knn', 'proximity', 'lasso', 'box', 'annotation', 'lasso', 'box', 'box']) {
     owner.buttons.find(button => button.dataset.mode === mode).click();
     assert.deepEqual(pressedState(), onlyPressed(mode), `after choosing ${mode}`);
   }
@@ -898,13 +905,13 @@ test('Select mode markup that disagrees with itself is refused', () => {
   disagreeing.selectModeSwitches[1].setAttribute('aria-checked', 'true');
   assert.throws(
     () => buildModeUi({ selectDom: disagreeing }),
-    /every select mode switch must show the same state/i
+    { code: 'select-mode-switch-state' }
   );
   const notASwitch = createSelectModeDom();
   notASwitch.selectModeSwitches[0].setAttribute('role', 'button');
   assert.throws(
     () => buildModeUi({ selectDom: notASwitch }),
-    /role="switch"/
+    { code: 'select-mode-switch-role' }
   );
   const unpressed = createSelectModeDom();
   for (const button of unpressed.selectCombineButtons) {
@@ -912,20 +919,20 @@ test('Select mode markup that disagrees with itself is refused', () => {
   }
   assert.throws(
     () => buildModeUi({ selectDom: unpressed }),
-    /exactly one select mode combine must be pressed/i
+    { code: 'select-mode-combine-pressed' }
   );
   const split = createSelectModeDom();
   split.selectCombineButtons[0].setAttribute('aria-pressed', 'false');
   assert.throws(
     () => buildModeUi({ selectDom: split }),
-    /every select mode intersect button must show the same state/i
+    { code: 'select-mode-button-state' }
   );
   const missing = createSelectModeDom();
   missing.selectCombineButtons[4].dataset.combine = 'intersect';
   missing.selectCombineButtons[4].setAttribute('aria-pressed', 'true');
   assert.throws(
     () => buildModeUi({ selectDom: missing }),
-    /one (intersect|union) button in every combine group/i
+    { code: 'select-mode-group-button' }
   );
 });
 

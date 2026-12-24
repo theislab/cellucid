@@ -77,9 +77,9 @@ test('ids are unique across many mints and usable as selectors', () => {
 });
 
 test('a bad prefix is still refused', () => {
-  assert.throws(() => createDomId(''), /prefix/);
-  assert.throws(() => createDomId(' leading'), /prefix/);
-  assert.throws(() => createDomId(42), /prefix/);
+  assert.throws(() => createDomId(''), { code: 'dom-id-prefix' });
+  assert.throws(() => createDomId(' leading'), { code: 'dom-id-prefix' });
+  assert.throws(() => createDomId(42), { code: 'dom-id-prefix' });
 });
 
 test('there is exactly one DOM id generator in the tree', async () => {
@@ -147,8 +147,8 @@ test('a minted id holds the reserved separator, and is recognised by it with not
   }
   assert.equal(isGeneratedDomId(null), false);
   // No prefix may forge the separator.
-  assert.throws(() => createDomId('a--b'), /prefix/);
-  assert.throws(() => createDomId('trailing-'), /prefix/);
+  assert.throws(() => createDomId('a--b'), { code: 'dom-id-prefix' });
+  assert.throws(() => createDomId('trailing-'), { code: 'dom-id-prefix' });
   // Recognised by its form, not by a record of what was minted: an id of the
   // form this page never minted (another page's, or a saved session's) is one.
   assert.equal(isGeneratedDomId('legend-range--zz9'), true);

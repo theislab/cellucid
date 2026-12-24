@@ -51,11 +51,11 @@ test('the sidebar fits its panel: Quick statistics with a long field name, and t
     await page.evaluate(() => { document.getElementById('page-analysis-section').open = true; });
     await page.locator('#analysis-header-simple').click();
     const panel = page.locator('#analysis-panel-simple');
-    const table = panel.locator('.insights-stats-table');
+    const table = panel.getByRole('table', { name: 'Statistics' });
     await expect(table).toBeVisible();
-    await expect(table.locator('th').last()).toHaveText('Pop. SD');
-    await expect(table.locator('th').last()).toHaveAttribute('title', /Population standard deviation/);
-    await expect(table.locator('td', { hasText: 'total_counts_mitochondrial_fraction_log1p' })).toBeVisible();
+    await expect(table.locator('thead th').last()).toHaveText('Pop. SD');
+    await expect(table.locator('thead th').last()).toHaveAttribute('title', /Population standard deviation/);
+    await expect(table.locator('tbody th', { hasText: 'total_counts_mitochondrial_fraction_log1p' })).toBeVisible();
     expect(await overflowing(panel)).toEqual([]);
   });
   await test.step('highlight page tabs show their names whole beside free room', async () => {

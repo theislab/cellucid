@@ -9,6 +9,9 @@ scanpy reads back from it (`<name>.expected.json`).
 | --- | --- |
 | `generate.R <out> so5` | SeuratObject 5 (`Assay5`, split layers, two assays, the v3 `Assay` class), SingleCellExperiment (sparse, dense, uncompressed, `altExps`, `colPairs`), a SummarizedExperiment, a `save()` file of two objects, an `.RData`; every compression (`gzip`, `bzip2`, `xz`, none) and serialization version 2; objects with no embedding (a Seurat object, the SummarizedExperiment); refusals (a BPCells layer, a Seurat v2 object) |
 | `generate.R <out> so4` | SeuratObject 4.1.4 (`Assay`), compressed and uncompressed version 2 |
+| `generate.R <out> earlier` | an object as an earlier release saved it, built with the packages of today: `seurat_wrapped.rds` (a Seurat object whose vectors R 3.6 to 4.1 wrapped on saving), `sce_2019.rds` (a SingleCellExperiment of Bioconductor 3.9: its assays in a reference object, its reduced dimensions in a slot of their own, its size factors among the internal columns) |
+| `generate.R <out> misc` | `seurat_misc.rds`: a Seurat object with more in `misc` than its cells (a table of molecules, a copy of a matrix, a list of text), and a gene table an apply wrote there |
+| `generate.R <out> matrices` | a matrix saved alone (sparse, dense, integer without cell names, uncompressed), beside other values in a `save()` file, and lists of matrices or Seurat objects (the choice); refusals (a matrix without gene names, a data frame, an `SVT_SparseMatrix` assay) |
 | `generate.R <out> samples <file.rda>…` | the packages' own MIT-licensed samples (SeuratObject's `pbmc_small`) as they ship, with what R reads from them |
 | `../mtx-corpus/generate.py <out>` | Cell Ranger 3 (gzip, `features.tsv`, a metadata table), Cell Ranger 2 (plain, `genes.tsv`, `analysis/` projection and clusters), kb-python (cells × genes, entries sorted by gene), a folder with no embedding, a refusal (a symmetric matrix) |
 | `pack.py <rds> <mtx> <zip>` | the archive, the same bytes for the same files |
@@ -25,6 +28,9 @@ own (none is installed into a repository or a shared environment):
 RS=/path/to/Rscript
 R_LIBS=/scratch/rlib/so5 $RS scripts/rds-corpus/generate.R /scratch/corpus so5   # SeuratObject 5.x + SingleCellExperiment
 R_LIBS=/scratch/rlib/so4 $RS scripts/rds-corpus/generate.R /scratch/corpus so4   # SeuratObject 4.1.4
+R_LIBS=/scratch/rlib/so5 $RS scripts/rds-corpus/generate.R /scratch/corpus earlier  # as an earlier release saved them
+R_LIBS=/scratch/rlib/so5 $RS scripts/rds-corpus/generate.R /scratch/corpus misc
+R_LIBS=/scratch/rlib/so5 $RS scripts/rds-corpus/generate.R /scratch/corpus matrices   # Matrix, SeuratObject 5.x, SparseArray
 R_LIBS=/scratch/rlib/so5 $RS scripts/rds-corpus/generate.R /scratch/corpus samples \
   SeuratObject/data/pbmc_small.rda Seurat_3.0.0/Seurat/data/pbmc_small.rda
 python -I scripts/mtx-corpus/generate.py /scratch/mtx                             # numpy, scipy, pandas, scanpy
@@ -38,7 +44,7 @@ without Seurat installed it is recorded as a file that must open, without
 values.
 
 Last generated with R 4.5.3, SeuratObject 5.4.0 and 4.1.4,
-SingleCellExperiment 1.32.0 (`se.rds` and `sce_dense.rds`: 1.34.0), scipy
+SingleCellExperiment 1.32.0 (`se.rds`, `sce_dense.rds` and the sets `earlier`, `misc` and `matrices`: 1.34.0), scipy
 1.18.0 and scanpy 1.11.5.
 
 ## Drift

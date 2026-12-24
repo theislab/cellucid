@@ -26,10 +26,10 @@
 
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 
 import { ROOT, WASM_DIR, buildArguments, extracted, pinned, pinnedZig, sha256, staleFiles, writeFiles, zigCc } from './lib/wasm-toolchain.mjs';
+import { wasStarted } from './lib/started.mjs';
 
 export const MODULE_PATH = `${WASM_DIR}/codecs.wasm`;
 export const LICENSES_DIR = `${WASM_DIR}/LICENSES`;
@@ -145,4 +145,4 @@ async function main() {
   console.log(`${MODULE_PATH} ${sha256(files.get(MODULE_PATH))} (${files.get(MODULE_PATH).length} bytes)`);
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();
+if (wasStarted(import.meta)) await main();

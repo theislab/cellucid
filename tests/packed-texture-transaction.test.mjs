@@ -271,7 +271,7 @@ test('a packed uint table is shaped for its capacity and keeps its storage when 
       itemCount: 3,
       texture: null,
     }),
-    /capacity must be a safe integer of at least 3/,
+    { code: 'packed-texture-capacity' },
   );
 });
 
@@ -284,7 +284,7 @@ test('packed texture validation rejects before allocating GPU state', () => {
       itemCount: 2,
       texture: null,
     }),
-    /exactly 6 values/,
+    { code: 'packed-texture-data-length' },
   );
   assert.equal(gl._state.textures.size, 0);
   assert.equal(gl._state.uploads.length, 0);

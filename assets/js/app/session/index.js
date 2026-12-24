@@ -1,6 +1,6 @@
 /**
  * @fileoverview Session entry point: the page's session files
- * (`session-serializer.js`, format 4 `history-file.js`).
+ * (`session-serializer.js`, format 5 `history-file.js`).
  *
  * @module session
  */

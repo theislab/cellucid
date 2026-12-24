@@ -86,7 +86,7 @@ export function placedSparseGraph(group, { nCells, maps, gather, label }, path) 
     const [{ cellOfRow, rowOfCell }, stored] = await Promise.all([maps(options), readIntegers(group.get('indptr'), 0, nRows + 1, `${label} indptr`, options)]);
     const placed = allocateTypedArray(Int32Array, nCells + 1, `${label} indptr`);
     for (let row = 0; row < nRows; row++) {
-      if (cellOfRow[row] < 0 && stored[row + 1] > stored[row]) throw new AnnDataFormatError(`${group.path} joins a row that no cell of the dataset is mapped to`);
+      if (cellOfRow[row] < 0 && stored[row + 1] > stored[row]) throw new AnnDataFormatError('anndata-row-unmapped', `${group.path} joins a row that no cell of the dataset is mapped to`);
     }
     for (let cell = 0; cell < nCells; cell++) {
       const row = rowOfCell === null ? (cell < nRows ? cell : -1) : rowOfCell[cell];
@@ -142,7 +142,7 @@ export function placedSparseGraph(group, { nCells, maps, gather, label }, path) 
     for (let i = 0; i < count; i++) {
       const column = Number(read[i]);
       const cell = column >= 0 && column < nRows ? cellOfRow[column] : -1;
-      if (cell < 0) throw new AnnDataFormatError(`${group.path} joins a row that no cell of the dataset is mapped to`);
+      if (cell < 0) throw new AnnDataFormatError('anndata-row-unmapped', `${group.path} joins a row that no cell of the dataset is mapped to`);
       columns[i] = cell;
     }
     const order = allocateTypedArray(Uint32Array, count, `${label} order`);
@@ -171,7 +171,7 @@ export function placedSparseGraph(group, { nCells, maps, gather, label }, path) 
     async read(selection, options) {
       const [[from, to]] = normalizeSelection([nnz], selection, joinPath(path, name));
       const { placed } = await pointers(options);
-      if (placed[nCells] !== nnz) throw new AnnDataFormatError(`${group.path} holds ${formatCountOf(nnz, 'entry', 'entries')} and places ${placed[nCells]} on the dataset's cells`);
+      if (placed[nCells] !== nnz) throw new AnnDataFormatError('anndata-graph-placed-count', `${group.path} holds ${formatCountOf(nnz, 'entry', 'entries')} and places ${placed[nCells]} on the dataset's cells`);
       if (to === from) return read(null, 0, 0, options);
       const [first, lastCell] = linesOf(placed, from, to);
       return read(await ordered(first, lastCell, options), from, to, options);

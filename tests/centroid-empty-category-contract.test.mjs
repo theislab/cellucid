@@ -316,6 +316,27 @@ test('a category gains its centroid with its first cell and loses it with its la
   assert.ok(!drawn(state, layer).some(c => c.label === 'y'), 'y still holds no cell');
 });
 
+test('a category whose cells are all hidden has no name and no point, however its centroids are built again', async t => {
+  const { layer, manager, state } = await createScene(t, [
+    { key: 'cell_type', kind: 'category', categories: ['t', 'b'], codes: Uint8Array.from({ length: POINTS }, (_, i) => i % 2) },
+    { key: 'sample', kind: 'category', categories: ['s1', 's2'], codes: Uint8Array.from({ length: POINTS }, (_, i) => i % 2) },
+  ]);
+  state.setActiveField(0);
+  const names = () => drawn(state, layer).map(c => [c.label, c.rgba[3], c.shown]);
+  // Every b is a cell of s2: hidden through the other field.
+  state.setVisibilityForCategory(state.obsData.fields[1], 1, false);
+  assert.deepEqual(names(), [['t', 255, true], ['b', 0, false]]);
+  // Renaming the other category builds them again.
+  state.renameCategory('obs', 0, 0, 'T cells');
+  assert.deepEqual(names(), [['T cells', 255, true], ['b', 0, false]]);
+
+  // Built for another view (its map changes), they follow that view's own cells, not the active one's.
+  state.viewContexts.set('kept', { categoryTransparency: Uint8Array.from({ length: POINTS }, (_, i) => i % 2) });
+  state.buildCentroidsForField(state.obsData.fields[0], { viewId: 'kept', layoutKey: 'X_umap_2d' });
+  assert.deepEqual(state.centroidLabels.map(({ el, alpha }) => [el.textContent, alpha, el.style.display !== 'none']), [['T cells', 0, false], ['b', 1, true]]);
+  assert.equal(manager.getViewLayout('live'), 'X_umap_2d');
+});
+
 test('a centroid that names no cells is refused where centroids are drawn', async t => {
   const { state } = await createScene(t, [
     { key: 'cell_type', kind: 'category', categories: ['t', 'b'], codes: Uint8Array.from(Array.from({ length: POINTS }, (_, i) => i % 2)) },
@@ -328,7 +349,7 @@ test('a centroid that names no cells is refused where centroids are drawn', asyn
   field._normalizedLayouts = new Set(['X_umap_2d']);
   assert.throws(
     () => state.buildCentroidsForField(field, { viewId: 'live', layoutKey: 'X_umap_2d' }),
-    /Centroid 1 must contain an exact 2D position and a positive point count/
+    { code: 'centroid-record' }
   );
 });
 
@@ -345,4 +366,20 @@ test('centroid labels are elements only while the view shows them', async t => {
   assert.equal(state.centroidLabels.length, 0, 'no label element while labels are off');
   viewer.showLabels(true);
   assert.deepEqual(state.centroidLabels.map(label => label.el.textContent), ['gamma', 'alpha', 'beta']);
+});
+
+test('a column none of whose cells holds a value has no category: every cell is drawn as missing, like one whose categories hold no cell', async t => {
+  const none = new Uint8Array(POINTS).fill(MISSING[1]);
+  const { state, layer } = await createScene(t, [
+    { key: 'all_missing', kind: 'category', categories: [], codes: none },
+    { key: 'unused_levels', kind: 'category', categories: ['a', 'b'], codes: none },
+  ]);
+  const shown = [0, 1].map(index => {
+    const result = state.setActiveField(index);
+    assert.deepEqual(drawn(state, layer), []);
+    const { counts } = state.getLegendModel(state.obsData.fields[index]);
+    return { info: result.centroidInfo, missing: counts.missing, colors: Array.from(state.colorsArray), alpha: Array.from(state.categoryTransparency) };
+  });
+  assert.deepEqual(shown[0], shown[1]);
+  assert.equal(shown[0].missing.total, POINTS);
 });

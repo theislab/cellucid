@@ -1,5 +1,5 @@
 /**
- * @fileoverview KNN drag selection tool.
+ * @fileoverview The Neighbors selection tool (a KNN drag along the neighbor graph).
  *
  * Tracks multi-step KNN selections with undo/redo and updates the preview
  * highlight during drags.
@@ -14,6 +14,7 @@ import {
   SELECTION_NOTICE,
   idleSelectionNoticeHtml,
   selectionNoticeHtml, combineHelpHtml } from './mode-copy.js';
+import { SELECTION_TOOLS } from '../../../../words/selection-tool-names.js';
 import { pushHistoryStep, selectionUnchanged } from './selection-state.js';
 import { viewerNeedsUiRetirement } from '../../core/viewer-lifecycle.js';
 import {
@@ -41,6 +42,7 @@ import {
 import { formatCountOf } from '../../../../utils/format-units.js';
 import { requireExactKeys } from '../../../../utils/exact-record.js';
 import { createSelectionConfirmer } from './highlight-actions.js';
+import { throwCombined } from '../../../../utils/errors.js';
 
 /**
  * @param {object} options
@@ -127,8 +129,8 @@ export function initKnnSelection(options) {
 
     void confirmer.confirm({
       tool: 'knn',
-      // Named by the tool (the list shows its count); a second on the page is `KNN 2`.
-      label: 'KNN',
+      // Named by the tool (the list shows its count); a second on the page is `Neighbors 2`.
+      label: SELECTION_TOOLS.knn.name,
       cellIndices: knnEvent.cellIndices
     });
 
@@ -364,7 +366,7 @@ export function initKnnSelection(options) {
     const noticeHtml = selectionNoticeHtml(notice);
     if (!stepEvent || (stepEvent.step === 0 && !stepEvent.keepControls)) {
       publishToolHint(documentOwner, HIGHLIGHT_MODE_COPY.knn);
-      highlightModeDescriptionEl.innerHTML = idleSelectionNoticeHtml(notice);
+      highlightModeDescriptionEl.innerHTML = idleSelectionNoticeHtml('knn', notice);
       removeStepControls(
         documentOwner,
         'knn',
@@ -460,14 +462,7 @@ export function initKnnSelection(options) {
       destructionPromise = Promise.allSettled(
         [...pendingDeliveries]
       ).then(() => {
-        const exactFailures = [...new Set(failures)];
-        if (exactFailures.length === 1) throw exactFailures[0];
-        if (exactFailures.length > 1) {
-          throw new AggregateError(
-            exactFailures,
-            'KNN selection failed to release every owned resource.'
-          );
-        }
+        throwCombined(failures, 'KNN selection failed to release every owned resource.');
       });
       return destructionPromise;
     }

@@ -101,7 +101,7 @@
 
 .cinematic-keyframe-actions {
   display: flex;
-  gap: var(--space-0-5);
+  gap: var(--control-icon-gap);
   flex-shrink: 0;
 }
 
@@ -230,33 +230,49 @@
   -webkit-backdrop-filter: blur(var(--space-2));
 }
 
-/* Transport buttons – compact squares */
+/* Transport buttons – compact squares. The plate is drawn by ::before and the
+   icon is the child, so the hover's lift and the press move them and never
+   the button's own box: a press and its release land where they were aimed,
+   the edge included. */
 .cinematic-transport-btn {
+  position: relative;
+  isolation: isolate;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: var(--space-7);
   height: var(--space-7);
   padding: 0;
+  border: 0;
+  border-radius: var(--radius-none);
+  background: none;
+  color: var(--color-text-primary);
+  cursor: pointer;
+  transition: color var(--duration-fast) var(--easing-standard);
+  flex-shrink: 0;
+}
+
+.cinematic-transport-btn::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
   border: var(--border-control);
   border-radius: var(--radius-none);
   background: var(--color-surface-secondary);
-  color: var(--color-text-primary);
-  cursor: pointer;
   box-shadow: var(--shadow-sm);
   transition:
     var(--transition-colors),
     transform var(--duration-fast) var(--easing-standard);
-  flex-shrink: 0;
 }
 
-.cinematic-transport-btn:hover {
+.cinematic-transport-btn:hover::before {
   background: var(--color-interactive-secondary-hover);
   transform: translate(-1px, -1px);
   box-shadow: var(--shadow-md);
 }
 
-.cinematic-transport-btn:active {
+.cinematic-transport-btn:active::before {
   transform: translate(0, 0);
   box-shadow: var(--shadow-xs);
 }
@@ -265,6 +281,15 @@
   pointer-events: none;
   width: var(--space-3-5);
   height: var(--space-3-5);
+  transition: transform var(--duration-fast) var(--easing-standard);
+}
+
+.cinematic-transport-btn:hover svg {
+  transform: translate(-1px, -1px);
+}
+
+.cinematic-transport-btn:active svg {
+  transform: translate(0, 0);
 }
 
 /* Timeline track */
@@ -361,10 +386,6 @@
    extensions never meet. */
 .cinematic-keyframes-header > #cinematic-clear-btn {
   margin-left: auto;
-}
-
-#cinematic-save-btn {
-  margin-top: var(--control-block-gap);
 }
 
 

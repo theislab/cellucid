@@ -103,11 +103,14 @@ export class PerformanceTracker {
 
   /**
    * Record a frame and return current statistics
+   * @param {{drawn?: boolean}} [frame] - `drawn` false: the viewer left this
+   *   animation frame undrawn (`getFrameScheduleState().rested`), so it is
+   *   part of the next one's time
    * @returns {Object|null} Current statistics or null if not running
    */
-  recordFrame() {
+  recordFrame({ drawn = true } = {}) {
     if (!this.running) return null;
-    if (this._paused) return this.getStats();
+    if (this._paused || !drawn) return this.getStats();
 
     const now = performance.now();
     const frameTime = now - this.lastTime;

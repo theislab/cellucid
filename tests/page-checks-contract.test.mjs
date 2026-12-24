@@ -56,7 +56,7 @@ test('piece checksums follow given ends: a gene with no bytes has the empty chec
   const starts = [0, ...ends];
   assert.deepEqual(sums.finish(), Uint32Array.from(ends, (end, i) => crc32(bytes.subarray(starts[i], end))));
   const over = new PieceChecksums(i => ends[i], ends.length);
-  assert.throws(() => over.add(bytesOf(26)), /more bytes were written than their pieces hold/i);
+  assert.throws(() => over.add(bytesOf(26)), { code: 'checksum-pieces-exceeded' });
   assert.equal(checksumOf(bytes), crc32(bytes));
   assert.equal(checksumOf(bytes.subarray(10), checksumOf(bytes.subarray(0, 10))), crc32(bytes), 'continued');
   assert.ok(matchesChecksum(bytes, crc32(bytes)));
@@ -84,10 +84,9 @@ test('a checked read reads the whole pages it touches, returns exactly what was 
   assert.deepEqual(await checked(7, 0), new Uint8Array(0));
   stored[2 * CHECK_PAGE_BYTES + 17] ^= 1;
   assert.deepEqual(await checked(0, 100), bytes.subarray(0, 100), 'other pages still read');
-  await assert.rejects(checked(2 * CHECK_PAGE_BYTES, 1), error => error instanceof KeptCopyDamage && error.page === 2
-    && /^The copy of a\.h5ad kept in this browser is damaged/.test(error.message));
+  await assert.rejects(checked(2 * CHECK_PAGE_BYTES, 1), error => error instanceof KeptCopyDamage && error.page === 2);
   assert.equal(damages.length, 1, 'told once per failed read');
-  assert.throws(() => checkedRead(read, { size: bytes.length + CHECK_PAGE_BYTES, sums, label: 'x' }), /do not cover/);
+  assert.throws(() => checkedRead(read, { size: bytes.length + CHECK_PAGE_BYTES, sums, label: 'x' }), { code: 'checksums-cover' });
 });
 
 test('a checked read of a copy that came back short, or that the browser can no longer read, is damage, even when it ends on a page boundary', async t => {

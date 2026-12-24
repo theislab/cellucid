@@ -15,7 +15,12 @@ import assert from 'node:assert/strict';
 
 import { openDatasetStore } from '../../assets/js/data/anndata/open.js';
 import { writeAnnDataCopy } from '../../assets/js/data/anndata/write/copy.js';
+import { createByteReader } from '../../assets/js/formats/io/byte-reader.js';
+import { bytesByteSource } from '../../assets/js/formats/io/byte-source.js';
 import { isArrayNode, isGroup } from '../../assets/js/formats/store.js';
+import { EVERY_CHUNK_STORED } from '../../assets/js/formats/zarr/every-chunk.js';
+import { parseJson } from '../../assets/js/formats/zarr/json.js';
+import { openZipArchive } from '../../assets/js/formats/zip/index.js';
 import { folderKey, portableElementName } from '../../assets/js/data/anndata/write/names.js';
 
 const CACHE_BYTES = 64 * 1024 * 1024;
@@ -51,12 +56,18 @@ export async function openSource(source) {
   return openDatasetStore({ source }, { decodedChunkCacheBytes: CACHE_BYTES });
 }
 
-/** Copy the store at `root` into memory: the archive's bytes and what the copy said. */
+/** Copy the store at `root` into memory: the archive's bytes, each array saying that it holds every chunk, and what the copy said. */
 export async function copyToMemory(root, options = {}) {
   const sink = memorySink();
   const result = await writeAnnDataCopy(root, sink, options);
   const bytes = sink.bytes();
   assert.equal(bytes.length, result.bytes, 'the archive is as long as the copy says');
+  const archive = await openZipArchive(createByteReader(bytesByteSource(bytes, { name: 'copy.zarr.zip' })));
+  const { metadata } = parseJson(new TextDecoder().decode(await archive.entry('.zmetadata').read()), '.zmetadata');
+  for (const key of Object.keys(metadata).filter(name => name.endsWith('.zarray'))) {
+    const at = key.slice(0, -'/.zarray'.length);
+    assert.equal(metadata[`${at}/.zattrs`]?.[EVERY_CHUNK_STORED], true, `${at}: every chunk is stored`);
+  }
   return { bytes, result };
 }
 
@@ -87,11 +98,14 @@ function sameValues(actual, expected, label) {
 
 /**
  * A node's attributes as JSON would carry them (BigInts as numbers), for
- * comparison; an HDF5 attribute of raw bytes (an object reference), which a
- * copy leaves out, is left out here too.
+ * comparison; an HDF5 attribute of raw bytes (an object reference), and what
+ * a server says of a matrix's first values, which a copy leaves out, are left
+ * out here too, and so is what a copy adds of a matrix's first cells.
  */
 function plainAttributes(node) {
   const attrs = { ...(node.attrs ?? {}) };
+  delete attrs.cellucid_first_values;
+  delete attrs.cellucid_cell_totals;
   for (const key of Object.keys(attrs)) if (node.attributeType?.(key)?.dtype?.kind === 'opaque') delete attrs[key];
   return JSON.parse(JSON.stringify(attrs, (_, value) => (typeof value === 'bigint' ? Number(value) : value)));
 }
@@ -142,7 +156,12 @@ export async function compareCopy(source, copy, { skip = () => false } = {}) {
       if (isArrayNode(node)) {
         assert.ok(isArrayNode(other), `${at} is an array in the copy`);
         assert.deepEqual([...other.shape], [...node.shape], `${at}: the same shape`);
-        assert.deepEqual(plainAttributes(other), plainAttributes(node), `${at}: the same attributes`);
+        // Whether a store says it holds every chunk is its writer's word, not the data's (`copyToMemory` holds a copy to it).
+        const [attributes, expected] = [other, node].map(array => {
+          const { [EVERY_CHUNK_STORED]: _, ...rest } = plainAttributes(array);
+          return rest;
+        });
+        assert.deepEqual(attributes, expected, `${at}: the same attributes`);
         if (node.dtype.kind === 'compound' || node.dtype.kind === 'opaque') continue;
         sameValues(await other.read(), await node.read(), at);
         seen.arrays++;

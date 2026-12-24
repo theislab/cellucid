@@ -17,8 +17,7 @@
 
 import { ActionRefused } from '../../actions/dispatcher.js';
 import { ThemeManager } from '../../../utils/theme-manager.js';
-import { isApplyingControls } from '../../state-serializer/ui-controls.js';
-import { sectionStepName } from '../../dockable-accordions.js';
+import { isApplyingControls, sectionStepName } from '../../state-serializer/ui-controls.js';
 
 /**
  * @param {{
@@ -60,7 +59,7 @@ export function installLayoutActions({ actions, dockable, describeSidebar, theme
         applying = false;
       }
       if (ThemeManager.getTheme() !== theme) {
-        throw new ActionRefused(`The ${theme} theme could not be shown.`, { code: 'refused', type: 'layout.theme.set' });
+        throw new ActionRefused(`The ${theme} theme could not be shown.`, { code: 'theme-not-shown', type: 'layout.theme.set' });
       }
       return { theme };
     }),
@@ -85,7 +84,7 @@ export function installLayoutActions({ actions, dockable, describeSidebar, theme
   function onToggle(event) {
     const details = event.target;
     if (!(details instanceof HTMLDetailsElement) || !details.matches('details.accordion-section')) return;
-    if (details.id.length === 0 || details.classList.contains('analysis-window-panel')) return;
+    if (details.id.length === 0 || details.classList.contains('window-panel')) return;
     let section;
     try {
       section = dockable.resolveSection(details.id);

@@ -2,16 +2,20 @@
  * InlineEditor - reusable click-to-edit helper.
  *
  * Usage:
- *   InlineEditor.create(targetEl, currentValue, { onSave, validate })
+ *   InlineEditor.create(targetEl, currentValue, { onSave, validate, label })
  *
  * Notes:
  * - Works with typical text elements and also with `<select>` (we hide it temporarily).
- * - Enter or leaving the box saves; Escape cancels. A value `validate` refuses
- *   is said on the box (its validity message) and the box stays open.
+ * - Enter or leaving the box saves; Escape cancels. After either key the
+ *   control the box was opened from has the focus again. A value `validate` refuses
+ *   is said on the box, which stays open and keeps nobody in it (`refuseEntry`).
+ * - A screen reader hears what the box is for: `Rename` and the name in it, or the
+ *   `label` of a box that takes something else.
  * - Styling is handled by CSS (`.inline-rename-input`).
  */
 
-import { focusField } from '../core/focus-field.js';
+import { focusField, refuseEntry } from '../core/focus-field.js';
+import { returnFocus } from '../core/kept-focus.js';
 
 const activeEditorCancelers = new WeakMap();
 const activeTargetCancelers = new WeakMap();
@@ -37,12 +41,13 @@ export class InlineEditor {
    * @param {(newValue: string) => void} options.onSave
    * @param {() => void} [options.onCancel]
    * @param {(value: string) => true|string} [options.validate]
+   * @param {string} [options.label] - What the box takes, where that is not a new name of `currentValue`
    * @param {number} [options.minWidth=120]
    * @returns {HTMLInputElement|null}
    */
   static create(targetEl, currentValue, options) {
     if (!targetEl) return null;
-    const { onSave, onCancel, validate, minWidth = 120 } = options || {};
+    const { onSave, onCancel, validate, label = `Rename ${currentValue}`, minWidth = 120 } = options || {};
     if (typeof onSave !== 'function') return null;
 
     const previousCancel = activeTargetCancelers.get(targetEl);
@@ -55,10 +60,11 @@ export class InlineEditor {
     input.type = 'text';
     input.value = String(currentValue ?? '');
     input.className = 'obs-select inline-rename-input';
+    input.setAttribute('aria-label', label);
     input.style.width = `${Math.max((rect.width || 0) + 20, minWidth)}px`;
 
+    const opener = document.activeElement;
     const wasHidden = targetEl.hidden;
-    targetEl.hidden = true;
     targetEl.parentNode?.insertBefore(input, targetEl.nextSibling);
 
     let finished = false;
@@ -70,6 +76,7 @@ export class InlineEditor {
         activeTargetCancelers.delete(targetEl);
       }
       let failure = null;
+      const held = document.activeElement === input;
       try {
         input.remove();
       } catch (error) {
@@ -86,6 +93,8 @@ export class InlineEditor {
             );
       }
       if (failure !== null) throw failure;
+      // Enter and Escape leave the keyboard where the editor was opened.
+      if (held) returnFocus(opener);
     };
 
     const finish = (shouldSave) => {
@@ -99,15 +108,8 @@ export class InlineEditor {
           if (validate) {
             const result = validate(nextValue);
             if (result !== true) {
-              // Said on the box, as the browser says a refused entry (and
-              // read out), until the name is changed; the box stays open.
-              const reason = typeof result === 'string' ? result : 'Invalid value';
-              input.setAttribute('aria-invalid', 'true');
-              input.title = reason;
-              input.setCustomValidity(reason);
-              input.reportValidity();
+              refuseEntry(input, typeof result === 'string' ? result : 'Invalid value');
               finished = false;
-              focusField(input);
               return;
             }
           }
@@ -148,14 +150,6 @@ export class InlineEditor {
       }
     });
 
-    // A refusal said on the box goes as the name is changed.
-    input.addEventListener('input', () => {
-      if (input.getAttribute('aria-invalid') !== 'true') return;
-      input.removeAttribute('aria-invalid');
-      input.title = '';
-      input.setCustomValidity('');
-    });
-
     // Leaving the box names it, as Enter does (a view's and a highlight
     // page's names work so too); Escape leaves it as it was. Click handlers
     // (a dialog's buttons) run first.
@@ -163,10 +157,11 @@ export class InlineEditor {
       setTimeout(() => finish(true), 0);
     });
 
-    requestAnimationFrame(() => {
-      if (finished) return;
-      focusField(input, { select: true });
-    });
+    // Focused before its opener goes, and within the press. A row's tools show only while the row has the focus or the
+    // pointer, and what is not shown takes no focus: with the opener hidden first, the box would open unseen. A phone
+    // brings its keyboard up for a focus given within the tap only.
+    focusField(input, { select: true });
+    targetEl.hidden = true;
 
     return input;
   }

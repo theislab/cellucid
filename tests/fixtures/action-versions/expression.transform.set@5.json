@@ -1,0 +1,31 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "log1p": {
+        "type": "boolean"
+      },
+      "normalize": {
+        "type": "boolean"
+      },
+      "proteins": {
+        "enum": [
+          "raw",
+          "clr",
+          "dsb"
+        ],
+        "type": "string"
+      },
+      "target": {
+        "enum": [
+          "fixed",
+          "median"
+        ],
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
+  "type": "expression.transform.set",
+  "version": 5
+}

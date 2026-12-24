@@ -9,7 +9,7 @@
 import { closePageWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { continueOffer as offerCard, continueWhereLeftOff, dismissWelcome } from './helpers/welcome.mjs';
-import { waitForHistory } from './helpers/state-history.mjs';
+import { stepsKept, waitForHistory } from './helpers/state-history.mjs';
 
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=history-pool-storage-ci`;
 
@@ -106,7 +106,7 @@ test('earlier steps\' cells leave page memory for the browser\'s storage and com
   await page.evaluate(() => window._cellucidHistories.current().redo());
   expect(await groupsShown(page)).toEqual([]);
   await page.evaluate(() => window._cellucidHistories.current().reconcile());
-  await expect.poll(() => page.evaluate(async () => (await window._cellucidHistories.savedStates.list()).find(state => state.current)?.steps ?? 0)).toBeGreaterThanOrEqual(4);
+  await expect.poll(() => stepsKept(page)).toBeGreaterThanOrEqual(4);
   await keepOnlyWhatIsShown(page);
 
   // The tab goes; the dataset is opened again and its history continued.

@@ -3,7 +3,9 @@
  * guide's pipeline for counts; Law et al. 2014, Genome Biol 15:R29):
  * `tmmLogCpm`, edgeR's TMM factors on the samples' library sizes and log-CPM
  * with edgeR's prior on the effective libraries; then `limmaTrend`, limma's
- * `lmFit` of one coefficient and `eBayes(trend = TRUE)`. Pseudobulk
+ * `lmFit` of the design's last columns and `eBayes(trend = TRUE)`, or `treat`
+ * of a smallest change, first estimating the correlation that samples of one
+ * block share where some do (`block-correlation.js`). Pseudobulk
  * differential expression, their one caller, takes them with a step between
  * (a unit short of measured cells left out of a gene's fit, the genes no
  * cell expresses left out of the fit). Condition enrichment tests its
@@ -15,6 +17,7 @@
  * @module numerics/linear-models/limma-trend
  */
 
+import { blockCorrelation } from './block-correlation.js';
 import { logCpm, logCpmWorkLength, tmmNormFactors, tmmWorkLength } from './edger.js';
 import { eBayes, lmFit, limmaWorkLength } from './limma.js';
 
@@ -55,21 +58,29 @@ export function tmmLogCpm(counts, rows, samples, librarySizes, factors, values, 
 }
 
 /**
- * limma's `lmFit` of one coefficient and `eBayes(trend = TRUE)` of rows of
- * values by sample (NaN: not observed), left in `work` (`limma.js`
- * `LIMMA_ROW`, `LIMMA_VALUE`): per row its coefficient, `Amean`, moderated t
- * and p.
+ * limma's `lmFit` of a design's last columns and `eBayes(trend = TRUE)`, or
+ * `treat(lfc = change, trend = TRUE)`, of rows of values by sample (NaN: not
+ * observed), left in `work` (`limma.js` `LIMMA_ROW`, `LIMMA_VALUE`): per row
+ * its `Amean`, p and moderated t of its coefficient (one column), or F
+ * (several, their coefficients in `coefficients`).
  *
  * @param {ArrayLike<number>} values - rows × samples, row-major
  * @param {number} rows
  * @param {number} samples
  * @param {ArrayLike<number>} design - samples × columns, row-major
  * @param {number} columns
- * @param {number} coefficient - The design's column tested
+ * @param {number} tested - How many of the design's last columns are tested
  * @param {Float64Array} work - `limmaTrendWorkLength` values at least
+ * @param {{change?: number, coefficients?: Float64Array|null, blocks?: ArrayLike<number>|null, correlation?: number|null}} [how] -
+ *   `change`: one column's smallest change tested; `coefficients`: receives rows × tested for several; `blocks`: each
+ *   sample's block (0 and up, under `samples`), whose samples are alike; `correlation`: what they share, where another
+ *   test of the same model has estimated it
+ * @returns {{correlation: number|null}} What the samples of a block share; null: no blocks
  * @throws {KernelRefusal} `LIMMA_REFUSALS`
  */
-export function limmaTrend(values, rows, samples, design, columns, coefficient, work) {
-  lmFit(values, rows, samples, design, columns, coefficient, work);
-  eBayes(work, rows, samples, columns);
+export function limmaTrend(values, rows, samples, design, columns, tested, work, { change = 0, coefficients = null, blocks = null, correlation: known = null } = {}) {
+  const correlation = blocks === null ? null : known ?? blockCorrelation(values, rows, samples, design, columns, blocks);
+  lmFit(values, rows, samples, design, columns, tested, work, { coefficients, shared: blocks === null ? null : { blocks, correlation: /** @type {number} */ (correlation) } });
+  eBayes(work, rows, samples, columns, tested, change);
+  return { correlation };
 }

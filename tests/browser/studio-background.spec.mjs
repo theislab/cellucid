@@ -18,6 +18,7 @@ import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { sceneQuietness } from './helpers/frame-scheduling.mjs';
 import { installMultiDimensionFixture } from './helpers/multi-dimension-fixture.mjs';
+import { showDimension } from './helpers/shown-map.mjs';
 import { VIEWER_BACKGROUNDS } from '../../assets/js/rendering/viewer-backgrounds.js';
 import { STUDIO_PALETTES } from '../../assets/js/rendering/studio-backdrop.js';
 
@@ -97,16 +98,10 @@ async function openGridFocusedOnLive(page) {
 
 /**
  * Show the representation of one dimension (the fixture has one per
- * dimension) in the selected view, through the "Shows" picker.
+ * dimension) in the selected view, by the line "Map".
  */
 async function setDimension(page, viewId, dimension) {
-  const option = page
-    .locator(`#view-representation-select optgroup[label="${dimension}D"] option`)
-    .first();
-  await page.selectOption(
-    '#view-representation-select',
-    await option.getAttribute('value'),
-  );
+  await showDimension(page, dimension);
   await expect.poll(() => page.evaluate(
     id => window._cellucidViewer.getViewDimension(id),
     viewId,

@@ -77,7 +77,7 @@ const held = async access => {
     await resolveSourceAccess(access.ref);
     return true;
   } catch (error) {
-    assert.match(error.message, /no longer held by the page; open it again/);
+    assert.equal(error.code, 'source-access-released');
     return false;
   }
 };
@@ -88,7 +88,7 @@ test('a released access is told to open the file again; releasing twice is nothi
   releaseSourceAccess(access);
   releaseSourceAccess(access);
   assert.equal(await held(access), false);
-  assert.throws(() => releaseSourceAccess(null), /descriptor/);
+  assert.throws(() => releaseSourceAccess(null), { code: 'source-access-descriptor' });
   const one = accessedFile('b.h5ad');
   const two = accessedFile('c.h5ad');
   releaseSourceAccessesOf({ files: new Map([['b', one.file], ['c', two.file], ['local', { name: 'x' }]]) });

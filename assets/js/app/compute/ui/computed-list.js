@@ -5,6 +5,11 @@
  * - **The queue** comes first, as an ordered list: the run under way, then
  *   the ones waiting in their order, each with a Cancel (an icon button)
  *   named for what it cancels.
+ * - **What is from before a correction for batches** is one line above the
+ *   results ("3 from before Harmony") with its button, Carry over, which
+ *   computes them again on what the correction made (`carry-over.js`): there
+ *   while the next steps read the correction and any is left. The Use menu of
+ *   a correction holds the same, also of one the next steps do not read.
  * - **One row a result**: its name (the element it is found by, `obs/leiden`)
  *   on one line, its method under it with its state in words beside it.
  *   State is always text, never color alone. The row holds nothing more:
@@ -21,20 +26,24 @@
  *   are plots drawn from the result alone, one preview at a time (a Plot
  *   select when it has several), what can be chosen above it (the metric,
  *   the group) as page chrome, and Expand: the plot large with its numbers
- *   beside it, PNG, SVG and the numbers as CSV
+ *   beside it, PNG, SVG, PDF and the numbers as CSV
  *   (`analysis/ui/components/plot-panel.js`, as the analyses draw). Plotly loads
  *   when the first diagnostic is drawn; a result whose values are not here
  *   says "Not made yet" where its plots would be (its buttons' Make makes
- *   it: one control an action), and nothing is computed to draw it. What
- *   a diagnostic holds is page memory only while its details are open, and
- *   counted while it is.
+ *   it: one control an action), and nothing is computed to draw it. One
+ *   drawn in the view's colors (`reads.colors`) is drawn again when those
+ *   change; any other stays as it is. What a diagnostic holds is page memory
+ *   only while its details are open, and counted while it is. A gene its table names colors the view in focus.
  * - **Its buttons** stand on one line that never wraps (quiet buttons, as a
  *   list row's actions are everywhere) and dispatch actions, so each is a
  *   step like any other: the action that shows each of its elements
  *   (`compute.showActions`; one that shows an element, Show or Color by, is
  *   a button, and a data mapping's use of an element or more than one action
  *   is the menu "Use", so the line holds three buttons whatever the method
- *   writes), Run again (the action it was
+ *   writes; it ends with what the result says of the cells,
+ *   `compute.cellActions`: the unsure ones highlighted, the flagged ones
+ *   hidden; a table of the cells has no button but the searchable Color by
+ *   under the line, below), Run again (the action it was
  *   asked by; for a result whose values are not here yet, Make, which
  *   computes those values and records nothing), Remove (which asks first
  *   when other results were computed from it, naming them). A refusal is said
@@ -42,6 +51,13 @@
  *   first (`landing.js` `showActions` `before`) dispatches those actions
  *   first, in order, each its own step, and the steps of one show are one
  *   group of the history (`dispatchShowAction`); one refused stops the rest.
+ * - **Color by** under the buttons chooses a column of a table of the cells
+ *   (the activity of each pathway or factor, the probability of each fate)
+ *   by typing its name, as a gene is chosen: a table can hold over a
+ *   thousand. It shows the column the view in focus is colored by, whatever
+ *   colored it, and None clears the coloring. Beside it, where the columns
+ *   are only numbered (gene programs), a button names the one shown, for
+ *   every place that shows it (`field.rename`).
  * - **A result with a root** (an element of one cell, `uns['iroot']`)
  *   marks its cell on the plot while its details are open
  *   (`ui/modules/cell-pick.js` `markCell`): the details opened last that
@@ -60,26 +76,40 @@
  */
 
 import { dispatchFromControl, reportActionFailure } from '../../actions/control-dispatch.js';
+import { requireNewName, resolveField } from '../../actions/targets/fields.js';
+import { plainSentence } from '../../actions/targets/names.js';
+import { createResultLine } from '../../analysis/ui/components/result-line.js';
 import { createPlotPanel } from '../../analysis/ui/components/plot-panel.js';
+import { createSearchableSelector } from '../../analysis/ui/components/selectors.js';
 import { notices } from '../../../utils/notices.js';
 import { showConfirmDialog } from '../../ui/components/confirm-dialog.js';
 import {
-  ICONS, createButton, createDisclosure, createEmptyState, createField, createIconButton, createInfoTip, createSelect, renderFactList,
+  ICONS, createButton, createDisclosure, createEmptyState, createField, createIconButton, createFactList, createInfoTip, createSelect,
 } from '../../ui/components/controls.js';
+import { createResultTable } from '../../ui/components/result-table.js';
+import { setControlAvailability } from '../../utils/control-availability.js';
 import { createDomId } from '../../utils/dom-id.js';
+import { obsmColumnRenamed } from '../../../data/obsm-column-fields.js';
+import { InlineEditor } from '../../ui/components/inline-editor.js';
 import { openMenu } from '../../ui/components/menu.js';
 import { authorOf } from '../../ui/modules/state/model.js';
+import { fieldRef } from '../../state/domains/fields.js';
 import { setWorkingSet, typedArrayBytes } from '../../../data/memory-budget.js';
 import { cancel, isCancellation } from '../../../utils/abort.js';
-import { countNoun, formatCount, formatCountOf, formatSignificant } from '../../../utils/format-units.js';
+import { countNoun, formatCount, formatCountOf, formatPercent, formatSignificant } from '../../../utils/format-units.js';
 import { upperFirst } from '../../../utils/text-case.js';
 import { markCell } from '../../ui/modules/cell-pick.js';
 import { resultsMadeBy } from '../computed-value.js';
 import { STATES } from '../results.js';
+import { CELLS_APART_SHORT, againWords } from '../../analysis/shared/cells-taken.js';
 import { diagnosticFileName, tableCsv } from '../diagnostics.js';
+import { sameColors, viewColorParts } from '../diagnostic-reads.js';
 import { STRUCTURES } from '../structures.js';
 import { dispatchShowAction } from '../landing.js';
-import { queueLine } from './family-row.js';
+import { askCarryOver } from './carry-over.js';
+import { askFollowUp } from './follow-up.js';
+import { sayComputedAlready } from './computed-already.js';
+import { queueLine, queueLineParts } from './family-row.js';
 import { createPressHold } from '../../ui/core/press-hold.js';
 
 /**
@@ -89,16 +119,13 @@ import { createPressHold } from '../../ui/core/press-hold.js';
 const DIAGNOSTIC_HEIGHT = 180;
 
 /**
- * A heatmap diagnostic's preview height: the heatmap keeps its axes' names and its color bar under the cells
- * (`gene-heatmap.js` `buildLayout`, about 140 px of margins), and the cells need room of their own above them.
+ * The preview height of a diagnostic of named rows: a heatmap, which keeps its columns' names and its color bar
+ * under the cells (`gene-heatmap.js` `matrixRoom`), and bars that lie under each other.
  */
-const HEATMAP_DIAGNOSTIC_HEIGHT = 320;
+const ROWS_DIAGNOSTIC_HEIGHT = 320;
 
-/** A diagnostic's preview height, by the plot type it is drawn as. */
-const previewHeight = plotType => (plotType === 'gene-heatmap' ? HEATMAP_DIAGNOSTIC_HEIGHT : DIAGNOSTIC_HEIGHT);
-
-/** The rows of a long table drawn at a time, so a table of every gene does not hold the page. */
-const TABLE_CHUNK_ROWS = 250;
+/** A diagnostic's preview height, by the plot it is drawn as. */
+const previewHeight = ({ plotType, options }) => (plotType === 'gene-heatmap' || options.orientation === 'horizontal' ? ROWS_DIAGNOSTIC_HEIGHT : DIAGNOSTIC_HEIGHT);
 
 /** A result's state as a person reads it. */
 const STATE_WORDS = Object.freeze({
@@ -126,22 +153,29 @@ const LONG_VALUE = 16;
  */
 const LONG_ROW = 30;
 
-/** A row of a details table, its value under its label where the two are long together (`LONG_VALUE`, `LONG_ROW`). */
-const factRow = (label, value) => (value.length > LONG_VALUE || label.length + value.length > LONG_ROW ? { label, lines: [value] } : { label, value });
+/**
+ * The rows of a details table, a value under its label where the two are long together (`LONG_VALUE`, `LONG_ROW`): a
+ * label counts as long as the longest that has its value beside it, which the values' column begins after.
+ *
+ * @param {ReadonlyArray<[string, string]>} facts - Each label and its value
+ * @returns {Array<{label: string, value?: string, lines?: string[]}>} Rows of `renderFactList`
+ */
+function factRows(facts) {
+  const long = (letters, value) => value.length > LONG_VALUE || letters + value.length > LONG_ROW;
+  const widest = facts.reduce((most, [label, value]) => (long(label.length, value) ? most : Math.max(most, label.length)), 0);
+  return facts.map(([label, value]) => (long(Math.max(label.length, widest), value) ? { label, lines: [value] } : { label, value }));
+}
 
 /** A summary number as text: a count whole, a measure to four figures, a truth as yes or no, a list by its length. */
-function numberWords(value) {
+function numberWords(value, type = 'number') {
+  if (type === 'share') return formatPercent(100 * value, { figures: 3 });
   if (typeof value === 'boolean') return value ? 'yes' : 'no';
   if (Array.isArray(value)) return `${formatCount(value.length)} ${countNoun(value.length, 'value', 'values')}`;
   return Number.isInteger(value) ? formatCount(value) : formatSignificant(value, 4);
 }
 
-/** A table cell as text: a number to four figures (a whole one whole), nothing as blank. */
-function cellWords(value) {
-  if (value === null || value === undefined) return '';
-  if (typeof value === 'number') return Number.isInteger(value) ? formatCount(value) : formatSignificant(value, 4);
-  return String(value);
-}
+/** What a result answers under one key, with its unit; names as they are listed. */
+const summaryWords = ({ type, value, unit }) => (type === 'names' ? value.join(', ') || 'none' : unit === null ? numberWords(value, type) : `${numberWords(value)} ${unit}`);
 
 /** Who marks a cell on the plot for the Computed row (`cell-pick.js` `markCell`): a result's root while its details are open. */
 const ROOT_MARKER = 'computed-details';
@@ -160,46 +194,48 @@ export function rootCellOf(result) {
   return Number.isSafeInteger(cell) && /** @type {number} */ (cell) >= 0 ? /** @type {number} */ (cell) : null;
 }
 
+/** The column of a diagnostic's table that names genes. */
+const GENE_COLUMN = 'gene';
 
 /**
- * Fill a table's body in chunks of rows (the first at once, so it is never
- * shown empty), the rest one task each; answers what stops it.
+ * A table of a diagnostic's numbers, in the order it gives them: a column
+ * is of numbers where every value it has is one; `geneCell`, what stands for
+ * a gene of its `GENE_COLUMN`.
  */
-function fillRows(tbody, rows) {
-  let at = 0;
-  let timer = null;
-  const chunk = () => {
-    const end = Math.min(rows.length, at + TABLE_CHUNK_ROWS);
-    for (; at < end; at++) {
-      const line = document.createElement('tr');
-      for (const value of rows[at]) {
-        const cell = document.createElement('td');
-        cell.textContent = cellWords(value);
-        line.append(cell);
-      }
-      tbody.append(line);
-    }
-    timer = at < rows.length ? setTimeout(chunk, 0) : null;
-  };
-  chunk();
-  return () => { if (timer !== null) clearTimeout(timer); };
+function tableOf(label, columns, rows, geneCell = null) {
+  return createResultTable({
+    label,
+    columns: columns.map((title, at) => (rows.every(row => row[at] === null || row[at] === undefined || typeof row[at] === 'number')
+      ? { key: title, title, number: row => row[at] ?? NaN, text: numberWords }
+      : {
+        key: title, title, words: row => String(row[at] ?? ''),
+        ...(title === GENE_COLUMN && geneCell !== null ? { cell: row => geneCell(String(row[at] ?? '')) } : {}),
+      })),
+    rows,
+  }).element;
 }
 
-/** A table of a diagnostic's numbers (or a list of a result's), its header and its rows; `stop` ends a fill still going. */
-function tableOf(columns, rows) {
-  const table = document.createElement('table');
-  table.className = 'analysis-stats-table compute-table';
-  const head = document.createElement('thead');
-  const line = document.createElement('tr');
-  for (const column of columns) {
-    const cell = document.createElement('th');
-    cell.textContent = column;
-    line.append(cell);
-  }
-  head.append(line);
-  const body = document.createElement('tbody');
-  table.append(head, body);
-  return { table, stop: fillRows(body, rows) };
+/**
+ * A gene of a table as an analysis's table has it: a button that colors the
+ * view in focus by it (`colorBy`), or its name alone where the genes shown
+ * (`fields`) have none of the name.
+ *
+ * @param {ReadonlyArray<{key: string, _isDeleted?: boolean}>} fields
+ * @param {(field: object, pressed: HTMLElement) => void} colorBy
+ */
+function geneCells(fields, colorBy) {
+  const shown = new Map(fields.filter(field => field._isDeleted !== true).map(field => [field.key, field]));
+  return name => {
+    const field = shown.get(name);
+    const cell = document.createElement(field === undefined ? 'span' : 'button');
+    cell.textContent = name;
+    if (field === undefined) return cell;
+    cell.setAttribute('type', 'button');
+    cell.className = 'analysis-gene-link';
+    cell.title = `Color cells by ${name}`;
+    cell.addEventListener('click', () => colorBy(fieldRef(field, 'var'), cell));
+    return cell;
+  };
 }
 
 /**
@@ -252,31 +288,38 @@ export function diagnosticDraws(compute, name) {
  * keys, elements, stale reasons and what Run again asks), so nothing the row
  * shows can change without drawing it again, but what was computed from it:
  * a row reads that when asked (Remove), and only a diagnostic that reads it
- * (`reads.dependants`) is drawn again when it changes.
+ * (`reads.dependants`) is drawn again when it changes; and that it is of
+ * other cells than are shown, which a filter being dragged changes at every
+ * step: its words are written in place. Beside it, the correction Carry over
+ * would compute it again on.
  *
- * @param {{dependants: unknown} & Record<string, unknown>} row
+ * @param {{dependants: unknown, otherCells?: unknown} & Record<string, unknown>} row
+ * @param {string|null} [carriedTo] - What the correction made (`X_pca_harmony`); null: it carries this result nowhere
  * @returns {string}
  */
-export function rowDrawnFrom(row) {
-  const { dependants: _dependants, ...drawnFrom } = row;
-  return JSON.stringify(drawnFrom);
+export function rowDrawnFrom(row, carriedTo = null) {
+  const { dependants: _dependants, otherCells: _otherCells, ...drawnFrom } = row;
+  return JSON.stringify([drawnFrom, carriedTo]);
 }
 
 /**
  * @param {object} options
- * @param {{queue: any, results: Function, result: Function, diagnostic: (name: string, id: string, options: {choice: Record<string, string>, signal: AbortSignal}) => Promise<any>,
- *   showActions: Function, make: Function}} options.compute
+ * @param {{queue: any, results: Function, otherCells: (id: string) => ({sentence: string}|null), result: Function, diagnostic: (name: string, id: string, options: {choice: Record<string, string>, signal: AbortSignal}) => Promise<any>,
+ *   showActions: Function, cellActions: Function, carryOver: ReturnType<typeof import('../carry-over.js').createCarryOver>,
+ *   followUps: ReturnType<typeof import('../follow-ups.js').createFollowUps>, make: Function}} options.compute
  * @param {{dispatch: Function}} options.actions
  * @param {{subscribe: Function, value: Function}} options.computed - The computed data: its value names each result's root
  * @param {() => ({subscribe: Function, active?: {steps: Map<string, any>, groups: Map<string, {name: string}>}}|null)} options.getHistory - The open dataset's history, whose steps and moves change what is out of date and whose steps say who added an array
  * @param {{setCellMarker: (key: string, cell: number|null) => void}} options.viewer - The plot, where a result's root is marked
- * @param {{cellIdentity: any}} options.state - The open cells, which a marked cell is found among
+ * @param {{cellIdentity: any, getVarFields: () => Array<any>, getActiveField: () => any, getGeneSample: () => {cells: number}|null, on: (event: string, listener: () => void) => () => void}} options.state -
+ *   The open cells, which a marked cell is found among, and which of them the view shows (`visibility:changed`), the genes
+ *   shown, which a gene of a table is, and what the view in focus is colored by
  * @returns {{mount: (container: HTMLElement) => void, shown: (inSight: boolean) => void, unmount: () => void}}
  */
 export function createComputedList({ compute, actions, computed, getHistory, viewer, state }) {
   /**
-   * The results whose details are open, by id: kept while the page lives, also while a move or a load leaves a
-   * result out for a moment (it opens as it was when it is back).
+   * The results whose details are open, by name: kept while the page lives, also while a move or a load leaves a
+   * result out for a moment (it opens as it was when it is back), and by the one Run again puts in its place.
    */
   const open = new Set();
   /**
@@ -298,11 +341,23 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
     list.className = 'compute-results';
     list.setAttribute('aria-label', 'Computed results');
     const empty = createEmptyState('Nothing is computed yet.');
-    root.append(queue, list, empty);
+    const carry = document.createElement('div');
+    carry.className = 'compute-carry';
+    const carryLine = document.createElement('p');
+    carryLine.className = 'compute-carry-line';
+    /** What the mapped correction carries over, as drawn last (`carryOver.offered`). */
+    let carries = null;
+    const carryButton = createButton({ label: 'Carry over', variant: 'quiet-primary', onClick: () => { void askCarryOver(compute, carries.id, { getHistory }); } });
+    carry.append(carryLine, carryButton);
+    root.append(queue, carry, list, empty);
     container.append(root);
 
     /** Dispatch one action from a button, as every control does: a refusal is said once, in the app's own place. */
     const act = (type, params) => { void dispatchFromControl(type, params, { category: 'analysis' }); };
+
+    const runAgain = async row => {
+      sayComputedAlready(await dispatchFromControl(row.asked.type, row.asked.params, { category: 'analysis' }), row.title);
+    };
 
     /** Dispatch a show-action (`landing.js` `dispatchShowAction`); one refused is said once and stops the rest. */
     const actShows = shows => {
@@ -339,6 +394,7 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
       }
       showConfirmDialog({
         title: `Remove ${row.result}?`,
+        ofDataset: true,
         message: `${row.dependants.length === 1 ? 'Another result was' : 'Other results were'} computed from it and ${row.dependants.length === 1 ? 'is' : 'are'} removed with it. Undo brings them back.`,
         details: row.dependants,
         confirmText: 'Remove all',
@@ -359,7 +415,7 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
       const step = steps === undefined ? undefined : [...steps.values()].find(each => resultsMadeBy(each.outcome).includes(row.id));
       if (step !== undefined) rows.push({ label: 'Pushed by', value: authorOf(step.by, step.type).name });
       rows.push({ label: 'Written as', value: `${element.slot}['${element.key}']` });
-      return rows.map(entry => factRow(entry.label, entry.value));
+      return factRows(rows.map(entry => [entry.label, entry.value]));
     }
 
     /**
@@ -375,6 +431,103 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
     const letGo = (id, release) => held.get(id)?.delete(release);
     /** What each row's open details draw again when what was computed from it changes, by the row's id. */
     const followers = new Map();
+    /** What shows, in each row's open details, the column of a table the view in focus is colored by, by the row's id. */
+    const colorFields = new Map();
+
+    /**
+     * The button that names the column of a numbered table the view is
+     * colored by: a box in place of its Color by, holding its name now. Off
+     * while the view is colored by none of them.
+     *
+     * @param {{fields: Array<{key: string, label: string}>}} shows - The table, as `showActions` offers it
+     * @returns {{button: HTMLButtonElement, show: (key: string|null) => void}}
+     */
+    function nameButton(shows) {
+      /** @type {{key: string, label: string}|null} */
+      let named = null;
+      const button = createIconButton({
+        label: 'Name', icon: ICONS.rename,
+        onClick: () => {
+          const { key, label } = /** @type {{key: string, label: string}} */ (named);
+          const { field, index } = resolveField(state, { source: 'obs', key });
+          InlineEditor.create(/** @type {HTMLElement} */ (button.previousElementSibling), label, {
+            validate: name => {
+              try {
+                requireNewName(state, 'obs', obsmColumnRenamed(field, name), index);
+                return true;
+              } catch (error) {
+                return plainSentence(error.message);
+              }
+            },
+            onSave: name => act('field.rename', { field: { source: 'obs', key }, name }),
+          });
+        },
+      });
+      return {
+        button,
+        show(key) {
+          named = shows.fields.find(each => each.key === key) ?? null;
+          button.disabled = named === null;
+          const words = named === null ? 'Color by one of these to name it' : `Name ${named.label}`;
+          button.title = words;
+          button.setAttribute('aria-label', words);
+        },
+      };
+    }
+
+    /**
+     * The tables of the cells a row holds, each a Color by of its columns
+     * (`landing.js` `showActions` `fields`); one table's is named by its
+     * label alone, several by their keys too.
+     */
+    function colorPart(row, panel) {
+      const tables = () => compute.showActions(row).filter(shows => shows.fields !== undefined);
+      const offered = tables();
+      if (offered.length === 0) return;
+      const selectors = offered.map(shows => {
+        const label = offered.length === 1 ? shows.label : `${shows.label} ${shows.name}`;
+        const selector = createSearchableSelector({
+          entries: shows.fields,
+          selectedValue: shows.shown ?? '',
+          label,
+          ariaLabel: label,
+          id: createDomId('compute-color-by'),
+          onChange: key => {
+            const now = tables().find(each => each.name === shows.name)?.shown ?? null;
+            if ((key === '' ? null : key) !== now) act('color.by', { field: key === '' ? null : { source: 'obs', key } });
+          },
+          nothingListed: `${shows.name} holds no column.`,
+          nothingMatches: typed => `${typed} is not in ${shows.name}.`,
+        });
+        const nameIt = row.columns === null ? null : nameButton(shows);
+        if (nameIt !== null) {
+          // The box and its button on one line, as the field menus have theirs.
+          const box = selector.root.querySelector('.searchable-dropdown');
+          const line = document.createElement('div');
+          line.className = 'field-selector-row';
+          box.replaceWith(line);
+          line.append(box, nameIt.button);
+        }
+        panel.append(selector.root);
+        return {
+          name: shows.name,
+          show: key => {
+            selector.select(key ?? '');
+            nameIt?.show(key);
+          },
+        };
+      });
+      const show = () => {
+        const now = tables();
+        for (const each of selectors) each.show(now.find(({ name }) => name === each.name)?.shown ?? null);
+      };
+      show();
+      colorFields.set(row.id, show);
+      holdFor(row.id, function release() {
+        letGo(row.id, release);
+        colorFields.delete(row.id);
+      });
+    }
 
     /**
      * A result's diagnostics: one preview at a time (a Plot select when it
@@ -423,7 +576,6 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
       let alive = true;
       const draws = diagnosticDraws(compute, row.result);
       const memoryPart = `compute diagnostic ${row.id}`;
-      let stopSide = () => {};
       const panel = createPlotPanel({
         notifications: notices,
         fileName: () => diagnosticFileName(row.result, chosen.id),
@@ -435,25 +587,32 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
         },
         side: view => {
           const modal = /** @type {import('../../analysis/ui/components/plot-panel.js').ExpandedView} */ (view);
-          stopSide();
           const table = drawn?.table ?? null;
-          if (table === null) {
-            modal._statsContent.replaceChildren();
-            stopSide = () => {};
-          } else {
-            const made = tableOf(table.columns, table.rows);
-            modal._statsContent.replaceChildren(made.table);
-            stopSide = made.stop;
-          }
+          const geneCell = table?.columns.includes(GENE_COLUMN) ? geneCells(state.getVarFields(), (field, pressed) => {
+            void panel.colorMap(pressed, pressed.textContent ?? '', how => dispatchFromControl('color.by', { field }, { category: 'analysis', ...how }));
+          }) : null;
+          modal._statsContent.replaceChildren(...(table === null ? [] : [tableOf(chosen.title, table.columns, table.rows, geneCell)]));
           modal._annotationsContent.replaceChildren(...(drawn?.notes ?? []).map(note => Object.assign(document.createElement('p'), { textContent: note })));
         },
         table: () => (drawn?.table === null || drawn === null ? null : { name: diagnosticFileName(row.result, chosen.id), csv: tableCsv(drawn.table) }),
+        toFigure: how => /** @type {Promise<{outcome: {letter: string|null, title: string}}|null>} */ (dispatchFromControl('figure.panel.add', {
+          result: row.result, diagnostic: chosen.id, ...(Object.keys(choice).length === 0 ? {} : { pick: Object.entries(choice).map(([key, value]) => ({ key, value })) }),
+        }, how)),
         isCurrent: () => alive,
-        onClose: () => { stopSide(); stopSide = () => {}; },
+        otherVersion: () => row.otherVersion,
+        // A row that changes is drawn anew, its pictures with it, so what it says here holds while the view is open.
+        onOpen: view => {
+          if (row.staleReasons.length === 0) return;
+          const modal = /** @type {import('../../analysis/ui/components/plot-panel.js').ExpandedView} */ (view);
+          const said = createResultLine({ tip: 'compute-diagnostic' });
+          said.set({ text: STATE_WORDS[row.state], tone: 'warning', facts: [{ label: STATE_WORDS[row.state], value: row.staleReasons.join(' ') }] });
+          modal._status.replaceChildren(said.root);
+        },
       });
-      // A diagnostic that marks what was computed from its result is drawn again when that changes; no other is.
-      const follow = () => {
-        if (chosen.dependants === true) void redraw();
+      // A diagnostic that marks what was computed from its result is drawn again when that changes, and one in the
+      // view's colors when they do; no other is.
+      const follow = what => {
+        if (chosen[what] === true) void redraw();
       };
       if (!followers.has(row.id)) followers.set(row.id, new Set());
       followers.get(row.id).add(follow);
@@ -461,7 +620,6 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
         alive = false;
         draws.stop();
         followers.get(row.id)?.delete(follow);
-        stopSide();
         setWorkingSet(memoryPart, 0);
         letGo(row.id, release);
         return panel.destroy();
@@ -479,6 +637,7 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
         for (const key of [...held.keys()]) if (!picks.some(pick => pick.key === key)) held.delete(key);
         return picks.map(pick => {
           let entry = held.get(pick.key);
+          if (pick.search === true) return searchedPick(pick, held);
           if (entry === undefined) {
             const select = createSelect({ name: `compute-diagnostic-${pick.key}`, options: pick.options });
             select.addEventListener('change', () => {
@@ -494,6 +653,33 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
           select.value = pick.value;
           return entry.field;
         });
+      }
+
+      /** The field of a pick of a long list, found by its name; made again when its options are other ones. */
+      function searchedPick(pick, held) {
+        const listed = pick.options.map(option => option.value).join('\n');
+        let entry = held.get(pick.key);
+        if (entry?.listed !== listed) {
+          const selector = createSearchableSelector({
+            entries: pick.options.map(option => ({ key: option.value, label: option.label })),
+            selectedValue: pick.value,
+            required: true,
+            label: pick.label,
+            ariaLabel: pick.label,
+            id: createDomId('compute-diagnostic-pick'),
+            onChange: key => {
+              if (key === choice[pick.key]) return;
+              choice = { ...choice, [pick.key]: key };
+              void redraw();
+            },
+            nothingListed: `No ${pick.label.toLowerCase()} to choose.`,
+            nothingMatches: typed => `${typed} is not among them.`,
+          });
+          entry = { listed, select: selector.select, field: selector.root };
+          held.set(pick.key, entry);
+        }
+        entry.select(pick.value);
+        return entry.field;
       }
 
       /** The controls and notes above and under the preview, as `shown` says them. */
@@ -527,7 +713,7 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
           shownDiagnostics.set(row.id, { chosen: chosen.id, choice, picks: next.picks, notes: next.notes });
           showControls(next);
           setWorkingSet(memoryPart, bytesOf(next.plot));
-          await panel.render({ host, height: previewHeight(next.plot.plotType), isCurrent: () => at === asked && alive });
+          await panel.render({ host, height: previewHeight(next.plot), isCurrent: () => at === asked && alive });
           if (panel.modal !== null) await panel.redrawExpanded();
         } catch (error) {
           if (!alive || isCancellation(error)) return;
@@ -559,25 +745,18 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
 
     /** A result's numbers: each in the table, and a list of numbers also as a table of its own, opened by a click. */
     function numbersPart(row, details, body, table) {
-      table('Numbers', details.summaryRows.map(entry => factRow(entry.label, entry.unit === null ? numberWords(entry.value) : `${numberWords(entry.value)} ${entry.unit}`)));
-      for (const entry of details.summaryRows.filter(each => Array.isArray(each.value))) {
+      table('Numbers', factRows(details.summaryRows.map(entry => [entry.label, summaryWords(entry)])));
+      for (const entry of details.summaryRows.filter(each => each.type === 'numbers')) {
         const list = createDisclosure({ title: entry.label, description: numberWords(entry.value), className: 'disclosure-inline compute-numbers-list' });
-        let stop = () => {};
         list.header.addEventListener('click', () => {
           if (list.content.childElementCount > 0) return;
-          const made = tableOf(['', entry.label], entry.value.map((value, at) => [at + 1, value]));
-          list.content.append(made.table);
-          stop = made.stop;
+          list.content.append(tableOf(entry.label, ['Place', 'Value'], entry.value.map((value, at) => [at + 1, value])));
         }, { signal: abort.signal });
-        holdFor(row.id, function release() {
-          stop();
-          letGo(row.id, release);
-        });
         body.append(list.root);
       }
     }
 
-    function detailsOf(row) {
+    function detailsOf(row, carriedTo) {
       const details = compute.result(row.result);
       const body = document.createElement('div');
       body.className = 'compute-result-details';
@@ -586,10 +765,7 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
         const heading = document.createElement('p');
         heading.className = 'compute-detail-title';
         heading.textContent = title;
-        const facts = document.createElement('dl');
-        facts.className = 'fact-list';
-        renderFactList(facts, rows);
-        body.append(heading, facts);
+        body.append(heading, createFactList(rows));
       };
       const sentences = (title, lines) => {
         if (lines.length === 0) return;
@@ -605,7 +781,11 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
         }
         body.append(heading, items);
       };
-      sentences('Before relying on it', [...details.staleReasons, ...details.notes]);
+      sentences('Before relying on it', [
+        ...details.staleReasons,
+        ...(carriedTo === null ? [] : [`Carry over computes it again on ${carriedTo} and keeps this one; Run again puts the new one in its place.`]),
+        ...details.notes,
+      ]);
       rootPart(row);
       diagnosticsPart(row, details, body);
       numbersPart(row, details, body, table);
@@ -619,7 +799,7 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
         table('Written as', [{ label: formatCountOf(details.elementsAbout.length, 'element'), lines: details.elementsAbout.map(about => `${about.modality === null ? '' : `${about.modality}:`}${about.slot}['${about.key}']`) }]);
         // A long value (the keys a result was written as) takes the table's whole width under its label; beside
         // it, it would stand in a column a few letters wide in the narrowest sidebar.
-        table('Computed from', details.recipe.map(entry => factRow(entry.name, entry.value)));
+        table('Computed from', factRows(details.recipe.map(entry => [entry.name, entry.value])));
       }
       // A pushed array stands for nothing: it has no line.
       if (details.reference !== null) {
@@ -643,7 +823,11 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
     /** The same of every row. */
     const releaseAll = () => Promise.all([...held.keys()].map(releaseRow));
 
-    function resultItem(row) {
+    /**
+     * A row's item, and `sayOthers(apart)`: whether it is of other cells than are shown, said in place of its state
+     * where it is ready, and with how many each is above its open details.
+     */
+    function resultItem(row, carriedTo) {
       const item = document.createElement('li');
       item.className = 'compute-result';
       item.dataset.result = row.result;
@@ -653,13 +837,21 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
       header.className = 'compute-result-header';
       const panelId = createDomId('compute-result');
       header.setAttribute('aria-controls', panelId);
-      header.setAttribute('aria-expanded', String(open.has(row.id)));
+      header.setAttribute('aria-expanded', String(open.has(row.result)));
       const name = document.createElement('span');
       name.className = 'compute-result-name';
       name.textContent = row.result;
       const state = document.createElement('span');
       state.className = 'compute-result-state';
-      state.textContent = STATE_WORDS[row.state];
+      const others = document.createElement('p');
+      others.className = 'compute-result-others';
+      const sayOthers = apart => {
+        item.dataset.otherCells = String(apart !== null);
+        state.textContent = apart !== null && row.state === STATES.ready ? CELLS_APART_SHORT : STATE_WORDS[row.state];
+        others.hidden = apart === null;
+        others.textContent = apart === null ? '' : `${apart.sentence} ${againWords(apart, 'Run again takes those.')}`;
+      };
+      sayOthers(row.otherCells);
       const about = document.createElement('span');
       about.className = 'compute-result-about';
       about.textContent = upperFirst(row.title);
@@ -667,18 +859,21 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
       const panel = document.createElement('div');
       panel.id = panelId;
       panel.className = 'compute-result-panel';
-      panel.hidden = !open.has(row.id);
+      panel.hidden = !open.has(row.result);
       const fill = () => {
         if (panel.childElementCount > 0) return;
         const buttons = document.createElement('div');
         buttons.className = 'compute-result-actions';
         // Asked again at the click: what shows an element names the view in focus then.
-        const now = (shows, at) => compute.showActions(row)[at] ?? shows;
-        const offered = compute.showActions(row);
+        const uses = () => [...compute.showActions(row).filter(shows => shows.fields === undefined), ...compute.cellActions(row)];
+        const now = (shows, at) => uses()[at] ?? shows;
+        const offered = uses();
+        const carriesOver = () => compute.carryOver.offered(row.id);
+        const follows = () => compute.followUps.offered(row.id);
         // What shows one element (Show, Color by) is its own button; a data mapping's use of one (as the latent space,
         // the graph, the highly variable genes) and more than one action are the Use menu: the line holds three
         // buttons at the narrowest sidebar whatever the method writes.
-        if (offered.length === 1 && offered[0].type !== 'mapping.set') {
+        if (offered.length === 1 && offered[0].type !== 'mapping.set' && carriesOver() === null && follows() === null) {
           const [shows] = offered;
           buttons.append(createButton({ label: shows.label, variant: 'quiet-primary', ariaLabel: `${shows.label}: ${row.result}`, onClick: () => actShows(now(shows, 0)) }));
         } else if (offered.length > 0) {
@@ -689,7 +884,11 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
             openMenu({
               anchor: use,
               label: `Use ${row.result}`,
-              items: compute.showActions(row).map(shows => ({ label: `${shows.label} ${shows.name}`, run: () => actShows(shows) })),
+              items: [
+                ...uses().map(shows => ({ label: `${shows.label} ${shows.name}`, run: () => actShows(shows) })),
+                ...(carriesOver() === null ? [] : [{ label: 'Carry over earlier results', run: () => { void askCarryOver(compute, row.id, { getHistory }); } }]),
+                ...(follows() === null ? [] : [{ label: follows().title, run: () => { void askFollowUp(compute, row.id, { getHistory }); } }]),
+              ],
             });
           }, { signal: abort.signal });
           buttons.append(use);
@@ -702,16 +901,20 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
           }));
         } else if (row.asked !== null && row.asked !== undefined && String(row.asked.type).startsWith('compute.')) {
           // A result pushed from a notebook was asked for by no method: there is nothing to run again.
-          buttons.append(createButton({ label: 'Run again', variant: 'quiet', ariaLabel: `Run ${row.result} again`, onClick: () => act(row.asked.type, row.asked.params) }));
+          const again = createButton({ label: 'Run again', variant: 'quiet', ariaLabel: `Run ${row.result} again`, onClick: () => runAgain(row) });
+          setControlAvailability(again, row.notAgain);
+          buttons.append(again);
         }
         buttons.append(createButton({ label: 'Remove', variant: 'quiet', ariaLabel: `Remove ${row.result}`, className: 'compute-result-remove', onClick: () => remove(row) }));
-        panel.append(buttons, detailsOf(row));
+        panel.append(buttons, others);
+        colorPart(row, panel);
+        panel.append(detailsOf(row, carriedTo));
       };
       if (!panel.hidden) fill();
       header.addEventListener('click', () => {
-        const expanded = !open.has(row.id);
-        if (expanded) open.add(row.id);
-        else open.delete(row.id);
+        const expanded = !open.has(row.result);
+        if (expanded) open.add(row.result);
+        else open.delete(row.result);
         header.setAttribute('aria-expanded', String(expanded));
         if (expanded) fill();
         else {
@@ -722,7 +925,7 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
         panel.hidden = !expanded;
       }, { signal: abort.signal });
       item.append(header, panel);
-      return item;
+      return { node: item, sayOthers };
     }
 
     function queueItem(run) {
@@ -732,6 +935,7 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
       const line = document.createElement('span');
       line.className = 'compute-queue-line';
       line.textContent = queueLine(run);
+      line.dataset.fullText = queueLineParts(run).full;
       // An icon here: a run's line and a Cancel in words do not fit the narrowest sidebar together.
       item.append(line, createIconButton({ label: `Cancel ${run.title}`, icon: ICONS.close, className: 'compute-cancel', onClick: () => compute.queue.cancelRun(run.id) }));
       return item;
@@ -750,16 +954,26 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
         queue.replaceChildren(...runs.map(queueItem));
       }
       queue.hidden = runs.length === 0;
+      carries = compute.carryOver.offered();
+      carry.hidden = carries === null;
+      if (carries !== null) {
+        // The rows below it: a graph of the file that is made again too has none, and the dialog names it.
+        carryLine.textContent = `${formatCount(rows.filter(row => carries.ids.includes(row.id)).length)} from before ${carries.title}`;
+        carryButton.setAttribute('aria-label', `Carry over to ${carries.title}`);
+      }
+      /** What a row is drawn from: its own facts, and whether Carry over computes it again. */
+      const carriedTo = row => (carries?.ids.includes(row.id) === true ? carries.to : null);
+      const drawnFrom = row => rowDrawnFrom(row, carriedTo(row));
       // A row that did not change keeps its node and what its open details hold (a diagnostic drawn of every cell
       // is not drawn again because another result landed); a changed, new or gone row's details are let go.
-      const changed = rows.length !== items.size || rows.some(row => items.get(row.id)?.from !== rowDrawnFrom(row));
+      const changed = rows.length !== items.size || rows.some(row => items.get(row.id)?.from !== drawnFrom(row));
       // A kept row whose dependants changed: the diagnostics that read them are drawn again, nothing else of it.
       for (const row of rows) {
         const item = items.get(row.id);
         const dependants = JSON.stringify(row.dependants);
         if (item === undefined || item.dependants === dependants) continue;
         item.dependants = dependants;
-        if (item.from === rowDrawnFrom(row)) for (const follow of [...(followers.get(row.id) ?? [])]) follow();
+        if (item.from === drawnFrom(row)) for (const follow of [...(followers.get(row.id) ?? [])]) follow('dependants');
       }
       if (changed) {
         const focused = /** @type {HTMLElement|null} */ (list.contains(document.activeElement) ? document.activeElement : null);
@@ -769,26 +983,31 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
         const shownIds = new Set(rows.map(row => row.id));
         for (const [id, item] of [...items]) {
           const row = rows.find(each => each.id === id);
-          if (shownIds.has(id) && item.from === rowDrawnFrom(row)) continue;
+          if (shownIds.has(id) && item.from === drawnFrom(row)) continue;
           void releaseRow(id);
           items.delete(id);
         }
         const wanted = rows.map(row => {
-          if (!items.has(row.id)) items.set(row.id, { node: resultItem(row), from: rowDrawnFrom(row), dependants: JSON.stringify(row.dependants) });
+          if (!items.has(row.id)) items.set(row.id, { ...resultItem(row, carriedTo(row)), from: drawnFrom(row), dependants: JSON.stringify(row.dependants) });
           return items.get(row.id).node;
         });
         // In place: a kept row is not moved (it keeps the keyboard and its plot), the others go where the rows say.
         wanted.forEach((node, at) => { if (list.children[at] !== node) list.insertBefore(node, list.children[at] ?? null); });
         while (list.children.length > wanted.length) list.lastElementChild.remove();
-        // A list drawn again keeps the keyboard where it was: on its row, or, when that row is gone (removed
-        // from its own button), on the row that took its place, the last row, or the Computed row's header.
+        // A list drawn again keeps the keyboard where it was: on its button (Run again) or its row, or, when that row
+        // is gone (removed from its own button), on the row that took its place, the last row, or the Computed row's
+        // header.
         if (held !== null && !list.contains(document.activeElement)) {
           const nodes = /** @type {HTMLElement[]} */ ([...list.children]);
-          const next = nodes.find(item => item.dataset.result === held) ?? nodes[Math.min(heldAt, nodes.length - 1)] ?? null;
-          const target = next?.querySelector('.compute-result-header') ?? root.closest('.analysis-mode')?.querySelector('.disclosure-header') ?? null;
+          const same = nodes.find(item => item.dataset.result === held) ?? null;
+          const next = same ?? nodes[Math.min(heldAt, nodes.length - 1)] ?? null;
+          const button = [...(same?.querySelectorAll('.compute-result-actions > button') ?? [])].find(each => each.getAttribute('aria-label') === focused.getAttribute('aria-label'));
+          const target = button ?? next?.querySelector('.compute-result-header') ?? root.closest('.analysis-mode')?.querySelector('.disclosure-header') ?? null;
           /** @type {HTMLElement|null} */ (target)?.focus({ preventScroll: true });
         }
       }
+      for (const row of rows) items.get(row.id).sayOthers(row.otherCells);
+      for (const show of colorFields.values()) show();
       list.hidden = rows.length === 0;
       empty.hidden = rows.length > 0 || runs.length > 0;
     }
@@ -809,7 +1028,22 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
       followed = history;
       unfollow = history === null ? () => {} : history.subscribe(drawSoon);
     };
-    const stops = [computed.subscribe(drawSoon), compute.queue.subscribe(drawSoon)];
+    // What is drawn in the view's colors is drawn again once they are others: another field, another view in focus,
+    // a category given a color. So is what draws a gene, once genes are read for more cells.
+    const shownIn = () => [state.getGeneSample()?.cells ?? null, ...viewColorParts(state)];
+    let shown = shownIn();
+    const recolored = () => {
+      const now = shownIn();
+      if (sameColors(now, shown)) return;
+      shown = now;
+      for (const held of followers.values()) for (const follow of [...held]) follow('colors');
+    };
+    // The view shows other cells: beside its colors, nothing of a result changes but what is said of its cells.
+    const sayAllOthers = () => { for (const [id, item] of items) item.sayOthers(compute.otherCells(id)); };
+    const stops = [
+      ...['field:changed', 'visibility:changed', 'colors:changed', 'gene-sample:changed'].map(event => state.on(event, recolored)), state.on('visibility:changed', sayAllOthers),
+      computed.subscribe(drawSoon), compute.queue.subscribe(drawSoon), compute.carryOver.subscribe(drawSoon), compute.followUps.subscribe(drawSoon),
+    ];
     const show = () => {
       follow();
       draw();

@@ -11,23 +11,29 @@
  */
 
 import { defaultGraph, expressionRuleInputs } from '../../data-mapping.js';
+import { correctingTool } from '../corrected-layers.js';
 import { child, requireMapping, storedElement, validateDataFrame } from '../elements.js';
 import { probeColumns, readDataFrameIndex } from '../dataframe.js';
 import { readLog1pRecord } from '../uns.js';
 import { storedMatrix, regionReader, storedValueFacts, probeElement } from '../probe.js';
+import { Hdf5UnsupportedError } from '../../../formats/hdf5/errors.js';
+import { ZarrUnsupportedError } from '../../../formats/zarr/errors.js';
+import { isCalledCounts } from '../../../utils/field-names.js';
 import { SharedWorks, isCancellation } from '../../../utils/abort.js';
 
 /**
  * What each stored matrix's first values say (`matrixValueFacts`), by the
- * matrix as stored and by the `uns['log1p']` base they are checked against.
+ * matrix as stored and by the base of the log1p they are checked against.
  * @type {WeakMap<Object, SharedWorks>}
  */
 const valueFacts = new WeakMap();
 
 /**
- * Whether a matrix holds counts, and with `log1pBase` whether its first
- * values refute `uns['log1p']` (`probe.js` `storedValueFacts`): the one home
- * of that fact. The data-mapping catalog (`probeMapping`, what the form
+ * Whether a matrix holds counts, all whole or some of them estimates,
+ * and what its first values say of a log1p,
+ * for or against it, in `log1pBase` (`probe.js` `storedValueFacts`): the one
+ * home of these facts. Values that do not tell are what the file calls them
+ * (`calledCounts`), or none. The data-mapping catalog (`probeMapping`, what the form
  * says) and a matrix pass (`matrix-pass.js` `matrixPassFacts`, what a run
  * is planned and priced by) both ask it of the matrix as stored (a column
  * window's whole matrix), so they read one answer.
@@ -38,14 +44,23 @@ const valueFacts = new WeakMap();
  * reads again; nothing is guessed in its place. Null for a matrix whose
  * values are neither integers nor floats.
  *
+ * `corrected`: the counts are without their ambient RNA. So is every matrix a
+ * result makes of counts (`corrected.js`), of which nothing is read, and a
+ * stored layer a tool names so (`corrected-layers.js`). Proteins a result
+ * normalizes (`normalized.js`) are no counts, and none of them is read either.
+ *
  * @param {Object} stored - The matrix as stored
- * @param {{label: string, log1pBase?: number|null, read?: (region: Array<[number, number]>) => Promise<ArrayLike<number>>,
- *   signal?: AbortSignal|null}} options - `label`: how a person reads the matrix's path; `read`: the regions of a dense
+ * @param {{label: string, cellucid: Object|null, log1pBase?: number|null, read?: (region: Array<[number, number]>) => Promise<ArrayLike<number>>,
+ *   signal?: AbortSignal|null}} options - `label`: how a person reads the matrix's path; `cellucid`: the file's `uns['cellucid']`; `read`: the regions of a dense
  *   matrix read already (the opening's), for the first asker
- * @returns {Promise<{counts: boolean, notLog1p: Object|null}|null>}
+ * @returns {Promise<{counts: boolean, negative: boolean, estimated: boolean, notLog1p: Object|null, log1p: import('../log1p-evidence.js').ShownLog1p, corrected: boolean, mixed?: import('../probe.js').MixedValues}|null>}
  */
-export function matrixValueFacts(stored, { label, log1pBase = undefined, read = undefined, signal = null }) {
+export function matrixValueFacts(stored, { label, cellucid, log1pBase = null, read = undefined, signal = null }) {
+  if (stored.corrected === true) return Promise.resolve({ counts: true, negative: false, estimated: true, notLog1p: null, log1p: null, corrected: true });
+  if (stored.normalized === true) return Promise.resolve({ counts: false, negative: true, estimated: false, notLog1p: null, log1p: false, corrected: false });
   const matrix = stored.columnWindow?.matrix ?? stored;
+  const [name, slot] = matrix.path.split('/').reverse();
+  const corrected = slot === 'layers' && correctingTool(name) !== null;
   let works = valueFacts.get(matrix);
   if (works === undefined) {
     works = new SharedWorks({ keep: true });
@@ -54,12 +69,33 @@ export function matrixValueFacts(stored, { label, log1pBase = undefined, read = 
   return works.run(String(log1pBase), async own => {
     try {
       // The one chunk read on the work's own signal: it stops once every asker left.
-      return await storedValueFacts(matrix, read === undefined ? { log1pBase } : { read, log1pBase }, own);
+      const facts = await storedValueFacts(matrix, { ...(read === undefined ? {} : { read }), log1pBase, corrected }, own);
+      if (facts === null) return null;
+      if (facts.counts !== null) return { ...facts, corrected: corrected && facts.counts };
+      const called = calledCounts(matrix.path ?? '', cellucid);
+      return { ...facts, counts: called, estimated: called, corrected: false };
     } catch (error) {
       if (isCancellation(error)) throw error;
-      throw new Error(`The first values of ${label} could not be read (${error?.message ?? String(error)}), so whether it holds counts is not known.`, { cause: error });
+      // Stored as this browser never reads it: said as such, with the next step (`open.js` `explainFormatError`).
+      if (error instanceof Hdf5UnsupportedError || error instanceof ZarrUnsupportedError) throw error;
+      throw Object.assign(new Error(`The first values of ${label} could not be read (${error?.message ?? String(error)}), so whether it holds counts is not known.`, { cause: error }), { code: 'mapping-probe-unread' });
     }
   }, { signal });
+}
+
+/**
+ * Whether a file calls a matrix's values counts: a layer by its name
+ * (`counts` corrected for ambient reads: SoupX, DecontX), `X` by the record
+ * of its cells' total counts (`uns['cellucid']['totalCounts']`, by modality
+ * in a MuData), which a writer makes of a matrix of counts only. It saw every
+ * value, where the reader looks at the first ones.
+ */
+function calledCounts(path, cellucid) {
+  const layer = /(?:^|\/)layers\/([^/]+)$/.exec(path);
+  if (layer !== null) return isCalledCounts(layer[1]);
+  const X = /^\/?(?:mod\/([^/]+)\/)?X$/.exec(path);
+  const totals = X === null ? null : cellucid?.totalCounts;
+  return totals !== null && typeof totals === 'object' && typeof (X[1] === undefined ? totals : totals[X[1]])?.field === 'string';
 }
 
 export class AnnDataReaderMappingProbeMethods {
@@ -72,7 +108,7 @@ export class AnnDataReaderMappingProbeMethods {
    * of a dense float `X` (whether it is scaled, `defaultExpression`, the
    * read the opening made: `_openCells`), and, with `counts`, each matrix's
    * first stored values (`storedValueFacts`: whether it holds counts, and
-   * whether they refute `uns['log1p']`; null for each without). The opening describes the file without them
+   * what they say for and against a log1p; null for each without). The opening describes the file without them
    * (`getDatasetMetadata`): the first view reads no matrix value, and a
    * served store's matrix being laid out in the background never holds it
    * back; the data-mapping catalog is completed with them after it.
@@ -121,7 +157,8 @@ export class AnnDataReaderMappingProbeMethods {
     return {
       nObs: this._nObs,
       nVars: this._nVars,
-      obsm: mappingProbes('obsm'),
+      // An array whose columns the file names is a table (`reader/obsm-fields.js`).
+      obsm: mappingProbes('obsm').map(probe => ({ ...probe, named: this._obsmColumnNames(probe.key) !== null })),
       obsp: mappingProbes('obsp').map(openGraph),
       varColumns: expression.varColumns,
       X: expression.X,
@@ -142,14 +179,15 @@ export class AnnDataReaderMappingProbeMethods {
    */
   async _probeExpression(group, label, stored = group, counts = true, signal = null) {
     // What each matrix's first stored values tell (`storedValueFacts`):
-    // whether it holds counts and whether they refute `uns['log1p']`.
+    // whether it holds counts, and what they say for and against a log1p.
     const log1p = await readLog1pRecord(group, { signal });
-    // Of the matrix as stored (`matrixValueFacts`), the opening's reads of the same node reused.
+    // Of the matrix as stored (`matrixValueFacts`), the opening's reads of the same node reused. Of one a result makes,
+    // nothing is read, so it is said whether or not values are asked for.
     const factsOf = async (node, read, storedNode, what) => {
-      const facts = counts
-        ? await matrixValueFacts(storedNode, { label: `${label} ${what}`, log1pBase: log1p === null ? undefined : log1p.base, read: node === storedNode ? read : undefined, signal })
+      const facts = counts || storedNode.corrected === true
+        ? await matrixValueFacts(storedNode, { label: `${label} ${what}`, cellucid: this._cellucid, log1pBase: log1p?.base ?? null, read: node === storedNode ? read : undefined, signal })
         : null;
-      return { counts: facts?.counts ?? null, notLog1p: facts?.notLog1p ?? null };
+      return { counts: facts?.counts ?? null, negative: facts?.negative ?? null, estimated: facts?.estimated ?? false, notLog1p: facts?.notLog1p ?? null, log1p: facts?.log1p ?? null, corrected: facts?.corrected ?? false, ...(facts?.mixed === undefined ? {} : { mixed: facts.mixed }) };
     };
     const format = this._format;
     let raw = null;

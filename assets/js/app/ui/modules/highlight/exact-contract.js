@@ -1,3 +1,4 @@
+import { ContractError } from '../../../../utils/errors.js';
 import {
   CellSet,
   requireCellList
@@ -6,14 +7,15 @@ import {
   ABANDONED_GESTURE_REASONS,
   ANNOTATION_ABANDONED_GESTURE_REASONS
 } from './mode-copy.js';
-import { isObjectRecord, requireExactKeys, requirePlainRecord } from '../../../../utils/exact-record.js';
+import { isObjectRecord, requireExactKeys, requirePlainRecord, requireMethod } from '../../../../utils/exact-record.js';
 import { formatCountOf } from '../../../../utils/format-units.js';
 
 const SELECTION_MODES = Object.freeze([
   'annotation',
   'knn',
   'proximity',
-  'lasso'
+  'lasso',
+  'box'
 ]);
 const SELECTION_MODE_SET = new Set(SELECTION_MODES);
 const COMBINE_MODES = new Set(['intersect', 'union', 'subtract']);
@@ -38,6 +40,7 @@ const HIGHLIGHT_SELECTION_STATE_KEYS = Object.freeze([
 ]);
 const DIRECT_HIGHLIGHT_GROUP_TYPES = new Set([
   'annotation',
+  'box',
   'combined',
   'knn',
   'lasso',
@@ -69,13 +72,9 @@ const FIELD_HIGHLIGHT_GROUP_KEYS = Object.freeze([
  */
 export function requireMethods(owner, label, methodNames) {
   if (!isObjectRecord(owner)) {
-    throw new TypeError(`${label} must be an object.`);
+    throw new ContractError('highlight-object', `${label} must be an object.`);
   }
-  for (const methodName of methodNames) {
-    if (typeof owner[methodName] !== 'function') {
-      throw new TypeError(`${label} must expose ${methodName}().`);
-    }
-  }
+  for (const methodName of methodNames) requireMethod(owner, methodName, label);
   return owner;
 }
 
@@ -90,7 +89,7 @@ export function requireMethods(owner, label, methodNames) {
  */
 export function requireDomElement(element, label, methods = []) {
   if (!isObjectRecord(element)) {
-    throw new TypeError(`${label} must be a DOM element.`);
+    throw new ContractError('highlight-element', `${label} must be a DOM element.`);
   }
   requireMethods(element, label, methods);
   return element;
@@ -98,21 +97,21 @@ export function requireDomElement(element, label, methods = []) {
 
 export function requireCallback(callback, label) {
   if (typeof callback !== 'function') {
-    throw new TypeError(`${label} must be a function.`);
+    throw new ContractError('highlight-function', `${label} must be a function.`);
   }
   return callback;
 }
 
 export function requireHighlightSelectionMode(mode) {
   if (!SELECTION_MODE_SET.has(mode)) {
-    throw new TypeError(`Unknown highlight selection mode: ${mode}.`);
+    throw new ContractError('highlight-selection-mode', `Unknown highlight selection mode: ${mode}.`);
   }
   return mode;
 }
 
 export function requireCombineMode(mode, label) {
   if (!COMBINE_MODES.has(mode)) {
-    throw new TypeError(
+    throw new ContractError('highlight-combine-mode',
       `${label} mode must be exactly "intersect", "union", or "subtract".`
     );
   }
@@ -121,7 +120,7 @@ export function requireCombineMode(mode, label) {
 
 function requireFieldSource(source) {
   if (source !== 'obs' && source !== 'var') {
-    throw new TypeError(
+    throw new ContractError('highlight-field-source',
       'Highlight field source must be exactly "obs" or "var".'
     );
   }
@@ -130,14 +129,14 @@ function requireFieldSource(source) {
 
 export function requireSafeInteger(value, label, minimum = 0) {
   if (!Number.isSafeInteger(value) || value < minimum) {
-    throw new TypeError(`${label} must be a safe integer of at least ${minimum}.`);
+    throw new ContractError('highlight-safe-integer', `${label} must be a safe integer of at least ${minimum}.`);
   }
   return value;
 }
 
 export function requireFiniteNumber(value, label) {
   if (!Number.isFinite(value)) {
-    throw new TypeError(`${label} must be finite.`);
+    throw new ContractError('highlight-finite', `${label} must be finite.`);
   }
   return value;
 }
@@ -150,7 +149,7 @@ export function requireCellIndex(value, label, pointCount) {
   requireSafeInteger(value, label, 0);
   requirePointCount(pointCount, label);
   if (value >= pointCount) {
-    throw new RangeError(
+    throw new ContractError('highlight-cell-index',
       `${label} must be inside the current dataset of ${formatCountOf(pointCount, 'cell')}.`
     );
   }
@@ -165,7 +164,7 @@ export function requireCellIndices(value, label, { allowEmpty, pointCount }) {
   requirePointCount(pointCount, label);
   requireCellList(value, pointCount, label);
   if (!allowEmpty && value.length === 0) {
-    throw new TypeError(`${label} must not be empty.`);
+    throw new ContractError('highlight-not-empty', `${label} must not be empty.`);
   }
   return value;
 }
@@ -175,7 +174,7 @@ function requireCandidateCollection(value, label, collectionType, pointCount) {
   if (collectionType === 'set') {
     // A CellSet holds unique in-range cells by construction.
     if (!(value instanceof CellSet) || value.cellCount !== pointCount) {
-      throw new TypeError(`${label} must be a CellSet over the current dataset or null.`);
+      throw new ContractError('highlight-cell-set', `${label} must be a CellSet over the current dataset or null.`);
     }
     return value;
   }
@@ -198,20 +197,20 @@ function requireCandidateState(
   );
   requireSafeInteger(step, `${label} step`, 0);
   if (candidates === null && step !== 0) {
-    throw new TypeError(`${label} without candidates must have step zero.`);
+    throw new ContractError('highlight-step-zero', `${label} without candidates must have step zero.`);
   }
   if (candidates !== null && step === 0) {
-    throw new TypeError(`${label} with candidates requires a positive step.`);
+    throw new ContractError('highlight-step-positive', `${label} with candidates requires a positive step.`);
   }
 }
 
 function requireSelectionHistory(history, label, collectionType, pointCount) {
   if (!Array.isArray(history)) {
-    throw new TypeError(`${label} must be an array.`);
+    throw new ContractError('highlight-array', `${label} must be an array.`);
   }
   for (let index = 0; index < history.length; index++) {
     if (!Object.hasOwn(history, index)) {
-      throw new TypeError(`${label} must not contain holes.`);
+      throw new ContractError('highlight-array-holes', `${label} must not contain holes.`);
     }
     const entry = history[index];
     requireExactKeys(
@@ -294,23 +293,25 @@ export function requireHighlightGroup(value, label, pointCount) {
     keys = [
       ...FIELD_HIGHLIGHT_GROUP_KEYS,
       'categoryIndex',
-      'categoryName'
+      'categoryName',
+      ...(value.known === undefined ? [] : ['known'])
     ];
   } else if (type === 'range') {
     keys = [
       ...FIELD_HIGHLIGHT_GROUP_KEYS,
       'rangeMin',
-      'rangeMax'
+      'rangeMax',
+      ...(value.fieldSource === 'var' ? ['known'] : [])
     ];
   } else {
-    throw new TypeError(`${label} type is unsupported.`);
+    throw new ContractError('highlight-type', `${label} type is unsupported.`);
   }
   requireExactKeys(value, keys, label);
   if (
     typeof value.id !== 'string'
     || !/^highlight_[1-9]\d*$/.test(value.id)
   ) {
-    throw new TypeError(
+    throw new ContractError('highlight-id',
       `${label} id must use the current "highlight_<positive integer>" identity.`
     );
   }
@@ -319,25 +320,19 @@ export function requireHighlightGroup(value, label, pointCount) {
     || value.label.length === 0
     || value.label !== value.label.trim()
   ) {
-    throw new TypeError(`${label} label must be a nonempty trimmed string.`);
+    throw new ContractError('highlight-label', `${label} label must be a nonempty trimmed string.`);
   }
   if (typeof value.enabled !== 'boolean') {
-    throw new TypeError(`${label} enabled must be boolean.`);
+    throw new ContractError('highlight-enabled', `${label} enabled must be boolean.`);
   }
-  requireSafeInteger(value.cellCount, `${label} cellCount`, 1);
+  requireSafeInteger(value.cellCount, `${label} cellCount`, 0);
   requireCellList(value.cellIndices, pointCount, `${label} cellIndices`);
   if (value.cellIndices.length !== value.cellCount) {
-    throw new TypeError(`${label} cellIndices must match cellCount.`);
+    throw new ContractError('highlight-cell-count', `${label} cellIndices must match cellCount.`);
   }
   if (type === 'category' || type === 'range') {
-    if (
-      typeof value.fieldKey !== 'string'
-      || value.fieldKey.length === 0
-      || value.fieldKey !== value.fieldKey.trim()
-    ) {
-      throw new TypeError(
-        `${label} fieldKey must be a nonempty trimmed string.`
-      );
+    if (typeof value.fieldKey !== 'string' || value.fieldKey.length === 0) {
+      throw new ContractError('highlight-field-key', `${label} fieldKey must be a nonempty string.`);
     }
     requireSafeInteger(value.fieldIndex, `${label} fieldIndex`, 0);
     requireFieldSource(value.fieldSource);
@@ -352,16 +347,17 @@ export function requireHighlightGroup(value, label, pointCount) {
         && Number.isFinite(value.categoryName)
       )
     ) {
-      throw new TypeError(
+      throw new ContractError('highlight-category-name',
         `${label} categoryName must be a string, boolean, or finite number.`
       );
     }
   }
+  if (Object.hasOwn(value, 'known')) requireSafeInteger(value.known, `${label} known`, 0);
   if (type === 'range') {
     requireFiniteNumber(value.rangeMin, `${label} rangeMin`);
     requireFiniteNumber(value.rangeMax, `${label} rangeMax`);
     if (value.rangeMin > value.rangeMax) {
-      throw new RangeError(`${label} rangeMin must not exceed rangeMax.`);
+      throw new ContractError('highlight-range-order', `${label} rangeMin must not exceed rangeMax.`);
     }
   }
   return value;
@@ -374,7 +370,7 @@ export function requireCompletedSelectionEvent(event, type, pointCount) {
     `${type} selection event`
   );
   if (event.type !== type) {
-    throw new TypeError(
+    throw new ContractError('highlight-event-type',
       `${type} selection event type must be exactly "${type}".`
     );
   }
@@ -385,7 +381,7 @@ export function requireCompletedSelectionEvent(event, type, pointCount) {
   );
   requireSafeInteger(event.cellCount, `${type} selection cellCount`, 1);
   if (event.cellCount !== event.cellIndices.length) {
-    throw new RangeError(
+    throw new ContractError('highlight-event-cell-count',
       `${type} selection cellCount must equal cellIndices length.`
     );
   }
@@ -403,7 +399,7 @@ function requireCancelledStep(event, tool, includeCandidates, pointCount) {
     || event.step !== 0
     || event.candidateCount !== 0
   ) {
-    throw new TypeError(
+    throw new ContractError('highlight-step-canceled',
       `${tool} canceled step must publish canceled true with zero counts.`
     );
   }
@@ -414,7 +410,7 @@ function requireCancelledStep(event, tool, includeCandidates, pointCount) {
       { allowEmpty: true, pointCount }
     );
     if (event.candidates.length !== 0) {
-      throw new TypeError(`${tool} canceled step candidates must be empty.`);
+      throw new ContractError('highlight-step-canceled-candidates', `${tool} canceled step candidates must be empty.`);
     }
   }
   return event;
@@ -437,13 +433,13 @@ function requireAbandonedStep(event, tool) {
     ? ANNOTATION_ABANDONED_GESTURE_REASONS
     : ABANDONED_GESTURE_REASONS;
   if (!reasons.includes(event.abandoned)) {
-    throw new TypeError(
+    throw new ContractError('highlight-step-abandoned-reason',
       `${tool} abandoned step reason must be exactly `
       + `${reasons.join(' or ')}.`
     );
   }
   if (event.step !== 0 || event.candidateCount !== 0) {
-    throw new TypeError(
+    throw new ContractError('highlight-step-abandoned-counts',
       `${tool} abandoned step must publish zero counts.`
     );
   }
@@ -484,7 +480,7 @@ export function requireSelectionStepEvent(
     0
   );
   if (event.candidateCount !== event.candidates.length) {
-    throw new RangeError(
+    throw new ContractError('highlight-step-candidate-count',
       `${tool} step candidateCount must equal candidates length.`
     );
   }
@@ -515,7 +511,7 @@ export function requireAnnotationStepEvent(event, pointCount) {
     'annotation step event'
   );
   if (event.type !== 'click' && event.type !== 'range') {
-    throw new TypeError(
+    throw new ContractError('highlight-annotation-step-type',
       'Annotation step type must be exactly "click" or "range".'
     );
   }
@@ -535,7 +531,7 @@ export function requireAnnotationStepEvent(event, pointCount) {
     || event.viewId.length === 0
     || event.viewId !== event.viewId.trim()
   ) {
-    throw new TypeError(
+    throw new ContractError('highlight-annotation-view',
       'Annotation step viewId must be a nonempty trimmed string.'
     );
   }
@@ -559,7 +555,7 @@ export function requireContinuousPreviewEvent(event, pointCount) {
     'continuous preview event'
   );
   if (event.type !== 'preview') {
-    throw new TypeError(
+    throw new ContractError('highlight-preview-type',
       'Continuous preview event type must be exactly "preview".'
     );
   }
@@ -583,7 +579,7 @@ export function requireContinuousPreviewEvent(event, pointCount) {
     || event.viewId.length === 0
     || event.viewId !== event.viewId.trim()
   ) {
-    throw new TypeError(
+    throw new ContractError('highlight-preview-view',
       'Continuous preview viewId must be a nonempty trimmed string.'
     );
   }
@@ -602,7 +598,7 @@ export function requireSelectionPreviewEvent(
     `${tool} preview event`
   );
   if (event.type !== `${tool}-preview`) {
-    throw new TypeError(
+    throw new ContractError('highlight-tool-preview-type',
       `${tool} preview event type must be exactly "${tool}-preview".`
     );
   }
@@ -613,7 +609,7 @@ export function requireSelectionPreviewEvent(
   );
   requireSafeInteger(event.cellCount, `${tool} preview cellCount`, 0);
   if (event.cellCount !== event.cellIndices.length) {
-    throw new RangeError(
+    throw new ContractError('highlight-tool-preview-cell-count',
       `${tool} preview cellCount must equal cellIndices length.`
     );
   }
@@ -622,7 +618,7 @@ export function requireSelectionPreviewEvent(
 
 export function requireContinuousStatistics(field) {
   if (!isObjectRecord(field) || field.kind !== 'continuous') {
-    throw new TypeError('Highlight field must be continuous.');
+    throw new ContractError('highlight-field-continuous', 'Highlight field must be continuous.');
   }
   const statistics = field._continuousStats;
   requireExactKeys(
@@ -633,7 +629,7 @@ export function requireContinuousStatistics(field) {
   requireFiniteNumber(statistics.min, 'Continuous highlight statistics min');
   requireFiniteNumber(statistics.max, 'Continuous highlight statistics max');
   if (statistics.min > statistics.max) {
-    throw new RangeError(
+    throw new ContractError('highlight-statistics-order',
       'Continuous highlight statistics min must not exceed max.'
     );
   }
@@ -648,7 +644,7 @@ export function requireUnifiedSelectionState(value, pointCount) {
   );
   requirePointCount(pointCount, 'Unified highlight selection state');
   if (typeof value.inProgress !== 'boolean') {
-    throw new TypeError(
+    throw new ContractError('highlight-selection-in-progress',
       'Unified highlight selection inProgress must be boolean.'
     );
   }
@@ -668,7 +664,7 @@ export function requireUnifiedSelectionState(value, pointCount) {
     { allowEmpty: true, pointCount }
   );
   if (value.candidateCount !== value.candidates.length) {
-    throw new RangeError(
+    throw new ContractError('highlight-selection-candidate-count',
       'Unified highlight selection candidateCount must equal candidates length.'
     );
   }
@@ -680,12 +676,12 @@ export function requireUnifiedSelectionState(value, pointCount) {
       || value.candidates.length !== 0
     )
   ) {
-    throw new TypeError(
+    throw new ContractError('highlight-selection-inactive-counts',
       'Inactive unified highlight selection state must contain zero counts.'
     );
   }
   if (value.inProgress === true && value.stepCount < 1) {
-    throw new TypeError(
+    throw new ContractError('highlight-selection-active-steps',
       'Active unified highlight selection state requires a positive stepCount.'
     );
   }
@@ -704,14 +700,14 @@ export function requireLodChangeEvent(value) {
     'Highlight LOD change event'
   );
   if (!Object.isFrozen(value)) {
-    throw new TypeError('Highlight LOD change event must be frozen.');
+    throw new ContractError('highlight-lod-frozen', 'Highlight LOD change event must be frozen.');
   }
   if (
     typeof value.viewId !== 'string'
     || value.viewId.length === 0
     || value.viewId !== value.viewId.trim()
   ) {
-    throw new TypeError(
+    throw new ContractError('highlight-lod-view',
       'Highlight LOD change viewId must be a nonempty trimmed string.'
     );
   }
@@ -721,7 +717,7 @@ export function requireLodChangeEvent(value) {
     1
   );
   if (value.dimensionLevel > 3) {
-    throw new TypeError(
+    throw new ContractError('highlight-lod-dimension',
       'Highlight LOD change dimension must be 1, 2, or 3.'
     );
   }
@@ -736,8 +732,8 @@ export function requireLodChangeEvent(value) {
 
 export function requireModeButtons(buttons) {
   if (!Array.isArray(buttons) || buttons.length !== SELECTION_MODES.length) {
-    throw new TypeError(
-      'Highlight modeButtons must contain exactly four current-mode buttons.'
+    throw new ContractError('highlight-mode-buttons',
+      `Highlight modeButtons must contain exactly one button a tool (${SELECTION_MODES.join(', ')}).`
     );
   }
   const modes = new Set();
@@ -750,16 +746,16 @@ export function requireModeButtons(buttons) {
       ['addEventListener', 'getAttribute', 'setAttribute']
     );
     if (!isObjectRecord(button.dataset)) {
-      throw new TypeError('Highlight mode button must expose a dataset object.');
+      throw new ContractError('highlight-mode-button-dataset', 'Highlight mode button must expose a dataset object.');
     }
     const mode = requireHighlightSelectionMode(button.dataset.mode);
     if (modes.has(mode)) {
-      throw new TypeError(`Duplicate highlight mode button: ${mode}.`);
+      throw new ContractError('highlight-mode-button-duplicate', `Duplicate highlight mode button: ${mode}.`);
     }
     modes.add(mode);
     const pressed = button.getAttribute('aria-pressed');
     if (pressed !== null && pressed !== 'true' && pressed !== 'false') {
-      throw new TypeError(
+      throw new ContractError('highlight-mode-button-pressed',
         'Highlight mode button aria-pressed must be "true", "false", or absent.'
       );
     }
@@ -769,7 +765,7 @@ export function requireModeButtons(buttons) {
     }
   }
   if (pressedCount !== 1) {
-    throw new TypeError(
+    throw new ContractError('highlight-mode-buttons-pressed',
       'Highlight mode buttons require exactly one aria-pressed="true" button.'
     );
   }
@@ -810,7 +806,7 @@ export function pickSelectModeDom(dom) {
 function readExactBoolean(button, attribute, label) {
   const value = button.getAttribute(attribute);
   if (value !== 'true' && value !== 'false') {
-    throw new TypeError(`${label} ${attribute} must be exactly "true" or "false".`);
+    throw new ContractError('highlight-boolean-attribute', `${label} ${attribute} must be exactly "true" or "false".`);
   }
   return value === 'true';
 }
@@ -839,7 +835,7 @@ export function requireSelectModeControls(controls, combines) {
   );
   const { switches, combineGroups, combineButtons } = controls;
   if (!Array.isArray(switches) || switches.length === 0) {
-    throw new TypeError('Select mode needs at least one switch.');
+    throw new ContractError('select-mode-switches', 'Select mode needs at least one switch.');
   }
   let enabled = null;
   for (const control of switches) {
@@ -849,16 +845,16 @@ export function requireSelectModeControls(controls, combines) {
       ['addEventListener', 'getAttribute', 'setAttribute']
     );
     if (control.getAttribute('role') !== 'switch') {
-      throw new TypeError('Select mode switch must carry role="switch".');
+      throw new ContractError('select-mode-switch-role', 'Select mode switch must carry role="switch".');
     }
     const checked = readExactBoolean(control, 'aria-checked', 'Select mode switch');
     if (enabled !== null && checked !== enabled) {
-      throw new TypeError('Every Select mode switch must show the same state.');
+      throw new ContractError('select-mode-switch-state', 'Every Select mode switch must show the same state.');
     }
     enabled = checked;
   }
   if (!Array.isArray(combineGroups) || combineGroups.length !== switches.length) {
-    throw new TypeError('Select mode needs one combine group per switch.');
+    throw new ContractError('select-mode-combine-groups', 'Select mode needs one combine group per switch.');
   }
   for (const group of combineGroups) {
     requireDomElement(group, 'Select mode combine group');
@@ -867,7 +863,7 @@ export function requireSelectModeControls(controls, combines) {
     !Array.isArray(combineButtons)
     || combineButtons.length !== combines.length * combineGroups.length
   ) {
-    throw new TypeError(
+    throw new ContractError('select-mode-combine-buttons',
       `Select mode needs exactly ${combines.length} combine buttons per group.`
     );
   }
@@ -880,7 +876,7 @@ export function requireSelectModeControls(controls, combines) {
       ['addEventListener', 'getAttribute', 'setAttribute']
     );
     if (!isObjectRecord(button.dataset) || !combines.includes(button.dataset.combine)) {
-      throw new TypeError(
+      throw new ContractError('select-mode-combine-name',
         'Select mode combine button must name one combine in data-combine.'
       );
     }
@@ -892,7 +888,7 @@ export function requireSelectModeControls(controls, combines) {
       'Select mode combine button'
     );
     if (pressedByCombine.has(name) && pressedByCombine.get(name) !== pressed) {
-      throw new TypeError(
+      throw new ContractError('select-mode-button-state',
         `Every Select mode ${name} button must show the same state.`
       );
     }
@@ -900,14 +896,14 @@ export function requireSelectModeControls(controls, combines) {
   }
   for (const [name, count] of counts) {
     if (count !== combineGroups.length) {
-      throw new TypeError(
+      throw new ContractError('select-mode-group-button',
         `Select mode needs one ${name} button in every combine group.`
       );
     }
   }
   const pressedCombines = combines.filter(name => pressedByCombine.get(name));
   if (pressedCombines.length !== 1) {
-    throw new TypeError('Exactly one Select mode combine must be pressed.');
+    throw new ContractError('select-mode-combine-pressed', 'Exactly one Select mode combine must be pressed.');
   }
   return { enabled, combine: pressedCombines[0] };
 }

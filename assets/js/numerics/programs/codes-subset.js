@@ -24,8 +24,8 @@ import { formatCountOf } from '../../utils/format-units.js';
 import { defineProgram } from '../program.js';
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'codes-subset': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'codes-subset': ${words}`), { code });
 }
 
 export const CODES_SUBSET = defineProgram({
@@ -35,11 +35,11 @@ export const CODES_SUBSET = defineProgram({
   shape(params, lengths) {
     const { chosen, cells } = params;
     if (!Array.isArray(chosen) || !chosen.every((code, at) => Number.isSafeInteger(code) && code >= 0 && (at === 0 || code > chosen[at - 1]))) {
-      refuse('chosen is the codes of the categories, each once, ascending.');
+      refuse('codes-subset-chosen', 'chosen is the codes of the categories, each once, ascending.');
     }
     const n = lengths.codes;
-    if (!Number.isSafeInteger(cells) || cells < 0 || cells > n) refuse(`cells is ${String(cells)}, not a whole number of the ${formatCountOf(n, 'cell')} of the codes or fewer.`);
-    if (chosen.length === 0 && (cells !== 0 || n !== 0)) refuse(`no category is chosen, and the run holds ${formatCountOf(n, 'code')} for ${formatCountOf(cells, 'cell')}: none is read.`);
+    if (!Number.isSafeInteger(cells) || cells < 0 || cells > n) refuse('codes-subset-cells', `cells is ${String(cells)}, not a whole number of the ${formatCountOf(n, 'cell')} of the codes or fewer.`);
+    if (chosen.length === 0 && (cells !== 0 || n !== 0)) refuse('codes-subset-none-chosen', `no category is chosen, and the run holds ${formatCountOf(n, 'code')} for ${formatCountOf(cells, 'cell')}: none is read.`);
     return { n, cells, codes: chosen.length === 0 ? 0 : chosen.at(-1) + 1 };
   },
 
@@ -72,10 +72,10 @@ export const CODES_SUBSET = defineProgram({
           const code = codes[row];
           parent[row] = code;
           if (code < 0 || code >= top || isChosen[code] === 0) continue;
-          if (found === cells) refuse(`the codes hold more cells of the chosen categories than the ${formatCountOf(cells, 'cell')} the run was planned for.`);
+          if (found === cells) refuse('codes-subset-more-cells', `the codes hold more cells of the chosen categories than the ${formatCountOf(cells, 'cell')} the run was planned for.`);
           subset[found++] = row;
         }
-        if (found !== cells) refuse(`the codes hold ${formatCountOf(found, 'cell')} of the chosen categories, and the run was planned for ${formatCountOf(cells, 'cell')}.`);
+        if (found !== cells) refuse('codes-subset-cell-count', `the codes hold ${formatCountOf(found, 'cell')} of the chosen categories, and the run was planned for ${formatCountOf(cells, 'cell')}.`);
       },
     },
   },

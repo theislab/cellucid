@@ -13,10 +13,15 @@ them.
     samples of different depths and twelve cells of none, low-quality cells
     (small, mitochondrial), a cell with no count and a gene with none. Gene
     names include mitochondrial, ribosomal and hemoglobin genes, and names
-    that one rule of a family takes and the other does not (``RPLP0``,
-    ``RPSA``, ``HBEGF``). The families are Cellucid's patterns
-    (``app/analysis/shared/gene-sets.js`` ``GENE_FAMILIES``, given here as the
-    var columns scanpy reads; the test checks the two agree). Then:
+    that one rule of a family takes and another does not (``RPLP0``,
+    ``RPSA`` and the kinase ``RPS6KA1``, which a rule of a digit after RPS or
+    RPL leaves out; ``HBEGF``, no hemoglobin). The families are the
+    references' rules, given here as the var columns scanpy reads: the
+    ribosomal one is scanpy's tutorial's and Best Practices'
+    ``var_names.str.startswith(("RPS", "RPL"))`` (Seurat's ``^RP[SL]``), the
+    mouse ``Rps``/``Rpl`` beside it; the test checks that Cellucid's patterns
+    (``app/analysis/shared/gene-sets.js`` ``GENE_FAMILIES``) find the same
+    genes. Then:
 
     - scanpy's ``pp.calculate_qc_metrics`` on it, every obs and var column
       with the dtype scanpy writes;
@@ -51,7 +56,18 @@ them.
     transcription with each batch clipped at its own cells; for the
     ``deviance`` two algebras of Townes et al. 2019: the closed form summed
     over the counts and the cells with none, and twice the saturated less
-    the null binomial log-likelihood.
+    the null binomial log-likelihood. And Least cells of a gene as the
+    method's lines run it: scanpy's ``filter_genes(min_cells=20)`` on the
+    matrix read (after the normalisation), its call on a copy of the genes
+    kept (``kept``, by place), for seurat_v3 with and without batches (the
+    cells of the three samples: scikit-misc's loess stops on the twelve of
+    none), seurat with batches, cell_ranger, and Pearson residuals with and
+    without batches (a clip given); the transcriptions of seurat and
+    cell_ranger binned over the genes kept; and the deviance's closed form
+    of the genes kept alone (by place among them), over every cell and in
+    each batch, with their residual variances in each batch by the dense
+    transcription (which genes tie in a batch, whose places scanpy's
+    ``argsort``, not a stable one, gives in no stated order).
 
 ``sizeFactors``
     Size factors on the same seeded matrix: scanpy's ``pp.normalize_total``
@@ -67,8 +83,12 @@ them.
     The committed synthetic Cell Ranger file
     (``tests/fixtures/compute/synthetic-counts.h5``): the float64
     transcription's flags of its cells over every cell, from scanpy's QC
-    metrics of it; its genes' binomial deviances (the closed form) and
-    scanpy's seurat_v3 normalised variances.
+    metrics of it; the binomial deviances (the closed form) of its genes in
+    20 cells or more, those genes alone, and scanpy's seurat_v3 normalised
+    variances.
+
+It runs only on the references' platform (``scripts/lib/reference_platform.py``
+says which, why, and what to do on another machine).
 
 Runs in the reference environment (``.environments/compute-references``,
 built from ``scripts/compute-references.lock``), offline; nothing at test time
@@ -97,16 +117,19 @@ from scipy import sparse
 from scipy.special import logit, xlogy
 from scipy.stats import median_abs_deviation
 from skmisc.loess import loess
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import reference_platform  # noqa: E402  (the one platform these bytes hold on)
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = ROOT / "tests" / "fixtures" / "compute" / "prepare-reference.json"
 COUNTS = ROOT / "tests" / "fixtures" / "compute" / "synthetic-counts.h5"
 SEED = 20261117
 
-# Cellucid's gene families (gene-sets.js GENE_FAMILIES), under scanpy's names (QC_FAMILY_KEYS).
+# The references' gene families, under scanpy's names (QC_FAMILY_KEYS); Cellucid's (gene-sets.js GENE_FAMILIES) must
+# find the same genes. Ribosomal: every name that starts with RPS or RPL (scanpy, Best Practices, Seurat), or mouse Rps/Rpl.
 FAMILIES = {
     "mt": r"^(MT|mt|Mt)-",
-    "ribo": r"^(RP[SL]\d|Rp[sl]\d)",
+    "ribo": r"^(RPS|RPL|Rps|Rpl)",
     "hb": r"^(HB(A1|A2|B|D|E1|G1|G2|M|Q1|Z)|Hb(a|b)-?\w*)$",
 }
 PERCENT_TOP = [20, 50, 100, 200]
@@ -132,6 +155,8 @@ TARGET_SUM = 1e4
 SPAN = 0.3
 THETA = 100.0
 GIVEN_CLIP = 5.0
+# Least cells of a gene: the method's default (Best Practices' filter_genes(min_cells=20)).
+MIN_CELLS = 20
 
 
 def plain(values) -> list:
@@ -141,7 +166,7 @@ def plain(values) -> list:
 
 def gene_names(rng: np.random.Generator, genes: int) -> list[str]:
     mito = ["MT-ND1", "MT-ND2", "MT-CO1", "MT-CO2", "MT-ATP8", "MT-ATP6", "MT-CO3", "MT-ND3", "MT-ND4L", "MT-ND4", "MT-ND5", "MT-ND6", "MT-CYB"]
-    ribo = [f"RPL{i}" for i in range(3, 18)] + [f"RPS{i}" for i in range(2, 17)] + ["RPLP0", "RPSA"]
+    ribo = [f"RPL{i}" for i in range(3, 18)] + [f"RPS{i}" for i in range(2, 17)] + ["RPLP0", "RPSA", "RPS6KA1"]
     hemo = ["HBA1", "HBA2", "HBB", "HBD", "HBEGF"]
     named = mito + ribo + hemo
     names = named + [f"G{i:04d}" for i in range(genes - len(named))]
@@ -488,8 +513,10 @@ def batched(counts: np.ndarray, codes: np.ndarray, each) -> list:
     return [each(counts[codes == code]) for code in sorted(set(codes.tolist()))]
 
 
-def scanpy_hvg(matrix: sparse.csr_matrix, flavor: str, batch: np.ndarray | None = None, **kwargs) -> dict:
-    """scanpy's own gene selection, as a person runs it: normalize_total and log1p first for seurat and cell_ranger."""
+def scanpy_hvg(matrix: sparse.csr_matrix, flavor: str, batch: np.ndarray | None = None, min_cells: int = 0, **kwargs) -> dict:
+    """scanpy's own gene selection, as a person runs it: normalize_total and log1p first for seurat and cell_ranger.
+    With `min_cells`, as the method's lines run Least cells of a gene: filter_genes on the matrix read, then the call on
+    a copy of the genes kept, whose places are `kept`."""
     adata = ad.AnnData(matrix.astype(np.float32).copy())
     if batch is not None:
         adata.obs["batch"] = pd.Categorical([str(code) for code in batch])
@@ -497,6 +524,11 @@ def scanpy_hvg(matrix: sparse.csr_matrix, flavor: str, batch: np.ndarray | None 
     if flavor in ("seurat", "cell_ranger"):
         sc.pp.normalize_total(adata, target_sum=TARGET_SUM)
         sc.pp.log1p(adata)
+    kept = None
+    if min_cells > 0:
+        kept = sc.pp.filter_genes(adata.X, min_cells=min_cells)[0]
+        adata = adata[:, kept].copy()
+    if flavor in ("seurat", "cell_ranger"):
         sc.pp.highly_variable_genes(adata, flavor=flavor, n_top_genes=HVG_TOP, **key, **kwargs)
     elif flavor == "seurat_v3":
         sc.pp.highly_variable_genes(adata, flavor=flavor, n_top_genes=HVG_TOP, span=SPAN, **key, **kwargs)
@@ -506,7 +538,9 @@ def scanpy_hvg(matrix: sparse.csr_matrix, flavor: str, batch: np.ndarray | None 
     return {
         name: plain(var[name].to_numpy(np.float64)) if var[name].dtype != bool else np.flatnonzero(var[name].to_numpy()).tolist()
         for name in var.columns
-    } | {"dtypes": {name: str(var[name].dtype) for name in var.columns}, "uns": {key: str(value) for key, value in adata.uns["hvg"].items()}}
+    } | {"dtypes": {name: str(var[name].dtype) for name in var.columns}, "uns": {key: str(value) for key, value in adata.uns["hvg"].items()}} | (
+        {} if kept is None else {"kept": np.flatnonzero(kept).tolist()}
+    )
 
 
 def plain_dict(values: dict) -> dict:
@@ -518,6 +552,8 @@ def hvg_case(seed: int) -> dict:
     counts = matrix.toarray().astype(np.float64)
     codes = np.where(samples < 0, 3, samples)
     counted = counts.sum(axis=1) > 0
+    kept = (counts > 0).sum(axis=0) >= MIN_CELLS
+    sampled = codes < 3
     with np.errstate(divide="ignore", invalid="ignore"):
         cases = {
             "seurat": plain_dict(dispersions(normalised(counts, False), "seurat")),
@@ -530,6 +566,10 @@ def hvg_case(seed: int) -> dict:
             "devianceClosed": plain(deviance_closed(counts)),
             "devianceLikelihood": plain(deviance_likelihood(counts)),
             "devianceBatches": [plain(deviance_closed(part)) for part in batched(counts, codes, lambda part: part)],
+            "seuratFiltered": plain_dict(dispersions(normalised(counts, False), "seurat", kept)),
+            "cellRangerFiltered": plain_dict(dispersions(normalised(counts, True), "cell_ranger", kept)),
+            "devianceFiltered": plain(deviance_closed(counts[:, kept])),
+            "devianceBatchesFiltered": [plain(deviance_closed(part)) for part in batched(counts[:, kept], codes, lambda part: part)],
         }
     cases["batches"] = codes.tolist()
     cases["moments"] = {"means": plain(moments64(counts)[0]), "variances": plain(moments64(counts)[1])}
@@ -542,9 +582,19 @@ def hvg_case(seed: int) -> dict:
         # references are of the cells that have counts (`counted`).
         "pearson": scanpy_hvg(matrix[counted], "pearson_residuals"),
         "pearsonBatchesClipped": scanpy_hvg(matrix[counted], "pearson_residuals", codes[counted], clip=GIVEN_CLIP),
+        # Least cells of a gene, as the method's lines run it.
+        "v3Filtered": scanpy_hvg(matrix, "seurat_v3", min_cells=MIN_CELLS),
+        "v3BatchesFiltered": scanpy_hvg(matrix[sampled], "seurat_v3", codes[sampled], min_cells=MIN_CELLS),
+        "seuratBatchesFiltered": scanpy_hvg(matrix, "seurat", codes, min_cells=MIN_CELLS),
+        "cellRangerFiltered": scanpy_hvg(matrix, "cell_ranger", min_cells=MIN_CELLS),
+        "pearsonFiltered": scanpy_hvg(matrix[counted], "pearson_residuals", min_cells=MIN_CELLS),
+        "pearsonBatchesFiltered": scanpy_hvg(matrix[counted], "pearson_residuals", codes[counted], min_cells=MIN_CELLS, clip=GIVEN_CLIP),
     }
+    cases["minCells"] = MIN_CELLS
+    cases["sampled"] = np.flatnonzero(sampled).tolist()
     cases["counted"] = np.flatnonzero(counted).tolist()
     cases["givenClip"] = GIVEN_CLIP
+    cases["residualBatchesFiltered"] = [plain(residual_variances(part, GIVEN_CLIP)) for part in batched(counts[counted][:, kept], codes[counted], lambda part: part)]
     cases["residualBatchesClipped"] = [plain(residual_variances(part, GIVEN_CLIP)) for part in batched(counts, codes, lambda part: part)]
     cases["top"] = HVG_TOP
     return cases
@@ -557,7 +607,7 @@ def hvg_synthetic(adata) -> dict:
     sc.pp.highly_variable_genes(selected, flavor="seurat_v3", n_top_genes=SYNTHETIC_TOP, span=SPAN)
     return {
         "top": SYNTHETIC_TOP,
-        "deviance": plain(deviance_closed(counts)),
+        "deviance": plain(deviance_closed(counts[:, (counts > 0).sum(axis=0) >= MIN_CELLS])),
         "v3VariancesNorm": plain(selected.var["variances_norm"].to_numpy(np.float64)),
         "v3Selected": np.flatnonzero(selected.var["highly_variable"].to_numpy()).tolist(),
     }
@@ -581,6 +631,7 @@ def reference() -> dict:
 
 
 def main() -> None:
+    reference_platform.hold(__file__)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="compare with the committed fixture instead of writing it")
     args = parser.parse_args()

@@ -80,9 +80,12 @@ test('a snapshot draws a reduced LOD level with the live view pixels and no elem
       // Settled, not merely still: a frame still owed (a draw order that
       // waits its turn to be adopted, one a frame) asks for another frame
       // without an animation, and a capture taken before it compares a
-      // pane drawn in its previous order. Frame by frame, as long as the
-      // renderer takes: the test's timeout is the fence.
-      while (!viewer.getFrameScheduleState().settled) await frames(1);
+      // pane drawn in its previous order. And drawn from its final geometry:
+      // a level is drawn by rank before its tree has landed from the worker,
+      // and the tree's order overlaps fogged points otherwise, which no frame
+      // owes until it lands. Frame by frame, as long as the renderer takes:
+      // the test's timeout is the fence.
+      while (!(viewer.getFrameScheduleState().settled && viewer.isPresentedGeometrySettled())) await frames(1);
     };
     // The snapshot takes the live camera only once the live camera is final:
     // publishing the synthetic dataset starts a zoom that eases toward its
@@ -99,10 +102,8 @@ test('a snapshot draws a reduced LOD level with the live view pixels and no elem
       viewer.setFrustumCulling(culling);
       viewer.setViewLayout('single', viewId);
       await frames(4);
-      // The LOD levels are built off the main thread; until they land a view
-      // draws full detail (level -1) and has nothing left to animate, so a
-      // settled scene is no sign the forced level is drawn: a capture taken before
-      // the levels land is of full detail.
+      // A capture is of the forced level: until there are levels a view draws
+      // full detail (level -1).
       while (viewer.getRendererStats(viewId).lodLevel !== level) await frames(1);
       await settled();
       draws.arrays = 0;

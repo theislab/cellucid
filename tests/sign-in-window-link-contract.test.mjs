@@ -226,7 +226,7 @@ test('a request waits for the window\'s hello, and ends with its own signal or w
   await browser.idle();
   assert.deepEqual(heard, [], 'nothing is asked of a window that has not spoken');
   stopped.abort(new DOMException('The opening was cancelled.', 'AbortError'));
-  await assert.rejects(withdrawn, /The opening was cancelled/);
+  await assert.rejects(withdrawn, error => error === stopped.signal.reason);
   raw.postMessage({ link: nonce, type: 'hello' });
   await link.hello;
   await browser.idle();

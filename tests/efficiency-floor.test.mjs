@@ -128,7 +128,7 @@ function sparseNode(format, parts, shape = [N, G], chunks = ENTRY_CHUNK) {
 
 /**
  * One store of every element; `X` in `layout`; a priority-ordered file when
- * `priority`. `entryChunk`: X's entries a chunk (a served store's: 2^14).
+ * `priority`. `entryChunk`: X's entries a chunk.
  */
 function storeTree(layout, { priority = false, entryChunk = ENTRY_CHUNK } = {}) {
   const next = random(11);
@@ -778,11 +778,11 @@ test('a Loom matrix (genes x cells, read transposed): a gene reads only its stri
   }
 });
 
-for (const entryChunk of [16384, 2 ** 18]) test(`a served store at 1% (X in chunks of ${entryChunk} entries): an analysis over every gene and many genes read each gene's counted entries and the next, no other byte of X`, async () => {
+for (const entryChunk of [2 ** 16, 2 ** 18]) test(`a served store at 1% (X in chunks of ${entryChunk} entries): an analysis over every gene and many genes read each gene's counted entries and the next, no other byte of X`, async () => {
   // As `cellucid serve` / `cellucid_serve` answer a dataset: priority order,
   // a gene-major X whose chunks are their values' bytes (2^18 entries a
   // chunk, `SERVED_ENTRY_CHUNK_ELEMENTS` / `.chunk_elements_served`: a request
-  // over loopback costs more than a smaller chunk moves; 2^14 as a prepared
+  // over loopback costs more than a smaller chunk moves; 2^16 as a prepared
   // file's), the prefix counts beside it. A 1% uniform subsample under the
   // file's seed is its first k rows, and a gene's open values its first
   // entries: read in part, however large the chunk.
@@ -794,11 +794,11 @@ for (const entryChunk of [16384, 2 ** 18]) test(`a served store at 1% (X in chun
   const k = reader.nObs;
   assert.equal(reader.cellSubset.prefix, k);
   // The counts probe samples a chunk read in part (raw, as served) as a
-  // matrix stored in one piece: one row's worth of values, never the chunk.
+  // matrix stored in one piece: 4,096 values where a row holds fewer, never the chunk.
   const probeMark = reads.length;
   await reader.probeMapping();
   const probed = reads.slice(probeMark).filter(read => /^X\/data\//.test(read.key));
-  assert.ok(probed.length > 0 && probed.every(read => read.end - read.start <= G * 4), `the counts probe read ${JSON.stringify(probed)}`);
+  assert.ok(probed.length > 0 && probed.every(read => read.end - read.start <= 4096 * 4), `the counts probe read ${JSON.stringify(probed)}`);
   const levels = levelsOf(N);
   const level = levels.find(size => size >= k);
   // The floor: each gene's entries below the level and the one after them.
@@ -836,6 +836,28 @@ for (const entryChunk of [16384, 2 ** 18]) test(`a served store at 1% (X in chun
     assert.deepEqual(readTwice(matrix.map(read => ({ ...read, key: read.key }))), [], `${label}: X bytes read twice`);
   }
   reader.close();
+
+  // With half the cells open, an analysis's first pass (cells among the first open ones) reads the entries counted below
+  // the smallest level that holds its cells, in the run's own batches of genes, and holds the values the file has there.
+  const { store: again, reads: halfReads } = countingStore(built.tree);
+  const half = new AnnDataReader();
+  await half.open(await openZarr(again, { decodedChunkCacheBytes: 0 }), { format: ZARR_FORMAT, name: 'served.zarr', decodedChunkBytes: 0, cellSubset: { mode: 'subsample', method: 'uniform', fraction: 0.5, seed: 0 } });
+  const mark = halfReads.length;
+  const pass = await half.getMatrixCellSubset('X', twoGroups, genes);
+  const matrix = halfReads.slice(mark).filter(read => /^X\/(indices|data)\//.test(read.key));
+  assert.ok(half.nObs > level && matrix.length > 0);
+  assert.deepEqual(matrix.filter(({ key, start, end }) => {
+    const chunk = Number(key.slice(key.lastIndexOf('/') + 1)) * entryChunk * 4;
+    return !floor.some(([from, to]) => chunk + start >= from && chunk + end <= to);
+  }), [], 'a first pass: bytes of X outside each gene\'s counted entries');
+  const at = new Map(twoGroups.map((cell, position) => [cell, position]));
+  for (const g of genes) {
+    const held = [];
+    for (let e = built.csc.indptr[g]; e < built.csc.indptr[g + 1]; e++) if (at.has(built.csc.indices[e])) held.push([at.get(built.csc.indices[e]), built.csc.data[e]]);
+    const got = Array.from({ length: pass.pointers[g + 1] - pass.pointers[g] }, (_, e) => [pass.cellIndex[pass.pointers[g] + e], pass.values[pass.pointers[g] + e]]);
+    assert.deepEqual(got, held, `a first pass: gene ${g}`);
+  }
+  half.close();
 });
 
 test('a latent space\'s columns of a subsample read the kept rows\' bytes, never the gaps between them', async () => {
@@ -1182,7 +1204,7 @@ test('the share grid judges each downstream against every cell of the same store
   const { parseShare, ratioTable } = await import('../scripts/efficiency-floor/share-grid.mjs');
   assert.deepEqual(parseShare('10%u'), { text: '10%u', cells: '10%', sample: 'uniform', fraction: 0.1 });
   assert.deepEqual(parseShare('100%'), { text: '100%', cells: '100%', sample: null, fraction: 1 });
-  assert.throws(() => parseShare('10'), /a share is a percentage/);
+  assert.throws(() => parseShare('10'), { code: 'share-text' });
   const row = (share, step, ms, servedMB, servedRequests, detail = {}) => ({ store: 's', step, share, failure: null, ms, servedMB, servedRequests, rendererMB: 500, gpuProcessMB: 100, jsMB: 0, detail });
   const rows = [
     row('100%', 'gene', 1000, 10, 100, { loadMs: 900 }),

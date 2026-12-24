@@ -7,8 +7,8 @@
  *   speech, images and embeddings included, and says nothing of what each
  *   does, so models whose id names another kind of output are left out, and
  *   a dated snapshot is left out when its undated name is listed. Newest
- *   first. `gpt-6.1-sol` is chosen until the person picks another, when the
- *   key may use it.
+ *   first. The newest Sol of the list is chosen until the person picks
+ *   another.
  * - **A call** is the Responses API (`POST /v1/responses`), streamed, with
  *   `store: false`: OpenAI keeps no copy of the conversation; this tab holds
  *   it. The person's reasoning effort is `reasoning.effort` (none chosen:
@@ -45,6 +45,8 @@ const REASONING_INCLUDE = 'reasoning.encrypted_content';
 /** Words in a model id that name an output other than a conversation with tools. */
 const NOT_CHAT = /(audio|tts|transcribe|realtime|image|embedding|moderation|whisper|search|instruct|live|translate|diarize|chat-latest|davinci|babbage|sora)/;
 const CHAT_FAMILY = /^(gpt-|o\d)/;
+/** The line of a model, which OpenAI's list says in the id alone: the word after its version. */
+const LINE = /^gpt-[\d.]+-([a-z]+)$/;
 const DATED = /-\d{4}-\d{2}-\d{2}$/;
 
 /**
@@ -74,6 +76,7 @@ function errorFor({ status, code, type, param = null, message }, retryAfterMs = 
   if (code === 'context_length_exceeded' || /context (length|window)|maximum context/i.test(message ?? '')) {
     return new ProviderError('too-long', `The conversation is too long for this model.${said}`, details);
   }
+  if (code === 'invalid_encrypted_content') return new ProviderError('reasoning', `OpenAI refused the reasoning sent back.${said}`, details);
   if (status === 403) return new ProviderError('permission', `This OpenAI API key may not do that.${said}`, details);
   if (status === 429 || code === 'rate_limit_exceeded') {
     return new ProviderError('rate', 'OpenAI asked Cellucid to slow down; Cellucid tries again shortly.', details);
@@ -269,7 +272,7 @@ function usageOf(usage) {
     input: usage?.input_tokens ?? 0,
     output: usage?.output_tokens ?? 0,
     cacheRead: usage?.input_tokens_details?.cached_tokens ?? 0,
-    cacheWrite: 0,
+    cacheWrite: usage?.input_tokens_details?.cache_write_tokens ?? 0,
   };
 }
 
@@ -324,7 +327,7 @@ export async function* openaiEventsOf(events, schemas) {
   yield { type: 'usage', ...usageOf(finished.usage) };
   const calls = (finished.output ?? []).some(item => item.type === 'function_call');
   const reason = finished.incomplete_details?.reason ?? null;
-  if (reason === 'content_filter') yield { type: 'stop', reason: 'refusal', detail: 'OpenAI\'s content filter stopped the answer.' };
+  if (reason === 'content_filter') yield { type: 'stop', reason: 'refusal' };
   else if (reason === 'max_output_tokens') yield { type: 'stop', reason: 'max-tokens' };
   else yield { type: 'stop', reason: calls ? 'tool-use' : 'end' };
 }
@@ -363,7 +366,7 @@ export function createOpenAIProvider({ fetch: fetchImpl = (input, init) => globa
     keyLabel: 'OpenAI API key',
     keyPlaceholder: 'sk-…',
     keyUrl: 'https://platform.openai.com/api-keys',
-    defaultModel: 'gpt-6.1-sol',
+    startsWith: Object.freeze({ label: 'Newest GPT Sol', line: 'sol' }),
 
     async models({ key, signal = null }) {
       const response = await providerFetch(fetchImpl, `${OPENAI_API}/v1/models`, { method: 'GET', headers: headersFor(key), signal }, WHO);
@@ -374,7 +377,7 @@ export function createOpenAIProvider({ fetch: fetchImpl = (input, init) => globa
         .filter(model => CHAT_FAMILY.test(model.id) && !NOT_CHAT.test(model.id))
         .filter(model => !(DATED.test(model.id) && ids.has(model.id.replace(DATED, ''))))
         .sort((a, b) => (b.created ?? 0) - (a.created ?? 0) || a.id.localeCompare(b.id))
-        .map(model => Object.freeze({ id: model.id, label: model.id, contextTokens: null, outputTokens: null, images: null, efforts: OPENAI_EFFORTS }));
+        .map(model => Object.freeze({ id: model.id, label: model.id, line: LINE.exec(model.id)?.[1] ?? null, contextTokens: null, outputTokens: null, images: null, efforts: OPENAI_EFFORTS }));
     },
 
     async *stream({ key, model, system, messages, tools, signal = null, outputTokens = null, effort = null }) {

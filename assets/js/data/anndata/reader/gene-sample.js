@@ -184,7 +184,11 @@ export class AnnDataReaderGeneSampleMethods {
     const matrix = this._requireMatrixElement(element);
     if (!this._indexedInSegments(matrix)) return null;
     let to = Math.min(matrix.nRows, Math.max(sample.cells, Math.floor(target)));
-    const link = pricingLink(this._link?.snapshot?.() ?? null, this._hostLink ?? null);
+    const measured = this._link?.snapshot?.() ?? null;
+    const link = pricingLink(measured, this._hostLink ?? null);
+    // What is read is decided at the price of this machine at rest, but the time said is the link's own once a
+    // delivery that kept it full has measured it: a tunnel to another machine (`ssh -L`) is a loopback address too.
+    const saidAt = link?.thisMachine === true && measured?.bandwidthMeasured === true ? measured : link;
     const valuesOnDemand = !this._readsAhead();
     const decodedChunkBytes = this._decodedChunkBytes;
     const cost = await firstGeneReadCost(this._fullRoot, this._cellSubset.nObs, {
@@ -265,7 +269,7 @@ export class AnnDataReaderGeneSampleMethods {
       bytes: read.bytes,
       keptBytes: read.keptBytes,
       requests: read.requests,
-      ms: linkPriced(link) && read.bytes > 0 ? geneReadMs(read, link) : (read.bytes === 0 ? 0 : null),
+      ms: linkPriced(saidAt) && read.bytes > 0 ? geneReadMs(read, saidAt) : (read.bytes === 0 ? 0 : null),
       index: { residentBytes, placement: placed.kind, refusal: placed.refusal ?? null, fits },
       ceiling,
     };
@@ -307,7 +311,7 @@ export class AnnDataReaderGeneSampleMethods {
     if (!Number.isSafeInteger(gene) || gene < 0 || gene >= matrix.nVars) throw new RangeError(`${matrix.label} has no gene column ${String(gene)}`);
     // Never past the rows the store holds (`held`): the reader worker reads
     // more of the matrix first (`matrixStream`).
-    const to = Math.min(matrix.nRows, this.heldOpenCells(), Math.max(sample.cells, Math.floor(target)));
+    const to = Math.min(matrix.nRows, this.heldOpenCells(element), Math.max(sample.cells, Math.floor(target)));
     if (to <= sample.cells) return sample;
     return this._track('genes', `${matrix.label} for ${formatCountOf(to, 'open cell')} (genes read for ${formatCountOf(sample.cells, 'cell')} so far)`, async readOptions => {
       const columns = await this._matrixColumns(matrix, generation, readOptions);
@@ -340,18 +344,19 @@ export class AnnDataReaderGeneSampleMethods {
   }
 
   /**
-   * How many open cells, from the first, have their matrix rows in the store:
-   * every one, unless the store holds only rows `[0, held.rows)` (a matrix
-   * read after its map: `open`'s `held`).
+   * How many open cells, from the first, have their rows of `element` in the
+   * store: every one, unless it is the matrix read after its map, of which
+   * the store holds only rows `[0, held.rows)` (`open`'s `held`): its X.
    *
    * @this {import('../reader.js').AnnDataReader}
+   * @param {string} [element]
    * @returns {number}
    */
-  heldOpenCells() {
+  heldOpenCells(element = 'X') {
     this._ensureOpen();
     const subset = this._cellSubset;
     const nOpen = subset.kept === null ? subset.nObs : subset.kept.length;
-    return this._held == null ? nOpen : heldPrefix(subset.fileRows ?? null, nOpen, this._held.rows);
+    return this._held == null || element !== 'X' ? nOpen : heldPrefix(subset.fileRows ?? null, nOpen, this._held.rows);
   }
 
   /**

@@ -5,16 +5,20 @@
 //
 //   npm run test:browser:repeat -- [spec or helper …] [--repeat=N]
 //                                  [--project=<engine> …] [--grep=<pattern>]
+//                                  [--headed]
 //
 // Each engine runs every chosen spec N times (default 5), one engine after
 // another, with one worker and no retries, as CI runs them. The command fails
 // if any single run of any test fails, and prints each engine's passed and
 // failed runs and the tests that failed.
 //
+// `--headed` runs the browsers headed, as Linux CI runs Firefox (under
+// xvfb-run, as the bounded runner's `--headed`): headless Firefox on Linux
+// has no WebGL2.
+//
 // A browser process lives as long as CI lets it (`planRepeatBatches`, the
-// bounded runner's files and tests a process): a WebKit that runs on past its
-// fortieth test can stop answering a new page's first navigation, a failure
-// no CI cell can have.
+// bounded runner's files and tests a process), so a repeat meets only what a
+// CI cell can meet.
 //
 // Without paths it runs the specs changed relative to `origin/main` (committed
 // and uncommitted, and untracked files) and every spec that imports a changed
@@ -28,7 +32,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 import {
   BROWSER_TEST_PORT_VARIABLE,
@@ -41,6 +45,8 @@ import {
   planBrowserBatchPorts,
   resolveBrowserShardLimits,
 } from './run-browser-shard-bounded.mjs';
+import { ContractError } from '../assets/js/utils/errors.js';
+import { wasStarted } from './lib/started.mjs';
 
 const REPOSITORY_ROOT = fileURLToPath(new URL('../', import.meta.url));
 const BROWSER_TESTS = 'tests/browser/';
@@ -51,24 +57,30 @@ const MAX_CAPTURE_BYTES = 64 * 1024 * 1024;
 
 const USAGE =
   'Usage: npm run test:browser:repeat -- [spec or helper path …] ' +
-  '[--repeat=N] [--project=<engine> …] [--grep=<pattern>]';
+  '[--repeat=N] [--project=<engine> …] [--grep=<pattern>] [--headed]';
 
 /**
  * @param {string[]} arguments_
- * @returns {Readonly<{paths: string[], repeat: number, projects: string[], grep: string | null}>}
+ * @returns {Readonly<{paths: string[], repeat: number, projects: string[], grep: string | null, headed: boolean}>}
  */
 export function parseRepeatArguments(arguments_) {
   const paths = [];
   const projects = [];
   let repeat = null;
   let grep = null;
+  let headed = false;
 
   for (let index = 0; index < arguments_.length; index += 1) {
     const argument = arguments_[index];
+    if (argument === '--headed') {
+      if (headed) throw new ContractError('script-option-twice', '--headed may be supplied once.');
+      headed = true;
+      continue;
+    }
     const match = /^--(repeat|project|grep)(?:=(.*))?$/s.exec(argument);
     if (match === null) {
       if (argument.startsWith('--')) {
-        throw new TypeError(`Unknown option ${argument}. ${USAGE}`);
+        throw new ContractError('repeat-option-unknown', `Unknown option ${argument}. ${USAGE}`);
       }
       paths.push(argument);
       continue;
@@ -78,25 +90,25 @@ export function parseRepeatArguments(arguments_) {
     if (value === undefined) {
       value = arguments_[index + 1];
       if (value === undefined || value.startsWith('--')) {
-        throw new TypeError(`--${name} requires a value. ${USAGE}`);
+        throw new ContractError('repeat-option-value', `--${name} requires a value. ${USAGE}`);
       }
       index += 1;
     }
     if (name === 'repeat') {
-      if (repeat !== null) throw new TypeError('--repeat may be supplied once.');
+      if (repeat !== null) throw new ContractError('script-option-twice', '--repeat may be supplied once.');
       if (!/^[1-9][0-9]*$/.test(value) || !Number.isSafeInteger(Number(value))) {
-        throw new RangeError(`--repeat must be a positive whole number; received ${JSON.stringify(value)}.`);
+        throw Object.assign(new RangeError(`--repeat must be a positive whole number; received ${JSON.stringify(value)}.`), { code: 'repeat-count' });
       }
       repeat = Number(value);
     } else if (name === 'project') {
       if (!ENGINES.includes(value)) {
-        throw new RangeError(`--project must be one of ${ENGINES.join(', ')}; received ${JSON.stringify(value)}.`);
+        throw Object.assign(new RangeError(`--project must be one of ${ENGINES.join(', ')}; received ${JSON.stringify(value)}.`), { code: 'repeat-project' });
       }
-      if (projects.includes(value)) throw new TypeError(`--project=${value} is given twice.`);
+      if (projects.includes(value)) throw new ContractError('repeat-project-twice', `--project=${value} is given twice.`);
       projects.push(value);
     } else {
-      if (grep !== null) throw new TypeError('--grep may be supplied once.');
-      if (value === '') throw new TypeError('--grep must not be empty.');
+      if (grep !== null) throw new ContractError('script-option-twice', '--grep may be supplied once.');
+      if (value === '') throw new ContractError('repeat-grep-empty', '--grep must not be empty.');
       grep = value;
     }
   }
@@ -107,6 +119,7 @@ export function parseRepeatArguments(arguments_) {
     // CI's order, so a repeated run reads like a CI matrix row.
     projects: projects.length > 0 ? ENGINES.filter(engine => projects.includes(engine)) : [...ENGINES],
     grep,
+    headed,
   });
 }
 
@@ -192,9 +205,9 @@ function git(arguments_) {
     maxBuffer: MAX_CAPTURE_BYTES,
   });
   if (result.error || result.status !== 0) {
-    throw new Error(
+    throw Object.assign(new Error(
       `git ${arguments_.join(' ')} failed: ${result.error?.message ?? result.stderr.trim()}`,
-    );
+    ), { code: 'repeat-git-failed' });
   }
   return result.stdout.split('\n').filter(line => line !== '');
 }
@@ -210,9 +223,9 @@ function repositoryPath(argument) {
   const absolute = path.resolve(process.cwd(), argument);
   const relative = path.relative(REPOSITORY_ROOT, absolute).split(path.sep).join('/');
   if (!relative.startsWith(BROWSER_TESTS) || !relative.endsWith('.mjs')) {
-    throw new RangeError(`${argument} is not a module under ${BROWSER_TESTS}.`);
+    throw Object.assign(new RangeError(`${argument} is not a module under ${BROWSER_TESTS}.`), { code: 'repeat-spec-outside' });
   }
-  if (!existsSync(absolute)) throw new RangeError(`${argument} does not exist.`);
+  if (!existsSync(absolute)) throw Object.assign(new RangeError(`${argument} does not exist.`), { code: 'repeat-spec-missing' });
   return relative;
 }
 
@@ -360,12 +373,12 @@ function testsOfSpecs(project, specs, grep, environment) {
   }
   if (report === null || result.error || result.status !== 0) {
     const reported = report?.errors?.map(error => error.message ?? String(error)).join('; ');
-    throw new Error(`Listing the specs of ${project} failed: ${result.error?.message ?? reported ?? result.stderr}`);
+    throw Object.assign(new Error(`Listing the specs of ${project} failed: ${result.error?.message ?? reported ?? result.stderr}`), { code: 'repeat-listing-failed' });
   }
   return extractBoundedShardInventory(report, project);
 }
 
-function runBatch(project, { files, repeatEach }, grep, environment, reportFile) {
+function runBatch(project, { files, repeatEach }, { grep, headed }, environment, reportFile) {
   const [ports] = planBrowserBatchPorts(environment, 1);
   rmSync(reportFile, { force: true });
   const result = spawnSync(
@@ -379,6 +392,7 @@ function runBatch(project, { files, repeatEach }, grep, environment, reportFile)
       '--retries=0',
       '--reporter=line,json',
       ...(grep === null ? [] : [`--grep=${grep}`]),
+      ...(headed ? ['--headed'] : []),
       ...files,
     ],
     {
@@ -407,7 +421,7 @@ function runBatch(project, { files, repeatEach }, grep, environment, reportFile)
   return summary;
 }
 
-function runEngine(project, specs, { repeat, grep }, environment, reportFile) {
+function runEngine(project, specs, { repeat, grep, headed }, environment, reportFile) {
   let total = { passed: 0, failed: 0, skipped: 0, failures: [], errors: [] };
   let batches;
   try {
@@ -418,7 +432,7 @@ function runEngine(project, specs, { repeat, grep }, environment, reportFile) {
   }
   for (const [index, batch] of batches.entries()) {
     console.log(`[repeat: ${project}, browser process ${index + 1} of ${batches.length}: ${batch.files.length} file(s) × ${batch.repeatEach}]`);
-    total = addRepeatSummary(total, runBatch(project, batch, grep, environment, reportFile));
+    total = addRepeatSummary(total, runBatch(project, batch, { grep, headed }, environment, reportFile));
   }
   return total;
 }
@@ -439,7 +453,8 @@ export function runRepeatedBrowserSpecs(options, environment) {
   console.log(
     `Repeating ${files.length} spec file${files.length === 1 ? '' : 's'} ${options.repeat} times in ` +
       `${options.projects.join(', ')}, one engine after another, one worker, no retries` +
-      `${options.grep === null ? '' : `, tests matching ${JSON.stringify(options.grep)}`}:\n` +
+      `${options.grep === null ? '' : `, tests matching ${JSON.stringify(options.grep)}`}` +
+      `${options.headed ? ', headed' : ''}:\n` +
       files.map(file => `  ${file} (${specs.get(file)})`).join('\n'),
   );
   if (unmapped.length > 0) {
@@ -479,10 +494,7 @@ function main() {
   if (!runRepeatedBrowserSpecs(options, process.env)) process.exitCode = 1;
 }
 
-const invokedPath = process.argv[1]
-  ? pathToFileURL(path.resolve(process.argv[1])).href
-  : null;
-if (invokedPath === import.meta.url) {
+if (wasStarted(import.meta)) {
   try {
     main();
   } catch (error) {

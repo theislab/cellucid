@@ -14,6 +14,7 @@ import {
   MAX_SMOKE_TARGET_PIXELS,
   SmokeRenderer,
   captureSmokeInputs,
+  rasterInverseViewProjection,
   sameSmokeInputs,
   smokeTargetSize,
 } from '../assets/js/rendering/smoke-cloud/smoke-renderer.js';
@@ -68,7 +69,7 @@ test('GPU smoke density rejects invalid positions before touching WebGL', () => 
       new Float32Array([Number.NaN, 0, 0]),
       { colors: colorsFor(1), dimension: 3, gridSize: 8 },
     ),
-    /component 0 must be finite/,
+    { code: 'smoke-position-finite' },
   );
   assert.throws(
     () => buildDensityTextureGPU(
@@ -76,7 +77,7 @@ test('GPU smoke density rejects invalid positions before touching WebGL', () => 
       new Float32Array([2, 2, 2]),
       { colors: colorsFor(1), dimension: 3, gridSize: 8 },
     ),
-    /at least one visible point inside.*\[-1, 1\]/,
+    { code: 'smoke-no-visible-point' },
   );
 });
 
@@ -94,7 +95,7 @@ test('GPU smoke density rejects scalar contracts before scanning point contents'
       positionsWithInvalidContent,
       { dimension: 3, gridSize: 129 },
     ),
-    /gridSize.*8 through 128/i,
+    { code: 'smoke-grid-size' },
   );
   assert.throws(
     () => buildDensityTextureGPU(
@@ -102,7 +103,7 @@ test('GPU smoke density rejects scalar contracts before scanning point contents'
       positionsWithInvalidContent,
       { dimension: 3, gamma: Number.MIN_VALUE, gridSize: 8 },
     ),
-    /gamma.*normal Float32/i,
+    { code: 'smoke-gamma' },
   );
   assert.throws(
     () => buildDensityTextureGPU(
@@ -110,7 +111,7 @@ test('GPU smoke density rejects scalar contracts before scanning point contents'
       positionsWithInvalidContent,
       { dimension: 3, gamma: Number.MAX_VALUE, gridSize: 8 },
     ),
-    /gamma.*normal Float32/i,
+    { code: 'smoke-gamma' },
   );
   assert.throws(
     () => buildDensityTextureGPU(
@@ -118,7 +119,7 @@ test('GPU smoke density rejects scalar contracts before scanning point contents'
       positionsWithInvalidContent,
       { dimension: 3, gridSize: 8, surprise: true },
     ),
-    /option "surprise" is unknown/i,
+    { code: 'smoke-option-unknown' },
   );
 });
 
@@ -174,7 +175,7 @@ test('smoke density reads a 2D or 1D source in its own layout, with zero for the
       new Float32Array([0, 0, 0, Number.NaN]),
       { colors: colorsFor(2), dimension: 2, gridSize: 8 },
     ),
-    /component 3 must be finite/,
+    { code: 'smoke-position-finite' },
   );
   assert.throws(
     () => buildDensityTextureGPU(
@@ -182,11 +183,11 @@ test('smoke density reads a 2D or 1D source in its own layout, with zero for the
       new Float32Array([0, 0, 0]),
       { dimension: 2, gridSize: 8 },
     ),
-    /exactly dimension values per point/,
+    { code: 'smoke-positions' },
   );
   assert.throws(
     () => buildDensityTextureGPU(gl, new Float32Array([0, 0, 0]), { gridSize: 8 }),
-    /requires the positions dimension/,
+    { code: 'smoke-dimension' },
   );
   for (const [dimension, positions] of [
     [2, new Float32Array([-0.5, 0.5, 0.5, -0.5])],
@@ -287,7 +288,7 @@ test('smoke preparation admits exactly the transparency bytes that encode to vis
         },
       },
     ),
-    /cannot build while the WebGL2 context is lost/,
+    { code: 'smoke-context-lost' },
   );
   assert.equal(contextLossChecks, 1);
 });
@@ -520,7 +521,7 @@ test('smoke parameter patches preflight completely before committing', () => {
   const renderer = createRendererState(createFakeGl());
   assert.throws(
     () => renderer.setParams({ density: 2, directLightIntensity: 3 }),
-    /directLightIntensity must be between 0 and 2/,
+    { code: 'smoke-number-range' },
   );
   assert.equal(renderer.density, 8);
   assert.equal(renderer.directLight, 0.06);
@@ -531,7 +532,7 @@ test('smoke parameter patches preflight completely before committing', () => {
   // Shadow rays were replaced by the pre-integrated lighting volume.
   assert.throws(
     () => renderer.setParams({ lightSamples: 4 }),
-    /parameter "lightSamples" is unknown/,
+    { code: 'smoke-parameter-unknown' },
   );
 });
 
@@ -541,11 +542,11 @@ test('smoke resolution scaling is a pure exact-size contract', () => {
   assert.equal(getResolutionScaleFactor(32), 3);
   assert.throws(
     () => getResolutionScaleFactor(),
-    /resolution must be an integer between 32 and 128/,
+    { code: 'smoke-noise-resolution' },
   );
   assert.throws(
     () => getResolutionScaleFactor(129),
-    /resolution must be an integer between 32 and 128/,
+    { code: 'smoke-noise-resolution' },
   );
 });
 
@@ -564,6 +565,34 @@ test('smoke ray-march target never exceeds the per-frame ray budget', () => {
   assert.equal(MAX_SMOKE_TARGET_PIXELS, 2560 * 1440);
 });
 
+test('a raster of part of a pane marches the pane\'s ray through each point it shows', () => {
+  // A perspective pane's inverse view-projection (column-major).
+  const invViewProj = Float32Array.from([
+    0.9, 0.05, 0.02, 0,
+    -0.03, 0.7, 0.01, 0,
+    0.4, -0.2, -0.1, -2.4,
+    0.3, 0.1, 1.9, 2.6,
+  ]);
+  const apply = (m, [x, y, z, w]) => [0, 1, 2, 3].map(row => m[row] * x + m[4 + row] * y + m[8 + row] * z + m[12 + row] * w);
+  // The whole pane is the pane's own matrix, bit for bit.
+  assert.deepEqual(rasterInverseViewProjection(invViewProj, [1, 1, 0, 0]), invViewProj);
+  // The upper-left quarter: each raster corner and centre, near and far,
+  // unprojects to the world point of the pane NDC it shows.
+  const ndcTransform = [0.5, 0.5, -0.5, 0.5];
+  const raster = rasterInverseViewProjection(invViewProj, ndcTransform);
+  for (const [x, y] of [[-1, -1], [1, 1], [-1, 1], [0, 0], [0.25, -0.75]]) {
+    for (const z of [-1, 1]) {
+      const shown = [x * 0.5 - 0.5, y * 0.5 + 0.5, z, 1];
+      const fromRaster = apply(raster, [x, y, z, 1]);
+      const fromPane = apply(invViewProj, shown);
+      fromRaster.forEach((value, k) => assert.ok(
+        Math.abs(value - fromPane[k]) <= 1e-6 * Math.max(1, Math.abs(fromPane[k])),
+        `raster NDC (${x}, ${y}, ${z}) component ${k}: ${value} vs the pane's ${fromPane[k]}`
+      ));
+    }
+  }
+});
+
 test('smoke render resolution is bounded to 0.25x through native', () => {
   const renderer = createRendererState(createFakeGl());
   renderer._pendingTextureDeletes = new Set();
@@ -574,7 +603,7 @@ test('smoke render resolution is bounded to 0.25x through native', () => {
   for (const scale of [0.2, 1.05, 2]) {
     assert.throws(
       () => renderer.setResolutionScale(scale),
-      /resolutionScale must be between 0.25 and 1/,
+      { code: 'smoke-number-range' },
     );
   }
   assert.equal(renderer.resolutionScale, 0.5);
@@ -677,7 +706,7 @@ test('a smoke target the GPU refuses is let go when its check is read, and its s
   gl.framebufferStatus = gl.FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
   assert.throws(
     () => renderer.ensureRenderTarget(400, 200),
-    /The smoke's 200×100 target could not be allocated on the GPU .*is incomplete/,
+    { code: 'smoke-target-refused' },
   );
   assert.equal(renderer.colorTex, null);
   assert.equal(renderer.framebuffer, null);
@@ -695,7 +724,7 @@ test('a smoke target the GPU refuses is let go when its check is read, and its s
   const textures = gl._state.textures.size;
   assert.throws(
     () => renderer.ensureRenderTarget(400, 200),
-    /The smoke's 200×100 target could not be allocated on the GPU .*is incomplete/,
+    { code: 'smoke-target-refused' },
   );
   assert.equal(gl._state.textures.size, textures);
 
@@ -929,7 +958,7 @@ test('a rebuild for the same arrays at the same write counts does no work; it ke
   const unnamed = { ...options() };
   delete unnamed.writes;
   assert.equal(sameSmokeInputs(captureSmokeInputs(positions, unnamed, null), positions, unnamed), false);
-  assert.throws(() => sameSmokeInputs(built, positions, options({ colors: 1 })), /count the colors and the visibility/);
+  assert.throws(() => sameSmokeInputs(built, positions, options({ colors: 1 })), { code: 'smoke-density-writes' });
 });
 
 test('the renderer answers a request identical to the volume shown before any GPU work, and only while it is shown', () => {

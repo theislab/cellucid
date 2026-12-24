@@ -122,12 +122,12 @@ function summaryOf(runs) {
   for (const { job, machine: m, result } of runs) {
     if (job.kind === 'mixed') {
       lines.push(`## ${job.name} (seed ${job.seed}, ${job.cells.toLocaleString('en')} cells, ${m.cpu}, ${m.node})`, '');
-      lines.push('| steps | branches | trackers | rec p50 / p95 ms | +accounting ms | autosave/step ms | jump p50 / max ms | undo p50 ms | delete 10 / 100 / 1000 ms | replay ms/step | chars (history.get page / history.summary) | file MiB | write s | load s | heap MiB | arrays MiB |');
+      lines.push('| steps | branches | histories | rec p50 / p95 ms | +accounting ms | autosave/step ms | jump p50 / max ms | undo p50 ms | delete 10 / 100 / 1000 ms | replay ms/step | chars (history.get page / history.summary) | file MiB | write s | load s | heap MiB | arrays MiB |');
       lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
       for (const c of result.checkpoints) {
         const del = Object.fromEntries(c.deleteStep.map(entry => [entry.below, entry.ms]));
         const get = key => (c[key] ? c[key].characters : `fails (${c.failures[key]?.message.slice(0, 40)})`);
-        lines.push(`| ${c.steps} | ${c.branches} | ${c.trackers} | ${fmt(c.recordingAll.recorder?.p50, 2)} / ${fmt(c.recordingAll.recorder?.p95, 2)} | ${fmt(c.memoryAccountingMs?.p50)} | ${fmt(c.sampledStep.autosave?.p50)} | ${fmt(c.jump?.p50)} / ${fmt(c.jump?.max)} | ${fmt(c.undo?.p50, 2)} | ${fmt(del[10])} / ${fmt(del[100])} / ${fmt(del[1000])} | ${fmt(c.replay?.msPerStep, 2)} | ${get('historyGetPage')} / ${get('historySummary')} | ${mib(c.session?.bytes)} | ${fmt(c.session?.writeMs / 1000, 2)} | ${fmt(c.session?.totalLoadMs / 1000, 2)} | ${mib(c.memory.heapUsed)} | ${mib(c.memory.arrayBuffers)} |`);
+        lines.push(`| ${c.steps} | ${c.branches} | ${c.histories} | ${fmt(c.recordingAll.recorder?.p50, 2)} / ${fmt(c.recordingAll.recorder?.p95, 2)} | ${fmt(c.memoryAccountingMs?.p50)} | ${fmt(c.sampledStep.autosave?.p50)} | ${fmt(c.jump?.p50)} / ${fmt(c.jump?.max)} | ${fmt(c.undo?.p50, 2)} | ${fmt(del[10])} / ${fmt(del[100])} / ${fmt(del[1000])} | ${fmt(c.replay?.msPerStep, 2)} | ${get('historyGetPage')} / ${get('historySummary')} | ${mib(c.session?.bytes)} | ${fmt(c.session?.writeMs / 1000, 2)} | ${fmt(c.session?.totalLoadMs / 1000, 2)} | ${mib(c.memory.heapUsed)} | ${mib(c.memory.arrayBuffers)} |`);
       }
       for (const c of result.checkpoints) {
         for (const [name, failure] of Object.entries(c.failures ?? {})) lines.push(`- at ${c.steps} steps, ${name} failed: ${failure.message} (${failure.at})`);
@@ -211,17 +211,19 @@ async function readers(options) {
   }
   // What the web app writes (its Save, `writeSharedHistory`), 1000 mixed steps.
   const stress = await createStressPage({ cells: 100_000, genes: 2_000, autosave: false, correlationCells: 2_000 });
-  await stress.history.startTracker();
+  await stress.history.startHistory();
   const recipes = ['camera', 'colorField', 'filterCategory', 'labelEdit', 'setting', 'panel'];
   for (let i = 0; stress.history.active.steps.size - 1 < 1_000; i++) {
     const [type, params] = stress.page.params[recipes[i % recipes.length]]();
     await stress.page.dispatcher.dispatch(type, params);
   }
+  const whole = await stress.history.readWhole();
   const { blob } = await writeSharedHistory({
-    snapshot: stress.history.snapshot(), shown: stress.history.shownHashes(), valueOf: hash => stress.history.pool.get(hash),
-    staleAt: stress.history.staleAt, choice: SAVE_DEFAULTS, header: stress.dataset.header, catalog: stress.page.dispatcher.catalog, version: appVersion(),
-    newTrackerId: () => 't-00000000-0000-4000-8000-0000000000ff', now: Date.now(),
+    snapshot: whole.snapshot, shown: whole.shown, valueOf: whole.valueOf,
+    staleAt: whole.staleAt, choice: SAVE_DEFAULTS, header: stress.dataset.header, catalog: stress.page.dispatcher.catalog, version: appVersion(),
+    newHistoryId: () => 't-00000000-0000-4000-8000-0000000000ff', now: Date.now(),
   });
+  whole.release();
   const webFile = path.join(options.out, 'web-app-1000.cellucid-session');
   await writeFile(webFile, Buffer.from(await blob.arrayBuffer()));
   files.push({ file: webFile, kind: 'written by the web app (its Save)', extraSteps: null, bytes: blob.size });

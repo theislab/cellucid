@@ -10,8 +10,12 @@
  * ceiling): `dev/benchmark.js` imports the bounds, `index.html` declares
  * them, and `benchmark-generation-contract.test.mjs` fails when the markup drifts.
  *
+ * Each refusal is a `ContractError` whose code names the rule broken.
+ *
  * @module app/ui/modules/benchmark/generation-contract
  */
+
+import { ContractError } from '../../../../utils/errors.js';
 
 /** Patterns the generation worker can produce. */
 export const SYNTHETIC_PATTERNS = Object.freeze([
@@ -66,7 +70,7 @@ export const MAX_SYNTHETIC_COUNT = 250_000_000;
  */
 export function assertSyntheticPattern(pattern) {
   if (!SYNTHETIC_PATTERNS.includes(pattern)) {
-    throw new RangeError(
+    throw new ContractError('synthetic-pattern',
       `Synthetic pattern must be one of ${SYNTHETIC_PATTERNS.join(', ')}; ` +
       `received ${String(pattern)}.`
     );
@@ -84,7 +88,7 @@ export function assertSyntheticCount(count) {
     count < MIN_SYNTHETIC_COUNT ||
     count > MAX_SYNTHETIC_COUNT
   ) {
-    throw new TypeError(
+    throw new ContractError('synthetic-count',
       `Synthetic point count must be one integer between ` +
       `${MIN_SYNTHETIC_COUNT} and ${MAX_SYNTHETIC_COUNT}; ` +
       `received ${String(count)}.`
@@ -123,10 +127,10 @@ export function assertGenerationRequest(request) {
     typeof request !== 'object' ||
     Array.isArray(request)
   ) {
-    throw new TypeError('Generation request must be one plain object.');
+    throw new ContractError('generation-request-record', 'Generation request must be one plain object.');
   }
   if (!Number.isSafeInteger(request.requestId) || request.requestId < 0) {
-    throw new TypeError(
+    throw new ContractError('generation-request-id',
       'Generation request id must be one non-negative safe integer.'
     );
   }
@@ -135,13 +139,13 @@ export function assertGenerationRequest(request) {
   const sourceUrl = request.sourceUrl ?? null;
   if (FETCHED_PATTERNS.includes(pattern)) {
     if (!isAbsoluteUrl(sourceUrl)) {
-      throw new TypeError(
+      throw new ContractError('generation-source-url',
         `Generation pattern "${pattern}" requires one absolute sourceUrl; ` +
         'a worker cannot resolve a document-relative one.'
       );
     }
   } else if (sourceUrl !== null) {
-    throw new TypeError(
+    throw new ContractError('generation-computed-source-url',
       `Generation pattern "${pattern}" is computed and takes no sourceUrl.`
     );
   }
@@ -163,19 +167,19 @@ export function assertGenerationResponse(response, expectedCount) {
     typeof response !== 'object' ||
     Array.isArray(response)
   ) {
-    throw new TypeError('Generation response must be one plain object.');
+    throw new ContractError('generation-response-record', 'Generation response must be one plain object.');
   }
   if (!Number.isSafeInteger(response.requestId) || response.requestId < 0) {
-    throw new TypeError(
+    throw new ContractError('generation-response-id',
       'Generation response id must be one non-negative safe integer.'
     );
   }
   if (response.ok !== true) {
-    throw new TypeError('Generation response must publish ok === true.');
+    throw new ContractError('generation-response-ok', 'Generation response must publish ok === true.');
   }
   assertSyntheticCount(expectedCount);
   if (![1, 2, 3].includes(response.dimensionLevel)) {
-    throw new TypeError(
+    throw new ContractError('generation-response-dimension',
       'Generation response dimension level must be exactly 1, 2, or 3.'
     );
   }
@@ -184,7 +188,7 @@ export function assertGenerationResponse(response, expectedCount) {
     !(response.positions instanceof Float32Array) ||
     response.positions.length !== expectedCount * response.dimensionLevel
   ) {
-    throw new TypeError(
+    throw new ContractError('generation-response-positions',
       `Generation response must carry ${expectedCount * response.dimensionLevel} Float32 position ` +
       'components.'
     );
@@ -193,9 +197,15 @@ export function assertGenerationResponse(response, expectedCount) {
     !(response.colors instanceof Uint8Array) ||
     response.colors.length !== expectedCount * 4
   ) {
-    throw new TypeError(
+    throw new ContractError('generation-response-colors',
       `Generation response must carry ${expectedCount * 4} Uint8 color ` +
       'components.'
+    );
+  }
+  // The three axes' least and greatest value (`publishPositionBounds` holds them to be finite and in order).
+  if (![response.bounds?.min, response.bounds?.max].every(corner => Array.isArray(corner) && corner.length === 3)) {
+    throw new ContractError('generation-response-bounds',
+      'Generation response must carry the bounds of its positions, three values a corner.'
     );
   }
   if (
@@ -203,7 +213,7 @@ export function assertGenerationResponse(response, expectedCount) {
     !Number.isFinite(response.elapsedMs) ||
     response.elapsedMs < 0
   ) {
-    throw new TypeError(
+    throw new ContractError('generation-response-elapsed',
       'Generation response must publish a finite non-negative elapsedMs.'
     );
   }

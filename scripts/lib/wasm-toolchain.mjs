@@ -15,6 +15,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const WASM_DIR = 'assets/wasm';
@@ -41,12 +42,12 @@ export function defaultCache() {
 
 /** What a build was asked on its command line: `[--check] [--offline] [--cache DIR]`. */
 export function buildArguments(args = process.argv.slice(2)) {
-  const at = args.indexOf('--cache');
-  return {
-    check: args.includes('--check'),
-    offline: args.includes('--offline'),
-    cache: resolve(at === -1 ? defaultCache() : args[at + 1]),
-  };
+  // Strict: an argument it does not know stops it, where a misspelt --check would write.
+  const { check = false, offline = false, cache = defaultCache() } = parseArgs({
+    args,
+    options: { check: { type: 'boolean' }, offline: { type: 'boolean' }, cache: { type: 'string' } },
+  }).values;
+  return { check, offline, cache: resolve(cache) };
 }
 
 function hostZig() {

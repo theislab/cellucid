@@ -35,7 +35,7 @@ python scripts/generate-cellucid-ready-fixtures.py
 
 from __future__ import annotations
 
-import shutil
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
@@ -44,6 +44,9 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 import zarr
+
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import zarr_v2  # noqa: E402  (the one way a fixture's Zarr store is written)
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_DIRECTORY = REPOSITORY_ROOT / "tests" / "fixtures" / "cellucid-ready"
@@ -60,7 +63,7 @@ CELLUCID = {
     # The packages' own records (an applied history, a pull), never read.
     "history_applied": '[{"step": "s4", "package": "python"}]',
     "gene_sets": {"Markers": {"genes": ["GENE_A", "GENE_B"], "description": "", "origin": "notebook"}},
-    "pulled": {"cellucid_highlight__highlight_1": {"kind": "highlight", "id": "highlight_1"}},
+    "pulled": {"cellucid_highlight__page_1__highlight_1": {"kind": "highlight", "id": "highlight_1"}},
 }
 
 
@@ -108,7 +111,7 @@ def main() -> None:
     # (`tests/helpers/zarr-corpus.mjs`).
     with tempfile.TemporaryDirectory(prefix="cellucid-ready-") as temporary:
         folder = Path(temporary) / "ready.zarr"
-        build(CELLUCID).write_zarr(folder)
+        zarr_v2.write_store(build(CELLUCID), folder)
         zarr.consolidate_metadata(str(folder))
         zip_folder(folder, FIXTURE_DIRECTORY / "ready.zarr.zip")
 

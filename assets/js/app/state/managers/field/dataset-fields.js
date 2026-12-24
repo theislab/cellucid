@@ -21,19 +21,59 @@
  */
 
 import { ChangeType, FieldSource } from '../../../utils/field-constants.js';
+import { datasetKeyOf, isDatasetField } from '../../../utils/field-identity.js';
 import { getFieldRegistry } from '../../../utils/field-registry.js';
 import { adoptScientificFieldDescriptors, runtimeObsField } from './descriptor-ownership.js';
 import { forgetOverlayRevisions } from './overlay-internals.js';
 
-/** The key the dataset lists a field under (a renamed field shows another). */
-const datasetKeyOf = field => field._originalKey || field.key;
-
-const isDatasetField = field => field?._isUserDefined !== true;
-
 /** What a highlight group holds of the field it was made from. */
-const GROUP_FIELD_KEYS = Object.freeze(['fieldKey', 'fieldIndex', 'fieldSource', 'categoryIndex', 'categoryName', 'rangeMin', 'rangeMax']);
+const GROUP_FIELD_KEYS = Object.freeze(['fieldKey', 'fieldIndex', 'fieldSource', 'categoryIndex', 'categoryName', 'rangeMin', 'rangeMax', 'known']);
+
+/**
+ * What a model's labels are shown with: its name and version (null: a file
+ * of the person's), what weakens them in a few words (null: nothing known),
+ * and the keys of the fields that hold each cell's own label, the
+ * confidence (0 to 1) with the label it is of (the voted one, where it was
+ * asked of that), and the label that came next with its confidence.
+ *
+ * @typedef {Object} Prediction
+ * @property {string} by
+ * @property {string|null} version
+ * @property {string} own
+ * @property {string|null} limit
+ * @property {string} label
+ * @property {string} confidence
+ * @property {string} second
+ * @property {string} secondConfidence
+ */
 
 export class FieldDatasetListMethods {
+  /**
+   * The labelings of the dataset that a model gave, by key, told after
+   * every mount (`app/compute/computed-data.js` `predictionsOf`).
+   *
+   * @this {import('../../core/data-state.js').DataState}
+   * @param {ReadonlyMap<string, Prediction>} predictions
+   */
+  adoptPredictions(predictions) {
+    this._predictions = predictions;
+  }
+
+  /**
+   * What is said beside the labels of `field` as a model's; null for a
+   * field no model gave, and for one the person took over: it, or a
+   * category of it, has a name of theirs, so its labels are theirs now.
+   *
+   * @this {import('../../core/data-state.js').DataState}
+   * @param {any} field
+   * @returns {Prediction|null}
+   */
+  predictionOf(field) {
+    const prediction = isDatasetField(field) && field.key === datasetKeyOf(field) ? this._predictions?.get(field.key) ?? null : null;
+    const own = field?._originalCategories;
+    return prediction !== null && own?.some((name, at) => name !== field.categories[at]) ? null : prediction;
+  }
+
   /**
    * The keys of the obs fields the person made or named on the page: each
    * field of their own shown (not deleted), and each field of the dataset

@@ -1,6 +1,6 @@
 /**
  * A computation never holds the page, shown on the developing human immune
- * system (Suo, 561,947 cells) with a UMAP of every cell under way: its row
+ * system (Suo, 560,646 cells) with a UMAP of every cell under way: its row
  * says how far it is while a person opens another row, colors the view by
  * a field, takes that back, starts a second method (it waits its turn) and
  * cancels the waiting one. The layout then lands without taking over the
@@ -47,9 +47,9 @@ import os from 'node:os';
 
 import { expect, test } from './helpers/test.mjs';
 import { act, look } from './helpers/compute-rows.mjs';
-import { skipWithoutSample } from './helpers/datasets-host.mjs';
+import { skipWithoutSample, stopServing } from './helpers/datasets-host.mjs';
 import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
-import { SUO_CELLS as CELLS, openSuo, serveSuo, stopServing } from './helpers/suo-sample.mjs';
+import { SUO_CELLS as CELLS, openSuo, serveSuo } from './helpers/suo-sample.mjs';
 import { browserLaunchOptions, requireHardwareRenderer } from '../../scripts/lib/browser-launch.mjs';
 import { BROWSER_ALONE_TAG, SUO_TAG } from '../../scripts/test-suites.mjs';
 
@@ -63,7 +63,7 @@ const ACTION_FRAME_MS = 100;
 const FRAME_BUDGET_MS = 50;
 
 test.use({
-  device: { hardwareConcurrency: os.cpus().length, gangWorkers: 'measured', kernelRuns: 'measured' },
+  device: { hardwareConcurrency: os.availableParallelism(), gangWorkers: 'measured', kernelRuns: 'measured', kernelPace: 'measured' },
   // Chromium on the GPU; the other engines are launched on it by the suite.
   launchOptions: async ({ browserName, launchOptions }, use) => {
     await use(browserName === 'chromium' ? { ...launchOptions, ...browserLaunchOptions('chromium') } : launchOptions);
@@ -261,7 +261,7 @@ test('with a UMAP of Suo under way the page answers, a second method waits and i
     await inPage('#analysis-header-computed', '^\\s*Computed \\(1\\)\\s*$');
     await expect(header('computed')).toHaveText('Computed (1)');
     await page.evaluate(() => window._cellucidCompute.queue.whenIdle());
-    const ruled = { counted: await page.evaluate(() => window.__ruleWatch.stop().during), workers: await workersNow(page) };
+    const ruled = { counted: await page.evaluate(() => window.__ruleWatch.stop()), workers: await workersNow(page) };
     const landed = await page.evaluate(() => ({
       results: window._cellucidCompute.results().map(row => [row.result, row.state, row.cells]),
       offered: window._cellucidState.getDataMapping().embeddings.enabled.map(each => each.key),

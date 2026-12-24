@@ -29,8 +29,8 @@ const SKIPPABLE_MAGIC = 0x184d2a50;
 /** zstd's `ZSTD_error_dictionary_wrong`: the frame names a dictionary. */
 const DICTIONARY_WRONG = 'a wrong dictionary';
 
-function corrupt(detail) {
-  return new ZarrFormatError(`Zstandard data is corrupt: ${detail}.`);
+function corrupt(code, detail) {
+  return new ZarrFormatError(code, `Zstandard data is corrupt: ${detail}.`);
 }
 
 function startsWithFrame(input) {
@@ -53,10 +53,10 @@ function lowered(message) {
  * @returns {Promise<Uint8Array>}
  */
 export async function zstdDecompress(input, expectedSize = null, { bound = null, choices = null } = {}) {
-  if (!startsWithFrame(input)) throw corrupt('it does not start with a Zstandard frame');
+  if (!startsWithFrame(input)) throw corrupt('zstd-not-a-frame', 'it does not start with a Zstandard frame');
   if (decoderFor('zstd', expectedSize, choices) === 'js') {
     const output = zstdInJavaScript(input, expectedSize);
-    if (bound !== null && output.length > bound) throw corrupt(`it decodes to more than the ${formatCountOf(bound, 'byte')} it may hold`);
+    if (bound !== null && output.length > bound) throw corrupt('zstd-decoded-size-over', `it decodes to more than the ${formatCountOf(bound, 'byte')} it may hold`);
     return output;
   }
   const codecs = await wasmCodecs();
@@ -64,9 +64,9 @@ export async function zstdDecompress(input, expectedSize = null, { bound = null,
     return codecs.zstd(input, expectedSize, bound);
   } catch (error) {
     if (!(error instanceof WasmCodecError)) throw error;
-    if (error.code === DICTIONARY_WRONG) {
+    if (error.reason === DICTIONARY_WRONG) {
       throw new ZarrUnsupportedError('Zstandard dictionary', 'This Zstandard data was compressed with a dictionary, which Zarr never uses and this reader does not read.');
     }
-    throw corrupt(lowered(error.message));
+    throw corrupt('zstd-native-refused', lowered(error.message));
   }
 }

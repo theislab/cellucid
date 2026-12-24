@@ -113,7 +113,7 @@ test('linked cameras group views by representation, never across representations
   assert.deepEqual(viewer.getCameraLinkGroups(), []);
   viewer.setCameraState(turned(viewer, live, 1.4));
   assert.equal(thetaOf(viewer, sameShape), 0.9);
-  assert.throws(() => viewer.setCamerasLocked('true'), /exact boolean/);
+  assert.throws(() => viewer.setCamerasLocked('true'), { code: 'camera-lock-flag' });
 });
 
 test('every view navigates by its own mode: a 2D view never makes a 3D view planar', async t => {
@@ -221,6 +221,44 @@ test('a hidden live view is in no link group', async t => {
   assert.deepEqual(viewer.getCameraLinkGroups(), []);
 });
 
+test('while a restore visits a live view the person removed, the view in focus before stays on the screen', async t => {
+  const { harness, viewer, ids } = await viewsOf(t, [['X_umap_3d', 3], ['X_pca_3d', 3]]);
+  const [live, first, second] = ids;
+  viewer.setViewCameraState(second, turned(viewer, second, -1.2));
+  const shown = () => viewer.getPresentedLayout().panes.map(pane => pane.viewId);
+  for (const linked of [true, false]) {
+    viewer.setCamerasLocked(linked);
+    focus(viewer, second);
+    viewer.setLiveViewHidden(true);
+    viewer.setViewLayout('single', second);
+    const [before] = paneMatrices(harness, 1);
+    // The visit: `state.setActiveView` of the live view, frames while it reads, then the focus put back.
+    viewer.setViewLayout('single', live);
+    assert.deepEqual(shown(), [second]);
+    const drawn = harness.context.draws.length;
+    harness.frame();
+    harness.frame();
+    assert.equal(harness.context.draws.length, drawn, 'the picture stays: the camera is the live view\'s now');
+    viewer.setViewLayout('single', second);
+    assert.deepEqual(paneMatrices(harness, 1), [before], 'and is drawn from its own camera again');
+    viewer.setLiveViewHidden(false);
+  }
+  // Side by side, with one kept view left: that one alone fills the plot.
+  viewer.removeSnapshotView(first);
+  focus(viewer, second);
+  viewer.setLiveViewHidden(true);
+  focus(viewer, live);
+  harness.frame();
+  assert.deepEqual(shown(), [second]);
+  assert.equal(viewer.getRestingLayout().panes[0].viewId, second);
+  focus(viewer, second);
+  paneMatrices(harness, 1);
+  // Shown again, the live view in focus is the one a single layout shows.
+  viewer.setLiveViewHidden(false);
+  viewer.setViewLayout('single', live);
+  assert.deepEqual(shown(), [live]);
+});
+
 test('the panes drawn and the state presented read the one link', async t => {
   const { harness, viewer, ids } = await viewsOf(t, [['X_umap_3d', 3], ['X_pca_3d', 3]]);
   const [live, kept, other] = ids;
@@ -243,4 +281,95 @@ test('the panes drawn and the state presented read the one link', async t => {
   assert.deepEqual(ownKept, linkedKept, 'which is what it showed when unlinked');
   assert.deepEqual(ownOther, linkedOther);
   assert.ok(apart(kept, live) > 0.5, 'and the camera each pane shows once unlinked');
+});
+
+test('a view the single layout does not show is presented as that layout shows it once it is selected', async t => {
+  const { viewer, ids } = await viewsOf(t, [['X_umap_3d', 3], ['X_pca_3d', 3]]);
+  const [live, linked, other] = ids;
+  viewer.setViewCameraState(other, turned(viewer, other, -1.2));
+  viewer.setCameraState(turned(viewer, live, 0.9));
+  viewer.setViewLayout('single', live);
+  const presented = viewId => {
+    const { cameraState, renderState } = viewer.getPresentedViewState(viewId);
+    return { orbit: cameraState.orbit, mvp: [...renderState.mvpMatrix], eye: renderState.cameraPosition, pane: renderState.pane };
+  };
+  const hidden = [linked, other].map(presented);
+  for (const [index, viewId] of [linked, other].entries()) {
+    viewer.setViewLayout('single', viewId);
+    assert.deepEqual(presented(viewId), hidden[index]);
+  }
+  assert.notDeepEqual(hidden[1].mvp, hidden[0].mvp, 'a view of another representation has its own camera');
+  assert.equal(viewer.getPresentedLayout().panes.length, 1, 'asking changes nothing of what is shown');
+});
+
+test('while a hidden sidebar slides away the panes keep their room, and what they come to is known', async t => {
+  const { viewer } = await viewsOf(t, [['X_umap_3d', 3]]);
+  const { cssWidth, cssHeight } = viewer.getPresentedLayout().presentedArea;
+  // Room for one column beside the sidebar, and for two without it.
+  const beside = 1 - Math.min(1, (cssHeight * 0.8) / cssWidth);
+  viewer.setViewportLeftOcclusionRatio(beside);
+  assert.deepEqual([viewer.getPresentedLayout().cols, viewer.getRestingLayout().cols], [1, 1]);
+  assert.equal(viewer.getRestingLayout(), viewer.getPresentedLayout(), 'one layout while nothing slides');
+  viewer.setViewportLeftOcclusionRatio(beside, 0);
+  assert.deepEqual([viewer.getPresentedLayout().cols, viewer.getRestingLayout().cols], [1, 2]);
+  viewer.setViewportLeftOcclusionRatio(0);
+  assert.equal(viewer.getRestingLayout(), viewer.getPresentedLayout());
+  assert.equal(viewer.getPresentedLayout().cols, 2);
+});
+
+test('a pane is drawn from the very eye it presents: its fog and its studio floor are a figure\'s to the bit', async t => {
+  // An eye recovered by inverting the view matrix is one float away from the
+  // camera's own at about every other angle, so many are asked.
+  const { harness, viewer, ids } = await viewsOf(t, [['X_umap_3d', 3], ['X_pca_2d', 2]]);
+  const { gl } = harness;
+  viewer.setBackground('studio');
+  viewer.setCamerasLocked(false);
+  /** The eye and the fog's start each pane is drawn with in one frame, by the pane's left edge. */
+  const drawn = () => {
+    const byPane = new Map();
+    const at = () => {
+      const left = gl.getParameter(gl.VIEWPORT)[0];
+      if (!byPane.has(left)) byPane.set(left, {});
+      return byPane.get(left);
+    };
+    const { uniform1f, uniform3fv } = gl;
+    gl.uniform1f = function (location, value) {
+      if (location?.name === 'u_fogNear') at().fogNear ??= Math.fround(value);
+      return uniform1f.call(this, location, value);
+    };
+    gl.uniform3fv = function (location, value) {
+      if (location?.name === 'u_eye') at().eye ??= Array.from(value);
+      return uniform3fv.call(this, location, value);
+    };
+    try {
+      harness.frame();
+    } finally {
+      gl.uniform1f = uniform1f;
+      gl.uniform3fv = uniform3fv;
+    }
+    return [...byPane.entries()].sort((a, b) => a[0] - b[0]).map(([, pane]) => pane);
+  };
+  const presented = viewId => {
+    const { cameraPosition, fogNear } = viewer.getPresentedViewState(viewId).renderState;
+    return { eye: cameraPosition, fogNear: Math.fround(fogNear) };
+  };
+  drawn();
+  for (let turn = 0; turn < 24; turn++) {
+    const [live, kept, flat] = ids;
+    viewer.setCameraState(turned(viewer, live, 0.31 + turn * 0.47));
+    viewer.setViewCameraState(kept, turned(viewer, kept, -1.2 - turn * 0.29, turn % 2 === 0 ? 'orbit' : 'free'));
+    const flatCamera = viewer.getViewCameraState(flat);
+    viewer.setViewCameraState(flat, {
+      ...flatCamera, orbit: { ...flatCamera.orbit, target: [0.1 * turn, -0.07 * turn, 0], radius: 2 + 0.13 * turn, targetRadius: 2 + 0.13 * turn },
+    });
+    const panes = drawn();
+    assert.equal(panes.length, ids.length, `turn ${turn}: every pane drawn`);
+    ids.forEach((viewId, pane) => assert.deepEqual(panes[pane], presented(viewId), `turn ${turn}: ${viewId}, drawn and presented`));
+    const { cameraPosition } = viewer.getRenderState();
+    assert.deepEqual(cameraPosition, presented(live).eye, `turn ${turn}: the live camera, told by the render state`);
+    assert.deepEqual(
+      viewer.getViewRenderState(kept, { viewportWidth: 300, viewportHeight: 300 }).cameraPosition, presented(kept).eye,
+      `turn ${turn}: a kept camera, told by its render state`,
+    );
+  }
 });

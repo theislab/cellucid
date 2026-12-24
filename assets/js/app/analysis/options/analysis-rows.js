@@ -21,6 +21,7 @@
 
 import { ANALYSIS_MODES } from './analysis-modes.js';
 import { PLACES } from '../../../words/place-names.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /**
  * @typedef {object} AnalysisRow
@@ -67,9 +68,9 @@ const isText = value => typeof value === 'string' && value.length > 0;
 export function analysisRows({ families, computedTip } = {}) {
   for (const mode of ANALYSIS_MODES) {
     if (!ANALYSIS_SECTIONS.some(section => section.id === mode.section)) {
-      throw new Error(`The analysis "${mode.id}" (${mode.title}) names the section "${mode.section}"; the sections are ${ANALYSIS_SECTIONS.map(section => section.id).join(', ')}`);
+      throw Object.assign(new Error(`The analysis "${mode.id}" (${mode.title}) names the section "${mode.section}"; the sections are ${ANALYSIS_SECTIONS.map(section => section.id).join(', ')}`), { code: 'analysis-row-section' });
     }
-    if (!isText(mode.tip)) throw new Error(`The analysis "${mode.id}" (${mode.title}) names no tip for its (i)`);
+    if (!isText(mode.tip)) throw Object.assign(new Error(`The analysis "${mode.id}" (${mode.title}) names no tip for its (i)`), { code: 'analysis-row-tip' });
   }
   /** @type {AnalysisRowSection[]} */
   const sections = ANALYSIS_SECTIONS.map(section => ({
@@ -78,16 +79,16 @@ export function analysisRows({ families, computedTip } = {}) {
       .map(({ id, name, title, stepName, tip }) => ({ id, name, title, stepName: stepName ?? title, tip, kind: 'analysis' })),
   }));
   if (families === undefined) {
-    if (computedTip !== undefined) throw new TypeError('The Computed row\'s tip is given with the method families');
+    if (computedTip !== undefined) throw new ContractError('analysis-computed-tip-place', 'The Computed row\'s tip is given with the method families');
   } else {
-    if (!Array.isArray(families)) throw new TypeError('The method families are a list of {id, title, tip}');
-    if (!isText(computedTip)) throw new TypeError('The Compute section needs the tip of its Computed row (computedTip)');
+    if (!Array.isArray(families)) throw new ContractError('analysis-method-families', 'The method families are a list of {id, title, tip}');
+    if (!isText(computedTip)) throw new ContractError('analysis-computed-tip', 'The Compute section needs the tip of its Computed row (computedTip)');
     sections.push({
       ...COMPUTE_SECTION,
       rows: [
         ...families.map(/** @returns {AnalysisRow} */ (family, index) => {
           for (const key of ['id', 'title', 'tip']) {
-            if (!isText(family?.[key])) throw new TypeError(`Method family ${isText(family?.id) ? `"${family.id}"` : index + 1} needs a ${key}`);
+            if (!isText(family?.[key])) throw new ContractError('analysis-method-family-key', `Method family ${isText(family?.id) ? `"${family.id}"` : index + 1} needs a ${key}`);
           }
           return { id: family.id, name: family.id, title: family.title, stepName: family.stepName ?? family.title, tip: family.tip, kind: 'family' };
         }),
@@ -100,7 +101,7 @@ export function analysisRows({ families, computedTip } = {}) {
   for (const key of ['id', 'name']) {
     const seen = new Set();
     for (const row of rows) {
-      if (seen.has(row[key])) throw new Error(`Two rows of the Analysis accordion have the ${key} "${row[key]}"`);
+      if (seen.has(row[key])) throw Object.assign(new Error(`Two rows of the Analysis accordion have the ${key} "${row[key]}"`), { code: 'analysis-row-key-twice' });
       seen.add(row[key]);
     }
   }

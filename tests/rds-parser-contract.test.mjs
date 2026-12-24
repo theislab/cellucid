@@ -103,9 +103,11 @@ function everyType() {
   // [9] ALTREP deferred_string of 0:2
   w.int(238).flags(2).symbol('deferred_string').flags(2).symbol('base').flags(2).flags(13).int(1).int(16).nil()
     .flags(2).flags(13).int(3).int(0).int(1).int(2).flags(13).int(1).int(0).nil();
-  // [10] ALTREP wrap_real around c(2.5, 3.5), with dim
+  // [10] ALTREP wrap_real, with dim, around c(2.5, 3.5), which still carries the names it had: the pair of the vector and what R knows of it
   w.int(238).flags(2).symbol('wrap_real').flags(2).symbol('base').flags(2).flags(13).int(1).int(14).nil()
-    .flags(19).int(2).flags(14).int(2).double(2.5).double(3.5).flags(13).int(2).int(0).int(0)
+    .flags(2).flags(14, { attr: true }).int(2).double(2.5).double(3.5)
+    .flags(2, { tag: true }).symbol('names').flags(16).int(2).chars('x').chars('y').nil()
+    .flags(13).int(2).int(NA_INTEGER).int(1)
     .flags(2, { tag: true }).symbol('dim').flags(13).int(2).int(2).int(1).nil();
   // [11] an S4 object with a NULL slot and an external pointer and builtin
   w.flags(25, { attr: true, object: true, levels: 16 })
@@ -148,7 +150,7 @@ function summary(root) {
     fun: items.fun.kind,
     seq: Array.from(items.seq.values),
     def: items.def.values,
-    wrap: [Array.from(items.wrap.values), Array.from(items.wrap.attributes.dim.values)],
+    wrap: [Array.from(items.wrap.values), Object.keys(items.wrap.attributes), Array.from(items.wrap.attributes.dim.values)],
     s4: [items.s4.kind, items.s4.s4, items.s4.attributes.empty.name, items.s4.attributes.ptr.kind, items.s4.attributes.class.values[0]],
     class: root.attributes.class.values,
   };
@@ -165,7 +167,7 @@ const EXPECTED = {
   fun: 'opaque',
   seq: [5, 6, 7, 8, 9],
   def: ['0', '1', '2'],
-  wrap: [[2.5, 3.5], [2, 1]],
+  wrap: [[2.5, 3.5], ['dim'], [2, 1]],
   s4: ['S4', true, '\u0001NULL\u0001', 'opaque', 'Thing'],
   class: ['demo'],
 };
@@ -209,6 +211,35 @@ test('the plan skips payloads and drops subtrees, and large kept payloads go to 
   assert.equal(root.items[1].skipped, true);
   assert.equal(root.items[2].kind, 'skipped');
   assert.deepEqual(root.attributes.names.values, ['big', 'small', 'gone']);
+});
+
+test('of an environment, the variables a plan names are read, from its frame and its hash table, and the rest passed over', async () => {
+  const bytes = () => {
+    const w = new Writer().header(3).flags(19).int(2);
+    // The enclosure, the frame (`a`, `self`: the environment itself), a hash table of three chains (none; `data` and `b`; none), no attributes.
+    w.int(4).int(0).int(253)
+      .flags(2, { tag: true }).symbol('a').flags(14).int(1).double(1)
+      .flags(2, { tag: true }).symbol('self').int((1 << 8) | 255).nil()
+      .flags(19).int(3).nil()
+      .flags(2, { tag: true }).symbol('data').flags(14).int(2).double(7).double(8)
+      .flags(2, { tag: true }).symbol('b').flags(16).int(1).chars('text').nil()
+      .nil().nil();
+    return w.flags(14).int(1).double(9).result();
+  };
+  const asked = [];
+  const at = bytes().length;
+  for (let split = 0; split <= at; split++) {
+    const root = await parse(bytes(), {
+      plan: { variables: path => { asked.push(path.join('')); return ['data', 'a', 'absent']; }, vector: path => (path.join('') === '[0]$a' ? 'skip' : 'keep') },
+    }, split);
+    const [environment, after] = root.items;
+    assert.deepEqual(Object.keys(environment.variables), ['a', 'data']);
+    assert.deepEqual(Array.from(environment.variables.data.values), [7, 8]);
+    assert.equal(environment.variables.a.skipped, true, 'a plan sees a variable by its name');
+    assert.deepEqual(Array.from(after.values), [9]);
+  }
+  assert.deepEqual([...new Set(asked)], ['[0]']);
+  assert.equal((await parse(bytes())).items[0].variables, null, 'none named, none read');
 });
 
 /** list(counts = <n doubles>, scale.data = <n doubles>, data = 1:2) as an S4 slot `layers`, then one more slot. */
@@ -281,6 +312,53 @@ test('a kept element passed over while the file streamed is read again; a droppe
   assert.equal(inMemory.root.attributes.layers.items[1].kind, 'skipped');
 });
 
+test('a list told to the plan by its elements: one is dropped, one passed over until it is asked for, then read in one more pass', async () => {
+  const w = new Writer().header(3);
+  const doubles = (n, sign) => {
+    w.int(n);
+    for (let i = 0; i < n; i++) w.double(sign * i);
+  };
+  w.flags(19, { attr: true }).int(3);
+  // A large vector with a dim, as R writes a dense matrix, one without, and a second matrix.
+  w.flags(14, { attr: true });
+  doubles(50, 1);
+  w.flags(2, { tag: true }).symbol('dim').flags(13).int(2).int(10).int(5).nil();
+  w.flags(14);
+  doubles(50, -1);
+  w.flags(14, { attr: true });
+  doubles(40, 2);
+  w.flags(2, { tag: true }).symbol('dim').flags(13).int(2).int(10).int(4).nil();
+  w.flags(2, { tag: true }).symbol('names').flags(16).int(3).chars('a').chars('b').chars('c').nil();
+  const told = [];
+  const plan = {
+    object: (path, item) => {
+      told.push([path.join(''), item.type, item.attributes]);
+      if (item.type === 'list') return 'elements';
+      return item.attributes ? 'later' : 'drop';
+    },
+  };
+  for (const bytes of [gzipSync(w.result()), w.result()]) {
+    told.length = 0;
+    const read = [];
+    const file = { size: bytes.length, read: async (offset, length) => { read.push(length); return bytes.subarray(offset, offset + length); } };
+    const parsed = await readRFile(file, { plan, inlineElements: 10 });
+    assert.deepEqual(told, [['', 'list', true], ['[0]', 'double', true], ['[1]', 'double', false], ['[2]', 'double', true]]);
+    const [a, b, c] = parsed.root.items;
+    assert.equal(b.kind, 'skipped');
+    assert.deepEqual(Array.from(a.attributes.dim.values), [10, 5], 'what a passed object says of itself is read');
+    assert.deepEqual(parsed.root.attributes.names.values, ['a', 'b', 'c']);
+    if (parsed.random) {
+      // A file read by ranges passes nothing over: each payload is a region of the file.
+      assert.equal(a.region.store, 'file');
+      continue;
+    }
+    assert.equal(a.values, null);
+    await parsed.readLater([c]);
+    assert.deepEqual(Array.from(c.values), Array.from({ length: 40 }, (_, i) => 2 * i));
+    assert.equal(a.values, null, 'what is not asked for is not read');
+  }
+});
+
 test('an uncompressed file is read by ranges: payloads are jumped over, never read', async () => {
   const w = new Writer().header(3);
   w.flags(19).int(2);
@@ -310,15 +388,15 @@ test('damaged streams fail with where they failed', async () => {
     await assert.rejects(parse(bytes.subarray(0, cut)), RdsFormatError, `cut at ${cut}`);
   }
   const unknown = new Writer().header(3).flags(19).int(1).int(99).result();
-  await assert.rejects(parse(unknown), error => error instanceof RdsFormatError && /unknown type 99/.test(error.message) && /\[0\]/.test(error.message));
+  await assert.rejects(parse(unknown), { code: 'rds-item-type' });
   const reference = new Writer().header(3).int((7 << 8) | 255).result();
-  await assert.rejects(parse(reference), /reference to item 7 of 0/);
+  await assert.rejects(parse(reference), { code: 'rds-reference' });
   const negative = new Writer().header(3).flags(13).int(-5).result();
-  await assert.rejects(parse(negative), /length -5/);
+  await assert.rejects(parse(negative), { code: 'rds-vector-length' });
   const ascii = new Uint8Array([0x41, 0x0a, 0, 0]);
   await assert.rejects(readHeader(XdrReader.ofStream(split(ascii, 4))), RdsUnsupportedError);
   const version = new Writer().raw([0x58, 0x0a]).int(4).result();
-  await assert.rejects(readHeader(XdrReader.ofStream(split(version, version.length))), /version 4/);
+  await assert.rejects(readHeader(XdrReader.ofStream(split(version, version.length))), { name: 'RdsUnsupportedError', feature: 'serialization version 4' });
 });
 
 test('a character vector or list is held as its elements arrive, never at the length it declares', async () => {

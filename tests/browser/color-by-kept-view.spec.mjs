@@ -67,7 +67,7 @@ test('every kind of field colors a kept view and the live view, by the action an
   const errors = observeErrors(page);
   await open(page);
   expect((await dispatch(page, 'color.by', { field: { source: 'obs', key: 'cell_type' } })).outcome.field).toBe('cell_type');
-  expect((await dispatch(page, 'view.keep', {})).outcome).toEqual({ view: 'View 2' });
+  expect((await dispatch(page, 'view.keep', {})).outcome).toEqual({ view: 'View 2', of: 'View 1', selected: true });
 
   // On the kept view: a gene, a continuous column, a category, a gene's copy.
   for (const [field, kind] of [

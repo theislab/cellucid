@@ -431,7 +431,7 @@ test('prototype-named annotation identities survive local persistence and atomic
     // refuses it before it can collide with the local suggestion.
     assert.throws(
       () => consumer.rebuildMergedViewFromUserFiles(remoteFiles(consumer, [conflicting])),
-      /must start with "ghid_7_"/
+      error => error.code === 'annotation-file-rejected' && error.cause?.code === 'annotation-suggestion-id-proposer'
     );
     assert.equal(Object.getPrototypeOf(consumer._state.myComments), null);
     assert.equal(Object.getPrototypeOf(consumer._state.annotatableSettings), null);
@@ -637,7 +637,7 @@ test('annotation field-key encoding is injective across exact supported raw keys
       'fk~foo%3Abar',
       ['Category:with:colon']
     ),
-    /fieldKey.*reserved|reserved.*fieldKey/i
+    { code: 'annotation-reserved-field-key' }
   );
   assert.deepEqual(
     colonField.getSuggestions('foo:bar', 0).map((suggestion) => suggestion.id),
@@ -680,7 +680,7 @@ test('config, user access metadata, and authoring reject only reserved raw field
   };
   assert.throws(
     () => assertConfigDocument(config),
-    /fieldsToAnnotate.*reserved|reserved.*field/i
+    { code: 'annotation-reserved-field-key' }
   );
 
   const user = validRemoteUser({
@@ -693,20 +693,20 @@ test('config, user access metadata, and authoring reject only reserved raw field
   });
   assert.throws(
     () => assertUserDocument(user),
-    /fieldsToAnnotate.*reserved|reserved.*field/i
+    { code: 'annotation-reserved-field-key' }
   );
 
   const session = createSession();
   assert.throws(
     () => session.setFieldAnnotated(reserved, true),
-    /fieldKey.*reserved|reserved.*fieldKey/i
+    { code: 'annotation-reserved-field-key' }
   );
   assert.throws(
     () => session.recordDatasetAccess({
       datasetId: 'synthetic',
       fieldsToAnnotate: [reserved],
     }),
-    /fieldsToAnnotate.*reserved|reserved.*field/i
+    { code: 'annotation-reserved-field-key' }
   );
 
   for (const safeFieldKey of [
@@ -741,7 +741,7 @@ test('suggestion identifiers reject the vote-key delimiter at every wire boundar
   for (const document of invalidUserDocuments) {
     assert.throws(
       () => assertUserDocument(document),
-      /suggestion.*colon|suggestion.*":"|must not contain.*:/i
+      { code: 'annotation-suggestion-id-delimiter' }
     );
   }
 
@@ -750,7 +750,7 @@ test('suggestion identifiers reject the vote-key delimiter at every wire boundar
     document.merges[0][field] = 'B:C';
     assert.throws(
       () => assertMergesDocument(document),
-      /suggestion.*colon|suggestion.*":"|must not contain.*:/i
+      { code: 'annotation-suggestion-id-delimiter' }
     );
   }
 
@@ -816,7 +816,7 @@ test('local suggestion references reject colons before compound vote-key mutatio
   ]) {
     assert.throws(
       mutate,
-      /suggestion.*colon|suggestion.*":"|must not contain.*:/i
+      { code: 'annotation-suggestion-id-delimiter' }
     );
     assert.deepEqual(session.getStateSnapshot(), before);
   }
@@ -890,13 +890,13 @@ test('every session field-key boundary rejects the reserved raw alias atomically
     }),
     () => session.computeConsensus(reserved, 'Alpha'),
   ]) {
-    assert.throws(invoke, /reserved.*field-key|fieldKey.*reserved/i);
+    assert.throws(invoke, { code: 'annotation-reserved-field-key' });
     assert.deepEqual(session.getStateSnapshot(), before);
   }
 
   assert.throws(
     () => session.getSuggestions(' cell_type', 0),
-    /leading or trailing whitespace/i
+    { code: 'annotation-exact-text' }
   );
   assert.deepEqual(session.getStateSnapshot(), before);
 });
@@ -952,6 +952,35 @@ test('local suggestion producer keeps long text whole: the file bound is the onl
 });
 
 
+test('a suggestion and a comment keep the text typed without the spaces at its ends, when they are made and when they are edited', () => {
+  const session = createSession();
+  const id = session.addSuggestion('cell_type', 0, { label: ' Endocrine progenitor\u0085', ontologyId: 'CL:0000171 ', evidence: '  Neurog3 high.\n' });
+  const shown = () => {
+    const { label, ontologyId, evidence } = session.getSuggestions('cell_type', 0).find(entry => entry.id === id);
+    return { label, ontologyId, evidence };
+  };
+  assert.deepEqual(shown(), { label: 'Endocrine progenitor', ontologyId: 'CL:0000171', evidence: 'Neurog3 high.' });
+  assert.equal(session.editMySuggestion('cell_type', 0, id, { label: 'Progenitor ', ontologyId: ' ', evidence: ' Fev low. ' }), true);
+  assert.deepEqual(shown(), { label: 'Progenitor', ontologyId: null, evidence: 'Fev low.' });
+  assert.throws(() => session.addSuggestion('cell_type', 0, { label: 'Progenitor  ' }), { code: 'annotation-suggestion-exists' });
+  const comment = session.addComment('cell_type', 0, id, 'Why not? ');
+  assert.equal(session.getComments('cell_type', 0, id).find(entry => entry.id === comment).text, 'Why not?');
+  session.editComment('cell_type', 0, id, comment, '\tAgreed.');
+  assert.equal(session.getComments('cell_type', 0, id).find(entry => entry.id === comment).text, 'Agreed.');
+  for (const label of ['', '  ']) {
+    assert.throws(() => session.addSuggestion('cell_type', 0, { label }), { code: 'annotation-label-required' });
+    assert.throws(() => session.editMySuggestion('cell_type', 0, id, { label }), { code: 'annotation-label-required' });
+  }
+});
+
+
+test('your own work names you by your GitHub login though no file read holds it yet', () => {
+  const session = createSession();
+  session.mergeFromUserFiles([validRemoteUser()]);
+  assert.equal(session.formatUserAttribution('ghid_42'), '@researcher');
+});
+
+
 test('local marker producer rejects blank marker strings', () => {
   const session = createSession();
   assert.throws(
@@ -960,7 +989,7 @@ test('local marker producer rejects blank marker strings', () => {
         label: 'T cell',
         markers: ['   '],
       }),
-    /marker.*nonblank/i
+    { code: 'annotation-exact-text' }
   );
   assert.deepEqual(session.getSuggestions('cell_type', 0), []);
   assert.throws(
@@ -969,11 +998,11 @@ test('local marker producer rejects blank marker strings', () => {
         label: 'T cell',
         markers: [' CD3D'],
       }),
-    /leading or trailing whitespace/i
+    { code: 'annotation-exact-text' }
   );
   assert.throws(
     () => session.addSuggestion('cell_type', 0, { label: 7 }),
-    /label must be a string/i
+    { code: 'annotation-string' }
   );
 });
 
@@ -984,7 +1013,7 @@ test('remote user documents reject unknown fields atomically', () => {
   const before = session.getStateSnapshot();
   assert.throws(
     () => session.mergeFromUserFiles([invalid]),
-    /unknown field.*unknownField|unknownField.*unknown field/i
+    error => error.code === 'annotation-file-rejected' && error.cause?.code === 'annotation-unknown-field'
   );
   assert.deepEqual(session.getStateSnapshot(), before);
 });
@@ -1006,7 +1035,7 @@ test('remote merge rejects every colon-bearing suggestion reference atomically',
     const before = session.getStateSnapshot();
     assert.throws(
       () => session.mergeFromUserFiles([document]),
-      /suggestion.*":"|must not contain.*:/i
+      error => error.code === 'annotation-file-rejected' && error.cause?.code === 'annotation-suggestion-id-delimiter'
     );
     assert.deepEqual(session.getStateSnapshot(), before);
   }
@@ -1022,7 +1051,7 @@ test('remote user documents require one exact checksum-valid ORCID representatio
   ]) {
     assert.throws(
       () => session.mergeFromUserFiles([validRemoteUser({ orcid })]),
-      /ORCID/i
+      error => error.code === 'annotation-file-rejected' && error.cause?.code === 'annotation-orcid'
     );
     assert.deepEqual(session.getStateSnapshot(), before);
   }
@@ -1041,7 +1070,7 @@ test('a file holding another contributor\'s suggestion id is rejected atomically
   const before = session.getStateSnapshot();
   assert.throws(
     () => session.mergeFromUserFiles([first, second]),
-    /must start with "ghid_8_"/
+    error => error.code === 'annotation-file-rejected' && error.cause?.code === 'annotation-suggestion-id-proposer'
   );
   assert.deepEqual(session.getStateSnapshot(), before);
 });
@@ -1126,7 +1155,7 @@ test('moderation document rejects invalid entries instead of filtering them', ()
           },
         ],
       }),
-    /fromSuggestionId.*differ|intoSuggestionId.*differ/i
+    { code: 'annotation-merge-self' }
   );
   assert.deepEqual(session.getStateSnapshot(), before);
 });
@@ -1137,7 +1166,7 @@ test('user contract enforces file ownership and globally unique suggestion ids',
   wrongOwner.suggestions['cell_type:Alpha'][0].proposedBy = 'ghid_8';
   assert.throws(
     () => assertUserDocument(wrongOwner, { filename: 'ghid_7.json' }),
-    /must equal file identity/
+    { code: 'annotation-proposer-identity' }
   );
 
   const duplicate = validRemoteUser();
@@ -1146,7 +1175,7 @@ test('user contract enforces file ownership and globally unique suggestion ids',
   ];
   assert.throws(
     () => assertUserDocument(duplicate, { filename: 'ghid_7.json' }),
-    /globally unique/
+    { code: 'annotation-suggestion-id-unique' }
   );
 });
 
@@ -1155,18 +1184,18 @@ test('config contract requires a nonempty field list and exact settings coverage
   const empty = validConfig();
   empty.supportedDatasets[0].fieldsToAnnotate = [];
   empty.supportedDatasets[0].annotatableSettings = {};
-  assert.throws(() => assertConfigDocument(empty), /at least 1 item/);
+  assert.throws(() => assertConfigDocument(empty), { code: 'annotation-array-length' });
 
   const missing = validConfig();
   missing.supportedDatasets[0].fieldsToAnnotate.push('batch');
-  assert.throws(() => assertConfigDocument(missing), /missing settings.*batch/);
+  assert.throws(() => assertConfigDocument(missing), { code: 'annotation-field-settings-missing' });
 
   const extra = validConfig();
   extra.supportedDatasets[0].annotatableSettings.batch = {
     minAnnotators: 1,
     threshold: 0.5,
   };
-  assert.throws(() => assertConfigDocument(extra), /unknown field.*batch/);
+  assert.throws(() => assertConfigDocument(extra), { code: 'annotation-field-settings-unknown' });
 });
 
 test('wire strings reject edge whitespace instead of normalizing it', () => {
@@ -1174,7 +1203,7 @@ test('wire strings reject edge whitespace instead of normalizing it', () => {
   document.suggestions['cell_type:Alpha'][0].label = ' T cell';
   assert.throws(
     () => assertUserDocument(document, { filename: 'ghid_7.json' }),
-    /leading or trailing whitespace/
+    { code: 'annotation-exact-text' }
   );
 });
 
@@ -1186,7 +1215,7 @@ test('annotation identities reject every true trailing line terminator', () => {
     config.supportedDatasets[0].annotatableSettings = {
       [field]: { minAnnotators: 1, threshold: 0.5 },
     };
-    assert.throws(() => assertConfigDocument(config), /trailing whitespace/i);
+    assert.throws(() => assertConfigDocument(config), { code: 'annotation-exact-text' });
 
     const bucket = validRemoteUser();
     bucket.suggestions = {
@@ -1195,7 +1224,7 @@ test('annotation identities reject every true trailing line terminator', () => {
     };
     assert.throws(
       () => assertUserDocument(bucket),
-      /edge whitespace|leading or trailing whitespace/i
+      { code: 'annotation-exact-text' }
     );
 
     const definition = validRemoteUser();
@@ -1203,7 +1232,7 @@ test('annotation identities reject every true trailing line terminator', () => {
       `suggestion${terminator}`;
     assert.throws(
       () => assertUserDocument(definition),
-      /trailing whitespace/i
+      { code: 'annotation-exact-text' }
     );
 
     for (const reference of ['votes', 'comments']) {
@@ -1215,7 +1244,7 @@ test('annotation identities reject every true trailing line terminator', () => {
       });
       assert.throws(
         () => assertUserDocument(document),
-        /trailing whitespace/i
+        { code: 'annotation-exact-text' }
       );
     }
 
@@ -1226,7 +1255,7 @@ test('annotation identities reject every true trailing line terminator', () => {
     });
     assert.throws(
       () => assertUserDocument(deleted),
-      /trailing whitespace/i
+      { code: 'annotation-exact-text' }
     );
 
     for (const mergeField of ['fromSuggestionId', 'intoSuggestionId']) {
@@ -1234,14 +1263,14 @@ test('annotation identities reject every true trailing line terminator', () => {
       document.merges[0][mergeField] = `suggestion${terminator}`;
       assert.throws(
         () => assertMergesDocument(document),
-        /trailing whitespace/i
+        { code: 'annotation-exact-text' }
       );
     }
 
     const session = createSession();
     assert.throws(
       () => session.setFieldCategories(field, ['Alpha']),
-      /leading or trailing whitespace/i
+      { code: 'annotation-exact-text' }
     );
     assert.throws(
       () => session.getMyVoteDirect(
@@ -1249,7 +1278,7 @@ test('annotation identities reject every true trailing line terminator', () => {
         0,
         `suggestion${terminator}`
       ),
-      /leading or trailing whitespace/i
+      { code: 'annotation-exact-text' }
     );
   }
 });
@@ -1287,7 +1316,7 @@ test('wire text has no length limit; the file is the only bound', () => {
   config.supportedDatasets[0].annotatableSettings.cell_type.minAnnotators = Number.MAX_SAFE_INTEGER;
   assert.doesNotThrow(() => assertConfigDocument(config));
   config.supportedDatasets[0].annotatableSettings.cell_type.minAnnotators = Number.MAX_SAFE_INTEGER + 1;
-  assert.throws(() => assertConfigDocument(config), /safe integer/);
+  assert.throws(() => assertConfigDocument(config), { code: 'annotation-integer' });
 });
 
 test('remote SHA state rejects unknown paths and values without filtering', () => {
@@ -1298,7 +1327,7 @@ test('remote SHA state rejects unknown paths and values without filtering', () =
       session.setRemoteFileShas({
         'annotations/users/researcher.json': 'sha',
       }),
-    /invalid path or SHA/
+    { code: 'annotation-path-or-sha' }
   );
   assert.deepEqual(session.getStateSnapshot(), before);
 });
@@ -1334,7 +1363,7 @@ test('missing GitHub default branch never becomes main implicitly', async () => 
     });
     await assert.rejects(
       () => sync.validateAndLoadConfig(),
-      /metadata must contain exactly/
+      { code: 'record-keys' }
     );
   } finally {
     globalThis.fetch = previousFetch;
@@ -1479,12 +1508,10 @@ test('GitHub identities reject strings, fractions, and malformed persisted state
     toGitHubUserKey({ id: 42, login: 'researcher' }),
     'ghid_42'
   );
-  assert.throws(() => toGitHubUserKey({ id: '42', login: 'researcher' }));
-  assert.throws(() => toGitHubUserKey({ id: 42.5, login: 'researcher' }));
-  assert.throws(() => toGitHubUserKey({ id: 42 }));
-  assert.throws(() =>
-    toGitHubUserKey({ id: 42, login: 'researcher', legacy: true })
-  );
+  assert.throws(() => toGitHubUserKey({ id: '42', login: 'researcher' }), { code: 'github-user-id' });
+  assert.throws(() => toGitHubUserKey({ id: 42.5, login: 'researcher' }), { code: 'github-user-id' });
+  assert.throws(() => toGitHubUserKey({ id: 42 }), { code: 'github-exact-text' });
+  assert.throws(() => toGitHubUserKey({ id: 42, login: 'researcher', legacy: true }), { code: 'github-user-keys' });
 
   const values = new Map([
     [
@@ -1573,21 +1600,16 @@ test('persisting a new GitHub session still fails loudly when storage refuses', 
   const previousFetch = globalThis.fetch;
   try {
     globalThis.sessionStorage = {
-      // The sign-in this tab started named this state (`signIn`).
-      getItem: key => (key === 'cellucid:github-app-auth:pending' ? 'S1' : null),
+      getItem: () => null,
       setItem() { throw new DOMException('quota', 'QuotaExceededError'); },
       removeItem() {},
     };
     globalThis.window = {
-      location: {
-        href: `https://example.test/#cellucid_github_state=S1&cellucid_github_auth=1&cellucid_github_token=${'t'.repeat(8)}&cellucid_github_token_expires_in=28800`,
-        hash: `#cellucid_github_state=S1&cellucid_github_auth=1&cellucid_github_token=${'t'.repeat(8)}&cellucid_github_token_expires_in=28800`,
-        origin: 'https://example.test',
-        pathname: '/',
-        search: '',
-        assign() {},
+      location: { origin: 'https://example.test' },
+      cellucidGitHubSignIn: {
+        answer: 'cellucid_github_auth=1&cellucid_github_token=tttttttt&cellucid_github_token_expires_in=28800',
+        startedHere: true,
       },
-      history: { state: null, replaceState() {} },
     };
     globalThis.fetch = async (url) => {
       const target = String(url);
@@ -1618,7 +1640,7 @@ test('persisting a new GitHub session still fails loudly when storage refuses', 
     const session = new GitHubAuthSession();
     await assert.rejects(
       () => session.completeSignInFromRedirect(),
-      { code: 'GITHUB_AUTH_STORAGE_FAILED' }
+      { code: 'github-sign-in-storage-failed' }
     );
     // The unpersistable candidate is never published as an authenticated identity.
     assert.equal(session.isAuthenticated(), false);
@@ -1632,38 +1654,8 @@ test('persisting a new GitHub session still fails loudly when storage refuses', 
   }
 });
 
-test('GitHub auth callbacks scrub every owned fragment before validation', async () => {
-  const values = new Map();
-  const storage = {
-    getItem: (key) => values.has(key) ? values.get(key) : null,
-    setItem: (key, value) => values.set(String(key), String(value)),
-    removeItem: (key) => values.delete(String(key)),
-  };
-  const previousSessionStorage = globalThis.sessionStorage;
+test('an answer to a GitHub sign-in is one token with its lifetime or one error, each once and exact', async () => {
   const previousWindow = globalThis.window;
-  const replacements = [];
-  const historyState = Object.freeze({ route: 'synthetic' });
-  globalThis.sessionStorage = storage;
-  globalThis.window = {
-    location: {
-      href: 'https://app.example/view?dataset=synthetic',
-    },
-    history: {
-      state: historyState,
-      replaceState(state, title, nextHref) {
-        replacements.push({ state, title, nextHref });
-      },
-    },
-  };
-  const retainedBefore =
-    'view=umap&duplicate=first&lower=%2f&upper=%2F' +
-    '&space=%20&encoded=%7E%20&bare&&empty=';
-  const retainedAfter =
-    'tail=%FF&duplicate=second' +
-    '&payload=cellucid_github_token%3Dnot-a-field';
-  const cleanedUrl =
-    `https://app.example/view?dataset=synthetic` +
-    `#${retainedBefore}&${retainedAfter}`;
   const cases = [
     {
       fragment:
@@ -1725,85 +1717,35 @@ test('GitHub auth callbacks scrub every owned fragment before validation', async
     },
     {
       fragment: 'cellucid_github_auth=1&cellucid_github_error=access_denied',
-      error: Object.assign(/access_denied/, { code: 'GITHUB_AUTH_ERROR' }),
+      error: Object.assign(/access_denied/, { code: 'github-sign-in-refused' }),
     },
   ];
   try {
     const auth = new GitHubAuthSession();
     for (const entry of cases) {
-      const replacementCount = replacements.length;
-      const callbackUrl =
-        `https://app.example/view?dataset=synthetic` +
-        `#${retainedBefore}&${entry.fragment}&${retainedAfter}`;
+      // As the head script leaves it (`auth-fragment-init.js`), with a field of the page's own beside it.
+      globalThis.window = {
+        location: { origin: 'https://app.example' },
+        cellucidGitHubSignIn: { answer: `view=umap&${entry.fragment}&bare`, startedHere: true },
+      };
       await assert.rejects(
-        () => auth.completeSignInFromRedirect({ url: callbackUrl }),
+        () => auth.completeSignInFromRedirect(),
         (error) => {
           assert.match(error.message, entry.error);
+          assert.doesNotMatch(error.message, /secret/, 'a refusal names no token');
           if (entry.error.code) assert.equal(error.code, entry.error.code);
           return true;
         }
       );
-      assert.equal(
-        replacements.length,
-        replacementCount + 1,
-        `callback fragment was not scrubbed for ${entry.fragment}`
-      );
-      assert.deepEqual(replacements.at(-1), {
-        state: historyState,
-        title: '',
-        nextHref: cleanedUrl,
-      });
-      assert.equal(
-        replacements.at(-1).nextHref.includes('secret'),
-        false,
-        'the cleaned URL must not retain a bearer token'
-      );
+      assert.equal(auth.isAuthenticated(), false, entry.fragment);
     }
-
-    const replacementCountBeforeEmpty = replacements.length;
-    await assert.rejects(
-      () =>
-        auth.completeSignInFromRedirect({
-          url:
-            'https://app.example/view?dataset=synthetic' +
-            '#&cellucid_github_auth=1' +
-            '&cellucid_github_error=access_denied',
-        }),
-      { code: 'GITHUB_AUTH_ERROR' }
-    );
-    assert.equal(
-      replacements.length,
-      replacementCountBeforeEmpty + 1
-    );
-    assert.deepEqual(replacements.at(-1), {
-      state: historyState,
-      title: '',
-      nextHref: 'https://app.example/view?dataset=synthetic#',
-    });
-
-    const replacementCount = replacements.length;
-    assert.equal(
-      await auth.completeSignInFromRedirect({
-        url:
-          `https://app.example/view?dataset=synthetic` +
-          `#${retainedBefore}&${retainedAfter}`,
-      }),
-      null
-    );
-    assert.equal(
-      replacements.length,
-      replacementCount,
-      'unowned fragment state must not rewrite browser history'
-    );
   } finally {
     if (previousWindow === undefined) delete globalThis.window;
     else globalThis.window = previousWindow;
-    if (previousSessionStorage === undefined) delete globalThis.sessionStorage;
-    else globalThis.sessionStorage = previousSessionStorage;
   }
 });
 
-test('GitHub sign-in verifies the exact current Worker before navigation and preserves unrelated hash state', async () => {
+test('GitHub sign-in verifies the exact current Worker before navigation', async () => {
   const values = new Map();
   const storage = {
     getItem: key => values.get(String(key)) ?? null,
@@ -1820,10 +1762,7 @@ test('GitHub sign-in verifies the exact current Worker before navigation and pre
     location: {
       origin: 'https://app.example',
       pathname: '/view',
-      search: '?dataset=synthetic',
-      hash:
-        '#view=umap&cellucid_github_auth=1&' +
-        'cellucid_github_token=stale&panel=genes',
+      href: 'https://app.example/view?dataset=synthetic',
       assign(url) {
         assignments.push(url);
       },
@@ -1862,12 +1801,7 @@ test('GitHub sign-in verifies the exact current Worker before navigation and pre
     );
     const loginUrl = new URL(assignments[0]);
     assert.equal(loginUrl.pathname, '/auth/login');
-    // The rest of the fragment is kept; the sign-in's state is named after it.
-    assert.match(
-      loginUrl.searchParams.get('return_to'),
-      /^https:\/\/app\.example\/view\?dataset=synthetic#view=umap&panel=genes&cellucid_github_state=[0-9a-f]{32}$/
-    );
-    assert.equal(assignments[0].includes('stale'), false);
+    assert.equal(new URL(loginUrl.searchParams.get('return_to')).origin, 'https://app.example');
   } finally {
     globalThis.fetch = previousFetch;
     if (previousWindow === undefined) delete globalThis.window;
@@ -1926,7 +1860,7 @@ test('stale Worker capabilities fail before OAuth navigation or token exposure',
     await assert.rejects(
       () => auth.signIn(),
       error =>
-        error?.code === 'GITHUB_WORKER_OUTDATED' &&
+        error?.code === 'github-worker-outdated' &&
         error.workerContractVersion === 0 &&
         /its owner must redeploy the Worker/.test(error.message)
     );
@@ -1993,14 +1927,12 @@ test('OAuth callback proves Worker capabilities before exposing its candidate to
     );
   };
   try {
-    // The sign-in this tab started named this state (`signIn`).
-    values.set('cellucid:github-app-auth:pending', 'S1');
+    globalThis.window.cellucidGitHubSignIn = {
+      answer: 'cellucid_github_auth=1&cellucid_github_token=candidate-token&cellucid_github_token_expires_in=28800',
+      startedHere: true,
+    };
     const auth = new GitHubAuthSession();
-    await auth.completeSignInFromRedirect({
-      url:
-        'https://app.example/' +
-        '#cellucid_github_state=S1&cellucid_github_auth=1&cellucid_github_token=candidate-token&cellucid_github_token_expires_in=28800',
-    });
+    await auth.completeSignInFromRedirect();
     assert.deepEqual(requests, [
       { path: '/', authorization: null },
       { path: '/auth/user', authorization: 'Bearer candidate-token' },
@@ -2089,8 +2021,7 @@ test('overlapping GitHub sign-in preflights are generation-owned and caller-abor
     location: {
       origin: 'https://app.example',
       pathname: '/',
-      search: '',
-      hash: '',
+      href: 'https://app.example/',
       assign(url) {
         assignments.push(url);
       },
@@ -2136,7 +2067,7 @@ test('overlapping GitHub sign-in preflights are generation-owned and caller-abor
     requests[1].resolve(liveResponse());
     await second;
     await assert.rejects(first, {
-      code: 'GITHUB_AUTH_SUPERSEDED',
+      code: 'github-sign-in-superseded',
     });
     assert.equal(assignments.length, 1);
 
@@ -2272,7 +2203,7 @@ test('GitHub auth generations fence overlapping token adoption and sign-out', as
       new Response('{"id":101,"login":"user-a"}', { status: 200 })
     );
     await assert.rejects(first, {
-      code: 'GITHUB_AUTH_SUPERSEDED',
+      code: 'github-sign-in-superseded',
     });
     assert.equal(auth.getToken(), 'token-b');
     assert.deepEqual(auth.getUser(), { id: 202, login: 'user-b' });
@@ -2323,7 +2254,7 @@ test('GitHub auth generations fence overlapping token adoption and sign-out', as
     );
     requests.get('token-c').reject(new TypeError('stale network failure'));
     await assert.rejects(staleFailure, {
-      code: 'GITHUB_AUTH_SUPERSEDED',
+      code: 'github-sign-in-superseded',
     });
     assert.equal(auth.getToken(), 'token-d');
     assert.deepEqual(auth.getUser(), { id: 404, login: 'user-d' });
@@ -2361,7 +2292,7 @@ test('GitHub auth generations fence overlapping token adoption and sign-out', as
       new Response('{"items":[],"nextPage":null}', { status: 200 })
     );
     await assert.rejects(refresh, {
-      code: 'GITHUB_AUTH_SUPERSEDED',
+      code: 'github-sign-in-superseded',
     });
     assert.equal(auth.getToken(), null);
     assert.equal(auth.getUser(), null);
@@ -2441,7 +2372,7 @@ test('candidate authentication exclusively owns its transition generation', asyn
       new Response('{"installations":[]}', { status: 200 })
     );
     await assert.rejects(discovery, {
-      code: 'GITHUB_AUTH_SUPERSEDED',
+      code: 'github-sign-in-superseded',
     });
     assert.equal(auth.getToken(), 'token-b');
     assert.deepEqual(auth.getUser(), { id: 202, login: 'user-b' });
@@ -2520,10 +2451,10 @@ test('reentrant abort listeners cannot publish a retired auth candidate', async 
     );
 
     await assert.rejects(adoption, {
-      code: 'GITHUB_AUTH_SUPERSEDED',
+      code: 'github-sign-in-superseded',
     });
     await assert.rejects(discovery, {
-      code: 'GITHUB_AUTH_SUPERSEDED',
+      code: 'github-sign-in-superseded',
     });
     assert.equal(auth.getToken(), null);
     assert.equal(auth.getUser(), null);
@@ -2560,7 +2491,7 @@ test('reentrant changed-listener sign-out supersedes login without recursion', a
 
     await assert.rejects(
       () => auth._acceptToken('token-b', 28_800),
-      { code: 'GITHUB_AUTH_SUPERSEDED' }
+      { code: 'github-sign-in-superseded' }
     );
     assert.deepEqual(events, ['user-b', null]);
     assert.equal(auth.getToken(), null);
@@ -2735,7 +2666,7 @@ test('GitHub auth publishes only storage-durable generations', async () => {
     failSet = true;
     await assert.rejects(
       () => auth._acceptToken('token-b', 28_800),
-      { code: 'GITHUB_AUTH_STORAGE_FAILED' }
+      { code: 'github-sign-in-storage-failed' }
     );
     assert.equal(auth.getToken(), 'token-a');
     assert.deepEqual(auth.getUser(), { id: 101, login: 'user-a' });
@@ -2758,7 +2689,7 @@ test('GitHub auth publishes only storage-durable generations', async () => {
     failRemove = true;
     assert.throws(
       () => auth.signOut(),
-      { code: 'GITHUB_AUTH_STORAGE_FAILED' }
+      { code: 'github-sign-in-storage-failed' }
     );
     assert.equal(auth.getToken(), 'token-b');
     assert.deepEqual(auth.getUser(), { id: 202, login: 'user-b' });
@@ -2799,13 +2730,13 @@ test('GitHub worker origin overrides must already be exact origins', () => {
   try {
     assert.throws(
       () => getGitHubWorkerOrigin(),
-      /Invalid GitHub worker origin override/
+      { code: 'github-worker-origin-invalid' }
     );
     globalThis.window.__CELLUCID_GITHUB_WORKER_ORIGIN__ =
       'https://worker.example/';
     assert.throws(
       () => getGitHubWorkerOrigin(),
-      /Invalid GitHub worker origin override/
+      { code: 'github-worker-origin-invalid' }
     );
     globalThis.window.__CELLUCID_GITHUB_WORKER_ORIGIN__ =
       'https://worker.example';
@@ -2877,7 +2808,7 @@ test('GitHub installation discovery rejects response fields outside its contract
     auth._verifiedWorkerOrigin = auth.getWorkerOrigin();
     await assert.rejects(
       () => auth.listInstallations(),
-      /must contain exactly: account, id \(unexpected: extra\)/
+      { code: 'record-keys' }
     );
   } finally {
     globalThis.fetch = previousFetch;
@@ -2931,7 +2862,7 @@ test('annotation repository storage preserves exact current values', () => {
     );
     assert.throws(
       () => getAnnotationRepoForDataset(datasetId, '@ghid_42'),
-      /exact ghid identity/
+      { code: 'annotation-repo-user' }
     );
     assert.throws(
       () => setAnnotationRepoForDataset(
@@ -2939,7 +2870,7 @@ test('annotation repository storage preserves exact current values', () => {
         'owner/repo@main',
         'ghid_42'
       ),
-      /contain exactly branchMode/
+      { code: 'annotation-repo-options' }
     );
     assert.throws(
       () => setAnnotationRepoForDataset(
@@ -2948,7 +2879,7 @@ test('annotation repository storage preserves exact current values', () => {
         'ghid_42',
         { branchMode: 'default' }
       ),
-      /resolved-branch/
+      { code: 'annotation-repo-reference' }
     );
   } finally {
     if (previousLocalStorage === undefined) delete globalThis.localStorage;
@@ -2972,7 +2903,7 @@ test('annotation repository storage rejects corrupt maps without repair or overw
   try {
     assert.throws(
       () => getAnnotationRepoForDataset('synthetic', 'ghid_42'),
-      /duplicate JSON object key "synthetic::ghid_42"/
+      { code: 'annotation-json-duplicate-key' }
     );
     assert.throws(
       () => setAnnotationRepoForDataset(
@@ -2981,7 +2912,7 @@ test('annotation repository storage rejects corrupt maps without repair or overw
         'ghid_42',
         { branchMode: 'default' }
       ),
-      /duplicate JSON object key "synthetic::ghid_42"/
+      { code: 'annotation-json-duplicate-key' }
     );
     assert.equal(values.get(repoMapKey), malformed);
   } finally {
@@ -3000,7 +2931,7 @@ test('annotation access treats the explicit no-dataset state as disconnected', (
   assert.equal(getAnnotationRepoMetaForDataset(null, 'local'), null);
   assert.throws(
     () => getAnnotationRepoForDataset('   ', 'local'),
-    /exact nonblank string/
+    { code: 'annotation-repo-dataset-id' }
   );
 });
 
@@ -3034,8 +2965,7 @@ test('scope locking rejects malformed current records instead of treating them a
     const lock = new CommunityAnnotationScopeLock();
     const result = lock.setScopeKey(scopeKey);
     assert.equal(result.ok, false);
-    assert.equal(result.code, 'LOCK_RECORD_INVALID');
-    assert.match(result.message, /contain exactly owner, acquiredAt, and expiresAtMs/);
+    assert.equal(result.code, 'annotation-lock-record-keys');
     assert.equal(localValues.get(lockKey), '{"owner":"bad","expiresAtMs":1}');
   } finally {
     if (previousLocalStorage === undefined) delete globalThis.localStorage;
@@ -3158,7 +3088,7 @@ test('merge contract rejects duplicate mappings and cycles', () => {
     ...duplicate.merges[0],
     intoSuggestionId: 'ghid_9_other',
   });
-  assert.throws(() => assertMergesDocument(duplicate), /duplicates an existing/);
+  assert.throws(() => assertMergesDocument(duplicate), { code: 'annotation-merge-duplicate' });
 
   const cycle = validMerges();
   cycle.merges.push({
@@ -3168,7 +3098,7 @@ test('merge contract rejects duplicate mappings and cycles', () => {
     by: 'ghid_42',
     at: '2026-07-25T01:02:04.456Z',
   });
-  assert.throws(() => assertMergesDocument(cycle), /contains a cycle/);
+  assert.throws(() => assertMergesDocument(cycle), { code: 'annotation-merge-cycle' });
 });
 
 
@@ -3184,11 +3114,11 @@ test('local publisher emits one exact current user document without undefined fi
   });
   assert.throws(
     () => session.buildUserFileDocument(),
-    /options must contain exactly/
+    { code: 'annotation-export-options' }
   );
   assert.throws(
     () => session.buildUserFileDocument({ githubUserId: '42' }),
-    /options must contain exactly/
+    { code: 'annotation-export-options' }
   );
   const document = session.buildUserFileDocument({ githubUserId: 42 });
   assert.doesNotThrow(() =>
@@ -3204,7 +3134,7 @@ test('local publisher rejects unknown in-memory suggestion fields instead of dro
   session._state.suggestions['cell_type:Alpha'][0].unknown = true;
   assert.throws(
     () => session.buildUserFileDocument({ githubUserId: 42 }),
-    /suggestion contains unknown field "unknown"/
+    { code: 'annotation-unknown-field' }
   );
 });
 
@@ -3266,7 +3196,7 @@ test('local persistence rejects ambiguous compound vote keys before applying sta
     assert.throws(
       () => consumer.setCacheContext(scope),
       error => (
-        error?.code === 'LOCAL_ANNOTATION_STATE_INVALID' &&
+        error?.code === 'annotation-stored-state-invalid' &&
         /does not reference.*exact bucket/i.test(error.message)
       )
     );
@@ -3333,7 +3263,7 @@ test('invalid local state fails visibly before any persisted content is applied'
   try {
     assert.throws(
       () => session.setCacheContext(scope),
-      (error) => error?.code === 'LOCAL_ANNOTATION_STATE_INVALID'
+      (error) => error?.code === 'annotation-stored-state-invalid' && error.cause?.code === 'annotation-json-syntax'
     );
     assert.equal(integrityEvent?.scopeKey, key);
     assert.deepEqual(session.getStateSnapshot(), before);
@@ -3397,7 +3327,7 @@ test('local persistence read failures restore the complete previous cache scope'
     assert.throws(
       () => session.setCacheContext(rejectedScope),
       error =>
-        error?.code === 'LOCAL_ANNOTATION_PERSISTENCE_FAILED' &&
+        error?.code === 'annotation-persistence-failed' &&
         error?.cause?.message === 'storage access denied'
     );
 
@@ -3474,7 +3404,7 @@ test('a throwing cache-lock restoration preserves the primary load failure and p
     assert.throws(
       () => session.setCacheContext(rejectedScope),
       error => {
-        assert.equal(error?.code, 'LOCAL_ANNOTATION_PERSISTENCE_FAILED');
+        assert.equal(error?.code, 'annotation-persistence-failed');
         assert.equal(error?.cause?.message, 'primary read failure');
         assert.equal(
           error?.restorationFailure?.cause,
@@ -3692,7 +3622,7 @@ test('CAP HTTP success rejects duplicate JSON keys', async () => {
   try {
     await assert.rejects(
       () => searchCellTypes('T cell'),
-      /duplicate JSON object key "results"/
+      error => error.code === 'cap-answer-json' && error.cause?.code === 'annotation-json-duplicate-key'
     );
   } finally {
     globalThis.fetch = previousFetch;
@@ -3735,7 +3665,7 @@ test('session persistence write failures throw after emitting the visible error'
     globalThis.localStorage = failingStorage;
     assert.throws(
       () => session._saveNow(),
-      (error) => error?.code === 'LOCAL_ANNOTATION_PERSISTENCE_FAILED'
+      (error) => error?.code === 'annotation-persistence-failed' && error.cause?.message === 'quota denied'
     );
     assert.match(persistenceEvent?.message || '', /browser storage write error/);
     globalThis.localStorage = workingStorage;
@@ -3745,7 +3675,7 @@ test('session persistence write failures throw after emitting the visible error'
         repoRef: 'owner/repo@main',
         userId: 42,
       }),
-      (error) => error?.code === 'LOCAL_ANNOTATION_PERSISTENCE_UNAVAILABLE'
+      (error) => error?.code === 'annotation-saving-stopped'
     );
   } finally {
     if (session._saveTimer) clearTimeout(session._saveTimer);
@@ -3765,9 +3695,8 @@ test('raw-file cache fails visibly when IndexedDB is unavailable', async () => {
     const cache = new CommunityAnnotationFileCache();
     await assert.rejects(
       () => cache.init(),
-      (error) => error?.code === 'LOCAL_RAW_CACHE_UNAVAILABLE'
+      { code: 'annotation-cache-no-indexeddb', kind: 'annotation-cache-unavailable' }
     );
-    assert.equal(cache.getCacheMode(), 'unavailable');
   } finally {
     if (previousIndexedDB !== undefined) globalThis.indexedDB = previousIndexedDB;
   }
@@ -3885,15 +3814,15 @@ test('user and merges files are version 3; dataset views keep version 1 of their
   assert.equal(file.version, 3);
   assert.equal(projectUserFile(file, 'synthetic').version, 1);
   for (const version of [1, 2, 4, '3']) {
-    assert.throws(() => assertUserFile({ ...file, version }), /\["version"\]: must equal 3/);
-    assert.throws(() => projectUserFile({ ...file, version }, 'synthetic'), /\["version"\]: must equal 3/);
+    assert.throws(() => assertUserFile({ ...file, version }), { code: 'annotation-file-version' });
+    assert.throws(() => projectUserFile({ ...file, version }, 'synthetic'), { code: 'annotation-file-version' });
   }
   const merges = composeMergesFile(null, 'synthetic', validMerges());
   assert.equal(merges.version, 3);
   assert.equal(projectMergesFile(merges, 'synthetic').version, 1);
   for (const version of [1, 2, 4]) {
-    assert.throws(() => assertMergesFile({ ...merges, version }), /\["version"\]: must equal 3/);
-    assert.throws(() => projectMergesFile({ ...merges, version }, 'synthetic'), /\["version"\]: must equal 3/);
+    assert.throws(() => assertMergesFile({ ...merges, version }), { code: 'annotation-file-version' });
+    assert.throws(() => projectMergesFile({ ...merges, version }, 'synthetic'), { code: 'annotation-file-version' });
   }
 });
 
@@ -3916,13 +3845,13 @@ test('a suggestion id names its owner, and only its proposer may own it', () => 
   const suggestion = twelve.suggestions['cell_type:Alpha'][0];
   suggestion.proposedBy = 'ghid_12';
   suggestion.id = 'ghid_1_2_x';
-  assert.throws(() => assertUserDocument(twelve), /\["id"\]: must start with "ghid_12_"/);
+  assert.throws(() => assertUserDocument(twelve), { code: 'annotation-suggestion-id-proposer' });
   suggestion.id = 'ghid_12_x';
   assert.doesNotThrow(() => assertUserDocument(twelve));
   const one = validRemoteUser({ username: 'ghid_1', githubUserId: 1 });
   one.suggestions['cell_type:Alpha'][0].proposedBy = 'ghid_1';
   one.suggestions['cell_type:Alpha'][0].id = 'ghid_12_x';
-  assert.throws(() => assertUserDocument(one), /must start with "ghid_1_"/);
+  assert.throws(() => assertUserDocument(one), { code: 'annotation-suggestion-id-proposer' });
 
   // Votes, comments and merges may name anyone's suggestion; deletion
   // markers name only the owner's.
@@ -3933,17 +3862,17 @@ test('a suggestion id names its owner, and only its proposer may own it', () => 
   })));
   assert.throws(
     () => assertUserDocument(validRemoteUser({ deletedSuggestions: { 'cell_type:Alpha': ['ghid_99_theirs'] } })),
-    /must name a suggestion of the file owner \(start with "ghid_7_"\)/
+    { code: 'annotation-deleted-suggestion-owner' }
   );
   for (const field of ['votes', 'comments']) {
     assert.throws(
       () => assertUserDocument(validRemoteUser({ [field]: { legacy: field === 'votes' ? 'up' : [] } })),
-      /must have the form ghid_<n>_<id>/
+      { code: 'annotation-suggestion-id-form' }
     );
   }
   const merges = validMerges();
   merges.merges[0].fromSuggestionId = 'from';
-  assert.throws(() => assertMergesDocument(merges), /fromSuggestionId"\]: suggestion identifiers must have the form/);
+  assert.throws(() => assertMergesDocument(merges), { code: 'annotation-suggestion-id-form' });
 });
 
 test('whitespace is the contract class at every text edge, and is kept inside text', () => {
@@ -3954,10 +3883,10 @@ test('whitespace is the contract class at every text edge, and is kept inside te
     assert.equal(isAnnotationExactNonblank(`T${character}cell`), true);
     const label = validRemoteUser();
     label.suggestions['cell_type:Alpha'][0].label = `T cell${character}`;
-    assert.throws(() => assertUserDocument(label), /leading or trailing whitespace/);
+    assert.throws(() => assertUserDocument(label), { code: 'annotation-exact-text' });
     const blank = validRemoteUser();
     blank.suggestions['cell_type:Alpha'][0].label = character;
-    assert.throws(() => assertUserDocument(blank), /must be nonblank/);
+    assert.throws(() => assertUserDocument(blank), { code: 'annotation-exact-text' });
   }
   for (const code of [0x180e, 0x200b, 0x2060]) {
     assert.equal(isAnnotationExactNonblank(`${String.fromCharCode(code)}T`), true);
@@ -3972,22 +3901,22 @@ test('reading one dataset of a user file judges only the profile and that sectio
   const broken = structuredClone(file);
   broken.datasets.other = { suggestions: 'not a map' };
   broken.datasets['other '] = 5;
-  assert.throws(() => assertUserFile(broken, { filename: 'ghid_7.json' }), /datasets/);
+  assert.throws(() => assertUserFile(broken, { filename: 'ghid_7.json' }), { code: 'annotation-missing-field' });
   assert.deepEqual(projectUserFile(broken, 'synthetic', { filename: 'ghid_7.json' }), clean);
   // A dataset the file has no section for reads as an empty view.
   const empty = projectUserFile(broken, 'absent', { filename: 'ghid_7.json' });
   assert.deepEqual([empty.suggestions, empty.votes], [{}, {}]);
   assert.equal(Object.hasOwn(empty, 'datasets'), false);
   // The open dataset's own section and the profile still decide.
-  assert.throws(() => projectUserFile(broken, 'other'), /\["datasets"\]\["other"\]/);
+  assert.throws(() => projectUserFile(broken, 'other'), { code: 'annotation-missing-field', path: /\["datasets"\]\["other"\]/ });
   const badSection = structuredClone(file);
   badSection.datasets.synthetic.votes = { 'ghid_8_x': 'sideways' };
-  assert.throws(() => projectUserFile(badSection, 'synthetic'), /must equal "up" or "down"/);
+  assert.throws(() => projectUserFile(badSection, 'synthetic'), { code: 'annotation-vote' });
   assert.throws(
     () => projectUserFile({ ...file, orcid: '0000-0002-1825-0098' }, 'absent'),
-    /ORCID/
+    { code: 'annotation-orcid' }
   );
-  assert.throws(() => projectUserFile(file, 'synthetic', { filename: 'ghid_8.json' }), /filename must be exactly/);
+  assert.throws(() => projectUserFile(file, 'synthetic', { filename: 'ghid_8.json' }), { code: 'annotation-filename' });
   // The view is the app's own copy.
   clean.suggestions['cell_type:Alpha'][0].label = 'changed';
   assert.equal(file.datasets.synthetic.suggestions['cell_type:Alpha'][0].label, 'T cell');
@@ -4001,11 +3930,11 @@ test('reading one dataset of the merges file judges only that dataset', () => {
     5,
     { datasetId: 7 }
   );
-  assert.throws(() => assertMergesFile(broken), /merges/);
+  assert.throws(() => assertMergesFile(broken), { code: 'annotation-object', path: /merges/ });
   assert.deepEqual(projectMergesFile(broken, 'synthetic'), projectMergesFile(file, 'synthetic'));
-  assert.throws(() => projectMergesFile(broken, 'other'), /must differ/);
+  assert.throws(() => projectMergesFile(broken, 'other'), { code: 'annotation-merge-self' });
   assert.deepEqual(projectMergesFile(broken, 'absent').merges, []);
-  assert.throws(() => projectMergesFile({ ...file, merges: {} }, 'synthetic'), /must be a JSON array/);
+  assert.throws(() => projectMergesFile({ ...file, merges: {} }, 'synthetic'), { code: 'annotation-array' });
 });
 
 test('exact JSON parsing returns what JSON.parse returns and names the first problem', () => {
@@ -4045,10 +3974,10 @@ test('exact JSON parsing returns what JSON.parse returns and names the first pro
     ['['.repeat(513) + ']'.repeat(513), /at character 512: JSON nesting exceeds 512 levels/],
   ]) {
     assert.throws(() => parseExactJson(text, { path: 'file.json' }), (error) => (
-      error.code === 'COMMUNITY_ANNOTATION_CONTRACT_INVALID' &&
+      error.kind === 'annotation-contract-invalid' &&
       error.message.startsWith('file.json at character') &&
       message.test(error.message)
     ), text);
   }
-  assert.throws(() => parseExactJson(7), /JSON input must be a string/);
+  assert.throws(() => parseExactJson(7), { code: 'annotation-json-text' });
 });

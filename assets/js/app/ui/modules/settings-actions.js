@@ -27,6 +27,28 @@ import { quoteName } from '../../actions/targets/names.js';
 const OBSERVED_EVENTS = Object.freeze(['input', 'change']);
 
 /**
+ * The edits (insert, delete, replace a character) that turn `a` into `b`.
+ * @param {string} a
+ * @param {string} b
+ * @returns {number}
+ */
+function editDistance(a, b) {
+  let previous = Array.from({ length: b.length + 1 }, (_, column) => column);
+  for (let row = 1; row <= a.length; row++) {
+    const current = [row];
+    for (let column = 1; column <= b.length; column++) {
+      current[column] = Math.min(
+        previous[column] + 1,
+        current[column - 1] + 1,
+        previous[column - 1] + (a[row - 1] === b[column - 1] ? 0 : 1),
+      );
+    }
+    previous = current;
+  }
+  return previous[b.length];
+}
+
+/**
  * @param {{
  *   sidebar: HTMLElement,
  *   actions: ReturnType<typeof import('../../actions/dispatcher.js').createActionDispatcher>,
@@ -41,14 +63,20 @@ export function installSettingsActions({ sidebar, actions }) {
   const controls = createUiControlSerializer({ sidebar, domains: [...SETTING_CONTROL_DOMAINS] });
   const ownerDocument = sidebar.ownerDocument;
 
-  /** A setting's id the person may have meant, for a refusal. */
+  /**
+   * The settings' ids the person may have meant, for a refusal: those sharing
+   * a word with it, the nearest spelling first, so a typo names its setting
+   * wherever the sidebar places it.
+   */
   function nearestIds(id) {
     const wanted = id.toLowerCase();
     const words = wanted.split(/[^a-z0-9]+/).filter(Boolean);
     return controls.listSettings()
       .filter(setting => words.some(word => setting.id.includes(word) || setting.label.toLowerCase().includes(word)))
+      .map(setting => ({ setting, distance: editDistance(wanted, setting.id) }))
+      .sort((a, b) => a.distance - b.distance)
       .slice(0, 5)
-      .map(setting => `${setting.id} (${setting.label})`);
+      .map(({ setting }) => `${setting.id} (${setting.label})`);
   }
 
   const removers = [
@@ -58,7 +86,7 @@ export function installSettingsActions({ sidebar, actions }) {
         const near = nearestIds(setting);
         throw new ActionRefused(
           `There is no setting ${quoteName(setting)}${near.length > 0 ? `; did you mean ${near.join(', ')}?` : ''} settings.list names every setting.`,
-          { code: 'no-target', type: 'setting.set' },
+          { code: 'no-such-setting', type: 'setting.set' },
         );
       }
       let after;
@@ -67,7 +95,7 @@ export function installSettingsActions({ sidebar, actions }) {
       } catch (error) {
         // The value is wrong for this control: say so in its words.
         if (error instanceof TypeError || error instanceof RangeError) {
-          throw new ActionRefused(error.marked ?? error.message, { code: 'bad-value', type: 'setting.set' });
+          throw new ActionRefused(error.marked ?? error.message, { code: 'setting-value', type: 'setting.set', cause: error });
         }
         throw error;
       }
@@ -82,7 +110,7 @@ export function installSettingsActions({ sidebar, actions }) {
       if (chosen.length === 0) {
         const sections = [...new Set(settings.map(setting => setting.section).filter(Boolean))];
         throw new ActionRefused(`No settings are in a section ${quoteName(section)}; the sections with settings are ${sections.join(', ')}.`, {
-          code: 'no-target', type: 'settings.list',
+          code: 'no-such-setting-section', type: 'settings.list',
         });
       }
       return { settings: chosen };

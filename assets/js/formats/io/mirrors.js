@@ -19,11 +19,13 @@
  * @module formats/io/mirrors
  */
 
+import { ContractError } from '../../utils/errors.js';
+
 /**
  * @param {number} count - Addresses: the file's own, then its mirrors
  */
 export function createMirrorSet(count) {
-  if (!Number.isSafeInteger(count) || count < 1) throw new TypeError('A mirror set has at least the file\'s own address.');
+  if (!Number.isSafeInteger(count) || count < 1) throw new ContractError('mirror-set-count', 'A mirror set has at least the file\'s own address.');
   const asked = new Array(count).fill(0);
   const strikes = new Array(count).fill(0);
   const dropped = new Set();

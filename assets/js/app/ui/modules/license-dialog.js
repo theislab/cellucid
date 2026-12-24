@@ -14,9 +14,8 @@ import { wireAppDialog } from '../components/app-dialog.js';
 export function initLicenseDialog({ ownerDocument = document } = {}) {
   const dialog = ownerDocument.getElementById('license-modal');
   const link = ownerDocument.getElementById('license-link');
-  const closeButton = ownerDocument.getElementById('license-close-btn');
-  if (dialog === null || link === null || closeButton === null) {
-    throw new TypeError('The license dialog requires #license-modal, #license-link and #license-close-btn.');
+  if (dialog === null || link === null) {
+    throw new TypeError('The license dialog requires #license-modal and #license-link.');
   }
   const owner = wireAppDialog(dialog);
   const controller = new AbortController();
@@ -24,11 +23,11 @@ export function initLicenseDialog({ ownerDocument = document } = {}) {
     event.preventDefault();
     // The link is the opener: a mouse click does not focus a link in every
     // engine, so it is named rather than read from the focused element.
-    owner.open(link, { focus: closeButton });
+    owner.open(link);
   }, { signal: controller.signal });
   return {
     open() {
-      owner.open(link, { focus: closeButton });
+      owner.open(link);
     },
     destroy() {
       controller.abort();

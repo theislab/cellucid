@@ -70,16 +70,18 @@ export const MARKED_QUOTE = Object.freeze(Object.assign(name => quoteName(name),
 
 /**
  * An error whose sentence marks names (`quoteName`): its `message` is the
- * plain sentence a person reads, its `marked` the one an agent reads.
+ * plain sentence a person reads, its `marked` the one an agent reads, and
+ * its `code` names the rule. `missing`: the name that resolves to nothing
+ * here, where that is the reason (`dispatcher.js` `ActionRefused`).
  * @template {Error} T
  * @param {new (message: string) => T} ErrorClass
+ * @param {string} code
  * @param {string} sentence
- * @returns {T}
+ * @param {{kind: string, name: string, field: string|null}|null} [missing]
+ * @returns {T & {code: string, marked: string, missing?: {kind: string, name: string, field: string|null}}}
  */
-export function namedError(ErrorClass, sentence) {
-  const error = new ErrorClass(plainSentence(sentence));
-  error.marked = sentence;
-  return error;
+export function namedError(ErrorClass, code, sentence, missing = null) {
+  return Object.assign(new ErrorClass(plainSentence(sentence)), { code, marked: sentence, ...(missing === null ? {} : { missing }) });
 }
 
 /** Names marked (`quoteName`) as a list: `a, b and c`, or the first few and how many more; `none` for none. */
@@ -106,6 +108,13 @@ export function categoryLabel(value) {
 /** How a category with no name is shown: one empty, one of white space alone. Never stored. */
 export const EMPTY_CATEGORY_NAME = '(empty)';
 export const BLANK_CATEGORY_NAME = '(blank)';
+
+/** How the cells of a categorical field without a category are named: the legend's row, a hover card, a filter's
+ * words, an analysis's key. */
+export const MISSING_LABEL = 'Missing';
+
+/** What labels a model gave are titled, in the legend and in a figure: a prediction never reads as a fact. */
+export const predictedTitle = by => `Predicted · ${by}`;
 
 /** Whether a category has no name to show (empty, or white space alone): it is shown quietly. */
 export function isUnnamedCategory(value) {

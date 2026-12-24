@@ -8,10 +8,13 @@ import assert from 'node:assert/strict';
 import {
   initGeneExpressionSelector,
 } from '../../assets/js/app/ui/modules/field-selector-gene-expression.js';
+import { MODALITY_FEATURE } from '../../assets/js/app/utils/field-identity.js';
 import { FieldSource } from '../../assets/js/app/utils/field-constants.js';
 import { getActions } from '../../assets/js/app/actions/index.js';
+import { ActionRefused } from '../../assets/js/app/actions/dispatcher.js';
 import { abortReason, cancelled, onAbort } from '../../assets/js/utils/abort.js';
-import { resolveField } from '../../assets/js/app/actions/targets/fields.js';
+import { openFeatureFields, resolveField } from '../../assets/js/app/actions/targets/fields.js';
+import { markReported } from '../../assets/js/utils/errors.js';
 
 /** The `color.by` implementation of the selector mounted last (the field selector's, for a gene). */
 let removeColorBy = null;
@@ -70,7 +73,7 @@ class FakeNode {
   }
 
   append(...nodes) {
-    for (const node of nodes) this.appendChild(node);
+    for (const node of nodes) this.appendChild(typeof node === 'string' ? new FakeText(this.ownerDocument, node) : node);
   }
 
   insertBefore(child, reference) {
@@ -113,10 +116,17 @@ class FakeNode {
   }
 
   /**
-   * Every descendant a class (`.name`), or a tag inside a class (`.name tag`),
-   * selects, in document order; any other selector throws.
+   * Every descendant a class (`.name`), a tag inside a class (`.name tag`), or
+   * a list of tags and attributes (`button, a[href], [tabindex]`) selects, in
+   * document order; any other selector throws.
    */
   querySelectorAll(selector) {
+    const kinds = selector.split(', ').map(part => /^([a-z]*)(?:\[([a-z]+)\])?$/.exec(part));
+    if (kinds.every(kind => kind !== null)) {
+      const chosen = node => kinds.some(([, tag, attribute]) => (tag === '' || node.tagName === tag.toUpperCase()) && (attribute === undefined || node.attributes?.has(attribute)));
+      const below = node => node.children.flatMap(child => [...(chosen(child) ? [child] : []), ...below(child)]);
+      return below(this);
+    }
     const match = /^\.([\w-]+)(?: ([a-z]+))?$/.exec(selector);
     if (match === null) throw new Error(`The fake document answers no selector ${JSON.stringify(selector)}.`);
     const [, className, tagName] = match;
@@ -146,6 +156,13 @@ class FakeNode {
   /** The rendered copy, whitespace-normalized the way a reader sees it. */
   readText() {
     return this.collectText().join(' ').replace(/\s+/g, ' ').trim();
+  }
+}
+
+class FakeText extends FakeNode {
+  constructor(ownerDocument, text) {
+    super(ownerDocument);
+    this.textContent = text;
   }
 }
 
@@ -207,9 +224,10 @@ class FakeInputElement extends FakeElement {
 
   select() {}
 
-  /** As a browser's: leaving the box fires `blur` on it. */
-  blur() {
-    this.dispatch('blur', { relatedTarget: null });
+  /** As a browser's: leaving the box fires `blur`, then `focusout`, on it. */
+  blur(relatedTarget = null) {
+    this.dispatch('blur', { relatedTarget });
+    this.dispatch('focusout', { relatedTarget });
   }
 }
 
@@ -230,6 +248,7 @@ class FakeSelectElement extends FakeElement {
 export function createFakeDocument() {
   const ownerDocument = {
     addEventListener() {},
+    querySelector: () => null,
     createDocumentFragment() {
       return new FakeFragment(ownerDocument);
     },
@@ -241,6 +260,8 @@ export function createFakeDocument() {
     },
   };
   ownerDocument.defaultView = {
+    // Rows are taken in as a list is made; none comes later here.
+    MutationObserver: class { observe() {} disconnect() {} },
     AbortController,
     HTMLElement: FakeElement,
     HTMLInputElement: FakeInputElement,
@@ -267,7 +288,9 @@ export function userDefinedGene(key) {
 }
 
 /**
- * Mount the selector on `varFields`.
+ * Mount the selector on `varFields`. A gene read once is held, as the state
+ * holds it: `onLoad` answers its first read alone, and an action's landing
+ * finds it read.
  *
  * @param {object[]} varFields
  * @param {{
@@ -289,15 +312,19 @@ export function mountGeneSelector(varFields, {
   state: stateOverrides = {},
   interactionOwner: ownerOverride = null,
   generation = () => 1,
+  features = null,
+  featuresArrive = null,
 } = {}) {
+  let featuresRead = false;
   const chooseGeneNames = { count: 0 };
   const shown = [];
   const ownerDocument = createFakeDocument();
   const dom = {
     geneContainer: ownerDocument.createElement('div'),
     geneSearch: ownerDocument.createElement('input'),
+    geneMark: ownerDocument.createElement('span'),
     geneDropdown: ownerDocument.createElement('div'),
-    geneCopyBtn: ownerDocument.createElement('button'),
+    geneNewBtn: ownerDocument.createElement('button'),
     geneRenameBtn: ownerDocument.createElement('button'),
     geneDeleteBtn: ownerDocument.createElement('button'),
     geneClearBtn: ownerDocument.createElement('button'),
@@ -306,6 +333,7 @@ export function mountGeneSelector(varFields, {
     categoricalSelect: ownerDocument.createElement('select'),
     continuousSelect: ownerDocument.createElement('select'),
   };
+  const read = new Set();
   const state = {
     activeFieldSource: null,
     activeVarFieldIndex: -1,
@@ -315,18 +343,22 @@ export function mountGeneSelector(varFields, {
     },
     ensureVarFieldLoaded(index, options) {
       if (onLoad === null) throw new Error('not exercised');
+      const field = varFields[index];
+      if (read.has(field)) return Promise.resolve();
       const answer = onLoad(index, options);
       // Held pending unless answered: a test may assert only which gene was
       // chosen, not the load. Like every load, it ends when its signal aborts
       // (a newer choice, the action superseded).
       return answer instanceof Promise
-        ? answer
+        ? answer.then(value => { read.add(field); return value; })
         : new Promise((_resolve, reject) => onAbort(options.signal, () => reject(abortReason(options.signal))));
     },
     getDatasetGeneration: generation,
     // The gene list of a dataset just shown is read after its first view
     // (`DataState.listPublishedGenes`).
     areGenesPending: () => listing.pending,
+    // No other name source of the file holds what is searched, unless a test says one does.
+    findGeneNamesChoice: async () => null,
     getGeneListFailure: () => listing.failure,
     getVarFields: () => varFields,
     getVisibleFields: source => {
@@ -338,6 +370,28 @@ export function mountGeneSelector(varFields, {
     // A list replaced (Data mapping) carries each gene to its new field;
     // a test that replaces the list says where (`successors`).
     successors: new Map(),
+    // One more for each list replaced (`DataState.getVarAxisGeneration`).
+    varAxisGeneration: 0,
+    getVarAxisGeneration: () => state.varAxisGeneration,
+    getActiveViewId: () => 'live',
+    // One feature space, unless a test gives the features of others (`features`).
+    getDataMapping: () => ({ modality: features === null ? null : 'rna' }),
+    featureModalities: () => [...new Set((features ?? []).map(({ modality }) => modality))],
+    measuresProteins: () => (features ?? []).length > 0,
+    otherFeaturesRead: () => (features === null || featuresRead ? features ?? [] : null),
+    async otherFeatures() {
+      await featuresArrive;
+      featuresRead = true;
+      return features;
+    },
+    async openFeatures(names) {
+      for (const name of names) {
+        const feature = (features ?? []).find(each => each.name === name);
+        if (feature === undefined || varFields.some(field => field.key === name)) continue;
+        varFields.push({ key: name, kind: 'continuous', _isUserDefined: true, _sourceField: { kind: MODALITY_FEATURE, sourceKey: feature.feature, modality: feature.modality } });
+      }
+    },
+    viewContexts: new Map([['live', {}]]),
     locateVarField(field) {
       for (let current = field; current !== undefined; current = state.successors.get(current)) {
         const index = varFields.indexOf(current);
@@ -380,6 +434,7 @@ export function mountGeneSelector(varFields, {
     noneFieldValue: '-1',
     callbacks: {
       onActiveFieldChanged(info) { shown.push(info.field.key); },
+      onCutField() {},
       onStartFieldRename() {},
       onStartFieldDelete() {},
       onBusyChanged() {},
@@ -391,13 +446,19 @@ export function mountGeneSelector(varFields, {
     },
   });
   // A gene chosen here is the action color.by, implemented as the field
-  // selector implements it for a gene: the gene by name, then this choice.
-  removeColorBy?.();
-  removeColorBy = getActions().provide('color.by', async ({ field }, { signal }) => {
+  // selector implements it for a gene (`colorBy`): one choice, read by the
+  // action's load and shown by its landing.
+  const colorBy = loadOnly => async ({ field }, { signal, loaded = null, onEnd = null }) => {
     if (field === null) return null;
-    const info = await api.selectGene(resolveField(state, field).index, { signal });
-    return info === null ? null : { field: field.key, source: field.source, kind: 'continuous' };
-  });
+    await openFeatureFields(state, [field], signal);
+    const chosen = loadOnly || interactionOwner.isCurrent(loaded)
+      ? await api.selectGene(resolveField(state, field).index, { signal, loadEnd: loadOnly ? onEnd : null })
+      : null;
+    if (chosen === null) throw markReported(new ActionRefused(`${field.key} is not shown.`, { code: 'coloring-not-shown', type: 'color.by' }));
+    return loadOnly ? chosen : { field: field.key, source: field.source, kind: 'continuous' };
+  };
+  removeColorBy?.();
+  removeColorBy = getActions().provide('color.by', colorBy(false), { load: colorBy(true) });
   api.initGeneExpressionDropdown();
   return { api, dom, obsDom, listing, chooseGeneNames, state, shown };
 }

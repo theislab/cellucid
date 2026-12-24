@@ -1,0 +1,253 @@
+/* components/_figure-page.css - The figure page's window: its two rows of
+   controls and the sheet between them, the page as it prints with the marks
+   a person arranges it by (ui/modules/figure-page/). */
+
+.figure-page-frame {
+  --panel-actions-width: calc(
+    2 * var(--panel-action-size) + 2 * var(--space-2) + var(--space-3)
+  );
+}
+
+/* The window's whole height (its most, `max-height`, is the window's own): the
+   sheet takes what the two rows leave, and scrolls by itself. */
+.window-frame.accordion-floating > .figure-page-window > .figure-page-content {
+  box-sizing: border-box;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  gap: var(--control-row-gap);
+  overflow: hidden;
+}
+
+.figure-page-bar {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--control-row-gap);
+}
+
+.figure-page-bar .obs-select {
+  width: auto;
+}
+
+.figure-page-space {
+  flex: 1 1 0;
+}
+
+.figure-page-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  border: var(--border-width-1) solid var(--color-border-light);
+  background: var(--color-surface-tertiary);
+}
+
+.figure-page-scroll[aria-busy="true"] .figure-page-sheet {
+  cursor: progress;
+}
+
+.figure-page-board {
+  display: flex;
+  align-items: flex-start;
+  column-gap: var(--space-2-5);
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-1-5);
+}
+
+.figure-page-board[hidden] {
+  display: none;
+}
+
+/* The rows' heights, each beside its row's middle. */
+.figure-page-heights {
+  position: relative;
+  flex: 0 0 auto;
+  width: var(--space-16);
+}
+
+.figure-page-height {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--type-control);
+  translate: 0 -50%;
+}
+
+.figure-page-height > .obs-select {
+  flex: 1 1 0;
+  min-width: 0;
+  padding-inline: var(--space-1);
+  text-align: center;
+}
+
+.figure-page-height[hidden] {
+  display: none;
+}
+
+/* Paper: white with black text whatever the page's theme, as the file is (its
+   font is the file's too, set by the sheet). */
+.figure-page-sheet {
+  position: relative;
+  flex: 0 0 auto;
+  background: var(--white);
+  color: var(--black);
+  box-shadow: 0 0 0 var(--border-width-1) var(--color-border-default);
+  outline: var(--space-1-5) solid var(--white);
+}
+
+.figure-page-panels {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.figure-page-panel {
+  position: absolute;
+  cursor: grab;
+}
+
+.figure-page-panel.is-moving {
+  z-index: 2;
+  cursor: grabbing;
+  opacity: var(--opacity-60);
+}
+
+.figure-page-panel:hover,
+.figure-page-panel:focus-within,
+.figure-page-panel.is-picked {
+  box-shadow: 0 0 0 var(--border-width-1) var(--color-border-focus);
+}
+
+.figure-page-panel.is-stale {
+  box-shadow: 0 0 0 var(--border-width-1) var(--color-warning);
+}
+
+/* The letter stands in the strip over its picture. */
+.figure-page-letter {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.2;
+  pointer-events: none;
+}
+
+.figure-page-picture {
+  display: block;
+  max-width: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.figure-page-text {
+  margin: 0;
+  overflow: visible;
+  white-space: pre;
+}
+
+.figure-page-writing {
+  position: absolute;
+  z-index: 3;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--white);
+  color: var(--black);
+  font-family: inherit;
+  resize: none;
+  outline: var(--border-width-2) solid var(--color-border-focus);
+  outline-offset: var(--space-0-5);
+}
+
+/* A panel's tools: over its upper right corner while it is pointed at or in
+   use, and always where it is out of date. */
+.figure-page-tools {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--control-icon-gap);
+  padding: var(--space-1);
+  background: var(--color-surface-elevated);
+  color: var(--color-text-primary);
+  font-family: var(--font-sans);
+  opacity: 0;
+}
+
+.figure-page-panel:hover > .figure-page-tools,
+.figure-page-panel:focus-within > .figure-page-tools,
+.figure-page-panel.is-picked > .figure-page-tools {
+  opacity: 1;
+}
+
+.figure-page-panel.is-moving > .figure-page-tools {
+  opacity: 0;
+}
+
+.figure-page-panel.is-stale:not(:hover, :focus-within, .is-picked) > .figure-page-tools {
+  opacity: 1;
+}
+
+.figure-page-panel.is-stale:not(:hover, :focus-within, .is-picked) > .figure-page-tools > :not(.figure-page-again) {
+  display: none;
+}
+
+.figure-page-panel.is-stale .figure-page-again {
+  color: var(--color-warning-text);
+}
+
+.figure-page-tools > .reorder-grip {
+  touch-action: none;
+}
+
+/* The border between two panels of a row, over the gap between them. */
+.figure-page-border {
+  position: absolute;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.figure-page-border::after {
+  content: '';
+  position: absolute;
+  inset: 0 calc(50% - var(--border-width-1));
+  background: var(--color-border-focus);
+  opacity: 0;
+}
+
+.figure-page-border:hover::after {
+  opacity: 1;
+}
+
+/* Where what is dragged would go. */
+.figure-page-mark {
+  position: absolute;
+  z-index: 1;
+  outline: var(--border-width-1) solid var(--color-border-focus);
+  pointer-events: none;
+}
+
+.figure-page-mark[hidden] {
+  display: none;
+}
+
+.figure-page-readout {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 0 var(--space-1);
+  background: var(--color-surface-elevated);
+  color: var(--color-text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--type-hint);
+  white-space: nowrap;
+  translate: -50% 0;
+}
+
+.figure-page-readout:empty {
+  display: none;
+}

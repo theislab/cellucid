@@ -40,6 +40,9 @@ over every cell, ``theta`` 100, clipped at the square root of the cells),
 dense in float64, then scikit-learn's ``PCA(svd_solver='arpack')``: scanpy's
 own recipe takes the totals over the selected genes only.
 
+It runs only on the references' platform (``scripts/lib/reference_platform.py``
+says which, why, and what to do on another machine).
+
 Runs in the reference environment (``.environments/compute-references``,
 built from ``scripts/compute-references.lock``), offline; nothing at test time
 imports it. Run from the repository root::
@@ -56,7 +59,6 @@ from __future__ import annotations
 import argparse
 import importlib.metadata
 import json
-import os
 import sys
 import tempfile
 from pathlib import Path
@@ -67,10 +69,11 @@ import scanpy as sc
 import scipy.sparse as sp
 from sklearn.decomposition import PCA, TruncatedSVD
 from sklearn.neighbors import NearestNeighbors
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import reference_platform  # noqa: E402  (the one platform these bytes hold on)
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = ROOT / "tests" / "fixtures" / "compute" / "pca-reference"
-DATASETS = Path(os.environ.get("CELLUCID_DATASETS_ROOT", ROOT.parent / "cellucid-datasets"))
 
 COMPONENTS = 50
 SELECTED = 2000
@@ -92,7 +95,7 @@ def canonical(matrix) -> sp.csr_matrix:
 def load(name: str):
     """A dataset's counts in the app's cell order, its file, and the genes PCA reads."""
     if name == "pancreas":
-        path = DATASETS / "anndata" / "pancreas.zarr"
+        path = reference_platform.store("pancreas")
         adata = ad.read_zarr(path)
         order = np.argsort(adata.obs["cellucid_original_position"].to_numpy(), kind="stable")
         counts = canonical(adata.X)[order]
@@ -214,6 +217,7 @@ def write(target: Path) -> None:
 
 
 def main() -> int:
+    reference_platform.hold(__file__)
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--check", action="store_true", help="compare with the committed references, write nothing")
     check = parser.parse_args().check

@@ -5,7 +5,8 @@
  * camera button is one dispatched action with exact params, and leaves the
  * exact state; each action dispatched directly does the same and refuses a
  * name that does not resolve; a camera gesture and a click on a pane are
- * recorded by observation, once each, naming the view.
+ * recorded by observation, once each, naming the view. What is pressed after
+ * Keep view, before the kept view is there, is of the kept view.
  *
  * The dataset has 1-D, 2-D and 3-D embeddings (`helpers/multi-dimension-
  * fixture.mjs`), so a view can show each and the keys cycle through them.
@@ -15,7 +16,9 @@ import { appUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { installMultiDimensionFixture } from './helpers/multi-dimension-fixture.mjs';
-import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
+import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
+import { waitForHistory } from './helpers/state-history.mjs';
+import { expectMapOf, showMap } from './helpers/shown-map.mjs';
 
 const ROOT = appUrl('/tests/browser/fixtures/generated-actions-views-camera/');
 const DATASET_ID = 'actions-views-camera';
@@ -30,14 +33,17 @@ function observeProductErrors(page) {
   return errors;
 }
 
-async function openDataset(page) {
+async function openDataset(page, { obs = {} } = {}) {
   await installMultiDimensionFixture(page, {
-    root: ROOT, datasetId: DATASET_ID, name: 'Views and camera fixture', cellCount: CELL_COUNT,
+    root: ROOT, datasetId: DATASET_ID, name: 'Views and camera fixture', cellCount: CELL_COUNT, obs,
   });
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET_ID}`, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Views and camera fixture');
+  await waitForPageAtRest(page);
+  // The dataset opens on its flat map; the walks below start on the 3D one, whose camera orbits.
+  await showMap(page, 3);
   await waitForPageAtRest(page);
   // Every dispatch that ends, with its exact params and outcome.
   await page.evaluate(async () => {
@@ -97,11 +103,23 @@ test('every view and camera control is one action with exact params and leaves t
   // Keep view.
   await page.locator('#split-keep-view-btn').click();
   const [keep] = await takeActions(page, 1);
-  expect(keep).toEqual({ kind: 'done', type: 'view.keep', params: {}, outcome: { view: 'View 2' }, error: null });
+  expect(keep).toEqual({ kind: 'done', type: 'view.keep', params: {}, outcome: { view: 'View 2', of: 'View 1', selected: true }, error: null });
   let views = await viewState(page);
   const kept = views.views[1];
   expect(views).toMatchObject({ views: ['live', kept], active: kept, focused: kept, layout: 'grid', layoutSelect: 'grid' });
   expect(views.shows[kept]).toBe(liveShows);
+
+  // Each row's two lines start at one place, whatever its number, and in the narrowest sidebar no button breaks its words.
+  const starts = await page.locator('#split-view-badges-list').evaluate(list => [...list.querySelectorAll('.split-badge-label, .split-badge-sub')].map(line => Math.round(line.getBoundingClientRect().left)));
+  expect(starts).toHaveLength(4);
+  expect(new Set(starts).size, `the lines start at ${starts.join(', ')}`).toBe(1);
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: 800, height: 600 });
+  expect(await page.locator('.split-view-row', { hasText: 'Keep view' }).evaluate(row => {
+    const tops = [...row.children].map(control => { const box = control.getBoundingClientRect(); return Math.round(box.top + box.height / 2); });
+    return Math.max(...tops) - Math.min(...tops);
+  }), 'Keep view, Link cameras and their (i) are one line').toBeLessThanOrEqual(1);
+  await page.setViewportSize(size);
 
   // Layout: the selector asks, the viewer holds it.
   await page.locator('#view-layout-mode').selectOption('single');
@@ -161,7 +179,7 @@ test('every view and camera control is one action with exact params and leaves t
   const shows1d = (await viewState(page)).shows.live;
   expect(await page.evaluate(() => window._cellucidViewer.getViewDimension('live'))).toBe(1);
 
-  // 2: the 2-D default; 3: the 3-D default, which the dataset opened on.
+  // 2: the 2-D default; 3: the 3-D default, which the walk started on.
   await page.keyboard.press('2');
   expect((await takeActions(page, 1))[0]).toMatchObject({
     type: 'view.embedding.cycle', params: { view: 'View 1', dimension: 2 }, outcome: { view: 'View 1', position: 1, count: 1 },
@@ -173,16 +191,23 @@ test('every view and camera control is one action with exact params and leaves t
   expect(await page.evaluate(() => window._cellucidViewer.getViewDimension('live'))).toBe(3);
   expect(shows1d).not.toBe(liveShows);
 
+  // Map: the buttons show the same defaults in the selected view.
+  for (const dimension of [2, 3]) {
+    await page.locator(`#map-${dimension}d`).click();
+    expect((await takeActions(page, 1))[0]).toMatchObject({ type: 'view.embedding.default', params: { view: 'View 1', dimension }, outcome: { view: 'View 1' } });
+    expect(await page.evaluate(() => window._cellucidViewer.getViewDimension('live'))).toBe(dimension);
+  }
+
   // R: the focused view's camera.
   await page.keyboard.press('r');
   expect(await takeActions(page, 1)).toEqual([
     { kind: 'done', type: 'camera.reset', params: { view: 'View 1' }, outcome: { view: 'View 1' }, error: null },
   ]);
 
-  // Reset camera button: the camera and display.
+  // Reset camera button: the focused view's camera, as R.
   await page.locator('#reset-camera-btn').click();
   expect(await takeActions(page, 1)).toEqual([
-    { kind: 'done', type: 'display.reset', params: {}, outcome: null, error: null },
+    { kind: 'done', type: 'camera.reset', params: { view: 'View 1' }, outcome: { view: 'View 1' }, error: null },
   ]);
 
   // A row's remove control.
@@ -195,7 +220,9 @@ test('every view and camera control is one action with exact params and leaves t
   // Two kept views, then Clear.
   await page.locator('#split-keep-view-btn').click();
   await page.locator('#split-keep-view-btn').click();
-  expect((await takeActions(page, 2)).map(action => action.outcome)).toEqual([{ view: 'View 2' }, { view: 'View 3' }]);
+  expect((await takeActions(page, 2)).map(action => action.outcome)).toEqual([
+    { view: 'View 2', of: 'View 1', selected: true }, { view: 'View 3', of: 'View 2', selected: true },
+  ]);
   await page.locator('#split-clear-btn').click();
   expect(await takeActions(page, 1)).toEqual([
     { kind: 'done', type: 'view.clear', params: {}, outcome: { views: 2 }, error: null },
@@ -218,7 +245,7 @@ test('each view and camera action dispatched directly leaves the exact state; na
         await actions.dispatch(type, params);
         return 'applied';
       } catch (error) {
-        return `${error.name}: ${error.message}`;
+        return error.code ?? `${error.name}: ${error.message}`;
       }
     };
 
@@ -288,7 +315,7 @@ test('each view and camera action dispatched directly leaves the exact state; na
     return out;
   });
   expect(result).toEqual({
-    keep: { view: 'View 2' },
+    keep: { view: 'View 2', of: 'View 1', selected: true },
     keptActive: true,
     focus: { view: 'View 1' },
     activeAfterFocus: 'live',
@@ -313,14 +340,14 @@ test('each view and camera action dispatched directly leaves the exact state; na
     show: { cells: CELL_COUNT, not_open: 0 },
     maskAfterShow: true,
     refusals: {
-      focus: 'ActionRefused: There is no View 7: 2 views are open (View 1 and View 2).',
-      camera: 'ActionRefused: There is no View 9: 2 views are open (View 1 and View 2).',
-      cells: `ActionRefused: Original cell position 400 is outside the ${CELL_COUNT} cells of the dataset.`,
-      embedding: expect.stringMatching(/^ActionRefused: .*X_none/),
+      focus: 'no-such-view',
+      camera: 'no-such-view',
+      cells: 'cells-not-in-dataset',
+      embedding: 'embedding-unshowable',
       smokeless: true,
-      clear: 'ActionRefused: There are no kept views to remove.',
-      removeLive: 'ActionRefused: The live view is the only view; keep a view before removing it.',
-      removeLast: 'ActionRefused: The last view cannot be removed.',
+      clear: 'view-no-kept',
+      removeLive: 'view-remove-live-only',
+      removeLast: 'view-remove-last',
     },
     remove: { view: 'View 2' },
     viewsAfterRemove: 0,
@@ -419,5 +446,63 @@ test('a camera gesture and a click on a pane are each recorded once by observati
     { type: 'view.focus', params: { view: 'View 1' }, origin: 'user' },
   ]);
   expect(await page.evaluate(() => window._cellucidState.getActiveViewId())).toBe('live');
+  expect(errors).toEqual([]);
+});
+
+test('what is pressed right after Keep view is of the kept view, and Undo takes it back one press at a time', async ({ page }) => {
+  const errors = observeProductErrors(page);
+  await openDataset(page, {
+    obs: { group: { codes: Int8Array.from({ length: CELL_COUNT }, (_, cell) => cell % 2), categories: ['alpha', 'beta'] } },
+  });
+  await waitForHistory(page);
+  await page.locator('#categorical-field').selectOption({ label: 'group' });
+  await expect(page.locator('.legend-item')).toHaveCount(2);
+  await whenActionsDone(page);
+  /** What each open view has: its dimension, the cells it shows, its navigation mode, its labels; and the one in focus. */
+  const views = () => page.evaluate(() => {
+    const viewer = window._cellucidViewer;
+    const state = window._cellucidState;
+    const ids = [...(viewer.getLiveViewHidden() ? [] : ['live']), ...viewer.getSnapshotViews().map(view => view.id)];
+    return {
+      focus: ids.indexOf(state.getActiveViewId()) + 1,
+      views: ids.map(id => [
+        state.getViewDimensionLevel(id), viewer.getViewTransparency(id).reduce((shown, alpha) => shown + (alpha > 0 ? 1 : 0), 0),
+        viewer.getViewNavigationMode(id), viewer.getCentroidFlags(id).labels,
+      ]),
+    };
+  });
+  const before = (await views()).views[0];
+  expect(before.slice(0, 2)).toEqual([3, CELL_COUNT]);
+
+  // In one turn of the page, so nothing of the kept view is there yet: as a person meets it while a large dataset's is made.
+  await page.evaluate(() => {
+    const choose = (select, value) => {
+      select.value = value;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    document.getElementById('split-keep-view-btn').click();
+    document.getElementById('map-2d').click();
+    document.querySelector('.legend-item .legend-checkbox').click();
+    choose(document.getElementById('navigation-mode'), 'free');
+    document.getElementById('toggle-centroid-labels').click();
+  });
+  await expect.poll(views).toEqual({ focus: 2, views: [before, [2, CELL_COUNT / 2, 'free', true]] });
+  await whenActionsDone(page);
+  await expect(page.locator('#filter-count')).toHaveText(`Showing ${CELL_COUNT / 2} of ${CELL_COUNT} cells`);
+  await expect(page.locator('#navigation-mode')).toHaveValue('free');
+  await expectMapOf(page, 2);
+
+  // The last press first, the view last. A view in 2-D is moved in its plane until the person says otherwise.
+  const undo = page.locator('#history-undo-btn');
+  await undo.click();
+  await expect.poll(async () => (await views()).views[1]).toEqual([2, CELL_COUNT / 2, 'free', false]);
+  await undo.click();
+  await expect.poll(async () => (await views()).views[1]).toEqual([2, CELL_COUNT / 2, 'planar', false]);
+  await undo.click();
+  await expect.poll(async () => (await views()).views[1]).toEqual([2, CELL_COUNT, 'planar', false]);
+  await undo.click();
+  await expect.poll(async () => (await views()).views[1]).toEqual(before);
+  await undo.click();
+  await expect.poll(views).toEqual({ focus: 1, views: [before] });
   expect(errors).toEqual([]);
 });

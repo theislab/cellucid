@@ -1,5 +1,7 @@
 // Color utilities and predefined palettes for categorical and continuous fields.
+import { ContractError } from '../utils/errors.js';
 import { rgb01OfHex } from '../utils/hex-color.js';
+import { COLORMAP_STOPS } from './colormap-stops.js';
 
 export function rgbToCss(color) {
   const r = Math.round(color[0] * 255);
@@ -29,78 +31,15 @@ function makeColormapSamplerInto(stops) {
   };
 }
 
-const VIRIDIS_COLORS = [
-  [0.267, 0.004, 0.329],
-  [0.283, 0.141, 0.458],
-  [0.254, 0.265, 0.530],
-  [0.207, 0.372, 0.553],
-  [0.164, 0.471, 0.558],
-  [0.128, 0.567, 0.551],
-  [0.135, 0.659, 0.518],
-  [0.267, 0.749, 0.441],
-  [0.478, 0.821, 0.318],
-  [0.741, 0.873, 0.150]
-];
+/** The colors of a map of `colormap-stops.js`: six hexadecimal digits a stop. */
+function stopsOf(id) {
+  const digits = COLORMAP_STOPS[id];
+  return Array.from({ length: digits.length / 6 }, (_, i) => (
+    rgb01OfHex(`#${digits.slice(i * 6, i * 6 + 6)}`)
+  ));
+}
 
-const PLASMA_COLORS = [
-  [0.051, 0.031, 0.529],
-  [0.357, 0.008, 0.639],
-  [0.604, 0.090, 0.608],
-  [0.796, 0.275, 0.475],
-  [0.882, 0.392, 0.384],
-  [0.988, 0.651, 0.212],
-  [0.941, 0.976, 0.129]
-];
-
-const INFERNO_COLORS = [
-  [0.000, 0.000, 0.016],
-  [0.122, 0.047, 0.282],
-  [0.294, 0.059, 0.420],
-  [0.471, 0.110, 0.427],
-  [0.647, 0.173, 0.376],
-  [0.812, 0.267, 0.275],
-  [0.929, 0.412, 0.145],
-  [0.984, 0.608, 0.024],
-  [0.969, 0.820, 0.239],
-  [0.988, 1.000, 0.643]
-];
-
-const MAGMA_COLORS = [
-  [0.000, 0.000, 0.016],
-  [0.106, 0.047, 0.255],
-  [0.310, 0.047, 0.420],
-  [0.510, 0.149, 0.506],
-  [0.710, 0.212, 0.478],
-  [0.898, 0.349, 0.392],
-  [0.984, 0.529, 0.380],
-  [0.996, 0.690, 0.471],
-  [0.996, 0.863, 0.549],
-  [0.988, 0.992, 0.749]
-];
-
-const CIVIDIS_COLORS = [
-  [0.000, 0.125, 0.298],
-  [0.173, 0.173, 0.486],
-  [0.271, 0.306, 0.522],
-  [0.400, 0.435, 0.498],
-  [0.541, 0.592, 0.459],
-  [0.678, 0.780, 0.435],
-  [0.847, 0.937, 0.439],
-  [0.976, 0.973, 0.443]
-];
-
-const COOLWARM_COLORS = [
-  [0.231, 0.298, 0.753],
-  [0.359, 0.474, 0.898],
-  [0.583, 0.684, 0.937],
-  [0.817, 0.858, 0.898],
-  [0.965, 0.965, 0.965],
-  [0.898, 0.767, 0.690],
-  [0.844, 0.537, 0.402],
-  [0.820, 0.255, 0.239],
-  [0.706, 0.016, 0.015]
-];
-
+// Cellucid's own two, of no published name.
 const BLUE_RED_COLORS = [
   [0.000, 0.000, 0.500],
   [0.000, 0.000, 1.000],
@@ -115,462 +54,6 @@ const HEAT_COLORS = [
   [0.900, 0.400, 0.000],
   [1.000, 0.800, 0.000],
   [1.000, 1.000, 1.000]
-];
-
-const JET_COLORS = [
-  [0.000, 0.000, 0.500],
-  [0.000, 0.000, 1.000],
-  [0.000, 1.000, 1.000],
-  [1.000, 1.000, 0.000],
-  [1.000, 0.000, 0.000],
-  [0.500, 0.000, 0.000]
-];
-
-// Turbo - Google's improved rainbow colormap
-const TURBO_COLORS = [
-  [0.190, 0.072, 0.232],
-  [0.217, 0.163, 0.486],
-  [0.213, 0.290, 0.711],
-  [0.153, 0.436, 0.871],
-  [0.078, 0.570, 0.925],
-  [0.063, 0.693, 0.878],
-  [0.141, 0.798, 0.753],
-  [0.291, 0.873, 0.596],
-  [0.478, 0.922, 0.420],
-  [0.679, 0.939, 0.273],
-  [0.859, 0.918, 0.220],
-  [0.962, 0.843, 0.220],
-  [0.988, 0.710, 0.190],
-  [0.961, 0.561, 0.155],
-  [0.892, 0.404, 0.129],
-  [0.789, 0.255, 0.118],
-  [0.647, 0.108, 0.090]
-];
-
-// Spectral - diverging rainbow
-const SPECTRAL_COLORS = [
-  [0.620, 0.004, 0.259],
-  [0.835, 0.243, 0.310],
-  [0.957, 0.427, 0.263],
-  [0.992, 0.682, 0.380],
-  [0.996, 0.878, 0.545],
-  [1.000, 1.000, 0.749],
-  [0.902, 0.961, 0.596],
-  [0.671, 0.867, 0.643],
-  [0.400, 0.761, 0.647],
-  [0.196, 0.533, 0.741],
-  [0.369, 0.310, 0.635]
-];
-
-// RdYlBu - Red-Yellow-Blue diverging
-const RDYLBU_COLORS = [
-  [0.647, 0.000, 0.149],
-  [0.843, 0.188, 0.153],
-  [0.957, 0.427, 0.263],
-  [0.992, 0.682, 0.380],
-  [0.996, 0.878, 0.565],
-  [1.000, 1.000, 0.749],
-  [0.878, 0.953, 0.973],
-  [0.671, 0.851, 0.914],
-  [0.455, 0.678, 0.820],
-  [0.271, 0.459, 0.706],
-  [0.192, 0.212, 0.584]
-];
-
-// RdBu - Red-Blue diverging
-const RDBU_COLORS = [
-  [0.404, 0.000, 0.122],
-  [0.698, 0.094, 0.169],
-  [0.839, 0.376, 0.302],
-  [0.957, 0.647, 0.510],
-  [0.992, 0.859, 0.780],
-  [0.969, 0.969, 0.969],
-  [0.820, 0.898, 0.941],
-  [0.573, 0.773, 0.871],
-  [0.263, 0.576, 0.765],
-  [0.129, 0.400, 0.675],
-  [0.020, 0.188, 0.380]
-];
-
-// PiYG - Pink-Yellow-Green diverging
-const PIYG_COLORS = [
-  [0.557, 0.004, 0.322],
-  [0.773, 0.106, 0.490],
-  [0.871, 0.467, 0.682],
-  [0.945, 0.714, 0.855],
-  [0.992, 0.878, 0.937],
-  [0.969, 0.969, 0.969],
-  [0.902, 0.961, 0.816],
-  [0.722, 0.882, 0.525],
-  [0.498, 0.737, 0.255],
-  [0.302, 0.573, 0.129],
-  [0.153, 0.392, 0.098]
-];
-
-// PRGn - Purple-Green diverging
-const PRGN_COLORS = [
-  [0.251, 0.000, 0.294],
-  [0.463, 0.165, 0.514],
-  [0.600, 0.439, 0.671],
-  [0.761, 0.647, 0.812],
-  [0.906, 0.831, 0.910],
-  [0.969, 0.969, 0.969],
-  [0.851, 0.941, 0.827],
-  [0.651, 0.859, 0.627],
-  [0.353, 0.682, 0.380],
-  [0.106, 0.471, 0.216],
-  [0.000, 0.267, 0.106]
-];
-
-// BrBG - Brown-Blue-Green diverging
-const BRBG_COLORS = [
-  [0.329, 0.188, 0.020],
-  [0.549, 0.318, 0.039],
-  [0.749, 0.506, 0.176],
-  [0.875, 0.761, 0.490],
-  [0.965, 0.910, 0.765],
-  [0.961, 0.961, 0.961],
-  [0.780, 0.918, 0.898],
-  [0.502, 0.804, 0.757],
-  [0.208, 0.592, 0.561],
-  [0.004, 0.400, 0.369],
-  [0.000, 0.235, 0.188]
-];
-
-// YlGnBu - Yellow-Green-Blue sequential
-const YLGNBU_COLORS = [
-  [1.000, 1.000, 0.851],
-  [0.929, 0.973, 0.694],
-  [0.780, 0.914, 0.706],
-  [0.498, 0.804, 0.733],
-  [0.255, 0.714, 0.769],
-  [0.114, 0.569, 0.753],
-  [0.133, 0.369, 0.659],
-  [0.145, 0.204, 0.580],
-  [0.031, 0.114, 0.345]
-];
-
-// YlOrRd - Yellow-Orange-Red sequential
-const YLORRD_COLORS = [
-  [1.000, 1.000, 0.800],
-  [1.000, 0.929, 0.627],
-  [0.996, 0.851, 0.463],
-  [0.996, 0.698, 0.298],
-  [0.992, 0.553, 0.235],
-  [0.988, 0.306, 0.165],
-  [0.890, 0.102, 0.110],
-  [0.741, 0.000, 0.149],
-  [0.502, 0.000, 0.149]
-];
-
-// YlOrBr - Yellow-Orange-Brown sequential
-const YLORBR_COLORS = [
-  [1.000, 1.000, 0.898],
-  [1.000, 0.969, 0.737],
-  [0.996, 0.890, 0.569],
-  [0.996, 0.769, 0.310],
-  [0.996, 0.600, 0.161],
-  [0.925, 0.439, 0.078],
-  [0.800, 0.298, 0.008],
-  [0.600, 0.204, 0.016],
-  [0.400, 0.145, 0.024]
-];
-
-// Blues - sequential blue
-const BLUES_COLORS = [
-  [0.969, 0.984, 1.000],
-  [0.871, 0.922, 0.969],
-  [0.776, 0.859, 0.937],
-  [0.620, 0.792, 0.882],
-  [0.420, 0.682, 0.839],
-  [0.259, 0.573, 0.776],
-  [0.129, 0.443, 0.710],
-  [0.031, 0.318, 0.612],
-  [0.031, 0.188, 0.420]
-];
-
-// Greens - sequential green
-const GREENS_COLORS = [
-  [0.969, 0.988, 0.961],
-  [0.898, 0.961, 0.878],
-  [0.780, 0.914, 0.753],
-  [0.631, 0.851, 0.608],
-  [0.455, 0.769, 0.463],
-  [0.255, 0.671, 0.365],
-  [0.137, 0.545, 0.271],
-  [0.000, 0.427, 0.173],
-  [0.000, 0.267, 0.106]
-];
-
-// Reds - sequential red
-const REDS_COLORS = [
-  [1.000, 0.961, 0.941],
-  [0.996, 0.878, 0.824],
-  [0.988, 0.733, 0.631],
-  [0.988, 0.573, 0.447],
-  [0.984, 0.416, 0.290],
-  [0.937, 0.231, 0.173],
-  [0.796, 0.094, 0.114],
-  [0.647, 0.059, 0.082],
-  [0.404, 0.000, 0.051]
-];
-
-// Purples - sequential purple
-const PURPLES_COLORS = [
-  [0.988, 0.984, 0.992],
-  [0.937, 0.929, 0.961],
-  [0.855, 0.855, 0.922],
-  [0.737, 0.741, 0.863],
-  [0.620, 0.604, 0.784],
-  [0.502, 0.490, 0.730],
-  [0.416, 0.318, 0.639],
-  [0.329, 0.153, 0.561],
-  [0.247, 0.000, 0.490]
-];
-
-// Oranges - sequential orange
-const ORANGES_COLORS = [
-  [1.000, 0.961, 0.922],
-  [0.996, 0.902, 0.808],
-  [0.992, 0.816, 0.635],
-  [0.992, 0.682, 0.420],
-  [0.992, 0.553, 0.235],
-  [0.945, 0.412, 0.075],
-  [0.851, 0.282, 0.004],
-  [0.651, 0.212, 0.012],
-  [0.498, 0.153, 0.016]
-];
-
-// Greys - sequential gray
-const GREYS_COLORS = [
-  [1.000, 1.000, 1.000],
-  [0.941, 0.941, 0.941],
-  [0.851, 0.851, 0.851],
-  [0.741, 0.741, 0.741],
-  [0.588, 0.588, 0.588],
-  [0.451, 0.451, 0.451],
-  [0.322, 0.322, 0.322],
-  [0.145, 0.145, 0.145],
-  [0.000, 0.000, 0.000]
-];
-
-// Twilight - cyclic colormap
-const TWILIGHT_COLORS = [
-  [0.886, 0.851, 0.886],
-  [0.788, 0.714, 0.851],
-  [0.620, 0.541, 0.773],
-  [0.424, 0.376, 0.659],
-  [0.259, 0.255, 0.514],
-  [0.176, 0.196, 0.373],
-  [0.176, 0.176, 0.255],
-  [0.176, 0.196, 0.373],
-  [0.259, 0.255, 0.514],
-  [0.424, 0.376, 0.659],
-  [0.620, 0.541, 0.773],
-  [0.788, 0.714, 0.851],
-  [0.886, 0.851, 0.886]
-];
-
-// Ocean - sequential ocean-inspired
-const OCEAN_COLORS = [
-  [0.000, 0.498, 0.000],
-  [0.000, 0.400, 0.200],
-  [0.000, 0.302, 0.400],
-  [0.000, 0.200, 0.600],
-  [0.000, 0.100, 0.800],
-  [0.000, 0.000, 0.502],
-  [0.502, 0.502, 1.000],
-  [1.000, 1.000, 1.000]
-];
-
-// Hot - black-red-yellow-white
-const HOT_COLORS = [
-  [0.042, 0.000, 0.000],
-  [0.375, 0.000, 0.000],
-  [0.708, 0.000, 0.000],
-  [1.000, 0.042, 0.000],
-  [1.000, 0.375, 0.000],
-  [1.000, 0.708, 0.000],
-  [1.000, 1.000, 0.042],
-  [1.000, 1.000, 0.542],
-  [1.000, 1.000, 1.000]
-];
-
-// Cool - cyan-magenta
-const COOL_COLORS = [
-  [0.000, 1.000, 1.000],
-  [0.125, 0.875, 1.000],
-  [0.250, 0.750, 1.000],
-  [0.375, 0.625, 1.000],
-  [0.500, 0.500, 1.000],
-  [0.625, 0.375, 1.000],
-  [0.750, 0.250, 1.000],
-  [0.875, 0.125, 1.000],
-  [1.000, 0.000, 1.000]
-];
-
-// Spring - magenta-yellow
-const SPRING_COLORS = [
-  [1.000, 0.000, 1.000],
-  [1.000, 0.250, 0.750],
-  [1.000, 0.500, 0.500],
-  [1.000, 0.750, 0.250],
-  [1.000, 1.000, 0.000]
-];
-
-// Summer - green-yellow
-const SUMMER_COLORS = [
-  [0.000, 0.502, 0.400],
-  [0.250, 0.627, 0.400],
-  [0.500, 0.753, 0.400],
-  [0.750, 0.878, 0.400],
-  [1.000, 1.000, 0.400]
-];
-
-// Autumn - red-yellow
-const AUTUMN_COLORS = [
-  [1.000, 0.000, 0.000],
-  [1.000, 0.250, 0.000],
-  [1.000, 0.500, 0.000],
-  [1.000, 0.750, 0.000],
-  [1.000, 1.000, 0.000]
-];
-
-// Winter - blue-green
-const WINTER_COLORS = [
-  [0.000, 0.000, 1.000],
-  [0.000, 0.250, 0.875],
-  [0.000, 0.500, 0.750],
-  [0.000, 0.750, 0.625],
-  [0.000, 1.000, 0.500]
-];
-
-// Bone - grayscale with blue tint
-const BONE_COLORS = [
-  [0.000, 0.000, 0.000],
-  [0.161, 0.161, 0.225],
-  [0.323, 0.323, 0.449],
-  [0.484, 0.545, 0.612],
-  [0.645, 0.768, 0.776],
-  [0.839, 0.902, 0.902],
-  [1.000, 1.000, 1.000]
-];
-
-// Copper - black-copper
-const COPPER_COLORS = [
-  [0.000, 0.000, 0.000],
-  [0.196, 0.122, 0.078],
-  [0.392, 0.245, 0.157],
-  [0.588, 0.367, 0.235],
-  [0.784, 0.490, 0.314],
-  [0.980, 0.612, 0.392],
-  [1.000, 0.784, 0.498]
-];
-
-// Pink - pastel pink-white
-const PINK_COLORS = [
-  [0.118, 0.000, 0.000],
-  [0.471, 0.294, 0.294],
-  [0.667, 0.471, 0.471],
-  [0.784, 0.608, 0.608],
-  [0.902, 0.745, 0.745],
-  [0.961, 0.882, 0.882],
-  [1.000, 1.000, 1.000]
-];
-
-// Terrain - globe terrain
-const TERRAIN_COLORS = [
-  [0.200, 0.200, 0.600],
-  [0.000, 0.600, 1.000],
-  [0.000, 0.800, 0.400],
-  [1.000, 1.000, 0.600],
-  [0.500, 0.360, 0.330],
-  [1.000, 1.000, 1.000]
-];
-
-// Rainbow - classic rainbow
-const RAINBOW_COLORS = [
-  [0.500, 0.000, 1.000],
-  [0.000, 0.000, 1.000],
-  [0.000, 1.000, 1.000],
-  [0.000, 1.000, 0.000],
-  [1.000, 1.000, 0.000],
-  [1.000, 0.500, 0.000],
-  [1.000, 0.000, 0.000]
-];
-
-// Seismic - blue-white-red diverging
-const SEISMIC_COLORS = [
-  [0.000, 0.000, 0.300],
-  [0.000, 0.000, 1.000],
-  [1.000, 1.000, 1.000],
-  [1.000, 0.000, 0.000],
-  [0.500, 0.000, 0.000]
-];
-
-// GnBu - Green-Blue sequential
-const GNBU_COLORS = [
-  [0.969, 0.988, 0.941],
-  [0.878, 0.953, 0.859],
-  [0.800, 0.922, 0.773],
-  [0.659, 0.867, 0.710],
-  [0.482, 0.800, 0.769],
-  [0.306, 0.702, 0.827],
-  [0.169, 0.549, 0.745],
-  [0.031, 0.408, 0.675],
-  [0.031, 0.251, 0.506]
-];
-
-// BuPu - Blue-Purple sequential
-const BUPU_COLORS = [
-  [0.969, 0.988, 0.992],
-  [0.878, 0.925, 0.957],
-  [0.749, 0.827, 0.902],
-  [0.620, 0.737, 0.855],
-  [0.549, 0.588, 0.776],
-  [0.549, 0.420, 0.694],
-  [0.533, 0.255, 0.616],
-  [0.506, 0.059, 0.486],
-  [0.302, 0.000, 0.294]
-];
-
-// RdPu - Red-Purple sequential
-const RDPU_COLORS = [
-  [1.000, 0.969, 0.953],
-  [0.992, 0.878, 0.867],
-  [0.988, 0.773, 0.753],
-  [0.980, 0.624, 0.710],
-  [0.969, 0.408, 0.631],
-  [0.867, 0.204, 0.592],
-  [0.682, 0.004, 0.494],
-  [0.478, 0.004, 0.467],
-  [0.286, 0.000, 0.416]
-];
-
-// PuRd - Purple-Red sequential
-const PURD_COLORS = [
-  [0.969, 0.957, 0.976],
-  [0.906, 0.882, 0.937],
-  [0.831, 0.725, 0.855],
-  [0.788, 0.580, 0.780],
-  [0.875, 0.396, 0.690],
-  [0.906, 0.161, 0.541],
-  [0.808, 0.071, 0.337],
-  [0.596, 0.000, 0.263],
-  [0.404, 0.000, 0.122]
-];
-
-// OrRd - Orange-Red sequential
-const ORRD_COLORS = [
-  [1.000, 0.969, 0.925],
-  [0.996, 0.910, 0.784],
-  [0.992, 0.831, 0.620],
-  [0.992, 0.733, 0.518],
-  [0.988, 0.553, 0.349],
-  [0.937, 0.396, 0.282],
-  [0.843, 0.188, 0.122],
-  [0.702, 0.086, 0.090],
-  [0.498, 0.000, 0.000]
 ];
 
 /**
@@ -660,69 +143,115 @@ function buildColormap(id, label, colors, { diverging = false } = {}) {
   };
 }
 
+/** The least steps a colormap can be cut in: about one in a hundred of it each. */
+const LEAST_COLORMAP_STEPS = 100;
+
+/** How many equal steps `colormapPart` cuts a colormap in: every stop of it lies between two of them. */
+export function colormapSteps(colormap) {
+  const segments = colormap.colors.length - 1;
+  return segments * Math.ceil(LEAST_COLORMAP_STEPS / segments);
+}
+
+/** @type {WeakMap<object, Map<number, object>>} */
+const COLORMAP_PARTS = new WeakMap();
+
+/**
+ * The part of a colormap from step `from` to step `to` (`colormapSteps`) as
+ * a colormap: exactly its colors between them, whose lowest value is drawn
+ * in the color at `from` and whose highest in the one at `to`. The same part
+ * is the same object, and the whole of a colormap is itself.
+ *
+ * @param {(typeof CONTINUOUS_COLORMAPS)[number]} colormap
+ * @param {number} from
+ * @param {number} to
+ * @returns {(typeof CONTINUOUS_COLORMAPS)[number]}
+ */
+export function colormapPart(colormap, from, to) {
+  const steps = colormapSteps(colormap);
+  if (!(Number.isInteger(from) && Number.isInteger(to) && from >= 0 && from < to && to <= steps)) {
+    throw new ContractError('colormap-part', `A colormap whose last color is ${steps} has no part from ${from} to ${to}.`);
+  }
+  if (from === 0 && to === steps) return colormap;
+  let parts = COLORMAP_PARTS.get(colormap);
+  if (parts === undefined) {
+    parts = new Map();
+    COLORMAP_PARTS.set(colormap, parts);
+  }
+  const key = from * (steps + 1) + to;
+  let part = parts.get(key);
+  if (part === undefined) {
+    const colors = Array.from({ length: to - from + 1 }, (_, i) => colormap.sample((from + i) / steps));
+    part = buildColormap(colormap.id, colormap.label, colors, { diverging: colormap.diverging });
+    parts.set(key, part);
+  }
+  return part;
+}
+
+/**
+ * The colormaps the menus offer. One under matplotlib's name is that map: its
+ * stops are read from matplotlib's table (`scripts/generate-colormaps.py`).
+ */
 export const CONTINUOUS_COLORMAPS = [
   // Perceptually uniform (scientific)
-  buildColormap('viridis', 'Viridis', VIRIDIS_COLORS),
-  buildColormap('plasma', 'Plasma', PLASMA_COLORS),
-  buildColormap('inferno', 'Inferno', INFERNO_COLORS),
-  buildColormap('magma', 'Magma', MAGMA_COLORS),
-  buildColormap('cividis', 'Cividis', CIVIDIS_COLORS),
-  buildColormap('turbo', 'Turbo', TURBO_COLORS),
-  buildColormap('twilight', 'Twilight', TWILIGHT_COLORS),
+  buildColormap('viridis', 'Viridis', stopsOf('viridis')),
+  buildColormap('plasma', 'Plasma', stopsOf('plasma')),
+  buildColormap('inferno', 'Inferno', stopsOf('inferno')),
+  buildColormap('magma', 'Magma', stopsOf('magma')),
+  buildColormap('cividis', 'Cividis', stopsOf('cividis')),
+  buildColormap('turbo', 'Turbo', stopsOf('turbo')),
+  buildColormap('twilight', 'Twilight', stopsOf('twilight')),
   // Diverging
-  buildColormap('coolwarm', 'Coolwarm', COOLWARM_COLORS, { diverging: true }),
+  buildColormap('coolwarm', 'Coolwarm', stopsOf('coolwarm'), { diverging: true }),
   buildColormap('bluered', 'Blue-Red', BLUE_RED_COLORS, { diverging: true }),
-  buildColormap('spectral', 'Spectral', SPECTRAL_COLORS, { diverging: true }),
-  buildColormap('rdylbu', 'RdYlBu', RDYLBU_COLORS, { diverging: true }),
-  buildColormap('rdbu', 'RdBu', RDBU_COLORS, { diverging: true }),
-  buildColormap('piyg', 'PiYG', PIYG_COLORS, { diverging: true }),
-  buildColormap('prgn', 'PRGn', PRGN_COLORS, { diverging: true }),
-  buildColormap('brbg', 'BrBG', BRBG_COLORS, { diverging: true }),
-  buildColormap('seismic', 'Seismic', SEISMIC_COLORS, { diverging: true }),
+  buildColormap('spectral', 'Spectral', stopsOf('spectral'), { diverging: true }),
+  buildColormap('rdylbu', 'RdYlBu', stopsOf('rdylbu'), { diverging: true }),
+  buildColormap('rdbu', 'RdBu', stopsOf('rdbu'), { diverging: true }),
+  buildColormap('piyg', 'PiYG', stopsOf('piyg'), { diverging: true }),
+  buildColormap('prgn', 'PRGn', stopsOf('prgn'), { diverging: true }),
+  buildColormap('brbg', 'BrBG', stopsOf('brbg'), { diverging: true }),
+  buildColormap('seismic', 'Seismic', stopsOf('seismic'), { diverging: true }),
   // Sequential (multi-hue)
-  buildColormap('ylgnbu', 'YlGnBu', YLGNBU_COLORS),
-  buildColormap('ylorrd', 'YlOrRd', YLORRD_COLORS),
-  buildColormap('ylorbr', 'YlOrBr', YLORBR_COLORS),
-  buildColormap('gnbu', 'GnBu', GNBU_COLORS),
-  buildColormap('bupu', 'BuPu', BUPU_COLORS),
-  buildColormap('rdpu', 'RdPu', RDPU_COLORS),
-  buildColormap('purd', 'PuRd', PURD_COLORS),
-  buildColormap('orrd', 'OrRd', ORRD_COLORS),
+  buildColormap('ylgnbu', 'YlGnBu', stopsOf('ylgnbu')),
+  buildColormap('ylorrd', 'YlOrRd', stopsOf('ylorrd')),
+  buildColormap('ylorbr', 'YlOrBr', stopsOf('ylorbr')),
+  buildColormap('gnbu', 'GnBu', stopsOf('gnbu')),
+  buildColormap('bupu', 'BuPu', stopsOf('bupu')),
+  buildColormap('rdpu', 'RdPu', stopsOf('rdpu')),
+  buildColormap('purd', 'PuRd', stopsOf('purd')),
+  buildColormap('orrd', 'OrRd', stopsOf('orrd')),
   // Sequential (single-hue)
-  buildColormap('blues', 'Blues', BLUES_COLORS),
-  buildColormap('greens', 'Greens', GREENS_COLORS),
-  buildColormap('reds', 'Reds', REDS_COLORS),
-  buildColormap('purples', 'Purples', PURPLES_COLORS),
-  buildColormap('oranges', 'Oranges', ORANGES_COLORS),
-  buildColormap('greys', 'Greys', GREYS_COLORS),
+  buildColormap('blues', 'Blues', stopsOf('blues')),
+  buildColormap('greens', 'Greens', stopsOf('greens')),
+  buildColormap('reds', 'Reds', stopsOf('reds')),
+  buildColormap('purples', 'Purples', stopsOf('purples')),
+  buildColormap('oranges', 'Oranges', stopsOf('oranges')),
+  buildColormap('greys', 'Greys', stopsOf('greys')),
   // Classic/Misc
   buildColormap('heat', 'Heat', HEAT_COLORS),
-  buildColormap('hot', 'Hot', HOT_COLORS),
-  buildColormap('cool', 'Cool', COOL_COLORS),
-  buildColormap('jet', 'Jet', JET_COLORS),
-  buildColormap('rainbow', 'Rainbow', RAINBOW_COLORS),
-  buildColormap('ocean', 'Ocean', OCEAN_COLORS),
-  buildColormap('terrain', 'Terrain', TERRAIN_COLORS),
+  buildColormap('hot', 'Hot', stopsOf('hot')),
+  buildColormap('cool', 'Cool', stopsOf('cool')),
+  buildColormap('jet', 'Jet', stopsOf('jet')),
+  buildColormap('rainbow', 'Rainbow', stopsOf('rainbow')),
+  buildColormap('ocean', 'Ocean', stopsOf('ocean')),
+  buildColormap('terrain', 'Terrain', stopsOf('terrain')),
   // Seasonal
-  buildColormap('spring', 'Spring', SPRING_COLORS),
-  buildColormap('summer', 'Summer', SUMMER_COLORS),
-  buildColormap('autumn', 'Autumn', AUTUMN_COLORS),
-  buildColormap('winter', 'Winter', WINTER_COLORS),
+  buildColormap('spring', 'Spring', stopsOf('spring')),
+  buildColormap('summer', 'Summer', stopsOf('summer')),
+  buildColormap('autumn', 'Autumn', stopsOf('autumn')),
+  buildColormap('winter', 'Winter', stopsOf('winter')),
   // Special
-  buildColormap('bone', 'Bone', BONE_COLORS),
-  buildColormap('copper', 'Copper', COPPER_COLORS),
-  buildColormap('pink', 'Pink', PINK_COLORS)
+  buildColormap('bone', 'Bone', stopsOf('bone')),
+  buildColormap('copper', 'Copper', stopsOf('copper')),
+  buildColormap('pink', 'Pink', stopsOf('pink'))
 ];
 
 const COLORMAP_LOOKUP = new Map(CONTINUOUS_COLORMAPS.map((m) => [m.id, m]));
 export const DEFAULT_COLORMAP_ID = 'viridis';
+/** The one a column whose sign says something opens in: 0 is its pale middle, less is blue, more is red. */
+export const SIGNED_COLORMAP_ID = 'coolwarm';
 
 export function getColormap(id) {
   return COLORMAP_LOOKUP.get(id) || COLORMAP_LOOKUP.get(DEFAULT_COLORMAP_ID);
-}
-
-export function getCssStopsForColormap(id) {
-  return getColormap(id).cssStops;
 }
 
 // Vibrant palette, tuned for distinct hues to normal vision: NOT colorblind-safe
@@ -755,6 +284,16 @@ const CATEGORY_PALETTE = [
   [0.573, 0.580, 0.890],  // #9294E3 - Lavender
   [0.761, 0.580, 0.067],  // #C29411 - Old gold
   [0.204, 0.467, 0.537],  // #347789 - Teal blue
+];
+
+/** The grays and black of the color picker, for a person to choose; no category is given one unasked (`EXTENDED_CATEGORY_SEEDS`). */
+const PICKER_GRAYS = [
+  [0.498, 0.498, 0.498],  // Gray
+  [0.663, 0.663, 0.663],  // Dark Gray
+  [0.827, 0.827, 0.827],  // Light Gray
+  [0.412, 0.412, 0.412],  // Dim Gray
+  [0.184, 0.310, 0.310],  // Dark Slate Gray
+  [0.000, 0.000, 0.000]   // Black
 ];
 
 export const COLOR_PICKER_PALETTE = [
@@ -800,13 +339,7 @@ export const COLOR_PICKER_PALETTE = [
   [0.545, 0.271, 0.075],  // Saddle Brown
   [0.871, 0.722, 0.529],  // Burly Wood
   [0.961, 0.871, 0.702],  // Wheat
-  // Grays
-  [0.498, 0.498, 0.498],  // Gray
-  [0.663, 0.663, 0.663],  // Dark Gray
-  [0.827, 0.827, 0.827],  // Light Gray
-  [0.412, 0.412, 0.412],  // Dim Gray
-  [0.184, 0.310, 0.310],  // Dark Slate Gray
-  [0.000, 0.000, 0.000],  // Black
+  ...PICKER_GRAYS,
   // Cyans/Teals
   [0.090, 0.745, 0.811],  // Dark Turquoise
   [0.000, 0.808, 0.820],  // Dark Cyan
@@ -817,7 +350,8 @@ export const COLOR_PICKER_PALETTE = [
 ];
 
 const GOLDEN_ANGLE_DEGREES = 137.50776405003785;
-const EXTENDED_CATEGORY_SEEDS = [...CATEGORY_PALETTE, ...COLOR_PICKER_PALETTE];
+// Without the grays: a gray category reads as cells with no value (`rendering/neutral-gray.js`), a black one is lost on a dark background.
+const EXTENDED_CATEGORY_SEEDS = [...CATEGORY_PALETTE, ...COLOR_PICKER_PALETTE.filter(color => !PICKER_GRAYS.includes(color))];
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
@@ -866,7 +400,7 @@ function hslToRgb01(h, s, l) {
  */
 export function scanpyCategoryPalette(stored, categoryCount) {
   if (!Number.isSafeInteger(categoryCount) || categoryCount < 0) {
-    throw new RangeError('A palette colors a non-negative whole number of categories.');
+    throw Object.assign(new RangeError('A palette colors a non-negative whole number of categories.'), { code: 'palette-category-count' });
   }
   if (!Array.isArray(stored) || categoryCount === 0 || stored.length < categoryCount) return null;
   const colors = [];
@@ -932,16 +466,83 @@ export function getCategoryColorSeedCount() {
   return EXTENDED_CATEGORY_SEEDS.length;
 }
 
-// Returns a distinct-looking color for the provided category index. Uses the base
-// palette first, then fans out around the color wheel using the golden angle to
-// avoid obvious repeats when there are many categories.
-export function getCategoryColor(idx) {
-  if (idx < EXTENDED_CATEGORY_SEEDS.length) {
-    return EXTENDED_CATEGORY_SEEDS[idx];
+/** A palette's colors as drawn, from `#rrggbb`. */
+function paletteOfHex(colors) {
+  return Object.freeze(colors.map(hex => Object.freeze(rgb01OfHex(hex))));
+}
+
+/**
+ * The palettes a categorical field can be drawn in, chosen in its legend
+ * (`DataState.setCategoryPalette`, the action `color.category.palette`).
+ * Cellucid's own is the sequence every field opens in when its file brings
+ * no colors; every two colors of Okabe–Ito (without its black, which a dark
+ * background hides) and of Paul Tol's bright and muted stay apart for a
+ * red–green colorblind reader; Tableau 10 is matplotlib's `tab10`. Past its last color a palette
+ * goes on around the color wheel as Cellucid's does (`categoryPaletteColor`).
+ */
+export const CATEGORY_PALETTES = Object.freeze([
+  Object.freeze({ id: 'cellucid', label: 'Cellucid', colors: Object.freeze(EXTENDED_CATEGORY_SEEDS) }),
+  Object.freeze({ id: 'okabe-ito', label: 'Okabe–Ito', colors: paletteOfHex(['#E69F00', '#56B4E9', '#009E73', '#F0E442', '#0072B2', '#D55E00', '#CC79A7']) }),
+  Object.freeze({ id: 'tol-bright', label: 'Tol bright', colors: paletteOfHex(['#4477AA', '#EE6677', '#228833', '#CCBB44', '#66CCEE', '#AA3377', '#BBBBBB']) }),
+  Object.freeze({ id: 'tol-muted', label: 'Tol muted', colors: paletteOfHex(['#CC6677', '#332288', '#DDCC77', '#117733', '#88CCEE', '#882255', '#44AA99', '#999933', '#AA4499']) }),
+  Object.freeze({ id: 'tableau10', label: 'Tableau 10', colors: paletteOfHex(['#1F77B4', '#FF7F0E', '#2CA02C', '#D62728', '#9467BD', '#8C564B', '#E377C2', '#7F7F7F', '#BCBD22', '#17BECF']) }),
+]);
+
+const CATEGORY_PALETTE_LOOKUP = new Map(CATEGORY_PALETTES.map(palette => [palette.id, palette]));
+
+/**
+ * A category palette by its id; a name no palette has is refused.
+ *
+ * @param {string} id
+ */
+export function requireCategoryPalette(id) {
+  const palette = CATEGORY_PALETTE_LOOKUP.get(id);
+  if (palette === undefined) {
+    throw new ContractError('category-palette', `${JSON.stringify(id)} is not a category palette (${CATEGORY_PALETTES.map(each => each.id).join(', ')}).`);
   }
-  const offset = idx - EXTENDED_CATEGORY_SEEDS.length;
+  return palette;
+}
+
+/**
+ * Category `idx`'s color in palette `paletteId`: the palette's own colors
+ * first, then hues fanned out around the color wheel by the golden angle,
+ * so no two of the first hundreds of categories look alike.
+ *
+ * @param {string} paletteId
+ * @param {number} idx
+ * @returns {ReadonlyArray<number>}
+ */
+export function categoryPaletteColor(paletteId, idx) {
+  const { colors } = requireCategoryPalette(paletteId);
+  if (idx < colors.length) return colors[idx];
+  const offset = idx - colors.length;
   const hue = ((offset * GOLDEN_ANGLE_DEGREES) % 360) / 360;
   const sat = clamp(0.62 + 0.1 * Math.sin(offset * 0.8), 0.45, 0.82);
   const light = clamp(0.54 + 0.12 * Math.cos(offset * 0.6), 0.38, 0.72);
   return hslToRgb01(hue, sat, light);
+}
+
+/**
+ * The color Cellucid gives category `idx` of a field that brings none: its
+ * own palette's (`categoryPaletteColor('cellucid', idx)`).
+ *
+ * @param {number} idx
+ * @returns {ReadonlyArray<number>}
+ */
+export function getCategoryColor(idx) {
+  return categoryPaletteColor('cellucid', idx);
+}
+
+/**
+ * The colors a field drawn in palette `paletteId` gives a category it gains,
+ * by the category's index (`colorAt`), and how many of them are the
+ * palette's own (`designed`, which `distinct-colors.js` searches first):
+ * the palette chosen for the field, or, for `'default'`, Cellucid's.
+ *
+ * @param {string} paletteId - An id of `CATEGORY_PALETTES`, or `'default'`
+ * @returns {{colorAt: (index: number) => ReadonlyArray<number>, designed: number}}
+ */
+export function categoryColorSequence(paletteId) {
+  const { id, colors } = requireCategoryPalette(paletteId === 'default' ? 'cellucid' : paletteId);
+  return { colorAt: index => categoryPaletteColor(id, index), designed: colors.length };
 }

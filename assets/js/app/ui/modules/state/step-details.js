@@ -32,7 +32,7 @@ import { authorOf, flagOf, runChanges } from './model.js';
 import { notesBlock } from './notes.js';
 import { createButton } from '../../components/controls.js';
 import { createShape, shapedText } from '../../components/shape.js';
-import { idNumber } from '../../../history/model.js';
+import { idNumber, stepInWords, stepName } from '../../../history/model.js';
 import { parameterFacts } from '../../../history/exports/step-text.js';
 import { staleReasons } from '../../../history/provenance.js';
 import { formatCountOf, formatDuration, formatStepTime } from '../../../../utils/format-units.js';
@@ -40,7 +40,7 @@ import { formatCountOf, formatDuration, formatStepTime } from '../../../../utils
 /**
  * @typedef {object} DetailsContext
  * @property {Document} doc
- * @property {import('./history-source.js').TrackerView} view
+ * @property {import('./history-source.js').HistoryView} view
  * @property {(type: string, params: object) => Promise<unknown>} act - a history action
  * @property {object|null} catalog - the action catalog (parameter schemas)
  * @property {(domain: string) => string} domainName
@@ -140,9 +140,11 @@ function stepDetails(row, { doc, view, act, catalog, domainName, now, ops }) {
   // inputs it acted on, its results, the views it changed and what it was for.
   if (typeof step.sentence === 'string' && step.sentence !== step.label) out.push(fact(doc, 'In full', step.sentence));
   if (step.parent !== null) out.push(fact(doc, 'By', byLine(doc, step.by, step.type, { turn: step.by?.turn ?? null, ops })));
-  const when = [formatStepTime(step.at, now())];
+  const when = [formatStepTime(step.at, now()), ...(step.parent === null ? [] : [stepName(step.id)])];
   if (step.merged > 1) when.push(`${step.merged} changes`);
   if (Number.isFinite(step.ms) && step.ms >= 100) when.push(`took ${formatDuration(step.ms)}`);
+  // Changes were recorded while it was computed: its result, the methods text and a replay are of the state before them.
+  if (step.readAt !== null && idNumber(step.readAt) < idNumber(step.parent)) when.push(`read at ${stepName(step.readAt)}`);
   when.push(`branch ${view.branch(step.branch)?.name ?? step.branch}`);
   out.push(fact(doc, 'When', when.join(' · ')));
   if (row.stale !== null) {
@@ -205,7 +207,7 @@ function stepDetails(row, { doc, view, act, catalog, domainName, now, ops }) {
     button(shown ? 'Shown' : 'Show', () => ops.show(row), { disabled: shown, primary: !shown }),
     button('Branch here', () => ops.branchHere(step.id), { title: 'The next change starts a new branch from this step' }),
     button('Compare…', () => ops.compare(step.id)),
-    button('More…', anchor => ops.stepMenu(row, anchor), { ariaLabel: `More for step ${idNumber(step.id)}` }),
+    button('More…', anchor => ops.stepMenu(row, anchor), { ariaLabel: `More for ${stepInWords(step)}` }),
   ));
   return out;
 }
@@ -214,7 +216,7 @@ function branchDetails(row, { doc, view, act, now, ops }) {
   const branch = row.branch;
   const base = view.step(row.base);
   const out = [];
-  out.push(fact(doc, 'From', base === undefined ? '—' : `step ${idNumber(base.id)}, “${base.label}”`));
+  out.push(fact(doc, 'From', base === undefined ? '—' : stepInWords(base)));
   out.push(fact(doc, 'Steps', `${formatCountOf(row.count, 'step')}${row.continues ? ' after the fork' : ''}, last change ${formatStepTime(row.last, now())}`));
   out.push(fact(doc, 'By', authorOf(branch.by, null).name));
   const flags = [branch.id === view.mainBranch ? ['star', 'Main'] : null, branch.locked ? ['lock', 'Locked'] : null].filter(Boolean);

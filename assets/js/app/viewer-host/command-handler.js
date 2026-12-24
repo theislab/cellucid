@@ -31,21 +31,30 @@
  * together in the State panel, as an agent's turn is.
  *
  * A host pushes a **session file** into the viewer (`load_session`): it is
- * loaded as a file the person opened (`loadSession`), its trackers beside the
- * person's own, while the viewer shows the host's dataset.
+ * loaded as a file the person opened (`loadSession`), its histories beside the
+ * person's own, while the viewer shows the host's dataset, or in the page of
+ * a server an agent app runs, whose session is of what the agent opened there
+ * (`agentOpensDatasets`); or, with `replay`, the steps of one of its histories
+ * are applied again on that dataset (`replaySession`), as the person's Replay
+ * a session file here does.
  */
 
+import { plainSentence } from '../actions/targets/names.js';
 import { outcomeAsJson } from '../actions/outcome.js';
-import { viewerHostWords } from '../../data/viewer-protocol.js';
+import { agentOpensDatasets, viewerHostWords } from '../../data/viewer-protocol.js';
+import { ContractError } from '../../utils/errors.js';
+import { safeFileName } from '../utils/download.js';
 
-const HANDLER_OPTIONS = Object.freeze(['getShownHostDataset', 'getHostRuntime', 'actions', 'loadSession']);
+const HANDLER_OPTIONS = Object.freeze(['getShownHostDataset', 'getHostRuntime', 'actions', 'loadSession', 'replaySession']);
 
 /**
  * @param {{
  *   getShownHostDataset: () => string|null,
  *   getHostRuntime: () => string|null,
  *   actions: ReturnType<typeof import('../actions/dispatcher.js').createActionDispatcher>,
- *   loadSession: (file: File) => Promise<{tracker: {id: string, name: string}, head: string}>,
+ *   loadSession: (file: File) => Promise<{history: {id: string, name: string}, head: string}>,
+ *   replaySession: (file: File, replay: {history: string|null, branch: string|null, mapping: object|null}) =>
+ *     Promise<{history: {id: string, name: string}, head: string, report: object[]}>,
  * }} options
  *   `getShownHostDataset` names the host's dataset the viewer shows, or null
  *   while the person has another one open; `getHostRuntime` is what opened
@@ -55,8 +64,10 @@ const HANDLER_OPTIONS = Object.freeze(['getShownHostDataset', 'getHostRuntime', 
  *   steps (`viewerHostWords`); `actions` is the page's
  *   dispatcher (`app/actions/index.js` `getActions()`); `loadSession` loads a
  *   session file into the open dataset's history as the person's Load does
- *   (`session-serializer.js` `restoreFromBlob`) and resolves to the tracker
- *   then shown and its step shown.
+ *   (`session-serializer.js` `restoreFromBlob`) and resolves to the history
+ *   then shown and its step shown; `replaySession` replays one of a file's
+ *   histories on the open dataset (`dataset-history.js` `replay`) and resolves
+ *   to the same with what became of every step.
  */
 export function createViewerHostCommandHandlers(options) {
   if (
@@ -66,29 +77,29 @@ export function createViewerHostCommandHandlers(options) {
     Object.keys(options).length !== HANDLER_OPTIONS.length ||
     !HANDLER_OPTIONS.every(key => Object.hasOwn(options, key))
   ) {
-    throw new TypeError(
+    throw new ContractError('host-handler-options',
       `Viewer host command handlers require exactly ${HANDLER_OPTIONS.join(', ')}`
     );
   }
-  for (const key of ['getShownHostDataset', 'getHostRuntime', 'loadSession']) {
+  for (const key of ['getShownHostDataset', 'getHostRuntime', 'loadSession', 'replaySession']) {
     if (typeof options[key] !== 'function') {
-      throw new TypeError(`Viewer host command ${key} must be a function`);
+      throw new ContractError('host-handler-function', `Viewer host command ${key} must be a function`);
     }
   }
-  const { getShownHostDataset, getHostRuntime, actions, loadSession } = options;
+  const { getShownHostDataset, getHostRuntime, actions, loadSession, replaySession } = options;
   const hostWords = () => viewerHostWords(getHostRuntime());
   if (actions === null || typeof actions !== 'object' || typeof actions.dispatch !== 'function') {
-    throw new TypeError('Viewer host command handlers require the page\'s action dispatcher');
+    throw new ContractError('host-handler-dispatcher', 'Viewer host command handlers require the page\'s action dispatcher');
   }
 
   /** Refuse what names the host's dataset while the viewer shows another. */
   function requireHostDataset(what) {
     if (getShownHostDataset() === null) {
       const { name } = hostWords();
-      throw new Error(
-        `The viewer shows a dataset ${name} did not open, so ${what} was not carried out; `
+      throw Object.assign(new Error(
+        `The viewer does not show the dataset of ${name}, so ${what} was not carried out; `
         + `open the dataset of ${name} again in the viewer, or show the viewer again.`
-      );
+      ), { code: 'host-dataset-not-open' });
     }
   }
 
@@ -96,43 +107,58 @@ export function createViewerHostCommandHandlers(options) {
    * One host action, through the page's dispatcher, as part of the host's
    * turn when it names one.
    *
-   * @param {{action: string, params: object, turn: string|null, turnLabel: string|null}} command
-   * @returns {Promise<{outcome: unknown, step: {id: string, label: string}|null, unrecorded: string|null}>}
+   * @param {{action: string, params: object, turn: string|null, turnLabel: string|null,
+   *   saveFile: ((blob: Blob, name: string) => void)|null}} command - `saveFile`: takes each file the action writes,
+   *   where the host asked for them (`take_files`); null: they are the browser's downloads
+   * @returns {Promise<{outcome: unknown, step: {id: string, label: string}|null, unrecorded: string|null, said: string[]}>}
    *   the action's outcome as JSON (a read's result), the history step it
    *   made, and why a change made none (the dispatch's `unrecorded`; null
-   *   beside a step and for no change)
+   *   beside a step and for no change), with what was understood by the
+   *   names given (`said`: a gene by another name of it)
    */
-  async function handleAction({ action, params, turn, turnLabel }) {
+  async function handleAction({ action, params, turn, turnLabel, saveFile = null }) {
     requireHostDataset(`"${action}"`);
     if (actions.catalog?.has(action) && actions.catalog.get(action).effect === 'dataset') {
       const { name, language } = hostWords();
       const how = language === 'r' ? 'R shows another dataset with cellucid_view()'
         : language === 'python' ? 'Python shows another dataset with show_anndata() or serve_anndata()'
           : 'its host shows another dataset by serving it';
-      throw new Error(`"${action}" is not carried out from ${name}: this viewer shows the dataset ${name} serves, and ${how}.`);
+      throw Object.assign(new Error(`"${action}" is not carried out from ${name}: this viewer shows the dataset ${name} serves, and ${how}.`), { code: 'host-action-not-carried' });
     }
-    const { outcome, step, unrecorded } = await actions.dispatch(action, params, {
+    const { outcome, step, unrecorded, said = [] } = await actions.dispatch(action, params, {
       origin: 'host',
       host: hostWords().language,
       turn,
       turnLabel,
+      saveFile: saveFile === null ? null : (blob, name) => saveFile(blob, safeFileName(name)),
     });
     return {
       outcome: outcomeAsJson(outcome),
       step: step === null || step === undefined ? null : { id: step.id, label: step.label },
       unrecorded,
+      said: said.map(plainSentence),
     };
   }
 
   /**
-   * One session file the host pushed, loaded as the person's Load loads one.
+   * One session file the host pushed, loaded as the person's Load loads one,
+   * or replayed as their Replay a session file here does. What a replay may
+   * name is what the action `history.replay` takes, and its schema checks
+   * it; a list of names the host left out is empty.
    *
-   * @param {{name: string, file: Uint8Array}} load
-   * @returns {Promise<{tracker: {id: string, name: string}, head: string}>}
+   * @param {{name: string, replay: {history: string|null, branch: string|null, mapping: object|null}|null, file: Uint8Array}} load
+   * @returns {Promise<{history: {id: string, name: string}, head: string, report: object[]|null}>}
    */
-  async function handleLoadSession({ name, file }) {
-    requireHostDataset(`the session "${name}"`);
-    return loadSession(new File([file], name, { type: 'application/octet-stream' }));
+  async function handleLoadSession({ name, replay, file }) {
+    if (!agentOpensDatasets(getHostRuntime())) requireHostDataset(`the session "${name}"`);
+    const session = new File([file], name, { type: 'application/octet-stream' });
+    if (replay === null) return { ...await loadSession(session), report: null };
+    const { history, branch } = replay;
+    const mapping = replay.mapping === null ? null : { fields: [], categories: [], genes: [], ...replay.mapping };
+    actions.catalog.check('history.replay', {
+      saved: name, ...(history === null ? {} : { history }), ...(branch === null ? {} : { branch }), ...(mapping === null ? {} : { mapping }),
+    });
+    return replaySession(session, { history, branch, mapping });
   }
 
   return Object.freeze({ handleAction, handleLoadSession });

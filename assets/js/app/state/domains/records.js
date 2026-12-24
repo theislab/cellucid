@@ -23,10 +23,15 @@
  * @module app/state/domains/records
  */
 
+import { DEFAULT_TISSUE_SETTINGS } from '../../../data/tissue.js';
 import { listOf, nullable, record } from './record-keys.js';
+import { STORED_SETTING } from '../../../data/expression-transform.js';
 
 /** A field by name: a dataset field `{source, key}` or a user field `{source, user}` (`fields.js` `fieldRef`). */
 const FIELD_REF = record({ required: ['source'], optional: ['key', 'user'] });
+
+/** A field whose categories are named, `of` its numbered groups (`fields.js` `groupsRef`). */
+const GROUPS_REF = record({ required: ['source'], optional: ['key', 'user', 'of'] });
 
 /** A range of values. */
 const RANGE = record({ required: ['min', 'max'] });
@@ -47,7 +52,7 @@ const FILTER = record({
   required: ['field'],
   optional: ['off', 'hidden', 'limits', 'missingHidden', 'outlier', 'outlierOff', 'range'],
   fields: {
-    field: FIELD_REF,
+    field: GROUPS_REF,
     limits: listOf(record({ required: ['category', 'count', 'seed'] })),
     range: RANGE,
   },
@@ -56,19 +61,19 @@ const FILTER = record({
 /** One field's colors of one view (`colors.js` `captureFieldColors`). */
 const COLORS = record({
   required: ['field'],
-  optional: ['colors', 'colormap', 'range', 'log', 'rescale', 'zeroGray'],
+  optional: ['colors', 'colormap', 'range', 'log', 'rescale', 'zeroGray', 'smallOnTop'],
   fields: {
-    field: FIELD_REF,
+    field: GROUPS_REF,
     colors: listOf(record({ required: ['category', 'color'] })),
     range: RANGE,
   },
 });
 
-/** One highlight group (`highlights.js` `captureGroup`): a category's names its field and category, a range's its field and range. */
+/** One highlight group (`highlights.js` `captureGroup`): a category's names its field and category, a range's its field and range, and one that follows a gene how many cells it was known for. */
 const HIGHLIGHT_GROUP = record({
   required: ['id', 'type', 'label', 'enabled', 'cells'],
-  optional: ['field', 'category', 'range'],
-  fields: { field: record({ required: ['source', 'key'] }), range: RANGE },
+  optional: ['field', 'category', 'range', 'known'],
+  fields: { field: record({ required: ['source', 'key'], optional: ['of'] }), range: RANGE },
 });
 
 /**
@@ -83,27 +88,34 @@ export const RECORDS = Object.freeze({
     fields: {
       // A recipe, an action's params and an element's `about` are the method's: each is read by what made it.
       results: listOf(record({
-        required: ['id', 'method', 'asked', 'recipe', 'elements', 'summary'],
+        required: ['id', 'code', 'method', 'asked', 'recipe', 'elements', 'summary'],
+        optional: ['own', 'clusters', 'cellsBy', 'cellsShown', 'inputsApart', 'neededBy'],
         fields: {
           asked: record({ required: ['type', 'v', 'params'] }),
+          cellsShown: record({ required: ['cells', 'n'] }),
+          inputsApart: listOf(record({ required: ['role', 'made'] })),
           elements: listOf(record({ required: ['slot', 'key', 'modality', 'role', 'structure', 'digest', 'about'] })),
         },
       })),
     },
   }),
-  expression: record({ required: ['normalize', 'log1p', 'target'], fields: { target: record({ required: ['rule', 'sum', 'cells'] }) } }),
+  expression: record({ required: ['normalize', 'log1p', 'target'], added: { proteins: STORED_SETTING.proteins }, fields: { target: record({ required: ['rule', 'sum', 'cells'] }) } }),
   'field-overlays': record({
     required: ['renamedFields', 'renamedCategories', 'deletedFields', 'userFields'],
+    optional: ['categoryOrders'],
     fields: {
-      renamedFields: listOf(record({ required: ['source', 'key', 'name'] })),
-      renamedCategories: listOf(record({ required: ['source', 'field', 'category', 'name'] })),
+      renamedFields: listOf(record({ required: ['source', 'key', 'name'], optional: ['of'] })),
+      renamedCategories: listOf(record({ required: ['source', 'field', 'category', 'name'], optional: ['of'] })),
+      categoryOrders: listOf(record({ required: ['source', 'field', 'categories'], optional: ['of'] })),
       deletedFields: listOf(record({ required: ['source', 'key', 'purged'] })),
     },
   }),
   'gene-sets': record({ required: ['sets'], fields: { sets: listOf(record({ required: ['name', 'description', 'genes'] })) } }),
   views: record({
     required: ['layout', 'focus', 'liveHidden', 'camerasLinked', 'views'],
+    added: { tissue: DEFAULT_TISSUE_SETTINGS },
     fields: {
+      tissue: record({ required: ['arrays', 'scaleBar', 'image'], fields: { arrays: listOf(record({ required: ['key', 'tissue', 'y', 'micrometers'] })) } }),
       views: listOf(record({
         required: ['embedding', 'followsDefault', 'centroids'],
         optional: ['name'],
@@ -122,13 +134,17 @@ export const RECORDS = Object.freeze({
   camera: record({ required: ['views'], fields: { views: listOf(CAMERA_STATE) } }),
   analysis: record({
     required: ['windows', 'docked'],
-    fields: { docked: nullable(record({ required: ['openMode', 'modes'] })) },
+    fields: { docked: nullable(record({ required: ['modes'] })) },
   }),
   layout: record({
     required: ['theme', 'sections', 'panels', 'analysis', 'sidebar'],
     fields: {
       panels: listOf(record({ required: ['id', 'rect'], fields: { rect: RECT } })),
-      analysis: record({ required: ['windows', 'sizes'], fields: { windows: listOf(record({ required: ['rect', 'open'], fields: { rect: RECT } })) } }),
+      analysis: record({
+        required: ['row', 'windows', 'sizes'],
+        added: { folds: {} },
+        fields: { windows: listOf(record({ required: ['rect', 'open'], added: { folds: null }, fields: { rect: RECT } })) },
+      }),
       sidebar: record({ required: ['open', 'width'] }),
     },
   }),

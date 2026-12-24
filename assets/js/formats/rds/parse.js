@@ -21,12 +21,16 @@
  *   then the attribute list after the payload;
  * - `S4SXP`: no payload, its slots are its attributes (a `NULL` slot is the
  *   symbol `\001NULL\001`);
- * - environments (registered before their contents), external pointers,
- *   weak references, builtins, byte code (`BCODESXP`, whose constant pool
- *   has its own small grammar and must be parsed to be passed over);
+ * - environments (registered before their contents: a lock, the enclosure,
+ *   a pairlist of variables, a hash table of such pairlists, attributes),
+ *   external pointers, weak references, builtins, byte code (`BCODESXP`,
+ *   whose constant pool has its own small grammar and must be parsed to be
+ *   passed over);
  * - `ALTREP_SXP`: a class (`compact_intseq`, `compact_realseq`,
  *   `deferred_string`, `wrap_*`), its serialized state and attributes,
- *   expanded here to the vector it stands for.
+ *   expanded here to the vector it stands for. R 3.6 to 4.1 write every
+ *   vector of 64 or more elements whose attributes were changed (a factor
+ *   renamed, a scaled matrix) as a `wrap_*`.
  *
  * **The plan.** The caller says, for each atomic vector as soon as its type,
  * length and place in the object are known (before its payload), whether it
@@ -39,15 +43,18 @@
  *
  * The place of an item is its path from the root: `@slot` for an attribute
  * (S4 slots are attributes), `$tag` for a pairlist element, `[i]` for a list
- * element. A list's names are its attribute, which comes after its elements,
- * so a plan sees a list element by index; the tree it returns carries the
+ * element; a variable of an environment is `$name` (an environment's variables
+ * are read only where the plan names them, `variables`). A list's names are its
+ * attribute, which comes after its elements, so a plan sees a list element by index; the tree it returns carries the
  * names. A plan that drops list elements by name (`dropByName`, a Seurat v5
  * assay's `scale.data` layer) has the large vectors of that list passed over
  * while the stream goes by (a node with `reread: {position,
  * byteLength}`, its place in the decompressed stream), so a dropped one is never
  * stored; one that is kept is read again afterwards (`readRFile`), and
  * anything else a dropped element held in the sink is released when the
- * names arrive.
+ * names arrive. A payload of an object the plan reads `'later'` (`object`)
+ * is passed over the same way, and read only when the caller asks
+ * (`RFile.readLater`).
  *
  * Nodes (`kind`):
  *
@@ -61,7 +68,8 @@
  * - `string`: `{length, values}` (`string|null` per element, null for NA);
  * - `list` (also R expression vectors): `{items}`; `pairlist`: `{items:
  *   [{tag, value}]}`;
- * - `S4`; `environment`; `opaque` `{what}` (closures, calls, promises, byte
+ * - `S4`; `environment` `{name, variables}` (`variables`: a record of those
+ *   the plan named, null where it named none); `opaque` `{what}` (closures, calls, promises, byte
  *   code, builtins, external pointers, weak references: parsed and passed
  *   over); `altrep` `{className, packageName}` for an ALTREP class this
  *   reader does not expand; `skipped` for an item inside one the plan
@@ -147,6 +155,7 @@ function itemFlagsOf(flags) {
     type: TYPE_NAMES.get(type) ?? `type ${type}`,
     s4: type === SEXP.S4 || ((flags >> 12) & S4_MASK) !== 0,
     classed: (flags & IS_OBJECT) !== 0,
+    attributes: (flags & HAS_ATTR) !== 0,
   });
 }
 
@@ -237,7 +246,7 @@ export async function readHeader(reader) {
       "This R file was saved in R's native binary form (xdr = FALSE), which Cellucid does not read. Save it again with saveRDS(object, file)."
     );
   }
-  if (kind !== 'X\n') throw new RdsFormatError('This is not an R serialization stream (it does not start with X\\n).');
+  if (kind !== 'X\n') throw new RdsFormatError('rds-stream-start', 'This is not an R serialization stream (it does not start with X\\n).');
   const version = await reader.int();
   if (version !== 2 && version !== 3) {
     throw new RdsUnsupportedError(
@@ -251,7 +260,7 @@ export async function readHeader(reader) {
   let nativeEncoding = null;
   if (version === 3) {
     const length = await reader.int();
-    if (length < 0 || length > 64) throw new RdsFormatError(`The stream header names an encoding of ${formatCountOf(length, 'byte')}.`);
+    if (length < 0 || length > 64) throw new RdsFormatError('rds-encoding-length', `The stream header names an encoding of ${formatCountOf(length, 'byte')}.`);
     nativeEncoding = asciiString(await reader.bytes(length));
   }
   return { version, writerVersion, minReaderVersion, nativeEncoding };
@@ -260,20 +269,29 @@ export async function readHeader(reader) {
 /**
  * @typedef {Object} RdsPlan
  * @property {(path: string[], node: {type: string, length: number}) => 'keep'|'skip'} [vector] -
- *   Whether a kept subtree's atomic vector is kept (default `keep`)
+ *   Whether a kept subtree's vector is kept, of numbers (`type`: its kind) or
+ *   of text (`string`); default `keep`
  * @property {(path: string[]) => boolean} [drop] - Whether the item at
  *   `path` is passed over without keeping anything of it (default never)
  * @property {(path: string[]) => (((name: string) => boolean)|null)} [dropByName] -
  *   For the list at `path`, which of its elements are dropped by their name
  *   (null: none); called when the list starts, the predicate when its names
  *   arrive after its elements. A dropped element becomes a `skipped` node.
- * @property {(path: string[], item: RdsItemFlags) => ('read'|'drop')} [object] -
+ * @property {(path: string[]) => (ReadonlyArray<string>|null)} [variables] -
+ *   For the environment at `path`, the variables of it that are read, by name
+ *   (null, the default: none): a reference object (`setRefClass`) keeps its
+ *   fields in one. Its other variables and its enclosure are passed over.
+ * @property {(path: string[], item: RdsItemFlags) => ('read'|'drop'|'later'|'elements')} [object] -
  *   Told of each object the file holds from its first word alone, before
  *   anything else of it is read: an `.rds`'s root (path `[]`) and each
  *   object of a `save()` file (path `['$name']`). `'drop'` passes it over (a
  *   `skipped` node whose `item` is this record); an error thrown here ends
  *   the read at once, so a file holding nothing the caller reads is refused
- *   from its first bytes, not after its whole download.
+ *   from its first bytes, not after its whole download. `'later'`, of an
+ *   atomic vector, keeps its attributes and passes a large payload over (a
+ *   node with `reread` and `later`: `RFile.readLater`). `'elements'`, of a
+ *   list, makes each of its elements an object the plan is told of in its
+ *   turn (path `[…, '[i]']`).
  */
 
 /**
@@ -283,6 +301,8 @@ export async function readHeader(reader) {
  *   the S4 bit (a class that contains `list`)
  * @property {boolean} classed - The object bit: it has a class attribute
  *   (a data frame, a factor), which comes after its payload
+ * @property {boolean} attributes - It has attributes (a matrix's `dim`),
+ *   which come after its payload; an ALTREP item says it never does
  */
 
 /**
@@ -323,6 +343,7 @@ export async function parseItem(reader, {
   const wantVector = typeof plan.vector === 'function' ? plan.vector : () => 'keep';
   const wantDrop = typeof plan.drop === 'function' ? plan.drop : () => false;
   const dropsByName = typeof plan.dropByName === 'function' ? plan.dropByName : () => null;
+  const variablesOf = typeof plan.variables === 'function' ? plan.variables : () => null;
   const wantObject = typeof plan.object === 'function' ? plan.object : null;
   /** The depth of the objects `plan.object` is told of: the root, or a `save()` root pairlist's elements. */
   const objectDepth = container === 'rda' ? 1 : 0;
@@ -334,6 +355,10 @@ export async function parseItem(reader, {
    * and read again only if kept (`reread`).
    */
   let awaitingName = -1;
+  /** The path length of an object the plan reads `'later'`: a large vector there is passed over (`reread`). */
+  let laterAt = -1;
+  /** The path length of the elements of a list the plan asks for one by one (`'elements'`). */
+  let elementsAt = -1;
   let items = 0;
   /** Elements of the vectors passed over inside dropped items (`countDropped`). */
   let droppedElements = 0;
@@ -341,7 +366,7 @@ export async function parseItem(reader, {
   let inPlainAttributes = false;
 
   const slot = () => (path.length === 0 ? '<root>' : path.join(''));
-  const fail = message => new RdsFormatError(message, { slot: slot() });
+  const fail = (code, message) => new RdsFormatError(code, message, { slot: slot() });
 
   function decodeChars(bytes, levels) {
     if (levels & ASCII_MASK) return asciiString(bytes);
@@ -361,7 +386,7 @@ export async function parseItem(reader, {
   async function readLength() {
     const length = await reader.int();
     if (length >= 0) return length;
-    if (length !== -1) throw fail(`A vector declares the length ${length}.`);
+    if (length !== -1) throw fail('rds-vector-length', `A vector declares the length ${length}.`);
     const high = await reader.int();
     const low = await reader.int();
     return (high >>> 0) * 2 ** 32 + (low >>> 0);
@@ -400,15 +425,25 @@ export async function parseItem(reader, {
 
   /**
    * One object the file holds (`plan.object`): its first word told to the
-   * plan before anything else of it is read; dropped, or read.
+   * plan before anything else of it is read; dropped, or read (its large
+   * payload later, or its elements as objects of their own).
    */
   async function readObject() {
     const flags = await reader.int();
-    if (wantObject !== null && dropping === 0) {
-      const item = itemFlagsOf(flags);
-      if (wantObject([...path], item) === 'drop') return readDropped(flags, item);
+    if (wantObject === null || dropping > 0) return readWith(flags);
+    const item = itemFlagsOf(flags);
+    const decision = wantObject([...path], item);
+    if (decision === 'drop') return readDropped(flags, item);
+    const outerLater = laterAt;
+    const outerElements = elementsAt;
+    laterAt = decision === 'later' ? path.length : -1;
+    elementsAt = decision === 'elements' ? path.length + 1 : -1;
+    try {
+      return await readWith(flags);
+    } finally {
+      laterAt = outerLater;
+      elementsAt = outerElements;
     }
-    return readWith(flags);
   }
 
   /**
@@ -429,7 +464,7 @@ export async function parseItem(reader, {
     const length = await reader.int();
     let text;
     if (length === -1) text = null;
-    else if (length < 0) throw fail(`A string declares the length ${length}.`);
+    else if (length < 0) throw fail('rds-string-length', `A string declares the length ${length}.`);
     else if (!keep) {
       await reader.transfer(length, null);
       text = null;
@@ -447,8 +482,8 @@ export async function parseItem(reader, {
    * holds is bounded by the bytes the file really has (8 or more per
    * element), never by the length it declares.
    */
-  async function readStrings(length) {
-    const values = dropping > 0 ? null : [];
+  async function readStrings(length, keep) {
+    const values = keep ? [] : null;
     for (let index = 0; index < length; index++) {
       if (reader.available >= 8) {
         const flags = reader.view.getInt32(reader.pos, false);
@@ -471,7 +506,7 @@ export async function parseItem(reader, {
         }
       }
       const flags = await reader.int();
-      if ((flags & 0xff) !== SEXP.CHAR) throw fail(`A character vector holds an item of type ${flags & 0xff}, not a string.`);
+      if ((flags & 0xff) !== SEXP.CHAR) throw fail('rds-string-item', `A character vector holds an item of type ${flags & 0xff}, not a string.`);
       const text = await readChars(flags);
       if (values !== null) values[index] = text;
     }
@@ -493,7 +528,7 @@ export async function parseItem(reader, {
       inPlainAttributes = outer;
     }
     if (node.kind === 'null' || node.kind === 'skipped') return null;
-    if (node.kind !== 'pairlist') throw fail(`An attribute list is a ${node.kind}, not a pairlist.`);
+    if (node.kind !== 'pairlist') throw fail('rds-attributes-pairlist', `An attribute list is a ${node.kind}, not a pairlist.`);
     const record = Object.create(null);
     for (const { tag, value } of node.items) if (tag !== null) record[tag] = value;
     return record;
@@ -555,19 +590,17 @@ export async function parseItem(reader, {
   }
 
   /**
-   * A `wrap_*` ALTREP's state, `list(x, meta)`: `x` is read in the wrapper's
-   * own place (a plan sees the wrapped vector where the wrapper is).
+   * A `wrap_*` ALTREP's state, the dotted pair `x . meta` (what R knows of
+   * the order and the NAs of `x`): `x` is read in the wrapper's own place (a
+   * plan sees the wrapped vector where the wrapper is).
    */
-  async function readWrapState() {
+  async function readWrapState(className) {
     const flags = await reader.int();
-    if ((flags & 0xff) !== SEXP.VEC) return readWith(flags);
-    const length = await readLength();
-    let wrapped = null;
-    for (let index = 0; index < length; index++) {
-      const value = await readItem();
-      if (index === 0) wrapped = value;
+    if ((flags & 0xff) !== SEXP.LIST || flags & (HAS_ATTR | HAS_TAG)) {
+      throw fail('rds-altrep-wrapper', `A ${className} does not hold the pair R writes there.`);
     }
-    if (flags & HAS_ATTR) await readAttributes(flags);
+    const wrapped = await readItem();
+    await readDropped();
     return wrapped;
   }
 
@@ -578,8 +611,8 @@ export async function parseItem(reader, {
     const packageSymbol = info.kind === 'pairlist' ? info.items[1]?.value : null;
     const className = classSymbol?.kind === 'symbol' ? classSymbol.name : null;
     const packageName = packageSymbol?.kind === 'symbol' ? packageSymbol.name : null;
-    if (className === null) throw fail('An ALTREP item names no class.');
-    const state = className.startsWith('wrap_') ? await readWrapState() : await readItem();
+    if (className === null) throw fail('rds-altrep-class', 'An ALTREP item names no class.');
+    const state = className.startsWith('wrap_') ? await readWrapState(className) : await readItem();
     const attributesFlags = await reader.int();
     const attributesNode = (attributesFlags & 0xff) === SEXP.LIST
       ? await readPairlike(attributesFlags, '@')
@@ -595,7 +628,7 @@ export async function parseItem(reader, {
         const kind = className === 'compact_intseq' ? 'integer' : 'double';
         const numbers = state.values ?? null;
         if (numbers === null) return { kind, length: 0, values: null, region: null, sequence: null, attributes, s4, skipped: true };
-        if (numbers.length < 3) throw fail(`A ${className} has no length, start and step.`);
+        if (numbers.length < 3) throw fail('rds-altrep-sequence', `A ${className} has no length, start and step.`);
         const length = Number(numbers[0]);
         const start = Number(numbers[1]);
         const step = Number(numbers[2]);
@@ -620,11 +653,42 @@ export async function parseItem(reader, {
       case 'wrap_complex':
       case 'wrap_raw':
       case 'wrap_list':
-        if (state === null || state === undefined) throw fail(`A ${className} wraps nothing.`);
-        return attributes === null ? state : { ...state, attributes, s4 };
+        // The attributes are the wrapper's: what it wraps may still carry those it had before they were changed.
+        return { ...state, attributes, s4 };
       default:
         return { kind: 'altrep', className, packageName, attributes, s4 };
     }
+  }
+
+  /** A pairlist of an environment's variables: those `wanted` are read into `variables`, the others passed over. */
+  async function readVariables(flags, wanted, variables) {
+    let current = flags;
+    while ((current & 0xff) === SEXP.LIST) {
+      if (current & HAS_ATTR) await readDropped();
+      const name = current & HAS_TAG ? tagName(await readItem()) : null;
+      if (name !== null && wanted.includes(name)) {
+        path.push(`$${name}`);
+        try {
+          variables[name] = await readItem();
+        } finally {
+          path.pop();
+        }
+      } else {
+        await readDropped();
+      }
+      current = await reader.int();
+    }
+    if (SINGLETONS.get(current & 0xff) !== NULL_NODE) throw fail('rds-environment-variables', 'An environment holds something other than its variables.');
+  }
+
+  /** An environment's hash table: NULL, or a list of pairlists of its variables. */
+  async function readVariableTable(wanted, variables) {
+    const flags = await reader.int();
+    if (SINGLETONS.get(flags & 0xff) === NULL_NODE) return;
+    if ((flags & 0xff) !== SEXP.VEC) throw fail('rds-environment-table', 'The hash table of an environment is not a list.');
+    const length = await readLength();
+    for (let index = 0; index < length; index++) await readVariables(await reader.int(), wanted, variables);
+    if (flags & HAS_ATTR) await readDropped();
   }
 
   /** One item read and kept even inside a dropped subtree (an ALTREP class name). */
@@ -655,9 +719,9 @@ export async function parseItem(reader, {
     } else if (reader.random) {
       region = { store: 'file', offset: reader.position, byteLength };
       await reader.transfer(byteLength, null);
-    } else if (awaitingName === path.length) {
-      // A list element whose fate waits for the list's names: passed over
-      // now, and read again only if it is kept (`readRFile`).
+    } else if (awaitingName === path.length || laterAt === path.length) {
+      // A list element whose fate waits for the list's names, or an object
+      // read later: passed over now, and read again only if it is kept.
       reread = { position: reader.position, byteLength };
       await reader.transfer(byteLength, null);
     } else if (sink !== null) {
@@ -671,6 +735,7 @@ export async function parseItem(reader, {
     if (dropping > 0) return SKIPPED;
     const node = { kind, length, values, region, sequence: null, attributes, s4: ((flags >> 12) & S4_MASK) !== 0, skipped: decision === 'skip' };
     if (reread !== null) node.reread = reread;
+    if (reread !== null && laterAt === path.length) node.later = true;
     return node;
   }
 
@@ -765,9 +830,9 @@ export async function parseItem(reader, {
   }
 
   async function readStringList() {
-    if ((await reader.int()) !== 0) throw fail('A namespace or package name list does not start with 0.');
+    if ((await reader.int()) !== 0) throw fail('rds-name-list-start', 'A namespace or package name list does not start with 0.');
     const length = await reader.int();
-    if (length < 0) throw fail(`A name list declares the length ${length}.`);
+    if (length < 0) throw fail('rds-name-list-length', `A name list declares the length ${length}.`);
     const values = [];
     for (let i = 0; i < length; i++) {
       const item = await readItem();
@@ -787,7 +852,7 @@ export async function parseItem(reader, {
         let index = flags >>> 8;
         if (index === 0) index = await reader.int();
         const target = refs[index - 1];
-        if (target === undefined) throw fail(`A reference to item ${index} of ${refs.length} read so far.`);
+        if (target === undefined) throw fail('rds-reference', `A reference to item ${index} of ${refs.length} read so far.`);
         return target;
       }
       case SEXP.PERSIST: {
@@ -818,14 +883,18 @@ export async function parseItem(reader, {
       }
       case SEXP.ENV: {
         await reader.int();
-        const node = { kind: 'environment', name: null, attributes: null };
+        const wanted = dropping > 0 ? null : variablesOf(path);
+        const node = { kind: 'environment', name: null, attributes: null, variables: wanted === null ? null : Object.create(null) };
         refs.push(node);
-        dropping++;
-        try {
-          for (let i = 0; i < 4; i++) await readItem();
-        } finally {
-          dropping--;
+        await readDropped();
+        if (wanted === null) {
+          await readDropped();
+          await readDropped();
+        } else {
+          await readVariables(await reader.int(), wanted, node.variables);
+          await readVariableTable(wanted, node.variables);
         }
+        await readDropped();
         return node;
       }
       case SEXP.LIST:
@@ -838,7 +907,7 @@ export async function parseItem(reader, {
         return readAltrep(flags);
       case SEXP.CLASSREF:
       case SEXP.GENERICREF:
-        throw fail('This R file holds a class or generic reference, which R itself no longer reads.');
+        throw fail('rds-class-reference', 'This R file holds a class or generic reference, which R itself no longer reads.');
       default:
         break;
     }
@@ -867,7 +936,7 @@ export async function parseItem(reader, {
       case SEXP.SPECIAL:
       case SEXP.BUILTIN: {
         const length = await reader.int();
-        if (length < 0) throw fail(`A builtin declares a name of ${formatCountOf(length, 'byte')}.`);
+        if (length < 0) throw fail('rds-builtin-name-length', `A builtin declares a name of ${formatCountOf(length, 'byte')}.`);
         await reader.transfer(length, null);
         node = { kind: 'opaque', what: 'builtin', attributes: null, s4: false };
         break;
@@ -879,8 +948,8 @@ export async function parseItem(reader, {
       case SEXP.STR: {
         const length = await readLength();
         countDropped(length);
-        const values = await readStrings(length);
-        node = { kind: 'string', length, values, attributes: null, s4: false };
+        const keep = dropping === 0 && wantVector(path, { type: 'string', length }) !== 'skip';
+        node = { kind: 'string', length, values: await readStrings(length, keep), attributes: null, s4: false, skipped: !keep };
         break;
       }
       case SEXP.VEC:
@@ -901,7 +970,7 @@ export async function parseItem(reader, {
             if (dropping === 0 && wantDrop(path)) {
               elements.push(await readDropped());
             } else {
-              const value = await readItem();
+              const value = path.length === elementsAt ? await readObject() : await readItem();
               elements?.push(value);
             }
           } finally {
@@ -921,7 +990,7 @@ export async function parseItem(reader, {
         node = { kind: 'S4', attributes: null, s4: true };
         break;
       default:
-        throw fail(`An item of unknown type ${type}: the file is damaged, or was written by a newer R.`);
+        throw fail('rds-item-type', `An item of unknown type ${type}: the file is damaged, or was written by a newer R.`);
     }
     if (flags & HAS_ATTR) {
       const attributes = await readAttributes(flags);

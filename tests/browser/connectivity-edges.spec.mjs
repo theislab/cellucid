@@ -8,8 +8,8 @@ const DATASET_URL =
 
 /**
  * Connectivity edges in the real viewer (rendering/connectivity-edge-layer.js):
- * every pane draws the first K of its own visible edges, from instance
- * records that exist only for those K edges (gathered on the GPU from
+ * every pane draws the first K of its own visible edges, from vertices
+ * that exist only for those K edges (gathered on the GPU from
  * one position texture a geometry); a pane's filters, a kept view and a geometry
  * change each keep that exact, and clearing the graph leaves nothing held.
  */
@@ -81,12 +81,15 @@ test('every pane draws exactly the first K of its own visible edges from K recor
       reported.add(viewId);
       if (reported.has('live') && reported.has(snapshot.id)) bothReported();
     });
+    const { EDGE_LINE_VS_SOURCE } = await import('/assets/js/rendering/shaders/edge-grid-shaders.js');
+    const drawsEdges = () => gl.getAttachedShaders(gl.getParameter(gl.CURRENT_PROGRAM))
+      .some(shader => gl.getShaderSource(shader) === EDGE_LINE_VS_SOURCE);
     const capture = async () => {
-      const original = prototype.drawArraysInstanced;
+      const original = prototype.drawElements;
       const submissions = [];
-      prototype.drawArraysInstanced = function (...args) {
-        if (this === gl && args[0] === this.TRIANGLE_STRIP && args[2] === 4) {
-          submissions.push(args[3]);
+      prototype.drawElements = function (...args) {
+        if (this === gl && args[0] === this.TRIANGLES && args[2] === this.UNSIGNED_SHORT && drawsEdges()) {
+          submissions.push(args[1] / 6);
         }
         return Reflect.apply(original, this, args);
       };
@@ -95,7 +98,7 @@ test('every pane draws exactly the first K of its own visible edges from K recor
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       } finally {
         viewer.pause();
-        prototype.drawArraysInstanced = original;
+        prototype.drawElements = original;
       }
       return submissions;
     };
@@ -162,7 +165,7 @@ test('every pane draws exactly the first K of its own visible edges from K recor
 
   expect(pageErrors).toEqual([]);
   expect(proof.error).toBe(0);
-  // One instanced draw a pane, each exactly its own selection.
+  // One draw a pane, each exactly its own selection.
   expect(proof.frames.slice(-2).sort((a, b) => a - b)).toEqual(
     [proof.live.shown, proof.kept.shown].sort((a, b) => a - b),
   );
@@ -171,7 +174,7 @@ test('every pane draws exactly the first K of its own visible edges from K recor
   expect(proof.kept.shown).toBeLessThan(proof.live.shown + 1);
   // GPU memory is K records a pane, never per edge.
   for (const [, gpuBytes] of proof.memory.panes) {
-    expect(gpuBytes).toBe(Math.min(proof.target, proof.edgeCount) * 40);
+    expect(gpuBytes).toBe(Math.min(proof.target, proof.edgeCount) * 124);
   }
   // Visible counts arrive and equal a full pass over the graph.
   expect(proof.counts).toEqual(
@@ -185,7 +188,7 @@ test('every pane draws exactly the first K of its own visible edges from K recor
   );
   // What was held before the graph was cleared is the panes' records and the
   // position texture; after it, nothing.
-  expect(proof.cleared.beforePanesGpu).toBe(2 * Math.min(proof.target, proof.edgeCount) * 40);
+  expect(proof.cleared.beforePanesGpu).toBe(2 * Math.min(proof.target, proof.edgeCount) * 124);
   expect(proof.cleared.beforePositionTextureGpu).toBeGreaterThan(0);
   expect(proof.cleared.beforeGpu).toBe(proof.cleared.beforePanesGpu + proof.cleared.beforePositionTextureGpu);
   expect(proof.cleared.afterGpu).toBe(0);

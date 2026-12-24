@@ -7,6 +7,7 @@
  */
 import { StoreOrder } from '../assets/js/rendering/high-perf/store-order.js';
 import assert from 'node:assert/strict';
+import { DEFAULT_CELL_PRIORITY } from '../assets/js/data/cell-priority.js';
 import test from 'node:test';
 
 import {
@@ -42,18 +43,18 @@ function makeColors(pointCount) {
 function replaceCalculationNotifications(t) {
   const notifications = getNotificationCenter();
   const previous = {
-    completeCalculation: notifications.completeCalculation,
-    failCalculation: notifications.failCalculation,
+    complete: notifications.complete,
+    fail: notifications.fail,
     hasNotification: notifications.hasNotification,
-    startCalculation: notifications.startCalculation,
+    loading: notifications.loading,
   };
   let nextId = 1;
   const settled = [];
   Object.assign(notifications, {
-    completeCalculation(id) { settled.push(['complete', id]); },
-    failCalculation(id) { settled.push(['fail', id]); },
+    complete(id) { settled.push(['complete', id]); },
+    fail(id) { settled.push(['fail', id]); },
     hasNotification: () => true,
-    startCalculation: () => `spatial-transaction-${nextId++}`,
+    loading: () => `spatial-transaction-${nextId++}`,
   });
   t.after(() => Object.assign(notifications, previous));
   return settled;
@@ -99,6 +100,7 @@ function createTrackingGl() {
     deleteTexture(handle) { deleted.push(handle); live.textures.delete(handle); },
     deleteVertexArray(handle) { deleted.push(handle); },
     getError() { return this.NO_ERROR; },
+    fenceSync() { return null; },
     getParameter() { return 4096; },
     isBuffer(handle) { return live.buffers.has(handle); },
     isTexture(handle) { return live.textures.has(handle); },
@@ -124,10 +126,8 @@ function createFixture({ pointCount, staleTree }) {
     null,
     DIMENSION,
     pointCount,
-    2,
-    { buildLOD: false },
+    2
   );
-  oldTree.ensureDrawOrder();
   const oldOrderTexture = gl._adoptTexture('old-draw-order');
   const oldOrder = new StoreOrder({
     pointCount,
@@ -155,6 +155,7 @@ function createFixture({ pointCount, staleTree }) {
     pointCount,
     spatialIndices: new Map([[DIMENSION, oldTree]]),
     _boundingSphere: oldBoundingSphere,
+    _cellPriority: DEFAULT_CELL_PRIORITY,
     _colors: colors,
     _liveOrder: oldOrder,
     _liveColorOrder: oldTree.drawOrder,
@@ -193,7 +194,7 @@ test('failed stale spatial-index replacement preserves every exact publication s
 
   assert.throws(
     () => fixture.renderer._getOrBuildSpatialIndexForDimension(DIMENSION, false),
-    /maxDepth must be a positive integer/,
+    { code: 'spatial-index-depth' },
   );
   assertUntouched(fixture);
   assert.deepEqual(settled.map(([kind]) => kind), ['fail']);
@@ -208,8 +209,7 @@ test('successful stale spatial-index replacement publishes the tree and defers t
 
   assert.notStrictEqual(published, oldTree);
   assert.strictEqual(renderer.spatialIndices.get(DIMENSION), published);
-  // Adaptive LOD builds the levels: 64 cells are below the first ladder
-  // count, so one level of every cell, in a banded order.
+  // 64 cells are below the first ladder count: one level of every cell.
   assert.equal(published.lodLevels.length, 1);
   assert.ok(published.drawOrder.levelBands instanceof Uint8Array);
   // The store still holds the old order, whole: nothing was uploaded or retired.

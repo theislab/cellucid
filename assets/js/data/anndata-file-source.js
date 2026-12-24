@@ -18,9 +18,9 @@
  * address.
  */
 
-import { DataSourceError, DataSourceErrorCode } from './data-source.js';
+import { DataSourceError } from './data-source.js';
 import { createCellIdentity } from './cell-identity.js';
-import { openOriginalsOf } from './cell-priority.js';
+import { cellPriorityOf, openOriginalsOf } from './cell-priority.js';
 import { BaseAnnDataAdapter, requireAnnDataLaunchDefaults } from './base-anndata-adapter.js';
 import { AnnDataReaderClient } from './anndata-reader-client.js';
 import { stoppableOpening } from './opening-progress.js';
@@ -34,10 +34,13 @@ import {
   getMetadataLoadSignal,
 } from './metadata-load-contract.js';
 import { formatCountOf } from '../utils/format-units.js';
+import { createListenerSet } from '../utils/listener-set.js';
 import { retryRefusedAllocation } from './memory-budget.js';
 import { releaseSourceAccessesOf } from './sources/access.js';
+import { uncheckedCopyOf } from './link-copy.js';
 import { isCancellation, cancelled, cancel, throwIfAborted } from '../utils/abort.js';
 import { NO_DATASET_OPEN } from '../words/no-dataset.js';
+import { ContractError } from '../utils/errors.js';
 
 /** The source type, and the scheme of every dataset address it serves. */
 export const ANNDATA_SOURCE_TYPE = 'anndata';
@@ -69,6 +72,21 @@ function releaseOpenCaches() {
   }
 }
 
+const cellsOpenedListeners = createListenerSet('the cells a dataset opens');
+
+/**
+ * Hear which cells a dataset being opened, or read again on other cells, will
+ * show, as soon as its reader knows them: before any embedding of them is
+ * read, so what needs only the cells can be made beside it.
+ *
+ * @param {(cells: number, priority: Readonly<{seed: number|null, originals: Uint32Array|null}>) => void} listener -
+ *   How many, and their priority (`cell-priority.js`)
+ * @returns {() => void} Stops hearing
+ */
+export function onCellsOpened(listener) {
+  return cellsOpenedListeners.add(listener);
+}
+
 /**
  * The store-relative file map of one directory selection
  * (`<input webkitdirectory>`, a dropped folder, a kept folder read again),
@@ -81,7 +99,7 @@ function releaseOpenCaches() {
  */
 export function folderSourceFromFileList(fileList) {
   if (!fileList || fileList.length === 0) {
-    throw new Error('No files provided');
+    throw Object.assign(new Error('No files provided'), { code: 'no-files' });
   }
   const firstPath = (fileList[0].webkitRelativePath || fileList[0].name).replace(/\\/g, '/');
   const rootName = firstPath.split('/')[0];
@@ -92,9 +110,9 @@ export function folderSourceFromFileList(fileList) {
     if (internalPath) files.set(internalPath, file);
   }
   if (files.size === 0) {
-    throw new Error(
+    throw Object.assign(new Error(
       'No folder structure was provided. Select the store folder itself, not an individual file.'
-    );
+    ), { code: 'no-folder-structure' });
   }
   return { files, rootName };
 }
@@ -110,6 +128,44 @@ export function folderSourceFromFileList(fileList) {
 export async function structureOf(reader) {
   const { index } = await reader.readVarNames('X', null);
   return { nObs: reader.cellSubset?.nObs ?? reader.nObs, nVars: index.length, varNames: index };
+}
+
+/**
+ * A link's id or name (`text`), with the dataset's own where the link names a
+ * store of several (`opened.dataset`): each has an id and a name of its own.
+ * The dataset's own is said by whatever opened the store, null where it holds
+ * one; left out, it would be written into an id nothing else knows.
+ */
+function ofStore(text, between, { dataset }) {
+  if (dataset === null) return text;
+  if (typeof dataset !== 'string' || dataset.length === 0) {
+    throw new ContractError('dataset-of-store-unsaid', 'An opened store must say which of its datasets is open, null where it holds one.');
+  }
+  return `${text}${between}${dataset}`;
+}
+
+/**
+ * The id a dataset is opened under, of the page's and of a reference: the id
+ * its caller serves it under, else the one its file states, else its caller's
+ * default (a link's: `ofStore`), else `<format>_<name>_<structure>`
+ * (`defaultDatasetIdOf`).
+ *
+ * @param {{datasetId?: string|null, defaultDatasetId?: string|null}} read - What its caller says of it
+ * @param {{format: string, name: string, dataset: string|null}} opened - What was opened (`AnnDataReaderClient.open`)
+ * @param {{statedId: string|null, structure: () => Promise<Object>}} file - `statedId`: `uns['cellucid']['id']`;
+ *   `structure`: `structureOf` its reader, asked for by the last rule alone
+ * @returns {Promise<string>}
+ */
+export async function datasetIdOf({ datasetId = null, defaultDatasetId = null }, opened, { statedId, structure }) {
+  if (datasetId !== null) return datasetId;
+  if (statedId != null) return statedId;
+  if (defaultDatasetId !== null) return ofStore(defaultDatasetId, '_', opened);
+  return defaultDatasetIdOf(opened.format, opened.name, await structure());
+}
+
+/** The name its caller opens a dataset under (a link's: `ofStore`), or null. */
+export function datasetNameOf({ datasetId = null, name = null }, opened) {
+  return datasetId === null && name !== null ? ofStore(name, ' ', opened) : name;
 }
 
 /** The adapter of an AnnData file source (`BaseAnnDataAdapter`). */
@@ -180,8 +236,9 @@ export class AnnDataFileSource {
     /**
      * What the open dataset was read from and how (`reopenCells` reads it
      * again): its source owns the accesses of its remote files
-     * (`sources/access.js`), let go with it.
-     * @type {{source: Object, options: Object, title: string, step: string}|null}
+     * (`sources/access.js`), let go with it. `opened`: what was opened, which
+     * names the dataset.
+     * @type {{source: Object, options: Object, opened: {name: string, format: string, dataset: string|null}, title: string, step: string}|null}
      */
     this._lastLoad = null;
 
@@ -226,6 +283,7 @@ export class AnnDataFileSource {
       defaults = {},
       source: identitySource = null,
       expect = null,
+      name = null,
     } = options;
     // Launch defaults are checked before anything is read.
     const launchDefaults = requireAnnDataLaunchDefaults(defaults);
@@ -243,7 +301,8 @@ export class AnnDataFileSource {
       // Opened from a link (its identity names the address) or from this
       // computer: a refusal's advice is what can be done from there.
       const fromLink = typeof identitySource?.url === 'string';
-      const opened = await candidateReader.open(source, { expect, fromLink, choose: choice => opening.handle.choose(choice) });
+      // What is kept of it in this browser is named by the name it is opened under (a catalog's).
+      const opened = await candidateReader.open(source, { expect, fromLink, title: name, choose: choice => opening.handle.choose(choice) });
       opening.throwIfStopped();
       this._assertLoadRequest(requestId);
       const identified = await this._identify(candidateReader, opened, source, options, { opening, requestId, launchDefaults });
@@ -251,7 +310,7 @@ export class AnnDataFileSource {
       const candidateDatasetId = identified.datasetId;
       const candidateMetadata = identified.metadata;
 
-      const candidateStorage = describeAnnDataStorage(source, opened);
+      const candidateStorage = describeAnnDataStorage(source, opened, candidateAdapter.unmetDefaults());
       this._releaseCurrentSource(source);
       this._loader = candidateReader;
       this._adapter = candidateAdapter;
@@ -262,7 +321,7 @@ export class AnnDataFileSource {
       this._metadata = candidateMetadata;
       // What reading it again with other cells takes (`reopenCells`): the
       // same source and options, without the signal of this opening.
-      this._lastLoad = { source, options: { ...options, signal: null }, title, step };
+      this._lastLoad = { source, options: { ...options, signal: null }, opened, title, step };
       adopted = true;
 
       console.log(
@@ -277,7 +336,7 @@ export class AnnDataFileSource {
       const error = opening.outcome(thrown);
       let terminalError = error instanceof Error || isCancellation(error)
         ? error
-        : new TypeError(
+        : new ContractError('dataset-load-rejection',
             'Dataset loading must reject with an Error.',
             { cause: error }
           );
@@ -306,26 +365,27 @@ export class AnnDataFileSource {
 
   /**
    * The adapter of a reader that opened `source`, initialized, and the
-   * dataset's identity (`options` as `loadFile`'s): the id the caller
-   * serves it under, else the one the file states, else the caller's
-   * default, else `<format>_<name>_<structure>` (`defaultDatasetIdOf`).
+   * dataset's identity (`options` as `loadFile`'s; `tissueSettings`: what was
+   * set of its tissues in the reading before this one). `shownId`: the id the
+   * dataset is shown under, read again: the page, its link and its sessions
+   * hold it, so it stays; null names it (`datasetIdOf`).
    * @private
    */
-  async _identify(reader, opened, source, options, { opening, requestId, launchDefaults, firstView = true }) {
+  async _identify(reader, opened, source, options, { opening, requestId, launchDefaults, firstView = true, tissueSettings = undefined, shownId = null }) {
     const {
       datasetId = null,
       defaultDatasetId = null,
-      name = null,
       preferFileName = false,
       description = '',
       source: identitySource = null,
     } = options;
-    const adapter = new AnnDataFileAdapter(reader, { defaults: launchDefaults });
+    cellsOpenedListeners.notify(reader.nObs, cellPriorityOf(reader.cellSubset));
+    const adapter = new AnnDataFileAdapter(reader, { defaults: launchDefaults, tissueSettings });
     // Opened with no id (a file or folder on this computer), a file that
     // states none is named by what it holds as well as its name: its gene
     // names are read beside the first view, not after it (the reader keeps
     // them for the gene list, which then reads nothing).
-    const structure = datasetId === null && defaultDatasetId === null ? structureOf(reader) : null;
+    const structure = shownId === null && datasetId === null && defaultDatasetId === null ? structureOf(reader) : null;
     structure?.catch(() => {});
     try {
       // Stopped, the opening stops its reads where they are: the first view's embedding above all,
@@ -334,15 +394,11 @@ export class AnnDataFileSource {
       await adapter.initialize({ firstView, signal: opening.signal });
       opening.throwIfStopped();
       this._assertLoadRequest(requestId);
-      const id =
-        datasetId ??
-        adapter.getFileMetadata().id ??
-        defaultDatasetId ??
-        defaultDatasetIdOf(opened.format, opened.name, await structure);
+      const id = shownId ?? await datasetIdOf(options, opened, { statedId: adapter.getFileMetadata().id, structure: () => structure });
       opening.throwIfStopped();
       const metadata = await adapter.finalizeDirectIdentity({
         id,
-        name: name ?? titleOfName(opened.name),
+        name: datasetNameOf(options, opened) ?? titleOfName(opened.name),
         preferFileName,
         description,
         // Named by its format; a file also by its file name.
@@ -394,7 +450,7 @@ export class AnnDataFileSource {
     if (file === null || typeof file !== 'object' || typeof file.name !== 'string') {
       throw new DataSourceError(
         'A dataset file is a named File or a remote file {url, size, name}.',
-        DataSourceErrorCode.INVALID_FORMAT,
+        'file-source-input-form',
         this.type
       );
     }
@@ -447,7 +503,7 @@ export class AnnDataFileSource {
     if (folderPath === null || !folderPath.endsWith('/')) {
       throw new DataSourceError(
         'A remote store is opened by its folder address, ending in "/"',
-        DataSourceErrorCode.INVALID_FORMAT,
+        'file-source-store-address',
         this.type
       );
     }
@@ -457,6 +513,7 @@ export class AnnDataFileSource {
       ...(folder.keptParts === false ? { keptParts: false } : {}),
       ...(typeof folder.version === 'string' ? { version: folder.version } : {}),
       ...(typeof folder.key === 'string' ? { key: folder.key } : {}),
+      ...(folder.access == null ? {} : { access: folder.access }),
     }, options, {
       title: folder.name || 'the store',
       step: `Connecting to ${new URL(folder.url).host}`,
@@ -468,7 +525,7 @@ export class AnnDataFileSource {
    * MatrixMarket matrix and its lists: `describeRemoteFileSet`), read as
    * the folder they would be on this computer.
    *
-   * @param {{files: Map<string, {url: string, size: number, name: string}>, rootName: string}} set
+   * @param {{files: Map<string, {url: string, size: number, name: string}>, rootName: string, beside?: ReadonlyArray<string>}} set
    * @param {Object} [options] - As `loadFile`
    * @returns {Promise<Object>}
    */
@@ -477,12 +534,12 @@ export class AnnDataFileSource {
     if (!(files instanceof Map) || files.size === 0 || [...files.values()].some(file => typeof file?.url !== 'string')) {
       throw new DataSourceError(
         'A remote file set is a Map of remote files {url, size, name}.',
-        DataSourceErrorCode.INVALID_FORMAT,
+        'file-source-file-set-form',
         this.type
       );
     }
     const [first] = files.values();
-    return this._loadCandidate({ files, rootName: set.rootName }, options, {
+    return this._loadCandidate({ files, rootName: set.rootName, beside: set.beside ?? [] }, options, {
       title: set.rootName || 'the files',
       step: `Connecting to ${new URL(first.url).host}`,
     });
@@ -508,7 +565,7 @@ export class AnnDataFileSource {
       throw new DataSourceError(
         `Dataset "${String(datasetId)}" is not the adopted dataset ` +
         `"${String(this.datasetId)}"`,
-        DataSourceErrorCode.NOT_FOUND,
+        'file-source-other-dataset',
         this.type,
         {
           requestedId: datasetId,
@@ -520,7 +577,7 @@ export class AnnDataFileSource {
 
   _requireAdapter() {
     if (!this._adapter) {
-      throw new DataSourceError(NO_DATASET_OPEN, DataSourceErrorCode.NOT_FOUND, this.type);
+      throw new DataSourceError(NO_DATASET_OPEN, 'no-dataset-open', this.type);
     }
     return this._adapter;
   }
@@ -534,7 +591,7 @@ export class AnnDataFileSource {
     if (!this._metadata) {
       throw new DataSourceError(
         NO_DATASET_OPEN,
-        DataSourceErrorCode.NOT_FOUND,
+        'no-dataset-open',
         this.type
       );
     }
@@ -660,11 +717,22 @@ export class AnnDataFileSource {
   }
 
   /**
-   * Where the open dataset is kept (`data/anndata-storage.js`), or null.
+   * The copy this browser keeps that the open dataset is read from, when its
+   * host did not answer as it opened (`link-copy.js`); null for any other.
+   * @returns {import('./link-copy.js').UncheckedCopy|null}
+   */
+  getUncheckedCopy() {
+    return uncheckedCopyOf(this._lastLoad?.source ?? null);
+  }
+
+  /**
+   * Where the open dataset is kept (`data/anndata-storage.js`), with what its
+   * reads found missing so far, or null.
    * @returns {Readonly<import('./anndata-storage.js').AnnDataStorage>|null}
    */
   describeStorage() {
-    return this._storage;
+    const missing = this._adapter?.missingParts?.()?.elements ?? null;
+    return this._storage === null || missing === null ? this._storage : Object.freeze({ ...this._storage, missing });
   }
 
   /**
@@ -693,7 +761,7 @@ export class AnnDataFileSource {
   async reopenCells({ cellSubset, signal = null, step = 'Reading the chosen cells', quiet = false }) {
     const last = this._lastLoad ?? null;
     const loader = this._loader;
-    if (last === null || loader === null) throw new Error('No dataset is open to read again.');
+    if (last === null || loader === null) throw Object.assign(new Error('No dataset is open to read again.'), { code: 'no-dataset-open' });
     const requestId = ++this._loadRequestId;
     const launchDefaults = requireAnnDataLaunchDefaults(last.options.defaults ?? {});
     // Read again in the same reader worker (`AnnDataReaderClient.reopenCells`):
@@ -707,7 +775,9 @@ export class AnnDataFileSource {
       opening.throwIfStopped();
       this._assertLoadRequest(requestId);
       const after = loader.cellSubset;
-      const shownAfter = after === null ? null : createCellIdentity({ nObs: after.nObs, kept: after.kept, openOrder: after.openOrder ?? null });
+      const shownAfter = after === null ? null : createCellIdentity({
+        nObs: after.nObs, kept: after.kept, openOrder: after.openOrder ?? null, orderProven: after.orderProven === true,
+      });
       // Cells stay shown only when the reading is of the same version of the
       // same bytes (the reader took over its store): a source that answered
       // another version, or one whose version cannot be told by a later
@@ -722,18 +792,18 @@ export class AnnDataFileSource {
       // put in priority order): shown in place too, each cell moved.
       const reordered = sameVersion && resized === null && shownBefore !== null && shownAfter !== null &&
         shownBefore.n === shownAfter.n && shownBefore.digest === shownAfter.digest;
-      const opened = { name: this.filename, format: this.format };
-      const { adapter, datasetId, metadata } = await this._identify(loader, opened, last.source, last.options, {
+      const { adapter, metadata } = await this._identify(loader, last.opened, last.source, last.options, {
         opening,
         requestId,
         launchDefaults,
+        shownId: this.datasetId,
         firstView: resized === null && !reordered,
+        tissueSettings: this._adapter?.tissueSettings,
       });
       // The reader stays; the adapter of the earlier reading lets go of
       // what it holds without closing it.
       this._adapter?.release();
       this._adapter = adapter;
-      this.datasetId = datasetId;
       this._metadata = metadata;
       // The identity of the cells now open is the one made above (once:
       // an identity of millions of cells takes a while to check).
@@ -753,11 +823,17 @@ export class AnnDataFileSource {
       // A newer reading of the file (superseding this one) is left to stand.
       if (this._loader === loader && this._loadRequestId === requestId) {
         await loader.reopenCells({ cellSubset: requestOfOpenCells(before) }).catch(restoreFailure => {
-          console.error('[AnnDataFileSource] The cells open before could not be read again:', restoreFailure);
+          // Stopped (the page left, the dataset closed), it has nothing to put back.
+          if (!isCancellation(restoreFailure)) console.error('[AnnDataFileSource] The cells open before could not be read again:', restoreFailure);
         });
       }
       throw error;
     }
+  }
+
+  /** What the open file is filed under in this browser (`AnnDataReaderClient.identity`), or null. @returns {Readonly<Object>|null} */
+  getFileIdentity() {
+    return this._loader?.identity ?? null;
   }
 
   /**
@@ -786,6 +862,7 @@ export class AnnDataFileSource {
           nObs: subset.nObs,
           kept: subset.kept,
           openOrder: subset.openOrder ?? null,
+          orderProven: subset.orderProven === true,
           // How they were chosen, for what is computed on them to say.
           // A step of a share still growing (from few chunks, or in its
           // order: `part`) is not yet a sample of it.

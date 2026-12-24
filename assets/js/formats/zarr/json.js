@@ -46,7 +46,7 @@ class Parser {
   }
 
   fail(detail) {
-    return new ZarrFormatError(`${this.what} is not valid JSON: ${detail} at character ${this.at}.`);
+    return new ZarrFormatError('zarr-json-syntax', `${this.what} is not valid JSON: ${detail} at character ${this.at}.`);
   }
 
   space() {

@@ -7,6 +7,7 @@ import {
   setFigureExportWorkerWebgl2,
 } from '../assets/js/app/ui/modules/figure-export/utils/figure-export-worker-client.js';
 import {
+  FILE_MARK, FILES_AT_ONCE,
   OBJECT_URL_RELEASE_DELAY_MS,
   downloadBlob,
 } from '../assets/js/app/utils/download.js';
@@ -143,6 +144,7 @@ test('abort triggered by the download click cannot roll back the committed file'
         calls.push('append');
       },
     },
+    documentElement: { dataset: {} },
     createElement(tagName) {
       assert.equal(tagName, 'a');
       return anchor;
@@ -198,6 +200,42 @@ test('abort triggered by the download click cannot roll back the committed file'
     'remove',
     'revoke-url',
   ]);
+});
+
+test('of many files at once each is clicked, and no more within a second than a browser takes', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  // Later than every file before it: the module remembers those at the real clock, which a slow run may have far on.
+  let now = performance.now() + 5_000;
+  t.mock.method(performance, 'now', () => now);
+  const clicks = [];
+  const handedOver = () => performance.getEntriesByName(FILE_MARK).length;
+  const originals = [globalThis.document, URL.createObjectURL, URL.revokeObjectURL];
+  globalThis.document = {
+    body: { appendChild() {} },
+    createElement: () => ({ click() { clicks.push({ name: this.download, at: now }); }, remove() {} }),
+  };
+  URL.createObjectURL = () => 'blob:many';
+  URL.revokeObjectURL = () => {};
+  const names = Array.from({ length: 2 * FILES_AT_ONCE + 5 }, (_, k) => `${k}.csv`);
+  try {
+    downloadBlob(new Blob(['x']), 'first.csv');
+    const before = handedOver();
+    now += 5_000;
+    clicks.length = 0;
+    for (const name of names) downloadBlob(new Blob(['x']), name);
+    assert.equal(clicks.length, FILES_AT_ONCE);
+    assert.equal(handedOver() - before, names.length, 'those that wait are counted');
+    for (let ms = 0; ms < 5_000; ms += 10) {
+      now += 10;
+      t.mock.timers.tick(10);
+    }
+  } finally {
+    if (originals[0] === undefined) delete globalThis.document;
+    else globalThis.document = originals[0];
+    [, URL.createObjectURL, URL.revokeObjectURL] = originals;
+  }
+  assert.deepEqual(clicks.map(click => click.name), names);
+  for (let k = FILES_AT_ONCE; k < clicks.length; k++) assert.ok(clicks[k].at - clicks[k - FILES_AT_ONCE].at > 1_000);
 });
 
 test('every browser download goes through the one shared helper', async () => {

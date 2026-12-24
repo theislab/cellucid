@@ -17,6 +17,7 @@ test('the repeat runner defaults to five runs in every engine, in CI order', () 
     repeat: 5,
     projects: ['chromium', 'firefox', 'webkit'],
     grep: null,
+    headed: false,
   });
   assert.deepEqual(
     parseRepeatArguments([
@@ -25,23 +26,26 @@ test('the repeat runner defaults to five runs in every engine, in CI order', () 
       '--project=webkit',
       '--project', 'chromium',
       '--grep=hover card',
+      '--headed',
     ]),
     {
       paths: ['tests/browser/cell-info.spec.mjs'],
       repeat: 10,
       projects: ['chromium', 'webkit'],
       grep: 'hover card',
+      headed: true,
     },
   );
 });
 
 test('the repeat runner refuses what it cannot run as asked', () => {
-  assert.throws(() => parseRepeatArguments(['--repeat=0']), /positive whole number/);
-  assert.throws(() => parseRepeatArguments(['--repeat=2', '--repeat=3']), /once/);
-  assert.throws(() => parseRepeatArguments(['--project=edge']), /chromium, firefox, webkit/);
-  assert.throws(() => parseRepeatArguments(['--project=webkit', '--project=webkit']), /twice/);
-  assert.throws(() => parseRepeatArguments(['--grep']), /requires a value/);
-  assert.throws(() => parseRepeatArguments(['--retries=2']), /Unknown option/);
+  assert.throws(() => parseRepeatArguments(['--repeat=0']), { code: 'repeat-count' });
+  assert.throws(() => parseRepeatArguments(['--repeat=2', '--repeat=3']), { code: 'script-option-twice' });
+  assert.throws(() => parseRepeatArguments(['--project=edge']), { code: 'repeat-project' });
+  assert.throws(() => parseRepeatArguments(['--project=webkit', '--project=webkit']), { code: 'repeat-project-twice' });
+  assert.throws(() => parseRepeatArguments(['--grep']), { code: 'repeat-option-value' });
+  assert.throws(() => parseRepeatArguments(['--retries=2']), { code: 'repeat-option-unknown' });
+  assert.throws(() => parseRepeatArguments(['--headed', '--headed']), { code: 'script-option-twice' });
 });
 
 test('a changed helper runs every spec that imports it, through other helpers too', () => {

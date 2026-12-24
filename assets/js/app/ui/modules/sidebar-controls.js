@@ -25,7 +25,10 @@
  * state, `isShownChosen`) is not the sheet. An action, an undo or a session
  * changes that choice there without touching the sheet, so Undo pressed
  * inside the sheet never closes it; the choice shows again once the window
- * is wider than the phone layout.
+ * is wider than the phone layout. The sheet keeps its own state the same way:
+ * a phone turned on its side and back finds it open or closed as it was left
+ * (closed, before it was ever opened), not open over the plot because the
+ * sidebar stood beside the plot meanwhile.
  *
  * @module ui/modules/sidebar-controls
  */
@@ -36,7 +39,11 @@ import { StyleManager } from '../../../utils/style-manager.js';
 import { computeLeftOcclusionRatio } from '../../../rendering/viewport-center.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
 import { mediaMatches, onMediaChange } from '../../../utils/media-query.js';
+import { closeInfoPopoversWithin } from '../components/info-popovers.js';
+import { closeMenuWithin } from '../components/menu.js';
 import { createShape } from '../components/shape.js';
+import { coalesceToFrame } from '../components/controls.js';
+import { setControlAvailability } from '../../utils/control-availability.js';
 
 /** The sidebar a reveal is waiting for, and the promise every caller gets. */
 let pendingReveal = null;
@@ -182,6 +189,11 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
   // every pane keeps the same visible area in every frame, and nothing is
   // republished per frame. One rAF poll per frame watches for the end.
   let transitionFrame = 0;
+  // Whether the sidebar slides away because it was just hidden. A sidebar
+  // hidden before moves too, out of sight, where the window turns from a
+  // phone's width to a desktop's: it covers nothing on that way, and counted
+  // as shown it would lay the panes beside a gap until it arrived.
+  let slidingShut = false;
   const isSidebarTransitionRunning = () => sidebar.getAnimations().length > 0;
 
   // A sidebar at least as wide as the canvas is the phone sheet: it hides the
@@ -191,13 +203,15 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
     occlusionGeometry.sidebarWidth = sidebar.offsetWidth;
     occlusionGeometry.sidebarVisible =
       sidebar.offsetWidth < occlusionGeometry.canvasWidth &&
-      (!sidebar.classList.contains('hidden') || isSidebarTransitionRunning());
+      (!sidebar.classList.contains('hidden') || (slidingShut && isSidebarTransitionRunning()));
   };
 
+  // With what the sidebar covers now goes what it covers once it stands: a
+  // hidden one nothing, though its slide still counts as shown. A tab in the
+  // background draws no frame, so there the slide ends when it is looked at.
   const publishOcclusionGeometry = () => {
-    onViewportOcclusionChange(
-      computeLeftOcclusionRatio(occlusionGeometry)
-    );
+    const ratio = computeLeftOcclusionRatio(occlusionGeometry);
+    onViewportOcclusionChange(ratio, sidebar.classList.contains('hidden') ? 0 : ratio);
   };
 
   const publishViewportOcclusion = () => {
@@ -207,12 +221,8 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
     occlusionGeometry.canvasWidth = canvasRect.width;
     captureSidebarGeometry();
     publishOcclusionGeometry();
-    // Taken while the sidebar slides (a toggle, or a window turned from a
-    // phone's width to a desktop's, whose hidden sidebar slides to its new
-    // place), the area beside it is published again once it has stopped:
-    // the slide counts as shown, and a hidden sidebar would leave the panes
-    // beside a gap where it had been (a phone turned sideways would keep its
-    // panes in part of its width, an empty band at the left).
+    // Taken while the sidebar slides, the area beside it is published again
+    // once it has stopped: sliding shut counts as shown until then.
     if (transitionFrame === 0 && isSidebarTransitionRunning()) {
       transitionFrame = ownerWindow.requestAnimationFrame(awaitSidebarTransitionEnd);
     }
@@ -233,6 +243,7 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
       );
       return;
     }
+    slidingShut = false;
     publishViewportOcclusion();
   };
 
@@ -241,6 +252,7 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
     const isHidden = sidebar.classList.contains('hidden');
     // A hidden sidebar is off screen: none of its controls may take focus,
     // be tabbed to, or be reached by assistive technology until it reopens.
+    // The page's markup starts it inert, until this first runs.
     sidebar.inert = isHidden;
     // The layers placed beside the sidebar read its state on the root
     // (`:root[data-sidebar]`), never through `body:has(#sidebar…)`: a `:has()`
@@ -277,16 +289,28 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
   publishViewportOcclusion();
 
   const onPhone = () => mediaMatches(ownerWindow, PHONE_LAYOUT_QUERY);
+  const isShown = () => !sidebar.classList.contains('hidden');
+  /** Whether the phone sheet was left open; closed until it is opened. */
+  let sheetOpen = onPhone() && isShown();
   // Whether this tab left the phone panel open or as the peek bar, kept for
   // the next load of the tab (session storage: never in the address).
   const rememberSheet = () => {
     if (!onPhone()) return;
-    rememberPhoneSheet(ownerWindow, sidebar.classList.contains('hidden') ? 'peek' : 'open');
+    sheetOpen = isShown();
+    rememberPhoneSheet(ownerWindow, sheetOpen ? 'open' : 'peek');
+  };
+
+  /** What its controls opened over the page (a list, a menu, an (i) tip) stands beside them and goes with them. */
+  const closeWhatItOpened = () => {
+    for (const list of /** @type {NodeListOf<HTMLElement>} */ (sidebar.querySelectorAll(':popover-open'))) list.hidePopover();
+    closeMenuWithin(sidebar);
+    closeInfoPopoversWithin(sidebar);
   };
 
   const handleSidebarToggle = () => {
     if (destroyed) return;
-    sidebar.classList.toggle('hidden');
+    slidingShut = sidebar.classList.toggle('hidden');
+    if (slidingShut) closeWhatItOpened();
     rememberSheet();
     syncSidebarToggleState();
     publishViewportOcclusion();
@@ -297,7 +321,6 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
       );
     }
   };
-  const isShown = () => !sidebar.classList.contains('hidden');
   /**
    * The sidebar shown or hidden as the `layout` state holds it. Beside the
    * plot it is what shows; on the phone layout the sheet opens and closes
@@ -307,6 +330,11 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
   /** Show what was chosen, beside the plot; the phone sheet is left as it is. */
   const showChosen = () => {
     if (!destroyed && !onPhone() && isShown() !== shownChosen) handleSidebarToggle();
+  };
+  /** The window crossed the phone layout's width: each layout shows its own state. */
+  const showOfLayout = () => {
+    if (!onPhone()) showChosen();
+    else if (!destroyed && isShown() !== sheetOpen) handleSidebarToggle();
   };
   /** Choose the sidebar shown or hidden; false when it already was. */
   const choose = shown => {
@@ -329,10 +357,11 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
     }
     void actions.dispatch('layout.sidebar.show', { shown });
   };
-  // Wider than the phone layout again, the sidebar is as it was chosen.
-  const stopPhoneLayoutWatch = onMediaChange(ownerWindow, PHONE_LAYOUT_QUERY, () => showChosen());
+  // Wider than the phone layout again, the sidebar is as it was chosen; narrower, the sheet as it was left.
+  const stopPhoneLayoutWatch = onMediaChange(ownerWindow, PHONE_LAYOUT_QUERY, () => showOfLayout());
   const requestToggle = () => requestShown(!isShown());
   sidebarToggle.addEventListener('click', requestToggle);
+  setControlAvailability(sidebarToggle, null);
 
   // The phone panel's peek bar: the dataset's name and a handle; a tap or an
   // upward swipe opens the panel.
@@ -356,6 +385,7 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
     phoneSheetBar.addEventListener('click', openFromBar);
     phoneSheetBar.addEventListener('pointerdown', onBarPointerDown);
     phoneSheetBar.addEventListener('pointerup', onBarPointerUp);
+    setControlAvailability(phoneSheetBar, null);
   }
   if (nameObserver !== null) {
     phoneSheetName.textContent = datasetName.textContent;
@@ -419,7 +449,8 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
     // Safari honors only the -webkit- property.
     ownerDocument.body.style.userSelect = 'none';
     ownerDocument.body.style.webkitUserSelect = 'none';
-    event.preventDefault();
+    // The press keeps its default, which takes the focus from a field typed
+    // in before, so Ctrl/⌘+Z next undoes the history, not the field's text.
   };
   sidebarResizeHandle.addEventListener(
     'mousedown',
@@ -443,7 +474,13 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
     if (!destroyed && narrow) finishSidebarResize();
   });
 
-  const geometryObserver = new ResizeObserver(publishViewportOcclusion);
+  // In the next frame, which draws the panes at the new layout: resolved
+  // inside this delivery, the layout would move the selection bar and the
+  // agents' dock there, whose sizes are watched too, and the browser raises
+  // that as an error of the page ("ResizeObserver loop completed with
+  // undelivered notifications"; developer doc 35).
+  const publishOnceSized = coalesceToFrame(publishViewportOcclusion);
+  const geometryObserver = new ResizeObserver(() => publishOnceSized());
   geometryObserver.observe(sidebar);
   geometryObserver.observe(canvas);
 
@@ -452,7 +489,7 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
     if (destroyed) return null;
     if (compact()) {
       throw new ActionRefused('On a window this narrow the sidebar takes the width the screen gives it; widen the window to set it.', {
-        code: 'refused',
+        code: 'sidebar-width-narrow-window',
       });
     }
     const before = chosenWidth;
@@ -517,6 +554,7 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
       stopCompactWatch();
       stopPhoneLayoutWatch();
       geometryObserver.disconnect();
+      publishOnceSized.cancel();
     },
   };
 }

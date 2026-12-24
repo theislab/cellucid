@@ -7,7 +7,6 @@
   /* Base RGB tuple used by shadow presets; themes may override. */
   --shadow-rgb: 0, 0, 0;
 
-  --shadow-none: none;
   --shadow-xs: 0 1px 2px rgba(var(--shadow-rgb), var(--opacity-5));
   --shadow-sm: 0 1px 3px rgba(var(--shadow-rgb), var(--opacity-8));
   --shadow-md: 0 2px 8px rgba(var(--shadow-rgb), var(--opacity-8));

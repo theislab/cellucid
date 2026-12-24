@@ -7,22 +7,26 @@
 
 import { assertCameraState } from '../../../../rendering/camera-state-contract.js';
 import { assertCropRect01 } from '../../../exports/figure/crop.js';
-import { assertDrawOrder, assertLodMembership } from './utils/lod-membership.js';
+import { FIGURE_EXPORT_BACKGROUNDS } from '../../../exports/figure/session-settings.js';
+import { assertDrawOrder } from './utils/drawn-cells.js';
 import { assertReferenceGridAppearance } from '../../../exports/figure/viewer-background.js';
 import { SHADER_QUALITIES, SHADER_QUALITY_TRAITS } from '../../../../rendering/shader-quality.js';
 import { requireInkMix, requireInkStrength } from '../../../../rendering/ink/ink-coloring.js';
-import { VECTOR_POINT_STRATEGIES } from '../../../exports/figure/ink-fidelity.js';
+import { VECTOR_POINT_STRATEGIES } from '../../../exports/figure/vector-fidelity.js';
 import { isBackdropLook } from '../../../../rendering/backdrops/backdrop-looks.js';
 import { requireExactKeys, requirePlainRecord } from '../../../../utils/exact-record.js';
 import { abortReason, onAbort, requireSignal } from '../../../../utils/abort.js';
 import { ContractError } from '../../../../utils/errors.js';
+import { requireDisplayTransform } from '../../../../data/display-transform.js';
 import { isHexColor } from '../../../../utils/hex-color.js';
 import { assertFigurePagaGraph, pagaProvenance } from './components/paga-figure.js';
+import { assertFigureEdges, edgesProvenance } from './components/connectivity-figure.js';
+import { assertFigureSmoke } from './components/smoke-figure.js';
+import { assertFigureTissueImages } from './components/tissue-image-figure.js';
 
-const FORMATS = new Set(['png', 'svg']);
+const FORMATS = new Set(['png', 'svg', 'pdf']);
 const STRATEGIES = new Set(['full-vector', 'optimized-vector', 'hybrid']);
 const LEGEND_POSITIONS = new Set(['right', 'bottom']);
-const BACKGROUNDS = new Set(['viewer', 'white', 'transparent', 'custom']);
 const SHADER_QUALITY_SET = new Set(SHADER_QUALITIES);
 
 const BASE_REQUEST_KEYS = Object.freeze([
@@ -46,6 +50,7 @@ const BASE_REQUEST_KEYS = Object.freeze([
   'selectionMutedOpacity',
   'showOrientation',
   'signal',
+  'sizeOf',
   'strategy',
   'tickFontSizePx',
   'title',
@@ -90,12 +95,16 @@ const VIEW_KEYS = Object.freeze([
 const VIEW_DATA_KEYS = Object.freeze([
   'centroidColors',
   'centroidFlags',
+  'centroidLabelCells',
   'centroidLabelTexts',
   'centroidPositions',
   'colors',
+  'edges',
   'paga',
   'pointCount',
   'positions',
+  'smoke',
+  'tissueImages',
   'transparency',
   'vectorField',
 ]);
@@ -105,23 +114,23 @@ const SELECTION_KEYS = Object.freeze([
   'highlightArray',
   'pageName',
   'totalCount',
-  'visibleCount',
 ]);
 const SCIENTIFIC_STATE_KEYS = Object.freeze([
   'datasetGeneration',
   'dimensionLevel',
   'drawOrder',
+  'embedding',
   'fieldKey',
   'fieldKind',
   'filters',
   'geometryGeneration',
   'legendModel',
-  'lodMembership',
-  'lodSizeMultiplier',
+  'micrometerLength',
   'normTransform',
-  'pointLayers',
+  'readScale',
 ]);
 const META_VIEW_KEYS = Object.freeze([
+  'edges',
   'fieldKey',
   'fieldKind',
   'filters',
@@ -129,27 +138,32 @@ const META_VIEW_KEYS = Object.freeze([
   'label',
   'name',
   'paga',
+  'smoke',
+  'tissueImage',
   'vectorField',
 ]);
-const NORM_TRANSFORM_KEYS = Object.freeze(['center', 'scale']);
+const EMBEDDING_KEYS = Object.freeze(['components', 'name']);
 const RENDER_STATE_KEYS = Object.freeze([
   'antialias',
   'backdrop',
   'bgColor',
   'cameraDistance',
   'cameraPosition',
+  'coveredLeft',
   'far',
   'fogColor',
   'fogDensity',
   'fogFar',
   'fogNear',
   'fov',
+  'highlightTint',
   'ink',
   'lightDir',
   'lightingStrength',
   'modelMatrix',
   'mvpMatrix',
   'near',
+  'pixelRatio',
   'pointSize',
   'pointSizeMax',
   'projectionMatrix',
@@ -164,8 +178,6 @@ const INK_KEYS = Object.freeze([
   'colorMap',
   'mix',
   'neutral',
-  'readSizeMultiplier',
-  'sizeMultiplier',
   'strength',
   'values',
 ]);
@@ -196,34 +208,34 @@ function assertBackdropLook(look, context) {
   if (look === null) return;
   requireExactKeys(look, BACKDROP_LOOK_KEYS, context);
   if (!isBackdropLook(look.id)) {
-    throw new TypeError(`${context}.id must name a background look.`);
+    throw new ContractError('figure-background-id', `${context}.id must name a background look.`);
   }
   if (!Array.isArray(look.tints) || look.tints.length !== 3) {
-    throw new TypeError(`${context}.tints must be three colors.`);
+    throw new ContractError('figure-background-tints', `${context}.tints must be three colors.`);
   }
   look.tints.forEach((tint, index) => {
     if (!Array.isArray(tint) || tint.length !== 3) {
-      throw new TypeError(`${context}.tints[${index}] must be an RGB triple.`);
+      throw new ContractError('figure-background-tint', `${context}.tints[${index}] must be an RGB triple.`);
     }
     tint.forEach((channel, k) => assertFiniteNumber(channel, `${context}.tints[${index}][${k}]`, 0));
   });
   assertFiniteNumber(look.time, `${context}.time`, 0);
   if (look.ambient !== 0 && look.ambient !== 1) {
-    throw new TypeError(`${context}.ambient must be exactly 0 or 1.`);
+    throw new ContractError('figure-background-ambient', `${context}.ambient must be exactly 0 or 1.`);
   }
   if (look.shadow === null) return;
   requireExactKeys(look.shadow, BACKDROP_LOOK_SHADOW_KEYS, `${context}.shadow`);
   if (!Number.isSafeInteger(look.shadow.size) || look.shadow.size <= 0) {
-    throw new TypeError(`${context}.shadow.size must be a positive integer.`);
+    throw new ContractError('figure-shadow-size', `${context}.shadow.size must be a positive integer.`);
   }
   if (
     !(look.shadow.packed instanceof Uint16Array)
     || look.shadow.packed.length !== look.shadow.size * look.shadow.size * 2
   ) {
-    throw new TypeError(`${context}.shadow.packed must be the size² × 2 half-float map.`);
+    throw new ContractError('figure-shadow-map', `${context}.shadow.packed must be the size² × 2 half-float map.`);
   }
   if (!Array.isArray(look.shadow.window) || look.shadow.window.length !== 3) {
-    throw new TypeError(`${context}.shadow.window must be [center u, center v, half size].`);
+    throw new ContractError('figure-shadow-window', `${context}.shadow.window must be [center u, center v, half size].`);
   }
   look.shadow.window.forEach((value, k) => assertFiniteNumber(value, `${context}.shadow.window[${k}]`));
 }
@@ -233,13 +245,13 @@ function assertString(value, context, { allowEmpty = true } = {}) {
     typeof value !== 'string' ||
     (!allowEmpty && value.trim().length === 0)
   ) {
-    throw new TypeError(`${context} must be ${allowEmpty ? 'a string' : 'a non-empty string'}.`);
+    throw new ContractError('figure-text', `${context} must be ${allowEmpty ? 'a string' : 'a non-empty string'}.`);
   }
 }
 
 function assertBoolean(value, context) {
   if (typeof value !== 'boolean') {
-    throw new TypeError(`${context} must be an exact boolean.`);
+    throw new ContractError('figure-boolean', `${context} must be an exact boolean.`);
   }
 }
 
@@ -309,9 +321,9 @@ function assertInteger(value, context, minimum, maximum = Infinity) {
     value < minimum ||
     value > maximum
   ) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `${context} must be a safe integer from ${minimum} through ${maximum}.`
-    );
+    ), { code: 'figure-whole-number' });
   }
 }
 
@@ -322,47 +334,52 @@ function assertFiniteNumber(value, context, minimum = -Infinity, maximum = Infin
     value < minimum ||
     value > maximum
   ) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `${context} must be a finite number from ${minimum} through ${maximum}.`
-    );
+    ), { code: 'figure-number' });
   }
 }
 
 function assertFormat(value, context) {
   if (!FORMATS.has(value)) {
-    throw new TypeError(`${context} must be exactly "svg" or "png".`);
+    throw new ContractError('figure-format', `${context} must be exactly "svg", "pdf" or "png".`);
   }
 }
 
+/** What a request's width × height are of (`sizeOf`): the box its plots fit, the whole figure, or a panel of the figure page. */
+const SIZES_OF = new Set(['plot', 'figure', 'panel']);
+
 /**
- * A figure's size: `width` × `height` figure pixels, the box a picture fits,
- * or `height: null`, a width the figure fills at its own height (the
- * panel's physical width, `app/exports/figure/figure-size.js`).
+ * A figure's size: `width` × `height` figure pixels, of its plots' box (a
+ * picture's), of the figure (the export panel's physical size,
+ * `app/exports/figure/figure-size.js`) or of a panel of the figure page, whose
+ * height may be null: as high as it comes.
  */
-function assertFigureSize(value, context) {
-  assertInteger(value.width, `${context}.width`, 10);
-  if (value.height !== null) assertInteger(value.height, `${context}.height`, 10);
+function assertFigureSize({ width, height }, sizeOf, context) {
+  if (!SIZES_OF.has(sizeOf)) throw new ContractError('figure-size-of', `${context}: sizeOf must be "plot", "figure" or "panel".`);
+  assertInteger(width, `${context}.width`, 10);
+  if (height !== null || sizeOf === 'plot') assertInteger(height, `${context}.height`, 10);
 }
 
 function assertBaseRequestValues(request, context) {
-  assertFigureSize(request, context);
+  assertFigureSize(request, request.sizeOf, context);
   assertBoolean(request.exportAllViews, `${context}.exportAllViews`);
   assertString(request.title, `${context}.title`);
   assertBoolean(request.includeAxes, `${context}.includeAxes`);
   assertBoolean(request.includeLegend, `${context}.includeLegend`);
   if (!LEGEND_POSITIONS.has(request.legendPosition)) {
-    throw new TypeError(`${context}.legendPosition must be "right" or "bottom".`);
+    throw new ContractError('figure-legend-position', `${context}.legendPosition must be "right" or "bottom".`);
   }
   assertString(request.xLabel, `${context}.xLabel`);
   assertString(request.yLabel, `${context}.yLabel`);
-  if (!BACKGROUNDS.has(request.background)) {
-    throw new TypeError(`${context}.background is not a current export background.`);
+  if (!FIGURE_EXPORT_BACKGROUNDS.includes(request.background)) {
+    throw new ContractError('figure-background', `${context}.background is not a current export background.`);
   }
   if (
     typeof request.backgroundColor !== 'string' ||
     !isHexColor(request.backgroundColor)
   ) {
-    throw new TypeError(`${context}.backgroundColor must be an exact #RRGGBB color.`);
+    throw new ContractError('figure-background-color', `${context}.backgroundColor must be an exact #RRGGBB color.`);
   }
   assertString(request.fontFamily, `${context}.fontFamily`, { allowEmpty: false });
   for (const key of [
@@ -405,10 +422,10 @@ function assertBaseRequest(request, expectedKeys, context) {
 function assertStrategyContract(request, requiresSvg, context) {
   if (!requiresSvg) {
     if (request.strategy !== null) {
-      throw new TypeError(`${context}.strategy must be null for PNG-only export.`);
+      throw new ContractError('figure-svg-strategy-unused', `${context}.strategy must be null for PNG-only export.`);
     }
     if (request.optimizedTargetCount !== null) {
-      throw new TypeError(
+      throw new ContractError('figure-optimized-count-unused',
         `${context}.optimizedTargetCount must be null for PNG-only export.`
       );
     }
@@ -416,7 +433,7 @@ function assertStrategyContract(request, requiresSvg, context) {
   }
 
   if (!STRATEGIES.has(request.strategy)) {
-    throw new TypeError(
+    throw new ContractError('figure-svg-strategy',
       `${context}.strategy must be one explicit current SVG export strategy.`
     );
   }
@@ -430,7 +447,7 @@ function assertStrategyContract(request, requiresSvg, context) {
     return;
   }
   if (request.optimizedTargetCount !== null) {
-    throw new TypeError(
+    throw new ContractError('figure-optimized-count-unused',
       `${context}.optimizedTargetCount must be null unless strategy is "optimized-vector".`
     );
   }
@@ -442,7 +459,7 @@ function assertJob(job, context) {
   if (job.format === 'png') {
     assertInteger(job.dpi, `${context}.dpi`, 72);
   } else if (job.dpi !== null) {
-    throw new TypeError(`${context}.dpi must be null for SVG export.`);
+    throw new ContractError('figure-dpi-unused', `${context}.dpi must be null for SVG and PDF export.`);
   }
 }
 
@@ -452,11 +469,11 @@ export function assertFigureExportSingleRequest(request) {
   if (request.format === 'png') {
     assertInteger(request.dpi, 'Figure export request.dpi', 72);
   } else if (request.dpi !== null) {
-    throw new TypeError('Figure export request.dpi must be null for SVG export.');
+    throw new ContractError('figure-dpi-unused', 'Figure export request.dpi must be null for SVG and PDF export.');
   }
   assertStrategyContract(
     request,
-    request.format === 'svg',
+    request.format !== 'png',
     'Figure export request'
   );
   return request;
@@ -465,20 +482,20 @@ export function assertFigureExportSingleRequest(request) {
 export function assertFigureExportBatchRequest(request) {
   assertBaseRequest(request, BATCH_REQUEST_KEYS, 'Figure export batch request');
   if (!Array.isArray(request.jobs) || request.jobs.length === 0) {
-    throw new TypeError('Figure export batch request.jobs must be a non-empty array.');
+    throw new ContractError('figure-jobs', 'Figure export batch request.jobs must be a non-empty array.');
   }
   const seen = new Set();
   request.jobs.forEach((job, index) => {
     assertJob(job, `Figure export batch request.jobs[${index}]`);
-    const key = job.format === 'png' ? `png:${job.dpi}` : 'svg';
+    const key = job.format === 'png' ? `png:${job.dpi}` : job.format;
     if (seen.has(key)) {
-      throw new Error(`Duplicate figure export job "${key}".`);
+      throw Object.assign(new Error(`Duplicate figure export job "${key}".`), { code: 'figure-job-twice' });
     }
     seen.add(key);
   });
   assertStrategyContract(
     request,
-    request.jobs.some((job) => job.format === 'svg'),
+    request.jobs.some((job) => job.format !== 'png'),
     'Figure export batch request'
   );
   return request;
@@ -491,12 +508,12 @@ export function assertFigureExportViewId(viewId, context = 'Figure export view i
 
 function assertFloat32Array(value, length, context, { checkValues = true } = {}) {
   if (!(value instanceof Float32Array) || value.length !== length) {
-    throw new TypeError(`${context} must be a Float32Array of length ${length}.`);
+    throw new ContractError('figure-floats-length', `${context} must be a Float32Array of length ${length}.`);
   }
   if (checkValues) {
     for (const entry of value) {
       if (!Number.isFinite(entry)) {
-        throw new TypeError(`${context} must contain only finite numbers.`);
+        throw new ContractError('figure-floats-finite', `${context} must contain only finite numbers.`);
       }
     }
   }
@@ -504,7 +521,7 @@ function assertFloat32Array(value, length, context, { checkValues = true } = {})
 
 function assertUint8Array(value, length, context) {
   if (!(value instanceof Uint8Array) || value.length !== length) {
-    throw new TypeError(`${context} must be a Uint8Array of length ${length}.`);
+    throw new ContractError('figure-bytes-length', `${context} must be a Uint8Array of length ${length}.`);
   }
 }
 
@@ -521,7 +538,7 @@ function assertOwnedLegendValue(value, context, seen = new Set()) {
     return;
   }
   if (typeof value !== 'object' || seen.has(value)) {
-    throw new TypeError(
+    throw new ContractError('figure-legend-cyclic',
       `${context} must contain only acyclic, owned legend data.`
     );
   }
@@ -534,13 +551,13 @@ function assertOwnedLegendValue(value, context, seen = new Set()) {
       ownKeys.length !== value.length + 1 ||
       !ownKeys.includes('length')
     ) {
-      throw new TypeError(
+      throw new ContractError('figure-legend-array',
         `${context} must be one dense array without custom properties.`
       );
     }
     for (let index = 0; index < value.length; index++) {
       if (!Object.hasOwn(value, index)) {
-        throw new TypeError(`${context} must not contain sparse entries.`);
+        throw new ContractError('figure-legend-sparse', `${context} must not contain sparse entries.`);
       }
       assertOwnedLegendValue(
         value[index],
@@ -560,7 +577,7 @@ function assertOwnedLegendValue(value, context, seen = new Set()) {
       descriptor.enumerable !== true ||
       !Object.hasOwn(descriptor, 'value')
     ) {
-      throw new TypeError(
+      throw new ContractError('figure-legend-properties',
         `${context} must contain only enumerable string data properties.`
       );
     }
@@ -580,7 +597,7 @@ function assertOwnedLegendValue(value, context, seen = new Set()) {
 function assertBackdrop(backdrop, context) {
   requireExactKeys(backdrop, BACKDROP_KEYS, context);
   if (typeof backdrop.flat !== 'boolean') {
-    throw new TypeError(`${context}.flat must be an exact boolean.`);
+    throw new ContractError('figure-render-flat', `${context}.flat must be an exact boolean.`);
   }
   for (const key of ['centerY', 'floorY', 'stageX', 'stageZ']) {
     assertFiniteNumber(backdrop[key], `${context}.${key}`);
@@ -591,7 +608,7 @@ function assertBackdrop(backdrop, context) {
   assertFiniteNumber(backdrop.glowCenterX, `${context}.glowCenterX`, -1, 1);
   assertFiniteNumber(backdrop.pixelRatio, `${context}.pixelRatio`, Number.MIN_VALUE);
   if (backdrop.planarity !== 0 && backdrop.planarity !== 1) {
-    throw new TypeError(`${context}.planarity must be exactly 0 or 1.`);
+    throw new ContractError('figure-render-planarity', `${context}.planarity must be exactly 0 or 1.`);
   }
   assertBackdropLook(backdrop.look, `${context}.look`);
 }
@@ -610,11 +627,9 @@ function assertRenderInk(ink, shaderQuality, context) {
   requireInkStrength(ink.strength);
   requireInkMix(ink.mix);
   assertBoolean(ink.neutral, `${context}.neutral`);
-  assertFiniteNumber(ink.sizeMultiplier, `${context}.sizeMultiplier`, Number.MIN_VALUE);
-  assertFiniteNumber(ink.readSizeMultiplier, `${context}.readSizeMultiplier`, ink.sizeMultiplier);
   if (ink.mix !== 'values') {
     if (ink.colorMap !== null || ink.values !== null) {
-      throw new ContractError('ink-map-without-values', `${context} holds a colour map and its cells' positions on it only for the mix of values.`);
+      throw new ContractError('ink-map-without-values', `${context} holds a color map and its cells' positions on it only for the mix of values.`);
     }
     return;
   }
@@ -628,7 +643,7 @@ function assertRenderInk(ink, shaderQuality, context) {
     stop.forEach((channel, k) => assertFiniteNumber(channel, `${context}.colorMap[${index}][${k}]`, 0, 1));
   });
   if (!(ink.values instanceof Float32Array)) {
-    throw new ContractError('ink-values', `${context}.values must be a Float32Array of each cell's position on the colour map.`);
+    throw new ContractError('ink-values', `${context}.values must be a Float32Array of each cell's position on the color map.`);
   }
 }
 
@@ -645,14 +660,22 @@ function assertRenderState(renderState, context) {
     !Array.isArray(renderState.cameraPosition) ||
     renderState.cameraPosition.length !== 3
   ) {
-    throw new TypeError(`${context}.cameraPosition must be a three-number array.`);
+    throw new ContractError('figure-camera-position', `${context}.cameraPosition must be a three-number array.`);
   }
   renderState.cameraPosition.forEach((value, index) => {
     assertFiniteNumber(value, `${context}.cameraPosition[${index}]`);
   });
-  // The sprite cap the pane draws with (rendering/point-sprite.js).
+  // The sprite cap and pixel ratio the pane draws with (rendering/point-sprite.js).
   if (!(renderState.pointSizeMax > 0) || !Number.isFinite(renderState.pointSizeMax)) {
-    throw new RangeError(`${context}.pointSizeMax must be a finite positive number.`);
+    throw Object.assign(new RangeError(`${context}.pointSizeMax must be a finite positive number.`), { code: 'figure-point-size-cap' });
+  }
+  if (!(renderState.pixelRatio > 0) || !Number.isFinite(renderState.pixelRatio)) {
+    throw Object.assign(new RangeError(`${context}.pixelRatio must be a finite positive number (drawn pixels per CSS pixel).`), { code: 'figure-pixel-ratio' });
+  }
+  // How far the pane mixes its cells toward the background while a highlight
+  // is shown in it (`viewer.js` `highlightTintOf`): 0 when none is.
+  if (!(renderState.highlightTint >= 0 && renderState.highlightTint <= 1)) {
+    throw Object.assign(new RangeError(`${context}.highlightTint must be a share from 0 to 1.`), { code: 'figure-highlight-tint' });
   }
   for (const key of [
     'pointSize',
@@ -670,25 +693,27 @@ function assertRenderState(renderState, context) {
   }
   assertInteger(renderState.viewportWidth, `${context}.viewportWidth`, 1);
   assertInteger(renderState.viewportHeight, `${context}.viewportHeight`, 1);
+  // The part of the pane under the sidebar, which no figure shows (`figureSourceRect`).
+  assertFiniteNumber(renderState.coveredLeft, `${context}.coveredLeft`, 0);
   // Multisampling is a property of the view the user is looking at, published by
   // `viewer.getAntialiasing()` at the moment of the export — it is a live
   // setting that also follows the dataset's size. It travels with the render
   // state because a raster that does not honor it is a different picture of
   // the same data — see `utils/webgl-point-rasterizer.js`.
   if (typeof renderState.antialias !== 'boolean') {
-    throw new TypeError(`${context}.antialias must be an exact boolean.`);
+    throw new ContractError('figure-antialias', `${context}.antialias must be an exact boolean.`);
   }
   if (!SHADER_QUALITY_SET.has(renderState.shaderQuality)) {
-    throw new TypeError(`${context}.shaderQuality is not a current shader quality.`);
+    throw new ContractError('figure-shader-quality', `${context}.shaderQuality is not a current shader quality.`);
   }
   assertRenderInk(renderState.ink, renderState.shaderQuality, `${context}.ink`);
   if (
     renderState.fogNear < 0 ||
     renderState.fogFar < renderState.fogNear
   ) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `${context} fog range must satisfy 0 <= fogNear <= fogFar.`
-    );
+    ), { code: 'figure-fog-range' });
   }
 }
 
@@ -723,7 +748,7 @@ function assertViewData(data, dimensionLevel, context) {
     data.centroidColors,
   ].map((value) => value !== null);
   if (centroidPresence[0] !== centroidPresence[1]) {
-    throw new TypeError(
+    throw new ContractError('figure-centroids-together',
       `${context} centroid positions and colors must both be present or both be null.`
     );
   }
@@ -733,7 +758,7 @@ function assertViewData(data, dimensionLevel, context) {
       !(data.centroidPositions instanceof Float32Array) ||
       data.centroidPositions.length % 3 !== 0
     ) {
-      throw new TypeError(`${context}.centroidPositions must contain xyz triplets.`);
+      throw new ContractError('figure-centroid-positions', `${context}.centroidPositions must contain xyz triplets.`);
     }
     centroidCount = data.centroidPositions.length / 3;
     assertUint8Array(
@@ -746,15 +771,22 @@ function assertViewData(data, dimensionLevel, context) {
     !Array.isArray(data.centroidLabelTexts) ||
     data.centroidLabelTexts.some((entry) => typeof entry !== 'string')
   ) {
-    throw new TypeError(`${context}.centroidLabelTexts must be an array of strings.`);
+    throw new ContractError('figure-centroid-labels', `${context}.centroidLabelTexts must be an array of strings.`);
+  }
+  if (
+    !Array.isArray(data.centroidLabelCells) ||
+    data.centroidLabelCells.length !== data.centroidLabelTexts.length ||
+    data.centroidLabelCells.some((entry) => !Number.isInteger(entry) || entry < 0)
+  ) {
+    throw new ContractError('figure-centroid-label-cells', `${context}.centroidLabelCells must count the cells each label names.`);
   }
   if (
     data.centroidFlags.labels &&
     data.centroidLabelTexts.length !== centroidCount
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       `${context}.centroidLabelTexts must match the published centroid count when labels are enabled.`
-    );
+    ), { code: 'figure-centroid-labels-count' });
   }
   // The vector field the view shows, drawn as arrows on a grid
   // (`components/vector-field-figure.js`), or null.
@@ -762,39 +794,45 @@ function assertViewData(data, dimensionLevel, context) {
     const field = data.vectorField;
     requireExactKeys(field, VECTOR_FIELD_KEYS, `${context}.vectorField`);
     if (typeof field.label !== 'string' || field.label.length === 0 || typeof field.colormapId !== 'string' || field.colormapId.length === 0) {
-      throw new TypeError(`${context}.vectorField must name its field and color scheme.`);
+      throw new ContractError('figure-vector-field', `${context}.vectorField must name its field and color scheme.`);
     }
     if (!(field.vectors instanceof Float32Array) || field.vectors.length !== data.pointCount * dimensionLevel) {
-      throw new TypeError(`${context}.vectorField.vectors must hold one vector per point.`);
+      throw new ContractError('figure-vectors-length', `${context}.vectorField.vectors must hold one vector per point.`);
     }
     for (const key of ['maxMagnitude', 'unitsPerRender']) {
       if (!Number.isFinite(field[key]) || field[key] < 0 || (key === 'unitsPerRender' && field[key] === 0)) {
-        throw new RangeError(`${context}.vectorField.${key} must be a finite ${key === 'unitsPerRender' ? 'positive' : 'non-negative'} number.`);
+        throw Object.assign(new RangeError(`${context}.vectorField.${key} must be a finite ${key === 'unitsPerRender' ? 'positive' : 'non-negative'} number.`), { code: 'figure-vector-field-number' });
       }
     }
   }
   // The PAGA graph the view draws, as the screen draws it
   // (`components/paga-figure.js`), or null.
   assertFigurePagaGraph(data.paga, dimensionLevel, `${context}.paga`);
+  // The connectivity edges the view draws, as the screen draws them
+  // (`components/connectivity-figure.js`), or null.
+  assertFigureEdges(data.edges, `${context}.edges`);
+  // The smoke cloud the view shows in place of its points
+  // (`components/smoke-figure.js`), or null.
+  assertFigureSmoke(data.smoke, `${context}.smoke`);
+  // The images of the tissue under its cells
+  // (`components/tissue-image-figure.js`), or null.
+  assertFigureTissueImages(data.tissueImages, `${context}.tissueImages`);
+  if (data.smoke !== null && (data.tissueImages !== null || data.edges !== null || data.paga !== null || data.vectorField !== null || data.centroidFlags.points)) {
+    throw new ContractError('figure-smoke-alone', `${context} shows the smoke cloud, which the screen draws without tissue image, edges, PAGA graph, vector field or centroid points.`);
+  }
 }
 
 function assertSelectionSnapshot(selection, pointCount, context) {
   requireExactKeys(selection, SELECTION_KEYS, context);
   assertInteger(selection.totalCount, `${context}.totalCount`, 0, pointCount);
-  assertInteger(
-    selection.visibleCount,
-    `${context}.visibleCount`,
-    0,
-    selection.totalCount
-  );
   if (selection.totalCount === 0) {
     if (selection.highlightArray !== null) {
-      throw new TypeError(
+      throw new ContractError('figure-highlights-absent',
         `${context}.highlightArray must be null when no cells are highlighted.`
       );
     }
     if (selection.pageName !== null) {
-      throw new TypeError(
+      throw new ContractError('figure-highlight-page-absent',
         `${context}.pageName must be null when no cells are highlighted.`
       );
     }
@@ -802,7 +840,7 @@ function assertSelectionSnapshot(selection, pointCount, context) {
   }
   // The highlight page whose cells are drawn: the figure's legend names it.
   if (typeof selection.pageName !== 'string') {
-    throw new TypeError(
+    throw new ContractError('figure-highlight-page',
       `${context}.pageName must be the highlight page's name when cells are highlighted.`
     );
   }
@@ -826,6 +864,21 @@ function assertScientificState(scientificState, data, context) {
     1,
     3
   );
+  // The representation the view shows, by its short name
+  // (`DataState.representationNameOf`), and the names of its components, one
+  // per dimension (`DataState.componentNamesOf`): a grid of different
+  // representations names each in its panel's title, and an axis the person
+  // left untitled is titled by its component.
+  const embedding = scientificState.embedding;
+  requireExactKeys(embedding, EMBEDDING_KEYS, `${context}.embedding`);
+  if (
+    typeof embedding.name !== 'string' || embedding.name.trim() === '' ||
+    !Array.isArray(embedding.components) ||
+    embedding.components.length !== scientificState.dimensionLevel ||
+    embedding.components.some((title) => typeof title !== 'string' || title.trim() === '')
+  ) {
+    throw new ContractError('figure-embedding', `${context}.embedding must name the representation and each of its components.`);
+  }
   assertInteger(
     scientificState.geometryGeneration,
     `${context}.geometryGeneration`,
@@ -835,19 +888,19 @@ function assertScientificState(scientificState, data, context) {
     scientificState.fieldKey !== null &&
     typeof scientificState.fieldKey !== 'string'
   ) {
-    throw new TypeError(`${context}.fieldKey must be a string or null.`);
+    throw new ContractError('figure-field-key', `${context}.fieldKey must be a string or null.`);
   }
   if (
     scientificState.fieldKind !== null &&
     typeof scientificState.fieldKind !== 'string'
   ) {
-    throw new TypeError(`${context}.fieldKind must be a string or null.`);
+    throw new ContractError('figure-field-kind', `${context}.fieldKind must be a string or null.`);
   }
   if (
     (scientificState.fieldKey === null) !==
     (scientificState.fieldKind === null)
   ) {
-    throw new TypeError(
+    throw new ContractError('figure-field-together',
       `${context} field key and kind describe one field and must be published together.`
     );
   }
@@ -855,7 +908,7 @@ function assertScientificState(scientificState, data, context) {
     !Array.isArray(scientificState.filters) ||
     scientificState.filters.some((line) => typeof line !== 'string')
   ) {
-    throw new TypeError(`${context}.filters must be an array of strings.`);
+    throw new ContractError('figure-filters-list', `${context}.filters must be an array of strings.`);
   }
   if (scientificState.legendModel !== null) {
     requirePlainRecord(scientificState.legendModel, `${context}.legendModel`);
@@ -864,52 +917,22 @@ function assertScientificState(scientificState, data, context) {
       `${context}.legendModel`
     );
   }
-  assertLodMembership(scientificState.lodMembership, {
-    pointCount: data.pointCount,
-    dimensionLevel: scientificState.dimensionLevel,
-    label: `${context}.lodMembership`,
-  });
   assertDrawOrder(scientificState.drawOrder, {
     pointCount: data.pointCount,
     label: `${context}.drawOrder`,
   });
-  assertFiniteNumber(
-    scientificState.lodSizeMultiplier,
-    `${context}.lodSizeMultiplier`,
-    Number.MIN_VALUE
-  );
-  if (
-    scientificState.pointLayers === null
-    || typeof scientificState.pointLayers !== 'object'
-    || !(Number.isFinite(scientificState.pointLayers.readScale) && scientificState.pointLayers.readScale >= 1)
-    || typeof scientificState.pointLayers.readEveryLevel !== 'boolean'
-  ) {
-    throw new TypeError(`${context}.pointLayers must be {readScale >= 1, readEveryLevel}.`);
+  assertFiniteNumber(scientificState.readScale, `${context}.readScale`, 1);
+  requireDisplayTransform(scientificState.normTransform, `${context}.normTransform`);
+  if (scientificState.micrometerLength !== null) {
+    assertFiniteNumber(scientificState.micrometerLength, `${context}.micrometerLength`, Number.MIN_VALUE);
   }
-  requireExactKeys(
-    scientificState.normTransform,
-    NORM_TRANSFORM_KEYS,
-    `${context}.normTransform`
-  );
-  if (
-    !Array.isArray(scientificState.normTransform.center) ||
-    scientificState.normTransform.center.length !== 3
-  ) {
-    throw new TypeError(
-      `${context}.normTransform.center must be a three-number array.`
-    );
-  }
-  scientificState.normTransform.center.forEach((value, index) => {
-    assertFiniteNumber(
-      value,
-      `${context}.normTransform.center[${index}]`
-    );
-  });
-  assertFiniteNumber(
-    scientificState.normTransform.scale,
-    `${context}.normTransform.scale`,
-    Number.MIN_VALUE
-  );
+}
+
+/** Whether a provenance record of an overlay says what `expected` says, key for key (`pagaProvenance`, `edgesProvenance`). */
+function sameProvenanceRecord(record, expected) {
+  if (record === null || typeof record !== 'object') return false;
+  const keys = Object.keys(expected);
+  return Object.keys(record).length === keys.length && keys.every(key => record[key] === expected[key]);
 }
 
 /**
@@ -924,20 +947,13 @@ function assertScientificState(scientificState, data, context) {
  * @param {any} meta
  * @param {ReadonlyArray<any>} views
  */
-/** Whether a provenance record of a PAGA graph says what `expected` says (`pagaProvenance`). */
-function samePagaRecord(record, expected) {
-  if (record === null || typeof record !== 'object') return false;
-  const keys = Object.keys(expected);
-  return Object.keys(record).length === keys.length && keys.every(key => record[key] === expected[key]);
-}
-
 function assertMetaProvenance(meta, views) {
   requirePlainRecord(meta, 'Figure export payload.meta');
   if (
     !Array.isArray(meta.views) ||
     meta.views.length !== views.length
   ) {
-    throw new TypeError(
+    throw new ContractError('figure-view-records',
       'Figure export payload.meta.views must publish one record per exported view.'
     );
   }
@@ -946,25 +962,35 @@ function assertMetaProvenance(meta, views) {
     requireExactKeys(record, META_VIEW_KEYS, context);
     const view = views[index];
     if (record.id !== view.id || record.label !== view.label || record.name !== view.name) {
-      throw new Error(
+      throw Object.assign(new Error(
         `${context} must describe the exported view "${view.id}".`
-      );
+      ), { code: 'figure-view-record-differs' });
     }
     const scientificState = view.scientificState;
     if (
       record.fieldKey !== scientificState.fieldKey ||
       record.fieldKind !== scientificState.fieldKind
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `${context} must name the field its view was colored by.`
-      );
+      ), { code: 'figure-view-field' });
     }
     if (record.vectorField !== (view.data.vectorField === null ? null : view.data.vectorField.label)) {
-      throw new Error(`${context} must name the vector field its view draws.`);
+      throw Object.assign(new Error(`${context} must name the vector field its view draws.`), { code: 'figure-view-vector-field' });
     }
     const paga = view.data.paga === null ? null : pagaProvenance(view.data.paga);
-    if (paga === null ? record.paga !== null : !samePagaRecord(record.paga, paga)) {
-      throw new Error(`${context} must describe the PAGA graph its view draws.`);
+    if (paga === null ? record.paga !== null : !sameProvenanceRecord(record.paga, paga)) {
+      throw Object.assign(new Error(`${context} must describe the PAGA graph its view draws.`), { code: 'figure-view-groups' });
+    }
+    const edges = view.data.edges === null ? null : edgesProvenance(view.data.edges);
+    if (edges === null ? record.edges !== null : !sameProvenanceRecord(record.edges, edges)) {
+      throw new ContractError('provenance-edges', `${context} must describe the connectivity edges its view draws.`);
+    }
+    if (record.smoke !== (view.data.smoke !== null)) {
+      throw new ContractError('provenance-smoke', `${context} must say whether its view shows the smoke cloud.`);
+    }
+    if (record.tissueImage !== (view.data.tissueImages?.strength ?? null)) {
+      throw new ContractError('provenance-tissue-image', `${context} must say how strong its view draws the tissue's image, or null.`);
     }
     if (
       !Array.isArray(record.filters) ||
@@ -973,9 +999,9 @@ function assertMetaProvenance(meta, views) {
         (line, lineIndex) => line !== scientificState.filters[lineIndex]
       )
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `${context} must publish exactly its view's filters.`
-      );
+      ), { code: 'figure-view-filters' });
     }
   });
 }
@@ -988,14 +1014,15 @@ function assertPayloadOptions(options, context) {
 
 export function assertFigureExportPayload(payload) {
   requireExactKeys(payload, PAYLOAD_KEYS, 'Figure export payload');
-  assertFormat(payload.format, 'Figure export payload.format');
-  assertFigureSize(payload, 'Figure export payload');
+  // A PDF is made of the drawn SVG, so a figure is drawn as one of two.
+  if (payload.format !== 'svg' && payload.format !== 'png') throw new ContractError('figure-format', 'Figure export payload.format must be exactly "svg" or "png".');
+  assertFigureSize(payload, payload.options?.sizeOf, 'Figure export payload');
   // The on-screen arrangement's columns a grid figure keeps (`computeGridDims`).
   assertInteger(payload.gridColumns, 'Figure export payload.gridColumns', 1);
   if (payload.format === 'png') {
     assertInteger(payload.dpi, 'Figure export payload.dpi', 72);
   } else if (payload.dpi !== null) {
-    throw new TypeError('Figure export payload.dpi must be null for SVG export.');
+    throw new ContractError('figure-dpi-unused', 'Figure export payload.dpi must be null for SVG export.');
   }
   assertString(payload.title, 'Figure export payload.title');
   assertPayloadOptions(payload.options, 'Figure export payload.options');
@@ -1005,7 +1032,7 @@ export function assertFigureExportPayload(payload) {
     'Figure export payload.options'
   );
   if (!Array.isArray(payload.views) || payload.views.length === 0) {
-    throw new TypeError('Figure export payload.views must be a non-empty array.');
+    throw new ContractError('figure-views', 'Figure export payload.views must be a non-empty array.');
   }
   const pointCount = payload.views[0]?.data?.pointCount;
   assertInteger(pointCount, 'Figure export payload point count', 0);
@@ -1023,7 +1050,7 @@ export function assertFigureExportPayload(payload) {
     // The name the view was given (`view.rename`), its panel's title, or null.
     if (view.name !== null) assertString(view.name, `${context}.name`, { allowEmpty: false });
     if (viewIds.has(view.id)) {
-      throw new Error(`Figure export payload contains duplicate view "${view.id}".`);
+      throw Object.assign(new Error(`Figure export payload contains duplicate view "${view.id}".`), { code: 'figure-view-twice' });
     }
     viewIds.add(view.id);
     assertViewData(
@@ -1032,9 +1059,9 @@ export function assertFigureExportPayload(payload) {
       `${context}.data`
     );
     if (view.data.pointCount !== pointCount) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `${context}.data.pointCount must match every exported view.`
-      );
+      ), { code: 'figure-view-cells' });
     }
     assertRenderState(view.renderState, `${context}.renderState`);
     const ink = view.renderState.ink;
@@ -1044,8 +1071,15 @@ export function assertFigureExportPayload(payload) {
     // The density ink is a density, not a set of discs: a strategy that
     // draws each point as a circle cannot draw it (PNG and Hybrid do).
     if (ink !== null && payload.format === 'svg' && VECTOR_POINT_STRATEGIES.includes(payload.options.strategy)) {
-      throw new RangeError(
-        `${context} is drawn in density ink, which the ${payload.options.strategy} SVG strategy cannot draw: choose Hybrid, or PNG.`
+      throw Object.assign(new RangeError(
+        `${context} is drawn in density ink, which the ${payload.options.strategy} strategy cannot draw: choose Hybrid, or PNG.`
+      ), { code: 'figure-ink-strategy' });
+    }
+    // Nor is the smoke cloud, a volume.
+    if (view.data.smoke !== null && payload.format === 'svg' && VECTOR_POINT_STRATEGIES.includes(payload.options.strategy)) {
+      throw new ContractError(
+        'figure-smoke-strategy',
+        `${context} shows the smoke cloud, which the ${payload.options.strategy} strategy cannot draw: choose Hybrid, or PNG.`
       );
     }
     assertCameraState(view.cameraState, `${context}.cameraState`);

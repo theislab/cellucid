@@ -104,7 +104,7 @@ function complexFill(json, type, what) {
   const parts = Array.isArray(json) ? json : [json, 0];
   const numbers = parts.map(part => (part === 'NaN' ? NaN : part === 'Infinity' ? Infinity : part === '-Infinity' ? -Infinity : part));
   if (numbers.length !== 2 || !numbers.every(part => typeof part === 'number')) {
-    throw new ZarrFormatError(`${what}: the fill_value ${JSON.stringify(json)} is not a complex number.`);
+    throw new ZarrFormatError('zarr-fill-complex', `${what}: the fill_value ${JSON.stringify(json)} is not a complex number.`);
   }
   const raw = new Uint8Array(type.itemSize);
   const data = new DataView(raw.buffer);
@@ -140,7 +140,7 @@ function unsupportedType(feature, message) {
  */
 function elementBytes(bytes, what, type) {
   if (!Number.isSafeInteger(bytes) || bytes < 0) {
-    throw new ZarrFormatError(`${what}: the type '${type}' has an element size that is not a whole number of bytes below 2^53.`);
+    throw new ZarrFormatError('zarr-dtype-size', `${what}: the type '${type}' has an element size that is not a whole number of bytes below 2^53.`);
   }
   return bytes;
 }
@@ -186,19 +186,19 @@ export function parseV2Dtype(descr, what) {
   if (Array.isArray(descr)) {
     const fields = descr.map(field => {
       if (!Array.isArray(field) || field.length < 2 || field.length > 3 || typeof field[0] !== 'string') {
-        throw new ZarrFormatError(`${what}: a structured dtype field must be [name, dtype] or [name, dtype, shape].`);
+        throw new ZarrFormatError('zarr-structured-field-form', `${what}: a structured dtype field must be [name, dtype] or [name, dtype, shape].`);
       }
       const shape = field[2] ?? [];
       if (!Array.isArray(shape) || !shape.every(extent => Number.isSafeInteger(extent) && extent >= 0)) {
-        throw new ZarrFormatError(`${what}: the field '${field[0]}' has an invalid shape.`);
+        throw new ZarrFormatError('zarr-structured-field-shape', `${what}: the field '${field[0]}' has an invalid shape.`);
       }
       return { name: field[0], type: parseV2Dtype(field[1], what), shape };
     });
     return compoundType(fields, what);
   }
-  if (typeof descr !== 'string') throw new ZarrFormatError(`${what}: the dtype ${JSON.stringify(descr)} is not a NumPy type.`);
+  if (typeof descr !== 'string') throw new ZarrFormatError('zarr-dtype-not-numpy', `${what}: the dtype ${JSON.stringify(descr)} is not a NumPy type.`);
   const match = V2_PATTERN.exec(descr);
-  if (match === null) throw new ZarrFormatError(`${what}: '${descr}' is not a NumPy type.`);
+  if (match === null) throw new ZarrFormatError('zarr-dtype-not-numpy', `${what}: '${descr}' is not a NumPy type.`);
   const [, order, code, digits] = match;
   const littleEndian = order !== '>';
   const size = digits === '' ? null : Number(digits);
@@ -247,7 +247,7 @@ const V3_NUMERIC = {
 function lengthBytes(configuration, what, name) {
   const bytes = configuration?.length_bytes ?? (configuration?.length_bits !== undefined ? configuration.length_bits / 8 : undefined);
   if (!Number.isSafeInteger(bytes) || bytes < 0) {
-    throw new ZarrFormatError(`${what}: the data type '${name}' needs a whole length in bytes.`);
+    throw new ZarrFormatError('zarr-data-type-length', `${what}: the data type '${name}' needs a whole length in bytes.`);
   }
   return bytes;
 }
@@ -267,7 +267,7 @@ export function parseV3DataType(dataType, what) {
     name = dataType.name;
     configuration = dataType.configuration ?? {};
   }
-  if (typeof name !== 'string') throw new ZarrFormatError(`${what}: the data_type ${JSON.stringify(dataType)} is not a Zarr data type.`);
+  if (typeof name !== 'string') throw new ZarrFormatError('zarr-data-type-unknown', `${what}: the data_type ${JSON.stringify(dataType)} is not a Zarr data type.`);
   if (name === 'bool') return boolType();
   if (Object.hasOwn(V3_NUMERIC, name)) return numericType(V3_NUMERIC[name][0], V3_NUMERIC[name][1], true);
   if (name === 'complex64') return opaqueType(8, true);
@@ -279,7 +279,7 @@ export function parseV3DataType(dataType, what) {
   switch (name) {
     case 'fixed_length_utf32': {
       const bytes = lengthBytes(configuration, what, name);
-      if (bytes % 4 !== 0) throw new ZarrFormatError(`${what}: a UTF-32 string length must be a multiple of 4 bytes.`);
+      if (bytes % 4 !== 0) throw new ZarrFormatError('zarr-utf32-length', `${what}: a UTF-32 string length must be a multiple of 4 bytes.`);
       return utf32Type(bytes, true);
     }
     case 'null_terminated_bytes':
@@ -294,10 +294,10 @@ export function parseV3DataType(dataType, what) {
     case 'struct':
     case 'structured': {
       const fields = configuration?.fields;
-      if (!Array.isArray(fields)) throw new ZarrFormatError(`${what}: a structured data type needs its fields.`);
+      if (!Array.isArray(fields)) throw new ZarrFormatError('zarr-structured-fields-missing', `${what}: a structured data type needs its fields.`);
       return compoundType(fields.map(field => {
         const [fieldName, fieldType] = Array.isArray(field) ? field : [field?.name, field?.data_type];
-        if (typeof fieldName !== 'string') throw new ZarrFormatError(`${what}: a structured field has no name.`);
+        if (typeof fieldName !== 'string') throw new ZarrFormatError('zarr-structured-field-name', `${what}: a structured field has no name.`);
         return { name: fieldName, type: parseV3DataType(fieldType, what), shape: [] };
       }), what);
     }
@@ -359,7 +359,7 @@ function utf32String(raw, offset, size, littleEndian, what) {
   for (let i = 0; i < end; i++) {
     const code = point(i);
     if (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
-      throw new ZarrFormatError(`${what} holds a UTF-32 string with an invalid code point (${code}).`);
+      throw new ZarrFormatError('zarr-utf32-code-point', `${what} holds a UTF-32 string with an invalid code point (${code}).`);
     }
     text += String.fromCodePoint(code);
   }
@@ -426,7 +426,7 @@ export function decodeRaw(raw, offset, count, type, what) {
       const data = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
       for (let i = 0; i < count; i++) {
         const value = numericValue(data, offset + i * size, type);
-        if (type.form === 'bool' && value > 1) throw new ZarrFormatError(`${what} holds a boolean byte that is neither 0 nor 1 (${value}).`);
+        if (type.form === 'bool' && value > 1) throw new ZarrFormatError('zarr-boolean-byte', `${what} holds a boolean byte that is neither 0 nor 1 (${value}).`);
         values[i] = value;
       }
       return values;
@@ -459,7 +459,7 @@ export function decodeRawField(raw, count, type, field, what) {
 
 function base64Bytes(text, what) {
   if (typeof text !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(text) || text.length % 4 === 1) {
-    throw new ZarrFormatError(`${what}: the fill_value ${JSON.stringify(text)} is not Base64.`);
+    throw new ZarrFormatError('zarr-fill-base64', `${what}: the fill_value ${JSON.stringify(text)} is not Base64.`);
   }
   return bytesOfBase64(text);
 }
@@ -467,7 +467,7 @@ function base64Bytes(text, what) {
 function floatFromBits(text, size, what) {
   const hex = text.slice(2);
   if (!/^[0-9a-fA-F]+$/.test(hex) || hex.length !== size * 2) {
-    throw new ZarrFormatError(`${what}: the fill_value ${text} is not a ${size}-byte float bit pattern.`);
+    throw new ZarrFormatError('zarr-fill-float-bits', `${what}: the fill_value ${text} is not a ${size}-byte float bit pattern.`);
   }
   const bits = BigInt(text);
   if (size === 2) return float16Values()[Number(bits)];
@@ -482,7 +482,7 @@ function floatFromBits(text, size, what) {
 
 function numericFill(json, type, what) {
   const { kind, bytes, name } = type.dtype;
-  const invalid = () => new ZarrFormatError(`${what}: the fill_value ${JSON.stringify(typeof json === 'bigint' ? String(json) : json)} is not a valid ${name}.`);
+  const invalid = () => new ZarrFormatError('zarr-fill-invalid', `${what}: the fill_value ${JSON.stringify(typeof json === 'bigint' ? String(json) : json)} is not a valid ${name}.`);
   if (type.form === 'bool') {
     if (json === true || json === 1) return 1;
     if (json === false || json === 0) return 0;
@@ -499,12 +499,12 @@ function numericFill(json, type, what) {
     else throw invalid();
     if (bytes === 2) {
       const narrowed = toFloat16(value);
-      if (Number.isFinite(value) && !Number.isFinite(narrowed)) throw new ZarrFormatError(`${what}: the fill_value ${value} is outside the float16 range.`);
+      if (Number.isFinite(value) && !Number.isFinite(narrowed)) throw new ZarrFormatError('zarr-fill-range', `${what}: the fill_value ${value} is outside the float16 range.`);
       return narrowed;
     }
     if (bytes === 4) {
       const narrowed = Math.fround(value);
-      if (Number.isFinite(value) && !Number.isFinite(narrowed)) throw new ZarrFormatError(`${what}: the fill_value ${value} is outside the float32 range.`);
+      if (Number.isFinite(value) && !Number.isFinite(narrowed)) throw new ZarrFormatError('zarr-fill-range', `${what}: the fill_value ${value} is outside the float32 range.`);
       return narrowed;
     }
     return value;
@@ -517,7 +517,7 @@ function numericFill(json, type, what) {
   const bits = BigInt(bytes * 8);
   const min = kind === 'uint' ? 0n : -(1n << (bits - 1n));
   const max = kind === 'uint' ? (1n << bits) - 1n : (1n << (bits - 1n)) - 1n;
-  if (value < min || value > max) throw new ZarrFormatError(`${what}: the fill_value ${value} is outside the range of ${name}.`);
+  if (value < min || value > max) throw new ZarrFormatError('zarr-fill-range', `${what}: the fill_value ${value} is outside the range of ${name}.`);
   return bytes === 8 ? value : Number(value);
 }
 
@@ -572,7 +572,7 @@ function encodeElement(value, type, what) {
     default:
       break;
   }
-  throw new ZarrFormatError(`${what}: the fill_value ${JSON.stringify(value)} does not fit the array's type.`);
+  throw new ZarrFormatError('zarr-fill-type', `${what}: the fill_value ${JSON.stringify(value)} does not fit the array's type.`);
 }
 
 /**
@@ -623,7 +623,7 @@ function defaultFill(type, what) {
  */
 export function decodeFill(json, type, version, what) {
   if (json === null) {
-    if (version === 3) throw new ZarrFormatError(`${what}: a Zarr v3 array needs a fill_value.`);
+    if (version === 3) throw new ZarrFormatError('zarr-fill-missing', `${what}: a Zarr v3 array needs a fill_value.`);
     return defaultFill(type, what);
   }
   if (type.unsupported) return { value: null, raw: null };
@@ -635,7 +635,7 @@ export function decodeFill(json, type, version, what) {
     case 'vlen':
       if (json === 0 || json === '') return { value: '', raw: null };
       if (typeof json === 'string') return { value: json, raw: null };
-      throw new ZarrFormatError(`${what}: the fill_value ${JSON.stringify(json)} is not a string.`);
+      throw new ZarrFormatError('zarr-fill-string', `${what}: the fill_value ${JSON.stringify(json)} is not a string.`);
     default:
       break;
   }
@@ -647,12 +647,12 @@ export function decodeFill(json, type, version, what) {
   } else if (typeof json === 'string') {
     // Fixed bytes, raw bytes and structured fills are Base64 in both versions.
     const bytes = base64Bytes(json, what);
-    if (bytes.length > type.itemSize) throw new ZarrFormatError(`${what}: the fill_value holds more bytes than one element.`);
+    if (bytes.length > type.itemSize) throw new ZarrFormatError('zarr-fill-bytes-length', `${what}: the fill_value holds more bytes than one element.`);
     raw = new Uint8Array(type.itemSize);
     raw.set(bytes);
   } else if (Array.isArray(json) && type.form === 'opaque') {
     if (json.length !== type.itemSize || !json.every(byte => Number.isInteger(byte) && byte >= 0 && byte < 256)) {
-      throw new ZarrFormatError(`${what}: the fill_value must list ${formatCountOf(type.itemSize, 'byte')}.`);
+      throw new ZarrFormatError('zarr-fill-bytes-length', `${what}: the fill_value must list ${formatCountOf(type.itemSize, 'byte')}.`);
     }
     raw = Uint8Array.from(json);
   } else {

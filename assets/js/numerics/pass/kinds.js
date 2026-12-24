@@ -1,10 +1,13 @@
 /**
  * @fileoverview The kind of an entry of a matrix read as counts: a count,
- * or a value that is not finite, negative, or not a whole number. A program
+ * or a value that is not finite, negative, or not a whole number (which is a
+ * count too in a matrix of counts without their ambient RNA). A program
  * that reads values as counts counts the kinds as it first walks the
  * entries (`addEntryKinds`, integer partials in the order of
  * `ENTRY_COUNTERS`), so a matrix that is not counts is known after one
- * traversal.
+ * traversal (`notCounts`). Estimated counts hold fractions: a tool that
+ * shares a read among the genes it fits writes them, and every formula over
+ * counts takes them as they stand.
  *
  * @module numerics/pass/kinds
  */
@@ -43,7 +46,22 @@ export function entryKind(v) {
  * @param {ArrayLike<number>} val
  * @param {number} from
  * @param {number} to
+ * @param {number} fractional - 1 where the counts need not be whole numbers (`stream.js` `streamShape`), else 0
  */
-export function addEntryKinds(counters, at, val, from, to) {
-  for (let e = from; e < to; e++) counters[at + entryKind(val[e])]++;
+export function addEntryKinds(counters, at, val, from, to, fractional) {
+  for (let e = from; e < to; e++) {
+    const kind = entryKind(val[e]);
+    counters[at + (fractional === 1 && kind === NOT_INTEGER ? COUNT : kind)]++;
+  }
+}
+
+/**
+ * How many of the entries `counted` by kind a program that reads them as counts cannot compute from.
+ *
+ * @param {ArrayLike<number>} counted - One number a kind, in the order of `ENTRY_COUNTERS`
+ * @param {boolean} estimated - The matrix holds estimated counts: a fraction is one
+ * @returns {number}
+ */
+export function notCounts(counted, estimated) {
+  return counted[NON_FINITE] + counted[NEGATIVE] + (estimated ? 0 : counted[NOT_INTEGER]);
 }

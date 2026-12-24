@@ -130,6 +130,12 @@ class FakeClassList {
   contains(name) {
     return this._values().has(name);
   }
+
+  toggle(name, on = !this.contains(name)) {
+    if (on) this.add(name);
+    else this.remove(name);
+    return on;
+  }
 }
 
 class FakeElement {
@@ -143,6 +149,7 @@ class FakeElement {
     this.classList = new FakeClassList(this);
     this.style = new FakeStyle();
     this.attributes = new Map();
+    this.dataset = {};
     this.disabled = false;
     this.hidden = false;
     this.tabIndex = 0;
@@ -163,6 +170,10 @@ class FakeElement {
     return this.parentNode;
   }
 
+  get parentElement() {
+    return this.parentNode;
+  }
+
   get childElementCount() {
     return this.children.length;
   }
@@ -175,6 +186,20 @@ class FakeElement {
     return child;
   }
 
+  append(...nodes) {
+    for (const node of nodes) this.appendChild(typeof node === 'string' ? this.ownerDocument.createTextNode(node) : node);
+  }
+
+  replaceChildren(...nodes) {
+    for (const child of [...this.children]) this.removeChild(child);
+    this.append(...nodes);
+  }
+
+  after(...nodes) {
+    const next = this.parentNode.children.slice(this.parentNode.children.indexOf(this) + 1);
+    this.parentNode.append(...nodes, ...next);
+  }
+
   removeChild(child) {
     const index = this.children.indexOf(child);
     if (index < 0) throw new Error('Fake child was not found');
@@ -182,6 +207,26 @@ class FakeElement {
     child.parentNode = null;
     child._setConnected(false);
     return child;
+  }
+
+  append(...children) {
+    for (const child of children) this.appendChild(child);
+  }
+
+  after(sibling) {
+    sibling.remove();
+    this.parentNode.children.splice(this.parentNode.children.indexOf(this) + 1, 0, sibling);
+    sibling.parentNode = this.parentNode;
+    sibling._setConnected(this.isConnected);
+  }
+
+  replaceChildren(...children) {
+    for (const child of [...this.children]) this.removeChild(child);
+    this.append(...children);
+  }
+
+  remove() {
+    this.parentNode?.removeChild(this);
   }
 
   _setConnected(value) {
@@ -207,9 +252,23 @@ class FakeElement {
     this.attributes.delete(String(name));
   }
 
+  hasAttribute(name) {
+    return this.attributes.has(String(name));
+  }
+
+  toggleAttribute(name, force) {
+    if (force) this.attributes.set(String(name), '');
+    else this.attributes.delete(String(name));
+  }
+
   // What focus asks of a target (`app-dialog.js` `canTakeFocus`).
   matches(selector) {
     return selector === ':disabled' ? this.disabled === true : false;
+  }
+
+  // What a dialog asks of the controls it may start at (`app-dialog.js` `startOf`).
+  checkVisibility() {
+    return this.isConnected && this.hidden !== true;
   }
 
   removeEventListener(type, listener) {
@@ -339,6 +398,10 @@ class FakeElement {
   focus() {
     this.ownerDocument.activeElement = this;
   }
+
+  blur() {
+    if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = this.ownerDocument.body;
+  }
 }
 
 /**
@@ -373,6 +436,7 @@ export async function withFakeDOM(run) {
   const originalGlobals = {
     cancelAnimationFrame: globalThis.cancelAnimationFrame,
     document: globalThis.document,
+    getComputedStyle: globalThis.getComputedStyle,
     HTMLElement: globalThis.HTMLElement,
     HTMLDialogElement: globalThis.HTMLDialogElement,
     MutationObserver: globalThis.MutationObserver,
@@ -385,10 +449,15 @@ export async function withFakeDOM(run) {
   const document = {
     activeElement: null,
     body: null,
+    // A mouse: a dialog may start at a field.
+    defaultView: { matchMedia: () => ({ matches: false }) },
     /** What a focus listener does when showModal() focuses a dialog (it may close it). */
     onDialogFocusedWhileOpening: null,
     createElement(tagName) {
       return tagName === 'dialog' ? new FakeDialog(document) : new FakeElement(tagName, document);
+    },
+    createTextNode(text) {
+      return Object.assign(new FakeElement('#text', document), { textContent: String(text) });
     },
     // Nothing selected: the dialog leaves an empty selection as it is (`app-dialog.js`).
     getSelection() {
@@ -463,6 +532,8 @@ export async function withFakeDOM(run) {
   };
 
   globalThis.document = document;
+  // No stylesheet: nothing is padded.
+  globalThis.getComputedStyle = () => ({ paddingLeft: '0px', paddingRight: '0px' });
   globalThis.HTMLElement = FakeElement;
   globalThis.HTMLDialogElement = FakeDialog;
   globalThis.ResizeObserver = FakeResizeObserver;

@@ -24,6 +24,10 @@
  *   line Compute answers that ran in scanpy and Palantir on Pancreas
  *   (`method-lines.json`), or one the walk runs on the copy it saved; each
  *   call of a notebook's viewer names an action and only its parameters.
+ * - Surface proteins (`27_tutorial_surface_proteins.md`): the sample with
+ *   surface proteins, whose raw droplets dsb was run on
+ *   (`tests/fixtures/compute/dsb-reference/`): its proteins, their isotype
+ *   controls and the empty droplets of its raw file.
  */
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
@@ -105,9 +109,20 @@ function trajectoryNumbers() {
   return numbersOf(entries);
 }
 
+/** Each number dsb's run on the surface proteins' sample holds, as its page writes it, with what it is. */
+function proteinNumbers() {
+  const { proteins, isotypes, droplets } = json('./fixtures/compute/dsb-reference/background.json');
+  return numbersOf([
+    [count(proteins.length), 'the proteins of the panel'],
+    [count(isotypes.length), 'its isotype controls'],
+    [count(droplets), 'the empty droplets of the raw file'],
+  ]);
+}
+
 const TUTORIALS = [
   { page: '16_tutorial_counts_to_clusters.md', reference: 'the PBMC reference', numbers: countsNumbers },
   { page: '17_tutorial_trajectory_pancreas.md', reference: 'the trajectory references', numbers: trajectoryNumbers },
+  { page: '27_tutorial_surface_proteins.md', reference: 'the DSB reference', numbers: proteinNumbers },
 ];
 
 /**

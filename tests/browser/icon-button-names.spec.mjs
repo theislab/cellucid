@@ -22,15 +22,15 @@ const PREPARED_DATASET_URL =
   '&dataset=current-ui&acceptance=icon-button-names-ci';
 
 const FIELD_ACTION_NAMES = Object.freeze({
-  'copy-categorical-field': 'Duplicate the selected categorical obs field',
-  'rename-categorical-field': 'Rename the selected categorical obs field',
-  'delete-categorical-field': 'Delete the selected categorical obs field',
-  'clear-categorical-field': 'Clear the categorical obs selection',
-  'copy-continuous-field': 'Duplicate the selected continuous obs field',
-  'rename-continuous-field': 'Rename the selected continuous obs field',
-  'delete-continuous-field': 'Delete the selected continuous obs field',
-  'clear-continuous-field': 'Clear the continuous obs selection',
-  'copy-gene-expression': 'Duplicate the selected gene expression field',
+  'new-field-from-categorical': 'New field from this categorical field',
+  'rename-categorical-field': 'Rename the selected categorical field',
+  'delete-categorical-field': 'Delete the selected categorical field',
+  'clear-categorical-field': 'Clear the categorical field',
+  'new-field-from-continuous': 'New field from this numeric field',
+  'rename-continuous-field': 'Rename the selected numeric field',
+  'delete-continuous-field': 'Delete the selected numeric field',
+  'clear-continuous-field': 'Clear the numeric field',
+  'new-field-from-gene': 'New field from this gene',
   'rename-gene-expression': 'Rename the selected gene expression field',
   'delete-gene-expression': 'Delete the selected gene expression field',
   'clear-gene-expression': 'Clear the gene expression selection'
@@ -38,7 +38,7 @@ const FIELD_ACTION_NAMES = Object.freeze({
 
 const FIELD_ACTION_GROUPS = Object.freeze([
   'Categorical field actions',
-  'Continuous field actions',
+  'Numeric field actions',
   'Gene expression actions'
 ]);
 

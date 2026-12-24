@@ -22,6 +22,7 @@ function card() {
   return {
     calls,
     complete: (id, words) => calls.push(['complete', id, words]),
+    cancelled: (id, words, options) => calls.push(['cancelled', id, words, options]),
     fail: (id, words) => calls.push(['fail', id, words]),
     dismiss: id => calls.push(['dismiss', id]),
   };
@@ -54,7 +55,7 @@ test('the person\'s Cancel stops the sync as a cancellation, said on its card in
     kind: 'user',
     words: 'Pull canceled; what it read is kept for the next Pull.',
   });
-  assert.deepEqual(notifications.calls, [['complete', 'card-1', 'Pull canceled; what it read is kept for the next Pull.']]);
+  assert.deepEqual(notifications.calls, [['cancelled', 'card-1', 'Pull canceled; what it read is kept for the next Pull.', {}]]);
   stop.end(controller);
   assert.equal(stop.running, false);
 });
@@ -132,5 +133,5 @@ test('the caller\'s signal or the context stops the sync with its own reason, an
   bindSyncOwner(controller, caller.signal);
   caller.abort('not an error');
   assert.equal(isCancellation(controller.signal.reason), true);
-  assert.throws(() => bindSyncOwner(new AbortController(), { aborted: false, addEventListener() {}, removeEventListener() {} }), /must be an AbortSignal/);
+  assert.throws(() => bindSyncOwner(new AbortController(), { aborted: false, addEventListener() {}, removeEventListener() {} }), { code: 'abort-signal' });
 });

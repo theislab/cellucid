@@ -7,6 +7,11 @@
  * - Success/error messages
  * - Session status updates
  *
+ * Two kinds of card: a notice says its words (a title, a message, Details
+ * folded under it); a job's card (work in progress and how it ended) is its
+ * title, a bar and one short line, with the rest behind an (i)
+ * (`jobs/job-card.js`).
+ *
  * Design principles:
  * - GPU-accelerated animations (transform, opacity only)
  * - Non-blocking - never slows down the main application
@@ -17,13 +22,17 @@
 import { debug } from '../utils/debug.js';
 import { NotificationType, CategoryIcons } from './notification-center/constants.js';
 import { downloadTrackingMethods } from './notification-center/download-tracking.js';
-import { benchmarkNotificationMethods } from './notification-center/benchmark-notifications.js';
 import { escapeHtml, writeText } from './utils/dom-utils.js';
 import { createShape, shapeMarkup } from './ui/components/shape.js';
-import { failureDetails, pointToDetails, sayFailure } from '../utils/errors.js';
+import { closeInfoPopoversWithin, placeInfoPopover } from './ui/components/info-popovers.js';
+import { createJobCard } from './jobs/job-card.js';
+import { JOB_PARTS, endedLine, jobWords } from './jobs/job-parts.js';
+import { ContractError, failureDetails, failureSentence, pointToDetails, sayFailure } from '../utils/errors.js';
 import { keepAboveModals } from './ui/components/app-dialog.js';
+import { watchPhoneFill } from './ui/components/phone-fill.js';
+import { passFocusOn } from './ui/core/kept-focus.js';
 import { isPlainRecord, requireKeys } from '../utils/exact-record.js';
-import { formatBytes, formatDuration, formatPercent, countNoun } from '../utils/format-units.js';
+import { countNoun } from '../utils/format-units.js';
 import { NOTICE_AFTER_MS, receiveNotices } from '../utils/notices.js';
 import { applyMixin } from '../utils/apply-mixin.js';
 import { mediaMatches, onMediaChange } from '../utils/media-query.js';
@@ -32,11 +41,8 @@ import { PHONE_LAYOUT_QUERY } from './sidebar-metrics.js';
 /** Cards on screen at once on the phone layout, where each covers the foot of the plot. */
 const PHONE_CARDS = 2;
 
-/**
- * The element that reads how far up the card stack reaches: the phone
- * menu's scroll box (`layouts/_responsive.css`).
- */
-const STACK_SIZE_READER = '.sidebar-scroll';
+/** A window as short as a phone's on its side, which holds `PHONE_CARDS` too. */
+const SHORT_SCREEN_QUERY = '(max-height: 500px)';
 
 // Singleton instance
 let instance = null;
@@ -46,10 +52,12 @@ const ACTIVE_NOTIFICATION_TYPES = new Set([
   NotificationType.LOADING,
   NotificationType.PROGRESS
 ]);
-const TERMINAL_NOTIFICATION_TYPES = new Set([
-  NotificationType.SUCCESS,
-  NotificationType.ERROR
-]);
+/** How a job's card ended, by the type it ends as. */
+const JOB_ENDS = Object.freeze({
+  [NotificationType.SUCCESS]: 'done',
+  [NotificationType.ERROR]: 'failed',
+  [NotificationType.INFO]: 'cancelled'
+});
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 /**
@@ -83,23 +91,35 @@ const NOTIFICATION_OPTION_KEYS = new Set([
   'action',
   'secondaryAction',
   'announce',
+  'brief',
   'category',
   'details',
   'dismissible',
   'duration',
   'id',
+  'line',
   'message',
   'onCancel',
-  'progress',
   'reason',
-  'speed',
+  'shortTitle',
   'title',
-  'type'
+  'type',
+  ...JOB_PARTS
 ]);
+
+/** The parts of a running job a card's options name (`JobParts`). */
+function jobPartsOf(options) {
+  return Object.fromEntries(JOB_PARTS.filter(part => Object.hasOwn(options, part)).map(part => [part, options[part]]));
+}
+
+/** Whether a card's options are a job's: work in progress, or an outcome with its `line`. */
+function isJob(options) {
+  return ACTIVE_NOTIFICATION_TYPES.has(options.type) || typeof options.line === 'string';
+}
 
 function requireNonEmptyString(value, name) {
   if (typeof value !== 'string' || value.length === 0) {
-    throw new TypeError(`${name} must be a non-empty string.`);
+    throw new ContractError('notification-text', `${name} must be a non-empty string.`);
   }
   return value;
 }
@@ -107,7 +127,7 @@ function requireNonEmptyString(value, name) {
 function requireCategoryName(value, name) {
   requireNonEmptyString(value, name);
   if (!/^[a-z][a-z0-9-]*$/.test(value)) {
-    throw new TypeError(
+    throw new ContractError('notification-id-format',
       `${name} must use lowercase letters, digits, and hyphens.`
     );
   }
@@ -116,7 +136,7 @@ function requireCategoryName(value, name) {
 
 function requireFiniteRange(value, name, minimum, maximum) {
   if (!Number.isFinite(value) || value < minimum || value > maximum) {
-    throw new TypeError(
+    throw new ContractError('notification-number',
       `${name} must be a finite number between ${minimum} and ${maximum}.`
     );
   }
@@ -129,56 +149,51 @@ function assertNotificationOptions(options, { partial = false } = {}) {
     requireNonEmptyString(options.id, 'Notification id');
   }
   if (Object.hasOwn(options, 'type') && !NOTIFICATION_TYPES.has(options.type)) {
-    throw new TypeError(`Unknown notification type "${options.type}".`);
+    throw new ContractError('notification-type', `Unknown notification type "${options.type}".`);
   }
   if (Object.hasOwn(options, 'category')) {
     requireCategoryName(options.category, 'Notification category');
     if (!Object.hasOwn(CategoryIcons, options.category)) {
-      throw new TypeError(
+      throw new ContractError('notification-category',
         `Unknown notification category "${options.category}".`
       );
     }
   }
   for (const key of ['title', 'message', 'details']) {
     if (Object.hasOwn(options, key) && typeof options[key] !== 'string') {
-      throw new TypeError(`Notification ${key} must be a string.`);
+      throw new ContractError('notification-field-text', `Notification ${key} must be a string.`);
     }
+  }
+  for (const key of ['step', 'amount', 'state', 'notes', 'shortTitle', 'line', 'brief']) {
+    if (Object.hasOwn(options, key) && options[key] !== null) requireNonEmptyString(options[key], `Notification ${key}`);
   }
   // What the card says, as a key beside its words (`data-reason`): the code of the failure it tells, or the outcome
   // it names, which a test or a tool finds the card by.
   if (Object.hasOwn(options, 'reason')) {
     requireNonEmptyString(options.reason, 'Notification reason');
   }
-  if (
-    Object.hasOwn(options, 'progress') &&
-    options.progress !== null
-  ) {
-    requireFiniteRange(options.progress, 'Notification progress', 0, 100);
-  }
-  // A speed of null takes the shown speed away (a load that stopped reading bytes, `phaseDownload`).
-  if (Object.hasOwn(options, 'speed') && options.speed !== null) {
-    requireFiniteRange(
-      options.speed,
-      'Notification speed',
-      0,
-      Number.MAX_SAFE_INTEGER
-    );
+  // A part of null is one not known now: the share of a job that cannot say how far it is, the rate of one that
+  // stopped reading bytes.
+  for (const [key, most] of [['share', 100], ['rate', Number.MAX_VALUE], ['remainingMs', Number.MAX_VALUE]]) {
+    if (Object.hasOwn(options, key) && options[key] !== null) {
+      requireFiniteRange(options[key], `Notification ${key}`, 0, /** @type {number} */ (most));
+    }
   }
   if (
     Object.hasOwn(options, 'dismissible') &&
     typeof options.dismissible !== 'boolean'
   ) {
-    throw new TypeError('Notification dismissible must be a boolean.');
+    throw new ContractError('notification-dismissible', 'Notification dismissible must be a boolean.');
   }
   if (Object.hasOwn(options, 'announce') && typeof options.announce !== 'boolean') {
-    throw new TypeError('Notification announce must be a boolean.');
+    throw new ContractError('notification-announce', 'Notification announce must be a boolean.');
   }
   if (
     Object.hasOwn(options, 'onCancel') &&
     options.onCancel !== null &&
     typeof options.onCancel !== 'function'
   ) {
-    throw new TypeError('Notification onCancel must be a function or null.');
+    throw new ContractError('notification-on-cancel', 'Notification onCancel must be a function or null.');
   }
   if (Object.hasOwn(options, 'duration')) {
     requireFiniteRange(
@@ -191,30 +206,26 @@ function assertNotificationOptions(options, { partial = false } = {}) {
 
   if (!partial) {
     const type = options.type ?? NotificationType.INFO;
-    if (
-      (Object.hasOwn(options, 'progress') || Object.hasOwn(options, 'speed')) &&
-      type !== NotificationType.LOADING &&
-      type !== NotificationType.PROGRESS
-    ) {
-      throw new TypeError(
-        'Notification progress and speed are only valid for loading or progress notifications.'
+    const active = ACTIVE_NOTIFICATION_TYPES.has(type);
+    if (isJob(options)) requireNonEmptyString(options.title, 'The title of a job\'s notification');
+    if (active && Object.hasOwn(options, 'message')) {
+      throw new ContractError('notification-working-message', 'A notification of work in progress says its parts (step, share, rate, …), not a message.');
+    }
+    if (active && Object.hasOwn(options, 'line')) {
+      throw new ContractError('notification-line-while-working', 'A notification\'s line is how its work ended; while it runs the line is made of its parts.');
+    }
+    if (!active && JOB_PARTS.some(part => part !== 'notes' && Object.hasOwn(options, part))) {
+      throw new ContractError('notification-parts-type',
+        'The parts of a job are only valid for loading or progress notifications.'
       );
     }
-    if (
-      options.onCancel !== undefined &&
-      options.onCancel !== null &&
-      type !== NotificationType.LOADING &&
-      type !== NotificationType.PROGRESS
-    ) {
-      throw new TypeError(
+    if (options.onCancel !== undefined && options.onCancel !== null && !active) {
+      throw new ContractError('notification-cancel-type',
         'Notification onCancel is only valid for loading or progress notifications.'
       );
     }
-    if (
-      Object.hasOwn(options, 'action') &&
-      ACTIVE_NOTIFICATION_TYPES.has(type)
-    ) {
-      throw new TypeError(
+    if (Object.hasOwn(options, 'action') && active) {
+      throw new ContractError('notification-action-type',
         'A notification action is only valid on a notification that is not in progress.'
       );
     }
@@ -229,15 +240,35 @@ function assertNotificationOptions(options, { partial = false } = {}) {
       action.label.trim().length === 0 ||
       typeof action.run !== 'function'
     ) {
-      throw new TypeError(
+      throw new ContractError('notification-action-shape',
         'A notification action must be exactly { label, run } with a non-empty label.'
       );
     }
   }
   // The other choice beside an action ("Start fresh" beside "Continue"): never alone.
   if (Object.hasOwn(options, 'secondaryAction') && !Object.hasOwn(options, 'action')) {
-    throw new TypeError('A notification secondary action stands beside an action.');
+    throw new ContractError('notification-secondary-action', 'A notification secondary action stands beside an action.');
   }
+}
+
+/**
+ * How the line beside a dialog names the folded cards that wait for the
+ * person: how many failed, and how many others are to answer (each offers a
+ * choice) or to read. Nothing when none waits.
+ *
+ * @param {Array<{type: string, action?: object|null}>} waiting - Their options
+ * @returns {string}
+ */
+function foldedWaitsText(waiting) {
+  const others = waiting.filter(({ type }) => type !== NotificationType.ERROR);
+  const failed = waiting.length - others.length;
+  const verb = others.every(({ action }) => (action ?? null) !== null) ? 'answer' : 'read';
+  return `${failed > 0 ? ` · ${failed} failed` : ''}${others.length > 0 ? ` · ${others.length} to ${verb}` : ''}`;
+}
+
+/** Whether `options` give a card Details: words read behind a click. */
+function hasDetails(options) {
+  return typeof options.details === 'string' && options.details !== '';
 }
 
 /**
@@ -249,7 +280,7 @@ function assertNotificationOptions(options, { partial = false } = {}) {
  * @returns {object}
  */
 function withDetailsPointer(options) {
-  if (typeof options.message !== 'string' || typeof options.details !== 'string' || options.details === '') return options;
+  if (typeof options.message !== 'string' || !hasDetails(options)) return options;
   const message = pointToDetails(options.message);
   return message === options.message ? options : { ...options, message };
 }
@@ -266,6 +297,13 @@ function notificationDetailsHtml(details) {
     + `<div class="notification-details-text">${escapeHtml(details)}</div></details>`;
 }
 
+/** The same fold as an element, for a card or a row already drawn. */
+function detailsElement(details) {
+  const holder = document.createElement('div');
+  holder.innerHTML = notificationDetailsHtml(details);
+  return /** @type {Element} */ (holder.firstElementChild);
+}
+
 /**
  * What `show()` accepts for a notification it makes (not one it updates):
  * its options, and no `announce`, which names a completion
@@ -277,7 +315,7 @@ function notificationDetailsHtml(details) {
 export function assertNewNotificationOptions(options) {
   assertNotificationOptions(options, { partial: true });
   if (Object.hasOwn(options, 'announce')) {
-    throw new TypeError('Notification announce names a completion: complete(id, message, { announce }).');
+    throw new ContractError('notification-announce-completion', 'Notification announce names a completion: complete(id, message, { announce }).');
   }
 }
 
@@ -285,7 +323,7 @@ function assertMethodOptions(options, methodName, reservedKeys) {
   assertNotificationOptions(options, { partial: true });
   for (const key of reservedKeys) {
     if (Object.hasOwn(options, key)) {
-      throw new TypeError(
+      throw new ContractError('notification-owned-field',
         `${methodName} options cannot replace the owned "${key}" field.`
       );
     }
@@ -313,26 +351,35 @@ class NotificationCenter {
     // completing its progress notice after it was dismissed must not fail, or
     // the dataset would open uncolored.
     this._dismissed = new Set();
+    /** Those of them whose work was under way: their owner gave it up, so its failure is not said (`fail`). */
+    this._givenUp = new Set();
     this.notificationId = 0;
     // Cards on screen at once beside the plot: five; on the phone layout
     // `PHONE_CARDS` (`_cardsOnScreen`). A card retired early to make room is kept
     // in `overflowMessages` and listed behind the "earlier messages" control,
     // so no message is lost to the cap.
     this.maxNotifications = 5;
-    /** @type {Array<{ id: string, type: string, title: string|null, message: string|null, action: {label: string, run: () => void}|null, secondaryAction: {label: string, run: () => void}|null }>} */
+    /** @type {Array<{ id: string, type: string, title: string|null, message: string|null, details: string, action: {label: string, run: () => void}|null, secondaryAction: {label: string, run: () => void}|null }>} */
     this.overflowMessages = [];
     this._overflowElement = null;
     this._overflowParts = null;
     this._overflowExpanded = false;
     this.initialized = false;
-    this._releaseAboveModals = null;
+    /** The stack over an open dialog (`_keptStack`): `refresh` after a change of it, `toggle` its line. */
+    this._besideDialog = null;
+    // What fills a phone's screen now, which the cards stand beside too (`ui/components/phone-fill.js`).
+    this._phoneFill = null;
+    /** How many cards the line stands for, folded beside an open dialog, and how it says that some of them wait. */
+    this._foldedCount = 0;
+    this._foldedWaits = '';
     // The places of cards that have left, kept while the pointer is over the
     // stack (`_retire`), and whether it is (`_followPointer`).
     /** @type {Set<HTMLElement>} */
     this._keptPlaces = new Set();
     this._pointerOverStack = false;
-    this._followingPointer = false;
     this._overflowWaiting = false;
+    /** @type {HTMLElement|null} What had the focus last outside the cards. */
+    this._cameFrom = null;
     this._followPointer = this._followPointer.bind(this);
 
     // Track active downloads for speed calculation
@@ -357,7 +404,7 @@ class NotificationCenter {
       document.body === null ||
       typeof document.body?.appendChild !== 'function'
     ) {
-      throw new TypeError(
+      throw new ContractError('notification-document',
         'NotificationCenter requires a document with an appendable body.'
       );
     }
@@ -370,25 +417,39 @@ class NotificationCenter {
     this.container.setAttribute('aria-live', 'polite');
     this.container.setAttribute('aria-label', 'Notifications');
 
+    // Where the keyboard was before it came to the cards: the last card gives it back there. From a button that went
+    // under it in a card (a job's Cancel) it comes to the next one from nothing, which is no place it was.
+    this.container.addEventListener('focusin', event => {
+      const from = /** @type {HTMLElement|null} */ (event.relatedTarget);
+      if (from !== null && !this.container.contains(from)) this._cameFrom = from;
+    });
+
     document.body.appendChild(this.container);
-    this._publishStackBlockSize();
+    this._followStackSize();
     this._holdStackUnderPointer();
-    // A window narrowed to the phone layout keeps its cap at once, not at the next card.
+    this._passPressesFromElsewhere();
+    // A window made as small as a phone's keeps its cap at once, not at the next card.
     const view = document.defaultView;
     if (typeof view?.matchMedia === 'function') {
-      onMediaChange(view, PHONE_LAYOUT_QUERY, phone => {
-        if (phone) this._evictNonActiveUntil(this._cardsOnScreen());
-      });
+      for (const query of [PHONE_LAYOUT_QUERY, SHORT_SCREEN_QUERY]) {
+        onMediaChange(view, query, small => {
+          if (small) this._evictNonActiveUntil(this._cardsOnScreen());
+        });
+      }
     }
     try {
       // Over an open dialog the cards live inside it; outside it they would
       // be inert (`app-dialog.js`).
-      this._releaseAboveModals = keepAboveModals(this.container);
+      this._besideDialog = keepAboveModals(this.container, this._keptStack());
+      if (typeof view?.MutationObserver === 'function') {
+        this._phoneFill = watchPhoneFill(document, () => this._besideDialog.refresh());
+        this._besideDialog.refresh();
+      }
       this.initialized = true;
     } catch (error) {
       this.container.remove();
       this.container = null;
-      this._releaseAboveModals = null;
+      this._besideDialog = null;
       throw error;
     }
 
@@ -396,43 +457,127 @@ class NotificationCenter {
   }
 
   /**
-   * Publish how far up from the bottom of the viewport the card stack reaches
-   * as `--notification-stack-block-size` on the phone menu's scroll box
-   * (`STACK_SIZE_READER`), which pads its scroll end by it, so its last
-   * controls can always be scrolled clear of the cards (they let taps
-   * through, but a control under a card cannot be seen). Padding only the
-   * scroll end moves nothing already on screen.
+   * The stack as an open dialog holds it (`ui/components/beside-dialog.js`):
+   * where the room beside the dialog is too small for every card, which come
+   * first (`_cardsInOrder`), and the line that stands for the others.
    *
-   * It is published on the element that reads it, and the stylesheet
-   * registers it as a property that does not inherit
-   * (`layouts/_responsive.css`): the stack's size changes with every card
-   * that comes, grows or leaves, and a custom property set on the root is
-   * inherited by every element of the document, so each of those changes
-   * would compute the style of all of them again (measured:
-   * developer doc 40, the page's frames).
-   *
-   * The observer reports the first size itself, after the next layout. A
-   * measurement here would force that layout inside startup; and
-   * while the stack is empty it is 0 px, which the stylesheet's default
-   * already is.
+   * @returns {import('./ui/components/beside-dialog.js').KeptStack}
    */
-  _publishStackBlockSize() {
+  _keptStack() {
+    return {
+      // After an agent's question, which waits for an answer now.
+      rank: 1,
+      items: () => this._cardsInOrder().map(notification => ({
+        element: notification.element, counts: true, reading: this._beingRead(notification),
+      })),
+      leaving: () => /** @type {HTMLElement[]} */ ([...this.container.children])
+        .filter(child => child.classList.contains('notification-exit') || child.classList.contains('notification-spacer')),
+      line: () => ({ ...this._overflowLine(), stands: this.overflowMessages.length > 0 }),
+      word: told => this._wordOverflow(told),
+      onFold: folded => this._foldCards(folded),
+      close: () => {
+        this.container.style.inlineSize = '';
+        for (const { element } of this.notifications.values()) {
+          closeInfoPopoversWithin(element);
+          const details = /** @type {HTMLDetailsElement|null} */ (element.querySelector('.notification-details'));
+          if (details !== null) details.open = false;
+        }
+      },
+      holds: () => this._pointerOverStack,
+      // With nothing to show there is nothing to place.
+      fill: () => (this.notifications.size === 0 && this.overflowMessages.length === 0 ? null : this._phoneFill?.() ?? null),
+    };
+  }
+
+  /**
+   * The cards on screen, what comes first at the front: the one being read
+   * or holding the focus; then those that wait for the person (`_waits`: a
+   * failure, a choice, words under Details), which nothing else will say
+   * again; then the others (work in progress, news that goes by itself).
+   * Newest first in each.
+   */
+  _cardsInOrder() {
+    const focused = this.container.ownerDocument.activeElement;
+    const place = notification => {
+      if (this._beingRead(notification) || (focused !== null && notification.element.contains(focused))) return 0;
+      return this._waits(notification) ? 1 : 2;
+    };
+    return [...this.notifications.values()]
+      .filter(notification => !notification.element.hidden)
+      .reverse()
+      .map(notification => ({ notification, place: place(notification) }))
+      .sort((a, b) => a.place - b.place)
+      .map(({ notification }) => notification);
+  }
+
+  /** Whether a card stays until the person dismisses it or answers it (`_lifetime`). */
+  _waits({ options }) {
+    if (ACTIVE_NOTIFICATION_TYPES.has(options.type)) return false;
+    return (options.action ?? null) !== null || this._lifetime(options.type, options) === 0;
+  }
+
+  /**
+   * The cards folded beside the dialog are these. A folded card is not seen:
+   * its time waits, and starts again when it shows (`_scheduleDismiss`).
+   *
+   * @param {Set<HTMLElement>} folded
+   */
+  _foldCards(folded) {
+    for (const [id, notification] of this.notifications) {
+      const now = folded.has(notification.element);
+      if (now === notification.folded) continue;
+      notification.folded = now;
+      if (now) closeInfoPopoversWithin(notification.element);
+      else if (notification.dismissTimer !== null) this._scheduleDismiss(id, notification, notification.lifetime);
+    }
+  }
+
+  /**
+   * Word the line beside a dialog for what it folds there, in the longest
+   * words its room holds; `null`: the stack is home, where the line stands
+   * for the retired messages alone and the cap holds again: what came first
+   * beside the dialog stays, so a failure folded there is not retired unseen
+   * for a "Saved" that came after it.
+   *
+   * @param {{folded: HTMLElement[], opened: boolean, room: number}|null} told
+   */
+  _wordOverflow(told) {
+    const cards = told === null ? [] : [...this.notifications.values()].filter(({ element }) => told.folded.includes(element));
+    const waiting = cards.filter(card => this._waits(card));
+    this._foldedCount = cards.length;
+    this._foldedWaits = foldedWaitsText(waiting.map(({ options }) => options));
+    this._overflowExpanded = told?.opened ?? false;
+    this._renderOverflow(told?.room);
+    if (told !== null) return;
+    this._evictNonActiveUntil(this._cardsOnScreen(), null, this._cardsInOrder().reverse().map(({ element }) => element.id));
+  }
+
+  /**
+   * What a card says and where an open tip stands follow the stack's size.
+   * The observer reports the first size itself, after the next layout: a
+   * measurement here would force that layout inside startup.
+   */
+  _followStackSize() {
     const View = document.defaultView;
     if (typeof View?.ResizeObserver !== 'function') return;
     const container = this.container;
-    const publish = () => {
-      const reader = /** @type {HTMLElement|null} */ (document.querySelector(STACK_SIZE_READER));
-      if (reader === null) return;
+    let width = 0;
+    let frame = null;
+    // In the next frame: changed inside the observer's own delivery, they would change the size it has just reported,
+    // which the browser raises as an error of the page ("ResizeObserver loop completed with undelivered
+    // notifications"; developer doc 35).
+    const follow = () => {
+      frame = null;
       const box = container.getBoundingClientRect();
-      const covered = box.height > 0
-        ? Math.max(0, View.innerHeight - box.top)
-        : 0;
-      reader.style.setProperty(
-        '--notification-stack-block-size',
-        `${Math.ceil(covered)}px`
-      );
+      // Narrower or wider (a phone turned, a wider card beside it), a card may fit another title or line.
+      if (box.width !== width) {
+        width = box.width;
+        for (const { card, element } of this.notifications.values()) if (!element.hidden) card?.fit();
+      }
+      // The (i) of a card that moved keeps its tip beside it.
+      placeInfoPopover(document);
     };
-    new View.ResizeObserver(publish).observe(container);
+    new View.ResizeObserver(() => { if (frame === null) frame = View.requestAnimationFrame(follow); }).observe(container);
   }
 
   /**
@@ -457,51 +602,79 @@ class NotificationCenter {
    */
   _holdStackUnderPointer() {
     this.container.addEventListener('pointerenter', () => {
-      this._pointerOverStack = true;
-      this._stopFollowingPointer();
       if (this.container.style.inlineSize === '') {
         this.container.style.inlineSize = `${this.container.getBoundingClientRect().width}px`;
       }
-    });
-    // The stack lets the pointer through between its cards (pointer-events:
-    // none), so leaving a card is not yet leaving the stack.
-    this.container.addEventListener('pointerleave', event => {
-      this._pointerOverStack = false;
-      this._followPointer(event);
-    });
-  }
-
-  /** Whether `event`'s point is in the stack's area; the kept places go once it is not. */
-  _followPointer(event) {
-    if (this._pointerOverStack) return;
-    const box = this.container.getBoundingClientRect();
-    const inside = event.type !== 'blur'
-      && event.clientX >= box.left && event.clientX <= box.right
-      && event.clientY >= box.top && event.clientY <= box.bottom;
-    if (inside) {
-      if (!this._followingPointer) {
-        this._followingPointer = true;
-        for (const type of ['pointermove', 'pointerdown']) {
-          document.addEventListener(type, this._followPointer, { capture: true, passive: true });
-        }
-        document.defaultView?.addEventListener('blur', this._followPointer);
+      if (this._pointerOverStack) return;
+      this._pointerOverStack = true;
+      for (const type of ['pointermove', 'pointerdown']) {
+        document.addEventListener(type, this._followPointer, { capture: true, passive: true });
       }
-      return;
-    }
-    this._stopFollowingPointer();
-    for (const spacer of this._keptPlaces) spacer.remove();
-    this._keptPlaces.clear();
-    this.container.style.inlineSize = '';
-    if (this._overflowWaiting) this._renderOverflow();
+      document.defaultView?.addEventListener('blur', this._followPointer);
+    });
+    // Out of the window, where no move is heard.
+    this.container.addEventListener('pointerleave', this._followPointer);
   }
 
-  _stopFollowingPointer() {
-    if (!this._followingPointer) return;
-    this._followingPointer = false;
+  /**
+   * Let the pointer through the cards while a press that began elsewhere is
+   * held. A card comes up by itself, also under a pointer that is pressed: it
+   * would take the release of a lasso drawn to there, which then "ended
+   * outside the view" and selects nothing, and of a click on what it covers,
+   * which then is none.
+   */
+  _passPressesFromElsewhere() {
+    /** The pointers pressed elsewhere. @type {Set<number>} */
+    const pressed = new Set();
+    const options = { capture: true, passive: true };
+    const ENDS = ['pointerup', 'pointercancel', 'pointermove'];
+    const ended = event => {
+      // A release out of the page's hearing shows in the next move: no button is down.
+      if (event.type === 'pointermove' && event.buttons !== 0) return;
+      if (event.type === 'blur') pressed.clear();
+      else pressed.delete(event.pointerId);
+      if (pressed.size > 0) return;
+      for (const type of ENDS) document.removeEventListener(type, ended, options);
+      document.defaultView?.removeEventListener('blur', ended);
+      // The `mouseup` and `click` of this release come right after it, and find the page as it was pressed.
+      setTimeout(() => { if (pressed.size === 0) this.container.removeAttribute('data-pressed-elsewhere'); });
+    };
+    document.addEventListener('pointerdown', event => {
+      if (this.container.contains(/** @type {Node} */ (event.target))) return;
+      if (pressed.size === 0) {
+        for (const type of ENDS) document.addEventListener(type, ended, options);
+        document.defaultView?.addEventListener('blur', ended);
+        this.container.setAttribute('data-pressed-elsewhere', '');
+      }
+      pressed.add(event.pointerId);
+    }, options);
+  }
+
+  /**
+   * Let go of the stack once `event`'s point is out of its area. The point
+   * says so, not a `pointerleave`: the stack lets the pointer through between
+   * its cards, so leaving a card is not yet leaving the stack, and where what
+   * was under the pointer is gone (a card dismissed, the line under the stack,
+   * a dialog closed that the stack stood over: `keepAboveModals`) no browser
+   * is sure to send one.
+   */
+  _followPointer(event) {
+    if (!this._pointerOverStack) return;
+    const box = this.container.getBoundingClientRect();
+    const inside = event.type === 'blur'
+      ? this.container.matches(':hover')
+      : event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+    if (inside) return;
+    this._pointerOverStack = false;
     for (const type of ['pointermove', 'pointerdown']) {
       document.removeEventListener(type, this._followPointer, { capture: true });
     }
     document.defaultView?.removeEventListener('blur', this._followPointer);
+    for (const spacer of this._keptPlaces) spacer.remove();
+    this._keptPlaces.clear();
+    this.container.style.inlineSize = '';
+    if (this._overflowWaiting) this._renderOverflow();
+    this._besideDialog?.refresh();
   }
 
   /**
@@ -511,7 +684,7 @@ class NotificationCenter {
    */
   _retire(element) {
     if (element.parentNode === null) return;
-    if (this._pointerOverStack || this._followingPointer) {
+    if (this._pointerOverStack) {
       const { height } = element.getBoundingClientRect();
       const spacer = document.createElement('div');
       spacer.className = 'notification-spacer';
@@ -522,6 +695,7 @@ class NotificationCenter {
       return;
     }
     element.remove();
+    this._besideDialog?.refresh();
   }
 
   /**
@@ -532,7 +706,10 @@ class NotificationCenter {
   }
 
   /**
-   * Create notification element
+   * Create a notification's element, and the job's card in it (null for a
+   * notice that says words).
+   *
+   * @returns {{element: HTMLElement, card: import('./jobs/job-card.js').JobCard|null}}
    */
   _createNotificationElement(id, options) {
     assertNotificationOptions(options);
@@ -541,8 +718,6 @@ class NotificationCenter {
       category = 'default',
       title,
       message,
-      progress = null,
-      speed = null,
       dismissible = true,
       onCancel = null,
       action = null,
@@ -557,43 +732,19 @@ class NotificationCenter {
     el.dataset.type = type;
     if (reason !== null) el.dataset.reason = reason;
 
-    // Icon
-    const icon = CategoryIcons[category];
-
-    const safeTitle = title ? escapeHtml(title) : '';
-    const safeMessage = message ? escapeHtml(message) : '';
+    const job = isJob(options);
+    if (job) el.classList.add('notification-job');
 
     // Build content
     let html = `
-      <div class="notification-icon">${shapeMarkup(icon)}</div>
+      <div class="notification-icon">${shapeMarkup(CategoryIcons[category])}</div>
       <div class="notification-content">
-        ${safeTitle ? `<div class="notification-title">${safeTitle}</div>` : ''}
-        ${safeMessage ? `<div class="notification-message">${safeMessage}</div>` : ''}
     `;
-
-    // The technical text behind a short message, folded under it.
-    if (details !== '') html += notificationDetailsHtml(details);
-
-    let progressBarWidth = '';
-
-    // Progress bar for loading/progress types
-    if (type === NotificationType.PROGRESS || type === NotificationType.LOADING) {
-      const progressValue = progress !== null ? progress : 0;
-      const isIndeterminate = type === NotificationType.LOADING || progress === null;
-      progressBarWidth = isIndeterminate ? '' : `${progressValue}%`;
-
-      html += `
-        <div class="notification-progress-container">
-          <div class="notification-progress-bar ${isIndeterminate ? 'indeterminate' : ''}"></div>
-        </div>
-      `;
-
-      // Speed info for downloads
-      if (speed !== null) {
-        html += `<div class="notification-speed">${formatBytes(speed)}/s</div>`;
-      } else if (progress !== null && !isIndeterminate) {
-        html += `<div class="notification-progress-text">${formatPercent(progress)}</div>`;
-      }
+    if (!job) {
+      if (title) html += `<div class="notification-title">${escapeHtml(title)}</div>`;
+      if (message) html += `<div class="notification-message">${escapeHtml(message)}</div>`;
+      // The technical text behind a short message, folded under it.
+      if (details !== '') html += notificationDetailsHtml(details);
     }
 
     if (action !== null && secondaryAction !== null) {
@@ -606,9 +757,8 @@ class NotificationCenter {
       html += `<button type="button" class="btn btn-compact notification-action">${escapeHtml(action.label)}</button>`;
     }
 
-    const cancelable =
-      typeof onCancel === 'function' &&
-      (type === NotificationType.LOADING || type === NotificationType.PROGRESS);
+    const active = ACTIVE_NOTIFICATION_TYPES.has(type);
+    const cancelable = typeof onCancel === 'function' && active;
 
     // Work under way that can be stopped says so in words: its card and the
     // texts that point at it ("Cancel stops it") name the button Cancel.
@@ -619,18 +769,18 @@ class NotificationCenter {
     html += '</div>'; // Close notification-content
 
     // A settled card is dismissed (×); work under way never is.
-    if (!cancelable && dismissible && type !== NotificationType.LOADING && type !== NotificationType.PROGRESS) {
+    if (dismissible && !active) {
       html += '<button class="notification-dismiss" data-role="dismiss" aria-label="Dismiss">×</button>';
     }
 
     el.innerHTML = html;
 
-    if (progressBarWidth) {
-      const progressBar = /** @type {HTMLElement|null} */ (el.querySelector('.notification-progress-bar'));
-      if (progressBar === null) {
-        throw new Error('Notification progress bar was not created.');
-      }
-      progressBar.style.width = progressBarWidth;
+    let card = null;
+    if (job) {
+      card = createJobCard({ title, shortTitle: options.shortTitle ?? null });
+      el.querySelector('.notification-content').prepend(card.head, card.popover, card.bar, card.line, card.said);
+      card.write(jobPartsOf(options));
+      if (!active) card.end({ state: JOB_ENDS[type] ?? 'done', line: options.line, message: message ?? null, brief: options.brief ?? null, details });
     }
 
     const cancelBtn = /** @type {HTMLButtonElement|null} */ (el.querySelector('[data-role="cancel"]'));
@@ -650,7 +800,7 @@ class NotificationCenter {
     // A choice is about what its card says ("Show" of "UMAP computed"): the card's words are its description, read
     // after its name to someone who reached the button without reading the card.
     const secondaryBtn = el.querySelector('.notification-secondary-action');
-    const said = el.querySelector('.notification-message') ?? el.querySelector('.notification-title');
+    const said = card?.said ?? el.querySelector('.notification-message') ?? el.querySelector('.notification-title');
     if (actionBtn !== null && said !== null) {
       said.id = `${id}-said`;
       for (const choice of [actionBtn, secondaryBtn]) choice?.setAttribute('aria-describedby', said.id);
@@ -668,7 +818,7 @@ class NotificationCenter {
       });
     }
 
-    return el;
+    return { element: el, card };
   }
 
   /**
@@ -684,10 +834,10 @@ class NotificationCenter {
       typeof cancelButton.setAttribute !== 'function' ||
       typeof cancelButton.removeAttribute !== 'function'
     ) {
-      throw new TypeError('Cancel button must support DOM attributes.');
+      throw new ContractError('notification-cancel-button', 'Cancel button must support DOM attributes.');
     }
     if (typeof onCancel !== 'function') {
-      throw new TypeError('Cancel handler must be a function.');
+      throw new ContractError('notification-cancel-handler', 'Cancel handler must be a function.');
     }
 
     cancelButton.disabled = true;
@@ -726,13 +876,15 @@ class NotificationCenter {
       return id;
     }
     assertNewNotificationOptions(options);
+    const said = this._saidAlready(options);
+    if (said !== null) return said;
 
     // Room is made when a card comes on screen (`_reveal`), not when it is
     // published: work in progress is held back (NOTICE_AFTER_MS) and most of
     // it ends unseen, so it must not retire a card the person is reading.
 
     // Create new notification
-    const el = this._createNotificationElement(id, options);
+    const { element: el, card } = this._createNotificationElement(id, options);
     this.container.appendChild(el);
 
     // Store reference
@@ -744,9 +896,13 @@ class NotificationCenter {
     };
     const notification = {
       element: el,
+      card,
       options: storedOptions,
       startTime: performance.now(),
       dismissTimer: null,
+      // How long the card stays (`_scheduleDismiss`), and whether it is folded beside an open dialog (`_foldCards`).
+      lifetime: 0,
+      folded: false,
       // Work in progress is held back until it has run NOTICE_AFTER_MS.
       revealTimer: null
     };
@@ -762,31 +918,53 @@ class NotificationCenter {
       this._reveal(notification);
     }
 
-    // Active work owns its own lifecycle; everything else gets the duration its
-    // type declares unless the publisher named one. `_scheduleDismiss` treats 0
-    // as "stays until dismissed", so the decision lives in exactly one place.
+    // Active work owns its own lifecycle; everything else lives as `_lifetime`
+    // says. `_scheduleDismiss` treats 0 as "stays until dismissed".
     if (!ACTIVE_NOTIFICATION_TYPES.has(storedOptions.type)) {
-      this._scheduleDismiss(
-        id,
-        notification,
-        options.duration ?? this._defaultDuration(storedOptions.type)
-      );
+      this._scheduleDismiss(id, notification, this._lifetime(storedOptions.type, options));
     }
 
     return id;
   }
 
   /**
+   * The card on screen that says this error in the same words, or null. An
+   * error stays until dismissed, so one that comes again and again (a pull
+   * every few minutes with GitHub out of reach) keeps its one card, and one
+   * that had retired to the earlier messages comes back from there. One with
+   * something to press is a card of its own: its press is for its own work.
+   *
+   * @private
+   * @param {object} options
+   * @returns {string|null}
+   */
+  _saidAlready(options) {
+    const offers = each => (each.action ?? null) !== null || (each.secondaryAction ?? null) !== null;
+    if (options.type !== NotificationType.ERROR || options.id !== undefined || offers(options)) return null;
+    const words = ({ title, message, details }) => JSON.stringify([title || null, message ?? null, details || null]);
+    const same = each => each.type === NotificationType.ERROR && !offers(each) && words(each) === words(options);
+    for (const [id, notification] of this.notifications) if (same(notification.options)) return id;
+    const kept = this.overflowMessages.filter(record => !same(record));
+    if (kept.length < this.overflowMessages.length) {
+      this.overflowMessages = kept;
+      this._renderOverflow();
+    }
+    return null;
+  }
+
+  /**
    * How many cards fit on screen now: `maxNotifications`, or `PHONE_CARDS` on
-   * the phone layout, asked of the layout when a card is placed
+   * the phone layout and on a screen as short as a phone's on its side, asked
+   * of the window when a card is placed
    * (`utils/media-query.js`: a kept list would say the width that was until
    * the browser's next rendering update).
    * @private
    */
   _cardsOnScreen() {
     const view = this.container?.ownerDocument?.defaultView ?? null;
-    const phone = typeof view?.matchMedia === 'function' && mediaMatches(view, PHONE_LAYOUT_QUERY);
-    return phone ? Math.min(PHONE_CARDS, this.maxNotifications) : this.maxNotifications;
+    const small = typeof view?.matchMedia === 'function'
+      && (mediaMatches(view, PHONE_LAYOUT_QUERY) || mediaMatches(view, SHORT_SCREEN_QUERY));
+    return small ? Math.min(PHONE_CARDS, this.maxNotifications) : this.maxNotifications;
   }
 
   /**
@@ -808,6 +986,9 @@ class NotificationCenter {
     this._evictNonActiveUntil(this._cardsOnScreen() - 1, notification);
     const el = notification.element;
     el.hidden = false;
+    // Shown, it has a width: what its title and line fit is chosen before it is drawn.
+    notification.card?.fit();
+    this._besideDialog?.refresh();
     requestAnimationFrame(() => {
       if (this.notifications.get(el.id) === notification) {
         el.classList.add('notification-enter');
@@ -829,6 +1010,22 @@ class NotificationCenter {
   }
 
   /**
+   * How long a settled card stays, decided here for every publisher: until
+   * dismissed when it is an error (it names something the person has to do)
+   * or has Details (they are read on demand), whatever duration its
+   * publisher named, since a card that went cannot be opened again (developer
+   * doc 35, the notification cards); else that duration, else its type's.
+   *
+   * @param {string} type
+   * @param {object} options
+   * @returns {number} milliseconds, or 0 for "stays until dismissed"
+   */
+  _lifetime(type, options) {
+    if (type === NotificationType.ERROR || hasDetails(options)) return 0;
+    return options.duration ?? this._defaultDuration(type);
+  }
+
+  /**
    * The published lifetime of one notification type.
    *
    * @param {string} type
@@ -837,7 +1034,7 @@ class NotificationCenter {
   _defaultDuration(type) {
     const duration = DEFAULT_DURATIONS_MS[type];
     if (duration === undefined) {
-      throw new TypeError(
+      throw new ContractError('notification-no-default-duration',
         `Notification type "${type}" declares no default duration.`
       );
     }
@@ -854,65 +1051,64 @@ class NotificationCenter {
     const notif = this.notifications.get(id);
     if (!notif) {
       if (this._dismissed.has(id)) return null;
-      throw new RangeError(`Notification "${id}" does not exist.`);
+      throw Object.assign(new RangeError(`Notification "${id}" does not exist.`), { code: 'notification-missing' });
     }
     if (Object.hasOwn(options, 'id') && options.id !== id) {
-      throw new TypeError('Notification update id must equal its owner id.');
+      throw new ContractError('notification-update-id', 'Notification update id must equal its owner id.');
     }
 
     const currentType = notif.options.type;
     const nextType = options.type ?? currentType;
     const typeChanged = nextType !== currentType;
+    const active = ACTIVE_NOTIFICATION_TYPES.has(nextType);
     if (
       typeChanged &&
       !(
         ACTIVE_NOTIFICATION_TYPES.has(currentType) &&
-        (
-          ACTIVE_NOTIFICATION_TYPES.has(nextType) ||
-          TERMINAL_NOTIFICATION_TYPES.has(nextType)
-        )
+        (active || Object.hasOwn(JOB_ENDS, nextType))
       )
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Notification type cannot transition from "${currentType}" to "${nextType}".`
-      );
+      ), { code: 'notification-transition' });
     }
     if (
       (
-        Object.hasOwn(options, 'progress') ||
-        Object.hasOwn(options, 'speed') ||
+        JOB_PARTS.some(part => part !== 'notes' && Object.hasOwn(options, part)) ||
         (
           Object.hasOwn(options, 'onCancel') &&
           options.onCancel !== null
         )
       ) &&
-      !ACTIVE_NOTIFICATION_TYPES.has(nextType)
+      !active
     ) {
-      throw new TypeError(
-        'Notification progress, speed, and cancellation require an active notification type.'
+      throw new ContractError('notification-parts-type',
+        'The parts of a job, and its cancellation, require an active notification type.'
       );
+    }
+    if (active && (Object.hasOwn(options, 'message') || Object.hasOwn(options, 'line'))) {
+      throw new ContractError('notification-working-message', 'A notification of work in progress says its parts (step, share, rate, …), not a message.');
     }
     for (const key of ['action', 'secondaryAction', 'dismissible', 'onCancel']) {
       if (
         Object.hasOwn(options, key) &&
         options[key] !== notif.options[key]
       ) {
-        throw new TypeError(
+        throw new ContractError('notification-update-owner',
           `Notification updates cannot replace the "${key}" owner.`
         );
       }
     }
 
-    const { element } = notif;
+    const { element, card } = notif;
+    const ends = typeChanged && !active;
 
-    // Work that ends before its card was shown: success ends it without a
-    // card (unless announced); anything else is shown now.
-    if (element.hidden && typeChanged) {
-      if (nextType === NotificationType.SUCCESS && options.announce !== true) {
-        this.dismiss(id);
-        return;
-      }
-      this._reveal(notif);
+    // Work that ends before its card was shown: success (unless announced)
+    // and a cancellation end it without a card; a failure is shown now.
+    if (element.hidden && ends && nextType !== NotificationType.ERROR && options.announce !== true) {
+      notif.options = { ...notif.options, type: nextType };
+      this.dismiss(id);
+      return;
     }
 
     if (
@@ -921,204 +1117,154 @@ class NotificationCenter {
     ) {
       const iconElement = element.querySelector('.notification-icon');
       if (iconElement === null) {
-        throw new Error(`Notification "${id}" has no icon element.`);
+        throw Object.assign(new Error(`Notification "${id}" has no icon element.`), { code: 'notification-icon-element' });
       }
       iconElement.replaceChildren(createShape(CategoryIcons[options.category]));
     }
-
-    // Update message
-    if (options.message !== undefined) {
-      let msgEl = element.querySelector('.notification-message');
-      if (msgEl === null) {
-        msgEl = document.createElement('div');
-        msgEl.className = 'notification-message';
-        const content = element.querySelector('.notification-content');
-        if (content === null) {
-          throw new Error(`Notification "${id}" has no content element.`);
-        }
-        appendAboveButtons(content, msgEl);
-      }
-      msgEl.textContent = options.message;
-    }
     if (options.reason !== undefined) element.dataset.reason = options.reason;
 
-    if (options.details !== undefined) {
-      const shownDetails = element.querySelector('.notification-details');
-      const detailsText = shownDetails?.querySelector('.notification-details-text') ?? null;
-      if (options.details !== '' && detailsText !== null) {
-        // The same fold, its text changed: opened, it stays open, and a press
-        // on its summary keeps its click (`ui/core/press-hold.js`).
-        writeText(detailsText, options.details);
-      } else {
-        shownDetails?.remove();
+    const nextOptions = { ...notif.options, ...options };
+    delete nextOptions.announce;
+    if (card === null) this._writeNotice(element, options);
+    else {
+      if (options.title !== undefined || options.shortTitle !== undefined) {
+        // A new title without a short one of its own has none.
+        if (options.title !== undefined && options.shortTitle === undefined) delete nextOptions.shortTitle;
+        card.name({ title: nextOptions.title, shortTitle: nextOptions.shortTitle ?? null });
       }
-      if (options.details !== '' && detailsText === null) {
-        const content = element.querySelector('.notification-content');
-        if (content === null) {
-          throw new Error(`Notification "${id}" has no content element.`);
-        }
-        const holder = document.createElement('div');
-        holder.innerHTML = notificationDetailsHtml(options.details);
-        const message = content.querySelector('.notification-message');
-        if (message === null) appendAboveButtons(content, holder.firstElementChild);
-        else message.after(holder.firstElementChild);
-      }
-    }
-
-    // A title published with active work names that work in progress
-    // ("Downloading", "Processing", "Generating data"). Once the work settles
-    // the title is no longer true, so a terminal transition that names no title
-    // of its own retires it instead of leaving a finished download announced as
-    // still downloading.
-    const retiresActiveTitle =
-      typeChanged &&
-      TERMINAL_NOTIFICATION_TYPES.has(nextType) &&
-      options.title === undefined;
-    if (retiresActiveTitle) {
-      element.querySelector('.notification-title')?.remove();
-    }
-
-    // Update title
-    if (options.title !== undefined) {
-      let titleEl = element.querySelector('.notification-title');
-      if (titleEl === null) {
-        titleEl = document.createElement('div');
-        titleEl.className = 'notification-title';
-        const content = element.querySelector('.notification-content');
-        if (content === null) {
-          throw new Error(`Notification "${id}" has no content element.`);
-        }
-        content.prepend(titleEl);
-      }
-      titleEl.textContent = options.title;
-    }
-
-    // Update progress - only update bar when progress is a valid number
-    // When progress is null (unknown total size), keep the indeterminate state
-    if (options.progress !== undefined) {
-      const progressBar = element.querySelector('.notification-progress-bar');
-      if (progressBar === null) {
-        throw new Error(
-          `Notification "${id}" cannot publish progress because it has no progress bar.`
-        );
-      }
-      if (options.progress !== null) {
-        // Known progress: show determinate bar with percentage width
-        progressBar.classList.remove('indeterminate');
-        progressBar.style.width = options.progress + '%';
-      } else {
-        // Unknown progress (null): ensure indeterminate mode
-        progressBar.classList.add('indeterminate');
-        progressBar.style.width = '100%';
-      }
-      const progressText = element.querySelector('.notification-progress-text');
-      if (progressText) {
-        if (options.progress !== null) {
-          progressText.textContent = formatPercent(options.progress);
-        } else {
-          // Hide percentage text when progress is unknown
-          progressText.textContent = '';
-        }
-      }
-    }
-
-    // Update speed (null: none shown, the work is not reading bytes now)
-    if (options.speed === null) {
-      element.querySelector('.notification-speed')?.remove();
-    } else if (options.speed !== undefined) {
-      let speedEl = element.querySelector('.notification-speed');
-      if (!speedEl) {
-        speedEl = document.createElement('div');
-        speedEl.className = 'notification-speed';
-        const content = element.querySelector('.notification-content');
-        if (content === null) {
-          throw new Error(`Notification "${id}" has no content element.`);
-        }
-        appendAboveButtons(content, speedEl);
-      }
-      speedEl.textContent = formatBytes(options.speed) + '/s';
+      card.write(jobPartsOf(options));
     }
 
     // Update type (e.g., loading -> success)
     if (typeChanged) {
-      element.className = `notification notification-${options.type} notification-enter`;
-      element.dataset.type = options.type;
-
-      // Remove progress bar if switching to success/error
-      if (TERMINAL_NOTIFICATION_TYPES.has(options.type)) {
-        const progressContainer = element.querySelector('.notification-progress-container');
-        if (progressContainer) progressContainer.remove();
-        const speedEl = element.querySelector('.notification-speed');
-        if (speedEl) speedEl.remove();
-        const progressText = element.querySelector('.notification-progress-text');
-        if (progressText) progressText.remove();
-
-        // Replace Cancel with a standard dismiss button.
-        element.querySelector('[data-role="cancel"]')?.remove();
-
-        // Add dismiss button if not present (completion/failure is always dismissible).
-        if (!element.querySelector('.notification-dismiss')) {
-          const dismissBtn = document.createElement('button');
-          dismissBtn.className = 'notification-dismiss';
-          dismissBtn.dataset.role = 'dismiss';
-          dismissBtn.setAttribute('aria-label', 'Dismiss');
-          dismissBtn.textContent = '×';
-          dismissBtn.addEventListener('click', () => this.dismiss(id));
-          element.appendChild(dismissBtn);
-        }
-
-        // Auto-dismiss on the same rule `show()` applies, so a failure reported
-        // by completing a loading notification lives exactly as long as one
-        // reported directly.
-        this._scheduleDismiss(
-          id,
-          notif,
-          options.duration ?? this._defaultDuration(nextType)
-        );
-      }
-    } else if (
-      TERMINAL_NOTIFICATION_TYPES.has(nextType) &&
-      Object.hasOwn(options, 'duration')
-    ) {
-      this._scheduleDismiss(id, notif, options.duration);
+      element.className = `notification notification-job notification-${nextType} notification-enter`;
+      element.dataset.type = nextType;
     }
+    if (ends) {
+      nextOptions.line = options.line ?? endedLine(JOB_ENDS[nextType], performance.now() - notif.startTime);
+      card.end({
+        state: JOB_ENDS[nextType],
+        line: nextOptions.line,
+        message: options.message ?? null,
+        brief: options.brief ?? null,
+        details: options.details ?? ''
+      });
 
-    // Update stored options
-    const nextOptions = { ...notif.options, ...options };
-    delete nextOptions.announce;
-    if (retiresActiveTitle) delete nextOptions.title;
-    if (TERMINAL_NOTIFICATION_TYPES.has(nextType)) {
-      delete nextOptions.progress;
-      delete nextOptions.speed;
-      delete nextOptions.onCancel;
+      // Replace Cancel with a standard dismiss button: a settled card is always dismissible.
+      element.querySelector('[data-role="cancel"]')?.remove();
+      const dismissBtn = document.createElement('button');
+      dismissBtn.className = 'notification-dismiss';
+      dismissBtn.dataset.role = 'dismiss';
+      dismissBtn.setAttribute('aria-label', 'Dismiss');
+      dismissBtn.textContent = '×';
+      dismissBtn.addEventListener('click', () => this.dismiss(id));
+      element.appendChild(dismissBtn);
+
+      for (const part of [...JOB_PARTS, 'onCancel']) delete nextOptions[part];
       nextOptions.dismissible = true;
     }
     notif.options = nextOptions;
-    if (TERMINAL_NOTIFICATION_TYPES.has(nextType)) {
-      this._evictNonActiveUntil(this._cardsOnScreen());
+    if (ends && element.hidden) this._reveal(notif);
+
+    // Auto-dismiss on the same rule `show()` applies, so a failure reported
+    // by completing a loading notification lives exactly as long as one
+    // reported directly.
+    if (ends) this._scheduleDismiss(id, notif, this._lifetime(nextType, options));
+    else if (!active && (Object.hasOwn(options, 'duration') || Object.hasOwn(options, 'details'))) {
+      this._scheduleDismiss(id, notif, this._lifetime(nextType, nextOptions));
     }
+    if (ends) this._evictNonActiveUntil(this._cardsOnScreen());
+    // What it says now, or that it waits for the person, may give it another place.
+    if (!element.hidden) this._besideDialog?.refresh();
+  }
+
+  /**
+   * Write what an update of a notice (a card of words, not a job's) names:
+   * its title, its message and the Details folded under it.
+   * @private
+   */
+  _writeNotice(element, { title, message, details }) {
+    const content = element.querySelector('.notification-content');
+    const written = (className, text, place) => {
+      let part = element.querySelector(`.${className}`);
+      if (part === null) {
+        part = document.createElement('div');
+        part.className = className;
+        place(part);
+      }
+      part.textContent = text;
+    };
+    if (message !== undefined) written('notification-message', message, part => appendAboveButtons(content, part));
+    if (title !== undefined) written('notification-title', title, part => content.prepend(part));
+    if (details === undefined) return;
+    const shown = element.querySelector('.notification-details');
+    const text = shown?.querySelector('.notification-details-text') ?? null;
+    if (details !== '' && text !== null) {
+      // The same fold, its text changed: opened, it stays open, and a press
+      // on its summary keeps its click (`ui/core/press-hold.js`).
+      writeText(text, details);
+      return;
+    }
+    shown?.remove();
+    if (details === '') return;
+    const said = content.querySelector('.notification-message');
+    if (said === null) appendAboveButtons(content, detailsElement(details));
+    else said.after(detailsElement(details));
+  }
+
+  /**
+   * Whether a person is reading what a card holds behind a click: a job's
+   * (i) open, or a notice's Details open. Its timer waits while they are
+   * (`_scheduleDismiss`), and the cap passes it by (`_evictNonActiveUntil`):
+   * a card taken away then cannot be opened again.
+   * @private
+   */
+  _beingRead(notification) {
+    const details = /** @type {HTMLDetailsElement|null} */ (notification.element.querySelector('.notification-details'));
+    return notification.card?.isOpen() === true || details?.open === true;
+  }
+
+  /**
+   * Whether a card's time waits: it is folded beside an open dialog, it is
+   * being read (`_beingRead`), or the pointer is over the stack's area or the keyboard focus is in it. A card
+   * leaving then would take the click aimed at it to the plot behind, or the
+   * focus with it.
+   * @private
+   */
+  _held(notification) {
+    if (notification.folded || this._beingRead(notification)) return true;
+    if (this._pointerOverStack) return true;
+    const focused = this.container?.ownerDocument?.activeElement ?? null;
+    // Of a button pressed with the pointer the focus is left behind (WebKit gives it none): the pointer alone says where the person is.
+    return focused !== null && this.container.contains(focused) && focused.matches(':focus-visible');
   }
 
   /**
    * Retire the oldest settled cards on screen, other than `except` (the card
-   * coming on screen), until at most `maximumSize` others are on screen. A
-   * held-back card is not on screen and takes no place.
+   * coming on screen) and one being read (`_beingRead`), until at most
+   * `maximumSize` others are on screen. A card held back, or folded beside an
+   * open dialog, is not on screen and takes no place. `turns`: their ids in
+   * the order they retire (the oldest first).
    */
-  _evictNonActiveUntil(maximumSize, except = null) {
+  _evictNonActiveUntil(maximumSize, except = null, turns = [...this.notifications.keys()]) {
     if (!Number.isSafeInteger(maximumSize) || maximumSize < 0) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         'Notification capacity target must be a non-negative safe integer.'
-      );
+      ), { code: 'notification-capacity' });
     }
     const onScreen = () => [...this.notifications.values()]
-      .filter(notification => notification !== except && !notification.element.hidden);
+      .filter(notification => notification !== except && !notification.element.hidden && !notification.folded);
     for (let shown = onScreen(); shown.length > maximumSize; shown = onScreen()) {
       let candidateId = null;
-      for (const [id, notification] of this.notifications) {
+      for (const id of turns) {
+        const notification = this.notifications.get(id);
         if (
+          notification !== undefined &&
           notification !== except &&
           !notification.element.hidden &&
-          !ACTIVE_NOTIFICATION_TYPES.has(notification.options.type)
+          !notification.folded &&
+          !ACTIVE_NOTIFICATION_TYPES.has(notification.options.type) &&
+          !this._beingRead(notification)
         ) {
           candidateId = id;
           break;
@@ -1133,7 +1279,8 @@ class NotificationCenter {
         id: candidateId,
         type: options.type,
         title: typeof options.title === 'string' ? options.title : null,
-        message: typeof options.message === 'string' ? options.message : null,
+        message: options.message ?? options.line ?? null,
+        details: options.details ?? '',
         action: options.action ?? null,
         secondaryAction: options.secondaryAction ?? null,
       });
@@ -1141,27 +1288,16 @@ class NotificationCenter {
       // The control sits under the stack, so it appearing or its open list
       // growing lifts every card: it waits while the pointer is over the
       // stack (`_holdStackUnderPointer`).
-      if (this._pointerOverStack || this._followingPointer) this._overflowWaiting = true;
+      if (this._pointerOverStack) this._overflowWaiting = true;
       else this._renderOverflow();
     }
   }
 
   /**
-   * The control under the card stack naming the messages retired early to
-   * make room, and the list of every one of them it opens.
+   * The control under the card stack, made when it is first needed: the line
+   * (its button, and Clear) and the list the button opens.
    */
-  _renderOverflow() {
-    if (!this.initialized || this.container === null) return;
-    this._overflowWaiting = false;
-    const count = this.overflowMessages.length;
-    if (count === 0) {
-      this._overflowElement?.remove();
-      this._overflowElement = null;
-      this._overflowParts = null;
-      this._overflowExpanded = false;
-      this._overflowListed = 0;
-      return;
-    }
+  _overflowLine() {
     if (this._overflowElement === null) {
       const wrapper = document.createElement('div');
       wrapper.className = 'notification-overflow';
@@ -1180,6 +1316,10 @@ class NotificationCenter {
       bar.append(toggle, clear);
       wrapper.append(bar, list);
       toggle.addEventListener('click', () => {
+        // The stack opens or folds: the width the pointer held (`_holdStackUnderPointer`) was the other one's.
+        this.container.style.inlineSize = '';
+        // Over a dialog the line opens the cards it folded too, over the dialog.
+        if (this._besideDialog?.toggle()) return;
         this._overflowExpanded = !this._overflowExpanded;
         this._renderOverflow();
       });
@@ -1187,17 +1327,43 @@ class NotificationCenter {
         this.overflowMessages = [];
         this._overflowListed = 0;
         this._renderOverflow();
+        this._besideDialog?.refresh();
       });
       // The stack is column-reversed: the first child sits at the bottom,
       // under the oldest card, where the retired messages came from.
       this.container.prepend(wrapper);
       this._overflowElement = wrapper;
-      this._overflowParts = { toggle, list };
+      this._overflowParts = { toggle, clear, list };
     }
-    const { toggle, list } = this._overflowParts;
-    toggle.textContent = `${this._overflowExpanded ? 'Hide' : 'Show'} ${count} earlier ${countNoun(count, 'message')}`;
+    return { element: this._overflowElement, toggle: this._overflowParts.toggle };
+  }
+
+  /**
+   * Draw the control under the card stack: the messages retired early to make
+   * room, the cards folded beside an open dialog, and the list of the retired
+   * ones it opens.
+   *
+   * @param {number} [room] - The width its words may take beside a dialog
+   */
+  _renderOverflow(room = Infinity) {
+    if (!this.initialized || this.container === null) return;
+    this._overflowWaiting = false;
+    const count = this.overflowMessages.length;
+    if (count === 0 && this._foldedCount === 0 && this.container.dataset?.besideDialog === undefined) {
+      this._overflowElement?.remove();
+      this._overflowElement = null;
+      this._overflowParts = null;
+      this._overflowExpanded = false;
+      this._overflowListed = 0;
+      return;
+    }
+    this._overflowLine();
+    const { toggle, clear, list } = this._overflowParts;
+    this._writeOverflowWords(toggle, room);
     toggle.setAttribute('aria-expanded', this._overflowExpanded ? 'true' : 'false');
-    list.hidden = !this._overflowExpanded;
+    // Clear empties the list of retired messages, never the cards a dialog folds.
+    clear.hidden = this._foldedCount > 0 || count === 0;
+    list.hidden = !this._overflowExpanded || count === 0;
     if (!this._overflowExpanded) {
       list.replaceChildren();
       this._overflowListed = 0;
@@ -1227,6 +1393,8 @@ class NotificationCenter {
         message.textContent = record.message;
         item.append(message);
       }
+      // A failure's own words stay behind the same fold as on its card.
+      if (record.details !== '') item.append(detailsElement(record.details));
       const followUps = this._overflowFollowUps(record);
       if (followUps !== null) item.append(followUps);
       fragment.append(item);
@@ -1234,6 +1402,27 @@ class NotificationCenter {
     if (fresh) list.prepend(fragment);
     else list.replaceChildren(fragment);
     this._overflowListed = count;
+  }
+
+  /**
+   * What the control says: how many messages it stands for, and how many of
+   * the cards folded in it wait for the person. In a narrow room it says the
+   * same shorter, the longest of its forms that keeps to one line there.
+   */
+  _writeOverflowWords(toggle, room) {
+    const count = this.overflowMessages.length + this._foldedCount;
+    const noun = countNoun(count, 'message');
+    const forms = [
+      `${this._overflowExpanded ? 'Hide' : 'Show'} ${count} earlier ${noun}${this._foldedWaits}`,
+      `${count} ${noun}${this._foldedWaits}`,
+      `${count}${this._foldedWaits}`,
+    ];
+    const line = this._overflowElement;
+    for (const form of forms) {
+      writeText(toggle, form);
+      if (room === Infinity) return;
+      if (line.getBoundingClientRect().width <= room && line.scrollWidth <= line.clientWidth) return;
+    }
   }
 
   /**
@@ -1287,12 +1476,14 @@ class NotificationCenter {
       clearTimeout(notification.dismissTimer);
       notification.dismissTimer = null;
     }
+    notification.lifetime = duration;
     if (duration === 0) return;
     notification.dismissTimer = setTimeout(() => {
       notification.dismissTimer = null;
-      if (this.notifications.get(id) === notification) {
-        this.dismiss(id);
-      }
+      if (this.notifications.get(id) !== notification) return;
+      // Held (folded, read, or under the pointer or the focus): it waits as long again.
+      if (this._held(notification)) this._scheduleDismiss(id, notification, duration);
+      else this.dismiss(id);
     }, duration);
   }
 
@@ -1304,6 +1495,32 @@ class NotificationCenter {
   hasNotification(id) {
     requireNonEmptyString(id, 'Notification id');
     return this.notifications.has(id);
+  }
+
+  /**
+   * The jobs under way, in the order they began (a save, a download, a
+   * computation), each with its card's id and what the card says in one line
+   * (`jobWords`). One too young for a card to be on screen is among them.
+   *
+   * @returns {Array<{id: string, words: string}>}
+   */
+  jobsUnderWay() {
+    return [...this.notifications].filter(([, { options }]) => ACTIVE_NOTIFICATION_TYPES.has(options.type))
+      .map(([id, { options }]) => ({ id, words: jobWords(options) }));
+  }
+
+  /**
+   * Where the keyboard goes once no other card has it: to what had it before
+   * it came to the cards. Where it came from nothing (a page just opened), or
+   * that is gone, to the plot, the first stop of the page, never on to a card
+   * that comes later.
+   *
+   * @returns {HTMLElement|null}
+   * @private
+   */
+  _beforeTheCards() {
+    const before = this._cameFrom;
+    return before !== null && before.isConnected && !before.matches(':disabled') ? before : this.container.ownerDocument.getElementById('glcanvas');
   }
 
   /**
@@ -1322,8 +1539,10 @@ class NotificationCenter {
     }
 
     const { element } = notif;
+    if (notif.card?.isOpen() === true) closeInfoPopoversWithin(element);
     this.notifications.delete(id);
     this._dismissed.add(id);
+    if (ACTIVE_NOTIFICATION_TYPES.has(notif.options.type)) this._givenUp.add(id);
     if (notif.dismissTimer !== null) {
       clearTimeout(notif.dismissTimer);
       notif.dismissTimer = null;
@@ -1332,9 +1551,13 @@ class NotificationCenter {
       clearTimeout(notif.revealTimer);
       notif.revealTimer = null;
     }
-    // A card never shown leaves at once.
-    if (element.hidden) {
+    // Before what the press asks for runs: a dialog it opens gives the focus back to where it finds it now.
+    passFocusOn(element, { place: this.container, gone: '.notification-exit', otherwise: this._beforeTheCards() });
+
+    // A card never shown, or folded beside a dialog, leaves at once.
+    if (element.hidden || notif.folded) {
       element.remove();
+      this._besideDialog?.refresh();
       return true;
     }
 
@@ -1391,13 +1614,36 @@ class NotificationCenter {
    * Show error notification
    */
   error(message, options = {}) {
-    requireNonEmptyString(message, 'Error notification message');
-    assertMethodOptions(options, 'error()', ['message', 'type']);
-    return this.show({
-      ...options,
-      type: NotificationType.ERROR,
-      message
-    });
+    return this._report(message, options, 'error()', ['message', 'type'], failure => this.show(failure));
+  }
+
+  /**
+   * Publish a failure, which always shows: it is reported from a `catch`, so
+   * a refusal thrown there would take the failure's place and reach whoever
+   * catches next, with nothing said to the person. What a publisher asked
+   * wrongly beside the message is told to the console, and the failure is
+   * published without it.
+   * @private
+   * @template T
+   * @param {string} message
+   * @param {object} options
+   * @param {string} methodName
+   * @param {string[]} reservedKeys
+   * @param {(failure: object) => T} publish
+   * @returns {T}
+   */
+  _report(message, options, methodName, reservedKeys, publish) {
+    try {
+      requireNonEmptyString(message, 'Failure notification message');
+      assertMethodOptions(options, methodName, reservedKeys);
+      return publish({ ...options, type: NotificationType.ERROR, message });
+    } catch (refusal) {
+      console.error(`[NotificationCenter] ${methodName} was asked wrongly; the failure is shown without its options:`, refusal);
+      const said = typeof message === 'string' && message !== ''
+        ? { message }
+        : { message: failureSentence(refusal), ...failureDetails(refusal) };
+      return publish({ ...said, type: NotificationType.ERROR });
+    }
   }
 
   /**
@@ -1414,53 +1660,62 @@ class NotificationCenter {
   }
 
   /**
-   * Start a loading notification (indeterminate progress)
+   * Start a job's card, how far it is not known: `title` names the job
+   * ("Save AnnData with this state") and stays its title to the end.
+   *
+   * @param {string} title
+   * @param {Object} [options] - `shortTitle` (where the title holds a name that may be long), the job's parts
+   *   (`JobParts`, `jobs/job-card.js`), `onCancel`, `category`
+   * @returns {string}
    */
-  loading(message, options = {}) {
-    requireNonEmptyString(message, 'Loading notification message');
-    assertMethodOptions(options, 'loading()', ['message', 'type']);
+  loading(title, options = {}) {
+    requireNonEmptyString(title, 'Loading notification title');
+    assertMethodOptions(options, 'loading()', ['message', 'title', 'type']);
     return this.show({
       ...options,
       type: NotificationType.LOADING,
-      message
+      title
     });
   }
 
   /**
-   * Start a progress notification
+   * Start a job's card with how far it has come (null: not known now)
    */
-  progress(message, progressValue = 0, options = {}) {
-    requireNonEmptyString(message, 'Progress notification message');
+  progress(title, share = 0, options = {}) {
+    requireNonEmptyString(title, 'Progress notification title');
     assertMethodOptions(
       options,
       'progress()',
-      ['message', 'progress', 'type']
+      ['message', 'share', 'title', 'type']
     );
     return this.show({
       ...options,
       type: NotificationType.PROGRESS,
-      message,
-      progress: progressValue
+      title,
+      share
     });
   }
 
   /**
-   * Update progress on an existing notification
+   * How far a job has come now (null: not known), and its other parts that
+   * changed (`JobParts`); a part left out keeps what it was.
    */
-  updateProgress(id, progressValue, options = {}) {
+  updateProgress(id, share, parts = {}) {
     assertMethodOptions(
-      options,
+      parts,
       'updateProgress()',
-      ['id', 'progress', 'type']
+      ['id', 'share', 'type']
     );
     this._updateNotification(id, {
-      ...options,
-      progress: progressValue
+      ...parts,
+      share
     });
   }
 
   /**
-   * Complete a progress/loading notification with success
+   * A job finished: `message` is what came of it, in a sentence (behind its
+   * card's (i), and told to a screen reader); `line` is the one line its
+   * card says, `Done in <its time>` unless the publisher has a better one.
    */
   complete(id, message, options = {}) {
     requireNonEmptyString(message, 'Completion notification message');
@@ -1477,67 +1732,46 @@ class NotificationCenter {
   }
 
   /**
-   * Fail a progress/loading notification with error
+   * A job failed: `message` says why, in a sentence, on the card's line when
+   * it fits there and behind its (i); `brief` is the reason in the few words
+   * a line has room for, `details` are the failure's own words.
+   * A failure after the card has ended (something threw once the job had said
+   * it was done) has a card of its own, under the job's title. A job whose
+   * card its owner dismissed under way was given up: its failure is not said.
+   * Returns the card it is said on, by which its owner takes it back once it
+   * is answered (`dismiss`); null: it is not said.
+   *
+   * @returns {string|null}
    */
   fail(id, message, options = {}) {
-    requireNonEmptyString(message, 'Failure notification message');
-    assertMethodOptions(options, 'fail()', ['id', 'message', 'type']);
+    return this._report(message, options, 'fail()', ['id', 'message', 'type'], failure => {
+      const job = this.notifications.get(id);
+      if (job !== undefined && ACTIVE_NOTIFICATION_TYPES.has(job.options.type)) {
+        this._updateNotification(id, failure);
+        return id;
+      }
+      return this._givenUp.has(id) ? null : this.show({ title: job?.options.title ?? '', category: job?.options.category ?? 'default', ...failure });
+    });
+  }
+
+  /**
+   * The person canceled a job: its card says so for a moment and goes.
+   * `message` adds what the cancel left as it was. A job stopped for any
+   * other reason (a newer one took its place) has its card dismissed.
+   */
+  cancelled(id, message = null, options = {}) {
+    if (message !== null) requireNonEmptyString(message, 'Cancellation notification message');
+    assertMethodOptions(options, 'cancelled()', ['id', 'message', 'type']);
     this._updateNotification(id, {
       ...options,
-      type: NotificationType.ERROR,
-      message
+      type: NotificationType.INFO,
+      ...(message === null ? {} : { message })
     });
-  }
-
-  // =========================================================================
-  // Calculation tracking
-  // =========================================================================
-
-  /**
-   * Start a calculation notification
-   * @param {string} name - Calculation name
-   * @param {string} category - Category for icon
-   * @returns {string} Notification ID
-   */
-  startCalculation(name, category = 'calculation') {
-    requireNonEmptyString(name, 'Calculation name');
-    requireCategoryName(category, 'Calculation category');
-    return this.show({
-      type: NotificationType.LOADING,
-      category,
-      title: 'Processing',
-      message: name
-    });
-  }
-
-  /**
-   * Complete a calculation
-   */
-  completeCalculation(id, message, duration = null) {
-    requireNonEmptyString(message, 'Calculation completion message');
-    // Work that finished before its card was shown ends without one
-    // (NOTICE_AFTER_MS).
-    const finalMessage = duration !== null
-      ? `${message} (${formatDuration(duration)})`
-      : message;
-    this.complete(id, finalMessage);
-  }
-
-  /**
-   * Fail a calculation: one sentence, the failure's own words under Details.
-   * @param {string} id
-   * @param {string} errorMessage
-   * @param {{details?: string}} [options]
-   */
-  failCalculation(id, errorMessage, options = {}) {
-    requireNonEmptyString(errorMessage, 'Calculation error message');
-    this.fail(id, errorMessage, options);
   }
 
 }
 
 applyMixin(NotificationCenter.prototype, downloadTrackingMethods);
-applyMixin(NotificationCenter.prototype, benchmarkNotificationMethods);
 
 // =========================================================================
 // Singleton accessor
@@ -1567,9 +1801,6 @@ export function placeNoticeCards() {
 // whichever layer publishes it: every public method of the center is one of
 // the channel's (`NoticeCards`).
 receiveNotices(getNotificationCenter);
-
-// Export types for external use
-export { NotificationType };
 
 // Export class for testing
 export { NotificationCenter };

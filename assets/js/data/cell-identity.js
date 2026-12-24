@@ -47,41 +47,12 @@ import { formatCountOf } from '../utils/format-units.js';
 import { allocateTypedArray } from '../utils/large-arrays.js';
 import { orderByKey } from '../utils/radix-order.js';
 import { log2 } from '../numerics/det-math.js';
-
-/**
- * The 32-bit finalizer every subsampling hash uses (MurmurHash3 `fmix32`):
- * a bijection on uint32 with full avalanche.
- *
- * @param {number} h
- * @returns {number} uint32
- */
-export function fmix32(h) {
-  h ^= h >>> 16;
-  h = Math.imul(h, 0x85ebca6b);
-  h ^= h >>> 13;
-  h = Math.imul(h, 0xc2b2ae35);
-  h ^= h >>> 16;
-  return h >>> 0;
-}
-
-/**
- * The inverse of `fmix32`: a rank turned back into the value it hashes.
- *
- * @param {number} h - uint32
- * @returns {number} uint32
- */
-export function unfmix32(h) {
-  h ^= h >>> 16;
-  h = Math.imul(h, 0x7ed1b41d);
-  h ^= (h >>> 13) ^ (h >>> 26);
-  h = Math.imul(h, 0xa5cb9243);
-  h ^= h >>> 16;
-  return h >>> 0;
-}
+import { ContractError } from '../utils/errors.js';
+import { fmix32 } from '../numerics/rng.js';
 
 function assertCount(value, label) {
   if (!Number.isSafeInteger(value) || value < 0 || value > 0xffffffff) {
-    throw new RangeError(`${label} must be an integer in [0, 2^32 - 1]; got ${value}.`);
+    throw Object.assign(new RangeError(`${label} must be an integer in [0, 2^32 - 1]; got ${value}.`), { code: 'cell-uint32' });
   }
 }
 
@@ -105,24 +76,54 @@ export function cellSetDigest(nObs, kept) {
     const x = (b ^ p) >>> 0;
     b = (Math.imul((x << 13) | (x >>> 19), 5) + 0xe6546b64) >>> 0;
   }
-  a = fmix32(a ^ k);
-  b = fmix32(b ^ nObs);
-  return a.toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0');
+  return digestText(a, b, k, nObs);
+}
+
+/** The two lanes of a set of `k` cells as its digest. */
+function digestText(a, b, k, nObs) {
+  return fmix32(a ^ k).toString(16).padStart(8, '0') + fmix32(b ^ nObs).toString(16).padStart(8, '0');
+}
+
+/**
+ * The cell-set digest (`cellSetDigest`) of each group of a labeling: by
+ * code, then of the cells of none (a code that is not one of `count`). In one
+ * walk of the cells, however many groups there are.
+ *
+ * @param {number} nObs - Of the dataset
+ * @param {{cells: Uint32Array|null, values: ArrayLike<number>}} codes - By ascending original position; `cells` null: every cell
+ * @param {number} count - How many groups there are
+ * @returns {string[]} `count` + 1 digests
+ */
+export function groupDigests(nObs, { cells, values }, count) {
+  assertCount(nObs, 'Cell set size');
+  const groupOf = row => (values[row] >= 0 && values[row] < count ? values[row] : count);
+  const sizes = allocateTypedArray(Uint32Array, count + 1, 'The size of each group');
+  for (let row = 0; row < values.length; row++) sizes[groupOf(row)]++;
+  const a = allocateTypedArray(Uint32Array, count + 1, 'The digest of each group').fill(0x811c9dc5 ^ nObs);
+  const b = sizes.map(size => 0x9e3779b9 ^ size);
+  for (let row = 0; row < values.length; row++) {
+    const group = groupOf(row);
+    const p = cells === null ? row : cells[row];
+    a[group] = Math.imul(a[group] ^ p, 0x01000193);
+    const x = (b[group] ^ p) >>> 0;
+    b[group] = Math.imul((x << 13) | (x >>> 19), 5) + 0xe6546b64;
+  }
+  return Array.from(sizes, (size, group) => digestText(a[group], b[group], size, nObs));
 }
 
 function validateKept(kept, nObs) {
   if (!(kept instanceof Uint32Array)) {
-    throw new TypeError('A cell subset must be a Uint32Array of original positions.');
+    throw new ContractError('cell-subset-type', 'A cell subset must be a Uint32Array of original positions.');
   }
-  if (kept.length === 0) throw new RangeError('A cell subset must keep at least one cell.');
+  if (kept.length === 0) throw Object.assign(new RangeError('A cell subset must keep at least one cell.'), { code: 'cell-subset-empty' });
   let previous = -1;
   for (let i = 0; i < kept.length; i++) {
     const p = kept[i];
     if (p <= previous || p >= nObs) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `A cell subset must list original positions in [0, ${nObs}) strictly ascending; `
         + `entry ${i} is ${p}.`
-      );
+      ), { code: 'cell-subset-order' });
     }
     previous = p;
   }
@@ -158,6 +159,34 @@ function openCellBits(nObs, kept, { counted = false } = {}) {
     }
   }
   return bits;
+}
+
+/**
+ * Require `openOrder` to name each open cell of a dataset of `nObs` cells
+ * once: every position, or those of `kept`. A step a cell all over a table of
+ * a bit per cell, so the reader's worker takes it for the cells it opens
+ * (`anndata-reader-worker.js` `openedCellsOf`) and the page takes its word.
+ *
+ * @param {{nObs: number, kept: Uint32Array|null, openOrder: Uint32Array}} cells
+ */
+export function requireOpenOrder({ nObs, kept, openOrder }) {
+  const n = kept === null ? nObs : kept.length;
+  if (!(openOrder instanceof Uint32Array) || openOrder.length !== n) {
+    throw new ContractError('cell-order-type', `A cell order must be a Uint32Array of the ${formatCountOf(n, 'open cell')}.`);
+  }
+  // A bit per cell of the file, set for the open ones and cleared as the
+  // order names each -- a read of a small table, not a search of `kept` per
+  // cell (measured: 23_decisions_partial_reading.md).
+  const open = openCellBits(nObs, kept);
+  for (let i = 0; i < n; i++) {
+    const original = openOrder[i];
+    const word = original >>> 5;
+    const bit = 1 << (original & 31);
+    if (!(original < nObs) || (open[word] & bit) === 0) {
+      throw Object.assign(new RangeError('A cell order must list exactly the open cells, each once.'), { code: 'cell-order-each-once' });
+    }
+    open[word] ^= bit;
+  }
 }
 
 /**
@@ -206,10 +235,13 @@ function openCellBits(nObs, kept, { counted = false } = {}) {
  * `choice` says how a subsample's cells were chosen; it is dropped when
  * every cell is open.
  *
- * @param {{nObs: number, kept?: Uint32Array|null, openOrder?: Uint32Array|null, choice?: CellChoice|null}} options
+ * `orderProven`: `openOrder` was held to these cells already
+ * (`requireOpenOrder`), where the page does not wait for it.
+ *
+ * @param {{nObs: number, kept?: Uint32Array|null, openOrder?: Uint32Array|null, orderProven?: boolean, choice?: CellChoice|null}} options
  * @returns {CellIdentity}
  */
-export function createCellIdentity({ nObs, kept = null, openOrder = null, choice = null }) {
+export function createCellIdentity({ nObs, kept = null, openOrder = null, orderProven = false, choice = null }) {
   assertCount(nObs, 'Cell count');
   if (kept !== null) {
     validateKept(kept, nObs);
@@ -218,30 +250,13 @@ export function createCellIdentity({ nObs, kept = null, openOrder = null, choice
   if (kept === null) choice = null;
   else if (choice !== null) {
     if (typeof choice !== 'object' || typeof choice.chunked !== 'boolean' || (choice.spec !== null && typeof choice.spec?.method !== 'string')) {
-      throw new TypeError('How the open cells were chosen is {spec, chunked}.');
+      throw new ContractError('cell-choice-record', 'How the open cells were chosen is {spec, chunked}.');
     }
     choice = Object.freeze({ spec: choice.spec, chunked: choice.chunked });
   }
   const n = kept === null ? nObs : kept.length;
   let digest = null;
-  if (openOrder !== null) {
-    if (!(openOrder instanceof Uint32Array) || openOrder.length !== n) {
-      throw new TypeError(`A cell order must be a Uint32Array of the ${formatCountOf(n, 'open cell')}.`);
-    }
-    // Each open cell once: a bit per cell of the file, set for the open
-    // ones and cleared as the order names each -- a read of a small table,
-    // not a search of `kept` per cell (measured: 23_decisions_partial_reading.md).
-    const open = openCellBits(nObs, kept);
-    for (let i = 0; i < n; i++) {
-      const original = openOrder[i];
-      const word = original >>> 5;
-      const bit = 1 << (original & 31);
-      if (!(original < nObs) || (open[word] & bit) === 0) {
-        throw new RangeError('A cell order must list exactly the open cells, each once.');
-      }
-      open[word] ^= bit;
-    }
-  }
+  if (openOrder !== null && !orderProven) requireOpenOrder({ nObs, kept, openOrder });
   // Open position of each `kept` (or original) position, through
   // `openOrder`: made when first asked (`openPositionsOf`,
   // `ascendingOrder`), not with the identity (an opening, a resize).
@@ -279,7 +294,7 @@ export function createCellIdentity({ nObs, kept = null, openOrder = null, choice
     for (let i = 0; i < positions.length; i++) {
       const position = positions[i];
       if (!(Number.isInteger(position) && position >= 0 && position < n)) {
-        throw new RangeError(`Cell position ${position} is outside the ${n} open cells.`);
+        throw Object.assign(new RangeError(`Cell position ${position} is outside the ${n} open cells.`), { code: 'cell-position-outside-open' });
       }
       out[i] = originalAt(position);
     }
@@ -306,7 +321,7 @@ export function createCellIdentity({ nObs, kept = null, openOrder = null, choice
     for (let i = 0; i < originals.length; i++) {
       const original = originals[i];
       if (!(Number.isInteger(original) && original >= 0 && original < nObs)) {
-        throw new RangeError(`Original cell position ${original} is outside the ${formatCountOf(nObs, 'cell')} of the dataset.`);
+        throw Object.assign(new RangeError(`Original cell position ${original} is outside the ${formatCountOf(nObs, 'cell')} of the dataset.`), { code: 'cell-position-outside-dataset' });
       }
       if (kept === null) {
         out[i] = openOf === null ? original : openOf[original];
@@ -359,14 +374,14 @@ export function createCellIdentity({ nObs, kept = null, openOrder = null, choice
     const out = allocateTypedArray(ArrayType, n, 'Open cell values');
     if (cells === null) {
       if (values.length !== nObs) {
-        throw new RangeError(`A column of ${formatCountOf(values.length, 'value')} does not cover the ${formatCountOf(nObs, 'cell')} of the dataset.`);
+        throw Object.assign(new RangeError(`A column of ${formatCountOf(values.length, 'value')} does not cover the ${formatCountOf(nObs, 'cell')} of the dataset.`), { code: 'cell-column-length' });
       }
       if (kept === null && openOrder === null) out.set(values);
       else for (let i = 0; i < n; i++) out[i] = values[originalAt(i)];
       return out;
     }
     if (values.length !== cells.length) {
-      throw new RangeError(`A column names ${formatCountOf(cells.length, 'cell')} with ${formatCountOf(values.length, 'value')}.`);
+      throw Object.assign(new RangeError(`A column names ${formatCountOf(cells.length, 'cell')} with ${formatCountOf(values.length, 'value')}.`), { code: 'cell-column-names' });
     }
     out.fill(missing);
     const positions = openPositionsOf(cells);
@@ -395,13 +410,13 @@ export function createCellIdentity({ nObs, kept = null, openOrder = null, choice
    */
   function originalValues(positions, values) {
     if (values !== null && positions !== null && values.length !== positions.length) {
-      throw new RangeError(`${formatCountOf(positions.length, 'cell')} named with ${formatCountOf(values.length, 'value')}.`);
+      throw Object.assign(new RangeError(`${formatCountOf(positions.length, 'cell')} named with ${formatCountOf(values.length, 'value')}.`), { code: 'cell-values-names' });
     }
     if (positions === null) {
       const order = ascendingOf();
       if (order === null || values === null) return { cells: kept, values };
       if (values.length !== n) {
-        throw new RangeError(`${formatCountOf(values.length, 'value')} for the ${formatCountOf(n, 'open cell')}.`);
+        throw Object.assign(new RangeError(`${formatCountOf(values.length, 'value')} for the ${formatCountOf(n, 'open cell')}.`), { code: 'cell-values-open' });
       }
       const out = allocateTypedArray(values.constructor, n, 'Cell values');
       for (let i = 0; i < n; i++) out[order.toAscending[i]] = values[i];
@@ -502,14 +517,14 @@ export function decodeCellSet(bytes, nObs) {
     let scale = 1;
     let byte;
     do {
-      if (at >= bytes.length || scale > 2 ** 35) throw new RangeError('A stored cell set is truncated or malformed.');
+      if (at >= bytes.length || scale > 2 ** 35) throw Object.assign(new RangeError('A stored cell set is truncated or malformed.'), { code: 'stored-cell-set-malformed' });
       byte = bytes[at++];
       gap += (byte & 0x7f) * scale;
       scale *= 128;
     } while (byte & 0x80);
     const position = previous + 1 + gap;
     if (position >= nObs || count >= positions.length) {
-      throw new RangeError(`A stored cell set names a cell beyond the ${formatCountOf(nObs, 'cell')} of the dataset.`);
+      throw Object.assign(new RangeError(`A stored cell set names a cell beyond the ${formatCountOf(nObs, 'cell')} of the dataset.`), { code: 'stored-cell-set-outside' });
     }
     positions[count++] = position;
     previous = position;

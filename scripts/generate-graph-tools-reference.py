@@ -50,7 +50,10 @@ repr of the double).
 
 Runs in the reference environment (``.environments/compute-references``,
 built from ``scripts/compute-references.lock``), offline; nothing at test time
-imports it. Run from the repository root::
+imports it. It runs only on the references' platform
+(``scripts/lib/reference_platform.py`` says which, why, and what to do on another
+machine).
+Run from the repository root::
 
     python scripts/generate-graph-tools-reference.py          # write
     python scripts/generate-graph-tools-reference.py --check  # compare, write nothing
@@ -61,28 +64,26 @@ from __future__ import annotations
 import argparse
 import base64
 import json
-import os
 import sys
 import warnings
 from importlib.metadata import version
 from pathlib import Path
 
-for _name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "NUMBA_NUM_THREADS"):
-    os.environ[_name] = "1"
+import anndata as ad
+import numpy as np
+import zarr
+from scipy import sparse
+from scipy.optimize import linear_sum_assignment
+from sklearn.exceptions import ConvergenceWarning
+from sklearn.metrics import adjusted_rand_score, normalized_mutual_info_score
+from sklearn.neighbors import NearestNeighbors
+from sklearn.semi_supervised import LabelSpreading
 
-import anndata as ad  # noqa: E402
-import numpy as np  # noqa: E402
-import zarr  # noqa: E402
-from scipy import sparse  # noqa: E402
-from scipy.optimize import linear_sum_assignment  # noqa: E402
-from sklearn.exceptions import ConvergenceWarning  # noqa: E402
-from sklearn.metrics import adjusted_rand_score, normalized_mutual_info_score  # noqa: E402
-from sklearn.neighbors import NearestNeighbors  # noqa: E402
-from sklearn.semi_supervised import LabelSpreading  # noqa: E402
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import reference_platform  # noqa: E402  (the one platform these bytes hold on)
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = ROOT / "tests" / "fixtures" / "compute" / "graph-tools-reference.json"
-DATASETS = Path(os.environ.get("CELLUCID_DATASETS_ROOT", ROOT.parent / "cellucid-datasets"))
 FOLDER = "pancreas.zarr"
 
 ORIGINAL_POSITION = "cellucid_original_position"
@@ -126,7 +127,7 @@ def exact(values) -> list:
 
 def load():
     """Pancreas in the app's order: its obs, an obsm array by key, and the stored graph permuted to it."""
-    store = zarr.open(DATASETS / "anndata" / FOLDER, mode="r")
+    store = zarr.open(reference_platform.store(FOLDER.removesuffix(".zarr")), mode="r")
     obs = ad.io.read_elem(store["obs"])
     order = np.argsort(obs[ORIGINAL_POSITION].to_numpy())
     obs = obs.iloc[order]
@@ -305,6 +306,7 @@ def reference() -> dict:
 
 
 def main() -> None:
+    reference_platform.hold(__file__)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="compare with the fixture, write nothing")
     args = parser.parse_args()

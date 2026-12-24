@@ -16,6 +16,7 @@ import { loadsAsReader } from './helpers/dimension-loads.mjs';
 import { settle } from './helpers/virtual-time.mjs';
 import { cancelled, cancellationKind, isCancellation } from '../assets/js/utils/abort.js';
 import { promiseWithResolvers } from '../assets/js/utils/promise-resolvers.js';
+import { makeStoresAhead } from '../assets/js/app/dataset/stores-ahead.js';
 import { datasetChanges } from './helpers/dataset-changes.mjs';
 
 
@@ -72,7 +73,9 @@ function createFileInput() {
     },
     async select(files) {
       this.value = 'selected';
-      await listeners.get('change')?.({ target: { files } });
+      this.files = files;
+      listeners.get('change')?.();
+      await settle();
     }
   };
 }
@@ -80,6 +83,10 @@ function createFileInput() {
 function createButton() {
   const listeners = new Map();
   return {
+    attributes: {},
+    setAttribute(name, value) {
+      this.attributes[name] = value;
+    },
     addEventListener(type, listener) {
       listeners.set(type, listener);
     },
@@ -216,7 +223,7 @@ function installActiveAnnDataAdapter(t, adapter, sourceType = 'anndata') {
   });
 }
 
-async function runLocalSelection(t, { activateDataset, loadFromFile = null }) {
+async function runLocalSelection(t, { activateDataset, loadFromFile = null, listed = Object.freeze({ status: 'ready' }) }) {
   const browserState = installBrowserStubs(t);
   const notificationEvents = captureNotifications(t);
   const originalDebugError = debug.error;
@@ -236,6 +243,8 @@ async function runLocalSelection(t, { activateDataset, loadFromFile = null }) {
     disconnect() {
       this.disconnectCalls++;
     },
+    // The file's reader, as `LocalUserDirDataSource.getAnnDataSource()` gives it: every cell open.
+    getAnnDataSource: () => ({ getCellSubset: () => ({ nObs: metadata.stats.n_cells, kept: null }) }),
     getType() {
       return 'local-user';
     },
@@ -274,12 +283,15 @@ async function runLocalSelection(t, { activateDataset, loadFromFile = null }) {
   initDatasetConnections({
     datasetIntents,
     clearDataset: async () => true,
+    openSession: async () => {},
     dom: {
       select: { focus() {} },
       ...createOpenMenuDom({ fileInput: input }),
     },
     dataSourceManager: {
       getCurrentSourceType: () => null,
+      onDatasetChange: () => {},
+      offDatasetChange: () => {},
       getSource: type => sources.get(type) ?? null,
       registerSource(type, source) {
         sources.set(type, source);
@@ -290,7 +302,7 @@ async function runLocalSelection(t, { activateDataset, loadFromFile = null }) {
     },
     populateDatasetDropdown: () => {
       populateCalls++;
-      return Object.freeze({ status: 'ready' });
+      return listed;
     },
     noneDatasetValue: '__none__'
   });
@@ -357,7 +369,7 @@ test('dataset positions must exactly match the canonical cell axis before public
       identity,
       dimension: 2
     }),
-    /8.*coordinates.*n_cells.*3.*exactly 6|exactly 6.*3.*2/i
+    { code: 'dataset-positions-length' }
   );
   // A non-finite coordinate never reaches this check: the decode boundary
   // refuses it (tests/position-finiteness-contract.test.mjs), so it is not
@@ -368,7 +380,7 @@ test('dataset positions must exactly match the canonical cell axis before public
       identity,
       dimension: 2
     }),
-    /exact Float32Array/i
+    { code: 'dataset-positions-type' }
   );
 
   const exact = new Float32Array([0, 1, 2, 3, 4, 5]);
@@ -405,7 +417,7 @@ test('position staging rejects a misaligned raw payload before normalization or 
       dimensionManager: manager,
       signal: controller.signal
     }),
-    /8.*coordinates.*n_cells.*3.*exactly 6|exactly 6.*3.*2/i
+    { code: 'dataset-positions-length' }
   );
   assert.equal(
     renderLoads,
@@ -463,7 +475,7 @@ test('position staging validates raw and rendered buffers and is owner-abortable
       },
       signal: new AbortController().signal
     }),
-    /2D dataset positions contain 9 coordinates.*exactly 6/
+    { code: 'dataset-positions-length' }
   );
 
   const pendingRaw = deferred();
@@ -502,7 +514,7 @@ test('position staging validates raw and rendered buffers and is owner-abortable
       dimensionManager: manager,
       signal: null
     }),
-    /signal must be an AbortSignal/i
+    { code: 'abort-signal' }
   );
 
   await assert.rejects(
@@ -517,7 +529,7 @@ test('position staging validates raw and rendered buffers and is owner-abortable
       },
       signal: new AbortController().signal
     }),
-    /requires a DimensionManager/i
+    { code: 'dataset-position-manager' }
   );
 });
 
@@ -563,11 +575,7 @@ test('dataset reload transactions reject stale commits across local selection ep
 
   await assert.rejects(
     olderWork,
-    error => {
-      assert.equal(error.name, 'AbortError');
-      assert.match(error.message, /reload.*superseded/i);
-      return true;
-    }
+    { name: 'AbortError', kind: 'superseded' }
   );
   assert.equal(older.isCurrent(), false);
   assert.equal(newer.isCurrent(), true);
@@ -635,7 +643,7 @@ test('a dataset change supersedes the one in flight the moment it begins', async
   assert.equal(followed, true);
 });
 
-test('a change that may not touch the dataset never overrides a later action', async () => {
+test('each thing the person does that decides the dataset is heard once; the startup opening is none of them', async () => {
   const { createLatestDatasetReloadCoordinator } =
     await import('../assets/js/app/dataset-reload-outcome.js');
   const changes = createLatestDatasetReloadCoordinator(() => ({
@@ -644,67 +652,32 @@ test('a change that may not touch the dataset never overrides a later action', a
     selectionIdentity: null,
     source: null
   }));
-  const running = changes.begin();
-  // Connect is clicked while a load runs: it records the last action only.
-  const atClick = changes.actionSequence;
-  assert.equal(running.signal.aborted, false);
+  // What a connection still waiting for its server hears of (`dataset-connections.js`).
+  let heard = 0;
+  const stopHearing = changes.onAction(() => { heard += 1; });
 
-  // Nothing newer happened: the one-dataset activation replaces the load
-  // that was running when Connect was clicked.
-  const activation = changes.beginIfNoActionSince(atClick);
-  assert.notEqual(activation, null);
-  assert.equal(running.signal.aborted, true);
-  activation.finish();
-
-  // A choice made after the click wins; the late activation is refused and
-  // the choice keeps running.
-  const secondClick = changes.actionSequence;
-  const laterChoice = changes.begin();
-  assert.equal(changes.beginIfNoActionSince(secondClick), null);
-  assert.equal(laterChoice.signal.aborted, false);
-  assert.equal(laterChoice.isLatest(), true);
-  laterChoice.finish();
-
-  // A session applied after the click is an action too: it begins no
-  // transaction and aborts nothing, yet the late activation is refused.
-  const thirdClick = changes.actionSequence;
-  const before = changes.actionSequence;
-  assert.equal(changes.recordAction(), before + 1);
-  assert.equal(laterChoice.isLatest(), true);
-  assert.equal(changes.settled, true);
-  assert.equal(changes.beginIfNoActionSince(thirdClick), null);
-
-  assert.throws(() => changes.beginIfNoActionSince(-1), TypeError);
-  assert.throws(() => changes.beginIfNoActionSince(1.5), TypeError);
-});
-
-test('the startup opening is no choice of the person\'s: a connection asked for before it began still replaces it', async () => {
-  const { createLatestDatasetReloadCoordinator } =
-    await import('../assets/js/app/dataset-reload-outcome.js');
-  const changes = createLatestDatasetReloadCoordinator(() => ({
-    baseUrl: null,
-    datasetId: null,
-    selectionIdentity: null,
-    source: null
-  }));
-  // A link is typed while startup still resolves its default sample.
-  const atClick = changes.actionSequence;
-  // The default sample then begins opening: it yields to the person's link.
+  // The page's own dataset begins opening: a link typed before it goes on.
   const startup = changes.beginStartup();
-  assert.equal(changes.actionSequence, atClick, 'the startup opening records no action');
+  assert.equal(heard, 0);
   assert.equal(startup.isLatest(), true);
-  // The link's server answers with one dataset: it replaces the sample.
-  const link = changes.beginIfNoActionSince(atClick);
-  assert.notEqual(link, null, 'the person\'s link is opened');
+
+  // A choice replaces what loads, and is heard once it is the newest.
+  const choice = changes.begin();
+  assert.equal(heard, 1);
   assert.equal(startup.signal.aborted, true, 'the startup opening is superseded');
   assert.throws(() => startup.assertCurrent(), isCancellation);
-  link.finish();
-  // A choice of the person's still records one: a connection clicked before it loses to it.
-  const beforeChoice = changes.actionSequence;
-  const choice = changes.begin();
-  assert.equal(changes.actionSequence, beforeChoice + 1);
-  assert.equal(changes.beginIfNoActionSince(beforeChoice), null);
   choice.finish();
+
+  // A session applied begins no transaction and ends nothing that loads.
+  const before = changes.actionSequence;
+  assert.equal(changes.recordAction(), before + 1);
+  assert.equal(heard, 2);
+  assert.equal(choice.isLatest(), true);
+  assert.equal(changes.settled, true);
+
+  stopHearing();
+  changes.begin().finish();
+  assert.equal(heard, 2);
 });
 
 test('retiring the changes stops the one in flight and admits no other', async () => {
@@ -732,10 +705,6 @@ test('retiring the changes stops the one in flight and admits no other', async (
   // Its owner unwinding afterwards changes nothing; no change begins again.
   reading.finish();
   assert.throws(() => changes.begin(), isCancellation);
-  assert.throws(
-    () => changes.beginIfNoActionSince(changes.actionSequence),
-    isCancellation
-  );
   // Retiring with nothing in flight, or twice, is harmless.
   changes.retire();
   assert.equal(stopped, 1);
@@ -887,39 +856,19 @@ for (const runtimeKind of ['dataset', 'synthetic']) {
 test('dataset reload identity capture requires one exact explicit shape', async () => {
   const { createLatestDatasetReloadCoordinator } =
     await import('../assets/js/app/dataset-reload-outcome.js');
-  for (const captureIdentity of [
-    () => null,
-    () => ({
-      source: null,
-      baseUrl: null,
-      datasetId: null
-    }),
-    () => ({
-      source: null,
-      baseUrl: null,
-      datasetId: null,
-      selectionIdentity: null,
-      priorDatasetId: null
-    }),
-    () => ({
-      source: {},
-      baseUrl: null,
-      datasetId: 'selected',
-      selectionIdentity: 1
-    }),
-    () => ({
-      source: {},
-      baseUrl: 'anndata://selected/',
-      datasetId: 'selected',
-      selectionIdentity: '1'
-    })
+  for (const [identity, code, keys = {}] of [
+    [null, 'record-type'],
+    [{ source: null, baseUrl: null, datasetId: null }, 'record-keys', { missingKeys: ['selectionIdentity'] }],
+    [{ source: null, baseUrl: null, datasetId: null, selectionIdentity: null, priorDatasetId: null }, 'record-keys', { unexpectedKeys: ['priorDatasetId'] }],
+    [{ source: {}, baseUrl: null, datasetId: 'selected', selectionIdentity: 1 }, 'dataset-reload-identity-partial'],
+    [{ source: {}, baseUrl: 'anndata://selected/', datasetId: 'selected', selectionIdentity: '1' }, 'dataset-reload-selection-identity'],
   ]) {
     const coordinator = createLatestDatasetReloadCoordinator(
-      captureIdentity
+      () => identity
     );
     assert.throws(
       () => coordinator.begin(),
-      /reload identity|missing: |unexpected: |explicit null|selectionIdentity/i
+      { code, ...keys }
     );
   }
 
@@ -980,7 +929,7 @@ test('reload owner suppresses stale failure reporting and cancels bookkeeping', 
       cancel: () => cancelled.push('old-token'),
       reportFailure: error => reported.push(error)
     }),
-    error => error?.name === 'AbortError' && /superseded/i.test(error.message)
+    { name: 'AbortError', kind: 'superseded' }
   );
   assert.deepEqual(cancelled, ['old-token']);
   assert.deepEqual(reported, []);
@@ -1201,7 +1150,7 @@ test('reload failure handling requires exact transaction and handler ownership',
       transaction,
       reportFailure: () => {}
     }),
-    /must contain exactly: .*\(missing: cancel\)/i
+    { code: 'record-keys' }
   );
   await assert.rejects(
     handleDatasetReloadFailure({
@@ -1210,7 +1159,7 @@ test('reload failure handling requires exact transaction and handler ownership',
       cancel: null,
       reportFailure: () => {}
     }),
-    /handlers must be functions/i
+    { code: 'dataset-reload-failure-handlers' }
   );
   await assert.rejects(
     handleDatasetReloadFailure({
@@ -1220,7 +1169,7 @@ test('reload failure handling requires exact transaction and handler ownership',
       reportFailure: () => {},
       legacyRecovery: true
     }),
-    /\(unexpected: legacyRecovery\)/i
+    { code: 'record-keys' }
   );
 });
 
@@ -1323,7 +1272,7 @@ test('post-publication UI errors remain truthful ready outcomes', async () => {
       reportFailure() {},
       fallbackToOldUi: true
     }),
-    /must contain exactly: .*\(unexpected: fallbackToOldUi\)/i
+    { code: 'record-keys' }
   );
 });
 
@@ -1397,7 +1346,7 @@ test('dimension cache invalidation rejects delayed positions without republishin
   );
   oldPayload.resolve(new Float32Array([0, 0, 1, 1]));
 
-  await assert.rejects(older, /dimension.*(changed|superseded|cleared)/i);
+  await assert.rejects(older, { name: 'AbortError', kind: 'released' });
   assert.equal(manager.normalizedPositionCache.size, 0);
   assert.equal(manager.normTransformCache.size, 0);
   assert.equal(manager.nCells, 0);
@@ -1405,33 +1354,26 @@ test('dimension cache invalidation rejects delayed positions without republishin
 
 test('dimension metadata accepts only exact embedding items, defaults, and dimensions', () => {
   const valid = () => embeddingsMetadata([['X_umap', 2], ['X_umap_3d', 3]]);
-  const rejected = [];
-  const mutate = (change) => {
+  const refused = (code, change) => {
     const metadata = valid();
     change(metadata);
-    rejected.push(metadata);
+    assert.throws(() => new DimensionManager({ embeddingsMetadata: metadata }), { code }, String(change));
   };
-  mutate(metadata => { delete metadata.defaults; });
-  mutate(metadata => { metadata.items = {}; });
-  mutate(metadata => { metadata.items.X_umap.dimension = 2.5; });
-  mutate(metadata => { metadata.items.X_umap.dimension = '2'; });
-  mutate(metadata => { metadata.items.X_umap.dimension = 4; });
-  mutate(metadata => { metadata.default_dimension = 1; });
-  mutate(metadata => { metadata.defaults = { '2d': 'X_umap' }; });
-  mutate(metadata => { metadata.defaults['1d'] = 'X_umap'; });
-  mutate(metadata => { metadata.defaults['2d'] = 'X_umap_3d'; });
-  mutate(metadata => { metadata.defaults['2d'] = 'X_missing'; });
-  mutate(metadata => { metadata.items.X_umap.path = ''; });
-  mutate(metadata => { metadata.items.X_umap.label = ''; });
-  mutate(metadata => { delete metadata.items.X_umap.source; });
-  mutate(metadata => { metadata.items.X_umap.source.columns = [0]; });
-  mutate(metadata => { metadata.items.X_umap.obsm_key = 'X_umap'; });
-  for (const metadata of rejected) {
-    assert.throws(
-      () => new DimensionManager({ embeddingsMetadata: metadata }),
-      /embedding|dimension|default|item|label|path|source|provenance/i
-    );
-  }
+  refused('embeddings-metadata-keys', metadata => { delete metadata.defaults; });
+  refused('embeddings-metadata-defaults-slots', metadata => { metadata.items = {}; });
+  refused('layout-dimension', metadata => { metadata.items.X_umap.dimension = 2.5; });
+  refused('layout-dimension', metadata => { metadata.items.X_umap.dimension = '2'; });
+  refused('layout-dimension', metadata => { metadata.items.X_umap.dimension = 4; });
+  refused('embeddings-metadata-default-dimension', metadata => { metadata.default_dimension = 1; });
+  refused('embeddings-metadata-defaults-slots', metadata => { metadata.defaults = { '2d': 'X_umap' }; });
+  refused('embeddings-metadata-defaults-slots', metadata => { metadata.defaults['1d'] = 'X_umap'; });
+  refused('embeddings-metadata-default-item', metadata => { metadata.defaults['2d'] = 'X_umap_3d'; });
+  refused('embeddings-metadata-default-item', metadata => { metadata.defaults['2d'] = 'X_missing'; });
+  refused('embeddings-metadata-path', metadata => { metadata.items.X_umap.path = ''; });
+  refused('layout-text', metadata => { metadata.items.X_umap.label = ''; });
+  refused('embeddings-metadata-item-keys', metadata => { delete metadata.items.X_umap.source; });
+  refused('embeddings-metadata-source-columns', metadata => { metadata.items.X_umap.source.columns = [0]; });
+  refused('embeddings-metadata-item-keys', metadata => { metadata.items.X_umap.obsm_key = 'X_umap'; });
 
   // A layout reads the item's obsm route and records the obsm array it was
   // read from.
@@ -1455,7 +1397,7 @@ test('dimension metadata replacement validates completely before mutation', () =
   delete candidate.defaults['2d'];
   assert.throws(
     () => manager.initFromMetadata(candidate),
-    /defaults must name exactly one embedding per dimension/i
+    { code: 'embeddings-metadata-defaults-slots' }
   );
   assert.deepEqual(manager.getAvailableDimensions(), [3]);
   assert.equal(manager.getDefaultDimension(), 3);
@@ -1710,7 +1652,7 @@ test('position loading takes its dimension from the caller, never from the path'
       if (dimension !== undefined) options.dimension = dimension;
       await assert.rejects(
         loadPointsBinary(url, options),
-        /requires the payload dimension: exactly 1, 2, or 3/
+        { code: 'loader-position-dimension' }
       );
     }
   }
@@ -1719,11 +1661,11 @@ test('position loading takes its dimension from the caller, never from the path'
 test('position loading reads only an AnnData dataset, with exactly its own options', async () => {
   await assert.rejects(
     loadPointsBinary('https://cellucid.test/data/obsm/0/0-1', { dimension: 2 }),
-    /reads an AnnData dataset by its anndata:\/\/ URL/
+    { code: 'loader-anndata-url' }
   );
   await assert.rejects(
     loadPointsBinary('anndata://dataset/obsm/0/0-1', { dimension: 2, expectedBytes: null }),
-    /may contain only: candidateAnnDataBinding, dimension, signal \(unexpected: expectedBytes\)/
+    { code: 'record-keys' }
   );
 });
 
@@ -1737,14 +1679,16 @@ test('a dataset change stages everything before it publishes, then publishes, se
   assert.equal(await change.open(), true);
   assert.deepEqual(change.effects, [
     'ask before replacing',
-    // Staged: the data sources' selection and the runtime, the previous starting view stopped, the GPU's
-    // queued work waited for and the cells' GPU stores made, before anything is replaced.
-    'stage selection', 'stage runtime', 'stop the previous starting view', 'wait for the GPU', 'prepare GPU stores',
+    // Staged: the data sources' selection and the runtime, the previous starting view stopped, the order the
+    // cells are drawn in begun, the GPU's queued work waited for and the cells' GPU stores made and filled,
+    // before anything is replaced.
+    'stage selection', 'stage runtime', 'stop the previous starting view', 'order the cells', 'wait for the GPU', 'prepare GPU stores',
+    'wait for the GPU', 'read whether the GPU refused them', 'send the positions',
     // Published in one step: the address, the selection, the runtime (and the dataset's history).
     ['address', ''], 'commit selection', 'commit runtime', 'open history', 'publish selection',
-    // Then the interface settles on it, the previous source is let go, its starting view is read, and its
-    // history begins from what is shown.
-    'synchronize interface', 'finalize previous selection', 'restore starting view', 'begin history',
+    // Then the interface settles on it, the previous source is let go, its starting view is read, what Reset
+    // returns to is taken from what it opened with, and its history begins from what is shown.
+    'synchronize interface', 'finalize previous selection', 'restore starting view', 'capture the opened display', 'begin history',
   ]);
   // The change asks the state for nothing but what it reads: the publication owns what is set on it.
   assert.deepEqual(change.stateAsked, []);
@@ -1772,6 +1716,10 @@ test('a step that fails while the dataset is staged leaves the dataset shown: wh
     ['stage runtime', ['discard selection']],
     ['stop the previous starting view', ['retire staged runtime', 'discard selection']],
     ['wait for the GPU', ['retire staged runtime', 'discard selection']],
+    ['prepare GPU stores', ['retire staged runtime', 'discard selection']],
+    // From here on there are stores made for it: they are let go first.
+    ['read whether the GPU refused them', ['release prepared GPU stores', 'retire staged runtime', 'discard selection']],
+    ['send the positions', ['release prepared GPU stores', 'retire staged runtime', 'discard selection']],
   ]) {
     const failure = new Error(`${failing} failed`);
     const change = datasetChanges(t, { fail: { [failing]: failure } });
@@ -1780,7 +1728,7 @@ test('a step that fails while the dataset is staged leaves the dataset shown: wh
     await assert.rejects(change.open(), error => error === failure, failing);
     assert.deepEqual(published(change.effects), [], `${failing}: nothing published`);
     const letGo = change.effects.slice(indexOf(change.effects, failing) + 1);
-    assert.deepEqual(letGo, ['release prepared GPU stores', ...staged], failing);
+    assert.deepEqual(letGo, staged, failing);
   }
 });
 
@@ -1809,8 +1757,58 @@ test('a change a newer one supersedes while it is staged publishes nothing of it
   staging.resolve();
   await assert.rejects(opening, error => cancellationKind(error) === 'superseded');
   assert.deepEqual(published(change.effects), []);
-  assert.deepEqual(change.effects.slice(indexOf(change.effects, 'stage runtime') + 1), ['release prepared GPU stores', 'retire staged runtime', 'discard selection']);
+  assert.deepEqual(change.effects.slice(indexOf(change.effects, 'stage runtime') + 1), ['retire staged runtime', 'discard selection']);
   assert.equal(change.effects.some(effect => effect[0] === 'error notice'), false, 'said by nobody');
+});
+
+test('the next cells are shown once the order they are drawn in is there, and a change that stops meanwhile shows nothing', async t => {
+  for (const stops of [false, true]) {
+    const ordering = promiseWithResolvers();
+    const change = datasetChanges(t, { hold: { 'order the cells': ordering.promise } });
+    const opening = change.open();
+    while (indexOf(change.effects, 'send the positions') < 0) await new Promise(resolve => setImmediate(resolve));
+    for (let turn = 0; turn < 5; turn++) await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(published(change.effects), [], 'the stores are filled, and wait for the order');
+    if (stops) {
+      // It ends without waiting for the order.
+      change.begin();
+      await assert.rejects(opening, error => cancellationKind(error) === 'superseded');
+      assert.deepEqual(published(change.effects), []);
+      assert.equal(change.effects.includes('release prepared GPU stores'), true);
+    } else {
+      ordering.resolve();
+      assert.equal(await opening, true);
+      assert.equal(indexOf(change.effects, 'commit runtime') > 0, true);
+    }
+  }
+});
+
+test('the positions of the next cells are sent a part a task, and a change stopped between two parts lets its stores go and sends no more', async () => {
+  const controller = new AbortController();
+  const did = [];
+  let parts = 0;
+  const viewer = {
+    prepareDrawOrder: async () => {},
+    whenGpuIdle: async () => { did.push('idle'); },
+    prepareDataStores: (cells, dimension) => did.push(['made for', cells, dimension]),
+    settlePreparedDataStores: () => did.push('settled'),
+    fillPreparedDataStores: () => {
+      parts += 1;
+      did.push(`part ${parts}`);
+      // Another task's turn comes between two parts.
+      setImmediate(() => did.push(`other work after ${parts}`));
+      if (parts === 2) setImmediate(() => controller.abort());
+      return parts < 5;
+    },
+    releasePreparedDataStores: () => did.push('released'),
+  };
+  await assert.rejects(makeStoresAhead(viewer, { positions: new Float32Array(12), dimension: 2 }, {
+    signal: controller.signal, assertCurrent: () => controller.signal.throwIfAborted(),
+  }));
+  assert.deepEqual(did.slice(0, 5), ['idle', ['made for', 6, 2], 'idle', 'settled', 'part 1']);
+  assert.equal(did.indexOf('other work after 1') < did.indexOf('part 2'), true, 'the page had a turn between two parts');
+  assert.equal(did.includes('part 5'), false, 'nothing is sent for a change that stopped');
+  assert.equal(did.filter(effect => effect === 'released').length, 1);
 });
 
 test('a publication a newer one supersedes while its interface settles lets the previous source go, then stops', async t => {
@@ -1918,11 +1916,13 @@ test('isolated local dataset candidates publish one truthful terminal outcome', 
 
   await t.test('successful activation adopts the isolated candidate', async t => {
     const activations = [];
+    // The dataset list never answers after it: the file is open all the same.
     const result = await runLocalSelection(t, {
       activateDataset: async selection => {
         activations.push(selection);
         return true;
-      }
+      },
+      listed: new Promise(() => {})
     });
 
     const terminal = result.notificationEvents.filter(
@@ -1953,75 +1953,77 @@ test('isolated local dataset candidates publish one truthful terminal outcome', 
   });
 });
 
-test('local validation failures publish the validator error message exactly', async t => {
+/**
+ * The Open menu's file input over candidates that read by `loads`, one a
+ * choice in turn; `failures` are the failures told, `logged` those logged.
+ */
+function fileInputPage(t, ...loads) {
   installBrowserStubs(t);
-  const notificationEvents = captureNotifications(t);
-  const originalDebugError = debug.error;
-  debug.error = () => {};
-  t.after(() => {
-    debug.error = originalDebugError;
-  });
-
+  const events = captureNotifications(t);
+  const logged = t.mock.method(debug, 'error', () => {});
   const input = createFileInput();
-  const validationError = new Error(
-    'Zarr archive is missing required .zgroup metadata'
-  );
-  const candidate = {
-    datasetId: null,
-    disconnectCalls: 0,
-    disconnect() {
-      this.disconnectCalls++;
-    },
-    getType() {
-      return 'local-user';
-    },
-    async loadFromFile() {
-      throw validationError;
-    },
-  };
+  const candidates = [];
+  const activated = [];
   const registered = {
-    createSelectionCandidate: () => candidate,
+    createSelectionCandidate() {
+      const candidate = {
+        datasetId: `file-${candidates.length}`,
+        disconnectCalls: 0,
+        disconnect() { this.disconnectCalls++; },
+        getType: () => 'local-user',
+        loadFromFile: loads[candidates.length],
+      };
+      candidates.push(candidate);
+      return candidate;
+    },
     disconnect() {},
     getType: () => 'local-user',
   };
-  let activationCalls = 0;
-
+  const datasetIntents = createTestDatasetIntents(async datasetId => activated.push(datasetId) > 0);
   initDatasetConnections({
-    datasetIntents: createTestDatasetIntents(async () => {
-      activationCalls++;
-      return true;
-    }),
+    datasetIntents,
     clearDataset: async () => true,
+    openSession: async () => {},
     dom: {
       select: { focus() {} },
       ...createOpenMenuDom({ fileInput: input }),
     },
     dataSourceManager: {
       getCurrentSourceType: () => null,
-      getSource: type => type === 'local-user' ? registered : null,
+      onDatasetChange: () => {},
+      offDatasetChange: () => {},
+      getSource: type => (type === 'local-user' ? registered : null),
       registerSource() {},
       unregisterSource() {},
     },
     noneDatasetValue: '__none__',
-    populateDatasetDropdown: async () =>
-      Object.freeze({ status: 'ready' }),
+    openSession: async () => {},
+    populateDatasetDropdown: async () => Object.freeze({ status: 'ready' }),
   });
+  return { input, candidates, activated, datasetIntents, logged, failures: () => events.filter(event => event.kind === 'fail').map(event => event.message) };
+}
 
-  await input.select([
-    { name: 'broken.zarr.zip' },
-  ]);
+test('local validation failures publish the validator error message exactly', async t => {
+  const page = fileInputPage(t, async () => { throw new Error('Zarr archive is missing required .zgroup metadata'); });
+  await page.input.select([{ name: 'broken.zarr.zip' }]);
+  assert.deepEqual(page.failures(), ['Zarr archive is missing required .zgroup metadata']);
+  assert.equal(page.candidates[0].disconnectCalls, 1);
+  assert.deepEqual(page.activated, []);
+});
 
-  assert.deepEqual(
-    notificationEvents
-      .filter(event => event.kind === 'fail')
-      .map(({ kind, message }) => ({ kind, message })),
-    [{
-      kind: 'fail',
-      message: validationError.message,
-    }]
-  );
-  assert.equal(candidate.disconnectCalls, 1);
-  assert.equal(activationCalls, 0);
+test('a file replaced by a newer choice says nothing when its read fails after that', async t => {
+  const [begun, slow] = [Promise.withResolvers(), Promise.withResolvers()];
+  const page = fileInputPage(t, () => { begun.resolve(); return slow.promise; });
+  const older = page.input.select([{ name: 'cells.h5ad' }]);
+  await begun.promise;
+  page.datasetIntents.begin({ label: 'Loading a sample…', value: 'dataset:local-demo:sample' });
+  assert.ok(page.candidates[0].disconnectCalls > 0, 'its read is stopped at once');
+  await older;
+  slow.reject(new Error('The file could not be read.'));
+  await settle();
+  assert.deepEqual(page.failures(), []);
+  assert.equal(page.logged.mock.callCount(), 0);
+  assert.deepEqual(page.activated, []);
 });
 
 test('connection analytics expose only exact current load methods', () => {
@@ -2069,7 +2071,7 @@ test('disconnect controls clear only their connection and never choose science',
       const notificationEvents = captureNotifications(t);
       const disconnectButton = createButton();
       const disconnectContainer = { hidden: false };
-      const target = { textContent: '', title: '' };
+      const target = { textContent: '', dataset: {} };
       const dom = {
         select: { focus() {} },
         [connection.disconnectButtonKey]: disconnectButton,
@@ -2127,6 +2129,8 @@ test('disconnect controls clear only their connection and never choose science',
         dom,
         dataSourceManager: {
           getCurrentSourceType: () => currentSourceType,
+          onDatasetChange: () => {},
+          offDatasetChange: () => {},
           getSource(type) {
             sourceLookups.push(type);
             return sources.get(type) ?? null;
@@ -2143,13 +2147,14 @@ test('disconnect controls clear only their connection and never choose science',
           return Object.freeze({ status: 'ready' });
         },
         noneDatasetValue: '__none__',
+        openSession: async () => {},
       });
 
       await disconnectButton.activate();
 
       assert.equal(disconnectCalls, 1);
       assert.equal(disconnectContainer.hidden, true);
-      assert.equal(target.textContent, '');
+      assert.deepEqual([target.textContent, target.dataset.fullText, disconnectButton.attributes['aria-description']], ['', '', '']);
       assert.deepEqual(sourceLookups, [connection.sourceType]);
       assert.equal(clearCalls, 1);
       assert.equal(populateCalls, 1);
@@ -2187,6 +2192,8 @@ test('File… opens the file input, and a Zarr ZIP picked there is read as an ar
   const userSource = {
     datasetId: 'portable',
     disconnect() {},
+    // The archive's reader, as `LocalUserDirDataSource.getAnnDataSource()` gives it: every cell open.
+    getAnnDataSource: () => ({ getCellSubset: () => ({ nObs: metadata.stats.n_cells, kept: null }) }),
     getType: () => 'local-user',
     async loadFromFile(file) {
       selectedFiles = [file];
@@ -2218,6 +2225,8 @@ test('File… opens the file input, and a Zarr ZIP picked there is read as an ar
     },
     dataSourceManager: {
       getCurrentSourceType: () => null,
+      onDatasetChange: () => {},
+      offDatasetChange: () => {},
       getSource: type => sources.get(type) ?? null,
       registerSource(type, source) {
         sources.set(type, source);
@@ -2227,6 +2236,7 @@ test('File… opens the file input, and a Zarr ZIP picked there is read as an ar
       },
     },
     noneDatasetValue: '__none__',
+    openSession: async () => {},
     populateDatasetDropdown: async () =>
       Object.freeze({ status: 'ready' }),
   });
@@ -2253,7 +2263,7 @@ test('File… opens the file input, and a Zarr ZIP picked there is read as an ar
 
 test('browser local-data wiring invokes only portable current transports', async t => {
   installBrowserStubs(t);
-  captureNotifications(t);
+  const notificationEvents = captureNotifications(t);
   const fileInput = createFileInput();
   const folderInput = createFileInput();
   const calls = [];
@@ -2268,6 +2278,8 @@ test('browser local-data wiring invokes only portable current transports', async
       datasetId: null,
       createSelectionCandidate: createUserSource,
       disconnect() {},
+      // The file's reader, as `LocalUserDirDataSource.getAnnDataSource()` gives it: every cell open.
+      getAnnDataSource: () => ({ getCellSubset: () => ({ nObs: 1, kept: null }) }),
       getType: () => 'local-user',
       async loadFromFile(file) {
         return loaded(file.name.endsWith('.h5ad') ? 'h5ad' : 'zarr-archive', file, this);
@@ -2302,6 +2314,8 @@ test('browser local-data wiring invokes only portable current transports', async
     },
     dataSourceManager: {
       getCurrentSourceType: () => null,
+      onDatasetChange: () => {},
+      offDatasetChange: () => {},
       getSource: type => sources.get(type) ?? null,
       registerSource(type, source) {
         sources.set(type, source);
@@ -2313,6 +2327,7 @@ test('browser local-data wiring invokes only portable current transports', async
     populateDatasetDropdown: async () =>
       Object.freeze({ status: 'ready' }),
     noneDatasetValue: '__none__',
+    openSession: async () => {},
   });
 
   const h5adFile = { name: 'direct.h5ad' };
@@ -2333,7 +2348,7 @@ test('browser local-data wiring invokes only portable current transports', async
     ['h5ad', 'zarr-folder', 'zarr-archive']
   );
   assert.equal(calls[0][1], h5adFile);
-  assert.equal(calls[1][1], folderFiles);
+  assert.deepEqual(calls[1][1], folderFiles);
   assert.equal(calls[2][1], archiveFile);
   assert.deepEqual(
     activations.map(({ datasetId, loadMethod }) => [
@@ -2345,6 +2360,11 @@ test('browser local-data wiring invokes only portable current transports', async
       ['zarr-folder', 'local-user-folder'],
       ['zarr-archive', 'local-user-zip'],
     ]
+  );
+  // Each opened, and said so.
+  assert.deepEqual(
+    notificationEvents.filter(event => event.kind === 'complete' || event.kind === 'fail').map(event => [event.kind, event.message]),
+    [['complete', 'Opened h5ad: 1 cell'], ['complete', 'Opened zarr-folder: 1 cell'], ['complete', 'Opened zarr-archive: 1 cell']]
   );
 });
 
@@ -2359,6 +2379,7 @@ test('a cancellation ends a dataset change in silence only as its own stop; any 
   assert.equal(isChangeStop(new Error('The file is not an AnnData file.'), true), false);
   const failure = unaskedStopFailure(closed);
   assert.equal(isCancellation(failure), false);
+  assert.equal(failure.code, 'dataset-change-stopped');
   assert.equal(failure.message, 'The AnnData file was closed.');
   assert.equal(failure.cause, closed);
 });

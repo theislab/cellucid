@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { ascendingOrder, sortedAscending } from '../assets/js/numerics/numeric-order.js';
+import { ascendingOrder, sortedAscending, sortedAscendingSteps } from '../assets/js/numerics/numeric-order.js';
 import {
   computeRanks,
   computeRanksWithTies,
@@ -46,6 +46,11 @@ function samples(seed) {
     for (let i = 0; i < Math.min(n, special64.length); i++) f64[(i * 41) % n] = special64[i];
     out.push([`float64 ${n}`, f64]);
     out.push([`array ${n}`, Array.from(f64)]);
+    // Whole numbers past 2^24, up to 128 of them of one float32; and some more than 2^32 apart, zeros of both signs among them.
+    const large = Float64Array.from({ length: n }, () => 1.7e9 + Math.floor(random() * 1e6));
+    out.push([`large integers ${n}`, large]);
+    out.push([`integers and zeros ${n}`, large.map((value, i) => (i % 5 === 0 ? 0 : i % 5 === 1 ? -0 : value))]);
+    out.push([`far integers ${n}`, large.map((value, i) => (i % 5 === 0 ? 0 : i % 5 === 1 ? -(2 ** 40) : value))]);
 
     // Integer-valued: whole radix digits are shared and their passes skipped.
     const ints = new Float32Array(n);
@@ -77,6 +82,29 @@ test('sortedAscending is the native numeric sort, value for value', () => {
   const sorted = sortedAscending(withNaN);
   const native = Float64Array.from(withNaN).sort();
   for (let i = 0; i < native.length; i++) assert.ok(Object.is(sorted[i], native[i]), `NaN [${i}]`);
+});
+
+test('a sort paused at every step gives the same order whatever is sorted meanwhile, and pauses within a long column', () => {
+  // What the page does while a sort waits: another of each kind, begun and ended between two steps.
+  const others = [Float32Array.from({ length: 1500 }, (_, i) => (i * 7919) % 1500 - 700), Float64Array.from({ length: 13_000 }, (_, i) => Math.sin(i))];
+  const long = [
+    ['float32, 99,999', Float32Array.from({ length: 99_999 }, (_, i) => Math.fround(Math.sin(i) * 50))],
+    ['float64, 99,999', Float64Array.from({ length: 99_999 }, (_, i) => Math.sin(i) * 50)],
+  ];
+  for (const [label, values] of [...samples(14), ...long]) {
+    const expected = Float64Array.from(values).sort();
+    const steps = sortedAscendingSteps(values);
+    let pauses = 0;
+    let step = steps.next();
+    while (!step.done) {
+      sortedAscending(others[pauses % 2]);
+      pauses += 1;
+      step = steps.next();
+    }
+    assert.deepEqual(step.value, expected, label);
+    // Its keys made and read back in parts, seven each, and its passes between them.
+    if (values.length === 99_999) assert.ok(pauses >= 16, `${label}: ${pauses} pauses`);
+  }
 });
 
 test('ascendingOrder is a stable permutation in native sort order', () => {

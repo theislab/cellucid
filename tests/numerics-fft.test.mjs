@@ -406,13 +406,13 @@ function convolutionPassOfTarget(pass, dims) {
 }
 
 test('a convolution\'s geometry refuses what has no convolution', () => {
-  assert.throws(() => convolutionGeometry(1, 1, [4], [1]), /2D or 3D/);
-  assert.throws(() => convolutionGeometry(4, 1, [4, 4, 4, 4], [1, 1, 1, 1]), /2D or 3D/);
-  assert.throws(() => convolutionGeometry(2, 0, [4, 4], [1, 1]), /1 or more fields/);
-  assert.throws(() => convolutionGeometry(2, 1, [0, 4], [0, 1]), /1 or more points/);
-  assert.throws(() => convolutionGeometry(2, 1, [4, 4], [4, 1]), /radius/);
-  assert.throws(() => convolutionGeometry(2, 1, [4, 4], [-1, 1]), /radius/);
-  assert.throws(() => convolutionGeometry(3, 1, [4, 4, 2.5], [1, 1, 1]), /points/);
+  assert.throws(() => convolutionGeometry(1, 1, [4], [1]), { code: 'convolution-dimensions' });
+  assert.throws(() => convolutionGeometry(4, 1, [4, 4, 4, 4], [1, 1, 1, 1]), { code: 'convolution-dimensions' });
+  assert.throws(() => convolutionGeometry(2, 0, [4, 4], [1, 1]), { code: 'convolution-fields' });
+  assert.throws(() => convolutionGeometry(2, 1, [0, 4], [0, 1]), { code: 'convolution-axis-points' });
+  assert.throws(() => convolutionGeometry(2, 1, [4, 4], [4, 1]), { code: 'convolution-kernel-radius' });
+  assert.throws(() => convolutionGeometry(2, 1, [4, 4], [-1, 1]), { code: 'convolution-kernel-radius' });
+  assert.throws(() => convolutionGeometry(3, 1, [4, 4, 2.5], [1, 1, 1]), { code: 'convolution-axis-points' });
   // A geometry of fewer points or a smaller radius takes no more of any buffer than the largest one.
   const most = convolutionLengths(convolutionGeometry(3, 2, [20, 17, 31], [19, 4, 30], true));
   for (const [m, r] of [[[20, 17, 31], [19, 4, 30]], [[19, 17, 30], [10, 4, 29]], [[1, 1, 1], [0, 0, 0]], [[7, 16, 25], [6, 0, 3]]]) {

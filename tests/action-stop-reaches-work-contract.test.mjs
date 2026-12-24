@@ -21,7 +21,7 @@
  * and `session-dataset-source-contract`, and on the page itself (the copy in
  * `browser/actions-fields.spec`, the report in
  * `browser/agent-person-features.spec`, the saved state's restore in
- * `browser/agent-chat-history-trackers.spec`).
+ * `browser/agent-chat-histories.spec`).
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -33,6 +33,7 @@ import { FieldOverlayPublicMethods } from '../assets/js/app/state/managers/field
 import { createHistorySharing } from '../assets/js/app/ui/modules/state/share.js';
 import { abortReason, cancelled, onAbort } from '../assets/js/utils/abort.js';
 import { outcomeOf } from './helpers/settles.mjs';
+import { DEFAULT_TISSUE_SETTINGS } from '../assets/js/data/tissue.js';
 
 const STOP = () => cancelled('user', 'The person stopped Claude.');
 
@@ -58,6 +59,7 @@ function representationState(positions) {
     viewLayouts,
     isEnabled: () => true,
     pinLayout: () => () => {},
+    residentLayouts: () => [],
     setViewLayout: (id, key) => { published.push(['layout', id, key]); viewLayouts.set(id, key); },
   };
   const state = Object.assign(Object.create(DataStateViewMethods.prototype), {
@@ -74,6 +76,8 @@ function representationState(positions) {
     positionsArray: Float32Array.from([-0.5, -0.5, 0.5, 0.5]),
     positionsDimension: 2,
     viewer: {
+      beginDrawOrder: () => {},
+      prepareDrawOrder: async () => {},
       setViewEmbedding: (id, { dimension }) => published.push(['viewer', id, dimension]),
       updatePositions: (_positions, level) => published.push(['positions', 'live', level]),
     },
@@ -108,7 +112,7 @@ test('a view\'s embedding stopped while its coordinates are read ends at once an
   await assert.rejects(state.setViewRepresentation('live', '2d', { followsDefault: true, signal: stopped.signal }), error => error.name === 'AbortError');
   assert.equal(viewLayouts.get('live'), '3d');
   // Anything but a signal is refused as before.
-  await assert.rejects(state.setViewRepresentation('live', '2d', { followsDefault: true, signal: 'stop' }), /exactly one boolean "followsDefault"/);
+  await assert.rejects(state.setViewRepresentation('live', '2d', { followsDefault: true, signal: 'stop' }), { code: 'representation-options' });
 });
 
 test('every embedding change of the state, stopped while it waits for its turn or its coordinates, ends at once and publishes nothing', async () => {
@@ -156,6 +160,8 @@ test('a views restore hands its signal to each view\'s embedding: stopped while 
     viewContexts: new Map([['live', { followsDefault: true }]]),
     viewFollowsDefault: () => true,
     getViewLayoutKey: () => '2d',
+    getTissueSettings: () => DEFAULT_TISSUE_SETTINGS,
+    setTissueSettings: async () => {},
     dimensionManager: { viewLayouts: new Map([['live', '2d']]), getLayout: () => ({ provenance: null }) },
     setViewRepresentation: (id, layoutKey, { signal }) => {
       given.push([id, layoutKey, signal]);
@@ -209,24 +215,25 @@ test('a field copy stopped while its source field is read makes nothing', async 
   assert.equal(state.obsData.fields.length, 1);
 });
 
-/** A tracker shown at s3 (s0 → s1 → s2 → s3); `jump` moves its head, and the jump to s2 holds until its signal aborts. */
+/** A history shown at s3 (s0 → s1 → s2 → s3); `jump` moves its head, and the jump to s2 holds until its signal aborts. */
 function reportPage() {
   const steps = new Map([
     ['s0', { id: 's0', parent: null, label: 'Opened' }],
     ['s1', { id: 's1', parent: 's0', label: 'One' }],
     ['s2', { id: 's2', parent: 's1', label: 'Two' }],
     ['s3', { id: 's3', parent: 's2', label: 'Three' }],
-  ]);
-  const tracker = {
+  ].map(([id, step]) => [id, { kind: id === 's0' ? 'root' : 'action', touches: [], readAt: null, ...step }]));
+  const history = {
     id: 't1', headId: 's3', activeBranch: 'main',
     step: id => steps.get(id),
     branch: () => ({ tip: 's3', name: 'Main' }),
+    history: { steps, branches: [{ id: 'main', name: 'Main', tip: 's3' }], activeBranch: 'main', get headId() { return history.headId; } },
   };
   const jumps = [];
   const jump = (stepId, { signal = null } = {}) => {
     jumps.push([stepId, signal !== null]);
     if (stepId !== 's2') {
-      tracker.headId = stepId;
+      history.headId = stepId;
       return Promise.resolve();
     }
     return new Promise((resolve, reject) => {
@@ -237,19 +244,19 @@ function reportPage() {
   const sharing = createHistorySharing({
     ownerDocument: {},
     history: () => null,
-    view: () => tracker,
-    read: async () => ({ text: '' }),
+    view: () => history,
     jump,
     datasetFacts: () => ({ name: 'Demo' }),
-    pictures: async () => { pictured.push(tracker.headId); return { bytes: Uint8Array.of(0xff, 0xd8, 0xff), mimeType: 'image/jpeg' }; },
+    citation: async () => null,
+    pictures: async () => { pictured.push(history.headId); return { bytes: Uint8Array.of(0xff, 0xd8, 0xff), mimeType: 'image/jpeg' }; },
     reportDom: null,
     run: task => task(),
   });
-  return { sharing, tracker, jumps, pictured };
+  return { sharing, history, jumps, pictured };
 }
 
 test('a report stopped while it shows a step for a picture ends at once and comes back to the step shown', async () => {
-  const { sharing, tracker, jumps, pictured } = reportPage();
+  const { sharing, history, jumps, pictured } = reportPage();
   const stop = new AbortController();
   const reporting = sharing.report({ pictures: ['s1', 's2', 's3'], signal: stop.signal });
   while (jumps.length < 2) await new Promise(resolve => setImmediate(resolve));
@@ -259,5 +266,5 @@ test('a report stopped while it shows a step for a picture ends at once and come
   assert.equal(outcome.error, reason);
   assert.deepEqual(jumps, [['s1', true], ['s2', true], ['s3', false]], 'no further step; the step shown before comes back, whatever stopped');
   assert.deepEqual(pictured, ['s1']);
-  assert.equal(tracker.headId, 's3');
+  assert.equal(history.headId, 's3');
 });

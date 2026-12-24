@@ -13,10 +13,6 @@
 // Derived page IDs MUST NOT include these characters.
 
 /**
- * @typedef {'rest_of'|'sample'} DerivedPageKind
- */
-
-/**
  * Prefix for derived "rest of" pages (complement of a base page).
  * @type {string}
  */
@@ -51,59 +47,6 @@ export function getBasePageIdFromRestOf(restOfPageId) {
 }
 
 /**
- * Prefix for derived "sample" pages: a page's cells among the first `m` of
- * the open cells' priority order (`data/cell-priority.js`), a uniform random
- * sample of them. A progressive analysis's first pass reads these
- * (`shared/progressive-cells.js`); they are never offered for selection.
- * @type {string}
- */
-const SAMPLE_PAGE_PREFIX = 'sample__';
-const SAMPLE_PAGE_PATTERN = /^sample__(\d+)__(.+)$/;
-
-/**
- * The derived page of `basePageId`'s cells among the first `m` cells of the
- * priority order (`basePageId` may itself be derived: a rest-of page).
- * @param {string} basePageId
- * @param {number} m
- * @returns {string}
- */
-export function createSamplePageId(basePageId, m) {
-  if (!Number.isSafeInteger(m) || m < 0) throw new RangeError(`A sample page keeps a whole number of cells; got ${m}.`);
-  if (typeof basePageId !== 'string' || basePageId.length === 0) throw new TypeError('A sample page needs its base page id.');
-  return `${SAMPLE_PAGE_PREFIX}${m}__${basePageId}`;
-}
-
-/**
- * Check if a page ID is a derived "sample" page ID.
- * @param {string} pageId
- * @returns {boolean}
- */
-function isSamplePageId(pageId) {
-  return typeof pageId === 'string' && SAMPLE_PAGE_PATTERN.test(pageId);
-}
-
-/**
- * The base page and sample size of a derived "sample" page ID, or null.
- * @param {string} pageId
- * @returns {{baseId: string, m: number}|null}
- */
-export function parseSamplePageId(pageId) {
-  if (typeof pageId !== 'string') return null;
-  const match = SAMPLE_PAGE_PATTERN.exec(pageId);
-  return match === null ? null : { baseId: match[2], m: Number(match[1]) };
-}
-
-/**
- * Whether a page ID is derived from another (rest-of or sample): it has no
- * version of its own, only its base page's.
- * @param {string} pageId
- * @returns {boolean}
- */
-export function isDerivedPageId(pageId) {
-  return isRestOfPageId(pageId) || isSamplePageId(pageId);
-}
-
-/**
  * Human-readable label for a rest-of page given a base page name.
  * @param {string} basePageName
  * @returns {string}
@@ -126,7 +69,7 @@ export function getRestOfPageName(basePageName) {
  * @param {Array<{id: string, name: string}>} pages
  * @param {Object} [options]
  * @param {boolean} [options.includeRestOf=true]
- * @returns {Array<{id: string, name: string, _derived?: {kind: DerivedPageKind, baseId: string}}>}
+ * @returns {Array<{id: string, name: string, _derived?: {kind: 'rest_of', baseId: string}}>}
  */
 export function expandPagesWithDerived(pages, options = {}) {
   const { includeRestOf = true } = options;
@@ -150,17 +93,7 @@ export function expandPagesWithDerived(pages, options = {}) {
 }
 
 /**
- * The page IDs an analysis accepts as a selection.
- *
- * `AnalysisUIManager` holds one page selection shared by every analysis mode,
- * and every page selector offers the derived "Rest of X" pages alongside the
- * base ones — so a mode that derived a narrower domain of its own would reject a
- * page the shared selection had already accepted. Differential Expression and
- * Marker Genes own no page selector at all, so validators that fell back to
- * the base inventory would throw `page "restof__page_1" was not found` the
- * moment a rest-of page selected in another mode was handed to them on a mode
- * switch.
- * There is one domain, and it is this function.
+ * The page IDs an analysis can name: each highlight page, and the rest of it.
  *
  * @param {Array<{id: string, name: string}>} pages - The base page inventory.
  * @returns {Set<string>}
@@ -169,4 +102,21 @@ export function selectablePageIdSet(pages) {
   return new Set(
     expandPagesWithDerived(pages, { includeRestOf: true }).map(page => page.id)
   );
+}
+
+/**
+ * The pages compared until some are chosen: every page with cells, or, where
+ * none has any, the first "Rest of" page offered that has some. What a page
+ * selector shows then (and its Select all) and what an analysis holds are
+ * this one rule.
+ *
+ * @param {Array<{id: string, _derived?: object}>} offered - The pages offered, expanded with the derived ones where those are
+ * @param {(pageId: string) => number} cellCountOf
+ * @returns {string[]}
+ */
+export function defaultPageIds(offered, cellCountOf) {
+  const withCells = offered.filter(page => page._derived === undefined && cellCountOf(page.id) > 0);
+  if (withCells.length > 0) return withCells.map(page => page.id);
+  const rest = offered.find(page => page._derived !== undefined && cellCountOf(page.id) > 0);
+  return rest === undefined ? [] : [rest.id];
 }

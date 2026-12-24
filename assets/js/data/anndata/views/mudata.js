@@ -31,7 +31,7 @@
 import { isArrayNode, isGroup } from '../../../formats/store.js';
 import { defaultModality } from '../../data-mapping.js';
 import { annDataOpeningPaths, attributeValue, encodingType, frameRows, storedElement } from '../elements.js';
-import { currentLayoutView, isOlderAnnDataLayout } from '../older-layouts.js';
+import { currentLayoutView } from '../older-layouts.js';
 import { loadFrameStructure } from '../dataframe.js';
 import { LayoutRefusal } from './refusal.js';
 import {
@@ -42,7 +42,7 @@ import {
   placedNumbers,
   placedObsColumn,
 } from './modalities.js';
-import { encodingAttrs, extendedFrame, frameIndex, joinPath, viewGroup } from './view-nodes.js';
+import { encodingAttrs, extendedFrame, frameIndex, joinPath, viewGroup, withoutUnitAxes } from './view-nodes.js';
 import { modalityKey } from '../element-slots.js';
 
 /** How the AnnData reader names a MuData store in messages. */
@@ -103,11 +103,11 @@ export async function muDataView(root, { name, signal = null, activity = null })
   const mod = root.get('mod');
   const names = modalityNames(mod);
   if (names.length === 0) {
-    throw new LayoutRefusal(`${name} is a MuData store with no modalities.`, { reason: 'no-modalities' });
+    throw new LayoutRefusal(`${name} is a MuData store with no modalities, so no matrix to show. In Python: mudata.MuData({'rna': adata}).write(new_path), then open the new file.`, { reason: 'no-modalities' });
   }
   const groups = new Map(await Promise.all(names.map(async item => {
     const group = mod.get(item);
-    return [item, isOlderAnnDataLayout(group) ? await currentLayoutView(group, { signal, activity }) : group];
+    return [item, await currentLayoutView(group, { signal, activity })];
   })));
   // Each obs frame's index (its rows) and nested column names, and the index of each data frame of a modality's rows.
   const framesOf = obsm => (isGroup(obsm) ? obsm.keys().map(key => obsm.get(key)).filter(node => encodingType(node) === 'dataframe') : []);
@@ -121,7 +121,7 @@ export async function muDataView(root, { name, signal = null, activity = null })
   })));
   const globalObs = root.get('obs');
   const nObs = frameRows(globalObs);
-  if (nObs === null) throw new LayoutRefusal(`${name} is a MuData store without a global obs.`, { reason: 'no-obs' });
+  if (nObs === null) throw new LayoutRefusal(`${name} is a MuData store without a global obs, the table of its cells. In Python: mudata.read(path).write(new_path) makes one; then open the new file.`, { reason: 'no-obs' });
   const maps = new Map(modalities.map(modality => [modality.name, cellMapOf(modality, nObs)]));
   // A modality's rows are placed only when the store says where they go.
   const placeable = modality => modality.obsmap !== null || modality.nCells === nObs;
@@ -145,7 +145,8 @@ export async function muDataView(root, { name, signal = null, activity = null })
     }
     const obsm = group.get('obsm');
     for (const key of isGroup(obsm) ? obsm.keys() : []) {
-      const array = obsm.get(key);
+      const stored = obsm.get(key);
+      const array = isArrayNode(stored) ? withoutUnitAxes(stored) : stored;
       if (encodingType(array) === 'dataframe' && frameRows(array) === modality.nCells) {
         const placed = modalityKey(modality.name, key);
         obsmAdded.set(placed, () => placedFrame(array, map, nObs, joinPath('/obsm', placed), frameIndex(globalObs)));

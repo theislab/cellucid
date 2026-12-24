@@ -1,9 +1,12 @@
 /**
- * Agents › Claude and ChatGPT (`app/agent/connect/`): this page's link to the
- * Cellucid relay, against a relay played by the spec (`helpers/relay-play.mjs`:
- * `page.routeWebSocket` on the deployed relay's `/tab`, so nothing leaves the
- * machine).
+ * Agents › Your AI app (`app/agent/connect/`): the app a person has and what it
+ * takes, and this page's link to the Cellucid relay, against a relay played by
+ * the spec (`helpers/relay-play.mjs`: `page.routeWebSocket` on the deployed
+ * relay's `/tab`, so nothing leaves the machine).
  *
+ * - The app chosen has its one press and its question, and is chosen again on
+ *   the next visit; what is the relay's shows with an app that works in this
+ *   tab, and with whichever app a connection comes from.
  * - The approval link (`#cellucid_connect=…`): its code leaves the address
  *   before anything runs, the browser pairs, the dialog says who asks and
  *   the code; Allow answers the relay, the panel says who is connected.
@@ -20,8 +23,9 @@
  * - A phone's width: the panel and the dialog fit without scrolling sideways.
  */
 import { expect, test } from './helpers/test.mjs';
-import { START, TRAJECTORY, expectSettledOn, observePage, startUrl } from './helpers/dataset-loading.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { NONE, START, TRAJECTORY, expectSettledOn, observePage, startUrl } from './helpers/dataset-loading.mjs';
+import { callUpStart, dismissWelcome } from './helpers/welcome.mjs';
+import { installClipboard } from './helpers/clipboard.mjs';
 import { openPhoneSheet } from './helpers/panels.mjs';
 import { SECRET_KEY, callTool, playRelay, received } from './helpers/relay-play.mjs';
 import { resultJson } from './helpers/agent-chat.mjs';
@@ -70,6 +74,15 @@ test('the approval link: its code leaves the address, Allow connects, Manage… 
   await expectSettledOn(page, START);
   // The relay hears which dataset the tab shows.
   await received(relay, 'state', message => message.dataset === START.name);
+  // Starting over closes the dataset and leaves the connection, which hears that none is shown.
+  await callUpStart(page);
+  const sent = relay.sent.length;
+  await page.locator('#welcome-modal .start-over').click();
+  await expect(page.locator('#dataset-name')).toHaveText(NONE.name);
+  await expect.poll(() => relay.sent.slice(sent).findLast(message => message.type === 'state')?.dataset).toBeNull();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#welcome-modal')).toBeHidden();
+  await expect(status(page)).toHaveText('Claude connected');
 
   await page.locator('#agent-connections-open-btn').click();
   const rows = page.locator('#agent-connections-list .agent-connection-row');
@@ -104,7 +117,7 @@ test('a typed code: a wrong one is said, a typed one warns, Deny and closing the
   await expect(status(page)).toHaveText('Not connected yet');
   expect(relay.opened).toBe(0);
   await page.locator('#agents-section > summary').click();
-  await expect(page.locator('#agent-connector-address')).toHaveValue('https://mcp.cellucid.com');
+  await expect(page.locator('#agent-app-open')).toHaveAttribute('href', /^https:\/\/claude\.ai\/.*connectorUrl=https%3A%2F%2Fmcp\.cellucid\.com$/);
 
   await page.locator('#agent-connect-code').fill('XYZ');
   await page.locator('#agent-connect-code').press('Enter');
@@ -155,6 +168,47 @@ test('a typed code: a wrong one is said, a typed one warns, Deny and closing the
   expect(errors).toEqual([]);
 });
 
+test('the app a person has: one press, one question, chosen again on the next visit until another app connects', async ({ page }) => {
+  const errors = await observePage(page);
+  await playRelay(page);
+  await page.addInitScript(installClipboard);
+  await page.goto(startUrl(), { waitUntil: 'domcontentloaded' });
+  await dismissWelcome(page);
+  await expectSettledOn(page, START);
+  await page.locator('#agents-section > summary').click();
+  const app = page.locator('#agent-app');
+  const relayOnly = [status(page), page.locator('#agent-connect-code-form'), page.locator('#agent-connections-open-btn')];
+  for (const part of relayOnly) await expect(part).toBeVisible();
+
+  await app.selectOption({ label: 'Claude Code' });
+  for (const part of relayOnly) await expect(part).toBeHidden();
+  await expect(page.locator('#agent-connect-permissions-change')).toBeVisible();
+  await expect(page.locator('#agent-app-open')).toHaveAttribute('href', /^claude-cli:/);
+  await page.locator('#agent-app-copy').click();
+  await expect(page.locator('#agent-app-next')).toHaveText('Copied: paste it in Claude Code.');
+  expect((await page.evaluate(() => window.__copied))[0]).toContain('https://www.cellucid.com/setup.md');
+  // A sample is open, no file of the person's: the question names none.
+  await expect(page.locator('#agent-app-question')).toHaveValue('Using Cellucid, analyze my file.');
+  await page.locator('#agent-app-question-copy').click();
+  await expect.poll(() => page.evaluate(() => window.__copied[1])).toBe('Using Cellucid, analyze my file.');
+  // What was said of one app is not said of the next.
+  await app.selectOption({ label: 'Codex' });
+  await expect(page.locator('#agent-app-next')).toBeEmpty();
+  await expect(page.locator('#agent-app-open')).toBeHidden();
+
+  await page.goto('about:blank');
+  await page.goto(`${startUrl()}#cellucid_connect=ABCD-EFGH`, { waitUntil: 'domcontentloaded' });
+  await expect(dialog(page)).toBeVisible();
+  await expect(app.locator('option:checked')).toHaveText('Claude (web, phone)');
+  await page.locator('#agent-approval-allow').click();
+  await expect(status(page)).toBeVisible();
+  await expect(status(page)).toHaveText('Claude connected');
+  // Shown for the connection, not chosen by the person: theirs is there again on the next visit.
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(app.locator('option:checked')).toHaveText('Codex');
+  expect(errors).toEqual([]);
+});
+
 test('the status line follows the link: offline and retrying, then back by itself', async ({ page }) => {
   const errors = await observePage(page);
   const relay = await playRelay(page, { refuseFirst: 2 });
@@ -185,7 +239,7 @@ test('a tool call through the relay runs as the agent: a dataset opened by name,
   await expect(status(page)).toHaveText('Ready · no agent yet');
 
   const listed = await callTool(page, relay, 'datasets_list', {});
-  expect(listed.result.isError).toBe(false);
+  expect(listed.result.isError, listed.result.content[0].text).toBe(false);
   const list = resultJson(listed.result.content[0].text);
   expect(list.open).toEqual({ name: START.name, kind: 'sample' });
   expect(list.samples.map(sample => sample.name)).toContain(TRAJECTORY.name);
@@ -197,28 +251,32 @@ test('a tool call through the relay runs as the agent: a dataset opened by name,
   expect(plainText(refused.result.content[0].text)).toMatch(/^There is no dataset "zebrafish": the samples are .*"Synthetic trajectory — 1D"/);
 
   const opened = await callTool(page, relay, 'dataset_open', { name: 'trajectory' });
-  expect(opened.result.isError).toBe(false);
+  expect(opened.result.isError, opened.result.content[0].text).toBe(false);
   expect(resultJson(opened.result.content[0].text)).toEqual({
     name: TRAJECTORY.name, kind: 'sample', cells: TRAJECTORY.cells, total_cells: TRAJECTORY.cells, genes: TRAJECTORY.genes,
-    saved_states: 0, already_open: false,
+    opening: null, saved_states: 0, already_open: false,
   });
   expect(opened.result._meta['cellucid/view'].dataset).toBe(TRAJECTORY.name);
   await expectSettledOn(page, TRAJECTORY);
   await received(relay, 'state', message => message.dataset === TRAJECTORY.name);
 
   const picture = await callTool(page, relay, 'view_picture', { width: 320, height: 240, legend: false });
-  expect(picture.result.isError).toBe(false);
+  expect(picture.result.isError, picture.result.content[0].text).toBe(false);
   expect(picture.result.content.map(item => item.type)).toEqual(['text', 'image']);
   expect(picture.result.content[1].mimeType).toBe('image/png');
   const body = resultJson(picture.result.content[0].text);
   expect(body.png).toMatchObject({ image: 1, mimeType: 'image/png' });
   // The size asked for is the box the plot fits in (as in a figure export): one side fills it,
-  // the other fits inside, and the plot keeps the view's shape as framed on screen.
+  // the other fits inside, and the plot keeps the shape of the view beside the sidebar.
   expect(body.plot.width).toBeLessThanOrEqual(320);
   expect(body.plot.height).toBeLessThanOrEqual(240);
   expect(body.plot.width === 320 || body.plot.height === 240).toBe(true);
-  const pane = await page.locator('#glcanvas').boundingBox();
-  expect(body.plot.width / body.plot.height).toBeCloseTo(pane.width / pane.height, 2);
+  const seen = await page.evaluate(() => {
+    const viewer = window._cellucidViewer;
+    const pane = viewer.getPresentedLayout().panes.find(each => each.viewId === viewer.getFocusedViewId());
+    return pane.visibleCssWidth / pane.visibleCssHeight;
+  });
+  expect(body.plot.width / body.plot.height).toBeCloseTo(seen, 2);
   expect(picture.result._meta['cellucid/view']).toMatchObject({ dataset: TRAJECTORY.name });
   // The agent's opening is no step of either history; its coloring is, labeled as Claude's, and the
   // history reads, undoes and shows steps through the same tools.

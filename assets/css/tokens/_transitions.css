@@ -3,14 +3,12 @@
 */
 
 :root {
-  --duration-instant: 0ms;
   --duration-fast: 150ms;
   --duration-normal: 300ms;
   --duration-slow: 450ms;
   /* One turn of a loading spinner. */
   --duration-spin: 900ms;
 
-  --easing-linear: linear;
   --easing-standard: ease;
   --easing-smooth: cubic-bezier(0.4, 0, 0.2, 1);
   --easing-out: cubic-bezier(0.16, 1, 0.3, 1);

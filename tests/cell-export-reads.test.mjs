@@ -12,6 +12,8 @@
  *   names, by original position (a root found by its name).
  * - `AnnDataReader.matrixRowsCost`: the export's price from the layout, the
  *   bytes a read of those rows fetches.
+ * - The highlighted cells' `.h5ad` holds each `obsm` element whole in `obsm`
+ *   (an array, a data frame, a sparse matrix), none of its columns in `obs`.
  * - The page's range cache keeps and looks up ranges in logarithmic time.
  * - `failureText`: never an empty failure (that no notification shows an
  *   error's words alone is `failure-wording-contract.test.mjs`).
@@ -35,6 +37,9 @@ import { bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { ReadActivity } from '../assets/js/formats/io/activity.js';
 import { toWire, fromWire } from '../assets/js/utils/error-wire.js';
+import { openDatasetStore } from '../assets/js/data/anndata/open.js';
+import { booleanAttribute, group, numericDataset, stringDataset, writeHdf5 } from '../assets/js/formats/hdf5/writer.js';
+import { exportHighlighted } from './helpers/cell-export-page.mjs';
 
 import { until } from './helpers/until.mjs';
 import { matrixRows } from './helpers/matrix-rows.mjs';
@@ -151,10 +156,10 @@ test('pipelined frees an arrived read\'s request worth at once: a slow head neve
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(asked.length > 2, `more reads asked while the head waits (${asked})`);
   assert.deepEqual(handled, []);
-  for (let i = 0; i < 10 && handled.length < 10; i++) {
+  await until(() => {
     for (const [start, resolve] of releases) resolve(start);
-    await new Promise(resolve => setImmediate(resolve));
-  }
+    return handled.length === 10;
+  }, 'every read handed out');
   await done;
   assert.deepEqual(handled, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], 'handed out in order');
 });
@@ -278,9 +283,10 @@ test('an .h5ad export says what it will read before it reads it, and its Cancel 
   let onCancel = null;
   const outcomes = [];
   const notifications = {
-    progress: (text, _percent, options) => { said.push({ message: text }); onCancel = options.onCancel; return 'card'; },
-    updateProgress: (_id, _percent, options) => { if (options.message !== undefined) said.push(options); },
+    progress: (title, _share, options) => { said.push({ title }); onCancel = options.onCancel; return 'card'; },
+    updateProgress: (_id, _share, parts) => said.push(parts),
     complete: (_id, message) => outcomes.push(['complete', message]),
+    cancelled: (_id, message) => outcomes.push(['cancelled', message]),
     fail: (_id, message) => outcomes.push(['fail', message]),
     dismiss: () => outcomes.push(['dismiss']),
     info: message => outcomes.push(['info', message]),
@@ -310,15 +316,14 @@ test('an .h5ad export says what it will read before it reads it, and its Cancel 
   dom.highlightsH5adButton.dispatchEvent(new Event('click'));
   // The export starts on a later task (it waits for the open cells): until it reads.
   await until(() => reading !== null, 'the export reading');
-  const line = said.find(entry => /reads/.test(entry.message ?? ''));
-  assert.ok(line, `the card says what it reads: ${JSON.stringify(said)}`);
-  assert.match(line.message, /Export the highlighted cells \(\.h5ad\) · reads 808 MB, ~8 min…/);
-  assert.match(line.details, /3 cells: 808 MB to read in about 24,462 requests; ~8 min 0 s over this connection as measured; 2.0 MB more is read from this browser's copy/);
+  assert.equal(said[0].title, 'Export the highlighted cells (.h5ad)');
+  const notes = said.findLast(entry => typeof entry.notes === 'string')?.notes;
+  assert.match(notes, /3 cells: 808 MB to read in about 24,462 requests; ~8 min 0 s over this connection as measured; 2.0 MB more is read from this browser's copy/);
   // Cancel: stopped, never failed, nothing saved.
   onCancel();
   reading(new Error('should not be shown'));
   await until(() => outcomes.length > 0, 'the export ended');
-  assert.deepEqual(outcomes, [['dismiss']]);
+  assert.deepEqual(outcomes.map(outcome => outcome[0]), ['cancelled']);
 });
 
 test('bytes a cell export alone reads are not kept in the page\'s memory; bytes any other read shares are', async () => {
@@ -460,4 +465,52 @@ test('an export reads the embedding rows of its listed cells alone, in their ord
   const chunks = new Set(fetched.slice(before).filter(key => key.startsWith('obsm/X_umap/')));
   const floor = new Set(listed.map(open => `obsm/X_umap/${Math.floor(fileRow(open) / 32)}.0`));
   assert.deepEqual([...chunks].sort(), [...floor].sort(), 'the listed cells\' chunks alone');
+});
+
+test('the highlighted cells\' .h5ad holds every obsm element whole in obsm, and no column of one in obs', async t => {
+  const nObs = 6;
+  const encoded = (type, version) => ({ 'encoding-type': type, 'encoding-version': version });
+  const numbers = (values, shape) => numericDataset('float32', shape, Float32Array.from(values), encoded('array', '0.2.0'));
+  const names = prefix => stringDataset(Array.from({ length: prefix === 'g' ? 2 : nObs }, (_, i) => `${prefix}${i}`), encoded('string-array', '0.2.0'));
+  const frame = (index, columns) => group(
+    { ...encoded('dataframe', '0.2.0'), _index: '_index', 'column-order': columns.map(([name]) => name) }, [['_index', index], ...columns]);
+  const pca = Array.from({ length: nObs * 4 }, (_, i) => i + 0.5);
+  const input = writeHdf5(group(encoded('anndata', '0.1.0'), [
+    ['X', numbers(Array.from({ length: nObs * 2 }, (_, i) => i), [nObs, 2])],
+    ['obs', frame(names('c'), [['score', numbers([0, 1, 2, 3, 4, 5], [nObs])]])],
+    ['var', frame(names('g'), [])],
+    ['obsm', group(encoded('dict', '0.1.0'), [
+      ['X_umap', numbers(Array.from({ length: nObs * 2 }, (_, i) => i), [nObs, 2])],
+      ['X_pca', numbers(pca, [nObs, 4])],
+      ['fates', frame(names('c'), [
+        ['alpha', numbers([0, 0.1, 0.2, 0.3, 0.4, 0.5], [nObs])],
+        ['fate', group({ ...encoded('categorical', '0.2.0'), ordered: booleanAttribute(false) }, [
+          ['codes', numericDataset('int8', [nObs], Int8Array.of(0, 1, 1, 0, -1, 1), encoded('array', '0.2.0'))],
+          ['categories', stringDataset(['Alpha', 'Beta'], encoded('string-array', '0.2.0'))],
+        ])],
+      ])],
+      ['motifs', group({ ...encoded('csc_matrix', '0.1.0'), shape: BigInt64Array.of(BigInt(nObs), 3n) }, [
+        ['data', numericDataset('float32', [3], Float32Array.of(7, 8, 9))],
+        ['indices', numericDataset('int32', [3], Int32Array.of(1, 4, 5))],
+        ['indptr', numericDataset('int64', [4], BigInt64Array.of(0n, 2n, 2n, 3n))],
+      ])],
+    ])],
+  ]));
+  const made = await exportHighlighted(t, { file: new File([input], 'in.h5ad') }, {
+    highlight: 'cellucid_highlight__Page__Lasso', cells: [1, 4, 5],
+    // A column deleted on the page takes nothing from the element of the file: the columns after it keep their place.
+    edited: state => { for (const key of ['X_pca[1]', 'motifs[1]']) state.deleteField('obs', state.getFields().findIndex(field => field.key === key)); },
+  });
+  const { root } = await openDatasetStore({ source: { file: new File([made.bytes], 'out.h5ad') } }, { decodedChunkCacheBytes: 16 * 2 ** 20 });
+  await root.load([''], {});
+  const read = async key => Array.from(await root.get(key).read(null, {}), Number);
+  assert.deepEqual([...root.get('obs').keys()].sort(), ['_index', 'cellucid_highlight__Page__Lasso', 'score']);
+  assert.deepEqual([...root.get('obsm').keys()].sort(), ['X_pca', 'X_umap', 'fates', 'motifs']);
+  assert.deepEqual(root.get('obsm/X_pca').shape, [3, 4]);
+  assert.deepEqual(await read('obsm/X_pca'), [1, 4, 5].flatMap(cell => pca.slice(cell * 4, cell * 4 + 4)));
+  assert.deepEqual(await read('obsm/fates/alpha'), [0.1, 0.4, 0.5].map(Math.fround));
+  assert.deepEqual(await read('obsm/fates/fate/codes'), [1, -1, 1]);
+  assert.deepEqual(await read('obsm/motifs/data'), [7, 8, 9]);
+  assert.deepEqual(await read('obsm/motifs/indices'), [0, 1, 2]);
+  assert.deepEqual(await read('obsm/motifs/indptr'), [0, 2, 2, 3]);
 });

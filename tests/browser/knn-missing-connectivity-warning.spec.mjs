@@ -20,7 +20,7 @@ const PREPARED_DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`
   + '&dataset=current-ui&acceptance=knn-missing-connectivity-warning-ci';
 
-const MISSING_GRAPH_MESSAGE = 'This dataset has no neighbor graph, so KNN drag cannot select by neighbors; use Proximity drag or Lasso.';
+const MISSING_GRAPH_MESSAGE = 'This dataset has no neighbor graph, so Neighbors cannot select; use Within radius or Lasso.';
 
 const h5adFixturePath = path.join(
   path.dirname(fileURLToPath(import.meta.url)),

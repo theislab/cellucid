@@ -587,7 +587,7 @@ test('failed streamed R32UI replacement rolls back publication, restores unpack 
       replacement,
       'replacement draw order',
     ),
-    /WebGL|texture|cleanup|publication|upload/i,
+    { code: 'slot-map-upload-cleanup' },
   );
 
   assert.strictEqual(fixture.renderer._liveOrder, accepted);

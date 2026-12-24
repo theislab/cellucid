@@ -15,6 +15,7 @@ import {
   readPositionXYZ,
   requirePositionArray,
 } from '../data/position-layout.js';
+import { ContractError } from '../utils/errors.js';
 
 /** Seconds a press must be held before a shot starts building charge. */
 const PROJECTILE_MIN_CHARGE_SECONDS = 0.08;
@@ -187,7 +188,7 @@ export function createProjectileSystem({
   function queryNearbyPoints(center, radius, maxResults = 64) {
     const positionsArray = getPositionsArray();
     if (!(positionsArray instanceof Float32Array) || positionsArray.length < 3) {
-      throw new TypeError(
+      throw new ContractError('projectile-positions',
         'Projectile collision queries require the published Float32 position array.'
       );
     }
@@ -209,9 +210,9 @@ export function createProjectileSystem({
       spatialIndex.dimensionLevel !== dimLevel ||
       positionsArray.length !== spatialIndex.pointCount * dimLevel
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Projectile collision spatial index does not own the published ${dimLevel}D positions.`
-      );
+      ), { code: 'projectile-index' });
     }
     const indices = spatialIndex.queryRadius(center, radius, maxResults);
     return indices.map((idx) => ({
@@ -309,7 +310,7 @@ export function createProjectileSystem({
       !viewportInfo.cameraAxes ||
       !viewportInfo.cameraPosition
     ) {
-      throw new TypeError('A projectile requires the pane camera it is fired from.');
+      throw new ContractError('projectile-camera', 'A projectile requires the pane camera it is fired from.');
     }
     const now = performance.now();
     if (now - lastShotTime < SHOT_COOLDOWN_SECONDS * 1000) return;
@@ -681,6 +682,7 @@ export function createProjectileSystem({
     sizeAttenuation,
     fov,
     pointSizeMax,
+    pixelRatio,
   }) {
     if (projectilePointCount === 0) return;
 
@@ -694,6 +696,9 @@ export function createProjectileSystem({
     gl.uniform1f(centroidUniformLocations.sizeAttenuation, sizeAttenuation);
     gl.uniform1f(centroidUniformLocations.pointScale, pointScaleFor(viewportHeight, fov));
     gl.uniform1f(centroidUniformLocations.pointSizeMax, pointSizeMax);
+    gl.uniform1f(centroidUniformLocations.pointPixelRatio, pixelRatio);
+    // A projectile is a lit sphere in every view.
+    gl.uniform1f(centroidUniformLocations.lightingStrength, 1);
 
     gl.bindVertexArray(projectileVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, projectilePositionBuffer);
@@ -724,6 +729,7 @@ export function createProjectileSystem({
     sizeAttenuation,
     fov,
     pointSizeMax,
+    pixelRatio,
   }) {
     const count = impactFlashes.length;
     if (count === 0) return;
@@ -737,6 +743,9 @@ export function createProjectileSystem({
     gl.uniform1f(centroidUniformLocations.sizeAttenuation, sizeAttenuation);
     gl.uniform1f(centroidUniformLocations.pointScale, pointScaleFor(viewportHeight, fov));
     gl.uniform1f(centroidUniformLocations.pointSizeMax, pointSizeMax);
+    gl.uniform1f(centroidUniformLocations.pointPixelRatio, pixelRatio);
+    // A projectile is a lit sphere in every view.
+    gl.uniform1f(centroidUniformLocations.lightingStrength, 1);
 
     let renderFailure;
     try {
@@ -774,10 +783,10 @@ export function createProjectileSystem({
       configureStraightAlphaBlending(gl);
     } catch (settlementFailure) {
       if (renderFailure !== undefined) {
-        throw new AggregateError(
+        throw Object.assign(new AggregateError(
           [renderFailure, settlementFailure],
           'Projectile impact rendering and blend-state settlement both failed.'
-        );
+        ), { code: 'projectile-impact-blend-restore' });
       }
       throw settlementFailure;
     }
@@ -828,7 +837,7 @@ export function createProjectileSystem({
 
     // Clear previous frame's indicator area
     lassoCtx.clearRect(cx - 30, cy - 30, 60, 60);
-    // The overlay is hidden while empty (highlight-renderer.js).
+    // The overlay is hidden while empty (selection-overlay.js).
     const overlayStyle = lassoCtx.canvas?.style;
     if (overlayStyle && overlayStyle.display !== '') overlayStyle.display = '';
 
@@ -993,7 +1002,7 @@ export function createProjectileSystem({
     setEnabled(enabled) {
       const nextEnabled = !!enabled;
       if (nextEnabled && disposeRequested) {
-        throw new Error('A disposing projectile system cannot be re-enabled.');
+        throw Object.assign(new Error('A disposing projectile system cannot be re-enabled.'), { code: 'projectiles-disposing' });
       }
       projectilesEnabled = nextEnabled;
       if (!nextEnabled) cancelCharging();
@@ -1128,10 +1137,10 @@ export function createProjectileSystem({
       projectilePointCount = 0;
 
       if (failures.length > 0) {
-        throw new AggregateError(
+        throw Object.assign(new AggregateError(
           failures,
           `Projectile disposal failed for ${failures.length} owned resource(s).`
-        );
+        ), { code: 'projectile-disposal-incomplete' });
       }
       disposed = true;
       return true;

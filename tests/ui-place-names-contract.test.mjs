@@ -11,7 +11,9 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { ALL_OPEN_CELLS, PAGES, VARIABLE_TYPE_LABELS, VISIBLE_CELLS } from '../assets/js/words/data-names.js';
 import { PLACES, placePath } from '../assets/js/words/place-names.js';
+import { SELECTION_TOOLS } from '../assets/js/words/selection-tool-names.js';
 import { parsePage } from './helpers/parsed-page.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -37,6 +39,14 @@ function sourceFiles(directory) {
   }
   return files;
 }
+
+test('every selection tool\'s button says its name from the one word list', () => {
+  const buttons = PAGE.querySelectorAll('#highlight-mode [data-mode]');
+  assert.deepEqual(
+    buttons.map(button => [button.getAttribute('data-mode'), textOf(button)]),
+    Object.entries(SELECTION_TOOLS).map(([mode, tool]) => [mode, tool.name]),
+  );
+});
 
 test('every place is named as its heading in index.html writes it', () => {
   for (const [key, place] of Object.entries(PLACES)) {
@@ -77,4 +87,20 @@ test('no message names a place in words of its own', () => {
     });
   }
   assert.deepEqual(found, [], 'name the place with PLACES (words/place-names.js)');
+});
+
+test('Color by calls its menus as an analysis does; every analysis calls the cells and the pages it takes by one name', async () => {
+  const labelOf = id => textOf(PAGE.querySelectorAll('label').find(label => label.getAttribute('for') === id));
+  assert.equal(labelOf('categorical-field'), VARIABLE_TYPE_LABELS.categorical_obs);
+  assert.equal(labelOf('continuous-field'), VARIABLE_TYPE_LABELS.continuous_obs);
+  const { ANALYSIS_MODES } = await import('../assets/js/app/analysis/options/analysis-modes.js');
+  const named = { all: ALL_OPEN_CELLS, visible: VISIBLE_CELLS, pages: PAGES };
+  const wrong = [];
+  for (const mode of ANALYSIS_MODES.filter(({ options }) => options !== null)) {
+    for (const entry of mode.options.entries.filter(({ key, choices }) => (key === 'cells' || key === 'compare') && choices !== undefined)) {
+      const offered = typeof entry.choices === 'function' ? entry.choices({ pages: [], categoricalFields: [], numericFields: [] }, mode.options.defaults()) : entry.choices;
+      for (const { value, label } of offered) if (named[value] !== undefined && label !== named[value]) wrong.push([mode.name, entry.key, value, label]);
+    }
+  }
+  assert.deepEqual(wrong, []);
 });

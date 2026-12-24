@@ -45,9 +45,9 @@ test('every cell open, or nothing open, records nothing', () => {
 
 test('a malformed record is refused', () => {
   const record = captureCellSubsetRecord(managerWith({ nObs: SPEC.nObs, kept: KEPT, spec: SPEC }));
-  assert.throws(() => decodeCellSubsetRecord({ ...record, extra: 1 }, 'cells'), /extra|exactly/);
-  assert.throws(() => decodeCellSubsetRecord({ ...record, digest: '0'.repeat(16) }, 'cells'), /digest/);
-  assert.throws(() => decodeCellSubsetRecord({ ...record, spec: { ...SPEC, k: SPEC.k + 1 } }, 'cells'), /specification keeps/);
-  assert.throws(() => decodeCellSubsetRecord({ ...record, kept: '!!' }, 'cells'), /base64/);
-  assert.throws(() => decodeCellSubsetRecord({ ...record, spec: { ...SPEC, nObs: 10 } }, 'cells'), /beyond|no subsample/);
+  assert.throws(() => decodeCellSubsetRecord({ ...record, extra: 1 }, 'cells'), { code: 'record-keys' });
+  assert.throws(() => decodeCellSubsetRecord({ ...record, digest: '0'.repeat(16) }, 'cells'), { code: 'session-cells-digest' });
+  assert.throws(() => decodeCellSubsetRecord({ ...record, spec: { ...SPEC, k: SPEC.k + 1 } }, 'cells'), { code: 'session-cells-kept-count' });
+  assert.throws(() => decodeCellSubsetRecord({ ...record, kept: '!!' }, 'cells'), { code: 'session-cells-kept' });
+  assert.throws(() => decodeCellSubsetRecord({ ...record, spec: { ...SPEC, nObs: 10 } }, 'cells'), { code: 'subsample-keeps-every-cell' });
 });

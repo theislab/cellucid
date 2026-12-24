@@ -2,13 +2,15 @@
  * @fileoverview Actions on fields and their labels: rename a field or put
  * its name back, delete, restore and purge it, duplicate it, make a field
  * from highlight pages, take a column a notebook pushes, build the community
- * annotation's consensus column, rename, merge and delete categories, group
- * a column's categories into a new column, and keep a gene set.
+ * annotation's consensus column, rename, order, merge and delete categories,
+ * group a column's categories into a new column, give the categories what a
+ * table says of them (the age of each donor), cut a numeric column or a gene
+ * into one, combine several into one, and keep a gene set.
  *
  * Every field, category, page and gene is named, never placed: a step
  * replays on another dataset that has the same names. The implementations
  * are the state's (`app/state/field-actions/`) and the field selector's
- * (duplicating shows the copy, as the toolbar does).
+ * (duplicating shows the copy, as the page does).
  *
  * `touches` lists every domain a handler can change. A field's name is how
  * the other domains name it (the coloring, its filters and colors, a
@@ -16,31 +18,57 @@
  * touches those too.
  *
  * A column of an `obsm` element offered as a field (`X_pca[3]`,
- * `palantir_fate_probabilities[Beta]`) is read, never edited: a rename, a
- * delete and a category's rename, merge or delete act on a column of `obs`,
- * which Python and R apply to `obs`, and an `obsm` column has none (an
- * array's column has no name to change). Those actions refuse it with one
- * sentence (`obsmColumnRefusal`); duplicating it makes a field of the
+ * `palantir_fate_probabilities[Beta]`) is read, never edited: a delete and a
+ * category's rename, merge or delete act on a column of `obs`, and so does a
+ * rename, for an array's column has no name to change and a table's is what
+ * its author called it. One is renamed: a column of a table computed here
+ * whose columns are only numbered (`X_cnmf[Program 3]`,
+ * `define-method.js` `groups`), which a person names once they know what it
+ * is. Those actions refuse any other with one sentence
+ * (`readOnlyFieldRefusal`), as they do a feature of a modality the data
+ * mapping does not map (`prot:CD3`); duplicating one makes a field of the
  * person's own.
  *
  * @module app/actions/definitions/fields
  */
 
-import { defineAction, valuesOnlyUpgrade } from '../catalog.js';
-import { formatCountOf } from '../../../utils/format-units.js';
+import { defineAction } from '../catalog.js';
+import { isModalityFeature } from '../../utils/field-identity.js';
+import { formatBound, formatCountOf } from '../../../utils/format-units.js';
 import { PLAIN_QUOTE, quoteName } from '../targets/names.js';
-import { CATEGORY_FIELD, CATEGORY_LABEL, FIELD, categoriesInSentence, fieldArgument, fieldWords } from './params.js';
+import { viewWords } from '../targets/views.js';
+import { CATEGORY_FIELD, CATEGORY_LABEL, FIELD, OTHER_CATEGORY_LABEL, VIEW, categoriesInSentence, fieldArgument, fieldWords } from './params.js';
 import { UNASSIGNED_LABEL } from '../../utils/field-constants.js';
+import { labelOfParts } from '../../utils/label-utils.js';
 
 /**
- * What a grouping makes, in one list: "Progenitor, Endocrine and Other";
- * past three groups counted, "4 groups and non-epithelial". The rest is its
- * own category unless it names a group (the rest joins that group).
+ * What a grouping makes, in one list: "Progenitor, Endocrine and Other".
+ * The rest is its own category unless it names a group (the rest joins that
+ * group).
  */
 function groupedIntoWords(labels, rest, quote) {
-  if (rest === null || labels.includes(rest)) return categoriesInSentence(labels, quote, ['group', 'groups']);
-  if (labels.length > 3) return `${categoriesInSentence(labels, quote, ['group', 'groups'])} and ${quote.bare(rest)}`;
-  return `${labels.map(quote.bare).join(', ')} and ${quote.bare(rest)}`;
+  return categoriesInSentence(rest === null || labels.includes(rest) ? labels : [...labels, rest], quote);
+}
+
+/** Where a cut lies: "at 5 and 10", or "into 4 quantiles". */
+function cutWords({ edges, parts }) {
+  if (edges === undefined) return `into ${parts} quantiles`;
+  const texts = edges.map(formatBound);
+  return `at ${texts.length === 1 ? texts[0] : `${texts.slice(0, -1).join(', ')} and ${texts.at(-1)}`}`;
+}
+
+/** The orders `category.order` finds itself, each with how a sentence says it. */
+const CATEGORY_ORDER_WORDS = new Map([
+  ['default', 'in their default order'],
+  ['name', 'by name'],
+  ['cells', 'by their cells'],
+]);
+
+/** Columns in one list: "age and sex", past three "age, sex, dose and 4 more". */
+function columnsWords(columns, quote) {
+  const names = columns.map(({ name }) => quote.bare(name));
+  const shown = names.length > 4 ? [...names.slice(0, 3), formatCountOf(names.length - 3, 'more', 'more')] : names;
+  return shown.length === 1 ? shown[0] : `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}`;
 }
 
 const CONSENSUS_STATUSES = Object.freeze(['consensus', 'disputed', 'pending']);
@@ -68,19 +96,35 @@ const whichArgument = p => (p.which === undefined ? '' : `, which=${p.which}`);
 /** A field deleted: its label and its sentence. */
 const deletedWords = (p, outcome, quote = PLAIN_QUOTE) => `Deleted ${fieldWords(p.field, quote)}`;
 
+/** Whether a field is a numbered column of a table computed here, which a person may name (module overview). */
+export const isNumberedColumn = field => (field.obsm ?? null) !== null && field._groupsOf !== undefined;
+
 /**
  * Why the field `field` is not renamed, deleted or edited, its names marked
  * (`quoteName`, as a refusal's sentence is): it is a column of an `obsm`
- * element (its `obsm`, `{key, column}`); null for any other field.
+ * element (its `obsm`, `{key, column}`), or a feature of a modality the data
+ * mapping does not map; null for any other field, and for
+ * the `rename` of a numbered one.
  *
- * @param {{key: string, obsm?: {key: string, column: number|string}|null}} field
- * @returns {string|null}
+ * @param {{key: string, obsm?: {key: string, column: number|string}|null, _sourceField?: object|null, _groupsOf?: string|null}} field
+ * @param {{rename?: boolean}} [options]
+ * @returns {{message: string, code: string}|null}
  */
-export function obsmColumnRefusal(field) {
-  if (field.obsm === null || field.obsm === undefined) return null;
+export function readOnlyFieldRefusal(field, { rename = false } = {}) {
+  if (isModalityFeature(field)) {
+    return {
+      message: `${quoteName(field.key)} is a feature of ${quoteName(field._sourceField.modality)}, shown beside the genes of the modality mapped: map ${quoteName(field._sourceField.modality)} (Data mapping) to rename or delete it, or duplicate it to make a field of your own.`,
+      code: 'field-other-modality',
+    };
+  }
+  if (field.obsm === null || field.obsm === undefined || (rename && isNumberedColumn(field))) return null;
   const { key, column } = field.obsm;
   const which = typeof column === 'number' ? `column ${column}` : `the column ${quoteName(column)}`;
-  return `${quoteName(field.key)} is ${which} of obsm[${quoteName(key)}]: it is read as a field, and only a column of obs is renamed, deleted or edited. Duplicate it to make a field of your own.`;
+  const changes = isNumberedColumn(field) ? 'deleted or edited' : 'renamed, deleted or edited';
+  return {
+    message: `${quoteName(field.key)} is ${which} of obsm[${quoteName(key)}]: it is read as a field, and only a column of obs is ${changes}. Duplicate it to make a field of your own.`,
+    code: 'field-obsm-column',
+  };
 }
 
 /** What a field's name reaches besides the field itself. */
@@ -92,7 +136,7 @@ export const fieldActions = Object.freeze([
   defineAction({
     type: 'field.rename',
     title: 'Rename a field',
-    summary: 'Give a column of the cells or a gene another name; its original name stays known, and renaming it back to that name restores it.',
+    summary: 'Give a column of the cells, a gene or a gene program (X_cnmf[Program 3]; name: what it is) another name; its original name stays known, and renaming it back to that name restores it.',
     group: 'Fields',
     params: {
       type: 'object', additionalProperties: false, required: ['field', 'name'],
@@ -103,6 +147,7 @@ export const fieldActions = Object.freeze([
     reads: [],
     context: ['mapping'],
     effect: 'state',
+    outcome: { name: 'name' },
     describe: (p, outcome, quote = PLAIN_QUOTE) => `Renamed: ${quote.bare(p.name)}`,
     sentence: (p, outcome, quote = PLAIN_QUOTE) => `Renamed ${fieldWords(p.field, quote)} to ${quote.bare(p.name)}`,
     code: p => `rename_field(${fieldArgument(p.field)}, ${JSON.stringify(p.name)})`,
@@ -120,6 +165,7 @@ export const fieldActions = Object.freeze([
     reads: [],
     context: ['mapping'],
     effect: 'state',
+    outcome: { name: 'name' },
     describe: (p, outcome, quote = PLAIN_QUOTE) => (typeof outcome?.name === 'string'
       ? `Renamed: ${quote.bare(outcome.name)}`
       : 'Restored the name'),
@@ -141,6 +187,7 @@ export const fieldActions = Object.freeze([
     reads: [],
     context: ['mapping'],
     effect: 'state',
+    outcome: { name: 'name' },
     describe: deletedWords,
     sentence: deletedWords,
     code: p => `delete_field(${fieldArgument(p.field)})`,
@@ -150,10 +197,7 @@ export const fieldActions = Object.freeze([
     title: 'Restore a deleted field',
     summary: 'Bring back a deleted field under its name, as it was when deleted.',
     group: 'Fields',
-    // Version 2 added `which` (the nth deleted field of a name); a version-1
-    // step named the only one, which version 2 reads the same.
     version: 2,
-    upgrade: { 1: params => params },
     params: {
       type: 'object', additionalProperties: false, required: ['field'],
       properties: { field: { ...FIELD, description: 'The deleted field by the name it had when deleted.' }, which: DELETED_WHICH },
@@ -162,6 +206,7 @@ export const fieldActions = Object.freeze([
     reads: [],
     context: ['mapping'],
     effect: 'state',
+    outcome: { name: 'name' },
     describe: (p, outcome, quote = PLAIN_QUOTE) => `Restored ${fieldWords(p.field, quote)}`,
     sentence: (p, outcome, quote = PLAIN_QUOTE) => `Restored ${fieldWords(p.field, quote)}${whichWords(p)}`,
     code: p => `restore_field(${fieldArgument(p.field)}${whichArgument(p)})`,
@@ -171,10 +216,7 @@ export const fieldActions = Object.freeze([
     title: 'Delete a deleted field for good',
     summary: 'Delete a deleted field for good (Deleted fields › Delete for good…): it leaves Deleted fields and can no longer be restored there (undo still brings it back).',
     group: 'Fields',
-    // Version 2 added `which` (the nth deleted field of a name); a version-1
-    // step named the only one, which version 2 reads the same.
     version: 2,
-    upgrade: { 1: params => params },
     params: {
       type: 'object', additionalProperties: false, required: ['field'],
       properties: { field: { ...FIELD, description: 'The deleted field by the name it had when deleted.' }, which: DELETED_WHICH },
@@ -183,6 +225,7 @@ export const fieldActions = Object.freeze([
     reads: [],
     context: ['mapping'],
     effect: 'state',
+    outcome: { name: 'name' },
     describe: (p, outcome, quote = PLAIN_QUOTE) => `Purged ${fieldWords(p.field, quote)}`,
     sentence: (p, outcome, quote = PLAIN_QUOTE) => `Deleted ${fieldWords(p.field, quote)}${whichWords(p)} for good`,
     code: p => `purge_field(${fieldArgument(p.field)}${whichArgument(p)})`,
@@ -190,13 +233,15 @@ export const fieldActions = Object.freeze([
   defineAction({
     type: 'field.duplicate',
     title: 'Duplicate a field',
-    summary: 'Copy a column of the cells or a gene as a new field (named "<name> (copy)" unless a name is given) and color by the copy.',
+    version: 2,
+    summary: 'Copy a column of the cells or a gene as a new field (named "<name> (copy)" unless a name is given), as one view shows it, and color that view by the copy.',
     group: 'Fields',
     params: {
       type: 'object', additionalProperties: false, required: ['field'],
       properties: {
         field: FIELD,
         name: { ...NAME, description: 'The copy\'s name; by default "<name> (copy)", numbered when taken.' },
+        view: { ...VIEW, description: 'The view: "View N" as the Compare views list numbers it; the selected view when left out.' },
       },
     },
     touches: NAMED_FIELD_DOMAINS,
@@ -204,18 +249,17 @@ export const fieldActions = Object.freeze([
     // in the expression values shown).
     reads: ['mapping', 'expression', 'cells'],
     effect: 'state',
+    outcome: { name: 'name', label: 'name' },
     describe: (p, outcome, quote = PLAIN_QUOTE) => `Duplicated ${fieldWords(p.field, quote)}`,
-    sentence: (p, outcome, quote = PLAIN_QUOTE) => `Duplicated ${fieldWords(p.field, quote)} as ${quote.bare(outcome?.name ?? p.name ?? `${p.field.key} (copy)`)}`,
-    code: p => `duplicate_field(${fieldArgument(p.field)}${p.name === undefined ? '' : `, name=${JSON.stringify(p.name)}`})`,
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => `Duplicated ${fieldWords(p.field, quote)} as ${quote.bare(outcome?.name ?? p.name ?? `${p.field.key} (copy)`)}${p.view === undefined ? '' : ` in ${viewWords(p.view, outcome?.label, quote)}`}`,
+    code: p => `duplicate_field(${fieldArgument(p.field)}${p.name === undefined ? '' : `, name=${JSON.stringify(p.name)}`}${p.view === undefined ? '' : `, view=${JSON.stringify(p.view)}`})`,
   }),
   defineAction({
     type: 'field.create-from-pages',
     title: 'Make a field from highlight pages',
     summary: 'A new categorical column whose categories are highlight pages, shown at once: each page\'s cells take its label; cells on several pages follow the overlap rule; cells on none keep their category of rest when it is given (refine an annotation: a page per new label, every other cell keeps its label), else take uncovered_label, a category only when there are such cells.',
     group: 'Fields',
-    // Version 2 added `rest`; a version-1 step had none, which version 2 reads the same.
     version: 2,
-    upgrade: { 1: params => params },
     params: {
       type: 'object', additionalProperties: false, required: ['key', 'pages'],
       properties: {
@@ -254,6 +298,7 @@ export const fieldActions = Object.freeze([
     // Its categories are the pages' cells; the open cells outside them are uncovered.
     reads: ['highlights', 'cells'],
     effect: 'state',
+    outcome: { name: 'name', categories: 'count', conflicts: 'count', uncovered: 'count', cells: 'count' },
     describe: (p, outcome, quote = PLAIN_QUOTE) => `Made column ${quote.bare(p.key)}`,
     sentence: (p, outcome, quote = PLAIN_QUOTE) => `Made ${quote.bare(p.key)} from ${formatCountOf(p.pages.length, 'highlight page')}${p.rest === undefined ? '' : `, the rest as ${fieldWords(p.rest, quote)}`}`,
     code: p => `field_from_pages(${JSON.stringify(p.key)}, {${p.pages.map(e => `${JSON.stringify(e.page)}: ${JSON.stringify(e.label)}`).join(', ')}}${p.overlap === undefined ? '' : `, overlap=${JSON.stringify(p.overlap)}`}${p.rest === undefined ? '' : `, rest=${fieldArgument(p.rest)}`})`,
@@ -261,8 +306,9 @@ export const fieldActions = Object.freeze([
   defineAction({
     type: 'field.push',
     title: 'Add a column of values',
-    summary: 'A notebook\'s column as a field of the cells: categorical (codes into its categories) or continuous; a later push of the same name replaces it.',
+    summary: 'A column of a notebook, or of a table with a row for each cell, as a field of the cells: categorical (codes into its categories) or continuous; a later one of the same name and origin replaces it.',
     group: 'Fields',
+    version: 2,
     params: {
       type: 'object', additionalProperties: false, required: ['key', 'kind', 'categories', 'n_obs', 'cells', 'values'],
       properties: {
@@ -281,14 +327,17 @@ export const fieldActions = Object.freeze([
           type: 'array', items: { type: 'number' }, 'x-values': true,
           description: 'One value per cell named: a code (categorical) or a number (continuous).',
         },
+        from: { type: 'string', minLength: 1, description: 'The table the values are from ("clonotypes.csv"); left out for a notebook\'s.' },
+        note: { type: 'string', minLength: 1, description: 'With "from": what must be known to read the column (which cells have no value, and why), kept with it. Its first sentence stands in the legend.' },
       },
     },
     touches: ['field-overlays', 'active-field', 'filters', 'colors'],
     reads: [],
     context: ['cells'],
     effect: 'state',
+    outcome: { name: 'name', kind: 'setting', id: 'name' },
     describe: (p, outcome, quote = PLAIN_QUOTE) => `Added column ${quote.bare(p.key)}`,
-    sentence: (p, outcome, quote = PLAIN_QUOTE) => `Added the ${p.kind} column ${quote.bare(p.key)}`,
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => `Added the ${p.kind} column ${quote.bare(p.key)}${p.from === undefined ? '' : ` from ${quote.bare(p.from)}`}`,
     code: p => `push_column(${JSON.stringify(p.key)}, kind=${JSON.stringify(p.kind)})`,
   }),
   defineAction({
@@ -297,13 +346,6 @@ export const fieldActions = Object.freeze([
     summary: 'The community annotation\'s consensus for a categorical column as a column of its own: each cell gets the agreed label of its category, or the status of a category without one (disputed, pending); built again under the same name, it is replaced. The outcome of each category is named in the parameters, so it replays by name on any dataset with the same column and categories.',
     group: 'Fields',
     version: 2,
-    // Version 1 named one consensus code per cell (the column as built), not
-    // the outcome of each category: what a cell's category was is not in it,
-    // so no parameters of version 2 can be made from it. Its steps put their
-    // values back on the dataset they were built on, and are flagged on another.
-    upgrade: {
-      1: valuesOnlyUpgrade('It was built by an earlier Cellucid as one value per cell, so it is not applied again by name; on the dataset it was built on its values are put back. Build the consensus column again here.'),
-    },
     params: {
       type: 'object', additionalProperties: false, required: ['key', 'field', 'mapping', 'settings', 'provenance'],
       properties: {
@@ -346,6 +388,7 @@ export const fieldActions = Object.freeze([
     reads: [],
     context: ['cells'],
     effect: 'state',
+    outcome: { name: 'name', of: 'name', replaced: 'setting' },
     describe: () => 'Built the consensus',
     sentence: (p, outcome, quote = PLAIN_QUOTE) => `Built the consensus column ${quote.bare(p.key)} of ${quote.bare(p.field.key)}`,
     code: p => `consensus_column(${JSON.stringify(p.key)}, of=${JSON.stringify(p.field.key)}, mapping={${p.mapping.map(e => `${JSON.stringify(e.category)}: ${JSON.stringify(e.status === 'consensus' ? e.label : e.status)}`).join(', ')}})`,
@@ -353,7 +396,7 @@ export const fieldActions = Object.freeze([
   defineAction({
     type: 'category.rename',
     title: 'Rename a category',
-    summary: 'Give one category of a categorical column another label; its original label stays known.',
+    summary: 'Give one category of a categorical column another label; its original label stays known. To name several, as clusters by cell type: field_group, in one step.',
     group: 'Fields',
     params: {
       type: 'object', additionalProperties: false, required: ['field', 'category', 'name'],
@@ -366,32 +409,59 @@ export const fieldActions = Object.freeze([
     touches: ['field-overlays', 'filters', 'colors', 'highlights', 'views'],
     reads: [],
     effect: 'state',
+    outcome: { name: 'name' },
     describe: (p, outcome, quote = PLAIN_QUOTE) => `Renamed: ${quote.bare(p.name)}`,
     sentence: (p, outcome, quote = PLAIN_QUOTE) => `Renamed ${quote.bare(p.category)} to ${quote.bare(p.name)} in ${quote.bare(p.field.key)}`,
     code: p => `rename_category(${JSON.stringify(p.field.key)}, ${JSON.stringify(p.category)}, ${JSON.stringify(p.name)})`,
   }),
   defineAction({
+    type: 'category.order',
+    title: 'Order the categories',
+    summary: 'The order the categories of a categorical column are listed in, in every view: its legend, the figures, the plots and tables of the analyses, every list of its groups and what is exported. No cell, color or result changes.',
+    group: 'Fields',
+    params: {
+      type: 'object', additionalProperties: false, required: ['field', 'order'],
+      properties: {
+        field: CATEGORY_FIELD,
+        order: {
+          oneOf: [
+            { type: 'string', enum: [...CATEGORY_ORDER_WORDS.keys()] },
+            { type: 'array', minItems: 1, uniqueItems: true, items: CATEGORY_LABEL },
+          ],
+          description: 'The categories to list first, in this order (the others follow as they are listed now); or default (the file\'s order, or that the column was made with), name (T2 before T10) or cells (the most cells first).',
+          examples: [['CD4 T cells', 'CD8 T cells', 'B cells']],
+        },
+      },
+    },
+    touches: ['field-overlays'],
+    reads: [],
+    context: ['cells'],
+    effect: 'state',
+    outcome: { categories: 'count' },
+    describe: (p, outcome, quote = PLAIN_QUOTE) => `Ordered ${quote.bare(p.field.key)}`,
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => `Listed the categories of ${quote.bare(p.field.key)} ${Array.isArray(p.order) ? 'in an order set by hand' : CATEGORY_ORDER_WORDS.get(p.order)}`,
+    code: p => `order_categories(${JSON.stringify(p.field.key)}, ${Array.isArray(p.order) ? `[${p.order.map(category => JSON.stringify(category)).join(', ')}]` : JSON.stringify(p.order)})`,
+  }),
+  defineAction({
     type: 'category.merge',
     title: 'Merge two categories',
-    // Version 2 adds the merged category's name (label); a version 1 step
-    // named none, so it is the same merge with the legend's naming.
     version: 2,
-    upgrade: { 1: params => params },
-    summary: 'Move every cell of one category into another. The merged category is named "merged <category> + <into>" (as the legend\'s drag names it) unless label names it: give label the into category\'s own name to keep it. A column from the file becomes a new column (the original moves to Deleted fields); a column made in the app is edited in place.',
+    summary: 'Move every cell of one category into another. The merged category is named "<category> + <into>" (as the legend\'s drag names it) unless label names it: give label the into category\'s own name to keep it. A column from the file becomes a new column (the original moves to Deleted fields); a column made in the app is edited in place.',
     group: 'Fields',
     params: {
       type: 'object', additionalProperties: false, required: ['field', 'category', 'into'],
       properties: {
         field: CATEGORY_FIELD,
         category: { ...CATEGORY_LABEL, description: 'The category whose cells move.' },
-        into: { ...CATEGORY_LABEL, examples: ['B cells'], description: 'The category they join.' },
-        label: { ...CATEGORY_LABEL, description: 'The merged category\'s name; "merged <category> + <into>" when left out.' },
+        into: { ...OTHER_CATEGORY_LABEL, description: 'The category they join.' },
+        label: { ...CATEGORY_LABEL, description: 'The merged category\'s name; "<category> + <into>" when left out.' },
       },
     },
     touches: NAMED_FIELD_DOMAINS,
     reads: [],
     context: ['cells'],
     effect: 'state',
+    outcome: { name: 'name', merged: 'name', in_place: 'setting', cells: 'count' },
     describe: (p, outcome, quote = PLAIN_QUOTE) => `Merged into ${quote.bare(p.label ?? p.into)}`,
     sentence: (p, outcome, quote = PLAIN_QUOTE) => `Merged ${quote.bare(p.category)} into ${quote.bare(p.into)}${p.label === undefined || p.label === p.into ? '' : ` as ${quote.bare(p.label)}`} in ${quote.bare(p.field.key)}`,
     code: p => `merge_categories(${JSON.stringify(p.field.key)}, ${JSON.stringify(p.category)}, into=${JSON.stringify(p.into)}${p.label === undefined ? '' : `, label=${JSON.stringify(p.label)}`})`,
@@ -399,11 +469,7 @@ export const fieldActions = Object.freeze([
   defineAction({
     type: 'category.delete',
     title: 'Delete a category',
-    // Version 2 names the category the cells move into "Unassigned", the one
-    // spelling of cells without a label (Create categorical's); a version 1
-    // step that named none moved them into "unassigned", and still does.
     version: 2,
-    upgrade: { 1: params => ({ unassigned_label: 'unassigned', ...params }) },
     summary: 'Move every cell of one category into the Unassigned category. A column from the file becomes a new column (the original moves to Deleted fields); a column made in the app is edited in place.',
     group: 'Fields',
     params: {
@@ -418,6 +484,7 @@ export const fieldActions = Object.freeze([
     reads: [],
     context: ['cells'],
     effect: 'state',
+    outcome: { name: 'name', in_place: 'setting', cells: 'count' },
     describe: (p, outcome, quote = PLAIN_QUOTE) => `Deleted ${quote.bare(p.category)}`,
     sentence: (p, outcome, quote = PLAIN_QUOTE) => `Deleted the category ${quote.bare(p.category)} of ${quote.bare(p.field.key)}`,
     code: p => `delete_category(${JSON.stringify(p.field.key)}, ${JSON.stringify(p.category)})`,
@@ -425,7 +492,7 @@ export const fieldActions = Object.freeze([
   defineAction({
     type: 'field.group',
     title: 'Group categories into a new field',
-    summary: 'A new categorical column from another, whose categories are groups of its categories (a lineage from cell types: Ductal and Ngn3 low EP as "Progenitor", Alpha, Beta, Delta and Epsilon as "Endocrine"), shown at once; the column it is made from stays. A category no group lists is kept as it is, or joins rest when rest names a category. One step: one undo.',
+    summary: 'A new categorical column from another, whose categories are groups of its categories (clusters named by cell type: 0 and 4 as "B cells", 3 as "NK cells"; or a lineage from cell types), shown at once; the column it is made from stays. A category no group lists is kept as it is, or joins rest when rest names a category. One step: one undo. To rename a category in its own column: category_rename.',
     group: 'Fields',
     params: {
       type: 'object', additionalProperties: false, required: ['field', 'groups'],
@@ -455,9 +522,123 @@ export const fieldActions = Object.freeze([
     reads: [],
     context: ['cells'],
     effect: 'state',
+    outcome: { name: 'name', categories: 'count', kept: 'count', cells: 'count' },
     describe: (p, outcome, quote = PLAIN_QUOTE) => `Grouped ${quote.bare(p.field.key)}`,
     sentence: (p, outcome, quote = PLAIN_QUOTE) => `Grouped ${quote.bare(p.field.key)} into ${groupedIntoWords(p.groups.map(group => group.label), p.rest ?? null, quote)} as ${quote.bare(outcome?.name ?? p.name ?? `${p.field.key} (grouped)`)}`,
     code: p => `group_categories(${JSON.stringify(p.field.key)}, {${p.groups.map(group => `${JSON.stringify(group.label)}: [${group.categories.map(category => JSON.stringify(category)).join(', ')}]`).join(', ')}}${p.rest === null || p.rest === undefined ? '' : `, rest=${JSON.stringify(p.rest)}`}${p.name === undefined ? '' : `, name=${JSON.stringify(p.name)}`})`,
+  }),
+  defineAction({
+    type: 'field.from-table',
+    title: 'Add facts about categories',
+    summary: 'What is known of each category of a categorical column (the age, sex or outcome of each donor, the dose of each condition), as new columns of the cells: every cell gets its category\'s value, a category without one has none. Give rows, or labels to read a number out of the category names ("82-year-old stage"). A column added so before is replaced under its name. One step: one undo.',
+    group: 'Fields',
+    params: {
+      type: 'object', additionalProperties: false, required: ['field', 'columns'],
+      properties: {
+        field: { ...CATEGORY_FIELD, description: 'The categorical column whose categories the facts are about.', examples: [{ source: 'obs', key: 'donor_id' }] },
+        columns: {
+          type: 'array', minItems: 1,
+          description: 'The new columns.',
+          items: {
+            type: 'object', additionalProperties: false, required: ['name', 'kind'],
+            properties: {
+              name: NAME,
+              kind: { type: 'string', enum: ['continuous', 'categorical'], description: 'Numbers, or labels.' },
+              labels: {
+                type: 'string', pattern: '#', examples: ['#-year-old stage'],
+                description: 'A number read from the category names: such a name with # in place of its number. Names of other words get none (another unit, "80 year-old and over"): give theirs in rows.',
+              },
+            },
+          },
+          examples: [[{ name: 'age', kind: 'continuous' }, { name: 'sex', kind: 'categorical' }]],
+        },
+        rows: {
+          type: ['array', 'null'], 'x-table': true, default: [],
+          description: 'A row a category. One the column does not have is left out and told.',
+          items: {
+            type: 'object', additionalProperties: false, required: ['category', 'values'],
+            properties: {
+              category: CATEGORY_LABEL,
+              values: { type: 'array', minItems: 1, items: { type: ['number', 'string', 'null'] }, description: 'One a column, in their order; null: none.' },
+            },
+          },
+          examples: [[{ category: 'donor_1', values: [63, 'female'] }]],
+        },
+        from: { type: ['string', 'null'], minLength: 1, default: null, description: 'Where the rows are from, kept with the columns ("patients.csv, Patient").' },
+      },
+    },
+    // The first column is shown.
+    touches: ['field-overlays', 'active-field', 'filters', 'colors'],
+    reads: [],
+    context: ['cells'],
+    effect: 'state',
+    outcome: { columns: 'count', without: 'name', unknown: 'name' },
+    describe: (p, outcome, quote = PLAIN_QUOTE) => (p.columns.every(({ labels }) => labels !== undefined) ? `Read ${quote.bare(p.field.key)}`
+      : `Added ${p.columns.length === 1 ? quote.bare(p.columns[0].name) : formatCountOf(p.columns.length, 'column')}`),
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => `Added ${columnsWords(p.columns, quote)} to the cells by ${quote.bare(p.field.key)}${p.columns.every(({ labels }) => labels !== undefined) ? ', read from its labels' : ''}`,
+    code: p => `facts_of_categories(${JSON.stringify(p.field.key)}, columns=[${p.columns.map(({ name }) => JSON.stringify(name)).join(', ')}])`,
+  }),
+  defineAction({
+    type: 'field.cut',
+    title: 'Cut a numeric field into categories',
+    summary: 'A new categorical column from a numeric column or a gene, shown at once: each cell takes the range its value lies in; the column it is made from stays. Give the edges between the ranges (one edge parts low from high; the edge 0 the cells that do not express a gene from those that do), or parts, for ranges of as many cells each (4: quartiles). Cells without a value have no category. One step: one undo.',
+    group: 'Fields',
+    params: {
+      type: 'object', additionalProperties: false, required: ['field'],
+      // One of `edges` and `parts` is needed, which `required` cannot say.
+      examples: [{ field: { source: 'obs', key: 'n_counts' }, edges: [5, 10] }],
+      properties: {
+        field: { ...FIELD, description: 'The numeric column of the cells, or the gene, whose values are cut.', examples: [{ source: 'obs', key: 'n_counts' }] },
+        edges: {
+          type: 'array', minItems: 1, items: { type: 'number' }, examples: [[5, 10]],
+          description: 'The values between the ranges, ascending. A value at an edge lies in the lower range, as in pandas cut.',
+        },
+        parts: {
+          type: 'integer', minimum: 2, examples: [4],
+          description: 'In place of edges: into how many ranges of as many cells each, as pandas qcut. Equal values stay together, so there can be fewer.',
+        },
+        labels: {
+          type: 'array', minItems: 2, items: CATEGORY_LABEL, examples: [['low', 'medium', 'high']],
+          description: 'One label a range, the lowest first; by default the range itself ("\u2264 5", "> 5 to 10", "> 10").',
+        },
+        name: { ...NAME, description: 'The new column\'s name; by default "<name> (cut)", numbered when taken.' },
+      },
+    },
+    // A new column shown: the coloring is its own.
+    touches: ['field-overlays', 'active-field', 'colors'],
+    // The open cells' values (a gene's, read with the mapping in the expression values shown).
+    reads: ['mapping', 'expression', 'cells'],
+    effect: 'state',
+    outcome: { name: 'name', edges: 'cell', cells: 'count', without: 'count' },
+    describe: (p, outcome, quote = PLAIN_QUOTE) => `Cut ${fieldWords(p.field, quote)}`,
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => `Cut ${fieldWords(p.field, quote)} ${cutWords(p)} as ${quote.bare(outcome?.name ?? p.name ?? `${p.field.key} (cut)`)}`,
+    code: p => `cut_field(${fieldArgument(p.field)}${p.edges === undefined ? '' : `, edges=[${p.edges.join(', ')}]`}${p.parts === undefined ? '' : `, parts=${p.parts}`}${p.labels === undefined ? '' : `, labels=[${p.labels.map(label => JSON.stringify(label)).join(', ')}]`}${p.name === undefined ? '' : `, name=${JSON.stringify(p.name)}`})`,
+  }),
+  defineAction({
+    type: 'field.combine',
+    title: 'Combine categorical columns',
+    summary: 'A new categorical column of what cells have in several others together ("CD14+ Monocytes \u00b7 stimulated"), shown at once, for a method or a plot that takes one column; the columns it is made of stay. Only what cells have becomes a category, and a cell without a category in one of them has none. One step: one undo.',
+    group: 'Fields',
+    params: {
+      type: 'object', additionalProperties: false, required: ['fields'],
+      properties: {
+        fields: {
+          type: 'array', minItems: 2, items: CATEGORY_FIELD,
+          description: 'The categorical columns, two or more. The new categories are listed in the order of the first, then of the next.',
+          examples: [[{ source: 'obs', key: 'cell_type' }, { source: 'obs', key: 'condition' }]],
+        },
+        name: { ...NAME, description: 'The new column\'s name; by default the names of the columns ("cell_type \u00b7 condition"), numbered when taken.' },
+      },
+    },
+    // A new column shown: the coloring is its own.
+    touches: ['field-overlays', 'active-field', 'colors'],
+    // The open cells' categories: only what they have becomes one.
+    reads: ['cells'],
+    effect: 'state',
+    outcome: { name: 'name', categories: 'count', cells: 'count', without: 'count' },
+    describe: p => `Combined ${formatCountOf(p.fields.length, 'field')}`,
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => `Combined ${columnsWords(p.fields.map(({ key }) => ({ name: key })), quote)} as ${quote.bare(outcome?.name ?? p.name ?? labelOfParts(p.fields.map(({ key }) => key)))}`,
+    code: p => `combine_fields(${p.fields.map(fieldArgument).join(', ')}${p.name === undefined ? '' : `, name=${JSON.stringify(p.name)}`})`,
   }),
   defineAction({
     type: 'gene-set.save',
@@ -469,12 +650,13 @@ export const fieldActions = Object.freeze([
       properties: {
         name: { type: 'string', minLength: 1, description: 'The set\'s name.' },
         description: { type: 'string', default: '', description: 'What the set is.' },
-        genes: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 }, description: 'Gene names.' },
+        genes: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1, 'x-gene': 'name' }, description: 'Gene names.' },
       },
     },
     touches: ['gene-sets'],
     reads: [],
     effect: 'state',
+    outcome: { id: 'name', name: 'name', genes: 'count' },
     describe: (p, outcome, quote = PLAIN_QUOTE) => `Gene set: ${quote.bare(p.name)}`,
     sentence: (p, outcome, quote = PLAIN_QUOTE) => `Kept the gene set ${quote.bare(p.name)} (${formatCountOf(p.genes.length, 'gene')})`,
     code: p => `gene_set(${JSON.stringify(p.name)}, [${p.genes.slice(0, 5).map(g => JSON.stringify(g)).join(', ')}${p.genes.length > 5 ? ', …' : ''}])`,

@@ -14,10 +14,10 @@
  *
  * This is for opaque *domain* identifiers - a keyframe, a saved query. DOM ids
  * come from `app/utils/dom-id.js`, which needs no randomness at all. The
- * cross-tab annotation lock and the GitHub mutation ownership token
- * deliberately keep requiring `randomUUID`, and say so where they demand it:
- * those identities are about ownership rather than uniqueness, and their
- * feature needs a secure context regardless.
+ * cross-tab annotation lock, the GitHub mutation ownership token and the lock
+ * a worker holds while it runs (`workers/worker-script.js`) deliberately use
+ * `randomUUID`, and say so where they do: those identities are about ownership
+ * rather than uniqueness, and their feature needs a secure context regardless.
  *
  * @module utils/opaque-id
  */

@@ -13,6 +13,7 @@
  */
 
 import { requireObjectKeys } from '../../../utils/exact-record.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /**
  * @typedef {Object} LRUCacheOptions
@@ -63,13 +64,13 @@ export class LRUCache {
     requireObjectKeys(options, ['maxBytes', 'sizeOf'], ['heldBytes'], 'LRUCache options');
     const { maxBytes, sizeOf, heldBytes = null } = options;
     if (typeof maxBytes !== 'function' && (!Number.isFinite(maxBytes) || maxBytes <= 0)) {
-      throw new RangeError('LRUCache maxBytes must be a positive finite number or a function');
+      throw Object.assign(new RangeError('LRUCache maxBytes must be a positive finite number or a function'), { code: 'lru-max-bytes' });
     }
     if (typeof sizeOf !== 'function') {
-      throw new TypeError('LRUCache maxBytes requires a sizeOf function');
+      throw new ContractError('lru-size-of', 'LRUCache maxBytes requires a sizeOf function');
     }
     if (heldBytes !== null && typeof heldBytes !== 'function') {
-      throw new TypeError('LRUCache heldBytes is a function');
+      throw new ContractError('lru-held-bytes', 'LRUCache heldBytes is a function');
     }
 
     /** @private @type {number|(() => number)} Byte budget */
@@ -125,7 +126,7 @@ export class LRUCache {
   get maxBytes() {
     const budget = typeof this._maxBytes === 'function' ? this._maxBytes() : this._maxBytes;
     if (!Number.isFinite(budget) || budget < 0) {
-      throw new RangeError('LRUCache maxBytes must be a non-negative finite number');
+      throw Object.assign(new RangeError('LRUCache maxBytes must be a non-negative finite number'), { code: 'lru-max-bytes' });
     }
     return budget;
   }
@@ -138,7 +139,7 @@ export class LRUCache {
   _entryBudget() {
     const held = this._heldBytes === null ? 0 : this._heldBytes();
     if (!Number.isFinite(held) || held < 0) {
-      throw new RangeError('LRUCache heldBytes must return a non-negative finite number');
+      throw Object.assign(new RangeError('LRUCache heldBytes must return a non-negative finite number'), { code: 'lru-held-bytes' });
     }
     return this.maxBytes - held;
   }
@@ -158,7 +159,7 @@ export class LRUCache {
 
     const bytes = this._sizeOf(value);
     if (!Number.isFinite(bytes) || bytes < 0) {
-      throw new RangeError('LRUCache sizeOf must return a non-negative finite number');
+      throw Object.assign(new RangeError('LRUCache sizeOf must return a non-negative finite number'), { code: 'lru-size-of' });
     }
     const budget = this._entryBudget();
     // A value that alone exceeds the budget would evict everything else and

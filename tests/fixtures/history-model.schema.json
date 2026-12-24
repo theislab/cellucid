@@ -5,7 +5,7 @@
       "description": "One version of one action a session's steps use (one stamp per type and version present).",
       "properties": {
         "params": {
-          "description": "SHA-256 of the shape of that version's params schema (actionParamsShape, canonical JSON) when the writer's catalog is at that version; null for an earlier version, whose upgraders take it forward.",
+          "description": "SHA-256 of the shape of that version's params schema (actionParamsShape, canonical JSON) when the writer's catalog is at that version; null for another version (a step kept from another Cellucid, shown and not applied again).",
           "pattern": "^[0-9a-f]{64}$",
           "type": [
             "string",
@@ -30,18 +30,84 @@
       ],
       "type": "object"
     },
+    "AnalysisFoldChange": {
+      "additionalProperties": false,
+      "description": "What the log2 fold changes of an analysis result are made of, and what said so.",
+      "properties": {
+        "base": {
+          "description": "The base of the log1p undone; null for e, and where none was undone.",
+          "minimum": 0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "by": {
+          "description": "What said whether the values are logged. run: the analysis logged them itself; chosen: the person, for this run; values: the values themselves; record: the file's uns['log1p']; set: the person, in the data mapping; assumed: nothing, and values that are not counts are taken for log1p ones, as scanpy takes them; negative: nothing, and some are below 0, which the log1p of a count never is. Null where it was not known, and for a model's coefficient or a difference.",
+          "enum": [
+            "run",
+            "chosen",
+            "values",
+            "record",
+            "set",
+            "assumed",
+            "negative",
+            null
+          ]
+        },
+        "mode": {
+          "description": "log1p: the means after undoing log1p (scanpy's); stored: the means of the values as tested, no log1p undone; log2cpm: a model's coefficient of each sample's log2-CPM; difference: of means, no ratio.",
+          "enum": [
+            "log1p",
+            "stored",
+            "log2cpm",
+            "difference"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "base",
+        "by"
+      ],
+      "type": "object"
+    },
     "AnalysisProvenance": {
       "additionalProperties": false,
-      "description": "The cells an analysis result written into an object was computed on.",
+      "description": "What an analysis result written into an object was computed on (an enrichment: what the result it read was): the cells, the matrix it read, and the values it made of that matrix's stored ones, so that it can be repeated.",
       "properties": {
         "cells": {
           "description": "How many cells.",
           "minimum": 0,
           "type": "integer"
         },
+        "fold_change": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnalysisFoldChange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the fold changes it holds, or that the result it read holds, are made of; null of gene programs, which have none."
+        },
         "gene_sample": {
           "description": "Computed on the cells genes were read for (a cell-major file's gene sample).",
           "type": "boolean"
+        },
+        "matrix": {
+          "description": "The expression matrix it read: X, raw or layer:<name>.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "modality": {
+          "description": "The MuData modality whose matrix it read; null in an AnnData.",
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "scope": {
           "description": "The digest of the open cells it was computed among (cell-identity.js digest); null when every cell was open.",
@@ -50,12 +116,67 @@
             "string",
             "null"
           ]
+        },
+        "values": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnalysisValues"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it made of the matrix's values before it computed; null: the values as stored."
         }
       },
       "required": [
         "cells",
         "scope",
-        "gene_sample"
+        "gene_sample",
+        "matrix",
+        "modality",
+        "values",
+        "fold_change"
+      ],
+      "type": "object"
+    },
+    "AnalysisValues": {
+      "additionalProperties": false,
+      "description": "The values an analysis result was computed from, made of the ones its matrix stores: each cell scaled to a target total (scanpy's normalize_total), then ln(1 + x) (scanpy's log1p), one or both.",
+      "properties": {
+        "log1p": {
+          "description": "Then ln(1 + x).",
+          "type": "boolean"
+        },
+        "normalize": {
+          "description": "Each cell scaled to the target total.",
+          "type": "boolean"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExpressionTarget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The total each cell was scaled to (its sum is scanpy's target_sum); null when normalize is false."
+        },
+        "totals": {
+          "description": "The obs column each cell's own total was read from; null when it was the sum of the cell's values in the matrix, as scanpy takes it, and when normalize is false.",
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "normalize",
+        "log1p",
+        "target",
+        "totals"
       ],
       "type": "object"
     },
@@ -82,27 +203,38 @@
     },
     "AppliedAnalysis": {
       "additionalProperties": false,
-      "description": "One analysis result an apply or a copy wrote into an object as scanpy keeps it, recorded in uns['cellucid']['analyses'] (JSON text: a list of these; misc / metadata in R).",
+      "description": "One analysis result an apply or a copy wrote into an object, recorded in uns['cellucid']['analyses'] (JSON text: a list of these; misc / metadata in R).",
       "properties": {
+        "clusters": {
+          "$ref": "#/$defs/FollowedClusters",
+          "description": "The numbered clusters its groups are, when they are: every later apply takes the result off the object once it writes others over them."
+        },
+        "code": {
+          "description": "The code behind it, as ComputedResult's names it: the analysis's own and that of each computed result it read.",
+          "pattern": "^([a-z0-9-]+:[0-9a-f]{16}( [a-z0-9-]+:[0-9a-f]{16})*)?$",
+          "type": "string"
+        },
         "key": {
-          "description": "Its key in uns (rank_genes_groups, rank_genes_groups_2, ...).",
+          "description": "Its key in uns (rank_genes_groups, enrichment; the next of a kind numbered: rank_genes_groups_2).",
           "minLength": 1,
           "type": "string"
         },
         "kind": {
-          "description": "markers: a Marker genes result, written as scanpy's rank_genes_groups.",
+          "description": "markers: a Marker genes result, written as scanpy's rank_genes_groups; enrichment: an Enrichment result, written as its settings, its gene sets or network and a table of a row a group and set.",
           "enum": [
-            "markers"
+            "markers",
+            "enrichment"
           ]
         },
         "provenance": {
           "$ref": "#/$defs/AnalysisProvenance",
-          "description": "The cells it was computed on."
+          "description": "What it was computed on."
         }
       },
       "required": [
         "kind",
         "key",
+        "code",
         "provenance"
       ],
       "type": "object"
@@ -111,6 +243,11 @@
       "additionalProperties": false,
       "description": "One computed result an apply or a copy wrote into an object, recorded in uns['cellucid']['computed'] (JSON text: a list of these; misc / metadata in R).",
       "properties": {
+        "code": {
+          "description": "The code behind the values written, as ComputedResult's names it: values by another code are other values, though the id is the same.",
+          "pattern": "^([a-z0-9-]+:[0-9a-f]{16}( [a-z0-9-]+:[0-9a-f]{16})*)?$",
+          "type": "string"
+        },
         "follows": {
           "description": "Of those, each element by the categories of the labeling its result read (a graph of groups, each group's size), with that labeling: what every later apply holds it to, whether or not its step mounts the result.",
           "items": {
@@ -139,13 +276,23 @@
         "recipe": {
           "description": "Everything its values depend on: the method, its parameters, its inputs, the cells, the seed and the keys.",
           "type": "object"
+        },
+        "tables": {
+          "description": "Of those, the tables: data frames whose columns have names of their own, kept as they are whatever they say (1 and 2 are two clusters, never the places of two columns).",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
         "id",
+        "code",
         "method",
         "recipe",
         "keys",
+        "tables",
         "follows"
       ],
       "type": "object"
@@ -159,6 +306,12 @@
           "pattern": "^b(0|[1-9][0-9]*)$",
           "type": "string",
           "x-id": "branch"
+        },
+        "history": {
+          "description": "The history.",
+          "pattern": "^t-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string",
+          "x-id": "history"
         },
         "requires": {
           "$ref": "#/$defs/Requires",
@@ -181,17 +334,11 @@
           "pattern": "^s(0|[1-9][0-9]*)$",
           "type": "string",
           "x-id": "step"
-        },
-        "tracker": {
-          "description": "The tracker.",
-          "pattern": "^t-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-          "type": "string",
-          "x-id": "tracker"
         }
       },
       "required": [
         "session_sha256",
-        "tracker",
+        "history",
         "branch",
         "step",
         "requires",
@@ -238,6 +385,7 @@
             "camera-path",
             "settings",
             "analysis",
+            "figure",
             "layout"
           ]
         },
@@ -258,6 +406,7 @@
             "column-renamed",
             "categories-renamed",
             "categories-merged",
+            "categories-ordered",
             "field-deleted",
             "gene-set",
             "column-colors",
@@ -271,7 +420,7 @@
           "type": "string"
         },
         "note": {
-          "description": "Why, when not applied or replaced; for a computed element or an analysis result written, the cells it was computed on when they are not every cell.",
+          "description": "Why, when not applied or replaced; for a computed element or an analysis result written, the cells it was computed on when they are not every cell; for an analysis result also the values it was tested on when they are not those stored.",
           "minLength": 1,
           "type": [
             "string",
@@ -362,7 +511,7 @@
           "x-time": "ms-since-1970-utc"
         },
         "id": {
-          "description": "b<n>, never reused in its tracker.",
+          "description": "b<n>, never reused in its history.",
           "pattern": "^b(0|[1-9][0-9]*)$",
           "type": "string",
           "x-id": "branch"
@@ -378,7 +527,7 @@
           "type": "boolean"
         },
         "name": {
-          "description": "Unique in its tracker (by its key).",
+          "description": "Unique in its history (by its key).",
           "minLength": 1,
           "type": "string",
           "x-name": true
@@ -443,21 +592,21 @@
           "type": "string",
           "x-id": "branch"
         },
+        "history": {
+          "description": "The history of the branch.",
+          "pattern": "^t-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string",
+          "x-id": "history"
+        },
         "tip": {
           "description": "Its tip when the step was recorded.",
           "pattern": "^s(0|[1-9][0-9]*)$",
           "type": "string",
           "x-id": "step"
-        },
-        "tracker": {
-          "description": "The tracker of the branch.",
-          "pattern": "^t-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-          "type": "string",
-          "x-id": "tracker"
         }
       },
       "required": [
-        "tracker",
+        "history",
         "branch",
         "tip"
       ],
@@ -484,7 +633,7 @@
           ]
         },
         "model": {
-          "description": "The agent's model when known (claude-sonnet-4-6, …).",
+          "description": "The agent's model when known, by its provider's id.",
           "minLength": 1,
           "type": [
             "string",
@@ -659,8 +808,12 @@
       "additionalProperties": false,
       "description": "The computed results a session file names (manifest.computed), beside its history: their values travel as array chunks, never inside a state value.",
       "properties": {
+        "genes": {
+          "description": "Which genes the rows of its elements on a gene axis are: each axis such an element carries values on (X, raw, mod/<modality> or mod/<modality>/raw) to the digest of its gene names in their order. Where a dataset answers another digest, those values are other genes'.",
+          "type": "object"
+        },
         "results": {
-          "description": "Every result a state value of the file mounts, by id.",
+          "description": "Every result a state value of the file mounts, sorted by id, then by code; each pair once.",
           "items": {
             "$ref": "#/$defs/ComputedResult"
           },
@@ -673,7 +826,8 @@
       },
       "required": [
         "results",
-        "scopes"
+        "scopes",
+        "genes"
       ],
       "type": "object"
     },
@@ -694,7 +848,7 @@
           "type": "string"
         },
         "literals": {
-          "description": "What it is beside its arrays: its form (column, array, frame, sparse, value, cell or cells) and what that form names (a column's kind, categories and order; an array's shape; a frame's shape and its column names; a sparse matrix's format and shape; an uns record's JSON, an array inside it named {$part, shape} and a sparse matrix {$sparse, format, shape}, and the labeling its entries are by ({key, categories}) when they are by the categories of one; a cell's original position; cells' original positions are its array). Null when the file does not carry its values.",
+          "description": "What it is beside its arrays: its form (column, array, frame, sparse, value, table, cell, cells or matrix) and what that form names (a column's kind, categories and order; an array's shape; a frame's shape and its column names; a table's columns, each its name, its kind and the texts its codes name; a sparse matrix's format and shape; an uns record's JSON, an array inside it named {$part, shape} and a sparse matrix {$sparse, format, shape}, and the labeling its entries are by ({key, categories}) when they are by the categories of one; a cell's original position; cells' original positions are its array; a matrix's counts, by slot and key, and the elements of its result they are corrected by). Null when the file does not carry its values.",
           "type": [
             "object",
             "null"
@@ -725,6 +879,7 @@
             "varm",
             "raw.varm",
             "obsp",
+            "layers",
             "uns"
           ]
         }
@@ -741,8 +896,13 @@
     },
     "ComputedResult": {
       "additionalProperties": false,
-      "description": "One computed result the values of a session file name.",
+      "description": "One computed result the values of a session file name, by one code behind its values.",
       "properties": {
+        "code": {
+          "description": "The code behind its values: every method behind them, its own and that of each computed result it read, with the fingerprint of the code that computed it, as method:fingerprint, sorted, a space between; empty for an array a notebook pushed. The values of one result by another code are another entry.",
+          "pattern": "^([a-z0-9-]+:[0-9a-f]{16}( [a-z0-9-]+:[0-9a-f]{16})*)?$",
+          "type": "string"
+        },
         "elements": {
           "description": "Its elements: every one of them with its values, or (the file holds its recipe only, and it is computed again when its values are first needed) the ones the file's values mount, each without.",
           "items": {
@@ -766,6 +926,7 @@
       },
       "required": [
         "id",
+        "code",
         "scope",
         "elements"
       ],
@@ -886,6 +1047,11 @@
           "pattern": "^[0-9a-f]{64}$",
           "type": "string"
         },
+        "figure": {
+          "description": "The value hash of \"figure\".",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
         "filters": {
           "description": "The value hash of \"filters\".",
           "pattern": "^[0-9a-f]{64}$",
@@ -932,10 +1098,10 @@
     },
     "ExpressionTarget": {
       "additionalProperties": false,
-      "description": "The total normalized values scale each cell to: fixed, 10,000; or the median of the cells' totals, a number taken when chosen and kept (a state put back onto another subsample keeps it).",
+      "description": "The total normalized values scale each cell to: fixed, 10,000; or the median of the cells' totals, a number taken when chosen and kept (a state put back onto another subsample keeps it); or, of proteins, none (clr): each cell is divided by g, the exponential of the mean of ln(1 + x) over its proteins.",
       "properties": {
         "cells": {
-          "description": "The cells a median was taken over (their totals above 0); null for fixed.",
+          "description": "The cells a median was taken over (their totals above 0); null for fixed and clr.",
           "minimum": 1,
           "type": [
             "integer",
@@ -943,14 +1109,15 @@
           ]
         },
         "rule": {
-          "description": "fixed (10,000) or median.",
+          "description": "fixed (10,000), median or clr (an analysis of proteins).",
           "enum": [
             "fixed",
-            "median"
+            "median",
+            "clr"
           ]
         },
         "sum": {
-          "description": "The total: exactly 10,000 for fixed; for median the median of the cells' totals above 0, above 0.",
+          "description": "The total: exactly 10,000 for fixed; for median the median of the cells' totals above 0, above 0; 1 for clr.",
           "minimum": 0,
           "type": "number"
         }
@@ -964,7 +1131,7 @@
     },
     "ExpressionValues": {
       "additionalProperties": false,
-      "description": "The expression values the genes were shown and analyzed in at a step (its `expression` value: the Data mapping's Expression values): the transform asked, which never changes the values an object stores.",
+      "description": "The expression values the genes were shown in at a step (its `expression` value: the Data mapping's Expression values): the transform asked, which never changes the values an object stores.",
       "properties": {
         "log1p": {
           "description": "Then ln(1 + x) (scanpy's log1p); both false: the values as stored.",
@@ -974,6 +1141,14 @@
           "description": "Each cell scaled to the target total (scanpy's normalize_total(target_sum=<target>)).",
           "type": "boolean"
         },
+        "proteins": {
+          "description": "The values of the proteins and hashtags of a CITE-seq dataset, which these switches never scale: raw, their counts as stored; clr, their centered log ratio within each cell; dsb, their values normalized by dsb, a layer of theirs.",
+          "enum": [
+            "raw",
+            "clr",
+            "dsb"
+          ]
+        },
         "target": {
           "$ref": "#/$defs/ExpressionTarget",
           "description": "The total each cell is scaled to, held while normalize is off."
@@ -982,7 +1157,58 @@
       "required": [
         "normalize",
         "log1p",
-        "target"
+        "target",
+        "proteins"
+      ],
+      "type": "object"
+    },
+    "FieldValues": {
+      "additionalProperties": false,
+      "description": "What the cells a session was saved on carried in one obs column of the dataset that its shown state rests on.",
+      "properties": {
+        "digest": {
+          "description": "The digest of each cell's label or number (data/field-digest.js).",
+          "pattern": "^[0-9a-f]{16}$",
+          "type": "string"
+        },
+        "key": {
+          "description": "The column, by its key in the dataset.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "kind": {
+          "description": "How it was read: labels, or numbers.",
+          "enum": [
+            "category",
+            "continuous"
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "kind",
+        "digest"
+      ],
+      "type": "object"
+    },
+    "FollowedClusters": {
+      "additionalProperties": false,
+      "description": "The numbered clusters an analysis result is by: the obs column a computation wrote, and which run's values it held.",
+      "properties": {
+        "groups": {
+          "description": "The obs column (a modality's as <modality>:<key>).",
+          "minLength": 1,
+          "type": "string"
+        },
+        "of": {
+          "description": "The digest of its values as the result read them.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "groups",
+        "of"
       ],
       "type": "object"
     },
@@ -998,6 +1224,14 @@
           },
           "type": "array"
         },
+        "columns": {
+          "description": "Of a table: its columns that name those categories, each by the name the obs column has for it.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
         "groups": {
           "description": "The obs column it was computed by (of the element's modality for a modality's).",
           "minLength": 1,
@@ -1005,6 +1239,11 @@
         },
         "key": {
           "description": "The element, as AppliedComputed's keys name it (uns/paga, rna:uns/paga).",
+          "minLength": 1,
+          "type": "string"
+        },
+        "of": {
+          "description": "Of numbered clusters a computation wrote: the digest of the values it was computed by. Another run gives its clusters the same numbers, so the values say which they are.",
           "minLength": 1,
           "type": "string"
         }
@@ -1020,6 +1259,10 @@
       "additionalProperties": false,
       "description": "A named folder over consecutive steps of one branch (metadata only): each of its steps names it (Step.group).",
       "properties": {
+        "asOne": {
+          "description": "True when one press did its steps: Undo and Redo take them together. Left out of any other group, whose steps go one by one.",
+          "type": "boolean"
+        },
         "by": {
           "$ref": "#/$defs/By",
           "description": "Who made it."
@@ -1033,13 +1276,13 @@
           "x-time": "ms-since-1970-utc"
         },
         "id": {
-          "description": "g<n>, never reused in its tracker.",
+          "description": "g<n>, never reused in its history.",
           "pattern": "^g(0|[1-9][0-9]*)$",
           "type": "string",
           "x-id": "group"
         },
         "name": {
-          "description": "Unique in its tracker (by its key).",
+          "description": "Unique in its history (by its key).",
           "minLength": 1,
           "type": "string",
           "x-name": true
@@ -1061,38 +1304,322 @@
       ],
       "type": "object"
     },
-    "History": {
+    "Histories": {
       "additionalProperties": false,
-      "description": "Every tracker of the open dataset.",
+      "description": "Every history of the open dataset.",
       "properties": {
-        "activeTracker": {
-          "description": "The tracker in use.",
+        "activeHistory": {
+          "description": "The history in use.",
           "pattern": "^t-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
           "type": "string",
-          "x-id": "tracker"
+          "x-id": "history"
         },
         "dataset": {
           "$ref": "#/$defs/DatasetIdentity",
           "description": "The dataset."
         },
-        "trackers": {
-          "description": "Its trackers, in the order they started.",
+        "histories": {
+          "description": "Its histories, in the order they started.",
           "items": {
-            "$ref": "#/$defs/Tracker"
+            "$ref": "#/$defs/History"
           },
           "type": "array"
         }
       },
       "required": [
         "dataset",
-        "activeTracker",
-        "trackers"
+        "activeHistory",
+        "histories"
       ],
       "type": "object",
       "x-invariants": [
-        "Tracker ids are unique; names of trackers not removed are unique by key and none has the form of a tracker id.",
-        "The active tracker is one of them and is not removed."
+        "History ids are unique; names of histories not removed are unique by key and none has the form of a history id.",
+        "The active history is one of them and is not removed."
       ]
+    },
+    "History": {
+      "additionalProperties": false,
+      "description": "One tree of steps on the dataset, with its branches, turns, notes and journal.",
+      "properties": {
+        "activeBranch": {
+          "description": "The branch redo follows and the panel shows.",
+          "pattern": "^b(0|[1-9][0-9]*)$",
+          "type": "string",
+          "x-id": "branch"
+        },
+        "branches": {
+          "description": "Its branches in id order.",
+          "items": {
+            "$ref": "#/$defs/Branch"
+          },
+          "type": "array"
+        },
+        "by": {
+          "$ref": "#/$defs/By",
+          "description": "Who started it (the root step's by)."
+        },
+        "chats": {
+          "description": "Conversations kept with it: [conversation id, transcript].",
+          "items": {
+            "items": false,
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {}
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "createdAt": {
+          "description": "When it started.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "x-time": "ms-since-1970-utc"
+        },
+        "dataset": {
+          "$ref": "#/$defs/DatasetIdentity",
+          "description": "The dataset."
+        },
+        "groups": {
+          "description": "Its groups in id order.",
+          "items": {
+            "$ref": "#/$defs/Group"
+          },
+          "type": "array"
+        },
+        "headId": {
+          "description": "The step shown, on the active branch's path.",
+          "pattern": "^s(0|[1-9][0-9]*)$",
+          "type": "string",
+          "x-id": "step"
+        },
+        "id": {
+          "description": "t-<uuid>, unique among the dataset's histories.",
+          "pattern": "^t-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string",
+          "x-id": "history"
+        },
+        "journal": {
+          "description": "Its structural edits in id order.",
+          "items": {
+            "$ref": "#/$defs/JournalEntry"
+          },
+          "type": "array"
+        },
+        "mainBranch": {
+          "description": "What sharing, replay and load default to.",
+          "pattern": "^b(0|[1-9][0-9]*)$",
+          "type": "string",
+          "x-id": "branch"
+        },
+        "name": {
+          "description": "Unique among the dataset's histories that are not removed.",
+          "minLength": 1,
+          "type": "string",
+          "x-name": true
+        },
+        "nextBranch": {
+          "description": "The number of its next branch.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "nextGroup": {
+          "description": "The number of its next group.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nextJournal": {
+          "description": "The number of its next journal entry.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nextNote": {
+          "description": "The number of its next note.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nextStep": {
+          "description": "The number of its next step.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "notes": {
+          "description": "Notes on the history (the first is its abstract).",
+          "items": {
+            "$ref": "#/$defs/Note"
+          },
+          "type": "array"
+        },
+        "paused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pause"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null while it records; while paused, changes apply without a step, and resuming adds one squashed step for what differs."
+        },
+        "removed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Removal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set while it is in Recently deleted."
+        },
+        "rootId": {
+          "description": "Its root, s0.",
+          "pattern": "^s(0|[1-9][0-9]*)$",
+          "type": "string",
+          "x-id": "step"
+        },
+        "start": {
+          "$ref": "#/$defs/Start",
+          "description": "What it started from."
+        },
+        "steps": {
+          "description": "Its steps in id order (parents before children).",
+          "items": {
+            "$ref": "#/$defs/Step"
+          },
+          "type": "array"
+        },
+        "turns": {
+          "description": "Its turns, in the order they started.",
+          "items": {
+            "$ref": "#/$defs/Turn"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "dataset",
+        "createdAt",
+        "by",
+        "start",
+        "removed",
+        "rootId",
+        "headId",
+        "activeBranch",
+        "mainBranch",
+        "paused",
+        "branches",
+        "groups",
+        "steps",
+        "turns",
+        "notes",
+        "journal",
+        "chats",
+        "nextStep",
+        "nextBranch",
+        "nextGroup",
+        "nextNote",
+        "nextJournal"
+      ],
+      "type": "object",
+      "x-invariants": [
+        "Steps, branches and the journal are listed in id order; every id is below its counter (nextStep, …).",
+        "One root (s0); every step is its parent's child and every child its step's.",
+        "Exactly one branch has no fork step (base null); it holds the root.",
+        "The steps of a branch form one line, from the child of its base to its tip, with no other step.",
+        "A branch does not fork from its own step.",
+        "Branch and group names are unique by key, and none has the form of an id of its kind; bookmarks are unique by key.",
+        "Every group has at least one step; its steps (those naming it) are consecutive steps of one branch.",
+        "A group never cuts a run of one turn's consecutive steps on its branch: a step and its parent on the same branch, of the same turn, are in the same group (or both in none). A turn acting again after someone else's step starts a new run.",
+        "A paused history names who paused it, then who acted while paused, each once.",
+        "Bookmarks are unique by key across steps and the bookmarks squashed steps carry; a squashed step holds the notes it carries.",
+        "The head is on the path of the active branch's tip; an archived active branch holds the head.",
+        "The main branch is not archived.",
+        "Note ids are unique across the history (its notes, branches, groups, steps and turns).",
+        "Every step's turn is one of its turns; the root is by whoever started the history.",
+        "A removed history keeps its removal (an unpurged remove entry) in its journal."
+      ]
+    },
+    "HistoryName": {
+      "additionalProperties": false,
+      "description": "A history as a link names it.",
+      "properties": {
+        "id": {
+          "description": "Its id.",
+          "pattern": "^t-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string",
+          "x-id": "history"
+        },
+        "name": {
+          "description": "Its name then.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "HistoryPatch": {
+      "additionalProperties": false,
+      "description": "History fields a journal entry replaced.",
+      "properties": {
+        "activeBranch": {
+          "description": "The active branch.",
+          "pattern": "^b(0|[1-9][0-9]*)$",
+          "type": "string",
+          "x-id": "branch"
+        },
+        "headId": {
+          "description": "The step shown.",
+          "pattern": "^s(0|[1-9][0-9]*)$",
+          "type": "string",
+          "x-id": "step"
+        },
+        "mainBranch": {
+          "description": "The main branch.",
+          "pattern": "^b(0|[1-9][0-9]*)$",
+          "type": "string",
+          "x-id": "branch"
+        },
+        "name": {
+          "description": "The history's name.",
+          "minLength": 1,
+          "type": "string",
+          "x-name": true
+        },
+        "notes": {
+          "description": "The history's notes.",
+          "items": {
+            "$ref": "#/$defs/Note"
+          },
+          "type": "array"
+        },
+        "removed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Removal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whether it was removed."
+        }
+      },
+      "required": [],
+      "type": "object"
     },
     "JournalEntry": {
       "additionalProperties": false,
@@ -1133,7 +1660,7 @@
           "description": "Who."
         },
         "id": {
-          "description": "j<n>, never reused in its tracker.",
+          "description": "j<n>, never reused in its history.",
           "pattern": "^j(0|[1-9][0-9]*)$",
           "type": "string",
           "x-id": "journal"
@@ -1162,8 +1689,8 @@
             "note.edit",
             "note.remove",
             "bookmark.set",
-            "tracker.rename",
-            "tracker.remove",
+            "rename",
+            "remove",
             "turn.undo",
             "journal.undo",
             "load"
@@ -1186,15 +1713,15 @@
       ],
       "type": "object",
       "x-invariants": [
-        "before and after are set exactly until it is purged, and replace the same tracker fields.",
+        "before and after are set exactly until it is purged, and replace the same history fields.",
         "A group edit (group.*) records memberships, never steps.",
-        "A load (a tracker loaded beside the others from a file) records no change of its own: both patches are empty; undoing it removes the tracker to Recently deleted.",
+        "A load (a history loaded beside the others from a file) records no change of its own: both patches are empty; undoing it removes the history to Recently deleted.",
         "A squash makes one squashed step (cause steps) with the id of the last step it replaced (the one exception to ids never being reused), the first one's parent and the last one's children; the replaced steps are consecutive steps of one branch; its count adds up theirs (a squashed one counts its own); it carries their notes and bookmarks; it keeps a group only when every replaced step was in it."
       ]
     },
     "Link": {
       "additionalProperties": false,
-      "description": "Where a replayed or loaded tracker comes from.",
+      "description": "Where a replayed or loaded history comes from.",
       "properties": {
         "branch": {
           "anyOf": [
@@ -1205,7 +1732,7 @@
               "type": "null"
             }
           ],
-          "description": "The branch replayed; null for a loaded tracker."
+          "description": "The branch replayed; null for a loaded history."
         },
         "dataset": {
           "$ref": "#/$defs/DatasetName",
@@ -1219,6 +1746,10 @@
             "null"
           ]
         },
+        "history": {
+          "$ref": "#/$defs/HistoryName",
+          "description": "The history they come from."
+        },
         "saved": {
           "description": "The saved state's id, when it came from one of this browser.",
           "minLength": 1,
@@ -1228,22 +1759,18 @@
           ]
         },
         "step": {
-          "description": "The last step replayed; null for a loaded tracker.",
+          "description": "The last step replayed; null for a loaded history.",
           "pattern": "^s(0|[1-9][0-9]*)$",
           "type": [
             "string",
             "null"
           ],
           "x-id": "step"
-        },
-        "tracker": {
-          "$ref": "#/$defs/TrackerName",
-          "description": "The tracker they come from."
         }
       },
       "required": [
         "dataset",
-        "tracker",
+        "history",
         "branch",
         "step",
         "file",
@@ -1337,7 +1864,7 @@
     },
     "Note": {
       "additionalProperties": false,
-      "description": "A note on a step, a branch, a turn or the tracker: history metadata, never part of a step's identity.",
+      "description": "A note on a step, a branch, a turn or the history: history metadata, never part of a step's identity.",
       "properties": {
         "at": {
           "description": "When it was written.",
@@ -1364,7 +1891,7 @@
           "type": "boolean"
         },
         "id": {
-          "description": "n<n>, unique in its tracker.",
+          "description": "n<n>, unique in its history.",
           "pattern": "^n(0|[1-9][0-9]*)$",
           "type": "string",
           "x-id": "note"
@@ -1418,6 +1945,39 @@
       ],
       "type": "object"
     },
+    "OwnLibraryFile": {
+      "additionalProperties": false,
+      "description": "One of the person's own library files (gene sets, networks, interactions, cell type models) a session's steps name, which the file carries the content of. A file of the library itself is named in the steps by its entry, version and digest, and is never carried.",
+      "properties": {
+        "array": {
+          "description": "The digest of the array chunk that holds its content (a Uint8Array: text in the library's own form of its kind).",
+          "minLength": 1,
+          "type": "string"
+        },
+        "file": {
+          "description": "Its name, as it was opened.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "kind": {
+          "description": "What it is: gene-sets, network, or another kind of the library.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "sha256": {
+          "description": "The SHA-256 of its content, by which every option, recipe and result names it.",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sha256",
+        "kind",
+        "file",
+        "array"
+      ],
+      "type": "object"
+    },
     "Patch": {
       "additionalProperties": false,
       "description": "The exact records an edit replaced or removed (before) or made (after), by id: in before only, it removed them; in after only, it made them.",
@@ -1436,6 +1996,10 @@
           },
           "type": "array"
         },
+        "history": {
+          "$ref": "#/$defs/HistoryPatch",
+          "description": "History fields."
+        },
         "memberships": {
           "description": "Which steps each group held (a group edit records these, never the member steps).",
           "items": {
@@ -1449,10 +2013,6 @@
             "$ref": "#/$defs/Step"
           },
           "type": "array"
-        },
-        "tracker": {
-          "$ref": "#/$defs/TrackerPatch",
-          "description": "Tracker fields."
         },
         "turns": {
           "description": "Turns.",
@@ -1468,7 +2028,7 @@
         "groups",
         "memberships",
         "turns",
-        "tracker"
+        "history"
       ],
       "type": "object",
       "x-invariants": [
@@ -1477,7 +2037,7 @@
     },
     "Pause": {
       "additionalProperties": false,
-      "description": "A tracker's recording, paused: since when, who acted, and what differs from its head.",
+      "description": "A history's recording, paused: since when, who acted, and what differs from its head.",
       "properties": {
         "at": {
           "description": "When recording was paused.",
@@ -1518,7 +2078,7 @@
     },
     "Provenance": {
       "additionalProperties": false,
-      "description": "One apply, recorded in uns['cellucid']['history_applied'] (misc / metadata in R).",
+      "description": "One apply, or one pull from a viewer that renamed something, recorded in uns['cellucid']['history_applied'] (misc / metadata in R).",
       "properties": {
         "applied_at": {
           "description": "Canonical ISO time (UTC).",
@@ -1555,6 +2115,12 @@
           ],
           "description": "The expression values of the step applied (what the person looked at the genes in), recorded, never applied: X keeps its values. Null when the session holds none (a session from before them: the values as stored)."
         },
+        "history": {
+          "description": "The history.",
+          "pattern": "^t-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string",
+          "x-id": "history"
+        },
         "package": {
           "description": "What applied it.",
           "enum": [
@@ -1579,9 +2145,12 @@
           ]
         },
         "session_sha256": {
-          "description": "The session file's SHA-256.",
+          "description": "The session file's SHA-256. Null for a pull: it reads no file.",
           "pattern": "^[0-9a-f]{64}$",
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "skipped": {
           "description": "What it did not apply.",
@@ -1591,21 +2160,15 @@
           "type": "array"
         },
         "step": {
-          "description": "The step applied.",
+          "description": "The step applied; for a pull, one whose names it wrote.",
           "pattern": "^s(0|[1-9][0-9]*)$",
           "type": "string",
           "x-id": "step"
-        },
-        "tracker": {
-          "description": "The tracker.",
-          "pattern": "^t-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-          "type": "string",
-          "x-id": "tracker"
         }
       },
       "required": [
         "session_sha256",
-        "tracker",
+        "history",
         "branch",
         "step",
         "applied_at",
@@ -1668,6 +2231,11 @@
           "pattern": "^[0-9a-f]{64}$",
           "type": "string"
         },
+        "figure": {
+          "description": "The value hash of \"figure\".",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
         "filters": {
           "description": "The value hash of \"filters\".",
           "pattern": "^[0-9a-f]{64}$",
@@ -1718,7 +2286,7 @@
     },
     "Removal": {
       "additionalProperties": false,
-      "description": "A tracker in Recently deleted.",
+      "description": "A history in Recently deleted.",
       "properties": {
         "at": {
           "description": "When it was removed.",
@@ -1741,7 +2309,7 @@
     },
     "Renamed": {
       "additionalProperties": false,
-      "description": "One rename an apply made.",
+      "description": "One rename an apply made. Those of one apply are made at once; one that makes categories one lists each of them, the one whose name they take as renamed to itself.",
       "properties": {
         "column": {
           "description": "The column of a category.",
@@ -1798,7 +2366,7 @@
           "description": "The name it gave that resolves to nothing here (a field, a category or a gene), so another can be used instead; null otherwise."
         },
         "note": {
-          "description": "What it was applied with here that it was not recorded with: a cell of the recorded dataset named by its position, left out on another dataset; null otherwise.",
+          "description": "What to check of a step applied on another dataset: a cell it named, left out; a category it names by a number alone, as clusters are, which are numbered anew there; null otherwise.",
           "minLength": 1,
           "type": [
             "string",
@@ -1891,21 +2459,21 @@
           "$ref": "#/$defs/DatasetName",
           "description": "The dataset it was recorded on."
         },
+        "history": {
+          "description": "Its history.",
+          "pattern": "^t-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string",
+          "x-id": "history"
+        },
         "step": {
           "description": "Its step.",
           "pattern": "^s(0|[1-9][0-9]*)$",
           "type": "string",
           "x-id": "step"
-        },
-        "tracker": {
-          "description": "Its tracker.",
-          "pattern": "^t-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-          "type": "string",
-          "x-id": "tracker"
         }
       },
       "required": [
-        "tracker",
+        "history",
         "step",
         "dataset"
       ],
@@ -1943,7 +2511,7 @@
       "description": "What a Share or a Save chose to include.",
       "properties": {
         "branches": {
-          "description": "The branches included, per tracker.",
+          "description": "The branches included, per history.",
           "items": {
             "$ref": "#/$defs/ScopeBranches"
           },
@@ -1954,12 +2522,21 @@
           "type": "boolean"
         },
         "content": {
-          "description": "history: the trackers and branches with their values; state: the current state only (one tracker: the root and one squashed step); steps: steps only, no values (a replay plan).",
+          "description": "history: the histories and branches with their values; state: the current state only (one history: the root and one squashed step); steps: steps only, no values (a replay plan).",
           "enum": [
             "history",
             "state",
             "steps"
           ]
+        },
+        "histories": {
+          "description": "The histories included.",
+          "items": {
+            "pattern": "^t-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string",
+            "x-id": "history"
+          },
+          "type": "array"
         },
         "intermediates": {
           "description": "recompute: the values of what was computed on the way to a result (a neighbor graph) are left out and computed again when first needed (always so for steps); include: kept. A file leaves it out for recompute, as every file written before it existed does.",
@@ -1971,6 +2548,13 @@
         "journal": {
           "description": "Recently deleted included.",
           "type": "boolean"
+        },
+        "library": {
+          "description": "include: the content of the person's own library files its steps name goes with the file; leave-out: their names alone, in the steps, so what they made is shown and is made again only where the same files are opened. A file leaves it out for include.",
+          "enum": [
+            "include",
+            "leave-out"
+          ]
         },
         "notes": {
           "description": "Notes and bookmarks included.",
@@ -1984,7 +2568,7 @@
           ]
         },
         "source": {
-          "description": "full: where the dataset opens from; name: its name only (source null).",
+          "description": "full: where the dataset opens from, and its citation; name: its name only (source and citation null).",
           "enum": [
             "full",
             "name"
@@ -1997,19 +2581,10 @@
             "dates",
             "none"
           ]
-        },
-        "trackers": {
-          "description": "The trackers included.",
-          "items": {
-            "pattern": "^t-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-            "type": "string",
-            "x-id": "tracker"
-          },
-          "type": "array"
         }
       },
       "required": [
-        "trackers",
+        "histories",
         "branches",
         "content",
         "results",
@@ -2023,7 +2598,7 @@
     },
     "ScopeBranches": {
       "additionalProperties": false,
-      "description": "The branches of one tracker a share includes.",
+      "description": "The branches of one history a share includes.",
       "properties": {
         "branches": {
           "description": "Its branches included.",
@@ -2034,22 +2609,22 @@
           },
           "type": "array"
         },
-        "tracker": {
-          "description": "The tracker.",
+        "history": {
+          "description": "The history.",
           "pattern": "^t-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
           "type": "string",
-          "x-id": "tracker"
+          "x-id": "history"
         }
       },
       "required": [
-        "tracker",
+        "history",
         "branches"
       ],
       "type": "object"
     },
     "Session": {
       "additionalProperties": false,
-      "description": "A session file as read: its header and every tracker it holds.",
+      "description": "A session file as read: its header and every history it holds.",
       "properties": {
         "actions": {
           "description": "Each action type and version its steps use, sorted by type then version.",
@@ -2058,11 +2633,11 @@
           },
           "type": "array"
         },
-        "activeTracker": {
-          "description": "The tracker shown.",
+        "activeHistory": {
+          "description": "The history shown.",
           "pattern": "^t-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
           "type": "string",
-          "x-id": "tracker"
+          "x-id": "history"
         },
         "app": {
           "$ref": "#/$defs/AppStamp",
@@ -2072,6 +2647,14 @@
           "description": "The subsample it was saved on (cell-subset-record.js).",
           "type": [
             "object",
+            "null"
+          ]
+        },
+        "citation": {
+          "description": "How the dataset is to be cited, one line (its text, then its address), or null where it names none or was shared by its name only.",
+          "minLength": 1,
+          "type": [
+            "string",
             "null"
           ]
         },
@@ -2088,12 +2671,33 @@
           "description": "The dataset it was saved on (session-context.js).",
           "type": "object"
         },
+        "fieldValues": {
+          "description": "The obs columns its shown state rests on, as its cells carried them, sorted by key: what a load or an apply compares with the cells there.",
+          "items": {
+            "$ref": "#/$defs/FieldValues"
+          },
+          "type": "array"
+        },
         "genes": {
           "description": "The cells genes were read for.",
           "type": [
             "object",
             "null"
           ]
+        },
+        "histories": {
+          "description": "Its histories.",
+          "items": {
+            "$ref": "#/$defs/History"
+          },
+          "type": "array"
+        },
+        "library": {
+          "description": "The person's own library files its steps name, sorted by digest; one that was not in the browser that wrote the file is not here.",
+          "items": {
+            "$ref": "#/$defs/OwnLibraryFile"
+          },
+          "type": "array"
         },
         "requires": {
           "$ref": "#/$defs/Requires",
@@ -2111,16 +2715,9 @@
           ]
         },
         "stale": {
-          "description": "Every step stale at its tracker's head, tracker by tracker in the order of trackers, then in path order: the web app's reading, written with the file (a reader that cannot compare values by part takes it as it is).",
+          "description": "Every step stale at its history's head, history by history in the order of histories, then in path order: the web app's reading, written with the file (a reader that cannot compare values by part takes it as it is).",
           "items": {
             "$ref": "#/$defs/StaleStep"
-          },
-          "type": "array"
-        },
-        "trackers": {
-          "description": "Its trackers.",
-          "items": {
-            "$ref": "#/$defs/Tracker"
           },
           "type": "array"
         }
@@ -2135,20 +2732,23 @@
         "requires",
         "cells",
         "genes",
+        "fieldValues",
+        "citation",
         "computed",
-        "activeTracker",
-        "trackers",
+        "library",
+        "activeHistory",
+        "histories",
         "stale"
       ],
       "type": "object",
       "x-invariants": [
-        "scope.trackers names exactly its trackers, in order; scope.branches only theirs.",
+        "scope.histories names exactly its histories, in order; scope.branches only theirs.",
         "actions stamp exactly each action type and version its steps use (journal included), sorted by type then version.",
-        "No tracker keeps a paused draft (a file squashes it first).",
+        "No history keeps a paused draft (a file squashes it first).",
         "What scope leaves out is not held: no conversation without chats, no journal without journal, no note or bookmark without notes.",
         "scope.content steps has results recompute.",
-        "scope.content state holds one tracker of one branch: the root and one squashed step (cause share), shown, with no turn, group, note, journal or conversation, and names nobody (every by the person or the opening).",
-        "stale names steps of its trackers, tracker by tracker in their order, each once, in path order."
+        "scope.content state holds one history of one branch: the root and one squashed step (cause share), shown, with no turn, group, note, journal or conversation, and names nobody (every by the person or the opening).",
+        "stale names steps of its histories, history by history in their order, each once, in path order."
       ]
     },
     "Skipped": {
@@ -2164,6 +2764,7 @@
             "column-renamed",
             "categories-renamed",
             "categories-merged",
+            "categories-ordered",
             "field-deleted",
             "gene-set",
             "column-colors",
@@ -2271,6 +2872,7 @@
             "camera-path",
             "settings",
             "analysis",
+            "figure",
             "layout",
             "history"
           ]
@@ -2291,7 +2893,7 @@
     },
     "StaleStep": {
       "additionalProperties": false,
-      "description": "A step whose result no longer matches what it read, at its tracker's head in the file: what the web app's history computed when it wrote the file (each input compared by the part its domain's owner names), which a reader takes as it is.",
+      "description": "A step whose result no longer matches what it read, at its history's head in the file: what the web app's history computed when it wrote the file (each input compared by the part its domain's owner names), which a reader takes as it is.",
       "properties": {
         "cause": {
           "description": "The step it is stale from: the earliest of its inputs' causes; null when none of them is in the history.",
@@ -2302,6 +2904,12 @@
           ],
           "x-id": "step"
         },
+        "history": {
+          "description": "Its history.",
+          "pattern": "^t-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string",
+          "x-id": "history"
+        },
         "inputs": {
           "description": "The inputs that changed, in the order of x-readInputs.",
           "items": {
@@ -2310,27 +2918,21 @@
           "type": "array"
         },
         "step": {
-          "description": "The step, on the path from the root to the tracker's head.",
+          "description": "The step, on the path from the root to the history's head.",
           "pattern": "^s(0|[1-9][0-9]*)$",
           "type": "string",
           "x-id": "step"
-        },
-        "tracker": {
-          "description": "Its tracker.",
-          "pattern": "^t-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-          "type": "string",
-          "x-id": "tracker"
         }
       },
       "required": [
-        "tracker",
+        "history",
         "step",
         "cause",
         "inputs"
       ],
       "type": "object",
       "x-invariants": [
-        "step is an applied step on the path from its tracker's root to its head.",
+        "step is an applied step on the path from its history's root to its head.",
         "inputs is not empty; each is an input the step read (a key of its reads), once, in the order of x-readInputs.",
         "Each input's cause is null or a step on that path other than the step: before it exactly when during, else after it; history's is null and never during.",
         "cause is the input cause that comes first on the path, or null when every input's is."
@@ -2338,7 +2940,7 @@
     },
     "Start": {
       "additionalProperties": false,
-      "description": "What a tracker started from.",
+      "description": "What a history started from.",
       "properties": {
         "from": {
           "anyOf": [
@@ -2415,7 +3017,7 @@
           "description": "Each touched domain's value hash before it."
         },
         "bookmark": {
-          "description": "Its bookmark, unique in its tracker.",
+          "description": "Its bookmark, unique in its history.",
           "minLength": 1,
           "type": [
             "string",
@@ -2530,6 +3132,15 @@
           ],
           "x-id": "step"
         },
+        "readAt": {
+          "description": "A step whose result was prepared before it landed (a computation, an analysis): the last step on its path whose state held everything it read. Null for every other step, and when no state of its path held it. What describes the work or does it again takes the step there (x-stepOrder).",
+          "pattern": "^s(0|[1-9][0-9]*)$",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-id": "step"
+        },
         "reads": {
           "$ref": "#/$defs/Reads",
           "description": "Each input its action declares (reads), as it was when it was recorded."
@@ -2596,6 +3207,7 @@
               "camera-path",
               "settings",
               "analysis",
+              "figure",
               "layout"
             ]
           },
@@ -2654,6 +3266,7 @@
         "before",
         "after",
         "reads",
+        "readAt",
         "status",
         "reason",
         "outcome",
@@ -2666,299 +3279,16 @@
       ],
       "type": "object",
       "x-invariants": [
-        "kind is root exactly for the root, s0: no parent, no action (type, params, v, code null; touches, before, reads empty; merged 1; ms null; status applied; no group).",
+        "kind is root exactly for the root, s0: no parent, no action (type, params, v, code null; touches, before, reads empty; readAt null; merged 1; ms null; status applied; no group).",
         "Every other step's id is greater than its parent's.",
         "An action names its type, its parameters and their version (v); an outside change its type (history.outside-change) and parameters; a squashed step none of them (type, params, v, code, coalesceKey, replayOf null) and says what it stands for (squashed).",
         "squashed is set exactly for kind squashed; v only for kind action; sentence and views are there exactly for kind action.",
         "touches are distinct, in domain order, and before and after hold exactly those domains.",
         "unapplicable steps say why (reason).",
         "until is not before at.",
+        "readAt is set only for kind action, and is numbered before the step; the step it names may have been deleted or squashed since.",
         "kind is outside exactly when type is history.outside-change, and exactly when by.origin is \"outside\"."
       ]
-    },
-    "Tracker": {
-      "additionalProperties": false,
-      "description": "One tree of steps on the dataset, with its branches, turns, notes and journal.",
-      "properties": {
-        "activeBranch": {
-          "description": "The branch redo follows and the panel shows.",
-          "pattern": "^b(0|[1-9][0-9]*)$",
-          "type": "string",
-          "x-id": "branch"
-        },
-        "branches": {
-          "description": "Its branches in id order.",
-          "items": {
-            "$ref": "#/$defs/Branch"
-          },
-          "type": "array"
-        },
-        "by": {
-          "$ref": "#/$defs/By",
-          "description": "Who started it (the root step's by)."
-        },
-        "chats": {
-          "description": "Conversations kept with it: [conversation id, transcript].",
-          "items": {
-            "items": false,
-            "maxItems": 2,
-            "minItems": 2,
-            "prefixItems": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {}
-            ],
-            "type": "array"
-          },
-          "type": "array"
-        },
-        "createdAt": {
-          "description": "When it started.",
-          "type": [
-            "number",
-            "null"
-          ],
-          "x-time": "ms-since-1970-utc"
-        },
-        "dataset": {
-          "$ref": "#/$defs/DatasetIdentity",
-          "description": "The dataset."
-        },
-        "groups": {
-          "description": "Its groups in id order.",
-          "items": {
-            "$ref": "#/$defs/Group"
-          },
-          "type": "array"
-        },
-        "headId": {
-          "description": "The step shown, on the active branch's path.",
-          "pattern": "^s(0|[1-9][0-9]*)$",
-          "type": "string",
-          "x-id": "step"
-        },
-        "id": {
-          "description": "t-<uuid>, unique in its history.",
-          "pattern": "^t-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-          "type": "string",
-          "x-id": "tracker"
-        },
-        "journal": {
-          "description": "Its structural edits in id order.",
-          "items": {
-            "$ref": "#/$defs/JournalEntry"
-          },
-          "type": "array"
-        },
-        "mainBranch": {
-          "description": "What sharing, replay and load default to.",
-          "pattern": "^b(0|[1-9][0-9]*)$",
-          "type": "string",
-          "x-id": "branch"
-        },
-        "name": {
-          "description": "Unique among the history's trackers that are not removed.",
-          "minLength": 1,
-          "type": "string",
-          "x-name": true
-        },
-        "nextBranch": {
-          "description": "The number of its next branch.",
-          "minimum": 1,
-          "type": "integer"
-        },
-        "nextGroup": {
-          "description": "The number of its next group.",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "nextJournal": {
-          "description": "The number of its next journal entry.",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "nextNote": {
-          "description": "The number of its next note.",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "nextStep": {
-          "description": "The number of its next step.",
-          "minimum": 1,
-          "type": "integer"
-        },
-        "notes": {
-          "description": "Notes on the tracker (the first is its abstract).",
-          "items": {
-            "$ref": "#/$defs/Note"
-          },
-          "type": "array"
-        },
-        "paused": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Pause"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Null while it records; while paused, changes apply without a step, and resuming adds one squashed step for what differs."
-        },
-        "removed": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Removal"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Set while it is in Recently deleted."
-        },
-        "rootId": {
-          "description": "Its root, s0.",
-          "pattern": "^s(0|[1-9][0-9]*)$",
-          "type": "string",
-          "x-id": "step"
-        },
-        "start": {
-          "$ref": "#/$defs/Start",
-          "description": "What it started from."
-        },
-        "steps": {
-          "description": "Its steps in id order (parents before children).",
-          "items": {
-            "$ref": "#/$defs/Step"
-          },
-          "type": "array"
-        },
-        "turns": {
-          "description": "Its turns, in the order they started.",
-          "items": {
-            "$ref": "#/$defs/Turn"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "id",
-        "name",
-        "dataset",
-        "createdAt",
-        "by",
-        "start",
-        "removed",
-        "rootId",
-        "headId",
-        "activeBranch",
-        "mainBranch",
-        "paused",
-        "branches",
-        "groups",
-        "steps",
-        "turns",
-        "notes",
-        "journal",
-        "chats",
-        "nextStep",
-        "nextBranch",
-        "nextGroup",
-        "nextNote",
-        "nextJournal"
-      ],
-      "type": "object",
-      "x-invariants": [
-        "Steps, branches and the journal are listed in id order; every id is below its counter (nextStep, …).",
-        "One root (s0); every step is its parent's child and every child its step's.",
-        "Exactly one branch has no fork step (base null); it holds the root.",
-        "The steps of a branch form one line, from the child of its base to its tip, with no other step.",
-        "A branch does not fork from its own step.",
-        "Branch and group names are unique by key, and none has the form of an id of its kind; bookmarks are unique by key.",
-        "Every group has at least one step; its steps (those naming it) are consecutive steps of one branch.",
-        "A group never cuts a run of one turn's consecutive steps on its branch: a step and its parent on the same branch, of the same turn, are in the same group (or both in none). A turn acting again after someone else's step starts a new run.",
-        "A paused tracker names who paused it, then who acted while paused, each once.",
-        "Bookmarks are unique by key across steps and the bookmarks squashed steps carry; a squashed step holds the notes it carries.",
-        "The head is on the path of the active branch's tip; an archived active branch holds the head.",
-        "The main branch is not archived.",
-        "Note ids are unique across the tracker (its notes, branches, groups, steps and turns).",
-        "Every step's turn is one of its turns; the root is by whoever started the tracker.",
-        "A removed tracker keeps its removal (an unpurged tracker.remove entry) in its journal."
-      ]
-    },
-    "TrackerName": {
-      "additionalProperties": false,
-      "description": "A tracker as a link names it.",
-      "properties": {
-        "id": {
-          "description": "Its id.",
-          "pattern": "^t-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-          "type": "string",
-          "x-id": "tracker"
-        },
-        "name": {
-          "description": "Its name then.",
-          "minLength": 1,
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "name"
-      ],
-      "type": "object"
-    },
-    "TrackerPatch": {
-      "additionalProperties": false,
-      "description": "Tracker fields a journal entry replaced.",
-      "properties": {
-        "activeBranch": {
-          "description": "The active branch.",
-          "pattern": "^b(0|[1-9][0-9]*)$",
-          "type": "string",
-          "x-id": "branch"
-        },
-        "headId": {
-          "description": "The step shown.",
-          "pattern": "^s(0|[1-9][0-9]*)$",
-          "type": "string",
-          "x-id": "step"
-        },
-        "mainBranch": {
-          "description": "The main branch.",
-          "pattern": "^b(0|[1-9][0-9]*)$",
-          "type": "string",
-          "x-id": "branch"
-        },
-        "name": {
-          "description": "The tracker's name.",
-          "minLength": 1,
-          "type": "string",
-          "x-name": true
-        },
-        "notes": {
-          "description": "The tracker's notes.",
-          "items": {
-            "$ref": "#/$defs/Note"
-          },
-          "type": "array"
-        },
-        "removed": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Removal"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Whether it was removed."
-        }
-      },
-      "required": [],
-      "type": "object"
     },
     "Turn": {
       "additionalProperties": false,
@@ -3046,14 +3376,14 @@
       "type": "object",
       "x-invariants": [
         "by.origin is agent or host, and by.turn is the turn's id.",
-        "Every turn has at least one step of its tracker."
+        "Every turn has at least one step of its history."
       ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "The records of a Cellucid history (app/history/model.js): what a session file and a saved state hold, and what Python and R read.",
   "title": "Cellucid history model",
-  "version": 5,
+  "version": 7,
   "x-categoryLabels": {
     "examples": [
       [
@@ -3191,6 +3521,7 @@
     "camera-path",
     "settings",
     "analysis",
+    "figure",
     "layout"
   ],
   "x-highlightColumns": {
@@ -3252,13 +3583,21 @@
     ],
     "rule": "A highlight group is the obs column cellucid_highlight__<page>__<group>: <page> is its page's name and <group> its label, each written with every run of characters other than ASCII letters and digits as one underscore and none at either end; a part left empty is the page's id, or the group's. A name an earlier group of the same write took is <name>_2, <name>_3 and on, the first not taken, in the order the groups are written (page by page, each page's groups in its order)."
   },
+  "x-historyPatchFields": [
+    "name",
+    "headId",
+    "activeBranch",
+    "mainBranch",
+    "notes",
+    "removed"
+  ],
   "x-ids": {
     "branch": "^b(0|[1-9][0-9]*)$",
     "group": "^g(0|[1-9][0-9]*)$",
+    "history": "^t-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
     "journal": "^j(0|[1-9][0-9]*)$",
     "note": "^n(0|[1-9][0-9]*)$",
-    "step": "^s(0|[1-9][0-9]*)$",
-    "tracker": "^t-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    "step": "^s(0|[1-9][0-9]*)$"
   },
   "x-journalOps": [
     "step.delete",
@@ -3277,8 +3616,8 @@
     "note.edit",
     "note.remove",
     "bookmark.set",
-    "tracker.rename",
-    "tracker.remove",
+    "rename",
+    "remove",
     "turn.undo",
     "journal.undo",
     "load"
@@ -3297,7 +3636,7 @@
   ],
   "x-names": {
     "key": "The stored form lower-cased with the Unicode default full case mapping (JavaScript toLowerCase, Python str.lower), then NFC.",
-    "refused": "Empty; holding a control character (U+0000-U+001F, U+007F-U+009F); for a branch, a group or a tracker, a key of the form of its id.",
+    "refused": "Empty; holding a control character (U+0000-U+001F, U+007F-U+009F); for a branch, a group or a history, a key of the form of its id.",
     "stored": "NFC; white space (whiteSpace) trimmed from both ends; each inner run of it one U+0020.",
     "whiteSpace": [
       "U+0009",
@@ -3344,6 +3683,7 @@
     "camera-path",
     "settings",
     "analysis",
+    "figure",
     "layout",
     "history"
   ],
@@ -3554,12 +3894,301 @@
     ],
     "rule": "Two lists of numbers are the same when they are of one kind and hold the same values, in order, at any width: floats (float32, float64; NaN the same as NaN), or integers of any width and sign (int8 to int64, uint8 to uint64), compared by value. A float and an integer are never the same, whatever they hold."
   },
-  "x-trackerPatchFields": [
-    "name",
-    "headId",
-    "activeBranch",
-    "mainBranch",
-    "notes",
-    "removed"
-  ]
+  "x-stepOrder": {
+    "examples": [
+      [
+        [
+          [
+            "s0",
+            null,
+            "root",
+            []
+          ],
+          [
+            "s1",
+            null,
+            "action",
+            [
+              "filters"
+            ]
+          ],
+          [
+            "s2",
+            "s1",
+            "action",
+            [
+              "computed"
+            ]
+          ]
+        ],
+        [
+          "s0",
+          "s1",
+          "s2"
+        ]
+      ],
+      [
+        [
+          [
+            "s0",
+            null,
+            "root",
+            []
+          ],
+          [
+            "s1",
+            null,
+            "action",
+            [
+              "filters"
+            ]
+          ],
+          [
+            "s2",
+            null,
+            "action",
+            [
+              "field-overlays"
+            ]
+          ],
+          [
+            "s3",
+            "s1",
+            "action",
+            [
+              "analysis"
+            ]
+          ]
+        ],
+        [
+          "s0",
+          "s1",
+          "s3",
+          "s2"
+        ]
+      ],
+      [
+        [
+          [
+            "s0",
+            null,
+            "root",
+            []
+          ],
+          [
+            "s1",
+            null,
+            "action",
+            [
+              "filters"
+            ]
+          ],
+          [
+            "s2",
+            "s1",
+            "action",
+            [
+              "computed"
+            ]
+          ],
+          [
+            "s3",
+            "s1",
+            "action",
+            [
+              "computed"
+            ]
+          ],
+          [
+            "s4",
+            null,
+            "action",
+            [
+              "coloring"
+            ]
+          ]
+        ],
+        [
+          "s0",
+          "s1",
+          "s3",
+          "s2",
+          "s4"
+        ]
+      ],
+      [
+        [
+          [
+            "s0",
+            null,
+            "root",
+            []
+          ],
+          [
+            "s1",
+            null,
+            "action",
+            [
+              "filters"
+            ]
+          ],
+          [
+            "s2",
+            "s1",
+            "action",
+            [
+              "computed"
+            ]
+          ],
+          [
+            "s3",
+            "s0",
+            "action",
+            [
+              "analysis"
+            ]
+          ],
+          [
+            "s4",
+            "s2",
+            "action",
+            [
+              "analysis"
+            ]
+          ]
+        ],
+        [
+          "s0",
+          "s3",
+          "s1",
+          "s2",
+          "s4"
+        ]
+      ],
+      [
+        [
+          [
+            "s0",
+            null,
+            "root",
+            []
+          ],
+          [
+            "s1",
+            null,
+            "action",
+            [
+              "filters"
+            ]
+          ],
+          [
+            "s4",
+            null,
+            "action",
+            [
+              "field-overlays"
+            ]
+          ],
+          [
+            "s5",
+            "s3",
+            "action",
+            [
+              "analysis"
+            ]
+          ]
+        ],
+        [
+          "s0",
+          "s1",
+          "s5",
+          "s4"
+        ]
+      ],
+      [
+        [
+          [
+            "s7",
+            null,
+            "action",
+            [
+              "filters"
+            ]
+          ],
+          [
+            "s8",
+            "s5",
+            "action",
+            [
+              "analysis"
+            ]
+          ],
+          [
+            "s9",
+            "s4",
+            "action",
+            [
+              "analysis"
+            ]
+          ]
+        ],
+        [
+          "s8",
+          "s9",
+          "s7"
+        ]
+      ],
+      [
+        [
+          [
+            "s0",
+            null,
+            "root",
+            []
+          ],
+          [
+            "s1",
+            null,
+            "squashed",
+            [
+              "filters",
+              "analysis"
+            ]
+          ],
+          [
+            "s2",
+            null,
+            "action",
+            [
+              "filters"
+            ]
+          ],
+          [
+            "s3",
+            "s0",
+            "action",
+            [
+              "analysis"
+            ]
+          ],
+          [
+            "s4",
+            "s0",
+            "action",
+            [
+              "computed"
+            ]
+          ]
+        ],
+        [
+          "s0",
+          "s4",
+          "s1",
+          "s3",
+          "s2"
+        ]
+      ]
+    ],
+    "rule": "Steps stand in the order they were recorded, but for a step with readAt: it stands right after the last step of the path numbered no higher than readAt (ahead of all when there is none), and several there in the order they were recorded. It stands no earlier than after the last squashed step or outside change recorded before it that changed a domain it changes: these put the whole value of a domain back."
+  }
 }

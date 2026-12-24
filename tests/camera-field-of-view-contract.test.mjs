@@ -31,7 +31,7 @@ test('a portrait area sees 45° across, as a landscape one sees down', () => {
 
 test('an area with no shape is refused', () => {
   for (const aspect of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
-    assert.throws(() => fieldOfViewFor(aspect), /positive finite/);
+    assert.throws(() => fieldOfViewFor(aspect), { code: 'view-aspect' });
   }
 });
 

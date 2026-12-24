@@ -24,6 +24,7 @@
 
 import { sameValue } from './same-value.js';
 import { countNoun, formatCountOf } from '../../../utils/format-units.js';
+import { ContractError } from '../../../utils/errors.js';
 
 export const LIVE_VIEW_ID = 'live';
 
@@ -49,7 +50,7 @@ export function viewIdsOf(viewer) {
 export function viewOwner(state, viewId) {
   if (viewId === state.getActiveViewId()) return state;
   const context = state.viewContexts.get(viewId);
-  if (context === undefined) throw new RangeError(`View "${viewId}" has no state context.`);
+  if (context === undefined) throw Object.assign(new RangeError(`View "${viewId}" has no state context.`), { code: 'view-context-missing' });
   return context;
 }
 
@@ -62,18 +63,19 @@ export function viewOwner(state, viewId) {
  */
 export function requireViewsFit(value, ids, what) {
   if (value === null || typeof value !== 'object' || !Array.isArray(value.views)) {
-    throw new TypeError(`The ${what} to restore must list each view's.`);
+    throw new ContractError('view-list-record', `The ${what} to restore must list each view's.`);
   }
   if (value.views.length !== ids.length) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `The ${what} to restore are for ${formatCountOf(value.views.length, 'view')}, `
       + `and ${ids.length} ${countNoun(ids.length, 'is', 'are')} shown.`
-    );
+    ), { code: 'view-list-length' });
   }
 }
 
-/** The `inEachView` visits under way (the page's one state). */
+/** The `inEachView` visits under way (the page's one state), and the view in focus before the first of them. */
 let visits = 0;
+let visitedFrom = null;
 
 /**
  * Whether a restore is visiting views one by one now (`inEachView`). Until
@@ -91,6 +93,17 @@ export function visitingViews() {
 }
 
 /**
+ * The view the person has in focus: the focused one, and during a visit the
+ * one that is focused again when it ends.
+ *
+ * @param {object} state
+ * @returns {string}
+ */
+export function focusedViewId(state) {
+  return visits > 0 ? visitedFrom : state.getActiveViewId();
+}
+
+/**
  * Run `apply(viewId, index)` for each view `indices` names, each while that
  * view is focused, then focus the view that was focused before. The focus
  * is put back even when an apply fails.
@@ -105,6 +118,7 @@ export async function inEachView(state, ids, indices, apply) {
   const focused = state.getActiveViewId();
   // The focused view last: it is the one left focused, so it is drawn once.
   const order = [...indices].sort((a, b) => (ids[a] === focused) - (ids[b] === focused) || a - b);
+  if (visits === 0) visitedFrom = focused;
   visits += 1;
   try {
     for (const index of order) {
@@ -119,6 +133,23 @@ export async function inEachView(state, ids, indices, apply) {
       visits -= 1;
     }
   }
+}
+
+/**
+ * Run `task` while one view is focused, then focus the view that was before
+ * (`inEachView`). `task` waits for nothing outside the page: the person's
+ * clicks would act on the view visited meanwhile.
+ *
+ * @template T
+ * @param {object} state
+ * @param {string} viewId
+ * @param {() => (T|Promise<T>)} task
+ * @returns {Promise<T>} What `task` answered
+ */
+export async function inView(state, viewId, task) {
+  let answer;
+  await inEachView(state, [viewId], [0], async () => { answer = await task(); });
+  return answer;
 }
 
 /**

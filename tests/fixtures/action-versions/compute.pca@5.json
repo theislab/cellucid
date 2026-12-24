@@ -1,0 +1,126 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "cells": {
+        "default": "auto",
+        "oneOf": [
+          {
+            "pattern": "^(auto|all|visible|((all|visible):)?page:.+)$",
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "among": {
+                "enum": [
+                  "all",
+                  "visible"
+                ]
+              },
+              "categories": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              "field": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "field",
+              "categories"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "clip": {
+        "default": null,
+        "minimum": 0,
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "if_exists": {
+        "default": "replace",
+        "enum": [
+          "replace",
+          "keep"
+        ],
+        "type": "string"
+      },
+      "key_added": {
+        "default": null,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "mask_var": {
+        "default": null,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "matrix": {
+        "default": null,
+        "pattern": "^(?:[^:]+:)?(X|raw|layer:.+)$",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "n_comps": {
+        "default": 50,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "random_state": {
+        "default": 0,
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "scale": {
+        "default": false,
+        "type": "boolean"
+      },
+      "theta": {
+        "default": 100,
+        "minimum": 0,
+        "type": "number"
+      },
+      "use_mask": {
+        "default": true,
+        "type": "boolean"
+      },
+      "values": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "log1p",
+          "pearson_residuals",
+          "stored"
+        ],
+        "type": "string"
+      },
+      "zero_center": {
+        "default": true,
+        "type": "boolean"
+      }
+    },
+    "type": "object"
+  },
+  "type": "compute.pca",
+  "version": 5
+}

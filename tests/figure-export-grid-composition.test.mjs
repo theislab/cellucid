@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { computeGridFigureLayout } from '../assets/js/app/ui/modules/figure-export/utils/layout.js';
-import { estimateTextWidth } from '../assets/js/app/ui/modules/figure-export/utils/text-measure.js';
+import { estimateTextWidth } from '../assets/js/utils/text-measure.js';
 
 const CELL_TYPES = ['Ductal', 'Ngn3 low EP', 'Ngn3 high EP', 'Pre-endocrine', 'Beta', 'Alpha', 'Delta', 'Epsilon'];
 
@@ -25,6 +25,7 @@ function categoryModel(categories) {
     categories,
     colors: new Uint8Array(categories.length * 3).fill(120),
     visible: new Uint8Array(categories.length).fill(1),
+    order: categories.map((_, i) => i),
     picker: [],
     counts: null,
   };
@@ -220,11 +221,11 @@ test('a grid figure is refused panels without an axes decision', () => {
   const views = [view(null, null)];
   assert.throws(
     () => computeGridFigureLayout({ columns: views.length <= 3 ? views.length : Math.ceil(Math.sqrt(views.length)),  width: 400, height: 300, views, plotAspects: [1], fontSize: 12, measureText: estimateTextWidth }),
-    /what each panel's axes show/
+    { code: 'figure-grid-axes' }
   );
   assert.throws(
     () => computeGridFigureLayout({ columns: views.length <= 3 ? views.length : Math.ceil(Math.sqrt(views.length)),  width: 400, height: 300, views, plotAspects: [0], panelAxes: [null], fontSize: 12, measureText: estimateTextWidth }),
-    /finite positive/
+    { code: 'figure-grid-aspect' }
   );
 });
 
@@ -254,4 +255,38 @@ test('the panel legends stand where the plots get the most room, and the figure 
     }
     assertComposed(layout);
   }
+});
+
+test('categories fill the room a figure\'s own size leaves beside and below its plots, so the plots are larger', () => {
+  const names = ['Cardiomyocytes', 'Endothelial', 'Fibroblasts', 'Interstitial cells', 'Lymphoid cells', 'Mesothelial cells', 'Myeloid cells', 'Neuronal', 'Smooth muscle'];
+  const own = [view('type', categoryModel(names)), view('counts', colorBar(4820)), view('counts', colorBar(4820))];
+  const same = ['type', 'type'].map(key => view(key, categoryModel(names)));
+  const cases = [
+    // Below: side by side across the free width.
+    { views: own, columns: 2, width: 692, height: 567, legendPosition: 'bottom' },
+    { views: same, columns: 1, width: 500, height: 340, legendPosition: 'bottom' },
+    // Beside: down the free height.
+    { views: ['type', 'fine'].map(key => view(key, categoryModel(names.flatMap(name => [`${name} 1`, `${name} 2`])))), columns: 1, width: 692, height: 907, legendPosition: 'right' },
+    { views: same, columns: 2, width: 692, height: 340, legendPosition: 'right' },
+  ];
+  let larger = 0;
+  for (const { views, width, height, ...arranged } of cases) {
+    const options = { ...arranged, width, height, views, plotAspects: views.map(() => 1.2), panelAxes: views.map(() => null), fontSize: 9, legendFontSizePx: 9, measureText: estimateTextWidth };
+    const at = `${width} × ${height}, legend ${arranged.legendPosition}`;
+    const boxed = computeGridFigureLayout(options);
+    const filled = computeGridFigureLayout({ ...options, figure: { width, height } });
+    assertComposed(filled);
+    const inside = ({ totalWidth, totalHeight }) => totalWidth <= width && totalHeight <= height;
+    assert.ok(inside(filled), `${at}: ${filled.totalWidth} × ${filled.totalHeight}`);
+    // Legends as narrow or as low as the plots pass the size, or leave smaller plots inside it.
+    assert.ok(!inside(boxed) || filled.plotHeight > boxed.plotHeight, `${at}: plots ${filled.plotHeight} high, ${boxed.plotHeight} with legends kept to them`);
+    larger += inside(boxed) ? 1 : 0;
+    // A color bar is as long as its column was: it takes none of the free room.
+    filled.panes.forEach((pane, index) => {
+      if (pane.legendModel?.kind !== 'continuous') return;
+      const { plotRect, legendRect } = boxed.panes[index];
+      assert.ok(pane.legendRect.width <= legendRect.width + pane.plotRect.width - plotRect.width + 1, `${at}: a color bar ${pane.legendRect.width} wide`);
+    });
+  }
+  assert.ok(larger >= 2);
 });

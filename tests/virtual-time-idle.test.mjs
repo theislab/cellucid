@@ -43,3 +43,12 @@ test('a wait of one virtual round trip ends after an answer that takes no time, 
   assert.equal(await Promise.race([answered, deadline]), 'answer');
   port1.close();
 });
+
+test('a wait too short to change the clock\'s reading moves it all the same, as a real clock moves', async () => {
+  // What rounding leaves of a longer wait: the time since something, taken from the time it was given.
+  const clock = virtualTime({ from: 8486.940399805877 });
+  const started = clock.now();
+  await clock.sleep(2 ** -40);
+  assert.equal(started + 2 ** -40, started);
+  assert.ok(clock.now() > started);
+});

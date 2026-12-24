@@ -54,13 +54,14 @@ import { NEIGHBOR_EXACT } from '../assets/js/numerics/programs/neighbor-exact.js
 import { PAGA_START } from '../assets/js/numerics/programs/paga-start.js';
 import { PAGA, exampleCounted } from '../assets/js/numerics/programs/paga.js';
 import { SPECTRAL_START, spectralLeast } from '../assets/js/numerics/programs/spectral-start.js';
-import { TRANSFORM_ALPHA, TRANSFORM_EPOCHS, UMAP_LAYOUT, exampleTransform, umapCurve } from '../assets/js/numerics/programs/umap-layout.js';
+import { TRANSFORM_ALPHA, UMAP_LAYOUT, exampleTransform, umapCurve } from '../assets/js/numerics/programs/umap-layout.js';
 import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { below, draw, key3, makeStream, unit } from '../assets/js/numerics/rng.js';
 import { runOnGang, startNodeGang } from './helpers/node-gang.mjs';
 import { twin } from './helpers/numerics-twin.mjs';
 import { trustworthiness } from './helpers/layout-quality.mjs';
 import { assertCostsRise, costOf, graphReference, unpacked } from './helpers/numerics-fixtures.mjs';
+import { TRANSFORM_EPOCHS } from '../assets/js/numerics/facts/umap-layout.js';
 
 const REFERENCE = graphReference().layout;
 const LATENT = unpacked(REFERENCE.latent.values);
@@ -446,7 +447,7 @@ test('graph-eigen answers each connected part its own eigenpairs, each an eigenv
   assert.equal(top.summary.segments, 1);
   assert.deepEqual(own.outputs.vectors, top.outputs.vectors);
   assert.deepEqual(own.outputs.values, top.outputs.values);
-  assert.throws(() => partsOf(one, new Float32Array(0), { ...params, answer: 'all' }), /answer is 'all'/);
+  assert.throws(() => partsOf(one, new Float32Array(0), { ...params, answer: 'all' }), { code: 'graph-eigen-answer' });
 });
 
 test('a spectral start maps each part\'s eigenvectors onto the box its principal-component starts span, about the latent\'s centre as deep as its widest box along an axis the latent lacks (by its columns or by its rank), and leaves every other cell at that start', () => {
@@ -521,7 +522,7 @@ test('a spectral start maps each part\'s eigenvectors onto the box its principal
       if (label[v] === 2 || v === alone) for (let axis = 0; axis < dim; axis++) assert.ok(Number.isNaN(none[v * dim + axis]), `${what}: no place`);
     }
   }
-  assert.throws(() => runInline(SPECTRAL_START, { params: { dim: 2, components: 3 }, inputs: { vectors: new Float32Array(0), label: new Int32Array(0), segStart: Int32Array.of(0), start: new Float32Array(0), rank: Int32Array.of(2) } }), /components is 3/);
+  assert.throws(() => runInline(SPECTRAL_START, { params: { dim: 2, components: 3 }, inputs: { vectors: new Float32Array(0), label: new Int32Array(0), segStart: Int32Array.of(0), start: new Float32Array(0), rank: Int32Array.of(2) } }), { code: 'spectral-start-components' });
 });
 
 test('a PAGA start places each cell in the box half the way to its group\'s nearest group, from the record\'s places or from a layout of the groups', () => {
@@ -565,7 +566,7 @@ test('a PAGA start places each cell in the box half the way to its group\'s near
     }
     assert.equal(laid.summary.laidOut, 1);
   }
-  assert.throws(() => runInline(PAGA_START, { params: { ...params, dim: 3 }, inputs: { codes, edgeA, edgeB, edgeW, pos } }), /pos holds 10 values: 3 for each of 5 groups/);
+  assert.throws(() => runInline(PAGA_START, { params: { ...params, dim: 3 }, inputs: { codes, edgeA, edgeB, edgeW, pos } }), { code: 'paga-start-pos-length' });
 });
 
 test('a PAGA start lays a record out where PAGA lays the record it writes out, in two and three dimensions, by its float32 connectivities', () => {
@@ -785,11 +786,11 @@ test('a transform names its fixed vertices, from one to the graph\'s, and its st
     params: { dim: 2, epochs: 3, a: 0.6, b: 1.3, alpha: TRANSFORM_ALPHA, gamma: 1, negatives: 5, seed: 0, ...params }, inputs: given,
   });
   assert.equal(run({ mode: 'transform', fixed: 20 }).summary.placed, 10);
-  for (const fixed of [0, 31, 2.5, undefined]) assert.throws(() => run({ mode: 'transform', fixed }), new RegExp(`fixed is ${String(fixed ?? 0)}\\b`), String(fixed));
-  assert.throws(() => run({ mode: 'transform', fixed: 15 }), /start holds 40 values/);
-  assert.throws(() => run({ mode: 'layout', fixed: 20 }), /fixed is 20\b/);
-  assert.throws(() => run({ mode: 'stretch' }), /mode is stretch/);
-  assert.throws(() => run({}), /start holds 40 values/);
+  for (const fixed of [0, 31, 2.5, undefined]) assert.throws(() => run({ mode: 'transform', fixed }), { code: 'umap-layout-transform-fixed' }, String(fixed));
+  assert.throws(() => run({ mode: 'transform', fixed: 15 }), { code: 'umap-layout-start-length' });
+  assert.throws(() => run({ mode: 'layout', fixed: 20 }), { code: 'umap-layout-layout-fixed' });
+  assert.throws(() => run({ mode: 'stretch' }), { code: 'umap-layout-mode' });
+  assert.throws(() => run({}), { code: 'umap-layout-start-length' });
   // Every vertex fixed: nothing moves.
   const still = exampleTransform(makeStream(2), { fixed: 20, moved: 0, dim: 2, k: 4 });
   assert.deepEqual(run({ mode: 'transform', fixed: 20 }, still).outputs.positions, still.start);

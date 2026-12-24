@@ -8,6 +8,13 @@
    "refusal": "molecule-table"
   },
   {
+   "path": "tenx/space-ranger-outs",
+   "expected": "tenx/space-ranger-outs.expected.json",
+   "layout": "folder",
+   "format": "tenx-outs",
+   "refusal": null
+  },
+  {
    "path": "tenx/v2-genomes-outs",
    "expected": "tenx/v2-genomes-outs.expected.json",
    "layout": "folder",
@@ -40,6 +47,41 @@
    "expected": "tenx/v3-gex.h5.expected.json",
    "layout": "file",
    "format": "tenx-h5",
+   "refusal": null
+  },
+  {
+   "path": "tenx/visium-hd-bins-outs",
+   "expected": "tenx/visium-hd-bins-outs.expected.json",
+   "layout": "folder",
+   "format": "tenx-outs",
+   "refusal": null
+  },
+  {
+   "path": "tenx/visium-hd-cells-outs",
+   "expected": "tenx/visium-hd-cells-outs.expected.json",
+   "layout": "folder",
+   "format": "tenx-outs",
+   "refusal": null
+  },
+  {
+   "path": "tenx/xenium-later-outs",
+   "expected": "tenx/xenium-later-outs.expected.json",
+   "layout": "folder",
+   "format": "xenium-outs",
+   "refusal": null
+  },
+  {
+   "path": "tenx/xenium-outs",
+   "expected": "tenx/xenium-outs.expected.json",
+   "layout": "folder",
+   "format": "xenium-outs",
+   "refusal": null
+  },
+  {
+   "path": "tenx/xenium-parquet-outs",
+   "expected": "tenx/xenium-parquet-outs.expected.json",
+   "layout": "folder",
+   "format": "xenium-outs",
    "refusal": null
   }
  ]

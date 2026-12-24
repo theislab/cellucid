@@ -33,7 +33,7 @@ import { ActionRefused, createActionDispatcher } from '../assets/js/app/actions/
 import { IN_PLACE_REASONS, copyFileName, copyFileNamed, folderOffer, provideAnnDataCopyAction } from '../assets/js/app/history/anndata-copy-save.js';
 import { cancelled, isCancellation } from '../assets/js/utils/abort.js';
 import { onWaitingOnPerson } from '../assets/js/utils/person-wait.js';
-import { liveTracker, valuesAt } from '../assets/js/app/history/tree.js';
+import { liveHistory, valuesAt } from '../assets/js/app/history/tree.js';
 import { ELEMENT_SLOTS } from '../assets/js/data/anndata/element-slots.js';
 
 const expected = JSON.parse(readFileSync(HISTORY_GOLDEN_EXPECTED_PATH, 'utf8'));
@@ -56,16 +56,16 @@ async function page({
 } = {}) {
   const session = await goldenSession();
   const values = new Map(session.values);
-  const tracker = session.trackers.find(each => each.id === session.activeTracker);
-  const head = valuesAt(liveTracker(tracker), tracker.headId);
+  const tree = session.histories.find(each => each.id === session.activeHistory);
+  const head = valuesAt(liveHistory(tree), tree.headId);
   // The head's gene sets read as others: a name a file cannot hold.
   if (geneSets !== null) values.set(head['gene-sets'], { sets: geneSets });
   if (mapping !== null) values.set(head.mapping, mapping(values.get(head.mapping)));
   const history = {
-    active: { id: session.activeTracker },
-    snapshot: () => ({ trackers: session.trackers, activeTracker: session.activeTracker }),
+    active: { id: session.activeHistory },
+    snapshot: () => ({ histories: session.histories, activeHistory: session.activeHistory }),
     pool: { get: hash => values.get(hash), hold: () => () => {}, load: async () => () => {} },
-    trackerRecord: id => session.trackers.find(each => each.id === id),
+    historyRecord: id => session.histories.find(each => each.id === id),
   };
   const dispatcher = createActionDispatcher({ catalog: createActionCatalog(ACTION_DEFINITIONS) });
   const spool = {
@@ -83,7 +83,7 @@ async function page({
       // The keys the golden dataset stores in each slot, by modality (`copy-target.js` `readCopyTarget`): it has none.
       const stored = { obs: Object.keys(expected.dataset.obs), var: Object.keys(expected.dataset.var), obsm: Object.keys(expected.dataset.obsm), ...storedMore };
       return {
-        nObs: expected.dataset.n_obs, obsColumns: Object.keys(expected.dataset.obs), modalityColumns: [], columns, unsKeys: [], colors: {}, cellucid,
+        nObs: expected.dataset.n_obs, modalities: null, obsColumns: Object.keys(expected.dataset.obs), columns, colors: {}, cellucid,
         elements: Object.fromEntries(Object.keys(ELEMENT_SLOTS).map(slot => [slot, { '': stored[slot] ?? [] }])),
         analyses: {},
         inPlace: [],
@@ -105,6 +105,12 @@ async function page({
     },
   };
   const notices = [];
+  // An outcome is told by a notice of its own, or by the job's card where the work ran long enough to show it: the same words.
+  const succeeded = (message, options = {}) => notices.push(['success', message, ...(options.reason === undefined ? [] : [options.reason])]);
+  const failed = (message, options = {}) => {
+    if (options.action) actions.set(notices.length, options.action);
+    notices.push(['error', message, ...(options.reason === undefined ? [] : [options.reason])]);
+  };
   // The button a notice offers, by the notice's place in `notices`.
   const actions = new Map();
   const stop = provideAnnDataCopyAction({
@@ -130,12 +136,9 @@ async function page({
     notifications: {
       warning: message => notices.push(['warning', message]),
       // Each notice: its kind, its words and its key (`reason`), when it has one.
-      success: (message, options = {}) => notices.push(['success', message, ...(options.reason === undefined ? [] : [options.reason])]),
-      error: (message, options = {}) => {
-        if (options.action) actions.set(notices.length, options.action);
-        notices.push(['error', message, ...(options.reason === undefined ? [] : [options.reason])]);
-      },
-      progress: () => 'n1', updateProgress: () => {}, complete: () => {}, fail: () => {}, dismiss: () => {}, reveal: () => {},
+      success: succeeded,
+      error: failed,
+      progress: () => 'n1', updateProgress: () => {}, complete: (_id, ...told) => succeeded(...told), fail: (_id, ...told) => failed(...told), dismiss: () => {}, reveal: () => {},
     },
     version: () => '0.9.7',
   });
@@ -180,7 +183,7 @@ test('without a dialog (an agent, or a browser without one): a spool, downloaded
   // Each row of the head the copy writes: its labels, fields, gene set and highlight, and its Marker genes result as scanpy keeps it.
   const written = expected.apply.sequence[0].rows.filter(row => row.status === 'write').length;
   assert.equal(written, 6);
-  assert.match(notices.at(-1)[1], new RegExp(`^Saved History golden with this state\\.zarr\\.zip \\(2 B\\): ${written} changes applied, 3 items left out \\(see Details\\)\\.$`));
+  assert.match(notices.at(-1)[1], new RegExp(`^Saved History golden with this state\\.zarr\\.zip \\(2 B\\): ${written} changes applied, 3 items left out\\.$`));
   stop();
 });
 
@@ -313,7 +316,7 @@ test('the dialog closed without a name: nothing is written; the dataset\'s own f
     const { dispatcher, calls, notices, stop } = await page();
     const restore = withDialog(calls, { same: true });
     try {
-      await assert.rejects(dispatcher.dispatch('history.anndata.save', {}, { origin: 'user' }), /That is the file this dataset is open from/);
+      await assert.rejects(dispatcher.dispatch('history.anndata.save', {}, { origin: 'user' }), { code: 'copy-onto-source' });
       assert.ok(!calls.some(([kind]) => kind === 'writeAnnDataCopy' || kind.startsWith('file.')));
       assert.match(notices.at(-1)[1], /^That is the file this dataset is open from; a copy is always saved as a new file, so choose another name\.$/);
     } finally {
@@ -325,7 +328,7 @@ test('the dialog closed without a name: nothing is written; the dataset\'s own f
 
 test('a gene set whose name a file cannot hold is refused in one sentence, before a byte is written', async () => {
   const { dispatcher, calls, notices, stop } = await page({ geneSets: [{ name: 'CD4+/CD8+ T', description: '', genes: ['CD3E'] }] });
-  await assert.rejects(dispatcher.dispatch('history.anndata.save', {}, { origin: 'host', host: 'python' }), /The gene set "CD4\+\/CD8\+ T" cannot be saved in a file under that name/);
+  await assert.rejects(dispatcher.dispatch('history.anndata.save', {}, { origin: 'host', host: 'python' }), { code: 'copy-name-unwritable' });
   assert.ok(!calls.some(([kind]) => kind === 'writeAnnDataCopy' || kind === 'download'));
   assert.deepEqual(calls.filter(([kind]) => kind.startsWith('spool')), [['spool'], ['spool.discard']]);
   assert.equal(notices.length, 1);
@@ -398,12 +401,15 @@ test('a save into the folder is offered only where it can be: a browser that wri
   try {
     assert.deepEqual(folderOffer(source(), directory, here), { reason: null, folder: directory, name: 'pbmc.zarr', interrupted: false });
     assert.equal(folderOffer(source({ format: 'mudata-zarr' }), directory, here).reason, null, 'a MuData Zarr folder too');
+    assert.equal(folderOffer(source({ format: 'spatialdata' }), directory, here).reason, IN_PLACE_REASONS.kind, 'not a SpatialData folder, whose tables lie inside it');
     assert.equal(folderOffer(source({ interruptedSave: true }), directory, here).interrupted, true);
     // A file, a ZIP, another format's folder, a served Zarr folder: no Zarr folder of this computer to add to.
     for (const opened of [{ format: 'h5ad', layout: 'file' }, { layout: 'zip' }, { format: 'tenx-outs' }]) {
       assert.equal(folderOffer(source(opened), directory, here).reason, IN_PLACE_REASONS.kind, JSON.stringify(opened));
     }
     assert.equal(folderOffer(source(), null, { here: false }).reason, IN_PLACE_REASONS.kind);
+    // Its proteins are a table: presented as a modality, which the folder has no place for.
+    assert.equal(folderOffer(source({ featureTables: true }), directory, here).reason, IN_PLACE_REASONS.tables);
     // A folder given without its handle (a drop that gave none, a page in a frame).
     assert.equal(folderOffer(source(), null, here).reason, IN_PLACE_REASONS.handle);
     assert.equal(folderOffer(source(), { kind: 'file', name: 'pbmc.h5ad' }, here).reason, IN_PLACE_REASONS.handle);
@@ -514,13 +520,13 @@ test('a save an earlier one left that cannot be finished: the failure offers to 
     const calls = [];
     const ask = { where: async () => 'folder', intoFolder: async () => 'folder' };
     const inPlace = async () => {
-      throw Object.assign(new Error('The folder changed after a save into it was interrupted (obs lists other columns than the save left it with), so that save cannot be finished and nothing was written.'), { code: 'INTERRUPTED_CHANGED' });
+      throw Object.assign(new Error('The folder changed after a save into it was interrupted (obs lists other columns than the save left it with), so that save cannot be finished and nothing was written.'), { code: 'folder-changed-since-interrupted' });
     };
     const run = await page({ ask, handle: folderHandle(calls), calls, inPlace });
-    await assert.rejects(run.dispatcher.dispatch('history.anndata.save', {}, { origin: 'user' }), { code: 'INTERRUPTED_CHANGED' });
+    await assert.rejects(run.dispatcher.dispatch('history.anndata.save', {}, { origin: 'user' }), { code: 'folder-changed-since-interrupted' });
     const at = run.notices.findIndex(([kind]) => kind === 'error');
     assert.ok(at >= 0, 'the failure is told');
-    assert.equal(run.notices[at][2], 'INTERRUPTED_CHANGED', 'told with its code');
+    assert.equal(run.notices[at][2], 'folder-changed-since-interrupted', 'told with its code');
     const action = run.actions.get(at);
     assert.equal(action?.label, 'Remove the record');
     await action.run();
@@ -565,7 +571,8 @@ test('a save into the folder stops before it writes: the person cancels a questi
       const calls = [];
       const run = await page({ ask: { where: async () => 'folder', intoFolder: async () => {} }, handle: folderHandle(calls, { request: 'denied' }) });
       const refusal = await run.dispatcher.dispatch('history.anndata.save', {}, { origin: 'user' }).then(() => null, error => error);
-      assert.ok(refusal instanceof ActionRefused && refusal.message.includes('golden.zarr'), String(refusal));
+      assert.ok(refusal instanceof ActionRefused, String(refusal));
+      assert.equal(refusal.code, 'copy-folder-not-writable');
       assert.deepEqual(calls.map(([kind]) => kind), ['queryPermission', 'requestPermission']);
       assert.ok(!run.calls.some(([kind]) => kind === 'writeInPlace'));
       assert.equal(run.notices.at(-1)[1], refusal.message, 'the person is told the refusal');
@@ -659,7 +666,7 @@ test('an agent\'s save: asked of writes-file for a copy and of writes-dataset wi
     {
       const run = await page({ handle: 'source-handle', opened: { format: 'h5ad', layout: 'file', zarrVersion: null, interruptedSave: false } });
       run.dispatcher.setConfirmer(confirmer);
-      await assert.rejects(run.dispatcher.dispatch('history.anndata.save', { in_place: true }, { origin: 'agent', agent: 'Claude' }), /Only a Zarr folder opened from this computer can be added to\./);
+      await assert.rejects(run.dispatcher.dispatch('history.anndata.save', { in_place: true }, { origin: 'agent', agent: 'Claude' }), { code: 'copy-folder-not-offered' });
       assert.ok(!run.calls.some(([kind]) => kind === 'readCopyTarget'));
       run.stop();
     }
@@ -674,10 +681,10 @@ test('only an action that writes files and asks at its handler may ask of writes
   dispatcher.setConfirmer(request => { asked.push(request.confirm); return true; });
   // Share writes a file, asked before it runs: it has nothing to ask at its handler.
   const stopShare = dispatcher.provide('history.share', async (params, ctx) => ctx.confirmDatasetWrite('It writes into a folder.'));
-  await assert.rejects(dispatcher.dispatch('history.share', {}, { origin: 'agent', agent: 'Claude' }), /asks at its handler|writes no file it asks about at its handler/);
+  await assert.rejects(dispatcher.dispatch('history.share', {}, { origin: 'agent', agent: 'Claude' }), { code: 'action-writes-undeclared' });
   stopShare();
   const stopSave = dispatcher.provide('history.anndata.save', async (params, ctx) => {
-    await assert.rejects(ctx.confirmDatasetWrite(''), /one sentence/);
+    await assert.rejects(ctx.confirmDatasetWrite(''), { code: 'action-write-sentence' });
     await ctx.confirmDatasetWrite('It writes into the folder x.zarr.');
     return {};
   });

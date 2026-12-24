@@ -5,6 +5,8 @@
  * `data-source.js`, and a worker has no page address and no document.
  */
 
+import { folderAddressOfPage, requireFolderAddress } from './folder-address.js';
+
 /**
  * The sample catalog: the folder holding the `datasets.json` of the Sample
  * dataset list (`sources/anndata-catalog.js`), named by the page's one
@@ -12,8 +14,7 @@
  * `sampleCatalog` query field.
  */
 const SAMPLE_CATALOG_QUERY_KEY = 'sampleCatalog';
-const SAMPLE_CATALOG_META_SELECTOR =
-  'meta[name="cellucid-sample-catalog"]';
+const SAMPLE_CATALOG_META = 'cellucid-sample-catalog';
 
 function sampleCatalogConfigurationError(message) {
   const error = new Error(`Sample dataset configuration: ${message}`);
@@ -39,69 +40,6 @@ function sampleCatalogLinkError(cause, sentence) {
   return error;
 }
 
-function requireCanonicalPathSegments(pathname, owner) {
-  const segments = pathname.split('/').slice(1);
-  if (segments.at(-1) === '') segments.pop();
-  for (const segment of segments) {
-    let decoded;
-    try {
-      decoded = decodeURIComponent(segment);
-    } catch {
-      throw sampleCatalogConfigurationError(
-        `${owner} contains invalid percent encoding`
-      );
-    }
-    if (
-      segment.length === 0 ||
-      decoded === '.' ||
-      decoded === '..' ||
-      decoded.includes('/') ||
-      decoded.includes('\\') ||
-      /[\u0000-\u001f\u007f]/.test(decoded) ||
-      encodeURIComponent(decoded) !== segment
-    ) {
-      throw sampleCatalogConfigurationError(
-        `${owner} contains a non-canonical path segment`
-      );
-    }
-  }
-}
-
-function validateSampleCatalogUrl(value, owner) {
-  if (
-    typeof value !== 'string' ||
-    value.length === 0 ||
-    value !== value.trim()
-  ) {
-    throw sampleCatalogConfigurationError(
-      `${owner} must contain one exact non-empty URL`
-    );
-  }
-  let parsed;
-  try {
-    parsed = new URL(value);
-  } catch {
-    throw sampleCatalogConfigurationError(
-      `${owner} must be an absolute HTTP(S) URL`
-    );
-  }
-  if (
-    (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
-    parsed.username !== '' ||
-    parsed.password !== '' ||
-    parsed.search !== '' ||
-    parsed.hash !== '' ||
-    !parsed.pathname.endsWith('/') ||
-    parsed.href !== value
-  ) {
-    throw sampleCatalogConfigurationError(
-      `${owner} must be one canonical HTTP(S) folder URL with a trailing /`
-    );
-  }
-  requireCanonicalPathSegments(parsed.pathname, owner);
-  return parsed.href;
-}
-
 function readSampleCatalogConfiguration() {
   if (
     typeof window === 'undefined' ||
@@ -122,7 +60,7 @@ function readSampleCatalogConfiguration() {
     if (queryValues.length === 1) {
       let url;
       try {
-        url = validateSampleCatalogUrl(queryValues[0], SAMPLE_CATALOG_QUERY_KEY);
+        url = requireFolderAddress(queryValues[0], SAMPLE_CATALOG_QUERY_KEY, sampleCatalogConfigurationError);
       } catch (error) {
         throw sampleCatalogLinkError(error, SAMPLE_CATALOG_LINK_SENTENCES.address);
       }
@@ -132,22 +70,7 @@ function readSampleCatalogConfiguration() {
     if (typeof document === 'undefined') {
       return { url: null, error: null };
     }
-    const metas = document.querySelectorAll(SAMPLE_CATALOG_META_SELECTOR);
-    if (metas.length > 1) {
-      throw sampleCatalogConfigurationError(
-        'exactly one cellucid-sample-catalog meta element is allowed'
-      );
-    }
-    if (metas.length === 0) {
-      return { url: null, error: null };
-    }
-    return {
-      url: validateSampleCatalogUrl(
-        metas[0].getAttribute('content'),
-        'cellucid-sample-catalog meta content'
-      ),
-      error: null,
-    };
+    return { url: folderAddressOfPage(document, SAMPLE_CATALOG_META, sampleCatalogConfigurationError), error: null };
   } catch (error) {
     return {
       url: null,

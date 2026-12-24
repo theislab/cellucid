@@ -49,8 +49,10 @@ class FakeElement {
     step = '',
     options = [],
     hidden = false,
+    dataset = {},
   } = {}) {
     this.id = id;
+    this.dataset = { ...dataset };
     this.tagName = tagName;
     this.type = type;
     this.value = value;
@@ -116,6 +118,8 @@ function makeViewer(overrides = {}) {
     setCloudResolutionScale: () => calls.push(['setCloudResolutionScale']),
     setNoiseTextureResolution: () => calls.push(['setNoiseTextureResolution']),
     getSmokeSupport: () => ({ supported: true, reason: null, message: null, detail: null }),
+    getSmokeNoisePreparation: () => null,
+    onGraphicsReset: () => () => {},
     hasSnapshots: () => false,
     setShaderQuality: value => calls.push(['setShaderQuality', value]),
     ...inkViewerMethods(calls),
@@ -350,7 +354,7 @@ test('a renderer that rejects a restored setting fails the restore loudly', t =>
           },
         },
       }),
-    /hp-lod-enabled.*rejected/s
+    { code: 'control-preference-rejected' }
   );
   // And the person is told, once, which setting was not changed and the renderer's reason.
   const told = said.filter(([method]) => method === 'error');
@@ -363,8 +367,8 @@ test('restoring the values a control already holds publishes nothing', t => {
   t.after(installDocument());
 
   const { rendererCalls } = bootstrapAndRestore({
-    'hp-lod-enabled': { type: 'checkbox', checked: false },
-    'hp-frustum-culling': { type: 'checkbox', checked: false },
+    'hp-lod-enabled': { type: 'checkbox', checked: 'automatic' },
+    'hp-frustum-culling': { type: 'checkbox', checked: 'automatic' },
     'hp-shader-quality': { type: 'select', value: 'full' },
     'hp-lod-force': { type: 'range', value: '-1' },
     'hp-ink-strength': { type: 'range', value: '50' },

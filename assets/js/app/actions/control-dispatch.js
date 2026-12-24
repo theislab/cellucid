@@ -26,7 +26,7 @@ import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
  * stopped, or already said by the surface that met it (`markReported`).
  */
 export function isQuietFailure(error) {
-  return isCancellation(error) || isReported(error) || (error instanceof ActionRefused && error.code === 'superseded');
+  return isCancellation(error) || isReported(error) || (error instanceof ActionRefused && error.kind === 'superseded');
 }
 
 /**
@@ -44,11 +44,16 @@ function sayDispatchFailure(error, failure = null) {
  * anything but a refusal); nothing for a quiet one. It is about what was
  * open when the control was used, so the next opening withdraws it
  * (`untilNextOpening`): a field's failure would otherwise stay through the
- * datasets opened after it.
+ * datasets opened after it. A control with a line of its own says it there
+ * (`onFailure`, given the sentence), and no notice does.
  */
-export function reportActionFailure(error, { failure = null, category = 'filter' } = {}) {
+export function reportActionFailure(error, { failure = null, category = 'filter', onFailure = null } = {}) {
   if (isQuietFailure(error)) return;
   if (!(error instanceof ActionRefused)) console.error(error);
+  if (onFailure !== null) {
+    onFailure(sayDispatchFailure(error), error);
+    return;
+  }
   try {
     getOpeningProgress().untilNextOpening(
       notices.error(sayDispatchFailure(error, failure), { category, ...failureDetails(error) })
@@ -63,18 +68,31 @@ export function reportActionFailure(error, { failure = null, category = 'filter'
  * Dispatch `type` from a control, origin `user`.
  *
  * @param {string} type
- * @param {object} params
- * @param {{failure?: string|null, category?: string, signal?: AbortSignal|null}} [options]
+ * @param {object|(() => object)} params - A function for one of the view in focus that names it (`targets/views.js`
+ *   `ofViewInFocus`)
+ * @param {{failure?: string|null, category?: string, signal?: AbortSignal|null, onFailure?: ((sentence: string, error: unknown) => void)|null}} [options]
  * @returns {Promise<{outcome: unknown, step: object|null}|null>} null when it
  *   failed (said) or was superseded
  */
-export async function dispatchFromControl(type, params, { failure = null, category = 'filter', signal = null } = {}) {
+export async function dispatchFromControl(type, params, { failure = null, category = 'filter', signal = null, onFailure = null } = {}) {
   try {
     return await getActions().dispatch(type, params, signal === null ? {} : { signal });
   } catch (error) {
-    reportActionFailure(error, { failure, category });
+    reportActionFailure(error, { failure, category, onFailure });
     return null;
   }
+}
+
+/**
+ * The view a coloring chosen in a menu now is for, as the menu shows the
+ * choice until its action begins: the one in focus, or null, whichever comes
+ * to be in focus, while the views change (a view being kept takes the focus).
+ *
+ * @param {{getActiveViewId: () => string}} state
+ * @returns {string|null}
+ */
+export function viewOfChoice(state) {
+  return getActions().viewsChanging() ? null : state.getActiveViewId();
 }
 
 /**

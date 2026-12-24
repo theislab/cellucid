@@ -269,11 +269,11 @@ export function layoutEdges(fromA, fromB, fromW, pairs, threshold, edgeA, edgeB,
  * the words, as the program that takes them says who refuses.
  *
  * @param {{dimensions: number, iterations: number, threshold: number, seed: number}} params
- * @param {(words: string) => never} refuse
+ * @param {(code: string, words: string) => never} refuse - By the rule's code
  */
 export function requireGroupsLayout({ dimensions, iterations, threshold, seed }, refuse) {
-  if (dimensions !== 2 && dimensions !== 3) refuse(`groups are laid out in 2 or 3 dimensions, not ${String(dimensions)}.`);
-  if (!Number.isSafeInteger(iterations) || iterations < 1) refuse(`iterations is a whole number of 1 or more, not ${String(iterations)}.`);
-  if (typeof threshold !== 'number' || !(threshold > 0 && threshold <= 1)) refuse(`threshold is a connectivity above 0 and at most 1, not ${String(threshold)}.`);
-  if (!Number.isSafeInteger(seed) || seed < 0) refuse(`seed is a whole number of 0 or more, not ${String(seed)}.`);
+  if (dimensions !== 2 && dimensions !== 3) refuse('groups-layout-dimensions', `groups are laid out in 2 or 3 dimensions, not ${String(dimensions)}.`);
+  if (!Number.isSafeInteger(iterations) || iterations < 1) refuse('groups-layout-iterations', `iterations is a whole number of 1 or more, not ${String(iterations)}.`);
+  if (typeof threshold !== 'number' || !(threshold > 0 && threshold <= 1)) refuse('groups-layout-threshold', `threshold is a connectivity above 0 and at most 1, not ${String(threshold)}.`);
+  if (!Number.isSafeInteger(seed) || seed < 0) refuse('groups-layout-seed', `seed is a whole number of 0 or more, not ${String(seed)}.`);
 }

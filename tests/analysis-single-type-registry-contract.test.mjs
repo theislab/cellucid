@@ -14,10 +14,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createActionCatalog, upgradeParams } from '../assets/js/app/actions/catalog.js';
+import { createActionCatalog } from '../assets/js/app/actions/catalog.js';
 import { familiesWithMethods } from '../assets/js/app/compute/methods/index.js';
 import { ACCORDION_SECTIONS } from '../assets/js/app/compute/rows.js';
-import { createActionDispatcher, ActionRefused } from '../assets/js/app/actions/dispatcher.js';
+import { createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { ACTION_DEFINITIONS } from '../assets/js/app/actions/definitions/index.js';
 import { installAnalysisActions } from '../assets/js/app/analysis/actions.js';
 import { ANALYSIS_MODES } from '../assets/js/app/analysis/options/analysis-modes.js';
@@ -54,7 +54,7 @@ test('every analysis has the factory that draws it, and no factory is for an ana
   assert.deepEqual([...ANALYSIS_FACTORIES.keys()].sort(), ANALYSIS_MODES.map(mode => mode.id).sort());
   assert.throws(
     () => analysisFactoryOf({ id: 'velocity', title: 'RNA velocity' }),
-    /The analysis "velocity" \(RNA velocity\) has no UI factory/,
+    { code: 'analysis-ui-factory-missing' },
   );
 });
 
@@ -63,9 +63,7 @@ test('the panel\'s UI manager holds what a registration gives it: the analysis, 
   for (const mode of ANALYSIS_MODES) manager.register({ id: mode.id, name: mode.title, factory: analysisFactoryOf(mode) });
   assert.deepEqual(manager.getAllTypes().map(type => type.id), ANALYSIS_MODES.map(mode => mode.id));
   for (const mode of ANALYSIS_MODES) {
-    assert.deepEqual(manager.getTypeInfo(mode.id), {
-      id: mode.id, name: mode.title, factory: ANALYSIS_FACTORIES.get(mode.id), factoryOptions: {},
-    });
+    assert.deepEqual(manager.getTypeInfo(mode.id), { id: mode.id, name: mode.title, factory: ANALYSIS_FACTORIES.get(mode.id) });
   }
   assert.equal(manager.getTypeInfo('velocity'), null);
 });
@@ -86,13 +84,13 @@ test('with the method families, a Compute section follows the analyses: a row a 
 
 test('a row is found by its id and by its name, so two rows never share one; a family says its title and tip', () => {
   const rows = options => () => analysisRows({ computedTip: 'analysis-composition', ...options });
-  assert.throws(rows({ families: [{ id: 'dotplot', title: 'Dot plots', tip: 'analysis-dotplot' }] }), /Two rows of the Analysis accordion have the id "dotplot"/);
-  assert.throws(rows({ families: [{ id: 'markers', title: 'Markers', tip: 'analysis-dotplot' }] }), /have the name "markers"/);
-  assert.throws(rows({ families: [{ id: 'computed', title: 'Computed too', tip: 'analysis-dotplot' }] }), /have the id "computed"/);
-  assert.throws(rows({ families: [{ id: 'clustering', title: 'Clustering' }] }), /Method family "clustering" needs a tip/);
-  assert.throws(rows({ families: [{ title: 'Clustering', tip: 'analysis-dotplot' }] }), /Method family 1 needs a id/);
-  assert.throws(() => analysisRows({ families: FAMILIES }), /needs the tip of its Computed row/);
-  assert.throws(() => analysisRows({ computedTip: 'analysis-dotplot' }), /given with the method families/);
+  assert.throws(rows({ families: [{ id: 'dotplot', title: 'Dot plots', tip: 'analysis-dotplot' }] }), { code: 'analysis-row-key-twice' });
+  assert.throws(rows({ families: [{ id: 'markers', title: 'Markers', tip: 'analysis-dotplot' }] }), { code: 'analysis-row-key-twice' });
+  assert.throws(rows({ families: [{ id: 'computed', title: 'Computed too', tip: 'analysis-dotplot' }] }), { code: 'analysis-row-key-twice' });
+  assert.throws(rows({ families: [{ id: 'clustering', title: 'Clustering' }] }), { code: 'analysis-method-family-key' });
+  assert.throws(rows({ families: [{ title: 'Clustering', tip: 'analysis-dotplot' }] }), { code: 'analysis-method-family-key' });
+  assert.throws(() => analysisRows({ families: FAMILIES }), { code: 'analysis-computed-tip' });
+  assert.throws(() => analysisRows({ computedTip: 'analysis-dotplot' }), { code: 'analysis-computed-tip-place' });
 });
 
 /**
@@ -131,8 +129,10 @@ function panelOf(rows) {
     locateUI: () => null,
     setChangeRecorder(fn) { recorder = fn; },
     setRunRequester() {},
+    setFigureAdder() {},
     setComputedResults() {},
     setOpenDatasetDescriber() {},
+    setHistoryReader() {},
   };
   const actions = createActionDispatcher({ catalog: catalogNaming(rows) });
   // What a person's change is recorded as (the dispatcher's `recordObserved`, heard on its way in).
@@ -153,11 +153,7 @@ test('analysis.open names the accordion\'s rows: the analyses, then a row a meth
   // The one list the page draws from (`app/compute/rows.js`) is the one the action names.
   assert.deepEqual(open.params.properties.analysis.enum, rowsOf(ACCORDION_SECTIONS).map(row => row.name));
   assert.deepEqual(open.params.properties.analysis.enum, [...ANALYSIS_MODES.map(mode => mode.name), ...familiesWithMethods().map(family => family.id), 'computed']);
-  // Each row it gained is a version of its parameters (Compute's rows, then Prepare's, Trajectory's, Scores',
-  // Quality's, Conditions', Reference mapping's); a step recorded with an earlier one names a row still.
-  assert.equal(open.version, 8);
   assert.ok(['trajectory', 'scores', 'quality', 'conditions'].every(row => open.params.properties.analysis.enum.includes(row)));
-  for (const version of [1, 2, 3, 4, 5, 6, 7]) assert.deepEqual(upgradeParams(open, version, { analysis: 'markers', window: false }), { analysis: 'markers', window: false });
 });
 
 test('a row that is not an analysis opens and closes through analysis.open and analysis.close, by an action and by a person', async () => {
@@ -173,12 +169,7 @@ test('a row that is not an analysis opens and closes through analysis.open and a
 
     // Only an analysis opens in a window: nothing is opened for another row.
     panel.calls.length = 0;
-    await assert.rejects(panel.actions.dispatch('analysis.open', { analysis: 'clustering', window: true }), error => {
-      assert.ok(error instanceof ActionRefused);
-      assert.equal(error.code, 'unavailable');
-      assert.match(error.message, /^Clustering has no window of its own/);
-      return true;
-    });
+    await assert.rejects(panel.actions.dispatch('analysis.open', { analysis: 'clustering', window: true }), { code: 'analysis-no-window' });
     assert.deepEqual((await panel.actions.dispatch('analysis.open', { analysis: 'markers', window: true })).outcome, { window: 1 });
     assert.deepEqual(panel.calls, [['window', 'genesPanel']]);
 

@@ -50,7 +50,12 @@ const LAYERS = Object.freeze([
     name: 'L0: helpers, words and numerics',
     entries: ['utils/', 'workers/', 'words/', 'numerics/'],
   },
-  { name: 'L1: containers and bytes', entries: ['formats/'] },
+  {
+    name: 'L1: containers and bytes',
+    // What a worker's failure to start was: it asks the worker's host for its script as every request to a host is
+    // asked (`formats/io/byte-source.js` `fetchOnce`), and only what starts a worker (L2 and above) asks it.
+    entries: ['formats/', 'workers/worker-failure.js'],
+  },
   { name: 'L2: data', entries: ['data/'] },
   { name: 'L3: rendering', entries: ['rendering/'] },
   {
@@ -60,25 +65,27 @@ const LAYERS = Object.freeze([
       'analytics/',
       // The application's state, actions, history, sessions and what they compute and read.
       'app/actions/', 'app/community-annotations/', 'app/compute/', 'app/dataset/', 'app/exports/', 'app/history/',
-      'app/jobs/cancellable-job.js', 'app/library/', 'app/reads/', 'app/registries/', 'app/session/', 'app/state/',
+      'app/jobs/cancellable-job.js', 'app/jobs/job-parts.js', 'app/library/', 'app/reads/', 'app/registries/', 'app/session/', 'app/state/',
       'app/state-serializer/', 'app/utils/', 'app/viewer-host/', 'app/worker-pool/',
       // The start's model: how the app's code loads, what a link asks, the startup's steps and the outcome of an opening.
       'app/app-code.js', 'app/asset-url.js', 'app/data-load-methods.js', 'app/dataset-reload-outcome.js',
       'app/first-coloring.js', 'app/optional-analytics.js', 'app/startup-phase.js', 'app/subsample-url.js',
       'app/unplaced-cells-notice.js', 'app/url-state.js', 'app/view-snapshot-publication.js',
+      // The figure page's model: its layout, what its panels were drawn from, its file.
+      'app/figure-page/compose.js', 'app/figure-page/data-record.js', 'app/figure-page/page.js',
       // The analyses' model: their actions, kinds, data, operations, options and results, and the plots' numbers.
-      'app/analysis/actions.js', 'app/analysis/core/', 'app/analysis/data/', 'app/analysis/genes-panel/',
+      'app/analysis/actions.js', 'app/analysis/communication/', 'app/analysis/copy-number/', 'app/analysis/core/', 'app/analysis/data/', 'app/analysis/enrichment/', 'app/analysis/genes-panel/',
       'app/analysis/operations/', 'app/analysis/options/', 'app/analysis/shared/', 'app/analysis/stats/',
       'app/analysis/plots/density-curve.js', 'app/analysis/plots/plotly-box-statistics.js', 'app/analysis/plots/plotly-density-bins.js',
-      'app/analysis/plots/plotly-hints.js', 'app/analysis/plots/plotly-histogram-bins.js',
+      'app/analysis/plots/plot-calls.js', 'app/analysis/plots/plot-paper.js', 'app/analysis/plots/plot-view.js', 'app/analysis/plots/plotly-hints.js', 'app/analysis/plots/plotly-histogram-bins.js',
       'app/analysis/plots/plotly-loader.js', 'app/analysis/plots/plotly-violin-density.js',
       'app/analysis/plots/size-fit.js',
       // The agents' tools and providers, and the model their calls read: a conversation and its figures' recipes, its
-      // data scope and permissions, the history's link, the Connect panel's words.
+      // data scope and permissions, the history's link, the Connect panel's words, what a call is told of steps not seen.
       'app/agent/bridge/', 'app/agent/providers/', 'app/agent/chat/ask.js', 'app/agent/chat/conversation.js',
-      'app/agent/chat/figures.js', 'app/agent/chat/selection.js', 'app/agent/connect/model.js', 'app/agent/data-scope.js',
+      'app/agent/chat/figures.js', 'app/agent/chat/selection.js', 'app/agent/chat/tools.js', 'app/agent/connect/model.js', 'app/agent/data-scope.js',
       'app/agent/history-link.js', 'app/agent/instructions.js', 'app/agent/presence/activity.js',
-      'app/agent/presence/permissions.js', 'app/agent/settings-told.js',
+      'app/agent/presence/permissions.js', 'app/agent/settings-told.js', 'app/agent/unseen-steps.js', 'app/agent/while-opening.js',
     ],
   },
   {

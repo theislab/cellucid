@@ -36,6 +36,7 @@ import { yieldToMacrotask } from '../utils/yield-macrotask.js';
 import { allocateTypedArray, copyTypedArray } from '../utils/large-arrays.js';
 import { memoryAllowanceBytes, setWorkingSet } from './memory-budget.js';
 import { formatBytes, formatCountOf } from '../utils/format-units.js';
+import { ContractError } from '../utils/errors.js';
 
 /**
  * Stored entries a graph's extraction walks between yields to the reader's
@@ -89,27 +90,27 @@ const CONNECTIVITY_STEP_ENTRIES = 1 << 18;
  */
 function connectivityWeight(value, label) {
   if (typeof value !== 'number') {
-    throw new TypeError(
+    throw new ContractError('connectivity-weights-numeric',
       `${label} must contain only real numeric weights`
     );
   }
   if (!Number.isFinite(value)) {
-    throw new Error('Connectivity weights must all be finite');
+    throw Object.assign(new Error('Connectivity weights must all be finite'), { code: 'connectivity-weights-finite' });
   }
   if (value < 0) {
-    throw new Error('Connectivity weights must all be non-negative');
+    throw Object.assign(new Error('Connectivity weights must all be non-negative'), { code: 'connectivity-weights-negative' });
   }
   return value;
 }
 
 function connectivityAsymmetry() {
-  return new Error('Connectivity matrix topology and weights must be exactly symmetric');
+  return Object.assign(new Error('Connectivity matrix topology and weights must be exactly symmetric'), { code: 'connectivity-not-symmetric' });
 }
 
 /** Edge positions are uint32 (the offsets are Uint32Array). */
 function requireEdgeCount(count) {
   if (count > 0xffff_ffff) {
-    throw new RangeError('Connectivity edges exceed the uint32 edge positions of the renderer');
+    throw Object.assign(new RangeError('Connectivity edges exceed the uint32 edge positions of the renderer'), { code: 'connectivity-edges-too-many' });
   }
   return count;
 }
@@ -134,7 +135,7 @@ const FAINTEST_STRENGTH = 2 ** -126;
 export async function connectivityEdgesOf(conn, nCells) {
   if (conn === null) return null;
   if (!conn || typeof conn !== 'object' || Array.isArray(conn)) {
-    throw new TypeError(
+    throw new ContractError('connectivity-loader-answer',
       'Connectivity loader must return an exact null absence or one matrix object'
     );
   }
@@ -202,7 +203,7 @@ async function drain(walk, pause = yieldToMacrotask) {
  */
 export async function connectivityEdgesFromLines(lines, nCells, { run = work => work() } = {}) {
   const relabel = lines.relabel ?? null;
-  if (relabel !== null && relabel.nCells !== nCells) throw new Error('Connectivity lines are relabeled onto another count of cells');
+  if (relabel !== null && relabel.nCells !== nCells) throw Object.assign(new Error('Connectivity lines are relabeled onto another count of cells'), { code: 'connectivity-relabel-count' });
   const nLines = relabel === null ? nCells : relabel.positions.length;
   const check = createGraphCheck(nLines, lines.nnz, lines.float32, { relabel, plan: edgeBuildPlan({ nCells: nLines, nnz: lines.nnz, float32: lines.float32, relabelCells: relabel?.nCells ?? null }) });
   try {
@@ -406,7 +407,7 @@ export async function forwardEdgeRows(edges, cells, { signal = null } = {}) {
   for (let i = 0; i < cells.length; i++) {
     const cell = cells[i];
     if (!(cell < nCells) || (asked[cell >>> 5] & (1 << (cell & 31))) !== 0) {
-      throw new RangeError('Connectivity rows are asked for distinct cells of the graph.');
+      throw Object.assign(new RangeError('Connectivity rows are asked for distinct cells of the graph.'), { code: 'connectivity-rows-distinct' });
     }
     asked[cell >>> 5] |= 1 << (cell & 31);
   }
@@ -481,7 +482,7 @@ export async function forwardEdgeRows(edges, cells, { signal = null } = {}) {
  */
 export function denseConnectivitySlab(values, start, end, nCells) {
   if (!values || values.length !== (end - start) * nCells) {
-    throw new Error('Dense connectivity matrix must be square and cell-aligned');
+    throw Object.assign(new Error('Dense connectivity matrix must be square and cell-aligned'), { code: 'connectivity-dense-shape' });
   }
   const label = 'Dense connectivity matrix';
   let stored = 0;
@@ -678,17 +679,17 @@ const GRAPH_BUILD_PART = 'graph build';
 /** A slab of lines, checked as one: the next lines due, its pointers one more than its lines, an index a weight. */
 function requireSlab({ start, end, pointers, indices, data }, next, nLines) {
   if (start !== next || !(end >= start) || end > nLines) {
-    throw new Error('Connectivity lines must arrive once each, in order');
+    throw Object.assign(new Error('Connectivity lines must arrive once each, in order'), { code: 'connectivity-lines-order' });
   }
   if (!pointers || pointers.length !== end - start + 1 || !indices || !data || indices.length !== data.length) {
-    throw new Error('Sparse connectivity data and indices lengths differ');
+    throw Object.assign(new Error('Sparse connectivity data and indices lengths differ'), { code: 'connectivity-sparse-lengths' });
   }
 }
 
 /** A line's entries `[from, to)` of a slab of `length` entries, checked. */
 function requireLine(from, to, length) {
   if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to < from || to > length) {
-    throw new Error('Connectivity pointers must be monotonic safe integers within the sparse entry bounds');
+    throw Object.assign(new Error('Connectivity pointers must be monotonic safe integers within the sparse entry bounds'), { code: 'connectivity-pointers' });
   }
 }
 
@@ -702,10 +703,10 @@ function requireLine(from, to, length) {
  */
 function requireEntry(minor, previous, weight, bound, label) {
   if (!(minor >= 0 && minor < bound) || !Number.isInteger(minor)) {
-    throw new Error(`Connectivity index ${minor} is outside cell bounds`);
+    throw Object.assign(new Error(`Connectivity index ${minor} is outside cell bounds`), { code: 'connectivity-index-range' });
   }
   if (minor === previous) {
-    throw new Error('Sparse connectivity matrix contains a duplicate coordinate');
+    throw Object.assign(new Error('Sparse connectivity matrix contains a duplicate coordinate'), { code: 'connectivity-duplicate' });
   }
   connectivityWeight(weight, label);
 }
@@ -786,16 +787,17 @@ function typedEntries(indices, data) {
 function createGraphCheck(nCells, nnz, float32, { relabel = null, keepDiagonal = false, plan, part = GRAPH_BUILD_PART }) {
   const relabelCells = relabel?.nCells ?? null;
   if (!Number.isSafeInteger(nCells) || nCells <= 0) {
-    throw new Error('Connectivity cell count must be a positive safe integer');
+    throw Object.assign(new Error('Connectivity cell count must be a positive safe integer'), { code: 'connectivity-cell-count' });
   }
-  if (!Number.isSafeInteger(nnz) || nnz < 0) throw new Error('Sparse connectivity storage has an invalid length');
+  if (!Number.isSafeInteger(nnz) || nnz < 0) throw Object.assign(new Error('Sparse connectivity storage has an invalid length'), { code: 'connectivity-storage-length' });
   // Refused before any of it is allocated when the build cannot fit the
   // device's allowance (`memory-budget.js`): a partial build of gigabytes
   // only to fail at its last array, naming no size.
   const allowance = memoryAllowanceBytes();
   if (plan.build > allowance) {
     const refusal = new RangeError(plan.tooLarge(allowance));
-    refusal.code = 'TOO_LARGE';
+    refusal.code = 'graph-build-too-large';
+    refusal.kind = 'TOO_LARGE';
     refusal.bytes = plan.build;
     throw refusal;
   }
@@ -900,7 +902,7 @@ function createGraphCheck(nCells, nnz, float32, { relabel = null, keepDiagonal =
 
   /** Every line arrived: check every edge met its partner, and hand the triangle over (the check keeps nothing of it). */
   function* triangle() {
-    if (next !== nCells) throw new Error('Sparse connectivity matrix must be square and cell-aligned');
+    if (next !== nCells) throw Object.assign(new Error('Sparse connectivity matrix must be square and cell-aligned'), { code: 'connectivity-sparse-shape' });
     for (let cell = 0; cell < nCells; cell++) {
       if (placed[cell] !== forwardOffsets[cell + 1]) throw connectivityAsymmetry();
     }
@@ -991,7 +993,7 @@ const SMALLEST_FLOAT32 = 2 ** -149;
 function float32Weight(weight) {
   const value = Math.fround(weight);
   if (value === Infinity) {
-    throw new RangeError(`A neighbor graph's weight ${weight} is more than a float32 holds: a computation reads float32 weights`);
+    throw Object.assign(new RangeError(`A neighbor graph's weight ${weight} is more than a float32 holds: a computation reads float32 weights`), { code: 'graph-weight-float32' });
   }
   return value;
 }
@@ -1105,10 +1107,10 @@ async function symmetricCsrInto(triangle, write, { relabel = null, entriesMost, 
   const nCells = relabel?.nCells ?? triangle.nCells;
   const nnz = 2 * nEdges;
   if (nnz > ROW_POINTER_MOST) {
-    throw new RangeError(`The neighbor graph's ${formatCountOf(nnz, 'entry', 'entries')} are more than the int32 row pointers of a computation count`);
+    throw Object.assign(new RangeError(`The neighbor graph's ${formatCountOf(nnz, 'entry', 'entries')} are more than the int32 row pointers of a computation count`), { code: 'graph-row-pointers-int32' });
   }
   if (nnz > entriesMost) {
-    throw new RangeError(`The neighbor graph holds ${formatCountOf(nnz, 'entry', 'entries')}, and the computation has room for ${formatCountOf(entriesMost, 'entry', 'entries')}`);
+    throw Object.assign(new RangeError(`The neighbor graph holds ${formatCountOf(nnz, 'entry', 'entries')}, and the computation has room for ${formatCountOf(entriesMost, 'entry', 'entries')}`), { code: 'graph-entries-room' });
   }
   const maxWeight = triangle.maxWeight === 0 ? 0 : Math.max(float32Weight(triangle.maxWeight), SMALLEST_FLOAT32);
   let values = await drain(edgeWeightsAsFloat32(triangle.weights, nEdges), pause);
@@ -1120,7 +1122,7 @@ async function symmetricCsrInto(triangle, write, { relabel = null, entriesMost, 
   triangle.cellOffsets = null;
   triangle.selfWeights = null;
   if (write.diagonal != null) {
-    if (selfWeights === null) throw new Error('The self-weights of a graph are written from a check that kept them');
+    if (selfWeights === null) throw Object.assign(new Error('The self-weights of a graph are written from a check that kept them'), { code: 'graph-self-weights' });
     // Each cell's own weight, on the cells the lines are placed on.
     const own = allocateTypedArray(Float32Array, nCells, 'Connectivity self-weights');
     const positions = relabel?.positions ?? null;
@@ -1193,7 +1195,7 @@ async function symmetricCsrInto(triangle, write, { relabel = null, entriesMost, 
  */
 export async function symmetricCsrFromLines(lines, nCells, write, { entriesMost, pieceElements, pause = yieldToMacrotask, part = GRAPH_BUILD_PART }) {
   const relabel = lines.relabel ?? null;
-  if (relabel !== null && relabel.nCells !== nCells) throw new Error('Connectivity lines are relabeled onto another count of cells');
+  if (relabel !== null && relabel.nCells !== nCells) throw Object.assign(new Error('Connectivity lines are relabeled onto another count of cells'), { code: 'connectivity-relabel-count' });
   const nLines = relabel === null ? nCells : relabel.positions.length;
   const keepDiagonal = write.diagonal != null;
   const plan = symmetricCsrPlan({ nCells: nLines, nnz: lines.nnz, float32: lines.float32, relabelCells: relabel?.nCells ?? null, pieceElements, diagonal: keepDiagonal });
@@ -1252,15 +1254,16 @@ export function directedCsrBytes({ nCells, lines, nnz, byColumns, relabelled, pi
  */
 export async function directedCsrFromLines(lines, nCells, write, { entriesMost, pieceElements, pause = yieldToMacrotask, part = GRAPH_BUILD_PART }) {
   const relabel = lines.relabel ?? null;
-  if (relabel !== null && relabel.nCells !== nCells) throw new Error('Connectivity lines are relabeled onto another count of cells');
-  if (!Number.isSafeInteger(nCells) || nCells <= 0) throw new Error('Connectivity cell count must be a positive safe integer');
+  if (relabel !== null && relabel.nCells !== nCells) throw Object.assign(new Error('Connectivity lines are relabeled onto another count of cells'), { code: 'connectivity-relabel-count' });
+  if (!Number.isSafeInteger(nCells) || nCells <= 0) throw Object.assign(new Error('Connectivity cell count must be a positive safe integer'), { code: 'connectivity-cell-count' });
   const nLines = relabel === null ? nCells : relabel.positions.length;
   const byColumns = lines.format === 'csc';
   const build = directedCsrBytes({ nCells, lines: nLines, nnz: lines.nnz, byColumns, relabelled: relabel !== null, pieceElements });
   const allowance = memoryAllowanceBytes();
   if (build > allowance) {
     const refusal = new RangeError(`The neighbor graph's ${formatCountOf(lines.nnz, 'stored entry', 'stored entries')} need ${formatBytes(build)} to be checked for a computation, more than this device's ${formatBytes(allowance)} for Cellucid.`);
-    refusal.code = 'TOO_LARGE';
+    refusal.code = 'graph-check-too-large';
+    refusal.kind = 'TOO_LARGE';
     refusal.bytes = build;
     throw refusal;
   }
@@ -1291,7 +1294,7 @@ export async function directedCsrFromLines(lines, nCells, write, { entriesMost, 
           to -= from;
           from = 0;
         }
-        if (gathered + (to - from) > lines.nnz) throw new Error('Sparse connectivity matrix holds more entries than it says');
+        if (gathered + (to - from) > lines.nnz) throw Object.assign(new Error('Sparse connectivity matrix holds more entries than it says'), { code: 'connectivity-sparse-overfull' });
         let previous = -1;
         for (let j = from; j < to; j++) {
           const minor = lineIndices[j];
@@ -1313,12 +1316,12 @@ export async function directedCsrFromLines(lines, nCells, write, { entriesMost, 
       }
       next = end;
     }
-    if (next !== nLines) throw new Error('Sparse connectivity matrix must be square and cell-aligned');
+    if (next !== nLines) throw Object.assign(new Error('Sparse connectivity matrix must be square and cell-aligned'), { code: 'connectivity-sparse-shape' });
     if (gathered > ROW_POINTER_MOST) {
-      throw new RangeError(`The neighbor graph's ${formatCountOf(gathered, 'entry', 'entries')} are more than the int32 row pointers of a computation count`);
+      throw Object.assign(new RangeError(`The neighbor graph's ${formatCountOf(gathered, 'entry', 'entries')} are more than the int32 row pointers of a computation count`), { code: 'graph-row-pointers-int32' });
     }
     if (gathered > entriesMost) {
-      throw new RangeError(`The neighbor graph holds ${formatCountOf(gathered, 'entry', 'entries')}, and the computation has room for ${formatCountOf(entriesMost, 'entry', 'entries')}`);
+      throw Object.assign(new RangeError(`The neighbor graph holds ${formatCountOf(gathered, 'entry', 'entries')}, and the computation has room for ${formatCountOf(entriesMost, 'entry', 'entries')}`), { code: 'graph-entries-room' });
     }
     // By source: a row's line is its own (the line of each cell, where they are in another order); a column's
     // entries are gathered again by the source each names.
@@ -1383,7 +1386,7 @@ export async function directedCsrFromLines(lines, nCells, write, { entriesMost, 
         from = 0;
       }
       for (let j = from; j < to; j++) {
-        if (j > from && rowTargets[j] === rowTargets[j - 1]) throw new Error('Sparse connectivity matrix contains a duplicate coordinate');
+        if (j > from && rowTargets[j] === rowTargets[j - 1]) throw Object.assign(new Error('Sparse connectivity matrix contains a duplicate coordinate'), { code: 'connectivity-duplicate' });
         if (used === pieceEntries) await flushEntries();
         outIndices[used] = rowTargets[j];
         outData[used++] = rowValues[j];
@@ -1438,12 +1441,12 @@ export function extractConnectivityEdges(sparse, nCells) {
  */
 function heldGraphSlab(sparse, nCells) {
   if (!Number.isSafeInteger(nCells) || nCells <= 0) {
-    throw new Error('Connectivity cell count must be a positive safe integer');
+    throw Object.assign(new Error('Connectivity cell count must be a positive safe integer'), { code: 'connectivity-cell-count' });
   }
   if (sparse?.format === 'dense') {
     const { data, shape } = sparse;
     if (!Array.isArray(shape) || shape.length !== 2 || shape[0] !== nCells || shape[1] !== nCells) {
-      throw new Error('Dense connectivity matrix must be square and cell-aligned');
+      throw Object.assign(new Error('Dense connectivity matrix must be square and cell-aligned'), { code: 'connectivity-dense-shape' });
     }
     const slab = denseConnectivitySlab(data, 0, nCells, nCells);
     return { slab, float32: slab.data instanceof Float32Array };
@@ -1451,30 +1454,30 @@ function heldGraphSlab(sparse, nCells) {
   const { indptr, indices, data, shape } = sparse ?? {};
   const format = sparse?.format;
   if (format !== 'csr' && format !== 'csc') {
-    throw new Error(`Unsupported connectivity sparse format '${format}'`);
+    throw Object.assign(new Error(`Unsupported connectivity sparse format '${format}'`), { code: 'connectivity-sparse-format' });
   }
   if (!Array.isArray(shape) ||
       shape.length !== 2 ||
       shape[0] !== nCells ||
       shape[1] !== nCells) {
-    throw new Error('Sparse connectivity matrix must be square and cell-aligned');
+    throw Object.assign(new Error('Sparse connectivity matrix must be square and cell-aligned'), { code: 'connectivity-sparse-shape' });
   }
   if (!data) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Sparse connectivity data is required; implicit values are not supported'
-    );
+    ), { code: 'connectivity-sparse-data-required' });
   }
   if (!indices || !indptr ||
       !Number.isSafeInteger(indices.length) ||
       !Number.isSafeInteger(indptr.length) ||
       !Number.isSafeInteger(data.length)) {
-    throw new Error('Sparse connectivity storage has an invalid length');
+    throw Object.assign(new Error('Sparse connectivity storage has an invalid length'), { code: 'connectivity-storage-length' });
   }
   if (data.length !== indices.length) {
-    throw new Error('Sparse connectivity data and indices lengths differ');
+    throw Object.assign(new Error('Sparse connectivity data and indices lengths differ'), { code: 'connectivity-sparse-lengths' });
   }
   if (indptr.length !== nCells + 1) {
-    throw new Error('Connectivity pointer array does not match its sparse format');
+    throw Object.assign(new Error('Connectivity pointer array does not match its sparse format'), { code: 'connectivity-pointer-format' });
   }
   for (let index = 0; index < indptr.length; index++) {
     const pointer = indptr[index];
@@ -1482,14 +1485,14 @@ function heldGraphSlab(sparse, nCells) {
         pointer < 0 ||
         pointer > indices.length ||
         (index > 0 && pointer < indptr[index - 1])) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Connectivity pointers must be monotonic safe integers within the sparse entry bounds'
-      );
+      ), { code: 'connectivity-pointers' });
     }
   }
   if (indptr[0] !== 0 ||
       indptr[indptr.length - 1] !== indices.length) {
-    throw new Error('Connectivity pointers must span every sparse entry');
+    throw Object.assign(new Error('Connectivity pointers must span every sparse entry'), { code: 'connectivity-pointers-span' });
   }
   return { slab: { start: 0, end: nCells, pointers: indptr, indices, data }, float32: data instanceof Float32Array };
 }

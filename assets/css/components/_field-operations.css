@@ -8,15 +8,6 @@
    - CategoryBuilder + ConfirmDialog
    ===================================================================== */
 
-/* Set by scripts while the page is used: a previewed category's color
-   (ui/category-builder.js), on its swatch. Each is read by the element it is
-   set on, so none inherits: a write restyles that element and nothing under
-   it (the rule and its reason: base/_global.css). */
-@property --preview-swatch-color {
-  syntax: "*";
-  inherits: false;
-}
-
 /* ------------------------------------------------------------------------
    Field selector rows (Filtering accordion)
    --------------------------------------------------------------------- */
@@ -34,7 +25,7 @@
 
 .field-actions {
   display: inline-flex;
-  gap: var(--space-0-5);
+  gap: var(--control-icon-gap);
   align-items: center;
   flex-shrink: 0;
 }
@@ -46,11 +37,6 @@
 .inline-rename-input {
   flex: 1 1 auto;
   min-width: 0;
-}
-
-.inline-rename-input[aria-invalid="true"] {
-  --field-frame: var(--color-border-error);
-  outline-color: var(--color-border-error);
 }
 
 /* ------------------------------------------------------------------------
@@ -84,7 +70,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-1);
-  padding: var(--space-0-5) 0;
+  padding: var(--space-1) 0;
 }
 
 .deleted-field-name {
@@ -100,7 +86,7 @@
 .deleted-field-actions {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-0-5);
+  gap: var(--control-icon-gap);
   flex-shrink: 0;
 }
 
@@ -133,53 +119,29 @@
 
 /* ------------------------------------------------------------------------
    Confirm dialog (confirm-dialog.js): an app dialog (components/_modals.css,
-   App dialogs) a little narrower, its answers in a footer band.
+   App dialogs) a little narrower.
    --------------------------------------------------------------------- */
 
 .app-dialog.confirm-dialog {
   width: min(440px, calc(100vw - 2 * var(--space-4)));
 }
 
-/* The header band and title are the shared dialog chrome (_modals.css). */
-.confirm-dialog-body {
-  padding: var(--control-dialog-padding);
-  font-size: var(--type-control);
-  line-height: var(--leading-relaxed);
-  color: var(--color-text-secondary);
-}
-
 /* Messages are written with explicit line breaks; only the message keeps
    them, not the indentation of the dialog's own markup. */
 .confirm-dialog-message {
-  margin: 0;
   white-space: pre-line;
 }
 
-.confirm-dialog-input {
-  margin-top: var(--control-block-gap);
-}
-
-/* What will happen, listed under the sentence; a name on one line; why a
-   value cannot be taken; one option. */
+/* What will happen, listed under the sentence. */
 .confirm-dialog-list {
-  margin: var(--space-1) 0 0;
+  margin: 0;
   padding-left: var(--space-5);
   overflow-wrap: anywhere;
-}
-
-.confirm-dialog-list[hidden],
-.confirm-dialog-problem[hidden] {
-  display: none;
 }
 
 input.confirm-dialog-textarea {
   min-height: 0;
   padding-right: var(--space-2);
-}
-
-.confirm-dialog-problem,
-.confirm-dialog-option {
-  margin: var(--control-block-gap) 0 0;
 }
 
 .confirm-dialog-textarea-wrap {
@@ -201,21 +163,6 @@ input.confirm-dialog-textarea {
   color: var(--color-text-tertiary);
   background: color-mix(in srgb, var(--color-surface-elevated) 85%, transparent);
   padding: 0 var(--space-0-5);
-}
-
-.confirm-dialog-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: var(--space-1-5);
-  padding: var(--space-2) var(--space-2-5);
-  border-top: var(--border-width-1) solid var(--color-border-light);
-  background: var(--color-surface-secondary);
-}
-
-/* A label is one line: three choices go to a second row before one wraps. */
-.confirm-dialog-actions .btn {
-  white-space: nowrap;
 }
 
 /* ------------------------------------------------------------------------
@@ -265,7 +212,8 @@ input.confirm-dialog-textarea {
   background: color-mix(in srgb, var(--color-interactive-primary) 8%, var(--color-surface-elevated));
 }
 
-.dropzone-item-handle {
+/* The grip a row of a list put in order by hand is moved by (row-reorder.js). */
+.reorder-grip {
   cursor: grab;
   color: var(--color-text-tertiary);
   -webkit-user-select: none;
@@ -387,15 +335,6 @@ input.confirm-dialog-textarea {
   justify-content: space-between;
   gap: var(--space-2);
   font-size: var(--type-control);
-}
-
-.preview-swatch {
-  width: var(--space-3);
-  height: var(--space-3);
-  border-radius: var(--radius-sm);
-  border: var(--border-width-1) solid color-mix(in srgb, var(--color-border-strong) 25%, transparent);
-  background: var(--preview-swatch-color, var(--color-border-light));
-  flex-shrink: 0;
 }
 
 .preview-label {

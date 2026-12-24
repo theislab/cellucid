@@ -2,7 +2,7 @@
  * The demo datasets (the datasets repository beside the checkout, or at
  * `CELLUCID_DATASETS_ROOT`) served from this machine as a host serves them:
  * byte ranges, and readable from any page, isolated or not. For the specs
- * that open a real dataset at its real size (Suo, 561,947 cells).
+ * that open a real dataset at its real size (Suo, 560,646 cells).
  *
  * A spec that opens one says so through `skipWithoutSample`, the one way
  * such a spec skips: where the sample is not checked out it is a skip, and
@@ -15,6 +15,7 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
+import { pipeline } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
 import { absentSibling, siblingsRequired } from '../../../scripts/shared-files.mjs';
@@ -24,15 +25,18 @@ export const DATASETS = path.join(process.env.CELLUCID_DATASETS_ROOT ?? path.res
 
 /**
  * The samples of the datasets' catalog a spec opens, by catalog id: the
- * folder or file of `anndata/` it reads. Its preset (`<id>.cellucid-session`)
- * is checked out beside it, as the catalog serves both.
+ * folder or file of `anndata/` it reads. Its preset (`<id>.cellucid-session`),
+ * where it has one, is checked out beside it, as the catalog serves both.
  */
 export const SAMPLES = Object.freeze({
   pancreas: 'pancreas.zarr',
   suo: 'suo.zarr',
   he: 'he.zarr',
   garcia: 'garcia.zarr',
+  kanemaru: 'kanemaru.zarr',
   pbmc10k: 'pbmc10k_v3_filtered_feature_bc_matrix.h5',
+  'pbmc10k-umap': 'pbmc10k-umap.zarr',
+  'pbmc5k-protein': 'pbmc5k_protein_v3_filtered_feature_bc_matrix.h5',
 });
 
 /**
@@ -89,9 +93,10 @@ async function hold(dataset, memory) {
 }
 
 /**
- * Serve the folder on a free port of this machine; the caller closes the
- * server. The datasets named in `held` (a folder, `suo.zarr`, or a file, the
- * PBMC's `.h5`) are read into memory before it answers, as a host answers
+ * Serve the folder on a free port of this machine; the caller stops the
+ * server (`stopServing`). The datasets named in `held` (a folder,
+ * `suo.zarr`, or a file, the PBMC's `.h5`) are read into memory before it
+ * answers, as a host answers
  * what it serves often from its cache:
  * a measured run then waits on the product and not on this machine's disk,
  * whose cache another run's memory may have emptied (the first byte of a
@@ -143,10 +148,29 @@ export async function serveDatasets({ held = [] } = {}) {
     response.writeHead(range === null ? 200 : 206, { ...headers, 'Content-Length': end - start + 1, ...(range === null ? {} : { 'Content-Range': `bytes ${start}-${end}/${size}` }) });
     if (request.method === 'HEAD') response.end();
     else if (kept !== undefined) response.end(kept.subarray(start, end + 1));
-    else createReadStream(file, { start, end }).pipe(response);
+    // The read and the answer end together: a read that fails cuts the answer, as a host's does, and an answer cut
+    // (the page gone, the host stopped) ends the read. `pipe` leaves the one open when the other ends.
+    else pipeline(createReadStream(file, { start, end }), response, () => {});
   });
   server.on('connection', socket => { /** @type {any} */ (socket).servedId = ++sockets; });
   return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(Object.assign(server, { servedBetween: (from, to) => servedBetween(served, from, to) }))));
+}
+
+/**
+ * Stop a host `serveDatasets` started: it takes no new connection and every
+ * one it holds is ended, so what a page still asks of it is cut and the stop
+ * ends at once. `server.close()` alone waits until each connection's request
+ * and answer have ended, and once a server is closing Node no longer times out
+ * a request: a request under way or an answer the page stopped reading would
+ * hold the stop, and the test that awaits it, for good (the page is retired
+ * only after the test's body).
+ *
+ * @param {import('node:http').Server} server
+ */
+export async function stopServing(server) {
+  const closed = new Promise(resolve => server.close(resolve));
+  server.closeAllConnections();
+  await closed;
 }
 
 /** The middle of sorted `values`, and the value nine tenths of them do not pass; null for none. */

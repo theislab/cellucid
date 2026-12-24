@@ -1,0 +1,166 @@
+name: Deploy www.cellucid.com
+
+# A push puts nothing live. GitHub Pages takes this site from this workflow
+# (Settings > Pages > Source: GitHub Actions), which puts a commit of `main`
+# live once its tests have passed ("Web app tests", test.yml) and, where the
+# commit raised the number of the viewer protocol, once PyPI gives the Python
+# package that speaks it: a page of another number opens no viewer of an
+# installed package. `scripts/deploy-decision.mjs` decides, and says why in one
+# line on the run's page. A run that finds nothing to deploy ends green.
+#
+# What starts it, each run asking the same question:
+# - the end of a test run of `main`: the usual way;
+# - the clock, once an hour: a commit that waited for a release goes live
+#   without anyone, and so does one whose deployment failed;
+# - Run workflow: the same at once; with a commit named, that commit, whether or
+#   not its tests passed (a fix that cannot wait, or an older commit to go
+#   back to).
+#
+# How a release goes live, how to go back and what the site serves:
+# cellucid-python's docs, "Build, run, and deployment" (web app, developer docs).
+run-name: >-
+  ${{ github.event_name == 'workflow_run' && format('After "{0}"', github.event.workflow_run.display_title)
+  || github.event_name == 'schedule' && 'Hourly: does a tested commit wait to go live?'
+  || inputs.commit == '' && 'By hand: the newest commit whose tests passed'
+  || format('By hand: {0}, whether or not its tests passed{1}', inputs.commit, inputs.any_protocol && ', whatever viewer protocol it speaks' || '') }}
+
+on:
+  workflow_run:
+    workflows: ["Web app tests"]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: "41 * * * *"
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Leave empty for the newest commit whose tests passed. A commit's hash puts that one live whether or not its tests passed."
+        type: string
+        default: ""
+      any_protocol:
+        description: "With a commit: also when no released package speaks its viewer protocol (it then opens no notebook viewer)"
+        type: boolean
+        default: false
+
+permissions: {}
+
+# One at a time, in turn: each decides on what the one before it left live, and
+# none replaces another that waits (a commit named by hand is never dropped).
+concurrency:
+  group: deploy-www.cellucid.com
+  queue: max
+
+jobs:
+  pack:
+    name: Decide and pack
+    # A pull request's test run names its own branch, which a fork may call `main`.
+    if: >-
+      github.repository == 'theislab/cellucid' && (github.event_name != 'workflow_run'
+      || github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      commit: ${{ steps.decision.outputs.commit }}
+      # Of the attempt that packed it: a deployment made again alone finds it
+      # by this name, and one packed again never meets two of one name, which
+      # the deploying action refuses.
+      artifact: github-pages-${{ github.run_attempt }}
+    steps:
+      # `main` as it is now, not as it was when the run was made (a run may be
+      # made again days later), with every commit's name and no commit's files
+      # but the scripts: git fetches the one document the decision reads of a
+      # commit when it is asked for.
+      - name: Check out the history of main and the scripts
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          filter: tree:0
+          sparse-checkout: |
+            /scripts/
+          sparse-checkout-cone-mode: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          package-manager-cache: false
+
+      - name: Decide which commit goes live
+        id: decision
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          COMMIT: ${{ inputs.commit }}
+          ANY_PROTOCOL: ${{ inputs.any_protocol }}
+        run: |
+          options=(--commit "${COMMIT}")
+          if [[ "${ANY_PROTOCOL}" == "true" ]]; then options+=(--any-protocol); fi
+          node scripts/deploy-decision.mjs "${options[@]}"
+
+      - name: Check out the commit
+        if: steps.decision.outputs.commit != ''
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.decision.outputs.commit }}
+          path: site
+
+      # The one file that is not the commit's: it says which commit is served
+      # (`scripts/deploy-decision.mjs`).
+      - name: Say in the site which commit it is
+        if: steps.decision.outputs.commit != ''
+        env:
+          RECORD: ${{ steps.decision.outputs.record }}
+        run: printf '%s\n' "${RECORD}" > site/deployed.json
+
+      # The whole tree, as Pages serves a branch, so no address is lost: the
+      # packages and the pages load files by name. The action leaves `.git` and
+      # `.github` out, and every other dot-file (`.well-known/security.txt`)
+      # unless it is asked for them.
+      - name: Pack the site
+        if: steps.decision.outputs.commit != ''
+        uses: actions/upload-pages-artifact@v5
+        with:
+          name: github-pages-${{ github.run_attempt }}
+          path: site
+          include-hidden-files: true
+
+  # A job of its own: GitHub lists an artifact some seconds after it is
+  # uploaded, and the deploying action looks for it once.
+  deploy:
+    name: Put it live
+    needs: pack
+    if: needs.pack.outputs.commit != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: ${{ needs.pack.outputs.artifact }}
+
+      # The next run decides on what the site says of itself, and GitHub's CDN
+      # may answer for ten minutes with the file it had: this one ends once the
+      # site says the new commit.
+      - name: See the site serve it
+        env:
+          COMMIT: ${{ needs.pack.outputs.commit }}
+        run: |
+          for _ in {1..66}; do
+            if curl --silent --fail --max-time 20 https://www.cellucid.com/deployed.json | grep --quiet --fixed-strings "\"commit\":\"${COMMIT}\""; then
+              echo "::notice title=www.cellucid.com::${COMMIT} is live."
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error title=www.cellucid.com::The site does not say that it serves ${COMMIT}, 11 minutes after its deployment."
+          exit 1

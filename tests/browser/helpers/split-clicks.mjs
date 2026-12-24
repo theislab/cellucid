@@ -144,6 +144,29 @@ export async function watchSplitClicks(context) {
 }
 
 /**
+ * A click on the edge of `control`, as a person makes one there: once the
+ * control has stopped moving (a slide in or out ended), the pointer comes onto
+ * its top or bottom pixel row (`edge`), presses, holds while what the hover
+ * and the press change of its look settles, and releases at the same point. A
+ * control that moves its own box when hovered or pressed loses that click,
+ * its release beside it (the watch reports it); one whose box stays takes it.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {import('@playwright/test').Locator} control
+ * @param {'top'|'bottom'} edge
+ */
+export async function clickOnEdge(page, control, edge) {
+  const settled = () => control.evaluate(element => Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished)));
+  await settled();
+  const box = await control.boundingBox();
+  if (box === null) throw new Error('The control to click on its edge is not drawn.');
+  await page.mouse.move(box.x + box.width / 2, edge === 'top' ? box.y + 0.5 : box.y + box.height - 0.5);
+  await page.mouse.down();
+  await settled();
+  await page.mouse.up();
+}
+
+/**
  * Take the split clicks pressed on the element of id `control`, or on
  * anything in it (a button's label), in `page`: how many there were. The
  * caller clicks again.
@@ -170,14 +193,14 @@ export function forgetSplitClicks() {
   taken.clear();
 }
 
-/** Fail the test in which a click was split by a layout change, naming each. */
+/** Fail the test in which a click was split by a layout change, naming each (the error's `reports`). */
 export function expectNoSplitClicks() {
   const reports = found.splice(0).filter(report => !taken.has(report.id));
   if (reports.length > 0) {
-    throw new Error(
+    throw Object.assign(new Error(
       'A click was pressed on one element and released on another because the page moved in between; '
         + 'click once the page has stopped changing (the opening over, waitForPageAtRest):\n'
         + reports.map(report => JSON.stringify(report)).join('\n'),
-    );
+    ), { reports });
   }
 }

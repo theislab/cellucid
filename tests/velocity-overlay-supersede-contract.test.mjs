@@ -11,6 +11,9 @@
  * finishes it. Among several fields none is guessed. The switch and the
  * field are settings: showing an embedding the field is not bound to draws
  * nothing and says why, and changes neither.
+ *
+ * A figure waits for the draw under way (`whenDrawn`): the one whose outcome
+ * the block shows, never the load a newer one left behind.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -22,6 +25,7 @@ import {
   SWITCH_UNAVAILABLE,
 } from '../assets/js/app/ui/modules/velocity-overlay-controls.js';
 import { representationName } from '../assets/js/data/representation-names.js';
+import { staysPending } from './helpers/settles.mjs';
 
 const NUMERIC_VALUES = Object.freeze({
   velocityDensityInput: '15',
@@ -192,6 +196,34 @@ test('a field chosen while the overlay turns on is shown; nothing is left loadin
   // The line says where it is drawn, naming the embeddings the fields are bound to.
   assert.equal(dom.velocityInfo.dataset.reason, OVERLAY_INFO.available);
   for (const name of ['UMAP · 2D', 't-SNE · 2D']) assert.ok(dom.velocityInfo.textContent.includes(name), dom.velocityInfo.textContent);
+});
+
+test('a figure waits for the field as it is set now, not for a load given up', { timeout: 5000 }, async t => {
+  const { dom, controls, viewer, pending, finishLoads } = setup(t);
+  await controls.whenDrawn();
+  dom.velocityFieldSelect.value = 'velocity';
+  dom.velocityEnabledCheckbox.checked = true;
+  dom.velocityEnabledCheckbox.fire('change');
+  const drawn = controls.whenDrawn();
+  assert.equal(await staysPending(drawn), true);
+  // Another field is chosen; the first one's load goes on for nothing.
+  const givenUp = pending.shift();
+  dom.velocityFieldSelect.value = 'drift';
+  dom.velocityFieldSelect.fire('change');
+  assert.equal(await staysPending(drawn), true, 'the field chosen is waited for');
+  await finishLoads();
+  await drawn;
+  assert.deepEqual([viewer.enabled, viewer.field], [true, 'drift']);
+  // Turned off during a load, nothing is drawn: there is nothing to wait for.
+  dom.velocityFieldSelect.value = 'velocity';
+  dom.velocityFieldSelect.fire('change');
+  const last = controls.whenDrawn();
+  dom.velocityEnabledCheckbox.checked = false;
+  dom.velocityEnabledCheckbox.fire('change');
+  await last;
+  assert.equal(viewer.enabled, false);
+  givenUp.gate.resolve();
+  await finishLoads();
 });
 
 test('the switch turned off during a load ends off and not loading', { timeout: 5000 }, async t => {

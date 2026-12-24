@@ -327,7 +327,7 @@ test('successful velocity colormap replacement retains failed old-texture retire
     _colormapTexture: existing,
     _disposed: false,
     _initialized: true,
-    _reportDerivedRetirementFailures(failures) {
+    _reportDerivedRetirementFailures(_code, failures) {
       reportedFailures = failures;
     },
   });
@@ -366,7 +366,7 @@ test('velocity colormap retirement converges when a wrapper deletes then throws'
     config: { colormapId: 'viridis' },
     gl: fixture.gl,
     _colormapTexture: existing,
-    _reportDerivedRetirementFailures(failures) {
+    _reportDerivedRetirementFailures(_code, failures) {
       reportedFailures = failures;
     },
   });

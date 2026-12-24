@@ -51,7 +51,7 @@ async function readBtreeV2Header(file, address, signal) {
   const cursor = file.cursor(bytes, address, what);
   cursor.signature('BTHD');
   const version = cursor.u8();
-  if (version !== 0) throw cursor.error(`version ${version} is unknown`);
+  if (version !== 0) throw cursor.error('hdf5-version-unknown', `version ${version} is unknown`);
   const type = cursor.u8();
   const nodeSize = cursor.u32();
   const recordSize = cursor.u16();
@@ -62,7 +62,7 @@ async function readBtreeV2Header(file, address, signal) {
   const totalRecords = cursor.length();
   file.checkChecksum(bytes, address, what);
   if (recordSize === 0 || nodeSize <= NODE_OVERHEAD + recordSize) {
-    throw formatError(what, file.absolute(address), `node size ${nodeSize} cannot hold a ${recordSize}-byte record`);
+    throw formatError('hdf5-btree-node-size', what, file.absolute(address), `node size ${nodeSize} cannot hold a ${recordSize}-byte record`);
   }
   return { address, type, nodeSize, recordSize, depth, root, rootRecords, totalRecords };
 }
@@ -82,13 +82,13 @@ export async function walkBtreeV2(file, address, onRecord, { signal = null, expe
   const header = await readBtreeV2Header(file, address, signal);
   const expected = expectType === null ? null : [].concat(expectType);
   if (expected !== null && !expected.includes(header.type)) {
-    throw formatError('Version 2 B-tree header', file.absolute(address),
+    throw formatError('hdf5-btree-record-type', 'Version 2 B-tree header', file.absolute(address),
       `it indexes records of type ${header.type}, not ${expected.join(' or ')}`);
   }
   if (header.root === null || header.totalRecords === 0) return header;
   const geometry = nodeGeometry(header.nodeSize, header.recordSize, header.depth, file.offsetSize);
   if (geometry === null) {
-    throw formatError('Version 2 B-tree header', file.absolute(address), `a ${header.nodeSize}-byte node cannot hold depth ${header.depth}`);
+    throw formatError('hdf5-btree-depth', 'Version 2 B-tree header', file.absolute(address), `a ${header.nodeSize}-byte node cannot hold depth ${header.depth}`);
   }
   let level = [{ address: header.root, records: header.rootRecords, depth: header.depth }];
   const seen = new Set();
@@ -96,7 +96,7 @@ export async function walkBtreeV2(file, address, onRecord, { signal = null, expe
   while (level.length > 0) {
     for (const node of level) {
       if (seen.has(node.address)) {
-        throw formatError('Version 2 B-tree node', file.absolute(node.address), 'it is reached twice; the tree is corrupt');
+        throw formatError('hdf5-structure-loop', 'Version 2 B-tree node', file.absolute(node.address), 'it is reached twice; the tree is corrupt');
       }
       seen.add(node.address);
     }
@@ -110,12 +110,12 @@ export async function walkBtreeV2(file, address, onRecord, { signal = null, expe
       const cursor = file.cursor(bytes, node.address, what);
       cursor.signature(leaf ? 'BTLF' : 'BTIN');
       const version = cursor.u8();
-      if (version !== 0) throw cursor.error(`version ${version} is unknown`);
+      if (version !== 0) throw cursor.error('hdf5-version-unknown', `version ${version} is unknown`);
       const type = cursor.u8();
-      if (type !== header.type) throw cursor.error(`record type ${type} differs from the tree's type ${header.type}`);
+      if (type !== header.type) throw cursor.error('hdf5-btree-node-type', `record type ${type} differs from the tree's type ${header.type}`);
       const limits = geometry.levels[node.depth];
       if (node.records > limits.maxRecords) {
-        throw cursor.error(`it claims ${formatCountOf(node.records, 'record')}; a node at depth ${node.depth} holds at most ${limits.maxRecords}`);
+        throw cursor.error('hdf5-btree-node-records', `it claims ${formatCountOf(node.records, 'record')}; a node at depth ${node.depth} holds at most ${limits.maxRecords}`);
       }
       const recordsStart = cursor.position;
       cursor.skip(node.records * header.recordSize);
@@ -127,7 +127,7 @@ export async function walkBtreeV2(file, address, onRecord, { signal = null, expe
           const child = cursor.address();
           const records = cursor.uint(geometry.countSize);
           if (totalSize > 0) cursor.skip(totalSize);
-          if (child === null) throw cursor.error(`child ${i} has an undefined address`);
+          if (child === null) throw cursor.error('hdf5-btree-child-address', `child ${i} has an undefined address`);
           next.push({ address: child, records, depth: node.depth - 1 });
         }
       }
@@ -136,7 +136,7 @@ export async function walkBtreeV2(file, address, onRecord, { signal = null, expe
     level = next;
   }
   if (visited !== header.totalRecords) {
-    throw formatError('Version 2 B-tree header', file.absolute(address),
+    throw formatError('hdf5-btree-record-count', 'Version 2 B-tree header', file.absolute(address),
       `it declares ${formatCountOf(header.totalRecords, 'record')} but its nodes hold ${visited}`);
   }
   return header;

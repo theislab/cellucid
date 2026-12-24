@@ -20,7 +20,7 @@ test('every matching gene is reachable from the analysis gene selector', async (
       onChange: gene => window.__chosen.push(gene),
       id: 'probe-gene',
     });
-    document.getElementById('plot-host').appendChild(selector);
+    document.getElementById('plot-host').appendChild(selector.root);
   });
   const input = page.locator('#probe-gene-search');
   const list = page.locator('#probe-gene-dropdown');

@@ -8,13 +8,13 @@
  *    reference box.
  * 2. Atmospheric fog. `fogDensity` starts at 0.5 and the `full` point shader
  *    fades and thins every point with distance, which is the depth cue a 3D
- *    scatter reads by. The `full-vector` and `optimized-vector` SVG strategies
+ *    scatter reads by. The `full-vector` and `optimized-vector` strategies
  *    must reproduce it, not emit raw colors that flatten the depth axis with
  *    no warning.
  * 3. The velocity vector field. Connectivity edges block the export; the
  *    velocity overlay, which is equally a data layer, is drawn.
  * 4. The density ink. PNG and Hybrid draw it through the screen's passes; the
- *    SVG strategies that write circles are blocked before anything renders,
+ *    strategies that write circles are blocked before anything renders,
  *    and the payload that would ask one to is refused.
  *
  * Every assertion here is written against produced markup, recorded Canvas2D
@@ -41,7 +41,6 @@ import {
   buildViewerBackgroundFidelityWarnings,
   readActiveReferenceGridAppearance,
   readActiveViewerBackground,
-  REFERENCE_GRID_SIZE,
 } from '../assets/js/app/exports/figure/viewer-background.js';
 import {
   buildOverlayFidelityWarnings,
@@ -55,7 +54,7 @@ import {
 import {
   resolveFigureInk,
 } from '../assets/js/app/ui/modules/figure-export/utils/figure-ink.js';
-import { buildInkFidelityWarnings } from '../assets/js/app/exports/figure/ink-fidelity.js';
+import { buildVectorFidelityWarnings } from '../assets/js/app/exports/figure/vector-fidelity.js';
 import { ContractError } from '../assets/js/utils/errors.js';
 import {
   renderFigureToSvgBlob,
@@ -64,6 +63,7 @@ import {
   assertFigureExportPayload,
 } from '../assets/js/app/ui/modules/figure-export/figure-export-contract.js';
 import './helpers/figure-export-worker-in-process.mjs';
+import { GRID_SIZE } from '../assets/js/rendering/grid-planes.js';
 import { GRID_FS_SOURCE } from '../assets/js/rendering/shaders/edge-grid-shaders.js';
 import { FOG_GLSL } from '../assets/js/rendering/shaders/fog-shaders.js';
 import { glslFloatDeclaration, glslFloatFunction } from './helpers/glsl-scalar.mjs';
@@ -232,11 +232,11 @@ test('the exported grid appearance is the one the viewer draws, byte for byte', 
     assert.deepEqual(drawn('u_bgColor'), f32(appearance.surfaceColor), background);
     assert.deepEqual(drawn('u_gridSpacing'), f32([appearance.spacing]), background);
     assert.deepEqual(drawn('u_gridLineWidth'), f32([appearance.lineWidth]), background);
-    assert.deepEqual(drawn('u_gridSize'), f32([REFERENCE_GRID_SIZE]), background);
+    assert.deepEqual(drawn('u_gridSize'), f32([GRID_SIZE]), background);
     for (const axis of ['x', 'y', 'z']) {
       assert.deepEqual(drawn(`u_axis${axis.toUpperCase()}Color`), f32(appearance.axisColors[axis]), `${background} ${axis}`);
     }
-    assert.equal(appearance.size, REFERENCE_GRID_SIZE);
+    assert.equal(appearance.size, GRID_SIZE);
     viewer.dispose();
   }
 });
@@ -253,7 +253,7 @@ test('a grid background produces real geometry and a plain background produces n
 });
 
 test('only the planes facing the camera are drawn', () => {
-  // `drawGrid()` fades each plane by smoothstep(-0.2, 0.05, dot(viewDir,
+  // `grid-planes.js` fades each plane by smoothstep(-0.2, 0.05, dot(viewDir,
   // normal)) and skips it below 0.01. Opposite planes carry opposite dots, so
   // an oblique camera sees exactly three of the six — the matplotlib box.
   assert.equal(
@@ -447,7 +447,7 @@ test('the grid honours a framing crop and takes raw crop input', () => {
       crop: { x: 0.25, y: 0.25, width: 0.5, height: 0.5 },
       surface: { rgb: [1, 1, 1], viewerPaper: false },
     }),
-    /must contain exactly/
+    { code: 'record-keys' }
   );
 });
 
@@ -577,18 +577,35 @@ test('the payload contract accepts only appearances the viewer publishes', () =>
   ]) {
     assert.throws(
       () => assertReferenceGridAppearance(invalid, 'ctx'),
-      /published viewer reference-layer appearance/
+      { code: 'viewer-background-appearance' }
     );
   }
   assert.throws(
     () => assertFigureExportPayload(gridPayload({ referenceGrid: { mode: 'grid' } })),
-    /published viewer reference-layer appearance/
+    { code: 'viewer-background-appearance' }
   );
 });
 
 // ---------------------------------------------------------------------------
 // Fog: the depth cue the vector strategies reproduce
 // ---------------------------------------------------------------------------
+
+test('until a fog is set, a flat view and its figure draw the legend\'s colors, and a 3-D one is fogged', async t => {
+  for (const [dimension, density] of [[2, 0], [3, 0.5]]) {
+    const { viewer } = await viewerInNode(t).then(harness => {
+      harness.publishCells(50, dimension);
+      return harness;
+    });
+    assert.equal(viewer.getRenderState().fogDensity, density, `${dimension}-D on the screen`);
+    const { renderState } = viewer.getPresentedViewState('live');
+    assert.equal(renderState.fogDensity, density, `${dimension}-D in a figure`);
+    // The figure's own arithmetic: no fog, no evaluator, every cell its own color.
+    assert.equal(createFogEvaluator(renderState) === null, density === 0);
+    // Set, it is every view's.
+    viewer.setFogDensity(0.2);
+    assert.equal(viewer.getRenderState().fogDensity, 0.2);
+  }
+});
 
 test('the fog evaluator reproduces the fog each cell is drawn with', async t => {
   // The real viewer's Full point pass (`helpers/viewer-in-node.mjs`): the fog
@@ -769,38 +786,18 @@ test('the velocity overlay state is read from the control that owns it', () => {
   assert.equal(readPagaOverlayEnabled(null), null);
 });
 
-test('a shown vector field and PAGA graph are drawn, not blocked; the edges still block', () => {
+test('a shown vector field and PAGA graph are drawn, not blocked; only an unreadable switch blocks', () => {
   const off = documentWith({ 'velocity-overlay-enabled': { checked: false }, 'paga-overlay-enabled': { checked: false } });
   const on = documentWith({ 'velocity-overlay-enabled': { checked: true }, 'paga-overlay-enabled': { checked: true } });
 
-  assert.deepEqual(
-    buildOverlayFidelityWarnings({ documentRef: off, connectivityVisible: false }),
-    []
-  );
+  assert.deepEqual(buildOverlayFidelityWarnings({ documentRef: off }), []);
   // The figure draws them: arrows on a grid (components/vector-field-figure.js), the graph as on screen
-  // (components/paga-figure.js).
-  assert.deepEqual(
-    buildOverlayFidelityWarnings({ documentRef: on, connectivityVisible: false }),
-    []
-  );
+  // (components/paga-figure.js); the connectivity edges, which no switch here reads, likewise
+  // (components/connectivity-figure.js).
+  assert.deepEqual(buildOverlayFidelityWarnings({ documentRef: on }), []);
 
-  const both = buildOverlayFidelityWarnings({
-    documentRef: on,
-    connectivityVisible: true,
-  });
-  assert.equal(both.length, 1);
-  assert.match(both[0].title, /Connectivity overlay not exported/);
-
-  const unreadable = buildOverlayFidelityWarnings({
-    documentRef: documentWith({}),
-    connectivityVisible: false,
-  });
+  const unreadable = buildOverlayFidelityWarnings({ documentRef: documentWith({}) });
   assert.deepEqual(unreadable.map(warning => warning.title), ['Velocity overlay state unavailable', 'PAGA overlay state unavailable']);
-
-  assert.throws(
-    () => buildOverlayFidelityWarnings({ documentRef: off, connectivityVisible: null }),
-    /exact connectivity visibility boolean/
-  );
 });
 
 // ---------------------------------------------------------------------------
@@ -809,14 +806,14 @@ test('a shown vector field and PAGA graph are drawn, not blocked; the edges stil
 
 test('a figure in density ink is drawn as PNG and Hybrid, blocked as circles, and its payload carries the ink exactly', () => {
   for (const strategy of ['full-vector', 'optimized-vector']) {
-    const [blocker, ...rest] = buildInkFidelityWarnings({ shaderQuality: 'ink', strategy });
+    const [blocker, ...rest] = buildVectorFidelityWarnings({ smoke: false, shaderQuality: 'ink', strategy });
     assert.deepEqual(rest, [], strategy);
     assert.match(blocker.title, /Density ink/);
     assert.match(blocker.detail, /Hybrid/);
-    assert.deepEqual(buildInkFidelityWarnings({ shaderQuality: 'full', strategy }), [], `full, ${strategy}`);
+    assert.deepEqual(buildVectorFidelityWarnings({ smoke: false, shaderQuality: 'full', strategy }), [], `full, ${strategy}`);
   }
   for (const strategy of ['hybrid', null]) {
-    assert.deepEqual(buildInkFidelityWarnings({ shaderQuality: 'ink', strategy }), [], String(strategy));
+    assert.deepEqual(buildVectorFidelityWarnings({ smoke: false, shaderQuality: 'ink', strategy }), [], String(strategy));
   }
 
   const values = Float32Array.from([0.25, 0.75]);
@@ -824,8 +821,6 @@ test('a figure in density ink is drawn as PNG and Hybrid, blocked as circles, an
     colorMap: [[0, 0, 0.5], [1, 1, 0]],
     mix: 'values',
     neutral: false,
-    readSizeMultiplier: 1,
-    sizeMultiplier: 1,
     strength: 1,
     values,
   };
@@ -840,7 +835,7 @@ test('a figure in density ink is drawn as PNG and Hybrid, blocked as circles, an
   const colours = inInk('hybrid', { ...ink, mix: 'colors', colorMap: null, values: null });
   assert.equal(assertFigureExportPayload(colours), colours);
   for (const strategy of ['full-vector', 'optimized-vector']) {
-    assert.throws(() => assertFigureExportPayload(inInk(strategy)), /choose Hybrid, or PNG/, strategy);
+    assert.throws(() => assertFigureExportPayload(inInk(strategy)), { code: 'figure-ink-strategy' }, strategy);
   }
   const brokenRule = code => error => error instanceof ContractError && error.code === code;
   assert.throws(() => assertFigureExportPayload(inInk('hybrid', { ...ink, values: new Float32Array(3) })), brokenRule('ink-values'));
@@ -850,7 +845,7 @@ test('a figure in density ink is drawn as PNG and Hybrid, blocked as circles, an
   assert.throws(() => assertFigureExportPayload(inInk('hybrid', { ...ink, colorMap: [[0, 0, 0.5], [1, 1]] })), brokenRule('ink-color-map'));
   assert.throws(() => assertFigureExportPayload(inInk('hybrid', { ...ink, strength: -1 })), RangeError);
   const { neutral: _neutral, ...missing } = ink;
-  assert.throws(() => assertFigureExportPayload(inInk('hybrid', missing)), /neutral/);
+  assert.throws(() => assertFigureExportPayload(inInk('hybrid', missing)), { code: 'record-keys' });
   // Any other look carries no ink.
   const full = gridPayload({ referenceGrid: null, strategy: 'hybrid' });
   full.views[0].renderState.ink = ink;
@@ -889,7 +884,7 @@ test('annotation ink follows the figure background, not a fixed near-black', () 
   );
   assert.throws(
     () => resolveFigureInk({ background: 'white', backgroundColor: 'white' }),
-    /exact #RRGGBB/
+    { code: 'figure-ink-background' }
   );
 });
 

@@ -63,6 +63,20 @@ class FakeNode {
     this.parentElement = null;
   }
 
+  append(...nodes) {
+    for (const node of nodes) this.appendChild(node);
+  }
+
+  replaceChildren(...nodes) {
+    this.children = [];
+    this.textContent = '';
+    this.append(...nodes);
+  }
+
+  get ownerDocument() {
+    return globalThis.document;
+  }
+
   addEventListener(type, listener) {
     if (!this.listeners.has(type)) this.listeners.set(type, []);
     this.listeners.get(type).push(listener);
@@ -104,10 +118,9 @@ const {
   createSliderField,
   createStatusLine,
   createSwitch,
-  ICONS,
-  markMissingChoice,
-  missingChoiceLabel
+  ICONS
 } = await import('../assets/js/app/ui/components/controls.js');
+const { createControlMark, missingMark } = await import('../assets/js/app/ui/components/control-mark.js');
 
 test('counts, units and multipliers read one way everywhere', () => {
   assert.equal(formatCount(1234567), '1,234,567');
@@ -120,7 +133,7 @@ test('counts, units and multipliers read one way everywhere', () => {
   assert.equal(formatDecimal(0.5, 2), '0.50');
   assert.equal(formatMultiplier(3, 1), '3.0×');
   assert.equal(formatWithUnit(8, 1, 's'), '8.0 s');
-  assert.throws(() => formatCount(Number.NaN), /finite/);
+  assert.throws(() => formatCount(Number.NaN), { code: 'count-finite' });
 });
 
 test('a label above its control never ends in a colon and always names it', () => {
@@ -132,7 +145,7 @@ test('a label above its control never ends in a colon and always names it', () =
   assert.match(control.id, /\S/);
   assert.throws(
     () => createField({ label: 'Statistical method:', control: new FakeNode('select') }),
-    /colon/
+    { code: 'control-label-colon' }
   );
 });
 
@@ -261,29 +274,31 @@ test('checkboxes, list rows and status lines are named and announced', () => {
   assert.equal(status.root.hidden, false, 'an empty live region stays in the tree');
 });
 
-test('a select that holds a value its choices no longer offer says so in its option, is invalid and described by why, and is unmarked once it holds a choice again', () => {
-  const label = missingChoiceLabel('leiden');
-  assert.ok(label.startsWith('leiden') && label !== 'leiden', 'the option keeps the value and adds that it is missing');
-  const select = createSelect({ options: [{ value: 'cell_type', label: 'cell_type' }, { value: 'leiden', label, selected: true }] });
-  const field = createField({ label: 'Group by', control: select });
-  const notes = () => field.children.filter(child => child.className === 'sr-only');
+test('a mark stands on the line of the label, never in the select\'s own text; it describes the select, and goes', () => {
+  const select = createSelect({ options: [{ value: 'cell_type', label: 'cell_type' }, { value: 'leiden', label: 'leiden', selected: true }] });
+  select.setAttribute('aria-describedby', 'its-status');
+  const mark = createControlMark(select);
+  const field = createField({ label: 'Group by', control: select, mark: mark.root });
+  const describedBy = () => select.getAttribute('aria-describedby').split(' ');
+  assert.equal(mark.root.hidden, true);
 
-  markMissingChoice(select, true);
+  mark.set({ text: 'voting' });
+  assert.equal(field.children[0].children.includes(mark.root), true, 'beside the label');
+  assert.deepEqual([mark.root.hidden, mark.root.textContent], [false, 'voting']);
+  assert.deepEqual(describedBy(), ['its-status', mark.root.id], 'what described the select before still does');
+  assert.equal(select.getAttribute('aria-invalid'), null);
+
+  // A value the choices no longer offer: invalid too, and why is said.
+  mark.set(missingMark());
   assert.equal(select.getAttribute('aria-invalid'), 'true');
-  assert.equal(notes().length, 1);
-  assert.equal(select.getAttribute('aria-describedby'), notes()[0].id);
-  assert.notEqual(notes()[0].textContent, '', 'the description says why');
-  assert.equal(field.children.indexOf(notes()[0]), field.children.indexOf(select) + 1, 'the description stands beside the select');
+  assert.equal(mark.root.children.length, 1);
+  assert.notEqual(mark.root.children[0].textContent, '', 'the description says why');
+  assert.deepEqual(describedBy(), ['its-status', mark.root.id]);
+  mark.set(missingMark());
+  assert.equal(mark.root.children.length, 1, 'set again, it is one mark');
 
-  // Marked again while it is marked (its choices were listed again): still one description.
-  markMissingChoice(select, true);
-  assert.equal(notes().length, 1);
-
-  markMissingChoice(select, false);
+  mark.set(null);
+  assert.equal(mark.root.hidden, true);
   assert.equal(select.getAttribute('aria-invalid'), null);
-  assert.equal(select.getAttribute('aria-describedby'), null);
-  assert.equal(notes().length, 0);
-  // A select never marked is left alone.
-  markMissingChoice(select, false);
-  assert.equal(select.getAttribute('aria-invalid'), null);
+  assert.deepEqual(describedBy(), ['its-status']);
 });

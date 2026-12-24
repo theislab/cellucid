@@ -4,9 +4,9 @@
  * Python or R notebook, the `gene-set.save` action).
  *
  * Value: `{sets: [{name, description, genes: [gene, …]}, …]}`, in the order
- * they were made, each gene by its name as given. The sets an analysis shows
- * (its markers, a gene signature's) are that analysis's result, in the
- * `analysis` domain, and are not repeated here.
+ * they were made, each gene by its name as given. The marker genes shown are
+ * their analysis's result, in the `analysis` domain, and a set scored is in
+ * its score's recipe, in the `computed` domain: neither is repeated here.
  *
  * Python and R read this shape from a saved history to apply gene sets to an
  * AnnData (`apply_cellucid_session_to_anndata`, `cellucid_apply_session`).

@@ -21,24 +21,10 @@
 export const MAD_NORMAL = 0.6744897501960817;
 
 /**
- * Median of the `count` entries of `values` from `from` (the first `count`
- * by default), reordering them.
- *
- * A median is two order statistics, and an order statistic is one number
- * however it is found, so selecting it in place (Hoare's selection, expected
- * linear) returns exactly what sorting and indexing return, without a
- * comparator call per comparison. The even case averages the same two values
- * in the same order as numpy's and R's `median`: the largest of the lower
- * half, then the selected middle.
- *
- * @param {Float64Array} values - Finite values; the `count` from `from` are used
- * @param {number} count
- * @param {number} [from] - Where the entries begin (a region of a caller's work)
- * @returns {number} NaN when `count` is zero
+ * Moves the entry of rank `at − from` (0 the smallest) of the `count` entries of `values` from `from` to its place
+ * `at`, no larger entry before it and no smaller one after (Hoare's selection, expected linear).
  */
-export function medianInPlace(values, count, from = 0) {
-  if (count === 0) return NaN;
-  const middle = from + (count >>> 1);
+export function selectInPlace(values, count, from, at) {
   let low = from;
   let high = from + count - 1;
   while (low < high) {
@@ -56,17 +42,61 @@ export function medianInPlace(values, count, from = 0) {
         j--;
       }
     }
-    if (middle <= j) high = j;
-    else if (middle >= i) low = i;
+    if (at <= j) high = j;
+    else if (at >= i) low = i;
     else break;
   }
-  const upper = values[middle];
+  return values[at];
+}
+
+/**
+ * Median of the `count` entries of `values` from `from` (the first `count`
+ * by default), reordering them.
+ *
+ * A median is two order statistics, and an order statistic is one number
+ * however it is found, so selecting it in place returns exactly what sorting
+ * and indexing return, without a comparator call per comparison. The even
+ * case averages the same two values in the same order as numpy's and R's
+ * `median`: the largest of the lower half, then the selected middle.
+ *
+ * @param {Float64Array} values - Finite values; the `count` from `from` are used
+ * @param {number} count
+ * @param {number} [from] - Where the entries begin (a region of a caller's work)
+ * @returns {number} NaN when `count` is zero
+ */
+export function medianInPlace(values, count, from = 0) {
+  if (count === 0) return NaN;
+  const middle = from + (count >>> 1);
+  const upper = selectInPlace(values, count, from, middle);
   if (count % 2 === 1) return upper;
   let lower = values[from];
   for (let i = from + 1; i < middle; i++) {
     if (values[i] > lower) lower = values[i];
   }
   return (lower + upper) / 2;
+}
+
+/**
+ * The quantile `p` of the first `count` entries of `values`, reordering
+ * them: `quantileLinear` of them sorted, its two order statistics selected
+ * in place.
+ *
+ * @param {Float32Array|Float64Array} values - Finite values; the first `count` are used
+ * @param {number} count
+ * @param {number} p - In [0, 1]
+ * @returns {number} NaN when `count` is zero
+ */
+export function quantileInPlace(values, count, p) {
+  if (count === 0) return NaN;
+  const h = (count - 1) * p;
+  const i = Math.floor(h);
+  const a = selectInPlace(values, count, 0, i);
+  if (i >= count - 1) return a;
+  let b = values[i + 1];
+  for (let k = i + 2; k < count; k++) {
+    if (values[k] < b) b = values[k];
+  }
+  return between(a, b, h - i);
 }
 
 /**
@@ -102,6 +132,12 @@ export function scaledMadOf(values, count, center, scratch) {
   return medianInPlace(scratch, count);
 }
 
+/** The value a share `t` of the way from `a` to `b`, as numpy interpolates: exactly `b` at 1. */
+function between(a, b, t) {
+  const difference = b - a;
+  return t >= 0.5 ? b - difference * (1 - t) : a + difference * t;
+}
+
 /**
  * The quantile at probability `p` of the first `count` values of an
  * ascending array, interpolated linearly between the two order statistics
@@ -124,10 +160,7 @@ export function quantileLinear(sorted, count, p) {
   const i = Math.floor(h);
   const a = sorted[i];
   if (i >= count - 1) return a;
-  const t = h - i;
-  const b = sorted[i + 1];
-  const difference = b - a;
-  return t >= 0.5 ? b - difference * (1 - t) : a + difference * t;
+  return between(a, sorted[i + 1], h - i);
 }
 
 /**

@@ -3,6 +3,9 @@
  * session serialization, camera paths, snapshots, and figure export.
  */
 
+import { ContractError } from '../utils/errors.js';
+import { BASE_FIELD_OF_VIEW } from './viewer/field-of-view.js';
+
 const NAVIGATION_MODES = new Set(['orbit', 'planar', 'free']);
 const CAMERA_STATE_KEYS = Object.freeze(['navigationMode', 'orbit', 'freefly']);
 const ORBIT_STATE_KEYS = Object.freeze([
@@ -54,9 +57,9 @@ function isFiniteVec3(value) {
  */
 export function assertNavigationMode(mode) {
   if (!NAVIGATION_MODES.has(mode)) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `Navigation mode must be exactly "orbit", "planar", or "free"; received ${String(mode)}.`
-    );
+    ), { code: 'camera-navigation-mode' });
   }
   return mode;
 }
@@ -101,7 +104,7 @@ export function isExactCameraState(value) {
  */
 export function assertCameraState(value, boundary = 'Camera state') {
   if (!isExactCameraState(value)) {
-    throw new TypeError(
+    throw new ContractError('camera-state',
       `${boundary} must contain an exact navigationMode plus complete orbit and freefly state.`
     );
   }
@@ -131,8 +134,13 @@ function sameVec3(left, right) {
   return left[0] === right[0] && left[1] === right[1] && left[2] === right[2];
 }
 
+/** The half of a camera state its navigation mode does not drive, where only the pose counts. */
+const UNDRIVEN_ORBIT = Object.freeze({ radius: 1, targetRadius: 1, theta: 0, phi: 0 });
+const undrivenFreefly = () => ({ position: [0, 0, 0], yaw: 0, pitch: 0 });
+
 /**
- * Whether two camera states hold the same pose.
+ * The pose a camera state holds: the state with the half its navigation mode
+ * does not drive set to one fixed value.
  *
  * A camera state carries both representations, but only one of them is
  * authoritative: the one its navigation mode drives. The viewer reports the
@@ -142,44 +150,65 @@ function sameVec3(left, right) {
  * derived values that another engine reproduces only to the last few bits:
  * a pitch of `-0.16539816339745403` from WebKit is `-0.16539816339745406` in
  * Chromium and Firefox. Comparing the derived half would refuse every such
- * session, so this compares exactly what the mode drives and nothing else:
+ * session, so what is compared is exactly what the mode drives and nothing
+ * else:
  *
  * - `orbit` and `planar` — the whole orbit record; free-fly is derived.
  * - `free` — the whole free-fly record and the orbit target, which free-fly
  *   navigation keeps; the orbit radius and angles are derived.
+ *
+ * @param {unknown} state
+ * @param {string} [boundary]
+ */
+export function cameraPoseOf(state, boundary = 'Camera state') {
+  const { navigationMode, orbit, freefly } = cloneCameraState(state, boundary);
+  return navigationMode === 'free'
+    ? { navigationMode, orbit: { ...UNDRIVEN_ORBIT, target: orbit.target }, freefly }
+    : { navigationMode, orbit, freefly: undrivenFreefly() };
+}
+
+/**
+ * Whether two camera states hold the same pose (`cameraPoseOf`), exactly.
  *
  * @param {unknown} left
  * @param {unknown} right
  * @returns {boolean}
  */
 export function cameraStatesHaveSamePose(left, right) {
-  const exactLeft = assertCameraState(left, 'Compared camera state');
-  const exactRight = assertCameraState(right, 'Compared camera state');
-  if (exactLeft.navigationMode !== exactRight.navigationMode) return false;
-  if (!sameVec3(exactLeft.orbit.target, exactRight.orbit.target)) {
-    return false;
-  }
-  if (exactLeft.navigationMode === 'free') {
-    return (
-      sameVec3(exactLeft.freefly.position, exactRight.freefly.position)
-      && exactLeft.freefly.yaw === exactRight.freefly.yaw
-      && exactLeft.freefly.pitch === exactRight.freefly.pitch
-    );
-  }
-  return (
-    exactLeft.orbit.radius === exactRight.orbit.radius
-    && exactLeft.orbit.targetRadius === exactRight.orbit.targetRadius
-    && exactLeft.orbit.theta === exactRight.orbit.theta
-    && exactLeft.orbit.phi === exactRight.orbit.phi
-  );
+  const a = cameraPoseOf(left, 'Compared camera state');
+  const b = cameraPoseOf(right, 'Compared camera state');
+  return a.navigationMode === b.navigationMode
+    && sameVec3(a.orbit.target, b.orbit.target)
+    && ['radius', 'targetRadius', 'theta', 'phi'].every(key => a.orbit[key] === b.orbit[key])
+    && sameVec3(a.freefly.position, b.freefly.position)
+    && a.freefly.yaw === b.freefly.yaw
+    && a.freefly.pitch === b.freefly.pitch;
 }
 
+/** The distance of a view of the plane, which holds the box a layout is scaled to (-1 to 1); a view of no cell takes it too. */
 const DEFAULT_ORBIT_RADIUS = 3.0;
+/** The share of the picture's shorter side left free at each edge around the cells a 3D view opens on: a dot is drawn past its center. */
+const FRAMED_MARGIN = 0.07;
 const DEFAULT_ORBIT_THETA = Math.PI / 4;
 const DEFAULT_ORBIT_PHI = Math.PI / 4;
 
 /**
+ * The distance from which a ball of radius `reach` around the target fills
+ * the picture up to the margin. The angle is the shorter side's
+ * (`fieldOfViewFor`), so it holds in a window of any shape; and a ball looks
+ * the same from every side, so no cell leaves the picture as the view turns.
+ */
+function distanceHolding(reach) {
+  const halfAngle = Math.atan(Math.tan(BASE_FIELD_OF_VIEW / 2) * (1 - FRAMED_MARGIN));
+  return reach / Math.sin(halfAngle);
+}
+
+/**
  * The one reset pose, shared by orbit and free-fly.
+ *
+ * `reach` is how far from the center the cells of a 3D view lie
+ * (`readPositionReach`): the camera stands where it sees them all. A view of
+ * the plane, or of no cell, has none.
  *
  * The free-fly pose is derived from the orbit pose — the eye the orbit camera
  * would occupy, looking at the orbit target — using the viewer's own orbit-eye
@@ -189,13 +218,14 @@ const DEFAULT_ORBIT_PHI = Math.PI / 4;
  * so resetting in free-fly frames the data exactly as resetting in orbit does,
  * and switching modes after a reset round-trips to the same orbit angles.
  *
+ * @param {number|null} [reach]
  * @returns {{
  *   orbit: { radius: number, theta: number, phi: number, target: number[] },
  *   freefly: { position: number[], yaw: number, pitch: number }
  * }}
  */
-export function createDefaultCameraPose() {
-  const radius = DEFAULT_ORBIT_RADIUS;
+export function createDefaultCameraPose(reach = null) {
+  const radius = reach === null || reach === 0 ? DEFAULT_ORBIT_RADIUS : distanceHolding(reach);
   const theta = DEFAULT_ORBIT_THETA;
   const phi = DEFAULT_ORBIT_PHI;
   const target = [0, 0, 0];
@@ -236,7 +266,7 @@ export function createDefaultCameraPose() {
  */
 export function cameraStateForOrbitPose({ navigationMode, target, radius, theta, phi }) {
   if (navigationMode !== 'orbit' && navigationMode !== 'planar') {
-    throw new RangeError(`An orbit pose is navigated by orbit or planar; received ${String(navigationMode)}.`);
+    throw Object.assign(new RangeError(`An orbit pose is navigated by orbit or planar; received ${String(navigationMode)}.`), { code: 'camera-orbit-mode' });
   }
   const offset = navigationMode === 'planar'
     ? [0, 0, radius]

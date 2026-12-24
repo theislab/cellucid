@@ -40,14 +40,14 @@
  */
 
 import { CancellableJob } from '../../jobs/cancellable-job.js';
+import { datasetKeyOf, fieldIdentity, isDatasetField } from '../../utils/field-identity.js';
 import { awaitWithSignal, isCancellation } from '../../../utils/abort.js';
-import { sayFailure } from '../../../utils/errors.js';
 import { categorySizes } from '../../../data/latent-outliers.js';
 import { latentReadLabel } from '../../../data/latent-outliers-stream.js';
 import { MappingLoadError, obsmWidth, parseMappingLatentPath } from '../../../data/data-mapping-candidates.js';
-import { vectorFieldKeys } from '../../../data/data-mapping.js';
 import { outlierQuantilesEstimate } from '../../../data/outlier-quantile-source.js';
 import { hasAvailableOutlierQuantile, requireOutlierQuantiles } from './color-outliers.js';
+import { hasOutlierFilter } from './filter-manager.js';
 import { formatBytes, formatDuration } from '../../../utils/format-units.js';
 
 /** Thresholds at or above this filter nothing. */
@@ -117,7 +117,7 @@ export class DataStateOutlierQuantileMethods {
     if (!field || field.kind !== 'category' || field._isDeleted === true) return null;
     const descriptor = this._obsFieldDescriptors?.[fieldIndex];
     if (descriptor?.kind !== 'category') return null;
-    return descriptor.key === (field._originalKey ?? field.key) ? descriptor : null;
+    return isDatasetField(field) && descriptor.key === datasetKeyOf(field) ? descriptor : null;
   }
 
   /**
@@ -146,7 +146,7 @@ export class DataStateOutlierQuantileMethods {
         .filter(choice => choice.value !== null && choice.usable)
         .map(choice => choice.value)
     );
-    const vectors = vectorFieldKeys(candidates.obsm.map(item => item.key));
+    const vectors = this.getVectorFieldKeys();
     return candidates.obsm
       .filter(item => (
         usable.has(item.key)
@@ -276,13 +276,14 @@ export class DataStateOutlierQuantileMethods {
    *
    * @this {import('../core/data-state.js').DataState}
    * @param {number} [fieldIndex] - The active field by default
+   * @param {{pressed?: boolean}} [how] - `pressed`: the person canceled it, which its card says (`CancellableJob.cancel`)
    * @returns {boolean} Whether a job was canceled
    */
-  cancelOutlierQuantiles(fieldIndex = this.activeFieldIndex) {
+  cancelOutlierQuantiles(fieldIndex = this.activeFieldIndex, { pressed = false } = {}) {
     const descriptor = this._outlierDescriptor(fieldIndex);
     const job = descriptor === null ? undefined : this._outlierRegistry()._outlierJobs.get(descriptor);
     if (job === undefined) return false;
-    return job.cancellable.cancel();
+    return job.cancellable.cancel({ pressed });
   }
 
   /**
@@ -304,12 +305,15 @@ export class DataStateOutlierQuantileMethods {
 
   /**
    * Get the quantiles of every field whose outlier filter is in use (a
-   * threshold below 100% in some view) and does not have them — after the
-   * latent space changed — and recolor the views once each arrives. Each is
-   * an ordinary job: it shows progress and can be canceled.
+   * threshold below 100% in some view) and does not have them: after the
+   * latent space or the open cells changed, and when a deleted field comes
+   * back. Each is an ordinary job: it shows progress and can be canceled,
+   * and the views filter by them once they are got (`_applyOutlierFilters`).
    * @this {import('../core/data-state.js').DataState}
+   * @returns {Promise<void>} Settles once each is got, was canceled or
+   *   failed (the job's own status and notification say which).
    */
-  resumeOutlierFilters() {
+  async resumeOutlierFilters() {
     const indexes = new Set();
     const lists = [this.obsData?.fields ?? []];
     for (const [viewId, context] of this.viewContexts ?? []) {
@@ -317,20 +321,29 @@ export class DataStateOutlierQuantileMethods {
     }
     for (const fields of lists) {
       fields.forEach((field, index) => {
-        if (field?._outlierThreshold != null && field._outlierThreshold < NO_FILTER) indexes.add(index);
+        if (field?._isDeleted !== true && field?._outlierThreshold != null && field._outlierThreshold < NO_FILTER) indexes.add(index);
       });
     }
-    for (const index of indexes) {
-      if (this.obsData?.fields?.[index]?.outlierQuantiles instanceof Float32Array) continue;
-      this.ensureOutlierQuantiles(index).then(
-        quantiles => {
-          if (quantiles !== null) this._recolorCategoricalViews();
-        },
-        () => {
-          // The job's own status and notification say what happened.
-        }
-      );
+    await Promise.allSettled([...indexes].map(index => this.ensureOutlierQuantiles(index)));
+  }
+
+  /**
+   * Show the cells the field's outlier filter leaves in every view that has
+   * one in use, whatever the view is colored by, now that the quantiles it
+   * filters by are got.
+   * @this {import('../core/data-state.js').DataState}
+   * @private
+   */
+  _applyOutlierFilters(fieldIndex) {
+    const focused = this.activeViewId;
+    const filtered = view => hasOutlierFilter(view?.obsData?.fields?.[fieldIndex]);
+    const due = [...(this.viewContexts ?? [])].filter(([viewId, context]) => viewId !== focused && filtered(context)).map(([viewId]) => viewId);
+    if (filtered(this)) this.computeGlobalVisibility();
+    for (const viewId of due) {
+      this.setActiveView(viewId);
+      this.computeGlobalVisibility();
     }
+    if (this.activeViewId !== focused) this.setActiveView(focused);
   }
 
   /** @this {import('../core/data-state.js').DataState} @private */
@@ -343,6 +356,7 @@ export class DataStateOutlierQuantileMethods {
     const storedLabel = `stored outlier quantiles of obs['${descriptor.key}']`;
     const cancellable = new CancellableJob({
       title: `Outlier filter of "${fieldKey}"`,
+      shortTitle: 'Outlier filter',
       category: 'filter',
       readKind: 'outliers',
       // A latent space is read once for every field that waits on it
@@ -400,7 +414,7 @@ export class DataStateOutlierQuantileMethods {
         copy.outlierQuantiles = quantiles;
       }
     }
-    const cacheKey = field._originalKey || field.key || String(fieldIndex);
+    const cacheKey = fieldIdentity(field);
     const cached = this._fieldDataCache?.get(cacheKey);
     if (cached) this._fieldDataCache.set(cacheKey, { ...cached, outlierQuantiles: quantiles });
   }
@@ -437,6 +451,7 @@ export class DataStateOutlierQuantileMethods {
       registry._outlierPlans.clear();
       const fetched = cancellable.readTotals().fetched;
       const read = fetched > 0 ? `${formatBytes(fetched)} read, ` : '';
+      this._applyOutlierFilters(job.fieldIndex);
       cancellable.succeed(
         `Outlier filter of "${job.fieldKey}" ready (${read}${formatDuration(performance.now() - cancellable.startedAt)})`
       );
@@ -457,7 +472,7 @@ export class DataStateOutlierQuantileMethods {
           this.emit('mapping:choices-changed', { group: 'latent' });
         }
         console.warn(`[cellucid:outliers] The outlier quantiles of "${job.fieldKey}" could not be got:`, error);
-        cancellable.fail(error, `The outlier filter of "${job.fieldKey}" is unavailable: ${sayFailure(error)}`);
+        cancellable.fail(error);
       }
       if (current && this.getActiveField?.() === this.obsData?.fields?.[job.fieldIndex]) {
         this.computeGlobalVisibility?.();

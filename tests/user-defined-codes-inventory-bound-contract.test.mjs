@@ -51,9 +51,10 @@ test('restore refuses codes that name categories the field does not have', async
   // claim.
   const narrowed = structuredClone(value);
   narrowed.userFields[0].categories = ['A'];
+  narrowed.userFields[0].groups.pop();
   await assert.rejects(
     overlays.restore(narrowed),
-    /code 1 is outside the category inventory/,
+    { code: 'user-field-code-outside' },
     'a code naming a category that does not exist must be refused, not stored'
   );
   const template = state.getUserDefinedFieldsRegistry().getField(value.userFields[0].id);

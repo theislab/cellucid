@@ -13,6 +13,7 @@ import {
 import { createViewsDomain } from '../assets/js/app/state/domains/views.js';
 import { assertSnapshotConfig } from '../assets/js/rendering/viewer/viewer-contracts.js';
 import { createCameraDomain } from '../assets/js/app/state/domains/camera.js';
+import { DEFAULT_TISSUE_SETTINGS } from '../assets/js/data/tissue.js';
 
 // Layouts are embedding ids, every one enabled, none named by an obsm array
 // (a views value names each as `{layout}`). X_tsne is a second 2D embedding a
@@ -91,6 +92,10 @@ function createOwners() {
       getViewLayoutKey(viewId) {
         return this.dimensionManager.getViewLayout(viewId);
       },
+      getTissueSettings: () => DEFAULT_TISSUE_SETTINGS,
+      async setTissueSettings() {},
+      emitted: [],
+      emit(...told) { this.emitted.push(told); },
       setActiveView(viewId) {
         if (!this.viewContexts.has(viewId)) {
           throw new RangeError(`Unknown state view "${viewId}".`);
@@ -394,7 +399,7 @@ function viewRecord(embedding, overrides = {}) {
 
 /** A views value: the live view and kept views, every view shown, one focused. */
 function viewsValue(views, focus = 1) {
-  return { layout: 'grid', focus, liveHidden: false, camerasLinked: false, views };
+  return { layout: 'grid', focus, liveHidden: false, camerasLinked: false, views, tissue: DEFAULT_TISSUE_SETTINGS };
 }
 
 test('snapshot publication installs exact renderer attributes in every owner', () => {
@@ -512,7 +517,7 @@ test('a kept view adopts its source layout, and owners that disagree on it roll 
       viewer,
       config: createConfig({ label: 'Disagreeing' }),
     }),
-    /disagree on the layout of snapshot/,
+    { code: 'view-keep-layout-differs' },
   );
   assert.deepEqual(snapshots.map(snapshot => snapshot.id), [created.id]);
   assert.deepEqual([...state.viewContexts.keys()], ['live', created.id]);
@@ -577,6 +582,7 @@ test('throwing viewer retirement still reconciles an identity already detached',
   assert.deepEqual(snapshots, []);
   assert.equal(state.viewContexts.has(created.id), false);
   assert.equal(dimensionManager.dimensions.has(created.id), false);
+  assert.deepEqual(state.emitted, [['view:removed', { viewId: created.id }]]);
 });
 
 for (const failureMode of ['before detach', 'after detach']) {

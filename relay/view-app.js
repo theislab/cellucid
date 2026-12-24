@@ -78,7 +78,7 @@ button { flex: none; font: inherit; font-size: var(--font-text-sm-size, 13px); p
 button:disabled { opacity: 0.5; cursor: default; }
 button:focus-visible { outline: 2px solid var(--color-ring-primary, Highlight); outline-offset: 2px; }
 .status { margin: 0; font-size: var(--font-text-sm-size, 13px); line-height: var(--font-text-sm-line-height, 1.4); color: var(--cv-muted); }
-canvas { display: block; width: 100%; height: auto; border: var(--border-width-regular, 1px) solid var(--cv-line);
+canvas { display: block; box-sizing: border-box; width: 100%; height: auto; border: var(--border-width-regular, 1px) solid var(--cv-line);
   border-radius: var(--border-radius-md, 6px); }
 canvas[hidden], .status:empty { display: none; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }`;
@@ -138,10 +138,12 @@ function script() {
   const noun = () => (isPlot() ? 'plot' : 'view');
   const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
+  // The height of what is shown: the document's own is never less than its frame's, which would keep a frame too tall.
   function sizeChanged() {
     if (!ready) return;
-    const root = document.documentElement;
-    notify('ui/notifications/size-changed', { width: Math.ceil(root.scrollWidth), height: Math.ceil(root.scrollHeight) });
+    notify('ui/notifications/size-changed', {
+      width: Math.ceil(document.documentElement.scrollWidth), height: Math.ceil(document.querySelector('main').getBoundingClientRect().height),
+    });
   }
 
   function applyContext(context) {

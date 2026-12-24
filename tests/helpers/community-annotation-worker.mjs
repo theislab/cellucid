@@ -209,7 +209,10 @@ export function createVirtualTime() {
   let seq = 0;
   const timers = [];
   const after = (ms, callback) => {
-    const timer = { at: now + Math.max(0, Number(ms) || 0), callback, seq: seq++ };
+    const wait = Math.max(0, Number(ms) || 0);
+    // A wait too short to move `now` (a rounding's rest) still ends later, as a real timer's does.
+    const at = wait > 0 && now + wait === now ? now + 0.001 : now + wait;
+    const timer = { at, callback, seq: seq++ };
     timers.push(timer);
     return () => {
       const index = timers.indexOf(timer);

@@ -20,22 +20,29 @@ import { SAVE_DEFAULTS } from '../session/index.js';
 import { getActions } from '../actions/index.js';
 import { createAgentCalls } from '../agent/bridge/agent-calls.js';
 import { getCurrentHistory, subscribeCurrentHistory } from '../history/current.js';
+import { describeLoadFailure } from '../session/session-serializer.js';
+import { isCancellation } from '../../utils/abort.js';
+import { markReported } from '../../utils/errors.js';
 import { createViewerHostCommandHandlers } from './command-handler.js';
 import { createViewerHostHistoryEvents } from './history-events.js';
 import { createViewerHostResults } from './results.js';
 
 /**
- * Answer the host's requests for the session, as Save writes it.
+ * Answer the host's requests for the session, as Save writes it: once the
+ * changes under way have landed, a coloring still being read included (how
+ * long the host waits is its own).
  *
  * @param {{
  *   viewerHostSource: import('../../data/viewer-host-source.js').ViewerHostDataSource,
  *   sessionSerializer: Object,
- * }} options
+ *   actions: {whenLanded: () => Promise<void>},
+ * }} options - `actions`: the page's dispatcher
  */
-export function installViewerHostSessionBundles({ viewerHostSource, sessionSerializer }) {
+export function installViewerHostSessionBundles({ viewerHostSource, sessionSerializer, actions }) {
 
   viewerHostSource.onMessage(async message => {
     if (message.type !== 'requestSessionBundle') return;
+    await actions.whenLanded();
     // The notebook gets the history as Save writes it (without the conversations).
     const bundle = await sessionSerializer.createSessionBundle({ choice: SAVE_DEFAULTS });
     viewerHostSource.sendSessionBundle(message.requestId, bundle);
@@ -51,10 +58,12 @@ export function installViewerHostSessionBundles({ viewerHostSource, sessionSeria
  *   state: Object,
  *   dataSourceManager: Object,
  *   sessionSerializer: Object,
+ *   loadSession: (file: File) => Promise<void>,
  *   datasetHistories: Object,
  *   computed: Parameters<typeof createViewerHostResults>[0]['computed'],
  *   agentPresence: Object|null,
- * }} options - `computed`: the page's computed data (`app/compute/computed-data.js`), whose obs columns are
+ * }} options - `loadSession`: loads a session file on the cells it was saved on (`ui/modules/session-controls.js`
+ *   `loadHostSession`); `computed`: the page's computed data (`app/compute/computed-data.js`), whose obs columns are
  *   published; `agentPresence`: the interface's agents (`ui.agents.presence`), or null.
  * @returns {Readonly<{results: ReturnType<typeof createViewerHostResults>, stop: () => void}>}
  *   `results`: what the person makes, published to the host; `stop`: ends the history events.
@@ -64,6 +73,7 @@ export function installViewerHostChannel({
   state,
   dataSourceManager,
   sessionSerializer,
+  loadSession,
   datasetHistories,
   computed,
   agentPresence
@@ -82,19 +92,41 @@ export function installViewerHostChannel({
     state,
     viewerHostSource,
     getCellIdentity,
-    computed
+    computed,
+    history: { getCurrentHistory, subscribeCurrentHistory }
   });
-  // The host's actions, dispatched as the host's, and the session files
-  // it pushes, loaded as the person's Load loads one (`command-handler.js`).
+  /** The history shown once a file the host pushed is loaded or replayed. */
+  const shownHistory = () => {
+    const tree = datasetHistories.current()?.active ?? null;
+    if (tree === null) throw new Error('The session was read, but no history shows it.');
+    return { history: { id: tree.id, name: tree.name }, head: tree.headId };
+  };
+  // The host's actions, dispatched as the host's, and the session files it
+  // pushes, loaded or replayed as the person loads or replays one (`command-handler.js`).
   const viewerHostCommandHandlers = createViewerHostCommandHandlers({
     getShownHostDataset: () => viewerHostSource.getShownHostDataset(),
     getHostRuntime: () => viewerHostSource.getHostRuntime(),
     actions: getActions(),
     loadSession: async file => {
-      await sessionSerializer.restoreFromBlob(file);
-      const tree = datasetHistories.current()?.active ?? null;
-      if (tree === null) throw new Error('The session was read, but no history shows it.');
-      return { tracker: { id: tree.id, name: tree.name }, head: tree.headId };
+      // In its place among the host's commands: once the changes asked for
+      // before it have landed. The commands after it wait for it
+      // (`ViewerHostDataSource.acceptDatasetCommands`).
+      await getActions().whenLanded();
+      try {
+        await loadSession(file);
+      } catch (error) {
+        if (isCancellation(error)) throw error;
+        // The load's card said it to the person; the host reads the same words.
+        throw markReported(Object.assign(new Error(describeLoadFailure(error).message, { cause: error }), { code: error?.code }));
+      }
+      return shownHistory();
+    },
+    replaySession: async (file, { history, branch, mapping }) => {
+      await getActions().whenLanded();
+      const { report } = await datasetHistories.replay(() => sessionSerializer.openSessionFile(file), {
+        mapping, choice: { file: file.name, history, branch }
+      });
+      return { ...shownHistory(), report };
     }
   });
   // Every change of the history reaches the host (`history-events.js`).
@@ -114,8 +146,18 @@ export function installViewerHostChannel({
       console.error('[Main] Viewer host data-mapping report failed:', error);
     });
   });
-  viewerHostSource.onAction(viewerHostCommandHandlers.handleAction);
-  viewerHostSource.onLoadSession(viewerHostCommandHandlers.handleLoadSession);
+  // A change is answered once its results are sent: a script that holds the
+  // answer pulls what the action made.
+  viewerHostSource.onAction(async command => {
+    const answer = await viewerHostCommandHandlers.handleAction(command);
+    if (getActions().catalog.get(command.action).effect !== 'read') await viewerHostResults.sendNow();
+    return answer;
+  });
+  viewerHostSource.onLoadSession(async load => {
+    const answer = await viewerHostCommandHandlers.handleLoadSession(load);
+    await viewerHostResults.sendNow();
+    return answer;
+  });
   // An agent app on this computer driving this viewer through the
   // host's `cellucid mcp` (`agent/bridge/agent-calls.js`): its calls run
   // as the agent through a local connection, under the person's
@@ -128,6 +170,7 @@ export function installViewerHostChannel({
     onResult: (id, result) => viewerHostSource.sendAgentResult(id, result),
     onAsking: (id, question) => viewerHostSource.sendAgentAsking(id, question),
     onAnswered: (id, allowed) => viewerHostSource.sendAgentAnswered(id, allowed),
+    onProgress: (id, message) => viewerHostSource.sendAgentProgress(id, message),
   });
   viewerHostSource.onAgent({
     list: () => localAgentCalls.list(),
@@ -142,8 +185,8 @@ export function installViewerHostChannel({
   });
   // The host stopped, or the viewer was opened elsewhere: no answer can reach its agents.
   viewerHostSource.onChannelEnd(() => localAgentCalls.failAll('The Cellucid viewer\'s link to its host ended'));
-  // Every handler is in place: commands the host sent while the dataset
-  // opened run now, in order.
+  // Every handler is in place: commands the host sent before run now, in
+  // order; those of its dataset once that is open (`app/main.js`).
   viewerHostSource.acceptCommands();
   return Object.freeze({
     results: viewerHostResults,

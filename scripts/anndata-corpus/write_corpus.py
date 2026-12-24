@@ -1255,6 +1255,9 @@ def main() -> None:
     arguments = [argument for argument in sys.argv[1:] if argument != "--older-zarr"]
     root = Path(arguments[0]).resolve()
     only = set(arguments[1:])
+    unknown = only - {v.name for v in VARIANTS}
+    if unknown:
+        raise SystemExit("no variant %s" % ", ".join(sorted(unknown)))
     out = root / WRITER
     if out.exists() and not only:
         shutil.rmtree(out)

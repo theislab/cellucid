@@ -3,9 +3,11 @@
  * has loaded and names each file it loads as it finishes loading; the worker
  * keeps every one whose address names its bytes, and the next visit's requests for them are
  * answered from this browser (`tests/code-cache-contract.test.mjs` pins what
- * it keeps and refuses). A page on this machine registers none: its sources
- * change under it. Every other spec runs without service workers
- * (playwright.config.mjs), since `page.route` cannot see their requests.
+ * it keeps and refuses). Once the page has started it is kept too, with every
+ * file it may need, and opens with no connection. A page on this machine
+ * registers none: its sources change under it. Every other spec runs without
+ * service workers (playwright.config.mjs), since `page.route` cannot see
+ * their requests.
  *
  * What it keeps is a file's bytes; the headers a host answers with are its
  * configuration of the day. A host may start serving the site under the
@@ -20,22 +22,29 @@
  * still held by the page takes it back, with the other worker active again
  * until the code cache is; the next visit registers it.
  *
- * Playwright's Firefox cannot run the next visit: under its automation
- * protocol (Juggler) a navigation the worker leaves to the network, as this
- * one leaves the page, commits uncontrolled, in every context and from
- * `page.goto` or the page's own navigation alike. The same Firefox build
- * without Playwright, or driven over WebDriver BiDi, starts the next visit
- * under the worker and takes every startup file from it (the developer docs,
- * "Build, run, and deployment", the code cache). Firefox runs the first
- * visit here.
+ * Under Playwright's automation protocol for Firefox (Juggler) a navigation a
+ * worker leaves to the network commits uncontrolled; this one answers every
+ * navigation of the site, with the network's answer while there is one. What
+ * a next visit takes from this browser is read from the resource timing's
+ * `workerStart`, which Firefox leaves 0 for a file its worker answered: there
+ * the visit with no connection is the witness.
  */
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
-import { expect, test } from './helpers/test.mjs';
+import { BUILD_COOKIE } from '../../scripts/browser-test-ports.mjs';
+import { runForItsResult } from './helpers/analysis-run.mjs';
+import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
+import { closePageWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { serveIsolated } from './helpers/isolation.mjs';
 import { DEPLOYED_APP_ORIGIN, ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { chooseFiles } from './helpers/file-input.mjs';
+import { goOffline } from './helpers/offline.mjs';
+import { workersKeepFiles } from './helpers/origin-storage.mjs';
+import { shownPlot } from './helpers/shown-plot.mjs';
+import { stepsKept, waitForHistory } from './helpers/state-history.mjs';
+import { continueWhereLeftOff, dismissWelcome } from './helpers/welcome.mjs';
 import { WORKER_SCRIPTS } from './helpers/worker-scripts.mjs';
 
 test.use({ serviceWorkers: 'allow' });
@@ -96,10 +105,7 @@ test('a deployed page keeps its code in this browser, and its next visit takes i
     await firstVisit(page);
   });
 
-  // Playwright's Firefox (Juggler) leaves a navigation the service worker does
-  // not answer uncontrolled; the same build without Playwright or over
-  // WebDriver BiDi does not (see the header of this file). It runs the first
-  // visit only.
+  // No witness of what the worker answered (see the header of this file).
   if (browserName === 'firefox') return;
 
   await test.step('the next visit of a deployed page takes its code from this browser', async () => {
@@ -120,6 +126,163 @@ test('a deployed page keeps its code in this browser, and its next visit takes i
     for (const fragment of ['handed=%7B%22first%22%3A1%7D', 'handed=%7B%22second%22%3A2%7D']) {
       expect(await fragmentAWorkerReads(page, fragment)).toBe(`#${fragment}`);
     }
+  });
+});
+
+// What the kept start page is filed under: the code cache's own version.
+const KEPT_PAGE = `/?v=${CODE_CACHE_VERSION}`;
+const OFFLINE_FILES = JSON.parse(readFileSync(new URL('../../assets/offline-files.json', import.meta.url), 'utf8')).map(path => `/${path}`);
+const LOCAL_FILE = fileURLToPath(new URL('./fixtures/data-mapping-full.h5ad', import.meta.url));
+
+test('after one visit Cellucid opens with no connection, and a file of this computer with its saved state and a chart in it; data on a server says the computer is offline; back online the host\'s newest page opens', async ({ page, context }) => {
+  const notice = page.locator('.notification').filter({ hasText: 'Opened without a connection' });
+  const colouredBy = () => page.evaluate(() => window._cellucidState.getActiveField()?.key ?? null);
+  // Whether this window's storage outlives a page; a private one, as WebKit's test contexts are, keeps no saved state.
+  let lasts;
+  const openLocalFile = async () => {
+    await chooseFiles(page.locator('#user-data-file-input'), LOCAL_FILE);
+    await expect(page.locator('#dataset-name')).toHaveText('data-mapping-full');
+    await waitForPageAtRest(page);
+    // Nothing stays over the view, though the samples' host cannot answer.
+    await expect(page.getByText('Opening data-mapping-full.h5ad')).toBeHidden();
+  };
+
+  await test.step('one visit keeps the page with every file it may need, and Where it\'s kept says so', async () => {
+    await firstVisit(page);
+    await expect.poll(() => keptFiles(page)).toContain(KEPT_PAGE);
+    expect(await keptFiles(page)).toEqual(expect.arrayContaining(OFFLINE_FILES));
+    lasts = await workersKeepFiles(page);
+    await page.locator('#kept-stores-manage-btn').click();
+    // The dialog opens once it has read what is kept: an Escape before that closes nothing.
+    await expect(page.locator('#kept-stores-dialog')).toBeVisible();
+    await expect(page.locator('#kept-stores-where dt:text-is("Opens offline") + dd'))
+      .toHaveText(lasts ? /^yes · [\d.]+ MB$/ : /^yes, until the tab closes · [\d.]+ MB$/);
+    await page.keyboard.press('Escape');
+  });
+
+  await test.step('no connection: the page opens, says so, and opens a file of this computer', async () => {
+    await goOffline(context);
+    await page.goto(`${DEPLOYED_APP_ORIGIN}/`, { waitUntil: 'load' });
+    await dismissWelcome(page);
+    await expect(notice).toBeVisible();
+    await expect(page.locator('#cellucid-startup-failure')).toHaveCount(0);
+    await expect(page.locator('#dataset-name')).toHaveText('No dataset open');
+    // The page's own images are kept too.
+    expect(await page.locator('.sidebar-logo').evaluate(image => image.complete && image.naturalWidth > 0)).toBe(true);
+    await openLocalFile();
+    await expect(page.getByText(/^Sample datasets could not be loaded: This computer is offline/)).toBeVisible();
+    // What the person does with it is kept, as with a connection.
+    await waitForHistory(page);
+    await page.locator('#categorical-field').selectOption({ label: 'batch' });
+    await expect.poll(() => colouredBy()).toBe('batch');
+    if (lasts) {
+      await expect.poll(() => stepsKept(page)).toBeGreaterThan(0);
+    }
+  });
+
+  await test.step('an analysis draws its chart, the first of this browser', async () => {
+    await page.evaluate(() => { document.getElementById('page-analysis-section').open = true; });
+    const header = page.locator('#analysis-header-composition');
+    await header.scrollIntoViewIfNeeded();
+    await header.click();
+    const panel = page.locator('#analysis-panel-composition');
+    await runForItsResult(panel, 'Run composition');
+    await expect(shownPlot(panel).locator('.barlayer .point path').first()).toBeVisible();
+  });
+
+  await test.step('a link to data on a server: Cellucid opens, and says the computer is offline', async () => {
+    await page.goto(DEPLOYED_DATASET_URL, { waitUntil: 'load' });
+    const failed = page.locator('.opening-overlay[data-state="failed"]');
+    await expect(failed).toContainText('This computer is offline');
+    await expect(failed.getByRole('button', { name: 'Try again' })).toBeVisible();
+    await expect(page.locator('#cellucid-startup-failure')).toHaveCount(0);
+  });
+
+  await test.step('back online after a deploy: the host\'s page opens, not the kept one, and is the one kept from then on', async () => {
+    const earlier = await page.locator('meta[name="cellucid-web-build-id"]').getAttribute('content');
+    const later = earlier.replace(/\.(.)/, (_, digit) => `.${digit === '0' ? '1' : '0'}`);
+    await context.setOffline(false);
+    await deploy(context, later);
+    await openDataset(page, DEPLOYED_DATASET_URL);
+    await expect(notice).toHaveCount(0);
+    expect(await page.locator('meta[name="cellucid-web-build-id"]').getAttribute('content')).toBe(later);
+    await expect.poll(() => keptUnder(page, later)).toContain(KEPT_PAGE);
+    expect(await keptUnder(page, earlier)).not.toContain(KEPT_PAGE);
+    await goOffline(context);
+    await page.reload({ waitUntil: 'load' });
+    expect(await page.locator('meta[name="cellucid-web-build-id"]').getAttribute('content')).toBe(later);
+    await openLocalFile();
+    if (lasts) {
+      await continueWhereLeftOff(page);
+      await expect.poll(() => colouredBy()).toBe('batch');
+    }
+    await context.setOffline(false);
+  });
+});
+
+/** The scripts of the code cache's registration: the worker that answers, and the one waiting to. */
+const registrationWorkers = page => page.evaluate(async () => {
+  const registration = await navigator.serviceWorker.getRegistration();
+  return { active: registration?.active?.scriptURL ?? null, waiting: registration?.waiting?.scriptURL ?? null };
+});
+
+/** Every file the code cache keeps under `build`, as path and query. */
+const keptUnder = (page, build) => page.evaluate(async name => {
+  if (!(await caches.has(name))) return [];
+  return (await (await caches.open(name)).keys()).map(request => new URL(request.url))
+    .map(url => `${url.pathname}${url.search}`);
+}, `cellucid-code-${build}`);
+
+/** From now on the host serves `context`'s browser a later deploy of the same files, as build `build`. */
+const deploy = (context, build) => context.addCookies([{ name: BUILD_COOKIE, value: build, url: DEPLOYED_APP_ORIGIN }]);
+
+test('a deploy while the code cache answers the page: the new build opens its dataset under the worker it started with, and its own worker answers once no page of the earlier one is open', async ({ page, context, browserName }) => {
+  await test.step('a deployed page keeps its code in this browser, under its build', async () => {
+    await firstVisit(page);
+  });
+  const earlier = await page.locator('meta[name="cellucid-web-build-id"]').getAttribute('content');
+  // A later build of the same day: two builds of one date are told apart by when they were deployed, not by their hash.
+  const later = earlier.replace(/\.(.)/, (_, digit) => `.${digit === '0' ? '1' : '0'}`);
+
+  await test.step('the visit after a deploy opens its dataset, answered throughout by the worker it started under', async () => {
+    await deploy(context, later);
+    await page.addInitScript(() => {
+      window.__controllerChanges = 0;
+      navigator.serviceWorker.addEventListener('controllerchange', () => { window.__controllerChanges += 1; });
+    });
+    await openDataset(page, DEPLOYED_DATASET_URL);
+    expect(await page.locator('meta[name="cellucid-web-build-id"]').getAttribute('content')).toBe(later);
+    expect(await startsItsOwnWorker(await readerWorker(page))).toBe('answers');
+    // The new build's worker is installed and waits while a page the earlier
+    // one answers is open; the page's files are kept under the new build.
+    await expect.poll(() => registrationWorkers(page)).toEqual({ active: codeCacheAddress(earlier), waiting: codeCacheAddress(later) });
+    await expect.poll(() => keptUnder(page, later)).toEqual(expect.arrayContaining([...STARTUP_FILES, `/${STYLESHEET}`]));
+    expect(await page.evaluate(() => window.__controllerChanges)).toBe(0);
+  });
+
+  await test.step('once no page of the earlier build is open, the next visit is answered by the new build\'s worker, from this browser', async () => {
+    await closePageWithApplicationRetirement(page);
+    // The browser activates it once nothing the earlier worker answers is left (the page's own workers end
+    // after it): a page opened before then is the earlier worker's again, so each look is closed at once.
+    await expect.poll(async () => {
+      const look = await context.newPage();
+      await look.goto(`${DEPLOYED_APP_ORIGIN}/_cellucid/health`);
+      const controller = await look.evaluate(() => navigator.serviceWorker.controller?.scriptURL ?? null);
+      await closePageWithApplicationRetirement(look);
+      return controller;
+    }).toBe(codeCacheAddress(later));
+    const next = await context.newPage();
+    await openDataset(next, DEPLOYED_DATASET_URL);
+    expect(await next.evaluate(() => navigator.serviceWorker.controller?.scriptURL ?? null)).toBe(codeCacheAddress(later));
+    const answered = await next.evaluate(files => performance.getEntriesByType('resource')
+      .filter(entry => files.includes(new URL(entry.name).pathname))
+      .map(entry => ({ path: new URL(entry.name).pathname, viaWorker: entry.workerStart > 0 })), STARTUP_FILES);
+    // No witness of what the worker answered in Firefox (see the header of this file).
+    if (browserName !== 'firefox') expect(answered.filter(({ viaWorker }) => !viaWorker)).toEqual([]);
+    // This build's cache, and the earlier build's, whose files this one copies as they are asked for.
+    expect((await next.evaluate(() => caches.keys())).sort()).toEqual([`cellucid-code-${earlier}`, `cellucid-code-${later}`].sort());
+    expect(await startsItsOwnWorker(await readerWorker(next))).toBe('answers');
+    await closePageWithApplicationRetirement(next);
   });
 });
 
@@ -218,7 +381,7 @@ test('code kept from a host that sent no isolation headers starts its workers th
   });
 });
 
-test('a service worker of other code is unregistered before an isolated page starts, the page starts its workers, and the next visit registers the code cache', async ({ page, context }) => {
+test('a service worker of other code is unregistered before an isolated page starts, the page starts its workers, and the first visit once no tab holds it registers the code cache', async ({ page, context }) => {
   await serveIsolated(context, true);
   // A browser that visited when the site registered other code: that worker
   // answers the whole application, and a worker's script without the policy.
@@ -228,14 +391,23 @@ test('a service worker of other code is unregistered before an isolated page sta
     await navigator.serviceWorker.ready;
   }, OTHER_SERVICE_WORKER);
   await expect.poll(() => registeredWorker(page)).toBe(`${DEPLOYED_APP_ORIGIN}${OTHER_SERVICE_WORKER}`);
-  await page.addInitScript(() => {
+  await page.addInitScript(other => {
     window.__registrations = [];
+    // That worker, where registering took its registration back.
+    window.__takenBack = null;
     const register = navigator.serviceWorker.register.bind(navigator.serviceWorker);
-    navigator.serviceWorker.register = (...args) => {
+    navigator.serviceWorker.register = async (...args) => {
       window.__registrations.push(String(args[0]));
-      return register(...args);
+      const registration = await register(...args);
+      if (registration.active?.scriptURL.endsWith(other)) window.__takenBack = registration.active;
+      return registration;
     };
-  });
+  }, OTHER_SERVICE_WORKER);
+
+  // A tab left open, which that worker answers: it holds the registration, unregistered or not.
+  const left = await context.newPage();
+  await left.goto(`${DEPLOYED_APP_ORIGIN}/_cellucid/health`);
+  expect(await left.evaluate(() => navigator.serviceWorker.controller?.scriptURL ?? null)).toBe(`${DEPLOYED_APP_ORIGIN}${OTHER_SERVICE_WORKER}`);
 
   await test.step('the visit that finds it: unregistered, the workers start, and no code cache is registered', async () => {
     await openDataset(page, DEPLOYED_DATASET_URL);
@@ -248,6 +420,19 @@ test('a service worker of other code is unregistered before an isolated page sta
     await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
     expect(await page.evaluate(() => window.__registrations)).toEqual([]);
     expect(await registeredWorker(page)).toBe(null);
+  });
+
+  await test.step('while the old tab is open, no visit is left with that worker, though registering can take it back (Chromium)', async () => {
+    for (const visit of ['second', 'third']) {
+      await openDataset(page, DEPLOYED_DATASET_URL);
+      expect(await startsItsOwnWorker(await readerWorker(page)), visit).toBe('answers');
+      await page.evaluate(() => window.cellucidCodeCache);
+      expect(await registeredWorker(page), visit).not.toBe(`${DEPLOYED_APP_ORIGIN}${OTHER_SERVICE_WORKER}`);
+    }
+    await closePageWithApplicationRetirement(left);
+    // A closed tab is reported before the browser has let go of what it held. Until that worker is gone, a visit takes it
+    // back once more, unregisters it, and leaves the code cache to the visit after.
+    await page.waitForFunction(() => window.__takenBack === null || window.__takenBack.state === 'redundant');
   });
 
   await test.step('the next visit registers the code cache, and starts its workers', async () => {

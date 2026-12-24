@@ -1,6 +1,8 @@
+import { ContractError } from '../../utils/errors.js';
+
 function requireFunction(value, label) {
   if (typeof value !== 'function') {
-    throw new TypeError(`${label} must be one function.`);
+    throw new ContractError('pointer-callback', `${label} must be one function.`);
   }
   return value;
 }
@@ -14,7 +16,7 @@ function requireFinitePosition(position, label) {
     !Number.isFinite(position.y) ||
     !Number.isFinite(position.z)
   ) {
-    throw new TypeError(`${label} must contain finite x, y, and z values.`);
+    throw new ContractError('pointer-vector', `${label} must contain finite x, y, and z values.`);
   }
   return Object.freeze({
     x: position.x,
@@ -33,7 +35,7 @@ function captureHoverIntent(intent) {
     !Number.isSafeInteger(intent.cellIndex) ||
     intent.cellIndex < 0
   ) {
-    throw new TypeError(
+    throw new ContractError('pointer-hover',
       'Viewer host hover intent must be null or one exact per-view cell record.'
     );
   }
@@ -60,7 +62,7 @@ function captureClickIntent(intent) {
     typeof intent.shift !== 'boolean' ||
     typeof intent.ctrl !== 'boolean'
   ) {
-    throw new TypeError(
+    throw new ContractError('pointer-click',
       'Viewer host click intent must contain an exact cell, button, shift, and ctrl state.'
     );
   }

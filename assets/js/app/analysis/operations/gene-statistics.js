@@ -12,7 +12,8 @@
  *   Rank sums and the tie term are therefore fed the same blocks in the same
  *   ascending order a pass over every cell feeds them, and rank sums are exact
  *   (integers or halves far below 2^53), so a rank test's statistic and
- *   probability are the doubles a pass over every cell gives.
+ *   probability are the doubles a pass over every cell gives. The exact
+ *   p-value is a function of those blocks (`exact-rank-sum.js`).
  * - A sum is compensated (Neumaier's improved Kahan summation, in cell
  *   order), and adding a zero leaves the running sum and its compensation as
  *   they are, so the non-zero entries summed in cell order give the very sum
@@ -43,14 +44,15 @@ import {
   MAX_TABULATED_DISTINCT_VALUES,
   TwoSampleRankSum,
   log2FoldChangeOfMeans,
-  mannWhitneyPValue,
-  mannWhitneyPValueScanpy,
   welchTTestFromMoments
 } from './math-utils.js';
-import { exp, expm1, log, log1p, log2 } from '../../../numerics/det-math.js';
+import { ExactRankSum } from './exact-rank-sum.js';
+import { log2RatioOfLogged, rankSumZ, twoSidedNormalP } from '../../../numerics/rank-test.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { describeSample, neumaierStep, sampleOrderError, sampleSumOfSquares } from '../../../numerics/scores/column-moments.js';
-import { SCANPY_METHODS } from '../shared/rank-genes-groups.js';
+import { DEFAULT_P_CONVENTION, SCANPY_METHODS, SCANPY_TIE_CORRECT } from '../shared/scanpy-names.js';
+import { ContractError } from '../../../utils/errors.js';
+import { isPlainRecord } from '../../../utils/exact-record.js';
 
 /**
  * @typedef {Object} GeneSample
@@ -139,7 +141,7 @@ export function geneSampleOf(values, slot = 0) {
     || values instanceof BigInt64Array
     || values instanceof BigUint64Array
   ) {
-    throw new TypeError('A gene must be a numeric array or a sample {length, indices, values}');
+    throw new ContractError('gene-sample', 'A gene must be a numeric array or a sample {length, indices, values}');
   }
   const scratch = scratchSlots[slot];
   const length = values.length;
@@ -208,6 +210,9 @@ function nonZeroValues(sample, count) {
 // ============================================================================
 // Two-sample test (differential expression of two groups)
 // ============================================================================
+
+/** The null distribution of an exact p-value, one gene (or one pair of groups) at a time: its space is reused. */
+const exactNull = new ExactRankSum();
 
 const twoSampleIndex = new DistinctValueIndex();
 const twoSampleCountA = new Float64Array(MAX_TABULATED_DISTINCT_VALUES);
@@ -291,12 +296,14 @@ function feedTwoSampleBlocks(sampleA, sampleB, a, b, sums) {
 /**
  * Differential expression of one gene between two samples: means, the
  * fraction of each with a non-zero value (%), a log2 fold change, a score
- * (rank-sum z or Welch t), AUROC (Wilcoxon) and a probability — under the
- * default options the numbers the same test gives over the dense finite
- * values of each group (math-utils `mannWhitneyU` and `mean`, and
- * `stats/statistical-tests.js` `tTest`): the means and the rank test's exactly, Welch's t to the last
- * bits of its sums of squares' order. `statistic` is the test's own:
- * min(U1, U2), or t.
+ * (rank-sum z or Welch t), AUROC (Wilcoxon) and a probability — the
+ * numbers the same test gives over the dense finite values of each group
+ * (math-utils `mean`, `mannWhitneyU` where both groups are under 50 cells
+ * and `pConvention` is `exact`, and `stats/statistical-tests.js` `tTest`):
+ * the means and the rank test's exactly, Welch's t to the last bits of its
+ * sums of squares' order. The p-value convention is
+ * `DEFAULT_P_CONVENTION` (scanpy's) when none is asked. `statistic` is the
+ * test's own: min(U1, U2), or t.
  *
  * @param {GeneSample} sampleA
  * @param {GeneSample} sampleB
@@ -306,10 +313,10 @@ function feedTwoSampleBlocks(sampleA, sampleB, a, b, sums) {
  */
 export function twoSampleDifferential(sampleA, sampleB, method, options = {}) {
   if (!TEST_METHODS.includes(method)) {
-    throw new RangeError(`Differential expression method must be one of ${TEST_METHODS.join(', ')}`);
+    throw Object.assign(new RangeError(`Differential expression method must be one of ${TEST_METHODS.join(', ')}`), { code: 'de-method' });
   }
-  const { pConvention = 'exact', foldChange = { mode: 'stored' } } = options;
-  if (!P_CONVENTIONS.includes(pConvention)) throw new RangeError(`Unknown p-value convention ${pConvention}`);
+  const { pConvention = DEFAULT_P_CONVENTION, foldChange = { mode: 'stored' } } = options;
+  if (!P_CONVENTIONS.includes(pConvention)) throw Object.assign(new RangeError(`Unknown p-value convention ${pConvention}`), { code: 'de-p-convention' });
   const a = describeSample(sampleA, 'Group A');
   const b = describeSample(sampleB, 'Group B');
   const nA = a.n;
@@ -340,12 +347,14 @@ export function twoSampleDifferential(sampleA, sampleB, method, options = {}) {
   let score;
   let auroc = NaN;
   if (method === 'wilcox') {
-    const sums = new TwoSampleRankSum();
+    const exact = pConvention === 'exact' ? exactNull : null;
+    exact?.begin();
+    const sums = new TwoSampleRankSum(exact);
     feedTwoSampleBlocks(sampleA, sampleB, a, b, sums);
     const U1 = sums.rankSumA - (nA * (nA + 1)) / 2;
     const U2 = nA * nB - U1;
     statistic = Math.min(U1, U2);
-    const comparison = rankSumComparison(sums.rankSumA, nA, nB, sums.tieTerm, pConvention);
+    const comparison = rankSumComparison(sums.rankSumA, nA, nB, sums.tieTerm, pConvention, exact);
     ({ pValue, score, auroc } = comparison);
   } else {
     const test = welchComparison(meanA, sampleSumOfSquares(sampleA, a), nA, meanB, sampleSumOfSquares(sampleB, b), nB, method);
@@ -371,7 +380,7 @@ export function twoSampleDifferential(sampleA, sampleB, method, options = {}) {
  */
 export function createTwoGroupContext(groupOfCell) {
   if (!(groupOfCell instanceof Uint8Array) || groupOfCell.length === 0) {
-    throw new TypeError('Two-group context needs a non-empty Uint8Array of group memberships');
+    throw new ContractError('two-group-memberships', 'Two-group context needs a non-empty Uint8Array of group memberships');
   }
   const length = groupOfCell.length;
   const positionInGroup = new Uint32Array(length);
@@ -382,7 +391,7 @@ export function createTwoGroupContext(groupOfCell) {
     if (group === 1) positionInGroup[cell] = sizeA++;
     else if (group === 2) positionInGroup[cell] = sizeB++;
     else if (group !== 0) {
-      throw new RangeError(`Cell ${cell} has group ${group}; memberships are 0, 1 or 2`);
+      throw Object.assign(new RangeError(`Cell ${cell} has group ${group}; memberships are 0, 1 or 2`), { code: 'two-group-membership-value' });
     }
   }
   return { length, groupOfCell, positionInGroup, sizeA, sizeB };
@@ -398,9 +407,9 @@ export function createTwoGroupContext(groupOfCell) {
 export function splitTwoGroups(column, context) {
   const sample = geneSampleOf(column, 2);
   if (sample.length !== context.length) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `Gene column has ${formatCountOf(sample.length, 'value')}; the groups were defined over ${formatCountOf(context.length, 'cell')}`
-    );
+    ), { code: 'gene-column-cells' });
   }
   const { indices, values } = sample;
   const { groupOfCell, positionInGroup } = context;
@@ -444,23 +453,51 @@ export function splitTwoGroups(column, context) {
 // Fold changes, scores and p-value conventions shared by both kernels
 // ============================================================================
 
-/** scanpy's `logfoldchanges` epsilon (`rank_genes_groups`). */
-const LOG1P_FOLD_CHANGE_EPSILON = 1e-9;
+/**
+ * @typedef {Object} FoldChange - What a run's fold change is made of
+ * @property {'stored'|'log1p'} mode - The means as stored, or after undoing log1p
+ * @property {number|null} base - Of the log1p undone; null for e, and as stored
+ * @property {'run'|'chosen'|import('../../../data/data-mapping.js').Log1pReading['by']} by - What says so: `run`, the run
+ *   logged the values itself; `chosen`, "Fold change from" is not on Automatic; else what says how the matrix is written
+ */
+
+/** What a result's change of a gene is made of: a fold change of means, a model's coefficient, or a difference of means. */
+const CHANGE_MODES = Object.freeze(['log1p', 'stored', 'log2cpm', 'difference']);
+/** What says whether a matrix's values are logged (`FoldChange.by`). */
+const CHANGE_SAID_BY = Object.freeze(['run', 'chosen', 'values', 'record', 'set', 'assumed', 'negative']);
+
+/** Whether a saved result says what its fold changes are made of, by what. */
+export function isFoldChange(record) {
+  return isPlainRecord(record) && Object.keys(record).sort().join() === 'base,by,mode' && CHANGE_MODES.includes(record.mode) &&
+    (record.base === null || (Number.isFinite(record.base) && record.base > 0)) && (record.by === null || CHANGE_SAID_BY.includes(record.by));
+}
+
+/**
+ * The fold change a run reports by its option: undoing log1p when asked, or
+ * when "Automatic" is chosen and the values are log1p -- the run's own log1p
+ * (natural log), else the matrix's as the data mapping reads it; as stored
+ * otherwise.
+ *
+ * @param {'auto'|'log1p'|'stored'} choice
+ * @param {boolean} transformed - The run puts its values in log1p itself
+ * @param {import('../../../data/data-mapping.js').Log1pReading} reading - How the matrix's values are written
+ * @returns {FoldChange}
+ */
+export function foldChangeChosen(choice, transformed, { log1p: read, by }) {
+  if (choice === 'stored') return { mode: 'stored', base: null, by: 'chosen' };
+  if (transformed) return { mode: 'log1p', base: null, by: 'run' };
+  const base = read ? read.base : null;
+  if (choice === 'log1p') return { mode: 'log1p', base, by: 'chosen' };
+  return { mode: read ? 'log1p' : 'stored', base, by };
+}
 
 /**
  * A log2 fold change of two means under a fold-change mode:
  *
  * - `stored`: of the values as stored (`log2FoldChangeOfMeans`: pseudocount,
  *   shifted when values are negative);
- * - `log1p`: of the means taken back from log1p (scanpy's `logfoldchanges`):
- *   `log2((expm1(a) + 1e-9) / (expm1(b) + 1e-9))`, expm1 in the base the data
- *   was logged with (`uns['log1p']['base']`, natural when null). Where
- *   float64 cannot hold that ratio or its terms (a mean above ~709 natural
- *   log units overflows expm1, as when a file records log1p over values that
- *   are not logged), the same quantity is taken in log space, so the result
- *   is the formula's finite value, never ±Infinity; it is NaN only where
- *   the formula itself is (terms of opposite sign, or a zero term, from
- *   negative means).
+ * - `log1p`: of the means taken back from log1p, scanpy's `logfoldchanges`
+ *   (`numerics/rank-test.js` `log2RatioOfLogged`).
  *
  * @param {number} meanA
  * @param {number} meanB
@@ -468,71 +505,44 @@ const LOG1P_FOLD_CHANGE_EPSILON = 1e-9;
  * @param {{mode: 'stored'|'log1p', base?: number|null, pseudocount?: number}} foldChange
  */
 export function foldChangeOfMeans(meanA, meanB, minimum, foldChange) {
-  if (foldChange.mode === 'log1p') {
-    const scale = foldChange.base == null ? 1 : log(foldChange.base);
-    const a = meanA * scale;
-    const b = meanB * scale;
-    const termA = expm1(a) + LOG1P_FOLD_CHANGE_EPSILON;
-    const termB = expm1(b) + LOG1P_FOLD_CHANGE_EPSILON;
-    const ratio = termA / termB;
-    // scanpy's value wherever float64 holds it (two negative terms included).
-    if (ratio > 0 && ratio < Infinity) return log2(ratio);
-    if (!(termA > 0) || !(termB > 0)) return NaN;
-    return (logExpm1PlusEpsilon(a, termA) - logExpm1PlusEpsilon(b, termB)) / Math.LN2;
-  }
+  if (foldChange.mode === 'log1p') return log2RatioOfLogged(meanA, meanB, foldChange.base ?? null);
   return log2FoldChangeOfMeans(meanA, meanB, minimum, foldChange.pseudocount);
 }
 
-/**
- * ln(expm1(y) + ε) for y > 0 without forming expm1(y) when it overflows:
- * ln(e^y − 1 + ε) = y + ln1p((ε − 1)·e^−y).
- *
- * @param {number} y
- * @param {number} term - expm1(y) + ε as float64 computed it
- * @returns {number}
- */
-function logExpm1PlusEpsilon(y, term) {
-  if (term < Infinity) return log(term);
-  return y + log1p((LOG1P_FOLD_CHANGE_EPSILON - 1) * exp(-y));
-}
-
-export const P_CONVENTIONS = Object.freeze(['exact', 'normal', 'normal_tie']);
+/** The Wilcoxon p-value conventions (`rankSumComparison`): the rows of scanpy's `tie_correct` (`SCANPY_TIE_CORRECT`). */
+export const P_CONVENTIONS = Object.freeze(Object.keys(SCANPY_TIE_CORRECT));
 /** The tests computed here: the rows of scanpy's names (`SCANPY_METHODS`), so every test is one a saved AnnData can name. */
 export const TEST_METHODS = Object.freeze(Object.keys(SCANPY_METHODS));
 
 /**
  * A rank-sum comparison's score, AUROC and p-value.
  *
- * `score` is the z of the rank sum, `(R − n(N+1)/2) / sqrt(n·m·(N+1)/12·f)`,
- * scanpy's `scores`, with `f` the tie factor `1 − Σ(t³−t)/(N³−N)` (1 under
- * the `normal` convention, as scanpy's default `tie_correct=False`). AUROC is
- * `U / (n·m)`. The p-value is the convention's: `exact` (exact when both
- * sides are under 50 and untied, else normal with tie and continuity
- * correction, as R `wilcox.test`; SciPy `mannwhitneyu` gives it with
- * `method='exact'` below 50, its `auto` being exact only up to 8 values),
- * `normal` / `normal_tie` (`2Φ(−|z|)`, scanpy).
+ * Under `normal` and `normal_tie` the score is the z of the rank sum,
+ * `(R − n(N+1)/2) / sqrt(n·m·(N+1)/12·f)`, scanpy's `scores`, with `f` the
+ * tie factor `1 − Σ(t³−t)/(N³−N)` (1 under `normal`, as scanpy's default
+ * `tie_correct=False`), and the p-value `2Φ(−|z|)`. Under `exact` the
+ * p-value is the null distribution's own (`exact-rank-sum.js`; R 4.6's
+ * `wilcox.test(exact = TRUE)`, ties and all) and the score the z of that
+ * p-value, so the two rank genes alike under every convention. AUROC is
+ * `U / (n·m)`.
  *
  * @param {number} rankSum - Rank sum of the group (ranks 1-based, ties averaged)
  * @param {number} n - Group size
  * @param {number} m - Reference size
  * @param {number} tieTerm - Σ(t³ − t) over the tie blocks of both
  * @param {'exact'|'normal'|'normal_tie'} convention
+ * @param {ExactRankSum|null} exact - Under `exact`, the tie blocks of both
  */
-function rankSumComparison(rankSum, n, m, tieTerm, convention) {
+function rankSumComparison(rankSum, n, m, tieTerm, convention, exact) {
   const total = n + m;
   const u = rankSum - (n * (n + 1)) / 2;
   const auroc = u / (n * m);
+  if (exact !== null) return { ...exact.test(n, rankSum), auroc };
   const tieFactor = convention === 'normal' || total < 2
     ? 1
     : 1 - tieTerm / (total * total * total - total);
-  const sd = Math.sqrt((n * m * (total + 1) / 12) * tieFactor);
-  const score = sd > 0 ? (rankSum - (n * (total + 1)) / 2) / sd : 0;
-  let pValue;
-  if (convention === 'exact') {
-    ({ pValue } = mannWhitneyPValue(n, m, Math.min(u, n * m - u), { tieTerm, allowExact: true }));
-  } else {
-    pValue = sd > 0 ? mannWhitneyPValueScanpy(score) : 1;
-  }
+  const score = rankSumZ(u, n, m, tieFactor);
+  const pValue = twoSidedNormalP(score);
   return { score, auroc, pValue: Number.isFinite(pValue) ? pValue : NaN };
 }
 
@@ -572,10 +582,10 @@ export function createGroupingContext(cellGroupIndex, groupCount, { tested = nul
   }
   const testedMask = tested ?? new Uint8Array(groupCount).fill(1);
   if (!(testedMask instanceof Uint8Array) || testedMask.length !== groupCount) {
-    throw new TypeError('Tested groups must be a Uint8Array of one flag per group');
+    throw new ContractError('marker-tested-groups', 'Tested groups must be a Uint8Array of one flag per group');
   }
   if (!Number.isSafeInteger(reference) || reference < -1 || reference >= groupCount) {
-    throw new RangeError('The reference must be -1 (the rest) or a group index');
+    throw Object.assign(new RangeError('The reference must be -1 (the rest) or a group index'), { code: 'marker-reference' });
   }
   return {
     groupCount,
@@ -607,13 +617,13 @@ export function createGroupingContext(cellGroupIndex, groupCount, { tested = nul
  *   pConvention?: 'exact'|'normal'|'normal_tie',
  *   foldChange: {mode: 'stored'|'log1p', base?: number|null, pseudocount?: number}}} options
  */
-export function groupMarkers(sample, context, { method, minCells, pConvention = 'exact', foldChange }) {
+export function groupMarkers(sample, context, { method, minCells, pConvention = DEFAULT_P_CONVENTION, foldChange }) {
   const { groupCount, cellGroupIndex, groupSize, tested, reference } = context;
   if (sample.length !== cellGroupIndex.length) {
-    throw new RangeError('Marker gene values must cover exactly the grouped cells');
+    throw Object.assign(new RangeError('Marker gene values must cover exactly the grouped cells'), { code: 'marker-values-cells' });
   }
-  if (!TEST_METHODS.includes(method)) throw new RangeError(`Unknown marker method ${method}`);
-  if (!P_CONVENTIONS.includes(pConvention)) throw new RangeError(`Unknown p-value convention ${pConvention}`);
+  if (!TEST_METHODS.includes(method)) throw Object.assign(new RangeError(`Unknown marker method ${method}`), { code: 'de-method' });
+  if (!P_CONVENTIONS.includes(pConvention)) throw Object.assign(new RangeError(`Unknown p-value convention ${pConvention}`), { code: 'de-p-convention' });
   const { indices, values } = sample;
   const wilcox = method === 'wilcox';
 
@@ -698,13 +708,17 @@ export function groupMarkers(sample, context, { method, minCells, pConvention = 
   const log2FoldChange = new Float32Array(groupCount).fill(NaN);
   const meanInGroup = new Float32Array(groupCount).fill(NaN);
   const meanOutGroup = new Float32Array(groupCount).fill(NaN);
-  const percentInGroup = new Float32Array(groupCount);
-  const percentOutGroup = new Float32Array(groupCount);
+  const percentInGroup = new Float32Array(groupCount).fill(NaN);
+  const percentOutGroup = new Float32Array(groupCount).fill(NaN);
 
   const meanIn = new Float64Array(groupCount).fill(NaN);
   const meanOut = new Float64Array(groupCount).fill(NaN);
+  // Every group's own numbers first: the reference's are read for the groups before it too.
   for (let g = 0; g < groupCount; g++) {
-    if (nIn[g] > 0) meanIn[g] = (sumIn[g] + compensationIn[g]) / nIn[g];
+    if (nIn[g] === 0) continue;
+    meanIn[g] = (sumIn[g] + compensationIn[g]) / nIn[g];
+    meanInGroup[g] = meanIn[g];
+    percentInGroup[g] = (nonZero[g] / nIn[g]) * 100;
   }
   // The rest of each group in rest mode: every other group's measured cells,
   // merged (`restMoments`), never all cells less the group.
@@ -712,10 +726,6 @@ export function groupMarkers(sample, context, { method, minCells, pConvention = 
   for (let g = 0; g < groupCount; g++) {
     const nA = nIn[g];
     const nB = nOut[g];
-    if (nA > 0) {
-      meanInGroup[g] = meanIn[g];
-      percentInGroup[g] = (nonZero[g] / nA) * 100;
-    }
     if (nB > 0) {
       meanOut[g] = restMode ? rest.mean[g] : meanIn[reference];
       meanOutGroup[g] = meanOut[g];
@@ -772,19 +782,23 @@ export function groupMarkers(sample, context, { method, minCells, pConvention = 
     return result;
   }
 
+  const exact = pConvention === 'exact' ? exactNull : null;
+  const walk = tieBlocksOf(context, counts, valueIndex, tabulated, sample, nonZero);
   if (restMode) {
-    // One pass over the ascending tie blocks ranks every group against all.
+    // One pass over the ascending tie blocks ranks every group against all, and every group has one null distribution.
     const rankSum = new Float64Array(groupCount);
     let tieTerm = 0;
     let ranked = 0;
+    exact?.begin();
     const addZeroBlock = () => {
       if (zerosAll === 0) return;
+      exact?.addBlock(zerosAll);
       if (zerosAll > 1) tieTerm += zerosAll * zerosAll * zerosAll - zerosAll;
       const averageRank = ranked + (zerosAll + 1) / 2;
       for (let g = 0; g < groupCount; g++) rankSum[g] += zeros[g] * averageRank;
       ranked += zerosAll;
     };
-    walkTieBlocks(context, counts, valueIndex, tabulated, sample, nonZero, addZeroBlock, (rowCounts, rowStart, owner, from, to, order) => {
+    walk(addZeroBlock, (rowCounts, rowStart, owner, from, to, order) => {
       let tieCount;
       if (rowCounts !== null) {
         tieCount = 0;
@@ -792,6 +806,7 @@ export function groupMarkers(sample, context, { method, minCells, pConvention = 
       } else {
         tieCount = to - from;
       }
+      exact?.addBlock(tieCount);
       if (tieCount > 1) tieTerm += tieCount * tieCount * tieCount - tieCount;
       const averageRank = ranked + (tieCount + 1) / 2;
       if (rowCounts !== null) {
@@ -801,9 +816,10 @@ export function groupMarkers(sample, context, { method, minCells, pConvention = 
       }
       ranked += tieCount;
     });
+    clearCounts(context, counts, valueIndex);
     for (let g = 0; g < groupCount; g++) {
       if (!testable(g)) continue;
-      const comparison = rankSumComparison(rankSum[g], nIn[g], nOut[g], tieTerm, pConvention);
+      const comparison = rankSumComparison(rankSum[g], nIn[g], nOut[g], tieTerm, pConvention, exact);
       scores[g] = comparison.score;
       auroc[g] = comparison.auroc;
       pValues[g] = comparison.pValue;
@@ -828,7 +844,7 @@ export function groupMarkers(sample, context, { method, minCells, pConvention = 
       ranked[g] += block;
     }
   };
-  walkTieBlocks(context, counts, valueIndex, tabulated, sample, nonZero, addZeroBlock, (rowCounts, rowStart, owner, from, to, order) => {
+  walk(addZeroBlock, (rowCounts, rowStart, owner, from, to, order) => {
     for (const g of pairs) {
       let inG;
       let inR;
@@ -852,11 +868,25 @@ export function groupMarkers(sample, context, { method, minCells, pConvention = 
     }
   });
   for (const g of pairs) {
-    const comparison = rankSumComparison(rankSum[g], nIn[g], nOut[g], tieTerm[g], pConvention);
+    if (exact !== null) {
+      // Each pair of groups has tie blocks of its own: walked again for each, so one distribution is held at a time.
+      exact.begin();
+      walk(() => exact.addBlock(zeros[g] + zeros[r]), (rowCounts, rowStart, owner, from, to, order) => {
+        let block = 0;
+        if (rowCounts !== null) {
+          block = rowCounts[rowStart + g] + rowCounts[rowStart + r];
+        } else {
+          for (let k = from; k < to; k++) if (owner[order[k]] === g || owner[order[k]] === r) block++;
+        }
+        exact.addBlock(block);
+      });
+    }
+    const comparison = rankSumComparison(rankSum[g], nIn[g], nOut[g], tieTerm[g], pConvention, exact);
     scores[g] = comparison.score;
     auroc[g] = comparison.auroc;
     pValues[g] = comparison.pValue;
   }
+  clearCounts(context, counts, valueIndex);
   return result;
 }
 
@@ -920,48 +950,52 @@ function restMoments(n, mean, m2) {
 }
 
 /**
- * Walk a gene's non-zero measured values in ascending tie blocks, the zeros'
- * block (`addZeroBlock`) between the negative and the positive values. Each
- * block reaches `visit` as a row of per-group counts (`rowCounts`,
- * `rowStart`) when the values were tabulated, or else as the range
- * `[from, to)` of the ascending order of the measured values (`owner[order[k]]`
- * is the group of the k-th smallest). Leaves the tabulation empty.
+ * A gene's non-zero measured values in ascending order, and the walk of
+ * their tie blocks, the zeros' block (`addZeroBlock`) between the negative
+ * and the positive values: as often as asked. Each block reaches `visit` as
+ * a row of per-group counts (`rowCounts`, `rowStart`) when the values were
+ * tabulated, or else as the range `[from, to)` of the ascending order of the
+ * measured values (`owner[order[k]]` is the group of the k-th smallest). The
+ * tabulation is the caller's to empty (`clearCounts`) after its last walk.
  */
-function walkTieBlocks(context, counts, valueIndex, tabulated, sample, nonZero, addZeroBlock, visit) {
+function tieBlocksOf(context, counts, valueIndex, tabulated, sample, nonZero) {
   const { groupCount, cellGroupIndex } = context;
-  let zeroFed = false;
   if (tabulated) {
     const ascending = valueIndex.ascendingNumbers();
-    for (let k = 0; k < ascending.length; k++) {
-      const number = ascending[k];
-      if (!zeroFed && valueIndex.values[number] > 0) {
-        addZeroBlock();
-        zeroFed = true;
+    return (addZeroBlock, visit) => {
+      let zeroFed = false;
+      for (let k = 0; k < ascending.length; k++) {
+        const number = ascending[k];
+        if (!zeroFed && valueIndex.values[number] > 0) {
+          addZeroBlock();
+          zeroFed = true;
+        }
+        visit(counts, number * groupCount, null, 0, 0, null);
       }
-      visit(counts, number * groupCount, null, 0, 0, null);
-    }
-    clearCounts(context, counts, valueIndex);
-  } else {
-    clearCounts(context, counts, valueIndex);
-    // Past the tabulation bound: order the non-zero measured cells by value
-    // in linear time, then walk their tie blocks.
-    const { indices, values } = sample;
-    let measuredCount = 0;
-    for (let g = 0; g < groupCount; g++) measuredCount += nonZero[g];
-    const measured = values instanceof Float32Array
-      ? new Float32Array(measuredCount)
-      : new Float64Array(measuredCount);
-    const owner = new Int32Array(measuredCount);
-    let m = 0;
-    for (let k = 0; k < indices.length; k++) {
-      const group = cellGroupIndex[indices[k]];
-      if (group < 0) continue;
-      const value = values[k];
-      if (value === 0 || !Number.isFinite(value)) continue;
-      measured[m] = value;
-      owner[m++] = group;
-    }
-    const order = ascendingOrder(measured);
+      if (!zeroFed) addZeroBlock();
+    };
+  }
+  // Past the tabulation bound: the non-zero measured cells ordered by value,
+  // in linear time.
+  const { indices, values } = sample;
+  let measuredCount = 0;
+  for (let g = 0; g < groupCount; g++) measuredCount += nonZero[g];
+  const measured = values instanceof Float32Array
+    ? new Float32Array(measuredCount)
+    : new Float64Array(measuredCount);
+  const owner = new Int32Array(measuredCount);
+  let m = 0;
+  for (let k = 0; k < indices.length; k++) {
+    const group = cellGroupIndex[indices[k]];
+    if (group < 0) continue;
+    const value = values[k];
+    if (value === 0 || !Number.isFinite(value)) continue;
+    measured[m] = value;
+    owner[m++] = group;
+  }
+  const order = ascendingOrder(measured);
+  return (addZeroBlock, visit) => {
+    let zeroFed = false;
     let i = 0;
     while (i < measuredCount) {
       const value = measured[order[i]];
@@ -974,8 +1008,8 @@ function walkTieBlocks(context, counts, valueIndex, tabulated, sample, nonZero, 
       visit(null, 0, owner, i, j, order);
       i = j;
     }
-  }
-  if (!zeroFed) addZeroBlock();
+    if (!zeroFed) addZeroBlock();
+  };
 }
 
 /** Zero the rows a gene used, so the next gene starts from an empty table. */

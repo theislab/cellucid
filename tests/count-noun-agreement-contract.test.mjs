@@ -80,8 +80,8 @@ test('formatCountOf and countNoun make a count and its noun agree', () => {
   assert.equal(formatCountOf(3, 'category', 'categories'), '3 categories');
   assert.equal(countNoun(1, 'edge'), 'edge');
   assert.equal(countNoun(1500, 'edge'), 'edges');
-  assert.throws(() => countNoun(Number.NaN, 'cell'), /finite/);
-  assert.throws(() => formatCountOf(2, ''), /non-empty/);
+  assert.throws(() => countNoun(Number.NaN, 'cell'), { code: 'count-finite' });
+  assert.throws(() => formatCountOf(2, ''), { code: 'count-noun' });
 });
 
 test('a count of the open cells is said against every cell on a subsample, its noun agreeing with the last count', async () => {
@@ -93,7 +93,7 @@ test('a count of the open cells is said against every cell on a subsample, its n
   assert.equal(formatOpenCells(300, 1200), '300 of 1,200 cells');
   assert.equal(formatOpenCells(1, 2), '1 of 2 cells');
   assert.equal(formatOpenCells(300, 1200, value => `${value / 100}h`), '3h of 12h cells');
-  assert.throws(() => formatOpenCells(3, 2), /never more/);
+  assert.throws(() => formatOpenCells(3, 2), { code: 'open-cells-count' });
   const { describeCountedCells } = await import('../assets/js/app/ui/modules/legend/categorical-legend.js');
   assert.equal(describeCountedCells({ pointCount: 240, cellIdentity: { nOriginal: 1200 } }), 'Counted on the 240 of 1,200 cells open.');
   assert.equal(describeCountedCells({ pointCount: 1200, cellIdentity: { nOriginal: 1200 } }), '');

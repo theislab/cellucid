@@ -35,8 +35,8 @@ test('a refusal of a keyframe label, a view and a color says the form', () => {
   const catalog = getActionCatalog();
   assert.throws(
     () => catalog.check('camera-path.keyframe.rename', { keyframe: 'KF 1', label: ' trailing ' }),
-    /label " trailing " must be a name with no space at its start or end/,
+    { code: 'param-pattern' },
   );
-  assert.throws(() => catalog.check('view.focus', { view: 'live' }), /view "live" must be a view name such as "View 2"/);
-  assert.throws(() => catalog.check('history.step', { step: 'step 3' }), /must be like "s3"/);
+  assert.throws(() => catalog.check('view.focus', { view: 'live' }), { code: 'param-pattern' });
+  assert.throws(() => catalog.check('history.step', { step: 'step 3' }), { code: 'param-pattern' });
 });

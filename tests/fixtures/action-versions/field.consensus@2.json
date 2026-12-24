@@ -1,31 +1,4 @@
 {
-  "examples": [
-    {
-      "field": {
-        "key": "x",
-        "source": "obs"
-      },
-      "key": "x",
-      "mapping": [
-        {
-          "category": "T cells",
-          "label": "x",
-          "status": "consensus",
-          "voters": 0
-        }
-      ],
-      "provenance": {
-        "branch": "x",
-        "commit": "x",
-        "pulledAt": "x",
-        "repository": "x"
-      },
-      "settings": {
-        "minAnnotators": 0,
-        "threshold": -1
-      }
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

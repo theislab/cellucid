@@ -28,12 +28,12 @@ test('undoing only an agent\'s steps with the person\'s steps after each applies
   assert.equal(result.removed, 2);
   assert.deepEqual([page.state.a, page.state.b, page.state.c], [0, 0, 0]);
   assert.equal(derives, 2, 'P1 and P2 applied again once each');
-  const tracker = history.active;
-  assert.deepEqual(beforeInvariantBreaks(tracker), []);
-  const parent = stepOf(tracker, tracker.headId).parent;
+  const tree = history.active;
+  assert.deepEqual(beforeInvariantBreaks(tree), []);
+  const parent = stepOf(tree, tree.headId).parent;
   await history.undo();
   const shown = history.shownHashes();
-  const expected = valuesAt(tracker, parent);
+  const expected = valuesAt(tree, parent);
   assert.deepEqual(Object.keys(expected).filter(domain => expected[domain] !== shown[domain]), []);
   assert.equal(historyProblem(history), null);
 });
@@ -54,7 +54,7 @@ test('an agent\'s own jump to another branch carries its turn: its next change i
   // The person's move during the turn still binds it.
   await history.jump('s2');
   const refused = await step('a.set', { v: 5 }, agent).catch(error => error);
-  assert.equal(refused.code, 'moved');
+  assert.equal(refused.code, 'turn-moved');
 });
 
 for (const move of ['undo', 'redo', 'branch.switch']) {
@@ -93,8 +93,8 @@ test('an agent\'s unnamed "Branch here" is named after it and its next change', 
   const created = await act('history.branch.create', { step: s1.id }, agent);
   assert.equal(created.pending, 'Claude: …');
   const made = await step('b.inc', {}, agent);
-  const tracker = history.active;
-  assert.equal(tracker.branches.get(tracker.steps.get(made.id).branch).name, 'Claude: b + 1');
+  const tree = history.active;
+  assert.equal(tree.branches.get(tree.steps.get(made.id).branch).name, 'Claude: b + 1');
   // The person's unnamed one takes the next "Branch n"; a cancel says what it forgot.
   await act('history.branch.create', { step: s1.id }, agent);
   assert.deepEqual(await act('history.branch.cancel'), { cancelled: 'Claude: …' });
@@ -193,7 +193,7 @@ test('a step the person takes while the agent\'s turn runs is told with the next
   const { plainSentence } = await import('../assets/js/app/actions/targets/names.js');
   const { history, step } = await makePage();
   const own = new Set(['turn-1']);
-  // The turn starts: the tracker's next step number then.
+  // The turn starts: the history's next step number then.
   const from = history.active.nextStep;
   await step('a.set', { v: 2 }, AGENT);
   // The person colors mid-turn, between the agent's steps.
@@ -203,7 +203,7 @@ test('a step the person takes while the agent\'s turn runs is told with the next
   const seen = historySeen(history.active, { from, ownTurns: own });
   assert.equal(plainSentence(historySinceSentence(history.active, seen, own)),
     'Since your last turn the history changed: The person\'s step "cam 4" was taken while your last turn ran and is in effect. Rely on the state as it is now, not on what your earlier replies said.');
-  // Without a turn start (another tracker shown then), the snapshot is the steps in effect, as before.
+  // Without a turn start (another history shown then), the snapshot is the steps in effect, as before.
   assert.equal(historySinceSentence(history.active, historySeen(history.active), own), null);
 });
 
@@ -228,7 +228,7 @@ test('Undo turn back to before the turn: its steps are undone, kept for redo; a 
   assert.equal(historySinceSentence(history.active, null, own), null);
 });
 
-test('another history shown since the last turn is said: which tracker, where it came from, its steps in effect, and the conversation left behind', async () => {
+test('another history shown since the last turn is said: which history, where it came from, its steps in effect, and the conversation left behind', async () => {
   const { historySeen, historySinceSentence, isHistorySeen } = await import('../assets/js/app/agent/history-link.js');
   const { plainSentence } = await import('../assets/js/app/actions/targets/names.js');
   const { history, step } = await makePage();
@@ -238,9 +238,9 @@ test('another history shown since the last turn is said: which tracker, where it
   assert.ok(isHistorySeen(seen) && isHistorySeen(JSON.parse(JSON.stringify(seen))), 'the record reads back as plain data');
   assert.equal(seen.name, history.active.name);
   assert.deepEqual(seen.dataset, { id: 'd1', name: 'Demo' });
-  // The person starts another tracker and acts there: the history shown is another one.
+  // The person starts another history and acts there: the history shown is another one.
   const first = history.active.name;
-  await history.startTracker({ start: 'shown', name: 'Second look' });
+  await history.startHistory({ start: 'shown', name: 'Second look' });
   assert.equal(plainSentence(historySinceSentence(history.active, seen, own)),
     'Since your last turn the person changed what is shown: the history shown is now "Second look" (it was '
     + `"${first}"); no step is in effect there yet. Read this history before relying on it; it is not the one your earlier replies spoke of.`);
@@ -301,7 +301,7 @@ for (const grouped of ['the steps above the join', 'the steps below it']) {
     const { group } = await act('history.group.create', { from: member.id, to: member.id, name: 'Run' });
     await act('history.branch.lock', { branch: 'b0', locked: false });
     await act('history.branch.set-main', { branch: below.branch });
-    const before = JSON.stringify(history.snapshot().trackers[0].steps);
+    const before = JSON.stringify(history.snapshot().histories[0].steps);
     const deleted = await act('history.branch.delete', { branch: 'b0' });
     assert.equal(deleted.absorbed_by.id, below.branch);
     const steps = history.active.steps;
@@ -310,7 +310,42 @@ for (const grouped of ['the steps above the join', 'the steps below it']) {
     // Undone from Recently deleted: two branches, and the group as it was.
     const restored = await act('history.journal.undo', { entry: deleted.journal });
     assert.equal(restored.restored, 'exact');
-    assert.equal(JSON.stringify(history.snapshot().trackers[0].steps), before);
+    assert.equal(JSON.stringify(history.snapshot().histories[0].steps), before);
     assert.equal(historyProblem(history), null);
   });
 }
+
+test('a step deleted between two runs of a turn joins them: the turn\'s run is one group again', async () => {
+  const { history, act, step } = await makePage();
+  const above = await step('a.set', { v: 3 }, AGENT);
+  // Grouped while it is the whole turn; the turn acts again after the person's step.
+  const { group } = await act('history.group.create', { from: above.id, to: above.id, name: 'Run' });
+  const between = await step('b.inc');
+  const below = await step('cam.set', { v: 3 }, AGENT);
+  assert.equal(history.active.steps.get(below.id).group, null);
+  const before = JSON.stringify(history.snapshot().histories[0].steps);
+  const deleted = await act('history.step.delete', { step: between.id });
+  const steps = history.active.steps;
+  assert.deepEqual([steps.get(above.id).group, steps.get(below.id).group], [group.id, group.id]);
+  assert.equal(historyProblem(history), null);
+  // Undone from Recently deleted: the step, and the group as it was.
+  const restored = await act('history.journal.undo', { entry: deleted.journal });
+  assert.equal(restored.restored, 'exact');
+  assert.equal(JSON.stringify(history.snapshot().histories[0].steps), before);
+  assert.equal(historyProblem(history), null);
+});
+
+test('a squash of a step the person made is theirs, whoever made the steps it replaced; a turn whose steps went is not named again', async () => {
+  const { history, act, step } = await makePage();
+  const own = await step('cam.set', { v: 2 }, AGENT);
+  // Cleared by the person: one step of theirs, from the agent's change.
+  await act('history.clear', { keep_state: true });
+  const cleared = history.active.steps.get(history.active.headId);
+  assert.equal(cleared.by.turn, null);
+  // The turn's one step deleted from the line the clear left: its record goes.
+  await act('history.step.delete', { step: own.id });
+  assert.equal(history.active.turns.has(AGENT.turn), false);
+  await act('history.squash', { from: cleared.id, to: cleared.id });
+  assert.equal(history.active.steps.get(cleared.id).by.turn, null);
+  assert.equal(historyProblem(history), null);
+});

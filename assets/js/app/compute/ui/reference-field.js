@@ -3,7 +3,7 @@
  * reference a method reads beside the dataset open (`reference.js`), named
  * as Open names a dataset.
  *
- * - **The name**, typed: a sample, a dataset of My datasets, or a link
+ * - **The name**, typed: a sample, a dataset of My datasets, a link, or a path the page's host reads
  *   (nothing while the box is empty).
  * - **One status line** under it, which the row keeps (`setStatus`): what
  *   the name opens (its kind before it is open, its cells once open), or
@@ -23,6 +23,7 @@
 
 import { buttonClassName, createDetailedStatusLine, createField } from '../../ui/components/controls.js';
 import { focusField } from '../../ui/core/focus-field.js';
+import { lowerFirst } from '../../../utils/text-case.js';
 
 /**
  * @typedef {Object} ReferenceStatus - What the status line says of the name
@@ -57,7 +58,7 @@ export function createReferenceField({ entry, value, onChange }) {
   }, { signal: abort.signal });
 
   const root = createField({ label: entry.label, control: input, tip: entry.tip, className: 'reference-field' });
-  const status = createDetailedStatusLine({ tip: entry.tip, label: `About the ${entry.label.toLowerCase()} named` });
+  const status = createDetailedStatusLine({ tip: entry.tip, label: `About the ${lowerFirst(entry.label)} named` });
   const pick = document.createElement('button');
   pick.type = 'button';
   pick.className = buttonClassName('secondary', 'reference-pick');

@@ -28,6 +28,8 @@ import { needsSwap, swapBytes } from '../../../formats/io/byte-order.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { allocateTypedArray, copyTypedArray } from '../../../utils/large-arrays.js';
 import { throwIfAborted } from '../../../utils/abort.js';
+import { ContractError } from '../../../utils/errors.js';
+import { TOTALED_CELLS, cellTotalsAttribute } from '../cell-totals.js';
 
 /**
  * Entries in one bucket of the sort, and in one slice read back (a
@@ -112,6 +114,17 @@ function pointersOf(counts) {
   return pointers[counts.length] < 2 ** 31 ? copyTypedArray(Int32Array, pointers, 'Matrix pointers') : pointers;
 }
 
+/** What `byFeature` does to a matrix of cells, as a read's card says it. */
+export const LAYS_BY_GENE = 'Laying it out by gene';
+/** The passes `byFeature` makes over a matrix's entries that take time: dealing them out, and putting them in order. */
+export const BY_GENE_PASSES = 2;
+/** What a collector does to entries that did not come in the cells' order, and its passes over them. */
+export const SORTS_BY_CELL = 'Sorting it by cell';
+export const BY_CELL_PASSES = 2;
+
+/** The entries a sparse matrix holds. */
+export const entriesIn = matrix => matrix.indptr.values.at(-1);
+
 /**
  * Collects entries in any order into one compressed matrix in the space.
  *
@@ -125,14 +138,16 @@ export class EntryCollector {
   /**
    * @param {import('./space.js').TranscodeSpace} space
    * @param {{nCells: number, nFeatures: number, entries: number,
-   *   Values?: Float32ArrayConstructor|Float64ArrayConstructor, signal?: AbortSignal|null, blockEntries?: number}} options
+   *   Values?: Float32ArrayConstructor|Float64ArrayConstructor, signal?: AbortSignal|null, blockEntries?: number,
+   *   passed?: ((entries: number) => void)|null}} options
    *   `entries`: how many will arrive (what the payloads are opened for;
    *   null when it is known only at the end, as for one modality of a
    *   matrix whose entries are dealt among several);
-   *   `blockEntries`: the sort's bucket and slice size (tests make it small)
+   *   `blockEntries`: the sort's bucket and slice size (tests make it small);
+   *   `passed`: told how many entries more each of the sort's two passes has gone over
    */
-  static async open(space, { nCells, nFeatures, entries, Values = Float32Array, signal = null, blockEntries = SORT_BLOCK_ENTRIES }) {
-    const collector = new EntryCollector(space, { nCells, nFeatures, entries, Values, signal, blockEntries });
+  static async open(space, { nCells, nFeatures, entries, Values = Float32Array, signal = null, blockEntries = SORT_BLOCK_ENTRIES, passed = null }) {
+    const collector = new EntryCollector(space, { nCells, nFeatures, entries, Values, signal, blockEntries, passed });
     const valueBytes = Values.BYTES_PER_ELEMENT;
     const bytes = width => (entries === null ? null : entries * width);
     collector.cells = new StagedWriter(await space.sink.open(bytes(4)), Int32Array);
@@ -141,8 +156,9 @@ export class EntryCollector {
     return collector;
   }
 
-  constructor(space, { nCells, nFeatures, entries, Values, signal, blockEntries }) {
+  constructor(space, { nCells, nFeatures, entries, Values, signal, blockEntries, passed }) {
     this.space = space;
+    this.passed = passed;
     this.blockEntries = blockEntries;
     this.nCells = nCells;
     this.nFeatures = nFeatures;
@@ -167,7 +183,7 @@ export class EntryCollector {
    */
   add(cell, feature, value) {
     if (!(cell >= 0 && cell < this.nCells && feature >= 0 && feature < this.nFeatures)) {
-      throw new RangeError(`An entry at cell ${cell}, feature ${feature} is outside the ${this.nCells} × ${this.nFeatures} matrix.`);
+      throw Object.assign(new RangeError(`An entry at cell ${cell}, feature ${feature} is outside the ${this.nCells} × ${this.nFeatures} matrix.`), { code: 'matrix-entry-outside' });
     }
     if (this.byCell && (cell < this.lastCell || (cell === this.lastCell && feature <= this.lastFeature))) this.byCell = false;
     if (this.byFeature && (feature < this.lastFeature || (feature === this.lastFeature && cell <= this.lastCell))) this.byFeature = false;
@@ -196,7 +212,7 @@ export class EntryCollector {
   addBatch(cells, features, values, count) {
     if (!(cells instanceof Int32Array) || !(features instanceof Int32Array) || !(values instanceof this.Values) ||
         !Number.isSafeInteger(count) || count < 0 || cells.length < count || features.length < count || values.length < count) {
-      throw new TypeError('An entry batch is two Int32Array index arrays and the collector\'s value array, each holding its count.');
+      throw new ContractError('matrix-entry-batch', 'An entry batch is two Int32Array index arrays and the collector\'s value array, each holding its count.');
     }
     const { nCells, nFeatures, cellCounts, featureCounts } = this;
     let { byCell, byFeature, lastCell, lastFeature } = this;
@@ -204,7 +220,7 @@ export class EntryCollector {
       const cell = cells[k];
       const feature = features[k];
       if (!(cell >= 0 && cell < nCells && feature >= 0 && feature < nFeatures)) {
-        throw new RangeError(`An entry at cell ${cell}, feature ${feature} is outside the ${nCells} × ${nFeatures} matrix.`);
+        throw Object.assign(new RangeError(`An entry at cell ${cell}, feature ${feature} is outside the ${nCells} × ${nFeatures} matrix.`), { code: 'matrix-entry-outside' });
       }
       if (byCell && (cell < lastCell || (cell === lastCell && feature <= lastFeature))) byCell = false;
       if (byFeature && (feature < lastFeature || (feature === lastFeature && cell <= lastCell))) byFeature = false;
@@ -234,7 +250,7 @@ export class EntryCollector {
    */
   async finish({ byCell = false } = {}) {
     if (this.expected !== null && this.count !== this.expected) {
-      throw new Error(`The matrix declared ${formatCountOf(this.expected, 'entry', 'entries')} and ${this.count} arrived.`);
+      throw Object.assign(new Error(`The matrix declared ${formatCountOf(this.expected, 'entry', 'entries')} and ${this.count} arrived.`), { code: 'matrix-entry-count' });
     }
     const cells = await this.cells.close();
     const features = await this.features.close();
@@ -302,6 +318,7 @@ export class EntryCollector {
         bucket.features.push(features[k]);
         bucket.values.push(values[k]);
       }
+      this.passed?.(count);
     }
     for (const region of [cellsRegion, featuresRegion, valuesRegion]) await space.sink.release?.(region);
     const dealt = [];
@@ -342,6 +359,7 @@ export class EntryCollector {
       const written = [outFeatures.write(bytesOf(sortedFeatures)), outValues.write(bytesOf(sortedValues))];
       await Promise.all(written);
       for (const region of Object.values(dealt[b])) await space.sink.release?.(region);
+      this.passed?.(size);
     }
     return { features: await outFeatures.close(), values: await outValues.close() };
   }
@@ -362,7 +380,7 @@ function partLength(part) {
 async function partSlice(part, from, count, readRegion) {
   if (part.values !== undefined) return part.values.subarray(from, from + count);
   const Type = PART_TYPES[part.dtype.slice(1)];
-  if (Type === undefined) throw new TypeError(`A matrix part of dtype '${part.dtype}' cannot be reordered.`);
+  if (Type === undefined) throw new ContractError('matrix-part-dtype', `A matrix part of dtype '${part.dtype}' cannot be reordered.`);
   const width = Type.BYTES_PER_ELEMENT;
   const bytes = await readRegion({ store: part.region.store, offset: part.region.offset + from * width, byteLength: count * width });
   if (!needsSwap(part.dtype[0] !== '>', width)) return typedOf(Type, bytes);
@@ -431,26 +449,28 @@ function lowerBound(segment, from, to, value) {
  * a matrix by feature is read bucket by bucket as it is. Each bucket is
  * then laid out by feature -- a counting sort, after a stable sort by the
  * new rows when the cells are renumbered -- and appended. Values keep their
- * type (R's doubles stay doubles), in host order. A dense matrix, and a
+ * type (R's doubles stay doubles), in host order. What the first cells add up
+ * to, before they are renumbered, is said of the result (`cell-totals.js`):
+ * stored by feature, it no longer shows it. A dense matrix, and a
  * matrix by feature with nothing to renumber, are returned as they are.
  *
  * @param {{format: string, shape: [number, number], indptr?: Object, indices?: Object, data?: Object}} matrix
  * @param {{space: import('./space.js').TranscodeSpace, readRegion: import('./space.js').RegionReader, signal?: AbortSignal|null}} context
  * @param {{blockEntries?: number, rows?: Uint32Array|null, levels?: number[]|null}} [options] - `blockEntries`: the bucket and slice size (tests make it small)
- * @returns {Promise<Object>} The `csc_matrix` part set (with `prefixCounts` when `levels` were given)
+ * @returns {Promise<Object>} The `csc_matrix` part set (with `prefixCounts` when `levels` were given), and what is said of it (`attrs`)
  */
 export async function byFeature(matrix, context, { blockEntries = SORT_BLOCK_ENTRIES, rows = null, levels = null } = {}) {
   if (matrix.format === 'dense' || (matrix.format === 'csc' && rows === null && levels === null)) return matrix;
-  if (matrix.format !== 'csr' && matrix.format !== 'csc') throw new TypeError(`A '${matrix.format}' matrix cannot be laid out by feature.`);
-  const { space, readRegion, signal = null } = context;
+  if (matrix.format !== 'csr' && matrix.format !== 'csc') throw new ContractError('matrix-format-layout', `A '${matrix.format}' matrix cannot be laid out by feature.`);
+  const { space, readRegion, signal = null, passed = null } = context;
   const [nCells, nFeatures] = matrix.shape;
   const fromCells = matrix.format === 'csr';
   const nMajor = fromCells ? nCells : nFeatures;
   const indptrLength = partLength(matrix.indptr);
   if (indptrLength !== nMajor + 1) {
-    throw new Error(`A ${nMajor}-${fromCells ? 'cell' : 'feature'} matrix has ${indptrLength} ${fromCells ? 'row' : 'column'} pointers.`);
+    throw Object.assign(new Error(`A ${nMajor}-${fromCells ? 'cell' : 'feature'} matrix has ${indptrLength} ${fromCells ? 'row' : 'column'} pointers.`), { code: 'matrix-pointers-length' });
   }
-  if (rows !== null && rows.length !== nCells) throw new Error(`A renumbering of ${formatCountOf(rows.length, 'cell')} was given for a ${nCells}-cell matrix.`);
+  if (rows !== null && rows.length !== nCells) throw Object.assign(new Error(`A renumbering of ${formatCountOf(rows.length, 'cell')} was given for a ${nCells}-cell matrix.`), { code: 'matrix-renumbering-length' });
   const pointers = copyTypedArray(Float64Array, await partSlice(matrix.indptr, 0, indptrLength, readRegion), 'Matrix pointers');
   const count = pointers[nMajor];
   const dataType = matrix.data.values !== undefined ? matrix.data.values.constructor : PART_TYPES[matrix.data.dtype.slice(1)];
@@ -468,6 +488,13 @@ export async function byFeature(matrix, context, { blockEntries = SORT_BLOCK_ENT
     }
   } else {
     for (let feature = 0; feature < nFeatures; feature++) featureCounts[feature] = pointers[feature + 1] - pointers[feature];
+  }
+  // The values of the first cells, whole.
+  /** @type {Array<any>} */
+  const firstCells = Array.from({ length: Math.min(nCells, TOTALED_CELLS) }, () => []);
+  if (fromCells) {
+    const held = await partSlice(matrix.data, 0, pointers[firstCells.length], readRegion);
+    firstCells.forEach((_, cell) => { firstCells[cell] = held.slice(pointers[cell], pointers[cell + 1]); });
   }
   // Buckets of consecutive features.
   const starts = [0];
@@ -512,6 +539,7 @@ export async function byFeature(matrix, context, { blockEntries = SORT_BLOCK_ENT
         bucket.features.push(features[k]);
         bucket.values.push(values[k]);
       }
+      passed?.(take);
     }
     dealt = [];
     for (const bucket of buckets) {
@@ -528,13 +556,17 @@ export async function byFeature(matrix, context, { blockEntries = SORT_BLOCK_ENT
       const from = pointers[starts[b]];
       const take = pointers[endOf(b)] - from;
       const stored = await partSlice(matrix.indices, from, take, readRegion);
+      const values = Values.from(await partSlice(matrix.data, from, take, readRegion));
       const cells = allocateTypedArray(Int32Array, take, 'Matrix entries');
-      for (let k = 0; k < take; k++) cells[k] = rows === null ? stored[k] : rows[stored[k]];
+      for (let k = 0; k < take; k++) {
+        cells[k] = rows === null ? stored[k] : rows[stored[k]];
+        if (stored[k] < firstCells.length) firstCells[stored[k]].push(values[k]);
+      }
       const features = allocateTypedArray(Int32Array, take, 'Matrix entries');
       for (let feature = starts[b]; feature < endOf(b); feature++) {
         features.fill(feature, pointers[feature] - from, pointers[feature + 1] - from);
       }
-      return { cells, features, values: Values.from(await partSlice(matrix.data, from, take, readRegion)) };
+      return { cells, features, values };
     };
   }
   const prefixCounts = levels === null ? null : allocateTypedArray(Uint32Array, levels.length * nFeatures, 'Prefix counts');
@@ -569,6 +601,7 @@ export async function byFeature(matrix, context, { blockEntries = SORT_BLOCK_ENT
     }
     await Promise.all([outCells.write(bytesOf(sortedCells)), outValues.write(bytesOf(sortedValues))]);
     if (dealt !== null) for (const region of Object.values(dealt[b])) await space.sink.release?.(region);
+    passed?.(sizes[b]);
   }
   const result = {
     format: 'csc',
@@ -576,6 +609,7 @@ export async function byFeature(matrix, context, { blockEntries = SORT_BLOCK_ENT
     indptr: { values: pointersOf(featureCounts) },
     indices: { region: await outCells.close(), dtype: '<i4' },
     data: { region: await outValues.close(), dtype: valueDtype },
+    attrs: { ...matrix.attrs, ...cellTotalsAttribute(firstCells) },
   };
   if (prefixCounts !== null) result.prefixCounts = prefixCounts;
   return result;
@@ -602,12 +636,12 @@ export async function byFeature(matrix, context, { blockEntries = SORT_BLOCK_ENT
  * @returns {Promise<Object>} The part set, in `matrix`'s format
  */
 export async function majorInOrder(matrix, context, { order, position, minor = null, blockEntries = SORT_BLOCK_ENTRIES }) {
-  if (matrix.format !== 'csr' && matrix.format !== 'csc') throw new TypeError(`A '${matrix.format}' matrix has no major axis to order.`);
-  const { space, readRegion, signal = null } = context;
+  if (matrix.format !== 'csr' && matrix.format !== 'csc') throw new ContractError('matrix-format-order', `A '${matrix.format}' matrix has no major axis to order.`);
+  const { space, readRegion, signal = null, passed = null } = context;
   const nMajor = matrix.format === 'csr' ? matrix.shape[0] : matrix.shape[1];
   const indptrLength = partLength(matrix.indptr);
   if (indptrLength !== nMajor + 1 || order.length !== nMajor) {
-    throw new Error(`A matrix of ${formatCountOf(nMajor, 'line')} has ${formatCountOf(indptrLength, 'pointer')} and an order of ${formatCountOf(order.length, 'line')}.`);
+    throw Object.assign(new Error(`A matrix of ${formatCountOf(nMajor, 'line')} has ${formatCountOf(indptrLength, 'pointer')} and an order of ${formatCountOf(order.length, 'line')}.`), { code: 'matrix-order-length' });
   }
   const pointers = copyTypedArray(Float64Array, await partSlice(matrix.indptr, 0, indptrLength, readRegion), 'Matrix pointers');
   const count = pointers[nMajor];
@@ -654,6 +688,7 @@ export async function majorInOrder(matrix, context, { order, position, minor = n
       bucket.indices.push(minor === null ? indices[k] : minor[indices[k]]);
       bucket.values.push(values[k]);
     }
+    passed?.(take);
   }
   const outIndices = await space.sink.open(count * 4);
   const outValues = await space.sink.open(count * Values.BYTES_PER_ELEMENT);
@@ -693,6 +728,7 @@ export async function majorInOrder(matrix, context, { order, position, minor = n
     }
     await Promise.all([outIndices.write(bytesOf(placedIndices)), outValues.write(bytesOf(placedValues))]);
     for (const region of Object.values(parts)) await space.sink.release?.(region);
+    passed?.(sizes[b]);
   }
   return {
     format: matrix.format,

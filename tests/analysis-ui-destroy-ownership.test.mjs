@@ -9,6 +9,8 @@ import { GeneSignatureUI } from '../assets/js/app/analysis/ui/analysis-types/gen
 import { GenesPanelUI } from '../assets/js/app/analysis/ui/analysis-types/genes-panel-ui.js';
 import { QuickInsights } from '../assets/js/app/analysis/ui/analysis-types/quick-insights-ui.js';
 import { createPlotPanel } from '../assets/js/app/analysis/ui/components/plot-panel.js';
+import { createPlotRoom } from '../assets/js/app/analysis/ui/components/plot-room.js';
+import { noticeCards } from './helpers/recorded-notices.mjs';
 
 function deferred() {
   let reject;
@@ -70,7 +72,7 @@ function installBaseState(owner, container = null) {
   owner._previewContainer = null;
   owner._actionsContainer = null;
   owner._currentPageData = {};
-  owner._selectedPages = ['page-a'];
+  owner._chosenPages = ['page-a'];
   owner._lastResult = {};
   owner._isLoading = false;
 }
@@ -89,6 +91,7 @@ function plotPanel({ preview = null, closing = [] } = {}) {
 function installFormState(owner, container = null) {
   installBaseState(owner, container);
   owner._destroyPromise = null;
+  owner._runRow = null;
   owner._formContainer = {};
   owner._resultContainer = {
     classList: {
@@ -101,6 +104,8 @@ function installFormState(owner, container = null) {
   };
   owner._previewPlotHost = null;
   owner._plotPanel = plotPanel();
+  owner._previewRoom = createPlotRoom();
+  owner._expandedRoom = createPlotRoom({ expanded: true });
   owner._requestedPlotOptions = {};
   owner._optionRenderRevision = 0;
 }
@@ -155,7 +160,7 @@ test(
     const sentinel = new Error('exact same-turn base interaction failure');
     const owner = Object.create(BaseAnalysisUI.prototype);
     installBaseState(owner);
-    owner._notifications = { error() {} };
+    owner._notifications = noticeCards();
 
     owner._trackInteractiveTask(
       Promise.reject(sentinel),
@@ -255,6 +260,7 @@ test(
     owner._pageSelector = null;
     owner._pageSelectContainer = null;
     owner._savedPlotOptions = new Map();
+    owner._previewRoom = createPlotRoom();
     owner._plotPanel = plotPanel({
       preview: {
         destroy() {
@@ -297,6 +303,7 @@ test(
     owner._pageSelector = null;
     owner._pageSelectContainer = null;
     owner._savedPlotOptions = new Map();
+    owner._previewRoom = createPlotRoom();
     owner._plotPanel = plotPanel();
     owner._committedView = null;
     const requestId = owner._startAnalysisRequest();
@@ -337,7 +344,6 @@ test(
     genes._destroyPromise = null;
     genes._progressTracker = null;
     genes._controller = null;
-    genes._teardownHoverContext = () => {};
 
     const quick = Object.create(QuickInsights.prototype);
     quick._destroyPromise = null;
@@ -383,6 +389,28 @@ test(
 );
 
 test(
+  'an analysis waits for no action it sent, neither to settle nor to be destroyed: the action may wait for the change that waits for it',
+  async () => {
+    for (const leave of ['whenSettled', 'destroy']) {
+      const owner = Object.create(GeneSignatureUI.prototype);
+      installFormState(owner, createConnectedContainer());
+      owner._notifications = noticeCards();
+      // Its Run is an action (the scores first), which gets its turn once the change under way has ended.
+      const turn = deferred();
+      let asked = 0;
+      owner.comparisonModule = { requestRun: () => { asked += 1; return turn.promise; } };
+      owner._pressRun();
+      let left = false;
+      const leaving = owner[leave]().then(() => { left = true; });
+      await new Promise(resolve => { setImmediate(resolve); });
+      assert.deepEqual([asked, left], [1, true], leave);
+      turn.resolve(null);
+      await leaving;
+    }
+  },
+);
+
+test(
   'GenesPanelUI keeps plot hosts connected until preview, modal, and controller retirement all settle',
   async () => {
     const previewRetirement = deferred();
@@ -392,8 +420,7 @@ test(
     const owner = Object.create(GenesPanelUI.prototype);
     installFormState(owner, createConnectedContainer(host));
     owner._progressTracker = null;
-    owner._teardownHoverContext = () => {};
-    owner._notifications = { error() {} };
+    owner._notifications = noticeCards();
     owner._controller = {
       close() {
         return controllerRetirement.promise;
@@ -441,8 +468,7 @@ test(
     const owner = Object.create(GenesPanelUI.prototype);
     installFormState(owner);
     owner._progressTracker = null;
-    owner._teardownHoverContext = () => {};
-    owner._notifications = { error() {} };
+    owner._notifications = noticeCards();
     owner._controller = {
       close() {
         return controllerTask;
@@ -503,7 +529,6 @@ for (const [label, UIClass] of [
       owner._lastResult = {};
       owner._currentPageData = {};
       owner._optionRenderRevision = 0;
-      owner._jobStatus = null;
       owner._modal = null;
 
       const hiding = owner._discardFormResult();

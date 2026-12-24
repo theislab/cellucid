@@ -10,6 +10,7 @@ import {
   loadVarFieldData,
 } from '../assets/js/data/data-loaders.js';
 import { BaseAnnDataAdapter } from '../assets/js/data/base-anndata-adapter.js';
+import { isExplainedFailure } from '../assets/js/data/data-source.js';
 import { getDataSourceManager } from '../assets/js/data/data-source-manager.js';
 import { ZARR_FORMAT, valueKind } from '../assets/js/data/anndata/elements.js';
 import { resolveCategoricalColumn } from '../assets/js/data/anndata/dataframe.js';
@@ -196,40 +197,40 @@ test('the adapter\'s field lists check into one descriptor per field', () => {
 });
 
 test('field lists in any other form are refused: extra members, centroids, mis-indexed, other routes', () => {
-  assert.throws(() => checkObsFields({ ...currentObsFields(), compression: null }), /obs field list/);
+  assert.throws(() => checkObsFields({ ...currentObsFields(), compression: null }), { code: 'record-keys', unexpectedKeys: ['compression'] });
   const centroids = currentObsFields();
   centroids.fields[1] = { ...centroids.fields[1], centroids: { X_umap: [] } };
-  assert.throws(() => checkObsFields(centroids), /categorical obs field must contain exactly: .*\(unexpected: centroids\)/);
+  assert.throws(() => checkObsFields(centroids), { code: 'record-keys', unexpectedKeys: ['centroids'] });
   // An obsm column is the one its key names, and says nothing else.
   for (const [key, element, column] of [['X_pca[3]', 'X_pca', 2], ['X_pca[3]', 'X_umap', 3], ['X_pca[3]', 'X_pca', -3], ['X_pca[3]', '', 3]]) {
-    assert.throws(() => checkObsFields(currentObsFields({ obsm: [[key, element, column]] })), /obsm must be null or the obsm element and column the key names/, `${element} ${column}`);
+    assert.throws(() => checkObsFields(currentObsFields({ obsm: [[key, element, column]] })), { code: 'obs-field-obsm' }, `${element} ${column}`);
   }
   const extra = currentObsFields({ obsm: [['X_pca[3]', 'X_pca', 3]] });
   extra.fields[2] = { ...extra.fields[2], obsm: { key: 'X_pca', column: 3, width: 50 } };
-  assert.throws(() => checkObsFields(extra), /obsm column must contain exactly: column, key \(unexpected: width\)/);
+  assert.throws(() => checkObsFields(extra), { code: 'record-keys', unexpectedKeys: ['width'] });
   const unsaid = currentObsFields();
   delete unsaid.fields[0].obsm;
-  assert.throws(() => checkObsFields(unsaid), /continuous obs field must contain exactly: .*\(missing: obsm\)/);
+  assert.throws(() => checkObsFields(unsaid), { code: 'record-keys', missingKeys: ['obsm'] });
   const misIndexed = currentObsFields();
   misIndexed.fields[0] = { ...misIndexed.fields[0], fieldIndex: 2 };
-  assert.throws(() => checkObsFields(misIndexed), /field indices must be exactly 0\.\.1/);
+  assert.throws(() => checkObsFields(misIndexed), { code: 'field-indices' });
   assert.throws(
     () => checkObsFields(currentObsFields({ outlierQuantilesPath: 'outliers/0/0' })),
-    /outlierQuantilesPath must be null or this field's outlier route/
+    { code: 'obs-field-outlier-path' }
   );
-  assert.throws(() => checkGeneList({ ...currentGeneList(), quantization: null }), /gene list/);
+  assert.throws(() => checkGeneList({ ...currentGeneList(), quantization: null }), { code: 'record-keys', unexpectedKeys: ['quantization'] });
   const misplaced = currentGeneList({ names: ['Gene A', 'Gene B'] });
   misplaced.fields[1] = { ...misplaced.fields[1], path: 'var/X/index/1' };
-  assert.throws(() => checkGeneList(misplaced), /continuous gene at \{list\}\/1/);
+  assert.throws(() => checkGeneList(misplaced), { code: 'gene-descriptor-route' });
   assert.throws(
     () => checkGeneList({ ...currentGeneList(), geneNames: { source: null, filledFromIndex: 1, renamed: [], ids: null } }),
-    /filledFromIndex must count genes/
+    { code: 'gene-list-filled-from-index' }
   );
   assert.throws(
     () => checkObsFields(currentObsFields({
       categorical: [{ key: 'cluster', categories: ['A', 'B'], codesDtype: 'uint64', codesMissingValue: 0xffff_ffff }],
     })),
-    /unsupported categorical codes dtype.*uint64/i
+    { code: 'categorical-codes-dtype' }
   );
 });
 
@@ -237,12 +238,12 @@ test('field loaders read only an AnnData dataset', async () => {
   const [, cluster] = checkObsFields(currentObsFields()).fields;
   await assert.rejects(
     loadObsFieldData('https://example.test/obs', cluster),
-    /anndata:\/\/ URL/
+    { code: 'loader-anndata-url' }
   );
   const [gene] = checkGeneList(currentGeneList()).fields;
   await assert.rejects(
     loadVarFieldData('https://example.test/var', gene),
-    /anndata:\/\/ URL/
+    { code: 'loader-anndata-url' }
   );
 });
 
@@ -276,7 +277,7 @@ test('categorical field loading rejects codes outside labels or the exact sentin
   })).fields;
   await assert.rejects(
     loadObsFieldData('anndata://bad-codes/obs', field),
-    /code 2.*index 1.*2 declared categories/i
+    { code: 'category-code-outside' }
   );
 });
 
@@ -395,20 +396,25 @@ test('direct AnnData categorical fields do not invent outlier statistics', async
 
 test('field names follow the display-text rule every DataState inventory read applies', async () => {
   const { validateFieldKey } = await import('../assets/js/data/field-key.js');
-  for (const name of ['cell_type ', ' cell_type', 'cell​type', 'cell\ttype']) {
-    assert.throws(() => validateFieldKey(name));
+  for (const [name, rule] of [
+    ['cell\u200btype', 'field-name-zero-width-character'],
+    ['cell\ttype', 'field-name-control-character'],
+  ]) {
+    const refused = error => error.code === 'field-name-undisplayable' && error.details.cause?.code === rule &&
+      isExplainedFailure(error) && error.message.includes(JSON.stringify(name));
+    assert.throws(() => validateFieldKey(name), { code: rule });
     assert.throws(
       () => checkObsFields(currentObsFields({ continuous: [name] })),
-      /obs field list: field name .* cannot be displayed exactly/
+      refused
     );
     assert.throws(
       () => checkGeneList(currentGeneList({ names: [name] })),
-      /gene list: field name .* cannot be displayed exactly/
+      refused
     );
   }
-  // Drawable names the writers publish stay accepted, however long.
+  // Drawable names stay accepted, however long, and with white space at an end as a table typed by hand has them.
   const long = 'g'.repeat(400);
-  for (const name of ['chr1:100-200', long]) {
+  for (const name of ['chr1:100-200', long, 'cell_type ', ' cell_type']) {
     assert.equal(
       checkObsFields(currentObsFields({ continuous: [name] }))
         .fields[0].key,
@@ -462,5 +468,5 @@ test('a categorical coded by the categories its open cells hold carries how many
   const result = await loadObsFieldData('anndata://present-current/obs', field);
   assert.deepEqual([result.categories, result.storedCategoryCount], [['BC7', 'BC9'], 1_203_456]);
   storedCategoryCount = 1;
-  await assert.rejects(loadObsFieldData('anndata://present-current/obs', field), /storedCategoryCount must be a whole number of at least its categories/);
+  await assert.rejects(loadObsFieldData('anndata://present-current/obs', field), { code: 'payload-categorical-stored-count' });
 });

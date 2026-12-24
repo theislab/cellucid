@@ -63,13 +63,13 @@ test('a sliced centroid pass refuses what the single pass refuses, with its mess
   const options = { sliceMs: 0, yieldToMacrotask: immediately };
   const badCode = Uint8Array.from([0, 1, 7, 0]);
   const positions = new Float32Array(8);
-  assert.throws(() => computeCentroidsForDimension(badCode, categories, positions, 2), /code 2 is outside/);
-  await assert.rejects(computeCentroidsForDimensionInSlices(badCode, categories, positions, 2, options), /code 2 is outside/);
+  assert.throws(() => computeCentroidsForDimension(badCode, categories, positions, 2), { code: 'centroid-code-outside' });
+  await assert.rejects(computeCentroidsForDimensionInSlices(badCode, categories, positions, 2, options), { code: 'centroid-code-outside' });
   const nan = new Float32Array(8);
   nan[5] = Number.NaN;
   const codes = Uint8Array.from([0, 1, 0, 1]);
-  assert.throws(() => computeCentroidsForDimension(codes, categories, nan, 2), /position 2, axis 1 must be finite/);
-  await assert.rejects(computeCentroidsForDimensionInSlices(codes, categories, nan, 2, options), /position 2, axis 1 must be finite/);
+  assert.throws(() => computeCentroidsForDimension(codes, categories, nan, 2), { code: 'centroid-position-finite' });
+  await assert.rejects(computeCentroidsForDimensionInSlices(codes, categories, nan, 2, options), { code: 'centroid-position-finite' });
   const aborted = AbortSignal.abort(new Error('stopped'));
   const many = new Uint8Array(600_000);
   await assert.rejects(

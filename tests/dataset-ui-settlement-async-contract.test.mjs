@@ -272,6 +272,7 @@ test('a cancellation is the publication superseded only once it is no longer cur
   });
   assert.equal(underCurrent.status, 'ready-ui-error');
   assert.equal(isCancellation(underCurrent.error), false);
+  assert.equal(underCurrent.error.code, 'dataset-change-stopped');
   assert.equal(underCurrent.error.message, 'The AnnData file was closed.');
   assert.equal(underCurrent.error.cause, stopped);
   assert.deepEqual(reports, [underCurrent.error]);
@@ -307,7 +308,7 @@ test('a dataset change waits for the interface to settle on what it published be
   settling.resolve();
   await opening;
   assert.equal(opened, true);
-  assert.deepEqual(change.effects.slice(change.effects.indexOf('synchronize interface') + 1), ['finalize previous selection', 'restore starting view', 'begin history']);
+  assert.deepEqual(change.effects.slice(change.effects.indexOf('synchronize interface') + 1), ['finalize previous selection', 'restore starting view', 'capture the opened display', 'begin history']);
 });
 
 test('showing no dataset waits for the interface to settle, and an owner that fails late is said once, after the previous runtime goes', async t => {

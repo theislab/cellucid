@@ -48,6 +48,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
 import { browserLaunchOptions, requireHardwareRenderer } from './lib/browser-launch.mjs';
+import { workingTreePage } from './lib/working-tree-page.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPOSITORY = path.resolve(HERE, '..');
@@ -86,7 +87,7 @@ const PROFILES = {
 const TYPES = {
   '.js': 'text/javascript', '.mjs': 'text/javascript', '.html': 'text/html', '.css': 'text/css',
   '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
-  '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2', '.wasm': 'application/wasm',
+  '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.wasm': 'application/wasm',
 };
 
 function createShaper(profile) {
@@ -142,6 +143,15 @@ function serve({ root, port, key, cert, shaper, cors }) {
     }
     if (shaper) { shaper.stats.requests++; await shaper.roundTrip(); }
     if (res.destroyed || res.stream?.destroyed) return;
+    // The measured app's page, as the working tree's: it runs its sources, as
+    // on the browser tests' server (`scripts/lib/working-tree-page.mjs`).
+    if (root === ROOT && file === path.join(ROOT, 'index.html')) {
+      const origin = new URL(`https://${req.headers[':authority'] ?? req.headers.host}`).origin;
+      const page = Buffer.from(workingTreePage(readFileSync(file, 'utf8'), origin));
+      res.writeHead(200, { ...base, 'cache-control': 'no-store', 'content-length': page.length, 'content-type': 'text/html; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : page);
+      return;
+    }
     const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '');
     const start = range === null ? 0 : Number(range[1]);
     const end = range === null || range[2] === '' ? st.size - 1 : Math.min(Number(range[2]), st.size - 1);
@@ -206,14 +216,15 @@ async function runFlow({ flow, config }) {
     const obsCategory = flow.slice('markers-'.length);
     const { GenesPanelController } = await import('/assets/js/app/analysis/genes-panel/genes-panel-controller.js');
     const { MARKER_OPTIONS: schema } = await import('/assets/js/app/analysis/options/marker-options.js');
+    const { holdCells } = await import('/assets/js/app/analysis/shared/held-cells.js');
     call = async () => {
       const controller = new GenesPanelController({ dataLayer });
       try {
         const options = schema.withDefaults(
-          { groupBy: obsCategory, ...(config.markers ?? {}) },
+          { groupBy: obsCategory, cells: 'all', ...(config.markers ?? {}) },
           { categoricalFields: [{ key: obsCategory }], pages: [], geneFamilyCounts: {}, hasHighlyVariable: false },
         );
-        return await controller.runAnalysis({ options });
+        return await controller.runAnalysis({ options, cells: holdCells(dataLayer) });
       } finally {
         await controller.close();
       }
@@ -228,8 +239,8 @@ async function runFlow({ flow, config }) {
     }
     const { a, b } = window.__benchPages[flow];
     const mva = cm.multiVariableAnalysis;
-    const groups = { groupA: mva.pageGroup(a), groupB: mva.pageGroup(b) };
-    call = () => mva.differentialExpression({ ...groups, method: 'wilcox', ...(config.de ?? {}) });
+    const [groupA, groupB] = dataLayer.getPageCells([a, b]).map(({ pageName, cellIndices }) => ({ name: pageName, cells: cellIndices }));
+    call = () => mva.differentialExpression({ groupA, groupB, method: 'wilcox', ...(config.de ?? {}) });
   } else {
     throw new Error(`Unknown flow ${flow}`);
   }
@@ -307,8 +318,6 @@ try {
       url.searchParams.set('sampleCatalog', `https://127.0.0.1:${PORT + 1}/`);
       url.searchParams.set('dataset', DATASET);
       await page.goto(url.toString());
-      await page.locator('#welcome-modal').waitFor({ state: 'visible', timeout: 60000 }).catch(() => {});
-      await page.keyboard.press('Escape');
       await page.waitForFunction(() => (window._comparisonModule?.state?.pointCount ?? 0) > 0, null, { timeout: 900000, polling: 500 });
       // The default view's own loads settle first: three quiet seconds on the
       // data link.

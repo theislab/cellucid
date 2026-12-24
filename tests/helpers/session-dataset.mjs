@@ -2,7 +2,7 @@
  * A dataset as session files see it: a stand-in DataState over a real
  * DimensionManager (layouts registered with their obsm provenance, positions
  * that name each cell by its original position), its data mapping and
- * highlight pages; the session files of it (`SessionSerializer`, format 4)
+ * highlight pages; the session files of it (`SessionSerializer`, format 5)
  * over a history of two domains (the data mapping and the highlight pages);
  * and a notification harness that keeps the page's notification center
  * quiet. Shared by the session suites.
@@ -15,11 +15,14 @@ import { getDatasetFingerprint } from '../../assets/js/app/session/session-conte
 import { SessionSerializer } from '../../assets/js/app/session/session-serializer.js';
 import { DimensionManager } from '../../assets/js/data/dimension-manager.js';
 import { cellOrderNameDigest } from '../../assets/js/data/cell-order-digest.js';
+import { fieldDigest, fieldSums } from '../../assets/js/data/field-digest.js';
 import { validateDataMapping } from '../../assets/js/data/data-mapping.js';
+import { createCellIdentity, encodeCellSet } from '../../assets/js/data/cell-identity.js';
+import { base64OfBytes } from '../../assets/js/utils/byte-text.js';
 import { createActionCatalog } from '../../assets/js/app/actions/catalog.js';
 import { createActionDispatcher } from '../../assets/js/app/actions/dispatcher.js';
 import { createDomainRegistry } from '../../assets/js/app/actions/domains.js';
-import { createHistory } from '../../assets/js/app/history/history.js';
+import { createHistoryController } from '../../assets/js/app/history/history.js';
 import { historyActions } from '../../assets/js/app/actions/definitions/history.js';
 import { installDataMappingMethods } from './data-mapping-state.mjs';
 
@@ -241,10 +244,12 @@ export function makeDimensionManager({
     return prototypeGet.call(manager, layoutKey);
   };
   const prototypeDigest = DimensionManager.prototype.getCellOrderDigest;
-  manager.getCellOrderDigest = async layoutKey => {
-    if (layoutKey !== null) return prototypeDigest.call(manager, layoutKey);
+  manager.getCellOrderDigest = async (layoutKey, options = {}) => {
+    if (layoutKey !== null) return prototypeDigest.call(manager, layoutKey, options);
     log.push(['getCellOrderDigest', null]);
-    return cellOrderNameDigest(cellOrder.map(names));
+    const kept = options.of?.kept ?? null;
+    const stored = cellOrder.map(names);
+    return kept === null ? cellOrderNameDigest(stored) : cellOrderNameDigest([...kept].map(row => stored[row]), kept);
   };
   return { manager, log, pendingLoads, stored };
 }
@@ -274,6 +279,9 @@ export function makeDatasetState({
   state.getDatasetGeneration = () => 0;
   state.obsData = { fields: [] };
   state.pointCount = cellOrder.length;
+  state.cellIdentity = createCellIdentity({ nObs: cellOrder.length });
+  // Every cell is open, in the file's order: what the reader worker sums a column over.
+  state.fieldLoader = { digest: column => fieldDigest(column, (part, first) => fieldSums(part, null, first)) };
   state.dimensionManager = manager;
   state.positionsArray = liveLayoutKey === null ? null : manager.normalizedPositionCache.get(liveLayoutKey);
   state.varData = { fields: Array.from({ length: VAR_COUNT }, () => ({})) };
@@ -312,8 +320,9 @@ export function makeDatasetState({
   return state;
 }
 
-export function makeDataSourceManager() {
+export function makeDataSourceManager({ citation = null } = {}) {
   return {
+    getCurrentMetadata: () => ({ name: null, citation }),
     getCurrentIdentityId: () => 'pancreas',
     getCurrentSourceType: () => 'local-demo',
     getCurrentDatasetId: () => 'pancreas',
@@ -324,9 +333,10 @@ export function makeDataSourceManager() {
  * The session files of a dataset whose history holds two domains: its data
  * mapping and its highlight pages (cells as Uint32Arrays); every other
  * domain holds nothing. `serializer.history` is that history, with no
- * tracker yet.
+ * history yet. `citation` is how the dataset says it is to be cited
+ * (`{text, url}`), or null.
  */
-export function makeSerializer(state, { chrome = null } = {}) {
+export function makeSerializer(state, { chrome = null, citation = null } = {}) {
   const domains = createDomainRegistry();
   domains.provide('mapping', {
     capture: () => state.getDataMapping(),
@@ -364,14 +374,14 @@ export function makeSerializer(state, { chrome = null } = {}) {
   for (const id of domains.missing()) domains.provide(id, { capture: () => null, restore: () => {} });
   // The history's own actions (journal undo among them), which the history provides itself.
   const dispatcher = createActionDispatcher({ catalog: createActionCatalog(historyActions) });
-  const history = createHistory({
+  const history = createHistoryController({
     dispatcher, domains, dataset: { id: 'pancreas', name: null, cellOrder: null },
-    newTrackerId: () => `t-00000000-0000-4000-9000-${String(++trackerIds).padStart(12, '0')}`,
+    newHistoryId: () => `t-00000000-0000-4000-9000-${String(++historyIds).padStart(12, '0')}`,
   });
   const loads = { count: 0 };
   return Object.assign(new SessionSerializer({
     state,
-    dataSourceManager: makeDataSourceManager(),
+    dataSourceManager: makeDataSourceManager({ citation }),
     getHistory: () => history,
     dispatcher,
     onLoaded: () => { loads.count += 1; },
@@ -380,8 +390,8 @@ export function makeSerializer(state, { chrome = null } = {}) {
   }), { history, loads });
 }
 
-/** Tracker ids unique across the test pages, as the app's random ones are. */
-let trackerIds = 0;
+/** History ids unique across the test pages, as the app's random ones are. */
+let historyIds = 0;
 
 /** The Cellucid version the test pages' session files say wrote them (no page names one here). */
 export const SESSION_TEST_VERSION = '0.9.6';
@@ -389,7 +399,7 @@ export const SESSION_TEST_VERSION = '0.9.6';
 /** A session file of `state`: its history started on what it shows. */
 export async function sessionOf(state) {
   const serializer = makeSerializer(state);
-  await serializer.history.startTracker();
+  await serializer.history.startHistory();
   return serializer.createSessionBundle();
 }
 
@@ -398,6 +408,17 @@ export async function fingerprintOf(state) {
     dataSourceManager: makeDataSourceManager(),
     state,
   });
+}
+
+/** What a session saved on `state` says of its cells: its fingerprint, every cell open. */
+export async function headerOf(state) {
+  return { datasetFingerprint: await fingerprintOf(state) };
+}
+
+/** The `cells` of a session saved with `kept` (ascending) of a file's `nObs` cells open (`cell-subset-record.js`). */
+export function cellSubsetOf(nObs, kept) {
+  const identity = createCellIdentity({ nObs, kept });
+  return { spec: { method: 'uniform', nObs, k: kept.length, seed: 0 }, kept: base64OfBytes(encodeCellSet(identity)), digest: identity.digest };
 }
 
 export function selectionPages(cellIndices) {
@@ -439,6 +460,7 @@ export async function withNotificationHarness(run) {
     'success',
     'updateDownload',
     'warning',
+    'cancelDownload',
   ];
   const originals = new Map(names.map(name => [name, notifications[name]]));
   for (const name of names) notifications[name] = () => {};

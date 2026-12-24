@@ -4,26 +4,80 @@
  * Shows proportions within a single page or side-by-side for multiple pages.
  * Supports donut variant for better readability.
  * Refactored to use PlotFactory for reduced code duplication.
+ *
+ * A page's values are the labels of a field's categories, and it carries the
+ * field's key (`categoryKey`, `../category-key.js`): each slice is drawn in
+ * the color and under the name the field's legend gives its category; the
+ * slice of the categories past `maxCategories` ("Other") in the theme's
+ * muted ink. The pies of several pages are cut into the same slices in the
+ * same order (`pieSlices`), so one legend names them all and "Other" is the
+ * same categories in each.
  */
 
-import { PlotFactory, PlotRegistry, BasePlot, COMMON_HOVER_STYLE, createMinimalPlotly, PlotHelpers } from '../plot-factory.js';
+import { PlotFactory } from '../plot-factory.js';
+import { PlotRegistry } from '../../shared/plot-registry-utils.js';
+import { BasePlot, hoverStyle } from '../plot-base.js';
+import { PlotHelpers } from '../../core/plugin-contract.js';
 import { getPlotTheme } from '../../shared/plot-theme.js';
 import { escapeHtml } from '../../../utils/dom-utils.js';
+import { keyEntryOf, plotCategoryKey } from '../category-key.js';
+
+/** The slice of the categories past `maxCategories`. */
+const OTHER = Symbol('other');
+
+/** The size of the text on the slices, in pixels. */
+const PIE_TEXT_SIZE = 10;
 
 /**
- * Process categories for a page (count, sort, limit)
+ * The slices of the pages' pies, the same ones in the same order in each:
+ * the largest first (`sortByValue`), by the mean of a category's shares, each
+ * page weighing the same whatever its cells; else the order of the field's
+ * legend. Of more than `maxCategories`, the smallest are one slice, `OTHER`.
+ *
+ * @param {Object[]} pageData
+ * @param {{maxCategories: number, sortByValue: boolean}} options
+ * @returns {{slices: Array<{label: unknown, name: string}>, key: ReturnType<typeof plotCategoryKey>, counts: number[][]}}
+ *   `counts[page][slice]`: the page's cells in a slice
  */
-function processCategories(values, options) {
-  let entries = Array.from(PlotHelpers.countCategories(values).entries());
-  if (options.sortByValue) entries.sort((a, b) => b[1] - a[1]);
-
-  if (entries.length > options.maxCategories) {
-    const topEntries = entries.slice(0, options.maxCategories - 1);
-    const otherSum = entries.slice(options.maxCategories - 1).reduce((s, e) => s + e[1], 0);
-    entries = [...topEntries, ['Other', otherSum]];
+function pieSlices(pageData, { maxCategories, sortByValue }) {
+  const key = plotCategoryKey(pageData);
+  const pages = pageData.map(pd => PlotHelpers.countCategories(pd.values));
+  const shares = new Map();
+  for (const page of pages) {
+    const total = sum(page.values());
+    for (const [label, count] of page) shares.set(label, (shares.get(label) ?? 0) + count / total);
   }
+  const bySize = [...shares.keys()].sort((a, b) => shares.get(b) - shares.get(a));
+  const kept = bySize.length > maxCategories ? bySize.slice(0, maxCategories - 1) : bySize;
+  const rest = bySize.slice(kept.length);
+  if (!sortByValue) {
+    const legend = [...key.values()];
+    const place = new Map(kept.map(label => [label, legend.indexOf(keyEntryOf(key, label))]));
+    kept.sort((a, b) => place.get(a) - place.get(b));
+  }
+  const slices = kept.map(label => ({ label, name: keyEntryOf(key, label).name }));
+  if (rest.length > 0) slices.push({ label: OTHER, name: 'Other' });
+  const counts = pages.map(page => slices.map(({ label }) => (
+    label === OTHER ? sum(rest.map(other => page.get(other) ?? 0)) : page.get(label) ?? 0
+  )));
+  return { slices, key, counts };
+}
 
-  return { labels: entries.map(e => e[0]), values: entries.map(e => e[1]) };
+const sum = values => [...values].reduce((total, value) => total + value, 0);
+
+/** The part of the figure each page's pie stands in, its title within: up to three in a row. */
+function pieDomains(count) {
+  const cols = Math.min(count, 3);
+  const rows = Math.ceil(count / cols);
+  const xGap = 0.05;
+  const yGap = 0.08;
+  const width = (1 - xGap * (cols - 1)) / cols;
+  const height = (1 - yGap * (rows - 1)) / rows;
+  return Array.from({ length: count }, (_, index) => {
+    const x = (index % cols) * (width + xGap);
+    const y = (rows - 1 - Math.floor(index / cols)) * (height + yGap);
+    return { x: [x, x + width], y: [y, y + height] };
+  });
 }
 
 const pieplotDefinition = {
@@ -35,9 +89,12 @@ const pieplotDefinition = {
   countsCategories: true,
   // What one mark stands for (`plot-picture.js` `marksOf`): a slice is a category's count of cells.
   marks: 'groups',
+  /** The categories of the pages' field it draws in their legend's colors, by their names: those with a slice of their own. */
+  categoriesDrawn: (pageData, options) => pieSlices(pageData, options).slices.filter(({ label }) => label !== OTHER).map(({ name }) => name),
   supportedLayouts: ['side-by-side', 'grid'],
 
-  defaultOptions: { donut: true, showPercent: true, showLabels: true, maxCategories: 10, sortByValue: true },
+  // The legend names every slice, so the slices carry their shares alone unless a person asks for the names too.
+  defaultOptions: { donut: true, showPercent: true, showLabels: false, maxCategories: 10, sortByValue: true },
 
   optionSchema: {
     donut: { type: 'checkbox', label: 'Donut style' },
@@ -49,81 +106,50 @@ const pieplotDefinition = {
 
   buildTraces(pageData, options) {
     const theme = getPlotTheme();
-    const numPages = pageData.length;
-    const cols = Math.min(numPages, 3);
-    const rows = Math.ceil(numPages / cols);
-    const traces = [];
+    const { slices, key, counts } = pieSlices(pageData, options);
+    const domains = pieDomains(pageData.length);
+    // Slice labels are dataset category values; Plotly parses its HTML subset
+    // in slice text, the legend, and the `%{label}` hover substitution.
+    const labels = slices.map(slice => escapeHtml(slice.name));
+    const colors = slices.map(({ label }) => (label === OTHER ? theme.textMuted : keyEntryOf(key, label).color));
 
-    pageData.forEach((pd, index) => {
-      const { labels, values } = processCategories(pd.values, options);
-      const col = index % cols;
-      const row = Math.floor(index / cols);
-
-      const xGap = 0.05, yGap = 0.08;
-      const xSize = (1 - xGap * (cols - 1)) / cols;
-      const ySize = (1 - yGap * (rows - 1)) / rows;
-      const xStart = col * (xSize + xGap);
-      const yStart = 1 - (row + 1) * (ySize + yGap) + yGap;
-
-      traces.push({
+    return pageData.map((pd, index) => {
+      const name = escapeHtml(pd.pageName ?? '');
+      return {
         type: 'pie',
-        // Slice labels are dataset category values; Plotly parses its HTML
-        // subset in slice text, the legend, and the `%{label}` hover
-        // substitution.
-        labels: labels.map(label => escapeHtml(label)),
-        values,
-        name: escapeHtml(pd.pageName ?? ''),
+        labels,
+        values: counts[index],
+        name,
+        // A title of the trace's own: Plotly keeps its place above the pie at every size.
+        title: { text: `<b>${name}</b>`, position: 'top center', font: { family: theme.fontFamily, size: theme.legendFontSize, color: theme.textStrong } },
         hole: options.donut ? 0.4 : 0,
-        domain: { x: [xStart, xStart + xSize], y: [yStart, yStart + ySize] },
+        domain: domains[index],
+        sort: false,
+        direction: 'clockwise',
         textinfo: options.showPercent && options.showLabels ? 'label+percent'
           : options.showPercent ? 'percent' : options.showLabels ? 'label' : 'none',
         textposition: 'inside',
-        insidetextorientation: 'radial',
-        textfont: { family: theme.fontFamily, size: 10, color: '#ffffff' },
-        marker: { line: { color: theme.plotBg, width: 1 } },
-        hovertemplate: '%{label}: %{value} (%{percent})<extra>' + escapeHtml(pd.pageName) + '</extra>',
-        hoverlabel: COMMON_HOVER_STYLE,
-        showlegend: index === 0
-      });
+        insidetextorientation: options.showLabels ? 'auto' : 'horizontal',
+        // No color: Plotly writes on each slice in black or white, whichever its color lets one read.
+        textfont: { family: theme.fontFamily, size: PIE_TEXT_SIZE },
+        marker: { colors, line: { width: 1, color: theme.plotBg } },
+        hovertemplate: `%{label}: %{value} (%{percent})<extra>${name}</extra>`,
+        hoverlabel: hoverStyle(),
+        // Plotly names a label once, however many pies hold it.
+        showlegend: true
+      };
     });
-
-    return traces;
   },
 
-  buildLayout(pageData, options) {
-    const theme = getPlotTheme();
-    const numPages = pageData.length;
-    const cols = Math.min(numPages, 3);
-    const rows = Math.ceil(numPages / cols);
-
+  buildLayout() {
     const layout = BasePlot.createLayout({ showLegend: true });
-    layout.legend = { orientation: 'h', x: 0.5, xanchor: 'center', y: -0.05, yanchor: 'top', font: { family: theme.fontFamily, size: theme.legendFontSize, color: theme.legend.text } };
-    layout.margin = { l: 20, r: 20, t: 40, b: 40 };
+    layout.margin = { l: 20, r: 20, t: 20, b: 20 };
+    // A slice too small for its text at a size one can read has none: the legend names it, a hover counts it.
+    layout.uniformtext = { minsize: PIE_TEXT_SIZE - 1, mode: 'hide' };
     // No explicit `layout.height`: the render slot owns the box. A pixel height
     // here overflows the sidebar preview (painting over the Expand button and
     // swallowing its clicks) and leaves a dead band in the expanded overlay,
     // because Plotly stops autosizing as soon as a height is given.
-
-    // Add page name annotations
-    layout.annotations = pageData.map((pd, index) => {
-      const col = index % cols;
-      const row = Math.floor(index / cols);
-      const xGap = 0.05, yGap = 0.08;
-      const xSize = (1 - xGap * (cols - 1)) / cols;
-      const ySize = (1 - yGap * (rows - 1)) / rows;
-      const xStart = col * (xSize + xGap);
-      const yStart = 1 - (row + 1) * (ySize + yGap) + yGap;
-
-      return {
-        text: `<b>${escapeHtml(pd.pageName ?? '')}</b>`,
-        x: xStart + xSize / 2,
-        y: yStart + ySize + 0.02,
-        xref: 'paper', yref: 'paper',
-        showarrow: false,
-        font: { family: theme.fontFamily, size: 11, color: theme.textStrong }
-      };
-    });
-
     return layout;
   },
 
@@ -131,25 +157,14 @@ const pieplotDefinition = {
     return PlotFactory.render({ definition: this, pageData, options, container, layoutEngine });
   },
 
-  async update(figure, pageData, options, layoutEngine) {
-    // Pie charts need full re-render when domain layouts change
-    const Plotly = await createMinimalPlotly();
-    if (!Plotly || typeof Plotly.purge !== 'function') {
-      throw new TypeError('Pie plot updates require Plotly.purge()');
-    }
-    Plotly.purge(figure);
-    return this.render(pageData, options, figure, layoutEngine);
-  },
-
   exportCSV(pageData, options) {
-    const rows = [];
-    for (const pd of pageData) {
-      const { labels, values } = processCategories(pd.values, options);
-      const total = values.reduce((s, v) => s + v, 0);
-      for (let i = 0; i < labels.length; i++) {
-        rows.push({ page: pd.pageName, category: labels[i], count: values[i], percent: ((values[i] / total) * 100).toFixed(2) });
-      }
-    }
+    const { slices, counts } = pieSlices(pageData, options);
+    const rows = pageData.flatMap((pd, page) => {
+      const total = sum(counts[page]);
+      return slices.map(({ name }, slice) => ({
+        page: pd.pageName, category: name, count: counts[page][slice], percent: (total > 0 ? (counts[page][slice] / total) * 100 : 0).toFixed(2)
+      }));
+    });
     return { rows, columns: ['page', 'category', 'count', 'percent'], metadata: { plotType: 'pieplot', pageCount: pageData.length, maxCategories: options.maxCategories, exportDate: new Date().toISOString() } };
   }
 };

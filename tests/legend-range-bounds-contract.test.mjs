@@ -51,6 +51,17 @@ test('a typed bound is exact, in the data range, or not read', () => {
   assert.equal(parseBound('-5', { min: 0, max: 1 }), 0);
   assert.equal(parseBound('2e9', { min: 0, max: 1 }), 1);
   assert.equal(parseBound('', { min: 0, max: 1 }), null);
-  assert.equal(parseBound('1,234.5', { min: 0, max: 1e5 }), null);
   assert.equal(boundText(1234.5), '1234.5');
+});
+
+test('a typed comma separates thousands where the data reach them, and decimals elsewhere', () => {
+  const counts = { min: 501, max: 79534 };
+  assert.equal(parseBound('20,000', counts), 20000);
+  assert.equal(parseBound(' 1,234.5 ', counts), 1234.5);
+  assert.equal(parseBound('-2,500', { min: -5000, max: 10 }), -2500);
+  assert.equal(parseBound('1,234,567', { min: 0, max: 2e6 }), 1234567);
+  assert.equal(parseBound('612,5', counts), 612.5, 'no group of three: a decimal comma');
+  assert.equal(parseBound('0,125', { min: 0, max: 5000 }), 0.125, 'a leading 0 heads no group');
+  assert.equal(parseBound('12,345', { min: 0, max: 100 }), 12.345);
+  assert.equal(parseBound('12,34,567', counts), null);
 });

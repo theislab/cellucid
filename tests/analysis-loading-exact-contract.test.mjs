@@ -71,7 +71,7 @@ test('dataset reset generation-isolates old cache and pending-request settlement
   older.resolve(['old-dataset']);
   await assert.rejects(
     olderRequest,
-    /analysis data request.*invalidated|invalidated.*analysis data request/i,
+    { code: 'analysis-read-invalidated' },
   );
   assert.equal(
     layer._dataCache.has('same-request'),
@@ -136,9 +136,7 @@ test('observation fields load only through the DataState lease, never a second l
   };
 
   const result = await layer.fetchBulkObsFields({
-    pageIds: ['page-1'],
     obsFields: ['score'],
-    subsetPages: false,
   });
 
   assert.deepEqual(loadedThroughLease, ['score']);
@@ -177,7 +175,7 @@ test('DataLayer rejects unknown variable and page identities', async t => {
   await t.test('variable type', () => {
     assert.throws(
       () => layer.getAvailableVariables('legacy-variable'),
-      /unknown variable type.*legacy-variable/i,
+      { code: 'analysis-variable-type' },
     );
   });
 
@@ -186,9 +184,29 @@ test('DataLayer rejects unknown variable and page identities', async t => {
     layer.getPages = () => [];
     assert.throws(
       () => layer.getCellIndicesForPage('unknown'),
-      /page not found.*unknown/i,
+      { code: 'analysis-page-not-found' },
     );
   });
+});
+
+test('a field the person deleted is no variable to analyse until restored, and a shown field of its name is the one', () => {
+  const clusters = { key: 'clusters', kind: 'category', categories: ['a', 'b'], loaded: true, _isDeleted: true };
+  const merged = { key: 'clusters (merged)', kind: 'category', categories: ['a'], loaded: true, _isUserDefined: true };
+  const score = { key: 'score', kind: 'continuous', loaded: true, _isDeleted: true };
+  const layer = bareDataLayer({ obsData: { fields: [clusters, merged, score] } });
+  const listed = type => layer.getAvailableVariables(type).map(variable => variable.key);
+  assert.deepEqual(listed('categorical_obs'), ['clusters (merged)']);
+  assert.deepEqual(listed('continuous_obs'), []);
+  assert.equal(layer.getVariableInfo('categorical_obs', 'clusters'), null);
+  assert.equal(layer.getVariableInfo('continuous_obs', 'score'), null);
+  // Restored, it is listed and found again.
+  delete clusters._isDeleted;
+  assert.deepEqual(listed('categorical_obs'), ['clusters', 'clusters (merged)']);
+  assert.equal(layer.getVariableInfo('categorical_obs', 'clusters')._fieldIndex, 0);
+  // Deleted again and its name given to the merged field: the name finds the field shown.
+  clusters._isDeleted = true;
+  merged.key = 'clusters';
+  assert.equal(layer.getVariableInfo('categorical_obs', 'clusters')._fieldIndex, 1);
 });
 
 test('DataLayer field loading propagates hook failures and rejects absent ownership', async t => {
@@ -218,7 +236,7 @@ test('DataLayer field loading propagates hook failures and rejects absent owners
         0,
         'obs',
       ),
-      /observation field loader is unavailable/i,
+      { code: 'analysis-field-loader' },
     );
   });
 });
@@ -233,7 +251,7 @@ test('DataLayer rejects missing variables and pages instead of returning partial
         variableKey: 'Missing Gene',
         pageIds: ['page-1'],
       }),
-      /variable not found.*Missing Gene/i,
+      { code: 'analysis-field-not-found' },
     );
   });
 
@@ -259,7 +277,7 @@ test('DataLayer rejects missing variables and pages instead of returning partial
         variableKey: 'score',
         pageIds: ['missing-page'],
       }),
-      /page not found.*missing-page/i,
+      { code: 'analysis-page-not-found' },
     );
   });
 });
@@ -288,7 +306,7 @@ test('DataLayer rejects scientific index and category-code substitution', async 
         variableKey: 'score',
         pageIds: ['page-1'],
       }),
-      /cell index 1.*outside.*length 1/i,
+      { code: 'analysis-cell-outside-field' },
     );
   });
 
@@ -316,53 +334,7 @@ test('DataLayer rejects scientific index and category-code substitution', async 
         variableKey: 'cell_type',
         pageIds: ['page-1'],
       }),
-      /category code 2.*outside.*1 categor/i,
-    );
-  });
-});
-
-test('bulk observation projection rejects out-of-range page membership', async t => {
-  await t.test('continuous field', async () => {
-    const layer = bareDataLayer();
-    layer.getAvailableVariables = type => (
-      type === 'continuous_obs' ? [{ key: 'score' }] : []
-    );
-    layer.ensureObsFieldLoaded = async () => ({
-      fieldIndex: 0,
-      kind: 'continuous',
-      values: Float32Array.of(4.5),
-    });
-    layer.getCellIndicesForPage = () => [1];
-
-    await assert.rejects(
-      layer.fetchBulkObsFields({
-        pageIds: ['page-1'],
-        obsFields: ['score'],
-      }),
-      /cell index 1.*outside.*score.*length 1/i,
-    );
-  });
-
-  await t.test('categorical field', async () => {
-    const layer = bareDataLayer();
-    layer.getAvailableVariables = type => (
-      type === 'categorical_obs' ? [{ key: 'cell_type' }] : []
-    );
-    layer.ensureObsFieldLoaded = async () => ({
-      fieldIndex: 0,
-      kind: 'category',
-      codes: Uint16Array.of(0),
-      categories: ['T cell'],
-      colors: {},
-    });
-    layer.getCellIndicesForPage = () => [1];
-
-    await assert.rejects(
-      layer.fetchBulkObsFields({
-        pageIds: ['page-1'],
-        obsFields: ['cell_type'],
-      }),
-      /cell index 1.*outside.*cell_type.*length 1/i,
+      { code: 'analysis-code-outside-categories' },
     );
   });
 });
@@ -379,34 +351,6 @@ test('all public DataLayer page records preserve prototype-named page identities
     );
     return layer;
   };
-
-  await t.test('observation field pages and pageData', async () => {
-    const layer = createLayer();
-    layer.getAvailableVariables = type => (
-      type === 'continuous_obs' ? [{ key: 'score' }] : []
-    );
-    layer.ensureObsFieldLoaded = async () => ({
-      fieldIndex: 0,
-      kind: 'continuous',
-      values: Float32Array.from(
-        { length: PROTOTYPE_PROPERTY_NAMES.length },
-        (_value, index) => index,
-      ),
-    });
-    const result = await layer.fetchBulkObsFields({
-      pageIds: PROTOTYPE_PROPERTY_NAMES,
-      obsFields: ['score'],
-    });
-    assertExactOrdinaryRecord(
-      result.pageData,
-      PROTOTYPE_PROPERTY_NAMES,
-    );
-    assertExactOrdinaryRecord(result.fields, ['score']);
-    assertExactOrdinaryRecord(
-      result.fields.score,
-      ['kind', 'categories', ...PROTOTYPE_PROPERTY_NAMES],
-    );
-  });
 
   await t.test('category-count page records', async () => {
     const layer = createLayer();
@@ -443,9 +387,7 @@ test('sequential observation loading publishes the same raw field contract', asy
   });
 
   const result = await layer.fetchBulkObsFields({
-    pageIds: ['page-1'],
     obsFields: ['score'],
-    subsetPages: false,
   });
 
   assert.equal(result.stats.fieldsLoaded, 1);
@@ -471,9 +413,7 @@ test('sequential DataLayer analysis preserves prototype-named fields and categor
     });
 
     const result = await layer.fetchBulkObsFields({
-      pageIds: ['page-1'],
       obsFields: PROTOTYPE_PROPERTY_NAMES,
-      subsetPages: false,
     });
     assert.equal(result.stats.fieldsLoaded, PROTOTYPE_PROPERTY_NAMES.length);
     assertExactOrdinaryRecord(result.fields, PROTOTYPE_PROPERTY_NAMES);
@@ -500,25 +440,3 @@ test('sequential DataLayer analysis preserves prototype-named fields and categor
   });
 });
 
-test('raw categorical publication rejects an invalid selected code', async () => {
-  const layer = bareDataLayer();
-  layer.getAvailableVariables = type => (
-    type === 'categorical_obs' ? [{ key: 'cell_type' }] : []
-  );
-  layer.ensureObsFieldLoaded = async () => ({
-    fieldIndex: 0,
-    kind: 'category',
-    codes: Uint16Array.of(1),
-    categories: ['T cell'],
-    colors: {},
-  });
-
-  await assert.rejects(
-    layer.fetchBulkObsFields({
-      pageIds: ['page-1'],
-      obsFields: ['cell_type'],
-      subsetPages: false,
-    }),
-    /category code 1.*cell_type.*outside 1 categor/i,
-  );
-});

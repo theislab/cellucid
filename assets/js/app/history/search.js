@@ -1,5 +1,5 @@
 /**
- * @fileoverview Searching a tracker's steps (`history.search`):
+ * @fileoverview Searching a history's steps (`history.search`):
  * words in a step's label and sentence, its parameters, its
  * notes and its bookmark (any case, every word), and filters by who took it,
  * what its action changes, the domain it changed, notes, bookmarks, flags,
@@ -9,7 +9,7 @@
  * @module app/history/search
  */
 
-import { idNumber } from './model.js';
+import { idNumber, onlyArranged } from './model.js';
 
 /** Who took a step, as the search names it (`person`, `agent`, `python`, `r`, `replay`, `outside`, or another origin). */
 function searchByOf(step) {
@@ -21,8 +21,13 @@ function searchByOf(step) {
   });
 }
 
-/** What a step's action changes, as the search names it: its catalog effect (`state`, `view`, `layout`), or `state`. */
+/**
+ * What a step changed, as the search names it: `layout` for one that only
+ * arranged the page, else its action's catalog effect (`state`, `view`,
+ * `layout`), or `state`.
+ */
 function searchKindOf(step, effectOf) {
+  if (onlyArranged(step)) return 'layout';
   if (step.type !== null && step.type !== undefined) {
     const effect = effectOf(step.type);
     if (effect === 'view' || effect === 'layout') return effect;
@@ -72,18 +77,18 @@ export function stepMatches(step, criteria, { effectOf = () => null, isStale = (
 }
 
 /**
- * The steps of `tracker` that match, in step order.
+ * The steps of `history` that match, in step order.
  *
- * @param {object} tracker - live
+ * @param {object} history - live
  * @param {object} criteria - `stepMatches`
  * @param {{catalog?: object, isStale?: (stepId: string) => boolean}} [context]
  * @returns {string[]}
  */
-export function searchSteps(tracker, criteria, { catalog = null, isStale = () => false } = {}) {
+export function searchSteps(history, criteria, { catalog = null, isStale = () => false } = {}) {
   const words = searchWords(criteria.text);
   const effectOf = type => (catalog?.has?.(type) ? catalog.get(type).effect : null);
   const out = [];
-  for (const step of tracker.steps.values()) {
+  for (const step of history.steps.values()) {
     if (stepMatches(step, criteria, { effectOf, isStale, words })) out.push(step.id);
   }
   return out.sort((a, b) => idNumber(a) - idNumber(b));

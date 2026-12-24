@@ -8,8 +8,8 @@
  *
  * 1. **Where it goes.** A person's save asks where (`ask.where`, the State
  *    panel's Save dialog): into the folder where that is offered
- *    (`folderOffer`: a browser that writes into a folder of this computer, a
- *    Zarr folder opened from this computer, its handle held), else one line
+ *    (`folderOffer`: a browser that writes into a folder of this computer, an
+ *    AnnData Zarr folder opened from this computer, its handle held), else one line
  *    says why and the copy is saved. An agent's or a host's says it
  *    (`in_place`, false when left out); `in_place` where it is not offered is
  *    refused with that line.
@@ -41,7 +41,7 @@
  *      page is not busy meanwhile (`actions/dispatcher.js` `idle`).
  * 2. **What it writes.** What is shown is what is saved: the history's
  *    paused changes become a step first, as Share writes them
- *    (`session-serializer.js` `writeShare`, whose "Current state only" file
+ *    (`session-serializer.js` `writeShare`, whose "Current state" file
  *    names the provenance by its SHA-256). The head's state is planned
  *    against the dataset as stored (`exports/anndata-copy.js`, reading through
  *    `BaseAnnDataAdapter.readCopyTarget`: the obs columns, those the plan
@@ -83,18 +83,21 @@ import { CancellableJob } from '../jobs/cancellable-job.js';
 import { analysesApplied, chooseStep, geneSetFrame, inPlaceSummary, planAnnDataCopy, unwritableName } from './exports/anndata-copy.js';
 import { pathTo, valuesAt } from './tree.js';
 import { requireElementKey } from '../../data/anndata/write/names.js';
+import { elementPath } from '../../data/anndata/element-slots.js';
+import { elementNameAt } from '../../data/anndata/missing-parts.js';
 import { findField, loadField } from '../state/domains/fields.js';
 import { geneIdentities } from '../analysis/shared/gene-sets.js';
 import { keepWrittenFolder, localHandlesAvailable, writePermission } from '../library/local-file-handles.js';
 import { cancelled, isCancellation, onAbort, throwIfAborted } from '../../utils/abort.js';
-import { formatBytes, formatCountOf } from '../../utils/format-units.js';
+import { formatBytes, formatCount, formatCountOf, formatDuration } from '../../utils/format-units.js';
 import { pageVersion } from '../utils/page-version.js';
 import { failureSentence, joinFailure, sayFailure } from '../../utils/errors.js';
 import { folderChangesOf } from '../../utils/error-wire.js';
-import { fileFormatOfName, inputFormat } from '../../data/input-formats.js';
+import { fileFormatOfName, isWrittenInPlace } from '../../data/input-formats.js';
 import { sha256Hex } from '../../utils/sha256.js';
 import { safeFileName } from '../utils/download.js';
 import { openFileWritable } from '../../utils/file-writable.js';
+import { PLACES, placePath } from '../../words/place-names.js';
 
 /** The ending every copy's file has (`.zarr.zip` only: a Zarr writer is small, an HDF5 one is not; 33_decisions_actions_domains_and_history.md). */
 const ANNDATA_COPY_SUFFIX = '.zarr.zip';
@@ -114,13 +117,35 @@ export const IN_PLACE_REASONS = Object.freeze({
     sentence: 'Saving into the folder needs Chrome or Edge, which can write to a folder on this computer.',
   }),
   kind: Object.freeze({
-    line: 'Only a Zarr folder opened from this computer.',
-    sentence: 'Only a Zarr folder opened from this computer can be added to.',
+    line: 'Only an AnnData Zarr folder opened from this computer.',
+    sentence: 'Only an AnnData Zarr folder opened from this computer can be added to.',
   }),
-  handle: Object.freeze({ line: 'Open the folder with Open… first.', sentence: 'Open the folder with Open… to save into it.' }),
+  // An AnnData has one feature axis: what a save adds to the proteins has a place only in a file of modalities, which the copy is.
+  tables: Object.freeze({
+    line: 'Its proteins are a table: save a copy.',
+    sentence: 'The proteins or hashtags of this AnnData are a table beside its genes, with no place of their own to add to. Leave in_place out: the copy keeps them as a modality (MuData).',
+  }),
+  part: Object.freeze({
+    line: 'Only some droplets of the folder are open.',
+    sentence: 'Only some droplets of the folder are open, and a save into it writes a row for each: save a copy.',
+  }),
+  // Named by its place: the State section's Session has an Open… too.
+  handle: Object.freeze({
+    line: `Open the folder with ${PLACES.openData.name} › Open… first.`,
+    sentence: `Open the folder with ${placePath(PLACES.session, PLACES.openData)} › Open… to save into it.`,
+  }),
 });
 /** Why a save into the folder stops before it writes: the browser did not allow writing. */
 const refusedWriteLine = folder => `The browser did not allow writing to ${folder}.`;
+
+/** The one line of a save that is done: how long it took, how much it wrote and how many items it left out. */
+function savedLine(job, bytes, leftOut) {
+  return [
+    `Saved in ${formatDuration(performance.now() - job.startedAt)}`,
+    bytes === null ? null : formatBytes(bytes),
+    leftOut.length === 0 ? null : `${formatCount(leftOut.length)} left out`,
+  ].filter(Boolean).join(' · ');
+}
 
 /** A file name for the copy of a dataset named `name`. */
 export function copyFileName(name) {
@@ -135,7 +160,7 @@ export function copyFileName(name) {
 export function copyFileNamed(file) {
   const safe = safeFileName(file);
   const format = fileFormatOfName(safe);
-  return (format?.format === 'zarr' || format?.format === 'mudata-zarr') && format.layout === 'zip' ? safe : `${safe}${ANNDATA_COPY_SUFFIX}`;
+  return isWrittenInPlace(format?.format) && format.layout === 'zip' ? safe : `${safe}${ANNDATA_COPY_SUFFIX}`;
 }
 
 /**
@@ -144,10 +169,12 @@ export function copyFileNamed(file) {
  * file's `move()`, which the save's commit is: a platform limit of the
  * others), the dataset is an AnnData or MuData Zarr folder (a format whose
  * container is Zarr, `data/input-formats.js`, opened as a folder) opened
- * from this computer (a served store is no folder of the person's), and the
- * page holds that folder's handle. Else why not (`IN_PLACE_REASONS`).
+ * from this computer (a served store is no folder of the person's) that
+ * keeps no proteins or hashtags as a table (`data/anndata/views/feature-tables.js`),
+ * and the page holds that folder's handle, with every row of it open. Else
+ * why not (`IN_PLACE_REASONS`).
  *
- * @param {{openedStore?: () => {format: string|null, layout: string|null, interruptedSave: boolean}}} source - The adapter
+ * @param {{openedStore?: () => {format: string|null, layout: string|null, featureTables: boolean, interruptedSave: boolean, someDroplets?: boolean}}} source - The adapter
  * @param {FileSystemHandle|null} handle - The dataset's own file or folder, when the page holds it
  * @param {{here: boolean, view?: Window|typeof globalThis}} where - `here`: the dataset was opened from this computer
  * @returns {{reason: {line: string, sentence: string}|null, folder: FileSystemDirectoryHandle|null, name: string|null,
@@ -157,7 +184,9 @@ export function folderOffer(source, handle, { here, view = globalThis }) {
   const none = reason => ({ reason, folder: null, name: null, interrupted: false });
   if (!localHandlesAvailable(view) || typeof view.FileSystemFileHandle?.prototype?.move !== 'function') return none(IN_PLACE_REASONS.browser);
   const opened = typeof source?.openedStore === 'function' ? source.openedStore() : null;
-  if (!here || opened === null || opened.layout !== 'folder' || inputFormat(opened.format ?? '')?.container !== 'zarr') return none(IN_PLACE_REASONS.kind);
+  if (!here || opened === null || opened.layout !== 'folder' || !isWrittenInPlace(opened.format)) return none(IN_PLACE_REASONS.kind);
+  if (opened.featureTables === true) return none(IN_PLACE_REASONS.tables);
+  if (opened.someDroplets) return none(IN_PLACE_REASONS.part);
   if (handle?.kind !== 'directory') return none(IN_PLACE_REASONS.handle);
   return { reason: null, folder: /** @type {FileSystemDirectoryHandle} */ (handle), name: handle.name, interrupted: opened.interruptedSave === true };
 }
@@ -185,7 +214,7 @@ async function openDestination({ name, useDialog, own, createSpool, download, wa
     }
     if (handle !== null) {
       if (own !== null && typeof handle.isSameEntry === 'function' && await handle.isSameEntry(own)) {
-        throw new ActionRefused('That is the file this dataset is open from; a copy is always saved as a new file, so choose another name.', { code: 'refused' });
+        throw new ActionRefused('That is the file this dataset is open from; a copy is always saved as a new file, so choose another name.', { code: 'copy-onto-source' });
       }
       const writable = await openFileWritable(handle);
       return {
@@ -232,6 +261,12 @@ function leftOutLines(plan, notes) {
     ...plan.rows.filter(row => row.status === 'not-applied').map(row => `${row.name}: ${row.note}`),
     ...notes,
   ];
+}
+
+/** The parts the dataset lacks, as the copy's reads met them, in lines: the copy holds what they were read as. */
+function missingLines(source) {
+  return (source.missingParts?.()?.elements ?? []).map(({ element, parts }) =>
+    `${elementNameAt(element)}: ${formatCountOf(parts, 'part')} missing where the dataset is read from, written as zero.`);
 }
 
 /**
@@ -304,14 +339,14 @@ export function provideAnnDataCopyAction({
     const { meta, waitOnPerson } = context;
     const history = histories.current();
     if (history === null || history.active === null) {
-      throw new ActionRefused('A copy with this state is saved once a dataset is open.', { code: 'unavailable', type: 'history.anndata.save' });
+      throw new ActionRefused('A copy with this state is saved once a dataset is open.', { code: 'no-dataset-open', type: 'history.anndata.save' });
     }
     const source = adapter();
     if (source === null || typeof source.writeAnnDataCopy !== 'function') {
-      throw new ActionRefused('This dataset cannot be saved as an AnnData copy.', { code: 'unavailable', type: 'history.anndata.save' });
+      throw new ActionRefused('This dataset cannot be saved as an AnnData copy.', { code: 'copy-not-offered', type: 'history.anndata.save' });
     }
     if (running !== null) {
-      throw new ActionRefused('A copy is being saved: wait for it, or cancel it on its card.', { code: 'busy', type: 'history.anndata.save' });
+      throw new ActionRefused('A copy is being saved: wait for it, or cancel it on its card.', { code: 'copy-running', type: 'history.anndata.save' });
     }
     const own = await sourceHandle().catch(() => null);
     const offer = folderOffer(source, own, { here: openedHere() });
@@ -323,7 +358,7 @@ export function provideAnnDataCopyAction({
     if (params.in_place === undefined && meta.origin === 'user' && ask !== null) {
       intoFolder = await waitOnPerson(ask.where({ folder: offer.name, line: offer.reason?.line ?? null, interrupted: offer.interrupted })) === 'folder';
     }
-    if (intoFolder && offer.reason !== null) throw new ActionRefused(offer.reason.sentence, { code: 'unavailable', type: 'history.anndata.save' });
+    if (intoFolder && offer.reason !== null) throw new ActionRefused(offer.reason.sentence, { code: 'copy-folder-not-offered', type: 'history.anndata.save' });
     if (!intoFolder) return saveCopy(params, context, { history, source, own, overwrite });
     // The person may take the copy instead once told what the folder cannot hold: it is saved inside that click.
     const saved = await saveIntoFolder(params, context, { history, source, offer });
@@ -337,15 +372,15 @@ export function provideAnnDataCopyAction({
    */
   async function planHead(history, source, job, { inPlace, overwrite = false }) {
     job.step(inPlace ? 'Planning the save' : 'Planning the copy');
-    // What is shown is what is saved; the "Current state only" file names it.
+    // What is shown is what is saved; the "Current state" file names it.
     const { blob: stateFile } = await serializer.writeShare({ choice: STATE_DEFAULTS, signal: job.signal });
     const sessionSha256 = await sha256Hex(new Uint8Array(await stateFile.arrayBuffer()));
-    if (histories.current() !== history) throw new ActionRefused('Another dataset was opened while the copy was being planned; nothing was saved.', { code: 'refused' });
+    if (histories.current() !== history) throw new ActionRefused('Another dataset was opened while the copy was being planned; nothing was saved.', { code: 'copy-dataset-changed' });
     const unhold = history.pool.hold();
     let loaded = () => {};
     try {
       const snapshot = history.snapshot();
-      const choice = chooseStep(snapshot.trackers, { activeTracker: snapshot.activeTracker });
+      const choice = chooseStep(snapshot.histories, { activeHistory: snapshot.activeHistory });
       const hashes = valuesAt(choice.live, choice.step);
       // In place, what every step from the opening mounted: an element of a result the state removed since goes.
       const path = inPlace ? [...new Set(pathTo(choice.live, choice.step).map(step => step.after?.computed).filter(hash => typeof hash === 'string'))] : [];
@@ -377,11 +412,13 @@ export function provideAnnDataCopyAction({
       };
       const target = {
         nObs: stored.nObs,
+        modalities: stored.modalities,
         obsColumns: stored.obsColumns,
-        modalityColumns: new Set(stored.modalityColumns),
-        unsKeys: stored.unsKeys,
         keysOf: ({ slot, modality }) => stored.elements[slot]?.[modality ?? ''] ?? [],
-        carried: here,
+        columnsOf: element => stored.tables[elementPath(element)] ?? null,
+        // What the copy writes is what the page shows of a result, by the code behind it.
+        carried: ({ id }) => (here(id) ? computed.statusOf(id).code : null),
+        scopeCells: digest => source.scopeCells(digest),
         computedColumn: element => readColumn(element.key, notMade),
         colors: async column => {
           const read = await source.readCopyTarget([], { signal: job.signal, owner: job.id, colors: [column], without: mounted.map(refOf) });
@@ -399,13 +436,13 @@ export function provideAnnDataCopyAction({
           return records.get(key);
         },
         // The mapped matrix's genes are named as the data mapping names them; another matrix's by its var names.
-        geneIdOf: matrix => (matrix === (mapping?.expression ?? 'X') ? geneIdentities(state.varData).idOf : name => name),
+        geneIdOf: mapped => (mapped ? geneIdentities(state.varData).idOf : name => name),
         known: identity?.kept ?? null,
         column: column => readColumn(column, mounted.map(refOf)),
         copiedValues: async field => {
           const ref = { source: field.source, user: field.id };
           const found = findField(state, ref);
-          if (found === null) throw new Error(`The field "${field.key}" is not open, so its values cannot be copied.`);
+          if (found === null) throw Object.assign(new Error(`The field "${field.key}" is not open, so its values cannot be copied.`), { code: 'copy-field-not-open' });
           await loadField(state, ref, found, job.signal);
           const values = found.field.values;
           const cells = new Uint32Array(values.length);
@@ -415,11 +452,11 @@ export function provideAnnDataCopyAction({
         geneNames: geneNamesOf(state, mapping),
       };
       if (identity !== null && identity !== undefined && identity.nOriginal !== stored.nObs) {
-        throw new ActionRefused(`The dataset's file holds ${formatCountOf(stored.nObs, 'cell')} and the open dataset ${formatCountOf(identity.nOriginal, 'cell')}; open it again to save a copy.`, { code: 'refused' });
+        throw new ActionRefused(`The dataset's file holds ${formatCountOf(stored.nObs, 'cell')} and the open dataset ${formatCountOf(identity.nOriginal, 'cell')}; open it again to save a copy.`, { code: 'copy-file-other-cells' });
       }
       const made = await planAnnDataCopy({ choice, valueOf, target, sessionSha256, version: version() ?? 'unknown', inPlace, mountedOnPath, overwrite });
       const refusal = unwritableName(made.plan, requireElementKey);
-      if (refusal !== null) throw new ActionRefused(refusal, { code: 'refused' });
+      if (refusal !== null) throw new ActionRefused(refusal, { code: 'copy-name-unwritable' });
       return { ...made, nObs: stored.nObs };
     } finally {
       loaded();
@@ -430,10 +467,10 @@ export function provideAnnDataCopyAction({
   /** The result every save answers: the step applied, and the plan's rows. */
   function outcome(history, made, leftOut) {
     const idName = record => ({ id: record.id, name: record.name });
-    const tracker = history.trackerRecord(made.plan.tracker);
+    const tree = history.historyRecord(made.plan.history);
     return {
-      tracker: idName(tracker),
-      branch: idName(tracker.branches.find(branch => branch.id === made.plan.branch)),
+      history: idName(tree),
+      branch: idName(tree.branches.find(branch => branch.id === made.plan.branch)),
       step: made.plan.step,
       applied: made.provenance !== null,
       rows: made.plan.rows.map(({ kind, name: rowName, status, cells, note }) => ({ kind, name: rowName, status, cells, note })),
@@ -461,7 +498,7 @@ export function provideAnnDataCopyAction({
    * finished (the folder changed since), remove its record, so the next save writes into the folder as it is now.
    */
   function remedyOf(error, source, { folder, name }) {
-    if (error?.code !== 'INTERRUPTED_CHANGED') return null;
+    if (error?.code !== 'folder-changed-since-interrupted') return null;
     return {
       label: 'Remove the record',
       run: async () => {
@@ -475,14 +512,14 @@ export function provideAnnDataCopyAction({
     };
   }
 
-  async function saveCopy(params, { signal, meta, confirm, waitOnPerson }, { history, source, own, overwrite }) {
+  async function saveCopy(params, { signal, meta, confirm, waitOnPerson, saveFile }, { history, source, own, overwrite }) {
     // An agent is asked first (`writes-file`); a person's own click needs no question.
     await confirm(null);
     // The dialog first, while the person's click still lets the page open it.
     const name = params.file === undefined ? copyFileName(datasetFacts()?.name ?? null) : copyFileNamed(params.file);
     const userActivated = globalThis.navigator?.userActivation?.isActive ?? true;
     const destination = await openDestination({
-      name, useDialog: meta.origin === 'user' && userActivated, own, createSpool, download, waitOnPerson,
+      name, useDialog: meta.origin === 'user' && userActivated, own, createSpool, download: saveFile ?? download, waitOnPerson,
     });
     const job = newJob();
     running = job;
@@ -500,12 +537,12 @@ export function provideAnnDataCopyAction({
       throwIfAborted(job.signal);
       await destination.finish();
       written = true;
-      const leftOut = leftOutLines(made.plan, [...made.leftOut, ...result.notes]);
+      const leftOut = leftOutLines(made.plan, [...made.leftOut, ...result.notes, ...missingLines(source)]);
       // A change is a row written, replaced or taken off the copy (an element by groups the save changed).
       const wrote = made.plan.rows.filter(row => row.status === 'write' || row.status === 'replace' || row.status === 'remove').length;
       const summary = `Saved ${destination.name} (${formatBytes(result.bytes)}): ${wrote === 0 ? 'nothing new applied' : `${formatCountOf(wrote, 'change')} applied`}`
-        + `${leftOut.length === 0 ? '' : `, ${formatCountOf(leftOut.length, 'item')} left out (see Details)`}.`;
-      job.succeed(summary, { details: leftOut.length === 0 ? '' : `Left out:\n${leftOut.map(line => `• ${line}`).join('\n')}` });
+        + `${leftOut.length === 0 ? '' : `, ${formatCountOf(leftOut.length, 'item')} left out`}.`;
+      job.succeed(summary, { line: savedLine(job, result.bytes, leftOut), details: leftOut.length === 0 ? '' : `Left out:\n${leftOut.map(line => `• ${line}`).join('\n')}` });
       return {
         file: destination.name,
         to: destination.to,
@@ -541,7 +578,7 @@ export function provideAnnDataCopyAction({
       } else {
         await confirmDatasetWrite(inPlaceSentence(name, summary));
       }
-      if (!await writePermission(folder, { waitOnPerson })) throw new ActionRefused(refusedWriteLine(name), { code: 'refused', type: 'history.anndata.save' });
+      if (!await writePermission(folder, { waitOnPerson })) throw new ActionRefused(refusedWriteLine(name), { code: 'copy-folder-not-writable', type: 'history.anndata.save' });
       job.step('Writing into the folder');
       // A cancel is the writer's to answer: past its commit it finishes, and resolves.
       let result;
@@ -573,8 +610,8 @@ export function provideAnnDataCopyAction({
         result.removed.length > 0 ? `${result.removed.length} removed` : null,
       ].filter(part => part !== null);
       job.succeed(`Saved into ${name}: ${counted.length === 0 ? 'nothing new applied' : counted.join(', ')}`
-        + `${leftOut.length === 0 ? '' : `, ${formatCountOf(leftOut.length, 'item')} left out (see Details)`}.`,
-      { details: leftOut.length === 0 ? '' : `Left out:\n${leftOut.map(line => `• ${line}`).join('\n')}` });
+        + `${leftOut.length === 0 ? '' : `, ${formatCountOf(leftOut.length, 'item')} left out`}.`,
+      { line: savedLine(job, null, leftOut), details: leftOut.length === 0 ? '' : `Left out:\n${leftOut.map(line => `• ${line}`).join('\n')}` });
       return {
         file: name,
         to: 'folder',

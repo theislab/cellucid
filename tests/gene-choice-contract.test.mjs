@@ -16,11 +16,13 @@ import test from 'node:test';
 import {
   GeneUnavailableError,
   describeUnavailableGene,
-  ensemblStableId,
-  rankGeneMatches,
+  otherNamesOf,
+  rankGenesNamed,
   resolveExactGene,
   resolveTypedGene,
 } from '../assets/js/app/utils/gene-lookup.js';
+import { identitiesOf } from '../assets/js/data/gene-names.js';
+import { ensemblStableId } from '../assets/js/data/gene-sets/ensembl-id.js';
 import { createGeneIndex, resolveGenes } from '../assets/js/app/analysis/shared/gene-sets.js';
 import {
   createFieldInteractionOwner,
@@ -42,7 +44,10 @@ import {
 } from './helpers/gene-selector-harness.mjs';
 
 const lower = keys => keys.map(key => key.toLowerCase());
-const ranked = (keys, query) => rankGeneMatches(lower(keys), query).map(index => keys[index]);
+const ranked = (keys, query, others = null) => rankGenesNamed({ keys, loweredKeys: lower(keys), others }, query).matches.map(({ position }) => keys[position]);
+
+/** The rows the open list shows, each as it reads. */
+const rowsOf = dom => dom.geneDropdown.querySelectorAll('.dropdown-item').map(row => row.readText());
 
 /** Every notification shown from now on, as `[type, message]`. */
 function recordNotifications(t) {
@@ -107,17 +112,26 @@ test('an Ensembl accession finds its gene under any version', () => {
 });
 
 test('a typed name resolves to the best match, or to why there is none', () => {
-  const loweredKeys = lower(['TNFAIP3', 'TNF', 'AC058791.1']);
-  const listed = { loweredKeys, pending: false, failure: null };
+  const keys = ['TNFAIP3', 'TNF', 'AC058791.1'];
+  const listed = { keys, loweredKeys: lower(keys), pending: false, failure: null };
   assert.deepEqual(resolveTypedGene('tnf', listed), { kind: 'match', position: 1 });
   assert.deepEqual(resolveTypedGene('AC058791.1', listed), { kind: 'match', position: 2 });
   assert.deepEqual(resolveTypedGene('  ', listed), { kind: 'empty' });
-  assert.deepEqual(resolveTypedGene('NOTAGENE', listed), { kind: 'absent' });
+  assert.deepEqual(resolveTypedGene('NOTAGENE', listed), { kind: 'absent', meant: [] });
   // Before the gene names are read, nothing typed can choose a gene.
-  assert.deepEqual(resolveTypedGene('tnf', { loweredKeys: [], pending: true, failure: null }), { kind: 'pending' });
+  assert.deepEqual(resolveTypedGene('tnf', { keys: [], loweredKeys: [], pending: true, failure: null }), { kind: 'pending' });
   const failure = new Error('the var index could not be read');
-  assert.deepEqual(resolveTypedGene('tnf', { loweredKeys: [], pending: false, failure }), { kind: 'failed' });
-  assert.deepEqual(resolveTypedGene('tnf', { loweredKeys: [], pending: false, failure: null }), { kind: 'no-genes' });
+  assert.deepEqual(resolveTypedGene('tnf', { keys: [], loweredKeys: [], pending: false, failure }), { kind: 'failed' });
+  assert.deepEqual(resolveTypedGene('tnf', { keys: [], loweredKeys: [], pending: false, failure: null }), { kind: 'no-genes' });
+});
+
+test('a gene a person renamed is typed and chosen by the name it had, ranked as the names are', () => {
+  const names = ['CD3EAP', 'T marker', 'LYZ'];
+  const others = otherNamesOf(names, identitiesOf(['CD3EAP', 'CD3E', 'LYZ'], { renamed: [], ids: null, called: new Map([['CD3E', 'T marker']]), shows: 'person' }));
+  const typed = query => ranked(names, query, others);
+  assert.deepEqual(typed('cd3e'), ['T marker', 'CD3EAP'], 'the name itself comes before a longer one');
+  assert.deepEqual([typed('t mark'), typed('CD3E'), typed('lyz')], [['T marker'], ['T marker', 'CD3EAP'], ['LYZ']]);
+  assert.deepEqual(resolveExactGene('CD3E', { keys: names, pending: false, failure: null, others }), { kind: 'match', position: 1 });
 });
 
 test('an exact name (an analysis result) chooses only the gene of that name', () => {
@@ -165,10 +179,11 @@ test('a gene set finds an Ensembl gene under another version, and reports two it
       { requested: 'ENSG00000168484', gene: 'ENSG00000168484.12' },
       { requested: 'cd3e', gene: 'CD3E' },
     ],
+    shared: [],
   });
   // Symbols named beside their accessions (`geneIdentities`): the accession
   // of another version finds the symbol.
-  const named = createGeneIndex(['TP53'], { ids: new Map([['ENSG00000141510.16', 'TP53']]) });
+  const named = createGeneIndex(['TP53'], identitiesOf(['TP53'], { renamed: [], ids: ['ENSG00000141510.16'] }));
   assert.deepEqual(resolveGenes(['ENSG00000141510.17'], named).resolved, ['TP53']);
   const twice = createGeneIndex(['ENSG00000141510.16', 'ENSG00000141510.17']);
   assert.deepEqual(resolveGenes(['ENSG00000141510'], twice).ambiguous, [
@@ -216,12 +231,46 @@ test('Enter chooses what the box says, typed, pasted or set, and says when it na
   await settleTurn();
 });
 
-test('leaving the box, by Escape or elsewhere, names the gene shown, never a name that chose nothing', async t => {
+test('a dataset of several modalities is searched whole: a protein is chosen under its modality\'s name, and is not renamed or deleted', async () => {
+  const features = ['CD3', 'CD4'].map(feature => ({ name: `prot:${feature}`, feature, modality: 'prot' }));
+  let arrive;
+  const { dom, api, state, shown } = mountGeneSelector(exportedGenes('CD3E', 'CD4', 'MS4A1'), {
+    onLoad: async () => {}, features, featuresArrive: new Promise(resolve => { arrive = resolve; }),
+  });
+  assert.equal(dom.geneSearch.placeholder, 'Genes or proteins…');
+  // Typed and entered before the proteins' names are read: looked up once they are.
+  search(dom, 'cd3');
+  assert.deepEqual(rowsOf(dom), ['CD3E rna']);
+  press(dom, 'Enter');
+  await settleTurn();
+  assert.deepEqual(shown, []);
+  arrive();
+  await settleTurn();
+  await settleTurn();
+  assert.deepEqual(shown, ['prot:CD3'], 'the protein named so, before the gene that begins with it');
+  assert.equal(dom.geneSearch.value, 'prot:CD3');
+  assert.deepEqual([dom.geneNewBtn, dom.geneRenameBtn, dom.geneDeleteBtn].map(button => button.disabled), [false, true, true]);
+
+  // Both of one name, the mapped modality's first; the protein is listed once, though it is a field now.
+  api.initGeneExpressionDropdown();
+  search(dom, 'cd4');
+  assert.deepEqual(rowsOf(dom), ['CD4 rna', 'CD4 prot']);
+  search(dom, 'prot:');
+  assert.deepEqual(rowsOf(dom), ['CD3 prot', 'CD4 prot']);
+  press(dom, 'Enter');
+  await settleTurn();
+  assert.deepEqual(shown, ['prot:CD3', 'prot:CD3']);
+  search(dom, 'NOTHING');
+  assert.match(emptyState(dom).readText(), /Searched the 3 genes of this dataset, named by its var index and the 2 features of prot;/);
+  assert.equal(state.getVarFields().length, 4);
+});
+
+test('leaving the box, by Escape or elsewhere, names the gene shown, never a name that chose nothing; a refresh while the person types takes none of their words', async t => {
   // On Suo: CD19 shown, "CD3E" typed (not among its genes) and
   // Enter, then Escape: the box must not keep saying CD3E while the cells show CD19.
   recordNotifications(t);
   const { loads, onLoad } = heldLoads();
-  const { dom } = mountGeneSelector(exportedGenes('CD3E', 'CD19'), { onLoad });
+  const { api, dom } = mountGeneSelector(exportedGenes('CD3E', 'CD19'), { onLoad });
   search(dom, 'CD19');
   press(dom, 'Enter');
   await settleTurn();
@@ -238,11 +287,32 @@ test('leaving the box, by Escape or elsewhere, names the gene shown, never a nam
   assert.equal(dom.geneDropdown.hidden, true);
   assert.equal(statusRegion(dom).textContent, '', 'and drops what was said of the name it gave up');
 
-  // Typed and left without Enter (a click on the cells, Tab): the gene shown again.
+  // Typed and left without Enter (a click on the cells, Tab): the gene shown again, the list
+  // closed. A button in the list's own message is no way out.
   search(dom, 'CD3');
-  dom.geneSearch.dispatch('blur', { relatedTarget: null });
+  dom.geneSearch.blur(dom.geneDropdown);
+  assert.equal(dom.geneDropdown.hidden, false);
+  assert.equal(dom.geneSearch.value, 'CD3');
+  dom.geneSearch.blur();
+  assert.equal(dom.geneDropdown.hidden, true);
   assert.equal(dom.geneSearch.value, 'CD19');
   assert.equal(loads.length, 1, 'nothing chosen by leaving');
+
+  // Typed while the selector is refreshed (a field chosen in the menu lands, an
+  // agent colors, the gene list is republished): the words stay until the person
+  // chooses, gives up or leaves, and Enter chooses what they typed.
+  search(dom, 'CD3');
+  api.syncFromState();
+  api.clearLocalSelectionUI();
+  assert.equal(dom.geneSearch.value, 'CD3', 'a refresh takes none of the words typed');
+  search(dom, 'CD3E');
+  api.syncFromState();
+  press(dom, 'Enter');
+  await settleTurn();
+  assert.deepEqual(loads.map(load => load.index), [1, 0], 'Enter chooses the gene typed');
+  loads[1].resolve();
+  await settleTurn();
+  assert.equal(dom.geneSearch.value, 'CD3E');
 });
 
 test('a gene chosen while the open cells change is shown on the cells after the change', async t => {
@@ -302,9 +372,10 @@ test('a gene chosen is named and holds the field menus through every refresh unt
     interactionOwner: owner,
   });
   // The action waits its turn (as behind a change of the open cells, or a
-  // history move): the dispatcher's gate is held.
+  // history move): the dispatcher's gate is held, one promise a turn.
   let openGate;
-  getActions().setGate(() => new Promise(resolve => { openGate = resolve; }));
+  const turn = new Promise(resolve => { openGate = resolve; });
+  getActions().setGate(() => turn);
   t.after(() => getActions().setGate(() => undefined));
 
   search(dom, 'AC058791.1');
@@ -338,13 +409,13 @@ test('a gene chosen while choices are held says why it is not shown', async t =>
   const owner = createFieldInteractionOwner();
   const { dom, shown } = mountGeneSelector(exportedGenes('CD3E'), { onLoad, interactionOwner: owner });
 
-  const release = owner.acquireSuspension('the view is being saved');
-  assert.equal(owner.suspensionReason(), 'the view is being saved');
+  const release = owner.acquireSuspension('a saved view is being restored');
+  assert.equal(owner.suspensionReason(), 'a saved view is being restored');
   search(dom, 'cd3e');
   press(dom, 'Enter');
   await settleTurn();
-  const said = describeUnshownField('CD3E', 'the view is being saved');
-  assert.equal(said, 'CD3E is not shown: the view is being saved. Choose it again when that has ended.');
+  const said = describeUnshownField('CD3E', 'a saved view is being restored');
+  assert.equal(said, 'CD3E is not shown: a saved view is being restored. Choose it again when that has ended.');
   assert.deepEqual(notifications, [['info', said]]);
   assert.equal(statusRegion(dom).textContent, said);
   assert.deepEqual(loads, []);
@@ -356,7 +427,7 @@ test('a gene chosen while choices are held says why it is not shown', async t =>
   press(dom, 'Enter');
   await settleTurn();
   assert.equal(loads.length, 1);
-  const releaseRestore = owner.acquireRetiringSuspension('a saved view is being restored');
+  const releaseRestore = owner.acquireSuspension('a saved view is being restored');
   await settleTurn();
   assert.deepEqual(notifications.at(-1), [
     'info',
@@ -387,6 +458,7 @@ function replaceGeneList(api, state, fields, keys, successorOf) {
     const next = successorOf(field, position);
     if (next !== undefined) state.successors.set(field, fields[next]);
   }
+  state.varAxisGeneration += 1;
   api.initGeneExpressionDropdown();
 }
 
@@ -459,9 +531,7 @@ test('coloring by a gene from elsewhere refuses, with the reason, a name the lis
   const { loads, onLoad } = heldLoads();
   const listing = { pending: false, failure: null };
   const { api } = mountGeneSelector(exportedGenes('CD3E'), { onLoad, listing });
-  await assert.rejects(api.colorByGene('cd3e'), error => (
-    error instanceof GeneUnavailableError && error.message === 'cd3e is not a gene in this dataset.'
-  ));
+  await assert.rejects(api.colorByGene('cd3e'), { name: 'GeneUnavailableError', gene: 'cd3e', reason: 'absent' });
   listing.pending = true;
   await assert.rejects(api.colorByGene('CD3E'), error => (
     error instanceof GeneUnavailableError && error.reason === 'pending'
@@ -475,6 +545,20 @@ test('coloring by a gene from elsewhere refuses, with the reason, a name the lis
   assert.deepEqual(await shown, { field: 'CD3E', source: 'var', kind: 'continuous' });
 });
 
+test('coloring by a gene of a result made before it was renamed shows that gene', async () => {
+  const { loads, onLoad } = heldLoads();
+  const { api, dom } = mountGeneSelector([
+    { key: 'LYZ', kind: 'continuous', path: 'var/0' },
+    { key: 'T marker', _originalKey: 'CD3E', kind: 'continuous', path: 'var/1' },
+  ], { onLoad, geneNames: { source: null, filledFromIndex: 0, renamed: [], ids: null } });
+  const shown = api.colorByGene('CD3E');
+  await settleTurn();
+  assert.deepEqual(loads.map(load => load.index), [1]);
+  loads[0].resolve();
+  assert.equal((await shown).field, 'T marker');
+  assert.equal(dom.geneSearch.value, 'T marker');
+});
+
 test('the analysis gene picker takes the gene typed on Enter, not None, and says when a name is no gene', async t => {
   const previous = globalThis.document;
   globalThis.document = createFakeDocument();
@@ -486,8 +570,7 @@ test('the analysis gene picker takes the gene typed on Enter, not None, and says
     onChange: gene => chosen.push(gene),
     label: '',
   });
-  const input = picker.children[0].children[0];
-  const dropdown = picker.children[0].children[1];
+  const [input, dropdown] = picker.root.children[0].children;
   const typeAndEnter = text => {
     input.dispatch('focus');
     input.value = text;
@@ -507,4 +590,69 @@ test('the analysis gene picker takes the gene typed on Enter, not None, and says
   // Enter in the empty box chooses what is active: the gene chosen.
   typeAndEnter('');
   assert.deepEqual(chosen.at(-1), 'CD3E');
+});
+
+test('a list one entry of which is always chosen offers no None, and says beneath an emptied box what is chosen still', async t => {
+  const previous = globalThis.document;
+  globalThis.document = createFakeDocument();
+  t.after(() => { globalThis.document = previous; });
+  const { createSearchableSelector } = await import('../assets/js/app/analysis/ui/components/selectors.js');
+  const chosen = [];
+  const { root } = createSearchableSelector({
+    entries: [{ key: 'CPE' }, { key: 'INS1' }, { key: 'INS2' }], onChange: key => chosen.push(key), selectedValue: 'CPE', required: true,
+    label: '', ariaLabel: 'Gene', id: 'always-chosen', nothingListed: '', nothingMatches: typed => typed,
+  });
+  const [input, dropdown] = root.children[0].children;
+  const listed = () => dropdown.querySelectorAll('.dropdown-item').map(item => item.textContent);
+  input.dispatch('focus');
+  assert.deepEqual(listed(), ['CPE', 'INS1', 'INS2']);
+  input.value = '';
+  input.dispatch('input');
+  assert.equal(input.placeholder, 'CPE');
+  input.value = 'ins';
+  input.dispatch('input');
+  assert.deepEqual(listed(), ['INS1', 'INS2']);
+  input.dispatch('keydown', { key: 'Enter', preventDefault() {} });
+  assert.deepEqual([chosen, input.value], [['INS1'], 'INS1']);
+});
+
+test('a gene list of an analysis says where the names it lacks are in the file', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const previous = globalThis.document;
+  globalThis.document = createFakeDocument();
+  t.after(() => { globalThis.document = previous; });
+  const { createGeneExpressionSelector } = await import('../assets/js/app/analysis/ui/components/selectors.js');
+  const { createGeneSetEditor } = await import('../assets/js/app/analysis/ui/components/gene-set-editor.js');
+  const symbols = new Set(['CD3D', 'LYZ']);
+  const findNames = async names => {
+    const held = names.filter(name => symbols.has(name));
+    return held.length === 0 ? null : { value: 'column:feature_name', label: 'feature_name', names: held };
+  };
+  const rest = async () => {
+    t.mock.timers.tick(1000);
+    await settleTurn();
+  };
+  const picker = createGeneExpressionSelector({ genes: [{ key: 'ENSG00000167286' }], findNames, label: '' });
+  const [input, dropdown] = picker.root.children[0].children;
+  const said = async text => {
+    input.dispatch('focus');
+    input.value = text;
+    input.dispatch('input');
+    await rest();
+    return dropdown.querySelector('.dropdown-no-results').textContent;
+  };
+  assert.equal(await said('CD3D'), 'CD3D is in feature_name: Data mapping can name the genes by it.');
+  assert.equal(await said('NOTAGENE1'), 'NOTAGENE1 is not a gene in this dataset.');
+
+  const editor = createGeneSetEditor({ value: [{ name: 'Set 1', genes: ['CD3D', 'LYZ', 'NOTAGENE1'] }], getGenes: () => ['ENSG00000167286'], findNames });
+  t.after(() => editor.destroy());
+  const line = editor.root.querySelector('.field-help');
+  assert.equal(line.hidden, true);
+  await rest();
+  assert.equal(line.hidden, false);
+  assert.equal(line.textContent, '2 of the 3 genes not found are in feature_name: Data mapping can name the genes by it.');
+  // Its names left the sets: nothing is said of them any more.
+  editor.setValue([{ name: 'Set 1', genes: ['NOTAGENE1'] }]);
+  await rest();
+  assert.equal(line.hidden, true);
 });

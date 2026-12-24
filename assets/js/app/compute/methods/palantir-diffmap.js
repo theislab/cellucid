@@ -9,12 +9,11 @@
  */
 
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
-import { RECALL_BAR } from '../../../numerics/programs/neighbor-search.js';
-import { countNoun, formatCountOf, formatPercent } from '../../../utils/format-units.js';
-import { PALANTIR_DIFFMAP_KERNEL } from '../kernels/palantir-diffmap.js';
+import { countNoun, formatCountOf } from '../../../utils/format-units.js';
 import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
 import { cellsCode } from './lines.js';
-import { SEED_OPTION } from './shared.js';
+import { GRAPH_REFUSALS, NEIGHBOR_REFUSALS, SEED_OPTION, recallShortWords } from './shared.js';
+import { RECALL_BAR } from '../../../numerics/facts/neighbor-search.js';
 
 /** What it stands for: Palantir's diffusion maps (the multiscale space follows in a second call, `code`). */
 const REFERENCE = Object.freeze({ package: 'palantir', function: 'utils.run_diffusion_maps' });
@@ -68,7 +67,7 @@ export const PALANTIR_DIFFMAP = defineMethod({
     { role: 'evals', structure: 'uns.eigenvalues', final: false },
   ],
   name: { form: 'set', keys: { components: 'DM_EigenVectors', multiscaled: 'DM_EigenVectors_multiscaled', evals: 'DM_EigenValues' } },
-  kernel: PALANTIR_DIFFMAP_KERNEL,
+  refusals: { ...NEIGHBOR_REFUSALS, ...GRAPH_REFUSALS },
   recorded: {
     dimensions: 'Columns compared',
     metric: 'Distance',
@@ -107,7 +106,7 @@ export const PALANTIR_DIFFMAP = defineMethod({
   notes: summary => {
     const notes = [];
     if (summary.recall_mean < RECALL_BAR.mean || (summary.recall_p01 !== null && summary.recall_p01 < RECALL_BAR.firstPercentile)) {
-      notes.push(`The neighbor search found ${formatPercent(summary.recall_mean * 100, 1)} of the true neighbors on average${summary.recall_p01 === null ? '' : ` and ${formatPercent(summary.recall_p01 * 100, 1)} for the hardest hundredth of the cells`}, under what it aims for (${formatPercent(RECALL_BAR.mean * 100)} and ${formatPercent(RECALL_BAR.firstPercentile * 100)}).`);
+      notes.push(`The neighbor search found ${recallShortWords(summary.recall_mean, summary.recall_p01)}.`);
     }
     if (summary.unmade > 0) {
       notes.push(`The kernel graph's connected parts hold ${formatCountOf(summary.components, 'eigenvector')} of the ${summary.components + summary.unmade} asked for: the other ${countNoun(summary.unmade, 'component is', 'components are')} not numbers.`);
@@ -127,7 +126,7 @@ export const PALANTIR_DIFFMAP = defineMethod({
   describe: params => `Palantir map: ${params.n_components}D`,
   sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const of = params.pca_key === null || params.pca_key === undefined ? '' : ` of ${quote.bare(params.pca_key)}`;
-    const made = typeof outcome?.multiscale_components === 'number' ? `: ${formatCountOf(outcome.multiscale_components, 'multiscale component')}` : '';
+    const made = typeof outcome?.multiscale_components === 'number' ? `: ${formatCountOf(outcome.multiscale_components, 'multiscale component')}${params.n_eigs === null ? ', up to the largest gap between eigenvalues' : ''}` : '';
     return `Computed Palantir diffusion maps${of} (${formatCountOf(params.n_components, 'component')}, ${formatCountOf(params.knn, 'neighbor')})${cellsWords(params.cells, quote)}${made}`;
   },
   code: (params, read = {}) => {
@@ -146,7 +145,7 @@ export const PALANTIR_DIFFMAP = defineMethod({
     { text: 'Dong, W., Charikar, M. & Li, K. Efficient k-nearest neighbor graph construction for generic similarity measures. In Proc. 20th International Conference on World Wide Web 577-586 (2011).', doi: '10.1145/1963405.1963487', when: params => params.exact === false },
   ],
   differsFromReference: [
-    'Palantir is not run: this is Cellucid\'s own implementation from the paper, with Palantir 1.4.6\'s kernel, normalisation and eigengap rule read as a reference.',
+    'Palantir is not run: this is Cellucid\'s own implementation from the paper, with Palantir 1.4.6\'s kernel, normalization and eigengap rule read as a reference.',
     'The neighbors are found by Cellucid\'s own search (exact under 5,600 cells, approximate from there), not scanpy\'s; the result reports the search\'s recall.',
     'The eigenvectors are computed by Cellucid\'s own block solver (Chebyshev-filtered subspace iteration, a fixed number of products), not by ARPACK: the largest eigenvalues, not the largest in magnitude, and each component\'s sign set by a rule rather than by the solver.',
     'A kernel graph of several connected parts has each part\'s own stationary component, which the multiscale space leaves out; Palantir\'s ARPACK returns a mixture of them with eigenvalues next to 1, and scales them by numbers that are nearly infinite.',

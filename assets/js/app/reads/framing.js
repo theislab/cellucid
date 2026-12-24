@@ -24,6 +24,7 @@
  */
 
 import { ActionRefused } from '../actions/dispatcher.js';
+import { categoryOrderOf } from '../utils/category-order.js';
 import { FieldKind } from '../utils/field-constants.js';
 import { missingCategoryCode } from '../../data/categorical-storage-contract.js';
 import { categoryDisplayName, listNames, quoteName } from '../actions/targets/names.js';
@@ -116,7 +117,7 @@ function axesOf(mode, theta, phi) {
 export function createFramingReads({ state, viewer }) {
   /** The frame's tangents of its half-angles across (x) and up (y), for the view's pane. */
   function frameOf(viewId) {
-    const layout = viewer.getPresentedLayout?.() ?? null;
+    const layout = viewer.getRestingLayout?.() ?? null;
     const pane = layout?.panes?.find(each => each.viewId === viewId) ?? null;
     // The pane's own field of view: a grid's portrait panes see wider across.
     const fov = pane?.fov ?? viewer.getCameraParams().fov;
@@ -177,9 +178,9 @@ export function createFramingReads({ state, viewer }) {
     const cells = state.pointCount > 0;
     const viewId = cells && view !== undefined ? resolveViewName(viewer, view) : state.getActiveViewId();
     const refusal = positionsRefusal(positionsOf({ cells, layout: viewer.hasLayout(viewId) }), 'frame cells');
-    if (refusal !== null) throw new ActionRefused(refusal, { code: 'unavailable' });
+    if (refusal !== null) throw new ActionRefused(refusal, { code: 'no-positions' });
     if (categories !== undefined && ref === undefined) {
-      throw new ActionRefused('Categories are named with the field they belong to: give field too.', { code: 'refused' });
+      throw new ActionRefused('Categories are named with the field they belong to: give field too.', { code: 'framing-category-without-field' });
     }
     let field = null;
     let wanted = null;
@@ -396,22 +397,20 @@ export function createFramingReads({ state, viewer }) {
     const groups = [];
     const notShown = [];
     if (field !== null) {
-      field.categories.forEach((label, code) => {
-        if (wanted !== null && !wanted.has(code)) return;
-        if (slots[2 + code].n === 0) {
-          notShown.push(categoryDisplayName(label));
-          return;
-        }
-        groups.push({ label: categoryDisplayName(label), ...frameSlot(2 + code) });
-      });
+      for (const code of categoryOrderOf(field)) {
+        if (wanted !== null && !wanted.has(code)) continue;
+        const label = categoryDisplayName(field.categories[code]);
+        if (slots[2 + code].n === 0) notShown.push(label);
+        else groups.push({ label, ...frameSlot(2 + code) });
+      }
     }
     if (whole.n === 0) {
-      throw new ActionRefused(`${viewNameOf(viewer, viewId)} shows no cells: its filters or hidden categories leave none.`, { code: 'refused' });
+      throw new ActionRefused(`${viewNameOf(viewer, viewId)} shows no cells: its filters or hidden categories leave none.`, { code: 'view-shows-no-cells' });
     }
     if (wanted !== null && groups.length === 0) {
       throw new ActionRefused(
         `${listNames(notShown)} ${notShown.length === 1 ? 'has' : 'have'} no cells shown in ${viewNameOf(viewer, viewId)}; ${quoteName(field.key)} is filtered or hidden there.`,
-        { code: 'refused' },
+        { code: 'framing-categories-not-shown' },
       );
     }
     return {

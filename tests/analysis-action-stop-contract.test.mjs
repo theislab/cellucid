@@ -15,7 +15,7 @@
  *   the analysis's work is stopped (its request invalidated: its job
  *   cancelled, an update in its delay dropped) and the wait throws why once
  *   that work has ended, so nothing it set off lands after the rollback;
- * - `runNow({signal})`: stopped before its job exists, nothing runs;
+ * - `takeRun({signal})`: stopped before its job exists, nothing runs;
  * - every analysis action, stopped while it waits, ends at once: each is
  *   called on an analysis that holds every wait open until its signal stops
  *   it (an action added later has no call here and fails until it has).
@@ -29,6 +29,7 @@ import assert from 'node:assert/strict';
 import { deferred, makePage } from './history-fake-page.mjs';
 import { analysisActions } from '../assets/js/app/actions/definitions/analysis.js';
 import { installAnalysisActions } from '../assets/js/app/analysis/actions.js';
+import { ANALYSIS_MODES } from '../assets/js/app/analysis/options/analysis-modes.js';
 import { analysisRows, rowsOf } from '../assets/js/app/analysis/options/analysis-rows.js';
 import { BaseAnalysisUI } from '../assets/js/app/analysis/ui/base-analysis-ui.js';
 import { GenesPanelUI } from '../assets/js/app/analysis/ui/analysis-types/genes-panel-ui.js';
@@ -36,7 +37,9 @@ import { QuickInsights } from '../assets/js/app/analysis/ui/analysis-types/quick
 import { AnalysisWindowManager } from '../assets/js/app/analysis/ui/analysis-window-manager.js';
 import { createRequestIdTracker } from '../assets/js/app/jobs/cancellable-job.js';
 import { cancelled, isCancellation } from '../assets/js/utils/abort.js';
+import { everyCellShown } from './helpers/every-cell-shown.mjs';
 import { outcomeOf, staysPending } from './helpers/settles.mjs';
+import { runStages } from './helpers/run-form.mjs';
 
 const AGENT = Object.freeze({ origin: 'agent', agent: 'Claude', turn: 'turn-analysis' });
 const STOP = () => cancelled('user', 'The person stopped Claude.');
@@ -84,13 +87,19 @@ function heldAnalysis(page) {
   };
   Object.assign(ui, {
     isShown: () => true,
+    describeRun: () => null,
     describeResult: () => null,
     getSelectedPages: () => [],
     getOptions: () => ({ minCells: page.state.c }),
+    getOptionsNotRead: () => [],
+    getPlotOptions: () => [],
     setOptions: ({ minCells }) => {
       page.state.c = minCells;
       ui._scheduleUpdate(0);
+      return ['minCells'];
     },
+    withFeaturesNamed: async options => ({ options, said: [] }),
+    readCategoriesNamed: async () => {},
   });
   return { ui, runs, finish, started: started.promise };
 }
@@ -101,6 +110,8 @@ function comparisonModuleOf(panelUi, windows) {
     getAnalysisWindowManager: () => windows,
     getRows: () => rowsOf(analysisRows()),
     getPanelUI: () => panelUi,
+    readPanelUI: (_id, read) => read(panelUi),
+    isUntouched: () => false,
     listPanelUIs: () => [],
     getOpenMode: () => 'genesPanel',
     openMode() {},
@@ -108,8 +119,10 @@ function comparisonModuleOf(panelUi, windows) {
     locateUI: () => null,
     setChangeRecorder() {},
     setRunRequester() {},
+    setFigureAdder() {},
     setComputedResults() {},
     setOpenDatasetDescriber() {},
+    setHistoryReader() {},
   };
 }
 
@@ -203,10 +216,12 @@ test('a run stopped while it waits to start (the gene sample settling) never sta
     _getRunBlocker: () => null,
     _updateRunRow: () => {},
     isShown: () => true,
+    describeRun: () => null,
     describeResult: () => null,
     getSelectedPages: () => [],
-    dataLayer: { holdGeneSample: () => { holding.resolve(); return hold.promise; } },
+    dataLayer: { state: everyCellShown(), holdGeneSample: () => { holding.resolve(); return hold.promise; } },
   });
+  ui._groups = ui._holdGroups();
   ui._startAnalysisRequest = () => { started.push('request'); return null; };
   const { page, dispatcher } = await analysisPage({ panel: () => ui });
   const running = dispatcher.dispatch('analysis.run', { analysis: 'markers' }, AGENT);
@@ -252,9 +267,41 @@ test('an unstopped settle waits for the work and resolves; a settle with nothing
   assert.deepEqual(await outcomeOf(analysisOn(BaseAnalysisUI.prototype).whenSettled()), { value: undefined });
 });
 
+test('a view change whose redraw fails is told so: the person by the toast, the action by its failure, and no step says it changed', async () => {
+  const toasts = [];
+  const broken = new TypeError('the redraw threw');
+  const ui = analysisOn(BaseAnalysisUI.prototype, { _notifications: { error: message => toasts.push(message) } });
+  // The settle waits for the redraw, then throws what it threw.
+  let fail;
+  ui._trackInteractiveTask(new Promise((_, reject) => { fail = reject; }), 'Marker genes view');
+  const settling = ui.whenSettled();
+  fail(broken);
+  assert.equal((await outcomeOf(settling)).error, broken);
+  assert.equal(toasts.length, 1);
+
+  // Through the action, as an agent changes the marker heatmap: the change set off a redraw that throws.
+  Object.assign(ui, {
+    modeId: 'genesPanel',
+    isShown: () => true,
+    describeRun: () => null,
+    describeResult: () => null,
+    getSelectedPages: () => [],
+    prepareView: () => () => {
+      ui._trackInteractiveTask(Promise.reject(broken), 'Marker genes view');
+      return true;
+    },
+  });
+  const { history, dispatcher } = await analysisPage({ panel: () => ui });
+  const steps = history.active.steps.size;
+  const outcome = await outcomeOf(dispatcher.dispatch('analysis.view.set', { analysis: 'markers', view: { heatmap: { clusterGenes: true } } }, AGENT));
+  assert.notEqual(outcome.error, undefined, 'the action is not answered "changed"');
+  assert.equal(history.active.steps.size, steps, 'no step');
+  assert.equal(toasts.length, 2, 'the person is told too');
+});
+
 /**
  * An analysis that holds every wait an action may start on it (`whenSettled`,
- * `runNow`) open until that wait's signal stops it: a wait given no signal
+ * `computeRun`) open until that wait's signal stops it: a wait given no signal
  * ends only when the test lets it go (`held`, once the test has failed). `onWait`
  * hears each wait, and whether it was given a signal.
  */
@@ -268,18 +315,26 @@ function waitingAnalysis(modeId, onWait, held) {
     modeId,
     isShown: () => true,
     isRunning: () => false,
+    describeRun: () => null,
+    prepareDescription: ({ signal } = {}) => until('prepareDescription', signal),
     describeResult: () => ({ total: 0, columns: [], rows: [] }),
+    drawAgain: () => Promise.resolve(),
     getLastResult: () => null,
+    resultNeeded: () => 'It has no result yet; run it first (analysis_run).',
     getSelectedPages: () => [],
     getOptions: () => ({}),
-    setOptions() {},
+    getOptionsNotRead: () => [],
+    getPlotOptions: () => [],
+    withFeaturesNamed: async options => ({ options, said: [] }),
+    readCategoriesNamed: async () => {},
+    setOptions: options => Object.keys(options),
     onPageSelectionChange() {},
     setFields: () => true,
     setPlot: () => true,
     prepareView: () => () => true,
     cancelRun: () => false,
     whenSettled: ({ signal } = {}) => until('whenSettled', signal),
-    runNow: ({ signal } = {}) => until('runNow', signal),
+    ...runStages(({ signal }) => until('computeRun', signal)),
   };
 }
 
@@ -299,9 +354,10 @@ const CALLS = Object.freeze({
   'analysis.size.set': [{ analysis: 'markers', expanded: { width: 900, height: 600, optionsWidth: 260, footerHeight: 180, statsWidth: 320 } }],
   'analysis.window.collapse': [{ window: 1, collapsed: true }],
   'analysis.list': [{}],
+  'analysis.redraw': [{ analysis: 'detailed' }],
   'analysis.result': [{ analysis: 'markers' }],
   'analysis.export': [{ analysis: 'markers' }],
-  ...Object.fromEntries(['markers', 'differential', 'dotplot', 'signature', 'composition', 'correlation'].flatMap(name => [
+  ...Object.fromEntries(ANALYSIS_MODES.filter(mode => mode.options !== null).flatMap(({ name }) => [
     [`analysis.${name}.set`, [{ options: {} }]],
     [`analysis.${name}.get`, [{}]],
   ])),
@@ -329,6 +385,8 @@ test('every analysis action stopped while it waits on the work it set off ends a
           whenWindowSettled: (id, { signal } = {}) => windowed.whenSettled({ signal }),
         };
       };
+      // Only what is drawn can be drawn again.
+      if (type === 'analysis.redraw') panel.getLastResult = () => ({});
       const { dispatcher } = await analysisPage({ panel: () => panel, windows });
       const acting = outcomeOf(dispatcher.dispatch(type, params, AGENT));
       // It ends by itself, or it waits on the analysis.
@@ -343,5 +401,5 @@ test('every analysis action stopped while it waits on the work it set off ends a
       await dispatcher.idle();
     }
   }
-  assert.ok(waited >= 13, `the actions that wait were reached (${waited})`);
+  assert.ok(waited >= 14, `the actions that wait were reached (${waited})`);
 });

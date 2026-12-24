@@ -1,0 +1,102 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "columns": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "continuous",
+                "categorical"
+              ],
+              "type": "string"
+            },
+            "labels": {
+              "pattern": "#",
+              "type": "string"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "kind"
+          ],
+          "type": "object"
+        },
+        "minItems": 1,
+        "type": "array"
+      },
+      "field": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "source": {
+            "const": "obs",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "key"
+        ],
+        "type": "object"
+      },
+      "from": {
+        "default": null,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "rows": {
+        "default": [],
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "category": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "values": {
+              "items": {
+                "type": [
+                  "number",
+                  "string",
+                  "null"
+                ]
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "category",
+            "values"
+          ],
+          "type": "object"
+        },
+        "type": [
+          "array",
+          "null"
+        ],
+        "x-table": true
+      }
+    },
+    "required": [
+      "field",
+      "columns"
+    ],
+    "type": "object"
+  },
+  "type": "field.from-table",
+  "version": 1
+}

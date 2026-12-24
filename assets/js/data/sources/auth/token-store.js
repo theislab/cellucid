@@ -28,7 +28,7 @@ export class TokenStoreError extends Error {
   constructor(operation, cause) {
     super(`sessionStorage ${operation} failed`, { cause });
     this.name = 'TokenStoreError';
-    this.code = 'TOKEN_STORE_FAILED';
+    this.code = 'sign-in-store-failed';
     this.operation = operation;
   }
 }
@@ -71,7 +71,7 @@ export function setSignInExpiry(name, until, now = () => Date.now()) {
   clearTimeout(expiries.get(name));
   expiries.delete(name);
   if (until === null) return;
-  if (!Number.isFinite(until)) throw new TypeError('A sign-in ends at a finite time.');
+  if (!Number.isFinite(until)) throw Object.assign(new TypeError('A sign-in ends at a finite time.'), { code: 'sign-in-expiry' });
   const arm = () => {
     const left = until - now();
     if (left <= 0) {
@@ -95,50 +95,35 @@ export function setSignInExpiry(name, until, now = () => Date.now()) {
  */
 export function signInStorageKey(name) {
   if (typeof name !== 'string' || !NAME.test(name)) {
-    throw new TypeError('A sign-in is named by a lower-case word.');
+    throw Object.assign(new TypeError('A sign-in is named by a lower-case word.'), { code: 'sign-in-name' });
   }
   return `cellucid:${name}-auth:session`;
 }
 
 function storage() {
   const kept = webStorage('sessionStorage');
-  if (kept === null) throw new Error('sessionStorage is unavailable');
+  if (kept === null) throw Object.assign(new Error('sessionStorage is unavailable'), { code: 'session-storage-unavailable' });
   return kept;
 }
 
 /**
- * Keep the state of a sign-in this tab starts (`cellucid:<name>-auth:pending`),
- * until its answer comes back: the answer is taken only when it names it
- * (a link carrying someone else's sign-in is not).
+ * Keep what a sign-in that leaves the page needs once its answer comes back
+ * (`cellucid:<name>-auth:pending`): its state, which the answer must name (a
+ * link carrying someone else's sign-in does not), and the address the tab
+ * left, which goes to nobody. A script in the page's head takes both
+ * (`app/ui/core/auth-fragment-init.js`).
  *
  * @param {string} name
- * @param {string} state
+ * @param {{state: string, address: string}} pending
  */
-export function writeSignInPending(name, state) {
+export function writeSignInPending(name, { state, address }) {
   const key = signInStorageKey(name).replace(/:session$/, ':pending');
-  if (typeof state !== 'string' || state === '') throw new TypeError('A sign-in state is text.');
+  if (typeof state !== 'string' || state === '') throw Object.assign(new TypeError('A sign-in state is text.'), { code: 'sign-in-state-text' });
+  if (typeof address !== 'string' || address === '') throw Object.assign(new TypeError('The address a sign-in leaves is text.'), { code: 'sign-in-address-text' });
   try {
-    storage().setItem(key, state);
+    storage().setItem(key, JSON.stringify({ state, address }));
   } catch (cause) {
     throw new TokenStoreError('write', cause);
-  }
-}
-
-/**
- * The state of the sign-in this tab started, taken (one answer per sign-in),
- * or null when there is none or the browser keeps nothing.
- *
- * @param {string} name
- * @returns {string|null}
- */
-export function takeSignInPending(name) {
-  const key = signInStorageKey(name).replace(/:session$/, ':pending');
-  try {
-    const state = storage().getItem(key);
-    storage().removeItem(key);
-    return state;
-  } catch {
-    return null;
   }
 }
 
@@ -165,7 +150,7 @@ export function readSignIn(name) {
  */
 export function writeSignIn(name, text) {
   const key = signInStorageKey(name);
-  if (typeof text !== 'string') throw new TypeError('A stored sign-in is text.');
+  if (typeof text !== 'string') throw Object.assign(new TypeError('A stored sign-in is text.'), { code: 'sign-in-text' });
   try {
     storage().setItem(key, text);
   } catch (cause) {

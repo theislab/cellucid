@@ -47,16 +47,18 @@ import {
 } from '../components/legend-builder.js';
 import {
   computeSourceAxisBounds,
+  figureAxisTitles,
   figurePanelAxes,
   planFigureAxes,
 } from '../components/axes-builder.js';
 import { clamp } from '../../../../utils/number-utils.js';
-import { figureTextMeasure } from './text-measure.js';
+import { textMeasureIn } from '../../../../../utils/text-measure.js';
 import { figureSourceAspect, fitPlotSize } from './plot-fit.js';
 import { panelTitle } from './panel-label.js';
 import { figureHighlightLegend } from './highlight-legend.js';
 import { vectorFieldLegendKey } from '../components/vector-field-figure.js';
 import { pagaLegendKey } from '../components/paga-figure.js';
+import { ContractError } from '../../../../../utils/errors.js';
 
 // ============================================================================
 // Layout Constants
@@ -93,6 +95,11 @@ const legendMinWidthBeside = fontPx => LEGEND_MIN_EMS_BESIDE * fontPx;
  */
 const PLOT_PADDING = 10;
 
+/** The margins of a figure on its own: around it, and the least around its plot (px). */
+const FIGURE_MARGINS = Object.freeze({ outer: OUTER_PADDING, plot: PLOT_PADDING });
+/** A panel's of the figure page (`app/figure-page/`), which keeps it off its neighbours: a line's width, so a frame is whole. */
+const PANEL_MARGINS = Object.freeze({ outer: 1, plot: 1 });
+
 /**
  * Panel geometry for grid (multi-panel) exports.
  *
@@ -109,7 +116,8 @@ const PANEL_LEGEND_MIN_WIDTH = 96;
  * Legends take their room from the plots, inside the requested box, until the
  * plots keep `PANEL_LEGEND_SHARE` of the height they have without legends;
  * past that the figure grows to hold the legends: a long legend never shrinks
- * the data it explains to a thumbnail.
+ * the data it explains to a thumbnail. A figure whose own height is asked
+ * keeps to it as long as its plots are readable.
  */
 const PANEL_LEGEND_SHARE = 0.5;
 const PANEL_PLOT_MIN_WIDTH = 80;
@@ -136,7 +144,7 @@ const GROWTH_EPSILON = 1e-6;
 
 /**
  * @typedef {import('../components/legend-builder.js').LegendPlan} LegendPlan
- * @typedef {import('./text-measure.js').MeasureText} MeasureText
+ * @typedef {import('../../../../../utils/text-measure.js').MeasureText} MeasureText
  * @typedef {import('../components/axes-builder.js').AxesSpec} AxesSpec
  * @typedef {import('../components/axes-builder.js').FigureAxes} FigureAxes
  * @typedef {import('./highlight-legend.js').HighlightLegendEntry} HighlightLegendEntry
@@ -189,12 +197,15 @@ function legendFontOf(legendFontSizePx) {
  * axis margin and a gap, and is as large as its entries need: beside, its
  * entries fill the plot's height in as many columns as they take; below, they
  * fill the plot's width in as many rows as they take, and a single column
- * wider than the plot makes the figure wider. A title wider than the figure
+ * wider than the plot makes the figure wider. Where the figure's own size is
+ * given (`figure`), categories fill its height or width instead: the plot,
+ * which keeps its shape, may be much smaller, and has the more room the fewer
+ * columns or rows stand around it. A title wider than the figure
  * widens it too: nothing is cut.
  *
  * The axes' margins are what their text needs (`planFigureAxes`): the y-axis
  * label past the widest tick label, a corner tick label or a long axis label
- * past the plot's other sides; at least `PLOT_PADDING` on every side.
+ * past the plot's other sides; at least `margins.plot` on every side.
  *
  * @param {object} options
  * @param {number} options.width              - The plot's bounding-box width (px)
@@ -220,6 +231,8 @@ function legendFontOf(legendFontSizePx) {
  * @param {number} [options.legendFontSizePx=12] - Legend font size (px)
  * @param {string} [options.fontFamily]       - The figure's font family
  * @param {MeasureText|null} [options.measureText=null] - Text measurement (default: the browser's, for `fontFamily`)
+ * @param {{width: number, height: number|null}|null} [options.figure=null] - The size asked of the whole figure (px)
+ * @param {boolean} [options.panel=false] - A panel of the figure page: with a panel's margins
  * @returns {SingleViewLayout}
  */
 export function computeSingleViewLayout({
@@ -239,8 +252,12 @@ export function computeSingleViewLayout({
   legendFontSizePx = 12,
   fontFamily = 'Arial, Helvetica, sans-serif',
   measureText = null,
+  figure = null,
+  panel = false,
 }) {
-  const measure = measureText ?? figureTextMeasure(fontFamily);
+  const margins = panel ? PANEL_MARGINS : FIGURE_MARGINS;
+  const { outer } = margins;
+  const measure = measureText ?? textMeasureIn(fontFamily);
   const titleText = String(title || '').trim();
   const hasTitle = titleText !== '';
   const titleFontPx = titleFontOf(titleFontSizePx);
@@ -253,7 +270,7 @@ export function computeSingleViewLayout({
   const axes = axesSpec === null
     ? null
     : planFigureAxes({ ...axesSpec, plotWidth, plotHeight, measureText: measure });
-  const margin = side => Math.max(PLOT_PADDING, axes === null ? 0 : axes.margins[side]);
+  const margin = side => Math.max(margins.plot, axes === null ? 0 : axes.margins[side]);
   const axisLeft = margin('left');
   const axisRight = margin('right');
   const axisTop = margin('top');
@@ -261,13 +278,16 @@ export function computeSingleViewLayout({
   const titleSpace = hasTitle ? TITLE_HEIGHT : 0;
 
   const plotRect = {
-    x: OUTER_PADDING + axisLeft,
-    y: OUTER_PADDING + titleSpace + axisTop,
+    x: outer + axisLeft,
+    y: outer + titleSpace + axisTop,
     width: plotWidth,
     height: plotHeight
   };
   const plotRight = plotRect.x + plotWidth + axisRight;
   const plotBottom = plotRect.y + plotHeight + axisBottom;
+  // What categories may fill: past the plot's side, to the edge of the figure. A color bar is as long as its plot.
+  const acrossTo = legendModel?.kind === 'category' ? (figure?.width ?? 0) - plotRect.x - outer : 0;
+  const downTo = (figure?.height ?? 0) - plotRect.y - outer;
 
   /** @type {Rect|null} */
   let legendRect = null;
@@ -282,7 +302,7 @@ export function computeSingleViewLayout({
         fontPx,
         measureText: measure,
         placement: 'beside',
-        extentPx: plotHeight,
+        extentPx: Math.max(plotHeight, downTo),
         minWidth: legendMinWidthBeside(fontPx),
         highlight: legendHighlight,
         vectorKey: legendVectorKey,
@@ -301,7 +321,7 @@ export function computeSingleViewLayout({
         fontPx,
         measureText: measure,
         placement: 'below',
-        extentPx: plotWidth,
+        extentPx: Math.max(plotWidth, acrossTo),
         highlight: legendHighlight,
         vectorKey: legendVectorKey,
         pagaKey: legendPagaKey,
@@ -319,22 +339,22 @@ export function computeSingleViewLayout({
   const contentRight = Math.max(
     plotRight,
     legendRect ? legendRect.x + legendRect.width : 0,
-    OUTER_PADDING + titleWidth
+    outer + titleWidth
   );
   const contentBottom = Math.max(
     plotBottom,
     legendRect ? legendRect.y + legendRect.height : 0
   );
-  const totalWidth = Math.ceil(contentRight + OUTER_PADDING);
-  const totalHeight = Math.ceil(contentBottom + OUTER_PADDING);
+  const totalWidth = Math.ceil(contentRight + outer);
+  const totalHeight = Math.ceil(contentBottom + outer);
 
   return {
-    outerPadding: OUTER_PADDING,
+    outerPadding: outer,
     totalWidth,
     totalHeight,
     titleFontPx,
     titleRect: hasTitle
-      ? { x: OUTER_PADDING, y: OUTER_PADDING, width: totalWidth - OUTER_PADDING * 2, height: TITLE_HEIGHT }
+      ? { x: outer, y: outer, width: totalWidth - outer * 2, height: TITLE_HEIGHT }
       : null,
     plotRect,
     axes,
@@ -382,10 +402,10 @@ function sharedKeyOf(keys, same) {
  */
 function computeGridDims(count, columns) {
   if (!Number.isSafeInteger(count) || count < 1) {
-    throw new RangeError('A grid figure arranges one or more panels.');
+    throw Object.assign(new RangeError('A grid figure arranges one or more panels.'), { code: 'figure-grid-panel-count' });
   }
   if (!Number.isSafeInteger(columns) || columns < 1) {
-    throw new RangeError('A grid figure needs its arrangement\'s columns (a whole number, at least 1).');
+    throw Object.assign(new RangeError('A grid figure needs its arrangement\'s columns (a whole number, at least 1).'), { code: 'figure-grid-columns' });
   }
   const cols = Math.min(columns, count);
   return { cols, rows: Math.ceil(count / cols) };
@@ -433,6 +453,11 @@ function gridCellMetrics(fontSize) {
  * - A panel's title (`panelTitle`, drawn from its plot's left edge) widens its
  *   column when it is wider than what the column holds: a title is never cut
  *   off.
+ * - Where the figure's own size is asked (`figure`: the room it has for the
+ *   grid), categories fill what the plots leave of it: those below a plot
+ *   stand side by side across an equal share of the free width, those beside
+ *   one run down an equal share of the free height, and a shared legend's to
+ *   the figure's edge. A color bar is as long as its plot.
  */
 function composeGrid({
   plotHeight,
@@ -447,8 +472,11 @@ function composeGrid({
   metrics,
   legendFontPx,
   measure,
+  figure,
 }) {
   const { padding, header } = metrics;
+  const isCategories = legend => legend.model?.kind === 'category';
+  const sumOf = sizes => sizes.reduce((sum, size) => sum + size, 0);
   const colAxisLeft = new Array(cols).fill(0);
   const colAxisRight = new Array(cols).fill(0);
   const colPlotWidth = new Array(cols).fill(0);
@@ -478,6 +506,11 @@ function composeGrid({
     return planned;
   });
 
+  // The free height, where no legend stands below a plot to take it.
+  const plotRows = rowAxisBottom.map((axisBottom, row) => padding * 2 + header + rowAxisTop[row] + plotHeight + axisBottom);
+  const downBy = figure.height === null || paneLegends.some(legend => legend?.side === 'below')
+    ? 0
+    : Math.max(0, figure.height - sumOf(plotRows)) / rows;
   const plans = paneLegends.map((legend, index) => {
     if (legend === null || legend.side !== 'right') return null;
     const plan = planLegend({
@@ -486,7 +519,7 @@ function composeGrid({
       fontPx: legendFontPx,
       measureText: measure,
       placement: 'beside',
-      extentPx: plotHeight,
+      extentPx: plotHeight + (isCategories(legend) ? downBy : 0),
       minWidth: PANEL_LEGEND_MIN_WIDTH,
       highlight: legend.highlight,
       vectorKey: legend.vectorKey,
@@ -524,18 +557,26 @@ function composeGrid({
     const col = colOf(index);
     colInner[col] = Math.max(colInner[col], planBelow(legend, colInner[col]).width);
   });
+  const columnsOfCategories = new Set(paneLegends.flatMap((legend, index) => (legend?.side === 'below' && isCategories(legend) ? [colOf(index)] : [])));
+  const acrossBy = figure.width === null
+    ? 0
+    : Math.max(0, figure.width - sumOf(colInner) - padding * 2 * cols) / Math.max(1, columnsOfCategories.size);
+  const colHeld = [...colInner];
   paneLegends.forEach((legend, index) => {
     if (legend === null || legend.side !== 'below') return;
-    const plan = planBelow(legend, colInner[colOf(index)]);
+    const col = colOf(index);
+    const across = isCategories(legend) ? Math.floor(colHeld[col] + acrossBy) : 0;
+    const plan = planBelow(legend, Math.max(colHeld[col], across));
     plans[index] = plan;
+    if (across > colHeld[col]) colInner[col] = Math.max(colInner[col], plan.width);
     rowBelow[rowOf(index)] = Math.max(rowBelow[rowOf(index)], PANEL_LEGEND_GAP + plan.height);
   });
 
   const colWidths = colInner.map(inner => padding * 2 + inner);
   const rowHeights = rowAxisBottom.map((axisBottom, row) => padding * 2 + header + rowAxisTop[row]
     + Math.max(plotHeight + axisBottom + rowBelow[row], rowBeside[row]));
-  const gridWidth = colWidths.reduce((sum, width) => sum + width, 0);
-  const gridHeight = rowHeights.reduce((sum, height) => sum + height, 0);
+  const gridWidth = sumOf(colWidths);
+  const gridHeight = sumOf(rowHeights);
 
   /** @type {LegendPlan|null} */
   let sharedPlan = null;
@@ -548,7 +589,7 @@ function composeGrid({
       fontPx: legendFontPx,
       measureText: measure,
       placement: 'beside',
-      extentPx: gridHeight - padding * 2 - header - rowAxisTop[0],
+      extentPx: Math.max(gridHeight - padding * 2, isCategories(sharedLegend) ? (figure.height ?? 0) - padding : 0) - header - rowAxisTop[0],
       minWidth: legendMinWidthBeside(legendFontPx),
       highlight: sharedLegend.highlight,
       vectorKey: sharedLegend.vectorKey,
@@ -563,7 +604,7 @@ function composeGrid({
       fontPx: legendFontPx,
       measureText: measure,
       placement: 'below',
-      extentPx: gridWidth - padding * 2,
+      extentPx: Math.max(gridWidth, isCategories(sharedLegend) ? figure.width ?? 0 : 0) - padding * 2,
       highlight: sharedLegend.highlight,
       vectorKey: sharedLegend.vectorKey,
       pagaKey: sharedLegend.pagaKey,
@@ -637,7 +678,8 @@ function composeGrid({
  *   only where a panel's plot would fall below `PANEL_PLOT_MIN_WIDTH` ×
  *   `PANEL_PLOT_MIN_HEIGHT`, below `PANEL_LEGEND_SHARE` of the height it has
  *   in the box without legends (the legends then get the room they need
- *   around plots of that height), or a title is wider than it. A panel's
+ *   around plots of that height; not where the figure's own height is asked,
+ *   `figure`), or a title is wider than it. A panel's
  *   title (`panelTitle`) is part of the composition: it widens its column
  *   where it is wider than the column's plot and legend, so the plots shrink
  *   to keep the figure in the box rather than the title being cut off.
@@ -697,6 +739,8 @@ function composeGrid({
  * @param {number} [options.legendFontSizePx=12]
  * @param {string} [options.fontFamily]
  * @param {MeasureText|null} [options.measureText=null]
+ * @param {{width: number, height: number|null}|null} [options.figure=null] - The figure's own size, where it is the
+ *   size asked (`fillGridFigure`): its categories fill what the plots leave of it (`composeGrid`)
  * @returns {GridFigureLayout}
  */
 export function computeGridFigureLayout({
@@ -717,26 +761,27 @@ export function computeGridFigureLayout({
   legendFontSizePx = 12,
   fontFamily = 'Arial, Helvetica, sans-serif',
   measureText = null,
+  figure = null,
 }) {
   if (!Array.isArray(plotAspects) || plotAspects.length !== views.length) {
-    throw new TypeError('Grid figure layout requires one plot aspect per view.');
+    throw new ContractError('figure-grid-aspects', 'Grid figure layout requires one plot aspect per view.');
   }
   if (
     !Array.isArray(panelAxes)
     || panelAxes.length !== views.length
     || panelAxes.some(axes => axes !== null && (typeof axes !== 'object' || typeof axes.bounds !== 'object' || axes.bounds === null))
   ) {
-    throw new TypeError('Grid figure layout requires what each panel\'s axes show, or null (figurePanelAxes).');
+    throw new ContractError('figure-grid-axes', 'Grid figure layout requires what each panel\'s axes show, or null (figurePanelAxes).');
   }
   if (legendHighlight !== null && (!Array.isArray(legendHighlight.panels) || legendHighlight.panels.length !== views.length)) {
-    throw new TypeError('Grid figure layout requires whether each panel draws highlighted cells.');
+    throw new ContractError('figure-grid-highlighted', 'Grid figure layout requires whether each panel draws highlighted cells.');
   }
   for (const aspect of plotAspects) {
     if (!(typeof aspect === 'number' && Number.isFinite(aspect) && aspect > 0)) {
-      throw new TypeError('A grid panel\'s plot aspect must be a finite positive number.');
+      throw new ContractError('figure-grid-aspect', 'A grid panel\'s plot aspect must be a finite positive number.');
     }
   }
-  const measure = measureText ?? figureTextMeasure(fontFamily);
+  const measure = measureText ?? textMeasureIn(fontFamily);
   const titleText = String(title || '').trim();
   const hasTitle = titleText !== '';
   const titleFontPx = titleFontOf(titleFontSizePx);
@@ -752,10 +797,10 @@ export function computeGridFigureLayout({
   const sharedHighlight = legendHighlight !== null && legendHighlight.panels.some(Boolean) ? legendHighlight.entry : null;
   // Each panel's vector field key; one for every panel when they are the same.
   if (legendVectorKeys !== null && (!Array.isArray(legendVectorKeys) || legendVectorKeys.length !== views.length)) {
-    throw new TypeError('Grid figure layout requires one vector field key (or null) per panel.');
+    throw new ContractError('figure-grid-vector-fields', 'Grid figure layout requires one vector field key (or null) per panel.');
   }
   if (legendPagaKeys !== null && (!Array.isArray(legendPagaKeys) || legendPagaKeys.length !== views.length)) {
-    throw new TypeError('Grid figure layout requires one PAGA graph key (or null) per panel.');
+    throw new ContractError('figure-grid-paga', 'Grid figure layout requires one PAGA graph key (or null) per panel.');
   }
   const vectorKeyOf = index => (includeLegend && legendVectorKeys !== null ? legendVectorKeys[index] ?? null : null);
   const pagaKeyOf = index => (includeLegend && legendPagaKeys !== null ? legendPagaKeys[index] ?? null : null);
@@ -775,13 +820,18 @@ export function computeGridFigureLayout({
     : (includeLegend && uncolored && keysAgree && (sharedHighlight !== null || sharedVectorKey !== null || sharedPagaKey !== null)
       ? { fieldKey: null, model: null, highlight: sharedHighlight, vectorKey: sharedVectorKey, pagaKey: sharedPagaKey }
       : null);
-  const titleWidths = views.map((view, index) => measure(panelTitle(view, index), fontSize));
+  const titleWidths = views.map((view, index) => measure(panelTitle(view, index, views), fontSize));
 
   // The least plot height that keeps every panel's plot readable.
   let minPlotHeight = PANEL_PLOT_MIN_HEIGHT;
   for (const aspect of plotAspects) minPlotHeight = Math.max(minPlotHeight, PANEL_PLOT_MIN_WIDTH / aspect);
   minPlotHeight = Math.ceil(minPlotHeight - GROWTH_EPSILON);
 
+  // The room the figure's own size gives the grid (`composeGrid`).
+  const room = {
+    width: figure === null ? null : figure.width - OUTER_PADDING * 2,
+    height: figure === null || figure.height === null ? null : figure.height - OUTER_PADDING * 2 - titleSpace,
+  };
   const compose = (plotHeight, paneLegends, shared = sharedLegend) => composeGrid({
     plotHeight,
     cols,
@@ -795,6 +845,7 @@ export function computeGridFigureLayout({
     metrics,
     legendFontPx,
     measure,
+    figure: room,
   });
   /** How far a composition reaches past the box: its larger ratio of side to box side (1 or less fits). */
   const overflowOf = (grid) => Math.max(
@@ -867,27 +918,30 @@ export function computeGridFigureLayout({
     }
   }
 
-  /** The plot height an arrangement of the panel legends is drawn at: what fits, else the legends' share of the bare height. */
+  /**
+   * The plot height an arrangement of the panel legends is drawn at: what
+   * fits, else the plots' share of the bare height. A figure's own height is
+   * kept to with the plots that fit, as long as they are readable.
+   */
   function heightFor(arrangement) {
-    return Math.max(
-      largestFitting(arrangement),
-      Math.min(bareHeight, Math.ceil(bareHeight * PANEL_LEGEND_SHARE - GROWTH_EPSILON)),
-      minPlotHeight
-    );
+    const fitting = largestFitting(arrangement);
+    if (room.height !== null) return fitting;
+    return Math.max(fitting, Math.min(bareHeight, Math.ceil(bareHeight * PANEL_LEGEND_SHARE - GROWTH_EPSILON)), minPlotHeight);
   }
 
   /**
    * Of arrangements of the panel legends, in the order preferred, the first
-   * whose composition keeps to the box (its plots no shorter than the
-   * legends' share of the bare height: `heightFor`); when none does, the one
-   * reaching least past the box, then the one with the tallest plots.
+   * whose composition keeps to the box (its plots no shorter than their share
+   * of the bare height: `heightFor`); when none does, or where the figure's
+   * own height is asked, the one reaching least past the box, then the one
+   * with the tallest plots.
    */
   function arrangementOf(arrangements) {
     let best = null;
     for (const arrangement of arrangements) {
       const plotHeight = heightFor(arrangement);
       const overflow = Math.max(1, overflowOf(compose(plotHeight, arrangement)));
-      if (overflow <= 1 + GROWTH_EPSILON) return arrangement;
+      if (room.height === null && overflow <= 1 + GROWTH_EPSILON) return arrangement;
       const better = best === null
         || overflow < best.overflow - GROWTH_EPSILON
         || (Math.abs(overflow - best.overflow) <= GROWTH_EPSILON && plotHeight > best.plotHeight);
@@ -1024,10 +1078,13 @@ export function computeGridFigureLayout({
  * of one payload are laid out by this one call and cannot place anything
  * differently.
  *
- * The payload's size is either a box (`width` × `height`, figure pixels: the
- * picture of a view) or a width the figure fills (`height: null`: the
- * Figure Export panel's physical width, `app/exports/figure/figure-size.js`): the figure
- * is exactly `width` wide at its own height (`fillSingleViewWidth`, `fillGridWidth`).
+ * What the payload's size is of (`sizeOf`): the plots' (`plot`: `width` ×
+ * `height` is the box they fit, the picture of a view), or the whole
+ * figure's (`figure`: the Figure Export panel's physical size,
+ * `app/exports/figure/figure-size.js`): the figure is exactly `width` wide and `height`
+ * high, or as high as it comes with `height: null` (`fillSingleViewFigure`,
+ * `fillGridFigure`); or a panel's of the figure page (`panel`: one view, with a
+ * panel's margins, within `height` and no higher than it comes).
  *
  * @param {any} payload - an export payload (`figure-export-contract.js`)
  * @param {{ includeLegend?: boolean }} [options] - `includeLegend: false` lays
@@ -1051,8 +1108,7 @@ export function computeFigureLayout(payload, { includeLegend = payload.options.i
     });
     return bounds === null ? null : {
       bounds,
-      xLabel: opts.xLabel,
-      yLabel: opts.yLabel,
+      ...figureAxisTitles(opts, view.scientificState.embedding.components),
       tickFontPx: opts.tickFontSizePx,
       labelFontPx: opts.axisLabelFontSizePx,
     };
@@ -1088,9 +1144,10 @@ export function computeFigureLayout(payload, { includeLegend = payload.options.i
       legendHighlight: highlight?.entry ?? null,
       legendVectorKey: vectorKeys[0],
       legendPagaKey: pagaKeys[0],
+      panel: opts.sizeOf === 'panel',
     };
     return {
-      single: payload.height === null ? fillSingleViewWidth(single) : computeSingleViewLayout(single),
+      single: opts.sizeOf === 'plot' ? computeSingleViewLayout(single) : fillSingleViewFigure(single),
       grid: null,
     };
   }
@@ -1107,68 +1164,154 @@ export function computeFigureLayout(payload, { includeLegend = payload.options.i
   };
   return {
     single: null,
-    grid: payload.height === null ? fillGridWidth(grid) : computeGridFigureLayout(grid),
+    grid: opts.sizeOf === 'figure' ? fillGridFigure(grid) : computeGridFigureLayout(grid),
   };
 }
 
 // ============================================================================
-// A width the figure fills
+// A size the figure fills
 // ============================================================================
 
+/** Whether a layout is no larger than the size asked, `height` null where the figure makes its own. */
+const within = (layout, { width, height }) => layout.totalWidth <= width && (height === null || layout.totalHeight <= height);
+
+/** How far a layout is past the size asked: the larger ratio of side to side asked. */
+const excessOf = (layout, { width, height }) => Math.max(layout.totalWidth / width, height === null ? 0 : layout.totalHeight / height);
+
+/** The size asked, in whole figure pixels. */
+const askedSize = ({ width, height }) => ({ width: Math.max(1, Math.round(width)), height: height === null ? null : Math.max(1, Math.round(height)) });
+
 /**
- * A layout widened to `width`: the room a figure's composition leaves (a
- * plot grows by whole pixels, a grid row by its panels' aspects) goes to
- * its right margin, so the figure is exactly as wide as asked. A layout
- * already wider (its plots' least readable size, a title, a legend need it)
- * is left as it is.
+ * A layout made exactly the size asked: the room its composition leaves (a
+ * plot keeps its view's shape and grows by whole pixels) goes to its right
+ * and, where a height is asked, under it, so figures of one height stand
+ * level at their tops. A side already larger (its plots' least readable
+ * size, a title, a legend need it) is left as it is.
  */
-function widenTo(layout, width) {
-  if (layout.totalWidth >= width) return layout;
+function widenTo(layout, { width, height }) {
+  const totalWidth = Math.max(layout.totalWidth, width);
   return {
     ...layout,
-    totalWidth: width,
-    titleRect: layout.titleRect === null ? null : { ...layout.titleRect, width: width - layout.outerPadding * 2 },
+    totalWidth,
+    totalHeight: Math.max(layout.totalHeight, height ?? 0),
+    titleRect: layout.titleRect === null ? null : { ...layout.titleRect, width: totalWidth - layout.outerPadding * 2 },
   };
 }
 
 /**
- * The single-view figure exactly `width` figure pixels wide: the widest plot
- * (of its view's aspect) whose figure — axes, legend, title around it — is no
- * wider, widened to `width` (`widenTo`). Its height is its own.
+ * The single-view figure of the size asked: exactly `width` figure pixels
+ * wide and, unless `height` is null (the figure makes its own), `height`
+ * high. Its plot is the largest one, of its view's aspect, whose figure (axes,
+ * legend, title around it) fits, and the rest is left free (`widenTo`); a
+ * panel of the figure page leaves none under it, where its page goes on.
  *
  * The figure's width is the plot's plus what stands around it, and that rest
- * never shrinks as the plot narrows (a shorter plot holds fewer legend rows
- * beside it, so its legend takes more columns). So from the plot as wide as
- * the figure, each step narrows the plot by what the figure is too wide: it
- * never steps past the widest plot that fits, and reaches it in a few
- * layouts. Where no plot of a readable width (`PANEL_PLOT_MIN_WIDTH`) fits
- * (a long legend beside a short plot in a single column), the narrowest
- * figure with a readable plot is drawn, wider than asked (the export picture
- * says so).
+ * does not shrink as the plot narrows, but for a tick label's few pixels (a
+ * shorter plot holds fewer legend rows beside it, so its legend takes more
+ * columns; a narrower one fewer columns below it), and so is its height. So
+ * from the plot as wide as the figure, each step narrows the plot by what the
+ * figure is too large, and reaches one that fits in a few layouts; the pixels
+ * the tick labels gave are then given back to the plot. Where no
+ * plot of a readable width (`PANEL_PLOT_MIN_WIDTH`) fits (a long legend
+ * beside a short plot in a single column), the figure with a readable plot
+ * that is least past the size asked is drawn, larger than asked (the export
+ * picture says so).
  *
- * A legend asked beside the plot that would make the figure wider than asked
- * stands below it instead when that keeps the figure narrower, as a grid's
- * legends do (`arrangementOf`): a single column with a legend of long names
- * or the vector field's key beside a short plot would be wider than the
+ * A legend asked beside the plot that would make the figure larger than asked
+ * stands below it instead when that keeps the figure nearer to it, as a
+ * grid's legends do (`arrangementOf`): a single column with a legend of long
+ * names or the vector field's key beside a short plot would be wider than the
  * column.
  * `legendMovedBelow` says so.
  *
- * @param {Parameters<typeof computeSingleViewLayout>[0]} options - `width`:
- *   the figure's width; `height` is not read
+ * A panel of the figure page is laid out for its map (`fillPanel`).
+ *
+ * @param {Parameters<typeof computeSingleViewLayout>[0] & {height: number|null}} options - `width`, `height`: the figure's
  * @returns {SingleViewLayout & {legendMovedBelow: boolean}}
  */
-export function fillSingleViewWidth(options) {
-  const asked = fillWithLegendAsAsked(options);
-  if (asked.totalWidth <= Math.round(options.width) || options.legendPosition !== 'right' || asked.legendRect === null) {
-    return { ...asked, legendMovedBelow: false };
+export function fillSingleViewFigure(options) {
+  const size = askedSize(options);
+  if (options.panel === true) return fillPanel(options, size);
+  const asked = fillWithLegendAsAsked(options, size);
+  if (within(asked, size) || options.legendPosition !== 'right' || asked.legendRect === null) {
+    return { ...widenTo(asked, size), legendMovedBelow: false };
   }
-  const below = fillWithLegendAsAsked({ ...options, legendPosition: 'bottom' });
-  return below.totalWidth < asked.totalWidth ? { ...below, legendMovedBelow: true } : { ...asked, legendMovedBelow: false };
+  const below = fillWithLegendAsAsked({ ...options, legendPosition: 'bottom' }, size);
+  const moved = excessOf(below, size) < excessOf(asked, size);
+  return { ...widenTo(moved ? below : asked, size), legendMovedBelow: moved };
 }
 
-/** `fillSingleViewWidth` with the legend where it is asked. */
-function fillWithLegendAsAsked(options) {
-  const width = Math.max(1, Math.round(options.width));
+/**
+ * The least part of its width without a legend that a panel's plot keeps
+ * beside one: with less the panel is a legend with a stamp of the view.
+ */
+const PLOT_BESIDE_ITS_LEGEND = 1 / 2;
+
+/**
+ * A view in its place on the figure page, as wide as the place: with its
+ * legend where it is asked, or below where only that leaves the plot half of
+ * the width it has without a legend. Where neither does, the panel is higher
+ * than its place, and its row grows to it: its plot is at least as large as
+ * without a legend, and as high as the legend is under it where the place is
+ * wide enough, and the legend stands on the side that gives the larger plot at
+ * the same height. A name wider than the place makes the panel as wide as it
+ * is; the page scales it down.
+ *
+ * A legend asked below stays there.
+ *
+ * @param {Parameters<typeof fillSingleViewFigure>[0]} options
+ * @param {{width: number, height: number|null}} size - The place
+ */
+function fillPanel(options, size) {
+  const { width } = size;
+  const laid = (legendPosition, height) => fillWithLegendAsAsked({ ...options, legendPosition }, { width, height });
+  const as = (layout, legendPosition) => ({ ...widenTo(layout, { width, height: null }), legendMovedBelow: legendPosition !== options.legendPosition });
+  const { plotRect: alone } = fillWithLegendAsAsked({ ...options, includeLegend: false }, size);
+  for (const side of new Set([options.legendPosition, 'bottom'])) {
+    const inPlace = laid(side, size.height);
+    if (inPlace.legendRect === null || (within(inPlace, size) && inPlace.plotRect.width >= alone.width * PLOT_BESIDE_ITS_LEGEND)) return as(inPlace, side);
+  }
+  const over = plotWidth => computeSingleViewLayout({
+    ...options, legendPosition: 'bottom', width: plotWidth, height: Math.ceil(plotWidth / options.plotAspect), figure: { width, height: null },
+  });
+  const plotWidth = Math.max(alone.width, Math.min(fillWithLegendAsAsked({ ...options, includeLegend: false }, { width, height: null }).plotRect.width,
+    Math.ceil(over(alone.width).legendRect.height * options.plotAspect)));
+  const below = over(plotWidth);
+  const beside = options.legendPosition === 'right' ? leastBeside(height => laid('right', height), { width, height: size.height ?? 0 }, plotWidth) : null;
+  if (beside === null) return as(below, 'bottom');
+  const height = Math.max(beside.totalHeight, below.totalHeight);
+  return laid('right', height).plotRect.width > laid('bottom', height).plotRect.width ? as(beside, 'right') : as(below, 'bottom');
+}
+
+/**
+ * The lowest figure as wide as the place whose legend stands beside a plot of
+ * `plotWidth` or more; null where no height gives it that. A taller figure
+ * holds more rows of a legend beside its plot, so fewer columns, and leaves
+ * the plot more: the height is found by halving, from one that holds them all
+ * in one column.
+ *
+ * @param {(height: number) => SingleViewLayout} laid
+ * @param {{width: number, height: number}} from - The place
+ * @param {number} plotWidth
+ * @returns {SingleViewLayout|null}
+ */
+function leastBeside(laid, { width, height }, plotWidth) {
+  const gives = (layout, high) => within(layout, { width, height: high }) && layout.plotRect.width >= plotWidth;
+  let least = laid(Number.MAX_SAFE_INTEGER);
+  if (!gives(least, null)) return null;
+  let [low, high] = [height, least.totalHeight];
+  while (high - low > 1) {
+    const middle = Math.floor((low + high) / 2);
+    const next = laid(middle);
+    if (gives(next, middle)) [high, least] = [middle, next];
+    else low = middle;
+  }
+  return least;
+}
+
+/** `fillSingleViewFigure`'s composition, with the legend where it is asked. */
+function fillWithLegendAsAsked(options, size) {
+  const { width, height } = size;
   const aspect = options.plotAspect;
   const least = Math.min(PANEL_PLOT_MIN_WIDTH, width);
   // A box as tall as the plot of its width: the plot is the box's width.
@@ -1176,41 +1319,52 @@ function fillWithLegendAsAsked(options) {
     ...options,
     width: plotWidth,
     height: Math.max(1, Math.ceil(plotWidth / aspect)),
+    figure: size,
   });
   let plotWidth = width;
+  let tooWide = width + 1;
   for (;;) {
-    const laid = at(plotWidth);
-    const over = laid.totalWidth - width;
-    if (over <= 0) return widenTo(laid, width);
-    const next = Math.min(plotWidth - 1, plotWidth - over);
+    let laid = at(plotWidth);
+    if (within(laid, size)) {
+      for (let wider = plotWidth + 1; wider < tooWide; wider += 1) {
+        const larger = at(wider);
+        if (!within(larger, size)) break;
+        laid = larger;
+      }
+      return laid;
+    }
+    tooWide = plotWidth;
+    // The plot's height is a whole pixel of its width's: what is too high is at least one less in width.
+    const tooHigh = height === null ? 0 : Math.floor((laid.totalHeight - height - 1) * aspect);
+    const next = plotWidth - Math.max(1, laid.totalWidth - width, tooHigh);
     if (next < least) break;
     plotWidth = next;
   }
   // Nothing readable fits: of readable plots (the least, and growing by a
-  // quarter to the width), the one whose figure is narrowest.
+  // quarter to the width), the one whose figure is least past the size.
   let best = null;
   for (let candidate = least; ; candidate = Math.min(width, Math.ceil(candidate * 1.25))) {
     const laid = at(candidate);
-    if (best === null || laid.totalWidth < best.totalWidth) best = laid;
+    if (best === null || excessOf(laid, size) < excessOf(best, size)) best = laid;
     if (candidate >= width) break;
   }
   return best;
 }
 
 /**
- * The grid figure exactly `width` figure pixels wide: the grid composed in a
- * box of that width with no height to keep to (`computeGridFigureLayout`
- * then finds the tallest plots whose composition is no wider), widened to
- * `width` (`widenTo`). Its height is its own.
+ * The grid figure of the size asked: exactly `width` figure pixels wide and,
+ * unless `height` is null, `height` high. The grid is composed in a box of
+ * that size (`computeGridFigureLayout` finds the tallest plots whose
+ * composition is no larger), or of that width with no height to keep to, and
+ * the rest is left free (`widenTo`).
  *
- * @param {Parameters<typeof computeGridFigureLayout>[0]} options - `width`:
- *   the figure's width; `height` is not read
+ * @param {Parameters<typeof computeGridFigureLayout>[0] & {height: number|null}} options - `width`, `height`: the figure's
  * @returns {GridFigureLayout}
  */
-export function fillGridWidth(options) {
-  const width = Math.max(1, Math.round(options.width));
+export function fillGridFigure(options) {
+  const size = askedSize(options);
   // No height to keep to: one the plots cannot reach at this width (the
   // narrowest plot aspect gives the tallest plot a width allows).
-  const tallest = Math.ceil(width / Math.min(...options.plotAspects)) * Math.max(1, options.views.length);
-  return widenTo(computeGridFigureLayout({ ...options, height: tallest + width }), width);
+  const tallest = Math.ceil(size.width / Math.min(...options.plotAspects)) * Math.max(1, options.views.length);
+  return widenTo(computeGridFigureLayout({ ...options, height: size.height ?? tallest + size.width, figure: size }), size);
 }

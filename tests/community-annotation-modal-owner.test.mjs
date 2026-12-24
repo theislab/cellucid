@@ -4,7 +4,7 @@ import test from 'node:test';
 import {
   claimCommunityAnnotationModal,
   releaseCommunityAnnotationModal,
-} from '../assets/js/app/ui/modules/community-annotation-modal-owner.js';
+} from '../assets/js/app/ui/modules/community-annotation/modal-owner.js';
 
 test('a new modal synchronously closes the previous exact owner', () => {
   const events = [];
@@ -54,7 +54,7 @@ test('a normally returning old close must release before replacement', () => {
     () => claimCommunityAnnotationModal(() => {
       secondCloseCalls += 1;
     }),
-    /returned without releasing its exact owner/
+    { code: 'annotation-modal-not-released' }
   );
   assert.equal(firstCloseCalls, 1);
   assert.equal(secondCloseCalls, 0);

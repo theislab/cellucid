@@ -39,7 +39,7 @@ async function openCameraPath(page) {
   await page.locator('#cinematic-camera-section > summary').click();
   // A change recorded by observation is a step only once the history records.
   await waitForHistory(page);
-  // The section's opening is a step: its History row is drawn before a click below it.
+  // What the opening moved is drawn before a click below it.
   await whenActionsShown(page);
   // Every dispatch, in order, as {type, params}; a failed one with its
   // message; a camera path setting a control made and the history recorded
@@ -81,7 +81,7 @@ async function takeDispatched(page) {
   });
 }
 
-/** How many "Changed outside the history" steps the tracker in use holds. */
+/** How many "Changed outside the history" steps the history in use holds. */
 function outsideSteps(page) {
   return page.evaluate(() => [...window._cellucidHistories.current().active.steps.values()]
     .filter(step => step.type === 'history.outside-change').length);
@@ -177,12 +177,30 @@ test('every Camera path control dispatches one action with exact parameters and 
   // Rename: a label in use is said on the input and not dispatched.
   await keyframeItem(page, 'KF 1').locator('[data-action="rename"]').click();
   const rename = page.locator('.cinematic-keyframe-rename');
+  // Firefox shows why a name is refused in a window of its own: under the name where the screen has room there, else
+  // over the row above, whose box is pressed next. A press on that window closes it and reaches nothing of the page.
+  await rename.evaluate(input => input.scrollIntoView({ block: 'center' }));
   await rename.fill('KF 2');
   await rename.press('Enter');
   expect(await takeDispatched(page)).toEqual([]);
   expect(await rename.evaluate(input => input.validationMessage)).toBe(
     'A keyframe is labeled "KF 2" already; choose another label.'
   );
+  // A person who goes on to another box types there, and not in the name that was refused.
+  const hold = page.locator('.cinematic-hold-input[data-hold-index="0"]');
+  await hold.click();
+  await expect(hold).toBeFocused();
+  await page.keyboard.type('-1');
+  await expect(hold).toHaveValue('-1');
+  await expect(rename).toHaveValue('KF 2');
+  // The number refused as it is left keeps nobody there either: Tab leads on.
+  await page.keyboard.press('Tab');
+  await expect(hold).toHaveAttribute('aria-invalid', 'true');
+  await expect(hold).not.toBeFocused();
+  expect(await takeDispatched(page)).toEqual([]);
+  await hold.fill('1');
+  await expect(hold).not.toHaveAttribute('aria-invalid', 'true');
+  await hold.fill('');
   await rename.fill('Close-up');
   await rename.press('Enter');
   expect(await takeDispatched(page)).toEqual([
@@ -274,6 +292,12 @@ test('every Camera path control dispatches one action with exact parameters and 
     { type: 'camera-path.playback.set', params: { captions: false }, observed: true },
   ]);
   expect(await outsideSteps(page)).toBe(outsideBefore);
+  // Each step names the menu's choice as the panel shows it (a proper name keeps its capital).
+  const menuSteps = await page.evaluate(() => [...window._cellucidHistories.current().active.steps.values()]
+    .filter(step => step.type === 'camera-path.playback.set').slice(-5, -2).map(step => step.label.toLowerCase()));
+  const chosen = await Promise.all(['#cinematic-position-interp', '#cinematic-rotation-interp', '#cinematic-easing']
+    .map(menu => page.locator(`${menu} option:checked`).textContent()));
+  expect(menuSteps).toEqual(['path', 'turning', 'easing'].map((name, index) => `${name}: ${chosen[index].toLowerCase()}`));
   expect((await readPath(page)).playback).toEqual({
     position: 'bezier', rotation: 'linear', easing: 'ease-in', speed: '70', loop: true, autoplay: false, captions: false,
   });
@@ -402,28 +426,26 @@ test('camera.framing gives cameras that frame each category, and camera-path.pla
   expect(await dispatch(page, 'camera-path.stop', {})).toEqual({ outcome: { stopped: false } });
 
   // A stop sent while the play still waits for the path's end runs at once
-  // (a stepless control, never queued behind the play on the camera):
-  // the play answers ended "stopped" well before the path's length.
+  // (a stepless control, never queued behind the play on the camera): it
+  // finds the path playing, and the play answers ended "stopped". A stop
+  // queued behind the play would find none playing once the path had ended.
   expect(await dispatch(page, 'camera-path.duration.set', { seconds: 20 })).toEqual({ outcome: { keyframes: 3 } });
-  const timing = await page.evaluate(async () => {
+  const midway = await page.evaluate(async () => {
     const { getActions } = await import('/assets/js/app/actions/index.js');
     const actions = getActions();
-    const started = performance.now();
     const play = actions.dispatch('camera-path.play', {}, { origin: 'user' });
     // The path is playing (a read, which never waits behind the play).
     while ((await actions.dispatch('camera-path.get', {}, { origin: 'user' })).outcome.playing !== 'playing') {
       await new Promise(resolve => requestAnimationFrame(resolve));
     }
     const stop = await actions.dispatch('camera-path.stop', {}, { origin: 'user' });
-    const stopAt = performance.now() - started;
     const ended = await play;
-    return { stop: stop.outcome, stopStep: stop.step, stopAt, ended: ended.outcome.ended, playStep: ended.step !== null };
+    return { stop: stop.outcome, stopStep: stop.step, ended: ended.outcome.ended, playStep: ended.step !== null };
   });
-  expect(timing.stop).toEqual({ stopped: true });
-  expect(timing.stopStep).toBeNull();
-  expect(timing.ended).toBe('stopped');
-  expect(timing.playStep, 'the play is the one step, ended where the path stopped').toBe(true);
-  expect(timing.stopAt, 'the stop did not wait for the 40-second path').toBeLessThan(10000);
+  expect(midway.stop).toEqual({ stopped: true });
+  expect(midway.stopStep).toBeNull();
+  expect(midway.ended).toBe('stopped');
+  expect(midway.playStep, 'the play is the one step, ended where the path stopped').toBe(true);
   expect(productErrors).toEqual([]);
 });
 
@@ -515,6 +537,8 @@ test('a looping path played and stopped by the person, then by an agent', async 
           await frame();
         }
         playback.off('timeUpdate', onTime);
+        // And a save, which first keeps what was changed outside the actions: the film's camera is no such change.
+        await history.reconcile();
         await history.idle();
         const whilePlaying = steps().slice(before).map(step => step.label);
         const stopped = await actions.dispatch('camera-path.stop', {}, actor);

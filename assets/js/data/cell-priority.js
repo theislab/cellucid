@@ -2,7 +2,10 @@
  * The priority of the open cells: the one order in which every "first `m`
  * cells" of the app is taken — the levels of detail the renderer draws
  * (`rendering/high-perf/draw-order.js`) and the first pass of a progressive
- * analysis (`app/analysis/shared/progressive-cells.js`).
+ * analysis (`app/analysis/shared/progressive-cells.js`) — and the one that
+ * says which of two cells at one place lies over the other: the later one.
+ * It knows nothing of where a cell stands in the file, so a sample stored
+ * after another does not cover it.
  *
  * The priority is the subsampling specification's uniform rank (`rankOf`,
  * `subsample.js`), so **every prefix of it is a uniform random sample of the
@@ -43,10 +46,12 @@
  * @module data/cell-priority
  */
 
-import { fmix32 } from './cell-identity.js';
-import { DEFAULT_SUBSAMPLE_SEED, seedKey } from './subsample.js';
+import { fmix32 } from '../numerics/rng.js';
+import { DEFAULT_SUBSAMPLE_SEED, rankOf, rankOrder, seedKey } from './subsample.js';
+import { orderByKeyCarried } from '../utils/radix-order.js';
 import { formatCountOf } from '../utils/format-units.js';
 import { allocateTypedArray } from '../utils/large-arrays.js';
+import { ContractError } from '../utils/errors.js';
 
 /** The open cells are in priority order. */
 export const OPEN_ORDER_PRIORITY = Object.freeze({ seed: null, originals: null });
@@ -64,7 +69,7 @@ export const DEFAULT_CELL_PRIORITY = Object.freeze({ seed: DEFAULT_SUBSAMPLE_SEE
 export function rankedCellPriority(seed, originals = null) {
   seedKey(seed);
   if (originals !== null && !(originals instanceof Uint32Array)) {
-    throw new TypeError('A cell priority names original positions as a Uint32Array.');
+    throw new ContractError('cell-priority-cells-type', 'A cell priority names original positions as a Uint32Array.');
   }
   return seed === DEFAULT_SUBSAMPLE_SEED && originals === null
     ? DEFAULT_CELL_PRIORITY
@@ -79,7 +84,7 @@ export function rankedCellPriority(seed, originals = null) {
  * @returns {Readonly<{seed: number|null, originals: Uint32Array|null}>}
  */
 export function reviveCellPriority(message) {
-  if (message === null || typeof message !== 'object') throw new TypeError('A cell priority message must be an object.');
+  if (message === null || typeof message !== 'object') throw new ContractError('cell-priority-message', 'A cell priority message must be an object.');
   return message.seed === null && message.originals === null
     ? OPEN_ORDER_PRIORITY
     : rankedCellPriority(message.seed, message.originals ?? null);
@@ -94,19 +99,19 @@ export function reviveCellPriority(message) {
  */
 export function requireCellPriority(priority, n) {
   if (priority === null || typeof priority !== 'object' || !Object.isFrozen(priority)) {
-    throw new TypeError('A cell priority must be a frozen descriptor (data/cell-priority.js).');
+    throw new ContractError('cell-priority-descriptor', 'A cell priority must be a frozen descriptor (data/cell-priority.js).');
   }
   if (priority.seed === null) {
-    if (priority.originals !== null) throw new TypeError('An open-order cell priority names no original positions.');
+    if (priority.originals !== null) throw new ContractError('cell-priority-open-order', 'An open-order cell priority names no original positions.');
     return priority;
   }
   seedKey(priority.seed);
   if (priority.originals !== null) {
     if (!(priority.originals instanceof Uint32Array)) {
-      throw new TypeError('A cell priority names original positions as a Uint32Array.');
+      throw new ContractError('cell-priority-cells-type', 'A cell priority names original positions as a Uint32Array.');
     }
     if (priority.originals.length !== n) {
-      throw new RangeError(`A cell priority names ${formatCountOf(priority.originals.length, 'cell')}, not the ${formatCountOf(n, 'open cell')}.`);
+      throw Object.assign(new RangeError(`A cell priority names ${formatCountOf(priority.originals.length, 'cell')}, not the ${formatCountOf(n, 'open cell')}.`), { code: 'cell-priority-cells-count' });
     }
   }
   return priority;
@@ -165,106 +170,45 @@ export function cellPriorityOf(subset) {
   return OPEN_ORDER_PRIORITY;
 }
 
-const RADIX_BITS = 16;
-const RADIX_SIZE = 1 << RADIX_BITS;
-const RADIX_MASK = RADIX_SIZE - 1;
-
-/** Inverse of `fmix32` (multiplicative inverses of its two constants mod 2^32). */
-function inverseFmix32(h) {
-  h ^= h >>> 16;
-  h = Math.imul(h, 0x7ed1b41d);
-  h ^= (h >>> 13) ^ (h >>> 26);
-  h = Math.imul(h, 0xa5cb9243);
-  h ^= h >>> 16;
-  return h >>> 0;
-}
-
-/** Offsets of both 16-bit digits of `keys`, from one counting pass. */
-function digitOffsets(keys) {
-  const low = new Uint32Array(RADIX_SIZE);
-  const high = new Uint32Array(RADIX_SIZE);
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i];
-    low[key & RADIX_MASK]++;
-    high[key >>> RADIX_BITS]++;
-  }
-  let lowAt = 0;
-  let highAt = 0;
-  for (let digit = 0; digit < RADIX_SIZE; digit++) {
-    const lowCount = low[digit];
-    low[digit] = lowAt;
-    lowAt += lowCount;
-    const highCount = high[digit];
-    high[digit] = highAt;
-    highAt += highCount;
-  }
-  return { low, high };
+/** Whether two priorities of the same open cells are one: the same ranks. */
+export function samePriority(a, b) {
+  return a === b || (a.seed === b.seed && a.originals === b.originals);
 }
 
 /**
- * The open cells in priority order: open positions, highest priority (lowest
- * rank) first. A prefix of it is a uniform random sample of the open cells.
+ * The rank of one open cell under a priority: of two cells the higher one comes later.
  *
- * Working memory: the result alone for `OPEN_ORDER_PRIORITY`; two
- * `Uint32Array(n)` when ranks come from open positions (the ranks are sorted
- * alone, each cell then recovered from its rank, which is a bijection of its
- * position); four when they come from `originals`. Two stable passes of a
- * 16-bit radix sort, each a sequential scan.
+ * @param {Readonly<{seed: number|null, originals: Uint32Array|null}>} priority
+ * @returns {(cell: number) => number}
+ */
+export function cellRankOf(priority) {
+  const { seed, originals } = priority;
+  if (seed === null) return cell => cell;
+  return originals === null ? cell => rankOf(seed, cell) : cell => rankOf(seed, originals[cell]);
+}
+
+/**
+ * The open cells in priority order, lowest rank first; null when they are open in it.
  *
  * @param {number} n - Open cells
  * @param {Readonly<{seed: number|null, originals: Uint32Array|null}>} priority
- * @returns {Uint32Array}
+ * @returns {Uint32Array|null}
  */
-export function buildPriorityOrder(n, priority) {
-  requireCellPriority(priority, n);
-  if (priority.seed === null) {
-    const order = allocateTypedArray(Uint32Array, n, 'Cell priority order');
-    for (let i = 0; i < n; i++) order[i] = i;
-    return order;
-  }
-  const key = seedKey(priority.seed);
-  const originals = priority.originals;
-  let keys = allocateTypedArray(Uint32Array, n, 'Cell priority ranks');
-  if (originals === null) {
-    for (let i = 0; i < n; i++) keys[i] = fmix32((i ^ key) >>> 0);
-  } else {
-    for (let i = 0; i < n; i++) keys[i] = fmix32((originals[i] ^ key) >>> 0);
-  }
-  const { low, high } = digitOffsets(keys);
-  let scratch = allocateTypedArray(Uint32Array, n, 'Cell priority ranks');
-  if (originals === null) {
-    // Ranks are distinct, so the sorted ranks name the cells by themselves.
-    for (let i = 0; i < n; i++) {
-      const value = keys[i];
-      scratch[low[value & RADIX_MASK]++] = value;
-    }
-    for (let i = 0; i < n; i++) {
-      const value = scratch[i];
-      keys[high[value >>> RADIX_BITS]++] = value;
-    }
-    for (let i = 0; i < n; i++) keys[i] = (inverseFmix32(keys[i]) ^ key) >>> 0;
-    scratch = null;
-    return keys;
-  }
-  const ids = allocateTypedArray(Uint32Array, n, 'Cell priority order');
-  let scratchIds = allocateTypedArray(Uint32Array, n, 'Cell priority order');
-  for (let i = 0; i < n; i++) {
-    const at = low[keys[i] & RADIX_MASK]++;
-    scratch[at] = keys[i];
-    scratchIds[at] = i;
-  }
-  keys = null;
-  for (let i = 0; i < n; i++) ids[high[scratch[i] >>> RADIX_BITS]++] = scratchIds[i];
-  scratch = null;
-  scratchIds = null;
-  return ids;
+export function cellsByPriority(n, priority) {
+  const { seed, originals } = requireCellPriority(priority, n);
+  if (seed === null) return null;
+  if (originals === null) return rankOrder(n, seed);
+  const key = seedKey(seed);
+  const ranks = allocateTypedArray(Uint32Array, n, 'Priority ranks');
+  for (let cell = 0; cell < n; cell++) ranks[cell] = fmix32((originals[cell] ^ key) >>> 0);
+  return orderByKeyCarried(ranks);
 }
 
 /**
  * The first cells of the priority order, about `m` of `n`, as a membership
  * test: open positions `< m` for `OPEN_ORDER_PRIORITY`, else the cells whose
  * rank is below the `m / n` share of the rank range. Either way the cells it
- * holds are a prefix of `buildPriorityOrder`, so a uniform random sample of
+ * holds are the first of the priority order, so a uniform random sample of
  * the open cells; a ranked cut holds `m` cells up to sampling noise (each
  * cell is in it with probability `m / n`), and `count` says exactly how many
  * of any list are.
@@ -277,7 +221,7 @@ export function buildPriorityOrder(n, priority) {
 export function priorityPrefix(priority, n, m) {
   requireCellPriority(priority, n);
   if (!Number.isSafeInteger(m) || m < 0 || m > n) {
-    throw new RangeError(`A priority prefix takes 0 to ${formatCountOf(n, 'cell')}; got ${m}.`);
+    throw Object.assign(new RangeError(`A priority prefix takes 0 to ${formatCountOf(n, 'cell')}; got ${m}.`), { code: 'cell-priority-prefix' });
   }
   let has;
   if (priority.seed === null) {

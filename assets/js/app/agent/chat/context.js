@@ -16,20 +16,25 @@
  * belong together): the same model writes a summary of everything so far
  * (the person's requests, what was found and done, the names and numbers
  * that matter, what was left open), and from then on the model is sent that
- * summary and the messages after it (`conversation.js` `summarize`). The
+ * summary, the last question before it with its answer, and the messages
+ * after it (`conversation.js` `modelMessages`). The
  * person still sees every message, and the history keeps every step. When a
  * turn grows too long inside itself, the summary covers everything before
  * the turn's own message and the turn goes on.
  *
  * The summarizer is sent the conversation as text (`summaryInputOf`), each
  * tool result whole; when even that does not fit, each result is cut to half
- * its length, again until it fits, with what was cut said in place.
+ * its length, again until it fits, with what was cut said in place. Both
+ * the summarizer and the estimate read a result as the chat's requests send
+ * it now (`contentOf`): what the dataset's switch withholds from the model
+ * is not in the text its summary is written from either.
  *
  * @module app/agent/chat/context
  */
 
-import { modelMessages, replyText } from './conversation.js';
+import { DECLINED_TOLD, declinedTurns, modelMessages, replyText, speakersOf } from './conversation.js';
 import { formatCountOf } from '../../../utils/format-units.js';
+import { FIND_TOOL, namesFound } from '../bridge/find-tools.js';
 import { RESULT_DATA_TAGS } from '../bridge/relay-protocol.js';
 
 /** Characters per token the estimate counts (cautious). */
@@ -44,9 +49,9 @@ export function estimateTokens(value) {
  * Whether the next request would not fit the model's window.
  *
  * @param {{conversation: object, window: number|null, lastInput: number|null, lastCount: number,
- *   system: string, tools: object[], adding?: object[]}} options -
+ *   system: string, tools: object[], adding?: object[], contentOf?: ((result: object) => object[])|null}} options -
  *   `lastInput`: the prompt tokens the last call reported, after `lastCount` model messages
- *   (null before the first call); `adding`: model messages about to be added
+ *   (null before the first call); `adding`: model messages about to be added; `contentOf`: as `modelMessages` takes it
  */
 export function overflows({ conversation, window, ...prompt }) {
   if (window === null || window === undefined) return false;
@@ -60,10 +65,10 @@ export function overflows({ conversation, window, ...prompt }) {
  * (`agent-loop.js`) read the same estimate.
  *
  * @param {{conversation: object, lastInput: number|null, lastCount: number, system: string,
- *   tools: object[], adding?: object[]}} options - as `overflows`
+ *   tools: object[], adding?: object[], contentOf?: ((result: object) => object[])|null}} options - as `overflows`
  */
-export function nextPromptTokens({ conversation, lastInput, lastCount, system, tools, adding = [] }) {
-  const messages = [...modelMessages(conversation), ...adding];
+export function nextPromptTokens({ conversation, lastInput, lastCount, system, tools, adding = [], contentOf = null }) {
+  const messages = [...modelMessages(conversation, { contentOf }), ...adding];
   return lastInput === null || lastInput === undefined
     ? estimateTokens(system) + estimateTokens(tools) + estimateTokens(messages)
     : lastInput + estimateTokens(messages.slice(lastCount));
@@ -80,20 +85,23 @@ function textOfContent(content, share) {
 
 /**
  * The conversation before `before` as the text a summarizer reads: an
- * earlier summary first, then each message, each tool result cut to
- * `share` of its length (1 = whole).
+ * earlier summary first, then each message, each tool result as it is sent
+ * now (`contentOf`, as `modelMessages` takes it), cut to `share` of its
+ * length (1 = whole).
  */
-export function summaryInputOf(conversation, before, share = 1) {
+export function summaryInputOf(conversation, before, { share = 1, contentOf = null } = {}) {
   const lines = [];
   if (conversation.summary !== null) lines.push(`Earlier summary:\n${conversation.summary.text}`);
   const start = conversation.summary?.before ?? 0;
+  const declined = declinedTurns(conversation);
   for (const message of conversation.messages.slice(start, before)) {
-    // A turn the conversation received was another person's and their agent's.
-    const received = conversation.received.includes(message.turn);
-    if (message.role === 'user') lines.push(`${received ? 'Another person (received with the conversation)' : 'Person'}: ${message.text}`);
+    const { asked, answered } = speakersOf(conversation, message.turn);
+    if (declined.has(message.turn)) {
+      if (message.role === 'user') lines.push(DECLINED_TOLD);
+    } else if (message.role === 'user') lines.push(`${asked}: ${message.text}`);
     else if (message.role === 'assistant') {
       const said = replyText(message);
-      if (said !== '') lines.push(`${received ? 'Their agent' : 'Assistant'}: ${said}`);
+      if (said !== '') lines.push(`${answered}: ${said}`);
       for (const part of message.parts) {
         // Its notes between calls (`progress`) are its own words: the summary keeps what they said.
         if (part.type === 'progress' && part.text.trim() !== '') lines.push(`Assistant noted: ${part.text.trim()}`);
@@ -101,7 +109,12 @@ export function summaryInputOf(conversation, before, share = 1) {
       }
     } else if (message.role === 'tool') {
       for (const result of message.results) {
-        lines.push(`${result.isError ? 'Refused' : 'Result'} of ${result.name}: ${textOfContent(result.content, share)}`);
+        if (result.name === FIND_TOOL.name && !result.isError) {
+          // The definitions themselves say nothing of the conversation; the agent looks for a tool again when it needs it.
+          lines.push(`Tools found: ${namesFound(result.content[0].text).join(', ')}`);
+          continue;
+        }
+        lines.push(`${result.isError ? 'Refused' : 'Result'} of ${result.name}: ${textOfContent(contentOf === null ? result.content : contentOf(result), share)}`);
       }
     }
   }

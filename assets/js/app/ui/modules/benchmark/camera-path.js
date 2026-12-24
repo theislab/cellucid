@@ -28,8 +28,12 @@
  * full decade is what makes the path cross LOD transitions; a linear sweep
  * would spend most of its frames in the coarse half.
  *
+ * A description it cannot use is refused with a `ContractError` whose code names the rule.
+ *
  * @module app/ui/modules/benchmark/camera-path
  */
+
+import { ContractError } from '../../../../utils/errors.js';
 
 /** Ratio of camera distance to data diagonal at which LOD saturates near. */
 export const LOD_NEAR_DISTANCE_RATIO = 0.3;
@@ -42,7 +46,7 @@ const PHI_LIMIT = 0.08;
 
 function requireFiniteNumber(value, label) {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
-    throw new TypeError(`${label} must be one finite number.`);
+    throw new ContractError('camera-path-finite', `${label} must be one finite number.`);
   }
   return value;
 }
@@ -50,14 +54,14 @@ function requireFiniteNumber(value, label) {
 function requirePositiveNumber(value, label) {
   requireFiniteNumber(value, label);
   if (value <= 0) {
-    throw new RangeError(`${label} must be greater than zero.`);
+    throw new ContractError('camera-path-positive', `${label} must be greater than zero.`);
   }
   return value;
 }
 
 function requirePositiveInteger(value, label) {
   if (!Number.isSafeInteger(value) || value < 1) {
-    throw new TypeError(`${label} must be one positive safe integer.`);
+    throw new ContractError('camera-path-positive-integer', `${label} must be one positive safe integer.`);
   }
   return value;
 }
@@ -68,22 +72,23 @@ function requireVec3(value, label) {
     value.length !== 3 ||
     !value.every(Number.isFinite)
   ) {
-    throw new TypeError(`${label} must be three finite numbers.`);
+    throw new ContractError('camera-path-point', `${label} must be three finite numbers.`);
   }
   return value;
 }
 
 /**
  * SplitMix32. One integer seed in, a repeatable stream of unit floats out.
- * Used only at construction to place the path's phase offsets, so the sampled
- * path stays a pure function of the frame index.
+ * The path draws its phase offsets from it at construction only, so the
+ * sampled path stays a pure function of the frame index; `dev/benchmark.js`
+ * draws its synthetic datasets from it.
  *
  * @param {number} seed - Exact 32-bit seed.
  * @returns {() => number} Generator producing values in [0, 1).
  */
 export function createSeededUnitStream(seed) {
   if (!Number.isSafeInteger(seed)) {
-    throw new TypeError('Camera path seed must be one safe integer.');
+    throw new ContractError('unit-stream-seed', 'A seeded unit stream\'s seed must be one safe integer.');
   }
   let state = seed >>> 0;
   return function nextUnit() {
@@ -156,7 +161,7 @@ export class BenchmarkCameraPath {
       typeof options !== 'object' ||
       Array.isArray(options)
     ) {
-      throw new TypeError('Camera path options must be one plain object.');
+      throw new ContractError('camera-path-options', 'Camera path options must be one plain object.');
     }
     this.baseRadius = requirePositiveNumber(
       options.baseRadius,
@@ -173,13 +178,12 @@ export class BenchmarkCameraPath {
       options.periodFrames ?? 600,
       'Camera path periodFrames'
     );
-    // The defaults bracket the renderer's LOD domain with margin: with the
-    // fitted radius equal to the data diagonal the swept ratio runs 0.25 to
-    // 4.0, against a mapping that saturates at 0.3 and 3.0. The margin covers
-    // fitted radii from 0.8x to 1.2x the diagonal, because the fitted radius
-    // is not exactly the diagonal on real data.
+    // The defaults bracket the renderer's LOD domain, a mapping that saturates
+    // at 0.3 and 3.0 times the data diagonal, wherever a 3D view opens
+    // (`createDefaultCameraPose`): from 0.8 times the diagonal for a ball of
+    // cells to 1.4 times for cells that lie along it.
     this.nearFactor = requirePositiveNumber(
-      options.nearFactor ?? 0.25,
+      options.nearFactor ?? 0.2,
       'Camera path nearFactor'
     );
     this.farFactor = requirePositiveNumber(
@@ -187,7 +191,7 @@ export class BenchmarkCameraPath {
       'Camera path farFactor'
     );
     if (this.farFactor <= this.nearFactor) {
-      throw new RangeError(
+      throw new ContractError('camera-path-far-near',
         'Camera path farFactor must exceed nearFactor.'
       );
     }
@@ -212,7 +216,7 @@ export class BenchmarkCameraPath {
       'Camera path panFactor'
     );
     if (this.panFactor < 0) {
-      throw new RangeError('Camera path panFactor must not be negative.');
+      throw new ContractError('camera-path-pan', 'Camera path panFactor must not be negative.');
     }
 
     // Geometric mid-point and log half-amplitude, so the radius spends equal
@@ -280,7 +284,7 @@ export class BenchmarkCameraPath {
    */
   sampleInto(state, frameIndex) {
     if (!Number.isSafeInteger(frameIndex) || frameIndex < 0) {
-      throw new TypeError(
+      throw new ContractError('camera-path-frame-index',
         'Camera path frame index must be one non-negative safe integer.'
       );
     }
@@ -363,14 +367,14 @@ export const CAMERA_REGIMES = Object.freeze(['static', 'orbit']);
  */
 export function pathFrameForRegime(regime, frameIndex) {
   if (!CAMERA_REGIMES.includes(regime)) {
-    throw new RangeError(
+    throw new ContractError('camera-regime',
       `Camera regime must be exactly ${CAMERA_REGIMES.map(
         value => `"${value}"`
       ).join(' or ')}; received ${String(regime)}.`
     );
   }
   if (!Number.isSafeInteger(frameIndex) || frameIndex < 0) {
-    throw new TypeError(
+    throw new ContractError('camera-regime-frame-index',
       'Camera regime frame index must be one non-negative safe integer.'
     );
   }

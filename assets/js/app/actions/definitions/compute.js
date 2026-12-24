@@ -26,14 +26,17 @@
 import { defineAction } from '../catalog.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { PLAIN_QUOTE } from '../targets/names.js';
+import { optionInSentence, optionValueWords } from './option-words.js';
 import { METHODS, RESULT_METHODS, methodOf, methodSentence } from '../../compute/methods/index.js';
-import { isToolOption, pythonLiteral, readsAnotherDataset, resolvedParams } from '../../compute/methods/define-method.js';
+import { SHOW_OPTION, findsControl, isToolOption, pythonLiteral, readsAnotherDataset, saidParams } from '../../compute/methods/define-method.js';
 import { ELEMENT_SLOT_NAMES } from '../../../data/anndata/element-slots.js';
 import { STRUCTURES } from '../../compute/structures.js';
 import { STATES } from '../../compute/results.js';
+import { RANKINGS, USUAL_SPECIFICITY } from '../../compute/interactions.js';
 import { OPTION_KINDS, sameOptionValue } from '../../analysis/options/option-schema.js';
-import { CATEGORIES_OF_FIELD, CELL_OF_CATEGORY, COMPUTED_RESULT, GENE_SET, RESULT_GROUPS, optionParamSchema } from './analysis.js';
-import { VISIBLE_CELLS_READS, arraysOfVisibleCells } from './params.js';
+import { AUTOMATIC_CELLS } from '../../analysis/shared/cell-scope.js';
+import { CATEGORIES_OF_FIELD, CELL_OF_CATEGORY, COMPARISON_OF_FIELD, COMPUTED_RESULT, GENE_SET, RESULT_GROUPS, optionParamSchema } from './analysis.js';
+import { OTHER_CELLS, VIEW_SHOWN } from './params.js';
 import { ContractError } from '../../../utils/errors.js';
 
 const GROUP = 'Compute';
@@ -48,10 +51,12 @@ const TOUCHES = Object.freeze(['computed', 'mapping', 'views', 'active-field', '
 
 /**
  * The domains a landing acts on beyond `TOUCHES` (`structures.js`
- * `LANDINGS`): a PAGA shown as the overlay sets the overlay's settings.
+ * `LANDINGS`): a PAGA shown as the overlay sets the overlay's settings, a
+ * vector field shown the vector field overlay's, and normalized proteins
+ * that leave give their place in the Expression values back to the counts.
  * Every other landing acts on domains `TOUCHES` holds.
  */
-const LANDING_DOMAINS = Object.freeze({ overlay: Object.freeze(['settings']) });
+const LANDING_DOMAINS = Object.freeze({ overlay: Object.freeze(['settings']), vectors: Object.freeze(['settings']), proteins: Object.freeze(['expression']) });
 
 /** What a method's step can change: `TOUCHES`, and what each landing of an output it can write acts on. */
 function touchesOf(method) {
@@ -69,28 +74,17 @@ const REMOVAL_TOUCHES = Object.freeze([...new Set(RESULT_METHODS.flatMap(touches
  * What a result is computed from besides its parameters: the open cells, the
  * results and the data mapping an input is read from, the expression values
  * a method computed from genes normalises to, and what says which cells it
- * is computed on: the cells the view in focus shows (as every action that
- * takes them reads them, `VISIBLE_CELLS_READS`), a highlight page, or the
- * categories of a field (by its name and values, `field-overlays`). A step
- * records the ones its plan read (`app/compute/resolve.js`).
+ * is computed on: the cells the view in focus shows (`VIEW_SHOWN`, captured:
+ * the result holds the cells it ran on), a highlight page, or the categories
+ * of a field (by its name and values, `field-overlays`). A step records the
+ * ones its plan read (`app/compute/resolve.js`).
  */
-const READS = Object.freeze([...new Set(['cells', 'computed', 'mapping', 'expression', 'field-overlays', 'highlights', ...VISIBLE_CELLS_READS])]);
-
-/**
- * The stored arrays a method's step runs on beyond those its parameters
- * name: what the cells the view in focus shows are read through, for a run
- * on them (`arraysOfVisibleCells`). One a computation made is a part of the
- * computed data the step read, so the step is out of date once another
- * array is under its key.
- */
-function arraysOfCells(params, before) {
-  return params.cells === 'visible' ? arraysOfVisibleCells(before) : [];
-}
+const READS = Object.freeze(['cells', 'computed', 'mapping', 'expression', 'field-overlays', 'highlights', ...VIEW_SHOWN]);
 
 /**
  * A method's options as its action's parameters: every option, none
  * required, each with its default. An option whose parameter says nothing
- * to an agent beyond its name (no `means`: the four every method has, which
+ * to an agent beyond its name (no `means`: those methods share, which
  * the agents' instructions say once, and any option its name says) carries
  * the words of its tip for people (`x-doc`), which no tool is sent: the
  * Python and R help and the action reference say what the option does.
@@ -111,8 +105,9 @@ function paramsOf(method) {
 
 /** Each type of a summary number (`define-method.js` `SUMMARY_TYPES`) as a schema; a list is as long as the recipe says, never as the data. */
 const SUMMARY_TYPES = Object.freeze({
-  integer: { type: 'integer' }, number: { type: 'number' }, boolean: { type: 'boolean' },
-  numbers: { type: 'array', items: { type: 'number' } },
+  integer: { type: 'integer' }, number: { type: 'number' }, share: { type: 'number', minimum: 0, maximum: 1 }, boolean: { type: 'boolean' },
+  numbers: { type: 'array', items: { type: 'number', 'x-rounded': true } },
+  names: { type: 'array', items: { type: 'string' } },
 });
 
 /** One number a method answers, as a schema: its type, and its label with its unit as its words. */
@@ -147,10 +142,10 @@ export function anySummarySchema(methods) {
 /**
  * A value of an option of a method: a choice, a number, a flag, nothing, a
  * list of choices, or one of the records an option holds (one cell of a
- * category, some categories of a field, one gene set).
+ * category, some categories of a field, two of them compared, one gene set).
  */
 const OPTION_VALUE = Object.freeze({
-  oneOf: [{ type: ['string', 'number', 'boolean', 'null', 'array'], items: { type: 'string' } }, CELL_OF_CATEGORY, CATEGORIES_OF_FIELD, GENE_SET],
+  oneOf: [{ type: ['string', 'number', 'boolean', 'null', 'array'], items: { type: 'string' } }, CELL_OF_CATEGORY, CATEGORIES_OF_FIELD, COMPARISON_OF_FIELD, GENE_SET],
 });
 
 /** A value a recipe resolved, as a step answers it: a choice, a number, a flag, or a list of them. */
@@ -166,7 +161,7 @@ function resolvedSchema(method) {
   return {
     type: 'object', additionalProperties: false,
     description: 'What it was computed with as its recipe resolved it: each Automatic choice as it was taken, the total its values were normalized to.',
-    properties: Object.fromEntries(keys.map(key => [key, structuredClone(RESOLVED_VALUE)])),
+    properties: Object.fromEntries(keys.map(key => [key, structuredClone(findsControl(method, key) ? CATEGORIES_OF_FIELD : RESOLVED_VALUE)])),
   };
 }
 
@@ -187,13 +182,41 @@ const MADE = Object.freeze({
   arrays: { type: 'array', items: ELEMENT, description: 'The elements it wrote, each by its slot and key.' },
 });
 
+/** What one input of a run read (`app/compute/describe.js` `recipeReads`). */
+const READ_INPUT = Object.freeze({
+  type: 'object', additionalProperties: false, required: ['words'],
+  properties: {
+    words: { type: 'string', description: 'The element by its key and whether it was computed or stored ("obsp[\'connectivities\'] (computed)"), or what the run took where it read none ("every cell").' },
+    slot: { type: 'string' },
+    key: { type: ['string', 'null'] },
+    keys: { type: 'array', items: { type: 'string' }, description: 'Of an input that takes several fields: each.' },
+    modality: { type: 'string', description: 'The modality whose own element it is.' },
+    by: { type: 'string', description: 'For an element computed here: the method that made it.' },
+    of: { type: 'array', items: { type: 'string' }, description: 'For an element computed here: the spaces it was computed from ("X_pca_harmony"), directly or through what it read.' },
+  },
+});
+
 /** What a step answers beside the results it made: how it was asked and computed, and what its landing did. */
 function saidOf(method) {
+  const libraries = method.inputs.filter(input => input.kind === 'library');
   return {
     notes: { type: 'array', items: { type: 'string' }, description: 'What to know before relying on it.' },
+    reads: {
+      type: 'object', additionalProperties: false,
+      properties: Object.fromEntries(method.inputs.map(input => [input.role, READ_INPUT])),
+      description: 'What each input read, by its role.',
+    },
     followed: { type: 'string', description: 'The data mapping\'s roles it read (knn, latent, expression), apart by spaces: an input left to Automatic, the matrix it reads, what its cells follow.' },
     labelings: { type: 'array', items: { type: 'string' }, description: 'The obs fields its groupings read, one left to Automatic as it resolved.' },
+    ran: { type: 'boolean', description: 'False where the result was there already, made with the same options from the same data: nothing was computed.' },
     shown: { type: 'boolean', description: 'With show: whether it was shown as asked; true unasked when a view that showed no embedding shows the one computed. False when something else was done in the view meanwhile, or as its notes say (its values not in this browser, another view in focus, no dataset shown); Show on its row shows it then.' },
+    ...(libraries.length === 0 ? {} : {
+      libraries: {
+        type: 'object', additionalProperties: false,
+        properties: Object.fromEntries(libraries.map(input => [input.role, { type: 'string' }])),
+        description: 'The title of each library entry it read, by its input\'s role (a file of the person\'s own has none).',
+      },
+    }),
     resolved: resolvedSchema(method),
     cite: { type: 'string', description: 'What to cite for it, the references apart by "; ".' },
   };
@@ -235,7 +258,55 @@ function resultOf(method) {
   return { oneOf: [one, ladder] };
 }
 
-/** The pseudocode of a method's step: its action with the options that are not at their default. */
+/** The options that change no number: what a result is called and what becomes of one, and where a reference's name is looked up. */
+const NAMING_OPTIONS = new Set(['key_added', 'if_exists', SHOW_OPTION, 'reference_kind']);
+
+/** Whether a sentence holds a name as a whole: "X_pca" is not in "of X_pca_harmony". */
+function namesWhole(sentence, name) {
+  const part = /[\p{L}\p{N}_]/u;
+  for (let at = sentence.indexOf(name); at !== -1; at = sentence.indexOf(name, at + 1)) {
+    if (!part.test(sentence[at - 1] ?? '') && !part.test(sentence[at + name.length] ?? '')) return true;
+  }
+  return false;
+}
+
+/**
+ * A value a run could have taken for an option other than the one it took:
+ * its default; for a choice left to Automatic, which no run takes, another
+ * choice; for a field without which nothing runs, one of another name.
+ */
+function anotherValue(entry, value) {
+  if (entry.default === 'auto' && Array.isArray(entry.choices)) return entry.choices.find(choice => choice.value !== 'auto' && choice.value !== value).value;
+  if (entry.required === true && typeof value === 'string') return `${value}'`;
+  if (entry.required === true && Array.isArray(value)) return [...value, ''];
+  return entry.default;
+}
+
+/**
+ * A method's step in full: its own sentence of what ran, then every option
+ * asked away from its default that the sentence does not say, by its label
+ * ("…: 12 clusters; iterations 5"). Whether it says one is asked of the
+ * sentence: it holds the name chosen, or with another value of that option
+ * is another sentence. So no choice that changes a result is left out of the
+ * methods text, whatever a method's sentence is written of.
+ *
+ * @param {Object} method
+ * @param {Object} asked - The step's params
+ * @param {Object|null} outcome
+ * @param {any} quote
+ */
+function sentenceOf(method, asked, outcome, quote) {
+  const params = saidParams(method, asked, outcome);
+  const said = method.sentence(params, outcome, quote);
+  const unsaid = method.options.entries.filter(entry => !NAMING_OPTIONS.has(entry.key) && Object.hasOwn(asked, entry.key)
+    && !sameOptionValue(asked[entry.key], entry.default)
+    && (entry.when === undefined || entry.when(params))
+    && !(typeof params[entry.key] === 'string' && namesWhole(said, optionValueWords(entry, params[entry.key], quote)))
+    && method.sentence({ ...params, [entry.key]: anotherValue(entry, params[entry.key]) }, outcome, quote) === said);
+  return [said, ...unsaid.map(entry => optionInSentence(entry, params[entry.key], quote))].join('; ');
+}
+
+/** The pseudocode of a method's step: its action with the options that are not at their default, each as the run took it once it ran. */
 function codeOf(method, params) {
   const given = method.options.entries
     .filter(entry => Object.hasOwn(params, entry.key) && !sameOptionValue(params[entry.key], entry.default))
@@ -250,8 +321,7 @@ function referenceKeys(method) {
 
 /**
  * A method's action: its parameters at the version its definition says
- * (`version`, with the upgrader of each earlier one), so a step recorded
- * with an earlier version replays (`actions/catalog.js` `upgradeParams`).
+ * (`version`).
  *
  * @param {Object} method - A method of `defineMethod`
  */
@@ -266,20 +336,20 @@ export function methodAction(method) {
     group: GROUP,
     params: paramsOf(method),
     version: method.version,
-    upgrade: method.upgrade,
     touches: touchesOf(method),
     reads: READS,
-    names: arraysOfCells,
+    captures: VIEW_SHOWN,
     effect: 'state',
     // Its reference is kept as its link's public form: a signed link's key stays in this tab (`keepsLinks`).
     ...(reference ? { opensLinks: true, keepsLinks: referenceKeys(method), confirm: 'large-download', confirmAt: 'handler' } : {}),
     prepares: true,
     rerun: true,
     result: resultOf(method),
-    // Said of the recipe that ran once its outcome holds it (`resolved`); before, of the options asked.
-    describe: (params, outcome, quote = PLAIN_QUOTE) => method.describe(resolvedParams(method, params, outcome?.resolved), outcome, quote),
-    sentence: (params, outcome, quote = PLAIN_QUOTE) => method.sentence(resolvedParams(method, params, outcome?.resolved), outcome, quote),
-    code: params => codeOf(method, params),
+    // Said of the recipe that ran and what it read once its outcome holds them (`resolved`, `reads`); before, of the
+    // options asked.
+    describe: (params, outcome, quote = PLAIN_QUOTE) => method.describe(saidParams(method, params, outcome), outcome, quote),
+    sentence: (params, outcome, quote = PLAIN_QUOTE) => sentenceOf(method, params, outcome, quote),
+    code: (params, outcome = null) => codeOf(method, saidParams(method, params, outcome)),
   });
 }
 
@@ -338,6 +408,7 @@ const pushActions = Object.freeze([
   }),
   defineAction({
     type: 'graph.push',
+    version: 2,
     title: 'Add a neighbor graph',
     summary: 'A notebook\'s neighbor graph as a graph of the cells (obsp), in compressed rows: symmetric, weights finite and not negative, each pair once. A later push under its key replaces it; a key the file stores is refused.',
     group: GROUP,
@@ -352,8 +423,8 @@ const pushActions = Object.freeze([
           description: 'Where each row starts in indices and data, then where the last ends.',
         },
         indices: {
-          type: 'array', items: { type: 'integer', minimum: 0 }, 'x-cells': true, minItems: 0,
-          description: 'The neighbor of each entry, one of the cells named.',
+          type: 'array', items: { type: 'integer', minimum: 0 }, 'x-values': true,
+          description: 'The neighbor of each entry, one of the cells named: its original position, counted from 0 as a sparse matrix holds it.',
         },
         data: { type: 'array', items: { type: 'number' }, 'x-values': true, description: 'The weight of each entry.' },
         show: PUSHED_SHOW,
@@ -386,20 +457,31 @@ const STATE = Object.freeze({
 const STALENESS = Object.freeze({
   stale: { type: 'boolean', description: 'It no longer matches what it was computed from (the reasons say what changed).' },
   stale_reasons: { type: 'array', items: { type: 'string' } },
+  other_cells: OTHER_CELLS,
 });
 
 const ANY_SUMMARY = Object.freeze(anySummarySchema(RESULT_METHODS));
 
 /** The top of a ranked list `compute.result` answers, as `analysis.result` does. */
-const TOP = Object.freeze({ type: 'integer', minimum: 1, default: 20, description: 'The rows of each table and genes answered.' });
+const TOP = Object.freeze({ type: 'integer', minimum: 1, default: 20, description: 'Rows of each table and genes; all: analysis.export.' });
+
+/** Names a read is narrowed to: every one when left out. */
+const NAMES_ASKED = Object.freeze({ type: 'array', minItems: 1, uniqueItems: true, items: { type: 'string', minLength: 1 } });
+
+/** The same of genes. */
+const GENES_ASKED = Object.freeze({ ...NAMES_ASKED, items: { ...NAMES_ASKED.items, 'x-gene': 'name' } });
+
+/** The most a price's time can be, beside what it is expected to be. */
+const MOST_MS = Object.freeze({ type: ['number', 'null'], description: 'The most it can take, where only the run shows how much it does; else null.' });
 
 const PRICE_STEP = Object.freeze({
-  type: 'object', additionalProperties: false, required: ['method', 'title', 'ms', 'why', 'reuse'],
+  type: 'object', additionalProperties: false, required: ['method', 'title', 'ms', 'most_ms', 'why', 'reuse'],
   properties: {
     method: METHOD,
     title: { type: 'string' },
     ms: { type: ['number', 'null'] },
-    why: { type: 'string', enum: ['asked', 'needs', 'out of date'], description: 'asked for; needed first; or needed and out of date, so computed again.' },
+    most_ms: MOST_MS,
+    why: { type: 'string', enum: ['asked', 'needs', 'other cells', 'out of date'], description: 'asked for; needed first; there of other cells, so made on these first; or needed and out of date, so computed again.' },
     reuse: { type: 'boolean', description: 'Its result is kept already: it costs nothing.' },
   },
 });
@@ -422,6 +504,7 @@ export const computeActions = Object.freeze([
     touches: REMOVAL_TOUCHES,
     reads: [],
     effect: 'state',
+    outcome: { removed: 'count', results: 'name' },
     describe: (params, outcome, quote = PLAIN_QUOTE) => `Removed ${quote.bare(params.result.slice(params.result.lastIndexOf('/') + 1))}`,
     sentence: (params, outcome, quote = PLAIN_QUOTE) => `Removed the computed ${quote.bare(params.result)}${params.with_dependents === true ? ' and what was computed from it' : ''}`,
     code: params => `compute_remove(${JSON.stringify(params.result)}${params.with_dependents === true ? ', with_dependents=True' : ''})`,
@@ -437,6 +520,7 @@ export const computeActions = Object.freeze([
     },
     reads: [],
     effect: 'outside',
+    awaitsOpening: true,
     // A recipe that reads a reference opens it, as the run that made it did: a link not seen in this tab is asked first,
     // and a file its host serves only whole before it downloads (an agent's making, and a session's).
     opensLinks: true,
@@ -459,6 +543,7 @@ export const computeActions = Object.freeze([
     title: 'List the computed results',
     summary: 'Each computed result the dataset is shown with (its method, the elements it wrote, its cells, its state, whether it is stale and why), and the computations running or waiting.',
     group: GROUP,
+    everyday: true,
     params: { type: 'object', additionalProperties: false, properties: {} },
     reads: [],
     effect: 'read',
@@ -468,7 +553,7 @@ export const computeActions = Object.freeze([
         results: {
           type: 'array',
           items: {
-            type: 'object', additionalProperties: false, required: ['result', 'method', 'keys', 'cells', 'state', 'stale', 'stale_reasons'],
+            type: 'object', additionalProperties: false, required: ['result', 'method', 'keys', 'cells', 'state', 'stale', 'stale_reasons', 'other_cells'],
             properties: {
               result: { type: 'string', description: 'Its name: the element it is found by, as slot/key (a clustering, an embedding, the connectivities of a neighbor graph).' },
               method: RESULT_METHOD,
@@ -507,15 +592,15 @@ export const computeActions = Object.freeze([
       properties: {
         result: COMPUTED_RESULT,
         top: TOP,
-        component: { type: 'integer', minimum: 1, description: 'PCA: the component whose top genes it answers.' },
-        by: { type: 'string', minLength: 1, description: 'A categorical field: each column of the cells it wrote by its categories (a number\'s mean and quartiles, a labeling\'s cells a category).' },
+        component: { type: 'integer', minimum: 1, description: 'PCA: the component whose top genes it answers, by absolute loading.' },
+        by: { type: 'string', minLength: 1, description: 'A categorical field: each column or table of the cells it wrote by its categories (a number\'s mean and quartiles, a labeling\'s cells a category, the mean of each column of a table).' },
       },
     },
     reads: [],
     effect: 'read',
     result: {
       type: 'object', additionalProperties: false,
-      required: ['result', 'method', 'state', 'recipe', 'elements', 'summary', 'of', 'notes', 'reference', 'reference_line', 'differs_from_reference', 'cite', 'stale', 'stale_reasons'],
+      required: ['result', 'method', 'state', 'recipe', 'elements', 'summary', 'of', 'notes', 'reference', 'reference_line', 'differs_from_reference', 'cite', 'stale', 'stale_reasons', 'other_cells'],
       properties: {
         result: { type: 'string' },
         method: RESULT_METHOD,
@@ -550,7 +635,11 @@ export const computeActions = Object.freeze([
             { type: 'null' },
             {
               type: 'object', additionalProperties: false, required: ['names', 'of'],
-              properties: { names: { type: 'array', items: { type: 'string' } }, of: { type: 'integer', minimum: 0, description: 'How many it ranks in all.' } },
+              properties: {
+                names: { type: 'array', items: { type: 'string' } },
+                loadings: { type: 'array', items: { type: 'number', 'x-rounded': true }, description: 'With component: each one\'s loading. Genes of one sign rise together, against those of the other.' },
+                of: { type: 'integer', minimum: 0, description: 'How many it ranks in all.' },
+              },
             },
           ],
         },
@@ -566,18 +655,18 @@ export const computeActions = Object.freeze([
               id: { type: 'string' },
               page: { type: ['string', 'null'], description: 'The page of a table with one a page (gene trends: one a lineage); null for a table of one.' },
               columns: { type: 'array', items: { type: 'string' } },
-              rows: { type: 'array', items: { type: 'array', items: { type: ['string', 'number', 'null'] } } },
+              rows: { type: 'array', items: { type: 'array', items: { type: ['string', 'number', 'null'], 'x-rounded': true } } },
               of: { type: 'integer', minimum: 0, description: 'How many rows the table has in all.' },
             },
           },
         },
         by: {
-          type: 'array', description: 'With by: a table a column of the cells it wrote, a row a category of that field among its cells (most cells, or the highest mean, first; cells in none last), at most top rows; none for a result that is not made.',
+          type: 'array', description: 'With by: a table a column of the cells it wrote, a row a category of that field among its cells (most cells, or the highest mean, first; cells in none last); of a table of the cells, a row a column of it. At most top rows; none for a result that is not made.',
           items: {
             type: 'object', additionalProperties: false, required: ['column', 'columns', 'rows', 'of'],
             properties: {
-              column: { type: 'string', description: 'The obs column it tables.' },
-              columns: { type: 'array', items: { type: 'string' }, description: 'Numbers: group, cells, mean, median, q25, q75, without_value. A labeling: group, cells, <column>_<category> each, without_value.' },
+              column: { type: 'string', description: 'The obs column, or the obsm table, it is of.' },
+              columns: { type: 'array', items: { type: 'string' }, description: 'Numbers: group, cells, mean, median, q25, q75, without_value. A labeling: group, cells, <column>_<category> each, without_value. A table: column, then its mean in each category.' },
               rows: { type: 'array', items: { type: 'array', items: { type: ['string', 'number', 'null'] } } },
               of: { type: 'integer', minimum: 0, description: 'How many rows the table has in all.' },
             },
@@ -596,6 +685,51 @@ export const computeActions = Object.freeze([
     code: params => `compute_result(${JSON.stringify(params.result)}${params.by === undefined ? '' : `, by=${JSON.stringify(params.by)}`})`,
   }),
   defineAction({
+    type: 'compute.interactions',
+    title: 'Read ligand-receptor interactions',
+    summary: 'The interactions of a ligand-receptor result (compute.liana), the strongest first, or how many each two cell types have. The ranks order what stands out in these cells: no test across donors, and no evidence that the cells signal.',
+    group: GROUP,
+    params: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        result: { ...COMPUTED_RESULT, description: 'The result, by an element it wrote as slot/key; the newest when left out.', examples: ['uns/liana_res'] },
+        show: { type: 'string', enum: ['interactions', 'pairs'], default: 'interactions', description: 'interactions: a row an interaction, the strongest first; pairs: a row a sender and a receiver with how many of theirs pass, the most first.' },
+        source: { ...NAMES_ASKED, description: 'Only from these cell types (they express the ligand).' },
+        target: { ...NAMES_ASKED, description: 'Only to these cell types (they express the receptor).' },
+        ligand: { ...GENES_ASKED, description: 'Only where the ligand is one of these genes, or a complex that holds one.' },
+        receptor: { ...GENES_ASKED, description: 'Only where the receptor is.' },
+        genes: { ...GENES_ASKED, description: 'Only where either is.' },
+        rank_by: { type: 'string', enum: Object.keys(RANKINGS), default: 'magnitude', description: 'The strongest first by magnitude (magnitude_rank: how strongly both are expressed), specificity (specificity_rank: how particular to the two types) or cellphonedb (lr_means).' },
+        max_specificity_rank: { type: ['number', 'null'], minimum: 0, maximum: 1, default: USUAL_SPECIFICITY, description: 'Only with a specificity_rank up to this; null for every one.' },
+        max_magnitude_rank: { type: ['number', 'null'], minimum: 0, maximum: 1, default: null, description: 'The same of magnitude_rank.' },
+        top: { type: 'integer', minimum: 1, default: 20, description: 'Rows at most.' },
+        offset: { type: 'integer', minimum: 0, default: 0, description: 'Rows to pass over first.' },
+      },
+      examples: [{ source: ['B cells'], target: ['T cells'] }, { genes: ['CXCL12'], max_specificity_rank: null }],
+    },
+    reads: [],
+    effect: 'read',
+    result: {
+      type: 'object', additionalProperties: false,
+      required: ['result', 'columns', 'rows', 'total_rows', 'passing', 'interactions', 'types', 'of', 'list', 'notes', 'stale', 'stale_reasons', 'other_cells'],
+      properties: {
+        result: { type: 'string' },
+        columns: { type: 'array', items: { type: 'string' }, description: 'LIANA\'s names: magnitude_rank and specificity_rank, small where a row stands out; lr_means, the mean of the two means; cellphone_pvals, the share of shuffles as high (where the run shuffled the cells); ligand_props and receptor_props, the shares of the two types\' cells that express them.' },
+        rows: { type: 'array', items: { type: 'array', items: { type: ['string', 'number', 'null'], 'x-rounded': true } } },
+        total_rows: { type: 'integer', minimum: 0, description: 'The rows there are in all, of what was asked.' },
+        passing: { type: 'integer', minimum: 0, description: 'The interactions that pass.' },
+        interactions: { type: 'integer', minimum: 0, description: 'The interactions of the whole result.' },
+        types: { type: 'array', items: { type: 'string' }, description: 'Its cell types, by the names source and target take.' },
+        of: { ...RESULT_GROUPS, description: 'The groups of cells its numbers are of.' },
+        list: { type: 'string', description: 'The list of ligand-receptor pairs asked about.' },
+        notes: { type: 'array', items: { type: 'string' }, description: 'What to know before relying on it.' },
+        ...STALENESS,
+      },
+    },
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Read the interactions${params.result === undefined ? '' : ` of ${quote.bare(params.result)}`}`,
+    code: params => `compute_interactions(${JSON.stringify(params)})`,
+  }),
+  defineAction({
     type: 'compute.options',
     title: 'List a method\'s options',
     summary: 'Every option of a method: its default, the values it takes and its help. An option its tool does not list is passed by the same name in the method\'s call.',
@@ -608,7 +742,7 @@ export const computeActions = Object.freeze([
       properties: {
         method: METHOD,
         options: {
-          type: 'array', description: 'In the form\'s order, the options every method has last.',
+          type: 'array', description: 'In the form\'s order, the options methods share last.',
           items: {
             type: 'object', additionalProperties: false, required: ['key', 'label', 'kind', 'takes', 'default', 'help', 'in_tool', 'shared'],
             properties: {
@@ -624,7 +758,7 @@ export const computeActions = Object.freeze([
               default_text: { type: 'string', description: 'What the default stands for, where that follows the data.' },
               help: { type: 'string', description: 'What it does, as its (i) says it.' },
               in_tool: { type: 'boolean', description: 'Whether the method\'s agent tool lists it.' },
-              shared: { type: 'boolean', description: 'Whether every method has it.' },
+              shared: { type: 'boolean', description: 'Whether it is one methods share.' },
             },
           },
         },
@@ -642,7 +776,7 @@ export const computeActions = Object.freeze([
       type: 'object', additionalProperties: false, required: ['method'],
       properties: {
         method: METHOD,
-        cells: { ...optionParamSchema(methodOf(METHODS[0].id).options.entry('cells'), { labelled: false }), default: 'all' },
+        cells: { ...optionParamSchema(methodOf(METHODS[0].id).options.entry('cells'), { labelled: false }), default: AUTOMATIC_CELLS },
         options: {
           type: 'array', description: 'The method\'s options that are not at their default, each by its name and value.',
           items: {
@@ -660,10 +794,14 @@ export const computeActions = Object.freeze([
     effect: 'read',
     result: {
       type: 'object', additionalProperties: false,
-      required: ['ms', 'peak_bytes', 'download_bytes', 'workers', 'transport', 'estimated', 'steps', 'passes', 'matrix_reads', 'kept_bytes', 'keeps_bytes',
-        'resident_bytes', 'reads', 'limit', 'smaller', 'passed_over', 'words'],
+      required: ['cells', 'open_cells', 'ms', 'most_ms', 'most_why', 'peak_bytes', 'download_bytes', 'workers', 'transport', 'estimated', 'steps', 'passes', 'matrix_reads', 'kept_bytes', 'keeps_bytes',
+        'resident_bytes', 'reads', 'limit', 'smaller', 'downloads', 'result_bytes', 'passed_over', 'inputs_of_other_cells', 'words'],
       properties: {
-        ms: { type: ['number', 'null'], description: 'Its time (null: a program has not run here yet and states no rate).' },
+        cells: { type: 'integer', minimum: 0, description: 'How many cells it would be computed on: fewer than open_cells where the view hides cells and cells is left out, or cells says so.' },
+        open_cells: { type: 'integer', minimum: 0 },
+        ms: { type: ['number', 'null'], description: 'Its time: what most runs take where most_ms says the most, or that most where only it is known (null: a program has not run here yet and states no rate).' },
+        most_ms: MOST_MS,
+        most_why: { type: ['string', 'null'], description: 'Why the most alone is certain before it runs: what only the run shows; null where most_ms is.' },
         peak_bytes: { type: 'integer', minimum: 0, description: 'The memory it holds at its peak.' },
         download_bytes: { type: 'integer', minimum: 0, description: 'What it reads of the file that is not read yet.' },
         workers: { type: 'integer', minimum: 1 },
@@ -671,10 +809,15 @@ export const computeActions = Object.freeze([
         estimated: { type: 'boolean', description: 'A time rests on a rate not measured on this machine.' },
         steps: { type: 'array', items: PRICE_STEP },
         passes: { type: 'integer', minimum: 0, description: 'Its traversals of the expression matrix.' },
-        matrix_reads: { type: 'integer', minimum: 0, description: 'Those that read the matrix from its source; the rest read what the run holds of it.' },
+        matrix_reads: { type: 'integer', minimum: 0, description: 'Those that read the matrix from its source, at the most where the run decides how many (words says the fewest to the most); the rest read what the run holds of it.' },
         kept_bytes: { type: 'integer', minimum: 0, description: 'What this browser keeps already of the matrix it reads.' },
         keeps_bytes: { type: 'integer', minimum: 0, description: 'What it adds to what this browser keeps.' },
-        resident_bytes: { type: 'integer', minimum: 0, description: 'What it holds of the matrix to read it once (part of peak_bytes).' },
+        resident_bytes: { type: 'integer', minimum: 0, description: 'What it holds of the matrix, not to read that again (part of peak_bytes).' },
+        downloads: {
+          type: 'array', description: 'The files of the library it downloads first (a network); none where this browser has them.',
+          items: { type: 'object', additionalProperties: false, required: ['name', 'bytes'], properties: { name: { type: 'string' }, bytes: { type: 'integer', minimum: 0 } } },
+        },
+        result_bytes: { type: 'integer', minimum: 0, description: 'The size of what it writes.' },
         reads: {
           description: 'The matrix it reads and the values it computes from, or null when it reads none.',
           oneOf: [
@@ -700,8 +843,8 @@ export const computeActions = Object.freeze([
           oneOf: [
             { type: 'null' },
             {
-              type: 'object', additionalProperties: false, required: ['cells', 'ms', 'peak_bytes'],
-              properties: { cells: { type: 'integer', minimum: 1 }, ms: { type: ['number', 'null'] }, peak_bytes: { type: 'integer', minimum: 0 } },
+              type: 'object', additionalProperties: false, required: ['cells', 'ms', 'most_ms', 'peak_bytes'],
+              properties: { cells: { type: 'integer', minimum: 1 }, ms: { type: ['number', 'null'] }, most_ms: MOST_MS, peak_bytes: { type: 'integer', minimum: 0 } },
             },
           ],
         },
@@ -713,6 +856,7 @@ export const computeActions = Object.freeze([
             properties: { method: METHOD, option: { type: 'string' }, keys: { type: 'array', minItems: 1, items: { type: 'string' } }, instead_of: { type: 'array', items: METHOD } },
           },
         },
+        inputs_of_other_cells: { type: 'array', items: { type: 'string' }, description: 'What it would read as it is though it was made on other cells (a graph or genes chosen by hand, or that cannot be made on these), and what that leaves of it: tell the person.' },
         words: { type: 'string', description: 'The price in one line, as the form says it.' },
       },
     },

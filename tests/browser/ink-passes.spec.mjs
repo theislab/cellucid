@@ -12,6 +12,8 @@
  *   its own typical density, so their ink is the same). A fixture is only
  *   used where no reference value lies within a hundredth of a level of a
  *   rounding boundary, so the GPU's float32 cannot round the other way.
+ * - A 2× screen inks a pane as a 1× one: the same picture at twice the drawn
+ *   pixels is each pixel twice over, byte for byte.
  * - Each pane leaves the caller's state as it found it.
  * - The shared reduction folds a texture to its exact maximum and its exact
  *   sum (integers, so any order of addition is exact).
@@ -20,7 +22,7 @@
  * three this suite runs in has it, so a missing extension fails here.
  */
 import { expect, test } from './helpers/test.mjs';
-import { INK_BLOCK } from '../../assets/js/rendering/ink/ink-shaders.js';
+import { INK_BLOCK_CSS_PX } from '../../assets/js/rendering/ink/ink-shaders.js';
 import { REDUCTION_FOLD } from '../../assets/js/rendering/density/reduce.js';
 import { linearOf, resolveInk } from '../helpers/ink-reference.mjs';
 
@@ -132,6 +134,8 @@ const resolveWith = overrides => ({
   neutralInk: null,
   mix: 'colors',
   colorMap: null,
+  // No highlight is shown: nothing is mixed toward the background.
+  tint: [1, 1, 1, 0],
   ...overrides,
 });
 
@@ -156,13 +160,15 @@ function layeredPane(mix) {
  * (`second`) and whether the two are the same bytes (`repeated`, null when
  * they are). While they differ both are drawn again, until they are the same
  * bytes or the suite's bound runs out (`untilSame`): a software renderer may run a
- * program's first draws on other code than its later ones.
+ * program's first draws on other code than its later ones. At another
+ * `pixelRatio` the canvas is as many CSS pixels, and the panes are given in
+ * its drawn pixels.
  */
-async function drawInPage(page, panes, { twice = false } = {}) {
-  return page.evaluate(async ({ harnessUrl, panes, width, height, twice, timeout }) => {
+async function drawInPage(page, panes, { twice = false, pixelRatio = 1 } = {}) {
+  return page.evaluate(async ({ harnessUrl, panes, width, height, pixelRatio, twice, timeout }) => {
     const { createInkCanvas, drawInk } = await import(harnessUrl);
     const { untilSame, rendererOf } = await import('/tests/browser/helpers/settled-frame.mjs');
-    const harness = createInkCanvas(width, height);
+    const harness = createInkCanvas(width, height, pixelRatio);
     let first = drawInk(harness, panes);
     let second = null;
     let repeated = null;
@@ -182,7 +188,7 @@ async function drawInPage(page, panes, { twice = false } = {}) {
     const live = harness.ink.isLive();
     harness.ink.delete();
     return { first, second, repeated, live, deleted: harness.ink.isLive() };
-  }, { harnessUrl: HARNESS, panes, width: WIDTH, height: HEIGHT, twice, timeout: test.info().config.metadata.expectTimeoutMs });
+  }, { harnessUrl: HARNESS, panes, width: WIDTH * pixelRatio, height: HEIGHT * pixelRatio, pixelRatio, twice, timeout: test.info().config.metadata.expectTimeoutMs });
 }
 
 test.beforeEach(async ({ page }) => {
@@ -258,6 +264,31 @@ test('two panes of one field at densities three to one ink alike', async ({ page
   }
 });
 
+test('a 2× screen inks a pane as a 1× one, each pixel twice over', async ({ page }) => {
+  const panesAt = ratio => [0, 48].map((x, index) => ({
+    viewport: [x, 0, 48, 64].map(value => value * ratio),
+    batches: [
+      patch({ rect: [4, 6, 30, 40].map(value => value * ratio), color: [245, 130, 48, 255], weight: index === 0 ? 2 : 6 }),
+      patch({ rect: [20, 30, 25, 30].map(value => value * ratio), color: [145, 30, 180, 255], weight: index === 0 ? 0.5 : 1.5 }),
+    ],
+    resolve: resolveWith({ strength: 0.5 }),
+  }));
+  // Four times the texels a block are added in another order, so its sum may end in another last bit.
+  expect(referenceFrame(panesAt(1)).borderline, 'a value lies on a rounding boundary: move the fixture').toBe(0);
+  const { first: one } = await drawInPage(page, panesAt(1));
+  const { first: two } = await drawInPage(page, panesAt(2), { pixelRatio: 2 });
+  expect([one.error, two.error]).toEqual([0, 0]);
+  const doubled = [];
+  for (let y = 0; y < HEIGHT * 2; y++) {
+    for (let x = 0; x < WIDTH * 2; x++) {
+      const at = ((y >> 1) * WIDTH + (x >> 1)) * 4;
+      doubled.push(one.bytes[at], one.bytes[at + 1], one.bytes[at + 2], one.bytes[at + 3]);
+    }
+  }
+  expect(doubled.some(value => value > 0)).toBe(true);
+  expect(two.bytes.filter((byte, index) => byte !== doubled[index]).length, 'bytes that differ').toBe(0);
+});
+
 test('the ink holds its targets\' bytes, and the shared reduction folds to the exact maximum and sum', async ({ page }) => {
   const cases = [
     { op: 'max', format: 'R32F', levels: [37, 23], input: [37, 23] },
@@ -316,7 +347,7 @@ test('the ink holds its targets\' bytes, and the shared reduction folds to the e
     }
     return bytes;
   };
-  const blocks = [Math.ceil(WIDTH / INK_BLOCK), Math.ceil(HEIGHT / INK_BLOCK)];
+  const blocks = [Math.ceil(WIDTH / INK_BLOCK_CSS_PX), Math.ceil(HEIGHT / INK_BLOCK_CSS_PX)];
   expect(result.inkBytes).toBe(WIDTH * HEIGHT * 24 + blocks[0] * blocks[1] * 8 + levelBytes(blocks[0], blocks[1], 8));
   cases.forEach(({ op, format, levels: [levelsWidth], input: [inputWidth, inputHeight] }, index) => {
     const channels = format === 'R32F' ? 1 : 2;

@@ -16,12 +16,11 @@
  * LAYOUT SYSTEM (IMPORTANT):
  * Every rectangle comes from `utils/layout.js`. A plot takes its view's
  * aspect (or the framing crop's) and the view fills it: never letterboxed.
- * The Figure Export panel's figure fills a width: payload.width is the
- * figure's width in figure pixels (1/96 inch, from the panel's millimetres,
- * `app/exports/figure/figure-size.js`) and payload.height is null; the figure is exactly
- * that wide at its own height (`fillSingleViewWidth`, `fillGridWidth`).
- * A picture of a view gives a box instead (payload.height a number): for a
- * single view the PLOT's bounding box, the plot the largest rectangle of the
+ * The Figure Export panel's size is the figure's (sizeOf "figure"):
+ * payload.width in figure pixels (1/96 inch, from the panel's millimetres,
+ * `app/exports/figure/figure-size.js`) and payload.height, or null for its own
+ * (`fillSingleViewFigure`, `fillGridFigure`).
+ * A picture's is the box of its plots (sizeOf "plot"): for a single view the PLOT's bounding box, the plot the largest rectangle of the
  * view's aspect inside it, and the PNG EXPANDED to hold legend, axes, and
  * title around it; for a grid the figure's size, grown where its legends or
  * a readable panel need more (`computeGridFigureLayout`). A legend is as large
@@ -49,45 +48,25 @@
  * @module ui/modules/figure-export/renderers/png-renderer
  */
 
-	import { computeFigureLayout } from '../utils/layout.js';
-	import { createFigureCanvas, browserDrawsCanvas } from '../utils/figure-canvas.js';
-	import { drawCanvasAxes } from '../components/axes-builder.js';
-	import { drawCanvasLegend } from '../components/legend-builder.js';
-	import { drawCanvasOrientationIndicator } from '../components/orientation-indicator.js';
-	import { drawCanvasCentroidOverlay } from '../components/centroid-overlay.js';
-	import { drawCanvasVectorFieldOf } from '../components/vector-field-figure.js';
-	import { drawCanvasPagaOf } from '../components/paga-figure.js';
-	import {
-	  buildReferenceGridModel,
-	  drawCanvasReferenceGrid,
-	  resolveReferenceGridSurface,
-	} from '../components/reference-grid.js';
-	import {
-	  figureDrawsBackdropLook,
-	  renderBackdropLookForPlot,
-	} from '../components/backdrop-look-export.js';
-	import { createPlotPlacement } from '../utils/plot-fit.js';
+import { FIGURE_LAYERS } from '../../../../../rendering/pane-layers.js';
+import { drawCanvasAxes } from '../components/axes-builder.js';
+import { figureDrawsBackdropLook, renderBackdropLookForPlot } from '../components/backdrop-look-export.js';
+import { drawCanvasCentroidLabels } from '../components/centroid-overlay.js';
+import { drawCanvasLegend } from '../components/legend-builder.js';
+import { drawCanvasScaleBar } from '../components/scale-bar.js';
+import { drawCanvasOrientationIndicator } from '../components/orientation-indicator.js';
+import { drawCanvasPagaOf } from '../components/paga-figure.js';
+import { drawPlotTissueImages } from '../components/tissue-image-figure.js';
+import { buildReferenceGridModel, drawCanvasReferenceGrid } from '../components/reference-grid.js';
+import { drawCanvasVectorFieldOf } from '../components/vector-field-figure.js';
+import { assertFigureExportPayload, throwIfFigureExportAborted } from '../figure-export-contract.js';
+import { browserDrawsCanvas, createFigureCanvas } from '../utils/figure-canvas.js';
 import {
   openFigureExportWorkerSession,
   pagePixelsInBands,
-  requestPngEncoding,
   requestDrawnCells,
+  requestPngEncoding,
 } from '../utils/figure-export-worker-client.js';
-import {
-  drawCanvasPlotFrame,
-  drawPlotPoints,
-  drawRasterAtDevicePixels,
-  snapPlotRectToDevicePixels,
-} from './plot-panel.js';
-import { requestPlotPoints } from './plot-points.js';
-import { hexOfRgb01 } from '../../../../../utils/hex-color.js';
-import { resolveFigureInk } from '../utils/figure-ink.js';
-import { assertCameraState } from '../../../../../rendering/camera-state-contract.js';
-import {
-  assertFigureExportPayload,
-  throwIfFigureExportAborted,
-} from '../figure-export-contract.js';
-import { clamp } from '../../../../utils/number-utils.js';
 import {
   buildProvenanceDescription,
   buildProvenanceJson,
@@ -95,13 +74,20 @@ import {
   readProvenanceViews,
   unanimousFieldKey,
 } from '../utils/figure-provenance.js';
-import { panelTitle } from '../utils/panel-label.js';
+import { computeFigureLayout } from '../utils/layout.js';
+import { figureSourceRect } from '../utils/plot-fit.js';
+import { drawCanvasSelectionBadge } from '../utils/selection-badge.js';
+import { figurePlotsOf, figureStyleOf, sharedFigureLegend } from './figure-plots.js';
 import {
-  buildSelectionBadge,
-  countHighlightedVisiblePoints,
-  drawCanvasSelectionBadge,
-} from '../utils/selection-badge.js';
-
+  closePlotPoints,
+  drawCanvasPlotFrame,
+  drawPlotPoints,
+  drawRasterAtDevicePixels,
+  pageLayersOf,
+  plotRasterAt,
+  snapPlotRectToDevicePixels,
+} from './plot-panel.js';
+import { requestPlotPoints } from './plot-points.js';
 
 	/**
 	 * The exact UTF-8 `iTXt` chunk map embedded into the exported PNG.
@@ -140,6 +126,218 @@ import {
 	  };
 	}
 
+/** Draw `draw()` cut to `rect`, or uncut without one. */
+function drawClipped(ctx, rect, draw) {
+  if (rect === null) {
+    draw();
+    return;
+  }
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(rect.x, rect.y, rect.width, rect.height);
+  ctx.clip();
+  draw();
+  ctx.restore();
+}
+
+/** One line of text in the figure's font. */
+function drawText(ctx, text, { x, y, sizePx, fontFamily, color, align = 'left', baseline = 'alphabetic' }) {
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.font = `${sizePx}px ${fontFamily}`;
+  ctx.textAlign = align;
+  ctx.textBaseline = baseline;
+  ctx.fillText(text, x, y);
+  ctx.restore();
+}
+
+/** A legend (`FigureLegend`). */
+function drawPngLegend(ctx, { legendRect, legendPlan, model }, style) {
+  drawCanvasLegend({
+    ctx,
+    legendRect,
+    legendPlan,
+    model,
+    fontFamily: style.fontFamily,
+    backgroundFill: style.legendFill,
+    ink: style.ink,
+  });
+}
+
+/**
+ * Everything a plot's drawing waits for, gathered before the first draw:
+ * whether it draws a cell and its point frame from the worker, and its
+ * backdrop look. The figure is then composed in one task, as one
+ * uninterrupted run of canvas commands: a composition split across tasks is
+ * flushed in pieces, and the browser rasterizes antialiased rules
+ * differently in pieces than in one run.
+ *
+ * @param {ReturnType<typeof openFigureExportWorkerSession>} session
+ * @param {CanvasRenderingContext2D} ctx - scaled to figure pixels
+ * @param {import('./figure-plots.js').FigurePlot} plot
+ * @param {{style: import('./figure-plots.js').FigureStyle, gpuPointSizeMax: number|null, signal: AbortSignal|null}} figure
+ */
+async function preparePlot(session, ctx, { view, dimension, plotRect }, { style, gpuPointSizeMax, signal }) {
+  const { data, renderState } = view;
+  const { crop, referenceGrid, referenceGridSurface } = style;
+  const hasVisibleCells = await requestDrawnCells(session, {
+    positions: data.positions,
+    dimension,
+    transparency: data.transparency,
+    renderState,
+    crop,
+  });
+  throwIfFigureExportAborted(signal);
+
+  // The plot's device pixels: the look's raster and the points' are made at
+  // exactly that size and copied one to one (`snapPlotRectToDevicePixels`).
+  const deviceRect = snapPlotRectToDevicePixels(ctx, plotRect);
+  let lookRaster = null;
+  if (figureDrawsBackdropLook(referenceGrid, referenceGridSurface, renderState)) {
+    lookRaster = await renderBackdropLookForPlot({
+      renderState,
+      plotRect,
+      crop,
+      width: deviceRect.width,
+      height: deviceRect.height,
+      signal,
+    });
+    throwIfFigureExportAborted(signal);
+  }
+
+  const points = await requestPlotPoints(session, {
+    view,
+    deviceWidth: deviceRect.width,
+    deviceHeight: deviceRect.height,
+    gpuPointSizeMax,
+    crop,
+    background: style.background,
+    backgroundColor: style.backgroundColor,
+    referenceGrid,
+    highlightArray: style.highlightArray,
+    emphasizeSelection: style.emphasizeSelection,
+    selectionMutedOpacity: style.selectionMutedOpacity,
+    includeCentroidPoints: data.centroidFlags.points,
+    pageLayers: pageLayersOf(data),
+    signal,
+  });
+  // Drawn last: what fails or is stopped before it leaves no raster behind.
+  let tissue = null;
+  if (data.tissueImages !== null) {
+    try {
+      tissue = await drawPlotTissueImages({
+        images: data.tissueImages,
+        renderState,
+        source: figureSourceRect({ renderState, crop }),
+        deviceWidth: deviceRect.width,
+        deviceHeight: deviceRect.height,
+        signal,
+      });
+    } catch (error) {
+      closePlotPoints(points);
+      throw error;
+    }
+  }
+  return { hasVisibleCells, lookRaster, deviceRect, points, tissue };
+}
+
+/** Release what a plot was drawn from. */
+function closePlotRasters({ points, tissue }) {
+  closePlotPoints(points);
+  tissue?.raster.close();
+}
+
+/**
+ * One plot of the figure: what lies behind its cells, its layers from the
+ * lowest to the highest (`FIGURE_LAYERS`), its frame, and what stands around
+ * it, each part cut to its panel in a grid.
+ *
+ * @param {CanvasRenderingContext2D} ctx - scaled to figure pixels
+ * @param {import('./figure-plots.js').FigurePlot} plot
+ * @param {Awaited<ReturnType<typeof preparePlot>>} prepared
+ * @param {{style: import('./figure-plots.js').FigureStyle}} figure
+ */
+function drawPngPlot(ctx, plot, { hasVisibleCells, lookRaster, deviceRect, points, tissue }, { style }) {
+  const { view, dimension, plotRect, panelRect, orientation, badge, scaleBar } = plot;
+  const { data, renderState } = view;
+  const { background, backgroundColor, crop, fontFamily, fontSizePx, haloColor, ink } = style;
+
+  /** @type {Record<import('../../../../../rendering/pane-layers.js').FigureLayer, () => void>} */
+  const layers = {
+    'tissue-image': () => {
+      if (tissue !== null) drawPlotPoints(ctx, tissue.raster, deviceRect, tissue.exact);
+    },
+    // The point pass draws these three (`points`).
+    cells: () => {},
+    highlights: () => {},
+    edges: () => {},
+    // The vector field the view shows, as arrows on a grid.
+    'vector-field': () => drawCanvasVectorFieldOf(ctx, {
+      data, dimension, renderState, plotRect, crop, ink, fontFamily, fontSizePx, haloColor,
+      // Its key is the legend's rows; only a figure without a legend draws it in the plot.
+      inPlotKey: !plot.vectorKeyInLegend,
+    }),
+    paga: () => drawCanvasPagaOf(ctx, {
+      data, renderState, plotRect, crop, background, backgroundColor, ink, fontFamily, fontSizePx,
+      inPlotKey: !plot.pagaKeyInLegend,
+    }),
+    // Their points are in the point pass.
+    centroids: () => drawCanvasCentroidLabels({
+      ctx,
+      labels: plot.centroidLabels.labels,
+      fontFamily,
+      labelFontSizePx: style.centroidLabelFontSizePx,
+      labelColor: ink.text,
+      haloColor,
+    }),
+  };
+  drawClipped(ctx, plotRect, () => {
+    drawCanvasReferenceGrid({
+      ctx,
+      model: buildReferenceGridModel({
+        appearance: style.referenceGrid,
+        renderState,
+        plotRect,
+        crop,
+        surface: style.referenceGridSurface,
+      }),
+    });
+    if (lookRaster !== null) drawRasterAtDevicePixels(ctx, lookRaster, deviceRect);
+    for (const layer of FIGURE_LAYERS) {
+      const raster = plotRasterAt(points, layer);
+      if (raster !== null) drawPlotPoints(ctx, raster, deviceRect, points.exact);
+      layers[layer]();
+    }
+  });
+  drawCanvasPlotFrame(ctx, plotRect, ink.frame);
+
+  // The annotations are drawn after the layers, so no cloud of cells covers them.
+  if (scaleBar !== null) drawClipped(ctx, plotRect, () => drawCanvasScaleBar(ctx, scaleBar, { fontFamily, fontSizePx, color: ink.text, haloColor }));
+  if (orientation !== null) drawClipped(ctx, panelRect, () => drawCanvasOrientationIndicator({ ctx, ...orientation, fontFamily, ink }));
+  if (!hasVisibleCells) {
+    drawClipped(ctx, plotRect, () => drawText(ctx, 'No visible cells', {
+      x: plotRect.x + plotRect.width / 2,
+      y: plotRect.y + plotRect.height / 2,
+      sizePx: fontSizePx,
+      fontFamily,
+      color: ink.mutedText,
+      align: 'center',
+      baseline: 'middle',
+    }));
+  } else if (plot.axes !== null) {
+    // The rulers of what the plot shows, as the layout planned them.
+    drawClipped(ctx, panelRect, () => drawCanvasAxes({ ctx, plotRect, axes: plot.axes, fontFamily, color: ink.text }));
+  }
+  if (badge !== null) {
+    drawClipped(ctx, panelRect, () => drawCanvasSelectionBadge(ctx, badge, fontFamily, fontSizePx, ink));
+  }
+  if (plot.legend !== null) drawClipped(ctx, panelRect, () => drawPngLegend(ctx, plot.legend, style));
+  if (plot.label !== null) {
+    const { text, x, y } = plot.label;
+    drawClipped(ctx, panelRect, () => drawText(ctx, text, { x, y, sizePx: fontSizePx, fontFamily, color: ink.text }));
+  }
+}
+
 /**
  * Render figure to PNG blob.
  *
@@ -161,100 +359,34 @@ export async function renderFigureToPngBlob({ payload, signal = null }) {
   if (payload.format !== 'png') {
     throw new TypeError('PNG renderer requires payload.format exactly "png".');
   }
-  if (!Number.isInteger(payload?.dpi) || payload.dpi < 72) {
+  const { dpi, meta, options } = payload;
+  if (!Number.isInteger(dpi) || dpi < 72) {
     throw new TypeError('PNG export DPI must be an integer of at least 72');
   }
-  const dpi = payload.dpi;
-  const title = payload.title.trim();
-  const opts = payload.options;
-  const views = payload.views;
-  const viewerBgHex = hexOfRgb01(views[0].renderState.bgColor);
-  if (viewerBgHex === null) {
-    throw new Error('PNG export render state has no exact viewer background color.');
-  }
-
-  const fontFamily = opts.fontFamily;
-  const baseFontSize = opts.fontSizePx;
-  const centroidLabelFontSize = opts.centroidLabelFontSizePx;
-  // Point size comes from the interactive viewer (WYSIWYG).
-  const includeLegend = opts.includeLegend;
-  const showOrientation = opts.showOrientation;
-  const crop = opts.crop;
-  const selectionMutedOpacity = opts.selectionMutedOpacity;
-  const totalHighlighted = payload.selection.totalCount;
-  const emphasizeSelection = opts.emphasizeSelection && totalHighlighted > 0;
-  const highlightCount = emphasizeSelection
-    ? payload.selection.visibleCount
-    : totalHighlighted;
-  const highlightArray = payload.selection.highlightArray;
-
-  const background = opts.background;
-  const backgroundColor = background === 'custom'
-    ? opts.backgroundColor
-    : (background === 'viewer' ? viewerBgHex : '#ffffff');
-
-  // Annotation ink follows the figure's own paper: a near-black title on a
-  // dark-background export cannot be read.
-  const ink = resolveFigureInk({ background, backgroundColor });
-
-  // The reference grid is a viewer-owned background layer: it sits behind the
-  // points in every panel, exactly as `drawGrid()` does on screen.
-  const referenceGrid = opts.referenceGrid;
-  const referenceGridSurface = resolveReferenceGridSurface({
-    appearance: referenceGrid,
-    background,
-    backgroundColor,
-  });
-
-  const singleView = views.length === 1;
-  const singleViewId = singleView ? views[0].id : null;
-  const singleScientificState = singleView
-    ? views[0].scientificState
-    : null;
-  const singleLegendModel = singleView && includeLegend
-    ? singleScientificState.legendModel
-    : null;
-
-  // The figure's layout, the SVG's own (`computeFigureLayout`): its size,
-  // every rectangle, each plot's axes and each legend's plan.
-  const figureLayout = computeFigureLayout(payload);
-  const { single: singleLayout, grid } = figureLayout;
-  const layoutOf = (laid) => laid.single ?? laid.grid;
-  const canvasWidth = layoutOf(figureLayout).totalWidth;
-  const canvasHeight = layoutOf(figureLayout).totalHeight;
-  let singleDim = 3;
-  let singleNavMode = null;
-  let singleCameraState = null;
-
-  if (singleView) {
-    singleCameraState = assertCameraState(
-      views[0].cameraState,
-      `PNG camera state for "${singleViewId}"`
-    );
-    singleNavMode = singleCameraState.navigationMode;
-    singleDim = singleScientificState.dimensionLevel;
-  }
+  const style = figureStyleOf(payload);
+  // The SVG's own layout (`computeFigureLayout`): the figure's size, every
+  // rectangle, each plot's axes and each legend's plan.
+  const layout = computeFigureLayout(payload);
+  const { totalWidth, totalHeight, titleRect, titleFontPx } = layout.single ?? layout.grid;
+  const plots = figurePlotsOf(payload, layout, style);
+  const sharedLegend = sharedFigureLegend(payload, layout);
 
   const scale = dpi / 96;
-  const devicePixels = (layout) => ({
-    width: Math.max(1, Math.round(layout.totalWidth * scale)),
-    height: Math.max(1, Math.round(layout.totalHeight * scale)),
+  const devicePixels = ({ single, grid }) => ({
+    width: Math.max(1, Math.round((single ?? grid).totalWidth * scale)),
+    height: Math.max(1, Math.round((single ?? grid).totalHeight * scale)),
   });
-  const { width: pxW, height: pxH } = devicePixels({ totalWidth: canvasWidth, totalHeight: canvasHeight });
 
   // The browser's own canvas limit is the only limit on a figure's size: past
   // it the export is refused before anything is rendered, never cut.
   const canvas = createFigureCanvas({
-    width: pxW,
-    height: pxH,
+    ...devicePixels(layout),
     legendCategoriesIfTooLarge: () => {
-      if (!includeLegend) return null;
-      const bare = devicePixels(layoutOf(computeFigureLayout(payload, { includeLegend: false })));
+      if (!options.includeLegend) return null;
+      const bare = devicePixels(computeFigureLayout(payload, { includeLegend: false }));
       if (!browserDrawsCanvas(bare.width, bare.height)) return null;
-      const models = singleView
-        ? [singleLegendModel]
-        : [grid.sharedLegend?.model ?? null, ...grid.panes.map(pane => pane.legendModel)];
-      return Math.max(0, ...models.map(model => (model?.kind === 'category' ? (model.categories || []).length : 0)));
+      const models = [sharedLegend, ...plots.map(plot => plot.legend)].map(legend => legend?.model ?? null);
+      return Math.max(0, ...models.map(model => (model?.kind === 'category' ? model.categories.length : 0)));
     },
   });
 
@@ -262,529 +394,56 @@ export async function renderFigureToPngBlob({ payload, signal = null }) {
   if (!ctx) throw new Error('Canvas 2D context unavailable');
 
   const session = openFigureExportWorkerSession({ signal });
-  /** @type {ImageBitmap[]} */
-  const frames = [];
+  /** @type {Array<Awaited<ReturnType<typeof preparePlot>>>} */
+  const prepared = [];
   try {
-  // Read once from the export's GL context: every raster plan needs it.
-  const zoomLimit = await session.request('spriteZoomLimit', {});
-  throwIfFigureExportAborted(signal);
-  ctx.save();
-  ctx.scale(scale, scale);
+    // Read once from the export's GL context: every raster plan needs it.
+    const gpuPointSizeMax = await session.request('gpuPointSizeMax', {});
+    throwIfFigureExportAborted(signal);
+    ctx.save();
+    ctx.scale(scale, scale);
 
-  /**
-   * Everything a panel's composition waits for, gathered before the first
-   * draw: its axis bounds and point frame from the worker, and its backdrop
-   * look. The figure is then composed in one task, as one uninterrupted run
-   * of canvas commands: a composition split across tasks is flushed in
-   * pieces, and the browser rasterizes antialiased rules differently in
-   * pieces than in one run.
-   */
-  async function preparePanel(view, plotRect) {
-    const data = view?.data || {};
-    const renderState = view?.renderState || null;
-    if (!renderState?.mvpMatrix) throw new Error('Figure export renderState missing for PNG render');
-    assertCameraState(
-      view.cameraState,
-      `PNG camera state for "${String(view?.id || 'live')}"`
-    );
-    const hasVisibleCells = await requestDrawnCells(session, {
-      positions: data.positions || null,
-      dimension: view.scientificState.dimensionLevel,
-      transparency: data.transparency || null,
-      lodMembership: view.scientificState.lodMembership,
-      renderState,
-      crop,
+    for (const plot of plots) {
+      prepared.push(await preparePlot(session, ctx, plot, { style, gpuPointSizeMax, signal }));
+    }
+
+    // ── The composition: one synchronous run of canvas commands. ──────────
+    if (style.background !== 'transparent') {
+      ctx.fillStyle = style.backgroundColor;
+      ctx.fillRect(0, 0, totalWidth, totalHeight);
+    }
+    if (titleRect !== null) {
+      drawText(ctx, payload.title.trim(), {
+        x: titleRect.x + titleRect.width / 2,
+        y: titleRect.y + titleFontPx,
+        sizePx: titleFontPx,
+        fontFamily: style.fontFamily,
+        color: style.ink.text,
+        align: 'center',
+      });
+    }
+    plots.forEach((plot, index) => {
+      drawPngPlot(ctx, plot, prepared[index], { style });
+    });
+    if (sharedLegend !== null) drawPngLegend(ctx, sharedLegend, style);
+    ctx.restore();
+    for (const each of prepared.splice(0)) closePlotRasters(each);
+
+    // The composed figure crosses to the worker as its pixels, read in bands
+    // of rows (`pagePixelsInBands`: no read is a long task); the canvas's own
+    // buffer is released before the encode, which is the slow part.
+    const pixels = await pagePixelsInBands(canvas, { opaque: style.background !== 'transparent', signal });
+    canvas.width = 0;
+    canvas.height = 0;
+    throwIfFigureExportAborted(signal);
+    const annotatedBlob = await requestPngEncoding(session, pixels, {
+      text: buildPngTextMetadata(meta, payload),
+      dpi,
     });
     throwIfFigureExportAborted(signal);
-
-    // The plot's device pixels: the look's raster and the points' are made at
-    // exactly that size and copied one to one (`snapPlotRectToDevicePixels`).
-    const deviceRect = snapPlotRectToDevicePixels(ctx, plotRect);
-    let look = null;
-    if (figureDrawsBackdropLook(referenceGrid, referenceGridSurface, renderState)) {
-      const lookRaster = await renderBackdropLookForPlot({
-        renderState,
-        plotRect,
-        crop,
-        width: deviceRect.width,
-        height: deviceRect.height,
-        signal,
-      });
-      throwIfFigureExportAborted(signal);
-      look = { lookRaster, lookRect: deviceRect };
-    }
-
-    const points = await requestPlotPoints(session, {
-      view,
-      deviceWidth: deviceRect.width,
-      deviceHeight: deviceRect.height,
-      zoomLimit,
-      crop,
-      background,
-      backgroundColor,
-      referenceGrid,
-      highlightArray,
-      emphasizeSelection,
-      selectionMutedOpacity,
-      includeCentroidPoints: typeof opts.includeCentroidPoints === 'boolean'
-        ? opts.includeCentroidPoints
-        : Boolean(data.centroidFlags?.points),
-      signal,
-    });
-    frames.push(points.raster);
-    return { hasVisibleCells, look, deviceRect, points };
-  }
-
-  /** @type {Array<Awaited<ReturnType<typeof preparePanel>>>} */
-  const prepared = [];
-  if (singleView) {
-    prepared.push(await preparePanel(views[0], singleLayout.plotRect));
-  } else {
-    for (let idx = 0; idx < views.length; idx++) {
-      prepared.push(await preparePanel(views[idx], grid.panes[idx].plotRect));
-    }
-  }
-
-  // ── The composition: one synchronous run of canvas commands. ──────────
-
-  // Fill background with expanded dimensions
-  if (background !== 'transparent') {
-    ctx.fillStyle = backgroundColor;
-    ctx.fillRect(0, 0, canvasWidth, canvasHeight);
-  }
-
-  if (singleView) {
-    const view = views[0];
-    const data = view?.data || {};
-    const centroidPositions = data.centroidPositions || null;
-    const centroidColors = data.centroidColors || null;
-    const centroidLabelTexts = Array.isArray(data.centroidLabelTexts) ? data.centroidLabelTexts : null;
-    const centroidFlags = data.centroidFlags || null;
-
-    const renderState = view.renderState;
-    const dim = singleDim;
-    const cameraState = singleCameraState;
-    const navMode = singleNavMode;
-    const includeCentroidPoints = typeof opts.includeCentroidPoints === 'boolean'
-      ? opts.includeCentroidPoints
-      : Boolean(centroidFlags?.points);
-    const includeCentroidLabels = typeof opts.includeCentroidLabels === 'boolean'
-      ? opts.includeCentroidLabels
-      : Boolean(centroidFlags?.labels);
-
-    const layout = singleLayout;
-    const { hasVisibleCells, look, deviceRect, points } = prepared[0];
-
-    if (layout.titleRect) {
-      const titleSize = layout.titleFontPx;
-      ctx.save();
-      ctx.fillStyle = ink.text;
-      ctx.font = `${titleSize}px ${fontFamily}`;
-      ctx.textBaseline = 'alphabetic';
-      ctx.textAlign = 'center';
-      ctx.fillText(title, layout.titleRect.x + layout.titleRect.width / 2, layout.titleRect.y + titleSize);
-      ctx.restore();
-    }
-
-    const plotRect = layout.plotRect;
-
-    // Points (clipped).
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(plotRect.x, plotRect.y, plotRect.width, plotRect.height);
-    ctx.clip();
-
-    drawCanvasReferenceGrid({
-      ctx,
-      model: buildReferenceGridModel({
-        appearance: referenceGrid,
-        renderState,
-        plotRect,
-        crop,
-        surface: referenceGridSurface,
-      }),
-    });
-    if (look !== null) {
-      drawRasterAtDevicePixels(ctx, look.lookRaster, look.lookRect);
-    }
-    drawPlotPoints(ctx, points.raster, deviceRect, points.exact);
-    const centroidPointsRasterized = points.centroidPointsRasterized;
-
-    ctx.restore();
-    drawCanvasPlotFrame(ctx, plotRect, ink.frame);
-
-    // The vector field the view shows, as arrows on a grid, under the centroids.
-    drawCanvasVectorFieldOf(ctx, {
-      data, dimension: dim, renderState, plotRect, crop, ink, fontFamily,
-      fontSizePx: baseFontSize, haloColor: background === 'transparent' ? ink.halo : backgroundColor,
-      // Its key is the legend's rows; only a figure without a legend draws it in the plot.
-      inPlotKey: !layout.vectorKeyInLegend,
-    });
-    // The PAGA graph the view draws, as the screen draws it, over the field and under the centroids.
-    drawCanvasPagaOf(ctx, {
-      data, renderState, plotRect, crop, background, backgroundColor, ink, fontFamily,
-      fontSizePx: baseFontSize, inPlotKey: !layout.pagaKeyInLegend,
-    });
-
-    if ((includeCentroidPoints || includeCentroidLabels) && renderState) {
-      const centroidDiameterViewportPx = renderState.pointSize * 4;
-
-      drawCanvasCentroidOverlay({
-        ctx,
-        positions: centroidPositions,
-        colors: centroidColors,
-        labelTexts: centroidLabelTexts,
-        flags: {
-          points: includeCentroidPoints && !centroidPointsRasterized,
-          labels: includeCentroidLabels,
-        },
-        renderState,
-        plotRect,
-        pointDiameterViewportPx: centroidDiameterViewportPx,
-        crop,
-        fontFamily,
-        labelFontSizePx: centroidLabelFontSize,
-        labelColor: ink.text,
-        haloColor: background === 'transparent' ? ink.halo : backgroundColor,
-      });
-    }
-
-    if (showOrientation && renderState?.viewMatrix && dim > 2 && navMode !== 'planar') {
-      const orientationFontSize = clamp(Math.round(baseFontSize * 0.9), 11, 22);
-      drawCanvasOrientationIndicator({
-        ctx,
-        plotRect,
-        plotScale: createPlotPlacement({ renderState, plotRect, crop }).scale,
-        viewMatrix: renderState.viewMatrix,
-        cameraState,
-        fontFamily,
-        fontSize: orientationFontSize,
-        ink
-      });
-    }
-
-    if (emphasizeSelection) {
-      const badge = buildSelectionBadge({
-        count: highlightCount,
-        plotRect,
-        fontSizePx: baseFontSize,
-      });
-      if (badge) drawCanvasSelectionBadge(ctx, badge, fontFamily, baseFontSize, ink);
-    }
-
-    // Legend.
-    if (layout.legendRect) {
-      drawCanvasLegend({
-        ctx,
-        legendRect: layout.legendRect,
-        legendPlan: layout.legendPlan,
-        model: singleLegendModel,
-        fontFamily,
-        backgroundFill: background === 'transparent' ? 'transparent' : backgroundColor,
-        ink
-      });
-    }
-
-    // Axes: the rulers of what the plot shows, as the layout planned them.
-    if (layout.axes !== null && hasVisibleCells) {
-      drawCanvasAxes({
-        ctx,
-        plotRect,
-        axes: layout.axes,
-        fontFamily,
-        color: ink.text
-      });
-    }
-    if (!hasVisibleCells) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(plotRect.x, plotRect.y, plotRect.width, plotRect.height);
-      ctx.clip();
-      ctx.fillStyle = ink.mutedText;
-      ctx.font = `${baseFontSize}px ${fontFamily}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(
-        'No visible cells',
-        plotRect.x + plotRect.width / 2,
-        plotRect.y + plotRect.height / 2
-      );
-      ctx.restore();
-    }
-  } else {
-    const { sharedLegend, sharedLegendRect, sharedLegendPlan, panes } = grid;
-
-    if (grid.titleRect) {
-      const titleSize = grid.titleFontPx;
-      ctx.save();
-      ctx.fillStyle = ink.text;
-      ctx.font = `${titleSize}px ${fontFamily}`;
-      ctx.textBaseline = 'alphabetic';
-      ctx.textAlign = 'center';
-      ctx.fillText(title, grid.titleRect.x + grid.titleRect.width / 2, grid.titleRect.y + titleSize);
-      ctx.restore();
-    }
-
-    for (let idx = 0; idx < views.length; idx++) {
-      const view = views[idx];
-      const viewId = String(view?.id || 'live');
-      // A panel is titled by its letter and the name its view was given (`view.rename`), else its label.
-      const viewTitle = panelTitle(view, idx);
-      const data = view?.data || {};
-      const transparency = data.transparency || null;
-      const centroidPositions = data.centroidPositions || null;
-      const centroidColors = data.centroidColors || null;
-      const centroidLabelTexts = Array.isArray(data.centroidLabelTexts) ? data.centroidLabelTexts : null;
-      const centroidFlags = data.centroidFlags || null;
-      const {
-        legendModel: panelLegendModel,
-        legendPlan: panelLegendPlan,
-        labelX,
-        labelY,
-        panelRect,
-        plotRect,
-        legendRect: panelLegendRect,
-      } = panes[idx];
-      const { hasVisibleCells, look, deviceRect, points } = prepared[idx];
-
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(plotRect.x, plotRect.y, plotRect.width, plotRect.height);
-      ctx.clip();
-
-      const renderState = view.renderState;
-
-      drawCanvasReferenceGrid({
-        ctx,
-        model: buildReferenceGridModel({
-          appearance: referenceGrid,
-          renderState,
-          plotRect,
-          crop,
-          surface: referenceGridSurface,
-        }),
-      });
-      if (look !== null) {
-        drawRasterAtDevicePixels(ctx, look.lookRaster, look.lookRect);
-      }
-
-      const dim = view.scientificState.dimensionLevel;
-      const cameraState = assertCameraState(
-        view.cameraState,
-        `PNG camera state for "${viewId}"`
-      );
-      const navMode = cameraState.navigationMode;
-      const lodMembership = view.scientificState.lodMembership;
-      const includeCentroidPoints = typeof opts.includeCentroidPoints === 'boolean'
-        ? opts.includeCentroidPoints
-        : Boolean(centroidFlags?.points);
-      const includeCentroidLabels = typeof opts.includeCentroidLabels === 'boolean'
-        ? opts.includeCentroidLabels
-        : Boolean(centroidFlags?.labels);
-
-      const centroidDiameterViewportPx = renderState.pointSize * 4;
-
-      drawPlotPoints(ctx, points.raster, deviceRect, points.exact);
-      const centroidPointsRasterized = points.centroidPointsRasterized;
-
-      // The vector field the panel shows, as arrows on a grid, under the centroids.
-      drawCanvasVectorFieldOf(ctx, {
-        data, dimension: dim, renderState, plotRect, crop, ink, fontFamily,
-        fontSizePx: baseFontSize, haloColor: background === 'transparent' ? ink.halo : backgroundColor,
-        inPlotKey: !panes[idx].vectorKeyInLegend,
-      });
-      // The PAGA graph the panel draws, as the screen draws it.
-      drawCanvasPagaOf(ctx, {
-        data, renderState, plotRect, crop, background, backgroundColor, ink, fontFamily,
-        fontSizePx: baseFontSize, inPlotKey: !panes[idx].pagaKeyInLegend,
-      });
-
-      if (includeCentroidPoints || includeCentroidLabels) {
-        drawCanvasCentroidOverlay({
-          ctx,
-          positions: centroidPositions,
-          colors: centroidColors,
-          labelTexts: centroidLabelTexts,
-          flags: {
-            points: includeCentroidPoints && !centroidPointsRasterized,
-            labels: includeCentroidLabels,
-          },
-          renderState,
-          plotRect,
-          pointDiameterViewportPx: centroidDiameterViewportPx,
-          crop,
-          fontFamily,
-          labelFontSizePx: centroidLabelFontSize,
-          labelColor: ink.text,
-          haloColor: background === 'transparent' ? ink.halo : backgroundColor,
-        });
-      }
-
-      ctx.restore();
-      drawCanvasPlotFrame(ctx, plotRect, ink.frame);
-
-      if (
-        showOrientation &&
-        renderState.viewMatrix &&
-        dim > 2 &&
-        navMode !== 'planar'
-      ) {
-        const orientationFontSize = clamp(
-          Math.round(baseFontSize * 0.9),
-          11,
-          22
-        );
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(
-          panelRect.x,
-          panelRect.y,
-          panelRect.width,
-          panelRect.height
-        );
-        ctx.clip();
-        drawCanvasOrientationIndicator({
-          ctx,
-          plotRect,
-          plotScale: createPlotPlacement({ renderState, plotRect, crop }).scale,
-          viewMatrix: renderState.viewMatrix,
-          cameraState,
-          fontFamily,
-          fontSize: orientationFontSize,
-          ink,
-        });
-        ctx.restore();
-      }
-
-      if (panes[idx].axes !== null && hasVisibleCells) {
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(
-          panelRect.x,
-          panelRect.y,
-          panelRect.width,
-          panelRect.height
-        );
-        ctx.clip();
-        drawCanvasAxes({
-          ctx,
-          plotRect,
-          axes: panes[idx].axes,
-          fontFamily,
-          color: ink.text,
-        });
-        ctx.restore();
-      }
-
-      if (!hasVisibleCells) {
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(
-          plotRect.x,
-          plotRect.y,
-          plotRect.width,
-          plotRect.height
-        );
-        ctx.clip();
-        ctx.fillStyle = ink.mutedText;
-        ctx.font = `${baseFontSize}px ${fontFamily}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(
-          'No visible cells',
-          plotRect.x + plotRect.width / 2,
-          plotRect.y + plotRect.height / 2
-        );
-        ctx.restore();
-      }
-
-      // Selection badges are counted from this panel's own snapshot: each
-      // panel carries its own filters, so the active view's count would be a
-      // false claim on every other panel.
-      if (emphasizeSelection) {
-        const badge = buildSelectionBadge({
-          count: countHighlightedVisiblePoints({
-            highlightArray,
-            transparency,
-            lodMembership,
-          }),
-          plotRect,
-          fontSizePx: baseFontSize,
-        });
-        if (badge) {
-          ctx.save();
-          ctx.beginPath();
-          ctx.rect(panelRect.x, panelRect.y, panelRect.width, panelRect.height);
-          ctx.clip();
-          drawCanvasSelectionBadge(ctx, badge, fontFamily, baseFontSize, ink);
-          ctx.restore();
-        }
-      }
-
-      if (panelLegendRect) {
-        drawCanvasLegend({
-          ctx,
-          legendRect: panelLegendRect,
-          legendPlan: panelLegendPlan,
-          model: panelLegendModel,
-          fontFamily,
-          backgroundFill: background === 'transparent' ? 'transparent' : backgroundColor,
-          ink,
-        });
-      }
-
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(
-        panelRect.x,
-        panelRect.y,
-        panelRect.width,
-        panelRect.height
-      );
-      ctx.clip();
-      ctx.fillStyle = ink.text;
-      ctx.font = `${baseFontSize}px ${fontFamily}`;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'alphabetic';
-      ctx.fillText(
-        viewTitle,
-        labelX,
-        labelY
-      );
-      ctx.restore();
-    }
-
-    if (sharedLegendRect) {
-      drawCanvasLegend({
-        ctx,
-        legendRect: sharedLegendRect,
-        legendPlan: sharedLegendPlan,
-        model: sharedLegend.model,
-        fontFamily,
-        backgroundFill: background === 'transparent' ? 'transparent' : backgroundColor,
-        ink
-      });
-    }
-  }
-
-  ctx.restore();
-  for (const frame of frames.splice(0)) frame.close();
-
-  // The composed figure crosses to the worker as its pixels, read in bands
-  // of rows (`pagePixelsInBands`: no read is a long task); the canvas's own
-  // buffer is released before the encode, which is the slow part.
-  const pixels = await pagePixelsInBands(canvas, signal);
-  canvas.width = 0;
-  canvas.height = 0;
-  throwIfFigureExportAborted(signal);
-  const annotatedBlob = await requestPngEncoding(session, pixels, {
-    text: buildPngTextMetadata(payload.meta, payload),
-    dpi
-  });
-  throwIfFigureExportAborted(signal);
-  return annotatedBlob;
+    return annotatedBlob;
   } finally {
-    for (const frame of frames) frame.close();
+    for (const each of prepared) closePlotRasters(each);
     session.close();
   }
 }

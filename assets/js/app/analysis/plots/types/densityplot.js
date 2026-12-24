@@ -6,10 +6,13 @@
  * Refactored to use PlotFactory for reduced code duplication.
  */
 
-import { PlotFactory, PlotRegistry, BasePlot, COMMON_HOVER_STYLE } from '../plot-factory.js';
+import { PlotFactory } from '../plot-factory.js';
+import { PlotRegistry } from '../../shared/plot-registry-utils.js';
+import { BasePlot, hoverStyle } from '../plot-base.js';
 import { PLOTLY_2D_SCATTER_TRACE_TYPE } from '../plotly-loader.js';
 import { adoptFiniteNumbers, finiteNumbers, mean } from '../../shared/number-utils.js';
-import { finishEachInSlices } from '../../shared/concurrency-utils.js';
+import { withAlpha } from '../../shared/color-utils.js';
+import { evenRanges, finishEachInSlices } from '../../shared/concurrency-utils.js';
 import {
   curveOf,
   densityCurveOrPlan,
@@ -150,15 +153,14 @@ async function ensurePageDensities(pageData, bandwidthMult, signal = null) {
   const workers = manager.getStatus().worker.stats?.poolSize ?? 1;
   await Promise.all(work.map(async ({ curves, plan }) => {
     const xs = Float64Array.from(plan.x);
-    const slices = Math.max(1, Math.min(workers, xs.length));
-    const size = Math.ceil(xs.length / slices);
-    const parts = await Promise.all(Array.from({ length: slices }, (_, slice) => (
+    const ranges = evenRanges(xs.length, workers);
+    const parts = await Promise.all(ranges.map(([from, to]) => (
       manager.execute(
         OperationType.COMPUTE_KERNEL_DENSITY,
         {
           support: plan.support,
           weights: plan.weights,
-          xs: xs.slice(slice * size, (slice + 1) * size),
+          xs: xs.slice(from, to),
           bandwidth: plan.h,
           count: plan.n
         },
@@ -166,7 +168,7 @@ async function ensurePageDensities(pageData, bandwidthMult, signal = null) {
       )
     )));
     const density = new Float64Array(xs.length);
-    parts.forEach((part, slice) => density.set(part.density, slice * size));
+    parts.forEach((part, index) => density.set(part.density, ranges[index][0]));
     if (!curves.has(bandwidthMult)) curves.set(bandwidthMult, curveOf(plan, density));
   }));
 }
@@ -179,6 +181,9 @@ const densityplotDefinition = {
   // What one mark stands for (`plot-picture.js` `marksOf`): a curve's tails follow single cells' values.
   marks: 'cells',
   supportedLayouts: ['overlay', 'side-by-side'],
+
+  // What a person can write of its axes (`plot-name-options.js`).
+  axes: { x: 'limits', y: 'limits' },
 
   defaultOptions: {
     fillOpacity: 30,
@@ -219,12 +224,12 @@ const densityplotDefinition = {
           type: PLOTLY_2D_SCATTER_TRACE_TYPE,
           mode: 'lines',
           x, y,
-          name: escapeHtml(pd.pageName),
+          name: escapeHtml(BasePlot.nameOfPage(pd)),
           line: { color, width: 2, shape: 'spline' },
           fill: 'tozeroy',
-          fillcolor: PlotFactory.hexToRgba(color, fillOpacity),
-          hovertemplate: `${escapeHtml(pd.pageName)}<br>Value: %{x:.2f}<br>Density: %{y:.4f}<extra></extra>`,
-          hoverlabel: COMMON_HOVER_STYLE
+          fillcolor: withAlpha(color, fillOpacity),
+          hovertemplate: `${escapeHtml(BasePlot.nameOfPage(pd))}<br>Value: %{x:.2f}<br>Density: %{y:.4f}<extra></extra>`,
+          hoverlabel: hoverStyle()
         };
       }
     });
@@ -270,11 +275,6 @@ const densityplotDefinition = {
     return PlotFactory.render({ definition: this, pageData, options, container, layoutEngine });
   },
 
-  async update(figure, pageData, options, layoutEngine) {
-    await ensurePageDensities(pageData, getBandwidthMultiplier(options.bandwidth));
-    return PlotFactory.update({ definition: this, figure, pageData, options, layoutEngine });
-  },
-
   exportCSV(pageData, options) {
     const bandwidthMult = getBandwidthMultiplier(options.bandwidth);
     const rows = [];
@@ -284,7 +284,7 @@ const densityplotDefinition = {
       if (x.length === 0) continue;
 
       for (let i = 0; i < x.length; i++) {
-        rows.push({ page: pd.pageName, x: x[i].toFixed(4), density: y[i].toFixed(6) });
+        rows.push({ page: BasePlot.nameOfPage(pd), x: x[i].toFixed(4), density: y[i].toFixed(6) });
       }
     }
 

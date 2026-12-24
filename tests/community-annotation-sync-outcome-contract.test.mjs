@@ -25,14 +25,14 @@ test('only a completed sync outcome produces the success text', () => {
   );
   assert.throws(
     () => describeSyncOutcome(undefined, 'Publish complete.'),
-    /explicit outcome/
+    { code: 'sync-outcome' }
   );
   assert.throws(
     () => describeSyncOutcome({ status: 'failed' }, 'Publish complete.'),
-    /error message/
+    { code: 'sync-outcome-error' }
   );
   assert.throws(
     () => describeSyncOutcome({ ok: true }, 'Publish complete.'),
-    /Unknown GitHub sync outcome/
+    { code: 'sync-outcome-unknown' }
   );
 });

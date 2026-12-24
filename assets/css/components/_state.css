@@ -42,7 +42,7 @@
 .history-session-actions {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: var(--control-icon-gap);
 }
 
 .history-menu {
@@ -217,7 +217,7 @@
   color: var(--color-text-secondary);
 }
 
-.history-tracker-btn {
+.history-choose-btn {
   overflow-wrap: anywhere;
 }
 
@@ -317,7 +317,6 @@
   max-height: min(60vh, 560px);
   overflow-y: auto;
   overflow-x: hidden;
-  overscroll-behavior: contain;
   contain: strict;
   /* The height is the rows' (--hg-total), its top border drawn outside it:
      inside it (border-box) the rows overflowed by the border's 1px, the list
@@ -340,6 +339,17 @@
 }
 
 @media (pointer: coarse) {
+  /* The five of the History's header at the touch size of a row's tools, close together: at the frame's 36px the
+     last, its menu, would stand past the edge of a sidebar at its usual width. */
+  .history-actions {
+    gap: var(--space-px);
+  }
+
+  .history-actions .icon-btn {
+    width: var(--space-8);
+    min-width: var(--space-8);
+  }
+
   .history-graph {
     --hg-row-height: var(--space-11);
   }
@@ -386,7 +396,8 @@
 }
 
 .hg-row[aria-selected="true"] > .hg-line {
-  background: var(--color-accent-soft);
+  --hg-line-bg: var(--color-accent-soft);
+  background: var(--hg-line-bg);
 }
 
 .hg-row[aria-current="step"] > .hg-line {
@@ -399,8 +410,10 @@
 
 /* A row: its words (`.hg-words`, which wrap within their column) and its
    tools (`.hg-tools`), which stay on the first line at the row's end, one
-   line and in one place on every kind of row. */
+   line and in one place on every kind of row. `--hg-line-bg` is the
+   background the line is drawn on, which its tools' backdrop matches. */
 .hg-line {
+  --hg-line-bg: var(--color-surface-elevated);
   position: relative;
   display: flex;
   flex-wrap: nowrap;
@@ -412,14 +425,17 @@
 }
 
 .hg-line:hover {
-  background: var(--color-interactive-secondary-hover);
+  --hg-line-bg: var(--color-interactive-secondary-hover);
+  background: var(--hg-line-bg);
 }
 
+/* A count or a badge beside the label stands on the label's line whatever its
+   own type size and border: they share the label's baseline (`.hg-label`). */
 .hg-words {
   display: flex;
   flex: 1 1 0;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: baseline;
   gap: var(--space-1);
   min-width: 0;
 }
@@ -543,6 +559,7 @@
    being cut. */
 .hg-label {
   flex: 0 1 auto;
+  align-self: baseline;
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -583,12 +600,34 @@
   color: var(--color-warning-text);
 }
 
+/* A row's tools sit over the end of its words, on the line's background,
+   shown while the row is hovered, holds the focus, is selected (a tap
+   selects it) or has its details open, as a legend row's are: the label
+   takes the row's whole width, so a step's one short label fits the
+   narrowest row (developer doc 35). Hidden, they take no pointer. */
 .hg-tools {
-  flex: none;
+  position: absolute;
+  top: 0;
+  right: var(--space-0-5);
   display: inline-flex;
   align-items: flex-start;
   gap: var(--space-0-5);
   padding-top: calc((var(--hg-row-height) - var(--space-6)) / 2);
+  padding-left: var(--space-2);
+  background: linear-gradient(to right, transparent, var(--hg-line-bg) var(--space-2));
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.hg-tools > * {
+  pointer-events: auto;
+}
+
+.hg-line:hover > .hg-tools,
+.hg-row:focus-within > .hg-line > .hg-tools,
+.hg-row[aria-selected="true"] > .hg-line > .hg-tools,
+.hg-tools:has(> [aria-expanded="true"]) {
+  visibility: visible;
 }
 
 .hg-tool {
@@ -863,23 +902,38 @@
   gap: var(--control-row-gap);
 }
 
+/* One label column for every row of the dialog, as wide as the longest label
+   ("Intermediates"), whether or not that row is shown. */
 .history-share-option {
   display: grid;
-  grid-template-columns: var(--space-16) minmax(0, 1fr);
+  grid-template-columns: var(--space-20) minmax(0, 1fr);
   align-items: center;
   gap: var(--space-2);
 }
 
-/* The rows under what is included: a label column as wide as their longest
-   label ("Intermediates"), whether or not that row is shown. */
-.history-share-options-details .history-share-option {
-  grid-template-columns: var(--space-20) minmax(0, 1fr);
+/* On a phone the label stands above its choices: beside it, three of them do not fit on one line. */
+@media (max-width: 480px) {
+  .history-share-options {
+    gap: var(--space-2);
+  }
+
+  .history-share-option {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-0-5);
+  }
+
+  /* Four choices fit one row there with less room beside their words. */
+  .history-share-choice[data-share-choice="content"] .segmented-btn {
+    padding-inline: var(--space-1);
+  }
 }
 
 .history-share-include[hidden],
 .history-share-inside[hidden],
-#history-share-chats-row[hidden],
-#history-share-intermediates-row[hidden] {
+.history-share-option[hidden],
+.history-share-options-details[hidden],
+#history-share-entry-row[hidden],
+#history-share-chats-row[hidden] {
   display: none;
 }
 
@@ -913,15 +967,12 @@
   flex: 1;
 }
 
-.history-share-inside-table,
 .history-map-table {
   width: 100%;
   border-collapse: collapse;
   font-size: var(--type-hint);
 }
 
-.history-share-inside-table th,
-.history-share-inside-table td,
 .history-map-table th,
 .history-map-table td {
   padding: var(--space-1) var(--space-1-5);
@@ -929,12 +980,6 @@
   text-align: start;
   vertical-align: top;
   overflow-wrap: anywhere;
-}
-
-.history-share-inside-table th {
-  width: 40%;
-  font-weight: var(--font-weight-medium);
-  color: var(--color-text-secondary);
 }
 
 .history-deleted-list {
@@ -1243,11 +1288,32 @@ button.history-replay-step:hover {
   overflow-wrap: anywhere;
 }
 
+.saved-state-only {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--type-hint);
+  color: var(--color-text-tertiary);
+}
+
 .saved-state-actions {
   flex: none;
   display: flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: var(--control-icon-gap);
+}
+
+/* On a phone a row's buttons stand under its name, as in My datasets: beside them the name has no room. */
+@media (max-width: 480px) {
+  .saved-state {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .saved-state-actions,
+  .saved-state-confirm {
+    align-self: flex-end;
+  }
 }
 
 .history-report-steps {
@@ -1395,18 +1461,6 @@ body.history-touring #view-title-layer {
   white-space: nowrap;
 }
 
-.saved-states-save {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1-5);
-}
-
-.saved-states-save > .obs-select {
-  flex: 1;
-  min-width: 0;
-}
-
 .history-tour-chapter {
   font-size: var(--type-hint);
   font-weight: var(--font-weight-semibold);
@@ -1424,28 +1478,17 @@ body.history-touring #view-title-layer {
   display: none;
 }
 
-.saved-states-save > select.obs-select {
-  flex: none;
-  width: auto;
-}
-
 /* ------------------------------------------------------------------------
    "Save AnnData with this state…" (state/save-anndata-dialog.js): where to
    save, one short line a choice; then what a save into the folder does, one
-   line a group, its names behind a click. A confirm dialog's chrome.
+   line a group, its names behind a click.
    --------------------------------------------------------------------- */
 
 /* As wide as its longest line (a folder's name, a group's names), within the viewport: nothing wraps. */
-.app-dialog.confirm-dialog.save-anndata-dialog {
+.app-dialog.save-anndata-dialog {
   width: max-content;
   min-width: min(360px, calc(100vw - 2 * var(--space-4)));
   max-width: calc(100vw - 2 * var(--space-4));
-}
-
-.save-anndata-dialog .confirm-dialog-header {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1-5);
 }
 
 .save-anndata-choices,

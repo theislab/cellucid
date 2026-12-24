@@ -29,6 +29,10 @@
   syntax: "*";
   inherits: false;
 }
+@property --popup-menu-width {
+  syntax: "*";
+  inherits: false;
+}
 
 /* ------------------------------------------------------------------------
    Dataset box
@@ -98,10 +102,11 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* The pace the dataset's host is read at, while its requests are spaced
-   (ui/modules/dataset-card.js): one line under the bytes read, its Forget
-   beside it. */
-.dataset-card-pace {
+/* One line with its button beside it (ui/modules/dataset-card.js): how much
+   was not read, with its (i); this browser's copy, not checked against its
+   host, with Check; the pace the host is read at while its requests are
+   spaced, with Forget. */
+.dataset-card-line {
   display: flex;
   align-items: baseline;
   gap: var(--space-1-5);
@@ -112,13 +117,20 @@
   white-space: nowrap;
 }
 
-.dataset-card-pace[hidden] {
+/* A host's name or a date can be long: its button then goes below it, never out of the card. */
+.linked-session-line {
+  flex-wrap: wrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.dataset-card-line[hidden] {
   display: none;
 }
 
-/* No pace any more for the dataset shown: the line keeps its room, so the
-   controls below do not move under a pointer when the spacing ends. */
-.dataset-card-pace[data-idle="true"] {
+/* Nothing to say any more for the dataset shown: the line keeps its room, so
+   the controls below do not move under a pointer when it ends. */
+.dataset-card-line[data-idle="true"] {
   visibility: hidden;
 }
 
@@ -238,6 +250,66 @@
   color: var(--color-danger-text);
 }
 
+/* The items under one heading. */
+.open-menu-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.open-menu-heading {
+  padding: var(--space-1-5) var(--space-2-5) var(--space-0-5);
+  font-size: var(--type-hint);
+  color: var(--color-text-tertiary);
+}
+
+/* A long list with a field to find by typing: the field stays above the items
+   and those that are always there below them, while the rest scrolls between. */
+.open-menu-list.popup-menu-find {
+  width: var(--popup-menu-width, max-content);
+  min-width: 0;
+  max-height: min(420px, calc(100dvh - var(--space-4)));
+  padding: 0;
+}
+
+.popup-menu-find > [role="menu"] {
+  display: flex;
+  flex-direction: column;
+}
+
+.obs-select.open-menu-find {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  flex: none;
+  width: calc(100% - 2 * var(--space-1));
+  margin: var(--space-1);
+}
+
+.open-menu-item-stays {
+  position: sticky;
+  bottom: 0;
+  box-shadow: 0 -1px 0 var(--color-border-light);
+}
+
+/* The line above such an item goes with it; one in the list would scroll away. */
+.popup-menu-find .open-menu-separator {
+  display: none;
+}
+
+.popup-menu-find .open-menu-item-stays:not(:hover, :focus-visible) {
+  background: var(--color-surface-elevated);
+}
+
+.open-menu-none:not(:empty) {
+  padding: var(--space-1-5) var(--space-2-5);
+  font-size: var(--type-control);
+  color: var(--color-text-tertiary);
+}
+
+.open-menu-group[hidden],
+.open-menu-item[hidden] {
+  display: none;
+}
 
 .open-menu-item {
   display: flex;
@@ -254,6 +326,14 @@
   color: var(--color-text-primary);
   cursor: pointer;
   transition: var(--transition-colors);
+}
+
+/* A finger's row (`--control-row-min`), its text in the middle: on one baseline with its key, it would else stand at the
+   top. */
+@media (pointer: coarse) {
+  .open-menu-item {
+    padding-block: var(--space-3);
+  }
 }
 
 .open-menu-item:hover,
@@ -356,7 +436,7 @@
 }
 
 /* A connection's address on one line: the host and the last part of its
-   path, cut with an ellipsis; the whole address is its title. */
+   path, cut with an ellipsis; the whole address shows where it is pointed at. */
 .connection-address {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -365,7 +445,7 @@
 
 /* What is kept in this browser (ui/modules/kept-stores-line.js): its
    summary on one line beside Manage… (short by construction,
-   `summarizeKeptStores`; the whole of it in its title and in Manage…). */
+   `summarizeKeptStores`; what else is kept in its title and in Manage…). */
 .kept-stores-row {
   display: flex;
   align-items: center;
@@ -396,9 +476,10 @@
 
 /* Apply, Open all cells and Copy link on one row at the narrowest panel,
    under the settings they apply. */
+/* The buttons that have something to do, up to four: each whole, on a second line when one does not hold them. */
 .subsample-actions {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: var(--space-1-5);
   min-width: 0;
   margin-top: var(--control-block-gap);
@@ -414,8 +495,7 @@
 }
 
 .subsample-actions > .btn {
-  flex: 0 1 auto;
-  min-width: 0;
+  flex: none;
   white-space: nowrap;
 }
 
@@ -505,7 +585,7 @@
 }
 
 /* The header is the heading's own text: no row padding, the heading's type,
-   and as tall as an option row (--control-row-min: compact with a mouse, a
+   and as tall as a list's row (--control-row-min: compact with a mouse, a
    fingertip's row on a coarse pointer, as every disclosure header is).
    Collapsed, the summary takes a line of its own under the title, whole
    (however narrow the panel: never cut, never hidden). */

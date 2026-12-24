@@ -6,9 +6,11 @@
  *   reads the dataset again with exactly the cells the specification keeps
  *   (`data/subsample.js`), and everything (point count, the Dataset box, the
  *   cell identity) names them.
- * - A highlight made before is carried across by original cell position:
- *   the cells of it still open, and no other.
- * - Back at 100%, every cell is open again.
+ * - A highlight made before keeps its cells, by original position: the open
+ *   ones are shown and counted, whichever way the share is read (anew, or
+ *   raised and lowered in place). One with no cell open stays in the list,
+ *   says how many are closed, and is whole again with every cell.
+ * - Back at 100%, every cell is open again, the highlight's among them.
  * - A figure exported from a subsample says it is one: its provenance (the
  *   SVG's `cellucid:json` and `dc:description`) names the open cells, the
  *   dataset's, how they were chosen and the cell-set digest the Session panel
@@ -23,6 +25,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
+import { whenActionsDone } from './helpers/dataset-ready.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 
@@ -56,7 +59,19 @@ async function pointCount(page) {
   return page.evaluate(() => window._cellucidState?.pointCount ?? 0);
 }
 
-/** The original positions of the cells of the highlight group labeled `label`, ascending. */
+/** The first 60 cells are highlighted as `probe`: of the uniform sample of `count` cells open, those among them, and no other. */
+async function expectProbeOpen(page, count) {
+  const open = await page.evaluate(async k => {
+    const { subsampleUniform } = await import('/assets/js/data/subsample.js');
+    return Array.from(subsampleUniform(300, k, 7));
+  }, count);
+  const highlighted = open.filter(position => position < 60);
+  expect(highlighted.length).toBeLessThan(60);
+  await expect.poll(() => highlightOriginals(page, 'probe')).toEqual(highlighted);
+  await expect(page.locator('#highlight-count')).toHaveText(`${highlighted.length} cells highlighted`);
+}
+
+/** The original positions of the cells of the highlight group labeled `label`, ascending; null while there is none, as until the cells just read have theirs again. */
 async function highlightOriginals(page, label) {
   return page.evaluate(name => {
     const state = window._cellucidState;
@@ -80,7 +95,7 @@ function decodeXmlText(value) {
 
 async function exportSvg(page, testInfo, label) {
   await page.getByLabel('Download format').selectOption('svg');
-  await page.getByLabel('SVG point strategy').selectOption('full-vector');
+  await page.getByLabel('Vector point strategy').selectOption('full-vector');
   const downloadPromise = page.waitForEvent('download');
   await page.locator('#figure-export-btn').click();
   const download = await downloadPromise;
@@ -93,7 +108,7 @@ async function exportSvg(page, testInfo, label) {
   return { json, description };
 }
 
-test('a share of the cells is read in place, a highlight keeps its cells that stay open, and a figure names the cells it shows', async ({ page }, testInfo) => {
+test('a share of the cells is read in place, a highlight keeps its cells and shows the open ones, and a figure names the cells it shows', async ({ page }, testInfo) => {
   const errors = collectBrowserErrors(page);
   await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
@@ -117,14 +132,18 @@ test('a share of the cells is read in place, a highlight keeps its cells that st
     expect(whole.description).not.toContain('Cells:');
   });
 
-  // A highlight on the first 60 cells.
-  await page.evaluate(() => {
-    window._cellucidState.addHighlightDirect({
-      cellIndices: Uint32Array.from({ length: 60 }, (_, i) => i),
-      label: 'probe',
-      type: 'lasso',
-    });
+  // A highlight on the first 60 cells, and one on those of them no share below opens.
+  const closed = await page.evaluate(async () => {
+    const { subsampleUniform } = await import('/assets/js/data/subsample.js');
+    const open = new Set(subsampleUniform(300, 180, 7));
+    const first = Array.from({ length: 60 }, (_, i) => i);
+    const never = first.filter(cell => !open.has(cell));
+    window._cellucidState.addHighlightDirect({ cellIndices: Uint32Array.from(first), label: 'probe', type: 'lasso' });
+    window._cellucidState.addHighlightDirect({ cellIndices: Uint32Array.from(never), label: 'closed', type: 'lasso' });
+    return never;
   });
+  const closedCount = page.locator('#highlighted-groups-list .list-item').filter({ hasText: 'closed' }).locator('.list-item-count');
+  await expect(closedCount).toHaveText(String(closed.length));
 
   await page.locator('#subsample-percent').fill('40');
   await expect(page.locator('#subsample-count')).toHaveText('120 of 300 cells');
@@ -173,9 +192,16 @@ test('a share of the cells is read in place, a highlight keeps its cells that st
     expect(share.description).toContain(`Cells: a subsample, 120 of 300 (uniform, seed 7; cell set ${digest})`);
   });
 
-  // The highlight kept its cells that are still open, and no other.
-  const carried = await highlightOriginals(page, 'probe');
-  expect(carried).toEqual(expected.filter(position => position < 60));
+  // The highlight shows its open cells, and more or fewer of them as the share is raised and lowered in place.
+  await expectProbeOpen(page, 120);
+  await expect(closedCount).toHaveText(`0 of ${closed.length} open`);
+  for (const [percent, count] of [[60, 180], [40, 120]]) {
+    await page.locator('#subsample-percent').fill(String(percent));
+    await page.locator('#subsample-apply').click();
+    await expect.poll(() => pointCount(page)).toBe(count);
+    await expectProbeOpen(page, count);
+    await expect(closedCount).toHaveText(`0 of ${closed.length} open`);
+  }
 
   // Back to every cell.
   await page.locator('#subsample-percent').fill('100');
@@ -187,7 +213,11 @@ test('a share of the cells is read in place, a highlight keeps its cells that st
   // Every cell: no line, no Details.
   await expect(page.locator('#subsample-notice')).toBeHidden();
   await expect(page.locator('#subsample-details')).toBeHidden();
-  expect(await highlightOriginals(page, 'probe')).toEqual(expected.filter(position => position < 60));
+  // And the highlights are whole again.
+  await expect.poll(() => highlightOriginals(page, 'probe')).toEqual(Array.from({ length: 60 }, (_, i) => i));
+  expect(await highlightOriginals(page, 'closed')).toEqual(closed);
+  await expect(closedCount).toHaveText(String(closed.length));
+  await expect(page.locator('#highlight-count')).toHaveText('60 cells highlighted');
 
   expect(errors).toEqual([]);
 });
@@ -238,6 +268,15 @@ test('one cell is not offered, and every count of the open cells says how many o
     await page.locator('#subsample-percent').fill('1.5');
     await expect(page.locator('#subsample-count')).toHaveText('2 of 120 cells');
     await expect(page.locator('#subsample-apply')).toBeEnabled();
+    // A share there is not is marked as its box is left, beside a slider that holds the nearest one; moved, that is the share.
+    const share = page.locator('#subsample-percent');
+    await share.fill('140');
+    await share.press('Tab');
+    await expect(share).toHaveAttribute('aria-invalid', 'true');
+    await expect(share).toHaveAttribute('title', /from 0 to 100/);
+    await page.locator('#subsample-slider').press('ArrowLeft');
+    await expect(share).toHaveValue('99.9');
+    await expect(share).not.toHaveAttribute('aria-invalid', 'true');
   });
 
   await test.step('every count of the open cells says how many of every cell they are, the picker\'s too', async () => {
@@ -251,14 +290,15 @@ test('one cell is not offered, and every count of the open cells says how many o
     // cells); reached for, the picker says its open cells.
     await expect(option).toHaveText('Current UI fixture');
     await page.locator('#dataset-select').focus();
-    await expect(option).toHaveText('Current UI fixture (60 of 120 cells)');
+    await expect(option).toHaveText('Current UI fixture (60 of 120 cells · 2D)');
     await expect(page.locator('#filter-count')).toHaveText('Showing all 60 of 120 cells');
-    // Every cell again: the counts are the dataset's.
+    // Every cell again, once the reading before has ended (its end sets the share to what it opened): the counts are the dataset's.
+    await whenActionsDone(page);
     await page.locator('#subsample-percent').fill('100');
     await page.locator('#subsample-apply').click();
     await expect.poll(() => pointCount(page)).toBe(120);
     await page.locator('#dataset-select').focus();
-    await expect(option).toHaveText('Current UI fixture (120 cells)');
+    await expect(option).toHaveText('Current UI fixture (120 cells · 2D)');
     await expect(page.locator('#filter-count')).toHaveText('Showing all 120 cells');
   });
   expect(errors.filter(error => !error.includes('"cells" must be at least 2'))).toEqual([]);

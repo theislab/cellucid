@@ -156,10 +156,11 @@ test.describe('categorical tick anchoring', () => {
     expect(drawn[0]).toBe(PANCREAS_CELL_TYPES[0]);
     expect(drawn.at(-1)).toBe(PANCREAS_CELL_TYPES.at(-1));
 
-    // Every label drawn still names a real category: thinning drops labels, it
-    // never rewrites them.
+    // Every label drawn still names one category: its whole name, or its
+    // beginning where the name is longer than its share of the box.
     for (const text of drawn) {
-      expect(PANCREAS_CELL_TYPES).toContain(text);
+      const [start, end = ''] = text.split('…');
+      expect(PANCREAS_CELL_TYPES.filter(name => (text.includes('…') ? name.startsWith(start) && name.endsWith(end) : name === text)), text).toHaveLength(1);
     }
 
     const collisions = [];
@@ -220,13 +221,13 @@ const NUMBERED_CASES = Object.freeze([
     // Zoomed to three genes and three groups: the trees follow.
     zoom: { 'xaxis.range': [0.5, 3.5], 'yaxis.range': [3.5, 0.5] } },
   { name: 'composition bars of numbered samples', type: 'composition-bars', axes: { x: 'forward' }, marks: '.barlayer .trace:first-child .point', along: 'x',
-    data: () => ({ bars: { types: ['T', 'B'], typeColors: ['#1f77b4', '#ff7f0e'], bars: NUMBERED.map(label => ({ label, group: '' })), values: Float64Array.from({ length: 10 }, (_, i) => 0.1 + (i % 5) * 0.1), proportions: true }, strips: null }),
+    data: () => ({ bars: { types: ['T', 'B'], typeColors: ['#1f77b4', '#ff7f0e'], bars: NUMBERED.map(label => ({ label, group: '' })), values: Float64Array.from({ length: 10 }, (_, i) => 0.1 + (i % 5) * 0.1), among: '', proportions: true }, strips: null }),
     options: { view: 'bars' } },
   { name: 'composition strips of numbered cell types', type: 'composition-bars', axes: { x: 'forward' },
     data: () => ({
-      bars: { types: [...NUMBERED], typeColors: NUMBERED.map(() => '#888888'), bars: [{ label: 's1', group: 'a' }], values: new Float64Array(5).fill(0.2), proportions: true },
-      strips: { types: [...NUMBERED], conditions: ['a', 'b'], conditionColors: ['#1f77b4', '#ff7f0e'], significance: NUMBERED.map(() => ''),
-        points: { value: Float64Array.from({ length: 20 }, (_, i) => (i % 7) / 10), condition: Int32Array.from({ length: 20 }, (_, i) => i % 2), type: Int32Array.from({ length: 20 }, (_, i) => i % 5), label: Array.from({ length: 20 }, (_, i) => `s${i % 4}`) } },
+      bars: { types: [...NUMBERED], typeColors: NUMBERED.map(() => '#888888'), bars: [{ label: 's1', group: 'a' }], values: new Float64Array(5).fill(0.2), among: '', proportions: true },
+      strips: { among: '', types: [...NUMBERED], conditions: ['a', 'b'], conditionColors: ['#1f77b4', '#ff7f0e'], significance: NUMBERED.map(() => ''), against: null,
+        points: { value: Float64Array.from({ length: 20 }, (_, i) => (i % 7) / 10), condition: Int32Array.from({ length: 20 }, (_, i) => i % 2), type: Int32Array.from({ length: 20 }, (_, i) => i % 5), label: Array.from({ length: 20 }, (_, i) => `s${i % 4}`), cells: new Float64Array(20).fill(50) } },
     }),
     options: { view: 'strips' } },
 ]);
@@ -253,7 +254,21 @@ test.describe('groups named by numbers', () => {
           const box = node.getBoundingClientRect();
           return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
         };
-        const ticks = axis => [...host.querySelectorAll(`.${axis}axislayer-above .${axis}tick text`)].map(node => ({ text: node.textContent, ...centre(node) }));
+        // Where a name's tick stands, in the page: the translate its label's transform opens with (an angled label
+        // turns about a point of its own after it). The middle of the label's box is not that place: the box follows
+        // the font's ascent and descent, which differ between platforms' fonts
+        // (38_decisions_testing_and_hosted_runners/03_hosted_runners_and_engines.md).
+        const tickPlace = node => {
+          const transforms = node.transform.baseVal;
+          const first = transforms.numberOfItems > 0 ? transforms.getItem(0) : null;
+          if (first === null || first.type !== SVGTransform.SVG_TRANSFORM_TRANSLATE) {
+            throw new Error(`The tick label "${node.textContent}" opens with no translate: ${node.getAttribute('transform')}`);
+          }
+          const { e: x, f: y } = first.matrix;
+          const toPage = node.parentNode.getScreenCTM();
+          return { x: toPage.a * x + toPage.c * y + toPage.e, y: toPage.b * x + toPage.d * y + toPage.f };
+        };
+        const ticks = axis => [...host.querySelectorAll(`.${axis}axislayer-above .${axis}tick text`)].map(node => ({ text: node.textContent, ...tickPlace(node) }));
         // Where each tree's leaves stand, on the heatmap's axis they share.
         const leaves = (tree, axis) => (layout[tree] === undefined ? null : Array.from({ length: 5 }, (_, at) => ({
           leaf: layout[tree]._offset + layout[tree].c2p(at), category: layout[axis]._offset + layout[axis].c2p(at),

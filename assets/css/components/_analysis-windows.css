@@ -1,24 +1,23 @@
-/* components/_analysis-windows.css - Floating analysis windows, their resize
-   handles, and the phone sheet layout. */
+/* components/_analysis-windows.css - Floating windows (an analysis's, the figure
+   page's), their resize handles, and the phone sheet layout. */
 
 /* The window's frame carries copy, maximize, close and the open/closed
    chevron in its header action bar (`_accordion.css`); the summary keeps the
    slot for all four. */
-.accordion-panel.analysis-window-frame {
-  --panel-action-size: 18px;
+.accordion-panel.window-frame {
   --panel-actions-width: calc(
     3 * var(--panel-action-size) + 3 * var(--space-2) + var(--space-3)
   );
 }
 
-.analysis-window-frame > .accordion-panel-actions {
+.window-frame > .accordion-panel-actions {
   font-family: inherit;
   font-weight: var(--font-weight-regular);
   font-size: var(--type-heading);
   letter-spacing: normal;
 }
 
-.analysis-window-panel > summary {
+.window-panel > summary {
   box-sizing: border-box;
   min-height: var(--space-8);
   padding: var(--control-panel-summary-padding-y) var(--control-panel-summary-padding-x);
@@ -32,29 +31,29 @@
   color: var(--color-text-primary);
 }
 
-.analysis-window-panel > summary::before {
+.window-panel > summary::before {
   display: none;
   content: none;
 }
 
-.analysis-window-panel > summary:hover,
-:where(.analysis-window-frame > .accordion-panel-actions:has(> :hover)) + .analysis-window-panel > summary {
+.window-panel > summary:hover,
+:where(.window-frame > .accordion-panel-actions:has(> :hover)) + .window-panel > summary {
   background: var(--color-surface-secondary);
   color: var(--color-text-primary);
 }
 
-.analysis-window-panel[open] > summary {
+.window-panel[open] > summary {
   background: var(--color-surface-tertiary);
   border-bottom: var(--border-width-1) solid var(--color-border-light);
 }
 
-.analysis-window-panel[open] > summary .disclosure-title {
+.window-panel[open] > summary .disclosure-title {
   color: var(--color-text-primary);
   font-weight: var(--font-weight-semibold);
 }
 
 /* A long title ends in an ellipsis; the full title is its tooltip. */
-.analysis-window-panel > summary .disclosure-title {
+.window-panel > summary .disclosure-title {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -66,20 +65,20 @@
    which comes just before the window's details: a `:has()` on the frame would
    be checked again on each element added anywhere in the window, its plot's
    labels included (assets/css/README.md). */
-.analysis-window-frame > .accordion-panel-actions:has(> :hover, + .analysis-window-panel > summary:hover)
+.window-frame > .accordion-panel-actions:has(> :hover, + .window-panel > summary:hover)
   > .disclosure-chevron {
   opacity: var(--opacity-70);
 }
 
-.analysis-window-frame > .accordion-panel-actions:has(+ .analysis-window-panel[open])
+.window-frame > .accordion-panel-actions:has(+ .window-panel[open])
   > .disclosure-chevron {
   transform: rotate(180deg);
   opacity: var(--opacity-80);
 }
 
-.analysis-window-frame > .accordion-panel-actions > .accordion-copy-btn,
-.analysis-window-frame > .accordion-panel-actions > .accordion-maximize-btn,
-.analysis-window-frame > .accordion-panel-actions > .accordion-close-btn {
+.window-frame > .accordion-panel-actions > .accordion-copy-btn,
+.window-frame > .accordion-panel-actions > .accordion-maximize-btn,
+.window-frame > .accordion-panel-actions > .accordion-close-btn {
   border-color: color-mix(in srgb, var(--color-border-strong) 25%, transparent);
   box-shadow: none;
   opacity: var(--opacity-60);
@@ -89,9 +88,9 @@
     background-color var(--duration-fast) var(--easing-standard);
 }
 
-.analysis-window-frame > .accordion-panel-actions:has(
-    + .analysis-window-panel > summary:hover,
-    + .analysis-window-panel > summary:focus,
+.window-frame > .accordion-panel-actions:has(
+    + .window-panel > summary:hover,
+    + .window-panel > summary:focus,
     > :hover,
     > :focus-within
   ) > :is(.accordion-copy-btn, .accordion-maximize-btn, .accordion-close-btn) {
@@ -100,24 +99,24 @@
   border-color: color-mix(in srgb, var(--color-border-strong) 50%, transparent);
 }
 
-.analysis-window-frame.accordion-floating > .analysis-window-panel .accordion-content {
+.window-frame.accordion-floating > .window-panel .accordion-content {
   padding: var(--space-2) var(--space-2-5) var(--space-2-5);
   background: var(--color-surface-secondary);
   border-top: var(--border-width-1) solid var(--color-border-light);
 }
 
-.analysis-window-frame > .accordion-panel-actions > :is(.accordion-copy-btn, .accordion-maximize-btn, .accordion-close-btn):focus-visible {
+.window-frame > .accordion-panel-actions > :is(.accordion-copy-btn, .accordion-maximize-btn, .accordion-close-btn):focus-visible {
   opacity: 1;
 }
 
 @media (pointer: coarse) {
-  .analysis-window-panel > summary {
+  .window-panel > summary {
     min-height: var(--space-10);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .analysis-window-frame > .accordion-panel-actions > :is(.accordion-copy-btn, .accordion-maximize-btn, .accordion-close-btn) {
+  .window-frame > .accordion-panel-actions > :is(.accordion-copy-btn, .accordion-maximize-btn, .accordion-close-btn) {
     transition: none;
   }
 }

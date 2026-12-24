@@ -14,13 +14,13 @@ import { blocksRun } from './helpers/block-counts.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { trackerBuilder } from './helpers/history-v2-builder.mjs';
-import { createTrackerView, groupRange, revertProblem, squashProblem, redoTarget, canUndo } from '../assets/js/app/ui/modules/state/history-source.js';
+import { historyBuilder } from './helpers/history-v2-builder.mjs';
+import { createHistoryView, groupRange, revertProblem, squashProblem, redoTarget, canUndo, pressLabel } from '../assets/js/app/ui/modules/state/history-source.js';
 import { layoutGraph, revealPlan, rowOfStep, selectedSteps } from '../assets/js/app/ui/modules/state/graph-layout.js';
 import { dayOf, filterChoices, searchCriteria, stepMatcher } from '../assets/js/app/ui/modules/state/search.js';
 import { searchSteps } from '../assets/js/app/history/search.js';
 import { bannerOf } from '../assets/js/app/ui/modules/state/workflow-banner.js';
-import { journalEntries } from '../assets/js/app/ui/modules/state/recently-deleted.js';
+import { journalEntries } from '../assets/js/app/history/journal.js';
 
 const EFFECTS = { 'camera.set': 'view', 'view.keep': 'view', 'layout.section.open': 'layout', 'color.by': 'state' };
 const OPTIONS = { effectOf: type => EFFECTS[type] ?? 'state' };
@@ -36,7 +36,7 @@ const brief = layout => layout.rows.map(row => {
 
 /** s0 Opened · s1 A · s2 B (fork) · s3 C · s4 D; then from s2: s5 E, s6 F (Branch 1, shown). */
 function forked() {
-  const b = trackerBuilder();
+  const b = historyBuilder();
   b.step('A');
   const fork = b.step('B');
   b.step('C');
@@ -44,7 +44,7 @@ function forked() {
   b.jump(fork);
   b.step('E');
   b.step('F');
-  return { b, view: createTrackerView(b.build()) };
+  return { b, view: createHistoryView(b.build()) };
 }
 
 test('the path shown, root first; branches leaving it are collapsed stubs after their fork step', () => {
@@ -66,7 +66,7 @@ test('the undone tail stays after branching, and an expanded stub shows its step
   const { b, view: forkedView } = forked();
   void forkedView;
   b.undo(1);
-  const view = createTrackerView(b.build());
+  const view = createHistoryView(b.build());
   const layout = rowsOf(view, { expandedForks: new Set(['b0']) });
   assert.deepEqual(brief(layout), [
     'step:Opened@past', 'step:A@past', 'step:B@past', 'fork:Main▾', '  step:C', '  step:D', 'step:E@head', 'step:F@undone',
@@ -81,8 +81,18 @@ test('the undone tail stays after branching, and an expanded stub shows its step
   assert.equal(canUndo(view), true);
 });
 
+test('Undo and Redo are named by the step they take, or by the press that made several', () => {
+  const b = historyBuilder();
+  b.step('A');
+  b.group(b.step('Hid x'), b.step('Hid y'), 'Hide the flagged cells', { asOne: true });
+  b.group(b.step('B'), b.step('C'), 'QC');
+  const view = createHistoryView(b.build());
+  assert.deepEqual(['s1', 's2', 's3', 's4', 's5', 's9'].map(id => pressLabel(view.step, view.group, id)),
+    ['A', 'Hide the flagged cells', 'Hide the flagged cells', 'B', 'C', null]);
+});
+
 test('nested stubs: a branch of a branch shows inside its expanded parent stub; aria places count siblings', () => {
-  const b = trackerBuilder();
+  const b = historyBuilder();
   const a = b.step('A');
   b.step('B');
   b.jump(a);
@@ -91,7 +101,7 @@ test('nested stubs: a branch of a branch shows inside its expanded parent stub; 
   b.jump(x);
   b.step('Z');
   b.jump('s2');
-  const view = createTrackerView(b.build());
+  const view = createHistoryView(b.build());
   const collapsed = rowsOf(view);
   assert.deepEqual(brief(collapsed), ['step:Opened@past', 'step:A@past', 'fork:Branch 1▸', 'step:B@head']);
   const open = rowsOf(view, { expandedForks: new Set(['b1', 'b2']) });
@@ -104,7 +114,7 @@ test('nested stubs: a branch of a branch shows inside its expanded parent stub; 
 });
 
 test('an archived branch is not drawn; a turn is one header with its steps under it', () => {
-  const b = trackerBuilder();
+  const b = historyBuilder();
   const a = b.step('A');
   b.step('B');
   b.jump(a);
@@ -114,7 +124,7 @@ test('an archived branch is not drawn; a turn is one header with its steps under
   b.as({ origin: 'agent', agent: 'Claude', model: 'claude-sonnet-4-6', turn: 't1' }, 'Markers');
   b.step('Ran DE', { type: 'analysis.run', touches: ['analysis'] });
   b.step('Colored by CD3E');
-  const view = createTrackerView(b.build());
+  const view = createHistoryView(b.build());
   const layout = rowsOf(view);
   assert.deepEqual(brief(layout), ['step:Opened@past', 'step:A@past', 'step:B@past', 'turn:t1@head▾', '  step:Ran DE@past', '  step:Colored by CD3E@head']);
   const turn = layout.rows[3];
@@ -126,7 +136,7 @@ test('an archived branch is not drawn; a turn is one header with its steps under
 });
 
 test('runs: consecutive view and layout steps (camera moves, open sections) fold into one row; undo is unchanged', () => {
-  const b = trackerBuilder();
+  const b = historyBuilder();
   b.step('Colored');
   b.step('Opened Filters', section);
   b.steps(3, 'Moved the camera', camera);
@@ -134,7 +144,7 @@ test('runs: consecutive view and layout steps (camera moves, open sections) fold
   b.step('Hid alpha', { touches: ['filters'] });
   b.step('Moved once', camera);
   b.undo(4);
-  const view = createTrackerView(b.build());
+  const view = createHistoryView(b.build());
   const layout = rowsOf(view);
   assert.deepEqual(brief(layout), ['step:Opened@past', 'step:Colored@past', 'run:s2,s3,s4,s5,s6@head▸', 'step:Hid alpha@undone', 'step:Moved once@undone']);
   const run = layout.rows[2];
@@ -150,17 +160,17 @@ test('runs: consecutive view and layout steps (camera moves, open sections) fold
 });
 
 test('a step with a note, a bookmark or a fork never folds; a run never spans a turn', () => {
-  const b = trackerBuilder();
+  const b = historyBuilder();
   b.steps(2, 'Moved', camera);
   const noted = b.step('Moved noted', camera);
   b.note(noted, 'here');
   b.steps(2, 'Moved more', camera);
-  const view = createTrackerView(b.build());
+  const view = createHistoryView(b.build());
   assert.deepEqual(brief(rowsOf(view)), ['step:Opened@past', 'run:s1,s2@past▸', 'step:Moved noted@past', 'run:s4,s5@head▸']);
 });
 
 test('groups: one node, collapsed by default, saying where the step shown is and the branches inside', () => {
-  const b = trackerBuilder();
+  const b = historyBuilder();
   b.step('Load');
   const first = b.step('QC 1');
   const mid = b.step('QC 2');
@@ -170,7 +180,7 @@ test('groups: one node, collapsed by default, saying where the step shown is and
   b.jump(mid);
   b.step('Other');
   b.jump('s5');
-  const view = createTrackerView(b.build());
+  const view = createHistoryView(b.build());
   const layout = rowsOf(view);
   assert.deepEqual(brief(layout), ['step:Opened@past', 'step:Load@past', 'group:QC@past▸', 'step:Cluster@head']);
   assert.equal(layout.rows[2].count, 3);
@@ -180,12 +190,12 @@ test('groups: one node, collapsed by default, saying where the step shown is and
 });
 
 test('paused: a marker after the step shown, and everything below dimmed', () => {
-  const b = trackerBuilder();
+  const b = historyBuilder();
   b.step('A');
   b.step('B');
   b.undo(1);
   b.pause();
-  const view = createTrackerView(b.build());
+  const view = createHistoryView(b.build());
   const layout = rowsOf(view);
   assert.deepEqual(brief(layout), ['step:Opened@past', 'step:A@head', 'paused:paused', 'step:B@undone']);
   assert.equal(layout.rows[3].dim, true);
@@ -194,7 +204,7 @@ test('paused: a marker after the step shown, and everything below dimmed', () =>
 test('search: matches stay, the rest fold, the step shown stays, stubs open only when they hold a match', () => {
   const { b } = forked();
   b.undo(1);
-  const view = createTrackerView(b.build());
+  const view = createHistoryView(b.build());
   const filter = stepMatcher({ text: 'd' }, { effectOf: OPTIONS.effectOf, stale: new Map() });
   const layout = rowsOf(view, { filter });
   // B stays: the branch leaving it holds the match.
@@ -206,7 +216,7 @@ test('search: matches stay, the rest fold, the step shown stays, stubs open only
 });
 
 test('search filters: who acted, the kind, notes, bookmarks, flags', () => {
-  const b = trackerBuilder();
+  const b = historyBuilder();
   const mine = b.step('Mine');
   b.as({ origin: 'agent', agent: 'Claude', turn: 't' });
   const theirs = b.step('Theirs');
@@ -214,7 +224,7 @@ test('search filters: who acted, the kind, notes, bookmarks, flags', () => {
   const py = b.step('Python', camera);
   b.note(mine, 'look *here*');
   b.bookmark(theirs, 'Before');
-  const view = createTrackerView(b.build());
+  const view = createHistoryView(b.build());
   const match = q => view.steps().filter(stepMatcher(q, { effectOf: OPTIONS.effectOf, stale: new Map([[theirs, {}]]) })).map(s => s.id);
   assert.deepEqual(match({ by: 'agent' }), [theirs]);
   assert.deepEqual(match({ by: 'python' }), [py]);
@@ -239,25 +249,25 @@ test('search filters: who acted, the kind, notes, bookmarks, flags', () => {
 });
 
 test('search: the panel and history.search apply one rule (stepMatches)', () => {
-  const b = trackerBuilder();
+  const b = historyBuilder();
   const a = b.step('Hid alpha', { type: 'filter.category.visibility', touches: ['filters'] });
   b.step('Moved', camera);
-  const tracker = b.build();
-  const view = createTrackerView(tracker);
+  const history = b.build();
+  const view = createHistoryView(history);
   const effects = new Map(Object.entries(EFFECTS).map(([type, effect]) => [type, { effect }]));
   const catalog = { has: type => effects.has(type), get: type => effects.get(type) };
   for (const query of [{ text: 'alpha' }, { domain: 'filters' }, { kind: 'view' }, { day: dayOf(view.step(a).at) }]) {
     const panel = view.steps().filter(stepMatcher(query, { effectOf: OPTIONS.effectOf, stale: new Map() })).map(step => step.id);
-    assert.deepEqual(panel, searchSteps(tracker, searchCriteria(query), { catalog }).filter(id => view.step(id).parent !== null), JSON.stringify(query));
+    assert.deepEqual(panel, searchSteps(history, searchCriteria(query), { catalog }).filter(id => view.step(id).parent !== null), JSON.stringify(query));
   }
 });
 
 test('selection: the steps between two rows of one line, a folded row standing for all of its steps', () => {
-  const b = trackerBuilder();
+  const b = historyBuilder();
   b.step('A');
   b.steps(3, 'Moved', camera);
   b.step('B');
-  const view = createTrackerView(b.build());
+  const view = createHistoryView(b.build());
   const layout = rowsOf(view);
   assert.deepEqual(brief(layout), ['step:Opened@past', 'step:A@past', 'run:s2,s3,s4@past▸', 'step:B@head']);
   assert.deepEqual(selectedSteps(layout.rows, 1, 3), { steps: ['s1', 's2', 's3', 's4', 's5'], problem: null });
@@ -269,7 +279,7 @@ test('selection: the steps between two rows of one line, a folded row standing f
 });
 
 test('reveal: the stubs and groups to open for a step of a branch of a branch', () => {
-  const b = trackerBuilder();
+  const b = historyBuilder();
   const a = b.step('A');
   b.step('B');
   b.jump(a);
@@ -278,13 +288,13 @@ test('reveal: the stubs and groups to open for a step of a branch of a branch', 
   b.jump(x);
   const z = b.step('Z');
   b.jump('s2');
-  const view = createTrackerView(b.build());
+  const view = createHistoryView(b.build());
   assert.deepEqual(revealPlan(view, z), { forks: ['b2', 'b1'], groups: [] });
   assert.deepEqual(revealPlan(view, 's2'), { forks: [], groups: [] });
 });
 
 test('revert, group and squash say why not before anything is dispatched', () => {
-  const b = trackerBuilder();
+  const b = historyBuilder();
   const a = b.step('Hid alpha', { touches: ['filters'] });
   b.step('Colored');
   const c = b.step('Hid beta', { touches: ['filters'] });
@@ -296,7 +306,7 @@ test('revert, group and squash say why not before anything is dispatched', () =>
   b.jump(c);
   b.step('Forked');
   b.jump('s7');
-  const view = createTrackerView(b.build());
+  const view = createHistoryView(b.build());
   const name = domain => domain === 'filters' ? 'Filters' : domain;
   assert.match(revertProblem(view, a, name), /Later steps also change Filters/);
   assert.equal(revertProblem(view, c, name), null);
@@ -308,13 +318,22 @@ test('revert, group and squash say why not before anything is dispatched', () =>
   assert.match(squashProblem(view, 's2', 's2'), /two or more/);
 });
 
-test('the banner says where a tracker comes from; Recently deleted lists unpurged edits newest first', () => {
-  const b = trackerBuilder();
+test('the banner says where a history comes from; Recently deleted lists unpurged edits newest first', () => {
+  const b = historyBuilder();
   b.step('A');
-  const tracker = b.build();
-  assert.equal(bannerOf(tracker, 1), null);
-  const replayed = { ...tracker, start: { kind: 'replay', from: { dataset: { id: 'x', name: 'Sample A' } }, report: [{ outcome: 'applied' }, { outcome: 'unmatched' }], mapping: null } };
-  assert.deepEqual(bannerOf(replayed, 1), { kind: 'replay', text: 'Replayed from Sample A: 1 of 2 steps did not match', tone: 'warning', unmatched: 1 });
+  const history = b.build();
+  assert.equal(bannerOf(history, 1), null);
+  const saidOf = (...outcomes) => {
+    const said = bannerOf({ ...history, start: { kind: 'replay', from: { dataset: { id: 'x', name: 'Sample A' } }, report: outcomes.map(said => { const [outcome, note = null] = said.split(': '); return { outcome, note }; }), mapping: null } }, 1);
+    return [said.kind, said.text, said.tone, said.unmatched];
+  };
+  assert.deepEqual(saidOf('applied', 'unmatched', 'skipped'), ['replay', 'Replayed from Sample A: 1 of 2 steps did not match', 'warning', 1]);
+  assert.deepEqual(saidOf('applied: It names "0" by number.', 'applied'), ['replay', 'Replayed from Sample A: every step matched, 1 to check', 'warning', 0]);
+  assert.deepEqual(saidOf('applied', 'unchanged'), ['replay', 'Replayed from Sample A: every step matched', 'success', 0]);
+  // Every step matched is said of no replay that is under way, that stopped, or that left a change out.
+  assert.deepEqual(saidOf(), ['replaying', 'Replay from Sample A: not finished', 'info', 0]);
+  assert.deepEqual(saidOf('applied', 'stopped', 'stopped'), ['replay', 'Replayed from Sample A: stopped, 1 of 3 steps applied', 'warning', 0]);
+  assert.deepEqual(saidOf('applied', 'skipped'), ['replay', 'Replayed from Sample A: 1 change made outside the steps skipped', 'warning', 0]);
   const entries = journalEntries([{ id: 't', journal: [
     { id: 'j0', at: 1, purged: false, label: 'old' }, { id: 'j1', at: 2, purged: true, label: 'gone' }, { id: 'j2', at: 3, purged: false, label: 'new' },
   ] }]);
@@ -323,7 +342,7 @@ test('the banner says where a tracker comes from; Recently deleted lists unpurge
 
 test('the layout of 10k steps and 100 branches grows with the steps, not their square, and draws only what it must', async () => {
   const history = steps => {
-    const b = trackerBuilder();
+    const b = historyBuilder();
     const forks = [];
     for (let i = 0; i < 100; i++) {
       const id = b.step(`Step ${i}`);
@@ -334,8 +353,8 @@ test('the layout of 10k steps and 100 branches grows with the steps, not their s
       b.steps(10, `Branch step from ${id}`);
     }
     b.jump(forks[forks.length - 1]);
-    while (b.tracker.steps.length < steps) b.step(`Main tail ${b.tracker.steps.length}`, b.tracker.steps.length % 3 === 0 ? camera : {});
-    return createTrackerView(b.build());
+    while (b.history.steps.length < steps) b.step(`Main tail ${b.history.steps.length}`, b.history.steps.length % 3 === 0 ? camera : {});
+    return createHistoryView(b.build());
   };
   // Blocks run (`helpers/block-counts.mjs`), not milliseconds: four times the steps run about four times the blocks.
   // The quarter is counted first: a count falls as V8 optimizes the code it counts, never rises, so the ratio errs low.
@@ -350,7 +369,7 @@ test('the layout of 10k steps and 100 branches grows with the steps, not their s
 });
 
 test('appends: a layout from the one before (new steps at the tip shown) equals a layout of the whole, and keeps the rows above', () => {
-  const b = trackerBuilder();
+  const b = historyBuilder();
   b.step('A');
   const fork = b.step('B');
   b.step('C');
@@ -369,12 +388,12 @@ test('appends: a layout from the one before (new steps at the tip shown) equals 
     () => { b.step('Hid', { touches: ['filters'] }); return b.step('Hid more', { touches: ['filters'] }); },
   ];
   const options = { ...OPTIONS, collapsedTurns: new Set(), expandedForks: new Set(['b1']) };
-  let view = createTrackerView(b.build());
+  let view = createHistoryView(b.build());
   let previous = { view, layout: layoutGraph(view, options) };
   const strip = layout => ({ ...layout, kept: undefined });
   for (const take of appends) {
     take();
-    view = createTrackerView(b.build());
+    view = createHistoryView(b.build());
     const appended = layoutGraph(view, options, previous);
     const whole = layoutGraph(view, options);
     assert.ok(appended.kept > 0, 'the rows above the last row of the path are kept');
@@ -383,7 +402,7 @@ test('appends: a layout from the one before (new steps at the tip shown) equals 
   }
   // A move, or a search, lays out everything.
   b.undo(1);
-  view = createTrackerView(b.build());
+  view = createHistoryView(b.build());
   assert.equal(layoutGraph(view, options, previous).kept, 0);
   assert.equal(layoutGraph(view, { ...options, filter: () => true }, { view, layout: layoutGraph(view, options) }).kept, 0);
 });

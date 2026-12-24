@@ -113,7 +113,7 @@ test('a production page sends environment classes, then only declared events', (
     'user_properties',
     { input_class: 'mouse', viewport_class: 'desktop' },
   ]);
-  assert.throws(() => tracker.initAnalytics(), /initialized twice/);
+  assert.throws(() => tracker.initAnalytics(), { code: 'analytics-twice' });
   assert.deepEqual(
     listeners.map(({ type, options }) => [type, options.capture]),
     [['click', true], ['change', true]]
@@ -222,11 +222,11 @@ test('a local dataset is described by shape only; a public sample keeps its id',
   assert.deepEqual(errors, []);
 });
 
-test('a failure is reported by stable code, never by its message', () => {
+test('a failure is reported by its stable kind, never by its message', () => {
   const { calls } = installBrowser({ hostEnabled: true });
   const cause = Object.assign(
     new Error('Payload /Users/alice/AML_relapse_donor7.h5ad is truncated'),
-    { name: 'DataSourceError', code: 'INVALID_FORMAT', details: { status: 404 } }
+    { name: 'DataSourceError', code: 'server-answer-json', kind: 'INVALID_FORMAT', details: { status: 404 } }
   );
   tracker.trackDataLoad({
     loadMethod: 'remote-connect',
@@ -351,6 +351,52 @@ test('app readiness reports environment classes without the renderer string', as
   assert.equal(ready[0].name, 'app_ready');
   assert.equal(ready[0].params.has_dataset, 1);
   assert.equal(JSON.stringify(calls).includes('SwiftShader'), false);
+});
+
+test('a renderer is classed as the app classes it everywhere, by its platform too', async () => {
+  const platform = Object.getOwnPropertyDescriptor(globalThis.navigator, 'platform');
+  const classes = {};
+  try {
+    for (const [index, [masked, unmasked, on]] of [
+      // Chromium and WebKit mask RENDERER; WebKit's unmasked name is one string whatever draws.
+      ['WebKit WebGL', 'Apple GPU', 'MacIntel'],
+      ['WebKit WebGL', 'Apple GPU', 'Linux x86_64'],
+      ['WebKit WebGL', 'ANGLE (NVIDIA Corporation, Tesla V100)', 'Linux x86_64'],
+      // Firefox names its renderer in RENDERER, and is not asked for the extension it is retiring.
+      ['llvmpipe (LLVM 21.1.8, 256 bits)', null, 'Linux x86_64'],
+      ['Apple M1, or similar', null, 'MacIntel'],
+    ].entries()) {
+      const fresh = await import(`../assets/js/analytics/tracker.js?class=${index}`);
+      const { calls } = installBrowser({ hostEnabled: true });
+      Object.defineProperty(globalThis.navigator, 'platform', { configurable: true, value: on });
+      fresh.trackAppReady({
+        viewer: {
+          getGLContext: () => ({
+            RENDERER: 1,
+            VENDOR: 2,
+            getExtension: name => {
+              if (name !== 'WEBGL_debug_renderer_info') return null;
+              assert.notEqual(unmasked, null, `${masked} is not asked for the retiring extension`);
+              return { UNMASKED_RENDERER_WEBGL: 3, UNMASKED_VENDOR_WEBGL: 4 };
+            },
+            getParameter: parameter => ({ 1: masked, 2: 'WebKit', 3: unmasked, 4: 'Vendor' })[parameter],
+          }),
+        },
+        hasDataset: true,
+      });
+      classes[`${unmasked ?? masked} on ${on}`] = calls[0][2].renderer_class;
+    }
+  } finally {
+    if (platform) Object.defineProperty(globalThis.navigator, 'platform', platform);
+    else delete globalThis.navigator.platform;
+  }
+  assert.deepEqual(classes, {
+    'Apple GPU on MacIntel': 'hardware',
+    'Apple GPU on Linux x86_64': 'unknown',
+    'ANGLE (NVIDIA Corporation, Tesla V100) on Linux x86_64': 'hardware',
+    'llvmpipe (LLVM 21.1.8, 256 bits) on Linux x86_64': 'software',
+    'Apple M1, or similar on MacIntel': 'hardware',
+  });
 });
 
 test('off production app readiness never touches the GPU', async () => {

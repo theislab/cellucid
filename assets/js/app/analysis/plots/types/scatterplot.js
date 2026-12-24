@@ -5,44 +5,63 @@
  * - Points colored by page
  * - Optional trend lines with regression
  * - R² and correlation statistics
- * - Density contours for large datasets
+ * - Every pair a point: an SVG path each on a plot of few (`SVG_POINTS`), so a
+ *   figure of them stays vectors, and past that one image a trace, so every
+ *   cell of a large page draws and hovers as fast as a few (`point-layer.js`)
+ * - Density contours over a sample of the points, when asked (`showDensity`)
  * Refactored to use BasePlot utilities for consistency.
  *
  * Its pages are `[{pageName, xValues, yValues, xLabel, yLabel}]`, a page
  * may name each point (`pointNames`, said on hover). Beside the options a
  * person sets, a caller may ask for (each off when absent):
- * - `pointLayer: true`: every point drawn, as one image a trace
- *   (`point-layer.js`) instead of one SVG path a point or density contours
- *   over a sample, so tens of thousands of genes or every cell draw and
- *   hover as fast as a few. The page's values are handed to the layer as
+ * - `pointLayer: true`: the points as one image a trace however few they
+ *   are, and no density. The page's values are handed to the layer as
  *   they are (typed arrays, a point a value, those with no pixel left out by
  *   the layer); Plotly is given only the range of each axis and of the
  *   colors, so it holds no record a point and this thread loops over none
  *   (`names` alone are made safe here, one a point);
  * - `curves: [{x, y, name}]`: lines drawn over the points (a fitted trend);
+ * - `emptyText`: what a plot of no page says;
  * - `referenceLines: [{axis: 'x'|'y', value, label}]`: dashed lines across
  *   the plot (`reference-lines.js`);
  * - `colorValues: {values, label}`: the points of a one-page plot colored by
  *   a continuous value on a color scale, with its color bar.
+ *
+ * A page colored by a category (`colorValues` one label a point, `null` for
+ * a cell without one, and `colorVariable`) carries its plot's key
+ * (`categoryKey`, `../category-key.js`): each category is a trace in the
+ * color and under the name the field's legend gives it, in the legend's order.
  */
 
-import { PlotRegistry, BasePlot, COMMON_HOVER_STYLE, createMinimalPlotly, getPlotlyConfig } from '../plot-factory.js';
-import { PLOTLY_2D_SCATTER_TRACE_TYPE } from '../plotly-loader.js';
-import { getFiniteMinMax, isFiniteNumber } from '../../shared/number-utils.js';
+import { PlotRegistry } from '../../shared/plot-registry-utils.js';
+import { BasePlot, hoverStyle } from '../plot-base.js';
+import { isFiniteNumber } from '../../../utils/number-utils.js';
+import { PLOTLY_2D_SCATTER_TRACE_TYPE, createMinimalPlotly, getPlotlyConfig } from '../plotly-loader.js';
+import { getFiniteMinMax } from '../../shared/number-utils.js';
 import { applyLegendPosition } from '../../shared/legend-utils.js';
-import { getPlotTheme } from '../../shared/plot-theme.js';
-import { generateCategoryColors } from '../../shared/color-utils.js';
+import { coefficientName } from '../../shared/analysis-utils.js';
+import { getPlotTheme, inThemeOf } from '../../shared/plot-theme.js';
+import { boxOfPlot, nameAxes, titleOver } from '../plot-names.js';
+import { keyEntryOf, plotCategoryKey } from '../category-key.js';
 import { escapeHtml } from '../../../utils/dom-utils.js';
 import { isCancellation } from '../../../../utils/abort.js';
-import { textHeight, textWidth } from '../text-measure.js';
+import { cutToRoom, linesWithin, textHeight, textWidth } from '../text-measure.js';
+import { drawnWithTitlesWithin, titlesOf, titlesUpdate } from '../axis-titles.js';
 import { fitToSize } from '../size-fit.js';
 import { POINT_LAYER, plottedWithPoints } from '../point-layer.js';
+import { onPlot } from '../plot-calls.js';
 import { scatterExtent } from '../point-layout.js';
 import { addReferenceLines, referenceLineTraces, requireReferenceLines } from '../reference-lines.js';
 import { regressionSums, scatterDensitySteps } from '../plotly-density-bins.js';
 import { finishEachInSlices, finishSteps } from '../../shared/concurrency-utils.js';
 import { getComputeManager } from '../../operations/compute-manager.js';
 import { OperationType } from '../../operations/operations.js';
+import { ContractError } from '../../../../utils/errors.js';
+import { formatCount } from '../../../../utils/format-units.js';
+import { withAlpha } from '../../shared/color-utils.js';
+
+/** How much of its color the band of a line is filled with. */
+const BAND_FILL = 0x20 / 0xff;
 
 /** @typedef {import('../layout-engine.js').LayoutEngine} LayoutEngine */
 
@@ -50,6 +69,8 @@ import { OperationType } from '../../operations/operations.js';
 const STATS_FONT_SIZE = 10;
 const STATS_BORDER_PAD = 4;
 const STATS_BORDER_WIDTH = 1;
+/** What stands in a page's color before its line of the compact box. */
+const PAGE_MARK = '■';
 /** Room between two boxes, and between a box and the legend. */
 const STATS_GAP = 6;
 /** The plot's margins (`layout.margin`). */
@@ -59,6 +80,11 @@ const LEGEND_ENTRY_HEIGHT = 19;
 const LEGEND_FRAME_HEIGHT = 11;
 const LEGEND_FRAME_WIDTH = 52;
 const LEGEND_FONT_SIZE = 10;
+
+/** The width a legend listing `entries` takes, in px. */
+function legendWidth(entries) {
+  return Math.max(...entries.map(name => textWidth(name, { size: LEGEND_FONT_SIZE, family: getPlotTheme().fontFamily }))) + LEGEND_FRAME_WIDTH;
+}
 
 /** Width and height of one framed annotation of `lines`, in px. */
 function framedSize(lines, theme) {
@@ -77,8 +103,7 @@ function legendBox(layout, entries, plotWidth, plotHeight) {
   if (layout.showlegend !== true || entries.length === 0) return null;
   const legend = layout.legend ?? {};
   if (legend.orientation === 'h' || legend.x > 1 || legend.x < 0 || legend.y > 1 || legend.y < 0) return null;
-  const width = Math.max(...entries.map(name => textWidth(name, { size: LEGEND_FONT_SIZE, family: getPlotTheme().fontFamily })))
-    + LEGEND_FRAME_WIDTH;
+  const width = legendWidth(entries);
   // Plotly scrolls a legend taller than the plot area within it.
   const height = Math.min(plotHeight, LEGEND_FRAME_HEIGHT + entries.length * LEGEND_ENTRY_HEIGHT);
   const left = legend.xanchor === 'right' ? plotWidth - width : legend.xanchor === 'center' ? (plotWidth - width) / 2 : 0;
@@ -93,10 +118,13 @@ function boxesMeet(a, b) {
 /**
  * Lay out the statistics of each page in the plot area, in px, so that no
  * box lands on another or on the legend at any size of the plot: one box per
- * page, stacked in the top corner the legend leaves free, else side by side,
- * else one compact box of R² values (each in its page's color). When none
+ * page, framed in its color, stacked in the top corner the legend leaves
+ * free, else side by side, else one compact box of R² values (each after a
+ * mark in its page's color). The words are in the theme's text color: a page's
+ * color need not be readable on the box. When none
  * of them fits beside an automatic legend, the legend gives way (it is
- * dropped only from the automatic placement, as the volcano plot's is);
+ * dropped only from the automatic placement, as the volcano plot's is), as
+ * one beside the plot does that would take more than half of its width;
  * where not even the compact box fits, the statistics are left to the
  * expanded view and its table.
  *
@@ -108,12 +136,21 @@ function boxesMeet(a, b) {
  * @returns {Object[]} The annotations
  */
 function placeStatistics(stats, layout, legendEntries, viewport, legendIsAutomatic) {
-  if (stats.length === 0) return [];
   if (!(viewport.width > 0) || !(viewport.height > 0)) {
-    throw new RangeError('Scatter plot container must have a positive size to place its statistics');
+    throw Object.assign(new RangeError('Scatter plot container must have a positive size to place its statistics'), { code: 'scatter-container-size' });
   }
   const theme = getPlotTheme();
-  const plotWidth = viewport.width - SCATTER_MARGIN.l - SCATTER_MARGIN.r;
+  const wholeWidth = viewport.width - SCATTER_MARGIN.l - SCATTER_MARGIN.r;
+  // The plot area, without what a legend to its right takes.
+  let plotWidth = wholeWidth;
+  if (layout.showlegend === true && legendEntries.length > 0 && layout.legend?.x > 1) {
+    plotWidth = wholeWidth - legendWidth(legendEntries);
+    if (legendIsAutomatic && plotWidth < wholeWidth / 2) {
+      layout.showlegend = false;
+      plotWidth = wholeWidth;
+    }
+  }
+  if (stats.length === 0) return [];
   const plotHeight = viewport.height - SCATTER_MARGIN.t - SCATTER_MARGIN.b;
   const sizes = stats.map(entry => framedSize(entry.lines, theme));
   const boxAnnotation = (entry, size, left, top) => ({
@@ -122,7 +159,7 @@ function placeStatistics(stats, layout, legendEntries, viewport, legendIsAutomat
     xshift: left, yshift: -top,
     align: 'left',
     showarrow: false,
-    font: { family: theme.fontFamily, size: STATS_FONT_SIZE, color: entry.color },
+    font: { family: theme.fontFamily, size: STATS_FONT_SIZE, color: theme.legend.text },
     bgcolor: theme.legend.bg,
     borderpad: STATS_BORDER_PAD,
     bordercolor: entry.color,
@@ -159,15 +196,14 @@ function placeStatistics(stats, layout, legendEntries, viewport, legendIsAutomat
     for (const boxes of placed) {
       if (fits(boxes)) return stats.map((entry, index) => boxAnnotation(entry, sizes[index], boxes[index].left, boxes[index].top));
     }
-    // One compact box: each page's R² in its color.
-    const compactLines = stats.map(entry => ({ text: entry.compact }));
+    // One compact box: each page's R² after a mark in its color.
+    const compactLines = stats.map(entry => ({ text: `${PAGE_MARK} ${entry.compact}` }));
     const compact = framedSize(compactLines, theme);
     const compactLeft = at(0, compact.width);
     if (fits([{ left: compactLeft, top: 0, right: compactLeft + compact.width, bottom: compact.height }])) {
       return [{
         ...boxAnnotation({ lines: compactLines, color: theme.legend.border }, compact, compactLeft, 0),
-        text: stats.map(entry => `<span style="color:${entry.color}">${entry.compact}</span>`).join('<br>'),
-        font: { family: theme.fontFamily, size: STATS_FONT_SIZE, color: theme.text }
+        text: stats.map(entry => `<span style="color:${entry.color}">${PAGE_MARK}</span> ${entry.compact}`).join('<br>')
       }];
     }
     return null;
@@ -175,6 +211,7 @@ function placeStatistics(stats, layout, legendEntries, viewport, legendIsAutomat
   let annotations = arrangements();
   if (annotations === null && legendIsAutomatic && layout.showlegend === true) {
     layout.showlegend = false;
+    plotWidth = wholeWidth;
     annotations = arrangements();
   }
   return annotations ?? [];
@@ -182,6 +219,11 @@ function placeStatistics(stats, layout, legendEntries, viewport, legendIsAutomat
 
 /** The color scale of `colorValues`. */
 const COLOR_VALUES_SCALE = 'Viridis';
+/** Points colored by a value are opaque: their color is read off the color bar. */
+const ON_SCALE_OPACITY = 1;
+
+/** The points of a plot, over its pages, drawn as an SVG path each; more are drawn as one image a trace. */
+const SVG_POINTS = 1000;
 
 /** The points drawn over a density, at most: a sample of the page's pairs. */
 const DENSITY_SAMPLE = 500;
@@ -202,11 +244,10 @@ const DENSITY_WORKER_MIN_VALUES = 200_000;
 const densityCache = new WeakMap();
 
 /**
- * What a page's density is made of: its values, its axes, the fewest pairs
- * drawn as a density, and its trend line's fit (the band's sums come with
- * the grid).
+ * What a page's density is made of: its values, its axes and its trend
+ * line's fit (the band's sums come with the grid).
  */
-function densityRequest(pageResult, { logScaleX, logScaleY, densityThreshold }) {
+function densityRequest(pageResult, { logScaleX, logScaleY }) {
   const fitted = Number.isFinite(pageResult.slope) && Number.isFinite(pageResult.intercept);
   return {
     x: pageResult.xValues,
@@ -214,14 +255,13 @@ function densityRequest(pageResult, { logScaleX, logScaleY, densityThreshold }) 
     logX: logScaleX,
     logY: logScaleY,
     sampleSize: DENSITY_SAMPLE,
-    gridMinPairs: densityThreshold + 1,
     fit: fitted ? { slope: pageResult.slope, intercept: pageResult.intercept } : null
   };
 }
 
 function sameRequest(a, b) {
   return a.x === b.x && a.y === b.y && a.logX === b.logX && a.logY === b.logY && a.sampleSize === b.sampleSize &&
-    a.gridMinPairs === b.gridMinPairs && Object.is(a.fit?.slope, b.fit?.slope) && Object.is(a.fit?.intercept, b.fit?.intercept);
+    Object.is(a.fit?.slope, b.fit?.slope) && Object.is(a.fit?.intercept, b.fit?.intercept);
 }
 
 function cachedDensity(request) {
@@ -345,14 +385,45 @@ function hoverTemplate(pageResult, safePageName, named, colorValues) {
     '<extra></extra>';
 }
 
-/** The color bar of `colorValues`. */
+/** The room a color bar's title has, in px: Plotly keeps the bar's own beside the plot and draws a longer title past the figure's edge. */
+const COLOR_TITLE_ROOM = 72;
+
+/** The color bar of `colorValues`, its title on as many lines as keep it in the figure. */
 function colorBarOf(colorValues, theme) {
+  const font = { family: theme.fontFamily, size: 10, color: theme.text };
+  const lines = linesWithin(colorValues.label, font, COLOR_TITLE_ROOM).map(line => escapeHtml(cutToRoom(line, font, COLOR_TITLE_ROOM)));
   return {
-    title: { text: escapeHtml(colorValues.label), font: { family: theme.fontFamily, size: 10, color: theme.text } },
+    title: { text: lines.join('<br>'), font },
     thickness: 10,
     outlinewidth: 0,
     tickfont: { family: theme.fontFamily, size: 10, color: theme.textMuted }
   };
+}
+
+/** A trace's points as the point layer draws them: its values, and for Plotly the range of each axis (`extent`). */
+function imagePoints(x, y, extent) {
+  return { x: extent.x, y: extent.y, _cellucidPointLayer: POINT_LAYER, _cellucidPoints: { x, y } };
+}
+
+/**
+ * The drawn pairs of a page by the category that colors them (its label as text, as the key holds it; null
+ * without one).
+ *
+ * @returns {Map<string|null, {x: number[], y: number[]}>}
+ */
+function pairsByCategory(xVals, yVals, labels, logScaleX, logScaleY) {
+  const byValue = new Map();
+  for (let j = 0; j < Math.min(xVals.length, yVals.length); j++) {
+    const x = xVals[j];
+    const y = yVals[j];
+    if (!isFiniteNumber(x) || !isFiniteNumber(y) || (logScaleX && x <= 0) || (logScaleY && y <= 0)) continue;
+    const value = labels[j] === null || labels[j] === undefined ? null : String(labels[j]);
+    let points = byValue.get(value);
+    if (points === undefined) byValue.set(value, points = { x: [], y: [] });
+    points.x.push(x);
+    points.y.push(y);
+  }
+  return byValue;
 }
 
 /**
@@ -371,11 +442,8 @@ function pointLayerTrace({ pageResult, xVals, yVals, names, extent, colorValues,
     type: PLOTLY_2D_SCATTER_TRACE_TYPE,
     mode: 'markers',
     name: safePageName,
-    x: extent.x,
-    y: extent.y,
+    ...imagePoints(xVals, yVals, extent),
     ...(names === null ? {} : { text: Array.from(names, name => escapeHtml(String(name ?? ''))) }),
-    _cellucidPointLayer: POINT_LAYER,
-    _cellucidPoints: { x: xVals, y: yVals },
     marker: {
       color: colorValues === null ? color : colorValues.values,
       ...(colorValues === null ? {} : {
@@ -386,11 +454,11 @@ function pointLayerTrace({ pageResult, xVals, yVals, names, extent, colorValues,
         colorbar: colorBarOf(colorValues, theme)
       }),
       size: pointSize,
-      opacity: pointOpacity,
+      opacity: colorValues === null ? pointOpacity : ON_SCALE_OPACITY,
       line: { width: 0 }
     },
     hovertemplate: hoverTemplate(pageResult, safePageName, names !== null, colorValues),
-    hoverlabel: COMMON_HOVER_STYLE
+    hoverlabel: hoverStyle()
   };
 }
 
@@ -401,19 +469,19 @@ function pointLayerTrace({ pageResult, xVals, yVals, names, extent, colorValues,
  */
 function drawingOptionsOf(options, pageResults) {
   const { pointLayer = false, curves = [], colorValues = null } = options;
-  if (typeof pointLayer !== 'boolean') throw new TypeError('Scatter plot pointLayer must be a boolean');
+  if (typeof pointLayer !== 'boolean') throw new ContractError('scatter-point-layer', 'Scatter plot pointLayer must be a boolean');
   if (!Array.isArray(curves) || curves.some(curve => (
     !ArrayBuffer.isView(curve?.x) && !Array.isArray(curve?.x)) || (!ArrayBuffer.isView(curve.y) && !Array.isArray(curve.y)) ||
     curve.x.length !== curve.y.length || typeof curve.name !== 'string' || curve.name.length === 0)) {
-    throw new TypeError('A scatter plot curve is {x, y: equal-length arrays, name: text}');
+    throw new ContractError('scatter-curve', 'A scatter plot curve is {x, y: equal-length arrays, name: text}');
   }
   if (colorValues !== null) {
     if ((!ArrayBuffer.isView(colorValues?.values) && !Array.isArray(colorValues?.values)) ||
       typeof colorValues.label !== 'string' || colorValues.label.length === 0) {
-      throw new TypeError('Scatter plot colorValues is {values: one number a point, label: text}');
+      throw new ContractError('scatter-color-values', 'Scatter plot colorValues is {values: one number a point, label: text}');
     }
     if (pageResults.length !== 1 || colorValues.values.length !== pageResults[0].xValues?.length) {
-      throw new RangeError('Scatter plot colorValues colors the points of a one-page plot, one value a point');
+      throw Object.assign(new RangeError('Scatter plot colorValues colors the points of a one-page plot, one value a point'), { code: 'scatter-color-values-pages' });
     }
   }
   return { pointLayer, curves, colorValues, referenceLines: requireReferenceLines(options.referenceLines, 'scatter plot') };
@@ -431,6 +499,9 @@ const scatterPlotDefinition = {
   marks: 'cells',
   supportedLayouts: ['overlay', 'side-by-side'],
 
+  // What a person can write of its axes (`plot-name-options.js`).
+  axes: { x: 'limits', y: 'limits' },
+
   defaultOptions: {
     showTrendline: true,
     showR2: true,
@@ -439,7 +510,6 @@ const scatterPlotDefinition = {
     pointOpacity: 0.6,
     colorByPage: true,
     showDensity: false,
-    densityThreshold: 1000,
     logScaleX: false,
     logScaleY: false,
     showGrid: true
@@ -502,68 +572,80 @@ const scatterPlotDefinition = {
    * @returns {Promise<Object>} Plotly figure reference
    */
   async render(correlationData, options, container, layoutEngine, run = {}) {
+    const { showDensity = false, logScaleX = false, logScaleY = false } = options;
+    // Handle different input formats
+    const pageResults = Array.isArray(correlationData) ? correlationData : [correlationData];
+    const drawing = drawingOptionsOf(options, pageResults);
+
+    if (pageResults.length === 0 || !pageResults[0].xValues) {
+      const { layout, config } = inThemeOf(container, () => ({ layout: emptyLayout(options.emptyText), config: getPlotlyConfig() }));
+      const Plotly = await createMinimalPlotly();
+      return onPlot(container, () => Plotly.newPlot(container, [], layout, config));
+    }
+
+    // A page not colored by a category is drawn as its density when a person asks for it: made beforehand,
+    // off the page's thread, as are its pairs' count, range and sample.
+    const densityRequests = new Map();
+    if (showDensity && !drawing.pointLayer) {
+      for (const pageResult of pageResults) {
+        if (!pageResult.xValues || !pageResult.yValues || hasCategoryColors(pageResult)) continue;
+        densityRequests.set(pageResult, densityRequest(pageResult, { logScaleX, logScaleY }));
+      }
+      await ensureDensities([...densityRequests.values()], run.signal ?? null);
+    }
+    const { traces, layout, config, sizedFor } = inThemeOf(container, () => this.build(pageResults, options, drawing, densityRequests, layoutEngine));
+    const titles = titlesOf(layout);
+
+    try {
+      const Plotly = await createMinimalPlotly();
+      // One call on the plot (`plot-calls.js`), placed for the size it has when the call runs.
+      const figure = await onPlot(container, () => {
+        Object.assign(layout, inThemeOf(container, () => sizedFor(container)));
+        return plottedWithPoints(container, () => drawnWithTitlesWithin(Plotly, container, titles, () => Plotly.newPlot(container, traces, layout, config)));
+      });
+      return fitToSize(figure, () => onPlot(figure, () => plottedWithPoints(figure, () => (
+        drawnWithTitlesWithin(Plotly, figure, titles, () => Plotly.relayout(figure, { ...inThemeOf(figure, () => sizedFor(figure)), ...titlesUpdate(titles) }))
+      ))));
+    } catch (err) {
+      // A cancellation (the page left while Plotly loaded) is no failure: it is passed on as it is.
+      if (isCancellation(err)) throw err;
+      console.error('[ScatterPlot] Render error:', err);
+      throw Object.assign(new Error(`Failed to render scatter plot: ${err.message}`, { cause: err }), { code: 'plot-render-failed' });
+    }
+  },
+
+  /**
+   * The plot's traces, layout and config, and what of the layout stands by the element's size (`sizedFor`): its
+   * statistics, and the title written on it with the margin over the plot.
+   *
+   * @param {Object[]} pageResults
+   * @param {Object} options
+   * @param {ReturnType<typeof drawingOptionsOf>} drawing
+   * @param {Map<Object, Object>} densityRequests - The densities made for the pages drawn as one
+   * @param {Object|null} layoutEngine
+   */
+  build(pageResults, options, drawing, densityRequests, layoutEngine) {
     const {
       showTrendline = true,
       showR2 = true,
       showConfidenceInterval = false,
       pointSize = 5,
       pointOpacity = 0.6,
-      showDensity = false,
-      densityThreshold = 1000,
       logScaleX = false,
       logScaleY = false,
       showGrid = true
     } = options;
 
-    // Handle different input formats
-    const pageResults = Array.isArray(correlationData) ? correlationData : [correlationData];
-    const drawing = drawingOptionsOf(options, pageResults);
-
-    if (pageResults.length === 0 || !pageResults[0].xValues) {
-      const theme = getPlotTheme();
-      // Show empty state
-      const layout = BasePlot.createLayout({ showLegend: false });
-      layout.annotations = [{
-        text: 'No correlation data available',
-        x: 0.5,
-        y: 0.5,
-        xref: 'paper',
-        yref: 'paper',
-        showarrow: false,
-        font: { size: 14, color: theme.textMuted }
-      }];
-      const Plotly = await createMinimalPlotly();
-      return Plotly.newPlot(container, [], layout, getPlotlyConfig());
-    }
-
     const traces = [];
     const stats = [];
     const theme = getPlotTheme();
-    // One color per category across every page, and one legend entry each.
-    const allCategories = new Set();
-    for (const pageResult of pageResults) {
-      if (pageResult.colorValues && pageResult.colorValues.length > 0 && pageResult.colorVariable) {
-        for (const value of pageResult.colorValues) allCategories.add(value ?? 'Unknown');
-      }
-    }
-    const sharedCategoryColors = generateCategoryColors([...allCategories].filter(c => c != null).sort());
+    // Each category in its legend's color and name, the same on every page, and one legend entry each.
+    const categoryKey = plotCategoryKey(pageResults.filter(hasCategoryColors));
     const listedCategories = new Set();
 
-    // Determine if we should show density instead of points; the point
-    // layer draws every point.
+    const byCategory = pageResults.some(hasCategoryColors);
     const totalPoints = pageResults.reduce((sum, pr) => sum + (pr.xValues?.length || 0), 0);
-    const useDensity = !drawing.pointLayer && (showDensity || totalPoints > densityThreshold);
-    // A page of more pairs than the threshold, not colored by a category, is drawn as its density: made
-    // beforehand, off the page's thread, as are its pairs' count, range and sample.
-    const densityRequests = new Map();
-    if (useDensity) {
-      for (const pageResult of pageResults) {
-        if (!pageResult.xValues || !pageResult.yValues || hasCategoryColors(pageResult)) continue;
-        if (Math.min(pageResult.xValues.length, pageResult.yValues.length) <= densityThreshold) continue;
-        densityRequests.set(pageResult, densityRequest(pageResult, { logScaleX, logScaleY, densityThreshold }));
-      }
-      await ensureDensities([...densityRequests.values()], run.signal ?? null);
-    }
+    const asImages = drawing.pointLayer || totalPoints > SVG_POINTS;
 
     /** The trend line of a page whose fit the caller gave (`slope`, `intercept`), over `xRange`; its band of `bandOf()`. */
     const addTrend = (pageResult, xRange, bandOf, color, safePageName) => {
@@ -598,27 +680,30 @@ const scatterPlotDefinition = {
         x: [...xPoints, ...xPoints.reverse()],
         y: [...upperY, ...lowerY.reverse()],
         fill: 'toself',
-        fillcolor: color + '20',
+        fillcolor: withAlpha(color, BAND_FILL),
         line: { width: 0 },
         showlegend: false,
         hoverinfo: 'none'
       });
     };
-    /** The R² box of a page of `n` drawn points, or the words of a variable constant in it. */
-    const addStatistics = (pageResult, n, color, safePageName) => {
+    /**
+     * The statistics of a page's pairs, or the words of a variable constant in it: of every pair tested (the
+     * page's `n`), however many of them have a pixel (`drawn`) on a log axis or are a density's sample.
+     */
+    const addStatistics = (pageResult, drawn, color, safePageName) => {
+      const n = pageResult.n ?? drawn;
+      const cells = `n = ${formatCount(n)}${drawn < n ? `, ${formatCount(drawn)} drawn` : ''}`;
       if (showR2 && pageResult.r !== undefined && Number.isFinite(pageResult.r)) {
         const rSquared = pageResult.rSquared !== undefined ? pageResult.rSquared : pageResult.r * pageResult.r;
-        const pValue = pageResult.pValue;
-        const significance = pValue < 0.001 ? '***' : pValue < 0.01 ? '**' : pValue < 0.05 ? '*' : '';
         stats.push({
           color,
           lines: [
             { text: safePageName, bold: true },
-            { text: `R² = ${rSquared.toFixed(3)}${significance}` },
-            { text: `r = ${pageResult.r.toFixed(3)}` },
-            { text: `n = ${n}` }
+            { text: `R² = ${rSquared.toFixed(3)}` },
+            { text: `${pageResult.method === undefined ? 'r' : coefficientName(pageResult.method)} = ${pageResult.r.toFixed(3)}` },
+            { text: cells }
           ],
-          compact: `R² = ${rSquared.toFixed(3)}${significance}`
+          compact: `R² = ${rSquared.toFixed(3)}`
         });
       } else if (showR2 && pageResult.constant) {
         // A variable constant in the page: no correlation, said so.
@@ -631,7 +716,7 @@ const scatterPlotDefinition = {
             { text: safePageName, bold: true },
             { text: 'r undefined' },
             { text: `${escapeHtml(String(constantName))} ${pageResult.constant === 'both' ? 'are' : 'is'} constant here` },
-            { text: `n = ${n}` }
+            { text: cells }
           ],
           compact: 'r undefined'
         });
@@ -653,7 +738,8 @@ const scatterPlotDefinition = {
       const names = Array.isArray(pageResult.pointNames) ? pageResult.pointNames : null;
       const colorSource = drawing.colorValues?.values ?? null;
 
-      if (drawing.pointLayer && !hasCategoryColors(pageResult)) {
+      const request = densityRequests.get(pageResult);
+      if (request === undefined && asImages && !hasCategoryColors(pageResult)) {
         // Every point as one image from the page's values (`point-layer.js`): Plotly holds the axes' and colors' ranges.
         const extent = scatterExtent({ x: xVals, y: yVals, color: colorSource, logX: logScaleX, logY: logScaleY });
         if (extent.count === 0) continue;
@@ -666,7 +752,6 @@ const scatterPlotDefinition = {
         continue;
       }
 
-      const request = densityRequests.get(pageResult);
       const density = request === undefined ? null : densityOf(request);
       if (density !== null && density.grid !== null) {
         // The page's density, with a sample of its points over it.
@@ -687,7 +772,7 @@ const scatterPlotDefinition = {
           hoverinfo: 'x+y'
         });
         addTrend(pageResult, [density.xMin, density.xMax], () => bandOfSums(density.fit, density.count, pageResult), color, safePageName);
-        addStatistics(pageResult, density.count, color, safePageName);
+        addStatistics(pageResult, density.sample.x.length, color, safePageName);
         continue;
       }
 
@@ -696,63 +781,37 @@ const scatterPlotDefinition = {
 
       if (xData.length === 0) continue;
 
-      // Check if we have colorBy data
-      const hasColorBy = hasCategoryColors(pageResult);
-      // Get aligned color data (must match xData/yData after filtering)
-      let colorData = null;
-      if (hasColorBy) {
-        const colorVals = pageResult.colorValues;
-        colorData = [];
-        for (let j = 0; j < Math.min(xVals.length, yVals.length); j++) {
-          const x = xVals[j];
-          const y = yVals[j];
-          if (isFiniteNumber(x) && isFiniteNumber(y)) {
-            if ((logScaleX && x <= 0) || (logScaleY && y <= 0)) continue;
-            colorData.push(colorVals[j] ?? 'Unknown');
-          }
-        }
-      }
-
-      if (hasColorBy && colorData) {
-        // Color by categorical variable - create separate trace per category
-        const categories = [...new Set(colorData)].filter(c => c != null).sort();
-        const categoryColors = sharedCategoryColors;
-
-        for (const cat of categories) {
-          const catX = [];
-          const catY = [];
-          for (let j = 0; j < xData.length; j++) {
-            if (colorData[j] === cat) {
-              catX.push(xData[j]);
-              catY.push(yData[j]);
-            }
-          }
-
-          if (catX.length === 0) continue;
-          const firstOfCategory = !listedCategories.has(cat);
+      if (hasCategoryColors(pageResult)) {
+        // A trace a category, in the key's order, color and name.
+        const byValue = pairsByCategory(xVals, yVals, pageResult.colorValues, logScaleX, logScaleY);
+        for (const value of byValue.keys()) keyEntryOf(categoryKey, value);
+        for (const [value, { name, color: categoryColor }] of categoryKey) {
+          const points = byValue.get(value);
+          if (points === undefined) continue;
+          const firstOfCategory = !listedCategories.has(value);
 
           traces.push({
             type: PLOTLY_2D_SCATTER_TRACE_TYPE,
             mode: 'markers',
             // Rendered in the legend; `legendgroup` is an internal grouping key
-            // that Plotly never draws, so it keeps the raw value.
-            name: escapeHtml(cat),
-            legendgroup: cat,
+            // that Plotly never draws: a category's by its value, apart from
+            // the cells without one whatever a category is called.
+            name: escapeHtml(name),
+            legendgroup: value === null ? 'missing' : `category:${value}`,
             showlegend: firstOfCategory,
-            x: catX,
-            y: catY,
-              marker: {
-                color: categoryColors.get(cat) || color,
-                size: pointSize,
-                opacity: pointOpacity,
-                line: { width: 0 }
-              },
+            ...(asImages ? imagePoints(points.x, points.y, scatterExtent({ x: points.x, y: points.y, color: null, logX: logScaleX, logY: logScaleY })) : points),
+            marker: {
+              color: categoryColor,
+              size: pointSize,
+              opacity: pointOpacity,
+              line: { width: 0 }
+            },
             hovertemplate: `${escapeHtml(axisLabel(pageResult, 'x'))}: %{x:.2f}<br>` +
               `${escapeHtml(axisLabel(pageResult, 'y'))}: %{y:.2f}<br>` +
-              `${escapeHtml(pageResult.colorVariable)}: ${escapeHtml(cat)}<extra></extra>`,
-            hoverlabel: COMMON_HOVER_STYLE
+              `${escapeHtml(pageResult.colorVariable)}: ${escapeHtml(name)}<extra></extra>`,
+            hoverlabel: hoverStyle()
           });
-          listedCategories.add(cat);
+          listedCategories.add(value);
         }
       } else {
         // Regular cross-browser SVG scatter plot.
@@ -768,11 +827,11 @@ const scatterPlotDefinition = {
             color: colorValues === null ? color : colorScaleData,
             ...(colorValues === null ? {} : { colorscale: COLOR_VALUES_SCALE, showscale: true, colorbar: colorBarOf(colorValues, theme) }),
             size: pointSize,
-            opacity: pointOpacity,
+            opacity: colorValues === null ? pointOpacity : ON_SCALE_OPACITY,
             line: { width: 0 }
           },
           hovertemplate: hoverTemplate(pageResult, safePageName, nameData !== null, colorValues),
-          hoverlabel: COMMON_HOVER_STYLE
+          hoverlabel: hoverStyle()
         });
       }
 
@@ -790,9 +849,9 @@ const scatterPlotDefinition = {
           x: Array.from(curve.x),
           y: Array.from(curve.y),
           showlegend: false,
-          line: { color: theme.text, width: 2 },
+          line: { width: 2, color: theme.text },
           hovertemplate: `${escapeHtml(curve.name)}<extra></extra>`,
-          hoverlabel: COMMON_HOVER_STYLE
+          hoverlabel: hoverStyle()
         });
       }
       traces.push(...referenceLineTraces(drawing.referenceLines));
@@ -800,7 +859,7 @@ const scatterPlotDefinition = {
 
     // Build layout using BasePlot utility
     const layout = BasePlot.createLayout({
-      showLegend: pageResults.length > 1
+      showLegend: pageResults.length > 1 || byCategory
     });
 
     // Get variable names from first result. These are obs/var field names from
@@ -843,8 +902,11 @@ const scatterPlotDefinition = {
       font: { size: 10 }
     };
 
+    nameAxes(layout, this, options);
     layout.margin = { ...SCATTER_MARGIN };
     addReferenceLines(layout, drawing.referenceLines);
+    // Categories are listed beside the points, one line each: a list in a corner of the plot covers its cells.
+    if (byCategory) layout.legend = { ...layout.legend, x: 1.02, xanchor: 'left', y: 1, yanchor: 'top', tracegroupgap: 0 };
     applyLegendPosition(layout, options.legendPosition);
     const legendEntries = traces
       .filter(trace => trace.showlegend !== false && trace.type !== 'contour')
@@ -852,51 +914,23 @@ const scatterPlotDefinition = {
     const legendShown = layout.showlegend;
     // The statistics are placed for the size the plot is drawn at, and again
     // whenever it is resized (`size-fit.js`).
-    const statisticsFor = element => {
-      const sized = { ...layout, showlegend: legendShown };
+    const sizedFor = element => {
+      const sized = { ...layout, showlegend: legendShown, margin: { ...SCATTER_MARGIN } };
       const annotations = placeStatistics(
         stats,
         sized,
         legendEntries,
-        { width: element.clientWidth, height: element.clientHeight },
+        boxOfPlot(element, options),
         (options.legendPosition ?? 'auto') === 'auto'
       );
-      return { annotations, showlegend: sized.showlegend };
+      titleOver(sized, options, element);
+      const { showlegend, margin, title, meta } = sized;
+      return { annotations, showlegend, margin, ...(title === undefined ? {} : { title, meta }) };
     };
-    Object.assign(layout, statisticsFor(container));
 
-    // Render with Plotly
     const config = getPlotlyConfig();
     config.scrollZoom = true;
-
-    try {
-      const Plotly = await createMinimalPlotly();
-      const figure = await plottedWithPoints(container, () => Plotly.newPlot(container, traces, layout, config));
-      return fitToSize(figure, () => plottedWithPoints(figure, () => Plotly.relayout(figure, statisticsFor(figure))));
-    } catch (err) {
-      // A cancellation (the page left while Plotly loaded) is no failure: it is passed on as it is.
-      if (isCancellation(err)) throw err;
-      console.error('[ScatterPlot] Render error:', err);
-      throw new Error(`Failed to render scatter plot: ${err.message}`);
-    }
-  },
-
-  /**
-   * Update existing plot using Plotly.react for efficient updates
-   * @param {Object} figure - Existing Plotly figure
-   * @param {Object[]} correlationData - Correlation data
-   * @param {Object} _options - Plot options; the update reads none
-   * @param {LayoutEngine} layoutEngine - Layout engine instance
-   * @returns {Promise<Object>} Updated Plotly figure
-   */
-  async update(figure, correlationData, _options, layoutEngine) {
-    const Plotly = await createMinimalPlotly();
-    if (typeof Plotly.purge !== 'function') {
-      throw new TypeError('Scatter plot update requires Plotly.purge');
-    }
-    Plotly.purge(figure);
-
-    return this.render(correlationData, _options, figure, layoutEngine);
+    return { traces, layout, config, sizedFor };
   },
 
   /**
@@ -972,7 +1006,7 @@ const scatterPlotDefinition = {
 function axisLabel(pageResult, axis) {
   const label = pageResult?.[`${axis}Label`];
   if (typeof label !== 'string' || label.length === 0) {
-    throw new TypeError(`A correlation page names what the values on its ${axis} axis are (${axis}Label)`);
+    throw new ContractError('correlation-axis-label', `A correlation page names what the values on its ${axis} axis are (${axis}Label)`);
   }
   return label;
 }
@@ -980,6 +1014,21 @@ function axisLabel(pageResult, axis) {
 /** Whether a page's points are colored by a category (`colorVariable`, one `colorValues` label a point). */
 function hasCategoryColors(pageResult) {
   return Boolean(pageResult.colorValues && pageResult.colorValues.length > 0 && pageResult.colorVariable);
+}
+
+/** The layout of a plot without data: its words alone (`emptyText`). */
+function emptyLayout(text = 'No correlation data available') {
+  const layout = BasePlot.createLayout({ showLegend: false });
+  layout.annotations = [{
+    text: escapeHtml(text),
+    x: 0.5,
+    y: 0.5,
+    xref: 'paper',
+    yref: 'paper',
+    showarrow: false,
+    font: { size: 14, color: getPlotTheme().textMuted }
+  }];
+  return layout;
 }
 
 /** The t-value of a 95% interval with a large n. */

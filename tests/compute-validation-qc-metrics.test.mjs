@@ -22,13 +22,14 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { GENE_FAMILIES, QC_FAMILY_KEYS, countGeneFamilies } from '../assets/js/app/analysis/shared/gene-sets.js';
-import { QC_FAMILIES, QC_METRICS_KERNEL } from '../assets/js/app/compute/kernels/qc-metrics.js';
+import { QC_METRICS_KERNEL } from '../assets/js/app/compute/kernels/qc-metrics.js';
 import { keysAt, outputsOf } from '../assets/js/app/compute/methods/define-method.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { cellLibrarySizes } from '../assets/js/data/library-sizes.js';
 import { inMemoryMatrix } from '../assets/js/numerics/pass/blocks.js';
 import { BY_CELLS, BY_GENES } from '../assets/js/numerics/pass/cuts.js';
 import { computeInline } from './helpers/compute-inline.mjs';
+import { QC_FAMILIES } from '../assets/js/app/compute/kernels/facts/qc-metrics.js';
 
 const REFERENCE = JSON.parse(readFileSync(new URL('./fixtures/compute/prepare-reference.json', import.meta.url), 'utf8')).qc;
 const QC = methodOf('qc-metrics');
@@ -67,14 +68,17 @@ function ulps(a, b, bits) {
   return Math.abs(a - b) / spacing;
 }
 
-test('qc-metrics reads the gene families scanpy is given as var columns: Cellucid\'s patterns of the gene names', () => {
+test('qc-metrics reads the gene families scanpy is given as var columns: Cellucid\'s patterns of the gene names find the genes of the references\' rules', () => {
   for (const family of QC_FAMILIES) {
     const pattern = GENE_FAMILIES[QC_FAMILY_KEYS[family]].pattern;
     assert.deepEqual(REFERENCE.genes.flatMap((name, gene) => (pattern.test(name) ? [gene] : [])), REFERENCE.families[family], family);
   }
   const counted = countGeneFamilies(REFERENCE.genes, QC_FAMILY_KEYS);
   assert.deepEqual(counted, Object.fromEntries(QC_FAMILIES.map(family => [family, REFERENCE.families[family].length])));
-  for (const name of ['RPLP0', 'RPSA', 'HBEGF']) assert.ok(REFERENCE.genes.includes(name) && !QC_FAMILIES.some(family => GENE_FAMILIES[QC_FAMILY_KEYS[family]].pattern.test(name)), `${name} is in no family`);
+  // Every name that starts with RPS or RPL is ribosomal, as scanpy and Seurat count it: RPLP0 and RPSA, and the kinase
+  // RPS6KA1 the rule takes too. HBEGF is no hemoglobin.
+  for (const name of ['RPLP0', 'RPSA', 'RPS6KA1']) assert.ok(REFERENCE.genes.includes(name) && GENE_FAMILIES.ribo.pattern.test(name), `${name} is ribosomal`);
+  assert.ok(REFERENCE.genes.includes('HBEGF') && !QC_FAMILIES.some(family => GENE_FAMILIES[QC_FAMILY_KEYS[family]].pattern.test('HBEGF')), 'HBEGF is in no family');
 });
 
 test('qc-metrics against scanpy: every column within its bar, the same bytes stored by cells or by genes', () => {
@@ -130,7 +134,7 @@ test('qc-metrics: a cell\'s total is the total the Expression values normalize b
 
 test('qc-metrics: scanpy\'s keys as one set, numbered or given together; what a recipe writes follows its families and shares', () => {
   const defaults = QC.options.defaults();
-  const params = { ...defaults, ...QC.kernel.resolve(defaults, { cells: 1 }).params };
+  const params = { ...defaults, ...QC.kernel.resolve(defaults, { cells: 1, expression: {} }).params };
   assert.deepEqual(keysAt(QC, { params }).written, {
     total_counts: 'total_counts', log1p_total_counts: 'log1p_total_counts', n_genes_by_counts: 'n_genes_by_counts', log1p_n_genes_by_counts: 'log1p_n_genes_by_counts',
     'pct_counts_in_top.20': 'pct_counts_in_top_20_genes',
@@ -147,7 +151,7 @@ test('qc-metrics: scanpy\'s keys as one set, numbered or given together; what a 
   assert.equal(given.total_counts, 'total_counts_raw');
   assert.equal(given['pct_counts_qc.mt'], 'pct_counts_mt_raw');
   // The order the families and shares are asked in changes nothing.
-  const shuffled = QC.kernel.resolve({ qc_vars: ['hb', 'mt'], percent_top: ['200', '20'] }, { cells: 1 }).params;
+  const shuffled = QC.kernel.resolve({ qc_vars: ['hb', 'mt'], percent_top: ['200', '20'] }, { cells: 1, expression: {} }).params;
   assert.deepEqual(shuffled, { qc_vars: ['mt', 'hb'], percent_top: ['20', '200'] });
 });
 

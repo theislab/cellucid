@@ -134,7 +134,9 @@ test('the harness observes LOD, culling and uploads under scripted motion', PROC
         // A second pass over forced levels. Adaptive selection has a floor, and
         // a forced level is deliberately not held to it, so this reaches rungs
         // the camera cannot: the harness has to see one level from another
-        // across the whole ladder, not only the part `Auto` uses.
+        // across the whole ladder, not only the part `Auto` uses. From the
+        // path's first pose, which has cells in the frustum: its near ones may not.
+        viewer.setCameraState(path.sampleInto(cameraState, 0));
         const forced = [];
         for (const forceLodLevel of [0, adaptiveFloor, fullDetail]) {
           await runner.applyConfiguration({
@@ -233,9 +235,8 @@ test('the harness observes LOD, culling and uploads under scripted motion', PROC
   expect(middle.visiblePoints).toBeLessThan(full.visiblePoints);
   // Frustum culling is on in this pass, so `visiblePoints` is what survived the
   // frustum, not what the level holds. Asserting the whole cloud here would be
-  // asserting that the camera happens to see all of it, which is a property of
-  // wherever the scripted path left the camera. What the ladder owes is the
-  // ordering above and a full-detail count no reduced level can reach.
+  // asserting that the camera happens to see all of it. What the ladder owes is
+  // the ordering above and a full-detail count no reduced level can reach.
   expect(full.visiblePoints).toBeGreaterThan(0);
   expect(full.visiblePoints).toBeLessThanOrEqual(SMOKE_POINT_COUNT);
 

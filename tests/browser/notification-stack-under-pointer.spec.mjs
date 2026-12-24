@@ -12,11 +12,21 @@
  * reaches past the stack's edge, and the stack is clipped, never scrolled, so
  * bringing a control into view does not move the cards sideways either
  * (`components/_notifications.css`).
+ *
+ * Over an open dialog the cards live inside it, or they would be inert, and
+ * stand beside its card, never over it: right of it, left, below or above.
+ * Where no room holds them all, those that wait for the person come first and
+ * the rest are folded into the line under the stack, which opens them; where
+ * no card fits, the line stands alone. They follow the dialog and the window
+ * as either changes, and go home, whole, when it closes. Which room, and what
+ * folds in it, is the Node contract's (`tests/app-dialog-contract.test.mjs`);
+ * here, that what is drawn is so (`ui/components/beside-dialog.js`).
  */
 import { expect, test } from './helpers/test.mjs';
-import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
+import { openDatasetAsAgent } from './helpers/agent-dataset-open.mjs';
+import { ENCODED_SAMPLE_CATALOG_URL, SAMPLE_ORIGIN } from './helpers/origins.mjs';
 import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { dismissWelcome, publishSite, shownWelcome, visitSite } from './helpers/welcome.mjs';
 
 const APP_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&acceptance=notification-stack-under-pointer`;
 
@@ -27,11 +37,12 @@ async function openQuietApp(page) {
   await clearStack(page);
 }
 
-/** Dismiss every card and take the pointer off the stack: nothing is left in it. */
+/** Dismiss every card, clear the earlier messages, and take the pointer off the stack: nothing is left in it. */
 async function clearStack(page) {
   await page.evaluate(async () => {
     const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
     getNotificationCenter().dismissAll();
+    /** @type {HTMLButtonElement|null} */ (document.querySelector('#notification-center .notification-overflow-clear'))?.click();
   });
   await page.mouse.move(5, 5);
   await expect(page.locator('#notification-center > *')).toHaveCount(0);
@@ -192,6 +203,22 @@ test('cards under the pointer stay where they are: one pressed while another lea
     await expect(page.locator('#notification-center .notification-overflow-toggle')).toHaveText('Show 1 earlier message');
     await expect(page.locator('#notification-center > .notification-spacer')).toHaveCount(0);
   });
+
+  await test.step('off the stack a card leaves in its time, also where what was pressed there is gone', async () => {
+    for (const pressed of ['toggle', 'clear']) {
+      await clearStack(page);
+      await showCards(page, ['Card 1', 'Card 2', 'Card 3', 'Card 4', 'Card 5', 'Card 6']);
+      await page.locator(`#notification-center .notification-overflow-${pressed}`).click();
+      await page.mouse.move(5, 5, { steps: 4 });
+      const brief = `After ${pressed}`;
+      await page.evaluate(async message => {
+        const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
+        getNotificationCenter().info(message, { duration: 1000 });
+      }, brief);
+      await settled(card(page, brief));
+      await expect(card(page, brief)).toHaveCount(0);
+    }
+  });
 });
 
 test('a card shows the line breaks its message carries, one line each', async ({ page }) => {
@@ -201,4 +228,225 @@ test('a card shows the line breaks its message carries, one line each', async ({
   const message = card(page, 'Repository moved').locator('.notification-message');
   await expect(message).toBeVisible();
   expect(await message.evaluate(element => element.innerText)).toBe('Repository moved: a/b → c/d\nDefault branch updated: main → trunk');
+});
+
+/** A card's message as long as a read's or a job's: it fills the card's width. */
+const long = name => `${name}: reading the expression matrix of every gene, one part of it at a time`;
+
+/** Wait until no card is easing in or out: a card's box is then the one a pointer meets. */
+async function cardsAtRest(page) {
+  await expect.poll(() => page.evaluate(() => document.getAnimations().filter(animation => animation.playState === 'running'
+    && animation.effect?.getComputedTiming().iterations !== Infinity).length)).toBe(0);
+}
+
+/** The cards drawn over the dialog's card, and those not wholly in the window. */
+function besideDialog(page, cardSelector) {
+  return page.evaluate(selector => {
+    const card = document.querySelector(selector).getBoundingClientRect();
+    const { clientWidth, clientHeight } = document.documentElement;
+    const over = [];
+    const outside = [];
+    for (const element of document.querySelectorAll('#notification-center > *, dialog > .agent-presence :is(.agent-confirm, .agent-questions-line)')) {
+      if (!element.checkVisibility({ visibilityProperty: true })) continue;
+      const box = element.getBoundingClientRect();
+      const name = element.textContent.trim().split(':')[0];
+      if (box.left < card.right && box.right > card.left && box.top < card.bottom && box.bottom > card.top) over.push(name);
+      if (box.left < 0 || box.top < 0 || box.right > clientWidth || box.bottom > clientHeight) outside.push(name);
+    }
+    return { over, outside };
+  }, cardSelector);
+}
+
+/** The stack's distance from the window's top and right edges, and from its right and bottom edges. */
+function stackInsets(page) {
+  return page.locator('#notification-center').evaluate(stack => {
+    const box = stack.getBoundingClientRect();
+    const { clientWidth, clientHeight } = document.documentElement;
+    return { top: Math.round(box.top), right: Math.round(clientWidth - box.right), bottom: Math.round(clientHeight - box.bottom) };
+  });
+}
+
+test('over an open dialog the cards stand beside it, follow it and the window, and go home when it closes', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await openQuietApp(page);
+  await showCards(page, [long('Card 1'), long('Card 2'), long('Card 3')]);
+  await settled(card(page, 'Card 3'));
+  const home = await stackInsets(page);
+
+  // A confirmation that lists what it removes, the list worded again by its option (a branch deleted with its
+  // sub-branches): ticked, the dialog reaches down past where the cards stand in a window 1100 px wide.
+  await page.setViewportSize({ width: 760, height: 1200 });
+  await page.evaluate(async () => {
+    const { showConfirmDialog } = await import('/assets/js/app/ui/components/confirm-dialog.js');
+    const branches = Array.from({ length: 16 }, (_, index) => `Branch ${index + 1}, with its steps and its results`);
+    showConfirmDialog({
+      title: 'Delete the branch Main?',
+      message: 'The branch goes to Recently deleted.',
+      option: { label: 'With its sub-branches', checked: true },
+      describe: withSubBranches => ({ message: 'The branch goes to Recently deleted.', details: withSubBranches ? branches : [] }),
+      onConfirm() {},
+      onCancel() {},
+    });
+  });
+  const dialog = page.locator('dialog.confirm-dialog[open]');
+  await expect(dialog).toBeVisible();
+  const clear = { over: [], outside: [] };
+
+  await test.step('beside the dialog, in a narrow window and in a wide one', async () => {
+    await cardsAtRest(page);
+    await expect.poll(() => besideDialog(page, 'dialog.confirm-dialog[open]'), { message: 'a narrow window: under the dialog' }).toEqual(clear);
+    await page.setViewportSize({ width: 1100, height: 800 });
+    await expect.poll(() => besideDialog(page, 'dialog.confirm-dialog[open]'), { message: 'a wide window: beside the dialog' }).toEqual(clear);
+  });
+
+  const line = page.locator('.notification-overflow-toggle');
+  await test.step('a job\'s card stands only in a room as wide as its title needs', async () => {
+    // Beside the dialog, 1100 px leave a card 298 px: enough for a message, too little for a job's title and its (i).
+    await page.evaluate(async () => {
+      const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
+      getNotificationCenter().progress('Computing UMAP on 71,650 cells', 40, { id: 'job' });
+    });
+    await expect(line).toBeVisible();
+    await expect(card(page, 'Computing UMAP')).toBeHidden();
+    await expect(card(page, 'Card 3')).toBeVisible();
+    await page.setViewportSize({ width: 1140, height: 800 });
+    await expect(card(page, 'Computing UMAP')).toBeVisible();
+    await expect(line).toBeHidden();
+    await expect.poll(() => besideDialog(page, 'dialog.confirm-dialog[open]')).toEqual(clear);
+    await dismissCard(page, 'job');
+  });
+
+  const shown = () => page.locator('#notification-center > .notification:visible').allTextContents()
+    .then(texts => texts.map(text => text.trim().split(':')[0]));
+
+  await test.step('with no room for a card, one line names them and what waits; it opens them over the dialog and Escape folds them, not the dialog', async () => {
+    await page.evaluate(async () => {
+      const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
+      getNotificationCenter().error('Export failed: the disk is full.', { id: 'failed' });
+    });
+    await page.setViewportSize({ width: 900, height: 520 });
+    await expect.poll(shown).toEqual([]);
+    await expect(line).toBeVisible();
+    await expect(line).toHaveText(/\b4\b.*\b1 failed\b/);
+    expect(await besideDialog(page, 'dialog.confirm-dialog[open]')).toEqual(clear);
+
+    await line.click();
+    await expect(card(page, 'Export failed')).toBeVisible();
+    await expect(line).toHaveAttribute('aria-expanded', 'true');
+    await page.keyboard.press('Escape');
+    await expect(card(page, 'Export failed')).toBeHidden();
+    await expect(dialog).toBeVisible();
+    await page.mouse.move(5, 5);
+  });
+
+  await test.step('a shorter dialog leaves room for some: the failure first, whatever is newer', async () => {
+    await dialog.getByRole('checkbox', { name: 'With its sub-branches' }).uncheck();
+    await expect(dialog.locator('li')).toHaveCount(0);
+    await showCards(page, [long('Card 5')]);
+    await expect.poll(async () => (await shown()).includes('Export failed')).toBe(true);
+    await expect(line).toBeVisible();
+    await expect(line).not.toHaveText(/failed/);
+    await expect.poll(() => besideDialog(page, 'dialog.confirm-dialog[open]')).toEqual(clear);
+    for (const id of ['failed']) await dismissCard(page, id);
+    await page.evaluate(async () => {
+      const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
+      const center = getNotificationCenter();
+      for (const [id, { options }] of center.notifications) if (options.message.startsWith('Card 5')) center.dismiss(id);
+    });
+  });
+
+  await test.step('a card pressed beside the dialog stays under the pointer as another arrives', async () => {
+    await page.setViewportSize({ width: 1100, height: 800 });
+    // The larger window has room for the card folded until now, so the cards have been placed in it once that one shows.
+    await expect(card(page, 'Card 1')).toBeVisible();
+    await expect.poll(() => besideDialog(page, 'dialog.confirm-dialog[open]')).toEqual(clear);
+    const pointed = card(page, 'Card 2');
+    const before = await centreOf(pointed);
+    await page.mouse.move(before.x, before.y);
+    await showCards(page, [long('Card 4')]);
+    await settled(card(page, 'Card 4'));
+    // Firefox reads a box through the stack's transform in single precision, so one that has not moved can differ in
+    // its last bit; what moves, moves by a layout unit at least (1/64 px, Firefox's 1/60).
+    const after = (await centreOf(pointed)).box;
+    for (const side of ['x', 'y', 'width', 'height']) {
+      expect(after[side], `nothing under the pointer moved (${side})`).toBeCloseTo(before.box[side], 2);
+    }
+    await expect.poll(() => besideDialog(page, 'dialog.confirm-dialog[open]')).toEqual(clear);
+    await page.mouse.move(5, 5);
+  });
+
+  await test.step('home again when the dialog closes with the pointer on a card, which holds none once it has gone elsewhere', async () => {
+    const { x, y } = await centreOf(card(page, 'Card 2'));
+    await page.mouse.move(x, y);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await page.mouse.move(5, 5);
+    await page.evaluate(async () => {
+      const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
+      getNotificationCenter().info('Gone by itself', { duration: 200 });
+    });
+    await expect(card(page, 'Gone by itself')).toHaveCount(1);
+    await expect(card(page, 'Gone by itself')).toHaveCount(0);
+    await expect.poll(async () => {
+      const { right, bottom } = await stackInsets(page);
+      return { right, bottom };
+    }).toEqual({ right: home.right, bottom: home.bottom });
+    for (const name of ['Card 1', 'Card 2', 'Card 3', 'Card 4']) await expect(card(page, name)).toBeVisible();
+    await expect(line).toHaveCount(0);
+  });
+});
+
+test('over a dialog that fills a phone, the cards and an agent\'s question are each one line under it', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openQuietApp(page);
+  await page.evaluate(async () => {
+    const { showConfirmDialog } = await import('/assets/js/app/ui/components/confirm-dialog.js');
+    showConfirmDialog({
+      title: 'Delete the branch Main?',
+      message: 'The branch goes to Recently deleted.',
+      details: Array.from({ length: 60 }, (_, index) => `Branch ${index + 1}, with its steps and its results`),
+      onConfirm() {},
+      onCancel() {},
+    });
+  });
+  const dialog = page.locator('dialog.confirm-dialog[open]');
+  await expect(dialog).toBeVisible();
+  await showCards(page, [long('Card 1')]);
+  const opening = openDatasetAsAgent(page, { name: `${SAMPLE_ORIGIN}/tests/browser/fixtures/catalog/current-ui.h5ad` });
+  const asks = page.locator('.agent-questions-toggle');
+  const question = page.locator('#agent-presence .agent-confirm');
+  await expect(asks).toBeVisible();
+  // The question is folded, so a keyboard user is brought to the line that stands for it.
+  await expect(asks).toBeFocused();
+  await expect(question).toBeHidden();
+  await expect(page.locator('.notification-overflow-toggle')).toBeVisible();
+  await expect.poll(() => besideDialog(page, 'dialog.confirm-dialog[open]')).toEqual({ over: [], outside: [] });
+
+  await asks.click();
+  await expect(question).toBeVisible();
+  await question.locator('.agent-confirm-deny').click();
+  await opening;
+  await expect(question).toHaveCount(0);
+  await expect(asks).toHaveCount(1);
+  await expect(asks).toBeHidden();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(card(page, 'Card 1')).toBeVisible();
+});
+
+test('over the start\'s window the cards stand beside its card, and on a phone it fills they are one line under it', async ({ page }) => {
+  // A dialog drawn as a layer over the whole window: its card is what the cards stand beside, and in a window
+  // 1100 px wide it reaches where they stand without a dialog.
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await publishSite(page, { listed: 14 });
+  await visitSite(page);
+  await expect(shownWelcome(page).locator('.start-sample-row[data-sample-id]')).toHaveCount(14);
+  await showCards(page, [long('Card 1'), long('Card 2'), long('Card 3')]);
+  await settled(card(page, 'Card 3'));
+  await expect.poll(() => besideDialog(page, '#welcome-modal .welcome-content')).toEqual({ over: [], outside: [] });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator('.notification-overflow-toggle')).toBeVisible();
+  await expect.poll(() => besideDialog(page, '#welcome-modal .welcome-content')).toEqual({ over: [], outside: [] });
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#welcome-modal')).toBeHidden();
+  await expect(card(page, 'Card 3')).toBeVisible();
 });

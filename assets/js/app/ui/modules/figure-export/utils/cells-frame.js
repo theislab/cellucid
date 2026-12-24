@@ -5,17 +5,24 @@
  * so a pane narrowed by the chat or a grid gives narrow plots of a wide
  * embedding, the cells in a band with empty space above and below; the frame
  * cuts that space away without the screen being rearranged. It never widens
- * the view: only cells the pane shows count, and the frame stays inside the viewport.
+ * the view: only cells the pane shows count, and the frame stays inside what
+ * the pane shows of its viewport (`figureSourceRect`).
  *
  * For several panels (Export all views) the frame is the union of each
- * panel's, in each panel's own viewport fractions: one frame applies to every
+ * panel's, in each panel's own fractions: one frame applies to every
  * panel (`opts.crop`), so none of them loses a cell.
+ *
+ * A frame made for other cells, or drawn by hand, leaves some of a view's
+ * cells out: the measure counts them, for whoever draws the view in it to say
+ * so.
  *
  * @module ui/modules/figure-export/utils/cells-frame
  */
 
 import { readPositionXYZ } from '../../../../../data/position-layout.js';
 import { MIN_NORM_SIZE } from '../../../../exports/figure/crop.js';
+import { ContractError } from '../../../../../utils/errors.js';
+import { figureSourceRect, projectIntoSource } from './plot-fit.js';
 
 /**
  * The margin around the cells, as a share of their extent's larger side on
@@ -24,61 +31,114 @@ import { MIN_NORM_SIZE } from '../../../../exports/figure/crop.js';
 export const CELLS_FRAME_MARGIN = 0.03;
 
 /**
- * The normalized viewport rectangle (top-left origin) of the cells one view
- * draws: every shown cell (`transparency` above 0) in front of the camera and
- * inside the viewport, each with its sprite's radius, plus
- * `CELLS_FRAME_MARGIN`; clamped to the viewport, never smaller than a frame
- * can be. Null when the view draws no cell.
+ * A view's cells and how it shows them.
  *
- * @param {object} view
- * @param {Float32Array} view.positions - `dimension` values a cell
- * @param {number} view.dimension - 1, 2 or 3
- * @param {Uint8Array} view.transparency - 0 for a cell the view hides
- * @param {ArrayLike<number>} view.mvpMatrix - column-major
- * @param {number} view.viewportWidth - px
- * @param {number} view.viewportHeight - px
- * @param {number} view.pointRadius - px: half the sprite the view draws a cell as
- * @returns {{x: number, y: number, width: number, height: number}|null}
+ * @typedef {object} ViewCells
+ * @property {Float32Array} positions - `dimension` values a cell
+ * @property {number} dimension - 1, 2 or 3
+ * @property {Uint8Array} transparency - 0 for a cell the view hides
+ * @property {{mvpMatrix: ArrayLike<number>, viewportWidth: number, viewportHeight: number, coveredLeft: number}} renderState
+ * @property {number} pointRadius - px, half the sprite the view draws a cell as
  */
-export function cellsFrameRect01({ positions, dimension, transparency, mvpMatrix, viewportWidth, viewportHeight, pointRadius }) {
-  if (!(viewportWidth > 0) || !(viewportHeight > 0)) {
-    throw new TypeError('Fitting the cells needs the view\'s viewport size.');
-  }
-  if (!(pointRadius >= 0)) throw new TypeError('Fitting the cells needs the cells\' drawn radius.');
-  const count = transparency.length;
-  if (positions.length !== count * dimension) {
-    throw new TypeError('Fitting the cells needs one position a cell.');
-  }
-  const m = mvpMatrix;
-  const p = [0, 0, 0];
+
+/**
+ * The cells one step of a measure walks (`measureCellsSteps`): a few
+ * milliseconds, so a caller that holds the page hands it back in time.
+ */
+const CELLS_A_STEP = 32768;
+
+/**
+ * One view's cells measured, a range of them at a time: where the shown ones
+ * (`transparency` above 0) that a figure of the whole view draws
+ * (`projectIntoSource`) lie in what the pane shows.
+ *
+ * @param {{dimension: number, renderState: ViewCells['renderState'], pointRadius: number}} view - `pointRadius`: px, half the sprite the view draws a cell as
+ * @param {{x: number, y: number, width: number, height: number}|null} [frame] - fractions of what the pane shows; the cells outside it are counted
+ */
+function createCellsMeasure({ dimension, renderState, pointRadius }, frame = null) {
+  if (!(pointRadius >= 0)) throw new ContractError('cells-frame-radius', 'Fitting the cells needs the cells\' drawn radius.');
+  const source = figureSourceRect({ renderState });
+  const left = frame === null ? -Infinity : frame.x;
+  const right = frame === null ? Infinity : frame.x + frame.width;
+  const top = frame === null ? -Infinity : frame.y;
+  const bottom = frame === null ? Infinity : frame.y + frame.height;
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
-  for (let cell = 0; cell < count; cell++) {
-    if (transparency[cell] === 0) continue;
-    readPositionXYZ(positions, dimension, cell, p);
-    const w = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15];
-    if (!(w > 0) || w === Infinity) continue;
-    const ndcX = (m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12]) / w;
-    const ndcY = (m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13]) / w;
-    const ndcZ = (m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14]) / w;
-    if (!(ndcX >= -1 && ndcX <= 1 && ndcY >= -1 && ndcY <= 1 && ndcZ >= -1 && ndcZ <= 1)) continue;
-    const x = (ndcX * 0.5 + 0.5) * viewportWidth;
-    const y = (0.5 - ndcY * 0.5) * viewportHeight;
-    if (x < minX) minX = x;
-    if (x > maxX) maxX = x;
-    if (y < minY) minY = y;
-    if (y > maxY) maxY = y;
+  let outside = 0;
+  let drawn = 0;
+  const p = [0, 0, 0];
+  const at = [0, 0, 0];
+  return {
+    /**
+     * Walk the cells `[from, to)`.
+     *
+     * @param {{positions: Float32Array, transparency: Uint8Array}} cells
+     * @param {number} from
+     * @param {number} to
+     */
+    add({ positions, transparency }, from, to) {
+      if (positions.length !== transparency.length * dimension) {
+        throw new ContractError('cells-frame-positions', 'Fitting the cells needs one position a cell.');
+      }
+      for (let cell = from; cell < to; cell++) {
+        if (transparency[cell] === 0) continue;
+        readPositionXYZ(positions, dimension, cell, p);
+        if (!projectIntoSource(renderState.mvpMatrix, source, p[0], p[1], p[2], at)) continue;
+        drawn++;
+        if (at[0] < minX) minX = at[0];
+        if (at[0] > maxX) maxX = at[0];
+        if (at[1] < minY) minY = at[1];
+        if (at[1] > maxY) maxY = at[1];
+        const x = at[0] / source.width;
+        const y = at[1] / source.height;
+        if (x < left || x > right || y < top || y > bottom) outside++;
+      }
+    },
+    /**
+     * The frame (a crop: fractions of what the pane shows, top-left origin) of
+     * the cells walked, each with its sprite's radius, plus
+     * `CELLS_FRAME_MARGIN`; clamped to the view, never smaller than a frame can
+     * be. Null when none of them is drawn.
+     */
+    frame() {
+      if (drawn === 0) return null;
+      const margin = pointRadius + CELLS_FRAME_MARGIN * Math.max(maxX - minX, maxY - minY);
+      return clampedRect01(
+        (minX - margin) / source.width,
+        (minY - margin) / source.height,
+        (maxX + margin) / source.width,
+        (maxY + margin) / source.height
+      );
+    },
+    /** How many of the cells walked lie outside the frame, by where each is, not by how far its dot reaches, and how many are drawn. */
+    cells() {
+      return { outside, drawn };
+    },
+  };
+}
+
+/**
+ * One view's cells measured in steps, for a caller that runs them in slices.
+ *
+ * @param {(read: (view: ViewCells) => void) => void} withCells - gives `read` the view's cells, at each step anew: a view's
+ *   arrays are borrowed for one step
+ * @param {{x: number, y: number, width: number, height: number}|null} [frame] - fractions of what the pane shows; the cells outside it are counted
+ * @returns {Generator<void, ReturnType<typeof createCellsMeasure>, void>}
+ */
+export function* measureCellsSteps(withCells, frame = null) {
+  /** @type {ReturnType<typeof createCellsMeasure>|null} */
+  let measure = null;
+  for (let from = 0, count = 1; from < count; from += CELLS_A_STEP) {
+    if (from > 0) yield;
+    withCells((view) => {
+      measure ??= createCellsMeasure(view, frame);
+      count = view.transparency.length;
+      measure.add(view, from, Math.min(count, from + CELLS_A_STEP));
+    });
   }
-  if (minX === Infinity) return null;
-  const margin = pointRadius + CELLS_FRAME_MARGIN * Math.max(maxX - minX, maxY - minY);
-  return clampedRect01(
-    (minX - margin) / viewportWidth,
-    (minY - margin) / viewportHeight,
-    (maxX + margin) / viewportWidth,
-    (maxY + margin) / viewportHeight
-  );
+  return /** @type {ReturnType<typeof createCellsMeasure>} */ (measure);
 }
 
 /** A rectangle from its corners, inside the viewport and at least a frame's least size. */
@@ -128,7 +188,7 @@ export const SHAPE_FAR = 1.5;
 /**
  * Whether the figure's panels are far from the shape of the cells they draw:
  * each panel's source aspect (its pane's, or the frame's) against its cells'
- * (the frame that holds them on that pane, `cellsFrameRect01`, in its pane's
+ * (the frame that holds them on that pane, `measureCellsSteps`, in its pane's
  * pixels), and the farthest one's side. A plot takes its pane's shape
  * and the figure fills its width at the height that shape gives
  * (`app/exports/figure/figure-size.js`), so a narrow pane of a wide embedding is a tall
@@ -142,7 +202,7 @@ export const SHAPE_FAR = 1.5;
 export function panelShapeAgainstCells(panels) {
   let ratio = 1;
   for (const { source, cells } of panels) {
-    if (!(source > 0) || !(cells > 0)) throw new TypeError('A panel\'s shape and its cells\' are positive aspects.');
+    if (!(source > 0) || !(cells > 0)) throw new ContractError('cells-frame-aspect', 'A panel\'s shape and its cells\' are positive aspects.');
     const each = source / cells;
     if (Math.max(each, 1 / each) > Math.max(ratio, 1 / ratio)) ratio = each;
   }

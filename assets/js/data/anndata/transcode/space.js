@@ -54,7 +54,10 @@
  * - Whoever uses a directory holds a shared Web Lock named after it: the
  *   reader worker while it writes and reads it, and the page, once the pass
  *   completed, until the tab closes (`holdTranscodedStore`). A held
- *   directory is never removed.
+ *   directory is never removed, with one exception: one the person removes
+ *   that no reader of this page reads any more (`noteRead`) is let go by the
+ *   page first (`removeKeptStores`). The page's hold only keeps it from
+ *   being removed for room.
  * - A directory nobody holds is removed when it is incomplete (a closed or
  *   crashed tab's pass, a canceled one), kept for one tab only, or stamped
  *   by other code: by the page when it idles (`room.js` `collectKept`,
@@ -88,6 +91,15 @@
  * whole (`kept-journal.js` `parseKeptJournal`); its writer holds a writing
  * lock, and another reader reads it only once that lock is free.
  *
+ * What an opening or a click asks before it goes on (`keptAtAddress`,
+ * `findKeptStore`, `keptStoresInTime`, `findKeptDownload`, `keptWhere`,
+ * `forgetOtherVersions`, where a pass or a download is written) waits for a
+ * storage that gives no answer no longer than its budget
+ * (`utils/storage-wait.js`), then goes on as where nothing is kept; so does
+ * a pass each time it opens a file, and is made again in memory where no
+ * answer comes (`session.js` `passKept`). What
+ * nobody waits for (a journal, a sweep, what is listed) waits for the answer.
+ *
  * Kept payloads arrive while the file streams, each into a file of its own
  * (`p<n>.bin`), so one that turns out not to be wanted is deleted: at once
  * when the parser gives it back (a Seurat v5 layer that is `scale.data`,
@@ -100,18 +112,19 @@
 
 import { blobReader } from '../../../formats/zarr/stores/mapped.js';
 import { readFileRange } from '../../../formats/io/byte-source.js';
+import { wholeBytes, wholeText } from '../../../formats/io/whole-bytes.js';
 import { CHECK_PAGE_BYTES, PageChecksums, checkedRead } from '../../../formats/io/page-checks.js';
 import { formatBytes, formatCountOf } from '../../../utils/format-units.js';
 import { createOpaqueId } from '../../../utils/opaque-id.js';
 import { addressOf, fileIdentityOf, persistsAcrossVisits } from '../../../formats/io/identity.js';
 import { ARRAY_PIECE_BYTES, allocateTypedArray } from '../../../utils/large-arrays.js';
-import { KeptBytesMissing, readWhole, requireHeld, writeAt, writeWhole } from '../../../formats/io/sync-access.js';
+import { KeptBytesMissing, openSyncAccess, readWhole, requireHeld, writeAt, writeWhole } from '../../../formats/io/sync-access.js';
 import { openFileWritable } from '../../../utils/file-writable.js';
-import { keptCatalog } from '../../kept/catalog.js';
-import { heldLocks, holdLock, holdShared, isHeld, isHeldHere, storageRoot, writingLock } from '../../kept/locks.js';
+import { LINK_KIND, keptCatalog } from '../../kept/catalog.js';
+import { heldLocks, holdLock, holdShared, isHeld, isHeldHere, noteHeldHere, onAskedFor, storageRoot, writingLock } from '../../kept/locks.js';
 import {
-  OPTIONAL_COPY_RANK, forgetKept, makeRoom, makeRoomByEstimate, reconcileNames, registerKeptPlace, removeKept, removeKeptNow, storageLeft, sweepPending,
-  writtenByOtherCode,
+  OPTIONAL_COPY_RANK, forgetKept, goesOnceFree, makeRoom, makeRoomByEstimate, markedPaths, reconcileNames, registerKeptPlace,
+  removeKept, removeKeptNow, removeOnceFree, storageLeft, sweepPending, writtenByOtherCode,
 } from '../../kept/room.js';
 import { KEPT_CODE_FINGERPRINTS } from './kept-code-fingerprints.js';
 import {
@@ -122,11 +135,14 @@ import {
 import {
   absentRecord, confirmedRecord, isJournal, journalSaid, objectRecord, parseKeptJournal, rangeRecord,
 } from './kept-journal.js';
+import { ContractError } from '../../../utils/errors.js';
+import { STORAGE_SILENT } from '../../../utils/indexed-db-open.js';
+import { askStorage } from '../../../utils/storage-wait.js';
 
 export const TRANSCODED_DIRECTORY = 'cellucid-transcoded';
 
 /**
- * Bytes `[start, end)` of a Blob or File. `arrayBuffer()` makes one
+ * Bytes `[start, end)` of a Blob or File. One read makes one
  * `ArrayBuffer`, and a region (a whole per-cell array) can be larger than an
  * engine allows one, so a region larger than one piece is read piece by
  * piece into one array (`allocateTypedArray`).
@@ -191,7 +207,7 @@ async function parentDirectory(environment, create) {
  * asks it before probing the file (`data/sources/remote-file.js`): when
  * something is kept, the probe asks only for the version, and the file's
  * first bytes come from what is kept when the version is the same. False
- * where nothing is kept; never throws.
+ * where nothing is kept, or the storage gives no answer; never throws.
  *
  * @param {Object|null} address
  * @param {Object} [environment]
@@ -202,7 +218,7 @@ export async function keptAtAddress(address, environment = globalThis) {
     const at = addressOf(address);
     if (at === null) return false;
     const catalog = keptCatalog(environment);
-    return (await catalog.lasts()) && await catalog.hasAddress(await identityDigest(at));
+    return await askStorage(environment, async () => (await catalog.lasts()) && await catalog.hasAddress(await identityDigest(at)), false);
   } catch {
     return false;
   }
@@ -216,6 +232,15 @@ export async function keptAtAddress(address, environment = globalThis) {
  */
 export const THIS_TAB = createOpaqueId();
 
+/** What `askStorage` goes on with where a pass's question was not answered. */
+const UNANSWERED = Symbol('unanswered');
+
+/** The error a pass stops with where the storage gives no answer to the opening of a file (`opfsSpace`). */
+const silentStorage = () => Object.assign(new Error('This browser\'s storage gives no answer.'), { code: STORAGE_SILENT });
+
+/** Whether `error` ended a pass because the storage gave no answer: nothing is wrong with the source. */
+export const isSilentStorage = error => error?.code === STORAGE_SILENT;
+
 /**
  * The error a pass stops with when a write is refused for the site's quota
  * (`QuotaExceededError`): the browser's real bound, which its estimate may
@@ -224,14 +249,14 @@ export const THIS_TAB = createOpaqueId();
  */
 function quotaError(error, written, { freed = null } = {}) {
   if (error?.name !== 'QuotaExceededError') return error;
-  const full = new Error(
+  const full = Object.assign(new Error(
     `This browser's storage for this site is full after ${formatBytes(written)} of this file were written ` +
     '(a private window gives a site little). Open it in a normal window, free space on the disk, or write it as a ' +
     'Cellucid-ready AnnData once (cellucid.prepare() in Python, cellucid_prepare() in R) and open that, which is ' +
     'read in place.',
     { cause: error }
-  );
-  full.code = 'UNSUPPORTED';
+  ), { code: 'storage-full' });
+  full.kind = 'UNSUPPORTED';
   full.details = { explained: true, reason: 'storage-full', written, ...(freed === null ? {} : { freed }) };
   return full;
 }
@@ -245,7 +270,7 @@ function quotaError(error, written, { freed = null } = {}) {
 async function manifestOf(folder) {
   try {
     const file = await (await folder.getFileHandle(MANIFEST)).getFile();
-    const manifest = JSON.parse(await file.text());
+    const manifest = JSON.parse(await wholeText(file));
     return manifest !== null && typeof manifest === 'object' ? { manifest, size: file.size } : null;
   } catch {
     return null;
@@ -253,21 +278,22 @@ async function manifestOf(folder) {
 }
 
 /** Write a directory's manifest (`MANIFEST`); the bytes its file takes. */
-async function writeManifest(folder, manifest) {
+async function writeManifest(folder, manifest, answered = undefined) {
   const bytes = new TextEncoder().encode(JSON.stringify(manifest));
-  await writeSmallFile(folder, MANIFEST, bytes);
+  await writeSmallFile(folder, MANIFEST, bytes, answered);
   return bytes.length;
 }
 
 /**
  * Write a small file whole: through a synchronous access handle (a worker),
  * else a writable stream (a page; `utils/file-writable.js` writes exactly
- * the bytes given in every engine).
+ * the bytes given in every engine). `answered`: how long its opening is
+ * waited for (`opfsSpace`), as long as it takes by default.
  */
-async function writeSmallFile(folder, name, bytes) {
-  const handle = await folder.getFileHandle(name, { create: true });
+async function writeSmallFile(folder, name, bytes, answered = (question, _late = null) => question()) {
+  const handle = await answered(() => folder.getFileHandle(name, { create: true }));
   if (typeof handle.createSyncAccessHandle === 'function') {
-    const access = await handle.createSyncAccessHandle();
+    const access = await answered(() => openSyncAccess(handle), late => late.close());
     try {
       writeWhole(access, bytes, 0);
       access.truncate(bytes.length);
@@ -296,9 +322,9 @@ async function writeSmallFile(folder, name, bytes) {
  * @param {FileSystemDirectoryHandle} folder
  * @param {Map<string, Uint32Array>} sums - Each blob's page checksums, by name
  */
-async function writeChecks(folder, sums) {
+async function writeChecks(folder, sums, answered = undefined) {
   const { files, checks } = checkTables(sums);
-  for (const [name, bytes] of files) await writeSmallFile(folder, name, bytes);
+  for (const [name, bytes] of files) await writeSmallFile(folder, name, bytes, answered);
   return checks;
 }
 
@@ -312,7 +338,7 @@ async function readChecks(folder, checks, name, size) {
   if (table === null) return null;
   let bytes;
   try {
-    bytes = new Uint8Array(await (await (await folder.getFileHandle(table)).getFile()).arrayBuffer());
+    bytes = await wholeBytes(await (await folder.getFileHandle(table)).getFile());
   } catch {
     return null;
   }
@@ -471,6 +497,7 @@ export function recordOf(directory, manifest, { bytes, saves = savesOf(manifest)
     createdAt: manifest.createdAt ?? now,
     cost: { ms: costMs },
     rank: rebuildRank(manifest),
+    ...(rebuildRank(manifest) === OPTIONAL_COPY_RANK ? { gives: true } : {}),
     item: itemIdOf(manifest),
     file: fileOf(manifest),
     about: manifest.about ?? null,
@@ -596,7 +623,10 @@ function oneAtATime(work) {
  *   only whole), `gene-index` (the gene index of a matrix stored cell by
  *   cell, for one cell order), `parts` (the parts of a file read in place
  *   that readers downloaded: `data/kept/kept-parts.js`, every journal of
- *   them one item); the list is open to other kinds
+ *   them one item), `library` (a file of gene sets, a network or gene names:
+ *   `data/kept/library-files.js`), `link` (what a link to the file opened: `data/kept/link-copies.js`; an item
+ *   of its own only where no copy of the file is kept), `dataset-list` (a list of datasets last read, and the links to
+ *   it: the same); the list is open to other kinds
  * @property {string} file - The file it is of (`fileOf`, a digest): a
  *   converted store and its download, and every gene index of one file, are
  *   one file, listed as one dataset
@@ -605,7 +635,16 @@ function oneAtATime(work) {
  *   `download`: the file)
  * @property {string|null} name - The file's name (`keptAbout`), null when
  *   its keeper did not say
+ * @property {string|null} title - The name the dataset was opened or listed
+ *   under (a catalog's name for one of its datasets: `keptAbout`'s `title`),
+ *   null when none was given
+ * @property {boolean} listed - Read only to list the dataset in a catalog's
+ *   picker (its counts, `AnnDataCatalog.describe`), never opened: every
+ *   record of it says `listing` (one of a dataset since opened is that
+ *   dataset's: `placed`)
  * @property {string|null} host - Its host, null for a file on this computer
+ * @property {string|null} what - What it is by its own name, for a kind whose items have one (`library`: "Reactome, human
+ *   2026.2", a person's file), else null
  * @property {string|null} matrix - A gene index: its matrix (`X`,
  *   `layers/counts`, …)
  * @property {Object|null} order - A gene index: the cells it indexes (`order`
@@ -615,8 +654,14 @@ function oneAtATime(work) {
  *   computed results; a gene index's runs of rows; one for a converted copy)
  * @property {number} used - When it was last opened (ms since the epoch; 0
  *   when not known)
+ * @property {string|null} address - The digest of the address of the file it
+ *   is of (`fileFields`), one for every version; null for a file on this
+ *   computer
  * @property {'none'|'this-tab'|'other-tab'} held - Whether an open tab uses
- *   it (then it cannot be removed until that tab closes)
+ *   it (then a removal waits for that tab): a reader of this tab reads it, or
+ *   another tab holds it, which it does until it closes
+ * @property {boolean} leaving - Whether it was removed while a tab uses it: it
+ *   goes once that tab lets it go
  */
 
 /**
@@ -641,6 +686,46 @@ export function listKeptStores(environment = globalThis) {
 /** Whether a record is listed: kept for later visits, and written by this code (as its place says, `room.js`). */
 const listed = record => record.persist === true && !writtenByOtherCode(record);
 
+/** The kinds that hold a file's own data, the one read first. */
+const COPIES = ['converted', 'download', 'parts'];
+
+/**
+ * The records of `records` a person is shown (`listed`), each under the item
+ * and file it counts for: its own, but for what a catalog's listing kept of
+ * a dataset that is filed elsewhere once opened (`DatasetSaid.opensAs`: a
+ * catalog on GitHub or Hugging Face, whose listing knows no version its
+ * provider gives, so neither may use what the other kept). Once something of
+ * the opened dataset is kept, the listing's counts for it: one dataset is
+ * listed once, and removed whole. What a link opened says where a copy of
+ * the file came from, so it counts for that copy (`COPIES`), and comes last:
+ * what an item is is said by the copy.
+ *
+ * @param {import('../../kept/catalog.js').KeptRecord[]} records
+ */
+function placed(records) {
+  const shown = records.filter(listed);
+  /** What is kept of each address opened: its file, and its items by kind. @type {Map<string, {file: string, items: Map<string, string>}>} */
+  const opened = new Map();
+  for (const { address, about, file, kind, item } of shown) {
+    if (address === null || about?.listing === true) continue;
+    if (!opened.has(address)) opened.set(address, { file, items: new Map() });
+    opened.get(address).items.set(kind, item);
+  }
+  /** The copy of each file, by the first of its kinds in `COPIES`. @type {Map<string, {rank: number, item: string}>} */
+  const copies = new Map();
+  const under = shown.map(record => {
+    const dataset = record.about?.listing === true ? opened.get(record.about.opensAs) : undefined;
+    const at = dataset === undefined ? record : { ...record, file: dataset.file, item: dataset.items.get(record.kind) ?? record.item };
+    const rank = COPIES.indexOf(at.kind);
+    if (rank >= 0 && rank < (copies.get(at.file)?.rank ?? COPIES.length)) copies.set(at.file, { rank, item: at.item });
+    return at;
+  });
+  return [
+    ...under.filter(record => record.kind !== LINK_KIND),
+    ...under.filter(record => record.kind === LINK_KIND).map(record => ({ ...record, item: copies.get(record.file)?.item ?? record.item })),
+  ];
+}
+
 async function listKept(environment) {
   /** @type {Map<string, KeptItem>} */
   const items = new Map();
@@ -648,9 +733,8 @@ async function listKept(environment) {
     const catalog = keptCatalog(environment);
     if (!(await catalog.lasts())) return [];
     const locks = environment.navigator?.locks;
-    const [records, held] = await Promise.all([catalog.list(), heldLocks(locks)]);
-    for (const record of records) {
-      if (!listed(record)) continue;
+    const [records, held, marked] = await Promise.all([catalog.list(), heldLocks(locks), markedPaths(environment)]);
+    for (const record of placed(records)) {
       const about = record.about ?? null;
       let item = items.get(record.item);
       if (item === undefined) {
@@ -659,23 +743,33 @@ async function listKept(environment) {
           kind: record.kind,
           file: record.file,
           name: typeof about?.name === 'string' ? about.name : null,
+          title: null,
+          listed: true,
           host: typeof about?.host === 'string' ? about.host : null,
+          what: typeof about?.what === 'string' ? about.what : null,
           matrix: typeof about?.matrix === 'string' ? about.matrix : null,
           order: about?.order ?? null,
+          address: record.address,
           bytes: 0,
           count: 0,
           used: 0,
           held: 'none',
+          leaving: true,
         };
         items.set(record.item, item);
       }
+      if (item.title === null && typeof about?.title === 'string' && about.title !== '') item.title = about.title;
+      // One record an opening wrote makes it a dataset that was opened.
+      if (about?.listing !== true) item.listed = false;
       item.bytes += record.bytes;
       item.count++;
       if (record.saves !== null && record.saves !== undefined) item.saves = (item.saves ?? 0) + record.saves;
       item.used = Math.max(item.used, record.used);
-      if (held.has(record.path)) {
-        item.held = heldByPage.has(record.id) || isHeldHere(record.path) || item.held === 'this-tab' ? 'this-tab' : 'other-tab';
-      }
+      // What was kept of it since is there to be removed too.
+      if (!marked.has(record.path)) item.leaving = false;
+      if (isHeldHere(record.path)) item.held = 'this-tab';
+      // This page's own hold, of what none of its readers reads any more, is no use of it.
+      else if ((held.get(record.path) ?? 0) > (heldByPage.has(record.id) ? 1 : 0) && item.held === 'none') item.held = 'other-tab';
     }
   } catch {
     // A catalog that cannot be read: what was listed so far.
@@ -684,12 +778,13 @@ async function listKept(environment) {
 }
 
 /**
- * Remove kept items no open tab uses: those named by `ids`
- * (`listKeptStores`), or everything nobody holds (`ids` null: every
- * record, what closed tabs left, and any directory the catalog does not
- * know). An item an open tab uses stays until that tab closes; of an item
- * some of whose directories a tab holds (a gene index's runs), the others
- * go. Never throws.
+ * Remove kept items: those named by `ids` (`listKeptStores`), or everything
+ * (`ids` null: every record, what closed tabs left, and any directory the
+ * catalog does not know). An item an open tab uses stays until that tab lets
+ * it go (`KeptItem` `held`, `leaving`; `room.js` `removeOnceFree`); of an
+ * item some of whose directories a tab holds (a gene index's runs), the
+ * others go now. What a link opened goes with the last of what is kept of
+ * its file. Never throws.
  * `removed`: the items removed whole; `held`: the items that stay, in use.
  *
  * @param {Iterable<string>|null} ids
@@ -705,13 +800,30 @@ async function removeKeptItems(wanted, environment) {
   const stayed = new Set();
   try {
     const catalog = keptCatalog(environment);
-    for (const record of await catalog.list()) {
-      const item = listed(record) ? record.item : null;
-      if (wanted !== null && (item === null || !wanted.has(item))) continue;
-      const removed = await removeKept(environment, record.path);
-      if (item !== null) (removed ? gone : stayed).add(item);
+    // Read before the records: a thing made whole in between is in one of the two.
+    const written = wanted === null ? (await catalog.pending()).filter(intent => intent.op === 'write') : [];
+    const records = await catalog.list();
+    const places = new Map(placed(records).map(({ path, item, file }) => [path, { item, file }]));
+    /** The files something stays of, each with the path of the last that a tab holds and that goes with it, or null where one was not to go. */
+    const left = new Map();
+    const isLink = record => record.kind === LINK_KIND;
+    for (const record of [...records.filter(each => !isLink(each)), ...records.filter(isLink)]) {
+      const { item, file } = places.get(record.path) ?? { item: null, file: null };
+      const asked = wanted === null || (item !== null && wanted.has(item));
+      if (isLink(record) && left.has(file)) {
+        const last = left.get(file);
+        if (asked && last !== null) await removeOnceFree(environment, record.path, { lock: last });
+        continue;
+      }
+      if (asked && heldByPage.has(record.id) && !isHeldHere(record.path)) await letGoOfHold(record.id);
+      // One a person is shown waits for its tab; any other in use goes with its tab, or when the page idles.
+      const removed = asked && await (item === null ? removeKept : removeOnceFree)(environment, record.path);
+      if (!removed) left.set(file, asked && left.get(file) !== null ? record.path : null);
+      if (asked && item !== null) (removed ? gone : stayed).add(item);
     }
     if (wanted === null) {
+      // What a tab is still writing has no record yet, and is no item: it goes all the same, once it is whole and in no use.
+      for (const { path } of written) await goesOnceFree(environment, path);
       await sweepPending(environment);
       await reconcileNames(environment, { adopt: false });
     }
@@ -763,15 +875,17 @@ export function checkKeptStores(environment = globalThis) {
  * catalog's records of that address, whatever else is kept. Called before
  * anything kept of the file is used (`data/anndata/open.js`), and only
  * under a version that is known (`persistsAcrossVisits`): an opening whose
- * version cannot be told removes nothing. Resolves to how many were
- * forgotten; never throws.
+ * version cannot be told removes nothing. Every kept thing is filed under its
+ * version, so an opening goes on without this where the storage gives no
+ * answer; it is done once it does. Resolves to how many were forgotten by
+ * then; never throws.
  *
  * @param {Object|null} identity - The file's identity, as this opening established it
  * @param {Object} [environment]
  * @returns {Promise<number>}
  */
 export function forgetOtherVersions(identity, environment = globalThis) {
-  return forgetVersions(identity, environment, { current: false });
+  return askStorage(environment, () => forgetVersions(identity, environment, { current: false }), 0);
 }
 
 /**
@@ -899,15 +1013,73 @@ async function refileDirectories(from, to, environment, rekey) {
   return catalog.refile(was, now, records);
 }
 
+/**
+ * What a catalog's listing kept to count a dataset is opened: its manifest
+ * and its record say so from now on, with what the opening says of it
+ * (`about`), so the dataset is listed as opened, by the name it was opened
+ * under. Never throws: the store opens whatever is said of it.
+ *
+ * @param {string} directory
+ * @param {Object} about - The opening's own (`keptAbout`)
+ * @param {Object} [environment]
+ * @returns {Promise<void>}
+ */
+export function sayOpened(directory, about, environment = globalThis) {
+  return oneAtATime(async () => {
+    const parent = await parentDirectory(environment, false);
+    if (parent === null) return;
+    const folder = await parent.getDirectoryHandle(directory);
+    const read = await manifestOf(folder);
+    if (read?.manifest?.about?.listing !== true) return;
+    const size = await writeManifest(folder, { ...read.manifest, about });
+    await keptCatalog(environment).update(pathOf(directory), record => ({ ...record, about, bytes: record.bytes - read.size + size }));
+  }).catch(() => {});
+}
+
 /** The directories this page holds for the tab's life, each with what lets it go. */
 const heldByPage = new Map();
+
+/** Let the page's hold of a directory go; settles once the browser has, so that whoever removes it next finds it free. */
+async function letGoOfHold(directory) {
+  const held = heldByPage.get(directory);
+  heldByPage.delete(directory);
+  const release = await held?.catch(() => null);
+  await release?.();
+}
+
+/**
+ * Hear when a kept directory is asked for (`locks.js` `onAskedFor`), from
+ * now on until the returned function is called.
+ *
+ * @param {string} directory
+ * @param {() => void} hear
+ * @param {Object} [environment]
+ * @returns {() => void}
+ */
+export function onDirectoryAskedFor(directory, hear, environment = globalThis) {
+  return onAskedFor(environment, pathOf(directory), hear);
+}
+
+/**
+ * A reader of this page reads the kept directory from now on, until the
+ * returned function is called: it is in use by this tab meanwhile, where
+ * the page's hold alone (`holdTranscodedStore`) is not a use.
+ *
+ * @param {string} directory
+ * @returns {() => void}
+ */
+export function noteRead(directory) {
+  return noteHeldHere(pathOf(directory));
+}
 
 /**
  * The page keeps a completed directory for the tab's life: a shared lock
  * held until the page goes (or `releaseKeptDownload`). Idempotent. Resolves
  * once the lock is held: the worker that wrote the directory lets its own
  * lock go only then (`kept-column-index.js` `keepRun`), so no moment passes
- * with the directory held by nobody.
+ * with the directory held by nobody. Asked for (`onDirectoryAskedFor`), it
+ * is let go at once, but where a reader of this page reads it: that one says
+ * when it has ended (`replaced`, `letGoTranscodedStore`).
  *
  * @param {string} directory
  * @param {Object} [environment]
@@ -916,18 +1088,52 @@ const heldByPage = new Map();
 export async function holdTranscodedStore(directory, environment = globalThis) {
   if (typeof directory !== 'string') return;
   if (!heldByPage.has(directory)) {
-    const held = holdShared(environment?.navigator?.locks, pathOf(directory));
+    const hearNoMore = onDirectoryAskedFor(directory, () => {
+      if (!isHeldHere(pathOf(directory))) void letGoOfHold(directory);
+    }, environment);
+    const held = holdShared(environment?.navigator?.locks, pathOf(directory)).then(release => () => {
+      hearNoMore();
+      return release();
+    });
     heldByPage.set(directory, held);
-    void held.catch(() => heldByPage.delete(directory));
+    void held.catch(() => {
+      hearNoMore();
+      heldByPage.delete(directory);
+    });
   }
   await heldByPage.get(directory)?.catch(() => {});
 }
 
 /**
+ * Hold a complete directory for as long as one reader of this page reads it,
+ * not for the tab's life: what a catalog's listing read to count a dataset
+ * the tab does not show (`anndata-reader-client.js`). It is said to be in
+ * use by this tab while held (`noteHeldHere`), and stays kept once let go.
+ * Asked for (`onDirectoryAskedFor`), it is let go at once: the listing reads
+ * the file itself then.
+ * Resolves, once the lock is held, to what lets it go.
+ *
+ * @param {string} directory
+ * @param {Object} [environment]
+ * @returns {Promise<() => Promise<void>>}
+ */
+export async function holdWhileRead(directory, environment = globalThis) {
+  const letGo = await holdShared(environment?.navigator?.locks, pathOf(directory)).catch(() => () => Promise.resolve());
+  const readNoMore = noteRead(directory);
+  const release = () => {
+    hearNoMore();
+    readNoMore();
+    return letGo();
+  };
+  const hearNoMore = onDirectoryAskedFor(directory, release, environment);
+  return release;
+}
+
+/**
  * Let go of a complete directory this page holds that a newer one replaced
  * (a matrix share a larger share replaced, `matrix-market.js`
- * `MatrixStream.letGo`; the worker let its own hold go first): the page's
- * hold goes, and the directory is removed at once when nobody else holds
+ * `MatrixStream.letGo`; the worker let its own hold go first), or whose
+ * reader was asked for it (`onDirectoryAskedFor`): the page's hold goes, and the directory is removed at once when nobody else holds
  * it. Another tab reading it keeps it; that folder's next opening removes
  * it then (`matrix-market.js` `keptShare` keeps the largest share only).
  * Never throws.
@@ -937,11 +1143,7 @@ export async function holdTranscodedStore(directory, environment = globalThis) {
  */
 export async function letGoTranscodedStore(directory, environment = globalThis) {
   if (typeof directory !== 'string') return;
-  const held = heldByPage.get(directory);
-  heldByPage.delete(directory);
-  if (held !== undefined) (await held.catch(() => () => {}))();
-  // The lock goes once its callback settles: after this task.
-  await new Promise(resolve => setTimeout(resolve, 0));
+  await letGoOfHold(directory);
   // Still held by another tab: left for that folder's next opening.
   await removeIfUnheld(environment, directory);
 }
@@ -1011,8 +1213,19 @@ async function checkedBlobs(folder, manifest, digest, tab, environment, director
  * @returns {Promise<{directory: string, manifest: Object, blobs: Map<string, Object>, release: () => void}|null>}
  */
 export async function findKeptStore(identity, environment = globalThis, { tab = THIS_TAB } = {}) {
-  const found = await findKeptStores(identity, environment, { tab, first: true });
-  return found[0] ?? null;
+  return (await keptStoresInTime(identity, environment, { tab, first: true }))[0] ?? null;
+}
+
+/**
+ * `findKeptStores` for what a person waits for: none where the storage gives
+ * no answer in time, and those it names later are let go.
+ *
+ * @type {typeof findKeptStores}
+ */
+export function keptStoresInTime(identity, environment = globalThis, options = {}) {
+  return askStorage(environment, () => findKeptStores(identity, environment, options), [], found => {
+    for (const { release } of found) release();
+  });
 }
 
 /**
@@ -1150,17 +1363,19 @@ async function writesFiles(environment, parent) {
 /**
  * Where a file downloaded whole would be kept: this browser's storage (for
  * later visits when its identity names its version), or memory where this
- * browser gives the page no storage it can write. Said before anything is
- * downloaded.
+ * browser gives the page no storage it can write, or no answer. Said before
+ * anything is downloaded.
  *
  * @param {Object|null} identity
  * @param {Object} [environment]
  * @returns {Promise<{kept: 'opfs'|'memory', persistent: boolean}>}
  */
 export async function keptWhere(identity, environment = globalThis) {
-  const parent = await parentDirectory(environment, true);
-  if (parent === null || !(await writesFiles(environment, parent))) return { kept: 'memory', persistent: false };
-  return { kept: 'opfs', persistent: persistsAcrossVisits(identity) };
+  const inStorage = await askStorage(environment, async () => {
+    const parent = await parentDirectory(environment, true);
+    return parent !== null && await writesFiles(environment, parent);
+  }, false);
+  return inStorage ? { kept: 'opfs', persistent: persistsAcrossVisits(identity) } : { kept: 'memory', persistent: false };
 }
 
 /**
@@ -1193,8 +1408,12 @@ export async function keptStoreManifest(identity, environment = globalThis) {
  */
 export async function findKeptDownload(identity, name, environment = globalThis) {
   if (identity === null || identity === undefined) return null;
-  const found = await findKeptStore(downloadIdentity(identity), environment);
-  if (found === null) return null;
+  return askStorage(environment, () => keptDownload(identity, name, environment), null);
+}
+
+async function keptDownload(identity, name, environment) {
+  const [found] = await findKeptStores(downloadIdentity(identity), environment, { first: true });
+  if (found === undefined) return null;
   holdTranscodedStore(found.directory, environment);
   found.release();
   const folder = await (await parentDirectory(environment, false)).getDirectoryHandle(found.directory);
@@ -1238,40 +1457,29 @@ const MEMORY_DOWNLOAD_BATCH_BYTES = 16 * 1024 * 1024;
  * browser refuses a write for its quota, the kept directories nobody holds
  * are removed (`room.js` `makeRoom`) and the download stops with
  * `details.freed`, the bytes they took: the caller may download it again
- * (`downloadRemoteFile` does, once).
+ * (`downloadRemoteFile` does, once). Where the storage gives no answer
+ * before the first piece is taken, it is gathered in memory.
  *
  * @param {Object|null} identity - The remote file's identity
  * @param {AsyncIterable<Uint8Array>} pieces - The response body
- * @param {{name: string, url?: string|null, size?: number|null, environment?: Object}} options -
+ * @param {{name: string, url?: string|null, title?: string|null, size?: number|null, environment?: Object}} options -
  *   `url`: where it is downloaded from (its host, never the link, is kept in
- *   the manifest: `keptAbout`); `size`: the bytes the host says it sends,
+ *   the manifest: `keptAbout`); `title`: the name the dataset is opened under; `size`: the bytes the host says it sends,
  *   when it says (room is made for them first)
  * @returns {Promise<{file: File, checks: {pageBytes: number, sums: Uint32Array, directory: string}|null, kept: 'opfs'|'memory', persistent: boolean}>}
  *   `checks`: the page checksums taken as it was written (null in memory)
  */
-export async function keepDownload(identity, pieces, { name, url = null, size = null, environment = globalThis }) {
-  const inMemory = async () => ({ file: await gatherInMemory(pieces, name), checks: null, kept: 'memory', persistent: false });
-  const parent = await parentDirectory(environment, true);
-  if (parent === null || !(await writesFiles(environment, parent))) return inMemory();
-  const locks = environment.navigator?.locks;
-  const catalog = keptCatalog(environment);
+export async function keepDownload(identity, pieces, { name, url = null, title = null, size = null, environment = globalThis }) {
   const filed = downloadIdentity(identity);
-  const directory = await directoryFor(filed);
-  const held = holdShared(locks, pathOf(directory));
-  heldByPage.set(directory, held);
-  try {
-    await held;
-  } catch {
-    // A directory this context may not lock is not kept in its storage.
-    heldByPage.delete(directory);
-    return inMemory();
-  }
   const persistent = persistsAcrossVisits(filed);
   const began = Date.now();
   let written = 0;
+  /** @type {Awaited<ReturnType<typeof downloadPlace>>} */
+  let place = null;
   try {
-    await catalog.begin({ path: pathOf(directory) });
-    const folder = await parent.getDirectoryHandle(directory, { create: true });
+    place = await askStorage(environment, () => downloadPlace(filed, environment), null, late => late?.letGo());
+    if (place === null) return { file: await gatherInMemory(pieces, name), checks: null, kept: 'memory', persistent: false };
+    const { directory, folder } = place;
     // An estimate that says the file does not fit costs only copies that spare later work; the write is the limit.
     const left = Number.isFinite(size) ? await storageLeft(environment) : null;
     if (left !== null && left < size) await makeRoomByEstimate(environment, size - left);
@@ -1279,10 +1487,10 @@ export async function keepDownload(identity, pieces, { name, url = null, size = 
     const pageSums = new PageChecksums();
     written = await writeStream(handle, summed(pieces, pageSums), count => { written = count; });
     const stored = await handle.getFile();
-    if (stored.size !== written) throw new Error(`${name}: ${formatCountOf(written, 'byte')} arrived, ${formatCountOf(stored.size, 'byte')} were kept.`);
+    if (stored.size !== written) throw Object.assign(new Error(`${name}: ${formatCountOf(written, 'byte')} arrived, ${formatCountOf(stored.size, 'byte')} were kept.`), { code: 'kept-bytes-differ' });
     const sums = pageSums.finish();
     const checks = await writeChecks(folder, new Map([[DOWNLOADED, sums]]));
-    const said = { kind: 'download', whole: true, source: await identityDigest(identity), about: keptAbout({ name, url }) };
+    const said = { kind: 'download', whole: true, source: await identityDigest(identity), about: keptAbout({ name, url, title }) };
     const manifest = await keptManifest(said, filed, {
       codeFingerprint: codeFingerprintOf(said),
       persistent,
@@ -1292,7 +1500,7 @@ export async function keepDownload(identity, pieces, { name, url = null, size = 
     });
     const manifestSize = await writeManifest(folder, manifest);
     // Its record, with what downloading it took: what downloading it again costs.
-    await catalog.complete(recordOf(directory, manifest, { bytes: keptBytesOf(manifest, manifestSize), costMs: Date.now() - began }));
+    await keptCatalog(environment).complete(recordOf(directory, manifest, { bytes: keptBytesOf(manifest, manifestSize), costMs: Date.now() - began }));
     keptDownloads.set(await identityDigest(identity), directory);
     return {
       file: new File([stored], name, { lastModified: stored.lastModified }),
@@ -1301,13 +1509,47 @@ export async function keepDownload(identity, pieces, { name, url = null, size = 
       persistent,
     };
   } catch (error) {
-    heldByPage.delete(directory);
-    (await held)();
-    await removeDirectory(environment, directory);
+    await place?.letGo();
     if (error?.name !== 'QuotaExceededError') throw error;
     // The browser's real bound: what nobody holds makes room, and the
     // caller may download it again.
     throw quotaError(error, written, { freed: await makeRoom(environment, Number.isFinite(size) ? size : Math.max(1, written)) });
+  }
+}
+
+/**
+ * A directory for a download filed under `filed`, held by the page and said
+ * to be under way; `letGo` lets go of it and removes it. Null where nothing
+ * is kept in this browser's storage.
+ *
+ * @param {Object} filed - `downloadIdentity`
+ * @param {Object} environment
+ * @returns {Promise<{directory: string, folder: FileSystemDirectoryHandle, letGo: () => Promise<void>}|null>}
+ */
+async function downloadPlace(filed, environment) {
+  const parent = await parentDirectory(environment, true);
+  if (parent === null || !(await writesFiles(environment, parent))) return null;
+  const directory = await directoryFor(filed);
+  const held = holdShared(environment.navigator?.locks, pathOf(directory));
+  heldByPage.set(directory, held);
+  try {
+    await held;
+  } catch {
+    // A directory this context may not lock is not kept in its storage.
+    heldByPage.delete(directory);
+    return null;
+  }
+  const letGo = async () => {
+    heldByPage.delete(directory);
+    (await held)();
+    await removeDirectory(environment, directory);
+  };
+  try {
+    await keptCatalog(environment).begin({ path: pathOf(directory) });
+    return { directory, folder: await parent.getDirectoryHandle(directory, { create: true }), letGo };
+  } catch (error) {
+    await letGo();
+    throw error;
   }
 }
 
@@ -1323,11 +1565,7 @@ export async function releaseKeptDownload(identity, environment = globalThis) {
   const directory = keptDownloads.get(key);
   if (directory === undefined) return;
   keptDownloads.delete(key);
-  const held = heldByPage.get(directory);
-  heldByPage.delete(directory);
-  if (held !== undefined) (await held.catch(() => () => {}))();
-  // The lock goes once its callback settles: after this task.
-  await new Promise(resolve => setTimeout(resolve, 0));
+  await letGoOfHold(directory);
   // Held by another tab: left for when room is made.
   await removeIfUnheld(environment, directory);
 }
@@ -1363,7 +1601,7 @@ async function writeStream(handle, pieces, onWritten) {
     }
     return written;
   }
-  const access = await handle.createSyncAccessHandle();
+  const access = await openSyncAccess(handle);
   try {
     for await (const piece of pieces) {
       writeAt(access, piece, written);
@@ -1435,26 +1673,42 @@ async function gatherInMemory(pieces, name) {
  * Open a space for one pass.
  *
  * @param {Object|null} identity - The source file's identity (`byte-source.js`)
- * @param {{environment?: Object, memory?: boolean, onDirectory?: ((directory: string) => void)|null, tab?: string, optional?: boolean}} [options]
+ * @param {{environment?: Object, memory?: boolean, onDirectory?: ((directory: string) => void)|null, tab?: string, optional?: boolean, inTime?: boolean}} [options]
  *   `memory`: keep everything in memory (tests, and where OPFS is absent);
  *   `onDirectory(name)`: told the directory's name before anything is
  *   written to it; `tab`: the tab a store kept for one tab only belongs to
  *   (`THIS_TAB`); `optional`: a copy kept only to spare later work (a gene
  *   index run), which makes room only from copies as cheap to make again
- *   (`OPTIONAL_COPY_RANK`), never from a converted store or a download
+ *   (`OPTIONAL_COPY_RANK`), never from a converted store or a download;
+ *   `inTime`: a person waits for the pass, which ends where the storage
+ *   gives no answer in time to the opening of a file (`isSilentStorage`)
  * @returns {Promise<TranscodeSpace>}
  */
-export async function openTranscodeSpace(identity, { environment = globalThis, memory = false, onDirectory = null, tab = THIS_TAB, optional = false } = {}) {
+export async function openTranscodeSpace(identity, { environment = globalThis, memory = false, onDirectory = null, tab = THIS_TAB, optional = false, inTime = false } = {}) {
   const parent = memory ? null : await parentDirectory(environment, true);
   if (parent !== null) {
     try {
-      return await opfsSpace(parent, identity, environment, onDirectory, tab, optional ? OPTIONAL_COPY_RANK : Infinity);
+      return await opfsSpace(parent, identity, environment, onDirectory, tab, optional ? OPTIONAL_COPY_RANK : Infinity, inTime);
     } catch (error) {
-      if (error?.code === 'UNSUPPORTED') throw error;
+      if (error?.kind === 'UNSUPPORTED') throw error;
       // No synchronous access handles here: the store is kept in memory.
     }
   }
   return memorySpace();
+}
+
+/**
+ * `openTranscodeSpace` for a pass a person waits for: in memory where the
+ * storage gives no answer in time, and a directory it opens later is
+ * discarded. A storage that falls silent during the pass ends it
+ * (`session.js` `passKept` makes it again, in memory).
+ *
+ * @type {typeof openTranscodeSpace}
+ */
+export async function transcodeSpaceInTime(identity, options = {}) {
+  if (options.memory === true) return memorySpace();
+  const space = await askStorage(options.environment ?? globalThis, () => openTranscodeSpace(identity, { ...options, inTime: true }), null, late => late.discard());
+  return space ?? memorySpace();
 }
 
 function memorySpace() {
@@ -1492,7 +1746,7 @@ function memorySpace() {
     },
     async read(region) {
       const blob = blobs.get(region.store);
-      if (blob === undefined) throw new Error(`The kept bytes '${region.store}' are missing.`);
+      if (blob === undefined) throw Object.assign(new Error(`The kept bytes '${region.store}' are missing.`), { code: 'kept-bytes-missing' });
       return blobBytes(blob, region.offset, region.offset + region.byteLength);
     },
     async finish(_manifest, used) {
@@ -1507,11 +1761,55 @@ function memorySpace() {
       blobs.clear();
     },
     release() {},
+    /** The Blobs `finish` kept, by name: what another worker of the page opens without a copy (`handedStore`). */
+    blobs: () => new Map(blobs),
   };
   return space;
 }
 
-async function opfsSpace(parent, identity, environment, onDirectory, tab, upTo) {
+/**
+ * @typedef {Object} HandedStore - A store converted in memory, as one reader
+ *   worker of the page hands it to another (`handedStore`)
+ * @property {string} key - The digest of the identity of the file it is of (`identityDigest`)
+ * @property {Object} manifest - What a kept directory's manifest says of its objects (`whole`, `objects`)
+ * @property {Map<string, Blob>} blobs - Its bytes, which cross a `postMessage` without a copy
+ */
+
+/**
+ * The store a pass converted in memory (no storage here: `memorySpace`), to
+ * hand to another reader worker of the page. A catalog's listing reads a
+ * file that cannot be read in parts whole to count it; where nothing is
+ * kept in the storage, the opening that follows takes this instead of
+ * reading the file again (`anndata-reader-client.js`), as it finds the
+ * directory a listing kept where the storage is.
+ *
+ * @param {Object} space - A memory space, its pass complete (`finish`)
+ * @param {Object} identity - The file's identity
+ * @param {Object} manifest - The pass's manifest (`whole`, `objects`)
+ * @returns {Promise<HandedStore>}
+ */
+export async function handedStore(space, identity, manifest) {
+  return { key: await identityDigest(identity), manifest, blobs: space.blobs() };
+}
+
+/**
+ * The store of the file `identity` names among those handed to this pass
+ * (`handedStore`), as `findKeptStore` gives a kept one (`directory` null:
+ * it is in memory), or null.
+ *
+ * @param {HandedStore[]} handed
+ * @param {Object|null} identity
+ * @returns {Promise<{directory: null, manifest: Object, blobs: Map<string, Object>}|null>}
+ */
+export async function takeHandedStore(handed, identity) {
+  if (handed.length === 0 || identity === null || identity === undefined) return null;
+  const key = await identityDigest(identity);
+  const found = handed.find(store => store.key === key);
+  if (found === undefined) return null;
+  return { directory: null, manifest: found.manifest, blobs: new Map([...found.blobs].map(([name, blob]) => [name, blobReader(blob)])) };
+}
+
+async function opfsSpace(parent, identity, environment, onDirectory, tab, upTo, inTime) {
   const locks = environment.navigator?.locks;
   const catalog = keptCatalog(environment);
   const directory = await directoryFor(identity);
@@ -1522,11 +1820,11 @@ async function opfsSpace(parent, identity, environment, onDirectory, tab, upTo) 
   let derived;
   try {
     // The intent before the first byte: a tab that dies from here on leaves a directory a sweep can settle.
-    await catalog.begin({ path: pathOf(directory) });
+    await catalog.begin({ path: pathOf(directory), gives: upTo === OPTIONAL_COPY_RANK });
     folder = await parent.getDirectoryHandle(directory, { create: true });
     const derivedHandle = await folder.getFileHandle(DERIVED, { create: true });
-    if (typeof derivedHandle.createSyncAccessHandle !== 'function') throw new TypeError('No synchronous access handles.');
-    derived = await derivedHandle.createSyncAccessHandle();
+    if (typeof derivedHandle.createSyncAccessHandle !== 'function') throw new ContractError('sync-access-unavailable', 'No synchronous access handles.');
+    derived = await openSyncAccess(derivedHandle);
   } catch (error) {
     release();
     await removeDirectory(environment, directory);
@@ -1543,6 +1841,18 @@ async function opfsSpace(parent, identity, environment, onDirectory, tab, upTo) 
   // Each blob's page checksums, taken as it is written (in order).
   const sums = new Map([[DERIVED, new PageChecksums()]]);
   const fits = bytes => left === null || written + bytes <= left;
+  /**
+   * What the storage answers `question`, the opening of a file: a browser may
+   * give no answer to one, with nothing else wrong. A pass a person waits for
+   * waits for it as for every question of what they asked (`askStorage`), and
+   * ends without it; `late` lets go of an answer that comes after that.
+   */
+  const answered = async (question, late = null) => {
+    if (!inTime) return question();
+    const answer = await askStorage(environment, question, UNANSWERED, late);
+    if (answer === UNANSWERED) throw silentStorage();
+    return answer;
+  };
   /**
    * Room for `bytes` more when the estimate says they do not fit: the
    * copies that only spare later work make it (`room.js`), and the write is
@@ -1570,7 +1880,7 @@ async function opfsSpace(parent, identity, environment, onDirectory, tab, upTo) 
         const name = `p${next++}.bin`;
         let handle;
         try {
-          handle = await (await folder.getFileHandle(name, { create: true })).createSyncAccessHandle();
+          handle = await answered(async () => openSyncAccess(await folder.getFileHandle(name, { create: true })), late => late.close());
         } catch (error) {
           throw quotaError(error, written);
         }
@@ -1631,7 +1941,7 @@ async function opfsSpace(parent, identity, environment, onDirectory, tab, upTo) 
       if (region.store === DERIVED && open.has(derived)) {
         return readWhole(derived, allocateTypedArray(Uint8Array, region.byteLength, 'Converted bytes'), region.offset);
       }
-      const file = await (await folder.getFileHandle(region.store)).getFile();
+      const file = await answered(async () => (await folder.getFileHandle(region.store)).getFile());
       return blobBytes(file, region.offset, region.offset + region.byteLength);
     },
     async finish(manifest, used) {
@@ -1649,7 +1959,7 @@ async function opfsSpace(parent, identity, environment, onDirectory, tab, upTo) 
           await folder.removeEntry(name).catch(() => {});
           continue;
         }
-        const file = await (await folder.getFileHandle(name)).getFile();
+        const file = await answered(async () => (await folder.getFileHandle(name)).getFile());
         sizes[name] = file.size;
         if (!checked) {
           readers.set(name, blobReader(file));
@@ -1661,7 +1971,7 @@ async function opfsSpace(parent, identity, environment, onDirectory, tab, upTo) 
       }
       let checks;
       try {
-        checks = checked ? await writeChecks(folder, kept) : undefined;
+        checks = checked ? await writeChecks(folder, kept, answered) : undefined;
       } catch (error) {
         throw quotaError(error, written);
       }
@@ -1674,7 +1984,7 @@ async function opfsSpace(parent, identity, environment, onDirectory, tab, upTo) 
         checks,
       });
       try {
-        const manifestSize = await writeManifest(folder, whole);
+        const manifestSize = await writeManifest(folder, whole, answered);
         // With what the pass took from its first byte: what making it again costs.
         await catalog.complete(recordOf(directory, whole, { bytes: keptBytesOf(whole, manifestSize), costMs: Date.now() - began }));
       } catch (error) {
@@ -1691,7 +2001,8 @@ async function opfsSpace(parent, identity, environment, onDirectory, tab, upTo) 
         }
       }
       open.clear();
-      await removeDirectory(environment, directory);
+      const removed = () => removeDirectory(environment, directory);
+      await (inTime ? askStorage(environment, removed, undefined) : removed());
       release();
     },
     release() {
@@ -1721,7 +2032,7 @@ async function checkedJournal(folder, { manifest, size }, digest, tab, environme
   let data;
   try {
     // Its records before its bytes: a record names only bytes written before it.
-    records = new Uint8Array(await (await (await folder.getFileHandle(JOURNAL)).getFile()).arrayBuffer());
+    records = await wholeBytes(await (await folder.getFileHandle(JOURNAL)).getFile());
     data = await (await folder.getFileHandle(DERIVED)).getFile();
   } catch {
     return null;
@@ -1761,7 +2072,7 @@ async function journalSizes(folder, manifest, manifestSize) {
   try {
     const records = await (await folder.getFileHandle(JOURNAL)).getFile();
     const data = await (await folder.getFileHandle(DERIVED)).getFile();
-    const journal = parseKeptJournal(new Uint8Array(await records.arrayBuffer()), data.size);
+    const journal = parseKeptJournal(await wholeBytes(records), data.size);
     return journalSizesOf(manifest, journal, keptBytesOf(manifest, manifestSize, records.size + data.size));
   } catch {
     return { bytes: keptBytesOf(manifest, manifestSize), saves: 0 };
@@ -1845,13 +2156,13 @@ export async function openKeptJournal(identity, { environment = globalThis, tab 
     directory = await directoryFor(identity);
     release = await holdShared(locks, pathOf(directory));
     releaseWriting = await holdLock(locks, writingLock(pathOf(directory)), { mode: 'exclusive' });
-    await catalog.begin({ path: pathOf(directory) });
+    await catalog.begin({ path: pathOf(directory), gives: true });
     const folder = await parent.getDirectoryHandle(directory, { create: true });
     dataHandle = await folder.getFileHandle(DERIVED, { create: true });
     const recordHandle = await folder.getFileHandle(JOURNAL, { create: true });
-    if (typeof dataHandle.createSyncAccessHandle !== 'function') throw new TypeError('No synchronous access handles.');
-    data = await dataHandle.createSyncAccessHandle();
-    records = await recordHandle.createSyncAccessHandle();
+    if (typeof dataHandle.createSyncAccessHandle !== 'function') throw new ContractError('sync-access-unavailable', 'No synchronous access handles.');
+    data = await openSyncAccess(dataHandle);
+    records = await openSyncAccess(recordHandle);
     // First: the manifest keeps the directory; what it holds is what its records say.
     whole = await keptManifest(journalSaid(manifest), identity, {
       codeFingerprint: codeFingerprintOf(manifest),
@@ -1892,7 +2203,7 @@ export async function openKeptJournal(identity, { environment = globalThis, tab 
     left += await makeRoomByEstimate(environment, written + bytes - left, { upTo: OPTIONAL_COPY_RANK });
   };
   const append = async record => {
-    if (!open) throw new Error('The kept journal is closed.');
+    if (!open) throw Object.assign(new Error('The kept journal is closed.'), { code: 'kept-journal-closed' });
     await ensureRoom(record.length);
     try {
       writeWhole(records, record, recordEnd);
@@ -1951,7 +2262,7 @@ export async function openKeptJournal(identity, { environment = globalThis, tab 
   return {
     directory,
     async appendRange(key, start, bytes) {
-      if (!open) throw new Error('The kept journal is closed.');
+      if (!open) throw Object.assign(new Error('The kept journal is closed.'), { code: 'kept-journal-closed' });
       const offset = dataEnd;
       const record = rangeRecord(key, start, offset, bytes);
       await ensureRoom(bytes.length + record.length);

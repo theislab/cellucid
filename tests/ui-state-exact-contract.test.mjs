@@ -42,7 +42,7 @@ import {
 } from '../assets/js/app/state/managers/view-context-core.js';
 import {
   buildMergeTraversal,
-} from '../assets/js/app/ui/modules/community-annotation-voting-modal.js';
+} from '../assets/js/app/ui/modules/community-annotation/suggestion-merges.js';
 import {
   CategoryBuilder,
 } from '../assets/js/app/ui/category-builder.js';
@@ -174,6 +174,7 @@ test('field overlays preserve valid category-keyed centroid subsets by identity'
         getDisplayCategory(_source, _fieldKey, originalLabel) {
           return categoryRenames.get(originalLabel) ?? originalLabel;
         },
+        getCategoryOrder: () => null,
       },
       _deleteRegistry: {
         getRevision() {
@@ -250,12 +251,12 @@ test('active-field lookup publishes null or one exact owned field', () => {
   );
   assert.strictEqual(selected.getActiveField(), obsField);
 
-  for (const corrupt of [
-    { activeFieldSource: null, activeFieldIndex: 0 },
-    { activeFieldSource: 'unknown' },
-    { activeFieldSource: FieldSource.OBS, activeFieldIndex: -1 },
-    { activeFieldSource: FieldSource.OBS, activeVarFieldIndex: 0 },
-    { activeFieldSource: FieldSource.VAR, activeVarFieldIndex: 0 },
+  for (const [corrupt, code] of [
+    [{ activeFieldSource: null, activeFieldIndex: 0 }, 'active-field-none-indices'],
+    [{ activeFieldSource: 'unknown' }, 'active-field-source'],
+    [{ activeFieldSource: FieldSource.OBS, activeFieldIndex: -1 }, 'active-field-index'],
+    [{ activeFieldSource: FieldSource.OBS, activeVarFieldIndex: 0 }, 'active-field-inactive-index'],
+    [{ activeFieldSource: FieldSource.VAR, activeVarFieldIndex: 0 }, 'active-field-index'],
   ]) {
     const state = Object.assign(
       Object.create(FieldOverlayPublicMethods.prototype),
@@ -268,7 +269,7 @@ test('active-field lookup publishes null or one exact owned field', () => {
       },
       corrupt,
     );
-    assert.throws(() => state.getActiveField(), /active field|field source|field index/i);
+    assert.throws(() => state.getActiveField(), { code });
   }
 });
 
@@ -288,7 +289,7 @@ test('field overlay actions reject before mutation and preserve exact loader fai
   );
   assert.throws(
     () => state.renameField('rows', 0, 'renamed'),
-    /source.*exactly obs or var/i,
+    { code: 'field-source' },
   );
   assert.equal(continuous.key, 'score');
   assert.equal(Object.hasOwn(continuous, '_originalKey'), false);
@@ -312,7 +313,7 @@ test('field overlay actions reject before mutation and preserve exact loader fai
       newKey: 'score_copy',
       retry: true,
     }),
-    /Field duplicate options may contain only: newKey, signal \(unexpected: retry\)/i,
+    { code: 'record-keys' },
   );
   assert.equal(loadCalls, 0);
 
@@ -340,7 +341,7 @@ test('field overlay actions reject before mutation and preserve exact loader fai
   );
   assert.throws(
     () => restoreState.restoreField(FieldSource.OBS, 0),
-    /cannot restore.*visible field name exists/i,
+    { code: 'field-name-taken' },
   );
   assert.equal(deleted._isDeleted, true);
   assert.equal(restoreRegistryCalls, 0);
@@ -416,7 +417,7 @@ test('category builder treats zero cells as an exact disabled startup state', ()
     builder._state.pointCount = invalid;
     assert.throws(
       () => builder._syncDatasetAvailability(),
-      /non-negative pointCount/i,
+      { code: 'category-builder-point-count' },
     );
   }
 });
@@ -493,7 +494,7 @@ test('category builder previews exact membership and rejects invalid draft label
     Uint32Array.from([2, 5]);
   assert.throws(
     () => builder._computePreview(OverlapStrategy.FIRST),
-    /out-of-range cell index/i,
+    { code: 'page-membership-cell-outside' },
   );
 });
 
@@ -548,7 +549,7 @@ test('continuous color metadata preserves constant domains and rejects impossibl
 
   assert.throws(
     () => logState.setContinuousLogScale(0, true),
-    /requires at least one positive/i,
+    { code: 'color-log-no-positive' },
   );
   assert.equal(nonpositiveField._useLogScale, false);
   assert.deepEqual(
@@ -562,7 +563,7 @@ test('continuous color metadata preserves constant domains and rejects impossibl
   };
   assert.throws(
     () => colorState.ensureContinuousMetadata(inconsistentField),
-    /positive statistics do not match/i,
+    { code: 'color-statistics-differ' },
   );
   assert.equal(inconsistentField._continuousStats, undefined);
   assert.equal(inconsistentField._continuousFilter, undefined);
@@ -582,7 +583,7 @@ test('categorical color metadata rejects incomplete state without repairing it',
 
   assert.throws(
     () => state.ensureCategoryMetadata(fieldWithIncompleteColors),
-    /one RGB triplet per category/i,
+    { code: 'category-colors' },
   );
   assert.strictEqual(fieldWithIncompleteColors._categoryColors, incompleteColors);
 
@@ -596,7 +597,7 @@ test('categorical color metadata rejects incomplete state without repairing it',
   };
   assert.throws(
     () => state.ensureCategoryMetadata(fieldWithIncompleteVisibility),
-    /every category index exactly once/i,
+    { code: 'category-visibility-bytes' },
   );
   assert.strictEqual(
     fieldWithIncompleteVisibility._categoryVisible,
@@ -610,7 +611,7 @@ test('categorical color metadata rejects incomplete state without repairing it',
   };
   assert.throws(
     () => state.ensureCategoryMetadata(malformedVisibilityWithoutColors),
-    /every category index exactly once/i,
+    { code: 'category-visibility-bytes' },
   );
   assert.equal(malformedVisibilityWithoutColors._categoryColors, undefined);
   assert.equal(
@@ -640,7 +641,7 @@ test('categorical color metadata rejects incomplete state without repairing it',
   });
   assert.throws(
     () => coloringState.updateColorsCategorical(invalidCodeField),
-    /outside the category inventory/i,
+    { code: 'category-code-outside' },
   );
   assert.deepEqual(
     Array.from(coloringState.colorsArray),
@@ -678,7 +679,7 @@ test('centroid construction rejects unknown categories before changing render bu
 
   assert.throws(
     () => state.buildCentroidsForField(field, { viewId: 'live', layoutKey: 'X_umap_2d' }),
-    /unknown category/i,
+    { code: 'centroid-category-unknown' },
   );
   assert.strictEqual(state.centroidPositions, previousPositions);
   assert.strictEqual(state.centroidColors, previousColors);
@@ -713,7 +714,7 @@ test('highlight selections require exact target-view transparency', () => {
       0,
       undefined,
     ),
-    /transparency must be a Uint8Array with exactly 4 entries/i,
+    { code: 'visibility-mask-length' },
   );
   assert.throws(
     () => highlightStateMethods.getCellIndicesForCategory.call(
@@ -722,7 +723,7 @@ test('highlight selections require exact target-view transparency', () => {
       0,
       Float32Array.from([1, 1, 0, 1]),
     ),
-    /transparency must be a Uint8Array/i,
+    { code: 'visibility-mask-length' },
   );
   assert.throws(
     () => highlightStateMethods.getCellIndicesForCategory.call(
@@ -731,7 +732,7 @@ test('highlight selections require exact target-view transparency', () => {
       0,
       Uint8Array.from([1, 1, 0, 2]),
     ),
-    /entry 3 must be exactly 0 or 1/i,
+    { code: 'visibility-mask-value' },
   );
 
   const transparency = Uint8Array.from([1, 1, 0, 1]);
@@ -843,7 +844,7 @@ test('an exact zero-cell observation generation owns valid empty visibility', ()
   state.obsData = { count: 0, fields: [{ key: 'impossible' }] };
   assert.throws(
     () => state.computeGlobalVisibility(),
-    /exact empty observation generation/i,
+    { code: 'visibility-empty-generation' },
   );
 });
 
@@ -902,6 +903,7 @@ test('view switching moves cell masks between views and rejects invalid targets 
     },
     updateFilterSummary() {},
     _notifyVisibilityChange() {},
+    emit() {},
   };
 
   const liveMask = Uint8Array.from(state.cellVisibilityMask);
@@ -958,15 +960,15 @@ test('view switching moves cell masks between views and rejects invalid targets 
 
   assert.throws(
     () => state.setActiveView(''),
-    /non-empty string/i,
+    { code: 'view-context-active-id' },
   );
   assert.throws(
     () => state.setActiveView('missing-view'),
-    /does not exist/i,
+    { code: 'view-context-missing' },
   );
   assert.throws(
     () => state.setActiveView(1),
-    /non-empty string/i,
+    { code: 'view-context-active-id' },
   );
   assert.equal(state.activeViewId, activeViewBeforeFailure);
   assert.strictEqual(state.cellVisibilityMask, activeMaskBeforeFailure);
@@ -1022,7 +1024,7 @@ test('visibility preflight rejects corrupt codes before changing view transparen
 
   assert.throws(
     () => state.computeGlobalVisibility(),
-    /outside the category inventory/i,
+    { code: 'category-code-outside' },
   );
   assert.deepEqual(
     Array.from(state.categoryTransparency),
@@ -1052,7 +1054,7 @@ test('category editing rejects non-typed codes before mutating its source field'
       editInPlace: false,
       unassignedLabel: 'unassigned',
     }),
-    /Uint8Array, Uint16Array or Uint32Array/i,
+    { code: 'category-edit-codes' },
   );
   assert.deepEqual(sourceField.categories, ['alpha', 'beta']);
   assert.deepEqual(sourceField.codes, [0, 1]);
@@ -1089,7 +1091,7 @@ test('category transforms preserve primitive identity and reject corrupt codes',
       merged.mapping,
       merged.categories.length,
     ),
-    /outside the old category inventory/i,
+    { code: 'category-code-outside' },
   );
   assert.throws(
     () => buildDeleteToUnassignedTransform(
@@ -1097,7 +1099,7 @@ test('category transforms preserve primitive identity and reject corrupt codes',
       0,
       { unassignedLabel: ' Unassigned ' },
     ),
-    /nonempty trimmed unassignedLabel/i,
+    { code: 'category-unassigned-label' },
   );
 });
 
@@ -1139,7 +1141,7 @@ test('highlight-page fields require exact labels and serialize the valid current
       overlapLabel: '',
       intersectionLabels: {},
     }, state),
-    /Page 0 must contain exactly pageId and label/i,
+    { code: 'page-field-page' },
   );
   assert.equal(registry.getAllFields().length, 0);
 
@@ -1224,7 +1226,7 @@ test('intersection fields require every exact user label and never invent or ren
 
   assert.throws(
     () => registry.createFromPages(options, state),
-    /name every combination of pages that holds cells exactly once/i,
+    { code: 'user-field-intersection-labels' },
   );
   assert.equal(registry.getAllFields().length, 0);
 
@@ -1246,7 +1248,7 @@ test('intersection fields require every exact user label and never invent or ren
       ...options,
       intersectionLabels: { '0+1': 'A' },
     }, state),
-    /duplicates a category label/i,
+    { code: 'page-field-intersection-label-twice' },
   );
   assert.equal(duplicateRegistry.getAllFields().length, 0);
 });
@@ -1276,7 +1278,7 @@ test('highlight-page creation rejects duplicate visible field names before regis
       overlapLabel: '',
       intersectionLabels: {},
     }),
-    /visible observation field.*already exists/i,
+    { code: 'field-name-taken' },
   );
   assert.equal(registryCalls, 0);
   assert.equal(state.obsData.fields.length, 1);
@@ -1334,7 +1336,7 @@ test('user-defined categorical state preserves exact primitive category identity
       codes: Uint8Array.from([0, 0, 0]),
       source: FieldSource.OBS,
     }, state),
-    /finite/i,
+    { code: 'category-label-number' },
   );
   assert.equal(registry.getAllFields().length, 1);
 });
@@ -1446,13 +1448,13 @@ test('categorical upsert replaces stale derived metadata as one exact update', (
       categories: ['Old', 'New'],
       codes: Uint8Array.from([0, 2]),
     }),
-    /outside the category inventory/i,
+    { code: 'field-code-outside' },
   );
   assert.deepEqual(created.field.categories, categoriesBeforeFailure);
   assert.strictEqual(created.field.codes, codesBeforeFailure);
   assert.throws(
     () => registry.updateField(created.id, { unsupported: true }),
-    /unsupported user-defined field update/i,
+    { code: 'user-field-update-key' },
   );
 });
 
@@ -1490,7 +1492,7 @@ test('community merge traversal is deterministic and rejects duplicate or cyclic
       targetSuggestionId: 'suggestion-target',
       merges: [mergeA, { ...mergeA }],
     }),
-    /duplicate source/i,
+    { code: 'merge-source-twice' },
   );
   assert.throws(
     () => buildMergeTraversal({
@@ -1506,7 +1508,7 @@ test('community merge traversal is deterministic and rejects duplicate or cyclic
         },
       ],
     }),
-    /cycle/i,
+    { code: 'merge-cycle' },
   );
 });
 

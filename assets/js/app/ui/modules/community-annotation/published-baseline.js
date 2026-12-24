@@ -10,18 +10,28 @@
  *   written). It counts only while that SHA is the one the session knows for
  *   the file (`session.getRemoteFileShas()`), so a cleared cache or a Publish
  *   from another device makes it unknown until the next Pull, never wrong.
+ * - **The repository's settings and merges** (`annotations/config.json`, the
+ *   open dataset's part of `annotations/moderation/merges.json`) are kept
+ *   beside it the same way, each under its own SHA: what an author's changes
+ *   here are told from, by the "not published" line and by a Pull
+ *   (`community-annotations/author-changes.js`).
  * - **What is not published** (`pendingChangesOf`): the person's own view
  *   now (`session.buildUserFileDocument`) against the published view, item
  *   by item (a vote, a suggestion, a comment, a deletion, the profile), and,
- *   for an author, the repository settings and merges against what the last
- *   Pull read. The panel says it in one line ("3 changes not published ·
+ *   for an author, the repository settings and merges against the
+ *   repository's. The panel says it in one line ("3 changes not published ·
  *   Publish"), and an agent's `annotation.publish` says it in its question
  *   (only its votes and suggestions are published; the rest stays here).
+ * - **What an agent publishes**: the file as published plus its votes and
+ *   suggestions (`withChanges`), the votes set here too (`setMyVote`), or
+ *   one refusal for all it may not (`refusedTogether`).
  *
  * @module ui/modules/community-annotation/published-baseline
  */
 
+import { ActionRefused } from '../../../actions/dispatcher.js';
 import { toPublishedViewKey } from '../../../community-annotations/cache-scope.js';
+import { ANNOTATION_MERGES_PATH } from '../../../community-annotations/file-cache.js';
 import { formatCountOf } from '../../../../utils/format-units.js';
 import { webStorage } from '../../../../utils/web-storage.js';
 
@@ -30,8 +40,38 @@ export function ownUserFilePath(githubUserId) {
   return `annotations/users/ghid_${githubUserId}.json`;
 }
 
+const CONFIG_PATH = 'annotations/config.json';
+
 function storage() {
   return webStorage('localStorage');
+}
+
+/** The record read last and the text it was read from: every render asks, and a record is parsed once. */
+let read = { text: null, record: null };
+
+/** What is kept for one cache scope, or null: read only. */
+function kept(scope) {
+  const key = toPublishedViewKey(scope);
+  if (key === null) return null;
+  try {
+    const text = storage()?.getItem(key) ?? null;
+    if (text === null) return null;
+    if (text !== read.text) read = { text, record: JSON.parse(text) };
+    return read.record;
+  } catch {
+    return null;
+  }
+}
+
+/** Keep `parts` for one cache scope, beside what is kept of the others. */
+function keep(scope, parts) {
+  const key = toPublishedViewKey(scope);
+  if (key === null) return;
+  try {
+    storage()?.setItem(key, JSON.stringify({ ...kept(scope), ...parts }));
+  } catch {
+    // A browser that keeps no site data: the line stays unknown after a reload.
+  }
 }
 
 /**
@@ -41,13 +81,7 @@ function storage() {
  *   `view` null: nothing is published yet
  */
 export function setPublishedBaseline(scope, { sha, view }) {
-  const key = toPublishedViewKey(scope);
-  if (key === null) return;
-  try {
-    storage()?.setItem(key, JSON.stringify({ sha: sha ?? null, view: view ?? null }));
-  } catch {
-    // A browser that keeps no site data: the line stays unknown after a reload.
-  }
+  keep(scope, { sha: sha ?? null, view: view ?? null });
 }
 
 /**
@@ -59,29 +93,43 @@ export function setPublishedBaseline(scope, { sha, view }) {
  * @returns {object|null|undefined}
  */
 export function publishedBaseline(scope, remoteShas) {
-  const key = toPublishedViewKey(scope);
-  if (key === null || !Number.isSafeInteger(scope?.userId)) return undefined;
-  let kept;
-  try {
-    kept = JSON.parse(storage()?.getItem(key) ?? 'null');
-  } catch {
-    return undefined;
-  }
-  if (kept === null || typeof kept !== 'object') return undefined;
+  if (!Number.isSafeInteger(scope?.userId)) return undefined;
+  const record = kept(scope);
   const known = remoteShas?.[ownUserFilePath(scope.userId)] ?? null;
-  if ((kept.sha ?? null) !== known) return undefined;
-  return kept.view ?? null;
+  if (record?.view === undefined || record.sha !== known) return undefined;
+  return record.view;
 }
 
-/** Forget the published view of one cache scope (its local cache cleared). */
+/** Forget the published view of one cache scope (the person's file could not be read). */
 export function clearPublishedBaseline(scope) {
-  const key = toPublishedViewKey(scope);
-  if (key === null) return;
-  try {
-    storage()?.removeItem(key);
-  } catch {
-    // Nothing kept.
-  }
+  keep(scope, { sha: undefined, view: undefined });
+}
+
+/**
+ * Keep the repository's settings, its merges or both for one cache scope, as
+ * a Pull read them or a Publish wrote them; one not given stays as kept.
+ * @param {{datasetId: string, repoRef: string, userId: number}} scope
+ * @param {{config?: {sha: string, document: object}, merges?: {sha: string|null, list: object[]}|null}} parts -
+ *   `merges`: the open dataset's (`sha` null: the repository has no merges
+ *   file), or null when its file could not be read
+ */
+export function setRepositoryBaseline(scope, parts) {
+  keep(scope, parts);
+}
+
+/**
+ * The repository's settings and merges as this browser was last in step with
+ * them, each undefined when not known.
+ * @param {{datasetId: string, repoRef: string, userId: number}} scope
+ * @param {Record<string, string>} remoteShas - the session's known SHAs
+ * @returns {{config: object|undefined, merges: object[]|undefined}}
+ */
+export function repositoryBaseline(scope, remoteShas) {
+  const { config, merges } = kept(scope) ?? {};
+  return {
+    config: config && config.sha === remoteShas?.[CONFIG_PATH] ? config.document : undefined,
+    merges: merges && merges.sha === (remoteShas?.[ANNOTATION_MERGES_PATH] ?? null) ? merges.list : undefined,
+  };
 }
 
 /** JSON with every object's keys in code-unit order, so two equal values read the same whatever order built them. */
@@ -139,8 +187,8 @@ const PROFILE_FIELDS = Object.freeze(['displayName', 'title', 'orcid', 'linkedin
  *
  * @param {{local: object, published: object|null|undefined, settingsChanged?: boolean, mergesChanged?: number}} input -
  *   `local` and `published`: user-document views (`assertUserDocument`);
- *   `settingsChanged`: an author's repository settings differ from the last
- *   Pull's; `mergesChanged`: how many merges an author changed
+ *   `settingsChanged`: an author's repository settings differ from the
+ *   repository's; `mergesChanged`: how many merges an author changed
  * @returns {{votes: number, suggestions: number, comments: number, deletions: number, profile: number,
  *   settings: number, merges: number, total: number}|null}
  */
@@ -191,6 +239,41 @@ export function pendingDetail(counts) {
     .filter(([kind]) => counts[kind] > 0)
     .map(([kind, one, many]) => formatCountOf(counts[kind], one, many))
     .join(', ');
+}
+
+/**
+ * What an agent's `annotation.publish` is refused with when any of its
+ * changes is: every refusal said, each after the change it is about.
+ * Refusals of one kind keep that kind, by the first one's code, so a caller
+ * that acts on the kind (`unavailable`: ask again later) still can; kinds
+ * that differ are `community-several-refusals`.
+ *
+ * @param {Array<{what: string|null, error: ActionRefused}>} problems - at
+ *   least one; `what`: the change refused, null for a refusal of several
+ * @param {{type: string, changes: number}} call - its action, and how many changes it asked for
+ * @returns {ActionRefused}
+ */
+export function refusedTogether(problems, { type, changes }) {
+  const kinds = new Set(problems.map(problem => problem.error.kind));
+  const said = problems.map(({ what, error }) => (what === null ? error.marked : `${what}: ${error.marked}`));
+  return new ActionRefused(
+    `${said.join(' ')}${changes > 1 ? ' Nothing of this call was published.' : ''}`,
+    { code: kinds.size === 1 ? problems[0].error.code : 'community-several-refusals', type },
+  );
+}
+
+/**
+ * Set the person's vote on one suggestion to `direction` (null takes it
+ * back), whatever it is now: `session.vote` toggles, as the voting dialog's
+ * ▲ and ▼ do, so the vote is read right before it is given.
+ *
+ * @param {object} session - the community annotation session
+ * @param {{fieldKey: string, category: string, suggestionId: string, direction: 'up'|'down'|null}} vote
+ */
+export function setMyVote(session, { fieldKey, category, suggestionId, direction }) {
+  const standing = session.getMyVoteDirect(fieldKey, category, suggestionId);
+  if (standing === direction) return;
+  session.vote(fieldKey, category, suggestionId, direction ?? standing);
 }
 
 /**

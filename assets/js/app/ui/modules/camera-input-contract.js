@@ -2,6 +2,8 @@
  * Exact option validation for camera command boundaries.
  */
 
+import { ContractError } from '../../../utils/errors.js';
+
 /**
  * Read a required one-field boolean options object.
  *
@@ -19,7 +21,7 @@ export function readCameraBooleanOption(options, property, label) {
     !Object.hasOwn(options, property) ||
     typeof options[property] !== 'boolean'
   ) {
-    throw new TypeError(`${label} requires an exact boolean "${property}" option.`);
+    throw new ContractError('camera-input-boolean', `${label} requires an exact boolean "${property}" option.`);
   }
   return options[property];
 }

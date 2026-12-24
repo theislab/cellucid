@@ -3,7 +3,10 @@
 # (scripts/generate-palantir-reference.py); fa2_modified 0.4, the ForceAtlas2
 # scanpy's tl.draw_graph calls (scripts/generate-embedding-reference.py
 # --forceatlas2); harmonypy 2.1.0, harmony's LISI per cell
-# (harmonypy.compute_lisi; scripts/generate-lisi-reference.py); scib 1.1.7,
+# (harmonypy.compute_lisi; scripts/generate-lisi-reference.py) and its
+# correction (harmonypy.run_harmony; scripts/generate-integration-reference.py,
+# which runs scanpy's ComBat and bbknn 1.6.0 beside it, so that one environment
+# holds the three corrections); scib 1.1.7,
 # whose ilisi_graph and clisi_graph are the lines batch mixing answers
 # (scripts/generate-method-lines.py runs them here: scib requires the GPL
 # igraph and leidenalg, so it cannot enter compute-references). It is never
@@ -11,34 +14,41 @@
 # Palantir's source is read as a reference for what its paper leaves open, as
 # each kernel's header cites; fa2_modified's is not read (ForceAtlas2 is built
 # from its paper), nor harmonypy's (LISI's arithmetic is read from scib's MIT
-# source). Nothing of any of them is copied or translated into Cellucid. It
+# source; Harmony's steps are its papers', and what they leave open is
+# measured on what harmonypy returns). bbknn is MIT and scanpy BSD: both are
+# read. Nothing of any of them is copied or translated into Cellucid. It
 # is kept apart from compute-references.lock so that no GPL package enters
 # that environment.
 #
 # Built by .environments/bootstrap.sh palantir-ref with CPython 3.12.13:
 #   python -m pip install --no-deps --requirement scripts/palantir-reference.lock
-# scib's wheel carries its graph LISI's C++ helper built for Linux x86-64
-# only; the bootstrap compiles it from the wheel's knn_graph.cpp as scib's
-# README says (c++ -std=c++11 -O3).
+# scib's wheel carries its graph LISI's C++ helper built for Linux x86-64,
+# which runs as shipped. annoy (bbknn's approximate search) has no wheel on
+# PyPI for Linux: the layer's yaml installs conda-forge's build of the version
+# below first, so pip finds it there and compiles nothing.
 #
 # Resolved once from this request, then frozen here whole, because the
 # references compare Palantir's outputs over seeds and roots:
 #   palantir==1.4.6 igraph fa2_modified==0.4 harmonypy==2.1.0 scib==1.1.7
+#   bbknn==1.6.0
 # fa2_modified needs only numpy, scipy and tqdm, and harmonypy only numpy;
-# scib added Deprecated, leidenalg, pydot and scikit-misc: adding them moved
-# no other version.
+# scib added Deprecated, leidenalg, pydot and scikit-misc, and bbknn added
+# annoy and Cython: adding them moved no other version.
 # To move a version: change the request, install it into a fresh venv,
 # replace the list below with its `pip freeze`, rebuild, and regenerate every
 # fixture generate-palantir-reference.py, generate-embedding-reference.py
-# --forceatlas2, generate-lisi-reference.py and generate-method-lines.py
-# write.
+# --forceatlas2, generate-lisi-reference.py, generate-integration-reference.py
+# and generate-method-lines.py write.
 anndata==0.13.4
 annotated-types==0.8.0
+annoy==1.17.3
 array-api-compat==1.16.0
+bbknn==1.6.0
 certifi==2026.11.20
 cloudpickle==3.1.3
 contourpy==1.4.0
 cycler==0.12.1
+Cython==3.3.2
 Deprecated==3.0.1
 donfig==0.8.1.post1
 fa2_modified==0.4

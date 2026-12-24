@@ -7,6 +7,7 @@ import { DataStateExpressionMethods } from '../../assets/js/app/state/managers/e
 import { DataStateMappingMethods } from '../../assets/js/app/state/managers/mapping-manager.js';
 import { DataStateMappingGroupMethods } from '../../assets/js/app/state/managers/mapping-groups.js';
 import { DataStateVarAxisMethods } from '../../assets/js/app/state/managers/var-axis.js';
+import { DataStateModalityFeatureMethods } from '../../assets/js/app/state/managers/modality-features.js';
 import { DataStateLatentSpaceMethods } from '../../assets/js/app/state/managers/latent-space.js';
 
 /**
@@ -24,6 +25,7 @@ export function installDataMappingMethods(
     DataStateVarAxisMethods,
     DataStateLatentSpaceMethods,
     DataStateExpressionMethods,
+    DataStateModalityFeatureMethods,
   ]) {
     const descriptors = Object.getOwnPropertyDescriptors(methods.prototype);
     delete descriptors.constructor;

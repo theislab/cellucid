@@ -12,7 +12,8 @@
  * touches two rows.
  *
  * The list follows the ARIA combobox/listbox pattern: focus stays in the
- * input, the active entry is announced through `aria-activedescendant`, and
+ * input (the list is no Tab stop, and a press in it moves no focus), the
+ * active entry is announced through `aria-activedescendant`, and
  * each built option carries its position in the whole list
  * (`aria-posinset`/`aria-setsize`), since most of the list is not built.
  * The active entry has the `active` class; which entry is the chosen value
@@ -36,6 +37,8 @@ const ESTIMATED_ROW_HEIGHT = 24;
  * @param {(index: number) => HTMLElement} options.buildOption - Builds the
  *   option of entry `index` (its text, classes and data); the list adds its
  *   id, role, ARIA position and active state.
+ * @param {() => void} options.onLeave - Called when the focus goes elsewhere
+ *   than the input and the list (Tab, a press elsewhere): the list closes.
  * @param {((index: number) => void)|null} [options.onActive] - Called with an
  *   entry each time it becomes active (prefetch on intent).
  * @param {AbortSignal} [options.signal] - Removes the list's listeners when
@@ -46,6 +49,7 @@ export function createWindowedListbox({
   listbox,
   idPrefix,
   buildOption,
+  onLeave,
   onActive = null,
   signal = undefined,
 }) {
@@ -54,6 +58,9 @@ export function createWindowedListbox({
   }
   if (typeof buildOption !== 'function') {
     throw new TypeError('Windowed listbox requires buildOption(index).');
+  }
+  if (typeof onLeave !== 'function') {
+    throw new TypeError('Windowed listbox requires onLeave().');
   }
   if (onActive !== null && typeof onActive !== 'function') {
     throw new TypeError('Windowed listbox onActive must be a function or null.');
@@ -73,6 +80,8 @@ export function createWindowedListbox({
   input.setAttribute('role', 'combobox');
   input.setAttribute('aria-autocomplete', 'list');
   listbox.setAttribute('role', 'listbox');
+  // An engine makes a list that scrolls a Tab stop of its own unless it says otherwise.
+  listbox.setAttribute('tabindex', '-1');
 
   function createSpacer() {
     const spacer = ownerDocument.createElement('div');
@@ -80,6 +89,14 @@ export function createWindowedListbox({
     spacer.setAttribute('aria-hidden', 'true');
     spacer.style.height = '0px';
     return spacer;
+  }
+
+  function createNote(text) {
+    const note = ownerDocument.createElement('div');
+    note.className = 'dropdown-note';
+    note.setAttribute('aria-hidden', 'true');
+    note.textContent = text;
+    return note;
   }
 
   /** One built option's height, measured once one is laid out. */
@@ -218,11 +235,13 @@ export function createWindowedListbox({
 
   /**
    * List `entryCount` entries from the top, none active; the first page is
-   * built.
+   * built. `note`: a line about the list, kept in sight below its entries. It
+   * is no entry, so its owner says it to a screen reader.
    *
    * @param {number} entryCount
+   * @param {{note?: string|null}} [said]
    */
-  function reset(entryCount) {
+  function reset(entryCount, { note = null } = {}) {
     if (!Number.isSafeInteger(entryCount) || entryCount < 0) {
       throw new TypeError('Windowed listbox entry count must be a non-negative safe integer.');
     }
@@ -240,7 +259,7 @@ export function createWindowedListbox({
       listbox.replaceChildren();
       return;
     }
-    listbox.replaceChildren(topSpacer, bottomSpacer);
+    listbox.replaceChildren(topSpacer, bottomSpacer, ...(note === null ? [] : [createNote(note)]));
     showRange(0, PAGE_ENTRIES);
   }
 
@@ -290,6 +309,14 @@ export function createWindowedListbox({
     }
     return false;
   }
+
+  listbox.addEventListener('mousedown', event => event.preventDefault(), { signal });
+  const leave = event => {
+    if (event.relatedTarget !== input && !listbox.contains(event.relatedTarget)) onLeave();
+  };
+  input.addEventListener('focusout', leave, { signal });
+  // A message shown in the list may hold a button (`showMessage`).
+  listbox.addEventListener('focusout', leave, { signal });
 
   // Scrolling builds the entries that come into view: the next or previous
   // page near the built ones' ends, or a new range where a dragged scroll bar

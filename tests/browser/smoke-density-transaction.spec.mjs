@@ -314,7 +314,7 @@ test('GPU smoke density discards a failed pipeline cache before the next build',
           { colors: new Uint8Array(4).fill(255), dimension: 3, gamma: 0.7, gridSize: 8 },
         );
       } catch (error) {
-        firstFailure = error instanceof Error ? error.message : String(error);
+        firstFailure = { code: error?.code ?? null, message: String(error?.message ?? error) };
       }
       secondCandidate = buildDensityTextureGPU(
         gl,
@@ -340,7 +340,7 @@ test('GPU smoke density discards a failed pipeline cache before the next build',
     secondBuildSucceeded: true,
     webglError: 0,
   });
-  expect(proof.firstFailure).toMatch(/corner buffer upload.*0x501/i);
+  expect(proof.firstFailure).toEqual({ code: 'webgl-error', message: expect.stringMatching(/corner buffer upload.*0x501/i) });
 });
 
 test('failed GPU smoke builds restore exact GL state and release every resource', async ({
@@ -663,9 +663,9 @@ test('the viewer publishes a smoke volume atomically, then gives it up when the 
         throw new Error('Viewer smoke transaction fixture is unavailable');
       }
       const notifications = getNotificationCenter();
-      const originalComplete = notifications.completeCalculation;
+      const originalComplete = notifications.complete;
       let volumeVisibleAtCompletion = null;
-      notifications.completeCalculation = function (...args) {
+      notifications.complete = function (...args) {
         volumeVisibleAtCompletion = viewer.hasSmokeVolume();
         return Reflect.apply(originalComplete, this, args);
       };
@@ -676,7 +676,7 @@ test('the viewer publishes a smoke volume atomically, then gives it up when the 
           { colors: new Uint8Array(8).fill(255), dimension: 3, gamma: 0.7, gridSize: 8 },
         );
       } finally {
-        notifications.completeCalculation = originalComplete;
+        notifications.complete = originalComplete;
       }
 
       const originalCopyTexSubImage3D = gl.copyTexSubImage3D;
@@ -770,7 +770,7 @@ test('the viewer publishes a smoke volume atomically, then gives it up when the 
       cacheAlreadyInvalidated: true,
     });
     // The context is away and the viewer waits for it back
-    // (graphics-context-restore.spec.mjs): restoring, no Reload.
+    // (graphics-context-restore.spec.mjs): restoring, Reload offered from the start.
     await expect(page.locator('#graphics-reset-dialog')).toBeVisible();
     await expect(page.locator('#graphics-reset-dialog')).toContainText(
       'The graphics were reset by the browser. Restoring them',
@@ -780,7 +780,7 @@ test('the viewer publishes a smoke volume atomically, then gives it up when the 
         name: 'Reload',
         exact: true,
       }),
-    ).toBeHidden();
+    ).toBeVisible();
     const retirementFailure = await page.evaluate(async () => {
       try {
         await window._cellucidDispose();

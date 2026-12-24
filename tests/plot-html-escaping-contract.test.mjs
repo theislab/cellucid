@@ -55,7 +55,7 @@ globalThis.document = {
 globalThis.MutationObserver = class {
   observe() {}
 };
-const SIZED_CONTAINER = Object.freeze({ clientWidth: 720, clientHeight: 380 });
+const SIZED_CONTAINER = Object.freeze({ clientWidth: 720, clientHeight: 380, style: { setProperty() {} } });
 
 // Hostile-but-plausible dataset strings.
 const HOSTILE_GENE = '<span style="color:red">X</span>';
@@ -75,6 +75,12 @@ function loadPlotType(name) {
   return import(new URL(`${name}.js`, PLOT_TYPES)).then(module => module.default);
 }
 
+/** The legend's key of the categories the pages name (`DataLayer.categoryKeyOf`). */
+const HOSTILE_KEY = [
+  { value: HOSTILE_CATEGORY, name: HOSTILE_CATEGORY, color: 'rgb(230,159,0)' },
+  { value: 'B cell', name: 'B cell', color: 'rgb(86,180,233)' },
+];
+
 function categoricalPage(pageName = HOSTILE_PAGE) {
   return {
     pageId: 'page-1',
@@ -82,7 +88,8 @@ function categoricalPage(pageName = HOSTILE_PAGE) {
     cellCount: 3,
     values: [HOSTILE_CATEGORY, 'B cell', HOSTILE_CATEGORY],
     cellIndices: Uint32Array.from([0, 1, 2]),
-    variableInfo: { name: HOSTILE_FIELD, kind: 'category' }
+    variableInfo: { name: HOSTILE_FIELD, kind: 'category' },
+    categoryKey: HOSTILE_KEY
   };
 }
 
@@ -200,7 +207,7 @@ test('categorical heatmap escapes both axis coordinate arrays', async () => {
   const heatmap = await loadPlotType('heatmap');
   const pageData = [categoricalPage()];
 
-  const traces = heatmap.buildTraces(pageData, heatmap.defaultOptions);
+  const traces = heatmap.buildTraces(pageData, heatmap.defaultOptions, null, { width: 720, height: 380 });
   assert.deepEqual(traces[0].x, [HOSTILE_PAGE_ESCAPED]);
   assert.ok(traces[0].y.includes(HOSTILE_CATEGORY_ESCAPED));
   assert.ok(!traces[0].y.includes(HOSTILE_CATEGORY));
@@ -242,20 +249,25 @@ test('gene heatmap escapes gene and group labels on both the trace and the ticks
     showColDendrogram: false
   };
 
-  const traces = geneHeatmap.buildTraces(data, options);
+  // Too small for the names whole: they are cut.
+  const box = { width: 300, height: 220 };
+  const traces = geneHeatmap.buildTraces(data, options, null, box);
   assert.deepEqual(traces[0].x, [HOSTILE_GENE_ESCAPED, 'ACTB']);
   assert.deepEqual(traces[0].y, [HOSTILE_CATEGORY_ESCAPED, 'B cell']);
 
-  const layout = geneHeatmap.buildLayout(data, options);
+  const layout = geneHeatmap.buildLayout(data, options, null, box);
   // tickvals address category coordinates, so they must equal the escaped
   // strings the trace publishes or every tick would be dropped.
   assert.deepEqual(layout.xaxis.tickvals, traces[0].x);
   for (const label of layout.xaxis.ticktext) {
     assert.ok(!label.includes('<span'), `raw markup in tick label ${JSON.stringify(label)}`);
   }
-  // Truncation runs on the raw label, so the visible length stays correct and
-  // no HTML entity is cut in half.
-  assert.deepEqual(layout.xaxis.ticktext, ['&lt;span s…/span&gt;', 'ACTB']);
+  const { escapeHtml, unescapeHtml } = await import('../assets/js/app/utils/dom-utils.js');
+  // The raw label is cut, so its length is what is seen and no HTML entity is cut in half.
+  const [cut, whole] = layout.xaxis.ticktext;
+  assert.equal(whole, 'ACTB');
+  assert.match(cut, /^&lt;span.*…$/);
+  assert.equal(escapeHtml(unescapeHtml(cut)), cut);
 });
 
 test('gene heatmap escapes untruncated sparse tick labels', async () => {
@@ -278,7 +290,7 @@ test('gene heatmap escapes untruncated sparse tick labels', async () => {
     showColDendrogram: false
   };
 
-  const layout = geneHeatmap.buildLayout(data, options);
+  const layout = geneHeatmap.buildLayout(data, options, null, { width: 720, height: 380 });
   assert.equal(layout.xaxis.tickvals[0], HOSTILE_GENE_ESCAPED);
   for (const label of layout.xaxis.ticktext) {
     assert.ok(!label.includes('<span'), `raw markup in tick label ${JSON.stringify(label)}`);
@@ -301,6 +313,7 @@ test('scatter plot escapes axis titles, trace names, and category legend entries
       xValues: [1, 2, 3, 4],
       yValues: [2, 3, 4, 5],
       colorValues: [HOSTILE_CATEGORY, HOSTILE_CATEGORY, 'B cell', 'B cell'],
+      categoryKey: HOSTILE_KEY,
       r: 0.9,
       rSquared: 0.81,
       pValue: 0.001,
@@ -319,7 +332,7 @@ test('scatter plot escapes axis titles, trace names, and category legend entries
   assertEscaped(layout.yaxis.title.text, HOSTILE_GENE_ESCAPED, HOSTILE_GENE);
   assertEscaped(layout.annotations[0].text, HOSTILE_PAGE_ESCAPED, HOSTILE_PAGE);
 
-  const categoryTrace = traces.find(trace => trace.legendgroup === HOSTILE_CATEGORY);
+  const categoryTrace = traces.find(trace => trace.legendgroup === `category:${HOSTILE_CATEGORY}`);
   assert.ok(categoryTrace, 'expected one trace per color category');
   assertEscaped(categoryTrace.name, HOSTILE_CATEGORY_ESCAPED, HOSTILE_CATEGORY);
 
@@ -346,7 +359,7 @@ test('scatter plot escapes the page name on the density and plain marker traces'
       xValues,
       yValues
     }],
-    { ...scatterplot.defaultOptions, showTrendline: false, showR2: false, densityThreshold: 10 },
+    { ...scatterplot.defaultOptions, showTrendline: false, showR2: false, showDensity: true },
     { ...SIZED_CONTAINER },
     null
   );
@@ -386,7 +399,7 @@ test('benign names and internal literals are never double-escaped', async () => 
   assert.equal(densityLayout.xaxis.title, 'total_counts');
   assert.equal(densityLayout.yaxis.title, 'Density');
 
-  const heatmapTraces = heatmap.buildTraces([benignCategorical], heatmap.defaultOptions);
+  const heatmapTraces = heatmap.buildTraces([benignCategorical], heatmap.defaultOptions, null, { width: 720, height: 380 });
   assert.equal(heatmapTraces[0].hovertemplate, '%{y}<br>%{x}: %{z:.1f}<extra></extra>');
   assert.deepEqual(heatmapTraces[0].y, ['T cell', 'B cell']);
 
@@ -407,7 +420,6 @@ test('the camera path\'s keyframe list draws a person\'s keyframe labels as text
     // What a reader of the list sees, every character of the label as itself.
     const text = 'Beta &quot;cells&quot; &#39;one&#39; &lt;b&gt;&amp;amp;';
     assert.ok(html.includes(`>${text}</button>`), html);
-    assert.ok(html.includes(`title="${text} (click to rename)"`), html);
     assert.ok(html.includes(`aria-label="Rename keyframe ${text}"`), html);
     assert.ok(!html.includes(label) && !html.includes('<b>'), 'the label is never markup');
   } finally {

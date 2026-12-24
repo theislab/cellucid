@@ -14,5 +14,5 @@
     "allowUnusedLabels": false,
     "noUnusedLocals": true
   },
-  "include": ["assets/js/**/*.js", "types/**/*.d.ts"]
+  "include": ["assets/js/**/*.js", "annotation-worker/**/*.js", "types/**/*.d.ts"]
 }

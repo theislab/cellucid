@@ -127,3 +127,15 @@ test('a view kept before a field is first colored shares its centroids, computed
     NORMALIZED,
   );
 });
+
+test('a field the person made on one map has its names on a map computed after it', () => {
+  // Made while another map was shown, and not the shown field when X_umap arrived: nothing gave it X_umap's centers.
+  const field = loaded({
+    key: 'made', kind: 'category', categories: ['a', 'b'], _isUserDefined: true, _userDefinedId: 'udf_1',
+    centroidsByLayout: new Map([['X_first', [{ category: 'a', position: [0, 0], n_points: 2 }]]]),
+    _normalizedLayouts: new Set(['X_first']),
+  });
+  assertClose(buildFor('snap_1', field), NORMALIZED);
+  assert.deepEqual([...field.centroidsByLayout.keys()], ['X_first', 'X_umap']);
+  assert.ok(field._normalizedLayouts.has('X_umap'), 'computed from normalized positions, and recorded so');
+});

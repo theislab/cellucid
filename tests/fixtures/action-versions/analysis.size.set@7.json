@@ -1,0 +1,67 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "analysis": {
+        "enum": [
+          "markers",
+          "differential",
+          "enrichment",
+          "compare",
+          "dotplot",
+          "signature",
+          "samples",
+          "composition",
+          "clones",
+          "communication",
+          "genome-heatmap",
+          "quick",
+          "detailed",
+          "correlation"
+        ],
+        "type": "string"
+      },
+      "expanded": {
+        "additionalProperties": false,
+        "properties": {
+          "columnWidth": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "footerHeight": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "height": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "optionsWidth": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "statsHeight": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "statsWidth": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "width": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "required": [
+      "analysis",
+      "expanded"
+    ],
+    "type": "object"
+  },
+  "type": "analysis.size.set",
+  "version": 7
+}

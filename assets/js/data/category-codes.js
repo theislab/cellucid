@@ -26,7 +26,7 @@ export function requireCategoryCodesInInventory(codes, categoryCount, describeIn
   for (let index = 0; index < codes.length; index++) {
     const code = codes[index];
     if (code >= categoryCount && code !== missingCode) {
-      throw new RangeError(describeInvalid(index));
+      throw Object.assign(new RangeError(describeInvalid(index)), { code: 'category-code-outside' });
     }
   }
   PROVEN_CATEGORY_COUNTS.set(codes, categoryCount);

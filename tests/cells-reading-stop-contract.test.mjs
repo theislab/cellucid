@@ -127,6 +127,7 @@ function element(extra = {}) {
     replaceChildren(...nodes) { this.children = nodes; },
     appendChild(node) { this.children.push(node); },
     addEventListener(type, handler) { listeners.set(type, handler); },
+    setCustomValidity() {},
     fire(type) { listeners.get(type)?.(); },
     ...extra,
   };
@@ -142,13 +143,13 @@ async function cellsOpenPage(reopen) {
   globalThis.Option = class { constructor(text, value) { this.text = text; this.value = value; } };
   const { getActions, getStateDomains } = await import('../assets/js/app/actions/index.js');
   const { initSubsampleControl } = await import('../assets/js/app/ui/modules/subsample-control.js');
-  const { createHistory } = await import('../assets/js/app/history/history.js');
+  const { createHistoryController } = await import('../assets/js/app/history/history.js');
   const k = 40;
   const subset = { nObs: 100, kept: Uint32Array.from({ length: k }, (_, i) => i * 2), spec: { method: 'uniform', nObs: 100, k, seed: 0, specVersion: 1 }, prioritySeed: 0, autoFit: null, reproduced: null };
   let open = subset;
   const dom = Object.fromEntries(['root', 'slider', 'percent', 'count', 'settings', 'method', 'seed', 'fieldRow',
     'field', 'balanced', 'embeddingRow', 'embedding', 'actions', 'apply', 'notice', 'details', 'detailsList', 'openAll', 'copyLink', 'useBlocks'].map(key => [key, element()]));
-  const state = { pointCount: k, obsData: { fields: [] }, cellIdentity: { digest: '0123456789abcdef', n: k, kept: subset.kept, toOriginal: positions => positions }, getMappingCandidates: () => null };
+  const state = { pointCount: k, obsData: { fields: [] }, cellIdentity: { digest: '0123456789abcdef', n: k, kept: subset.kept, toOriginal: positions => positions }, followersBehind: () => new Map(), getMappingCandidates: () => null };
   const control = initSubsampleControl({
     dom, state, getCellSubset: () => open,
     reopen: async (cellSubset, how) => {
@@ -177,11 +178,11 @@ async function cellsOpenPage(reopen) {
   const actions = getActions();
   withdraw.push(actions.provide('layout.theme.set', ({ theme }) => { page.theme = theme; return { theme }; }));
   let t = 0;
-  const history = createHistory({
+  const history = createHistoryController({
     dispatcher: actions, domains, dataset: { id: 'd1', name: 'Demo', cellOrder: null },
-    newTrackerId: () => 't-00000000-0000-4000-8000-000000000001', now: () => ++t * 1000,
+    newHistoryId: () => 't-00000000-0000-4000-8000-000000000001', now: () => ++t * 1000,
   });
-  await history.startTracker();
+  await history.startHistory();
   await actions.dispatch('layout.theme.set', { theme: 'dark' });
   return {
     actions, history, page,
@@ -216,6 +217,27 @@ test('cells.open stopped while the cells are read ends at once, the reading canc
   // The history is free: a move runs.
   await actions.dispatch('history.undo', {});
   assert.equal(page.theme, 'light');
+});
+
+test('cells the dataset cannot be opened with are refused, and the reading under way goes on; cells it can are read in its place', async t => {
+  const log = [];
+  const ends = [];
+  const { actions, close } = await cellsOpenPage((_cellSubset, { signal = null } = {}) => new Promise(resolve => {
+    log.push('reading');
+    onAbort(signal, () => { log.push('cancelled'); resolve({ shown: false, inPlace: false }); });
+    ends.push(() => resolve({ shown: true, inPlace: true }));
+  }));
+  t.after(close);
+  const opening = actions.dispatch('cells.open', { mode: 'all' });
+  while (ends.length < 1) await new Promise(resolve => setImmediate(resolve));
+  await assert.rejects(actions.dispatch('cells.open', { mode: 'subsample', fraction: 0.5, method: 'spatial', seed: null }), { code: 'subsample-spatial-no-embedding' });
+  assert.deepEqual(log, ['reading']);
+  const newer = actions.dispatch('cells.open', { mode: 'subsample', fraction: 0.5, method: 'uniform', seed: null });
+  await assert.rejects(opening, { code: 'action-superseded' });
+  while (ends.length < 2) await new Promise(resolve => setImmediate(resolve));
+  ends[1]();
+  await newer;
+  assert.deepEqual(log, ['reading', 'cancelled', 'reading']);
 });
 
 test('a sign-in the cells\' reading again asks for is the wait on the person of the action reading them: cells.open, a history move', async t => {

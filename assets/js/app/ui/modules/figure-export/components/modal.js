@@ -7,8 +7,7 @@
  */
 
 import { createElement } from '../../../../utils/dom-utils.js';
-import { wireAppDialog } from '../../../components/app-dialog.js';
-import { createDomId } from '../../../../utils/dom-id.js';
+import { createDialogHead, wireAppDialog } from '../../../components/app-dialog.js';
 
 /** Whether a figure export dialog is open: one at a time. */
 let active = false;
@@ -16,7 +15,7 @@ let active = false;
 /**
  * @param {object} options
  * @param {string} options.title
- * @param {HTMLElement} options.content
+ * @param {HTMLElement} options.content - The dialog's body (`.app-dialog-body`) with its actions
  * @param {() => void} options.onClose - Runs once, however it closed.
  * @returns {{ close: () => void }}
  */
@@ -40,13 +39,8 @@ export function showFigureExportModal({ title, content, onClose }) {
     );
   }
 
-  const heading = createElement('h2', {}, [title]);
-  heading.id = createDomId('figure-export-modal-title');
-  const dialog = createElement('dialog', { className: 'app-dialog figure-export-modal' }, [
-    createElement('div', { className: 'app-dialog-header' }, [heading]),
-    createElement('div', { className: 'figure-export-modal-content' }, [content]),
-  ]);
-  dialog.setAttribute('aria-labelledby', heading.id);
+  const dialog = createElement('dialog', { className: 'app-dialog figure-export-modal' });
+  dialog.append(createDialogHead(dialog, { title }).head, content);
   const owner = wireAppDialog(dialog, {
     onClose: () => {
       active = false;

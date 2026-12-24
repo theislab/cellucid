@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  drawKnnIndicator,
-  drawProximityIndicator,
-  HighlightTools,
-} from '../assets/js/rendering/highlight-renderer.js';
+import { drawKnnIndicator, drawProximityIndicator } from '../assets/js/rendering/selection-overlay.js';
+import { HighlightTools } from '../assets/js/rendering/highlight-tools.js';
 import { LassoHitTest } from '../assets/js/rendering/selection-gesture-queries.js';
 import { SELECT_MODE_OFF } from '../assets/js/rendering/select-mode.js';
 
@@ -295,6 +292,7 @@ test('unlocked grid proximity owns the clicked pane plane and scale for the full
     spatialIndex: null,
   };
   const tools = Object.assign(Object.create(HighlightTools.prototype), {
+    _transparencyGenerations: new Map(),
     _unifiedCandidateSet: new Set([0]),
     _unifiedStepCount: 1,
     altKeyDown: true,
@@ -340,7 +338,8 @@ test('unlocked grid proximity owns the clicked pane plane and scale for the full
   });
 
   assert.equal(handled, true);
-  assert.equal(prevented, true);
+  // The press keeps its default, which focuses the plot, as a camera press does.
+  assert.equal(prevented, false);
   assert.deepEqual(tools.proximityCenter.worldPos, [0, 0, 0]);
   assert.equal(tools.proximityCenter.viewId, 'non-focused-pane');
   assert.notEqual(
@@ -493,6 +492,7 @@ test('snapshot proximity remains bound to its pane and retires only with that vi
   let previewPayload = null;
   const tools = Object.assign(Object.create(HighlightTools.prototype), {
     _transparencyGenerations: new Map(),
+    _shownHighlightByView: new Map(),
     _unifiedCandidateSet: null,
     _unifiedStepCount: 0,
     altKeyDown: true,
@@ -583,7 +583,7 @@ test('highlight viewport interactions reject absent pane camera ownership', t =>
         worldPos: [0, 0, 0],
       },
     }),
-    /camera forward/
+    { code: 'highlight-vector' }
   );
 
   const { cameraTargetRadius: _cameraTargetRadius, ...withoutScale } = exact;
@@ -595,7 +595,7 @@ test('highlight viewport interactions reject absent pane camera ownership', t =>
         worldPos: [0, 0, 0],
       },
     }),
-    /camera target radius/
+    { code: 'highlight-number' }
   );
 });
 
@@ -712,7 +712,7 @@ test(
     const handled = owner.tools.handlePointerDown(down.event);
 
     assert.equal(handled, false, 'a miss still leaves the drag to the camera');
-    assert.equal(down.wasPrevented(), true);
+    assert.equal(down.wasPrevented(), false, 'the press focuses the plot');
     assert.equal(owner.tools.selectionDragStart, null);
     assert.deepEqual(owner.published, [{
       tool: 'annotation',
@@ -799,6 +799,19 @@ test('a lasso that encloses no cells still publishes its step', t => {
     },
   }]);
   assert.equal(owner.tools.lassoStepCount, 1);
+});
+
+test('with no cell selected any more, the next gesture starts the selection, and a subtract still selects none', t => {
+  installBrowserPixelRatio(t);
+  const owner = createGestureRenderer({ pickCell: -1 });
+  const away = [{ x: 5, y: 5 }, { x: 15, y: 5 }, { x: 15, y: 15 }, { x: 5, y: 15 }];
+  const around = [{ x: 40, y: 40 }, { x: 60, y: 40 }, { x: 60, y: 60 }, { x: 40, y: 60 }];
+  for (const [path, lassoMode] of [[around, 'intersect'], [away, 'intersect'], [around, 'subtract'], [around, 'intersect']]) {
+    armLasso(owner, path);
+    owner.tools.lassoMode = lassoMode;
+    owner.tools.handlePointerUp(owner.canvas);
+  }
+  assert.deepEqual(owner.published.map(({ event }) => event.candidateCount), [1, 0, 0, 1]);
 });
 
 test(
@@ -1019,7 +1032,7 @@ for (const [viewId, kind, cursor, canvasClass] of [
       const down = altMouseDown();
 
       assert.equal(owner.tools.handlePointerDown(down.event), true);
-      assert.equal(down.wasPrevented(), true);
+      assert.equal(down.wasPrevented(), false, 'the press focuses the plot');
       assert.equal(owner.tools.selectionDragStart.viewId, viewId);
       assert.equal(owner.canvas.style.cursor, cursor);
       assert.equal(owner.canvas.classList.contains(canvasClass), true);
@@ -1050,10 +1063,9 @@ test(
     assert.equal(
       owner.tools.handlePointerDown(down.event),
       true,
-      'the press is the selection tool\'s, so it neither rotates the camera '
-      + 'nor moves focus'
+      'the press is the selection tool\'s, so it does not rotate the camera'
     );
-    assert.equal(down.wasPrevented(), true);
+    assert.equal(down.wasPrevented(), false, 'the press focuses the plot, as a camera press does');
     assert.equal(owner.tools.selectionDragStart, null);
     assert.equal(picks, 0, 'a pane with no field has nothing to pick for');
     assert.deepEqual(owner.published, [{
@@ -1071,11 +1083,11 @@ test('a pane field kind outside the renderer vocabulary is refused', t => {
   });
   assert.throws(
     () => owner.tools.handlePointerDown(altMouseDown().event),
-    /Field kind of view "pane" must be exactly "none", "continuous", or "categorical"/
+    { code: 'highlight-field-kind' }
   );
   assert.throws(
     () => owner.tools.setViewFieldKindSource('categorical'),
-    /View field kind source must be one function/
+    { code: 'highlight-function' }
   );
 });
 

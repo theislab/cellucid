@@ -12,11 +12,16 @@
  *   in float64 and the logarithm det-math's (`det-math.js`), so it is one
  *   value in every engine. A zero stays zero, so a sparse gene stays sparse,
  *   and a value that is not finite (a cell not read) stays as it is.
+ * - The proteins of a cell are normalized by its **centered log ratio**
+ *   instead (CLR, Seurat's `NormalizeData(normalization.method = "CLR",
+ *   margin = 2)`): `log1p(y / g)`, `g` the exponential of the mean of
+ *   `log1p(y)` over the cell's proteins (`clrSize`). That is a value in the
+ *   transform with `g` in the place of the total and 1 of the common total.
  *
  * Every function writes into an array its caller owns and allocates
  * nothing: the page's callers allocate through the memory model
  * (`utils/large-arrays.js` `allocateTypedArray`), a kernel into its
- * arena. A kernel's hot loop may write `Math.fround(log1p(y * f))` in line;
+ * arena. A kernel's hot loop may write `log1pFloat32(y * f)` in line;
  * `tests/expression-transform.test.mjs` holds that statement to
  * `transformValue`.
  *
@@ -24,7 +29,7 @@
  */
 
 import { formatCountOf } from '../utils/format-units.js';
-import { log1p } from './det-math.js';
+import { exp, log1pFloat32 } from './det-math.js';
 
 /**
  * One cell's factor: `fround(sum / total)`, 0 for a total of 0, NaN for no
@@ -36,6 +41,19 @@ import { log1p } from './det-math.js';
  */
 export function cellFactor(total, sum) {
   return total > 0 ? Math.fround(sum / total) : total === 0 ? 0 : NaN;
+}
+
+/**
+ * What a cell's proteins are divided by for their centered log ratio: the
+ * exponential of the mean of `log1p(y)` over its `features` proteins, 1 for
+ * a cell of no count. NaN for no sum.
+ *
+ * @param {number} logSum - The sum of `log1p(y)` over the cell's proteins
+ * @param {number} features - How many proteins the matrix has, those of no count included
+ * @returns {number}
+ */
+export function clrSize(logSum, features) {
+  return exp(logSum / features);
 }
 
 function requireLength(array, length, what) {
@@ -71,7 +89,7 @@ export function cellFactorsInto(totals, sum, out) {
 export function transformValue(value, factor, log1pAsked) {
   if (value === 0 || !Number.isFinite(value)) return value;
   const scaled = factor === null ? value : value * factor;
-  return Math.fround(log1pAsked ? log1p(scaled) : scaled);
+  return log1pAsked ? log1pFloat32(scaled) : Math.fround(scaled);
 }
 
 function requireFactors(factors, end, what) {

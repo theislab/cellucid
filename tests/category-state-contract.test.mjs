@@ -58,9 +58,10 @@ test('a kept view shares its source\'s category arrays until either changes one,
   withCategoriesVisible(kept, false, index => index > 2);
   assert.deepEqual(Array.from(kept._categoryVisible), [0, 1, 1, 0, 0]);
   // Carried to another list by position: a new category opens shown, in its color.
-  const carried = carriedCategoryState({ colors: kept._categoryColors, visible: kept._categoryVisible }, 2, index => (index === 0 ? 3 : -1), () => [0, 1, 0]);
+  const carried = carriedCategoryState({ colors: kept._categoryColors, visible: kept._categoryVisible, palette: 'default', smallOnTop: true }, 2, index => (index === 0 ? 3 : -1), { opening: () => [0, 1, 0] });
   assert.deepEqual(Array.from(carried.visible), [0, 1]);
   assert.deepEqual(Array.from(carried.colors.subarray(3, 6)), [0, 255, 0]);
+  assert.equal(carried.smallOnTop, true, 'small groups stay on top');
 });
 
 test('a field of a million categories is checked once: a later coloring, a view and a toggle cost no pass over its categories', async () => {
@@ -86,9 +87,9 @@ test('a category list renamed in place is checked again; a wrong state is refuse
   const field = categoryField(3);
   color.ensureCategoryMetadata(field);
   const wrong = { ...categoryField(2), _categoryVisible: new Uint8Array(1) };
-  assert.throws(() => color.ensureCategoryMetadata(wrong), /every category index exactly once/);
+  assert.throws(() => color.ensureCategoryMetadata(wrong), { code: 'category-visibility-bytes' });
   assert.equal(wrong._categoryColors, undefined);
-  assert.throws(() => color.ensureCategoryMetadata({ ...categoryField(2), _categoryColors: new Uint8Array(3) }), /one RGB triplet per category/);
+  assert.throws(() => color.ensureCategoryMetadata({ ...categoryField(2), _categoryColors: new Uint8Array(3) }), { code: 'category-colors' });
 });
 
 test('no module writes a category color or visibility in place', async () => {

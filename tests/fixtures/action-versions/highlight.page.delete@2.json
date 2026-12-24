@@ -1,11 +1,4 @@
 {
-  "examples": [
-    {
-      "pages": [
-        "Page 1"
-      ]
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

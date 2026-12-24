@@ -10,5 +10,7 @@
  * @param {import('../../assets/js/data/anndata/reader.js').AnnDataReader} reader
  */
 export async function indexesKept(reader) {
-  while (reader._keeping.size > 0) await Promise.all([...reader._keeping]);
+  // A reader whose file has no identity keeps none.
+  const works = reader._keptIndexes?.keeping.works ?? new Set();
+  while (works.size > 0) await Promise.all([...works]);
 }

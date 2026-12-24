@@ -28,7 +28,8 @@
  */
 
 import { seedKey } from '../../../data/subsample.js';
-import { fmix32 } from '../../../data/cell-identity.js';
+import { fmix32 } from '../../../numerics/rng.js';
+import { ContractError } from '../../../utils/errors.js';
 
 const NONE = Object.freeze([]);
 
@@ -54,12 +55,12 @@ export function categoryCellLimitAt(field, category) {
  * @param {{count: number, seed: number}} limit
  */
 function requireCellLimit(limit) {
-  if (limit === null || typeof limit !== 'object') throw new TypeError('A cell limit is {count, seed}.');
+  if (limit === null || typeof limit !== 'object') throw new ContractError('cell-limit', 'A cell limit is {count, seed}.');
   if (!Number.isSafeInteger(limit.count) || limit.count < 0) {
-    throw new RangeError('A category keeps a whole number of cells, 0 or more.');
+    throw Object.assign(new RangeError('A category keeps a whole number of cells, 0 or more.'), { code: 'cell-limit-count' });
   }
   if (!Number.isSafeInteger(limit.seed) || limit.seed < 0 || limit.seed > 0xffffffff) {
-    throw new RangeError('A sample seed is a whole number from 0 through 4294967295.');
+    throw Object.assign(new RangeError('A sample seed is a whole number from 0 through 4294967295.'), { code: 'cell-limit-seed' });
   }
   return limit;
 }
@@ -74,7 +75,7 @@ function requireCellLimit(limit) {
  */
 export function withCategoryCellLimit(field, category, limit) {
   if (!Number.isSafeInteger(category) || category < 0 || category >= field.categories.length) {
-    throw new RangeError('A cell limit names a category of the field.');
+    throw Object.assign(new RangeError('A cell limit names a category of the field.'), { code: 'cell-limit-category' });
   }
   if (limit !== null) requireCellLimit(limit);
   const others = categoryCellLimitsOf(field).filter(entry => entry.category !== category);

@@ -30,6 +30,7 @@ import { fileURLToPath } from 'node:url';
 
 import { closeContextWithApplicationRetirement, expect } from './test.mjs';
 import { obsmColumnKey } from '../../../assets/js/data/obsm-column-fields.js';
+import { positionalColumnNames } from '../../../assets/js/data/anndata/transcode/sce.js';
 import { METHODS } from '../../../assets/js/app/compute/methods/index.js';
 import { SKIP as PYTHON_SKIP, python } from '../../helpers/anndata-copy-python.mjs';
 import { runChild } from '../../helpers/sync-child.mjs';
@@ -54,12 +55,14 @@ const RSCRIPT = viewerInterpreter('CELLUCID_RSCRIPT');
 /** Dispatch an action in the page: its outcome, or `{refused: code}` when it is refused. */
 export const act = (page, type, params = {}) => page.evaluate(async ([actionType, actionParams]) => {
   const { getActions } = await import('/assets/js/app/actions/index.js');
+  const { isInternalFailure } = await import('/assets/js/utils/errors.js');
   try {
     return (await getActions().dispatch(actionType, actionParams)).outcome ?? {};
   } catch (error) {
-    // A refusal by its code; a failure of the data itself (a matrix that is no graph) by its kind.
+    // A refusal by its code; a failure of the data itself (a matrix that is no graph) by its class. A broken
+    // invariant of the code is no refusal.
     if (error?.name === 'ActionRefused') return { refused: error.code };
-    if (typeof error?.name === 'string' && error.name !== 'Error' && error.name !== 'TypeError') return { refused: error.name };
+    if (typeof error?.name === 'string' && error.name !== 'Error' && !isInternalFailure(error)) return { refused: error.name };
     throw error;
   }
 }, [type, params]);
@@ -203,11 +206,36 @@ export const WALKS = {
     return { refused: colored.refused ?? null, colored: active.key === key, kind: active.kind, values: active.values, legend: active.legend };
   },
   async summarized(page, element, row) {
-    const summary = await act(page, 'field.summary', { field: field(fieldName(element)), by: field(groupsOf(row)) });
-    return { refused: summary.refused ?? null, counted: (summary.groups ?? []).reduce((sum, group) => sum + group.cells, summary.empty ?? 0) };
+    const summary = await act(page, 'field.summary', { fields: [field(fieldName(element))], by: field(groupsOf(row)) });
+    return { refused: summary.refused ?? null, counted: (summary.summaries?.[0].groups ?? []).reduce((sum, group) => sum + group.cells, summary.empty ?? 0) };
   },
   'mapped-genes': (page, { key }) => mappedAs(page, 'highlyVariable', 'highly_variable', key),
   'mapped-latent': (page, { key }) => mappedAs(page, 'latent', 'latent', key),
+  // The expression read from it: each cell's genes are those it has counts of, each value above 0 and no more than its count.
+  async 'mapped-matrix'(page, { key }) {
+    const read = () => page.evaluate(async () => {
+      const state = window._cellucidState;
+      const [genes, values] = [[], []];
+      await window.computedSpec.adapter.readMatrixRowsOf(state.varData.fields[0].path, Array.from({ length: state.pointCount }, (_, cell) => cell), {
+        onPart: part => { genes.push(...part.genes); values.push(...part.values); },
+      });
+      return { genes, values };
+    });
+    const head = await headStep(page);
+    const counts = await read();
+    try {
+      const mapped = await act(page, 'mapping.set', { expression: `layer:${key}` });
+      if (mapped.refused !== undefined) return { refused: mapped.refused };
+      await whenActionsDone(page);
+      const { genes, values } = await read();
+      return {
+        refused: null, genes: JSON.stringify(genes) === JSON.stringify(counts.genes),
+        within: values.every((value, at) => value > 0 && value <= counts.values[at]), less: values.some((value, at) => value < counts.values[at]),
+      };
+    } finally {
+      await undoTo(page, head);
+    }
+  },
   async neighbors(page, { key }) {
     const made = await act(page, 'compute.neighbors', { use_rep: key, key_added: `read_${key}` });
     const answer = { refused: made.refused ?? null, cells: made.cells };
@@ -232,9 +260,9 @@ export const WALKS = {
     await whenActionsDone(page);
     const shown = async () => (await visibleOf(page, by)).reduce((sum, cells) => sum + cells, 0);
     const all = await shown();
-    const { groups } = await act(page, 'field.summary', { field: field(key), by: field(by) });
+    const { summaries: [{ groups }] } = await act(page, 'field.summary', { fields: [field(key)], by: field(by) });
     const { min, max } = partOfRange(groups);
-    const within = await act(page, 'field.summary', { field: field(key), by: field(by), within: { field: field(key), min, max } });
+    const within = await act(page, 'field.summary', { fields: [field(key)], by: field(by), within: { field: field(key), min, max } });
     const ranged = await act(page, 'filter.continuous.range', { field: field(key), min, max });
     await whenActionsDone(page);
     const inRange = await shown();
@@ -340,7 +368,7 @@ export const WALKS = {
         const element = mounted.elements.find(each => each.key === name && each.slot.endsWith(at.structure.split('.')[0]));
         return specOfRead({ slot: element.slot, key: name, modality: null, role: which }, await adapter.computedRead(mounted.id, { slot: element.slot, key: name, modality: null }));
       };
-      const geneNames = () => adapter.geneNamesOf(slot.startsWith('raw.') ? 'raw' : 'var');
+      const geneNames = async () => (await adapter.geneNamesOf(slot.startsWith('raw.') ? 'raw' : 'var')).names;
       // Drawn as the Computed details draw a result, from the element reads this dataset gives.
       const built = await diagnosticOf(result, diagnostic, { made: true, read, geneNames, results, choice: {}, method });
       const name = mounted === null ? null : `${slot}/${key}`;
@@ -396,22 +424,23 @@ export const WALKS = {
     }, key);
     return { ...listed, ...(await mappedAs(page, 'highlyVariable', 'highly_variable', key)) };
   },
-  // Mapped as the latent space, the outlier filter of the samples at the 90th percentile, then at 1.
-  async 'latent-outliers'(page, { key }) {
+  // Mapped as the latent space, the outlier filter of the fixture's groups at the 90th percentile, then at 1.
+  async 'latent-outliers'(page, { key }, row) {
     const head = await headStep(page);
+    const groups = groupsOf(row);
     try {
       const mapped = await act(page, 'mapping.set', { latent: key });
-      const colored = await act(page, 'color.by', { field: field('sample') });
+      const colored = await act(page, 'color.by', { field: field(groups) });
       await whenActionsDone(page);
-      const all = await visibleOf(page, 'sample');
-      const hid = await act(page, 'filter.outlier', { field: field('sample'), threshold: 0.9 });
+      const all = await visibleOf(page, groups);
+      const hid = await act(page, 'filter.outlier', { field: field(groups), threshold: 0.9 });
       await whenActionsDone(page);
-      const kept = await visibleOf(page, 'sample');
-      const shown = await act(page, 'filter.outlier', { field: field('sample'), threshold: 1 });
+      const kept = await visibleOf(page, groups);
+      const shown = await act(page, 'filter.outlier', { field: field(groups), threshold: 1 });
       await whenActionsDone(page);
       return {
         refused: mapped.refused ?? colored.refused ?? hid.refused ?? shown.refused ?? null,
-        hidden: kept.map((cells, at) => all[at] - cells), back: JSON.stringify(await visibleOf(page, 'sample')) === JSON.stringify(all),
+        hidden: kept.map((cells, at) => all[at] - cells), back: JSON.stringify(await visibleOf(page, groups)) === JSON.stringify(all),
       };
     } finally {
       await undoTo(page, head);
@@ -537,6 +566,7 @@ export const WALKS = {
   'composition-kept': (page, element) => resultKept(page, element, { analysis: 'composition', run: { cellTypes: element.key }, change: { order: 'abundance' } }),
   'quick-set-kept': (page, element) => settingKept(page, element, {
     analysis: 'quick', mode: 'simple',
+    other: ['analysis.quick.set', { categorical: ['batch'] }],
     set: ['analysis.quick.set', { categorical: [element.key, 'batch'] }],
     change: ['analysis.quick.set', { continuous: [] }],
     // The composition Quick shows of the field: its top categories, as the panel words them.
@@ -546,6 +576,7 @@ export const WALKS = {
   }),
   'detailed-set-kept': (page, element) => settingKept(page, element, {
     analysis: 'detailed', mode: 'detailed',
+    other: ['analysis.detailed.set', { variable: { type: 'categorical_obs', key: 'batch' } }],
     set: ['analysis.detailed.set', { variable: { type: 'categorical_obs', key: element.key } }],
     change: ['analysis.detailed.set', { plot: 'pieplot', plot_options: [{ option: 'maxCategories', value: 5 }] }],
     // The categories the plot draws.
@@ -554,6 +585,7 @@ export const WALKS = {
   }),
   'markers-set-kept': (page, element) => settingKept(page, element, {
     analysis: 'markers', mode: 'genesPanel',
+    other: ['analysis.markers.set', { options: { groupBy: 'batch' } }],
     set: ['analysis.markers.set', { options: { groupBy: element.key } }],
     change: ['analysis.markers.set', { options: { topN: 7 } }],
     // Never run: nothing is shown of the field.
@@ -664,7 +696,7 @@ export const WALKS = {
     const after = (await act(page, 'compute.list')).results.map(result => result.result);
     await act(page, 'analysis.close');
     // What it plots of each group is the field's own: its cells, and its median (both of the field's float32 values).
-    const { groups } = await act(page, 'field.summary', { field: field(key), by: field(groupsOf(row)) });
+    const { summaries: [{ groups }] } = await act(page, 'field.summary', { fields: [field(key)], by: field(groupsOf(row)) });
     const of = new Map(groups.map(group => [group.label, group]));
     const at = name => result.columns.indexOf(name);
     const reads = (result.rows ?? []).every(each => of.get(each[at('group')])?.cells === each[at('cells_scored')] && of.get(each[at('group')]).median === each[at('median_score')]);
@@ -735,8 +767,8 @@ export const WALKS = {
     return { refused: colored.refused ?? null, recolored: chosen !== null, recorded: after.type === 'color.by' && after.field === chosen };
   },
   async summary(page, { key }) {
-    const summary = await act(page, 'field.summary', { field: field('batch'), by: field(key) });
-    return { refused: summary.refused ?? null, counted: summary.groups.reduce((sum, group) => sum + group.cells, summary.empty) };
+    const summary = await act(page, 'field.summary', { fields: [field('batch')], by: field(key) });
+    return { refused: summary.refused ?? null, counted: summary.summaries[0].groups.reduce((sum, group) => sum + group.cells, summary.empty) };
   },
   async enabled(page, { key }) {
     return page.evaluate(name => ({ offered: window._cellucidState.getDataMapping().embeddings.enabled.some(each => each.key === name) }), key);
@@ -809,14 +841,27 @@ export const WALKS = {
       await undoTo(page, head);
     }
   },
+  // A computed column that has only a number takes a person's name inside its element; it is deleted nowhere.
+  async named(page, element) {
+    const head = await headStep(page);
+    try {
+      const renamed = await act(page, 'field.rename', { field: field(fieldName(element)), name: 'first-class' });
+      const of = field(renamed.name);
+      const deleted = await act(page, 'field.delete', { field: of });
+      const copied = await act(page, 'field.duplicate', { field: of });
+      return { renamed: renamed.name, deleted: deleted.refused === undefined, copied: copied.name };
+    } finally {
+      await undoTo(page, head);
+    }
+  },
   // A highlight page made from a range of its values holds the cells of the range, then taken back.
   async 'highlight-range'(page, element, row) {
     const head = await headStep(page);
     const of = field(fieldName(element));
     const by = field(groupsOf(row));
-    const { groups } = await act(page, 'field.summary', { field: of, by });
+    const { summaries: [{ groups }] } = await act(page, 'field.summary', { fields: [of], by });
     const { min, max } = partOfRange(groups);
-    const within = await act(page, 'field.summary', { field: of, by, within: { field: of, min, max } });
+    const within = await act(page, 'field.summary', { fields: [of], by, within: { field: of, min, max } });
     const name = `Range of ${fieldName(element)}`;
     try {
       const made = await act(page, 'highlight.range', { field: of, min, max, page: name });
@@ -837,7 +882,7 @@ export const WALKS = {
       await act(page, 'analysis.open', { analysis: 'quick' });
       const set = await act(page, 'analysis.quick.set', { categorical: [], continuous: [name] });
       await whenActionsDone(page);
-      await expect(page.locator('#analysis-panel-simple .insights-stats-table'), `Quick shows ${name}`).toContainText(name);
+      await expect(page.locator('#analysis-panel-simple .data-table'), `Quick shows ${name}`).toContainText(name);
       return { refused: set.refused ?? null };
     } finally {
       await act(page, 'analysis.close');
@@ -871,6 +916,27 @@ export const WALKS = {
       return { refused: made.refused ?? null, held: held === names.length };
     } finally {
       await undoTo(page, head);
+    }
+  },
+  // Bound to its layout and listed by the vector field overlay, which draws it in the view and in its figure.
+  async arrows(page, { slot, key }) {
+    await madeHere(page, { slot, key });
+    const on = await page.evaluate(name => window._cellucidState.getDataMapping().vectorFields.find(each => each.key === name)?.embedding ?? null, key);
+    const head = await headStep(page);
+    try {
+      // The overlay lists the fields of the layout shown.
+      const shown = await act(page, 'view.embedding.set', { view: 'View 1', embedding: on });
+      const id = key.slice(0, -'_umap'.length);
+      const listed = await page.evaluate(value => [...document.querySelectorAll('#velocity-field option')].some(option => option.value === value && !option.disabled), id);
+      await act(page, 'setting.set', { setting: 'velocity-overlay-enabled', value: false });
+      const off = await pictures(page);
+      const chosen = await act(page, 'setting.set', { setting: 'velocity-field', value: id });
+      const enabled = await act(page, 'setting.set', { setting: 'velocity-overlay-enabled', value: true });
+      const drawn = await pictures(page);
+      return { bound: on.key, listed, refused: shown.refused ?? chosen.refused ?? enabled.refused ?? null, screen: drawn.screen.png !== off.screen.png, figure: drawn.figure.png !== off.figure.png };
+    } finally {
+      await undoTo(page, head);
+      await settled(page);
     }
   },
   // Offered as the PAGA overlay, drawn in the view and in its figure, a node a group.
@@ -980,7 +1046,7 @@ async function resultKept(page, { key }, { analysis, run, change, top }) {
  * analysis that shows nothing before it runs), and the history says the
  * step that set it is out of date.
  */
-async function settingKept(page, { key }, { analysis, mode, set, change, shows, gone, run = false }) {
+async function settingKept(page, { key }, { analysis, mode, other, set, change, shows, gone, run = false }) {
   const settings = () => page.evaluate(id => JSON.stringify(window._comparisonModule.exportSessionState().modes[id].settings), mode);
   const refusals = [];
   const done = async (type, params = {}) => {
@@ -988,12 +1054,18 @@ async function settingKept(page, { key }, { analysis, mode, set, change, shows, 
     if (outcome.refused !== undefined) refusals.push(`${type}: ${outcome.refused}`);
     await whenActionsDone(page);
   };
-  await act(page, 'highlight.category', { field: field('batch'), categories: ['b0'], page: 'Page 1' });
+  // The column is set by a step of its own: the analysis holds another field before it, and cells highlighted anew
+  // between the two keep them apart (two settings in a row are one step, and none where the second puts back the first).
+  await done(...other);
+  await act(page, 'highlight.clear-all');
+  await done('highlight.category', { field: field('batch'), categories: ['b0'], page: 'Page 1' });
   await done('analysis.open', { analysis });
+  const before = await headStep(page);
   await done(...set);
   const chosen = await settings();
   // The step that set it, and whether the history says it is out of date.
-  const setStep = await page.evaluate(() => window._cellucidHistories.current().active.headId);
+  const setStep = await headStep(page);
+  expect(setStep, `${analysis} set to ${key} is a step`).not.toBe(before);
   const outOfDate = async () => (await act(page, 'history.stale')).stale.some(entry => entry.step === setStep);
   const shown = () => page.evaluate(shows).then(JSON.stringify);
   // What the panel shows of the field once it has drawn: the same before and after a move that changes nothing.
@@ -1017,7 +1089,7 @@ async function settingKept(page, { key }, { analysis, mode, set, change, shows, 
     await done('compute.remove', { result: `obs/${key}` });
     kept['the clustering removed'] = await settings();
     await expect.poll(() => page.evaluate(gone), `${analysis} says ${key} is gone`).toBe(true);
-    if (run) expect((await act(page, 'analysis.run', { analysis })).refused, `a run of ${analysis} while ${key} is gone`).toBe('refused');
+    if (run) expect((await act(page, 'analysis.run', { analysis })).refused, `a run of ${analysis} while ${key} is gone`).toBe('analysis-not-ready');
     await done(...change);
     await done('history.undo');
     kept['put back without its column'] = await settings();
@@ -1034,14 +1106,14 @@ async function settingKept(page, { key }, { analysis, mode, set, change, shows, 
 
 /** The walk a reopened session, copy or object is asked of an element, by its structure: is it there, as a stored one is. */
 const REOPENED_WALK = Object.freeze({
-  'obs.labels': 'listed', 'obsm.embedding': 'enabled', 'obsp.connectivities': 'mapped', 'obsp.distances': 'mapped',
+  'obs.labels': 'listed', 'obsm.embedding': 'enabled', 'obsp.connectivities': 'mapped', 'obsp.distances': 'mapped', 'obsp.adjacency': 'mapped',
   'obs.numbers': 'listed-continuous', 'obs.counts': 'listed-continuous', 'obs.flags': 'listed',
-  'var.numbers': 'mapped-genes', 'var.selection': 'mapped-genes', 'var.flags': 'mapped-genes', 'obsm.latent': 'mapped-latent',
-  'obsm.components': 'color-continuous', 'obsm.space': 'color-continuous', 'obsm.table': 'color-continuous',
-  'uns.eigenvalues': 'diagnostic', 'uns.cell': 'root', 'uns.cells': 'cells', 'uns.abstraction': 'overlay', 'uns.sizes': 'sizes',
-  // Loadings, a genes' table and a dendrogram are read by no list of the page: the dataset reopened is saved again, and
-  // its copy holds them.
-  'varm.loadings': 'saved', 'varm.table': 'saved', 'uns.hierarchy': 'saved',
+  'var.numbers': 'mapped-genes', 'var.ranking': 'mapped-genes', 'var.selection': 'mapped-genes', 'var.flags': 'mapped-genes', 'obsm.latent': 'mapped-latent',
+  'layers.corrected': 'mapped-matrix', 'obsm.components': 'color-continuous', 'obsm.space': 'color-continuous', 'obsm.table': 'color-continuous', 'obsm.vectors': 'arrows',
+  'uns.eigenvalues': 'diagnostic', 'uns.decomposition': 'decomposition', 'uns.cell': 'root', 'uns.cells': 'cells', 'uns.abstraction': 'overlay', 'uns.sizes': 'sizes',
+  // Loadings, a genes' table, a dendrogram and a table by the cell types are read by no list of the page: the dataset
+  // reopened is saved again, and its copy holds them.
+  'varm.loadings': 'saved', 'varm.table': 'saved', 'uns.hierarchy': 'saved', 'uns.pairs': 'saved', 'uns.table': 'saved',
 });
 
 /** An element as Python names it: its slot and key, whatever else a row says of it. */
@@ -1066,18 +1138,27 @@ def element(adata, slot, key):
     if slot in ("var", "raw.var"):
         return (adata.var if slot == "var" else adata.raw.var)[key]
     return getattr(adata, slot)[key]
+def a_number(text):
+    try:
+        return bool(np.isfinite(float(text)))
+    except ValueError:
+        return False
 def about(adata, slot, key):
     value = element(adata, slot, key)
     if slot in ("obs", "var", "raw.var"):
         return {"kind": str(value.dtype), "shape": [int(value.shape[0])]}
+    if isinstance(value, pd.DataFrame) and slot == "uns":
+        # A table of rows of its own: its columns by name, text or numbers of a type.
+        return {"kind": "table", "shape": [int(n) for n in value.shape],
+                "columns": {str(name): "text" if pd.api.types.is_string_dtype(value[name]) else str(value[name].dtype) for name in value.columns}}
     if isinstance(value, pd.DataFrame):
-        # A trend's columns are places on the pseudotime: text a number is read from.
-        numbers = slot == "varm" and all(np.isfinite(float(column)) for column in value.columns)
+        # A trend's columns are places on the pseudotime, text a number is read from; a correction's are named by batch.
+        numbers = slot == "varm" and all(a_number(column) for column in value.columns)
         index = adata.obs_names if slot == "obsm" else adata.var_names
         return {"kind": "frame", "shape": [int(n) for n in value.shape], "numbers": numbers, "named": list(value.index) == list(index)}
     if slot in ("obsm", "varm"):
         return {"kind": "array", "shape": [int(n) for n in value.shape]}
-    if slot == "obsp":
+    if slot in ("obsp", "layers"):
         return {"kind": "sparse" if sparse.issparse(value) else "dense", "shape": [int(n) for n in value.shape]}
     if isinstance(value, np.ndarray):
         return {"kind": "array of " + ("text" if value.dtype.kind in "OUST" else "numbers"), "shape": [int(n) for n in value.shape]}
@@ -1098,6 +1179,9 @@ def plain(value):
         value = value.toarray()
     if isinstance(value, dict):
         return {str(key): plain(item) for key, item in sorted(value.items())}
+    if isinstance(value, pd.DataFrame) and any(pd.api.types.is_string_dtype(kind) for kind in value.dtypes):
+        # A table of text and numbers: its columns by name.
+        return {str(name): plain(value[name]) for name in value.columns}
     if isinstance(value, pd.DataFrame):
         return {"columns": [str(column) for column in value.columns], "values": plain(value.to_numpy())}
     if isinstance(value, pd.Series):
@@ -1125,7 +1209,7 @@ obs = [{"slot": "obs", "key": key} for key in case["obs"]]
 assert sorted(copy.obs_names) == sorted(picked.obs_names), "the copy holds the file's cells"
 rows = copy.obs_names.get_indexer(picked.obs_names)
 ordered = copy[rows]
-of_cells = ("obs", "obsm", "obsp")
+of_cells = ("obs", "obsm", "obsp", "layers")
 named_cells = {each["key"] for each in case["cells"]}
 differ = []
 for named in computed + obs:
@@ -1146,6 +1230,9 @@ values = {named["slot"] + "/" + named["key"]: plain(element(picked, **named)) fo
 source = cellucid.restore_original_order(anndata.read_h5ad(case["fixture"]))
 picked_file = {
     "cells": source.obs_names.tolist(), "genes": source.var_names.tolist(),
+    # The counts a layer is made from, by their entries, rows and columns counted from 1.
+    "counts": {"i": (sparse.coo_matrix(source.X).col + 1).tolist(), "j": (sparse.coo_matrix(source.X).row + 1).tolist(), "x": sparse.coo_matrix(source.X).data.tolist()}
+    if any(named["slot"] == "layers" for named in computed) else None,
     # Each column as an R object holds it: a factor of its labels, a logical of its flags, or numbers.
     "obs": {key: {"labels": plain(source.obs[key]), "levels": [str(one) for one in source.obs[key].cat.categories]} if source.obs[key].dtype.name == "category"
             else {"flags": plain(source.obs[key])} if pd.api.types.is_bool_dtype(source.obs[key].dtype) else numbers(source.obs[key]) for key in source.obs.columns},
@@ -1188,7 +1275,8 @@ columns <- lapply(file$obs, function(column) {
   else if (!is.null(column$flags)) flags(column$flags) else numbers(column)
 })
 columns <- columns[names(columns) != "cellucid_original_position"]
-counts <- methods::as(matrix(0, length(genes), length(cells), dimnames = list(genes, cells)), "CsparseMatrix")
+counts <- if (is.null(file$counts)) methods::as(matrix(0, length(genes), length(cells), dimnames = list(genes, cells)), "CsparseMatrix") else
+  Matrix::sparseMatrix(i = unlist(file$counts$i), j = unlist(file$counts$j), x = as.double(unlist(file$counts$x)), dims = c(length(genes), length(cells)), dimnames = list(genes, cells))
 obsm <- lapply(file$obsm, rows)
 # The columns under the file's own names (a name with a space too), not made syntactic.
 sce <- SingleCellExperiment(assays = list(counts = counts), colData = S4Vectors::DataFrame(columns, row.names = cells, check.names = FALSE))
@@ -1210,7 +1298,7 @@ for (key in names(obsm)) {
 }
 # Each number as its 17 significant digits, as Python writes them; NA and NaN as none.
 number_list <- function(values) lapply(as.vector(values), function(value) if (is.na(value)) NULL else if (is.logical(value)) value else sprintf("%.17g", as.double(value)))
-row_major <- function(values) as.vector(t(as.matrix(values)))
+row_major <- function(values) as.vector(aperm(if (is.array(values)) values else as.matrix(values)))
 plain <- function(value) {
   if (is.null(value)) return(NULL)
   if (is.factor(value) || is.character(value)) return(lapply(as.character(value), function(one) if (is.na(one)) NULL else one))
@@ -1218,7 +1306,9 @@ plain <- function(value) {
   # array; a record is its entries by name.
   if (is.list(value) && !is.data.frame(value) && is.null(names(value))) return(if (length(value) == 0L) list() else plain(unlist(value)))
   if (is.list(value) && !is.data.frame(value)) return(lapply(value[order(names(value), method = "radix")], plain))
-  if (length(dim(value)) == 2L || methods::is(value, "Matrix")) return(number_list(row_major(value)))
+  # A table of text and numbers is its columns by name.
+  if (is.data.frame(value) && !all(vapply(value, is.numeric, NA))) return(lapply(value, plain))
+  if (length(dim(value)) >= 2L || methods::is(value, "Matrix")) return(number_list(row_major(value)))
   number_list(value)
 }
 answers <- list()
@@ -1232,13 +1322,21 @@ for (kind in c("sce", "seurat")) {
     uns <- if (kind == "sce") S4Vectors::metadata(object) else methods::slot(object, "misc")
     value <- switch(named$slot,
       obs = if (kind == "sce") SummarizedExperiment::colData(object)[[key]] else object[[key]][[1L]],
+      var = if (kind == "sce") SummarizedExperiment::rowData(object)[[key]] else object[[SeuratObject::DefaultAssay(object)]][[key]][[1L]],
       obsm = {
         name <- cellucid:::.computed_reduction_name(key, kind)
         held <- if (kind == "sce") reducedDim(object, name) else SeuratObject::Embeddings(object, name)
         framed <- if (kind == "sce") colnames(held) else unlist(methods::slot(object[[name]], "misc")$columns)
         if (is.null(framed)) held else list(columns = framed, values = held)
       },
-      varm = {
+      obsp = if (kind == "sce") SingleCellExperiment::colPair(object, key, asSparse = TRUE) else object[[key]],
+      layers = Matrix::t(if (kind == "sce") SummarizedExperiment::assay(object, key) else SeuratObject::LayerData(object, layer = key)),
+      varm = if (identical(named$structure, "varm.loadings")) {
+        # Loadings are their reduction's, which a run named as its loadings.
+        name <- cellucid:::.computed_reduction_name(key, kind)
+        held <- if (kind == "sce") attr(reducedDim(object, name), "rotation") else SeuratObject::Loadings(object, reduction = name)
+        unname(held[genes, ])
+      } else {
         held <- if (kind == "sce") SummarizedExperiment::rowData(object)[[key]] else uns[[key]]
         list(columns = colnames(held), values = held)
       },
@@ -1346,18 +1444,20 @@ async function wearColumns(page, rows) {
   const columns = rows.filter(row => row.computed.column !== undefined);
   const copies = [];
   const notInR = [];
-  // An R object reads a reduction named without X_ back under X_<name> (unless an apply recorded it), so a copy of
-  // its column names a field such an object does not have.
+  // Unless an apply recorded it, an R object reads a reduction named without X_ back under X_<name>, and one whose
+  // column names end in each column's place (Program 1, Program 2) by those places: a copy of such a column names a
+  // field the object does not have.
+  const columnsOf = key => page.evaluate(of => window._cellucidState.obsData.fields.filter(each => each.obsm?.key === of).map(each => String(each.obsm.column)), key);
   for (const row of [...columns, ...rows.filter(each => each.structure === 'obs.numbers')]) {
     const copied = await act(page, 'field.duplicate', { field: field(fieldName(row.stored)) });
     expect(copied.refused, `${fieldName(row.stored)} is copied`).toBeUndefined();
     copies.push(copied.name);
-    if (row.stored.slot === 'obsm' && !row.stored.key.startsWith('X_')) notInR.push(copied.name);
+    if (row.stored.slot === 'obsm' && (!row.stored.key.startsWith('X_') || positionalColumnNames(await columnsOf(row.stored.key)))) notInR.push(copied.name);
   }
   if (columns.length > 0) {
     const [row] = columns;
     const ranged = field(fieldName(row.stored));
-    const { groups } = await act(page, 'field.summary', { field: ranged, by: field(groupsOf(row)) });
+    const { summaries: [{ groups }] } = await act(page, 'field.summary', { fields: [ranged], by: field(groupsOf(row)) });
     const range = partOfRange(groups);
     for (const [type, params] of [
       ['color.by', { field: ranged }], ['filter.continuous.range', { field: ranged, ...range }], ['color.by', { field: field(fieldName(row.computed)) }],
@@ -1392,7 +1492,9 @@ async function walkOnce(page, row, walk) {
   const name = nameOf(row.computed);
   const says = `${row.structure} ${name} › ${walk.id}: ${walk.says}`;
   if (walk.id === 'result') {
-    const result = await act(page, 'compute.result', { result: name, top: 5 });
+    // A layer names no result: the list says what the one that made it is called.
+    const called = row.computed.slot === 'layers' ? (await act(page, 'compute.list', {})).results.find(each => each.keys.includes(name)).result : name;
+    const result = await act(page, 'compute.result', { result: called, top: 5 });
     expect(result.elements.map(nameOf), says).toContain(name);
     return;
   }
@@ -1407,13 +1509,20 @@ async function walkOnce(page, row, walk) {
     expect(read, says).toEqual({ refused: null, computedNothing: true, reads: true, groups: true });
     return;
   }
+  if (walk.id === 'named') {
+    // Only what was computed here takes a name: the two are asked for different answers.
+    expect((await WALKS['read-only'](page, row.stored, row)).renamed, says).not.toBeNull();
+    const name = fieldName({ ...row.computed, column: 'first-class' });
+    expect(await WALKS.named(page, row.computed), says).toEqual({ renamed: name, deleted: false, copied: `${name} (copy)` });
+    return;
+  }
   if (walk.id === 'drawn') {
     // The diagnostic of its Computed details, and the rows `compute.result` answers of it.
     const drawn = await page.evaluate(async ([result, id]) => {
       const named = (await window._cellucidActions.dispatch('compute.list', {})).outcome.results.find(each => each.keys.includes(result)).result;
       const { plot, table } = await window._cellucidCompute.diagnostic(named, id);
       const page = Array.isArray(plot.pageData) ? plot.pageData : [plot.pageData];
-      return { plotType: plot.plotType, drawn: page.some(each => (each.matrix?.values ?? each.values)?.length > 0), rows: table.rows.length };
+      return { plotType: plot.plotType, drawn: page.some(each => (each.matrix?.values ?? each.curves ?? each.values ?? each.heights)?.length > 0), rows: table.rows.length };
     }, [name, walk.diagnostic]);
     expect(drawn.drawn, says).toBe(true);
     expect(drawn.rows, says).toBeGreaterThan(0);
@@ -1559,7 +1668,7 @@ export function firstClassTests(test, files) {
           await writeFile(inRSession, await shared(page, WITH_VALUES));
         }
         const copiesInR = copies.filter(name => !notInR.includes(name));
-        const r = appliedInR({ session: inRSession, file: testInfo.outputPath('r-file.json'), computed: pairs.map(pair => pythonElement(pair[1])), obs: copiesInR }, testInfo);
+        const r = appliedInR({ session: inRSession, file: testInfo.outputPath('r-file.json'), computed: asked.map(row => ({ ...pythonElement(row.computed), structure: row.structure })), obs: copiesInR }, testInfo);
         const comparedInR = Object.entries(read.values).filter(([name]) => !notInR.some(copy => name === `obs/${copy}`));
         for (const [kind, object] of Object.entries(r)) {
           expect.soft(object.notApplied, `cellucid-r writes every computed element onto a ${kind}`).toEqual([]);

@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
-  controlsInto,
+  drawControlsInto,
   expressionBinsInto,
   mulberryNext,
   mulberryValue,
@@ -48,13 +48,13 @@ test('rounding and binning follow numpy and pandas', () => {
   assert.deepEqual(drawsOf(0), draws, 'a seed draws the same numbers');
 });
 
-/** The controls of `setGenes` drawn by `seed`, by name in var order (`controlsInto`, as the program draws them). */
+/** The controls of `setGenes` drawn by `seed`, by name in var order (`drawControlsInto`, as the program draws them). */
 function controlsOf(means, setGenes, controlSize, bins, seed) {
   const G = GENES.length;
   const controls = new Int32Array(G);
-  const count = controlsInto(
-    Float64Array.from(means), G, Int32Array.from(setGenes, gene => GENES.indexOf(gene)), setGenes.length, controlSize, bins, seed,
-    new Uint8Array(G), controls, new Int32Array(G), new Float64Array(G), new Int32Array(G), new Int32Array(setGenes.length),
+  const count = drawControlsInto(
+    Int32Array.from(binsOf(means, bins)), G, Int32Array.from(setGenes, gene => GENES.indexOf(gene)), setGenes.length, controlSize, seed,
+    new Uint8Array(G), controls, new Int32Array(G), new Int32Array(setGenes.length),
   );
   return Array.from(controls.subarray(0, count), index => GENES[index]);
 }

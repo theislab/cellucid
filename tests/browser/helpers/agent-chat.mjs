@@ -5,17 +5,18 @@
  * (`window.__agentReplies`) and records what it was sent
  * (`window.__agentRequests`: the messages, the number of tools, the effort).
  */
+import { asLists } from '../../../assets/js/app/agent/bridge/result-tables.js';
 import { expect } from './test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './origins.mjs';
 import { dismissWelcome } from './welcome.mjs';
 import { waitForHistory } from './state-history.mjs';
 
-/** A tool result's JSON value: its text between the data tags (`relay-protocol.js` `RESULT_DATA_TAGS`). */
+/** What a tool result holds: the JSON between its data tags (`relay-protocol.js` `RESULT_DATA_TAGS`), its tables as lists (`result-tables.js`). */
 export function resultJson(text) {
   const open = '<cellucid-data>';
   const close = '</cellucid-data>';
   if (!text.startsWith(open) || !text.includes(close)) throw new Error(`Not a result's data: ${text.slice(0, 80)}`);
-  return JSON.parse(text.slice(open.length, text.indexOf(close)));
+  return asLists(JSON.parse(text.slice(open.length, text.indexOf(close))));
 }
 
 export const AGENT_DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=agent-chat-ci`;
@@ -103,6 +104,32 @@ export async function waitForTurnEnd(page) {
   await expect(page.locator('#agent-chat-send')).toBeVisible();
 }
 
+/** Send `text` and wait for the turn to end, letting the agent go on in this chat when the page asks (heavy work). */
+export async function sayAllowing(page, text) {
+  await page.locator('#agent-chat-input').fill(text);
+  await page.locator('#agent-chat-input').press('Enter');
+  await expect(page.locator('#agent-chat-input')).toHaveValue('');
+  await expect.poll(async () => {
+    const card = page.locator('#agent-presence .agent-confirm').first();
+    if (await card.count() > 0) await card.locator('.agent-confirm-allow-here').click();
+    return page.locator('#agent-chat-send').isVisible();
+  }, { timeout: 15 * 60_000, intervals: [250] }).toBe(true);
+  await waitForTurnEnd(page);
+}
+
+/** The tool calls of the chat's conversation, each with its result's words, data and figure id. */
+export const callsOfChat = page => page.evaluate(async () => {
+  const { resultValueOf } = await import('/assets/js/app/agent/bridge/mcp-content.js');
+  const { messages } = window._cellucidUi.agents.chat.conversation;
+  const results = new Map(messages.filter(message => message.role === 'tool').flatMap(message => message.results).map(result => [result.id, result]));
+  return messages.filter(message => message.role === 'assistant').flatMap(message => message.parts.filter(part => part.type === 'tool-call')).map(part => {
+    const result = results.get(part.id);
+    const text = result?.content?.find(item => item.type === 'text')?.text ?? '';
+    const data = resultValueOf(text);
+    return { name: part.name, args: part.args, isError: result?.isError ?? null, text, data, figure: result?.figure ?? null };
+  });
+});
+
 /** What the scripted model was sent, oldest call first. */
 export async function agentRequests(page) {
   return page.evaluate(() => window.__agentRequests);
@@ -116,7 +143,7 @@ export async function fingerprint(page) {
   });
 }
 
-/** The steps of the tracker shown, oldest first, as plain facts. */
+/** The steps of the history shown, oldest first, as plain facts. */
 export async function stepFacts(page) {
   return page.evaluate(() => {
     const tree = window._cellucidHistories.current().active;
@@ -129,12 +156,13 @@ export async function stepFacts(page) {
  * The key of the first field of the cells of the dataset shown that they are
  * not colored by now (what a scripted turn colors by): a dataset opens
  * colored by its first coloring (`app/first-coloring.js`), and coloring by
- * that field again would change nothing and be no step.
+ * that field again would change nothing and be no step. The registry is the
+ * page's own, through its global: a viewer a package serves runs the page
+ * bundle, where the module imported by its path is a second instance.
  */
 export async function fieldNotShown(page) {
   return page.evaluate(async () => {
-    const { getActions } = await import('/assets/js/app/actions/index.js');
-    const { outcome } = await getActions().dispatch('fields.list', {});
+    const { outcome } = await window._cellucidActions.dispatch('fields.list', {});
     const shown = window._cellucidState.getActiveField()?.key ?? null;
     const other = outcome.fields.find(field => field.key !== shown);
     if (other === undefined) throw new Error(`No field other than the one shown (${shown})`);
@@ -142,8 +170,13 @@ export async function fieldNotShown(page) {
   });
 }
 
-/** The model the played Anthropic API lists. */
+/** The model the specs choose of those the played Anthropic API lists. */
 export const PLAYED_MODEL = Object.freeze({ id: 'claude-played', label: 'Claude (played)' });
+/** What it lists, the newest first: a chat starts with the newest Opus, never with what is newest of all. */
+export const NEWEST_OPUS = Object.freeze({ id: 'claude-opus-99', label: 'Claude Opus 99' });
+const LISTED = Object.freeze([
+  { id: 'claude-haiku-99', label: 'Claude Haiku 99', line: 'haiku' }, { ...NEWEST_OPUS, line: 'opus' }, { id: 'claude-opus-98', label: 'Claude Opus 98', line: 'opus' }, { ...PLAYED_MODEL, line: null },
+]);
 
 /** One reply of the played Anthropic API as its server-sent events (`{text, calls}`). */
 function anthropicEventsOf({ text = '', calls = [] }) {
@@ -194,7 +227,7 @@ export async function playAnthropic(target, { replies = [], refused = [] } = {})
     if (request.url().includes('/v1/models')) {
       return route.fulfill({
         status: 200, contentType: 'application/json', headers: cors,
-        body: JSON.stringify({ data: [{ id: PLAYED_MODEL.id, display_name: PLAYED_MODEL.label, max_input_tokens: 200_000, max_tokens: 8192, capabilities: {} }], has_more: false }),
+        body: JSON.stringify({ data: LISTED.map(({ id, label, line }) => ({ id, display_name: label, line, max_input_tokens: 200_000, max_tokens: 8192, capabilities: {} })), has_more: false }),
       });
     }
     const reply = api.replies.shift() ?? { text: 'Nothing more to do.' };
@@ -203,8 +236,8 @@ export async function playAnthropic(target, { replies = [], refused = [] } = {})
   return api;
 }
 
-/** Choose Anthropic in the chat settings with `key` (Remember ticked when asked) and the played model. */
-export async function useAnthropicKey(page, key, { remember = false } = {}) {
+/** Choose Anthropic in the chat settings with `key` (Remember ticked when asked) and, unless `choose` is false, the played model. */
+export async function useAnthropicKey(page, key, { remember = false, choose = true } = {}) {
   if (await page.locator('#agent-chat-settings').isHidden()) await page.locator('#agent-chat-settings-btn').click();
   await page.locator('#agent-chat-provider').selectOption('anthropic');
   await page.locator('#agent-chat-key').fill(key);
@@ -212,7 +245,8 @@ export async function useAnthropicKey(page, key, { remember = false } = {}) {
   // Remember is offered once a key is kept: ticking it moves the key to this browser's storage.
   if (remember) await page.locator('#agent-chat-remember').check();
   await expect(page.locator(`#agent-chat-model option[value="${PLAYED_MODEL.id}"]`)).toHaveCount(1);
-  await page.locator('#agent-chat-model').selectOption(PLAYED_MODEL.id);
+  // The person's own choice, in place of the model a chat starts with.
+  if (choose) await page.locator('#agent-chat-model').selectOption(PLAYED_MODEL.id);
   await page.locator('#agent-chat-settings-btn').click();
   await expect(page.locator('#agent-chat-settings')).toBeHidden();
 }

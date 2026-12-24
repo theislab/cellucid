@@ -4,7 +4,7 @@
 
 import { notices } from '../../../../utils/notices.js';
 import { requireKeys } from '../../../../utils/exact-record.js';
-import { failureDetails, joinFailure, sayFailure } from '../../../../utils/errors.js';
+import { ContractError, failureDetails, joinFailure, sayFailure } from '../../../../utils/errors.js';
 import { viewerHostWords } from '../../../../data/viewer-protocol.js';
 
 const DELIVERY_KEYS = new Set([
@@ -15,6 +15,7 @@ const DELIVERY_KEYS = new Set([
 ]);
 const SELECTION_SOURCES = new Set([
   'annotation',
+  'box',
   'lasso',
   'knn',
   'proximity'
@@ -25,13 +26,13 @@ function requireDelivery(options) {
   // A cell list (ascending Uint32Array) by the selection tools' contract;
   // the viewer channel checks the order while it encodes the cells.
   if (!(options.cellIndices instanceof Uint32Array)) {
-    throw new TypeError('Selection delivery cellIndices must be a cell list (Uint32Array)');
+    throw new ContractError('selection-delivery-cells', 'Selection delivery cellIndices must be a cell list (Uint32Array)');
   }
   if (!SELECTION_SOURCES.has(options.source)) {
-    throw new TypeError(`Unknown selection delivery source: ${options.source}`);
+    throw new ContractError('selection-delivery-source', `Unknown selection delivery source: ${options.source}`);
   }
   if (typeof options.onFailure !== 'function') {
-    throw new TypeError('Selection delivery requires an onFailure callback');
+    throw new ContractError('selection-delivery-callback', 'Selection delivery requires an onFailure callback');
   }
   if (
     options.viewerHostSource !== null
@@ -40,7 +41,7 @@ function requireDelivery(options) {
       || typeof options.viewerHostSource.notifySelection !== 'function'
     )
   ) {
-    throw new TypeError(
+    throw new ContractError('selection-host-source',
       'Viewer host selection source must expose notifySelection() or be null'
     );
   }
@@ -58,11 +59,11 @@ function requireDelivery(options) {
 export function showSelectionDeliveryFailure(error, source, runtime) {
   const exactError = error instanceof Error
     ? error
-    : new TypeError('Viewer host selection delivery rejected with a non-Error value');
+    : new ContractError('selection-delivery-rejected', 'Viewer host selection delivery rejected with a non-Error value');
   console.error(`[Highlight] ${source} selection delivery failed`, exactError);
   notices.error(
     `${joinFailure(`The selection is kept here, but ${viewerHostWords(runtime).name} was not told of it`, sayFailure(exactError))}`,
-    { ...failureDetails(exactError), category: 'connectivity', duration: 8_000 }
+    { ...failureDetails(exactError), category: 'connectivity' }
   );
 }
 
@@ -77,7 +78,7 @@ export function deliverSelectionToViewerHost(options) {
 
   const delivery = viewerHostSource.notifySelection(cellIndices, source);
   if (!(delivery instanceof Promise)) {
-    throw new TypeError('Viewer host notifySelection() must return a Promise');
+    throw new ContractError('selection-notify-promise', 'Viewer host notifySelection() must return a Promise');
   }
   return delivery.then(
     () => true,

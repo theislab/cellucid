@@ -11,7 +11,7 @@
  *
  * The tier runs only where `CELLUCID_ROUND_TRIP_TIER=heavy` asks for it, on a
  * machine running nothing else (the viewers job's `suo` part; locally
- * through the heavy queue alone): a page of 561,947 cells read whole,
+ * through the heavy queue alone): a page of 560,646 cells read whole,
  * twice, takes the memory and the time of every other contract test.
  */
 // The helpers find Python in a child process.

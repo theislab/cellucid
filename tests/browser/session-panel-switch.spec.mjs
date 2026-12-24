@@ -49,7 +49,7 @@ test('a file opened after a sample leaves nothing of the sample in the Session p
 
   // The sample list offers samples; the open file is not one of them.
   await expect(page.locator('#dataset-select')).toHaveValue(UNLISTED_OPTION);
-  await expect(page.locator('#dataset-select option:checked')).toHaveText('—');
+  await expect(page.locator('#dataset-select option:checked')).toHaveText('Choose a sample…');
   await expect(page.locator('#dataset-select option[value^="dataset:local-user:"]')).toHaveCount(0);
 
   // Data mapping is collapsed for the new dataset, and nothing else in the

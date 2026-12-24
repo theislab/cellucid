@@ -29,20 +29,27 @@
  * selection is the union of the batches', with each gene's place among each
  * batch's genes (`member`) and each batch's count (`selectedOf`).
  *
+ * **Least cells of a gene** (`minCells`, over every cell): a gene in fewer
+ * cells is left out before the flavour's numbers, as scanpy's
+ * `filter_genes` before its call: the batches bin and rank the other genes
+ * only (`hvg-pass.js` fits seurat_v3's loess to them, and models each
+ * cell's total over them, only), and a gene left out has no statistic, no
+ * rank, no batch that selects it. So with every cell one batch the genes
+ * ranked are the genes selected.
+ *
  * A batch of fewer than two cells is left out: a variance needs two cells.
  * A gene's statistic (its row's `statistic`) is the batches' it is computed
  * from, so with no batch used it is no number, for every flavour. The genes
- * are then ordered by the flavour's keys as scanpy sorts them (ties to the
- * gene first in the file), and the first `nTop` genes that are candidates
- * (in at least `minCells` cells, with a statistic that is a number) are
- * selected: exactly that many, where scanpy takes every gene tied with the
- * last. Where scanpy's keys place no number (seurat_v3 and Pearson
- * residuals beyond the genes asked in every batch), the median of the
- * batches' full places orders them. A selection by cut-offs (`nTop` 0)
- * takes the candidates (in enough cells, with a mean that is a number)
- * whose mean and normalised dispersion (as numpy's `nan_to_num`, scanpy's
- * rule) lie strictly within them; with no batch used no mean is a number,
- * so it takes none.
+ * are then ordered by the flavour's keys as scanpy sorts them, ties to the
+ * gene first in the file (scanpy's too, but for seurat and cell_ranger with
+ * batches, where its ties go to the first by name), and the first `nTop`
+ * genes that are candidates (with a statistic that is a number, so in
+ * enough cells) are selected: exactly that many, where scanpy takes every
+ * gene tied with the last.
+ * A selection by cut-offs (`nTop` 0) takes the candidates (with a mean that
+ * is a number) whose mean and normalised dispersion (as numpy's
+ * `nan_to_num`, scanpy's rule) lie strictly within them; with no batch used
+ * no mean is a number, so it takes none.
  *
  * Every order is a total one (`numerics/order-stats.js`); every sum is in
  * gene order within a bin or in batch order across batches, in one unit.
@@ -69,6 +76,8 @@ import { medianInPlace, orderByKey, percentileLinear, rankDescending, scaledMadO
 import { MOMENT_WIDTH } from '../pass/moments.js';
 import { HVG_FLAVOR_IDS, HVG_FLAVORS, flavorRow, statisticsWritten } from './hvg-flavors.js';
 import { defineProgram } from '../program.js';
+import { KernelRefusal } from '../refusal.js';
+import { ContractError } from '../../utils/errors.js';
 
 /** scanpy's mean of a gene with no count: a dispersion is never 0/0. */
 const LEAST_MEAN = 1e-12;
@@ -105,6 +114,14 @@ const COLUMN_TYPES = Object.freeze({
 
 /** The row of a run's flavour, by its place in the table (`S.flavor`). */
 const rowOf = S => HVG_FLAVORS[HVG_FLAVOR_IDS[S.flavor]];
+
+/**
+ * Whether gene `gene` is left out before the flavour's numbers: in fewer
+ * than `minCells` cells, over every cell (`global`). Where each batch
+ * selects its own genes none is left out here: each batch reads its own
+ * cells (`momentsBatch`).
+ */
+const leftOut = (S, global, gene) => S.each === 0 && !(global[gene * MOMENT_WIDTH + 2] >= S.minCells);
 
 /** The bin of mean `m`, 1-based, right-closed: pandas' `cut` at the `count` edges of `edges`. */
 function binOf(edges, count, m) {
@@ -166,12 +183,13 @@ function momentsBatch(c, b) {
   const { binOfGene, binEdges: edges, binSize: sizes, binCentre: avg, binSpread: dev, binTotal } = v;
   const cellRanger = rowOf(S).dispersion === 'cell_ranger';
   const base = b * S.G;
-  // A batch of a batch key reads the genes it has counts of; the others keep 0 (scanpy's unexpressed genes). A batch of
-  // its own selection reads those in enough of its cells (scanpy's `filter_genes` before its single-batch rule).
+  // A batch reads the genes not left out (in enough cells over every cell: scanpy's `filter_genes` before its call),
+  // of a batch key the genes it has counts of; the others keep 0 (scanpy's unexpressed genes). A batch of its own
+  // selection reads those in enough of its own cells (scanpy's `filter_genes` before its single-batch rule).
   let count = 0;
   for (let gene = 0; gene < S.G; gene++) {
     const at = (gene * S.slots + b) * MOMENT_WIDTH;
-    if (S.each === 1 ? !(moments[at + 2] >= S.minCells) : S.batched === 1 && !(moments[at + 2] > 0)) continue;
+    if (S.each === 1 ? !(moments[at + 2] >= S.minCells) : leftOut(S, v.global, gene) || (S.batched === 1 && !(moments[at + 2] > 0))) continue;
     let mean = moments[at];
     if (mean === 0) mean = LEAST_MEAN;
     let disp = moments[at + 1] / mean;
@@ -309,7 +327,7 @@ function keyValuesOf(S, v, role) {
   } else if (role === 'binomial_deviance') {
     return v.deviance;
   }
-  throw new TypeError(`Program 'hvg-select': ${rowOf(S).id} orders by no statistic '${role}'.`);
+  throw new ContractError('hvg-select-order-statistic', `Program 'hvg-select': ${rowOf(S).id} orders by no statistic '${role}'.`);
 }
 
 /** Whether key `key` of a flavour's order is read: one of a batch key only where a batch key was given. */
@@ -325,12 +343,17 @@ function orderByPlaces(order, G, values, descending, ties) {
   orderByKey(order, 0, G, values, descending, ties);
 }
 
-/** Whether genes `a` and `b` hold the same keys of the flavour's order (no number equals no number). */
+/** Whether genes `a` and `b` hold the same value of `values` (no number equals no number). */
+const sameValue = (values, a, b) => values[a] === values[b] || (values[a] !== values[a] && values[b] !== values[b]);
+
+/**
+ * Whether genes `a` and `b` hold the same keys of the order they were
+ * selected by, the flavour's: tied, and the gene first in the file is taken.
+ */
 function sameKeys(S, v, row, a, b) {
   for (let k = 0; k < row.order.length; k++) {
     if (!keyRead(S, row.order[k])) continue;
-    const values = keyValuesOf(S, v, row.order[k].by);
-    if (!(values[a] === values[b] || (values[a] !== values[a] && values[b] !== values[b]))) return false;
+    if (!sameValue(keyValuesOf(S, v, row.order[k].by), a, b)) return false;
   }
   return true;
 }
@@ -339,30 +362,30 @@ export const HVG_SELECT = defineProgram({
   id: 'hvg-select',
   wasm: false,
   shape: (params, lengths) => {
-    const refuse = message => {
-      throw new TypeError(`Program 'hvg-select': ${message}`);
+    const refuse = (code, message) => {
+      throw new ContractError(code, `Program 'hvg-select': ${message}`);
     };
     const { flavor, batches, nTop, minCells } = params;
-    if (!HVG_FLAVOR_IDS.includes(flavor)) refuse(`the flavor is one of ${HVG_FLAVOR_IDS.join(', ')}, not ${String(flavor)}.`);
+    if (!HVG_FLAVOR_IDS.includes(flavor)) refuse('hvg-select-flavor', `the flavor is one of ${HVG_FLAVOR_IDS.join(', ')}, not ${String(flavor)}.`);
     const row = flavorRow(flavor);
-    if (!Number.isSafeInteger(batches) || batches < 1) refuse(`batches is how many batch codes the cells have, 1 or more, not ${String(batches)}.`);
-    if (!Number.isSafeInteger(nTop) || nTop < 0) refuse(`nTop is the genes asked, or 0 for cut-offs, not ${String(nTop)}.`);
-    if (nTop === 0 && !row.cutoffs) refuse(`${flavor} selects a number of genes; it selects by no cut-offs.`);
-    if (!Number.isSafeInteger(minCells) || minCells < 0) refuse(`minCells is a whole number of cells, 0 or more, not ${String(minCells)}.`);
+    if (!Number.isSafeInteger(batches) || batches < 1) refuse('hvg-select-batches', `batches is how many batch codes the cells have, 1 or more, not ${String(batches)}.`);
+    if (!Number.isSafeInteger(nTop) || nTop < 0) refuse('hvg-select-n-top', `nTop is the genes asked, or 0 for cut-offs, not ${String(nTop)}.`);
+    if (nTop === 0 && !row.cutoffs) refuse('hvg-select-n-top-cutoffs', `${flavor} selects a number of genes; it selects by no cut-offs.`);
+    if (!Number.isSafeInteger(minCells) || minCells < 0) refuse('hvg-select-min-cells', `minCells is a whole number of cells, 0 or more, not ${String(minCells)}.`);
     const slots = batches + 1;
     const G = lengths.global / MOMENT_WIDTH;
     if (!Number.isSafeInteger(G) || lengths.moments !== G * slots * MOMENT_WIDTH || lengths.cells !== slots) {
-      refuse(`moments, global and cells are the pass's of ${formatCountOf(batches, 'batch', 'batches')}: ${lengths.moments}, ${lengths.global} and ${lengths.cells} numbers do not fit one gene count.`);
+      refuse('hvg-select-pass-lengths', `moments, global and cells are the pass's of ${formatCountOf(batches, 'batch', 'batches')}: ${lengths.moments}, ${lengths.global} and ${lengths.cells} numbers do not fit one gene count.`);
     }
     const moments = row.combine === 'dispersion' ? 1 : 0;
-    if (lengths.batchStat !== (moments === 1 ? 0 : G * slots)) refuse(`batchStat holds ${lengths.batchStat} numbers: one a gene and a slot for ${flavor}${moments === 1 ? ', which has none' : ''}.`);
-    if (row.options.includes('n_bins') && !(Number.isSafeInteger(params.nBins) && params.nBins >= 1)) refuse(`${flavor} bins the means into a whole number of bins, 1 or more, not ${String(params.nBins)}.`);
+    if (lengths.batchStat !== (moments === 1 ? 0 : G * slots)) refuse('hvg-select-batch-stat-length', `batchStat holds ${lengths.batchStat} numbers: one a gene and a slot for ${flavor}${moments === 1 ? ', which has none' : ''}.`);
+    if (row.options.includes('n_bins') && !(Number.isSafeInteger(params.nBins) && params.nBins >= 1)) refuse('hvg-select-n-bins', `${flavor} bins the means into a whole number of bins, 1 or more, not ${String(params.nBins)}.`);
     // The most edges a batch's bins of the means have.
     const bins = moments === 0 ? 0 : row.dispersion === 'cell_ranger' ? RANGER_EDGES : params.nBins + 1;
     const batched = params.batched === true ? 1 : 0;
-    if (params.combine !== undefined && params.combine !== 'each') refuse(`combine is 'each', or left out for ${flavor}'s own rule, not ${String(params.combine)}.`);
+    if (params.combine !== undefined && params.combine !== 'each') refuse('hvg-select-combine', `combine is 'each', or left out for ${flavor}'s own rule, not ${String(params.combine)}.`);
     const each = params.combine === 'each' ? 1 : 0;
-    if (each === 1 && moments === 0) refuse(`each batch selects its own genes by its dispersions (seurat, cell_ranger), not by ${flavor}'s ${row.combine}.`);
+    if (each === 1 && moments === 0) refuse('hvg-select-each-without-moments', `each batch selects its own genes by its dispersions (seurat, cell_ranger), not by ${flavor}'s ${row.combine}.`);
     return {
       G, B: batches, slots, nTop, minCells, flavor: HVG_FLAVOR_IDS.indexOf(flavor), moments, ranked: row.combine === 'ranks' ? 1 : 0, batched, bins, each,
       intersects: statisticsWritten(flavor, batched === 1).includes('intersection') ? 1 : 0,
@@ -401,13 +424,12 @@ export const HVG_SELECT = defineProgram({
       binTotal: perBin(),
       // The batches together: the batches used, a gene's places in them, the batches that select each gene and the
       // keys the genes are ordered by (seurat and cell_ranger: the normalised dispersions averaged; the ranks: the
-      // median of the places among the genes asked, and of every place), and the genes chosen.
+      // median of the places among the genes asked), and the genes chosen.
       batchesUsed: { type: 'i32', length: S.B, role: 'scratch' },
       places: { type: 'f64', length: S.B, role: 'scratch' },
       selectedBy: perGene(S.moments === 1 || S.ranked === 1, 'f64'),
       normAverage: perGene(S.moments === 1, 'f64'),
       placeMedian: perGene(S.ranked === 1, 'f64'),
-      fullMedian: perGene(S.ranked === 1, 'f64'),
       chosen: { type: 'u8', length: S.G, role: 'scratch' },
       ...outputs,
       // The selected genes' positions, ascending: what a later step of the run computes over. Each batch's own selection
@@ -456,9 +478,9 @@ export const HVG_SELECT = defineProgram({
     // The batches together, the order, and the selection.
     combine: {
       units: () => 1,
-      scratch: ['batchesUsed', 'chosen', 'fullMedian', 'keys', 'normAverage', 'order', 'placeMedian', 'places', 'selectedBy'],
+      scratch: ['batchesUsed', 'chosen', 'keys', 'normAverage', 'order', 'placeMedian', 'places', 'selectedBy'],
       sends: () => 0,
-      partial: 6,
+      partial: 7,
       writes: 'scattered',
       run(c) {
         const { S, params, v } = c;
@@ -475,6 +497,19 @@ export const HVG_SELECT = defineProgram({
         if (S.moments === 1) {
           const { batchMean, batchDisp, batchNorm, batchHv, means, dispersions, dispersionsNorm, nbatches, intersection, normAverage: norm, selectedBy: counts } = v;
           for (let gene = 0; gene < G; gene++) {
+            if (leftOut(S, global, gene)) {
+              // In no batch's numbers: no statistic, and no batch selects it.
+              means[gene] = NaN;
+              dispersions[gene] = NaN;
+              norm[gene] = NaN;
+              dispersionsNorm[gene] = NaN;
+              counts[gene] = 0;
+              if (S.batched === 1) {
+                nbatches[gene] = 0;
+                intersection[gene] = 0;
+              }
+              continue;
+            }
             means[gene] = averageOver(batchMean, gene, G, used, usedCount);
             dispersions[gene] = averageOver(batchDisp, gene, G, used, usedCount);
             norm[gene] = averageOver(batchNorm, gene, G, used, usedCount);
@@ -516,8 +551,8 @@ export const HVG_SELECT = defineProgram({
             let candidates = 0;
             let selected = 0;
             for (let gene = 0; gene < G; gene++) {
-              // A candidate has the mean its cut-offs read: none has, with no batch used.
-              if (!(global[gene * MOMENT_WIDTH + 2] >= S.minCells) || means[gene] !== means[gene]) continue;
+              // A candidate has the mean its cut-offs read: a gene left out has none, and with no batch used none has.
+              if (means[gene] !== means[gene]) continue;
               candidates++;
               if (inBounds(params, means[gene], norm[gene])) {
                 chosen[gene] = 1;
@@ -530,10 +565,25 @@ export const HVG_SELECT = defineProgram({
             return;
           }
         } else if (S.ranked === 1) {
-          const { batchRank, means, variances, rank, nbatches, intersection, places, placeMedian: median, fullMedian: full, selectedBy: counts } = v;
+          const { batchRank, means, variances, rank, nbatches, intersection, places, placeMedian: median, selectedBy: counts } = v;
           // The batches' mean of the flavour's statistic, written as its column (`variancesNorm`, `residualVariances`).
           const statistic = v[SELECT_COLUMNS[row.statistic]];
           for (let gene = 0; gene < G; gene++) {
+            if (leftOut(S, global, gene)) {
+              // Placed after every gene of the batches' numbers (no statistic): no rank, and no batch places it among
+              // the genes asked.
+              means[gene] = NaN;
+              variances[gene] = NaN;
+              median[gene] = NaN;
+              rank[gene] = NaN;
+              statistic[gene] = NaN;
+              counts[gene] = 0;
+              if (S.batched === 1) {
+                nbatches[gene] = 0;
+                if (S.intersects === 1) intersection[gene] = 0;
+              }
+              continue;
+            }
             means[gene] = global[gene * MOMENT_WIDTH];
             variances[gene] = global[gene * MOMENT_WIDTH + 1];
             let k = 0;
@@ -552,8 +602,6 @@ export const HVG_SELECT = defineProgram({
             rank[gene] = median[gene];
             counts[gene] = within;
             statistic[gene] = usedCount === 0 ? NaN : sum / usedCount;
-            for (let i = 0; i < usedCount; i++) places[i] = batchRank[used[i] * G + gene];
-            full[gene] = usedCount === 0 ? NaN : medianInPlace(places, usedCount);
             if (S.batched === 1) {
               nbatches[gene] = within;
               if (S.intersects === 1) intersection[gene] = within === usedCount && usedCount > 0 ? 1 : 0;
@@ -564,31 +612,31 @@ export const HVG_SELECT = defineProgram({
           for (let gene = 0; gene < G; gene++) {
             let sum = 0;
             for (let i = 0; i < usedCount; i++) sum += batchStat[gene * S.slots + used[i]];
-            // Over no batch used there is no deviance.
-            deviance[gene] = usedCount === 0 ? NaN : sum;
+            // A gene left out has no deviance, nor has any over no batch used.
+            deviance[gene] = usedCount === 0 || leftOut(S, global, gene) ? NaN : sum;
           }
         }
-        // scanpy's keys, in its order of sorting; then this program's tie-break (by ranks: the median of every place);
-        // then the gene. Sorted the last first, each pass with the places the one before left (`orderByPlaces`).
+        // scanpy's keys, in its order of sorting, then the gene. Sorted the last first, each pass with the places the one
+        // before left (`orderByPlaces`).
         for (let gene = 0; gene < G; gene++) order[gene] = gene;
-        if (S.ranked === 1) orderByPlaces(order, G, v.fullMedian, false, v.keys);
         for (let k = row.order.length - 1; k >= 0; k--) {
           if (keyRead(S, row.order[k])) orderByPlaces(order, G, keyValuesOf(S, v, row.order[k].by), row.order[k].descending, v.keys);
         }
-        // A gene with no number for the flavour's statistic is no candidate.
+        // A gene with no number for the flavour's statistic (left out, or of no batch used) is no candidate.
         const required = keyValuesOf(S, v, row.statistic);
         let candidates = 0;
         let selected = 0;
+        let first = -1;
         let last = -1;
         let tied = 0;
         for (let i = 0; i < G; i++) {
           const gene = order[i];
-          if (!(global[gene * MOMENT_WIDTH + 2] >= S.minCells)) continue;
           if (required[gene] !== required[gene]) continue;
           candidates++;
           if (selected < S.nTop) {
             chosen[gene] = 1;
             selected++;
+            if (first < 0) first = gene;
             last = gene;
           } else if (last >= 0 && sameKeys(S, v, row, gene, last)) {
             tied++;
@@ -597,13 +645,19 @@ export const HVG_SELECT = defineProgram({
         c.part[0] = candidates;
         c.part[1] = selected;
         c.part[2] = tied;
+        // Whether every candidate ranks the same, the ones chosen and the ones left: the order of the genes chose.
+        c.part[6] = tied > 0 && tied === candidates - selected && sameKeys(S, v, row, first, last) ? 1 : 0;
         settle(chosen, highlyVariable, v.positions);
       },
     },
   },
   *plan(S) {
     const [merged] = S.moments === 0 && S.ranked === 0 ? [0] : yield ['batch'];
-    const [candidates, selected, tied, batches, leftOut, noBatch] = yield ['combine'];
+    const [candidates, selected, tied, batches, leftOut, noBatch, alike] = yield ['combine'];
+    // Where each batch selects its own genes, a batch with none is its reader's to leave out.
+    if (candidates === 0 && S.each === 0) throw new KernelRefusal('no-candidate', { genes: S.G, batches });
+    if (selected === 0 && S.each === 0) throw new KernelRefusal('no-gene-passes', { candidates });
+    if (alike === 1) throw new KernelRefusal('genes-alike', { candidates, asked: S.nTop });
     const lengths = S.each === 1 ? { positions: selected, member: selected * S.B } : { positions: selected };
     return { summary: { genes: S.G, candidates, selected, asked: S.nTop, tied, merged, batches, leftOut, noBatch }, lengths };
   },
@@ -637,7 +691,7 @@ export const HVG_SELECT = defineProgram({
     {
       name: 'seurat_v3 in three batches, one of a single cell',
       params: { flavor: 'seurat_v3', batches: 3, batched: true, nTop: 8, minCells: 2 },
-      inputs: rng => passOutputs(rng, { genes: 25, batches: 3, flavor: 'seurat_v3', single: 2 }),
+      inputs: rng => passOutputs(rng, { genes: 25, batches: 3, flavor: 'seurat_v3', single: 2, minCells: 2 }),
     },
     {
       name: 'pearson_residuals in two batches, more genes asked than there are',
@@ -647,7 +701,7 @@ export const HVG_SELECT = defineProgram({
     {
       name: 'deviance with ties at the cut',
       params: { flavor: 'deviance', batches: 1, batched: false, nTop: 6, minCells: 1 },
-      inputs: rng => passOutputs(rng, { genes: 18, batches: 1, flavor: 'deviance', ties: true }),
+      inputs: rng => passOutputs(rng, { genes: 18, batches: 1, flavor: 'deviance', ties: true, minCells: 1 }),
     },
   ],
 });
@@ -655,9 +709,10 @@ export const HVG_SELECT = defineProgram({
 /**
  * What `hvg-pass` hands this program, drawn for an example: each gene's
  * moments in each batch (a gene of no count in the first), the global ones,
- * the flavour's number (with `ties`, in pairs), each batch's cells.
+ * the flavour's number (with `ties`, in pairs; none of a gene in fewer than
+ * `minCells` cells), each batch's cells.
  */
-function passOutputs(rng, { genes, batches, flavor, single = -1, ties = false }) {
+function passOutputs(rng, { genes, batches, flavor, single = -1, ties = false, minCells = 0 }) {
   const slots = batches + 1;
   const moments = new Float64Array(genes * slots * MOMENT_WIDTH);
   const global = new Float64Array(genes * MOMENT_WIDTH);
@@ -677,5 +732,6 @@ function passOutputs(rng, { genes, batches, flavor, single = -1, ties = false })
     global[gene * MOMENT_WIDTH + 3] = 100;
   }
   const batchStat = flavorRow(flavor).combine === 'dispersion' ? new Float64Array(0) : Float64Array.from({ length: genes * slots }, (_, at) => (ties ? Math.floor(at / (2 * slots)) % 4 : rng.unit() * 10));
+  for (let at = 0; at < batchStat.length; at++) if (global[Math.floor(at / slots) * MOMENT_WIDTH + 2] < minCells) batchStat[at] = NaN;
   return { moments, global, batchStat, cells };
 }

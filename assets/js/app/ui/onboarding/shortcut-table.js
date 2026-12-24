@@ -16,16 +16,19 @@
  *   (the history list, `state/graph.js`; the move grammar,
  *   `ui/keyboard-move.js`, whose keys are its `MOVE_KEYS`); a test reads
  *   each widget's handler and fails on a key it answers that no row lists;
- * - `combos` only: keys served where they act (Ctrl+Z and Ctrl+Y by the
- *   history, `state/keyboard.js`; Esc by the selection tools and the pointer
- *   lock; Alt+click and Alt+drag by the selection gesture,
+ * - `combos` only: keys served where they act (Ctrl+K by the find field,
+ *   `ui/find/find-field.js`; Ctrl+Z and Ctrl+Y by the
+ *   history, `state/keyboard.js`; Esc by the selection tools, the pointer
+ *   lock and the messages opened over a dialog; Alt+click and Alt+drag by the selection gesture,
  *   `rendering/select-mode.js`).
  *
  * @module ui/onboarding/shortcut-table
  */
 
 import { NAVIGATION_KEYS, keyLabelOf } from '../../../rendering/navigation-keys.js';
+import { BOX_KEY_ARROWS } from '../../../rendering/keyboard-box.js';
 import { MOVE_KEYS } from '../keyboard-move.js';
+import { LIST_KEYS } from '../components/list-keys.js';
 
 /**
  * @typedef {{keys: string[], gesture?: string}} ShortcutCombo - Keys pressed together, then a pointer gesture (`click`, `drag`)
@@ -84,7 +87,13 @@ export const SHORTCUT_GROUPS = Object.freeze([
         press('p', 'navigation.set', 'planar'),
         press('g', 'navigation.set', 'free'),
       ]),
+      // A focused panel heading (`dockable-accordions.js`).
+      widgetRow('Next or previous panel', [[shownKey(LIST_KEYS.previous)], [shownKey(LIST_KEYS.next)]], [LIST_KEYS.previous, LIST_KEYS.next], {
+        title: 'On the heading of a panel of the sidebar; Home and End go to the first and the last',
+      }),
       pressRow('Show shortcuts', [press('?', 'shortcuts.show')]),
+      // Answered everywhere but in a dialog, a text field included (`ui/find/find-field.js`).
+      { ...comboRow('Find', ['Ctrl', 'K']), title: 'A gene, a field, an analysis, a setting or a dataset, by its name. It works in a text field too' },
       pressRow('Open the chat', [press('/', 'chat.open')]),
       comboRow('Undo the last step', ['Ctrl', 'Z']),
       {
@@ -92,6 +101,8 @@ export const SHORTCUT_GROUPS = Object.freeze([
         title: 'Ctrl+Y redoes too, except on a Mac; on a Mac, ⌘ stands for Ctrl',
         combos: [{ keys: ['Shift', 'Ctrl', 'Z'] }, { keys: ['Ctrl', 'Y'] }],
       },
+      // The notification cards or an agent's questions, opened from their line (`ui/components/beside-dialog.js`).
+      { ...comboRow('Fold the opened messages', ['Esc']), title: 'Messages opened over a dialog; Esc again closes the dialog' },
     ],
   },
   {
@@ -126,6 +137,13 @@ export const SHORTCUT_GROUPS = Object.freeze([
       comboRow('Drag with the active tool', ['Alt'], 'drag'),
       comboRow('Add to selection', ['Shift', 'Alt'], 'click'),
       { ...comboRow('Subtract', ['Ctrl', 'Alt'], 'click'), title: 'Subtract from the selection' },
+      // The Box tool by keys on the focused plot (`rendering/keyboard-box.js`).
+      widgetRow('Box: start, then select', [['Enter']], ['Enter'], {
+        title: 'With Box chosen and the plot focused: a box from the center of the view. Shift+Enter adds, Ctrl+Enter subtracts. Esc, Tab or a click on the plot lets it go',
+      }),
+      widgetRow('Box: size it', Object.keys(BOX_KEY_ARROWS).map(key => [shownKey(key)]), Object.keys(BOX_KEY_ARROWS), {
+        title: 'With Shift, in larger steps',
+      }),
       comboRow('Cancel selection', ['Esc']),
       comboRow('Leave Select mode', ['Esc']),
       pressRow('Clear highlights', [press('x', 'highlights.clear')]),
@@ -152,7 +170,23 @@ export const SHORTCUT_GROUPS = Object.freeze([
       widgetRow('Search the history', [['/']], ['/']),
       widgetRow('Close the details', [['Esc']], ['Escape'], { title: 'With no details open, keep only this row selected' }),
       // Anywhere while a tour of the history plays (`state/tour.js`).
+      {
+        label: 'Next or previous step of a tour',
+        title: 'PgDn and PgUp too, which a presenter’s clicker sends',
+        combos: [{ keys: ['→'] }, { keys: ['←'] }],
+      },
       comboRow('Stop a tour of the history', ['Esc']),
+    ],
+  },
+  {
+    // One row of a list as long as the data is in the Tab order (`ui/components/list-keys.js`).
+    id: 'list',
+    title: 'Categories, groups and genes',
+    rows: [
+      widgetRow('Next or previous row', [[shownKey(LIST_KEYS.previous)], [shownKey(LIST_KEYS.next)]], [LIST_KEYS.previous, LIST_KEYS.next],
+        { title: 'The same control of it; Tab goes through a row, then on from the list' }),
+      widgetRow('First or last row', [[shownKey(LIST_KEYS.first)], [shownKey(LIST_KEYS.last)]], [LIST_KEYS.first, LIST_KEYS.last]),
+      widgetRow('Rename a category', [['F2']], ['F2'], { title: 'Or double-click its name' }),
     ],
   },
   {

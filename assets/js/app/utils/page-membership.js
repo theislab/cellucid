@@ -12,6 +12,7 @@
  */
 
 import { formatCountOf } from '../../utils/format-units.js';
+import { ContractError } from '../../utils/errors.js';
 
 /**
  * Visit every enabled cell index of one page, validating it.
@@ -27,7 +28,7 @@ function forEachPageCell(groups, pointCount, describeGroup, visit) {
     for (let position = 0; position < cells.length; position++) {
       const cell = cells[position];
       if (!Number.isSafeInteger(cell) || cell < 0 || cell >= pointCount) {
-        throw new RangeError(`${describeGroup(groupIndex)} has an out-of-range cell index`);
+        throw Object.assign(new RangeError(`${describeGroup(groupIndex)} has an out-of-range cell index`), { code: 'page-membership-cell-outside' });
       }
       visit(cell);
     }
@@ -36,10 +37,10 @@ function forEachPageCell(groups, pointCount, describeGroup, visit) {
 
 function requirePages(pages, pointCount) {
   if (!Array.isArray(pages)) {
-    throw new TypeError('Page membership requires an array of pages');
+    throw new ContractError('page-membership-pages', 'Page membership requires an array of pages');
   }
   if (!Number.isSafeInteger(pointCount) || pointCount < 0) {
-    throw new TypeError('Page membership requires a non-negative safe-integer pointCount');
+    throw new ContractError('page-membership-point-count', 'Page membership requires a non-negative safe-integer pointCount');
   }
 }
 
@@ -69,7 +70,7 @@ const INTERSECTION_KEY = /^(?:0|[1-9][0-9]*)(?:\+(?:0|[1-9][0-9]*))+$/;
  */
 export function parseIntersectionKey(key, pageCount) {
   if (typeof key !== 'string' || !INTERSECTION_KEY.test(key)) {
-    throw new TypeError(
+    throw new ContractError('intersection-key-form',
       `Intersection key "${key}" must name two or more page positions joined by "+" (as "0+2")`
     );
   }
@@ -77,10 +78,10 @@ export function parseIntersectionKey(key, pageCount) {
   for (let index = 0; index < positions.length; index++) {
     const position = positions[index];
     if (!Number.isSafeInteger(position) || position >= pageCount) {
-      throw new RangeError(`Intersection key "${key}" names a page beyond the ${formatCountOf(pageCount, 'page')} given`);
+      throw Object.assign(new RangeError(`Intersection key "${key}" names a page beyond the ${formatCountOf(pageCount, 'page')} given`), { code: 'intersection-key-page' });
     }
     if (index > 0 && position <= positions[index - 1]) {
-      throw new RangeError(`Intersection key "${key}" must list its pages ascending, each once`);
+      throw Object.assign(new RangeError(`Intersection key "${key}" must list its pages ascending, each once`), { code: 'intersection-key-order' });
     }
   }
   return positions;

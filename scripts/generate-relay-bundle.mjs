@@ -20,6 +20,7 @@ import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 
 import { catalogDocument, createActionCatalog } from '../assets/js/app/actions/catalog.js';
 import { ACTION_DEFINITIONS } from '../assets/js/app/actions/definitions/index.js';
@@ -43,6 +44,8 @@ import {
   TAB_SECRET_PATTERN,
   VIEW_APP,
 } from '../assets/js/app/agent/bridge/relay-protocol.js';
+import { MCP_PROTOCOL } from '../assets/js/app/agent/bridge/mcp-protocol.js';
+import { wasStarted } from './lib/started.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const RELAY_BUNDLE_PATH = path.join(ROOT, 'relay', 'generated', 'bundle.js');
@@ -79,6 +82,7 @@ export async function renderRelayBundle() {
       connectCode: { alphabet: CONNECT_CODE_ALPHABET, length: CONNECT_CODE_LENGTH },
       connectFragmentKey: CONNECT_FRAGMENT_KEY,
     },
+    mcp: MCP_PROTOCOL,
     statusTool: RELAY_STATUS_TOOL,
     instructions: instructionsFor('connector'),
     tools: mcpToolsOf(document),
@@ -99,9 +103,11 @@ export const RELAY_BUNDLE = frozen(${JSON.stringify(bundle, null, 2)});
 }
 
 async function main() {
+  // Strict: an argument it does not know stops it, where a misspelt --check would write.
+  const { check } = parseArgs({ options: { check: { type: 'boolean' } } }).values;
   const text = await renderRelayBundle();
   const relative = path.relative(ROOT, RELAY_BUNDLE_PATH);
-  if (process.argv.includes('--check')) {
+  if (check) {
     let current = null;
     try {
       current = await readFile(RELAY_BUNDLE_PATH, 'utf8');
@@ -120,6 +126,6 @@ async function main() {
   console.log(`wrote ${relative}`);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (wasStarted(import.meta)) {
   await main();
 }

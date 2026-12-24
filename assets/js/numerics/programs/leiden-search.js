@@ -38,7 +38,7 @@
 import { formatCountOf } from '../../utils/format-units.js';
 import { defineProgram } from '../program.js';
 import { exampleGraph } from './graph-input.js';
-import { CLUSTERING_STATS, LEIDEN, clusteringBuffers, clusteringShapeOf, leidenPhases } from './leiden.js';
+import { CLUSTERING_STATS, LEIDEN, clusteringBuffers, clusteringShapeOf, leidenPhases, walkedEntries } from './leiden.js';
 
 /** What `judge` keeps of a rung in `judged`: each side's majority label and the share of the side that holds it. */
 const JUDGED = 4;
@@ -47,8 +47,8 @@ const JUDGED = 4;
 const REPORTED = 5;
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'leiden-search': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'leiden-search': ${words}`), { code });
 }
 
 /**
@@ -86,12 +86,12 @@ function placeSide(rows, count, subset, restricted, m, into) {
   for (let i = 0; i < count; i++) {
     const vertex = rows[i];
     if (restricted === 0) {
-      if (vertex < 0 || vertex >= m) refuse(`a side holds the vertex ${vertex}, and the graph has ${formatCountOf(m, 'vertex', 'vertices')}.`);
+      if (vertex < 0 || vertex >= m) refuse('leiden-search-side-vertex-outside', `a side holds the vertex ${vertex}, and the graph has ${formatCountOf(m, 'vertex', 'vertices')}.`);
       into[i] = vertex;
       continue;
     }
     while (at < m && subset[at] < vertex) at++;
-    if (at === m || subset[at] !== vertex) refuse(`a side holds the vertex ${vertex}, which is not among those clustered.`);
+    if (at === m || subset[at] !== vertex) refuse('leiden-search-side-vertex-unclustered', `a side holds the vertex ${vertex}, which is not among those clustered.`);
     into[i] = at;
   }
 }
@@ -138,7 +138,7 @@ function cleanSplit(leftLabel, leftShare, rightLabel, rightShare, share) {
  * @returns {boolean}
  */
 export function splitsCleanly(left, right, share) {
-  if (left.length === 0 || right.length === 0) refuse('a side holds no vertex.');
+  if (left.length === 0 || right.length === 0) refuse('leiden-search-side-empty', 'a side holds no vertex.');
   const judged = [left, right].map(labels => {
     let largest = -1;
     for (let i = 0; i < labels.length; i++) largest = Math.max(largest, labels[i]);
@@ -158,13 +158,13 @@ export const LEIDEN_SEARCH = defineProgram({
   shape(params, lengths) {
     const { ladder, refine, share } = params;
     if (!Array.isArray(ladder) || ladder.length === 0 || !ladder.every((value, k) => value > 0 && Number.isFinite(value) && (k === 0 || value > ladder[k - 1]))) {
-      refuse('ladder is a list of one or more rising numbers above 0.');
+      refuse('leiden-search-ladder', 'ladder is a list of one or more rising numbers above 0.');
     }
-    if (!Number.isSafeInteger(refine) || refine < 0) refuse(`refine is ${String(refine)}, not a whole number of 0 or more.`);
-    if (!(share > 0 && share <= 1)) refuse(`share is ${String(share)}, not a number above 0 and at most 1.`);
-    if (!(lengths.left > 0) || !(lengths.right > 0)) refuse('each side holds one vertex or more.');
+    if (!Number.isSafeInteger(refine) || refine < 0) refuse('leiden-search-refine', `refine is ${String(refine)}, not a whole number of 0 or more.`);
+    if (!(share > 0 && share <= 1)) refuse('leiden-search-share', `share is ${String(share)}, not a number above 0 and at most 1.`);
+    if (!(lengths.left > 0) || !(lengths.right > 0)) refuse('leiden-search-side-empty', 'each side holds one vertex or more.');
     const S = clusteringShapeOf('leiden-search', params, lengths, Math.max(ladder.length, refine));
-    if (S.m === 0) refuse('nothing is clustered: the subset holds no vertex.');
+    if (S.m === 0) refuse('leiden-search-subset-empty', 'nothing is clustered: the subset holds no vertex.');
     return { ...S, ladder: ladder.length, refine, left: lengths.left, right: lengths.right };
   },
 
@@ -306,7 +306,7 @@ export const LEIDEN_SEARCH = defineProgram({
     return [
       { phase: 'sides', count: S.left + S.right, calls: 1 },
       { phase: 'rungs', count: S.resolutions, calls: ladders },
-      { phase: 'iterate', count: S.iterations * rungs * entries, calls: ladders * S.iterations },
+      { phase: 'iterate', count: S.iterations * rungs * walkedEntries(entries, S.m), calls: ladders * S.iterations },
       { phase: 'finish', count: rungs * entries, calls: ladders },
       { phase: 'judge', count: rungs * (S.left + S.right), calls: ladders },
       { phase: 'report', count: rungs, calls: rungs },

@@ -1,9 +1,4 @@
 {
-  "examples": [
-    {
-      "step": "s3"
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

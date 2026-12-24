@@ -16,6 +16,8 @@
  * @module app/utils/control-availability
  */
 
+import { ContractError } from '../../utils/errors.js';
+
 /** @type {WeakMap<object, string>} the title a control has while available */
 const availableTitles = new WeakMap();
 /** @type {WeakMap<object, string>} why a control is off, while it is */
@@ -29,10 +31,10 @@ const reasons = new WeakMap();
  */
 export function setControlAvailability(control, reason) {
   if (control === null || typeof control !== 'object') {
-    throw new TypeError('Control availability needs a control.');
+    throw new ContractError('control-availability-control', 'Control availability needs a control.');
   }
   if (reason !== null && (typeof reason !== 'string' || reason.trim().length === 0)) {
-    throw new TypeError('A control turned off says why: a non-empty reason, or null to turn it on.');
+    throw new ContractError('control-availability-reason', 'A control turned off says why: a non-empty reason, or null to turn it on.');
   }
   const shown = reasons.get(control);
   if (reason === null) {

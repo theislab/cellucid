@@ -65,6 +65,7 @@ test(
 
     const result = manager.unregister('owned');
     const removedBeforeDestructionSettled = container.removed;
+    assert.deepEqual([manager.isInitialized('owned'), manager._activeMode], [false, null]);
 
     destruction.resolve();
     await Promise.resolve(result);
@@ -93,9 +94,9 @@ for (const lifecycle of ['destroy', 'reset']) {
       });
 
       const result = manager[lifecycle]();
-      const stateRetiredBeforeDestructionSettled = lifecycle === 'destroy'
-        ? container.removed
-        : entry.ui === null;
+      const removedBeforeDestructionSettled = container.removed;
+      // An analysis being unmade is none already: the state captured meanwhile holds nothing of it.
+      assert.deepEqual([manager.isInitialized('owned'), manager.peekUI('owned'), manager._activeMode], [false, null, null]);
 
       destruction.resolve();
       await Promise.resolve(result);
@@ -106,9 +107,9 @@ for (const lifecycle of ['destroy', 'reset']) {
         `${lifecycle} must expose the complete child teardown task`,
       );
       assert.equal(
-        stateRetiredBeforeDestructionSettled,
+        removedBeforeDestructionSettled,
         false,
-        'manager state must remain owned while child cleanup is pending',
+        'the UI may still be retiring a connected Plotly candidate',
       );
       if (lifecycle === 'destroy') {
         assert.equal(container.removed, true);
@@ -310,6 +311,7 @@ test(
         width: 320,
       });
       entry.ui.exportSettings = () => ({});
+      entry.ui.getFolds = () => null;
 
       const closeTask = manager.closeWindow('window-a');
 
@@ -378,7 +380,7 @@ test(
 
     assert.throws(
       () => manager._createWindow('owned', {}, {}),
-      /Cannot create an analysis window while closeAll\(\) is in progress/,
+      { code: 'analysis-windows-closing' },
     );
 
     closeRelease.resolve();
@@ -462,7 +464,7 @@ test(
       assert.deepEqual(layer._prefetchQueue, []);
       assert.throws(
         () => layer.resetForDatasetReload(),
-        /destroyed DataLayer/i,
+        { code: 'analysis-data-layer-destroyed' },
       );
 
       layer.prefetch({ pageIds: ['page-b'] });
@@ -604,7 +606,7 @@ test(
       );
       await assert.rejects(
         analysisTask,
-        error => error?.code === 'ANALYSIS_DATA_REQUEST_INVALIDATED',
+        error => error?.code === 'analysis-read-invalidated',
       );
       await destruction;
       assert.equal(field.loaded, false);
@@ -649,7 +651,7 @@ test(
 
     await assert.rejects(
       read,
-      error => error?.code === 'ANALYSIS_DATA_REQUEST_INVALIDATED',
+      error => error?.code === 'analysis-read-invalidated',
     );
     await destruction;
   },
@@ -685,7 +687,7 @@ test(
       layer.resetForDatasetReload();
       await assert.rejects(
         read,
-        error => error?.code === 'ANALYSIS_DATA_REQUEST_INVALIDATED',
+        error => error?.code === 'analysis-read-invalidated',
       );
     } finally {
       await layer.destroy();
@@ -739,7 +741,7 @@ test(
       assert.equal(backendSignal.aborted, true);
       await assert.rejects(
         analysisTask,
-        error => error?.code === 'ANALYSIS_DATA_REQUEST_INVALIDATED',
+        error => error?.code === 'analysis-read-invalidated',
       );
       assert.equal(field.loaded, false);
     } finally {
@@ -864,16 +866,17 @@ function createWindowCreationHarness({ destroy }) {
             exportResult() {
               return null;
             },
-            getSelectedPages() {
-              return [];
+            getFolds() {
+              return null;
             },
+            setFolds() {},
             async importResult() {},
             importSettings() {},
             onHighlightChanged() {},
-            onPageSelectionChange() {},
+            followPages() {},
+            showPages() {},
           };
         },
-        factoryOptions: {},
         name: 'Owned',
       };
     },
@@ -1088,6 +1091,7 @@ test(
     const state = new EventEmitter();
     const comparison = Object.create(ComparisonModule.prototype);
     comparison._rowRenderers = new Map();
+    comparison._rowCounts = new Map();
     let highlightChanges = 0;
     let pageChanges = 0;
     comparison.state = state;
@@ -1140,6 +1144,7 @@ test(
     let dataLayerDestroyed = false;
     const comparison = Object.create(ComparisonModule.prototype);
     comparison._rowRenderers = new Map();
+    comparison._rowCounts = new Map();
     comparison._analysisWindowManager = {
       closeAll() {
         return windowsDestruction.promise;
@@ -1179,6 +1184,7 @@ test(
     const events = [];
     const comparison = Object.create(ComparisonModule.prototype);
     comparison._rowRenderers = new Map();
+    comparison._rowCounts = new Map();
     comparison._analysisWindowManager = {
       closeAll() {
         events.push('windows:start');
@@ -1187,7 +1193,14 @@ test(
         });
       },
     };
-    comparison._modeToggleContainer = null;
+    // The Computed row's header counts what the dataset shown holds, open or closed.
+    let held = 1;
+    const title = { textContent: '' };
+    comparison._rows = new Map([['computed', { id: 'computed', kind: 'computed', title: 'Computed' }]]);
+    comparison._modeToggleContainer = { querySelector: selector => (selector === '#analysis-header-computed .disclosure-title' ? title : null), querySelectorAll: () => [] };
+    comparison.provideRowCount('computed', () => held);
+    assert.equal(title.textContent, 'Computed (1)');
+    held = 0;
     comparison._analysisMode = 'detailed';
     comparison._uiManager = {
       clearActiveMode() {
@@ -1225,6 +1238,7 @@ test(
     assert.ok(events.indexOf('windows:done') < events.indexOf('data:reset'));
     assert.ok(events.indexOf('embedded:done') < events.indexOf('data:reset'));
     assert.ok(events.indexOf('data:reset') < events.indexOf('pages:publish'));
+    assert.equal(title.textContent, 'Computed', 'the dataset opened holds none: no number of the last one stays');
   },
 );
 
@@ -1237,6 +1251,7 @@ test(
     let destroyedDuringReset = false;
     const comparison = Object.create(ComparisonModule.prototype);
     comparison._rowRenderers = new Map();
+    comparison._rowCounts = new Map();
     comparison._destroyPromise = null;
     comparison._datasetResetPromise = null;
     comparison._analysisWindowManager = {
@@ -1312,6 +1327,7 @@ test(
     let closeCalls = 0;
     const comparison = Object.create(ComparisonModule.prototype);
     comparison._rowRenderers = new Map();
+    comparison._rowCounts = new Map();
     comparison._destroyPromise = null;
     comparison._datasetResetPromise = null;
     comparison._modeToggleContainer = null;
@@ -1394,7 +1410,7 @@ test(
 
     assert.throws(
       () => manager._createWindow('simple', {}),
-      /dataset reset is in progress/i,
+      { code: 'analysis-windows-resetting' },
     );
   },
 );
@@ -1406,6 +1422,7 @@ test(
     const events = [];
     const comparison = Object.create(ComparisonModule.prototype);
     comparison._rowRenderers = new Map();
+    comparison._rowCounts = new Map();
     comparison._destroyPromise = null;
     comparison._datasetResetPromise = resetRelease.promise.then(() => {
       events.push('reset:done');
@@ -1457,6 +1474,7 @@ test(
     let dataLayerDestroyed = false;
     const comparison = Object.create(ComparisonModule.prototype);
     comparison._rowRenderers = new Map();
+    comparison._rowCounts = new Map();
     comparison._destroyPromise = null;
     comparison._datasetResetPromise = null;
     comparison._analysisWindowManager = null;
@@ -1498,6 +1516,7 @@ test(
     const resetFailure = new Error('exact dataset reset failure');
     const comparison = Object.create(ComparisonModule.prototype);
     comparison._rowRenderers = new Map();
+    comparison._rowCounts = new Map();
     comparison._destroyPromise = null;
     comparison._datasetResetPromise = null;
     comparison._analysisWindowManager = null;
@@ -1543,6 +1562,7 @@ test(
     let dataLayerReset = false;
     const comparison = Object.create(ComparisonModule.prototype);
     comparison._rowRenderers = new Map();
+    comparison._rowCounts = new Map();
     comparison._destroyPromise = null;
     comparison._datasetResetPromise = null;
     comparison._analysisWindowManager = {
@@ -1567,7 +1587,7 @@ test(
       () => comparison.resetForDatasetReload({
         reason: 'post-destroy-reset-test',
       }),
-      /Cannot reset a destroyed ComparisonModule/,
+      { code: 'comparison-destroyed' },
     );
     assert.equal(dataLayerReset, false);
 
@@ -1598,7 +1618,7 @@ test(
         events.push(`create:${descriptor.modeId}:${place}`);
       },
     };
-    const docked = { openMode: null, modes: {} };
+    const docked = { modes: {} };
     const refs = {
       comparisonModule: {
         exportSessionState: () => structuredClone(docked),

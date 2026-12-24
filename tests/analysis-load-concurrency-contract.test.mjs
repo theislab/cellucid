@@ -92,9 +92,7 @@ test('observation fields are requested together, not one after another', async (
   };
 
   const run = layer.fetchBulkObsFields({
-    pageIds: ['page-1'],
     obsFields: fieldKeys,
-    subsetPages: false,
   });
 
   // Nothing has been released yet, so anything still serial would show one
@@ -167,7 +165,7 @@ test('an invalidated gene-column read aborts the reads in flight', async () => {
   assert.equal(signals.length, 2);
   current = false;
   invalidate();
-  await assert.rejects(run, error => error.code === 'ANALYSIS_DATA_REQUEST_INVALIDATED');
+  await assert.rejects(run, error => error.code === 'analysis-read-invalidated');
   assert.ok(signals.every(signal => signal.aborted));
 });
 

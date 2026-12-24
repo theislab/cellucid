@@ -14,17 +14,21 @@
  * @module app/agent/chat/export
  */
 
-import { progressNotes, replyText, usageOf } from './conversation.js';
+import { costOf, progressNotes, replyText, usageOf } from './conversation.js';
 import { ASK_TOOL, askOf } from './ask.js';
+import { isOwnTool, toolTitle } from './tools.js';
 import { selectionTitle } from './selection.js';
 import { plainText } from '../bridge/mcp-content.js';
 import { parseInline, parseMarkdown } from './markdown.js';
 import { namedCall, saysUnchanged, toolRowText } from './work.js';
 import { FIGURE_IMAGE } from './figure-image.js';
+import { costText } from './transcript-view.js';
+import { pricesDay } from '../providers/prices.js';
 import { toolNameOf } from '../../actions/catalog.js';
 import { ROOT_STEP_ID, stepName } from '../../history/model.js';
 import { createZipWriter } from '../../../formats/zip/writer.js';
 import { formatCount, formatCountOf } from '../../../utils/format-units.js';
+import { firstSentence } from '../../../utils/sentences.js';
 
 /** The Markdown file of an archive, and the folder its pictures are in. */
 const ARCHIVE_MARKDOWN = 'conversation.md';
@@ -218,7 +222,8 @@ export function conversationMarkdown(conversation, {
   };
   const lines = [`# Cellucid chat${dataset ? `: ${markdownInlineSafe(dataset)}` : ''}`, ''];
   const usage = usageOf(conversation);
-  lines.push(`Exported ${new Date(now).toISOString()}${version ? ` from Cellucid ${version}` : ''}. ${formatCountOf(usage.calls, 'model call')}, ${formatCount(usage.input)} prompt tokens, ${formatCount(usage.output)} written.`, '');
+  const dollars = costOf(conversation);
+  lines.push(`Exported ${new Date(now).toISOString()}${version ? ` from Cellucid ${version}` : ''}. ${formatCountOf(usage.calls, 'model call')}, ${formatCount(usage.input)} prompt tokens, ${formatCount(usage.output)} written${dollars === null || usage.calls === 0 ? '' : `, ${costText(dollars)} at the list prices of ${pricesDay()}`}.`, '');
   if (conversation.summary !== null) lines.push(`*The model read a summary of the messages before message ${conversation.summary.before + 1}.*`, '');
   /** call id → the call as asked (its arguments name what it read) */
   const calls = new Map();
@@ -285,21 +290,18 @@ export async function conversationArchive(markdown, pictures, name) {
  */
 function exportedCall(call, action, result) {
   if (result.step) return `step "${result.step.sentence}"`;
-  const named = call === undefined || action === undefined ? null : namedCall(call, action);
+  const named = call === undefined || (action === undefined && !isOwnTool(result.name)) ? null : namedCall(call, action, toolTitle(result.name, action));
   const row = toolRowText(named ?? { title: result.name }, result, { running: false });
   if (row.state === 'refused' || row.state === 'stopped') return `${row.state}: ${plainText(result.content[0]?.text ?? '')}`;
   if (row.state === 'interrupted') return 'interrupted: the page closed before it finished';
   if (named === null) return 'read';
   if (saysUnchanged(result)) return `no change: ${row.label}`;
-  return `${action.effect === 'read' ? 'read' : 'done'}: ${row.label}`;
+  // A tool looked for is no action: nothing was done.
+  return `${action === undefined || action.effect === 'read' ? 'read' : 'done'}: ${row.label}`;
 }
 
-/** The first sentence of `text` (up to a full stop, a question or an exclamation), whole if none. */
-function firstSentence(text) {
-  const clean = text.replace(/[#*_`>|]/g, '').replace(/\s+/g, ' ').trim();
-  const match = clean.match(/^.+?[.!?](?=\s|$)/);
-  return (match?.[0] ?? clean).trim();
-}
+/** The first sentence of a chat's `text`, without its Markdown. */
+const firstSentenceSaid = text => firstSentence(text.replace(/[#*_`>|]/g, '').replace(/\s+/g, ' ').trim());
 
 /**
  * One turn as a short note: what the person asked, the steps it made, and
@@ -316,8 +318,8 @@ export function turnNoteOf(conversation, turn) {
   if (asked === undefined) return null;
   const steps = own.filter(message => message.role === 'tool').flatMap(message => message.results).filter(result => result.step).map(result => result.step.sentence);
   const replies = own.filter(message => message.role === 'assistant');
-  const said = replies.length === 0 ? '' : firstSentence(replyText(replies[replies.length - 1]));
-  const parts = [`Asked: "${firstSentence(asked.text)}"`];
+  const said = replies.length === 0 ? '' : firstSentenceSaid(replyText(replies[replies.length - 1]));
+  const parts = [`Asked: "${firstSentenceSaid(asked.text)}"`];
   if (steps.length > 0) parts.push(`${steps.length === 1 ? 'Step' : 'Steps'}: ${steps.join('; ')}`);
   if (said !== '') parts.push(`Why: ${said}`);
   // Each part one sentence: ended by its own mark (inside the quote too), else a full stop.

@@ -17,6 +17,7 @@ import {
 } from '../../components/controls.js';
 import { writeText } from '../../../utils/dom-utils.js';
 import { setControlAvailability } from '../../../utils/control-availability.js';
+import { element } from './dom.js';
 
 /** The value a menu uses for a group's null choice ("None"). */
 const NONE_VALUE = '';
@@ -85,13 +86,6 @@ export function bindingKey(binding) {
 // render that would draw the same thing leaves the DOM alone, so the control
 // the user is on keeps its focus and the sidebar keeps its scroll position.
 const drawn = new WeakMap();
-
-function element(ownerDocument, tag, className, text) {
-  const node = ownerDocument.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
 
 /**
  * Encode a group value as a select value: a group's null is "None".

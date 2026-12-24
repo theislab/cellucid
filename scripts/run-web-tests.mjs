@@ -6,8 +6,10 @@ import path from 'node:path';
 import { Worker, setEnvironmentData } from 'node:worker_threads';
 
 import {
-  removeScratch as removeScratchFolder, runScratchFolder, scratchEnvironment, sweepEndedRuns,
+  makeRunScratch, removeScratch as removeScratchFolder, runScratchFolder, scratchEnvironment, sweepEndedRuns,
 } from './lib/run-scratch.mjs';
+import { durationsFile, longestFirst, readDurations, recordDurations, recordOf } from './lib/test-durations.mjs';
+import { SPARE_MB, UNMEASURED_MB, plannedMb, usableMemory, watchGroup, watchThread } from './lib/test-memory.mjs';
 import { coreTestFiles } from './test-suites.mjs';
 import { TEST_STALL_MS } from './test-stall.mjs';
 import { TEST_FILE_REALM, TEST_FILE_THREAD } from './test-thread-preload.cjs';
@@ -45,8 +47,26 @@ const NETWORK_GUARD = pathToFileURL(path.join(repositoryRoot, 'scripts', 'networ
 const THREAD_GUARD = path.join(repositoryRoot, 'scripts', 'test-thread-preload.cjs');
 const TEST_ARGUMENTS = ['--import', NETWORK_GUARD, '--test-reporter=tap'];
 
-// As many files at once as `node --test` runs by default.
-const PARALLEL = Math.max(1, (os.availableParallelism?.() ?? os.cpus().length) - 1);
+// As many files at once as `node --test` runs by default, or as
+// `CELLUCID_TEST_FILES_AT_ONCE` says (a test of the runner whose files must
+// run side by side asks for two, whatever the CPUs of the machine), and no
+// more than the memory this process may use holds (`startFiles`).
+const PARALLEL = wholeNumber('CELLUCID_TEST_FILES_AT_ONCE', 'files') ?? Math.max(1, os.availableParallelism() - 1);
+// `CELLUCID_TEST_MEMORY_MB` stands in for that memory: a test of the runner
+// states it.
+const namedMemory = wholeNumber('CELLUCID_TEST_MEMORY_MB', 'MB');
+const MEMORY = namedMemory === null ? usableMemory() : { limitMb: namedMemory, freeMb: namedMemory };
+
+/** The setting `name`, a whole number from 1 (of `unit`), or null when it is not set. */
+function wholeNumber(name, unit) {
+  const value = process.env[name];
+  if (value === undefined || value === '') return null;
+  const count = Number(value);
+  if (!Number.isInteger(count) || count < 1) {
+    throw new Error(`${name} must be a whole number of ${unit} from 1, not ${JSON.stringify(value)}.`);
+  }
+  return count;
+}
 
 const RESULT_LINE = /^\s*(?:not )?ok \d+ - (.*?)(?: # .*)?$/;
 const COUNT_LINE = /^# (tests|suites|pass|fail|cancelled|skipped|todo) (\d+)$/;
@@ -62,8 +82,11 @@ const OWN_PROCESS_IMPORT = /^import\s+(['"])[^'"\n]*\/process-of-its-own\.mjs\1/
  * small part of a process's start.
  */
 function runsInOwnProcess(file) {
-  return OWN_PROCESS_IMPORT.test(readFileSync(file, 'utf8'));
+  if (!ownProcess.has(file)) ownProcess.set(file, OWN_PROCESS_IMPORT.test(readFileSync(file, 'utf8')));
+  return ownProcess.get(file);
 }
+/** `runsInOwnProcess` of each file asked about, which is read once. */
+const ownProcess = new Map();
 
 /** Each running file's way to stop it with what it started (`runFile`). */
 const running = new Set();
@@ -75,8 +98,8 @@ const running = new Set();
 // passed, failed, stopped for a stall (a thread terminated, a process group
 // killed, neither able to clean up after itself) or with the run. The run's
 // folder goes when the run ends, on a signal too; one a run killed outright
-// left (its process gone) goes at the start of the next run
-// (`scripts/lib/run-scratch.mjs`).
+// left (its owner gone, on this computer and in this process-id namespace)
+// goes at the start of the next run (`scripts/lib/run-scratch.mjs`).
 const SCRATCH_PREFIX = 'cellucid-t';
 const systemScratch = os.tmpdir();
 /** Remove a scratch folder; one that cannot be removed is said, not fatal to the run. */
@@ -87,9 +110,8 @@ function removeScratch(folder) {
 for (const { folder, error } of sweepEndedRuns(systemScratch, SCRATCH_PREFIX)) {
   process.stdout.write(`# the scratch folder ${folder} could not be removed: ${error.message}\n`);
 }
-const runScratch = runScratchFolder(systemScratch, SCRATCH_PREFIX, process.pid);
-removeScratch(runScratch);
-mkdirSync(runScratch);
+const runScratch = runScratchFolder(systemScratch, SCRATCH_PREFIX);
+makeRunScratch(runScratch);
 process.on('exit', () => removeScratch(runScratch));
 /** How many files have had a scratch folder: each its own, by its number. */
 let scratches = 0;
@@ -121,10 +143,12 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
 }
 
 /**
- * Run one test file, its results read as they come (TAP): `{file, ok,
- * output, counts, stalled, ended}`; `stalled` names the last test it
- * finished when it was stopped for finishing none for `TEST_STALL_MS`, and
- * `ended` says how a file that failed outside its tests ended.
+ * Run one test file, `run.memory` watching what it holds
+ * (`scripts/lib/test-memory.mjs`), its results read as they come (TAP): `{file, ok,
+ * output, counts, stalled, ended, mb}`; `stalled` names the last test it
+ * finished when it was stopped for finishing none for `TEST_STALL_MS`,
+ * `ended` says how a file that failed outside its tests ended, and `mb` is
+ * the most memory a sample saw it hold.
  *
  * A file passes only once node:test has said its summary (`# tests N`): a
  * thread or process that ended with a zero code before it (`process.exit`
@@ -141,7 +165,7 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
  * while its TAP counts no failed test, so the summary counts each failed
  * file that counts none as one failure (`tests/web-test-runner-contract.test.mjs`).
  */
-function runFile(file) {
+function runFile(file, run) {
   return new Promise(resolve => {
     const inProcess = runsInOwnProcess(file);
     const scratch = path.join(runScratch, String(scratches++));
@@ -179,10 +203,11 @@ function runFile(file) {
     const settle = (ok, ended) => {
       running.delete(stop);
       clearInterval(watch);
+      run.memory?.stop();
       removeScratch(scratch);
       const summarized = counts.tests !== undefined;
       resolve({
-        file, ok: stalled === null && ok && summarized, output, counts, stalled,
+        file, ok: stalled === null && ok && summarized, output, counts, stalled, mb: run.memory?.mb ?? null,
         ended: ended ?? (ok && !summarized ? 'it ended before node:test said its summary, so tests of it did not run' : null),
       });
     };
@@ -195,6 +220,7 @@ function runFile(file) {
         detached: process.platform !== 'win32',
       });
       stop = () => stopTree(child);
+      if (child.pid !== undefined) run.memory = watchGroup(child.pid);
       // Decoded as streams, so a character split between two chunks (the
       // reporter's "ℹ", any test's name) is never torn into replacement marks.
       child.stdout.setEncoding('utf8').on('data', readResults);
@@ -222,6 +248,7 @@ function runFile(file) {
       };
       thread.stdout.setEncoding('utf8').on('data', readResults);
       thread.stderr.setEncoding('utf8').on('data', readOther);
+      run.memory = watchThread(thread);
       let failure = null;
       // An error the file did not catch (at import, or after its test ended) ends the thread.
       thread.on('error', error => {
@@ -250,21 +277,115 @@ function runFile(file) {
   });
 }
 
-const queue = [...testFiles];
+// The files start longest first, by the times the runner measured when it
+// last ran them; those it has not timed start first, as given
+// (`scripts/lib/test-durations.mjs`).
+const DURATIONS = durationsFile(repositoryRoot);
+const { records, error: unreadDurations } = readDurations(DURATIONS);
+if (unreadDurations !== null) {
+  process.stdout.write(`# the test durations ${DURATIONS} could not be read (${unreadDurations.message}), so the files start as given\n`);
+}
+const queue = longestFirst(testFiles, repositoryRoot, records);
+
+/** The memory a file held when last measured, in MB, or what an unmeasured one is taken to hold. */
+const heldMb = file => measuredMb(file) ?? UNMEASURED_MB[runsInOwnProcess(file) ? 'process' : 'thread'];
+/** What the plan keeps for a file beside the others. */
+const keptMb = file => (measuredMb(file) === null ? heldMb(file) : plannedMb(heldMb(file)));
+function measuredMb(file) {
+  return recordOf(records, repositoryRoot, file)?.mb ?? null;
+}
+/** Megabytes as a reader takes them in: `8 GB`, `7.5 GB`, `600 MB`. */
+const sized = mb => (mb >= 1024 ? `${Number((mb / 1024).toFixed(1))} GB` : `${Math.round(mb)} MB`);
+const largest = queue.reduce((most, file) => (heldMb(file) > heldMb(most) ? file : most));
+if (heldMb(largest) > MEMORY.freeMb) {
+  const needs = `${measuredMb(largest) === null ? 'may need' : 'needs'} ${sized(heldMb(largest))}`;
+  const refusal = `✖ not enough memory: ${path.relative(repositoryRoot, largest)} ${needs}, `
+    + `and these tests may use ${sized(MEMORY.freeMb)} (${sized(MEMORY.limitMb)} less what is in use)\n`;
+  await new Promise(resolve => { process.stdout.write(refusal, resolve); });
+  process.exit(1);
+}
+
 const results = [];
-await Promise.all(Array.from({ length: Math.min(PARALLEL, queue.length) }, async () => {
-  for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
-    const result = await runFile(file);
-    results.push(result);
-    const name = path.relative(repositoryRoot, file);
-    process.stdout.write(`# ${result.ok ? 'ok' : 'not ok'} ${name}\n${result.output}`);
-    if (result.stalled !== null) {
-      process.stdout.write(`# ${name}: no test finished for ${result.stalled.seconds} s, so it was stopped; the last finished: ${result.stalled.lastTest ?? 'none'}\n`);
-    } else if (!result.ok && result.ended !== null) {
-      process.stdout.write(`# ${name}: ${result.ended}\n`);
-    }
+/** Each file's wall time and memory in this run, from its start to its end, however it ended. */
+const measured = new Map();
+
+/** The files under way: what the plan keeps for each, in MB, whether it runs in a process of its own, and its watch. */
+const underWay = new Set();
+
+/**
+ * The memory free for another file, in MB: what is free now, less what the
+ * files under way may still take (what the plan keeps for each beyond what it
+ * holds) and a spare for what the plan misses. It is read as the files run, so
+ * it counts what this process keeps of the files that ended.
+ */
+function roomMb() {
+  let held = 0;
+  let heldApart = 0;
+  let growth = 0;
+  for (const { kept, apart, memory } of underWay) {
+    const now = memory?.now ?? 0;
+    held += now;
+    if (apart) heldApart += now;
+    growth += Math.max(0, kept - now);
   }
-}));
+  const free = namedMemory === null
+    ? usableMemory({ held: process.memoryUsage.rss() + heldApart * 1024 * 1024 }).freeMb
+    : namedMemory - held;
+  return free - growth - SPARE_MB;
+}
+
+/**
+ * Start every file of `queue`, in its order: the next one whenever a slot is
+ * free (`PARALLEL`) and the memory the plan keeps for it is too (`roomMb`);
+ * with none under way, whatever it is kept. The order is kept, so a large
+ * file waits for room rather than let smaller ones pass it.
+ */
+function startFiles() {
+  return new Promise(resolve => {
+    let said = false;
+    const next = () => {
+      while (queue.length > 0 && underWay.size < PARALLEL) {
+        const kept = keptMb(queue[0]);
+        if (underWay.size > 0 && kept > roomMb()) {
+          if (!said) process.stdout.write(`# ${sized(MEMORY.limitMb)} of memory allows ${underWay.size} test files at once, of up to ${Math.min(PARALLEL, testFiles.length)}\n`);
+          said = true;
+          break;
+        }
+        const file = /** @type {string} */ (queue.shift());
+        const run = { kept, apart: runsInOwnProcess(file), memory: null };
+        underWay.add(run);
+        const started = performance.now();
+        void runFile(file, run).then(result => {
+          measured.set(file, { ms: performance.now() - started, mb: result.mb });
+          underWay.delete(run);
+          tell(result);
+          next();
+        });
+      }
+      if (underWay.size === 0) resolve(undefined);
+    };
+    next();
+  });
+}
+
+/** Say one file's result as it ends. */
+function tell(result) {
+  results.push(result);
+  const name = path.relative(repositoryRoot, result.file);
+  process.stdout.write(`# ${result.ok ? 'ok' : 'not ok'} ${name}\n${result.output}`);
+  if (result.stalled !== null) {
+    process.stdout.write(`# ${name}: no test finished for ${result.stalled.seconds} s, so it was stopped; the last finished: ${result.stalled.lastTest ?? 'none'}\n`);
+  } else if (!result.ok && result.ended !== null) {
+    process.stdout.write(`# ${name}: ${result.ended}\n`);
+  }
+}
+
+await startFiles();
+
+const unwrittenDurations = recordDurations(DURATIONS, repositoryRoot, measured);
+if (unwrittenDurations !== null) {
+  process.stdout.write(`# the test durations ${DURATIONS} could not be written: ${unwrittenDurations.message}\n`);
+}
 
 const totals = {};
 for (const { counts, ok } of results) {

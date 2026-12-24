@@ -13,8 +13,8 @@
  * and `github` (the in-memory GitHub itself: commits, forks, pull requests).
  *
  * Hooks a spec sets: `onMutation(record)` and `onGet(pathname)` return
- * `'abort'` (the connection drops), `{status, body}` (GitHub's answer, the
- * operation id still echoed), or undefined (served as the repository
+ * `'abort'` (the connection drops), `{status, body, headers}` (GitHub's answer,
+ * the operation id still echoed; `hourlyLimit()` is one), or undefined (served as the repository
  * would); `hold()` keeps every next write waiting until the promise it
  * returns is resolved by the spec (`release`), so a spec acts while a write
  * is under way without waiting a set time.
@@ -29,6 +29,7 @@ import {
   ANNOTATION_USER_FILE_VERSION,
 } from '../../../assets/js/app/community-annotations/wire-contract.js';
 import {
+  AUTH_ERROR_PARAM,
   AUTH_FLAG_PARAM,
   AUTH_TOKEN_EXPIRES_PARAM,
   AUTH_TOKEN_PARAM,
@@ -127,6 +128,8 @@ export async function installAnnotationRepository(target, {
     github,
     mutations: [], requests: [],
     onMutation: null, onGet: null,
+    /** What GitHub refuses the next sign-ins with (a person who cancels there too); null: it grants them. */
+    signInRefusal: null,
     held: null,
     /** The branch as GitHub holds it now: path → {text, sha}. */
     get files() {
@@ -165,12 +168,20 @@ export async function installAnnotationRepository(target, {
     const method = request.method();
     state.requests.push(`${method} ${url.pathname}`);
     const json = (body, status = 200, headers = {}) => fulfillWorkerJson(route, body, status, headers);
+    // The routes that are POSTs and only read.
+    const write = method !== 'GET' && !url.pathname.startsWith('/graphql/') && url.pathname !== '/auth/installation-repos';
+    const readHook = write ? undefined : state.onGet?.(url.pathname);
+    if (readHook === 'abort') return route.abort('internetdisconnected');
+    if (readHook && typeof readHook === 'object') return json(readHook.body ?? { error: 'error' }, readHook.status, readHook.headers);
     if (method === 'GET' && url.pathname === '/') return json(capability());
-    // A sign-in GitHub grants at once: back to the page with the token in the fragment, after the state it was
-    // sent with, as the Worker's callback sends it. A page that moves on, since Playwright's WebKit cannot fulfil
-    // a redirect.
+    // A sign-in GitHub grants or refuses at once: back to the page with the token or the error in the fragment,
+    // after the state it was sent with, as the Worker's callback sends it. A page that moves on, since Playwright's
+    // WebKit cannot fulfil a redirect.
     if (method === 'GET' && url.pathname === '/auth/login') {
-      const back = `${url.searchParams.get('return_to')}&${AUTH_FLAG_PARAM}=1&${AUTH_TOKEN_PARAM}=synthetic-token&${AUTH_TOKEN_EXPIRES_PARAM}=28800`;
+      const answer = state.signInRefusal === null
+        ? `${AUTH_TOKEN_PARAM}=synthetic-token&${AUTH_TOKEN_EXPIRES_PARAM}=28800`
+        : `${AUTH_ERROR_PARAM}=${encodeURIComponent(state.signInRefusal)}`;
+      const back = `${url.searchParams.get('return_to')}&${AUTH_FLAG_PARAM}=1&${answer}`;
       return route.fulfill({ status: 200, contentType: 'text/html', body: `<!doctype html><script>location.replace(${JSON.stringify(back)})</script>` });
     }
     if (method === 'POST' && url.pathname === '/auth/revoke') return route.fulfill({ status: 204 });
@@ -183,8 +194,6 @@ export async function installAnnotationRepository(target, {
     }
     const headers = await request.allHeaders();
     const postData = request.postData();
-    // The GraphQL routes are POSTs that only read.
-    const write = method !== 'GET' && !url.pathname.startsWith('/graphql/');
     if (write) {
       const operation = { [OPERATION_ID_HEADER]: headers[OPERATION_ID_HEADER.toLowerCase()] ?? '' };
       let body = null;
@@ -202,12 +211,8 @@ export async function installAnnotationRepository(target, {
       if (hook === 'abort') return route.abort('internetdisconnected');
       // GitHub's refusal, with the operation id echoed as the Worker does (not applied).
       if (hook && typeof hook === 'object') {
-        return json(hook.body ?? { error: 'error' }, hook.status, { ...operation, [OPERATION_OUTCOME_HEADER]: 'not-applied' });
+        return json(hook.body ?? { error: 'error' }, hook.status, { ...operation, [OPERATION_OUTCOME_HEADER]: 'not-applied', ...hook.headers });
       }
-    } else {
-      const hook = state.onGet?.(url.pathname);
-      if (hook === 'abort') return route.abort('internetdisconnected');
-      if (hook && typeof hook === 'object') return json(hook.body ?? { error: 'error' }, hook.status);
     }
     // Asked without its condition: Playwright cannot fulfill a 304 on WebKit
     // ("Cannot fulfill with redirect status"), so the repository is always
@@ -225,6 +230,15 @@ export async function installAnnotationRepository(target, {
     });
   }
   return state;
+}
+
+/** A hook's answer once the account's requests of this hour are spent; GitHub gives the next in `seconds`. */
+export function hourlyLimit(seconds) {
+  return {
+    status: 403,
+    body: { error: `API rate limit exceeded for user ID ${AUTH_USER.id}.` },
+    headers: { 'X-RateLimit-Limit': '5000', 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': `${Math.ceil(Date.now() / 1000) + seconds}` },
+  };
 }
 
 /** Sign in as `AUTH_USER` before the page's modules run (the session a GitHub sign-in leaves). */

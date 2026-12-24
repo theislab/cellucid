@@ -3,6 +3,7 @@
  * - a gene the user waits for (`high`) starts at once, and a long run's next
  *   read (`bulk`) waits until it has arrived;
  * - a prefetch the user then chooses is raised, not read twice;
+ * - a gene whose loader needs other reads first comes, those reads before it;
  * - a replaced dataset releases every read it held;
  * - a gene of a matrix stored cell by cell is said to cost the whole matrix
  *   before it is read, and the person can stop it; a failed gene says why.
@@ -66,6 +67,20 @@ test('a gene the user waits for holds back the next download of a long run', asy
   loads.get('bulk2').resolve({ values: Float32Array.of(5, 6) });
   await Promise.all([first, second]);
   assert.deepEqual(started.map(s => s.priority), ['bulk', 'high', 'bulk']);
+});
+
+test('a gene whose loader needs other reads of the scheduler first comes, whoever asks for it', async () => {
+  for (const priority of ['high', 'normal', 'bulk', 'low']) {
+    const read = [];
+    const state = geneState(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'], async (descriptor, { aside }) => {
+      await aside(() => state.scheduleLoaderRead({ priority: 'bulk', start: async () => { read.push(`needed by ${descriptor.key}`); } }));
+      read.push(descriptor.key);
+      return { values: Float32Array.of(1, 2) };
+    });
+    const genes = await Promise.all(state.varData.fields.map((_, gene) => state.ensureVarFieldLoaded(gene, { silent: true, priority })));
+    assert.deepEqual(genes.map(gene => [...gene.values]), Array(8).fill([1, 2]));
+    assert.equal(read.length, 16);
+  }
 });
 
 test('a queued prefetch the user chooses starts at once, once', async () => {
@@ -132,18 +147,19 @@ test('a replaced dataset releases every download it held, even one that never se
 /** The notification center, recorded: every call and its arguments, and the cancel handlers given. */
 function recordNotifications(t) {
   const notifications = getNotificationCenter();
-  const names = ['loading', 'complete', 'fail', 'dismiss', 'hasNotification', 'error'];
+  const names = ['loading', 'updateProgress', 'complete', 'fail', 'cancelled', 'dismiss', 'hasNotification', 'error'];
   const originals = new Map(names.map(name => [name, notifications[name]]));
   const calls = [];
   const live = new Set();
   let next = 0;
   notifications.loading = (message, options = {}) => {
-    const id = options.id ?? `n${++next}`;
+    const id = `n${++next}`;
     live.add(id);
     calls.push({ name: 'loading', id, message, options });
     return id;
   };
-  for (const name of ['complete', 'fail', 'dismiss']) {
+  notifications.updateProgress = (id, share, parts) => calls.push({ name: 'update', id, share, parts });
+  for (const name of ['complete', 'fail', 'cancelled', 'dismiss']) {
     notifications[name] = (id, message) => {
       live.delete(id);
       calls.push({ name, id, message });
@@ -184,18 +200,21 @@ test('a gene stored cell by cell is said to cost the whole matrix before it is r
   load.catch(() => {});
   await tick();
   await tick();
-  const [first, plan] = calls.filter(call => call.name === 'loading');
-  assert.equal(first.message, 'Loading gene: SFTPC');
+  const [first, ...others] = calls.filter(call => call.name === 'loading');
+  assert.deepEqual(others, [], 'one card');
+  const plan = calls.findLast(call => call.name === 'update');
+  assert.equal(first.message, 'Load gene: SFTPC');
   assert.equal(typeof first.options.onCancel, 'function', 'the load can be cancelled');
   assert.equal(plan.id, first.id, 'the cost is said in the same notification');
-  // One short line; the cause (from the layout) in its details.
-  assert.equal(plan.message, 'Reading gene SFTPC: 4.7 GB · ~1 h 20 min · 9,000 cells to read');
-  assert.match(plan.options.details, /^Stored: cell by cell \(sparse, CSR\)\. /);
-  assert.match(plan.options.details, /^One gene reads: the rows of 9,000 open cells \(4\.7 GB, ~1 h 20 min at the measured 1\.0 MB\/s\)\./m);
+  // What it costs and why (from the layout) are behind the card's (i).
+  assert.equal(plan.share, null);
+  assert.match(plan.parts.notes, /4\.7 GB · ~1 h 20 min · 9,000 cells to read/);
+  assert.match(plan.parts.notes, /^Stored: cell by cell \(sparse, CSR\)\. /m);
+  assert.match(plan.parts.notes, /^One gene reads: the rows of 9,000 open cells \(4\.7 GB, ~1 h 20 min at the measured 1\.0 MB\/s\)\./m);
   first.options.onCancel();
   await assert.rejects(load, error => cancellationKind(error) === 'user');
   assert.equal(reads[0].signal.aborted, true, 'the read itself was stopped');
-  assert.deepEqual(calls.at(-1), { name: 'complete', id: first.id, message: 'Stopped loading gene: SFTPC' });
+  assert.deepEqual([calls.at(-1).name, calls.at(-1).id], ['cancelled', first.id]);
 });
 
 test('a gene that cannot be read says so in one sentence, its cause under Details, with Try again', async t => {
@@ -206,12 +225,12 @@ test('a gene that cannot be read says so in one sentence, its cause under Detail
     return Promise.reject(new Error('Sparse X indices chunk 12 could not be decoded: incorrect header check'));
   });
   await assert.rejects(state.ensureVarFieldLoaded(0, { priority: 'high' }), /incorrect header check/);
-  const failure = calls.at(-1);
-  assert.equal(failure.name, 'error');
-  assert.equal(failure.message, 'Cellucid could not read gene EPCAM.');
-  assert.equal(failure.options.details, 'Sparse X indices chunk 12 could not be decoded: incorrect header check');
-  assert.equal(failure.options.action.label, 'Try again');
-  failure.options.action.run();
+  const notice = calls.at(-1);
+  assert.equal(notice.name, 'error');
+  assert.equal(notice.message, 'Cellucid could not read gene EPCAM.');
+  assert.equal(notice.options.details, 'Sparse X indices chunk 12 could not be decoded: incorrect header check');
+  assert.equal(notice.options.action.label, 'Try again');
+  notice.options.action.run();
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(reads, 2, 'Try again reads the gene again');
 });

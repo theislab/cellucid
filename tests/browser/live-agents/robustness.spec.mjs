@@ -15,8 +15,8 @@ import { waitForHistory } from '../helpers/state-history.mjs';
 import { LIVE_USE, createLedger, lastTurn, liveSkipReason, liveTurn, openLiveChat, routeLiveKey } from './live-harness.mjs';
 
 const RUNS = [
-  { provider: 'anthropic', model: 'claude-haiku-5-5', label: 'Anthropic', api: 'https://api.anthropic.com/v1/messages', refusedKey: 'sk-ant-api03-not-a-key' },
-  { provider: 'openai', model: 'gpt-6-luna', label: 'OpenAI', api: 'https://api.openai.com/v1/responses', refusedKey: 'sk-proj-not-a-key' },
+  { provider: 'anthropic', line: 'haiku', label: 'Anthropic', api: 'https://api.anthropic.com/v1/messages', refusedKey: 'sk-ant-api03-not-a-key' },
+  { provider: 'openai', line: 'luna', label: 'OpenAI', api: 'https://api.openai.com/v1/responses', refusedKey: 'sk-proj-not-a-key' },
 ];
 
 // No trace, screenshot or video: nothing that could keep a request.

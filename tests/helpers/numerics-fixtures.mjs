@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs';
 import { buffersOf, checkedStreams, outputCutsOf, shapeOf, workOf } from '../../assets/js/numerics/program.js';
 import { STREAM_SLOTS } from '../../assets/js/numerics/engine/inline.js';
 
-const TYPES = { f32: Float32Array, i32: Int32Array, u16: Uint16Array, u8: Uint8Array };
+const TYPES = { f64: Float64Array, f32: Float32Array, i32: Int32Array, u16: Uint16Array, u8: Uint8Array };
 
 /** The fixture, parsed. */
 export function graphReference() {

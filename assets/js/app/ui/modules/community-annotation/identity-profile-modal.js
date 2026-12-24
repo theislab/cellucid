@@ -20,7 +20,7 @@ import {
   assertExactOptionalProfileText,
   assertExactOrcidId,
 } from '../../../community-annotations/profile-identifiers.js';
-import { isExactOrcidId } from '../../../community-annotations/wire-contract.js';
+import { isExactOrcidId, trimAnnotationText } from '../../../community-annotations/wire-contract.js';
 import {
   fetchOrcidExpandedSearch,
   fetchOrcidPerson,
@@ -34,7 +34,7 @@ import {
   assertExactAnnotationUserKey,
   assertExactGitHubLogin,
 } from './identity-assertions.js';
-import { isCancellation } from '../../../../utils/abort.js';
+import { isCancellation, onAbort } from '../../../../utils/abort.js';
 import { debounce } from '../../../../utils/debounce.js';
 import { pressEnded } from '../../core/press-hold.js';
 
@@ -70,16 +70,26 @@ export function createIdentityProfileModal({
     typeof githubAuth !== 'object' ||
     typeof showOwnedCommunityModal !== 'function'
   ) {
-    throw new TypeError(
+    throw Object.assign(new TypeError(
       'The community annotation identity modal requires the session, the GitHub auth session, and the owned modal opener'
-    );
+    ), { code: 'annotation-identity-modal-parts' });
   }
 
+      /**
+       * Open the form and wait for its answer: the saved profile, or null
+       * where it was closed without saving. Work under way that asks for the
+       * profile (Publish) opens it `over` its own dialog, says on the button
+       * what follows (`saveLabel`), and takes the form away when it is
+       * stopped (`signal`).
+       */
       async function editIdentityFlow({
       suggestedUsername = null,
       reason = null,
       returnFocusTo = null,
-      returnFocusResolver = null
+      returnFocusResolver = null,
+      saveLabel = 'Save',
+      over = false,
+      signal = null
       } = {}) {
         const current = session.getProfile();
     const authenticatedKey = toGitHubUserKey(githubAuth.getUser());
@@ -102,6 +112,8 @@ export function createIdentityProfileModal({
           resolve(value);
         };
 
+        // The work that asked for the form, stopped meanwhile, takes it off the page.
+        let stopWaiting = () => {};
         let orcidSuggestPopupEl = null;
         let orcidSuggestAnchorEl = null;
 
@@ -111,7 +123,11 @@ export function createIdentityProfileModal({
           // replacement) settles the flow. The settlement waits a microtask:
           // Save closes the dialog first and resolves with the saved profile
           // straight after, and that result must win over this null.
-          onClosed: () => queueMicrotask(() => resolveOnce(null)),
+          onClosed: () => {
+            stopWaiting();
+            queueMicrotask(() => resolveOnce(null));
+          },
+          over,
           modalClassName: 'community-annotation-modal--narrow',
           returnFocusTo,
           returnFocusResolver,
@@ -338,9 +354,9 @@ export function createIdentityProfileModal({
               if (activeSearch === null) return false;
               const request = activeSearch;
               if (typeof request.abort !== 'function') {
-                throw new TypeError(
+                throw Object.assign(new TypeError(
                   'ORCID search controller must expose abort()'
-                );
+                ), { code: 'orcid-search-controller' });
               }
               activeSearch = null;
               request.abort();
@@ -353,14 +369,14 @@ export function createIdentityProfileModal({
                 index < 0 ||
                 index >= suggestionItems.length
               ) {
-                throw new RangeError(
+                throw Object.assign(new RangeError(
                   'Active ORCID suggestion index is outside the rendered list'
-                );
+                ), { code: 'orcid-suggestion-index' });
               }
               if (!orcidComboboxInputs.includes(owner)) {
-                throw new TypeError(
+                throw Object.assign(new TypeError(
                   'Active ORCID suggestion owner must be an exact combobox'
-                );
+                ), { code: 'orcid-suggestion-owner' });
               }
               suggestionOwner = owner;
               suggestionsOpen = true;
@@ -377,9 +393,9 @@ export function createIdentityProfileModal({
                 index < 0 ||
                 index >= suggestionItems.length
               ) {
-                throw new RangeError(
+                throw Object.assign(new RangeError(
                   'Selected ORCID suggestion index is outside the rendered list'
-                );
+                ), { code: 'orcid-suggestion-index' });
               }
               const item = suggestionItems[index];
               // A search still answering would list suggestions again over the choice.
@@ -406,7 +422,7 @@ export function createIdentityProfileModal({
                 return;
               }
               if (!Array.isArray(items)) {
-                throw new Error('ORCID suggestions must be an array');
+                throw Object.assign(new Error('ORCID suggestions must be an array'), { code: 'orcid-suggestion-list' });
               }
               if (!items.length) return;
               for (let index = 0; index < items.length; index += 1) {
@@ -477,9 +493,9 @@ export function createIdentityProfileModal({
               const scheduleSearch = (query, owner) => {
                 if (profileModalClosed) return;
                 if (!orcidComboboxInputs.includes(owner)) {
-                  throw new TypeError(
+                  throw Object.assign(new TypeError(
                     'ORCID search owner must be an exact combobox'
-                  );
+                  ), { code: 'orcid-suggestion-owner' });
                 }
                 suggestionOwner = owner;
                 orcidSuggestAnchorEl = owner;
@@ -730,7 +746,7 @@ export function createIdentityProfileModal({
             };
 
           const actions = el('div', { className: 'community-annotation-suggestion-actions' });
-          const saveBtn = el('button', { type: 'button', className: 'btn', text: 'Save' });
+          const saveBtn = el('button', { type: 'button', className: 'btn', text: saveLabel });
           const cancelBtn = el('button', { type: 'button', className: 'btn', text: 'Cancel' });
           actions.appendChild(saveBtn);
           actions.appendChild(cancelBtn);
@@ -756,17 +772,17 @@ export function createIdentityProfileModal({
                 ),
                 login,
                 displayName: assertExactOptionalProfileText(
-                  nameInput.value,
+                  trimAnnotationText(nameInput.value),
                   'Name'
                 ),
                 title: assertExactOptionalProfileText(
-                  titleInput.value,
+                  trimAnnotationText(titleInput.value),
                   'Affiliation / role'
                 ),
-                orcid: assertExactOrcidId(orcidInput.value, {
+                orcid: assertExactOrcidId(trimAnnotationText(orcidInput.value), {
                   allowEmpty: true,
                 }),
-                linkedin: assertExactLinkedInHandle(linkedinInput.value, {
+                linkedin: assertExactLinkedInHandle(trimAnnotationText(linkedinInput.value), {
                   allowEmpty: true,
                 })
               };
@@ -796,6 +812,7 @@ export function createIdentityProfileModal({
         if (orcidSuggestPopupEl) {
           overlay.appendChild(orcidSuggestPopupEl);
         }
+        if (signal !== null) stopWaiting = onAbort(signal, () => modalRef.close());
     });
   }
 

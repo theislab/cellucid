@@ -9,6 +9,7 @@
 import { initCinematicCamera } from '../../assets/js/app/ui/modules/cinematic-camera/index.js';
 import { cameraStateForOrbitPose } from '../../assets/js/rendering/camera-state-contract.js';
 import { representationName } from '../../assets/js/data/representation-names.js';
+import { sourcesPage } from './sources-page.mjs';
 
 /** The Camera Path panel's elements, as `index.html` gives them (one list for every test). */
 export const CINEMATIC_DOM_KEYS = [
@@ -119,6 +120,7 @@ export function createCinematicDom() {
 export function installModuleEnvironment() {
   const previous = {
     document: globalThis.document,
+    location: globalThis.location,
     Event: globalThis.Event,
     requestAnimationFrame: globalThis.requestAnimationFrame,
     cancelAnimationFrame: globalThis.cancelAnimationFrame
@@ -140,12 +142,15 @@ export function installModuleEnvironment() {
       }
     };
   }
+  const { location, querySelector } = sourcesPage();
+  globalThis.location = location;
   globalThis.document = {
     activeElement: null,
     documentElement: { dataset: {} },
     body: { appendChild() {} },
     createElement: () => createStubElement(),
     getElementById: () => null,
+    querySelector,
     addEventListener() {},
     removeEventListener() {}
   };

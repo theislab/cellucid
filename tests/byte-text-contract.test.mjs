@@ -65,8 +65,8 @@ test('bytes as hex, base64 and base64url agree with Node at every length and eve
     assert.deepEqual(bytesOfBase64(buffer.toString('base64')), bytes);
     assert.deepEqual(bytesOfBase64Url(buffer.toString('base64url')), bytes);
   }
-  assert.throws(() => hexOfByteArray([256]), /integer from 0 through 255/);
-  assert.throws(() => base64OfBytes([1, 2]), /Uint8Array/);
+  assert.throws(() => hexOfByteArray([256]), { code: 'byte-value' });
+  assert.throws(() => base64OfBytes([1, 2]), { code: 'base64-input' });
 });
 
 test('a caller that accounts its allocations gets the bytes where it asks', () => {

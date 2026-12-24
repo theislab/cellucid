@@ -67,7 +67,9 @@
  *   array whose shard indexes are not read yet, one more index is read and
  *   the other shards' inner chunks count the mean stored size of the
  *   indexes in hand; the answer is then an estimate (exact for unfiltered
- *   HDF5 chunks). With `{toFetch: true}` it counts only the bytes a read
+ *   HDF5 chunks). A Zarr folder on a web host, unsharded, knows the size of
+ *   no chunk it has not fetched: null, or with `{estimate: true}` every
+ *   chunk at the size of one, which its host is asked. With `{toFetch: true}` it counts only the bytes a read
  *   would fetch now: those neither kept in this browser from an earlier
  *   reading of the same version of the file (`data/kept/kept-parts.js`) nor cached
  *   by its byte reader (`ByteReader.bytesToFetch`); a store that cannot
@@ -181,6 +183,8 @@
  * @module formats/store
  */
 
+import { ContractError } from '../utils/errors.js';
+
 /**
  * @typedef {Object} Dtype
  * @property {'int'|'uint'|'float'|'bool'|'string'|'compound'|'enum'|'opaque'} kind
@@ -257,7 +261,7 @@ const INTEGER_ARRAYS = Object.freeze({
 export function numericDtype(kind, bytes, littleEndian = true) {
   const name = kind === 'float' ? FLOAT_NAMES[bytes] : INTEGER_NAMES[kind]?.[bytes];
   if (name === undefined) {
-    throw new TypeError(`There is no ${bytes}-byte ${kind} element type.`);
+    throw new ContractError('store-element-type', `There is no ${bytes}-byte ${kind} element type.`);
   }
   return Object.freeze({ kind, name, bytes, littleEndian: bytes === 1 ? null : littleEndian });
 }
@@ -273,10 +277,10 @@ export const BOOL_DTYPE = Object.freeze({ kind: 'bool', name: 'bool', bytes: 1, 
  */
 export function stringDtype({ variable, encoding, bytes = null }) {
   if (encoding !== 'utf-8' && encoding !== 'ascii') {
-    throw new TypeError(`Unknown string encoding '${encoding}'.`);
+    throw new ContractError('store-string-encoding', `Unknown string encoding '${encoding}'.`);
   }
   if (!variable && (!Number.isSafeInteger(bytes) || bytes < 0)) {
-    throw new TypeError('A fixed-length string type needs its size in bytes.');
+    throw new ContractError('store-string-size', 'A fixed-length string type needs its size in bytes.');
   }
   return Object.freeze({
     kind: 'string',
@@ -300,7 +304,7 @@ export function valueArrayClass(dtype) {
   if (dtype.kind === 'float') return dtype.bytes === 8 ? Float64Array : Float32Array;
   const constructor = INTEGER_ARRAYS[dtype.kind]?.[dtype.bytes];
   if (constructor === undefined) {
-    throw new TypeError(`Values of a ${dtype.name} type are not held in a typed array.`);
+    throw new ContractError('store-typed-array', `Values of a ${dtype.name} type are not held in a typed array.`);
   }
   return constructor;
 }
@@ -333,17 +337,17 @@ export function normalizeSelection(shape, selection, label) {
     return shape.map(extent => [0, extent]);
   }
   if (!Array.isArray(selection) || selection.length > shape.length) {
-    throw new RangeError(`${label}: a selection needs at most one [start, stop] per dimension (${shape.length}).`);
+    throw Object.assign(new RangeError(`${label}: a selection needs at most one [start, stop] per dimension (${shape.length}).`), { code: 'store-selection-rank' });
   }
   return shape.map((extent, axis) => {
     const pair = selection[axis];
     if (pair === undefined || pair === null) return [0, extent];
     if (!Array.isArray(pair) || pair.length !== 2) {
-      throw new RangeError(`${label}: dimension ${axis} needs a [start, stop] pair.`);
+      throw Object.assign(new RangeError(`${label}: dimension ${axis} needs a [start, stop] pair.`), { code: 'store-selection-pair' });
     }
     const [start, stop] = pair.map(Number);
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(stop) || start < 0 || stop < start || stop > extent) {
-      throw new RangeError(`${label}: [${pair[0]}, ${pair[1]}] is outside dimension ${axis} of length ${extent}.`);
+      throw Object.assign(new RangeError(`${label}: [${pair[0]}, ${pair[1]}] is outside dimension ${axis} of length ${extent}.`), { code: 'store-selection-outside' });
     }
     return [start, stop];
   });
@@ -364,11 +368,11 @@ export function selectionSize(selection) {
  * @returns {string[]}
  */
 export function pathParts(path) {
-  if (typeof path !== 'string') throw new TypeError('A store path must be a string.');
+  if (typeof path !== 'string') throw new ContractError('store-path', 'A store path must be a string.');
   const parts = path.split('/').filter(part => part !== '');
   for (const part of parts) {
     if (part === '.' || part === '..') {
-      throw new RangeError(`Store paths do not use '${part}': ${path}`);
+      throw Object.assign(new RangeError(`Store paths do not use '${part}': ${path}`), { code: 'store-path-part' });
     }
   }
   return parts;
@@ -425,11 +429,11 @@ export class StoreNotLoadedError extends Error {
  * @returns {LoadSpec[]}
  */
 export function loadSpecsOf(paths) {
-  if (!Array.isArray(paths)) throw new TypeError('A store load names its paths in an array.');
+  if (!Array.isArray(paths)) throw new ContractError('store-load-paths', 'A store load names its paths in an array.');
   return paths.map(entry => {
     const { path, depth = Infinity } = typeof entry === 'string' ? { path: entry } : (entry ?? {});
     if (depth !== Infinity && (!Number.isSafeInteger(depth) || depth < 0)) {
-      throw new RangeError(`A store load's depth is a whole number or Infinity, not ${depth}.`);
+      throw Object.assign(new RangeError(`A store load's depth is a whole number or Infinity, not ${depth}.`), { code: 'store-load-depth' });
     }
     return { parts: pathParts(path), depth };
   });
@@ -496,7 +500,7 @@ export function rowRunsTotal(runs, n, label) {
     const end = runs.ends[r];
     if (!(Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 0 && start <= end && end <= n) ||
         (r > 0 && start < runs.starts[r - 1])) {
-      throw new RangeError(`${label}: rows ${start} to ${end} are not ascending rows of its ${n}.`);
+      throw Object.assign(new RangeError(`${label}: rows ${start} to ${end} are not ascending rows of its ${n}.`), { code: 'store-rows-ascending' });
     }
     total += end - start;
   }

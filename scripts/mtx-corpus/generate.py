@@ -7,6 +7,7 @@ Usage: python -I generate.py <out-dir>   (needs numpy, scipy, pandas, scanpy)
 
 import gzip
 import importlib.metadata
+import io
 import json
 import shutil
 import sys
@@ -33,11 +34,24 @@ umap = rng.normal(size=(N_CELLS, 2))
 clusters = rng.integers(0, 4, N_CELLS)
 
 
+def gzipped(data):
+    """``data`` as one gzip member with no name, time 0 and operating system 255.
+
+    Python's GzipFile writes that header itself on every platform;
+    ``gzip.compress(mtime=0)`` leaves it to zlib, which names the operating
+    system zlib was built for.
+    """
+    buffer = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=buffer, mtime=0) as file:
+        file.write(data)
+    return buffer.getvalue()
+
+
 def write_lines(path, rows, compress):
     text = "".join("\t".join(row) + "\n" for row in rows).encode()
     if compress:
         path = path.with_name(path.name + ".gz")
-        path.write_bytes(gzip.compress(text, mtime=0))
+        path.write_bytes(gzipped(text))
     else:
         path.write_bytes(text)
 
@@ -46,7 +60,7 @@ def write_mtx(path, matrix, compress, field="integer"):
     scipy.io.mmwrite(str(path), sp.coo_matrix(matrix), field=field)
     if compress:
         data = path.read_bytes()
-        path.with_name(path.name + ".gz").write_bytes(gzip.compress(data, mtime=0))
+        path.with_name(path.name + ".gz").write_bytes(gzipped(data))
         path.unlink()
 
 

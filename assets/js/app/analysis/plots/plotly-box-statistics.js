@@ -25,7 +25,7 @@
  * @module plots/plotly-box-statistics
  */
 
-import { sortedAscending } from '../../../numerics/numeric-order.js';
+import { sortedAscendingSteps } from '../../../numerics/numeric-order.js';
 import { finishSteps } from '../shared/concurrency-utils.js';
 
 /** Plotly `Lib.findBin` tolerance. */
@@ -94,15 +94,14 @@ function firstPosition(sorted, isAtOrPast) {
  * Finite values in the order Plotly's stable comparator sort leaves them:
  * ascending, with ties in input order. Among numbers only the signed zeros are
  * distinguishable ties, so the zero run is rewritten in input order after an
- * ordinary numeric sort (which places -0 before +0). The numeric sort is
- * `sortedAscending`, which orders exactly as the native sort does; it is one
- * step, being one call.
+ * ordinary numeric sort (which places -0 before +0,
+ * `numeric-order.js` `sortedAscending`).
  *
  * @param {ArrayLike<number>} values - Finite numbers
  * @returns {import('../shared/concurrency-utils.js').Steps<Float64Array>}
  */
 function* sortLikePlotlySteps(values) {
-  const sorted = sortedAscending(values);
+  const sorted = yield* sortedAscendingSteps(values);
   yield;
   const zeroStart = firstPosition(sorted, value => value >= 0);
   const zeroEnd = firstPosition(sorted, value => value > 0);
@@ -252,7 +251,7 @@ function* boxEntrySteps(sorted) {
  */
 export function* plotlyBoxCalcSteps(values) {
   if (values.length === 0) {
-    throw new RangeError('A box needs at least one value');
+    throw Object.assign(new RangeError('A box needs at least one value'), { code: 'box-no-values' });
   }
   const sorted = yield* sortLikePlotlySteps(values);
   return { sorted, box: yield* boxEntrySteps(sorted) };

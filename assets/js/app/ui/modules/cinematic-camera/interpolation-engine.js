@@ -35,6 +35,7 @@
  * @module ui/modules/cinematic-camera/interpolation-engine
  */
 
+import { ContractError } from '../../../../utils/errors.js';
 import { assertCameraKeyframe, keyframeHold } from './keyframe-store.js';
 
 const POSITION_METHODS = new Set(['catmull-rom', 'linear', 'bezier']);
@@ -83,7 +84,7 @@ function easeSegment(t, segIndex, segmentCount, easing) {
 
 function assertKeyframes(keyframes) {
   if (!Array.isArray(keyframes)) {
-    throw new TypeError('Camera path keyframes must be an array.');
+    throw new ContractError('camera-path-keyframes', 'Camera path keyframes must be an array.');
   }
   keyframes.forEach((keyframe, index) => {
     assertCameraKeyframe(keyframe, `Camera path keyframe ${index}`);
@@ -92,35 +93,35 @@ function assertKeyframes(keyframes) {
 
 function assertAutoPaceSpeed(autoPaceSpeed) {
   if (!Number.isFinite(autoPaceSpeed) || autoPaceSpeed <= 0) {
-    throw new TypeError('Camera path autoPaceSpeed must be a positive finite number.');
+    throw new ContractError('camera-path-auto-pace', 'Camera path autoPaceSpeed must be a positive finite number.');
   }
   return autoPaceSpeed;
 }
 
 export function assertCameraPathOptions(options) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) {
-    throw new TypeError('Camera path interpolation options must be an object.');
+    throw new ContractError('camera-path-options-record', 'Camera path interpolation options must be an object.');
   }
   const keys = Object.keys(options).sort();
   if (
     keys.length !== CAMERA_PATH_OPTION_KEYS.length ||
     keys.some((key, index) => key !== CAMERA_PATH_OPTION_KEYS[index])
   ) {
-    throw new TypeError(
+    throw new ContractError('camera-path-options-keys',
       `Camera path options must contain exactly ${CAMERA_PATH_OPTION_KEYS.join(', ')}.`
     );
   }
   if (!POSITION_METHODS.has(options.positionMethod)) {
-    throw new RangeError(`Unsupported camera path position method: ${String(options.positionMethod)}.`);
+    throw new ContractError('camera-path-position-method', `Unsupported camera path position method: ${String(options.positionMethod)}.`);
   }
   if (!ROTATION_METHODS.has(options.rotationMethod)) {
-    throw new RangeError(`Unsupported camera path rotation method: ${String(options.rotationMethod)}.`);
+    throw new ContractError('camera-path-rotation-method', `Unsupported camera path rotation method: ${String(options.rotationMethod)}.`);
   }
   if (!EASINGS.has(options.easing)) {
-    throw new RangeError(`Unsupported camera path easing: ${String(options.easing)}.`);
+    throw new ContractError('camera-path-easing', `Unsupported camera path easing: ${String(options.easing)}.`);
   }
   if (typeof options.loop !== 'boolean') {
-    throw new TypeError('Camera path loop must be boolean.');
+    throw new ContractError('camera-path-loop', 'Camera path loop must be boolean.');
   }
   assertAutoPaceSpeed(options.autoPaceSpeed);
   return options;
@@ -234,7 +235,7 @@ function splineAt(channel, times, segIndex, s, label) {
   if (!channel.log) return value;
   const scale = Math.exp(value);
   if (!Number.isFinite(scale) || scale <= 0) {
-    throw new RangeError(`${label} interpolation exceeded the finite positive camera range.`);
+    throw new ContractError('camera-path-range', `${label} interpolation exceeded the finite positive camera range.`);
   }
   return scale;
 }
@@ -574,7 +575,7 @@ export function interpolatePlannedCameraState(plan, globalT) {
   const n = keyframes.length;
   if (n === 0) return null;
   if (!Number.isFinite(globalT) || globalT < 0 || globalT > 1) {
-    throw new RangeError(
+    throw new ContractError('camera-path-progress',
       `Camera path progress must be a finite number from 0 through 1; received ${String(globalT)}.`
     );
   }

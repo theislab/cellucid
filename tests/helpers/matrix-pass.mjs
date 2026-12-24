@@ -8,7 +8,8 @@
  * does.
  */
 import { BY_CELLS, BY_GENES, passPlan } from '../../assets/js/numerics/pass/cuts.js';
-import { CELL_GRAIN } from '../../assets/js/numerics/pass/grain.js';
+import { CELL_GRAIN, grainsOf } from '../../assets/js/numerics/pass/grain.js';
+import { majorsOf } from '../../assets/js/numerics/pass/majors.js';
 
 let made = 0;
 
@@ -21,6 +22,16 @@ export function cutOf(majors, slotEntries) {
     orientation: majors.orientation === 'genes' ? BY_GENES : BY_CELLS,
     rows: majors.rows, genes: majors.genes, majorEntries: majors.majorEntries, slotEntries,
   });
+}
+
+/**
+ * The reader's facts of a pass (`matrixPassFacts`) no file gives a test: its
+ * `entries` over its `rows` and `selected` genes, spread evenly over its majors.
+ */
+export function withEvenMajors(facts) {
+  const count = facts.orientation === 'genes' ? facts.selected : grainsOf(facts.rows);
+  const majors = majorsOf(facts.rows, new Float64Array(count).fill(facts.entries / count));
+  return { ...facts, majors, everyMajors: majors };
 }
 
 /**

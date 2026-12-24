@@ -131,7 +131,7 @@ export async function loadChunkTable(file, { dims, maxDims, layout, filtered, ch
   const grid = chunkGrid(dims, chunkDims);
   const gridCount = grid.reduce((a, b) => a * b, 1);
   if (!Number.isSafeInteger(gridCount)) {
-    throw formatError('Chunked dataset', NaN, `its ${grid.join(' × ')} chunk grid has too many chunks to number`);
+    throw formatError('hdf5-chunk-grid-size', 'Chunked dataset', NaN, `its ${grid.join(' × ')} chunk grid has too many chunks to number`);
   }
   if (layout.address === null || gridCount === 0) return denseTable(grid, 0);
 
@@ -182,8 +182,8 @@ export async function loadChunkTable(file, { dims, maxDims, layout, filtered, ch
     case 'btree-v2': {
       const entries = [];
       const O = file.offsetSize;
-      const fail = problem => {
-        throw formatError('Chunk B-tree', file.absolute(layout.address), problem);
+      const fail = (code, problem) => {
+        throw formatError(code, 'Chunk B-tree', file.absolute(layout.address), problem);
       };
       const scaled = new Array(rank);
       await walkBtreeV2(file, layout.address, (bytes, offset, header) => {
@@ -204,7 +204,7 @@ export async function loadChunkTable(file, { dims, maxDims, layout, filtered, ch
       return tableFromEntries(grid, gridCount, entries);
     }
     default:
-      throw formatError('Chunked dataset', NaN, `chunk index '${layout.index}' is unknown`);
+      throw formatError('hdf5-chunk-index-unknown', 'Chunked dataset', NaN, `chunk index '${layout.index}' is unknown`);
   }
 }
 
@@ -230,15 +230,15 @@ export async function loadChunkTable(file, { dims, maxDims, layout, filtered, ch
 async function btreeV1Table(file, layout, grid, gridCount, signal) {
   const chunkDims = layout.chunkDims;
   const rank = chunkDims.length;
-  const fail = problem => {
-    throw formatError('Chunk B-tree', file.absolute(layout.address), problem);
+  const fail = (code, problem) => {
+    throw formatError(code, 'Chunk B-tree', file.absolute(layout.address), problem);
   };
   const scaled = new Array(rank);
   /** The grid number of the chunk whose key is at `keyOffset` (-1 outside the grid). */
   const keyLinear = (bytes, keyOffset) => {
     const key = readChunkKey(bytes, keyOffset, rank, fail);
     for (let d = 0; d < rank; d++) {
-      if (key.coords[d] % chunkDims[d] !== 0) fail(`chunk offset ${key.coords.join(',')} is not on a chunk boundary`);
+      if (key.coords[d] % chunkDims[d] !== 0) fail('hdf5-chunk-offset', `chunk offset ${key.coords.join(',')} is not on a chunk boundary`);
       scaled[d] = key.coords[d] / chunkDims[d];
     }
     return { linear: linearIndex(scaled, grid), key };
@@ -246,7 +246,7 @@ async function btreeV1Table(file, layout, grid, gridCount, signal) {
   const seen = new Set();
   const visit = nodes => {
     for (const node of nodes) {
-      if (seen.has(node.address)) throw formatError('Chunk B-tree node', file.absolute(node.address), 'it is reached twice; the tree is corrupt');
+      if (seen.has(node.address)) throw formatError('hdf5-structure-loop', 'Chunk B-tree node', file.absolute(node.address), 'it is reached twice; the tree is corrupt');
       seen.add(node.address);
     }
   };
@@ -379,6 +379,10 @@ async function btreeV1Table(file, layout, grid, gridCount, signal) {
         frontier = frontier.flatMap(entry => replaced.get(entry) ?? [entry]);
       });
       for (const entry of fresh) entry.expanding = work;
+      work.promise.catch(() => {
+        // A failed read is asked for again by the next read that needs it.
+        for (const entry of fresh) if (entry.expanding === work) entry.expanding = null;
+      });
     }
     return entries.map(entry => entry.expanding);
   };

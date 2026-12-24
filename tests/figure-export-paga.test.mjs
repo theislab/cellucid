@@ -28,7 +28,7 @@ import { renderFigureToSvgBlob } from '../assets/js/app/ui/modules/figure-export
 import { assertFigureExportPayload } from '../assets/js/app/ui/modules/figure-export/figure-export-contract.js';
 import { buildProvenanceDescription, buildProvenanceJson } from '../assets/js/app/ui/modules/figure-export/utils/figure-provenance.js';
 import { computeFigureLayout, computeGridFigureLayout } from '../assets/js/app/ui/modules/figure-export/utils/layout.js';
-import { estimateTextWidth } from '../assets/js/app/ui/modules/figure-export/utils/text-measure.js';
+import { estimateTextWidth } from '../assets/js/utils/text-measure.js';
 import { pagaDrawnText } from '../assets/js/app/exports/figure/overlay-fidelity.js';
 import './helpers/figure-export-worker-in-process.mjs';
 import { xmlFaults } from './helpers/xml-well-formed.mjs';
@@ -43,11 +43,12 @@ function renderState({ mvp = IDENTITY, pixelRatio = 2 } = {}) {
     antialias: true,
     backdrop: {
       centerY: 0, extentX: 1, extentY: 1, extentZ: 1, flat: true, floorY: -1.12, glowCenterX: 0,
-      look: null, pixelRatio, planarity: 1, stageX: 0, stageZ: 0,
+      look: null, pixelRatio: 1, planarity: 1, stageX: 0, stageZ: 0,
     },
     bgColor: Float32Array.from([1, 1, 1]),
     cameraDistance: 3,
     pointSizeMax: 160,
+    pixelRatio,
     cameraPosition: [0, 0, 3],
     far: 100,
     fogColor: Float32Array.from([1, 1, 1]),
@@ -63,11 +64,13 @@ function renderState({ mvp = IDENTITY, pixelRatio = 2 } = {}) {
     pointSize: 4,
     projectionMatrix: new Float32Array(IDENTITY),
     shaderQuality: 'full',
+    highlightTint: 0,
     ink: null,
     sizeAttenuation: 0,
     viewMatrix: new Float32Array(IDENTITY),
     viewportHeight: 300,
     viewportWidth: 400,
+    coveredLeft: 0,
   };
 }
 
@@ -220,32 +223,33 @@ function payload({ paga, includeLegend = false }) {
     gridColumns: 1,
     meta: {
       datasetName: 'Pancreas', exportedAt: '2026-11-24T00:00:00.000Z',
-      views: [{ fieldKey: null, fieldKind: null, filters: [], id: 'live', label: 'Live', name: null, vectorField: null, paga: paga === null ? null : pagaProvenance(paga) }],
+      views: [{ fieldKey: null, fieldKind: null, filters: [], id: 'live', label: 'Live', name: null, vectorField: null, paga: paga === null ? null : pagaProvenance(paga), edges: null, smoke: false, tissueImage: null }],
     },
     options: {
       axisLabelFontSizePx: 12, background: 'white', backgroundColor: '#ffffff', centroidLabelFontSizePx: 12, crop: null,
       depthSort3d: false, emphasizeSelection: false, fontFamily: 'Arial, sans-serif', fontSizePx: 12, height: 300,
       includeAxes: false, includeLegend, legendFontSizePx: 12, legendPosition: 'right', optimizedTargetCount: null,
-      referenceGrid: null, selectionMutedOpacity: 0.15, showOrientation: false, strategy: 'full-vector', tickFontSizePx: 12,
+      referenceGrid: null, selectionMutedOpacity: 0.15, showOrientation: false, sizeOf: 'plot', strategy: 'full-vector', tickFontSizePx: 12,
       title: '', titleFontSizePx: 15, width: 400, xLabel: 'X', yLabel: 'Y',
     },
-    selection: { highlightArray: null, pageName: null, totalCount: 0, visibleCount: 0 },
+    selection: { highlightArray: null, pageName: null, totalCount: 0 },
     title: '',
     views: [{
       cameraState: { navigationMode: 'planar', orbit: { radius: 3, targetRadius: 3, theta: 0, phi: Math.PI / 2, target: [0, 0, 0] }, freefly: { position: [0, 0, 3], yaw: 0, pitch: 0 } },
       data: {
-        centroidColors: null, centroidFlags: { labels: false, points: false }, centroidLabelTexts: [], centroidPositions: null,
+        centroidColors: null, centroidFlags: { labels: false, points: false }, centroidLabelTexts: [], centroidLabelCells: [], centroidPositions: null,
         colors: new Uint8Array(pointCount * 4).fill(200), pointCount, positions, transparency: new Uint8Array(pointCount).fill(1),
-        vectorField: null, paga,
+        vectorField: null, paga, edges: null, smoke: null, tissueImages: null,
       },
       id: 'live',
       label: 'Live',
       name: null,
       renderState: renderState(),
       scientificState: {
+        embedding: { name: 'UMAP', components: ['UMAP 1', 'UMAP 2'] },
         datasetGeneration: 1, dimensionLevel: 2, drawOrder: null, fieldKey: null, fieldKind: null, filters: [],
-        geometryGeneration: 1, legendModel: null, lodMembership: null, lodSizeMultiplier: 1,
-        normTransform: { center: [0, 0, 0], scale: 1 }, pointLayers: { readScale: 1, readEveryLevel: true },
+        geometryGeneration: 1, legendModel: null,
+        normTransform: { center: [0, 0, 0], scale: 1 }, micrometerLength: null, readScale: 1,
       },
     }],
     width: 400,
@@ -256,15 +260,15 @@ test('the payload holds only a plan the overlay draws, of the view\'s dimension,
   assert.doesNotThrow(() => assertFigureExportPayload(payload({ paga: graph() })));
   assert.doesNotThrow(() => assertFigureExportPayload(payload({ paga: null })));
   const copied = payload({ paga: { ...graph(), plan: { ...graph().plan } } });
-  assert.throws(() => assertFigureExportPayload(copied), /a plan the PAGA overlay draws/);
+  assert.throws(() => assertFigureExportPayload(copied), { code: 'figure-groups-plan' });
   const flat = payload({ paga: graph({ dimension: 3, positions: [[0, 0, 0], [0.5, 0, 0], [0, 0.5, 0]] }) });
-  assert.throws(() => assertFigureExportPayload(flat), /3-dimensional view; its view has 2/);
+  assert.throws(() => assertFigureExportPayload(flat), { code: 'figure-groups-dimension' });
   const unsaid = payload({ paga: graph() });
   unsaid.meta.views[0].paga = null;
-  assert.throws(() => assertFigureExportPayload(unsaid), /must describe the PAGA graph its view draws/);
+  assert.throws(() => assertFigureExportPayload(unsaid), { code: 'figure-view-groups' });
   const wrong = payload({ paga: graph() });
   wrong.meta.views[0].paga = { ...wrong.meta.views[0].paga, drawnEdges: 7 };
-  assert.throws(() => assertFigureExportPayload(wrong), /must describe the PAGA graph its view draws/);
+  assert.throws(() => assertFigureExportPayload(wrong), { code: 'figure-view-groups' });
 });
 
 test('an SVG export draws the graph and says so in its provenance; one without writes nothing of a graph', async () => {

@@ -5,12 +5,12 @@
  * - every action R sends inside `cellucid_turn(viewer, label, code)` carries
  *   the turn's id and label, and the page's history records each as a step
  *   of that turn; the action sent after the turn carries none;
- * - every change of the page's history (the tracker started, each step, an
+ * - every change of the page's history (the history started, each step, an
  *   undo R asked for through the generated `cellucid_history_undo()`)
  *   reaches R as a `history_changed` event: its hooks run and
  *   `cellucid_last_history_change()` follows;
  * - a session file `cellucid_load_session()` pushes arrives whole as one
- *   binary frame and is answered by `session_loaded` (the tracker shown and
+ *   binary frame and is answered by `session_loaded` (the history shown and
  *   its head); one the page refuses is R's error, with the page's reason.
  *
  * The page runs the viewer's own modules (`helpers/host-history-page.mjs`).
@@ -67,7 +67,7 @@ loaded <- cellucid_load_session_result(cellucid_load_session(v, golden), timeout
 refused <- tryCatch({
   cellucid_load_session_result(cellucid_load_session(v, golden), timeout = 60)
   NULL
-}, error = function(error) conditionMessage(error))
+}, error = function(error) list(code = error$code, said = conditionMessage(error)))
 say(list(loaded = loaded, refused = refused))
 invisible(cellucid_stop(v))
 `;
@@ -100,12 +100,12 @@ test('an R turn, history changes and a pushed session travel the channel', async
       { group: 'highlight_2', page: 'Page 1', cells: 1 },
       { group: 'highlight_3', page: 'Page 1', cells: 1 },
     ]);
-    const tracker = 't-00000000-0000-4000-8000-000000000001';
-    expect(live.seen.map(change => change.kind)).toEqual(['tracker', 'step', 'step', 'step', 'moved']);
+    const history = 't-00000000-0000-4000-8000-000000000001';
+    expect(live.seen.map(change => change.kind)).toEqual(['history', 'step', 'step', 'step', 'moved']);
     expect(live.seen.slice(1, 4).map(change => change.step)).toEqual(live.steps);
     for (const change of live.seen) {
-      expect(change.tracker).toBe(tracker);
-      expect(Object.keys(change).sort()).toEqual(['branch', 'head', 'kind', 'step', 'tracker']);
+      expect(change.history).toBe(history);
+      expect(Object.keys(change).sort()).toEqual(['branch', 'head', 'history', 'kind', 'step']);
     }
     expect(live.last).toEqual(live.seen[4]);
     expect(live.last.head).toBe(live.steps[1]);
@@ -120,8 +120,8 @@ test('an R turn, history changes and a pushed session travel the channel', async
     expect(await page.evaluate(() => window.__hostHistory.errors)).toEqual([]);
 
     expect(await next()).toEqual({
-      loaded: { tracker: { id: 't-0b7c6f0e-3c1a-4a52-9d1e-5f2b8c4a7e10', name: 'Annotation' }, head: 's13' },
-      refused: 'The viewer did not load history-golden.cellucid-session: This page loads one session.',
+      loaded: { history: { id: 't-0b7c6f0e-3c1a-4a52-9d1e-5f2b8c4a7e10', name: 'Annotation' }, head: 's13' },
+      refused: { code: 'viewer-load-refused', said: 'The viewer did not load history-golden.cellucid-session: This page loads one session.' },
     });
   } finally {
     if (child.exitCode === null) {

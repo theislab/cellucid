@@ -129,8 +129,8 @@ const SPREAD_ORDER = SPREAD_ROWS + SPREAD_UNITS + 1;
 const STEP = Object.freeze({ iteration: 0, z: 1, exaggeration: 2, rate: 3, momentum: 4, evaluate: 5, kl: 6 });
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'tsne-layout': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'tsne-layout': ${words}`), { code });
 }
 
 /** Points of a unit of the per-point phases, for a layout of `n` points (as the UMAP layout cuts its vertices). */
@@ -254,20 +254,20 @@ export const TSNE_LAYOUT = defineProgram({
     const { iterations, exaggerated, earlyExaggeration, exaggeration, learningRate, momentum, startStd, boxesLeast, boxWidth, boxesMost, klEvery } = params;
     const { boxesPriced = boxesMost } = params;
     for (const [name, value, least] of /** @type {const} */ ([['iterations', iterations, 0], ['exaggerated', exaggerated, 0], ['boxesLeast', boxesLeast, 1], ['klEvery', klEvery, 1]])) {
-      if (!Number.isSafeInteger(value) || value < least) refuse(`${name} is ${String(value)}, not a whole number of ${least} or more.`);
+      if (!Number.isSafeInteger(value) || value < least) refuse('tsne-layout-count', `${name} is ${String(value)}, not a whole number of ${least} or more.`);
     }
-    if (exaggerated > iterations) refuse(`exaggerated is ${exaggerated}, more than the ${iterations} iterations.`);
+    if (exaggerated > iterations) refuse('tsne-layout-exaggerated', `exaggerated is ${exaggerated}, more than the ${iterations} iterations.`);
     for (const [name, value] of /** @type {const} */ ([['earlyExaggeration', earlyExaggeration], ['exaggeration', exaggeration], ['startStd', startStd], ['boxWidth', boxWidth]])) {
-      if (!(value > 0) || !Number.isFinite(value)) refuse(`${name} is ${String(value)}, not a number above 0.`);
+      if (!(value > 0) || !Number.isFinite(value)) refuse('tsne-layout-positive', `${name} is ${String(value)}, not a number above 0.`);
     }
-    if (learningRate !== 'auto' && (!(learningRate > 0) || !Number.isFinite(learningRate))) refuse(`learningRate is ${String(learningRate)}, not 'auto' or a number above 0.`);
-    if (!(momentum >= 0) || !(momentum < 1)) refuse(`momentum is ${String(momentum)}, not a number of 0 or more and under 1.`);
+    if (learningRate !== 'auto' && (!(learningRate > 0) || !Number.isFinite(learningRate))) refuse('tsne-layout-learning-rate', `learningRate is ${String(learningRate)}, not 'auto' or a number above 0.`);
+    if (!(momentum >= 0) || !(momentum < 1)) refuse('tsne-layout-momentum', `momentum is ${String(momentum)}, not a number of 0 or more and under 1.`);
     const fewest = fftLengthAtLeast(boxesLeast);
-    if (!Number.isSafeInteger(boxesMost) || boxesMost < fewest) refuse(`boxesMost is ${String(boxesMost)}, not a whole number of ${fewest} or more (the grid's fewest boxes).`);
-    if (!Number.isSafeInteger(boxesPriced) || boxesPriced < fewest || boxesPriced > boxesMost) refuse(`boxesPriced is ${String(boxesPriced)}, not a whole number from ${fewest} to boxesMost (${boxesMost}).`);
+    if (!Number.isSafeInteger(boxesMost) || boxesMost < fewest) refuse('tsne-layout-boxes-most', `boxesMost is ${String(boxesMost)}, not a whole number of ${fewest} or more (the grid's fewest boxes).`);
+    if (!Number.isSafeInteger(boxesPriced) || boxesPriced < fewest || boxesPriced > boxesMost) refuse('tsne-layout-boxes-priced', `boxesPriced is ${String(boxesPriced)}, not a whole number from ${fewest} to boxesMost (${boxesMost}).`);
     const { n, entriesMost } = graphShapeOf('tsne-layout', lengths);
-    if (lengths.start !== n * 2) refuse(`the start holds ${formatCountOf(lengths.start ?? 0, 'value')}, not 2 for each of the graph's ${formatCountOf(n, 'vertex', 'vertices')}.`);
-    if (lengths.perm !== n || lengths.inv !== n) refuse(`the order holds ${formatCountOf(lengths.perm ?? 0, 'place')} and its inverse ${formatCountOf(lengths.inv ?? 0, 'place')}, not one a vertex (${n}).`);
+    if (lengths.start !== n * 2) refuse('tsne-layout-start-length', `the start holds ${formatCountOf(lengths.start ?? 0, 'value')}, not 2 for each of the graph's ${formatCountOf(n, 'vertex', 'vertices')}.`);
+    if (lengths.perm !== n || lengths.inv !== n) refuse('tsne-layout-order-length', `the order holds ${formatCountOf(lengths.perm ?? 0, 'place')} and its inverse ${formatCountOf(lengths.inv ?? 0, 'place')}, not one a vertex (${n}).`);
     const most = NODES * boxesMost;
     const pointUnit = pointUnitOf(n);
     const pointUnits = Math.ceil(n / pointUnit);
@@ -289,7 +289,8 @@ export const TSNE_LAYOUT = defineProgram({
     // The layout an iteration reads (mean 0), and the one its step writes; in the order of P.
     here: { type: 'f64', length: S.n * 2, role: 'state' },
     next: { type: 'f64', length: S.n * 2, role: 'state' },
-    // Each point's update, gains and potentials, held by the unit that moves it.
+    // Each point's update, gains and potentials, held by the unit that moves it: a worker holds its own units' from
+    // element `c.from[name]` on (`../program.js` `ownedOf`).
     update: { type: 'f64', length: S.pointUnits * S.pointUnit * 2, role: 'state', owned: { by: S.pointUnits, row: S.pointUnit * 2 } },
     gains: { type: 'f64', length: S.pointUnits * S.pointUnit * 2, role: 'state', owned: { by: S.pointUnits, row: S.pointUnit * 2 } },
     phi: { type: 'f64', length: S.pointUnits * S.pointUnit * FIELDS, role: 'state', owned: { by: S.pointUnits, row: S.pointUnit * FIELDS } },
@@ -351,11 +352,12 @@ export const TSNE_LAYOUT = defineProgram({
       run(c, u, a) {
         const { start, perm, here, gains, indptr, indices, data } = c.v;
         const { part } = c;
+        const held = c.from.gains;
         part[0] = Infinity;
         part[1] = -Infinity;
         for (let p = pointFirst(c.S, u), to = pointFirst(c.S, u + 1); p < to; p++) {
-          gains[2 * p] = 1;
-          gains[2 * p + 1] = 1;
+          gains[2 * p - held] = 1;
+          gains[2 * p + 1 - held] = 1;
           const i = perm[p];
           if (!rowPlaced(start, i, 2)) {
             here[2 * p] = NaN;
@@ -507,6 +509,7 @@ export const TSNE_LAYOUT = defineProgram({
         const boxes = a[2];
         const m = NODES * boxes;
         const plane = m * m;
+        const held = c.from.phi;
         let z = 0;
         for (let p = pointFirst(c.S, u), to = pointFirst(c.S, u + 1); p < to; p++) {
           const x = here[2 * p];
@@ -531,10 +534,11 @@ export const TSNE_LAYOUT = defineProgram({
               f3 += weight * grid[3 * plane + node];
             }
           }
-          phi[FIELDS * p] = f0;
-          phi[FIELDS * p + 1] = f1;
-          phi[FIELDS * p + 2] = f2;
-          phi[FIELDS * p + 3] = f3;
+          const at = FIELDS * p - held;
+          phi[at] = f0;
+          phi[at + 1] = f1;
+          phi[at + 2] = f2;
+          phi[at + 3] = f3;
           z += (1 + x * x + y * y) * f0 - 2 * (x * f1 + y * f2) + f3;
         }
         c.part[0] = z;
@@ -563,6 +567,9 @@ export const TSNE_LAYOUT = defineProgram({
         const momentum = a[STEP.momentum];
         const from = pointFirst(c.S, u);
         const to = pointFirst(c.S, u + 1);
+        const heldPhi = c.from.phi;
+        const heldUpdate = c.from.update;
+        const heldGains = c.from.gains;
         let sum1 = 0;
         let sum2 = 0;
         for (let p = from; p < to; p++) {
@@ -586,13 +593,16 @@ export const TSNE_LAYOUT = defineProgram({
               a2 += w * d2;
             }
           }
-          const g1 = alpha * a1 - (y1 * phi[FIELDS * p] - phi[FIELDS * p + 1]) * perZ;
-          const g2 = alpha * a2 - (y2 * phi[FIELDS * p] - phi[FIELDS * p + 2]) * perZ;
-          let u1 = update[2 * p];
-          let u2 = update[2 * p + 1];
+          const f = FIELDS * p - heldPhi;
+          const g1 = alpha * a1 - (y1 * phi[f] - phi[f + 1]) * perZ;
+          const g2 = alpha * a2 - (y2 * phi[f] - phi[f + 2]) * perZ;
+          const at = 2 * p - heldUpdate;
+          const k = 2 * p - heldGains;
+          let u1 = update[at];
+          let u2 = update[at + 1];
           // A gain rises where the update and the gradient differ in sign (0 a sign of its own), as numpy's sign says.
-          const k1 = signOf(u1) !== signOf(g1) ? gains[2 * p] + GAIN_RISE : gains[2 * p] * GAIN_KEEP + GAIN_LEAST;
-          const k2 = signOf(u2) !== signOf(g2) ? gains[2 * p + 1] + GAIN_RISE : gains[2 * p + 1] * GAIN_KEEP + GAIN_LEAST;
+          const k1 = signOf(u1) !== signOf(g1) ? gains[k] + GAIN_RISE : gains[k] * GAIN_KEEP + GAIN_LEAST;
+          const k2 = signOf(u2) !== signOf(g2) ? gains[k + 1] + GAIN_RISE : gains[k + 1] * GAIN_KEEP + GAIN_LEAST;
           u1 = momentum * u1 - rate * k1 * g1;
           u2 = momentum * u2 - rate * k2 * g2;
           const norm = Math.sqrt(u1 * u1 + u2 * u2);
@@ -600,10 +610,10 @@ export const TSNE_LAYOUT = defineProgram({
             u1 = (u1 / norm) * STEP_MOST;
             u2 = (u2 / norm) * STEP_MOST;
           }
-          gains[2 * p] = k1;
-          gains[2 * p + 1] = k2;
-          update[2 * p] = u1;
-          update[2 * p + 1] = u2;
+          gains[k] = k1;
+          gains[k + 1] = k2;
+          update[at] = u1;
+          update[at + 1] = u2;
           next[2 * p] = y1 + u1;
           next[2 * p + 1] = y2 + u2;
           sum1 += y1 + u1;
@@ -684,16 +694,19 @@ export const TSNE_LAYOUT = defineProgram({
   *plan(S, params) {
     const first = yield ['moments', 0];
     const placed = first[0];
-    const mean1 = placed > 0 ? first[1] / placed : 0;
-    const mean2 = placed > 0 ? first[2] / placed : 0;
+    if (placed < 2) throw new KernelRefusal('too-few-placed', { cells: S.n });
+    const mean1 = first[1] / placed;
+    const mean2 = first[2] / placed;
     const spread = yield ['moments', 1, mean1, mean2];
     // openTSNE's rescale: the first axis's standard deviation; a start flat in it, the second's; flat in both, as it is.
-    const std = Math.sqrt(spread[0] / Math.max(1, placed)) || Math.sqrt(spread[1] / Math.max(1, placed));
+    const std = Math.sqrt(spread[0] / placed) || Math.sqrt(spread[1] / placed);
     const placedAt = yield ['place', mean1, mean2, std > 0 ? params.startStd / std : 1];
     let lo = placedAt[0];
     let hi = placedAt[1];
     const entropy = placedAt[2];
     const mass = placedAt[3];
+    // No entry of P joins two placed points: nothing holds any near another, and there is no divergence to lower.
+    if (mass === 0) throw new KernelRefusal('no-neighbors', { cells: S.n });
     const history = [];
     let previous = null;
     let latest = 0;
@@ -733,30 +746,29 @@ export const TSNE_LAYOUT = defineProgram({
       yield spreadCall;
       yield* convolve(S, g);
       const gathered = yield ['potentials', lo, grid.width, boxes];
-      // Every point's potentials hold its own kernel of 1: Z is the rest, and a single point has no pair.
-      z = placed > 1 ? gathered[0] - placed : 0;
+      // Every point's potentials hold its own kernel of 1: Z is the rest.
+      z = gathered[0] - placed;
     }
-    // The divergence from P's entropy, the terms of the layout and Z; 0 where no entry joins two placed points.
-    const divergence = terms => (mass > 0 ? entropy + terms + mass * log(z) : 0);
+    // The divergence from P's entropy, the terms of the layout and Z.
+    const divergence = terms => entropy + terms + mass * log(z);
 
-    if (placed > 0) {
-      for (let iteration = 0; iteration < S.iterations; iteration++) {
-        yield* repulsion(iteration);
-        const alpha = iteration < params.exaggerated ? params.earlyExaggeration : params.exaggeration;
-        const rate = params.learningRate === 'auto' ? placed / alpha : params.learningRate;
-        const evaluate = iteration > 0 && iteration % params.klEvery === 0 ? 1 : 0;
-        const stepped = yield ['step', iteration, z, alpha, rate, params.momentum, evaluate, latest];
-        if (evaluate === 1) {
-          latest = divergence(stepped[2]);
-          history.push(iteration, latest);
-        }
-        const centred = yield ['center', stepped[0] / placed, stepped[1] / placed];
-        lo = centred[0];
-        hi = centred[1];
+    for (let iteration = 0; iteration < S.iterations; iteration++) {
+      yield ['round', iteration + 1];
+      yield* repulsion(iteration);
+      const alpha = iteration < params.exaggerated ? params.earlyExaggeration : params.exaggeration;
+      const rate = params.learningRate === 'auto' ? placed / alpha : params.learningRate;
+      const evaluate = iteration > 0 && iteration % params.klEvery === 0 ? 1 : 0;
+      const stepped = yield ['step', iteration, z, alpha, rate, params.momentum, evaluate, latest];
+      if (evaluate === 1) {
+        latest = divergence(stepped[2]);
+        history.push(iteration, latest);
       }
-      yield* repulsion(S.iterations);
-      latest = divergence((yield ['divergence'])[0]);
+      const centred = yield ['center', stepped[0] / placed, stepped[1] / placed];
+      lo = centred[0];
+      hi = centred[1];
     }
+    yield* repulsion(S.iterations);
+    latest = divergence((yield ['divergence'])[0]);
     history.push(S.iterations, latest);
     yield ['answer'];
     yield ['history', ...history];
@@ -807,14 +819,16 @@ export const TSNE_LAYOUT = defineProgram({
   // their place.
   rates: {
     shared: {
-      ...PLANE.rates.shared, moments: 60, place: 25, bin: 14, scatter: 16, kernelValues: 1, spread: 47, potentials: 39, step: 2.6, center: 16,
-      divergence: 35, answer: 24, history: 1000,
+      ...PLANE.rates.shared, moments: 60, place: 33, bin: 14, scatter: 16, kernelValues: 1, spread: 47, potentials: 39, step: 3.4, center: 16,
+      divergence: 46, answer: 24, history: 1000,
     },
     handed: {
-      ...PLANE.rates.handed, moments: 100, place: 22, bin: 12, scatter: 16, kernelValues: 1, spread: 42, potentials: 35, step: 2.5, center: 18,
-      divergence: 36, answer: 11, history: 1000,
+      ...PLANE.rates.handed, moments: 100, place: 29, bin: 12, scatter: 16, kernelValues: 1, spread: 42, potentials: 35, step: 3.3, center: 18,
+      divergence: 47, answer: 11, history: 1000,
     },
   },
+
+  rounds: { word: 'iteration', most: S => S.iterations },
 
   examples: [
     {
@@ -851,16 +865,6 @@ export const TSNE_LAYOUT = defineProgram({
       name: 'fewer cells than a unit, no iteration: the start itself',
       params: exampleParams({ iterations: 0, exaggerated: 0, klEvery: 5 }),
       inputs: rng => exampleInputs(rng, { n: 5, groups: 1, degree: 2 }),
-    },
-    {
-      name: 'one cell',
-      params: exampleParams({ iterations: 3, exaggerated: 1, klEvery: 2 }),
-      inputs: rng => ({ start: exampleLatent(rng, 1, 2), indptr: new Int32Array(2), indices: new Int32Array(0), data: new Float32Array(0), perm: new Int32Array(1), inv: new Int32Array(1) }),
-    },
-    {
-      name: 'no cell',
-      params: exampleParams({ iterations: 3, exaggerated: 1, klEvery: 2 }),
-      inputs: () => ({ start: new Float32Array(0), indptr: new Int32Array(1), indices: new Int32Array(0), data: new Float32Array(0), perm: new Int32Array(0), inv: new Int32Array(0) }),
     },
   ],
 });

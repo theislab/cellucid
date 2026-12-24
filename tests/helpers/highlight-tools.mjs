@@ -310,23 +310,30 @@ export function buildSpatialTool(tool) {
     setProximityPreviewCallback() {},
     setProximityStepCallback(callback) { stepCallback = callback; }
   };
+  // Box is the lasso's gesture drawn as a box: the lasso's module, chosen as Box.
+  const gesture = tool === 'box' ? 'lasso' : tool;
   const init = {
     knn: initKnnSelection,
     lasso: initLassoSelection,
     proximity: initProximitySelection
-  }[tool];
-  withDocument(dom.document, () => init({
+  }[gesture];
+  const owner = withDocument(dom.document, () => init({
     state: stateOwner.state,
     viewer,
     viewerHostSource: null,
     selectionState,
     ui: { modeDescriptionEl: modeDescription }
   }));
+  if (tool === 'box') {
+    withDocument(dom.document, () => owner.restoreBoxSelection({
+      inProgress: false, stepCount: 0, candidateCount: 0, candidates: new Uint32Array(0)
+    }));
+  }
   const extras = {
     knn: { seedCellIndex: 0, degree: 1 },
     lasso: {},
     proximity: { centerCellIndex: 0, radius: 1 }
-  }[tool];
+  }[gesture];
   return {
     dom,
     modeDescription,
@@ -349,7 +356,7 @@ export function buildSpatialTool(tool) {
     // The renderer publishes a confirmed selection: its cells and its steps.
     complete: (cells, steps) => withDocument(dom.document, () => {
       const cellIndices = Uint32Array.from(cells).sort();
-      completionCallback({ type: tool, cellIndices, cellCount: cellIndices.length, steps });
+      completionCallback({ type: gesture, cellIndices, cellCount: cellIndices.length, steps });
     }),
     state: stateOwner.state
   };

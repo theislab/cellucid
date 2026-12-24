@@ -16,7 +16,7 @@
  * WHY THIS APPROACH:
  * - Preserves density: dense clusters remain dense, sparse regions remain sparse
  * - Deterministic: same seed produces same output (reproducible exports)
- * - Memory efficient: O(k + grid²) over the currently rendered K-point prefix
+ * - Memory efficient: O(k + grid²) for k points kept
  * - Fast: O(k + c log c) for c occupied grid cells
  * - Exact: returns min(targetCount, visible candidates) points
  *
@@ -34,18 +34,14 @@ import { figureSourceRect, projectIntoSource } from './plot-fit.js';
 import {
   MIN_VISIBLE_ALPHA_BYTE,
   POINT_VISIBILITY_THRESHOLD,
-} from './lod-membership.js';
-import {
-  lodMembershipAdmits,
-  requireLodMembership,
-} from '../../../../../rendering/high-perf/renderer-contracts.js';
+} from '../../../../../rendering/alpha-visibility.js';
+import { ContractError } from '../../../../../utils/errors.js';
 
 /**
  * @typedef {object} ReducedViewportPoints
  * @property {Float32Array} x - source-local viewport-space x (0..viewportWidth):
  *   viewport pixels from the left edge of the view or of the framing crop
  * @property {Float32Array} y - source-local viewport-space y (0..viewportHeight)
- * @property {Uint8Array} rgba - packed RGBA uint8 (n*4), alpha is NOT premultiplied
  * @property {Float32Array} alpha - per-point alpha (0..1)
  * @property {Uint32Array} index - source point index for each reduced point
  * @property {Uint8Array} highlighted - sampled renderer highlight byte per point
@@ -69,7 +65,6 @@ function createEmptyReducedViewportPoints(
   return {
     x: new Float32Array(0),
     y: new Float32Array(0),
-    rgba: new Uint8Array(0),
     alpha: new Float32Array(0),
     index: new Uint32Array(0),
     highlighted: new Uint8Array(0),
@@ -105,9 +100,9 @@ function apportionDensitySlots(
     targetTotal < 0 ||
     targetTotal > populationTotal
   ) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'Figure-export density allocation requires an exact target within its population.'
-    );
+    ), { code: 'density-target' });
   }
 
   const remainders = new Float64Array(cellCount);
@@ -158,9 +153,9 @@ function apportionDensitySlots(
     }
   }
   if (unallocated !== 0) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Figure-export density allocation could not satisfy the exact target.'
-    );
+    ), { code: 'density-target-not-met' });
   }
   return desired;
 }
@@ -171,9 +166,7 @@ function apportionDensitySlots(
  * @param {object} options
  * @param {Float32Array|null} options.positions - n*dimension
  * @param {1|2|3} options.dimension - components per position
- * @param {Uint8Array|null} options.colors - n*4
  * @param {Uint8Array|null} [options.transparency] - n (0 or 1)
- * @param {import('../../../../../rendering/high-perf/renderer-contracts.js').LodMembership|null} [options.lodMembership]
  * @param {Uint8Array|null} [options.highlightArray] - exact renderer highlight bytes
  * @param {number[]|Uint32Array|null} [options.highlightedIndices] - complete unique sparse highlight IDs
  * @param {{ mvpMatrix: Float32Array; viewportWidth: number; viewportHeight: number }} options.renderState
@@ -187,9 +180,7 @@ function apportionDensitySlots(
 export function reducePointsByDensity({
   positions,
   dimension,
-  colors,
   transparency = null,
-  lodMembership = null,
   highlightArray = null,
   highlightedIndices = null,
   renderState,
@@ -199,20 +190,19 @@ export function reducePointsByDensity({
   maxScanPoints = null,
   seed = 1337
 }) {
-  if (!positions || !colors || !renderState?.mvpMatrix) {
+  if (!positions || !renderState?.mvpMatrix) {
     return createEmptyReducedViewportPoints(
       renderState?.viewportWidth || 1,
       renderState?.viewportHeight || 1
     );
   }
 
-  const sourcePointCount = requirePositionArray(
+  const n = requirePositionArray(
     positions,
     dimension,
     'Figure-export density positions',
     { allowEmpty: true }
   );
-  const n = Math.min(sourcePointCount, Math.floor(colors.length / 4));
   const requestedTotal = Number.isFinite(targetCount)
     ? Math.max(0, Math.floor(targetCount))
     : 0;
@@ -223,23 +213,16 @@ export function reducePointsByDensity({
       maxScanPoints < 1
     )
   ) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'Figure-export density maxScanPoints must be null or a positive safe integer.'
-    );
+    ), { code: 'density-scan-points' });
   }
-  // The viewer's record (preview) or a figure's own copy (export): both
-  // `LodMembership`, the preview's without `indices` when the level is the
-  // first `count` cells.
-  requireLodMembership(lodMembership, {
-    pointCount: sourcePointCount,
-    owner: 'Figure-export density LOD membership',
-  });
   if (
     highlightArray !== null &&
     (!(highlightArray instanceof Uint8Array) ||
-      highlightArray.length !== sourcePointCount)
+      highlightArray.length !== n)
   ) {
-    throw new TypeError(
+    throw new ContractError('density-highlights',
       'Figure-export density highlightArray must be null or one exact Uint8 value per source point.'
     );
   }
@@ -251,7 +234,7 @@ export function reducePointsByDensity({
         !(highlightedIndices instanceof Uint32Array))
     )
   ) {
-    throw new TypeError(
+    throw new ContractError('density-highlighted-cells',
       'Figure-export density highlightedIndices require highlightArray and must be an Array or Uint32Array.'
     );
   }
@@ -268,34 +251,30 @@ export function reducePointsByDensity({
       if (
         !Number.isSafeInteger(pointIndex) ||
         pointIndex < 0 ||
-        pointIndex >= sourcePointCount ||
+        pointIndex >= n ||
         sparseHighlightIds.has(pointIndex) ||
         highlightArray[pointIndex] < MIN_VISIBLE_ALPHA_BYTE
       ) {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           'Figure-export density highlightedIndices must be unique visible highlight IDs in the current source generation.'
-        );
+        ), { code: 'density-highlighted-cell' });
       }
       sparseHighlightIds.add(pointIndex);
     }
   }
-  // Candidate `k` is cell `admittedIndices[k]`, or cell `k` (every cell, or
-  // a level's first `count` cells).
-  const admittedIndices = lodMembership?.indices ?? null;
-  const candidateCount = lodMembership === null ? n : Math.min(n, lodMembership.count);
   const primaryScanCount = maxScanPoints === null
-    ? candidateCount
-    : Math.min(candidateCount, maxScanPoints);
+    ? n
+    : Math.min(n, maxScanPoints);
   // Exact integer quotient/remainder stepping implements
-  // floor(sampleIndex * candidateCount / primaryScanCount) without a
-  // potentially imprecise large multiplication. It consumes the full K
-  // budget even when N is only slightly above the cap.
+  // floor(sampleIndex * n / primaryScanCount) without a
+  // potentially imprecise large multiplication. It consumes the full
+  // budget even when n is only slightly above the cap.
   const scanBaseStep = primaryScanCount === 0
     ? 0
-    : Math.floor(candidateCount / primaryScanCount);
+    : Math.floor(n / primaryScanCount);
   const scanRemainderStep = primaryScanCount === 0
     ? 0
-    : candidateCount % primaryScanCount;
+    : n % primaryScanCount;
   const mvp = renderState.mvpMatrix;
   const source = figureSourceRect({ renderState, crop });
   const effW = source.width;
@@ -307,7 +286,7 @@ export function reducePointsByDensity({
       effW,
       effH,
       0,
-      candidateCount
+      n
     );
   }
 
@@ -320,7 +299,7 @@ export function reducePointsByDensity({
     highlightArray === null ? null : new Uint32Array(cellCount);
   const stridedHighlightIds =
     sparseHighlightIds !== null &&
-    primaryScanCount < candidateCount
+    primaryScanCount < n
       ? new Set()
       : null;
   let visibleTotal = 0;
@@ -328,24 +307,20 @@ export function reducePointsByDensity({
   let supplementalScanCount = 0;
 
   // Pass 1: count points per cell (only visible + within clip).
-  let candidateIndex = 0;
+  let nextCell = 0;
   let scanRemainder = 0;
   for (
     let sampleIndex = 0;
     sampleIndex < primaryScanCount;
     sampleIndex++
   ) {
-    const sampledCandidateIndex = candidateIndex;
-    candidateIndex += scanBaseStep;
+    const i = nextCell;
+    nextCell += scanBaseStep;
     scanRemainder += scanRemainderStep;
     if (scanRemainder >= primaryScanCount) {
-      candidateIndex++;
+      nextCell++;
       scanRemainder -= primaryScanCount;
     }
-    const i = admittedIndices === null
-      ? sampledCandidateIndex
-      : admittedIndices[sampledCandidateIndex];
-    if (i >= n) continue;
     const isHighlighted =
       highlightArray !== null &&
       highlightArray[i] >= MIN_VISIBLE_ALPHA_BYTE;
@@ -378,17 +353,13 @@ export function reducePointsByDensity({
     visibleTotal++;
   }
 
-  // A capped preview scans a regular K-prefix stride, then visits only sparse
-  // highlighted IDs that the stride missed, admitted by the level's own test
-  // (`lodMembershipAdmits`) for these H points only; sequential export
-  // remains prefix-only.
+  // A capped preview scans the cells at a regular stride, then visits only
+  // the sparse highlighted IDs the stride missed.
   if (stridedHighlightIds !== null) {
     for (const i of sparseHighlightIds) {
       if (stridedHighlightIds.has(i)) continue;
       supplementalScanCount++;
-      if (i >= n || !lodMembershipAdmits(lodMembership, i)) {
-        continue;
-      }
+      if (i >= n) continue;
       const rawAlpha = transparency
         ? (transparency[i] ?? 1.0)
         : 1.0;
@@ -420,7 +391,7 @@ export function reducePointsByDensity({
       effW,
       effH,
       primaryScanCount + supplementalScanCount,
-      candidateCount
+      n
     );
   }
 
@@ -430,7 +401,7 @@ export function reducePointsByDensity({
       effW,
       effH,
       primaryScanCount + supplementalScanCount,
-      candidateCount
+      n
     );
   }
 
@@ -481,14 +452,13 @@ export function reducePointsByDensity({
   }
   const outCount = cursor;
   if (outCount !== desiredTotal) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Figure-export density quotas do not match the exact output target.'
-    );
+    ), { code: 'density-quotas' });
   }
 
   const outX = new Float32Array(outCount);
   const outY = new Float32Array(outCount);
-  const outRGBA = new Uint8Array(outCount * 4);
   const outA = new Float32Array(outCount);
   const outIndex = new Uint32Array(outCount);
   const outHighlighted = new Uint8Array(outCount);
@@ -498,24 +468,20 @@ export function reducePointsByDensity({
   const rnd = createMulberry32(seed);
 
   // Pass 2: per-cell reservoir sampling.
-  candidateIndex = 0;
+  nextCell = 0;
   scanRemainder = 0;
   for (
     let sampleIndex = 0;
     sampleIndex < primaryScanCount;
     sampleIndex++
   ) {
-    const sampledCandidateIndex = candidateIndex;
-    candidateIndex += scanBaseStep;
+    const i = nextCell;
+    nextCell += scanBaseStep;
     scanRemainder += scanRemainderStep;
     if (scanRemainder >= primaryScanCount) {
-      candidateIndex++;
+      nextCell++;
       scanRemainder -= primaryScanCount;
     }
-    const i = admittedIndices === null
-      ? sampledCandidateIndex
-      : admittedIndices[sampledCandidateIndex];
-    if (i >= n) continue;
     const isHighlighted =
       highlightArray !== null &&
       highlightArray[i] >= MIN_VISIBLE_ALPHA_BYTE;
@@ -564,12 +530,6 @@ export function reducePointsByDensity({
 
     outX[slot] = vx;
     outY[slot] = vy;
-    const cj = i * 4;
-    const oj = slot * 4;
-    outRGBA[oj] = colors[cj];
-    outRGBA[oj + 1] = colors[cj + 1];
-    outRGBA[oj + 2] = colors[cj + 2];
-    outRGBA[oj + 3] = 255;
     outA[slot] = a;
     outIndex[slot] = i;
     outHighlighted[slot] = isHighlighted
@@ -579,13 +539,7 @@ export function reducePointsByDensity({
 
   if (stridedHighlightIds !== null) {
     for (const i of sparseHighlightIds) {
-      if (
-        stridedHighlightIds.has(i) ||
-        i >= n ||
-        !lodMembershipAdmits(lodMembership, i)
-      ) {
-        continue;
-      }
+      if (stridedHighlightIds.has(i) || i >= n) continue;
       const rawAlpha = transparency
         ? (transparency[i] ?? 1.0)
         : 1.0;
@@ -620,12 +574,6 @@ export function reducePointsByDensity({
 
       outX[slot] = vx;
       outY[slot] = vy;
-      const colorIndex = i * 4;
-      const outputColorIndex = slot * 4;
-      outRGBA[outputColorIndex] = colors[colorIndex];
-      outRGBA[outputColorIndex + 1] = colors[colorIndex + 1];
-      outRGBA[outputColorIndex + 2] = colors[colorIndex + 2];
-      outRGBA[outputColorIndex + 3] = 255;
       outA[slot] = a;
       outIndex[slot] = i;
       outHighlighted[slot] = highlightArray[i];
@@ -635,13 +583,12 @@ export function reducePointsByDensity({
   return {
     x: outX,
     y: outY,
-    rgba: outRGBA,
     alpha: outA,
     index: outIndex,
     highlighted: outHighlighted,
     scannedSourceCount:
       primaryScanCount + supplementalScanCount,
-    candidateSourceCount: candidateCount,
+    candidateSourceCount: n,
     viewportWidth: effW,
     viewportHeight: effH
   };

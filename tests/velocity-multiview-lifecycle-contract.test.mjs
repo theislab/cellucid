@@ -22,7 +22,7 @@ import { viewerInNode } from './helpers/viewer-in-node.mjs';
 test('velocity constructor and config preserve the exact min/max point-size invariant transactionally', () => {
   assert.throws(
     () => new VelocityOverlay({}, { minSize: 10, maxSize: 5 }),
-    /minSize must be less than or equal to maxSize/,
+    { code: 'velocity-size-order' },
   );
   const equal = new VelocityOverlay({}, { minSize: 5, maxSize: 5 });
   assert.equal(equal.config.minSize, 5);
@@ -38,13 +38,13 @@ test('velocity constructor and config preserve the exact min/max point-size inva
 
   assert.throws(
     () => overlay.setConfig('maxSize', 5),
-    /maxSize must be greater than or equal to minSize/,
+    { code: 'velocity-size-order' },
   );
   assert.equal(overlay.config.maxSize, 8);
   assert.equal(trails.trailClearPending, false);
   assert.throws(
     () => overlay.setConfig('minSize', 9),
-    /minSize must be less than or equal to maxSize/,
+    { code: 'velocity-size-order' },
   );
   assert.equal(overlay.config.minSize, 6);
   assert.equal(trails.trailClearPending, false);
@@ -139,23 +139,23 @@ test('velocity disposal retains failed handles and only publishes disposed after
   assert.equal(deleteCalls.get(colormap), 1);
   assert.throws(
     () => overlay.setEnabled(true),
-    /disposal-pending/,
+    { code: 'velocity-disposed' },
   );
   assert.throws(
     () => overlay.init(),
-    /cannot initialize after disposal has begun/i,
+    { code: 'overlay-disposed' },
   );
   assert.throws(
     () => overlay.setActiveField('replacement'),
-    /cannot set the active velocity field after disposal has begun/i,
+    { code: 'overlay-disposed' },
   );
   assert.throws(
     () => overlay.setFailureHandler(() => {}),
-    /cannot set a failure handler after disposal has begun/i,
+    { code: 'overlay-disposed' },
   );
   assert.throws(
     () => overlay.setConfig('particleCount', 1),
-    /cannot change configuration after disposal has begun/i,
+    { code: 'overlay-disposed' },
   );
   overlay.enabled = true;
   let postFenceWork = 0;
@@ -506,7 +506,7 @@ test('failed partial particle cleanup retains exact buffer bytes for retry', () 
 
   assert.throws(
     () => overlay._createParticleGeneration(8),
-    /particle allocation and cleanup were incomplete/,
+    { code: 'velocity-particles-cleanup' },
   );
 
   assert.equal(boundBuffer, priorBuffer);
@@ -948,6 +948,48 @@ test('a positive particle-count change force-initializes every active slot and c
   assert.deepEqual(disposed, []);
   assert.equal(overlay._fboByView.get('live'), trails);
   assert.equal(trails.trailClearPending, true);
+});
+
+test('a flow synced with the level of detail thins to a quarter and never to nothing', () => {
+  // The particles drawn of 400 with the renderer at `level` of eighteen, the
+  // last of them every cell; -1 is no level of detail.
+  const drawnAt = (level, particleCount = 400) => {
+    const particle = { ...createParticleState('live', 500), dimensionLevel: 3, layoutKey: '3d', fieldId: 'velocity' };
+    const spawn = { dirty: false, generation: 1, ready: true, tableSize: 1, textureInfo: {}, visibilityTextureInfo: {} };
+    const disposed = [];
+    const overlay = Object.assign(Object.create(VelocityOverlay.prototype), {
+      _activeFieldId: 'velocity',
+      _fieldsById: new Map([['velocity', new Map([['3d', { cellCount: 1 }]])]]),
+      _fboByView: new Map([['live', { trailClearPending: false }]]),
+      _particleByView: new Map([['live', particle]]),
+      _spawnByView: new Map([['live', spawn]]),
+      config: { particleCount, syncWithLOD: true },
+      _ensureParticleState: () => particle,
+      _ensurePositionTexture: () => ({}),
+      _ensureSpawnTable: () => spawn,
+      _disposeParticleState: viewId => disposed.push(viewId),
+      _disposeFBOs: viewId => disposed.push(viewId),
+      _updateCameraMotion() {},
+      _simulate() {},
+    });
+    overlay._doUpdate(1 / 60, {
+      layoutKey: '3d',
+      dimensionLevel: 3,
+      frameId: 7,
+      getLodLevel: () => level,
+      getLodLevelCount: () => 18,
+      getViewPositions: () => new Float32Array(3),
+      reducedMotion: false,
+      time: 1,
+      viewId: 'live',
+    });
+    return disposed.length > 0 ? 'gone' : particle.activeParticleCount;
+  };
+  assert.deepEqual([-1, 17, 16, 15, 14, 12, 11, 5, 0].map(level => drawnAt(level)),
+    [400, 400, 200, 200, 100, 100, 100, 100, 100]);
+  assert.equal(drawnAt(0, 1), 1);
+  // No particles were asked for.
+  assert.equal(drawnAt(-1, 0), 'gone');
 });
 
 test('field transitions reuse exact same-cell spawn ownership and inactive publication causes no view churn', () => {

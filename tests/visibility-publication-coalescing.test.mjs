@@ -164,10 +164,10 @@ for (const viewId of ['live', 'snapshot-1']) {
         .clearActiveField.call(state),
       expectedRoute,
     );
-    // A republication of bytes the live viewer already holds (the same
-    // array, not written since) sends nothing; a snapshot is always sent.
+    // A republication of bytes the viewer already holds for the view (the
+    // same array, not written since) sends nothing.
     publications.length = 0;
     state._pushTransparencyToViewer();
-    assert.deepEqual(publications, viewId === 'live' ? [] : ['snapshot']);
+    assert.deepEqual(publications, []);
   });
 }

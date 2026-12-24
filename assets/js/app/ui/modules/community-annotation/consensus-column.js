@@ -24,7 +24,7 @@
 import { annotationFieldKey, fieldByAnnotationKey, keyFieldCategories } from '../../../community-annotations/field-names.js';
 import { categoryLabel } from '../../../actions/targets/names.js';
 import { exactLabelForCompare } from '../../../community-annotations/wire-contract.js';
-import { failureDetails, joinFailure, sayFailure } from '../../../../utils/errors.js';
+import { ContractError, failureDetails, joinFailure, sayFailure } from '../../../../utils/errors.js';
 
 /**
  * Where the votes the session holds came from: the repository and branch it
@@ -142,14 +142,14 @@ export function createConsensusColumnApplier({ state, session, notifications, ac
     notifications === null ||
     typeof notifications !== 'object'
   ) {
-    throw new TypeError(
+    throw new ContractError('consensus-column-owners',
       'The community consensus column requires the visualization state, the annotation session, the notification center and the action dispatcher'
     );
   }
 
   async function applyConsensusColumn(readSettings) {
     if (typeof readSettings !== 'function') {
-      throw new TypeError(
+      throw new ContractError('consensus-column-settings',
         'Building the community consensus column requires a settings reader'
       );
     }
@@ -161,7 +161,7 @@ export function createConsensusColumnApplier({ state, session, notifications, ac
     }
     const targetKey = String(columnKey || '').trim();
     if (!targetKey) {
-      notifications.error('Consensus column key is required', { category: 'annotation', duration: 2600 });
+      notifications.error('Consensus column key is required', { category: 'annotation' });
       return;
     }
 

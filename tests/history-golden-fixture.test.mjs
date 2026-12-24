@@ -1,7 +1,7 @@
 /**
  * The golden history the web app, cellucid-python and cellucid-r all read.
  *
- * `scripts/generate-history-golden.mjs` writes one session file of format 4
+ * `scripts/generate-history-golden.mjs` writes one session file of format 5
  * in the history model's shape (every record `app/history/model.js`'s, validated
  * whole by `validateSession` as it is made) and what reading and applying it
  * must give (`history-golden.expected.json`: the reading, the values at three
@@ -20,12 +20,19 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
+  HISTORY_GOLDEN_CATEGORICALS_EXPECTED_PATH,
+  HISTORY_GOLDEN_CATEGORICALS_SESSION_PATH,
+  HISTORY_GOLDEN_NAMES_EXPECTED_PATH,
+  HISTORY_GOLDEN_NAMES_SESSION_PATH,
   HISTORY_GOLDEN_EXPECTED_PATH,
   HISTORY_GOLDEN_MUDATA_EXPECTED_PATH,
   HISTORY_GOLDEN_MUDATA_SESSION_PATH,
   HISTORY_GOLDEN_SESSION_PATH,
   HISTORY_GOLDEN_STATE_PATH,
   buildHistoryGolden,
+  buildHistoryGoldenCategoricals,
+  buildHistoryGoldenNames,
+  buildHistoryGoldenMudata,
   buildHistoryGoldenState,
   historyGoldenContent,
   historyGoldenExpectedOf,
@@ -82,32 +89,50 @@ test('every analysis of every golden restores through the page\'s own analysis c
 });
 
 test('the generator makes the same files again', async () => {
-  const { file, expectedText } = await buildHistoryGolden();
-  assert.equal(historyGoldenContent(file.bytes), historyGoldenContent(new Uint8Array(readFileSync(HISTORY_GOLDEN_SESSION_PATH))),
-    `The golden session no longer matches what the history model makes. ${REGENERATE}`);
-  assert.equal(historyGoldenExpectedOf(expectedText, readFileSync(HISTORY_GOLDEN_SESSION_PATH)), readFileSync(HISTORY_GOLDEN_EXPECTED_PATH, 'utf8'),
-    `The golden reading no longer matches. ${REGENERATE}`);
-  assert.equal(historyGoldenContent(await buildHistoryGoldenState()), historyGoldenContent(new Uint8Array(readFileSync(HISTORY_GOLDEN_STATE_PATH))),
-    `The golden's current state only no longer matches what Share writes. ${REGENERATE}`);
+  const state = { bytes: await buildHistoryGoldenState(), expectedText: null };
+  const main = await buildHistoryGolden();
+  for (const [name, made, session, expected] of [
+    ['golden', { bytes: main.file.bytes, expectedText: main.expectedText }, HISTORY_GOLDEN_SESSION_PATH, HISTORY_GOLDEN_EXPECTED_PATH],
+    ['golden\'s current state only', state, HISTORY_GOLDEN_STATE_PATH, null],
+    ['MuData golden', await buildHistoryGoldenMudata(), HISTORY_GOLDEN_MUDATA_SESSION_PATH, HISTORY_GOLDEN_MUDATA_EXPECTED_PATH],
+    ['golden of category types', await buildHistoryGoldenCategoricals(), HISTORY_GOLDEN_CATEGORICALS_SESSION_PATH, HISTORY_GOLDEN_CATEGORICALS_EXPECTED_PATH],
+    ['golden of names', await buildHistoryGoldenNames(), HISTORY_GOLDEN_NAMES_SESSION_PATH, HISTORY_GOLDEN_NAMES_EXPECTED_PATH],
+  ]) {
+    const held = readFileSync(session);
+    assert.equal(historyGoldenContent(made.bytes), historyGoldenContent(new Uint8Array(held)), `The ${name} no longer matches what the web app writes. ${REGENERATE}`);
+    if (expected !== null) {
+      assert.equal(historyGoldenExpectedOf(made.expectedText, made.bytes, held), readFileSync(expected, 'utf8'), `The reading of the ${name} no longer matches. ${REGENERATE}`);
+    }
+  }
 });
 
 test('the golden\'s steps say what their recipes did: each computation cites its own recipe\'s references, apart, and the median the values were normalized to is its step\'s', async () => {
   const file = await openHistoryFile(new Blob([readFileSync(HISTORY_GOLDEN_SESSION_PATH)]), { signal: null, onProgress: null });
   const { history } = await file.readEager();
   const reading = JSON.parse(readFileSync(HISTORY_GOLDEN_EXPECTED_PATH, 'utf8'));
-  const steps = history.trackers.flatMap(tracker => tracker.steps.map(step => ({ tracker, step })));
+  const steps = history.histories.flatMap(history => history.steps.map(step => ({ history, step })));
   const methodOfStep = step => {
     const id = typeof step.type === 'string' && step.type.startsWith('compute.') ? step.type.slice('compute.'.length) : null;
     return id !== null && METHODS.some(method => method.id === id) && actionTypeOf(id) === step.type ? methodOf(id) : null;
   };
   const computed = steps.filter(({ step }) => methodOfStep(step) !== null);
   assert.ok(computed.length > 0);
-  for (const { tracker, step } of computed) {
+  for (const { history, step } of computed) {
     const method = methodOfStep(step);
     const params = resolvedParams(method, step.params, step.outcome.resolved);
-    assert.equal(step.outcome.cite, citeText(method, params), `${step.id}: its cite is its recipe's`);
+    const files = Object.values(step.outcome.libraries ?? {});
+    const own = citeText(method, params);
+    if (files.length === 0) assert.equal(step.outcome.cite, own, `${step.id}: its cite is its recipe's`);
+    else assert.ok(step.outcome.cite.startsWith(`${own}; `), `${step.id}: its recipe's references come first`);
+    for (const title of files) assert.ok(step.outcome.cite.includes(`; ${title}`), `${step.id}: then ${title}, the library file it read`);
+    const said = reading.methods.filter(entry => entry.history === history.id).map(entry => entry.text);
+    // A recipe that rests on no paper cites none, and no brackets stand empty.
+    if (step.outcome.cite === '') {
+      assert.ok(said.every(text => !text.includes('[]')), `${step.id}: empty brackets`);
+      continue;
+    }
     // Said in the methods text of every branch it is on, with its cite in brackets after it.
-    const texts = reading.methods.filter(entry => entry.tracker === tracker.id).map(entry => entry.text).filter(text => text.includes(`[${step.outcome.cite}]`));
+    const texts = said.filter(text => text.includes(`[${step.outcome.cite}]`));
     assert.ok(texts.length > 0, `${step.id}: no methods text cites ${step.outcome.cite}`);
   }
   // Gene selection by seurat cites seurat's paper alone, not every flavour's.

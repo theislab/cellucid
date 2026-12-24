@@ -159,7 +159,7 @@ test('a renamed fork is found by paging the forks until GitHub has no more (no p
 test('without a fork, Publish stops at once with a link to fork on GitHub, and writes nothing', async () => {
   const { github, publish, time } = setup({ fork: null });
   const error = await publish('datasetA', view('A label')).catch((e) => e);
-  assert.equal(error.code, 'GITHUB_FORK_MISSING');
+  assert.equal(error.code, 'github-fork-missing');
   assert.equal(error.forkUrl, 'https://github.com/owner/repo/fork');
   const [headline, ...rest] = error.message.split('\n');
   assert.equal(headline, 'You have no fork of owner/repo yet: fork it on GitHub, then Publish again.');
@@ -172,7 +172,7 @@ test('without a fork, Publish stops at once with a link to fork on GitHub, and w
 test('a fork GitHub is still copying stops Publish with a plain sentence, no fixed wait', async () => {
   const { github, publish, time } = setup({ fork: 'copying' });
   const error = await publish('datasetA', view('A label')).catch((e) => e);
-  assert.equal(error.code, 'GITHUB_FORK_NOT_READY');
+  assert.equal(error.code, 'github-fork-not-ready');
   assert.equal(error.message, 'GitHub is still copying your fork researcher/repo; Publish again in a minute.');
   assert.ok(!github.log.some((line) => /^(PUT|PATCH|POST) \/api/.test(line)));
   assert.equal(time.now(), 0, 'no waiting');
@@ -216,7 +216,7 @@ test('a fork the app cannot write to (not installed on the account) says to inst
     return undefined;
   };
   const error = await publish('datasetA', view('A label')).catch((e) => e);
-  assert.equal(error.code, 'GITHUB_FORK_NOT_WRITABLE');
+  assert.equal(error.code, 'github-fork-not-writable');
   assert.equal(error.status, undefined, 'not taken for a lost access to the source repository');
   assert.match(error.message.split('\n')[0], /^Cellucid cannot write to your fork researcher\/repo: install Cellucid's GitHub App/);
   assert.equal(github.pulls.length, 0);
@@ -239,7 +239,7 @@ test('direct mode: a file created by another device between read and write is a 
     datasetId: 'datasetA', owner: 'owner', repo: 'repo', token: 'token', branch: 'main', workerOrigin: WORKER_ORIGIN, transport,
   });
   const error = await time.run(sync.pushMyUserFile({ userDoc: view('A label'), publicationMode: 'direct' })).catch((e) => e);
-  assert.equal(error.code, 'COMMUNITY_ANNOTATION_CONFLICT');
+  assert.equal(error.code, 'annotation-file-changed');
   assert.equal(error.path, USER_PATH);
   assert.equal(error.status, 422);
 });
@@ -267,8 +267,65 @@ test('direct mode: a file changed between read and write (409) is a conflict', a
     conflictIfRemoteShaNotEqual: gitBlobSha(existing),
     publicationMode: 'direct',
   })).catch((e) => e);
-  assert.equal(error.code, 'COMMUNITY_ANNOTATION_CONFLICT');
+  assert.equal(error.code, 'annotation-file-changed');
   assert.equal(error.status, 409);
+});
+
+test('direct mode: a class publishing at the same moment, every file is written; a repository rule is no race', async () => {
+  const { github, time } = setup({ permissions: { pull: true, triage: false, push: true, maintain: false, admin: false } });
+  const refused = (request, message) => new Response(JSON.stringify({ error: message }), {
+    status: 409,
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Cellucid-Operation-Id': request.headers.get('X-Cellucid-Operation-Id'),
+      'X-Cellucid-Operation-Outcome': 'not-applied',
+    },
+  });
+  // GitHub commits on the tip it read as the write began, and refuses when another commit took it meanwhile.
+  let races = 0;
+  github.intercept = async (request) => {
+    if (request.method !== 'PUT') return undefined;
+    const tip = github.tipOf('owner/repo', 'main');
+    await new Promise((resolve) => time.after(700, resolve));
+    const now = github.tipOf('owner/repo', 'main');
+    if (now === tip) return undefined;
+    races += 1;
+    return refused(request, `is at ${now} but expected ${tip}`);
+  };
+  const said = new Set();
+  const publish = (id) => {
+    const fetch = async (url, init) => (new URL(String(url)).pathname === '/auth/user'
+      ? new Response(JSON.stringify({ id, login: `student-${id}` }), { headers: { 'Content-Type': 'application/json' } })
+      : github.fetch(url, init));
+    const label = `ghid_${id}_label`;
+    return new CommunityAnnotationGitHubSync({
+      datasetId: 'datasetA', owner: 'owner', repo: 'repo', token: 'token', branch: 'main', workerOrigin: WORKER_ORIGIN,
+      transport: virtualTransport(fetch, time).transport, onWait: (wait) => wait && said.add(wait.text),
+    }).pushMyUserFile({
+      userDoc: {
+        ...view('x'), username: `ghid_${id}`, githubUserId: id, login: `student-${id}`, votes: { [label]: 'up' },
+        suggestions: { 'leiden:0': [{ id: label, label: `Label of ${id}`, proposedBy: `ghid_${id}`, proposedAt: T0 }] },
+      },
+      publicationMode: 'direct',
+    });
+  };
+  const people = Array.from({ length: 30 }, (_, i) => 100 + i);
+  const results = await time.run(Promise.all(people.map(publish)));
+  assert.ok(races > 0, 'they met');
+  assert.deepEqual(results.map(({ mode }) => mode), people.map(() => 'direct'));
+  const files = github.filesAt('owner/repo', 'main');
+  for (const id of people) assert.deepEqual(JSON.parse(files.get(`annotations/users/ghid_${id}.json`)).datasets.datasetA.votes, { [`ghid_${id}_label`]: 'up' });
+  assert.deepEqual([...said], ['Others are publishing at the same moment; trying again…']);
+
+  // Nobody else commits: GitHub's refusal stands, in its own words.
+  let asked = 0;
+  github.intercept = async (request) => {
+    if (request.method !== 'PUT') return undefined;
+    asked += 1;
+    return refused(request, 'Repository rule violations found');
+  };
+  const error = await time.run(publish(200)).catch((e) => e);
+  assert.deepEqual([error.message, error.status, asked], ['Repository rule violations found', 409, 2]);
 });
 
 test('an invalid published own file is never overwritten silently', async () => {
@@ -285,7 +342,7 @@ test('an invalid published own file is never overwritten silently', async () => 
     conflictIfRemoteShaNotEqual: gitBlobSha('{"version": 3, "username": "ghid_42"}\n'),
     publicationMode: 'direct',
   })).catch((e) => e);
-  assert.equal(error.code, 'COMMUNITY_ANNOTATION_OWN_FILE_INVALID');
+  assert.equal(error.code, 'annotation-own-file-invalid');
   assert.match(error.message, /will not overwrite/);
   assert.ok(!github.log.some((line) => line.startsWith('PUT ')));
 });

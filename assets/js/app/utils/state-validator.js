@@ -12,7 +12,8 @@ import { parseIntersectionKey } from './page-membership.js';
 import {
   requireCategoricalCategoryCount
 } from '../../data/categorical-storage-contract.js';
-import { CONTROL_CHARACTER, INVISIBLE_CHARACTER, describeCodePoint, validateFieldKey } from '../../data/field-key.js';
+import { CONTROL_CHARACTER, INVISIBLE_CHARACTER, describeCodePoint, validateNewFieldKey } from '../../data/field-key.js';
+import { ContractError } from '../../utils/errors.js';
 
 export class StateValidator {
   /**
@@ -25,18 +26,18 @@ export class StateValidator {
    */
   static validateNewCategoryLabel(label) {
     if (typeof label !== 'string' || label.length === 0) {
-      throw new Error('a label is a non-empty text');
+      throw Object.assign(new Error('a label is a non-empty text'), { code: 'label-empty' });
     }
     if (label.trim() !== label) {
-      throw new Error('it starts or ends with a space; give it without');
+      throw Object.assign(new Error('it starts or ends with a space; give it without'), { code: 'label-space' });
     }
     const control = CONTROL_CHARACTER.exec(label);
     if (control !== null) {
-      throw new Error(`it holds the control character ${describeCodePoint(control[0])} (a line break or tab, for example); a label is one line`);
+      throw Object.assign(new Error(`it holds the control character ${describeCodePoint(control[0])} (a line break or tab, for example); a label is one line`), { code: 'label-control-character' });
     }
     const invisible = INVISIBLE_CHARACTER.exec(label);
     if (invisible !== null) {
-      throw new Error(`it holds the zero-width character ${describeCodePoint(invisible[0])}`);
+      throw Object.assign(new Error(`it holds the zero-width character ${describeCodePoint(invisible[0])}`), { code: 'label-zero-width-character' });
     }
     return true;
   }
@@ -44,33 +45,33 @@ export class StateValidator {
   static validateCategoryLabel(label) {
     const type = typeof label;
     if (type !== 'string' && type !== 'number' && type !== 'boolean') {
-      throw new TypeError('Category label must be a string, finite number, or boolean');
+      throw new ContractError('category-label-type', 'Category label must be a string, finite number, or boolean');
     }
     if (type === 'number' && !Number.isFinite(label)) {
-      throw new TypeError('Numeric category labels must be finite');
+      throw new ContractError('category-label-number', 'Numeric category labels must be finite');
     }
     return true;
   }
 
   static validateFieldIndex(index, fields) {
     if (!Number.isInteger(index) || index < 0) {
-      throw new Error('Field index must be a non-negative integer');
+      throw Object.assign(new Error('Field index must be a non-negative integer'), { code: 'field-index' });
     }
     if (!fields || index >= fields.length) {
-      throw new Error(`Field index ${index} out of bounds`);
+      throw Object.assign(new Error(`Field index ${index} out of bounds`), { code: 'field-index-outside' });
     }
     return true;
   }
 
   static validateCategoryIndex(index, field) {
     if (!Number.isInteger(index) || index < 0) {
-      throw new Error('Category index must be a non-negative integer');
+      throw Object.assign(new Error('Category index must be a non-negative integer'), { code: 'category-index' });
     }
     if (field?.kind !== FieldKind.CATEGORY) {
-      throw new Error('Field is not categorical');
+      throw Object.assign(new Error('Field is not categorical'), { code: 'field-not-categorical' });
     }
     if (!field.categories || index >= field.categories.length) {
-      throw new Error(`Category index ${index} out of bounds`);
+      throw Object.assign(new Error(`Category index ${index} out of bounds`), { code: 'category-index-outside' });
     }
     return true;
   }
@@ -103,7 +104,7 @@ export class StateValidator {
       )
       || Object.keys(options).length !== given.length
     ) {
-      throw new TypeError(
+      throw new ContractError('page-field-options',
         `User-defined field options must contain exactly: ${optionKeys.join(', ')} (and rest, when the cells on no page keep a field's categories)`
       );
     }
@@ -117,18 +118,18 @@ export class StateValidator {
       rest = null
     } = options;
 
-    validateFieldKey(key);
+    validateNewFieldKey(key);
     // The field whose category the cells on no page keep: its labels, each open cell's code, its missing code.
     if (rest !== null && (
       rest === undefined || typeof rest !== 'object' || Array.isArray(rest)
       || !Array.isArray(rest.categories) || rest.categories.some(label => typeof label !== 'string')
       || !ArrayBuffer.isView(rest.codes) || !Number.isSafeInteger(rest.missing)
     )) {
-      throw new TypeError('rest must be null or the kept field\'s categories (labels), codes and missing code');
+      throw new ContractError('page-field-rest', 'rest must be null or the kept field\'s categories (labels), codes and missing code');
     }
 
     if (!Array.isArray(pages) || pages.length === 0) {
-      throw new Error('At least one page is required');
+      throw Object.assign(new Error('At least one page is required'), { code: 'page-field-no-page' });
     }
 
     const pageIds = new Set();
@@ -141,7 +142,7 @@ export class StateValidator {
         || Object.getPrototypeOf(p) !== Object.prototype
         || Object.keys(p).sort().join(',') !== 'label,pageId'
       ) {
-        throw new TypeError(
+        throw new ContractError('page-field-page',
           `Page ${i} must contain exactly pageId and label`
         );
       }
@@ -150,33 +151,33 @@ export class StateValidator {
         || p.pageId.length === 0
         || p.pageId !== p.pageId.trim()
       ) {
-        throw new Error(`Page ${i} requires a non-empty trimmed pageId`);
+        throw Object.assign(new Error(`Page ${i} requires a non-empty trimmed pageId`), { code: 'page-field-page-id' });
       }
       if (
         typeof p.label !== 'string'
         || p.label.length === 0
         || p.label !== p.label.trim()
       ) {
-        throw new Error(`Page ${i} requires a non-empty trimmed label`);
+        throw Object.assign(new Error(`Page ${i} requires a non-empty trimmed label`), { code: 'page-field-page-label' });
       }
       this.validateCategoryLabel(p.label);
       if (pageIds.has(p.pageId)) {
-        throw new Error(`Page ${i} duplicates pageId "${p.pageId}"`);
+        throw Object.assign(new Error(`Page ${i} duplicates pageId "${p.pageId}"`), { code: 'page-field-page-id-twice' });
       }
       if (categoryLabels.has(p.label)) {
-        throw new Error(`Page ${i} duplicates label "${p.label}"`);
+        throw Object.assign(new Error(`Page ${i} duplicates label "${p.label}"`), { code: 'page-field-page-label-twice' });
       }
       pageIds.add(p.pageId);
       categoryLabels.add(p.label);
     });
 
     if (typeof uncoveredLabel !== 'string' || uncoveredLabel !== uncoveredLabel.trim()) {
-      throw new Error('Uncovered label must be a trimmed string');
+      throw Object.assign(new Error('Uncovered label must be a trimmed string'), { code: 'page-field-uncovered-label' });
     }
     if (uncoveredLabel !== '') {
       this.validateCategoryLabel(uncoveredLabel);
       if (categoryLabels.has(uncoveredLabel)) {
-        throw new Error(`Uncovered label "${uncoveredLabel}" duplicates a category label`);
+        throw Object.assign(new Error(`Uncovered label "${uncoveredLabel}" duplicates a category label`), { code: 'page-field-uncovered-label-twice' });
       }
       categoryLabels.add(uncoveredLabel);
     }
@@ -187,17 +188,17 @@ export class StateValidator {
       && overlapStrategy !== OverlapStrategy.OVERLAP_LABEL
       && overlapStrategy !== OverlapStrategy.INTERSECTIONS
     ) {
-      throw new Error(`Invalid overlap strategy: ${overlapStrategy}`);
+      throw Object.assign(new Error(`Invalid overlap strategy: ${overlapStrategy}`), { code: 'page-field-overlap-strategy' });
     }
 
     if (typeof overlapLabel !== 'string' || overlapLabel !== overlapLabel.trim()) {
-      throw new Error('Overlap label must be a trimmed string');
+      throw Object.assign(new Error('Overlap label must be a trimmed string'), { code: 'page-field-overlap-label' });
     }
     if (overlapStrategy === OverlapStrategy.OVERLAP_LABEL) {
-      if (!overlapLabel) throw new Error('Overlap label is required');
+      if (!overlapLabel) throw Object.assign(new Error('Overlap label is required'), { code: 'page-field-overlap-label-missing' });
       this.validateCategoryLabel(overlapLabel);
       if (categoryLabels.has(overlapLabel)) {
-        throw new Error(`Overlap label "${overlapLabel}" duplicates a category label`);
+        throw Object.assign(new Error(`Overlap label "${overlapLabel}" duplicates a category label`), { code: 'page-field-overlap-label-twice' });
       }
       categoryLabels.add(overlapLabel);
     }
@@ -208,7 +209,7 @@ export class StateValidator {
       || Array.isArray(intersectionLabels)
       || Object.getPrototypeOf(intersectionLabels) !== Object.prototype
     ) {
-      throw new TypeError('intersectionLabels must be a plain object');
+      throw new ContractError('page-field-intersection-labels', 'intersectionLabels must be a plain object');
     }
 
     if (overlapStrategy === OverlapStrategy.INTERSECTIONS) {
@@ -219,20 +220,20 @@ export class StateValidator {
           || label.length === 0
           || label !== label.trim()
         ) {
-          throw new TypeError(
+          throw new ContractError('page-field-intersection-label',
             `Intersection label "${key}" must be a non-empty trimmed string`
           );
         }
         this.validateCategoryLabel(label);
         if (categoryLabels.has(label)) {
-          throw new Error(`Intersection label "${label}" duplicates a category label`);
+          throw Object.assign(new Error(`Intersection label "${label}" duplicates a category label`), { code: 'page-field-intersection-label-twice' });
         }
         categoryLabels.add(label);
       }
     } else if (Object.keys(intersectionLabels).length !== 0) {
-      throw new Error(
+      throw Object.assign(new Error(
         'intersectionLabels must be empty unless the intersections strategy is selected'
-      );
+      ), { code: 'page-field-intersection-labels-unused' });
     }
 
     requireCategoricalCategoryCount(

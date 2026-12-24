@@ -18,11 +18,19 @@
  *   by a request of its own, so a run of chunks is as many requests as it
  *   has chunks; left out where keys are ranges of one object a reader
  *   joins (a ZIP archive) or no request is made (this machine's files);
+ * - `inMemory(key)` (a web host's folder, an archive read from one): whether
+ *   this page's memory holds the key as an earlier read fetched it; and
+ *   `keepsInMemory()`: whether it keeps what the store fetches at all;
  * - `list()` (when the backend can list) → every key;
- * - `stats()` → `{requests, bytes}` fetched so far.
+ * - `stats()` → `{requests, bytes}` fetched so far;
+ * - `close()` (a web host's folder, an archive): the store is read no more:
+ *   what this browser keeps of what it fetched is completed and let go.
  *
- * `options` is `{signal, activity}`: the signal cancels, and `activity`
- * (`{fetched(bytes, requests), ...}`) hears about every transfer.
+ * `options` is `{signal, activity, required}`: the signal cancels,
+ * `activity` (`{fetched(bytes, requests), ...}`) hears about every transfer,
+ * and `required` says an absent object is, or may be, a piece this copy
+ * lacks (`array.js` `ChunkAbsence`): it is never remembered as absent, and
+ * its next read asks for it again.
  *
  * @module formats/zarr/stores/common
  */
@@ -268,6 +276,24 @@ export function storeRootPrefix(keys) {
   if (folder === null) return null;
   const prefix = `${folder}/`;
   return ROOT_MARKERS.some(marker => set.has(prefix + marker)) ? prefix : null;
+}
+
+/**
+ * The folders among `keys` that are Zarr stores themselves, none inside
+ * another: what a folder that is no store holds of them.
+ *
+ * @param {Iterable<string>} keys
+ * @returns {string[]} Without a `/` at their end, in the order of their names
+ */
+export function storeFoldersOf(keys) {
+  const folders = [];
+  for (const key of keys) {
+    const slash = key.lastIndexOf('/');
+    if (slash > 0 && !isMacOSMetadata(key) && ROOT_MARKERS.includes(key.slice(slash + 1))) folders.push(key.slice(0, slash));
+  }
+  const outer = [];
+  for (const folder of [...new Set(folders)].sort()) if (!outer.some(store => folder.startsWith(`${store}/`))) outer.push(folder);
+  return outer;
 }
 
 /**

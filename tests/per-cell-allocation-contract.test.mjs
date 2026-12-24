@@ -89,6 +89,12 @@ const ALLOWED = [
       '(2^29 to 2^30 units) bounds it far below one ArrayBuffer; and a view of one stream piece.',
   },
   {
+    file: 'data/library/network-genes.js',
+    allocations: ['new Int32Array(names.length)'],
+    reason: 'How many targets were read of each source of a network: as many as the network\'s file names, a library\'s or ' +
+      'a person\'s own, whatever the dataset holds.',
+  },
+  {
     file: 'data/viewer-protocol.js',
     allocations: ['new Uint8Array(frame)'],
     reason: 'A view of a received binary frame (an ArrayBuffer): nothing is allocated.',
@@ -137,12 +143,6 @@ const ALLOWED = [
     reason: 'The writer\'s metadata (object headers, heaps, B-tree nodes); dataset bytes are parts of their own.',
   },
   {
-    file: 'formats/io/byte-source.js',
-    allocations: ['new Uint8Array(total)'],
-    reason: 'One HTTP response: a request of at most the link\'s `maxRequestBytes` ' +
-      '(byte-reader.js splits every read). In the closure `allocateTypedArray` imports.',
-  },
-  {
     file: 'formats/io/page-checks.js',
     allocations: ['new Uint8Array(sums.length * 4)', 'new Uint32Array(bytes.length / 4)'],
     reason: 'One CRC-32 per 16 KiB page (`CHECK_PAGE_BYTES`): one ArrayBuffer of them covers 8 TiB. ' +
@@ -155,7 +155,7 @@ const ALLOWED = [
   },
   {
     file: 'formats/io/inflate.js',
-    allocations: ['new Uint8Array(total)', 'new Uint8Array(expectedSize)', 'new Uint8Array(expectedSize + 1)'],
+    allocations: ['new Uint8Array(expectedSize)', 'new Uint8Array(expectedSize + 1)'],
     reason: 'One compressed chunk or zip entry, decoded (the decode worker\'s codecs; fflate\'s output one byte past the declared size, to see a stream that runs past it).',
   },
   {

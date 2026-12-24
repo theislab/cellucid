@@ -4,16 +4,14 @@ import test from 'node:test';
 import { DataLayer } from '../assets/js/app/analysis/data/data-layer.js';
 import { ComparisonModule } from '../assets/js/app/analysis/comparison-module.js';
 import { markerMatrix } from '../assets/js/app/analysis/genes-panel/expression-matrix-builder.js';
+import { plotColorScale } from '../assets/js/app/analysis/shared/plot-theme.js';
 import { GenesPanelController } from '../assets/js/app/analysis/genes-panel/genes-panel-controller.js';
-import {
-  ERROR_MESSAGES as GENES_PANEL_ERROR_MESSAGES,
-  formatError,
-} from '../assets/js/app/analysis/genes-panel/constants.js';
-import { benjaminiHochbergAdjusted } from '../assets/js/app/analysis/stats/statistical-tests.js';
-import { PAGE_COLORS } from '../assets/js/app/analysis/core/plugin-contract.js';
+import { benjaminiHochbergAdjusted } from '../assets/js/app/analysis/stats/corrected-p-values.js';
+import { PAGE_COLORS } from '../assets/js/app/utils/page-colors.js';
 import { MarkerCache } from '../assets/js/app/analysis/genes-panel/marker-cache.js';
 import { ClusteringEngine } from '../assets/js/app/analysis/genes-panel/clustering-engine.js';
 import { BasePlot } from '../assets/js/app/analysis/plots/plot-base.js';
+import { histogramSamples } from '../assets/js/app/analysis/plots/plotly-histogram-bins.js';
 import { LayoutEngine } from '../assets/js/app/analysis/plots/layout-engine.js';
 import geneHeatmapDefinition from '../assets/js/app/analysis/plots/types/gene-heatmap.js';
 import { waitForAvailableSlot } from '../assets/js/app/analysis/shared/concurrency-utils.js';
@@ -21,6 +19,7 @@ import { MultiVariableAnalysis } from '../assets/js/app/analysis/stats/multi-var
 import { createRunTuner } from '../assets/js/app/analysis/shared/run-tuner.js';
 import { runGeneStream } from '../assets/js/app/analysis/shared/gene-stream-runner.js';
 import { getDataSourceManager } from '../assets/js/data/data-source-manager.js';
+import { useTextCanvas } from './helpers/text-canvas.mjs';
 
 test('plot metadata and ranges require exact scientific ownership', () => {
   assert.equal(
@@ -31,15 +30,15 @@ test('plot metadata and ranges require exact scientific ownership', () => {
   );
   assert.throws(
     () => BasePlot.getValueLabel([]),
-    /variableInfo\.name|variable name/i,
+    { code: 'plot-variable-name' },
   );
   assert.throws(
     () => BasePlot.getValueLabel([{ variableInfo: {} }]),
-    /variableInfo\.name|variable name/i,
+    { code: 'plot-variable-name' },
   );
   assert.throws(
-    () => BasePlot.getGlobalRange([{ values: [NaN, Infinity] }]),
-    /finite.*value|numeric.*value/i,
+    () => histogramSamples([[NaN, Infinity]], 20),
+    { code: 'plot-range-no-values' },
   );
 });
 
@@ -58,14 +57,14 @@ test('page colors are exact instead of substituted', () => {
   assert.deepEqual([plain.getPageColor('page-a'), plain.getPageColor(1)], [PAGE_COLORS[0], PAGE_COLORS[1]]);
   assert.throws(
     () => engine.getPageColor('unknown-page'),
-    /unknown page.*unknown-page/i,
+    { code: 'plot-layout-unknown-page' },
   );
   assert.throws(
     () => new LayoutEngine({
       pageCount: 2,
       pageIds: ['only-one-id'],
     }),
-    /pageIds.*pageCount/i,
+    { code: 'plot-layout-page-ids-count' },
   );
 });
 
@@ -80,7 +79,7 @@ test('marker p-value correction rejects malformed scientific values', () => {
   // A probability outside [0, 1] is a defect and still fails loudly.
   assert.throws(
     () => benjaminiHochbergAdjusted(Float64Array.from([0.01, 1.2])),
-    /p-value.*between 0 and 1/i,
+    { code: 'stats-probability' },
   );
 
   // NaN is not a defect: it is the marker worker's word for a group that could
@@ -116,17 +115,54 @@ test('marker heatmaps encode exact primitive group labels and keep each group\'s
   assert.deepEqual(matrix.groupNames, ['false', '0']);
   assert.deepEqual(matrix.groupColors, ['var(--color-category-1)', 'var(--color-category-2)']);
   assert.deepEqual(Array.from(matrix.values), [2, 3]);
-  for (const invalidName of ['', '   ', null, undefined, NaN, Infinity, {}]) {
+  // A category without a name is named as everywhere else (`app/utils/names.js`).
+  const nameless = markerMatrix({ ...stats, groups: [{ ...stats.groups[0], groupName: '' }, stats.groups[1]] }, { genes: ['GENE'], groupIndices: [0, 1], transform: 'none' });
+  assert.deepEqual(nameless.groupNames, ['(empty)', '0']);
+  for (const [invalidName, code] of [
+    [null, 'group-name-type'],
+    [undefined, 'group-name-type'],
+    [{}, 'group-name-type'],
+    [NaN, 'group-name-not-finite'],
+    [Infinity, 'group-name-not-finite'],
+  ]) {
     assert.throws(
       () => markerMatrix({ ...stats, groups: [{ ...stats.groups[0], groupName: invalidName }, stats.groups[1]] },
         { genes: ['GENE'], groupIndices: [0, 1], transform: 'none' }),
-      /group.*name.*(?:empty|string|finite|boolean)/i,
+      { code },
     );
   }
   assert.throws(
     () => markerMatrix(stats, { genes: ['UNTESTED'], groupIndices: [0, 1], transform: 'none' }),
-    /was not tested/,
+    { code: 'gene-not-tested' },
   );
+});
+
+test('a marker heatmap left to Automatic shows z-scores of three groups on, and the means of fewer, each in colors that say what they are', t => {
+  useTextCanvas(t);
+  const names = ['Alpha', 'Beta', 'Delta'];
+  const stats = {
+    genes: ['Far', 'Near'],
+    groups: names.map(name => ({ groupId: `category:"${name}"`, groupName: name, color: 'var(--color-category-1)' })),
+    meanInGroupByGroup: [Float32Array.of(4, 1), Float32Array.of(1, 0.9), Float32Array.of(1, 0.8)],
+  };
+  const drawn = (groups, transform) => markerMatrix(stats, { genes: stats.genes, groupIndices: [...names.keys()].slice(0, groups), transform });
+  const options = { showValues: false, reverseColorscale: false, rangeMode: 'auto', zmin: -3, zmax: 3, showRowDendrogram: false, showColDendrogram: false };
+  const barOf = (matrix, colorscale) => geneHeatmapDefinition.buildTraces({ matrix, clustering: null, values: null }, { ...options, colorscale }, null, { width: 336, height: 264 })[0];
+
+  for (const groups of [1, 2]) {
+    const matrix = drawn(groups, 'auto');
+    assert.equal(matrix.transform, 'none');
+    assert.deepEqual(Array.from(matrix.values), [4, 1, 1, Math.fround(0.9)].filter((_, at) => at % 2 < groups), 'how far apart the means are');
+    assert.equal(barOf(matrix, 'auto').colorbar.title.text, 'Mean');
+    assert.deepEqual(barOf(matrix, 'auto').colorscale, plotColorScale('Reds'));
+  }
+  const scored = drawn(3, 'auto');
+  assert.deepEqual([scored.transform, Array.from(scored.values)], ['zscore', Array.from(drawn(3, 'zscore').values)]);
+  assert.equal(barOf(scored, 'auto').colorbar.title.text, 'z-score');
+  assert.deepEqual(barOf(scored, 'auto').colorscale, plotColorScale('RdBu'));
+  // What a person chose is drawn whatever the groups are.
+  assert.deepEqual(Array.from(drawn(2, 'zscore').values), [1, -1, 1, -1]);
+  assert.deepEqual(barOf(drawn(2, 'auto'), 'Viridis').colorscale, plotColorScale('Viridis'));
 });
 
 test('DataLayer active-page access never substitutes the first page', () => {
@@ -139,14 +175,15 @@ test('DataLayer active-page access never substitutes the first page', () => {
 
   assert.throws(
     () => layer.getActiveHighlightPageId(),
-    /getActivePageId.*required|active page.*owner/i,
+    { code: 'analysis-page-reader' },
   );
 
   layer.state.getActivePageId = () => null;
   assert.equal(layer.getActiveHighlightPageId(), null);
 });
 
-test('gene heatmap ranges are exact or terminal', () => {
+test('gene heatmap ranges are exact or terminal', t => {
+  useTextCanvas(t);
   const data = {
     matrix: {
       values: Float32Array.from([1, 2, 3, 4]),
@@ -170,26 +207,28 @@ test('gene heatmap ranges are exact or terminal', () => {
       data,
       { ...baseOptions, rangeMode: 'invented', zmin: -3, zmax: 3 },
     ),
-    /rangeMode|color range/i,
+    { code: 'heatmap-range-mode' },
   );
   assert.throws(
     () => geneHeatmapDefinition.buildTraces(
       data,
       { ...baseOptions, rangeMode: 'fixed', zmin: undefined, zmax: 3 },
     ),
-    /zmin.*zmax|fixed.*range/i,
+    { code: 'heatmap-fixed-range' },
   );
   assert.throws(
     () => geneHeatmapDefinition.buildTraces(
       data,
       { ...baseOptions, rangeMode: 'fixed', zmin: 3, zmax: 3 },
     ),
-    /zmin.*less than.*zmax|fixed.*range/i,
+    { code: 'heatmap-fixed-range-order' },
   );
 
   const [zScoreTrace] = geneHeatmapDefinition.buildTraces(
     data,
     { ...baseOptions, rangeMode: 'zscore', zmin: 2, zmax: 4 },
+    null,
+    { width: 720, height: 380 },
   );
   assert.equal(zScoreTrace.zmin, -3);
   assert.equal(zScoreTrace.zmax, 3);
@@ -233,23 +272,19 @@ test('requested clustering never becomes an unclustered result', async () => {
   await assert.rejects(
     engine.clusterMatrix({
       matrix,
-      clusterRows: true,
-      clusterCols: false,
+      clusterGenes: true,
+      clusterGroups: false,
       distance: 'euclidean',
       linkage: 'average',
       memoryBudgetBytes: 2 ** 20,
     }),
-    {
-      name: 'RangeError',
-      message: 'Clustering 1,001 genes needs about 3.8 MB of memory, more than the 1.0 MB ' +
-        'this device gives an analysis. Show fewer genes, or turn clustering of genes off.',
-    },
+    { code: 'clustering-too-large' },
   );
   // The same 1,001 rows within the budget are clustered (no fixed row count).
   const clustered = await engine.clusterMatrix({
     matrix: { ...matrix, values: Float32Array.from({ length: 1001 * 2 }, (_, i) => (i * 7919) % 101) },
-    clusterRows: true,
-    clusterCols: false,
+    clusterGenes: true,
+    clusterGroups: false,
     distance: 'euclidean',
     linkage: 'average',
     memoryBudgetBytes: 512 * 2 ** 20,
@@ -263,14 +298,14 @@ test('marker caches require one exact dataset identity', () => {
     () => new MarkerCache({
       maxCategories: 3,
     }),
-    /datasetId.*required|dataset identity/i,
+    { code: 'marker-cache-dataset' },
   );
   assert.throws(
     () => new MarkerCache({
       maxCategories: 3,
       identity: { key: '   ' },
     }),
-    /datasetId.*non-empty|dataset identity/i,
+    { code: 'marker-cache-dataset' },
   );
 
   const manager = getDataSourceManager();
@@ -281,7 +316,7 @@ test('marker caches require one exact dataset identity', () => {
     manager.activeDatasetId = null;
     assert.throws(
       () => controller._getCacheIdentity(),
-      /active dataset.*required|datasetId.*required/i,
+      { code: 'marker-dataset-id' },
     );
     manager.activeDatasetId = 'exact-dataset';
     assert.match(controller._getCacheIdentity().key, /"exact-dataset"/);
@@ -312,6 +347,7 @@ test('streaming gene loads and analysis cleanup preserve exact failures', async 
   const resetFailure = new Error('exact dataset reset failure');
   const comparison = Object.create(ComparisonModule.prototype);
   comparison._rowRenderers = new Map();
+  comparison._rowCounts = new Map();
   comparison._analysisWindowManager = {
     closeAll() {
       throw resetFailure;
@@ -390,14 +426,14 @@ test('differential expression requires exact dataset and gene identities', async
 
   await assert.rejects(
     analysis.differentialExpression(options),
-    /exact positive dataset pointCount/i,
+    { code: 'de-point-count' },
   );
 
   analysis.dataLayer = {
     state: { pointCount: 4 },
     resolveExpressionMatrix: () => ({ matrix: 'X', read: null, label: 'Mapped (X)' }),
     // Genes are read for every open cell (no gene sample).
-    geneCellsOf: async () => null,
+    geneCellsOf: async () => null, geneCellsNow: () => null,
     matrixHoldsCounts: () => false,
     expressionTransformOf: () => ({ normalize: false, log1p: false }),
     runValues: async () => ({ transform: { normalize: false, log1p: false }, sizes: null, key: 'raw', record: null }),
@@ -411,6 +447,12 @@ test('differential expression requires exact dataset and gene identities', async
       ...options,
       geneList: ['UNKNOWN_GENE'],
     }),
-    /requested differential expression gene not found.*UNKNOWN_GENE/i,
+    { code: 'analysis-gene-not-found' },
   );
+});
+
+test('a matrix with no gene axis is refused for its empty axis, not for a gene that is not found', async () => {
+  const controller = Object.create(GenesPanelController.prototype);
+  controller.dataLayer = { getGeneKeys: async () => [], resolveExpressionMatrix: () => ({ label: 'X' }) };
+  await assert.rejects(controller.genesToTest({ excludeGenes: [], excludePattern: '', onlyGenes: 'all', onlyGenesList: null }), { code: 'analysis-no-genes' });
 });

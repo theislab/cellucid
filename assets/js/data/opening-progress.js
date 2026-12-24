@@ -40,7 +40,7 @@
  * @module data/opening-progress
  */
 
-import { getReadActivityLog } from './read-activity-log.js';
+import { getReadActivityLog, readWaits } from './read-activity-log.js';
 import { textWithPublicLinks } from '../formats/io/link-text.js';
 import { getTransferLog } from './transfer-log.js';
 import { hostPaceNow } from './host-link-memory.js';
@@ -58,7 +58,7 @@ import { createListenerSet } from '../utils/listener-set.js';
  * Read kinds an opening reads before its first view: the file's structure,
  * an embedding, a field, the gene names, the neighbor graph.
  */
-const OPENING_READ_KINDS = new Set(['open', 'transcode', 'embedding', 'field', 'names', 'graph']);
+const OPENING_READ_KINDS = new Set(['open', 'droplets', 'transcode', 'embedding', 'field', 'names', 'graph']);
 
 /**
  * What a read under way is doing, as the opening's step says it.
@@ -67,9 +67,13 @@ const OPENING_READ_KINDS = new Set(['open', 'transcode', 'embedding', 'field', '
  * @returns {string}
  */
 export function describeOpeningRead(activity) {
+  // What it does with the bytes once it has them.
+  if (activity.step) return activity.step;
   switch (activity.kind) {
     case 'open':
       return "Reading the file's structure";
+    case 'droplets':
+      return 'Counting the molecules of each droplet';
     case 'transcode':
       // A single-stream file read once from the start (`anndata/transcode/`);
       // the opening's note says why and what becomes of it.
@@ -97,6 +101,23 @@ export function openingCancelledError(title) {
 }
 
 /**
+ * What an opening asks the person of its file: which of the things it holds,
+ * one of `options`, or, with `amount`, how much of something each opened
+ * thing has at least. `levels`, ascending, and `held`, how many things have
+ * at least each, say how many things an amount opens.
+ *
+ * @typedef {Object} OpeningQuestion
+ * @property {string} question
+ * @property {ReadonlyArray<string>} options
+ * @property {{before: string, after: string, noun: string, value: number, note: string, levels: Uint32Array, held: Uint32Array}|null} [amount] -
+ *   Read `before [value] after`; `noun`: one of the things
+ * @property {number|null} [preferred] - The option chosen until the person picks another; null: all are alike
+ * @property {ReadonlyArray<import('./anndata/transcode/samples-values.js').Said>} [facts] - What to know before one is picked
+ *
+ * @typedef {number|{amount: number}} OpeningAnswer - The option's index, or the amount
+ */
+
+/**
  * @typedef {Object} OpeningSnapshot
  * @property {number} id
  * @property {string} title - What is opened, as the person named it
@@ -104,6 +125,9 @@ export function openingCancelledError(title) {
  *   ended with nothing to say (superseded by a newer choice)
  * @property {string} step - What is happening now (`Reading embedding X_umap`)
  * @property {string|null} detail - How far: bytes, rate, time left; or why a request is made again
+ * @property {string|null} amount - What has been read (`4.1 MB of 9.3 MB`), or null
+ * @property {number|null} rate - Bytes a second, once measured
+ * @property {number|null} remainingMs - The time left, when it can be told
  * @property {string|null} note - How the opening reads its data, when the
  *   person should know it up front (a file that cannot be read in parts:
  *   how much is read whole, that it is kept for next time, what is read in
@@ -116,17 +140,20 @@ export function openingCancelledError(title) {
  *   requests to a host this opening reads from are spaced at now (`host-link-memory.js` `hostPaceNow`), or null:
  *   shown with its own Forget, beside the step it slows (`short` where the host is named beside it, `line` with it)
  * @property {number|null} percent - 0–100 when known
- * @property {number} bytes - Bytes the opening's reads fetched
- * @property {number} elapsedMs
+ * @property {number} bytes - Bytes read for the opening: of a file read whole, those that arrived
+ * @property {number} elapsedMs - How long the opening has taken, the time it waited on the person left out
  * @property {string|null} message - The outcome, once it ended
- * @property {unknown} error - The failure, for a failed opening
+ * @property {number|null} listed - What ended opened no dataset: a catalog whose datasets, this many, are now listed;
+ *   null for any other
+ * @property {unknown} error - The failure: of a failed opening, or of a dismissed one whose failure is shown elsewhere
  * @property {string|null} summary - A failed opening: what it means for the
  *   person, in one plain sentence (the failure's own message is the detail)
+ * @property {'data'|'session'} failed - A failed opening: what could not be opened
  * @property {ReadonlyArray<{label: string, run: () => void}>} actions - A
  *   failed opening: the ways on its layer offers (Try again, …)
- * @property {Readonly<{question: string, options: ReadonlyArray<string>, choose: (index: number) => void}>|null} choice -
- *   A running opening waiting for the person to pick one of the objects
- *   the file holds (`handle.choose()`), or null
+ * @property {Readonly<OpeningQuestion & {choose: (answer: OpeningAnswer) => void}>|null} choice -
+ *   A running opening waiting for the person to say what of the file to
+ *   open (`handle.choose()`), or null
  * @property {string|null} stalled - A running opening that has made no
  *   progress for the stall interval: what it waits on (the step, and the
  *   reads still open with what has arrived of each), or null
@@ -145,12 +172,16 @@ class Opening {
     this.error = null;
     /** A failed opening: one plain sentence, and the ways on. */
     this.summary = null;
+    this.failed = 'data';
+    this.listed = null;
     this.actions = [];
     /**
      * A layer that finished while others were still under way: the opening
      * ends opened when the others only let go. `{message}` or null.
      */
     this.finished = null;
+    /** A layer's failure that is said where it happened (`dismiss`). */
+    this.failure = null;
     /** @type {Array<{title: string}>} The layers still under way, outermost first */
     this.holders = [];
     /** @type {Set<() => void>} */
@@ -172,7 +203,7 @@ class Opening {
     this.wholeFileRead = null;
     /** Transfers log keys that were active before the opening began. */
     this.knownTransfers = new Set();
-    /** @type {{question: string, options: string[], resolve: Function}|null} What the opening waits for the person to pick */
+    /** @type {{question: string, options: string[], preferred: number|null, resolve: Function}|null} What the opening waits for the person to pick */
     this.choice = null;
     /** What the opening last showed of its progress (`progressMark`), and when it changed. */
     this.progressMark = null;
@@ -190,6 +221,8 @@ class Opening {
      * "Open which one?", a sign-in): no transfer, so not in the rate.
      */
     this.personWaitMs = 0;
+    /** All the time spent waiting on the person: not time the opening took. */
+    this.askedMs = 0;
     /** Whether a startup step's deadline measures the wait now (`onStartupStepDeadline`). */
     this.stepMeasuring = false;
     /** Stop hearing of waits on the person and of startup step deadlines. */
@@ -221,12 +254,6 @@ function afterUnheld(ms, callback) {
 }
 
 /**
- * What has moved in an opening: its step, the layers that joined it, the
- * person's choice, a request made again, bytes arriving, and each read's
- * requests, bytes, chunks and status. The same mark twice means nothing
- * moved in between.
- */
-/**
  * How much of the wait on the person under way (begun at
  * `personWaitStartedAt`, until `now`) came after the opening's first byte.
  */
@@ -235,10 +262,16 @@ function personWaitSinceFirstByte(opening, now) {
   return Math.max(0, now - Math.max(opening.personWaitStartedAt, opening.firstByteAt));
 }
 
+/**
+ * What has moved in an opening: its step, the layers that joined it, the
+ * person's choice, a request made again, bytes arriving, and each read's
+ * requests, bytes, chunks, passes and status. The same mark twice means nothing
+ * moved in between.
+ */
 function progressMark(opening) {
   const reads = [...opening.reads.values()].map(read => [
     read.id, read.status, read.requests, read.bytesFetched, read.bytesPlanned,
-    read.cacheHits, read.chunks, read.decodedBytes, read.progress?.done ?? '',
+    read.cacheHits, read.chunks, read.decodedBytes, read.progress?.done ?? '', read.passes?.done ?? '',
   ].join(':'));
   return [
     opening.step,
@@ -372,8 +405,8 @@ export class OpeningProgress {
    *   onCancel: (cancel: () => void) => () => void,
    *   readonly cancelled: boolean,
    *   end: (message?: string) => void,
-   *   fail: (error: unknown, outcome?: {summary: string, actions: Array<{label: string, run: () => void}>}) => void,
-   *   dismiss: () => void
+   *   fail: (error: unknown, outcome?: {summary: string, actions: Array<{label: string, run: () => void}>, what?: 'data'|'session'}) => void,
+   *   dismiss: (how?: {failed?: boolean, error?: unknown}) => void
    * }}
    */
   begin({ title, step: asked = 'Starting', onCancel = null, saysOutcome = true }) {
@@ -425,23 +458,26 @@ export class OpeningProgress {
       notice: text => this._notice(opening, text),
       onCancel: cancel => this._addCancel(opening, cancel),
       // The file holds several objects (an `.rda` of several Seurat
-      // objects): the opening waits for the person to pick one, shown with
+      // objects), or more than anyone opens (every droplet of a capture): the
+      // opening waits for the person to say what to open of it, shown with
       // its options; Cancel stops it as any opening. A wait on the person
       // (`utils/person-wait.js`: the dispatch's whose action opens it, where
       // one claims it), asked once the welcome is closed: nothing is put on
       // top of it (`utils/startup-sequence.js`).
-      choose: ({ question, options }) => awaitPerson(afterWelcome().then(() => new Promise((resolve, reject) => {
+      choose: ({ question, options, amount = null, preferred = null, facts = [] }) => awaitPerson(afterWelcome().then(() => new Promise((resolve, reject) => {
         if (opening.state !== 'running') {
           reject(openingCancelledError(holder.title));
           return;
         }
-        opening.choice = { question, options: [...options], resolve };
+        opening.choice = { question, options: [...options], amount, preferred, facts: [...facts], resolve };
         const removeCancel = this._addCancel(opening, () => reject(openingCancelledError(holder.title)));
-        opening.choice.resolve = index => {
+        opening.choice.resolve = answer => {
           removeCancel();
           opening.choice = null;
+          // What was read to ask is part of the whole; how far that is is said anew, for only now is the rest known.
+          opening.shownPercent = null;
           this._publish();
-          resolve(index);
+          resolve(answer);
         };
         this._publish();
       }))),
@@ -451,9 +487,11 @@ export class OpeningProgress {
       // The opening ends with its last layer. A layer that ends while others
       // are still under way only lets go: an inner layer's outcome reaches
       // the layer around it, and an outer layer replaced by a newer choice
-      // leaves the opening to that choice.
-      end: message => {
+      // leaves the opening to that choice. `listed`: how many datasets the
+      // catalog it opened lists, none of them opened.
+      end: (message, { listed = null } = {}) => {
         if (!release()) return;
+        opening.listed = listed;
         if (opening.holders.length === 0) {
           this._settle(opening, 'done', message ?? opening.finished?.message ?? null);
         } else {
@@ -477,6 +515,7 @@ export class OpeningProgress {
         } else if (outermost || opening.holders.length === 0) {
           if (outcome !== null) {
             opening.summary = outcome.summary;
+            opening.failed = outcome.what ?? 'data';
             opening.actions = Object.freeze(outcome.actions.map(action => Object.freeze({ ...action })));
           }
           this._settle(opening, 'failed', describeFailure(error), error);
@@ -486,9 +525,15 @@ export class OpeningProgress {
         }
       },
       // Ended with nothing to say (superseded, or the outcome is shown
-      // elsewhere).
-      dismiss: () => {
+      // elsewhere). `failed`: its failure is, so what a layer finished before
+      // it (the file was read) opened nothing; `error`, the failure, stays on
+      // the snapshot, for whoever asked for the opening and shows no card.
+      dismiss: ({ failed = false, error = null } = {}) => {
         if (!release()) return;
+        if (failed) {
+          opening.finished = null;
+          if (!isCancellation(error)) opening.failure ??= error;
+        }
         this._letGo(opening);
       },
     };
@@ -572,56 +617,67 @@ export class OpeningProgress {
     const opening = this._current;
     if (opening === null) return null;
     const now = opening.endedAt ?? performance.now();
+    const elapsedMs = now - opening.startedAt - opening.askedMs - (opening.personWaiting ? now - opening.personWaitStartedAt : 0);
     const reads = [...opening.reads.values()];
     const running = reads.filter(read => read.status === 'running');
     const wholeFile = running.length === 0 ? opening.wholeFileRead : null;
-    const bytes = reads.reduce((sum, read) => sum + read.bytesFetched, 0) + (opening.wholeFileRead?.bytes ?? 0);
+    // A file its host serves only whole counts as it arrives, and is then read out of what arrived: those reads fetch
+    // nothing more. With nothing arrived (a copy kept before), what is read of the copy counts, as of a local file.
+    const bytes = opening.wholeFileRead?.bytes || reads.reduce((sum, read) => sum + read.bytesFetched, 0);
     const latest = running.at(-1) ?? null;
     const step = opening.choice !== null ? opening.choice.question : latest === null ? opening.step : describeOpeningRead(latest);
-    const parts = [];
+    let amount = null;
     let percent = null;
     let left = null;
     // The rate is of the time the reads ran: a wait on the person (an `.rda`
     // asking which object to open) moves no byte, and counted in, it makes the
     // rate shown beside the question fall for as long as the person thought.
-    // While the person is asked, no rate is shown.
+    // While the person is asked, no rate is shown, nor while what was read is gone over again.
     const since = opening.firstByteAt === null
       ? 0
       : now - opening.firstByteAt - opening.personWaitMs
         - (opening.personWaiting ? personWaitSinceFirstByte(opening, now) : 0);
-    const rate = bytes > 0 && since >= 500 && !opening.personWaiting ? bytes / since : null;
+    const rate = bytes > 0 && since >= 500 && !opening.personWaiting && !latest?.step ? bytes / since : null;
     // How far the opening is, over everything it has planned to read: one
     // numerator and one denominator for all of its reads (each read's
     // planned bytes, once it has said them). A read joining the opening adds
     // its bytes to both, so the share shown never moves back: it holds until
-    // the reads catch up. While a running read has not said what it plans
+    // the reads catch up, or a person's answer says what is to be read. While a running read has not said what it plans
     // to read, how much is left is not known, and the bar says so
     // (indeterminate) rather than show one read's share.
     const planned = reads.filter(read => read.bytesTotal > 0);
     const plannedTotal = planned.reduce((sum, read) => sum + Math.max(read.bytesTotal, read.bytesFetched), 0);
     const plannedDone = planned.reduce((sum, read) => sum + Math.min(read.bytesFetched, read.bytesTotal), 0);
+    // What the reads go over again once they have it (`formats/io/activity.js` `follow`) is part of the opening too.
+    const passesTotal = planned.reduce((sum, read) => sum + (read.passes?.total ?? 0), 0);
+    const passesDone = planned.reduce((sum, read) => sum + (read.passes?.done ?? 0), 0);
     if (wholeFile !== null && wholeFile.total > 0) {
       percent = Math.min(100, (100 * wholeFile.bytes) / wholeFile.total);
-      parts.push(`${formatBytes(wholeFile.bytes)} of ${formatBytes(wholeFile.total)}`);
+      amount = `${formatBytes(wholeFile.bytes)} of ${formatBytes(wholeFile.total)}`;
       if (wholeFile.total > wholeFile.bytes && rate !== null) left = (wholeFile.total - wholeFile.bytes) / rate;
-    } else if (plannedTotal > plannedDone && running.every(read => read.bytesTotal > 0)) {
-      const share = Math.min(99, (100 * plannedDone) / plannedTotal);
+    } else if (plannedTotal + passesTotal > plannedDone + passesDone && running.every(read => read.bytesTotal > 0)) {
+      const share = Math.min(99, (100 * (plannedDone + passesDone)) / (plannedTotal + passesTotal));
       opening.shownPercent = Math.max(opening.shownPercent ?? 0, share);
       percent = opening.shownPercent;
-      parts.push(`${formatBytes(plannedDone)} of ${formatBytes(plannedTotal)}`);
-      // At the opening's own rate once measured; before, the reads' own
-      // estimates (the longest of them).
-      left = rate !== null
-        ? (plannedTotal - plannedDone) / rate
-        : running.reduce((most, read) => (Number.isFinite(read.remainingMs) ? Math.max(most ?? 0, read.remainingMs) : most), null);
+      amount = plannedTotal > plannedDone ? `${formatBytes(plannedDone)} of ${formatBytes(plannedTotal)}` : `${formatBytes(plannedDone)} read`;
+      // Said once every running read can say its own (its pace holds): at the
+      // opening's rate, or, where a pass is to come, as the longest of them.
+      const estimates = running.map(read => read.remainingMs);
+      if (estimates.length > 0 && estimates.every(Number.isFinite)) {
+        left = rate !== null && passesTotal === 0 ? (plannedTotal - plannedDone) / rate : Math.max(...estimates);
+      }
     } else if (bytes > 0) {
       // A read whose planned bytes have all arrived and that still runs is
       // waiting for what it asks for next: how much is left is not known.
-      parts.push(`${formatBytes(bytes)} read`);
+      amount = `${formatBytes(bytes)} read`;
     }
-    if (rate !== null) parts.push(`${formatBytes(Math.round(rate * 1000))}/s`);
-    if (left !== null) parts.push(`${formatRemaining(left)} left`);
-    if (parts.length === 0) parts.push(formatDuration(now - opening.startedAt));
+    const parts = [
+      amount,
+      rate === null ? null : `${formatBytes(Math.round(rate * 1000))}/s`,
+      left === null ? null : `${formatRemaining(left)} left`,
+    ].filter(part => part !== null);
+    // Beside a question no seconds are counted: nothing hurries the person.
+    if (parts.length === 0 && opening.choice === null) parts.push(formatDuration(elapsedMs));
     const retrying = opening.state === 'running' && opening.retrying !== null;
     // A wait the host named is what the opening waits on: said, never taken for a stall.
     const waiting = opening.state === 'running' && !retrying && opening.waiting !== null;
@@ -636,8 +692,11 @@ export class OpeningProgress {
       id: opening.id,
       title: opening.title,
       state: opening.state,
-      step: retrying ? 'Retrying' : waiting ? 'Waiting for the host' : step,
+      step: retrying ? 'Retrying' : waiting ? (realmHosts.online() ? 'Waiting for the host' : readWaits()) : step,
       detail: retrying ? opening.retrying : waiting ? opening.waiting : stalled ?? parts.join(' · '),
+      amount,
+      rate: rate === null ? null : rate * 1000,
+      remainingMs: left,
       note: opening.note,
       pace: opening.state === 'running' ? this._paceOf(opening) : null,
       stalled,
@@ -645,16 +704,21 @@ export class OpeningProgress {
       waiting,
       percent,
       bytes,
-      elapsedMs: now - opening.startedAt,
+      elapsedMs,
       message: opening.message,
+      listed: opening.listed,
       error: opening.error ?? null,
       summary: opening.summary,
+      failed: opening.failed,
       actions: opening.actions,
       choice: opening.state === 'running' && opening.choice !== null
         ? Object.freeze({
           question: opening.choice.question,
           options: Object.freeze([...opening.choice.options]),
-          choose: index => opening.choice?.resolve(index),
+          preferred: opening.choice.preferred,
+          facts: Object.freeze([...opening.choice.facts]),
+          amount: opening.choice.amount,
+          choose: answer => opening.choice?.resolve(answer),
         })
         : null,
     });
@@ -749,8 +813,12 @@ export class OpeningProgress {
       this._personWaits(waiting => {
         if (waiting === opening.personWaiting) return;
         const now = performance.now();
-        if (waiting) opening.personWaitStartedAt = now;
-        else opening.personWaitMs += personWaitSinceFirstByte(opening, now);
+        if (waiting) {
+          opening.personWaitStartedAt = now;
+        } else {
+          opening.personWaitMs += personWaitSinceFirstByte(opening, now);
+          opening.askedMs += now - opening.personWaitStartedAt;
+        }
         opening.personWaiting = waiting;
         this._holdSilence(opening);
       }),
@@ -820,7 +888,7 @@ export class OpeningProgress {
     } else if (opening.finished !== null) {
       this._settle(opening, 'done', opening.finished.message);
     } else {
-      this._settle(opening, 'dismissed', null);
+      this._settle(opening, 'dismissed', null, opening.failure);
     }
   }
 
@@ -866,6 +934,7 @@ function requireFailureOutcome(outcome) {
     typeof outcome !== 'object' ||
     typeof outcome.summary !== 'string' ||
     outcome.summary.trim() === '' ||
+    !['data', 'session', undefined].includes(outcome.what) ||
     !Array.isArray(outcome.actions) ||
     outcome.actions.some(action => (
       action === null ||
@@ -875,7 +944,7 @@ function requireFailureOutcome(outcome) {
       typeof action.run !== 'function'
     ))
   ) {
-    throw new TypeError('A failed opening outcome is one summary sentence and its {label, run} actions.');
+    throw new TypeError('A failed opening outcome is one summary sentence, its {label, run} actions and what was opened, data or a session.');
   }
 }
 
@@ -893,8 +962,8 @@ export function getOpeningProgress() {
   return progress;
 }
 
-/** The handle of work not shown on the opening progress (`stoppableOpening`, `quiet`). */
-const QUIET_OPENING = Object.freeze({
+/** The handle of work not shown on the opening progress (`stoppableOpening`, `quiet`; a start that opens nothing). */
+export const QUIET_OPENING = Object.freeze({
   id: null,
   joined: false,
   step() {},

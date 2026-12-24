@@ -21,7 +21,7 @@ test('finite range parsing accepts only one exact decimal string in range', () =
         1,
         'Non-selected opacity',
       ),
-      /Non-selected opacity.*exact finite decimal/i,
+      { code: 'number-input-decimal' },
     );
   }
   for (const value of [null, undefined, 0.15, false, {}, []]) {
@@ -32,7 +32,7 @@ test('finite range parsing accepts only one exact decimal string in range', () =
         1,
         'Non-selected opacity',
       ),
-      /Non-selected opacity.*exact finite decimal/i,
+      { code: 'number-input-decimal' },
     );
   }
   for (const value of ['-0.01', '1.01']) {
@@ -43,7 +43,7 @@ test('finite range parsing accepts only one exact decimal string in range', () =
         1,
         'Non-selected opacity',
       ),
-      /Non-selected opacity.*between 0 and 1/i,
+      { code: 'number-input-outside' },
     );
   }
 });

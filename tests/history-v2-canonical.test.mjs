@@ -13,13 +13,13 @@ import { createActionCatalog, defineAction } from '../assets/js/app/actions/cata
 import { createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { createDomainRegistry } from '../assets/js/app/actions/domains.js';
 import { historyActions } from '../assets/js/app/actions/definitions/history.js';
-import { createHistory } from '../assets/js/app/history/history.js';
+import { createHistoryController } from '../assets/js/app/history/history.js';
 import { canonicalHighlights } from '../assets/js/app/state/domains/highlights.js';
 import { canonicalFieldOverlays } from '../assets/js/app/state/domains/field-overlays.js';
 import { NONE } from './history-fake-page.mjs';
 
-/** Highlights whose group ids come from a counter a restore never lowers, as the real domain's. */
-async function highlightPage() {
+/** Highlights whose group ids come from a counter a restore never lowers, as the real domain's; `remakes`: it gives a step applied again its ids back. */
+async function highlightPage({ remakes = false } = {}) {
   const state = { groups: [], counter: 0, a: 0, c: 0 };
   const domains = createDomainRegistry();
   domains.provide('highlights', {
@@ -27,6 +27,7 @@ async function highlightPage() {
     restore: value => { state.groups = value.map(group => ({ ...group })); },
     canonical: value => value.map((group, index) => ({ ...group, id: `highlight_${index + 1}` })),
     describe: () => ['highlights differ'],
+    ...(remakes ? { remake: (before, after) => { const stood = state.counter; state.counter = Number(after[before.length].id.slice('highlight_'.length)) - 1; return () => { state.counter = stood; }; } } : {}),
   });
   domains.provide('filters', { capture: () => state.a, restore: value => { state.a = value; } });
   domains.provide('analysis', { capture: () => state.c, restore: value => { state.c = value; } });
@@ -43,11 +44,11 @@ async function highlightPage() {
   dispatcher.provide('h.add', () => { state.groups = [...state.groups, { id: `highlight_${++state.counter}`, cells: [1, 2] }]; });
   dispatcher.provide('c.count', () => { counts++; state.c = state.groups.length; });
   let n = 0;
-  const history = createHistory({
+  const history = createHistoryController({
     dispatcher, domains, dataset: { id: 'd', name: 'D', cellOrder: null },
-    newTrackerId: () => `t-00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`,
+    newHistoryId: () => `t-00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`,
   });
-  await history.startTracker();
+  await history.startHistory();
   return { state, history, dispatcher, counts: () => counts };
 }
 
@@ -72,6 +73,18 @@ test('a delete applies again a step reading a value that differs only by a gener
   assert.equal(deleted.reapplied.length, 1);
   assert.equal(history.active.steps.get(deleted.reapplied[0]).label, 'highlight');
   assert.equal(counts(), before);
+});
+
+test('a step a delete applies again keeps the ids it gave, so what the steps below made of them still names them', async () => {
+  const { state, history, dispatcher } = await highlightPage({ remakes: true });
+  const first = (await dispatcher.dispatch('a.inc', {})).step;
+  const highlighted = (await dispatcher.dispatch('h.add', {})).step;
+  const before = highlighted.after.highlights;
+  assert.deepEqual((await history.deleteStep(first.id)).reapplied, [highlighted.id]);
+  assert.equal(history.active.steps.get(highlighted.id).after.highlights, before);
+  // A step made after it takes a new id.
+  await dispatcher.dispatch('h.add', {});
+  assert.deepEqual(state.groups.map(group => group.id), ['highlight_1', 'highlight_2']);
 });
 
 test('the highlights owner renames pages and groups in order, and the active page with them', () => {

@@ -46,9 +46,9 @@
  * @module data/sources/providers/github
  */
 
-import { DataSourceError, DataSourceErrorCode, fetchWhenNotBusy, hostFaultFailure } from '../../data-source.js';
+import { DataSourceError, explainedFailure, fetchWhenNotBusy, hostFaultFailure } from '../../data-source.js';
 import { describeRemoteFile, headBytesFor } from '../remote-file.js';
-import { fileFormatOfName, folderFormatOfName, readsFromHead, storeFolderOfPath, titleOfName } from '../../input-formats.js';
+import { CATALOG_FILENAME, folderFormatOfName, linkedFormatOfName, readsFromHead, storeFolderOfPath, titleOfName } from '../../input-formats.js';
 import { HEAD_BYTES, fetchOnce, headOfFile, hostFaultOfStatus, readFileHead } from '../../../formats/io/byte-source.js';
 import { isCancellation } from '../../../utils/abort.js';
 
@@ -144,7 +144,7 @@ export function parseGitHubPath(input) {
   // A link to a catalog's datasets.json names its folder; a link to what is
   // inside a store folder (its `.zmetadata`, a group) names the store.
   const segments = parsed.path.split('/');
-  const path = segments.at(-1) === 'datasets.json'
+  const path = segments.at(-1) === CATALOG_FILENAME
     ? segments.slice(0, -1).join('/')
     : storeFolderOfPath(parsed.path) ?? parsed.path;
   return { ...parsed, repo, path };
@@ -313,17 +313,22 @@ function lfsObject(bytes) {
   return size === null ? null : { size: Number(size[1]), oid: oid?.[1] ?? null };
 }
 
+/** Why what a link names is not at GitHub: for anyone without a sign-in, a private repository is not there either. */
+function notThere(name, host, status) {
+  return `${name} was not found at ${host} (HTTP ${status}). Check the owner, repository, ` +
+    '@branch and path; the repository must be public.';
+}
+
 function hostFailure(name, url, status) {
   const host = new URL(url).host;
   if (hostFaultOfStatus(status) !== null) return hostFaultFailure({ host, status, what: name }, { url });
   return new DataSourceError(
     status === 404 || status === 403
-      ? `${name} was not found at ${host} (HTTP ${status}). Check the owner, repository, ` +
-        '@branch and path; the repository must be public.'
+      ? notThere(name, host, status)
       : `${name} could not be read from ${host} (HTTP ${status}).`,
     status === 404 || status === 403
-      ? DataSourceErrorCode.NOT_FOUND
-      : DataSourceErrorCode.NETWORK_ERROR,
+      ? 'github-no-such-item'
+      : 'github-unreachable',
     'link',
     { url, status }
   );
@@ -337,7 +342,7 @@ async function gitHubRequest(url, name, init) {
     if (isCancellation(error) || init.signal?.aborted) throw error;
     throw new DataSourceError(
       `${name} could not be read from ${new URL(url).host}: ${error?.message ?? error}.`,
-      DataSourceErrorCode.NETWORK_ERROR,
+      'github-read-failed',
       'link',
       { url }
     );
@@ -368,7 +373,7 @@ async function headOf(url, name, signal) {
   if (!Number.isSafeInteger(size) || size < 0) {
     throw new DataSourceError(
       `${new URL(url).host} does not say how large ${name} is, so it cannot be read in place.`,
-      DataSourceErrorCode.NETWORK_ERROR,
+      'github-size-unknown',
       'link',
       { url }
     );
@@ -410,6 +415,61 @@ async function lastCommitOf(parsed, signal) {
 }
 
 /**
+ * What a link opens below one folder of a repository, when that folder holds
+ * no `datasets.json`: the folders that hold one, and the Zarr store folders
+ * outside them (a store inside a catalog folder or another store is the
+ * catalog's or the store's), each as the link that opens it. Asked of
+ * GitHub's API with one request, the ref's whole tree (`recursive=1`). Null
+ * when the API does not say (its hourly limit for a browser without a
+ * sign-in, no connection), as `lastCommitOf`'s: asked once, never waited on.
+ * A repository or ref it does not have (moved, deleted, private) is the
+ * link's refusal: no folder of it can be looked into. `partial`: GitHub cut the tree short (it lists at
+ * most 100,000 entries or 7 MB of one, which stores of many chunks reach),
+ * so more may open below than is named.
+ *
+ * @returns {Promise<{catalogs: string[], stores: string[], partial: boolean}|null>}
+ */
+async function catalogsBelowOf(parsed, signal) {
+  const url = `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}` +
+    `/git/trees/${encodeURIComponent(parsed.branch)}?recursive=1`;
+  let answer;
+  let missing = false;
+  try {
+    const { response, bytes } = await fetchOnce(url, { cache: 'no-cache' }, {
+      fetchImpl: globalThis.fetch,
+      signal,
+      wantsBody: answer => answer.ok,
+      waits: false,
+    });
+    if (response.status === 404) missing = true;
+    else if (!response.ok || bytes === null) return null;
+    else answer = JSON.parse(new TextDecoder().decode(bytes));
+  } catch (error) {
+    if (isCancellation(error) || signal?.aborted) throw error;
+    return null;
+  }
+  if (missing) {
+    const named = `${parsed.owner}/${parsed.repo}${parsed.branch === DEFAULT_GITHUB_REF ? '' : `@${parsed.branch}`}`;
+    throw explainedFailure(notThere(named, 'github.com', 404), 'github-no-such-item', 'link', { url, status: 404 });
+  }
+  const tree = answer?.tree;
+  if (!Array.isArray(tree)) return null;
+  const below = parsed.path.length > 0 ? `${parsed.path}/` : '';
+  const catalogs = tree
+    .filter(entry => entry?.type === 'blob' && typeof entry.path === 'string' && entry.path.startsWith(below) &&
+      entry.path.endsWith(`/${CATALOG_FILENAME}`))
+    .map(entry => entry.path.slice(0, -CATALOG_FILENAME.length - 1));
+  const within = (path, folder) => path.startsWith(`${folder}/`);
+  const stores = tree
+    .filter(entry => entry?.type === 'tree' && typeof entry.path === 'string' && entry.path.startsWith(below) &&
+      folderFormatOfName(entry.path) !== null && storeFolderOfPath(entry.path) === null)
+    .map(entry => entry.path)
+    .filter(path => !catalogs.some(folder => within(path, folder)));
+  const linkOf = path => canonicalValue({ ...parsed, path });
+  return { catalogs: catalogs.sort().map(linkOf), stores: stores.sort().map(linkOf), partial: answer.truncated === true };
+}
+
+/**
  * The dataset id of a file or store on GitHub: its repository, the ref the
  * link names (a branch, a tag or a commit, as given: two refs are two
  * datasets, and what is kept of one never stands for, or replaces, the
@@ -438,7 +498,7 @@ async function describeGitHubFile(link, { signal }) {
   // The head goes out beside the HEAD: an .h5ad's first read, unless this
   // browser keeps the file's parts (`headBytesFor`: a later visit reads its
   // head from there), else enough to hold an LFS pointer whole.
-  const headBytes = readsFromHead(fileFormatOfName(name)) && (await headBytesFor(common.id)) === HEAD_BYTES ? HEAD_BYTES : LFS_POINTER_MAX_BYTES;
+  const headBytes = readsFromHead(linkedFormatOfName(name)) && (await headBytesFor(common.id)) === HEAD_BYTES ? HEAD_BYTES : LFS_POINTER_MAX_BYTES;
   const headRead = readFileHead(url, headBytes, { signal });
   headRead.catch(() => {});
   const size = await headOf(url, name, signal);
@@ -488,6 +548,9 @@ export default Object.freeze({
     const parsed = parseGitHubPath(input);
     return parsed === null ? null : canonicalValue(parsed);
   },
+  keyOf(value) {
+    return datasetIdOf(parseGitHubPath(value));
+  },
   /** A value carries nothing that grants access: it is shown as it is. */
   publicValue(value) {
     return value;
@@ -497,12 +560,12 @@ export default Object.freeze({
     if (parsed === null) {
       throw new DataSourceError(
         INVALID_GITHUB_PATH_MESSAGE,
-        DataSourceErrorCode.INVALID_FORMAT,
+        'github-path-form',
         'link',
         { input: value }
       );
     }
-    if (fileFormatOfName(parsed.path) !== null) {
+    if (linkedFormatOfName(parsed.path) !== null) {
       const file = await describeGitHubFile(parsed, { signal });
       return { title: file.name, file, attribution: file.attribution };
     }
@@ -539,7 +602,9 @@ export default Object.freeze({
       title: `${parsed.owner}/${parsed.repo}` +
         (parsed.path.length > 0 ? `/${parsed.path}` : '') +
         (parsed.branch === DEFAULT_GITHUB_REF ? '' : ` @ ${parsed.branch}`),
-      catalog: { baseUrl: buildRawUrl(parsed) },
+      // Where the repository holds what a link opens, asked only when this
+      // folder holds no catalog (`link-source.js` `catalogOfLink`).
+      catalog: { baseUrl: buildRawUrl(parsed), elsewhere: signal => catalogsBelowOf(parsed, signal) },
       attribution: {
         title: `${parsed.owner}/${parsed.repo}`,
         url: `https://github.com/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}`,

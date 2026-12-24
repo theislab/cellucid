@@ -50,20 +50,28 @@ import { yieldToMacrotask } from '../../utils/yield-macrotask.js';
 import { gunzipSync, inflateSync, unzlibSync } from '../../../external/fflate-0.8.2/browser.js';
 import { crc32 } from '../zip/crc32.js';
 import { decoderFor } from './decoder-choice.js';
+import { streamBytes } from './whole-bytes.js';
+import { ContractError } from '../../utils/errors.js';
 
 const FORMATS = new Set(['deflate', 'gzip', 'deflate-raw']);
 
 /** A DEFLATE stream that could not be decompressed. */
 export class InflateError extends Error {
-  constructor(message, options) {
+  /**
+   * @param {string} code - Why not: `inflate-…`
+   * @param {string} message
+   * @param {ErrorOptions} [options]
+   */
+  constructor(code, message, options) {
     super(message, options);
     this.name = 'InflateError';
+    this.code = code;
   }
 }
 
 function requireDecompressionStream(format, label) {
   if (typeof globalThis.DecompressionStream !== 'function') {
-    throw new InflateError(
+    throw new InflateError('inflate-stream-unavailable',
       `${label}: this browser cannot decompress ${format} data; a current browser is required.`
     );
   }
@@ -105,7 +113,7 @@ export const NATIVE_CODEC_SLICE_MS = 12;
 export function createSlicedInputStream(parts) {
   for (const part of parts) {
     if (!(part instanceof Uint8Array)) {
-      throw new TypeError('Native decompressor input must be Uint8Array parts.');
+      throw new ContractError('inflate-input-parts', 'Native decompressor input must be Uint8Array parts.');
     }
   }
   let partIndex = 0;
@@ -164,16 +172,16 @@ function decompressed(input, format) {
  * @returns {Promise<Uint8Array>}
  */
 export async function inflate(input, { format = 'deflate', expectedSize = null, maxSize = null, label = 'Compressed data', choices = null, decoder = null, into = null } = {}) {
-  if (!(input instanceof Uint8Array)) throw new TypeError('inflate reads a Uint8Array.');
-  if (!FORMATS.has(format)) throw new TypeError(`Unknown DEFLATE format '${format}'.`);
+  if (!(input instanceof Uint8Array)) throw new ContractError('inflate-input', 'inflate reads a Uint8Array.');
+  if (!FORMATS.has(format)) throw new ContractError('inflate-format', `Unknown DEFLATE format '${format}'.`);
   if (expectedSize !== null && (!Number.isSafeInteger(expectedSize) || expectedSize < 0)) {
-    throw new TypeError('An expected decompressed size must be a whole number of bytes.');
+    throw new ContractError('inflate-expected-size', 'An expected decompressed size must be a whole number of bytes.');
   }
   if (maxSize !== null && (!Number.isSafeInteger(maxSize) || maxSize < 0)) {
-    throw new TypeError('A maximum decompressed size must be a whole number of bytes.');
+    throw new ContractError('inflate-max-size', 'A maximum decompressed size must be a whole number of bytes.');
   }
   if (into !== null && (expectedSize === null || into.length !== expectedSize)) {
-    throw new TypeError('inflate fills `into` only with exactly the expected size.');
+    throw new ContractError('inflate-into-size', 'inflate fills `into` only with exactly the expected size.');
   }
   if (expectedSize !== null && (decoder ?? decoderFor('deflate', expectedSize, choices)) === 'fflate') {
     const whole = inflateWhole(input, format, expectedSize, label);
@@ -183,40 +191,20 @@ export async function inflate(input, { format = 'deflate', expectedSize = null, 
   }
   requireDecompressionStream(format, label);
   const stream = decompressed(input, format);
-  if (expectedSize === null && maxSize === null) {
-    try {
-      return new Uint8Array(await new Response(stream).arrayBuffer());
-    } catch (cause) {
-      throw new InflateError(`${label} could not be decompressed; the data is corrupt.`, { cause });
-    }
-  }
   if (expectedSize === null) {
-    // Bounded but unknown: gather pieces, refusing as soon as they pass the bound.
-    const reader = stream.getReader();
-    const pieces = [];
+    // Of unknown size: refused as soon as it passes its bound, where it has one.
     let total = 0;
     try {
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        total += value.length;
-        if (total > maxSize) {
-          throw new InflateError(`${label} decompresses to more than the ${formatCountOf(maxSize, 'byte')} it may hold.`);
+      return await streamBytes(stream, length => {
+        total += length;
+        if (maxSize !== null && total > maxSize) {
+          throw new InflateError('inflate-output-too-long', `${label} decompresses to more than the ${formatCountOf(maxSize, 'byte')} it may hold.`);
         }
-        pieces.push(value);
-      }
+      });
     } catch (error) {
-      await reader.cancel().catch(() => {});
       if (error instanceof InflateError) throw error;
-      throw new InflateError(`${label} could not be decompressed; the data is corrupt.`, { cause: error });
+      throw new InflateError('inflate-damaged', `${label} could not be decompressed; the data is corrupt.`, { cause: error });
     }
-    const output = new Uint8Array(total);
-    let at = 0;
-    for (const piece of pieces) {
-      output.set(piece, at);
-      at += piece.length;
-    }
-    return output;
   }
   const output = into ?? new Uint8Array(expectedSize);
   const reader = stream.getReader();
@@ -226,7 +214,7 @@ export async function inflate(input, { format = 'deflate', expectedSize = null, 
       const { value, done } = await reader.read();
       if (done) break;
       if (value.length > expectedSize - filled) {
-        throw new InflateError(`${label} decompresses to more than the ${formatCountOf(expectedSize, 'byte')} it declares.`);
+        throw new InflateError('inflate-output-too-long', `${label} decompresses to more than the ${formatCountOf(expectedSize, 'byte')} it declares.`);
       }
       output.set(value, filled);
       filled += value.length;
@@ -234,10 +222,10 @@ export async function inflate(input, { format = 'deflate', expectedSize = null, 
   } catch (error) {
     await reader.cancel().catch(() => {});
     if (error instanceof InflateError) throw error;
-    throw new InflateError(`${label} could not be decompressed; the data is corrupt.`, { cause: error });
+    throw new InflateError('inflate-damaged', `${label} could not be decompressed; the data is corrupt.`, { cause: error });
   }
   if (filled !== expectedSize) {
-    throw new InflateError(`${label} decompresses to ${formatCountOf(filled, 'byte')}, not the ${expectedSize} it declares.`);
+    throw new InflateError('inflate-output-length', `${label} decompresses to ${formatCountOf(filled, 'byte')}, not the ${expectedSize} it declares.`);
   }
   return output;
 }
@@ -272,19 +260,19 @@ function inflateWhole(input, format, expectedSize, label) {
       : format === 'gzip' ? gunzipSync(input, { out })
         : inflateSync(input, { out });
   } catch (cause) {
-    throw new InflateError(`${label} could not be decompressed; the data is corrupt.`, { cause });
+    throw new InflateError('inflate-damaged', `${label} could not be decompressed; the data is corrupt.`, { cause });
   }
   if (output.length > expectedSize) {
-    throw new InflateError(`${label} decompresses to more than the ${formatCountOf(expectedSize, 'byte')} it declares.`);
+    throw new InflateError('inflate-output-too-long', `${label} decompresses to more than the ${formatCountOf(expectedSize, 'byte')} it declares.`);
   }
   if (output.length !== expectedSize) {
-    throw new InflateError(`${label} decompresses to ${formatCountOf(output.length, 'byte')}, not the ${expectedSize} it declares.`);
+    throw new InflateError('inflate-output-length', `${label} decompresses to ${formatCountOf(output.length, 'byte')}, not the ${expectedSize} it declares.`);
   }
   const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
   const intact = format === 'deflate' ? input.length >= 6 && view.getUint32(input.length - 4) === adler32(output)
     : format === 'gzip' ? input.length >= 18 && view.getUint32(input.length - 8, true) === crc32(output)
       && view.getUint32(input.length - 4, true) === (expectedSize >>> 0)
       : true;
-  if (!intact) throw new InflateError(`${label} could not be decompressed; the data is corrupt (its checksum does not match).`);
+  if (!intact) throw new InflateError('inflate-checksum', `${label} could not be decompressed; the data is corrupt (its checksum does not match).`);
   return output;
 }

@@ -43,7 +43,7 @@ test('every blur takes its weights from one normalized Gaussian: no zero tap, th
     assert.ok(Math.abs(total - 1) <= 4 * 2 ** -23, `${name} weights sum to ${total}`);
   }
   assert.deepEqual(gaussianBlurWeights(1, 2).map(weight => Number(weight.toFixed(6))), [0.451863, 0.274069]);
-  assert.throws(() => gaussianBlurWeights(0, 3), /positive width/);
+  assert.throws(() => gaussianBlurWeights(0, 3), { code: 'blur-kernel' });
   // The arithmetic the clamp prevents, as IEEE floats do it on the GPU.
   assert.ok(Number.isNaN(Infinity * 0));
   assert.ok(Number.isNaN(Infinity / Infinity));

@@ -18,13 +18,14 @@
  * compared whole.
  *
  * `of` is what an owner may answer from: `{type, params, outcome, views,
- * before, after, found, arrays, genes}`: the step's action, its parameters
+ * before, after, found, arrays, genes, captures}`: the step's action, its parameters
  * and its outcome as recorded, the `views` value it ran with (undefined when
  * not known), this domain's own value before and after the step (each
  * undefined when the step did not change the domain), any domain as the
  * step found it (`found(domain)`: as it read it, else as it was before it
- * changed it; `foundBy`), and the stored arrays and the genes it names
- * (`arraysOfStep`, `genesOfStep`, from the action's parameter schema).
+ * changed it; `foundBy`), the stored arrays and the genes it names
+ * (`arraysOfStep`, `genesOfStep`, from the action's parameter schema), and
+ * the inputs its result holds the value of itself (its action's `captures`).
  * Every value an owner is given here, and the step's parameters, is a shape (`value-pool.js` `shapeOf`): a typed
  * array is named by its digest, `{"$array": "<digest>"}`, so a part is said
  * and compared from structure and digests, never from an array's elements.
@@ -59,7 +60,7 @@ import { arraysNamed, namesMapped } from '../actions/param-names.js';
  * @param {object|null} params
  * @param {{reads: Record<string, unknown>, before: Record<string, string>}} found - domain → value hash, as recorded
  * @param {(hash: string) => unknown} shapeOf - The value under a hash (`value-pool.js` `shape`), or undefined
- * @returns {Array<{slot: string, key: string, modality?: string}>}
+ * @returns {Array<{slot: string, key: string, modality?: string, among?: string[]}>}
  */
 export function arraysOfStep(definition, params, found, shapeOf) {
   return arraysNamed(definition, params, foundBy(found, shapeOf));
@@ -108,7 +109,7 @@ function foundBy({ reads, before }, shapeOf) {
  * @param {{
  *   domains: ReturnType<typeof import('../actions/domains.js').createDomainRegistry>,
  *   pool: ReturnType<typeof import('./value-pool.js').createValuePool>,
- *   catalog?: {has: (type: string) => boolean, get: (type: string) => {params: object}}|null,
+ *   catalog?: {has: (type: string) => boolean, get: (type: string) => {params: object, captures: ReadonlyArray<string>}}|null,
  * }} options - `catalog`: the action catalog, for the arrays a step's parameters name
  */
 export function createParts({ domains, pool, catalog = null }) {
@@ -121,9 +122,12 @@ export function createParts({ domains, pool, catalog = null }) {
   /**
    * Which part of `domain`'s value `step` read (`kind` `'read'`) or made
    * (`'made'`), as its owner says: `{part, key}`, `key` its canonical text;
-   * undefined when the owner says none (the whole value).
+   * undefined when the owner says none (the whole value). `'taken'`: what a
+   * step that prepares read and what else of the domain was its own while it
+   * ran (`partTaken`), for a change made meanwhile. `'over'`: the place of
+   * what it made, whatever holds it (`partOver`).
    *
-   * @param {'read'|'made'} kind
+   * @param {'read'|'made'|'taken'|'over'} kind
    * @param {string} domain
    * @param {{type: string|null, params: object|null, outcome: object|null, reads: Record<string, unknown>, before: Record<string, string>, after: Record<string, string>}} step
    * @param {string|undefined} views - the hash of the `views` value the step ran with
@@ -132,12 +136,13 @@ export function createParts({ domains, pool, catalog = null }) {
   function which(kind, domain, step, views) {
     if (!domains.has(domain)) return undefined;
     const owner = domains.owner(domain);
-    const say = kind === 'made' ? owner.partMade : owner.partRead;
+    const say = kind === 'made' ? owner.partMade : kind === 'over' ? owner.partOver ?? owner.partMade : kind === 'taken' ? owner.partTaken ?? owner.partRead : owner.partRead;
     if (typeof say !== 'function') return undefined;
     const part = say({
       type: step.type, params: step.params, outcome: step.outcome, views: valueAt(views),
       before: valueAt(step.before[domain]), after: valueAt(step.after[domain]),
       found: foundBy(step, valueAt),
+      left: other => valueAt(step.after[other]),
       // Read only by an owner whose value holds stored arrays; of an action this catalog lacks, none are known.
       get arrays() {
         return typeof step.type === 'string' && catalog !== null && catalog.has(step.type)
@@ -148,6 +153,7 @@ export function createParts({ domains, pool, catalog = null }) {
         return typeof step.type === 'string' && catalog !== null && catalog.has(step.type)
           ? genesOfStep(catalog.get(step.type), step.params, step, valueAt) : [];
       },
+      captures: typeof step.type === 'string' && catalog !== null && catalog.has(step.type) ? catalog.get(step.type).captures : [],
     });
     return part === undefined ? undefined : { part, key: JSON.stringify(part) };
   }
@@ -202,10 +208,22 @@ export function createParts({ domains, pool, catalog = null }) {
     return domains.owner(domain).part(value, which, names);
   }
 
+  /**
+   * The part `which` (an answer's `part` of `which`) in the ids the
+   * canonical form of the value under `hash` gives what the part names (its
+   * owner's `canonicalPart`): what `partIn` takes of that form. Itself for an
+   * owner whose parts name nothing by a generated id of its own value.
+   */
+  function canonicalPart(domain, which, hash) {
+    const owner = domains.owner(domain);
+    const value = valueAt(hash);
+    return typeof owner.canonicalPart !== 'function' || value === undefined ? which : owner.canonicalPart(which, value);
+  }
+
   /** `same` for two values (shapes) in hand, with the names of each one's state. */
   function sameIn(domain, a, b, of, names = undefined) {
     return sameValue(partIn(domain, a, of.part, names?.[0]), partIn(domain, b, of.part, names?.[1]));
   }
 
-  return Object.freeze({ which, same, partIn, named });
+  return Object.freeze({ which, same, partIn, canonicalPart, named });
 }

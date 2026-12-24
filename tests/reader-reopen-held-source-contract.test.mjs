@@ -22,7 +22,7 @@ function worker() {
   let id = 0;
   const call = async (method, ...args) => {
     const { reply } = await handle({ id: ++id, method, args });
-    if (reply.error) throw Object.assign(new Error(reply.error.message), { name: reply.error.name });
+    if (reply.error) throw Object.assign(new Error(reply.error.message), { name: reply.error.name, code: reply.error.code });
     return reply.result;
   };
   return { call };
@@ -46,13 +46,13 @@ test('a worker holding no dataset refuses to read one again from nothing', async
   const { call } = worker();
   await assert.rejects(
     call('open', { source: null, heldSource: true, reopen: true, cellSubset: { mode: 'all' } }),
-    /holds no dataset to read again/
+    { code: 'reader-nothing-to-reopen' }
   );
   await call('open', { source: { file: new File([bytes], 'x.h5ad', { lastModified: 1 }) } });
   await call('close');
   await assert.rejects(
     call('open', { source: null, heldSource: true, reopen: true, cellSubset: { mode: 'all' } }),
-    /holds no dataset to read again/
+    { code: 'reader-nothing-to-reopen' }
   );
 });
 
@@ -60,7 +60,7 @@ test('a picked file of no bytes is empty; one the browser cannot read is said to
   const options = { decodedChunkCacheBytes: 0 };
   await assert.rejects(
     openDatasetStore({ source: { file: new File([], 'empty.h5ad') } }, options),
-    /The selected H5AD file is empty/
+    { code: 'file-empty' }
   );
   // As a browser answers for a file it lost: no bytes, and reading fails.
   const lost = new File([], 'lost.h5ad');

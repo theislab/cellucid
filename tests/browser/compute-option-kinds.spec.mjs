@@ -24,7 +24,8 @@
  *   known length; another category clears the cell, another field keeps it
  *   and takes its category there (refused where it has none); Clear goes
  *   back to the earliest cell. Some categories of a field (terminal states):
- *   found automatically, or categories named one by one. A pseudotime: the
+ *   found automatically, or categories named one by one; while none is
+ *   checked the form says the choice is unfinished. A pseudotime: the
  *   numeric fields, Automatic first.
  * - A gene list (one gene set): left to Automatic, the set it reads drawn;
  *   genes typed or pasted, matched to the genes the context names by case,
@@ -32,10 +33,20 @@
  *   no gene is refused.
  * - Every kind `option-schema.js` knows is drawn as a control: a kind added
  *   there with no control fails here, whichever method first uses it.
+ * - Two categories compared (a condition's Reference and Test) are two
+ *   selects under their names: a field takes the category named like a
+ *   control, else the first listed, as the reference and, of two, the other
+ *   as the test; of more the test is the person's, and until it is named
+ *   nothing is handed on. What the other side holds, chosen for one,
+ *   exchanges the two.
  * - A list of numbers (Leiden's resolutions) is typed in one box, apart by
  *   commas or spaces, or filled by its preset (Ladder); one the option
  *   refuses is marked with why and kept out of the record; the one value it
  *   stands for (Resolution) is hidden while a list is given.
+ * - While a box shows a number its option refuses, `holdRun` keeps Run from
+ *   starting with the one before and takes the keyboard there; what the box
+ *   cannot read is never taken for an emptied box; a comma is thousands or a
+ *   decimal by what the option can hold.
  *
  * The context stands in for the row's (`app/compute/ui/family-row.js`): its
  * lists are fixed here, since what is shown is the form's rule, not the
@@ -55,7 +66,8 @@ import { lookAt } from './helpers/walk.mjs';
  */
 const drawForm = page => page.evaluate(async () => {
   const { renderOptionsForm } = await import('/assets/js/app/analysis/ui/components/render-options-form.js');
-  const { defineMethod, sharedTipKey } = await import('/assets/js/app/compute/methods/define-method.js');
+  const { sharedTipKey } = await import('/assets/js/app/compute/methods/define-method.js');
+  const { defineExample } = await import('/tests/helpers/define-example.mjs');
   const { EXAMPLE_SPEC } = await import('/tests/helpers/compute-example-method.mjs');
   const { optionParamSchema } = await import('/assets/js/app/actions/definitions/analysis.js');
   const { schemaProblem } = await import('/assets/js/app/actions/schema.js');
@@ -63,7 +75,7 @@ const drawForm = page => page.evaluate(async () => {
 
   const families = record => (record.matrix === 'raw' ? { mt: 15, ribo: 1234 } : { mt: 13, ribo: 0 });
   // The example's own options with tips the app has, a segmented choice and a family the data can rule out.
-  const method = defineMethod({
+  const method = defineExample({
     ...EXAMPLE_SPEC,
     options: [
       ...EXAMPLE_SPEC.options.map(option => {
@@ -89,7 +101,7 @@ const drawForm = page => page.evaluate(async () => {
   const heard = { picks: 0, pick: null };
   const base = {
     holdsCounts: true,
-    cellsChoices: () => ({ pages: [], fields: ['cell_type', 'sample'] }),
+    cellsChoices: () => ({ pages: [], fields: [{ value: 'cell_type', label: 'cell_type' }, { value: 'sample', label: 'sample' }] }),
     categoriesOf: groups,
     matrixChoices: () => ({
       automatic: 'Automatic: layers[\'counts\']',
@@ -158,7 +170,7 @@ const drawForm = page => page.evaluate(async () => {
     },
     // What a dispatch checks first: each parameter against its action schema, then the method's own options.
     dispatchProblems(record) {
-      const problems = method.options.entries.map(entry => schemaProblem(optionParamSchema(entry, { labelled: false }), record[entry.key], entry.key)).filter(problem => problem !== null);
+      const problems = method.options.entries.map(entry => schemaProblem(optionParamSchema(entry, { labelled: false }), record[entry.key], entry.key)?.message ?? null).filter(problem => problem !== null);
       return [...problems, ...method.options.validate(record, context).errors];
     },
   };
@@ -221,7 +233,7 @@ test('the controls of a matrix, a labeling, a gene column and a result offer wha
   const matrix = form.getByRole('combobox', { name: 'Matrix', exact: true });
   expect(await optionTexts(matrix)).toEqual([['', 'Automatic: layers[\'counts\']', false], ['X', 'X', false], ['layer:counts', 'layers[\'counts\']', false], ['raw', 'raw.X', false]]);
   await matrix.selectOption('raw');
-  expect(await optionTexts(genes)).toEqual([['', 'Automatic: highly_variable', false], ['highly_variable', 'highly_variable', false], ['hv_mine', 'hv_mine (missing)', false]]);
+  expect(await optionTexts(genes)).toEqual([['', 'Automatic: highly_variable', false], ['highly_variable', 'highly_variable', false], ['hv_mine', 'hv_mine', false]]);
   await expect(genes).toHaveValue('hv_mine');
   await expect(genes).toHaveAttribute('aria-invalid', 'true');
   await form.getByRole('button', { name: 'Ribosomal (1,234)' }).click();
@@ -289,7 +301,7 @@ test('a labeling a person must name asks for one, its explicit none a choice bes
     host.append(form.root);
     window.__samples = {
       form,
-      problems: record => [schemaProblem(optionParamSchema(schema.entry('batch_key'), { labelled: false }), record.batch_key, 'batch_key'), ...schema.validate(record, context).errors].filter(problem => problem !== null),
+      problems: record => [schemaProblem(optionParamSchema(schema.entry('batch_key'), { labelled: false }), record.batch_key, 'batch_key')?.message ?? null, ...schema.validate(record, context).errors].filter(problem => problem !== null),
     };
   });
   const form = page.locator('.compute-family[data-family="samples"]');
@@ -354,7 +366,7 @@ test('several labelings: one select as a labeling\'s, each field a list of one, 
     window.__carried = {
       form,
       context,
-      problems: record => [schemaProblem(optionParamSchema(schema.entry('labels'), { labelled: false }), record.labels, 'labels'), ...schema.validate(record, context).errors].filter(problem => problem !== null),
+      problems: record => [schemaProblem(optionParamSchema(schema.entry('labels'), { labelled: false }), record.labels, 'labels')?.message ?? null, ...schema.validate(record, context).errors].filter(problem => problem !== null),
     };
   });
   const form = page.locator('.compute-family[data-family="carried"]');
@@ -410,9 +422,74 @@ test('several labelings: one select as a labeling\'s, each field a list of one, 
   await page.evaluate(() => window.__carried.form.setValue({ labels: null }));
   await expect(select).toHaveValue('');
   await look(page, testInfo, 'option-kinds-labelings-automatic', 'clustering', at);
+
+  // Fields a person must name (a correction's batches): Choose… until one is, never one chosen for them, by the select or
+  // by Several…, whose fields all start off.
+  await page.evaluate(async () => {
+    const { renderOptionsForm } = await import('/assets/js/app/analysis/ui/components/render-options-form.js');
+    const { defineOptions } = await import('/assets/js/app/analysis/options/option-schema.js');
+    const { sharedTipKey } = await import('/assets/js/app/compute/methods/define-method.js');
+    const schema = defineOptions({
+      id: 'batches', groups: [],
+      options: [{ key: 'batch_key', kind: 'labelings', required: true, label: 'Batch fields', tip: sharedTipKey('cells'), group: 'essentials', default: null }],
+    });
+    const form = renderOptionsForm({ schema, value: schema.defaults(), context: { ...window.__carried.context, labelingChoices: () => ({ ...window.__carried.context.labelingChoices(), reads: null }) } });
+    window.__carried.form.root.replaceWith(form.root);
+    window.__carried = { ...window.__carried, form, problems: record => schema.validate(record, window.__carried.context).errors };
+  });
+  const batches = form.getByRole('combobox', { name: 'Batch fields', exact: true });
+  const fields = form.getByRole('group', { name: 'Batch fields' });
+  const field = name => fields.getByRole('button', { name, exact: true });
+  const chosen = () => page.evaluate(() => window.__carried.form.getValue().batch_key);
+  expect((await optionTexts(batches))[0]).toEqual(['', 'Choose…', true]);
+  expect(await problems()).toEqual(['Batch fields are needed: one categorical field or more']);
+  await batches.selectOption({ label: 'Several…' });
+  await expect(batches).toHaveValue(SEVERAL);
+  await expect(fields).toBeVisible();
+  for (const name of ['cell_type', 'coarse', 'sample']) await expect(field(name)).toHaveAttribute('aria-pressed', 'false');
+  expect(await chosen()).toBeNull();
+  await look(page, testInfo, 'option-kinds-labelings-required', 'clustering', at);
+  await field('sample').click();
+  await field('coarse').click();
+  expect(await chosen()).toEqual(['sample', 'coarse']);
+  expect(await problems()).toEqual([]);
+  await batches.selectOption('sample');
+  expect(await chosen()).toEqual(['sample']);
+  await expect(fields).toBeHidden();
+
+  // Fields of which none is read when none is named (`automatic: 'none'`): none at first, and Several… opens with none on.
+  await page.evaluate(async () => {
+    const { renderOptionsForm } = await import('/assets/js/app/analysis/ui/components/render-options-form.js');
+    const { defineOptions } = await import('/assets/js/app/analysis/options/option-schema.js');
+    const { sharedTipKey } = await import('/assets/js/app/compute/methods/define-method.js');
+    const schema = defineOptions({
+      id: 'kept', groups: [],
+      options: [{ key: 'kept', kind: 'labelings', automatic: 'none', label: 'Kept fields', tip: sharedTipKey('cells'), group: 'essentials', default: null }],
+    });
+    const form = renderOptionsForm({ schema, value: schema.defaults(), context: { ...window.__carried.context, labelingChoices: () => ({ ...window.__carried.context.labelingChoices(), automatic: 'Automatic: no field', reads: null }) } });
+    window.__carried.form.root.replaceWith(form.root);
+    window.__carried = { ...window.__carried, form, problems: record => schema.validate(record, window.__carried.context).errors };
+  });
+  const keptSelect = form.getByRole('combobox', { name: 'Kept fields', exact: true });
+  const keptFields = form.getByRole('group', { name: 'Kept fields' });
+  const held = () => page.evaluate(() => window.__carried.form.getValue().kept);
+  expect((await optionTexts(keptSelect))[0]).toEqual(['', 'Automatic: no field', false]);
+  expect(await problems()).toEqual([]);
+  await keptSelect.selectOption({ label: 'Several…' });
+  for (const name of ['cell_type', 'coarse', 'sample']) await expect(keptFields.getByRole('button', { name, exact: true })).toHaveAttribute('aria-pressed', 'false');
+  expect(await held()).toBeNull();
+  await keptFields.getByRole('button', { name: 'coarse', exact: true }).click();
+  expect(await held()).toEqual(['coarse']);
+  // The one field on, chosen in the select: the same list of one, its toggles closed.
+  await keptSelect.selectOption('coarse');
+  await expect(keptFields).toBeHidden();
+  expect(await held()).toEqual(['coarse']);
+  await keptSelect.selectOption({ label: 'Automatic: no field' });
+  expect(await held()).toBeNull();
+  expect(await problems()).toEqual([]);
 });
 
-test('every option kind the schema knows is drawn as a control a person can reach', async ({ page }) => {
+test('every option kind the schema knows is drawn as a control a person can reach, but the order a legend sets, which is not shown; a choice of cells as any value of it reads', async ({ page }) => {
   await openPlotHarness(page);
   const drawn = await page.evaluate(async () => {
     const { OPTION_KINDS, defineOptions } = await import('/assets/js/app/analysis/options/option-schema.js');
@@ -423,7 +500,8 @@ test('every option kind the schema knows is drawn as a control a person can reac
       select: { choices: two, default: 'a' }, segmented: { choices: two, default: 'a' }, flags: { choices: two, default: [] },
       number: { default: 1 }, boolean: { default: false }, text: { default: '' }, groups: { default: { mode: 'all' } },
       'gene-sets': { default: [] }, variable: { types: ['continuous_obs'], default: null }, cells: { default: 'all' },
-      labeling: { automatic: 'sample', default: null }, labelings: { automatic: 'cluster', default: null }, numbers: { nullable: true, default: null },
+      labeling: { automatic: 'sample', default: null }, labelings: { automatic: 'cluster', default: null }, numbers: { nullable: true, default: null }, fields: { default: [] },
+      library: { accepts: 'gene-sets', default: null }, order: { orderOf: 'labeling', defaultText: 'As the legend lists them', default: null },
     };
     const schema = defineOptions({
       id: 'every-kind', groups: [],
@@ -432,22 +510,29 @@ test('every option kind the schema knows is drawn as a control a person can reac
     // The context each kind asks: a kind whose call is missing here throws, naming it, and fails the test.
     const context = {
       groupsFor: () => [], minCellsFor: () => 0, getGenes: () => [], getMarkerSets: () => [], getNotebookSets: () => [],
-      cellsChoices: () => ({ pages: [], fields: [] }), categoriesOf: () => [],
-      labelingCategories: () => [], defaultCategoricalField: () => null,
+      cellsChoices: () => ({ pages: ['Page 1'], fields: [] }), categoriesOf: () => [],
+      labelingCategories: () => [], referenceAmong: () => 0, defaultCategoricalField: () => null, numericFields: () => ['age'],
       cellOf: () => ({ open: false, categoryIn: () => null }), cellName: async () => null, cellsNamed: async () => [],
       pickCell: () => ({ cancel() {} }), pickCellUnavailable: () => null,
       createVariableControl: () => { const root = document.createElement('div'); root.append(document.createElement('select')); return { root, set() {} }; },
       createDatasetControl: () => { const root = document.createElement('div'); root.append(document.createElement('input')); return { root, set() {}, markInvalid() {}, focus() {}, destroy() {} }; },
+      heldResultChoices: () => ({ automatic: 'No result yet', reads: null, choices: [] }),
       ...Object.fromEntries(Object.values(DATA_CHOICES).map(call => [call, () => ({ automatic: 'Automatic', choices: [] })])),
     };
     const form = renderOptionsForm({ schema, value: schema.defaults(), context });
     document.querySelector('#plot-host').append(form.root);
-    return Object.fromEntries(OPTION_KINDS.map(kind => {
+    const how = Object.fromEntries(OPTION_KINDS.map(kind => {
       const block = form.root.querySelector(`[data-option="${kind}"]`);
-      return [kind, block === null ? 'no block' : block.querySelector('select, input, button, textarea') === null ? 'no control' : 'drawn'];
+      return [kind, block === null ? 'no block' : block.hidden ? 'hidden' : block.querySelector('select, input, button, textarea') === null ? 'no control' : 'drawn'];
     }));
+    const cells = ['page:Page 1', 'visible:page:Page 1', 'all:page:Page 1', 'visible'].map(value => {
+      form.setValue({ ...form.getValue(), cells: value });
+      return form.root.querySelector('[data-option="cells"] select').selectedOptions[0]?.textContent;
+    });
+    return { how, cells };
   });
-  expect(Object.entries(drawn).filter(([, how]) => how !== 'drawn')).toEqual([]);
+  expect(Object.entries(drawn.how).filter(([, how]) => how !== 'drawn')).toEqual([['order', 'hidden']]);
+  expect(drawn.cells).toEqual(['Page: Page 1', 'Page: Page 1, the visible cells', 'Page: Page 1, every cell', 'Visible cells']);
 });
 
 test('a gene list is one set: left to Automatic it is drawn as the set it reads; genes typed are matched by case and those not found marked; a built-in set takes its place; a set of no gene is refused', async ({ page }, testInfo) => {
@@ -534,6 +619,11 @@ test('a list of numbers is typed apart by commas or filled by its preset, refuse
     expect(await box.getAttribute('title')).toMatch(/^(Each of resolutions|Resolutions) /);
     expect(await held()).toEqual([2, 0.5, 1]);
   }
+  // The list the record kept, typed again over a refused one, is refused no more.
+  await box.fill('2, 0.5, 1');
+  await box.press('Tab');
+  await expect(box).not.toHaveAttribute('aria-invalid', 'true');
+  expect(await held()).toEqual([2, 0.5, 1]);
 
   // The preset fills the ladder in one press; emptied, the one resolution is back.
   await list.getByRole('button', { name: /^Resolutions: Ladder/ }).click();
@@ -544,6 +634,140 @@ test('a list of numbers is typed apart by commas or filled by its preset, refuse
   await box.press('Tab');
   expect(await held()).toBeNull();
   await expect(one).toBeVisible();
+});
+
+test('two categories compared are named as Reference and Test: the one named like a control is the reference, else the first listed, of more than two the test is chosen, and one side takes what the other holds by exchanging them', async ({ page }) => {
+  await openPlotHarness(page);
+  await page.evaluate(async () => {
+    const { defineOptions } = await import('/assets/js/app/analysis/options/option-schema.js');
+    const { renderOptionsForm } = await import('/assets/js/app/analysis/ui/components/render-options-form.js');
+    const { referenceAmong } = await import('/assets/js/app/utils/field-roles.js');
+    const schema = defineOptions({ id: 'two-compared', groups: [], options: [{ key: 'condition', kind: 'comparison', label: 'Condition', tip: 'compute-cells', group: 'essentials', default: null }] });
+    const named = names => names.map(name => ({ id: name, name, count: 10, color: null }));
+    // As each field's legend lists them; `dose` is counted a moment after it is chosen.
+    const listed = { condition: named(['stimulated', 'control']), stage: named(['healthy', 'mild', 'severe']), dose: [] };
+    const records = [];
+    const context = { labelingCategories: field => listed[field], referenceAmong: (_field, names) => referenceAmong(names), labelingChoices: () => ({ automatic: null, choices: Object.keys(listed).map(value => ({ value, label: value })) }) };
+    const form = renderOptionsForm({ schema, value: schema.defaults(), context, onChange: record => records.push(record.condition) });
+    document.querySelector('#plot-host').append(form.root);
+    window.__two = { form, records, counted(field, names) { listed[field] = named(names); form.setContext({ ...context }); } };
+  });
+  const [field, reference, compared] = ['Condition', 'Reference', 'Test'].map(name => page.getByRole('combobox', { name, exact: true }));
+  const held = () => page.evaluate(() => window.__two.form.getValue().condition);
+  await expect(field).toBeVisible();
+  await expect(reference).toBeHidden();
+  expect(await held()).toBeNull();
+
+  // Two categories: the control is what the other is over though it is listed second, said by the form before anything else is chosen.
+  await field.selectOption('condition');
+  await expect(reference).toHaveValue('control');
+  await expect(compared).toHaveValue('stimulated');
+  expect(await held()).toEqual({ field: 'condition', reference: 'control', test: 'stimulated' });
+  // The other way round, in one choice of either side.
+  await reference.selectOption('stimulated');
+  await expect(compared).toHaveValue('control');
+  expect(await held()).toEqual({ field: 'condition', reference: 'stimulated', test: 'control' });
+
+  // Three: the test is asked for, and the record keeps what it held until it is.
+  await field.selectOption('stage');
+  await expect(reference).toHaveValue('healthy');
+  await expect(compared.locator('option:checked')).toHaveText('Choose…');
+  expect(await held()).toEqual({ field: 'condition', reference: 'stimulated', test: 'control' });
+  await compared.selectOption('severe');
+  expect(await held()).toEqual({ field: 'stage', reference: 'healthy', test: 'severe' });
+
+  // Categories still counted when the field is chosen fill the sides once they are here; no name says which, so the first listed.
+  await field.selectOption('dose');
+  await expect(reference.locator('option:checked')).toHaveText('Reading…');
+  await page.evaluate(() => window.__two.counted('dose', ['low', 'high']));
+  await expect(reference).toHaveValue('low');
+  expect(await held()).toEqual({ field: 'dose', reference: 'low', test: 'high' });
+  const [there, back, severe, high] = [
+    { field: 'condition', reference: 'control', test: 'stimulated' }, { field: 'condition', reference: 'stimulated', test: 'control' },
+    { field: 'stage', reference: 'healthy', test: 'severe' }, { field: 'dose', reference: 'low', test: 'high' },
+  ];
+  expect(await page.evaluate(() => window.__two.records), 'while a side is open the caller is told, with the comparison before it').toEqual([there, back, back, severe, severe, high]);
+});
+
+test('a number its box cannot take holds Run and gets the keyboard, never read as nothing or as another number; another option\'s change can make it right', async ({ page }) => {
+  await openPlotHarness(page);
+  await page.evaluate(async () => {
+    const { defineOptions } = await import('/assets/js/app/analysis/options/option-schema.js');
+    const { renderOptionsForm } = await import('/assets/js/app/analysis/ui/components/render-options-form.js');
+    const number = { kind: 'number', tip: 'compute-cells', group: 'limits' };
+    const schema = defineOptions({
+      id: 'typed-numbers', groups: [{ id: 'limits', title: 'Limits' }],
+      options: [
+        { ...number, key: 'kept', label: 'Kept', integer: true, min: 1, nullable: true, default: null },
+        { ...number, key: 'share', label: 'Share', min: 0, max: 100, default: 5 },
+        { ...number, key: 'total', label: 'Total', min: 0, max: 1e6, default: 5 },
+        { ...number, key: 'rate', label: 'Rate', min: 0, default: 5 },
+        { ...number, key: 'most', label: 'Most', integer: true, min: 1, default: 20, check: (value, record) => (value < record.share ? 'Most must not be under Share' : null) },
+      ],
+    });
+    window.__told = 0;
+    const form = renderOptionsForm({ schema, value: schema.defaults(), context: {}, onRefused: () => { window.__told += 1; } });
+    const host = document.querySelector('#plot-host');
+    // The host is as wide as its plot, and the form as its container: a sidebar's width is given.
+    host.style.width = '300px';
+    host.append(form.root);
+    window.__typed = form;
+  });
+  const box = key => page.locator(`[data-option="${key}"] input`);
+  const type = async (key, text) => {
+    await box(key).fill('');
+    await box(key).pressSequentially(text);
+    await box(key).press('Tab');
+  };
+  const held = () => page.evaluate(() => window.__typed.getValue());
+  const refused = () => page.evaluate(() => window.__typed.refused());
+  const more = page.getByRole('button', { name: 'More options' });
+  await more.click();
+  await page.getByRole('button', { name: 'Limits' }).click();
+  expect(await page.evaluate(() => window.__typed.holdRun())).toBe(false);
+
+  // A comma is what the option can hold says it is, and the box shows the number taken.
+  await type('share', '1,250');
+  await type('total', '1,250');
+  expect(await held()).toMatchObject({ share: 1.25, total: 1250 });
+  await expect(box('total')).toHaveValue('1250');
+  await type('rate', '1,250');
+  expect(await refused()).toEqual({ key: 'rate', reason: 'Rate must be a number, typed without a thousands separator' });
+  expect((await held()).rate).toBe(5);
+
+  // Run waits, and the keyboard is in the box, whose disclosures open and which says why.
+  await more.click();
+  await expect(box('rate')).toBeHidden();
+  expect(await page.evaluate(() => window.__typed.holdRun())).toBe(true);
+  await expect(box('rate')).toBeVisible();
+  await expect(box('rate')).toBeFocused();
+  expect(await box('rate').evaluate(input => input.validationMessage)).toBe('Rate must be a number, typed without a thousands separator');
+  await type('rate', '1.25');
+  expect(await refused()).toBeNull();
+  expect(await box('rate').evaluate(input => input.validity.valid)).toBe(true);
+  expect(await page.evaluate(() => window.__told)).toBe(2);
+
+  // An engine that does not read "10,000" in a number box says so; none takes it for an emptied box, which is nothing.
+  await type('kept', '10,000');
+  expect((await refused())?.key === 'kept' || (await held()).kept === 10_000).toBe(true);
+  await type('kept', '');
+  expect(await refused()).toBeNull();
+  expect((await held()).kept).toBeNull();
+  await type('kept', '7');
+  expect((await held()).kept).toBe(7);
+  await type('kept', '');
+  expect(await held()).toMatchObject({ kept: null });
+
+  // Refused beside one option, right beside another value of it.
+  await type('share', '15');
+  await type('most', '10');
+  expect((await refused()).reason).toBe('Most must not be under Share');
+  expect(await page.evaluate(() => window.__typed.holdRun())).toBe(true);
+  await type('share', '8');
+  expect(await refused()).toBeNull();
+  expect(await held()).toMatchObject({ share: 8, most: 10 });
+  await expect(box('most')).not.toHaveAttribute('aria-invalid', 'true');
+  expect(await box('most').evaluate(input => input.validity.valid)).toBe(true);
 });
 
 test('a root is a category\'s earliest cell, a cell picked on the plot or one found by its name; terminal states are found or named; a pseudotime is a numeric field', async ({ page }, testInfo) => {
@@ -664,6 +888,8 @@ test('a root is a category\'s earliest cell, a cell picked on the plot or one fo
     const states = form.locator('[data-option="terminal_states"]');
     await expect(states.getByRole('combobox', { name: 'Terminal states: field' })).toHaveValue('sample');
     expect(await value('terminal_states')).toBeNull();
+    const unfinished = () => page.evaluate(() => window.__optionKinds.form.unfinished());
+    expect(await unfinished()).toEqual({ key: 'terminal_states', field: 'sample' });
     // The list opens with the cursor in its search, and what is typed in the task that opened it (a tool, an agent,
     // a fast typist) stays there once the list has finished opening (its `toggle` event, a task later).
     const typed = await states.locator('.group-picker-toggle').evaluate(async toggle => {
@@ -683,6 +909,7 @@ test('a root is a category\'s earliest cell, a cell picked on the plot or one fo
     const s1 = page.getByRole('checkbox', { name: /^s1/ });
     await s1.check();
     expect(await value('terminal_states')).toEqual({ field: 'sample', categories: ['s1'] });
+    expect(await unfinished()).toBeNull();
     await page.getByRole('checkbox', { name: /^s2/ }).check();
     expect(await value('terminal_states')).toEqual({ field: 'sample', categories: ['s1', 's2'] });
     await s1.uncheck();
@@ -691,9 +918,11 @@ test('a root is a category\'s earliest cell, a cell picked on the plot or one fo
     await page.keyboard.press('Escape');
     // None named: the field stays open, waiting for one.
     await expect(which).toHaveValue('categories');
+    expect(await unfinished()).toEqual({ key: 'terminal_states', field: 'sample' });
     await which.selectOption('found');
     await expect(states.locator('.options-categories')).toBeHidden();
     expect(await value('terminal_states')).toBeNull();
+    expect(await unfinished()).toBeNull();
   });
 
   await test.step('a pseudotime: Automatic first, then the numeric fields, the computed ones under their heading', async () => {

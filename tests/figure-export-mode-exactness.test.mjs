@@ -34,6 +34,7 @@ function baseRequest(overrides = {}) {
     centroidLabelFontSizePx: 12,
     crop: null,
     showOrientation: true,
+    sizeOf: 'plot',
     depthSort3d: true,
     emphasizeSelection: false,
     selectionMutedOpacity: 0.15,
@@ -45,7 +46,7 @@ function baseRequest(overrides = {}) {
   };
 }
 
-test('PNG requests carry no invented SVG strategy', () => {
+test('PNG requests carry no invented strategy', () => {
   const single = baseRequest({ format: 'png', dpi: 300 });
   assert.equal(assertFigureExportSingleRequest(single), single);
 
@@ -62,7 +63,7 @@ test('PNG requests carry no invented SVG strategy', () => {
       ...single,
       strategy: 'hybrid',
     }),
-    /PNG.*strategy|strategy.*PNG/i
+    { code: 'figure-svg-strategy-unused' }
   );
 });
 
@@ -83,7 +84,7 @@ test('figure-export requests require one exact AbortSignal owner', () => {
   ]) {
     assert.throws(
       () => assertFigureExportSingleRequest({ ...exact, signal }),
-      /signal.*AbortSignal|AbortSignal.*signal/i
+      { code: 'abort-signal' }
     );
   }
 });
@@ -104,15 +105,15 @@ test('SVG requests require one exact, explicit strategy', () => {
   });
   assert.equal(assertFigureExportSingleRequest(optimized), optimized);
 
-  for (const invalid of [
-    baseRequest({ format: 'svg', dpi: null }),
-    baseRequest({ format: 'svg', dpi: null, strategy: 'ask' }),
-    baseRequest({ format: 'svg', dpi: null, strategy: 'hybrid', optimizedTargetCount: 100_000 }),
-    baseRequest({ format: 'svg', dpi: null, strategy: 'optimized-vector' }),
+  for (const [invalid, code] of [
+    [{ format: 'svg', dpi: null }, 'figure-svg-strategy'],
+    [{ format: 'svg', dpi: null, strategy: 'ask' }, 'figure-svg-strategy'],
+    [{ format: 'svg', dpi: null, strategy: 'hybrid', optimizedTargetCount: 100_000 }, 'figure-optimized-count-unused'],
+    [{ format: 'svg', dpi: null, strategy: 'optimized-vector' }, 'figure-whole-number'],
   ]) {
     assert.throws(
-      () => assertFigureExportSingleRequest(invalid),
-      /strategy|optimizedTargetCount/i
+      () => assertFigureExportSingleRequest(baseRequest(invalid)),
+      { code }
     );
   }
 
@@ -123,7 +124,7 @@ test('SVG requests require one exact, explicit strategy', () => {
         { format: 'png', dpi: 300 },
       ],
     })),
-    /strategy/i
+    { code: 'figure-svg-strategy' }
   );
 
   assert.throws(
@@ -131,7 +132,7 @@ test('SVG requests require one exact, explicit strategy', () => {
       ...fullVector,
       dpi: 300,
     }),
-    /dpi.*null|SVG.*dpi/i
+    { code: 'figure-dpi-unused' }
   );
 });
 
@@ -271,13 +272,13 @@ test('batch ZIP rejects invalid or unreadable staging atomically', async () => {
       { filename: 'duplicate.svg', blob: new Blob(['a']) },
       { filename: 'duplicate.svg', blob: new Blob(['b']) },
     ]),
-    /duplicate filename/
+    { code: 'figure-zip-name-twice' }
   );
   await assert.rejects(
     createFigureExportZip([
       { filename: 'single.svg', blob: new Blob(['a']) },
     ]),
-    /at least two staged artifacts/
+    { code: 'figure-zip-too-few' }
   );
 });
 
@@ -308,6 +309,6 @@ test('PNG metadata is embedded exactly and an invalid PNG is refused', async () 
       new Blob(['not a png'], { type: 'image/png' }),
       { text: { Comment: 'must fail' }, dpi: 300 }
     ),
-    /invalid PNG signature/i
+    { code: 'png-signature' }
   );
 });

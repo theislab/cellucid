@@ -48,16 +48,15 @@
  * (`releaseVertexAttribute`), so its vertex arrays never hold a store a
  * later pass writes.
  *
- * Errors are read once a chunk (once a write up to `GATHER_CHUNK_POINTS`
- * points), after its passes and before the next chunk allocates: a pass
- * that fails is never a silent no-op, and its error never reaches the next
- * allocation's check under that allocation's name. A write whose passes
- * raised an error is run once more with every call checked, so the error
- * names the call, the pass and the segment that raised it. A write made
- * often (highlight words, a band of a draw order adopted a frame at a time)
- * passes `onError` instead: its last chunk is checked in a later frame,
- * once the GPU has run it (`deferWebGLErrorCheck`), so the read waits for
- * nothing, and a failure reaches `onError` named the same way.
+ * A write reads its errors once, after its last pass: a pass that fails is
+ * never a silent no-op. A write whose passes raised an error is run
+ * once more with every call checked, so the error names the call, the pass
+ * and the segment that raised it. A write made while the person waits
+ * (colors, highlight words, a band of a draw order adopted a frame at a
+ * time) passes `onError` instead: it is checked in a later frame, once the
+ * GPU has run it (`deferWebGLErrorCheck`), so the page never waits for the
+ * GPU to take the words in, and a failure reaches `onError` named the same
+ * way.
  */
 
 import {
@@ -77,6 +76,7 @@ import {
   drainWebGLErrors,
 } from '../gl-errors.js';
 import { glStateOf } from '../gl-state-shadow.js';
+import { ContractError } from '../../utils/errors.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { PointStore, forEachSegmentRange, requireStoreSegments } from './point-store-segments.js';
 import {
@@ -238,7 +238,7 @@ export class GpuPermuter {
    */
   constructor(gl, allocateGpu = null, { chunkPoints = GATHER_CHUNK_POINTS } = {}) {
     if (!Number.isSafeInteger(chunkPoints) || chunkPoints <= 0 || chunkPoints > MAX_VERTICES_PER_DRAW) {
-      throw new RangeError(`GPU permute chunks hold 1 to ${MAX_VERTICES_PER_DRAW} points, not ${chunkPoints}.`);
+      throw Object.assign(new RangeError(`GPU permute chunks hold 1 to ${MAX_VERTICES_PER_DRAW} points, not ${chunkPoints}.`), { code: 'gpu-permute-chunk-points' });
     }
     this.gl = gl;
     this._allocateGpu = allocateGpu;
@@ -258,8 +258,6 @@ export class GpuPermuter {
     // The write being run again call by call to name a failed call
     // (`_checkedWrite`), else null.
     this._callCheck = null;
-    // Whether the write running checks its last chunk later (`onError`).
-    this._deferRead = false;
   }
 
   /**
@@ -279,37 +277,66 @@ export class GpuPermuter {
    *   words in page memory as `page`.
    * @param {{texture: WebGLTexture, plan: object}} order - A linear R32UI texture.
    * @param {1|2|3} wordsPerPoint
+   * @param {{onError?: ((error: Error) => void)|null}} [options] - `onError`:
+   *   check the write in a later frame instead of now (see the module
+   *   comment), and report a failure there.
    */
-  writeWords(target, source, order, wordsPerPoint) {
+  writeWords(target, source, order, wordsPerPoint, { onError = null } = {}) {
     requireOrder(order);
     if (!WORD_VS[wordsPerPoint]) {
-      throw new RangeError(`GPU permute writes 1, 2 or 3 words a point, not ${wordsPerPoint}.`);
+      throw Object.assign(new RangeError(`GPU permute writes 1, 2 or 3 words a point, not ${wordsPerPoint}.`), { code: 'gpu-permute-point-words' });
     }
     const words = ArrayBuffer.isView(source) ? source.length : requireBufferSource(source);
     const count = words / wordsPerPoint;
     const ranges = targetRanges(requireStoreSegments(target, count), wordsPerPoint, this._chunkPoints);
     const chunk = this._chunkPoints;
     const what = `GPU permute write of ${formatCountOf(count, 'point')} (${formatCountOf(wordsPerPoint, 'word')} a point)`;
+    if (count === 0) return;
+    const checks = {
+      ranges,
+      onError,
+      // A store gathered in place is its own source: never run again.
+      inputs: ArrayBuffer.isView(source) ? [...ranges.map(range => range.buffer), order.texture] : null,
+    };
     if (count <= chunk) {
-      this._checkedWrite(what, () => this._gatherChunk(wordsPerPoint, ranges, order, source, 0, count, null));
+      this._checkedWrite(what, () => this._withSource(words, onError, () => {
+        this._gatherChunk(wordsPerPoint, ranges, order, source, 0, count, null);
+      }), checks);
       return;
     }
     const page = ArrayBuffer.isView(source) ? source : source.page;
     if (!(page instanceof Uint32Array) || page.length !== words) {
-      throw new TypeError(
+      throw new ContractError(
+        'gpu-permute-page-words',
         `GPU permute gathers more than ${formatCountOf(chunk, 'point')} from page memory, one chunk at a time; the source words must be given there.`
       );
     }
-    this._checkedWrite(what, () => this._withScratch(ranges, scratch => {
-      for (let first = 0; first < count; first += chunk) {
-        const end = Math.min(count, first + chunk);
-        this._gatherChunk(
-          wordsPerPoint, ranges, order,
-          page.subarray(first * wordsPerPoint, end * wordsPerPoint),
-          first, end, first > 0 ? scratch : null
-        );
+    this._checkedWrite(what, () => this._gatherByChunks(page, 0, count, ranges, order, wordsPerPoint, onError), {
+      ...checks,
+      inputs: [...ranges.map(range => range.buffer), order.texture],
+    });
+  }
+
+  /**
+   * Gather points `[first, end)`, whose words are `page`, one chunk of
+   * points at a time, through one scratch store made for the whole write. Each
+   * chunk has a source texture of its own: words written into one the GPU
+   * still reads for the chunk before would hold the page until it has.
+   * @private
+   */
+  _gatherByChunks(page, first, end, ranges, order, wordsPerPoint, onError) {
+    const chunk = this._chunkPoints;
+    const gather = scratch => {
+      for (let from = first; from < end; from += chunk) {
+        const to = Math.min(end, from + chunk);
+        const source = page.subarray((from - first) * wordsPerPoint, (to - first) * wordsPerPoint);
+        this._withSource(source.length, onError, () => {
+          this._gatherChunk(wordsPerPoint, ranges, order, source, from, to, from > first ? scratch : null);
+        });
       }
-    }));
+    };
+    if (end - first > chunk) this._withScratch(ranges, onError, gather);
+    else gather(null);
   }
 
   /**
@@ -335,22 +362,21 @@ export class GpuPermuter {
   writeWordsRange(target, firstSlot, endSlot, source, order, wordsPerPoint, { onError = null, readAfter = null } = {}) {
     requireOrder(order);
     if (!WORD_VS[wordsPerPoint]) {
-      throw new RangeError(`GPU permute writes 1, 2 or 3 words a point, not ${wordsPerPoint}.`);
+      throw Object.assign(new RangeError(`GPU permute writes 1, 2 or 3 words a point, not ${wordsPerPoint}.`), { code: 'gpu-permute-point-words' });
     }
     const segments = target instanceof PointStore ? target.segments : target;
     const slots = segments.reduce((sum, segment) => sum + segment.count, 0);
     if (!(Number.isSafeInteger(firstSlot) && Number.isSafeInteger(endSlot) && firstSlot >= 0 && endSlot >= firstSlot && endSlot <= slots)) {
-      throw new RangeError(`GPU permute writes slots [${firstSlot}, ${endSlot}) of a store of ${formatCountOf(slots, 'slot')}.`);
+      throw Object.assign(new RangeError(`GPU permute writes slots [${firstSlot}, ${endSlot}) of a store of ${formatCountOf(slots, 'slot')}.`), { code: 'gpu-permute-slot-range' });
     }
     const fromStore = !ArrayBuffer.isView(source);
     if (fromStore
       ? !(source?.buffer && endSlot - firstSlot <= this._chunkPoints)
       : !(source instanceof Uint32Array) || source.length !== (endSlot - firstSlot) * wordsPerPoint) {
-      throw new TypeError(`GPU permute needs the ${formatCountOf((endSlot - firstSlot) * wordsPerPoint, 'word')} of the points it gathers, in page memory or (up to a chunk) in the store itself.`);
+      throw new ContractError('gpu-permute-source-words', `GPU permute needs the ${formatCountOf((endSlot - firstSlot) * wordsPerPoint, 'word')} of the points it gathers, in page memory or (up to a chunk) in the store itself.`);
     }
     if (endSlot === firstSlot) return;
     const ranges = targetRanges(requireStoreSegments(target, slots), wordsPerPoint, this._chunkPoints, firstSlot, endSlot);
-    const chunk = this._chunkPoints;
     const what = `GPU permute write of slots [${firstSlot}, ${endSlot}) (${formatCountOf(wordsPerPoint, 'word')} a point)`;
     if (fromStore) {
       // The band's own slots, still in rank order, copied on the GPU into the
@@ -358,25 +384,17 @@ export class GpuPermuter {
       // the page uploads nothing.
       // Its source is its own target: run again it would gather words it
       // already gathered, so a deferred check never runs it again.
-      this._checkedWrite(what, () => this._gatherChunk(wordsPerPoint, ranges, order, {
+      const words = (endSlot - firstSlot) * wordsPerPoint;
+      this._checkedWrite(what, () => this._withSource(words, onError, () => this._gatherChunk(wordsPerPoint, ranges, order, {
         buffer: source.buffer,
-        words: (endSlot - firstSlot) * wordsPerPoint,
+        words,
         firstWord: firstSlot * wordsPerPoint,
         wordsPerPoint,
-      }, firstSlot, endSlot, null), { onError, inputs: null, readAfter });
+      }, firstSlot, endSlot, null)), { ranges, onError, inputs: null, readAfter });
       return;
     }
-    const gather = scratch => {
-      for (let first = firstSlot; first < endSlot; first += chunk) {
-        const end = Math.min(endSlot, first + chunk);
-        this._gatherChunk(
-          wordsPerPoint, ranges, order,
-          source.subarray((first - firstSlot) * wordsPerPoint, (end - firstSlot) * wordsPerPoint),
-          first, end, first > firstSlot ? scratch : null
-        );
-      }
-    };
-    this._checkedWrite(what, () => (endSlot - firstSlot > chunk ? this._withScratch(ranges, gather) : gather(null)), {
+    this._checkedWrite(what, () => this._gatherByChunks(source, firstSlot, endSlot, ranges, order, wordsPerPoint, onError), {
+      ranges,
       onError,
       readAfter,
       inputs: [...ranges.map(range => range.buffer), order.texture],
@@ -384,23 +402,39 @@ export class GpuPermuter {
   }
 
   /**
+   * Run `gather()` with a source texture of at least `words` words: the one
+   * held for a run of writes (`holdRangeSource`), or one made for this write
+   * and deleted after.
+   * @private
+   */
+  _withSource(words, onError, gather) {
+    const held = this._rangeSource !== null && this._rangeSource.plan.itemCount >= words;
+    if (!held) this.holdRangeSource(words, { onError });
+    try {
+      gather();
+    } finally {
+      if (!held) this.releaseRangeSource();
+    }
+  }
+
+  /**
    * Run `gather(scratch)` with one scratch store sized for the largest
    * target range, made for the whole write (not per chunk) and deleted after.
    * @private
    */
-  _withScratch(ranges, gather) {
+  _withScratch(ranges, onError, gather) {
     const gl = this.gl;
     let scratchBytes = 0;
     for (const range of ranges) scratchBytes = Math.max(scratchBytes, range.byteLength);
     const scratch = gl.createBuffer();
-    if (!scratch) throw new Error('GPU permute could not allocate its scratch store.');
+    if (!scratch) throw Object.assign(new Error('GPU permute could not allocate its scratch store.'), { code: 'gpu-buffer-creation' });
     try {
       const arrayBuffer = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
       gl.bindBuffer(gl.ARRAY_BUFFER, scratch);
       try {
         this._allocate('GPU permute could not allocate its scratch store', () => {
           gl.bufferData(gl.ARRAY_BUFFER, scratchBytes, gl.STREAM_COPY);
-        });
+        }, { onError });
       } finally {
         gl.bindBuffer(gl.ARRAY_BUFFER, arrayBuffer);
       }
@@ -411,54 +445,46 @@ export class GpuPermuter {
   }
 
   /**
-   * Run one write (`write`), whose passes read the error queue once a chunk
-   * (`_run`). When they raised an error the write is run once more with
-   * every call of every pass checked (`_diagnose`), so the error thrown names
-   * the call; the target's words are undefined after a failure either way.
-   * An error its own calls did not raise goes to the checks deferred before
-   * it (`claimWebGLErrorForDeferredChecks`), when there are any.
+   * Run one write (`write`) and read the error queue once, after its passes.
+   * When they raised an error the write is run once more with every call of
+   * every pass checked (`_diagnose`), so the error thrown names the call; the
+   * target's words are undefined after a failure either way. An error its
+   * own calls did not raise goes to the checks deferred before it
+   * (`claimWebGLErrorForDeferredChecks`), when there are any.
    *
-   * With `onError`, the last chunk is checked in a later frame
-   * (`deferWebGLErrorCheck`), run again call by call only while every buffer
-   * and texture of `inputs` is alive (`inputs` null: never, a write whose
-   * source is its own target).
+   * With `onError`, the queue is read in a later frame
+   * (`deferWebGLErrorCheck`), and the write run again call by call only while
+   * every buffer and texture of `inputs` is alive (`inputs` null: never, a
+   * write whose source is its own target) and the store written holds
+   * `ranges`: one the GPU refused is named by the check of whoever sized it.
    * @private
    */
-  _checkedWrite(what, write, { onError = null, inputs = [], readAfter = null } = {}) {
+  _checkedWrite(what, write, { ranges, onError = null, inputs = [], readAfter = null }) {
     const gl = this.gl;
-    let failure;
-    this._deferRead = onError !== null;
-    try {
-      write();
-    } catch (error) {
-      if (!(error instanceof PassError)) throw error;
-      failure = error;
-    } finally {
-      this._deferRead = false;
-    }
-    if (failure === undefined) {
-      if (onError !== null) {
-        deferWebGLErrorCheck(gl, {
-          label: what,
-          owner: this,
-          onError,
-          ...(readAfter === null ? {} : { readAfter }),
-          diagnose: () => (inputs !== null && inputs.every(object => isAlive(gl, object))
-            ? this._diagnose(what, write)
-            : false),
-        });
-      }
+    write();
+    if (onError !== null) {
+      deferWebGLErrorCheck(gl, {
+        label: what,
+        owner: this,
+        onError,
+        ...(readAfter === null ? {} : { readAfter }),
+        diagnose: () => (inputs !== null && inputs.every(object => isAlive(gl, object)) && holdsRanges(gl, ranges)
+          ? this._diagnose(what, write)
+          : false),
+      });
       return;
     }
+    const code = gl.getError();
+    if (code === gl.NO_ERROR) return;
     if (typeof gl.isContextLost === 'function' && gl.isContextLost()) throw contextLostError(what);
     // Whatever else the failed passes raised.
     drainWebGLErrors(gl);
     this._diagnose(what, write);
-    if (claimWebGLErrorForDeferredChecks(gl, failure.code)) return;
-    throw new Error(
-      `${what}: its passes raised WebGL error ${describeWebGLError(gl, failure.code)}, `
+    if (claimWebGLErrorForDeferredChecks(gl, code)) return;
+    throw Object.assign(new Error(
+      `${what}: its passes raised WebGL error ${describeWebGLError(gl, code)}, `
         + 'and run again with every call checked none raised it: an earlier call left it pending.'
-    );
+    ), { code: 'webgl-error' });
   }
 
   /**
@@ -470,8 +496,6 @@ export class GpuPermuter {
     this._callCheck = what;
     try {
       write();
-    } catch (error) {
-      if (!(error instanceof PassError)) throw error;
     } finally {
       this._callCheck = null;
       // What the failed call's clean-up raised (an end after a refused begin).
@@ -494,9 +518,10 @@ export class GpuPermuter {
       ? `setting up its ${kind} passes`
       : `the ${kind} pass writing slots [${range.firstSlot}, ${range.firstSlot + range.slots}) `
         + `(segment ${range.segment + 1}, bytes ${range.byteOffset}-${range.byteOffset + range.byteLength})`;
-    const error = new Error(`${this._callCheck}: ${call} in ${where} raised WebGL error ${describeWebGLError(gl, code)}.`);
-    error.webglError = code;
-    throw error;
+    throw Object.assign(
+      new Error(`${this._callCheck}: ${call} in ${where} raised WebGL error ${describeWebGLError(gl, code)}.`),
+      { code: 'webgl-error', webglError: code }
+    );
   }
 
   /**
@@ -508,22 +533,15 @@ export class GpuPermuter {
    */
   _gatherChunk(wordsPerPoint, ranges, order, source, first, end, scratch) {
     const gl = this.gl;
-    // A write checked later still reads the chunk before this one now, before
-    // this chunk allocates its source (that allocation reads the queue).
-    if (this._deferRead && scratch !== null) readPassErrors(gl);
     this._run(`w${wordsPerPoint}`, order, uniforms => {
-      const held = this._rangeSource !== null
-        && this._rangeSource.plan.itemCount >= (ArrayBuffer.isView(source) ? source.length : source.words)
-        ? this._rangeSource
-        : null;
-      const uploaded = this._uploadSource(source, held);
+      const { texture, plan } = this._rangeSource;
+      this._uploadSource(source);
       gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D_ARRAY, uploaded.texture);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
       gl.uniform1i(uniforms.u_source, 0);
-      setLinearLayoutUniform(gl, uniforms.u_sourceLayout, uploaded.plan);
+      setLinearLayoutUniform(gl, uniforms.u_sourceLayout, plan);
       gl.uniform1i(uniforms.u_sourceBase, first);
       gl.uniform1i(uniforms.u_sourceEnd, end);
-      return held !== null ? null : () => deleteTextureTracked(gl, uploaded.texture);
     }, ranges, scratch !== null ? { scratch, wordsPerPoint } : null);
   }
 
@@ -546,7 +564,7 @@ export class GpuPermuter {
   writeHighlightWords(target, slots, order, highlight, visible, minHighlight, { onError = null } = {}) {
     if (order !== null) requireOrder(order);
     if (!Number.isSafeInteger(slots) || slots < 0) {
-      throw new RangeError(`GPU highlight words need a slot count, not ${slots}.`);
+      throw Object.assign(new RangeError(`GPU highlight words need a slot count, not ${slots}.`), { code: 'gpu-permute-slot-count' });
     }
     if (slots === 0) return;
     const ranges = targetRanges(requireStoreSegments(target, slots), 1, this._chunkPoints);
@@ -561,8 +579,8 @@ export class GpuPermuter {
       gl.uniform1i(uniforms.u_visible, 2);
       setLinearLayoutUniform(gl, uniforms.u_visibleLayout, visible.plan);
       gl.uniform1ui(uniforms.u_minHighlight, minHighlight);
-      return null;
     }, ranges, null), {
+      ranges,
       onError,
       inputs: [...ranges.map(range => range.buffer), order?.texture, highlight.texture, visible.texture],
     });
@@ -583,9 +601,6 @@ export class GpuPermuter {
   }
 
   /**
-   * Delete every GL object this permuter owns.
-   */
-  /**
    * Hold one source texture of `words` words for the range writes that
    * follow (`writeWordsRange`): a store taking a draw order band by band
    * gathers every band through it, so the texture is allocated, and its
@@ -600,14 +615,14 @@ export class GpuPermuter {
    */
   holdRangeSource(words, { onError = null } = {}) {
     if (!Number.isSafeInteger(words) || words <= 0) {
-      throw new RangeError(`GPU permute holds a source of a positive number of words, not ${words}.`);
+      throw Object.assign(new RangeError(`GPU permute holds a source of a positive number of words, not ${words}.`), { code: 'gpu-permute-source-length' });
     }
     if (this._rangeSource !== null && this._rangeSource.plan.itemCount >= words) return;
     this.releaseRangeSource();
     const gl = this.gl;
     const plan = planLinearTextureFor(gl, words);
     const texture = gl.createTexture();
-    if (!texture) throw new Error('GPU permute could not allocate its source texture.');
+    if (!texture) throw Object.assign(new Error('GPU permute could not allocate its source texture.'), { code: 'gpu-texture-creation' });
     const unit = glStateOf(gl).activeTexture;
     gl.activeTexture(gl.TEXTURE0);
     const bound = gl.getParameter(gl.TEXTURE_BINDING_2D_ARRAY);
@@ -633,6 +648,9 @@ export class GpuPermuter {
     this._rangeSource = null;
   }
 
+  /**
+   * Delete every GL object this permuter owns.
+   */
   dispose() {
     const gl = this.gl;
     this.releaseRangeSource();
@@ -672,7 +690,6 @@ export class GpuPermuter {
     this._started = {};
   }
 
-  /** @private */
   /**
    * Start compiling the programs of `kinds` ('w1', 'w2', 'w3', 'highlight',
    * 'source') without waiting for them: the GPU process compiles while the
@@ -692,6 +709,21 @@ export class GpuPermuter {
   }
 
   /**
+   * Have the programs of `kinds` ready for a gather: asked now, before the
+   * words it reads are sent. Asked for in the gather itself, Firefox answers
+   * only once the GPU has taken all of them in.
+   *
+   * @param {string[]} kinds - As for `prewarm`.
+   */
+  ready(kinds) {
+    this.prewarm(kinds);
+    for (const kind of kinds) {
+      if (kind === 'source') this._ensureSourceDraw();
+      else this._ensure(kind);
+    }
+  }
+
+  /**
    * Compile and link one program, reading no status.
    * @private
    */
@@ -700,7 +732,7 @@ export class GpuPermuter {
     const vs = gl.createShader(gl.VERTEX_SHADER);
     const fs = gl.createShader(gl.FRAGMENT_SHADER);
     const program = gl.createProgram();
-    if (!vs || !fs || !program) throw new Error('GPU permute could not allocate a program.');
+    if (!vs || !fs || !program) throw Object.assign(new Error('GPU permute could not allocate a program.'), { code: 'gpu-program-creation' });
     const source = kind === 'source';
     gl.shaderSource(vs, source ? SOURCE_DRAW_VS : kind === 'highlight' ? WORD_VS.highlight : WORD_VS[Number(kind.slice(1))]);
     gl.shaderSource(fs, source ? SOURCE_DRAW_FS : DISCARD_FS);
@@ -728,7 +760,7 @@ export class GpuPermuter {
       gl.deleteShader(vs);
       gl.deleteShader(fs);
       deleteProgramReleasingUse(gl, program);
-      throw new Error(`GPU permute could not link its ${kind} program:\n${log}`);
+      throw Object.assign(new Error(`GPU permute could not link its ${kind} program:\n${log}`), { code: 'gpu-program-link' });
     }
     gl.deleteShader(vs);
     gl.deleteShader(fs);
@@ -747,7 +779,7 @@ export class GpuPermuter {
     if (this._vao === null) {
       const vao = gl.createVertexArray();
       const anchor = gl.createBuffer();
-      if (!vao || !anchor) throw new Error('GPU permute could not allocate its vertex array.');
+      if (!vao || !anchor) throw Object.assign(new Error('GPU permute could not allocate its vertex array.'), { code: 'gpu-vertex-array-creation' });
       // Attribute 0 (`a_anchor`): one zero word for the one instance.
       gl.bindVertexArray(vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, anchor);
@@ -762,11 +794,11 @@ export class GpuPermuter {
     }
     if (this._feedback === null) {
       this._feedback = gl.createTransformFeedback();
-      if (!this._feedback) throw new Error('GPU permute could not allocate its transform feedback.');
+      if (!this._feedback) throw Object.assign(new Error('GPU permute could not allocate its transform feedback.'), { code: 'gpu-transform-feedback-creation' });
     }
     if (this._dummyOrder === null) {
       const texture = gl.createTexture();
-      if (!texture) throw new Error('GPU permute could not allocate its order texture.');
+      if (!texture) throw Object.assign(new Error('GPU permute could not allocate its order texture.'), { code: 'gpu-texture-creation' });
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
       const plan = planLinearTextureFor(gl, 1);
       allocateLinearTexture(gl, gl.R32UI, plan);
@@ -780,16 +812,34 @@ export class GpuPermuter {
     return { program: this._programs[kind], uniforms: this._uniforms[kind] };
   }
 
+  /** What draws a store's words into a source texture (`_drawSource`). @private */
+  _ensureSourceDraw() {
+    if (this._sourceDraw !== null) return this._sourceDraw;
+    const gl = this.gl;
+    const program = this._linkedProgram('source');
+    const vao = gl.createVertexArray();
+    const framebuffer = gl.createFramebuffer();
+    if (!vao || !framebuffer) throw Object.assign(new Error('GPU permute could not allocate its source draw.'), { code: 'gpu-framebuffer-creation' });
+    this._sourceDraw = {
+      program,
+      vao,
+      framebuffer,
+      shape: gl.getUniformLocation(program, 'u_shape'),
+      size: gl.getUniformLocation(program, 'u_size'),
+      base: gl.getUniformLocation(program, 'u_base'),
+    };
+    return this._sourceDraw;
+  }
+
   /**
    * The transform-feedback passes of `kind`, one per target range (slots
    * `[range.firstSlot, range.firstSlot + range.slots)`, written at
    * `range.byteOffset` of `range.buffer`). `bindSources(uniforms)` binds the
-   * passes' source textures (units 0 and 2; the order is unit 1) and returns
-   * what releases them, or null. With `keep`, each pass also reads the
-   * range's current words (`a_prev`), writes into `keep.scratch` and copies
-   * that over the range. The error queue is read once, after the passes
-   * (`PassError`); in a write run again call by call every call is checked
-   * (`_checkCall`).
+   * passes' source textures (units 0 and 2; the order is unit 1). With
+   * `keep`, each pass also reads the range's current words (`a_prev`), writes
+   * into `keep.scratch` and copies that over the range. The write reads the
+   * error queue (`_checkedWrite`); in one run again call by call every call
+   * is checked (`_checkCall`).
    * @private
    */
   _run(kind, order, bindSources, ranges, keep) {
@@ -816,13 +866,12 @@ export class GpuPermuter {
       gl.activeTexture(unit);
       saved.textures.push(gl.getParameter(gl.TEXTURE_BINDING_2D_ARRAY));
     }
-    let release = null;
     let active = false;
     try {
       gl.activeTexture(gl.TEXTURE0);
       const { program, uniforms } = this._ensure(kind);
       gl.useProgram(program);
-      release = bindSources(uniforms);
+      bindSources(uniforms);
       gl.bindBuffer(gl.ARRAY_BUFFER, null);
       gl.bindVertexArray(this._vao);
       gl.vertexAttribI4ui(1, 0, 0, 0, 0);
@@ -889,7 +938,6 @@ export class GpuPermuter {
         gl.bindTexture(gl.TEXTURE_2D_ARRAY, restorableTexture(saved.textures[index]));
       }
       gl.activeTexture(saved.activeTexture);
-      if (release !== null) release();
       restoreGenericAttribute(gl, 1, saved.generic);
       gl.useProgram(saved.program);
       gl.bindVertexArray(saved.vao);
@@ -898,70 +946,48 @@ export class GpuPermuter {
       gl.bindBuffer(gl.COPY_READ_BUFFER, saved.copyRead);
       gl.bindBuffer(gl.COPY_WRITE_BUFFER, saved.copyWrite);
     }
-    // Once a chunk: before the next chunk allocates (`_allocateGpu` is
-    // entered with an empty queue), and never a silent no-op; a write checked
-    // later reads its last chunk in a later frame (`_checkedWrite`).
-    if (!this._deferRead) readPassErrors(gl);
   }
 
   /**
-   * Put the source words into an R32UI linear texture, one texel a word. One
-   * channel keeps the upload native on every backend (Metal has no
-   * three-channel 32-bit format, so RGB32UI would be converted on the CPU,
-   * several times slower; measured: 28_decisions_rendering_layers.md). Words
-   * in a GPU buffer are copied from it on the GPU.
+   * Put the source words into the held source texture (`_withSource`), one
+   * texel a word. One channel keeps the upload native on every backend (Metal
+   * has no three-channel 32-bit format, so RGB32UI would be converted on the
+   * CPU, several times slower; measured: 28_decisions_rendering_layers.md).
+   * Words in a GPU buffer are copied from it on the GPU.
    * @private
    */
-  _uploadSource(source, held = null) {
+  _uploadSource(source) {
     const gl = this.gl;
-    const inPage = ArrayBuffer.isView(source);
-    // A held texture (`holdRangeSource`) is written in its own layout; its
-    // allocation was read back when it was made.
-    const plan = held !== null ? held.plan : planLinearTextureFor(gl, inPage ? source.length : source.words);
-    const texture = held !== null ? held.texture : gl.createTexture();
-    if (!texture) throw new Error('GPU permute could not allocate its source texture.');
+    const { texture, plan } = this._rangeSource;
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
+    // UNPACK_ROW_LENGTH and UNPACK_IMAGE_HEIGHT are never set in this app
+    // (they stay 0), and reading them is a synchronous round trip to the
+    // GPU process in Chrome; the other unpack state is read client-side.
+    const unpack = {
+      alignment: gl.getParameter(gl.UNPACK_ALIGNMENT),
+      skipRows: gl.getParameter(gl.UNPACK_SKIP_ROWS),
+      skipPixels: gl.getParameter(gl.UNPACK_SKIP_PIXELS),
+      skipImages: gl.getParameter(gl.UNPACK_SKIP_IMAGES),
+    };
+    gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+    gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+    gl.pixelStorei(gl.UNPACK_SKIP_IMAGES, 0);
     try {
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
-      if (held === null) {
-        this._allocate('GPU permute could not allocate its source texture', () => {
-          allocateLinearTexture(gl, gl.R32UI, plan);
-        });
+      if (ArrayBuffer.isView(source)) {
+        writeLinearTextureItems(gl, plan, gl.RED_INTEGER, gl.UNSIGNED_INT, source, 1, 0, source.length);
+      } else {
+        this._drawSource(texture, plan, source);
       }
-      // UNPACK_ROW_LENGTH and UNPACK_IMAGE_HEIGHT are never set in this app
-      // (they stay 0), and reading them is a synchronous round trip to the
-      // GPU process in Chrome; the other unpack state is read client-side.
-      const unpack = {
-        alignment: gl.getParameter(gl.UNPACK_ALIGNMENT),
-        skipRows: gl.getParameter(gl.UNPACK_SKIP_ROWS),
-        skipPixels: gl.getParameter(gl.UNPACK_SKIP_PIXELS),
-        skipImages: gl.getParameter(gl.UNPACK_SKIP_IMAGES),
-      };
+    } finally {
       gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-      gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
-      gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
-      gl.pixelStorei(gl.UNPACK_SKIP_IMAGES, 0);
-      try {
-        if (inPage && held !== null) {
-          writeLinearTextureItems(gl, plan, gl.RED_INTEGER, gl.UNSIGNED_INT, source, 1, 0, source.length);
-        } else if (inPage) {
-          writeLinearTextureRows(gl, plan, gl.RED_INTEGER, gl.UNSIGNED_INT, source, 1);
-        } else {
-          this._drawSource(texture, plan, source);
-        }
-      } finally {
-        gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
-        gl.pixelStorei(gl.UNPACK_ALIGNMENT, unpack.alignment);
-        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, unpack.skipRows);
-        gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, unpack.skipPixels);
-        gl.pixelStorei(gl.UNPACK_SKIP_IMAGES, unpack.skipImages);
-      }
-    } catch (error) {
-      if (held === null) deleteTextureTracked(gl, texture);
-      throw error;
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, unpack.alignment);
+      gl.pixelStorei(gl.UNPACK_SKIP_ROWS, unpack.skipRows);
+      gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, unpack.skipPixels);
+      gl.pixelStorei(gl.UNPACK_SKIP_IMAGES, unpack.skipImages);
     }
-    return { texture, plan };
   }
 
   /**
@@ -988,21 +1014,7 @@ export class GpuPermuter {
         count: segment.count * wordsPerPoint,
       }));
     const glState = glStateOf(gl);
-    if (this._sourceDraw === null) {
-      const program = this._linkedProgram('source');
-      const vao = gl.createVertexArray();
-      const framebuffer = gl.createFramebuffer();
-      if (!vao || !framebuffer) throw new Error('GPU permute could not allocate its source draw.');
-      this._sourceDraw = {
-        program,
-        vao,
-        framebuffer,
-        shape: gl.getUniformLocation(program, 'u_shape'),
-        size: gl.getUniformLocation(program, 'u_size'),
-        base: gl.getUniformLocation(program, 'u_base'),
-      };
-    }
-    const draw = this._sourceDraw;
+    const draw = this._ensureSourceDraw();
     const saved = {
       framebuffer: gl.getParameter(gl.FRAMEBUFFER_BINDING),
       program: gl.getParameter(gl.CURRENT_PROGRAM),
@@ -1088,24 +1100,20 @@ function targetRanges(segments, wordsPerPoint, chunkPoints, firstSlot = 0, endSl
   return ranges;
 }
 
-/** A WebGL error a write's passes raised (`_run`), named by `_checkedWrite`. */
-class PassError extends Error {
-  constructor(code) {
-    super(`GPU permute passes raised WebGL error 0x${code.toString(16)}.`);
-    this.code = code;
-  }
-}
-
-/** Read the error queue once after a chunk's passes. */
-function readPassErrors(gl) {
-  const code = gl.getError();
-  if (code !== gl.NO_ERROR) throw new PassError(code);
-}
-
 /** Whether a buffer or texture a write used is still alive (asked only after a failure). */
 function isAlive(gl, object) {
   if (object === null || object === undefined) return true;
   return typeof WebGLTexture === 'function' && object instanceof WebGLTexture ? gl.isTexture(object) : gl.isBuffer(object);
+}
+
+/** Whether every target range lies in its buffer (asked only after a failure): one the GPU refused holds fewer bytes. */
+function holdsRanges(gl, ranges) {
+  const held = ranges.every(({ buffer, byteOffset, byteLength }) => {
+    gl.bindBuffer(gl.COPY_READ_BUFFER, buffer);
+    return gl.getBufferParameter(gl.COPY_READ_BUFFER, gl.BUFFER_SIZE) >= byteOffset + byteLength;
+  });
+  gl.bindBuffer(gl.COPY_READ_BUFFER, null);
+  return held;
 }
 
 /** Put back the generic value of a vertex attribute as `getVertexAttrib` read it. */
@@ -1117,7 +1125,7 @@ function restoreGenericAttribute(gl, location, value) {
 
 function requireBufferSource(source) {
   if (!source || !source.buffer || !Number.isSafeInteger(source.words) || source.words < 0) {
-    throw new TypeError('GPU permute needs source words in page memory or a {buffer, words, page} GPU source.');
+    throw new ContractError('gpu-permute-source-words', 'GPU permute needs source words in page memory or a {buffer, words, page} GPU source.');
   }
   return source.words;
 }
@@ -1130,6 +1138,6 @@ function orderedSlotsOf(order) {
 
 function requireOrder(order) {
   if (!order || !order.texture || !order.plan || !Number.isInteger(order.plan.widthShift)) {
-    throw new Error('GPU permute needs a live draw-order record (permutation texture and layout).');
+    throw Object.assign(new Error('GPU permute needs a live draw-order record (permutation texture and layout).'), { code: 'gpu-permute-order' });
   }
 }

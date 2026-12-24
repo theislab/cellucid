@@ -207,9 +207,24 @@ function addressOf(url) {
   return at === -1 ? String(url) : String(url).slice(0, at);
 }
 
+/** Origins made already, by the text of an address up to its path: every request of a store asks for one host's. @type {Map<string, string>} */
+const origins = new Map();
+
+/**
+ * The origin of a URL; null when it is not one. A path never changes it, so
+ * a host's is parsed once and not again for every request made of it.
+ *
+ * @param {string} url
+ * @returns {string|null}
+ */
 function originOf(url) {
+  const host = typeof url === 'string' ? /^https?:\/\/[^\s/\\?#@]+(?=\/)/.exec(url)?.[0] : undefined;
+  const known = host === undefined ? undefined : origins.get(host);
+  if (known !== undefined) return known;
   try {
-    return new URL(url).origin;
+    const { origin } = new URL(url);
+    if (host !== undefined) origins.set(host, origin);
+    return origin;
   } catch {
     return null;
   }
@@ -339,6 +354,9 @@ export function createHostBook({
   /** @type {Map<string, number>} */
   const lostAt = new Map();
   let answeredAt = -Infinity;
+  // When the first request was sent that no host has answered since, or null
+  // while none is owed an answer (`heardAt`).
+  let owedSince = null;
   /** Who hears a host's pace learned here or told by another realm (`watchPace`). */
   const paceWatchers = createListenerSet('a host\'s pace');
 
@@ -571,9 +589,12 @@ export function createHostBook({
     return elapsedMs !== null && Number.isFinite(host.fastestAnswerMs) && elapsedMs < host.fastestAnswerMs / 2;
   }
 
+  const anyInFlight = () => [...hosts.values()].some(host => host.inFlight > 0);
+
   /** One more request to `host` is on its way now. */
   function sent(host) {
     const at = now();
+    owedSince ??= at;
     host.inFlight++;
     host.lastSentAt = at;
     host.sentAt.push(at);
@@ -803,6 +824,21 @@ export function createHostBook({
       return recent.length >= 2 && answeredAt < Math.min(...recent);
     },
 
+    /**
+     * When this realm last had no answer owed to it: now while every request
+     * was answered (none was sent, or the person is waited for), else when
+     * the first was sent that nothing was heard since, lost ones too. What a
+     * wait on several requests in turn is watched by (`silence.js`).
+     */
+    heardAt() {
+      return owedSince ?? now();
+    },
+
+    /** Whether every request sent since anything was heard was lost, and this computer says it is offline: none is answered before it is back. */
+    lostOffline() {
+      return owedSince !== null && !anyInFlight() && !online();
+    },
+
     /** Whether this computer says it is online (`navigator.onLine`; the book's `online`). */
     online() {
       return online();
@@ -882,6 +918,9 @@ export function createHostBook({
           while (old < host.answeredAt.length && host.answeredAt[old] < at - PACE_WINDOW_MS) old++;
           if (old > 0) host.answeredAt.splice(0, old);
         }
+        // Owed from now on by the others on their way; nothing is owed once a last one was answered or canceled.
+        if (response !== null) owedSince = anyInFlight() ? now() : null;
+        else if (!lost && !anyInFlight()) owedSince = null;
         const said = response === null ? null : budgetOf(response.headers, epoch());
         if (response !== null && !limiting && host.cap !== Infinity) {
           // A host answering again earns back one request at once per round.

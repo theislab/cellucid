@@ -77,14 +77,14 @@ export const householderQrQAt = (rows, cols) => householderQrRAt(rows, cols) + c
  * @param {number} [at] - Where `A` starts in `matrix`: one of several matrices laid in one array
  */
 export function householderQr(matrix, rows, cols, work, at = 0) {
-  if (!Number.isSafeInteger(rows) || rows < 0) throw new RangeError(`A matrix's rows are a whole number of 0 or more, not ${String(rows)}.`);
-  if (!Number.isSafeInteger(cols) || cols < 0) throw new RangeError(`A matrix's columns are a whole number of 0 or more, not ${String(cols)}.`);
+  if (!Number.isSafeInteger(rows) || rows < 0) throw Object.assign(new RangeError(`A matrix's rows are a whole number of 0 or more, not ${String(rows)}.`), { code: 'qr-rows' });
+  if (!Number.isSafeInteger(cols) || cols < 0) throw Object.assign(new RangeError(`A matrix's columns are a whole number of 0 or more, not ${String(cols)}.`), { code: 'qr-columns' });
   if (!Number.isSafeInteger(at) || at < 0 || matrix.length < at + rows * cols) {
-    throw new RangeError(`A matrix of ${formatCountOf(rows, 'row')} and ${formatCountOf(cols, 'column')} from position ${String(at)} takes ${formatCountOf(at + rows * cols, 'value')}; its array holds ${matrix.length}.`);
+    throw Object.assign(new RangeError(`A matrix of ${formatCountOf(rows, 'row')} and ${formatCountOf(cols, 'column')} from position ${String(at)} takes ${formatCountOf(at + rows * cols, 'value')}; its array holds ${matrix.length}.`), { code: 'qr-matrix-length' });
   }
   const length = householderQrWorkLength(rows, cols);
   if (!(work instanceof Float64Array) || work.length < length) {
-    throw new RangeError(`The work of a QR decomposition of ${formatCountOf(rows, 'row')} and ${formatCountOf(cols, 'column')} takes ${formatCountOf(length, 'value')}.`);
+    throw Object.assign(new RangeError(`The work of a QR decomposition of ${formatCountOf(rows, 'row')} and ${formatCountOf(cols, 'column')} takes ${formatCountOf(length, 'value')}.`), { code: 'qr-work-length' });
   }
   const steps = Math.min(rows, cols);
   // Where each part lies in the work (`householderQrWorkLength`): the working copy at 0.

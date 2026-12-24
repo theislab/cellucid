@@ -74,12 +74,12 @@ test('a view cannot be composed onto another contributor\'s file', () => {
   other.suggestions['leiden:0'][0].proposedBy = 'ghid_8';
   other.suggestions['leiden:0'][0].id = 'ghid_8_atlas-a-suggestion';
   other.votes = { 'ghid_8_atlas-a-suggestion': 'up' };
-  assert.throws(() => composeUserFile(someone, 'atlas-a', other), /same contributor/);
+  assert.throws(() => composeUserFile(someone, 'atlas-a', other), { code: 'annotation-contributor' });
 });
 
 test('a version 1 user file is refused, not read as one dataset', () => {
   const legacy = { ...view('atlas-a', 'T cell') };
-  assert.throws(() => assertUserFile(legacy), /unknown field|must equal 3/);
+  assert.throws(() => assertUserFile(legacy), { code: 'annotation-unknown-field' });
 });
 
 function mergesView(from, into) {
@@ -101,9 +101,9 @@ test('merges are kept per dataset and never applied to another', () => {
   assert.deepEqual(projectMergesFile(both, 'atlas-c').merges, []);
 
   const cycle = { ...both, merges: [...both.merges, { ...both.merges[0], fromSuggestionId: 'ghid_2_y', intoSuggestionId: 'ghid_1_x' }] };
-  assert.throws(() => assertMergesFile(cycle), /cycle/);
+  assert.throws(() => assertMergesFile(cycle), { code: 'annotation-merge-cycle' });
   assert.throws(
     () => assertMergesFile({ ...both, merges: [{ ...mergesView('x', 'y').merges[0] }] }),
-    /datasetId/,
+    { code: 'annotation-string', path: /datasetId/ },
   );
 });

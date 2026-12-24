@@ -40,6 +40,11 @@
  *   shrinks: a new sleep is never added to it, and the `todo` test below
  *   reports it until it is empty.
  *
+ * No test gives up on a condition after a number of turns of the event loop
+ * (`findCountedWaits`): `helpers/until.mjs` waits for it. The loops that run
+ * a page's own tasks, whose number says that they go on for ever, are listed
+ * (`RUNS_TASKS`).
+ *
  * A core contract file (`scripts/test-suites.mjs`) waits on no real timer
  * at all: none of its waits may be listed.
  *
@@ -56,7 +61,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { coreTestFiles } from '../scripts/test-suites.mjs';
-import { findFixedWaits } from './helpers/fixed-waits.mjs';
+import { findCountedWaits, findFixedWaits } from './helpers/fixed-waits.mjs';
 
 const REPOSITORY_ROOT = fileURLToPath(new URL('../', import.meta.url));
 const TESTS = path.join(REPOSITORY_ROOT, 'tests');
@@ -280,6 +285,13 @@ const ALLOWED_FIXED_WAITS = Object.freeze([
     reason: 'The pool measures its decoders again only after a second with no read, timed by `performance.now` and its own timer, which take no clock of the test\'s: a second passing with no measuring message is the subject. Its own timer is armed first, so it runs first by deadline order.',
   },
   {
+    file: 'tests/numerics-neighbors.test.mjs',
+    source: 'for (let waited = 0; waited < 5000 && names.some(name => !%IsTurboFanFunction(kernels[name])); waited += 10) await new Promise(done => setTimeout(done, 10));',
+    count: 1,
+    kind: 'poll',
+    reason: 'A child run with V8\'s natives asks again every 10 ms whether each kernel is optimised, which V8 does on threads of its own, and stops at 5 s; the case then fails naming the kernels left unoptimised.',
+  },
+  {
     file: 'tests/web-test-runner-contract.test.mjs',
     source: "slow: `import test from 'node:test';\\nfor (let i = 0; i < 6; i++) test(\\`step \\${i}\\`, () => new Promise(resolve => setTimeout(resolve, ${stepMs})));\\n`,",
     count: 1,
@@ -374,6 +386,23 @@ test('a core contract file waits on no real timer', async () => {
   assert.deepEqual(waiting, [], 'The core tier holds no file that waits on a real timer (`scripts/test-suites.mjs`): wait for the event, or run the time on a virtual clock.');
 });
 
+/** The files whose counted turns run the tasks they count, on a clock of the test's: the bound finds tasks that never end. */
+const RUNS_TASKS = Object.freeze(['tests/helpers/viewer-in-node.mjs']);
+
+test('no test gives up on a condition after a number of turns of the event loop', async () => {
+  const counted = [];
+  const running = new Set();
+  for (const location of await testFiles()) {
+    const file = path.relative(REPOSITORY_ROOT, location).split(path.sep).join('/');
+    for (const wait of findCountedWaits(await readFile(location, 'utf8'))) {
+      if (RUNS_TASKS.includes(file)) running.add(file);
+      else counted.push(`${file}:${wait.line}: ${wait.source}`);
+    }
+  }
+  assert.deepEqual(counted, [], 'How many turns pass while a thread hashes or reads depends on the machine: wait with `until`.');
+  assert.deepEqual([...running], RUNS_TASKS, 'every listed file still runs a page\'s tasks');
+});
+
 test('every listed fixed wait is still in its file, as many times as listed', async () => {
   const groups = await fixedWaitGroups();
   const stale = listed
@@ -434,4 +463,16 @@ test('the scan finds every form of fixed wait and nothing else', () => {
   assert.deepEqual(found('setTimeout(() => title.focus(), blurAfterMs);'), []);
   // Comment lines are not code.
   assert.deepEqual(found('// await page.waitForTimeout(500);\n/*\n * page.waitForTimeout(1)\n */'), []);
+});
+
+test('the scan finds a condition asked a number of turns, and not turns that ask nothing', () => {
+  const found = source => findCountedWaits(source).map(wait => wait.line);
+  const turn = 'await new Promise(resolve => setImmediate(resolve));';
+  assert.deepEqual(found(`for (let i = 0; i < 200; i++) {\n  if (done()) return;\n  ${turn}\n}`), [1]);
+  assert.deepEqual(found('for (let i = 0; i < 1_000; i++) {\n  if (done()) break;\n  await new Promise(resolve => setTimeout(resolve, 0));\n}'), [1]);
+  assert.deepEqual(found(`for (let i = 0; i < 20 && !done(); i++) ${turn}`), [1]);
+  assert.deepEqual(found(`for (let i = 0; !done(); i++) {\n  assert.ok(i < 1000, 'done');\n  ${turn}\n}`), [1]);
+  assert.deepEqual(found(`for (let i = 0; i < 5; i++) ${turn}`), [], 'what is queued runs');
+  assert.deepEqual(found(`while (!done()) ${turn}`), [], 'no number: the runner\'s own bound ends it');
+  assert.deepEqual(found(`for (let i = 0; i < cells.length; i++) {\n  if (stopped) return;\n  ${turn}\n}`), []);
 });

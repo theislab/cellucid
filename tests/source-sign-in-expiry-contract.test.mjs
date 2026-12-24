@@ -82,6 +82,7 @@ test('the signed-in line hides once the sign-in expires', async t => {
   values.set('cellucid:google-auth:session', JSON.stringify({
     accessToken: 'TOKEN',
     expiresAt: 1_010_000,
+    connection: 'CONNECTION',
     scope: 'https://www.googleapis.com/auth/drive.file',
   }));
   const { showSourceSignIn } = await import('../assets/js/app/source-sign-in-view.js');

@@ -25,15 +25,23 @@ function placedIds(positions, count, stride) {
   return indices;
 }
 
-function calculateBounds(tree) {
+/**
+ * The box of the cells an embedding places, padded: a tree's root, which each
+ * split halves on every axis, and the box a flat map's draw areas halve
+ * (`draw-order.js`).
+ *
+ * @param {Float32Array} positions
+ * @param {1|2|3} dimensionLevel
+ * @returns {{minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number}}
+ */
+export function treeBounds(positions, dimensionLevel) {
   let minX = Infinity, minY = Infinity, minZ = Infinity;
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
 
-  const positions = tree.positions;
   // An unplaced cell's NaN fails every comparison: the bounds are the
   // placed cells'.
-  const count = tree.pointCount;
-  const stride = tree.dimensionLevel;
+  const stride = dimensionLevel;
+  const count = positions.length / stride;
 
   for (let i = 0; i < count; i++) {
     const x = positions[i * stride];
@@ -248,7 +256,7 @@ export function buildSpatialTree(positions, dimensionLevel, maxPointsPerNode, ma
     maxPointsPerNode,
     maxDepth,
   };
-  const bounds = calculateBounds(tree);
+  const bounds = treeBounds(positions, dimensionLevel);
   const root = buildNode(tree, placedIds(positions, tree.pointCount, dimensionLevel), bounds, 0);
   return { bounds, root };
 }

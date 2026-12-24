@@ -6,11 +6,15 @@ import { StyleManager } from '../utils/style-manager.js';
 import { isFiniteNumber } from './utils/number-utils.js';
 import { createAccordionInteractions } from './dockable-accordions/interactions.js';
 import { createSheetLayout } from './dockable-accordions/sheets.js';
+import { canTakeFocus, dialogOpener } from './ui/components/app-dialog.js';
+import { LIST_KEYS } from './ui/components/list-keys.js';
+import { returnFocus } from './ui/core/kept-focus.js';
 import { announceKeyboardMove } from './ui/keyboard-move.js';
 import { cancel } from '../utils/abort.js';
 import { ActionRefused } from './actions/dispatcher.js';
 import { quoteName } from './actions/targets/names.js';
 import { createShape } from './ui/components/shape.js';
+import { sectionStepName } from './state-serializer/ui-controls.js';
 
 const DRAG_THRESHOLD_PX = 6;
 const DETACH_DISTANCE_PX = 30;     // Distance from sidebar right edge to detach
@@ -196,17 +200,6 @@ function ensureFloatingRoot() {
 }
 
 /**
- * A sidebar section's name in a history step's label: its `data-step-label`
- * where its title is too wide for one line of the history's narrowest row
- * ("Coloring" for "Coloring & filtering"), else its title.
- * @param {HTMLElement} details
- * @returns {string}
- */
-export function sectionStepName(details) {
-  return details.dataset.stepLabel || details.querySelector(':scope > summary')?.textContent?.replace(/\s+/g, ' ').trim() || details.id;
-}
-
-/**
  * @param {{sidebar: HTMLElement, actions: ReturnType<typeof import('./actions/dispatcher.js').createActionDispatcher>}} options
  *   `actions`: the dispatcher the sidebar sections' float, dock and place
  *   actions are provided on (`app/actions/definitions/layout.js`); their
@@ -230,14 +223,20 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
   const phoneBar = document.getElementById('phone-sheet-bar');
   // The sidebar's toggle (index.html): the way to close or open the panel.
   const sidebarToggle = document.getElementById('sidebar-toggle');
+  // Where the agents' chat stands (index.html, agent/dock.js).
+  const chatDock = document.getElementById('agent-dock');
 
   /**
    * The area a floating window is placed, dragged, resized and kept in: the
-   * window, less the panel's bar while it shows (a phone with its panel
-   * closed) and the strip of the sidebar's toggle while it shows. No window
-   * is put over either, so neither is ever covered; a phone's window sheets
-   * stand on the bar (`--phone-bar-space`); a floated panel as tall as the
-   * screen would otherwise cover the open panel's close button.
+   * window, less what is docked in it: the panel's bar while it shows (a
+   * phone with its panel closed), the strip of the sidebar's toggle while it
+   * shows, and the open chat, as a column on the right or, on a narrower
+   * window, along the bottom (there never more than half the height: a chat
+   * as tall as a short window would leave the windows none). No window is put
+   * over them, so none is ever covered; a phone's window sheets stand on the
+   * bar (`--phone-bar-space`), and its chat is reached with them closed; a
+   * floated panel as tall as the screen would otherwise cover the open
+   * panel's close button.
    *
    * Its height is the visible one: the visual viewport while the page is not
    * zoomed (a phone's on-screen keyboard shortens it, not the window, and a
@@ -246,7 +245,7 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
    * @returns {{viewportWidth: number, viewportHeight: number, viewportTop: number}}
    */
   function floatingArea() {
-    const viewportWidth = window.innerWidth;
+    let viewportWidth = window.innerWidth;
     let viewportHeight = window.innerHeight;
     let viewportTop = 0;
     const visual = window.visualViewport ?? null;
@@ -254,17 +253,21 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
       viewportTop = Math.max(0, visual.offsetTop);
       viewportHeight = Math.min(viewportHeight, visual.offsetTop + visual.height);
     }
-    if (phoneBar !== null && phoneBar.getClientRects().length > 0) {
-      viewportHeight = Math.min(viewportHeight, phoneBar.getBoundingClientRect().top);
-    }
+    const onPhone = phoneBar !== null && phoneBar.getClientRects().length > 0;
+    if (onPhone) viewportHeight = Math.min(viewportHeight, phoneBar.getBoundingClientRect().top);
     if (sidebarToggle !== null && sidebarToggle.getClientRects().length > 0) {
       viewportTop = Math.max(viewportTop, Math.min(viewportHeight, sidebarToggle.getBoundingClientRect().bottom));
+    }
+    if (chatDock?.dataset.chatOpen === 'true' && chatDock.getClientRects().length > 0) {
+      const { left, top } = chatDock.getBoundingClientRect();
+      if (chatDock.dataset.layout === 'side') viewportWidth = Math.min(viewportWidth, left);
+      else if (!onPhone) viewportHeight = Math.max((viewportTop + viewportHeight) / 2, Math.min(viewportHeight, top));
     }
     return { viewportWidth, viewportHeight, viewportTop };
   }
 
   /**
-   * The area's height for the windows' CSS height caps (`_accordion.css`),
+   * The area's width and height for the windows' CSS caps (`_accordion.css`),
    * the one measure the clamp places them by. A cap of the viewport's height
    * less the margins would let a window placed under the sidebar's toggle run
    * past the screen's foot by the toggle's height once it shrank; and a cap of
@@ -272,7 +275,8 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
    * stylesheet and the edges from here, two measures that part on a phone (its
    * keyboard).
    */
-  function publishFloatingArea({ viewportHeight, viewportTop }) {
+  function publishFloatingArea({ viewportWidth, viewportHeight, viewportTop }) {
+    StyleManager.setVariable(floatingRoot, '--floating-area-width', `${viewportWidth}px`);
     StyleManager.setVariable(floatingRoot, '--floating-area-height', `${Math.max(0, viewportHeight - viewportTop)}px`);
   }
   // The phone layout of the panels registered as sheets; built with the
@@ -306,6 +310,8 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
       onPlaced: null,
       // Whether the panel becomes a bottom sheet on a phone.
       sheet: false,
+      // Where the focus goes back to when a window closes with it (`openersOf`).
+      openers: [],
     };
     stateByDetails.set(details, state);
     return state;
@@ -346,6 +352,23 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
     if (current !== null && current > highest) return;
     StyleManager.setLayer(frame, highest + 1);
     sheets?.refresh();
+  }
+
+  /**
+   * What the person opened a window with (`control`, the one that has the
+   * focus), then what opened the window or the dialog that control stands in
+   * (Copy in the header of another window, Add to figure under an expanded
+   * plot), which is still there when that one has closed too.
+   *
+   * @param {Element|null} [control]
+   * @returns {Element[]}
+   */
+  function openersOf(control = document.activeElement) {
+    if (control === null || control === document.body) return [];
+    const dialog = control.closest('dialog[open]');
+    if (dialog !== null) return [control, ...openersOf(dialogOpener(dialog))];
+    const holder = control.closest('.accordion-floating')?.querySelector(':scope > details.accordion-section');
+    return [control, ...(stateByDetails.get(holder)?.openers ?? [])];
   }
 
   function panelTitle(summary) {
@@ -544,6 +567,7 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
     const { preferredSize = null, constraints = null, besideOpenWindows = false } = options;
     const state = getState(details);
     if (isFloating(details)) return;
+    if (besideOpenWindows) state.openers = openersOf();
     const frame = panelFrame(details);
     if (frame === null) {
       throw new TypeError('Only a registered accordion panel can float.');
@@ -851,12 +875,13 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
       interactions.setupDockedDrag(summary, details, signal);
       interactions.setupFloatingDrag(summary, details, signal);
 
-      // Alt+Arrow moves a floating panel; a double-click on its header
+      // The arrows go from section to section of the sidebar; Alt+Arrow moves a
+      // floating panel; a double-click on its header
       // maximizes it or gives it back its size. The two clicks of a
       // double-click toggle the panel closed and open again, so it ends as
       // it began.
       summary.addEventListener('keydown', (e) => {
-        interactions.moveByKeyboard(details, e);
+        if (!interactions.moveByKeyboard(details, e)) goToSection(details, e);
       }, { signal });
       summary.addEventListener('dblclick', (e) => {
         if (!isFloating(details)) return;
@@ -894,6 +919,11 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
       try { removePanelWindowButtons(actions); } catch {}
     }
     stateByDetails.delete(details);
+    // The window goes with the control that has the focus (its Close): it goes on from what opened the window.
+    if (frame?.contains(document.activeElement)) {
+      const opener = state.openers.find(control => canTakeFocus(control) && control.closest('dialog:not([open])') === null);
+      if (opener !== undefined) returnFocus(/** @type {HTMLElement} */ (opener));
+    }
     if (state.sheet) sheets?.release(details);
     syncDockAll();
   }
@@ -913,6 +943,28 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
   }
 
   /**
+   * From the focused heading of a docked section, go to the heading `LIST_KEYS`
+   * names (the one before or after, the first, the last), so a section is
+   * reached past the controls of those open before it.
+   *
+   * @param {HTMLElement} details
+   * @param {KeyboardEvent} event
+   */
+  function goToSection(details, event) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || isFloating(details)) return;
+    const headings = sidebarSections().filter(section => !isFloating(section))
+      .map(section => section.querySelector(':scope > summary')).filter(heading => heading.checkVisibility());
+    const at = headings.indexOf(event.currentTarget);
+    const next = {
+      [LIST_KEYS.previous]: headings[at - 1], [LIST_KEYS.next]: headings[at + 1],
+      [LIST_KEYS.first]: headings[0], [LIST_KEYS.last]: headings.at(-1),
+    }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    next.focus();
+  }
+
+  /**
    * The section a name stands for: its id, or its title as the sidebar shows
    * it (any case), or an `ActionRefused` listing the sections.
    *
@@ -928,7 +980,7 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
     if (byTitle.length === 1) return byTitle[0];
     throw new ActionRefused(
       `There is no sidebar section ${quoteName(name)}; the sections are ${sections.map(sectionTitle).join(', ')}.`,
-      { code: 'no-target' }
+      { code: 'no-such-section' }
     );
   }
 
@@ -962,7 +1014,7 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
     const given = RECT_KEYS.filter(key => params[key] !== undefined);
     if (given.length !== 0 && given.length !== RECT_KEYS.length) {
       throw new ActionRefused('Give all of left, top, width and height, or none of them to place it beside the sidebar.', {
-        code: 'bad-params'
+        code: 'panel-place-partial'
       });
     }
     if (isFloating(details)) return null;
@@ -974,7 +1026,7 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
       });
     }
     if (!isFloating(details)) {
-      throw new ActionRefused(`${sectionTitle(details)} cannot float.`, { code: 'refused' });
+      throw new ActionRefused(`${sectionTitle(details)} cannot float.`, { code: 'section-cannot-float' });
     }
     if (meta.origin === 'user') followMoveWithFocus(details);
     return { panel: sectionStepName(details) };
@@ -1001,7 +1053,7 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
     if (!isFloating(details)) {
       throw new ActionRefused(
         `${sectionTitle(details)} is docked in the sidebar; undock it first (layout.panel.float).`,
-        { code: 'refused' }
+        { code: 'section-docked' }
       );
     }
     interactions.placeFloating(details, params);
@@ -1030,14 +1082,15 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
   // once per frame. Every panel is measured before any is moved, so one
   // panel's write never forces the next panel's read to lay out again.
   // The area shrinks too when a phone's panel closes and its bar shows at the
-  // foot of the screen: a window there is moved clear of the bar.
+  // foot of the screen, and where the chat opens: a window there is moved
+  // clear of them.
   let resizeFrame = null;
   const reclampFloating = () => {
     if (resizeFrame !== null) return;
     resizeFrame = requestAnimationFrame(() => {
       resizeFrame = null;
       const { viewportWidth, viewportHeight, viewportTop } = floatingArea();
-      publishFloatingArea({ viewportHeight, viewportTop });
+      publishFloatingArea({ viewportWidth, viewportHeight, viewportTop });
       const measured = [];
       for (const frame of [...floatingRoot.children]) {
         const details = frame.querySelector(':scope > details.accordion-section');
@@ -1069,9 +1122,11 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
   window.visualViewport?.addEventListener('resize', reclampFloating);
   window.visualViewport?.addEventListener('scroll', reclampFloating);
   publishFloatingArea(floatingArea());
-  // The bar and the toggle show and hide as the panel opens and closes.
+  // The bar and the toggle show and hide as the panel opens and closes; the
+  // chat opens, closes and is made wider.
   if (phoneBar !== null) new ResizeObserver(reclampFloating).observe(phoneBar);
   if (sidebarToggle !== null) new ResizeObserver(reclampFloating).observe(sidebarToggle);
+  if (chatDock !== null) new ResizeObserver(reclampFloating).observe(chatDock);
 
   return {
     dock,
@@ -1120,6 +1175,18 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
      * limits); returns the box it stands in.
      */
     place: (details, rect) => interactions.placeFloating(details, rect),
+    /**
+     * Bring a window to the front for the person, who asked for it from
+     * where the focus is, if anywhere: there it goes back when the window
+     * closes.
+     * @param {HTMLElement} details
+     */
+    raise: details => {
+      const frame = /** @type {HTMLElement} */ (panelFrame(details));
+      const openers = frame.contains(document.activeElement) ? [] : openersOf();
+      if (openers.length > 0) getState(details).openers = openers;
+      raiseToTop(frame);
+    },
     /** Whether a panel floats. */
     isFloating,
     /**

@@ -15,12 +15,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  GenesPanelController,
-  POOLED_GROUP_ID,
-  groupsInGeneSample,
-} from '../assets/js/app/analysis/genes-panel/genes-panel-controller.js';
+import { GenesPanelController, groupsInGeneSample } from '../assets/js/app/analysis/genes-panel/genes-panel-controller.js';
+import { POOLED_GROUP_ID } from '../assets/js/app/analysis/genes-panel/marker-groups.js';
 import { MARKER_OPTIONS } from '../assets/js/app/analysis/options/marker-options.js';
+import { NO_IDENTITIES } from '../assets/js/data/gene-names.js';
+import { heldCells } from './helpers/held-cells.mjs';
 
 const SIZES = { T: 300, B: 120, NK: 60, DC: 9, Mast: 4, Plasma: 1 };
 
@@ -37,7 +36,7 @@ function described(sizes = SIZES) {
       color: '#000000',
     }))
     .sort((a, b) => b.count - a.count || a.code - b.code);
-  return { codes: new Uint8Array(0), categories, groups };
+  return { codes: new Uint8Array(0), categories, groups, whole: groups, unread: [], sample: null };
 }
 
 function optionsWith(partial, sizes = SIZES) {
@@ -134,12 +133,12 @@ test('against a reference group: the reference is a column, never tested, and si
   assert.deepEqual(tested(largest), ['B', 'NK']);
 
   const small = plan({ compareAgainst: 'group', referenceGroup: 'DC' });
-  assert.equal(small.blocker, 'The reference group has fewer than 10 cells');
+  assert.match(small.blocker, /\b10 cells\b/);
   // Test anyway holds the reference to two cells only.
   const anyway = plan({ compareAgainst: 'group', referenceGroup: 'Mast', smallGroups: 'test' });
   assert.equal(anyway.blocker, null);
   const single = plan({ compareAgainst: 'group', referenceGroup: 'Plasma', smallGroups: 'test' });
-  assert.equal(single.blocker, 'The reference group has fewer than 2 cells');
+  assert.match(single.blocker, /\b2 cells\b/);
 
   // A reference the field no longer has (its groups changed under a saved
   // record) is asked for again, not guessed.
@@ -154,7 +153,7 @@ test('a run without two columns or without a group to test is refused with its r
   assert.equal(one.columns.length, 1);
 
   const allSmall = plan({}, { DC: 9, Mast: 4 });
-  assert.equal(allSmall.blocker, 'No group to test has 10 cells or more');
+  assert.match(allSmall.blocker, /\b10 cells\b/);
 
   const none = plan({ testGroups: { mode: 'subset', ids: [] } });
   assert.equal(none.blocker, 'Choose groups to test');
@@ -178,30 +177,75 @@ globalThis.HTMLElement ??= class HTMLElement {};
 const { describeSkippedGroups } = await import('../assets/js/app/analysis/ui/analysis-types/genes-panel-ui.js');
 
 test('a marker run on a gene sample records each group\'s cells among it of its cells, and why a group is skipped', async () => {
-  // 20 open cells; genes are read for the first 12. T: cells 0-9, B: 10-17, NK: 18-19.
+  // 20 open cells; genes are read for the first 12. T: cells 0-9, B: 10-17, NK: 18-19 (none read).
   const codes = Uint8Array.from({ length: 20 }, (_, i) => (i < 10 ? 0 : i < 18 ? 1 : 2));
   const sample = { cells: 12, of: 20 };
   const controller = Object.create(GenesPanelController.prototype);
   controller._closed = false;
   controller._getCacheIdentity = () => ({ key: 'gene-sample' });
-  controller._cache = { setIdentity() {}, get: () => ({ groups: [] }) };
+  const scores = [Float32Array.of(2, 1), Float32Array.of(-2, -1)];
+  let kept = { genes: ['G1', 'G2'], groups: [], scoresByGroup: scores };
+  controller._cache = { setIdentity() {}, get: () => kept, set: (_params, stats) => { kept = stats; } };
   controller.dataLayer = {
-    state: { pointCount: 20, getGeneSample: () => sample, varFieldLoader: null, getFields: () => [{ key: 'cell_type', categories: ['T', 'B', 'NK'] }] },
-    ensureObsFieldLoaded: async () => ({ fieldIndex: 0, kind: 'category', codes, categories: ['T', 'B', 'NK'], categoryCss: () => 'rgb(0,0,0)' }),
+    geneCellsOf: async () => sample,
+    state: { pointCount: 20, varFieldLoader: null },
+    ensureObsFieldLoaded: async () => ({ field: { key: 'cell_type', categories: ['T', 'B', 'NK'] }, kind: 'category', codes, categories: ['T', 'B', 'NK'], categoryCss: () => 'rgb(0,0,0)' }),
     getGeneKeys: async () => ['G1', 'G2'],
+    getGeneIdentities: async () => NO_IDENTITIES,
     resolveExpressionMatrix: () => ({ matrix: 'X', read: null, label: 'Mapped (X)' }),
     matrixHoldsCounts: () => false,
+    foldChangeOf: () => ({ mode: 'stored', base: null, by: 'values' }),
     expressionTransformOf: () => ({ normalize: false, log1p: false }),
     runValues: async () => ({ transform: { normalize: false, log1p: false }, sizes: null, key: 'raw', record: null }),
+    // The donors are asked for of the cells each group is tested on.
+    readDonorsOfGroups: async (groups, { sample: read }) => ({ groups: groups.map(cells => [...cells]), read }),
   };
-  const options = optionsWith({ smallGroups: 'skip', minCells: 3 }, { T: 10, B: 8, NK: 2 });
-  const { metadata } = await controller.runAnalysis({ options });
+  const options = optionsWith({ cells: 'all', smallGroups: 'skip', minCells: 3 }, { T: 10, B: 8, NK: 2 });
+  const cells = heldCells(20, { layer: controller.dataLayer });
+  const { metadata } = await controller.runAnalysis({ options, cells });
+  assert.deepEqual(metadata.donors, { groups: [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], [10, 11, 12, 13, 14, 15, 16, 17]], read: sample });
   // Among the 12 cells genes are read for, B has 2 of its 8: skipped, for
   // too few sampled cells (every open cell would test it).
   assert.deepEqual(metadata.geneSample.groups, [{ name: 'T', used: 10, of: 10 }, { name: 'B', used: 2, of: 8 }]);
   assert.deepEqual(metadata.skippedGroups, [{ name: 'B', cells: 2 }]);
   assert.equal(describeSkippedGroups(metadata, 3).text, '1 skipped: too few sampled cells');
   assert.match(describeSkippedGroups(metadata, 3).title, /B \(2 of 8 cells\)/);
+  // NK has open cells and none is read: named by itself, and one of the groups asked for.
+  assert.deepEqual(metadata.unreadGroups, [{ name: 'NK', cells: 2 }]);
+
+  // Asked for the run kept only (a progressive run's `known`): the cache's answer, or null, never a run.
+  controller._engine = { discoverMarkers: () => assert.fail('a run kept only runs nothing') };
+  const { stats, metadata: { cached } } = await controller.runAnalysis({ options, cells, keptOnly: true });
+  assert.equal(cached, true);
+  assert.equal((await controller.runAnalysis({ options, cells, keptOnly: true })).stats, stats, 'the same run is the same result');
+
+  // Run again after a gene and a group were renamed, it is the run kept, under the names of now.
+  controller.dataLayer.getGeneKeys = async () => ['T marker', 'G2'];
+  const named = controller.dataLayer.ensureObsFieldLoaded;
+  controller.dataLayer.ensureObsFieldLoaded = async () => ({ ...await named(), categories: ['T cells', 'B', 'NK'] });
+  const again = await controller.runAnalysis({ options, cells });
+  assert.deepEqual([again.metadata.cached, again.stats.genes, again.stats.groups.map(group => group.groupName)], [true, ['T marker', 'G2'], ['T cells', 'B']]);
+  assert.equal(again.stats.scoresByGroup, scores);
+  assert.deepEqual([stats.genes, stats.groups[0].groupName], [['G1', 'G2'], 'T'], 'the result shown before keeps its names');
+
+  controller._cache = { setIdentity() {}, get: () => null, set: () => assert.fail('nothing is kept') };
+  assert.equal(await controller.runAnalysis({ options, cells, keptOnly: true }), null);
+});
+
+test('a group none of whose open cells is read is named before Run and refused by name where the run needs it; one not asked for is not', () => {
+  const controller = Object.create(GenesPanelController.prototype);
+  const whole = described();
+  // Genes are read for cells of T and B alone.
+  const read = { ...whole, groups: whole.groups.slice(0, 2), unread: whole.groups.slice(2), sample: { cells: 420 } };
+  const planned = partial => controller.plan(optionsWith(partial), read);
+  assert.deepEqual([planned({}).blocker, names(planned({}).unread)], [null, ['NK', 'DC', 'Mast', 'Plasma']]);
+  const chosen = planned({ testGroups: { mode: 'subset', ids: ['T', 'DC'] } });
+  assert.deepEqual([chosen.blocker, names(chosen.unread)], [null, ['DC']]);
+  // Its reference has no cell read: no reference is missing from the form, and more cells are what it needs.
+  const against = planned({ compareAgainst: 'group', referenceGroup: 'NK' });
+  for (const said of ['reference group is not read', 'NK', '420 cells that genes are read for', 'Genes read for']) assert.ok(against.blocker.includes(said), `${said} in: ${against.blocker}`);
+  const alone = controller.plan(optionsWith({}), { ...read, groups: whole.groups.slice(0, 1), unread: whole.groups.slice(1) });
+  for (const said of ['Too few groups', '5 groups not read', 'Genes read for']) assert.ok(alone.blocker.includes(said), `${said} in: ${alone.blocker}`);
 });
 
 test('a skipped group is said to be skipped for too few sampled cells when every open cell would test it', () => {

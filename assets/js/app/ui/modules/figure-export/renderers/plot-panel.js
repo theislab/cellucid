@@ -9,6 +9,51 @@
  * @module ui/modules/figure-export/renderers/plot-panel
  */
 
+/** @typedef {import('../../../../../rendering/pane-layers.js').FigureLayer} FigureLayer */
+
+/**
+ * A plot's points as they were drawn.
+ *
+ * @typedef {object} PlotPoints
+ * @property {Array<{layer: FigureLayer, raster: ImageBitmap}>} rasters - from the lowest, each named by the lowest
+ *   layer it holds: a figure draws one where that layer stands (`plotRasterAt`)
+ * @property {boolean} exact - the rasters are the plot's pixels one to one; false only when the view is zoomed past
+ *   the GPU's sprite range (`planPlotRaster`) or the cloud's plot is larger than a GPU target (`drawPlotSmoke`), and
+ *   they are drawn at a smaller size, to be scaled up to the plot
+ */
+
+/**
+ * The layers a figure draws over a plot's points itself, as shapes: the
+ * vector field and the PAGA graph its view shows.
+ *
+ * @param {{vectorField: object|null, paga: object|null}} shown - a payload view's `data`, or what the preview draws
+ * @returns {FigureLayer[]}
+ */
+export function pageLayersOf({ vectorField, paga }) {
+  /** @type {FigureLayer[]} */
+  const layers = [];
+  if (vectorField !== null) layers.push('vector-field');
+  if (paga !== null) layers.push('paga');
+  return layers;
+}
+
+/**
+ * The raster of a plot's points a figure draws where it comes to `layer`, or
+ * null where none starts there.
+ *
+ * @param {PlotPoints} points
+ * @param {FigureLayer} layer
+ * @returns {ImageBitmap|null}
+ */
+export function plotRasterAt({ rasters }, layer) {
+  return rasters.find(drawn => drawn.layer === layer)?.raster ?? null;
+}
+
+/** @param {PlotPoints} points */
+export function closePlotPoints({ rasters }) {
+  for (const { raster } of rasters) raster.close();
+}
+
 /**
  * A plot rectangle (in the context's units) as the whole device pixels it
  * covers. The plot is laid out in figure pixels and the canvas is scaled
@@ -58,9 +103,10 @@ export function drawRasterAtDevicePixels(ctx, raster, deviceRect) {
 }
 
 /**
- * Copy a plot's points (`requestPlotPoints`) onto the plot's device pixels:
- * one to one, or scaled up to them when the view was zoomed past the GPU's
- * sprite range (`exact` false).
+ * Copy a plot's points (`requestPlotPoints`), or the preview's edges, onto
+ * the plot's device pixels: one to one, or scaled to them (`exact` false)
+ * when the view was zoomed past the GPU's sprite range, or when the preview
+ * shows its last drawing until one at its new size lands (`kept-drawing.js`).
  *
  * @param {CanvasRenderingContext2D} ctx
  * @param {ImageBitmap} raster

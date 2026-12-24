@@ -17,8 +17,9 @@
  */
 
 import { panelLetter } from './panel-label.js';
-import { formatCount, formatCountOf } from '../../../../../utils/format-units.js';
-import { pagaEdgesText } from '../../../../exports/figure/overlay-fidelity.js';
+import { formatCount, formatCountOf, formatPercent } from '../../../../../utils/format-units.js';
+import { edgesDrawnText, pagaEdgesText } from '../../../../exports/figure/overlay-fidelity.js';
+import { ContractError } from '../../../../../utils/errors.js';
 
 /**
  * @typedef {object} ProvenanceView
@@ -31,6 +32,10 @@ import { pagaEdgesText } from '../../../../exports/figure/overlay-fidelity.js';
  * @property {string|null} vectorField - the vector field the panel draws as arrows, or null
  * @property {{name: string, groups: string, edges: string, threshold: number, nodes: number, drawnEdges: number}|null} paga -
  *   the PAGA graph the panel draws (`components/paga-figure.js` `pagaProvenance`), or null
+ * @property {{drawn: number, visible: number|null, total: number}|null} edges - the connectivity edges the
+ *   panel draws (`components/connectivity-figure.js` `edgesProvenance`), or null
+ * @property {boolean} smoke - whether the panel shows the smoke cloud in place of its points
+ * @property {number|null} tissueImage - how strong the image of the tissue is drawn under its cells, 0 to 1; null where none is
  */
 
 /**
@@ -61,7 +66,7 @@ function meaningfulFilterLines(filters) {
 export function readProvenanceViews(meta) {
   const views = meta?.views;
   if (!Array.isArray(views) || views.length === 0) {
-    throw new TypeError(
+    throw new ContractError('figure-provenance-per-view',
       'Figure export metadata must publish one provenance record per exported view.'
     );
   }
@@ -81,8 +86,11 @@ export function readProvenanceViews(meta) {
       view.filters.some((line) => typeof line !== 'string') ||
       (view.vectorField !== null && (typeof view.vectorField !== 'string' || view.vectorField.length === 0))
       || (view.paga !== null && !isPagaRecord(view.paga))
+      || (view.edges !== null && !isEdgesRecord(view.edges))
+      || typeof view.smoke !== 'boolean'
+      || !(view.tissueImage === null || (view.tissueImage > 0 && view.tissueImage <= 1))
     ) {
-      throw new TypeError(`${context} is incomplete.`);
+      throw new ContractError('figure-provenance-incomplete', `${context} is incomplete.`);
     }
     return {
       id: view.id,
@@ -93,8 +101,19 @@ export function readProvenanceViews(meta) {
       filters: [...view.filters],
       vectorField: view.vectorField,
       paga: view.paga === null ? null : { ...view.paga },
+      edges: view.edges === null ? null : { ...view.edges },
+      smoke: view.smoke,
+      tissueImage: view.tissueImage,
     };
   });
+}
+
+/** Whether `record` describes a panel's edges as `edgesProvenance` does. */
+function isEdgesRecord(record) {
+  return typeof record === 'object'
+    && Number.isSafeInteger(record.drawn) && record.drawn > 0
+    && (record.visible === null || (Number.isSafeInteger(record.visible) && record.visible >= record.drawn))
+    && Number.isSafeInteger(record.total) && record.total >= record.drawn;
 }
 
 /** Whether `record` describes a PAGA graph as `pagaProvenance` does. */
@@ -152,7 +171,7 @@ function readProvenanceCells(meta) {
   const { open, of, method, digest } = cells;
   if (!(Number.isSafeInteger(open) && Number.isSafeInteger(of) && open >= 0 && open < of)
     || typeof method !== 'string' || typeof digest !== 'string') {
-    throw new TypeError('Figure export metadata must describe a subsample as {open, of, method, digest}.');
+    throw new ContractError('figure-provenance-subsample', 'Figure export metadata must describe a subsample as {open, of, method, digest}.');
   }
   return { open, of, method, digest };
 }
@@ -187,7 +206,12 @@ export function buildProvenanceDescription(meta) {
     const paga = view.paga === null
       ? ''
       : `; PAGA graph: ${view.paga.name} of ${view.paga.groups} (${formatCountOf(view.paga.nodes, 'group')}, ${pagaEdgesText(view.paga, view.paga.drawnEdges)})`;
-    return `${name} (Field: ${field}${vectors}${paga}; Filters: ${filterText})`;
+    // The connectivity edges it draws (`components/connectivity-figure.js`).
+    const edges = view.edges === null ? '' : `; Connectivity edges: ${edgesDrawnText(view.edges)}`;
+    // Cells drawn as a cloud are not one mark each (`components/smoke-figure.js`).
+    const smoke = view.smoke ? '; Drawn as a volumetric smoke cloud (a density of the visible cells), as on screen' : '';
+    const tissue = view.tissueImage === null ? '' : `; Tissue image under the cells${view.tissueImage < 1 ? ` at ${formatPercent(view.tissueImage * 100)}` : ''}, as on screen`;
+    return `${name} (Field: ${field}${vectors}${paga}${edges}${smoke}${tissue}; Filters: ${filterText})`;
   });
 
   const parts = [`Views: ${clauses.join(' | ')}`];
@@ -251,6 +275,12 @@ export function buildProvenanceJson(meta, payload, format) {
           : { name: view.vectorField, drawn: 'arrows on a grid: Gaussian-weighted mean of nearby cells\' vectors (scVelo velocity_embedding_grid)' },
         // The PAGA graph the panel draws; present only where a panel draws one.
         ...(view.paga === null ? {} : { paga: { ...view.paga } }),
+        // The connectivity edges the panel draws; present only where a panel draws them.
+        ...(view.edges === null ? {} : { edges: { ...view.edges } }),
+        // How strong the image of the tissue is drawn, 0 to 1; present only where a panel draws one.
+        ...(view.tissueImage === null ? {} : { tissueImage: view.tissueImage }),
+        // Present only where a panel shows the smoke cloud in place of its points.
+        ...(view.smoke ? { drawnAs: 'volumetric smoke cloud (a density of the visible cells), as on screen' } : {}),
       })),
       export: {
         format,

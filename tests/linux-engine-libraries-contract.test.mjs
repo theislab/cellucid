@@ -5,14 +5,15 @@
  * Held here: a transfer under the speed floor
  * is dropped and the package is fetched from the next mirror of the runner's
  * own mirror list, a file whose hash or size differs from the index is never
- * kept, the apt and Playwright outputs the script reads are read right, and
+ * kept, the apt and Playwright outputs the script reads are read right, what
+ * an R job has it install is what pak is asked for next, and
  * apt names only the distribution's own sources when the script runs (the
  * script checks it; every workflow job that runs apt moves the rest aside
  * first), so a third-party source on the runner image cannot fail a job.
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -20,12 +21,14 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  asked,
   candidateUris,
   fetchPackage,
   fetchPackages,
   checkDistributionSources,
   fetchWithFloor,
   mirrorListsFrom,
+  packageFolder,
   parseMissingPackages,
   parsePrintUris,
 } from '../scripts/install-linux-engine-libraries.mjs';
@@ -39,12 +42,13 @@ const SHA512 = createHash('sha512').update(BODY).digest('hex');
  * A loopback mirror: `fast` serves the body, `trickle` sends a few bytes a
  * tick and never finishes (it stops short of the body's end and keeps the
  * connection open, so a client that waits it out waits for ever), `corrupt`
- * serves other bytes.
+ * serves other bytes, `missing` answers 404.
  */
 async function mirror(kind) {
   const requests = [];
   const server = createServer((request, response) => {
     requests.push(request.url);
+    if (kind === 'missing') return response.writeHead(404).end();
     response.writeHead(200, { 'content-length': String(BODY.length) });
     if (kind === 'fast') return response.end(BODY);
     if (kind === 'corrupt') return response.end(Buffer.alloc(BODY.length, 0x21));
@@ -117,13 +121,47 @@ test('a file whose hash or size differs from the index is never kept', async (t)
   const only = scratch(t);
   await assert.rejects(
     fetchPackages([{ ...PACKAGE, uri: `${corrupt.base}pool/x.deb` }], [], only, { ...FAST_FLOOR, attempts: 2 }),
-    /could not be fetched:[\s\S]*sha512 differs from the index[\s\S]*sha512 differs/,
+    { code: 'apt-fetch-failed' },
   );
   assert.equal(existsSync(path.join(only, PACKAGE.file)), false);
   await assert.rejects(
     fetchPackage({ ...PACKAGE, size: BODY.length + 1 }, [`${fast.base}pool/x.deb`], only, { ...FAST_FLOOR, attempts: 1, hash: null }),
-    /bytes, the index says/,
+    { code: 'apt-fetch-failed' },
   );
+});
+
+test('a second run in one job fetches its packages though apt kept the folder of the first', async (t) => {
+  const fast = await mirror('fast');
+  t.after(() => fast.close());
+  const root = scratch(t);
+  const wanted = [{ ...PACKAGE, uri: `${fast.base}pool/x.deb` }];
+  const first = packageFolder(root);
+  await fetchPackages(wanted, [], first, FAST_FLOOR);
+  // As apt leaves it: its own user's.
+  chmodSync(path.join(first, 'partial'), 0o000);
+  try {
+    const second = packageFolder(root);
+    await fetchPackages(wanted, [], second, FAST_FLOOR);
+    assert.deepEqual(readFileSync(path.join(second, PACKAGE.file)), BODY);
+  } finally {
+    chmodSync(path.join(first, 'partial'), 0o755);
+  }
+});
+
+test('a dropped transfer says by its code what dropped it: the speed, the answer, the link, the bytes or the disk', async (t) => {
+  const mirrors = {};
+  for (const kind of ['trickle', 'missing', 'corrupt', 'fast']) mirrors[kind] = await mirror(kind);
+  const gone = await mirror('fast');
+  await gone.close();
+  t.after(() => Promise.all(Object.values(mirrors).map(each => each.close())));
+  const dir = scratch(t);
+  const fetched = (base, target = path.join(dir, 'x.deb')) => fetchWithFloor(`${base}pool/x.deb`, target, { ...FAST_FLOOR, hash: PACKAGE.hash });
+  await assert.rejects(fetched(mirrors.trickle.base), { code: 'apt-fetch-slow' });
+  await assert.rejects(fetched(mirrors.missing.base), { code: 'apt-fetch-status' });
+  await assert.rejects(fetched(gone.base), { code: 'apt-fetch-connection' });
+  await assert.rejects(fetched(mirrors.corrupt.base), { code: 'apt-fetch-hash' });
+  // A folder cannot be written as a file: the disk's refusal, whatever the link did meanwhile.
+  await assert.rejects(fetched(mirrors.fast.base, dir), { code: 'apt-fetch-write' });
 });
 
 test('candidates follow the runner mirror list for both URI forms apt prints, own mirror first', () => {
@@ -139,7 +177,7 @@ test('candidates follow the runner mirror list for both URI forms apt prints, ow
   assert.deepEqual(candidateUris('mirror+file:/etc/apt/apt-mirrors.txt/pool/a.deb', lists), all);
   assert.deepEqual(candidateUris('https://archive.ubuntu.com/ubuntu/pool/a.deb', lists), [all[1], all[0], all[2]]);
   assert.deepEqual(candidateUris('https://packages.microsoft.com/ubuntu/26.04/prod/pool/b.deb', lists), ['https://packages.microsoft.com/ubuntu/26.04/prod/pool/b.deb']);
-  assert.throws(() => candidateUris('mirror+file:/elsewhere.txt/pool/a.deb', lists), /names a mirror list the apt sources do not/);
+  assert.throws(() => candidateUris('mirror+file:/elsewhere.txt/pool/a.deb', lists), { code: 'apt-mirror-list-unlisted' });
 });
 
 test('apt --print-uris and Playwright dry-run output are read as they are printed', () => {
@@ -152,12 +190,12 @@ test('apt --print-uris and Playwright dry-run output are read as they are printe
     { uri: 'http://azure.archive.ubuntu.com/ubuntu/pool/universe/f/fonts-ipafont/fonts-ipafont-gothic_00303-23ubuntu1_all.deb', file: 'fonts-ipafont-gothic_00303-23ubuntu1_all.deb', size: 3703012, hash: { algorithm: 'sha512', hex: 'ab'.repeat(64) } },
     { uri: 'mirror+file:/etc/apt/apt-mirrors.txt/pool/main/libp/libproxy/libproxy1v5_0.5.12-1_amd64.deb', file: 'libproxy1v5_0.5.12-1_amd64.deb', size: 28330, hash: { algorithm: 'sha256', hex: 'cd'.repeat(32) } },
   ]);
-  assert.throws(() => parsePrintUris("'http://h/p.deb' p.deb 1 SHA3:ff\n"), /unknown hash type SHA3/);
+  assert.throws(() => parsePrintUris("'http://h/p.deb' p.deb 1 SHA3:ff\n"), { code: 'apt-hash-type' });
 
   assert.deepEqual(parseMissingPackages('Missing system dependencies (3):\n  fonts-freefont-ttf\n  libavif16\n  xvfb\n', 1), ['fonts-freefont-ttf', 'libavif16', 'xvfb']);
   assert.deepEqual(parseMissingPackages('All system dependencies are installed.\n', 0), []);
-  assert.throws(() => parseMissingPackages('Missing system dependencies (3):\n  xvfb\n', 1), /counted 3 packages and listed 1/);
-  assert.throws(() => parseMissingPackages("'apt-get install -s' exited with code 100", 1), /exited 1/);
+  assert.throws(() => parseMissingPackages('Missing system dependencies (3):\n  xvfb\n', 1), { code: 'apt-dry-run-count' });
+  assert.throws(() => parseMissingPackages("'apt-get install -s' exited with code 100", 1), { code: 'apt-dry-run-exit' });
 });
 
 test('the Linux browser jobs install the engine libraries through the script, not through apt downloads', () => {
@@ -170,6 +208,33 @@ test('the Linux browser jobs install the engine libraries through the script, no
   assert.equal(repeated('install-linux-libraries'), repeated('install-engine'), 'a job that installs an engine installs its libraries by the same step');
   assert.match(step, /run: node scripts\/install-linux-engine-libraries\.mjs \$\{\{ matrix\.browser \}\}/);
   assert.doesNotMatch(workflow, /playwright install-deps/);
+});
+
+test('the script takes one engine, or the packages named', () => {
+  assert.equal(asked(['webkit']).what, 'webkit');
+  assert.deepEqual(asked(['--packages', 'libglpk-dev', 'pandoc']).missing(), ['libglpk-dev', 'pandoc']);
+  // pak names none when no R package needs one.
+  assert.deepEqual(asked(['--packages']).missing(), []);
+  for (const wrong of [[], ['opera'], ['webkit', 'libglpk-dev'], ['libglpk-dev']]) assert.throws(() => asked(wrong), { code: 'install-usage' });
+});
+
+test('the system libraries of R packages are asked for as the step that installs those packages asks pak', () => {
+  let named = 0;
+  for (const file of readdirSync(path.join(ROOT, '.github', 'workflows')).filter(name => /\.ya?ml$/.test(name))) {
+    for (const [id, { steps = [] }] of Object.entries(readWorkflow(file).jobs ?? {})) {
+      const at = steps.findIndex(step => /r-system-packages\.R/.test(step.run ?? ''));
+      if (at === -1) continue;
+      named += 1;
+      const [, dependencies, references] = /r-system-packages\.R (\S+) ([^)]+)\)/.exec(steps[at].run);
+      // It saves time and decides nothing: a slow mirror must not fail a job that pak's own apt call would pass.
+      assert.equal(String(steps[at]['continue-on-error']), 'true', `${file} ${id}`);
+      const { with: given } = steps.slice(at).find(step => String(step.uses ?? '').startsWith('r-lib/actions/setup-r-dependencies@'));
+      assert.equal(`"${dependencies}"`, given.dependencies, `${file} ${id}`);
+      const all = [given.packages ?? `deps::${given['working-directory']}`, given['extra-packages'] ?? ''].flatMap(text => text.split(/[\s,]+/)).filter(Boolean);
+      assert.deepEqual(references.split(' '), all, `${file} ${id}`);
+    }
+  }
+  assert.ok(named > 0, 'the viewer job names them');
 });
 
 /** Writes `files` (path under `root` to text) and returns `root`. */
@@ -224,16 +289,10 @@ test('the script runs apt only when apt names the distribution\'s own sources al
     'etc/apt/sources.list.d/microsoft-prod.list': 'deb [arch=amd64 signed-by=/usr/share/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/ubuntu/26.04/prod resolute main\n',
     'etc/apt/sources.list.d/mixed.sources': 'Types: deb\nURIs: mirror+file:/etc/apt/mixed-mirrors.txt\nSuites: resolute\nComponents: main\n',
   });
-  assert.throws(() => checkDistributionSources({ root: foreign }), (error) => {
-    assert.ok(error.message.includes('https://packages.microsoft.com/ubuntu/26.04/prod (/etc/apt/sources.list.d/microsoft-prod.list)'), error.message);
-    assert.ok(error.message.includes('mirror+file:/etc/apt/mixed-mirrors.txt (/etc/apt/sources.list.d/mixed.sources)'), error.message);
-    assert.match(error.message, /hosts under ubuntu\.com/);
-    assert.doesNotMatch(error.message, /security\.ubuntu\.com|apt-mirrors\.txt/);
-    return true;
-  });
+  assert.throws(() => checkDistributionSources({ root: foreign }), { code: 'apt-foreign-source' });
 
   const none = tree(scratch(t), { 'usr/lib/os-release': 'ID=ubuntu\nHOME_URL="https://www.ubuntu.com/"\n', 'etc/apt/sources.list': '# nothing\n' });
-  assert.throws(() => checkDistributionSources({ root: none }), /no apt source of the distribution \(hosts under ubuntu\.com\)/);
+  assert.throws(() => checkDistributionSources({ root: none }), { code: 'apt-no-distribution-source' });
 });
 
 test('every workflow job that runs apt keeps apt to the distribution\'s own sources first, by one step', () => {

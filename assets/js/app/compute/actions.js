@@ -3,12 +3,15 @@
  * actions (`app/actions/definitions/compute.js`), and the one handle the
  * Compute rows, the Computed list and a session's load work through.
  *
- * `installCompute` makes the page's queue (`queue.js`), what resolves and
- * runs a method (`resolve.js`, `run.js`), what a landed result shows
- * (`landing.js`) and the list of results (`results.js`), provides every
- * `compute.<method>` with its stages and its estimate (the run's price,
- * `price.js`), and gives the computed data its maker and its landing
- * (`computed-data.js` `provide`). The other actions are short:
+ * `installCompute` makes the page's queue (`queue.js`), what a landed
+ * result shows (`landing.js`) and the list of results (`results.js`),
+ * provides every `compute.<method>` with its stages and its estimate (the
+ * run's price), and gives the computed data its maker and its landing
+ * (`computed-data.js` `provide`). What resolves, prices and runs a method
+ * is the engine (`engine.js`): its code, with every kernel and program, is
+ * loaded beside the page's start (`loadComputeEngine`), and a stage, a
+ * price or a search asked before it is here waits for it. The other
+ * actions are short:
  *
  * - `compute.remove`: a result leaves the dataset, named by an element it
  *   wrote; one others were computed from is refused with their names
@@ -38,30 +41,51 @@
  */
 
 import { reportActionFailure } from '../actions/control-dispatch.js';
+import { throwIfAborted } from '../../utils/abort.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { ActionRefused } from '../actions/dispatcher.js';
+import { schemaProblem, withDefaults } from '../actions/schema.js';
 import { listNames, quoteName } from '../actions/targets/names.js';
-import { ELEMENT_SLOTS, geneAxisOfSlot, presentedRef, slotOnGeneAxis } from '../../data/anndata/element-slots.js';
+import { ELEMENT_SLOTS, geneAxisOfSlot, matrixPath, presentedRef, slotOnGeneAxis } from '../../data/anndata/element-slots.js';
+import { modalityNames } from '../../data/data-mapping-candidates.js';
 import { specOfRead } from '../../data/kept/computed-format.js';
 import { wholeDownloadWhat } from '../../data/whole-download.js';
-import { readHandoff } from '../../numerics/engine/handoff.js';
-import { geneNamesColumn, labelingCandidates } from './candidates.js';
+import { askedNow, cellsHeld, columnOf, fieldNamed, geneNamesColumn, groupsNamedNow, labelingCandidates, recipeNow } from './candidates.js';
+import { columnNow, columnsNow } from './own-groups.js';
+import { datasetKeyOf, isDatasetField } from '../utils/field-identity.js';
+import { loadAppCode } from '../app-code.js';
 import { indexOf } from './computed-value.js';
-import { DIAGNOSTIC_BUILDERS, diagnosticFileName, diagnosticOf, diagnosticsOf, rankedGenes, tableBy } from './diagnostics.js';
+import { DIAGNOSTIC_BUILDERS, diagnosticFileName, diagnosticOf, diagnosticsOf, frameBy, rankedGenes, tableBy } from './diagnostics.js';
 import { TARGET_SUM, inputOfRole, outputsOf, referenceName, referenceOf, resolvedParams, withheldParams } from './methods/define-method.js';
-import { recipeRows } from './describe.js';
-import { createLanding, dispatchShowAction } from './landing.js';
-import { METHODS, citeLines, methodOf, optionAnswers, resultGroups, resultMethodOf } from './methods/index.js';
-import { inputsRead } from './methods/lines.js';
-import { landingKindOf, landingMs, priceRun as priceOf } from './price.js';
+import { filesNamed, heldForTheVisit, recipeRows } from './describe.js';
+import { createCarryOver } from './carry-over.js';
+import { createFollowUps } from './follow-ups.js';
+import { geneAtCells, joinedAtCells, viewColorsAt } from './diagnostic-reads.js';
+import { createLanding, dispatchShowAction, elementsToShow } from './landing.js';
+import { obsColumnAt } from './obs-read.js';
+import { ownLabelsOf } from './own-fields.js';
+import { createCopyNumberReads } from './copy-number-reads.js';
+import { inputApart } from './input-cells.js';
+import { createInteractionReads } from './interaction-reads.js';
+import { inputFormOf } from './recipe.js';
+import { METHODS, citeLines, methodOf, optionAnswers, resultMethodOf } from './methods/index.js';
+import { codeOnFile, inputsRead } from './methods/lines.js';
+import { expectedMs, isLeast, timeSaid } from './price-said.js';
+import { PROGRAMS_METHOD, createProgramReads } from './program-reads.js';
+import { landingKindOf, landingMs } from './landing-cost.js';
 import { createComputeQueue } from './queue.js';
 import { createPushes } from './pushes.js';
-import { createResolver } from './resolve.js';
 import { VALUES_REFUSALS, createResultReads, resultName } from './results.js';
-import { createComputeRun } from './run.js';
-import { createComputeSearch } from './search.js';
-import { referenceResultsOf } from './refs.js';
+import { labelsAt } from './run-order.js';
+import { labelsKeptOf, referenceResultsOf } from './refs.js';
 import { STRUCTURES } from './structures.js';
+
+/**
+ * Load Compute's engine (`engine.js`): asked for at the page's start, beside
+ * the dataset's opening, and again by whatever needs it, which waits for the
+ * same load or, where that failed, says why it cannot be had.
+ */
+export const loadComputeEngine = () => loadAppCode(() => import('./engine.js'));
 
 /**
  * What `compute.result` says of one element, from what its record keeps about it.
@@ -105,39 +129,70 @@ function snakeElement(/** @type {ReturnType<typeof elementAbout>} */ said) {
  *   getHistory: () => (object|null),
  *   datasetKey: () => string,
  *   overlay?: {show: (element: {key: string, modality: string|null}, options: {signal: AbortSignal|null}) => Promise<void>}|null,
+ *   vectorField?: {show: (field: string) => Promise<void>}|null,
  *   makeJob?: (options: object) => import('../jobs/cancellable-job.js').CancellableJob,
  *   references?: ReturnType<typeof import('./reference.js').createReferences>|null,
  *   addressSeen?: (address: string) => Promise<boolean>,
  *   onDatasetChange?: ((listener: () => void) => () => void)|null,
+ *   askCarryOver?: ((id: string) => void)|null,
  * }} owners - `makeJob`: makes the running computation's job (a page without notifications gives its own); `getAdapter()`: the adapter of the dataset shown; `getHistory()`: its history; `datasetKey()`:
  *   what names the dataset shown in a result's recipe; `overlay`: what draws a graph of groups landed with Show (the
- *   PAGA graph's controls), null on a page that draws none; `references`: the datasets a method reads beside the one
+ *   PAGA graph's controls), and `vectorField`: what draws landed arrows (the vector field overlay's), each null on a page
+ *   that draws none; `references`: the datasets a method reads beside the one
  *   open (`reference.js`; null: a method that reads one is refused); `addressSeen(address)`: whether the person has
  *   seen an address in this tab (`seen-addresses.js`: what an agent may open a reference at without asking);
  *   `onDatasetChange(listener)`: hears each dataset the page opens (its unsubscriber returned): the reference the page
- *   keeps for a later mapping is let go once another dataset is open (`reference.js` `forDataset`)
- * @returns {Readonly<{queue: object, priceRun: Function, search: ReturnType<typeof createComputeSearch>, results: Function, result: Function, diagnostic: Function,
+ *   keeps for a later mapping is let go once another dataset is open (`reference.js` `forDataset`); `askCarryOver(id)`:
+ *   asks the person about Carry over to the correction `id` (`ui/carry-over.js`; null: a page that asks nothing)
+ * @returns {Readonly<{queue: object, priceRun: Function, learnPace: () => Promise<boolean>, fieldsCaution: Function, search: ReturnType<typeof import('./engine.js').createComputeEngine>['search'], results: Function, otherCells: Function, result: Function, diagnostic: Function,
  *   diagnosticTarget: (params: {result: string, diagnostic?: string, pick?: Array<{key: string, value: string}>}, options?: {meta?: object|null, type?: string})
- *     => Promise<import('../reads/pictures.js').PlotTarget>, geneNames: Function,
- *   fileResultKeys: Function, showActions: Function, make: Function, reapplyMs: Function, remove: () => void}>}
+ *     => Promise<import('../reads/pictures.js').PlotTarget>, interactions: ReturnType<typeof createInteractionReads>,
+ *   programs: ReturnType<typeof createProgramReads>, copyNumber: ReturnType<typeof createCopyNumberReads>, geneNames: Function,
+ *   fileResultKeys: Function, referenceLatents: Function, showActions: Function, carryOver: ReturnType<typeof createCarryOver>, followUps: ReturnType<typeof createFollowUps>, make: Function, reapplyMs: Function, remove: () => void}>}
  */
 export function installCompute({
-  actions, state, viewer, computed, getAdapter, getHistory, datasetKey, overlay = null, makeJob = undefined,
-  references = null, addressSeen = async () => false, onDatasetChange = null,
+  actions, state, viewer, computed, getAdapter, getHistory, datasetKey, overlay = null, vectorField = null, makeJob = undefined,
+  references = null, addressSeen = async () => false, onDatasetChange = null, askCarryOver = null,
 }) {
   const queue = createComputeQueue(makeJob === undefined ? {} : { makeJob });
   const leases = references;
-  const reads = createResultReads({ computed, getHistory });
-  const resolver = createResolver({ state, computed, getAdapter, datasetKey, stateOf: reads.stateOf });
+  const reads = createResultReads({ state, computed, getHistory });
+  /** The engine, made once its code is here (`loadComputeEngine`). @type {ReturnType<typeof import('./engine.js').createComputeEngine>|null} */
+  let engine = null;
+  async function engineHere() {
+    const { createComputeEngine } = await loadComputeEngine();
+    engine ??= createComputeEngine({
+      actions, state, computed, queue, getAdapter, getHistory, datasetKey, pushes, landing, showLater,
+      stateOf: reads.stateOf, labelsKept: (id, name) => labelsKeptOf(getHistory(), id, name),
+      carryLater: id => (askCarryOver === null || carryOver.offered(id) === null ? null : () => askCarryOver(id)),
+      references: leases, addressSeen, referenceResultsOf,
+    });
+    return engine;
+  }
+  /**
+   * A function of the engine that waits for it.
+   * @template {(...asked: any[]) => any} F
+   * @param {(here: ReturnType<typeof import('./engine.js').createComputeEngine>) => F} part
+   * @returns {(...asked: Parameters<F>) => Promise<Awaited<ReturnType<F>>>}
+   */
+  const ofEngine = part => async (...asked) => part(await engineHere())(...asked);
+  /** What this module and what it makes ask of `resolve.js`. */
+  const resolver = Object.freeze({
+    readBeside: ofEngine(here => here.resolver.readBeside),
+    keysFree: ofEngine(here => here.resolver.keysFree),
+    neighborsOf: ofEngine(here => here.resolver.neighborsOf),
+    fileResultKeys: ofEngine(here => here.resolver.fileResultKeys),
+    referenceLatents: ofEngine(here => here.resolver.referenceLatents),
+  });
   // An embedding or a neighbor graph a notebook pushes: stored and landed as a computed result is, and made
   // again by the same maker (`pushes.js`).
   const pushes = createPushes({ state, computed, getAdapter, getHistory, catalog: actions.catalog });
-  const landing = createLanding({ state, viewer, statusOf: id => computed.statusOf(id), getHistory, catalog: actions.catalog, overlay });
+  const landing = createLanding({ state, viewer, statusOf: id => computed.statusOf(id), computedValue: () => computed.value(), readBeside: resolver.readBeside, getHistory, catalog: actions.catalog, overlay, vectorField });
 
   /**
-   * Show the result `id` now, as the buttons of its row do: each element by
-   * the action that shows it (`dispatchShowAction`). What the notification
-   * of a run whose result was not shown offers.
+   * Show the result `id` now, as its landing would have (`elementsToShow`):
+   * each element by the action that shows it (`dispatchShowAction`). What
+   * the notification of a run whose result was not shown offers.
    *
    * @param {string} id
    */
@@ -145,7 +200,7 @@ export function installCompute({
     const row = reads.rows().find(each => each.id === id);
     if (row === undefined) return;
     void (async () => {
-      for (const shows of landing.showActions(row)) await dispatchShowAction(shows, actions.dispatch, getHistory());
+      for (const shows of landing.showActions({ ...row, elements: elementsToShow(row.elements) })) await dispatchShowAction(shows, actions.dispatch, getHistory());
     })().catch(error => reportActionFailure(error, { category: 'analysis' }));
   }
 
@@ -159,23 +214,17 @@ export function installCompute({
    */
   const makingAsks = ({ confirm, confirmLink }) => ({ confirmLink, confirmWhole: (download, asking) => confirm(`It ${wholeDownloadWhat(download)}.`, asking) });
 
-  const run = createComputeRun({
-    actions, computed, queue, resolver, getAdapter, getHistory, pushes, landing, showLater,
-    references: leases, addressSeen, datasetKey, referenceResultsOf,
-  });
-  // What the plot's gestures ask before they dispatch a step (`search.js`).
-  const search = createComputeSearch({ queue, resolver, state, run });
   // A result made because a read asked for its values (a session opened: its recipe, maybe written elsewhere) asks
   // what it fetches as a session's work, as its Make button does (`compute.make`, origin `session`).
   computed.provide({
-    make: run.make, lands: landing.lands,
+    make: ofEngine(here => here.make), lands: landing.lands,
     asks: ({ id, slot, key }) => makingAsks(actions.askersOf('compute.make', {
       result: reads.rows().find(each => each.id === id)?.result ?? `${slot}/${key}`,
     }, { origin: 'session' })),
   });
 
   /**
-   * What a run of `compute.<method>` would cost here (`price.js` `priceRun`).
+   * What a run of `compute.<method>` would cost here (`price.js` `priceRun`), once the engine is here.
    *
    * @param {string} type - `compute.<method>`
    * @param {Object} [params] - The options that are not at their default
@@ -183,17 +232,41 @@ export function installCompute({
    *   null for a method whose reference is not open (its plan opens it, and asks about its download there)
    */
   const priceRun = async (type, params = {}, { estimate = false, ...options } = {}) => {
+    const { priceRun: priceOf } = await engineHere();
     const method = METHODS.find(each => each.action === type);
     // A method that reads a reference is priced against it where it is open (a form naming it holds it): never opened for a price.
-    if (method === undefined || leases === null || !method.options.entries.some(entry => entry.kind === 'dataset')) return priceOf(resolver, type, params, options);
+    if (method === undefined || leases === null || !method.options.entries.some(entry => entry.kind === 'dataset')) return priceOf(type, params, options);
     const lease = await leases.peek({ ...method.options.defaults(), ...params, type }).catch(() => null);
     if (lease === null && estimate) return null;
     try {
-      return await priceOf(resolver, type, params, { ...options, reference: lease });
+      return await priceOf(type, params, { ...options, reference: lease });
     } finally {
       lease?.release();
     }
   };
+
+  /**
+   * What the dataset's other fields say of a run of `compute.<method>`, to know before it is relied on
+   * (`resolve.js` `fieldsCaution`): a line, and a sentence with each name marked (`targets/names.js`), or null. Asked
+   * apart from the price, which waits for no field but those the run reads.
+   *
+   * @param {string} type - `compute.<method>`
+   * @param {Object} params - Its options
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<{line: string, sentence: string, tone: 'warning'|'info'}|null>}
+   */
+  const fieldsCaution = async (type, params, { signal = null } = {}) => {
+    const method = METHODS.find(each => each.action === type);
+    if (method === undefined || !method.inputs.some(input => input.batches || input.testedBetween !== null)) return null;
+    const { resolver: planned } = await engineHere();
+    const plans = await planned.runPlans(method, { ...method.options.defaults(), ...params }, { signal, pricing: true, sizing: false });
+    return planned.fieldsCaution(plans.at(-1), { signal });
+  };
+
+  // What was computed before a correction, computed again on it (`carry-over.js`).
+  const carryOver = createCarryOver({ state, computed, resolver, priceRun, getHistory });
+  // The runs a result is computed for (`follow-ups.js`).
+  const followUps = createFollowUps({ state, computed, resolver, priceRun, getHistory });
 
   /**
    * One result with everything its details show, what it stands for named
@@ -205,34 +278,47 @@ export function installCompute({
    */
   function details(name, { withheld = false } = {}) {
     const row = reads.row(name, { withheld });
-    const { byId } = indexOf(computed.value());
+    const value = computed.value();
+    const { byId, byKey } = indexOf(value);
     const result = byId.get(row.id);
+    // Of a result replaced since, the recipe what read it keeps.
+    const recipeOfResult = id => (byId.has(id) ? recipeNow(state, byId.get(id)) : value.inputs[id]?.recipe ?? null);
     const method = resultMethodOf(result.method);
     const summary = result.summary ?? {};
-    const recipe = withheld ? withheldParams(result.recipe.params) : result.recipe.params;
+    const ran = filesNamed(method, recipeNow(state, result), result.asked?.params ?? null);
+    const recipe = withheld ? withheldParams(ran.params) : ran.params;
+    const here = computed.statusOf(result.id);
+    const held = here?.made === true ? heldForTheVisit(here) : null;
     // What the recipe that ran says: what a run resolved (an Automatic choice, a target) over what was asked.
-    const params = resolvedParams(method, result.asked.params, recipe);
+    const params = resolvedParams(method, askedNow(state, result), recipe);
+    // A line compares a column with what it holds: the recipe says the categories of an option so, and the cells' are the note's.
+    const lined = { ...params, cells: cellsHeld(state, result) };
     const reference = referenceOf(method, params);
     const diagnostics = diagnosticsOf(method, result.recipe.params);
     // A list a plot of its details draws (a divergence by iteration) is read there, in its plot and its table, and is
     // no list of its own among the numbers.
     const drawnLists = new Set(diagnostics.flatMap(each => each.reads.summary));
+    const read = inputsRead(ran, id => byId.get(id));
+    const modalities = modalityNames(state.getMappingCandidates());
+    const runOf = id => (byId.has(id) ? { ...recipeNow(state, byId.get(id)), method: resultMethodOf(byId.get(id).method) } : null);
     return {
       ...row,
       // A target withheld is no row of the recipe.
-      recipe: recipeRows(recipe === result.recipe.params ? result.recipe : { ...result.recipe, params: withoutKey(recipe, TARGET_SUM) }),
+      recipe: recipeRows(recipe === ran.params ? ran : { ...ran, params: withoutKey(recipe, TARGET_SUM) }, { recipeOfResult }),
       summary,
-      summaryRows: method.summary.filter(entry => Object.hasOwn(summary, entry.key) && !(entry.type === 'numbers' && drawnLists.has(entry.key))).map(entry => ({ key: entry.key, label: entry.label, value: summary[entry.key], unit: entry.unit })),
-      notes: result.summary === null ? [] : method.notes(summary),
+      summaryRows: method.summary.filter(entry => Object.hasOwn(summary, entry.key) && !(entry.type === 'numbers' && drawnLists.has(entry.key))).map(entry => ({ key: entry.key, label: entry.label, type: entry.type, value: summary[entry.key], unit: entry.unit })),
+      notes: [...(held === null ? [] : [held.sentence]), ...(result.inputsApart ?? []).map(({ role, made }) => inputApart({
+        role, kind: inputOfRole(method, role).kind, key: result.recipe.inputs.find(read => read.role === role || read.role.startsWith(`${role}.`)).key, made, cells: result.recipe.scope.n,
+      }).sentence), ...(result.summary === null ? [] : method.notes(summary))],
       // A pushed array stands for nothing: no name, no line.
       reference: reference === null ? null : referenceName(reference),
-      referenceLine: method.code(params, inputsRead(result.recipe, id => byId.get(id))),
+      referenceLine: codeOnFile(method.code(lined, read, summary), { method, params: lined, inputs: Object.values(read) }, modalities === null ? null : { modalities, methodOf, runOf, madeBy: key => byKey.get(`obs/${key}`)?.result.id ?? null }),
       differsFromReference: [...method.differsFromReference],
       cite: citeLines(method, params),
       elementsAbout: result.elements.map(elementAbout),
       // The plots its details draw (each says whether it reads the results computed from it), and whether its values
       // are here to draw them from.
-      diagnostics: diagnostics.map(each => ({ id: each.id, title: each.title, dependants: each.reads.dependants })),
+      diagnostics: diagnostics.map(each => ({ id: each.id, title: each.title, dependants: each.reads.dependants, colors: each.reads.colors })),
       made: computed.statusOf(result.id)?.made === true,
     };
   }
@@ -241,8 +327,17 @@ export function installCompute({
   // The reference kept for a later mapping is the open dataset's: another dataset open, it is let go.
   if (leases !== null && onDatasetChange !== null) removers.push(onDatasetChange(() => leases.forDataset(datasetKey())));
   for (const method of METHODS) {
-    const { handler, ...stages } = run.implementationOf(method);
-    removers.push(actions.provide(method.action, (params, ctx) => handler(params, /** @type {any} */ (ctx)), stages));
+    /**
+     * A stage of the method's run (`run.js` `implementationOf`), once the engine is here; none of a run stopped
+     * while it loaded.
+     * @param {'requires'|'plan'|'prepare'|'handler'} name
+     */
+    const stage = name => async (asked, ctx) => {
+      const { stagesOf } = await engineHere();
+      throwIfAborted(ctx.signal);
+      return stagesOf(method)[name](asked, /** @type {any} */ (ctx));
+    };
+    removers.push(actions.provide(method.action, stage('handler'), { requires: stage('requires'), plan: stage('plan'), prepare: stage('prepare') }));
     removers.push(actions.provideEstimate(method.action, async (params, { signal, meta }) => {
       // A step applied again in its place computes nothing: it costs what landing its result does.
       if (meta?.rewrite !== null && meta?.rewrite !== undefined) {
@@ -257,13 +352,29 @@ export function installCompute({
   removers.push(actions.provide('compute.remove', async ({ result: name, with_dependents: withDependents }, { signal, heavy }) => {
     const row = reads.row(name);
     if (row.dependants.length > 0 && withDependents !== true) {
-      throw new ActionRefused(`${quoteName(row.result)} is what ${listNames(row.dependants)} ${row.dependants.length === 1 ? 'was' : 'were'} computed from: remove ${row.dependants.length === 1 ? 'it' : 'them'} too (with_dependents), or keep it.`, { code: 'has-dependents', type: 'compute.remove' });
+      throw new ActionRefused(`${quoteName(row.result)} is what ${listNames(row.dependants)} ${row.dependants.length === 1 ? 'was' : 'were'} computed from: remove ${row.dependants.length === 1 ? 'it' : 'them'} too (with_dependents), or keep it.`, { code: 'result-has-dependents', type: 'compute.remove' });
     }
     const value = computed.value();
     const ids = [row.id, ...row.dependants.map(dependant => indexOf(value).byKey.get(dependant).result.id)];
     const { removed } = await computed.remove(ids, { signal, heavy });
     return { removed: removed.length, results: [row.result, ...row.dependants].join(', ') };
   }));
+
+  // The ligand-receptor tables, for the page that draws them and the read that lists them.
+  const interactions = createInteractionReads({ state, computed, getAdapter, results: reads });
+  removers.push(actions.provide('compute.interactions', (params, ctx) => interactions.list(params, ctx)), () => interactions.remove());
+  // The copy number tables, for the page that draws them along the genome.
+  const copyNumber = createCopyNumberReads({ state, computed, getAdapter, results: reads });
+  removers.push(() => copyNumber.remove());
+
+  // The gene programs, for the analysis that tests their genes.
+  const programs = createProgramReads({
+    state, computed, results: reads,
+    elementOf: (result, role) => /** @type {any} */ (elementOfRole(result, methodOf(PROGRAMS_METHOD), role)),
+    readRole: (result, role, signal) => /** @type {any} */ (readRole(result, methodOf(PROGRAMS_METHOD), role, signal)),
+    geneNamesOf: (result, role) => geneNamesOfRole(result, methodOf(PROGRAMS_METHOD), role),
+  });
+  removers.push(() => programs.remove());
 
   removers.push(actions.provide('compute.make', async ({ result: name }, { signal, heavy, confirm, confirmLink }) => {
     const row = reads.row(name);
@@ -276,7 +387,7 @@ export function installCompute({
   }));
 
   removers.push(actions.provide('compute.list', (params, { meta }) => ({
-    results: reads.rows({ withheld: meta?.summariesOnly === true }).map(row => ({ result: row.result, method: row.method, keys: row.keys, cells: row.cells, state: row.state, stale: row.stale, stale_reasons: row.staleReasons })),
+    results: reads.rows({ withheld: meta?.summariesOnly === true }).map(row => ({ result: row.result, method: row.method, keys: row.keys, cells: row.cells, state: row.state, stale: row.stale, stale_reasons: row.staleReasons, other_cells: row.otherCells?.sentence ?? null })),
     queue: queue.state().runs.map(each => ({ run: each.place, method: each.method, state: each.state, progress: each.progress, remaining_ms: each.remainingMs })),
   })));
 
@@ -290,32 +401,38 @@ export function installCompute({
     return result.elements.find(element => slots.includes(element.slot) && element.key === result.recipe.keys[role]) ?? null;
   }
 
-  /** One element of a result whole, as the computed store holds it (`specOfRead`); null for a role it writes none of. */
+  /**
+   * One element of a result whole, as the computed store holds it
+   * (`specOfRead`), its numbered columns by what they are called now
+   * (`own-groups.js` `columnsNow`); null for a role it writes none of.
+   */
   async function readRole(result, method, role, signal = null) {
     const element = elementOfRole(result, method, role);
     if (element === null) return null;
     const at = { slot: element.slot, key: element.key, modality: element.modality ?? null };
-    return specOfRead({ ...at, role }, await getAdapter().computedRead(result.id, at, { signal }));
+    const read = specOfRead({ ...at, role }, await getAdapter().computedRead(result.id, at, { code: computed.statusOf(result.id)?.code ?? null, signal }));
+    const named = read.frame === undefined ? null : columnsNow(state, result);
+    return named === null ? read : { ...read, frame: { ...read.frame, columns: read.frame.columns.map(name => named.get(String(name)) ?? name) } };
   }
 
   /**
    * The names of the gene axis a result's element of `role` is on (its
    * modality's, its raw axis's), as the data mapping names the genes there.
    */
-  function geneNamesOfRole(result, method, role) {
+  async function geneNamesOfRole(result, method, role) {
     const element = elementOfRole(result, method, role);
     if (element === null) throw new RangeError(`${quoteName(resultName(result))} wrote no element of '${role}' to name the genes of.`);
-    return geneNames({ axis: geneAxisOfSlot(element.slot), modality: element.modality ?? null });
+    return (await geneNames({ axis: geneAxisOfSlot(element.slot), modality: element.modality ?? null })).names;
   }
 
   /**
-   * The names of one gene axis of a modality: by the gene names column the
-   * data mapping names where it maps that axis, else the axis's index
-   * (`candidates.js` `geneNamesColumn`, the names a run's gene families
-   * are matched against).
+   * How the genes of one gene axis of a modality are named: by the gene
+   * names column the data mapping names where it maps that axis, else the
+   * axis's index (`candidates.js` `geneNamesColumn`): the names shown, and
+   * the file's (`given`), which a run's gene families are matched against.
    *
    * @param {{axis: 'var'|'raw', modality: string|null}} at
-   * @returns {Promise<string[]>}
+   * @returns {Promise<import('../../data/gene-names.js').AxisGeneNames>}
    */
   function geneNames(at) {
     return getAdapter().geneNamesOf(at.axis, { modality: at.modality, column: geneNamesColumn(state, at) });
@@ -326,24 +443,50 @@ export function installCompute({
    * dataset presents it now: its codes and categories, or its values.
    */
   async function obsAtScope(result, key, as, signal) {
-    const channel = new MessageChannel();
-    const shape = { type: as === 'codes' ? 'i32' : 'f32', length: result.recipe.scope.n, row: 1 };
-    try {
-      const [values, said] = await Promise.all([
-        readHandoff({ ...shape, port: channel.port2 }, signal),
-        getAdapter().fillObsValues(key, { scope: result.recipe.scope.cells, as, target: { ...shape, port: channel.port1 }, signal }),
-      ]);
-      return as === 'codes' ? { codes: values, categories: said.categories ?? [] } : values;
-    } finally {
-      channel.port2.close();
-    }
+    const { scope } = result.recipe;
+    const { values, categories } = await obsColumnAt(getAdapter(), key, { scope: scope.cells, n: scope.n, as, signal });
+    return as === 'codes' ? { codes: values, categories } : values;
   }
+
+  /** The groups a field of the page puts a result's cells in now, with its categories: a column of the dataset's, or one of the person's own. */
+  async function groupsAt(result, field, signal) {
+    if (isDatasetField(field)) return obsAtScope(result, datasetKeyOf(field), 'codes', signal);
+    const labels = ownLabelsOf(field, state.cellIdentity);
+    return { codes: labelsAt(labels, { n: result.recipe.scope.n, originals: await originalsOf(result) }), categories: labels.categories };
+  }
+
+  /** The cells a result was computed on, ascending; null for every cell of the dataset. */
+  async function originalsOf(result) {
+    const { cells } = result.recipe.scope;
+    const originals = cells === null ? null : await getAdapter().scopeCells(cells);
+    if (cells !== null && originals === null) throw new ActionRefused(`The cells ${quoteName(resultName(result))} was computed on are no longer known.`, { code: 'rerun-cells-unknown' });
+    return originals;
+  }
+
+  /**
+   * The groups the field a result read by its input `input` puts its cells in, as they are called now and as the result has
+   * them (`ran`); null where it is gone, or shows other groups than the result read (`own-groups.js`).
+   */
+  async function groupsNow(result, input, signal) {
+    if (inputFormOf(input.from) === 'own') {
+      const own = await computed.ownGroups(result, input.role, { signal });
+      return own === null ? null : { codes: own.codes(), categories: own.categories, ran: own.ran };
+    }
+    if (columnNow(state, result, input.role) === null) return null;
+    const { codes, categories: ran } = await obsAtScope(result, input.key, 'codes', signal);
+    return { codes, categories: await computed.categoriesNow(result, input.role, ran, { signal }), ran };
+  }
+
+  /** A result as its diagnostics word it: a field of the person's own its recipe names is called what it is now. */
+  const named = result => ({ ...result, recipe: recipeNow(state, result) });
 
   /**
    * What a diagnostic of `result` reads (`diagnostics.js`): its elements by
    * role, the inputs its recipe names at its cells as the dataset presents
-   * them now (a grouping no longer there is said gone), and the names of the
-   * genes an element of it is on; each stopped by `signal`.
+   * them now (a grouping no longer there is said gone; of a matrix, a gene,
+   * and of a graph, the cells it joins, each read when the diagnostic asks),
+   * what the view in focus colors its cells by, and the names of the genes an
+   * element of it is on; each stopped by `signal`.
    */
   function diagnosticReads(result, method, signal) {
     return {
@@ -356,20 +499,34 @@ export function installCompute({
         const input = result.recipe.inputs.find(each => each.role === role);
         const kind = inputOfRole(method, role)?.kind;
         if (input === undefined || input.key === null) return null;
-        // A root's field is read as the labeling it is: the root's category among its categories.
-        if (kind === 'labeling' || kind === 'cell') {
-          if (!labelingCandidates(state).some(field => field.key === input.key)) return { gone: true };
-          return obsAtScope(result, input.key, 'codes', signal);
+        // The field of a root, or of categories named, is read as the labeling it is.
+        if (kind === 'labeling' || kind === 'cell' || kind === 'categories') {
+          return await groupsNow(result, input, signal) ?? { gone: true, changed: inputFormOf(input.from) === 'own' || columnOf(state, input.key) !== undefined };
         }
         if (kind === 'result') {
           const out = {};
           for (const [part, key] of Object.entries(input.keys)) out[part] = await obsAtScope(result, key, 'values', signal);
           return out;
         }
+        if (kind === 'expression') {
+          return { gene: async position => geneAtCells({ state, adapter: getAdapter() }, { element: matrixPath(input), gene: position }, await originalsOf(result), signal) };
+        }
+        if (kind === 'graph') return { joined: () => joinedAtCells(getAdapter(), input.key, result.recipe.scope.cells, signal) };
         throw new TypeError(`A diagnostic of ${method.id} reads its input '${role}', of kind '${kind}', which no diagnostic reads.`);
       },
+      readNames: (role, names) => computed.categoriesNow(result, role, names, { signal }),
+      readKey: (role, names) => computed.categoryKeyNow(result, role, names, { signal }),
       geneNames: role => geneNamesOfRole(result, method, role),
+      colors: async () => viewColorsAt(state, await originalsOf(result)),
+      groupings: () => labelingCandidates(state).map(({ key, categories }) => ({ key, categoryCount: categories })),
+      readGrouping: key => groupsAt(result, labelingCandidates(state).find(each => each.key === key).field, signal),
     };
+  }
+
+  /** The groups a result's numbers are of (`groupsNamedNow`), with the fields of the page its diagnostics are drawn by. */
+  function groupsDrawn(result, by) {
+    const of = groupsNamedNow(state, result);
+    return { ...of, fields: [...new Set([...of.fields, ...by])] };
   }
 
   /**
@@ -387,7 +544,7 @@ export function installCompute({
     const method = resultMethodOf(result.method);
     const found = diagnosticsOf(method, result.recipe.params).find(each => each.id === id);
     if (found === undefined) throw new RangeError(`${quoteName(row.result)} draws no diagnostic '${id}'.`);
-    return diagnosticOf(result, found, { ...diagnosticReads(result, method, signal), choice });
+    return diagnosticOf(named(result), found, { ...diagnosticReads(result, method, signal), choice });
   }
 
   /**
@@ -409,39 +566,42 @@ export function installCompute({
     const method = resultMethodOf(result.method);
     const entries = diagnosticsOf(method, result.recipe.params);
     if (entries.length === 0) {
-      throw new ActionRefused(`${quoteName(row.result)} draws no diagnostic (compute_result reads its numbers).`, { code: 'no-plot', type });
+      throw new ActionRefused(`${quoteName(row.result)} draws no diagnostic (compute_result reads its numbers).`, { code: 'result-draws-no-diagnostic', type });
     }
     const entry = id === undefined ? entries[0] : entries.find(each => each.id === id);
     if (entry === undefined) {
-      throw new ActionRefused(`${quoteName(row.result)} draws no diagnostic ${quoteName(id)}; it draws ${listNames(entries.map(each => each.id))}.`, { code: 'no-target', type });
+      throw new ActionRefused(`${quoteName(row.result)} draws no diagnostic ${quoteName(id)}; it draws ${listNames(entries.map(each => each.id))}.`, { code: 'no-such-diagnostic', type });
     }
     const notMade = () => new ActionRefused(`${quoteName(row.result)}'s values are not in this browser: make them first (compute_make).`, { code: VALUES_REFUSALS.notMade, type });
     if (computed.statusOf(result.id)?.made !== true) throw notMade();
     return {
       title: entry.title,
       of: {
-        kind: 'diagnostic', result: row.result, method: method.id, diagnostic: entry.id, pick: [], ...resultGroups(result),
+        kind: 'diagnostic', result: row.result, method: method.id, diagnostic: entry.id, pick: [], ...groupsNamedNow(state, result),
         label: `${entry.title} of ${row.result}`,
       },
       stale: row.stale,
       reasons: row.staleReasons,
-      notes: row.stale ? [`Out of date: ${row.staleReasons.join(' ')}`] : [],
+      otherVersion: row.otherVersion,
+      notes: [...(row.stale ? [`Out of date: ${row.staleReasons.join(' ')}`] : []), ...(row.otherCells === null ? [] : [row.otherCells.sentence])],
       marks: DIAGNOSTIC_BUILDERS[entry.id].marks,
+      // Its groups are told apart by where they stand, not by their legend's colors.
+      colors: [],
       numbers: 'compute_result',
       file: diagnosticFileName(row.result, entry.id),
       drawing: async signal => {
         const choice = Object.fromEntries(pick.map(each => [each.key, each.value]));
-        const drawn = await diagnosticOf(result, entry, { ...diagnosticReads(result, method, signal), choice });
+        const drawn = await diagnosticOf(named(result), entry, { ...diagnosticReads(result, method, signal), choice });
         if (drawn === null) throw notMade();
         for (const { key, value } of pick) {
           const offered = drawn.picks.find(each => each.key === key);
           if (offered === undefined) {
             throw new ActionRefused(drawn.picks.length === 0
               ? `${entry.title} offers no pick; leave pick out.`
-              : `${entry.title} offers no pick ${quoteName(key)}; its picks are ${listNames(drawn.picks.map(each => each.key))}.`, { code: 'bad-params', type });
+              : `${entry.title} offers no pick ${quoteName(key)}; its picks are ${listNames(drawn.picks.map(each => each.key))}.`, { code: 'diagnostic-no-such-pick', type });
           }
           if (!offered.options.some(option => option.value === value)) {
-            throw new ActionRefused(`${quoteName(value)} is not one of ${entry.title}'s ${offered.label.toLowerCase()} choices; they are ${listNames(offered.options.map(option => option.value))}.`, { code: 'bad-params', type });
+            throw new ActionRefused(`${quoteName(value)} is not one of ${entry.title}'s ${offered.label.toLowerCase()} choices; they are ${listNames(offered.options.map(option => option.value))}.`, { code: 'diagnostic-no-such-choice', type });
           }
         }
         const offeredMore = drawn.picks.filter(each => each.options.length > 1)
@@ -449,7 +609,7 @@ export function installCompute({
         return {
           drawing: drawn.plot,
           notes: [...drawn.notes, ...offeredMore],
-          of: { pick: drawn.picks.map(each => ({ key: each.key, value: String(each.value) })) },
+          of: { pick: drawn.picks.map(each => ({ key: each.key, value: String(each.value) })), ...(drawn.by === null ? {} : { fields: groupsDrawn(result, [drawn.by]).fields }) },
           table: drawn.table,
         };
       },
@@ -459,14 +619,16 @@ export function installCompute({
 
   /**
    * The genes a result ranks first, at most `top`, with how many it ranks
-   * in all: the genes its gene selection marks, by the statistics its
-   * method ranks them by (`ranked`, the order `diagnostics.js`
-   * `rankedGenes` gives its tables too); with `component`, those of a
-   * component of its loadings by absolute loading. Read from the result's
-   * own elements; null for a result that ranks none, or whose values are
-   * not here (reading never computes).
+   * in all: the genes its gene selection marks (or every gene its ranking
+   * holds a number of), by the statistics its method ranks them by
+   * (`ranked`, the order `diagnostics.js` `rankedGenes` gives its tables
+   * too); with `component`, those of a component of its loadings by absolute
+   * loading, with each one's loading,
+   * whose sign says which end of the component it is at. Read from the
+   * result's own elements; null for a result that
+   * ranks none, or whose values are not here (reading never computes).
    *
-   * @returns {Promise<{names: string[], of: number}|null>}
+   * @returns {Promise<{names: string[], loadings?: number[], of: number}|null>}
    */
   async function genesOf(result, method, { top, component }) {
     if (component === undefined && method.ranked === null) return null;
@@ -474,27 +636,29 @@ export function installCompute({
     const params = result.recipe.params;
     let order;
     let role;
+    let loadingOf = null;
     if (component !== undefined) {
       const loadings = method.outputs.find(output => output.structure === 'varm.loadings');
       const element = loadings === undefined ? null : elementOfRole(result, method, loadings.role);
-      if (element === null) throw new ActionRefused(`${quoteName(resultName(result))} has no loadings: component names a component of a principal components result.`, { code: 'bad-params', type: 'compute.result' });
+      if (element === null) throw new ActionRefused(`${quoteName(resultName(result))} has no loadings: component names a component of a principal components result.`, { code: 'result-no-loadings', type: 'compute.result' });
       const width = element.about?.shape?.[1];
-      if (!Number.isSafeInteger(width) || component > width) throw new ActionRefused(`${quoteName(resultName(result))} has ${formatCountOf(width, 'component')}; component ${component} is not one of them.`, { code: 'bad-params', type: 'compute.result' });
+      if (!Number.isSafeInteger(width) || component > width) throw new ActionRefused(`${quoteName(resultName(result))} has ${formatCountOf(width, 'component')}; component ${component} is not one of them.`, { code: 'result-no-such-component', type: 'compute.result' });
       const values = /** @type {Float32Array} */ ((await readRole(result, method, loadings.role)).array.values);
       const genes = values.length / width;
-      const loading = gene => Math.abs(values[gene * width + component - 1]);
-      order = Array.from({ length: genes }, (_, gene) => gene).sort((a, b) => loading(b) - loading(a) || a - b);
+      loadingOf = gene => values[gene * width + component - 1];
+      order = Array.from({ length: genes }, (_, gene) => gene).sort((a, b) => Math.abs(loadingOf(b)) - Math.abs(loadingOf(a)) || a - b);
       role = loadings.role;
     } else {
       const { flag, by, order: directions } = method.ranked(params);
-      const marked = await readRole(result, method, flag);
-      if (marked === null) return null;
+      const marked = flag === null ? null : await readRole(result, method, flag);
+      if (flag !== null && marked === null) return null;
       const statistics = await Promise.all(by.map(async each => (await readRole(result, method, each))?.column.values ?? null));
-      order = rankedGenes(marked.column.values, statistics, directions);
-      role = flag;
+      order = rankedGenes(marked?.column.values ?? null, statistics, directions);
+      role = flag ?? by[0];
     }
     const names = await geneNamesOfRole(result, method, role);
-    return { names: order.slice(0, top).map(gene => names[gene]), of: order.length };
+    const first = order.slice(0, top);
+    return { names: first.map(gene => names[gene]), ...(loadingOf === null ? {} : { loadings: first.map(loadingOf) }), of: order.length };
   }
 
   /**
@@ -502,48 +666,59 @@ export function installCompute({
    * table's order, with how many rows it has in all; a table of several
    * pages (gene trends' lineages, `diagnostics.js` `table.page`) one table
    * a page, in its order. None for a result whose values are not here.
+   * One drawn by a field of the page is drawn by `by` where it is given;
+   * `fields`: those they were drawn by.
    */
-  async function tablesOf(result, method, top) {
+  async function tablesOf(result, method, top, by) {
     const out = [];
-    const readsOf = diagnosticReads(result, method, null);
-    if (!readsOf.made) return out;
+    const fields = [];
+    const readsOf = { ...diagnosticReads(result, method, null), choice: by === undefined ? {} : { by }, tableOnly: true };
+    if (!readsOf.made) return { tables: out, fields };
     for (const each of diagnosticsOf(method, result.recipe.params)) {
-      const drawn = await diagnosticOf(result, each, readsOf);
+      const drawn = await diagnosticOf(named(result), each, readsOf);
       if (drawn === null || drawn.table === null) continue;
+      if (drawn.by !== null) fields.push(drawn.by);
       const pages = drawn.table.page ?? null;
       for (const page of pages === null ? [null] : pages.values) {
-        const { table } = page === null || page === pages.value ? drawn : await diagnosticOf(result, each, { ...readsOf, choice: { [pages.key]: page } });
+        const { table } = page === null || page === pages.value ? drawn : await diagnosticOf(named(result), each, { ...readsOf, choice: { ...readsOf.choice, [pages.key]: page } });
         out.push({ id: each.id, page, columns: table.columns, rows: table.rows.slice(0, top), of: table.rows.length });
       }
     }
-    return out;
+    return { tables: out, fields };
   }
 
   /**
-   * Each column of the cells a result wrote by the categories of the field
-   * `by` (`diagnostics.js` `tableBy`), at most `top` rows each with how many
+   * Each column of the cells a result wrote, and each table of the cells
+   * (its columns' means), by the categories of the field `by`
+   * (`diagnostics.js` `tableBy`, `frameBy`), at most `top` rows each with how many
    * it has in all: both read at the result's cells, a labeling's and the
    * field's categories as the dataset presents them now, a column of
    * numbers as the result holds it. Refused for a field that is no labeling
-   * a computation reads, and for a result that wrote no column of the
-   * cells; none for a result whose values are not here (reading never
+   * a computation reads, and for a result that wrote neither; none for a result whose values are not here (reading never
    * computes).
    */
   async function tablesBy(result, method, by, top, signal) {
-    const fields = labelingCandidates(state).map(field => field.key);
-    if (!fields.includes(by)) {
-      throw new ActionRefused(`${quoteName(by)} is no categorical field of the dataset or its computed results; by names one of ${listNames(fields)}.`, { code: 'bad-params', type: 'compute.result' });
+    const fields = labelingCandidates(state);
+    const named = fieldNamed(state, by);
+    const grouping = fields.find(({ field }) => field === named);
+    if (grouping === undefined) {
+      throw new ActionRefused(`${quoteName(by)} is no categorical field here; by names one of ${listNames(fields.map(field => field.shown))}.`, { code: 'table-by-unknown', type: 'compute.result' });
     }
-    const columns = outputsOf(method, result.recipe.params).filter(output => STRUCTURES[output.structure].slot === 'obs');
+    const columns = outputsOf(method, result.recipe.params).filter(output => STRUCTURES[output.structure].slot === 'obs' || output.structure === 'obsm.table');
     if (columns.length === 0) {
-      throw new ActionRefused(`${quoteName(resultName(result))} wrote no column of the cells to table by ${quoteName(by)}; its numbers and tables are its own.`, { code: 'bad-params', type: 'compute.result' });
+      throw new ActionRefused(`${quoteName(resultName(result))} wrote no column and no table of the cells to answer by ${quoteName(grouping.shown)}; its numbers and tables are its own.`, { code: 'table-by-unwritten', type: 'compute.result' });
     }
     if (computed.statusOf(result.id)?.made !== true) return [];
-    const groups = await obsAtScope(result, by, 'codes', signal);
+    const groups = await groupsAt(result, grouping.field, signal);
     const out = [];
     for (const output of columns) {
       // Every output the recipe writes is mounted with it.
       const { key } = presentedRef(/** @type {NonNullable<ReturnType<typeof elementOfRole>>} */ (elementOfRole(result, method, output.role)));
+      if (output.structure === 'obsm.table') {
+        const table = await frameBy(/** @type {any} */ (await readRole(result, method, output.role, signal)).frame, groups, signal);
+        out.push({ column: key, columns: table.columns, rows: table.rows.slice(0, top), of: table.rows.length });
+        continue;
+      }
       const column = STRUCTURES[output.structure].encoding === 'categorical'
         ? { key, ...(await obsAtScope(result, key, 'codes', signal)) }
         : { key, read: await readRole(result, method, output.role, signal) };
@@ -557,34 +732,54 @@ export function installCompute({
     const all = details(name, { withheld: meta?.summariesOnly === true });
     const result = indexOf(computed.value()).byId.get(all.id);
     const method = resultMethodOf(result.method);
+    const byField = by === undefined ? {} : { by: await tablesBy(result, method, by, top, signal) };
+    const { tables, fields } = await tablesOf(result, method, top, by);
     return {
       result: all.result, method: all.method, state: all.state, recipe: all.recipe, elements: all.elementsAbout.map(snakeElement), summary: all.summary,
       genes: await genesOf(result, method, { top, component }),
-      tables: await tablesOf(result, method, top),
+      tables,
       diagnostics: all.diagnostics.map(each => ({ id: each.id, title: each.title })),
-      ...(by === undefined ? {} : { by: await tablesBy(result, method, by, top, signal) }),
-      of: resultGroups(result),
-      notes: all.notes, reference: all.reference, reference_line: all.referenceLine, differs_from_reference: all.differsFromReference, cite: all.cite, stale: all.stale, stale_reasons: all.staleReasons,
+      ...byField,
+      of: groupsDrawn(result, fields),
+      notes: all.notes, reference: all.reference, reference_line: all.referenceLine, differs_from_reference: all.differsFromReference, cite: all.cite, stale: all.stale, stale_reasons: all.staleReasons, other_cells: all.otherCells?.sentence ?? null,
     };
   }));
 
   removers.push(actions.provide('compute.options', ({ method: id }) => ({ method: id, options: optionAnswers(methodOf(id)) })));
+
+  /**
+   * A price's time by name: `ms`, what the run is expected to take, and `most_ms`, the most it can where only the run
+   * shows how much it does (`price-said.js` `timeSaid`), else null.
+   */
+  const timesNamed = time => {
+    const { kind } = timeSaid({ ...time, atLeast: isLeast(time) });
+    return { ms: expectedMs(time), most_ms: kind === 'usual' || kind === 'ceiling' ? time.ms : null };
+  };
 
   removers.push(actions.provide('compute.price', async ({ method: id, cells, options = [] }, { signal }) => {
     const method = methodOf(id);
     const params = { cells };
     for (const { option, value } of options) {
       if (!method.options.keys.includes(option)) {
-        throw new ActionRefused(`${quoteName(option)} is no option of ${method.title}; its options are ${listNames(method.options.keys)}.`, { code: 'bad-params', type: 'compute.price' });
+        throw new ActionRefused(`${quoteName(option)} is no option of ${method.title}; its options are ${listNames(method.options.keys)}.`, { code: 'method-no-such-option', type: 'compute.price' });
       }
       params[option] = value;
     }
-    const price = await priceRun(method.action, params, { signal });
+    // Priced with the values its run takes: checked and given their defaults by the run's own schema, as the
+    // dispatcher does for the run (a root names its category alone, its cell then null).
+    const definition = actions.catalog.get(method.action);
+    const problem = schemaProblem(definition.params, params, method.action);
+    if (problem !== null) throw new ActionRefused(problem.message, { code: 'method-option-value', type: 'compute.price' });
+    const price = await priceRun(method.action, withDefaults(definition.params, params), { signal });
     return {
-      ms: price.ms, peak_bytes: price.peakBytes, download_bytes: price.downloadBytes, workers: price.workers, transport: price.transport, estimated: price.estimated,
+      cells: price.cells, open_cells: state.pointCount,
+      ...timesNamed(price), most_why: price.mostWhy, peak_bytes: price.peakBytes, download_bytes: price.downloadBytes, workers: price.workers, transport: price.transport, estimated: price.estimated,
       passes: price.passes, matrix_reads: price.matrixReads, kept_bytes: price.keptBytes, keeps_bytes: price.keepsBytes, resident_bytes: price.residentBytes, reads: price.reads,
-      steps: price.steps.map(({ method: of, title, ms, why, reuse }) => ({ method: of, title, ms, why, reuse })), limit: price.limit, smaller: price.smaller === null ? null : { cells: price.smaller.cells, ms: price.smaller.ms, peak_bytes: price.smaller.peakBytes },
+      steps: price.steps.map(step => ({ method: step.method, title: step.title, ...timesNamed(step), why: step.why, reuse: step.reuse })),
+      limit: price.limit, smaller: price.smaller === null ? null : { cells: price.smaller.cells, ...timesNamed(price.smaller), peak_bytes: price.smaller.peakBytes },
+      downloads: price.downloads.map(({ name, bytes }) => ({ name, bytes })), result_bytes: price.resultBytes,
       passed_over: price.passedOver.map(({ method: of, option, keys, instead }) => ({ method: of, option, keys, instead_of: instead })),
+      inputs_of_other_cells: price.inputsApart.map(({ sentence }) => sentence),
       words: price.words,
     };
   }));
@@ -594,24 +789,53 @@ export function installCompute({
   return Object.freeze({
     queue,
     priceRun,
+    /**
+     * Learn, once the page is idle, what a price before this machine's first runs rests on: the round trip to a host on
+     * this machine whose pace no pass measured (`data/anndata/reader/matrix-pass.js` `measureLinkAtRest`), then, as it
+     * takes every core, the machine's own pace where none was measured here yet (`../worker-pool/pace-measure.js`).
+     * Whether a price said before it is worth asking again.
+     */
+    learnPace: ofEngine(here => here.learnPace),
+    fieldsCaution,
     /** The page's references (`reference.js`): the form opens the one it names, to offer its fields and price the run. */
     references: leases,
     /** A search on the queue that answers numbers and makes no step (`search.js`): `search(type, params, asked)`, `price(…)`. */
-    search,
+    search: Object.freeze({
+      price: ofEngine(here => here.search.price),
+      search: ofEngine(here => here.search.search),
+    }),
     /** The mounted results as rows (`results.js`). */
     results: () => reads.rows(),
+    /** What is said of one of them, by its id, where it is of other cells than the view shows now; null of any other. */
+    otherCells: reads.otherCells,
     /** One result with its recipe in words, its numbers, the scanpy line and the differences. */
     result: details,
     /** One diagnostic of a result: its plot, its table, its picks and notes (`diagnostics.js`); null while it is not made. */
     diagnostic,
+    /** The ligand-receptor results as tables of interactions (`interaction-reads.js`), which Communication draws. */
+    interactions,
+    /** The copy number results as tables along the genome (`copy-number-reads.js`), which the Genome heatmap draws. */
+    copyNumber,
+    /** The gene programs as each gene's score in each (`program-reads.js`), which Enrichment tests. */
+    programs,
     /** A result's diagnostic where an agent names it, as a plot to draw (`analysis.picture`, `analysis.export`). */
     diagnosticTarget,
-    /** The names of one gene axis of a modality, as the data mapping names the genes there. */
+    /** How the genes of one gene axis of a modality are named, by the data mapping: the names shown, and the file's. */
     geneNames,
     /** The file's own set of the keys a `result` input reads, as a run finds it (`candidates.js` `storedResultKeys`); null for none. */
-    fileResultKeys: (input, params) => resolver.fileResultKeys(input, params),
+    fileResultKeys: resolver.fileResultKeys,
+    /** The latent spaces of a reference held open that cells can be projected onto, Automatic's first (`resolve.js` `projectableLatents`). */
+    referenceLatents: resolver.referenceLatents,
     /** The actions that show a row's elements (`landing.js`). */
     showActions: row => landing.showActions(row),
+    /** The actions on the cells a row's elements tell apart: the unsure highlighted, the flagged hidden (`landing.js`). */
+    cellActions: row => landing.cellActions(row),
+    /** What a correction carries over: whether there is anything, its actions with one price, and their run (`carry-over.js`). */
+    carryOver,
+    /** What Run again of a step of the history asks now, and why it cannot be asked (`results.js`). */
+    stepAgain: (step, params) => reads.stepAgain(step, params),
+    /** The runs that follow a result: whether there are any left, their actions with one price, and their run (`follow-ups.js`). */
+    followUps,
     /**
      * Have the mounted result `id` made now (its values are not in this browser), as its Make button does: the work
      * of a recipe, maybe written elsewhere (a session's), so asked what it fetches (`compute.make`, origin `session`).
@@ -623,9 +847,9 @@ export function installCompute({
      * @param {string} type
      */
     reapplyMs: type => {
-      const method = run.methodOfAction(type);
+      const method = METHODS.find(each => each.action === type);
       // Its recipe is not known here: the elements its defaults write.
-      if (method === null) return null;
+      if (method === undefined) return null;
       const outputs = outputsOf(method, method.options.defaults());
       return landingMs(landingKindOf(method, outputs), outputs.length);
     },
@@ -633,7 +857,7 @@ export function installCompute({
       for (const remove of removers.splice(0)) remove();
       leases?.letGo();
       computed.provide({ make: null, lands: null });
-      run.close();
+      engine?.close();
       queue.close();
     },
   });

@@ -155,15 +155,15 @@ test('rows named for some cells in any order land on those cells; what does not 
 
   const file = obsmKeys(page).find(key => key !== 'X_some');
   const refusals = [
-    [{ key: 'X_other', n_obs: n + 1, cells: null, dimensions: 2, values: coordinates(n + 1) }, /belongs to another dataset/],
-    [{ key: file, n_obs: n, cells: null, dimensions: 2, values: coordinates(n) }, /The dataset holds obsm\[.*\], or a name that differs from it only in letter case; push the embedding under another key/],
+    [{ key: 'X_other', n_obs: n + 1, cells: null, dimensions: 2, values: coordinates(n + 1) }, { code: 'push-other-dataset' }],
+    [{ key: file, n_obs: n, cells: null, dimensions: 2, values: coordinates(n) }, { code: 'push-key-taken' }],
     // The names rule of every computed key: another letter case of a stored key names the same folder.
-    [{ key: file.toUpperCase() === file ? file.toLowerCase() : file.toUpperCase(), n_obs: n, cells: null, dimensions: 2, values: coordinates(n) }, /The dataset holds obsm\[.*\], or a name that differs from it only in letter case/],
-    [{ key: 'X_short', n_obs: n, cells: null, dimensions: 2, values: coordinates(n - 1) }, /are needed/],
-    [{ key: 'X_twice', n_obs: n, cells: [3, 1, 3], dimensions: 2, values: [0, 0, 1, 1, 2, 2] }, /names the cell at position 3 twice/],
-    [{ key: 'X_out', n_obs: n, cells: [1, n], dimensions: 2, values: [0, 0, 1, 1] }, /outside the \d+ cells of the dataset/],
-    [{ key: 'X_inf', n_obs: n, cells: [1], dimensions: 2, values: [0, Infinity] }, /infinite coordinate|is not finite|must be/],
-    [{ key: 'X_four', n_obs: n, cells: [1], dimensions: 4, values: [0, 0, 0, 0] }, /dimensions/],
+    [{ key: file.toUpperCase() === file ? file.toLowerCase() : file.toUpperCase(), n_obs: n, cells: null, dimensions: 2, values: coordinates(n) }, { code: 'push-key-taken' }],
+    [{ key: 'X_short', n_obs: n, cells: null, dimensions: 2, values: coordinates(n - 1) }, { code: 'push-embedding-size' }],
+    [{ key: 'X_twice', n_obs: n, cells: [3, 1, 3], dimensions: 2, values: [0, 0, 1, 1, 2, 2] }, { code: 'push-cell-twice' }],
+    [{ key: 'X_out', n_obs: n, cells: [1, n], dimensions: 2, values: [0, 0, 1, 1] }, { code: 'push-cell-outside' }],
+    [{ key: 'X_inf', n_obs: n, cells: [1], dimensions: 2, values: [0, Infinity] }, { code: 'param-type' }],
+    [{ key: 'X_four', n_obs: n, cells: [1], dimensions: 4, values: [0, 0, 0, 0] }, { code: 'param-not-listed' }],
   ];
   for (const [params, sentence] of refusals) await assert.rejects(act('embedding.push', params), sentence, JSON.stringify(Object.keys(params)));
   assert.deepEqual(await presented(page), ['obsm/X_some'], 'a refused push adds nothing');
@@ -196,11 +196,11 @@ test('a graph pushed in rows is checked as a stored graph is, stored among its c
   assert.deepEqual(Array.from(among.parts.indices), [2, 3, 2, 3, 0, 1, 0, 1]);
 
   const oneWay = { indptr: Uint32Array.from({ length: n + 1 }, (_, row) => Math.min(row, 1)), indices: Uint32Array.from([1]), data: Float32Array.from([1]) };
-  await assert.rejects(act('graph.push', { key: 'bad', n_obs: n, cells: null, ...oneWay }), /is not one Cellucid can show: .*symmetric/);
-  await assert.rejects(act('graph.push', { key: 'bad', n_obs: n, cells: [0, 1], indptr: [0, 1, 2], indices: [1, 5], data: [1, 1] }), /names the cell at position 5 as a neighbor, which is not one of its 2 cells/);
-  await assert.rejects(act('graph.push', { key: 'bad', n_obs: n, cells: null, indptr: [0, 1], indices: [1], data: [1] }), /one more than its cells are needed/);
+  await assert.rejects(act('graph.push', { key: 'bad', n_obs: n, cells: null, ...oneWay }), { code: 'push-graph-unshowable' });
+  await assert.rejects(act('graph.push', { key: 'bad', n_obs: n, cells: [0, 1], indptr: [0, 1, 2], indices: [1, 5], data: [1, 1] }), { code: 'push-graph-neighbor-outside' });
+  await assert.rejects(act('graph.push', { key: 'bad', n_obs: n, cells: null, indptr: [0, 1], indices: [1], data: [1] }), { code: 'push-graph-indptr-size' });
   if (before.length > 0) {
-    await assert.rejects(act('graph.push', { key: before[0], n_obs: n, cells: null, ...whole }), /The dataset's file stores obsp\[.*\]; push the neighbor graph under another key/);
+    await assert.rejects(act('graph.push', { key: before[0], n_obs: n, cells: null, ...whole }), { code: 'push-key-taken' });
   }
 });
 
@@ -285,11 +285,11 @@ test('a result whose embedding the view in focus shows is said to be shown, aske
   shows = canonicalEmbeddingId('X_umap', [0, 1], { width: 2 });
   assert.equal((await act('compute.umap', { maxiter: 12, if_exists: 'replace' })).shown, true);
   // A view whose layout is not published yet shows nothing.
-  page.state.getViewLayoutKey = () => { throw new RangeError('Layout state is not published for view "live".'); };
+  page.state.getViewLayoutKey = () => { throw Object.assign(new RangeError('Layout state is not published for view "live".'), { code: 'layout-state-unpublished' }); };
   assert.equal(Object.hasOwn(await pushed(coordinates(n)), 'shown'), false);
 });
 
 test('a pushed result no step of the open history names cannot be made again, and says to push it again', async () => {
   const pushes = createPushes({ state: {}, computed: {}, getAdapter: () => null, getHistory: () => null, catalog: {} });
-  await assert.rejects(pushes.make({ id: 'f'.repeat(64) }), error => error.code === 'unavailable' && /push it again from the notebook/.test(error.message));
+  await assert.rejects(pushes.make({ id: 'f'.repeat(64) }), { code: 'push-values-gone' });
 });

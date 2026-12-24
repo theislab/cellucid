@@ -6,7 +6,7 @@
  *
  * **Framing**: the session bundle's (`session/bundle/`: signature, u32
  * manifest length, JSON manifest, u32-framed chunks, with the reader's
- * bounds and refusals), under its own signature `CELLUCID_LIBRARY/1\n`
+ * bounds and refusals), under its own signature `CELLUCID_LIBRARY/2\n`
  * ({@link LIBRARY_SIGNATURE}). A session file given to the importer is
  * refused saying it is one, and a library file given to the session loader
  * too (`bundle/format.js`).
@@ -24,15 +24,16 @@
  * - `chunks`: `{id, kind: 'session', codec: 'none', storedBytes}`, one per
  *   history, in the order of `histories`.
  *
- * **A chunk** is one complete `.cellucid-session` file (format 4,
+ * **A chunk** is one complete `.cellucid-session` file (format 5,
  * `session/history-file.js`) of the saved state, read whole from this
- * browser (`openSavedState`): every tracker and branch, with every value,
- * analysis results, notes, conversations and Recently deleted, exact times
- * and where the dataset opens from (its scope is {@link LIBRARY_SCOPE}). It
+ * browser (`openSavedState`): every history and branch, with every value,
+ * analysis results, notes, conversations and Recently deleted, exact times,
+ * where the dataset opens from and the person's own library
+ * files its steps name (its scope is `saved-state-file.js` `SAVED_STATE_FILE_SCOPE`). It
  * is stored as it is (`codec: 'none'`): a session file's chunks are already
  * compressed. Changes made while recording was paused (a paused draft) are
  * not a step and no session file holds one (a page squashes it into a step
- * before it writes): they are left out, the tracker stays paused, and the
+ * before it writes): they are left out, the history stays paused, and the
  * export says how many histories had one.
  *
  * **Untrusted input** (`importLibrary`): the manifest is checked exactly,
@@ -49,25 +50,31 @@
 import { readBundle } from '../session/bundle/reader.js';
 import { writeBundle } from '../session/bundle/writer.js';
 import { LIBRARY_SIGNATURE_PREFIX, SESSION_SIGNATURE } from '../session/bundle/format.js';
-import { namedComputed, readHistoryFile, sessionHeaderOf, writeHistoryFile } from '../session/history-file.js';
-import { actionStamps, appStamp } from '../session/app-stamp.js';
-import { recordFields } from '../history/model.js';
-import { keepAsSavedStates, listSavedStates, openSavedState, removeSavedStates } from '../history/autosave.js';
+import { readHistoryFile, sessionHeaderOf } from '../session/history-file.js';
+import { appStamp } from '../session/app-stamp.js';
+import { keepCarriedLibrary } from '../session/own-files.js';
+import { keepAsSavedStates, readSavedStates, removeSavedStates } from '../history/autosave.js';
 import { defaultHistoryStore } from '../history/autosave-store.js';
 import { getActionCatalog, getStateDomains } from '../actions/index.js';
-import { staleOfRecords } from '../history/provenance.js';
 import { PLACES, placePath } from '../../words/place-names.js';
 import { pageVersion } from '../utils/page-version.js';
-import { myDatasets, readRecord } from './my-datasets.js';
+import { asDatasets, datasetOfState, myDatasets, readRecord } from './my-datasets.js';
+import { savedStateAsSessionFile } from './saved-state-file.js';
 import { isPlainRecord } from '../../utils/exact-record.js';
 import { formatCountOf } from '../../utils/format-units.js';
-import { joinFailure, markDamaged, sayFailure } from '../../utils/errors.js';
+import { ContractError, joinFailure, markDamaged, sayFailure } from '../../utils/errors.js';
+import { storageSilent } from '../../utils/indexed-db-open.js';
+import { askOnPress } from '../../utils/storage-wait.js';
 
 /** The file name's extension. */
 export const LIBRARY_FILE_EXTENSION = '.cellucid-library';
 
-/** The library file format this release writes and reads. */
-const LIBRARY_FORMAT_VERSION = 1;
+/**
+ * The library file format this release writes and reads. It moves with the
+ * session format its chunks are of (`session/bundle/format.js`
+ * `SESSION_FORMAT_VERSION` says when).
+ */
+const LIBRARY_FORMAT_VERSION = 2;
 
 /** What an imported saved state's name ends with. */
 export const IMPORTED_SUFFIX = ' (imported)';
@@ -80,7 +87,7 @@ export const NOT_A_LIBRARY_FILE_MESSAGE =
 /** Shown verbatim for a session file given to the library importer. */
 export const SESSION_FILE_NOT_A_LIBRARY_MESSAGE =
   'This file is a Cellucid session file (the history of one dataset), not a library file. '
-  + `Open it with ${placePath(PLACES.state, PLACES.sessionFile)} › Load… › Open a session file…`;
+  + `Open it with ${placePath(PLACES.state, PLACES.sessionFile)} › Open… › Open a session file…`;
 
 const SESSION_PREFIX = new TextDecoder('ascii').decode(SESSION_SIGNATURE.bytes).replace(/\d+\n$/, '');
 
@@ -111,27 +118,17 @@ export const LIBRARY_SIGNATURE = Object.freeze({
   refusal: librarySignatureRefusal,
 });
 
-/**
- * What each history of a library file holds: all of what its saved state
- * keeps, as the person's own backup, conversations included (they can be
- * private: the export says so). `content` is the saved state's own (the
- * history, the current state only, or the steps only).
- */
-export const LIBRARY_SCOPE = Object.freeze({
-  content: 'history', results: 'include', notes: true, chats: true, journal: true, times: 'exact', source: 'full',
-});
-
 const MANIFEST_KEYS = Object.freeze(['createdAt', 'app', 'datasets', 'histories', 'chunks']);
 const HISTORY_KEYS = Object.freeze(['chunk', 'name', 'kind', 'dataset', 'createdAt', 'updatedAt']);
 const CHUNK_KEYS = Object.freeze(['id', 'kind', 'codec', 'storedBytes']);
-const TRACKER_KEYS = Object.freeze(recordFields('Tracker'));
 
 /**
  * A file that breaks the format: its message says what (for Details); the
- * person reads that the file is damaged (`utils/errors.js` `sayFailure`).
+ * person reads that the file is damaged (`utils/errors.js` `sayFailure`), and
+ * its code names the rule.
  */
-function damaged(what, cause = undefined) {
-  return markDamaged(new TypeError(`This library file is damaged: ${what}`, cause === undefined ? undefined : { cause }));
+function damaged(code, what, cause = undefined) {
+  return markDamaged(new ContractError(code, `This library file is damaged: ${what}`, cause === undefined ? undefined : { cause }));
 }
 
 function isText(value) {
@@ -140,62 +137,6 @@ function isText(value) {
 
 function textOrNull(value) {
   return value === null || isText(value);
-}
-
-/** Branch ids in their order (`b1`, `b2`, … by number). */
-function branchOrder(a, b) {
-  return Number(a.slice(1)) - Number(b.slice(1));
-}
-
-/**
- * A saved state of this browser, read whole, as a `.cellucid-session` file.
- *
- * @returns {Promise<{blob: Blob, paused: boolean}>} `paused`: a paused draft was left out
- */
-async function savedStateAsSessionFile(id, { store, app, catalog, domains }) {
-  const source = await openSavedState(id, store);
-  const eager = await source.readEager();
-  const rest = await source.readRest();
-  const values = new Map([...eager.values, ...rest.values]);
-  const paused = eager.history.trackers.some(tracker => tracker.paused?.draft != null);
-  // A file holds no paused draft (a page squashes it into a step first; a
-  // saved state is not a page): it is left out, the recording stays paused.
-  const trackers = eager.history.trackers.map(tracker => ({
-    ...Object.fromEntries(TRACKER_KEYS.map(key => [key, tracker[key]])),
-    paused: tracker.paused === null ? null : { ...tracker.paused, draft: null },
-  }));
-  const scope = {
-    trackers: trackers.map(tracker => tracker.id),
-    branches: trackers.map(tracker => ({ tracker: tracker.id, branches: tracker.branches.map(branch => branch.id).sort(branchOrder) })),
-    ...LIBRARY_SCOPE,
-    // What the saved state holds: the history, the current state only, or the steps only (no values, results run again).
-    content: source.content,
-    results: source.content === 'steps' ? 'recompute' : LIBRARY_SCOPE.results,
-  };
-  const steps = trackers.flatMap(tracker => [
-    ...tracker.steps, ...tracker.journal.flatMap(entry => (entry.purged ? [] : [...entry.before.steps, ...entry.after.steps])),
-  ]);
-  const staleAt = staleOfRecords({ trackers, valueOf: hash => values.get(hash), domains, catalog });
-  const blob = await writeHistoryFile({
-    header: source.header,
-    app,
-    actions: await actionStamps(steps, catalog),
-    scope,
-    history: { activeTracker: eager.history.activeTracker, trackers },
-    // Which steps are stale at each head, by the history's own rule over the saved state's values.
-    stale: trackers.flatMap(tracker => staleAt(tracker.id, tracker.headId)),
-    valueOf: hash => values.get(hash),
-    // A saved state's computed results are kept with its dataset in this browser (`data/kept/computed-store.js`),
-    // which is not open here: each travels as its recipe, and is computed again where the file is opened.
-    computed: {
-      results: namedComputed({ activeTracker: eager.history.activeTracker, trackers }, hash => values.get(hash), scope).results
-        .map(({ id, scope: cells, elements }) => ({ id, scope: cells, shown: false, carry: false, elements })),
-      scopes: {},
-      read: null,
-    },
-    chrome: source.chrome,
-  });
-  return { blob, paused };
 }
 
 /**
@@ -212,36 +153,39 @@ async function savedStateAsSessionFile(id, { store, app, catalog, domains }) {
  *   domains?: ReturnType<typeof import('../actions/domains.js').createDomainRegistry>, now?: () => number}} [options] -
  *   `version`: the Cellucid version that writes (the page's by default); `domains`: the state domains'
  *   owners, whose parts say which steps are stale (the page's by default)
- * @returns {Promise<{blob: Blob, datasets: number, histories: number, paused: number}>} `paused`:
- *   how many histories had changes made while paused, which are left out
+ * @returns {Promise<{blob: Blob, datasets: number, histories: number, paused: number, whole: Array<{id: string, updatedAt: number}>}>}
+ *   `paused`: how many histories had changes made while paused, which are left out; `whole`: the saved states the
+ *   file holds all of (`autosave.js` `markInFile`, once it is downloaded)
  */
 export async function exportLibrary({
   datasets = null, savedStates = undefined, library = myDatasets(), store = defaultHistoryStore(),
   version = undefined, catalog = getActionCatalog(), domains = getStateDomains(), now = Date.now,
 } = {}) {
-  const listed = await library.list();
+  const listed = await askOnPress(() => library.list(), null);
+  if (listed === null) throw storageSilent(PLACES.myDatasets.name);
   const chosenIds = datasets === null ? null : new Set(datasets);
   const chosen = listed.filter(record => chosenIds === null || chosenIds.has(record.id));
   if (chosenIds !== null && chosen.length !== chosenIds.size) {
-    throw new RangeError(`A dataset chosen for the library file is no longer in ${PLACES.myDatasets.name}.`);
+    throw Object.assign(new RangeError(`A dataset chosen for the library file is no longer in ${PLACES.myDatasets.name}.`), { code: 'library-dataset-gone' });
   }
-  const states = await listSavedStates(store);
+  const states = await readSavedStates(store, { pressed: true });
   let wanted;
   if (savedStates === undefined) {
-    const of = new Set(chosen.map(record => record.id));
-    wanted = states.filter(state => of.has(state.dataset.id) && state.openable);
+    const entries = asDatasets(listed);
+    wanted = states.filter(state => state.openable && datasetOfState(state, entries)?.ways.some(way => chosen.includes(way)));
   } else {
     const ids = new Set(savedStates);
     wanted = states.filter(state => ids.has(state.id));
-    if (wanted.length !== ids.size) throw new RangeError('A saved state chosen for the library file is no longer kept in this browser.');
+    if (wanted.length !== ids.size) throw Object.assign(new RangeError('A saved state chosen for the library file is no longer kept in this browser.'), { code: 'library-saved-state-gone' });
   }
   const named = version ?? pageVersion();
-  if (named === null) throw new Error('This page names no Cellucid version, so a library file cannot say what wrote it.');
+  if (named === null) throw Object.assign(new Error('This page names no Cellucid version, so a library file cannot say what wrote it.'), { code: 'library-no-version' });
   const app = await appStamp({ catalog, version: named });
 
   const chunks = [];
   const metas = [];
   const histories = [];
+  const whole = [];
   let paused = 0;
   for (const state of wanted) {
     let written;
@@ -249,9 +193,10 @@ export async function exportLibrary({
       written = await savedStateAsSessionFile(state.id, { store, app, catalog, domains });
     } catch (error) {
       const name = state.name ?? `the autosave of ${state.dataset.name ?? 'a dataset'}`;
-      throw new Error(`${joinFailure(`the saved state "${name}" could not be read`, sayFailure(error))}`, { cause: error });
+      throw Object.assign(new Error(`${joinFailure(`the saved state "${name}" could not be read`, sayFailure(error))}`, { cause: error }), { code: 'library-saved-state-unread' });
     }
     if (written.paused) paused++;
+    else whole.push({ id: state.id, updatedAt: written.updatedAt });
     const bytes = new Uint8Array(await written.blob.arrayBuffer());
     const id = `history/${histories.length}`;
     chunks.push(bytes);
@@ -272,9 +217,10 @@ export async function exportLibrary({
   assertLibraryManifest(manifest);
   return {
     blob: writeBundle({ manifest, chunks, signature: LIBRARY_SIGNATURE }),
-    datasets: chosen.length,
+    datasets: asDatasets(chosen).length,
     histories: histories.length,
     paused,
+    whole,
   };
 }
 
@@ -286,45 +232,45 @@ export async function exportLibrary({
  * @returns {{createdAt: string, app: {version: string}, datasets: Object[], histories: Object[], chunks: Object[]}}
  */
 function assertLibraryManifest(manifest) {
-  if (!isPlainRecord(manifest) || !sameKeys(manifest, MANIFEST_KEYS)) throw damaged(`its manifest must be exactly {${MANIFEST_KEYS.join(', ')}}.`);
+  if (!isPlainRecord(manifest) || !sameKeys(manifest, MANIFEST_KEYS)) throw damaged('library-manifest-keys', `its manifest must be exactly {${MANIFEST_KEYS.join(', ')}}.`);
   if (typeof manifest.createdAt !== 'string' || Number.isNaN(Date.parse(manifest.createdAt))
     || new Date(manifest.createdAt).toISOString() !== manifest.createdAt) {
-    throw damaged('its manifest createdAt must be a canonical ISO time.');
+    throw damaged('library-created-at', 'its manifest createdAt must be a canonical ISO time.');
   }
   if (!isPlainRecord(manifest.app) || Object.keys(manifest.app).length !== 1 || !isText(manifest.app.version)) {
-    throw damaged('its manifest app must be exactly {version}.');
+    throw damaged('library-app', 'its manifest app must be exactly {version}.');
   }
   for (const key of ['datasets', 'histories', 'chunks']) {
-    if (!Array.isArray(manifest[key])) throw damaged(`its manifest ${key} must be a list.`);
+    if (!Array.isArray(manifest[key])) throw damaged('library-list', `its manifest ${key} must be a list.`);
   }
   const ids = new Set();
   manifest.datasets.forEach((record, index) => {
-    if (readRecord(record?.id, record) === null) throw damaged(`dataset ${index + 1} is not a My datasets record this version reads.`);
-    if (ids.has(record.id)) throw damaged(`the dataset "${record.id}" is listed twice.`);
+    if (readRecord(record?.id, record) === null) throw damaged('library-dataset-record', `dataset ${index + 1} is not a My datasets record this version reads.`);
+    if (ids.has(record.id)) throw damaged('library-dataset-twice', `the dataset "${record.id}" is listed twice.`);
     ids.add(record.id);
   });
   const chunkIds = new Set();
   manifest.chunks.forEach((chunk, index) => {
     if (!isPlainRecord(chunk) || !sameKeys(chunk, CHUNK_KEYS) || !isText(chunk.id) || chunk.kind !== 'session' || chunk.codec !== 'none'
       || !Number.isSafeInteger(chunk.storedBytes) || chunk.storedBytes <= 0) {
-      throw damaged(`chunk ${index + 1} must be exactly {id, kind: "session", codec: "none", storedBytes}.`);
+      throw damaged('library-chunk', `chunk ${index + 1} must be exactly {id, kind: "session", codec: "none", storedBytes}.`);
     }
-    if (chunkIds.has(chunk.id)) throw damaged(`the chunk "${chunk.id}" is listed twice.`);
+    if (chunkIds.has(chunk.id)) throw damaged('library-chunk-twice', `the chunk "${chunk.id}" is listed twice.`);
     chunkIds.add(chunk.id);
   });
-  if (manifest.histories.length !== manifest.chunks.length) throw damaged('it must name one history per chunk.');
+  if (manifest.histories.length !== manifest.chunks.length) throw damaged('library-history-count', 'it must name one history per chunk.');
   manifest.histories.forEach((history, index) => {
     const label = `history ${index + 1}`;
-    if (!isPlainRecord(history) || !sameKeys(history, HISTORY_KEYS)) throw damaged(`${label} must be exactly {${HISTORY_KEYS.join(', ')}}.`);
-    if (history.chunk !== manifest.chunks[index].id) throw damaged(`${label} must name its chunk, in order.`);
-    if (!textOrNull(history.name)) throw damaged(`${label} name must be a text or null.`);
-    if (history.kind !== 'autosave' && history.kind !== 'named') throw damaged(`${label} kind must be autosave or named.`);
+    if (!isPlainRecord(history) || !sameKeys(history, HISTORY_KEYS)) throw damaged('library-history-keys', `${label} must be exactly {${HISTORY_KEYS.join(', ')}}.`);
+    if (history.chunk !== manifest.chunks[index].id) throw damaged('library-history-chunk', `${label} must name its chunk, in order.`);
+    if (!textOrNull(history.name)) throw damaged('library-history-name', `${label} name must be a text or null.`);
+    if (history.kind !== 'autosave' && history.kind !== 'named') throw damaged('library-history-kind', `${label} kind must be autosave or named.`);
     if (!isPlainRecord(history.dataset) || !sameKeys(history.dataset, ['id', 'name'])
       || !textOrNull(history.dataset.id) || !textOrNull(history.dataset.name)) {
-      throw damaged(`${label} dataset must be exactly {id, name}.`);
+      throw damaged('library-history-dataset', `${label} dataset must be exactly {id, name}.`);
     }
     for (const key of ['createdAt', 'updatedAt']) {
-      if (!Number.isFinite(history[key])) throw damaged(`${label} ${key} must be a time.`);
+      if (!Number.isFinite(history[key])) throw damaged('library-history-time', `${label} ${key} must be a time.`);
     }
   });
   return manifest;
@@ -350,7 +296,7 @@ function importedName(history) {
  * @returns {Promise<{manifest: Object, sessions: Blob[]}>} `sessions`: each history's session file, in order
  */
 export async function readLibraryFile(blob, { signal = null } = {}) {
-  if (!(blob instanceof Blob)) throw new TypeError('A library file is a Blob or a File.');
+  if (!(blob instanceof Blob)) throw new ContractError('library-file-type', 'A library file is a Blob or a File.');
   const bundle = await readBundle(blob, { signal, onProgress: null, signature: LIBRARY_SIGNATURE });
   let manifest;
   try {
@@ -365,7 +311,7 @@ export async function readLibraryFile(blob, { signal = null } = {}) {
     try {
       await readHistoryFile(sessions[index], { signal });
     } catch (error) {
-      throw damaged(`its history "${importedName(manifest.histories[index]).slice(0, -IMPORTED_SUFFIX.length)}" is not a session file this version reads.`, error);
+      throw damaged('library-history-unreadable', `its history "${importedName(manifest.histories[index]).slice(0, -IMPORTED_SUFFIX.length)}" is not a session file this version reads.`, error);
     }
   }
   return { manifest, sessions };
@@ -388,34 +334,38 @@ export async function readLibraryFile(blob, { signal = null } = {}) {
  */
 export async function importLibrary(blob, { library = myDatasets(), store = defaultHistoryStore(), signal = null } = {}) {
   const { manifest, sessions } = await readLibraryFile(blob, { signal });
-  if (sessions.length > 0 && store === null) throw new Error('This browser keeps no saved states (it gives this site no IndexedDB), so the histories of this file cannot be imported.');
-  const nameOf = new Map(manifest.datasets.map(record => [record.id, record.name]));
-  const names = ids => ids.map(id => nameOf.get(id) ?? id);
+  if (sessions.length > 0 && store === null) throw Object.assign(new Error('This browser keeps no saved states (it gives this site no IndexedDB), so the histories of this file cannot be imported.'), { code: 'saved-states-not-kept' });
   const keeping = [];
+  const ownFiles = [];
   for (let index = 0; index < sessions.length; index++) {
     const history = manifest.histories[index];
     const read = await readHistoryFile(sessions[index], { signal });
+    ownFiles.push(...read.library);
     keeping.push({
       history: read.history, valueOf: hash => read.values.get(hash), content: read.manifest.scope.content,
       header: sessionHeaderOf(read.manifest), dataset: history.dataset, name: importedName(history),
       createdAt: history.createdAt, updatedAt: history.updatedAt,
       chrome: read.manifest.chrome, app: read.manifest.app, actions: read.manifest.actions,
+      scopeCells: scope => read.scopes.get(scope) ?? null, inFile: true,
     });
   }
+  await keepCarriedLibrary(ownFiles);
   const kept = keeping.length === 0 ? [] : await keepAsSavedStates(keeping, store);
   let datasets;
   try {
     datasets = await library.add(manifest.datasets);
     if (datasets.failed.length > 0) {
       await library.forget(datasets.added);
-      throw new Error(`${formatCountOf(datasets.failed.length, 'dataset')} could not be added to ${PLACES.myDatasets.name}.`);
+      throw Object.assign(new Error(`${formatCountOf(datasets.failed.length, 'dataset')} could not be added to ${PLACES.myDatasets.name}.`), { code: 'library-datasets-not-added' });
     }
   } catch (error) {
     if (kept.length > 0) await removeSavedStates(kept.map(({ id }) => id), store);
     throw error;
   }
+  const entries = asDatasets(manifest.datasets);
+  const isAdded = entry => entry.ways.some(way => datasets.added.includes(way.id));
   return {
-    datasets: { added: names(datasets.added), present: names(datasets.present) },
+    datasets: { added: entries.filter(isAdded).map(entry => entry.name), present: entries.filter(entry => !isAdded(entry)).map(entry => entry.name) },
     histories: { added: kept.map(({ id }, index) => ({ id, name: keeping[index].name })) },
   };
 }

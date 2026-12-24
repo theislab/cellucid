@@ -17,6 +17,7 @@ import {
   dendrogramInto, dendrogramLeafOrder, dendrogramWorkLength, linkage, linkageDoublesLength, linkageInto, linkageWorkLength, pairwiseDistanceRows,
 } from '../assets/js/numerics/hierarchy.js';
 import { ClusteringEngine } from '../assets/js/app/analysis/genes-panel/clustering-engine.js';
+import { useTextCanvas } from './helpers/text-canvas.mjs';
 
 const REFERENCE = JSON.parse(readFileSync(new URL('./fixtures/compute/dendrogram-reference.json', import.meta.url), 'utf8'));
 const LINKAGES = ['complete', 'average', 'single'];
@@ -44,12 +45,11 @@ test('the linkage is scipy\'s on tied and distinct distances, from one array and
       const want = linkages[method];
       const label = `${n} items, ${method}`;
       const Z = new Float64Array(4 * (n - 1));
-      // The reference is scipy's arm64 build: average's update fused.
-      linkageInto(null, null, Float64Array.from(distances), n, method, true, Z, new Int32Array(linkageWorkLength(n)), new Float64Array(linkageDoublesLength(n)));
+      linkageInto(null, null, Float64Array.from(distances), n, method, Z, new Int32Array(linkageWorkLength(n)), new Float64Array(linkageDoublesLength(n)));
       assert.ok(sameDoubles(Z, want.linkage), `${label}: the linkage matrix`);
       for (const parts of [1, 3, 8]) {
         const ranges = condensedRowRanges(n, parts);
-        const merges = linkage(ranges.map(range => blockOf(distances, n, range)), ranges, n, method, true);
+        const merges = linkage(ranges.map(range => blockOf(distances, n, range)), ranges, n, method);
         for (let s = 0; s < n - 1; s++) {
           assert.deepEqual([merges.left[s], merges.right[s], merges.height[s], merges.size[s]], want.linkage.slice(4 * s, 4 * s + 4), `${label} in ${parts} blocks: merge ${s}`);
         }
@@ -78,7 +78,7 @@ test('the plots\' correlation distance is one minus pandas\' Pearson rounded twi
   values.fill(2, 33 * m, 34 * m);
   values.fill(0, 40 * m, 41 * m);
   const correlations = new Float64Array(n * n);
-  correlationsInto(values, n, m, 'pearson', correlations, new Float64Array(correlationWorkLength(n, m)), new Int32Array(m), false);
+  correlationsInto(values, n, m, 'pearson', correlations, new Float64Array(correlationWorkLength(n, m)), new Int32Array(m));
   const distances = pairwiseDistanceRows(values, n, m, 'correlation', 0, n - 1);
   let p = 0;
   for (let i = 0; i < n; i++) {
@@ -152,13 +152,13 @@ test('the Genes panel\'s engine answers the module\'s linkage as dendrogram node
   const values = Float32Array.from({ length: nRows * nCols }, () => Math.fround(random() * 3));
   const result = await new ClusteringEngine().clusterMatrix({
     matrix: { values, nRows, nCols },
-    clusterRows: true,
-    clusterCols: true,
+    clusterGenes: true,
+    clusterGroups: true,
     distance: 'correlation',
     linkage: 'average',
     memoryBudgetBytes: 2 ** 20
   });
-  const expected = linkage([pairwiseDistanceRows(values, nRows, nCols, 'correlation', 0, nRows - 1)], [[0, nRows - 1]], nRows, 'average', false);
+  const expected = linkage([pairwiseDistanceRows(values, nRows, nCols, 'correlation', 0, nRows - 1)], [[0, nRows - 1]], nRows, 'average');
   const merges = [];
   const stack = [result.rowDendrogram];
   while (stack.length > 0) {
@@ -171,7 +171,7 @@ test('the Genes panel\'s engine answers the module\'s linkage as dendrogram node
   assert.deepEqual(result.rowOrder, Array.from(dendrogramLeafOrder(expected.left, expected.right, nRows)));
   // The columns, read by column in the workers: the order of the transposed matrix's rows.
   const columnsAsRows = Float64Array.from({ length: nRows * nCols }, (_, at) => values[(at % nRows) * nCols + Math.floor(at / nRows)]);
-  const byColumn = linkage([pairwiseDistanceRows(columnsAsRows, nCols, nRows, 'correlation', 0, nCols - 1)], [[0, nCols - 1]], nCols, 'average', false);
+  const byColumn = linkage([pairwiseDistanceRows(columnsAsRows, nCols, nRows, 'correlation', 0, nCols - 1)], [[0, nCols - 1]], nCols, 'average');
   assert.deepEqual(result.colOrder, Array.from(dendrogramLeafOrder(byColumn.left, byColumn.right, nCols)));
 
   // Sums with their counts are clustered by their means, 0 where a count is 0 (the dot plot's groups).
@@ -181,23 +181,24 @@ test('the Genes panel\'s engine answers the module\'s linkage as dendrogram node
     const given = (at % nRows) * nCols + Math.floor(at / nRows);
     return counts[given] === 0 ? 0 : sums[given] / counts[given];
   });
-  const ofMeans = linkage([pairwiseDistanceRows(means, nCols, nRows, 'correlation', 0, nCols - 1)], [[0, nCols - 1]], nCols, 'average', false);
+  const ofMeans = linkage([pairwiseDistanceRows(means, nCols, nRows, 'correlation', 0, nCols - 1)], [[0, nCols - 1]], nCols, 'average');
   const clusteredMeans = await new ClusteringEngine().clusterMatrix({
-    matrix: { values: sums, counts, nRows, nCols }, clusterRows: false, clusterCols: true, distance: 'correlation', linkage: 'average', memoryBudgetBytes: 2 ** 20
+    matrix: { values: sums, counts, nRows, nCols }, clusterGenes: false, clusterGroups: true, distance: 'correlation', linkage: 'average', memoryBudgetBytes: 2 ** 20
   });
   assert.deepEqual(clusteredMeans.colOrder, Array.from(dendrogramLeafOrder(ofMeans.left, ofMeans.right, nCols)));
 
   // A value that is not finite is refused, named by its row and column, by either axis.
   const holed = Float32Array.from(values);
   holed[2 * nCols + 3] = Number.POSITIVE_INFINITY;
-  for (const [clusterRows, clusterCols] of [[true, false], [false, true]]) {
+  for (const [clusterGenes, clusterGroups] of [[true, false], [false, true]]) {
     await assert.rejects(new ClusteringEngine().clusterMatrix({
-      matrix: { values: holed, nRows, nCols }, clusterRows, clusterCols, distance: 'correlation', linkage: 'average', memoryBudgetBytes: 2 ** 20
-    }), { name: 'TypeError', message: /value 15 \(row 2, column 3\) must be finite/ });
+      matrix: { values: holed, nRows, nCols }, clusterGenes, clusterGroups, distance: 'correlation', linkage: 'average', memoryBudgetBytes: 2 ** 20
+    }), { code: 'clustering-value-finite' });
   }
 });
 
-test('the heatmap draws a dendrogram of any depth, its first child first', async () => {
+test('the heatmap draws a dendrogram of any depth, its first child first', async t => {
+  useTextCanvas(t);
   const { default: geneHeatmap } = await import('../assets/js/app/analysis/plots/types/gene-heatmap.js');
   const options = {
     colorscale: 'Viridis',
@@ -217,7 +218,7 @@ test('the heatmap draws a dendrogram of any depth, its first child first', async
       transform: 'none'
     },
     clustering: { rowDendrogram: root, rowOrder: order, colDendrogram: null, colOrder: [0] }
-  }, options).find(trace => trace.xaxis === 'x2');
+  }, options, null, { width: 720, height: 380 }).find(trace => trace.xaxis === 'x2');
   const build = (n, left, right) => {
     const nodes = Array.from({ length: n }, (_, id) => ({ id, isLeaf: true, height: 0 }));
     for (let s = 0; s < n - 1; s++) {

@@ -12,7 +12,8 @@
  * open connection to close (`versionchange`), is `blocked` while one stays
  * open and goes on once none is; an open of an older version fails
  * (`VersionError`); `closeAbnormally` closes connections as a browser does on
- * its own (`close`).
+ * its own (`close`). `silence` stops the answers of a storage that hangs,
+ * until it is let answer.
  */
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -92,24 +93,42 @@ export function createFakeIndexedDB({ acrossMicrotasks = false, file = null } = 
     if (file !== null) writeFileSync(file, serialize(databases));
   };
   const afterAnswer = acrossMicrotasks ? setImmediate : queueMicrotask;
+  /** What an answer waits for while the storage is silent (`silence`), by what is asked: an open, a request. */
+  const silent = { opens: null, requests: null };
+  const answerSoon = (asked, answer) => {
+    if (silent[asked] === null) queueMicrotask(answer);
+    else void silent[asked].then(answer);
+  };
   const stats = { transactions: 0, aborts: 0, requests: {} };
+  /** What a put is refused with, asked at each one (`refusePuts`). @type {() => Error|null} */
+  let refusal = () => null;
+  /** What an open is refused with, asked at each one (`refuseOpens`). @type {() => Error|null} */
+  let openRefusal = () => null;
+  /** The connections a write was refused on for room, until they make their next write transaction. */
+  const deletesOnly = new Set();
 
   const selected = (store, query) => {
     const [start, end] = spanOf(store.rows, query);
     return store.rows.slice(start, end);
   };
 
-  function makeTransaction(db, names, mode) {
+  function makeTransaction(db, names, mode, connection) {
     stats.transactions += 1;
     // What undoes each write of this transaction, newest last: an abort runs them backwards.
     const undo = [];
+    // After a refusal for room, the next transaction that writes may only delete (Firefox).
+    const deleting = mode === 'readwrite' && deletesOnly.delete(connection);
     let pending = 0;
     let finished = false;
+    let told = false;
     const tx = {
+      db: connection,
+      objectStoreNames: names,
       error: null,
       oncomplete: null,
       onerror: null,
       onabort: null,
+      commit() { told = true; },
       abort() {
         if (finished) throw new Error('Transaction already finished');
         finished = true;
@@ -125,16 +144,22 @@ export function createFakeIndexedDB({ acrossMicrotasks = false, file = null } = 
           stats.requests[kind] = (stats.requests[kind] ?? 0) + 1;
           const req = { result: undefined, error: null, onsuccess: null, onerror: null };
           pending += 1;
-          queueMicrotask(() => {
+          answerSoon('requests', () => {
             if (finished) return;
             try {
               req.result = work();
               req.onsuccess?.();
             } catch (error) {
+              // The request's error event comes first, while the transaction has no error yet. The abort it causes
+              // says why, but not where the transaction was told to commit (WebKit).
               req.error = error;
-              tx.error = error;
               req.onerror?.();
-              tx.onerror?.();
+              tx.onerror?.({ target: req });
+              if (!finished) {
+                tx.abort();
+                if (!told) tx.error = error;
+              }
+              if (error.name === 'QuotaExceededError') deletesOnly.add(connection);
             }
             pending -= 1;
             afterAnswer(() => {
@@ -153,8 +178,11 @@ export function createFakeIndexedDB({ acrossMicrotasks = false, file = null } = 
         return {
           put(value, explicitKey) {
             write();
+            if (deleting) throw Object.assign(new Error('A mutation operation was attempted on a database that did not allow mutations.'), { name: 'InvalidStateError' });
             const stored = copy(value);
             return request(() => {
+              const refused = refusal();
+              if (refused !== null) throw refused;
               const key = store.keyPath === undefined ? explicitKey : keyOf(stored, store.keyPath);
               const at = lowerIndex(store.rows, key, false);
               const same = at < store.rows.length && compareKeys(store.rows[at].key, key) === 0;
@@ -234,9 +262,37 @@ export function createFakeIndexedDB({ acrossMicrotasks = false, file = null } = 
 
   const factory = {
     stats,
-    databases,
+    /** What it holds, by database name: what a test looks into and puts there. */
+    held: databases,
+    /** The databases it holds, as a browser lists them. */
+    databases: () => new Promise(resolve => {
+      answerSoon('opens', () => resolve([...databases].map(([name, { version }]) => ({ name, version }))));
+    }),
+    /**
+     * Refuse the puts from now on for which `why()` answers an error, as a full browser refuses them.
+     *
+     * @param {() => Error|null} why
+     */
+    refusePuts(why) { refusal = why; },
+    /** The same for the opens: WebKit asks for room at each one. @param {() => Error|null} why */
+    refuseOpens(why) { openRefusal = why; },
     /** The connections of `name` still open. */
     openConnections: (name) => openOf(name).size,
+    /**
+     * Give no answer from now on, to an open or (`requests`) to what a transaction asks, as a browser whose
+     * storage hangs: no error either. Returns what lets it answer, everything asked meanwhile first.
+     *
+     * @param {'opens'|'requests'} asked
+     * @returns {() => void}
+     */
+    silence(asked) {
+      let answer = () => {};
+      silent[asked] = new Promise(resolve => { answer = () => resolve(undefined); });
+      return () => {
+        silent[asked] = null;
+        answer();
+      };
+    },
     /** Close every connection of `name` as a browser does on its own (its site's data cleared): each hears `close`. */
     closeAbnormally(name) {
       for (const connection of [...openOf(name)]) {
@@ -269,7 +325,9 @@ export function createFakeIndexedDB({ acrossMicrotasks = false, file = null } = 
           },
           transaction(names, mode = 'readonly') {
             if (!openOf(name).has(connection)) throw Object.assign(new Error('The database connection is closing.'), { name: 'InvalidStateError' });
-            return makeTransaction(db, Array.isArray(names) ? names : [names], mode);
+            const asked = Array.isArray(names) ? names : [names];
+            if (asked.some((store) => !db.stores.has(store))) throw Object.assign(new Error('One of the specified object stores was not found.'), { name: 'NotFoundError' });
+            return makeTransaction(db, asked, mode, connection);
           },
           close() {
             if (openOf(name).delete(connection)) queueMicrotask(() => proceed(name));
@@ -284,7 +342,12 @@ export function createFakeIndexedDB({ acrossMicrotasks = false, file = null } = 
         }
         req.onsuccess?.();
       };
-      queueMicrotask(() => {
+      answerSoon('opens', () => {
+        req.error = openRefusal();
+        if (req.error !== null) {
+          req.onerror?.();
+          return;
+        }
         const stored = databases.get(name)?.version ?? 0;
         version ??= Math.max(stored, 1);
         if (version < stored) {

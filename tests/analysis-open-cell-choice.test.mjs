@@ -15,6 +15,7 @@ import test from 'node:test';
 
 import { describeOpenCellChoice } from '../assets/js/app/analysis/shared/open-cell-choice.js';
 import { getNotificationCenter } from '../assets/js/app/notification-center.js';
+import { namesShown } from '../assets/js/app/analysis/options/followed-names.js';
 import { AnnDataFileSource } from '../assets/js/data/anndata-file-source.js';
 import { createCellIdentity } from '../assets/js/data/cell-identity.js';
 import { setNextCellSubsetRequest } from '../assets/js/data/cell-subset-policy.js';
@@ -35,7 +36,7 @@ test('a whole opening has no choice to state; a subsample keeps its own', () => 
   const identity = identityOf(spec);
   assert.equal(identity.choice.spec, spec);
   assert.ok(Object.isFrozen(identity.choice));
-  assert.throws(() => createCellIdentity({ nObs: 40, kept, choice: { spec } }), /spec, chunked/);
+  assert.throws(() => createCellIdentity({ nObs: 40, kept, choice: { spec } }), { code: 'cell-choice-record' });
 });
 
 test('the method, the share and whether the cells estimate the file', () => {
@@ -106,10 +107,10 @@ test('every opening of the differential harness states the method it was opened 
 
 test('Composition refuses cells stratified by its own cell-type field at unequal shares', async () => {
   const { CompositionUI } = await import('../assets/js/app/analysis/ui/analysis-types/composition-ui.js');
-  const blockerOn = (spec, cellTypes) => {
+  const blockerOn = (spec, cellTypes, fields = []) => {
     const ui = Object.create(CompositionUI.prototype);
-    ui.dataLayer = { state: { cellIdentity: identityOf(spec) } };
-    return ui._getRunBlocker({ cellTypes, samples: 'donor', condition: 'disease', onlyTypes: { mode: 'all', ids: [] } });
+    ui.dataLayer = { state: { cellIdentity: identityOf(spec), obsData: { fields } } };
+    return ui._getRunBlocker({ cellTypes, samples: 'donor', condition: 'disease', onlyTypes: { mode: 'all', ids: [] } })?.asSet ?? null;
   };
   const balanced = { method: 'stratified', nObs: 40, k: 4, seed: 0, field: 'cell_type', allocation: 'balanced', minPerCategory: 0 };
   const proportional = { ...balanced, allocation: 'proportional' };
@@ -120,4 +121,12 @@ test('Composition refuses cells stratified by its own cell-type field at unequal
   assert.equal(blockerOn(proportional, 'cell_type'), null);
   assert.equal(blockerOn(balanced, 'leiden'), null);
   assert.equal(blockerOn({ method: 'blocks', nObs: 40, k: 4, seed: 0, blockSize: 2 }, 'cell_type'), null);
+
+  // The column is the file's, whatever the page calls it: renamed, or its name given to another.
+  const renamed = [{ key: 'Types', _originalKey: 'cell_type' }, { key: 'cell_type', _originalKey: 'leiden' }];
+  assert.match(blockerOn(balanced, 'Types', renamed), /keep each Types at a chosen size/);
+  assert.equal(blockerOn(balanced, 'cell_type', renamed), null);
+  assert.equal(blockerOn(balanced, 'cell_type', [{ key: 'cell_type', _isDeleted: true }, { key: 'cell_type', _isUserDefined: true, _userDefinedId: 'made-1' }]), null);
+  const said = describeOpenCellChoice(identityOf(balanced), { names: namesShown({ obsData: { fields: renamed } }) });
+  assert.deepEqual([said.field, said.text], ['cell_type', '10% of cells · stratified by Types']);
 });

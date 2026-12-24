@@ -1,6 +1,6 @@
 {
   "name": "cellucid-github-auth",
-  "main": "assets/js/app/community-annotations/_worker-code.js",
+  "main": "annotation-worker/worker.js",
   "compatibility_date": "2026-07-25",
   "compatibility_flags": ["enable_request_signal"],
   "workers_dev": false,

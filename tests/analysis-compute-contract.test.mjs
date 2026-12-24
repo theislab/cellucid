@@ -107,7 +107,7 @@ test('an explicit backend request is exact and rejected before execution when un
       },
       { backend: 'worker' }
     ),
-    /worker backend.*unavailable|unavailable.*worker backend/i
+    { code: 'compute-worker-unavailable' }
   );
   assert.deepEqual(calls, []);
 
@@ -117,7 +117,7 @@ test('an explicit backend request is exact and rejected before execution when un
       { xValues: new Float32Array([1]), yValues: new Float32Array([1]) },
       { preferredBackend: 'cpu' }
     ),
-    /Execution options may contain only: .*\(unexpected: preferredBackend\)/i
+    { code: 'record-keys' }
   );
   assert.deepEqual(calls, []);
 });
@@ -133,7 +133,7 @@ test('WorkerPool never executes scientific work on the main thread', async t => 
       xValues: new Float32Array([1, 2, 3]),
       yValues: new Float32Array([1, 2, 3])
     }),
-    /Web Workers.*unavailable|unavailable.*Web Workers/i
+    { code: 'workers-unavailable' }
   );
 
   await assert.rejects(
@@ -142,12 +142,12 @@ test('WorkerPool never executes scientific work on the main thread', async t => 
       xValues: new Float32Array([1, 2, 3]),
       yValues: new Float32Array([1, 2, 3])
     }),
-    /Web Workers.*unavailable|unavailable.*Web Workers/i
+    { code: 'workers-unavailable' }
   );
 
   await assert.rejects(
     pool.broadcast(OperationType.COMPUTE_CORRELATION, [{ xValues: [1, 2, 3], yValues: [1, 2, 3] }]),
-    /Web Workers.*unavailable|unavailable.*Web Workers/i
+    { code: 'workers-unavailable' }
   );
 });
 
@@ -164,16 +164,16 @@ test('WorkerPool transfers each backing buffer at most once', () => {
 });
 
 test('WorkerPool rejects every undeclared or coercive configuration shape', async () => {
-  for (const options of [
-    { poolSize: 0 },
-    { poolSize: 1.5 },
+  for (const [options, code, keys = {}] of [
+    [{ poolSize: 0 }, 'worker-pool-positive-integer'],
+    [{ poolSize: 1.5 }, 'worker-pool-positive-integer'],
     // No deadline: a slow task is not a failed one.
-    { defaultTimeout: 30000 },
-    { poolSize: 1, alias: true }
+    [{ defaultTimeout: 30000 }, 'record-keys', { unexpectedKeys: ['defaultTimeout'] }],
+    [{ poolSize: 1, alias: true }, 'record-keys', { unexpectedKeys: ['alias'] }]
   ]) {
     assert.throws(
       () => new WorkerPool(options),
-      /positive safe integer|WorkerPool options may contain only: poolSize \(unexpected: (alias|defaultTimeout)\)/i
+      { code, ...keys }
     );
   }
 
@@ -183,7 +183,7 @@ test('WorkerPool rejects every undeclared or coercive configuration shape', asyn
       OperationType.COMPUTE_CORRELATION, { xValues: [1, 2, 3], yValues: [1, 2, 3] },
       { restartWorkerOnAbort: true }
     ),
-    /Worker execution options may contain only: .*\(unexpected: restartWorkerOnAbort\)/i
+    { code: 'record-keys' }
   );
   await assert.rejects(
     pool.executeOnWorker(
@@ -191,7 +191,7 @@ test('WorkerPool rejects every undeclared or coercive configuration shape', asyn
       OperationType.COMPUTE_CORRELATION, { xValues: [1, 2, 3], yValues: [1, 2, 3] },
       30_000
     ),
-    /options must be a plain object/i
+    { code: 'record-type' }
   );
 });
 
@@ -214,7 +214,7 @@ test('WorkerPool preflights broadcasts before dispatching any work', async t => 
       [{ xValues: [1], yValues: [1] }, Object.create(null)],
       { transfer: false }
     ),
-    /broadcast payload 1 must be a plain object/i
+    { code: 'record-type' }
   );
   assert.equal(posted.length, 0);
 });
@@ -250,7 +250,7 @@ test('WorkerPool makes transfer traversal failure terminal immediately', async t
       payload,
       { transfer: true }
     ),
-    /dispatch failed.*synthetic transfer traversal failure/i
+    { code: 'worker-dispatch-failed' }
   );
   assert.equal(terminated, true);
   assert.match(
@@ -443,7 +443,7 @@ test('ComputeManager retires a terminal worker pool and discovers a fresh one fo
   assert.equal(firstPool.isTerminal(), false);
   await assert.rejects(
     manager.execute(OperationType.COMPUTE_CORRELATION, { xValues: [1], yValues: [1] }, { backend: 'worker', timeout: 1 }),
-    /Execution options may contain only/,
+    { code: 'record-keys' },
     'a task takes no deadline'
   );
 
@@ -529,7 +529,7 @@ test('ComputeManager rejects alternate option records', async t => {
     },
       Object.create(null)
     ),
-    /options must be a plain object/i
+    { code: 'record-type' }
   );
 });
 

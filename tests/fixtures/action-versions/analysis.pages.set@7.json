@@ -1,0 +1,44 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "analysis": {
+        "enum": [
+          "signature",
+          "quick",
+          "detailed",
+          "correlation"
+        ],
+        "type": "string"
+      },
+      "in": {
+        "default": "panel",
+        "oneOf": [
+          {
+            "const": "panel",
+            "type": "string"
+          },
+          {
+            "minimum": 1,
+            "type": "integer"
+          }
+        ]
+      },
+      "pages": {
+        "items": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": "array",
+        "uniqueItems": true
+      }
+    },
+    "required": [
+      "analysis",
+      "pages"
+    ],
+    "type": "object"
+  },
+  "type": "analysis.pages.set",
+  "version": 7
+}

@@ -52,10 +52,10 @@ import { getCurrentHistory, subscribeCurrentHistory } from '../../history/curren
 import { parameterFacts } from '../../history/exports/step-text.js';
 import { lowerFirst } from '../../../utils/text-case.js';
 import { subjectOf } from '../chat/work.js';
-import { renderFactList, bindDisclosure } from '../../ui/components/controls.js';
+import { bindDisclosure, createFactList } from '../../ui/components/controls.js';
 import { createDomId } from '../../utils/dom-id.js';
 import { abortReason, cancelled, onAbort } from '../../../utils/abort.js';
-import { formatCountOf } from '../../../utils/format-units.js';
+import { countNoun, formatCountOf } from '../../../utils/format-units.js';
 import { whileWaitingOnPerson } from '../../../utils/person-wait.js';
 import { sayFailure } from '../../../utils/errors.js';
 import { isTextEntry } from '../../../utils/key-ownership.js';
@@ -65,7 +65,7 @@ import { createPressHold } from '../../ui/core/press-hold.js';
 export const CONFIRM_REASONS = Object.freeze({
   'writes-file': 'It writes a file to this computer, which the history cannot take back.',
   'writes-dataset': 'It writes into the folder the dataset was opened from, which the history cannot take back.',
-  // Steps, branches, trackers and squashes go to Recently deleted (restorable); a saved state,
+  // Steps, branches, histories and squashes go to Recently deleted (restorable); a saved state,
   // a kept copy and Recently deleted's own entries, emptied, are gone for good.
   'deletes-saved': 'It deletes something this browser keeps; only what goes to Recently deleted can be brought back.',
   'large-download': 'It downloads a lot of data, which takes time and may cost on a metered connection.',
@@ -84,6 +84,23 @@ function askedBecause(kind, estimate, detail) {
 }
 
 /**
+ * What a question says of a parameter given as null: "every cell" for a set
+ * of cells, and "no <parameter>" where a name stood for what is taken away,
+ * which is often the whole request ("color by": no field). Null when it says
+ * nothing of what is asked: a parameter with a default is how the action is
+ * done, and so is one that holds a number or options (`subjectOf` leaves them
+ * out too). The card's parameters list them all.
+ */
+function saidOfNull(key, schema) {
+  const property = schema?.properties?.[key];
+  if (property === undefined || property.default !== undefined) return null;
+  const shapes = property.oneOf ?? [property];
+  if (shapes.some(shape => shape['x-cells'] === true)) return 'every cell';
+  const named = shapes.some(shape => [shape.type].flat().includes('string') || shape.properties?.key !== undefined);
+  return named ? `no ${key.replace(/_/g, ' ')}` : null;
+}
+
+/**
  * What a confirm card says: who asks, what (the action as it would be done:
  * its title and the names its parameters hold, `subjectOf`, as the chat names
  * a call not done yet: "Claude asks to export an analysis table: markers"),
@@ -95,10 +112,8 @@ function askedBecause(kind, estimate, detail) {
  * @param {{definition: object, params: object, meta: {origin?: string, agent?: string, host?: string}, estimate?: object|null, detail?: string|null, asking?: string[]}} request
  */
 export function confirmTextOf({ definition, params, meta, estimate = null, detail = null, asking = [definition.confirm ?? 'change'] }) {
-  // A parameter given as null names nothing, and is often the whole request
-  // ("color by": no field, the coloring taken away): said as "no <parameter>".
-  const none = Object.entries(params ?? {}).filter(([, value]) => value === null).map(([key]) => `no ${key.replace(/_/g, ' ')}`);
-  const subject = [subjectOf(params, definition.params), ...none].filter(Boolean).join(', ');
+  const nulls = Object.entries(params ?? {}).filter(([, value]) => value === null).map(([key]) => saidOfNull(key, definition.params));
+  const subject = [subjectOf(params, definition.params), ...nulls].filter(Boolean).join(', ');
   const what = `${actorLabel(meta)} asks to ${lowerFirst(definition.title)}`;
   return {
     who: meta.agent ?? actorLabel(meta),
@@ -154,6 +169,8 @@ export function initAgentPresence({
     throw new TypeError('The agent presence needs the permission settings dialog.');
   }
   const doc = root.ownerDocument;
+  /** The agents' place in the page; the cards stand in an open dialog while a question waits (`keepQuestionsReachable`). */
+  const place = root.closest('.agent-dock') ?? root;
   /** Kinds allowed for one chat or connection until the page closes (`grantKey`). */
   const grants = new Set();
   const activity = createAgentActivity({
@@ -175,7 +192,14 @@ export function initAgentPresence({
   const announcer = doc.createElement('p');
   announcer.className = 'sr-only';
   announcer.setAttribute('role', 'status');
-  root.replaceChildren(noticeBox, cardsBox, linesBox, announcer);
+  // Beside an open dialog, what stands for the questions its room is too small for (`keptStack`).
+  const questionsLine = doc.createElement('div');
+  questionsLine.className = 'agent-questions-line';
+  questionsLine.hidden = true;
+  const questionsToggle = createButton({ label: 'Question', variant: 'quiet-primary', className: 'agent-questions-toggle' });
+  questionsToggle.setAttribute('aria-expanded', 'false');
+  questionsLine.append(questionsToggle);
+  root.replaceChildren(noticeBox, cardsBox, linesBox, questionsLine, announcer);
   let shownHistory = history.current();
   let destroyed = false;
   let lastStates = new Map();
@@ -204,6 +228,7 @@ export function initAgentPresence({
     }
     announce(lines);
     root.hidden = lines.length === 0 && pending.length === 0 && notice === null;
+    besideDialog?.refresh();
   }
 
   /** Say a change of state once (the line itself is not a live region). */
@@ -304,34 +329,83 @@ export function initAgentPresence({
   // ------------------------------------------------------------- Confirm
 
   /**
-   * While a question waits, the dock it is in is kept over every modal dialog
-   * (`app-dialog.js` `keepAboveModals`): an agent asking while a dialog is
-   * open (a confirmation, a settings window) is answered there, never left
-   * waiting under an inert page. Released when no question waits.
+   * While a question waits, the agents' cards are kept over every modal
+   * dialog (`app-dialog.js` `keepAboveModals`), beside its card: an agent
+   * asking while a dialog is open (a confirmation, a settings window) is
+   * answered there, never left waiting under an inert page, and the chat
+   * stays where it is, under the dialog. Released when no question waits.
+   *
+   * @type {ReturnType<typeof keepAboveModals>|null}
    */
-  let releaseAboveModals = null;
+  let besideDialog = null;
   function keepQuestionsReachable() {
-    const dock = root.closest('.agent-dock') ?? root;
-    if (pending.length > 0 && releaseAboveModals === null) releaseAboveModals = keepAboveModals(dock);
-    if (pending.length === 0 && releaseAboveModals !== null) {
-      releaseAboveModals();
-      releaseAboveModals = null;
+    if (pending.length > 0 && besideDialog === null) besideDialog = keepAboveModals(root, keptStack);
+    if (pending.length === 0 && besideDialog !== null) {
+      const kept = besideDialog;
+      besideDialog = null;
+      kept.release();
     }
+  }
+
+  /**
+   * The agents' cards as an open dialog holds them
+   * (`ui/components/beside-dialog.js`): the questions first, oldest first as
+   * they are answered, then what each agent does, then what is said once. A
+   * question the room is too small for is folded into a line that says so;
+   * the others need no line, they are back in the dock with the last answer.
+   *
+   * @type {import('../../ui/components/beside-dialog.js').KeptStack}
+   */
+  const keptStack = {
+    // Before the notification cards: an agent waits for the answer.
+    rank: 0,
+    items: () => [
+      ...pending.map(card => ({
+        element: card.element, counts: true, reading: card.element.querySelector('.disclosure-header[aria-expanded="true"]') !== null,
+      })),
+      ...[...linesBox.children, ...noticeBox.children].map(element => ({ element: /** @type {HTMLElement} */ (element), counts: false, reading: false })),
+    ],
+    leaving: () => [],
+    line: () => ({ element: questionsLine, toggle: questionsToggle, stands: false }),
+    word(told) {
+      questionsLine.hidden = told === null;
+      const cards = told === null ? [] : pending.filter(card => told.folded.includes(card.element));
+      if (cards.length === 0) return;
+      const said = cards.length < pending.length ? `${cards.length} more ${countNoun(cards.length, 'question')}`
+        : cards.length === 1 ? `${confirmTextOf(cards[0]).who} asks…` : formatCountOf(cards.length, 'question');
+      questionsToggle.textContent = told.opened ? 'Hide' : said;
+      questionsToggle.title = cards.map(card => confirmTextOf(card).what).join(' ');
+    },
+    onFold: () => {},
+    close() {
+      for (const card of pending) /** @type {HTMLElement|null} */ (card.element.querySelector('.disclosure-header[aria-expanded="true"]'))?.click();
+    },
+    // A question keeps its place by the order they are answered in, whatever comes after it.
+    holds: () => false,
+  };
+  questionsToggle.addEventListener('click', () => {
+    besideDialog?.toggle();
+    if (questionsToggle.getAttribute('aria-expanded') === 'true') focusQuestion(pending[0]);
+  }, { signal });
+
+  /** Bring the focus to a question, or, folded beside a dialog, to the line that stands for it. */
+  function focusQuestion(card) {
+    (card.element.hasAttribute('data-folded') ? questionsToggle : card.element).focus({ preventScroll: true });
   }
 
   function settle(card) {
     const at = pending.indexOf(card);
     if (at !== -1) pending.splice(at, 1);
     keepQuestionsReachable();
-    // The focus was on the card: it goes to the next question, else back where it was before the card took it.
-    const hadFocus = card.element.contains(doc.activeElement);
+    // The focus was on the card, or on the line it was folded in: it goes to the next question, else back where it was before the card took it.
+    const hadFocus = card.element.contains(doc.activeElement) || questionsLine.contains(doc.activeElement);
     card.removeAbort();
     card.release();
     card.releaseLine();
     card.element.remove();
     render();
     if (!hadFocus) return;
-    if (pending.length > 0) pending[0].element.focus();
+    if (pending.length > 0) focusQuestion(pending[0]);
     else if (card.returnFocus?.isConnected) card.returnFocus.focus({ preventScroll: true });
   }
 
@@ -341,7 +415,7 @@ export function initAgentPresence({
    */
   function typingElsewhere() {
     const active = doc.activeElement;
-    if (!(active instanceof HTMLElement) || root.closest('.agent-dock')?.contains(active)) return false;
+    if (!(active instanceof HTMLElement) || place.contains(active) || root.contains(active)) return false;
     return isTextEntry(active);
   }
 
@@ -387,10 +461,7 @@ export function initAgentPresence({
       const content = doc.createElement('div');
       content.className = 'disclosure-content';
       content.id = createDomId('agent-confirm-details');
-      const list = doc.createElement('dl');
-      list.className = 'fact-list';
-      renderFactList(list, text.facts);
-      content.appendChild(list);
+      content.appendChild(createFactList(text.facts, doc));
       details.append(header, content);
       bindDisclosure({ header, content, expanded: false, signal });
       element.appendChild(details);
@@ -449,7 +520,7 @@ export function initAgentPresence({
    * a refusal by the settings is thrown with its sentence.
    */
   async function confirm({ definition, params, meta, signal = meta.signal, estimate = null, confirm: kind = null, detail = null, stage = 'start', started = null, asking = () => {} }) {
-    if (destroyed) throw new ActionRefused('Cellucid cannot ask the person now; try again.', { code: 'closed', type: definition.type });
+    if (destroyed) throw new ActionRefused('Cellucid cannot ask the person now; try again.', { code: 'ask-closed', type: definition.type });
     let ruling = decide({ meta, estimate, confirm: kind, stage, started }, permissions.get(), grants);
     // Recording is paused: an agent's change makes no step, so it cannot be undone
     // on its own; the person is asked whatever the settings allow.
@@ -459,7 +530,7 @@ export function initAgentPresence({
     }
     if (ruling.decision === 'allow') return true;
     if (ruling.decision === 'deny') {
-      throw new ActionRefused(deniedSentence(definition, ruling.denied), { code: 'not-permitted', type: definition.type });
+      throw new ActionRefused(deniedSentence(definition, ruling.denied), { code: 'agent-permission', type: definition.type });
     }
     // The person is asked: a wait on them (`utils/person-wait.js`), so an opening that asked does not count it as a stall.
     return whileWaitingOnPerson(new Promise((resolve, reject) => {
@@ -482,7 +553,7 @@ export function initAgentPresence({
       // A keyboard user is brought to the question (the first one, while it waits); the focus comes back after.
       if (pending.length === 1 && !typingElsewhere()) {
         card.returnFocus = doc.activeElement instanceof HTMLElement && doc.activeElement !== doc.body ? doc.activeElement : null;
-        card.element.focus({ preventScroll: true });
+        focusQuestion(card);
       }
       // The agent gave up waiting (its call stopped) or the person stopped it: the question goes.
       card.removeAbort = onAbort(signal, () => refuse(card, abortReason(signal)));
@@ -551,8 +622,8 @@ export function initAgentPresence({
     const text = doc.createElement('p');
     text.className = 'agent-notice-text';
     text.textContent = 'That is names, counts and summaries, and, when an agent asks, values of cells and pictures of the plot. '
-      + `The dataset's files stay in this browser. Names and summaries only keeps values, extremes and ${SUMMARIES_ONLY_PICTURES_OUT} out `
-      + `(a picture of ${SUMMARIES_ONLY_PICTURED} is sent); it is not anonymization (Permissions… changes it later).`;
+      + `The dataset's files stay in this browser. With “${SUMMARIES_ONLY_LABEL}” on, no values of single cells, no extremes and no ${SUMMARIES_ONLY_PICTURES_OUT} `
+      + `are sent (a picture of ${SUMMARIES_ONLY_PICTURED} is); it is not anonymization. Permissions… changes it later.`;
     const actionsRow = doc.createElement('div');
     actionsRow.className = 'agent-notice-actions';
     const { label } = summariesSwitch(id, signal, { className: 'agent-notice-switch', answersNotice: false });
@@ -724,10 +795,10 @@ export function initAgentPresence({
   function watchShown() {
     unwatchShown();
     unwatchShown = shownHistory?.subscribe?.(event => {
-      // Pausing or resuming, or another tracker in use: the lines draw a pause mark while paused.
-      if (event.kind === 'recording' || event.kind === 'tracker') render();
+      // Pausing or resuming, or another history in use: the lines draw a pause mark while paused.
+      if (event.kind === 'recording' || event.kind === 'history') render();
       if (event.kind !== 'loaded') return;
-      refuseAll('A saved state was loaded before the person answered; nothing was done.', 'state-loaded');
+      refuseAll('A saved state was loaded before the person answered; nothing was done.', 'ask-state-loaded');
       activity.clearFinished();
       render();
     }) ?? (() => {});
@@ -738,12 +809,12 @@ export function initAgentPresence({
     if (next === shownHistory) return;
     shownHistory = next;
     watchShown();
-    refuseAll('Another dataset was shown before the person answered; nothing was done.', 'dataset-changed');
+    refuseAll('Another dataset was shown before the person answered; nothing was done.', 'ask-dataset-changed');
     activity.clearFinished();
     render();
   });
   win?.addEventListener?.('pagehide', () => {
-    refuseAll('The Cellucid tab was closed before the person answered; nothing was done.', 'closed');
+    refuseAll('The Cellucid tab was closed before the person answered; nothing was done.', 'ask-closed');
   }, { signal });
   render();
 
@@ -828,7 +899,7 @@ export function initAgentPresence({
     refresh: render,
     destroy() {
       if (destroyed) return;
-      refuseAll('Cellucid closed before the person answered; nothing was done.', 'closed');
+      refuseAll('Cellucid closed before the person answered; nothing was done.', 'ask-closed');
       destroyed = true;
       actions.setConfirmer(null);
       unsubscribePermissions();

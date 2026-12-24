@@ -11,7 +11,7 @@
  *   linkage matrix, the correlation matrix, the leaves and every list of
  *   `dendrogram_info`, for each of the three correlations and the three
  *   linkages;
- * - Suo's 69 cell types on `scanvi`, which no test reads: linked from the
+ * - Suo's 68 cell types on `scanvi`, which no test reads: linked from the
  *   groups' means pandas made, by the module the program links with
  *   (`numerics-hierarchy` holds the module on its own cases).
  *
@@ -102,7 +102,7 @@ test('dendrogram: its recipe records the labeling, the columns read, the correla
   assert.deepEqual(at('cell_type', {}, 2), { dendrogram: 'dendrogram_cell_type_2' });
   assert.deepEqual(at('cell_type', { key_added: 'by_type' }), { dendrogram: 'by_type' });
   assert.deepEqual(at('rna:cell_type'), { dendrogram: 'dendrogram_rna_cell_type' });
-  assert.throws(() => DENDROGRAM_KERNEL.resolve(DEFAULTS, { cells: 10, width: 4, labelings: { groups: null } }), /groups of a labeling/);
+  assert.throws(() => DENDROGRAM_KERNEL.resolve(DEFAULTS, { cells: 10, width: 4, labelings: { groups: null } }), { code: 'dendrogram-labeling' });
 });
 
 test('dendrogram refuses in its words: more columns than the latent holds, one category, categories with no cell', () => {
@@ -160,14 +160,14 @@ test('dendrogram against scanpy on Pancreas: every correlation and linkage, the 
   }
 });
 
-test('dendrogram against scanpy on Suo\'s 69 cell types: from the means pandas makes, the linkage, the correlations, the leaves and the drawing bit for bit', () => {
+test('dendrogram against scanpy on Suo\'s 68 cell types: from the means pandas makes, the linkage, the correlations, the leaves and the drawing bit for bit', () => {
   const reference = REFERENCE.datasets.find(each => each.folder === 'suo.zarr');
   const k = reference.categories.length;
   const m = reference.columns;
   const means = Float64Array.from(reference.means);
   for (const cor_method of CORRELATIONS) {
     const correlations = new Float64Array(k * k);
-    correlationsInto(means, k, m, cor_method, correlations, new Float64Array(correlationWorkLength(k, m)), new Int32Array(m), true);
+    correlationsInto(means, k, m, cor_method, correlations, new Float64Array(correlationWorkLength(k, m)), new Int32Array(m));
     assertBits(correlations, reference.correlations[cor_method].correlation_matrix, `Suo ${cor_method}: the correlation matrix`);
     for (const linkage_method of LINKAGES) {
       const label = `Suo ${cor_method} and ${linkage_method}`;
@@ -175,7 +175,7 @@ test('dendrogram against scanpy on Suo\'s 69 cell types: from the means pandas m
       const condensed = new Float64Array((k * (k - 1)) / 2);
       correlationDistancesInto(correlations, k, condensed);
       const Z = new Float64Array(4 * (k - 1));
-      linkageInto(null, null, condensed, k, linkage_method, true, Z, new Int32Array(linkageWorkLength(k)), new Float64Array(linkageDoublesLength(k)));
+      linkageInto(null, null, condensed, k, linkage_method, Z, new Int32Array(linkageWorkLength(k)), new Float64Array(linkageDoublesLength(k)));
       assertBits(Z, want.linkage, `${label}: the linkage`);
       const drawn = { icoord: new Float64Array(4 * (k - 1)), dcoord: new Float64Array(4 * (k - 1)), leaves: new Int32Array(k), colors: new Int32Array(k - 1), leafColors: new Int32Array(k) };
       dendrogramInto(Z, k, drawn.icoord, drawn.dcoord, drawn.leaves, drawn.colors, drawn.leafColors, new Int32Array(dendrogramWorkLength(k)), new Float64Array(dendrogramDoublesLength(k)));

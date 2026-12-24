@@ -26,7 +26,7 @@
  * shard and the last: every boundary between two shards) are compared with
  * their plans, test for test, so a change of Playwright's sharding is
  * caught. A listing of each shard in a process of its own is too slow under
- * load (measured: 38_decisions_testing_and_hosted_runners.md).
+ * load (measured: 38_decisions_testing_and_hosted_runners/measurements.md).
  *
  * Each job's specs are listed in the environment its runner has, not this
  * machine's: a test skipped where it is declared (a sample of the datasets

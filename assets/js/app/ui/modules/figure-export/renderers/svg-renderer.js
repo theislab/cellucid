@@ -31,12 +31,11 @@
  * LAYOUT SYSTEM (IMPORTANT):
  * Every rectangle comes from `utils/layout.js`. A plot takes its view's
  * aspect (or the framing crop's) and the view fills it: never letterboxed.
- * The Figure Export panel's figure fills a width: payload.width is the
- * figure's width in figure pixels (1/96 inch, from the panel's millimetres,
- * `app/exports/figure/figure-size.js`) and payload.height is null; the figure is exactly
- * that wide at its own height (`fillSingleViewWidth`, `fillGridWidth`).
- * A picture of a view gives a box instead (payload.height a number): for a
- * single view the PLOT's bounding box, the plot the largest rectangle of the
+ * The Figure Export panel's size is the figure's (sizeOf "figure"):
+ * payload.width in figure pixels (1/96 inch, from the panel's millimetres,
+ * `app/exports/figure/figure-size.js`) and payload.height, or null for its own
+ * (`fillSingleViewFigure`, `fillGridFigure`).
+ * A picture's is the box of its plots (sizeOf "plot"): for a single view the PLOT's bounding box, the plot the largest rectangle of the
  * view's aspect inside it, and the SVG EXPANDED to hold legend, axes, and
  * title around it; for a grid the figure's size, grown where its legends or
  * a readable panel need more (`computeGridFigureLayout`). A legend is as large
@@ -53,54 +52,46 @@
  *
  * MAIN THREAD:
  * The page writes the annotations. The figure-export worker
- * (`utils/figure-export-worker.js`) writes the point markup as a Blob
- * (`svg-point-markup.js`), computes the axis bounds, and draws and encodes the
- * Hybrid point raster and the backdrop-look image, so no per-cell pass or
- * encode runs on the page, and the file is assembled from Blob parts without
- * ever being one string.
+ * (`utils/figure-export-worker.js`) writes the points' and the edges' markup
+ * as Blobs (`svg-point-markup.js`, `svg-edge-markup.js`), computes the axis
+ * bounds, and draws and encodes the Hybrid point raster and the backdrop-look
+ * image, so no pass over the cells or the edges and no encode runs on the
+ * page, and the file is assembled from Blob parts without ever being one
+ * string.
  *
  * @module ui/modules/figure-export/renderers/svg-renderer
  */
 
+import { FIGURE_LAYERS } from '../../../../../rendering/pane-layers.js';
+import { groundUnderCells } from '../../../../../rendering/read-cell-layer.js';
+import { NO_DEPTH_MAX_DIMENSION } from '../../../../../rendering/shaders/high-perf-shaders.js';
+import { fnv1a32 } from '../../../../../utils/fnv1a.js';
+import { mmOfFigurePx } from '../../../../exports/figure/figure-size.js';
 import { escapeXml } from '../../../../utils/dom-utils.js';
-import { computeFigureLayout } from '../utils/layout.js';
 import { renderSvgAxes } from '../components/axes-builder.js';
-import { renderSvgLegend } from '../components/legend-builder.js';
-import { renderSvgOrientationIndicator } from '../components/orientation-indicator.js';
-import { renderSvgCentroidOverlay } from '../components/centroid-overlay.js';
-import { vectorFieldSvgOf } from '../components/vector-field-figure.js';
-import { pagaSvgOf } from '../components/paga-figure.js';
-import {
-  buildReferenceGridModel,
-  renderSvgReferenceGrid,
-  resolveReferenceGridSurface,
-} from '../components/reference-grid.js';
 import {
   figureDrawsBackdropLook,
   renderBackdropLookForPlot,
   renderSvgBackdropLookImage,
 } from '../components/backdrop-look-export.js';
-import { createPlotPlacement } from '../utils/plot-fit.js';
-import { fnv1a32 } from '../../../../../utils/fnv1a.js';
+import { renderSvgCentroidLabels } from '../components/centroid-overlay.js';
+import { renderSvgLegend } from '../components/legend-builder.js';
+import { renderSvgScaleBar } from '../components/scale-bar.js';
+import { renderSvgOrientationIndicator } from '../components/orientation-indicator.js';
+import { pagaSvgOf } from '../components/paga-figure.js';
+import { buildReferenceGridModel, renderSvgReferenceGrid } from '../components/reference-grid.js';
+import { drawPlotTissueImages } from '../components/tissue-image-figure.js';
+import { vectorFieldSvgOf } from '../components/vector-field-figure.js';
+import { assertFigureExportPayload, throwIfFigureExportAborted } from '../figure-export-contract.js';
 import {
   openFigureExportWorkerSession,
   pagePixels,
   pointPassRenderState,
-  requestPngDataUrl,
   requestDrawnCells,
-  shareLodMembership,
+  requestPngDataUrl,
+  shareEdges,
 } from '../utils/figure-export-worker-client.js';
-import { figurePointLayersOf } from '../utils/lod-membership.js';
-import { hexOfRgb01 } from '../../../../../utils/hex-color.js';
-import { svgPlotFrame } from './plot-panel.js';
-import { figurePaperRenderState, requestPlotPoints } from './plot-points.js';
-import { resolveFigureInk } from '../utils/figure-ink.js';
-import { assertCameraState } from '../../../../../rendering/camera-state-contract.js';
-import {
-  assertFigureExportPayload,
-  throwIfFigureExportAborted,
-} from '../figure-export-contract.js';
-import { clamp } from '../../../../utils/number-utils.js';
+import { figurePaperRenderState } from '../utils/figure-ink.js';
 import {
   buildProvenanceDescription,
   buildProvenanceJson,
@@ -108,18 +99,21 @@ import {
   readProvenanceViews,
   unanimousFieldKey,
 } from '../utils/figure-provenance.js';
-import { panelTitle } from '../utils/panel-label.js';
-import { mmOfFigurePx } from '../../../../exports/figure/figure-size.js';
-import {
-  buildSelectionBadge,
-  countHighlightedVisiblePoints,
-  renderSvgSelectionBadge,
-} from '../utils/selection-badge.js';
+import { computeFigureLayout } from '../utils/layout.js';
+import { figurePointLayersOf } from '../utils/drawn-cells.js';
+import { figureSourceRect } from '../utils/plot-fit.js';
+import { centroidPointSize } from '../utils/point-size.js';
+import { renderSvgSelectionBadge } from '../utils/selection-badge.js';
+import { figurePlotsOf, figureStyleOf, sharedFigureLegend } from './figure-plots.js';
+import { closePlotPoints, pageLayersOf, svgPlotFrame } from './plot-panel.js';
+import { hasCentroidPoints, requestPlotPoints } from './plot-points.js';
 
 /** The resolution of a Hybrid SVG's points, in dots per inch at the figure's size. */
 const HYBRID_RASTER_DPI = 300;
 /** CSS pixels per inch: the SVG's own unit. */
 const CSS_PX_PER_INCH = 96;
+/** The pixels of a backdrop look's image, per figure pixel. */
+const LOOK_RASTER_SCALE = 2;
 
 	function buildSvgMetadata(meta, payload) {
 	  const dataset = meta?.datasetName || meta?.datasetId || '';
@@ -153,31 +147,73 @@ const CSS_PX_PER_INCH = 96;
 </metadata>`;
 	}
 
+/** What a figure embeds as pixels is drawn at: 300 dpi at the figure's size. */
+function embeddedPixelsOf({ width, height }) {
+  const scale = HYBRID_RASTER_DPI / CSS_PX_PER_INCH;
+  return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+}
+
 /**
- * A Hybrid panel's points as a PNG data URL: the one point pass
+ * A raster of a plot as an `<image>` over its rectangle, encoded in the
+ * worker: one to one, or scaled up to `placement` where it was drawn smaller
+ * than its plot.
+ *
+ * @param {ReturnType<typeof openFigureExportWorkerSession>} session
+ * @param {ImageBitmap} raster
+ * @param {{x: number, y: number, width: number, height: number}} plotRect
+ * @param {{width: number, height: number}|null} placement
+ */
+async function embeddedImage(session, raster, plotRect, placement) {
+  const pixels = pagePixels(raster);
+  const dataUrl = await session.request('encodeRasterPngDataUrl', { pixels, placement }, [pixels.data.buffer]);
+  return `<image x="${plotRect.x}" y="${plotRect.y}" width="${plotRect.width}" height="${plotRect.height}" href="${dataUrl}" preserveAspectRatio="none"/>`;
+}
+
+/** The images of the tissue a plot shows, as one `<image>` under its cells (`components/tissue-image-figure.js`). */
+async function tissueImageMarkup(session, { view, plotRect }, crop, signal) {
+  const { width: deviceWidth, height: deviceHeight } = embeddedPixelsOf(plotRect);
+  const { raster, exact } = await drawPlotTissueImages({
+    images: view.data.tissueImages,
+    renderState: view.renderState,
+    source: figureSourceRect({ renderState: view.renderState, crop }),
+    deviceWidth,
+    deviceHeight,
+    signal,
+  });
+  try {
+    return await embeddedImage(session, raster, plotRect, exact ? null : { width: deviceWidth, height: deviceHeight });
+  } finally {
+    raster.close();
+  }
+}
+
+/**
+ * A Hybrid panel's points as `<image>` markup: the one point pass
  * (`requestPlotPoints`), drawn at 300 dpi at the figure's size, as a 300 DPI
  * PNG is (the resolution journals ask of images, not a fixed 2× of the
- * screen), and stretched over the plot rectangle by the SVG.
+ * screen), and stretched over the plot rectangle by the SVG. One image, or
+ * two where the SVG draws the vector field or the PAGA graph between them.
  *
  * @param {ReturnType<typeof openFigureExportWorkerSession>} session
  * @param {Omit<Parameters<typeof requestPlotPoints>[1], 'deviceWidth'|'deviceHeight'> & {plotRect: {width: number, height: number}}} options
- * @returns {Promise<{dataUrl: string, centroidPointsRasterized: boolean}>}
+ * @returns {Promise<Partial<Record<import('../../../../../rendering/pane-layers.js').FigureLayer, string>>>}
+ *   each image under the lowest layer it holds, where it is written
  */
-async function rasterizePlotToDataUrl(session, { plotRect, ...options }) {
-  const rasterScale = HYBRID_RASTER_DPI / CSS_PX_PER_INCH;
-  const pxW = Math.round(plotRect.width * rasterScale);
-  const pxH = Math.round(plotRect.height * rasterScale);
-  const { raster, exact, centroidPointsRasterized } = await requestPlotPoints(session, {
-    ...options,
-    deviceWidth: pxW,
-    deviceHeight: pxH,
-  });
+async function rasterizePlotToImages(session, { plotRect, ...options }) {
+  const { width: deviceWidth, height: deviceHeight } = embeddedPixelsOf(plotRect);
+  const points = await requestPlotPoints(session, { ...options, deviceWidth, deviceHeight });
   // One to one, unless it was zoomed past the GPU's sprite range
   // (`planPlotRaster`) and is scaled up to the plot's pixels here.
-  const placement = exact ? null : { width: pxW, height: pxH };
-  const pixels = pagePixels(raster);
-  const dataUrl = await session.request('encodeRasterPngDataUrl', { pixels, placement }, [pixels.data.buffer]);
-  return { dataUrl, centroidPointsRasterized };
+  const placement = points.exact ? null : { width: deviceWidth, height: deviceHeight };
+  const images = {};
+  try {
+    for (const { layer, raster } of points.rasters) {
+      images[layer] = await embeddedImage(session, raster, plotRect, placement);
+    }
+  } finally {
+    closePlotPoints(points);
+  }
+  return images;
 }
 
 /**
@@ -185,13 +221,12 @@ async function rasterizePlotToDataUrl(session, { plotRect, ...options }) {
  *
  * @param {ReturnType<typeof openFigureExportWorkerSession>} session
  * @param {object} options - `writeSvgPointMarkup` options
- * @returns {Promise<Blob>}
+ * @returns {Promise<{cells: Blob, centroids: Blob}>}
  */
 function requestSvgPointMarkup(session, {
   positions,
   colors,
   transparency,
-  lodMembership,
   drawOrder,
   highlightArray,
   renderState,
@@ -203,7 +238,6 @@ function requestSvgPointMarkup(session, {
     positions: session.share(positions),
     colors: session.share(colors),
     transparency: session.share(transparency),
-    lodMembership: shareLodMembership(session, lodMembership),
     drawOrder: session.share(drawOrder),
     highlightArray: session.share(highlightArray),
     renderState: pointPassRenderState(renderState),
@@ -212,12 +246,19 @@ function requestSvgPointMarkup(session, {
 }
 
 /**
- * A backdrop-look raster as the PNG data URL of its `<image>`, encoded in the
- * worker.
+ * The markup of a panel's connectivity edges, written in the worker.
+ *
+ * @param {ReturnType<typeof openFigureExportWorkerSession>} session
+ * @param {object} options - `writeSvgEdgeMarkup` options
+ * @returns {Promise<Blob>}
  */
-function backdropLookDataUrl(session, lookRaster, signal) {
-  throwIfFigureExportAborted(signal);
-  return requestPngDataUrl(session, pagePixels(lookRaster));
+function requestSvgEdgeMarkup(session, { edges, positions, renderState, ...rest }) {
+  return session.request('svgEdgeMarkup', {
+    ...rest,
+    edges: shareEdges(session, edges),
+    positions: session.share(positions),
+    renderState: pointPassRenderState(renderState),
+  });
 }
 
 /**
@@ -246,6 +287,209 @@ function svgLengthMm(px) {
   return Number(mmOfFigurePx(px).toFixed(3));
 }
 
+/** `body` cut to the clip path `clipId`. */
+function clippedTo(clipId, body) {
+  return `<g clip-path="url(#${clipId})">${body}</g>`;
+}
+
+/** A legend (`FigureLegend`): its gradients' definitions, then its drawing, cut to `clipId` where one is given. */
+function svgLegendParts({ legendRect, legendPlan, model, idPrefix }, style, clipId = null) {
+  const { svg, defs } = renderSvgLegend({
+    legendRect,
+    legendPlan,
+    model,
+    fontFamily: style.fontFamily,
+    idPrefix,
+    backgroundFill: style.legendFill,
+    ink: style.ink,
+  });
+  return [defs, clipId === null || svg === '' ? svg : clippedTo(clipId, svg)];
+}
+
+/** What lies behind a plot's cells: the paper's reference grid and the backdrop look, as the screen draws them. */
+async function svgReferenceLayer(session, { key, view, plotRect }, style, signal) {
+  const { renderState } = view;
+  const { crop, referenceGrid, referenceGridSurface } = style;
+  const grid = renderSvgReferenceGrid(buildReferenceGridModel({
+    appearance: referenceGrid,
+    renderState,
+    plotRect,
+    crop,
+    surface: referenceGridSurface,
+  }), `reference_layer_${key}`);
+  if (!figureDrawsBackdropLook(referenceGrid, referenceGridSurface, renderState)) return [grid];
+  const lookRaster = await renderBackdropLookForPlot({
+    renderState,
+    plotRect,
+    crop,
+    width: Math.max(1, Math.round(plotRect.width * LOOK_RASTER_SCALE)),
+    height: Math.max(1, Math.round(plotRect.height * LOOK_RASTER_SCALE)),
+    signal,
+  });
+  throwIfFigureExportAborted(signal);
+  const lookDataUrl = await requestPngDataUrl(session, pagePixels(lookRaster));
+  throwIfFigureExportAborted(signal);
+  return [grid, renderSvgBackdropLookImage(lookDataUrl, plotRect)];
+}
+
+/**
+ * One plot of the figure: its paper, its layers from the lowest to the
+ * highest (`FIGURE_LAYERS`), its frame, and what stands around it, each part
+ * cut to its panel in a grid.
+ *
+ * @param {ReturnType<typeof openFigureExportWorkerSession>} session
+ * @param {import('./figure-plots.js').FigurePlot} plot
+ * @param {object} figure - what every plot of the figure is drawn with
+ * @param {import('./figure-plots.js').FigureStyle} figure.style
+ * @param {any} figure.options - the payload's options
+ * @param {any} figure.meta - the payload's meta
+ * @param {number|null} figure.gpuPointSizeMax - for the Hybrid's raster
+ * @param {AbortSignal|null} figure.signal
+ * @returns {Promise<Array<string|Blob>>} the markup, in parts
+ */
+async function svgPlotOf(session, plot, { style, options, meta, gpuPointSizeMax, signal }) {
+  const { key, view, dimension, plotRect, panelRect, orientation, badge, scaleBar } = plot;
+  const { data, renderState, scientificState } = view;
+  const { background, backgroundColor, crop, fontFamily, fontSizePx, haloColor, ink } = style;
+  const { strategy } = options;
+  const plotClip = `clip_${key}`;
+  const panelClip = `panel_clip_${key}`;
+  const clipPath = (id, { x, y, width, height }) => (
+    `<clipPath id="${id}"><rect x="${x}" y="${y}" width="${width}" height="${height}"/></clipPath>`
+  );
+  const inPanel = body => (panelRect === null || body === '' ? body : clippedTo(panelClip, body));
+
+  const parts = [
+    `<defs>${clipPath(plotClip, plotRect)}${panelRect === null ? '' : clipPath(panelClip, panelRect)}</defs>`,
+  ];
+  // The plot's paper; its frame is written after the cells.
+  if (background !== 'transparent') {
+    parts.push(`<rect x="${plotRect.x}" y="${plotRect.y}" width="${plotRect.width}" height="${plotRect.height}" fill="${escapeXml(backgroundColor)}"/>`);
+  }
+  const hasVisibleCells = await requestDrawnCells(session, {
+    positions: data.positions,
+    dimension,
+    transparency: data.transparency,
+    renderState,
+    crop,
+  });
+  throwIfFigureExportAborted(signal);
+
+  // The Hybrid's point pass draws the cells, the highlights, the edges and
+  // the centroids' points; the other strategies write each as shapes.
+  const images = strategy !== 'hybrid' ? null : await rasterizePlotToImages(session, {
+    view,
+    plotRect,
+    gpuPointSizeMax,
+    crop,
+    background,
+    backgroundColor,
+    referenceGrid: style.referenceGrid,
+    highlightArray: style.highlightArray,
+    emphasizeSelection: style.emphasizeSelection,
+    selectionMutedOpacity: style.selectionMutedOpacity,
+    includeCentroidPoints: data.centroidFlags.points,
+    pageLayers: pageLayersOf(data),
+    signal,
+  });
+  throwIfFigureExportAborted(signal);
+  // A sculpted point fogs toward the fog color: here, the paper. Each
+  // panel has its own fog anchors.
+  const fogRenderState = figurePaperRenderState(renderState, background, backgroundColor);
+  const shapes = images !== null ? null : await requestSvgPointMarkup(session, {
+    strategy,
+    positions: data.positions,
+    dimension,
+    colors: data.colors,
+    transparency: data.transparency,
+    // The order the pane draws its cells in.
+    drawOrder: scientificState.drawOrder,
+    renderState,
+    fogRenderState,
+    pointLayers: figurePointLayersOf(data.colors, scientificState.readScale, groundUnderCells(fogRenderState.bgColor, data.tissueImages)),
+    highlightArray: style.highlightArray,
+    emphasizeSelection: style.emphasizeSelection,
+    selectionMutedOpacity: style.selectionMutedOpacity,
+    plotRect,
+    crop,
+    pointDiameterViewportPx: renderState.pointSize,
+    // Where the pane tests its cells against depth, however it is navigated.
+    sortByDepth: options.depthSort3d && dimension > NO_DEPTH_MAX_DIMENSION,
+    targetCount: options.optimizedTargetCount,
+    seed: fnv1a32(String(meta?.datasetId || meta?.datasetName || view.id)),
+    centroids: !data.centroidFlags.points || !hasCentroidPoints(data) ? null : {
+      positions: data.centroidPositions,
+      colors: data.centroidColors,
+      pointDiameterViewportPx: centroidPointSize(renderState),
+      // The color of the text, as on the screen (`centroidOutlineColorFor`): on a dark
+      // figure a near-black ring around a colored disc disappears entirely.
+      outline: ink.text,
+      idPrefix: `centroid_${key}`,
+    },
+  });
+  throwIfFigureExportAborted(signal);
+  /** @type {Record<import('../../../../../rendering/pane-layers.js').FigureLayer, () => string|Blob|Array<string|Blob>|Promise<string|Blob>>} */
+  const layers = {
+    'tissue-image': () => (data.tissueImages === null ? '' : tissueImageMarkup(session, plot, crop, signal)),
+    cells: () => shapes?.cells ?? '',
+    // Written with the cells: in 3-D each at its own depth among them.
+    highlights: () => '',
+    edges: () => (images !== null || data.edges === null ? '' : requestSvgEdgeMarkup(session, {
+      edges: data.edges,
+      positions: data.positions,
+      dimension,
+      renderState,
+      plotRect,
+      crop,
+      idPrefix: `edges_${key}`,
+    })),
+    // The vector field the view shows, as arrows on a grid.
+    'vector-field': () => vectorFieldSvgOf({
+      data, dimension, renderState, plotRect, crop, ink, fontFamily, fontSizePx, haloColor,
+      // Its key is the legend's rows; only a figure without a legend draws it in the plot.
+      inPlotKey: !plot.vectorKeyInLegend,
+    }),
+    paga: () => pagaSvgOf({
+      data, renderState, plotRect, crop, background, backgroundColor, ink, fontFamily, fontSizePx,
+      inPlotKey: !plot.pagaKeyInLegend,
+    }),
+    centroids: () => [shapes?.centroids ?? '', renderSvgCentroidLabels({
+      labels: plot.centroidLabels.labels,
+      fontFamily,
+      labelFontSizePx: style.centroidLabelFontSizePx,
+      labelColor: ink.text,
+      haloColor,
+    })],
+  };
+  parts.push(`<g clip-path="url(#${plotClip})">`, ...await svgReferenceLayer(session, plot, style, signal));
+  for (const layer of FIGURE_LAYERS) {
+    parts.push(images?.[layer] ?? '', ...[await layers[layer]()].flat());
+    throwIfFigureExportAborted(signal);
+  }
+  parts.push('</g>', svgPlotFrame(plotRect, ink.frame));
+
+  // The annotations are written after the layers, so no cloud of cells covers them.
+  if (scaleBar !== null) parts.push(clippedTo(plotClip, renderSvgScaleBar(scaleBar, { fontFamily, fontSizePx, color: ink.text, haloColor })));
+  if (orientation !== null) parts.push(inPanel(renderSvgOrientationIndicator({ ...orientation, fontFamily, ink })));
+  if (!hasVisibleCells) {
+    parts.push(clippedTo(plotClip,
+      `<text x="${plotRect.x + plotRect.width / 2}" y="${plotRect.y + plotRect.height / 2}" ` +
+      `text-anchor="middle" dominant-baseline="middle" font-family="${escapeXml(fontFamily)}" ` +
+      `font-size="${fontSizePx}" fill="${ink.mutedText}">No visible cells</text>`));
+  } else if (plot.axes !== null) {
+    // The rulers of what the plot shows, as the layout planned them.
+    parts.push(inPanel(renderSvgAxes({ plotRect, axes: plot.axes, fontFamily, color: ink.text })));
+  }
+  if (badge !== null) parts.push(inPanel(renderSvgSelectionBadge(badge, fontFamily, fontSizePx, ink)));
+  if (plot.legend !== null) parts.push(...svgLegendParts(plot.legend, style, panelRect === null ? null : panelClip));
+  if (plot.label !== null) {
+    parts.push(inPanel(
+      `<text x="${plot.label.x}" y="${plot.label.y}" font-family="${escapeXml(fontFamily)}" ` +
+      `font-size="${fontSizePx}" fill="${ink.text}">${escapeXml(plot.label.text)}</text>`));
+  }
+  return parts;
+}
+
 /**
  * Render figure to SVG blob.
  *
@@ -265,631 +509,41 @@ export async function renderFigureToSvgBlob({ payload, signal = null }) {
   if (payload.format !== 'svg') {
     throw new TypeError('SVG renderer requires payload.format exactly "svg".');
   }
-  const title = payload.title.trim();
-  const opts = payload.options;
-  const meta = payload.meta;
-  const views = payload.views;
-
-  const includeLegend = opts.includeLegend;
-  const strategy = opts.strategy;
-  const showOrientation = opts.showOrientation;
-  const depthSort3d = opts.depthSort3d;
-  const crop = opts.crop;
-
-  const fontFamily = opts.fontFamily;
-  const baseFontSize = opts.fontSizePx;
-  const centroidLabelFontSize = opts.centroidLabelFontSizePx;
-  // Point size comes from the interactive viewer (WYSIWYG).
-  const selectionMutedOpacity = opts.selectionMutedOpacity;
-  const totalHighlighted = payload.selection.totalCount;
-  const emphasizeSelection = opts.emphasizeSelection && totalHighlighted > 0;
-  const highlightCount = emphasizeSelection
-    ? payload.selection.visibleCount
-    : totalHighlighted;
-  const highlightArray = payload.selection.highlightArray;
-
-  const viewerBgHex = hexOfRgb01(views[0].renderState.bgColor);
-  if (viewerBgHex === null) {
-    throw new Error('SVG export render state has no exact viewer background color.');
-  }
-  const background = opts.background;
-  const backgroundColor = background === 'custom'
-    ? opts.backgroundColor
-    : (background === 'viewer' ? viewerBgHex : '#ffffff');
-
-  // Annotation ink follows the figure's own paper: a near-black title on a
-  // dark-background export cannot be read.
-  const ink = resolveFigureInk({ background, backgroundColor });
-
-  // The reference grid is a viewer-owned background layer: it sits behind the
-  // points in every panel, exactly as `drawGrid()` does on screen.
-  const referenceGrid = opts.referenceGrid;
-  const referenceGridSurface = resolveReferenceGridSurface({
-    appearance: referenceGrid,
-    background,
-    backgroundColor,
-  });
-
-  const singleView = views.length === 1;
-  const singleViewId = singleView ? views[0].id : null;
-
-  const singleScientificState = singleView
-    ? views[0].scientificState
-    : null;
-  const singleLegendModel = singleView && includeLegend
-    ? singleScientificState.legendModel
-    : null;
-
-  // The figure's layout, the PNG's own (`computeFigureLayout`): its size,
-  // every rectangle, each plot's axes and each legend's plan.
-  const { single: singleLayout, grid } = computeFigureLayout(payload);
-  const svgWidth = (singleLayout ?? grid).totalWidth;
-  const svgHeight = (singleLayout ?? grid).totalHeight;
-  let singleDim = 3;
-  let singleNavMode = null;
-  let singleCameraState = null;
-
-  if (singleView) {
-    singleCameraState = assertCameraState(
-      views[0].cameraState,
-      `SVG camera state for "${singleViewId}"`
-    );
-    singleNavMode = singleCameraState.navigationMode;
-    singleDim = singleScientificState.dimensionLevel;
-  }
+  const { meta, options } = payload;
+  const style = figureStyleOf(payload);
+  // The PNG's own layout (`computeFigureLayout`): the figure's size, every
+  // rectangle, each plot's axes and each legend's plan.
+  const layout = computeFigureLayout(payload);
+  const { totalWidth, totalHeight, titleRect, titleFontPx } = layout.single ?? layout.grid;
+  const plots = figurePlotsOf(payload, layout, style);
 
   const session = openFigureExportWorkerSession({ signal });
   try {
-  // Read once from the export's GL context: every Hybrid plot's raster plan needs it.
-  const zoomLimit = strategy === 'hybrid' ? await session.request('spriteZoomLimit', {}) : null;
-  throwIfFigureExportAborted(signal);
-  const parts = [];
-  parts.push(
-    // Its size in millimetres (the figure pixel is 1/96 inch): an editor opens it at its
-    // printed size, where a bare pixel size is read as 1/96 inch by some and 1/72 by others.
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${svgLengthMm(svgWidth)}mm" height="${svgLengthMm(svgHeight)}mm" viewBox="0 0 ${svgWidth} ${svgHeight}">`
-  );
-  parts.push(buildSvgMetadata(meta, payload));
-
-  if (background !== 'transparent') {
-    parts.push(`<rect x="0" y="0" width="${svgWidth}" height="${svgHeight}" fill="${escapeXml(backgroundColor)}"/>`);
-  }
-
-  if (singleView) {
-    const view = views[0];
-    const viewId = singleViewId || String(view?.id || 'live');
-    const data = view?.data || {};
-    const positions = data.positions || null;
-    const colors = data.colors || null;
-    const transparency = data.transparency || null;
-
-    const renderState = view?.renderState || null;
-    if (!renderState?.mvpMatrix) throw new Error('Figure export renderState missing for SVG render');
-
-    const dim = singleDim;
-    const cameraState = singleCameraState;
-    const navMode = singleNavMode;
-    const shouldDepthSort = depthSort3d && dim > 2 && navMode !== 'planar';
-
-    const lodMembership = view.scientificState.lodMembership;
-    // The order the pane draws at full detail (a reduced level draws a
-    // prefix of it, `lodMembership.indices`).
-    const drawOrder = view.scientificState.drawOrder;
-    const pointDiameterViewportPx =
-      renderState.pointSize * view.scientificState.lodSizeMultiplier;
-
-    const layout = singleLayout;
-
-    if (layout.titleRect) {
-      const titleSize = layout.titleFontPx;
-      parts.push(
-        `<text x="${layout.titleRect.x + layout.titleRect.width / 2}" y="${layout.titleRect.y + titleSize}" text-anchor="middle" font-family="${escapeXml(fontFamily)}" font-size="${titleSize}" fill="${ink.text}">${escapeXml(title)}</text>`
-      );
-    }
-
-    const plotRect = layout.plotRect;
-    const clipId = `clip_single`;
-    parts.push(`<defs><clipPath id="${clipId}"><rect x="${plotRect.x}" y="${plotRect.y}" width="${plotRect.width}" height="${plotRect.height}"/></clipPath></defs>`);
-    const hasVisibleCells = await requestDrawnCells(session, {
-      positions,
-      dimension: dim,
-      transparency,
-      lodMembership,
-      renderState,
-      crop,
-    });
+    // Read once from the export's GL context: every Hybrid plot's raster plan needs it.
+    const gpuPointSizeMax = options.strategy === 'hybrid' ? await session.request('gpuPointSizeMax', {}) : null;
     throwIfFigureExportAborted(signal);
-
-    // Legend (may contribute defs for gradients).
-    if (layout.legendRect) {
-      const legend = renderSvgLegend({
-        legendRect: layout.legendRect,
-        legendPlan: layout.legendPlan,
-        model: singleLegendModel,
-        fontFamily,
-        idPrefix: `legend_${fnv1a32(String(meta?.datasetId || meta?.datasetName || 'cellucid'))}`,
-        backgroundFill: background === 'transparent' ? 'transparent' : backgroundColor,
-        ink
-      });
-      if (legend.defs) parts.push(legend.defs);
-      if (legend.svg) parts.push(legend.svg);
+    const parts = [
+      // Its size in millimetres (the figure pixel is 1/96 inch): an editor opens it at its
+      // printed size, where a bare pixel size is read as 1/96 inch by some and 1/72 by others.
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${svgLengthMm(totalWidth)}mm" height="${svgLengthMm(totalHeight)}mm" viewBox="0 0 ${totalWidth} ${totalHeight}">`,
+      buildSvgMetadata(meta, payload),
+    ];
+    if (style.background !== 'transparent') {
+      parts.push(`<rect x="0" y="0" width="${totalWidth}" height="${totalHeight}" fill="${escapeXml(style.backgroundColor)}"/>`);
     }
-
-    // The plot's paper; its frame is written after the points.
-    if (background !== 'transparent') {
-      parts.push(`<rect x="${plotRect.x}" y="${plotRect.y}" width="${plotRect.width}" height="${plotRect.height}" fill="${escapeXml(backgroundColor)}"/>`);
-    }
-
-    // Points + centroid overlay (WYSIWYG).
-    parts.push(`<g clip-path="url(#${clipId})">`);
-
-    parts.push(renderSvgReferenceGrid(buildReferenceGridModel({
-      appearance: referenceGrid,
-      renderState,
-      plotRect,
-      crop,
-      surface: referenceGridSurface,
-    }), 'reference_layer'));
-    if (figureDrawsBackdropLook(referenceGrid, referenceGridSurface, renderState)) {
-      // The look is a raster at the hybrid point raster's density.
-      const lookRaster = await renderBackdropLookForPlot({
-        renderState,
-        plotRect,
-        crop,
-        width: Math.max(1, Math.round(plotRect.width * 2)),
-        height: Math.max(1, Math.round(plotRect.height * 2)),
-        signal,
-      });
-      throwIfFigureExportAborted(signal);
-      const lookDataUrl = await backdropLookDataUrl(session, lookRaster, signal);
-      throwIfFigureExportAborted(signal);
-      parts.push(renderSvgBackdropLookImage(lookDataUrl, plotRect));
-    }
-
-    const centroidPositions = data?.centroidPositions || null;
-    const centroidColors = data?.centroidColors || null;
-    const centroidLabelTexts = Array.isArray(data?.centroidLabelTexts) ? data.centroidLabelTexts : null;
-    const centroidFlags = data?.centroidFlags || null;
-    const includeCentroidPoints = typeof opts.includeCentroidPoints === 'boolean'
-      ? opts.includeCentroidPoints
-      : Boolean(centroidFlags?.points);
-    const includeCentroidLabels = typeof opts.includeCentroidLabels === 'boolean'
-      ? opts.includeCentroidLabels
-      : Boolean(centroidFlags?.labels);
-
-    // The viewer draws centroids with `u_pointSize` four times the base point
-    // size (without LOD multipliers), sized by depth as the cells are.
-    const centroidDiameterViewportPx = renderState.pointSize * 4;
-
-    let centroidPointsRasterized = false;
-
-    if (strategy === 'hybrid') {
-      const points = await rasterizePlotToDataUrl(session, {
-        view,
-        plotRect,
-        zoomLimit,
-        crop,
-        background,
-        backgroundColor,
-        referenceGrid,
-        highlightArray,
-        emphasizeSelection,
-        selectionMutedOpacity,
-        includeCentroidPoints,
-        signal,
-      });
-      throwIfFigureExportAborted(signal);
-      centroidPointsRasterized = points.centroidPointsRasterized;
+    if (titleRect !== null) {
       parts.push(
-        `<image x="${plotRect.x}" y="${plotRect.y}" width="${plotRect.width}" height="${plotRect.height}" href="${points.dataUrl}" preserveAspectRatio="none"/>`
-      );
-    } else if (strategy === 'full-vector' || strategy === 'optimized-vector') {
-      // The worker writes the circles.
-      parts.push(await requestSvgPointMarkup(session, {
-        strategy,
-        positions,
-        dimension: dim,
-        colors,
-        transparency,
-        lodMembership,
-        drawOrder,
-        renderState,
-        // A sculpted point fogs toward the fog color: here, the paper.
-        fogRenderState: figurePaperRenderState(renderState, background, backgroundColor),
-        pointLayers: figurePointLayersOf(colors, view.scientificState.pointLayers, figurePaperRenderState(renderState, background, backgroundColor).bgColor),
-        highlightArray,
-        emphasizeSelection,
-        selectionMutedOpacity,
-        plotRect,
-        crop,
-        pointDiameterViewportPx,
-        sortByDepth: shouldDepthSort,
-        targetCount: opts.optimizedTargetCount,
-        seed: fnv1a32(String(meta?.datasetId || meta?.datasetName || viewId)),
-      }));
-      throwIfFigureExportAborted(signal);
-    }
-
-    // The vector field the view shows, as arrows on a grid, under the centroids.
-    parts.push(vectorFieldSvgOf({
-      data, dimension: dim, renderState, plotRect, crop, ink, fontFamily,
-      fontSizePx: baseFontSize, haloColor: background === 'transparent' ? ink.halo : backgroundColor,
-      // Its key is the legend's rows; only a figure without a legend draws it in the plot.
-      inPlotKey: !layout.vectorKeyInLegend,
-    }));
-    // The PAGA graph the view draws, as the screen draws it, over the field and under the centroids.
-    parts.push(pagaSvgOf({
-      data, renderState, plotRect, crop, background, backgroundColor, ink, fontFamily,
-      fontSizePx: baseFontSize, inPlotKey: !layout.pagaKeyInLegend,
-    }));
-
-    const centroidSvg = renderSvgCentroidOverlay({
-      positions: centroidPositions,
-      colors: centroidColors,
-      labelTexts: centroidLabelTexts,
-      flags: {
-        points: includeCentroidPoints && !centroidPointsRasterized,
-        labels: includeCentroidLabels,
-      },
-      renderState,
-      plotRect,
-      pointDiameterViewportPx: centroidDiameterViewportPx,
-      crop,
-      fontFamily,
-      labelFontSizePx: centroidLabelFontSize,
-      labelColor: ink.text,
-      haloColor: background === 'transparent' ? ink.halo : backgroundColor,
-    });
-    if (centroidSvg) parts.push(centroidSvg);
-
-    parts.push(`</g>`);
-    parts.push(svgPlotFrame(plotRect, ink.frame));
-
-    // Plot annotations are overlays: emit them after the point/centroid pass so
-    // dense point clouds cannot obscure orientation or selection state.
-    if (showOrientation && renderState.viewMatrix && dim > 2 && navMode !== 'planar') {
-      const orientationFontSize = clamp(Math.round(baseFontSize * 0.9), 11, 22);
-      parts.push(renderSvgOrientationIndicator({
-        plotRect,
-        plotScale: createPlotPlacement({ renderState, plotRect, crop }).scale,
-        viewMatrix: renderState.viewMatrix,
-        cameraState,
-        fontFamily,
-        fontSize: orientationFontSize,
-        ink
-      }));
-    }
-
-    if (emphasizeSelection) {
-      const badge = buildSelectionBadge({
-        count: highlightCount,
-        plotRect,
-        fontSizePx: baseFontSize,
-      });
-      if (badge) parts.push(renderSvgSelectionBadge(badge, fontFamily, baseFontSize, ink));
-    }
-
-    // Axes: the rulers of what the plot shows, as the layout planned them.
-    if (layout.axes !== null && hasVisibleCells) {
-      parts.push(renderSvgAxes({
-        plotRect,
-        axes: layout.axes,
-        fontFamily,
-        color: ink.text
-      }));
-    }
-    if (!hasVisibleCells) {
-      parts.push(
-        `<g clip-path="url(#${clipId})">` +
-        `<text x="${plotRect.x + plotRect.width / 2}" y="${plotRect.y + plotRect.height / 2}" ` +
-        `text-anchor="middle" dominant-baseline="middle" font-family="${escapeXml(fontFamily)}" ` +
-        `font-size="${baseFontSize}" fill="${ink.mutedText}">No visible cells</text>` +
-        `</g>`
+        `<text x="${titleRect.x + titleRect.width / 2}" y="${titleRect.y + titleFontPx}" text-anchor="middle" font-family="${escapeXml(style.fontFamily)}" font-size="${titleFontPx}" fill="${style.ink.text}">${escapeXml(payload.title.trim())}</text>`
       );
     }
-  } else {
-    const { sharedLegend, sharedLegendRect, sharedLegendPlan, panes } = grid;
-
-    if (grid.titleRect) {
-      const titleSize = grid.titleFontPx;
-      parts.push(
-        `<text x="${grid.titleRect.x + grid.titleRect.width / 2}" y="${grid.titleRect.y + titleSize}" text-anchor="middle" font-family="${escapeXml(fontFamily)}" font-size="${titleSize}" fill="${ink.text}">${escapeXml(title)}</text>`
-      );
+    for (const plot of plots) {
+      parts.push(...await svgPlotOf(session, plot, { style, options, meta, gpuPointSizeMax, signal }));
     }
-
-    for (let idx = 0; idx < views.length; idx++) {
-      const view = views[idx];
-      const viewId = String(view?.id || 'live');
-      // A panel is titled by its letter and the name its view was given (`view.rename`), else its label.
-      const viewTitle = panelTitle(view, idx);
-      const data = view?.data || {};
-      const positions = data.positions || null;
-      const colors = data.colors || null;
-      const transparency = data.transparency || null;
-
-      const {
-        legendModel: panelLegendModel,
-        legendPlan: panelLegendPlan,
-        labelX,
-        labelY,
-        panelRect,
-        plotRect,
-        legendRect: panelLegendRect,
-      } = panes[idx];
-
-      const clipId = `clip_${idx}`;
-      const panelClipId = `panel_clip_${idx}`;
-      parts.push(
-        `<defs>` +
-        `<clipPath id="${clipId}"><rect x="${plotRect.x}" y="${plotRect.y}" width="${plotRect.width}" height="${plotRect.height}"/></clipPath>` +
-        `<clipPath id="${panelClipId}"><rect x="${panelRect.x}" y="${panelRect.y}" width="${panelRect.width}" height="${panelRect.height}"/></clipPath>` +
-        `</defs>`
-      );
-      // The plot's paper; its frame is written after the points.
-      if (background !== 'transparent') {
-        parts.push(`<rect x="${plotRect.x}" y="${plotRect.y}" width="${plotRect.width}" height="${plotRect.height}" fill="${escapeXml(backgroundColor)}"/>`);
-      }
-      parts.push(`<g clip-path="url(#${clipId})">`);
-
-      const renderState = view?.renderState || null;
-      if (!renderState?.mvpMatrix) throw new Error('Figure export renderState missing for SVG multiview render');
-
-      parts.push(renderSvgReferenceGrid(buildReferenceGridModel({
-        appearance: referenceGrid,
-        renderState,
-        plotRect,
-        crop,
-        surface: referenceGridSurface,
-      }), `reference_layer_${idx}`));
-      if (figureDrawsBackdropLook(referenceGrid, referenceGridSurface, renderState)) {
-        const lookRaster = await renderBackdropLookForPlot({
-          renderState,
-          plotRect,
-          crop,
-          width: Math.max(1, Math.round(plotRect.width * 2)),
-          height: Math.max(1, Math.round(plotRect.height * 2)),
-          signal,
-        });
-        throwIfFigureExportAborted(signal);
-          const lookDataUrl = await backdropLookDataUrl(session, lookRaster, signal);
-        throwIfFigureExportAborted(signal);
-        parts.push(renderSvgBackdropLookImage(lookDataUrl, plotRect));
-      }
-
-      const dim = view.scientificState.dimensionLevel;
-      const cameraState = assertCameraState(
-        view.cameraState,
-        `SVG camera state for "${viewId}"`
-      );
-      const navMode = cameraState.navigationMode;
-      const lodMembership = view.scientificState.lodMembership;
-      // The order the pane draws at full detail (a reduced level draws a
-      // prefix of it, `lodMembership.indices`).
-      const drawOrder = view.scientificState.drawOrder;
-      const pointDiameterViewportPx =
-        renderState.pointSize * view.scientificState.lodSizeMultiplier;
-      const hasVisibleCells = await requestDrawnCells(session, {
-        positions,
-        dimension: dim,
-        transparency,
-        lodMembership,
-        renderState,
-        crop,
-      });
-      throwIfFigureExportAborted(signal);
-
-      const centroidPositions = data?.centroidPositions || null;
-      const centroidColors = data?.centroidColors || null;
-      const centroidLabelTexts = Array.isArray(data?.centroidLabelTexts) ? data.centroidLabelTexts : null;
-      const centroidFlags = data?.centroidFlags || null;
-      const includeCentroidPoints = typeof opts.includeCentroidPoints === 'boolean'
-        ? opts.includeCentroidPoints
-        : Boolean(centroidFlags?.points);
-      const includeCentroidLabels = typeof opts.includeCentroidLabels === 'boolean'
-        ? opts.includeCentroidLabels
-        : Boolean(centroidFlags?.labels);
-      const centroidDiameterViewportPx = renderState.pointSize * 4;
-      let centroidPointsRasterized = false;
-
-      if (strategy === 'hybrid') {
-        const points = await rasterizePlotToDataUrl(session, {
-          view,
-          plotRect,
-          zoomLimit,
-          crop,
-          background,
-          backgroundColor,
-          referenceGrid,
-          highlightArray,
-          emphasizeSelection,
-          selectionMutedOpacity,
-          includeCentroidPoints,
-          signal,
-        });
-        throwIfFigureExportAborted(signal);
-        centroidPointsRasterized = points.centroidPointsRasterized;
-        parts.push(
-          `<image x="${plotRect.x}" y="${plotRect.y}" width="${plotRect.width}" height="${plotRect.height}" href="${points.dataUrl}" preserveAspectRatio="none"/>`
-        );
-      } else if (strategy === 'full-vector' || strategy === 'optimized-vector') {
-        // The worker writes the circles.
-        // Each panel carries its own fog anchors, so the fog is per panel.
-        parts.push(await requestSvgPointMarkup(session, {
-          strategy,
-          positions,
-          dimension: dim,
-          colors,
-          transparency,
-          lodMembership,
-          drawOrder,
-          renderState,
-          // A sculpted point fogs toward the fog color: here, the paper.
-          fogRenderState: figurePaperRenderState(renderState, background, backgroundColor),
-          pointLayers: figurePointLayersOf(colors, view.scientificState.pointLayers, figurePaperRenderState(renderState, background, backgroundColor).bgColor),
-          highlightArray,
-          emphasizeSelection,
-          selectionMutedOpacity,
-          plotRect,
-          crop,
-          pointDiameterViewportPx,
-          sortByDepth: depthSort3d && dim > 2 && navMode !== 'planar',
-          targetCount: opts.optimizedTargetCount,
-          seed: fnv1a32(String(meta?.datasetId || meta?.datasetName || viewId)),
-        }));
-        throwIfFigureExportAborted(signal);
-      }
-
-      // The vector field the panel shows, as arrows on a grid, under the centroids.
-      parts.push(vectorFieldSvgOf({
-        data, dimension: dim, renderState, plotRect, crop, ink, fontFamily,
-        fontSizePx: baseFontSize, haloColor: background === 'transparent' ? ink.halo : backgroundColor,
-        inPlotKey: !grid.panes[idx].vectorKeyInLegend,
-      }));
-      // The PAGA graph the panel draws, as the screen draws it.
-      parts.push(pagaSvgOf({
-        data, renderState, plotRect, crop, background, backgroundColor, ink, fontFamily,
-        fontSizePx: baseFontSize, inPlotKey: !grid.panes[idx].pagaKeyInLegend,
-      }));
-
-      const centroidSvg = renderSvgCentroidOverlay({
-        positions: centroidPositions,
-        colors: centroidColors,
-        labelTexts: centroidLabelTexts,
-        flags: {
-          points: includeCentroidPoints && !centroidPointsRasterized,
-          labels: includeCentroidLabels
-        },
-        renderState,
-        plotRect,
-        pointDiameterViewportPx: centroidDiameterViewportPx,
-        crop,
-        fontFamily,
-        labelFontSizePx: centroidLabelFontSize,
-        labelColor: ink.text,
-        haloColor: background === 'transparent' ? ink.halo : backgroundColor,
-      });
-      if (centroidSvg) parts.push(centroidSvg);
-
-      parts.push(`</g>`);
-      parts.push(svgPlotFrame(plotRect, ink.frame));
-
-      if (
-        showOrientation &&
-        renderState.viewMatrix &&
-        dim > 2 &&
-        navMode !== 'planar'
-      ) {
-        const orientationFontSize = clamp(
-          Math.round(baseFontSize * 0.9),
-          11,
-          22
-        );
-        parts.push(
-          `<g clip-path="url(#${panelClipId})">` +
-          renderSvgOrientationIndicator({
-            plotRect,
-            plotScale: createPlotPlacement({ renderState, plotRect, crop }).scale,
-            viewMatrix: renderState.viewMatrix,
-            cameraState,
-            fontFamily,
-            fontSize: orientationFontSize,
-            ink,
-          }) +
-          `</g>`
-        );
-      }
-
-      if (panes[idx].axes !== null && hasVisibleCells) {
-        parts.push(
-          `<g clip-path="url(#${panelClipId})">` +
-          renderSvgAxes({
-            plotRect,
-            axes: panes[idx].axes,
-            fontFamily,
-            color: ink.text,
-          }) +
-          `</g>`
-        );
-      }
-
-      if (!hasVisibleCells) {
-        parts.push(
-          `<g clip-path="url(#${clipId})">` +
-          `<text x="${plotRect.x + plotRect.width / 2}" y="${plotRect.y + plotRect.height / 2}" ` +
-          `text-anchor="middle" dominant-baseline="middle" font-family="${escapeXml(fontFamily)}" ` +
-          `font-size="${baseFontSize}" fill="${ink.mutedText}">No visible cells</text>` +
-          `</g>`
-        );
-      }
-
-      // Selection badges are counted from this panel's own snapshot: each
-      // panel carries its own filters, so the active view's count would be a
-      // false claim on every other panel.
-      if (emphasizeSelection) {
-        const badge = buildSelectionBadge({
-          count: countHighlightedVisiblePoints({
-            highlightArray,
-            transparency,
-            lodMembership,
-          }),
-          plotRect,
-          fontSizePx: baseFontSize,
-        });
-        if (badge) {
-          parts.push(
-            `<g clip-path="url(#${panelClipId})">` +
-            renderSvgSelectionBadge(badge, fontFamily, baseFontSize, ink) +
-            `</g>`
-          );
-        }
-      }
-
-      if (panelLegendRect) {
-        const legend = renderSvgLegend({
-          legendRect: panelLegendRect,
-          legendPlan: panelLegendPlan,
-          model: panelLegendModel,
-          fontFamily,
-          // Gradient ids must stay unique per panel: two panels sharing one id
-          // would silently paint the second colorbar with the first ramp.
-          idPrefix: `legend_${fnv1a32(String(meta?.datasetId || meta?.datasetName || 'cellucid'))}_panel${idx}`,
-          backgroundFill: background === 'transparent' ? 'transparent' : backgroundColor,
-          ink,
-        });
-        if (legend.defs) parts.push(legend.defs);
-        if (legend.svg) {
-          parts.push(
-            `<g clip-path="url(#${panelClipId})">${legend.svg}</g>`
-          );
-        }
-      }
-
-      parts.push(
-        `<g clip-path="url(#${panelClipId})">` +
-        `<text x="${labelX}" y="${labelY}" font-family="${escapeXml(fontFamily)}" ` +
-        `font-size="${baseFontSize}" fill="${ink.text}">${escapeXml(viewTitle)}</text>` +
-        `</g>`
-      );
-    }
-
-    if (sharedLegendRect) {
-      const legend = renderSvgLegend({
-        legendRect: sharedLegendRect,
-        legendPlan: sharedLegendPlan,
-        model: sharedLegend.model,
-        fontFamily,
-        idPrefix: `legend_${fnv1a32(String(meta?.datasetId || meta?.datasetName || 'cellucid'))}`,
-        backgroundFill: background === 'transparent' ? 'transparent' : backgroundColor,
-        ink
-      });
-      if (legend.defs) parts.push(legend.defs);
-      if (legend.svg) parts.push(legend.svg);
-    }
-  }
-
-  parts.push(`</svg>`);
-  throwIfFigureExportAborted(signal);
-  return svgBlobFromParts(parts);
+    const sharedLegend = sharedFigureLegend(payload, layout);
+    if (sharedLegend !== null) parts.push(...svgLegendParts(sharedLegend, style));
+    parts.push('</svg>');
+    throwIfFigureExportAborted(signal);
+    return svgBlobFromParts(parts);
   } finally {
     session.close();
   }

@@ -18,7 +18,8 @@
 typedef int32_t i32;
 typedef uint32_t u32;
 
-#define EXPORT(name) __attribute__((export_name(#name)))
+// An export is never inlined: `warm_paths` calls each as the engine does, so each is the function that runs.
+#define EXPORT(name) __attribute__((export_name(#name), noinline))
 // A vertex's `prev` where it is in no bucket (else its bucket's previous vertex, -1 at its head).
 #define QUEUED_NOT (-2)
 // Where a search keeps its place between its steps, in `cursor` (float64: a bucket's index can pass 2^31).
@@ -185,4 +186,71 @@ i32 paths_step(i32 n, i32 u, i32 row, double per_width, i32 circle, i32 budget, 
   own[2] = squares;
   cursor[AT] = at;
   return at == n;
+}
+
+// ---------------------------------------------------------------- warm-up
+
+// A graph of its own for `warm_paths`: vertices, each with edges to the vertices 1 and 7 before and after it on a ring,
+// of lengths in [1, 2) (so a width of 1 and a circle of 4 buckets, the program's ⌈longest/Δ⌉ + 2); the sources a round,
+// the rounds, and the starts a round (a start does little a call: `neighbors.c` WARM_TINY).
+#define WARM_VERTICES 256
+#define WARM_CIRCLE 4
+#define WARM_SOURCES 8
+#define WARM_ROUNDS 4
+#define WARM_STARTS 256
+
+// Where the array after one of `bytes` at byte `at` starts: 16-byte aligned.
+static inline int64_t warm_next(int64_t at, int64_t bytes) { return at + ((bytes + 15) & ~(int64_t)15); }
+
+// Searches from WARM_SOURCES sources of a graph of its own laid out at `base` (`bytes` of a memory no run uses),
+// WARM_ROUNDS times, each in one step, as `neighbors.c` `warm_neighbors` warms the neighbour kernels and for the same
+// reason. Answers 1, or 0 without a call where `bytes` is too few.
+EXPORT(warm_paths)
+i32 warm_paths(uint8_t *base, i32 bytes) {
+  const i32 n = WARM_VERTICES;
+  int64_t at = 0;
+  i32 *row_start = (i32 *)(base + at);
+  at = warm_next(at, (int64_t)(n + 1) * 4);
+  i32 *column = (i32 *)(base + at);
+  at = warm_next(at, (int64_t)4 * n * 4);
+  float *weight = (float *)(base + at);
+  at = warm_next(at, (int64_t)4 * n * 4);
+  i32 *inv = (i32 *)(base + at);
+  at = warm_next(at, (int64_t)n * 4);
+  float *rows = (float *)(base + at);
+  at = warm_next(at, (int64_t)n * 4);
+  double *stats = (double *)(base + at);
+  at = warm_next(at, 3 * 8);
+  double *dist = (double *)(base + at);
+  at = warm_next(at, (int64_t)n * 8);
+  i32 *next = (i32 *)(base + at);
+  at = warm_next(at, (int64_t)n * 4);
+  i32 *prev = (i32 *)(base + at);
+  at = warm_next(at, (int64_t)n * 4);
+  i32 *heads = (i32 *)(base + at);
+  at = warm_next(at, WARM_CIRCLE * 4);
+  u32 *filled = (u32 *)(base + at);
+  at = warm_next(at, 4);
+  double *cursor = (double *)(base + at);
+  at = warm_next(at, 6 * 8);
+  if (at > (int64_t)bytes) return 0;
+  for (i32 v = 0; v < n; v++) {
+    row_start[v] = 4 * v;
+    column[4 * v] = (v + n - 7) % n;
+    column[4 * v + 1] = (v + n - 1) % n;
+    column[4 * v + 2] = (v + 1) % n;
+    column[4 * v + 3] = (v + 7) % n;
+    for (i32 e = 0; e < 4; e++) weight[4 * v + e] = 1.0f + (float)((u32)(4 * v + e) * 2654435761u >> 8) * (1.0f / 16777216.0f);
+    inv[v] = v;
+  }
+  row_start[n] = 4 * n;
+  for (i32 round = 0; round < WARM_ROUNDS; round++) {
+    for (i32 s = 0; s < WARM_STARTS; s++) paths_start(n, s % n, WARM_CIRCLE, dist, next, prev, heads, filled, cursor);
+    for (i32 s = 0; s < WARM_SOURCES; s++) {
+      stats[0] = stats[1] = stats[2] = 0;
+      paths_start(n, (s * 37 + round) % n, WARM_CIRCLE, dist, next, prev, heads, filled, cursor);
+      paths_step(n, 0, 0, 1.0, WARM_CIRCLE, 1 << 30, row_start, column, weight, inv, rows, stats, dist, next, prev, heads, filled, cursor);
+    }
+  }
+  return 1;
 }

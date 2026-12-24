@@ -6,24 +6,27 @@ import { AnalysisUIManager } from '../assets/js/app/analysis/ui/analysis-ui-mana
 import { AnalysisWindowManager } from '../assets/js/app/analysis/ui/analysis-window-manager.js';
 import { BaseAnalysisUI } from '../assets/js/app/analysis/ui/base-analysis-ui.js';
 import { PlotRegistry } from '../assets/js/app/analysis/shared/plot-registry-utils.js';
-import {
-  PAGE_MODE,
-  PageSelectorComponent,
-} from '../assets/js/app/analysis/ui/shared/page-selector.js';
+import { runRefusal } from '../assets/js/app/analysis/shared/run-refusals.js';
+import { PageSelectorComponent } from '../assets/js/app/analysis/ui/shared/page-selector.js';
 import {
   setDockableAccordions,
 } from '../assets/js/app/dockable-accordions-registry.js';
 import scatterPlotDefinition from '../assets/js/app/analysis/plots/types/scatterplot.js';
 import volcanoPlotDefinition from '../assets/js/app/analysis/plots/types/volcanoplot.js';
 import { CorrelationAnalysisUI } from '../assets/js/app/analysis/ui/analysis-types/correlation-analysis-ui.js';
+import { createPlotRoom } from '../assets/js/app/analysis/ui/components/plot-room.js';
 import { FormBasedAnalysisUI } from '../assets/js/app/analysis/ui/analysis-types/base/form-based-analysis.js';
 import { GeneSignatureUI } from '../assets/js/app/analysis/ui/analysis-types/gene-signature-ui.js';
+import { GenesPanelUI } from '../assets/js/app/analysis/ui/analysis-types/genes-panel-ui.js';
 import { DEAnalysisUI } from '../assets/js/app/analysis/ui/analysis-types/de-analysis-ui.js';
 import { createRequestIdTracker } from '../assets/js/app/jobs/cancellable-job.js';
 import { MultiVariableAnalysis } from '../assets/js/app/analysis/stats/multi-variable-analysis.js';
 import { createAnalysisDomain } from '../assets/js/app/state/domains/analysis.js';
 import { ComparisonModule } from '../assets/js/app/analysis/comparison-module.js';
 import { toCSVCell } from '../assets/js/app/analysis/operations/csv-export.js';
+import { noticeCards } from './helpers/recorded-notices.mjs';
+import { heldCells, pagesCompared } from './helpers/held-cells.mjs';
+import { slotOf } from './helpers/plot-figures.mjs';
 
 function deferred() {
   let reject;
@@ -61,13 +64,13 @@ function baseSettingsHarness() {
     },
   };
   ui._pageSelector = null;
-  ui._selectedPages = ['page-a'];
+  ui.offersPages = () => true;
+  ui._chosenPages = ['page-a'];
   ui._currentConfig = {
     dataSource: {
       type: 'continuous_obs',
       variable: 'score',
     },
-    pages: ['page-a'],
     plotType: 'boxplot',
     plotOptions: {},
   };
@@ -82,30 +85,23 @@ test('BaseAnalysisUI settings are exact, cloneable, and internally consistent', 
 
   assert.throws(
     () => ui.exportSettings(),
-    /could not be cloned|clone/i,
+    { name: 'DataCloneError' },
     'uncloneable settings must not be serialized through a lossy alternate format',
   );
 
   delete ui._currentConfig.plotOptions.formatter;
-  const originalPages = [...ui._selectedPages];
   const originalConfig = structuredClone(ui._currentConfig);
 
   assert.throws(
-    () => ui.importSettings({
-      selectedPages: ['page-a'],
-      config: {
-        ...structuredClone(ui._currentConfig),
-        pages: ['page-b'],
-      },
-    }),
-    /selectedPages.*config\.pages|config\.pages.*selectedPages/i,
+    () => ui.importSettings({ selectedPages: ['page-b'], config: structuredClone(ui._currentConfig) }),
+    { code: 'analysis-page-missing' },
   );
-  assert.deepEqual(ui._selectedPages, originalPages);
+  assert.deepEqual(ui.chosenPages(), ['page-a']);
   assert.deepEqual(ui._currentConfig, originalConfig);
 
   assert.throws(
     () => ui.importSettings(null),
-    /settings must be a plain object/i,
+    { code: 'record-type' },
   );
 });
 
@@ -119,80 +115,90 @@ test('FormBasedAnalysisUI imports one complete exact settings schema', () => {
   });
   ui._getOptionsContext = () => ({});
   ui.dataLayer = { getPages: () => [{ id: 'page-a' }], getCellCountForPageId: () => 3 };
-  ui.onPageSelectionChange = () => {
+  ui._choosePages = () => {
     throw new Error('invalid settings must be rejected before mutation');
   };
-  const view = { disclosures: { more: false, groups: [] } };
+  const view = {};
 
-  assert.throws(() => ui.importSettings(null), /settings must be a plain object/i);
+  assert.throws(() => ui.importSettings(null), { code: 'record-type' });
   assert.throws(
-    () => ui.importSettings({ selectedPages: ['page-a'], options: { size: 1 }, view, formControls: {} }),
-    /exactly: options, selectedPages, view/i,
+    () => ui.importSettings({ options: { size: 1 }, view, formControls: {} }),
+    { code: 'record-keys' },
   );
   assert.throws(
-    () => ui.importSettings({ selectedPages: ['page-a'], options: { size: 1 } }),
-    /exactly: options, selectedPages, view/i,
+    () => ui.importSettings({ options: { size: 1 } }),
+    { code: 'record-keys' },
   );
   assert.throws(
-    () => ui.importSettings({ selectedPages: ['page-a'], options: { size: 1, batchSize: 100 }, view }),
-    /no option "batchSize"/i,
+    () => ui.importSettings({ selectedPages: ['page-a'], options: { size: 1 }, view }),
+    { code: 'record-keys' },
+    'an analysis that compares no pages holds none',
+  );
+  assert.throws(
+    () => ui.importSettings({ options: { size: 1, batchSize: 100 }, view }),
+    { code: 'options-refused' },
     'an option this version does not have is refused, never ignored',
   );
   assert.throws(
-    () => ui.importSettings({ selectedPages: ['page-a'], options: { size: 'big' }, view }),
-    /Size must be a number/,
+    () => ui.importSettings({ options: { size: 'big' }, view }),
+    { code: 'options-refused' },
   );
 });
 
-test('PageSelectorComponent imports one exact current state schema', () => {
-  const selector = Object.create(PageSelectorComponent.prototype);
-  selector.supportsDynamicMode = true;
-  selector._isDynamicMode = true;
-  selector._selectedPages = new Set();
-  selector.customColors = new Map();
-  selector._basePages = [];
-  selector.container = null;
-  selector.dataLayer = {
-    getPages() {
-      return [
-        { id: 'page-a', name: 'Page A' },
-        { id: 'page-b', name: 'Page B' },
-      ];
-    },
-    getCellIndicesForPage() {
-      return new Uint32Array([0]);
-    },
-  };
+test('what a result shows cannot be chosen before there is one: one refusal, whichever analysis and part of its view', () => {
+  for (const [prototype, view] of [
+    [GeneSignatureUI.prototype, { set: 'B' }],
+    [GenesPanelUI.prototype, { group: 'NK cell' }],
+    [DEAnalysisUI.prototype, { plot: [{ option: 'labelTopN', value: 5 }] }],
+  ]) {
+    const ui = Object.create(prototype);
+    ui._lastResult = null;
+    assert.throws(() => ui.prepareView(view), { code: 'analysis-no-result' }, JSON.stringify(view));
+  }
+});
 
-  assert.throws(
-    () => selector.importState({
-      mode: 'automatic',
-      selectedPages: ['page-a'],
-      customColors: [],
-    }),
-    /mode.*dynamic.*manual/i,
-  );
+test('PageSelectorComponent shows a choice and tells a person\'s own: pages, or null for the active one; the rest of a page has that page\'s color', async () => {
+  await withFakeDOM(() => {
+    const told = [];
+    const colors = { 'page-a': '#112233', 'page-b': '#445566' };
+    const dataLayer = {
+      getPages: () => [{ id: 'page-a', name: 'Page A' }, { id: 'page-b', name: 'Page B' }],
+      getActiveHighlightPageId: () => 'page-b',
+      getPageColor: id => colors[id],
+    };
+    const made = options => new PageSelectorComponent({
+      dataLayer, container: new FakeElement('div'), getCellCountForPageId: () => 3, onSelectionChange: pageIds => told.push(pageIds), ...options,
+    });
+    const following = made({ supportsDynamicMode: true });
+    assert.equal(following.getChoice(), null);
+    following._handlePageClick('page-a');
+    following._handlePageClick('page-b');
+    following._handlePageClick('page-a');
+    following._handlePageClick('page-b');
+    assert.deepEqual(told.splice(0), [['page-a'], ['page-a', 'page-b'], ['page-b'], null], 'the last page let go: it follows the active one again');
+    following.showChoice(['page-a']);
+    assert.deepEqual([following.getChoice(), told], [['page-a'], []], 'a choice made elsewhere is shown, and is no person\'s');
+    following._followActivePage();
+    assert.deepEqual([following.getChoice(), told.splice(0)], [null, [null]]);
+    assert.throws(() => following.showChoice(['missing-page']), { code: 'page-selector-page-missing' });
 
-  assert.throws(
-    () => selector.importState({
-      mode: PAGE_MODE.MANUAL,
-      selectedPages: ['missing-page'],
-      customColors: [],
-    }),
-    /page.*missing-page.*not found/i,
-  );
-
-  assert.throws(
-    () => selector.importState({
-      mode: PAGE_MODE.MANUAL,
-      selectedPages: ['page-a'],
-      customColors: [
-        ['page-a', '#112233'],
-        ['page-a', '#445566'],
-      ],
-    }),
-    /page-a.*more than one custom color/i,
-  );
+    const container = new FakeElement('div');
+    const comparing = made({ includeDerivedPages: true, initialSelection: ['page-a'], container });
+    const pickers = [];
+    const visit = element => {
+      if (element.className === 'color-swatch-input') pickers.push(element.attributes.get('aria-label'));
+      for (const child of element.children ?? []) visit(child);
+    };
+    visit(container);
+    assert.deepEqual(pickers, ['Highlight color for Page A', 'Highlight color for Page B'], 'the color of a page is chosen on its own chip, by name');
+    assert.throws(() => comparing.showChoice(null), { code: 'page-selector-no-dynamic' });
+    comparing._handlePageClick('restof__page-a');
+    assert.deepEqual(told, [['page-a', 'restof__page-a']]);
+    const rest = comparing.getPageColors().get('restof__page-a');
+    colors['page-a'] = '#ff8800';
+    assert.equal(comparing.getPageColors().get('page-a'), '#ff8800');
+    assert.notEqual(comparing.getPageColors().get('restof__page-a'), rest, 'a page recolored since recolors its rest');
+  });
 });
 
 test('PageSelectorComponent disables zero-cell pages and defaults to a non-empty derived page', async () => {
@@ -235,65 +241,10 @@ test('PageSelectorComponent disables zero-cell pages and defaults to a non-empty
     assert.equal(restTab.attributes.get('aria-pressed'), 'true');
 
     assert.throws(
-      () => selector.importState({ mode: PAGE_MODE.MANUAL, selectedPages: ['page_1'], customColors: [] }),
-      /page_1.*zero cells.*cannot be selected/i,
+      () => selector.showChoice(['page_1']),
+      { code: 'page-selector-page-empty' },
     );
   });
-});
-
-test('ComparisonModule never publishes a zero-cell page as selected', () => {
-  let publishedPages = null;
-  const comparison = Object.create(ComparisonModule.prototype);
-  comparison.dataLayer = {
-    getPages() {
-      return [{ id: 'page_1', name: 'Page 1' }];
-    },
-    getCellCountForPageId() {
-      return 0;
-    },
-  };
-  comparison._lastKnownPageIds = ['page_1'];
-  comparison._lastKnownSelectablePageIds = [];
-  comparison.currentConfig = { pages: ['page_1'] };
-  comparison._uiManager = {
-    getCurrentPages() {
-      return ['page_1'];
-    },
-    // A page change that leaves no page with cells publishes the module's
-    // default (none), not a choice of none.
-    seedCurrentPages(pageIds, options) {
-      publishedPages = [[...pageIds], options];
-    },
-  };
-  comparison._analysisWindowManager = {
-    onPagesChanged() {},
-  };
-
-  comparison.onPagesChanged();
-
-  assert.deepEqual(comparison.currentConfig.pages, []);
-  assert.deepEqual(publishedPages, [[], { notifyActiveUI: true }]);
-});
-
-test('AnalysisUIManager rejects an explicit zero-cell page selection', () => {
-  const manager = new AnalysisUIManager({
-    containerMap: {},
-    comparisonModule: { multiVariableAnalysis: {} },
-    dataLayer: {
-      getPages() {
-        return [{ id: 'page_1', name: 'Page 1' }];
-      },
-      getCellCountForPageId() {
-        return 0;
-      },
-    },
-  });
-
-  assert.throws(
-    () => manager.setCurrentPages(['page_1']),
-    /page_1.*zero cells.*cannot be selected/i,
-  );
-  assert.deepEqual(manager.getCurrentPages(), []);
 });
 
 test('DE never offers a zero-cell page as a group', () => {
@@ -335,9 +286,240 @@ test('AnalysisUIManager accepts only factories that return a fully initialized U
 
   assert.throws(
     () => manager.getUI('exact'),
-    /factory.*fully initialized|fully initialized.*factory/i,
+    { code: 'analysis-factory-ui' },
   );
   assert.equal(initCalls, 0, 'the manager must not probe or repair factory initialization');
+});
+
+/** The panel with analyses that compare pages: Detailed, whose pages the others share, and two others. */
+function panelOfPages(counts) {
+  const drawn = [];
+  const dataLayer = { getPages: () => Object.keys(counts).map(id => ({ id, name: id })), getCellCountForPageId: id => counts[id] ?? 9 };
+  const containerOf = () => ({ innerHTML: '', classList: { add() {}, remove() {} }, setAttribute() {}, remove() {} });
+  const ids = ['detailed', 'form', 'other'];
+  const manager = new AnalysisUIManager({ containerMap: Object.fromEntries(ids.map(id => [id, containerOf()])), dataLayer, comparisonModule: { multiVariableAnalysis: {} } });
+  for (const id of ids) {
+    manager.register({
+      id, name: id,
+      factory({ container, sharedPages }) {
+        const ui = Object.create(BaseAnalysisUI.prototype);
+        Object.assign(ui, {
+          dataLayer, _chosenPages: null, _sharedPages: sharedPages, _openedWith: null,
+          _currentConfig: { dataSource: { type: '', variable: '' }, plotType: '', plotOptions: {} },
+          offersPages: () => true,
+          _renderControls() {
+            const shown = this.getSelectedPages();
+            this._pageSelector = { getSelectedPages: () => shown };
+            drawn.push(id);
+          },
+          _scheduleUpdate() {},
+          onHighlightChanged() {},
+          noteHiddenChange() {},
+          getFolds() { return this._folds ?? null; },
+          setFolds(folds) { this._folds = folds; },
+          async destroy() { drawn.push(`${id} unmade`); },
+        });
+        ui._standIn(container);
+        return ui;
+      },
+    });
+  }
+  manager.initContainers();
+  const compared = () => Object.fromEntries(ids.map(id => [id, manager.getUI(id).getSelectedPages()]));
+  const held = () => Object.fromEntries(ids.map(id => [id, manager.getUI(id).exportSettings().selectedPages]));
+  return { manager, drawn, compared, held };
+}
+
+test('the pages an analysis compares are those chosen in it, else those chosen in Detailed, else every page with cells; its settings hold the choice alone', () => {
+  const counts = { page_1: 3, page_2: 0 };
+  const { manager, drawn, compared, held } = panelOfPages(counts);
+  const none = { detailed: null, form: null, other: null };
+  const all = pages => ({ detailed: pages, form: pages, other: pages });
+  manager.switchToMode('form');
+  assert.deepEqual([compared(), held()], [all(['page_1']), none]);
+
+  // The pages that come and go are compared, and are nothing of any settings; the shown one is drawn again where it compares others.
+  drawn.length = 0;
+  counts.page_2 = 4;
+  manager.onHighlightChanged();
+  assert.deepEqual([compared(), held(), drawn.splice(0)], [all(['page_1', 'page_2']), none, ['form']]);
+  counts.page_2 = 5;
+  manager.onHighlightChanged();
+  assert.deepEqual(drawn.splice(0), [], 'other cells of the same pages');
+  manager.onPagesChanged();
+  assert.deepEqual(drawn.splice(0), ['form'], 'a page renamed or recolored is drawn so');
+  Object.assign(counts, { page_1: 0, page_2: 0 });
+  manager.onHighlightChanged();
+  assert.deepEqual([compared(), held()], [all(['restof__page_1']), none], 'no page holds a cell: the rest of the first');
+  Object.assign(counts, { page_1: 3, page_2: 5, page_3: 2 });
+  manager.onPagesChanged();
+  assert.deepEqual([compared(), held()], [all(['page_1', 'page_2', 'page_3']), none]);
+
+  // Chosen in Detailed, the others compare them, and only Detailed holds them; one chosen in another is its own.
+  manager.getUI('detailed').onPageSelectionChange(['page_1', 'page_3']);
+  manager.getUI('other').onPageSelectionChange(['page_2', 'restof__page_3']);
+  assert.deepEqual(compared(), { detailed: ['page_1', 'page_3'], form: ['page_1', 'page_3'], other: ['page_2', 'restof__page_3'] });
+  assert.deepEqual(held(), { detailed: ['page_1', 'page_3'], form: null, other: ['page_2', 'restof__page_3'] });
+  assert.deepEqual([manager.getUI('form').exportSettingsApart().selectedPages, manager.getUI('other').exportSettingsApart().selectedPages],
+    [['page_1', 'page_3'], ['page_2', 'restof__page_3']], 'a copy in a window, which shares none, compares the same');
+  // A page made since is in no choice made before it.
+  counts.page_4 = 6;
+  manager.onPagesChanged();
+  assert.deepEqual(compared().form, ['page_1', 'page_3']);
+
+  // A chosen page that lost its cells, or is gone, is chosen no more; with the last one there is no choice, never one of none.
+  counts.page_3 = 0;
+  manager.onHighlightChanged();
+  assert.deepEqual(held(), { detailed: ['page_1'], form: null, other: ['page_2', 'restof__page_3'] });
+  delete counts.page_1;
+  delete counts.page_2;
+  delete counts.page_3;
+  manager.onPagesChanged();
+  assert.deepEqual([compared(), held()], [all(['page_4']), none]);
+  // None chosen on purpose stays none.
+  manager.getUI('detailed').onPageSelectionChange([]);
+  manager.onHighlightChanged();
+  assert.deepEqual([compared(), held().detailed], [all([]), []]);
+  assert.throws(() => manager.getUI('form').onPageSelectionChange(['page_1']), { code: 'analysis-page-missing' });
+  counts.page_4 = 0;
+  assert.throws(() => manager.getUI('form').onPageSelectionChange(['page_4']), { code: 'analysis-page-empty' });
+});
+
+test('an analysis only opened holds nothing chosen: what the data or the panel moves in it is no choice, a choice of a person is, and put back it is as it opens', async () => {
+  const counts = { page_1: 3, page_2: 3, page_3: 3 };
+  const { manager, drawn } = panelOfPages(counts);
+  const ids = ['form', 'other', 'detailed'];
+
+  // Looking at each: nothing chosen in any, whatever the pages do meanwhile.
+  for (const id of ids) manager.switchToMode(id);
+  assert.deepEqual(ids.map(id => manager.isAsOpened(id)), [true, true, true]);
+  counts.page_4 = 3;
+  manager.onPagesChanged();
+  assert.deepEqual(ids.map(id => manager.isAsOpened(id)), [true, true, true], 'a page made is no choice');
+
+  // Pages chosen in one stay its own when it is opened again, and Detailed's are no choice of those that share them.
+  manager.switchToMode('form');
+  manager.getUI('form').onPageSelectionChange(['page_2']);
+  manager.switchToMode('detailed');
+  drawn.length = 0;
+  manager.getUI('detailed').onPageSelectionChange(['page_1']);
+  assert.deepEqual(drawn, ['detailed'], 'one that is not shown draws nothing');
+  assert.deepEqual(ids.map(id => manager.isAsOpened(id)), [false, true, false]);
+  const held = structuredClone(manager.getUI('form').exportSettings());
+  manager.switchToMode('form');
+  assert.deepEqual(manager.getUI('form').exportSettings(), held, 'opened again, it is as it was left');
+  // Its page removed, it compares the shared ones again.
+  delete counts.page_2;
+  manager.switchToMode('other');
+  manager.onPagesChanged();
+  assert.deepEqual(manager.getUI('form').getSelectedPages(), ['page_1']);
+
+  // Opening its options is no choice, and they stay open when it is put back.
+  const opened = { more: true, groups: [] };
+  manager.getUI('other').setFolds(opened);
+  assert.equal(manager.isAsOpened('other'), true);
+  assert.deepEqual(manager.exportFolds(), { other: opened }, 'a form folded whole is left out');
+
+  // Put back as it opens, shown or not; the one shown is drawn again in its place, and what Detailed shared goes with it.
+  await manager.resetMode('detailed');
+  assert.equal(manager.isInitialized('detailed'), false);
+  assert.deepEqual(manager.getUI('other').getSelectedPages(), ['page_1', 'page_3', 'page_4']);
+  manager.getUI('other').onPageSelectionChange(['page_3']);
+  drawn.length = 0;
+  await manager.resetMode('other');
+  assert.deepEqual([manager.isInitialized('other'), manager.isAsOpened('other'), drawn.includes('other'), drawn.includes('other unmade')], [true, true, true, true]);
+  assert.deepEqual(manager.getUI('other').getFolds(), opened);
+  // The panels' layout puts them back, in a mode made since too.
+  manager.applyFolds({ detailed: opened });
+  assert.deepEqual([manager.getUI('other').getFolds(), manager.getUI('detailed').getFolds()], [null, opened]);
+});
+
+test('an analysis put back opens with what it had opened with, and as it opens here where that is no longer offered', async () => {
+  let [colored, offered] = ['leiden', ['leiden', 'phase']];
+  const container = { innerHTML: '', classList: { add() {}, remove() {} }, setAttribute() {}, remove() {} };
+  const manager = new AnalysisUIManager({ containerMap: { genesPanel: container }, dataLayer: { getPages: () => [] }, comparisonModule: { multiVariableAnalysis: {} } });
+  manager.register({
+    id: 'genesPanel', name: 'Marker genes',
+    factory({ container: place }) {
+      const ui = Object.create(BaseAnalysisUI.prototype);
+      Object.assign(ui, {
+        options: { groupBy: colored, method: 'wilcox' }, result: null, _openedWith: null,
+        _heldSettings() { return { options: this.options }; },
+        exportResult() { return this.result; },
+        setOptions(options) {
+          if (!offered.includes(options.groupBy ?? this.options.groupBy)) throw Object.assign(new RangeError('no such field'), { code: 'option-value' });
+          this.options = { ...this.options, ...options };
+        },
+        followPages() {},
+        showPages() {},
+        async destroy() {},
+      });
+      ui._standIn(place);
+      return ui;
+    },
+  });
+  manager.initContainers();
+  const form = () => manager.getUI('genesPanel').options;
+
+  form();
+  colored = 'phase';
+  assert.equal(manager.isUntouched('genesPanel'), true);
+  manager.getUI('genesPanel').setOptions({ method: 't-test' });
+  assert.equal(manager.isUntouched('genesPanel'), false);
+  await manager.resetMode('genesPanel');
+  assert.deepEqual([form(), manager.isUntouched('genesPanel')], [{ groupBy: 'leiden', method: 'wilcox' }, true]);
+
+  // One that shows a result is not untouched, whatever its options.
+  manager.getUI('genesPanel').result = { kind: 'markers' };
+  assert.equal(manager.isUntouched('genesPanel'), false);
+
+  // Set to what a recorded step says it had opened with, it is as it opened.
+  await manager.resetMode('genesPanel');
+  manager.openAs('genesPanel', { groupBy: 'phase' });
+  assert.deepEqual([form(), manager.isUntouched('genesPanel')], [{ groupBy: 'phase', method: 'wilcox' }, true]);
+  assert.throws(() => manager.openAs('genesPanel', { groupBy: 'louvain' }), { code: 'option-value' });
+
+  await manager.resetMode('genesPanel');
+  offered = ['leiden'];
+  colored = 'leiden';
+  assert.deepEqual([form(), manager.isUntouched('genesPanel')], [{ groupBy: 'leiden', method: 'wilcox' }, true]);
+});
+
+test('a run its data refuse says so in its card alone; the console has a fault of the app\'s own', t => {
+  const logged = t.mock.method(console, 'error', () => {});
+  const ended = [];
+  const ui = Object.create(BaseAnalysisUI.prototype);
+  const job = { title: 'Samples', running: true, cancel() { ended.push('canceled'); }, fail(error) { ended.push(error.code ?? error.message); } };
+  assert.equal(ui._failAnalysisJob(job, runRefusal('analysis-no-genes-to-test')), true);
+  assert.equal(logged.mock.callCount(), 0);
+  assert.equal(ui._failAnalysisJob(job, new TypeError('a fault')), true);
+  assert.equal(logged.mock.callCount(), 1);
+  assert.deepEqual(ended, ['analysis-no-genes-to-test', 'a fault']);
+});
+
+test('an analysis let go empties its container only while it stands there', async () => {
+  // As each kind of analysis is made in its row: one that draws as its data comes, and one with a form.
+  const drawn = Kind => class extends Kind {
+    _render() { this._container.innerHTML = 'drawn'; }
+  };
+  for (const Kind of [BaseAnalysisUI, FormBasedAnalysisUI].map(drawn)) {
+    const container = { innerHTML: '' };
+    const made = () => {
+      const ui = new Kind({ comparisonModule: {}, dataLayer: { getPages: () => [] } });
+      if (ui instanceof FormBasedAnalysisUI) ui.init(container);
+      else {
+        ui._standIn(container);
+        ui._render();
+      }
+      return ui;
+    };
+    const first = made();
+    const second = made();
+    await first.destroy();
+    assert.equal(container.innerHTML, 'drawn', 'the analysis made in its place stands');
+    await second.destroy();
+    assert.equal(container.innerHTML, '');
+  }
 });
 
 class FakeClassList {
@@ -397,6 +579,12 @@ class FakeElement {
     return child;
   }
 
+  insertBefore(node, next) {
+    this.appendChild(node);
+    if (next !== null) this.children.splice(this.children.indexOf(next), 0, this.children.pop());
+    return node;
+  }
+
   append(...nodes) {
     for (const node of nodes) this.appendChild(node);
   }
@@ -446,7 +634,13 @@ class FakeElement {
     }
   }
 
-  querySelector() {
+  /** The first element inside of the class asked for (`.name`); null for any other selector. */
+  querySelector(selector) {
+    for (const child of this.children) {
+      if (selector === `.${child.className}`) return child;
+      const inside = child.querySelector?.(selector) ?? null;
+      if (inside !== null) return inside;
+    }
     return null;
   }
 
@@ -693,13 +887,14 @@ function createWindowManagerHarness() {
         type: 'continuous_obs',
         variable: 'score',
       },
-      pages: ['page-a'],
       plotType: 'boxplot',
       plotOptions: {},
     },
   };
   const originUi = {
-    exportSettings() {
+    getFolds: () => null,
+    setFolds() {},
+    exportSettingsApart() {
       return structuredClone(settings);
     },
   };
@@ -713,7 +908,6 @@ function createWindowManagerHarness() {
       return {
         id: 'exact',
         name: 'Exact',
-        factoryOptions: {},
         factory(options) {
           return {
             _container: options.container,
@@ -721,6 +915,8 @@ function createWindowManagerHarness() {
             importSettings(receivedSettings) {
               this.importedSettings = receivedSettings;
             },
+            getFolds: () => null,
+            setFolds() {},
             exportSettings() {
               return structuredClone(this.importedSettings);
             },
@@ -728,10 +924,8 @@ function createWindowManagerHarness() {
               return null;
             },
             async importResult() {},
-            getSelectedPages() {
-              return [...this.importedSettings.selectedPages];
-            },
-            onPageSelectionChange() {},
+            followPages() {},
+            showPages() {},
             onHighlightChanged() {},
             destroy() {},
           };
@@ -761,11 +955,7 @@ test('AnalysisWindowManager requires the exact settings export API', async () =>
       modeId: 'exact',
       details,
       frame,
-      ui: {
-        getSelectedPages() {
-          return ['page-a'];
-        },
-      },
+      ui: {},
       headerTitle: 'Exact',
       floatConstraints: {
         minWidth: 180,
@@ -777,7 +967,7 @@ test('AnalysisWindowManager requires the exact settings export API', async () =>
 
     assert.throws(
       () => manager.exportSessionWindows(),
-      /exportSettings/i,
+      { code: 'analysis-window-export-settings' },
     );
   });
 });
@@ -813,45 +1003,25 @@ test('AnalysisWindowManager propagates dockable registration failure and rolls b
   });
 });
 
-test('AnalysisWindowManager removes zero-cell selections before highlight propagation', () => {
-  let publishedPages = null;
-  let highlightCalls = 0;
+test('a window follows the pages before it hears of their cells, and is drawn again of the pages there are', () => {
+  const heard = [];
   const manager = Object.create(AnalysisWindowManager.prototype);
-  manager._comparisonModule = {
-    dataLayer: {
-      getPages() {
-        return [{ id: 'page_1', name: 'Page 1' }];
-      },
-      getCellCountForPageId() {
-        return 0;
-      },
+  manager._windows = new Map([['analysis-window-1', {
+    id: 'analysis-window-1',
+    ui: {
+      followPages: how => heard.push(['follow', how]),
+      showPages: () => heard.push('show'),
+      onHighlightChanged: () => heard.push('cells'),
     },
-  };
-  manager._windows = new Map([
-    ['analysis-window-1', {
-      id: 'analysis-window-1',
-      ui: {
-        getSelectedPages() {
-          return ['page_1'];
-        },
-        onPageSelectionChange(pageIds) {
-          publishedPages = [...pageIds];
-        },
-        onHighlightChanged() {
-          highlightCalls += 1;
-        },
-      },
-    }],
-  ]);
-
+  }]]);
   manager.onHighlightChanged();
-
-  assert.deepEqual(publishedPages, []);
-  assert.equal(highlightCalls, 1);
+  assert.deepEqual(heard.splice(0), [['follow', { shown: true }], 'cells']);
+  manager.onPagesChanged();
+  assert.deepEqual(heard, [['follow', { shown: false }], 'show']);
 });
 
 test('the analysis domain restore is terminal on an invalid value and on window manager failures', async () => {
-  const NOTHING_DOCKED = { openMode: null, modes: {} };
+  const NOTHING_DOCKED = { modes: {} };
   function analysisOver(manager) {
     const refs = {
       comparisonModule: {
@@ -872,11 +1042,11 @@ test('the analysis domain restore is terminal on an invalid value and on window 
   let closeCalls = 0;
   await assert.rejects(
     analysisOver({ closeAll() { closeCalls += 1; } }).restore({ docked: NOTHING_DOCKED }),
-    /analyses to restore must be exactly their windows and the docked analysis/,
+    { code: 'analyses-to-restore' },
   );
   await assert.rejects(
     analysisOver({ closeAll() { closeCalls += 1; } }).restore({ windows: [], sizes: null, docked: NOTHING_DOCKED }),
-    /analyses to restore must be exactly their windows and the docked analysis/,
+    { code: 'analyses-to-restore' },
     'the sizes remembered per analysis are the layout\'s now: a value holding them is refused, not migrated',
   );
   assert.equal(closeCalls, 0);
@@ -925,7 +1095,7 @@ test('correlation UI awaits each selected variable readiness before one compute 
   let computeCalls = 0;
   let computeRequestOrder = null;
   const ui = Object.create(CorrelationAnalysisUI.prototype);
-  ui._selectedPages = ['page-a'];
+  ui._chosenPages = ['page-a'];
   ui._isCurrentAnalysisRequest = () => true;
   ui._registerAnalysisInvalidationCleanup = () => {};
   ui._pageSelector = {
@@ -934,6 +1104,7 @@ test('correlation UI awaits each selected variable readiness before one compute 
     },
   };
   ui.dataLayer = {
+    getPageCells: () => [{ pageId: 'page-a', pageName: 'Page A', cellIndices: Uint32Array.of(0, 1, 2) }],
     async getDataForPages(request) {
       requestOrder.push(request.variableKey);
       await gates.get(request.variableKey).promise;
@@ -946,7 +1117,8 @@ test('correlation UI awaits each selected variable readiness before one compute 
     },
   };
   ui.multiVariableAnalysis = {
-    async correlationAnalysis() {
+    async correlationAnalysis({ pages }) {
+      assert.deepEqual(pages.groups.map(page => [page.id, page.name, [...page.cellIndices]]), [['page-a', 'Page page-a', [0, 1, 2]]]);
       computeCalls += 1;
       computeRequestOrder = [...requestOrder];
       return [{
@@ -961,9 +1133,10 @@ test('correlation UI awaits each selected variable readiness before one compute 
   const analysisPromise = ui._runAnalysisImpl({
     variableX: { type: 'continuous_obs', key: 'age' },
     variableY: { type: 'continuous_obs', key: 'n_genes' },
+    cells: 'all',
     method: 'pearson',
     colorBy: '',
-  }, 1, null);
+  }, 1, null, heldCells(3, { pages: { 'page-a': [0, 1, 2] } }));
   try {
     await Promise.resolve();
     assert.deepEqual(requestOrder, ['age']);
@@ -1010,7 +1183,7 @@ test('analysis previews invoke their required full-view modal owner', async () =
       {
         label: 'Gene Signature',
         prototype: GeneSignatureUI.prototype,
-        result: { plotType: '__missing-signature-preview-plot__', raw: { sets: [], unscored: [] } },
+        result: { plotType: '__missing-signature-preview-plot__', raw: { sets: [], unscored: [], shared: [], groups: [], donors: null } },
         clickClass: 'analysis-expand-btn',
         configure(ui) {
           ui._instanceId = 'signature-preview';
@@ -1021,11 +1194,13 @@ test('analysis previews invoke their required full-view modal owner', async () =
         prototype: DEAnalysisUI.prototype,
         result: {
           plotType: '__missing-de-preview-plot__',
-          full: { summary: { groupAName: 'A', groupBName: 'B', groupASize: 3, groupBSize: 4, method: 'wilcox', genesTested: 5, lowN: [], minCells: 10, replicates: null } },
+          full: { genes: [], table: { gene: new Int32Array(0) }, metadata: {}, summary: { question: 'groups', compared: null, within: null, number: null, groupAName: 'A', groupBName: 'B', groupASize: 3, groupBSize: 4, method: 'wilcox', genesTested: 5, lowN: [], minCells: 10, donors: null, replicates: null, foldChange: { mode: 'log1p', base: null, by: 'record' }, values: null } },
         },
         clickClass: 'analysis-expand-btn',
         configure(ui) {
           ui._plotContainerIdBase = 'de-preview';
+          ui._opened = { group: null, comparison: null };
+          ui._swap = null;
         },
       },
     ];
@@ -1042,8 +1217,9 @@ test('analysis previews invoke their required full-view modal owner', async () =
         ui._analysisInvalidationOwner = null;
         ui._isDestroyed = false;
         ui._isLoading = false;
-        ui._notifications = { error() {}, success() {} };
+        ui._notifications = noticeCards();
         ui._plotPanel = ui._createPlotPanel();
+        ui._previewRoom = createPlotRoom();
         // The panel's slots draw a stand-in plot into their host.
         ui._plotPanel._slot = (host, candidateClassName) => ({
           async render() {
@@ -1114,11 +1290,11 @@ test('correlation computation rejects insufficient ready data instead of complet
     analysis.correlationAnalysis({
       varX: { type: 'continuous_obs', key: 'age' },
       varY: { type: 'continuous_obs', key: 'n_genes' },
-      pageIds: ['page-a'],
+      pages: pagesCompared('page-a'),
       method: 'pearson',
       colorBy: null,
     }),
-    /page-a.*at least 3 paired values/i,
+    error => error.code === 'correlation-too-few-cells' && error.message.includes('Page A') && !error.message.includes('page-a'),
   );
 });
 
@@ -1179,7 +1355,7 @@ test('2D correlation and volcano plots preselect the cross-browser SVG scatter r
       { length: pointCount },
       (_, index) => index * 2,
     );
-    await scatterPlotDefinition.render(
+    const drawScatter = () => scatterPlotDefinition.render(
       [{
         pageId: 'page-a',
         pageName: 'Page A',
@@ -1201,20 +1377,20 @@ test('2D correlation and volcano plots preselect the cross-browser SVG scatter r
         showConfidenceInterval: true,
         pointSize: 5,
         pointOpacity: 0.6,
-        showDensity: false,
-        densityThreshold: 1_000,
+        showDensity: true,
         logScaleX: false,
         logScaleY: false,
         showGrid: true,
         legendPosition: 'right',
       },
-      { clientWidth: 720, clientHeight: 380 },
+      slotOf(720, 380),
       null,
     );
+    await drawScatter();
 
     assert.ok(
       captured.some(trace => trace.type === 'contour'),
-      'the explicit large-correlation density layer must remain present',
+      'the density asked for is drawn',
     );
     const cartesianTraces = captured.filter(trace =>
       trace.mode === 'markers' || trace.mode === 'lines'
@@ -1229,6 +1405,13 @@ test('2D correlation and volcano plots preselect the cross-browser SVG scatter r
       false,
       'correlation rendering must not allocate a second browser WebGL context',
     );
+
+    // A draw Plotly fails is the plot's own failure, with its cause: not one of a plot asked for before it is drawn.
+    const refused = new Error('no room');
+    const { newPlot } = globalThis.window.Plotly;
+    globalThis.window.Plotly.newPlot = async () => { throw refused; };
+    await assert.rejects(drawScatter(), { code: 'plot-render-failed', cause: refused });
+    globalThis.window.Plotly.newPlot = newPlot;
 
     captured.length = 0;
     await volcanoPlotDefinition.render(
@@ -1263,9 +1446,10 @@ test('2D correlation and volcano plots preselect the cross-browser SVG scatter r
         showThresholdLines: true,
         colorScheme: 'default',
         highlightGenes: [],
+        xLimit: 0,
         legendPosition: 'right',
       },
-      { clientWidth: 720, clientHeight: 520 },
+      slotOf(720, 520),
     );
     assert.equal(captured.length, 5);
     assert.ok(
@@ -1328,7 +1512,7 @@ test('volcano plots and exports preserve p=0 as exact +infinity significance', a
       meanB: 1,
     },
   ];
-  const container = { clientWidth: 720, clientHeight: 520 };
+  const container = slotOf(720, 520);
   const options = {
     pValueThreshold: 0.05,
     foldChangeThreshold: 1,
@@ -1338,6 +1522,7 @@ test('volcano plots and exports preserve p=0 as exact +infinity significance', a
     showThresholdLines: true,
     colorScheme: 'default',
     highlightGenes: [],
+    xLimit: 0,
     legendPosition: 'auto',
   };
 
@@ -1348,14 +1533,14 @@ test('volcano plots and exports preserve p=0 as exact +infinity significance', a
 
     const rawGenes = rawFigure.traces[0];
     const rawInfinityBoundary = rawFigure.traces[4];
-    assert.deepEqual(Array.from(rawGenes.customdata), [0, 0.25, 0.001, 1e-12]);
+    assert.deepEqual(Array.from(rawGenes.customdata), [[2, 0], [-2, 0.25], [3, 0.001], [1.5, 1e-12]]);
     // The genes' markers are drawn from their values (point-layer.js); Plotly holds the ends of each axis.
     assert.equal(Number.isNaN(rawGenes._cellucidPoints.y[0]), true);
     assert.equal(Array.from(rawGenes._cellucidPoints.y).includes(300), false);
     const shownY = Array.from(rawGenes._cellucidPoints.y).filter(Number.isFinite);
     assert.deepEqual(Array.from(rawGenes.y), [Math.min(...shownY), Math.max(...shownY)]);
     assert.deepEqual(rawInfinityBoundary.text, ['RAW_ZERO']);
-    assert.deepEqual(rawInfinityBoundary.customdata, [0]);
+    assert.deepEqual(rawInfinityBoundary.customdata, [[2, 0]]);
     assert.match(rawInfinityBoundary.name, /p\s*=\s*0.*\+∞/u);
     assert.match(rawInfinityBoundary.hovertemplate, /p:\s*0.*\+∞/u);
     assert.ok(
@@ -1371,9 +1556,9 @@ test('volcano plots and exports preserve p=0 as exact +infinity significance', a
     const adjustedFigure = figures.at(-1);
     const adjustedGenes = adjustedFigure.traces[0];
     const adjustedInfinityBoundary = adjustedFigure.traces[4];
-    assert.equal(adjustedGenes.customdata[0], 0.5);
-    assert.equal(adjustedGenes.customdata[1], 0);
-    assert.equal(Number.isNaN(adjustedGenes.customdata[2]), true);
+    assert.equal(adjustedGenes.customdata[0][1], 0.5);
+    assert.equal(adjustedGenes.customdata[1][1], 0);
+    assert.equal(Number.isNaN(adjustedGenes.customdata[2][1]), true);
     assert.equal(
       Number.isNaN(adjustedGenes._cellucidPoints.y[2]),
       true,
@@ -1388,8 +1573,8 @@ test('volcano plots and exports preserve p=0 as exact +infinity significance', a
     const rawZeroRow = rawExport.rows.find(row => row.gene === 'RAW_ZERO');
     assert.equal(rawZeroRow.pValue, 0);
     assert.equal(rawZeroRow.adjustedPValue, 0.5);
-    assert.equal(rawZeroRow.negLog10P, '+Infinity');
-    assert.match(rawExport.columns.map(column => toCSVCell(rawZeroRow[column])).join(','), /RAW_ZERO,2,0,0\.5,\+Infinity/);
+    assert.equal(rawZeroRow.negLog10P, Infinity);
+    assert.match(rawExport.columns.map(column => toCSVCell(rawZeroRow[column])).join(','), /RAW_ZERO,2,0,0\.5,Inf(?:,|$)/);
 
     const adjustedExport = volcanoPlotDefinition.exportCSV(
       { results },
@@ -1399,7 +1584,7 @@ test('volcano plots and exports preserve p=0 as exact +infinity significance', a
     const adjustedMissingRow = adjustedExport.rows.find(row => row.gene === 'ADJUSTED_MISSING');
     assert.equal(adjustedZeroRow.pValue, 0.25);
     assert.equal(adjustedZeroRow.adjustedPValue, 0);
-    assert.equal(adjustedZeroRow.negLog10P, '+Infinity');
+    assert.equal(adjustedZeroRow.negLog10P, Infinity);
     assert.equal(adjustedMissingRow.negLog10P, '');
     assert.equal(adjustedMissingRow.significant, 'no');
     assert.deepEqual(
@@ -1425,128 +1610,6 @@ test('volcano plots and exports preserve p=0 as exact +infinity significance', a
     );
     assert.equal(adjustedExport.metadata.untestable, 1);
 
-  } finally {
-    if (originalWindow === undefined) delete globalThis.window;
-    else globalThis.window = originalWindow;
-  }
-});
-
-test('volcano gene-label layout is deterministic, collision-free, and count-exact', async () => {
-  const originalWindow = globalThis.window;
-  let captured = null;
-  globalThis.window = {
-    Plotly: {
-      async newPlot(container, traces, layout) {
-        captured = { traces, layout };
-        return container;
-      },
-    },
-  };
-
-  const width = 760;
-  const height = 560;
-  const results = Array.from({ length: 15 }, (_, index) => ({
-    gene: `ENSG00000_LABEL_${String(index + 1).padStart(2, '0')}`,
-    log2FoldChange: (index % 2 === 0 ? -1 : 1) * (1.2 + (index * 0.18)),
-    pValue: index < 4 ? 0 : 10 ** (-(20 - index)),
-    adjustedPValue: index < 4 ? 0 : 10 ** (-(18 - index)),
-  }));
-  const options = {
-    pValueThreshold: 0.05,
-    foldChangeThreshold: 1,
-    useAdjustedPValue: true,
-    labelTopN: 15,
-    pointSize: 6,
-    showThresholdLines: true,
-    colorScheme: 'default',
-    highlightGenes: [],
-    legendPosition: 'auto',
-  };
-
-  try {
-    await volcanoPlotDefinition.render(
-      { results },
-      options,
-      { clientWidth: width, clientHeight: height },
-    );
-
-    const labels = captured.layout.annotations.filter(annotation => annotation.showarrow);
-    assert.equal(labels.length, 15);
-    assert.deepEqual(captured.layout.meta.cellucidVolcanoLabels, {
-      requested: 15,
-      displayed: 15,
-    });
-    assert.match(
-      captured.layout.annotations.find(annotation => !annotation.showarrow).text,
-      /15 of 15 gene labels shown/i,
-    );
-
-    const xRange = captured.layout.xaxis.range;
-    const yRange = captured.layout.yaxis.range;
-    const margin = captured.layout.margin;
-    const plotWidth = width - margin.l - margin.r;
-    const plotHeight = height - margin.t - margin.b;
-    const boxes = labels.map((annotation) => {
-      const xAtPoint = margin.l +
-        ((annotation.x - xRange[0]) / (xRange[1] - xRange[0])) * plotWidth;
-      const yAtPoint = margin.t +
-        (1 - ((annotation.y - yRange[0]) / (yRange[1] - yRange[0]))) * plotHeight;
-      const centerX = xAtPoint + annotation.ax;
-      const centerY = yAtPoint + annotation.ay;
-      const boxWidth = annotation.text.length * 6 + 10;
-      return {
-        left: centerX - (boxWidth / 2),
-        right: centerX + (boxWidth / 2),
-        top: centerY - 9,
-        bottom: centerY + 9,
-      };
-    });
-
-    for (let i = 0; i < boxes.length; i++) {
-      for (let j = i + 1; j < boxes.length; j++) {
-        const a = boxes[i];
-        const b = boxes[j];
-        const overlaps = (
-          a.left < b.right &&
-          a.right > b.left &&
-          a.top < b.bottom &&
-          a.bottom > b.top
-        );
-        assert.equal(
-          overlaps,
-          false,
-          `gene-label boxes ${i} and ${j} must not overlap`,
-        );
-      }
-    }
-  } finally {
-    if (originalWindow === undefined) delete globalThis.window;
-    else globalThis.window = originalWindow;
-  }
-});
-
-test('scatter plot update propagates purge failure without attempting another render', async () => {
-  const originalWindow = globalThis.window;
-  const purgeError = new Error('purge failed');
-  let renderCalls = 0;
-  globalThis.window = {
-    Plotly: {
-      purge() {
-        throw purgeError;
-      },
-      async newPlot() {
-        renderCalls += 1;
-        return {};
-      },
-    },
-  };
-
-  try {
-    await assert.rejects(
-      scatterPlotDefinition.update({}, [], {}, null),
-      error => error === purgeError,
-    );
-    assert.equal(renderCalls, 0);
   } finally {
     if (originalWindow === undefined) delete globalThis.window;
     else globalThis.window = originalWindow;

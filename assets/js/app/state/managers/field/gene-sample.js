@@ -14,10 +14,17 @@
  *
  * Reading genes for more cells (`readGenesForMoreCells`: Genes read for, in
  * Session › Open data, `ui/modules/gene-read-control.js`) grows it in steps (each a segment of the gene index,
- * `prefix-column-index.js`): after each, every gene loaded gets its values
+ * `prefix-column-index.js`): after each, every gene a view holds gets its values
  * on the cells added (read from the index just built: their own values
  * only), the gene shown is drawn again, and analyses read on the larger
  * sample.
+ *
+ * How far a gene was read belongs to its values (`data/column-forms.js`
+ * `cellsReadOf`), kept, copied and drawn with them: what states or judges one
+ * gene asks for its own (`geneSampleOfField`), and one kept from before a
+ * growth is read on when it is taken (`completeGene`). What is made from a
+ * gene's values follows them to the cells read (`open-cells.js` `takeInGeneValues`): a
+ * category cut from it, a highlight of its range.
  *
  * The sample is sized before any gene is read, by a price over the link as
  * measured by then; the first gene then measures it. What is left of the
@@ -25,15 +32,23 @@
  * (`topUpGeneSample`): the gene is drawn on as many cells as the link
  * delivers in the gene time, whatever the price guessed.
  *
+ * `'gene-values:changed'` says that genes already read were read again
+ * (`readGenesAgain`): the same cells, other values.
+ *
  * Mixed into DataState via `state/managers/field-manager.js`.
  *
  * @module state/managers/field/gene-sample
  */
 
 import { isContinuousValues } from '../../../../data/continuous-values.js';
-import { columnFormOf, filledForm, noteColumnForm } from '../../../../data/column-forms.js';
-import { cancel, isCancellation } from '../../../../utils/abort.js';
+import { cellsReadOf, columnFormOf, filledForm, noteCellsRead, noteColumnForm } from '../../../../data/column-forms.js';
+import { awaitWithSignal, cancel, isCancellation } from '../../../../utils/abort.js';
+import { ContractError } from '../../../../utils/errors.js';
+import { formatCountOf } from '../../../../utils/format-units.js';
 import { promiseWithResolvers } from '../../../../utils/promise-resolvers.js';
+import { datasetFieldIndex, fieldIdentity, isModalityFeature, isReadFromFile, sourceKeyOf } from '../../../utils/field-identity.js';
+import { genesRead } from './genes-read.js';
+import { compactedColumn, releaseInactiveGenes } from './residency.js';
 
 /**
  * How many cells a read takes within `ms`, from the reads measured
@@ -95,6 +110,40 @@ export class FieldGeneSampleMethods {
   }
 
   /**
+   * The open cells the values of `field`, a gene, were read for, as
+   * `getGeneSample` says it of all: what its legend names, its colors and
+   * its filter go by. Null: every open cell. A feature of another modality,
+   * or a copy of one, has its own matrix's, which only its values say.
+   *
+   * @this {import('../../core/data-state.js').DataState}
+   * @param {Object|null|undefined} field
+   * @returns {Readonly<{cells: number, of: number, fit: Object|null}>|null}
+   */
+  geneSampleOfField(field) {
+    const sample = this.featureOf(field) === null ? this.getGeneSample() : null;
+    const read = field?.values?.length === this.pointCount ? cellsReadOf(field.values) : null;
+    if (read === null || read === sample?.cells) return sample;
+    return read >= this.pointCount ? null : requireSample({ cells: read, of: this.pointCount });
+  }
+
+  /**
+   * A gene taken from what is kept is what is asked for now: one read for
+   * fewer cells than genes are read for since, gets the others, from the
+   * index that holds them. A feature of another modality keeps the cells its
+   * own matrix was read for.
+   *
+   * @this {import('../../core/data-state.js').DataState}
+   * @param {Object} field - A gene whose values are in
+   * @param {AbortSignal|null} [signal]
+   */
+  async completeGene(field, signal = null) {
+    if (this.featureOf(field) !== null) return null;
+    const read = cellsReadOf(field.values);
+    const cells = this.getGeneSample()?.cells ?? this.pointCount;
+    if (read !== null && read < cells) await this._fillGeneRows(read, cells, signal);
+  }
+
+  /**
    * The gene sample of the opening the var loader reads (`loader.geneSample`,
    * the reader's `cellSubset.genes`, current as soon as the open cells are)
    * when it is of the cells open now, else null.
@@ -138,8 +187,9 @@ export class FieldGeneSampleMethods {
       of = await loader.geneSampleOf(descriptor);
     } catch (error) {
       // A dataset not bound yet, or closed or replaced meanwhile: the
-      // first gene loaded says its sample (`noteGeneSample`).
-      console.warn('[DataState] The gene sample could not be read:', error);
+      // first gene loaded says its sample (`noteGeneSample`). A read stopped
+      // (the page left) is no failure.
+      if (!isCancellation(error)) console.warn('[DataState] The gene sample could not be read:', error);
       return this.getGeneSample();
     }
     if (this.varFieldLoader !== loader) return this.getGeneSample();
@@ -156,6 +206,12 @@ export class FieldGeneSampleMethods {
    * @returns {Readonly<{cells: number, of: number, fit: Object|null}>|null}
    */
   noteGeneSample(of) {
+    // Genes being read for more cells: the source has read further than the
+    // genes held are filled. The sample is what they all hold, until then.
+    const growth = this._geneSampleGrowth ?? null;
+    if (growth !== null && growth.loader === (this.varFieldLoader ?? null) && growth.cells < Math.min(this.pointCount, of?.cells ?? this.pointCount)) {
+      of = { cells: growth.cells, of: this.pointCount };
+    }
     // A sample grown to fill its gene time (`topUpGeneSample`) is still the
     // one the gene time sized: its fit stands (the reader's is a person's
     // count once grown).
@@ -243,7 +299,7 @@ export class FieldGeneSampleMethods {
     const controller = new AbortController();
     const stop = signal === null ? controller.signal : AbortSignal.any([signal, controller.signal]);
     const { promise: settled, resolve: settle } = promiseWithResolvers();
-    const growth = { controller, target: Math.min(this.pointCount, target), cells: start.cells, topUp, settled };
+    const growth = { controller, loader, target: Math.min(this.pointCount, target), cells: start.cells, topUp, settled };
     this._geneSampleGrowth = growth;
     this.emit?.('gene-sample:changed', { sample: start, growth: { cells: growth.cells, target: growth.target } });
     signal = stop;
@@ -256,7 +312,7 @@ export class FieldGeneSampleMethods {
         // Normalized values: the cells' totals of the cells added first, one
         // pass for every gene filled (`expression-values.js`).
         await this.prepareCellTotals?.({ readTo: cells, signal });
-        await this._fillGeneRows(filled, cells, signal);
+        await this.followGenesRead(filled, cells, signal);
         filled = cells;
         growth.cells = cells;
         // The sample said with the values filled, in the same turn (nothing
@@ -410,6 +466,62 @@ export class FieldGeneSampleMethods {
   }
 
   /**
+   * Read every gene again on the cells genes are read for: the dataset's
+   * file answers otherwise now (parts of it that were missing are there,
+   * `data/anndata/missing-parts.js`). The cells' totals of normalized values
+   * are taken again first; the genes the views hold are read whole
+   * (`_fillGeneRows`), and one kept as its sparse form alone is let go of,
+   * now and once more at the end (one put away meanwhile), to be read when it
+   * is next chosen. What is made by a rule on a gene's values follows them
+   * (`open-cells.js` `takeInGeneValues`); of a gene that is not at hand, the
+   * missing cells are known to have been taken as zero.
+   * `'gene-values:changed'` is emitted as it starts, so nothing goes on with
+   * the values before, and once the genes have theirs (`read`); an analysis
+   * that starts meanwhile waits (`holdGeneSample`). Where they could not be
+   * read, only the genes a view needs keep the values before, and whoever
+   * asked says so (`missing-parts-notices.js`).
+   *
+   * @this {import('../../core/data-state.js').DataState}
+   * @returns {Promise<void>}
+   */
+  async readGenesAgain() {
+    const { promise: settled, resolve: settle } = promiseWithResolvers();
+    this._genesReadAgain = settled;
+    const generation = this._datasetGeneration ?? 0;
+    try {
+      const fields = this.varData?.fields ?? [];
+      const followed = this._followedAt().map(index => {
+        const kept = this._varFieldDataCache.get(fieldIdentity(fields[index]));
+        return { index, before: fields[index].loaded === true ? fields[index].values : kept?.values ?? compactedColumn(kept) };
+      });
+      this.renewShownVarLoader?.();
+      this.emit?.('gene-values:changed', { read: false });
+      const cells = this.getGeneSample()?.cells ?? this.pointCount;
+      await this.prepareCellTotals?.({ readTo: cells });
+      releaseInactiveGenes(this, { formsOnly: true });
+      const took = await this._fillGeneRows(0, cells, null, { again: true });
+      await Promise.all(followed.map(({ index }) => (fields[index].loaded === true ? null : this.ensureVarFieldLoaded(index, { silent: true }))));
+      if ((this._datasetGeneration ?? 0) !== generation) return;
+      const replaced = new Map();
+      for (const { index, before } of followed) {
+        // Followed once: what a person changes by hand from then on stays.
+        if (took.has(fields[index]) && took.get(fields[index]) === before) continue;
+        const { loaded, values } = fields[index];
+        if (loaded === true && isContinuousValues(values) && values !== before) replaced.set(before ?? values.slice().fill(0), values);
+      }
+      if (replaced.size > 0) this.takeInGeneValues(replaced);
+      releaseInactiveGenes(this, { formsOnly: true });
+    } catch (error) {
+      releaseInactiveGenes(this);
+      throw error;
+    } finally {
+      if (this._genesReadAgain === settled) this._genesReadAgain = null;
+      this.emit?.('gene-values:changed', { read: true });
+      settle();
+    }
+  }
+
+  /**
    * Hold the gene sample still for an analysis about to read genes: a
    * growth filling the gene time (`topUpGeneSample`) stops, keeping what it
    * read, and makes no further step; this resolves once its last step is
@@ -417,7 +529,8 @@ export class FieldGeneSampleMethods {
    * sample that stays. A growth the person asked for (Genes read for)
    * goes on. A sample growing under a run is a new load to the data layer: a
    * differential expression started while the first gene's top-up reads on
-   * fails ("invalidated by a dataset lifecycle change"). Null when no top-up step
+   * fails ("invalidated by a dataset lifecycle change"). Genes being read
+   * again (`readGenesAgain`) are waited for too. Null when neither
    * runs (nothing to wait for: the caller goes on in the same turn).
    *
    * @this {import('../../core/data-state.js').DataState}
@@ -427,10 +540,38 @@ export class FieldGeneSampleMethods {
     const topUp = this._toppedUp();
     // Its loop sees it is no longer current and makes no further step.
     if (topUp !== null && topUp.held !== true) this._geneSampleTopUp = { ...topUp, held: true };
+    const again = this._genesReadAgain ?? null;
     const running = this._geneSampleGrowth ?? null;
-    if (running === null || !running.topUp) return null;
+    if (running === null || !running.topUp) return again;
     cancel(running.controller, 'superseded', 'An analysis reads genes on the cells read so far.');
-    return running.settled;
+    return again === null ? running.settled : Promise.all([again, running.settled]).then(() => {});
+  }
+
+  /**
+   * Once genes are read for some open cell; null when they are (the caller
+   * goes on in the same turn). A matrix read after its map
+   * (`app/matrix-share-notices.js`) is read for no cell until it has
+   * arrived: what computes on genes and is asked for before then waits here,
+   * as a gene does in the reader (`awaitHeldGenes`), and computes on the
+   * cells it holds, never on none. Rejects when the matrix cannot be read.
+   *
+   * @this {import('../../core/data-state.js').DataState}
+   * @param {AbortSignal|null} [signal]
+   * @returns {Promise<void>|null}
+   */
+  whenGenesHeld(signal = null) {
+    const loader = this.varFieldLoader ?? null;
+    if (this.getGeneSample()?.cells !== 0 || typeof loader?.geneSampleOf !== 'function') return null;
+    return (async () => {
+      await this.whenGenesListed?.();
+      const descriptor = this._varFieldDescriptors?.[0] ?? null;
+      if (descriptor === null) return;
+      await loader.geneSampleOf(descriptor, { held: true, signal });
+      // The page was told of the genes before this answer and takes them in (`readGenesForMoreCells`): the sample
+      // that stays is the one it ends with.
+      const taken = this._geneSampleGrowth ?? null;
+      if (taken !== null) await awaitWithSignal(taken.settled, signal);
+    })();
   }
 
   /**
@@ -501,66 +642,193 @@ export class FieldGeneSampleMethods {
   }
 
   /**
-   * Every loaded gene's values on open cells `[from, to)`, read now that
-   * the gene sample holds them (they were NaN, not read), in new arrays;
-   * the gene shown is drawn again.
+   * Every gene some view holds, whether it is shown there, filters or was
+   * copied, gets its values on the open cells up to `to`, read now that the
+   * gene sample holds them (they were NaN, not read), in new arrays; the
+   * gene shown is drawn again. Each is read on from where it was read to
+   * (`from` where nothing says it), and one that arrives meanwhile with
+   * fewer is read on too. A gene kept but held by no view is read on when it
+   * is taken (`completeGene`). `again`: each is read whole, the values it has
+   * being no longer the file's (`readGenesAgain`).
+   * @this {import('../../core/data-state.js').DataState}
+   * @returns {Promise<Map<Object, Float32Array|Float64Array>>} The fields of the
+   *   view shown that got new values, each with the first it had before: what
+   *   is made of those genes followed them (`_takeGeneValues`)
+   */
+  async _fillGeneRows(from, to, signal = null, { again = false } = {}) {
+    const loader = this.varFieldLoader ?? null;
+    const took = new Map();
+    if (loader === null || typeof loader.readRows !== 'function' || to <= from) return took;
+    const generation = this._datasetGeneration ?? 0;
+    const read = new Set();
+    for (;;) {
+      const behind = this._genesBehind(from, to, again).filter(({ values }) => !read.has(values));
+      if (behind.length === 0) break;
+      for (const { values } of behind) read.add(values);
+      const filled = await Promise.all(behind.map(async ({ values, cells, to: reach, feature, descriptor }) => {
+        const reading = feature === null ? { loader, descriptor } : await this.readingOfFeature(feature);
+        return [values, await this.geneReadTo(reading.descriptor, values, cells, reach, { loader: reading.loader, signal })];
+      }));
+      if ((this._datasetGeneration ?? 0) !== generation) return took;
+      for (const [, values] of filled) read.add(values);
+      const replaced = new Map(filled);
+      for (const field of this.varData?.fields ?? []) {
+        if (field?.loaded === true && replaced.has(field.values) && !took.has(field)) took.set(field, field.values);
+      }
+      this._takeGeneValues(replaced);
+    }
+    this._genesFilled = { loader, of: this.pointCount, cells: to };
+    return took;
+  }
+
+  /**
+   * Genes are read for the open cells up to `to`, `from` before: every gene
+   * held is filled (`_fillGeneRows`), and what is made by a rule on a gene's
+   * values follows them (`open-cells.js` `takeInGeneValues`), its gene loaded
+   * first where no view holds it.
+   * @this {import('../../core/data-state.js').DataState}
+   */
+  async followGenesRead(from, to, signal = null) {
+    if (to <= from) return;
+    const fields = this.varData?.fields ?? [];
+    const generation = this._datasetGeneration ?? 0;
+    await Promise.all(this._followedAt().map(index => (fields[index].loaded === true ? null : this.ensureVarFieldLoaded(index, { silent: true, signal }))));
+    await this._fillGeneRows(from, to, signal);
+    if ((this._datasetGeneration ?? 0) !== generation) return;
+    this.takeInCellsKnown?.();
+  }
+
+  /**
+   * What is made by a rule on a gene's values, put back as it was when fewer
+   * cells of the gene were read (an Undo, a Redo, a jump in the history, a
+   * session), follows to the cells read now (`open-cells.js`
+   * `takeInCellsKnown`). Its gene is loaded first where no view holds it; one
+   * that cannot be read leaves what follows it as it was put back. While the
+   * cells of another reading are given back what was made
+   * (`cell-subset-carry.js`), that takes them in, by the cells' own order.
+   * @this {import('../../core/data-state.js').DataState}
+   * @returns {Promise<boolean>} Whether anything changed
+   */
+  async followCellsKnown() {
+    if (this.cellsCarried === true) return false;
+    const fields = this.varData?.fields ?? [];
+    const generation = this._datasetGeneration ?? 0;
+    const below = this.getGeneSample()?.cells ?? this.pointCount;
+    if (this.followedGenes({ below }).size > 0) await this.whenGenesListed?.();
+    const behind = this._followedAt({ below });
+    await Promise.all(behind.map(index => (fields[index].loaded === true ? null : this.ensureVarFieldLoaded(index, { silent: true })
+      .catch(error => console.warn(`[DataState] What was made of gene "${fields[index].key}" keeps the cells it was put back with:`, error)))));
+    if ((this._datasetGeneration ?? 0) !== generation) return false;
+    const { fields: columns, groups } = this.takeInCellsKnown();
+    return columns > 0 || groups > 0;
+  }
+
+  /**
+   * Where the genes something is made from by a rule on their values stand
+   * (`followedGenes`; `below`: of what knows them for fewer cells).
+   * @this {import('../../core/data-state.js').DataState}
+   * @private
+   * @returns {number[]}
+   */
+  _followedAt(which = {}) {
+    const fields = this.varData?.fields ?? [];
+    return [...this.followedGenes?.(which) ?? []]
+      .map(gene => datasetFieldIndex(fields, gene))
+      .filter(index => index >= 0);
+  }
+
+  /**
+   * The genes the views hold whose values were read for fewer than `to` open
+   * cells (`again`: all of them, as read for none), each array once, with the
+   * descriptor that reads it, or the feature of another modality it is, which
+   * its own matrix's loader reads. Such a feature was read for the cells its
+   * values say, every one where they say none, and is read again for those.
    * @this {import('../../core/data-state.js').DataState}
    * @private
    */
-  async _fillGeneRows(from, to, signal = null) {
-    const loader = this.varFieldLoader ?? null;
-    const fields = this.varData?.fields ?? [];
-    if (loader === null || typeof loader.readRows !== 'function' || to <= from) return;
-    const generation = this._datasetGeneration ?? 0;
-    const reads = [];
-    fields.forEach((field, index) => {
-      if (field?._isUserDefined === true || field?.loaded !== true || !isContinuousValues(field.values)) return;
-      const descriptor = this._varFieldDescriptors?.[index] ?? field;
-      reads.push(loader.readRows(descriptor, [from, to], { signal }).then(rows => ({ field, index, rows })));
-    });
-    const read = await Promise.all(reads);
-    if ((this._datasetGeneration ?? 0) !== generation) return;
-    const outcome = { from: this.pointCount, to: this.pointCount, released: [], extended: [], droppedGroups: [], resetRanges: [], resumeActive: null };
-    // Each gene's values before and after: a kept view's fields share the arrays.
-    const swapped = new Map();
-    for (const { field, index, rows } of read) {
-      if (field.loaded !== true || !isContinuousValues(field.values) || rows.length !== to - from) continue;
-      // A new array: a field's values are never written in place (their scan is kept by array).
-      const values = new field.values.constructor(field.values.length);
-      values.set(field.values);
-      values.set(rows, from);
-      // Its sparse form grows with it (`data/column-forms.js`).
-      noteColumnForm(values, filledForm(columnFormOf(field.values), from, columnFormOf(rows)));
-      swapped.set(field.values, values);
-      field.values = values;
-      const key = field._originalKey || field.key || String(index);
-      const entry = this._varFieldDataCache.get(key);
-      if (entry !== undefined) this._varFieldDataCache.set(key, { ...entry, values });
-      // Its statistics measured again over the cells now read, its ranges carried.
-      this._carryContinuousRanges(field, this.pointCount, outcome);
+  _genesBehind(from, to, again) {
+    const behind = new Map();
+    for (const view of [this, ...(this.viewContexts?.values() ?? [])]) {
+      const fields = view?.varData?.fields ?? [];
+      genesRead(view?.varData).forEach(({ field, index }) => {
+        if (field?.loaded !== true || !isContinuousValues(field.values) || field.values.length !== this.pointCount || behind.has(field.values)) return;
+        // A copy of a gene is read as its source.
+        const at = isReadFromFile(field) ? index : datasetFieldIndex(fields, sourceKeyOf(field));
+        const feature = isModalityFeature(fields[at]) ? fields[at] : null;
+        const read = cellsReadOf(field.values) ?? (feature === null ? from : this.pointCount);
+        const cells = again ? 0 : read;
+        const reach = again && feature !== null ? read : to;
+        if (cells >= reach) return;
+        const descriptor = this._varFieldDescriptors?.[at] ?? null;
+        if (feature !== null || descriptor !== null) behind.set(field.values, { values: field.values, cells, to: reach, feature, descriptor });
+      });
     }
-    // Every kept view showing these genes takes the values read, and is
-    // drawn from them when it is focused (`setActiveView`): never a gene
-    // shown with fewer cells read than the legend says.
+    return [...behind.values()];
+  }
+
+  /**
+   * A gene's values, read for its first `cells` open cells, read on to `to`:
+   * a new array, since a field's values are never written in place (their
+   * scan is kept by array).
+   * @this {import('../../core/data-state.js').DataState}
+   */
+  async geneReadTo(descriptor, values, cells, to, { loader = this.varFieldLoader, signal = null } = {}) {
+    const rows = await loader.readRows(descriptor, [cells, to], { signal });
+    if (rows.length !== to - cells) throw new ContractError('gene-rows', `${formatCountOf(to - cells, 'cell')} of a gene were asked for, and ${rows.length} came.`);
+    const next = new values.constructor(values.length);
+    next.set(values);
+    next.set(rows, cells);
+    // Its sparse form grows with it (`data/column-forms.js`).
+    noteColumnForm(next, filledForm(columnFormOf(values), cells, columnFormOf(rows)));
+    return noteCellsRead(next, to);
+  }
+
+  /**
+   * How far a gene read for `cells` open cells has to be read on, since
+   * genes were read for more while it was read; null when it need not.
+   * @this {import('../../core/data-state.js').DataState}
+   */
+  geneFilledPast(loader, cells) {
+    const filled = this._genesFilled ?? null;
+    return filled !== null && filled.loader === loader && filled.of === this.pointCount && filled.cells > cells ? filled.cells : null;
+  }
+
+  /**
+   * Every field of every view that holds one of these arrays takes the one
+   * read on, its statistics measured again and its ranges carried; what is
+   * shown is drawn again, a kept view when it is focused (`setActiveView`).
+   * @this {import('../../core/data-state.js').DataState}
+   * @private
+   * @param {Map<Float32Array|Float64Array, Float32Array|Float64Array>} readOn - The array held to the one read on
+   */
+  _takeGeneValues(readOn) {
+    const outcome = { from: this.pointCount, to: this.pointCount, released: [], extended: [], resetRanges: [], resumeActive: null };
+    const take = geneList => {
+      let took = false;
+      for (const { field } of genesRead(geneList)) {
+        const next = field?.loaded === true ? readOn.get(field.values) : undefined;
+        if (next === undefined) continue;
+        field.values = next;
+        this._carryContinuousRanges(field, this.pointCount, outcome);
+        took = true;
+      }
+      return took;
+    };
+    for (const [key, entry] of this._varFieldDataCache) {
+      const next = readOn.get(entry?.values);
+      if (next !== undefined) this._varFieldDataCache.set(key, { ...entry, values: next });
+    }
+    const shown = take(this.varData);
     for (const [viewId, context] of this.viewContexts ?? new Map()) {
       if (viewId === this.activeViewId || context?.varData === this.varData) continue;
-      let changed = false;
-      for (const field of context?.varData?.fields ?? []) {
-        const next = swapped.get(field?.values);
-        if (next !== undefined) {
-          field.values = next;
-          // Its own statistics measured again, its ranges carried.
-          this._carryContinuousRanges(field, this.pointCount, outcome);
-          changed = true;
-        }
-      }
-      if (changed) context.geneValuesRead = true;
+      if (take(context?.varData)) context.geneValuesRead = true;
     }
     if (this.activeFieldSource === 'var' && this.activeVarFieldIndex >= 0 && this.varData?.fields?.[this.activeVarFieldIndex]?.loaded === true) {
       // Drawn again, and every filter applied again (a gene's range judges the cells now read).
       this.setActiveVarField(this.activeVarFieldIndex);
-    } else if (read.length > 0) {
+    } else if (shown) {
       this.computeGlobalVisibility?.();
     }
+    this.takeInGeneValues?.(readOn);
   }
 }

@@ -5,6 +5,9 @@
  * - A family's row says what a run would need and cost before it starts,
  *   with the steps behind the line's (i); a form Run would refuse says so
  *   on one line, with the sentence behind the same (i).
+ * - In a browser that has computed nothing, the first row is priced at once
+ *   and priced again in place once the page has measured this machine's
+ *   pace: no step, no run, nothing moved.
  * - Run adds the results while the page stays usable; the Computed row
  *   counts and lists them, and from a result it is colored by, run again
  *   and removed. Leiden's Ladder fills its resolutions: one step lands a
@@ -75,7 +78,7 @@
  *   computed; Run writes both layouts' shares and their difference, the
  *   first's less the second's, which cellucid-python and cellucid-r apply
  *   from the saved session as the page holds them.
- * - The empty view's Compute one opens UMAP, priced with the chain it needs;
+ * - The empty view's Make a UMAP opens UMAP, priced with the chain it needs;
  *   that chain runs as one run of the Neighbors row, its steps listed
  *   there, nothing of it in the Prepare row, and one Cancel stops it.
  *
@@ -87,11 +90,12 @@
 import { writeFile } from 'node:fs/promises';
 
 import { expect, test } from './helpers/test.mjs';
-import { NO_FIELDS_CELLS, NO_FIELDS_FILE, PREPARE_CELLS, PREPARE_FIXTURE, PREPARE_LOG1P_FIXTURE, ROWS_FIXTURE, TIMED, act, expectPriced, look, lookInWindow, openRows } from './helpers/compute-rows.mjs';
+import { NO_FIELDS_CELLS, NO_FIELDS_FILE, PREPARE_CELLS, PREPARE_FIXTURE, PREPARE_LOG1P_FIXTURE, ROWS_FIXTURE, TIMED, act, expectPriced, headStep, lineFacts, look, lookInWindow, openRows, undoTo } from './helpers/compute-rows.mjs';
+import { CORRECTION, withExampleCorrections } from './helpers/example-corrections.mjs';
 import { keptCollected, workersKeepFiles } from './helpers/origin-storage.mjs';
 import { tabKey } from './helpers/dialog-keys.mjs';
 import { whenActionsDone } from './helpers/dataset-ready.mjs';
-import { idle } from './helpers/compute-workflow.mjs';
+import { idle, openRow } from './helpers/compute-workflow.mjs';
 import { readyForGesture } from './helpers/selection-gesture.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
 import { lookAt } from './helpers/walk.mjs';
@@ -102,6 +106,7 @@ import { WITH_VALUES, shared } from './helpers/history-share.mjs';
 import { SKIP as PYTHON_SKIP, python } from '../helpers/anndata-copy-python.mjs';
 import { RSCRIPT, R_ENV, SKIP_R } from '../helpers/r-package.mjs';
 import { runChild } from '../helpers/sync-child.mjs';
+import { KERNEL_RUNS_STORAGE_KEY } from '../../assets/js/app/worker-pool/kernel-run.js';
 
 /**
  * Put `window.__adapter` in the page: the adapter of the dataset shown, as the page's own code reaches it. A
@@ -114,6 +119,26 @@ const exposeAdapter = page => page.evaluate(async () => {
 });
 
 const stateOf = page => page.evaluate(() => window._cellucidCompute.results().map(row => [row.result, row.state]));
+
+/**
+ * Where parts of a family's row stand in it, and the row's own size: what a person sees move as the row's line
+ * changes. Measured from the row, not from the window: something above it may grow meanwhile (My datasets says a
+ * moment after a file opened how long it is kept), and the sidebar then keeps the row in place to within half a
+ * pixel (`ui/core/sidebar-anchor.js`).
+ */
+const placesInRow = (row, parts) => row.evaluate((element, selectors) => {
+  // Hundredths of a pixel: finer than an engine lays out (1/64, Firefox 1/60), without a subtraction's rest.
+  const px = value => Math.round(value * 100) / 100;
+  const { left, top, width, height } = element.getBoundingClientRect();
+  return {
+    width: px(width),
+    height: px(height),
+    parts: selectors.map(selector => {
+      const part = element.querySelector(selector).getBoundingClientRect();
+      return { left: px(part.left - left), top: px(part.top - top), width: px(part.width), height: px(part.height) };
+    }),
+  };
+}, parts);
 
 /**
  * Hold the adapter's `read` (a read a run makes, or its claim in the computed store) until the walk lets it
@@ -163,7 +188,7 @@ test('a family row prices a run and says its steps, runs it, and the Computed ro
   await header('clustering').click();
   const clustering = region('clustering');
   await expect(clustering.getByRole('textbox', { name: 'Resolution', exact: true })).toHaveValue('1');
-  await expect(clustering.getByRole('combobox', { name: 'Cells', exact: true })).toHaveValue('all');
+  await expect(clustering.getByRole('combobox', { name: 'Cells', exact: true }).locator('option:checked')).toHaveText('Automatic: All open cells');
   const status = clustering.locator('.compute-status');
   await expect(status).toHaveAttribute('role', 'status');
   await expect(status).toContainText('neighbors');
@@ -171,6 +196,40 @@ test('a family row prices a run and says its steps, runs it, and the Computed ro
   await expect(run).toHaveAccessibleName('Run Leiden');
   await expect(run).toBeEnabled();
   await look(page, testInfo, 'clustering-priced', 'clustering');
+
+  // Categories of a field with none checked, the first time, after another field and once all are unchecked: Run is off
+  // until the form shows what it would run, and going back to the first choice frees it.
+  for (const [label, first] of [['Restrict to', 'Every cell'], ['Cells', 'All open cells']]) {
+    await test.step(`${label}: no category checked holds the run`, async () => {
+      const which = clustering.getByRole('combobox', { name: label, exact: true });
+      const field = clustering.getByRole('combobox', { name: `${label}: field` });
+      const toggle = clustering.locator(`[data-option="${label === 'Cells' ? 'cells' : 'restrict_to'}"] .group-picker-toggle`);
+      const panel = page.locator('.group-picker-panel:popover-open');
+      const held = async () => {
+        await expect(status).toContainText('Needs a category');
+        await expect(run).toBeDisabled();
+      };
+      await which.selectOption({ label: 'Categories of…' });
+      if (label === 'Restrict to') {
+        await held();
+        await toggle.click();
+        await panel.getByRole('checkbox').first().check();
+        await page.keyboard.press('Escape');
+        await expect(run).toBeEnabled();
+        const fields = await field.locator('option').evaluateAll(options => options.map(option => option.value));
+        await field.selectOption(fields.find(value => value !== '' && value !== fields[0]));
+      } else {
+        await expect(run).toBeEnabled();
+        await toggle.click();
+        await panel.getByRole('button', { name: 'None', exact: true }).click();
+        await page.keyboard.press('Escape');
+      }
+      await held();
+      await which.selectOption({ label: first });
+      await expect(status).not.toContainText('Needs a category');
+      await expect(run).toBeEnabled();
+    });
+  }
 
   // The line's (i): the steps of the run as priced, one a method, neighbors first, then the whole.
   const price = await page.evaluate(() => window._cellucidCompute.priceRun('compute.leiden', {}));
@@ -263,6 +322,46 @@ test('a family row prices a run and says its steps, runs it, and the Computed ro
   await expect(header('computed')).toHaveText('Computed (2)');
 });
 
+test('every method says what it does and when to take it behind an (i) of its row: beside Method that of the method chosen, on the row\'s header that of a family\'s only method', async ({ page }, testInfo) => {
+  test.setTimeout(240_000);
+  const { panel, header, region } = await openRows(page, 'compute-method-tips');
+  const { families, methods } = await page.evaluate(async () => {
+    const { METHODS, familiesWithMethods, guideHeading } = await import('/assets/js/app/compute/methods/index.js');
+    const said = method => ({ id: method.id, title: guideHeading(method), tip: method.tip });
+    return { families: familiesWithMethods().map(({ id, methods: own }) => ({ id, methods: own.map(said) })), methods: METHODS.map(method => method.id) };
+  });
+  const tip = page.locator('.info-tooltip:not([hidden])');
+  const says = async method => {
+    await expect(tip.locator('.info-tip-title')).toHaveText(method.title);
+    await expect(tip.locator('.info-tip-text').first()).toHaveText(method.tip);
+    await expect(tip.locator('.info-tip-link')).toHaveText(method.title);
+  };
+  const reached = [];
+  for (const family of families) {
+    await header(family.id).click();
+    const choice = region(family.id).getByRole('combobox', { name: 'Method', exact: true });
+    if (family.methods.length === 1) {
+      await expect(choice).toHaveCount(0);
+      await panel.locator(`.analysis-mode[data-mode="${family.id}"] > .disclosure-header-row > .info-btn`).click();
+      await says(family.methods[0]);
+      reached.push(family.methods[0].id);
+      await page.keyboard.press('Escape');
+      continue;
+    }
+    await region(family.id).getByRole('button', { name: 'About method', exact: true }).click();
+    // It stays open while another method is chosen, and says that one.
+    for (const method of family.methods) {
+      await choice.selectOption(method.id);
+      await says(method);
+      reached.push(method.id);
+    }
+    if (family.id === 'prepare') await look(page, testInfo, 'method-tip', family.id, { with: '.info-tooltip:not([hidden])' });
+    await page.keyboard.press('Escape');
+    await expect(tip).toHaveCount(0);
+  }
+  expect(reached.sort()).toEqual(methods.sort());
+});
+
 test('a ladder from the Clustering row: Ladder fills the resolutions and hides the one resolution, the line prices one step of them, Run lands a column a resolution, a result draws its clusters by resolution, and one Undo takes the ladder back', async ({ page }, testInfo) => {
   test.setTimeout(240_000);
   const { header, region } = await openRows(page, 'compute-rows-ladder');
@@ -286,6 +385,9 @@ test('a ladder from the Clustering row: Ladder fills the resolutions and hides t
   // Run: one step, a column a resolution, each listed as a result of its own.
   const labels = async () => (await act(page, 'history.get')).steps.map(step => step.label);
   const before = (await labels()).length;
+  // The Dataset box's Details count the fields there are now, a computed column among them.
+  const obsFields = async () => Number(/Obs fields\s*(\d+) \(/.exec(await page.locator('#dataset-info').textContent())[1]);
+  const fieldsBefore = await obsFields();
   await clustering.locator('.compute-run').click();
   // Idle once the ladder has landed and its step is recorded: the history is read at once, with no wait for the list.
   await idle(page);
@@ -294,10 +396,12 @@ test('a ladder from the Clustering row: Ladder fills the resolutions and hides t
   expect(made).toEqual(['Leiden: 8 resolutions']);
   const rungs = ['obs/leiden_r0.1', 'obs/leiden_r0.2', 'obs/leiden_r0.4', 'obs/leiden_r0.6', 'obs/leiden_r0.8', 'obs/leiden', 'obs/leiden_r1.5', 'obs/leiden_r2'];
   await expect(header('computed')).toHaveText(`Computed (${1 + rungs.length})`);
+  expect(await obsFields()).toBe(fieldsBefore + rungs.length);
 
   // One Undo takes every rung back; Redo brings them.
   await act(page, 'history.undo');
   await expect(header('computed')).toHaveText('Computed (1)');
+  expect(await obsFields()).toBe(fieldsBefore);
   await act(page, 'history.redo');
   await expect(header('computed')).toHaveText(`Computed (${1 + rungs.length})`);
 
@@ -349,14 +453,9 @@ test('with Show when done on, a result lands without changing the view of someon
   await expect(card).toBeVisible();
   const show = card.getByRole('button', { name: 'Show' });
   await expect(show).toBeVisible();
-  // Reached without reading the card, the button is described by the card's words: what Show shows.
+  // Reached without reading the card, the button is described by what the card told: what Show shows.
   expect(await show.evaluate(node => document.getElementById(node.getAttribute('aria-describedby'))?.textContent ?? ''), 'Show is described by its card')
-    .toBe(await card.locator('.notification-message').textContent());
-  expect(await card.locator('.notification-message').evaluate(node => {
-    const range = document.createRange();
-    range.selectNodeContents(node);
-    return new Set([...range.getClientRects()].filter(rect => rect.width > 1).map(rect => Math.round(rect.top))).size;
-  }), 'the notification\'s words are one line').toBe(1);
+    .toContain('UMAP computed');
   // The result's row offers the same, first among its buttons.
   await header('computed').click();
   const computed = region('computed');
@@ -504,17 +603,6 @@ const NAMING = [
 /** Three genes of the dataset, as it names them. */
 const firstGenes = page => page.evaluate(() => window._cellucidState.varData.fields.slice(0, 3).map(field => field.key));
 
-/** The step the history is at. */
-const headStep = page => page.evaluate(() => window._cellucidHistories.current().active.headId);
-
-/** Undo, a step at a time as a person does, until the history is at `step` again. */
-async function undoTo(page, step) {
-  while (await headStep(page) !== step) {
-    expect((await act(page, 'history.undo')).refused, 'Undo').toBeUndefined();
-    await whenActionsDone(page);
-  }
-}
-
 /** Compute Leiden clusters on the file's own graph: the column the analyses are set to, by its key. */
 async function clusters(page) {
   const made = await act(page, 'compute.leiden', { resolution: 2, show: false });
@@ -589,19 +677,18 @@ test('an analysis set to a computed column keeps the setting when the column is 
     await expect(run, `${analysis}: Run is off`).toBeDisabled();
     const reason = panel.locator('.analysis-run-reason');
     await expect(reason, `${analysis}: the Run row says why`).not.toHaveText('');
-    expect((await act(page, 'analysis.run', { analysis })).refused, `${analysis}: a run is refused`).toBe('refused');
-    // The line is read out when it changes; the sentence with the column's name is behind it and on Run.
+    expect((await act(page, 'analysis.run', { analysis })).refused, `${analysis}: a run is refused`).toBe('analysis-not-ready');
+    // The line is read out when it changes; the sentence with the column's name is behind its (i) and on Run.
     await expect(reason).toHaveAttribute('role', 'status');
-    await expect(reason).toHaveAttribute('title', new RegExp(key));
+    await expect(panel.locator('.run-line-why')).toContainText(key);
     await expect(run).toHaveAttribute('title', new RegExp(key));
-    // The control shows the value held, says it is missing in its own words, and is described as invalid.
+    // The control shows the value held by its name alone, is invalid, and the mark beside its label says why.
     if (view !== undefined) await done('analysis.view.set', { analysis, view });
     const select = panel.getByRole('combobox', { name: control, exact: true });
     await expect(select, `${analysis}: ${control} shows the column held`).toHaveValue(key);
     await expect(select).toHaveAttribute('aria-invalid', 'true');
-    await expect(select.locator('option:checked')).toContainText(key);
-    await expect(select.locator('option:checked')).not.toHaveText(key);
-    expect(await select.evaluate(node => document.getElementById(node.getAttribute('aria-describedby'))?.textContent ?? ''), `${analysis}: ${control} says why it is invalid`).not.toBe('');
+    await expect(select.locator('option:checked')).toHaveText(key);
+    await expect(select, `${analysis}: ${control} says why it is invalid`).toHaveAccessibleDescription(/missing/);
     await look(page, testInfo, `${analysis}-gone`, row);
   }
   // Quick and Detailed have no Run: one status line each.
@@ -640,7 +727,7 @@ test('an analysis set to a computed column keeps the setting when the column is 
   await look(page, testInfo, 'markers-back', 'genesPanel');
 });
 
-test('a result stays shown with the groups it ran on after other clusters are computed under its column, after the column is removed, and after Undo', async ({ page }, testInfo) => {
+test('a result stays shown with the groups it ran on after other clusters are computed under its column, after the column is removed, and after Undo; it, a comparison and a root set to one of the clusters follow its new name, and those two wait for another choice once it is no more', async ({ page }, testInfo) => {
   test.setTimeout(480_000);
   const { region } = await openRows(page, 'compute-rows-kept');
   const key = await clusters(page);
@@ -650,7 +737,7 @@ test('a result stays shown with the groups it ran on after other clusters are co
     await whenActionsDone(page);
   };
   const RESULTS = NAMING.filter(each => each.analysis !== 'differential');
-  const rows = async analysis => JSON.stringify((await act(page, 'analysis.result', { analysis })).rows);
+  const rows = async analysis => (await act(page, 'analysis.result', { analysis })).rows;
   const ran = {};
   for (const { analysis, options } of RESULTS) {
     await done('analysis.open', { analysis });
@@ -658,11 +745,11 @@ test('a result stays shown with the groups it ran on after other clusters are co
     await done('analysis.run', { analysis });
     ran[analysis] = await rows(analysis);
   }
-  const each = async (state, { runs = true } = {}) => {
+  const each = async (state, { runs = true, calls = name => name } = {}) => {
     for (const { analysis, row } of RESULTS) {
       await done('analysis.open', { analysis });
       await analysesSettled(page);
-      expect(await rows(analysis), `${analysis}, ${state}: the result it ran`).toBe(ran[analysis]);
+      expect(await rows(analysis), `${analysis}, ${state}: the result it ran`).toEqual(ran[analysis].map(cells => cells.map(calls)));
       // Beside the result kept, Run is on exactly while the column it is set to is there; off, the row says why.
       const run = region(row).locator('.analysis-run-btn');
       if (runs) await expect(run, `${analysis}, ${state}: Run is on`).toBeEnabled();
@@ -672,11 +759,104 @@ test('a result stays shown with the groups it ran on after other clusters are co
     }
   };
   await each('ran');
-  // Other clusters under the key.
+  // A comparison of the first cluster with the rest, and a pseudotime from its earliest cell, each set and not run.
+  await done('analysis.open', { analysis: 'differential' });
+  const unknown = await act(page, 'analysis.differential.set', { options: { compare: 'categories', field: key, categoriesA: { mode: 'subset', ids: ['none of them'] } } });
+  expect(unknown.refused, 'an action that names no cluster is refused').toBe('no-such-category');
+  await done('analysis.differential.set', { options: { compare: 'categories', field: key, categoriesA: { mode: 'subset', ids: ['0'] }, categoriesB: { mode: 'all' } } });
+  const comparison = region('differential');
+  const groupA = comparison.locator('.group-picker-toggle').first();
+  const waits = async (panel, says) => {
+    await expect(panel.locator('.analysis-run-btn')).toBeDisabled();
+    await expect(panel.locator('.analysis-run-reason')).toHaveText(says);
+  };
+  await expect(groupA).toHaveText('0');
+  await expect(comparison.locator('.analysis-run-btn')).toBeEnabled();
+  const trajectory = await openRow(page, 'trajectory');
+  await trajectory.getByRole('combobox', { name: 'Method' }).selectOption('dpt');
+  await trajectory.getByRole('combobox', { name: 'Root: field' }).selectOption(key);
+  const rootCategory = trajectory.getByRole('combobox', { name: 'Root: category' });
+  await rootCategory.selectOption('0');
+  const runRoot = trajectory.locator('.compute-run');
+  await expect(runRoot).toBeEnabled();
+  await whenActionsDone(page);
+
+  // The cluster and its column called otherwise: what is set to them is set to them still, a result says the new name
+  // and is not out of date, and each new name is one step.
+  const beforeNames = await headStep(page);
+  const cells = trajectory.getByRole('combobox', { name: 'Cells', exact: true });
+  const cellsField = trajectory.getByRole('combobox', { name: 'Cells: field' });
+  await cells.selectOption({ label: 'Categories of…' });
+  await cellsField.selectOption(key);
+  await expect(runRoot).toBeEnabled();
+  await done('category.rename', { field: { source: 'obs', key }, category: '0', name: 'B cells' });
+  await done('field.rename', { field: { source: 'obs', key }, name: 'My clusters' });
+  await expect(cellsField.locator('option:checked')).toHaveText('My clusters');
+  // Every list and line of the form calls the column as the page does, the value a run takes still the dataset's key.
+  const rootField = trajectory.getByRole('combobox', { name: 'Root: field' });
+  await expect(rootField).toHaveValue(key);
+  await expect(rootField.locator('option:checked')).toHaveText('My clusters');
+  await expect(rootCategory.locator('option:checked')).toHaveText('B cells');
+  await expect(trajectory.locator('.options-cell-now')).toContainText('the earliest cell of B cells (My clusters)');
+  await expect(runRoot).toBeEnabled();
+  await look(page, testInfo, 'trajectory-named', 'trajectory');
+  await done('analysis.open', { analysis: 'differential' });
+  await expect(comparison.getByRole('combobox', { name: 'Field', exact: true }).locator('option:checked')).toHaveText('My clusters');
+  await expect(groupA).toHaveText('B cells');
+  await expect(comparison.locator('.analysis-run-btn')).toBeEnabled();
+  await look(page, testInfo, 'differential-named', 'differential');
+  await each('named', { calls: name => (name === '0' ? 'B cells' : name) });
+  for (const { analysis } of RESULTS) expect((await act(page, 'analysis.result', { analysis })).stale_reasons, `${analysis}: named otherwise`).toEqual([]);
+  expect(await page.evaluate(() => [...window._cellucidHistories.current().active.steps.values()].filter(step => step.kind === 'outside').map(step => step.label))).toEqual([]);
+  await undoTo(page, beforeNames);
+  await expect(groupA).toHaveText('0');
+  await each('named-back');
+  await openRow(page, 'trajectory');
+  await expect(cellsField.locator('option:checked')).toHaveText(key);
+  await cells.selectOption({ label: 'All open cells' });
+
+  // Other clusters under the key, once the first has a name of its own and a pseudotime starts from it.
   const ranOn = await headStep(page);
+  await done('compute.dpt', { root: { field: key, category: '0', cell: null }, show: false });
+  await done('category.rename', { field: { source: 'obs', key }, category: '0', name: 'B cells' });
   await done('compute.leiden', { key_added: key, resolution: 0.4, show: false });
   await idle(page);
-  await each('replaced');
+  await each('replaced', { calls: name => (name === '0' ? 'B cells' : name) });
+
+  // Cluster 0 is another set of cells now: neither runs on it until it is chosen again.
+  await done('analysis.open', { analysis: 'differential' });
+  await waits(comparison, 'Group A: new clusters');
+  await expect(groupA).toHaveText('B cells');
+  await expect(groupA).toHaveAccessibleDescription(/missing/);
+  expect((await act(page, 'analysis.run', { analysis: 'differential' })).refused).toBe('analysis-not-ready');
+  await look(page, testInfo, 'differential-other-clusters', 'differential');
+  await groupA.click();
+  await page.locator('.group-picker-list input[data-group-id="0"]:visible').check();
+  await page.getByRole('button', { name: 'Done' }).click();
+  await whenActionsDone(page);
+  await expect(groupA).toHaveText('0');
+  await expect(groupA).not.toHaveAccessibleDescription(/missing/);
+  await expect(comparison.locator('.analysis-run-btn')).toBeEnabled();
+  await openRow(page, 'trajectory');
+  await expect(rootCategory.locator('option:checked')).toHaveText('B cells');
+  await expect(rootCategory).toHaveAccessibleDescription(/category missing/);
+  await expect(rootCategory).toHaveAttribute('aria-invalid', 'true');
+  await expect(trajectory).toContainText('Root: new clusters');
+  await expect(runRoot).toBeDisabled();
+  // The first of the clusters there are now has the number of the one that is missing.
+  await rootCategory.selectOption({ index: 0 });
+  await expect(rootCategory.locator('option:checked')).toHaveText('0');
+  await expect(rootCategory).not.toHaveAttribute('aria-invalid', 'true');
+  await expect(runRoot).toBeEnabled();
+  await whenActionsDone(page);
+  // The pseudotime that started from it is not run again from the one there now, by its own button or its step's.
+  const ordered = (await openRow(page, 'computed')).locator('.compute-result[data-result="obs/dpt_pseudotime"]');
+  await ordered.locator('.compute-result-header').click();
+  const again = ordered.getByRole('button', { name: 'Run obs/dpt_pseudotime again' });
+  await expect(again).toBeDisabled();
+  await expect(again).toHaveAttribute('title', `Root: new clusters. Cluster "B cells" of "${key}" is not the cluster this was set up with. Choose again.`);
+  await look(page, testInfo, 'pseudotime-other-clusters', 'computed', { at: '.compute-result[data-result="obs/dpt_pseudotime"]' });
+  await ordered.locator('.compute-result-header').click();
   await undoTo(page, ranOn);
   // The clustering removed.
   await done('compute.remove', { result: `obs/${key}` });
@@ -686,6 +866,45 @@ test('a result stays shown with the groups it ran on after other clusters are co
   // fail the page's retirement at the end of the test.
   await undoTo(page, ranOn);
   await each('back');
+});
+
+test.describe('in a browser that has computed nothing', () => {
+  test.use({ persistentStorage: true, device: { kernelRuns: 'measured', kernelPace: 'measured' } });
+
+  test('the first row opened is priced at once and again in place once the page has measured this machine\'s pace, which makes no step and no run and moves nothing', async ({ page }) => {
+    const { header, region } = await openRows(page, 'compute-first-pace');
+    await act(page, 'mapping.set', { knn: null });
+    // The page's idle time held back until it is let go: what it does before it is what the person reads first.
+    await page.evaluate(() => {
+      const idle = window.requestIdleCallback;
+      const waiting = [];
+      window.requestIdleCallback = callback => waiting.push(callback);
+      window.__goIdle = () => {
+        window.requestIdleCallback = idle;
+        for (const callback of waiting) callback();
+      };
+    });
+    await header('clustering').click();
+    const status = region('clustering').locator('.compute-status');
+    await expectPriced(status, { first: 'neighbors' });
+    // Opening the row is a step of its own.
+    const step = await headStep(page);
+    const measured = () => page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? 'null')?.measured ?? null, KERNEL_RUNS_STORAGE_KEY);
+    expect(await measured()).toBe(null);
+    const before = await placesInRow(region('clustering'), ['.compute-status', '.compute-run']);
+    await status.evaluate(line => {
+      window.__said = [];
+      new MutationObserver(() => window.__said.push(line.textContent.trim())).observe(line, { attributes: true, childList: true, characterData: true, subtree: true });
+    });
+    await page.evaluate(() => window.__goIdle());
+    await expect.poll(measured).not.toBe(null);
+    await expect.poll(() => page.evaluate(() => window.__said.length), { message: 'the price said again' }).toBeGreaterThan(0);
+    await expectPriced(status, { first: 'neighbors' });
+    expect(await page.evaluate(() => window.__said.filter(line => line === '')), 'the line is never empty meanwhile').toEqual([]);
+    expect(await placesInRow(region('clustering'), ['.compute-status', '.compute-run'])).toEqual(before);
+    expect(await headStep(page)).toBe(step);
+    expect(await page.evaluate(() => [window._cellucidCompute.results().length, window._cellucidCompute.queue.state().runs.length])).toEqual([0, 0]);
+  });
 });
 
 test('a run under way, one waiting behind it, a cancellation and a failure are each one line with its detail', async ({ page }, testInfo) => {
@@ -721,13 +940,17 @@ test('a run under way, one waiting behind it, a cancellation and a failure are e
       window.__heard.add([...line.childNodes].filter(node => node !== hidden).map(node => node.textContent).join(''));
     }).observe(line, { childList: true, characterData: true, subtree: true });
   });
+  // Run is as wide as the form's fields, and stays so with Cancel on its end: nothing moves as a run starts.
+  const still = await placesInRow(neighbors, ['.compute-run', '.run-actions']);
+  expect(still.parts[0]).toEqual(still.parts[1]);
   await run.click();
 
-  // Its line: the share done as text, and a Cancel named for what it cancels, beside Run.
+  // Its line: the share done as text, and a Cancel named for what it cancels, on the right end of Run.
   const status = neighbors.locator('.compute-status');
   const cancel = neighbors.locator('.compute-cancel');
   await expect(cancel).toBeVisible();
   await expect(cancel).toHaveAccessibleName('Cancel UMAP');
+  expect(await placesInRow(neighbors, ['.compute-run', '.run-actions'])).toEqual(still);
   await expect(status).toHaveAttribute('role', 'status');
   await expect(status).toHaveAttribute('aria-live', 'polite');
   await expect(status.locator('[aria-hidden="true"]')).toHaveText(/\d+\s?%/);
@@ -783,12 +1006,16 @@ test('a run under way, one waiting behind it, a cancellation and a failure are e
   await expect(clustering.locator('.compute-status [aria-hidden="true"]')).toHaveCount(0);
   await look(page, testInfo, 'queued-cancelled', 'clustering');
 
-  // The running one is cancelled from its row, then its claim let through: the line is the price again and no
-  // layout of it is listed, only the neighbors its first step landed.
+  // The running one's claim is let through, and behind the (i) its step says which epoch it is at. Cancelled from
+  // its row, the line is the price again and no layout of it is listed, only the neighbors its first step landed.
   await page.evaluate(() => window.__readReached);
   await header('neighbors').click();
-  await cancel.click();
   await page.evaluate(() => window.__readOn());
+  await neighbors.getByRole('button', { name: 'About a run of neighbors and embeddings' }).click();
+  await expect(tip.locator('.compute-status-steps dd').nth(1)).toHaveText(/^running · epoch [\d,]+ of 400,000$/);
+  await look(page, testInfo, 'running-epochs', 'neighbors', { with: '.info-tooltip:not([hidden])' });
+  await page.keyboard.press('Escape');
+  await cancel.click();
   await idle(page);
   await expect(cancel).toBeHidden();
   await expect(status.locator('[aria-hidden="true"]')).toHaveCount(0);
@@ -887,15 +1114,15 @@ test('an agent prices a method, reads its options, runs it with nothing mapped a
     const { getActions, getActionCatalog } = await import('/assets/js/app/actions/index.js');
     const { runToolCall } = await import('/assets/js/app/agent/bridge/tool-call.js');
     const { toolIndexOf } = await import('/assets/js/app/agent/bridge/mcp-tools.js');
-    const { resultDataOf } = await import('/assets/js/app/agent/bridge/mcp-content.js');
+    const { resultValueOf } = await import('/assets/js/app/agent/bridge/mcp-content.js');
     const { toolNameOf } = await import('/assets/js/app/actions/catalog.js');
     const actions = getActions();
     const tools = toolIndexOf(getActionCatalog());
     const call = async (type, args) => {
       const { result } = await runToolCall({ actions, tools, name: toolNameOf(type), args, agent: 'Claude', turn: 'turn-compute', connection: { id: 'compute', kind: 'chat' }, signal: null });
       const text = result.content.find(item => item.type === 'text')?.text ?? '';
-      const data = resultDataOf(text);
-      return { isError: result.isError, text: text.slice(0, 400), data: data === null ? null : JSON.parse(data), images: result.content.filter(item => item.type === 'image').map(item => item.data) };
+      const data = resultValueOf(text);
+      return { isError: result.isError, text: text.slice(0, 400), data, images: result.content.filter(item => item.type === 'image').map(item => item.data) };
     };
     const out = {};
     out.price = await call('compute.price', { method: 'leiden' });
@@ -952,17 +1179,17 @@ test('an agent selects genes, computes PCA and QC flags and reads their genes an
     const { getActions, getActionCatalog } = await import('/assets/js/app/actions/index.js');
     const { runToolCall } = await import('/assets/js/app/agent/bridge/tool-call.js');
     const { toolIndexOf } = await import('/assets/js/app/agent/bridge/mcp-tools.js');
-    const { resultDataOf } = await import('/assets/js/app/agent/bridge/mcp-content.js');
+    const { resultValueOf } = await import('/assets/js/app/agent/bridge/mcp-content.js');
     const { RESULT_DATA_TAGS } = await import('/assets/js/app/agent/bridge/relay-protocol.js');
     const actions = getActions();
     const tools = toolIndexOf(getActionCatalog());
     const call = async (name, args) => {
       const { result } = await runToolCall({ actions, tools, name, args, agent: 'Claude', turn: 'turn-prepare', connection: { id: 'prepare', kind: 'chat' }, signal: null });
       const text = result.content.find(item => item.type === 'text')?.text ?? '';
-      const data = resultDataOf(text);
+      const data = resultValueOf(text);
       // What Cellucid says after the data: the names it left out.
       const after = data === null ? '' : text.slice(text.indexOf(RESULT_DATA_TAGS.close) + RESULT_DATA_TAGS.close.length);
-      return { isError: result.isError, text, data: data === null ? null : JSON.parse(data), after };
+      return { isError: result.isError, text, data, after };
     };
     // As the person sets it for the dataset shown, in Permissions.
     const summariesOnly = on => window._cellucidUi.agents.dataStore.setSummariesOnly(window._cellucidHistories.current().dataset.id, on);
@@ -1047,19 +1274,30 @@ test.describe('in a window whose storage lasts', () => {
       expect(outcome.refused, `${type} ${JSON.stringify(params)}`).toBeUndefined();
       return outcome;
     };
-    // Neighbors of the visible cells; clusters of every cell and a layout of the visible ones, both from that graph.
-    await ran('compute.neighbors', { cells: 'visible', use_rep: 'X_scVI', key_added: 'own' });
+    // Neighbors of the visible cells in the mapped latent space (a file opens with none mapped); clusters of every cell
+    // and a layout of the visible ones, both from that graph.
+    await ran('mapping.set', { latent: 'X_scVI' });
+    await ran('compute.neighbors', { cells: 'visible', key_added: 'own' });
     await ran('compute.leiden', { graph: 'own_connectivities', key_added: 'own_clusters' });
     await ran('compute.umap', { cells: 'visible', graph: 'own_connectivities', maxiter: 20, key_added: 'X_own' });
     await header('computed').click();
     await expect(header('computed')).toHaveText('Computed (3)');
     await expect(computed.locator('.compute-result-state')).toHaveText(['ready', 'ready', 'ready']);
 
-    // A category hidden: what was computed on the visible cells is out of date, and what was computed from it
-    // says its input changed; each says so in words, and its details say since when.
+    // A category hidden: each is what it was. What was asked of the visible cells says it is of other cells than are
+    // shown, and what is of every cell says nothing of it.
     const types = await page.evaluate(() => window._cellucidState.getFields().find(field => field.key === 'cell_type').categories.slice(0, 1));
     await ran('filter.category.visibility', { field: { source: 'obs', key: 'cell_type' }, categories: types, visible: false });
-    expect(Object.fromEntries(await stateOf(page))).toEqual({ 'obsp/own_connectivities': 'out-of-date', 'obs/own_clusters': 'input-changed', 'obsm/X_own': 'out-of-date' });
+    expect(Object.fromEntries(await stateOf(page))).toEqual({ 'obsp/own_connectivities': 'ready', 'obs/own_clusters': 'ready', 'obsm/X_own': 'ready' });
+    for (const [name, said] of [['obsp/own_connectivities', 'of other cells'], ['obs/own_clusters', 'ready'], ['obsm/X_own', 'of other cells']]) await expect(stateText(name)).toHaveText(said);
+    await act(page, 'history.undo');
+    await expect(computed.locator('.compute-result-state')).toHaveText(['ready', 'ready', 'ready']);
+
+    // The latent space mapped no more: the neighbors made in it are out of date, and what was computed from them says
+    // its input changed; each says so in words, and its details say since when.
+    await ran('mapping.set', { latent: null });
+    const changed = Object.fromEntries(await stateOf(page));
+    expect([changed['obsp/own_connectivities'], changed['obs/own_clusters']]).toEqual(['out-of-date', 'input-changed']);
     const words = await computed.locator('.compute-result-state').allTextContents();
     expect(words).not.toContain('ready');
     expect(new Set(words).size).toBe(2);
@@ -1139,23 +1377,13 @@ test.describe('in a window whose storage lasts', () => {
   });
 });
 
-/** The facts behind a row's line, by label: what its (i) holds now. */
-async function lineFacts(page, row, family) {
-  await row.getByRole('button', { name: `About a run of ${family}` }).click();
-  const tip = page.getByRole('dialog', { name: `About a run of ${family}` });
-  await expect(tip).toBeVisible();
-  const labels = await tip.locator('.compute-status-steps dt').allTextContents();
-  const values = await tip.locator('.compute-status-steps dd').allTextContents();
-  return { tip, facts: Object.fromEntries(labels.map((label, at) => [label, values[at]])) };
-}
-
 test('the Prepare row offers what the data holds as selects saying what Automatic reads, counts the gene families, says Normalized to as one setting with Expression values, and prices one step, two and three', async ({ page }, testInfo) => {
   test.setTimeout(240_000);
   const { header, region } = await openRows(page, 'compute-prepare', { file: PREPARE_FIXTURE, cells: PREPARE_CELLS });
   await header('prepare').click();
   const prepare = region('prepare');
   const method = prepare.getByRole('combobox', { name: 'Method' });
-  await expect(method.locator('option')).toHaveText(['QC metrics', 'QC flags', 'Size factors', 'Gene selection', 'PCA']);
+  await expect(method.locator('option')).toHaveText(['QC metrics', 'QC flags', 'Doublets', 'Size factors', 'DSB', 'Gene selection', 'PCA']);
   const status = prepare.locator('.compute-status');
   const run = prepare.locator('.compute-run');
 
@@ -1367,12 +1595,12 @@ test('Prepare\'s steps run one after another from its row: each result lands wit
   expect(await page.evaluate(() => window._cellucidState.getDataMapping().highlyVariable)).toBe('highly_variable');
 });
 
-test('on a file with no field each labeling left to Automatic says what its run takes, or that it needs one; QC flags keeps Per sample on, its result says every cell together, and its expanded view reserves no empty area', async ({ page }, testInfo) => {
+test('on a file with no field each labeling left to Automatic says what its run takes, or that it needs one; QC flags draws Per sample off and says why, its result says every cell together, and its expanded view reserves no empty area', async ({ page }, testInfo) => {
   test.setTimeout(240_000);
   // A Cell Ranger .h5 of counts and nothing else: no field names a sample.
   const { header, region } = await openRows(page, 'compute-qc-flags-no-sample', { file: NO_FIELDS_FILE, cells: NO_FIELDS_CELLS });
   // Every labeling a run may read of no field says what the run takes then, in its input's own words, while the file
-  // holds no field (the QC flags computed below are fields): no cell types (batch mixing's iLISI alone), no covariate
+  // holds no field (the QC flags computed below are fields): no cell types (batch mixing's iLISI alone), no field to adjust for
   // (enrichment's test of the condition alone), and, where the run reads one always, none found, and the line asks for
   // one, as for a field a person must name. Each row is opened in turn, Prepare last.
   await header('quality').click();
@@ -1392,13 +1620,17 @@ test('on a file with no field each labeling left to Automatic says what its run 
   const conditions = region('conditions');
   // Its one method, condition enrichment, is the row's form (no Method select).
   await conditions.getByRole('button', { name: 'More options' }).click();
-  await expect(conditions.getByRole('combobox', { name: 'Covariate' }).locator('option')).toHaveText(['Automatic: no covariate']);
+  await expect(conditions.getByRole('combobox', { name: 'Adjust for' }).locator('option')).toHaveText(['Automatic: no field', 'Several… · needs two fields']);
   await look(page, testInfo, 'condition-enrichment-no-fields', 'conditions');
   await header('prepare').click();
   const prepare = region('prepare');
   await prepare.getByRole('combobox', { name: 'Method' }).selectOption('qc-flags');
-  // Per sample is on, as the method asks; what it reads says, in one line, what the run does with no sample field.
-  await expect(prepare.getByRole('switch', { name: 'Per sample' })).toHaveAttribute('aria-checked', 'true');
+  // With no sample field, Per sample is drawn as the run takes it: off and disabled, saying why in place of its
+  // label (its name says both); Samples, where a field could be named, says what the run reads.
+  const perSample = prepare.getByRole('switch', { name: 'Per sample · no sample field' });
+  await expect(perSample).toHaveAttribute('aria-checked', 'false');
+  await expect(perSample).toBeDisabled();
+  await expect(perSample).toHaveText('No sample field');
   const samples = prepare.getByRole('combobox', { name: 'Samples' });
   await expect(samples.locator('option')).toHaveText(['Automatic: every cell together']);
   await expectPriced(prepare.locator('.compute-status'), { first: 'qc-metrics', time: TIMED });
@@ -1421,6 +1653,28 @@ test('on a file with no field each labeling left to Automatic says what its run 
   await look(page, testInfo, 'qc-flags-no-sample-expanded', 'computed', { with: '.analysis-modal' });
   await page.keyboard.press('Escape');
   await expect(modal).toBeHidden();
+  // Cells flagged by strict bounds are hidden by its Use menu, by both flags at one press: each flag is a filter, and a step, of its
+  // own, and one Undo takes the press back.
+  const strict = await act(page, 'compute.qc-flags', { nmads: 1, mt_nmads: 1, mt_percent: 0 });
+  await idle(page);
+  expect(strict.flagged_either, 'each flag marks cells of its own').toBeGreaterThan(Math.max(strict.outliers, strict.mt_outliers));
+  const row = region('computed').locator('.compute-result[data-result="obs/outlier"]');
+  if (await row.locator('.compute-result-header').getAttribute('aria-expanded') === 'false') await row.locator('.compute-result-header').click();
+  await row.getByRole('button', { name: 'Use obs/outlier' }).click();
+  await look(page, testInfo, 'qc-flags-use-menu', 'computed', { with: '[role="menu"]' });
+  const steps = () => page.evaluate(() => window._cellucidHistories.current().active.steps.size);
+  const stepsBefore = await steps();
+  await page.getByRole('menuitem', { name: /^Hide the flagged cells of \w*outlier\w* and \w*mt_outlier\w*$/ }).click();
+  const shown = () => page.evaluate(() => window._cellucidState.getFilteredCount().shown);
+  // One flag's filter is applied after the other's.
+  await expect.poll(shown).toBe(NO_FIELDS_CELLS - strict.flagged_either);
+  await whenActionsDone(page);
+  expect(await steps(), 'a step for each flag').toBe(stepsBefore + 2);
+  for (const [button, left] of [['#history-undo-btn', NO_FIELDS_CELLS], ['#history-redo-btn', NO_FIELDS_CELLS - strict.flagged_either]]) {
+    await page.locator(button).click();
+    await whenActionsDone(page);
+    expect(await shown(), button).toBe(left);
+  }
 });
 
 test('a row drawn anew while its run is under way prices and runs the method chosen next with that method\'s own options', async ({ page }) => {
@@ -1446,7 +1700,8 @@ test('a row drawn anew while its run is under way prices and runs the method cho
   await method.selectOption('highly-variable-genes');
   await expectPriced(status, { cells: PREPARE_CELLS });
   // The run's claim in the computed store is held until the walk lets it through, so the run is under way meanwhile;
-  // the prices asked are counted while they are out.
+  // the prices asked are counted while they are out, by what each asks of that store (Compute's own handle is frozen:
+  // a write to it does nothing, and says nothing here).
   await exposeAdapter(page);
   await page.evaluate(() => {
     const adapter = window.__adapter;
@@ -1464,25 +1719,26 @@ test('a row drawn anew while its run is under way prices and runs the method cho
       adapter.computedClaim = claim;
       release();
     };
-    const compute = window._cellucidCompute;
-    const price = compute.priceRun.bind(compute);
-    window.__pricesOut = 0;
-    compute.priceRun = async (...args) => {
-      window.__pricesOut += 1;
+    const record = adapter.computedRecord.bind(adapter);
+    window.__prices = { asked: 0, out: 0 };
+    adapter.computedRecord = async (...args) => {
+      window.__prices.asked += 1;
+      window.__prices.out += 1;
       try {
-        return await price(...args);
+        return await record(...args);
       } finally {
-        window.__pricesOut -= 1;
+        window.__prices.out -= 1;
       }
     };
   });
   await run.click();
   await page.evaluate(() => window.__claimReached);
-  // Meanwhile the person names the genes by another column: another gene list, so the Analysis panel lets its rows go.
+  // Meanwhile the person names the genes by another column: another gene list, so the Analysis panel draws its rows anew.
+  await run.evaluate(button => { button.dataset.drawn = 'before'; });
   expect(await act(page, 'mapping.set', { gene_names: 'column:gene_ids' })).not.toHaveProperty('refused');
-  await expect(header('prepare')).toHaveAttribute('aria-expanded', 'false');
-  // Opened again, the row is drawn anew at the method it was set to, and the person chooses PCA.
-  await header('prepare').click();
+  await expect(run).not.toHaveAttribute('data-drawn');
+  // The open row is open, at the method it was set to, and the person chooses PCA.
+  await expect(header('prepare')).toHaveAttribute('aria-expanded', 'true');
   await expect(method).toHaveValue('highly-variable-genes');
   await method.selectOption('pca');
   // The gene selection lands; the first drawing's Run ends then.
@@ -1496,7 +1752,8 @@ test('a row drawn anew while its run is under way prices and runs the method cho
     const { PRICE_AFTER_MS } = await import('/assets/js/app/compute/ui/family-row.js');
     await new Promise(resolve => setTimeout(resolve, 2 * PRICE_AFTER_MS));
   });
-  await expect.poll(() => page.evaluate(() => window.__pricesOut)).toBe(0);
+  await expect.poll(() => page.evaluate(() => window.__prices.out)).toBe(0);
+  expect(await page.evaluate(() => window.__prices.asked), 'the prices counted').toBeGreaterThan(0);
   // PCA is priced and run with its own options.
   await expectPriced(status, { cells: PREPARE_CELLS });
   await expect(run).toBeEnabled();
@@ -1552,7 +1809,7 @@ test('a QC result offers its columns in one Use menu, and its diagnostics, PCA\'
   await qc.getByRole('button', { name: /expand/i }).click();
   const modal = page.locator('.analysis-modal');
   await expect(modal.locator('.js-plotly-plot')).toHaveCount(1);
-  await expect(modal.locator('.compute-table tbody tr')).toHaveCount(2);
+  await expect(modal.locator('.data-table tbody tr')).toHaveCount(2);
   await look(page, testInfo, 'qc-diagnostic-expanded', 'computed', { with: '.analysis-modal' });
   // Its options are its picks; its notes are none, so no statistical analysis pane is offered: no area stands empty.
   await expect(modal.locator('.analysis-options-title-text')).toBeVisible();
@@ -1570,6 +1827,11 @@ test('a QC result offers its columns in one Use menu, and its diagnostics, PCA\'
   const answered = await act(page, 'compute.result', { result: 'obs/total_counts', top: 100 });
   const table = answered.tables.find(each => each.id === 'distributions');
   expect(text.trim().split('\n')).toEqual([table.columns.join(','), ...table.rows.map(row => row.join(','))]);
+  // Onto the figure page, with the metric chosen.
+  await modal.getByRole('button', { name: 'Add to figure' }).click();
+  await expect(page.locator('.figure-page-panel')).toHaveCount(1);
+  const [{ panels: [added] }] = (await act(page, 'figure.page.get', {})).rows;
+  expect(added.of).toEqual({ kind: 'diagnostic', result: 'obs/total_counts', diagnostic: 'distributions', pick: [{ key: 'metric', value: 'log1p_n_genes_by_counts' }] });
   await page.keyboard.press('Escape');
   await expect(modal).toBeHidden();
 
@@ -1595,7 +1857,7 @@ test('a QC result offers its columns in one Use menu, and its diagnostics, PCA\'
   await pca.getByRole('button', { name: /expand/i }).click();
   const pcaModal = page.locator('.analysis-modal');
   await expect(pcaModal.locator('.js-plotly-plot')).toHaveCount(1);
-  await expect(pcaModal.locator('.compute-table tbody tr')).not.toHaveCount(0);
+  await expect(pcaModal.locator('.data-table tbody tr')).not.toHaveCount(0);
   await expect(pcaModal.locator('.analysis-options-title-text')).toBeHidden();
   await expect(pcaModal.locator('.analysis-modal-annotations-panel')).toBeHidden();
   await expect(pcaModal.getByRole('button', { name: 'CSV' })).toBeVisible();
@@ -1742,10 +2004,104 @@ test('layout quality compares a second layout: None by default, Automatic its ot
   for (const key of keys) expect(inR[key].map(value => (value === null ? null : Number(value))), `cellucid-r's ${key}`).toEqual(held[key]);
 });
 
-test('the empty view\'s Compute one opens UMAP priced with its chain, which runs as one run of the Neighbors row with its steps there and none in the Prepare row, and one Cancel stops it', async ({ page }, testInfo) => {
+test('batch mixing of an integrated latent space compares it, left to Automatic, with the uncorrected one: the notification says both pairs of medians, and the plot by cell type draws before beside after', async ({ page }, testInfo) => {
+  const { header, region } = await openRows(page, 'compute-rows-mixing');
+  await header('quality').click();
+  const quality = region('quality');
+  await quality.getByRole('combobox', { name: 'Method' }).selectOption('batch-mixing');
+  await quality.getByRole('combobox', { name: 'Batch field', exact: true }).selectOption('batch');
+  await quality.getByRole('combobox', { name: 'Cell types', exact: true }).selectOption('cell_type');
+  // The file maps X_scVI, an integrated space by its name: what it is compared with is X_pca, until None is chosen.
+  const compared = quality.getByRole('combobox', { name: 'Compare with' });
+  await expect(compared.locator('option').nth(0)).toHaveText('Automatic: X_pca');
+  await expect(compared.locator('option').nth(1)).toHaveText('None');
+  await expect(quality.locator('.compute-run')).toBeEnabled();
+  await look(page, testInfo, 'batch-mixing-compared', 'quality');
+  await quality.locator('.compute-run').click();
+  await expect.poll(() => stateOf(page), { timeout: 120_000 }).toContainEqual(['obs/batch_lisi', 'ready']);
+  await idle(page);
+
+  const said = page.locator('#notification-center .notification', { hasText: 'Batch mixing' });
+  await expect(said.locator('.job-card-line')).toHaveText(/^Batches \d\.\d\d → \d\.\d\d of \d+ · cell types \d\.\d\d → \d\.\d\d$/);
+  expect(await said.locator('.job-card-line').evaluate(line => line.scrollWidth - line.clientWidth), 'the whole line shows').toBeLessThanOrEqual(0);
+  await header('computed').click();
+  const row = region('computed').locator('.compute-result[data-result="obs/batch_lisi"]');
+  await row.locator('.compute-result-header').click();
+  await expect(row.locator('.compute-diagnostic .js-plotly-plot')).toHaveCount(1);
+  await look(page, testInfo, 'batch-mixing-before-after', 'computed', { with: '#notification-center', at: '.compute-result[data-result="obs/batch_lisi"]' });
+  await row.getByRole('button', { name: /expand/i }).click();
+  const modal = page.locator('.analysis-modal');
+  await expect(modal.locator('.js-plotly-plot .legendtext')).toHaveText(['Before', 'After']);
+  await expect(modal.locator('.data-table tbody tr')).toHaveCount(3);
+  await look(page, testInfo, 'batch-mixing-before-after-expanded', 'computed', { with: '.analysis-modal' });
+  // Each cell type's two boxes stand side by side, before on the left of after.
+  const boxes = await modal.locator('.js-plotly-plot .trace.boxes path.box').evaluateAll(paths => paths.map(path => { const { left, right } = path.getBoundingClientRect(); return { left, right }; }));
+  expect(boxes).toHaveLength(6);
+  const across = [...boxes].sort((a, b) => a.left - b.left);
+  expect(across.every((box, at) => at === 0 || box.left >= across[at - 1].right)).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(modal).toBeHidden();
+});
+
+test('a correction\'s notification and the line above the results offer Carry over: it asks with every new name and one price, computes the UMAP and the clusters again beside the old, and offers to show them', async ({ page }, testInfo) => {
+  await withExampleCorrections(page);
+  const { header, region } = await openRows(page, 'compute-rows-carry');
+  expect((await act(page, 'compute.umap', { maxiter: 20, show: false })).refused).toBeUndefined();
+  expect((await act(page, 'compute.leiden', { show: false })).refused).toBeUndefined();
+  await header('integration').click();
+  const integration = region('integration');
+  await integration.getByRole('combobox', { name: 'Method', exact: true }).selectOption({ label: CORRECTION.title });
+  await integration.getByRole('combobox', { name: 'Batch fields', exact: true }).selectOption('batch');
+  await expect(integration.locator('.compute-run')).toBeEnabled();
+  await integration.locator('.compute-run').click();
+  await expect.poll(() => stateOf(page), { timeout: 120_000 }).toContainEqual([`obsm/${CORRECTION.key}`, 'ready']);
+  await idle(page);
+
+  // Its notification says what the next steps read and offers the rest; the old results say that they are out of date.
+  const said = page.locator('#notification-center .notification', { hasText: `Next steps read ${CORRECTION.key}` });
+  await expect(said.getByRole('button', { name: 'Carry over' })).toBeVisible();
+  await header('computed').click();
+  const computed = region('computed');
+  const line = computed.locator('.compute-carry');
+  await expect(line.locator('.compute-carry-line')).toHaveText(`2 from before ${CORRECTION.title}`);
+  const old = computed.locator('.compute-result[data-result="obs/leiden"]');
+  await expect(old).toHaveAttribute('data-state', /out-of-date|input-changed/);
+  await old.locator('.compute-result-header').click();
+  await expect(old.locator('.compute-result-details')).toContainText(`Carry over computes it again on ${CORRECTION.key} and keeps this one`);
+  await look(page, testInfo, 'carry-over-offered', 'computed', { with: '#notification-center' });
+  await old.locator('.compute-result-header').click();
+  const corrected = computed.locator(`.compute-result[data-result="obsm/${CORRECTION.key}"]`);
+  await corrected.locator('.compute-result-header').click();
+  await corrected.getByRole('button', { name: `Use obsm/${CORRECTION.key}` }).click();
+  await expect(page.getByRole('menuitem', { name: 'Carry over earlier results' })).toBeVisible();
+  await look(page, testInfo, 'carry-over-use-menu', 'computed', { with: '[role="menu"]' });
+  await page.keyboard.press('Escape');
+
+  // Asked first, from the line as from the notification: what is made, from what, for how long; Cancel does nothing.
+  await said.getByRole('button', { name: 'Carry over' }).click();
+  const dialog = page.getByRole('dialog', { name: `Carry over to ${CORRECTION.title}` });
+  await expect(dialog.locator('li')).toHaveText([`neighbors → neighbors_${CORRECTION.suffix}`, `X_umap_2 → X_umap_${CORRECTION.suffix}`, `leiden → leiden_${CORRECTION.suffix}`]);
+  await expect(dialog).toContainText(/Computes these 3 results again on \S+, with the options they had \((about|up to about) .+\)\./);
+  await look(page, testInfo, 'carry-over-asked', 'computed', { with: 'dialog[open]' });
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await line.getByRole('button', { name: `Carry over to ${CORRECTION.title}` }).click();
+  await dialog.getByRole('button', { name: 'Carry over' }).click();
+  await expect(line).toBeHidden();
+  await expect.poll(() => stateOf(page), { timeout: 120_000 }).toContainEqual([`obs/leiden_${CORRECTION.suffix}`, 'ready']);
+  const told = page.locator('#notification-center .notification', { hasText: `Carried over to ${CORRECTION.title}` });
+  await expect(told).toContainText('3 new results beside the old');
+  await expect(line).toBeHidden();
+  await look(page, testInfo, 'carry-over-done', 'computed', { with: '#notification-center' });
+  await told.locator('.notification-action').click();
+  await expect.poll(() => page.evaluate(() => window._cellucidState.getViewEmbeddingRef('live').key)).toBe(`X_umap_${CORRECTION.suffix}`);
+  // The old ones are there beside them.
+  expect((await stateOf(page)).map(([name]) => name)).toEqual(expect.arrayContaining(['obsm/X_umap_2', 'obs/leiden', `obsm/X_umap_${CORRECTION.suffix}`]));
+});
+
+test('the empty view\'s Make a UMAP opens UMAP priced with its chain, which runs as one run of the Neighbors row with its steps there and none in the Prepare row, and one Cancel stops it', async ({ page }, testInfo) => {
   test.setTimeout(240_000);
   const { header, region } = await openRows(page, 'compute-prepare-chain', { file: PREPARE_FIXTURE, cells: PREPARE_CELLS });
-  await page.getByRole('button', { name: 'Compute one' }).click();
+  await page.locator('#empty-view-compute').click();
   const neighbors = region('neighbors');
   await expect(header('neighbors')).toHaveAttribute('aria-expanded', 'true');
   await expect(neighbors.getByRole('combobox', { name: 'Method' })).toHaveValue('umap');
@@ -1840,7 +2196,7 @@ test('trajectory results draw their diagnostics, expand and download them with t
     await item.getByRole('button', { name: /expand/i }).click();
     const modal = page.locator('.analysis-modal');
     await expect(modal.locator('.js-plotly-plot')).toHaveCount(1);
-    await expect(modal.locator('.compute-table tbody tr')).not.toHaveCount(0);
+    await expect(modal.locator('.data-table tbody tr')).not.toHaveCount(0);
     await expect.poll(() => emptyAreas(modal)).toEqual([]);
     await look(page, testInfo, `${picture}-expanded`, 'computed', { with: '.analysis-modal' });
     const file = `${name.replace(/[^A-Za-z0-9._-]+/g, '_')}_${id}`;
@@ -1887,8 +2243,8 @@ test('trajectory results draw their diagnostics, expand and download them with t
     .filter(step => !known.includes(step.id)).map(step => [step.type, step.params?.setting ?? step.params?.domains ?? null, step.params?.value ?? (step.kind === 'outside' ? Object.fromEntries((step.params.domains ?? []).map(id => [id, [step.before?.[id], step.after?.[id]]])) : null)]), from);
   // The groups of the history the steps recorded since `from` are in, by name.
   const groupsSince = from => page.evaluate(known => {
-    const tracker = window._cellucidHistories.current().active;
-    return [...tracker.steps.values()].filter(step => !known.includes(step.id)).map(step => tracker.groups.get(step.group)?.name ?? null);
+    const history = window._cellucidHistories.current().active;
+    return [...history.steps.values()].filter(step => !known.includes(step.id)).map(step => history.groups.get(step.group)?.name ?? null);
   }, from);
   const show = paga.getByRole('button', { name: 'Show: uns/paga' });
   // Run with Show when done, PAGA drew itself: Show changes nothing and records nothing.
@@ -1940,7 +2296,7 @@ test('gene trends draw every gene, the strongest first: the heatmap scrolls and 
   // Clusters, a pseudotime from one of them, and every gene's trend along it.
   expect(await act(page, 'compute.leiden', { show: false })).not.toHaveProperty('refused');
   expect(await act(page, 'compute.dpt', { root: { field: 'leiden', category: '0' }, show: false })).not.toHaveProperty('refused');
-  expect(await act(page, 'compute.gene-trends', { pseudotime: 'dpt_pseudotime', use_mask: false, show: false })).not.toHaveProperty('refused');
+  expect(await act(page, 'compute.gene-trends', { pseudotime: 'dpt_pseudotime', use_mask: false })).not.toHaveProperty('refused');
   await idle(page);
   const name = 'varm/gene_trends_all';
   const answered = await act(page, 'compute.result', { result: name, top: 1000 });
@@ -2027,7 +2383,7 @@ test('gene trends draw every gene, the strongest first: the heatmap scrolls and 
   const modal = page.locator('.analysis-modal');
   const big = modal.locator('.js-plotly-plot');
   await expect(big).toHaveCount(1);
-  await expect(modal.locator('.compute-table tbody tr')).not.toHaveCount(0);
+  await expect(modal.locator('.data-table tbody tr')).not.toHaveCount(0);
   const expanded = await range(big);
   expect(expanded).toMatchObject({ first: 1, per: 1 });
   expect(await big.locator('.yaxislayer-above .ytick text').count(), 'every gene in view named').toBe(expanded.last);
@@ -2065,16 +2421,16 @@ test('an agent computes a pseudotime from a category and a PAGA through its tool
     const { runToolCall } = await import('/assets/js/app/agent/bridge/tool-call.js');
     const { toolIndexOf, mcpToolsOf } = await import('/assets/js/app/agent/bridge/mcp-tools.js');
     const { catalogDocument } = await import('/assets/js/app/actions/catalog.js');
-    const { resultDataOf } = await import('/assets/js/app/agent/bridge/mcp-content.js');
+    const { resultValueOf } = await import('/assets/js/app/agent/bridge/mcp-content.js');
     const { RESULT_DATA_TAGS } = await import('/assets/js/app/agent/bridge/relay-protocol.js');
     const actions = getActions();
     const tools = toolIndexOf(getActionCatalog());
     const call = async (name, args) => {
       const { result } = await runToolCall({ actions, tools, name, args, agent: 'Claude', turn: 'turn-trajectory', connection: { id: 'trajectory', kind: 'chat' }, signal: null });
       const text = result.content.find(item => item.type === 'text')?.text ?? '';
-      const data = resultDataOf(text);
+      const data = resultValueOf(text);
       const after = data === null ? '' : text.slice(text.indexOf(RESULT_DATA_TAGS.close) + RESULT_DATA_TAGS.close.length);
-      return { isError: result.isError, text, data: data === null ? null : JSON.parse(data), after };
+      return { isError: result.isError, text, data, after };
     };
     const summariesOnly = on => window._cellucidUi.agents.dataStore.setSummariesOnly(window._cellucidHistories.current().dataset.id, on);
     // The category the agent names: the first of the cell types, as the reads list them.
@@ -2131,15 +2487,15 @@ test('an agent reads every trajectory result as numbers and sees it in a picture
     const { getActions, getActionCatalog } = await import('/assets/js/app/actions/index.js');
     const { runToolCall } = await import('/assets/js/app/agent/bridge/tool-call.js');
     const { toolIndexOf } = await import('/assets/js/app/agent/bridge/mcp-tools.js');
-    const { resultDataOf } = await import('/assets/js/app/agent/bridge/mcp-content.js');
+    const { resultValueOf } = await import('/assets/js/app/agent/bridge/mcp-content.js');
     const actions = getActions();
     const tools = toolIndexOf(getActionCatalog());
     const out = {};
     const call = async (step, name, args = {}) => {
       const { result } = await runToolCall({ actions, tools, name, args, agent: 'Claude', turn: 'turn-trajectories', connection: { id: 'trajectories', kind: 'chat' }, signal: null });
       const text = result.content.find(item => item.type === 'text')?.text ?? '';
-      const data = resultDataOf(text);
-      out[step] = { isError: result.isError, text: text.slice(0, 600), data: data === null ? null : JSON.parse(data), images: result.content.filter(item => item.type === 'image').map(item => item.data) };
+      const data = resultValueOf(text);
+      out[step] = { isError: result.isError, text: text.slice(0, 600), data, images: result.content.filter(item => item.type === 'image').map(item => item.data) };
       return out[step];
     };
     const picture = step => call(step, 'view_picture', { width: 320, height: 240, legend: false });
@@ -2201,12 +2557,13 @@ test('an agent reads every trajectory result as numbers and sees it in a picture
 
 test('a reference named by a link is priced once it opens: Run stays on, and the line says so; a sample opens, its line one short line and its title behind the (i)', async ({ page }, testInfo) => {
   const { header, region } = await openRows(page, 'compute-rows-reference-link');
-  await header('reference').click();
-  const row = region('reference');
+  await header('cell-types').click();
+  const row = region('cell-types');
+  await row.getByRole('combobox', { name: 'Method', exact: true }).selectOption('ingest');
   const name = row.getByRole('textbox', { name: 'Reference' });
   // None named yet: the field says what it stands for on one line, at either width.
   await expect(name).toHaveValue('');
-  await look(page, testInfo, 'reference-empty', 'reference');
+  await look(page, testInfo, 'reference-empty', 'cell-types');
   const asked = [];
   page.on('request', request => {
     if (new URL(request.url()).hostname === 'reference.example') asked.push(request.url());
@@ -2223,20 +2580,24 @@ test('a reference named by a link is priced once it opens: Run stays on, and the
   await expect(status).toHaveAttribute('title', /\S/);
   await expect(row.locator('.compute-run')).toBeEnabled();
   expect(asked, 'nothing of the link is read before its run').toEqual([]);
-  await look(page, testInfo, 'reference-link', 'reference');
+  await look(page, testInfo, 'reference-link', 'cell-types');
 
   // A sample opens from the form: its line is of a known length (its cells, never its title, which is unbounded) and
   // stays on one line at either width; the title (the catalog's name of the sample) is behind the line's (i).
   await name.fill('current-ui');
   await name.press('Tab');
   const line = row.locator('.reference-field .status-line');
-  await expect(row.locator('.reference-field .status-line-detail')).toContainText('current-ui:');
-  await expect(line).not.toContainText('current-ui');
+  await expect(row.locator('.reference-field .status-line-detail')).toContainText('Current UI fixture:');
+  await expect(line).not.toContainText('Current UI fixture');
   await expect(line).toHaveAttribute('data-tone', 'muted');
-  await look(page, testInfo, 'reference-open', 'reference');
+  await look(page, testInfo, 'reference-open', 'cell-types');
+  // Its latent space holds no loadings to project cells with: the form names none, as the run computes PCA first.
+  await row.getByRole('button', { name: 'More options' }).click();
+  await expect(row.getByRole('combobox', { name: 'Reference components' }).locator('option')).toHaveText(['Automatic: computes one']);
+  await row.getByRole('button', { name: 'More options' }).click();
   await row.getByRole('button', { name: 'About the reference named' }).click();
   await expect(page.getByRole('dialog', { name: 'About the reference named' })).toBeVisible();
-  await look(page, testInfo, 'reference-open-detail', 'reference', { with: '.info-tooltip:not([hidden])' });
+  await look(page, testInfo, 'reference-open-detail', 'cell-types', { with: '.info-tooltip:not([hidden])' });
   await page.keyboard.press('Escape');
 
   // A mapping onto it ends (its reference shares no gene with this page's dataset, so the run's end is played as
@@ -2250,12 +2611,12 @@ test('a reference named by a link is priced once it opens: Run stays on, and the
     references.keepLast(lease, { dataset });
     lease.release();
   }, String(id ?? ''));
-  const letGo = row.getByRole('button', { name: 'Let go of current-ui' });
+  const letGo = row.getByRole('button', { name: 'Let go of Current UI fixture' });
   await expect(letGo).toBeVisible();
   await expect(line).not.toHaveText(openLine);
-  await expect(line).not.toContainText('current-ui');
-  await expect(row.locator('.reference-field .status-line-detail')).toContainText('current-ui:');
-  await look(page, testInfo, 'reference-kept', 'reference');
+  await expect(line).not.toContainText('Current UI fixture');
+  await expect(row.locator('.reference-field .status-line-detail')).toContainText('Current UI fixture:');
+  await look(page, testInfo, 'reference-kept', 'cell-types');
   // Let go: the page holds it no more; the form, which names it, still does.
   await letGo.click();
   await expect(letGo).toBeHidden();

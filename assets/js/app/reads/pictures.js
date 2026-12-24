@@ -39,9 +39,12 @@ import { formatCount } from '../../utils/format-units.js';
 
 /**
  * A plot an owner resolved a read's target to. `stale`, `reasons`: whether
- * the result it draws is out of date, and why; `marks`: what one mark of the
+ * the result it draws is out of date, and why; `otherVersion`: what is said
+ * of one another version of Cellucid computed (`app/compute/other-version.js`),
+ * else null; `marks`: what one mark of the
  * plot stands for when the owner knows it before the values are read (a
- * diagnostic's), else null (the drawing's plot type says it); `numbers`:
+ * diagnostic's), else null (the drawing's plot type says it); `colors`: the
+ * categories it draws in the colors of their fields' legends; `numbers`:
  * the tool that reads the plot's numbers, which a refusal names; `file`:
  * the name its image and table files are written under (without
  * extension), as the person's buttons write them; `drawing(signal)`: the
@@ -54,8 +57,10 @@ import { formatCount } from '../../utils/format-units.js';
  *   of: Record<string, unknown>,
  *   stale: boolean,
  *   reasons: string[],
+ *   otherVersion: {words: string, reason: string}|null,
  *   notes: string[],
  *   marks: 'cells'|'groups'|null,
+ *   colors: Array<{field: string, names: string[]}>,
  *   numbers: string,
  *   file: string,
  *   drawing: (signal: AbortSignal|null) => Promise<{
@@ -83,6 +88,9 @@ import { formatCount } from '../../utils/format-units.js';
  * @typedef {{
  *   draw: (drawing: PlotDrawing,
  *     options: {width: number, height: number, format: 'png'|'svg', signal: AbortSignal|null}) => Promise<Blob>,
+ *   file: (drawing: PlotDrawing, options: {format: 'png'|'svg'|'pdf',
+ *     size: import('../analysis/shared/plot-file-size.js').PlotFileSize, title: string, otherVersion: PlotTarget['otherVersion'],
+ *     signal: AbortSignal|null}) => Promise<import('../analysis/shared/plot-file-size.js').PlotFile>,
  *   marksOf: (plotType: string) => Promise<'cells'|'groups'>,
  * }} PictureEngine
  */
@@ -105,7 +113,7 @@ export function plotTargetKind(params, type) {
   if (named.length !== 1) {
     throw new ActionRefused(
       `${named.length === 0 ? 'Name the plot' : 'Name one plot'}: analysis (and in) for an analysis's plot, or result (and diagnostic, pick) for a computed result's diagnostic.`,
-      { code: 'bad-target', type },
+      { code: 'picture-one-plot', type },
     );
   }
   const [kind] = named;
@@ -115,7 +123,7 @@ export function plotTargetKind(params, type) {
       kind === 'analysis'
         ? `${stray.join(' and ')} ${stray.length === 1 ? 'chooses' : 'choose'} a computed result's diagnostic; an analysis's plot is named by analysis and in.`
         : `in names where an analysis is; a computed result's diagnostic is named by result, diagnostic and pick.`,
-      { code: 'bad-target', type },
+      { code: 'picture-target-mixed', type },
     );
   }
   return kind;
@@ -150,7 +158,9 @@ export function createPictureReads({ definition, analysisTarget, diagnosticTarge
   function ownerOf(kind) {
     const owner = kind === 'analysis' ? analysisTarget() : diagnosticTarget();
     if (owner === null) {
-      throw new ActionRefused(kind === 'analysis' ? 'The analyses are not loaded on this page yet.' : 'Compute is not on this page.', { code: 'unavailable', type: definition.type });
+      const { type } = definition;
+      if (kind === 'analysis') throw new ActionRefused('The analyses are not loaded on this page yet.', { code: 'analyses-not-loaded', type });
+      throw new ActionRefused('Compute is not on this page.', { code: 'compute-not-on-page', type });
     }
     return owner;
   }
@@ -158,7 +168,7 @@ export function createPictureReads({ definition, analysisTarget, diagnosticTarge
   /** Refused before it is drawn: a plot of single cells while the dataset is set to names and summaries only. */
   function refuseCells(target, marks, meta) {
     if (meta?.summariesOnly === true && marks === 'cells') {
-      throw new ActionRefused(cellPictureRefusal(definition, target.numbers), { code: 'summaries-only', type: definition.type });
+      throw new ActionRefused(cellPictureRefusal(definition, target.numbers), { code: 'picture-summaries-only', type: definition.type });
     }
   }
 

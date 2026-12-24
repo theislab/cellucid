@@ -36,14 +36,15 @@
  * **The history.** An action may belong to a host's **turn** (`turn`, its id,
  * and `turnLabel`, what it was asked to do; both null otherwise): every step
  * of one turn is undone together in the State panel, as an agent's turn is.
- * Whenever the history changes (a step, a move, an edit, a tracker, a loaded
+ * Whenever the history changes (a step, a move, an edit, a history, a loaded
  * session) the viewer sends `history_changed`, saying what kind of change it
  * was and where the history now stands, so a host keeps a current account of
  * it without asking; a host reads the history itself with the history's read
  * actions. A host pushes a session file into the viewer with `load_session`
  * (a binary frame, the file as its body), answered by `session_loaded` (the
- * tracker shown and its head) or a `command_error`; the file's trackers are
- * added beside the person's own.
+ * history shown and its head) or a `command_error`; the file's histories are
+ * added beside the person's own, or (`replay`) the steps of one are replayed
+ * on the dataset shown, which need not be the one they were recorded on.
  *
  * A binary frame, either way, is a little-endian uint32 header length, that
  * many bytes of UTF-8 JSON header, then the body (`encodeViewerBinaryFrame`).
@@ -108,7 +109,10 @@
  * connection may use them, answered by `agent_tools` (binary: the MCP tools
  * as UTF-8 JSON); `agent_call` runs one, answered by exactly one
  * `agent_result` (binary: the MCP tool result as UTF-8 JSON, an error
- * included); while the person is asked about a call the viewer sends
+ * included). While a call runs the viewer sends `agent_progress` as what it
+ * is doing changes (`message`: the words of the cards the person sees), and
+ * now and then without news, so a long call is never silent;
+ * while the person is asked about a call it sends
  * `agent_asking` (the card's question in one sentence, `message`, and what
  * makes it cost, `detail`) and then `agent_answered`; `agent_answer`
  * answers that question from the agent's app (the person answered an MCP
@@ -116,28 +120,48 @@
  * The tool list never changes with the person's settings (the agent is told
  * them after its results), so no event says it changed.
  *
- * `GET /_cellucid/protocol` names the channel and lists every command the
- * host may send, which of them it sends as binary frames, and every event
- * type it accepts (`viewerProtocolDocument`): the viewer is loaded from
- * www.cellucid.com without pinning a build, so a viewer newer than the host
- * package is normal, and it sends only events the host lists.
+ * `GET /_cellucid/protocol` says the number of the host's protocol, names the
+ * channel, and lists every command the host may send and every event type it
+ * accepts (`viewerProtocolDocument`). The viewer is loaded from
+ * www.cellucid.com without pinning a build, so it is often of another release
+ * than the host package. Two numbers that differ (`VIEWER_PROTOCOL_SCHEMA`)
+ * end it there, before any other frame, with the side to update named. Under
+ * one number a side may still know more commands or events: a viewer sends
+ * only the events the host lists.
  *
  * Python (`cellucid.jupyter._wire`) and R read the same declarations from
  * `tests/fixtures/viewer-protocol.json`, which is this module's document byte
  * for byte (`viewerProtocolJson()`).
  *
+ * A message that breaks the protocol is refused with a `ContractError` whose
+ * code names the rule (`protocol-…`, one of `VIEWER_REFUSAL_CODES`); its
+ * words say what to send instead.
+ *
  * @module data/viewer-protocol
  */
 
 import { HOST_LITTLE_ENDIAN as HOST_IS_LITTLE_ENDIAN } from '../formats/io/byte-order.js';
+import { ContractError, InternalError } from '../utils/errors.js';
 import { formatCountOf } from '../utils/format-units.js';
 import { allocateTypedArray } from '../utils/large-arrays.js';
 import { HEX_COLOR, isHexColor } from '../utils/hex-color.js';
 import { hexOfByteArray } from '../utils/byte-text.js';
 import { upperFirst } from '../utils/text-case.js';
 
-/** The document's version: a reader of `viewer-protocol.json` checks it. */
-export const VIEWER_PROTOCOL_SCHEMA = 5;
+/**
+ * The number of this protocol. Both sides compare it before they speak: the
+ * host says its own in `GET /_cellucid/protocol`, the viewer its own in
+ * `hello`.
+ *
+ * Raise it with every change of a frame that exists: a key or a word added,
+ * removed or renamed, or one that means something else. A frame is checked
+ * exactly on the other side, so any of these closes the channel of a person
+ * whose package and page are of different releases. A new command or event
+ * needs no new number, because the lists of `viewerProtocolDocument` tell it.
+ * cellucid-python's `scripts/sweep_versions.py` compares the declarations
+ * with the last release's and fails when one changed under the same number.
+ */
+export const VIEWER_PROTOCOL_SCHEMA = 6;
 
 /** Where the channel is, relative to the server's base address. */
 export const VIEWER_CHANNEL_PATH = '_cellucid/ws';
@@ -162,46 +186,55 @@ export const VIEWER_PAGE_PARAMETERS = Object.freeze(['viewer', 'viewerId', 'view
  *   Dataset box and the dataset list ("R data");
  * - `language`: the language its steps in the history are labeled with
  *   (`python`, `r`);
+ * - `restart`: what else to restart for an updated package to be the one in
+ *   use ("the kernel"), or null when opening the viewer again does it;
+ * - `newestAtStart`: whether an AI app starts it, on the newest release each
+ *   time it can fetch one: starting the app again is then the update;
  * - `reopen`: one sentence that says how to open the viewer again.
  *
  * `jupyter`: a Python notebook kernel (`show_anndata()`, `cellucid.Widget`,
  * an `AnnDataViewer` or `serve_anndata()` in a notebook); `python`: a Python
  * script or session outside a notebook (`AnnDataViewer`, `serve_anndata()`);
- * `cellucid-serve`: the `cellucid serve` command; `cellucid-mcp`: `cellucid
- * mcp --open`, an agent app's local MCP server; `r`: an R session
+ * `cellucid-serve`: the `cellucid serve` command; `cellucid-replay`:
+ * `cellucid replay` and `cellucid.replay()`; `cellucid-mcp`: `cellucid
+ * mcp`, the local server an AI app starts; `r`: an R session
  * (`cellucid_view()`, `cellucid_serve()`, in a notebook too); `r-mcp`: R's
  * `cellucid_mcp(open = …)`, an agent app's local MCP server.
  */
 export const VIEWER_HOST_RUNTIMES = Object.freeze({
   jupyter: Object.freeze({
-    name: 'the notebook', label: 'Jupyter', language: 'python',
+    name: 'the notebook', label: 'Jupyter', language: 'python', restart: 'the kernel', newestAtStart: false,
     reopen: 'Run the notebook cell that opened it again.',
   }),
   python: Object.freeze({
-    name: 'the Python session', label: 'Python', language: 'python',
+    name: 'the Python session', label: 'Python', language: 'python', restart: 'Python', newestAtStart: false,
     reopen: 'Open it again from Python.',
   }),
   'cellucid-serve': Object.freeze({
-    name: 'the cellucid serve command', label: 'cellucid serve', language: 'python',
+    name: 'the cellucid serve command', label: 'cellucid serve', language: 'python', restart: null, newestAtStart: false,
     reopen: 'Run cellucid serve again.',
   }),
+  'cellucid-replay': Object.freeze({
+    name: 'the cellucid replay', label: 'cellucid replay', language: 'python', restart: null, newestAtStart: false,
+    reopen: 'Run the replay again.',
+  }),
   'cellucid-mcp': Object.freeze({
-    name: 'the agent app\'s cellucid mcp server', label: 'cellucid mcp', language: 'python',
-    reopen: 'Restart the cellucid mcp server in the agent app.',
+    name: 'the AI app\'s Cellucid', label: 'cellucid mcp', language: 'python', restart: null, newestAtStart: true,
+    reopen: 'Ask the AI app to open the dataset again.',
   }),
   r: Object.freeze({
-    name: 'the R session', label: 'R', language: 'r',
+    name: 'the R session', label: 'R', language: 'r', restart: 'R', newestAtStart: false,
     reopen: 'Run cellucid_view() or cellucid_serve() again.',
   }),
   'r-mcp': Object.freeze({
-    name: 'the agent app\'s cellucid_mcp() server', label: 'cellucid_mcp()', language: 'r',
-    reopen: 'Restart the cellucid_mcp() server in the agent app.',
+    name: 'the AI app\'s cellucid_mcp() server', label: 'cellucid_mcp()', language: 'r', restart: null, newestAtStart: false,
+    reopen: 'Restart the cellucid_mcp() server in the AI app.',
   }),
 });
 
 /** The viewer's words for its host before the host said what it is. */
 export const VIEWER_HOST_UNKNOWN = Object.freeze({
-  name: 'the program serving this viewer', label: null, language: null,
+  name: 'the program serving this viewer', label: null, language: null, restart: null, newestAtStart: false,
   reopen: 'Open it again from where it was opened.',
 });
 
@@ -210,12 +243,12 @@ export const VIEWER_HOST_UNKNOWN = Object.freeze({
  * or the neutral ones for null.
  *
  * @param {string|null} runtime
- * @returns {{name: string, label: string|null, language: 'python'|'r'|null, reopen: string}}
+ * @returns {{name: string, label: string|null, language: 'python'|'r'|null, restart: string|null, newestAtStart: boolean, reopen: string}}
  */
 export function viewerHostWords(runtime) {
   if (runtime === null) return VIEWER_HOST_UNKNOWN;
   if (!Object.hasOwn(VIEWER_HOST_RUNTIMES, runtime)) {
-    throw new TypeError(`A viewer host runtime is one of ${Object.keys(VIEWER_HOST_RUNTIMES).join(', ')}`);
+    throw viewerRefusal('protocol-host-runtime', `A viewer host runtime is one of ${Object.keys(VIEWER_HOST_RUNTIMES).join(', ')}`);
   }
   return VIEWER_HOST_RUNTIMES[runtime];
 }
@@ -226,8 +259,21 @@ export function viewerHostSentenceName(runtime) {
   return upperFirst(name);
 }
 
+/**
+ * Whether the viewer is the page of a server an agent app runs
+ * (`cellucid mcp`), in which the agent opens what it is asked for: that
+ * server's file, another by its path, a sample, a link. A session asked of
+ * such a page, or loaded into it, is of what is open there; any other host's
+ * is of the dataset the host serves.
+ *
+ * @param {string|null} runtime
+ */
+export function agentOpensDatasets(runtime) {
+  return runtime === 'cellucid-mcp';
+}
+
 /** The viewer's first frame, and the host's answer to it. */
-export const VIEWER_HELLO_FIELDS = Object.freeze(['type', 'viewerId', 'viewerToken']);
+export const VIEWER_HELLO_FIELDS = Object.freeze(['type', 'viewerId', 'viewerToken', 'schema']);
 export const VIEWER_WELCOME_FIELDS = Object.freeze(['type']);
 
 /**
@@ -248,8 +294,11 @@ export const VIEWER_CLOSE_CODES = Object.freeze({
  * `color.by`) with `params`, a JSON object the action's parameter schema
  * checks, as part of the host's turn `turn` (its id) labeled `turnLabel`, or
  * of none (both null); answered by an `action_result` or a `command_error`
- * with the same `requestId`. `requestSessionBundle`: the history as a
- * `.cellucid-session` file (format 4), answered by a `session_bundle` or a
+ * with the same `requestId`. `take_files`: sent just before the `action` of
+ * its `requestId`: the files that action writes go to the host, each as an
+ * `action_file` before the answer, in place of the browser's downloads.
+ * `requestSessionBundle`: the history as a
+ * `.cellucid-session` file (format 5), answered by a `session_bundle` or a
  * `command_error`. `freeze`: the host stopped; keep the last complete view.
  */
 export const VIEWER_COMMAND_FIELDS = Object.freeze({
@@ -258,6 +307,7 @@ export const VIEWER_COMMAND_FIELDS = Object.freeze({
   requestSessionBundle: Object.freeze(['type', 'requestId']),
   freeze: Object.freeze(['type']),
   action: Object.freeze(['type', 'requestId', 'action', 'params', 'turn', 'turnLabel']),
+  take_files: Object.freeze(['type', 'requestId']),
   agent_list: Object.freeze(['type', 'requestId', 'connection']),
   agent_call: Object.freeze(['type', 'requestId', 'tool', 'args', 'agent', 'connection']),
   agent_cancel: Object.freeze(['type', 'requestId']),
@@ -268,9 +318,10 @@ export const VIEWER_COMMAND_FIELDS = Object.freeze({
  * The keys of an agent command's `connection`: `id`, the local connection
  * (one MCP session of one app: letters, digits, `_` and `-`, at most 64),
  * which the person's "allow for this connection" keys on; `client`, the
- * app's own name (`clientInfo.name`), or null.
+ * app's own name (`clientInfo.name`), or null; `summariesOnly`, whether the
+ * person started that server so that its agent sees names and summaries only.
  */
-export const VIEWER_AGENT_CONNECTION_FIELDS = Object.freeze(['id', 'client']);
+export const VIEWER_AGENT_CONNECTION_FIELDS = Object.freeze(['id', 'client', 'summariesOnly']);
 export const VIEWER_AGENT_CONNECTION_ID_PATTERN = '^[A-Za-z0-9_-]{1,64}$';
 const AGENT_CONNECTION_ID = new RegExp(VIEWER_AGENT_CONNECTION_ID_PATTERN);
 
@@ -283,15 +334,26 @@ const AGENT_CONNECTION_ID = new RegExp(VIEWER_AGENT_CONNECTION_ID_PATTERN);
  * (and list indices) leading to it in `params`, its last key one `params`
  * does not hold (the array fills it). The body is each array's elements,
  * little-endian, one after another. `load_session`: a `.cellucid-session`
- * file (format 4) to load into the viewer's history, beside the person's own
- * trackers; `name` is the file's name (a loaded tracker names the file it came
+ * file (format 5) to load into the viewer's history, beside the person's own
+ * histories; `name` is the file's name (a loaded history names the file it came
  * from) and the body is the file, answered by a `session_loaded` or a
- * `command_error` with the same `requestId`.
+ * `command_error` with the same `requestId`. With `replay`
+ * (`VIEWER_SESSION_REPLAY_FIELDS`, null for a load) the steps of one of its
+ * histories are applied again on the dataset shown, by name, in a new
+ * history: what a person does with Replay a session file here.
  */
 export const VIEWER_BINARY_COMMAND_HEADER_FIELDS = Object.freeze({
   action: Object.freeze(['type', 'requestId', 'action', 'params', 'turn', 'turnLabel', 'arrays']),
-  load_session: Object.freeze(['type', 'requestId', 'name']),
+  load_session: Object.freeze(['type', 'requestId', 'name', 'replay']),
 });
+
+/**
+ * The keys of a `load_session`'s `replay`: the file's history and its branch,
+ * each by name or id (null: its history shown, its main branch), and the
+ * names to use in place of recorded ones (`mapping`, as the action
+ * `history.replay` takes it, a list left out being empty; null: none).
+ */
+export const VIEWER_SESSION_REPLAY_FIELDS = Object.freeze(['history', 'branch', 'mapping']);
 
 /** The keys of one entry of a binary `action`'s `arrays`. */
 export const VIEWER_ACTION_ARRAY_FIELDS = Object.freeze(['path', 'type', 'length']);
@@ -304,7 +366,12 @@ export const VIEWER_ACTION_ARRAY_FIELDS = Object.freeze(['path', 'type', 'length
  * dataset that stores none). It is sent once: an embedding shown later is
  * no event. `command_error`: a command the viewer did not carry
  * out, the `requestId` it named (null for one that names none) and why
- * (`reason`, one sentence a person can act on). `data_mapping`: the data
+ * (`reason`, one sentence a person can act on), the rule it broke (`code`:
+ * the refusal's own code, such as an action's `no-such-field` or the
+ * protocol's `protocol-action-type`; null when the failure names none) and
+ * the kind of refusal (`kind`: an action refusal's kind, such as `no-target`,
+ * `ACTION_REFUSAL_KINDS`; null when it has none); a host tells refusals apart
+ * by `code` and acts on `kind`, never on the words. `data_mapping`: the data
  * mapping the viewer shows, sent when a dataset opens and whenever it
  * changes, and why it is what it is (`origin`; `notebook` for a host's
  * `mapping.set`). `color_by`: the field the viewer colors by now
@@ -321,12 +388,13 @@ export const VIEWER_ACTION_ARRAY_FIELDS = Object.freeze(['path', 'type', 'length
  * of a snapshot, and the host dataset they describe (`dataset`; null: the
  * viewer shows another dataset, and `items` is empty). `history_changed`: the
  * history changed (`kind`, one of `VIEWER_HISTORY_CHANGE_KINDS`), and where it
- * stands now: the tracker in use (`tracker`, its id), the step shown
+ * stands now: the history in use (`history`, its id), the step shown
  * (`head`), the step the change made or concerns (`step`; null when none),
  * and the active branch (`branch`, its id; null while the history names
  * none). `session_loaded`: the session file of `load_session` `requestId` is
- * loaded: the tracker now shown (`tracker`, `{id, name}`) and its step shown
- * (`head`).
+ * loaded or replayed: the history now shown (`history`, `{id, name}`), its
+ * step shown (`head`) and, of a replay, what became of every step (`report`,
+ * the report of the action `history.replay`; null for a load).
  */
 export const VIEWER_EVENT_FIELDS = Object.freeze({
   hover: Object.freeze(['type', 'cell', 'position']),
@@ -336,13 +404,14 @@ export const VIEWER_EVENT_FIELDS = Object.freeze({
   debug_snapshot: Object.freeze([
     'type', 'requestId', 'ts', 'locationHref', 'origin', 'serverUrl', 'connected', 'userAgent',
   ]),
-  command_error: Object.freeze(['type', 'command', 'requestId', 'reason']),
+  command_error: Object.freeze(['type', 'command', 'requestId', 'reason', 'code', 'kind']),
   data_mapping: Object.freeze(['type', 'origin', 'mapping']),
   color_by: Object.freeze(['type', 'field', 'source', 'symbol', 'cells_read']),
   result_removed: Object.freeze(['type', 'epoch', 'revision', 'kind', 'id']),
   results: Object.freeze(['type', 'epoch', 'dataset', 'revision', 'nObs', 'items']),
-  history_changed: Object.freeze(['type', 'kind', 'tracker', 'head', 'step', 'branch']),
-  session_loaded: Object.freeze(['type', 'requestId', 'tracker', 'head']),
+  history_changed: Object.freeze(['type', 'kind', 'history', 'head', 'step', 'branch']),
+  session_loaded: Object.freeze(['type', 'requestId', 'history', 'head', 'report']),
+  agent_progress: Object.freeze(['type', 'requestId', 'message']),
   agent_asking: Object.freeze(['type', 'requestId', 'message', 'detail']),
   agent_answered: Object.freeze(['type', 'requestId', 'allowed']),
 });
@@ -351,13 +420,13 @@ export const VIEWER_EVENT_FIELDS = Object.freeze({
  * What a `history_changed` says changed: a step was recorded (`step`), the
  * step shown moved (`moved`: undo, redo, a jump, another branch), the
  * history's structure was edited (`edited`: a rename, a note, a bookmark, a
- * delete, a restore, …), a tracker was started, used, renamed or removed
- * (`tracker`), or a session file was loaded (`loaded`).
+ * delete, a restore, …), a history was started, used, renamed or removed
+ * (`history`), or a session file was loaded (`loaded`).
  */
-export const VIEWER_HISTORY_CHANGE_KINDS = Object.freeze(['step', 'moved', 'edited', 'tracker', 'loaded']);
+export const VIEWER_HISTORY_CHANGE_KINDS = Object.freeze(['step', 'moved', 'edited', 'history', 'loaded']);
 
-/** The keys of a `session_loaded`'s `tracker`. */
-export const VIEWER_SESSION_LOADED_TRACKER_FIELDS = Object.freeze(['id', 'name']);
+/** The keys of a `session_loaded`'s `history`. */
+export const VIEWER_SESSION_LOADED_HISTORY_FIELDS = Object.freeze(['id', 'name']);
 
 /**
  * Every event the viewer sends as a binary frame, with the exact keys of its
@@ -371,14 +440,21 @@ export const VIEWER_SESSION_LOADED_TRACKER_FIELDS = Object.freeze(['id', 'name']
  * `{id, label}`, or null, and `unrecorded` why a change made no step (a key
  * of `VIEWER_ACTION_UNRECORDED`), null when it made one and for an action
  * that is no change (a read, a move of the history, an act outside the
- * state). The outcome travels in a body because a read's result (a picture
+ * state); `said` what the viewer understood by the names it was given, a
+ * sentence each (a gene by another name of it: `"PD-1" is "PDCD1" in this
+ * dataset.`), none for most. The outcome travels in a body because a read's result (a picture
  * of a view, the values of many cells) is as large as it asks for.
+ * `action_file`: a file the action of `requestId` wrote for the host that
+ * asked for it (`take_files`): the body is its bytes, `name` the name the
+ * app gives it (a file name, never a path). Every one comes before the
+ * action's answer.
  */
 export const VIEWER_BINARY_EVENT_HEADER_FIELDS = Object.freeze({
   selection: Object.freeze(['type', 'source']),
   session_bundle: Object.freeze(['type', 'requestId']),
   result: Object.freeze(['type', 'epoch', 'revision', 'kind', 'id', 'nObs', 'meta', 'cells', 'values']),
-  action_result: Object.freeze(['type', 'requestId', 'step', 'unrecorded']),
+  action_result: Object.freeze(['type', 'requestId', 'step', 'unrecorded', 'said']),
+  action_file: Object.freeze(['type', 'requestId', 'name']),
   agent_tools: Object.freeze(['type', 'requestId']),
   agent_result: Object.freeze(['type', 'requestId']),
 });
@@ -393,7 +469,7 @@ export const VIEWER_ACTION_STEP_FIELDS = Object.freeze(['id', 'label']);
  * (`viewer.color_by(...): …`): it was so already (`unchanged`); it put back
  * what the step just before it changed, which is taken out (`retracted`);
  * the History settings leave this kind of change out (`off`); recording is
- * paused (`paused`); another tracker was shown meanwhile (`elsewhere`); the
+ * paused (`paused`); another history was shown meanwhile (`elsewhere`); the
  * dataset's history has not started (`no-history`). The one closed set:
  * an agent is told the same reasons (`agent/bridge/mcp-content.js`
  * `UNRECORDED_NOTES`), and cellucid-python and cellucid-r keep these
@@ -404,7 +480,7 @@ export const VIEWER_ACTION_UNRECORDED = Object.freeze({
   retracted: 'it put back what the step just before it changed, so that step was taken out and no step was recorded.',
   off: 'done, but the History settings do not record this kind of change, so no step was recorded and Undo does not take it back.',
   paused: 'done, but the history\'s recording is paused, so no step was recorded and Undo does not take it back.',
-  elsewhere: 'done, but another tracker of the history was shown meanwhile, so no step was recorded.',
+  elsewhere: 'done, but another history was shown meanwhile, so no step was recorded.',
   'no-history': 'done, but the dataset\'s history has not started yet, so no step was recorded.',
 });
 
@@ -441,6 +517,17 @@ export function isViewerResultEpoch(value) {
  *   null when every cell is.
  * - `subset`: the cells the viewer opened (id `open`), with the open set's
  *   `digest` (`data/cell-identity.js`); cells null when every cell is.
+ * - `names`: what the person calls columns of the dataset's `obs` and
+ *   categories of them (id `names`): `columns`, `{key, name}` each; `categories`,
+ *   `{column, category, name}` each, every column and category by the
+ *   dataset's own name (a label's text); and where the history that calls
+ *   them so stands (`history`, `branch`, `step`), which the object's record of
+ *   the renames names. Both lists are empty when nothing is renamed. No cells
+ *   (count 0), no values.
+ * - `unsent`: what the viewer holds of the dataset and does not send, named
+ *   as the page finds it (id `obs/leiden`, `obsm/X_umap`), with the `reason`
+ *   (`VIEWER_UNSENT_REASONS`), so a pull says what it did not write. No cells
+ *   (count 0), no values.
  */
 export const VIEWER_RESULT_META_FIELDS = Object.freeze({
   highlight: Object.freeze(['label', 'tool', 'pageId', 'pageName', 'color', 'enabled']),
@@ -449,19 +536,28 @@ export const VIEWER_RESULT_META_FIELDS = Object.freeze({
   geneSet: Object.freeze(['name', 'description', 'genes', 'symbols', 'origin']),
   visibility: Object.freeze([]),
   subset: Object.freeze(['digest']),
+  names: Object.freeze(['history', 'branch', 'step', 'columns', 'categories']),
+  unsent: Object.freeze(['reason']),
 });
+
+/**
+ * Why the viewer does not send what an `unsent` result names: a computed obs
+ * column whose values are not in this browser (`no-values`), a computed
+ * element that is no column of `obs` (`not-obs`). A session holds each.
+ */
+export const VIEWER_UNSENT_REASONS = Object.freeze(['no-values', 'not-obs']);
 
 /** The tools a highlight group is made with (`meta.tool`). */
 export const VIEWER_HIGHLIGHT_TOOLS = Object.freeze([
-  'annotation', 'category', 'combined', 'knn', 'lasso', 'proximity', 'range',
+  'annotation', 'box', 'category', 'combined', 'knn', 'lasso', 'proximity', 'range',
 ]);
 
 /**
  * Who made a field or gene set: the person (`user`), a computation
  * (`computed`: an obs column a Compute method wrote, a Gene signature's
- * scores among them, its id the key the page finds it by, `obs/<key>`), a
- * marker genes result (`markers`), or a host (`notebook`: pushed with its
- * `field.push` or `gene-set.save` action).
+ * scores among them, its id the key the page finds it by, `obs/<key>`; a
+ * gene set one was scored by), a marker genes result (`markers`), or a host
+ * (`notebook`: pushed with its `field.push` or `gene-set.save` action).
  */
 export const VIEWER_RESULT_ORIGINS = Object.freeze(['computed', 'markers', 'notebook', 'user']);
 
@@ -495,11 +591,95 @@ export const VIEWER_DATA_MAPPING_ORIGINS = Object.freeze([
 ]);
 
 /**
+ * Every code the page refuses part of the viewer protocol by, sorted: a frame,
+ * a command or an event that breaks a rule of this module (`protocol-…`), and
+ * what the viewer host is handed or answered (`host-…`,
+ * `viewer-host-source.js`), and a record whose keys or type are not the
+ * protocol's (`record-keys`, `record-type`, as `utils/exact-record.js`
+ * refuses them). The document lists them (`refusalCodes`), and
+ * cellucid-python and cellucid-r refuse the same frame by the same code; a
+ * rule only they check has a code of theirs (their `refusal_codes.json`). A
+ * new refusal adds its code here: `viewerRefusal` refuses a code this list
+ * does not hold. `host-other-release` is the one the page says to the person
+ * (`viewerOtherRelease`, `viewer-channel.js`).
+ */
+export const VIEWER_REFUSAL_CODES = Object.freeze([
+  'host-action-file', 'host-action-handler', 'host-action-handler-twice', 'host-action-unrecorded', 'host-action-unrecorded-step',
+  'host-agent-handler', 'host-agent-handler-twice',
+  'host-cell-identity-provider', 'host-channel-end-callback', 'host-channel-path',
+  'host-channel-reopen-callback', 'host-click-button', 'host-click-modifiers', 'host-color-by-cells',
+  'host-color-by-pair', 'host-color-by-source', 'host-color-by-symbol', 'host-command-failure-type',
+  'host-command-unknown', 'host-config-keys', 'host-config-server-url', 'host-config-text',
+  'host-data-mapping-origin', 'host-dataset-listing', 'host-event-type', 'host-fetch-response', 'host-health-format',
+  'host-health-status', 'host-health-type', 'host-hover-position', 'host-info-health', 'host-info-runtime',
+  'host-integer', 'host-integer-or-null', 'host-json-cycle', 'host-json-hole', 'host-json-number', 'host-json-object',
+  'host-json-value', 'host-list', 'host-list-repeat', 'host-message-callback', 'host-other-release',
+  'host-ready-dimensions', 'host-result-removal-epoch', 'host-result-removal-kind', 'host-results-epoch',
+  'host-results-items', 'host-results-other-dataset', 'host-session-bundle', 'host-session-load-handler',
+  'host-session-load-handler-twice', 'host-shown-dataset', 'host-shown-dataset-provider', 'host-text',
+  'protocol-action-params', 'protocol-action-request-id', 'protocol-action-turn', 'protocol-action-turn-label',
+  'protocol-action-turn-pair', 'protocol-action-type', 'protocol-action-typed-array', 'protocol-agent-allowed',
+  'protocol-agent-args', 'protocol-agent-command', 'protocol-agent-connection', 'protocol-agent-connection-client',
+  'protocol-agent-connection-id', 'protocol-agent-connection-summaries', 'protocol-agent-name',
+  'protocol-agent-request-id', 'protocol-agent-tool',
+  'protocol-array-path', 'protocol-array-path-form', 'protocol-array-path-nowhere', 'protocol-array-path-taken',
+  'protocol-binary-array', 'protocol-binary-array-length', 'protocol-binary-array-type', 'protocol-binary-arrays',
+  'protocol-binary-body-length', 'protocol-binary-command', 'protocol-binary-command-header',
+  'protocol-categorical-codes', 'protocol-categorical-colors', 'protocol-categorical-key', 'protocol-category-code',
+  'protocol-category-count', 'protocol-cells-empty', 'protocol-cells-order', 'protocol-cells-range',
+  'protocol-cells-type', 'protocol-continuous-key', 'protocol-continuous-values', 'protocol-event-header',
+  'protocol-frame-body', 'protocol-frame-bytes', 'protocol-frame-header-json', 'protocol-frame-header-length',
+  'protocol-frame-short', 'protocol-gene-set-cells', 'protocol-gene-set-name', 'protocol-gene-set-symbols',
+  'protocol-highlight-cells', 'protocol-highlight-color', 'protocol-highlight-label', 'protocol-highlight-page',
+  'protocol-history-changed', 'protocol-history-changed-id', 'protocol-history-changed-kind', 'protocol-host-runtime',
+  'protocol-json', 'protocol-json-number', 'protocol-names-result', 'protocol-result-cells', 'protocol-result-epoch', 'protocol-result-header',
+  'protocol-result-id', 'protocol-result-kind', 'protocol-result-meta', 'protocol-result-n-obs',
+  'protocol-result-origin', 'protocol-result-revision', 'protocol-result-values', 'protocol-session-body',
+  'protocol-session-name', 'protocol-session-replay', 'protocol-session-request-id', 'protocol-subset-digest', 'protocol-subset-result',
+  'protocol-text-list', 'protocol-text-list-entry', 'protocol-text-list-repeat', 'protocol-unsent-result', 'protocol-value-type',
+  'protocol-values-count', 'protocol-values-finite', 'protocol-visibility-result', 'record-keys', 'record-type',
+]);
+
+const VIEWER_REFUSAL_CODE_SET = new Set(VIEWER_REFUSAL_CODES);
+
+/**
+ * The refusal of one rule of the viewer protocol: a `ContractError` whose
+ * code is one of `VIEWER_REFUSAL_CODES`.
+ *
+ * @param {string} code
+ * @param {string} message
+ * @param {ErrorOptions} [options]
+ * @returns {ContractError}
+ */
+export function viewerRefusal(code, message, options) {
+  if (!VIEWER_REFUSAL_CODE_SET.has(code)) {
+    throw new InternalError('protocol-refusal-code-unknown', `viewerRefusal was given ${JSON.stringify(code)}, which VIEWER_REFUSAL_CODES does not hold`);
+  }
+  return new ContractError(code, message, options);
+}
+
+/**
  * Longest `command_error` reason the viewer sends: room for an action's
  * refusal that names what it expected ("There is no category … in …; its
  * categories are …").
  */
 export const VIEWER_COMMAND_ERROR_REASON_LIMIT = 1000;
+
+/**
+ * The `code` and `kind` of the `command_error` of a command `error` refused:
+ * the error's own (`ActionRefused`'s rule and kind, a `ContractError`'s rule),
+ * each exact text without whitespace, else null.
+ *
+ * @param {unknown} error
+ * @returns {{code: string|null, kind: string|null}}
+ */
+export function viewerCommandErrorCodeAndKind(error) {
+  const own = key => {
+    const value = error !== null && typeof error === 'object' ? error[key] : undefined;
+    return isExactText(value) ? value : null;
+  };
+  return { code: own('code'), kind: own('kind') };
+}
 
 /** Every event type, text and binary, sorted. */
 export function viewerEventTypes() {
@@ -511,20 +691,15 @@ export function viewerCommandTypes() {
   return [...new Set([...Object.keys(VIEWER_COMMAND_FIELDS), ...Object.keys(VIEWER_BINARY_COMMAND_HEADER_FIELDS)])].sort();
 }
 
-/** Every command type a host sends as a binary frame, sorted. */
-export function viewerBinaryCommandTypes() {
-  return Object.keys(VIEWER_BINARY_COMMAND_HEADER_FIELDS).sort();
-}
-
 /**
  * The body of `GET /_cellucid/protocol` for a host that implements every
  * command and event this module declares.
  */
 export function viewerProtocolDocument() {
   return {
+    schema: VIEWER_PROTOCOL_SCHEMA,
     channel: VIEWER_CHANNEL_PATH,
     commands: viewerCommandTypes(),
-    binaryCommands: viewerBinaryCommandTypes(),
     events: viewerEventTypes(),
   };
 }
@@ -552,6 +727,16 @@ function isExactText(value, { whitespace = false } = {}) {
   );
 }
 
+/**
+ * Whether `value` is the name of a column or a gene as its object has it: text
+ * without control characters. White space at an end is part of it
+ * (`data/field-key.js`): the packages look the name up as it is.
+ */
+export function isNameText(value) {
+  // eslint-disable-next-line no-control-regex
+  return typeof value === 'string' && value.length > 0 && !/[\u0000-\u001f\u007f]/.test(value);
+}
+
 function isCount(value) {
   return Number.isSafeInteger(value) && value >= 0;
 }
@@ -566,7 +751,7 @@ function encodeFrame(header, body, aligned = false) {
   const parts = Array.isArray(body) ? body : [body];
   for (const part of parts) {
     if (!(part instanceof Uint8Array)) {
-      throw new TypeError('A binary viewer frame body must be bytes');
+      throw viewerRefusal('protocol-frame-body', 'A binary viewer frame body must be bytes');
     }
   }
   const text = new TextEncoder().encode(JSON.stringify(header));
@@ -596,7 +781,7 @@ function encodeFrame(header, body, aligned = false) {
  */
 export function encodeViewerBinaryFrame(header, body) {
   if (!hasExactKeys(header, VIEWER_BINARY_EVENT_HEADER_FIELDS[header?.type] ?? [null])) {
-    throw new TypeError('A binary viewer event header must carry exactly the keys of its type');
+    throw viewerRefusal('protocol-event-header', 'A binary viewer event header must carry exactly the keys of its type');
   }
   return encodeFrame(header, body);
 }
@@ -632,10 +817,10 @@ function littleEndianBytes(array) {
  */
 export function encodeViewerCells(value, label = 'Selection cells') {
   if (!(value instanceof Uint32Array)) {
-    throw new TypeError(`${label} must be a cell list (Uint32Array)`);
+    throw viewerRefusal('protocol-cells-type', `${label} must be a cell list (Uint32Array)`);
   }
   if (value.length === 0) {
-    throw new TypeError(`${label} must contain at least one cell`);
+    throw viewerRefusal('protocol-cells-empty', `${label} must contain at least one cell`);
   }
   requireAscendingCells(value, label);
   return littleEndianBytes(value);
@@ -644,11 +829,11 @@ export function encodeViewerCells(value, label = 'Selection cells') {
 function requireAscendingCells(cells, label, nObs = null) {
   for (let index = 1; index < cells.length; index++) {
     if (cells[index] <= cells[index - 1]) {
-      throw new TypeError(`${label} must hold unique cell indices in ascending order`);
+      throw viewerRefusal('protocol-cells-order', `${label} must hold unique cell indices in ascending order`);
     }
   }
   if (nObs !== null && cells.length > 0 && cells[cells.length - 1] >= nObs) {
-    throw new RangeError(`${label} names cell ${cells[cells.length - 1]}, and the dataset has ${formatCountOf(nObs, 'cell')}`);
+    throw viewerRefusal('protocol-cells-range', `${label} names cell ${cells[cells.length - 1]}, and the dataset has ${formatCountOf(nObs, 'cell')}`);
   }
 }
 
@@ -656,7 +841,7 @@ function valueTypeOfArray(values) {
   for (const [name, ArrayType] of Object.entries(VALUE_ARRAY_TYPES)) {
     if (values instanceof ArrayType) return name;
   }
-  throw new TypeError('Values must be a Uint8Array, Uint16Array, Uint32Array, Float32Array or Float64Array');
+  throw viewerRefusal('protocol-value-type', 'Values must be a Uint8Array, Uint16Array, Uint32Array, Float32Array or Float64Array');
 }
 
 /**
@@ -670,13 +855,13 @@ function requireSections({ nObs, cells, values, categoryCount, label }) {
   if (values === null) return;
   const expected = cells === null ? nObs : cells.length;
   if (values.length !== expected) {
-    throw new RangeError(`${label} holds ${formatCountOf(values.length, 'value')} for ${formatCountOf(expected, 'cell')}`);
+    throw viewerRefusal('protocol-values-count', `${label} holds ${formatCountOf(values.length, 'value')} for ${formatCountOf(expected, 'cell')}`);
   }
   if (values instanceof Float32Array || values instanceof Float64Array) {
     for (let index = 0; index < values.length; index++) {
       const value = values[index];
       if (value === Infinity || value === -Infinity) {
-        throw new RangeError(`${label} values must be finite numbers or NaN (no value)`);
+        throw viewerRefusal('protocol-values-finite', `${label} values must be finite numbers or NaN (no value)`);
       }
     }
     return;
@@ -684,30 +869,44 @@ function requireSections({ nObs, cells, values, categoryCount, label }) {
   if (categoryCount !== null) {
     const missing = 2 ** (8 * values.BYTES_PER_ELEMENT) - 1;
     if (categoryCount > missing) {
-      throw new RangeError(`${label} has ${formatCountOf(categoryCount, 'category', 'categories')}, more than its code type holds`);
+      throw viewerRefusal('protocol-category-count', `${label} has ${formatCountOf(categoryCount, 'category', 'categories')}, more than its code type holds`);
     }
     for (let index = 0; index < values.length; index++) {
       const code = values[index];
       if (code >= categoryCount && code !== missing) {
-        throw new RangeError(`${label} code ${code} names no category`);
+        throw viewerRefusal('protocol-category-code', `${label} code ${code} names no category`);
       }
     }
   }
 }
 
-function requireStringList(value, label, { allowEmpty = true, whitespace = true, unique = true } = {}) {
+function requireStringList(value, label, { allowEmpty = true, names = false, unique = true } = {}) {
   if (!Array.isArray(value) || (!allowEmpty && value.length === 0)) {
-    throw new TypeError(`${label} must be ${allowEmpty ? 'a list' : 'a non-empty list'} of text`);
+    throw viewerRefusal('protocol-text-list', `${label} must be ${allowEmpty ? 'a list' : 'a non-empty list'} of text`);
   }
   const seen = new Set();
   for (const entry of value) {
-    if (typeof entry !== 'string' || (!whitespace && !isExactText(entry))) {
-      throw new TypeError(`${label} must hold text only`);
+    if (typeof entry !== 'string' || (names && !isNameText(entry))) {
+      throw viewerRefusal('protocol-text-list-entry', `${label} must hold text only`);
     }
-    if (unique && seen.has(entry)) throw new TypeError(`${label} must not repeat ${JSON.stringify(entry)}`);
+    if (unique && seen.has(entry)) throw viewerRefusal('protocol-text-list-repeat', `${label} must not repeat ${JSON.stringify(entry)}`);
     seen.add(entry);
   }
   return value;
+}
+
+/** Check a `names` result: where the history stands, and each name by the one the dataset gives. */
+function requireNamesResult({ id, meta, cells, values }) {
+  const refused = what => viewerRefusal('protocol-names-result', `A names result ${what}`);
+  if (id !== 'names' || cells !== 0 || values !== null) throw refused('is "names" and carries no cells and no values');
+  if (![meta.history, meta.branch, meta.step].every(value => isExactText(value))) throw refused('names its history, branch and step');
+  for (const [entries, fields] of /** @type {const} */ ([[meta.columns, ['key', 'name']], [meta.categories, ['column', 'category', 'name']]])) {
+    if (!Array.isArray(entries) || !entries.every(entry => hasExactKeys(entry, fields) && fields.every(field => typeof entry[field] === 'string'))) {
+      throw refused(`lists its renames as ${fields.join(', ')}, each a text`);
+    }
+    const named = entries.map(entry => JSON.stringify(fields.slice(0, -1).map(field => entry[field])));
+    if (new Set(named).size < named.length) throw refused('names nothing twice');
+  }
 }
 
 /**
@@ -718,80 +917,88 @@ function requireStringList(value, label, { allowEmpty = true, whitespace = true,
  */
 export function requireViewerResultHeader(header) {
   if (!hasExactKeys(header, VIEWER_BINARY_EVENT_HEADER_FIELDS.result) || header.type !== 'result') {
-    throw new TypeError(`A result header must carry exactly ${VIEWER_BINARY_EVENT_HEADER_FIELDS.result.join(', ')}`);
+    throw viewerRefusal('protocol-result-header', `A result header must carry exactly ${VIEWER_BINARY_EVENT_HEADER_FIELDS.result.join(', ')}`);
   }
   const { epoch, revision, kind, id, nObs, meta, cells, values } = header;
-  if (!isViewerResultEpoch(epoch)) throw new TypeError('A result epoch must be 16 lowercase hexadecimal characters');
-  if (!Number.isSafeInteger(revision) || revision < 1) throw new TypeError('A result revision must be a positive integer');
+  if (!isViewerResultEpoch(epoch)) throw viewerRefusal('protocol-result-epoch', 'A result epoch must be 16 lowercase hexadecimal characters');
+  if (!Number.isSafeInteger(revision) || revision < 1) throw viewerRefusal('protocol-result-revision', 'A result revision must be a positive integer');
   const metaFields = VIEWER_RESULT_META_FIELDS[kind];
-  if (!Object.hasOwn(VIEWER_RESULT_META_FIELDS, kind)) throw new TypeError('A result kind must be one of the protocol\'s');
-  if (!isExactText(id, { whitespace: true })) throw new TypeError('A result id must be exact text');
-  if (!Number.isSafeInteger(nObs) || nObs < 0 || nObs > 0xffffffff) throw new TypeError('A result nObs must be a cell count');
-  if (!hasExactKeys(meta, metaFields)) throw new TypeError(`A ${kind} result's meta must carry exactly ${metaFields.join(', ')}`);
-  if (cells !== null && !isCount(cells)) throw new TypeError('A result cells must be a count or null');
-  if (values !== null && !Object.hasOwn(VIEWER_VALUE_TYPES, values)) throw new TypeError('A result values must be a value type or null');
+  if (!Object.hasOwn(VIEWER_RESULT_META_FIELDS, kind)) throw viewerRefusal('protocol-result-kind', 'A result kind must be one of the protocol\'s');
+  if (!isExactText(id, { whitespace: true })) throw viewerRefusal('protocol-result-id', 'A result id must be exact text');
+  if (!Number.isSafeInteger(nObs) || nObs < 0 || nObs > 0xffffffff) throw viewerRefusal('protocol-result-n-obs', 'A result nObs must be a cell count');
+  if (!hasExactKeys(meta, metaFields)) throw viewerRefusal('protocol-result-meta', `A ${kind} result's meta must carry exactly ${metaFields.join(', ')}`);
+  if (cells !== null && !isCount(cells)) throw viewerRefusal('protocol-result-cells', 'A result cells must be a count or null');
+  if (values !== null && !Object.hasOwn(VIEWER_VALUE_TYPES, values)) throw viewerRefusal('protocol-result-values', 'A result values must be a value type or null');
   const origin = meta.origin;
   if (metaFields.includes('origin') && !VIEWER_RESULT_ORIGINS.includes(origin)) {
-    throw new TypeError(`A ${kind} result's origin must be one of ${VIEWER_RESULT_ORIGINS.join(', ')}`);
+    throw viewerRefusal('protocol-result-origin', `A ${kind} result's origin must be one of ${VIEWER_RESULT_ORIGINS.join(', ')}`);
   }
   switch (kind) {
     case 'highlight':
       if (!isExactText(meta.label, { whitespace: true }) || !VIEWER_HIGHLIGHT_TOOLS.includes(meta.tool)) {
-        throw new TypeError('A highlight result names its label and one of the highlight tools');
+        throw viewerRefusal('protocol-highlight-label', 'A highlight result names its label and one of the highlight tools');
       }
       if (!isExactText(meta.pageId) || !isExactText(meta.pageName, { whitespace: true })) {
-        throw new TypeError('A highlight result names its page');
+        throw viewerRefusal('protocol-highlight-page', 'A highlight result names its page');
       }
       if (!isHexColor(meta.color) || typeof meta.enabled !== 'boolean') {
-        throw new TypeError('A highlight result carries its page color and whether it is enabled');
+        throw viewerRefusal('protocol-highlight-color', 'A highlight result carries its page color and whether it is enabled');
       }
       if (cells === null || cells < 1 || values !== null) {
-        throw new TypeError('A highlight result names its cells, at least one, and no values');
+        throw viewerRefusal('protocol-highlight-cells', 'A highlight result names its cells, at least one, and no values');
       }
       return header;
     case 'categorical':
-      if (!isExactText(meta.key, { whitespace: true })) throw new TypeError('A categorical result names its key');
+      if (!isExactText(meta.key, { whitespace: true })) throw viewerRefusal('protocol-categorical-key', 'A categorical result names its key');
       requireStringList(meta.categories, 'A categorical result\'s categories', { allowEmpty: false });
       if (!Array.isArray(meta.colors) || meta.colors.length !== meta.categories.length
         || !meta.colors.every(color => typeof color === 'string' && HEX_COLOR.test(color))) {
-        throw new TypeError('A categorical result carries one #rrggbb color (lowercase) for each of its categories');
+        throw viewerRefusal('protocol-categorical-colors', 'A categorical result carries one #rrggbb color (lowercase) for each of its categories');
       }
       if (!CODE_TYPES.includes(values) || cells === 0) {
-        throw new TypeError('A categorical result carries category codes for its cells');
+        throw viewerRefusal('protocol-categorical-codes', 'A categorical result carries category codes for its cells');
       }
       return header;
     case 'continuous':
-      if (!isExactText(meta.key, { whitespace: true })) throw new TypeError('A continuous result names its key');
+      if (!isExactText(meta.key, { whitespace: true })) throw viewerRefusal('protocol-continuous-key', 'A continuous result names its key');
       if (!FLOAT_TYPES.includes(values) || cells === 0) {
-        throw new TypeError('A continuous result carries float values for its cells');
+        throw viewerRefusal('protocol-continuous-values', 'A continuous result carries float values for its cells');
       }
       return header;
     case 'geneSet':
       if (!isExactText(meta.name, { whitespace: true }) || typeof meta.description !== 'string') {
-        throw new TypeError('A gene set result names its set and carries a description');
+        throw viewerRefusal('protocol-gene-set-name', 'A gene set result names its set and carries a description');
       }
-      requireStringList(meta.genes, 'A gene set result\'s genes', { whitespace: false });
+      requireStringList(meta.genes, 'A gene set result\'s genes', { names: true });
       if (meta.symbols !== null) {
-        requireStringList(meta.symbols, 'A gene set result\'s symbols', { whitespace: true, unique: false });
+        requireStringList(meta.symbols, 'A gene set result\'s symbols', { unique: false });
         if (meta.symbols.length !== meta.genes.length) {
-          throw new TypeError('A gene set result names a symbol for each of its genes, or none');
+          throw viewerRefusal('protocol-gene-set-symbols', 'A gene set result names a symbol for each of its genes, or none');
         }
       }
-      if (cells !== 0 || values !== null) throw new TypeError('A gene set result names no cells and no values');
+      if (cells !== 0 || values !== null) throw viewerRefusal('protocol-gene-set-cells', 'A gene set result names no cells and no values');
       return header;
     case 'visibility':
-      if (id !== 'visible' || values !== null) throw new TypeError('A visibility result is "visible" and carries no values');
+      if (id !== 'visible' || values !== null) throw viewerRefusal('protocol-visibility-result', 'A visibility result is "visible" and carries no values');
       return header;
     case 'subset':
       if (id !== 'open' || values !== null || cells === 0) {
-        throw new TypeError('A subset result is "open", names its open cells or null, and carries no values');
+        throw viewerRefusal('protocol-subset-result', 'A subset result is "open", names its open cells or null, and carries no values');
       }
       if (typeof meta.digest !== 'string' || !/^[0-9a-f]{16}$/.test(meta.digest)) {
-        throw new TypeError('A subset result carries the open set\'s digest');
+        throw viewerRefusal('protocol-subset-digest', 'A subset result carries the open set\'s digest');
+      }
+      return header;
+    case 'names':
+      requireNamesResult(header);
+      return header;
+    case 'unsent':
+      if (!VIEWER_UNSENT_REASONS.includes(meta.reason) || cells !== 0 || values !== null) {
+        throw viewerRefusal('protocol-unsent-result', `An unsent result says why (${VIEWER_UNSENT_REASONS.join(', ')}) and names no cells and no values`);
       }
       return header;
     default:
-      throw new TypeError('Unknown result kind');
+      throw viewerRefusal('protocol-result-kind', 'Unknown result kind');
   }
 }
 
@@ -809,7 +1016,7 @@ export function requireViewerResultHeader(header) {
 export function encodeViewerResult(result) {
   const { epoch, revision, kind, id, nObs, meta, cells, values } = result;
   if (cells !== null && !(cells instanceof Uint32Array)) {
-    throw new TypeError('Result cells must be a Uint32Array of original positions or null');
+    throw viewerRefusal('protocol-result-cells', 'Result cells must be a Uint32Array of original positions or null');
   }
   const header = {
     type: 'result',
@@ -864,21 +1071,21 @@ function readSection(bytes, start, count, type) {
 function readFrameHeader(frame, what) {
   const bytes = frame instanceof ArrayBuffer ? new Uint8Array(frame) : frame;
   if (!(bytes instanceof Uint8Array)) {
-    throw new TypeError(`A binary ${what} must be bytes`);
+    throw viewerRefusal('protocol-frame-bytes', `A binary ${what} must be bytes`);
   }
   if (bytes.byteLength < 4) {
-    throw new TypeError(`A binary ${what} is shorter than its header length`);
+    throw viewerRefusal('protocol-frame-short', `A binary ${what} is shorter than its header length`);
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const headerLength = view.getUint32(0, true);
   if (headerLength < 2 || 4 + headerLength > bytes.byteLength) {
-    throw new TypeError(`A binary ${what}'s header length is outside the frame`);
+    throw viewerRefusal('protocol-frame-header-length', `A binary ${what}'s header length is outside the frame`);
   }
   let header;
   try {
     header = JSON.parse(STRICT_UTF8.decode(bytes.subarray(4, 4 + headerLength)));
   } catch {
-    throw new TypeError(`A binary ${what} header must be one UTF-8 JSON object`);
+    throw viewerRefusal('protocol-frame-header-json', `A binary ${what} header must be one UTF-8 JSON object`);
   }
   return { bytes, header, start: 4 + headerLength };
 }
@@ -902,11 +1109,11 @@ function isPlainObject(value) {
 function requireJsonValue(value, label, ancestors = new Set()) {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return;
   if (typeof value === 'number') {
-    if (!Number.isFinite(value)) throw new TypeError(`${label} holds a number JSON cannot carry`);
+    if (!Number.isFinite(value)) throw viewerRefusal('protocol-json-number', `${label} holds a number JSON cannot carry`);
     return;
   }
   if (typeof value !== 'object' || ancestors.has(value) || (!Array.isArray(value) && !isPlainObject(value))) {
-    throw new TypeError(`${label} must be JSON`);
+    throw viewerRefusal('protocol-json', `${label} must be JSON`);
   }
   ancestors.add(value);
   for (const entry of Array.isArray(value) ? value : Object.values(value)) requireJsonValue(entry, label, ancestors);
@@ -923,30 +1130,33 @@ function requireJsonValue(value, label, ancestors = new Set()) {
  * @param {{requestId: unknown, action: unknown, params: unknown, turn: unknown, turnLabel: unknown}} command
  */
 export function requireViewerActionCommand(command) {
-  if (!isExactText(command?.requestId)) throw new TypeError('An action command requestId must be exact text');
+  if (!isExactText(command?.requestId)) throw viewerRefusal('protocol-action-request-id', 'An action command requestId must be exact text');
   if (!isViewerActionType(command.action)) {
-    throw new TypeError('An action command names its action by its dotted type, such as "color.by"');
+    throw viewerRefusal('protocol-action-type', 'An action command names its action by its dotted type, such as "color.by"');
   }
-  if (!isPlainObject(command.params)) throw new TypeError('An action command params must be one object');
+  if (!isPlainObject(command.params)) throw viewerRefusal('protocol-action-params', 'An action command params must be one object');
   if ((command.turn === null) !== (command.turnLabel === null)) {
-    throw new TypeError('An action command names its turn and the turn\'s label together, or neither');
+    throw viewerRefusal('protocol-action-turn-pair', 'An action command names its turn and the turn\'s label together, or neither');
   }
-  if (command.turn !== null && !isExactText(command.turn)) throw new TypeError('An action command turn must be exact text or null');
+  if (command.turn !== null && !isExactText(command.turn)) throw viewerRefusal('protocol-action-turn', 'An action command turn must be exact text or null');
   if (command.turnLabel !== null && !isExactText(command.turnLabel, { whitespace: true })) {
-    throw new TypeError('An action command turnLabel must be text or null');
+    throw viewerRefusal('protocol-action-turn-label', 'An action command turnLabel must be text or null');
   }
   return command;
 }
 
 function requireAgentConnection(connection, label) {
   if (!hasExactKeys(connection, VIEWER_AGENT_CONNECTION_FIELDS)) {
-    throw new TypeError(`${label} connection must be {id, client}`);
+    throw viewerRefusal('protocol-agent-connection', `${label} connection must be {id, client, summariesOnly}`);
   }
   if (typeof connection.id !== 'string' || !AGENT_CONNECTION_ID.test(connection.id)) {
-    throw new TypeError(`${label} connection id must be 1 to 64 letters, digits, "_" or "-"`);
+    throw viewerRefusal('protocol-agent-connection-id', `${label} connection id must be 1 to 64 letters, digits, "_" or "-"`);
   }
   if (connection.client !== null && !isExactText(connection.client, { whitespace: true })) {
-    throw new TypeError(`${label} connection client must be the app's name, or null`);
+    throw viewerRefusal('protocol-agent-connection-client', `${label} connection client must be the app's name, or null`);
+  }
+  if (typeof connection.summariesOnly !== 'boolean') {
+    throw viewerRefusal('protocol-agent-connection-summaries', `${label} connection summariesOnly must be true or false`);
   }
   return connection;
 }
@@ -954,36 +1164,36 @@ function requireAgentConnection(connection, label) {
 /**
  * Check an agent command (`agent_list`, `agent_call`, `agent_cancel`,
  * `agent_answer`) beyond its keys: its `requestId`, and the fields of its
- * type -- a connection `{id, client}`, a tool name, arguments that are one
+ * type -- a connection `{id, client, summariesOnly}`, a tool name, arguments that are one
  * JSON object, the agent's name, whether the person allowed it.
  *
  * @param {{type: string}} command
  */
 export function requireViewerAgentCommand(command) {
   const label = `An ${command?.type} command`;
-  if (!isExactText(command?.requestId)) throw new TypeError(`${label} requestId must be exact text`);
+  if (!isExactText(command?.requestId)) throw viewerRefusal('protocol-agent-request-id', `${label} requestId must be exact text`);
   switch (command.type) {
     case 'agent_list':
       requireAgentConnection(command.connection, label);
       return command;
     case 'agent_call':
       if (typeof command.tool !== 'string' || !/^[a-z][a-z0-9_]*$/.test(command.tool)) {
-        throw new TypeError(`${label} names its tool as the tool list does, such as "color_by"`);
+        throw viewerRefusal('protocol-agent-tool', `${label} names its tool as the tool list does, such as "color_by"`);
       }
-      if (!isPlainObject(command.args)) throw new TypeError(`${label} args must be one object`);
+      if (!isPlainObject(command.args)) throw viewerRefusal('protocol-agent-args', `${label} args must be one object`);
       requireJsonValue(command.args, `${label} args`);
       if (!isExactText(command.agent, { whitespace: true })) {
-        throw new TypeError(`${label} names its agent, exact text`);
+        throw viewerRefusal('protocol-agent-name', `${label} names its agent, exact text`);
       }
       requireAgentConnection(command.connection, label);
       return command;
     case 'agent_cancel':
       return command;
     case 'agent_answer':
-      if (typeof command.allowed !== 'boolean') throw new TypeError(`${label} allowed must be true or false`);
+      if (typeof command.allowed !== 'boolean') throw viewerRefusal('protocol-agent-allowed', `${label} allowed must be true or false`);
       return command;
     default:
-      throw new TypeError(`"${command.type}" is no agent command`);
+      throw viewerRefusal('protocol-agent-command', `"${command.type}" is no agent command`);
   }
 }
 
@@ -1000,7 +1210,7 @@ function splitActionParams(params) {
   const arrays = [];
   const visit = (node, path, inList) => {
     if (ArrayBuffer.isView(node)) {
-      if (inList) throw new TypeError(`An action parameter list holds a typed array at ${path.join('.')}; put it under a key`);
+      if (inList) throw viewerRefusal('protocol-action-typed-array', `An action parameter list holds a typed array at ${path.join('.')}; put it under a key`);
       arrays.push({ path, type: valueTypeOfArray(node), array: node });
       return undefined;
     }
@@ -1056,58 +1266,73 @@ export function encodeViewerAction({ requestId, action, params, turn = null, tur
  * protocol's examples and tests are built with it, and the packages' encoders
  * must make the same bytes.
  *
- * @param {{requestId: string, name: string, file: Uint8Array}} command
+ * @param {{requestId: string, name: string, replay: {history: string|null, branch: string|null, mapping: object|null}|null, file: Uint8Array}} command
  * @returns {Uint8Array}
  */
-export function encodeViewerLoadSession({ requestId, name, file }) {
-  requireViewerLoadSession({ requestId, name, file });
-  return encodeFrame({ type: 'load_session', requestId, name }, file, true);
+export function encodeViewerLoadSession({ requestId, name, replay, file }) {
+  requireViewerLoadSession({ requestId, name, replay, file });
+  return encodeFrame({ type: 'load_session', requestId, name, replay }, file, true);
+}
+
+/** Whether a value is a file's name on the wire: text without a folder. */
+export function isFileName(value) {
+  return isExactText(value, { whitespace: true }) && !/[\\/]/.test(value) && value !== '.' && value !== '..';
 }
 
 /**
  * Check a `load_session` command: a request id, the file's name (text, no
- * path), and a body that is a non-empty file.
+ * path), a body that is a non-empty file, and `replay`: null to load its
+ * histories, or which of its histories and branches to replay here (null:
+ * its history shown, its main branch) with the names to use instead (null:
+ * none; the replay's own schema checks them, `history.replay`).
  *
- * @param {{requestId: unknown, name: unknown, file: unknown}} command
+ * @param {{requestId: unknown, name: unknown, replay: unknown, file: unknown}} command
  */
 export function requireViewerLoadSession(command) {
-  if (!isExactText(command?.requestId)) throw new TypeError('A load_session command requestId must be exact text');
-  if (!isExactText(command.name, { whitespace: true }) || /[\\/]/.test(command.name)) {
-    throw new TypeError('A load_session command names the file by its name (text without a folder)');
+  if (!isExactText(command?.requestId)) throw viewerRefusal('protocol-session-request-id', 'A load_session command requestId must be exact text');
+  if (!isFileName(command.name)) {
+    throw viewerRefusal('protocol-session-name', 'A load_session command names the file by its name (text without a folder)');
   }
   if (!(command.file instanceof Uint8Array) || command.file.byteLength === 0) {
-    throw new TypeError('A load_session command carries the session file as its body');
+    throw viewerRefusal('protocol-session-body', 'A load_session command carries the session file as its body');
   }
+  const { replay } = command;
+  if (replay !== null && !(hasExactKeys(replay, VIEWER_SESSION_REPLAY_FIELDS)
+    && [replay.history, replay.branch].every(name => name === null || isExactText(name, { whitespace: true }))
+    && (replay.mapping === null || isPlainObject(replay.mapping)))) {
+    throw viewerRefusal('protocol-session-replay', `A load_session command's replay is null or names exactly ${VIEWER_SESSION_REPLAY_FIELDS.join(', ')} (text or null; mapping: an object or null)`);
+  }
+  if (replay !== null) requireJsonValue(replay.mapping, 'A load_session command mapping');
   return command;
 }
 
 /**
  * Check a `history_changed` event before the viewer sends it.
  *
- * @param {{type: string, kind: unknown, tracker: unknown, head: unknown, step: unknown, branch: unknown}} event
+ * @param {{type: string, kind: unknown, history: unknown, head: unknown, step: unknown, branch: unknown}} event
  */
 export function requireViewerHistoryChanged(event) {
   if (!hasExactKeys(event, VIEWER_EVENT_FIELDS.history_changed) || event.type !== 'history_changed') {
-    throw new TypeError(`A history_changed event carries exactly ${VIEWER_EVENT_FIELDS.history_changed.join(', ')}`);
+    throw viewerRefusal('protocol-history-changed', `A history_changed event carries exactly ${VIEWER_EVENT_FIELDS.history_changed.join(', ')}`);
   }
   if (!VIEWER_HISTORY_CHANGE_KINDS.includes(event.kind)) {
-    throw new TypeError(`A history_changed kind is one of ${VIEWER_HISTORY_CHANGE_KINDS.join(', ')}`);
+    throw viewerRefusal('protocol-history-changed-kind', `A history_changed kind is one of ${VIEWER_HISTORY_CHANGE_KINDS.join(', ')}`);
   }
-  for (const key of ['tracker', 'head']) {
-    if (!isExactText(event[key])) throw new TypeError(`A history_changed ${key} is an id`);
+  for (const key of ['history', 'head']) {
+    if (!isExactText(event[key])) throw viewerRefusal('protocol-history-changed-id', `A history_changed ${key} is an id`);
   }
   for (const key of ['step', 'branch']) {
-    if (event[key] !== null && !isExactText(event[key])) throw new TypeError(`A history_changed ${key} is an id or null`);
+    if (event[key] !== null && !isExactText(event[key])) throw viewerRefusal('protocol-history-changed-id', `A history_changed ${key} is an id or null`);
   }
   return event;
 }
 
 function requireArrayPath(path, label) {
-  if (!Array.isArray(path) || path.length === 0) throw new TypeError(`${label} path must name where it goes`);
+  if (!Array.isArray(path) || path.length === 0) throw viewerRefusal('protocol-array-path', `${label} path must name where it goes`);
   path.forEach((key, index) => {
     const last = index === path.length - 1;
     if (typeof key === 'string' ? key.length === 0 : !(Number.isSafeInteger(key) && key >= 0 && !last)) {
-      throw new TypeError(`${label} path must be keys and list indices ending in a key`);
+      throw viewerRefusal('protocol-array-path-form', `${label} path must be keys and list indices ending in a key`);
     }
   });
 }
@@ -1120,13 +1345,13 @@ function placeArray(params, path, array, label) {
       ? (Array.isArray(node) && key < node.length ? node[key] : undefined)
       : (isPlainObject(node) && Object.hasOwn(node, key) ? node[key] : undefined);
     if (next === undefined || next === null || typeof next !== 'object') {
-      throw new TypeError(`${label} path ${JSON.stringify(path)} leads nowhere in params`);
+      throw viewerRefusal('protocol-array-path-nowhere', `${label} path ${JSON.stringify(path)} leads nowhere in params`);
     }
     node = next;
   }
   const key = path[path.length - 1];
   if (!isPlainObject(node) || Object.hasOwn(node, key)) {
-    throw new TypeError(`${label} path ${JSON.stringify(path)} must name a key params does not hold`);
+    throw viewerRefusal('protocol-array-path-taken', `${label} path ${JSON.stringify(path)} must name a key params does not hold`);
   }
   Object.defineProperty(node, key, { value: array, enumerable: true, writable: true, configurable: true });
 }
@@ -1150,35 +1375,35 @@ export function decodeViewerBinaryCommand(frame) {
   const fields = isPlainObject(header) && Object.hasOwn(VIEWER_BINARY_COMMAND_HEADER_FIELDS, header.type)
     ? VIEWER_BINARY_COMMAND_HEADER_FIELDS[header.type]
     : undefined;
-  if (fields === undefined) throw new TypeError('A binary command must be one this viewer reads as binary');
+  if (fields === undefined) throw viewerRefusal('protocol-binary-command', 'A binary command must be one this viewer reads as binary');
   if (!hasExactKeys(header, fields)) {
-    throw new TypeError(`A ${header.type} command header must carry exactly ${fields.join(', ')}`);
+    throw viewerRefusal('protocol-binary-command-header', `A ${header.type} command header must carry exactly ${fields.join(', ')}`);
   }
   if (header.type === 'load_session') {
-    const command = { type: 'load_session', requestId: header.requestId, name: header.name, file: bytes.subarray(start) };
+    const command = { type: 'load_session', requestId: header.requestId, name: header.name, replay: header.replay, file: bytes.subarray(start) };
     requireViewerLoadSession(command);
     return command;
   }
   requireViewerActionCommand(header);
   requireJsonValue(header.params, 'An action command params');
   if (!Array.isArray(header.arrays) || header.arrays.length === 0) {
-    throw new TypeError('A binary action command lists the arrays its body holds');
+    throw viewerRefusal('protocol-binary-arrays', 'A binary action command lists the arrays its body holds');
   }
   let expected = 0;
   header.arrays.forEach((entry, index) => {
     const label = `The action command's array ${index}`;
     if (!hasExactKeys(entry, VIEWER_ACTION_ARRAY_FIELDS)) {
-      throw new TypeError(`${label} must carry exactly ${VIEWER_ACTION_ARRAY_FIELDS.join(', ')}`);
+      throw viewerRefusal('protocol-binary-array', `${label} must carry exactly ${VIEWER_ACTION_ARRAY_FIELDS.join(', ')}`);
     }
     requireArrayPath(entry.path, label);
     if (!Object.hasOwn(VIEWER_VALUE_TYPES, entry.type)) {
-      throw new TypeError(`${label} type must be one of ${Object.keys(VIEWER_VALUE_TYPES).join(', ')}`);
+      throw viewerRefusal('protocol-binary-array-type', `${label} type must be one of ${Object.keys(VIEWER_VALUE_TYPES).join(', ')}`);
     }
-    if (!isCount(entry.length)) throw new TypeError(`${label} length must be a count`);
+    if (!isCount(entry.length)) throw viewerRefusal('protocol-binary-array-length', `${label} length must be a count`);
     expected += entry.length * VIEWER_VALUE_TYPES[entry.type];
   });
   if (bytes.byteLength - start !== expected) {
-    throw new TypeError(`A binary action command body must be ${formatCountOf(expected, 'byte')} for its arrays, not ${bytes.byteLength - start}`);
+    throw viewerRefusal('protocol-binary-body-length', `A binary action command body must be ${formatCountOf(expected, 'byte')} for its arrays, not ${bytes.byteLength - start}`);
   }
   const params = header.params;
   let at = start;
@@ -1227,15 +1452,21 @@ function binaryAction(requestId, action, params, arrays, turn = null, turnLabel 
 }
 
 /** One `load_session` example: its header, its body as text, and its bytes. */
-function loadSessionCommand(requestId, name, bodyText) {
+function loadSessionCommand(requestId, name, replay, bodyText) {
   const file = new TextEncoder().encode(bodyText);
-  return { header: { type: 'load_session', requestId, name }, bodyText, hex: hexOfByteArray(encodeViewerLoadSession({ requestId, name, file })) };
+  return { header: { type: 'load_session', requestId, name, replay }, bodyText, hex: hexOfByteArray(encodeViewerLoadSession({ requestId, name, replay, file })) };
 }
 
 /** One `action_result` example: its header, its outcome, and its bytes. */
-function actionResultEvent(requestId, outcome, step, unrecorded = null) {
-  const header = { type: 'action_result', requestId, step, unrecorded };
+function actionResultEvent(requestId, outcome, step, unrecorded = null, said = []) {
+  const header = { type: 'action_result', requestId, step, unrecorded, said };
   return { header, outcome, hex: hexOfByteArray(encodeViewerBinaryFrame(header, new TextEncoder().encode(JSON.stringify(outcome)))) };
+}
+
+/** One `action_file` example: its header, its body as text, and its bytes. */
+function actionFileEvent(requestId, name, bodyText) {
+  const header = { type: 'action_file', requestId, name };
+  return { header, bodyText, hex: hexOfByteArray(encodeViewerBinaryFrame(header, new TextEncoder().encode(bodyText))) };
 }
 
 /** One binary agent event example (`agent_tools`, `agent_result`): its header, its JSON body, and its bytes. */
@@ -1244,10 +1475,10 @@ function agentJsonEvent(type, requestId, body) {
   return { header, body, hex: hexOfByteArray(encodeViewerBinaryFrame(header, new TextEncoder().encode(JSON.stringify(body)))) };
 }
 
-/** One result example: its header, cells (null: every cell), values (null: none), and bytes. */
 /** The epoch of the examples' results. */
 const EXAMPLE_EPOCH = '0123456789abcdef';
 
+/** One result example: its header, cells (null: every cell), values (null: none), and bytes. */
 function resultEvent(result) {
   const { header, body } = encodeViewerResult({
     epoch: EXAMPLE_EPOCH,
@@ -1277,7 +1508,7 @@ function examples() {
     new TextEncoder().encode('CELLUCID_SESSION\n')
   );
   return {
-    hello: { type: 'hello', viewerId: '0123456789abcdef', viewerToken: '0123456789abcdef0123456789abcdef' },
+    hello: { type: 'hello', viewerId: '0123456789abcdef', viewerToken: '0123456789abcdef0123456789abcdef', schema: VIEWER_PROTOCOL_SCHEMA },
     welcome: { type: 'welcome' },
     commands: [
       { type: 'ping', requestId: 'r1' },
@@ -1293,10 +1524,13 @@ function examples() {
       { type: 'action', requestId: 'r7', action: 'cells.visibility.set', params: { cells: null, visible: true }, turn: null, turnLabel: null },
       // A history action, by its type, as every other.
       { type: 'action', requestId: 'r14', action: 'history.undo', params: {}, turn: null, turnLabel: null },
+      // The files an action writes come to the host: said just before that action.
+      { type: 'take_files', requestId: 'r17' },
+      { type: 'action', requestId: 'r17', action: 'cells.export', params: { format: 'csv' }, turn: null, turnLabel: null },
       // An agent app on this computer, through `cellucid mcp`: its tools, a call, a stop, an answer it got from the person.
-      { type: 'agent_list', requestId: 'a1', connection: { id: 'local-3f9c2a7d', client: 'claude-code' } },
-      { type: 'agent_call', requestId: 'a2', tool: 'color_by', args: { field: { source: 'obs', key: 'cell_type' } }, agent: 'Claude Code', connection: { id: 'local-3f9c2a7d', client: 'claude-code' } },
-      { type: 'agent_call', requestId: 'a3', tool: 'history_get', args: {}, agent: 'Cursor', connection: { id: 'local-77e0b1c4', client: null } },
+      { type: 'agent_list', requestId: 'a1', connection: { id: 'local-3f9c2a7d', client: 'claude-code', summariesOnly: false } },
+      { type: 'agent_call', requestId: 'a2', tool: 'color_by', args: { field: { source: 'obs', key: 'cell_type' } }, agent: 'Claude Code', connection: { id: 'local-3f9c2a7d', client: 'claude-code', summariesOnly: false } },
+      { type: 'agent_call', requestId: 'a3', tool: 'history_get', args: {}, agent: 'Cursor', connection: { id: 'local-77e0b1c4', client: null, summariesOnly: true } },
       { type: 'agent_cancel', requestId: 'a3' },
       { type: 'agent_answer', requestId: 'a4', allowed: false },
     ],
@@ -1321,7 +1555,11 @@ function examples() {
         [['weights'], 'float64', [0.25]],
       ]),
       // A session file pushed into the viewer (the body here stands for one).
-      loadSessionCommand('r15', 'T cell analysis.cellucid-session', 'CELLUCID_SESSION/4\n'),
+      loadSessionCommand('r15', 'T cell analysis.cellucid-session', null, 'CELLUCID_SESSION/5\n'),
+      // One whose steps are replayed on the dataset shown, with another name for a field.
+      loadSessionCommand('r16', 'T cell analysis.cellucid-session', {
+        history: null, branch: 'Main', mapping: { fields: [{ from: 'cell_type', to: 'celltype' }], categories: [], genes: [] },
+      }, 'CELLUCID_SESSION/5\n'),
     ],
     events: [
       { type: 'hover', cell: 3, position: { x: 0.5, y: -1, z: 0 } },
@@ -1341,11 +1579,21 @@ function examples() {
         connected: true,
         userAgent: null,
       },
-      { type: 'command_error', command: 'action', requestId: 'r4', reason: 'There is no field "cell_typ" in obs; did you mean cell_type?' },
-      // A command that names no request (or a frame read no further than its type).
-      { type: 'command_error', command: 'freeze', requestId: null, reason: 'The viewer has no dataset open.' },
+      {
+        type: 'command_error', command: 'action', requestId: 'r4',
+        reason: 'There is no field "cell_typ" in obs; did you mean cell_type?', code: 'no-such-field', kind: 'no-target',
+      },
+      // A command that breaks the protocol: its rule, no kind.
+      {
+        type: 'command_error', command: 'action', requestId: 'r5',
+        reason: 'An action command names its action by its dotted type, such as "color.by"', code: 'protocol-action-type', kind: null,
+      },
+      // A command that names no request (or a frame read no further than its type), refused by a failure that names no rule.
+      { type: 'command_error', command: 'freeze', requestId: null, reason: 'The viewer has no dataset open.', code: null, kind: null },
       { type: 'data_mapping', origin: 'notebook', mapping: EXAMPLE_MAPPING },
       { type: 'color_by', field: 'cell_type', source: 'obs', symbol: null, cells_read: null },
+      // A name as the object has it, white space at an end included.
+      { type: 'color_by', field: 'Cell type ', source: 'obs', symbol: null, cells_read: null },
       { type: 'color_by', field: 'CD3E', source: 'var', symbol: null, cells_read: null },
       { type: 'color_by', field: 'ENSG00000198851', source: 'var', symbol: 'CD3E', cells_read: null },
       // A gene read for the first 40,000 open cells only (a gene sample).
@@ -1370,13 +1618,25 @@ function examples() {
       // The person opened another dataset in the viewer: a new epoch that
       // describes none of the host's.
       { type: 'results', epoch: 'fedcba9876543210', dataset: null, revision: 0, nObs: 2700, items: [] },
-      // The history: a step recorded, a move, an edit, another tracker, a loaded session.
-      { type: 'history_changed', kind: 'step', tracker: 't-0b7c6f0e-3c1a-4a52-9d1e-5f2b8c4a7e10', head: 's4', step: 's4', branch: 'b0' },
-      { type: 'history_changed', kind: 'moved', tracker: 't-0b7c6f0e-3c1a-4a52-9d1e-5f2b8c4a7e10', head: 's2', step: null, branch: 'b0' },
-      { type: 'history_changed', kind: 'edited', tracker: 't-0b7c6f0e-3c1a-4a52-9d1e-5f2b8c4a7e10', head: 's2', step: null, branch: 'b1' },
-      { type: 'history_changed', kind: 'tracker', tracker: 't-5d0e1c2b-7a4f-4e8b-9c3d-2f1a0b9c8d7e', head: 's0', step: null, branch: null },
-      { type: 'history_changed', kind: 'loaded', tracker: 't-5d0e1c2b-7a4f-4e8b-9c3d-2f1a0b9c8d7e', head: 's9', step: null, branch: 'b2' },
-      { type: 'session_loaded', requestId: 'r15', tracker: { id: 't-5d0e1c2b-7a4f-4e8b-9c3d-2f1a0b9c8d7e', name: 'T cell analysis' }, head: 's9' },
+      // The history: a step recorded, a move, an edit, another history, a loaded session.
+      { type: 'history_changed', kind: 'step', history: 't-0b7c6f0e-3c1a-4a52-9d1e-5f2b8c4a7e10', head: 's4', step: 's4', branch: 'b0' },
+      { type: 'history_changed', kind: 'moved', history: 't-0b7c6f0e-3c1a-4a52-9d1e-5f2b8c4a7e10', head: 's2', step: null, branch: 'b0' },
+      { type: 'history_changed', kind: 'edited', history: 't-0b7c6f0e-3c1a-4a52-9d1e-5f2b8c4a7e10', head: 's2', step: null, branch: 'b1' },
+      { type: 'history_changed', kind: 'history', history: 't-5d0e1c2b-7a4f-4e8b-9c3d-2f1a0b9c8d7e', head: 's0', step: null, branch: null },
+      { type: 'history_changed', kind: 'loaded', history: 't-5d0e1c2b-7a4f-4e8b-9c3d-2f1a0b9c8d7e', head: 's9', step: null, branch: 'b2' },
+      { type: 'session_loaded', requestId: 'r15', history: { id: 't-5d0e1c2b-7a4f-4e8b-9c3d-2f1a0b9c8d7e', name: 'T cell analysis' }, head: 's9', report: null },
+      {
+        type: 'session_loaded', requestId: 'r16', history: { id: 't-5d0e1c2b-7a4f-4e8b-9c3d-2f1a0b9c8d7e', name: 'Replay of T cell analysis' }, head: 's1',
+        report: [
+          { source: 's1', label: 'Colored by "cell_type"', outcome: 'applied', step: 's1', reason: null, missing: null, note: null },
+          {
+            source: 's2', label: 'Colored by the gene CD3E', outcome: 'unmatched', step: 's2', reason: 'There is no gene "CD3E" in this dataset.',
+            missing: { kind: 'gene', name: 'CD3E', field: null }, note: null,
+          },
+        ],
+      },
+      // What an agent's call that takes long is doing.
+      { type: 'agent_progress', requestId: 'a3', message: 'Marker genes: Reading genes, 34% · 12.0 MB/s · ~2 min left' },
       // The person is asked about an agent's call in the viewer (and answers there, or in the agent's app).
       { type: 'agent_asking', requestId: 'a4', message: 'Claude Code (local) asks to save a copy as a file. It writes a file on this computer.', detail: null },
       { type: 'agent_answered', requestId: 'a4', allowed: false },
@@ -1384,6 +1644,8 @@ function examples() {
     binaryEvents: [
       { header: { type: 'selection', source: 'lasso' }, cells: [0, 2, 7], hex: hexOfByteArray(selection) },
       { header: { type: 'session_bundle', requestId: 'r3' }, bodyText: 'CELLUCID_SESSION\n', hex: hexOfByteArray(bundle) },
+      // A file an action wrote for the host that takes its files, before the action's answer.
+      actionFileEvent('r17', 'Páncreas cells.csv', 'cell,cell_type\nAAAC-1,beta\n'),
       // A change: its outcome, and the step of the history it made.
       actionResultEvent('r4', null, { id: 's3', label: 'Colored by cell_type' }),
       actionResultEvent('r11', { name: 'leiden', kind: 'categorical', id: 'user_cat_1' }, { id: 's4', label: 'Added the categorical column leiden' }),
@@ -1391,6 +1653,8 @@ function examples() {
       actionResultEvent('r5', { head: 's4', steps: [{ id: 's0', label: 'Opened Example' }], note: 'Ünïcode — kept as UTF-8' }, null),
       // A change that made no step, and why: the cells were colored by cell_type already.
       actionResultEvent('r16', { field: 'cell_type' }, null, 'unchanged'),
+      // A gene by another name of it: what the viewer understood.
+      actionResultEvent('r17', null, { id: 's5', label: 'Colored by PDCD1' }, null, ['"PD-1" is "PDCD1" in this dataset.']),
       // An agent's tools (the MCP tools, as its connection may use them), and a call's MCP result.
       agentJsonEvent('agent_tools', 'a1', [{
         name: 'color_by', title: 'Color by a field', description: 'Color the cells by a field.',
@@ -1437,7 +1701,7 @@ function examples() {
       // Genes named by the var index: no symbols beside them.
       resultEvent({
         revision: 7, kind: 'geneSet', id: 'markers_1', nObs: 10,
-        meta: { name: 'B cell', description: 'Marker genes', genes: ['MS4A1', 'CD79A'], symbols: null, origin: 'markers' },
+        meta: { name: 'B cell', description: 'Marker genes', genes: ['MS4A1', 'CD79A '], symbols: null, origin: 'markers' },
         cells: [], values: null,
       }),
       // An obs column a computation made (Leiden's labels), by the key the page finds it by.
@@ -1445,6 +1709,21 @@ function examples() {
         revision: 8, kind: 'categorical', id: 'obs/leiden', nObs: 3,
         meta: { key: 'leiden', categories: ['0', '1'], colors: ['#1f77b4', '#ff7f0e'], origin: 'computed' },
         cells: null, values: [1, 0, 1], valueType: 'uint8',
+      }),
+      // A computed embedding: no column of obs, so named and not sent.
+      resultEvent({
+        revision: 9, kind: 'unsent', id: 'obsm/X_umap', nObs: 3,
+        meta: { reason: 'not-obs' }, cells: [], values: null,
+      }),
+      // Clusters given cell types, and a column another name.
+      resultEvent({
+        revision: 10, kind: 'names', id: 'names', nObs: 3,
+        meta: {
+          history: 't-0b7c6f0e-3c1a-4a52-9d1e-5f2b8c4a7e10', branch: 'b0', step: 's4',
+          columns: [{ key: 'total_counts', name: 'depth' }],
+          categories: [{ column: 'louvain', category: '0', name: 'T cell' }],
+        },
+        cells: [], values: null,
       }),
     ],
   };
@@ -1478,6 +1757,9 @@ export function viewerProtocolDocumentFixture() {
       body: 'binary action: each of header.arrays in order, length elements of its type, little-endian, '
         + 'placed in params at its path (keys and list indices ending in a key params does not hold); '
         + 'action_result: the outcome as UTF-8 JSON',
+      files: 'take_files, sent just before the action of its requestId: each file that action writes comes as one '
+        + 'action_file (name: the file\'s name without a folder; body: its bytes) before its action_result, '
+        + 'and the browser downloads nothing',
       turn: 'turn and turnLabel: both exact text (the turn\'s id; what it was asked to do), or both null',
     },
     agent: {
@@ -1488,9 +1770,13 @@ export function viewerProtocolDocumentFixture() {
     },
     history: {
       changeKinds: [...VIEWER_HISTORY_CHANGE_KINDS],
-      sessionLoadedTrackerFields: [...VIEWER_SESSION_LOADED_TRACKER_FIELDS],
+      sessionLoadedHistoryFields: [...VIEWER_SESSION_LOADED_HISTORY_FIELDS],
       loadSession: 'binary load_session: the header padded to a multiple of 4 bytes, then the .cellucid-session file; '
-        + 'name is the file\'s name without a folder',
+        + 'name is the file\'s name without a folder; replay is null (its histories are loaded beside the person\'s) or '
+        + '{history, branch, mapping}: that history and branch of the file (null: its history shown, its main branch) replayed '
+        + 'on the dataset shown, in a new history, with the names of mapping (as history.replay takes them; null: none)',
+      sessionReplayFields: [...VIEWER_SESSION_REPLAY_FIELDS],
+      sessionLoadedReport: 'session_loaded report: null for a load; for a replay every step replayed and what became of it, as history.replay reports it',
     },
     events: Object.fromEntries(Object.entries(VIEWER_EVENT_FIELDS).map(([type, keys]) => [type, [...keys]])),
     binaryEvents: Object.fromEntries(
@@ -1500,6 +1786,7 @@ export function viewerProtocolDocumentFixture() {
       kinds: Object.fromEntries(Object.entries(VIEWER_RESULT_META_FIELDS).map(([kind, keys]) => [kind, [...keys]])),
       highlightTools: [...VIEWER_HIGHLIGHT_TOOLS],
       origins: [...VIEWER_RESULT_ORIGINS],
+      unsentReasons: [...VIEWER_UNSENT_REASONS],
       valueTypes: { ...VIEWER_VALUE_TYPES },
       epochPattern: VIEWER_RESULT_EPOCH_PATTERN,
       body: 'cells: header.cells little-endian uint32 original positions, strictly ascending (none when null); ' +
@@ -1508,6 +1795,7 @@ export function viewerProtocolDocumentFixture() {
     },
     dataMappingOrigins: [...VIEWER_DATA_MAPPING_ORIGINS],
     commandErrorReasonLimit: VIEWER_COMMAND_ERROR_REASON_LIMIT,
+    refusalCodes: [...VIEWER_REFUSAL_CODES],
     examples: examples(),
   };
 }

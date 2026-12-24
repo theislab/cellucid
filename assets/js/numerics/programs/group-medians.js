@@ -25,20 +25,21 @@ import { formatCountOf } from '../../utils/format-units.js';
 import { medianInPlace } from '../order-stats.js';
 import { grainEnd, grainFirst, grainsOf } from '../pass/grain.js';
 import { defineProgram } from '../program.js';
+import { ContractError } from '../../utils/errors.js';
 
 export const GROUP_MEDIANS = defineProgram({
   id: 'group-medians',
   wasm: false,
 
   shape(params, lengths) {
-    const refuse = message => {
-      throw new TypeError(`Program 'group-medians': ${message}`);
+    const refuse = (code, message) => {
+      throw new ContractError(code, `Program 'group-medians': ${message}`);
     };
     const { groups, least } = params;
-    if (!Number.isSafeInteger(groups) || groups < 1) refuse(`groups is how many group codes the cells have, 1 or more, not ${String(groups)}.`);
-    if (!Number.isSafeInteger(least) || least < 0) refuse(`least is a whole number, 0 or more, not ${String(least)}.`);
+    if (!Number.isSafeInteger(groups) || groups < 1) refuse('group-medians-groups', `groups is how many group codes the cells have, 1 or more, not ${String(groups)}.`);
+    if (!Number.isSafeInteger(least) || least < 0) refuse('group-medians-least', `least is a whole number, 0 or more, not ${String(least)}.`);
     const n = lengths.values;
-    if (lengths.count !== n || lengths.groupOf !== n) refuse(`values, count and groupOf hold one number a cell: ${formatCountOf(n, 'value')}, ${lengths.count} and ${lengths.groupOf}.`);
+    if (lengths.count !== n || lengths.groupOf !== n) refuse('group-medians-lengths', `values, count and groupOf hold one number a cell: ${formatCountOf(n, 'value')}, ${lengths.count} and ${lengths.groupOf}.`);
     return { n, groups, least, grains: grainsOf(n) };
   },
 

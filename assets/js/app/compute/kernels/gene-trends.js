@@ -42,21 +42,18 @@ import { portableColumnNames } from '../../../data/anndata/write/names.js';
 import { exampleCounts } from '../../../numerics/pass/blocks.js';
 import { GENE_TRENDS_PASS } from '../../../numerics/programs/gene-trends-pass.js';
 import { MATRIX_TOTALS } from '../../../numerics/programs/matrix-totals.js';
-import { notCountsOf } from './counts.js';
+import { totalsMade, totalsRecipe, totalsStep } from './cell-totals.js';
+import { targetSumOf } from './facts/cell-totals.js';
+import { estimatedOf, notCountsOf } from './counts.js';
 import { KernelRefusal } from '../../../numerics/refusal.js';
+import { ONE_LINEAGE } from './facts/gene-trends.js';
 
 /** The values a recipe computes from, by the choice it records. */
 const LOGNORM = 'lognorm';
 const STORED = 'stored';
 
-/** The one lineage of a pseudotime with no fates: every cell, weighed 1. */
-export const ONE_LINEAGE = 'all';
-
 /** Whether a recipe's lineages weigh the cells (a pseudotime's fates), not one lineage of every cell. */
 const weighed = params => !(params.lineages.length === 1 && params.lineages[0] === ONE_LINEAGE);
-
-/** Whether a recipe's values are of each cell's total summed over every gene (a step before the pass). */
-const summed = params => params.values === LOGNORM && params.totals.source === 'summed';
 
 export const GENE_TRENDS_KERNEL = Object.freeze({
   programs: Object.freeze([MATRIX_TOTALS, GENE_TRENDS_PASS]),
@@ -79,8 +76,7 @@ export const GENE_TRENDS_KERNEL = Object.freeze({
     const said = { pseudotime: shape.pseudotime?.key ?? params.pseudotime ?? null, values, n_bins: params.n_bins, span: params.span, lineages: [...lineages] };
     if (values === LOGNORM) {
       // Normalised to the Expression values target, by the cells' totals its one rule finds.
-      const { source } = shape.totals;
-      Object.assign(said, { target_sum: shape.target_sum, totals: source === 'stored' ? { source, key: shape.totals.key } : { source } });
+      Object.assign(said, totalsRecipe(shape), estimatedOf(shape.expression));
     }
     return { params: said, seed: null, columns: {} };
   },
@@ -94,14 +90,15 @@ export const GENE_TRENDS_KERNEL = Object.freeze({
     const n = shape.cells;
     const L = params.lineages.length;
     const steps = [];
-    const totalsSummed = summed(params);
-    if (totalsSummed) steps.push({ program: MATRIX_TOTALS, params: {}, inputLengths: { genes: 0 }, links: {}, streams: { X: { matrix: 'matrix', order: 'scopeRow' } } });
+    const totalsSummed = totalsMade(params.totals);
+    if (totalsSummed) steps.push(totalsStep(params.totals));
     const pass = steps.length;
     const stored = params.values === LOGNORM && !totalsSummed;
     steps.push({
       program: GENE_TRENDS_PASS,
       params: {
-        values: params.values, targetSum: params.target_sum ?? null, bins: params.n_bins, span: params.span, lineages: L, axis: shape.expression.genes,
+        values: params.values, targetSum: targetSumOf(params) ?? null, bins: params.n_bins, span: params.span, lineages: L, axis: shape.expression.genes,
+        estimated: params.estimated === true,
       },
       inputLengths: {
         ...(totalsSummed ? {} : { totals: stored ? n : 0 }),
@@ -172,9 +169,8 @@ export const GENE_TRENDS_KERNEL = Object.freeze({
    * @param {{resolved: {params: Object}, summaries: Array<Record<string, number>>, filled: Record<string, Record<string, any>>}} made
    */
   ended({ resolved, summaries, filled }) {
-    const { nonFinite, negative, nonInteger } = summaries[summaries.length - 1];
     // Read as stored, a value that is not finite is left out of its gene's sums and counted (the summary's non_finite).
-    return resolved.params.values === LOGNORM ? notCountsOf({ nonFinite, negative, nonInteger }, filled.matrix?.['matrix@genes'], true) : null;
+    return resolved.params.values === LOGNORM ? notCountsOf(summaries[totalsMade(resolved.params.totals) ? 1 : 0], filled.matrix?.['matrix@genes'], true, resolved.params.estimated) : null;
   },
 
   examples: Object.freeze([

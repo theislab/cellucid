@@ -52,7 +52,7 @@
  * @module data/sources/providers/gdrive
  */
 
-import { DataSourceError, DataSourceErrorCode, explainedFailure } from '../../data-source.js';
+import { DataSourceError, explainedFailure } from '../../data-source.js';
 import { describeRemoteFile, headBytesFor } from '../remote-file.js';
 import { requestJson } from '../api-request.js';
 import { registerSourceAccess, revokeSourceAccess } from '../access.js';
@@ -208,7 +208,7 @@ function driveFailure(answer, id) {
   if (reason === 'downloadQuotaExceeded') {
     return refusal(
       'Google has limited downloads of this file for now. Try again later, or ask its owner to share a copy.',
-      DataSourceErrorCode.NETWORK_ERROR,
+      'gdrive-download-limited',
       { id, reason }
     );
   }
@@ -217,27 +217,27 @@ function driveFailure(answer, id) {
       'Google\'s daily limit of reads through this site\'s Google API key is spent (every visitor reading a public ' +
       'Drive file without a Google sign-in shares it). Sign in to Google to read the file with your own account, or ' +
       'try again tomorrow.',
-      DataSourceErrorCode.NETWORK_ERROR,
+      'gdrive-quota-spent',
       { id, reason }
     );
   }
   if (reason === 'cannotDownloadAbusiveFile') {
     return refusal(
       'Google has flagged this file, and only its owner can download it.',
-      DataSourceErrorCode.PERMISSION_DENIED,
+      'gdrive-flagged',
       { id, reason }
     );
   }
   if (answer.status === 400 && /key/i.test(String(reason ?? answer.body?.error?.message ?? ''))) {
     return refusal(
       'Google Drive is not configured correctly on this site: Google refused its API key.',
-      DataSourceErrorCode.UNSUPPORTED,
+      'gdrive-key-refused',
       { id, reason }
     );
   }
   return new DataSourceError(
     `Google Drive could not read the file (HTTP ${answer.status}${reason ? `, ${reason}` : ''}).`,
-    DataSourceErrorCode.NETWORK_ERROR,
+    'gdrive-http-error',
     'link',
     { id, status: answer.status, reason }
   );
@@ -307,20 +307,20 @@ export function createDriveProvider({ google = null } = {}) {
   /** The file's entry from a Drive item that answered. */
   async function describe(id, resourceKey, item, headRead, accessOf, signal, onStep) {
     if (item.mimeType === `${GOOGLE_APPS}folder`) {
-      throw refusal(FOLDER_REFUSAL, DataSourceErrorCode.UNSUPPORTED, { id });
+      throw refusal(FOLDER_REFUSAL, 'gdrive-folder', { id });
     }
     if (typeof item.mimeType === 'string' && item.mimeType.startsWith(GOOGLE_APPS)) {
       throw refusal(
         `${item.name ?? 'This file'} is a Google document, not a file Cellucid opens. Share ` +
         `${openableNamesText({ layouts: ['file', 'zip'] })} and paste its link.`,
-        DataSourceErrorCode.UNSUPPORTED,
+        'gdrive-document',
         { id, mimeType: item.mimeType }
       );
     }
     if (item.capabilities?.canDownload === false) {
       throw refusal(
         `The owner of ${item.name ?? 'this file'} has turned off downloading for it, so it cannot be read.`,
-        DataSourceErrorCode.PERMISSION_DENIED,
+        'gdrive-download-off',
         { id }
       );
     }
@@ -389,12 +389,23 @@ export function createDriveProvider({ google = null } = {}) {
    * Whether the version a file was opened as (`versionOf` its item) is still
    * the file's: its item asked again (with the key, or the sign-in).
    */
-  function versionHolds(id, resourceKey, token, item) {
-    return requestJson(urls(id, token !== null).metadata, {
+  async function versionHolds(id, resourceKey, token, item) {
+    const answer = await requestJson(urls(id, token !== null).metadata, {
       label: 'Google Drive',
       headers: headersOf(id, resourceKey, token),
       cache: 'no-cache',
-    }).then(answer => answer.ok && versionOf(answer.body) === versionOf(item), () => false);
+    });
+    if (!answer.ok) throw driveFailure(answer, id);
+    // An item names its size; a web page in its place names no version.
+    if (answer.body?.size === undefined) {
+      throw new DataSourceError(
+        'Google Drive answered with something other than the file\'s details (a sign-in or error page).',
+        'gdrive-no-item',
+        'link',
+        { id, status: answer.status }
+      );
+    }
+    return versionOf(answer.body) === versionOf(item);
   }
 
   /**
@@ -452,6 +463,7 @@ export function createDriveProvider({ google = null } = {}) {
         });
         return { url: media, headers: { ...keyHeaders(id, resourceKey), Authorization: `Bearer ${given}` }, lane: 'lane' };
       },
+      signedIn: true,
       changed: revision === null ? [] : [404],
       limited: SIGNED_LIMITED,
       version: revision === null ? { confirm: () => versionHolds(id, resourceKey, auth().validToken(), item) } : null,
@@ -548,7 +560,7 @@ export function createDriveProvider({ google = null } = {}) {
               failed: refusal(
                 'Your Google account cannot open this file: it was not shared with you, or the link is wrong. ' +
                 'Ask its owner to share it with your Google account.',
-                DataSourceErrorCode.PERMISSION_DENIED,
+                'gdrive-not-shared',
                 { id }
               ),
             };
@@ -561,7 +573,7 @@ export function createDriveProvider({ google = null } = {}) {
         try {
           chosen = await googleWindow.pick(id);
         } catch (error) {
-          if (error?.code !== 'NOT_PICKED') throw error;
+          if (error?.code !== 'drive-no-file-picked') throw error;
           return { notPicked: error };
         }
         picked = true;
@@ -569,7 +581,7 @@ export function createDriveProvider({ google = null } = {}) {
           return {
             failed: refusal(
               'A different file was chosen in Google\'s file picker. Choose the file the link names.',
-              DataSourceErrorCode.VALIDATION_ERROR,
+              'gdrive-other-file-picked',
               { id }
             ),
           };
@@ -587,7 +599,7 @@ export function createDriveProvider({ google = null } = {}) {
     throw refusal(
       `${HELD_BACK} Choose the file in Google's file picker to read it with your Google account, or try ` +
       'again in a few minutes.',
-      DataSourceErrorCode.NETWORK_ERROR,
+      'gdrive-held-back',
       { id }
     );
   }
@@ -615,6 +627,7 @@ export function createDriveProvider({ google = null } = {}) {
       signIn,
       signOut,
       authorize: () => auth().validToken(),
+      connection: () => auth().connection(),
     }),
     match(input, { explicit = true } = {}) {
       return parseDrive(input, explicit);
@@ -626,20 +639,20 @@ export function createDriveProvider({ google = null } = {}) {
     async open(value, { signal = null, onStep = null } = {}) {
       const parsed = parseDrive(value);
       if (parsed === null) {
-        throw refusal(`"${value}" is not a Google Drive file link.`, DataSourceErrorCode.INVALID_FORMAT, { input: value });
+        throw refusal(`"${value}" is not a Google Drive file link.`, 'gdrive-link-form', { input: value });
       }
-      if (parsed.startsWith('folder:')) throw refusal(FOLDER_REFUSAL, DataSourceErrorCode.UNSUPPORTED, { input: value });
+      if (parsed.startsWith('folder:')) throw refusal(FOLDER_REFUSAL, 'gdrive-folder', { input: value });
       if (parsed.startsWith('document:')) {
         throw refusal(
           `This link is a Google document, not a file Cellucid opens. Share ${openableNamesText({ layouts: ['file', 'zip'] })} and paste its link.`,
-          DataSourceErrorCode.UNSUPPORTED,
+          'gdrive-document',
           { input: value }
         );
       }
       const [id, resourceKey = null] = parsed.split('~');
       const google = auth();
       const notConfigured = google.whyNoPublicAccess();
-      if (notConfigured !== null) throw refusal(notConfigured, DataSourceErrorCode.UNSUPPORTED, { input: value });
+      if (notConfigured !== null) throw refusal(notConfigured, 'gdrive-not-configured', { input: value });
       // Shared with anyone: the key alone reads it. When a sign-in is held,
       // the signed-in item is asked for beside it (a granted file then opens
       // in the same round trips); the head is read once, signed in when that
@@ -691,12 +704,12 @@ export function createDriveProvider({ google = null } = {}) {
           ? refusal(
             `${HELD_BACK} Try again in a few minutes, or download the file from Google Drive and open it with ` +
             `Open… › File…. ${noSignIn}`,
-            DataSourceErrorCode.NETWORK_ERROR,
+            'gdrive-held-back',
             { input: value }
           )
           : refusal(
             `This file is private on Google Drive, or the link is wrong. ${noSignIn}`,
-            DataSourceErrorCode.PERMISSION_DENIED,
+            'gdrive-private',
             { input: value }
           );
       }

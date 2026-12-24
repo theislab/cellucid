@@ -19,7 +19,8 @@
  * timers due, until nothing is left.
  *
  * Every global it installs is put back after the test (`t.after`), and the
- * viewer disposed.
+ * viewer disposed. Several viewers in one test put theirs back in the reverse
+ * of the order they were made, so the test ends with the globals it began with.
  */
 import { readFileSync } from 'node:fs';
 import { runInThisContext } from 'node:vm';
@@ -27,6 +28,15 @@ import { runInThisContext } from 'node:vm';
 import { watchMaking } from './arrays-made.mjs';
 import { createFakeWebGl2 } from './fake-webgl2.mjs';
 import { recordNotices } from './recorded-notices.mjs';
+import { sourcesPage } from './sources-page.mjs';
+
+/**
+ * The restores of the viewers made and not yet put back, oldest first. A
+ * test's `after` hooks run in the order they were added, and each viewer saves
+ * the globals it finds (a viewer made before it installed some of them), so
+ * the first viewer's hook puts back every later one first.
+ */
+const unrestored = [];
 
 /** One element of the stand-in page: the parts of the DOM the viewer uses. */
 class StandInElement {
@@ -188,7 +198,11 @@ export async function viewerInNode(t, { width = 400, height = 300, extensions = 
     }
     saved.clear();
   };
-  t.after(restore);
+  unrestored.push(restore);
+  t.after(() => {
+    const at = unrestored.indexOf(restore);
+    if (at >= 0) for (const later of unrestored.splice(at).reverse()) later();
+  });
 
   // The clock, the frames and the timers, in the test's hands.
   let clock = now;
@@ -246,6 +260,8 @@ export async function viewerInNode(t, { width = 400, height = 300, extensions = 
     innerHeight: height,
   };
   install('window', windowStandIn);
+  const served = sourcesPage();
+  install('location', served.location);
   const document = {
     visibilityState: 'visible',
     hidden: false,
@@ -262,6 +278,7 @@ export async function viewerInNode(t, { width = 400, height = 300, extensions = 
       documentListeners.get(type).add(listener);
     },
     removeEventListener(type, listener) { documentListeners.get(type)?.delete(listener); },
+    querySelector: served.querySelector,
     body: null,
     documentElement: null,
   };

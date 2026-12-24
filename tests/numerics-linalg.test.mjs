@@ -26,6 +26,13 @@
  *   locked columns; the Rayleigh–Ritz step on a Krylov basis's blocks and on
  *   a subspace; the sign rule's parts, ties to the smaller key. None makes
  *   an array.
+ * - The leading eigenvectors of a Gram matrix by block Krylov iteration
+ *   (`gram-krylov.js`): the pairs of the whole decomposition, where the
+ *   basis stays far smaller than the matrix, where it fills the matrix or
+ *   its rank and the products after hold nothing new, and with fewer rows
+ *   than the buffers were made for.
+ * - The products of a sparse matrix's entries (`entry-products.js`): four at
+ *   a time give the bits of one after another.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -34,6 +41,8 @@ import {
   DEAD_BELOW, addRows, foldParts, largestKeyOf, largestOfRows, projectRows, rayleighRitz, ritzRank, ritzVectors, subtractRows, sumOfParts, svqbRotation,
   svqbWorkLength,
 } from '../assets/js/numerics/linalg/block.js';
+import { addOne, gatherFour, scatterFour } from '../assets/js/numerics/linalg/entry-products.js';
+import { GRAM_KRYLOV_PHASES, gramKrylovBuffers, gramKrylovPlan, gramKrylovShape, packedAt } from '../assets/js/numerics/linalg/gram-krylov.js';
 import { householderQr, householderQrQAt, householderQrRAt, householderQrWorkLength, hypot } from '../assets/js/numerics/linalg/householder-qr.js';
 import { luFactor, luSolve, luWorkLength, luWorkOf } from '../assets/js/numerics/linalg/lu.js';
 import { symmetricEigen, symmetricEigenValuesAt, symmetricEigenWorkLength } from '../assets/js/numerics/linalg/sym-eigen.js';
@@ -293,7 +302,7 @@ test('the thin QR decomposition: Q·R = A with orthonormal Q and upper triangula
     const reused = qrIn(work, rows, cols);
     assert.ok(bytesOf(reused.Q).equals(bytesOf(qr.Q)) && bytesOf(reused.R).equals(bytesOf(qr.R)), `${rows} × ${cols}: in a work used before`);
   }
-  assert.throws(() => householderQr(new Float64Array(12), 4, 3, new Float64Array(householderQrWorkLength(3, 3))), /QR decomposition of 4 rows and 3 columns takes/);
+  assert.throws(() => householderQr(new Float64Array(12), 4, 3, new Float64Array(householderQrWorkLength(3, 3))), { code: 'qr-work-length' });
   // One column: Q is it normalised, R its norm, with the sign of a reflector of a positive first entry.
   const single = qrOf([3, 4], 2, 1);
   assert.deepEqual([...single.R], [-5]);
@@ -446,6 +455,30 @@ test('block pieces: projections and products over runs of rows are the sums writ
     foldParts(out, 1, p * q, 0, p * q, out);
   });
   assert.deepEqual(nothing, {});
+});
+
+test('entry products: four entries at a time are the bits of one after another, into one row, into four and into rows two of them share', () => {
+  const rng = makeStream(43);
+  const width = 7;
+  const from = randomBlock(rng, 6, width);
+  const start = randomBlock(rng, 6, width);
+  // Values far apart in size, so that another order of the terms rounds otherwise.
+  const x = [1e8, -3.1, 1e-7, -99999999.7];
+  const read = [4, 0, 5, 2].map(row => row * width);
+  const oneByOne = into => {
+    const to = start.slice();
+    for (let e = 0; e < 4; e++) addOne(to, from, width, x[e], into[e], read[e]);
+    return to;
+  };
+  const row = 3 * width;
+  const gathered = start.slice();
+  gatherFour(gathered, from, width, row, x[0], read[0], x[1], read[1], x[2], read[2], x[3], read[3]);
+  assert.deepEqual(gathered, oneByOne([row, row, row, row]));
+  for (const into of [[1, 0, 5, 2], [1, 4, 1, 4]].map(rows => rows.map(at => at * width))) {
+    const scattered = start.slice();
+    scatterFour(scattered, from, width, x[0], into[0], read[0], x[1], into[1], read[1], x[2], into[2], read[2], x[3], into[3], read[3]);
+    assert.deepEqual(scattered, oneByOne(into));
+  }
 });
 
 test('block pieces: SVQB orthonormalises a block from its Gram matrix, twice to the roundoff; a rank-deficient block and a zero column die', () => {
@@ -704,9 +737,9 @@ test('LU: a column with no pivot is counted and left as it is; what is refused',
   const A = Float64Array.of(1, 0, 2, 3, 0, 1, 4, 0, 5);
   const { singular } = luSolved(A, 3, Float64Array.of(1, 1, 1), 1);
   assert.equal(singular, 1);
-  assert.throws(() => luFactor(new Float64Array(5), 2), /LU decomposition of order 2 takes 6 values/);
-  assert.throws(() => luFactor(new Float64Array(6), 2, 1, 3), /Columns 1 to 3 are no range of a matrix of order 2/);
-  assert.throws(() => luSolve(new Float64Array(6), 2, new Float64Array(3), 2), /right-hand sides of order 2 hold 4 values/);
+  assert.throws(() => luFactor(new Float64Array(5), 2), { code: 'lu-work-length' });
+  assert.throws(() => luFactor(new Float64Array(6), 2, 1, 3), { code: 'lu-columns' });
+  assert.throws(() => luSolve(new Float64Array(6), 2, new Float64Array(3), 2), { code: 'lu-right-hand-length' });
 });
 
 test('LU: the gambler\'s ruin, its absorption probabilities i/N and the biased walk\'s closed form', () => {
@@ -744,4 +777,62 @@ test('LU: a decomposition and a solve in their works make nothing', () => {
     luSolve(work, n, B, 3);
   });
   assert.deepEqual(made, {});
+});
+
+/** The `k` leading vectors of the Gram matrix `matrix` (`rows × rows`) by the phases of `gram-krylov.js`, each run unit by unit. */
+function gramVectors(matrix, rows, { most = rows, k }) {
+  const Types = { f64: Float64Array, u8: Uint8Array, i32: Int32Array };
+  const S = gramKrylovShape(most, k, rows);
+  const v = Object.fromEntries(Object.entries(gramKrylovBuffers(S)).map(([name, { type, length }]) => [name, new Types[type](length)]));
+  for (let i = 0; i < rows; i++) for (let j = i; j < rows; j++) v.gram[packedAt(rows, i) + j - i] = matrix[i * rows + j];
+  const plan = gramKrylovPlan(S, rows);
+  let step = plan.next();
+  while (!step.done) {
+    const [name, ...a] = step.value;
+    const part = new Float64Array(1);
+    for (let u = 0; u < GRAM_KRYLOV_PHASES[name].units(S); u++) GRAM_KRYLOV_PHASES[name].run({ S, v, part, params: {} }, u, a);
+    step = plan.next(part);
+  }
+  return { rank: step.value, k: S.k, vectors: v.loadings };
+}
+
+test('Gram matrices: the leading vectors by block Krylov iteration are the whole decomposition\'s, where the basis fills the matrix or its rank too', () => {
+  for (const { says, rows, most, cells, k, rank = k } of [
+    { says: 'a basis far under the rows', rows: 300, cells: 400, k: 4 },
+    { says: 'a basis that fills the matrix', rows: 120, cells: 500, k: 30 },
+    { says: 'a basis that fills the rank', rows: 100, most: 160, cells: 40, k: 10 },
+    { says: 'fewer rows than the block is wide', rows: 8, most: 34, cells: 30, k: 3 },
+    { says: 'a rank under the vectors asked for', rows: 60, cells: 5, k: 9, rank: 5 },
+  ]) {
+    const stream = makeStream(rows);
+    // A few directions stand out, as the clones of a tumor do.
+    const loud = Float64Array.from({ length: 6 * rows }, () => stream.unit() - 0.5);
+    const X = new Float64Array(cells * rows);
+    for (let cell = 0; cell < cells; cell++) {
+      const on = Float64Array.from({ length: 6 }, (_, at) => (6 - at) * (stream.unit() - 0.5));
+      for (let i = 0; i < rows; i++) {
+        let value = 0.3 * (stream.unit() - 0.5);
+        for (let at = 0; at < 6; at++) value += on[at] * loud[at * rows + i];
+        X[cell * rows + i] = value;
+      }
+    }
+    const G = new Float64Array(rows * rows);
+    for (let cell = 0; cell < cells; cell++) for (let i = 0; i < rows; i++) for (let j = 0; j < rows; j++) G[i * rows + j] += X[cell * rows + i] * X[cell * rows + j];
+    const { values } = eigenOf(G, rows);
+    const made = gramVectors(G, rows, { most, k });
+    assert.equal(made.rank, rank, says);
+    for (let c = 0; c < rank; c++) {
+      const of = j => made.vectors[j * made.k + c];
+      let square = 0;
+      let off = 0;
+      for (let i = 0; i < rows; i++) {
+        let sum = 0;
+        for (let j = 0; j < rows; j++) sum += G[i * rows + j] * of(j);
+        off = Math.max(off, Math.abs(sum - values[c] * of(i)));
+        square += of(i) ** 2;
+      }
+      assert.ok(Math.abs(square - 1) < 1e-12, `${says}: vector ${c} has length ${Math.sqrt(square)}`);
+      assert.ok(off < 1e-6 * values[0], `${says}: vector ${c} is ${off} from an eigenvector`);
+    }
+  }
 });

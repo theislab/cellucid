@@ -75,7 +75,7 @@ test('a grouped field: each group inherits its first category\'s color only when
   const visible = Uint8Array.of(1, 1, 1, 1);
   const withRest = buildGroupCategoriesTransform(categories, [{ label: 'atrial', members: [2] }], 'diğer');
   assert.deepEqual(withRest.categories, ['atrial', 'diğer']);
-  const carried = carryCategoryStateThroughGroup(withRest, { colors, visible });
+  const carried = carryCategoryStateThroughGroup(withRest, { colors, visible, palette: 'default' });
   // "atrial" keeps amber; "diğer" would inherit bright orange (its first), which reads as amber.
   assert.deepEqual(rgbAt(carried.colors, 0), rgbAt(colors, 2));
   assert.notDeepEqual(rgbAt(carried.colors, 1), rgbAt(colors, 0));
@@ -85,7 +85,7 @@ test('a grouped field: each group inherits its first category\'s color only when
   const kept = buildGroupCategoriesTransform(categories, [{ label: 'atrial', members: [2] }], null);
   assert.deepEqual(kept.categories, ['atrial', 'Adventitial fibroblast', 'Capillary endothelial', 'Fetal ventricular cardiomyocyte']);
   assert.equal(kept.groupCount, 1);
-  const keptCarried = carryCategoryStateThroughGroup(kept, { colors, visible });
+  const keptCarried = carryCategoryStateThroughGroup(kept, { colors, visible, palette: 'default' });
   assert.deepEqual(rgbAt(keptCarried.colors, 1), rgbAt(colors, 0), 'a kept category keeps its color');
   assert.deepEqual(rgbAt(keptCarried.colors, 2), rgbAt(colors, 1));
   assert.deepEqual(rgbAt(keptCarried.colors, 3), rgbAt(colors, 3));
@@ -94,7 +94,7 @@ test('a grouped field: each group inherits its first category\'s color only when
 
   // Groups whose first categories are told apart keep them.
   const apart = buildGroupCategoriesTransform(categories, [{ label: 'endothelial', members: [1] }, { label: 'atrial', members: [2] }], 'other');
-  const apartCarried = carryCategoryStateThroughGroup(apart, { colors: bytesOf(['#7080C0', '#0077C8', '#ECB100', '#7080C0']), visible });
+  const apartCarried = carryCategoryStateThroughGroup(apart, { colors: bytesOf(['#7080C0', '#0077C8', '#ECB100', '#7080C0']), visible, palette: 'default' });
   assert.deepEqual([0, 1].map(index => rgbAt(apartCarried.colors, index)), [hex('#0077C8'), hex('#ECB100')].map(color => color.map(channel => Math.round(channel * 255) / 255)));
 });
 
@@ -103,12 +103,12 @@ test('a category a field gains opens in its place\'s palette color only when tol
   // color, which is also Unassigned's place's: Unassigned takes the first told apart.
   const colors = Uint8Array.from([0, 1, 2].flatMap(index => [...getCategoryColor(index)].map(channel => Math.round(channel * 255))));
   const transform = buildDeleteToUnassignedTransform(['B', 'T', 'NK'], 0, { unassignedLabel: 'Unassigned' });
-  const carried = carryCategoryStateThroughDelete(transform, { colors, visible: Uint8Array.of(1, 1, 1) });
+  const carried = carryCategoryStateThroughDelete(transform, { colors, visible: Uint8Array.of(1, 1, 1), palette: 'default' });
   assert.deepEqual(transform.categories, ['T', 'NK', 'Unassigned']);
   assert.deepEqual(rgbAt(carried.colors, 1), rgbAt(colors, 2));
   assert.ok(allApart([0, 1, 2].map(index => rgbAt(carried.colors, index))), 'three colors for three categories');
   // By label: a new label whose place's color is a kept one's takes another.
-  const byLabel = carryCategoryStateByCategory(['a', 'b'], ['b', 'x'], { colors: bytesOf(['#ff0000', '#0077c8']), visible: Uint8Array.of(1, 1) });
+  const byLabel = carryCategoryStateByCategory(['a', 'b'], ['b', 'x'], { colors: bytesOf(['#ff0000', '#0077c8']), visible: Uint8Array.of(1, 1), palette: 'default' });
   assert.deepEqual(rgbAt(byLabel.colors, 0), hex('#0077c8').map(channel => Math.round(channel * 255) / 255));
   assert.ok(allApart([rgbAt(byLabel.colors, 0), rgbAt(byLabel.colors, 1)]));
 });
@@ -131,7 +131,7 @@ test('a field made from highlight pages: the categories beyond its pages are tol
   assert.notDeepEqual(palette[2], [...getCategoryColor(2)], 'the palette\'s third is the second page\'s');
   // A longer palette starts with the shorter one: a category's color depends only on those before it.
   assert.deepEqual(pageFieldPalette(pages, 6).slice(0, 4), palette);
-  assert.throws(() => pageFieldPalette(['red'], 2), /#rrggbb/);
+  assert.throws(() => pageFieldPalette(['red'], 2), { code: 'user-field-page-color' });
 });
 
 // The rule as its definition says it, pair by pair: each new category, in order, its preferred

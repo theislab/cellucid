@@ -13,6 +13,13 @@
  * not open is left out of a list and a column, and an open cell a column has
  * no value for gets the column's missing marker.
  *
+ * What is laid over the open cells keeps what it says of closed ones: they
+ * are not among its open positions or values, so nothing shows, counts or
+ * computes on them, but its original list or column is the whole one
+ * (`ORIGINAL_LISTS`, `ORIGINAL_COLUMNS`), which a capture records and the
+ * next open cells are found by. So a highlight keeps its cells, and a label
+ * set by hand its labels, while some of them, or all, are closed.
+ *
  * The app replaces these arrays, it never writes one in place (highlight
  * groups, user-defined codes and values: `state/managers/open-cells.js`,
  * `registries/user-defined-fields.js`), so a conversion is cached by the
@@ -24,6 +31,8 @@
  */
 
 import { formatCountOf } from '../../../utils/format-units.js';
+import { sameCells } from '../../../data/anndata/positions.js';
+import { groupDigests } from '../../../data/cell-identity.js';
 
 /** positions array → {identity, cells}. */
 const ORIGINAL_LISTS = new WeakMap();
@@ -33,6 +42,8 @@ const OPEN_LISTS = new WeakMap();
 const ORIGINAL_COLUMNS = new WeakMap();
 /** column values array → {identity, values}: the open values a restore made, reused. */
 const OPEN_COLUMNS = new WeakMap();
+/** codes array of a column → {nObs, count, digests}. */
+const GROUP_DIGESTS = new WeakMap();
 
 function isAscending(array) {
   for (let i = 1; i < array.length; i++) if (!(array[i - 1] < array[i])) return false;
@@ -80,6 +91,28 @@ export function openCellList(identity, cells) {
 }
 
 /**
+ * Whether a list of open positions names closed cells too (module doc).
+ *
+ * @param {import('../../../data/cell-identity.js').CellIdentity} identity - The open cells it is laid over
+ * @param {Uint32Array} positions
+ */
+export function holdsClosedCells(identity, positions) {
+  return namedCellCount(identity, positions) > positions.length;
+}
+
+/**
+ * How many cells a list of open positions names, the closed ones among them.
+ *
+ * @param {import('../../../data/cell-identity.js').CellIdentity} identity - The open cells it is laid over
+ * @param {Uint32Array} positions
+ * @returns {number}
+ */
+export function namedCellCount(identity, positions) {
+  const cached = ORIGINAL_LISTS.get(positions);
+  return cached !== undefined && cached.identity === identity ? cached.cells.length : positions.length;
+}
+
+/**
  * A per-cell array of the open cells (open order) as a column by original
  * position.
  *
@@ -99,6 +132,53 @@ export function originalColumn(identity, values) {
 }
 
 /**
+ * Which cells each category of a column of codes holds, by digest: one a
+ * category, by its code, then one of the cells of none
+ * (`data/cell-identity.js` `groupDigests`).
+ *
+ * @param {number} nObs - How many cells the dataset has
+ * @param {{cells: Uint32Array|null, values: ArrayLike<number>}} codes
+ * @param {number} count - How many categories there are
+ * @returns {ReadonlyArray<string>}
+ */
+export function groupsHeld(nObs, codes, count) {
+  const cached = GROUP_DIGESTS.get(codes.values);
+  if (cached !== undefined && cached.nObs === nObs && cached.count === count) return cached.digests;
+  const digests = Object.freeze(groupDigests(nObs, codes, count));
+  GROUP_DIGESTS.set(codes.values, { nObs, count, digests });
+  return digests;
+}
+
+/**
+ * What is read of a labeling of which some categories alone are: the digests
+ * of those that have these names, in an order that is theirs alone, and that
+ * of the cells of none. Whatever the others hold between them, and however any
+ * is called or numbered, is not in it. Null where a name is no category of it.
+ *
+ * @param {ReadonlyArray<string>} groups - `groupsHeld`
+ * @param {ReadonlyArray<string>} categories - By code
+ * @param {ReadonlyArray<string>} among - The names read
+ * @returns {{groups: string[], none: string}|null}
+ */
+export function groupsNamed(groups, categories, among) {
+  const codes = among.map(name => categories.indexOf(name));
+  return codes.includes(-1) ? null : { groups: codes.map(code => groups[code]).sort(), none: groups[categories.length] };
+}
+
+/**
+ * Whether a per-cell array has values of closed cells too (module doc).
+ *
+ * @param {import('../../../data/cell-identity.js').CellIdentity} identity - The open cells it is laid over
+ * @param {ArrayLike<number>} values
+ */
+export function holdsClosedValues(identity, values) {
+  const cached = ORIGINAL_COLUMNS.get(values);
+  if (cached === undefined || cached.identity !== identity || identity.kept === null) return false;
+  const { cells } = cached.column;
+  return cells !== identity.kept && (cells === null || !sameCells(cells, identity.kept));
+}
+
+/**
  * A column by original position laid out over the open cells (open order);
  * an open cell the column has no value for gets `missing`.
  *
@@ -114,7 +194,7 @@ export function openColumn(identity, column, ArrayType, missing) {
   if (cached !== undefined && cached.identity === identity && cached.values instanceof ArrayType) return cached.values;
   let values;
   if (column.cells === null && column.values.length !== identity.nOriginal) {
-    throw new RangeError(`A column of ${formatCountOf(column.values.length, 'value')} does not fit the ${formatCountOf(identity.nOriginal, 'cell')} of this dataset.`);
+    throw Object.assign(new RangeError(`A column of ${formatCountOf(column.values.length, 'value')} does not fit the ${formatCountOf(identity.nOriginal, 'cell')} of this dataset.`), { code: 'cells-column-length' });
   }
   const sameOpenCells = identity.openOrder === null && (column.cells === null
     ? identity.kept === null
@@ -130,8 +210,50 @@ export function openColumn(identity, column, ArrayType, missing) {
   return values;
 }
 
-function sameCells(a, b) {
-  if (a === b) return true;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return true;
+/**
+ * Two ascending cell lists as one, each cell once: a cell in both is kept
+ * once. A group made on the cells now open (a category clicked while the
+ * cells read again were restoring) already holds the newly open cells its
+ * category takes in (`takeInNewCells` runs after it); taken twice, a cell
+ * would be listed twice and a highlight's cells would be no cell set. `a`
+ * itself when `b` adds no cell, so the group is not changed (an analysis of
+ * its page running meanwhile goes on: changing the group would end that run
+ * without a word).
+ */
+export function mergedCells(a, b) {
+  if (b.length === 0) return a;
+  if (a.length === 0 || a[a.length - 1] < b[0]) {
+    const out = new Uint32Array(a.length + b.length);
+    out.set(a);
+    out.set(b, a.length);
+    return out;
+  }
+  const out = new Uint32Array(a.length + b.length);
+  let i = 0;
+  let j = 0;
+  let at = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) j++;
+    else out[at++] = a[i] < b[j] ? a[i++] : b[j++];
+  }
+  while (i < a.length) out[at++] = a[i++];
+  while (j < b.length) out[at++] = b[j++];
+  if (at === a.length) return a;
+  return at === out.length ? out : out.slice(0, at);
+}
+
+/**
+ * A cell list of the page with `added` (ascending open positions) in it; the
+ * closed cells it names stay named (`openCellList`). The list itself when it
+ * holds them all.
+ *
+ * @param {import('../../../data/cell-identity.js').CellIdentity} identity
+ * @param {Uint32Array} cells - Ascending
+ * @param {Uint32Array} added
+ * @returns {Uint32Array}
+ */
+export function cellListWith(identity, cells, added) {
+  const merged = mergedCells(cells, added);
+  if (merged === cells || !holdsClosedCells(identity, cells)) return merged;
+  return openCellList(identity, mergedCells(originalCellList(identity, cells), originalCellList(identity, added)));
 }

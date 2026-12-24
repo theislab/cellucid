@@ -27,16 +27,16 @@ import { EMBEDDING_ROW, noEmbeddingTo } from '../assets/js/app/compute/no-embedd
 import { PLACES } from '../assets/js/words/place-names.js';
 import { analysisRows } from '../assets/js/app/analysis/options/analysis-rows.js';
 import { METHOD_FAMILIES } from '../assets/js/app/compute/methods/index.js';
+import { parsePage } from './helpers/parsed-page.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 test('the page starts with the same words the modules say', async () => {
-  const html = await readFile(path.join(ROOT, 'index.html'), 'utf8');
+  const page = parsePage(await readFile(path.join(ROOT, 'index.html'), 'utf8'));
   for (const id of ['dataset-name', 'phone-sheet-name']) {
-    const match = new RegExp(`id="${id}"[^>]*>([^<]*)<`).exec(html);
-    assert.equal(match?.[1], NO_DATASET_LABEL, id);
+    assert.equal(page.getElementById(id)?.textContent, NO_DATASET_LABEL, id);
   }
-  assert.equal(/id="history-status"[^>]*>([^<]*)</.exec(html)?.[1], HISTORY_WAITS_FOR_DATASET);
+  assert.equal(page.getElementById('history-status')?.textContent, HISTORY_WAITS_FOR_DATASET);
 });
 
 test('the wording: one fact, one verb, one place', () => {
@@ -46,7 +46,7 @@ test('the wording: one fact, one verb, one place', () => {
 });
 
 test('the place a no-embedding refusal names is the row that computes an embedding', () => {
-  // The place a refusal names is the Analysis panel's Compute section and the row of the family Compute one opens.
+  // The place a refusal names is the Analysis panel's Compute section and the row of the family Make a UMAP opens.
   const compute = analysisRows({ families: METHOD_FAMILIES, computedTip: 'compute-computed' }).find(section => section.id === 'compute');
   assert.equal(compute.title, PLACES.compute.name);
   assert.equal(compute.rows.find(row => row.id === EMBEDDING_ROW)?.title, PLACES.embeddingsRow.name);

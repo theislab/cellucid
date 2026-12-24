@@ -150,6 +150,7 @@ function shown(page) {
       sidebarHidden: document.getElementById('sidebar').classList.contains('hidden'),
       floating: [...document.querySelectorAll('#floating-panels-root details.accordion-section')].map(details => details.id).sort(),
       open: [...document.querySelectorAll('details.accordion-section')].filter(details => details.open).map(details => details.id).sort(),
+      analysisRow: document.querySelector('#page-analysis-section [id^="analysis-header-"][aria-expanded="true"]')?.id ?? null,
       keyframes: document.querySelectorAll('.cinematic-keyframe-item').length,
       pointSize: document.getElementById('point-size').value,
       colors: await digest(state.colorsArray),
@@ -217,6 +218,8 @@ async function slide(page, id, value) {
 }
 
 async function renameCategory(page, label, name) {
+  // A row's actions show while the pointer is over it.
+  await legendRow(page, label).hover();
   await legendRow(page, label).locator('.legend-rename-btn').click();
   const editor = page.locator('.inline-rename-input');
   await editor.fill(name);
@@ -410,12 +413,20 @@ test('every domain changed through the interface comes back exactly', async ({ p
   await expect(page.locator('#floating-panels-root #navigation-section')).toHaveCount(0);
 
   await page.evaluate(() => { document.getElementById('page-analysis-section').open = true; });
-  const modes = page.locator('#page-analysis-section [id^="analysis-header-"]');
+  // Which row is open is how the page is arranged; what is chosen in one is the analyses' own.
+  const against = page.locator('#analysis-panel-genesPanel').getByRole('group', { name: 'Compare against', exact: true });
+  await roundTrip(page, {
+    name: 'analysis-row',
+    domain: 'layout',
+    first: async p => p.locator('#analysis-header-differential').click(),
+    second: async p => p.locator('#analysis-header-genesPanel').click(),
+  });
+  await page.locator('#analysis-header-genesPanel').click();
   await roundTrip(page, {
     name: 'analysis',
     domain: 'analysis',
-    first: async () => modes.first().click(),
-    second: async () => modes.nth(1).click(),
+    first: async () => against.getByRole('button', { name: 'Group', exact: true }).click(),
+    second: async () => against.getByRole('button', { name: 'Rest', exact: true }).click(),
   });
 
   await roundTrip(page, {

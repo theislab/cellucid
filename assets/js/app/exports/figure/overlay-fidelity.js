@@ -4,14 +4,15 @@
  * The viewer draws three kinds of thing on top of the point layer:
  *
  * 1. **Data overlays** — connectivity edges, the velocity vector field and
- *    the PAGA graph. These carry measurements. Figure export cannot draw the
- *    edges, so exporting while they are on would publish a figure that omits
- *    data the user was looking at: a blocker. The vector field is drawn as a
- *    still picture of its flow, arrows on a grid
+ *    the PAGA graph. These carry measurements, and a figure draws each: the
+ *    edges as the screen draws them, as lines in a vector SVG and in the
+ *    point pass elsewhere
+ *    (`app/ui/modules/figure-export/components/connectivity-figure.js`), the
+ *    vector field as a still picture of its flow, arrows on a grid
  *    (`app/ui/modules/figure-export/components/vector-field-figure.js`), and
  *    the PAGA graph as the screen draws it, as vector shapes
- *    (`app/ui/modules/figure-export/components/paga-figure.js`); for each,
- *    only a switch that cannot be read blocks.
+ *    (`app/ui/modules/figure-export/components/paga-figure.js`). Only a
+ *    switch that cannot be read blocks.
  * 2. **Interaction chrome** — the orbit compass, lasso and selection
  *    indicators, the projectile sandbox, the multiview title chips, the
  *    marker of a cell being chosen (a root's). These are navigation aids,
@@ -24,12 +25,10 @@
  * @module app/exports/figure/overlay-fidelity
  */
 
-import { formatCountOf, formatSignificant } from '../../../utils/format-units.js';
+import { formatCount, formatCountOf, formatSignificant } from '../../../utils/format-units.js';
 
 /** Element id of the control that owns the velocity overlay. */
 const VELOCITY_OVERLAY_CONTROL_ID = 'velocity-overlay-enabled';
-/** Element id of the control that shows the connectivity edges. */
-const CONNECTIVITY_CONTROL_ID = 'toggle-connectivity';
 
 /**
  * Read the velocity overlay's switch, `Show overlay`: the setting, which
@@ -58,6 +57,14 @@ export function readVelocityOverlayEnabled(documentRef) {
     return null;
   }
   return control.checked;
+}
+
+/** Why a name over a group is not drawn, and what gives it room. */
+export const NAMES_WITHOUT_ROOM = 'They find no room beside the others: a larger figure, or smaller text for Centroids (Text sizes), has more.';
+
+/** What a figure says of the names over groups it has no room for. @param {number} count - 1 or more */
+export function namesLeftOutText(count) {
+  return `Drawn without ${formatCountOf(count, 'name')} over groups. ${NAMES_WITHOUT_ROOM}`;
 }
 
 /** What one and several edges of each kind of a PAGA graph are called in a figure's key, notes and provenance. */
@@ -91,6 +98,21 @@ export function pagaEdgesText({ edges, threshold }, count = null) {
  */
 export function pagaDrawnText(record) {
   return `The PAGA graph ${record.name} of ${record.groups} is drawn as on screen: ${formatCountOf(record.nodes, 'group')}, ${pagaEdgesText(record, record.drawnEdges)}.`;
+}
+
+/**
+ * The connectivity edges a panel draws, in words (its provenance record,
+ * `components/connectivity-figure.js` `edgesProvenance`): "250,000 of
+ * 1,204,113 visible edges", "all 9,800 visible edges", or "250,000 edges of
+ * the graph's 3,400,000" while the visible ones are still counted.
+ *
+ * @param {{drawn: number, visible: number|null, total: number}} record
+ * @returns {string}
+ */
+export function edgesDrawnText({ drawn, visible, total }) {
+  if (visible === null) return `${formatCountOf(drawn, 'edge')} of the graph's ${formatCount(total)}`;
+  if (drawn === visible) return drawn === 1 ? 'the one visible edge' : `all ${formatCount(visible)} visible edges`;
+  return `${formatCount(drawn)} of ${formatCount(visible)} visible edges`;
 }
 
 /** Element id of the switch that shows the PAGA graph. */
@@ -154,45 +176,25 @@ export function readShownVectorFieldId(documentRef) {
 }
 
 /**
- * Build the fidelity blockers raised by data overlays the export cannot draw.
+ * Build the fidelity blockers raised by data overlays: a figure draws each,
+ * so only a switch that cannot be read blocks (whether its overlay is drawn
+ * cannot be confirmed).
  *
  * @param {object} options
  * @param {{ getElementById: (id: string) => any }|null} options.documentRef
- * @param {boolean} options.connectivityVisible - viewer is drawing edges
  * @returns {{ title: string; detail: string }[]}
  */
-export function buildOverlayFidelityWarnings({
-  documentRef,
-  connectivityVisible,
-}) {
-  if (typeof connectivityVisible !== 'boolean') {
-    throw new TypeError(
-      'Figure export overlay fidelity requires an exact connectivity visibility boolean.'
-    );
-  }
+export function buildOverlayFidelityWarnings({ documentRef }) {
   const warnings = [];
-
-  if (connectivityVisible) {
-    warnings.push({
-      title: 'Connectivity overlay not exported',
-      detail:
-        'Connectivity edges are enabled in the viewer, but figure export '
-        + 'renders the point layer only, so the exported figure would omit the '
-        + 'edges the active view shows. Turn "Show connectivity edges" off '
-        + 'before exporting.',
-      // One step: the dialog turns it off and exports (`confirmExportFidelityWarnings`).
-      fix: { label: 'edges', controlId: CONNECTIVITY_CONTROL_ID },
-    });
-  }
 
   const velocityEnabled = readVelocityOverlayEnabled(documentRef);
   if (velocityEnabled === null) {
     warnings.push({
       title: 'Velocity overlay state unavailable',
       detail:
-        'Figure export draws the point layer only, and the velocity-overlay '
-        + 'control could not be read, so whether the viewer is drawing a vector '
-        + 'field cannot be confirmed. Reload the page and export again.',
+        'The velocity overlay\'s control could not be read, so whether the '
+        + 'viewer is drawing a vector field, which the figure draws as arrows '
+        + 'on a grid, cannot be confirmed. Reload the page and export again.',
     });
   }
 

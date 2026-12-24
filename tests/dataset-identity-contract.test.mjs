@@ -60,8 +60,8 @@ function identityWithObsFields() {
   return value;
 }
 
-async function expectIdentityRejection(_t, value, pattern) {
-  assert.throws(() => validateDatasetIdentity(value, 'invalid', 'test'), pattern);
+async function expectIdentityRejection(_t, value, refusal) {
+  assert.throws(() => validateDatasetIdentity(value, 'invalid', 'test'), refusal);
 }
 
 test('a dataset identity rejects every incomplete scientific summary', async t => {
@@ -71,7 +71,7 @@ test('a dataset identity rejects every incomplete scientific summary', async t =
     await expectIdentityRejection(
       t,
       value,
-      /dataset identity must contain .*\(unexpected: legacy_stats\)/i
+      { code: 'identity-keys' }
     );
   });
 
@@ -81,7 +81,7 @@ test('a dataset identity rejects every incomplete scientific summary', async t =
     await expectIdentityRejection(
       t,
       value,
-      /dataset identity.*different.*catalog id.*invalid/i
+      { code: 'identity-id-differs' }
     );
   });
 
@@ -91,7 +91,7 @@ test('a dataset identity rejects every incomplete scientific summary', async t =
     await expectIdentityRejection(
       t,
       value,
-      /dataset identity must contain .*\(missing: id\)/i
+      { code: 'identity-keys' }
     );
   });
 
@@ -101,7 +101,7 @@ test('a dataset identity rejects every incomplete scientific summary', async t =
     await expectIdentityRejection(
       t,
       value,
-      /dataset identity.*description/i
+      { code: 'identity-keys' }
     );
   });
 
@@ -111,7 +111,7 @@ test('a dataset identity rejects every incomplete scientific summary', async t =
     await expectIdentityRejection(
       t,
       value,
-      /dataset identity.*stats.*n_edges/i
+      { code: 'identity-keys' }
     );
   });
 
@@ -121,7 +121,7 @@ test('a dataset identity rejects every incomplete scientific summary', async t =
     await expectIdentityRejection(
       t,
       value,
-      /dataset identity.*n_obs_fields.*categorical.*continuous/i
+      { code: 'identity-field-counts' }
     );
   });
 
@@ -131,7 +131,7 @@ test('a dataset identity rejects every incomplete scientific summary', async t =
     await expectIdentityRejection(
       t,
       value,
-      /dataset identity.*n_edges.*null.*has_connectivity.*false/i
+      { code: 'identity-edges-without-graph' }
     );
   });
 
@@ -146,7 +146,7 @@ test('a dataset identity rejects every incomplete scientific summary', async t =
       await expectIdentityRejection(
         t,
         value,
-        /dataset identity.*n_edges.*non-negative safe integer/i
+        { code: 'identity-count' }
       );
     }
   });
@@ -162,7 +162,7 @@ test('a dataset identity requires exact embedding metadata', async t => {
     await expectIdentityRejection(
       t,
       value,
-      /dataset identity: embeddings must contain exactly: .*\(unexpected: umap_resolution\)/i
+      { code: 'identity-keys' }
     );
   });
 
@@ -172,7 +172,7 @@ test('a dataset identity requires exact embedding metadata', async t => {
     await expectIdentityRejection(
       t,
       value,
-      /dataset identity: embeddings must contain exactly: .*\(unexpected: available_dimensions\)/i
+      { code: 'identity-keys' }
     );
   });
 
@@ -183,7 +183,7 @@ test('a dataset identity requires exact embedding metadata', async t => {
       await expectIdentityRejection(
         t,
         value,
-        /dataset identity.*embeddings\.items.*an object/i
+        { code: 'identity-embedding-items' }
       );
     }
   });
@@ -194,10 +194,10 @@ test('a dataset identity requires exact embedding metadata', async t => {
     assert.deepEqual(validateDatasetIdentity(none, 'none', 'test').embeddings, { items: {}, defaults: {}, default_dimension: null });
     const defaultLeft = identity('invalid', 'Identity', 3);
     defaultLeft.embeddings = { items: {}, defaults: { '2d': 'X_umap' }, default_dimension: 2 };
-    await expectIdentityRejection(t, defaultLeft, /dataset identity.*embeddings\.defaults.*one item per embedding dimension/i);
+    await expectIdentityRejection(t, defaultLeft, { code: 'identity-embedding-defaults-dimensions' });
     const dimensionLeft = identity('invalid', 'Identity', 3);
     dimensionLeft.embeddings = { items: {}, defaults: {}, default_dimension: 2 };
-    await expectIdentityRejection(t, dimensionLeft, /dataset identity.*default_dimension.*null/i);
+    await expectIdentityRejection(t, dimensionLeft, { code: 'identity-default-dimension-without-embedding' });
   });
 
   await t.test('embedding items must be ordered by dimension, then id', async t => {
@@ -213,7 +213,7 @@ test('a dataset identity requires exact embedding metadata', async t => {
     await expectIdentityRejection(
       t,
       byDimension,
-      /dataset identity.*embeddings\.items.*ordered by dimension.*code-point/i
+      { code: 'identity-embedding-order' }
     );
 
     const byId = identity('invalid', 'Identity', 3);
@@ -228,7 +228,7 @@ test('a dataset identity requires exact embedding metadata', async t => {
     await expectIdentityRejection(
       t,
       byId,
-      /dataset identity.*embeddings\.items.*ordered by dimension.*code-point/i
+      { code: 'identity-embedding-order' }
     );
   });
 
@@ -238,7 +238,7 @@ test('a dataset identity requires exact embedding metadata', async t => {
     await expectIdentityRejection(
       t,
       extra,
-      /dataset identity: embeddings\.items\.X_umap must contain exactly: .*\(unexpected: basis\)/i
+      { code: 'identity-keys' }
     );
 
     const missing = identity('invalid', 'Identity', 3);
@@ -246,28 +246,33 @@ test('a dataset identity requires exact embedding metadata', async t => {
     await expectIdentityRejection(
       t,
       missing,
-      /dataset identity: embeddings\.items\.X_umap must contain exactly: .*\(missing: source\)/i
+      { code: 'identity-keys' }
     );
   });
 
   await t.test('embedding ids and labels must be exact display text', async t => {
-    const paddedId = identity('invalid', 'Identity', 3);
-    paddedId.embeddings.items = {
-      ' X_umap': paddedId.embeddings.items.X_umap,
+    /** An identity whose UMAP has another key. */
+    const keyed = (id, key) => {
+      const value = identity(id, 'Identity', 3);
+      value.embeddings.items = { [key]: value.embeddings.items.X_umap };
+      value.embeddings.defaults['2d'] = key;
+      return value;
     };
-    paddedId.embeddings.defaults['2d'] = ' X_umap';
     await expectIdentityRejection(
       t,
-      paddedId,
-      /dataset identity.*Embedding id.*cannot be displayed exactly/i
+      keyed('invalid', 'X_\tumap'),
+      { code: 'identity-display-name' }
     );
+    // The key as the file has it, white space at an end included.
+    const padded = keyed('first', ' X_umap');
+    assert.strictEqual(validateDatasetIdentity(padded, 'first', 'test'), padded);
 
     const emptyLabel = identity('invalid', 'Identity', 3);
     emptyLabel.embeddings.items.X_umap.label = '';
     await expectIdentityRejection(
       t,
       emptyLabel,
-      /dataset identity.*embeddings\.items\.X_umap\.label.*cannot be displayed exactly/i
+      { code: 'identity-display-name' }
     );
   });
 
@@ -278,7 +283,7 @@ test('a dataset identity requires exact embedding metadata', async t => {
       await expectIdentityRejection(
         t,
         value,
-        /dataset identity.*embeddings\.items\.X_umap\.dimension.*1, 2, or 3/i
+        { code: 'identity-embedding-dimension' }
       );
     }
   });
@@ -289,7 +294,7 @@ test('a dataset identity requires exact embedding metadata', async t => {
     await expectIdentityRejection(
       t,
       value,
-      /dataset identity.*default_dimension.*embeddings\.defaults/i
+      { code: 'identity-default-dimension' }
     );
   });
 
@@ -304,7 +309,7 @@ test('a dataset identity requires exact embedding metadata', async t => {
       await expectIdentityRejection(
         t,
         value,
-        /dataset identity.*embeddings\.defaults.*exactly one item per embedding dimension/i
+        { code: 'identity-embedding-defaults-dimensions' }
       );
     }
   });
@@ -315,7 +320,7 @@ test('a dataset identity requires exact embedding metadata', async t => {
     await expectIdentityRejection(
       t,
       unknown,
-      /dataset identity.*embeddings\.defaults\.2d.*item of that dimension/i
+      { code: 'identity-embedding-default-item' }
     );
 
     const wrongDimension = identity('invalid', 'Identity', 3);
@@ -330,7 +335,7 @@ test('a dataset identity requires exact embedding metadata', async t => {
     await expectIdentityRejection(
       t,
       wrongDimension,
-      /dataset identity.*embeddings\.defaults\.3d.*item of that dimension/i
+      { code: 'identity-embedding-default-item' }
     );
   });
 
@@ -352,30 +357,30 @@ test('a dataset identity requires exact embedding metadata', async t => {
       await expectIdentityRejection(
         t,
         value,
-        /dataset identity.*embeddings\.items\.X_umap\.path must be the obsm route of its source columns/i
+        { code: 'identity-embedding-path' }
       );
     }
   });
 
   await t.test('embedding source holds its obsm key and one distinct column per axis', async t => {
-    for (const source of [
-      { key: 'X_umap' },
-      { key: null, columns: [0, 1] },
-      { key: 'X_umap', columns: [0, 1], basis: 'umap' },
-      { key: '', columns: [0, 1] },
-      { key: 7, columns: [0, 1] },
-      { key: 'X_umap', columns: [0] },
-      { key: 'X_umap', columns: [0, 0] },
-      { key: 'X_umap', columns: [0, -1] },
-      { key: 'X_umap', columns: [0, 1.5] },
-      { key: 'X_umap', columns: null },
+    for (const [source, code] of [
+      [{ key: 'X_umap' }, 'identity-keys'],
+      [{ key: null, columns: [0, 1] }, 'identity-text'],
+      [{ key: 'X_umap', columns: [0, 1], basis: 'umap' }, 'identity-keys'],
+      [{ key: '', columns: [0, 1] }, 'identity-text'],
+      [{ key: 7, columns: [0, 1] }, 'identity-text'],
+      [{ key: 'X_umap', columns: [0] }, 'identity-embedding-columns'],
+      [{ key: 'X_umap', columns: [0, 0] }, 'identity-embedding-columns'],
+      [{ key: 'X_umap', columns: [0, -1] }, 'identity-embedding-columns'],
+      [{ key: 'X_umap', columns: [0, 1.5] }, 'identity-embedding-columns'],
+      [{ key: 'X_umap', columns: null }, 'identity-embedding-columns'],
     ]) {
       const value = identity('invalid', 'Identity', 3);
       value.embeddings.items.X_umap.source = source;
       await expectIdentityRejection(
         t,
         value,
-        /dataset identity.*embeddings\.items\.X_umap\.source/i
+        { code }
       );
     }
   });
@@ -416,7 +421,7 @@ test('a dataset identity requires exact observation summaries', async t => {
     await expectIdentityRejection(
       t,
       value,
-      /dataset identity.*obs_fields length.*n_obs_fields/i
+      { code: 'identity-obs-fields-length' }
     );
   });
 
@@ -426,7 +431,7 @@ test('a dataset identity requires exact observation summaries', async t => {
     await expectIdentityRejection(
       t,
       value,
-      /dataset identity.*obs_fields\[0\].*n_categories/i
+      { code: 'identity-keys' }
     );
   });
 
@@ -436,7 +441,7 @@ test('a dataset identity requires exact observation summaries', async t => {
     await expectIdentityRejection(
       t,
       value,
-      /dataset identity: obs_fields\[1\] must contain exactly: .*\(unexpected: n_categories\)/i
+      { code: 'identity-keys' }
     );
   });
 
@@ -446,7 +451,7 @@ test('a dataset identity requires exact observation summaries', async t => {
     await expectIdentityRejection(
       t,
       value,
-      /dataset identity.*duplicate key.*batch/i
+      { code: 'identity-obs-field-twice' }
     );
   });
 
@@ -457,7 +462,7 @@ test('a dataset identity requires exact observation summaries', async t => {
     await expectIdentityRejection(
       t,
       value,
-      /dataset identity.*obs_fields kinds.*stats/i
+      { code: 'identity-obs-field-kinds-counted' }
     );
   });
 });
@@ -478,14 +483,14 @@ test('optional identity metadata is preserved only when valid', async t => {
   await t.test('optional members are checked exactly', async t => {
     const citationInSource = identity('invalid', 'Identity', 3);
     citationInSource.source = { name: 'Lab', citation: 'Doe 2026' };
-    await expectIdentityRejection(t, citationInSource, /source must contain name and may also contain filename, url \(unexpected: citation\)/);
+    await expectIdentityRejection(t, citationInSource, { code: 'identity-keys' });
     const badCitation = identity('invalid', 'Identity', 3);
     badCitation.citation = { url: 'https://doi.org/10.1/x' };
-    await expectIdentityRejection(t, badCitation, /citation must contain text and may also contain url \(missing: text\)/);
-    for (const field of ['', ' velocity', null, 3]) {
+    await expectIdentityRejection(t, badCitation, { code: 'identity-keys' });
+    for (const field of ['', 'velo\tcity', null, 3]) {
       const badDefault = identity('invalid', 'Identity', 3);
       badDefault.vector_field_default = field;
-      await expectIdentityRejection(t, badDefault, /vector_field_default.*cannot be displayed exactly/);
+      await expectIdentityRejection(t, badDefault, { code: 'identity-display-name' });
     }
   });
 
@@ -495,7 +500,7 @@ test('optional identity metadata is preserved only when valid', async t => {
     await expectIdentityRejection(
       t,
       value,
-      /dataset identity.*source.*object/i
+      { code: 'identity-record' }
     );
   });
 

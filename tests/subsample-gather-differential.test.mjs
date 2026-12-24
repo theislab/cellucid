@@ -432,7 +432,7 @@ test('a restored subsample opens exactly the recorded cells and says whether its
     assert.deepEqual(drifted.reader.cellSubset.kept, other);
     assert.equal(drifted.reader.cellSubset.reproduced, false);
   }
-  await assert.rejects(openTree(tree, { mode: 'kept', spec: { ...spec, nObs: nObs + 1 }, kept }), /not the dataset the session was saved on/);
+  await assert.rejects(openTree(tree, { mode: 'kept', spec: { ...spec, nObs: nObs + 1 }, kept }), { code: 'subsample-saved-other-count' });
 });
 
 test('the whole sparse matrix read through a subsample is the kept rows of the stored one', async () => {

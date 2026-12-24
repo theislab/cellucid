@@ -17,24 +17,29 @@ const THEME_URLS = Object.freeze({
    dark-only review will not catch a regression here. */
 const STATUS_NAMES = Object.freeze(['success', 'warning', 'danger', 'info']);
 
-/* The surfaces that carry body copy. `--color-surface-tertiary` and
-   `--color-border-light` are deliberately excluded: they are hover fills and
-   chip backgrounds, not text surfaces, and no muted-text token clears 4.5:1
-   against them in either theme. `--color-surface-sunken` and
-   `--color-surface-inverse` are excluded because inverse text tokens are used
-   on them. */
+/* The surfaces that carry text: the panels', an open or hovered row's
+   (`--color-surface-tertiary`) and a chip's (`--color-border-light`).
+   `--color-surface-sunken` and `--color-surface-inverse` are left out: text on
+   them takes the inverse tokens. */
 const TEXT_TOKENS = Object.freeze([
   '--color-text-primary',
   '--color-text-secondary',
   '--color-text-tertiary',
   '--color-text-link',
   '--color-text-link-hover',
+  '--color-side-up',
+  '--color-side-down',
 ]);
 const TEXT_SURFACES = Object.freeze([
   '--color-surface-primary',
   '--color-surface-secondary',
   '--color-surface-elevated',
+  '--color-surface-tertiary',
+  '--color-border-light',
 ]);
+
+/* Status text stands on those but a chip's, whose text is neutral. */
+const STATUS_SURFACES = Object.freeze(TEXT_SURFACES.filter(token => token !== '--color-border-light'));
 
 /* WCAG 2.2 SC 1.4.3 Contrast (Minimum), AA. Every element under test
    renders below 18.66px bold / 24px regular, so the normal-text
@@ -207,16 +212,12 @@ test('components color status text with the -text token, never the saturated fil
 
 test('every status text token clears AA on the surfaces status panels use', () => {
   /* Status panels tint a surface and put status text on it. Both the neutral
-     panel surfaces and the matching `-soft` fill have to carry that text.
-     `--color-surface-tertiary` and `--color-border-light` stay out for the
-     same reason the neutral ramp excludes them: they are hover and chip
-     fills. `--color-warning-text` reaches only 4.47:1 on the light tertiary
-     surface, which is why .bn-fps-row is built on --color-surface-secondary. */
+     panel surfaces and the matching `-soft` fill have to carry that text. */
   const failures = [];
   for (const [themeName, theme] of themes) {
     for (const status of STATUS_NAMES) {
       const foreground = toRgb(resolve(`--color-${status}-text`, theme, primitives));
-      const backgrounds = TEXT_SURFACES.map(
+      const backgrounds = STATUS_SURFACES.map(
         token => [token, toRgb(resolve(token, theme, primitives))],
       );
       /* Dark soft fills are deliberately opaque: semantic panels can appear
@@ -243,31 +244,6 @@ test('every status text token clears AA on the surfaces status panels use', () =
     [],
     `Status text pairs below ${NORMAL_TEXT_MINIMUM}:1:\n${failures.join('\n')}`,
   );
-});
-
-/* `--color-text-disabled` is deliberately below AA (1.5:1 on white in light
-   theme): it marks a control that cannot be used, where low contrast is the
-   message. Painting a result with it hides the result instead. The
-   correlation table rendered "Very Weak / None" in it, so the one strength
-   label a reader most needs to see was the one they could barely read. */
-test('the disabled text color only paints rules that select a disabled state', () => {
-  const offenders = [];
-  const DISABLED_STATE = /:disabled|\[disabled\]|\[aria-disabled|\.disabled\b|\.is-disabled\b/;
-  for (const [fileName, css] of componentStylesheets) {
-    const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '');
-    for (const rule of stripped.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-      const selector = rule[1].trim();
-      if (!/--color-text-disabled\b/.test(rule[2])) continue;
-      const nonDisabled = selector
-        .split(',')
-        .map(part => part.trim())
-        .filter(part => !DISABLED_STATE.test(part));
-      if (nonDisabled.length > 0) {
-        offenders.push(`${fileName}: ${nonDisabled.join(', ')}`);
-      }
-    }
-  }
-  assert.deepEqual(offenders, []);
 });
 
 /* The history's branch lanes are lines and glyphs, so

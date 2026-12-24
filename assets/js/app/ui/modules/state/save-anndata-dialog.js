@@ -21,7 +21,7 @@
  * @module ui/modules/state/save-anndata-dialog
  */
 
-import { wireAppDialog } from '../../components/app-dialog.js';
+import { createDialogHead, wireAppDialog } from '../../components/app-dialog.js';
 import { createButton, createInfoTip } from '../../components/controls.js';
 import { createDomId } from '../../../utils/dom-id.js';
 import { cancelled } from '../../../../utils/abort.js';
@@ -39,34 +39,25 @@ const FILE_LINE = 'The whole dataset with this state.';
 function openDialog({ titleText, confirmText, build, onAnswer, info = false, other = null }) {
   const doc = document;
   const dialog = doc.createElement('dialog');
-  dialog.className = 'app-dialog confirm-dialog save-anndata-dialog';
-  const titleId = createDomId('save-anndata-title');
-  dialog.setAttribute('aria-labelledby', titleId);
-  const header = doc.createElement('div');
-  header.className = 'confirm-dialog-header';
-  const title = doc.createElement('span');
-  title.className = 'confirm-dialog-title';
-  title.id = titleId;
-  title.textContent = titleText;
-  header.append(title);
+  dialog.className = 'app-dialog save-anndata-dialog';
+  const tip = info ? createInfoTip({ tip: 'history-anndata-save', label: 'About saving AnnData with this state' }) : null;
   const body = doc.createElement('div');
-  body.className = 'confirm-dialog-body';
-  if (info) {
-    const tip = createInfoTip({ tip: 'history-anndata-save', label: 'About saving AnnData with this state' });
-    header.append(tip.button);
-    body.append(tip.popover);
-  }
+  body.className = 'app-dialog-body';
   const actions = doc.createElement('div');
-  actions.className = 'confirm-dialog-actions';
+  actions.className = 'app-dialog-actions';
+  const read = build(body);
+  body.append(actions);
+  dialog.append(createDialogHead(dialog, { title: titleText, info: tip }).head, ...(tip === null ? [] : [tip.popover]), body);
   let answered = false;
   const owner = wireAppDialog(dialog, {
+    ofDataset: true,
     onClose: () => {
       dialog.remove();
       if (!answered) onAnswer(null);
     },
   });
-  const cancel = createButton({ label: 'Cancel', variant: 'secondary', onClick: () => owner.close() });
-  const confirm = createButton({ label: confirmText, variant: 'primary', className: 'save-anndata-confirm', onClick: () => {
+  const cancel = createButton({ label: 'Cancel', variant: 'secondary', className: 'btn-compact', onClick: () => owner.close() });
+  const confirm = createButton({ label: confirmText, variant: 'primary', className: 'btn-compact save-anndata-confirm', onClick: () => {
     answered = true;
     // Answered inside the click: what follows (the browser's own dialogs) needs it.
     onAnswer(read());
@@ -75,15 +66,13 @@ function openDialog({ titleText, confirmText, build, onAnswer, info = false, oth
   actions.append(cancel);
   // A second answer (`other`: its label and value), beside the confirm, answered inside its click as the confirm is.
   if (other !== null) {
-    actions.append(createButton({ label: other.label, variant: 'secondary', className: 'save-anndata-other', onClick: () => {
+    actions.append(createButton({ label: other.label, variant: 'secondary', className: 'btn-compact save-anndata-other', onClick: () => {
       answered = true;
       onAnswer(other.value);
       owner.close();
     } }));
   }
   actions.append(confirm);
-  const read = build(body);
-  dialog.append(header, body, actions);
   doc.body.append(dialog);
   owner.open(null, { focus: confirm });
   return dialog;

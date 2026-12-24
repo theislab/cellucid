@@ -18,7 +18,7 @@ test('the worker answers MARKERS_CLEAR_CONTEXT by dropping its context', () => {
   runTask('MARKERS_SET_CONTEXT', { codes: new Uint8Array([0, 1, 1, 0]), codeToGroupIndex: new Int32Array([0, 1]), groupCount: 2, tested: new Uint8Array([1, 1]), reference: -1 });
   assert.deepEqual(runTask('MARKERS_CLEAR_CONTEXT', {}), { released: true });
   assert.deepEqual(runTask('MARKERS_CLEAR_CONTEXT', {}), { released: false });
-  assert.throws(() => runTask('MARKERS_COMPUTE_GENES', { columns: [new Float32Array(4)] }), /marker context not set/);
+  assert.throws(() => runTask('MARKERS_COMPUTE_GENES', { columns: [new Float32Array(4)] }), { code: 'marker-context-not-set' });
   // Each worker has its own: another worker's contexts are not this one's.
   const other = createWorkerTasks();
   runTask('MARKERS_SET_CONTEXT', { codes: new Uint8Array([0, 1]), codeToGroupIndex: new Int32Array([0, 1]), groupCount: 2, tested: new Uint8Array([1, 1]), reference: -1 });
@@ -27,6 +27,7 @@ test('the worker answers MARKERS_CLEAR_CONTEXT by dropping its context', () => {
 
 test('every context broadcast is sent inside the try whose finally clears it', () => {
   const files = [
+    '../assets/js/app/analysis/stats/summed-genes.js',
     '../assets/js/app/analysis/stats/multi-variable-analysis.js',
     '../assets/js/app/analysis/ui/analysis-types/dotplot-ui.js',
   ];
@@ -39,6 +40,6 @@ test('every context broadcast is sent inside the try whose finally clears it', (
       checked++;
     }
   }
-  // Differential expression by subset, by column and by sample (pseudobulk), and the dot plot.
+  // Differential expression by subset and by column, the sums of samples, and the dot plot.
   assert.equal(checked, 4);
 });

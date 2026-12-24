@@ -2,6 +2,7 @@
 import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -20,6 +21,7 @@ import {
   parseBoundedShardArguments,
   partitionBrowserShardInventory,
   planBrowserBatchPorts,
+  playwrightRunArguments,
   resolveBrowserShardLimits,
   shouldIsolateProcessIntensiveFiles,
 } from '../scripts/run-browser-shard-bounded.mjs';
@@ -39,7 +41,7 @@ const inventoryItem = (
 test('bounded browser shard arguments accept both CLI forms exactly once', () => {
   assert.deepEqual(
     parseBoundedShardArguments(['--project=firefox', '--shard', '2/3']),
-    { project: 'firefox', shard: '2/3', headed: false },
+    { project: 'firefox', shard: '2/3', headed: false, globalTimeoutMs: null },
   );
   assert.deepEqual(
     parseBoundedShardArguments([
@@ -48,7 +50,7 @@ test('bounded browser shard arguments accept both CLI forms exactly once', () =>
       'firefox',
       '--shard=1/2',
     ]),
-    { project: 'firefox', shard: '1/2', headed: true },
+    { project: 'firefox', shard: '1/2', headed: true, globalTimeoutMs: null },
   );
   assert.throws(
     () => parseBoundedShardArguments([
@@ -57,22 +59,22 @@ test('bounded browser shard arguments accept both CLI forms exactly once', () =>
       'webkit',
       '--shard=1/2',
     ]),
-    /--project may be supplied once/,
+    { code: 'script-option-twice' },
   );
   assert.throws(
     () => parseBoundedShardArguments(['--project=firefox', '--shard=3/2']),
-    /cannot exceed denominator/,
+    { code: 'shard-numerator' },
   );
   assert.throws(
     () => parseBoundedShardArguments([
       '--project=firefox',
       '--shard=999999999999999999999/999999999999999999999',
     ]),
-    /safe positive integers/,
+    { code: 'shard-values' },
   );
   assert.throws(
     () => parseBoundedShardArguments(['--project=firefox', '--retry=1']),
-    /Unknown bounded browser-shard option/,
+    { code: 'shard-option-unknown' },
   );
   assert.throws(
     () => parseBoundedShardArguments([
@@ -81,8 +83,21 @@ test('bounded browser shard arguments accept both CLI forms exactly once', () =>
       '--headed',
       '--headed',
     ]),
-    /--headed may be supplied once/,
+    { code: 'script-option-twice' },
   );
+});
+
+test('a shard\'s time limit reaches each browser process as what is left of it', () => {
+  const selected = ['--project=firefox', '--shard=1/2'];
+  assert.equal(parseBoundedShardArguments([...selected, '--global-timeout=3900000']).globalTimeoutMs, 3_900_000);
+  // Playwright reads 0 as no limit, so neither it nor anything that is no whole number passes.
+  for (const value of ['0', '', '65m', '-1', '1.5']) {
+    assert.throws(() => parseBoundedShardArguments([...selected, `--global-timeout=${value}`]), { code: 'shard-time-form' }, value);
+  }
+  assert.throws(() => parseBoundedShardArguments([...selected, '--global-timeout=1', '--global-timeout=2']), { code: 'script-option-twice' });
+  const files = ['tests/browser/a.spec.mjs', 'tests/browser/b.spec.mjs'];
+  assert.deepEqual(playwrightRunArguments({ project: 'firefox', headed: true, files, remainingMs: 1234 }), ['test', '--project=firefox', '--headed', '--global-timeout=1234', ...files]);
+  assert.deepEqual(playwrightRunArguments({ project: 'webkit', headed: false, files, remainingMs: null }), ['test', '--project=webkit', ...files]);
 });
 
 test('bounded shard discovery preserves a unique repository-local file inventory', () => {
@@ -147,11 +162,11 @@ test('bounded shard discovery preserves a unique repository-local file inventory
   assert.ok(inventory.every(item => Object.isFrozen(item)));
   assert.throws(
     () => extractBoundedShardInventory({ ...report, errors: [{}] }, 'firefox'),
-    /reported 1 error/,
+    { code: 'shard-discovery-errors' },
   );
   assert.throws(
     () => extractBoundedShardInventory({ ...report, suites: [] }, 'firefox'),
-    /assigned no files/,
+    { code: 'shard-no-files' },
   );
   assert.throws(
     () => extractBoundedShardInventory({
@@ -162,14 +177,14 @@ test('bounded shard discovery preserves a unique repository-local file inventory
         suites: [],
       }],
     }, 'firefox'),
-    /mixed projects/,
+    { code: 'shard-projects-mixed' },
   );
   assert.throws(
     () => extractBoundedShardInventory({
       ...report,
       suites: [{ specs: [spec('alpha.spec.mjs')], suites: [] }],
     }, 'firefox'),
-    /must name its test file/,
+    { code: 'shard-suite-file' },
   );
   assert.throws(
     () => extractBoundedShardInventory({
@@ -180,7 +195,7 @@ test('bounded shard discovery preserves a unique repository-local file inventory
         suites: [],
       }],
     }, 'firefox'),
-    /publish string tags/,
+    { code: 'shard-spec-tags' },
   );
 });
 
@@ -261,7 +276,7 @@ test('process-intensive isolation is limited to vulnerable native runtimes', () 
       { RUNNER_OS: 42 },
       'linux',
     ),
-    /RUNNER_OS must be a string/,
+    { code: 'shard-runner-os' },
   );
 });
 
@@ -295,11 +310,11 @@ test('Windows receives a two-generation host-network budget', () => {
   assert.notStrictEqual(ordinaryLimits, windowsLimits);
   assert.throws(
     () => resolveBrowserShardLimits({ RUNNER_OS: 42 }, 'linux'),
-    /RUNNER_OS must be a string/,
+    { code: 'shard-runner-os' },
   );
   assert.throws(
     () => resolveBrowserShardLimits({}, ''),
-    /platform must be a non-empty string/,
+    { code: 'shard-platform' },
   );
 });
 
@@ -526,7 +541,7 @@ test('browser batches bound file count, test weight, and process churn', () => {
       inventoryItem('terminal-a', 1, true, true),
       inventoryItem('terminal-b', 1, true, true),
     ], true),
-    /place each in a separate CI shard/,
+    { code: 'shard-host-terminal-files' },
   );
 
   // Six legal files that together own 74 tests overrun a hosted Firefox
@@ -569,7 +584,7 @@ test('browser batches bound file count, test weight, and process churn', () => {
         tests: 1,
       })),
     ),
-    /increase the CI shard count/,
+    { code: 'shard-file-capacity' },
   );
   assert.throws(
     () => partitionBrowserShardInventory([
@@ -578,7 +593,7 @@ test('browser batches bound file count, test weight, and process churn', () => {
         MAX_TESTS_PER_BROWSER_PROCESS + 1,
       ),
     ]),
-    /split the spec file/,
+    { code: 'shard-file-too-many-tests' },
   );
   assert.throws(
     () => partitionBrowserShardInventory(
@@ -591,24 +606,24 @@ test('browser batches bound file count, test weight, and process churn', () => {
         tests: MAX_TESTS_PER_BROWSER_PROCESS,
       })),
     ),
-    /increase the CI shard count/,
+    { code: 'shard-process-capacity' },
   );
   assert.throws(
     () => partitionBrowserShardInventory([]),
-    /non-empty array/,
+    { code: 'shard-inventory-list' },
   );
   assert.throws(
     () => partitionBrowserShardInventory([
       inventoryItem('duplicate', 1),
       inventoryItem('duplicate', 1),
     ]),
-    /must be unique/,
+    { code: 'shard-files-unique' },
   );
   assert.throws(
     () => partitionBrowserShardInventory([
       inventoryItem('valid.spec.mjs', 1),
     ], 'yes'),
-    /isolation must be a boolean/,
+    { code: 'shard-intensive-flag' },
   );
   assert.throws(
     () => partitionBrowserShardInventory([{
@@ -617,7 +632,7 @@ test('browser batches bound file count, test weight, and process churn', () => {
       intensive: false,
       tests: 1,
     }], true),
-    /host-terminal and intensive flags/,
+    { code: 'shard-inventory-item' },
   );
   assert.throws(
     () => partitionBrowserShardInventory(
@@ -630,7 +645,7 @@ test('browser batches bound file count, test weight, and process churn', () => {
         maxTestsPerProcess: 40,
       },
     ),
-    /Browser shard limits must contain positive safe/,
+    { code: 'shard-limits' },
   );
 });
 
@@ -680,14 +695,14 @@ test('bounded processes receive non-overlapping server and evidence ports', () =
   );
   assert.throws(
     () => planBrowserBatchPorts({}, MAX_BROWSER_PROCESSES_PER_SHARD + 1),
-    /maximum is 9/,
+    { code: 'shard-batch-count-maximum' },
   );
   assert.throws(
     () => planBrowserBatchPorts({
       CELLUCID_BROWSER_TEST_PORT: '65534',
       CELLUCID_BROWSER_TEST_SAMPLE_PORT: '65535',
     }, 2, allPortsFree),
-    /cannot allocate one free port pair per batch/,
+    { code: 'shard-ports' },
   );
 });
 
@@ -714,29 +729,46 @@ test('an occupied rung is stepped over rather than failing every batch', () => {
   );
   assert.throws(
     () => planBrowserBatchPorts({}, 2, () => new Set()),
-    /wanted 2, found 0/,
+    { code: 'shard-ports', message: /CELLUCID_BROWSER_TEST_PORT/ },
     'exhaustion must name what it wanted, what it found, and the way out',
-  );
-  assert.throws(
-    () => planBrowserBatchPorts({}, 2, () => new Set()),
-    /CELLUCID_BROWSER_TEST_PORT/,
   );
 });
 
-test('the real probe answers, and answers about ports that are actually free', async () => {
-  const { createServer } = await import('node:net');
-  const holder = createServer();
-  await new Promise(resolve => holder.listen(0, '127.0.0.1', resolve));
-  const taken = holder.address().port;
+test('the real probe calls a held port taken, and free ones free', async () => {
+  const hold = port => new Promise(resolve => {
+    const holder = createServer();
+    holder.once('error', () => resolve(null));
+    holder.listen(port, '127.0.0.1', () => resolve(holder));
+  });
+  const release = holder => new Promise(resolve => holder.close(resolve));
+  // Four ports in a row that this test could bind, so it knows which are free. They lie below the range a system gives
+  // out by itself (from 32768 on Linux, 49152 on macOS and Windows): there every connection of a busy machine may take
+  // the next one. Another run of this test finds the first of the four held, and goes on to the next four.
+  let held = [];
+  for (let first = 7400; held.length < 4; first += 4) {
+    assert.ok(first < 10_000, 'four free ports in a row');
+    for (let port = first; port < first + 4; port += 1) {
+      const holder = await hold(port);
+      if (holder === null) break;
+      held.push(holder);
+    }
+    if (held.length < 4) {
+      await Promise.all(held.map(release));
+      held = [];
+    }
+  }
+  const [taken, ...others] = held;
   try {
-    const plan = planBrowserBatchPorts(
-      { CELLUCID_BROWSER_TEST_PORT: String(taken) },
-      1,
+    await Promise.all(others.map(release));
+    const { port } = taken.address();
+    assert.deepEqual(
+      planBrowserBatchPorts({
+        CELLUCID_BROWSER_TEST_PORT: String(port),
+        CELLUCID_BROWSER_TEST_SAMPLE_PORT: String(port + 1),
+      }, 1),
+      [{ port: port + 2, samplePort: port + 3 }],
     );
-    assert.equal(plan.length, 1);
-    assert.notEqual(plan[0].port, taken, 'a bound port must not be planned');
-    assert.notEqual(plan[0].samplePort, taken);
   } finally {
-    await new Promise(resolve => holder.close(resolve));
+    await release(taken);
   }
 });

@@ -1,48 +1,50 @@
 /**
- * @fileoverview One line above the graph that says where the tracker in use
+ * @fileoverview One line above the graph that says where the history in use
  * comes from, while it is one that came from elsewhere, until dismissed:
  *
  * - **Loaded from a session file** (`start.kind` import): `Shared · "T cell
  *   analysis" · 3 branches   ▶ Tour  Methods  ✕`, or, for a state shared
  *   without its history, "Shared as a state, without its history".
- * - **A replay** (`start.kind` replay): `Replayed from Sample A · 2 of 16
- *   did not match   Report…  ✕` (the report dialog lists every step).
+ * - **A replay** (`start.kind` replay): `Replayed from Sample A: 2 of 16
+ *   steps did not match   Report…  ✕` (the report dialog lists every step),
+ *   or how far it came where it stopped. While its steps are applied it has
+ *   no report, and the line says that it has not finished.
  *
  * @module ui/modules/state/workflow-banner
  */
 
-import { formatCountOf } from '../../../../utils/format-units.js';
+import { formatCount, formatCountOf } from '../../../../utils/format-units.js';
 import { ICONS, createIconButton } from '../../components/controls.js';
 import { shapedText } from '../../components/shape.js';
+import { summarizeReplay } from '../../../history/replay.js';
 
 /**
- * What the banner says of a tracker, or null when it says nothing.
- * @param {object} tracker - a Tracker record
+ * What the banner says of a history, or null when it says nothing.
+ * @param {object} history - a History record
  * @param {number} branches - its branches not archived
- * @returns {{kind: 'import'|'state'|'replay', text: string, tone: string, unmatched: number}|null}
+ * @returns {{kind: 'import'|'state'|'replaying'|'replay', text: string, tone: string, unmatched: number}|null}
  */
-export function bannerOf(tracker, branches) {
-  const start = tracker?.start ?? null;
+export function bannerOf(history, branches) {
+  const start = history?.start ?? null;
   if (start === null) return null;
   if (start.kind === 'import') {
-    const steps = tracker.steps instanceof Map ? [...tracker.steps.values()] : tracker.steps ?? [];
+    const steps = history.steps instanceof Map ? [...history.steps.values()] : history.steps ?? [];
     const state = steps.length === 2 && steps[1].kind === 'squashed' && steps[1].squashed?.cause === 'share';
-    const from = start.from?.tracker?.name ?? tracker.name;
+    const from = start.from?.history?.name ?? history.name;
     return state
       ? { kind: 'state', text: `Shared as a state, without its history · “${from}”`, tone: 'info', unmatched: 0 }
       : { kind: 'import', text: `Shared · “${from}” · ${formatCountOf(branches, 'branch', 'branches')}`, tone: 'info', unmatched: 0 };
   }
   if (start.kind === 'replay') {
-    const report = start.report ?? [];
-    const unmatched = report.filter(entry => entry.outcome === 'unmatched').length;
-    const replayed = report.filter(entry => entry.outcome !== 'skipped').length;
     const dataset = start.from?.dataset?.name ?? 'another dataset';
-    return {
-      kind: 'replay',
-      text: unmatched === 0 ? `Replayed from ${dataset}: every step matched` : `Replayed from ${dataset}: ${unmatched} of ${formatCountOf(replayed, 'step')} did not match`,
-      tone: unmatched === 0 ? 'success' : 'warning',
-      unmatched,
-    };
+    const { total, applied, unchanged, unmatched, skipped, stopped, noted, tone } = summarizeReplay(start.report);
+    if (total === 0) return { kind: 'replaying', text: `Replay from ${dataset}: not finished`, tone: 'info', unmatched: 0 };
+    const said = stopped > 0 ? `stopped, ${applied + unchanged} of ${formatCountOf(total, 'step')} applied`
+      : unmatched > 0 ? `${unmatched} of ${formatCountOf(total - skipped, 'step')} did not match`
+        : skipped > 0 ? `${formatCountOf(skipped, 'change')} made outside the steps skipped`
+          : noted > 0 ? `every step matched, ${formatCount(noted)} to check`
+            : 'every step matched';
+    return { kind: 'replay', text: `Replayed from ${dataset}: ${said}`, tone, unmatched };
   }
   return null;
 }
@@ -55,7 +57,7 @@ export function bannerOf(tracker, branches) {
 export function createWorkflowBanner({ box, ops }) {
   const doc = box.ownerDocument;
   const dismissed = new Set();
-  let trackerId = null;
+  let historyId = null;
   const text = doc.createElement('span');
   text.className = 'history-banner-text';
   const tour = doc.createElement('button');
@@ -76,22 +78,23 @@ export function createWorkflowBanner({ box, ops }) {
   report.addEventListener('click', () => ops.report(report));
   const close = createIconButton({ label: 'Dismiss', icon: ICONS.close, className: 'history-banner-close' });
   close.addEventListener('click', () => {
-    if (trackerId !== null) dismissed.add(trackerId);
+    if (historyId !== null) dismissed.add(historyId);
     box.hidden = true;
   });
   box.append(text, tour, methods, report, close);
 
   return {
-    /** @param {import('./history-source.js').TrackerView|null} view */
+    /** @param {import('./history-source.js').HistoryView|null} view */
     render(view) {
-      trackerId = view?.id ?? null;
-      const said = view === null || dismissed.has(view.id) ? null : bannerOf(view.tracker, view.branches().filter(b => !b.archived).length);
+      historyId = view?.id ?? null;
+      const said = view === null || dismissed.has(view.id) ? null : bannerOf(view.history, view.branches().filter(b => !b.archived).length);
       box.hidden = said === null;
       if (said === null) return;
       box.dataset.tone = said.tone;
       text.textContent = said.text;
-      tour.hidden = said.kind === 'replay';
-      methods.hidden = said.kind === 'replay';
+      const replay = said.kind === 'replay' || said.kind === 'replaying';
+      tour.hidden = replay;
+      methods.hidden = replay;
       report.hidden = said.kind !== 'replay';
     },
   };

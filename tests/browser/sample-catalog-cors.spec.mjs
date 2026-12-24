@@ -2,7 +2,8 @@ import { fileURLToPath } from 'node:url';
 
 import { expect, test } from './helpers/test.mjs';
 import { sampleUrl } from './helpers/origins.mjs';
-import { expectWelcomeShown } from './helpers/welcome.mjs';
+import { dismissWelcome } from './helpers/welcome.mjs';
+import { expectMapOf } from './helpers/shown-map.mjs';
 
 const TRUNCATED_CATALOG = fileURLToPath(new URL(
   './fixtures/broken-catalogs/truncated-catalog/datasets.json',
@@ -46,24 +47,20 @@ test('direct CORS catalog startup adopts its explicit default sample', async ({ 
     launchUrl(CORS_SAMPLE_ROOT, 'sample-cors-catalog'),
     { waitUntil: 'domcontentloaded' },
   );
-  await expectWelcomeShown(page);
-  await page.getByRole('button', { name: /Start exploring/ }).click();
-  await expect(page.locator('#welcome-modal')).toBeHidden();
+  await dismissWelcome(page);
 
   const datasetSelect = page.locator('#dataset-select');
   await expect(
     datasetSelect.locator(`option[value="${CORS_SAMPLE_SELECTION}"]`),
   ).toHaveText(/Current UI fixture/);
   await expect(datasetSelect).toHaveValue(CORS_SAMPLE_SELECTION);
-  // Closing onboarding never moves focus into the dropdown.
-  await expect(datasetSelect).not.toBeFocused();
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
   );
   await expect(page.locator('#filter-count')).toHaveText(
     'Showing all 120 cells',
   );
-  await expect(page.locator('#view-representation-select option:checked')).toHaveText(/ · 2D$/);
+  await expectMapOf(page, 2);
   await expect(page.locator('#navigation-mode')).toHaveValue('planar');
   const categoryBuilderToggle = page.locator(
     '#cat-builder-accordion-item .disclosure-header',
@@ -177,9 +174,7 @@ test('a failed direct CORS catalog names its own cause, whatever the cause, and 
       launchUrl(missingRoot, 'sample-cors-failure'),
       { waitUntil: 'domcontentloaded' },
     );
-    await expectWelcomeShown(page);
-    await page.getByRole('button', { name: /Start exploring/ }).click();
-    await expect(page.locator('#welcome-modal')).toBeHidden();
+    await dismissWelcome(page);
 
     // One unreachable sample catalog is that catalog's failure. The selector
     // stays usable so a dataset opened from disk still needs no network at all.

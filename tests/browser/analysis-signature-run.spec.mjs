@@ -165,6 +165,18 @@ test('gene signature: typing and pasting never run and Run names what it lacks; 
     await expect(panel.locator('.gene-chip')).toHaveCount(3);
     await expect(panel.locator('.gene-chip-missing')).toHaveText(/NOPE1/);
     expect(await page.evaluate(() => window._comparisonModule.getUI('signature')._lastResult)).toBeNull();
+    // By keys the genes are one stop of Tab: the arrows go from gene to gene, and a gene removed hands on to the next.
+    const remove = gene => panel.getByRole('button', { name: `Remove ${gene}`, exact: true });
+    await remove('G0').focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(remove('G1')).toBeFocused();
+    expect(await panel.locator('.gene-chip button').evaluateAll(all => all.map(button => button.tabIndex))).toEqual([-1, 0, -1]);
+    await page.keyboard.press('Enter');
+    await expect(remove('G1')).toHaveCount(0);
+    await expect(remove('NOPE1')).toBeFocused();
+    await input.fill('G1');
+    await input.press('Enter');
+    await expect(panel.locator('.gene-chip')).toHaveCount(3);
 
     await run(panel);
     const raw = await lastRaw(page);
@@ -209,7 +221,7 @@ test('gene signature: typing and pasting never run and Run names what it lacks; 
 
     await page.evaluate(() => {
       const ui = window._comparisonModule.getUI('signature');
-      ui._setOptions({ ...ui._options, method: 'ucell', maxRank: 6 });
+      ui.setOptions({ method: 'ucell', maxRank: 6 });
     });
     await run(panel);
     raw = await lastRaw(page);
@@ -225,7 +237,7 @@ test('gene signature: typing and pasting never run and Run names what it lacks; 
   await test.step('an agent\'s run is asked about with the price of each set\'s score it computes first; declined, nothing runs', async () => {
     await page.evaluate(() => {
       const ui = window._comparisonModule.getUI('signature');
-      ui._setOptions({ ...ui._options, method: 'mean', geneSets: [{ name: 'A again', genes: ['G0', 'G1'] }, { name: 'C genes', genes: ['G4', 'G5'] }] });
+      ui.setOptions({ method: 'mean', geneSets: [{ name: 'A again', genes: ['G0', 'G1'] }, { name: 'C genes', genes: ['G4', 'G5'] }] });
     });
     const asked = await page.evaluate(async () => {
       const actions = window._cellucidActions;
@@ -237,7 +249,7 @@ test('gene signature: typing and pasting never run and Run names what it lacks; 
       const refused = await actions.dispatch('analysis.run', { analysis: 'signature' }, { origin: 'agent', agent: 'Claude', turn: 'priced' }).then(() => null, error => error.code);
       return { question, refused, added: steps() - before };
     });
-    expect(asked.refused).toBe('declined');
+    expect(asked.refused).toBe('action-declined');
     expect(asked.added).toBe(0);
     expect(asked.question.type).toBe('analysis.run');
     // One gene score a set, each by the method's own price (its cells and time), added into the run's.

@@ -18,6 +18,7 @@ import { createDatasetChanges } from '../../assets/js/app/dataset/reload.js';
 import { createLatestDatasetReloadCoordinator } from '../../assets/js/app/dataset-reload-outcome.js';
 import { DATA_LOAD_METHODS } from '../../assets/js/app/data-load-methods.js';
 import { ANNDATA_SOURCE_TYPE } from '../../assets/js/data/anndata-file-source.js';
+import { QUIET_OPENING } from '../../assets/js/data/opening-progress.js';
 import { abortReason } from '../../assets/js/utils/abort.js';
 
 /**
@@ -154,15 +155,18 @@ export function datasetChanges(t, { fail = {}, hold = {} } = {}) {
   const changes = createDatasetChanges({
     state,
     viewer: {
+      prepareDrawOrder: asyncStep('order the cells'),
       whenGpuIdle: asyncStep('wait for the GPU'),
       prepareDataStores: step('prepare GPU stores'),
+      settlePreparedDataStores: step('read whether the GPU refused them'),
+      fillPreparedDataStores: step('send the positions', () => false),
       releasePreparedDataStores: step('release prepared GPU stores'),
       hasRendererStats: () => false,
     },
     notifications: { error: (message) => did('error notice', message), info: () => {} },
     dataSourceManager,
     startup: { step: (phase, target, operation) => { did('startup step', phase); return operation(); } },
-    startupOpening: null,
+    getStartupOpening: () => QUIET_OPENING,
     datasetHistories: {
       current: () => null,
       open: () => {
@@ -180,8 +184,10 @@ export function datasetChanges(t, { fail = {}, hold = {} } = {}) {
     }),
     getUi: () => ({
       activateField: async () => {},
+      choosingColor: () => false,
       settleFieldInteractions: asyncStep('settle field interactions'),
       refreshDatasetUI: step('refresh dataset controls'),
+      captureOpenedDisplay: step('capture the opened display'),
     }),
     getComparisonModule: () => ({ resetForDatasetReload: asyncStep('reset analyses') }),
     getOpenCellsResize: () => null,

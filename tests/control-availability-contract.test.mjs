@@ -35,7 +35,7 @@ test('a control turned off carries its reason; turned on, its own title is back'
   setControlAvailability(owned, null);
   assert.equal(owned.title, 'Shows t-SNE');
   for (const reason of ['', '  ', undefined, 3]) {
-    assert.throws(() => setControlAvailability({ disabled: false, title: '' }, reason), /says why/);
+    assert.throws(() => setControlAvailability({ disabled: false, title: '' }, reason), { code: 'control-availability-reason' });
   }
   assert.equal(unavailableReasonOf({ disabled: true, title: '' }), null, 'disabled another way: no reason known');
 });
@@ -48,10 +48,13 @@ test('a control turned off carries its reason; turned on, its own title is back'
 const NOT_INPUT_OR_SELECT = new Map([
   ['app/ui/category-builder.js', ['this._els.toggle']],
   ['app/ui/components/controls.js', ['root.dataset']],
-  ['app/ui/modules/community-annotation-voting-modal.js', ['previous', 'next', 'previousSuggestionPage', 'nextSuggestionPage']],
+  ['app/ui/modules/community-annotation/suggestion-comments.js', ['previous', 'next']],
+  ['app/ui/modules/community-annotation/voting-detail.js', ['previousSuggestionPage', 'nextSuggestionPage']],
   ['app/ui/modules/gene-read-control.js', ['dom.action']],
   ['app/ui/modules/kept-stores-dialog.js', ['dom.removeSelected', 'dom.removeAll', 'dom.persist']],
+  ['app/ui/modules/kept-stores-line.js', ['dom.manage']],
   ['app/ui/modules/group-categories-dialog.js', ['dom.apply']],
+  ['app/ui/modules/cut-field-dialog.js', ['dom.apply']],
   ['app/ui/modules/data-mapping-controls.js', ['panel.revert', 'panel.apply']],
   ['app/ui/modules/velocity-overlay-controls.js', ['placeholder']],
   ['app/ui/modules/cite-dialog.js', ['copyReference', 'copyBibtex']],
@@ -73,7 +76,7 @@ const NOT_INPUT_OR_SELECT = new Map([
   ['app/ui/modules/community-annotation/github-connection-flow.js', ['pager.previous', 'pager.next']],
   ['app/agent/chat/index.js', ['dom.forget']],
   ['app/agent/chat/transcript-view.js', ['parts.steps', 'parts.undo']],
-  ['app/agent/connect/index.js', ['dom.copy', 'dom.manage']],
+  ['app/agent/connect/index.js', ['dom.manage']],
   ['app/agent/connect/approval-dialog.js', ['dom.allow', 'dom.deny']],
   ['app/agent/presence/index.js', ['forget']],
   ['app/agent/connect/connections-dialog.js', ['dom.forgetYes']],

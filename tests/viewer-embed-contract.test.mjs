@@ -31,7 +31,7 @@ import {
   ViewerHostDataSource,
   getViewerHostConfig,
 } from '../assets/js/data/viewer-host-source.js';
-import { viewerProtocolDocument } from '../assets/js/data/viewer-protocol.js';
+import { VIEWER_PROTOCOL_SCHEMA, viewerProtocolDocument } from '../assets/js/data/viewer-protocol.js';
 import { cancellationKind } from '../assets/js/utils/abort.js';
 import { waitingOnPerson } from './helpers/person-wait.mjs';
 
@@ -172,7 +172,7 @@ test('the notebook going away ends every request waiting on it, and every later 
   // Waiting on the notebook is no silence: no deadline runs meanwhile.
   assert.equal(waitingOnPerson(), true);
   port1.postMessage({ t: 'ended', why: 'kernel' });
-  await assert.rejects(pending, error => cancellationKind(error) === 'closed' && /kernel stopped/.test(error.message));
+  await assert.rejects(pending, { name: 'AbortError', kind: 'closed' });
   assert.equal(waitingOnPerson(), false);
   assert.equal(closed?.code, 1001);
   await assert.rejects(routedFetch(`${EMBEDDED_HOST_ORIGIN}/_cellucid/health`), error => cancellationKind(error) === 'closed');
@@ -266,7 +266,7 @@ test('a viewer host source opens its channel and reads its documents through the
     assert.deepEqual(kernel.requests.map(request => request.path).sort(), ['_cellucid/health', '_cellucid/info', '_cellucid/protocol']);
     // The channel said hello with the widget's credentials, on socket 0.
     assert.deepEqual(kernel.opened, [0]);
-    assert.deepEqual(JSON.parse(kernel.frames[0].text), { type: 'hello', viewerId: 'v9', viewerToken: 'secret' });
+    assert.deepEqual(JSON.parse(kernel.frames[0].text), { type: 'hello', viewerId: 'v9', viewerToken: 'secret', schema: VIEWER_PROTOCOL_SCHEMA });
 
     // A command from the kernel reaches the app; an event reaches the kernel.
     const commands = [];

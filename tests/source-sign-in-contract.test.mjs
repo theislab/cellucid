@@ -234,7 +234,7 @@ test('sign-in steps: an attempt reported unfinished offers the button again and 
   const dismissed = steps.request({ account: 'google', kind: 'sign-in', text: 't', action: 'a', act });
   steps.run(steps.list()[0].id);
   steps.dismiss(steps.list()[0].id);
-  await assert.rejects(dismissed, /dismissed/);
+  await assert.rejects(dismissed, { name: 'AbortError', kind: 'user' });
   assert.equal(attempts.at(-1).signal.aborted, true);
 });
 
@@ -243,7 +243,7 @@ test('sign-in steps: a step nobody waits for goes; a final failure ends it; a su
   const controller = new AbortController();
   const waiting = steps.request({ account: 'microsoft', kind: 'sign-in', text: 't', action: 'a', act: async () => 1, signal: controller.signal });
   controller.abort(new DOMException('cancelled', 'AbortError'));
-  await assert.rejects(waiting, /cancelled/);
+  await assert.rejects(waiting, error => error === controller.signal.reason);
   assert.equal(steps.list().length, 0);
   // (A step under way goes with its last waiter too: cancellation-and-errors-contract.)
   const finalError = Object.assign(new Error('Your organization must approve Cellucid.'), { final: true });
@@ -492,7 +492,11 @@ test('Google: one click opens its window, one more there asks Google for drive.f
   assert.equal(helper.log.clientOptions.scope, DRIVE_FILE_SCOPE);
   assert.equal(helper.log.clientOptions.client_id, GOOGLE_CONFIG.clientId);
   const stored = JSON.parse(values.get('cellucid:google-auth:session'));
-  assert.deepEqual(stored, { accessToken: TOKEN, expiresAt: 1_000_000 + 3_599_000, scope: DRIVE_FILE_SCOPE });
+  const { connection } = stored;
+  assert.deepEqual(stored, { accessToken: TOKEN, expiresAt: 1_000_000 + 3_599_000, scope: DRIVE_FILE_SCOPE, connection });
+  // The sign-in has a name of its own, which says nothing of the account or the token.
+  assert.equal(google.connection(), connection);
+  assert.ok(connection.length >= 16 && !connection.includes(TOKEN));
   // The window is told to close, and closes; nothing of the sign-in was in an address or a window message.
   await until(() => win.closed, 'Google\'s window closed');
   assert.equal(browser.log.opens[0].url.includes(TOKEN), false);
@@ -501,10 +505,12 @@ test('Google: one click opens its window, one more there asks Google for drive.f
   // A reload of the tab finds it; an expired one is not used.
   const reloaded = createGoogleAuth({ config: GOOGLE_CONFIG, steps, win: page, fetchImpl, now: () => now });
   assert.equal(reloaded.validToken(), TOKEN);
+  assert.equal(reloaded.connection(), connection, 'the same sign-in after a reload');
   assert.equal(await reloaded.authorize(), TOKEN, 'signed in, no step and no window');
   assert.equal(browser.log.opens.length, 1);
   now += 3_599_000;
   assert.equal(reloaded.validToken(), null);
+  assert.equal(reloaded.connection(), null, 'none once it expired');
   now -= 10;
   assert.equal(await reloaded.signOut(), true, 'revoked at Google');
   assert.equal(values.has('cellucid:google-auth:session'), false);
@@ -552,7 +558,7 @@ test('Google: the same window signs in and then shows the picker on the one file
     await until(() => steps.list()[0].problem !== null, 'the picker\'s answer');
     assert.match(steps.list()[0].problem, words);
     steps.dismiss(steps.list()[0].id);
-    await assert.rejects(refused, /dismissed/);
+    await assert.rejects(refused, { name: 'AbortError', kind: 'user' });
   }
 });
 
@@ -597,7 +603,7 @@ test('Google: no window, a window that never answers, and a page nothing can rea
   };
   const dismiss = async waiting => {
     steps.dismiss(steps.list()[0].id);
-    await assert.rejects(waiting, /dismissed/);
+    await assert.rejects(waiting, { name: 'AbortError', kind: 'user' });
   };
   // A pop-up blocker gives no window.
   let tried = attempt({ opens: 'blocked' });
@@ -661,7 +667,7 @@ test('Google: a refused scope and Google\'s own window closed are said, and the 
     await until(() => win.closed, 'the window closed with its attempt');
     const [step] = steps.list();
     steps.dismiss(step.id);
-    await assert.rejects(waiting, /dismissed/);
+    await assert.rejects(waiting, { name: 'AbortError', kind: 'user' });
     return step;
   };
   assert.match(
@@ -701,7 +707,7 @@ test('Google: each sign-in error is said for what it is, with what to do next an
     authorized.catch(() => {});
     const first = await clickThrough(steps, page, { answers: [{ response: { error: item.error } }] });
     if (item.final) {
-      await assert.rejects(authorized, item.final);
+      await assert.rejects(authorized, { code: 'sign-in-site-refused', message: item.final });
       assert.equal(steps.list().length, 0, 'a site problem ends the step: trying again would fail again');
       continue;
     }
@@ -748,7 +754,7 @@ test('Google: taking the step again opens a new window and closes the first; a s
     await browser.idle();
     if (leave === 'dismiss') steps.dismiss(steps.list()[0].id);
     else stopped.abort(new DOMException('The opening was cancelled.', 'AbortError'));
-    await assert.rejects(waiting, /dismissed|cancelled/);
+    await assert.rejects(waiting, { name: 'AbortError' });
     await until(() => win.closed, `the window closed (${leave})`);
     assert.equal(steps.list().length, 0);
   }
@@ -957,7 +963,9 @@ test('Microsoft: PKCE in a popup, the code redeemed in the page with the verifie
   // The tab keeps the short-lived access token only; the refresh token is
   // held in this page's memory, never stored.
   const stored = JSON.parse(values.get('cellucid:microsoft-auth:session'));
-  assert.deepEqual(stored, { accessToken: TOKEN, expiresAt: 5_000_000 + 3_600_000, scope: 'Files.Read openid' });
+  const { connection } = stored;
+  assert.deepEqual(stored, { accessToken: TOKEN, expiresAt: 5_000_000 + 3_600_000, scope: 'Files.Read openid', connection });
+  assert.equal(microsoft.connection(), connection);
   assert.ok(!values.get('cellucid:microsoft-auth:session').includes(`R-${TOKEN}`), 'no refresh token is stored');
   // A reload of the tab finds the access token while it lasts, and cannot
   // renew it: after its hour, a click is needed.
@@ -973,12 +981,14 @@ test('Microsoft: PKCE in a popup, the code redeemed in the page with the verifie
   assert.equal(fake.log.posts.at(-1).body.grant_type, 'refresh_token');
   assert.equal(fake.log.posts.length, posted + 1);
   assert.ok(!values.get('cellucid:microsoft-auth:session').includes('R2'), 'nor a renewed one');
+  assert.equal(microsoft.connection(), connection, 'a renewal is the same sign-in');
   // Past the 24 hours of the first sign-in, a click is needed.
   now = 5_000_000 + 24 * 3600 * 1000 + 3_600_001;
   assert.equal(await microsoft.silentToken(), null);
   // Sign out forgets the access token and the refresh token; Microsoft offers
   // no revocation, which the sign-out answers (the caller says so).
   assert.equal(await microsoft.signOut(), false);
+  assert.equal(microsoft.connection(), null, 'none after a sign-out');
   assert.equal(values.has('cellucid:microsoft-auth:session'), false);
   assert.equal(await microsoft.signOut(), true, 'nothing left to revoke');
 });
@@ -1070,7 +1080,7 @@ test('Microsoft: each sign-in error, from the callback to the message and the ac
     // The return page reads Microsoft's answer from its address and hands it on.
     fake.returns(item.hash.replace('STATE', query.state));
     if (item.final) {
-      await assert.rejects(authorized, item.final);
+      await assert.rejects(authorized, { code: 'sign-in-site-refused', message: item.final });
       assert.equal(steps.list().length, 0, 'a site problem ends the step: trying again would fail again');
       continue;
     }
@@ -1093,7 +1103,7 @@ test('Microsoft: not configured says so; a blocked popup is said', async t => {
   const fake = fakeMicrosoftWindow(t);
   await assert.rejects(
     createMicrosoftAuth({ config: { clientId: '', authority: 'common' }, steps, win: fake.win }).authorize(),
-    /Signing in to Microsoft is not configured on this site yet/
+    { name: 'MicrosoftSignInError', code: 'sign-in-not-offered' }
   );
   // A blocker answers with no window, or with one already closed.
   for (const blocked of [() => null, () => ({ closed: true })]) {
@@ -1107,7 +1117,7 @@ test('Microsoft: not configured says so; a blocked popup is said', async t => {
     assert.equal(step.working, false);
     assert.equal(step.action, 'Sign in with Microsoft');
     steps.dismiss(step.id);
-    await assert.rejects(waiting, /dismissed/);
+    await assert.rejects(waiting, { name: 'AbortError', kind: 'user' });
   }
 });
 
@@ -1124,7 +1134,7 @@ test('Microsoft: a plain http:// page of another host, and a page inside another
     notebook.whyNoSignIn(),
     'Microsoft sign-in cannot reach Cellucid inside another site\'s page (http://localhost:8888). Open Cellucid in its own tab, such as www.cellucid.com.'
   );
-  await assert.rejects(notebook.authorize(), error => error.code === 'NOT_AVAILABLE' && /in its own tab/.test(error.message));
+  await assert.rejects(notebook.authorize(), error => error.code === 'sign-in-not-offered' && /in its own tab/.test(error.message));
   assert.equal(steps.list().length, 0, 'no step offers a sign-in that cannot finish');
   // Same site (another port of 127.0.0.1), a tab of this computer, or a parent
   // whose site cannot be told: the popup is offered.
@@ -1190,7 +1200,7 @@ test('Microsoft: nothing is claimed about a window that reads closed; the step k
   await stepsWhen(steps, shownStep);
   const { state } = await nextMicrosoftWindow(steps, fake);
   steps.dismiss(steps.list()[0].id);
-  await assert.rejects(waiting, /dismissed/);
+  await assert.rejects(waiting, { name: 'AbortError', kind: 'user' });
   fake.returns({ state, code: 'AFTER' });
   await fake.browser.idle();
   assert.equal(fake.log.posts.length, 0);
@@ -1234,7 +1244,7 @@ test('Google\'s window has a policy of its own: Google\'s two scripts by exact p
     directives.get('script-src').filter(source => source.startsWith("'sha256-")),
     [`'sha256-${createHash('sha256').update(importMap, 'utf8').digest('base64')}'`]
   );
-  // It runs the one module, and keeps the browser's default referrer policy, as the app's page does.
+  // It runs the one module, and keeps the browser's default referrer policy (Google restricts the site's key by it).
   assert.deepEqual(
     page.querySelectorAll('script[type="module"]').map(script => script.getAttribute('src').split('?')[0]),
     ['/assets/js/data/sources/auth/google-window-page.js']

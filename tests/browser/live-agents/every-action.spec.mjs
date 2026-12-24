@@ -31,7 +31,7 @@ import { LIVE_USE, createLedger, fingerprint, lastTurn, liveSkipReason, liveTurn
 /** How long one action's turn may take before it is stopped and reported (a tool that never answers fails by name). */
 const TURN_MS = 3 * 60_000;
 
-const RUN = Object.freeze({ provider: 'anthropic', model: 'claude-haiku-5-5', agent: 'Claude' });
+const RUN = Object.freeze({ provider: 'anthropic', line: 'haiku', agent: 'Claude' });
 
 /**
  * Refusals that are true facts of the fixture, by action and the refusal's
@@ -40,8 +40,8 @@ const RUN = Object.freeze({ provider: 'anthropic', model: 'claude-haiku-5-5', ag
  * (a GitHub sign-in the browser opens only from a person's click).
  */
 const FIXTURE_FACTS = Object.freeze({
-  'annotation.suggestions': { code: 'unavailable', why: 'community annotation is not connected on the fixture' },
-  'annotation.publish': { code: 'unavailable', why: 'community annotation is not connected on the fixture' },
+  'annotation.suggestions': { code: 'community-not-connected', why: 'community annotation is not connected on the fixture' },
+  'annotation.publish': { code: 'community-not-connected', why: 'community annotation is not connected on the fixture' },
 });
 const ONLY = (process.env.CELLUCID_SWEEP_ACTIONS ?? '').split(',').map(type => type.trim()).filter(Boolean);
 const DOCUMENT = catalogDocument(getActionCatalog());
@@ -106,7 +106,7 @@ function taskOf(action) {
 // No trace, screenshot or video: nothing that could keep a request.
 test.use(LIVE_USE);
 
-test.describe('live every-action sweep: anthropic claude-haiku-5-5', () => {
+test.describe('live every-action sweep: anthropic haiku', () => {
   const ledger = createLedger();
   const report = [];
   test.skip(() => liveSkipReason(RUN.provider) !== null, liveSkipReason(RUN.provider) ?? '');

@@ -134,7 +134,7 @@ export const annotationActions = Object.freeze([
         closed: { type: 'boolean', description: 'Voting on the field is closed (only its authors still vote).' },
         consensus_rule: {
           type: ['object', 'null'], additionalProperties: false, required: ['voters_needed', 'threshold'],
-          description: 'The repository\'s rule for the field, which each consensus follows: a category is pending until at least voters_needed people (and at least one) voted on any of its suggestions; then it is agreed when one label leads (labels rank by net votes, then by upvotes; equal on both is a tie, always disputed) and the leader\'s net share of the voters (up minus down, over the voters) is at least threshold, else disputed. Null when the repository sets none for the field.',
+          description: 'The repository\'s rule for the field, which each consensus follows: a category is pending until at least voters_needed people (and at least one) voted on any of its suggestions; then it is agreed when one label leads (labels rank by net votes, then by upvotes; equal on both is a tie, always disputed), someone upvoted it, and the leader\'s net share of the voters (up minus down, over the voters) is at least threshold, else disputed. Null when the repository sets none for the field.',
           properties: {
             voters_needed: COUNT,
             threshold: { type: 'number', minimum: -1, maximum: 1 },

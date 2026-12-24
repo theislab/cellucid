@@ -113,8 +113,8 @@ const VERTICES_A_UNIT = 2 ** 14;
 const CURSOR = 6;
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'shortest-paths': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'shortest-paths': ${words}`), { code });
 }
 
 export const SHORTEST_PATHS = defineProgram({
@@ -124,7 +124,7 @@ export const SHORTEST_PATHS = defineProgram({
 
   shape(params, lengths, { D }) {
     const { n, entriesMost } = orderedGraphShapeOf('shortest-paths', lengths);
-    if (lengths.inv !== n) refuse(`inv holds ${formatCountOf(lengths.inv ?? 0, 'vertex', 'vertices')}: the graph's order (graph-order), one a vertex (${n}).`);
+    if (lengths.inv !== n) refuse('shortest-paths-inv-length', `inv holds ${formatCountOf(lengths.inv ?? 0, 'vertex', 'vertices')}: the graph's order (graph-order), one a vertex (${n}).`);
     const sources = lengths.sources;
     return {
       n,
@@ -191,10 +191,12 @@ export const SHORTEST_PATHS = defineProgram({
       },
     },
 
-    // Block a[0] of D, a source a unit (its row of the block); a[1] 1/Δ, a[2] the circle's buckets.
+    // Block a[0] of D, a source a unit (its row of the block); a[1] 1/Δ, a[2] the circle's buckets. A unit past the last
+    // source (the last block's) weighs nothing, so handed over the members share that block's sources.
     paths: {
       stream: 'D',
       units: S => S.blockRows,
+      weight: (S, a, u) => (a[0] * S.blockRows + u < S.sources ? 1 : 0),
       scratch: ['dist', 'next', 'prev', 'heads', 'filled', 'cursor'],
       sends: (S, b) => b.DRows + S.blockRows * 3 * Float64Array.BYTES_PER_ELEMENT,
       writes: (S, a, u, P, into) => {
@@ -211,7 +213,7 @@ export const SHORTEST_PATHS = defineProgram({
         const { x, at } = c;
         if (c.step === 0) {
           const source = c.v.sources[row];
-          if (!(source >= 0 && source < n)) refuse(`source ${row} is vertex ${source}, and the graph has ${formatCountOf(n, 'vertex', 'vertices')}.`);
+          if (!(source >= 0 && source < n)) refuse('shortest-paths-source-outside', `source ${row} is vertex ${source}, and the graph has ${formatCountOf(n, 'vertex', 'vertices')}.`);
           x.paths_start(n, c.v.inv[source], circle, at.dist, at.next, at.prev, at.heads, at.filled, at.cursor);
         }
         const through = x.paths_step(
@@ -245,7 +247,7 @@ export const SHORTEST_PATHS = defineProgram({
     // A call's answer is the plan's until its next call: what the plan keeps of it is read now.
     const least = weights[0];
     const longest = weights[1];
-    if (weights[2] > 0) refuse(`${formatCountOf(weights[2], 'edge')} of the graph ${weights[2] === 1 ? 'has' : 'have'} no length (negative, infinite or not a number); a shortest path needs lengths of 0 or more.`);
+    if (weights[2] > 0) refuse('shortest-paths-edge-length', `${formatCountOf(weights[2], 'edge')} of the graph ${weights[2] === 1 ? 'has' : 'have'} no length (negative, infinite or not a number); a shortest path needs lengths of 0 or more.`);
     if (S.sources === 0) return { summary: { finite: 0, sum: 0, sumSquares: 0 } };
     // The width (module overview): the least positive length, or the longest over RATIO; any width where none is.
     const width = longest === 0 ? 1 : longest > RATIO * least ? longest / RATIO : least;
@@ -267,11 +269,11 @@ export const SHORTEST_PATHS = defineProgram({
 
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of every worker the pool runs, for
   // a price before this machine has run the program: what Palantir's graph of Suo's multiscale space measured in
-  // Chromium, its entries counted at the most it can hold, as a price counts them (developer doc 40, the trajectory's numerics). Handed over, a
+  // Chromium, its entries counted as those it is expected to hold, as a price counts them (developer doc 40, the trajectory's numerics). Handed over, a
   // call's rows travel to the first worker. The first run's own rates take their place.
   rates: {
-    shared: { weights: 2.3, paths: 2.4, summary: 1000 },
-    handed: { weights: 2.3, paths: 2.6, summary: 1000 },
+    shared: { weights: 3, paths: 3.1, summary: 1000 },
+    handed: { weights: 3, paths: 3.4, summary: 1000 },
   },
 
   examples: [

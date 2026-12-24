@@ -30,8 +30,19 @@ test('a startup step publishes its phase and returns its result', async () => {
   assert.equal(received.aborted, false);
   startup.enter('positions');
   assert.equal(root.dataset.startupPhase, 'positions');
-  assert.throws(() => startup.enter('loading'), /Unknown startup phase/);
+  assert.throws(() => startup.enter('loading'), { code: 'startup-phase-unknown' });
   assert.equal(STARTUP_STEP_DEADLINE_MS, 60_000);
+});
+
+test('a start that did not show what it was opened for says why on the root element, in words', () => {
+  const root = fakeRoot();
+  const startup = createStartupPhaseOwner({ root });
+  startup.enter('dataset');
+  assert.equal(root.dataset.startupFailure, undefined);
+  startup.fail(new Error('The file holds no cells.'));
+  assert.equal(root.dataset.startupFailure, 'The file holds no cells.');
+  startup.enter('ready');
+  assert.equal(root.dataset.startupPhase, 'ready');
 });
 
 test('a request that never answers ends at the deadline naming phase and URL', async () => {
@@ -126,7 +137,7 @@ test('a step that reports progress stalls only when progress stops, however long
   );
   await assert.rejects(
     startup.step('catalog', 'x', () => {}, { progress: 'not a subscription' }),
-    /progress source must be a subscription/
+    { code: 'startup-step-progress' }
   );
 });
 
@@ -179,7 +190,7 @@ test('waiting on the person stops the deadline; it starts over, whole, once the 
       return true;
     }
   );
-  await assert.rejects(startup.step('catalog', 'x', () => {}, { doing: '' }), /names what it does in words/);
+  await assert.rejects(startup.step('catalog', 'x', () => {}, { doing: '' }), { code: 'startup-step-doing' });
 });
 
 test('the page waits on the person while a sign-in step, the picker or a choice is open', async () => {

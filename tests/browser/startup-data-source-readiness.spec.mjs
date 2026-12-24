@@ -146,14 +146,22 @@ test(
         );
       }
 
-      // The welcome's Start exploring never waits for startup: it only
-      // closes the dialog, leaving these controls and their line in view.
-      const start = page.locator('#welcome-start-btn');
+      // The start's window never waits for startup: the logo calls it up over
+      // the panel, and closing it leaves what the sidebar shows where it was
+      // (a first visit shows Coloring & filtering) and these controls saying
+      // why they wait.
+      const shown = page.locator('#coloring-filtering-section > summary');
+      const shownTop = async () => (await shown.boundingBox()).y;
+      const sidebarTop = (await page.locator('#sidebar').boundingBox()).y;
+      await expect.poll(async () => await shownTop() - sidebarTop, 'the panel is laid out: that section at its top').toBeLessThan(60);
+      const before = await shownTop();
+      await expect(page.locator('#start-window-open')).toBeEnabled();
+      await page.locator('#start-window-open').dispatchEvent('click');
       await expectWelcomeShown(page);
-      await expect(start).toBeEnabled();
-      await start.click();
+      await expect(page.locator('#welcome-modal .start-open-file')).toBeEnabled();
+      await page.keyboard.press('Escape');
       await expect(page.locator('#welcome-modal')).toBeHidden();
-      await expect(status).toBeInViewport();
+      expect(await shownTop()).toBe(before);
       await expect(status).toContainText('Starting Cellucid');
 
       // The renderer's and the benchmark's controls are wired late in
@@ -242,23 +250,21 @@ test('a terminal startup failure leaves exactly one dialog on screen', async ({
   page,
 }, testInfo) => {
   // Only a failure of the app itself is terminal (a dataset that does not
-  // open leaves the app running): here, a browser with no WebGL2, after
-  // onboarding has opened.
+  // open leaves the app running): here, a browser with no WebGL2, on an
+  // ordinary visit, which begins with the start's window.
   await page.addInitScript(() => {
     const getContext = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
       return kind === 'webgl2' ? null : getContext.call(this, kind, ...rest);
     };
   });
-  await page.goto(catalogUrl(GOOD_CATALOG, null), {
-    waitUntil: 'domcontentloaded',
-  });
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
 
   const failure = page.locator('#cellucid-startup-failure');
   await expect(failure).toBeVisible();
   await expect(failure).toHaveAttribute('role', 'alert');
 
-  // Onboarding invites the user into an application that no longer exists.
+  // The window offers data to an application that no longer exists.
   const welcome = page.locator('#welcome-modal');
   await expect(welcome).toBeHidden();
   const observed = await page.evaluate(() => {

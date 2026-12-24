@@ -56,12 +56,11 @@ import { LATENT_START } from '../../../numerics/programs/latent-start.js';
 import { exampleLatent } from '../../../numerics/programs/neighbor-exact.js';
 import { ORDERED_GRAPH } from '../../../numerics/programs/ordered-graph.js';
 import { PAGA_START } from '../../../numerics/programs/paga-start.js';
-import { PAGA_THRESHOLD } from '../../../numerics/programs/paga.js';
 import { SPECTRAL_START } from '../../../numerics/programs/spectral-start.js';
 import { SMALL_SEGMENT } from './eigen-recipe.js';
-
-/** The starts a layout may take (`init_pos`, scanpy's name), by name. */
-export const LAYOUT_STARTS = Object.freeze({ pca: 'pca', spectral: 'spectral', paga: 'paga' });
+import { ContractError } from '../../../utils/errors.js';
+import { PAGA_THRESHOLD } from '../../../numerics/facts/paga.js';
+import { LAYOUT_STARTS } from './facts/layout-start.js';
 
 /** The programs of a start from the latent's principal components (`latentStartSteps`). */
 export const LATENT_START_PROGRAMS = Object.freeze([LATENT_COLUMNS, LATENT_START]);
@@ -88,7 +87,7 @@ const START_EIGEN = Object.freeze({ block: 8, degree: 20, rounds: 10, smallSegme
  * @param {string} title - The method in words, as its refusal says it
  */
 export function requireStart(initPos, title) {
-  if (!Object.hasOwn(LAYOUT_STARTS, initPos)) throw new TypeError(`A ${title} starts from ${Object.keys(LAYOUT_STARTS).join(', ')}, not '${String(initPos)}'.`);
+  if (!Object.hasOwn(LAYOUT_STARTS, initPos)) throw new ContractError('layout-start-unknown', `A ${title} starts from ${Object.keys(LAYOUT_STARTS).join(', ')}, not '${String(initPos)}'.`);
 }
 
 /** The eigen program's parameters of a spectral start (`START_EIGEN`). */
@@ -134,7 +133,7 @@ function pagaStartOf(params, seed, groups) {
 function pagaShapeOf(shape) {
   const paga = shape.result?.abstractions?.paga;
   if (paga === null || paga === undefined || !Number.isSafeInteger(paga.groups) || !Number.isSafeInteger(paga.edges)) {
-    throw new TypeError('A layout started from PAGA reads a PAGA record, and the plan says none.');
+    throw new ContractError('layout-start-paga', 'A layout started from PAGA reads a PAGA record, and the plan says none.');
   }
   return paga;
 }

@@ -3,22 +3,26 @@
  * checked: the dataset fingerprint (identity, counts, cell-order digest,
  * data mapping: `getDatasetFingerprint`, `verifySessionFingerprint`), the
  * fields its state uses (`collectRequiredFields`,
- * `describeMissingRequiredFields`), and the refusals that name what differs.
+ * `describeMissingRequiredFields`), what the cells carry in them
+ * (`fieldValuesOf`, `fieldsWithOtherValues`), and the refusals that name what differs.
  * Session files (`history-file.js`) and saved states (`app/history/autosave.js`)
  * carry them in their header.
  *
  * @module session/session-context
  */
 
+import { datasetKeyOf, isReadFromFile } from '../utils/field-identity.js';
+import { ContractError } from '../../utils/errors.js';
 import { captureViewFilters } from '../state/domains/filters.js';
 import { captureViewColors } from '../state/domains/colors.js';
 import { captureViewActiveField } from '../state/domains/active-field.js';
-import { fieldRef } from '../state/domains/fields.js';
+import { fieldNamedIn, fieldRef, findField, isReadField, loadField } from '../state/domains/fields.js';
+import { fieldsReadBy } from '../compute/methods/index.js';
+import { useOpenCells } from '../../data/open-cells-work.js';
 import {
   assertNonEmptyString,
   assertNullableString,
   assertSafeInteger,
-  requireMethod,
 } from './schema-contract.js';
 import {
   compareEmbeddingRefs,
@@ -30,14 +34,18 @@ import {
   layoutEmbeddingRef,
   describeMappingGroupValue,
   MAPPING_GROUP_LABELS,
-  resolveEmbeddingRefLayout,
   UNCHANGEABLE_GROUP_CLAUSE,
 } from '../../data/dataset-mapping.js';
+import { cellOrderHere } from './same-cells.js';
 import { pageKey } from '../compute/computed-value.js';
 import { mappedGeneSlot } from '../actions/param-names.js';
+import { PLACES, placePath } from '../../words/place-names.js';
 import { sameJson } from '../utils/same-json.js';
-import { requireExactKeys, requirePlainRecord } from '../../utils/exact-record.js';
+import { requireExactKeys, requirePlainRecord, requireMethod } from '../../utils/exact-record.js';
 import { formatCountOf, countNoun } from '../../utils/format-units.js';
+import { sha256Hex } from '../../utils/sha256.js';
+import { throwIfAborted } from '../../utils/abort.js';
+import { upperFirst } from '../../utils/text-case.js';
 
 /**
  * The dataset fields a session uses: every observation field and gene that a
@@ -60,11 +68,7 @@ import { formatCountOf, countNoun } from '../../utils/format-units.js';
  */
 export function collectRequiredFields(state, computed = null) {
   const required = { obs: new Set(), var: new Set() };
-  const carried = new Set((computed?.results ?? []).flatMap(result => result.elements.map(pageKey)));
-  const obsmOf = new Map();
-  for (const field of state.obsData?.fields ?? []) if (field?.obsm != null) obsmOf.set(field._originalKey ?? field.key, field.obsm.key);
-  /** Whether the session carries the obs field `key`: a computed column, or a column of a computed obsm element. */
-  const carries = key => carried.has(pageKey({ slot: 'obs', key })) || (obsmOf.has(key) && carried.has(pageKey({ slot: 'obsm', key: obsmOf.get(key) })));
+  const carries = carriedObsFields(state, computed);
   // A user field (`{source, user}`) is made by the session itself.
   const add = ref => {
     if (ref === null || ref.key === undefined) return;
@@ -97,6 +101,210 @@ export function collectRequiredFields(state, computed = null) {
 }
 
 /**
+ * Whether the session carries the obs field of a key itself: a column a
+ * computation made, or a column of an `obsm` element a computation made.
+ *
+ * @param {object} state
+ * @param {{results: ReadonlyArray<{elements: ReadonlyArray<{slot: string, key: string, modality?: string|null}>}>}|null} computed
+ * @returns {(key: string) => boolean}
+ */
+function carriedObsFields(state, computed) {
+  const carried = new Set((computed?.results ?? []).flatMap(result => result.elements.map(pageKey)));
+  const obsmOf = new Map();
+  for (const field of state.obsData?.fields ?? []) if (field?.obsm != null) obsmOf.set(field._originalKey ?? field.key, field.obsm.key);
+  return key => carried.has(pageKey({ slot: 'obs', key })) || (obsmOf.has(key) && carried.has(pageKey({ slot: 'obsm', key: obsmOf.get(key) })));
+}
+
+/** Every text a JSON value holds, at any depth. */
+function* textsIn(value) {
+  if (typeof value === 'string') yield value;
+  else if (Array.isArray(value)) for (const item of value) yield* textsIn(item);
+  else if (value !== null && typeof value === 'object' && !ArrayBuffer.isView(value)) for (const item of Object.values(value)) yield* textsIn(item);
+}
+
+/**
+ * The obs columns of the dataset whose values the state rests on, by the key
+ * the dataset gives each: those it requires (`collectRequiredFields`), those
+ * the person's own fields were made from (a merge, a copy), those a setting
+ * of an analysis names (its groups, its samples), and those a computed
+ * result was computed from. A session keeps a digest of each
+ * (`fieldValuesOf`). Genes are not among them: a gene is one column of the
+ * expression matrix, which may have to be read whole for it.
+ *
+ * @param {object} state
+ * @param {{requires: {obs: string[]}, computed: object|null, analysis: object|null, overlays: object|null}} shown - The
+ *   state's required fields and its `computed`, `analysis` and `field-overlays` values
+ * @returns {string[]} sorted
+ */
+export function collectComparedFields(state, { requires, computed, analysis, overlays }) {
+  const carries = carriedObsFields(state, computed);
+  /** @type {Set<string>} Every name the state gives, a column of the dataset or not */
+  const named = new Set();
+  /** The dataset's column a name shown stands for, if it is one. */
+  const addNamed = name => {
+    const { key } = overlays === null ? { key: name } : fieldNamedIn(overlays, 'obs', name);
+    if (key !== undefined) named.add(key);
+  };
+  for (const field of overlays?.userFields ?? []) {
+    if (field.deleted === true) continue;
+    // A source is a column or a gene of the dataset, by the dataset's name of it.
+    if (typeof field.sourceField?.sourceKey === 'string' && field.sourceField.kind !== 'gene-expression') named.add(field.sourceField.sourceKey);
+    // The columns a table's facts are about, or a combined one is of.
+    for (const { key } of field.operation?.sources ?? []) if (key !== undefined) named.add(key);
+  }
+  for (const { settings } of [...(analysis?.windows ?? []), ...Object.values(analysis?.docked?.modes ?? {})]) {
+    for (const name of textsIn(settings)) addNamed(name);
+  }
+  for (const result of computed?.results ?? []) {
+    // A result of a method this version lacks says nothing of what it read.
+    if (result.recipe !== undefined) for (const { key } of fieldsReadBy(result)) if (key !== undefined) named.add(key);
+  }
+  const held = [...datasetKeysAmong(state.obsData, named)].filter(key => !carries(key));
+  return [...new Set([...requires.obs, ...held])].sort();
+}
+
+/**
+ * What a session keeps of each column its state rests on, sorted by key: how
+ * it was read (`kind`: some files' integers are labels) and the digest of
+ * its values so read.
+ *
+ * @typedef {Array<{key: string, kind: 'category'|'continuous', digest: string}>} FieldValues
+ */
+
+/** The digests taken of the open cells' columns, by column: taken once for the cells open. */
+const digestsOfCells = new WeakMap();
+
+/**
+ * One obs column of the dataset over the open cells, as a session keeps it
+ * (`field-digest.js`); null for a column the dataset lacks, and, unless
+ * `read`, for one whose values are not here.
+ *
+ * @returns {Promise<FieldValues[number]|null>}
+ */
+async function valuesOfField(state, key, { signal, read }) {
+  const ref = { source: 'obs', key };
+  const found = findField(state, ref);
+  if (found === null) return null;
+  const { field } = found;
+  const identity = state.cellIdentity ?? null;
+  let known = digestsOfCells.get(identity ?? state.obsData);
+  if (known === undefined) digestsOfCells.set(identity ?? state.obsData, known = new Map());
+  if (!known.has(key)) {
+    if (!read && !isReadField(field)) return null;
+    await loadField(state, ref, found, signal);
+    const digest = state.fieldLoader.digest(
+      field.kind === 'category' ? { codes: field.codes, labels: field._originalCategories ?? field.categories } : { values: field.values },
+    );
+    known.set(key, digest);
+    // One that failed (the reader folding it ended) is taken anew when it is next asked for.
+    digest.catch(() => known.delete(key));
+  }
+  return { key, kind: field.kind === 'category' ? 'category' : 'continuous', digest: await known.get(key) };
+}
+
+/**
+ * What the open cells carry in the obs columns `keys` names: a digest of
+ * each. A column that cannot be read (no connection) is left out: the
+ * session is saved without it, and nothing is said of it when it is opened.
+ *
+ * @param {object} state
+ * @param {string[]} keys
+ * @param {{signal?: AbortSignal|null, read?: boolean}} [options] - `read`: whether a column whose values are not here is
+ *   read for it (an autosave reads none)
+ * @returns {Promise<FieldValues>}
+ */
+export function fieldValuesOf(state, keys, { signal = null, read = true } = {}) {
+  return useOpenCells(async () => {
+    const values = [];
+    for (const key of keys) {
+      const value = await valuesOfField(state, key, { signal, read }).catch(() => null);
+      throwIfAborted(signal);
+      if (value !== null) values.push(value);
+    }
+    return values;
+  });
+}
+
+/**
+ * The obs columns in which the open cells carry other values than the cells
+ * of a session did when it was saved. A column the dataset lacks is not among
+ * them: the load refuses one the view needs and says so
+ * (`describeMissingRequiredFields`), and one only an earlier result was made
+ * from is that result's.
+ *
+ * @param {object} state
+ * @param {FieldValues} saved - The session's
+ * @param {AbortSignal|null} [signal]
+ * @returns {Promise<string[]>}
+ */
+export async function fieldsWithOtherValues(state, saved, signal = null) {
+  const now = new Map((await fieldValuesOf(state, saved.map(({ key }) => key), { signal })).map(value => [value.key, value]));
+  return saved.filter(({ key, kind, digest }) => now.has(key) && (now.get(key).kind !== kind || now.get(key).digest !== digest)).map(({ key }) => key);
+}
+
+/** The most fields a sentence names; more are counted, and named under Details. */
+const FIELDS_NAMED = 3;
+
+/**
+ * What a load says of fields whose cells carry other values than when the
+ * session was saved: the sentences, and Details where they only count them.
+ *
+ * @param {string[]} keys - One or more
+ * @returns {{message: string, details: string}}
+ */
+export function describeOtherValues(keys) {
+  const one = keys.length === 1;
+  const which = keys.length > FIELDS_NAMED ? `${formatCountOf(keys.length, 'field')} of this dataset have`
+    : `the ${countNoun(keys.length, 'field')} ${quoteKeys(keys)} ${one ? 'has' : 'have'}`;
+  return {
+    message: `${upperFirst(which)} other values here than when this was saved. `
+      + `Highlights, your own fields and results made from ${one ? 'it' : 'them'} are as they were saved; colors and filters follow the values here.`,
+    details: keys.length > FIELDS_NAMED ? `Other values here: ${quoteKeys(keys)}` : '',
+  };
+}
+
+/**
+ * What a load says of `results` computed results whose values are of other
+ * genes than this dataset lists (`session-serializer.js` `keepCarried`).
+ *
+ * @param {number} results
+ * @returns {string}
+ */
+export function describeOtherGenes(results) {
+  const one = results === 1;
+  return `The genes of this dataset are others, or in another order, than when this was saved: ${formatCountOf(results, 'result')} `
+    + `with a value for each gene ${one ? 'is' : 'are'} computed again here when you use ${one ? 'it' : 'them'}.`;
+}
+
+/**
+ * Validate a manifest's `fieldValues` (untrusted input): `{key, kind,
+ * digest}` a column, sorted by key and each once.
+ *
+ * @param {unknown} value
+ * @param {string} context
+ * @returns {FieldValues}
+ */
+export function assertFieldValues(value, context) {
+  if (!Array.isArray(value)) throw new ContractError('session-field-values', `${context} must be an array.`);
+  for (const [index, entry] of value.entries()) {
+    requireExactKeys(entry, ['key', 'kind', 'digest'], `${context}[${index}]`);
+    if (typeof entry.key !== 'string' || entry.key.length === 0) {
+      throw new ContractError('session-text-empty', `${context}[${index}] key must be a non-empty text.`);
+    }
+    if (entry.kind !== 'category' && entry.kind !== 'continuous') {
+      throw new ContractError('session-field-values', `${context}[${index}] kind must be category or continuous.`);
+    }
+    if (typeof entry.digest !== 'string' || !/^[0-9a-f]{16}$/.test(entry.digest)) {
+      throw new ContractError('session-digest', `${context}[${index}] digest must be 16 lowercase hexadecimal characters.`);
+    }
+    if (index > 0 && !(value[index - 1].key < entry.key)) {
+      throw new ContractError('session-field-keys-order', `${context} must be sorted by key and without duplicates.`);
+    }
+  }
+  return value;
+}
+
+/**
  * Validate a manifest's `requires` record (untrusted input).
  * @param {unknown} value
  * @param {string} context
@@ -107,12 +315,15 @@ export function assertSessionRequires(value, context) {
   for (const source of ['obs', 'var']) {
     const keys = value[source];
     if (!Array.isArray(keys)) {
-      throw new TypeError(`${context} ${source} must be an array of field keys.`);
+      throw new ContractError('session-field-keys', `${context} ${source} must be an array of field keys.`);
     }
     for (let index = 0; index < keys.length; index++) {
-      assertNonEmptyString(keys[index], `${context} ${source}[${index}]`);
+      // A key as the dataset has it, white space at an end included (`data/field-key.js`).
+      if (typeof keys[index] !== 'string' || keys[index].length === 0) {
+        throw new ContractError('session-text-empty', `${context} ${source}[${index}] must be a non-empty text.`);
+      }
       if (index > 0 && !(keys[index - 1] < keys[index])) {
-        throw new TypeError(`${context} ${source} must be sorted and without duplicates.`);
+        throw new ContractError('session-field-keys-order', `${context} ${source} must be sorted and without duplicates.`);
       }
     }
   }
@@ -124,21 +335,40 @@ function quoteKeys(keys) {
 }
 
 /**
+ * Which of `keys` a dataset's own fields have (`obsData` or `varData`), each
+ * by the key the dataset gives it, the opened features of other modalities among
+ * them (`prot:CD3`); a person's own field is none of them. The
+ * few names asked are looked for: the set of every gene's name is not made.
+ *
+ * @param {{fields?: object[]}|null|undefined} data
+ * @param {Iterable<string>} keys
+ * @returns {Set<string>}
+ */
+function datasetKeysAmong(data, keys) {
+  const wanted = new Set(keys);
+  const held = new Set();
+  if (!Array.isArray(data?.fields)) return held;
+  for (const field of data.fields) {
+    if (held.size === wanted.size) break;
+    if (field === null || !isReadFromFile(field)) continue;
+    const key = datasetKeyOf(field);
+    if (wanted.has(key)) held.add(key);
+  }
+  return held;
+}
+
+/**
  * The refusal naming every field a session uses that the open dataset lacks,
  * or null when it has them all.
  *
  * @param {object} state
  * @param {{obs: string[], var: string[]}} requires
- * @returns {string|null}
+ * @returns {Promise<string|null>}
  */
-export function describeMissingRequiredFields(state, requires) {
-  const keysOf = data => new Set(
-    (Array.isArray(data?.fields) ? data.fields : [])
-      .filter(field => field?._isUserDefined !== true)
-      .map(field => field._originalKey ?? field.key)
-  );
-  const obsKeys = keysOf(state.obsData);
-  const varKeys = keysOf(state.varData);
+export async function describeMissingRequiredFields(state, requires) {
+  if (requires.var.length > 0) await state.openFeatures(requires.var);
+  const obsKeys = datasetKeysAmong(state.obsData, requires.obs);
+  const varKeys = datasetKeysAmong(state.varData, requires.var);
   const missingObs = requires.obs.filter(key => !obsKeys.has(key));
   const missingVar = requires.var.filter(key => !varKeys.has(key));
   if (missingObs.length === 0 && missingVar.length === 0) return null;
@@ -154,6 +384,96 @@ export function describeMissingRequiredFields(state, requires) {
     + 'now does not have. The session was not opened. Open the dataset the '
     + 'session was saved on, then load the session again.'
   );
+}
+
+/**
+ * What tells one category dictionary from another: how many categories it
+ * has, and the digest of them (null for one that was not read whole: only
+ * its count is known).
+ *
+ * @typedef {{count: number, digest: string|null}} DictionaryMark
+ */
+
+/** The digest of a category dictionary, by the dictionary the reader client keeps (it is read once). */
+const dictionaryDigests = new WeakMap();
+
+/** @returns {Promise<DictionaryMark>} */
+async function dictionaryMark(dictionary) {
+  const { categories } = dictionary;
+  if (categories === undefined) return { count: dictionary.categoryCount, digest: null };
+  let digest = dictionaryDigests.get(categories);
+  if (digest === undefined) {
+    digest = (await sha256Hex(new TextEncoder().encode(JSON.stringify(categories)))).slice(0, 16);
+    dictionaryDigests.set(categories, digest);
+  }
+  return { count: categories.length, digest };
+}
+
+/**
+ * Whether two marks of one field (null: not a stored categorical) are of
+ * different dictionaries. How much of a very large one is read depends on
+ * the cells open, so one known by its count alone is compared by its count.
+ */
+function otherDictionary(kept, shown) {
+  if (kept === null || shown === null) return kept !== shown;
+  return kept.count !== shown.count || (kept.digest !== null && shown.digest !== null && kept.digest !== shown.digest);
+}
+
+/**
+ * The fields a state uses as a dataset holds them: each obs field, by key,
+ * with the mark of its stored categories, and the genes.
+ *
+ * @typedef {{obs: Array<[string, DictionaryMark|null]>, var: string[]}} RequiredFields
+ */
+
+/**
+ * What a saved state keeps of the dataset's fields its state uses, to tell
+ * when it is offered again whether a dataset of the same id is the one it
+ * was kept on (`history/autosave.js`, "Continue where you left off?"): of
+ * the fields `requires` names, the obs fields the dataset has, each with the
+ * mark of its stored categories (null: not a stored categorical), and the
+ * genes it has. The dictionaries are read together, each without the column's
+ * values, and the reader keeps it for the field's load (`getObsFieldDictionary`).
+ *
+ * @param {object} state
+ * @param {{getObsFieldDictionary(key: string): Promise<object|null>}|null} adapter - the dataset's
+ * @param {{obs: string[], var: string[]}} requires
+ * @returns {Promise<RequiredFields>}
+ */
+export async function describeRequiredFields(state, adapter, requires) {
+  if (requires.var.length > 0) await state.openFeatures(requires.var);
+  const obsKeys = datasetKeysAmong(state.obsData, requires.obs);
+  const varKeys = datasetKeysAmong(state.varData, requires.var);
+  const held = { obs: requires.obs.filter(key => obsKeys.has(key)), var: requires.var.filter(key => varKeys.has(key)) };
+  const obs = await Promise.all(held.obs.map(async key => {
+    const dictionary = adapter === null ? null : await adapter.getObsFieldDictionary(key);
+    return /** @type {[string, DictionaryMark|null]} */ ([key, dictionary === null ? null : await dictionaryMark(dictionary)]);
+  }));
+  return { obs, var: held.var };
+}
+
+/**
+ * How the dataset shown differs, in the fields a saved state's state uses,
+ * from the one it was kept on: `kept` is {@link describeRequiredFields} on
+ * that dataset as it was kept, `shown` the same on the dataset shown. One
+ * phrase for the fields with other categories, one for the fields and one
+ * for the genes it lacks; none when they agree.
+ *
+ * @param {RequiredFields} kept
+ * @param {RequiredFields} shown
+ * @returns {string[]}
+ */
+export function describeRequiredFieldChanges(kept, shown) {
+  const now = new Map(shown.obs);
+  const recategorized = kept.obs.filter(([key, mark]) => now.has(key) && otherDictionary(mark, now.get(key))).map(([key]) => key);
+  const missing = kept.obs.filter(([key]) => !now.has(key)).map(([key]) => key);
+  const missingGenes = kept.var.filter(key => !shown.var.includes(key));
+  const phrases = [];
+  const one = (keys, noun, singular, plural) => `the ${countNoun(keys.length, noun)} ${quoteKeys(keys)} ${keys.length === 1 ? singular : plural}`;
+  if (recategorized.length > 0) phrases.push(one(recategorized, 'field', 'has other categories here', 'have other categories here'));
+  if (missing.length > 0) phrases.push(one(missing, 'field', 'is not here', 'are not here'));
+  if (missingGenes.length > 0) phrases.push(one(missingGenes, 'gene', 'is not here', 'are not here'));
+  return phrases;
 }
 
 /**
@@ -184,12 +504,12 @@ function assertCellOrder(value, context) {
   requireExactKeys(value, ['embedding', 'dimension', 'digest'], context);
   const digest = assertNonEmptyString(value.digest, `${context} digest`);
   if (!/^[0-9a-f]{16}$/.test(digest)) {
-    throw new TypeError(
+    throw new ContractError('session-digest',
       `${context} digest must be 16 lowercase hexadecimal characters.`
     );
   }
   if ((value.embedding === null) !== (value.dimension === null)) {
-    throw new TypeError(
+    throw new ContractError('session-embedding-pair',
       `${context} names an embedding and its dimension, or neither (a digest over the obs names).`
     );
   }
@@ -205,7 +525,7 @@ function assertCellOrder(value, context) {
       label: `${context} embedding`,
     });
   } catch (error) {
-    throw new TypeError(error.message, { cause: error });
+    throw new ContractError('session-embedding', error.message, { cause: error });
   }
   return value;
 }
@@ -233,10 +553,10 @@ export function assertDatasetFingerprint(value, context) {
       label: `${context} dataMapping`,
     });
   } catch (error) {
-    throw new TypeError(error.message, { cause: error });
+    throw new ContractError('session-data-mapping', error.message, { cause: error });
   }
   if (JSON.stringify(mapping) !== JSON.stringify(value.dataMapping)) {
-    throw new TypeError(`${context} dataMapping must be in canonical form.`);
+    throw new ContractError('session-data-mapping-canonical', `${context} dataMapping must be in canonical form.`);
   }
   assertCellOrder(value.cellOrder, `${context} cellOrder`);
   return value;
@@ -249,7 +569,7 @@ function requireCurrentDataMapping(state) {
     'Dataset fingerprint DataState'
   ).call(state);
   if (mapping === null) {
-    throw new TypeError('Dataset fingerprint requires the loaded data mapping.');
+    throw new ContractError('fingerprint-mapping', 'Dataset fingerprint requires the loaded data mapping.');
   }
   return mapping;
 }
@@ -257,7 +577,7 @@ function requireCurrentDataMapping(state) {
 function currentFingerprintScalars(ctx) {
   requirePlainRecord(ctx, 'Session context');
   if (ctx.state === null || typeof ctx.state !== 'object') {
-    throw new TypeError('Dataset fingerprint requires the current DataState.');
+    throw new ContractError('fingerprint-state', 'Dataset fingerprint requires the current DataState.');
   }
   const manager = ctx.dataSourceManager;
   let datasetId = null;
@@ -281,26 +601,18 @@ function currentFingerprintScalars(ctx) {
     ctx.state.pointCount,
     'Dataset fingerprint cellCount'
   );
-  if (
-    ctx.state.varData === null
-    || typeof ctx.state.varData !== 'object'
-    || !Array.isArray(ctx.state.varData.fields)
-  ) {
-    throw new TypeError('Dataset fingerprint requires the current var field inventory.');
-  }
-  // The gene count describes the dataset, so it counts only the source's own
-  // var fields. User-defined fields (a duplicated gene, a derived field) are
-  // session content restored from the session itself; counting them would
-  // make the session refuse the very dataset it was saved on.
-  let sourceVarFieldCount = 0;
-  for (const field of ctx.state.varData.fields) {
-    if (field?._isUserDefined !== true) sourceVarFieldCount += 1;
-  }
-  const varCount = assertSafeInteger(
-    sourceVarFieldCount,
-    'Dataset fingerprint varCount'
-  );
-  return { datasetId, name, cellCount, varCount };
+  return { datasetId, name, cellCount };
+}
+
+/**
+ * The genes of the matrix a mapping of the dataset shows (a session's saved
+ * one may name `raw.X`, which has its own), or null for a matrix it does not
+ * have: by the file's metadata, since the list itself is read after the
+ * first picture (`DataState.listPublishedGenes`) and a header is taken
+ * before. Copies the person made are session content, never counted.
+ */
+function mappedVarCount(ctx, mapping) {
+  return requireMethod(ctx.state, 'describeMappingVarCount', 'Dataset fingerprint DataState').call(ctx.state, mapping);
 }
 
 /**
@@ -315,9 +627,10 @@ function currentFingerprintScalars(ctx) {
  * digest when it opens. @private
  */
 function describeCurrentFingerprint(ctx) {
-  const scalars = currentFingerprintScalars(ctx);
   const state = ctx.state;
+  const identity = currentFingerprintScalars(ctx);
   const dataMapping = requireCurrentDataMapping(state);
+  const scalars = { ...identity, varCount: assertSafeInteger(mappedVarCount(ctx, dataMapping), 'Dataset fingerprint varCount') };
   const liveKey = requireMethod(
     state,
     'getViewLayoutKey',
@@ -340,7 +653,7 @@ function describeCurrentFingerprint(ctx) {
       !(positions instanceof Float32Array)
       || positions.length !== scalars.cellCount * liveDimension
     ) {
-      throw new TypeError(
+      throw new ContractError('fingerprint-positions',
         'Dataset fingerprint requires the exact live dataset positions in the live view dimension.'
       );
     }
@@ -396,6 +709,18 @@ export async function getDatasetFingerprint(ctx) {
 }
 
 /**
+ * Whether the fingerprint of the open dataset is taken over the names of its
+ * cells, which are read from the file: its mapping enables no embedding the
+ * file stores. Over an embedding nothing is read.
+ *
+ * @param {object} ctx
+ * @returns {boolean}
+ */
+export function fingerprintReadsNames(ctx) {
+  return describeCurrentFingerprint(ctx).embedding === null;
+}
+
+/**
  * Whether `fingerprint` (taken with `getDatasetFingerprint`) still names the
  * open dataset: every field but the digest compared with the current ones.
  * The digest is a function of the cells open and the embedding shown, so
@@ -447,16 +772,6 @@ function describeDatasetIdentity(fingerprint) {
   return typeof fingerprint.name === 'string' && fingerprint.name !== '' ? `"${fingerprint.name}"` : null;
 }
 
-/** Where a session was saved, against what is open, when both have the same counts. */
-function describeOtherDataset(saved, current) {
-  const savedName = describeDatasetIdentity(saved);
-  const currentName = describeDatasetIdentity(current);
-  if (savedName !== null && savedName === currentName) {
-    return `another dataset also called ${savedName} than the one open now`;
-  }
-  return `${savedName ?? 'another dataset'} and ${currentName ?? 'another one'} is open now`;
-}
-
 /** The mapping groups read within the modality, and on the var axis of the matrix, of their mapping. */
 const EXPRESSION_CONTEXT_GROUPS = new Set(['expression', 'geneNames', 'log1p', 'highlyVariable']);
 
@@ -486,7 +801,7 @@ export function describeDataMappingMismatch(saved, current, readers) {
     typeof readers?.describeEmbeddingRefusal !== 'function' ||
     typeof readers?.describeChoiceRefusal !== 'function'
   ) {
-    throw new TypeError(
+    throw new ContractError('mapping-comparison',
       'Data mapping comparison requires an embedding and a choice refusal reader.'
     );
   }
@@ -531,50 +846,42 @@ export function describeDataMappingMismatch(saved, current, readers) {
   return null;
 }
 
+/** What of a session is of use on cells it is not of: its steps, by name (`history/replay.js`). */
+const STEPS_REPLAY_HERE = ' To run its steps on the dataset open now, without those that name single cells: '
+  + `${placePath(PLACES.state, PLACES.sessionFile)} › Open… › Replay a session file here….`;
+
 /**
- * Explain a dataset fingerprint mismatch to the person loading the session,
- * from everything but the cell-order digest.
+ * The refusal of a session that is of other data than what is open.
  *
- * The session controls surface this text verbatim, so each cause gets the
- * sentence that names what actually differs and what to do next. Naming a cause
- * the evidence does not establish would be its own integrity failure.
+ * The first sentence is what a card has room for (`app/jobs/job-card.js`
+ * `failureLines`); then what the session was saved on, what is open, and
+ * what to open, each by the name the Dataset box shows and its size. The
+ * counts tell a renamed copy or a part of the dataset from another dataset.
+ * Last, what is still of use on the dataset open.
  *
- * - The counts are conclusive, and they are also the evidence the first message
- *   quotes, so that message is reserved for the case where they actually
- *   differ. Two datasets that agree on every count but not on their id get
- *   their own sentence, which names the ids instead.
+ * - Naming a cause the evidence does not establish would be its own
+ *   integrity failure: of two datasets of one name and one size it says no
+ *   more than that they are two.
+ * - The genes are counted on the matrix the session shows. A dataset without
+ *   that matrix (`varCount` null) has no count of them to quote.
  *
  * @param {any} saved
  * @param {object} current - The current scalars.
- * @returns {string|null}
+ * @returns {string}
  */
-function describeDatasetIdentityMismatch(saved, current) {
-  if (
-    saved.cellCount !== current.cellCount
-    || saved.varCount !== current.varCount
-  ) {
-    return (
-      'This session was saved on a different dataset than the one that is open '
-      + `now (${formatCountOf(saved.cellCount, 'cell')} and `
-      + `${formatCountOf(saved.varCount, 'gene')} when it was saved, `
-      + `${formatCountOf(current.cellCount, 'cell')} and `
-      + `${formatCountOf(current.varCount, 'gene')} now). Open the `
-      + 'dataset the session was saved on, then load the session again.'
-    );
-  }
-  // The counts are the evidence in the message above, so it can only be used
-  // where they differ; two datasets with equal counts are told apart by
-  // their identity, and named by the names they show.
-  if (saved.datasetId !== current.datasetId) {
-    return (
-      'This session was saved on a different dataset. It has the same '
-      + `${formatCountOf(saved.cellCount, 'cell')} and `
-      + `${formatCountOf(saved.varCount, 'gene')}, but it was saved on `
-      + `${describeOtherDataset(saved, current)}. Open the dataset `
-      + 'the session was saved on, then load the session again.'
-    );
-  }
-  return null;
+function describeOtherData(saved, current) {
+  const sizeOf = ({ cellCount, varCount }) => (
+    formatCountOf(cellCount, 'cell') + (current.varCount === null ? '' : ` and ${formatCountOf(varCount, 'gene')}`)
+  );
+  const [was, now] = [sizeOf(saved), sizeOf(current)];
+  const [savedName, currentName] = [describeDatasetIdentity(saved), describeDatasetIdentity(current)];
+  const savedOn = savedName === null ? `a dataset of ${was}` : `${savedName} (${was})`;
+  const open = currentName === null ? `one of ${now} is open now`
+    : currentName !== savedName ? `${currentName} (${now}) is open now`
+      : was === now ? `another ${currentName} of the same size is open now`
+        : `the ${currentName} open now has ${now}`;
+  return `This session is of other data. It was saved on ${savedOn}, and ${open}. `
+    + `Open ${savedName === null || savedName === currentName ? 'the dataset it was saved on' : savedName}, then load the session again.${STEPS_REPLAY_HERE}`;
 }
 
 /**
@@ -590,14 +897,14 @@ function describeDatasetIdentityMismatch(saved, current) {
  * grown, cut, in priority order) never changes it.
  */
 const CELL_ORDER_MISMATCH_MESSAGE =
-  'This dataset is not the one this session was saved on. It has the same '
+  'This session does not fit this dataset. It was saved on one of the same '
   + 'name and the same number of cells and genes, but the cell coordinates '
   + 'differ from the ones the session was saved against, so Cellucid cannot '
   + 'confirm that a saved selection still marks the same cells. Either the '
   + 'cells are listed in a different order, or the same cells were exported '
   + 'again from a re-computed embedding. The session was not opened. Load '
-  + 'the version of the dataset the session was saved on, or re-create the '
-  + 'selections on this one.';
+  + 'the version of the dataset the session was saved on.'
+  + STEPS_REPLAY_HERE;
 
 /**
  * The refusal shown when a session's cell-order digest over the obs names
@@ -607,24 +914,26 @@ const CELL_ORDER_MISMATCH_MESSAGE =
  * are listed in another order, or they carry other names.
  */
 const CELL_NAMES_MISMATCH_MESSAGE =
-  'This dataset is not the one this session was saved on. It has the same '
+  'This session does not fit this dataset. It was saved on one of the same '
   + 'name and the same number of cells and genes, but the cell names differ '
   + 'from the ones the session was saved against, so Cellucid cannot confirm '
   + 'that a saved selection still marks the same cells. Either the cells are '
   + 'listed in a different order, or they were renamed. The session was not '
-  + 'opened. Load the version of the dataset the session was saved on, or '
-  + 're-create the selections on this one.';
+  + 'opened. Load the version of the dataset the session was saved on.'
+  + STEPS_REPLAY_HERE;
 
 /**
  * Verify a saved session fingerprint against the open dataset, without
  * changing anything the user sees.
  *
- * In order: the dataset's counts and identity, its data mapping, then the
- * cell-order digest of the very embedding the session names, over the open
- * cells, whichever layout the live view shows now (the reader worker's sums,
- * `DimensionManager.getCellOrderDigest`: no layout is loaded for it), or of
- * the open cells' obs names when it names none.
- * Nothing is applied before all of them pass.
+ * In order: the dataset's counts, the cells under another id, its data
+ * mapping, then the cell-order digest of the very embedding the session names, over the open
+ * cells, whichever layout the live view shows now, or of the open cells' obs
+ * names when it names none (`same-cells.js` `cellOrderHere`).
+ * Nothing is applied before all of them pass. The dataset's id is made by the
+ * way it was opened, so another id refuses nothing; it only words what does
+ * not pass: cells that differ under another id are other data, and under the
+ * same id another version of this dataset.
  *
  * A session names the cells it was saved on, which are opened before it is
  * restored (`session-controls.js`): the digest of those cells is the same
@@ -632,7 +941,7 @@ const CELL_NAMES_MISMATCH_MESSAGE =
  * share, in priority order or as the file gives them.
  *
  * A dataset's published starting view (`profile` 'published-default') is
- * saved on every cell and holds no content a person made (one tracker of one
+ * saved on every cell and holds no content a person made (one history of one
  * root, `published-default.js`): it applies to any subsample of its dataset --
  * fitted to the device, or named in the link -- as it does to every cell.
  * The cell count is then the dataset's (`nOriginal` of the open cells'
@@ -686,17 +995,17 @@ export async function verifySessionFingerprint(ctx, saved, { profile = null, com
     );
   }
   const dataMapping = requireCurrentDataMapping(ctx.state);
-  // The gene count is that of the var axis the saved mapping names (raw.X
-  // has its own), read from metadata: a session saved on raw restores onto a
-  // file that opened on X.
-  const varCount = requireMethod(
-    ctx.state,
-    'describeMappingVarCount',
-    'Session restore DataState'
-  ).call(ctx.state, saved.dataMapping);
+  // Of the matrix the saved mapping names: a session saved on raw restores
+  // onto a file that opened on X.
+  const varCount = mappedVarCount(ctx, saved.dataMapping);
   const current = { ...scalars, varCount, dataMapping };
-  const identity = describeDatasetIdentityMismatch(saved, current);
-  if (identity !== null) return identity;
+  if (saved.cellCount !== current.cellCount || saved.varCount !== varCount) return describeOtherData(saved, current);
+  let answer = null;
+  if (saved.datasetId !== current.datasetId) {
+    // A starting view on a subsample has no digest to compare: its dataset is the one its catalog names.
+    if (!ontoSubsample) answer = await cellOrderHere(ctx.state, saved.cellOrder);
+    if (answer?.same !== true) return describeOtherData(saved, current);
+  }
   if (!sameJson(saved.dataMapping, current.dataMapping)) {
     const mapping = describeDataMappingMismatch(
       saved.dataMapping,
@@ -723,30 +1032,14 @@ export async function verifySessionFingerprint(ctx, saved, { profile = null, com
   }
 
   if (ontoSubsample) return null;
-  const dimensionManager = ctx.state.dimensionManager;
-  const digestOf = requireMethod(
-    dimensionManager,
-    'getCellOrderDigest',
-    'Session restore DimensionManager'
+  answer ??= await cellOrderHere(ctx.state, saved.cellOrder);
+  if (answer.same) return null;
+  if (answer.why === 'names') return CELL_NAMES_MISMATCH_MESSAGE;
+  if (answer.why === 'map') return CELL_ORDER_MISMATCH_MESSAGE;
+  return (
+    `This session recorded its cell order on ${describeEmbeddingRef(saved.cellOrder.embedding)} `
+    + `in ${saved.cellOrder.dimension}D, which this dataset does not have. `
+    + 'The session was not opened.'
+    + ' Open the dataset version the session was saved on, then load the session again.'
   );
-  if (saved.cellOrder.embedding === null) {
-    const digest = await digestOf.call(dimensionManager, null);
-    return digest === saved.cellOrder.digest ? null : CELL_NAMES_MISMATCH_MESSAGE;
-  }
-  const layoutKey = resolveEmbeddingRefLayout(
-    dimensionManager,
-    saved.cellOrder.embedding,
-    saved.cellOrder.dimension,
-    'Saved cell-order embedding'
-  );
-  if (layoutKey === null) {
-    return (
-      `This session recorded its cell order on ${describeEmbeddingRef(saved.cellOrder.embedding)} `
-      + `in ${saved.cellOrder.dimension}D, which this dataset does not have. `
-      + 'The session was not opened.'
-      + ' Open the dataset version the session was saved on, then load the session again.'
-    );
-  }
-  const digest = await digestOf.call(dimensionManager, layoutKey);
-  return digest === saved.cellOrder.digest ? null : CELL_ORDER_MISMATCH_MESSAGE;
 }

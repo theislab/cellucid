@@ -62,6 +62,10 @@
  * Crossing a thread or a process, a cancellation keeps its kind through
  * `utils/error-wire.js`.
  *
+ * A misuse is refused by a `TypeError` that carries its rule's `code`, as a
+ * `ContractError` does: `utils/errors.js` imports this module, so this one
+ * does not import it back.
+ *
  * @module utils/abort
  */
 
@@ -71,6 +75,9 @@ import { reportListenerFailure } from './listener-set.js';
 export const CANCEL_KINDS = Object.freeze(['user', 'superseded', 'closed', 'released', 'page-left']);
 
 const KINDS = new Set(CANCEL_KINDS);
+
+/** What is said of a stop that gave no words. */
+const UNSAID = 'The work was canceled.';
 
 /**
  * A cancellation: an `AbortError` saying what stopped (`words`, a sentence)
@@ -82,8 +89,8 @@ const KINDS = new Set(CANCEL_KINDS);
  * @returns {DOMException & {kind: string}}
  */
 export function cancelled(kind, words, cause = undefined) {
-  if (!KINDS.has(kind)) throw new RangeError(`Unknown cancellation kind '${String(kind)}'.`);
-  if (typeof words !== 'string' || words.length === 0) throw new TypeError('A cancellation says what stopped.');
+  if (!KINDS.has(kind)) throw Object.assign(new RangeError(`Unknown cancellation kind '${String(kind)}'.`), { code: 'cancellation-kind' });
+  if (typeof words !== 'string' || words.length === 0) throw Object.assign(new TypeError('A cancellation says what stopped.'), { code: 'cancellation-reason' });
   const error = new DOMException(words, 'AbortError');
   Object.defineProperty(error, 'kind', { value: kind, enumerable: true, configurable: true });
   if (cause !== undefined) Object.defineProperty(error, 'cause', { value: cause, configurable: true, writable: true });
@@ -119,8 +126,8 @@ export function isCancellation(error) {
  * @param {(error: unknown) => void} report
  */
 export function settleInBackground(task, report) {
-  if (task === null || typeof task?.then !== 'function') throw new TypeError('Background work is a promise.');
-  if (typeof report !== 'function') throw new TypeError('Background work says where its failures go.');
+  if (task === null || typeof task?.then !== 'function') throw Object.assign(new TypeError('Background work is a promise.'), { code: 'background-work-promise' });
+  if (typeof report !== 'function') throw Object.assign(new TypeError('Background work says where its failures go.'), { code: 'background-work-sink' });
   task.then(undefined, (error) => {
     if (!isCancellation(error)) report(error);
   });
@@ -157,6 +164,18 @@ export function cancellationKind(error) {
 }
 
 /**
+ * What a person reads of the cancellation `error`: its words, or ours for
+ * one of the platform's own, whose words are the browser's ("signal is
+ * aborted without reason") and name nothing a person did.
+ *
+ * @param {Error|DOMException} error - A cancellation (`isCancellation`)
+ * @returns {string}
+ */
+export function cancellationWords(error) {
+  return KINDS.has(/** @type {{kind?: string}} */ (error).kind) ? error.message : UNSAID;
+}
+
+/**
  * Why `signal` aborted, as what to throw: its reason when that is an error
  * (a cancellation, a deadline's `TimeoutError`, a failure the work was
  * stopped for), else a `user` cancellation carrying it.
@@ -167,7 +186,7 @@ export function cancellationKind(error) {
 export function abortReason(signal) {
   const reason = signal?.reason;
   if (reason instanceof Error || (typeof reason?.name === 'string' && typeof reason?.message === 'string')) return reason;
-  return cancelled('user', 'The work was canceled.', reason);
+  return cancelled('user', UNSAID, reason);
 }
 
 /** Throw why `signal` aborted, when it has (`abortReason`). */
@@ -210,7 +229,7 @@ export function isAbortSignal(value) {
  * @returns {AbortSignal}
  */
 export function requireSignal(value, what) {
-  if (!isAbortSignal(value)) throw new TypeError(`${what} must be an AbortSignal.`);
+  if (!isAbortSignal(value)) throw Object.assign(new TypeError(`${what} must be an AbortSignal.`), { code: 'abort-signal' });
   return value;
 }
 
@@ -224,7 +243,7 @@ export function requireSignal(value, what) {
  * @returns {AbortSignal|null}
  */
 export function requireSignalOrNull(value, what) {
-  if (value !== null && !isAbortSignal(value)) throw new TypeError(`${what} must be an AbortSignal or null.`);
+  if (value !== null && !isAbortSignal(value)) throw Object.assign(new TypeError(`${what} must be an AbortSignal or null.`), { code: 'abort-signal-or-null' });
   return value;
 }
 
@@ -442,7 +461,7 @@ export class SharedWork {
    */
   join(signal = null) {
     if (signal?.aborted) return Promise.reject(abortReason(signal));
-    if (this.abandoned) return Promise.reject(new TypeError('Work every waiter left is not joined again: start it anew.'));
+    if (this.abandoned) return Promise.reject(Object.assign(new TypeError('Work every waiter left is not joined again: start it anew.'), { code: 'work-joined-after-left' }));
     const leave = this.hold();
     if (signal === null || this.settled) return this.promise;
     return new Promise((resolve, reject) => {

@@ -4,8 +4,8 @@
  * is a uniform random sample of the open cells, and with frustum culling
  * each unit in view draws its own share of the same sample.
  *
- * - The priority order is the cells sorted by rank (an independent oracle),
- *   and a priority-ordered file's open order is it already.
+ * - The priority order is the cells sorted by rank (`priorityOrderOf`, an
+ *   independent oracle), and a priority-ordered file's open order is it already.
  * - A level of `m` cells is exactly the uniform subsample of size `m` under
  *   the same seed (`subsampleUniform`), so levels and subsamples agree.
  * - On a cloud stored sorted by category, with categories in separate
@@ -13,9 +13,9 @@
  *   proportions of the cells they stand for, within sampling error.
  * - `cellPriorityOf` reads the order an opening presents its cells in;
  *   `priorityPrefix` is a prefix of the same order.
- * - A renderer's levels follow the priority it is given: levels built under
- *   another are dropped, trees without levels are kept, and a build that
- *   lands under a priority since replaced is not installed.
+ * - A renderer's trees follow the priority it is given: those built under
+ *   another are dropped, and a build that lands under a priority since
+ *   replaced is not installed.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -23,64 +23,64 @@ import test from 'node:test';
 import {
   DEFAULT_CELL_PRIORITY,
   OPEN_ORDER_PRIORITY,
-  buildPriorityOrder,
   cellPriorityOf,
+  cellRankOf,
+  cellsByPriority,
   priorityPrefix,
   rankedCellPriority,
   reviveCellPriority,
 } from '../assets/js/data/cell-priority.js';
 import { rankOf, subsampleUniform } from '../assets/js/data/subsample.js';
 import { buildSpatialTreeJob } from '../assets/js/rendering/high-perf/spatial-tree-job.js';
+import { mapDrawOrder } from '../assets/js/rendering/high-perf/draw-order.js';
 import { SpatialIndex } from '../assets/js/rendering/high-perf/spatial-index.js';
 import { HighPerfRenderer } from '../assets/js/rendering/high-perf-renderer.js';
 import { getNotificationCenter } from '../assets/js/app/notification-center.js';
+import { priorityOrderOf } from './helpers/priority-order.mjs';
 
 function silenceCalculationNotifications(t) {
   const notifications = getNotificationCenter();
   const previous = {
-    completeCalculation: notifications.completeCalculation,
-    failCalculation: notifications.failCalculation,
+    complete: notifications.complete,
+    fail: notifications.fail,
     dismiss: notifications.dismiss,
     hasNotification: notifications.hasNotification,
-    startCalculation: notifications.startCalculation,
+    loading: notifications.loading,
   };
   Object.assign(notifications, {
-    completeCalculation() {},
-    failCalculation() {},
+    complete() {},
+    fail() {},
     dismiss() {},
     hasNotification: () => true,
-    startCalculation: () => 'lod-priority-test',
+    loading: () => 'lod-priority-test',
   });
   t.after(() => Object.assign(notifications, previous));
 }
 
-function rankOracle(n, seed, originals = null) {
-  return Array.from({ length: n }, (_, i) => i)
-    .sort((a, b) => rankOf(seed, originals === null ? a : originals[a]) - rankOf(seed, originals === null ? b : originals[b]));
-}
-
-test('the priority order is the open cells sorted by rank, or open order itself', () => {
-  for (const n of [0, 1, 2, 3, 999, 65_537]) {
+test('the cells in priority order are the cells sorted by rank, and a cell\'s rank says which of two comes later', () => {
+  for (const n of [1, 2, 3, 999, 1_001, 65_537]) {
     for (const seed of [0, 1, 0xdeadbeef, 0xffffffff]) {
-      assert.deepEqual(Array.from(buildPriorityOrder(n, rankedCellPriority(seed))), rankOracle(n, seed), `n ${n} seed ${seed}`);
       const originals = Uint32Array.from({ length: n }, (_, i) => (i * 2654435761 + 17) >>> 0);
-      assert.deepEqual(
-        Array.from(buildPriorityOrder(n, rankedCellPriority(seed, originals))),
-        rankOracle(n, seed, originals),
-      );
+      for (const priority of [rankedCellPriority(seed), rankedCellPriority(seed, originals)]) {
+        const order = cellsByPriority(n, priority);
+        assert.deepEqual(order, priorityOrderOf(n, priority), `n ${n} seed ${seed}`);
+        const rank = cellRankOf(priority);
+        assert.ok(order.every((cell, place) => place === 0 || rank(order[place - 1]) < rank(cell)), `n ${n} seed ${seed}`);
+      }
     }
-    assert.deepEqual(Array.from(buildPriorityOrder(n, OPEN_ORDER_PRIORITY)), Array.from({ length: n }, (_, i) => i));
   }
+  assert.equal(cellsByPriority(4, OPEN_ORDER_PRIORITY), null, 'open in it already: nothing is made');
+  assert.equal(cellRankOf(OPEN_ORDER_PRIORITY)(3), 3);
   assert.equal(rankedCellPriority(0), DEFAULT_CELL_PRIORITY);
   assert.equal(reviveCellPriority({ seed: null, originals: null }), OPEN_ORDER_PRIORITY);
-  assert.throws(() => buildPriorityOrder(4, { seed: 0, originals: null }), /frozen/);
-  assert.throws(() => buildPriorityOrder(4, rankedCellPriority(0, new Uint32Array(3))), /3 cells/);
+  assert.throws(() => cellsByPriority(4, { seed: 0, originals: null }), { code: 'cell-priority-descriptor' });
+  assert.throws(() => cellsByPriority(4, rankedCellPriority(0, new Uint32Array(3))), { code: 'cell-priority-cells-count' });
 });
 
 test('a level of m cells is the uniform subsample of size m under the same seed', () => {
   const n = 50_000;
   for (const seed of [0, 42]) {
-    const order = buildPriorityOrder(n, rankedCellPriority(seed));
+    const order = priorityOrderOf(n, rankedCellPriority(seed));
     for (const m of [1, 1_000, 1_137, 12_345, 49_999]) {
       const level = Array.from(order.subarray(0, m)).sort((a, b) => a - b);
       assert.deepEqual(level, Array.from(subsampleUniform(n, m, seed)), `m ${m}`);
@@ -140,10 +140,8 @@ for (const dimension of [2, 3]) {
   test(`${dimension}D: every level draws the categories in their population shares, culled or not`, () => {
     const n = 60_000;
     const { positions, codes, categories } = sortedAtlas(n, dimension);
-    const { tree, order } = buildSpatialTreeJob({
-      positions, dimensionLevel: dimension, maxPointsPerNode: 256, maxDepth: 8, buildLOD: true, priority: DEFAULT_CELL_PRIORITY,
-    });
-    const index = new SpatialIndex(positions, null, dimension, 256, 8, { buildLOD: true, prebuiltTree: tree, prebuiltOrder: order });
+    const index = new SpatialIndex(positions, null, dimension, 256, 8);
+    const order = index.drawOrder;
     const everyCell = Uint32Array.from({ length: n }, (_, i) => i);
     const stride = order.leafCount + 1;
     // The units of one category's place: a culled view of the cloud.
@@ -189,33 +187,26 @@ test('the share check sees a biased level: file order of a sorted atlas is not a
   const { positions, codes, categories } = sortedAtlas(n, 2);
   // Open order taken as the priority of a file that is not priority-ordered:
   // its first rows are the first categories only.
-  const { order } = buildSpatialTreeJob({
-    positions, dimensionLevel: 2, maxPointsPerNode: 256, maxDepth: 8, buildLOD: true, priority: OPEN_ORDER_PRIORITY,
-  });
+  const order = mapDrawOrder(positions, 2, OPEN_ORDER_PRIORITY);
   const everyCell = Uint32Array.from({ length: n }, (_, i) => i);
   assert.throws(
     () => assertRepresentative(order.indices.subarray(0, order.bandEnds[0]), everyCell, codes, categories, 'level 0'),
-    /category \d drawn/,
+    error => error.code === 'ERR_ASSERTION' && /^level 0: category \d+ drawn/.test(error.message),
   );
 });
 
 test('a priority-ordered file draws its first rows at every level', () => {
   const n = 20_000;
   const { positions } = sortedAtlas(n, 2);
-  const { order } = buildSpatialTreeJob({
-    positions, dimensionLevel: 2, maxPointsPerNode: 128, maxDepth: 8, buildLOD: true, priority: OPEN_ORDER_PRIORITY,
-  });
+  const order = mapDrawOrder(positions, 2, OPEN_ORDER_PRIORITY);
   for (let band = 0; band < order.bandCount; band++) {
     const prefix = Array.from(order.indices.subarray(0, order.bandEnds[band])).sort((a, b) => a - b);
     assert.deepEqual(prefix, Array.from({ length: order.bandEnds[band] }, (_, i) => i));
   }
   // The priority crosses to the worker as a plain message.
   const ranked = rankedCellPriority(9, Uint32Array.from({ length: n }, (_, i) => n - 1 - i));
-  const { order: crossed } = buildSpatialTreeJob({
-    positions, dimensionLevel: 2, maxPointsPerNode: 128, maxDepth: 8, buildLOD: true,
-    priority: structuredClone({ seed: ranked.seed, originals: ranked.originals }),
-  });
-  const expected = buildPriorityOrder(n, ranked);
+  const crossed = mapDrawOrder(positions, 2, reviveCellPriority(structuredClone({ seed: ranked.seed, originals: ranked.originals })));
+  const expected = priorityOrderOf(n, ranked);
   const first = order.bandEnds[0];
   assert.deepEqual(
     Array.from(crossed.indices.subarray(0, first)).sort((a, b) => a - b),
@@ -237,7 +228,7 @@ test('an opening says how its cells are ordered', () => {
   const blocks = cellPriorityOf({ ordered: true, spec: { method: 'blocks', seed: 5, blockSize: 3 }, openOrder });
   assert.equal(blocks.seed, 5);
   assert.equal(blocks.originals, openOrder);
-  assert.deepEqual(Array.from(buildPriorityOrder(5, blocks)), rankOracle(5, 5, openOrder));
+  assert.deepEqual(Array.from(priorityOrderOf(5, blocks), cell => openOrder[cell]), Array.from(openOrder).sort((a, b) => rankOf(5, a) - rankOf(5, b)));
 });
 
 test('every opening ranks a cell by its identity: the same cells come first in every order, step and view of a share', async () => {
@@ -266,7 +257,7 @@ test('every opening ranks a cell by its identity: the same cells come first in e
   for (const [label, subset] of Object.entries(openings)) {
     const priority = cellPriorityOf(subset);
     const identity = createCellIdentity({ nObs, kept: subset.kept, openOrder: subset.openOrder ?? null });
-    const order = buildPriorityOrder(kept.length, priority);
+    const order = priorityOrderOf(kept.length, priority);
     assert.deepEqual(Array.from(order, cell => identity.originalAt(cell)), expected, `${label}: the cells in priority order, by identity`);
     // A level's cells (`priorityPrefix`), by identity: the same whichever order they are open in.
     const prefix = priorityPrefix(priority, kept.length, m);
@@ -283,7 +274,7 @@ test('a priority prefix is a prefix of the priority order', () => {
   const n = 40_000;
   const cells = Uint32Array.from({ length: n }, (_, i) => i);
   for (const priority of [DEFAULT_CELL_PRIORITY, rankedCellPriority(3, Uint32Array.from(cells, i => i * 7 + 1)), OPEN_ORDER_PRIORITY]) {
-    const order = buildPriorityOrder(n, priority);
+    const order = priorityOrderOf(n, priority);
     for (const m of [0, 1, 400, 4_000, n]) {
       const prefix = priorityPrefix(priority, n, m);
       const kept = prefix.filter(cells);
@@ -296,37 +287,27 @@ test('a priority prefix is a prefix of the priority order', () => {
   }
 });
 
-test('a renderer rebuilds its levels under a new priority and keeps its plain trees', () => {
+test('a renderer drops the trees of another priority, and keeps those of the same', () => {
   const positions = new Float32Array(3_000 * 2);
   for (let i = 0; i < positions.length; i++) positions[i] = (i * 0.61803) % 1;
-  const withLevels = new SpatialIndex(positions, null, 2, 64, 8, { buildLOD: true });
-  const plain = new SpatialIndex(positions, null, 2, 64, 8, { buildLOD: false });
+  const tree = new SpatialIndex(positions, null, 2, 64, 8);
   const renderer = Object.assign(Object.create(HighPerfRenderer.prototype), {
     pointCount: 3_000,
     _positions: positions,
     _cellPriority: DEFAULT_CELL_PRIORITY,
-    spatialIndices: new Map([[2, withLevels], [3, plain]]),
+    spatialIndices: new Map([[2, tree]]),
     snapshotBuffers: new Map(),
     _snapshotGeometryPools: new Map(),
   });
   let frames = 0;
   renderer.onAsyncTreeReady = () => { frames += 1; };
   renderer.setCellPriority(DEFAULT_CELL_PRIORITY);
-  assert.equal(renderer.spatialIndices.size, 2, 'the same priority changes nothing');
+  assert.equal(renderer.spatialIndices.size, 1, 'the same priority changes nothing');
   renderer.setCellPriority(OPEN_ORDER_PRIORITY);
   assert.equal(renderer.getCellPriority(), OPEN_ORDER_PRIORITY);
-  assert.deepEqual([...renderer.spatialIndices.keys()], [3]);
-  assert.equal(frames, 1, 'a frame asks for the levels again');
-  assert.throws(() => renderer.setCellPriority(rankedCellPriority(1, new Uint32Array(5))), /5 cells/);
-  // A plain tree whose order is one band (made under a ranked priority) is
-  // dropped once the cells are in priority order: a store holding it could
-  // neither draw levels by rank nor take the next order band by band.
-  renderer.setCellPriority(DEFAULT_CELL_PRIORITY);
-  plain.ensureDrawOrder();
-  assert.equal(plain.drawOrder.ranked, false);
-  renderer.spatialIndices = new Map([[3, plain]]);
-  renderer.setCellPriority(OPEN_ORDER_PRIORITY);
   assert.equal(renderer.spatialIndices.size, 0);
+  assert.equal(frames, 1, 'a frame asks for the tree again');
+  assert.throws(() => renderer.setCellPriority(rankedCellPriority(1, new Uint32Array(5))), { code: 'cell-priority-cells-count' });
 });
 
 test('a build that lands under a priority since replaced is not installed', t => {
@@ -345,26 +326,26 @@ test('a build that lands under a priority since replaced is not installed', t =>
     snapshotBuffers: new Map(),
     _snapshotGeometryPools: new Map(),
   });
-  renderer._buildSpatialTreeJob = (jobPositions, dimensionLevel, buildLOD, priority, onDone, onError, onCancel) => {
-    jobs.push({ jobPositions, dimensionLevel, buildLOD, priority, onDone, onError, onCancel });
+  renderer._buildSpatialTreeJob = (jobPositions, dimensionLevel, priority, onDone, onError, onCancel) => {
+    jobs.push({ jobPositions, dimensionLevel, priority, onDone, onError, onCancel });
   };
   let asked = 0;
   renderer.onAsyncTreeReady = () => { asked += 1; };
   const settled = [];
-  renderer._requestSpatialIndex({ kind: 'live' }, true, installed => settled.push(installed));
+  renderer._requestSpatialIndex({ kind: 'live' }, installed => settled.push(installed));
   assert.equal(jobs.length, 1);
   assert.equal(jobs[0].priority, DEFAULT_CELL_PRIORITY);
   renderer.setCellPriority(OPEN_ORDER_PRIORITY);
   // A request under the new priority does not wait for the stale build.
   const errors = [];
-  renderer._requestSpatialIndex({ kind: 'live' }, true, (_installed, error) => { if (error) errors.push(error); });
+  renderer._requestSpatialIndex({ kind: 'live' }, (_installed, error) => { if (error) errors.push(error); });
   assert.equal(jobs.length, 2);
   assert.equal(jobs[1].priority, OPEN_ORDER_PRIORITY);
-  jobs[0].onDone(buildSpatialTreeJob({ positions, dimensionLevel: 2, maxPointsPerNode: 64, maxDepth: 8, buildLOD: true, priority: jobs[0].priority }));
-  assert.equal(renderer.spatialIndices.size, 0, 'the stale levels are not installed');
+  jobs[0].onDone(buildSpatialTreeJob({ positions, dimensionLevel: 2, maxPointsPerNode: 64, maxDepth: 8, priority: jobs[0].priority }));
+  assert.equal(renderer.spatialIndices.size, 0, 'the stale tree is not installed');
   assert.deepEqual(settled, [false]);
   assert.ok(asked >= 1);
-  jobs[1].onDone(buildSpatialTreeJob({ positions, dimensionLevel: 2, maxPointsPerNode: 64, maxDepth: 8, buildLOD: true, priority: jobs[1].priority }));
+  jobs[1].onDone(buildSpatialTreeJob({ positions, dimensionLevel: 2, maxPointsPerNode: 64, maxDepth: 8, priority: jobs[1].priority }));
   assert.deepEqual(errors, []);
   const installed = renderer.spatialIndices.get(2);
   assert.ok(installed);

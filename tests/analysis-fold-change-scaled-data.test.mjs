@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { computeDifferential } from '../assets/js/app/analysis/operations/operation-handlers.js';
+import { computeDifferential } from '../assets/js/app/analysis/operations/two-group-tests.js';
 import { exp, expm1, log, log1p, log2 } from '../assets/js/numerics/det-math.js';
 import { inThreadPoolWorker } from './helpers/in-thread-pool-worker.mjs';
 
@@ -167,6 +167,8 @@ test('log1p fold change below overflow keeps scanpy\'s formula exactly, and the 
 test('markers and pseudobulk take the same finite log1p fold change past overflow', async () => {
   const { createGroupingContext, geneSampleOf, groupMarkers } = await import('../assets/js/app/analysis/operations/gene-statistics.js');
   const { pseudobulkLimma } = await import('../assets/js/app/analysis/stats/pseudobulk.js');
+  const { sampleDesign } = await import('../assets/js/app/analysis/stats/sample-design.js');
+  const { unitsGiven } = await import('./helpers/sample-units.mjs');
   const a = perMillion(30, 760, 1118, 0);
   const b = perMillion(30, 252, 450, 2);
   const c = perMillion(30, 900, 1000, 0);
@@ -180,14 +182,17 @@ test('markers and pseudobulk take the same finite log1p fold change past overflo
     }
   }
   // Two units a side, per-million unit means on both sides of the overflow.
+  const units = unitsGiven([0, 0, 1, 1], [0, 1, 2, 3], 2);
   const { genes } = pseudobulkLimma({
     sums: Float64Array.of(800 * 10, 900 * 10, 300 * 10, 350 * 10),
     expressing: Float64Array.of(10, 10, 10, 10),
     measured: Float64Array.of(10, 10, 10, 10),
     geneCount: 1,
-    units: { unitCount: 4, unitSide: Uint8Array.of(1, 1, 2, 2), unitSample: Int32Array.of(0, 1, 2, 3) },
+    unitGroup: units.unitGroup, groupCount: 2, question: 'groups', change: 0, design: sampleDesign({ question: 'groups', units }).design,
     counts: false,
+    unitLibraries: null,
     minCellsPerSample: 1,
+    filterByExpression: false,
     foldChange: LOG1P
   });
   const log2FoldChange = genes.log2FoldChange[0];

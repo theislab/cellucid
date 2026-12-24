@@ -1,7 +1,7 @@
 /**
  * LocalUserDirDataSource - one dataset the user chose on their own
  * computer: a file (an `.h5ad`, a `.zarr.zip`, a `.loom`, an `.rds`, …) or a
- * folder (a `.zarr` store, a Cell Ranger `outs/` folder, a MatrixMarket
+ * folder (a `.zarr` store, a Cell Ranger `outs/` folder, a Xenium output folder, a SpatialData store, a MatrixMarket
  * folder), picked or dropped, in any input format of
  * `data/input-formats.js`. It is read in the browser by the AnnData reader, which
  * decides what it is from its content (`data/input-formats.js`); nothing is
@@ -10,11 +10,12 @@
 
 import {
   DataSourceError,
-  DataSourceErrorCode,
 } from './data-source.js';
 import { createAnnDataFileSource } from './anndata-file-source.js';
-import { fileFormatOfName, filePickerAccept, folderFormatOfPaths, openableNamesText } from './input-formats.js';
+import { fileFormatOfName, filePickerAccept, folderFormatOfPaths, openableNamesText, sampleFilesOf, stepBeforeOpeningAny } from './input-formats.js';
 import { cancelled, cancel } from '../utils/abort.js';
+import { formatCountOf, formatNames } from '../utils/format-units.js';
+import { byName } from '../utils/name-order.js';
 
 /** The folders Cellucid opens, as a message names them: "a .zarr folder, a Cell Ranger outs/ folder or …". */
 function folderKinds() {
@@ -25,13 +26,48 @@ function folderKinds() {
  * @typedef {import('./data-source.js').DatasetMetadata} DatasetMetadata
  */
 
-/** Each file's path below the chosen folder's parent, as a folder input lists it. */
+/**
+ * What to do with a folder that is no dataset, from what it holds: files
+ * Cellucid opens on their own (a folder of `.h5ad` or `.loom` files), named,
+ * the first three; files that open once something is done to them (tables,
+ * archives); else what a folder or a file has to be. `brief`: the same in
+ * the few words of the opening's card.
+ *
+ * @param {string[]} paths - As `pathsOf()` gives them
+ * @returns {{next: string, brief: string}}
+ */
+function wayOnFrom(paths) {
+  const names = paths
+    .map(path => path.split('/').at(-1))
+    .filter(name => !name.startsWith('.') && fileFormatOfName(name) !== null);
+  if (names.length === 1) {
+    return {
+      next: `It holds one file Cellucid opens on its own (${names[0]}): open it with Open… › File…, or drop it on the page.`,
+      brief: 'Open its file, not the folder',
+    };
+  }
+  if (names.length > 1) {
+    return {
+      next: `It holds ${formatCountOf(names.length, 'file')} Cellucid opens one by one (${formatNames(names)}): open one with Open… › File…, or drop it on the page.`,
+      brief: 'Open its files one by one',
+    };
+  }
+  const first = stepBeforeOpeningAny(paths);
+  return {
+    next: first === null
+      ? `Choose the folder that holds them, or one file with Open… › File…: ${openableNamesText({ layouts: ['file', 'zip'] })}.`
+      : `It holds ${formatNames(first.names)}. ${first.step}`,
+    brief: 'No dataset in the folder',
+  };
+}
+
+/** Each file's path below the chosen folder's parent, in the order of their names: a folder input lists them as the disk holds them. */
 function pathsOf(files) {
   return Array.from(files, file => (
     typeof file?.webkitRelativePath === 'string' && file.webkitRelativePath !== ''
       ? file.webkitRelativePath
       : String(file?.name ?? '')
-  ));
+  )).sort(byName.compare);
 }
 
 export class LocalUserDirDataSource {
@@ -183,7 +219,7 @@ export class LocalUserDirDataSource {
     if (!file || typeof file.name !== 'string' || fileFormatOfName(file.name) === null) {
       throw new DataSourceError(
         `Not a file Cellucid opens. Expected a name ending in ${filePickerAccept().split(',').join(' or ')}.`,
-        DataSourceErrorCode.INVALID_FORMAT,
+        'local-file-not-openable',
         this.type
       );
     }
@@ -209,13 +245,14 @@ export class LocalUserDirDataSource {
    * @returns {Promise<DatasetMetadata>}
    */
   async loadFromFolder(files, { handle = null } = {}) {
-    if (!files || files.length === 0 || folderFormatOfPaths(pathsOf(files)) === null) {
+    const paths = files ? pathsOf(files) : [];
+    if (paths.length === 0 || (folderFormatOfPaths(paths) === null && sampleFilesOf(paths) === null)) {
+      const { next, brief } = wayOnFrom(paths);
       throw new DataSourceError(
-        `The chosen folder is not a folder Cellucid opens: it holds none of the files that make ${folderKinds()}. ` +
-        'Choose that folder itself.',
-        DataSourceErrorCode.INVALID_FORMAT,
+        `The chosen folder is not a folder Cellucid opens: it holds none of the files that make ${folderKinds()}. ${next}`,
+        'local-folder-not-openable',
         this.type,
-        { explained: true }
+        { explained: true, brief }
       );
     }
     return this._adopt(
@@ -242,14 +279,14 @@ export class LocalUserDirDataSource {
     if (this._metadata === null) {
       throw new DataSourceError(
         'No file selected',
-        DataSourceErrorCode.NOT_FOUND,
+        'local-no-file',
         this.type
       );
     }
     if (datasetId !== this.datasetId) {
       throw new DataSourceError(
         `Dataset '${datasetId}' not found. Current dataset is '${this.datasetId}'.`,
-        DataSourceErrorCode.NOT_FOUND,
+        'local-no-such-dataset',
         this.type,
         { requestedId: datasetId, currentId: this.datasetId }
       );
@@ -274,7 +311,7 @@ export class LocalUserDirDataSource {
     if (this._annDataSource === null || datasetId !== this.datasetId) {
       throw new DataSourceError(
         `Dataset '${String(datasetId)}' not found. Current dataset is '${this.datasetId}'.`,
-        DataSourceErrorCode.NOT_FOUND,
+        'local-no-such-dataset',
         this.type,
         { requestedId: datasetId, currentId: this.datasetId }
       );

@@ -1,10 +1,9 @@
 /**
  * Workflow 3, refining an atlas, on Suo at full size (the developing human
- * immune system, 561,947 cells), walked as a person walks it: the stored
+ * immune system, 560,646 cells), walked as a person walks it: the stored
  * 2-D UMAP colored by `cell_type`; the Clustering row's Draw on the plot, a
- * line cut across a cell type's long axis (the largest types tried in turn,
- * as a person tries the next when one does not split), whose split is
- * `leiden_R`, colored; doublets checked by `sample_ID` from the Quality row
+ * line cut across a cell type between two of its parts, whose split is
+ * `leiden_R`, colored; doublets checked by `sample_ID` from the Prepare row
  * (every sample scored on its own), each sample's rate read from the result
  * by sample and from its score distribution; then the dataset saved with
  * that state.
@@ -32,7 +31,7 @@
  * read by sample; their quality is the validation's on PBMC
  * (`compute-validation-doublets`). The time each step takes at Suo is held
  * by the scale spec (`compute-scale.spec.mjs`), run alone; here it is
- * written in the log. The copy out (about 235 MB) is removed after its
+ * written in the log. The copy out (about 590 MB) is removed after its
  * reading.
  *
  * Where this machine has a Python with anndata (`helpers/anndata-copy-python.mjs`)
@@ -50,15 +49,16 @@ import { expect, test } from './helpers/test.mjs';
 import { act, expectPriced } from './helpers/compute-rows.mjs';
 import { idle, loadNow, openRow, resultsOf, valuesByCell } from './helpers/compute-workflow.mjs';
 import { WITH_VALUES, shared } from './helpers/history-share.mjs';
-import { skipWithoutSample } from './helpers/datasets-host.mjs';
+import { skipWithoutSample, stopServing } from './helpers/datasets-host.mjs';
 import { openStarted } from './helpers/dataset-loading.mjs';
 import { whenActionsDone } from './helpers/dataset-ready.mjs';
-import { categoriesOf, coloredBy, cutSomeCluster, headStep, largest, openDrawing, placesByCategory } from './helpers/drawing-gestures.mjs';
+import { categoriesOf, coloredBy, cutCluster, headStep, openDrawing } from './helpers/drawing-gestures.mjs';
 import { saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
 import { chooseSave, expectOwnFilesKept, saveIntoFolder } from './helpers/private-folder.mjs';
 import { answerFolderPicker, copyFolderOut, removeFolder, writeFolder } from './helpers/private-folder-page.mjs';
 import { readyForGesture } from './helpers/selection-gesture.mjs';
-import { SUO_CELLS, SUO_STORE, openSuo, openSuoFolder, serveSuo, stopServing } from './helpers/suo-sample.mjs';
+import { showMap } from './helpers/shown-map.mjs';
+import { SUO_CELLS, SUO_STORE, openSuo, openSuoFolder, serveSuo } from './helpers/suo-sample.mjs';
 import { viewerInterpreter } from './helpers/viewer-interpreters.mjs';
 import { SKIP as PYTHON_SKIP, python } from '../helpers/anndata-copy-python.mjs';
 import { SUO_TAG } from '../../scripts/test-suites.mjs';
@@ -81,8 +81,6 @@ const SEARCHED = 900_000;
  * neighbors, the most compute of the walk, in the slowest engine on a loaded machine.
  */
 const DOUBLETS_MS = 30 * 60_000;
-/** How many of the cell types that cover the most of the plot a person tries to cut before giving up. */
-const CUT_TRIES = 10;
 const RSCRIPT = viewerInterpreter('CELLUCID_RSCRIPT');
 
 /** The view colored by the labeling `key` from Coloring & filtering, as a person chooses it. */
@@ -94,8 +92,7 @@ async function colorBy(page, key) {
 
 /** The stored 2-D UMAP shown, colored by the cell types. */
 async function cellTypesIn2d(page) {
-  await page.locator('body').focus();
-  await page.keyboard.press('2');
+  await showMap(page, 2);
   await expect.poll(() => page.evaluate(() => {
     const state = window._cellucidState;
     return state.dimensionManager.getLayout(state.getViewLayoutKey(state.getActiveViewId()))?.provenance?.key ?? null;
@@ -104,23 +101,21 @@ async function cellTypesIn2d(page) {
 }
 
 /**
- * Draw on the plot: a cut across the largest categories of the labeling the
- * view is colored by, in turn, until one splits. Answers the category cut
- * and the step it recorded.
+ * Draw on the plot: a cut across a category of the labeling the view is
+ * colored by, along a line that splits it (`cutCluster`). Answers the
+ * category cut and the step it recorded.
  */
-async function cutOnce(page, testInfo) {
+async function cutOnce(page) {
   const { toggle, status } = await openDrawing(page);
   await readyForGesture(page);
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-  const ranked = largest(await placesByCategory(page, 'live', { step: 6 }));
-  const tried = await cutSomeCluster(page, status, ranked, { timeout: SEARCHED, tries: CUT_TRIES });
-  testInfo.annotations.push({ type: 'cut', description: `${tried.cut}, after no clean split in ${tried.missed.join(', ') || 'none'}` });
+  const { cut } = await cutCluster(page, status, { timeout: SEARCHED });
   await idle(page);
   await whenActionsDone(page);
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
-  return { cut: tried.cut, step: await headStep(page) };
+  return { cut, step: await headStep(page) };
 }
 
 /**
@@ -223,20 +218,21 @@ def by_cell(adata, key):
 
 answer = {"readings": {}}
 readings = [True, False] if not case["where"].endswith(".zip") else [True]
-first = None
+# Every reading is of the whole atlas, most of the time taken here: each is made once, and the first one kept.
+adata = None
 for consolidated in readings:
-    adata = opened(case["where"], consolidated)
-    columns = {key: by_cell(adata, key) if key in adata.obs.columns else None for key in case["columns"]}
-    said = {"cells": int(adata.n_obs), "dtypes": {key: str(adata.obs[key].dtype) for key in case["columns"] if key in adata.obs.columns},
-            "uns": [key for key in case["records"] if key in adata.uns]}
-    if first is None:
-        first = columns
+    read = opened(case["where"], consolidated)
+    columns = {key: by_cell(read, key) if key in read.obs.columns else None for key in case["columns"]}
+    said = {"cells": int(read.n_obs), "dtypes": {key: str(read.obs[key].dtype) for key in case["columns"] if key in read.obs.columns},
+            "uns": [key for key in case["records"] if key in read.uns]}
+    if adata is None:
+        adata, first = read, columns
         said["columns"] = columns
     else:
         said["same"] = {key: columns[key] == first[key] for key in case["columns"]}
     answer["readings"]["consolidated" if consolidated else "listed"] = said
+    del read
 
-adata = opened(case["where"], True)
 try:
     sc.pl.embedding(adata, basis=case["basis"], color=case["drawn"], show=False)
     answer["embedding"] = "drawn" if plt.get_fignums() else "nothing drawn"
@@ -254,27 +250,12 @@ finally:
 
 if case.get("session"):
     import cellucid
-    picked = cellucid.restore_original_order(ad.read_zarr(case["store"]))
-    report = cellucid.read_session(case["session"]).apply(picked, dry_run=False)
-    ordered = adata[adata.obs_names.get_indexer(picked.obs_names)]
-    os.makedirs(case["out"], exist_ok=True)
-    mismatched = []
-    for key in case["columns"]:
-        ours, theirs = picked.obs[key], ordered.obs[key]
-        if isinstance(ours.dtype, pd.CategoricalDtype) or isinstance(theirs.dtype, pd.CategoricalDtype):
-            a = ours.astype(object).where(ours.notna(), None).tolist()
-            same = a == theirs.astype(object).where(theirs.notna(), None).tolist()
-            json.dump(a, open(os.path.join(case["out"], f"py-obs-{key}"), "w"))
-        else:
-            a = np.asarray(ours, dtype=np.float64)
-            same = np.array_equal(a, np.asarray(theirs, dtype=np.float64), equal_nan=True)
-            np.ascontiguousarray(a, dtype="<f8").tofile(os.path.join(case["out"], f"py-obs-{key}"))
-        if not same: mismatched.append(f"obs/{key}")
-    answer["applied"] = {"rows": sorted({row.status for row in report.plan.rows if row.kind == "computed"}), "mismatched": mismatched}
-    # The dataset as R holds it, in the original order: its cells and genes, the fields the walk read, each embedding
-    # (float64, by rows) and each graph (its entries, rows and columns from 1), which the session's data mapping names.
-    sample = cellucid.restore_original_order(ad.read_zarr(case["store"]))
     import scipy.sparse as sp
+    os.makedirs(case["out"], exist_ok=True)
+    sample = cellucid.restore_original_order(ad.read_zarr(case["store"]))
+    # The dataset as R holds it, in the original order and before the session is applied: its cells and genes, the fields
+    # the walk read, each embedding (float64, by rows) and each graph (its entries, rows and columns from 1), which the
+    # session's data mapping names.
     embeddings = {}
     for key, value in sample.obsm.items():
         value = np.asarray(value, dtype="<f8")
@@ -291,6 +272,21 @@ if case.get("session"):
                "fields": {key: sample.obs[key].astype(str).tolist() for key in case["fields"]},
                "embeddings": embeddings, "graphs": graphs},
               open(os.path.join(case["out"], "object.json"), "w"))
+    report = cellucid.read_session(case["session"]).apply(sample, dry_run=False)
+    ordered = adata[adata.obs_names.get_indexer(sample.obs_names)]
+    mismatched = []
+    for key in case["columns"]:
+        ours, theirs = sample.obs[key], ordered.obs[key]
+        if isinstance(ours.dtype, pd.CategoricalDtype) or isinstance(theirs.dtype, pd.CategoricalDtype):
+            a = ours.astype(object).where(ours.notna(), None).tolist()
+            same = a == theirs.astype(object).where(theirs.notna(), None).tolist()
+            json.dump(a, open(os.path.join(case["out"], f"py-obs-{key}"), "w"))
+        else:
+            a = np.asarray(ours, dtype=np.float64)
+            same = np.array_equal(a, np.asarray(theirs, dtype=np.float64), equal_nan=True)
+            np.ascontiguousarray(a, dtype="<f8").tofile(os.path.join(case["out"], f"py-obs-{key}"))
+        if not same: mismatched.append(f"obs/{key}")
+    answer["applied"] = {"rows": sorted({row.status for row in report.plan.rows if row.kind == "computed"}), "mismatched": mismatched}
 print(json.dumps(answer))
 `;
 
@@ -387,9 +383,10 @@ function expectReadAsComputed(read, computed, where) {
   expect(read.scrublet, 'sc.pl.scrublet_score_distribution: a row a sample').toEqual({ rows: SAMPLE_COUNT, batched_by: SAMPLES });
 }
 
-// The machine's cores, as a person's browser has them: doublets search every simulated cell's neighbors of each of
-// Suo's samples, and on the test device's default cores (a pool of two) that alone would take most of the walk's time.
-test.use({ device: { hardwareConcurrency: os.cpus().length } });
+// The cores this run may use (a job's cpuset, never the whole node's), as a person's browser has them: doublets
+// search every simulated cell's neighbors of each of Suo's samples, and on the test device's default cores (a pool of
+// two) that alone would take most of the walk's time.
+test.use({ device: { hardwareConcurrency: os.availableParallelism() } });
 // Chromium opens the folder from the private file system of a window that keeps it on the disk, as a folder of this
 // computer lasts (`helpers/test.mjs` `persistentStorage`): a Chromium test context's own loses its files after ten
 // minutes in which nothing uses it.
@@ -425,7 +422,7 @@ test.describe('workflow 3 on Suo', { tag: SUO_TAG }, () => {
       await test.step('the 2-D UMAP colored by the cell types; a cut across one, its split shown as leiden_R', async () => {
         await cellTypesIn2d(page);
         const types = await categoriesOf(page, CELL_TYPE);
-        const made = await cutOnce(page, testInfo);
+        const made = await cutOnce(page);
         cut = made.cut;
         expect(made.step).toMatchObject({ type: 'compute.leiden', params: { restrict_to: { field: CELL_TYPE, categories: [cut] }, key_added: null } });
         expect(await coloredBy(page)).toBe('leiden_R');
@@ -433,8 +430,8 @@ test.describe('workflow 3 on Suo', { tag: SUO_TAG }, () => {
       });
 
       let doublets = null;
-      await test.step('doublets by sample from the Quality row: each sample\'s rate read', async () => {
-        const region = await openRow(page, 'quality');
+      await test.step('doublets by sample from the Prepare row: each sample\'s rate read', async () => {
+        const region = await openRow(page, 'prepare');
         await region.getByRole('combobox', { name: 'Method' }).selectOption('scrublet');
         await region.getByRole('combobox', { name: 'Sample field', exact: true }).selectOption(SAMPLES);
         const run = region.locator('.compute-run');
@@ -472,8 +469,9 @@ test.describe('workflow 3 on Suo', { tag: SUO_TAG }, () => {
               await expect(question.locator('.save-anndata-group', { hasText: /^Replaces/ })).toHaveCount(0);
             },
           });
+          // The save has ended (`saveIntoFolder` waits for it): its card says what it did.
           const said = page.locator('.notification', { hasText: /Saved into suo\.zarr: \d+ added/ });
-          await expect(said).toHaveCount(1, { timeout: 240_000 });
+          await expect(said).toHaveCount(1);
           testInfo.annotations.push({ type: 'first save', description: await said.textContent() });
           expect(await page.evaluate(() => window.__folderAsked)).toEqual([{ mode: 'readwrite', inClick: true }]);
           expect(added, 'what the walk made is among what the save adds').toEqual(expect.arrayContaining([...COLUMNS.map(key => `obs/${key}`), ...RECORDS.map(key => `uns/${key}`)]));
@@ -530,7 +528,7 @@ test.describe('workflow 3 on Suo', { tag: SUO_TAG }, () => {
           // Doublets colored the view by their score: the refinement is chosen again to draw on.
           await colorBy(page, 'leiden_R');
           const refined = await categoriesOf(page, 'leiden_R');
-          const made = await cutOnce(page, testInfo);
+          const made = await cutOnce(page);
           expect(made.step.params.restrict_to).toEqual({ field: 'leiden_R', categories: [made.cut] });
           await expectRefined(page, refined, made.cut, expect.soft);
           let replaced = [];
@@ -542,7 +540,7 @@ test.describe('workflow 3 on Suo', { tag: SUO_TAG }, () => {
               replaced = await replaces.getByRole('listitem').allTextContents();
             },
           });
-          await expect(page.locator('.notification', { hasText: /Saved into suo\.zarr: \d+ replaced/ })).toHaveCount(1, { timeout: 240_000 });
+          await expect(page.locator('.notification', { hasText: /Saved into suo\.zarr: \d+ replaced/ })).toHaveCount(1);
           expect(replaced, 'the refinement is what it replaces').toContain('obs/leiden_R');
           expect(replaced.filter(name => !added.includes(name)), 'it replaces only what the first save wrote').toEqual([]);
         });

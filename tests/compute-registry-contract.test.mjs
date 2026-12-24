@@ -22,7 +22,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { actionParamsShape, createActionCatalog, defineAction, upgradeParams } from '../assets/js/app/actions/catalog.js';
+import { actionParamsShape, createActionCatalog, defineAction, stepOfAnotherVersion } from '../assets/js/app/actions/catalog.js';
 import { createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { createDomainRegistry } from '../assets/js/app/actions/domains.js';
 import { optionParamSchema } from '../assets/js/app/actions/definitions/analysis.js';
@@ -32,28 +32,31 @@ import { anySummarySchema, methodAction } from '../assets/js/app/actions/definit
 import { arraysNamed, geneAxisSlot } from '../assets/js/app/actions/param-names.js';
 import { ARRAY_BY_SLOT, ARRAY_SLOTS, RESULT_NAME_PATTERN, assertActionSchema, schemaProblem, withDefaults } from '../assets/js/app/actions/schema.js';
 import { mcpToolOf } from '../assets/js/app/agent/bridge/mcp-tools.js';
-import { CELL_SCOPE_PATTERN, MATRIX_PATTERN, defineOptions, describeValue } from '../assets/js/app/analysis/options/option-schema.js';
-import { matrixRead } from '../assets/js/app/compute/candidates.js';
+import { MATRIX_PATTERN, defineOptions, describeValue } from '../assets/js/app/analysis/options/option-schema.js';
+import { CELL_SCOPE_PATTERN } from '../assets/js/app/analysis/shared/cell-scope.js';
+import { automaticLabelingKey, matrixRead } from '../assets/js/app/compute/candidates.js';
 import { emptyFill, partSteps, runChain, secondPartMade } from '../assets/js/app/compute/chain.js';
 import { recipeRows } from '../assets/js/app/compute/describe.js';
 import { decideKeys, takenKeys } from '../assets/js/app/compute/keys.js';
 import {
-  INPUT_KINDS, defineMethod, elementsOf, inputOfRole, inputsAt, keysAt, outputsOf, parameterGrid, referenceLanguage, referenceName, referenceOf, summaryOf, supersetOf,
+  INPUT_KINDS, SHARED_OPTIONS_VERSION, elementsOf, groupingInputOf, inputOfRole, inputsAt, keysAt, outputsOf, parameterGrid, referenceCall, referenceLanguage, referenceName, referenceOf, summaryOf, supersetOf,
 } from '../assets/js/app/compute/methods/define-method.js';
 import { METHODS, methodOf, methodSentence, referenceWords, requiresSentence } from '../assets/js/app/compute/methods/index.js';
 import { recipeId, recipeOf } from '../assets/js/app/compute/recipe.js';
+import { createComputedStore } from '../assets/js/data/kept/computed-store.js';
 import { STRUCTURES, structuresDocument } from '../assets/js/app/compute/structures.js';
-import { createHistory } from '../assets/js/app/history/history.js';
+import { createHistoryController } from '../assets/js/app/history/history.js';
 import { mapParams, mappingWithArrays, replayPlanOf } from '../assets/js/app/history/replay.js';
 import { readHandoff } from '../assets/js/numerics/engine/handoff.js';
 import { NEIGHBOR_WEIGHTS } from '../assets/js/numerics/programs/neighbor-weights.js';
-import { labelingsRead } from '../scripts/generate-compute-reference.mjs';
+import { categoriesRead, labelingsRead } from '../scripts/generate-compute-reference.mjs';
 import { LEIDEN as LEIDEN_PROGRAM } from '../assets/js/numerics/programs/leiden.js';
 import { LEIDEN_SEARCH } from '../assets/js/numerics/programs/leiden-search.js';
 import { ELEMENT_SLOT_NAMES } from '../assets/js/data/anndata/element-slots.js';
 import { RESERVED_ELEMENT_NAMES } from '../assets/js/data/anndata/reserved-names.js';
 import { computedKeyRefusal, folderKey } from '../assets/js/data/anndata/write/names.js';
-import { EXAMPLE_LAYOUT_SPEC, EXAMPLE_REFERENCE_SPEC, EXAMPLE_SPEC } from './helpers/compute-example-method.mjs';
+import { EXAMPLE_BATCH_GRAPH_SPEC, EXAMPLE_CORRECTION_SPEC, EXAMPLE_LAYOUT_SPEC, EXAMPLE_NETWORK_SPEC, EXAMPLE_REFERENCE_SPEC, EXAMPLE_SPEC, EXAMPLE_TISSUE_SPEC } from './helpers/compute-example-method.mjs';
+import { defineExample } from './helpers/define-example.mjs';
 import { computedTotalsOf } from '../assets/js/app/compute/computed-data.js';
 import { layoutOfferOf } from '../assets/js/app/compute/no-embedding.js';
 
@@ -69,7 +72,8 @@ test('the option kinds of a computation: the values each takes, how each reads, 
       { key: 'cells', kind: 'cells', label: 'Cells', tip: 't', group: 'essentials', default: 'all' },
       { key: 'rep', kind: 'latent', label: 'Latent space', tip: 't', group: 'essentials', default: null, defaultText: 'The mapped one', means: 'An obsm key.' },
       { key: 'graph', kind: 'graph', label: 'Graph', tip: 't', group: 'essentials', default: null },
-      { key: 'columns', kind: 'number', integer: true, min: 1, nullable: true, label: 'Columns', tip: 't', group: 'essentials', default: null },
+      { key: 'columns', kind: 'number', integer: true, min: 1, nullable: true, label: 'Columns', tip: 't', group: 'essentials', default: null, defaultText: 'All columns' },
+      { key: 'clip', kind: 'number', nullable: true, label: 'Clip', tip: 't', group: 'essentials', default: 3, defaultText: 'Three' },
       { key: 'scale', kind: 'number', above: 0, label: 'Scale', tip: 't', group: 'essentials', default: 1 },
       { key: 'dimensions', kind: 'number', integer: true, values: [2, 3], label: 'Dimensions', tip: 't', group: 'essentials', default: 2 },
       {
@@ -161,7 +165,10 @@ test('the option kinds of a computation: the values each takes, how each reads, 
   assert.deepEqual([null, false, ['cell_type', 'coarse']].map(value => describeValue(options.entry('carried'), value)), ['Automatic', 'None', 'cell_type, coarse']);
   assert.deepEqual(optionParamSchema(options.entry('carried')).oneOf[1], { type: ['array', 'null'], minItems: 1, uniqueItems: true, items: { type: 'string', minLength: 1, 'x-array': 'obs' } });
   assert.deepEqual(optionParamSchema({ ...options.entry('carried'), source: 'reference' }).oneOf[1].items, { type: 'string', minLength: 1 }, 'another dataset\'s keys follow no replay');
-  assert.throws(() => defineOptions({ id: 'x', groups: [], options: [{ key: 'a', kind: 'labelings', automatic: 'none', label: 'A', tip: 't', group: 'essentials', default: null }] }), { code: 'option-automatic-labelings' });
+  // Left to none, null is none read, said as none.
+  const kept = defineOptions({ id: 'x', groups: [], options: [{ key: 'a', kind: 'labelings', automatic: 'none', label: 'A', tip: 't', group: 'essentials', default: null }] });
+  assert.equal(describeValue(kept.entry('a'), null), 'None');
+  assert.throws(() => defineOptions({ id: 'x', groups: [], options: [{ key: 'a', kind: 'labelings', label: 'A', tip: 't', group: 'essentials', default: null }] }), { code: 'option-automatic-labeling' });
   // A pseudotime: any numeric field by its key, stored or computed, or Automatic.
   for (const value of [null, 'dpt_pseudotime', 'latent_time']) assert.equal(refuse('time', value), null, String(value));
   refusedBy('time', '');
@@ -188,6 +195,7 @@ test('the option kinds of a computation: the values each takes, how each reads, 
   const datasetOf = matrices => ({
     getMappingGroupChoices: () => [{ value: null }, ...matrices.map(([value, counts]) => ({ value, counts, usable: true }))],
     getDataMapping: () => ({ expression: 'X' }),
+    getMappingCandidates: () => ({}),
   });
   const datasets = [
     ['no matrix holds counts', datasetOf([['X', false], ['layer:m1', false]])],
@@ -215,7 +223,7 @@ test('the option kinds of a computation: the values each takes, how each reads, 
             const form = method.options.refuse(entry.key, value, record, { matrixRead: (named, said) => matrixRead(dataset, named, said) });
             let run = null;
             try {
-              method.kernel.resolve(record, { ...shapeOf(read.counts), labelings: labelingsRead(method, record, null) });
+              method.kernel.resolve(record, { ...shapeOf(read.counts), labelings: labelingsRead(method, record, null), ...categoriesRead(method, record) });
             } catch (error) {
               if (!(error instanceof RangeError)) throw error;
               run = error.message;
@@ -230,16 +238,20 @@ test('the option kinds of a computation: the values each takes, how each reads, 
     }
   }
   assert.ok(ruledOut > 0, 'some choice is ruled out somewhere');
-  assert.deepEqual(matrixRead(datasets[2][1], null), { key: 'X', counts: false }, 'Automatic reads X as stored beside a layer of whole numbers of another name');
-  assert.deepEqual(matrixRead(datasets[1][1], null), { key: 'layer:counts', counts: true });
-  assert.deepEqual(matrixRead({ getMappingGroupChoices: () => null, getDataMapping: () => ({ expression: 'X' }) }, null), { key: 'X', counts: null }, 'a dataset that lists no matrices says nothing of their counts');
-  assert.deepEqual(matrixRead(datasets[1][1], null, 'mapped'), { key: 'X', counts: false }, 'a matrix whose Automatic is the mapped one reads it beside a layer of counts');
+  assert.deepEqual(matrixRead(datasets[2][1], null), { key: 'X', counts: false, corrected: false, estimated: false }, 'Automatic reads X as stored beside a layer of whole numbers of another name');
+  assert.deepEqual(matrixRead(datasets[1][1], null), { key: 'layer:counts', counts: true, corrected: false, estimated: false });
+  assert.deepEqual(matrixRead({ getMappingGroupChoices: () => null, getDataMapping: () => ({ expression: 'X' }), getMappingCandidates: () => ({}) }, null), { key: 'X', counts: null, corrected: false, estimated: false }, 'a dataset that lists no matrices says nothing of their counts');
+  assert.deepEqual(matrixRead(datasets[1][1], null, 'mapped'), { key: 'X', counts: false, corrected: false, estimated: false }, 'a matrix whose Automatic is the mapped one reads it beside a layer of counts');
   refusedForData('families', ['mt', 'odd'], {}, 'this dataset names no gene so');
   assert.equal(refuse('families', ['mt'], {}), null);
   assert.throws(() => defineOptions({ id: 'x', groups: [], options: [{ key: 'a', kind: 'select', label: 'A', tip: 't', group: 'essentials', default: 'b', choices: [{ value: 'b', label: 'B', unusable: 'no' }] }] }), { code: 'option-choice-unusable' });
+  // A switch the data turns off says why with a function of the context, and only a switch.
+  assert.throws(() => defineOptions({ id: 'x', groups: [], options: [{ key: 'a', kind: 'boolean', label: 'A', tip: 't', group: 'essentials', default: true, off: 'no' }] }), { code: 'option-off' });
+  assert.throws(() => defineOptions({ id: 'x', groups: [], options: [{ key: 'a', kind: 'number', label: 'A', tip: 't', group: 'essentials', default: 1, off: () => null }] }), { code: 'option-off' });
 
   const said = key => describeValue(options.entry(key), options.defaults()[key]);
-  assert.deepEqual(['cells', 'rep', 'graph', 'columns', 'name', 'matrix', 'groupby', 'batch', 'mask', 'metrics', 'time'].map(said), ['All open cells', 'Automatic', 'Automatic', 'None', 'None', 'Automatic', 'Automatic', 'None', 'Automatic', 'Automatic', 'Automatic']);
+  assert.deepEqual(['cells', 'rep', 'graph', 'columns', 'name', 'matrix', 'groupby', 'batch', 'mask', 'metrics', 'time'].map(said), ['All open cells', 'Automatic', 'Automatic', 'All columns', 'None', 'Automatic', 'Automatic', 'None', 'Automatic', 'Automatic', 'Automatic']);
+  assert.equal(describeValue(options.entry('clip'), null), 'None', 'a number left blank that has a number as its default says none was given');
   assert.equal(describeValue(options.entry('time'), 'dpt_pseudotime'), 'dpt_pseudotime');
   assert.deepEqual(['X', 'raw', 'layer:counts'].map(value => describeValue(options.entry('matrix'), value)), ['X', 'raw.X', 'layers[\'counts\']']);
   assert.equal(describeValue(options.entry('cells'), 'page:Page 1'), 'Page Page 1');
@@ -281,63 +293,112 @@ test('a method is declared whole or refused by name, and the structures it may w
     id: 'example', family: 'clustering', scanpy: 'tl.example', title: 'example clusters', does: 'an example', writes: 'obs example', tip: 'An example.',
     options: [{ key: 'graph', kind: 'graph', label: 'Graph', default: null, scanpy: 'obsp', help: 'The graph.' }],
     inputs: [{ role: 'graph', kind: 'graph', option: 'graph' }],
-    outputs: [{ role: 'labels', structure: 'obs.labels', final: true }],
+    outputs: [{ role: 'labels', structure: 'obs.labels', final: true, groups: 'numbers' }],
     name: { form: 'named', base: () => 'example', keys: base => ({ labels: base }) },
     kernel: LEIDEN.kernel, recorded: {}, summary: [{ key: 'cells', label: 'Cells', type: 'integer' }],
     notes: () => [], diagnostics: [], describe: () => 'Computed', sentence: () => 'Computed an example', code: () => 'sc.tl.example(adata)',
     cite: [{ text: 'A paper.', doi: '10.1000/example' }], differsFromReference: ['It is an example.'],
   };
-  const method = defineMethod(spec);
+  const method = defineExample(spec);
   assert.equal(method.action, 'compute.example');
   assert.deepEqual(method.options.keys, ['graph', 'cells', 'key_added', 'if_exists', 'show']);
-  assert.deepEqual(method.outputs, [{ role: 'labels', slot: 'obs', structure: 'obs.labels', final: true, when: null, writtenWhen: null, each: null, cellTotals: false, lineages: null, carries: null }]);
-  assert.deepEqual(method.inputs, [{ role: 'graph', kind: 'graph', slot: 'obsp', option: 'graph', from: null, makes: null, of: null, reads: null, orAll: false, distances: false, none: null, source: 'open' }]);
+  // It is asked to show its result only where one of its outputs has something to show: a record has nothing, nor has a
+  // latent space, which the data mapping takes when it names none, asked or not.
+  const showing = structures => defineExample({
+    ...spec, kernel: { ...spec.kernel, widths: () => ({}) }, outputs: structures.map((structure, at) => ({ role: `r${at}`, structure, final: true })), name: { ...spec.name, keys: base => Object.fromEntries(structures.map((_, at) => [`r${at}`, `${base}${at}`])) },
+  }).options.keys.includes('show');
+  assert.deepEqual([['uns.record'], ['obsm.latent', 'uns.record'], ['var.numbers'], ['uns.record', 'obsm.embedding'], ['obsp.connectivities']].map(showing), [false, false, false, true, true]);
+  assert.throws(() => defineExample({ ...spec, options: [...spec.options, { key: 'show', kind: 'boolean', label: 'Show', default: false, scanpy: null, help: 'Shows it.' }] }), { code: 'option-shared-declared' });
+  assert.deepEqual(method.outputs, [{ role: 'labels', slot: 'obs', structure: 'obs.labels', final: true, when: null, writtenWhen: null, each: null, cellTotals: false, lineages: null, carries: null, signed: null, ends: null, mapped: null, sureFrom: null, marksOut: null, predicts: null, groups: 'numbers', by: null, drawnOn: null }]);
+  assert.deepEqual(method.inputs, [{ role: 'graph', kind: 'graph', slot: 'obsp', option: 'graph', from: null, makes: null, of: null, reads: null, measures: null, orAll: false, distances: false, tissue: false, beside: null, uncorrected: false, batches: false, testedBetween: null, order: null, against: null, none: null, source: 'open' }]);
   // An input that may read nothing says so in its own words, or its kind's; one of a kind that always reads something cannot.
   const refine = { key: 'restrict_to', kind: 'categories', label: 'Restrict to', default: null, scanpy: 'restrict_to', defaultText: 'Every cell', means: 'Some categories.', help: 'The categories refined.' };
   const refining = { ...spec, options: [...spec.options, refine], inputs: [...spec.inputs, { role: 'restrict', kind: 'categories', option: 'restrict_to', none: 'every cell' }] };
-  assert.equal(defineMethod(refining).inputs[1].none, 'every cell');
-  assert.equal(defineMethod({ ...refining, inputs: [...spec.inputs, { role: 'restrict', kind: 'categories', option: 'restrict_to' }] }).inputs[1].none, 'found by the method');
-  assert.throws(() => defineMethod({ ...spec, inputs: [{ ...spec.inputs[0], none: 'no graph' }] }), { code: 'input-none-always-reads' });
-  assert.throws(() => defineMethod({ ...refining, inputs: [...spec.inputs, { role: 'restrict', kind: 'categories', option: 'restrict_to', none: 'Every cell' }] }), { code: 'input-none-lower-case' });
+  assert.equal(defineExample(refining).inputs[1].none, 'every cell');
+  assert.equal(defineExample({ ...refining, inputs: [...spec.inputs, { role: 'restrict', kind: 'categories', option: 'restrict_to' }] }).inputs[1].none, 'found by the method');
+  assert.throws(() => defineExample({ ...spec, inputs: [{ ...spec.inputs[0], none: 'no graph' }] }), { code: 'input-none-always-reads' });
+  assert.throws(() => defineExample({ ...refining, inputs: [...spec.inputs, { role: 'restrict', kind: 'categories', option: 'restrict_to', none: 'Every cell' }] }), { code: 'input-none-lower-case' });
   // One that cannot read nothing says so (none: null) where it is found or named, never where something makes it.
-  assert.equal(defineMethod({ ...refining, inputs: [...spec.inputs, { role: 'restrict', kind: 'categories', option: 'restrict_to', none: null }] }).inputs[1].none, null);
-  assert.throws(() => defineMethod({ ...spec, inputs: [{ ...spec.inputs[0], none: null }] }), { code: 'input-none-always-reads' });
+  assert.equal(defineExample({ ...refining, inputs: [...spec.inputs, { role: 'restrict', kind: 'categories', option: 'restrict_to', none: null }] }).inputs[1].none, null);
+  assert.throws(() => defineExample({ ...spec, inputs: [{ ...spec.inputs[0], none: null }] }), { code: 'input-none-always-reads' });
   const made = { role: 'groups', kind: 'labeling', option: 'groupby', makes: { method: 'leiden', output: 'labels', pass: [] } };
   const grouped = { ...spec, options: [...spec.options, { key: 'groupby', kind: 'labeling', automatic: 'cluster', label: 'Groups', default: null, scanpy: 'groupby', help: 'The groups.' }] };
-  assert.equal(defineMethod({ ...grouped, inputs: [...spec.inputs, made] }).inputs[1].none, 'every cell together');
-  assert.throws(() => defineMethod({ ...grouped, inputs: [...spec.inputs, { ...made, none: null }] }), { code: 'input-none-null' });
+  assert.equal(defineExample({ ...grouped, inputs: [...spec.inputs, made] }).inputs[1].none, 'every cell together');
+  assert.throws(() => defineExample({ ...grouped, inputs: [...spec.inputs, { ...made, none: null }] }), { code: 'input-none-null' });
   // A labeling that carries the categories of a field it read names an input of a field; nothing else carries them.
-  assert.equal(defineMethod({ ...refining, outputs: [{ ...spec.outputs[0], carries: 'restrict' }] }).outputs[0].carries, 'restrict');
-  assert.throws(() => defineMethod({ ...refining, outputs: [{ ...spec.outputs[0], carries: 'graph' }] }), { code: 'output-carries-input' });
-  assert.throws(() => defineMethod({ ...refining, outputs: [{ ...spec.outputs[0], structure: 'obs.numbers', carries: 'restrict' }] }), { code: 'output-carries-labeling' });
+  assert.equal(defineExample({ ...refining, outputs: [{ ...spec.outputs[0], carries: 'restrict' }] }).outputs[0].carries, 'restrict');
+  assert.throws(() => defineExample({ ...refining, outputs: [{ ...spec.outputs[0], carries: 'graph' }] }), { code: 'output-carries-input' });
+  assert.throws(() => defineExample({ ...refining, outputs: [{ ...spec.outputs[0], groups: undefined, structure: 'obs.numbers', carries: 'restrict' }] }), { code: 'output-carries-labeling' });
+  // The sign of numbers of the cells may say something, for some choices only (they open in a diverging color map); nothing else's does.
+  assert.equal(defineExample({ ...spec, outputs: [{ ...spec.outputs[0], groups: undefined, structure: 'obs.numbers', signed: true }] }).outputs[0].signed({}), true);
+  assert.throws(() => defineExample({ ...spec, outputs: [{ ...spec.outputs[0], signed: true }] }), { code: 'output-signed' });
+  // What is above 0 and below it is said of such numbers, and of nothing else.
+  const ends = () => ({ above: 'more b', below: 'more a' });
+  const signedNumbers = { ...spec.outputs[0], groups: undefined, structure: 'obs.numbers', signed: true, ends };
+  assert.equal(defineExample({ ...spec, outputs: [signedNumbers] }).outputs[0].ends, ends);
+  for (const wrong of [{ ...signedNumbers, signed: undefined }, { ...signedNumbers, ends: { above: 'more b', below: 'more a' } }]) {
+    assert.throws(() => defineExample({ ...spec, outputs: [wrong] }), { code: 'output-ends' });
+  }
+  assert.deepEqual(['score', 'record'].map(role => methodOf('score-genes').outputs.find(each => each.role === role)).map(output => ['module', 'mean_z', 'mean', 'median', 'ucell'].filter(flavor => output.signed?.({ flavor }) === true)), [['module', 'mean_z'], []]);
   // A graph input may read the graph's distances where it has them; no other kind has distances.
-  assert.equal(defineMethod({ ...spec, inputs: [{ ...spec.inputs[0], distances: true }] }).inputs[0].distances, true);
-  assert.throws(() => defineMethod({ ...spec, inputs: [{ ...spec.inputs[0], distances: 'yes' }] }), { code: 'input-distances' });
+  assert.equal(defineExample({ ...spec, inputs: [{ ...spec.inputs[0], distances: true }] }).inputs[0].distances, true);
+  assert.throws(() => defineExample({ ...spec, inputs: [{ ...spec.inputs[0], distances: 'yes' }] }), { code: 'input-distances' });
+  // Or which cells of a tissue lie together, which has no distances to read beside it.
+  assert.equal(defineExample({ ...spec, inputs: [{ ...spec.inputs[0], tissue: true }] }).inputs[0].tissue, true);
+  for (const odd of [{ tissue: 'yes' }, { tissue: true, distances: true }]) assert.throws(() => defineExample({ ...spec, inputs: [{ ...spec.inputs[0], ...odd }] }), { code: 'input-tissue-graph' });
+  // What is by the categories of a labeling, where the method reads several, says which: one of those, the same for every output.
+  const { outputs: [paired] } = EXAMPLE_TISSUE_SPEC;
+  const pairs = outputs => () => defineExample({ ...EXAMPLE_TISSUE_SPEC, outputs, name: { form: 'set', keys: Object.fromEntries(outputs.map(({ role }) => [role, { from: params => `${params.groupby}_${role}` }])) } });
+  assert.equal(groupingInputOf(pairs([paired])()).role, 'groupby');
+  assert.throws(pairs([{ ...paired, by: undefined }]), { code: 'output-by-labeling-one' });
+  assert.throws(pairs([{ ...paired, by: 'graph' }]), { code: 'output-by-labeling' });
+  assert.throws(pairs([paired, { ...paired, role: 'other', by: 'sections' }]), { code: 'outputs-by-one-labeling' });
+  assert.throws(() => defineExample({ ...spec, outputs: [{ ...spec.outputs[0], by: 'graph' }] }), { code: 'output-by-labeling' });
   // A second embedding that may be none, left to the other dimension of the first: read after the first, which always
   // reads one; its none is the kind's words.
   const layout = { key: 'basis', kind: 'embedding', label: 'Layout', default: null, scanpy: null, help: 'The layout.' };
   const second = { key: 'basis2', kind: 'embedding', label: 'Second layout', default: false, scanpy: null, help: 'A second.', explicitNone: { label: 'None', means: 'one layout' }, automatic: { otherDimensionOf: 'basis' } };
   const layouts = { ...spec, options: [...spec.options, layout, second], inputs: [...spec.inputs, { role: 'embedding', kind: 'embedding', option: 'basis' }, { role: 'compared', kind: 'embedding', option: 'basis2' }] };
-  assert.equal(defineMethod(layouts).inputs[2].none, 'none');
-  assert.throws(() => defineMethod({ ...layouts, inputs: [...spec.inputs, layouts.inputs[2]] }), { code: 'input-other-dimension' });
-  assert.throws(() => defineMethod({ ...layouts, inputs: [...spec.inputs, layouts.inputs[2], layouts.inputs[1]] }), { code: 'input-other-dimension' });
-  assert.throws(() => defineMethod({ ...layouts, options: [...spec.options, { ...layout, explicitNone: second.explicitNone }, second] }), { code: 'input-other-dimension' });
+  assert.equal(defineExample(layouts).inputs[2].none, 'none');
+  assert.throws(() => defineExample({ ...layouts, inputs: [...spec.inputs, layouts.inputs[2]] }), { code: 'input-other-dimension' });
+  assert.throws(() => defineExample({ ...layouts, inputs: [...spec.inputs, layouts.inputs[2], layouts.inputs[1]] }), { code: 'input-other-dimension' });
+  assert.throws(() => defineExample({ ...layouts, options: [...spec.options, { ...layout, explicitNone: second.explicitNone }, second] }), { code: 'input-other-dimension' });
+  // A latent space compared with another: of the kind that always reads something, it may read nothing, in its words.
+  const rep = { key: 'use_rep', kind: 'latent', label: 'Latent space', default: null, scanpy: null, help: 'The space.' };
+  const other = { key: 'compare_to', kind: 'latent', label: 'Compare with', default: null, scanpy: null, help: 'Another.', explicitNone: { label: 'None', means: 'one space' } };
+  const against = { role: 'compared', kind: 'latent', option: 'compare_to', against: 'use_rep', none: 'no other space' };
+  const comparing = { ...spec, options: [...spec.options, rep, other], inputs: [...spec.inputs, against] };
+  assert.deepEqual([defineExample(comparing).inputs[1].against, defineExample(comparing).inputs[1].none], ['use_rep', 'no other space']);
+  for (const odd of [{ against: 'graph' }, { against: 'compare_to' }, { none: undefined }, { uncorrected: true }, { makes: { method: 'pca', output: 'latent', pass: [] } }]) {
+    assert.throws(() => defineExample({ ...comparing, inputs: [...spec.inputs, { ...against, ...odd }] }), { code: 'input-against' }, JSON.stringify(odd));
+  }
+  assert.throws(() => defineExample({ ...comparing, options: [...spec.options, rep, { ...other, explicitNone: undefined }] }), { code: 'input-against' });
+  // A latent space of what one modality measured, of the two there are, and never one of a correction's or a comparison's.
+  const measured = { ...spec, options: [...spec.options, rep], inputs: [...spec.inputs, { role: 'rep', kind: 'latent', option: 'use_rep', measures: 'proteins' }] };
+  assert.equal(defineExample(measured).inputs[1].measures, 'proteins');
+  for (const odd of [{ measures: 'peaks' }, { uncorrected: true }, { kind: 'embedding' }]) {
+    assert.throws(() => defineExample({ ...measured, inputs: [...spec.inputs, { ...measured.inputs[1], ...odd }] }), { code: odd.kind === undefined ? 'input-measures' : 'input-option-kind' }, JSON.stringify(odd));
+  }
+  // What always reads a latent space cannot be told none.
+  assert.throws(() => defineExample({ ...comparing, inputs: [...spec.inputs, { role: 'rep', kind: 'latent', option: 'compare_to' }] }), { code: 'input-explicit-none' });
+  assert.equal(method.answer, null);
+  assert.throws(() => defineExample({ ...spec, answer: 'text' }), { code: 'method-functions' });
   assert.equal(method.options.entry('key_added').scanpy, 'key_added', 'a name scanpy takes as key_added');
-  assert.throws(() => defineMethod({ ...spec, family: 'other' }), { code: 'method-family' });
-  assert.throws(() => defineMethod({ ...spec, options: [...spec.options, { key: 'cells', kind: 'cells', label: 'Cells', default: 'all', scanpy: null, help: 'x' }] }), { code: 'option-shared-declared' });
-  assert.throws(() => defineMethod({ ...spec, outputs: [{ role: 'labels', structure: 'obs.unknown', final: true }] }), { code: 'output-structure' });
+  assert.throws(() => defineExample({ ...spec, family: 'other' }), { code: 'method-family' });
+  assert.throws(() => defineExample({ ...spec, options: [...spec.options, { key: 'cells', kind: 'cells', label: 'Cells', default: 'all', scanpy: null, help: 'x' }] }), { code: 'option-shared-declared' });
+  assert.throws(() => defineExample({ ...spec, outputs: [{ role: 'labels', structure: 'obs.unknown', final: true }] }), { code: 'output-structure' });
   // A pseudotime's lineages are the columns of a data frame of the cells the method writes once.
-  assert.throws(() => defineMethod({ ...spec, outputs: [{ role: 'labels', structure: 'obs.labels', final: true, lineages: 'labels' }] }), { code: 'output-lineages-frame' });
-  assert.throws(() => defineMethod({ ...spec, inputs: [{ role: 'graph', kind: 'graph', option: 'missing' }] }), { code: 'input-option-missing' });
-  assert.throws(() => defineMethod({ ...spec, inputs: [{ role: 'rep', kind: 'latent', option: 'graph' }] }), { code: 'input-option-kind' });
-  assert.throws(() => defineMethod({ ...spec, name: { form: 'named', base: () => 'example', keys: () => ({}) } }), { code: 'name-keys-output-key' });
-  assert.throws(() => defineMethod({ ...spec, name: { base: () => 'example', keys: base => ({ labels: base }) } }), { code: 'name-form' });
+  assert.throws(() => defineExample({ ...spec, outputs: [{ role: 'labels', structure: 'obs.labels', final: true, groups: 'numbers', lineages: 'labels' }] }), { code: 'output-lineages-frame' });
+  assert.throws(() => defineExample({ ...spec, inputs: [{ role: 'graph', kind: 'graph', option: 'missing' }] }), { code: 'input-option-missing' });
+  assert.throws(() => defineExample({ ...spec, inputs: [{ role: 'rep', kind: 'latent', option: 'graph' }] }), { code: 'input-option-kind' });
+  assert.throws(() => defineExample({ ...spec, name: { form: 'named', base: () => 'example', keys: () => ({}) } }), { code: 'name-keys-output-key' });
+  assert.throws(() => defineExample({ ...spec, name: { base: () => 'example', keys: base => ({ labels: base }) } }), { code: 'name-form' });
   // A key that does not follow from the name would leave numbering no free key to find.
-  assert.throws(() => defineMethod({ ...spec, name: { form: 'named', base: () => 'example', keys: () => ({ labels: 'fixed' }) } }), { code: 'name-keys-follow-name' });
-  assert.throws(() => defineMethod({ ...spec, diagnostics: () => [] }), { code: 'diagnostics-list' });
-  assert.throws(() => defineMethod({ ...spec, notes: [] }), { code: 'method-functions' });
-  assert.throws(() => defineMethod({ ...spec, cite: [{ text: 'A paper.', doi: 'none' }] }), { code: 'cite-list' });
-  assert.throws(() => defineMethod({ ...spec, extra: 1 }), { code: 'method-unknown-part' });
+  assert.throws(() => defineExample({ ...spec, name: { form: 'named', base: () => 'example', keys: () => ({ labels: 'fixed' }) } }), { code: 'name-keys-follow-name' });
+  assert.throws(() => defineExample({ ...spec, diagnostics: () => [] }), { code: 'diagnostics-list' });
+  assert.throws(() => defineExample({ ...spec, notes: [] }), { code: 'method-functions' });
+  assert.throws(() => defineExample({ ...spec, cite: [{ text: 'A paper.', doi: 'none' }] }), { code: 'cite-list' });
+  assert.throws(() => defineExample({ ...spec, extra: 1 }), { code: 'method-unknown-part' });
   // What a kernel answers is held to what the method declares.
   assert.throws(() => summaryOf(method, { resolved: { params: {} }, shape: {}, summaries: [{ cells: 0 }, { vertices: 3, edgeless: 0, clusters0: 1, quality0: 0 }], about: { labels: { sizes: [3] } } }), { code: 'summary-number-unlisted' });
   assert.throws(() => elementsOf({ ...method, kernel: { elements: () => ({}) } }, { resolved: { params: {} }, keys: { labels: 'example' } }), { code: 'kernel-output-held' });
@@ -346,12 +407,12 @@ test('a method is declared whole or refused by name, and the structures it may w
   assert.deepEqual(Object.keys(structuresDocument().structures), Object.keys(STRUCTURES));
 });
 
-/** A planted method of one option, `scale`, whose step a test records and replays: `version` and `upgrade` as given. */
+/** A planted method of one option, `scale`, whose step a test records and replays: `version` as given. */
 function plantedScale(more = {}) {
-  return defineMethod({
+  return defineExample({
     id: 'example-scale', family: 'clustering', scanpy: 'tl.example', title: 'example clusters', does: 'an example', writes: 'obs example', tip: 'An example.',
     options: [{ key: 'scale', kind: 'number', min: 0, label: 'Scale', default: 1, scanpy: 'scale', help: 'The scale.' }],
-    inputs: [], outputs: [{ role: 'labels', structure: 'obs.labels', final: true }],
+    inputs: [], outputs: [{ role: 'labels', structure: 'obs.labels', final: true, groups: 'numbers' }],
     name: { form: 'named', base: () => 'example', keys: base => ({ labels: base }) },
     kernel: LEIDEN.kernel, recorded: {}, summary: [{ key: 'cells', label: 'Cells', type: 'integer' }],
     notes: () => [], diagnostics: [], describe: params => `Computed at ${params.scale ?? params.factor}`, sentence: params => `Computed an example at ${params.scale ?? params.factor}`, code: () => 'sc.tl.example(adata)',
@@ -374,52 +435,51 @@ function versionsPage(actions, ran) {
     }, { plan: params => params, prepare: params => ({ ...params }) });
   }
   let at = 1000;
-  let trackers = 0;
-  const history = createHistory({
+  let histories = 0;
+  const history = createHistoryController({
     dispatcher, domains, dataset: { id: 'dataset-a', name: 'Dataset A', cellOrder: null },
-    newTrackerId: () => `t-00000000-0000-4000-8000-${String(++trackers).padStart(12, '0')}`, now: () => ++at,
+    newHistoryId: () => `t-00000000-0000-4000-8000-${String(++histories).padStart(12, '0')}`, now: () => ++at,
   });
   return { dispatcher, history };
 }
 
-test('a method\'s action carries its version and the upgrader of each earlier one, so a step of an earlier version replays; its landings say the domains it changes', async () => {
+test('a method\'s action carries its version, so a step of another version is shown and not run; its landings say the domains it changes', async () => {
   const first = methodAction(plantedScale());
-  assert.equal(first.version, 1, 'a method that says no version is at 1');
-  // Version 2 renames scale to factor; the upgrader of version 1 brings a recorded step to it.
+  assert.equal(first.version, SHARED_OPTIONS_VERSION, 'a method that says no version is at that of the options methods share');
+  // Its next version renames scale to factor: a step recorded at the version before is not run by it.
   const second = methodAction(plantedScale({
     options: [{ key: 'factor', kind: 'number', min: 0, label: 'Factor', default: 1, scanpy: 'scale', help: 'The factor.' }],
-    version: 2, upgrade: { 1: ({ scale, ...rest }) => ({ ...rest, factor: scale }) },
+    version: 2,
   }));
-  assert.equal(second.version, 2);
-  assert.deepEqual(upgradeParams(second, 1, { scale: 4, cells: 'all' }), { factor: 4, cells: 'all' });
+  assert.equal(second.version, first.version + 1);
 
   const ranFirst = [];
   const a = versionsPage([first], ranFirst);
-  await a.history.startTracker({ name: 'Scaled' });
+  await a.history.startHistory({ name: 'Scaled' });
   await a.dispatcher.dispatch(first.type, { scale: 4 });
   const plan = replayPlanOf(a.history.snapshot());
-  assert.deepEqual(plan.steps.map(step => [step.type, step.v]), [[first.type, 1]], 'the step records the version it ran at');
+  assert.deepEqual(plan.steps.map(step => [step.type, step.v]), [[first.type, first.version]], 'the step records the version it ran at');
   const ranSecond = [];
   const b = versionsPage([second], ranSecond);
-  await b.history.startTracker({ name: 'Again' });
+  await b.history.startHistory({ name: 'Again' });
   const replayed = await b.history.replay(plan);
-  assert.deepEqual(replayed.report.map(entry => entry.outcome), ['applied']);
-  assert.equal(ranSecond[0].factor, 4, 'the step ran with its parameters brought to version 2');
-  assert.equal(Object.hasOwn(ranSecond[0], 'scale'), false);
-  assert.equal(b.history.active.steps.get(replayed.report[0].step).v, 2, 'and is recorded at the version now');
-  // The catalog's rule on versions is the one that holds: an upgrader for each earlier version, no more.
-  assert.throws(() => methodAction(plantedScale({ version: 2 })), { code: 'action-upgrade-versions' });
+  assert.deepEqual(replayed.report.map(entry => [entry.outcome, entry.reason]), [['unmatched', stepOfAnotherVersion(second, first.version)]]);
+  assert.deepEqual(ranSecond, [], 'never run');
   assert.throws(() => plantedScale({ version: 0 }), { code: 'version' });
-  assert.throws(() => plantedScale({ upgrade: { 1: 'no' } }), { code: 'upgrade' });
+  assert.throws(() => plantedScale({ upgrade: { 1: params => params } }), { code: 'method-unknown-part' });
 
-  // Every method's step changes what every computation changes; a PAGA shown as the overlay changes its settings too.
+  // Every method's step changes what every computation changes; a result drawn by an overlay (a PAGA, arrows) changes that
+  // overlay's settings too, and normalized proteins, which another result of theirs replaces, the values the proteins are
+  // shown in.
   const touches = getActionCatalog().get('compute.leiden').touches;
-  const overlaid = method => method.superset.some(output => STRUCTURES[output.structure].lands === 'overlay');
-  for (const method of METHODS) assert.deepEqual(getActionCatalog().get(method.action).touches, overlaid(method) ? [...touches, 'settings'] : touches, method.id);
-  assert.ok(METHODS.some(overlaid), 'a method of the registry lands as the overlay');
+  const landsAs = (method, ...lands) => method.superset.some(output => lands.includes(STRUCTURES[output.structure].lands));
+  for (const method of METHODS) {
+    assert.deepEqual(getActionCatalog().get(method.action).touches, [...touches, ...(landsAs(method, 'overlay', 'vectors') ? ['settings'] : []), ...(landsAs(method, 'proteins') ? ['expression'] : [])], method.id);
+  }
+  for (const lands of ['overlay', 'vectors', 'proteins']) assert.ok(METHODS.some(method => landsAs(method, lands)), `a method of the registry lands as ${lands}`);
   assert.ok(!touches.includes('settings'));
   const abstraction = {
-    outputs: [{ role: 'labels', structure: 'obs.labels', final: true }, { role: 'paga', structure: 'uns.abstraction', final: true }],
+    outputs: [{ role: 'labels', structure: 'obs.labels', final: true, groups: 'numbers' }, { role: 'paga', structure: 'uns.abstraction', final: true }],
     name: { form: 'named', base: () => 'example', keys: base => ({ labels: base, paga: `${base}_paga` }) },
   };
   // A graph of groups is by the categories of the labeling its result read: its method reads exactly one.
@@ -442,7 +502,7 @@ test('a method\'s action carries its version and the upgrader of each earlier on
 
 test('a method that reads a reference names it by the reference options and its inputs of it by source; its action asks before an unseen link and a download; one declared otherwise is refused by name', () => {
   const spec = EXAMPLE_REFERENCE_SPEC;
-  const method = defineMethod(spec);
+  const method = defineExample(spec);
   assert.deepEqual(method.inputs.map(input => [input.role, input.source]), [['matrix', 'open'], ['reference_matrix', 'reference'], ['labels', 'reference']]);
   const action = methodAction(method);
   assert.equal(action.opensLinks, true);
@@ -457,7 +517,7 @@ test('a method that reads a reference names it by the reference options and its 
   for (const schema of [params.reference_labels, params.reference_labels.items]) {
     assert.equal(schema['x-array'], undefined, 'an array of the reference is no array of the dataset a replay maps');
   }
-  const refused = (change, words) => assert.throws(() => defineMethod({ ...spec, ...change }), words);
+  const refused = (change, words) => assert.throws(() => defineExample({ ...spec, ...change }), words);
   const input = (role, part) => ({ inputs: spec.inputs.map(each => (each.role === role ? { ...each, ...part } : each)) });
   refused(input('matrix', { source: 'open' }), { code: 'input-source' });
   refused({ inputs: [...spec.inputs, { role: 'cells_of', kind: 'categories', option: 'cells_of', source: 'reference' }] }, { code: 'input-reference-kind' });
@@ -468,7 +528,7 @@ test('a method that reads a reference names it by the reference options and its 
 });
 
 test('a method\'s vocabulary: inputs of every kind, outputs by its options, a set of fixed keys, lists, plots and what it stands for', () => {
-  const method = defineMethod(EXAMPLE_SPEC);
+  const method = defineExample(EXAMPLE_SPEC);
   const defaults = method.options.defaults();
   const recipe = params => ({ ...params, ...method.kernel.resolve(params, {}).params });
 
@@ -477,7 +537,7 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
     ['matrix', 'expression', null], ['groups', 'labeling', 'obs'], ['genes', 'genes', 'var'], ['families', 'families', 'var'], ['metrics', 'result', null],
     ['root', 'cell', 'obs'], ['states', 'categories', 'obs'], ['time', 'pseudotime', 'obs'], ['signature', 'geneList', 'var'],
   ]);
-  assert.deepEqual(Object.keys(INPUT_KINDS), ['latent', 'embedding', 'graph', 'labeling', 'labelings', 'cell', 'categories', 'pseudotime', 'genes', 'families', 'geneList', 'expression', 'result']);
+  assert.deepEqual(Object.keys(INPUT_KINDS), ['latent', 'embedding', 'graph', 'labeling', 'labelings', 'cell', 'categories', 'pseudotime', 'value', 'genes', 'families', 'geneList', 'library', 'expression', 'result']);
   // A list of labelings is read as its labelings: each instance role a labeling of its own, named by the list's option
   // and of its dataset, in the list's order; a role of no list, or past no place, is no input.
   const ingest = methodOf('ingest');
@@ -488,21 +548,27 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
   assert.deepEqual(inputsAt(ingest, ['embedding', 'labels.1', 'matrix', 'labels.0']).map(input => input.role), ['matrix', 'reference_matrix', 'basis', 'labels.0', 'labels.1', 'embedding']);
   assert.deepEqual(inputsAt(ingest, ['matrix']).map(input => input.role), ['matrix', 'reference_matrix', 'basis', 'embedding'], 'no labeling carried, none read');
   // A root and terminal states name their field inside the option's value; each is read as that field's codes.
-  assert.deepEqual(Object.entries(INPUT_KINDS).filter(([, kind]) => kind.key !== undefined).map(([id, kind]) => [id, kind.slot, kind.key]), [['cell', 'obs', 'field'], ['categories', 'obs', 'field']]);
+  assert.deepEqual(Object.entries(INPUT_KINDS).filter(([, kind]) => kind.key !== undefined).map(([id, kind]) => [id, kind.slot, kind.key]), [['cell', 'obs', 'field'], ['categories', 'obs', 'field'], ['value', 'obs', 'key']]);
   const metrics = method.inputs.find(input => input.role === 'metrics');
   assert.deepEqual([metrics.of, metrics.reads(defaults), metrics.makes], ['leiden', { required: ['labels'], optional: [] }, { method: 'leiden', output: 'labels', pass: ['cells'] }]);
   assert.equal(method.inputs[2].orAll, true);
   const without = role => EXAMPLE_SPEC.inputs.filter(input => input.role !== role);
-  const refused = (change, words) => assert.throws(() => defineMethod({ ...EXAMPLE_SPEC, ...change }), words);
+  const refused = (change, words) => assert.throws(() => defineExample({ ...EXAMPLE_SPEC, ...change }), words);
   refused({ inputs: [...without('metrics'), { role: 'metrics', kind: 'result', option: 'metrics', of: 'leiden' }] }, { code: 'input-result-of' });
   refused({ inputs: [...without('groups'), { role: 'groups', kind: 'labeling', option: 'groupby', of: 'leiden', reads: () => ({}) }] }, { code: 'input-result-of' });
   refused({ inputs: [...without('groups'), { role: 'groups', kind: 'labeling', option: 'groupby', orAll: true }] }, { code: 'input-or-all' });
   refused({ inputs: [...without('groups'), { role: 'groups', kind: 'labeling', option: 'groupby', distances: true }] }, { code: 'input-distances' });
   refused({ inputs: [...without('matrix'), { role: 'matrix', kind: 'expression', option: 'matrix', makes: { method: 'pca', output: 'latent', pass: [] } }] }, { code: 'input-makes-kind' });
-  // A maker's options set from the method's (a t-SNE's own neighbors) are a function, of a graph's maker alone.
+  // A maker's options set from the method's (a t-SNE's own neighbors, a vote's own clusters) are a function, of a graph
+  // or a labeling, whose option says that Automatic is the method's own.
   const setting = sets => ({ inputs: [...without('groups'), { role: 'groups', kind: 'labeling', option: 'groupby', makes: { method: 'leiden', output: 'labels', pass: ['cells'], sets } }] });
-  refused(setting(() => ({ resolution: 2 })), { code: 'input-makes-sets' });
+  refused(setting(() => ({ resolution: 2 })), { code: 'input-own-labeling' });
   refused(setting({ resolution: 2 }), { code: 'input-makes-sets' });
+  refused({ inputs: [...without('metrics'), { ...EXAMPLE_SPEC.inputs.find(input => input.role === 'metrics'), makes: { method: 'leiden', output: 'labels', pass: ['cells'], sets: () => ({ resolution: 2 }) } }] }, { code: 'input-makes-sets' });
+  const ofItsOwn = { options: EXAMPLE_SPEC.options.map(option => (option.key === 'groupby' ? { ...option, automatic: 'own' } : option)) };
+  refused(ofItsOwn, { code: 'input-own-labeling' });
+  const fine = defineExample({ ...EXAMPLE_SPEC, ...ofItsOwn, ...setting((params, cells) => ({ resolution: cells < 5_000 ? 5 : 10, key_added: 'fine' })) });
+  assert.deepEqual(fine.inputs.find(input => input.role === 'groups').makes.sets({}, 6_000), { resolution: 10, key_added: 'fine' });
   refused({ inputs: [...without('groups'), { role: 'groups', kind: 'labeling', option: 'groupby', makes: { method: 'leiden', output: 'labels', pass: ['cells'], given: 1 } }] }, { code: 'input-makes-shape' });
   const own = methodOf('tsne').inputs.find(input => input.kind === 'graph').makes;
   assert.deepEqual(own.sets({ perplexity: 30 }, 10_000), { n_neighbors: 91, key_added: 'tsne_neighbors' });
@@ -517,7 +583,7 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
   refused({ options: EXAMPLE_SPEC.options.map(option => (option.key === 'signature' ? { ...option, single: undefined, automatic: undefined, default: [] } : option)) }, { code: 'input-gene-list-single' });
   refused({ inputs: without('matrix'), options: EXAMPLE_SPEC.options.filter(option => option.key !== 'matrix') }, { code: 'gene-list-matrix' });
   const grouped = { role: 'groups', kind: 'labeling', option: 'groupby', makes: { method: 'leiden', output: 'labels', pass: ['cells'] } };
-  assert.deepEqual(defineMethod({ ...EXAMPLE_SPEC, inputs: [...without('groups'), grouped] }).inputs.at(-1).makes, grouped.makes);
+  assert.deepEqual(defineExample({ ...EXAMPLE_SPEC, inputs: [...without('groups'), grouped] }).inputs.at(-1).makes, grouped.makes);
   const replaced = (inputs, words) => refused({ inputs: [...EXAMPLE_SPEC.inputs.filter(input => !inputs.some(other => other.role === input.role)), ...inputs] }, words);
   for (const [role, kind, option] of [['root', 'cell', 'root'], ['states', 'categories', 'terminal_states'], ['time', 'pseudotime', 'pseudotime']]) {
     replaced([{ role, kind, option, makes: { method: 'leiden', output: 'labels', pass: [] } }], { code: 'input-makes-kind' });
@@ -550,14 +616,14 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
   }
   assert.deepEqual(outputsOf(method, recipe({ ...defaults, percent_top: [] })).map(output => output.role), ['embedding'], 'no value, no instance');
   assert.throws(() => outputsOf(method, { ...defaults, percent_top: null }), { code: 'output-each-values' });
-  refused({ outputs: [{ role: 'pct', structure: 'obs.labels', final: true, each: 'flavor' }, EXAMPLE_SPEC.outputs[1]] }, { code: 'flags-option-named' });
+  refused({ outputs: [{ role: 'pct', structure: 'obs.labels', final: true, groups: 'names', each: 'flavor' }, EXAMPLE_SPEC.outputs[1]] }, { code: 'flags-option-named' });
   refused({ outputs: [EXAMPLE_SPEC.outputs[1], { role: 'extra', structure: 'uns.record', final: true, when: () => true }] }, { code: 'output-written-when' });
   refused({ options: EXAMPLE_SPEC.options.map(option => (option.key === 'percent_top' ? { ...option, choices: [{ value: 'Top 20', label: 'Top 20' }] } : option)) }, { code: 'output-each-choice' });
   const withTrend = trend => ({ outputs: EXAMPLE_SPEC.outputs.map(output => (output.role === 'trend' ? { ...output, ...trend } : output)) });
   refused(withTrend({ each: { list: 'nowhere' } }), { code: 'output-each-shape' });
   refused(withTrend({ each: { list: 'lineages', more: 1 } }), { code: 'output-each-shape' });
   refused(withTrend({ each: { list: 'percent_top' } }), { code: 'output-each-flags' });
-  assert.doesNotThrow(() => defineMethod({ ...EXAMPLE_SPEC, ...withTrend({ each: { list: 'groupby' } }) }), 'a list may be an option its kernel resolves');
+  assert.doesNotThrow(() => defineExample({ ...EXAMPLE_SPEC, ...withTrend({ each: { list: 'groupby' } }) }), 'a list may be an option its kernel resolves');
 
   // A set of fixed keys: a number or a given name is a suffix every key takes, so the set moves as one.
   assert.deepEqual(keysAt(method, { params: recipe(defaults) }), {
@@ -605,8 +671,14 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
   assert.throws(() => made({ cells: 4, shares: [0.5] }, recipe({ ...defaults, with_extra: true })), { code: 'summary-number-value' });
   refused({ summary: [{ key: 'shares', label: 'Shares', type: 'numbers' }] }, { code: 'summary-length' });
   refused({ summary: [{ key: 'cells', label: 'Cells', type: 'integer', length: () => 1 }] }, { code: 'summary-length' });
+  // Names, any count of them, of fields the recipe names.
+  const left = { ...method, summary: [{ key: 'left_out', label: 'Left out', type: 'names', when: null }] };
+  const leaves = summary => summaryOf({ ...left, kernel: { summary: () => summary } }, { resolved: { params: recipe(defaults) }, shape: {}, summaries: [], about: {} });
+  assert.deepEqual([leaves({ left_out: [] }), leaves({ left_out: ['age', 'sex'] })], [{ left_out: [] }, { left_out: ['age', 'sex'] }]);
+  for (const wrong of ['age', [1], ['']]) assert.throws(() => leaves({ left_out: wrong }), { code: 'summary-number-value' });
+  assert.deepEqual(anySummarySchema([left]).properties.left_out, { type: 'array', items: { type: 'string' } });
   const schema = anySummarySchema([method, LEIDEN]);
-  assert.deepEqual(schema.properties.shares, { type: 'array', items: { type: 'number' } });
+  assert.deepEqual(schema.properties.shares, { type: 'array', items: { type: 'number', 'x-rounded': true } });
   assert.throws(() => anySummarySchema([method, { id: 'other', summary: [{ key: 'shares', type: 'number' }] }]), { code: 'summary-number-type' });
   const step = getActionCatalog();
   // Leiden answers a run of one resolution or a ladder: each of its rungs answers its numbers.
@@ -616,8 +688,8 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
   // Diagnostics read the result alone: its summary, its elements, the inputs its recipe names.
   // A family over a list is read whole, by its role: no declaration names its instances one by one.
   assert.deepEqual(method.diagnostics.map(diagnostic => [diagnostic.id, diagnostic.plot, diagnostic.reads, diagnostic.axes]), [
-    ['spread', 'histogram', { summary: ['shares'], elements: ['pct.20'], inputs: ['groups'], ranked: false, dependants: false, siblings: null }, null],
-    ['trends', 'histogram', { summary: [], elements: ['trend'], inputs: [], ranked: false, dependants: false, siblings: null }, null],
+    ['spread', 'histogram', { summary: ['shares'], elements: ['pct.20'], inputs: ['groups'], ranked: false, dependants: false, colors: false, grouping: false, siblings: null }, null],
+    ['trends', 'histogram', { summary: [], elements: ['trend'], inputs: [], ranked: false, dependants: false, colors: false, grouping: false, siblings: null }, null],
   ]);
   const plot = (reads, more = {}) => ({ diagnostics: [{ id: 'spread', title: 'Shares by group', plot: 'histogram', reads, ...more }] });
   refused(plot({ summary: ['gone'] }), { code: 'diagnostic-reads-missing' });
@@ -625,6 +697,9 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
   refused(plot({ elements: ['pct', 'trend.0'] }), { code: 'diagnostic-reads-missing' });
   refused(plot({ elsewhere: ['x'] }), { code: 'diagnostic-reads-shape' });
   refused(plot({ elements: ['pct.20'], dependants: 'yes' }), { code: 'diagnostic-reads-shape' });
+  refused(plot({ elements: ['pct.20'], grouping: 'cell_type' }), { code: 'diagnostic-reads-shape' });
+  // A sentence on a ladder's rungs is of a diagnostic that reads them.
+  refused(plot({ elements: ['pct.20'] }, { says: () => 'Falls.' }), { code: 'diagnostic-says' });
   // The genes a method ranks are read only of a method that ranks them; points say which elements their axes are.
   refused(plot({ elements: ['pct.20'], ranked: true }), { code: 'diagnostic-reads-ranked' });
   refused(plot({ elements: ['pct.20'] }, { plot: 'scatterplot' }), { code: 'diagnostic-axes-scatter' });
@@ -652,7 +727,7 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
   assert.throws(() => referenceOf(ofPackage('nowhere'), defaults), { code: 'reference-package' });
   assert.throws(() => referenceOf({ ...method, reference: () => ({ paper: 'no doi', words: 'w', call: 'c' }) }, defaults), { code: 'reference-paper' });
   refused({ reference: undefined }, { code: 'method-reference-needed' });
-  assert.doesNotThrow(() => defineMethod({ ...EXAMPLE_SPEC, scanpy: 'experimental.pp.highly_variable_genes' }));
+  assert.doesNotThrow(() => defineExample({ ...EXAMPLE_SPEC, scanpy: 'experimental.pp.highly_variable_genes' }));
   refused({ scanpy: 'experimental.highly_variable_genes' }, { code: 'method-scanpy' });
 
   // A row a later step reads is said before it is made: its width, of an array of rows.
@@ -663,25 +738,55 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
   // so as a run reads it: what is wrong fails where the method is defined, not when a run sizes or is refused.
   refused({ kernel: { ...EXAMPLE_SPEC.kernel, sizeBy: {} } }, { code: 'kernel-unknown-part' });
   refused({ kernel: { ...EXAMPLE_SPEC.kernel, roomFor: 42 } }, { code: 'kernel-room-for' });
+  // The genes shared with a reference's components are said by a method that reads a reference alone.
+  refused({ kernel: { ...EXAMPLE_SPEC.kernel, geneOverlap: () => null } }, { code: 'kernel-gene-overlap' });
+  // A library file is read by what its kernel lays of it over the matrix's genes, and always one: a person's, or the entry its option's null is.
+  const network = (change, code) => assert.throws(() => defineExample({ ...EXAMPLE_NETWORK_SPEC, ...change }), { code });
+  const { kernel } = EXAMPLE_NETWORK_SPEC;
+  assert.doesNotThrow(() => defineExample(EXAMPLE_NETWORK_SPEC));
+  network({ kernel: { ...kernel, libraries: undefined } }, 'kernel-libraries');
+  network({ kernel: { ...kernel, libraries: { network: { ...kernel.libraries.network, most: undefined } } } }, 'kernel-libraries');
+  network({ kernel: { ...kernel, libraries: { ...kernel.libraries, sets: kernel.libraries.network } } }, 'kernel-libraries');
+  // Its genes are looked for among the matrix's, or the matrix's among them: one of the two.
+  const { genes, ...laid } = kernel.libraries.network;
+  assert.doesNotThrow(() => defineExample({ ...EXAMPLE_NETWORK_SPEC, kernel: { ...kernel, libraries: { network: { ...laid, listed: () => ({ names: [] }) } } } }));
+  network({ kernel: { ...kernel, libraries: { network: laid } } }, 'kernel-libraries');
+  network({ kernel: { ...kernel, libraries: { network: { ...laid, genes, listed: () => ({ names: [] }) } } } }, 'kernel-libraries');
+  // It may ask for the orthologs of the file's genes, and for a pass over those genes alone: by true, and for nothing else.
+  const asking = asks => ({ kernel: { ...kernel, libraries: { network: { ...kernel.libraries.network, ...asks } } } });
+  assert.doesNotThrow(() => defineExample({ ...EXAMPLE_NETWORK_SPEC, ...asking({ orthologs: true, selects: true }) }));
+  for (const asks of [{ orthologs: false }, { selects: 'genes' }, { homologs: true }]) network(asking(asks), 'kernel-libraries');
+  network({ options: EXAMPLE_NETWORK_SPEC.options.map(option => (option.key === 'network' ? { ...option, required: undefined } : option)) }, 'input-library-none');
+  network({ inputs: EXAMPLE_NETWORK_SPEC.inputs.filter(input => input.kind !== 'expression'), options: EXAMPLE_NETWORK_SPEC.options.filter(option => option.kind !== 'expression') }, 'library-matrix');
+  // A second matrix of the open dataset is read beside the first, which comes before it: two that name no order are refused.
+  const matrices = beside => ({ inputs: EXAMPLE_NETWORK_SPEC.inputs.map(input => (input.role === 'second' ? { ...input, beside } : input)) });
+  assert.deepEqual(defineExample(EXAMPLE_NETWORK_SPEC).inputs.map(input => input.beside), [null, 'matrix', null]);
+  for (const beside of [undefined, 'network', 'second', 'missing', true]) network(matrices(beside), 'input-matrices');
+  network({ inputs: EXAMPLE_NETWORK_SPEC.inputs.map(input => (input.role === 'network' ? { ...input, beside: 'matrix' } : input)) }, 'input-beside');
+  // Memory left to a chain that takes the cells in parts is that of a pass over the matrix.
+  network({ kernel: { ...kernel, takesRoom: 2 ** 30 } }, 'kernel-takes-room');
+  network({ kernel: { ...kernel, readsNames: 'hashtags' } }, 'kernel-reads-names');
+  network({ kernel: { ...kernel, ownTarget: 10_000 } }, 'kernel-own-target');
+  assert.throws(() => defineExample({ ...EXAMPLE_LAYOUT_SPEC, kernel: { ...EXAMPLE_LAYOUT_SPEC.kernel, takesRoom: true } }), { code: 'kernel-takes-room' });
   // The medians its summary takes are named once each, as reads: the run selects them before the summary.
-  assert.doesNotThrow(() => defineMethod({ ...EXAMPLE_SPEC, kernel: { ...EXAMPLE_SPEC.kernel, medians: Object.freeze(['scores']) } }));
+  assert.doesNotThrow(() => defineExample({ ...EXAMPLE_SPEC, kernel: { ...EXAMPLE_SPEC.kernel, medians: Object.freeze(['scores']) } }));
   for (const medians of [['scores'], Object.freeze([]), Object.freeze(['scores', 'scores']), Object.freeze(['Scores']), 'scores']) {
     refused({ kernel: { ...EXAMPLE_SPEC.kernel, medians } }, { code: 'kernel-medians' });
   }
   const layout = EXAMPLE_LAYOUT_SPEC;
-  const sizedBy = sized => assert.throws(() => defineMethod({ ...layout, kernel: { ...layout.kernel, sizedBy: { ...layout.kernel.sizedBy, ...sized } } }), { code: 'sized-by' });
-  assert.doesNotThrow(() => defineMethod(layout));
-  assert.throws(() => defineMethod({ ...layout, kernel: { ...layout.kernel, sizedBy: { ...layout.kernel.sizedBy, roles: ['no-such-input'] } } }), { code: 'sized-by-input' });
+  const sizedBy = sized => assert.throws(() => defineExample({ ...layout, kernel: { ...layout.kernel, sizedBy: { ...layout.kernel.sizedBy, ...sized } } }), { code: 'sized-by' });
+  assert.doesNotThrow(() => defineExample(layout));
+  assert.throws(() => defineExample({ ...layout, kernel: { ...layout.kernel, sizedBy: { ...layout.kernel.sizedBy, roles: ['no-such-input'] } } }), { code: 'sized-by-input' });
   sizedBy({ roles: [] });
   sizedBy({ sizes: () => ({}) });
   sizedBy({ sizes: undefined });
   sizedBy({ measured: 42 });
   sizedBy({ more: true });
-  assert.throws(() => defineMethod({ ...layout, kernel: { ...layout.kernel, sizedBy: { ...layout.kernel.sizedBy, roles: ['graph'] } } }), { code: 'sized-by-kind' });
+  assert.throws(() => defineExample({ ...layout, kernel: { ...layout.kernel, sizedBy: { ...layout.kernel.sizedBy, roles: ['graph'] } } }), { code: 'sized-by-kind' });
   // A labeling made first when missing is made by a step of the run, whose values no plan holds.
   const madeGroups = { role: 'groups', kind: 'labeling', option: 'groupby', makes: { method: 'leiden', output: 'labels', pass: ['cells'] } };
   const groupby = EXAMPLE_SPEC.options.find(option => option.key === 'groupby');
-  assert.throws(() => defineMethod({
+  assert.throws(() => defineExample({
     ...layout, options: [...layout.options, groupby], inputs: [...layout.inputs, madeGroups],
     kernel: { ...layout.kernel, sizedBy: { ...layout.kernel.sizedBy, roles: ['embedding', 'groups'] } },
   }), { code: 'sized-by-made' });
@@ -692,7 +797,7 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
   assert.deepEqual(grid[0], defaults);
   for (const flavor of ['auto', 'plain', 'paper', 'stored']) assert.ok(grid.some(params => params.flavor === flavor), flavor);
   for (const values of [[], ['20'], ['50'], ['20', '50']]) assert.ok(grid.some(params => JSON.stringify(params.percent_top) === JSON.stringify(values)), JSON.stringify(values));
-  assert.ok(grid.some(params => params.with_extra === true) && grid.every(params => params.cells === 'all'), 'the options every method has stay at their defaults');
+  assert.ok(grid.some(params => params.with_extra === true) && grid.every(params => params.cells === defaults.cells), 'the options methods share stay at their defaults');
   assert.equal(new Set(grid.map(params => JSON.stringify(params))).size, grid.length);
 
   // The recipe in words: a matrix as Data mapping names it, the genes read, the families, a result read.
@@ -706,9 +811,14 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
     { role: 'rep', slot: 'var', key: 'highly_variable', modality: null, from: { result: 'r' }, columns: null },
     { role: 'rep', slot: 'var', key: null, modality: null, from: { file: 'f' }, columns: null, patterns: [{ family: 'mt' }, { family: 'ribo' }] },
     { role: 'rep', slot: 'obs', key: 'total_counts_2', modality: null, from: { result: 'r' }, columns: null, keys: { total_counts: 'total_counts_2' } },
+    { role: 'rep', slot: 'obsm', key: 'X_pca', modality: null, from: { file: 'f' }, columns: [0, 50] },
+    { role: 'rep', slot: 'obsm', key: 'spatial', modality: null, from: { file: 'f' }, columns: [1, 2] },
+    // A field of the person's own is no column of the file: its name.
+    { role: 'rep', slot: 'obs', key: 'My types', modality: null, from: { own: 'd' }, columns: null },
   ]), [
     'layers[\'counts\'] (stored in the file)', 'raw.X (stored in the file)', 'var[\'highly_variable\'] (computed)',
     'gene families mt, ribo by var_names', 'obs/total_counts_2 (computed)',
+    'obsm[\'X_pca\'], columns 0 to 49 (stored in the file)', 'obsm[\'spatial\'], column 1 (stored in the file)', 'My types (your field)',
   ]);
   // An input named by an option the recipe records is said in that option's row, after the option's value: one row
   // for the groups, and the graph, whose option the recipe does not record, a row of its own.
@@ -722,6 +832,11 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
   assert.deepEqual(groups.slice(1, 3), [
     { name: 'Groups', value: 'clusters; obs[\'clusters\'] (stored in the file)' }, { name: 'Neighbor graph', value: 'obsp[\'connectivities\'] (computed)' },
   ]);
+  const byOwn = recipeRows({
+    method: 'paga', params: { groups: 'My types' }, scope: { cells: null, n: 3 }, seed: null, keys: {},
+    inputs: [{ role: 'groups', slot: 'obs', key: 'My types', modality: null, from: { own: 'd' }, columns: null }],
+  });
+  assert.deepEqual(byOwn[1], { name: 'Groups', value: 'My types (your field)' }, 'said once');
   // An input that read nothing says what the run took instead, in the words of its kind: a gene selection of no
   // column every gene, a labeling of no field every cell together (QC flags with no sample field, its Per sample
   // on); a kind that always reads something has no such words, and a recipe that says otherwise is refused. An input
@@ -735,7 +850,7 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
   assert.equal(nothingRead('pca', 'mask', 'var'), 'every gene');
   assert.equal(nothingRead('qc-flags', 'groups', 'obs'), 'every cell together');
   assert.equal(nothingRead('batch-mixing', 'labels', 'obs'), 'no cell types');
-  assert.equal(nothingRead('condition-enrichment', 'covariate', 'obs'), 'no covariate');
+  assert.equal(nothingRead('condition-enrichment', 'covariates', 'obs'), 'no field');
   assert.throws(() => nothingRead('neighbors', 'rep', 'obsm'), { code: 'recipe-input-reads' });
   // A gene list is its option's value: its input, in that option's row, says what its genes were found by, the axis's
   // index (no column of names named, the usual) or a column.
@@ -757,11 +872,16 @@ const elementNamed = name => {
   const [modality, slot] = name.slice(0, at).includes(':') ? name.slice(0, at).split(':') : [null, name.slice(0, at)];
   return { slot, modality, key: name.slice(at + 1) };
 };
-/** The keys in use, by `takenKeys` from lists of named elements: the file's, and the computed ones each with its result. */
+/**
+ * The keys in use, by `takenKeys` from lists of named elements: the file's, and the computed ones each with its method
+ * and its result (`leiden/result-a`; `same-run/leiden/result-a`, one an earlier step of the run that asks makes).
+ */
 const taken = (file = [], computed = {}) => takenKeys({
   stored: (slot, modality) => file.map(elementNamed).filter(element => element.slot === slot && element.modality === modality).map(element => element.key),
-  computed: (slot, modality) => Object.entries(computed).map(([name, result]) => ({ ...elementNamed(name), result }))
-    .filter(element => element.slot === slot && element.modality === modality),
+  holders: Object.entries(computed).map(([name, holder]) => {
+    const [id, method, run] = holder.split('/').reverse();
+    return { id, method, elements: [elementNamed(name)], sameRun: run === 'same-run' };
+  }),
 });
 /**
  * The keys of a run of `options`: decided at the step's params, with the recipe's over them where the method writes a
@@ -789,9 +909,42 @@ test('what a method\'s recipe stands for is named as its authors name it: scanpy
   assert.equal(nameOf('qc-flags'), paper.words, 'a paper is named by its name');
 });
 
+test('a method that writes a table by the labeling it read: its kernel gives the columns, and the element the store keeps names the categories as the run read them', async () => {
+  const columns = [
+    { name: 'source', kind: 'labels', codes: Int32Array.of(1, 0) },
+    { name: 'target', kind: 'labels', codes: Int32Array.of(0, 0) },
+    { name: 'ligand_complex', kind: 'text', codes: Int32Array.of(0, 1), texts: ['CCL5', 'MIF'] },
+    { name: 'magnitude_rank', kind: 'numbers', values: Float64Array.of(0.01, 1) },
+  ];
+  const method = plantedScale({
+    id: 'example-pairs', family: 'ligand-receptor', scanpy: null, reference: () => ({ package: 'liana', function: 'mt.rank_aggregate' }), writes: 'uns example_res',
+    options: [{ key: 'groups', kind: 'labeling', automatic: 'identity', label: 'Cell types', default: null, scanpy: null, defaultText: 'A cell type field', help: 'The cell types.' }],
+    inputs: [{ role: 'groups', kind: 'labeling', option: 'groups', none: null }],
+    outputs: [{ role: 'pairs', structure: 'uns.table', final: true }],
+    name: { form: 'named', base: () => 'example_res', keys: base => ({ pairs: base }) },
+    kernel: { ...LEIDEN.kernel, elements: () => ({ pairs: { table: { columns } } }) },
+    describe: () => 'Computed pairs', sentence: () => 'Computed pairs',
+  });
+  assert.deepEqual([referenceName(referenceOf(method, method.options.defaults())), referenceCall(referenceOf(method, method.options.defaults()))], ['LIANA', 'li.mt.rank_aggregate']);
+  // Left to Automatic, it is by the cell types: before a clustering, whatever the file's order, and never by a sample.
+  const field = key => ({ key, kind: 'category', categories: ['a', 'b'] });
+  const automatic = method.options.entry('groups').automatic;
+  assert.equal(automaticLabelingKey({ obsData: { fields: ['sample', 'leiden', 'majority_voting', 'cell_type'].map(field) } }, automatic), 'cell_type');
+  assert.equal(automaticLabelingKey({ obsData: { fields: ['sample', 'leiden', 'majority_voting'].map(field) } }, automatic), 'majority_voting');
+  assert.equal(automaticLabelingKey({ obsData: { fields: [] } }, automatic), null);
+  const made = { resolved: { params: method.options.defaults() }, keys: { pairs: 'liana_res' }, inputs: { groups: { key: 'cell_type' } }, filled: { groups: { codes: { categories: ['B', 'T'] } } }, modality: null };
+  const [element] = elementsOf(method, made);
+  assert.deepEqual(element, { slot: 'uns', key: 'liana_res', modality: null, role: 'final', table: { columns }, labeling: { key: 'cell_type', categories: ['B', 'T'] } });
+  const store = createComputedStore({ identity: null, opening: 'planted-table' });
+  const { write } = await store.claim('0'.repeat(64), '');
+  const { form, about } = await store.put(write, element);
+  assert.deepEqual([form, about.labels, about.groups, about.categories], ['table', ['source', 'target'], 'cell_type', ['B', 'T']]);
+  await store.close();
+});
+
 test('the name and keys of a result: scanpy\'s keys, a file\'s key never replaced, a computed one replaced or kept', () => {
   // The usual names, as scanpy writes them.
-  assert.deepEqual(keysFor(NEIGHBORS, {}, taken()), { refusal: null, name: 'neighbors', keys: { distances: 'distances', connectivities: 'connectivities', neighbors: 'neighbors' }, replaces: [], renamed: [] });
+  assert.deepEqual(keysFor(NEIGHBORS, {}, taken()), { refusal: null, name: 'neighbors', keys: { distances: 'distances', connectivities: 'connectivities', neighbors: 'neighbors' }, replaces: [], renamed: [], beside: null });
   assert.deepEqual(keysFor(NEIGHBORS, { key_added: 'near' }, taken()).keys, { distances: 'near_distances', connectivities: 'near_connectivities', neighbors: 'near' });
   assert.deepEqual(keysFor(NEIGHBORS, { key_added: 'neighbors' }, taken()).keys, { distances: 'neighbors_distances', connectivities: 'neighbors_connectivities', neighbors: 'neighbors' }, 'a name given is a prefix, whatever it is: scanpy\'s key_added');
   assert.deepEqual(keysFor(UMAP, {}, taken()).keys, { embedding: 'X_umap', umap: 'umap' });
@@ -812,25 +965,51 @@ test('the name and keys of a result: scanpy\'s keys, a file\'s key never replace
   assert.equal(keysFor(LEIDEN, { key_added: 'a/b' }, taken()).reason, 'not-portable');
 
   // Among computed keys the person says: replace (each mounted element under a key it writes), or keep both.
-  const computed = { 'obs/leiden': 'result-a', 'uns/leiden': 'result-a', 'obs/leiden_2': 'result-b' };
+  const computed = { 'obs/leiden': 'leiden/result-a', 'uns/leiden': 'leiden/result-a', 'obs/leiden_2': 'leiden/result-b' };
   assert.deepEqual(keysFor(LEIDEN, {}, taken([], computed)), {
     refusal: null, name: 'leiden', keys: { labels: 'leiden', leiden: 'leiden' },
-    replaces: [{ slot: 'obs', key: 'leiden', modality: null, result: 'result-a' }, { slot: 'uns', key: 'leiden', modality: null, result: 'result-a' }], renamed: [],
+    replaces: [{ slot: 'obs', key: 'leiden', modality: null, result: 'result-a' }, { slot: 'uns', key: 'leiden', modality: null, result: 'result-a' }], renamed: [], beside: null,
   });
-  assert.deepEqual(keysFor(LEIDEN, { if_exists: 'keep' }, taken([], computed)), { refusal: null, name: 'leiden_3', keys: { labels: 'leiden_3', leiden: 'leiden_3' }, replaces: [], renamed: [] });
+  assert.deepEqual(keysFor(LEIDEN, { if_exists: 'keep' }, taken([], computed)), { refusal: null, name: 'leiden_3', keys: { labels: 'leiden_3', leiden: 'leiden_3' }, replaces: [], renamed: [], beside: null });
   assert.equal(keysFor(LEIDEN, { key_added: 'leiden', if_exists: 'keep' }, taken([], computed)).name, 'leiden_3');
   // A step run again on a file that stores the usual key replaces what it made there, and does not add another.
-  const onFile = taken(['obs/leiden'], { 'obs/leiden_2': 'result-b', 'uns/leiden_2': 'result-b' });
+  const onFile = taken(['obs/leiden'], { 'obs/leiden_2': 'leiden/result-b', 'uns/leiden_2': 'leiden/result-b' });
   assert.deepEqual(keysFor(LEIDEN, {}, onFile).replaces, [{ slot: 'obs', key: 'leiden_2', modality: null, result: 'result-b' }, { slot: 'uns', key: 'leiden_2', modality: null, result: 'result-b' }]);
   assert.equal(keysFor(LEIDEN, { if_exists: 'keep' }, onFile).name, 'leiden_3');
   // One key of several taken: only that element is replaced.
-  assert.deepEqual(keysFor(NEIGHBORS, {}, taken([], { 'obsp/distances': 'result-c' })).replaces, [{ slot: 'obsp', key: 'distances', modality: null, result: 'result-c' }]);
+  assert.deepEqual(keysFor(NEIGHBORS, {}, taken([], { 'obsp/distances': 'neighbors/result-c' })).replaces, [{ slot: 'obsp', key: 'distances', modality: null, result: 'result-c' }]);
+});
+
+test('a computed result gives its keys to its own method alone: another method under its name is numbered, usual or given, and says whose the name is', () => {
+  // Neighbors and Leiden given one name both write uns[<name>]: the graph stays, whole, and the clusters take the next number.
+  const near = { 'obsp/x_distances': 'neighbors/result-n', 'obsp/x_connectivities': 'neighbors/result-n', 'uns/x': 'neighbors/result-n' };
+  const clusters = { 'obs/x_2': 'leiden/result-l', 'uns/x_2': 'leiden/result-l' };
+  assert.deepEqual(keysFor(LEIDEN, { key_added: 'x' }, taken([], near)), {
+    refusal: null, name: 'x_2', keys: { labels: 'x_2', leiden: 'x_2' }, replaces: [], renamed: [], beside: { slot: 'uns', key: 'x', modality: null, method: 'neighbors', number: 2 },
+  });
+  // Each run again finds its own result and takes its place, whatever stands under the other's number.
+  const both = taken([], { ...near, ...clusters });
+  const leidenAgain = keysFor(LEIDEN, { key_added: 'x' }, both);
+  assert.deepEqual([leidenAgain.name, leidenAgain.replaces.map(each => each.result)], ['x_2', ['result-l', 'result-l']]);
+  const neighborsAgain = keysFor(NEIGHBORS, { key_added: 'x' }, both);
+  assert.deepEqual([neighborsAgain.name, neighborsAgain.beside, new Set(neighborsAgain.replaces.map(each => each.result))], ['x', null, new Set(['result-n'])]);
+  assert.equal(keysFor(LEIDEN, { key_added: 'x', if_exists: 'keep' }, both).name, 'x_3', 'kept, both of them stay');
+  // The usual name too, past the file's keys as well, and a set of fixed keys whole.
+  const usual = keysFor(LEIDEN, {}, taken(['obs/leiden'], { 'uns/leiden_2': 'neighbors/result-n' }));
+  assert.deepEqual([usual.name, usual.beside], ['leiden_3', { slot: 'uns', key: 'leiden_2', modality: null, method: 'neighbors', number: 3 }]);
+  const example = defineExample(EXAMPLE_SPEC);
+  const set = keysFor(example, {}, taken([], { 'obsm/X_example': 'pushed/result-p' }));
+  assert.deepEqual([set.name, set.keys, set.replaces, set.beside.method], [null, { 'pct.20': 'pct_top_20_2', embedding: 'X_example_2' }, [], 'pushed']);
+  // What an earlier step of the same run makes is what the run reads: never replaced by a later one, of its own method either.
+  assert.equal(keysFor(LEIDEN, {}, taken([], { 'obs/leiden': 'same-run/leiden/result-o', 'uns/leiden': 'same-run/leiden/result-o' })).name, 'leiden_2');
+  // A given name the file stores is refused with one that nothing holds, computed or stored.
+  assert.equal(keysFor(LEIDEN, { key_added: 'cell_type' }, taken(['obs/cell_type'], { 'obs/cell_type_2': 'leiden/result-l', 'uns/cell_type_3': 'neighbors/result-n' })).free, 'cell_type_4');
 });
 
 test('a set of fixed keys is numbered as one over every key the method can write, a modality\'s keys are its own, and names are compared as folders', () => {
-  const example = defineMethod(EXAMPLE_SPEC);
+  const example = defineExample(EXAMPLE_SPEC);
   // One number for the whole set: a key of any output the method can write moves every key, whichever options run.
-  assert.deepEqual(keysFor(example, {}, taken()), { refusal: null, name: null, keys: { 'pct.20': 'pct_top_20', embedding: 'X_example' }, replaces: [], renamed: [] });
+  assert.deepEqual(keysFor(example, {}, taken()), { refusal: null, name: null, keys: { 'pct.20': 'pct_top_20', embedding: 'X_example' }, replaces: [], renamed: [], beside: null });
   for (const percentTop of [['20'], ['20', '50'], ['50']]) {
     const decided = keysFor(example, { percent_top: percentTop }, taken(['obs/pct_top_50']));
     assert.deepEqual(decided.keys, Object.fromEntries([...percentTop.map(value => [`pct.${value}`, `pct_top_${value}_2`]), ['embedding', 'X_example_2']]), `percent_top ${percentTop}: a key it does not write this time still moves the set`);
@@ -849,7 +1028,7 @@ test('a set of fixed keys is numbered as one over every key the method can write
   assert.deepEqual(sized.renamed, [{ slot: 'uns', key: 'rna_cell_type_sizes', modality: null, from: 'rna:cell_type_sizes' }]);
   const again = keysFor(example, { groupby: 'rna:cell_type', with_extra: true }, taken(['uns/rna_cell_type_sizes']));
   assert.deepEqual([again.keys.sizes, again.keys.embedding, again.renamed[0].from], ['rna_cell_type_sizes_2', 'X_example_2', 'rna:cell_type_sizes_2'], 'the portable key is the one the file holds, and moves the set');
-  const lineagesOf = lineages => defineMethod({ ...EXAMPLE_SPEC, kernel: { ...EXAMPLE_SPEC.kernel, resolve: params => {
+  const lineagesOf = lineages => defineExample({ ...EXAMPLE_SPEC, kernel: { ...EXAMPLE_SPEC.kernel, resolve: params => {
     const resolved = EXAMPLE_SPEC.kernel.resolve(params);
     return { ...resolved, params: { ...resolved.params, lineages } };
   } } });
@@ -876,12 +1055,12 @@ test('a set of fixed keys is numbered as one over every key the method can write
   assert.equal(keysFor(example, {}, taken(['rna:obs/pct_top_20']), rna).keys['pct.20'], 'pct_top_20_2');
   assert.equal(keysFor(example, {}, taken(['obs/rna:pct_top_20']), rna).keys['pct.20'], 'pct_top_20_2');
   assert.equal(keysFor(example, {}, taken(['obs/rna:pct_top_20'])).keys['pct.20'], 'pct_top_20', 'a dataset of one modality has no global column of a modality');
-  assert.deepEqual(keysFor(example, {}, taken([], { 'rna:obsm/X_example': 'result-r' }), rna).replaces, [{ slot: 'obsm', key: 'X_example', modality: 'rna', result: 'result-r' }]);
-  assert.deepEqual(keysFor(example, {}, taken([], { 'rna:obsm/X_example': 'result-r' })).replaces, [], 'the global result is not the modality\'s');
-  assert.deepEqual(keysFor(NEIGHBORS, {}, taken([], { 'obsp/distances': 'result-c' }), rna).replaces, [{ slot: 'obsp', key: 'distances', modality: null, result: 'result-c' }], 'no modality has a graph of its own');
+  assert.deepEqual(keysFor(example, {}, taken([], { 'rna:obsm/X_example': 'example-set/result-r' }), rna).replaces, [{ slot: 'obsm', key: 'X_example', modality: 'rna', result: 'result-r' }]);
+  assert.deepEqual(keysFor(example, {}, taken([], { 'rna:obsm/X_example': 'example-set/result-r' })).replaces, [], 'the global result is not the modality\'s');
+  assert.deepEqual(keysFor(NEIGHBORS, {}, taken([], { 'obsp/distances': 'neighbors/result-c' }), rna).replaces, [{ slot: 'obsp', key: 'distances', modality: null, result: 'result-c' }], 'no modality has a graph of its own');
 
   // A gene selection of a run on raw.X is raw's: its key moves past raw.var's stored column, not past var's.
-  const selecting = defineMethod({
+  const selecting = defineExample({
     ...EXAMPLE_SPEC, id: 'example-selection',
     outputs: [...EXAMPLE_SPEC.outputs, { role: 'hv', structure: 'var.selection', final: true }],
     name: { form: 'set', keys: { ...EXAMPLE_SPEC.name.keys, hv: 'highly_variable' } },
@@ -891,17 +1070,20 @@ test('a set of fixed keys is numbered as one over every key the method can write
   assert.equal(keysFor(selecting, {}, taken(['raw.var/highly_variable']), raw).keys.hv, 'highly_variable_2');
   assert.equal(keysFor(selecting, {}, taken(['var/highly_variable']), raw).keys.hv, 'highly_variable');
   assert.equal(keysFor(selecting, {}, taken(['raw.var/highly_variable'])).keys.hv, 'highly_variable', 'a run on X writes var, which raw.var does not hold');
-  assert.deepEqual(keysFor(selecting, {}, taken([], { 'raw.var/highly_variable': 'result-raw' }), raw).replaces.map(element => [element.slot, element.result]), [['raw.var', 'result-raw']]);
+  assert.deepEqual(keysFor(selecting, {}, taken([], { 'raw.var/highly_variable': 'example-selection/result-raw' }), raw).replaces.map(element => [element.slot, element.result]), [['raw.var', 'result-raw']]);
 
   // Names are compared as a file system compares them: letter case and Unicode form are one folder.
   assert.equal(keysFor(LEIDEN, {}, taken(['obs/Leiden'])).name, 'leiden_2');
   const heldCased = keysFor(LEIDEN, { key_added: 'Cell_Type' }, taken(['obs/cell_type']));
   assert.deepEqual([heldCased.reason, heldCased.free], ['held', 'Cell_Type_2']);
   assert.equal(keysFor(LEIDEN, { key_added: 'café' }, taken(['uns/café'])).reason, 'held', 'one name in two Unicode forms');
-  // Two computed keys of one slot that fold to one are kept apart: the usual name moves past a computed
+  // Two computed keys of one slot that fold to one are kept apart: a name, usual or given, moves past a computed
   // element spelled otherwise, and replaces only one under its own key.
-  const mine = taken([], { 'obs/Leiden': 'result-given', 'uns/Leiden': 'result-given' });
-  assert.deepEqual(keysFor(LEIDEN, {}, mine), { refusal: null, name: 'leiden_2', keys: { labels: 'leiden_2', leiden: 'leiden_2' }, replaces: [], renamed: [] });
+  const mine = taken([], { 'obs/Leiden': 'leiden/result-given', 'uns/Leiden': 'leiden/result-given' });
+  for (const asked of [{}, { key_added: 'leiden' }]) {
+    const moved = keysFor(LEIDEN, asked, mine);
+    assert.deepEqual([moved.name, moved.replaces, moved.beside.key], ['leiden_2', [], 'Leiden']);
+  }
   assert.deepEqual(keysFor(LEIDEN, { key_added: 'Leiden' }, mine).replaces.map(element => element.result), ['result-given', 'result-given']);
 });
 
@@ -915,14 +1097,14 @@ test('a computed result never takes a name Cellucid or anndata writes for itself
     ['_index', 'frame-index'],
   ]) assert.equal(keysFor(LEIDEN, { key_added: given }, taken()).reason, reason, given);
   // A usual name skips a number whose keys hit one.
-  const reservedRecord = defineMethod({ ...EXAMPLE_SPEC, name: { form: 'set', keys: { ...EXAMPLE_SPEC.name.keys, extra: 'cellucid' } } });
+  const reservedRecord = defineExample({ ...EXAMPLE_SPEC, name: { form: 'set', keys: { ...EXAMPLE_SPEC.name.keys, extra: 'cellucid' } } });
   assert.deepEqual(keysFor(reservedRecord, { with_extra: true }, taken()).keys, { 'pct.20': 'pct_top_20_2', embedding: 'X_example_2', extra: 'cellucid_2', sizes: 'sample_sizes_2', 'trend.0': 'trend_all_2' });
   // A key that does not move with the number, or a reserved start every number keeps, would never free:
   // the method is refused by name instead of numbering for ever.
   const fixed = { ...LEIDEN, name: { form: 'named', base: () => 'leiden', keys: () => ({ labels: 'fixed', leiden: 'fixed_record' }) } };
   assert.throws(() => keysFor(fixed, {}, taken(['obs/fixed'])), { code: 'name-keys-every-number' });
   assert.deepEqual(keysFor(fixed, {}, taken()).keys, { labels: 'fixed', leiden: 'fixed_record' }, 'nothing blocks it: nothing to number');
-  const highlighted = defineMethod({ ...EXAMPLE_SPEC, name: { form: 'set', keys: { ...EXAMPLE_SPEC.name.keys, pct: value => `cellucid_highlight__${value}` } } });
+  const highlighted = defineExample({ ...EXAMPLE_SPEC, name: { form: 'set', keys: { ...EXAMPLE_SPEC.name.keys, pct: value => `cellucid_highlight__${value}` } } });
   assert.throws(() => keysFor(highlighted, {}, taken()), { code: 'name-keys-every-number' });
 
   // The rule itself: every slot has its reserved names; the frame's own index is one in a frame's slot only.
@@ -932,7 +1114,8 @@ test('a computed result never takes a name Cellucid or anndata writes for itself
   assert.equal(computedKeyRefusal('raw.var', 'CELLUCID_GENE_SET__T').code, 'reserved-prefix');
   assert.equal(computedKeyRefusal('varm', 'cellucid_prefix_counts').code, 'reserved');
   assert.equal(computedKeyRefusal('raw.varm', 'cellucid_prefix_counts'), null, 'raw has no prefix counts');
-  assert.throws(() => computedKeyRefusal('layers', 'counts'), TypeError);
+  assert.equal(computedKeyRefusal('layers', 'decontXcounts'), null);
+  assert.throws(() => computedKeyRefusal('varp', 'corr'), TypeError);
   assert.equal(folderKey('café'), folderKey('CAFÉ'));
   assert.notEqual(folderKey('leiden'), folderKey('leiden_2'));
 });
@@ -1042,7 +1225,7 @@ test('a run\'s chain: a method that needs another reads its arrays where they li
 
 test('a second part made from what the first made: each step at the params made of the first part\'s reads, the page\'s arrays at their length, never more than laid out', () => {
   const scrublet = methodOf('scrublet');
-  const shape = { cells: 40, labelings: { samples: { key: 'sample', categories: 2 } }, expression: { genes: 30, holdsCounts: true }, sized: { scope: 40, cells: [25, 15] } };
+  const shape = { cells: 40, labelings: { samples: { key: 'sample', categories: 2 } }, expression: { genes: 30, holdsCounts: true }, sized: { cells: [25, 15] } };
   const resolved = scrublet.kernel.resolve({ ...scrublet.options.defaults(), batch_key: 'sample' }, shape);
   const { steps, methods: [own] } = runChain([{ method: scrublet, resolved, shape, passes: { matrix: { cut: { integers: {}, plan: {} }, rows: 40, permuted: false, genes: null } } }]);
   assert.equal(own.part, 4);
@@ -1066,6 +1249,17 @@ test('a second part made from what the first made: each step at the params made 
   // A chain that names an input of its first part as made from it is refused where it is planned.
   const firstPartInput = { ...scrublet, kernel: { ...scrublet.kernel, chain: (...args) => ({ ...scrublet.kernel.chain(...args), second: { inputs: [{ step: 1, input: 'groupOf' }], make: () => ({}) } }) } };
   assert.throws(() => runChain([{ method: firstPartInput, resolved, shape, passes: { matrix: { cut: { integers: {}, plan: {} }, rows: 40, permuted: false, genes: null } } }]), { code: 'part-input-step' });
+});
+
+test('x-category-of: a category\'s label says which parameter names its field, changes no value, and no tool carries it', () => {
+  assertActionSchema({ type: ['string', 'null'], 'x-category-of': 'groupBy' }, 'p');
+  for (const wrong of [{ type: 'array', items: { type: 'string' }, 'x-category-of': 'groupBy' }, { type: 'string', 'x-category-of': '' }, { type: 'string', 'x-category-of': true }]) {
+    assert.throws(() => assertActionSchema(wrong, 'p'), { code: 'schema-x-category-of' });
+  }
+  assert.deepEqual(actionParamsShape({ type: 'string', minLength: 1, 'x-category-of': 'groupBy' }), { type: 'string', minLength: 1 }, 'no new version of a parameter');
+  const markers = getActionCatalog().get('analysis.markers.set');
+  assert.equal(JSON.stringify(markers.params).includes('x-category-of'), true);
+  assert.equal(JSON.stringify(mcpToolOf({ ...markers, tool: 'analysis_markers_set' })).includes('x-category-of'), false);
 });
 
 test('x-array: a string that names an array says its slot, changes no value, and follows the keys a replay made', () => {
@@ -1137,7 +1331,7 @@ test('x-array: a string that names an array says its slot, changes no value, and
   const throughState = { params: { type: 'object', properties: {} }, names: () => [{ slot: 'var', key: 'hv', modality: 'rna' }] };
   assert.deepEqual(arraysNamed(throughState, {}), [{ slot: 'var', key: 'hv', modality: 'rna' }]);
 
-  // The options every method has carry their words for people (`x-doc`), and no tool carries them.
+  // The options methods share carry their words for people (`x-doc`), and no tool carries them.
   for (const key of ['cells', 'key_added', 'if_exists', 'show']) {
     const param = leiden.params.properties[key];
     assert.ok(typeof param['x-doc'] === 'string' && param['x-doc'].length > 40 && param.description === undefined, key);
@@ -1161,7 +1355,18 @@ test('x-array: a string that names an array says its slot, changes no value, and
   assert.deepEqual(actionParamsShape({ type: 'integer', default: 2, 'x-tool': false }), { type: 'integer', default: 2 });
   assert.throws(() => assertActionSchema({ type: 'integer', 'x-tool': false }, 'p'), { code: 'schema-x-tool' });
   assert.throws(() => assertActionSchema({ type: 'integer', default: 2, 'x-tool': true }, 'p'), { code: 'schema-x-tool' });
+  // One of an option's forms may be left out of the tool alone: a file's bytes, which a package sends and an agent has no way to.
+  const model = catalog.get('compute.celltypist');
+  const forms = property => property.oneOf.map(form => Object.keys(form.properties ?? {}).join());
+  assert.equal(forms(model.params.properties.model).includes('file,content'), true);
+  assert.equal(forms(mcpToolOf({ ...model, tool: 'compute_celltypist' }).inputSchema.properties.model).includes('file,content'), false);
   assert.throws(() => assertActionSchema({ type: 'boolean', description: 'a', 'x-doc': 'b' }, 'p'), { code: 'schema-x-doc' });
+  // Every parameter that names a dataset says so, for the server that asks about a path (`x-dataset`); no new version either.
+  assert.deepEqual([catalog.get('compute.ingest').params.properties.reference, catalog.get('dataset.open').params.properties.name].map(each => each['x-dataset']), [true, true]);
+  assert.deepEqual(actionParamsShape({ type: 'string', 'x-dataset': true }), { type: 'string' });
+  for (const wrong of [{ type: 'integer', 'x-dataset': true }, { type: 'string', 'x-dataset': false }]) {
+    assert.throws(() => assertActionSchema(wrong, 'p'), { code: 'schema-x-dataset' });
+  }
   // A definition whose schema the catalog checks may carry it (a string alone).
   assert.doesNotThrow(() => defineAction({
     type: 'example.named', title: 'An example', summary: 'x', group: 'Example', reads: [], effect: 'view', touches: ['settings'],
@@ -1169,9 +1374,9 @@ test('x-array: a string that names an array says its slot, changes no value, and
   }));
 });
 
-test('generic code reads a method\'s declaration, never its name: the cells\' totals a median is taken over, and the layout Compute one offers', () => {
+test('generic code reads a method\'s declaration, never its name: the cells\' totals a median is taken over, and the layout Make a UMAP offers', () => {
   // A method of its own that sums each cell's counts and writes a layout, in another family than QC metrics' and UMAP's.
-  const totals = defineMethod({
+  const totals = defineExample({
     ...EXAMPLE_SPEC, id: 'example-totals',
     outputs: [...EXAMPLE_SPEC.outputs, { role: 'sums', structure: 'obs.numbers', final: true, cellTotals: true }],
     name: { form: 'set', keys: { ...EXAMPLE_SPEC.name.keys, sums: 'example_sums' } },
@@ -1181,16 +1386,58 @@ test('generic code reads a method\'s declaration, never its name: the cells\' to
     recipe: { method: totals.id, keys: { sums: 'example_sums' }, scope: { cells: null, n: 12 }, inputs: [{ role: 'matrix', slot: 'layers', key: 'counts', modality: null, from: { file: 'f' }, columns: null }] },
   };
   const methodsOf = id => (id === totals.id ? totals : methodOf(id));
-  assert.deepEqual(computedTotalsOf({ inputs: {}, results: [result] }, methodsOf), [{ key: 'example_sums', expression: 'layer:counts', modality: null, cells: 12 }]);
+  assert.deepEqual(computedTotalsOf({ inputs: {}, results: [result] }, methodsOf), [{ key: 'example_sums', expression: 'layer:counts', modality: null, cells: 12, divides: false }]);
   // Without the declaration the same column is no total.
-  assert.deepEqual(computedTotalsOf({ inputs: {}, results: [{ ...result, method: 'example-set' }] }, id => (id === 'example-set' ? defineMethod(EXAMPLE_SPEC) : methodOf(id))), []);
-  // The first method that writes a layout is what Compute one offers, in its family's row.
+  assert.deepEqual(computedTotalsOf({ inputs: {}, results: [{ ...result, method: 'example-set' }] }, id => (id === 'example-set' ? defineExample(EXAMPLE_SPEC) : methodOf(id))), []);
+  // The first method that writes a layout is what Make a UMAP offers, in its family's row.
   assert.deepEqual(layoutOfferOf([methodOf('leiden'), totals, ...METHODS]), { row: 'prepare', method: 'example-totals' });
   assert.deepEqual(layoutOfferOf(METHODS), { row: 'neighbors', method: 'umap' });
   // A total is one obs column, at most one of a method.
-  const refused = (outputs, words) => assert.throws(() => defineMethod({ ...EXAMPLE_SPEC, outputs, name: { form: 'set', keys: { ...EXAMPLE_SPEC.name.keys, sums: 's', more: 'm' } } }), words);
+  const refused = (outputs, words) => assert.throws(() => defineExample({ ...EXAMPLE_SPEC, outputs, name: { form: 'set', keys: { ...EXAMPLE_SPEC.name.keys, sums: 's', more: 'm', sure: 'c' } } }), words);
   refused([...EXAMPLE_SPEC.outputs, { role: 'sums', structure: 'var.numbers', final: true, cellTotals: true }], { code: 'output-cell-totals' });
+  // Or of a matrix the method makes, which is written whenever the total is.
+  for (const of of ['labels', 'nothing']) refused([...EXAMPLE_SPEC.outputs, { role: 'sums', structure: 'obs.numbers', final: true, cellTotals: of }], { code: 'output-cell-totals' });
+  for (const [structure, predicts] of [['obs.numbers', () => ({})], ['obs.labels', 'a model']]) refused([...EXAMPLE_SPEC.outputs, { role: 'sure', structure, final: true, predicts }], { code: 'output-predicts' });
+  for (const [structure, sureFrom] of [['obs.numbers', 1], ['obs.numbers', '0.5'], ['obs.labels', 0.5]]) refused([...EXAMPLE_SPEC.outputs, { role: 'sure', structure, final: true, sureFrom }], { code: 'output-sure-from' });
+  // Arrows, and nothing else, name the input whose embedding they are drawn on.
+  for (const [structure, drawnOn] of [['obsm.vectors', undefined], ['obsm.space', 'graph']]) refused([...EXAMPLE_SPEC.outputs, { role: 'sure', structure, final: true, ...(drawnOn === undefined ? {} : { drawnOn }) }], { code: 'output-drawn-on' });
+  refused([...EXAMPLE_SPEC.outputs, { role: 'sure', structure: 'obsm.vectors', final: true, drawnOn: 'matrix' }], { code: 'output-drawn-on-input' });
+  // Flags that mark cells to leave out name the whole number of the summary that counts them.
+  for (const [structure, marksOut] of [['obs.flags', 'nothing'], ['obs.labels', 'cells']]) refused([...EXAMPLE_SPEC.outputs, { role: 'sure', structure, final: true, marksOut }], { code: 'output-marks-out' });
+  // A labeling says whether its categories are numbers of one run or names, and nothing else does.
+  for (const [structure, groups] of [['obs.labels', undefined], ['obs.labels', 'letters'], ['obs.numbers', 'names']]) refused([...EXAMPLE_SPEC.outputs, { role: 'sure', structure, final: true, ...(groups === undefined ? {} : { groups }) }], { code: 'output-groups' });
   refused([...EXAMPLE_SPEC.outputs, { role: 'sums', structure: 'obs.numbers', final: true, cellTotals: true }, { role: 'more', structure: 'obs.numbers', final: true, cellTotals: true }], { code: 'outputs-cell-totals-one' });
+});
+
+test('a correction for batches says which one of its outputs the next steps read, and starts from no integrated latent space', () => {
+  const corrected = defineExample(EXAMPLE_CORRECTION_SPEC);
+  assert.deepEqual(corrected.outputs.map(output => output.mapped), ['replace']);
+  assert.deepEqual(corrected.inputs.map(input => input.uncorrected), [true, false]);
+  assert.deepEqual(defineExample(EXAMPLE_BATCH_GRAPH_SPEC).outputs.map(output => [output.role, output.mapped]), [['distances', null], ['connectivities', 'replace'], ['neighbors', null]]);
+  const refused = (spec, change, code) => assert.throws(() => defineExample({ ...spec, ...change }), { code });
+  const [latent] = EXAMPLE_CORRECTION_SPEC.outputs;
+  const [rep, batch] = EXAMPLE_CORRECTION_SPEC.inputs;
+  // Genes are ranked by a method that writes a selection or a ranking of them alone.
+  refused(EXAMPLE_CORRECTION_SPEC, { ranked: () => ({ flag: null, by: ['latent'], order: ['descending'] }) }, 'method-ranked-selection');
+  // One output every run writes, a latent space or a graph; a method of the family has it, whatever else it writes.
+  refused(EXAMPLE_CORRECTION_SPEC, { outputs: [{ ...latent, mapped: true }] }, 'output-mapped');
+  refused(EXAMPLE_CORRECTION_SPEC, { outputs: [{ ...latent, structure: 'obsm.embedding' }] }, 'output-mapped');
+  refused(EXAMPLE_CORRECTION_SPEC, { outputs: [{ ...latent, when: params => params.strength > 1, writtenWhen: 'it mixes' }] }, 'output-mapped');
+  refused(EXAMPLE_CORRECTION_SPEC, { outputs: [{ ...latent, mapped: undefined }] }, 'outputs-mapped-one');
+  refused(EXAMPLE_BATCH_GRAPH_SPEC, { outputs: [...EXAMPLE_BATCH_GRAPH_SPEC.outputs, { ...latent }] }, 'outputs-mapped-one');
+  // What it corrects is named by an option, and left to Automatic is no correction's result.
+  refused(EXAMPLE_CORRECTION_SPEC, { inputs: [{ ...rep, uncorrected: undefined }, batch] }, 'input-corrects-itself');
+  refused(EXAMPLE_CORRECTION_SPEC, { inputs: [{ ...rep, uncorrected: false }, batch] }, 'input-uncorrected');
+  refused(EXAMPLE_CORRECTION_SPEC, { inputs: [rep, { ...batch, uncorrected: true }] }, 'input-uncorrected');
+  // What it corrects for is one input of labels, which only a correction has.
+  refused(EXAMPLE_CORRECTION_SPEC, { inputs: [rep, { ...batch, batches: undefined }] }, 'input-batches-one');
+  refused(EXAMPLE_CORRECTION_SPEC, { inputs: [{ ...rep, batches: true }, batch] }, 'input-batches');
+  refused(EXAMPLE_SPEC, { inputs: EXAMPLE_SPEC.inputs.map((input, at) => (at === 0 ? { ...input, batches: true } : input)) }, 'input-batches');
+  refused(EXAMPLE_SPEC, { inputs: EXAMPLE_SPEC.inputs.map((input, at) => (at === 0 ? { ...input, testedBetween: 'condition' } : input)) }, 'input-tested-between');
+  // A batch is a field of categories: its numbers are read by a test of samples alone, which adjusts for them.
+  refused(EXAMPLE_CORRECTION_SPEC, { options: EXAMPLE_CORRECTION_SPEC.options.map(option => (option.key === 'batch_key' ? { ...option, numbers: true } : option)) }, 'input-numbers');
+  // Outside the family an input may be uncorrected too (what an integration is compared with).
+  assert.doesNotThrow(() => defineExample({ ...EXAMPLE_CORRECTION_SPEC, family: 'quality', inputs: [rep, { ...batch, batches: undefined }], outputs: [{ ...latent, mapped: undefined }] }));
 });
 
 test('what a method needs first is said once a maker, however many of its inputs one run of the maker fills', () => {

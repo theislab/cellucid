@@ -15,11 +15,13 @@
 import { notices } from '../../utils/notices.js';
 import { setControlAvailability } from '../utils/control-availability.js';
 import { bindDropZone } from './components/drop-zone.js';
+import { handFocus } from './core/kept-focus.js';
 import { createPressHold } from './core/press-hold.js';
 import { StyleManager } from '../../utils/style-manager.js';
 import { rgbToCss } from '../../data/palettes.js';
 import { pageFieldPalette } from '../registries/user-defined-fields.js';
-import { ICONS, bindDisclosure, createIconButton } from './components/controls.js';
+import { ICONS, bindDisclosure, createGroupSwatch, createIconButton } from './components/controls.js';
+import { fitNames } from './components/name-list.js';
 import { formatCount, formatCountOf, formatOpenCells, formatCompactCount } from '../../utils/format-units.js';
 import { FieldSource, OverlapStrategy, UNASSIGNED_LABEL } from '../utils/field-constants.js';
 import {
@@ -33,20 +35,16 @@ import {
 } from '../../data/categorical-storage-contract.js';
 import { renderCategoryBuilderDom } from './category-builder/dom.js';
 import { formatIntersectionLabel, renderIntersectionLabelInputs } from './category-builder/intersections.js';
-import {
-  announceKeyboardMove,
-  createKeyboardMove,
-  getKeyboardMoveInstructionsId
-} from './keyboard-move.js';
-import { requireObjectRecord } from '../../utils/exact-record.js';
+import { announceKeyboardMove } from './keyboard-move.js';
+import { bindRowReorder, createRowGrip } from './row-reorder.js';
+import { requireObjectRecord, requireMethod } from '../../utils/exact-record.js';
 import { getActions } from '../actions/index.js';
 import { dispatchFromControl, reportActionFailure } from '../actions/control-dispatch.js';
 import { ActionRefused } from '../actions/dispatcher.js';
 import { requireNewCategoryLabel, requireNewName } from '../actions/targets/fields.js';
-import { failureDetails, sayFailure } from '../../utils/errors.js';
+import { ContractError, failureDetails, failureSentence } from '../../utils/errors.js';
 import { isHexColor } from '../../utils/hex-color.js';
 import { openADatasetTo } from '../../words/no-dataset.js';
-import { createShape } from './components/shape.js';
 
 const DROP_MIME = 'application/x-highlight-page';
 
@@ -58,21 +56,6 @@ const INCOMPLETE_PAGES = 'Add a highlight page to start.';
 const INCOMPLETE_NAME = 'Name the new column.';
 const INCOMPLETE = new Set([INCOMPLETE_PAGES, INCOMPLETE_NAME]);
 
-/**
- * Every state event that can change what the preview describes.
- *
- * The preview is the only account a user gets of the column they are about to
- * create: the per-category counts, whether any cell is claimed twice, whether
- * any cell is claimed at all, and which overlap combinations exist. All four
- * are read from the highlight pages' group membership.
- *
- * `page:changed` announces only the page inventory — created, renamed,
- * recolored, switched, deleted. Adding a lasso to a page, disabling a group,
- * or clearing one announces `highlight:changed` instead. Listening to the first
- * alone would leave the preview describing the selection as it stood before the
- * user's most recent one, while the Create button stays enabled and the column
- * that appears does not match the numbers on screen.
- */
 /** Whether two `_previewInputs` describe the same cells. */
 function samePreviewInputs(left, right) {
   if (left === null || right === null) return false;
@@ -89,6 +72,21 @@ function samePreviewInputs(left, right) {
   return true;
 }
 
+/**
+ * Every state event that can change what the preview describes.
+ *
+ * The preview is the only account a user gets of the column they are about to
+ * create: the per-category counts, whether any cell is claimed twice, whether
+ * any cell is claimed at all, and which overlap combinations exist. All four
+ * are read from the highlight pages' group membership.
+ *
+ * `page:changed` announces only the page inventory — created, renamed,
+ * recolored, switched, deleted. Adding a lasso to a page, disabling a group,
+ * or clearing one announces `highlight:changed` instead. Listening to the first
+ * alone would leave the preview describing the selection as it stood before the
+ * user's most recent one, while the Create button stays enabled and the column
+ * that appears does not match the numbers on screen.
+ */
 export const PREVIEW_INVALIDATING_EVENTS = Object.freeze([
   'page:changed',
   'highlight:changed'
@@ -101,20 +99,13 @@ const STRATEGIES = new Set([
   OverlapStrategy.INTERSECTIONS
 ]);
 
-function requireMethod(owner, methodName, label) {
-  requireObjectRecord(owner, label);
-  if (typeof owner[methodName] !== 'function') {
-    throw new TypeError(`${label} must implement ${methodName}()`);
-  }
-}
-
 function requireIdentifier(value, label) {
   if (
     typeof value !== 'string'
     || value.length === 0
     || value !== value.trim()
   ) {
-    throw new TypeError(`${label} must be a non-empty trimmed string`);
+    throw new ContractError('category-builder-text', `${label} must be a non-empty trimmed string`);
   }
   return value;
 }
@@ -124,7 +115,7 @@ function requireCanonicalIndex(value, length, label) {
     typeof value !== 'string'
     || !/^(0|[1-9][0-9]*)$/.test(value)
   ) {
-    throw new TypeError(
+    throw new ContractError('category-builder-index',
       `${label} must be a canonical non-negative integer`
     );
   }
@@ -134,7 +125,7 @@ function requireCanonicalIndex(value, length, label) {
     || index < 0
     || index >= length
   ) {
-    throw new RangeError(`${label} is outside its exact inventory`);
+    throw Object.assign(new RangeError(`${label} is outside its exact inventory`), { code: 'category-builder-index-outside' });
   }
   return index;
 }
@@ -145,9 +136,9 @@ function requireCount(value, maximum, label) {
     || value < 0
     || value > maximum
   ) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `${label} must be an integer between 0 and ${maximum}`
-    );
+    ), { code: 'category-builder-count' });
   }
   return value;
 }
@@ -162,17 +153,17 @@ function requireHexColor(value, label) {
     typeof value !== 'string'
     || !isHexColor(value)
   ) {
-    throw new TypeError(`${label} must be an exact six-digit hex color`);
+    throw new ContractError('category-builder-color', `${label} must be an exact six-digit hex color`);
   }
   return value;
 }
 
 function requireError(value, label) {
   if (!(value instanceof Error)) {
-    throw new TypeError(`${label} must fail with an Error`);
+    throw new ContractError('category-builder-failure', `${label} must fail with an Error`);
   }
   if (typeof value.message !== 'string' || value.message.length === 0) {
-    throw new TypeError(`${label} Error must own a non-empty message`);
+    throw new ContractError('category-builder-failure', `${label} Error must own a non-empty message`);
   }
   return value;
 }
@@ -213,16 +204,16 @@ export class CategoryBuilder {
 
   init() {
     if (this._initialized) {
-      throw new Error('Category builder is already initialized');
+      throw Object.assign(new Error('Category builder is already initialized'), { code: 'category-builder-initialized-twice' });
     }
     if (this._container === null || typeof this._container !== 'object') {
-      throw new TypeError(
+      throw new ContractError('category-builder-element',
         'Category builder requires one document-owned HTMLElement'
       );
     }
     const ownerDocument = this._container.ownerDocument;
     if (ownerDocument === null || ownerDocument === undefined) {
-      throw new TypeError(
+      throw new ContractError('category-builder-element',
         'Category builder requires one document-owned HTMLElement'
       );
     }
@@ -232,7 +223,7 @@ export class CategoryBuilder {
       || view === undefined
       || !(this._container instanceof view.HTMLElement)
     ) {
-      throw new TypeError(
+      throw new ContractError('category-builder-element',
         'Category builder requires one document-owned HTMLElement'
       );
     }
@@ -248,7 +239,7 @@ export class CategoryBuilder {
       !Number.isSafeInteger(this._state.pointCount)
       || this._state.pointCount < 0
     ) {
-      throw new TypeError(
+      throw new ContractError('category-builder-point-count',
         'Category builder state requires a non-negative pointCount'
       );
     }
@@ -277,7 +268,7 @@ export class CategoryBuilder {
           () => holdForPress(() => this._resyncFromState())
         );
         if (typeof unsubscribe !== 'function') {
-          throw new TypeError(
+          throw new ContractError('category-builder-subscription',
             `Category builder "${eventName}" subscription must return an `
             + 'unsubscribe function'
           );
@@ -322,7 +313,7 @@ export class CategoryBuilder {
       || this._view === null
       || this._lifecycle === null
     ) {
-      throw new Error('Category builder is not initialized');
+      throw Object.assign(new Error('Category builder is not initialized'), { code: 'category-builder-not-initialized' });
     }
   }
 
@@ -356,7 +347,7 @@ export class CategoryBuilder {
 
   _requirePageInventory() {
     if (!Array.isArray(this._state.highlightPages)) {
-      throw new TypeError(
+      throw new ContractError('highlight-pages-list',
         'Category builder state highlightPages must be an array'
       );
     }
@@ -379,11 +370,11 @@ export class CategoryBuilder {
         `Highlight page ${pageIndex} name`
       );
       if (ids.has(pageId)) {
-        throw new Error(`Highlight page id "${pageId}" is duplicated`);
+        throw Object.assign(new Error(`Highlight page id "${pageId}" is duplicated`), { code: 'highlight-page-twice' });
       }
       ids.add(pageId);
       if (!Array.isArray(page.highlightedGroups)) {
-        throw new TypeError(
+        throw new ContractError('highlight-page-groups',
           `Highlight page "${pageId}" highlightedGroups must be an array`
         );
       }
@@ -397,9 +388,9 @@ export class CategoryBuilder {
       page => page.id === pageId
     );
     if (matches.length !== 1) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Highlight page "${pageId}" is not present exactly once`
-      );
+      ), { code: 'highlight-page-not-once' });
     }
     return matches[0];
   }
@@ -418,7 +409,7 @@ export class CategoryBuilder {
         const page = pagesById.get(droppedPage.pageId);
         if (page === undefined) return [];
         if (typeof droppedPage.label !== 'string') {
-          throw new TypeError(
+          throw new ContractError('category-builder-page-label',
             `Dropped page ${droppedIndex} label must be a string`
           );
         }
@@ -456,7 +447,7 @@ export class CategoryBuilder {
       !Number.isSafeInteger(this._state.pointCount)
       || this._state.pointCount < 0
     ) {
-      throw new TypeError(
+      throw new ContractError('category-builder-point-count',
         'Category builder state requires a non-negative pointCount'
       );
     }
@@ -555,13 +546,13 @@ export class CategoryBuilder {
       'input[name="overlap-strategy"]'
     );
     if (radios.length !== STRATEGIES.size) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Category builder must render every overlap strategy exactly once'
-      );
+      ), { code: 'category-builder-strategies-shown' });
     }
     radios.forEach(radio => {
       if (!(radio instanceof this._view.HTMLInputElement)) {
-        throw new TypeError(
+        throw new ContractError('category-builder-strategy-input',
           'Category builder overlap strategy controls must be inputs'
         );
       }
@@ -586,9 +577,9 @@ export class CategoryBuilder {
   _addPage(pageId) {
     this._assertInitialized();
     if (this._state.pointCount === 0) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Category builder is disabled until a dataset is loaded'
-      );
+      ), { code: 'category-builder-no-dataset' });
     }
     requireIdentifier(pageId, 'Dropped highlight page id');
     if (this._droppedPages.some((p) => p.pageId === pageId)) return;
@@ -610,10 +601,7 @@ export class CategoryBuilder {
   }
 
   /**
-   * Move one dropped page to another page's position.
-   *
-   * The pointer reorder and the keyboard reorder both land here, so neither
-   * input can drift into a different notion of what a reorder does.
+   * Move one dropped page to another page's position (`row-reorder.js`).
    */
   _movePage(fromIndex, toIndex) {
     this._assertInitialized();
@@ -625,18 +613,16 @@ export class CategoryBuilder {
       || fromIndex >= this._droppedPages.length
       || toIndex >= this._droppedPages.length
     ) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         'Category builder page move is outside its exact inventory'
-      );
+      ), { code: 'category-builder-page-move' });
     }
-    if (fromIndex === toIndex) return;
     const [moved] = this._droppedPages.splice(fromIndex, 1);
     requireObjectRecord(moved, 'Dragged page');
     this._droppedPages.splice(toIndex, 0, moved);
     this._renderDroppedItems();
     this._updatePreview(true);
     this._updateConfirmState();
-    return moved;
   }
 
   _announce(message) {
@@ -708,7 +694,7 @@ export class CategoryBuilder {
       // The page must be one of the inventory's.
       this._getPage(p.pageId);
       if (typeof p.label !== 'string') {
-        throw new TypeError(
+        throw new ContractError('category-builder-page-label',
           `Dropped page ${idx} label must be a string`
         );
       }
@@ -728,8 +714,6 @@ export class CategoryBuilder {
 
       const row = this._document.createElement('div');
       row.className = 'dropzone-item';
-      row.draggable = true;
-      row.dataset.idx = String(idx);
       row.setAttribute('role', 'listitem');
 
       const colorIndicator = this._document.createElement('span');
@@ -766,25 +750,7 @@ export class CategoryBuilder {
       );
       colorIndicator.appendChild(colorInput);
 
-      // The handle carried a `Drag to reorder` tooltip and nothing else: no
-      // role, no tab stop, no keys. It is the pick-up handle for the shared
-      // keyboard move grammar now, and still the pointer drag grip.
-      const handle = this._document.createElement('span');
-      handle.className = 'dropzone-item-handle';
-      handle.title = 'Drag to reorder';
-      handle.append(createShape('grip', this._document));
-      handle.setAttribute('role', 'button');
-      handle.setAttribute('tabindex', '0');
-      handle.setAttribute('aria-roledescription', 'movable category label');
-      handle.setAttribute(
-        'aria-label',
-        `Move ${p.label.trim().length > 0 ? p.label : p.originalName}`
-      );
-      handle.setAttribute(
-        'aria-describedby',
-        getKeyboardMoveInstructionsId(this._document)
-      );
-      handle.setAttribute('aria-keyshortcuts', 'Enter Space');
+      const handle = createRowGrip(this._document, 'category label', p.label.trim().length > 0 ? p.label : p.originalName);
 
       const input = this._document.createElement('input');
       input.type = 'text';
@@ -843,145 +809,13 @@ export class CategoryBuilder {
     });
 
     items.replaceChildren(fragment);
-    this._setupReordering(items);
-  }
-
-  _setupReordering(container) {
-    this._assertInitialized();
-    if (this._droppedItemsLifecycle === null) {
-      throw new Error(
-        'Category builder dropped-item lifecycle is unavailable'
-      );
-    }
-    const signal = this._droppedItemsLifecycle.signal;
-    let draggedIdx = null;
-
-    container.querySelectorAll('.dropzone-item').forEach((item) => {
-      this._bindHandleKeyboardMove(container, item, signal);
-
-      item.addEventListener('dragstart', (e) => {
-        draggedIdx = requireCanonicalIndex(
-          item.dataset.idx,
-          this._droppedPages.length,
-          'Dragged page index'
-        );
-        item.classList.add('dragging');
-        if (e.dataTransfer === null) {
-          throw new TypeError('Page dragstart requires DataTransfer');
-        }
-        e.dataTransfer.effectAllowed = 'move';
-      }, { signal });
-
-      item.addEventListener('dragend', () => {
-        draggedIdx = null;
-        item.classList.remove('dragging');
-        container.querySelectorAll('.dropzone-item').forEach((el) => el.classList.remove('drag-over'));
-      }, { signal });
-
-      item.addEventListener('dragover', (e) => {
-        e.preventDefault();
-        if (e.dataTransfer === null) {
-          throw new TypeError('Page dragover requires DataTransfer');
-        }
-        e.dataTransfer.dropEffect = 'move';
-      }, { signal });
-
-      item.addEventListener('dragenter', () => {
-        const targetIdx = requireCanonicalIndex(
-          item.dataset.idx,
-          this._droppedPages.length,
-          'Page drag target index'
-        );
-        if (draggedIdx !== null && draggedIdx !== targetIdx) {
-          item.classList.add('drag-over');
-        }
-      }, { signal });
-
-      item.addEventListener(
-        'dragleave',
-        () => item.classList.remove('drag-over'),
-        { signal }
-      );
-
-      item.addEventListener('drop', (e) => {
-        e.preventDefault();
-        item.classList.remove('drag-over');
-        const targetIdx = requireCanonicalIndex(
-          item.dataset.idx,
-          this._droppedPages.length,
-          'Page drop target index'
-        );
-        if (draggedIdx === null || draggedIdx === targetIdx) return;
-
-        const fromIdx = draggedIdx;
-        draggedIdx = null;
-        this._movePage(fromIdx, targetIdx);
-      }, { signal });
+    bindRowReorder({
+      container: items,
+      kind: 'category label',
+      nameAt: place => this._droppedPages[place].label,
+      move: (from, to) => this._movePage(from, to),
+      signal
     });
-  }
-
-  /**
-   * Give one row's grip the shared pick-up / aim / drop / cancel grammar.
-   *
-   * The aimed row is painted with `drag-over`, the same class the pointer path
-   * applies on `dragenter`, so both inputs show the identical destination.
-   */
-  _bindHandleKeyboardMove(container, item, signal) {
-    const handle = item.querySelector('.dropzone-item-handle');
-    if (!(handle instanceof this._view.HTMLElement)) {
-      throw new TypeError('Category builder row requires one move handle');
-    }
-    const sourceIndex = requireCanonicalIndex(
-      item.dataset.idx,
-      this._droppedPages.length,
-      'Movable page index'
-    );
-
-    const move = createKeyboardMove({
-      ownerDocument: this._document,
-      describeSource: () => this._droppedPages[sourceIndex].label,
-      listTargets: () => Array.from(
-        container.querySelectorAll('.dropzone-item')
-      ).flatMap((candidate) => {
-        const index = requireCanonicalIndex(
-          candidate.dataset.idx,
-          this._droppedPages.length,
-          'Page move destination index'
-        );
-        if (index === sourceIndex) return [];
-        return [{
-          element: candidate,
-          index,
-          label: `position ${index + 1}, ${this._droppedPages[index].label}`
-        }];
-      }),
-      onAim: (aimed, previous) => {
-        previous?.element.classList.remove('drag-over');
-        aimed?.element.classList.add('drag-over');
-      },
-      onCommit: (aimed) => {
-        const moved = this._movePage(sourceIndex, aimed.index);
-        this._announce(
-          `${moved.label} moved to position ${aimed.index + 1} `
-          + `of ${this._droppedPages.length}.`
-        );
-        const nextHandle = container.querySelector(
-          `.dropzone-item[data-idx="${aimed.index}"] .dropzone-item-handle`
-        );
-        nextHandle?.focus();
-      },
-      onPickStateChange: (picked) => {
-        item.classList.toggle('dragging', picked);
-      },
-      emptyMessage: 'There is no other category label to move this one past.'
-    });
-
-    handle.addEventListener(
-      'keydown',
-      (event) => { move.handleKeydown(event); },
-      { signal }
-    );
-    handle.addEventListener('blur', () => move.cancel(), { signal });
   }
 
   _getOverlapStrategy() {
@@ -990,12 +824,12 @@ export class CategoryBuilder {
       'input[name="overlap-strategy"]:checked'
     );
     if (!(radio instanceof this._view.HTMLInputElement)) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Category builder requires one selected overlap strategy'
-      );
+      ), { code: 'category-builder-strategy-unchosen' });
     }
     if (!STRATEGIES.has(radio.value)) {
-      throw new TypeError(
+      throw new ContractError('category-builder-strategy-unknown',
         `Category builder overlap strategy "${radio.value}" is unsupported`
       );
     }
@@ -1026,13 +860,13 @@ export class CategoryBuilder {
   _computePreview(overlapStrategy) {
     this._assertInitialized();
     if (!STRATEGIES.has(overlapStrategy)) {
-      throw new TypeError(
+      throw new ContractError('category-builder-strategy-unknown',
         `Category preview strategy "${overlapStrategy}" is unsupported`
       );
     }
     const pointCount = this._state.pointCount;
     if (!Number.isSafeInteger(pointCount) || pointCount < 1) {
-      throw new TypeError(
+      throw new ContractError('category-builder-point-count',
         'Category preview requires a positive loaded pointCount'
       );
     }
@@ -1054,7 +888,7 @@ export class CategoryBuilder {
           `Highlight page "${pageId}" group ${groupIndex}`
         );
         if (typeof group.enabled !== 'boolean') {
-          throw new TypeError(
+          throw new ContractError('highlight-group-enabled',
             `Highlight page "${pageId}" group ${groupIndex} requires exact enabled state`
           );
         }
@@ -1062,7 +896,7 @@ export class CategoryBuilder {
           !Array.isArray(group.cellIndices)
           && !(group.cellIndices instanceof Uint32Array)
         ) {
-          throw new TypeError(
+          throw new ContractError('highlight-group-cells',
             `Highlight page "${pageId}" group ${groupIndex} requires cell indices`
           );
         }
@@ -1101,7 +935,7 @@ export class CategoryBuilder {
       && strategy !== OverlapStrategy.FIRST
       && strategy !== OverlapStrategy.LAST
     ) {
-      throw new TypeError(
+      throw new ContractError('category-builder-strategy-unknown',
         `Category preview strategy "${strategy}" has no implementation`
       );
     }
@@ -1135,7 +969,7 @@ export class CategoryBuilder {
   _updatePreview(refreshIntersectionInputs) {
     this._assertInitialized();
     if (typeof refreshIntersectionInputs !== 'boolean') {
-      throw new TypeError(
+      throw new ContractError('category-builder-refresh-flag',
         'Category preview refreshIntersectionInputs must be exactly boolean'
       );
     }
@@ -1220,7 +1054,7 @@ export class CategoryBuilder {
 
     const addPreviewRow = ({ labelText, countValue, colorIndex, uncovered = false }) => {
       if (typeof labelText !== 'string') {
-        throw new TypeError('Preview category label must be a string');
+        throw new ContractError('category-preview-label', 'Preview category label must be a string');
       }
       requireCount(
         countValue,
@@ -1228,20 +1062,19 @@ export class CategoryBuilder {
         'Preview category count'
       );
       if (!Number.isSafeInteger(colorIndex) || colorIndex < 0) {
-        throw new TypeError(
+        throw new ContractError('category-preview-color',
           'Preview category color index must be a non-negative integer'
         );
       }
       if (typeof uncovered !== 'boolean') {
-        throw new TypeError(
+        throw new ContractError('category-preview-uncovered-flag',
           'Preview uncovered state must be exactly boolean'
         );
       }
       const item = this._document.createElement('div');
       item.className = uncovered ? 'preview-category uncovered' : 'preview-category';
 
-      const swatch = this._document.createElement('span');
-      swatch.className = 'preview-swatch';
+      const swatch = createGroupSwatch(null, this._document);
       swatches.push({ swatch, colorIndex });
 
       const label = this._document.createElement('span');
@@ -1260,7 +1093,7 @@ export class CategoryBuilder {
 
     const pageLabels = this._droppedPages.map((page, pageIndex) => {
       if (typeof page.label !== 'string') {
-        throw new TypeError(
+        throw new ContractError('category-builder-page-label',
           `Dropped page ${pageIndex} label must be a string`
         );
       }
@@ -1277,7 +1110,7 @@ export class CategoryBuilder {
 
     if (strategy === OverlapStrategy.OVERLAP_LABEL) {
       if (typeof overlapLabel.value !== 'string') {
-        throw new TypeError(
+        throw new ContractError('category-builder-label-input',
           'Category builder overlap label input must be a string'
         );
       }
@@ -1298,9 +1131,9 @@ export class CategoryBuilder {
           !Object.hasOwn(this._intersectionLabels, row.key)
           || typeof this._intersectionLabels[row.key] !== 'string'
         ) {
-          throw new Error(
+          throw Object.assign(new Error(
             `Intersection label ${row.key} is not initialized`
-          );
+          ), { code: 'category-builder-intersection-label' });
         }
         addPreviewRow({
           labelText: this._intersectionLabels[row.key].trim(),
@@ -1311,7 +1144,7 @@ export class CategoryBuilder {
     }
 
     if (typeof uncoveredLabel.value !== 'string') {
-      throw new TypeError(
+      throw new ContractError('category-builder-label-input',
         'Category builder uncovered label input must be a string'
       );
     }
@@ -1334,7 +1167,7 @@ export class CategoryBuilder {
     // The color each category takes: its page's, else the palette's of its place.
     const palette = pageFieldPalette(pageColors, Math.max(pageColors.length, ...swatches.map(({ colorIndex }) => colorIndex + 1)));
     for (const { swatch, colorIndex } of swatches) {
-      StyleManager.setVariable(swatch, '--preview-swatch-color', rgbToCss(palette[colorIndex]));
+      swatch.style.backgroundColor = rgbToCss(palette[colorIndex]);
     }
 
     const stats = this._document.createElement('div');
@@ -1346,12 +1179,13 @@ export class CategoryBuilder {
       : `Total: ${formatOpenCells(this._state.pointCount, this._state.cellIdentity?.nOriginal)} · ${formatCountOf(categoriesWrap.childElementCount - 1, 'category', 'categories')} + their ${kept} ones`;
 
     preview.replaceChildren(categoriesWrap, stats);
+    fitNames(categoriesWrap.querySelectorAll('.preview-label'));
     this._updateConfirmState();
   }
 
   _renderIntersectionLabelInputs(rows) {
     if (!Array.isArray(rows)) {
-      throw new TypeError('Intersection rows must be an array');
+      throw new ContractError('category-builder-intersections', 'Intersection rows must be an array');
     }
     const pageLabels = this._droppedPages.map((page, pageIndex) => {
       const label = requireIdentifier(
@@ -1402,7 +1236,7 @@ export class CategoryBuilder {
       !Number.isSafeInteger(this._state.pointCount)
       || this._state.pointCount < 0
     ) {
-      throw new TypeError(
+      throw new ContractError('category-builder-point-count',
         'Category builder state requires a non-negative pointCount'
       );
     }
@@ -1416,12 +1250,12 @@ export class CategoryBuilder {
     const fieldName = this._els.fieldName.value;
     if (fieldName.length === 0) return INCOMPLETE_NAME;
     if (!Array.isArray(this._state.getFields())) {
-      throw new TypeError(
+      throw new ContractError('category-builder-fields',
         'Category builder state.getFields() must return an array'
       );
     }
     // The one field-name rule, in the words the action refuses with
-    // (`requireNewName`: the writers' rule, `data/field-key.js` `validateFieldKey`).
+    // (`requireNewName`: the writers' rule, `data/field-key.js` `validateNewFieldKey`).
     try {
       requireNewName(this._state, FieldSource.OBS, fieldName);
     } catch (error) {
@@ -1494,7 +1328,7 @@ export class CategoryBuilder {
   _buildDraft() {
     const validationError = this._getDraftValidationError();
     if (validationError !== null) {
-      throw new Error(validationError);
+      throw Object.assign(new Error(validationError), { code: 'category-builder-invalid' });
     }
     const overlapStrategy = this._getOverlapStrategy();
     const intersectionLabels = {};
@@ -1569,7 +1403,7 @@ export class CategoryBuilder {
     const nameOf = new Map((this._state.highlightPages ?? []).map(page => [page.id, page.name]));
     const pages = draft.pages.map(entry => ({ page: nameOf.get(entry.pageId), label: entry.label }));
     if (pages.some(entry => typeof entry.page !== 'string')) {
-      throw new Error('A page of the new column was removed; add the pages again.');
+      throw Object.assign(new Error('A page of the new column was removed; add the pages again.'), { code: 'category-builder-page-removed' });
     }
     const intersectionLabels = Object.entries(draft.intersectionLabels).map(([key, label]) => ({
       pages: parseIntersectionKey(key, pages.length).map(position => pages[position].page),
@@ -1589,12 +1423,12 @@ export class CategoryBuilder {
   _handleConfirm() {
     this._assertInitialized();
     const notifications = notices;
-    const notifyId = notifications.loading('Creating the field…', { category: 'data' });
+    const notifyId = notifications.loading('Create the field', { category: 'data' });
     let params;
     try {
       params = this._actionParams(this._buildDraft());
     } catch (error) {
-      notifications.fail(notifyId, `Could not create the field: ${sayFailure(error)}`, failureDetails(error));
+      notifications.fail(notifyId, failureSentence(error), failureDetails(error));
       return;
     }
     void getActions().dispatch('field.create-from-pages', params).then(
@@ -1628,9 +1462,9 @@ export class CategoryBuilder {
       'input[name="overlap-strategy"][value="first"]'
     );
     if (!(first instanceof this._view.HTMLInputElement)) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Category builder first-page strategy control is missing'
-      );
+      ), { code: 'category-builder-strategy-input' });
     }
     first.checked = true;
 
@@ -1641,6 +1475,7 @@ export class CategoryBuilder {
     // Collapse panel
     this._isOpen = false;
     this._setExpanded(false);
+    handFocus([this._els.confirmBtn, this._els.cancelBtn], this._els.toggle);
   }
 
   destroy() {
@@ -1651,9 +1486,9 @@ export class CategoryBuilder {
       || unsubscribers.length !== PREVIEW_INVALIDATING_EVENTS.length
       || unsubscribers.some(entry => typeof entry !== 'function')
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Category builder lost a state subscription before destruction'
-      );
+      ), { code: 'category-builder-subscription-lost' });
     }
     const lifecycle = this._lifecycle;
     const droppedItemsLifecycle = this._droppedItemsLifecycle;

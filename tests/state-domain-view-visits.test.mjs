@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { inEachView, visitingViews } from '../assets/js/app/state/domains/view-list.js';
+import { focusedViewId, inEachView, inView, visitingViews } from '../assets/js/app/state/domains/view-list.js';
 import { createFocusedViewFrame } from '../assets/js/app/ui/core/focused-view-frame.js';
 
 function focusState(start) {
@@ -51,6 +51,17 @@ test('a visit that fails ends too, with the focus put back; nested visits end wi
   // Nothing to visit: no visit.
   await inEachView(state, ['live'], [], () => assert.fail('nothing to apply'));
   assert.equal(visitingViews(), false);
+});
+
+test('the person\'s focus is the same during a visit, and a visit of one view answers what its task did', async () => {
+  const state = focusState('snap_1');
+  const answer = await inView(state, 'live', async () => {
+    assert.equal(state.getActiveViewId(), 'live');
+    await inView(state, 'snap_2', () => assert.equal(focusedViewId(state), 'snap_1', 'in a visit within a visit too'));
+    return focusedViewId(state);
+  });
+  assert.equal(answer, 'snap_1');
+  assert.equal(focusedViewId(state), state.getActiveViewId());
 });
 
 test('the frame-drawn sidebar waits for a visit to end, drawn once for a burst; the view list too', async () => {

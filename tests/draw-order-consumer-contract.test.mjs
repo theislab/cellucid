@@ -19,6 +19,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { DEFAULT_CELL_PRIORITY } from '../assets/js/data/cell-priority.js';
 import { getNotificationCenter } from '../assets/js/app/notification-center.js';
 import { HighPerfRenderer } from '../assets/js/rendering/high-perf-renderer.js';
 import { SpatialIndex } from '../assets/js/rendering/high-perf/spatial-index.js';
@@ -94,16 +95,16 @@ test('the point shader maps a stored slot back to its source index before any pe
 function silenceCalculationNotifications(t) {
   const notifications = getNotificationCenter();
   const previous = {
-    completeCalculation: notifications.completeCalculation,
-    failCalculation: notifications.failCalculation,
+    complete: notifications.complete,
+    fail: notifications.fail,
     hasNotification: notifications.hasNotification,
-    startCalculation: notifications.startCalculation,
+    loading: notifications.loading,
   };
   Object.assign(notifications, {
-    completeCalculation() {},
-    failCalculation() {},
+    complete() {},
+    fail() {},
     hasNotification: () => true,
-    startCalculation: () => 'consumer-contract',
+    loading: () => 'consumer-contract',
   });
   t.after(() => Object.assign(notifications, previous));
 }
@@ -116,7 +117,7 @@ test('per-cell CPU read-backs are source-order: positions, LOD membership and th
     positions[id * 2] = Math.cos(id * 0.37) * (id % 97);
     positions[id * 2 + 1] = Math.sin(id * 0.11) * (id % 89);
   }
-  const tree = new SpatialIndex(positions, null, 2, 32, 8, { buildLOD: true });
+  const tree = new SpatialIndex(positions, null, 2, 32, 8);
   const drawOrder = tree.drawOrder;
   // The ladder of 2,000 cells: 1,000, 1,250, 1,562, 1,952 and all of them.
   const level = 2;
@@ -125,6 +126,7 @@ test('per-cell CPU read-backs are source-order: positions, LOD membership and th
     pointCount,
     snapshotBuffers: new Map(),
     spatialIndices: new Map([[2, tree]]),
+    _cellPriority: DEFAULT_CELL_PRIORITY,
     _liveGeometryGeneration: 1,
     _liveOrder: new StoreOrder({
       pointCount,
@@ -159,7 +161,7 @@ test('per-cell CPU read-backs are source-order: positions, LOD membership and th
   // drawing a figure in this order overlaps points as the pane does, and
   // every lookup it makes is by source id.
   const order = renderer.getViewDrawOrder('live');
-  assert.strictEqual(order, drawOrder.indices);
+  assert.deepEqual(order, drawOrder.indices);
   assert.deepEqual(
     Array.from(order).sort((a, b) => a - b),
     Array.from({ length: pointCount }, (_, id) => id),
@@ -170,7 +172,27 @@ test('per-cell CPU read-backs are source-order: positions, LOD membership and th
     Array.from(indices),
   );
 
-  // A geometry still in source order has no draw order to report.
+  // Of overlapping dots of a view without depth, the pointer's is the one
+  // this order puts last.
+  const slotOf = new Map(Array.from(order, (cell, slot) => [cell, slot]));
+  const some = Array.from({ length: 40 }, (_, k) => (k * 97) % pointCount);
+  const last = some.reduce((best, cell) => (slotOf.get(cell) > slotOf.get(best) ? cell : best));
+  assert.equal(renderer.getLastDrawn('live')(some), last);
+  // One cell's place in that order, for what puts a sample in it.
+  const placeOf = renderer.getDrawPlaces('live', tree);
+  for (const cell of some) assert.equal(placeOf(cell), slotOf.get(cell));
+
+  // A flat map has the one order before it was ever drawn, and with no tree.
   renderer._liveOrder = null;
+  renderer.spatialIndices.clear();
+  assert.deepEqual(renderer.getViewDrawOrder('live'), order);
+  assert.equal(renderer.getLastDrawn('live')(some), last);
+  assert.equal(renderer.getDrawPlaces('live', null)(some[7]), slotOf.get(some[7]));
+
+  // Where its store could not be put in it, the map is drawn in source order,
+  // its highest cell last, and says so.
+  renderer._adoptionFailures = new WeakSet([positions]);
   assert.equal(renderer.getViewDrawOrder('live'), null);
+  assert.equal(renderer.getLastDrawn('live')(some), Math.max(...some));
+  assert.equal(renderer.getDrawPlaces('live', null)(7), 7);
 });

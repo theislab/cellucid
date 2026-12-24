@@ -27,6 +27,7 @@ import { appUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { clickSaveSession } from './helpers/session-buttons.mjs';
+import { expectMapOf, showDimension as showDimensionOf, showMap } from './helpers/shown-map.mjs';
 
 const FIXTURE_ROOT = appUrl('/tests/browser/fixtures/generated-dimensions/');
 const DATASET_ID = 'deterministic-dimensions';
@@ -107,27 +108,26 @@ async function openFixture(page, acceptance) {
 
 /**
  * Show the representation of one dimension (this fixture has one per
- * dimension) in the selected view, through the "Shows" picker.
+ * dimension) in the selected view, by the line "Map".
  */
 async function showDimension(page, dimension) {
-  const option = page
-    .locator(`#view-representation-select optgroup[label="${dimension}D"] option`)
-    .first();
-  await page.selectOption('#view-representation-select', await option.getAttribute('value'));
+  await showDimensionOf(page, dimension);
   await expect.poll(
     () => page.evaluate(() => window._cellucidState.getDimensionLevel())
   ).toBe(dimension);
 }
 
-test('the dimension rule keeps re-selecting a mode nobody chose; Reset Camera gives it back; a mode the user picked is remembered for its dimension', async ({
+test('the dimension rule keeps re-selecting a mode nobody chose; the display reset gives it back; a mode the user picked is remembered for its dimension', async ({
   page,
 }) => {
   await installFixture(page);
   await openFixture(page, 'navigation-ownership-default');
 
   await test.step('the dimension rule keeps re-selecting a mode nobody chose', async () => {
-    await expect(page.locator('#view-representation-select option:checked'))
-      .toHaveText(/ · 3D$/);
+    // The dataset opens on its flat map, which pans; the 3D one orbits.
+    await expect(page.locator('#navigation-mode')).toHaveValue('planar');
+    await showMap(page, 3);
+    await expectMapOf(page, 3);
     await expect(page.locator('#navigation-mode')).toHaveValue('orbit');
 
     // A restore publishing the mode the dimension already implies is not a user
@@ -148,17 +148,24 @@ test('the dimension rule keeps re-selecting a mode nobody chose; Reset Camera gi
     await expect(page.locator('#navigation-mode')).toHaveValue('orbit');
   });
 
-  await test.step('Reset Camera restores the mode this dimension defaults to', async () => {
+  await test.step('the display reset restores the mode this dimension defaults to', async () => {
     await showDimension(page, 2);
     await expect(page.locator('#navigation-mode')).toHaveValue('planar');
 
     await page.selectOption('#navigation-mode', 'orbit');
     await expect(page.locator('#navigation-mode')).toHaveValue('orbit');
 
-    // "Reset Camera" restores initial defaults. The initial default for a 2-D
-    // embedding is Planar, not the Orbit the page happened to start on before any
-    // dataset existed.
+    // The display reset (`display.reset`, an agent's) restores the defaults.
+    // The initial default for a 2-D embedding is Planar, not the Orbit the page
+    // happened to start on before any dataset existed. Reset camera keeps the
+    // mode: it resets the camera only.
     await page.click('#reset-camera-btn');
+    await expect(page.locator('#navigation-mode')).toHaveValue('orbit');
+    await page.evaluate(async () => {
+      const { getActions } = await import('/assets/js/app/actions/index.js');
+      const outcome = await getActions().dispatch('display.reset', {});
+      if (outcome.error) throw new Error(outcome.error);
+    });
     await expect(page.locator('#navigation-mode')).toHaveValue('planar');
 
     // And navigation is back under the dimension rule.
@@ -211,6 +218,7 @@ test('a published starting state reports its field and leaves the dimension rule
   // Phase 1 — produce a real bundle with the application's own writer.
   await installFixture(page);
   await openFixture(page, 'navigation-ownership-authoring');
+  await showMap(page, 3);
   await page.selectOption('#categorical-field', { label: FIELD_KEY });
   await expect(page.locator('#stats')).toContainText(
     `Field: ${FIELD_KEY} (category)`,
@@ -243,7 +251,7 @@ test('a published starting state reports its field and leaves the dimension rule
     `Field: ${FIELD_KEY} (category)`,
   );
 
-  // The starting state pinned Orbit because the dataset opens in 3-D, not
+  // The starting state pinned Orbit because it shows the 3-D map, not
   // because anyone chose Orbit — so 2-D still gets Planar.
   await expect(visitor.locator('#navigation-mode')).toHaveValue('orbit');
   await showDimension(visitor, 2);

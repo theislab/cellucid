@@ -102,6 +102,7 @@ function createNoiseGl() {
     FRAMEBUFFER: 0x8D40,
     FRAMEBUFFER_COMPLETE: 0x8CD5,
     INVALID_OPERATION: 0x0502,
+    INVALID_VALUE: 0x0501,
     LINEAR: 0x2601,
     LINEAR_MIPMAP_LINEAR: 0x2703,
     LINK_STATUS: 0x8B82,
@@ -236,6 +237,11 @@ function createNoiseGl() {
       }
       programs.delete(resource);
       deletions.push(['program', resource]);
+      // Chromium with KHR_parallel_shader_compile: the completion of a
+      // program deleted while it links is still asked for, and refused.
+      if ((parallelCompileChecks.get(resource) ?? 0) < parallelCompilePollsPerProgram) {
+        errors.push(gl.INVALID_VALUE);
+      }
     },
     deleteShader(resource) {
       shaders.delete(resource);
@@ -407,6 +413,9 @@ function createNoiseGl() {
         viewport: [...viewport],
       };
     },
+    _raise(code) {
+      errors.push(code);
+    },
     _setContextLost(value) {
       contextLost = value;
     },
@@ -466,13 +475,15 @@ function createNoiseGl() {
   return gl;
 }
 
-function drainTransaction(transaction, scheduler, gl) {
+/** Run every batch; `progress`, when given, gets the transaction's progress after each. */
+function drainTransaction(transaction, scheduler, gl, progress = null) {
   let callbacks = 0;
   while (transaction.running) {
     const callerState = gl._captureState();
     assert.equal(scheduler.pending, 1);
     assert.equal(scheduler.runNext(), true);
     assert.deepEqual(gl._captureState(), callerState);
+    progress?.push(transaction.progress);
     callbacks++;
     assert.ok(callbacks < 1000, 'noise transaction did not converge');
   }
@@ -491,7 +502,13 @@ test('GPU noise transaction yields before allocation and restores exact state pe
   assert.equal(gl._state.allocations.length, 0);
   assert.equal(scheduler.pending, 1);
 
-  const callbacks = drainTransaction(transaction, scheduler, gl);
+  // How far it is made counts the texels drawn: two 32-texel slices of the
+  // two 32-cubed volumes a batch, a 32nd each, and 1 once made.
+  assert.equal(transaction.progress, 0);
+  const progress = [];
+  const callbacks = drainTransaction(transaction, scheduler, gl, progress);
+  assert.deepEqual(progress, [...progress].sort((a, b) => a - b), 'it never goes back');
+  assert.deepEqual([...new Set(progress)], [...Array(33).keys()].map(batch => batch / 32));
   assert.equal(await transaction.completion, transaction);
   assert.equal(scheduler.maximumPending, 1);
   assert.equal(transaction.getTaskTimings().length, callbacks);
@@ -783,6 +800,54 @@ test('GPU noise cancellation retains and retries a partially linked builder', as
   assert.equal(gl._state.programs.size, 0);
 });
 
+test('noise cancelled while the GPU links a program and started again is made', async t => {
+  // Smoke left while its noise is being made, and entered again at once.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const gl = createNoiseGl();
+  gl._setParallelCompilePollsPerProgram(6);
+  const scheduler = createManualScheduler();
+  const begin = () => startCloudNoiseGenerationGPU(gl, 32, 32, {
+    now: () => 0,
+    schedule: scheduler.schedule,
+  });
+  const left = begin();
+  const settlement = left.completion.catch(error => error);
+  while (left._phase !== 'shape-program-await') {
+    assert.equal(scheduler.runNext(), true);
+  }
+  const [linking] = gl._state.programs;
+  assert.equal(left.cancel(), true);
+  assert.equal((await settlement).name, 'AbortError');
+  assert.equal(left.cleanupComplete, true);
+  assert.equal(gl._state.linkStatusChecks, 0, 'leaving does not wait for the link');
+  assert.equal(gl._state.programs.has(linking), true, 'the program outlives its transaction while the GPU links it');
+
+  const entered = begin();
+  drainTransaction(entered, scheduler, gl);
+  assert.equal(await entered.completion, entered, 'the second start makes the noise');
+  entered.dispose();
+  for (let frame = 0; frame < 6; frame++) t.mock.timers.tick(16);
+  assert.equal(gl._state.programs.size, 0, 'the program is deleted once the GPU has linked it');
+  assert.equal(gl.getError(), gl.NO_ERROR);
+});
+
+test('noise starts and is made with an earlier call\'s error pending, which is said', async t => {
+  const said = [];
+  t.mock.method(console, 'error', (...args) => said.push(args.join(' ')));
+  const gl = createNoiseGl();
+  gl._raise(gl.INVALID_VALUE);
+  const scheduler = createManualScheduler();
+  const transaction = startCloudNoiseGenerationGPU(gl, 32, 32, {
+    now: () => 0,
+    schedule: scheduler.schedule,
+  });
+  drainTransaction(transaction, scheduler, gl);
+  assert.equal(await transaction.completion, transaction);
+  transaction.dispose();
+  assert.equal(said.length, 1);
+  assert.match(said[0], /0x501 \(INVALID_VALUE\) was pending when GPU cloud-noise generator initialization began/);
+});
+
 test('GPU noise scheduled-callback cancellation failure is retry-owned and a stale callback is inert', async () => {
   const gl = createNoiseGl();
   let scheduledCallback = null;
@@ -894,6 +959,7 @@ test('GPU noise draw failure restores caller state and rolls back all live owner
     assert.deepEqual(gl._captureState(), callerState);
   }
   const error = await settlement;
+  assert.equal(error.code, 'webgl-error');
   assert.match(error.message, /shape slice batches.*0x502/i);
   assert.equal(gl._state.mipmaps.length, 0, 'a failed texture is never finalized');
   assert.deepEqual(gl._captureState(), callerState);
@@ -916,8 +982,8 @@ test('GPU noise absent-extension link failure reports shader diagnostics and lea
     assert.equal(scheduler.runNext(), true);
   }
   const error = await settlement;
-  assert.match(error.message, /program 1 link failure/i);
-  assert.match(error.message, /shader compile failure/i);
+  assert.equal(error.code, 'gpu-program-link');
+  assert.match(error.message, /program 1 link failure.*shader compile failure/is);
   assert.equal(transaction.cleanupComplete, true);
   assert.equal(gl._state.shaders.size, 0);
   assert.equal(gl._state.programs.size, 0);
@@ -1121,7 +1187,7 @@ test('GPU noise generation refuses volumes above the 128 cubed ceiling before to
   for (const [shape, detail] of [[256, 128], [128, 192], [16, 32]]) {
     assert.throws(
       () => startCloudNoiseGenerationGPU(gl, shape, detail),
-      /must be an integer between 32 and 128/,
+      { code: 'noise-size' },
     );
   }
 });

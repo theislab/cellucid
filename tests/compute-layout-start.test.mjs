@@ -24,7 +24,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { LAYOUT_STARTS } from '../assets/js/app/compute/kernels/layout-start.js';
 import { refusalSentence } from '../assets/js/app/compute/methods/define-method.js';
 import { METHODS } from '../assets/js/app/compute/methods/index.js';
 import { exampleGraph } from '../assets/js/numerics/programs/graph-input.js';
@@ -35,6 +34,7 @@ import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
 import { computeInline } from './helpers/compute-inline.mjs';
 import { resolvedMethod } from './helpers/compute-run.mjs';
+import { LAYOUT_STARTS } from '../assets/js/app/compute/kernels/facts/layout-start.js';
 
 /** The methods whose layout starts from the latent's principal components. */
 const STARTED = METHODS.filter(method => method.kernel?.programs.includes(LATENT_START));

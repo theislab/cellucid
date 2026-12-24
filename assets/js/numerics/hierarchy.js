@@ -6,17 +6,15 @@
  * the Genes panel's heatmap (`app/analysis/`), so a tree, its leaves and its
  * drawing are the same wherever one is made.
  *
- * **How a sum's updates are rounded** (`fused`). pandas' correlation and
- * scipy's average linkage are one loop each, compiled two ways: their wheels
- * for arm64 fuse each update into one rounding (a fused multiply-add: `meanx
- * += 1. / nobs * dx`, `covxy += (vx - meanx) * dy`, `size_x * d_xi + size_y
- * * d_yi`), their wheels for x86-64 round after the product and after the
- * sum. The dendrogram is held to scanpy on arm64 and fuses
- * (`fusedMultiplyAdd`, `fused-multiply-add.js`, about fifteen times the cost
- * of an update rounded twice); the plots, which no reference holds and
- * which the page's thread may wait on (the dot plot's order), round twice.
- * Either way the loop, its order and every other operation are pandas' and
- * scipy's.
+ * **How a sum's updates are rounded.** pandas' correlation and scipy's
+ * average linkage are one loop each, and each update (`meanx += 1. / nobs *
+ * dx`, `covxy += (vx - meanx) * dy`, `size_x * d_xi + size_y * d_yi`) is
+ * rounded after the product and after the sum, as JavaScript rounds it and
+ * as their wheels for x86-64 compute it: the references' platform, so the
+ * dendrogram is scanpy's bits there. Their wheels for arm64 fuse each update
+ * into one rounding (a fused multiply-add) and can differ in the last bit
+ * (developer doc 40, clustering and scores). The loop, its order and every
+ * other operation are pandas' and scipy's.
  *
  * **Distances** (`pairwiseDistanceRows`, the plots' metrics). Each pair's
  * distance in double precision, the per-item terms taken once per item:
@@ -35,8 +33,8 @@
  * **Correlations** (`correlationsInto`), DataFrame.corr's three methods as
  * pandas 2.3.3 computes them (`_libs/algos.pyx`, BSD-3), each a double:
  * - Pearson, `nancorr`: Welford's running means and sums over the features
- *   in order, the pair's larger item as pandas' `x`, each update fused or
- *   rounded twice (above). An item's running means and its deviations are
+ *   in order, the pair's larger item as pandas' `x`, each update rounded
+ *   twice (above). An item's running means and its deviations are
  *   its own, so each pair's work is one dot product;
  * - Spearman, `nancorr_spearman`: Pearson's sums of the items' ranks (equal
  *   values the mean of their places, `rank_1d`'s average), centred on
@@ -55,7 +53,7 @@
  * and otherwise the first of the smallest distance, until two are each
  * other's nearest; they merge into the larger number, and its distances
  * follow the linkage's update, average's `(n_x d_xi + n_y d_yi) / (n_x +
- * n_y)`, its first product fused with the sum or not (above)), single by the minimum
+ * n_y)`, each product and the sum rounded (above)), single by the minimum
  * spanning tree (`mst_single_linkage`). Then scipy's own last steps: the
  * merges sorted by height, equal heights in the order they were made (a
  * stable sort), and labelled (`label`): merge s makes node n + s, and its
@@ -76,8 +74,8 @@
  * @module numerics/hierarchy
  */
 
-import { fusedMultiplyAdd, fusedMultiplyAddSplit, splitHigh, SPLIT_MOST } from './fused-multiply-add.js';
 import { orderByKey } from './order-stats.js';
+import { ContractError } from '../utils/errors.js';
 
 /** @typedef {'correlation'|'euclidean'|'cosine'} DistanceMetric */
 /** @typedef {'average'|'complete'|'single'} LinkageMethod */
@@ -129,10 +127,10 @@ function pairsBefore(n, row) {
  */
 export function condensedRowRanges(n, parts) {
   if (!Number.isSafeInteger(n) || n < 2) {
-    throw new RangeError('Condensed row ranges need at least two items');
+    throw Object.assign(new RangeError('Condensed row ranges need at least two items'), { code: 'condensed-items' });
   }
   if (!Number.isSafeInteger(parts) || parts < 1) {
-    throw new RangeError('Condensed row range count must be a positive integer');
+    throw Object.assign(new RangeError('Condensed row range count must be a positive integer'), { code: 'condensed-ranges' });
   }
   const total = pairsBefore(n, n - 1);
   /** @type {Array<[number, number]>} */
@@ -156,80 +154,48 @@ export function condensedRowRanges(n, parts) {
 // ---------------------------------------------------------------------------
 
 /**
- * Doubles of one item's Pearson terms a feature (`pearsonTermsInto`): its
- * deviation from its running mean after each update and before it (rounded
- * twice: every feature's after, then every feature's before); fused, each
- * feature's six together, the two deviations each with the two halves of its
- * split.
- *
- * @param {boolean} fused
- */
-const termsAFeature = fused => (fused ? 6 : 2);
-
-/**
- * Doubles of one item's Pearson terms over `m` features (`pearsonTermsInto`).
+ * Doubles of one item's Pearson terms over `m` features (`pearsonTermsInto`):
+ * its deviation from its running mean after each update and before it, every
+ * feature's after, then every feature's before.
  *
  * @param {number} m
- * @param {boolean} fused
  */
-const pearsonTermsLength = (m, fused) => termsAFeature(fused) * m;
+const pearsonTermsLength = m => 2 * m;
 
 /**
  * One item's Pearson terms over its `m` features, as pandas' Welford loop
  * makes them, into `terms` from `at` (`pearsonTermsLength`): for each
  * feature its deviation from the running mean after the update (`vx −
- * meanx`, which pandas multiplies by), then before it (`dx`, `dy`); fused,
- * each followed by its split's high and low halves
- * (`fusedMultiplyAddSplit`). Answers the item's sum of squared deviations
- * (`ssqdmx`), or, fused, −1 where a deviation is too large to split (beyond
- * `SPLIT_MOST`): its pairs are then fused without the split.
+ * meanx`, which pandas multiplies by), then before it (`dx`, `dy`), each
+ * update rounded twice (module overview). Answers the item's sum of squared
+ * deviations (`ssqdmx`).
  *
  * @param {ArrayLike<number>} values - Row-major items × features
  * @param {number} item
  * @param {number} m - Features an item
  * @param {Float64Array} terms
  * @param {number} at
- * @param {boolean} fused - Each update rounded once, else twice (module overview)
  * @returns {number}
  */
-function pearsonTermsInto(values, item, m, terms, at, fused) {
+function pearsonTermsInto(values, item, m, terms, at) {
   const source = item * m;
   let mean = 0;
   let squares = 0;
-  if (!fused) {
-    for (let k = 0; k < m; k++) {
-      const v = values[source + k];
-      const before = v - mean;
-      mean += (1 / (k + 1)) * before;
-      const after = v - mean;
-      squares += after * before;
-      terms[at + k] = after;
-      terms[at + m + k] = before;
-    }
-    return squares;
-  }
-  let splittable = true;
   for (let k = 0; k < m; k++) {
     const v = values[source + k];
     const before = v - mean;
-    mean = fusedMultiplyAdd(1 / (k + 1), before, mean);
+    mean += (1 / (k + 1)) * before;
     const after = v - mean;
-    squares = fusedMultiplyAdd(after, before, squares);
-    if (!(Math.abs(after) < SPLIT_MOST && Math.abs(before) < SPLIT_MOST)) splittable = false;
-    const o = at + 6 * k;
-    terms[o] = after;
-    terms[o + 1] = splitHigh(after);
-    terms[o + 2] = after - terms[o + 1];
-    terms[o + 3] = before;
-    terms[o + 4] = splitHigh(before);
-    terms[o + 5] = before - terms[o + 4];
+    squares += after * before;
+    terms[at + k] = after;
+    terms[at + m + k] = before;
   }
-  return splittable ? squares : -1;
+  return squares;
 }
 
 /**
- * pandas' Pearson of two items from their terms (`pearsonTermsInto`, of
- * the same rounding): `x` is the larger item, as pandas' outer loop has it.
+ * pandas' Pearson of two items from their terms (`pearsonTermsInto`): `x`
+ * is the larger item, as pandas' outer loop has it.
  * Clipped to [−1, 1]; 0 where either item is constant.
  *
  * @param {Float64Array} terms
@@ -238,26 +204,12 @@ function pearsonTermsInto(values, item, m, terms, at, fused) {
  * @param {number} yAt
  * @param {number} ySquares
  * @param {number} m
- * @param {boolean} fused
  * @returns {number}
  */
-function pearsonOfTerms(terms, xAt, xSquares, yAt, ySquares, m, fused) {
+function pearsonOfTerms(terms, xAt, xSquares, yAt, ySquares, m) {
   let covariance = 0;
-  if (!fused) {
-    for (let k = 0; k < m; k++) covariance += terms[xAt + k] * terms[yAt + m + k];
-  } else if (xSquares >= 0 && ySquares >= 0) {
-    for (let k = 0; k < m; k++) {
-      const x = xAt + 6 * k;
-      const y = yAt + 6 * k + 3;
-      covariance = fusedMultiplyAddSplit(terms[x], terms[x + 1], terms[x + 2], terms[y], terms[y + 1], terms[y + 2], covariance);
-    }
-  } else {
-    for (let k = 0; k < m; k++) covariance = fusedMultiplyAdd(terms[xAt + 6 * k], terms[yAt + 6 * k + 3], covariance);
-  }
-  // Fused, a sum of squares answered −1 is the item's flag (`pearsonTermsInto`): its squares are of its own pass.
-  const sx = xSquares >= 0 ? xSquares : pearsonSquaresOfTerms(terms, xAt, m);
-  const sy = ySquares >= 0 ? ySquares : pearsonSquaresOfTerms(terms, yAt, m);
-  return pearsonOfSums(covariance, sx, sy);
+  for (let k = 0; k < m; k++) covariance += terms[xAt + k] * terms[yAt + m + k];
+  return pearsonOfSums(covariance, xSquares, ySquares);
 }
 
 /** pandas' last step: the covariance over the square root of the product of the sums of squares, clipped; 0 where it is 0. */
@@ -266,13 +218,6 @@ function pearsonOfSums(covariance, xSquares, ySquares) {
   if (!(divisor !== 0)) return 0;
   const r = covariance / divisor;
   return r > 1 ? 1 : r < -1 ? -1 : r;
-}
-
-/** A fused item's sum of squared deviations from its terms, as `pearsonTermsInto` sums it. */
-function pearsonSquaresOfTerms(terms, at, m) {
-  let squares = 0;
-  for (let k = 0; k < m; k++) squares = fusedMultiplyAdd(terms[at + 6 * k], terms[at + 6 * k + 3], squares);
-  return squares;
 }
 
 // ---------------------------------------------------------------------------
@@ -287,10 +232,10 @@ function pearsonSquaresOfTerms(terms, at, m) {
 function itemTerms(values, nItems, nFeatures, metric, fromItem) {
   const count = nItems - fromItem;
   if (metric === 'correlation') {
-    const stride = pearsonTermsLength(nFeatures, false);
+    const stride = pearsonTermsLength(nFeatures);
     const terms = new Float64Array(count * stride);
     const squares = new Float64Array(count);
-    for (let item = fromItem; item < nItems; item++) squares[item - fromItem] = pearsonTermsInto(values, item, nFeatures, terms, (item - fromItem) * stride, false);
+    for (let item = fromItem; item < nItems; item++) squares[item - fromItem] = pearsonTermsInto(values, item, nFeatures, terms, (item - fromItem) * stride);
     return { terms, squares };
   }
   const terms = new Float64Array(count * nFeatures);
@@ -319,19 +264,19 @@ function itemTerms(values, nItems, nFeatures, metric, fromItem) {
  */
 function requireDistanceInputs(values, nItems, nFeatures, metric) {
   if (!ArrayBuffer.isView(values) || values instanceof DataView) {
-    throw new TypeError('Clustering values must be a typed array');
+    throw new ContractError('clustering-values-type', 'Clustering values must be a typed array');
   }
   if (!Number.isSafeInteger(nItems) || nItems < 2) {
-    throw new RangeError('Clustering needs at least two items');
+    throw Object.assign(new RangeError('Clustering needs at least two items'), { code: 'clustering-items' });
   }
   if (!Number.isSafeInteger(nFeatures) || nFeatures < 1) {
-    throw new RangeError('Clustering items need at least one feature');
+    throw Object.assign(new RangeError('Clustering items need at least one feature'), { code: 'clustering-features' });
   }
   if (values.length !== nItems * nFeatures) {
-    throw new RangeError('Clustering value count must equal items × features');
+    throw Object.assign(new RangeError('Clustering value count must equal items × features'), { code: 'clustering-value-count' });
   }
   if (!DISTANCE_METRICS.includes(/** @type {DistanceMetric} */ (metric))) {
-    throw new RangeError(`Unknown distance metric: ${String(metric)}`);
+    throw Object.assign(new RangeError(`Unknown distance metric: ${String(metric)}`), { code: 'clustering-metric' });
   }
 }
 
@@ -353,18 +298,18 @@ function requireDistanceInputs(values, nItems, nFeatures, metric) {
  */
 export function clusteringItems(values, counts, nRows, nCols, itemsAre) {
   if (!ArrayBuffer.isView(values) || values instanceof DataView) {
-    throw new TypeError('Clustering values must be a typed array');
+    throw new ContractError('clustering-values-type', 'Clustering values must be a typed array');
   }
   if (values.length !== nRows * nCols) {
-    throw new RangeError('Clustering value count must equal rows × columns');
+    throw Object.assign(new RangeError('Clustering value count must equal rows × columns'), { code: 'clustering-value-count' });
   }
   if (counts !== null && (!ArrayBuffer.isView(counts) || counts instanceof DataView || counts.length !== values.length)) {
-    throw new TypeError('Clustering counts must be a typed array of one count per value');
+    throw new ContractError('clustering-counts', 'Clustering counts must be a typed array of one count per value');
   }
   if (itemsAre !== 'rows' && itemsAre !== 'columns') {
-    throw new RangeError(`Clustering items are rows or columns, not ${String(itemsAre)}`);
+    throw Object.assign(new RangeError(`Clustering items are rows or columns, not ${String(itemsAre)}`), { code: 'clustering-axis' });
   }
-  const notFinite = at => new TypeError(`Clustering value ${at} (row ${Math.floor(at / nCols)}, column ${at % nCols}) must be finite`);
+  const notFinite = at => new ContractError('clustering-value-finite', `Clustering value ${at} (row ${Math.floor(at / nCols)}, column ${at % nCols}) must be finite`);
   if (itemsAre === 'rows' && counts === null) {
     for (let at = 0; at < values.length; at++) if (!Number.isFinite(values[at])) throw notFinite(at);
     return values;
@@ -399,14 +344,14 @@ export function pairwiseDistanceRows(values, nItems, nFeatures, metric, rowFrom,
     !Number.isSafeInteger(rowFrom) || !Number.isSafeInteger(rowTo) ||
     rowFrom < 0 || rowFrom >= rowTo || rowTo > nItems - 1
   ) {
-    throw new RangeError('Distance rows must be a non-empty range of the items that own pairs');
+    throw Object.assign(new RangeError('Distance rows must be a non-empty range of the items that own pairs'), { code: 'distance-row-range' });
   }
   const m = nFeatures;
   const { terms: c, squares } = itemTerms(values, nItems, nFeatures, metric, rowFrom);
   const out = new Float64Array(pairsBefore(nItems, rowTo) - pairsBefore(nItems, rowFrom));
   let p = 0;
   if (metric === 'correlation') {
-    const stride = pearsonTermsLength(m, false);
+    const stride = pearsonTermsLength(m);
     // The pair's later item is pandas' x: its deviations after each update times item i's before it. Four pairs at
     // a time share each read of item i; each pair's sum still runs over the features in order.
     for (let i = rowFrom; i < rowTo; i++) {
@@ -435,7 +380,7 @@ export function pairwiseDistanceRows(values, nItems, nFeatures, metric, rowFrom,
         out[p++] = 1 - pearsonOfSums(s2, squares[base + 2], ySquares);
         out[p++] = 1 - pearsonOfSums(s3, squares[base + 3], ySquares);
       }
-      for (; j < nItems; j++) out[p++] = 1 - pearsonOfTerms(c, (j - rowFrom) * stride, squares[j - rowFrom], yAt - m, ySquares, m, false);
+      for (; j < nItems; j++) out[p++] = 1 - pearsonOfTerms(c, (j - rowFrom) * stride, squares[j - rowFrom], yAt - m, ySquares, m);
     }
     return out;
   }
@@ -522,7 +467,7 @@ function cosineDistance(dot, squaresA, squaresB) {
  * @param {number} m
  */
 export function correlationWorkLength(k, m) {
-  return k * pearsonTermsLength(m, true) + k;
+  return k * pearsonTermsLength(m) + k;
 }
 
 /**
@@ -531,8 +476,8 @@ export function correlationWorkLength(k, m) {
  * it (module overview), clipped to [−1, 1] as scanpy clips it: an item
  * constant over the features 0 against the others, every item 1 against
  * itself. Into `out` (k × k), working in `work` (`correlationWorkLength`)
- * and `order` (`m` positions). Pearson's updates are fused or rounded twice
- * (module overview); Spearman's and Kendall's are exact either way.
+ * and `order` (`m` positions). Pearson's updates are rounded twice (module
+ * overview); Spearman's and Kendall's sums are exact.
  *
  * @param {ArrayLike<number>} values
  * @param {number} k
@@ -541,9 +486,8 @@ export function correlationWorkLength(k, m) {
  * @param {Float64Array} out
  * @param {Float64Array} work
  * @param {Int32Array} order
- * @param {boolean} fused
  */
-export function correlationsInto(values, k, m, method, out, work, order, fused) {
+export function correlationsInto(values, k, m, method, out, work, order) {
   if (method === 'kendall') {
     for (let x = 0; x < k; x++) {
       out[x * k + x] = 1;
@@ -553,13 +497,13 @@ export function correlationsInto(values, k, m, method, out, work, order, fused) 
     return;
   }
   if (method === 'pearson') {
-    const stride = pearsonTermsLength(m, fused);
+    const stride = pearsonTermsLength(m);
     const squaresAt = k * stride;
-    for (let item = 0; item < k; item++) work[squaresAt + item] = pearsonTermsInto(values, item, m, work, item * stride, fused);
+    for (let item = 0; item < k; item++) work[squaresAt + item] = pearsonTermsInto(values, item, m, work, item * stride);
     for (let x = 0; x < k; x++) {
       out[x * k + x] = 1;
       for (let y = 0; y < x; y++) {
-        out[x * k + y] = out[y * k + x] = pearsonOfTerms(work, x * stride, work[squaresAt + x], y * stride, work[squaresAt + y], m, fused);
+        out[x * k + y] = out[y * k + x] = pearsonOfTerms(work, x * stride, work[squaresAt + x], y * stride, work[squaresAt + y], m);
       }
     }
     return;
@@ -686,11 +630,10 @@ function rowOffset(rows, base, n, i) {
 
 /**
  * scipy's average linkage update, `(size_x * d_xi + size_y * d_yi) /
- * (size_x + size_y)`: fused as its arm64 build computes it, the second
- * product rounded and the first fused with the sum; else each rounded.
+ * (size_x + size_y)`, each product and the sum rounded (module overview).
  */
-function averageOf(dx, dy, sizeX, sizeY, fused) {
-  return (fused ? fusedMultiplyAdd(sizeX, dx, sizeY * dy) : sizeX * dx + sizeY * dy) / (sizeX + sizeY);
+function averageOf(dx, dy, sizeX, sizeY) {
+  return (sizeX * dx + sizeY * dy) / (sizeX + sizeY);
 }
 
 /**
@@ -705,14 +648,13 @@ function averageOf(dx, dy, sizeX, sizeY, fused) {
  * @param {Float64Array|null} flat - The whole condensed matrix where `rows` is null
  * @param {number} n
  * @param {LinkageMethod} method
- * @param {boolean} fused - Average's update fused, else rounded twice (module overview)
  * @param {Float64Array} Z
  * @param {Int32Array} work
  * @param {Float64Array} doubles
  */
-export function linkageInto(rows, base, flat, n, method, fused, Z, work, doubles) {
+export function linkageInto(rows, base, flat, n, method, Z, work, doubles) {
   if (method === 'single') minimumSpanningTreeInto(rows, base, flat, n, Z, work, doubles);
-  else nearestNeighborChainInto(rows, base, flat, n, method === 'average', fused, Z, work);
+  else nearestNeighborChainInto(rows, base, flat, n, method === 'average', Z, work);
   // scipy's last steps: the merges sorted by height, equal ones in the order they were made, then labelled. The
   // order is `work[0, n − 1)`, each merge's place taken `work[n + place]`.
   for (let s = 0; s < n - 1; s++) {
@@ -754,7 +696,7 @@ export function linkageInto(rows, base, flat, n, method, fused, Z, work, doubles
  * the order the chain finds them, each `[x, y, height, size]` with x < y the
  * clusters' numbers before labelling.
  */
-function nearestNeighborChainInto(rows, base, flat, n, average, fused, Z, work) {
+function nearestNeighborChainInto(rows, base, flat, n, average, Z, work) {
   // Each cluster's size (0: merged away) is `work[0, n)`, the chain `work[n, 2n)`.
   const chain = n;
   work.fill(1, 0, n);
@@ -828,7 +770,7 @@ function nearestNeighborChainInto(rows, base, flat, n, average, fused, Z, work) 
       const at = rowOffset(rows, base, n, i);
       const dx = i < x ? row[at + x] : xRow[xAt + i];
       const dy = row[at + y];
-      row[at + y] = average ? averageOf(dx, dy, nx, ny, fused) : (dx > dy ? dx : dy);
+      row[at + y] = average ? averageOf(dx, dy, nx, ny) : (dx > dy ? dx : dy);
     }
     if (y < n - 1) {
       const yRow = rowArray(rows, flat, y);
@@ -837,7 +779,7 @@ function nearestNeighborChainInto(rows, base, flat, n, average, fused, Z, work) 
         if (work[i] === 0) continue;
         const dx = xRow[xAt + i];
         const dy = yRow[yAt + i];
-        yRow[yAt + i] = average ? averageOf(dx, dy, nx, ny, fused) : (dx > dy ? dx : dy);
+        yRow[yAt + i] = average ? averageOf(dx, dy, nx, ny) : (dx > dy ? dx : dy);
       }
     }
   }
@@ -918,7 +860,7 @@ function rootOf(parent, x) {
  */
 function blockRows(blocks, ranges, n) {
   if (!Array.isArray(blocks) || !Array.isArray(ranges) || blocks.length !== ranges.length) {
-    throw new TypeError('Linkage needs one distance block per row range');
+    throw new ContractError('linkage-blocks', 'Linkage needs one distance block per row range');
   }
   const rows = new Array(n);
   const base = new Float64Array(n);
@@ -927,14 +869,14 @@ function blockRows(blocks, ranges, n) {
     const block = blocks[b];
     const range = ranges[b];
     if (!(block instanceof Float64Array) || !Array.isArray(range) || range.length !== 2) {
-      throw new TypeError('Linkage blocks must be Float64Array with [rowFrom, rowTo) ranges');
+      throw new ContractError('linkage-block', 'Linkage blocks must be Float64Array with [rowFrom, rowTo) ranges');
     }
     const [from, to] = range;
     if (from !== expectedFrom || !(to > from) || to > n - 1) {
-      throw new RangeError('Linkage row ranges must be contiguous from the first item');
+      throw Object.assign(new RangeError('Linkage row ranges must be contiguous from the first item'), { code: 'linkage-ranges-contiguous' });
     }
     if (block.length !== pairsBefore(n, to) - pairsBefore(n, from)) {
-      throw new RangeError('Linkage block length does not match its row range');
+      throw Object.assign(new RangeError('Linkage block length does not match its row range'), { code: 'linkage-block-length' });
     }
     const offset = pairsBefore(n, from);
     for (let k = from; k < to; k++) {
@@ -944,12 +886,12 @@ function blockRows(blocks, ranges, n) {
     expectedFrom = to;
   }
   if (expectedFrom !== n - 1) {
-    throw new RangeError('Linkage row ranges must cover every item that owns pairs');
+    throw Object.assign(new RangeError('Linkage row ranges must cover every item that owns pairs'), { code: 'linkage-ranges-incomplete' });
   }
   for (const block of blocks) {
     for (let index = 0; index < block.length; index++) {
       if (!Number.isFinite(block[index])) {
-        throw new TypeError('Linkage distances must be finite');
+        throw new ContractError('linkage-distance-finite', 'Linkage distances must be finite');
       }
     }
   }
@@ -968,19 +910,18 @@ function blockRows(blocks, ranges, n) {
  * @param {Array<[number, number]>} ranges - `[rowFrom, rowTo)` of each block, contiguous from 0 to n - 1
  * @param {number} n - Item count
  * @param {LinkageMethod} method
- * @param {boolean} fused - Average's update fused, else rounded twice (module overview)
  * @returns {{left: Int32Array, right: Int32Array, height: Float64Array, size: Int32Array}}
  */
-export function linkage(blocks, ranges, n, method, fused) {
+export function linkage(blocks, ranges, n, method) {
   if (!Number.isSafeInteger(n) || n < 2) {
-    throw new RangeError('Linkage needs at least two items');
+    throw Object.assign(new RangeError('Linkage needs at least two items'), { code: 'linkage-items' });
   }
   if (!LINKAGE_METHODS.includes(method)) {
-    throw new RangeError(`Unknown linkage method: ${String(method)}`);
+    throw Object.assign(new RangeError(`Unknown linkage method: ${String(method)}`), { code: 'clustering-linkage' });
   }
   const { rows, base } = blockRows(blocks, ranges, n);
   const Z = new Float64Array(4 * (n - 1));
-  linkageInto(rows, base, null, n, method, fused, Z, new Int32Array(linkageWorkLength(n)), new Float64Array(linkageDoublesLength(n)));
+  linkageInto(rows, base, null, n, method, Z, new Int32Array(linkageWorkLength(n)), new Float64Array(linkageDoublesLength(n)));
   return mergesOf(Z, n);
 }
 
@@ -1031,7 +972,7 @@ export function dendrogramLeafOrder(left, right, n) {
     }
   }
   if (position !== n) {
-    throw new Error('Dendrogram leaf order is not a permutation of the leaves');
+    throw Object.assign(new Error('Dendrogram leaf order is not a permutation of the leaves'), { code: 'dendrogram-leaf-order' });
   }
   return order;
 }

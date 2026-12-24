@@ -10,6 +10,7 @@ import { clearPublishedSnapshotViews } from '../../view-snapshot-publication.js'
 import { BaseManager } from '../core/base-manager.js';
 import { viewContextCoreMethods } from './view-context-core.js';
 import { viewContextViewerSyncMethods } from './view-context-viewer-sync.js';
+import { readDatasetGeneration } from './field/field-checks.js';
 import { notices } from '../../../utils/notices.js';
 import { MappingLoadError } from '../../../data/data-mapping-candidates.js';
 import { PLACES } from '../../../words/place-names.js';
@@ -19,20 +20,32 @@ import { representationOptionText } from '../../../data/representation-names.js'
 import { VELOCITY_STILL_SPEED } from '../../../rendering/overlays/velocity/velocity-shaders.js';
 import { awaitWithSignal, cancelled, throwIfAborted } from '../../../utils/abort.js';
 import { promiseWithResolvers } from '../../../utils/promise-resolvers.js';
+import { ContractError } from '../../../utils/errors.js';
+import { requireMethod } from '../../../utils/exact-record.js';
+import { untilGraphicsBack } from '../../../rendering/graphics-return.js';
 
 /** @typedef {import('../../../data/dimension-manager.js').DimensionManager} DimensionManager */
 
 const SUPPORTED_DIMENSIONS = new Set([1, 2, 3]);
 function requireDimensionLevel(level, label = 'Dimension') {
   if (!Number.isInteger(level) || !SUPPORTED_DIMENSIONS.has(level)) {
-    throw new RangeError(`${label} must be exactly 1, 2, or 3.`);
+    throw Object.assign(new RangeError(`${label} must be exactly 1, 2, or 3.`), { code: 'layout-dimension' });
   }
   return level;
 }
 
+/** The layout under `layoutKey`, refused when the data mapping leaves it out: what a view shows is an enabled one. */
+function requireEnabledLayout(dimensionManager, layoutKey) {
+  const layout = dimensionManager.getLayout(layoutKey);
+  if (dimensionManager.isEnabled(layout.layoutKey)) return layout;
+  throw Object.assign(new RangeError(
+    `${layout.label} is not enabled for this dataset. Enable it in ${PLACES.dataMapping.name} first.`
+  ), { code: 'representation-not-enabled' });
+}
+
 function requireViewId(viewId) {
   if (typeof viewId !== 'string' || viewId.trim().length === 0) {
-    throw new TypeError('Dimension view id must be a non-empty string.');
+    throw new ContractError('layout-view-id', 'Dimension view id must be a non-empty string.');
   }
   return viewId;
 }
@@ -47,31 +60,11 @@ function requireRepresentationOptions(options) {
     !(options.again === undefined || typeof options.again === 'boolean') ||
     !(options.signal === undefined || options.signal === null || isAbortSignal(options.signal))
   ) {
-    throw new TypeError(
+    throw new ContractError('representation-options',
       'Representation options must contain exactly one boolean "followsDefault" (and an optional AbortSignal "signal" and boolean "again").'
     );
   }
   return Object.freeze({ followsDefault: options.followsDefault, signal: options.signal ?? null, again: options.again === true });
-}
-
-function requireMethod(owner, methodName, label) {
-  if (
-    owner === null ||
-    typeof owner !== 'object' ||
-    typeof owner[methodName] !== 'function'
-  ) {
-    throw new TypeError(`${label} must provide ${methodName}().`);
-  }
-}
-
-function readDatasetGeneration(state) {
-  const generation = state._datasetGeneration ?? 0;
-  if (!Number.isSafeInteger(generation) || generation < 0) {
-    throw new TypeError(
-      'DataState dataset generation must be a non-negative safe integer.'
-    );
-  }
-  return generation;
 }
 
 /** A view load a newer dataset or runtime owner replaced: a `superseded` cancellation. */
@@ -84,30 +77,23 @@ function viewerIsTerminal(viewer) {
   return viewer.isDisposed() !== false;
 }
 
+/**
+ * The view, its layout and the cells the coordinates were asked for are still
+ * the state's. What the view is colored by and which view is focused may
+ * change meanwhile (a dataset's first coloring, a person's choice): they are
+ * read once the coordinates are in.
+ */
 function assertCurrentDimensionLoadOwner(state, owner) {
-  const ownerIsCurrent = (
-    readDatasetGeneration(state) === owner.datasetGeneration
-    && state.dimensionManager === owner.dimensionManager
-    && state.viewer === owner.viewer
-    && state.viewContexts === owner.viewContexts
-    && owner.viewContexts.get(owner.targetViewId) === owner.context
-    && state.pointCount === owner.pointCount
-    && state.activeViewId === owner.activeViewId
-    && owner.dimensionManager.getViewLayout(owner.targetViewId)
-      === owner.previousLayoutKey
-    && !viewerIsTerminal(owner.viewer)
-  );
-  let currentField = null;
-  if (ownerIsCurrent) {
-    try {
-      currentField = state.getFieldForView(owner.targetViewId);
-    } catch {
-      throw datasetViewLoadSuperseded(
-        'Dimension coordinate loading'
-      );
-    }
-  }
-  if (!ownerIsCurrent || currentField !== owner.field) {
+  if (
+    readDatasetGeneration(state) !== owner.datasetGeneration
+    || state.dimensionManager !== owner.dimensionManager
+    || state.viewer !== owner.viewer
+    || state.viewContexts !== owner.viewContexts
+    || owner.viewContexts.get(owner.targetViewId) !== owner.context
+    || state.pointCount !== owner.pointCount
+    || owner.dimensionManager.getViewLayout(owner.targetViewId) !== owner.previousLayoutKey
+    || viewerIsTerminal(owner.viewer)
+  ) {
     throw datasetViewLoadSuperseded(
       'Representation coordinate loading'
     );
@@ -157,7 +143,7 @@ function requireStagedCentroids(owner, label) {
       (owner.centroidPositions.length / 3) * 4 ||
     !Array.isArray(owner.centroidLabels)
   ) {
-    throw new TypeError(`${label} produced incomplete centroid buffers.`);
+    throw new ContractError('centroid-buffers', `${label} produced incomplete centroid buffers.`);
   }
   return cloneCentroidState(owner);
 }
@@ -224,19 +210,16 @@ export class DataStateViewMethods {
       requireMethod(manager, methodName, 'Dimension manager');
     }
     this.dimensionManager = manager;
+    // Another dataset, or none: what a computation made is mounted after the
+    // dataset is shown (`adoptComputedArrays`, `adoptSignedColumns`).
+    this._computedArrays = null;
+    this._signedColumns = null;
     // Geometry the renderer keeps for representations no view shows is
     // released with their CPU positions, and all of it under memory pressure.
     if (typeof manager.setResidencyListener === 'function') {
       manager.setResidencyListener({
         onEvict: positions => this.viewer?.releaseRepresentationGeometry?.(positions),
         onPressure: () => this.viewer?.releaseRetainedGeometry?.(),
-      });
-    }
-    // Cells an embedding does not place (NaN rows) are said once, with the
-    // first of them named; views of it leave them out.
-    if (typeof manager.setUnplacedCellsListener === 'function') {
-      manager.setUnplacedCellsListener(({ label, count, names, added }) => {
-        notices.info(unplacedCellsText({ kind: 'layout', label, count, names, added }), { category: 'dimension' });
       });
     }
     // The live view opens on the dataset's opening layout, or on none when
@@ -271,7 +254,7 @@ export class DataStateViewMethods {
         typeof manager.dispose !== 'function'
       )
     ) {
-      throw new TypeError(
+      throw new ContractError('vector-field-manager-interface',
         'setVectorFieldManager requires null or the exact vector-field manager interface.'
       );
     }
@@ -325,7 +308,7 @@ export class DataStateViewMethods {
    */
   async ensureVectorField(fieldId, layoutKey, options) {
     if (typeof fieldId !== 'string' || fieldId.length === 0) {
-      throw new TypeError('Vector field id must be a non-empty string.');
+      throw new ContractError('vector-field-id', 'Vector field id must be a non-empty string.');
     }
     if (
       options === null ||
@@ -335,24 +318,24 @@ export class DataStateViewMethods {
       !Object.hasOwn(options, 'silent') ||
       typeof options.silent !== 'boolean'
     ) {
-      throw new TypeError(
+      throw new ContractError('vector-field-options',
         'ensureVectorField options must contain exactly one boolean "silent".'
       );
     }
     const vectorFieldManager = this.vectorFieldManager;
     const viewer = this.viewer;
     if (vectorFieldManager === null) {
-      throw new Error('No vector-field manager is active.');
+      throw Object.assign(new Error('No vector-field manager is active.'), { code: 'vector-field-manager-none' });
     }
     if (!vectorFieldManager.hasField(fieldId)) {
-      throw new Error(`Unknown vector field "${fieldId}".`);
+      throw Object.assign(new Error(`Unknown vector field "${fieldId}".`), { code: 'vector-field-unknown' });
     }
     const layout = this.dimensionManager.getLayout(layoutKey);
     const level = layout.dimension;
     if (!vectorFieldManager.hasFieldLayout(fieldId, layout.layoutKey)) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Vector field "${fieldId}" has no data bound to ${layout.label}.`
-      );
+      ), { code: 'vector-field-unbound' });
     }
     if (
       viewer === null ||
@@ -360,7 +343,7 @@ export class DataStateViewMethods {
       typeof viewer.setVectorFieldData !== 'function' ||
       typeof viewer.hasVectorFieldForLayout !== 'function'
     ) {
-      throw new TypeError(
+      throw new ContractError('vector-field-viewer-methods',
         'The active viewer must provide vector-field upload and query methods.'
       );
     }
@@ -369,7 +352,7 @@ export class DataStateViewMethods {
       !(this.viewContexts instanceof Map) ||
       !this.viewContexts.has('live')
     ) {
-      throw new TypeError(
+      throw new ContractError('vector-field-live-context',
         'Vector-field loading requires the exact live view context.'
       );
     }
@@ -380,15 +363,15 @@ export class DataStateViewMethods {
       .getAvailableFields()
       .find((field) => field.id === fieldId);
     if (descriptor === undefined) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Vector field "${fieldId}" has no public field descriptor.`
-      );
+      ), { code: 'vector-field-descriptor-missing' });
     }
     const notifId = notifications === null
       ? null
       : notifications.loading(
-          `Loading ${level}D ${descriptor.label}…`,
-          { category: 'data' }
+          `Load ${level}D ${descriptor.label}`,
+          { shortTitle: `Load ${level}D vectors`, category: 'data' }
         );
 
     const loadOwner = Object.freeze({
@@ -402,6 +385,7 @@ export class DataStateViewMethods {
     let readReported = false;
     try {
       const fieldData = await vectorFieldManager.loadField(fieldId, layoutKey);
+      await untilGraphicsBack();
       assertCurrentVectorLoadOwner(this, loadOwner);
       // The notification reports the read; drawing the field is the overlay's,
       // which reports its own failure (its caller shows it once).
@@ -412,6 +396,7 @@ export class DataStateViewMethods {
         if (fieldData.unplacedCount > 0) {
           notifications.info(unplacedCellsText({
             kind: 'vectors', label: descriptor.label, count: fieldData.unplacedCount, names: fieldData.unplacedNames,
+            modality: this.partialModalityOf(layout),
           }), { category: 'data' });
         }
         // A field too short everywhere to draw shows nothing: say why.
@@ -517,7 +502,7 @@ export class DataStateViewMethods {
   _requireKnownView(viewId) {
     const targetViewId = requireViewId(viewId);
     if (!(this.viewContexts instanceof Map)) {
-      throw new TypeError('View lookup requires the exact view-context map.');
+      throw new ContractError('view-context-map', 'View lookup requires the exact view-context map.');
     }
     const context = this.viewContexts.get(targetViewId);
     if (
@@ -526,7 +511,7 @@ export class DataStateViewMethods {
       Array.isArray(context) ||
       context.id !== targetViewId
     ) {
-      throw new RangeError(`View "${targetViewId}" does not exist.`);
+      throw Object.assign(new RangeError(`View "${targetViewId}" does not exist.`), { code: 'view-unknown' });
     }
     return targetViewId;
   }
@@ -547,7 +532,7 @@ export class DataStateViewMethods {
     requireMethod(this.dimensionManager, 'getOpeningLayout', 'Dimension manager');
     const layoutKey = this.dimensionManager.getOpeningLayout(dimension);
     if (layoutKey === null) {
-      throw new RangeError(`No ${dimension}D representation is enabled for this dataset.`);
+      throw Object.assign(new RangeError(`No ${dimension}D representation is enabled for this dataset.`), { code: 'representation-none-enabled' });
     }
     await this.setViewRepresentation(viewId, layoutKey, {
       followsDefault: this.dimensionManager.getDefaultLayout(dimension) === layoutKey,
@@ -580,7 +565,7 @@ export class DataStateViewMethods {
       .map(layout => layout.layoutKey)
       .sort((left, right) => (right === defaultLayout) - (left === defaultLayout));
     if (choices.length === 0) {
-      throw new RangeError(`No ${dimension}D representation is enabled for this dataset.`);
+      throw Object.assign(new RangeError(`No ${dimension}D representation is enabled for this dataset.`), { code: 'representation-none-enabled' });
     }
     const current = this.getViewLayoutKey(targetViewId);
     let layoutKey;
@@ -598,6 +583,20 @@ export class DataStateViewMethods {
   }
 
   /**
+   * The layout one embedding reference names, which a view can show: refused
+   * (`RangeError`) when the dataset cannot plot it, or the data mapping
+   * leaves it out. Nothing is loaded.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {{key: string, columns: number[]|null}} ref
+   * @returns {string} Its layout key
+   */
+  requireEmbeddingShown(ref) {
+    requireMethod(this.dimensionManager, 'resolveRepresentation', 'Dimension manager');
+    return requireEnabledLayout(this.dimensionManager, this.dimensionManager.resolveRepresentation(ref)).layoutKey;
+  }
+
+  /**
    * Show the representation one embedding reference names in a view: an
    * explicit choice, which the view keeps when the mapping's defaults
    * change. The reference must name an enabled representation.
@@ -609,8 +608,7 @@ export class DataStateViewMethods {
    * @returns {Promise<string>} The layout key now shown.
    */
   async setViewEmbedding(viewId, ref, { signal = null } = {}) {
-    requireMethod(this.dimensionManager, 'resolveRepresentation', 'Dimension manager');
-    const layoutKey = this.dimensionManager.resolveRepresentation(ref);
+    const layoutKey = this.requireEmbeddingShown(ref);
     await this.setViewRepresentation(viewId, layoutKey, { followsDefault: false, signal });
     return layoutKey;
   }
@@ -664,6 +662,7 @@ export class DataStateViewMethods {
         'getViewLayout',
         'isEnabled',
         'pinLayout',
+        'residentLayouts',
         'setViewLayout',
       ]) {
         requireMethod(
@@ -673,16 +672,13 @@ export class DataStateViewMethods {
         );
       }
       requireMethod(this, 'getFieldForView', 'DataState');
+      requireMethod(viewer, 'beginDrawOrder', 'Viewer');
+      requireMethod(viewer, 'prepareDrawOrder', 'Viewer');
       requireMethod(viewer, 'setViewEmbedding', 'Viewer');
       this._requireKnownView(targetViewId);
       const context = this.viewContexts.get(targetViewId);
-      const nextLayout = dimensionManager.getLayout(layoutKey);
+      const nextLayout = requireEnabledLayout(dimensionManager, layoutKey);
       const nextLayoutKey = nextLayout.layoutKey;
-      if (!dimensionManager.isEnabled(nextLayoutKey)) {
-        throw new RangeError(
-          `${nextLayout.label} is not enabled for this dataset. Enable it in ${PLACES.dataMapping.name} first.`
-        );
-      }
       const nextLevel = requireDimensionLevel(nextLayout.dimension);
       const previousLayoutKey =
         dimensionManager.getViewLayout(targetViewId);
@@ -693,8 +689,6 @@ export class DataStateViewMethods {
         ? null
         : requireDimensionLevel(dimensionManager.getLayout(previousLayoutKey).dimension);
       const previousFollowsDefault = context.followsDefault === true;
-      const activeViewId = requireViewId(this.activeViewId);
-      const isActiveView = targetViewId === activeViewId;
       if (nextLayoutKey === previousLayoutKey && !again) {
         context.followsDefault = followsDefault;
         return;
@@ -708,6 +702,36 @@ export class DataStateViewMethods {
         requireMethod(viewer, 'setViewPositions', 'Viewer');
       }
 
+      // Coordinates and derived centroid buffers are complete before any
+      // layout owner publishes the new layout. The pin keeps the staged
+      // coordinates resident while other loads run before publication.
+      const loadOwner = Object.freeze({
+        context,
+        datasetGeneration: readDatasetGeneration(this),
+        dimensionManager,
+        pointCount: this.pointCount,
+        previousLayoutKey,
+        targetViewId,
+        viewer,
+        viewContexts: this.viewContexts,
+      });
+      releaseLayoutPin = dimensionManager.pinLayout(nextLayoutKey);
+      if (!dimensionManager.residentLayouts().some(layout => layout.layoutKey === nextLayoutKey)) {
+        // Beside the reading, what of the new map's order needs no positions.
+        viewer.beginDrawOrder(this.pointCount);
+      }
+      const nextPositions =
+        await awaitWithSignal(dimensionManager.getPositions(nextLayoutKey), signal);
+      // A map is shown in the order of its cells, or not yet.
+      if (nextPositions instanceof Float32Array) {
+        await awaitWithSignal(viewer.prepareDrawOrder(nextPositions, nextLevel), signal);
+      }
+      // Shown once the plot can take them: its graphics may be reset meanwhile.
+      await untilGraphicsBack(signal);
+      assertCurrentDimensionLoadOwner(this, loadOwner);
+
+      // Read here, not before the wait: both may have changed meanwhile.
+      const isActiveView = targetViewId === requireViewId(this.activeViewId);
       const field = this.getFieldForView(targetViewId);
       if (
         field !== null &&
@@ -717,7 +741,7 @@ export class DataStateViewMethods {
           !['category', 'continuous'].includes(field.kind)
         )
       ) {
-        throw new TypeError(
+        throw new ContractError('view-active-field',
           `View "${targetViewId}" has an invalid active field.`
         );
       }
@@ -738,38 +762,19 @@ export class DataStateViewMethods {
         );
       }
 
-      // Coordinates and derived centroid buffers are complete before any
-      // layout owner publishes the new layout. The pin keeps the staged
-      // coordinates resident while other loads run before publication.
-      const loadOwner = Object.freeze({
-        activeViewId,
-        context,
-        datasetGeneration: readDatasetGeneration(this),
-        dimensionManager,
-        field,
-        pointCount: this.pointCount,
-        previousLayoutKey,
-        targetViewId,
-        viewer,
-        viewContexts: this.viewContexts,
-      });
-      releaseLayoutPin = dimensionManager.pinLayout(nextLayoutKey);
-      const nextPositions =
-        await awaitWithSignal(dimensionManager.getPositions(nextLayoutKey), signal);
-      assertCurrentDimensionLoadOwner(this, loadOwner);
       if (
         !(nextPositions instanceof Float32Array) ||
         nextPositions.length !== this.pointCount * nextLevel
       ) {
-        throw new TypeError(
+        throw new ContractError('render-positions',
           `${nextLevel}D positions must contain exactly ` +
           `${this.pointCount * nextLevel} Float32 values.`
         );
       }
       if (isLiveView && this.positionsDimension !== previousLevel) {
-        throw new Error(
+        throw Object.assign(new Error(
           'Live positions are not published in the live view dimension.'
-        );
+        ), { code: 'live-positions-dimension' });
       }
       const previousPositions = isLiveView
         ? this.positionsArray
@@ -779,7 +784,7 @@ export class DataStateViewMethods {
         (!(previousPositions instanceof Float32Array) ||
           previousPositions.length !== this.pointCount * previousLevel)
       ) {
-        throw new TypeError(
+        throw new ContractError('view-positions-incomplete',
           `Published positions for view "${targetViewId}" are incomplete.`
         );
       }
@@ -999,7 +1004,7 @@ export class DataStateViewMethods {
    */
   async clearViewRepresentation(viewId) {
     if (viewId !== 'live') {
-      throw new RangeError(`Only the live view can show no layout; view "${viewId}" always shows one.`);
+      throw Object.assign(new RangeError(`Only the live view can show no layout; view "${viewId}" always shows one.`), { code: 'layout-none-live-only' });
     }
     while (this._dimensionChangeLock) {
       await this._dimensionChangeLock;
@@ -1009,6 +1014,7 @@ export class DataStateViewMethods {
     const { promise: dimensionChangeLock, resolve: unlockDimensionChange } = promiseWithResolvers();
     this._dimensionChangeLock = dimensionChangeLock;
     try {
+      await untilGraphicsBack();
       if (this.viewContexts.size > 1) clearPublishedSnapshotViews({ state: this, viewer: this.viewer });
       this.viewer.clearPositions();
       this.dimensionManager.setViewLayout('live', null);
@@ -1036,7 +1042,7 @@ export class DataStateViewMethods {
     );
     const dimensions = this.dimensionManager.getAvailableDimensions();
     if (!Array.isArray(dimensions)) {
-      throw new TypeError(
+      throw new ContractError('dimensions-list',
         'Dimension manager available dimensions must be an array.'
       );
     }
@@ -1044,7 +1050,7 @@ export class DataStateViewMethods {
     for (const dimension of dimensions) {
       requireDimensionLevel(dimension, 'Available dimension');
       if (dimension <= previousDimension) {
-        throw new TypeError(
+        throw new ContractError('dimensions-order',
           'Available dimensions must be strictly increasing.'
         );
       }
@@ -1064,7 +1070,7 @@ export class DataStateViewMethods {
     requireMethod(this.dimensionManager, 'hasDimension', 'Dimension manager');
     const result = this.dimensionManager.hasDimension(dimension);
     if (typeof result !== 'boolean') {
-      throw new TypeError('Dimension manager hasDimension() must return a boolean.');
+      throw new ContractError('dimension-answer', 'Dimension manager hasDimension() must return a boolean.');
     }
     return result;
   }

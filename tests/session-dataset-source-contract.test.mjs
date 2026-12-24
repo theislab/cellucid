@@ -9,6 +9,7 @@ import {
 import { getOpeningProgress } from '../assets/js/data/opening-progress.js';
 import { getNotificationCenter } from '../assets/js/app/notification-center.js';
 import { initSessionControls } from '../assets/js/app/ui/modules/session-controls.js';
+import { cancellationKind } from '../assets/js/utils/abort.js';
 
 function manager(sourceType, datasetId, info = null) {
   return {
@@ -92,15 +93,18 @@ function loadButton() {
   };
 }
 
-async function loadSession({ recorded, openIdentity, opens = true }) {
+/** What a session's head says of its dataset: 4 cells, under the id it had where the session was saved. */
+const SESSION_HEADER = { datasetFingerprint: { datasetId: 'h5ad_cells_1a2b3c4d', name: 'cells.h5ad', cellCount: 4 } };
+
+async function loadSession({ recorded, shown = false, opens = true }) {
   const button = loadButton();
   const calls = [];
   const file = new Blob(['session']);
   // Opening the session's dataset is shown by the opening progress.
-  const shown = new Set();
+  const openings = new Set();
   const stopOpenings = getOpeningProgress().subscribe(snapshot => {
-    if (snapshot === null || shown.has(snapshot.id)) return;
-    shown.add(snapshot.id);
+    if (snapshot === null || openings.has(snapshot.id)) return;
+    openings.add(snapshot.id);
     calls.push(['notice', snapshot.title]);
   });
   try {
@@ -111,7 +115,11 @@ async function loadSession({ recorded, openIdentity, opens = true }) {
         settled: true,
         whenSettled: async () => {},
       },
-      currentDatasetIdentityId: () => openIdentity,
+      isDatasetShown: async header => {
+        assert.equal(header, SESSION_HEADER);
+        if (shown instanceof Error) throw shown;
+        return shown;
+      },
       localFiles: { kept: async () => null, reopen: async () => false },
       currentCellIdentity: () => null,
       reopenDataset: async () => ({ shown: false, inPlace: false }),
@@ -122,7 +130,7 @@ async function loadSession({ recorded, openIdentity, opens = true }) {
       sessionSerializer: {
         async readSessionDataset(blob) {
           assert.equal(blob, file);
-          return { datasetId: 'suo-identity', name: 'Developing human immune system (Suo)', source: recorded, cells: null };
+          return { header: SESSION_HEADER, name: 'Developing human immune system (Suo)', source: recorded, cells: null };
         },
         async loadSessionFromFile({ beforeRestore }) {
           const proceed = await beforeRestore(file);
@@ -142,7 +150,7 @@ async function loadSession({ recorded, openIdentity, opens = true }) {
 test('loading a session opens the dataset it records before applying it', async () => {
   const recorded = { kind: 'sample', dataset: 'suo' };
   assert.deepEqual(
-    await loadSession({ recorded, openIdentity: null }),
+    await loadSession({ recorded }),
     [
       // Named as the Dataset box names it, never by its id (not "from the sample dataset "suo"").
       ['notice', 'the session\'s dataset "Developing human immune system (Suo)" from the samples'],
@@ -150,23 +158,23 @@ test('loading a session opens the dataset it records before applying it', async 
       ['restore', true],
     ],
   );
-  // Another dataset is open: the session's own one replaces it.
+  // What is open cannot be read: it is not known to be the session's, whose own one is opened.
   assert.deepEqual(
-    (await loadSession({ recorded, openIdentity: 'other' })).map(([kind]) => kind),
+    (await loadSession({ recorded, shown: new Error('The map could not be read.') })).map(([kind]) => kind),
     ['notice', 'open', 'restore'],
   );
 });
 
-test('the session dataset already open, or none recorded, is applied as is', async () => {
+test('the session dataset already open, however it was opened, or none recorded, is applied as is', async () => {
   assert.deepEqual(
     await loadSession({
       recorded: { kind: 'sample', dataset: 'suo' },
-      openIdentity: 'suo-identity',
+      shown: true,
     }),
     [['restore', true]],
   );
   assert.deepEqual(
-    await loadSession({ recorded: null, openIdentity: 'other' }),
+    await loadSession({ recorded: null }),
     [['restore', true]],
   );
 });
@@ -175,7 +183,6 @@ test('a recorded dataset that could not be opened abandons the restore', async (
   assert.deepEqual(
     (await loadSession({
       recorded: { kind: 'link', locator: 'hf:a/b', dataset: 'x' },
-      openIdentity: null,
       opens: false,
     })).at(-1),
     ['restore', false],
@@ -192,7 +199,7 @@ async function loadLocalSession({ kept, opens = true }) {
   const calls = [];
   const file = new Blob(['session']);
   const recorded = { kind: 'file', name: 'cells.h5ad', dataset: 'h5ad_cells_1a2b3c4d' };
-  let openIdentity = 'suo';
+  let shown = false;
   const notifications = getNotificationCenter();
   const show = notifications.show;
   const offers = [];
@@ -204,7 +211,7 @@ async function loadLocalSession({ kept, opens = true }) {
     const controls = initSessionControls({
       dom: { loadBtn: button },
       datasetChanges: { recordAction: () => 1, settled: true, whenSettled: async () => {} },
-      currentDatasetIdentityId: () => openIdentity,
+      isDatasetShown: async () => shown,
       localFiles: {
         kept: async datasetId => {
           calls.push(['kept', datasetId]);
@@ -212,7 +219,7 @@ async function loadLocalSession({ kept, opens = true }) {
         },
         reopen: async datasetId => {
           calls.push(['reopen', datasetId]);
-          if (opens) openIdentity = recorded.dataset;
+          if (opens) shown = true;
           return opens;
         },
       },
@@ -224,7 +231,7 @@ async function loadLocalSession({ kept, opens = true }) {
       },
       sessionSerializer: {
         async readSessionDataset() {
-          return { datasetId: recorded.dataset, source: recorded, cells: null };
+          return { header: SESSION_HEADER, source: recorded, cells: null };
         },
         async loadSessionFromFile({ beforeRestore }) {
           const proceed = await beforeRestore(file);
@@ -303,7 +310,7 @@ test('a newer session file retires the Reopen offer of the last one, and that of
     const controls = initSessionControls({
       dom: { loadBtn: button },
       datasetChanges: { recordAction: () => 1, settled: true, whenSettled: async () => {} },
-      currentDatasetIdentityId: () => 'suo',
+      isDatasetShown: async () => false,
       localFiles: {
         kept: async () => ({ name: 'cells.h5ad', kind: 'file', granted: false }),
         reopen: async datasetId => {
@@ -316,7 +323,7 @@ test('a newer session file retires the Reopen offer of the last one, and that of
       openDatasetSource: async () => false,
       sessionSerializer: {
         async readSessionDataset() {
-          return { datasetId: recorded.dataset, source: recorded, cells: null };
+          return { header: SESSION_HEADER, source: recorded, cells: null };
         },
         async loadSessionFromFile({ beforeRestore }) {
           return beforeRestore(file);
@@ -349,11 +356,11 @@ test('opening a saved state says whether it opened and, when not, why, to whoeve
   const errors = [];
   notifications.show = options => { offers.push(options); return 'offer'; };
   notifications.error = message => { errors.push(message); return 'error'; };
-  const header = source => ({ datasetFingerprint: { datasetId: 'h5ad_cells_1a2b3c4d', name: 'cells.h5ad', cellCount: 4 }, source });
-  const controlsWith = ({ source, openIdentity, kept = null, load = async () => {} }) => initSessionControls({
+  const header = source => ({ ...SESSION_HEADER, source });
+  const controlsWith = ({ source, shown, kept = null, load = async () => {} }) => initSessionControls({
     dom: {},
     datasetChanges: { recordAction: () => 1, settled: true, whenSettled: async () => {} },
-    currentDatasetIdentityId: () => openIdentity,
+    isDatasetShown: async () => shown,
     localFiles: { kept: async () => kept, reopen: async () => false },
     currentCellIdentity: () => null,
     reopenDataset: async () => ({ shown: true, inPlace: true }),
@@ -364,16 +371,16 @@ test('opening a saved state says whether it opened and, when not, why, to whoeve
   try {
     // Its dataset shown: its history loads, given the asker's heavy ask and signal (an agent's `history.saved.open`).
     const loaded = [];
-    let controls = controlsWith({ source: null, openIdentity: 'h5ad_cells_1a2b3c4d', load: async (_source, options) => { loaded.push(options); } });
+    let controls = controlsWith({ source: null, shown: true, load: async (_source, options) => { loaded.push(options); } });
     const { signal } = new AbortController();
     const heavy = async () => {};
-    assert.deepEqual(await controls.openSavedState('state-1', { heavy, signal }), { opened: true, problem: null, code: null, notRestored: null });
-    assert.deepEqual(loaded, [{ heavy, signal }]);
+    assert.deepEqual(await controls.openSavedState('state-1', { heavy, signal, saysRestored: false }), { opened: true, problem: null, code: null, notRestored: null });
+    assert.deepEqual(loaded, [{ heavy, signal, saysRestored: false }]);
     await controls.destroy();
     // A file of this computer the browser lets only the person read again:
     // the page offers Reopen, and the asker is told so.
     controls = controlsWith({
-      source: { kind: 'file', name: 'cells.h5ad', dataset: 'h5ad_cells_1a2b3c4d' }, openIdentity: 'suo',
+      source: { kind: 'file', name: 'cells.h5ad', dataset: 'h5ad_cells_1a2b3c4d' }, shown: false,
       kept: { name: 'cells.h5ad', kind: 'file', granted: false },
     });
     assert.deepEqual(await controls.openSavedState('state-1'), {
@@ -383,7 +390,7 @@ test('opening a saved state says whether it opened and, when not, why, to whoeve
     assert.equal(offers.at(-1).action.label, 'Reopen cells.h5ad');
     await controls.destroy();
     // A load that fails is said on the page and to the asker, in the same words.
-    controls = controlsWith({ source: null, openIdentity: 'h5ad_cells_1a2b3c4d', load: async () => { throw new Error('The saved state names a field this dataset lacks: "leiden".'); } });
+    controls = controlsWith({ source: null, shown: true, load: async () => { throw new Error('The saved state names a field this dataset lacks: "leiden".'); } });
     const outcome = await controls.openSavedState('state-1');
     assert.equal(outcome.opened, false);
     assert.equal(outcome.code, 'failed');
@@ -394,4 +401,53 @@ test('opening a saved state says whether it opened and, when not, why, to whoeve
     notifications.show = show;
     notifications.error = error;
   }
+});
+
+test('a session the host gives is loaded on the cells it was saved on, and opens no other dataset', async () => {
+  const cells = { digest: 'twelve', spec: { count: 12 }, kept: Uint32Array.of(1, 2, 3) };
+  const source = { kind: 'sample', dataset: 'suo' };
+  const controlsWith = ({ open, shown = true, reopened = { shown: true, inPlace: false }, during = () => {} }) => {
+    const events = [];
+    const controls = initSessionControls({
+      dom: {},
+      datasetChanges: { recordAction: () => 1, settled: true, whenSettled: async () => {} },
+      isDatasetShown: async () => shown,
+      localFiles: { kept: async () => null, reopen: async () => false },
+      currentCellIdentity: () => open,
+      reopenDataset: async request => { events.push(['cells', request.mode]); during(controls); return reopened; },
+      openDatasetSource: async () => { events.push(['dataset']); return true; },
+      sessionSerializer: {
+        readSessionDataset: async file => ({ header: SESSION_HEADER, name: 'Cells', source, cells, genes: null, file }),
+        restoreFromBlob: async file => { events.push(['load', file.name]); },
+      },
+      onAfterLoad: () => { events.push(['shown']); },
+    });
+    return { controls, events };
+  };
+  const file = new File(['bytes'], 'work.cellucid-session');
+  const every = { digest: 'every', nOriginal: 4, isSubset: false };
+  const loaded = [['load', 'work.cellucid-session'], ['shown']];
+
+  let { controls, events } = controlsWith({ open: every });
+  await controls.loadHostSession(file);
+  assert.deepEqual(events, [['cells', 'kept'], ...loaded]);
+
+  // Its cells are open, or it is of another dataset, which its load refuses: nothing is opened for it.
+  ({ controls, events } = controlsWith({ open: { digest: 'twelve', nOriginal: 4, isSubset: true } }));
+  await controls.loadHostSession(file);
+  assert.deepEqual(events, loaded);
+  ({ controls, events } = controlsWith({ open: every, shown: false }));
+  await controls.loadHostSession(file);
+  assert.deepEqual(events, loaded);
+
+  // Its cells cannot be read, or another session took its place meanwhile: whoever gave it is told, and nothing is loaded.
+  const failure = '"Cells" could not be read again with these cells: the server stopped.';
+  ({ controls, events } = controlsWith({ open: every, reopened: { shown: false, inPlace: false, failure } }));
+  await assert.rejects(controls.loadHostSession(file), { code: 'session-cells-unread', message: failure });
+  assert.deepEqual(events, [['cells', 'kept']]);
+  let next = null;
+  ({ controls, events } = controlsWith({ open: every, during: own => { next ??= own.loadHostSession(new File(['b'], 'next.cellucid-session')); } }));
+  await assert.rejects(controls.loadHostSession(file), error => cancellationKind(error) === 'superseded');
+  await next;
+  assert.deepEqual(events.filter(([kind]) => kind === 'load'), [['load', 'next.cellucid-session']]);
 });

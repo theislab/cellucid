@@ -64,7 +64,8 @@ import {
 } from './dataframe.js';
 import { sparseContract } from './sparse.js';
 import { SLAB_BYTES, readIntegers } from './values.js';
-import { currentLayoutView, isOlderAnnDataLayout } from './older-layouts.js';
+import { currentLayoutView } from './older-layouts.js';
+import { withFlatObsm } from './views/view-nodes.js';
 import { cellMapOf } from './views/modalities.js';
 import { cellSubsetView, CellRows, estimatedChunkShare } from './views/cell-subset.js';
 import { cellReadLayout, defaultExpressionPath, firstGeneReadCost, noteGeneSampleSeen, resolveCellSubset } from './subsample-plan.js';
@@ -75,16 +76,18 @@ import {
   PassRates,
 } from './prefix-column-index.js';
 import { PRIORITY_ORIGINAL_COLUMN } from './reserved-names.js';
-import { elementPath, modalityKey } from './element-slots.js';
+import { elementAtPath, elementPath, modalityKey } from './element-slots.js';
 import { keptIndexGroup, keptIndexPrefix, orderKey } from './kept-column-index.js';
 import { plannedHostLink, pricingLink } from '../host-link-memory.js';
 import { plannedLink } from '../../formats/io/link.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { WRITTEN_COLUMN_RECORD_KEYS, readUnsCellucid, readUnsCellucidRecords, launchExpressionOf, readUnsTitle } from './uns.js';
 import { writtenObsKeys } from '../anndata-cellucid-metadata.js';
+import { fieldKeyDefect } from '../field-key.js';
 import { NO_PREFIX_READS, prefixEndRow, startPrefixReads } from './prefix-reads.js';
 import { applyMixin } from '../../utils/apply-mixin.js';
 import { AnnDataReaderStoredOutlierMethods } from './reader/stored-outliers.js';
+import { dropHeldPasses } from './reader/held-passes.js';
 import { AnnDataReaderNameMethods } from './reader/names.js';
 import { AnnDataReaderObsmMethods } from './reader/obsm.js';
 import { AnnDataReaderFieldMethods } from './reader/fields.js';
@@ -99,7 +102,11 @@ import { AnnDataReaderRowPointerMethods } from './reader/row-pointers.js';
 import { AnnDataReaderMatrixMethods } from './reader/matrices.js';
 import { AnnDataReaderGeneSegmentMethods } from './reader/gene-segments.js';
 import { AnnDataReaderMountedMethods } from './reader/mounted.js';
-import { AnnDataReaderObsmFieldMethods } from './reader/obsm-fields.js';
+import { AnnDataReaderCorrectedMethods } from './reader/corrected.js';
+import { AnnDataReaderNormalizedMethods } from './reader/normalized.js';
+import { AnnDataReaderObsmFieldMethods, readObsmNames } from './reader/obsm-fields.js';
+import { AnnDataReaderTissueMethods } from './reader/tissue.js';
+import { ContractError } from '../../utils/errors.js';
 
 /**
  * Readers made in this thread, naming each one's working-set part of an open
@@ -108,6 +115,9 @@ import { AnnDataReaderObsmFieldMethods } from './reader/obsm-fields.js';
  * own part only.
  */
 let readersMade = 0;
+
+/** How much more than fills a link its reads are asked ahead by, so a link measured a little faster asks for no more (`_inFlightEntries`). */
+const LINK_ROOM = 1.25;
 
 /**
  * Hold `read` under `key` of `reads` until it fails: a read an opening makes
@@ -175,6 +185,8 @@ export class AnnDataReader {
     this._name = null;
     /** @type {import('../../formats/io/link.js').LinkMeter|null} The link to the store (see `open`) */
     this._link = null;
+    /** What a long read keeps requested over the link, in bytes, as it was last judged (`_inFlightEntries`). */
+    this._inFlightBytes = 0;
     this._nObs = 0;
     this._nVars = 0;
     this._obsKeys = [];
@@ -211,6 +223,8 @@ export class AnnDataReader {
     this._defaultModality = null;
     /** @type {Promise<string|null>|null} `uns['title']`, read while opening */
     this._title = null;
+    /** The names the file keeps in `uns` for the columns of its `obsm` arrays, by key (`reader/obsm-fields.js` `readObsmNames`). @type {Map<string, string[]>} */
+    this._obsmNames = new Map();
     /**
      * `uns['cellucid']` as stored (`readUnsTree`), or null when the file has
      * none; read while opening and validated by the adapter
@@ -294,11 +308,17 @@ export class AnnDataReader {
     /**
      * Where the gene indexes of this store's cell-major matrices are kept in
      * this browser across visits (`kept-column-index.js`): `{identity, tab,
-     * onStore, environment}`, the bytes' identity (`openDatasetStore`); null
-     * keeps none.
-     * @type {{identity: Object, about?: {name: string|null, host: string|null}|null, tab?: string, onStore?: ((store: {directory: string, state: string}) => (void|Promise<void>))|null, environment: Object}|null}
+     * onStore, environment, keeping, signal}`, the bytes' identity
+     * (`openDatasetStore`); null keeps none. `keeping`: the runs being kept or
+     * let go now (`works`), and whether this browser has no room for any
+     * (`noRoom`: nothing more is kept then), of every reader given the same
+     * one (`kept-indexes.js`: an opening's work goes on under the reader that
+     * takes it over).
+     * @type {{identity: Object, about?: {name: string|null, host: string|null}|null, tab?: string, onStore?: ((store: {directory: string, state: string}) => (void|Promise<void>))|null, environment: Object, keeping: {works: Set<Promise<void>>, noRoom: boolean}, signal: AbortSignal|null}|null}
      */
     this._keptIndexes = null;
+    /** The parts the store's reads found missing (`missing-parts.js`); null where none can be told. */
+    this._missing = null;
     /** What the opening's host delivered on earlier visits (`host-link-memory.js`), or null. */
     this._hostLink = null;
     /** Store rows holding their matrix rows when not every one does (`open`'s `held`). */
@@ -339,8 +359,6 @@ export class AnnDataReader {
      * @type {SharedWorks}
      */
     this._storeOrdered = new SharedWorks({ keep: true });
-    /** @type {Set<Promise<void>>} Runs of built indexes being kept (`_keepRun`). */
-    this._keeping = new Set();
     /**
      * The directory each run kept by this opening was kept in, by matrix and
      * rows (`_keepRun`): a run kept again of the same rows replaces it.
@@ -608,8 +626,8 @@ export class AnnDataReader {
    *   decodedBudget?: import('../../formats/io/decoded-budget.js').DecodedBudget|null,
    *   link?: import('../../formats/io/link.js').LinkMeter|null,
    *   activity?: import('../../formats/io/activity.js').ReadActivity|null,
-   *   cellSubset?: Object|null, carry?: AnnDataReader|null,
-   *   keptIndexes?: {identity: Object, about?: {name: string|null, host: string|null}|null, tab?: string, onStore?: ((store: {directory: string, state: string}) => (void|Promise<void>))|null, environment?: Object}|null,
+   *   cellSubset?: Object|null, carry?: AnnDataReader|null, carryMatrices?: boolean,
+   *   keptIndexes?: {identity: Object, about?: {name: string|null, host: string|null}|null, tab?: string, onStore?: ((store: {directory: string, state: string}) => (void|Promise<void>))|null, environment?: Object, keeping?: {works: Set<Promise<void>>, noRoom: boolean}, signal?: AbortSignal|null}|null,
    *   hostLink?: Object|null, held?: {rows: number, fitCells: number, bytes: number}|null,
    *   signal?: AbortSignal|null}} options
    *   `cellSubset`: the cells to open (`subsample-plan.js` `resolveCellSubset`);
@@ -638,15 +656,24 @@ export class AnnDataReader {
    *   place keeps its embeddings' frame (`EmbeddingPayloads.adoptTransforms`).
    *   Only the same store is carried (the same version of the same file:
    *   `anndata-reader-worker.js`): an opening of a store that could not be
-   *   taken over is read anew, frame and all. `signal` stops the opening.
-   *   `keptIndexes`: `{identity, about?, tab?, onStore?, environment?}`, what
+   *   taken over is read anew, frame and all. `carryMatrices` false: the
+   *   store is the same but for its X, whose rows arrived meanwhile (`held`),
+   *   or it lacks parts that may be there now (`missing`),
+   *   so nothing read of a matrix is taken over, and all else is (the
+   *   computed results mounted, the frames). `signal` stops the opening.
+   *   `keptIndexes`: `{identity, about?, tab?, onStore?, environment?, keeping?, signal?}`, what
    *   the store's bytes are (`openDatasetStore`'s `identity`): the gene
    *   indexes of its cell-major matrices are kept in this browser under it
    *   and found again by a later opening of the same cells
    *   (`kept-column-index.js`); `about`: what the file is for the Session
    *   panel's list of what is kept (`space.js` `keptAbout`);
    *   `onStore({directory, state})` hears each kept directory as it is
-   *   written and completed (the page holds it for the tab's life).
+   *   written and completed (the page holds it for the tab's life);
+   *   `keeping` is given what is being kept or let go of them (`works`) and
+   *   whether this browser has no room for more (`noRoom`), and `signal`
+   *   stops it (what was written of a run not complete is removed).
+   *   `missing`: the parts the store's reads found missing
+   *   (`missing-parts.js`): no gene index is kept while there are some.
    *   `held`: `{rows, fitCells, bytes}` when only rows `[0, rows)` of the
    *   store hold their matrix rows (a matrix read after its map,
    *   `transcode/matrix-market.js`): the gene sample never reaches past
@@ -656,8 +683,8 @@ export class AnnDataReader {
    *   A store whose `obsm` holds no array of cell coordinates opens as any
    *   other: its cells, fields and genes, with nothing to draw.
    */
-  async open(store, { format, name, decodedChunkBytes = residencyBudgetBytes('decodedBlocks'), decodedBudget = null, link = null, activity = null, cellSubset = null, carry = null, keptIndexes = null, hostLink = null, held = null, signal = null }) {
-    if (!isGroup(store)) throw new TypeError('An AnnData reader opens a store root group.');
+  async open(store, { format, name, decodedChunkBytes = residencyBudgetBytes('decodedBlocks'), decodedBudget = null, link = null, activity = null, cellSubset = null, carry = null, carryMatrices = true, keptIndexes = null, hostLink = null, held = null, missing = null, signal = null }) {
+    if (!isGroup(store)) throw new ContractError('reader-store-root', 'An AnnData reader opens a store root group.');
     const requestId = ++this._openRequestId;
     const candidate = new AnnDataReader();
     candidate._format = format;
@@ -672,6 +699,7 @@ export class AnnDataReader {
     // until this one's own reads measure more (`host-link-memory.js`).
     candidate._hostLink = plannedHostLink(hostLink);
     candidate._held = held;
+    candidate._missing = missing;
     candidate._keptIndexes = keptIndexes?.identity == null ? null : {
       identity: keptIndexes.identity,
       about: keptIndexes.about ?? null,
@@ -679,18 +707,20 @@ export class AnnDataReader {
       tab: keptIndexes.tab ?? undefined,
       onStore: keptIndexes.onStore ?? null,
       environment: keptIndexes.environment ?? globalThis,
+      keeping: keptIndexes.keeping ?? { works: new Set(), noRoom: false },
+      signal: keptIndexes.signal ?? null,
     };
     candidate.createActivity = this.createActivity;
     try {
       // A file written before anndata 0.8 is read through its current-layout
       // view; everything below reads one layout.
-      candidate._root = isOlderAnnDataLayout(store) ? await currentLayoutView(store, { signal, activity }) : store;
+      candidate._root = await currentLayoutView(store, { signal, activity });
       // The store's decoded chunks (`decoded-chunks.js`): an opening of the
       // same store (a growth's next step) reads its added rows out of them,
       // holding them beside the earlier opening (several may be live at
       // once: a reopen in flight while another commits), so they go only
       // once the last opening holding them closes.
-      candidate._decodedChunks = carry?._decodedChunks?.retain() ?? new DecodedChunks(decodedBudget ?? decodedChunkBytes);
+      candidate._decodedChunks = (carryMatrices ? carry?._decodedChunks?.retain() : null) ?? new DecodedChunks(decodedBudget ?? decodedChunkBytes);
       // The subsamples the earlier opening of these bytes ranked: a growth's
       // next step takes its cells from them (`resolveCellSubset`).
       candidate._subsampleCache = carry?._subsampleCache ?? createSubsampleCache();
@@ -702,9 +732,9 @@ export class AnnDataReader {
       // link as measured this moment (which can read every cell of a huge
       // store after a round trip, and its gene index past the memory:
       // 23_decisions_partial_reading.md).
-      candidate._geneSamplesSeen = new Map(carry?._geneSamplesSeen ?? []);
-      if (carry?._cellSubset != null) noteGeneSampleSeen(candidate._geneSamplesSeen, carry._cellSubset);
-      if (carry !== null) {
+      candidate._geneSamplesSeen = new Map((carryMatrices ? carry?._geneSamplesSeen : null) ?? []);
+      if (carryMatrices && carry?._cellSubset != null) noteGeneSampleSeen(candidate._geneSamplesSeen, carry._cellSubset);
+      if (carry !== null && carryMatrices) {
         // What its index passes measured (`PassRates`): the rates are the source's.
         candidate._passRates = carry._passRates;
         for (const [path, pointers] of carry._indptrs) candidate._indptrs.set(path, pointers);
@@ -715,6 +745,8 @@ export class AnnDataReader {
         for (const [element, pointers] of carry._pointerReads) {
           if (!element.startsWith('mod/')) readAhead(candidate._pointerReads, element, pointers);
         }
+      }
+      if (carry !== null) {
         // What was read of the store whatever its cells: the gene names of
         // each var axis (the var index among them), and each categorical
         // field's counts over every cell
@@ -728,6 +760,7 @@ export class AnnDataReader {
         // What opening reads of the store's tree (`ANNDATA_OPENING_PATHS`);
         // the rest loads when a reading needs it (`_ready`), never before.
         await candidate._ready(ANNDATA_OPENING_PATHS, options);
+        candidate._root = withFlatObsm(candidate._root);
         // A root that is no AnnData store is refused as one.
         candidate._requireAnnDataRoot();
         await candidate._openCells(cellSubset, options);
@@ -744,8 +777,10 @@ export class AnnDataReader {
       // when a read of it did not stop.
       if (signal?.aborted) throw abortReason(signal);
       this._assertOpenRequest(requestId);
+      // Another opening of these bytes took the mount over meanwhile: it is the newer one.
+      if (!carryMatrices && carry?._mountOwner.reader !== carry) throw cancelled('superseded', 'The dataset was opened again meanwhile.');
       const shared = carry === null ? 0 : candidate._sharedRows(carry);
-      if (carry !== null) candidate._takeCarried(carry, shared);
+      if (carry !== null) candidate._takeCarried(carry, shared, carryMatrices);
       // The roots as opened are the bases mounted elements join (`reader/mounted.js`);
       // the earlier opening's mount is taken over, placed on these cells.
       candidate._baseRoot = candidate._root;
@@ -793,7 +828,7 @@ export class AnnDataReader {
     this._decodedChunks?.release();
     this._decodedChunks = null;
     this._releaseCurrentState();
-    for (const key of ['_root', '_store', '_format', '_name', '_nObs', '_nVars', '_obsKeys', '_notes', '_cache', '_matrices', '_decodedChunkBytes', '_title', '_cellucid', '_link', '_pointerReads', '_modalities', '_defaultModality', '_cellSubset', '_expression', '_fullRoot', '_indptrs', '_indptrPrefixes', '_knownRowPointers', '_carried', '_graphShares', '_prefixReads', '_keptIndexes', '_keptRuns', '_decodedChunks', '_hostLink', '_held', '_grownShareRows', '_subsampleCache', '_geneSamplesSeen', '_cellRowsPart', '_categoryCodings', '_restricted', '_passRates',
+    for (const key of ['_root', '_store', '_format', '_name', '_nObs', '_nVars', '_obsKeys', '_notes', '_cache', '_matrices', '_decodedChunkBytes', '_title', '_obsmNames', '_cellucid', '_link', '_pointerReads', '_modalities', '_defaultModality', '_cellSubset', '_expression', '_fullRoot', '_indptrs', '_indptrPrefixes', '_knownRowPointers', '_carried', '_graphShares', '_prefixReads', '_keptIndexes', '_missing', '_keptRuns', '_decodedChunks', '_hostLink', '_held', '_grownShareRows', '_subsampleCache', '_geneSamplesSeen', '_cellRowsPart', '_categoryCodings', '_restricted', '_passRates',
       '_baseRoot', '_baseFullRoot', '_baseObsKeys', '_mounted', '_mountedResults', '_scopes', '_modalityRows', '_storedOriginals', '_mountGeneration', '_resultsSeen', '_resultsDamaged', '_mountOwner', '_computedMapsPart']) {
       this[key] = candidate[key];
     }
@@ -830,9 +865,10 @@ export class AnnDataReader {
    * method and seed shares all of the smaller one, `priorityOrder`). A
    * matrix indexed in segments (`prefix-column-index.js`) keeps the segments
    * within `L`; one indexed whole is kept when both open the same rows.
-   * What is not kept is `previous`'s to release. `shared` is `L`. @private
+   * What is not kept is `previous`'s to release. `shared` is `L`; without
+   * `matrices`, no index is kept. @private
    */
-  _takeCarried(previous, shared) {
+  _takeCarried(previous, shared, matrices) {
     const nPrevious = previous._nObs;
     const sameRows = shared === nPrevious && shared === this._nObs;
     // Cells grown or cut in place (or the same cells in another order) stay
@@ -841,6 +877,7 @@ export class AnnDataReader {
     if ((shared > 0 && shared === Math.min(nPrevious, this._nObs)) || this._sameCells(previous)) {
       this._categoryCodings = new Map(previous._categoryCodings);
     }
+    if (!matrices) return;
     for (const [element, state] of [...previous._matrices]) {
       const columns = state.columns?.source ?? null;
       if (columns === null || element.startsWith('mod/')) continue;
@@ -1096,8 +1133,8 @@ export class AnnDataReader {
     const fileLabel = `${format.file} root`;
     requireExactStringAttribute(root, 'encoding-type', 'anndata', fileLabel);
     requireExactStringAttribute(root, 'encoding-version', '0.1.0', fileLabel);
-    if (!root.has('obs')) throw new AnnDataFormatError(`${format.file} obs is required and must be a current AnnData dataframe`);
-    if (!root.has('var')) throw new AnnDataFormatError(`${format.file} var is required and must be a current AnnData dataframe`);
+    if (!root.has('obs')) throw new AnnDataFormatError('anndata-obs-var-required', `${format.file} obs is required and must be a current AnnData dataframe`);
+    if (!root.has('var')) throw new AnnDataFormatError('anndata-obs-var-required', `${format.file} var is required and must be a current AnnData dataframe`);
   }
 
   /**
@@ -1146,7 +1183,7 @@ export class AnnDataReader {
       } else {
         validateArrayEncoding(X, format, 'Dense X', 'array');
         [nObs, nVars] = shapeOf(X, 'Dense X', 2);
-        if (!isAnnDataMatrixDataKind(valueKind(X))) throw new AnnDataFormatError('Dense X must use a numeric or boolean dtype');
+        if (!isAnnDataMatrixDataKind(valueKind(X))) throw new AnnDataFormatError('anndata-dense-dtype', 'Dense X must use a numeric or boolean dtype');
       }
     }
     // The title (one small read) is read beside the indexes: dataset
@@ -1157,13 +1194,18 @@ export class AnnDataReader {
     // What the file says about itself for Cellucid is part of opening it: a
     // malformed entry refuses the file, so it is read with the indexes. (Of
     // the open cells: a subsample's view gathers its per-cell entries.)
+    // Another opening of the store read its values already (`carry`): only
+    // what is the open cells' is described again (`readUnsCellucid`).
     const unsCellucid = child(child(root, 'uns'), 'cellucid');
-    const [obsIndex, varIndex, cellucid] = await Promise.all([
+    const [obsIndex, varIndex, cellucid, obsmNames] = await Promise.all([
       readDataFrameIndex(obs.get(obsSchema.indexKey), format, 'Observation index', hasX ? nObs : null, false, readOptions),
       readDataFrameIndex(var_.get(varSchema.indexKey), format, 'Variable index', hasX ? nVars : null, false, readOptions),
-      unsCellucid === null ? null : readUnsCellucid(unsCellucid, readOptions),
+      unsCellucid === null ? null : readUnsCellucid(unsCellucid, readOptions, carry?._cellucid ?? null),
+      // The store's, as its title: another opening of it keeps them.
+      carry?._obsmNames ?? readObsmNames(this._fullRoot ?? root, readOptions),
     ]);
     this._cellucid = cellucid;
+    this._obsmNames = obsmNames;
     if (!hasX) {
       nObs = obsIndex.length;
       nVars = varIndex.length;
@@ -1181,7 +1223,7 @@ export class AnnDataReader {
       this._defaultModality = root.defaultModality;
       for (const { modality } of this._modalities.values()) {
         if (!isGroup(child(child(root, 'mod'), modality.name))) {
-          throw new AnnDataFormatError(`${format.file} modality '${modality.name}' has no mod group`);
+          throw new AnnDataFormatError('anndata-modality-group', `${format.file} modality '${modality.name}' has no mod group`);
         }
       }
     }
@@ -1196,12 +1238,13 @@ export class AnnDataReader {
    * own (no value is read): one it does not understand is left out with the
    * reason (`notes`), never the dataset refused for it; the index, the
    * shape and X are what the file needs. `obsKeys`: the obs columns listed
-   * as fields. Read from the frames' structure, loaded before
-   * (`loadFrameStructure`). @private
+   * as fields, those whose name can be a field's (`fieldKeyDefect`). Read
+   * from the frames' structure, loaded before (`loadFrameStructure`). @private
    */
   _columnListing(root, { obsSchema, varSchema, otherVarFrames }) {
     const format = this._format;
-    const notes = [];
+    // What a layout's view did not read of the files beside its matrix comes first.
+    const notes = [...(root.notes ?? [])];
     const readable = (frame, columnOrder, frameLabel, length) => columnOrder.filter(key => {
       const defect = columnDefect(frame, key, format, frameLabel, length);
       if (defect !== null) notes.push(defect);
@@ -1219,7 +1262,12 @@ export class AnnDataReader {
     // describe the cells leaves the column an ordinary one.
     const priorityOrdered = this._cellSubset?.prioritySeed != null;
     const positions = new Set([PRIORITY_ORIGINAL_COLUMN, ...[...(this._modalities?.keys() ?? [])].map(name => modalityKey(name, PRIORITY_ORIGINAL_COLUMN))]);
-    const obsKeys = obsColumns.filter(key => !(priorityOrdered && positions.has(key)));
+    const obsKeys = obsColumns.filter(key => {
+      if (priorityOrdered && positions.has(key)) return false;
+      const defect = fieldKeyDefect(key);
+      if (defect !== null) notes.push(`obs column ${JSON.stringify(key)} was not read: ${defect}. Rename it in the file to see it.`);
+      return defect === null;
+    });
     for (const [frame, frameLabel, length] of otherVarFrames) {
       readable(frame, validateDataFrame(frame, format, frameLabel).columnOrder, frameLabel, length);
     }
@@ -1260,9 +1308,9 @@ export class AnnDataReader {
    */
   storedRoot({ without = null } = {}) {
     const root = this._fullRoot ?? this._root;
-    if (root === null) throw new Error('No dataset is open to copy.');
+    if (root === null) throw Object.assign(new Error('No dataset is open to copy.'), { code: 'reader-no-file-open' });
     if (this._held != null && this._held.rows < (frameRows(root.get('obs')) ?? 0)) {
-      throw new Error('The expression matrix of this dataset is still being read: a copy can be saved once every cell\'s values are in.');
+      throw Object.assign(new Error('The expression matrix of this dataset is still being read: a copy can be saved once every cell\'s values are in.'), { code: 'reader-matrix-still-read' });
     }
     return this._storedWithMounted(without);
   }
@@ -1282,14 +1330,17 @@ export class AnnDataReader {
    * from now on, so they leave the mount (a result none of whose elements
    * is still mounted is let go, as a mount lets it go) and what was read of
    * them stays (the same values); what was read of an element removed, or
-   * of one whose files another took the place of, goes. Applied in the turn
-   * mounts take (`mount`).
+   * of one whose files another took the place of, goes. An element at a
+   * path gone that the folder held as it was read, holds no more and no
+   * result presents left the dataset as one removed does, whether or not
+   * the save names it. Applied in the turn mounts take (`mount`).
    *
    * @param {Object} store - The store root, presented again
    * @param {{written?: ReadonlyArray<{slot: string, key: string, modality?: string|null}>,
    *   removed?: ReadonlyArray<{slot: string, key: string, modality?: string|null}>,
-   *   replaced?: ReadonlyArray<{slot: string, key: string, modality?: string|null}>}} saved -
-   *   `replaced`: of `written`, those written in the place of an element the folder held
+   *   replaced?: ReadonlyArray<{slot: string, key: string, modality?: string|null}>,
+   *   gone?: ReadonlyArray<string>}} saved - `replaced`: of `written`, those written in the place of an element the
+   *   folder held; `gone`: every path removed, below the store root (`write/in-place.js` `InPlaceResult`)
    * @param {{signal?: AbortSignal|null}} [options]
    * @returns {Promise<Object>} A `MountSnapshot` (`mount`): `removed` the elements that left the dataset, each as
    *   the root presents it; `results` the results still mounted
@@ -1301,13 +1352,15 @@ export class AnnDataReader {
   }
 
   /** @private */
-  async _adoptFolderChanges(store, { written = [], removed = [], replaced = [] }, signal) {
+  async _adoptFolderChanges(store, { written = [], removed = [], replaced = [], gone = [] }, signal) {
     this._ensureOpen();
-    if (!isGroup(store)) throw new TypeError('A folder changed in place is adopted from its store root group.');
+    if (!isGroup(store)) throw new ContractError('reader-store-root', 'A folder changed in place is adopted from its store root group.');
     const generation = this._generation;
+    const before = this._baseFullRoot;
     const readOptions = { signal, activity: null };
-    const full = isOlderAnnDataLayout(store) ? await currentLayoutView(store, readOptions) : store;
-    await full.load(ANNDATA_OPENING_PATHS, readOptions);
+    const stored = await currentLayoutView(store, readOptions);
+    await stored.load(ANNDATA_OPENING_PATHS, readOptions);
+    const full = withFlatObsm(stored);
     // The open cells, presented over the new root as over the old: the same rows, and the pointers the views read.
     const subset = this._cellSubset;
     let root = full;
@@ -1337,11 +1390,22 @@ export class AnnDataReader {
     this._baseObsKeys = obsKeys;
     this._notes = Object.freeze(notes);
     this._cellucid = cellucid;
-    // What was decoded of an element whose files another took the place of is not this one's.
-    if (replaced.length > 0 || removed.length > 0) {
-      this._decodedChunks?.forgetUnder([...replaced, ...removed].map(element => `/${elementPath(element)}`));
-    }
-    return this._mountAfterSave({ written, removed });
+    // An element at a path gone that the folder held as it was read, holds no more and no result presents left the
+    // dataset with it, named or not: one an interrupted save had added to a listed folder, undone by the save that
+    // finished it, which names only what that save hid (`write/in-place.js` `finishInterrupted`), since the page
+    // moves its views off every element named.
+    const named = new Set([...written, ...removed].map(elementPath));
+    const presented = new Set([...this._mounted.values()].map(elementPath));
+    const left = gone.map(elementAtPath).filter(element => {
+      if (element === null) return false;
+      const at = elementPath(element);
+      return !named.has(at) && !presented.has(at) && before?.has(at) === true && !full.has(at);
+    });
+    // What was decoded of an element that left, or whose files another took the place of, is not what the folder
+    // holds there now.
+    const forget = new Set([...replaced, ...removed, ...left].map(elementPath));
+    if (forget.size > 0) this._decodedChunks?.forgetUnder([...forget].map(path => `/${path}`));
+    return this._mountAfterSave({ written, removed: [...removed, ...left] });
   }
 
   /**
@@ -1362,7 +1426,7 @@ export class AnnDataReader {
     if (kept === null) return () => null;
     const from = kept.identity;
     this._keptIndexes = { ...kept, identity: to };
-    await Promise.all([...this._keeping]);
+    await Promise.all([...kept.keeping.works]);
     const root = this._baseFullRoot ?? this._fullRoot ?? this._root;
     return manifest => {
       const element = manifest?.kind === 'column-index' ? manifest.element : null;
@@ -1430,20 +1494,27 @@ export class AnnDataReader {
     const end = path.indexOf('/', 'mod/'.length);
     const name = end < 0 ? path.slice('mod/'.length) : path.slice('mod/'.length, end);
     const entry = this._modalities?.get(name);
-    if (entry === undefined) throw new Error(`This file has no modality '${name}'`);
+    if (entry === undefined) throw Object.assign(new Error(`This file has no modality '${name}'`), { code: 'modality-unknown' });
     return { modality: entry, rest: end < 0 ? '' : path.slice(end + 1) };
   }
 
   /**
    * Entries a long read keeps requested at once: two slabs read ahead, as
    * every streamed read does; over a slower link, at least what fills every
-   * request the link runs at once. A scheduling choice, not a limit.
+   * request the link runs at once. A scheduling choice, not a limit. Such a
+   * link is measured again with every read, and what reads hold is priced
+   * before they run, so the choice is made with room to spare
+   * (`LINK_ROOM`) and stands while it fills the link and is not twice what
+   * does: a price and the run after it ask for the same.
    */
   _inFlightEntries() {
     const slabs = 2 * SLAB_BYTES;
-    const link = this._readsAhead() ? null : this._link.snapshot();
-    const bytes = link === null ? slabs : Math.max(slabs, link.maxRequestBytes * link.concurrency);
-    return Math.floor(bytes / 8);
+    if (this._readsAhead()) return Math.floor(slabs / 8);
+    const link = this._link.snapshot();
+    const fills = link.maxRequestBytes * link.concurrency;
+    if (fills <= slabs) this._inFlightBytes = slabs;
+    else if (fills > this._inFlightBytes || 2 * fills < this._inFlightBytes) this._inFlightBytes = LINK_ROOM * fills;
+    return Math.floor(this._inFlightBytes / 8);
   }
 
   /** Whether the store's link delivers bytes as fast as a disk (see `open`). */
@@ -1459,7 +1530,7 @@ export class AnnDataReader {
     if (rows === null || rows === undefined) return null;
     const [start, end] = Array.isArray(rows) && rows.length === 2 ? rows : [NaN, NaN];
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end > this._nObs) {
-      throw new RangeError(`Rows of ${label} are [start, end) within the ${formatCountOf(this._nObs, 'open cell')}; got ${JSON.stringify(rows)}`);
+      throw Object.assign(new RangeError(`Rows of ${label} are [start, end) within the ${formatCountOf(this._nObs, 'open cell')}; got ${JSON.stringify(rows)}`), { code: 'reader-row-range' });
     }
     return start === 0 && end === this._nObs ? null : { start, end };
   }
@@ -1521,7 +1592,7 @@ export class AnnDataReader {
 
   /** Refuse a request while no dataset is open. */
   _ensureOpen() {
-    if (this._closed || !this._root) throw new Error('No AnnData file is open. Call open() first.');
+    if (this._closed || !this._root) throw Object.assign(new Error('No AnnData file is open. Call open() first.'), { code: 'reader-no-file-open' });
   }
 
   /**
@@ -1546,6 +1617,24 @@ export class AnnDataReader {
     );
   }
 
+  /**
+   * Let go of what was decoded of the matrices and is read again when asked
+   * for: chunks and row pointers. The reads under way hold what they use and
+   * go on.
+   */
+  letGoOfDecoded() {
+    this._decodedChunks?.clear();
+    this._letGoOfRowPointers();
+  }
+
+  /** Let go of the row pointers kept, and of the row access that reads by them. @private */
+  _letGoOfRowPointers() {
+    this._indptrs.clear();
+    this._indptrPrefixes.clear();
+    this._knownRowPointers.clear();
+    this._releaseRows();
+  }
+
   /** Drop every cached field, name list, matrix index and row pointers. */
   clearCache() {
     this._cellSubsetGenes = null;
@@ -1553,16 +1642,9 @@ export class AnnDataReader {
     this._cellSubsetChecked = null;
     this._generation++;
     this._cache.clear();
-    this._decodedChunks?.clear();
-    this._indptrs.clear();
-    this._indptrPrefixes.clear();
-    this._knownRowPointers.clear();
-    // Row access is released even when releasing a matrix fails.
-    try {
-      this._releaseMatrices();
-    } finally {
-      this._releaseRows();
-    }
+    this.letGoOfDecoded();
+    dropHeldPasses(this);
+    this._releaseMatrices();
   }
 
   /** The bytes of the row pointers kept (`_indptrs`, `_indptrPrefixes`, `_knownRowPointers`, the open view's own). */
@@ -1617,9 +1699,7 @@ export class AnnDataReader {
       released.push('the genes of an analysis\'s cells');
     }
     if (this.residentBytes() > budget && (this._indptrs.size > 0 || this._indptrPrefixes.size > 0 || this._knownRowPointers.size > 0)) {
-      this._indptrs.clear();
-      this._indptrPrefixes.clear();
-      this._knownRowPointers.clear();
+      this._letGoOfRowPointers();
       released.push('row pointers');
     }
     let indexes = 0;
@@ -1721,4 +1801,7 @@ applyMixin(AnnDataReader.prototype, AnnDataReaderRowPointerMethods.prototype);
 applyMixin(AnnDataReader.prototype, AnnDataReaderMatrixMethods.prototype);
 applyMixin(AnnDataReader.prototype, AnnDataReaderGeneSegmentMethods.prototype);
 applyMixin(AnnDataReader.prototype, AnnDataReaderMountedMethods.prototype);
+applyMixin(AnnDataReader.prototype, AnnDataReaderCorrectedMethods.prototype);
+applyMixin(AnnDataReader.prototype, AnnDataReaderNormalizedMethods.prototype);
 applyMixin(AnnDataReader.prototype, AnnDataReaderObsmFieldMethods.prototype);
+applyMixin(AnnDataReader.prototype, AnnDataReaderTissueMethods.prototype);

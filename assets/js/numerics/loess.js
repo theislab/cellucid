@@ -73,6 +73,7 @@
  * @module numerics/loess
  */
 
+import { ContractError } from '../utils/errors.js';
 import { formatCountOf } from '../utils/format-units.js';
 import { householderQr, householderQrQAt, householderQrRAt, householderQrWorkLength, hypot } from './linalg/householder-qr.js';
 
@@ -137,18 +138,18 @@ export function loessWorkLengthOf(window, degree) {
  */
 function checkInputs(x, y, at, count, span, degree, from, to, weights) {
   if (!Number.isSafeInteger(count) || count < 1 || !Number.isSafeInteger(at) || at < 0 || at + count > x.length || at + count > y.length) {
-    throw new RangeError(`A local regression fits 1 point or more of the x and y given, not ${String(count)} from ${String(at)}.`);
+    throw new ContractError('loess-points-outside-input', `A local regression fits 1 point or more of the x and y given, not ${String(count)} from ${String(at)}.`);
   }
-  if (!(span > 0 && span <= 1)) throw new RangeError(`A local regression's span is above 0 and at most 1, not ${String(span)}.`);
-  if (degree !== 0 && degree !== 1 && degree !== 2) throw new RangeError(`A local regression's degree is 0, 1 or 2, not ${String(degree)}.`);
+  if (!(span > 0 && span <= 1)) throw new ContractError('loess-span-outside-range', `A local regression's span is above 0 and at most 1, not ${String(span)}.`);
+  if (degree !== 0 && degree !== 1 && degree !== 2) throw new ContractError('loess-degree-unknown', `A local regression's degree is 0, 1 or 2, not ${String(degree)}.`);
   if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to > count || from > to) {
-    throw new RangeError(`A local regression's range of points lies within 0 and ${count}, not ${String(from)} to ${String(to)}.`);
+    throw new ContractError('loess-range-outside-points', `A local regression's range of points lies within 0 and ${count}, not ${String(from)} to ${String(to)}.`);
   }
-  if (weights !== null && at + count > weights.length) throw new RangeError(`A local regression's prior weights cover ${formatCountOf(weights.length, 'point')}; points ${at} to ${at + count - 1} are fitted.`);
+  if (weights !== null && at + count > weights.length) throw new ContractError('loess-weights-short', `A local regression's prior weights cover ${formatCountOf(weights.length, 'point')}; points ${at} to ${at + count - 1} are fitted.`);
   for (let i = 0; i < count; i++) {
-    if (!Number.isFinite(x[at + i]) || !Number.isFinite(y[at + i])) throw new RangeError(`A local regression fits finite points; point ${i} is (${x[at + i]}, ${y[at + i]}).`);
-    if (i > 0 && x[at + i] < x[at + i - 1]) throw new RangeError(`A local regression takes x ascending; point ${i} is below point ${i - 1}.`);
-    if (weights !== null && !(weights[at + i] >= 0 && weights[at + i] < Infinity)) throw new RangeError(`A local regression's prior weights are finite and 0 or more; point ${i}'s is ${weights[at + i]}.`);
+    if (!Number.isFinite(x[at + i]) || !Number.isFinite(y[at + i])) throw new ContractError('loess-point-not-finite', `A local regression fits finite points; point ${i} is (${x[at + i]}, ${y[at + i]}).`);
+    if (i > 0 && x[at + i] < x[at + i - 1]) throw new ContractError('loess-x-not-ascending', `A local regression takes x ascending; point ${i} is below point ${i - 1}.`);
+    if (weights !== null && !(weights[at + i] >= 0 && weights[at + i] < Infinity)) throw new ContractError('loess-weight-invalid', `A local regression's prior weights are finite and 0 or more; point ${i}'s is ${weights[at + i]}.`);
   }
 }
 
@@ -351,7 +352,7 @@ export function loessFit(x, y, out, at, count, span, degree, design, eta, work, 
   const p = columnsOf(degree);
   const q = loessWindowOf(count, span, degree);
   if (design.length < q * p || eta.length < q || work.length < loessWorkLengthOf(q, degree)) {
-    throw new RangeError(`A local regression of ${formatCountOf(count, 'point')} works in a design of ${formatCountOf(q * p, 'value')}, a weighted response of ${formatCountOf(q, 'value')} and a work of ${formatCountOf(loessWorkLengthOf(q, degree), 'value')} (loessWorkLengthOf); it is handed ${formatCountOf(design.length, 'value')}, ${formatCountOf(eta.length, 'value')} and ${formatCountOf(work.length, 'value')}.`);
+    throw new ContractError('loess-scratch-short', `A local regression of ${formatCountOf(count, 'point')} works in a design of ${formatCountOf(q * p, 'value')}, a weighted response of ${formatCountOf(q, 'value')} and a work of ${formatCountOf(loessWorkLengthOf(q, degree), 'value')} (loessWorkLengthOf); it is handed ${formatCountOf(design.length, 'value')}, ${formatCountOf(eta.length, 'value')} and ${formatCountOf(work.length, 'value')}.`);
   }
   let i = from;
   while (i < to) {

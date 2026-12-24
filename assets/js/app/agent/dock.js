@@ -20,6 +20,8 @@
  *
  * The agents' presence (notices, questions, other agents' activity) goes
  * with the dock: under the chat in the side panel, above it in the bar.
+ * While a question waits over an open dialog it stands beside the dialog
+ * instead (`presence/index.js`, `ui/components/app-dialog.js`).
  *
  * The two lengths are published to the elements that read them
  * (`ui/core/published-lengths.js`), never set on the root: a write restyles
@@ -143,11 +145,11 @@ export function initAgentDock({ dock, grip, sidebar = null, viewer, storage = we
   let asked = readWidth(storage);
   let side = false;
 
+  // Measured where the sidebar rests, not where it is on its way in: the layout is chosen as it begins to slide.
   const sidebarWidth = () => {
     if (sidebar === null || sidebar.classList.contains('hidden')) return 0;
-    const box = sidebar.getBoundingClientRect();
     // The phone sheet covers the whole window: it is closed to reach the plot.
-    return box.width >= win.innerWidth ? 0 : Math.max(0, box.right);
+    return sidebar.offsetWidth >= win.innerWidth ? 0 : Math.max(0, sidebar.offsetLeft + sidebar.offsetWidth);
   };
 
   const layout = () => {
@@ -185,7 +187,9 @@ export function initAgentDock({ dock, grip, sidebar = null, viewer, storage = we
   // the new width once, on release (the canvas is resized once, not per frame).
   grip.addEventListener('pointerdown', event => {
     if (!side || event.button !== 0) return;
-    event.preventDefault();
+    // The press keeps its default, which focuses the grip (a separator keys
+    // move too), so Ctrl/⌘+Z next undoes the history, not a field typed in
+    // before.
     grip.setPointerCapture(event.pointerId);
     // On the root, where the whole page takes the resize cursor and no text
     // is selected while the edge moves (a `body:has(…)` would restyle the
@@ -222,6 +226,10 @@ export function initAgentDock({ dock, grip, sidebar = null, viewer, storage = we
 
   const observer = new ResizeObserver(publishBlock);
   observer.observe(dock);
+  // The dock stands on the selection bar: what that bar reserves is written on
+  // the dock (`published-lengths.js`) and moves it with its size as it was.
+  const moved = new MutationObserver(publishBlock);
+  moved.observe(dock, { attributes: true, attributeFilter: ['style'] });
   const opened = new MutationObserver(layout);
   opened.observe(dock, { attributes: true, attributeFilter: ['data-chat-open'] });
   const sidebarObserver = sidebar === null ? null : new MutationObserver(layout);
@@ -230,6 +238,9 @@ export function initAgentDock({ dock, grip, sidebar = null, viewer, storage = we
   const unsubscribe = viewer.onPresentedLayoutChange(presented => {
     if (destroyed) return;
     placeAgentDock(dock, presented);
+    // Shown from its first placement on (`_agents.css`): before it, the bar
+    // would stand centred in the whole window under the old name, and move.
+    dock.dataset.placed = 'true';
     publishBlock();
   });
   layout();
@@ -245,6 +256,7 @@ export function initAgentDock({ dock, grip, sidebar = null, viewer, storage = we
       lifecycle.abort();
       unsubscribe();
       observer.disconnect();
+      moved.disconnect();
       opened.disconnect();
       sidebarObserver?.disconnect();
       for (const name of ['--agent-dock-block-size', '--agent-panel-inline-size']) withdrawLength(doc, name);

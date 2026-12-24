@@ -14,7 +14,10 @@
  * - an HDF5 file opens through `formats/hdf5`, a Zarr store (a picked
  *   folder, a `.zarr.zip`, a folder on a web host) through `formats/zarr`;
  *   a layout view (`views/`) presents a root it recognizes as AnnData,
- *   every array read in place; a root none recognizes is AnnData as stored;
+ *   every array read in place; a root none recognizes is AnnData as stored.
+ *   An HDF5 file's arrays of one chunk too large to keep decoded are read
+ *   once, as a single-stream format is, and the rest of the file in place
+ *   (`transcode/large-chunks.js`);
  * - a single-stream format is transcoded (`transcode/`) into an AnnData
  *   Zarr store, which the Zarr reader then opens.
  *
@@ -36,6 +39,7 @@
 
 import { LOCAL_POLICY, REMOTE_POLICY, blobByteSource, httpByteSource, looksLikeWebPage, readFileRange, unreadableFile } from '../../formats/io/byte-source.js';
 import { isRefusedFileRead } from '../../formats/io/refused-reads.js';
+import { wholeBytes } from '../../formats/io/whole-bytes.js';
 import { createByteReader } from '../../formats/io/byte-reader.js';
 import { equivalentS3Urls } from '../../formats/io/s3.js';
 import { forgetFileInMemory, forgetOtherVersionsInMemory, rangeCacheAddress, rangeCacheKey, withRangeCache } from '../../formats/io/range-cache.js';
@@ -46,6 +50,8 @@ import { DecodedBudget } from '../../formats/io/decoded-budget.js';
 import { Hdf5FormatError, Hdf5UnsupportedError, openHdf5 } from '../../formats/hdf5/index.js';
 import {
   ZarrFormatError,
+  ZarrIncompleteError,
+  ZarrNotServedError,
   ZarrUnsupportedError,
   directoryStore,
   folderFilesAfter,
@@ -53,29 +59,54 @@ import {
   openZarr,
   zipStore,
 } from '../../formats/zarr/index.js';
+import { storeFoldersOf } from '../../formats/zarr/stores/common.js';
 import { ZipFormatError, ZipUnsupportedError, openZipArchive } from '../../formats/zip/index.js';
+import { entryMap } from '../../formats/zip/archive.js';
 import { isGroup } from '../../formats/store.js';
 import {
   SIGNATURE_BYTES,
   fileFormatOfName,
   folderFormatOfName,
   folderFormatOfPaths,
-  folderMarkersOf,
   INPUT_FORMATS,
   inputFormat,
   isInputFormatId,
   layoutOfHead,
+  namesFormatArchive,
+  openableNamesText,
+  filesBeside,
+  sampleFilesOf,
+  stepBeforeOpeningAny,
+  isFolderMarkerName,
 } from '../input-formats.js';
 import { ANNDATA_OPENING_PATHS, AnnDataFormatError, H5AD_FORMAT, ZARR_FORMAT, attributeValue } from './elements.js';
 import { LAYOUT_VIEWS } from './views/index.js';
+import { matrixFilesOf } from './views/folder-files.js';
+import { chunkAbsence } from './chunk-absence.js';
+import { MissingParts } from './missing-parts.js';
+import { withFeatureTables } from './views/feature-tables.js';
+import { isOfSlide } from './views/tenx-h5.js';
+import { chosenDroplets } from './droplet-choice.js';
+import { storedDroplets } from './droplets.js';
+import { currentLayoutView } from './older-layouts.js';
+import { matrixMarketDropletsOf } from './transcode/matrix-market-droplets.js';
+import { areHere, chooseSample } from './folder-samples.js';
 import { LayoutRefusal } from './views/refusal.js';
 import { TRANSCODERS } from './transcode/index.js';
+import { rawDropletsBeside } from '../raw-droplets-files.js';
+import { keepLargeChunks } from './transcode/large-chunks.js';
+import { openedStore, storeSampleSource, transcodeStoreSamples } from './transcode/store-samples.js';
+import { lookAtSamples } from './transcode/samples-look.js';
+import { sheetsBeside, sheetsOf } from './transcode/sample-sheet.js';
+import { groupWithArrays } from './views/view-nodes.js';
 import { THIS_TAB, findKeptDownload, forgetKeptCopy, forgetOtherVersions, keepDownload } from './transcode/space.js';
 import { decompressed } from '../../formats/rds/stream.js';
 import { RdsFormatError, RdsUnsupportedError } from '../../formats/rds/errors.js';
-import { linkIdentity } from '../../formats/io/link-credentials.js';
-import { formatCountOf } from '../../utils/format-units.js';
+import { ParquetFormatError, ParquetUnsupportedError } from '../../formats/parquet/errors.js';
+import { storeIdentityOf } from '../sources/store-identity.js';
+import { formatCountOf, formatNames } from '../../utils/format-units.js';
 import { throwIfAborted } from '../../utils/abort.js';
+import { ContractError } from '../../utils/errors.js';
 /** Whether a source is a remote file `{url, size, ...}` rather than a `File`. */
 function isRemoteFile(file) {
   return file !== null && typeof file === 'object' && typeof file.url === 'string' &&
@@ -102,7 +133,13 @@ function isRemoteFile(file) {
  * `keeping`: where (`environment`, `tab`) and who hears of each directory
  * kept (`onStore`).
  */
-function readerOf(file, { onTransfer = null, sourceAccess = null, keeping = null, resumed = null } = {}) {
+function readerOf(file, options = {}) {
+  const reader = newReaderOf(file, options);
+  options.reading?.push(reader);
+  return reader;
+}
+
+function newReaderOf(file, { onTransfer = null, sourceAccess = null, keeping = null, resumed = null }) {
   if (typeof Blob !== 'undefined' && file instanceof Blob) {
     return createByteReader(blobByteSource(file, { again: CHOOSE_AGAIN }));
   }
@@ -121,7 +158,7 @@ function readerOf(file, { onTransfer = null, sourceAccess = null, keeping = null
   if (isRemoteFile(file)) {
     const head = file.head ?? null;
     if (file.access != null && sourceAccess === null) {
-      throw new TypeError(`${file.name} needs its access, which this reader was not given.`);
+      throw new ContractError('file-access-missing', `${file.name} needs its access, which this reader was not given.`);
     }
     const access = file.access == null ? null : sourceAccess(file.access);
     const fetched = httpByteSource({
@@ -171,7 +208,7 @@ function readerOf(file, { onTransfer = null, sourceAccess = null, keeping = null
     reportArrivals(reader.link, file.url, onTransfer);
     return reader;
   }
-  throw new TypeError('An AnnData file must be a File or a remote file {url, size}.');
+  throw new ContractError('anndata-file-type', 'An AnnData file must be a File or a remote file {url, size}.');
 }
 
 /**
@@ -229,12 +266,21 @@ function reportArrivals(link, url, onTransfer) {
 /** What the person does when the browser refuses to read a file they picked (`unreadableFile`). */
 const CHOOSE_AGAIN = 'Choose the file again.';
 
-function explained(message, cause, extra = {}) {
+/**
+ * A file refused with a sentence written for the person: `code` names the
+ * rule (`DATA_SOURCE_ERROR_CODES`, `data/data-source.js`), of kind
+ * `UNSUPPORTED`.
+ */
+function explained(code, message, cause, extra = {}) {
   const error = new Error(message, cause === undefined ? undefined : { cause });
-  error.code = 'UNSUPPORTED';
+  error.code = code;
+  error.kind = 'UNSUPPORTED';
   error.details = { explained: true, ...extra };
   return error;
 }
+
+/** How the few lines Git keeps in place of a file stored with Git LFS begin. */
+const LFS_POINTER_START = /^version https:\/\/git-lfs/;
 
 /** A format label with its article: "an AnnData (.h5ad)", "a Loom (.loom)", "an R object (.rds)". */
 function withArticle(label) {
@@ -248,8 +294,43 @@ function subjectOf(format) {
   return format !== null && isInputFormatId(format) ? `This ${inputFormat(format).label} file` : 'This file';
 }
 
-/** The formats whose files are AnnData (or MuData, AnnData per modality) as stored. */
-const ANNDATA_NATIVE_FORMATS = new Set(['h5ad', 'zarr', 'h5mu', 'mudata-zarr']);
+/**
+ * What an archive that is no Zarr store holds, and what to do with it: a
+ * file Cellucid opens, a folder it opens, files that open once something is
+ * done to them (a table), or none. `brief`: the same in the few words of the
+ * opening's card. Null when its name says it is a store (`.zarr.zip`) and it
+ * holds none of the first two: a store that lost its metadata, which the
+ * store's reader says.
+ *
+ * @param {string[]} paths
+ * @param {string} name
+ * @returns {{words: string, brief: string}|null}
+ */
+function whatArchiveHolds(paths, name) {
+  const files = paths.filter(path => fileFormatOfName(path) !== null);
+  if (files.length > 0) {
+    const others = files.length === 1 ? '' : ` and ${formatCountOf(files.length - 1, 'other file')} Cellucid opens`;
+    return { words: `holds ${files[0]}${others}. Unpack it, then open ${files.length === 1 ? 'that file' : 'one of them'}.`, brief: 'An archive: unpack it first' };
+  }
+  const folder = folderFormatOfPaths(paths);
+  if (folder !== null) {
+    return {
+      words: `holds a dataset's folder (${inputFormat(folder.format).label}) further in. Unpack it, then choose that folder with Open… › Folder….`,
+      brief: 'An archive: unpack it first',
+    };
+  }
+  if (namesFormatArchive(name)) return null;
+  const first = stepBeforeOpeningAny(paths);
+  return {
+    words: first === null
+      ? `holds no file or folder Cellucid opens. It opens ${openableNamesText({ layouts: ['file', 'folder'] })}.`
+      : `holds no dataset, but ${formatNames(first.names)}. Unpack it. ${first.step}`,
+    brief: 'No dataset in the archive',
+  };
+}
+
+/** The formats whose files are AnnData (or MuData, AnnData per modality, or SpatialData, whose tables are) as stored. */
+const ANNDATA_NATIVE_FORMATS = new Set(['h5ad', 'zarr', 'h5mu', 'mudata-zarr', 'spatialdata']);
 
 /**
  * The error a person sees for a failure of the format packages: an
@@ -267,16 +348,25 @@ export function explainFormatError(error, format) {
   const writeAgain = known?.writeAgain ?? 'Write it again with anndata, or serve it with cellucid serve, then open the new file.';
   if (error instanceof LayoutRefusal) {
     // A recognized file Cellucid does not show; its message says what to do.
-    return explained(error.message, error, { reason: error.reason });
+    return explained('file-layout-refused', error.message, error, { reason: error.reason });
   }
-  if (error instanceof Hdf5UnsupportedError || error instanceof ZarrUnsupportedError || error instanceof ZipUnsupportedError) {
-    return explained(`${subjectOf(format)} uses something the browser cannot read: ${error.message} ${writeAgain}`, error, { feature: error.feature ?? null });
+  if (error instanceof Hdf5UnsupportedError || error instanceof ZarrUnsupportedError || error instanceof ZipUnsupportedError || error instanceof ParquetUnsupportedError) {
+    return explained('file-feature-unreadable', `${subjectOf(format)} uses something the browser cannot read: ${error.message} ${writeAgain}`, error, { feature: error.feature ?? null });
+  }
+  if (error?.code === 'hdf5-file-truncated' || error?.code === 'zip-no-end-record') {
+    // Its end is missing: no program can read it to write it again.
+    return explained(
+      'file-incomplete',
+      `${subjectOf(format)} is incomplete (${error.message.replace(/\.$/, '')}), as a download or a copy that stopped early is. Download or copy it again, then open the new one.`,
+      error
+    );
   }
   if (error instanceof Hdf5FormatError) {
-    if (/is not an HDF5 file/.test(error.message)) {
+    if (error.code === 'hdf5-file-signature') {
       // The name promised a format the registry reads as HDF5; the bytes are
       // not HDF5 at all, so say which format was expected and how to make one.
       return explained(
+        'file-not-hdf5',
         known === null
           ? `The selected file is not a valid HDF5 file. ${writeAgain}`
           : `The selected file is not a valid HDF5 file, so it cannot be ${withArticle(known.label)} file. ${writeAgain}`,
@@ -284,6 +374,7 @@ export function explainFormatError(error, format) {
       );
     }
     return explained(
+      'file-hdf5-damaged',
       `${subjectOf(format)} could not be read (${error.message}). It may be corrupted or truncated. ${writeAgain}`,
       error
     );
@@ -294,6 +385,7 @@ export function explainFormatError(error, format) {
     // a Loom file, a 10x matrix).
     const rule = error.message.replace(/\.$/, '');
     return explained(
+      'file-breaks-format',
       known === null || ANNDATA_NATIVE_FORMATS.has(known.id)
         ? `${subjectOf(format)} breaks the AnnData format: ${rule}. ${writeAgain}`
         : `${subjectOf(format)} is not laid out as its format requires: ${rule}. ${writeAgain}`,
@@ -302,16 +394,33 @@ export function explainFormatError(error, format) {
   }
   if (error instanceof RdsUnsupportedError) {
     // Written for the person already: what the file uses and what to do.
-    return explained(error.message, error, { feature: error.feature ?? null });
+    return explained('file-feature-unreadable', error.message, error, { feature: error.feature ?? null });
   }
   if (error instanceof RdsFormatError) {
     return explained(
+      'file-rds-damaged',
       `${subjectOf(format)} could not be read (${error.message}). It may be corrupted or truncated. ${writeAgain}`,
       error
     );
   }
+  if (error instanceof ParquetFormatError) {
+    return explained(
+      'file-parquet-damaged',
+      `${subjectOf(format)} could not be read (${error.message.replace(/\.$/, '')}). It may be incomplete or damaged. ${writeAgain}`,
+      error
+    );
+  }
+  if (error instanceof ZarrNotServedError) {
+    // Nothing is damaged: what the address serves, and what to check or do.
+    return explained('zarr-not-served', error.message, error);
+  }
+  if (error instanceof ZarrIncompleteError) {
+    // Its bytes are right as far as they go: what is missing, and what to do.
+    return explained('file-store-incomplete', error.message, error);
+  }
   if (error instanceof ZarrFormatError || error instanceof ZipFormatError) {
     return explained(
+      'file-store-damaged',
       `${subjectOf(format)} could not be read (${error.message}). It may be incomplete or damaged. ${writeAgain}`,
       error
     );
@@ -336,6 +445,7 @@ export function explainFormatError(error, format) {
  *   identities: the file's, a folder's every file's, a folder URL's), which a
  *   gene index kept in this browser is filed under (`kept-column-index.js`);
  *   null for a store transcoded in this browser
+ * @property {Array<{doubtCopies?: () => (() => void), letGoOfCopies?: () => Promise<void>|void}>} reading - The byte readers and the store it is read through (`letGoOfBrokenCopies`)
  * @property {{url: string, version: string|null, unchanged: (options?: {signal?: AbortSignal|null}) => Promise<boolean>}|null} [folder] -
  *   A store folder on a web host: its version as opened (its consolidated
  *   metadata's validator) and whether it is still that version; absent or
@@ -344,17 +454,35 @@ export function explainFormatError(error, format) {
  *   Zarr root as opened, before any layout view presents it, whose
  *   `refresh` takes the files a save into it changed (`refreshFolderStore`);
  *   absent or null for every other layout
+ * @property {MissingParts} [missing] - Of a Zarr store, the parts its reads
+ *   found missing and read as zeros (`missing-parts.js`); absent for every
+ *   other container
  * @property {DecodedBudget} decodedBudget - The byte budget every cache of
  *   the store's decoded chunks shares (`formats/io/decoded-budget.js`): the
  *   store's own and the reader's kept across a growth (`AnnDataReader.open`)
  * @property {import('./transcode/session.js').Conversion} [conversion] - A
- *   single-stream format read once (`transcode/`): where its store is kept
- *   and what was not read; absent for every other format
+ *   single-stream format, or arrays of a file that no part can be read of,
+ *   read once (`transcode/`): where the store is kept and what was not
+ *   read; undefined for everything read in place
+ * @property {number} [samples] - How many samples of a folder it is of, where they were read as one dataset
+ * @property {{name: string, paths: string[]|null}|null} [rawDroplets] - The
+ *   files of every droplet of the capture the dataset is of, by their paths
+ *   in the folder opened (`data/raw-droplets-files.js`), or, `paths` null,
+ *   all that was opened, of which some droplets are open; null or absent
+ *   where none are here
+ * @property {boolean} [ofSlide] - Whether what wrote an HDF5 file says that
+ *   it is of a slide (`views/tenx-h5.js`)
+ * @property {import('./droplet-choice.js').OpenedDroplets|null} [droplets] -
+ *   Which droplets of a file of every droplet are opened; null or absent for
+ *   any other source
  * @property {string|null} [matrixPath] - The matrix file a MatrixMarket
  *   folder was opened at, as the folder names it; null or absent otherwise
  * @property {import('./transcode/matrix-market.js').MatrixStream|null} [matrixStream] -
  *   A matrix read after its map: rows `[0, held)` of the store hold their
  *   matrix rows, and a share of more is read on demand; null otherwise
+ * @property {Map<string, import('./transcode/later-matrix.js').LaterMatrix>|null} [laterMatrices] -
+ *   The matrices read when one of their values is first asked for, by where
+ *   the store holds them; null otherwise
  */
 
 /**
@@ -362,15 +490,17 @@ export function explainFormatError(error, format) {
  *
  * - `{file}`: one file, a `File`/`Blob` or a remote file
  *   `{url, size, name, identity, head?, access?}`;
- * - `{files, rootName}`: a picked or dropped folder, every file by its path
- *   below the folder (`Map<string, File>`), or remote files that make one
- *   dataset together (`Map<string, {url, size, name}>`);
+ * - `{files, rootName, beside?}`: a picked or dropped folder, every file by
+ *   its path below the folder (`Map<string, File>`), or remote files that
+ *   make one dataset together (`Map<string, {url, size, name}>`); `beside`:
+ *   the matrices the host keeps beside those, which a table among them is of
+ *   too (`transcode/matrix-market.js`);
  * - `{url, name, version?, key?}`: a store folder on a web host, its URL
  *   ending in `/`; `version`: what names its content (a commit it is read
  *   at); `key`: where it is whatever its version, when its URL names the
  *   version read.
  *
- * @typedef {{file: File|Blob|Object} | {files: Map<string, File|Object>, rootName: string} | {url: string, name?: string, version?: string, key?: string}} DatasetSource
+ * @typedef {{file: File|Blob|Object} | {files: Map<string, File|Object>, rootName: string, beside?: ReadonlyArray<string>} | {url: string, name?: string, version?: string, key?: string}} DatasetSource
  */
 
 /**
@@ -430,6 +560,8 @@ async function headOf(file) {
 async function identify(source, expect) {
   if (source?.files instanceof Map) {
     const found = folderFormatOfPaths(source.files.keys());
+    const samples = found === null && (expect ?? null) === null ? sampleFilesOf(source.files.keys()) : null;
+    if (samples !== null) return { layout: 'folder', container: 'hdf5', expected: samples.format, samples };
     // A folder whose marker files the folder picker left out (hidden files)
     // names no format; it is read as a Zarr store, whose reader then says
     // what is missing and what to do.
@@ -442,7 +574,7 @@ async function identify(source, expect) {
   }
   const file = source?.file;
   if (file === null || typeof file !== 'object') {
-    throw new TypeError('A dataset source is a file {file}, a folder {files, rootName} or a folder URL {url}.');
+    throw new ContractError('dataset-source', 'A dataset source is a file {file}, a folder {files, rootName} or a folder URL {url}.');
   }
   const named = isInputFormatId(expect?.format) ? expect : fileFormatOfName(file.name ?? '');
   const head = await headOf(file);
@@ -451,9 +583,13 @@ async function identify(source, expect) {
     // A page, not data: what to do is to get the file itself, not to write
     // it again.
     const name = file.name ?? 'This file';
-    throw explained(typeof file.url === 'string'
+    throw explained('file-web-page', typeof file.url === 'string'
       ? `${name}: its link answered with a web page (a sign-in, preview or error page), not the file. Open the file's direct download link instead.`
       : `${name} is a web page saved under a data file's name, not the data. Download the file itself (on GitHub, its raw file) and open that.`);
+  }
+  if (sniffed === null && head instanceof Uint8Array && LFS_POINTER_START.test(new TextDecoder().decode(head))) {
+    throw explained('file-lfs-pointer', `${file.name ?? 'This file'} is a Git LFS pointer, a few lines standing for the data, not the data. ` +
+      'Run git lfs pull in its repository, or download the file from its page, then open that.');
   }
   if (sniffed !== null) {
     // The content decides; the name still names the format when it agrees.
@@ -462,6 +598,7 @@ async function identify(source, expect) {
   }
   if (named === null) {
     throw explained(
+      'file-name-bytes-disagree',
       `${file.name ?? 'This file'} is not a file Cellucid opens: its name and its first bytes match no format it reads ` +
       `(${INPUT_FORMATS.map(format => format.label).join(', ')}).`
     );
@@ -499,20 +636,25 @@ function hasAnnDataMarks(root) {
  * recognizes the root presents it through its view; a root no view
  * recognizes is the one format of that container and layout read as stored
  * (AnnData: `h5ad`, `zarr`) when it bears an AnnData store's marks
- * (`hasAnnDataMarks`), and is refused as none of the formats otherwise. A
- * view's refusal is explained as the format the view presents.
+ * (`hasAnnDataMarks`), its tables of proteins or hashtags presented as
+ * modalities (`views/feature-tables.js`), and is refused as none of the
+ * formats otherwise. A view's refusal is explained as the format the view
+ * presents.
  *
  * @param {Object} root - The container's root group (`openHdf5`, `openZarr`)
  * @param {{container: string, layout: 'file'|'zip'|'folder', name: string, signal?: AbortSignal|null,
- *   activity?: Object|null, fromLink?: boolean, files?: Map<string, File>, base?: string}} context - `files`
+ *   activity?: Object|null, fromLink?: boolean, files?: Map<string, File>, base?: string,
+ *   choose?: ((choice: {question: string, options: string[]}) => Promise<number>)|null}} context - `files`
  *   and `base`: a folder format's files and the folder of the file opened (`views/index.js`);
  *   `fromLink`: opened from a link, which a view's refusal advises for; `signal` and `activity`: the
- *   opening's, for what recognizing and presenting the root loads
+ *   opening's, for what recognizing and presenting the root loads; `choose`: asks the person which of the
+ *   datasets a store holds opens (the first where nobody can be asked)
  * @param {{formats?: ReadonlyArray<Object>, views?: Readonly<Record<string, Object>>}} [tables] -
  *   The registry and the views (the module's own by default)
- * @returns {Promise<{format: string, root: Object, readerFormat: import('./elements.js').AnnDataFormat}>}
+ * @returns {Promise<{format: string, root: Object, readerFormat: import('./elements.js').AnnDataFormat, name: string, dataset: string|null}>}
+ *   `name`: what the dataset is called; `dataset`: which of several the store holds it is, null where it holds one
  */
-export async function presentStore(root, { container, layout, name, ...context }, { formats = INPUT_FORMATS, views = LAYOUT_VIEWS } = {}) {
+export async function presentStore(root, { container, layout, name, choose = null, ...context }, { formats = INPUT_FORMATS, views = LAYOUT_VIEWS } = {}) {
   const candidates = formats.filter(format => format.container === container && Object.hasOwn(format.names, layout));
   const options = { signal: context.signal ?? null, activity: context.activity ?? null };
   for (const format of candidates) {
@@ -521,15 +663,22 @@ export async function presentStore(root, { container, layout, name, ...context }
       // A view's refusal is said of the format the content is, whatever
       // the name promised (a Loom file named .h5).
       let viewed;
+      let called = name;
+      let dataset = null;
       try {
-        viewed = await view.view(root, { name, layout, signal: null, activity: null, ...context });
+        const held = view.datasetsOf?.(root) ?? [];
+        if (held.length > 1) {
+          const { chosen: [index], name: chosen } = await chooseSample(held, { folderName: name, what: view.sample, labels: held, choose });
+          [called, dataset] = [chosen, held[index]];
+        }
+        viewed = await view.view(root, { name, layout, signal: null, activity: null, dataset: dataset ?? held[0] ?? null, ...context });
       } catch (error) {
         throw explainFormatError(error, format.id);
       }
       if (typeof root.close === 'function' && typeof viewed?.close !== 'function') {
-        throw new TypeError(`The ${format.id} layout view must close the store it presents.`);
+        throw new ContractError('anndata-layout-close', `The ${format.id} layout view must close the store it presents.`);
       }
-      return { format: format.id, root: viewed, readerFormat: view.readerFormat };
+      return { format: format.id, root: viewed, readerFormat: view.readerFormat, name: called, dataset };
     }
   }
   const stored = candidates.find(format => views[format.id] === undefined && format.access !== 'stream');
@@ -539,11 +688,14 @@ export async function presentStore(root, { container, layout, name, ...context }
     // embedding, no obs).
     const kind = container === 'hdf5' ? 'an HDF5 file' : 'a Zarr store';
     throw explained(
+      'file-container-no-format',
       `${name} is ${kind}, but not in any format Cellucid reads from one ` +
-      `(${candidates.map(format => format.label).join(', ')}): it has no obs, var or X, nor the parts the others are recognized by.`
+      `(${candidates.map(format => format.label).join(', ')}): it has no obs, var or X, nor the parts the others are recognized by. ` +
+      'If it holds a matrix of cells and genes, make an AnnData of it in Python, anndata.AnnData(X, obs=cells, var=genes).write_h5ad(new_path), and open that.'
     );
   }
-  return { format: stored.id, root, readerFormat: container === 'hdf5' ? H5AD_FORMAT : ZARR_FORMAT };
+  // Its surface proteins or hashtags, kept in a table beside the genes, are a modality of it.
+  return { format: stored.id, root: await withFeatureTables(root, options), readerFormat: container === 'hdf5' ? H5AD_FORMAT : ZARR_FORMAT, name, dataset: null };
 }
 
 /**
@@ -582,7 +734,7 @@ async function forgetOtherVersionsOf(source, environment) {
 }
 
 /** Open a Zarr store of one layout: its store, name, link and identity. */
-async function zarrStoreOf(source, layout, { onTransfer, sourceAccess, signal, activity, keeping, resumed = null }) {
+async function zarrStoreOf(source, layout, { onTransfer, sourceAccess, signal, activity, keeping, reading, resumed = null }) {
   if (layout === 'folder' && source.files instanceof Map) {
     const name = source.rootName;
     // A picked folder is files on this machine's disk, read with a local
@@ -598,9 +750,14 @@ async function zarrStoreOf(source, layout, { onTransfer, sourceAccess, signal, a
       return { store: directoryStore(source.files, { name, link }), name, link, identity: folderIdentity(source.files) };
     } catch (error) {
       if (!(error instanceof ZarrFormatError)) throw error;
+      const stores = storeFoldersOf(source.files.keys());
+      if (stores.length > 0) {
+        throw explained('folder-of-stores', `${name} is not a Zarr store: it holds ${formatNames(stores)}, ${stores.length === 1 ? 'which is one. Choose that folder' : 'each a store of its own. Choose one of these folders'} with Open… › Folder…, or drop it alone.`, error);
+      }
       // The metadata files are hidden (dot) files, which a browser folder
       // picker may leave out of the selection: an archive keeps them.
       throw explained(
+        'zarr-metadata-hidden',
         `${error.message} A browser folder picker may omit these hidden metadata files; if the folder is a Zarr store, open it as a Zarr ZIP archive (.zarr.zip) instead.`,
         error
       );
@@ -608,9 +765,15 @@ async function zarrStoreOf(source, layout, { onTransfer, sourceAccess, signal, a
   }
   if (layout === 'zip') {
     const name = source.file.name || 'dataset.zarr.zip';
-    const reader = readerOf(source.file, { onTransfer, sourceAccess, keeping, resumed });
+    const reader = readerOf(source.file, { onTransfer, sourceAccess, keeping, reading, resumed });
     const archive = await openZipArchive(reader, { name, signal, activity });
-    return { store: zipStore(archive, { name }), name, link: reader.link, identity: reader.identity };
+    reading.push(archive);
+    try {
+      return { store: zipStore(archive, { name }), name, link: reader.link, identity: reader.identity };
+    } catch (error) {
+      const inside = error?.code === 'zarr-not-a-store' ? whatArchiveHolds([...entryMap(archive).keys()], name) : null;
+      throw inside === null ? error : explained('file-archive-of-other-data', `${name} is a ZIP archive that ${inside.words}`, error, { brief: inside.brief });
+    }
   }
   const name = source.name ?? source.url;
   // A public S3 folder's other addresses: six more connections each.
@@ -628,12 +791,7 @@ async function zarrStoreOf(source, layout, { onTransfer, sourceAccess, signal, a
   // across openings: correctness first. Under a content name its objects
   // are kept in this browser (`kept-parts.js`), each with the validator its
   // host answered it with, and what is kept of other versions is stale.
-  // Its address: its provider's key when its link names the version read
-  // (a GitHub folder read at a commit), else its link.
-  const address = typeof source.key === 'string' && source.key !== '' ? source.key : `zarr:${linkIdentity(new URL(source.url).href)}`;
-  const identity = typeof source.version === 'string' && source.version !== ''
-    ? Object.freeze({ kind: 'remote', key: address, version: source.version })
-    : null;
+  const identity = storeIdentityOf(source);
   const folderKeeping = keeping === null || identity === null || source.keptParts === false ? null : {
     // What names the store's content: its objects' prefix in the page's memory too.
     version: identity.version,
@@ -642,11 +800,39 @@ async function zarrStoreOf(source, layout, { onTransfer, sourceAccess, signal, a
       return keptPartsOf({ url: source.url, size: null, name, identity }, keeping);
     },
   };
+  // A folder opened from what this browser keeps of it asks its host for
+  // nothing before its version was confirmed there (`data/link-copy.js`).
+  if (source.access != null && sourceAccess === null) {
+    throw new ContractError('file-access-missing', `${name} needs its access, which this reader was not given.`);
+  }
+  const access = source.access == null ? null : sourceAccess(source.access);
+  const allowed = access === null ? null : async () => { await access.target({ refresh: false }); };
   // Every request measures the link and is counted for the Transfers
   // log (`{url, bytes, requests, ms}` running totals keyed by the folder).
-  const store = httpStore(source.url, { name, concurrency: link, onTransfer, mirrors, keeping: folderKeeping });
+  const store = httpStore(source.url, { name, concurrency: link, onTransfer, mirrors, keeping: folderKeeping, allowed });
+  reading.push(store);
   reportArrivals(link, source.url, onTransfer);
   return { store, name, link, identity: () => identity ?? ({ kind: 'url', url: new URL(source.url).href, version: store.version?.() ?? null }) };
+}
+
+/**
+ * The root a transcoder's store is read through (`transcode/`): its Zarr
+ * group, presented as MuData when the transcoder wrote an object of several
+ * assays in MuData's layout (`views/modalities.js`), or when it keeps a
+ * table of proteins (`views/feature-tables.js`). Also the store a matrix
+ * read after its map becomes (`anndata-reader-worker.js`).
+ *
+ * @param {Object} store
+ * @param {{name: string, layout: string, signal?: AbortSignal|null, activity?: Object|null, decodedBudget: DecodedBudget}} options
+ * @returns {Promise<{root: Object, zarrVersion: number|null}>}
+ */
+export async function openTranscodedStore(store, { name, layout, signal = null, activity = null, decodedBudget }) {
+  const stored = await openZarr(store, { signal, activity, decodedChunkCacheBytes: decodedBudget });
+  const muData = LAYOUT_VIEWS['mudata-zarr'];
+  const root = await muData.recognize(stored, { signal, activity })
+    ? await muData.view(stored, { name, layout, signal, activity })
+    : await withFeatureTables(stored, { signal, activity });
+  return { root, zarrVersion: stored.zarrFormat ?? null };
 }
 
 /**
@@ -658,6 +844,9 @@ async function zarrStoreOf(source, layout, { onTransfer, sourceAccess, signal, a
  *   its content does not say. `fromLink`: it was opened from a link (else
  *   from this computer); the views and transcoders advise on a refusal with
  *   what can be done from there.
+ *   `droplets`: the molecules each opened droplet of a file of every droplet
+ *   has at least, or `every` (`droplet-choice.js`); null: the person is
+ *   asked, where one can be (`transcoding.choose`).
  * @param {{decodedChunkCacheBytes: number|(() => number), onTransfer?: Function, signal?: AbortSignal|null,
  *   activity?: import('../../formats/io/activity.js').ReadActivity|null, sourceAccess?: Function|null}} options
  *   `activity` counts every read of opening (the file's whole structure).
@@ -665,46 +854,31 @@ async function zarrStoreOf(source, layout, { onTransfer, sourceAccess, signal, a
  *   names one (`{provider, ref}`: a sign-in or an expiring link).
  *   `transcoding`: what a single-stream format's transcoder may use
  *   (`transcode/`): `createActivity` (its pass as an activity of its own),
- *   `choose({question, options})` (the person picks among the objects one
- *   file holds; resolves to an index), `onStore({directory, state})` (where
+ *   `choose({question, options, amount, preferred})` (the person picks among the
+ *   objects one file holds, or says how many molecules a droplet has;
+ *   `data/opening-progress.js` `OpeningQuestion`), `onStore({directory, state})` (where
  *   its store is kept, `writing` then `complete`), `onWholeRead(read)` (the
  *   file is read whole, or what an earlier read kept is opened:
- *   `transcode/session.js`).
+ *   `transcode/session.js`), `said` (what is kept of the file says it:
+ *   `{title, listing}`, `kept-format.js` `keptAbout`).
  * @returns {Promise<OpenedStore>}
  */
-/**
- * The root a transcoder's store is read through (`transcode/`): its Zarr
- * group, presented as MuData when the transcoder wrote an object of several
- * assays in MuData's layout (`views/modalities.js`). Also the store a
- * matrix read after its map becomes (`anndata-reader-worker.js`).
- *
- * @param {Object} store
- * @param {{name: string, layout: string, signal?: AbortSignal|null, activity?: Object|null, decodedBudget: DecodedBudget}} options
- * @returns {Promise<{root: Object, zarrVersion: number|null}>}
- */
-export async function openTranscodedStore(store, { name, layout, signal = null, activity = null, decodedBudget }) {
-  const stored = await openZarr(store, { signal, activity, decodedChunkCacheBytes: decodedBudget });
-  const muData = LAYOUT_VIEWS['mudata-zarr'];
-  const root = await muData.recognize(stored, { signal, activity }) ? await muData.view(stored, { name, layout, signal, activity }) : stored;
-  return { root, zarrVersion: stored.zarrFormat ?? null };
-}
-
-export async function openDatasetStore({ source, expect = null, fromLink = false }, { decodedChunkCacheBytes, onTransfer = null, signal = null, activity = null, sourceAccess = null, transcoding = {}, confirmVersion = false }) {
+export async function openDatasetStore({ source, expect = null, fromLink = false, droplets = null }, { decodedChunkCacheBytes, onTransfer = null, signal = null, activity = null, sourceAccess = null, transcoding = {}, confirmVersion = false }) {
   let format = expect?.format ?? null;
   // One budget for every cache of the store's decoded chunks: its own, and
   // the reader's kept across a growth (`OpenedStore.decodedBudget`).
   const decodedBudget = new DecodedBudget(decodedChunkCacheBytes);
+  /** Every reader and store made of the source (`letGoOfBrokenCopies`). */
+  const reading = [];
   try {
     let file = source?.file ?? null;
     if (file !== null && !isRemoteFile(file) && file?.size === 0) {
       // Empty, or no longer readable: a browser that lost a picked file (it
       // was moved or changed, or the browser's copy of it failed) answers 0
       // bytes too, and reading it then fails. Said as what it is.
-      const unreadable = typeof file.arrayBuffer === 'function'
-        ? await file.arrayBuffer().then(() => null, error => error)
-        : null;
+      const unreadable = await wholeBytes(file).then(() => null, error => error);
       if (unreadable !== null) throw unreadableFile(file.name ?? 'the selected file', unreadable, { again: CHOOSE_AGAIN });
-      throw explained((expect?.format ?? fileFormatOfName(file.name ?? '')?.format) === 'h5ad'
+      throw explained('file-empty', (expect?.format ?? fileFormatOfName(file.name ?? '')?.format) === 'h5ad'
         ? 'The selected H5AD file is empty. Choose an AnnData .h5ad file or regenerate it with AnnData.'
         : `The selected file ${file.name ?? ''} is empty. Choose an AnnData file or store, or write it again with AnnData.`);
     }
@@ -715,78 +889,190 @@ export async function openDatasetStore({ source, expect = null, fromLink = false
       file = await decompressedCopyOf(file, { environment, signal });
       source = { ...source, file };
     }
-    const { layout, container, expected } = await identify(source, expect);
+    const { layout, container, expected, samples: sampleFiles = null } = await identify(source, expect);
     format = expected;
     // What a remote file's reads fetch is kept in this browser
-    // (`kept-parts.js`), held by the page for its tab's life.
-    const keeping = { environment, tab: transcoding.tab ?? THIS_TAB, onStore: transcoding.onStore ?? null };
+    // (`kept-parts.js`), held by the page for its tab's life, with what the
+    // reader says of the dataset (`said`: the name it is opened or listed under, whether it is only listed).
+    const keeping = { environment, tab: transcoding.tab ?? THIS_TAB, onStore: transcoding.onStore ?? null, said: transcoding.said ?? null };
     // Opened again from an earlier opening's description: every remote file
     // of it is asked for its version before anything kept of it -- parts,
     // gene indexes, a converted store, a download -- is used.
     const resumed = confirmVersion ? await confirmSourceVersions(source, { sourceAccess, environment, signal }) : null;
     await forgetOtherVersionsOf(source, environment);
     const transcoder = expected === null ? undefined : TRANSCODERS[expected];
-    if (transcoder !== undefined) {
-      // A file read whole to be converted: its converted store is what is
-      // kept of it, not its parts.
-      const byteReaderOf = item => readerOf(item, { onTransfer, sourceAccess, resumed });
-      const transcoded = await transcoder.transcode(source, { ...transcoding, format: expected, signal, activity, onTransfer, byteReaderOf, expect, fromLink });
+    // What is read to be converted: the converted store is what is kept of
+    // it, not its parts.
+    const byteReaderOf = item => readerOf(item, { onTransfer, sourceAccess, reading, resumed });
+    // The folder's files that are none of its dataset and open on their own.
+    const beside = layout === 'folder' && sampleFiles === null && source.files instanceof Map ? filesBeside(source.files.keys(), expected) : [];
+    const context = { ...transcoding, beside, format: expected, signal, activity, onTransfer, byteReaderOf, expect, fromLink, droplets };
+    /**
+     * What is opened of a store as presented: of one of every droplet of a capture, the droplets a person says.
+     * What is kept of some droplets is theirs: a row of it is another droplet's under another choice.
+     */
+    const openedPartOf = async (presented, { name, link, identity, ofSlide = false, rawDroplets = null }) => {
+      const chosen = await chosenDroplets(presented.root, {
+        name, format: presented.readerFormat, ofSlide, choice: droplets, choose: transcoding.choose ?? null,
+        mergeGapBytes: () => link.mergeGapBytes, signal, createActivity: transcoding.createActivity,
+      });
+      const some = chosen !== null && chosen.droplets.atLeast !== null;
+      return {
+        root: chosen?.root ?? presented.root,
+        identity: some && identity !== null ? { ...identity, dropletsOf: chosen.droplets.atLeast } : identity,
+        droplets: chosen?.droplets ?? null,
+        rawDroplets: some ? { name, paths: null } : rawDroplets,
+      };
+    };
+    /** An HDF5 file opened: its root, and what of it is read once and kept. */
+    const hdf5Of = async hdf5File => {
+      const reader = readerOf(hdf5File, { onTransfer, sourceAccess, keeping, reading, resumed });
+      const root = await openHdf5(reader, { signal, activity, decodedChunkCacheBytes: decodedBudget, load: openingPathsOf(expected) });
+      const kept = await keepLargeChunks(root, { file: hdf5File, identity: reader.identity, keptBytes: decodedBudget.budgetBytes, context });
+      if (kept === null) return { reader, root };
+      const arrays = await openZarr(kept.store, { signal, activity, decodedChunkCacheBytes: decodedBudget });
+      // One that an earlier visit's store does not hold is read in place.
+      const nodes = new Map(kept.paths.filter(path => arrays.has(path)).map(path => [path, arrays.get(path)]));
+      return { reader, root: groupWithArrays(root, nodes), conversion: kept.conversion };
+    };
+    /** The store a transcoder made, opened. */
+    const openedAsConverted = async transcoded => {
       const { root, zarrVersion } = await openTranscodedStore(transcoded.store, { name: transcoded.name, layout, signal, activity, decodedBudget });
       return {
         root, format: expected, layout, readerFormat: ZARR_FORMAT, zarrVersion,
-        name: transcoded.name, link: transcoded.link, identity: null, conversion: transcoded.conversion, decodedBudget,
+        name: transcoded.name, link: transcoded.link, identity: null, conversion: transcoded.conversion, decodedBudget, reading,
         // A matrix read after its map (`transcode/matrix-market.js`): the
         // reader worker reads its share and swaps onto the store it makes.
         matrixStream: transcoded.matrixStream ?? null,
+        // Its matrices read when one of their values is first asked for (`transcode/later-matrix.js`).
+        laterMatrices: transcoded.laterMatrices ?? null,
         // The matrix file a MatrixMarket folder was opened at, as the folder
         // names it (`views/refusal.js` `embeddingHintOf`); null for other inputs.
         matrixPath: transcoded.matrixPath ?? null,
+        // How many samples it is of, where they were read as one (`transcode/joined-samples.js`): each one's embeddings are left out.
+        samples: transcoded.samples ?? 1,
+        droplets: transcoded.droplets ?? null,
+        rawDroplets: transcoded.rawDroplets ?? null,
       };
+    };
+    /** A file of the folder, opened as if it had been chosen itself; what the page gave is the folder. */
+    const openAlone = async path => ({
+      ...await openDatasetStore({ source: { file: source.files.get(path) }, expect: null, fromLink }, { decodedChunkCacheBytes, onTransfer, signal, activity, sourceAccess, transcoding, confirmVersion }),
+      layout,
+    });
+    if (transcoder !== undefined) {
+      const transcoded = await transcoder.transcode(source, context);
+      return transcoded.instead === undefined ? await openedAsConverted(transcoded) : await openAlone(transcoded.instead);
     }
     if (container !== 'hdf5' && container !== 'zarr') {
       // A single-stream container (no random access) is read only by the
       // transcoder of the format its name or the caller names.
       throw explained(
+        'file-stream-format-unnamed',
         `${file?.name ?? source?.rootName ?? source?.name ?? 'This file'} is a ${container} file, ` +
         'but neither its name nor what it was opened as says which format it holds.'
       );
     }
     if (container === 'hdf5' && layout === 'folder') {
       // A folder whose data is one HDF5 file and the files beside it (a
-      // Cell Ranger outs/ folder): the format's view names the file.
+      // Cell Ranger outs/ folder, a Xenium one): the format's view names the file.
       const folderView = LAYOUT_VIEWS[expected];
-      const name = source.rootName ?? source.name ?? 'the folder';
+      const folderName = source.rootName ?? source.name ?? 'the folder';
       if (!(source.files instanceof Map)) {
-        throw explained(`${name} is a ${inputFormat(expected).label}: open it from this computer with Open… › Folder…, or link its .h5 file.`);
+        throw explained('folder-format-needs-folder', `${folderName} is a ${inputFormat(expected).label}: open it from this computer with Open… › Folder…, or link its .h5 file.`);
       }
-      const matrix = folderView.matrixFile(source.files);
-      if (matrix === null) {
-        throw explained(`${name} holds no count matrix file (${folderMarkersOf(expected).join(', ')}).`);
+      const found = sampleFiles !== null
+        ? sampleFiles.paths.map(path => ({ path, file: source.files.get(path), base: null }))
+        : matrixFilesOf(source.files, folderView.matrixNames);
+      const resolutions = sampleFiles === null && found.length > 1 ? folderView.resolutionsOf?.(found) ?? null : null;
+      const matrices = resolutions?.matrices ?? found;
+      if (matrices.length === 0) {
+        throw explained('folder-no-count-matrix', `${folderName} holds no count matrix file (${folderView.matrixNames.join(', ')}).`);
       }
-      const reader = readerOf(matrix.file, { onTransfer, sourceAccess, keeping, resumed });
-      const root = await openHdf5(reader, { signal, activity, decodedChunkCacheBytes: decodedBudget, load: openingPathsOf(expected) });
-      const opened = await presentStore(root, {
-        container: 'hdf5', layout, name, signal, activity, fromLink, files: source.files, base: matrix.base,
-        readerOf: file => readerOf(file, { onTransfer, sourceAccess, keeping, resumed }),
+      const stores = new Map();
+      /** A sample's file, presented as an AnnData: opened once, for how many cells it has and for its part of the dataset. */
+      const storeOf = async ({ path, file: sampleFile }) => {
+        if (!stores.has(path)) {
+          try {
+            const { reader, root } = await hdf5Of(sampleFile);
+            const opened = await presentStore(root, { container: 'hdf5', layout: 'file', name: path, signal, activity, fromLink });
+            stores.set(path, { path, identity: reader.identity, link: reader.link, format: opened.readerFormat, root: await openedStore(opened.root, { signal, activity }) });
+          } catch (error) {
+            // Of many files, the sentence says which.
+            const said = explainFormatError(error, expected);
+            throw said?.details?.explained !== true || said.message.includes(path) ? said : explained(said.code, `${path}: ${said.message}`, said, said.details);
+          }
+        }
+        return stores.get(path);
+      };
+      const { chosen, names, name, read, other } = await chooseSample(matrices.map(item => item.path), {
+        folderName,
+        what: sampleFiles !== null ? 'sample' : resolutions?.what ?? folderView.sample,
+        labels: resolutions?.matrices.map(({ label }) => label),
+        choose: transcoding.choose,
+        others: beside,
+        // Samples that lie on a slide are looked at one by one: each has a picture and places of its own.
+        join: resolutions === null && areHere(source.files) && (sampleFiles !== null || folderView.joins?.([...source.files.keys()]) === true) ? {
+          look: async named => {
+            const samples = [];
+            for (const { index, name: sample } of named) samples.push(storeSampleSource({ ...await storeOf(matrices[index]), name: sample }, { signal }));
+            return await lookAtSamples(samples, { activity });
+          },
+          rawOnly: sampleFiles !== null ? sampleFiles.rawOnly : folderView.rawAlone?.([...source.files.keys()]) ?? [],
+        } : null,
       });
+      if (other !== null) return await openAlone(other);
+      if (chosen.length > 1) {
+        const samples = [];
+        for (const index of chosen) samples.push({ ...await storeOf(matrices[index]), name: names[index] });
+        const aside = sampleFiles === null ? folderView.leftOutOf?.([...source.files.keys()]) ?? null : null;
+        const sheets = await sheetsOf(sheetsBeside(source.files.keys(), samples.map(({ path }) => path)),
+          path => readerOf(source.files.get(path), { onTransfer, sourceAccess, keeping, reading, resumed }), samples, { signal });
+        const joined = await transcodeStoreSamples(samples, { name, sheets, read, kind: inputFormat(expected).label, format: expected, link: samples[0].link, notes: aside === null ? [] : [aside] }, context);
+        return await openedAsConverted(joined);
+      }
+      const matrix = matrices[chosen[0]];
+      if (sampleFiles !== null) {
+        return { ...await openAlone(matrix.path), name };
+      }
+      // The dataset is the sample's own files: of several in the folder, the others are none of it.
+      const files = matrices.length === 1 ? source.files : new Map([...source.files].filter(([path]) => path.startsWith(matrix.base)));
+      const { reader, root, conversion } = await hdf5Of(matrix.file);
+      const opened = await presentStore(root, {
+        container: 'hdf5', layout, name, signal, activity, fromLink, files, base: matrix.base,
+        readerOf: file => readerOf(file, { onTransfer, sourceAccess, keeping, reading, resumed }), decodedBudget,
+        // Told by its files, not by its matrix: a Cell Ranger matrix and a Xenium one are laid out alike.
+      }, { formats: [inputFormat(expected)] });
       format = opened.format;
-      // The folder is every file it holds (the analysis files beside the matrix too).
-      return { root: opened.root, format: opened.format, layout, readerFormat: opened.readerFormat, zarrVersion: null, name, link: reader.link, identity: folderIdentity(source.files), decodedBudget };
+      const ofSlide = isOfSlide(root);
+      return {
+        format: opened.format, layout, readerFormat: opened.readerFormat, zarrVersion: null, name, link: reader.link, conversion, decodedBudget, reading, ofSlide,
+        // The folder is every file it holds (the analysis files beside the matrix too). Where one holds every droplet of
+        // its capture, it is for what is computed from them. A slide's holds every spot: one under no tissue is no empty droplet.
+        ...await openedPartOf(opened, {
+          name, link: reader.link, identity: folderIdentity(files), ofSlide,
+          rawDroplets: ofSlide || folderView.dropletsBeside !== true ? null : rawDropletsBeside(source.files.keys(), matrix.path),
+        }),
+      };
     }
     if (container === 'hdf5') {
-      const reader = readerOf(file, { onTransfer, sourceAccess, keeping, resumed });
-      const root = await openHdf5(reader, { signal, activity, decodedChunkCacheBytes: decodedBudget, load: openingPathsOf(expected) });
+      const { reader, root, conversion } = await hdf5Of(file);
       const opened = await presentStore(root, { container: 'hdf5', layout, name: file.name, signal, activity, fromLink });
       format = opened.format;
-      return { root: opened.root, format: opened.format, layout, readerFormat: opened.readerFormat, zarrVersion: null, name: file.name, link: reader.link, identity: reader.identity, decodedBudget };
+      const ofSlide = opened.format === 'tenx-h5' && isOfSlide(root);
+      return {
+        format: opened.format, layout, readerFormat: opened.readerFormat, zarrVersion: null, name: file.name, link: reader.link, conversion, decodedBudget, reading, ofSlide,
+        ...await openedPartOf(opened, { name: file.name, link: reader.link, identity: reader.identity, ofSlide }),
+      };
     }
-    const { store, name, link, identity: identityOf } = await zarrStoreOf(source, layout, { onTransfer, sourceAccess, signal, activity, keeping, resumed });
-    const root = await openZarr(store, { signal, activity, decodedChunkCacheBytes: decodedBudget });
+    const { store, name, link, identity: identityOf } = await zarrStoreOf(source, layout, { onTransfer, sourceAccess, signal, activity, keeping, reading, resumed });
+    const missing = new MissingParts();
+    const root = await openZarr(store, { signal, activity, decodedChunkCacheBytes: decodedBudget, absence: chunkAbsence, onAbsent: part => missing.take(part) });
     const identity = typeof identityOf === 'function' ? identityOf() : identityOf;
     if (!isGroup(root)) {
-      throw explained(`${name} is a single Zarr array, not an AnnData store (a group with obs, var and X).`);
+      throw explained('zarr-array-not-store', `${name} is a single Zarr array, not an AnnData store (a group with obs, var and X).`);
     }
-    const opened = await presentStore(root, { container: 'zarr', layout, name, signal, activity, fromLink });
+    const opened = await presentStore(root, { container: 'zarr', layout, name, signal, activity, fromLink, choose: transcoding.choose });
     format = opened.format;
     // A store folder on a web host: its version as opened, and whether it
     // is still that version (`httpStore`), so reading it again with other
@@ -794,13 +1080,70 @@ export async function openDatasetStore({ source, expect = null, fromLink = false
     const folder = typeof store.unchanged === 'function'
       ? Object.freeze({ url: store.url, version: store.version(), unchanged: options => store.unchanged(options) })
       : null;
+    // One of several datasets of a store is filed apart from the others.
+    const part = await openedPartOf(opened, { name: opened.name, link, identity: opened.dataset === null || identity === null ? identity : { ...identity, dataset: opened.dataset } });
     return {
-      root: opened.root, format: opened.format, layout, readerFormat: opened.readerFormat, zarrVersion: root.zarrFormat ?? null, name, link, identity, folder, decodedBudget,
-      stored: layout === 'folder' && source.files instanceof Map ? root : null,
+      ...part, format: opened.format, layout, readerFormat: opened.readerFormat, zarrVersion: root.zarrFormat ?? null, name: opened.name, dataset: opened.dataset, link, folder, decodedBudget, missing,
+      // A save into the folder writes a row a cell: of some of its droplets it is not offered.
+      stored: layout === 'folder' && source.files instanceof Map && part.root === opened.root ? root : null, reading,
     };
   } catch (error) {
-    throw explainFormatError(error, format);
+    throw await letGoOfBrokenCopies(explainFormatError(error, format), reading);
   }
+}
+
+/**
+ * The matrix of the droplets of some files of this computer
+ * (`droplets.js`), read as they are: a store's, or a MatrixMarket matrix's
+ * with its lists, which is not converted for it.
+ *
+ * @param {{file: File}|{files: Map<string, File>, rootName: string}} source
+ * @param {{ofSlide?: boolean, signal?: AbortSignal|null}} [options] - `ofSlide`: whether the places of a slide's spots lie beside them
+ * @returns {Promise<{matrix: import('./droplets.js').DropletMatrix|null, name: string, format: string|null, close: () => void}>}
+ */
+export async function openDropletMatrix(source, { ofSlide = false, signal = null } = {}) {
+  if ('files' in source && [...source.files.keys()].some(path => isFolderMarkerName('mtx', path))) {
+    const { files, rootName: name } = source;
+    try {
+      return { matrix: await matrixMarketDropletsOf(files, { name, ofSlide, readerOf: path => readerOf(files.get(path)), signal }), name, format: 'mtx', close() {} };
+    } catch (error) {
+      throw explainFormatError(error, 'mtx');
+    }
+  }
+  const opened = await openDatasetStore({ source }, { decodedChunkCacheBytes: 0, signal });
+  const close = () => opened.root.close?.();
+  try {
+    const matrix = await storedDroplets(await currentLayoutView(opened.root, { signal }), { name: opened.name, format: opened.readerFormat, ofSlide: ofSlide || opened.ofSlide === true, signal });
+    return { matrix, name: opened.name, format: opened.format, close };
+  } catch (error) {
+    close();
+    throw explainFormatError(error, opened.format);
+  }
+}
+
+/** The explained failures of bytes that break their format (`explainFormatError`). */
+const BROKEN_FORMAT = new Set(['file-incomplete', 'file-not-hdf5', 'file-hdf5-damaged', 'file-rds-damaged', 'file-parquet-damaged', 'file-store-damaged', 'file-breaks-format']);
+
+/** Whether `error` (`explainFormatError`) says that what was read breaks its format: at its host, or changed on its way and kept so (`formats/io/anew.js`). */
+export const breaksFormat = error => BROKEN_FORMAT.has(error?.code);
+
+/**
+ * `error`, which ended an opening: when what was read breaks its format,
+ * every copy kept of what `reading` (`OpenedStore`) reads is let go of, and
+ * the next opening reads it from its host.
+ *
+ * @param {any} error
+ * @param {OpenedStore['reading']} reading
+ * @returns {Promise<any>} `error`
+ */
+export async function letGoOfBrokenCopies(error, reading) {
+  if (breaksFormat(error)) await letGoOfCopies(reading);
+  return error;
+}
+
+/** Let go of every copy kept of what `reading` (`OpenedStore`) reads, in the page's memory and in this browser. */
+export async function letGoOfCopies(reading) {
+  await Promise.all(reading.map(each => each.letGoOfCopies?.()));
 }
 
 /**
@@ -822,12 +1165,12 @@ export async function openDatasetStore({ source, expect = null, fromLink = false
  */
 export async function refreshFolderStore(opened, files, changes, { signal = null, activity = null } = {}) {
   if (opened?.layout !== 'folder' || typeof opened.stored?.refresh !== 'function' || !(files instanceof Map)) {
-    throw new TypeError('Only a Zarr folder opened from this computer changes in place.');
+    throw new ContractError('reload-in-place-folder', 'Only an AnnData Zarr folder opened from this computer changes in place.');
   }
   const stored = await opened.stored.refresh(changes, { signal, activity });
   const presented = await presentStore(stored, { container: 'zarr', layout: 'folder', name: opened.name, signal, activity, fromLink: false });
   if (presented.format !== opened.format) {
-    throw new Error(`${opened.name} reads as ${inputFormat(presented.format).label} after the save, not ${inputFormat(opened.format).label}: open it again.`);
+    throw Object.assign(new Error(`${opened.name} reads as ${inputFormat(presented.format).label} after the save, not ${inputFormat(opened.format).label}: open it again.`), { code: 'reload-format-differs' });
   }
   const after = folderFilesAfter(files, changes);
   return { opened: { ...opened, root: presented.root, stored, identity: folderIdentity(after) }, files: after };

@@ -1,0 +1,33 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "draw": {
+        "const": true,
+        "type": "boolean"
+      },
+      "panel": {
+        "pattern": "^[a-z][a-z0-9_-]*$",
+        "type": "string"
+      },
+      "share": {
+        "exclusiveMinimum": 0,
+        "type": "number"
+      },
+      "text": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "view": {
+        "pattern": "^View [1-9][0-9]*$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "panel"
+    ],
+    "type": "object"
+  },
+  "type": "figure.panel.set",
+  "version": 1
+}

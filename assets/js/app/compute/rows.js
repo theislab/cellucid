@@ -12,9 +12,10 @@
  * @module app/compute/rows
  */
 
-import { analysisRows } from '../analysis/options/analysis-rows.js';
+import { analysisRows, rowsOf } from '../analysis/options/analysis-rows.js';
 import { COMPUTED_TIP } from './methods/define-method.js';
-import { familiesWithMethods } from './methods/index.js';
+import { upperFirst } from '../../utils/text-case.js';
+import { familiesWithMethods, methodOf } from './methods/index.js';
 
 /** The id of the row that lists what was computed. */
 export const COMPUTED_ROW = 'computed';
@@ -23,3 +24,9 @@ export const ACCORDION_SECTIONS = analysisRows({
   families: familiesWithMethods().map(({ id, title, stepName, tip }) => ({ id, title, stepName, tip })),
   computedTip: COMPUTED_TIP,
 });
+
+/** The row a method is run from: its family's. @param {string} id */
+export const rowOfMethod = id => rowsOf(ACCORDION_SECTIONS).find(row => row.id === methodOf(id).family);
+
+/** What a method is called where a person chooses it: "Copy number" of the row Scores. @param {string} id */
+export const nameOfMethod = id => upperFirst(methodOf(id).title);

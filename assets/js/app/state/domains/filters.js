@@ -6,7 +6,7 @@
  * `view-list.js`), each `ViewFilters` a list of the fields whose filter
  * differs from the field's opening state, in reference order:
  *
- *     {field: {source, key}|{source, user},   // fields.js
+ *     {field: {source, key, of?}|{source, user},   // fields.js
  *      off?: true,                 // the field's filter is switched off (Active filters)
  *      hidden?: [label, …],        // categories hidden, in category order, then the
  *                                  // labels held for cells not open yet (pending-categories.js)
@@ -35,14 +35,15 @@
  * @module app/state/domains/filters
  */
 
-import { compareRefs, fieldName, fieldRef, categoryPlaces, loadFields, requireCategoriesOf, requireField, refId, whenGenesListed } from './fields.js';
+import { categoryIdentity, compareRefs, entryOfGroupsHere, fieldName, groupsRef, categoryPlaces, loadFields, requireCategoriesOf, requireField, refId, whenGenesListed } from './fields.js';
 import { differingViews, inEachView, requireViewsFit, viewIdsOf, viewOwner, viewPart, viewPartRead } from './view-list.js';
 import { viewNameInValue } from '../../actions/targets/views.js';
 import { pendingCategoryState, holdPendingCategoryState } from '../managers/field/pending-categories.js';
+import { fieldsOfView } from '../managers/field/genes-read.js';
 import { categoryCellLimitAt, categoryCellLimitsOf } from '../managers/category-cell-sample.js';
 import { formatBound, formatCountOf, formatPercent } from '../../../utils/format-units.js';
-import { MISSING_LABEL } from '../managers/filter-manager.js';
-import { categoryDisplayName } from '../../actions/targets/names.js';
+import { holdsFilterState } from '../../utils/view-field-state.js';
+import { MISSING_LABEL, categoryDisplayName } from '../../actions/targets/names.js';
 
 /** A continuous range equal to its data's within this is the data's. */
 const RANGE_EPSILON = 1e-6;
@@ -89,28 +90,18 @@ export function captureFieldFilter(field, source) {
       entry.range = { min: range.min, max: range.max };
     }
   }
-  return Object.keys(entry).length === 0 ? null : { field: fieldRef(field, source), ...entry };
+  return Object.keys(entry).length === 0 ? null : { field: groupsRef(field, source), ...entry };
 }
 
-const FILTER_PROPERTIES = [
-  '_categoryFilterEnabled', '_categoryVisible', '_categoryCellLimits', '_missingVisible', '_outlierThreshold',
-  '_outlierFilterEnabled', '_filterEnabled', '_continuousFilter',
-];
-
-function mayHoldFilter(field) {
-  for (const property of FILTER_PROPERTIES) if (field[property] !== undefined) return true;
-  return field.kind === 'category' && pendingCategoryState(field).visibility.length > 0;
-}
+const mayHoldFilter = field => holdsFilterState(field) || (field.kind === 'category' && pendingCategoryState(field).visibility.length > 0);
 
 /** One view's filters (`ViewFilters`). */
 export function captureViewFilters(owner) {
   const entries = [];
-  for (const [data, source] of [[owner.obsData, 'obs'], [owner.varData, 'var']]) {
-    for (const field of data?.fields ?? []) {
-      if (field === null || typeof field !== 'object' || !mayHoldFilter(field)) continue;
-      const entry = captureFieldFilter(field, source);
-      if (entry !== null) entries.push(entry);
-    }
+  for (const { field, source } of fieldsOfView(owner)) {
+    if (field === null || typeof field !== 'object' || !mayHoldFilter(field)) continue;
+    const entry = captureFieldFilter(field, source);
+    if (entry !== null) entries.push(entry);
   }
   return entries.sort((a, b) => compareRefs(a.field, b.field));
 }
@@ -149,7 +140,12 @@ function applyFieldFilter(state, field, entry, place) {
     });
     const missingVisible = entry?.missingHidden !== true;
     if ((field._missingVisible !== false) !== missingVisible) state.setMissingCategoryVisibility(field, missingVisible);
-    field._categoryFilterEnabled = entry?.off !== true;
+    const enabled = entry?.off !== true;
+    if (field._categoryFilterEnabled !== enabled) {
+      field._categoryFilterEnabled = enabled;
+      // The categories left out change color with it: the batch draws the field again.
+      state.setCategoryStates(field, { visibility: [], colors: [] });
+    }
     if (entry?.outlierOff === true) field._outlierFilterEnabled = false;
     else delete field._outlierFilterEnabled;
     if (entry?.outlier !== undefined) field._outlierThreshold = entry.outlier;
@@ -175,7 +171,7 @@ async function restoreFocusedFilters(state, target, signal) {
     .filter(id => JSON.stringify(current.get(id) ?? null) !== JSON.stringify(wanted.get(id) ?? null));
   if (changed.length === 0) return;
   const refs = changed.map(id => (wanted.get(id) ?? current.get(id)).field);
-  if (refs.some(ref => ref.source === 'var')) await whenGenesListed(state, signal);
+  if (refs.some(ref => ref.source === 'var')) await whenGenesListed(state, refs, signal);
   const cache = {};
   const found = refs.map(ref => requireField(state, ref, cache, 'a filter'));
   // Every field a filter changes is read first, as opening it reads it.
@@ -183,39 +179,34 @@ async function restoreFocusedFilters(state, target, signal) {
   const lookups = {};
   const fields = refs.map(ref => requireField(state, ref, lookups, 'a filter').field);
   const places = fields.map(field => (field.kind === 'category' ? categoryPlaces(field) : null));
+  const entries = fields.map((field, i) => entryOfGroupsHere(field, wanted.get(changed[i]) ?? null, { domain: 'filters', what: 'filter' }));
   fields.forEach((field, i) => {
     if (places[i] === null) return;
-    const entry = wanted.get(changed[i]);
+    const entry = entries[i];
     requireCategoriesOf(field, places[i], entry?.hidden ?? [], 'A filter');
     // A category limit applies only to a category the field has, discovered or not.
     requireCategoriesOf({ ...field, discovered: false }, places[i], (entry?.limits ?? []).map(limit => limit.category), 'A filter');
   });
   state.beginBatch();
   try {
-    fields.forEach((field, i) => applyFieldFilter(state, field, wanted.get(changed[i]) ?? null, places[i]));
+    fields.forEach((field, i) => applyFieldFilter(state, field, entries[i], places[i]));
   } finally {
     state.endBatch();
   }
   state.computeGlobalVisibility();
   // A threshold below 1 filters once the field's outlier quantiles are got
   // (read from the file or computed), as moving the slider gets them.
-  for (let i = 0; i < refs.length; i++) {
-    const entry = wanted.get(changed[i]);
-    if (refs[i].source !== 'obs' || entry?.outlier === undefined || fields[i].outlierQuantiles instanceof Float32Array) continue;
-    const index = requireField(state, refs[i], {}, 'a filter').index;
-    try {
-      const quantiles = await state.ensureOutlierQuantiles(index);
-      if (quantiles !== null) state.computeGlobalVisibility();
-    } catch {
-      // Canceled or failed: the field's outlier status says why; the
-      // threshold stays as the history holds it.
-    }
-  }
+  await state.resumeOutlierFilters();
   state.updateFilterSummary();
   state._syncActiveContext();
 }
 
-function describeEntry(label, before, after) {
+/**
+ * What differs between two entries of one field, a line each; `withheld`: for
+ * a reader sent names and summaries only, a range without its bounds, since
+ * one a slider left at the field's own end is one cell's value.
+ */
+function describeEntry(label, before, after, withheld) {
   const lines = [];
   const a = before ?? {};
   const b = after ?? {};
@@ -239,7 +230,8 @@ function describeEntry(label, before, after) {
     }
   }
   if (JSON.stringify(a.range ?? null) !== JSON.stringify(b.range ?? null)) {
-    lines.push(b.range ? `${label}: range ${formatBound(b.range.min)} to ${formatBound(b.range.max)}` : `${label}: whole range`);
+    const range = withheld ? 'another range' : `range ${formatBound(b.range?.min)} to ${formatBound(b.range?.max)}`;
+    lines.push(`${label}: ${b.range ? range : 'whole range'}`);
   }
   if ((a.outlier ?? 1) !== (b.outlier ?? 1)) lines.push(`${label}: outlier threshold ${formatPercent((b.outlier ?? 1) * 100)}`);
   if ((a.off === true) !== (b.off === true)) lines.push(`${label}: filter ${b.off ? 'off' : 'on'}`);
@@ -258,11 +250,12 @@ function listOf(labels) {
  * @param {object|null} state
  * @param {{views: Array<Array<{field: object}>>}} a
  * @param {{views: Array<Array<{field: object}>>}} b
- * @param {(label: string, before: object|null, after: object|null) => string[]} describe
- * @param {boolean} liveHidden - The live view is hidden at `b` (views are named as the list numbers them)
- * @param {Array<string|null>|null} [viewLabels] - The views' names at `b` (`viewLabelsInValue`)
+ * @param {(label: string, before: object|null, after: object|null, withheld: boolean) => string[]} describe
+ * @param {{liveHidden: boolean, viewLabels?: Array<string|null>|null, withheld?: boolean}} context - `liveHidden`:
+ *   the live view is hidden at `b` (views are named as the list numbers them); `viewLabels`: the views' names at `b`
+ *   (`viewLabelsInValue`); `withheld`: said for a reader sent names and summaries only
  */
-export function describePerViewFields(state, a, b, describe, liveHidden, viewLabels = null) {
+export function describePerViewFields(state, a, b, describe, { liveHidden, viewLabels = null, withheld = false }) {
   const lines = [];
   const count = Math.max(a.views.length, b.views.length);
   for (let v = 0; v < count; v++) {
@@ -273,32 +266,10 @@ export function describePerViewFields(state, a, b, describe, liveHidden, viewLab
       const x = before.get(id) ?? null;
       const y = after.get(id) ?? null;
       if (JSON.stringify(x) === JSON.stringify(y)) continue;
-      lines.push(...describe(`${prefix}${fieldName(state, (y ?? x).field)}`, x, y));
+      lines.push(...describe(`${prefix}${fieldName(state, (y ?? x).field)}`, x, y, withheld));
     }
   }
   return lines;
-}
-
-/**
- * Which category of a field a label shown under it is, by what no rename
- * changes, in the `field-overlays` value `names` of the same state: a
- * category of a field of the dataset by its own label (a rename's
- * original), one of a user field by its place among the field's
- * categories (`{at}`, its code; a user field's categories are renamed in
- * place). A label no category is shown under (one held for cells not open)
- * is itself.
- *
- * @param {{source: string, key?: string, user?: string}} ref
- * @param {string} label
- * @param {any} names
- */
-function categoryIdentity(ref, label, names) {
-  if (ref.user !== undefined) {
-    const at = names.userFields.find(item => item.id === ref.user)?.categories?.indexOf(label) ?? -1;
-    return at === -1 ? { label } : { at };
-  }
-  const renamed = names.renamedCategories.find(entry => entry.source === ref.source && entry.field === ref.key && entry.name === label);
-  return { label: renamed === undefined ? label : renamed.category };
 }
 
 /**
@@ -348,9 +319,9 @@ export function createFiltersDomain({ state, viewer, refreshUi }) {
       await inEachView(state, ids, indices, (_viewId, index) => restoreFocusedFilters(state, value.views[index], signal));
       if (indices.length > 0) refreshUi();
     },
-    /** `context.liveHidden`: the live view is hidden at the later value (`views` domain), so the list numbers the kept views from 1; `context.viewLabels`: the views' names there (`viewLabelsInValue`). */
-    describe(a, b, { liveHidden = false, viewLabels = null } = {}) {
-      return describePerViewFields(state, a, b, describeEntry, liveHidden, viewLabels);
+    /** `context.liveHidden`: the live view is hidden at the later value (`views` domain), so the list numbers the kept views from 1; `context.viewLabels`: the views' names there (`viewLabelsInValue`); `context.withheld`: for a reader sent names and summaries only. */
+    describe(a, b, { liveHidden = false, viewLabels = null, withheld = false } = {}) {
+      return describePerViewFields(state, a, b, describeEntry, { liveHidden, viewLabels, withheld });
     },
   };
 }

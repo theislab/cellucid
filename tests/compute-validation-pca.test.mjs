@@ -41,31 +41,24 @@ import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { PCA_KERNEL, elbowOf } from '../assets/js/app/compute/kernels/pca.js';
 import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { runInline } from '../assets/js/numerics/engine/inline.js';
-import { symmetricEigen, symmetricEigenValuesAt, symmetricEigenWorkLength } from '../assets/js/numerics/linalg/sym-eigen.js';
 import { blocksOf, exampleCounts, inMemoryMatrix, passOrderOf } from '../assets/js/numerics/pass/blocks.js';
 import { BY_CELLS, BY_GENES } from '../assets/js/numerics/pass/cuts.js';
-import { pearsonResidual } from '../assets/js/numerics/pass/pearson.js';
 import { MATRIX_TOTALS } from '../assets/js/numerics/programs/matrix-totals.js';
 import { KRYLOV_STEPS, PCA_KRYLOV, krylovSizes } from '../assets/js/numerics/programs/pca-krylov.js';
-import { transformValue } from '../assets/js/numerics/expression-values.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
 import { assertSameRun } from './helpers/compare-program.mjs';
+import { assertClose, assertMeets, bitsOf, denseValues, exactComponents, measured, otherWay, plantedCounts, readingOf, rowTotals } from './helpers/components.mjs';
 import { computeInline } from './helpers/compute-inline.mjs';
-import { openReader } from './helpers/compute-reads.mjs';
-import { datasetSource, readPass, skipAbsentDataset } from './helpers/dataset-folder.mjs';
-import { passMatrixOf } from './helpers/matrix-pass.mjs';
+import { skipAbsentDataset } from './helpers/dataset-folder.mjs';
+import { twin } from './helpers/numerics-twin.mjs';
 
 const REFERENCES = new URL('./fixtures/compute/pca-reference/', import.meta.url);
 const INDEX = JSON.parse(readFileSync(new URL('index.json', REFERENCES), 'utf8'));
 
-const bitsOf = values => Buffer.from(values.buffer, values.byteOffset, values.byteLength);
 const typed = (file, Type) => {
   const bytes = readFileSync(new URL(file, REFERENCES));
   return new Type(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
 };
-
-/** The other way of reading a pass. */
-const otherOf = orientation => (orientation === BY_CELLS ? BY_GENES : BY_CELLS);
 
 /** A run of `pca-krylov`: its parameters from a case, k components (the block and the steps by the program's rule). */
 function paramsOf(caseOf, { k, cells, genes }) {
@@ -81,117 +74,13 @@ function paramsOf(caseOf, { k, cells, genes }) {
 // Exact cases
 // ---------------------------------------------------------------------------
 
-/** The values the program reads of a matrix, dense, cell by gene (NaN rows for cells left out), as the definition says. */
-function denseValues(matrix, { values, targetSum, theta, clip }, totals, genes) {
-  const { indptr, indices, values: stored } = matrix.byRows;
-  const G = genes.length;
-  const column = new Map(Array.from(genes, (gene, k) => [gene, k]));
-  const out = new Float64Array(matrix.rows * G);
-  let sum = 0;
-  if (values === 'pearson_residuals') for (const total of totals) sum += total;
-  const geneTotal = new Float64Array(G);
-  for (let e = 0; e < stored.length; e++) if (column.has(indices[e])) geneTotal[column.get(indices[e])] += stored[e];
-  for (let row = 0; row < matrix.rows; row++) {
-    const total = values === 'stored' ? 0 : totals[row];
-    if (Number.isNaN(total)) {
-      out.fill(NaN, row * G, (row + 1) * G);
-      continue;
-    }
-    if (values === 'pearson_residuals') for (let k = 0; k < G; k++) out[row * G + k] = pearsonResidual(0, total * (geneTotal[k] / sum), theta, clip);
-    for (let e = indptr[row]; e < indptr[row + 1]; e++) {
-      if (!column.has(indices[e])) continue;
-      const k = column.get(indices[e]);
-      const y = stored[e];
-      out[row * G + k] = values === 'stored' ? y
-        : values === 'log1p' || values === 'norm' ? transformValue(y, total > 0 ? Math.fround(targetSum / total) : 0, values === 'log1p')
-          : pearsonResidual(y, total * (geneTotal[k] / sum), theta, clip);
-    }
-  }
-  return { dense: out, geneTotal };
-}
-
-/** The principal components of dense values by the definition: the covariance's eigenpairs, scikit-learn's signs. */
-function exactComponents(dense, cells, G, k, { center = true, scale = false } = {}) {
-  const rows = [];
-  for (let row = 0; row < cells; row++) if (!Number.isNaN(dense[row * G])) rows.push(row);
-  const n = rows.length;
-  const mean = new Float64Array(G);
-  for (const row of rows) for (let g = 0; g < G; g++) mean[g] += dense[row * G + g] / n;
-  const spread = new Float64Array(G).fill(1);
-  if (scale) {
-    for (let g = 0; g < G; g++) {
-      let squares = 0;
-      for (const row of rows) squares += (dense[row * G + g] - mean[g]) ** 2;
-      const sd = Math.sqrt(squares / (n - 1));
-      spread[g] = sd > 0 ? sd : 1;
-    }
-  }
-  const x = (row, g) => (dense[row * G + g] - (center ? mean[g] : 0)) / spread[g];
-  const C = new Float64Array(G * G);
-  for (const row of rows) for (let a = 0; a < G; a++) for (let b = 0; b < G; b++) C[a * G + b] += x(row, a) * x(row, b);
-  // The eigenvectors lie at the start of the work (`symmetricEigen`), row c the c-th, and the values where it says.
-  const vectors = new Float64Array(symmetricEigenWorkLength(G));
-  symmetricEigen(C, G, vectors);
-  const values = vectors.subarray(symmetricEigenValuesAt(G), symmetricEigenValuesAt(G) + G);
-  const loadings = new Float64Array(G * k);
-  for (let c = 0; c < k; c++) {
-    let most = 0;
-    for (let g = 1; g < G; g++) if (Math.abs(vectors[c * G + g]) > Math.abs(vectors[c * G + most])) most = g;
-    const sign = vectors[c * G + most] < 0 ? -1 : 1;
-    for (let g = 0; g < G; g++) loadings[g * k + c] = sign * vectors[c * G + g];
-  }
-  const scores = new Float64Array(cells * k).fill(NaN);
-  for (const row of rows) {
-    for (let c = 0; c < k; c++) {
-      let s = 0;
-      for (let g = 0; g < G; g++) s += x(row, g) * loadings[g * k + c];
-      scores[row * k + c] = s;
-    }
-  }
-  const variance = Float64Array.from({ length: k }, (_, c) => {
-    if (center) return values[c] / (n - 1);
-    let s = 0;
-    let s2 = 0;
-    for (const row of rows) {
-      s += scores[row * k + c];
-      s2 += scores[row * k + c] ** 2;
-    }
-    return s2 / n - (s / n) ** 2;
-  });
-  return { loadings, scores, variance, mean, spread };
-}
-
-/** A small seeded matrix with a planted structure: three groups of cells, each raising its own genes. */
-function plantedCounts(seed, { rows = 240, genes = 40 } = {}) {
-  const rng = makeStream(seed);
-  const indptr = [0];
-  const indices = [];
-  const data = [];
-  for (let row = 0; row < rows; row++) {
-    const kind = row % 3;
-    for (let gene = 0; gene < genes; gene++) {
-      const raised = gene % 3 === kind && gene < 24;
-      if (rng.unit() > (raised ? 0.9 : 0.35)) continue;
-      indices.push(gene);
-      data.push(1 + rng.below(raised ? 12 : 4));
-    }
-    indptr.push(indices.length);
-  }
-  return inMemoryMatrix({ format: 'csr', shape: [rows, genes], indptr, indices, data });
-}
-
-const rowTotals = matrix => Float64Array.from({ length: matrix.rows }, (_, row) => {
-  let total = 0;
-  for (let e = matrix.byRows.indptr[row]; e < matrix.byRows.indptr[row + 1]; e++) total += matrix.byRows.values[e];
-  return total;
-});
-
 /** Run the program on a matrix held here, read by `orientation`. */
 function runOn(matrix, params, { orientation = BY_CELLS, scope, genes, totals, geneTotal, slotEntries = 400 } = {}) {
   const all = Int32Array.from({ length: matrix.genes }, (_, gene) => gene);
   const selected = genes ?? all;
   const order = scope === undefined ? null : passOrderOf(scope);
   return runInline(PCA_KRYLOV, {
+    kernels: twin,
     params,
     inputs: {
       X: blocksOf(matrix, { orientation, scope, genes: selected, slotEntries, unitEntries: 64 }),
@@ -201,19 +90,6 @@ function runOn(matrix, params, { orientation = BY_CELLS, scope, genes, totals, g
       scopeRow: order?.permuted ? order.scopeRow : new Uint32Array(0),
     },
   });
-}
-
-/** `actual` is `expected` within `relative` of the largest magnitude of `expected`. */
-function assertClose(actual, expected, relative, what) {
-  let most = 0;
-  for (const value of expected) if (Number.isFinite(value)) most = Math.max(most, Math.abs(value));
-  for (let i = 0; i < expected.length; i++) {
-    if (Number.isNaN(expected[i])) {
-      assert.ok(Number.isNaN(actual[i]), `${what}: element ${i} is NaN`);
-      continue;
-    }
-    assert.ok(Math.abs(actual[i] - expected[i]) <= relative * most, `${what}: element ${i} is ${actual[i]}, the definition gives ${expected[i]}`);
-  }
 }
 
 test('pca-krylov: k, the block and the steps follow the data, and two cells and two genes are the least it takes', () => {
@@ -284,6 +160,33 @@ function scopedRows(matrix, rows) {
   return inMemoryMatrix({ format: 'csr', shape: [rows.length, matrix.genes], ...out });
 }
 
+test('pca-krylov: lines of scale 1 and shift 0 over any strata give the components of no lines, bit for bit', () => {
+  const matrix = plantedCounts(7);
+  const totals = rowTotals(matrix);
+  totals[3] = NaN;
+  const genes = Int32Array.from({ length: matrix.genes }, (_, gene) => gene);
+  const strata = 3;
+  const stratumOf = Int32Array.from({ length: matrix.rows }, (_, row) => (row * 7) % strata);
+  for (const [params, orientation] of [
+    [{ values: 'log1p', targetSum: 1e4 }, BY_CELLS], [{ values: 'log1p', targetSum: 1e4 }, BY_GENES], [{ values: 'stored' }, BY_CELLS], [{ values: 'stored' }, BY_GENES],
+  ]) {
+    const full = { ...params, k: 6, l: 16, q: 3, seed: 4, zeroCenter: true, scale: false };
+    const plain = runOn(matrix, full, { orientation, totals });
+    const { dense } = denseValues(matrix, params, totals, genes);
+    const lined = runInline(PCA_KRYLOV, {
+      kernels: twin,
+      params: { ...full, lines: strata },
+      inputs: {
+        X: blocksOf(matrix, { orientation, slotEntries: 400, unitEntries: 64 }), totals: params.values === 'stored' ? new Float64Array(0) : totals, geneTotal: new Float64Array(0),
+        genes, scopeRow: new Uint32Array(0), stratumOf,
+        lineScale: new Float64Array(matrix.genes * strata).fill(1), lineShift: new Float64Array(matrix.genes * strata), lineMean: plain.outputs.means, lineVariance: geneVariances(dense, matrix.rows, matrix.genes),
+      },
+    });
+    for (const output of ['scores', 'loadings', 'variance', 'means']) assert.ok(bitsOf(lined.outputs[output]).equals(bitsOf(plain.outputs[output])), `${params.values}, ${orientation}: ${output}`);
+    assert.equal(lined.summary.rank, plain.summary.rank);
+  }
+});
+
 test('pca-krylov: cells that repeat four rows hold three components; those past them are zero, and so is a gene with no count', () => {
   const base = plantedCounts(3, { rows: 4, genes: 30 });
   const rows = Int32Array.from({ length: 60 }, (_, row) => row % 4);
@@ -333,6 +236,7 @@ test('pca-krylov: on counts an entry that is not a count ends the run after one 
 function projectOn(matrix, params, { orientation = BY_CELLS, scope, genes, totals, basis, givenMeans, givenStds, slotEntries = 400 }) {
   const order = scope === undefined ? null : passOrderOf(scope);
   return runInline(PCA_KRYLOV, {
+    kernels: twin,
     params: { mode: 'project', ...params },
     inputs: {
       X: blocksOf(matrix, { orientation, scope, genes: genes ?? undefined, slotEntries, unitEntries: 64 }),
@@ -498,123 +402,25 @@ test('pca-krylov, a projection: values read as counts that are not counts, or st
   assert.equal(projectOn(notCounts, { values: 'stored', k: 3, center: 'given', scale: false }, { ...given }).summary.notCounts, 0, 'stored values that are not counts are read as they are');
 });
 
-test('pca-krylov, a projection: what it cannot be is refused by name: Pearson residuals, groups, another centre or mode, given numbers that do not fit the stream', () => {
+test('pca-krylov, a projection: what it cannot be is refused: Pearson residuals, groups, another centre or mode, given numbers that do not fit the stream', () => {
   const matrix = plantedCounts(37, { rows: 40, genes: 10 });
   const totals = rowTotals(matrix);
   const given = drawnBasis(7, 10, 2);
   const params = { values: 'log1p', targetSum: 1e4, k: 2, center: 'given', scale: true };
-  const refused = (changed, inputs, words) => assert.throws(() => projectOn(matrix, { ...params, ...changed }, { totals, ...given, ...inputs }), error => error instanceof TypeError && error.message.includes(words), words);
-  refused({ values: 'pearson_residuals', theta: 100, clip: 3 }, {}, 'Pearson residuals are of the reference');
-  refused({ groups: [{ cells: 40, genes: 10, k: 2, l: 2 }] }, {}, 'takes no groups');
-  refused({ center: 'query' }, {}, 'center is one of given, own, none');
-  refused({ mode: 'transform' }, {}, 'mode is one of components, project');
-  refused({ k: 0 }, { basis: new Float64Array(0) }, 'k is a whole number of components');
-  refused({}, { basis: given.basis.subarray(1) }, 'basis holds');
-  refused({}, { givenMeans: given.givenMeans.subarray(1) }, 'givenMeans holds');
-  refused({}, { givenStds: given.givenStds.subarray(1) }, 'givenStds holds');
+  const refused = (changed, inputs, code) => assert.throws(() => projectOn(matrix, { ...params, ...changed }, { totals, ...given, ...inputs }), { name: 'ContractError', code });
+  refused({ values: 'pearson_residuals', theta: 100, clip: 3 }, {}, 'pca-krylov-projection-values');
+  refused({ groups: [{ cells: 40, genes: 10, k: 2, l: 2 }] }, {}, 'pca-krylov-projection-groups');
+  refused({ center: 'query' }, {}, 'pca-krylov-projection-center');
+  refused({ mode: 'transform' }, {}, 'pca-krylov-mode');
+  refused({ k: 0 }, { basis: new Float64Array(0) }, 'pca-krylov-k');
+  refused({}, { basis: given.basis.subarray(1) }, 'pca-krylov-basis-length');
+  refused({}, { givenMeans: given.givenMeans.subarray(1) }, 'pca-krylov-given-means-length');
+  refused({}, { givenStds: given.givenStds.subarray(1) }, 'pca-krylov-given-stds-length');
 });
 
 // ---------------------------------------------------------------------------
 // scanpy's ARPACK
 // ---------------------------------------------------------------------------
-
-/** A dataset of the references as a source to open: Pancreas's folder (null where it is not checked out), or a file of the fixtures. */
-function sourceOfDataset(dataset) {
-  if (dataset === 'pancreas') return datasetSource('pancreas.zarr');
-  return { file: new File([readFileSync(new URL('./fixtures/compute/synthetic-counts.h5', import.meta.url))], 'synthetic-counts.h5') };
-}
-
-/** The same pass read the other way: its blocks transposed, the same pass rows. */
-function otherWay(pass) {
-  const { rows, genes } = pass.cut.integers;
-  const matrix = passMatrixOf(pass.blocks, { orientation: pass.cut.integers.orientation, rows, genes });
-  return blocksOf(inMemoryMatrix({ format: 'csr', shape: [rows, genes], ...matrix }), { orientation: otherOf(pass.cut.integers.orientation) });
-}
-
-/** The 15 nearest other cells of every fourth cell in `scores` (n × k), nearest first, equal distances by the smaller cell. */
-function sampledNeighbours(scores, n, k, every, count) {
-  const out = [];
-  const distance = new Float64Array(n);
-  const order = new Uint32Array(n);
-  for (let cell = 0; cell < n; cell += every) {
-    for (let other = 0; other < n; other++) {
-      let s = 0;
-      for (let c = 0; c < k; c++) {
-        const d = scores[cell * k + c] - scores[other * k + c];
-        s += d * d;
-      }
-      distance[other] = other === cell ? Infinity : s;
-      order[other] = other;
-    }
-    order.sort((a, b) => distance[a] - distance[b] || a - b);
-    out.push(order.slice(0, count));
-  }
-  return out;
-}
-
-/** How the program's components measure against scanpy's: the decision record's bars. */
-function measured(outputs, reference, { genes, cells }) {
-  const k = INDEX.components;
-  const pcs = typed(`${reference.name}.pcs.f32`, Float32Array);
-  let frobenius = 0;
-  const cos = new Float64Array(k);
-  const dot = new Float64Array(k);
-  for (let a = 0; a < k; a++) {
-    for (let b = 0; b < k; b++) {
-      let s = 0;
-      for (let g = 0; g < genes; g++) s += pcs[g * k + a] * outputs.loadings[g * k + b];
-      frobenius += s * s;
-      if (a === b) {
-        cos[a] = Math.abs(s);
-        dot[a] = s;
-      }
-    }
-  }
-  const variance = reference.variance;
-  const separated = c => c + 1 < k && (variance[c] - variance[c + 1]) / variance[c] >= 0.01;
-  const relative = (ours, theirs) => Math.abs(ours - theirs) / Math.abs(theirs);
-  const knn = typed(`${reference.name}.knn.u16`, Uint16Array);
-  const ours = sampledNeighbours(outputs.scores, cells, k, INDEX.sampleEvery, INDEX.neighbours);
-  let shared = 0;
-  ours.forEach((list, at) => {
-    const theirs = new Set(knn.subarray(at * INDEX.neighbours, (at + 1) * INDEX.neighbours));
-    for (const cell of list) if (theirs.has(cell)) shared++;
-  });
-  return {
-    subspace: frobenius / k,
-    neighbours: shared / (ours.length * INDEX.neighbours),
-    components: Array.from({ length: k }, (_, c) => ({
-      c, separated: separated(c), cos: cos[c], sign: dot[c] > 0,
-      variance: relative(outputs.variance[c], variance[c]), ratio: relative(outputs.ratio[c], reference.varianceRatio[c]),
-    })),
-  };
-}
-
-/**
- * A dataset of the references read once: the cells' totals over every gene and the selected genes' totals over
- * every cell (the matrix-totals step), and the pass over the selected genes. Null where cellucid-datasets is not
- * checked out.
- */
-const readings = new Map();
-function readingOf(dataset) {
-  if (!readings.has(dataset)) {
-    readings.set(dataset, (async () => {
-      const source = sourceOfDataset(dataset);
-      if (source === null) return null;
-      const reader = await openReader(source);
-      try {
-        const facts = INDEX.datasets[dataset];
-        const selected = Int32Array.from(facts.genes ?? Array.from({ length: facts.vars }, (_, gene) => gene));
-        const every = await readPass(reader, null);
-        const totals = runInline(MATRIX_TOTALS, { params: {}, inputs: { X: every.source, scopeRow: every.scopeRow, genes: selected } }).outputs;
-        return { facts, selected, totals, pass: await readPass(reader, facts.genes) };
-      } finally {
-        reader.close();
-      }
-    })());
-  }
-  return readings.get(dataset);
-}
 
 for (const reference of INDEX.cases) {
   const { dataset } = reference;
@@ -623,8 +429,8 @@ for (const reference of INDEX.cases) {
   const otherWayToo = reference === INDEX.cases[0];
   test(`pca-krylov on ${reference.name}, read by the app's reader${otherWayToo ? ' and the other way in the same bytes' : ''}, meets the bars against scanpy's ARPACK`, async t => {
     if (dataset === 'pancreas' && skipAbsentDataset(t, 'pancreas.zarr')) return;
-    const reading = await readingOf(dataset);
-    const { facts, selected, totals, pass } = reading;
+    const facts = INDEX.datasets[dataset];
+    const { selected, totals, pass } = await readingOf(dataset, facts);
     assert.equal(pass.majors.rows, facts.cells);
     const params = paramsOf(reference, { k: INDEX.components, cells: facts.cells, genes: selected.length });
     const inputs = {
@@ -633,28 +439,17 @@ for (const reference of INDEX.cases) {
       genes: selected,
       scopeRow: pass.scopeRow,
     };
-    const run = runInline(PCA_KRYLOV, { params, inputs: { ...inputs, X: pass.source } });
+    const run = runInline(PCA_KRYLOV, { kernels: twin, params, inputs: { ...inputs, X: pass.source } });
     if (otherWayToo) {
-      const other = runInline(PCA_KRYLOV, { params, inputs: { ...inputs, X: otherWay(pass) } });
+      const other = runInline(PCA_KRYLOV, { kernels: twin, params, inputs: { ...inputs, X: otherWay(pass) } });
       for (const output of Object.keys(run.outputs)) assert.ok(bitsOf(other.outputs[output]).equals(bitsOf(run.outputs[output])), `${reference.name}: ${output}, read the other way`);
       assert.deepEqual(other.summary, run.summary, `${reference.name}: the summary, read the other way`);
     }
     assert.equal(run.summary.rank, INDEX.components);
     assert.equal(run.summary.notCounts, 0);
-    const bars = measured(run.outputs, reference, { genes: selected.length, cells: facts.cells });
-    t.diagnostic(`subspace ${bars.subspace.toFixed(7)}, 15-NN ${bars.neighbours.toFixed(4)}, variance error ≤ ${Math.max(...bars.components.filter(c => c.separated).map(c => c.variance)).toExponential(2)} where separated`);
-    assert.ok(bars.subspace >= 0.9999, `subspace overlap ${bars.subspace}`);
-    assert.ok(bars.neighbours >= 0.995, `15-neighbour overlap ${bars.neighbours}`);
-    for (const component of bars.components) {
-      const bar = component.separated ? 1e-6 : 1e-3;
-      const what = `component ${component.c + 1}`;
-      assert.ok(component.variance <= bar, `${what}: variance ${component.variance} from scanpy's`);
-      assert.ok(component.ratio <= bar, `${what}: variance ratio ${component.ratio} from scanpy's`);
-      if (component.separated) {
-        assert.ok(component.cos >= 0.9999, `${what}: |cos| ${component.cos}`);
-        assert.ok(component.sign, `${what}: the sign`);
-      }
-    }
+    assertMeets(t, measured(run.outputs, {
+      ...INDEX, ...reference, pcs: typed(`${reference.name}.pcs.f32`, Float32Array), knn: typed(`${reference.name}.knn.u16`, Uint16Array),
+    }, { genes: selected.length, cells: facts.cells, k: INDEX.components }));
   });
 }
 

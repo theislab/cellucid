@@ -16,9 +16,9 @@
  *   generator writes both. No `changefreq` or `priority`, which Google ignores.
  * - The documentation (docs.cellucid.com) has its own sitemap, advertised by
  *   its own robots.txt; www lists neither its URLs nor its sitemap.
- * - A title and description written for the searches that should find the app
- *   (interactive single-cell data visualization, UMAP, 3D, AnnData/Scanpy,
- *   Seurat), short enough to be shown whole in a result.
+ * - One main line, the title after the name, that the about region, the manifest
+ *   and the 404 page repeat, and one description, both short enough to be shown
+ *   whole in a search result; the description names the files a person has.
  * - The description, canonical, Open Graph and Twitter tags at the very start
  *   of the head. A link preview reads only a prefix of the page: Slack requests
  *   the first 32 KB with a Range header, Teams and Telegram have been seen to
@@ -28,10 +28,11 @@
  *   block the Content-Security-Policy hash allows: a WebSite node (the site name
  *   Google shows) and the WebApplication. A citation appears in it only once
  *   CITATION.cff carries the paper's DOI, and then names exactly that DOI.
- * - Crawlable text: the body is app UI, so a visually hidden <main> carries one
+ * - Crawlable text: the body is app UI, so a visually hidden region carries one
  *   <h1> and a description, with links to the docs, GitHub and citing that stay
- *   out of the Tab order (the plot is the first Tab stop). It, the JSON-LD and
- *   llms.txt name every format the input-format registry opens.
+ *   out of the Tab order (the plot is the first Tab stop). What the app does is
+ *   the JSON-LD's list wherever it stands, and names every format the
+ *   input-format registry opens.
  * - Every crawler is let in, AI crawlers and AI assistants' fetchers included:
  *   the pages are public, and the privacy model concerns users' data, which is
  *   never on this host.
@@ -46,10 +47,11 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { staleFeatureLists } from '../scripts/feature-list.mjs';
 import { renderSecurityTxt } from '../scripts/generate-web-asset-inventory.mjs';
 import { INPUT_FORMATS } from '../assets/js/data/input-formats.js';
 import { pythonDocsRoot, skipAbsentSibling } from '../scripts/shared-files.mjs';
-import { runHeadScript } from './helpers/head-script.mjs';
+import { runAnalyticsBootstrap } from './helpers/head-script.mjs';
 import { parsePage } from './helpers/parsed-page.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -111,8 +113,10 @@ const FORMAT_TERMS = {
   loom: ['Loom'],
   'tenx-h5': ['10x Cell Ranger', '.h5'],
   'tenx-outs': ['outs/'],
+  'xenium-outs': ['Xenium'],
   h5mu: ['.h5mu'],
   'mudata-zarr': ['MuData Zarr'],
+  spatialdata: ['SpatialData'],
   rds: ['.rds', 'Seurat', 'SingleCellExperiment'],
   rda: ['.rda'],
   mtx: ['MatrixMarket'],
@@ -170,13 +174,12 @@ test('a link preview finds the description, canonical, Open Graph and Twitter ta
   }
 });
 
-test('title and description name what the app is, and fit a search result', () => {
+test('the title is the name and the main line, the description names the files a person has, and both fit a search result', () => {
   const title = one('title').textContent;
   const description = meta('name', 'description');
-  assert.match(title, /^Cellucid\b/);
-  assert.match(title, /interactive single-cell data visualization/i);
+  assert.match(title, /^Cellucid — \S/);
   assert.ok(title.length <= 70, `title is ${title.length} characters`);
-  for (const term of [/single-cell data visualization/i, /UMAP/, /3D/, /AnnData/, /Scanpy/, /Seurat/]) {
+  for (const term of [/single-cell/i, /AnnData/, /10x/, /Seurat/]) {
     assert.match(description, term);
   }
   assert.ok(description.length <= 160, `description is ${description.length} characters`);
@@ -293,48 +296,42 @@ test('the Content-Security-Policy adds only Google Analytics to scripts, by exac
       'https://www.googletagmanager.com/gtag/',
     ]
   );
-  // The one script the app loads from another site, on its production host,
-  // is one that path allows (the bootstrap run as the page runs it).
-  const loaded = [];
-  runHeadScript('app/ui/core/ga-init.js', {
-    URL,
-    URLSearchParams,
-    window: { location: { hostname: 'www.cellucid.com', origin: SITE.slice(0, -1), pathname: '/', search: '' } },
-    document: { referrer: '', createElement: () => ({}), head: { appendChild: node => loaded.push(node.src) } },
-  });
-  assert.equal(loaded.length, 1, 'the analytics tag is loaded once');
-  assert.ok(directive('script-src').some(source => source.startsWith('https://') && loaded[0].startsWith(source)), `the policy allows ${loaded[0]}`);
+  // The one script the app loads from another site, on the public site, is
+  // one that path allows (the bootstrap run as the page runs it).
+  const { scripts } = runAnalyticsBootstrap(SITE);
+  assert.equal(scripts.length, 1, 'the analytics tag is loaded once');
+  const [{ src }] = scripts;
+  assert.ok(directive('script-src').some(source => source.startsWith('https://') && src.startsWith(source)), `the policy allows ${src}`);
   assert.deepEqual(directive('form-action'), ["'none'"]);
   assert.deepEqual(directive('object-src'), ["'none'"]);
   assert.deepEqual(directive('base-uri'), ["'none'"]);
   assert.deepEqual(directive('frame-src'), ["'self'"]);
 });
 
-test('crawlable text says what Cellucid is and links out without taking Tab stops', () => {
-  const main = one('main.sr-only[aria-label="About Cellucid"]');
-  assert.deepEqual(PAGE.querySelectorAll('h1').filter(heading => main.contains(heading)).map(heading => heading.spokenText), [one('title').textContent], 'the about region\'s one h1 is the title');
-  const text = main.textContent;
-  for (const term of [/interactive single-cell data visualization/i, /UMAP/, /3D/, /AnnData/, /Scanpy/, /Seurat/]) {
+test('crawlable text says what Cellucid is and links out without taking Tab stops', async () => {
+  const about = one('section.sr-only[aria-label="About Cellucid"]');
+  assert.deepEqual(PAGE.querySelectorAll('h1').filter(heading => about.contains(heading)).map(heading => heading.spokenText), [one('title').textContent], 'the about region\'s one h1 is the title');
+  const text = about.textContent;
+  for (const term of [/single-cell/i, /AnnData/, /Scanpy/, /Seurat/]) {
     assert.match(text, term);
   }
+  // One list says what the app does; the hidden text, llms.txt and the README
+  // npm shows are written from it.
+  assert.deepEqual((await staleFeatureLists({ rootDir: ROOT })).map(stale => stale.path), [], 'regenerate with `node scripts/generate-web-asset-inventory.mjs`');
   const features = APP.featureList.join('\n');
   for (const [id, terms] of Object.entries(FORMAT_TERMS)) {
-    for (const term of terms) {
-      assert.ok(text.includes(term), `the about region names ${term} (${id})`);
-      assert.ok(LLMS.includes(term), `llms.txt names ${term} (${id})`);
-      assert.ok(features.includes(term), `the JSON-LD feature list names ${term} (${id})`);
-    }
+    for (const term of terms) assert.ok(features.includes(term), `the feature list names ${term} (${id})`);
   }
   assert.deepEqual(
     Object.keys(FORMAT_TERMS).sort(),
     INPUT_FORMATS.filter(format => !format.refusal).map(format => format.id).sort(),
     'every format the app opens, and only those, is named'
   );
-  const links = main.querySelectorAll('a');
+  const links = about.querySelectorAll('a');
   assert.deepEqual(links.map(link => link.getAttribute('href')).sort(), [CITING, DOCS, GITHUB].sort());
   for (const link of links) assert.equal(link.getAttribute('tabindex'), '-1', `${link.getAttribute('href')} stays out of the Tab order`);
-  // The visible app links to the documentation too: the welcome card and the footer.
-  for (const selector of [`.welcome-btn.welcome-btn-link[href="${DOCS}"]`, `#copyright a[href="${DOCS}"]`]) {
+  // The visible app links to the documentation too: the start window and the footer.
+  for (const selector of [`.start-foot a[href="${DOCS}"]`, `#copyright a[href="${DOCS}"]`]) {
     const link = one(selector);
     assert.deepEqual([link.getAttribute('target'), link.getAttribute('rel')], ['_blank', 'noopener noreferrer'], selector);
   }
@@ -437,7 +434,8 @@ test('llms.txt has the llmstxt.org shape, introduces the project and links to pa
 test('the web app manifest names the app and its icons exist at their sizes', async () => {
   assert.equal(MANIFEST.name, 'Cellucid');
   assert.equal(MANIFEST.short_name, 'Cellucid');
-  assert.match(MANIFEST.description, /single-cell data visualization/i);
+  const [, mainLine] = one('title').textContent.split(' — ');
+  assert.ok(MANIFEST.description.startsWith(mainLine), 'the manifest leads with the main line');
   assert.equal(MANIFEST.theme_color, meta('name', 'theme-color'));
   for (const icon of MANIFEST.icons) {
     const bytes = await readFile(path.join(ROOT, icon.src));

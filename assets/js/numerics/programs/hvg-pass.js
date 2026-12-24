@@ -11,8 +11,11 @@
  * - **moments** (`seurat`, `cell_ranger`): one traversal; each gene's sum,
  *   sum of squares, cells with a value and missing values in each batch, of
  *   the values the flavour reads: counts normalised to the target
- *   (`seurat`), log-normalised (`cell_ranger`), `expm1` of a stored log1p
- *   matrix, or values as stored.
+ *   (`seurat`), log-normalised (`cell_ranger`), values taken for log1p
+ *   ones and read back through `expm1` (`seurat`), or values as stored.
+ *   Values read back are refused (`log1p-overflow`) when one of them, of a
+ *   gene in enough cells and in a batch, passes float32's largest: it is no
+ *   log1p of anything, and scanpy's bins fail on the infinity.
  * - **seurat_v3** (Stuart et al. 2019): the counts' moments and largest
  *   count in each batch; then, between the traversals, the log variance's
  *   loess fit on the log mean (`numerics/loess.js`, dloess's direct fit)
@@ -21,18 +24,28 @@
  *   only of them (none: no second traversal). The normalised variance of
  *   each gene in each batch, in scanpy's order of operations.
  * - **pearson_residuals** (Lause, Berens & Kobak 2021): the counts'
- *   moments; then each gene's residuals of the cells with no count, summed
- *   over the batch's distinct totals (a cell of total `u` and no count has
- *   the residual `r(0, u·p)`), and a second traversal adds each count's
- *   residual less that one. The residual variance (ddof 0), each batch
- *   clipped at the square root of its own cells unless told a clip.
- * - **deviance** (Townes et al. 2019): the counts' sums; a second
- *   traversal sums each count's binomial deviance terms, and the cells with
- *   no count add `−n·ln(1 − π)` together.
+ *   moments; a second traversal sums each cell's total; then each gene's
+ *   residuals of the cells with no count, summed over the batch's distinct
+ *   totals (a cell of total `u` and no count has the residual `r(0, u·p)`),
+ *   and a third traversal adds each count's residual less that one. The
+ *   residual variance (ddof 0), each batch clipped at the square root of its
+ *   own cells unless told a clip.
+ * - **deviance** (Townes et al. 2019): the counts' moments; a second
+ *   traversal sums each cell's total; a third sums each count's binomial
+ *   deviance terms, and the cells with no count add `−n·ln(1 − π)` together.
  *
- * The cells' totals (`totals`: the factors' totals, or the row sums the
- * models are of) are an input at scope rows: a stored total, or the
- * `matrix-totals` step before this one. A batch is a code of `batchOf` at
+ * **Least cells of a gene** (`minCells`): a gene with a value in fewer cells
+ * (over every cell of the pass) is left out before anything past the
+ * moments, as scanpy's `filter_genes` before its call leaves it out
+ * (`kept`): it is no point of seurat_v3's fit, no part of the models' totals
+ * (a cell's and a batch's are over the genes kept, so they are summed once
+ * the first traversal has counted the genes' cells), and it has no number.
+ * The dispersion flavours' numbers past the moments are `hvg-select.js`'s,
+ * which leaves the same genes out there.
+ *
+ * The totals normalised values are scaled by (`totals`) are an input at
+ * scope rows: a stored total, or the `matrix-totals` step before this one,
+ * over every gene. A batch is a code of `batchOf` at
  * scope rows (none: one batch); a cell of no batch (code −1) is a slot of
  * its own, in the moments over every cell and in no batch. Normalised
  * values scale each cell to one target (`targetSum`), or each to its own
@@ -49,16 +62,18 @@
  *
  * Params: `flavor`, `values` (`raw`, `norm`, `lognorm`, `expm1`, `stored`),
  * `targetSum` (norm, lognorm; null with `batchTarget`), `logBase` (expm1:
- * null for e), `batches` (the batch codes, 1 with none), `span`
- * (seurat_v3), `theta`, `clip` (pearson_residuals; null: √cells of each
- * batch). Inputs: `scopeRow`, `totals` (f64 at scope rows, or none),
+ * null for e), `batches` (the batch codes, 1 with none), `minCells` (every
+ * flavour that models counts, and `expm1`), `span` (seurat_v3), `theta`, `clip`
+ * (pearson_residuals; null: √cells of each batch). Inputs: `scopeRow`,
+ * `totals` (f64 at scope rows, of normalised values; else none),
  * `batchOf` (i32 at scope rows, or none), `batchTarget` (f64, one a batch:
  * given only for normalised values of a target a batch). Outputs:
  * `moments` (f64, four a gene and a slot: mean, ddof-1 variance, cells
  * with a value, cells known; slots are the batches then the cells of none),
  * `global` (the same over every cell), `batchStat` (f64, one a gene and a
  * slot: seurat_v3's normalised variance, the residual variance, the
- * deviance; NaN in a slot no batch fills), `cells` (f64, each slot's cells).
+ * deviance; NaN of a gene left out and in a slot no batch fills), `cells`
+ * (f64, each slot's cells).
  *
  * @module numerics/programs/hvg-pass
  */
@@ -68,16 +83,20 @@ import { expm1, log, log10, log1p, pow } from '../det-math.js';
 import { cellFactor, transformValue } from '../expression-values.js';
 import { loessFit, loessWindowOf, loessWorkLengthOf } from '../loess.js';
 import { orderByKey, sortInPlace } from '../order-stats.js';
-import { BY_CELLS } from '../pass/cuts.js';
+import { BY_CELLS, BY_GENES } from '../pass/cuts.js';
 import { exampleCounts, firstAtOrAfter, passOrderOf, streamOfMatrix } from '../pass/blocks.js';
-import { addEntryKinds, ENTRY_COUNTERS } from '../pass/kinds.js';
-import { geneRunEnd, geneRunFirst, grainEnd, grainFirst, grainsOf } from '../pass/grain.js';
+import { addEntryKinds, ENTRY_COUNTERS, notCounts } from '../pass/kinds.js';
+import { geneRunEnd, geneRunFirst, grainEnd, grainFirst, grainsOf, rowUnitEnd, rowUnitFirst } from '../pass/grain.js';
 import { MOMENT_WIDTH, addMoment, finishMoments } from '../pass/moments.js';
-import { pearsonResidual } from '../pass/pearson.js';
-import { blockOf, geneRunReads, geneUnitEnd, geneUnitFirst, geneUnitReads, geneUnitsOf, scopeRowOf, streamBuffers, streamShape } from '../pass/stream.js';
-import { knownTotal } from '../pass/sums.js';
+import { DISTINCT_PRICED, pearsonResidual } from '../pass/pearson.js';
+import {
+  blockOf, geneRunReads, geneUnitEnd, geneUnitFirst, geneUnitReads, geneUnitsOf, grainOf, grainReads, rowUnitReads, scopeRowOf, streamBuffers, streamShape,
+} from '../pass/stream.js';
+import { addGeneToCells } from '../pass/sums.js';
 import { AGAIN, defineProgram } from '../program.js';
+import { KernelRefusal } from '../refusal.js';
 import { HVG_FLAVOR_IDS, flavorRow } from './hvg-flavors.js';
+import { ContractError } from '../../utils/errors.js';
 
 /** The values a pass reads, by the name its params give. */
 const VALUES = Object.freeze({ raw: 0, norm: 1, lognorm: 2, expm1: 3, stored: 4 });
@@ -89,17 +108,41 @@ const RESIDUALS = 2;
 const DEVIANCE = 3;
 const MODES = Object.freeze({ moments: MOMENTS, clip: CLIP, residuals: RESIDUALS, deviance: DEVIANCE });
 
+/**
+ * The whole numbers from 0 whose logarithms the deviance looks up
+ * (`countLog`), and how many a unit makes: a count, and nearly every cell's
+ * total less one, is under it, and a worker's own cache holds the table. A
+ * logarithm made anew costs more than all else done for an entry.
+ */
+const COUNT_LOGS = 2 ** 16;
+const COUNT_LOGS_A_UNIT = 2 ** 11;
+/** The logarithm of a count or a sum of counts, by the table where it reaches; an estimated count is no whole number, and in no table. */
+const logOfCount = (countLog, count) => (count < COUNT_LOGS && (count | 0) === count ? countLog[count] : log(count));
+
+/** The tiles the cells' totals are folded in (by genes: `totalsFold`): runs of pass rows, enough to keep every worker busy. */
+const TOTAL_TILES = 64;
+
 /** The points of one unit of the loess fit. */
 const FIT_POINTS = 1024;
-
-/** The distinct totals of a batch a price assumes before the run counts them (`work`). */
-const DISTINCT_PRICED = 4096;
 
 /** The loess of seurat_v3: a local quadratic. */
 const FIT_DEGREE = /** @type {2} */ (2);
 
 /** What a stored log1p value is multiplied by before `expm1`: the logarithm of its base (1 for e). */
 const expScaleOf = params => (params.logBase === null || params.logBase === undefined ? 1 : log(params.logBase));
+
+/** The largest finite float32, the type a matrix's values are read in: past it a value read back is infinite. */
+const LARGEST_FLOAT32 = 3.4028234663852886e38;
+
+/** A log1p value read back: infinite where it passes the largest float32, no number for one stored that is not finite. */
+function readBack(y, expScale) {
+  if (y - y !== 0) return NaN;
+  const x = expm1(y * expScale);
+  return x > LARGEST_FLOAT32 ? Infinity : x;
+}
+
+/** The first pass row of tile `t` of the cells' totals (`TOTAL_TILES`); of the tile past the last, every pass row. */
+const totalTileFirst = (S, t) => Math.min(S.n, t * Math.ceil(S.n / TOTAL_TILES));
 
 /** Tell `into` that a unit writes what buffer `name`, written per (gene, slot), holds of the genes `[low, high)`, `width` numbers a pair. */
 const writePairs = (into, S, name, low, high, width) => into.write(name, low * S.slots * width, high * S.slots * width);
@@ -122,7 +165,7 @@ function valueOf(values, y, factor, expScale) {
   switch (values) {
     case VALUES.norm: return transformValue(y, factor, false);
     case VALUES.lognorm: return transformValue(y, factor, true);
-    case VALUES.expm1: return expm1(y * expScale);
+    case VALUES.expm1: return readBack(y, expScale);
     default: return y;
   }
 }
@@ -132,15 +175,21 @@ function addFirst(c, gene, p, y, expScale) {
   const { S, v } = c;
   const at = gene * S.slots + v.rowSlot[p];
   const x = valueOf(S.values, y, S.factors === 1 ? v.rowValue[p] : 1, expScale);
+  if (x === Infinity && S.values === VALUES.expm1) {
+    // A value the gene holds, whose sum stays infinite whatever is added: `finish` finds the gene by it.
+    v.stats[at * MOMENT_WIDTH] = Infinity;
+    v.stats[at * MOMENT_WIDTH + 2] += 1;
+    return;
+  }
   addMoment(v.stats, at * MOMENT_WIDTH, x);
   if (S.mode === CLIP && x > v.most[at]) v.most[at] = x;
 }
 
-/** One entry of the second traversal: what the flavour sums of a count of its gene in its cell's batch. */
+/** One entry of the last traversal: what the flavour sums of a count of its gene, one kept, in its cell's batch. */
 function addSecond(c, gene, p, y) {
   const { S, v } = c;
   const slot = v.rowSlot[p];
-  if (slot >= S.B) return;
+  if (slot >= S.B || v.kept[gene] === 0) return;
   const at = gene * S.slots + slot;
   const { second } = v;
   if (S.mode === CLIP) {
@@ -152,7 +201,6 @@ function addSecond(c, gene, p, y) {
     second[at * 2 + 1] += clipped * clipped;
   } else if (S.mode === RESIDUALS) {
     const share = v.pairAux[at * 2];
-    if (share === 0) return;
     const mu = v.rowValue[p] * share;
     const clip = v.slotClip[slot];
     const r = pearsonResidual(y, mu, c.params.theta, clip);
@@ -163,8 +211,9 @@ function addSecond(c, gene, p, y) {
     const n = v.rowValue[p];
     const logN = v.rowLog[p];
     const rest = n - y;
-    let term = y * (log(y) - logN - v.pairAux[at * 2]);
-    if (rest > 0) term += rest * (log(rest) - logN - v.pairAux[at * 2 + 1]);
+    const { countLog } = v;
+    let term = y * (logOfCount(countLog, y) - logN - v.pairAux[at * 2]);
+    if (rest > 0) term += rest * (logOfCount(countLog, rest) - logN - v.pairAux[at * 2 + 1]);
     second[at * 2] += term;
     second[at * 2 + 1] += n;
   }
@@ -200,7 +249,7 @@ function byCellsPhase(add, counted) {
         const from = firstAtOrAfter(minor, ptr[row], end, low);
         let to = from;
         while (to < end && minor[to] < high) to++;
-        if (counted) addEntryKinds(c.part, 0, val, from, to);
+        if (counted) addEntryKinds(c.part, 0, val, from, to, c.S.fractional);
         for (let e = from; e < to; e++) add(c, minor[e], head[0] + row, val[e], scale);
       }
     },
@@ -238,7 +287,7 @@ function byGenesPhase(add, counted) {
       for (let gene = geneUnitFirst(plan, j, u); gene < high; gene++) {
         const from = ptr[gene - head[0]];
         const to = ptr[gene - head[0] + 1];
-        if (counted) addEntryKinds(c.part, 0, val, from, to);
+        if (counted) addEntryKinds(c.part, 0, val, from, to, c.S.fractional);
         for (let e = from; e < to; e++) add(c, gene, minor[e], val[e], scale);
       }
     },
@@ -283,41 +332,47 @@ function geneRunsPhase(written, run, { partial = 0, scratch = [] } = {}) {
 export const HVG_PASS = defineProgram({
   id: 'hvg-pass',
   wasm: false,
-  // seurat_v3 reads the values again only where a pair passed its clip.
-  streams: { X: { traversals: S => (S.mode === MOMENTS ? 1 : 2), fewest: S => (S.mode === MOMENTS || S.mode === CLIP ? 1 : 2) } },
+  // The moments; the totals of a model of them; the flavour's sums, which seurat_v3 reads only where a pair passed its
+  // clip.
+  streams: { X: { traversals: S => (S.mode === MOMENTS ? 1 : 2 + S.models), fewest: S => (S.models === 1 ? 3 : 1) } },
   shape: (params, lengths, { X }) => {
-    const refuse = message => {
-      throw new TypeError(`Program 'hvg-pass': ${message}`);
+    const refuse = (code, message) => {
+      throw new ContractError(code, `Program 'hvg-pass': ${message}`);
     };
     const { flavor, values, batches } = params;
-    if (!HVG_FLAVOR_IDS.includes(flavor)) refuse(`the flavor is one of ${HVG_FLAVOR_IDS.join(', ')}, not ${String(flavor)}.`);
-    if (!Object.hasOwn(VALUES, values)) refuse(`values are one of ${Object.keys(VALUES).join(', ')}, not ${String(values)}.`);
+    if (!HVG_FLAVOR_IDS.includes(flavor)) refuse('hvg-pass-flavor', `the flavor is one of ${HVG_FLAVOR_IDS.join(', ')}, not ${String(flavor)}.`);
+    if (!Object.hasOwn(VALUES, values)) refuse('hvg-pass-values', `values are one of ${Object.keys(VALUES).join(', ')}, not ${String(values)}.`);
     const row = flavorRow(flavor);
     const mode = MODES[row.pass];
-    if (row.needsCounts && values !== 'raw') refuse(`values are read as counts ('raw') for the flavor ${flavor}, not '${values}'.`);
-    if (!Number.isSafeInteger(batches) || batches < 1) refuse(`batches is how many batch codes the cells have, 1 or more, not ${String(batches)}.`);
+    if (row.needsCounts && values !== 'raw') refuse('hvg-pass-values-counts', `values are read as counts ('raw') for the flavor ${flavor}, not '${values}'.`);
+    if (!Number.isSafeInteger(batches) || batches < 1) refuse('hvg-pass-batches', `batches is how many batch codes the cells have, 1 or more, not ${String(batches)}.`);
     const factors = values === 'norm' || values === 'lognorm' ? 1 : 0;
     const targeted = lengths.batchTarget === undefined ? 0 : 1;
     if (targeted === 1) {
-      if (factors === 0) refuse(`a target a batch is of normalised values, not '${values}'.`);
-      if (params.targetSum !== null) refuse(`a target a batch takes the place of one target sum: targetSum is null, not ${String(params.targetSum)}.`);
-      if (lengths.batchTarget !== batches) refuse(`batchTarget holds ${formatCountOf(lengths.batchTarget, 'target')}: one a batch (${batches}).`);
+      if (factors === 0) refuse('hvg-pass-batch-target-values', `a target a batch is of normalised values, not '${values}'.`);
+      if (params.targetSum !== null) refuse('hvg-pass-batch-target-sum', `a target a batch takes the place of one target sum: targetSum is null, not ${String(params.targetSum)}.`);
+      if (lengths.batchTarget !== batches) refuse('hvg-pass-batch-target-length', `batchTarget holds ${formatCountOf(lengths.batchTarget, 'target')}: one a batch (${batches}).`);
     } else if (factors === 1 && !(params.targetSum > 0)) {
-      refuse(`normalised values need a target sum above 0, not ${String(params.targetSum)}.`);
+      refuse('hvg-pass-target-sum', `normalised values need a target sum above 0, not ${String(params.targetSum)}.`);
     }
-    const totalsAsked = factors === 1 || row.summedTotals;
-    if (lengths.totals !== (totalsAsked ? X.rows : 0)) refuse(`totals holds ${formatCountOf(lengths.totals, 'cell')}: ${totalsAsked ? `one a cell (${X.rows})` : 'none, as the values need none'}.`);
+    if (lengths.totals !== factors * X.rows) refuse('hvg-pass-totals-length', `totals holds ${formatCountOf(lengths.totals, 'cell')}: ${factors === 1 ? `one a cell (${X.rows})` : 'none, as the values need none'}.`);
     const pass = streamShape(X, lengths, refuse);
-    if (lengths.batchOf !== 0 && lengths.batchOf !== X.rows) refuse(`batchOf holds ${formatCountOf(lengths.batchOf, 'cell')}: one a cell (${X.rows}), or none.`);
-    if (lengths.batchOf === 0 && batches !== 1) refuse(`${formatCountOf(batches, 'batch', 'batches')} are named and no cell's batch is given.`);
-    if (mode === CLIP && !(params.span > 0 && params.span <= 1)) refuse(`the loess span is in (0, 1], not ${String(params.span)}.`);
-    if (mode === RESIDUALS && !(params.theta > 0)) refuse(`the overdispersion is above 0, not ${String(params.theta)}.`);
-    if (mode === RESIDUALS && params.clip !== null && !(params.clip >= 0)) refuse(`a clip is 0 or more, or null, not ${String(params.clip)}.`);
+    if (lengths.batchOf !== 0 && lengths.batchOf !== X.rows) refuse('hvg-pass-batch-of-length', `batchOf holds ${formatCountOf(lengths.batchOf, 'cell')}: one a cell (${X.rows}), or none.`);
+    if (lengths.batchOf === 0 && batches !== 1) refuse('hvg-pass-batches-without-batch-of', `${formatCountOf(batches, 'batch', 'batches')} are named and no cell's batch is given.`);
+    if (mode === CLIP && !(params.span > 0 && params.span <= 1)) refuse('hvg-pass-span', `the loess span is in (0, 1], not ${String(params.span)}.`);
+    const floored = mode !== MOMENTS || values === 'expm1';
+    if (floored && !(Number.isSafeInteger(params.minCells) && params.minCells >= 0)) refuse('hvg-pass-min-cells', `minCells is a whole number of cells, 0 or more, not ${String(params.minCells)}.`);
+    if (mode === RESIDUALS && !(params.theta > 0)) refuse('hvg-pass-theta', `the overdispersion is above 0, not ${String(params.theta)}.`);
+    if (mode === RESIDUALS && params.clip !== null && !(params.clip >= 0)) refuse('hvg-pass-clip', `a clip is 0 or more, or null, not ${String(params.clip)}.`);
     const B = batches;
     return {
       ...pass,
-      mode, values: VALUES[values], factors, targeted, totals: totalsAsked ? 1 : 0, batched: lengths.batchOf === 0 ? 0 : 1,
-      asCounts: values === 'raw' || factors === 1 ? 1 : 0, B, slots: B + 1, grains: grainsOf(X.rows),
+      mode, values: VALUES[values], factors, targeted, batched: lengths.batchOf === 0 ? 0 : 1,
+      asCounts: values === 'raw' || factors === 1 ? 1 : 0, estimated: params.estimated === true ? 1 : 0, B, slots: B + 1, grains: grainsOf(X.rows),
+      // Whether the flavour is a model of each cell's total, which the pass sums over the genes kept.
+      models: row.modelsTotals ? 1 : 0,
+      // The cells a gene is in, at the least, to be kept past the moments, or refused for a value read back.
+      minCells: floored ? params.minCells : 0,
       // The genes that hold an entry, as far as the reader knows: a gene of none has no moments to fit or share.
       genesWithEntries: X.genesWithEntries,
       // seurat_v3: the units of the fit, and the most points of one fit's window.
@@ -331,28 +386,35 @@ export const HVG_PASS = defineProgram({
     const fitted = clip ? S.B * S.G : 0;
     return {
       ...streamBuffers(S, 'X'),
-      totals: { type: 'f64', length: S.totals * S.n, role: 'input' },
+      totals: { type: 'f64', length: S.factors * S.n, role: 'input' },
       batchOf: { type: 'i32', length: S.batched * S.n, role: 'input' },
       ...(S.targeted === 1 ? { batchTarget: { type: 'f64', length: S.B, role: 'input' } } : {}),
-      // By pass row: the cell's slot, its factor or total, and the deviance's log of its total.
+      // By pass row: the cell's slot, its factor or its total over the genes kept, and the deviance's log of its total.
       rowSlot: { type: 'i32', length: S.n, role: 'state' },
-      rowValue: { type: 'f64', length: S.factors === 1 || S.totals === 1 ? S.n : 0, role: 'state' },
+      rowValue: { type: 'f64', length: Math.max(S.factors, S.models) * S.n, role: 'state' },
       rowLog: { type: 'f64', length: S.mode === DEVIANCE ? S.n : 0, role: 'state' },
+      // The deviance: the logarithm of each whole number under its length.
+      countLog: { type: 'f64', length: S.mode === DEVIANCE ? COUNT_LOGS : 0, role: 'state' },
+      // By genes, the cells' totals while their traversal sums them: row unit u owns its rows' (`totalsFold` makes
+      // them whole); by cells a grain's unit sums its rows' in `rowValue` at once.
+      cellTotal: { type: 'f64', length: S.models === 1 && S.orientation === BY_GENES ? S.rowUnits * S.rowUnit : 0, role: 'state', ...(S.models === 1 && S.orientation === BY_GENES ? { owned: { by: S.rowUnits, row: S.rowUnit } } : {}) },
       // By slot: its cells, the total of its counts, its clip of residuals; where its cells start in `distinctValue`.
       slotCells: { type: 'f64', length: S.slots, role: 'state' },
-      slotTotal: { type: 'f64', length: S.mode === RESIDUALS || S.mode === DEVIANCE ? S.slots : 0, role: 'state' },
+      slotTotal: { type: 'f64', length: S.models * S.slots, role: 'state' },
       slotClip: { type: 'f64', length: S.mode === RESIDUALS ? S.slots : 0, role: 'state' },
       // Pearson residuals: each batch's distinct totals ascending, with how many cells hold each.
       distinctValue: { type: 'f64', length: S.mode === RESIDUALS ? S.n : 0, role: 'state' },
       distinctCount: { type: 'f64', length: S.mode === RESIDUALS ? S.n : 0, role: 'state' },
       distinctFrom: { type: 'i32', length: S.mode === RESIDUALS ? S.slots + 1 : 0, role: 'state' },
-      // Pearson residuals, while the census sorts the totals by slot: where the next total of each slot goes.
+      // Pearson residuals, while the totals are sorted by slot: where the next total of each slot goes.
       slotNext: { type: 'f64', length: S.mode === RESIDUALS ? S.slots : 0, role: 'scratch' },
       // By (gene, slot): the moments' sums, the largest value, what the second traversal sums, the flavour's own numbers.
       stats: { type: 'f64', length: pairs * MOMENT_WIDTH, role: 'state' },
       most: { type: 'f64', length: clip ? pairs : 0, role: 'state' },
+      // By gene: 1 where it is in enough cells, 0 where it is left out.
+      kept: { type: 'u8', length: S.mode === MOMENTS ? 0 : S.G, role: 'state' },
       second: { type: 'f64', length: S.mode === MOMENTS ? 0 : pairs * 2, role: 'state' },
-      pairAux: { type: 'f64', length: S.mode === RESIDUALS || S.mode === DEVIANCE ? pairs * 2 : 0, role: 'state' },
+      pairAux: { type: 'f64', length: S.models * pairs * 2, role: 'state' },
       clipAt: { type: 'f64', length: clip ? pairs : 0, role: 'state' },
       regStd: { type: 'f64', length: clip ? pairs : 0, role: 'state' },
       // seurat_v3: each batch's points of the fit, ascending log mean (ties by gene), and each gene's place among them.
@@ -378,58 +440,61 @@ export const HVG_PASS = defineProgram({
     };
   },
   phases: {
-    // Each pass row's slot, and its factor (to its batch's target, with one a batch) or total (the deviance's with its
-    // logarithm).
+    // Each pass row's slot, and of normalised values its factor (to its batch's target, with one a batch).
     rows: {
       units: S => S.grains,
       scratch: [],
-      sends: (S, b) => b.rowSlot + b.rowValue + b.rowLog,
+      sends: (S, b) => b.rowSlot + S.factors * b.rowValue,
       writes: (S, a, u, P, into) => {
         const from = grainFirst(S, u);
         const to = grainEnd(S, u);
         into.write('rowSlot', from, to);
-        if (S.totals === 1) into.write('rowValue', from, to);
-        if (S.mode === DEVIANCE) into.write('rowLog', from, to);
+        if (S.factors === 1) into.write('rowValue', from, to);
       },
       run(c, u) {
         const { S, params, v } = c;
-        const { scopeRow, totals, batchOf, rowSlot, rowValue, rowLog } = v;
+        const { scopeRow, totals, batchOf, rowSlot, rowValue } = v;
         const from = grainFirst(S, u);
         const to = grainEnd(S, u);
         for (let p = from; p < to; p++) {
           const at = scopeRowOf(S, scopeRow, p);
           const code = S.batched === 1 ? batchOf[at] : 0;
           rowSlot[p] = code >= 0 && code < S.B ? code : S.B;
-          if (S.totals === 0) continue;
-          const total = totals[at];
           // A cell of no batch has no batch's target, and so no factor.
-          if (S.factors === 1) rowValue[p] = S.targeted === 0 ? cellFactor(total, params.targetSum) : rowSlot[p] < S.B ? cellFactor(total, v.batchTarget[rowSlot[p]]) : NaN;
-          else rowValue[p] = knownTotal(total);
-          if (S.mode === DEVIANCE) rowLog[p] = total > 0 ? log(total) : 0;
+          if (S.factors === 1) rowValue[p] = S.targeted === 0 ? cellFactor(totals[at], params.targetSum) : rowSlot[p] < S.B ? cellFactor(totals[at], v.batchTarget[rowSlot[p]]) : NaN;
         }
       },
     },
-    // Each slot's cells; with Pearson residuals, each batch's distinct totals and how many cells hold each.
+    // Each slot's cells.
     census: {
       units: () => 1,
-      scratch: ['slotNext'],
-      sends: (S, b) => b.slotCells + b.cells + b.distinctValue + b.distinctCount + b.distinctFrom,
-      partial: 1,
+      scratch: [],
+      sends: (S, b) => b.slotCells + b.cells,
       writes: (S, a, u, P, into) => {
         into.write('slotCells', 0, S.slots);
         into.write('cells', 0, S.slots);
-        if (S.mode !== RESIDUALS) return;
-        into.write('distinctValue', 0, S.n);
-        into.write('distinctCount', 0, S.n);
-        into.write('distinctFrom', 0, S.slots + 1);
       },
       run(c) {
         const { S, v } = c;
         const { rowSlot, slotCells, cells } = v;
         for (let p = 0; p < S.n; p++) slotCells[rowSlot[p]]++;
         cells.set(slotCells);
-        if (S.mode !== RESIDUALS) return;
-        const { rowValue, distinctValue, distinctCount, distinctFrom, slotNext: next } = v;
+      },
+    },
+    // Pearson residuals: each batch's distinct totals and how many cells hold each.
+    distinct: {
+      units: () => 1,
+      scratch: ['slotNext'],
+      sends: (S, b) => b.distinctValue + b.distinctCount + b.distinctFrom,
+      partial: 1,
+      writes: (S, a, u, P, into) => {
+        into.write('distinctValue', 0, S.n);
+        into.write('distinctCount', 0, S.n);
+        into.write('distinctFrom', 0, S.slots + 1);
+      },
+      run(c) {
+        const { S, v } = c;
+        const { rowSlot, rowValue, slotCells, distinctValue, distinctCount, distinctFrom, slotNext: next } = v;
         // Each slot's totals together, ascending: a counting sort by slot, then each slot's run sorted by value. Once
         // the totals are placed, a slot's next place is where the next slot's run starts.
         for (let s = 0, start = 0; s < S.slots; s++) {
@@ -443,11 +508,10 @@ export const HVG_PASS = defineProgram({
           distinctFrom[s] = at;
           const first = s === 0 ? 0 : next[s - 1];
           sortInPlace(distinctValue, first, next[s]);
-          // The run's distinct values in place, each with its cells; NaN (no total) sorts last and is no total.
+          // The run's distinct values in place, each with its cells.
           let k = 0;
           for (let i = first; i < next[s]; i++) {
             const value = distinctValue[i];
-            if (value !== value) break;
             if (k > 0 && distinctValue[at + k - 1] === value) {
               distinctCount[at + k - 1]++;
               continue;
@@ -466,21 +530,121 @@ export const HVG_PASS = defineProgram({
     // The first traversal: every gene's moments in each slot.
     gsum: byCellsPhase(addFirst, true),
     genes: byGenesPhase(addFirst, true),
-    // The moments finished, in each slot and over every cell (the slots' sums folded in slot order).
+    // The moments finished, in each slot and over every cell (the slots' sums folded in slot order); and of values
+    // read back, the genes in enough cells that hold an infinite one in a batch counted.
     finish: geneRunsPhase([['finished', MOMENT_WIDTH], ['global', MOMENT_WIDTH, true]], (c, low, high) => {
       const { S, v } = c;
       const { stats, slotCells, finished, global, geneSums: sums } = v;
       for (let gene = low; gene < high; gene++) {
         sums.fill(0);
+        let past = false;
         for (let s = 0; s < S.slots; s++) {
           const at = (gene * S.slots + s) * MOMENT_WIDTH;
+          if (s < S.B && stats[at] === Infinity) past = true;
           finishMoments(stats, at, slotCells[s], finished, at);
           for (let k = 0; k < MOMENT_WIDTH; k++) sums[k] += stats[at + k];
         }
         finishMoments(sums, 0, S.n, global, gene * MOMENT_WIDTH);
+        if (past && sums[2] >= S.minCells) c.part[0]++;
       }
-    }, { scratch: ['geneSums'] }),
-    // seurat_v3: each batch's genes that vary, as the fit's points: log10 mean, log10 variance, ascending (ties by gene).
+    }, { partial: 1, scratch: ['geneSums'] }),
+    // The genes in enough cells, over every cell of the pass: those kept.
+    keep: geneRunsPhase([['kept', 1, true]], (c, low, high) => {
+      const { S, v } = c;
+      const { finished, kept } = v;
+      for (let gene = low; gene < high; gene++) {
+        let cells = 0;
+        for (let s = 0; s < S.slots; s++) cells += finished[(gene * S.slots + s) * MOMENT_WIDTH + 2];
+        kept[gene] = cells >= S.minCells ? 1 : 0;
+      }
+    }),
+    // A model of the cells' totals, by cells: unit u sums the rows of the block's u-th grain over the genes kept.
+    totalRows: {
+      stream: 'X',
+      reads: (S, a, u, P, into) => grainReads(S, a, u, P.X, into),
+      units: S => S.blockUnits,
+      scratch: [],
+      sends: S => Float64Array.BYTES_PER_ELEMENT * Math.min(S.n, S.blockMajors),
+      writes: (S, a, u, P, into) => {
+        const grain = grainOf(P.X, blockOf(S, a[0]), u);
+        if (grain >= 0) into.write('rowValue', grainFirst(S, grain), grainEnd(S, grain));
+      },
+      run(c, u, a) {
+        const { S, v } = c;
+        const grain = grainOf(c.streams.X, blockOf(S, a[0]), u);
+        if (grain < 0) return;
+        const { head, ptr, minor, val, kept, rowValue } = v;
+        const high = grainEnd(S, grain);
+        for (let row = grainFirst(S, grain); row < high; row++) {
+          const end = ptr[row - head[0] + 1];
+          let sum = 0;
+          for (let e = ptr[row - head[0]]; e < end; e++) if (kept[minor[e]] === 1) sum += val[e];
+          rowValue[row] = sum;
+        }
+      },
+    },
+    // The same by genes: row unit u walks the block's genes kept in order and adds each one's entries in its rows.
+    totalCells: {
+      stream: 'X',
+      reads: (S, a, u, P, into) => rowUnitReads(S, u, into),
+      owns: ['cellTotal'],
+      units: S => S.rowUnits,
+      scratch: [],
+      sends: () => 0,
+      writes: (S, a, u, P, into) => into.write('cellTotal', rowUnitFirst(S, u), rowUnitEnd(S, u)),
+      run(c, u) {
+        const { head, ptr, minor, val, kept, cellTotal } = c.v;
+        const from = rowUnitFirst(c.S, u);
+        const to = rowUnitEnd(c.S, u);
+        for (let gene = 0; gene < head[1] - head[0]; gene++) {
+          if (kept[head[0] + gene] === 0) continue;
+          const low = firstAtOrAfter(minor, ptr[gene], ptr[gene + 1], from);
+          addGeneToCells(cellTotal, null, minor, val, low, firstAtOrAfter(minor, low, ptr[gene + 1], to), c.from.cellTotal);
+        }
+      },
+    },
+    // By genes, every cell's total whole for the gene units that read them: unit u adds the totals of its own rows, none
+    // there before, to the tile (a run of pass rows).
+    totalsFold: {
+      owns: ['cellTotal'],
+      units: S => S.rowUnits,
+      folds: 'rowValue',
+      tiles: () => TOTAL_TILES,
+      tile: (S, a, t, P, into) => into.tile(totalTileFirst(S, t), totalTileFirst(S, t + 1)),
+      scratch: [],
+      sends: (S, b) => 2 * b.rowValue,
+      run(c, u, a, t) {
+        const { S, v } = c;
+        const { cellTotal, rowValue } = v;
+        const to = Math.min(rowUnitEnd(S, u), totalTileFirst(S, t + 1));
+        for (let row = Math.max(rowUnitFirst(S, u), totalTileFirst(S, t)); row < to; row++) rowValue[row] += cellTotal[row - c.from.cellTotal];
+      },
+    },
+    // The deviance: the logarithm of each cell's total.
+    totalLogs: {
+      units: S => S.grains,
+      scratch: [],
+      sends: (S, b) => b.rowLog,
+      writes: (S, a, u, P, into) => into.write('rowLog', grainFirst(S, u), grainEnd(S, u)),
+      run(c, u) {
+        const { rowValue, rowLog } = c.v;
+        const to = grainEnd(c.S, u);
+        for (let row = grainFirst(c.S, u); row < to; row++) rowLog[row] = rowValue[row] > 0 ? log(rowValue[row]) : 0;
+      },
+    },
+    // The deviance: the logarithms its terms look up.
+    countLogs: {
+      units: () => COUNT_LOGS / COUNT_LOGS_A_UNIT,
+      scratch: [],
+      sends: (S, b) => b.countLog,
+      writes: (S, a, u, P, into) => into.write('countLog', u * COUNT_LOGS_A_UNIT, (u + 1) * COUNT_LOGS_A_UNIT),
+      run(c, u) {
+        const { countLog } = c.v;
+        for (let count = u * COUNT_LOGS_A_UNIT; count < (u + 1) * COUNT_LOGS_A_UNIT; count++) countLog[count] = log(count);
+      },
+    },
+    // seurat_v3: each batch's genes that vary, of those kept, as the fit's points: log10 mean, log10
+    // variance, ascending (ties by gene).
     order: {
       units: () => 1,
       scratch: ['fitKey'],
@@ -494,7 +658,7 @@ export const HVG_PASS = defineProgram({
       },
       run(c) {
         const { S, v } = c;
-        const { finished: moments, slotCells, fitX, fitY, fitGene, fitIndex, fitCount, fitKey: keys } = v;
+        const { finished: moments, kept, slotCells, fitX, fitY, fitGene, fitIndex, fitCount, fitKey: keys } = v;
         for (let b = 0; b < S.B; b++) {
           const base = b * S.G;
           fitIndex.fill(-1, base, base + S.G);
@@ -503,7 +667,7 @@ export const HVG_PASS = defineProgram({
           let count = 0;
           for (let gene = 0; gene < S.G; gene++) {
             const at = (gene * S.slots + b) * MOMENT_WIDTH;
-            if (!(moments[at + 1] > 0)) continue;
+            if (kept[gene] === 0 || !(moments[at + 1] > 0)) continue;
             keys[gene] = log10(moments[at]);
             fitGene[base + count++] = gene;
           }
@@ -542,11 +706,12 @@ export const HVG_PASS = defineProgram({
         return at + 64 < end ? AGAIN : undefined;
       },
     },
-    // seurat_v3: each gene's clip in each batch; a pair within it has its clipped sums now, the rest are summed again.
+    // seurat_v3: each kept gene's clip in each batch; a pair within it has its clipped sums now, the rest are summed again.
     clip: geneRunsPhase([['clipAt', 1], ['regStd', 1], ['second', 2]], (c, low, high) => {
       const { S, v } = c;
-      const { finished: moments, stats, most, slotCells, fitIndex, fitHat, clipAt, regStd, second } = v;
+      const { finished: moments, kept, stats, most, slotCells, fitIndex, fitHat, clipAt, regStd, second } = v;
       for (let gene = low; gene < high; gene++) {
+        if (kept[gene] === 0) continue;
         let clipped = false;
         for (let b = 0; b < S.B; b++) {
           const at = gene * S.slots + b;
@@ -567,7 +732,7 @@ export const HVG_PASS = defineProgram({
         if (clipped) c.part[1]++;
       }
     }, { partial: 2 }),
-    // Pearson residuals: each slot's total count and clip; the deviance: each slot's total count.
+    // Each slot's total count over the genes kept; Pearson residuals: its clip.
     totalsOfSlots: {
       units: () => 1,
       scratch: [],
@@ -578,21 +743,22 @@ export const HVG_PASS = defineProgram({
       },
       run(c) {
         const { S, params, v } = c;
-        const { stats, slotCells, slotTotal, slotClip } = v;
+        const { stats, kept, slotCells, slotTotal, slotClip } = v;
         for (let s = 0; s < S.slots; s++) {
           let total = 0;
-          for (let gene = 0; gene < S.G; gene++) total += stats[(gene * S.slots + s) * MOMENT_WIDTH];
+          for (let gene = 0; gene < S.G; gene++) if (kept[gene] === 1) total += stats[(gene * S.slots + s) * MOMENT_WIDTH];
           slotTotal[s] = total;
           if (S.mode === RESIDUALS) slotClip[s] = params.clip ?? Math.sqrt(slotCells[s]);
         }
       },
     },
-    // Each gene's share of its batch's counts; Pearson residuals: the residuals of its cells with no count, summed over
-    // the batch's distinct totals; the deviance: the logarithms of its share and of the rest.
+    // Each kept gene's share of its batch's counts; Pearson residuals: the residuals of its cells with no count, summed
+    // over the batch's distinct totals; the deviance: the logarithms of its share and of the rest.
     shares: geneRunsPhase([['pairAux', 2], ['second', 2]], (c, low, high) => {
       const { S, params, v } = c;
-      const { stats, slotCells, slotTotal, pairAux, second } = v;
+      const { stats, kept, slotCells, slotTotal, pairAux, second } = v;
       for (let gene = low; gene < high; gene++) {
+        if (kept[gene] === 0) continue;
         for (let b = 0; b < S.B; b++) {
           const at = gene * S.slots + b;
           const counts = stats[at * MOMENT_WIDTH];
@@ -617,18 +783,18 @@ export const HVG_PASS = defineProgram({
         }
       }
     }),
-    // The second traversal: what the flavour sums of each count.
+    // The last traversal: what the flavour sums of each count.
     secondRows: byCellsPhase(addSecond, false),
     secondGenes: byGenesPhase(addSecond, false),
-    // The flavour's number of each gene in each batch: NaN in a slot no batch fills.
+    // The flavour's number of each gene in each batch: NaN of a gene left out, and in a slot no batch fills.
     batchStats: geneRunsPhase([['batchStat', 1]], (c, low, high) => {
       const { S, v } = c;
-      const { finished: moments, stats, slotCells, second, regStd, pairAux, slotTotal, batchStat } = v;
+      const { finished: moments, kept, stats, slotCells, second, regStd, pairAux, slotTotal, batchStat } = v;
       for (let gene = low; gene < high; gene++) {
         for (let s = 0; s < S.slots; s++) {
           const at = gene * S.slots + s;
           const n = slotCells[s];
-          if (s >= S.B || n < 2) {
+          if (kept[gene] === 0 || s >= S.B || n < 2) {
             batchStat[at] = NaN;
             continue;
           }
@@ -652,28 +818,33 @@ export const HVG_PASS = defineProgram({
   },
   *plan(S) {
     const B = S.blocks;
-    const [first, second] = S.orientation === BY_CELLS ? ['gsum', 'secondRows'] : ['genes', 'secondGenes'];
+    const [first, totals, second] = S.orientation === BY_CELLS ? ['gsum', 'totalRows', 'secondRows'] : ['genes', 'totalCells', 'secondGenes'];
     // A plan keeps its numbers in plain numbers: a buffer it made would wait for its worker's collector.
     const counted = ENTRY_COUNTERS.map(() => 0);
+    /** The entries read as counts that are none. */
+    const unreadable = () => (S.asCounts === 1 ? notCounts(counted, S.estimated === 1) : 0);
     const summary = extra => {
       const [counts, nonFinite, negative, nonInteger] = counted;
       return {
         cells: S.n, genes: S.G, entries: counts + nonFinite + negative + nonInteger, nonFinite, negative, nonInteger,
-        notCounts: S.asCounts === 1 ? nonFinite + negative + nonInteger : 0, clippedPairs: 0, clippedGenes: 0, distinctMost: 0, ...extra,
+        notCounts: unreadable(), clippedPairs: 0, clippedGenes: 0, distinctMost: 0, ...extra,
       };
     };
     yield ['rows'];
-    const [distinctMost] = yield ['census'];
+    yield ['census'];
     for (let j = 0; j < B; j++) {
       const kinds = yield [first, j];
       for (let i = 0; i < counted.length; i++) counted[i] += kinds[i];
     }
     // Values read as counts that are not counts end the run before anything else is paid.
-    if (S.asCounts === 1 && counted[1] + counted[2] + counted[3] > 0) return { summary: summary({}) };
-    yield ['finish'];
+    if (unreadable() > 0) return { summary: summary({}) };
+    const [past] = yield ['finish'];
+    if (S.values === VALUES.expm1 && past > 0) throw new KernelRefusal('log1p-overflow', { genes: past });
     if (S.mode === MOMENTS) return { summary: summary({}) };
+    yield ['keep'];
     let clippedPairs = 0;
     let clippedGenes = 0;
+    let distinctMost = 0;
     let read = true;
     if (S.mode === CLIP) {
       yield ['order'];
@@ -681,29 +852,44 @@ export const HVG_PASS = defineProgram({
       [clippedPairs, clippedGenes] = yield ['clip'];
       read = clippedPairs > 0;
     } else {
+      for (let j = 0; j < B; j++) yield [totals, B + j];
+      if (S.orientation === BY_GENES) yield ['totalsFold'];
+      if (S.mode === DEVIANCE) {
+        yield ['totalLogs'];
+        yield ['countLogs'];
+      } else {
+        [distinctMost] = yield ['distinct'];
+      }
       yield ['totalsOfSlots'];
       yield ['shares'];
     }
-    if (read) for (let j = 0; j < B; j++) yield [second, B + j];
+    if (read) for (let j = 0; j < B; j++) yield [second, (1 + S.models) * B + j];
     yield ['batchStats'];
-    return { summary: summary({ clippedPairs, clippedGenes, distinctMost: S.mode === RESIDUALS ? distinctMost : 0 }) };
+    return { summary: summary({ clippedPairs, clippedGenes, distinctMost }) };
   },
   work: (S, params) => {
-    const [first, second] = S.orientation === BY_CELLS ? ['gsum', 'secondRows'] : ['genes', 'secondGenes'];
-    // Each pass row's factor and slot, and the census of the slots' distinct totals; each gene's moments finished.
+    const [first, totals, second] = S.orientation === BY_CELLS ? ['gsum', 'totalRows', 'secondRows'] : ['genes', 'totalCells', 'secondGenes'];
+    // Each pass row's factor and slot, and the slots' cells; each gene's moments finished.
     const work = [{ phase: 'rows', count: S.n, calls: 1 }, { phase: 'census', count: S.n, calls: 1 }, { phase: first, count: S.entries, calls: S.blocks }, { phase: 'finish', count: S.G * S.slots, calls: 1 }];
     // A gene with no entry in a batch has nothing to fit or share there: what follows the moments works over the genes
     // that hold one, at most those the reader knows of (`genesWithEntries`).
     const covered = S.genesWithEntries;
+    if (S.mode !== MOMENTS) work.push({ phase: 'keep', count: S.G * S.slots, calls: 1 });
     if (S.mode === CLIP) {
       // Each batch's genes ordered by mean; the loess fit over the genes that vary, each point's local fit over its
       // window of them; each gene's clip found.
       const window = loessWindowOf(covered, params.span, FIT_DEGREE);
       work.push({ phase: 'order', count: S.B * S.G, calls: 1 }, { phase: 'fit', count: S.B * covered * window, calls: 1 }, { phase: 'clip', count: S.B * S.G, calls: 1 });
-    } else if (S.mode !== MOMENTS) {
+    } else if (S.models === 1) {
+      // The cells' totals over the genes kept, whole for every worker, and the deviance's logarithms or the residuals'
+      // distinct totals of them.
+      work.push({ phase: totals, count: S.entries, calls: S.blocks });
+      if (S.orientation === BY_GENES) work.push({ phase: 'totalsFold', count: S.n, calls: 1 });
+      if (S.mode === DEVIANCE) work.push({ phase: 'totalLogs', count: S.n, calls: 1 }, { phase: 'countLogs', count: COUNT_LOGS, calls: 1 });
+      else work.push({ phase: 'distinct', count: S.n, calls: 1 });
       // The slots' totals; each gene's share of them. The residuals of no count are summed over a batch's distinct
-      // totals, which the census counts once the run is under way: priced before at most its cells and as many as
-      // the shipped datasets hold.
+      // totals, which are counted once the run is under way: priced before at most its cells and as many as the
+      // shipped datasets hold.
       work.push({ phase: 'totalsOfSlots', count: S.slots * S.G, calls: 1 }, { phase: 'shares', count: S.B * covered * (S.mode === RESIDUALS ? Math.min(S.n, DISTINCT_PRICED) : 1), calls: 1 });
     }
     if (S.mode !== MOMENTS) work.push({ phase: second, count: S.entries, calls: S.blocks }, { phase: 'batchStats', count: S.G * S.slots, calls: 1 });
@@ -713,11 +899,14 @@ export const HVG_PASS = defineProgram({
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of every worker the pool runs takes
   // it (the gang's time a count, times its workers), for a price before this machine has run the program: the
   // geometric mean of what Suo and the PBMC, the datasets of workflow 1 at either end of its sizes, measured in
-  // Chromium, so the first price of either is off by the same factor at most; a phase only one of them reaches, its
-  // own (developer doc 40, the engine and the worker gang). The first run's own rates take their place.
+  // Chromium (the phases of the genes kept and the cells' totals: in Node, the same JavaScript engine), so the first
+  // price of either is off by the same factor at most; a phase only one of them reaches, its own (developer doc 40,
+  // the engine and the worker gang); the fit, what the published samples took beside the other programs' phases, and
+  // `distinct` and `shares` (a residual of a gene and a distinct total), on Garcia and Suo in Chromium (developer doc
+  // 40, the run queue and the price). The first run's own rates take their place.
   rates: {
-    shared: { rows: 370, census: 17, gsum: 30, genes: 21, finish: 430, order: 450, fit: 65, clip: 2600, totalsOfSlots: 21, shares: 830, secondRows: 76, secondGenes: 48, batchStats: 280 },
-    handed: { rows: 950, census: 28, gsum: 46, genes: 35, finish: 710, order: 530, fit: 100, clip: 4700, totalsOfSlots: 35, shares: 1300, secondRows: 81, secondGenes: 67, batchStats: 500 },
+    shared: { rows: 370, census: 17, gsum: 30, keep: 23, genes: 21, finish: 430, order: 450, fit: 27, clip: 2600, totalRows: 5.7, totalCells: 19, totalsFold: 65, totalLogs: 64, countLogs: 30, distinct: 79, totalsOfSlots: 21, shares: 8.3, secondRows: 76, secondGenes: 48, batchStats: 280 },
+    handed: { rows: 950, census: 28, gsum: 46, keep: 130, genes: 35, finish: 710, order: 530, fit: 44, clip: 4700, totalRows: 8.4, totalCells: 20, totalsFold: 1100, totalLogs: 290, countLogs: 45, distinct: 85, totalsOfSlots: 35, shares: 11, secondRows: 81, secondGenes: 67, batchStats: 500 },
   },
   examples: [
     {
@@ -752,11 +941,7 @@ export const HVG_PASS = defineProgram({
       params: { flavor: 'cell_ranger', values: 'lognorm', targetSum: 1e4, logBase: null, batches: 1 },
       inputs: rng => {
         const matrix = exampleCounts(rng, { rows: 150, genes: 12, density: 0.5, dropRows: [7, 149], dropGenes: [4] });
-        const scope = Int32Array.from({ length: 150 }, (_, row) => row).filter(row => row % 5 !== 2);
-        for (let i = scope.length - 1; i > 0; i--) {
-          const k = rng.below(i + 1);
-          [scope[i], scope[k]] = [scope[k], scope[i]];
-        }
+        const scope = shuffledScope(rng, 150);
         const totals = totalsOf(matrix);
         return {
           X: streamOfMatrix(matrix, { scope, slotEntries: 40, unitEntries: 10 }),
@@ -768,7 +953,7 @@ export const HVG_PASS = defineProgram({
     },
     {
       name: 'seurat: a stored log1p matrix of base 2, with a missing value',
-      params: { flavor: 'seurat', values: 'expm1', logBase: 2, batches: 1 },
+      params: { flavor: 'seurat', values: 'expm1', logBase: 2, minCells: 0, batches: 1 },
       inputs: rng => ({
         X: streamOfMatrix(exampleCounts(rng, { rows: 90, genes: 14, density: 0.4, real: true, values: { 3: NaN } }), { slotEntries: 50, unitEntries: 12 }),
         scopeRow: new Uint32Array(0),
@@ -777,8 +962,8 @@ export const HVG_PASS = defineProgram({
       }),
     },
     {
-      name: 'seurat_v3: counts in two batches, some counts past their clip',
-      params: { flavor: 'seurat_v3', values: 'raw', span: 0.3, batches: 2 },
+      name: 'seurat_v3: counts in two batches, some counts past their clip, the genes in fewer than 45 cells left out',
+      params: { flavor: 'seurat_v3', values: 'raw', span: 0.3, minCells: 45, batches: 2 },
       inputs: rng => {
         /** @type {Record<number, number>} */
         const peaks = {};
@@ -793,41 +978,52 @@ export const HVG_PASS = defineProgram({
       },
     },
     {
-      name: 'pearson_residuals: counts in two batches, each clipped at its own cells, an empty cell',
-      params: { flavor: 'pearson_residuals', values: 'raw', theta: 100, clip: null, batches: 2 },
+      name: 'pearson_residuals: counts in two batches, each clipped at its own cells, an empty cell, the genes in fewer than 34 cells left out of every total',
+      params: { flavor: 'pearson_residuals', values: 'raw', theta: 100, clip: null, minCells: 34, batches: 2 },
       inputs: rng => {
         const matrix = exampleCounts(rng, { rows: 100, genes: 23, density: 0.35, dropRows: [3], dropGenes: [9] });
         return {
           X: streamOfMatrix(matrix, { slotEntries: 300, unitEntries: 40 }),
           scopeRow: new Uint32Array(0),
-          totals: totalsOf(matrix),
+          totals: new Float64Array(0),
           batchOf: Int32Array.from({ length: 100 }, (_, cell) => (cell < 60 ? 0 : 1)),
         };
       },
     },
     {
-      name: 'deviance: counts of one batch, a gene with no count',
-      params: { flavor: 'deviance', values: 'raw', batches: 1 },
+      name: 'deviance: counts over a shuffled scope, one batch, a gene with no count, every gene in',
+      params: { flavor: 'deviance', values: 'raw', minCells: 0, batches: 1 },
       inputs: rng => {
-        const matrix = exampleCounts(rng, { rows: 100, genes: 19, density: 0.4, dropGenes: [2] });
+        const matrix = exampleCounts(rng, { rows: 140, genes: 19, density: 0.4, dropGenes: [2] });
+        const scope = shuffledScope(rng, 140);
         return {
-          X: streamOfMatrix(matrix, { slotEntries: 200, unitEntries: 30 }),
-          scopeRow: new Uint32Array(0),
-          totals: totalsOf(matrix),
+          X: streamOfMatrix(matrix, { scope, slotEntries: 200, unitEntries: 30 }),
+          scopeRow: passOrderOf(scope).scopeRow,
+          totals: new Float64Array(0),
           batchOf: new Int32Array(0),
         };
       },
     },
     {
       name: 'deviance: a value that is not a count ends the run',
-      params: { flavor: 'deviance', values: 'raw', batches: 1 },
+      params: { flavor: 'deviance', values: 'raw', minCells: 0, batches: 1 },
       inputs: rng => {
         const matrix = exampleCounts(rng, { rows: 40, genes: 9, density: 0.5, values: { 6: 2.5 } });
-        return { X: streamOfMatrix(matrix, { slotEntries: 30 }), scopeRow: new Uint32Array(0), totals: totalsOf(matrix), batchOf: new Int32Array(0) };
+        return { X: streamOfMatrix(matrix, { slotEntries: 30 }), scopeRow: new Uint32Array(0), totals: new Float64Array(0), batchOf: new Int32Array(0) };
       },
     },
   ],
 });
+
+/** Four fifths of `rows` rows in no order (an example's scope). */
+function shuffledScope(rng, rows) {
+  const scope = Int32Array.from({ length: rows }, (_, row) => row).filter(row => row % 5 !== 2);
+  for (let i = scope.length - 1; i > 0; i--) {
+    const k = rng.below(i + 1);
+    [scope[i], scope[k]] = [scope[k], scope[i]];
+  }
+  return scope;
+}
 
 /** Each stored row's total of a matrix held here (an example's `totals`), its values summed in ascending gene. */
 export function totalsOf(matrix) {

@@ -39,7 +39,7 @@ export const rungWords = (value, clusters) => (Number.isSafeInteger(clusters) ? 
 const spanWords = ladder => (ladder.length === 1 ? resolutionWords(ladder[0]) : `${resolutionWords(ladder[0])} to ${resolutionWords(ladder.at(-1))}`);
 
 /**
- * What a stroke came to (`Said.reason`): it found no labeling to act on (`no-labeling`), a labeling made in the app
+ * What a stroke came to (`Said.reason`): it found no labeling to act on (`no-labeling`), a labeling no run reads
  * (`not-refinable`); a cut's band holds no cell of a category (`no-cluster`) or its cluster on one side only
  * (`one-side`); no rung of a search splits it cleanly (`none-found`); a join's end is on no cluster (`off-cluster`) or
  * both are in one (`same-cluster`); a region holds no cell (`empty-region`); the second region is in another view
@@ -75,10 +75,10 @@ export const noLabeling = tool => ({
   reason: 'no-labeling',
 });
 
-/** A labeling the run cannot read (made in the app). @param {string} field */
+/** A labeling the run cannot read (a column of an obsm table). @param {string} field */
 export const notRefinable = field => ({
   line: 'Cannot refine this labeling',
-  detail: `${field} was made in the app; a run reads a labeling of the data or a computed one. Color the view by one of those.`,
+  detail: `${field} is a column of an obsm table, which a run does not group the cells by. Duplicate it to make a field of your own, and color the view by that.`,
   tone: 'warning',
   reason: 'not-refinable',
 });

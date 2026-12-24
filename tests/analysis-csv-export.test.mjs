@@ -76,6 +76,13 @@ test('per-cell CSV bytes equal the joined rows however the rows are split', asyn
   // Scored per category of a Group by field, the first column says group, as the result's table does.
   assert.equal(await written('signature-scores', scores, 'group', 3), joinedScores(scores, 'group'));
   assert.equal(await written('page-data', [], 'v', 8), 'page,cell_index,v');
+  // The groups of a field, and each group's part of a second one, are columns of their own.
+  const groups = [
+    { pageName: 'T, naive', series: 'F', values: Float32Array.of(1, NaN), cellIndices: Uint32Array.of(4, 7) },
+    { pageName: 'T, naive', series: 'M', values: Float32Array.of(2), cellIndices: Uint32Array.of(5) },
+  ];
+  assert.equal(await written('group-data', groups, 'CD4', 2), 'group,cell_index,CD4\n"T, naive",4,1\n"T, naive",7,\n"T, naive",5,2');
+  assert.equal(await written('split-data', groups, 'CD4', 2), 'group,split,cell_index,CD4\n"T, naive",F,4,1\n"T, naive",F,7,\n"T, naive",M,5,2');
 });
 
 test('the CSV export operation writes the lines of its rows, and refuses unknown layouts', async () => {
@@ -89,10 +96,10 @@ test('the CSV export operation writes the lines of its rows, and refuses unknown
   assert.equal(await scores.rows.text(), 'P,S,4,1\nP,S,9,2');
   assert.throws(
     () => executeOperation(OperationType.COMPUTE_CSV_EXPORT, { layout: 'other', pages }),
-    /Unknown CSV export layout/
+    { code: 'csv-layout' }
   );
-  assert.throws(() => perCellCSVHeader('page-data'), /variable name/);
-  assert.throws(() => perCellCSVHeader('signature-scores'), /per page or per group/);
+  assert.throws(() => perCellCSVHeader('page-data'), { code: 'csv-variable-name' });
+  assert.throws(() => perCellCSVHeader('signature-scores'), { code: 'csv-signature-layout' });
 });
 
 test('cell_index names a cell by its original position, rows ascending, whatever cells are open and in what order', async () => {
@@ -121,7 +128,7 @@ test('cell_index names a cell by its original position, rows ascending, whatever
   // The rows written are the translated ones.
   const page = pageInOriginalOrder({ pageName: 'P', values: [7, 8], cellIndices: [0, 3] }, priority);
   assert.equal(await perCellCSVRows('page-data', [page]).text(), 'P,1,8\nP,4,7');
-  assert.throws(() => pageInOriginalOrder({ values: [] }, null), /cell identity/);
+  assert.throws(() => pageInOriginalOrder({ values: [] }, null), { code: 'csv-cell-identity' });
 });
 
 test('DE and marker tables name genes by identifier, the shown name beside it when they differ', async () => {
@@ -135,15 +142,22 @@ test('DE and marker tables name genes by identifier, the shown name beside it wh
   const both = geneNameColumns(['CD3E', 'MS4A1'], ids);
   assert.equal(both.header, 'names,symbols');
   assert.equal(both.cells(0), 'ENSG00000198851,CD3E');
-  assert.throws(() => geneNameColumns(['CD3E'], []), /identifier/);
+  assert.throws(() => geneNameColumns(['CD3E'], []), { code: 'csv-gene-identifier' });
   const lane = values => [Float32Array.from(values)];
-  const csv = await markerStatisticsCSV({
+  const table = {
     genes: ['CD3E', 'MS4A1'], ids,
     groups: [{ name: 'T', tested: true, small: false }],
-    scores: lane([2, 1]), logfoldchanges: lane([1, 0.5]), pvals: [Float64Array.of(0.01, 0.2)], pvalsAdj: [Float64Array.of(0.02, 0.2)],
-    pctIn: lane([50, 10]), pctRef: lane([5, 5]), auroc: lane([0.9, 0.6]),
-  }).text();
+    scores: lane([2, 1]), change: { name: 'logfoldchanges', values: lane([1, 0.5]) }, pvals: [Float64Array.of(0.01, 0.2)], pvalsAdj: [Float64Array.of(0.02, 0.2)],
+    pctIn: lane([50, 10]), pctRef: lane([5, 5]), auroc: lane([0.9, 0.6]), groupsTested: null,
+  };
+  const csv = await markerStatisticsCSV(table).text();
   const [header, first] = csv.split('\n');
   assert.equal(header, 'group,names,symbols,scores,logfoldchanges,pvals,pvals_adj,pct_nz_group,pct_nz_reference,auroc,small_group,tested');
   assert.match(first, /^T,ENSG00000198851,CD3E,2,/);
+  // Of means as stored the change is a ratio, and its column does not say scanpy's name for a fold change.
+  const ratio = await markerStatisticsCSV({ ...table, change: { ...table.change, name: 'log2_ratio_of_means' } }).text();
+  assert.equal(ratio, csv.replace('logfoldchanges', 'log2_ratio_of_means'));
+  // A run without the groups no cell is read of has no line of them: every line says of how many groups it is.
+  const partly = (await markerStatisticsCSV({ ...table, groupsTested: '1 of 5 groups' }).text()).split('\n');
+  assert.deepEqual(partly, csv.split('\n').map((line, at) => `${line},${at === 0 ? 'groups_tested' : '1 of 5 groups'}`));
 });

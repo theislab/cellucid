@@ -23,8 +23,10 @@ import { DEAnalysisUI } from '../assets/js/app/analysis/ui/analysis-types/de-ana
 import { DetailedAnalysisUI } from '../assets/js/app/analysis/ui/analysis-types/detailed-analysis-ui.js';
 import { GeneSignatureUI } from '../assets/js/app/analysis/ui/analysis-types/gene-signature-ui.js';
 import { GenesPanelUI } from '../assets/js/app/analysis/ui/analysis-types/genes-panel-ui.js';
+import { createPlotRoom, previewRoom } from '../assets/js/app/analysis/ui/components/plot-room.js';
 import { PlotRegistry } from '../assets/js/app/analysis/shared/plot-registry-utils.js';
 import { createRequestIdTracker } from '../assets/js/app/jobs/cancellable-job.js';
+import { noticeCards } from './helpers/recorded-notices.mjs';
 
 // =============================================================================
 // Minimal DOM
@@ -191,17 +193,19 @@ const PREVIEW_MODES = [
     prototype: DEAnalysisUI.prototype,
     plotType: '__defects-de-preview__',
     result: {
-      full: { summary: { groupAName: 'A', groupBName: 'B', groupASize: 3, groupBSize: 4, method: 'wilcox', genesTested: 5, lowN: [], minCells: 10, replicates: null } },
+      full: { genes: [], table: { gene: new Int32Array(0) }, metadata: {}, summary: { question: 'groups', compared: null, within: null, number: null, groupAName: 'A', groupBName: 'B', groupASize: 3, groupBSize: 4, method: 'wilcox', genesTested: 5, lowN: [], minCells: 10, donors: null, replicates: null, foldChange: { mode: 'log1p', base: null, by: 'record' }, values: null } },
     },
     configure(ui) {
       ui._plotContainerIdBase = 'de-preview';
+      ui._opened = { group: null, comparison: null };
+      ui._swap = null;
     }
   },
   {
     label: 'Gene Signature',
     prototype: GeneSignatureUI.prototype,
     plotType: '__defects-signature-preview__',
-    result: { raw: { sets: [], unscored: [] } },
+    result: { raw: { sets: [], unscored: [], shared: [], groups: [], donors: null } },
     configure(ui) {
       ui._instanceId = 'signature-preview';
     }
@@ -216,14 +220,12 @@ const PREVIEW_MODES = [
       selection: { groups: [], shownGenes: ['G'] },
       metadata: {
         method: 'wilcox', correction: 'bh', geneCount: 1, testedCount: 2, groupBy: 'g',
-        skippedGroups: [], pooledGroups: [], lowNGroups: [], cached: false,
+        donors: null, unreadGroups: [], skippedGroups: [], pooledGroups: [], lowNGroups: [], cached: false, foldChange: { mode: 'log1p', base: null, by: 'record' }, values: null,
       },
     },
     configure(ui) {
       ui._instanceId = 'genes-panel-preview';
       ui._show = 'heatmap';
-      ui._hoverOwners = new Map();
-      ui._setupHoverContext = () => {};
     }
   }
 ];
@@ -238,8 +240,9 @@ function previewHarness(modeCase) {
   ui._analysisInvalidationOwner = null;
   ui._isDestroyed = false;
   ui._isLoading = false;
-  ui._notifications = { error() {}, success() {} };
+  ui._notifications = noticeCards();
   ui._plotPanel = ui._createPlotPanel();
+  ui._previewRoom = createPlotRoom();
   // The panel's slots draw a stand-in plot into their host.
   ui._plotPanel._slot = (host, candidateClassName) => ({
     async render() {
@@ -305,6 +308,35 @@ test('every analysis preview renders one real Expand button', async () => {
   });
 });
 
+test('a plot is asked for its room once a drawing and width: before the draw, not again to stand in it', () => {
+  const { get, mergeOptions } = PlotRegistry;
+  const { getComputedStyle, ResizeObserver } = globalThis;
+  const asked = [];
+  PlotRegistry.get = () => ({ panelRoom: (_data, { width }) => { asked.push(width); return width < 200 ? null : { height: 2 * width }; } });
+  PlotRegistry.mergeOptions = (_plotType, options = {}) => structuredClone(options);
+  globalThis.getComputedStyle = () => ({ paddingLeft: '5px', paddingRight: '5px', borderLeftWidth: '0px', borderRightWidth: '0px' });
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  try {
+    const host = { parentElement: { clientWidth: 260 }, style: {} };
+    const room = createPlotRoom();
+    const draw = drawing => {
+      const before = previewRoom(host, drawing);
+      room.stand(host, drawing);
+      return [before?.height ?? null, host.style.height];
+    };
+    const drawing = { plotType: 'dotplot', pageData: {} };
+    assert.deepEqual([draw(drawing), asked], [[500, '500px'], [250]]);
+    // Another drawing is asked, and the same one in a panel of another width; one that asks for no room, once as well.
+    assert.deepEqual([draw({ ...drawing }), asked], [[500, '500px'], [250, 250]]);
+    host.parentElement.clientWidth = 160;
+    assert.deepEqual([draw(drawing), asked], [[null, ''], [250, 250, 150]]);
+    room.stop();
+  } finally {
+    Object.assign(PlotRegistry, { get, mergeOptions });
+    Object.assign(globalThis, { getComputedStyle, ResizeObserver });
+  }
+});
+
 test('re-rendering a preview never accumulates Expand buttons', async () => {
   await withFakeDOM(async () => {
     const originalGet = PlotRegistry.get;
@@ -337,7 +369,8 @@ test('re-rendering a preview never accumulates Expand buttons', async () => {
 function detailedHarness(dataSource) {
   const ui = Object.create(DetailedAnalysisUI.prototype);
   ui._controlsContainer = new FakeElement('div');
-  ui._currentConfig = { dataSource: { ...dataSource } };
+  ui._currentConfig = { dataSource: { ...dataSource }, plotOptions: {} };
+  ui._savedPlotOptions = new Map();
   ui._idPrefix = 'detailed';
   ui._variableBlock = new FakeElement('div');
   const calls = [];

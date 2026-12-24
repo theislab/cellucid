@@ -91,7 +91,7 @@ test('the precomputed violin calc draws exactly what Plotly computes', async ({ 
           mismatches.push(`${index}.density`);
         }
         const drawn = list => list.map(p => p.v).join(',');
-        if (options.showPoints !== 'none' && drawn(entry.pts2) !== drawn(reference.pts2)) mismatches.push(`${index}.pts2`);
+        if (traces[index].points !== false && drawn(entry.pts2) !== drawn(reference.pts2)) mismatches.push(`${index}.pts2`);
         if (JSON.stringify(entry.t) !== JSON.stringify(reference.t)) mismatches.push(`${index}.t`);
         if (entry._vals === undefined) mismatches.push(`${index}: the precomputed calc was not taken`);
       });

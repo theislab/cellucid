@@ -35,8 +35,10 @@
 
 import { escapeXml } from '../../../../utils/dom-utils.js';
 import { createPlotPlacement, projectIntoSource, projectOntoSource } from '../utils/plot-fit.js';
+import { fillColorRamp } from '../utils/color-ramp.js';
 import { getColormap } from '../../../../../data/palettes.js';
-import { wrapWords } from '../utils/text-measure.js';
+import { wrapWords } from '../../../../../utils/text-measure.js';
+import { formatSignificant } from '../../../../../utils/format-units.js';
 
 /** Grid nodes along the plot's longer side (scVelo's default grid is 50 × 50 at density 1). */
 export const GRID_ACROSS = 40;
@@ -215,18 +217,11 @@ function shaftEnd(arrow) {
   return [arrow.x1 - (dx / length) * arrow.head * 0.8, arrow.y1 - (dy / length) * arrow.head * 0.8];
 }
 
-/** "1.23", "0.0045", "120": three significant digits, no exponent below 1e6. */
-export function formatSpeed(value) {
-  if (value === 0) return '0';
-  if (value >= 100) return String(Math.round(value));
-  return String(Number(value.toPrecision(3)));
-}
-
 /** The key's lines: the field and how it is drawn, then the speed range. */
 function vectorFieldKeyText(plan) {
   return [
     `${plan.label}: mean arrows of nearby cells`,
-    `speed 0 – ${formatSpeed(plan.speedMax)}`,
+    `speed 0 – ${formatSignificant(plan.speedMax)}`,
   ];
 }
 
@@ -420,12 +415,10 @@ export function drawCanvasVectorField(ctx, plan, { plotRect, ink, fontFamily, fo
     ctx.lineTo(ax1 - key.size * 0.55, arrowY + key.size * 0.3);
     ctx.closePath();
     ctx.fill();
-    const ramp = ctx.createLinearGradient(ax0, 0, ax0 + key.rampWidth, 0);
-    for (const t of [0, 0.25, 0.5, 0.75, 1]) {
-      ramp.addColorStop(t, `rgb(${colormap.sample(t).map(channel => Math.round(Math.max(0, Math.min(1, channel)) * 255)).join(',')})`);
-    }
-    ctx.fillStyle = ramp;
-    ctx.fillRect(ax0, line2 - key.size * 0.75, key.rampWidth, key.size * 0.7);
+    fillColorRamp(ctx, { x: ax0, y: line2 - key.size * 0.75, width: key.rampWidth, height: key.size * 0.7 }, [0, 0.25, 0.5, 0.75, 1].map(offset => ({
+      offset,
+      color: `rgb(${colormap.sample(offset).map(channel => Math.round(Math.max(0, Math.min(1, channel)) * 255)).join(',')})`,
+    })));
     ctx.fillStyle = ink.surfaceInk;
     ctx.font = `${key.size}px ${fontFamily}`;
     ctx.textBaseline = 'alphabetic';

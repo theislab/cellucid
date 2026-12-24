@@ -75,6 +75,8 @@ function createRecordingViewer({ failEmbedding = null } = {}) {
   const calls = [];
   const viewPositions = new Map();
   const viewer = {
+    beginDrawOrder() {},
+    async prepareDrawOrder() {},
     calls,
     getViewLayout() {
       return { mode: 'grid' };
@@ -148,7 +150,7 @@ test('two layouts of one dimension are distinct registry entries with their own 
   assert.equal(manager.resolveRepresentation(TSNE), 'X_tsne');
   assert.throws(
     () => manager.resolveRepresentation({ key: 'X_tsne', columns: null }),
-    /must list the columns it plots/,
+    { code: 'layout-reference-columns-missing' },
   );
 
   const umap = await manager.getPositions('X_umap', { showProgress: false });
@@ -209,12 +211,12 @@ test('a same-dimension layout switch is a complete live-view publication', async
   // A reference must name one registered layout exactly.
   await assert.rejects(
     state.setViewEmbedding('live', { key: 'X_tsne' }),
-    /exactly \{ key, columns \}/,
+    { code: 'layout-reference' },
   );
   // Columns no layout plots name no layout: nothing is guessed.
   await assert.rejects(
     state.setViewEmbedding('live', { key: 'X_tsne', columns: [1, 0] }),
-    /cannot plot obsm\['X_tsne'\] columns \[1, 0\]/,
+    { code: 'layout-columns-unplottable' },
   );
   assert.equal(manager.getViewLayout('live'), 'X_umap');
 
@@ -232,7 +234,7 @@ test('a same-dimension layout switch is a complete live-view publication', async
   viewer.calls.length = 0;
   await state.showDefaultRepresentation('live', 2);
   viewer.calls.length = 0;
-  await assert.rejects(state.setViewEmbedding('live', TSNE), /not enabled/);
+  await assert.rejects(state.setViewEmbedding('live', TSNE), { code: 'representation-not-enabled' });
   assert.deepEqual(viewer.calls, []);
   assert.equal(manager.getViewLayout('live'), 'X_umap');
 });
@@ -277,10 +279,10 @@ test('keys 1, 2 and 3 show a dimension\'s default, then step through its other r
   assert.equal(notifications.length, 3, 'showing what is shown publishes nothing');
 
   // No 1D representation is enabled: the gesture is refused, nothing moves.
-  await assert.rejects(state.cycleRepresentation('live', 1), /No 1D representation is enabled/);
-  await assert.rejects(state.showDefaultRepresentation('live', 1), /No 1D representation is enabled/);
-  await assert.rejects(state.cycleRepresentation('live', 4), /exactly 1, 2, or 3/);
-  await assert.rejects(state.cycleRepresentation('snap_9', 2), /does not exist/);
+  await assert.rejects(state.cycleRepresentation('live', 1), { code: 'representation-none-enabled' });
+  await assert.rejects(state.showDefaultRepresentation('live', 1), { code: 'representation-none-enabled' });
+  await assert.rejects(state.cycleRepresentation('live', 4), { code: 'layout-dimension' });
+  await assert.rejects(state.cycleRepresentation('snap_9', 2), { code: 'view-unknown' });
   assert.equal(manager.getViewLayout('live'), 'X_umap_3d');
 });
 
@@ -450,7 +452,7 @@ test('vector bindings belong to exactly the embeddings their mapping names', asy
   assert.equal(vectors.hasFieldLayout('drift', 'X_umap'), false);
   await assert.rejects(
     vectors.loadField('velocity', 'X_tsne'),
-    /declares no data for layout "X_tsne"/,
+    { code: 'vector-field-unbound' },
   );
 
   // The overlay stores vectors per layout and draws nothing for a view whose
@@ -609,7 +611,7 @@ test('a view changes layout only with that layout\'s positions published first',
   // Positions published for the layout shown, then a layout named with none of its own.
   assert.throws(
     () => viewer.setViewEmbedding('live', { dimension: 2, layoutKey: 'X_b' }),
-    /shows layout "X_b" only with its positions/,
+    { code: 'view-layout-without-positions' },
   );
   assert.equal(viewer.getViewLayoutKey('live'), 'X_a', 'the refused switch changes nothing');
   assert.deepEqual(pickedAlongTheMiddle(viewer), picked);
@@ -619,9 +621,9 @@ test('a view changes layout only with that layout\'s positions published first',
   viewer.setViewEmbedding('live', { dimension: 2, layoutKey: 'X_b' });
   assert.equal(viewer.getViewLayoutKey('live'), 'X_b');
   // Those positions are X_b's now: going back takes X_a's again.
-  assert.throws(() => viewer.setViewEmbedding('live', { dimension: 2, layoutKey: 'X_a' }), /only with its positions/);
+  assert.throws(() => viewer.setViewEmbedding('live', { dimension: 2, layoutKey: 'X_a' }), { code: 'view-layout-without-positions' });
   // A kept view starts on its source's layout and positions, and is held to the same rule.
   const kept = harness.keepView();
-  assert.throws(() => viewer.setViewEmbedding(kept, { dimension: 2, layoutKey: 'X_a' }), /only with its positions/);
+  assert.throws(() => viewer.setViewEmbedding(kept, { dimension: 2, layoutKey: 'X_a' }), { code: 'view-layout-without-positions' });
   assert.equal(viewer.getViewLayoutKey(kept), 'X_b');
 });

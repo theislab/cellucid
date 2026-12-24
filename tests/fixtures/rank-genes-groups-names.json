@@ -8,5 +8,10 @@
   "corrections": {
     "bh": "benjamini-hochberg",
     "bonferroni": "bonferroni"
+  },
+  "tie_correct": {
+    "exact": true,
+    "normal": false,
+    "normal_tie": true
   }
 }

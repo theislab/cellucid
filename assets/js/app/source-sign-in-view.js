@@ -12,7 +12,9 @@
  * this tab ("Signed in to Google") with **Sign out**, which forgets each
  * sign-in (`token-store.js`, through the account's own sign-out, which also
  * revokes a Google token) and drops every read that used it
- * (`revokeSourceAccess`), so the next read asks again. The line follows the
+ * (`revokeSourceAccess`), so the next read asks again. Then whoever shows
+ * this is told which accounts were signed out (`onSignedOut`: the question
+ * of what this browser keeps of their files, `sign-out-question.js`). The line follows the
  * token store (`onSignInChange`): it hides once a sign-in expires, and names
  * one made or renewed elsewhere.
  *
@@ -76,10 +78,11 @@ function lineText(step) {
 /**
  * Show every sign-in step of the page.
  *
- * @param {{notifications: import('../utils/notices.js').NoticeCards, documentRef?: Document, steps?: import('../data/sources/auth/sign-in.js').SignInSteps}} options
+ * @param {{notifications: import('../utils/notices.js').NoticeCards, onSignedOut?: (accounts: import('./sign-out-question.js').SignedOutAccount[]) => void,
+ *   documentRef?: Document, steps?: import('../data/sources/auth/sign-in.js').SignInSteps}} options
  * @returns {() => void} Stop showing them
  */
-export function showSourceSignIn({ notifications, documentRef = document, steps = getSignInSteps() }) {
+export function showSourceSignIn({ notifications, onSignedOut = () => {}, documentRef = document, steps = getSignInSteps() }) {
   const line = documentRef.getElementById('data-sign-in-step');
   const text = documentRef.getElementById('data-sign-in-text');
   const button = documentRef.getElementById('data-sign-in-btn');
@@ -97,13 +100,15 @@ export function showSourceSignIn({ notifications, documentRef = document, steps 
     }
     // Sign out of every account the line names; a sign-in the provider did
     // not revoke is said, never left silent.
-    for (const account of signedInAccounts()) {
+    const accounts = signedInAccounts();
+    for (const account of accounts) {
       void account.auth().signOut().then(revoked => {
         if (!revoked) notifications.warning(account.notRevoked, { category: 'connectivity', duration: 8000 });
       });
       for (const provider of account.providers) revokeSourceAccess(provider);
     }
     renderLine(null);
+    if (accounts.length > 0) onSignedOut(accounts);
   };
   button?.addEventListener('click', onClick);
 

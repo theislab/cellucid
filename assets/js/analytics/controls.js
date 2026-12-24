@@ -21,6 +21,7 @@ export const CLICK_CONTROLS = Object.freeze({
   'cinematic-save-btn': ['camera_path'],
   'benchmark-run': ['benchmark'],
   'highlight-mode-lasso': ['highlight_tool', 'lasso'],
+  'highlight-mode-box': ['highlight_tool', 'box'],
   'highlight-mode-proximity': ['highlight_tool', 'proximity'],
   'highlight-mode-knn': ['highlight_tool', 'knn'],
   'highlight-mode-annotation': ['highlight_tool', 'annotation'],
@@ -30,8 +31,14 @@ export const CLICK_CONTROLS = Object.freeze({
   'analysis-header-differential': ['analysis', 'differential'],
   'analysis-header-signature': ['analysis', 'signature'],
   'analysis-header-genesPanel': ['analysis', 'genes_panel'],
+  'analysis-header-compare': ['analysis', 'compare'],
   'analysis-header-dotplot': ['analysis', 'dotplot'],
+  'analysis-header-samples': ['analysis', 'samples'],
   'analysis-header-composition': ['analysis', 'composition'],
+  'analysis-header-clones': ['analysis', 'clones'],
+  'analysis-header-enrichment': ['analysis', 'enrichment'],
+  'analysis-header-communication': ['analysis', 'communication'],
+  'analysis-header-genomeHeatmap': ['analysis', 'genome_heatmap'],
   'gene-expression-dropdown': ['color_by_gene'],
 });
 

@@ -12,6 +12,7 @@
  */
 
 import { createDataLayer } from './data/data-layer.js';
+import { resultKey } from './enrichment/enrichment-source.js';
 import { createMultiVariableAnalysis } from './stats/multi-variable-analysis.js';
 import { notices } from '../../utils/notices.js';
 import { debugError } from './shared/debug-utils.js';
@@ -29,12 +30,14 @@ import { prefetchPlotly } from './plots/plotly-loader.js';
 
 // Every plot type registered, in the order the panel offers them.
 import './plots/types/index.js';
-import { formatCount, formatCountOf } from '../../utils/format-units.js';
+import { formatCount } from '../../utils/format-units.js';
 import { isLeftOutResult } from './shared/analysis-result-session.js';
-import { failureDetails, sayFailure } from '../../utils/errors.js';
+import { ContractError, combineErrors, failureDetails, sayFailure, throwCombined } from '../../utils/errors.js';
 import { isCancellation } from '../../utils/abort.js';
 import { GeneUnavailableError, describeUnavailableGene } from '../utils/gene-lookup.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
+import { lowerFirst } from '../../utils/text-case.js';
+import { createListenerSet } from '../../utils/listener-set.js';
 import { createShape } from '../ui/components/shape.js';
 
 /** @typedef {import('./ui/analysis-ui-manager.js').AnalysisUIManager} AnalysisUIManager */
@@ -50,6 +53,8 @@ import { createShape } from '../ui/components/shape.js';
  *   Called when the row first opens, and when it next opens after an `unmount`.
  * @property {(inSight: boolean) => void} [shown] - The row opened (after
  *   `mount`) or closed.
+ * @property {(method: string) => void} [focusMethod] - Show the form of one of
+ *   the row's methods and put the focus on its Run.
  * @property {() => void} unmount - Let go of what `mount` made: the open
  *   dataset is being replaced, the renderer is taken away, or the panel is
  *   leaving. The region is emptied after it.
@@ -58,6 +63,9 @@ import { createShape } from '../ui/components/shape.js';
 /**
  * Comparison Module class
  */
+/** The button that opens and closes an analysis mode row. */
+const headerOfModeItem = item => item.querySelector(':scope > .disclosure-header-row > .disclosure-header');
+
 /**
  * Whether an analysis mode row is open. The header's `aria-expanded` is the
  * one record of that state; the region's `hidden` follows it.
@@ -66,8 +74,7 @@ import { createShape } from '../ui/components/shape.js';
  * @returns {boolean}
  */
 function isModeItemOpen(item) {
-  return item.querySelector(':scope > .disclosure-header-row > .disclosure-header')
-    ?.getAttribute('aria-expanded') === 'true';
+  return headerOfModeItem(item)?.getAttribute('aria-expanded') === 'true';
 }
 
 /**
@@ -77,7 +84,7 @@ function isModeItemOpen(item) {
  * @param {boolean} open
  */
 function setModeItemOpen(item, open) {
-  const header = item.querySelector(':scope > .disclosure-header-row > .disclosure-header');
+  const header = headerOfModeItem(item);
   const content = item.querySelector(':scope > .analysis-mode-content');
   if (header !== null) header.setAttribute('aria-expanded', open ? 'true' : 'false');
   if (content !== null) content.hidden = !open;
@@ -88,7 +95,7 @@ export class ComparisonModule {
    * @param {Object} options
    * @param {Object} options.state - DataState instance
    * @param {HTMLElement} options.container - Container element
-   * @param {(geneKey: string) => Promise<void>} options.colorByGene - The sidebar gene selector's
+   * @param {(geneKey: string) => Promise<object|null>} options.colorByGene - The sidebar gene selector's
    * @param {readonly import('./options/analysis-rows.js').AnalysisRowSection[]} [options.rows] -
    *   The accordion's sections (`analysisRows(...)`); left out, the analyses alone.
    */
@@ -102,8 +109,10 @@ export class ComparisonModule {
     this._rows = new Map(rowsOf(this._rowSections).map(row => [row.id, row]));
     /** @type {Map<string, {renderer: AnalysisRowRenderer, mounted: boolean}>} */
     this._rowRenderers = new Map();
+    /** Each counted row's header written again (`provideRowCount`), by row id. @type {Map<string, () => void>} */
+    this._rowCounts = new Map();
     if (typeof options.colorByGene !== 'function') {
-      throw new TypeError('The analysis module needs colorByGene(geneKey), the sidebar gene selector\'s');
+      throw new ContractError('comparison-color-by-gene', 'The analysis module needs colorByGene(geneKey), the sidebar gene selector\'s');
     }
     this._colorByGene = options.colorByGene;
 
@@ -119,17 +128,19 @@ export class ComparisonModule {
     // Floating windows created via "Copy" on analysis sub-accordions
     this._analysisWindowManager = null;
 
-    // What runs an analysis on Compute's results and what it reads of them (`analysis/actions.js`).
+    // What runs an analysis that takes other steps first, and what one reads of Compute's results (`analysis/actions.js`).
     this._runRequester = null;
+    this._figureAdder = null;
     this._computedResults = null;
+
+    /** What reads an analysis's result (`onResultChange`). */
+    this._resultListeners = createListenerSet('an analysis result');
+    /** Which of the results that say something of every gene came after which (`cameAt`), by what each is known by. @type {WeakMap<Object, number>} */
+    this._cameAt = new WeakMap();
+    this._resultsCame = 0;
 
     // Current analysis mode (set during init)
     this._analysisMode = null;
-
-    // Track last known highlight page IDs so we can preserve user selections
-    // when pages are added/removed/renamed.
-    this._lastKnownPageIds = [];
-    this._lastKnownSelectablePageIds = [];
 
     // Notification center
     this._notifications = notices;
@@ -139,20 +150,6 @@ export class ComparisonModule {
     this._destroyPromise = null;
     this._datasetResetPromise = null;
     this._stateUnsubscribers = [];
-
-    // Current state (shared across analysis UIs)
-    this.currentConfig = {
-      dataSource: {
-        type: '', // 'categorical_obs', 'continuous_obs', 'gene_expression'
-        variable: ''
-      },
-      pages: [],
-      transforms: [],
-      plotType: '',
-      layout: 'grouped',
-      plotOptions: {},
-      syncAxes: true // Synchronize axes across multi-page plots
-    };
 
     // What the analyses keep by choice (page values, marker runs, the state
     // runs keep in the workers) is counted and trimmed by the memory model
@@ -211,6 +208,7 @@ export class ComparisonModule {
       const item = header.closest('.analysis-mode');
       if (!item) return;
       this._setAnalysisMode(item.dataset.mode);
+      this._keepHeaderInView(item.dataset.mode);
       // The person opened (or closed) a row: a step.
       const open = this._getOpenMode();
       this.recordAnalysisChange(null, open === null ? 'close' : 'open', { mode: open ?? item.dataset.mode });
@@ -242,16 +240,6 @@ export class ComparisonModule {
       sidebar: document.getElementById('sidebar')
     });
 
-    // Update with current pages
-    const pages = this.dataLayer.getPages();
-    const selectablePageIds = this._getSelectableBasePageIds(pages);
-    this.currentConfig.pages = [...selectablePageIds];
-
-    // Seed shared page selection before first mode switch
-    this._uiManager.seedCurrentPages(this.currentConfig.pages);
-    this._lastKnownPageIds = pages.map(p => p.id);
-    this._lastKnownSelectablePageIds = [...selectablePageIds];
-
     // No mode is made until it is first opened or used (`getPanelUI`), so the
     // panel as it starts exports nothing opened (`exportSessionState`): the
     // value the `analysis` state domain holds before this code arrived.
@@ -265,19 +253,20 @@ export class ComparisonModule {
   _subscribeToStateChanges() {
     if (typeof this.state?.on !== 'function') return;
     if (!Array.isArray(this._stateUnsubscribers)) {
-      throw new TypeError(
+      throw new ContractError('comparison-subscriptions-list',
         'Comparison state subscription ownership must be an array'
       );
     }
     if (this._stateUnsubscribers.length !== 0) {
-      throw new Error('Comparison state subscriptions are already active');
+      throw Object.assign(new Error('Comparison state subscriptions are already active'), { code: 'comparison-subscriptions-active' });
     }
     const subscriptions = [
       ['page:changed', () => this.onPagesChanged()],
       ['highlight:changed', () => this.onHighlightChanged()],
       ['visibility:changed', () => this.onCellVisibilityChanged()],
       ['genes:listed', () => this.onGenesListed()],
-      ['field:changed', () => this.onFieldsChanged()]
+      ['field:changed', () => this.onFieldsChanged()],
+      ['colors:changed', () => this.onColorsChanged()]
     ];
     try {
       for (const [eventName, handler] of subscriptions) {
@@ -286,7 +275,7 @@ export class ComparisonModule {
           if (typeof this.state.off === 'function') {
             this.state.off(eventName, handler);
           }
-          throw new TypeError(
+          throw new ContractError('comparison-subscription-unsubscribe',
             `Comparison state subscription "${eventName}" must return an unsubscribe function`
           );
         }
@@ -340,7 +329,7 @@ export class ComparisonModule {
     chevron.className = 'disclosure-chevron';
     chevron.setAttribute('aria-hidden', 'true');
     header.append(title, chevron);
-    const about = row.title.toLowerCase();
+    const about = lowerFirst(row.title);
     const info = createInfoTip({ tip: row.tip, label: analysis ? `About ${about} analysis` : `About ${about}` });
     headerRow.append(header, info.button);
     if (analysis) {
@@ -386,28 +375,11 @@ export class ComparisonModule {
    * @private
    */
   _registerAnalysisTypes() {
-    /**
-     * What the panel's own UI of an analysis is given beside the shared
-     * options (a window's copy takes no callback of the panel's).
-     */
-    const panelOptions = {
-      detailed: {
-        onConfigChange: (config) => {
-          const next = { ...this.currentConfig, ...config };
-          if (Array.isArray(config?.pages)) {
-            next.pages = [...config.pages];
-            this._uiManager?.setCurrentPages?.(next.pages, { notifyActiveUI: false });
-          }
-          this.currentConfig = next;
-        }
-      }
-    };
     for (const mode of ANALYSIS_MODES) {
       this._uiManager.register({
         id: mode.id,
         name: mode.title,
-        factory: analysisFactoryOf(mode),
-        factoryOptions: Object.hasOwn(panelOptions, mode.id) ? panelOptions[mode.id] : {}
+        factory: analysisFactoryOf(mode)
       });
     }
   }
@@ -422,19 +394,27 @@ export class ComparisonModule {
   }
 
   /**
-   * Say how many things a row that is not an analysis holds, in its header
-   * ("Computed (3)"); null: its title alone. The header says it whether the
-   * row is open or closed, so it is told here and not by the row's renderer,
-   * which exists only once the row was opened.
+   * Have a row's header say how many things the row holds ("Computed (3)"),
+   * and no number while it holds none, open or closed: so it is told here
+   * and not by the row's renderer, which exists only once the row was opened.
+   * `count` is asked now, whenever the function returned is called, and when
+   * another dataset is shown.
    *
    * @param {string} rowId
-   * @param {number|null} count
+   * @param {() => number} count
+   * @returns {() => void} Counts again
    */
-  setRowCount(rowId, count) {
+  provideRowCount(rowId, count) {
     const row = this._rows.get(rowId);
-    if (row === undefined || row.kind === 'analysis') throw new Error(`The Analysis accordion has no row "${rowId}" that counts what it holds`);
-    const title = this._modeToggleContainer?.querySelector(`#analysis-header-${rowId} .disclosure-title`);
-    if (title) title.textContent = count === null ? row.title : `${row.title} (${formatCount(count)})`;
+    if (row === undefined || row.kind === 'analysis') throw Object.assign(new Error(`The Analysis accordion has no row "${rowId}" that counts what it holds`), { code: 'analysis-row-count-missing' });
+    const show = () => {
+      const title = this._modeToggleContainer?.querySelector(`#analysis-header-${rowId} .disclosure-title`);
+      const held = count();
+      if (title) title.textContent = held === 0 ? row.title : `${row.title} (${formatCount(held)})`;
+    };
+    this._rowCounts.set(rowId, show);
+    show();
+    return show;
   }
 
   /**
@@ -447,15 +427,15 @@ export class ComparisonModule {
    */
   registerRowRenderer(rowId, renderer) {
     const row = this._rows.get(rowId);
-    if (row === undefined) throw new Error(`The Analysis accordion has no row "${rowId}"`);
+    if (row === undefined) throw Object.assign(new Error(`The Analysis accordion has no row "${rowId}"`), { code: 'analysis-row-unknown' });
     if (row.kind === 'analysis') {
-      throw new Error(`The row "${rowId}" is an analysis: its factory draws it (ui/analysis-types/factories.js)`);
+      throw Object.assign(new Error(`The row "${rowId}" is an analysis: its factory draws it (ui/analysis-types/factories.js)`), { code: 'analysis-row-is-analysis' });
     }
     if (typeof renderer?.mount !== 'function' || typeof renderer.unmount !== 'function'
       || (renderer.shown !== undefined && typeof renderer.shown !== 'function')) {
-      throw new TypeError(`The renderer of the row "${rowId}" needs mount(container) and unmount(), and may have shown(inSight)`);
+      throw new ContractError('analysis-row-renderer', `The renderer of the row "${rowId}" needs mount(container) and unmount(), and may have shown(inSight)`);
     }
-    if (this._rowRenderers.has(rowId)) throw new Error(`The row "${rowId}" already has a renderer`);
+    if (this._rowRenderers.has(rowId)) throw Object.assign(new Error(`The row "${rowId}" already has a renderer`), { code: 'analysis-row-renderer-twice' });
     const entry = { renderer, mounted: false };
     this._rowRenderers.set(rowId, entry);
     if (this._getOpenMode() === rowId) this._showRendererRow(rowId);
@@ -567,6 +547,32 @@ export class ComparisonModule {
   }
 
   /**
+   * Bring a row's header into view where it is not: the row open until now
+   * closed above it, and everything below moved up by its height. The header
+   * and not the row, as a row taller than the window already fills it.
+   *
+   * @param {string} mode - A row's id
+   */
+  _keepHeaderInView(mode) {
+    this._modeToggleContainer
+      ?.querySelector(`.analysis-mode[data-mode="${mode}"] > .disclosure-header-row`)
+      ?.scrollIntoView?.({ block: 'nearest' });
+  }
+
+  /**
+   * Bring a row to the top of the view, with the keyboard on its header:
+   * what leads to it from elsewhere (the find field).
+   *
+   * @param {string} mode - A row's id
+   */
+  focusRow(mode) {
+    const header = /** @type {HTMLElement|null|undefined} */ (
+      this._modeToggleContainer?.querySelector(`.analysis-mode[data-mode="${mode}"] > .disclosure-header-row > .disclosure-header`));
+    header?.focus({ preventScroll: true });
+    header?.scrollIntoView({ block: 'start' });
+  }
+
+  /**
    * Toggle a row of the accordion, an analysis or not
    *
    * Accordion behavior:
@@ -625,153 +631,18 @@ export class ComparisonModule {
   // Event Handlers (Page/Highlight Changes)
   // ===========================================================================
 
-  /**
-   * Return the exact base-page IDs that currently contain cells.
-   * @param {unknown} pages
-   * @returns {string[]}
-   * @private
-   */
-  _getSelectableBasePageIds(pages) {
-    if (!Array.isArray(pages)) {
-      throw new TypeError('Comparison page inventory must be an array');
-    }
-    const selectablePageIds = [];
-    const seenPageIds = new Set();
-    for (const page of pages) {
-      if (
-        page === null ||
-        typeof page !== 'object' ||
-        Array.isArray(page) ||
-        typeof page.id !== 'string' ||
-        page.id.length === 0
-      ) {
-        throw new TypeError(
-          'Comparison pages require a non-empty string id'
-        );
-      }
-      if (seenPageIds.has(page.id)) {
-        throw new TypeError(`Comparison page ID "${page.id}" is duplicated`);
-      }
-      seenPageIds.add(page.id);
-      const cellCount = this.dataLayer.getCellCountForPageId(page.id);
-      if (!Number.isSafeInteger(cellCount) || cellCount < 0) {
-        throw new TypeError(
-          `Comparison page "${page.id}" cell count must be a non-negative safe integer`
-        );
-      }
-      if (cellCount > 0) {
-        selectablePageIds.push(page.id);
-      }
-    }
-    return selectablePageIds;
-  }
-
-  /**
-   * Handle pages changed event (pages added/removed/renamed/switched)
-   * Unified handling via UI manager
-   */
+  /** The pages changed (one added, removed, renamed, recolored, shown): the analyses follow, in the panel and in every window. */
   onPagesChanged() {
-    const pages = this.dataLayer.getPages();
-    const currentPageIds = pages.map(p => p.id);
-    const selectablePageIds = this._getSelectableBasePageIds(pages);
-    const selectablePageIdSet = new Set(selectablePageIds);
-    const previousPageIds = this._lastKnownPageIds;
-    if (!Array.isArray(previousPageIds)) {
-      throw new TypeError('Previous comparison page IDs must be an array');
-    }
-    const previousPageIdSet = new Set(previousPageIds);
-    const previousSelectablePageIds = this._lastKnownSelectablePageIds;
-    if (!Array.isArray(previousSelectablePageIds)) {
-      throw new TypeError(
-        'Previous selectable comparison page IDs must be an array'
-      );
-    }
-    const previousSelectablePageIdSet =
-      new Set(previousSelectablePageIds);
-    const addedSelectablePageIds = selectablePageIds.filter(
-      id => !previousPageIdSet.has(id) || !previousSelectablePageIdSet.has(id)
-    );
-
-    // Treat the manager's selection as canonical (it is the shared selection across modes).
-    const previousSelection = this._uiManager.getCurrentPages();
-    if (!Array.isArray(previousSelection)) {
-      throw new TypeError('Comparison current pages must be an array');
-    }
-    const previousSelectionSet = new Set(previousSelection);
-
-    const hadAllPreviously =
-      previousSelectablePageIds.length > 0 &&
-      previousSelectablePageIds.every(id => previousSelectionSet.has(id));
-
-    const nextSelectionSet = new Set(
-      previousSelection.filter(id => selectablePageIdSet.has(id))
-    );
-
-    // Preserve "Select All" semantics: if the user previously had all pages selected,
-    // auto-include newly created pages so the selection remains "all".
-    if (hadAllPreviously) {
-      for (const id of addedSelectablePageIds) {
-        nextSelectionSet.add(id);
-      }
-    }
-
-    // If selection is empty after a page-topology change, the module's default:
-    // every non-empty page (none when no base page has cells), not a choice.
-    const defaulted = nextSelectionSet.size === 0;
-    if (defaulted) {
-      for (const id of selectablePageIds) {
-        nextSelectionSet.add(id);
-      }
-    }
-
-    const nextSelection = selectablePageIds.filter(
-      id => nextSelectionSet.has(id)
-    );
-
-    this.currentConfig.pages = nextSelection;
-    if (defaulted) {
-      this._uiManager.seedCurrentPages(nextSelection, { notifyActiveUI: true });
-    } else {
-      this._uiManager.onPageSelectionChange(nextSelection);
-    }
-    this._lastKnownPageIds = currentPageIds;
-    this._lastKnownSelectablePageIds = selectablePageIds;
-
-    // Keep floating analysis windows in sync with page add/remove/rename changes.
+    // A page under another name is the same page: first, so nothing takes it for another one.
+    this._uiManager.followRenames();
+    this._analysisWindowManager.followRenames();
+    this._uiManager.onPagesChanged();
     this._analysisWindowManager.onPagesChanged();
   }
 
-  /**
-   * Handle highlight changed event (cells added/removed from pages)
-   * Unified handling via UI manager
-   */
+  /** The pages hold other cells: the analyses follow, in the panel and in every window. */
   onHighlightChanged() {
-    const selectablePageIds = this._getSelectableBasePageIds(
-      this.dataLayer.getPages()
-    );
-    const selectablePageIdSet = new Set(selectablePageIds);
-    const previousSelection = this._uiManager.getCurrentPages();
-    if (!Array.isArray(previousSelection)) {
-      throw new TypeError('Comparison current pages must be an array');
-    }
-    const nextSelection = previousSelection.filter(
-      pageId => selectablePageIdSet.has(pageId)
-    );
-    if (
-      nextSelection.length !== previousSelection.length ||
-      nextSelection.some(
-        (pageId, index) => pageId !== previousSelection[index]
-      )
-    ) {
-      this.currentConfig.pages = [...nextSelection];
-      this._uiManager.onPageSelectionChange(nextSelection);
-    }
-    this._lastKnownSelectablePageIds = selectablePageIds;
-
-    // Notify UI manager (it notifies only the active UI)
     this._uiManager.onHighlightChanged();
-
-    // Notify floating analysis windows too
     this._analysisWindowManager.onHighlightChanged();
   }
 
@@ -804,6 +675,12 @@ export class ComparisonModule {
     this.dataLayer.forgetObsFieldValues();
     this._uiManager.onFieldsChanged();
     this._analysisWindowManager.onFieldsChanged();
+  }
+
+  /** A field's colors changed: the results drawn in them follow, in the panel and in every window. */
+  onColorsChanged() {
+    this._uiManager.onColorsChanged();
+    this._analysisWindowManager.onColorsChanged();
   }
 
   // ===========================================================================
@@ -847,7 +724,7 @@ export class ComparisonModule {
 
   /**
    * A change a person made in an analysis (`kind`: open, close,
-   * window-open, window-copy, window-close, window-place, pages, set, run;
+   * window-open, window-copy, window-close, window-place, pages, set, view;
    * `ui` the analysis it was made in, null for the panel's own controls).
    * `options.after`: the work the change set off, recorded once it settles.
    */
@@ -856,30 +733,67 @@ export class ComparisonModule {
   }
 
   /**
-   * Who runs an analysis a person runs when it runs on Compute's results
-   * (`(ui) => Promise`: `analysis.run` dispatched for it, `analysis/actions.js`),
-   * or null.
+   * Who runs an analysis for the page's own controls (`(at, options,
+   * {signal, show, readyToRun}) => Promise`: its actions dispatched,
+   * `analysis/actions.js`), or null. `at`: where it stands (`locateUI`).
    */
   setRunRequester(requester) {
     this._runRequester = requester;
   }
 
   /**
-   * A person's Run of an analysis that runs on Compute's results: its
-   * `analysis.run`, which computes them first (`analysis-modes.js`
-   * `computes`). Resolves when it ends; what fails is said where it was
-   * dispatched.
+   * Run an analysis from the page: Run, Run again, and what a result
+   * advises. The one way to it: `analysis.run`, dispatched as anyone's, after
+   * the analysis's own `set` where `options` are given (what the advice sets):
+   * a step of each, which one Undo takes back together. Resolves when it ends;
+   * what fails is said where it was dispatched, and options that cannot run
+   * stay set, the reason on the Run row.
    * @param {object} ui
+   * @param {Object|null} [options]
+   * @param {{signal?: AbortSignal|null}} [how] - Stops the step under way and those to come
    * @returns {Promise<unknown>}
    */
-  requestRun(ui) {
-    if (typeof this._runRequester !== 'function') throw new Error('The analyses cannot run actions on this page yet');
-    return this._runRequester(ui);
+  requestRun(ui, options = null, { signal = null } = {}) {
+    return this._requestRun(this.locateUI(ui), options, { signal, show: false, readyToRun: () => ui.readyToRun() });
+  }
+
+  /**
+   * Open an analysis's row with these options and run it where they can run,
+   * at one press of another's result: the steps of `requestRun`.
+   * @param {string} modeId
+   * @param {Object} options
+   * @returns {Promise<unknown>}
+   */
+  openAndRun(modeId, options) {
+    return this._requestRun({ modeId, where: 'panel' }, options, { signal: null, show: true, readyToRun: () => this.getUI(modeId).readyToRun() });
+  }
+
+  /** @private */
+  _requestRun(at, options, how) {
+    if (typeof this._runRequester !== 'function') throw Object.assign(new Error('The analyses cannot run actions on this page yet'), { code: 'analysis-actions-unavailable' });
+    return at === null ? Promise.resolve(null) : this._runRequester(at, options, how);
+  }
+
+  /** Who adds an analysis's plot to the figure page (`(ui, how) => Promise`: `figure.panel.add` dispatched for it, `analysis/actions.js`), or null. */
+  setFigureAdder(adder) {
+    this._figureAdder = adder;
+  }
+
+  /**
+   * A person's Add to figure of the plot an analysis shows. Resolves with
+   * what the action answered, or null when it failed, which `onFailure` heard.
+   * @param {object} ui
+   * @param {{onFailure: (sentence: string, error: unknown) => void}} how
+   * @returns {Promise<{outcome: {letter: string|null, title: string}}|null>}
+   */
+  addToFigure(ui, how) {
+    if (typeof this._figureAdder !== 'function') throw Object.assign(new Error('The analyses cannot run actions on this page yet'), { code: 'analysis-actions-unavailable' });
+    return this._figureAdder(ui, how);
   }
 
   /**
    * What an analysis reads of the computed data (`analysis/actions.js`):
-   * `{value(), statusOf(id), subscribe(listener), read(result, element, {signal}), readUns(path, {modality, signal})}`, or null.
+   * `{value(), statusOf(id), subscribe(listener), arraysRead(analysis, options), arraysOf(refs), codeOfMatrix(matrix), partsMissing(), askForMissing({signal}), read(result, element, {signal}), readUns(path, {modality, signal}), ownGroups(result, role, {signal})}`, or null.
    */
   setComputedResults(link) {
     this._computedResults = link;
@@ -890,15 +804,73 @@ export class ComparisonModule {
     return this._computedResults ?? null;
   }
 
+  /** What gives the history in use (`app/history/history.js`), whose earlier results an analysis may read; null: none. @param {(() => any)|null} getHistory */
+  setHistoryReader(getHistory) {
+    this._getHistory = getHistory;
+  }
+
+  /** The history in use, or null before the page has one (`setHistoryReader`). */
+  history() {
+    return this._getHistory?.() ?? null;
+  }
+
+  /**
+   * Hear when an analysis's shown result may be another one, or current or
+   * out of date where it was not: an analysis that reads the result of
+   * another (Enrichment) follows it by this.
+   * @param {(ui: object) => void} listener - Told the analysis
+   * @returns {() => void} Stops hearing
+   */
+  onResultChange(listener) {
+    return this._resultListeners.add(listener);
+  }
+
+  /** An analysis's shown result, or whether it is current, may have changed (`FormBasedAnalysisUI`). */
+  announceResult(ui) {
+    const tested = ui.testedGenes();
+    if (tested !== null && this.cameAt(tested) === 0) this._cameAt.set(resultKey(tested.analysis, tested.result), this._resultsCame += 1);
+    this._resultListeners.notify(ui);
+  }
+
+  /**
+   * The place of a result of tested genes among those the panel has held, the
+   * later the higher: a run's, or one a session or the history put back; 0 of
+   * one it has not.
+   * @param {{analysis: 'markers'|'differential', result: any}} tested - What an analysis hands over (`testedGenes`)
+   * @returns {number}
+   */
+  cameAt({ analysis, result }) {
+    return this._cameAt.get(resultKey(analysis, result)) ?? 0;
+  }
+
   /** The row open in the panel (an analysis's mode id, or the id of a row a renderer draws), or null. */
   getOpenMode() {
     return this._getOpenMode();
   }
 
-  /** Open a row of the panel by its id (no change when it is open). */
-  openMode(modeId) {
-    if (!this._rows.has(modeId)) throw new Error(`The Analysis accordion has no row "${modeId}"`);
-    if (this._getOpenMode() !== modeId) this._setAnalysisMode(modeId);
+  /**
+   * Open a row of the panel by its id (no change when it is open). From a
+   * button of the row this folds ("Open Marker genes" in Enrichment), the
+   * focus goes on to the header of the row opened, or to the Run of the
+   * method asked for, in a row of several.
+   *
+   * @param {string} modeId
+   * @param {string|null} [method]
+   */
+  openMode(modeId, method = null) {
+    if (!this._rows.has(modeId)) throw Object.assign(new Error(`The Analysis accordion has no row "${modeId}"`), { code: 'analysis-row-unknown' });
+    this._openRow(modeId);
+    if (method !== null) this._rowRenderers.get(modeId)?.renderer.focusMethod?.(method);
+  }
+
+  /** @private */
+  _openRow(modeId) {
+    if (this._getOpenMode() === modeId) return;
+    const focused = this._modeToggleContainer.querySelector(':focus');
+    this._setAnalysisMode(modeId);
+    if (focused === null || focused.closest('.analysis-mode-content[hidden]') === null) return;
+    const opened = this._modeToggleContainer.querySelector(`.analysis-mode[data-mode="${modeId}"]`);
+    if (opened !== null) headerOfModeItem(opened)?.focus();
   }
 
   /** Close the row open in the panel (no change when none is). */
@@ -907,9 +879,29 @@ export class ComparisonModule {
     if (open !== null) this._setAnalysisMode(open);
   }
 
+  /** What of the options forms in the panel is open, by mode (`AnalysisUIManager.exportFolds`). */
+  exportFolds() {
+    return this._uiManager.exportFolds();
+  }
+
+  /** Open and fold the panel's options forms as `exportFolds` gave them (`AnalysisUIManager.applyFolds`). */
+  applyFolds(folds) {
+    this._uiManager.applyFolds(folds);
+  }
+
   /** The panel's analysis of a mode, made on first use (what a change uses). */
   getPanelUI(modeId) {
     return this._uiManager.getUI(modeId);
+  }
+
+  /** Whether the state holds nothing of the panel's analysis of a mode (`AnalysisUIManager.isUntouched`). */
+  isUntouched(modeId) {
+    return this._uiManager.isUntouched(modeId);
+  }
+
+  /** Set the panel's analysis of a mode, which nobody chose anything in, to what it had opened with (`AnalysisUIManager.openAs`). */
+  openPanelAs(modeId, options) {
+    this._uiManager.openAs(modeId, options);
   }
 
   /**
@@ -934,7 +926,7 @@ export class ComparisonModule {
     try {
       const value = read(ui);
       if (value !== null && typeof value?.then === 'function') {
-        throw new TypeError(`A read of the analysis "${modeId}" must be synchronous, so the panel is as it was when it ends`);
+        throw new ContractError('analysis-read-synchronous', `A read of the analysis "${modeId}" must be synchronous, so the panel is as it was when it ends`);
       }
       return value;
     } finally {
@@ -968,13 +960,6 @@ export class ComparisonModule {
     return this._analysisWindowManager || null;
   }
 
-  /**
-   * Set configuration
-   */
-  setConfig(config) {
-    this.currentConfig = { ...this.currentConfig, ...config };
-  }
-
   // ===========================================================================
   // Lifecycle
   // ===========================================================================
@@ -991,7 +976,7 @@ export class ComparisonModule {
     if (stateUnsubscribers !== undefined && stateUnsubscribers !== null) {
       if (!Array.isArray(stateUnsubscribers)) {
         stateSubscriptionErrors.push(
-          new TypeError(
+          new ContractError('comparison-subscriptions-list',
             'Comparison state subscription ownership must be an array'
           )
         );
@@ -999,7 +984,7 @@ export class ComparisonModule {
         for (const unsubscribe of stateUnsubscribers) {
           if (typeof unsubscribe !== 'function') {
             stateSubscriptionErrors.push(
-              new TypeError(
+              new ContractError('comparison-subscription-cleanup',
                 'Comparison state subscription cleanup must be a function'
               )
             );
@@ -1023,6 +1008,7 @@ export class ComparisonModule {
       }
     }
     this._rowRenderers.clear();
+    this._rowCounts.clear();
     const windowManager = this._analysisWindowManager;
     const uiManager = this._uiManager;
     const dataLayer = this.dataLayer;
@@ -1046,7 +1032,7 @@ export class ComparisonModule {
       if (windowManager !== null && windowManager !== undefined) {
         if (typeof windowManager.closeAll !== 'function') {
           errors.push(
-            new TypeError(
+            new ContractError('comparison-window-manager-close',
               'AnalysisWindowManager must implement closeAll()'
             )
           );
@@ -1061,7 +1047,7 @@ export class ComparisonModule {
       if (uiManager !== null && uiManager !== undefined) {
         if (typeof uiManager.destroy !== 'function') {
           errors.push(
-            new TypeError('AnalysisUIManager must implement destroy()')
+            new ContractError('comparison-ui-manager-destroy', 'AnalysisUIManager must implement destroy()')
           );
         } else {
           try {
@@ -1081,7 +1067,7 @@ export class ComparisonModule {
       if (dataLayer !== null && dataLayer !== undefined) {
         if (typeof dataLayer.destroy !== 'function') {
           errors.push(
-            new TypeError('Comparison DataLayer must implement destroy()')
+            new ContractError('comparison-data-layer-destroy', 'Comparison DataLayer must implement destroy()')
           );
         } else {
           try {
@@ -1097,14 +1083,7 @@ export class ComparisonModule {
       this.dataLayer = null;
       this._multiVariableAnalysis = null;
 
-      const exactErrors = [...new Set(errors)];
-      if (exactErrors.length === 1) throw exactErrors[0];
-      if (exactErrors.length > 1) {
-        throw new AggregateError(
-          exactErrors,
-          'Comparison module destruction failed'
-        );
-      }
+      throwCombined(errors, 'Comparison module destruction failed');
     });
     void this._destroyPromise.catch(() => {});
     return this._destroyPromise;
@@ -1126,24 +1105,6 @@ export class ComparisonModule {
   }
 
   /**
-   * Perform correlation analysis between two variables
-   * @param {Object} options - { varX, varY, pageIds, method }
-   * @returns {Promise<Object[]>}
-   */
-  async correlationAnalysis(options) {
-    return this.multiVariableAnalysis.correlationAnalysis(options);
-  }
-
-  /**
-   * Perform differential expression analysis
-   * @param {Object} options - { pageA, pageB, geneList, method }
-   * @returns {Promise<Object>}
-   */
-  async differentialExpression(options) {
-    return this.multiVariableAnalysis.differentialExpression(options);
-  }
-
-  /**
    * Get cache statistics from enhanced data layer
    * @returns {Object}
    */
@@ -1158,6 +1119,11 @@ export class ComparisonModule {
     this.dataLayer.clearAllCaches();
   }
 
+  /** How many analyses show a result, in the panel and in windows. */
+  resultsShown() {
+    return [...this._uiManager.madeUIs(), ...this._analysisWindowManager.listWindows().map(({ ui }) => ui)].filter(ui => ui.showsResult()).length;
+  }
+
   /**
    * Reset analysis UI + caches after an in-place dataset reload.
    *
@@ -1170,7 +1136,7 @@ export class ComparisonModule {
    */
   resetForDatasetReload(options) {
     if (!options || typeof options !== 'object' || Array.isArray(options)) {
-      throw new TypeError('Dataset reload reset options must be an object');
+      throw new ContractError('comparison-reset-options', 'Dataset reload reset options must be an object');
     }
     const { reason } = options;
     if (
@@ -1178,18 +1144,18 @@ export class ComparisonModule {
       reason.length === 0 ||
       reason !== reason.trim()
     ) {
-      throw new TypeError(
+      throw new ContractError('comparison-reset-reason',
         'Dataset reload reset reason must be one exact non-empty string'
       );
     }
     if (this._destroyPromise != null) {
-      throw new Error('Cannot reset a destroyed ComparisonModule');
+      throw Object.assign(new Error('Cannot reset a destroyed ComparisonModule'), { code: 'comparison-destroyed' });
     }
     if (this._datasetResetPromise != null) {
       return this._datasetResetPromise;
     }
     if (!Number.isSafeInteger(this._datasetReloadResetCount)) {
-      throw new TypeError('Dataset reload reset count must be a safe integer');
+      throw new ContractError('comparison-reset-count', 'Dataset reload reset count must be a safe integer');
     }
     const windowManager = this._analysisWindowManager;
     const uiManager = this._uiManager;
@@ -1199,7 +1165,7 @@ export class ComparisonModule {
       windowManager !== undefined &&
       typeof windowManager.closeAll !== 'function'
     ) {
-      throw new TypeError('AnalysisWindowManager must implement closeAll()');
+      throw new ContractError('comparison-window-manager-close', 'AnalysisWindowManager must implement closeAll()');
     }
     if (
       uiManager !== null &&
@@ -1209,7 +1175,7 @@ export class ComparisonModule {
         typeof uiManager.reset !== 'function'
       )
     ) {
-      throw new TypeError(
+      throw new ContractError('comparison-ui-manager-reset',
         'AnalysisUIManager must implement clearActiveMode() and reset()'
       );
     }
@@ -1218,12 +1184,12 @@ export class ComparisonModule {
       dataLayer === undefined ||
       typeof dataLayer.resetForDatasetReload !== 'function'
     ) {
-      throw new TypeError(
+      throw new ContractError('comparison-data-layer-reset',
         'Dataset reload requires DataLayer.resetForDatasetReload()'
       );
     }
     if (typeof this.onPagesChanged !== 'function') {
-      throw new TypeError('ComparisonModule.onPagesChanged() is required');
+      throw new ContractError('comparison-on-pages-changed', 'ComparisonModule.onPagesChanged() is required');
     }
 
     // Publish the reset owner before touching any child or DOM surface.
@@ -1256,7 +1222,7 @@ export class ComparisonModule {
           typeof this._modeToggleContainer?.querySelectorAll !== 'function'
         ) {
           errors.push(
-            new TypeError(
+            new ContractError('analysis-accordion-query',
               'Analysis accordion must implement querySelectorAll()'
             )
           );
@@ -1269,7 +1235,7 @@ export class ComparisonModule {
             typeof items[Symbol.iterator] !== 'function'
           ) {
             errors.push(
-              new TypeError(
+              new ContractError('analysis-accordion-rows',
                 'Analysis accordion query must return an iterable'
               )
             );
@@ -1306,14 +1272,7 @@ export class ComparisonModule {
     }
 
     if (errors.length > 0) {
-      const exactErrors = [...new Set(errors)];
-      const setupError = exactErrors.length === 1
-        ? exactErrors[0]
-        : new AggregateError(
-            exactErrors,
-            `Dataset reload analysis reset failed in ` +
-              `${formatCountOf(exactErrors.length, 'operation')}`
-          );
+      const setupError = combineErrors(errors, 'Dataset reload analysis reset failed.');
       void Promise.allSettled(managerTasks).then(() => {
         rejectOwnedReset(setupError);
       });
@@ -1339,6 +1298,7 @@ export class ComparisonModule {
 
       this._analysisMode = null;
       this._multiVariableAnalysis = null;
+      for (const show of this._rowCounts.values()) show();
 
       try {
         await this.onPagesChanged();
@@ -1363,6 +1323,43 @@ export class ComparisonModule {
     });
     void lifecycleTask.then(resolveOwnedReset, rejectOwnedReset);
     return task;
+  }
+
+  /**
+   * The genes, their values or the matrix's log1p changed (a data-mapping
+   * change of the open dataset). What the analyses computed is of the
+   * earlier ones: it goes, with every cache, as for a new dataset
+   * (`resetForDatasetReload`). What a person set stays: each analysis of the
+   * panel and each window stands where it stood, with its settings and no
+   * result, and the open row is open, so a run on the new values is one
+   * press away.
+   *
+   * @returns {Promise<void>}
+   */
+  async resetForGeneListChange() {
+    const windowManager = this._analysisWindowManager;
+    const withoutResult = analysis => ({ ...analysis, result: null });
+    const open = this.getOpenMode();
+    let docked;
+    let windows;
+    let places;
+    let sizes;
+    try {
+      docked = this.exportSessionState();
+      windows = windowManager.exportSessionWindows();
+      places = windowManager.exportWindowPlaces();
+      sizes = windowManager.exportViewSizes();
+    } finally {
+      await this.resetForDatasetReload({ reason: 'var-axis' });
+    }
+    windowManager.importViewSizes(sizes);
+    await this.importSessionState({
+      modes: Object.fromEntries(Object.entries(docked.modes).map(([mode, analysis]) => [mode, withoutResult(analysis)])),
+    });
+    if (open !== null) this.openMode(open);
+    for (const [index, window] of windows.entries()) {
+      await windowManager.createFromSessionDescriptor(withoutResult(window), places[index]);
+    }
   }
 
   /**
@@ -1392,19 +1389,22 @@ export class ComparisonModule {
    * words it (`utils/gene-lookup.js`); a newer choice supersedes this one.
    *
    * @param {string} geneKey
-   * @returns {Promise<void>}
+   * @param {{onFailure?: ((why: string, error: unknown) => void)|null}} [how] - `onFailure`: says why it was not, in place
+   *   of a notice, where the control pressed has a line of its own
+   * @returns {Promise<object|null>} What was shown; null when it was not
    */
-  async colorByGene(geneKey) {
+  async colorByGene(geneKey, { onFailure = null } = {}) {
     try {
-      await this._colorByGene(geneKey);
+      return await this._colorByGene(geneKey);
     } catch (error) {
       // A newer choice took its place (or it was stopped): nothing to say.
-      if (isCancellation(error)) return;
-      if (error instanceof GeneUnavailableError) {
-        this._notifications.info(describeUnavailableGene(error.gene, { kind: error.reason }, error.failure), { category: 'analysis' });
-        return;
-      }
-      this._notifications.error(`Coloring by ${geneKey} failed: ${sayFailure(error)}`, { ...failureDetails(error), category: 'analysis' });
+      if (isCancellation(error)) return null;
+      const unavailable = error instanceof GeneUnavailableError;
+      const why = unavailable ? describeUnavailableGene(error.gene, { kind: error.reason }, error.failure) : sayFailure(error);
+      if (onFailure !== null) onFailure(why, error);
+      else if (unavailable) this._notifications.info(why, { category: 'analysis' });
+      else this._notifications.error(`Coloring by ${geneKey} failed: ${why}`, { ...failureDetails(error), category: 'analysis' });
+      return null;
     }
   }
 
@@ -1421,33 +1421,34 @@ export class ComparisonModule {
    */
   async openAnalysis(modeId, preset) {
     const uiManager = this._uiManager;
-    if (!uiManager) throw new Error('The analysis panel is not initialized');
+    if (!uiManager) throw Object.assign(new Error('The analysis panel is not initialized'), { code: 'analysis-panel-not-initialized' });
     if (uiManager.getTypeInfo(modeId) === null) {
-      throw new Error(`Unknown analysis "${modeId}"`);
+      throw Object.assign(new Error(`Unknown analysis "${modeId}"`), { code: 'analysis-unknown' });
     }
     if (preset === null || typeof preset !== 'object' || Array.isArray(preset)) {
-      throw new TypeError(`The preset for analysis "${modeId}" must be an object`);
+      throw new ContractError('analysis-preset-object', `The preset for analysis "${modeId}" must be an object`);
     }
     if (this._getOpenMode() !== modeId) this._setAnalysisMode(modeId);
     const ui = uiManager.getUI(modeId);
     if (typeof ui?.applyPreset !== 'function') {
-      throw new Error(`Analysis "${modeId}" does not accept presets`);
+      throw Object.assign(new Error(`Analysis "${modeId}" does not accept presets`), { code: 'analysis-no-presets' });
     }
     const before = ui.getOptions();
     await ui.applyPreset(preset);
     // One person's click ("Score as signature", "Dot plot"): one step that
     // opens the analysis with the options it was sent
-    // (`analysis.<name>.set` with `show`), the whole record, as the preset
-    // sets every option; the step is named by those it changed. Pages a
-    // preset names are their own step.
-    await ui.whenSettled();
+    // (`analysis.<name>.set` with `show`): the whole record where the preset
+    // sets every option, those it set and what followed them where it left
+    // the rest; the step is named by those it changed. Pages a
+    // preset names are their own step. A redraw that failed is said by its
+    // own toast, and the options were set: the steps are recorded still.
+    await ui.whenSettled().catch(() => {});
     if (preset.selectedPages !== undefined) this.recordAnalysisChange(ui, 'pages', { pageIds: [...ui.getSelectedPages()] });
     const options = ui.getOptions();
     const changed = Object.keys(options).filter(key => JSON.stringify(before[key]) !== JSON.stringify(options[key]));
-    this.recordAnalysisChange(ui, 'set', { options, show: true, changed });
-    this._modeToggleContainer
-      ?.querySelector(`.analysis-mode[data-mode="${modeId}"]`)
-      ?.scrollIntoView?.({ block: 'nearest' });
+    const sent = preset.set === undefined ? Object.keys(options) : Object.keys(options).filter(key => changed.includes(key) || Object.hasOwn(preset.set, key));
+    this.recordAnalysisChange(ui, 'set', { options: Object.fromEntries(sent.map(key => [key, options[key]])), show: true, changed });
+    this._keepHeaderInView(modeId);
   }
 
   // ===========================================================================
@@ -1469,49 +1470,41 @@ export class ComparisonModule {
   }
 
   /**
-   * The docked analysis panel for a session: which row is open, and for
-   * every mode created so far its settings (`ui.exportSettings()`) and result
+   * The docked analysis panel for a session: for every mode something was
+   * chosen or computed in, its settings (`ui.exportSettings()`) and result
    * (`ui.exportResult()`: null, or `{kind, version, payload}` of JSON values
    * and typed arrays; see shared/analysis-result-session.js). A mode never
-   * opened holds its defaults and is left out.
+   * opened, or as it opened (`AnalysisUIManager.isUntouched`), is left out: looking
+   * at a row changes nothing of the analyses. Which row is open is how the
+   * page is arranged (`getOpenMode`; the `layout` state domain).
    *
-   * @returns {{openMode: string|null, modes: Object<string, {settings: Object, result: null|Object}>}}
+   * @returns {{modes: Object<string, {settings: Object, result: null|Object}>}}
    */
   exportSessionState() {
     const uiManager = this._uiManager;
-    if (!uiManager) throw new Error('The analysis panel is not initialized');
+    if (!uiManager) throw Object.assign(new Error('The analysis panel is not initialized'), { code: 'analysis-panel-not-initialized' });
     const modes = {};
     for (const { id } of uiManager.getAllTypes()) {
-      if (!uiManager.isInitialized(id)) continue;
+      if (!uiManager.isInitialized(id) || uiManager.isUntouched(id)) continue;
       const ui = uiManager.getUI(id);
-      setOwnDataProperty(modes, id, {
-        settings: ui.exportSettings(),
-        result: ui.exportResult()
-      });
+      setOwnDataProperty(modes, id, { settings: ui.exportSettings(), result: ui.exportResult() });
     }
-    // An open row that is not an analysis is named by `openMode` alone: it
-    // holds no settings or result here.
-    const openMode = this._getOpenMode();
-    if (openMode !== null && this._rows.get(openMode).kind === 'analysis' && !Object.hasOwn(modes, openMode)) {
-      throw new Error(`The open analysis mode "${openMode}" has no initialized panel`);
-    }
-    return { openMode, modes };
+    return { modes };
   }
 
   /**
-   * Restore `exportSessionState()` output: open the saved row the way a
-   * click does (or close the open one), then for each mode apply its
+   * Restore `exportSessionState()` output: for each mode apply its
    * settings and then its result (or the record of a result a shared
-   * session left out). The value is checked whole before anything
-   * changes; a mode's own settings and result are checked by its UI, and the
-   * first refusal is thrown.
+   * session left out); the row open stays open. The value is checked whole
+   * before anything changes; a mode's own settings and result are checked by
+   * its UI, and the first refusal is thrown.
    *
-   * @param {{openMode: string|null, modes: Object<string, {settings: Object, result: null|Object}>}} state
+   * @param {{modes: Object<string, {settings: Object, result: null|Object}>}} state
    * @returns {Promise<void>}
    */
   async importSessionState(state) {
     const uiManager = this._uiManager;
-    if (!uiManager) throw new Error('The analysis panel is not initialized');
+    if (!uiManager) throw Object.assign(new Error('The analysis panel is not initialized'), { code: 'analysis-panel-not-initialized' });
     const isRecord = value => (
       value !== null && typeof value === 'object' && !Array.isArray(value) &&
       (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)
@@ -1519,49 +1512,44 @@ export class ComparisonModule {
     const exactKeys = (value, keys) => (
       isRecord(value) && Object.keys(value).sort().join('\u0000') === [...keys].sort().join('\u0000')
     );
-    if (!exactKeys(state, ['openMode', 'modes'])) {
-      throw new TypeError('Analysis session state must hold exactly openMode and modes');
+    if (!exactKeys(state, ['modes'])) {
+      throw new ContractError('analysis-session-keys', 'Analysis session state must hold exactly modes');
     }
     if (!isRecord(state.modes)) {
-      throw new TypeError('Analysis session modes must be an object');
+      throw new ContractError('analysis-session-modes', 'Analysis session modes must be an object');
     }
     for (const [modeId, mode] of Object.entries(state.modes)) {
       if (uiManager.getTypeInfo(modeId) === null) {
-        throw new Error(`Analysis session names an unknown mode "${modeId}"`);
+        throw Object.assign(new Error(`Analysis session names an unknown mode "${modeId}"`), { code: 'analysis-session-mode-unknown' });
       }
       if (!exactKeys(mode, ['settings', 'result'])) {
-        throw new TypeError(`Analysis session mode "${modeId}" must hold exactly settings and result`);
+        throw new ContractError('analysis-session-mode-keys', `Analysis session mode "${modeId}" must hold exactly settings and result`);
       }
       if (!isRecord(mode.settings)) {
-        throw new TypeError(`Analysis session mode "${modeId}" settings must be an object`);
+        throw new ContractError('analysis-session-mode-settings', `Analysis session mode "${modeId}" settings must be an object`);
       }
       if (mode.result !== null && !isRecord(mode.result)) {
-        throw new TypeError(`Analysis session mode "${modeId}" result must be null or an object`);
+        throw new ContractError('analysis-session-mode-result', `Analysis session mode "${modeId}" result must be null or an object`);
       }
     }
-    const { openMode } = state;
-    const opensOtherRow = this._rows.has(openMode) && this._rows.get(openMode).kind !== 'analysis';
-    if (openMode !== null && !Object.hasOwn(state.modes, openMode) && !opensOtherRow) {
-      throw new TypeError('Analysis session openMode must be null, one of its modes, or a row of the panel that is not an analysis');
-    }
 
-    const currentOpenMode = this._getOpenMode();
-    if (openMode !== currentOpenMode) {
-      // _setAnalysisMode toggles: naming the open row closes it.
-      this._setAnalysisMode(openMode ?? currentOpenMode);
-    }
-    // A mode the restored state never opened holds its opening settings
-    // there: its panel made since is unmade, so it opens as it would have.
+    // A mode the restored state leaves out is as it opened: one something was
+    // chosen or computed in since is put back so.
     for (const { id } of uiManager.getAllTypes()) {
-      if (uiManager.isInitialized(id) && !Object.hasOwn(state.modes, id)) await uiManager.releaseMode(id);
+      if (!uiManager.isInitialized(id) || Object.hasOwn(state.modes, id) || uiManager.isUntouched(id)) continue;
+      await uiManager.resetMode(id);
     }
     for (const [modeId, mode] of Object.entries(state.modes)) {
       const ui = uiManager.getUI(modeId);
       ui.importSettings(structuredClone(mode.settings));
+      // The settings it opens with here were chosen where the state was made: what it had opened with there is not known.
+      if (mode.result === null && ui.isAsOpened()) ui.markOpened(null);
       // A result a shared session left out: its settings, no result (`importLeftOutResult`).
       if (isLeftOutResult(mode.result)) await ui.importLeftOutResult(mode.result);
       else await ui.importResult(mode.result);
     }
+    // The one shown may compare the pages chosen in another put back after it.
+    uiManager.followPages();
   }
 }
 

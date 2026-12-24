@@ -49,17 +49,39 @@ export function collectDOMReferences(root) {
       summary: byId('dataset-summary'),
       cells: byId('dataset-cells'),
       genes: byId('dataset-genes'),
+      maps: byId('dataset-maps'),
       origin: byId('dataset-origin'),
       conversion: byId('dataset-conversion'),
+      leftOut: byId('dataset-left-out'),
+      leftOutText: byId('dataset-left-out-text'),
+      leftOutNotes: byId('dataset-left-out-notes'),
       descriptionBlock: byId('dataset-description-block'),
       description: byId('dataset-description'),
       descriptionToggle: byId('dataset-description-toggle'),
+      copy: byId('dataset-copy'),
+      copyText: byId('dataset-copy-text'),
+      copyButton: byId('dataset-copy-action'),
+      copyFacts: byId('dataset-copy-facts'),
       read: byId('dataset-read'),
       pace: byId('dataset-pace'),
       paceText: byId('dataset-pace-text'),
       paceForget: byId('dataset-pace-forget'),
       details: byId('dataset-details'),
       detailsList: byId('dataset-details-list'),
+    },
+
+    // A session a link opened (ui/modules/linked-session-card.js).
+    linkedSession: {
+      root: byId('linked-session'),
+      name: byId('linked-session-name'),
+      from: byId('linked-session-from'),
+      savedOn: byId('linked-session-saved-on'),
+      waits: byId('linked-session-waits'),
+      waitsText: byId('linked-session-waits-text'),
+      waitsAction: byId('linked-session-waits-action'),
+      own: byId('linked-session-own'),
+      ownText: byId('linked-session-own-text'),
+      ownAction: byId('linked-session-own-action'),
     },
 
     dataset: {
@@ -151,20 +173,26 @@ export function collectDOMReferences(root) {
         importInput: byId('my-datasets-import-input'),
         exportPanel: byId('my-datasets-export'),
       },
-      fileItem: byId('user-data-file-item'),
-      folderItem: byId('user-data-folder-item'),
     },
 
     session: {
       loadBtn: byId('load-state-btn'),
     },
 
-    // Agents › Claude and ChatGPT and its dialogs (app/agent/connect/).
+    // Agents › Your AI app and its dialogs (app/agent/connect/).
     agentConnect: {
       section: byId('agents-section'),
       status: byId('agent-connect-status'),
-      address: byId('agent-connector-address'),
-      copy: byId('agent-connector-copy'),
+      choice: {
+        app: byId('agent-app'),
+        open: byId('agent-app-open'),
+        give: byId('agent-app-copy'),
+        next: byId('agent-app-next'),
+        question: byId('agent-app-question'),
+        copyQuestion: byId('agent-app-question-copy'),
+        needs: byId('agent-app-needs'),
+        tabOnly: [byId('agent-connect-status'), byId('agent-connect-code-form'), byId('agent-connections-open-btn')],
+      },
       codeForm: byId('agent-connect-code-form'),
       code: byId('agent-connect-code'),
       codeStatus: byId('agent-connect-code-status'),
@@ -213,6 +241,7 @@ export function collectDOMReferences(root) {
       status: byId('history-status'),
       announce: byId('history-announce'),
       staleButton: byId('history-stale-btn'),
+      notKeptButton: byId('history-not-kept-btn'),
       memoryButton: byId('history-memory-btn'),
       pendingCancel: byId('history-pending-cancel'),
       branches: byId('history-branches'),
@@ -228,9 +257,6 @@ export function collectDOMReferences(root) {
       savedList: byId('saved-states-list'),
       savedEmpty: byId('saved-states-empty'),
       savedStatus: byId('saved-states-status'),
-      savedName: byId('saved-states-name'),
-      savedContent: byId('saved-states-content'),
-      savedSaveAs: byId('saved-states-save-as'),
       savedReplayFile: byId('saved-states-replay-file'),
       savedOpenFile: byId('load-state-btn'),
       shareDialog: byId('history-share-dialog'),
@@ -258,6 +284,7 @@ export function collectDOMReferences(root) {
       panel: byId('agent-chat-panel'),
       status: byId('agent-chat-status'),
       newButton: byId('agent-chat-new'),
+      earlierButton: byId('agent-chat-earlier'),
       exportButton: byId('agent-chat-export'),
       settingsButton: byId('agent-chat-settings-btn'),
       collapseButton: byId('agent-chat-collapse'),
@@ -282,6 +309,7 @@ export function collectDOMReferences(root) {
       cache: byId('agent-chat-cache'),
       settingsStatus: byId('agent-chat-settings-status'),
       usage: byId('agent-chat-usage'),
+      usageApart: byId('agent-chat-usage-apart'),
       log: byId('agent-chat-log'),
       tray: byId('agent-chat-tray'),
       form: byId('agent-chat-form'),
@@ -294,22 +322,24 @@ export function collectDOMReferences(root) {
 
     fieldSelector: {
       categoricalSelect: byId('categorical-field'),
-      categoricalCopyBtn: byId('copy-categorical-field'),
-      categoricalGroupBtn: byId('group-categorical-field'),
+      categoricalMark: byId('categorical-field-mark'),
+      categoricalNewBtn: byId('new-field-from-categorical'),
       categoricalRenameBtn: byId('rename-categorical-field'),
       categoricalDeleteBtn: byId('delete-categorical-field'),
       categoricalClearBtn: byId('clear-categorical-field'),
 
       continuousSelect: byId('continuous-field'),
-      continuousCopyBtn: byId('copy-continuous-field'),
+      continuousMark: byId('continuous-field-mark'),
+      continuousNewBtn: byId('new-field-from-continuous'),
       continuousRenameBtn: byId('rename-continuous-field'),
       continuousDeleteBtn: byId('delete-continuous-field'),
       continuousClearBtn: byId('clear-continuous-field'),
 
       geneContainer: byId('gene-expression-container'),
       geneSearch: byId('gene-expression-search'),
+      geneMark: byId('gene-expression-mark'),
       geneDropdown: byId('gene-expression-dropdown'),
-      geneCopyBtn: byId('copy-gene-expression'),
+      geneNewBtn: byId('new-field-from-gene'),
       geneRenameBtn: byId('rename-gene-expression'),
       geneDeleteBtn: byId('delete-gene-expression'),
       geneClearBtn: byId('clear-gene-expression'),
@@ -322,6 +352,9 @@ export function collectDOMReferences(root) {
     display: {
       optionsContainer: byId('display-options-container'),
       legendEl: byId('legend'),
+      legendVisibilityEl: byId('legend-visibility'),
+      legendShowAllBtn: byId('legend-show-all'),
+      legendHideAllBtn: byId('legend-hide-all'),
 
       outlierFilterContainer: byId('outlier-filter-container'),
       outlierFilterInput: byId('outlier-filter'),
@@ -334,6 +367,9 @@ export function collectDOMReferences(root) {
       centroidControls: byId('centroid-controls'),
       centroidPointsCheckbox: byId('toggle-centroid-points'),
       centroidLabelsCheckbox: byId('toggle-centroid-labels'),
+      labelSizeBlock: byId('label-size-block'),
+      labelSizeInput: byId('label-size'),
+      labelSizeDisplay: byId('label-size-display'),
     },
 
     filter: {
@@ -362,6 +398,7 @@ export function collectDOMReferences(root) {
       clearButtons: [byId('clear-all-highlights'), byId('select-bar-clear')],
       modeButtons: $$('.highlight-mode-btn'),
       modeDescription: byId('highlight-mode-description'),
+      tintCheckbox: byId('highlight-tint-others'),
       // Marked, not matched by class: `.switch` is a shared component and
       // not every switch is Select mode.
       selectModeSwitches: $$('[data-select-mode-switch]'),
@@ -380,6 +417,7 @@ export function collectDOMReferences(root) {
       backgroundSelect: byId('background-select'),
       renderModeSelect: byId('render-mode'),
       renderModeMaturityTag: byId('render-mode-maturity-tag'),
+      renderModeStatus: byId('render-mode-status'),
       depthControls: byId('depth-controls'),
       rendererControls: byId('renderer-controls'),
       pointsControls: byId('points-controls'),
@@ -498,6 +536,9 @@ export function collectDOMReferences(root) {
     view: {
       controls: byId('split-view-controls'),
       keepViewBtn: byId('split-keep-view-btn'),
+      splitByRow: byId('split-by-row'),
+      splitBySelect: byId('split-by-select'),
+      splitByBtn: byId('split-by-btn'),
       clearBtn: byId('split-clear-btn'),
       cameraLockBtn: byId('camera-lock-btn'),
       layoutModeSelect: byId('view-layout-mode'),
@@ -509,9 +550,28 @@ export function collectDOMReferences(root) {
     },
 
     representation: {
-      controls: byId('representation-controls'),
-      label: byId('view-representation-label'),
+      line: byId('map-controls'),
+      label: byId('map-title'),
+      dimensionGroup: byId('map-dimensions'),
+      dimensions: [byId('map-2d'), byId('map-3d')],
       select: byId('view-representation-select'),
+      none: byId('map-none'),
+      offers: byId('map-offers'),
+      showStored: byId('map-show'),
+      make: byId('map-make'),
+      after: byId('categorical-field'),
+    },
+
+    tissue: {
+      controls: byId('tissue-controls'),
+      y: byId('tissue-y'),
+      micrometers: byId('tissue-micrometers'),
+      scaleBar: byId('tissue-scale-bar'),
+      imageRow: byId('tissue-image-row'),
+      image: byId('tissue-image'),
+      imageDisplay: byId('tissue-image-display'),
+      imageNote: byId('tissue-image-note'),
+      sections: byId('tissue-sections-btn'),
     },
 
     dataMapping: {
@@ -521,6 +581,9 @@ export function collectDOMReferences(root) {
     emptyView: {
       root: byId('empty-view'),
       text: byId('empty-view-text'),
+      stored: byId('empty-view-stored'),
+      show: byId('empty-view-show'),
+      showWords: byId('empty-view-show-words'),
       compute: byId('empty-view-compute'),
       notes: byId('empty-view-notes'),
       canvas: byId('glcanvas'),

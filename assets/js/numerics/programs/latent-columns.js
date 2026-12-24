@@ -2,7 +2,8 @@
  * @fileoverview Rows of a latent space or of a table, copied: what a step
  * reads of arrays an earlier step of the same run made, where it cannot
  * read that step's output as it lies. Three programs, each a copy in which
- * no float changes:
+ * no float changes but a NaN, which leaves the engine as the quiet NaN
+ * whatever its bits were (`../engine/handoff.js`):
  *
  * - **`latent-columns`**: the first columns of a latent space's rows. A
  *   neighbor search permutes the rows of its latent in place (it declares
@@ -15,7 +16,7 @@
  *   each row of `from`).
  * - **`latent-stack`**: two latent spaces, one after the other: a
  *   reference's rows, then a query's, as one latent a search of the queries
- *   against the reference reads (`neighbor-search.js` `queries`). Inputs:
+ *   against the reference reads (`set-search.js` `queries`). Inputs:
  *   `first` and `second` (f32, rows of `width`). Output: `latent` (f32, the
  *   rows of `first` then those of `second`, the first `columns` of each).
  * - **`rows-gather`**: the rows of a table at given row positions, a row of
@@ -35,9 +36,36 @@
 
 import { formatCountOf } from '../../utils/format-units.js';
 import { defineProgram } from '../program.js';
+import { ContractError } from '../../utils/errors.js';
 
 /** Rows one unit copies: a cut of the data, not of the workers. */
 const ROWS_A_UNIT = 4096;
+
+/**
+ * The bits of NaNs a file can hold besides the quiet NaN, which the examples
+ * place where a copy reads them: the negative NaN (numpy's 0 / 0 on x86),
+ * R's NA (a payload of 1954), another payload, and a signalling NaN of
+ * either sign. As float64 bits, then as float32 bits.
+ */
+const STORED_NANS = Object.freeze({
+  f64: Object.freeze([0xfff8000000000000n, 0x7ff00000000007a2n, 0x7ff8000000000001n, 0x7ff0000000000001n, 0xfff0000000000001n]),
+  f32: Object.freeze([0xffc00000, 0x7f8007a2, 0x7fc00001, 0x7f800001, 0xff800001]),
+});
+
+/**
+ * Write the NaNs of `STORED_NANS` into `values` (a `Float32Array` or a
+ * `Float64Array`), one at each of `at`, by their bits: a store of a NaN as a
+ * number need not keep them.
+ *
+ * @param {Float32Array|Float64Array} values
+ * @param {number[]} at
+ */
+function placeStoredNaNs(values, at) {
+  const [bits, words] = values instanceof Float64Array
+    ? [STORED_NANS.f64, new BigUint64Array(values.buffer, values.byteOffset, values.length)]
+    : [STORED_NANS.f32, new Uint32Array(values.buffer, values.byteOffset, values.length)];
+  at.forEach((place, k) => { words[place] = bits[k % bits.length]; });
+}
 
 /** The first row of unit `u`. @param {number} u */
 const unitFirst = u => u * ROWS_A_UNIT;
@@ -49,13 +77,13 @@ export const LATENT_COLUMNS = defineProgram({
   id: 'latent-columns',
   wasm: false,
   shape: (params, lengths) => {
-    const refuse = message => {
-      throw new TypeError(`Program 'latent-columns': ${message}`);
+    const refuse = (code, message) => {
+      throw new ContractError(code, `Program 'latent-columns': ${message}`);
     };
     const { width, columns } = params;
-    if (!Number.isSafeInteger(width) || width < 1) refuse(`width is the columns of a row of from, a whole number of 1 or more, not ${String(width)}.`);
-    if (!Number.isSafeInteger(columns) || columns < 1 || columns > width) refuse(`columns is how many of a row's ${formatCountOf(width, 'column')} are copied, from 1 to ${width}, not ${String(columns)}.`);
-    if (lengths.from % width !== 0) refuse(`from holds ${formatCountOf(lengths.from, 'value')}, not whole rows of ${width}.`);
+    if (!Number.isSafeInteger(width) || width < 1) refuse('latent-columns-width', `width is the columns of a row of from, a whole number of 1 or more, not ${String(width)}.`);
+    if (!Number.isSafeInteger(columns) || columns < 1 || columns > width) refuse('latent-columns-columns', `columns is how many of a row's ${formatCountOf(width, 'column')} are copied, from 1 to ${width}, not ${String(columns)}.`);
+    if (lengths.from % width !== 0) refuse('latent-columns-from-length', `from holds ${formatCountOf(lengths.from, 'value')}, not whole rows of ${width}.`);
     const n = lengths.from / width;
     return { n, w: width, d: columns, units: Math.ceil(n / ROWS_A_UNIT) };
   },
@@ -93,12 +121,14 @@ export const LATENT_COLUMNS = defineProgram({
   },
   examples: [
     {
-      name: 'the first columns of rows over several units, with values that are not finite',
+      name: 'the first columns of rows over several units, with values that are not finite, NaNs of every sign and payload',
       params: { width: 7, columns: 3 },
       inputs: rng => {
         const from = Float32Array.from({ length: 9000 * 7 }, () => rng.unit() * 4 - 2);
         from[11] = NaN;
         from[7 * 4100 + 1] = Infinity;
+        // Each in a column the copy reads, in both units.
+        placeStoredNaNs(from, [7 * 3, 7 * 40 + 1, 7 * 600 + 2, 7 * 4200, 7 * 8999 + 2]);
         return { from };
       },
     },
@@ -122,14 +152,14 @@ export const LATENT_STACK = defineProgram({
   id: 'latent-stack',
   wasm: false,
   shape: (params, lengths) => {
-    const refuse = message => {
-      throw new TypeError(`Program 'latent-stack': ${message}`);
+    const refuse = (code, message) => {
+      throw new ContractError(code, `Program 'latent-stack': ${message}`);
     };
     const { width, columns } = params;
-    if (!Number.isSafeInteger(width) || width < 1) refuse(`width is the columns of a row of both latents, a whole number of 1 or more, not ${String(width)}.`);
-    if (!Number.isSafeInteger(columns) || columns < 1 || columns > width) refuse(`columns is how many of a row's ${formatCountOf(width, 'column')} are copied, from 1 to ${width}, not ${String(columns)}.`);
+    if (!Number.isSafeInteger(width) || width < 1) refuse('latent-columns-width', `width is the columns of a row of both latents, a whole number of 1 or more, not ${String(width)}.`);
+    if (!Number.isSafeInteger(columns) || columns < 1 || columns > width) refuse('latent-columns-columns', `columns is how many of a row's ${formatCountOf(width, 'column')} are copied, from 1 to ${width}, not ${String(columns)}.`);
     for (const name of ['first', 'second']) {
-      if ((lengths[name] ?? 0) % width !== 0) refuse(`${name} holds ${formatCountOf(lengths[name], 'value')}, not whole rows of ${width}.`);
+      if ((lengths[name] ?? 0) % width !== 0) refuse('latent-columns-latent-length', `${name} holds ${formatCountOf(lengths[name], 'value')}, not whole rows of ${width}.`);
     }
     const a = (lengths.first ?? 0) / width;
     const n = a + (lengths.second ?? 0) / width;
@@ -207,13 +237,13 @@ export const ROWS_GATHER = defineProgram({
   id: 'rows-gather',
   wasm: false,
   shape: (params, lengths) => {
-    const refuse = message => {
-      throw new TypeError(`Program 'rows-gather': ${message}`);
+    const refuse = (code, message) => {
+      throw new ContractError(code, `Program 'rows-gather': ${message}`);
     };
     const { width, columns = width } = params;
-    if (!Number.isSafeInteger(width) || width < 1) refuse(`width is the columns of a row, a whole number of 1 or more, not ${String(width)}.`);
-    if (!Number.isSafeInteger(columns) || columns < 1 || columns > width) refuse(`columns is how many of a row's ${formatCountOf(width, 'column')} are made, from 1 to ${width}, not ${String(columns)}.`);
-    if ((lengths.from ?? 0) % width !== 0) refuse(`from holds ${formatCountOf(lengths.from, 'value')}, not whole rows of ${width}.`);
+    if (!Number.isSafeInteger(width) || width < 1) refuse('latent-columns-width', `width is the columns of a row, a whole number of 1 or more, not ${String(width)}.`);
+    if (!Number.isSafeInteger(columns) || columns < 1 || columns > width) refuse('latent-columns-columns', `columns is how many of a row's ${formatCountOf(width, 'column')} are made, from 1 to ${width}, not ${String(columns)}.`);
+    if ((lengths.from ?? 0) % width !== 0) refuse('latent-columns-from-length', `from holds ${formatCountOf(lengths.from, 'value')}, not whole rows of ${width}.`);
     const f = (lengths.from ?? 0) / width;
     const m = lengths.at ?? 0;
     return { f, m, w: width, d: columns, units: Math.ceil(m / STACK_ROWS_A_UNIT), fromUnits: Math.ceil(f / STACK_ROWS_A_UNIT) };
@@ -274,7 +304,7 @@ export const ROWS_GATHER = defineProgram({
   *plan(S) {
     const [fromHeld] = S.fromUnits > 0 ? yield ['count'] : [0];
     const [taken, held, outside] = S.units > 0 ? yield ['take'] : [0, 0, 0];
-    if (outside > 0) throw new RangeError(`Program 'rows-gather': ${formatCountOf(outside, 'entry', 'entries')} of at name a row past the ${formatCountOf(S.f, 'row')} of from.`);
+    if (outside > 0) throw Object.assign(new RangeError(`Program 'rows-gather': ${formatCountOf(outside, 'entry', 'entries')} of at name a row past the ${formatCountOf(S.f, 'row')} of from.`), { code: 'rows-gather-row-range' });
     return { summary: { rows: S.m, taken, fromHeld, held } };
   },
   work: S => [
@@ -290,7 +320,7 @@ export const ROWS_GATHER = defineProgram({
   },
   examples: [
     {
-      name: 'loadings put in another order: rows left out, rows of zeros in the table, and positions of no row',
+      name: 'loadings put in another order: rows left out, rows of zeros in the table, positions of no row, NaNs of every sign and payload',
       params: { width: 5 },
       inputs: rng => {
         const f = 9000;
@@ -303,6 +333,8 @@ export const ROWS_GATHER = defineProgram({
           [order[i], order[j]] = [order[j], order[i]];
         }
         const at = Int32Array.from({ length: 6500 }, (_, row) => (row % 9 === 4 ? -1 : order[row]));
+        // NaNs of every sign and payload in rows the gather takes, in both of its units.
+        placeStoredNaNs(from, [at[2] * 5, at[3] * 5 + 4, at[1000] * 5 + 1, at[5000] * 5 + 2, at[6400] * 5 + 3]);
         return { from, at };
       },
     },

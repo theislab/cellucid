@@ -15,8 +15,11 @@
  *   context (renderer, granted attributes, samples);
  * - `encodeRasterPngDataUrl`: the Hybrid SVG's point pass, placed and
  *   encoded as a PNG data URL;
- * - `svgPointMarkup`: the circles of a Full or Optimized Vector SVG, as one
- *   Blob (`svg-point-markup.js`);
+ * - `svgPointMarkup`, `svgEdgeMarkup`: the circles and the connectivity edges
+ *   of a Full or Optimized Vector SVG, each as one Blob
+ *   (`svg-point-markup.js`, `svg-edge-markup.js`);
+ * - `edgeSketch`: the preview's sketch of those edges, as its pixels
+ *   (`sketchConnectivityFigure`);
  * - `encodePng` / `encodePngDataUrl`: a composed frame encoded with
  *   `OffscreenCanvas.convertToBlob`, the PNG's `iTXt` metadata added here.
  *
@@ -37,22 +40,28 @@
  *
  * Where a worker cannot create a WebGL2 context (WebKitGTK, WPE; `webgl2`
  * answers false), the page runs this same handler for the point passes
- * (`spriteZoomLimit`, `rasterizePoints`, `rasterContext`):
+ * (`gpuPointSizeMax`, `rasterizePoints`, `rasterContext`):
  * `figure-export-worker-client.js`.
  *
  * @module ui/modules/figure-export/utils/figure-export-worker
  */
 
+// Holds the lock by which its starter hears it end unheard (`startWorker`).
+import '../../../../../workers/worker-script.js';
+import { postAnswer } from '../../../../../workers/worker-answer.js';
 import { sourceHasDrawnCells } from './coordinate-mapper.js';
 import {
   describeRasterContext,
-  exportSpriteZoomLimit,
+  exportGpuPointSizeMax,
   rasterizePointsWebgl,
   webgl2RasterAvailable,
 } from './webgl-point-rasterizer.js';
 import { embedPngMetadata } from '../../../../exports/figure/png-metadata.js';
 import { PieceReceiver } from '../../../../../utils/large-arrays.js';
+import { sketchConnectivityFigure } from '../components/connectivity-figure.js';
+import { writeSvgEdgeMarkup } from '../renderers/svg-edge-markup.js';
 import { writeSvgPointMarkup } from '../renderers/svg-point-markup.js';
+import { figureSourceAspect } from './plot-fit.js';
 import { toWire } from '../../../../../utils/error-wire.js';
 import { cancelled } from '../../../../../utils/abort.js';
 
@@ -76,30 +85,6 @@ function resolveArrays(value, arrays) {
 }
 
 /**
- * A figure's LOD record again (`shareLodMembership`): structured cloning
- * drops the freeze the record's contract requires (`LodMembership`).
- */
-function reviveLodMembership(membership) {
-  if (membership === null) return null;
-  return Object.freeze({
-    admissionLevels: membership.admissionLevels,
-    count: membership.count,
-    dimensionLevel: membership.dimensionLevel,
-    generationToken: Object.freeze({}),
-    indices: membership.indices,
-    lodLevel: membership.lodLevel,
-    pointCount: membership.pointCount,
-  });
-}
-
-function reviveRasterOptions(options) {
-  return {
-    ...options,
-    lodMembership: reviveLodMembership(options.lodMembership),
-  };
-}
-
-/**
  * A canvas holding `pixels` (an ImageData the page read, `pagePixels` in
  * `figure-export-worker-client.js`) exactly as they are, for encoding.
  */
@@ -111,6 +96,21 @@ function pixelCanvas(pixels) {
   }
   context.putImageData(pixels, 0, 0);
   return canvas;
+}
+
+/**
+ * Free an encode's export-sized buffers as soon as it is done: the pixels
+ * handed over (detached) and each canvas drawn from them (shrunk to nothing).
+ * The worker runs no more code once it has answered, so what it left to its
+ * garbage collector would stay until the next export or its retirement
+ * (36_decisions_figure_export.md).
+ */
+function releaseEncode(pixels, canvases) {
+  pixels.data.buffer.transfer(0);
+  for (const canvas of canvases) {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 async function encodeCanvasPng(canvas, failureMessage) {
@@ -135,7 +135,10 @@ function placeRaster(pixels, placement) {
   if (context === null) {
     throw new Error('SVG Hybrid raster scaling requires a Canvas 2D context');
   }
-  context.drawImage(pixelCanvas(pixels), 0, 0, placement.width, placement.height);
+  const source = pixelCanvas(pixels);
+  context.drawImage(source, 0, 0, placement.width, placement.height);
+  source.width = 0;
+  source.height = 0;
   return canvas;
 }
 
@@ -145,45 +148,70 @@ const FIGURE_EXPORT_THREAD = 'the figure-export worker';
 const operations = {
   webgl2: () => ({ result: webgl2RasterAvailable() }),
 
-  spriteZoomLimit: () => ({ result: exportSpriteZoomLimit() }),
+  gpuPointSizeMax: () => ({ result: exportGpuPointSizeMax() }),
 
   rasterContext: ({ antialias }) => ({ result: describeRasterContext(antialias) }),
 
-  drawnCells: (args) => ({
-    result: sourceHasDrawnCells({ ...args, lodMembership: reviveLodMembership(args.lodMembership) }),
-  }),
+  drawnCells: (args) => ({ result: sourceHasDrawnCells(args) }),
 
   rasterizePoints: (args) => {
-    const frame = rasterizePointsWebgl(reviveRasterOptions(args));
-    return { result: frame, transfer: [frame] };
+    const frames = rasterizePointsWebgl(args);
+    return { result: frames, transfer: frames.map(({ raster }) => raster) };
   },
 
   encodeRasterPngDataUrl: async ({ pixels, placement }) => {
     const canvas = placement === null ? pixelCanvas(pixels) : placeRaster(pixels, placement);
-    const blob = await encodeCanvasPng(
-      canvas,
-      placement === null
-        ? 'SVG Hybrid point-pass PNG encoding failed'
-        : 'SVG Hybrid scaled point-pass PNG encoding failed'
-    );
-    return { result: blobToDataUrl(blob) };
+    try {
+      const blob = await encodeCanvasPng(
+        canvas,
+        placement === null
+          ? 'SVG Hybrid point-pass PNG encoding failed'
+          : 'SVG Hybrid scaled point-pass PNG encoding failed'
+      );
+      return { result: blobToDataUrl(blob) };
+    } finally {
+      releaseEncode(pixels, [canvas]);
+    }
   },
 
-  svgPointMarkup: (args) => ({
-    result: writeSvgPointMarkup({
-      ...args,
-      lodMembership: reviveLodMembership(args.lodMembership),
-    }),
-  }),
+  svgPointMarkup: (args) => ({ result: writeSvgPointMarkup(args) }),
+
+  svgEdgeMarkup: (args) => ({ result: writeSvgEdgeMarkup(args) }),
+
+  edgeSketch: ({ deviceWidth, deviceHeight, leastWidth, ...pane }) => {
+    const canvas = new OffscreenCanvas(deviceWidth, deviceHeight);
+    const context = canvas.getContext('2d', { alpha: true });
+    if (context === null) {
+      throw new Error('The figure preview\'s edges require a Canvas 2D context.');
+    }
+    // The plot has the source's exact aspect; its whole pixels round one side.
+    const height = deviceWidth / figureSourceAspect(pane);
+    context.scale(1, deviceHeight / height);
+    sketchConnectivityFigure(context, { ...pane, plotRect: { x: 0, y: 0, width: deviceWidth, height } }, { leastWidth });
+    const pixels = context.getImageData(0, 0, deviceWidth, deviceHeight);
+    canvas.width = 0;
+    canvas.height = 0;
+    return { result: pixels, transfer: [pixels.data.buffer] };
+  },
 
   encodePng: async ({ pixels, text, dpi }) => {
-    const blob = await encodeCanvasPng(pixelCanvas(pixels), 'PNG encoding failed.');
-    return { result: await embedPngMetadata(blob, { text, dpi }) };
+    const canvas = pixelCanvas(pixels);
+    try {
+      const blob = await encodeCanvasPng(canvas, 'PNG encoding failed.');
+      return { result: await embedPngMetadata(blob, { text, dpi }) };
+    } finally {
+      releaseEncode(pixels, [canvas]);
+    }
   },
 
   encodePngDataUrl: async ({ pixels }) => {
-    const blob = await encodeCanvasPng(pixelCanvas(pixels), 'Figure-export PNG encoding failed.');
-    return { result: blobToDataUrl(blob) };
+    const canvas = pixelCanvas(pixels);
+    try {
+      const blob = await encodeCanvasPng(canvas, 'Figure-export PNG encoding failed.');
+      return { result: blobToDataUrl(blob) };
+    } finally {
+      releaseEncode(pixels, [canvas]);
+    }
   },
 };
 
@@ -270,7 +298,11 @@ if (
     }
     queue = queue.then(async () => {
       const answer = await handle(event.data);
-      if (answer !== null) self.postMessage(answer.reply, answer.transfer);
+      if (answer === null) return;
+      postAnswer(
+        (message, transfer = []) => self.postMessage(message, transfer), answer.reply, answer.transfer,
+        refusal => ({ id: answer.reply.id, error: toWire(refusal, { thread: FIGURE_EXPORT_THREAD, request: event.data?.op }) })
+      );
     });
   };
 }

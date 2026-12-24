@@ -4,14 +4,14 @@
  * the packages' session readers at scale.
  *
  * The golden file is read with the web app's own reader (`readHistoryFile`),
- * the main branch of its first tracker gets `extraSteps` more steps after its
+ * the main branch of its first history gets `extraSteps` more steps after its
  * tip, and the history is written again with the web app's own writer
  * (`writeHistoryFile`), so the file is exactly what the app writes: steps,
  * parts and values cut into pieces, gzip or none per chunk, eager before lazy.
  *
  * The added steps are copies of the tip (a category merge, which touches
  * `field-overlays`), alternately undoing and redoing it by value (before and
- * after swap), with new ids and times, the branch's tip and the tracker's
+ * after swap), with new ids and times, the branch's tip and the history's
  * head moved to the last one. Every value they name is one the file already
  * holds, so the file grows by its step records alone: what a reader's time
  * grows with here is the steps; a real long history's values grow too (the
@@ -26,19 +26,19 @@ import { staleOfFiled } from '../helpers/owners-without-page.mjs';
  * @param {Uint8Array} golden - the golden session file's bytes
  * @param {number} extraSteps
  * @returns {Promise<Uint8Array>} the session file the web app writes for the golden history with
- *   `extraSteps` more steps on the first tracker's main branch
+ *   `extraSteps` more steps on the first history's main branch
  */
 export async function scaleGoldenSession(golden, extraSteps) {
   const { manifest, history, values } = await readHistoryFile(new Blob([golden]));
-  const trackers = history.trackers.map(tracker => ({ ...tracker, steps: [...tracker.steps], branches: tracker.branches.map(branch => ({ ...branch })) }));
-  const tracker = trackers[0];
-  const branch = tracker.branches.find(entry => entry.id === tracker.mainBranch);
-  if (tracker.headId !== branch.tip) throw new RangeError('The golden history is expected to show its main branch\'s tip');
-  const tipIndex = tracker.steps.findIndex(step => step.id === branch.tip);
-  const tip = tracker.steps[tipIndex];
+  const histories = history.histories.map(history => ({ ...history, steps: [...history.steps], branches: history.branches.map(branch => ({ ...branch })) }));
+  const tree = histories[0];
+  const branch = tree.branches.find(entry => entry.id === tree.mainBranch);
+  if (tree.headId !== branch.tip) throw new RangeError('The golden history is expected to show its main branch\'s tip');
+  const tipIndex = tree.steps.findIndex(step => step.id === branch.tip);
+  const tip = tree.steps[tipIndex];
   let parent = { ...tip, children: [...tip.children] };
-  tracker.steps[tipIndex] = parent;
-  let next = tracker.nextStep;
+  tree.steps[tipIndex] = parent;
+  let next = tree.nextStep;
   let at = tip.until;
   for (let i = 0; i < extraSteps; i++) {
     const forward = i % 2 === 1;
@@ -49,15 +49,15 @@ export async function scaleGoldenSession(golden, extraSteps) {
       after: forward ? { ...tip.after } : { ...tip.before },
     };
     parent.children.push(step.id);
-    tracker.steps.push(step);
+    tree.steps.push(step);
     parent = step;
   }
   branch.tip = parent.id;
-  tracker.headId = parent.id;
-  tracker.nextStep = next;
+  tree.headId = parent.id;
+  tree.nextStep = next;
   const blob = await writeHistoryFile({
     header: sessionHeaderOf(manifest), app: manifest.app, actions: manifest.actions, scope: manifest.scope,
-    history: { activeTracker: history.activeTracker, trackers }, stale: staleOfFiled({ trackers, valueOf: hash => values.get(hash) }),
+    history: { activeHistory: history.activeHistory, histories }, stale: staleOfFiled({ histories, valueOf: hash => values.get(hash) }),
     valueOf: hash => values.get(hash),
   });
   return new Uint8Array(await blob.arrayBuffer());

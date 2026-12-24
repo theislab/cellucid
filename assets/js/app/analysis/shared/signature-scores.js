@@ -6,13 +6,16 @@
  * scored it (`uns['<score_name>']`: the genes scored, the controls, the
  * genes missing and those left out as constant).
  *
- * A step's result is the one mounted with that step's request
+ * A step's result is the one mounted that answers its request
  * (`computed-value.js`: each result keeps the action as it was dispatched,
- * `asked`): what the step asked, with the action's defaults, whatever it
+ * `asked`, and what the run made of it, `recipe`): each option the step's
+ * flavour reads was asked for as the step asks, or came to that (Automatic
+ * values that were the step's, the mapped matrix by its name), whatever was
  * asked of its showing (`show`) and of a name a result held before it
  * (`if_exists`), which change neither its recipe nor its name. After the
  * step, its result is the one mounted under the set's name: a step that
- * found its recipe mounted made none, and one of another recipe replaced it.
+ * found its recipe mounted made none, so that result answers it, whoever
+ * asked for it and in what words; one of another recipe replaced it.
  *
  * Pure: importable in Node.
  *
@@ -24,28 +27,44 @@ import { withDefaults } from '../../actions/schema.js';
 import { canonicalJson } from '../../../data/anndata/transcode/kept-format.js';
 import { presentedRef } from '../../../data/anndata/element-slots.js';
 import { indexOf, pageKey } from '../../compute/computed-value.js';
+import { SCORE_GENES } from '../../compute/methods/score-genes.js';
 
 /** What a request asks that neither its result's recipe nor its name depends on. */
 const NOT_OF_THE_RESULT = Object.freeze(['show', 'if_exists']);
 
-/** A request's parameters with its action's defaults, as the dispatcher records them, less what is not of the result. */
-function askedOf(type, params) {
-  const exact = withDefaults(getActionCatalog().get(type).params, params);
-  return canonicalJson(Object.fromEntries(Object.entries(exact).filter(([key]) => !NOT_OF_THE_RESULT.includes(key))));
-}
+/**
+ * A request's parameters with its action's defaults, as the dispatcher records them.
+ *
+ * @param {string} type
+ * @param {Object} params
+ * @returns {Record<string, any>}
+ */
+const exactly = (type, params) => /** @type {Record<string, any>} */ (withDefaults(getActionCatalog().get(type).params, params));
+
+const same = (a, b) => canonicalJson(a ?? null) === canonicalJson(b ?? null);
 
 /**
- * The mounted result `step` made: the one mounted with its request, or null
- * when none is (the step was not taken, or its result was removed or
- * replaced since).
+ * The mounted result `step` made or found: the one that answers its
+ * request, or null when none does (the step was not taken, or its result was
+ * removed or replaced since).
  *
  * @param {import('../../compute/computed-value.js').ComputedValue} value
  * @param {{type: string, params: Object}} step
+ * @param {string|null} [mapped] - The matrix the data mapping shows, by the name an option names it by: the one a step
+ *   that names none reads
  * @returns {import('../../compute/computed-value.js').MountedResult|null}
  */
-export function scoreResultOf(value, step) {
-  const wanted = askedOf(step.type, step.params);
-  const found = value.results.filter(result => result.asked?.type === step.type && askedOf(step.type, result.asked.params) === wanted);
+export function scoreResultOf(value, step, mapped = null) {
+  const wanted = exactly(step.type, step.params);
+  const { options } = SCORE_GENES;
+  // An option another flavour reads says nothing of this score.
+  const read = Object.keys(wanted).filter(key => !NOT_OF_THE_RESULT.includes(key) && (!options.keys.includes(key) || options.isVisible(key, wanted)));
+  const found = value.results.filter(({ asked, recipe }) => {
+    if (asked?.type !== step.type) return false;
+    const given = exactly(step.type, asked.params);
+    return read.every(key => same(given[key], wanted[key]) || (Object.hasOwn(recipe.params, key) && same(recipe.params[key], wanted[key]))
+      || (key === 'matrix' && same(given.matrix ?? mapped, wanted.matrix ?? mapped)));
+  });
   if (found.length > 1) throw new RangeError(`${found.length} computed results answer one gene set's score: ${found.map(result => result.id).join(', ')}`);
   return found[0] ?? null;
 }

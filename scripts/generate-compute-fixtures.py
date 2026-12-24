@@ -21,9 +21,15 @@ not in the environment. Its record (``uns[key]['params']`` with
 documentation in the test.
 
 The data is drawn from a seeded generator and nothing of it is kept but the
-records, so every run on the pinned version writes the same file.
+records, so every run on the pinned version and platform writes the same
+file.
 
-Run from the repository root, with the datasets environment (scanpy 1.11.5)::
+It runs only on the references' platform (``scripts/lib/reference_platform.py``
+says which, why, and what to do on another machine).
+
+Run from the repository root, in the reference environment
+(``.environments/compute-references``, built from
+``scripts/compute-references.lock``: scanpy 1.11.5)::
 
     python scripts/generate-compute-fixtures.py          # write
     python scripts/generate-compute-fixtures.py --check  # compare
@@ -34,6 +40,7 @@ script computes.
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 import warnings
@@ -41,6 +48,8 @@ from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import reference_platform  # noqa: E402  (the one platform these bytes hold on)
 
 FIXTURE = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "compute" / "scanpy-records.json"
 
@@ -126,6 +135,10 @@ def read():
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--check", action="store_true", help="compare with the committed fixture, write nothing")
+    arguments = parser.parse_args()
+    reference_platform.hold(__file__)
     warnings.filterwarnings("ignore")
     document = {
         "about": "What scanpy records of pp.neighbors and tl.umap, and what it reads of the records Compute writes. Written by scripts/generate-compute-fixtures.py.",
@@ -134,7 +147,7 @@ def main():
         "read": read(),
     }
     text = json.dumps(document, indent=2, sort_keys=True) + "\n"
-    if "--check" in sys.argv[1:]:
+    if arguments.check:
         if not FIXTURE.exists() or FIXTURE.read_text() != text:
             print(f"{FIXTURE} is not what scanpy records: run this script without --check.", file=sys.stderr)
             return 1

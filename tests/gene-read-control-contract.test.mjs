@@ -41,6 +41,10 @@ class FakeNode {
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
   getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
   removeAttribute(name) { this.attributes.delete(name); }
+  // A box's own refusal, as the browser keeps it.
+  setCustomValidity(message) { this.validationMessage = message; }
+  get validity() { return { valid: (this.validationMessage ?? '') === '' }; }
+  reportValidity() { this.reported = this.validationMessage; }
   addEventListener(type, listener, options = {}) {
     const list = this.listeners.get(type) ?? [];
     list.push(listener);
@@ -88,16 +92,19 @@ const doc = fakeDocument();
 globalThis.document = doc;
 
 const {
-  GENE_READ_STEPS, createGeneReadNote, geneReadStatus, geneReadSteps, initGeneReadControl, nearestGeneReadStep, revealGeneReadControl,
+  GENE_READ_STEPS, createGeneReadLink, createGeneReadNote, geneReadStatus, geneReadSteps, initGeneReadControl, nearestGeneReadStep, revealGeneReadControl,
 } = await import('../assets/js/app/ui/modules/gene-read-control.js');
 const { SESSION_SECTIONS, expandSessionSection, initSessionSections, subsamplingSummary } = await import('../assets/js/app/ui/modules/session-sections.js');
 
 // What a read says goes to the notification center: recorded here.
 const { getNotificationCenter } = await import('../assets/js/app/notification-center.js');
 const said = [];
+const told = { title: null, parts: {} };
 Object.assign(getNotificationCenter(), {
-  loading: text => { said.push(text); return 'read'; },
+  loading: (title, parts) => { Object.assign(told, { title, parts: { ...parts } }); return 'read'; },
+  updateProgress: (_id, share, parts) => Object.assign(told.parts, { share }, parts),
   complete: (_id, text) => said.push(text),
+  cancelled: (_id, text) => said.push(text),
   fail: (_id, text) => said.push(text),
   hasNotification: () => true,
 });
@@ -245,8 +252,25 @@ test('the control: hidden without a sample; a step chosen is priced, priced agai
   assert.equal(dom.status.textContent, '114K of 2.3M cells');
   state.asked.at(-1).answer.resolve({ bytes: 500e6, ms: 60_000, index: { refusal: null, fits: 114_122 } });
   await settle();
-  // A typed share snaps to its step.
+  // What is no share is refused on its box, which keeps it, and by Read: the step chosen before stands.
+  for (const typed of ['many', '150', '-3', '']) {
+    dom.percent.value = typed;
+    dom.percent.dispatch('input');
+    dom.percent.dispatch('change');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.deepEqual([dom.percent.value, dom.percent.getAttribute('aria-invalid')], [typed, 'true']);
+    assert.equal(dom.status.textContent, '114K of 2.3M cells · 477 MB, ~1 min');
+    dom.percent.reported = null;
+    dom.action.click();
+    assert.match(dom.percent.reported, /0 to 100/);
+    assert.deepEqual(state.reads, []);
+  }
+  // The slider chooses again; a typed share snaps to its step.
+  dom.slider.value = '3';
+  dom.slider.dispatch('input');
+  assert.deepEqual([dom.percent.value, dom.percent.getAttribute('aria-invalid')], ['10', null]);
   dom.percent.value = '24';
+  dom.percent.dispatch('input');
   dom.percent.dispatch('change');
   assert.equal(dom.percent.value, '25');
   state.asked.at(-1).answer.resolve({ bytes: 2.2e9, ms: 290_000, index: { refusal: null, fits: 570_612 } });
@@ -258,7 +282,9 @@ test('the control: hidden without a sample; a step chosen is priced, priced agai
   state.asked.at(-1).answer.resolve({ bytes: 2.2e9, ms: 290_000, index: { refusal: null, fits: 570_612 } });
   await settle();
   assert.deepEqual(state.reads, [570_612]);
-  assert.equal(said.at(-1), 'Reading genes for 25% of the open cells (570,612 cells) (2.0 GB, ~4 min 50 s)');
+  assert.equal(told.title, 'Read genes for more cells');
+  assert.equal(told.parts.step, 'Reading genes for 25% of the open cells (570,612 cells)');
+  assert.match(told.parts.notes, /2\.0 GB, ~4 min 50 s/, 'its price, as it starts');
   // While it reads: Stop, the cells read so far and the time left, the slider still.
   state.growth = { cells: 22_000, target: 570_612 };
   state.emit();
@@ -271,7 +297,7 @@ test('the control: hidden without a sample; a step chosen is priced, priced agai
   dom.action.click();
   assert.equal(state.stopped, 1, 'Stop keeps what is read');
   await settle();
-  assert.equal(said.at(-1), 'Stopped. Genes read for 3,769 of 2,282,447 cells', 'the step ends with what was read');
+  assert.equal(said.at(-1), 'Genes read for 3,769 of 2,282,447 cells.', 'the step ends with what was read');
   // What the step asked for is what was read, on these open cells (the `cells` state domain).
   assert.equal(control.genesAsked(), 3_769);
   openCells = 'a subsample';
@@ -280,7 +306,7 @@ test('the control: hidden without a sample; a step chosen is priced, priced agai
   assert.equal(control.genesAsked(), 1_000);
   control.setGenesAsked(null);
   assert.equal(control.genesAsked(), null);
-  assert.throws(() => control.setGenesAsked(0), /whole number of cells/);
+  assert.throws(() => control.setGenesAsked(0), { code: 'gene-read-cells' });
   openCells = 'every cell';
   // Stopped: what was read is the sample, steps made afresh from it.
   state.growth = null;
@@ -358,11 +384,29 @@ test('the line that links to it says the sample in one compact line, its exact w
   assert.equal(revealGeneReadControl(doc), false, 'no sample: nothing to reveal');
 });
 
+test('a gene\'s legend names the cells its own values were read for, also while genes are read for more', () => {
+  const state = Object.assign(createState({ cells: 60, of: 200 }), { activeFieldSource: 'var', getActiveField: () => 'shown', geneSampleOfField: field => (field === 'shown' ? own : state.sample) });
+  let own = { cells: 20, of: 200 };
+  const line = createGeneReadLink(state, new AbortController().signal);
+  const text = () => (line.hidden ? null : line.find('gene-read-link').textContent);
+  assert.equal(text(), 'Gene read for 20 of 200 cells');
+  state.growth = { cells: 60, target: 100 };
+  state.emit();
+  assert.equal(text(), 'Reading 20 of 100 cells');
+  own = { cells: 100, of: 200 };
+  state.emit();
+  assert.equal(text(), 'Gene read for 100 of 200 cells', 'read as far as is asked: nothing of it is being read');
+  own = null;
+  state.emit();
+  assert.equal(text(), null);
+  assert.equal(createGeneReadLink(state, new AbortController().signal), null, 'a gene read for every open cell has no line');
+});
+
 test('the Session sections: collapsed by default, a one-line summary, the open state kept per viewer (never failing without storage)', () => {
   assert.equal(subsamplingSummary(null, null), '');
   assert.equal(subsamplingSummary({ nObs: 562_000, kept: null }, null), '100% cells');
-  assert.equal(subsamplingSummary({ nObs: 2_282_447, kept: null }, { cells: 3_769, of: 2_282_447 }), '100% cells · genes 0.17%');
-  assert.equal(subsamplingSummary({ nObs: 1_000, kept: new Uint32Array(100) }, { cells: 60, of: 100 }), '10% cells · genes 60%');
+  assert.equal(subsamplingSummary({ nObs: 2_282_447, kept: null }, { cells: 3_769, of: 2_282_447 }), '100% cells · genes read for 0.17%');
+  assert.equal(subsamplingSummary({ nObs: 1_000, kept: new Uint32Array(100) }, { cells: 60, of: 100 }), '10% cells · genes read for 60%');
   assert.equal(subsamplingSummary({ nObs: 1_000, kept: null }, null, { cells: 2_000, target: 10_000 }), '100% cells · reading genes 2K');
   // A progressive opening growing in place says the share it grows to and the cells read so far,
   // as the Subsampling control does: the cells open so far alone ("23% cells") read as a chosen
@@ -390,8 +434,8 @@ test('the Session sections: collapsed by default, a one-line summary, the open s
   const toggle = page.getElementById(SESSION_SECTIONS.subsampling.toggle);
   assert.equal(toggle.getAttribute('aria-expanded'), 'false');
   assert.equal(page.getElementById(`${SESSION_SECTIONS.subsampling.toggle}-body`).hidden, true);
-  sections.setSummary('subsampling', '100% cells · genes 6%');
-  assert.equal(page.getElementById(SESSION_SECTIONS.subsampling.summary).textContent, '100% cells · genes 6%');
+  sections.setSummary('subsampling', '100% cells · genes read for 6%');
+  assert.equal(page.getElementById(SESSION_SECTIONS.subsampling.summary).textContent, '100% cells · genes read for 6%');
   assert.equal(expandSessionSection(page, 'subsampling'), true);
   assert.equal(toggle.getAttribute('aria-expanded'), 'true');
   assert.deepEqual(JSON.parse(values.get('cellucid_session_sections')), { subsampling: true });
@@ -408,5 +452,5 @@ test('the Session sections: collapsed by default, a one-line summary, the open s
   assert.equal(toggle.getAttribute('aria-expanded'), 'false');
   toggle.click();
   assert.equal(toggle.getAttribute('aria-expanded'), 'true');
-  assert.throws(() => expandSessionSection(page, 'nothing'), /No Session section/);
+  assert.throws(() => expandSessionSection(page, 'nothing'), { code: 'session-section-unknown' });
 });

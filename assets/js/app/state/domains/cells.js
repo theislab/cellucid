@@ -22,16 +22,16 @@
  * **The part a step reads** (`partRead`, `part`): the open cells (`open`)
  * decide every step's cells; how many cells genes were read for (`genes`)
  * decides only the genes' values as the app shows them. So a computation's
- * step, whose values are its source's, and a highlight of the visible cells
- * that no gene's values decide (`expression.js` `expressionPartRead`) read
- * `open` alone, unless a gene's range filter decides the visible cells they
- * took (`params.js` `visibleCellsByGene`). Every other step reads the whole
- * value.
+ * step, whose values are its source's, a highlight of the visible cells
+ * that no gene's values decide (`expression.js` `expressionPartRead`;
+ * `params.js` `visibleCellsByGene`), and an analysis that reads no gene
+ * (`analysis.js` `genesValuesRead`) read `open` alone. Every other step
+ * reads the whole value.
  *
  * Restore reads the dataset again on the recorded cells when they differ
  * from the open ones, the way `cells.open` does (`reopen`: what was made is
  * kept by original cell position, the views carried), so the history keeps
- * its tracker across it (`app/history/dataset-history.js`) and captures the
+ * its history across it (`app/history/dataset-history.js`) and captures the
  * domains after this one again before it compares them. A larger `genes`
  * reads genes for more cells; a smaller one keeps what is read (reading is
  * never undone: the cells read stay read, as Stop keeps them).
@@ -42,20 +42,22 @@
 import { askedCellsOf } from '../../../data/cell-subset-policy.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { awaitWithSignal, throwIfAborted } from '../../../utils/abort.js';
+import { genesValuesRead } from './analysis.js';
 import { isComputationStep } from './expression.js';
-import { tookVisibleCells, visibleCellsByGene } from '../../actions/definitions/params.js';
+import { followsVisibleCells, visibleCellsByGene } from '../../actions/definitions/params.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /**
  * Which part of the value a step read: `{part: 'open'}` where the genes'
  * values as shown decide nothing it took (a computation's step; a highlight
- * of the visible cells by a category, with no gene's range filter), undefined
+ * of the visible cells by a category, with no gene's range filter; an analysis that reads no gene), undefined
  * (the whole value) for any other.
- * @param {{type: string|null, outcome?: {followed?: unknown}|null, found: (domain: string) => any, genes?: string[]}} of
+ * @param {{type: string|null, params?: any, outcome?: {followed?: unknown}|null, found: (domain: string) => any, left?: (domain: string) => any, genes?: string[], captures: readonly string[]}} of
  */
 function cellsPartRead(of) {
-  if (visibleCellsByGene(of.found)) return undefined;
-  if (isComputationStep(of.type)) return { part: 'open' };
-  const shownGenes = typeof of.outcome?.followed === 'string' || !tookVisibleCells(of.found) || (of.genes ?? []).length > 0;
+  if (visibleCellsByGene(of)) return undefined;
+  if (isComputationStep(of.type) || genesValuesRead(of) === null) return { part: 'open' };
+  const shownGenes = typeof of.outcome?.followed === 'string' || !followsVisibleCells(of) || (of.genes ?? []).length > 0;
   return shownGenes ? undefined : { part: 'open' };
 }
 
@@ -65,7 +67,7 @@ function cellsPartRead(of) {
  * @param {{part: 'open'}} which
  */
 function cellsPart(value, which) {
-  if (which.part !== 'open') throw new RangeError(`The open cells have no part '${String(which.part)}'.`);
+  if (which.part !== 'open') throw Object.assign(new RangeError(`The open cells have no part '${String(which.part)}'.`), { code: 'open-cells-part-unknown' });
   return value?.open;
 }
 
@@ -132,7 +134,7 @@ function describeGenes(count) {
  */
 export function createCellsDomain({ openCells }) {
   for (const name of ['subset', 'geneSample', 'genesAsked', 'setGenesAsked', 'reopen', 'readGenes']) {
-    if (typeof openCells?.[name] !== 'function') throw new TypeError(`The cells domain needs openCells.${name}().`);
+    if (typeof openCells?.[name] !== 'function') throw new ContractError('open-cells-reader', `The cells domain needs openCells.${name}().`);
   }
   function capture() {
     return { open: openCellsValueOf(openCells.subset()), genes: openCells.genesAsked() };
@@ -147,7 +149,7 @@ export function createCellsDomain({ openCells }) {
     // history then puts back what was shown.
     async restore(value, { heavy = null, signal = null } = {}) {
       if (value === null || typeof value !== 'object' || !Object.hasOwn(value, 'open') || !Object.hasOwn(value, 'genes')) {
-        throw new TypeError('The open cells to restore name the cells and the genes asked for.');
+        throw new ContractError('open-cells-record', 'The open cells to restore name the cells and the genes asked for.');
       }
       if (JSON.stringify(openCellsValueOf(openCells.subset())) !== JSON.stringify(value.open)) {
         const { restoring } = await openCells.reopen(requestOfOpenCellsValue(value.open), { heavy, signal });
@@ -156,7 +158,7 @@ export function createCellsDomain({ openCells }) {
         await awaitWithSignal(restoring, signal);
         const now = openCellsValueOf(openCells.subset());
         if (JSON.stringify(now) !== JSON.stringify(value.open)) {
-          throw new Error(`The cells could not be read again: ${describeOpen(value.open)} were asked for, ${describeOpen(now)} are open.`);
+          throw Object.assign(new Error(`The cells could not be read again: ${describeOpen(value.open)} were asked for, ${describeOpen(now)} are open.`), { code: 'open-cells-not-reopened' });
         }
       }
       openCells.setGenesAsked(value.genes);

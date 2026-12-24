@@ -23,8 +23,12 @@ import {
   FormBasedAnalysisUI,
 } from '../assets/js/app/analysis/ui/analysis-types/base/form-based-analysis.js';
 import {
+  clearPlotOptions,
   renderPlotOptions,
 } from '../assets/js/app/analysis/ui/components/options.js';
+import { formatDecimal } from '../assets/js/app/ui/components/display-format.js';
+import '../assets/js/app/analysis/plots/types/index.js';
+import { cardDocument } from './helpers/card-dom.mjs';
 
 const PROTOTYPE_PROPERTY_NAMES =
   Object.getOwnPropertyNames(Object.prototype);
@@ -59,6 +63,12 @@ class ExactFakeElement {
   appendChild(child) {
     this.children.push(child);
     if (child && typeof child === 'object') child.parentNode = this;
+    return child;
+  }
+
+  insertBefore(child, next) {
+    this.appendChild(child);
+    if (next !== null) this.children.splice(this.children.indexOf(next), 0, this.children.pop());
     return child;
   }
 
@@ -365,11 +375,13 @@ test('PlotRegistry preserves exact option schemas, values, and type statistics',
     supportsLegend: false,
     defaultOptions,
     optionSchema,
+    exportCSV() { return { rows: [], columns: [] }; },
     render() {},
   }), true);
 
   const visible = PlotRegistry.getVisibleOptions(pluginId, {});
-  assertExactOrdinaryRecord(visible, PROTOTYPE_PROPERTY_NAMES);
+  // Its own options, and the title every plot takes.
+  assertExactOrdinaryRecord(visible, [...PROTOTYPE_PROPERTY_NAMES, 'title']);
 
   const overrides = Object.fromEntries(
     PROTOTYPE_PROPERTY_NAMES.map((key, index) => [
@@ -378,7 +390,7 @@ test('PlotRegistry preserves exact option schemas, values, and type statistics',
     ]),
   );
   const merged = PlotRegistry.mergeOptions(pluginId, overrides);
-  assertExactOrdinaryRecord(merged, PROTOTYPE_PROPERTY_NAMES);
+  assertExactOrdinaryRecord(merged, [...PROTOTYPE_PROPERTY_NAMES, 'title']);
   for (const [index, key] of PROTOTYPE_PROPERTY_NAMES.entries()) {
     assert.equal(merged[key], `override-${index}`, key);
   }
@@ -393,6 +405,14 @@ test('PlotRegistry preserves exact option schemas, values, and type statistics',
   }
 });
 
+test('a plot type without its own CSV table is refused', t => {
+  const pluginId = 'no-table-probe';
+  t.after(() => PlotRegistry.unregister(pluginId));
+  t.mock.method(console, 'error', () => {});
+  assert.equal(PlotRegistry.register({ id: pluginId, supportedTypes: ['any'], render() {} }), false);
+  assert.equal(PlotRegistry.has(pluginId), false);
+});
+
 test('PlotRegistry keeps every member a plot type declares', async t => {
   const pluginId = 'own-members-probe';
   t.after(() => PlotRegistry.unregister(pluginId));
@@ -400,20 +420,21 @@ test('PlotRegistry keeps every member a plot type declares', async t => {
   assert.equal(PlotRegistry.register({
     id: pluginId,
     supportedTypes: ['any'],
-    fitTickLabels: false,
+    fitTickLabels: () => false,
     summary() { return 'own helper'; },
+    exportCSV() { return { rows: [], columns: [] }; },
     render() { return this.summary(); },
   }), true);
   const registered = PlotRegistry.get(pluginId);
   // A flag PlotFactory reads, and a helper a method reaches through `this`.
-  assert.equal(registered.fitTickLabels, false);
+  assert.equal(registered.fitTickLabels(), false);
   assert.equal(registered.render(), 'own helper');
 
   // The plot types themselves: the dot plot names every gene and group itself,
   // the volcano's CSV reads its own summary.
   const { default: volcanoPlotDefinition } = await import('../assets/js/app/analysis/plots/types/volcanoplot.js');
   await import('../assets/js/app/analysis/plots/types/dotplot.js');
-  assert.equal(PlotRegistry.get('dotplot').fitTickLabels, false);
+  assert.equal(PlotRegistry.get('dotplot').fitTickLabels(), false);
   assert.equal(PlotRegistry.get(volcanoPlotDefinition.id).getSummary, volcanoPlotDefinition.getSummary);
 });
 
@@ -450,7 +471,7 @@ test('analysis plot-option writers preserve an own __proto__ schema key', () => 
 });
 
 test('plot option rendering reads defaults and definitions only from own fields', t => {
-  installExactFakeDocument(t);
+  cardDocument(t);
   const pluginId = 'exact-default-ownership-probe';
   const definitionPluginId = 'exact-definition-ownership-probe';
   t.after(() => {
@@ -477,10 +498,11 @@ test('plot option rendering reads defaults and definitions only from own fields'
     supportsLegend: false,
     defaultOptions: {},
     optionSchema,
+    exportCSV() { return { rows: [], columns: [] }; },
     render() {},
   }), true);
 
-  const container = new ExactFakeElement('div');
+  const container = document.createElement('div');
   renderPlotOptions(
     container,
     pluginId,
@@ -489,11 +511,10 @@ test('plot option rendering reads defaults and definitions only from own fields'
     { idPrefix: 'exact-defaults' },
   );
 
-  assert.equal(
-    container.children.length,
-    PROTOTYPE_PROPERTY_NAMES.length,
-  );
-  for (const [index, row] of container.children.entries()) {
+  // Its own options, then the fold of the names every plot takes.
+  const rows = container.children.slice(0, -1);
+  assert.equal(rows.length, PROTOTYPE_PROPERTY_NAMES.length);
+  for (const [index, row] of rows.entries()) {
     const select = row.children[1];
     assert.equal(select.selectedIndex, 0, PROTOTYPE_PROPERTY_NAMES[index]);
     assert.equal(select.children.length, 1, PROTOTYPE_PROPERTY_NAMES[index]);
@@ -511,10 +532,11 @@ test('plot option rendering reads defaults and definitions only from own fields'
     supportsLegend: false,
     defaultOptions: { exactText: 'own default' },
     optionSchema: { exactText: inheritedDefinition },
+    exportCSV() { return { rows: [], columns: [] }; },
     render() {},
   }), true);
 
-  const definitionContainer = new ExactFakeElement('div');
+  const definitionContainer = document.createElement('div');
   renderPlotOptions(
     definitionContainer,
     definitionPluginId,
@@ -524,10 +546,10 @@ test('plot option rendering reads defaults and definitions only from own fields'
   );
   const textInput = definitionContainer.children[0].children[1];
   assert.equal(textInput.value, 'own default');
-  assert.equal(textInput.placeholder, '');
+  assert.equal(textInput.placeholder, 'Automatic', 'its own, or what an empty one stands for');
 
   for (const currentValue of [null, undefined]) {
-    const nullishContainer = new ExactFakeElement('div');
+    const nullishContainer = document.createElement('div');
     renderPlotOptions(
       nullishContainer,
       definitionPluginId,
@@ -541,8 +563,112 @@ test('plot option rendering reads defaults and definitions only from own fields'
     );
     const fallbackInput = nullishContainer.children[0].children[1];
     assert.equal(fallbackInput.value, 'own default');
-    assert.equal(fallbackInput.placeholder, '');
+    assert.equal(fallbackInput.placeholder, 'Automatic');
   }
+});
+
+test('a plot option still offered stays the control it was, whatever another changes', t => {
+  const { body } = cardDocument(t);
+  const pluginId = 'kept-plot-options-probe';
+  t.after(() => PlotRegistry.unregister(pluginId));
+  const choices = [{ value: 'auto', label: 'Automatic' }, { value: 'fixed', label: 'Fixed' }];
+  PlotRegistry.register({
+    id: pluginId,
+    name: 'Kept options probe',
+    supportedTypes: ['continuous'],
+    supportsLegend: false,
+    defaultOptions: { range: 'fixed', low: -3, reverse: false, size: 0.5, title: '' },
+    optionSchema: {
+      range: { type: 'select', label: 'Range', options: choices },
+      low: { type: 'range', label: 'Low', min: -6, max: 6, step: 0.1, showWhen: options => options.range !== 'auto' },
+      reverse: { type: 'checkbox', label: 'Reverse' },
+      size: { type: 'number', label: 'Size', min: 0, max: 2, step: 0.1 },
+      title: { type: 'text', label: 'Title' },
+    },
+    exportCSV() { return { rows: [], columns: [] }; },
+    render() {},
+  });
+  const panel = document.createElement('div');
+  body.append(panel);
+  const control = key => panel.querySelector(`#kept-analysis-opt-${key}`);
+  const labels = () => panel.children.map(row => row.querySelector('label').textContent);
+
+  // Every change shows the panel again with what the plot is asked for, as the expanded view does.
+  let options = {};
+  const show = () => renderPlotOptions(panel, pluginId, options, (key, value) => {
+    options = { ...options, [key]: value };
+    show();
+  }, { idPrefix: 'kept' });
+  show();
+  assert.deepEqual(labels(), ['Range', 'Low', 'Reverse', 'Size', 'Title']);
+
+  // Twenty steps of a slider by its keys: the keyboard is on it for all of them.
+  const low = control('low');
+  low.focus();
+  for (let step = 1; step <= 20; step += 1) {
+    low.change({ valueAsNumber: -3 + step / 10 });
+    assert.equal(control('low'), document.activeElement, `step ${step}`);
+  }
+  assert.equal(options.low, -1);
+  assert.equal(panel.querySelector('.slider-value').textContent, formatDecimal(-1, 1));
+  for (const [key, holds] of [['reverse', { checked: true }], ['size', { value: '1.5' }], ['title', { value: 'Trends' }], ['range', { selectedIndex: 1 }]]) {
+    const edited = control(key);
+    edited.focus();
+    edited.change(holds);
+    assert.equal(control(key), document.activeElement, key);
+  }
+  assert.deepEqual(options, { low: -1, reverse: true, size: 1.5, title: 'Trends', range: 'fixed' });
+
+  // What is being typed in one stands while another one, or the result, shows the panel again.
+  control('title').value = 'Trends of';
+  control('reverse').change({ checked: false });
+  assert.equal(control('title').value, 'Trends of');
+
+  // An option that another one hides goes, and comes back in its place with its value.
+  control('range').change({ selectedIndex: 0 });
+  assert.deepEqual(labels(), ['Range', 'Reverse', 'Size', 'Title']);
+  control('range').change({ selectedIndex: 1 });
+  assert.deepEqual(labels(), ['Range', 'Low', 'Reverse', 'Size', 'Title']);
+  assert.equal(control('low').valueAsNumber, -1);
+
+  // Undone from elsewhere, or refused: the control shows what holds.
+  options = { ...options, low: -2 };
+  show();
+  assert.equal(control('low').valueAsNumber, -2);
+  assert.throws(() => control('size').change({ value: '7' }), { code: 'plot-option-value-out-of-range' });
+  show();
+  assert.equal(control('size').value, '1.5');
+
+  // Something else in the panel stays when the plot's options go.
+  const beside = document.createElement('form');
+  panel.prepend(beside);
+  clearPlotOptions(panel);
+  assert.deepEqual(panel.children, [beside]);
+});
+
+test('the options of the expanded view of Detailed follow every change of the plot asked for', t => {
+  const { body } = cardDocument(t);
+  const ui = new DetailedAnalysisUI({ comparisonModule: {}, dataLayer: {} });
+  const panel = document.createElement('div');
+  body.append(panel);
+  ui._modal = { _optionsContent: panel };
+  ui._scheduleUpdate = () => {};
+  ui._recordPersonChange = () => {};
+  const labelled = text => panel.children.find(row => row.querySelector('label').textContent === text) ?? null;
+
+  ui._applyPlotType('boxplot');
+  assert.equal(labelled('Jitter'), null, 'offered with every point drawn');
+  // A person has every point drawn: what spreads the points is offered at once, and the keyboard is where it was.
+  const points = labelled('Points').querySelector('select');
+  points.focus();
+  points.change({ selectedIndex: 3 });
+  assert.notEqual(labelled('Jitter'), null);
+  assert.equal(labelled('Points').querySelector('select'), document.activeElement);
+  // Set by an action, or undone: the panel shows it.
+  ui._applyPlotOption('markerSize', 9);
+  assert.equal(labelled('Point size').querySelector('input').valueAsNumber, 9);
+  ui._applyPlotType('violinplot');
+  assert.equal(labelled('Box width'), null, 'the box plot’s own option went with it');
 });
 
 test('plot option rendering rejects invalid post-registration record mutations', t => {
@@ -558,6 +684,7 @@ test('plot option rendering rejects invalid post-registration record mutations',
     supportsLegend: false,
     defaultOptions: {},
     optionSchema: {},
+    exportCSV() { return { rows: [], columns: [] }; },
     render() {},
   }), true);
   const plotType = PlotRegistry.get(pluginId);
@@ -592,18 +719,12 @@ test('plot option rendering rejects invalid post-registration record mutations',
   );
 
   assert.deepEqual({
-    defaultOptions: defaultErrors.map(error => error?.name ?? null),
-    optionSchema: schemaErrors.map(error => error?.name ?? null),
+    defaultOptions: defaultErrors.map(error => error?.code ?? null),
+    optionSchema: schemaErrors.map(error => error?.code ?? null),
   }, {
-    defaultOptions: invalidRecords.map(() => 'TypeError'),
-    optionSchema: invalidRecords.map(() => 'TypeError'),
+    defaultOptions: invalidRecords.map(() => 'plot-default-options'),
+    optionSchema: invalidRecords.map(() => 'plot-option-schema'),
   });
-  for (const error of schemaErrors) {
-    assert.match(error.message, /optionSchema.*non-null, non-array object/i);
-  }
-  for (const error of defaultErrors) {
-    assert.match(error.message, /defaultOptions.*non-null, non-array object/i);
-  }
 
   plotType.optionSchema = {};
   plotType.defaultOptions = {};
@@ -669,10 +790,7 @@ test('AnalysisUIManager requires own container membership for exact mode IDs', t
   });
   assert.throws(
     () => unusableManager.initContainers(),
-    {
-      name: 'TypeError',
-      message: /container.*constructor.*classList/i,
-    },
+    { code: 'analysis-manager-container-element' },
   );
   assert.equal(unusableContainer.id, 'unchanged');
 

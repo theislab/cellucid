@@ -3,7 +3,9 @@
  * file or folder, or an origin-private file's `getFile()`, reads as the file
  * was when it was given. Deleted or moved since, the read fails with
  * `NotFoundError`; written since, `NotReadableError` (Node says
- * `NotReadableError` for both); a permission taken back, `NotAllowedError`
+ * `NotReadableError` for both, and Chromium says it as well where it has no
+ * memory for the answer: `byte-source.js` `readFileRange` tells the two
+ * apart); a permission taken back, `NotAllowedError`
  * or `SecurityError`. A file of the person's is then said by its path
  * (`byte-source.js` `unreadableFile`); a copy this app keeps is damaged and
  * made again (`page-checks.js` `checkedRead`).

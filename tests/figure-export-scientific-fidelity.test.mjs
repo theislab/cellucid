@@ -2,15 +2,13 @@
  * Regression coverage for the ways a figure export could publish a claim the
  * viewer never made:
  *
- * 1. Exporting while the viewer draws volumetric smoke, producing a point
- *    cloud stamped with metadata that says it is the active view.
- * 2. Exporting a legend that describes categories the figure does not draw, or
+ * 1. Exporting a legend that describes categories the figure does not draw, or
  *    a logarithmic colorbar labeled only with its endpoints.
- * 3. Exporting a multi-panel grid with no legend at all, and stamping the
+ * 2. Exporting a multi-panel grid with no legend at all, and stamping the
  *    whole file with the active panel's field and filters.
  *
  * These are covered here and nowhere else: `legend-builder.js`,
- * `utils/layout.js`, `app/exports/figure/render-mode.js`, `utils/figure-provenance.js` and
+ * `utils/layout.js`, `utils/figure-provenance.js` and
  * `fidelity-warning-dialog.js`.
  */
 
@@ -26,10 +24,7 @@ import {
   renderSvgLegend,
   resolveSharedGridLegend,
 } from '../assets/js/app/ui/modules/figure-export/components/legend-builder.js';
-import {
-  buildRenderModeFidelityWarnings,
-  readActiveRenderMode,
-} from '../assets/js/app/exports/figure/render-mode.js';
+import { buildVectorFidelityWarnings } from '../assets/js/app/exports/figure/vector-fidelity.js';
 import {
   confirmExportFidelityWarnings,
 } from '../assets/js/app/ui/modules/figure-export/components/fidelity-warning-dialog.js';
@@ -44,13 +39,14 @@ const AXES = { bounds: { minX: -8, maxX: 12, minY: -6, maxY: 9 }, xLabel: 'UMAP 
 import {
   renderFigureToSvgBlob,
 } from '../assets/js/app/ui/modules/figure-export/renderers/svg-renderer.js';
+import { cornerBoxes, figurePlotsOf, figureStyleOf } from '../assets/js/app/ui/modules/figure-export/renderers/figure-plots.js';
 import {
   buildPngTextMetadata,
   renderFigureToPngBlob,
 } from '../assets/js/app/ui/modules/figure-export/renderers/png-renderer.js';
 import {
   estimateTextWidth,
-} from '../assets/js/app/ui/modules/figure-export/utils/text-measure.js';
+} from '../assets/js/utils/text-measure.js';
 import {
   buildProvenanceDescription,
 } from '../assets/js/app/ui/modules/figure-export/utils/figure-provenance.js';
@@ -59,8 +55,8 @@ import {
 } from '../assets/js/app/ui/modules/figure-export/utils/panel-label.js';
 import {
   buildSelectionBadge,
-  countHighlightedVisiblePoints,
 } from '../assets/js/app/ui/modules/figure-export/utils/selection-badge.js';
+import { highlightedCellsDrawn } from '../assets/js/rendering/highlighted-cells.js';
 import './helpers/figure-export-worker-in-process.mjs';
 import { colorsOf, visibleOf } from './helpers/category-state.mjs';
 import { xmlFaults } from './helpers/xml-well-formed.mjs';
@@ -68,15 +64,6 @@ import { xmlFaults } from './helpers/xml-well-formed.mjs';
 // ---------------------------------------------------------------------------
 // Harnesses
 // ---------------------------------------------------------------------------
-
-function documentWithRenderMode(value) {
-  return {
-    getElementById(id) {
-      if (id !== 'render-mode') return null;
-      return value === null ? null : { value };
-    },
-  };
-}
 
 /** Canvas2D recorder: keeps every filled rect, stroked rect and drawn string. */
 function recordingContext() {
@@ -110,9 +97,11 @@ function recordingContext() {
     measureText(text) {
       return { width: String(text).length * 7 };
     },
-    createLinearGradient() {
-      return { addColorStop() {} };
+    // At 300 dpi, a legend's corner between two pixels.
+    getTransform() {
+      return { a: 3.125, b: 0, c: 0, d: 3.125, e: 0.4, f: 0 };
     },
+    setTransform() {},
   };
   return { ctx, record };
 }
@@ -123,10 +112,11 @@ function svgTexts(svg) {
   );
 }
 
-function categoryModel(overrides = {}) {
+function categoryModel({ categories = ['B cell', 'T cell', 'Macrophage'], ...overrides } = {}) {
   return {
     kind: 'category',
-    categories: ['B cell', 'T cell', 'Macrophage'],
+    categories,
+    order: categories.map((_, index) => index),
     colors: colorsOf([[1, 0, 0], [0, 1, 0], [0, 0, 1]]),
     // `_categoryVisible` is a plain index->boolean map, not an array.
     visible: visibleOf({ 0: true, 1: false, 2: true }),
@@ -177,68 +167,20 @@ function canvasLegend({ ctx, legendRect, fieldKey, model }) {
 }
 
 // ---------------------------------------------------------------------------
-// Volumetric render mode must block the export
+// What a figure cannot draw blocks the export
 // ---------------------------------------------------------------------------
 
-test('the active render mode is read from the control that owns it', () => {
-  assert.equal(readActiveRenderMode(documentWithRenderMode('points')), 'points');
-  assert.equal(readActiveRenderMode(documentWithRenderMode('smoke')), 'smoke');
-  assert.equal(readActiveRenderMode(documentWithRenderMode(null)), null);
-  assert.equal(readActiveRenderMode(documentWithRenderMode('raster')), null);
-  assert.equal(readActiveRenderMode(null), null);
-});
-
-test('smoke render mode raises one fidelity blocker naming the mode', () => {
-  const warnings = buildRenderModeFidelityWarnings(
-    documentWithRenderMode('smoke')
-  );
-  assert.equal(warnings.length, 1);
-  assert.match(warnings[0].title, /Volumetric smoke cloud/);
-  assert.match(warnings[0].detail, /point layer only/i);
-  assert.match(warnings[0].detail, /Set "Render mode" to Points/);
-});
-
-test('an unreadable render mode blocks instead of assuming points', () => {
-  for (const documentRef of [
-    documentWithRenderMode(null),
-    documentWithRenderMode('raster'),
-    null,
-  ]) {
-    const warnings = buildRenderModeFidelityWarnings(documentRef);
-    assert.equal(warnings.length, 1);
-    assert.match(warnings[0].title, /Active render mode unavailable/);
-  }
-});
-
-test('points render mode is the only mode that clears the fidelity gate', async () => {
-  const cleared = buildRenderModeFidelityWarnings(
-    documentWithRenderMode('points')
-  );
-  assert.deepEqual(cleared, []);
-  // An empty warning list is the sole path through which the gate resolves
-  // true, so it is the sole path to an export.
-  assert.equal(
-    await confirmExportFidelityWarnings({
-      warnings: cleared,
-      signal: new AbortController().signal,
-    }),
-    true
-  );
-
-  // The smoke blockers satisfy the gate's exact warning contract (it throws on
-  // any other shape) and, being non-empty, can never resolve true.
-  const blockers = buildRenderModeFidelityWarnings(
-    documentWithRenderMode('smoke')
-  );
+test('no warning is the one way through the export gate, and a blocker never resolves to an export', async () => {
+  const confirm = (warnings, signal = new AbortController().signal) => confirmExportFidelityWarnings({ warnings, signal });
+  // The smoke cloud is drawn in a PNG and in the Hybrid SVG; no circle is a cloud.
+  assert.equal(await confirm(buildVectorFidelityWarnings({ smoke: true, shaderQuality: 'full', strategy: null })), true);
+  assert.equal(await confirm(buildVectorFidelityWarnings({ smoke: true, shaderQuality: 'full', strategy: 'hybrid' })), true);
+  const blockers = buildVectorFidelityWarnings({ smoke: true, shaderQuality: 'full', strategy: 'full-vector' });
+  assert.equal(blockers.length, 1);
+  assert.match(blockers[0].title, /smoke cloud/);
   const aborted = new AbortController();
   aborted.abort();
-  assert.equal(
-    await confirmExportFidelityWarnings({
-      warnings: blockers,
-      signal: aborted.signal,
-    }),
-    false
-  );
+  assert.equal(await confirm(blockers, aborted.signal), false);
 });
 
 // ---------------------------------------------------------------------------
@@ -313,7 +255,7 @@ test('a category other filters leave without cells is not listed; one the person
       visibleTotal: 4,
     },
   });
-  assert.deepEqual(legendEntries(model), [{ category: 0, hidden: false }, { category: 2, hidden: true }]);
+  assert.deepEqual(legendEntries(model), [{ category: 0, hidden: false, grayed: false }, { category: 2, hidden: true, grayed: false }]);
   const { svg } = svgLegend({
     legendRect: WIDE_RECT,
     fieldKey: 'cell_type',
@@ -344,6 +286,18 @@ test('a category other filters leave without cells is not listed; one the person
 
   // Without counts (nothing says which have cells), every category is listed.
   assert.deepEqual(legendEntries(categoryModel()).map(entry => entry.category), [0, 1, 2]);
+});
+
+test('with the field\'s filter off, an unticked category is listed by its name in the gray its cells are drawn in', () => {
+  const model = categoryModel({ filterOn: false });
+  const gray = 'rgb(128, 128, 128)';
+  const { svg } = svgLegend({ legendRect: WIDE_RECT, fieldKey: 'cell_type', model });
+  assert.deepEqual(svgTexts(svg), ['cell_type', 'B cell', 'T cell', 'Macrophage']);
+  assert.deepEqual([...svg.matchAll(/width="10" height="10" fill="([^"]+)"/g)].map(([, fill]) => fill), ['rgb(255,0,0)', gray, 'rgb(0,0,255)']);
+  const { ctx, record } = recordingContext();
+  canvasLegend({ ctx, legendRect: WIDE_RECT, fieldKey: 'cell_type', model });
+  assert.deepEqual(record.filledRects.filter(entry => entry.w === 10 && entry.h === 10).map(entry => entry.style), ['rgb(255,0,0)', gray, 'rgb(0,0,255)']);
+  assert.deepEqual(record.texts.map(entry => entry.text), ['cell_type', 'B cell', 'T cell', 'Macrophage']);
 });
 
 test('SVG and Canvas legends publish identical category text', () => {
@@ -420,8 +374,8 @@ test('a legend never shortens a name: its column is as wide as its longest entry
 test('a legend cannot be drawn from another model\'s plan', () => {
   const model = categoryModel();
   const plan = planIn(WIDE_RECT, 'cell_type', categoryModel({ categories: ['only one'] }));
-  assert.throws(() => renderSvgLegend({ legendRect: WIDE_RECT, legendPlan: plan, model }), /must list the entries of its model/);
-  assert.throws(() => renderSvgLegend({ legendRect: WIDE_RECT, legendPlan: null, model }), /planLegend/);
+  assert.throws(() => renderSvgLegend({ legendRect: WIDE_RECT, legendPlan: plan, model }), { code: 'legend-entries' });
+  assert.throws(() => renderSvgLegend({ legendRect: WIDE_RECT, legendPlan: null, model }), { code: 'legend-plan' });
 });
 
 test('a logarithmic colorbar says so and names its true midpoint', () => {
@@ -473,6 +427,10 @@ test('a log colorbar whose domain is unusable still declares the scale', () => {
   const model = continuousModel({ scale: 'log', logEnabled: true });
   assert.equal(buildColorScaleNote(model, 0, 1000), 'Log10 color scale');
   assert.equal(buildColorScaleNote(model, Number.NaN, 10), 'Log10 color scale');
+  // The values of any column that have no logarithm are drawn gray, which the note says.
+  assert.equal(buildColorScaleNote({ ...model, stats: { min: 0, max: 100 } }, 1, 100), 'Log10 color scale (midpoint 10) · Gray: 0');
+  assert.equal(buildColorScaleNote({ ...model, stats: { min: -2, max: 100 } }, 1, 100), 'Log10 color scale (midpoint 10) · Gray: 0 and below');
+  assert.equal(buildColorScaleNote(continuousModel({ stats: { min: -2, max: 100 } }), -2, 100), null);
 });
 
 test('legend sizing reserves room for the hidden marker', () => {
@@ -486,7 +444,7 @@ test('legend sizing reserves room for the hidden marker', () => {
     axes: null,
     includeLegend: true,
     legendPosition: 'right',
-    legendModel: { kind: 'category', categories, colors, visible },
+    legendModel: { kind: 'category', categories, order: categories.map((_, index) => index), colors, visible },
     legendFontSizePx: 12,
   }).legendRect.width;
 
@@ -505,6 +463,7 @@ function longCellTypeModel(count = 69) {
   return {
     kind: 'category',
     categories,
+    order: categories.map((_, index) => index),
     colors: new Uint8Array(count * 3).fill(128),
     visible,
     picker: [],
@@ -595,7 +554,7 @@ test('a legend of a million categories is laid out whole: nothing caps it at the
     height: 600,
     plotAspect: 800 / 600,
     axes: null,
-    legendModel: { kind: 'category', categories, colors: new Uint8Array(count * 3) },
+    legendModel: { kind: 'category', categories, order: categories.map((_, index) => index), colors: new Uint8Array(count * 3) },
     legendFieldKey: 'barcode',
     measureText: measure7,
   });
@@ -651,13 +610,7 @@ test('a PNG whose legend is larger than the browser can draw is refused with one
   try {
     await assert.rejects(
       renderFigureToPngBlob({ payload }),
-      (error) => {
-        assert.match(
-          error.message,
-          /^The legend of 4,000 categories needs a [\d,]+×[\d,]+ px figure, more than this browser can draw; turn the legend off or show fewer categories\.$/
-        );
-        return true;
-      }
+      { code: 'figure-too-large' }
     );
     // The canvases it tried were released, and no worker work began.
     assert.ok(allocations.length >= 2);
@@ -667,13 +620,7 @@ test('a PNG whose legend is larger than the browser can draw is refused with one
     globalThis.document = limitedCanvasDocument(2000, []);
     await assert.rejects(
       renderFigureToPngBlob({ payload }),
-      (error) => {
-        assert.match(
-          error.message,
-          /^This figure is [\d,]+×[\d,]+ px, more than this browser can draw; choose a smaller size or a lower DPI\.$/
-        );
-        return true;
-      }
+      { code: 'figure-too-large' }
     );
   } finally {
     if (previous === undefined) delete globalThis.document;
@@ -728,6 +675,7 @@ function gridRenderState() {
     cameraDistance: 3,
     // The sprite cap (rendering/point-sprite.js).
     pointSizeMax: 160,
+    pixelRatio: 1,
     cameraPosition: [0, 0, 3],
     far: 100,
     fogColor: Float32Array.from([1, 1, 1]),
@@ -743,11 +691,13 @@ function gridRenderState() {
     pointSize: 4,
     projectionMatrix: new Float32Array(IDENTITY),
     shaderQuality: 'full',
+    highlightTint: 0,
     ink: null,
     sizeAttenuation: 1,
     viewMatrix: new Float32Array(IDENTITY),
     viewportHeight: 240,
     viewportWidth: 320,
+    coveredLeft: 0,
   };
 }
 
@@ -761,7 +711,10 @@ function gridView({ id, label, name = null, fieldKey, fieldKind, legendModel, fi
       centroidFlags: { labels: false, points: false },
       vectorField: null,
       paga: null,
-      centroidLabelTexts: [],
+      edges: null,
+      smoke: null,
+      tissueImages: null,
+      centroidLabelTexts: [], centroidLabelCells: [],
       centroidPositions: null,
       colors: Uint8Array.from([255, 0, 0, 255]),
       pointCount: 1,
@@ -773,6 +726,7 @@ function gridView({ id, label, name = null, fieldKey, fieldKind, legendModel, fi
     name,
     renderState: gridRenderState(),
     scientificState: {
+      embedding: { name: 'UMAP', components: ['UMAP 1', 'UMAP 2', 'UMAP 3'].slice(0, dimension) },
       datasetGeneration: 7,
       dimensionLevel: dimension,
       fieldKey,
@@ -780,11 +734,9 @@ function gridView({ id, label, name = null, fieldKey, fieldKind, legendModel, fi
       filters,
       geometryGeneration: 11,
       legendModel,
-      lodMembership: null,
       drawOrder: null,
-      lodSizeMultiplier: 1,
-      pointLayers: { readScale: 1, readEveryLevel: true },
-      normTransform: { center: [0, 0, 0], scale: 1 },
+      readScale: 1,
+      normTransform: { center: [0, 0, 0], scale: 1 }, micrometerLength: null,
     },
   };
 }
@@ -811,6 +763,9 @@ function gridPayload(views, { format = 'svg', legendPosition = 'right' } = {}) {
         name: view.name,
         vectorField: null,
         paga: null,
+        edges: null,
+        smoke: false,
+        tissueImage: null,
       })),
     },
     options: {
@@ -832,6 +787,7 @@ function gridPayload(views, { format = 'svg', legendPosition = 'right' } = {}) {
       referenceGrid: null,
       selectionMutedOpacity: 0.15,
       showOrientation: false,
+      sizeOf: 'plot',
       strategy: format === 'svg' ? 'full-vector' : null,
       tickFontSizePx: 12,
       title: '',
@@ -840,7 +796,7 @@ function gridPayload(views, { format = 'svg', legendPosition = 'right' } = {}) {
       xLabel: 'UMAP 1',
       yLabel: 'UMAP 2',
     },
-    selection: { highlightArray: null, pageName: null, totalCount: 0, visibleCount: 0 },
+    selection: { highlightArray: null, pageName: null, totalCount: 0 },
     title: '',
     views,
     width,
@@ -851,6 +807,7 @@ function clusterModel() {
   return {
     kind: 'category',
     categories: ['T cell', 'B cell'],
+    order: [0, 1],
     colors: colorsOf([[1, 0, 0], [0, 0, 1]]),
     visible: visibleOf({ 0: true, 1: true }),
     picker: [],
@@ -862,6 +819,7 @@ function sampleModel() {
   return {
     kind: 'category',
     categories: ['Donor 1', 'Donor 2'],
+    order: [0, 1],
     colors: colorsOf([[0, 1, 1], [1, 1, 0]]),
     visible: visibleOf({ 0: true, 1: true }),
     picker: [],
@@ -1005,6 +963,25 @@ test('a grid whose panels agree is still explained once, not four times', async 
     fieldKey: 'leiden',
     model: views[0].scientificState.legendModel,
   });
+  // How many cells a category has is not in the figure, so the views of each sex share one; a category only one of
+  // them has cells of stands in it.
+  const counted = available => ({ ...clusterModel(), counts: { available } });
+  views[0].scientificState.legendModel = counted([12, 0]);
+  views[1].scientificState.legendModel = counted([3, 40]);
+  const shared = resolveSharedGridLegend(views);
+  assert.deepEqual(legendEntries(shared.model), [0, 1].map(category => ({ category, hidden: false, grayed: false })));
+  // Unticked in one with the filter off, its cells are gray there: one legend stands for both only where both say so.
+  const off = available => ({ ...counted(available), visible: visibleOf([true, false]), filterOn: false });
+  views[1].scientificState.legendModel = off([3, 40]);
+  assert.equal(resolveSharedGridLegend(views), null);
+  views[0].scientificState.legendModel = off([12, 0]);
+  assert.deepEqual(legendEntries(resolveSharedGridLegend(views).model).map(({ hidden, grayed }) => [hidden, grayed]), [[false, false], [false, true]]);
+  views[0].scientificState.legendModel = counted([12, 0]);
+  views[1].scientificState.legendModel = counted([3, 40]);
+  const sharedSvg = await (await renderFigureToSvgBlob({ payload: gridPayload(views) })).text();
+  assert.deepEqual(legendTitles(sharedSvg), ['leiden']);
+  views[0].scientificState.legendModel = clusterModel();
+
   const filtered = clusterModel();
   filtered.visible = visibleOf([true, false]);
   views[1].scientificState.legendModel = filtered;
@@ -1115,6 +1092,7 @@ test('a grid of two disagreeing panels names every entry whole, its long legend 
   const organ = {
     kind: 'category',
     categories: ['Blood', 'Bone marrow', 'Gut', 'Kidney', 'Liver', 'Skin', 'Spleen', 'Thymus', 'Yolk sac'],
+    order: [0, 1, 2, 3, 4, 5, 6, 7, 8],
     colors: new Uint8Array(27).fill(64),
     visible: new Uint8Array(9).fill(1),
     picker: [],
@@ -1307,17 +1285,17 @@ test('a single-view export keeps one truthful provenance record', async () => {
 test('provenance refuses to describe views the figure does not draw', () => {
   assert.throws(
     () => buildProvenanceDescription({ fieldKey: 'leiden', viewLabel: 'Live' }),
-    /one provenance record per exported view/
+    { code: 'figure-provenance-per-view' }
   );
   assert.throws(
     () => buildProvenanceDescription({ views: [] }),
-    /one provenance record per exported view/
+    { code: 'figure-provenance-per-view' }
   );
   assert.throws(
     () => buildProvenanceDescription({
       views: [{ id: 'live', label: 'Live', fieldKey: 'leiden' }],
     }),
-    /incomplete/
+    { code: 'figure-provenance-incomplete' }
   );
 });
 
@@ -1354,7 +1332,6 @@ test('each panel counts its own selection instead of copying the active one', as
     highlightArray: Uint8Array.from([255, 255]),
     pageName: 'Page 1',
     totalCount: 2,
-    visibleCount: 2,
   };
 
   const svg = await (await renderFigureToSvgBlob({ payload })).text();
@@ -1365,21 +1342,21 @@ test('each panel counts its own selection instead of copying the active one', as
   // draw none carry no badge at all.
   assert.deepEqual(badges, ['2', '1']);
 
-  assert.equal(
-    countHighlightedVisiblePoints({
-      highlightArray: Uint8Array.from([255, 255]),
-      transparency: Uint8Array.from([1, 0]),
+  // A map computed on some of the cells gives the others no place: the panel does not draw them, so does not count them.
+  views[0].data.positions = Float32Array.from([NaN, NaN, NaN, 0.1, 0.1, 0]);
+  const partly = await (await renderFigureToSvgBlob({ payload })).text();
+  assert.deepEqual([...partly.matchAll(/>n = (\d+) selected<\/text>/g)].map(match => match[1]), ['1', '1']);
+
+  // Of five highlighted cells: one drawn, one without a place, one hidden by a filter, two left out by the level of detail.
+  assert.deepEqual(
+    highlightedCellsDrawn({
+      highlightArray: Uint8Array.from([255, 255, 255, 255, 255, 0]),
+      transparency: Uint8Array.from([1, 1, 0, 1, 1, 1]),
+      positions: Float32Array.from([0, 0, NaN, NaN, 0, 0, 0, 0, 0, 0, 0, 0]),
+      dimension: 2,
+      lodMembership: { indices: Uint32Array.from([0, 1, 2, 5]) },
     }),
-    1
-  );
-  assert.equal(
-    countHighlightedVisiblePoints({
-      highlightArray: Uint8Array.from([255, 255]),
-      transparency: Uint8Array.from([1, 1]),
-      lodMembership: { indices: Uint32Array.from([1]) },
-      drawOrder: null,
-    }),
-    1
+    { highlighted: 5, drawn: 1, unplaced: 1, hidden: 1 }
   );
   assert.equal(
     buildSelectionBadge({
@@ -1430,6 +1407,7 @@ test('every text a figure draws from the data is well-formed XML, the characters
     shown.data.centroidPositions = Float32Array.from([0, 0, 0]);
     shown.data.centroidColors = Uint8Array.from([0, 0, 0, 255]);
     shown.data.centroidLabelTexts = [hostile.centroid];
+    shown.data.centroidLabelCells = [1];
     return shown;
   };
   const figure = (views) => {
@@ -1437,7 +1415,7 @@ test('every text a figure draws from the data is well-formed XML, the characters
     Object.assign(payload.meta, { datasetName: hostile.dataset, datasetId: hostile.id, datasetUserPath: hostile.path });
     payload.title = hostile.title;
     Object.assign(payload.options, { title: hostile.title, xLabel: hostile.x, yLabel: hostile.y, fontFamily: hostile.font, showOrientation: true, emphasizeSelection: true });
-    payload.selection = { highlightArray: Uint8Array.from([255]), pageName: hostile.page, totalCount: 1, visibleCount: 1 };
+    payload.selection = { highlightArray: Uint8Array.from([255]), pageName: hostile.page, totalCount: 1 };
     return payload;
   };
   // One 3-D view (its orientation, centroid and selection badge), and a grid of a 2-D and a 3-D panel (the 2-D
@@ -1464,6 +1442,69 @@ test('every text a figure draws from the data is well-formed XML, the characters
     assert.equal(xmlText(svg.match(/<dc:source>([^<]*)<\/dc:source>/)?.[1] ?? ''), safe(hostile.dataset));
     assert.equal(svgProvenanceJson(svg).dataset.name, hostile.dataset);
   }
+});
+
+/** A view whose groups' names stand at the given places of its plot, from -1 to 1 across and up. */
+function namedView(groups, dimension = 2) {
+  const view = gridView({ id: 'live', label: 'Live', fieldKey: 'cell_type', fieldKind: 'category', legendModel: null, dimension });
+  Object.assign(view.data, {
+    centroidFlags: { labels: true, points: false },
+    centroidPositions: Float32Array.from(groups.flatMap(({ at }) => [...at, 0])),
+    centroidColors: Uint8Array.from(groups.flatMap(() => [0, 0, 0, 255])),
+    centroidLabelTexts: groups.map(({ name }) => name),
+    centroidLabelCells: groups.map(({ cells }) => cells),
+  });
+  return view;
+}
+
+test('names over groups near each other stand apart in a figure, one with room at its place, a line to the cells of one that stands away, and one without room is counted', async () => {
+  const groups = [
+    { name: 'MAIT cells', at: [0.1, 0.02], cells: 300 },
+    { name: 'Non-classical monocytes', at: [0.1, 0], cells: 900 },
+    { name: 'CD14 monocytes', at: [0.12, -0.01], cells: 800 },
+    { name: 'Regulatory T cells', at: [0.09, 0.01], cells: 100 },
+    { name: 'pDC', at: [-0.8, 0.8], cells: 10 },
+  ];
+  const payload = gridPayload([namedView(groups)]);
+  Object.assign(payload.options, { includeLegend: false, includeAxes: false });
+  const { plotRect } = computeFigureLayout(payload).single;
+  const placeOf = ({ at: [x, y] }) => ({ x: plotRect.x + ((x + 1) / 2) * plotRect.width, y: plotRect.y + ((1 - y) / 2) * plotRect.height });
+  const size = payload.options.centroidLabelFontSizePx;
+  const svg = await (await renderFigureToSvgBlob({ payload })).text();
+  // Each name is written twice in one place, its halo under it.
+  const drawn = new Map([...svg.matchAll(/<text x="([\d.]+)" y="([\d.]+)"[^>]*>([^<]*)<\/text>/g)].map(([, x, y, name]) => [name, { x: Number(x), y: Number(y) }]));
+  const boxes = groups.map(group => {
+    const { x, y } = drawn.get(group.name);
+    const half = estimateTextWidth(group.name, size) / 2;
+    return { ...group, x, y, left: x - half, right: x + half, top: y - size / 2, bottom: y + size / 2 };
+  });
+  for (const [index, box] of boxes.entries()) {
+    for (const other of boxes.slice(index + 1)) {
+      assert.ok(box.right <= other.left || other.right <= box.left || box.bottom <= other.top || other.bottom <= box.top, `${box.name} and ${other.name} apart`);
+    }
+  }
+  const alone = boxes.at(-1);
+  assert.ok(Math.hypot(alone.x - placeOf(alone).x, alone.y - placeOf(alone).y) < 0.02, `${alone.name} at its place`);
+  // A name whose box no longer reaches its cells has a line from them.
+  const lines = [...(svg.match(/<path d="(M[^"]*)" stroke="#[^"]*" stroke-width="[\d.]+" fill="none"\/>/)?.[1] ?? '').matchAll(/M([\d.]+) ([\d.]+)L/g)].map(([, x, y]) => ({ x: Number(x), y: Number(y) }));
+  const away = boxes.map(box => ({ ...box, place: placeOf(box) })).filter(({ place, top, bottom }) => place.y < top - size || place.y > bottom + size);
+  assert.ok(away.length > 0, 'a name stands away from its cells');
+  for (const { name, place } of away) assert.ok(lines.some(({ x, y }) => Math.hypot(x - place.x, y - place.y) < 0.02), `a line leads to the cells of ${name}`);
+
+  const crowd = gridPayload([namedView(Array.from({ length: 400 }, (_, index) => ({ name: `Cell type ${index}`, at: [0, 0], cells: 400 - index })))]);
+  const [{ centroidLabels: { labels, leftOut } }] = figurePlotsOf(crowd, computeFigureLayout(crowd), figureStyleOf(crowd));
+  assert.ok(leftOut > 0 && labels.length + leftOut === 400, `${labels.length} of 400 drawn, ${leftOut} left out`);
+  assert.equal(labels[0].text, 'Cell type 0', 'the largest group is named');
+
+  // The badge of a 3-D view's sides stands over the cells in a corner: the name of a group behind it stands beside it.
+  const orbited = gridPayload([namedView([{ name: 'Osteoclast', at: [0.6, 0.6], cells: 5 }], 3)]);
+  orbited.options.showOrientation = true;
+  const [plot] = figurePlotsOf(orbited, computeFigureLayout(orbited), figureStyleOf(orbited));
+  const [badge] = cornerBoxes(plot, orbited.options.fontSizePx);
+  const [{ x, y, text, line }] = plot.centroidLabels.labels;
+  const half = estimateTextWidth(text, size) / 2;
+  assert.ok(line.from.x > badge.left && line.from.y < badge.bottom, 'its cells are behind the badge');
+  assert.ok(x + half <= badge.left || y - size / 2 >= badge.bottom, `${text} at ${x}, ${y} beside the badge`);
 });
 
 test('a figure of a subsample says so: its cells, the dataset\'s, how they were chosen', async () => {
@@ -1493,11 +1534,11 @@ test('a figure of a subsample says so: its cells, the dataset\'s, how they were 
   assert.equal(svgProvenanceJson(whole).dataset.cells, null);
   assert.doesNotMatch(svgDescription(whole), /Cells:/);
   payload.meta.datasetCells = { open: 5, of: 5, method: 'uniform, seed 0', digest: 'x' };
-  await assert.rejects(renderFigureToSvgBlob({ payload }), /describe a subsample/);
+  await assert.rejects(renderFigureToSvgBlob({ payload }), { code: 'figure-provenance-subsample' });
 });
 
 test('a color bar of the colormaps\' bare stops is drawn, and a gene sample\'s note wraps within the bar', () => {
-  // `getCssStopsForColormap` gives bare colors (no positions), spaces inside.
+  // A legend's stops are bare colors (no positions), spaces inside.
   const model = { ...geneModel(['rgb(68, 1, 84)', 'rgb(33, 145, 140)', 'rgb(253, 231, 37)']), geneSample: { cells: 1_759, of: 2_282_447 }, zeroGray: { enabled: true, applies: true, drawn: true } };
   const narrow = { x: 0, y: 0, width: 220, height: 160 };
   const { svg, defs } = svgLegend({ legendRect: narrow, fieldKey: 'G', model });
@@ -1508,4 +1549,59 @@ test('a color bar of the colormaps\' bare stops is drawn, and a gene sample\'s n
   const lines = svgTexts(svg).slice(3);
   assert.ok(lines.length > 1, 'the note wraps');
   assert.equal(lines.join(' '), 'Gene read for 1,759 of 2,282,447 cells. Faded: not read · gray: 0', 'and nothing of it is cut');
+});
+
+test('a PNG\'s color bar is filled one column of pixels at a time in the color map\'s own colors, never by a gradient an engine may dither', () => {
+  const stops = [[68, 1, 84], [33, 145, 140], [253, 231, 37]];
+  const model = geneModel(stops.map(stop => `rgb(${stop.join(', ')})`));
+  const legendRect = { x: 0, y: 0, width: 220, height: 160 };
+  const { ctx, record } = recordingContext();
+  const legendPlan = planIn(legendRect, 'G', model);
+  drawCanvasLegend({ ctx, legendRect, legendPlan, model });
+  // Its outline is drawn over it: the rectangle the columns fill, in device pixels.
+  const outline = record.strokedRects.find(({ w }) => w === legendPlan.barWidth);
+  const [left, right] = [outline.x, outline.x + outline.w].map(x => x * 3.125 + 0.4);
+  const columns = record.filledRects.filter(({ h }) => h === outline.h * 3.125);
+  assert.equal(columns.length, Math.ceil(right) - Math.floor(left), 'one fill a column');
+  assert.equal(columns[0].x, left);
+  columns.forEach(({ x, w }, index) => {
+    const end = index + 1 < columns.length ? columns[index + 1].x : right;
+    assert.ok(Math.abs(x + w - end) < 1e-9, `column ${index} ends where the next begins`);
+    assert.ok(index === 0 || Number.isInteger(x), `column ${index} begins at a pixel`);
+  });
+  for (const { x, style } of columns) {
+    const at = 2 * Math.min(1, Math.max(0, (Math.floor(x) + 0.5 - left) / (right - left)));
+    const [below, above] = [stops[Math.floor(at)], stops[Math.min(2, Math.floor(at) + 1)]];
+    assert.equal(style, `rgb(${below.map((channel, index) => Math.round(channel + (above[index] - channel) * (at % 1))).join(', ')})`);
+  }
+});
+
+test('each panel names its representation: axes by its components until the person types a title, titles when the panels differ', async () => {
+  // A UMAP seen flat beside PCA's components 1 and 3: the Axis labels boxes
+  // start empty, and each panel names its own embedding's components.
+  const flat = (id, label, embedding) => {
+    const view = gridView({ id, label, fieldKey: null, fieldKind: null, legendModel: null, dimension: 2 });
+    return { ...view, cameraState: gridCameraState('planar'), scientificState: { ...view.scientificState, embedding } };
+  };
+  const views = [
+    flat('live', 'View 1', { name: 'UMAP', components: ['UMAP 1', 'UMAP 2'] }),
+    flat('pca', 'View 2', { name: 'PCA 1,3', components: ['PC 1', 'PC 3'] }),
+  ];
+  const payload = gridPayload(views);
+  payload.options.xLabel = '';
+  payload.options.yLabel = '';
+  const titles = pane => pane.axes.texts.filter(text => /[A-Za-z]/.test(text.text)).map(text => text.text);
+  const { grid } = computeFigureLayout(payload);
+  assert.deepEqual(grid.panes.map(titles), [['UMAP 1', 'UMAP 2'], ['PC 1', 'PC 3']]);
+  const svgOwn = svgTexts(await (await renderFigureToSvgBlob({ payload })).text());
+  for (const title of ['UMAP 1', 'UMAP 2', 'PC 1', 'PC 3']) assert.ok(svgOwn.includes(title), `the SVG titles an axis "${title}"`);
+  // Panels of different representations each name theirs in the title.
+  assert.ok(svgOwn.includes('A. UMAP 2D · View 1') && svgOwn.includes('B. PCA 1,3 2D · View 2'), svgOwn.join(' | '));
+  const same = gridPayload([views[0], flat('kept', 'View 2', { name: 'UMAP', components: ['UMAP 1', 'UMAP 2'] })]);
+  const sameTexts = svgTexts(await (await renderFigureToSvgBlob({ payload: same })).text());
+  assert.ok(sameTexts.includes('A. View 1') && sameTexts.includes('B. View 2'), 'one representation: the axes name it');
+
+  // A typed title is every panel's; the box left empty still follows each view.
+  payload.options.xLabel = 'Dim 1';
+  assert.deepEqual(computeFigureLayout(payload).grid.panes.map(titles), [['Dim 1', 'UMAP 2'], ['Dim 1', 'PC 3']]);
 });

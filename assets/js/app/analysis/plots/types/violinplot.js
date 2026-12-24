@@ -4,14 +4,21 @@
  * Displays distribution of continuous values using kernel density estimation,
  * providing a richer view of the data distribution than box plots.
  * Refactored to use PlotFactory for reduced code duplication.
+ *
+ * Several violins may stand at one name, in series
+ * (`PlotFactory.createDistributionTraces`): two as the halves of one violin,
+ * more side by side.
  */
 
-import { PlotFactory, PlotRegistry } from '../plot-factory.js';
+import { PlotFactory } from '../plot-factory.js';
+import { PlotRegistry } from '../../shared/plot-registry-utils.js';
 import { adoptFiniteNumbers, finiteNumbers } from '../../shared/number-utils.js';
-import { finishEachInSlices, finishSteps } from '../../shared/concurrency-utils.js';
+import { evenRanges, finishEachInSlices, finishSteps } from '../../shared/concurrency-utils.js';
 import { plotlyViolinDensitySteps, plotlyViolinSteps } from '../plotly-violin-density.js';
 import { getComputeManager } from '../../operations/compute-manager.js';
 import { OperationType } from '../../operations/operations.js';
+import { BRACKET_DEFAULTS, BRACKET_OPTIONS, GROUP_GAP, bracketed } from '../sample-brackets.js';
+import { AXES_BY_ORIENTATION } from '../../shared/plot-name-options.js';
 
 /**
  * Finite values from which a page's violin is planned (its box calc, grid and
@@ -123,17 +130,16 @@ function violinInputFor(pageValues) {
  */
 async function gridOnWorkers({ kernel, grid }, manager, signal) {
   const workers = manager.getStatus().worker.stats?.poolSize ?? 1;
-  const slices = Math.max(1, Math.min(workers, grid.count));
-  const size = Math.ceil(grid.count / slices);
-  const parts = await Promise.all(Array.from({ length: slices }, (_, index) => manager.execute(
+  const ranges = evenRanges(grid.count, workers);
+  const parts = await Promise.all(ranges.map(([from, to]) => manager.execute(
     OperationType.COMPUTE_VIOLIN_DENSITY,
-    { kernel, grid, from: index * size, to: Math.min(grid.count, (index + 1) * size) },
+    { kernel, grid, from, to },
     { transfer: false, signal }
   )));
   const density = { t: new Float64Array(grid.count), v: new Float64Array(grid.count) };
   parts.forEach((part, index) => {
-    density.t.set(part.t, index * size);
-    density.v.set(part.v, index * size);
+    density.t.set(part.t, ranges[index][0]);
+    density.v.set(part.v, ranges[index][0]);
   });
   return density;
 }
@@ -199,20 +205,27 @@ const violinplotDefinition = {
   name: 'Violin plot',
   description: 'Compare value distributions with density visualization',
   supportedTypes: ['continuous'],
-  // What one mark stands for (`plot-picture.js` `marksOf`): its points and the ends of its shape are single cells' values.
+  // What one mark stands for (`plot-picture.js` `marksOf`): its points and the ends of its shape are single cells' values, unless each is a sample's.
   marks: 'cells',
+  // The parts a group is split into stand side by side, each in its own color (`PlotFactory.createDistributionTraces`).
+  drawsSeries: true,
   supportedLayouts: ['side-by-side', 'grouped', 'overlay'],
+
+  // What a person can write of its axes (`plot-name-options.js`).
+  axes: AXES_BY_ORIENTATION,
+  ...bracketed('violin'),
 
   defaultOptions: {
     orientation: 'vertical',
     showBox: true,
     showMeanLine: false,
-    showPoints: 'none',
+    showPoints: 'auto',
     side: 'both',
     logScale: false,
     showGrid: true,
     markerSize: 3,
-    violinWidth: 80
+    violinWidth: 80,
+    ...BRACKET_DEFAULTS
   },
 
   optionSchema: {
@@ -246,6 +259,7 @@ const violinplotDefinition = {
       type: 'select',
       label: 'Points',
       options: [
+        { value: 'auto', label: 'Auto' },
         { value: 'none', label: 'None' },
         { value: 'outliers', label: 'Outliers' },
         { value: 'all', label: 'All' }
@@ -260,16 +274,19 @@ const violinplotDefinition = {
       showWhen: (opts) => opts.showPoints !== 'none'
     },
     logScale: { type: 'checkbox', label: 'Log scale' },
-    showGrid: { type: 'checkbox', label: 'Grid lines' }
+    showGrid: { type: 'checkbox', label: 'Grid lines' },
+    ...BRACKET_OPTIONS
   },
 
   buildTraces(pageData, options, layoutEngine) {
-    return PlotFactory.createTraces({
+    return PlotFactory.createDistributionTraces({
       pageData,
       options,
       layoutEngine,
+      asHalves: true,
       filterNumeric: true,
-      minValues: 2, // Need at least 2 points for violin
+      // Two cells have a violin at least; a group's only sample is drawn all the same, as its point.
+      minValues: pageData.some(pd => pd.samples !== undefined) ? 1 : 2,
       traceBuilder: (pd, color, i, opts) => {
         const { calc, kde } = violinInputFor(pageData[i].values);
         return PlotFactory.buildDistributionTrace({ type: 'violin', pd, color, options: opts, boxCalc: calc, kde });
@@ -280,8 +297,8 @@ const violinplotDefinition = {
   buildLayout(pageData, options) {
     const layout = PlotFactory.createLayout({ pageData, options });
     PlotFactory.configureDistributionAxes(layout, { pageData, options });
-    layout.violinmode = 'overlay';
-    layout.violingap = 0.1;
+    layout.violinmode = PlotFactory.seriesOf(pageData).length > 2 ? 'group' : 'overlay';
+    layout.violingap = GROUP_GAP.violin;
     layout.violingroupgap = 0.2;
     return layout;
   },
@@ -293,11 +310,6 @@ const violinplotDefinition = {
   async render(pageData, options, container, layoutEngine, run = {}) {
     await ensureViolinInputs(pageData, run.signal ?? null);
     return PlotFactory.render({ definition: this, pageData, options, container, layoutEngine });
-  },
-
-  async update(figure, pageData, options, layoutEngine) {
-    await ensureViolinInputs(pageData);
-    return PlotFactory.update({ definition: this, figure, pageData, options, layoutEngine });
   },
 
   exportCSV(pageData, options) {

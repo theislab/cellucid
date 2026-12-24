@@ -59,7 +59,7 @@ export async function readObjectHeader(file, address, signal = null, onFirstBloc
     const cursor = file.cursor(prefix, address, what);
     cursor.skip(4);
     const version = cursor.u8();
-    if (version !== 2) throw cursor.error(`object header version ${version} is unknown`);
+    if (version !== 2) throw cursor.error('hdf5-version-unknown', `object header version ${version} is unknown`);
     const flags = cursor.u8();
     if (flags & 0x20) cursor.skip(16);
     if (flags & 0x10) cursor.skip(4);
@@ -75,7 +75,7 @@ export async function readObjectHeader(file, address, signal = null, onFirstBloc
     const cursor = file.cursor(prefix, address, what);
     const version = cursor.u8();
     if (version !== 1) {
-      throw cursor.error(`expected an object header (version 1, or the signature "OHDR"), found version byte ${version}`);
+      throw cursor.error('hdf5-object-header-start', `expected an object header (version 1, or the signature "OHDR"), found version byte ${version}`);
     }
     cursor.skip(1);
     cursor.u16(); // number of messages, continuation messages included
@@ -97,7 +97,7 @@ export async function readObjectHeader(file, address, signal = null, onFirstBloc
     const batch = continuations.splice(0);
     for (const block of batch) {
       if (seen.has(block.address)) {
-        throw formatError(what, file.absolute(address), 'its continuation blocks form a loop');
+        throw formatError('hdf5-structure-loop', what, file.absolute(address), 'its continuation blocks form a loop');
       }
       seen.add(block.address);
     }
@@ -143,7 +143,7 @@ function parseMessages(file, header, bytes, blockAddress, start, end, version2, 
     }
     const dataStart = position + prefixSize;
     if (dataStart + size > end) {
-      throw formatError(what, file.absolute(blockAddress) + position,
+      throw formatError('hdf5-message-past-block', what, file.absolute(blockAddress) + position,
         `message type ${type} of ${formatCountOf(size, 'byte')} runs past the end of its ${end - start}-byte header block`);
     }
     const data = bytes.subarray(dataStart, dataStart + size);

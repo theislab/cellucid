@@ -30,9 +30,10 @@
  * - `{$: 'labels', labels: string[], codes}`: an array of strings that repeat,
  *   as its distinct strings and one code per element.
  * - `{$: 'records', length, keys, present, columns}`: an array of plain
- *   objects stored column by column. `keys` lists every key in first-use
- *   order; `present[k]` is null when every record has key k, else a Uint8Array
- *   flag per record; `columns[k]` is the encoded list of the values present.
+ *   objects stored column by column. `keys` lists every key in an order each
+ *   record's own keys follow; `present[k]` is null when every record has key
+ *   k, else a Uint8Array flag per record; `columns[k]` is the encoded list of
+ *   the values present.
  * - `{$: 'array', items}`: any other array.
  * - `{$: 'object', keys, values, nullPrototype}`: a plain object, as parallel
  *   lists, so keys such as "__proto__" or "$" stay ordinary data.
@@ -48,6 +49,7 @@
 import { isPlainRecord } from '../../../utils/exact-record.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { isTypedArray } from '../../../utils/large-arrays.js';
+import { ContractError } from '../../../utils/errors.js';
 
 
 const NATIVE_TYPED_ARRAYS = new Map([
@@ -117,7 +119,7 @@ export function encodeAnalysisResult(value, label = 'Analysis result') {
       return special === null ? node : { $: 'number', value: special };
     }
     if (typeof node !== 'object') {
-      throw new TypeError(`${path} is a ${typeof node}, which a result cannot hold`);
+      throw new ContractError('result-value-type', `${path} is a ${typeof node}, which a result cannot hold`);
     }
     if (ids.has(node)) return { $: 'ref', id: ids.get(node) };
     if (isTypedArray(node)) {
@@ -128,7 +130,7 @@ export function encodeAnalysisResult(value, label = 'Analysis result') {
       }
       const widened = WIDENED_TYPED_ARRAYS.get(type);
       if (widened === undefined) {
-        throw new TypeError(`${path} is a ${type}, which a result cannot hold`);
+        throw new ContractError('result-object-type', `${path} is a ${type}, which a result cannot hold`);
       }
       return { $: 'typed', type, values: widened[1].from(node) };
     }
@@ -137,14 +139,14 @@ export function encodeAnalysisResult(value, label = 'Analysis result') {
       return encodeList(node, path);
     }
     if (!isPlainRecord(node)) {
-      throw new TypeError(
+      throw new ContractError('result-object-not-plain',
         `${path} is a ${node?.constructor?.name ?? 'non-plain object'}, which a result cannot hold`
       );
     }
     register(node);
     const keys = Object.keys(node);
     if (Object.getOwnPropertySymbols(node).length > 0) {
-      throw new TypeError(`${path} has symbol keys, which a result cannot hold`);
+      throw new ContractError('result-symbol-keys', `${path} has symbol keys, which a result cannot hold`);
     }
     return {
       $: 'object',
@@ -155,11 +157,14 @@ export function encodeAnalysisResult(value, label = 'Analysis result') {
   }
 
   // Records are stored by column when every element is a plain object met
-  // for the first time and each one's keys follow one shared order.
+  // for the first time and each one's keys follow one shared order. A key the
+  // records before lack is placed before the next key of its own record they
+  // have (an untested gene's `error`, before the corrected p-value every gene
+  // has), else last.
   function recordLayout(list) {
     if (list.length === 0) return null;
     const keys = [];
-    const position = new Map();
+    const known = new Set();
     const seen = new Set();
     for (const item of list) {
       if (
@@ -171,13 +176,14 @@ export function encodeAnalysisResult(value, label = 'Analysis result') {
         return null;
       }
       seen.add(item);
-      for (const key of Object.keys(item)) {
-        if (!position.has(key)) {
-          position.set(key, keys.length);
-          keys.push(key);
-        }
+      const own = Object.keys(item);
+      for (let i = own.length - 1; i >= 0; i--) {
+        if (known.has(own[i])) continue;
+        known.add(own[i]);
+        keys.splice(i + 1 < own.length ? keys.indexOf(own[i + 1]) : keys.length, 0, own[i]);
       }
     }
+    const position = new Map(keys.map((key, at) => [key, at]));
     for (const item of list) {
       let last = -1;
       for (const key of Object.keys(item)) {
@@ -248,7 +254,7 @@ export function decodeAnalysisResult(encoded, label = 'Analysis result') {
   const nodes = [];
 
   function fail(path, what) {
-    throw new TypeError(`${path} ${what}`);
+    throw new ContractError('result-encoded-value', `${path} ${what}`);
   }
 
   function requireTag(node, path, keys) {
@@ -412,6 +418,63 @@ export function decodeAnalysisResult(encoded, label = 'Analysis result') {
   }
 
   return decodeNode(encoded, label);
+}
+
+/**
+ * What an encoded result says beside its arrays: the value
+ * `decodeAnalysisResult` gives, with null for every typed array and every
+ * list kept as one (numbers, repeated labels), and without a key only some
+ * records of a list have. It reads no array, so it serves a value's shape
+ * (`app/history/value-pool.js`): the names in a result, wherever its numbers
+ * are. Values are numbered as `decodeAnalysisResult` numbers them.
+ *
+ * @param {unknown} encoded - A value `decodeAnalysisResult` takes, or its shape
+ * @returns {any}
+ */
+export function decodeResultWords(encoded) {
+  const nodes = [];
+
+  function node(value) {
+    if (value === null || typeof value !== 'object') return value;
+    switch (value.$) {
+      case 'undefined': return undefined;
+      case 'number': return SPECIAL_NUMBERS.get(value.value);
+      case 'ref': return nodes[value.id];
+      case 'typed':
+        nodes.push(null);
+        return null;
+      case 'object': {
+        const out = value.nullPrototype ? Object.create(null) : {};
+        nodes.push(out);
+        value.keys.forEach((key, at) => defineData(out, key, node(value.values[at])));
+        return out;
+      }
+      default: {
+        const out = [];
+        const at = nodes.push(out) - 1;
+        const items = list(value);
+        if (items === null) nodes[at] = null;
+        else for (const item of items) out.push(item);
+        return nodes[at];
+      }
+    }
+  }
+
+  /** The elements of a list node, or null of one kept as an array; the list itself is numbered by its caller, a column of records is not. */
+  function list(value) {
+    if (value.$ === 'array') return value.items.map(node);
+    if (value.$ !== 'records') return null;
+    const records = Array.from({ length: value.length }, () => ({}));
+    for (const record of records) nodes.push(record);
+    value.keys.forEach((key, k) => {
+      const items = list(value.columns[k]);
+      if (value.present[k] !== null) return;
+      records.forEach((record, at) => defineData(record, key, items === null ? null : items[at]));
+    });
+    return records;
+  }
+
+  return node(encoded);
 }
 
 /**

@@ -336,7 +336,7 @@
   --community-annotation-nav-btn-width: 76px;
   width: min(520px, 96vw);
   min-width: min(360px, 96vw);
-  max-height: min(84vh, 900px);
+  max-height: min(84dvh, 900px, 100%);
   overflow: clip;
   background: var(--color-surface-elevated);
   border: var(--border-default);
@@ -356,15 +356,7 @@
 .community-annotation-secondary-modal {
   width: min(700px, 96vw);
   min-width: min(420px, 96vw);
-  max-height: min(86vh, 960px);
-}
-
-/* The header band and title are the shared dialog chrome (_modals.css). */
-.community-annotation-modal-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: var(--space-2);
+  max-height: min(86dvh, 960px, 100%);
 }
 
 .community-annotation-modal-body {
@@ -638,7 +630,6 @@
   border-top: var(--border-width-1) solid var(--color-border-subtle);
 }
 
-.community-annotation-modal-close,
 .community-annotation-wizard-prev,
 .community-annotation-wizard-next {
   width: var(--community-annotation-nav-btn-width);
@@ -1167,6 +1158,13 @@ button.community-annotation-suggest-item:focus-visible {
 .community-annotation-label-row > .obs-select {
   flex: 1;
   min-width: 0;
+}
+
+/* A button for each prediction of the dataset, above the label it can fill in for every category. */
+.community-annotation-predicted {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
 }
 
 /* The three search buttons share one width (that of the longest label,

@@ -97,13 +97,13 @@ async function storageKeeping(t, count) {
   const computed = [];
   for (let result = 0; result < 5; result++) {
     const id = String(result).repeat(64);
-    const claim = await store.claim(id);
+    const claim = await store.claim(id, '');
     const rows = result === 4 ? 200_000 : CELLS;
     const element = result === 4
       ? await store.put(claim.write, { slot: 'uns', key: 'big', role: 'intermediate', value: { values: { $array: new Float64Array(rows) } } })
       : await store.put(claim.write, { slot: 'obs', key: `computed_${result}`, role: 'final', column: { kind: 'numbers', values: Float32Array.from({ length: rows }, (_, i) => i + result) } });
     await store.finish(claim.write, { recipe: { result }, method: 'bounds' });
-    computed.push({ id, scope: { digest: null }, elements: [{ slot: element.slot, key: element.key, modality: null, about: element.about }] });
+    computed.push({ id, code: '', scope: { digest: null }, elements: [{ slot: element.slot, key: element.key, modality: null, about: element.about }] });
   }
   await store.close();
   // A later visit: the page and its workers anew, the same storage.

@@ -104,7 +104,7 @@ async function cancelOneOfTwo(read, selection, expected, held, reads) {
   const b = read(selection, { signal: new AbortController().signal });
   await turns();
   first.abort(cancelled());
-  await assert.rejects(a, error => error.message === 'cancelled', 'the cancelled read gets its own reason');
+  await assert.rejects(a, error => error === first.signal.reason, 'the cancelled read gets its own reason');
   held.open();
   assert.deepEqual(Array.from(await b), expected, 'the other read gets its values, not the AbortError');
   const once = reads.slice();
@@ -140,7 +140,7 @@ test('Zarr: a chunk shared by two reads is decoded once, and cancelling one neve
     const lone = x.read(selection, { signal: alone.signal });
     await turns();
     alone.abort(cancelled());
-    await assert.rejects(lone, error => error.message === 'cancelled');
+    await assert.rejects(lone, error => error === alone.signal.reason);
     held.open();
     assert.deepEqual(Array.from(await x.read(selection)), expected, `${name}: read anew after the work every read left`);
   }
@@ -180,7 +180,7 @@ test('HDF5: chunk index leaves, chunk groups and the chunk table shared by two r
     const lone = node.read([[12000, 14000]], { signal: alone.signal });
     await turns();
     alone.abort(cancelled());
-    await assert.rejects(lone, error => error.message === 'cancelled');
+    await assert.rejects(lone, error => error === alone.signal.reason);
     held.open();
     assert.deepEqual(Array.from(await node.read([[12000, 14000]])), Array.from(await reference.get(name).read([[12000, 14000]])),
       `${name}: read anew after the work every read left`);
@@ -210,7 +210,7 @@ test('a web host: ranges merged into one request serve the reads left when one i
   await turns();
   assert.equal(requests, 1, 'one request for both reads');
   first.abort(cancelled());
-  await assert.rejects(a, error => error.message === 'cancelled');
+  await assert.rejects(a, error => error === first.signal.reason);
   held.open();
   assert.deepEqual(Array.from((await b)[0]), Array.from(body.subarray(120, 220)));
   assert.equal(requests, 1);
@@ -235,7 +235,7 @@ test('the byte reader: a request merged for two reads goes on for the one left',
   const b = reader.read(1000, 100, { signal: new AbortController().signal });
   await turns();
   first.abort(cancelled());
-  await assert.rejects(a, error => error.message === 'cancelled');
+  await assert.rejects(a, error => error === first.signal.reason);
   held.open();
   assert.deepEqual(Array.from(await b), Array.from(bytes.subarray(1000, 1100)));
   assert.equal(requests, 1, 'one request, not asked again');
@@ -375,7 +375,7 @@ test('the AnnData reader: work later reads wait for is shared, and cancelling on
     await turns();
     assert.ok(held.waiting() > 0, `${what}: the shared work waits at the store`);
     first.abort(cancelled());
-    await assert.rejects(a, error => error.message === 'cancelled', `${what}: the cancelled read gets its own reason`);
+    await assert.rejects(a, error => error === first.signal.reason, `${what}: the cancelled read gets its own reason`);
     held.open();
     expected(await b, `${what}: the other read is answered, not failed with the first's cancellation`);
   };
@@ -405,7 +405,7 @@ test('the AnnData reader: work later reads wait for is shared, and cancelling on
     await turns();
     assert.ok(held.waiting() > 0);
     alone.abort(cancelled());
-    await assert.rejects(lone, error => error.message === 'cancelled');
+    await assert.rejects(lone, error => error === alone.signal.reason);
     await turns();
     assert.equal(held.waiting(), 0, 'the work every read left stopped');
     held.open();
@@ -458,7 +458,7 @@ test('the AnnData reader: work later reads wait for is shared, and cancelling on
     const a = reader._matrixRows(X, first.signal);
     await turns();
     first.abort(cancelled());
-    await assert.rejects(a, error => error.message === 'cancelled');
+    await assert.rejects(a, error => error === first.signal.reason);
     // The open the cancelled read left goes on, and the next read takes it.
     held.open();
     await turns(20);
@@ -480,7 +480,7 @@ test('the AnnData reader: work later reads wait for is shared, and cancelling on
     // Alone, cancelled: its one chunk read stops; the next ask reads it again.
     const other = await heldReader(tree, chunkOf('X/data'));
     const alone = new AbortController();
-    const lone = assert.rejects(other.reader.probeMapping({ signal: alone.signal }), error => error.message === 'cancelled');
+    const lone = assert.rejects(other.reader.probeMapping({ signal: alone.signal }), error => error === alone.signal.reason);
     await turns();
     assert.equal(other.held.waiting(), 1);
     alone.abort(cancelled());

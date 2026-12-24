@@ -41,12 +41,12 @@ test('a link opening at startup is shown over the empty viewer, and Cancel start
 
   await overlay.getByRole('button', { name: 'Cancel' }).click();
   // The opening's panel is gone, and with no dataset shown the empty viewer
-  // says so in its place a quarter of a second later (`drawEmpty`,
+  // offers the ways to open one a quarter of a second later (`drawEmpty`,
   // `EMPTY_AFTER_MS`). The moment between the two, the overlay hidden, is not
   // waited for: a slow runner looks after it has passed (Windows Chromium).
   await expect(overlay.getByRole('button', { name: 'Cancel' })).toHaveCount(0);
-  await expect(page.locator('.opening-overlay[data-state="empty"] .opening-title')).toHaveText('No dataset open');
-  await expect(overlay.getByRole('button', { name: 'Show Open data' })).toBeVisible();
+  await expect(page.locator('.opening-overlay[data-state="empty"] .start-open-file')).toBeVisible();
+  await expect(overlay.locator('.opening-title')).toBeHidden();
   await expect(
     page.locator('#notification-center .notification-info').filter({ hasText: `Opening ${FIXTURE} was canceled.` }),
   ).toHaveCount(1);
@@ -80,9 +80,21 @@ test('a file opened while a dataset is shown is a notification with Cancel, clos
   expect(running.every(entry => entry.cancel)).toBe(true);
   expect(seen.some(entry => entry.type === 'error')).toBe(false);
   await expect(page.locator('#notification-center .notification-success').filter({ hasText: /Opened .+: 120 cells/ })).toHaveCount(1);
+  // Once open, its card is titled by what opened, and says no more that it is opening.
+  await expect(page.locator('#notification-center .notification-success .job-card-title')).toHaveText('current-ui-smoke.zarr.zip');
+  await expect(page.locator('#notification-center .notification-success .job-card-line')).toHaveText(/^Opened in /);
   // The overlay is for the empty viewer only.
   await expect(page.locator('.opening-overlay')).toBeHidden();
   await expect(page.locator('#dataset-cells')).toHaveText('120');
+
+  await test.step('a catalog of several is only listed over the dataset shown, and its card says so', async () => {
+    await page.locator('#data-address').fill(`${SAMPLE_ORIGIN}/tests/browser/fixtures/demo-catalog/`);
+    await page.locator('#data-address-open-btn').click();
+    const listed = page.locator('#notification-center .notification-success').filter({ hasText: 'Choose one from the dataset list.' });
+    await expect(listed.locator('.job-card-line')).toHaveText(/^\d datasets listed\. Choose one\.$/);
+    await expect(page.locator('#dataset-cells')).toHaveText('120');
+    await page.locator('#data-link-disconnect-btn').click();
+  });
 
   await test.step('a refused file\'s card goes when the next opening begins, so it never reads as the dataset shown failing', async () => {
     // The card of the opening above is closed, so the one counted below is the next opening's.

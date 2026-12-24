@@ -4,8 +4,8 @@
  * A figure is laid out in figure pixels: 1/96 inch, the CSS pixel, so a
  * layout length is a physical length (`app/ui/modules/figure-export/utils/layout.js`). The person sets
  * the figure's width physically (millimetres, or a journal's column) and the
- * figure fills it, at its own height (each plot keeps its view's or its
- * frame's shape); text is set in points (1/72 inch) and keeps its printed size
+ * figure fills it, at the height set or at its own (each plot keeps its
+ * view's or its frame's shape); text is set in points (1/72 inch) and keeps its printed size
  * at any width or resolution. Every output is that one size:
  *
  * - a PNG at D dpi is the figure at D / 96 device pixels a figure pixel, and
@@ -23,8 +23,10 @@
  * @module app/exports/figure/figure-size
  */
 
+import { CENTROID_LABEL_PX } from '../../../rendering/centroid-labels.js';
+
 /** Figure pixels an inch: the CSS pixel. */
-const FIGURE_PX_PER_INCH = 96;
+export const FIGURE_PX_PER_INCH = 96;
 const MM_PER_INCH = 25.4;
 const PT_PER_INCH = 72;
 
@@ -53,7 +55,8 @@ export const FIGURE_WIDTH_PRESET_LABELS = Object.freeze({
 
 /**
  * The text sizes (points) Auto text sets: what journals ask of figure text
- * (5–8 pt at print size: Nature, Cell, Science), the same at any width.
+ * (5–8 pt at print size: Nature, Cell, Science), the same at any width. The
+ * category labels' is for the size the page opens with (`figureLabelPt`).
  */
 export const FIGURE_STANDARD_TEXT_PT = Object.freeze({
   base: 7,
@@ -64,9 +67,31 @@ export const FIGURE_STANDARD_TEXT_PT = Object.freeze({
   centroidLabel: 6,
 });
 
-/** Figure pixels of a length in millimetres. */
-function figurePxOfMm(mm) {
-  return (mm / MM_PER_INCH) * FIGURE_PX_PER_INCH;
+/**
+ * The category labels' size in a figure while Auto text sets it: they are as
+ * much larger or smaller than the standard as the labels on the plot are than
+ * theirs, in half points (the step a text size has).
+ *
+ * @param {number} px - the size on the plot (`viewer.getCentroidLabelSize`)
+ * @returns {number} points
+ */
+export function figureLabelPt(px) {
+  return Math.round((FIGURE_STANDARD_TEXT_PT.centroidLabel * px * 2) / CENTROID_LABEL_PX.standard) / 2;
+}
+
+/**
+ * A figure's side in millimetres (its width, or a plot file's height) in
+ * whole figure pixels: what its layout fills (to half a figure pixel,
+ * 0.13 mm).
+ *
+ * @param {number} mm
+ * @returns {number}
+ */
+export function figurePxOfMm(mm) {
+  if (!(Number.isFinite(mm) && mm > 0)) {
+    throw Object.assign(new RangeError('A figure\'s side is a positive number of millimetres.'), { code: 'figure-side' });
+  }
+  return Math.max(1, Math.round((mm / MM_PER_INCH) * FIGURE_PX_PER_INCH));
 }
 
 /** Millimetres of a length in figure pixels. */
@@ -77,25 +102,6 @@ export function mmOfFigurePx(px) {
 /** Figure pixels of a text size in points. */
 export function figurePxOfPt(pt) {
   return (pt / PT_PER_INCH) * FIGURE_PX_PER_INCH;
-}
-
-/** Points of a text size in figure pixels. */
-export function ptOfFigurePx(px) {
-  return (px / FIGURE_PX_PER_INCH) * PT_PER_INCH;
-}
-
-/**
- * The figure's width in whole figure pixels: what the layout fills (to half a
- * figure pixel, 0.13 mm).
- *
- * @param {number} widthMm
- * @returns {number}
- */
-export function figureWidthPxOf(widthMm) {
-  if (!(Number.isFinite(widthMm) && widthMm > 0)) {
-    throw new RangeError('A figure width is a positive number of millimetres.');
-  }
-  return Math.max(1, Math.round(figurePxOfMm(widthMm)));
 }
 
 /** The device pixels of a figure length drawn at `dpi` (a PNG's). */

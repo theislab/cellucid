@@ -46,26 +46,27 @@ const METHOD_PARAMETERS = Object.freeze({
 });
 
 
-function refuse(message) {
+/** What a link's subsample breaks: `code` names the rule. */
+function refuse(code, message) {
   // Said after "The link's cell subsample was left out:" (`main.js`): the
-  // reason alone, never its own prefix again (R9F: the prefix said twice).
-  return new Error(message);
+  // reason alone, never that prefix again.
+  return Object.assign(new Error(message), { code });
 }
 
 function one(params, name) {
   const values = params.getAll(name);
   if (values.length === 0) return null;
-  if (values.length > 1) throw refuse(`"${name}" is given ${formatCountOf(values.length, 'time')}.`);
+  if (values.length > 1) throw refuse('subsample-link-parameter-twice', `"${name}" is given ${formatCountOf(values.length, 'time')}.`);
   const value = values[0];
-  if (value === '' || value !== value.trim()) throw refuse(`"${name}" must have a value.`);
+  if (value === '' || value !== value.trim()) throw refuse('subsample-link-parameter-empty', `"${name}" must have a value.`);
   return value;
 }
 
 function wholeNumber(value, name, minimum) {
-  if (!/^\d+$/.test(value)) throw refuse(`"${name}" must be a whole number; got "${value}".`);
+  if (!/^\d+$/.test(value)) throw refuse('subsample-link-whole-number', `"${name}" must be a whole number; got "${value}".`);
   const number = Number(value);
   if (!Number.isSafeInteger(number) || number < minimum || number > 0xffffffff) {
-    throw refuse(`"${name}" must be a whole number from ${minimum} to 4294967295; got "${value}".`);
+    throw refuse('subsample-link-whole-number-range', `"${name}" must be a whole number from ${minimum} to 4294967295; got "${value}".`);
   }
   return number;
 }
@@ -81,34 +82,34 @@ export function parseSubsampleUrlParameters(params) {
   const present = SUBSAMPLE_URL_PARAMETERS.filter(name => params.has(name));
   if (present.length === 0) return null;
   const cells = one(params, 'cells');
-  if (cells === null) throw refuse(`"${present[0]}" needs "cells" (a share such as 10%, or a count).`);
+  if (cells === null) throw refuse('subsample-link-needs-cells', `"${present[0]}" needs "cells" (a share such as 10%, or a count).`);
   let size;
   const share = /^(\d+(?:\.\d+)?)%$/.exec(cells);
   if (share !== null) {
     const percent = Number(share[1]);
-    if (!(percent > 0 && percent <= 100)) throw refuse(`"cells" must be a share above 0% and at most 100%; got "${cells}".`);
+    if (!(percent > 0 && percent <= 100)) throw refuse('subsample-link-share-range', `"cells" must be a share above 0% and at most 100%; got "${cells}".`);
     size = { percent: share[1] };
   } else if (/^\d+$/.test(cells)) {
     if (Number(cells) < FEWEST_OPEN_CELLS) {
-      throw refuse(`"cells" must be at least ${FEWEST_OPEN_CELLS}: ${FEWEST_OPEN_CELLS_REASON}; got "${cells}".`);
+      throw refuse('subsample-link-too-few-cells', `"cells" must be at least ${FEWEST_OPEN_CELLS}: ${FEWEST_OPEN_CELLS_REASON}; got "${cells}".`);
     }
     size = { k: wholeNumber(cells, 'cells', FEWEST_OPEN_CELLS) };
   } else {
-    throw refuse(`"cells" must be a share (10%) or a count of cells (250000); got "${cells}".`);
+    throw refuse('subsample-link-cells-value', `"cells" must be a share (10%) or a count of cells (250000); got "${cells}".`);
   }
   // No method or seed named: the file's default (`subsample-plan.js`,
   // `defaultSubsampleMethod`, and a priority-ordered file's own seed).
   const sample = one(params, 'sample');
   if (sample !== null && !SUBSAMPLE_METHODS.includes(sample)) {
-    throw refuse(`"sample" must be ${SUBSAMPLE_METHODS.join(', ')}; got "${sample}".`);
+    throw refuse('subsample-link-method', `"sample" must be ${SUBSAMPLE_METHODS.join(', ')}; got "${sample}".`);
   }
   for (const name of present) {
     if (['cells', 'sample', 'seed'].includes(name)) continue;
-    if (sample === null) throw refuse(`"${name}" needs "sample", the method it is a parameter of.`);
-    if (!METHOD_PARAMETERS[sample].includes(name)) throw refuse(`"${name}" is not a parameter of sample=${sample}.`);
+    if (sample === null) throw refuse('subsample-link-needs-method', `"${name}" needs "sample", the method it is a parameter of.`);
+    if (!METHOD_PARAMETERS[sample].includes(name)) throw refuse('subsample-link-parameter-of-another-method', `"${name}" is not a parameter of sample=${sample}.`);
   }
   if (size.percent !== undefined && Number(size.percent) === 100) {
-    if (present.some(name => name !== 'cells')) throw refuse('"cells=100%" opens every cell; it takes no other parameter.');
+    if (present.some(name => name !== 'cells')) throw refuse('subsample-link-all-cells-parameters', '"cells=100%" opens every cell; it takes no other parameter.');
     return Object.freeze({ mode: 'all' });
   }
   const request = { mode: 'subsample', ...(sample === null ? {} : { method: sample }), ...size, strict: true };
@@ -117,11 +118,11 @@ export function parseSubsampleUrlParameters(params) {
   if (sample === 'blocks' && params.has('block')) request.blockSize = wholeNumber(one(params, 'block'), 'block', 1);
   if (sample === 'stratified') {
     const by = one(params, 'by');
-    if (by === null) throw refuse('sample=stratified needs "by", the categorical obs field.');
+    if (by === null) throw refuse('subsample-link-needs-field', 'sample=stratified needs "by", the categorical obs field.');
     request.field = by;
     const alloc = one(params, 'alloc');
     if (alloc !== null && !STRATIFIED_ALLOCATIONS.includes(alloc)) {
-      throw refuse(`"alloc" must be ${STRATIFIED_ALLOCATIONS.join(' or ')}; got "${alloc}".`);
+      throw refuse('subsample-link-allocation', `"alloc" must be ${STRATIFIED_ALLOCATIONS.join(' or ')}; got "${alloc}".`);
     }
     if (alloc !== null) request.allocation = alloc;
     if (params.has('min')) request.minPerCategory = wholeNumber(one(params, 'min'), 'min', 0);

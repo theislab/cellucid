@@ -24,9 +24,9 @@
  * `modal-shell.js`, `identity-assertions.js`, `consensus-math.js`,
  * `github-error-classification.js`, `browser-integration.js`,
  * `published-baseline.js` (what the person has published, what is not
- * published yet, and a vote published alone), and `sync-stop.js` (how the
- * Pull or Publish under way is stopped: a cancellation is never said as a
- * failure).
+ * published yet, and an agent's votes and suggestions alone), and
+ * `sync-stop.js` (how the Pull or Publish under way is stopped: a
+ * cancellation is never said as a failure).
  *
  * Three rules hold everywhere here:
  *
@@ -46,9 +46,15 @@
  */
 
 import { notices } from '../../../utils/notices.js';
+import { readWaits } from '../../../data/read-activity-log.js';
 import { getCommunityAnnotationSession } from '../../community-annotations/session.js';
-import { getCommunityAnnotationFileCache } from '../../community-annotations/file-cache.js';
-import { describeCacheScope, toCacheScopeKey } from '../../community-annotations/cache-scope.js';
+import {
+  ANNOTATION_CACHE_CORRUPT,
+  ANNOTATION_CACHE_UNAVAILABLE,
+  ANNOTATION_MERGES_PATH,
+  getCommunityAnnotationFileCache,
+} from '../../community-annotations/file-cache.js';
+import { toCacheScopeKey } from '../../community-annotations/cache-scope.js';
 import { annotationFieldKey, keyFieldCategories } from '../../community-annotations/field-names.js';
 import {
   clearPublishedBaseline,
@@ -56,8 +62,12 @@ import {
   ownUserFilePath,
   pendingChangesOf,
   publishedBaseline,
+  refusedTogether,
+  repositoryBaseline,
   sameJson,
+  setMyVote,
   setPublishedBaseline,
+  setRepositoryBaseline,
   withChanges,
 } from './community-annotation/published-baseline.js';
 import {
@@ -65,6 +75,7 @@ import {
   annotationDatasetIdOf,
   annotationPauseOf,
   getCommunityAnnotationCacheContext,
+  isAnnotationOpen,
   isHeldElsewhere,
   onAnnotationPauseChange,
   pauseAnnotationScopeHere,
@@ -87,12 +98,14 @@ import {
 } from '../../community-annotations/repo-store.js';
 import {
   buildUpdatedAnnotationConfig,
+  columnSettingsOf,
   CommunityAnnotationGitHubSync,
   foldCachedFiles,
   getGitHubSyncForDataset,
   parseOwnerRepo,
   resolveAnnotationRepositoryFromUrlParam,
   setDatasetAnnotationRepoFromUrlParam,
+  ANNOTATION_CONFLICT,
 } from '../../community-annotations/github-sync.js';
 import {
   assertMergesDocument,
@@ -102,7 +115,8 @@ import {
 import { assertAutoPullIntervalMs } from '../../community-annotations/auto-pull-preferences.js';
 import { readAutoPullPreferences } from './community-annotation/auto-pull-storage.js';
 import { toCleanString } from '../../../utils/clean-string.js';
-import { countNoun, formatCountOf } from '../../../utils/format-units.js';
+import { categoryOrderOf } from '../../utils/category-order.js';
+import { countNoun, formatCount, formatCountOf } from '../../../utils/format-units.js';
 import { runExactCleanup } from './community-annotation/cleanup.js';
 import {
   confirmAsync,
@@ -119,7 +133,6 @@ import { createIdentityProfileModal } from './community-annotation/identity-prof
 import { createConsensusColumnApplier } from './community-annotation/consensus-column.js';
 import { GITHUB_APP_INSTALL_URL, createGitHubConnectionFlow } from './community-annotation/github-connection-flow.js';
 import { createControlsPanel } from './community-annotation/controls-panel.js';
-import { describeGitHubAuthReachabilityError } from './community-annotation/browser-integration.js';
 import {
   describeCannotPublishMessage,
   getPublishCapability,
@@ -137,14 +150,19 @@ import {
   workerPath,
 } from './community-annotation/github-error-classification.js';
 import { PLACES } from '../../../words/place-names.js';
-import { abortReason, cancel, cancelled, isCancellation, onAbort, throwIfAborted } from '../../../utils/abort.js';
+import { abortReason, awaitWithSignal, cancel, cancellationWords, cancelled, isCancellation, onAbort, throwIfAborted } from '../../../utils/abort.js';
 import { bindSyncOwner, createSyncStop, isStoppedForFailure, stoppedSyncOutcome, syncFailureOf } from './community-annotation/sync-stop.js';
 import { realmHosts } from '../../../formats/io/hosts.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
 import { resolveCategory, resolveLoadedField } from '../../actions/targets/fields.js';
-import { categoryLabel, listNames, quoteName } from '../../actions/targets/names.js';
+import { categoryLabel, listNames, namedError, quoteName } from '../../actions/targets/names.js';
 import { RESULT_TEXT_CHARS } from '../../agent/bridge/relay-protocol.js';
 import { createListenerSet } from '../../../utils/listener-set.js';
+
+/** What a Publish the person stopped, or whose profile form they closed, says. */
+const PUBLISH_CANCELED = 'Publish canceled; your changes stay in this browser.';
+/** Why the work of one dataset, repository and account ends when another is shown. */
+const CONTEXT_CHANGED = 'Annotation dataset, repository, or authenticated user changed.';
 
 /**
  * @param {object} options
@@ -168,9 +186,9 @@ export function initCommunityAnnotationControls({
     || typeof infoPopovers.closeWithin !== 'function'
     || typeof infoPopovers.configurePair !== 'function'
   ) {
-    throw new TypeError(
+    throw Object.assign(new TypeError(
       'Community annotation controls require the shared information popover controller'
-    );
+    ), { code: 'annotation-controls-popovers' });
   }
 
   const session = getCommunityAnnotationSession();
@@ -192,6 +210,25 @@ export function initCommunityAnnotationControls({
   /** A link that acts on the sync error it was made for (`getSyncErrorLink`): fork on GitHub, install the app. */
   let syncErrorLink = null;
 
+  /**
+   * The cards of failures that pass: GitHub or its Worker not reached, a
+   * repository file its authors fix, a sign-in that ended. An error stays
+   * until dismissed, so what ends such a failure (a Pull or a Publish that
+   * works, a new sign-in) takes its card back.
+   * @type {Set<string>}
+   */
+  const passingFailures = new Set();
+
+  function sayPassingFailure(message) {
+    syncError = message;
+    passingFailures.add(notifications.error(message, { category: 'annotation' }));
+  }
+
+  function withdrawPassingFailures() {
+    for (const card of passingFailures) notifications.dismiss(card);
+    passingFailures.clear();
+  }
+
   function notifySyncBusyChange() {
     syncBusyListeners.notify();
   }
@@ -207,13 +244,6 @@ export function initCommunityAnnotationControls({
     return syncBusyListeners.add(listener);
   }
   let lastRepoInfo = null;
-  /**
-   * An author's repository settings and merges as the last Pull or Publish
-   * left them, for the scope `scopeKey`: what "not published" compares with
-   * (`pendingChanges`). Kept for this page only.
-   * @type {{scopeKey: string, config: object|null, merges: object[]}|null}
-   */
-  let authorBaseline = null;
   /** The Pull or Publish under way, stopped with why (`community-annotation/sync-stop.js`). */
   const syncStop = createSyncStop();
 
@@ -233,22 +263,22 @@ export function initCommunityAnnotationControls({
   // Keep this accordion in sync when other modules connect/disconnect the repo,
   // or when dev simulation toggles are changed from the console.
   if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
-    throw new TypeError('Community annotation controls require window.addEventListener()');
+    throw Object.assign(new TypeError('Community annotation controls require window.addEventListener()'), { code: 'annotation-controls-window' });
   }
+  const sayContextFailure = (error) => {
+    syncError =
+      typeof error?.message === 'string' && error.message
+        ? error.message
+        : 'Unable to apply the community annotation context';
+    return notifications.error(syncError, { category: 'annotation' });
+  };
   const reconcileContext = ({ retryRoleIfBusy = false } = {}) => {
     try {
       const owner = applySessionCacheContext({ retryRoleIfBusy });
       render();
       return owner;
     } catch (error) {
-      syncError =
-        typeof error?.message === 'string' && error.message
-          ? error.message
-          : 'Unable to apply the community annotation context';
-      notifications.error(syncError, {
-        category: 'annotation',
-        duration: 10_000,
-      });
+      sayContextFailure(error);
       render();
       return null;
     }
@@ -324,6 +354,8 @@ export function initCommunityAnnotationControls({
   let pendingOnlineRoleRetryOwner = null;
   let pendingSyncBusyRoleRetryOwner = null;
   let activeCommunityModalClose = null;
+  /** The accounts that answered the profile form of a first Publish on this page (`askProfileForPublish`). */
+  const profileAnswered = new Set();
   let activeGitHubConnectionClose = null;
   /** @type {ReturnType<typeof setInterval>|null} */
   let autoPullTimer = null;
@@ -333,9 +365,14 @@ export function initCommunityAnnotationControls({
    * The Pull this session last applied: its cache scope, `annotations` tree
    * and SHAs (`key`), the context it ran in, and the files it left out. A
    * Pull that finds the same tree, while the session still holds those SHAs,
-   * has nothing to fold again.
+   * has nothing to fold again. Null once the session moves to another scope,
+   * which loads the person's own work alone.
    */
   let lastAppliedPull = null;
+  /** Whether the session's view holds everybody's files: a Pull's, or the last Pull's from the file cache (`showLastPull`). */
+  let everybodyShown = false;
+  /** What was said of a last Pull that could not be shown (`showLastPull`), until it is. */
+  let lastPullFailure = null;
   /** What the last exclusion report said, so an automatic Pull repeats none. */
   let lastReportedExclusions = null;
 
@@ -347,22 +384,26 @@ export function initCommunityAnnotationControls({
    * teardown). It is how a flow learns its dialog is gone; watching the
    * document for the overlay to disappear would see every mutation in the
    * page while the dialog is open.
+   *
+   * One opened `over` another (`showClusterModal`) replaces none: the work
+   * that asked for it closes it when that work is stopped.
    */
   function showOwnedCommunityModal(options) {
     if (contextDestroyed) return null;
+    if (options?.over === true) return showClusterModal(options);
     const { onClosed: callerOnClosed = null, ...modalOptions } = options ?? {};
     if (callerOnClosed !== null && typeof callerOnClosed !== 'function') {
-      throw new TypeError(
+      throw Object.assign(new TypeError(
         'Owned community annotation modal close callback must be a function'
-      );
+      ), { code: 'modal-on-close' });
     }
     if (activeCommunityModalClose !== null) {
       const closePrevious = activeCommunityModalClose;
       closePrevious();
       if (activeCommunityModalClose === closePrevious) {
-        throw new Error(
+        throw Object.assign(new Error(
           'Previous community annotation modal did not settle before replacement'
-        );
+        ), { code: 'annotation-modal-not-settled' });
       }
     }
     let ownedClose = null;
@@ -391,9 +432,9 @@ export function initCommunityAnnotationControls({
     const close = activeCommunityModalClose;
     if (close === null) return;
     if (typeof close !== 'function') {
-      throw new TypeError(
+      throw Object.assign(new TypeError(
         'Owned community annotation modal close handle must be a function'
-      );
+      ), { code: 'annotation-modal-close-handle' });
     }
     close();
   }
@@ -402,9 +443,9 @@ export function initCommunityAnnotationControls({
     const close = activeGitHubConnectionClose;
     if (close === null) return false;
     if (typeof close !== 'function') {
-      throw new TypeError(
+      throw Object.assign(new TypeError(
         'GitHub connection modal close handle must be a function or null'
-      );
+      ), { code: 'github-connection-close-handle' });
     }
     close();
     if (activeGitHubConnectionClose === close) {
@@ -431,12 +472,12 @@ export function initCommunityAnnotationControls({
     if (identity !== publishedContextIdentity) {
       const hadPublishedContext = publishedContextIdentity !== null;
       if (publishedContextAbort !== null) {
-        publishedContextAbort.abort();
+        cancel(publishedContextAbort, 'closed', CONTEXT_CHANGED);
       }
       if (typeof AbortController !== 'function') {
-        throw new TypeError(
+        throw Object.assign(new TypeError(
           'Community annotation context ownership requires AbortController'
-        );
+        ), { code: 'abort-controller-unavailable' });
       }
       publishedContextAbort = new AbortController();
       publishedContextIdentity = identity;
@@ -455,7 +496,7 @@ export function initCommunityAnnotationControls({
       ) {
         syncStop.stop(cancelled(
           'closed',
-          'Annotation dataset, repository, or authenticated user changed.'
+          CONTEXT_CHANGED
         ));
       }
     }
@@ -473,14 +514,14 @@ export function initCommunityAnnotationControls({
 
   function commitExpectedActiveSyncRepoTransition(callback) {
     if (typeof callback !== 'function') {
-      throw new TypeError(
+      throw Object.assign(new TypeError(
         'Expected annotation repository transition requires a callback'
-      );
+      ), { code: 'annotation-repo-transition-callback' });
     }
     if (suppressActiveSyncContextAbort) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Expected annotation repository transitions must not be nested'
-      );
+      ), { code: 'annotation-repo-transition-nested' });
     }
     suppressActiveSyncContextAbort = true;
     try {
@@ -594,10 +635,7 @@ export function initCommunityAnnotationControls({
           : 'Unable to load automatic annotation pull preferences';
       if (message !== lastAutoPullPreferenceError) {
         lastAutoPullPreferenceError = message;
-        notifications.error(message, {
-          category: 'annotation',
-          duration: 10_000,
-        });
+        notifications.error(message, { category: 'annotation' });
       }
       return false;
     }
@@ -649,10 +687,7 @@ export function initCommunityAnnotationControls({
           ? error.message
           : 'unknown failure';
       syncError = `${label}: ${detail}`;
-      notifications.error(syncError, {
-        category: 'annotation',
-        duration: 10_000,
-      });
+      notifications.error(syncError, { category: 'annotation' });
       render();
     } catch (reportError) {
       try {
@@ -680,9 +715,9 @@ export function initCommunityAnnotationControls({
       !label ||
       label !== label.trim()
     ) {
-      throw new TypeError(
+      throw Object.assign(new TypeError(
         'Community annotation background task labels must be exact strings'
-      );
+      ), { code: 'annotation-task-label' });
     }
     try {
       void Promise.resolve(task).catch((error) => {
@@ -742,9 +777,9 @@ export function initCommunityAnnotationControls({
       user.id !== ctx.userId ||
       `ghid_${user.id}` !== ctx.userKey
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Authenticated GitHub identity changed while applying annotation context'
-      );
+      ), { code: 'annotation-identity-changed' });
     }
     const login = assertExactGitHubLogin(
       user.login,
@@ -775,46 +810,65 @@ export function initCommunityAnnotationControls({
       typeof resolveRole !== 'boolean' ||
       typeof retryRoleIfBusy !== 'boolean'
     ) {
-      throw new TypeError(
+      throw Object.assign(new TypeError(
         'Connected annotation context options must be boolean'
-      );
+      ), { code: 'annotation-context-options' });
     }
     if (!owner.repoRef || owner.simulated) return false;
-    try {
-      await fileCache.init();
-      if (!isContextOwnerCurrent(owner)) return false;
-
-      const desc = describeCacheScope({
-        datasetId: owner.datasetId,
-        repoRef: owner.repoRef,
-        userId: owner.userId,
-      });
-      if (!desc) {
-        throw new Error('Connected annotation cache scope is incomplete');
-      }
-      // Connected: the panel says so in its status rows (no notice of its own).
-    } catch (error) {
-      if (!isContextOwnerCurrent(owner)) return false;
-      const message =
-        typeof error?.message === 'string' && error.message
-          ? error.message
-          : 'Community annotation raw-file cache initialization failed';
-      disconnectAnnotationRepo({
-        datasetId: owner.datasetId,
-        userKey: owner.userKey,
-        message:
-          `${message}\nDisconnected annotation repo to protect the local cache scope.`,
-        notify: 'error',
-        preserveSession: true,
-      });
-      return false;
-    }
-
+    // Connected: the panel says so in its status rows (no notice of its own).
+    await showLastPull(owner);
     if (!isContextOwnerCurrent(owner)) return false;
     if (resolveRole) {
       scheduleResolveConnectedRole(owner, { retryIfBusy: retryRoleIfBusy });
     }
     return true;
+  }
+
+  /**
+   * The user files the last Pull of `owner`'s scope read, folded from the
+   * file cache, which is `ready`.
+   */
+  async function readLastPull({ datasetId, repoRef, userId }) {
+    const remoteUserFiles = session.createRemoteUserFiles();
+    await foldCachedFiles({ fileCache, cacheScope: { datasetId, repoRef, userId }, remoteUserFiles });
+    return remoteUserFiles;
+  }
+
+  /**
+   * Everybody's votes and suggestions as the last Pull read them, shown again
+   * in a scope the session has just opened (the page opened again, the dataset
+   * chosen again): with no request, so with no connection too. Where this
+   * browser's storage gives no answer, the panel says so, and they are shown
+   * once it does (`ready`: it has answered).
+   */
+  async function showLastPull(owner, { ready = false } = {}) {
+    // A Pull that ended meanwhile shows newer files, and another scope has its own.
+    const wanted = () => !everybodyShown && isContextOwnerCurrent(owner) && isAnnotationOpen({ dataSourceManager });
+    if (!wanted() || session.getLastPullAt() === null) return;
+    try {
+      if (!ready) await fileCache.ready({ late: () => { void showLastPull(owner, { ready: true }); } });
+      const remoteUserFiles = await readLastPull(owner);
+      if (!wanted()) return;
+      session.showLastPull(remoteUserFiles);
+      everybodyShown = true;
+      if (lastPullFailure !== null) {
+        notifications.dismiss(lastPullFailure.card);
+        if (syncError === lastPullFailure.said) {
+          syncError = null;
+          render();
+        }
+      }
+      lastPullFailure = null;
+    } catch (error) {
+      if (!wanted()) return;
+      const card = sayContextFailure(new Error(
+        `What the last Pull read could not be shown: only your own votes and suggestions are here until you Pull again.\n${error?.message ?? error}`,
+        { cause: error },
+      ));
+      passingFailures.add(card);
+      lastPullFailure = { said: syncError, card };
+      render();
+    }
   }
 
   function applySessionCacheContext({
@@ -826,14 +880,17 @@ export function initCommunityAnnotationControls({
       typeof resolveRole !== 'boolean' ||
       typeof retryRoleIfBusy !== 'boolean'
     ) {
-      throw new TypeError(
+      throw Object.assign(new TypeError(
         'Annotation cache context options must be boolean'
-      );
+      ), { code: 'annotation-context-options' });
     }
-    const ctx = syncCommunityAnnotationCacheContext({
-      dataSourceManager,
-      datasetId,
-    });
+    const shown = getCommunityAnnotationCacheContext({ dataSourceManager, datasetId });
+    // A Pull or Publish keeps the session in its repository's scope until it
+    // ends (`runExclusiveSync`): an event in the context it began in, this
+    // computer online again, leaves it there.
+    const ctx = syncBusy && contextIdentity(shown) === publishedContextIdentity
+      ? shown
+      : syncCommunityAnnotationCacheContext({ dataSourceManager, datasetId });
     adoptAuthenticatedIdentity(ctx);
     const owner = publishContextOwner(ctx);
 
@@ -877,13 +934,7 @@ export function initCommunityAnnotationControls({
     if (githubAuth.isAuthenticated?.() !== true || !realmHosts.online()) return;
     ownFileOwed = false;
     ownFileTakingIn = owner;
-    const task = (async () => {
-      // Profile and config reads share the raw-file cache scope: no network
-      // work until IndexedDB is ready for that exact owner.
-      await fileCache.init();
-      if (!isContextOwnerCurrent(owner)) return;
-      await loadMyProfileFromGitHub(owner, sync);
-    })()
+    const task = loadMyProfileFromGitHub(owner, sync)
       .finally(() => {
         if (ownFileTakingIn === owner) {
           ownFileTakingIn = null;
@@ -903,9 +954,9 @@ export function initCommunityAnnotationControls({
     { retryIfBusy = false } = {},
   ) {
     if (typeof retryIfBusy !== 'boolean') {
-      throw new TypeError(
+      throw Object.assign(new TypeError(
         'Annotation role retry ownership must be boolean'
-      );
+      ), { code: 'annotation-role-retry-option' });
     }
     if (!isContextOwnerCurrent(owner)) return;
     if (!owner.datasetId || !owner.repoRef) return;
@@ -925,7 +976,7 @@ export function initCommunityAnnotationControls({
       return;
     }
     if (typeof queueMicrotask !== 'function') {
-      throw new Error('queueMicrotask is required for annotation role resolution');
+      throw Object.assign(new Error('queueMicrotask is required for annotation role resolution'), { code: 'queue-microtask-unavailable' });
     }
     activeRoleResolutionOwner = owner;
     // Defer so repository-map events cannot re-enter their own dispatch.
@@ -971,7 +1022,7 @@ export function initCommunityAnnotationControls({
       await githubAuth.ensureWorkerCompatible({ signal: owner.signal });
       if (!isContextOwnerCurrent(owner)) return false;
       const sync = getGitHubSyncForDataset({ datasetId: did, username: userKey });
-      if (!sync) throw new Error('Unable to create GitHub sync session.');
+      if (!sync) throw Object.assign(new Error('Unable to create GitHub sync session.'), { code: 'annotation-repo-not-connected' });
 
       const meta = getAnnotationRepoMetaForDataset(did, userKey);
       const branchMode = requireAnnotationBranchMode(meta);
@@ -985,7 +1036,7 @@ export function initCommunityAnnotationControls({
 
       const parsed = parseOwnerRepo(repo);
       if (!parsed) {
-        throw new Error('Stored annotation repository reference is invalid');
+        throw Object.assign(new Error('Stored annotation repository reference is invalid'), { code: 'annotation-repo-reference' });
       }
       const repoLabel = parsed.ownerRepo;
       lastRepoInfo = repoInfo;
@@ -1048,11 +1099,7 @@ export function initCommunityAnnotationControls({
           : parsedRepo.ownerRepo;
       if (isWorkerCompatibilityFailure(err)) {
         access.clearRole();
-        syncError = `${msg}\nThe repository connection was preserved.`;
-        notifications.error(syncError, {
-          category: 'annotation',
-          duration: 10_000,
-        });
+        sayPassingFailure(`${msg}\nThe repository connection was preserved.`);
         render();
         return false;
       }
@@ -1121,10 +1168,10 @@ export function initCommunityAnnotationControls({
     preserveSession = true
   } = {}) {
     if (typeof preserveSession !== 'boolean') {
-      throw new Error('preserveSession must be boolean');
+      throw Object.assign(new Error('preserveSession must be boolean'), { code: 'annotation-disconnect-preserve' });
     }
     if (!['error', 'warning', 'success', 'none'].includes(notify)) {
-      throw new Error('Annotation disconnect notification mode is invalid');
+      throw Object.assign(new Error('Annotation disconnect notification mode is invalid'), { code: 'annotation-disconnect-notify' });
     }
     const did =
       datasetId === null
@@ -1134,9 +1181,9 @@ export function initCommunityAnnotationControls({
     const key = userKey === null ? currentAuthKey : userKey;
     if (!did || !key) return false;
     if (currentAuthKey !== null && currentAuthKey !== key) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Annotation disconnect user does not match the authenticated GitHub user'
-      );
+      ), { code: 'annotation-disconnect-user' });
     }
 
     syncStop.stop(cancelled(
@@ -1162,13 +1209,13 @@ export function initCommunityAnnotationControls({
       typeof msg !== 'string' ||
       (msg && /^\s|\s$/.test(msg))
     ) {
-      throw new Error('Annotation disconnect message must be exact');
+      throw Object.assign(new Error('Annotation disconnect message must be exact'), { code: 'annotation-disconnect-message' });
     }
     if (msg && notify !== 'none') {
       const fn = notify === 'success'
         ? notifications.success
         : (notify === 'warning' ? notifications.warning : notifications.error);
-      fn.call(notifications, msg, { category: 'annotation', duration: notify === 'success' ? 2600 : 8000 });
+      fn.call(notifications, msg, { category: 'annotation', ...(notify === 'success' ? { duration: 2600 } : {}) });
     }
 
     syncError = msg || null;
@@ -1186,8 +1233,7 @@ export function initCommunityAnnotationControls({
     const msg = 'Your GitHub sign-in expired or was revoked. Sign in again to Pull or Publish; your unpublished changes stay in this browser.';
     syncStop.stop(cancelled('closed', msg));
     githubAuth.forgetRefused();
-    notifications.error(msg, { category: 'annotation', duration: 8000 });
-    syncError = msg;
+    sayPassingFailure(msg);
     render();
   }
 
@@ -1208,21 +1254,21 @@ export function initCommunityAnnotationControls({
       !msg ||
       /^\s|\s$/.test(msg)
     ) {
-      throw new Error('GitHub disconnect message must be exact');
+      throw Object.assign(new Error('GitHub disconnect message must be exact'), { code: 'github-disconnect-message' });
     }
     const fn = notify === 'success'
       ? notifications.success
       : (notify === 'warning' ? notifications.warning : notifications.error);
-    fn.call(notifications, msg, { category: 'annotation', duration: notify === 'success' ? 2600 : 8000 });
+    fn.call(notifications, msg, { category: 'annotation', ...(notify === 'success' ? { duration: 2600 } : {}) });
 
     syncError = msg;
     render();
     return true;
   }
 
-  async function syncIdentityFromAuth({ promptIfMissing = false } = {}) {
+  async function syncIdentityFromAuth() {
     if (!githubAuth.isAuthenticated()) {
-      throw new Error('GitHub authentication is required to synchronize identity');
+      throw Object.assign(new Error('GitHub authentication is required to synchronize identity'), { code: 'github-sign-in-needed' });
     }
     const login = assertExactGitHubLogin(
       getGitHubLogin(),
@@ -1232,9 +1278,9 @@ export function initCommunityAnnotationControls({
     const key = toGitHubUserKey(authUser);
     const id = authUser.id;
     if (key === null) {
-      throw new Error('Authenticated GitHub identity is missing');
+      throw Object.assign(new Error('Authenticated GitHub identity is missing'), { code: 'github-identity-incomplete' });
     }
-    await ensureIdentityForUserKey({ userKey: key, login, githubUserId: id, promptIfMissing });
+    await ensureIdentityForUserKey({ userKey: key, login, githubUserId: id });
     return true;
   }
 
@@ -1259,23 +1305,25 @@ export function initCommunityAnnotationControls({
       if (!sync) return false;
       const mine = await sync.pullUserFile({ userKey, signal: owner.signal });
       if (!isContextOwnerCurrent(owner) || mine === null) return false;
-      session.mergeFromUserFiles([mine.doc], {
-        preferLocalVotes: true,
-        hydrateFromOwnFile: session.ownUserFileNeedsHydration({ [mine.path]: mine.sha }),
-      });
+      // The version this browser published or pulled last holds nothing new.
+      if (!session.ownUserFileNeedsHydration({ [mine.path]: mine.sha })) return true;
+      let everybody = null;
+      if (session.getLastPullAt() !== null) {
+        await fileCache.ready();
+        everybody = await readLastPull(owner);
+      }
+      if (!isContextOwnerCurrent(owner)) return false;
+      session.mergeFromUserFiles([mine.doc], { preferLocalVotes: true, hydrateFromOwnFile: true });
+      // One file merged alone leaves its suggestions with that person's votes only.
+      if (everybody !== null) session.showLastPull(everybody);
       session.setRemoteFileSha(mine.path, mine.sha);
       return true;
     } catch (error) {
       if (!isContextOwnerCurrent(owner)) return false;
       const message = String(error?.message || 'Failed to load your annotation profile');
       syncError = message;
-      const notify = isTransientRoleResolutionFailure(error)
-        ? notifications.warning
-        : notifications.error;
-      notify.call(notifications, message, {
-        category: 'annotation',
-        duration: 10000,
-      });
+      if (isTransientRoleResolutionFailure(error)) notifications.warning(message, { category: 'annotation', duration: 10000 });
+      else notifications.error(message, { category: 'annotation' });
       return false;
     }
   }
@@ -1293,14 +1341,14 @@ export function initCommunityAnnotationControls({
     actions,
   });
 
-  async function ensureIdentityForUserKey({ userKey, login, githubUserId = null, promptIfMissing = false } = {}) {
+  async function ensureIdentityForUserKey({ userKey, login, githubUserId = null } = {}) {
     const u = assertExactAnnotationUserKey(userKey, 'Identity user key');
     let l;
     if (u === 'local') {
       if (login !== 'local' || githubUserId !== null) {
-        throw new Error(
+        throw Object.assign(new Error(
           'Local identity requires login "local" and a null GitHub user id'
-        );
+        ), { code: 'annotation-local-identity' });
       }
       l = login;
     } else {
@@ -1310,9 +1358,9 @@ export function initCommunityAnnotationControls({
         githubUserId < 1 ||
         u !== `ghid_${githubUserId}`
       ) {
-        throw new Error(
+        throw Object.assign(new Error(
           'Identity GitHub user id must match the exact ghid user key'
-        );
+        ), { code: 'annotation-username-identity' });
       }
     }
     const current = session.getProfile();
@@ -1328,11 +1376,6 @@ export function initCommunityAnnotationControls({
       orcid: sameGitHubIdentity ? current.orcid : '',
       linkedin: sameGitHubIdentity ? current.linkedin : '',
     });
-    if (promptIfMissing) {
-      const after = session.getProfile();
-      const hasAny = Boolean(after.displayName || after.title || after.orcid || after.linkedin);
-      if (!hasAny) await editIdentityFlow({ suggestedUsername: l });
-    }
     return true;
   }
 
@@ -1353,23 +1396,26 @@ export function initCommunityAnnotationControls({
     }
     let settingsChanged = false;
     let mergesChanged = 0;
-    if (access.isAuthor() && authorBaseline !== null && authorBaseline.scopeKey === toCacheScopeKey(scope)) {
-      if (authorBaseline.config !== null) {
+    if (access.isAuthor()) {
+      const repository = repositoryBaseline(scope, session.getRemoteFileShas());
+      if (repository.config !== undefined) {
         try {
           const { config: proposed } = buildUpdatedAnnotationConfig({
-            currentConfig: authorBaseline.config,
+            currentConfig: repository.config,
             datasetId: ctx.datasetId,
             datasetName: dataSourceManager?.getCurrentMetadata?.()?.name,
             fieldsToAnnotate: session.getAnnotatedFields(),
             annotatableSettings: session.getAnnotatableConsensusSettingsMap(),
             closedFields: session.getClosedAnnotatableFields(),
           });
-          settingsChanged = !sameJson(proposed, authorBaseline.config);
+          settingsChanged = !sameJson(proposed, repository.config);
         } catch {
           settingsChanged = false;
         }
       }
-      mergesChanged = differingMerges(session.getModerationMerges?.() ?? [], authorBaseline.merges);
+      if (repository.merges !== undefined) {
+        mergesChanged = differingMerges(session.getModerationMerges?.() ?? [], repository.merges);
+      }
     }
     return pendingChangesOf({
       local,
@@ -1379,9 +1425,21 @@ export function initCommunityAnnotationControls({
     });
   }
 
-  async function ensureIdentityForPush() {
-    // Identity is authoritative from GitHub sign-in.
-    return syncIdentityFromAuth({ promptIfMissing: true });
+  /**
+   * The person's first Publish to a repository asks for their profile, once:
+   * their file there is the answer from then on, left blank or not (a pull
+   * request's is there once it is merged: until then, the answer given on
+   * this page). The form opens over the dialog Publish was pressed in.
+   * Closed without its button, nothing is published.
+   *
+   * @param {{first: boolean, opAbort: AbortController}} publish - `first`: the repository holds no file of the person's
+   */
+  async function askProfileForPublish({ first, opAbort }) {
+    const profile = session.getProfile();
+    if (!first || profileAnswered.has(profile.username) || profile.displayName || profile.title || profile.orcid || profile.linkedin) return;
+    const saved = await editIdentityFlow({ suggestedUsername: profile.login, saveLabel: 'Save and publish', over: true, signal: opAbort.signal });
+    if (saved === null) cancel(opAbort, 'user', PUBLISH_CANCELED);
+    else profileAnswered.add(profile.username);
   }
 
   // The wizard and the panel must both be built before the first statement
@@ -1471,6 +1529,7 @@ export function initCommunityAnnotationControls({
     pendingChanges,
     whenSyncIdle,
     publishNow: () => startBackgroundTask(() => publishInTurn(), { label: 'Unable to publish community annotations' }),
+    pullNow: () => startBackgroundTask(() => pullFromGitHub({ confirmDatasetMismatch: true }), { label: 'Unable to pull community annotations' }),
   });
 
   /**
@@ -1524,12 +1583,12 @@ export function initCommunityAnnotationControls({
             signal: owner.signal,
           });
           if (resolved === null) {
-            throw new Error(LINK_REPOSITORY_REFUSED);
+            throw Object.assign(new Error(LINK_REPOSITORY_REFUSED), { code: 'annotation-link-repository-refused' });
           }
           if (resolved === false) {
-            throw new Error(
+            throw Object.assign(new Error(
               'Sign in with GitHub to connect the repository this link names ("annotations"): its default branch is read from GitHub.'
-            );
+            ), { code: 'github-sign-in-needed' });
           }
           if (
             !isContextOwnerCurrent(owner) ||
@@ -1567,17 +1626,14 @@ export function initCommunityAnnotationControls({
             username,
           });
           if (!ok) {
-            throw new Error(LINK_REPOSITORY_REFUSED);
+            throw Object.assign(new Error(LINK_REPOSITORY_REFUSED), { code: 'annotation-link-repository-refused' });
           }
           applySessionCacheContext({ datasetId });
         } catch (error) {
           syncError = String(
             error?.message || 'The repository this link names ("annotations") could not be connected.'
           );
-          notifications.error(syncError, {
-            category: 'annotation',
-            duration: 10_000,
-          });
+          notifications.error(syncError, { category: 'annotation' });
         }
       }
     }
@@ -1595,7 +1651,7 @@ export function initCommunityAnnotationControls({
         typeof error?.message === 'string' && error.message
           ? error.message
           : 'Unable to apply the community annotation context';
-      notifications.error(syncError, { category: 'annotation', duration: 10_000 });
+      notifications.error(syncError, { category: 'annotation' });
     }
     render();
   };
@@ -1603,9 +1659,9 @@ export function initCommunityAnnotationControls({
   handleDatasetChange();
   if (typeof dataSourceManager?.onDatasetChange === 'function') {
     if (typeof dataSourceManager.offDatasetChange !== 'function') {
-      throw new TypeError(
+      throw Object.assign(new TypeError(
         'Community annotation controls require dataSourceManager.offDatasetChange()'
-      );
+      ), { code: 'annotation-controls-data-source' });
     }
     dataSourceManager.onDatasetChange(handleDatasetChange);
     datasetChangeSubscribed = true;
@@ -1613,6 +1669,10 @@ export function initCommunityAnnotationControls({
 
   const unsubscribe = session.on('changed', () => {
     render();
+  });
+  const unsubscribeSessionContext = session.on('context:changed', () => {
+    lastAppliedPull = null;
+    everybodyShown = false;
   });
 
   // Another tab took the scope over (its Use here): annotation pauses here,
@@ -1679,6 +1739,7 @@ export function initCommunityAnnotationControls({
     syncError = null;
     ownFileOwed = githubAuth.isAuthenticated?.() === true;
     ownFileTakingIn = null;
+    if (ownFileOwed) withdrawPassingFailures();
     if (!githubAuth.isAuthenticated?.()) {
       lastRepoInfo = null;
       access.clearRole?.();
@@ -1703,10 +1764,7 @@ export function initCommunityAnnotationControls({
           typeof error?.message === 'string' && error.message
             ? error.message
             : 'Unable to apply the signed-out annotation context';
-        notifications.error(syncError, {
-          category: 'annotation',
-          duration: 10_000,
-        });
+        notifications.error(syncError, { category: 'annotation' });
       }
       render();
       return;
@@ -1724,10 +1782,7 @@ export function initCommunityAnnotationControls({
         typeof error?.message === 'string' && error.message
           ? error.message
           : 'Unable to apply the authenticated annotation context';
-      notifications.error(syncError, {
-        category: 'annotation',
-        duration: 10_000,
-      });
+      notifications.error(syncError, { category: 'annotation' });
     }
     render();
   }) || null;
@@ -1754,7 +1809,7 @@ export function initCommunityAnnotationControls({
     stopAutoPullScheduler();
     publishedContextIdentity = null;
     if (publishedContextAbort !== null) {
-      publishedContextAbort.abort();
+      cancel(publishedContextAbort, 'closed', 'Community annotation controls were destroyed.');
       publishedContextAbort = null;
     }
     contextGeneration += 1;
@@ -1766,6 +1821,7 @@ export function initCommunityAnnotationControls({
     runExactCleanup('Community annotation controls teardown', [
       ['active community annotation modal', closeOwnedCommunityModal],
       ['session change subscription', unsubscribe],
+      ['session context subscription', unsubscribeSessionContext],
       ['session lock-lost subscription', unsubscribeSessionLockLost],
       ['session lock-error subscription', unsubscribeSessionLockError],
       ['session persistence-error subscription', unsubscribeSessionPersistenceError],
@@ -1822,22 +1878,29 @@ export function initCommunityAnnotationControls({
           : bindSyncOwner(opAbort, signal);
       notifySyncBusyChange();
       render();
-      return await operation({ entryOwner, opAbort });
+      const outcome = await operation({ entryOwner, opAbort });
+      if (outcome.status === 'done') withdrawPassingFailures();
+      return outcome;
     } finally {
       releaseCallerSignal?.();
       releaseEntryOwnerSignal?.();
       if (opAbort !== null) syncStop.end(opAbort);
       syncBusy = false;
+      // A repository whose connection was not kept (canceled, refused) leaves
+      // the session in its scope: back to the scope of what is shown.
+      if (!contextDestroyed) {
+        try {
+          syncCommunityAnnotationCacheContext({ dataSourceManager });
+        } catch (error) {
+          sayContextFailure(error);
+        }
+      }
       notifySyncBusyChange();
       flushRoleRetryAfterActiveSync();
       render();
     }
   }
 
-  /**
-   * @param {{repoOverride?: string|null, quiet?: boolean, confirmDatasetMismatch?: boolean, signal?: AbortSignal|null}} [options]
-   * @returns {Promise<SyncOutcome>}
-   */
   /**
    * Say what a Pull left out, once per change of it (a manual Pull says it
    * every time): one warning, the files and reasons under its Details. The
@@ -1872,11 +1935,14 @@ export function initCommunityAnnotationControls({
     }
     notifications.warning(lines.join('\n'), {
       category: 'annotation',
-      duration: 15_000,
       details: [...excluded, ...ignored].map((entry) => `${entry.path} — ${entry.reason}`).join('\n'),
     });
   }
 
+  /**
+   * @param {{repoOverride?: string|null, quiet?: boolean, confirmDatasetMismatch?: boolean, signal?: AbortSignal|null}} [options]
+   * @returns {Promise<SyncOutcome>}
+   */
   async function pullFromGitHub({ signal = null, ...options } = {}) {
     return runExclusiveSync(signal, (scope) => pullExclusive(options, scope));
   }
@@ -1910,15 +1976,16 @@ export function initCommunityAnnotationControls({
     }
 
     // Cancel stops the Pull; what it read is kept, and the next Pull goes on from there.
-    const trackerId = quiet ? null : notifications.progress(`Pulling annotations from ${repoInput}…`, 0, {
+    const trackerId = quiet ? null : notifications.loading('Pull annotations', {
       category: 'annotation',
+      notes: `From ${repoInput}.`,
       onCancel: () => {
         cancel(opAbort, 'user', 'Pull canceled; what it read is kept for the next Pull.');
       },
     });
-    const updateProgress = (pct, opts) => {
+    const updateProgress = (share, parts) => {
       if (quiet || trackerId == null) return;
-      notifications.updateProgress(trackerId, pct, opts);
+      notifications.updateProgress(trackerId, share, parts);
     };
     const complete = (msg) => {
       if (quiet || trackerId == null) return;
@@ -1940,33 +2007,32 @@ export function initCommunityAnnotationControls({
         (storedRepoRef === null || repoOverride !== storedRepoRef);
       /** @type {string|null} */
       let canonicalRepoRef = null;
-      /** @type {{datasetId:string,repoRef:string,userId:number}|null} */
-      let resolvedCacheScope = null;
       let preserveExisting = Boolean(overrideForDifferentRepo && storedRepoRef);
 
         try {
+        const FROM = `From ${repoInput}.`;
         await githubAuth.ensureWorkerCompatible({
           signal: opAbort.signal,
+          onWait: (wait) => updateProgress(null, waitParts(wait, FROM)),
         });
         throwIfAborted(opAbort.signal);
         // Cache scoping requires the current authenticated GitHub identity.
           const userId = getCacheUserId();
-        if (!userId) throw new Error('Missing GitHub numeric user id. Disconnect GitHub and sign in again.');
+        if (!userId) throw Object.assign(new Error('Missing GitHub numeric user id. Disconnect GitHub and sign in again.'), { code: 'github-identity-incomplete' });
         const authUserKey = toGitHubUserKey(githubAuth.getUser?.());
         const authLogin = getGitHubLogin();
         if (!authUserKey || !authLogin) {
-          throw new Error('GitHub identity is incomplete. Disconnect GitHub and sign in again.');
+          throw Object.assign(new Error('GitHub identity is incomplete. Disconnect GitHub and sign in again.'), { code: 'github-identity-incomplete' });
         }
         await ensureIdentityForUserKey({
           userKey: authUserKey,
           login: authLogin,
           githubUserId: userId,
-          promptIfMissing: false,
         });
         throwIfAborted(opAbort.signal);
 
       const parsed = parseOwnerRepo(repoInput);
-      if (!parsed) throw new Error('Invalid annotation repo');
+      if (!parsed) throw Object.assign(new Error('Invalid annotation repo'), { code: 'annotation-repo-form' });
 
       // Branch mode:
       // - URL / connect repoOverride: infer from input (owner/repo@branch => explicit)
@@ -1974,7 +2040,7 @@ export function initCommunityAnnotationControls({
       const meta = getAnnotationRepoMetaForDataset(datasetId, cacheUser);
       const storedParsed = storedRepoRef ? parseOwnerRepo(storedRepoRef) : null;
       if (storedRepoRef !== null && storedParsed === null) {
-        throw new Error('Stored annotation repository reference is invalid');
+        throw Object.assign(new Error('Stored annotation repository reference is invalid'), { code: 'annotation-repo-reference' });
       }
         if (repoOverride !== null) {
           overrideForDifferentRepo =
@@ -1987,23 +2053,21 @@ export function initCommunityAnnotationControls({
         branchMode = requireAnnotationBranchMode(meta);
       }
       if (branchMode === 'explicit' && parsed.ref === null) {
-        throw new Error(
+        throw Object.assign(new Error(
           'Explicit annotation repository connection is missing its branch'
-        );
+        ), { code: 'annotation-connection-branch' });
       }
 
       const token = githubAuth.getToken?.() || null;
-      if (!token) throw new Error('GitHub sign-in required');
+      if (!token) throw Object.assign(new Error('GitHub sign-in required'), { code: 'github-sign-in-needed' });
 
-      // A wait GitHub names (a rate limit's reset) is said in the progress
-      // notification; its Cancel stops the Pull, and what was read is kept.
-      let progressPct = 5;
-      let progressMessage = `Checking the repository ${parsed.ownerRepo}…`;
-      const setProgress = (pct, message) => {
-        progressPct = pct;
-        progressMessage = message;
-        updateProgress(pct, { message });
+      // The step under way: a share only while its files are counted, never
+      // a guess of the steps'.
+      const setStep = (step, { share = null, amount = null } = {}) => {
+        shownShare = share;
+        updateProgress(share, { step, amount });
       };
+      let shownShare = null;
       sync = new CommunityAnnotationGitHubSync({
         datasetId,
         owner: parsed.owner,
@@ -2011,10 +2075,10 @@ export function initCommunityAnnotationControls({
         token,
         branch: branchMode === 'explicit' ? parsed.ref : null,
         workerOrigin: githubAuth.getWorkerOrigin?.() || null,
-        onWait: (wait) => updateProgress(progressPct, { message: wait === null ? progressMessage : wait.text }),
+        onWait: (wait) => updateProgress(shownShare, waitParts(wait, FROM)),
       });
 
-      setProgress(5, progressMessage);
+      setStep('Checking the repository');
       const {
         repoInfo,
         datasetConfig,
@@ -2041,7 +2105,7 @@ export function initCommunityAnnotationControls({
             access.setRole(prevRole);
             lastRoleContext = prevRoleContext;
             syncError = `${base}\nExisting repo connection preserved.`;
-            notifications.error(syncError, { category: 'annotation', duration: 10000 });
+            notifications.error(syncError, { category: 'annotation' });
             fail(base);
             return { status: 'failed', error: base, preservedExisting: true };
           }
@@ -2064,6 +2128,7 @@ export function initCommunityAnnotationControls({
       if (isDatasetMismatch) {
         const repoLabel = requireGitHubRepositoryFullName(repoInfo);
         const didLabel = didResolved || datasetId;
+        const datasetName = toCleanString(dataSourceManager?.getCurrentMetadata?.()?.name) || didLabel;
 
         if (!access.isAuthor()) {
           const base =
@@ -2076,7 +2141,7 @@ export function initCommunityAnnotationControls({
             access.setRole(prevRole);
             lastRoleContext = prevRoleContext;
             syncError = `${base}\nExisting repo connection preserved.`;
-            notifications.error(syncError, { category: 'annotation', duration: 10000 });
+            notifications.error(syncError, { category: 'annotation' });
             fail(base);
             return { status: 'failed', error: base, blocked: true, preservedExisting: true };
           }
@@ -2091,15 +2156,14 @@ export function initCommunityAnnotationControls({
         }
 
         const ok = await confirmAsync({
-          title: 'Dataset mismatch (author)',
+          title: 'Set up this dataset for annotation?',
           message:
-            `This repo does not list the current dataset id "${didLabel}" in annotations/config.json.\n\n` +
-            `As an author, you can connect anyway to update settings.\n\n` +
-            `After Pull:\n` +
-            `- Select annotatable obs columns (and consensus thresholds) under ${PLACES.annotatedColumns.name}\n` +
-            `- Click Publish to write a new supportedDatasets entry for "${didLabel}" to annotations/config.json\n\n` +
-            `Annotators are blocked until you publish.`,
-          confirmText: 'Connect anyway',
+            `${repoLabel} has no settings for "${datasetName}" (dataset id "${didLabel}") yet. As an author you can add them:\n\n` +
+            `1. Connect.\n` +
+            `2. Under ${PLACES.annotatedColumns.name}, add the columns people vote on.\n` +
+            `3. Publish. Until then nobody else can annotate this dataset here.\n\n` +
+            'If it was set up here before, the dataset open now has another id than it had then.',
+          confirmText: 'Connect',
           tone: 'primary',
           signal: opAbort.signal,
         });
@@ -2109,12 +2173,12 @@ export function initCommunityAnnotationControls({
           access.setRole(prevRole);
           lastRoleContext = prevRoleContext;
           syncError = 'Canceled.';
-          complete('Canceled.');
+          if (trackerId !== null) notifications.cancelled(trackerId);
           return { status: 'cancelled' };
         }
         if (!quiet) {
           notifications.warning(
-            `Connected with a dataset mismatch for "${didLabel}".\nPublish annotatable settings ASAP to unblock annotators.`,
+            `Connected. ${repoLabel} has no settings for "${datasetName}" yet: add its columns under ${PLACES.annotatedColumns.name}, then Publish.`,
             { category: 'annotation', duration: 10000 }
           );
         }
@@ -2123,23 +2187,22 @@ export function initCommunityAnnotationControls({
       // Repository field names are exact dataset field keys. Reject a
       // guaranteed mismatch before selecting the file-cache scope or reading
       // any user/moderation files.
-      const configuredList = datasetConfig?.fieldsToAnnotate || [];
-      const configSettingsRaw = datasetConfig?.annotatableSettings || {};
-      const configClosedRaw = datasetConfig?.closedFields || [];
+      const configured = columnSettingsOf(config, didResolved || datasetId);
       const catFields = (state.getFields?.() || []).filter(
         (field) => field?.kind === 'category' && field?._isDeleted !== true
       );
       // The repository names fields by the dataset's keys, never a local rename.
       const allKeys = catFields.map(annotationFieldKey).filter(Boolean);
       const available = new Set(allKeys);
-      const missingConfigured = configuredList.filter(
+      const missingConfigured = configured.fieldsToAnnotate.filter(
         (key) => !available.has(key)
       );
       if (missingConfigured.length) {
-        throw new Error(
-          'annotations/config.json references categorical field(s) absent from this dataset: ' +
-          missingConfigured.join(', ')
-        );
+        // A column computed or drawn here is in no data file: a colleague has it from its maker's session file.
+        const [columns, were, them] = missingConfigured.length === 1 ? ['a column', 'it was', 'it'] : [formatCountOf(missingConfigured.length, 'column'), 'they were', 'them'];
+        throw namedError(Error, 'annotation-config-fields-absent',
+          `This dataset lacks ${columns} the repository asks labels for: ${listNames(missingConfigured)}. ` +
+          `If ${were} computed or drawn in Cellucid, open the session file of the person who made ${them}, then connect or Pull again.`);
       }
 
       const ownerRepo = requireGitHubRepositoryFullName(repoInfo);
@@ -2152,75 +2215,75 @@ export function initCommunityAnnotationControls({
             userKey: authUserKey,
             login: authLogin,
             githubUserId: userId,
-            promptIfMissing: false,
           });
           throwIfAborted(opAbort.signal);
 
-          resolvedCacheScope = {
-            datasetId,
-            repoRef: canonicalRepoRef,
-            userId,
-          };
-          await fileCache.init();
-          throwIfAborted(opAbort.signal);
+          const cacheScope = { datasetId, repoRef: canonicalRepoRef, userId };
+          await awaitWithSignal(fileCache.ready({ pressed: true }), opAbort.signal);
 
         // -------------------------------------------------------------------
         // 1) Read what changed since the last Pull into the file cache, by
         //    blob id. Each batch is kept as it arrives, so an interrupted
         //    Pull resumes where it stopped.
+        // 2) Fold the merged view from the cached files, one at a time. A
+        //    file excluded when it was read, or refused when folded (an id
+        //    another contributor owns), is left out on its own.
+        // Kept files that are damaged are dropped and read again, once
+        // (`throughDamage`): GitHub has them all.
         // -------------------------------------------------------------------
-        const cacheScope = resolvedCacheScope;
         const ownPath = `annotations/users/${authUserKey}.json`;
-        setProgress(15, 'Reading what changed in `annotations/`…');
-        const filesResult = await sync.pullFiles({
-          snapshot,
-          fileCache,
-          cacheScope,
-          ownUserKey: authUserKey,
-          signal: opAbort.signal,
-          onProgress: ({ done, total }) => {
-            if (total === 0) return;
-            setProgress(
-              15 + Math.round((55 * done) / total),
-              `Read ${done} of ${total} changed annotation file(s)…`
-            );
-          },
-        });
-        throwIfAborted(opAbort.signal);
+        const { filesResult, pulledFileShas, appliedKey, remoteUserFiles, folded } = await fileCache.throughDamage(cacheScope, async () => {
+          setStep('Reading what changed');
+          const filesResult = await sync.pullFiles({
+            snapshot,
+            fileCache,
+            cacheScope,
+            ownUserKey: authUserKey,
+            signal: opAbort.signal,
+            onProgress: ({ done, total }) => {
+              if (total === 0) return;
+              setStep('Reading what changed', {
+                share: (100 * done) / total,
+                amount: `${formatCount(done)} of ${formatCountOf(total, 'file')} read`,
+              });
+            },
+          });
+          throwIfAborted(opAbort.signal);
 
-        // The SHAs the session keeps: the files it publishes onto.
-        const pulledFileShas = { 'annotations/config.json': configSha };
-        if (filesResult.ownSha !== null) pulledFileShas[ownPath] = filesResult.ownSha;
-        if (filesResult.mergesSha !== null) {
-          pulledFileShas['annotations/moderation/merges.json'] = filesResult.mergesSha;
-        }
-        const appliedKey =
-          `${toCacheScopeKey(cacheScope)}|${snapshot.annotationsOid}|${JSON.stringify(pulledFileShas)}`;
-        let excluded;
-        let pulledMerges;
-        if (
-          filesResult.unchanged &&
-          lastAppliedPull !== null &&
-          lastAppliedPull.key === appliedKey &&
-          lastAppliedPull.identity === entryOwner.identity &&
-          JSON.stringify(session.getRemoteFileShas()) === JSON.stringify(pulledFileShas)
-        ) {
-          // Nothing under annotations/ changed since the Pull this session
-          // already shows: nothing to fold again.
-          // The published view was kept when that Pull was folded.
-          excluded = lastAppliedPull.excluded;
-          pulledMerges = lastAppliedPull.merges;
-        } else {
-          // -----------------------------------------------------------------
-          // 2) Fold the merged view from the cached files, one at a time. A
-          //    file excluded when it was read, or refused when folded (an id
-          //    another contributor owns), is left out on its own.
-          // -----------------------------------------------------------------
-          setProgress(75, 'Compiling merged view from cached files…');
+          // The SHAs the session keeps: the files it publishes onto.
+          const pulledFileShas = { 'annotations/config.json': configSha };
+          if (filesResult.ownSha !== null) pulledFileShas[ownPath] = filesResult.ownSha;
+          if (filesResult.mergesSha !== null) {
+            pulledFileShas['annotations/moderation/merges.json'] = filesResult.mergesSha;
+          }
+          const appliedKey =
+            `${toCacheScopeKey(cacheScope)}|${snapshot.annotationsOid}|${JSON.stringify(pulledFileShas)}`;
+          const read = { filesResult, pulledFileShas, appliedKey };
+          if (
+            filesResult.unchanged &&
+            lastAppliedPull !== null &&
+            lastAppliedPull.key === appliedKey &&
+            lastAppliedPull.identity === entryOwner.identity &&
+            JSON.stringify(session.getRemoteFileShas()) === JSON.stringify(pulledFileShas)
+          ) {
+            // Nothing under annotations/ changed since the Pull this session
+            // already shows: nothing to fold again.
+            return { ...read, remoteUserFiles: null, folded: null };
+          }
+          setStep('Merging the files read');
           const remoteUserFiles = session.createRemoteUserFiles();
-          const folded = await foldCachedFiles({ fileCache, cacheScope, remoteUserFiles });
+          return { ...read, remoteUserFiles, folded: await foldCachedFiles({ fileCache, cacheScope, remoteUserFiles, signal: opAbort.signal }) };
+        });
+        let excluded;
+        if (folded === null) {
+          // What is published was kept when that Pull was folded.
+          excluded = lastAppliedPull.excluded;
+        } else {
           excluded = folded.excluded;
-          const moderationDocument = folded.moderationDocument;
+          // A merges file that could not be read says nothing of the merges: the ones here stay.
+          const mergesRead = !excluded.some((entry) => entry.path === ANNOTATION_MERGES_PATH);
+          const moderationDocument = mergesRead ? folded.moderationDocument : session.buildModerationMergesDocument();
+          const before = access.isAuthor() ? repositoryBaseline(cacheScope, session.getRemoteFileShas()) : null;
           throwIfAborted(opAbort.signal);
 
           // This synchronous call is the visible-session commit point. It
@@ -2232,23 +2295,28 @@ export function initCommunityAnnotationControls({
             remoteUserFiles,
             moderationDocument,
             categoricalFieldKeys: allKeys,
-            fieldsToAnnotate: configuredList,
-            annotatableSettings: configSettingsRaw,
-            closedFields: configClosedRaw,
+            ...configured,
             datasetId: didResolved || datasetId,
             remoteFileShas: pulledFileShas,
+            authorBefore: before === null ? null : {
+              merges: before.merges,
+              settings: before.config === undefined ? undefined : columnSettingsOf(before.config, didResolved || datasetId),
+            },
             signal: opAbort.signal,
           });
-          // The open dataset's merges as the repository holds them (none: no merges file).
-          pulledMerges = moderationDocument?.merges ?? [];
-          lastAppliedPull = { key: appliedKey, identity: entryOwner.identity, excluded, merges: pulledMerges };
+          setRepositoryBaseline(cacheScope, {
+            config: { sha: configSha, document: config },
+            merges: mergesRead ? { sha: filesResult.mergesSha ?? null, list: moderationDocument?.merges ?? [] } : null,
+          });
+          lastAppliedPull = { key: appliedKey, identity: entryOwner.identity, excluded };
+          everybodyShown = true;
           // What the person has published, as GitHub holds it now: what
           // "not published" compares with, and what a single vote is added
           // to. An own file the Pull left out is not known.
           if (excluded.some((entry) => entry.path === ownPath)) {
-            clearPublishedBaseline(resolvedCacheScope);
+            clearPublishedBaseline(cacheScope);
           } else {
-            setPublishedBaseline(resolvedCacheScope, {
+            setPublishedBaseline(cacheScope, {
               sha: filesResult.ownSha ?? null,
               view: remoteUserFiles.ownDoc,
             });
@@ -2261,13 +2329,7 @@ export function initCommunityAnnotationControls({
           quiet,
         });
 
-        authorBaseline = {
-          scopeKey: toCacheScopeKey(resolvedCacheScope),
-          config,
-          merges: pulledMerges,
-        };
-
-        updateProgress(100, { message: 'Pull complete' });
+        setStep('Keeping the connection');
 
         // Commit the repo connection only after a successful Pull.
         if (canonicalRepoRef) {
@@ -2334,128 +2396,14 @@ export function initCommunityAnnotationControls({
           return { status: 'failed', error: msg, aborted: true };
         }
 
-        if (
-          err?.code === 'LOCAL_RAW_CACHE_CORRUPT' ||
-          err?.code === 'LOCAL_RAW_CACHE_UNAVAILABLE'
-        ) {
-          let cacheRecoveryMessage = msg;
-          let cacheRecoveryError = err;
-          let cacheCleared = false;
-          if (
-            err?.code === 'LOCAL_RAW_CACHE_CORRUPT' &&
-            resolvedCacheScope !== null
-          ) {
-            try {
-              await fileCache.clearRepo(resolvedCacheScope);
-              cacheCleared = true;
-              cacheRecoveryMessage =
-                `${msg}\n\nThe exact local raw-file cache was cleared. ` +
-                'Reconnect and Pull again to download a clean copy.';
-            } catch (clearError) {
-              cacheRecoveryMessage =
-                `${msg}\n\nCellucid could not fully clear the exact local ` +
-                `raw-file cache: ${String(
-                  clearError?.message || clearError
-                )}. Clear local annotation data, then reconnect and Pull again.`;
-              cacheRecoveryError = new AggregateError(
-                [err, clearError],
-                cacheRecoveryMessage,
-                { cause: err }
-              );
-              cacheRecoveryError.code =
-                'LOCAL_RAW_CACHE_RECOVERY_FAILED';
-              cacheRecoveryError.clearError = clearError;
-            }
-          }
-          let ownershipError = null;
-          try {
-            throwIfAborted(opAbort.signal);
-          } catch (error) {
-            ownershipError = error;
-          }
-          if (isCancellation(ownershipError)) return stoppedSyncOutcome(ownershipError, notifications, trackerId);
-          if (
-            ownershipError !== null ||
-            !isContextOwnerCurrent(entryOwner)
-          ) {
-            const abortedMessage =
-              ownershipError?.message ||
-              'Annotation context changed while recovering the exact local raw-file cache.';
-            syncError = abortedMessage;
-            fail(abortedMessage);
-            return {
-              status: 'failed',
-              error: abortedMessage,
-              cause: ownershipError ?? cacheRecoveryError,
-              aborted: true,
-              corruptedCache: true,
-              cacheCleared,
-            };
-          }
-          if (preserveExisting) {
-            if (cacheCleared) {
-              cacheRecoveryMessage =
-                `${msg}\n\nThe exact candidate repository cache was cleared. ` +
-                'The existing repository connection was preserved; retry this ' +
-                'repository switch to download a clean copy.';
-            } else if (cacheRecoveryError !== err) {
-              cacheRecoveryMessage =
-                `${cacheRecoveryMessage}\n\nThe existing repository connection ` +
-                'was preserved. Clear the candidate repository cache before ' +
-                'retrying this switch.';
-            } else {
-              cacheRecoveryMessage =
-                `${msg}\n\nThe existing repository connection was preserved. ` +
-                'Retry this repository switch after local cache storage is available.';
-            }
-            lastRepoInfo = prevRepoInfo;
-            lastRoleContext = prevRoleContext;
-            access.setRole(prevRole);
-            session.setCacheContext({
-              datasetId,
-              repoRef: storedRepoRef,
-              userId: entryOwner.userId,
-            });
-            syncError = cacheRecoveryMessage;
-            fail(cacheRecoveryMessage);
-            return {
-              status: 'failed',
-              error: cacheRecoveryMessage,
-              cause: cacheRecoveryError,
-              corruptedCache: true,
-              cacheCleared,
-              preservedExisting: true,
-            };
-          }
-          disconnectAnnotationRepo({
-            datasetId,
-            userKey: cacheUser,
-            message: cacheRecoveryMessage,
-            notify: quiet ? 'error' : 'none',
-            preserveSession: true
-          });
-          fail(cacheRecoveryMessage);
-          return {
-            status: 'failed',
-            error: cacheRecoveryMessage,
-            cause: cacheRecoveryError,
-            corruptedCache: true,
-            cacheCleared,
-          };
-        }
-
           // Each branch that tells the person in its own sentence is that failure said
           // once: the Pull's card is then dismissed, not failed again.
           let said = false;
           if (workerCompatibilityFailure) {
             // The error says the remedy: redeploy an older Worker, or reload
             // Cellucid for a newer one.
-            syncError = `${msg}\nThe repository connection was preserved.`;
             said = true;
-            notifications.error(syncError, {
-              category: 'annotation',
-              duration: 10_000,
-            });
+            sayPassingFailure(`${msg}\nThe repository connection was preserved.`);
           } else if (isWorkerOriginSecurityError(err)) {
             said = true;
             disconnectGitHubAndAnnotationRepo({
@@ -2471,15 +2419,18 @@ export function initCommunityAnnotationControls({
         said = true;
         notifications.warning(syncError, { category: 'annotation', duration: 8000 });
       } else if (isWorkerUnreachable(err)) {
-        syncError = describeGitHubAuthReachabilityError(err);
         said = true;
-        notifications.error(syncError, { category: 'annotation', duration: 10000 });
+        sayPassingFailure(msg);
+      } else if (err?.kind === ANNOTATION_CACHE_UNAVAILABLE || err?.kind === ANNOTATION_CACHE_CORRUPT) {
+        // This browser's storage, not the repository: the next Pull asks it again.
+        said = true;
+        sayPassingFailure(`${msg} Nothing was pulled, and the connection is as it was.`);
       } else if (statusCode === 403) {
         const base = `Lost access to ${repoLabel}. GitHub returned 403 (forbidden).${apiSuffix}`;
         if (preserveExisting) {
           syncError = `${base}\nExisting repo connection preserved.`;
           said = true;
-          notifications.error(syncError, { category: 'annotation', duration: 10000 });
+          notifications.error(syncError, { category: 'annotation' });
         } else {
           said = true;
           disconnectAnnotationRepo({
@@ -2494,7 +2445,7 @@ export function initCommunityAnnotationControls({
         if (preserveExisting) {
           syncError = `${base}\nExisting repo connection preserved.`;
           said = true;
-          notifications.error(syncError, { category: 'annotation', duration: 10000 });
+          notifications.error(syncError, { category: 'annotation' });
         } else {
           said = true;
           disconnectAnnotationRepo({
@@ -2511,7 +2462,7 @@ export function initCommunityAnnotationControls({
         if (preserveExisting) {
           syncError = `${base}\nExisting repo connection preserved.`;
           said = true;
-          notifications.error(syncError, { category: 'annotation', duration: 10000 });
+          notifications.error(syncError, { category: 'annotation' });
         } else {
           said = true;
           disconnectAnnotationRepo({
@@ -2524,13 +2475,11 @@ export function initCommunityAnnotationControls({
         } else if (isAnnotationContractError(err)) {
           // A repository file its authors fix (annotations/config.json): the
           // connection stays.
-          syncError = `Repo ${repoLabel}: ${msg}`;
           said = true;
-          notifications.error(syncError, { category: 'annotation', duration: 10000 });
+          sayPassingFailure(`Repo ${repoLabel}: ${msg}`);
         } else {
-          syncError = msg;
           said = true;
-          notifications.error(syncError, { category: 'annotation', duration: 8000 });
+          sayPassingFailure(msg);
         }
 
         // Never leave a connected repo in an unknown role state: a Pull that
@@ -2561,8 +2510,6 @@ export function initCommunityAnnotationControls({
           lastRepoInfo = prevRepoInfo;
           lastRoleContext = prevRoleContext;
           access.setRole(prevRole);
-          const userId = getCacheUserId();
-          session.setCacheContext({ datasetId, repoRef: storedRepoRef, userId });
         }
 
           if (said) {
@@ -2639,6 +2586,15 @@ export function initCommunityAnnotationControls({
     }
   }
 
+  /**
+   * What a Pull's or a Publish's card says while a request waits (a rate
+   * limit GitHub names, a repeat): the wait and why, in the transport's
+   * words, over `place`; Cancel stops the wait with the job.
+   */
+  const waitParts = (wait, place) => wait === null
+    ? { state: null, notes: place }
+    : { state: readWaits(), notes: `${wait.text}\n${place}` };
+
   async function publishExclusive({ opAbort }, { only = null, interactive = true } = {}) {
     const datasetId = annotationDatasetIdOf(dataSourceManager) || null;
     if (!datasetId) {
@@ -2657,28 +2613,37 @@ export function initCommunityAnnotationControls({
       return { status: 'failed', error: syncError };
     }
 
-    const trackerId = notifications.loading(`Publishing your annotations to ${repo}…`, { category: 'annotation' });
+    const TO = `To ${repo}.`;
+    const trackerId = notifications.loading('Publish your annotations', {
+      category: 'annotation',
+      notes: TO,
+      onCancel: () => {
+        cancel(opAbort, 'user', PUBLISH_CANCELED);
+      },
+    });
+    const onWait = (wait) => notifications.updateProgress(trackerId, null, waitParts(wait, TO));
     const completedPublicationSteps = [];
     let activePublicationPath = null;
 
     try {
       await githubAuth.ensureWorkerCompatible({
         signal: opAbort.signal,
+        onWait,
       });
       throwIfAborted(opAbort.signal);
       const parsed = parseOwnerRepo(repo);
-      if (!parsed) throw new Error('Invalid annotation repo');
+      if (!parsed) throw Object.assign(new Error('Invalid annotation repo'), { code: 'annotation-repo-form' });
 
       const meta = getAnnotationRepoMetaForDataset(datasetId, cacheUser);
       const branchMode = requireAnnotationBranchMode(meta);
       if (branchMode === 'explicit' && parsed.ref === null) {
-        throw new Error(
+        throw Object.assign(new Error(
           'Explicit annotation repository connection is missing its branch'
-        );
+        ), { code: 'annotation-connection-branch' });
       }
 
       const token = githubAuth.getToken?.() || null;
-      if (!token) throw new Error('GitHub sign-in required');
+      if (!token) throw Object.assign(new Error('GitHub sign-in required'), { code: 'github-sign-in-needed' });
 
       const sync = new CommunityAnnotationGitHubSync({
         datasetId,
@@ -2686,7 +2651,8 @@ export function initCommunityAnnotationControls({
         repo: parsed.repo,
         token,
         branch: branchMode === 'explicit' ? parsed.ref : null,
-        workerOrigin: githubAuth.getWorkerOrigin?.() || null
+        workerOrigin: githubAuth.getWorkerOrigin?.() || null,
+        onWait,
       });
 
       // Ensure branch/config resolves early with auth.
@@ -2760,20 +2726,17 @@ export function initCommunityAnnotationControls({
       };
       // Ensure local cache key uses (datasetId, repo, branch, user) with the resolved default branch.
       const userId = getCacheUserId();
-      if (!userId) throw new Error('Missing GitHub numeric user id. Disconnect GitHub and sign in again.');
+      if (!userId) throw Object.assign(new Error('Missing GitHub numeric user id. Disconnect GitHub and sign in again.'), { code: 'github-identity-incomplete' });
       throwIfAborted(opAbort.signal);
       session.setCacheContext({ datasetId, repoRef: canonicalRepoRef, userId });
       throwIfAborted(opAbort.signal);
-      // An agent's call never opens a dialog: the profile's fields are optional.
-      const okIdentity = interactive
-        ? await ensureIdentityForPush()
-        : await syncIdentityFromAuth({ promptIfMissing: false });
+      await syncIdentityFromAuth();
       throwIfAborted(opAbort.signal);
-      if (!okIdentity) {
-        throw new Error('Unable to determine your GitHub username.');
-      }
-
       const remoteShas = session.getRemoteFileShas();
+      // An agent's call never opens a dialog: the profile's fields are optional.
+      if (interactive) await askProfileForPublish({ first: (remoteShas[ownUserFilePath(userId)] ?? null) === null, opAbort });
+      throwIfAborted(opAbort.signal);
+
       const publishedScope = { datasetId, repoRef: canonicalRepoRef, userId };
       // One change alone: on top of the file as published, nothing else of the person's.
       const doc = only === null
@@ -2783,35 +2746,39 @@ export function initCommunityAnnotationControls({
       const expectedRemoteUserSha = remoteShas[userPath] ?? null;
       activePublicationPath = userPath;
 
+      // `keepPublished` keeps what was written before the session names its new
+      // version: the panel redraws at once, and what is still to be written
+      // stays in its "not published" line.
       const persistUpstreamPublicationBaseline = (
         result,
         expectedPath,
         label,
+        keepPublished,
       ) => {
         if (!result || typeof result !== 'object' || Array.isArray(result)) {
-          throw new Error(`${label} publication result must be an object`);
+          throw Object.assign(new Error(`${label} publication result must be an object`), { code: 'annotation-publication-result' });
         }
-        if (result.mode === 'fork-pull-request') return false;
+        if (result.mode === 'fork-pull-request') return;
         if (result.mode !== 'direct' && result.mode !== 'none') {
-          throw new Error(
+          throw Object.assign(new Error(
             `${label} publication result mode must equal direct, none, or fork-pull-request`
-          );
+          ), { code: 'annotation-publication-mode' });
         }
         if (result.path !== expectedPath) {
-          throw new Error(
+          throw Object.assign(new Error(
             `${label} publication result path must equal ${expectedPath}`
-          );
+          ), { code: 'annotation-publication-path' });
         }
         if (
           typeof result.sha !== 'string' ||
           !/^[0-9a-f]{40}$/.test(result.sha)
         ) {
-          throw new Error(
+          throw Object.assign(new Error(
             `${label} publication result must contain a canonical GitHub SHA`
-          );
+          ), { code: 'annotation-publication-sha' });
         }
+        keepPublished(result.sha);
         session.setRemoteFileSha(expectedPath, result.sha);
-        return true;
       };
 
       let authorPayload = null;
@@ -2880,6 +2847,7 @@ export function initCommunityAnnotationControls({
           config,
           'annotations/config.json',
           'Annotation config',
+          (sha) => setRepositoryBaseline(publishedScope, { config: { sha, document: authorPayload.configDocument } }),
         );
 
         activePublicationPath = 'annotations/moderation/merges.json';
@@ -2897,6 +2865,7 @@ export function initCommunityAnnotationControls({
           merges,
           'annotations/moderation/merges.json',
           'Annotation merges',
+          (sha) => setRepositoryBaseline(publishedScope, { merges: { sha, list: authorPayload.mergesDoc.merges } }),
         );
 
         return { config, merges };
@@ -2912,9 +2881,9 @@ export function initCommunityAnnotationControls({
           : null;
         // GitHub has the file: what this browser knows of it is kept before
         // anything else, so a Stop now never reports a written file as not written.
-        if (persistUpstreamPublicationBaseline(result, userPath, 'Annotation user file')) {
-          setPublishedBaseline(publishedScope, { sha: result.sha, view: result.view });
-        }
+        persistUpstreamPublicationBaseline(result, userPath, 'Annotation user file', (sha) => {
+          setPublishedBaseline(publishedScope, { sha, view: result.view });
+        });
         // An author's settings and merges are a next step a Stop still prevents.
         if (authorPayload) throwIfAborted(opAbort.signal);
         const extras = await publishAuthorExtras();
@@ -2929,13 +2898,17 @@ export function initCommunityAnnotationControls({
             ? `Merges PR: ${extras.merges.prUrl}`
             : null;
         const parts = [];
+        // The card's line, in a few words; `parts` is the whole of it, behind its (i).
+        let cameOfIt = 'Published';
         if (result.mode === 'fork-pull-request') {
           // Only a pull request: the repository has it once its authors merge it.
           const what = only === null ? 'changes' : only.what;
+          cameOfIt = result.changed === false ? 'Pull request up to date' : result.reused ? 'Pull request updated' : 'Pull request opened';
           parts.push(result.changed === false
             ? `The pull request already has your ${what}: ${result.prUrl}`
             : `${result.reused ? 'Updated the pull request' : 'Opened a pull request'} with your ${what}: ${result.prUrl}`);
         } else if (result.mode === 'none') {
+          cameOfIt = 'Nothing new to publish';
           parts.push(only === null ? 'Your file on GitHub already holds these changes' : `Your ${only.what} was already published`);
         } else {
           parts.push(only === null ? 'Published your votes and suggestions' : `Published your ${only.what}`);
@@ -2944,20 +2917,9 @@ export function initCommunityAnnotationControls({
         else if (extras.config.mode === 'direct' && extras.config.changed) parts.push('updated annotatable columns');
         if (mergesPrLabel) parts.push(mergesPrLabel);
         else if (extras.merges.mode === 'direct' && extras.merges.changed) parts.push('published merges');
-        notifications.complete(trackerId, parts.join(' • '), { announce: true });
+        notifications.complete(trackerId, parts.join(' • '), { line: cameOfIt, announce: true });
         // Written: a Stop now changes nothing of it (the stored reference waits for the next run).
         if (!opAbort.signal.aborted) commitRepoRefIfChanged();
-        if (
-          authorPayload !== null
-          && extras.config.mode !== 'fork-pull-request'
-          && extras.merges.mode !== 'fork-pull-request'
-        ) {
-          authorBaseline = {
-            scopeKey: toCacheScopeKey(publishedScope),
-            config: authorPayload.configDocument,
-            merges: authorPayload.mergesDoc.merges,
-          };
-        }
         return extras;
       };
 
@@ -2980,7 +2942,7 @@ export function initCommunityAnnotationControls({
       const err = syncFailureOf(caughtError, opAbort);
       const statusCode = httpStatusOrNull(err);
       const apiPath = gitHubApiPath(err) || workerPath(err);
-      let msg = String(err?.message || 'Publish failed').trim() || 'Publish failed';
+      let msg = isCancellation(err) ? cancellationWords(err) : String(err?.message || 'Publish failed').trim() || 'Publish failed';
       const apiSuffix = apiPath ? ` (${apiPath})` : '';
       const workerCompatibilityFailure =
         isWorkerCompatibilityFailure(err);
@@ -3050,8 +3012,7 @@ export function initCommunityAnnotationControls({
         notifications.warning(syncError, { category: 'annotation', duration: 8000 });
       } else if (isWorkerUnreachable(err)) {
         said = true;
-        syncError = describeGitHubAuthReachabilityError(err);
-        notifications.error(syncError, { category: 'annotation', duration: 10000 });
+        sayPassingFailure(msg);
       } else if (statusCode === 403) {
         said = true;
         disconnectAnnotationRepo({
@@ -3079,9 +3040,9 @@ export function initCommunityAnnotationControls({
       } else {
         syncError = msg;
         // The contributor's fork is missing, or the app cannot write to it: the place to fix it.
-        if (err?.code === 'GITHUB_FORK_MISSING') {
+        if (err?.code === 'github-fork-missing') {
           syncErrorLink = { syncError: msg, label: 'Fork on GitHub', url: err.forkUrl };
-        } else if (err?.code === 'GITHUB_FORK_NOT_WRITABLE') {
+        } else if (err?.code === 'github-fork-not-writable') {
           syncErrorLink = { syncError: msg, label: 'Install the app', url: GITHUB_APP_INSTALL_URL };
         }
       }
@@ -3112,14 +3073,10 @@ export function initCommunityAnnotationControls({
       // The person's own file changed on GitHub since the last Pull (another
       // device or tab published): a Pull merges it, then the same publication
       // is made again (`pushToGitHub`), so the card is not failed with "Pull
-      // first". Not when an author's staged settings or
-      // merges wait: a Pull would bring the repository's over them, so the
-      // person is told to Pull themselves.
-      const ownFileConflict = err?.code === 'COMMUNITY_ANNOTATION_CONFLICT'
+      // first".
+      const retry = err?.kind === ANNOTATION_CONFLICT
         && completedPublicationSteps.length === 0
         && err?.path === ownUserFilePath(getCacheUserId());
-      const staged = pendingChanges();
-      const retry = ownFileConflict && (only !== null || staged === null || (staged.settings === 0 && staged.merges === 0));
       if (said || retry) notifications.dismiss(trackerId);
       else notifications.fail(trackerId, msg);
       return {
@@ -3144,7 +3101,7 @@ export function initCommunityAnnotationControls({
       throw new ActionRefused(
         'Community annotation of this dataset is open in another Cellucid tab, so this tab neither reads nor publishes it: '
         + 'the person chooses Use here in Community annotation first.',
-        { code: 'unavailable', type },
+        { code: 'community-other-tab', type },
       );
     }
     const datasetId = annotationDatasetIdOf(dataSourceManager) || null;
@@ -3152,7 +3109,7 @@ export function initCommunityAnnotationControls({
     if (!repo) {
       throw new ActionRefused(
         `Community annotation is not connected for the dataset shown: the person connects a GitHub repository in Community annotation first.`,
-        { code: 'unavailable', type },
+        { code: 'community-not-connected', type },
       );
     }
     return parseOwnerRepo(repo)?.ownerRepoRef ?? String(repo);
@@ -3171,7 +3128,7 @@ export function initCommunityAnnotationControls({
     if (categories === null) {
       throw new ActionRefused(
         `${quoteName(field.key)} cannot be annotated by the community: a category is blank, has spaces at its ends, or is named twice, and the repository keys categories by name.`,
-        { code: 'refused' },
+        { code: 'community-field-categories' },
       );
     }
     return { field, key, categories };
@@ -3216,13 +3173,13 @@ export function initCommunityAnnotationControls({
   async function requireIdentity(type) {
     const userId = getCacheUserId();
     if (!Number.isSafeInteger(userId) || userId < 1) {
-      throw new ActionRefused('The person is not signed in to GitHub in Community annotation, so nothing can be published: they sign in there first.', { code: 'unavailable', type });
+      throw new ActionRefused('The person is not signed in to GitHub in Community annotation, so nothing can be published: they sign in there first.', { code: 'community-not-signed-in', type });
     }
     if (session.getProfile()?.username !== `ghid_${userId}`) {
-      await syncIdentityFromAuth({ promptIfMissing: false });
+      await syncIdentityFromAuth();
     }
     if (session.getProfile()?.username !== `ghid_${userId}`) {
-      throw new ActionRefused('The person\'s GitHub identity is not set up in Community annotation yet: they open it there and Pull first.', { code: 'unavailable', type });
+      throw new ActionRefused('The person\'s GitHub identity is not set up in Community annotation yet: they open it there and Pull first.', { code: 'community-no-identity', type });
     }
     return userId;
   }
@@ -3241,7 +3198,7 @@ export function initCommunityAnnotationControls({
     if (byLabel !== undefined) return byLabel;
     throw new ActionRefused(
       `${quoteName(shownCategory)} has no suggestion ${quoteName(wanted)}; ${suggestions.length === 0 ? 'none is suggested yet' : `the suggestions are ${listNames(suggestions.map(entry => toCleanString(entry.label)))}`}.`,
-      { code: 'no-target', type },
+      { code: 'community-no-such-suggestion', type },
     );
   }
 
@@ -3287,24 +3244,24 @@ export function initCommunityAnnotationControls({
         if (pulled.status === 'failed') {
           throw new ActionRefused(
             `Pulling ${repository} failed: ${pulled.error ?? 'GitHub did not answer'} Nothing was read; the person can try Pull latest in Community annotation › GitHub sync.`,
-            { code: 'unavailable', type },
+            { code: 'community-not-pulled', type },
           );
         }
         if (pulled.status === 'cancelled') {
           // Stopped by the person or a change of context, not by this call.
           throw new ActionRefused(
             `Pulling ${repository} was stopped: ${pulled.words} Nothing was read.`,
-            { code: 'unavailable', type },
+            { code: 'community-pull-stopped', type },
           );
         }
       }
       const target = await annotatedField(ref, signal);
       const indices = category === undefined
-        ? target.field.categories.map((_label, index) => index)
+        ? categoryOrderOf(target.field)
         : [resolveCategory(target.field, category)];
       const start = cursor ?? 0;
       if (start > indices.length) {
-        throw new ActionRefused(`The field has ${formatCountOf(indices.length, 'category', 'categories')}; a page starts at ${indices.length} at most.`, { code: 'no-target', type });
+        throw new ActionRefused(`The field has ${formatCountOf(indices.length, 'category', 'categories')}; a page starts at ${indices.length} at most.`, { code: 'community-page-past-end', type });
       }
       const categories = [];
       let chars = 0;
@@ -3346,10 +3303,10 @@ export function initCommunityAnnotationControls({
       const type = 'annotation.publish';
       const repository = connectedRepository(type);
       if (votes.length + suggestions.length === 0) {
-        throw new ActionRefused('Nothing to publish: the call gives no votes and no suggestions.', { code: 'refused', type });
+        throw new ActionRefused('Nothing to publish: the call gives no votes and no suggestions.', { code: 'community-nothing-to-publish', type });
       }
       if (!githubAuth.isAuthenticated?.()) {
-        throw new ActionRefused(`The person is not signed in to GitHub in Community annotation, so nothing can be published: they sign in there first.`, { code: 'unavailable', type });
+        throw new ActionRefused(`The person is not signed in to GitHub in Community annotation, so nothing can be published: they sign in there first.`, { code: 'community-not-signed-in', type });
       }
       // An automatic Pull under way finishes first: every change is checked against what it brings.
       await whenSyncIdle(signal);
@@ -3371,10 +3328,10 @@ export function initCommunityAnnotationControls({
           fields.set(key, (async () => {
             const target = await annotatedField(ref, signal);
             if (!session.isFieldAnnotated(target.key)) {
-              throw new ActionRefused(`${quoteName(target.field.key)} is not open to community annotation in this repository.`, { code: 'unavailable', type });
+              throw new ActionRefused(`${quoteName(target.field.key)} is not open to community annotation in this repository.`, { code: 'community-field-not-open', type });
             }
             if (session.isFieldClosed(target.key) && !access.isAuthor()) {
-              throw new ActionRefused(`Voting and suggesting on ${quoteName(target.field.key)} are closed; only its repository's authors still take part.`, { code: 'unavailable', type });
+              throw new ActionRefused(`Voting and suggesting on ${quoteName(target.field.key)} are closed; only its repository's authors still take part.`, { code: 'community-voting-closed', type });
             }
             return target;
           })().then(target => ({ target }), error => ({ error })));
@@ -3415,12 +3372,12 @@ export function initCommunityAnnotationControls({
         if (existing !== undefined) {
           refusedAt(what, new ActionRefused(
             `${quoteName(place.shown)} already has the suggestion ${quoteName(label)} (id ${quoteName(existing.id)}); vote on it instead.`,
-            { code: 'exists', type },
+            { code: 'community-suggestion-exists', type },
           ));
           continue;
         }
         if (planned.suggestions.some(other => other.target.key === place.target.key && other.label === place.label && other.compared === compared)) {
-          refusedAt(what, new ActionRefused(`${quoteName(label)} is suggested twice for ${quoteName(place.shown)} in this call.`, { code: 'refused', type }));
+          refusedAt(what, new ActionRefused(`${quoteName(label)} is suggested twice for ${quoteName(place.shown)} in this call.`, { code: 'community-suggested-twice', type }));
           continue;
         }
         planned.suggestions.push({ ...place, text: label, compared, ontologyId: change.ontology_id ?? null, evidence: change.evidence ?? null });
@@ -3433,7 +3390,7 @@ export function initCommunityAnnotationControls({
         if (planned.suggestions.some(entry => entry.target.key === place.target.key && entry.label === place.label && entry.compared === wanted)) {
           refusedAt(what, new ActionRefused(
             `${quoteName(toCleanString(change.suggestion))} is suggested in this call and comes with the person's upvote; leave its vote out.`,
-            { code: 'refused', type },
+            { code: 'community-suggestion-upvoted', type },
           ));
           continue;
         }
@@ -3451,7 +3408,7 @@ export function initCommunityAnnotationControls({
         if (ownDraft) {
           refusedAt(what, new ActionRefused(
             `${quoteName(chosenLabel)} is the person's own suggestion and is not published yet, so a vote on it cannot be published without it: they Publish in Community annotation first.`,
-            { code: 'unavailable', type },
+            { code: 'community-vote-unpublished', type },
           ));
           continue;
         }
@@ -3459,7 +3416,7 @@ export function initCommunityAnnotationControls({
         const twice = planned.votes.find(other => other.chosen.id === chosen.id);
         if (twice !== undefined) {
           if (twice.direction !== direction) {
-            refusedAt(what, new ActionRefused(`${quoteName(chosenLabel)} of ${quoteName(place.shown)} is voted twice in this call, differently.`, { code: 'refused', type }));
+            refusedAt(what, new ActionRefused(`${quoteName(chosenLabel)} of ${quoteName(place.shown)} is voted twice in this call, differently.`, { code: 'community-voted-twice', type }));
           }
           continue;
         }
@@ -3467,14 +3424,7 @@ export function initCommunityAnnotationControls({
         const localVote = session.getMyVoteDirect(place.target.key, place.label, chosen.id) ?? null;
         planned.votes.push({ ...place, chosen, direction, publishedVote, localVote, settled: publishedVote === direction && localVote === direction });
       }
-      if (problems.length > 0) {
-        const codes = new Set(problems.map(problem => problem.error.code));
-        const said = problems.map(problem => (problem.what === null ? problem.error.marked : `${problem.what}: ${problem.error.marked}`));
-        throw new ActionRefused(
-          `${said.join(' ')}${votes.length + suggestions.length > 1 ? ' Nothing of this call was published.' : ''}`,
-          { code: codes.size === 1 ? [...codes][0] : 'refused', type },
-        );
-      }
+      if (problems.length > 0) throw refusedTogether(problems, { type, changes: votes.length + suggestions.length });
 
       const factsOf = vote => suggestionFacts(vote.target.key, vote.label, session.getSuggestions(vote.target.key, vote.label).find(entry => entry.id === vote.chosen.id) ?? vote.chosen);
       const answer = (route, pullRequest, ids = []) => {
@@ -3510,11 +3460,7 @@ export function initCommunityAnnotationControls({
         + (others > 0 ? ` Nothing else is published: your other ${formatCountOf(others, 'unpublished change')} ${countNoun(others, 'stays', 'stay')} in this browser.` : ''),
       );
       // Here as the dialog's ▲ ▼ and New suggestion leave them, then published together.
-      for (const vote of changing) {
-        if (vote.localVote === vote.direction) continue;
-        if (vote.localVote !== null) session.vote(vote.target.key, vote.label, vote.chosen.id, vote.localVote);
-        if (vote.direction !== null) session.vote(vote.target.key, vote.label, vote.chosen.id, vote.direction);
-      }
+      for (const vote of changing) setMyVote(session, { fieldKey: vote.target.key, category: vote.label, suggestionId: vote.chosen.id, direction: vote.direction });
       const ids = planned.suggestions.map(entry => session.addSuggestion(entry.target.key, entry.label, {
         label: entry.text, ontologyId: entry.ontologyId, evidence: entry.evidence,
       }));
@@ -3545,12 +3491,12 @@ export function initCommunityAnnotationControls({
           + (outcome.pulled?.status === 'done'
             ? 'the Pull after it does not show them, so they are kept in this browser, not published.'
             : 'the person Pulls in Community annotation to see.'),
-          { code: 'may-be-published', type },
+          { code: 'community-may-be-published', type },
         );
       }
       throw new ActionRefused(
         `The ${what} ${changing.length + ids.length === 1 ? 'is' : 'are'} kept in this browser but not published (${outcome.status === 'cancelled' ? 'cancelled' : outcome.error ?? outcome.status}); the person can Publish from Community annotation.`,
-        { code: 'not-published', type },
+        { code: 'community-not-published', type },
       );
     }),
   ];
@@ -3559,6 +3505,9 @@ export function initCommunityAnnotationControls({
 
   return {
     render,
+    openGitHubSync() {
+      startBackgroundTask(() => connectRepoFlow(), { label: 'Unable to open GitHub annotation connection' });
+    },
     destroy() {
       for (const remove of unprovideActions) remove();
       destroy();

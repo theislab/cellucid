@@ -203,11 +203,7 @@ test('pre-delete VAO failure retains every referenced owner behind the retry bar
 
   assert.throws(
     () => renderer.deleteSnapshotBuffer(snapshot.id),
-    error => (
-      error instanceof AggregateError &&
-      error.errors.length === 1 &&
-      /retirement remains pending/i.test(error.message)
-    ),
+    error => error.code === 'snapshot-retirement-pending' && error.errors.length === 1,
   );
 
   assert.deepEqual(

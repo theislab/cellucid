@@ -51,6 +51,7 @@
 
 import { KernelRefusal } from '../../../numerics/refusal.js';
 import { portableColumnNames } from '../../../data/anndata/write/names.js';
+import { chosenNames, chosenRecipe } from './labeling.js';
 import { searchOf, searchRecipe } from './neighbors.js';
 import { PALANTIR_METRIC, listedOf } from './palantir-knn.js';
 import { originalOf, rootRecipe } from './root.js';
@@ -104,19 +105,6 @@ function widthsOf(shape, asked = null) {
   return { components, multiscaled: Number.isSafeInteger(widths.multiscaled) ? /** @type {number} */ (widths.multiscaled) : Math.max(1, components - 1) };
 }
 
-/**
- * The terminal categories as the recipe records them: the field's stored
- * key and its stored categories in the order named (`shape.categories`);
- * null where they are found.
- *
- * @param {{field: string, categories: string[]}|null} named
- * @param {{field: string, categories: string[]}|undefined} placed
- */
-function terminalRecipe(named, placed) {
-  if (named === null) return null;
-  return { field: placed?.field ?? named.field, categories: [...(placed?.categories ?? named.categories)] };
-}
-
 /** The stored codes of the named categories, as the plan placed them (none: found). */
 const namedCodesOf = shape => (shape.categories === undefined || shape.categories === null ? [] : [...shape.categories.codes]);
 
@@ -151,7 +139,7 @@ export const PALANTIR_KERNEL = Object.freeze({
   resolve(params, shape) {
     const { num_waypoints, knn, max_iterations, use_early_cell_as_start, random_state } = params;
     const root = rootRecipe(params.root ?? null, shape.cell);
-    const terminal = terminalRecipe(params.terminal_states ?? null, shape.categories ?? undefined);
+    const terminal = chosenRecipe(params.terminal_states, shape.categories);
     // The root's category is where the process starts: it is no terminal state of it.
     if (root !== null && terminal !== null && terminal.field === root.field && terminal.categories.includes(root.category)) {
       throw new KernelRefusal('terminal-is-root', { category: root.category, field: root.field });
@@ -351,7 +339,7 @@ export const PALANTIR_KERNEL = Object.freeze({
  * @returns {string[]}
  */
 function fatesOf(params, shape, read, filled) {
-  if (params.terminal_states !== null) return [...params.terminal_states.categories];
+  if (params.terminal_states !== null) return chosenNames(params.terminal_states);
   const categories = filled.root?.codes?.categories ?? [];
   return Array.from(read.terminals, (cell, k) => {
     const code = read.categories?.[k] ?? -1;

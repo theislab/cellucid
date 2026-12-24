@@ -1,0 +1,43 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "field": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "source": {
+            "const": "obs",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "key"
+        ],
+        "type": "object"
+      },
+      "palette": {
+        "enum": [
+          "default",
+          "cellucid",
+          "okabe-ito",
+          "tol-bright",
+          "tol-muted",
+          "tableau10"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "field",
+      "palette"
+    ],
+    "type": "object"
+  },
+  "type": "color.category.palette",
+  "version": 1
+}

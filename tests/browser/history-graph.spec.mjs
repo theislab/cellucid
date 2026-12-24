@@ -4,61 +4,28 @@
  * the row rule (a
  * click selects, a double-click shows, `›` opens the details, ▸ expands);
  * the tree's keys; exact accessible names and levels; nothing truncates at
- * desktop and phone widths; a row's label takes its line, and every catalog
- * label, with realistic values, is one line of the narrowest row (the
- * compact sidebar's), the time in the hint and the details, and what the
- * history adds to a step is said beside its label (a required step by its
- * run's group, the views it changed by a badge), never in it; 2 000 steps keep the drawn rows bounded and End
+ * desktop and phone widths; the time in the hint and the details, and what
+ * the history adds to a step is said beside its label (a required step by
+ * its run's group, the views it changed by a badge), never in it (that every
+ * catalog label fits the narrowest row is `history-step-labels.spec.mjs`);
+ * 2 000 steps keep the drawn rows bounded and End
  * reaches the last; a scrolling list keeps its Details buttons clear of the
  * overlay scrollbar's strip; Shift-selection, Group and Merge into one step through
- * their questions; Recently deleted restores; the paused marker and the
+ * their questions; Recently deleted restores; it and the map take a press made
+ * while something else there is still being done; the paused marker and the
  * Keep / Discard / Cancel card; the branch delete confirmation's words.
  *
- * The history is the model's records, acted on by the history actions
- * (`helpers/history-v2-fake.mjs` provides them on the page's dispatcher, so
- * every operation is the panel's dispatch of a catalog action).
+ * The history is the model's records, acted on by the history actions, and
+ * each test puts the scene it needs in it (`helpers/history-scenes.mjs`).
  */
 import { expect, test } from './helpers/test.mjs';
-import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
-import { openPhoneSheet } from './helpers/panels.mjs';
-import { waitForHistory } from './helpers/state-history.mjs';
-import { pressAcross } from './helpers/press-across.mjs';
-
-const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=history-graph`;
-
-function observeProductErrors(page) {
-  const errors = [];
-  page.on('console', message => { if (message.type() === 'error') errors.push(`console: ${message.text()}`); });
-  page.on('pageerror', error => errors.push(`page: ${error.stack || error.message}`));
-  return errors;
-}
-
-/** Open the page; a scene is put in it by `showScene`. */
-async function open(page) {
-  await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
-  await openPhoneSheet(page);
-  await waitForHistory(page);
-}
-
-/**
- * Put the history scene `scene` in the page (`helpers/history-v2-scenes.mjs`) and show the panel. A scene
- * replaces the one before it whole, so the steps of one test each start from their own.
- */
-async function showScene(page, scene, input = undefined) {
-  await page.evaluate(async ([name, given]) => {
-    const { installScene } = await import('/tests/helpers/history-v2-scenes.mjs');
-    await installScene(name, given);
-  }, [scene, input]);
-  await page.locator('#state-section').evaluate(section => { section.open = true; });
-  await page.locator('#history-graph').scrollIntoViewIfNeeded();
-  await expect(page.locator('#history-graph .hg-row').first()).toBeVisible();
-}
+import { observeProductErrors } from './helpers/history-hunt.mjs';
+import { openHistoryScenes, showHistoryScene } from './helpers/history-scenes.mjs';
+import { nextFrames, pressAcross } from './helpers/press-across.mjs';
 
 async function openWith(page, scene) {
-  await open(page);
-  await showScene(page, scene);
+  await openHistoryScenes(page);
+  await showHistoryScene(page, scene);
 }
 
 /** Close the branch picker a step left open, by a press outside it: the next step opens it itself. */
@@ -94,10 +61,10 @@ const markWords = page => rows(page).evaluateAll(list => list
 
 test('the tree of a forked history: names and places, rows that match the tree, the row rule, and the keys', async ({ page }) => {
   const errors = observeProductErrors(page);
-  await open(page);
+  await openHistoryScenes(page);
 
   await test.step('accessible names, levels and places; the tree is one tab stop on the step shown', async () => {
-    await showScene(page, FORKED);
+    await showHistoryScene(page, FORKED);
     const tree = page.locator('#history-graph');
     await expect(tree).toHaveAttribute('role', 'tree');
     await expect(row(page, 'Hid alpha of cell_type')).toHaveAttribute('aria-label', /^Step 2 of Main, Hid alpha of cell_type, .*branch “Branch 1” starts here$/);
@@ -110,7 +77,7 @@ test('the tree of a forked history: names and places, rows that match the tree, 
   });
 
   await test.step('rows match the tree: the path, the stub where Main parts, the undone tail; ▸ opens the stub on its lane', async () => {
-    await showScene(page, FORKED);
+    await showHistoryScene(page, FORKED);
     expect(await rowFacts(page)).toEqual([
       ['step', 'Opened', 'step', '1'],
       ['step', 'Colored by cell_type', 'step', '1'],
@@ -136,7 +103,7 @@ test('the tree of a forked history: names and places, rows that match the tree, 
   });
 
   await test.step('row rule: a click selects without moving the history; a double-click shows; › opens the details', async () => {
-    await showScene(page, FORKED);
+    await showHistoryScene(page, FORKED);
     const target = row(page, 'Colored by cell_type');
     await target.click();
     await expect(target).toHaveAttribute('aria-selected', 'true');
@@ -156,7 +123,7 @@ test('the tree of a forked history: names and places, rows that match the tree, 
   });
 
   await test.step('keys: arrows move, Enter shows, Space opens details, → opens a stub, Shift+↓ selects, Ctrl/⌘+G groups', async () => {
-    await showScene(page, FORKED);
+    await showHistoryScene(page, FORKED);
     await row(page, 'Opened').click();
     await page.keyboard.press('ArrowDown');
     await expect(row(page, 'Colored by cell_type')).toBeFocused();
@@ -179,7 +146,7 @@ test('the tree of a forked history: names and places, rows that match the tree, 
     await page.keyboard.press('ControlOrMeta+g');
     const ask = page.locator('dialog.confirm-dialog');
     await expect(ask).toBeVisible();
-    await expect(page.locator('.confirm-dialog-title')).toHaveText('Group 2 steps');
+    await expect(page.locator('.confirm-dialog h2')).toHaveText('Group 2 steps');
     await page.locator('dialog.confirm-dialog .confirm-dialog-textarea').fill('QC');
     await ask.getByRole('button', { name: 'Group', exact: true }).click();
     await expect(row(page, 'QC')).toHaveAttribute('data-kind', 'group');
@@ -191,10 +158,10 @@ for (const [width, height] of [[1440, 1000], [390, 844]]) {
   test(`at ${width} px nothing truncates, wrapped rows are measured, a badge leaves the label its room, every row's buttons keep one line and popup menus open at their anchor`, async ({ page }) => {
     const errors = observeProductErrors(page);
     await page.setViewportSize({ width, height });
-    await open(page);
+    await openHistoryScenes(page);
 
     await test.step(`nothing truncates at ${width} px: long labels wrap and rows grow`, async () => {
-      await showScene(page, 'long');
+      await showHistoryScene(page, 'long');
       const checked = await page.locator('#history-block').evaluate(block => {
         const out = [];
         for (const el of block.querySelectorAll('.hg-label, .hg-meta, .history-status, .history-branch-name, .history-badge')) {
@@ -235,7 +202,7 @@ for (const [width, height] of [[1440, 1000], [390, 844]]) {
     }
 
     await test.step(`an author's badge never takes the label's width at ${width} px: the badge follows the label or goes under it`, async () => {
-      await showScene(page, 'badges');
+      await showHistoryScene(page, 'badges');
       const facts = await rows(page).evaluateAll(list => list
         .filter(el => !el.querySelector('.history-badge').hidden)
         .map(el => {
@@ -248,24 +215,30 @@ for (const [width, height] of [[1440, 1000], [390, 844]]) {
           context.font = getComputedStyle(label).font;
           const box = label.getBoundingClientRect();
           const badge = el.querySelector('.history-badge').getBoundingClientRect();
+          const words = document.createRange();
+          words.selectNodeContents(label);
+          const line = words.getClientRects()[0];
           return {
             label: label.textContent,
+            offLine: Math.abs((badge.top + badge.bottom) / 2 - (line.top + line.bottom) / 2),
             width: box.width,
             wanted: Math.min(context.measureText(label.textContent).width, room),
             badgeBeside: badge.top < box.bottom - 1 && badge.left >= box.right - 1,
             badgeUnder: badge.top >= box.bottom - 1,
           };
         }));
-      expect(facts.map(each => each.label)).toEqual(['Hid the doublets after the quality check', 'Colored by the leiden clusters at resolution one']);
+      expect(facts.map(each => each.label)).toEqual(['Hid the doublets after the quality check', 'Colored by the leiden clusters at resolution one', 'Hid alpha']);
+      expect(facts[2].badgeBeside, 'a short label has its badge beside it').toBe(true);
       for (const each of facts) {
         expect(each.width, `${each.label}: the label takes the width it needs, up to the row's`).toBeGreaterThanOrEqual(Math.floor(each.wanted) - 1);
         expect(each.badgeBeside || each.badgeUnder, `${each.label}: the badge follows the label or goes under it`).toBe(true);
+        if (each.badgeBeside) expect(each.offLine, `${each.label}: the badge stands on the label's line`).toBeLessThan(2);
       }
     });
 
     for (const scene of ['walk', 'forkedAtTip']) {
       await test.step(`every row's buttons keep one line, the row's first, at its end, at ${width} px (${scene})`, async () => {
-        await showScene(page, scene);
+        await showHistoryScene(page, scene);
         // A turn's ↗ and details stay on one line under a long label: nested
         // actions keep one line, aligned.
         const facts = await rows(page).evaluateAll(list => list.map(el => {
@@ -291,7 +264,7 @@ for (const [width, height] of [[1440, 1000], [390, 844]]) {
 
     // Last: it leaves the search box open.
     await test.step(`popup menus open at their anchor and as wide as their items at ${width} px: row menu, context menu, branch ⋯, Filter`, async () => {
-      await showScene(page, 'forkedAtTip');
+      await showHistoryScene(page, 'forkedAtTip');
       // The row menu from the keyboard (Shift+F10), anchored at the row.
       const target = row(page, 'Colored by cell_type');
       await target.click();
@@ -315,56 +288,6 @@ for (const [width, height] of [[1440, 1000], [390, 844]]) {
       expect(errors).toEqual([]);
     });
   });
-}
-
-/**
- * Every label a history row can hold from the action catalog, with realistic
- * values, as the page makes them: each action that records a step in each of
- * its forms (`helpers/step-label-cases.mjs`, the sidebar's sections by the
- * names its steps give them), and every setting at each of its choices and
- * at both ends of its range, its words read from the page's own controls.
- */
-async function catalogLabels() {
-  const { getActionCatalog, getActions } = await import('/assets/js/app/actions/index.js');
-  const { SETTING_CONTROL_DOMAINS, createUiControlSerializer } = await import('/assets/js/app/state-serializer/ui-controls.js');
-  const { sectionStepName } = await import('/assets/js/app/dockable-accordions.js');
-  const { stepLabelCases } = await import('/tests/helpers/step-label-cases.mjs');
-  const catalog = getActionCatalog();
-  const actions = getActions();
-  const sections = [...document.querySelectorAll('details.accordion-section')].map(sectionStepName);
-  const labels = stepLabelCases(catalog, { sections });
-  // The settings: what a step of each says once it is set, through the page's controls.
-  const setting = catalog.get('setting.set');
-  const controls = createUiControlSerializer({ sidebar: document.getElementById('sidebar'), domains: [...SETTING_CONTROL_DOMAINS] });
-  const said = (id, value, outcome) => labels.push({ type: `setting.set ${id}`, label: setting.describe({ setting: id, value }, outcome) });
-  const listed = await actions.dispatch('settings.list', {});
-  if (listed.error) throw new Error(listed.error);
-  for (const each of listed.outcome.settings) {
-    const words = controls.stepWords(each.id);
-    if (each.kind === 'switch') {
-      for (const value of [true, false]) said(each.id, value, words);
-    } else if (each.kind === 'choice') {
-      // Each choice as the select names it, chosen without its event (nothing is applied).
-      const select = document.getElementById(each.id);
-      for (const option of each.options) {
-        select.value = option.value;
-        said(each.id, option.value, controls.stepWords(each.id));
-      }
-      select.value = each.value;
-    } else if (each.kind === 'color') {
-      said(each.id, '#e41a1c', words);
-    } else {
-      // A number at both ends of its range (a count at a million), as the control then shows it.
-      said(each.id, each.value, words);
-      const ends = each.kind === 'count' ? [1_000_000] : [each.min, each.max].filter(Number.isFinite);
-      for (const value of each.available ? ends : []) {
-        const set = await actions.dispatch('setting.set', { setting: each.id, value });
-        if (!set.error && set.outcome !== null) said(each.id, value, set.outcome);
-      }
-      if (each.available) await actions.dispatch('setting.set', { setting: each.id, value: each.value });
-    }
-  }
-  return labels;
 }
 
 /**
@@ -397,72 +320,14 @@ async function purposeSteps() {
   };
 }
 
-test('a row\'s label takes its line: every catalog label, with realistic values, is one line of the narrowest row; when it was is in the hint and the details', async ({ page }, testInfo) => {
-  test.setTimeout(240_000);
+test('what the history adds to a step is said beside its label; when it was is in the hint and the details', async ({ page }) => {
   const errors = observeProductErrors(page);
-  const measured = {};
-  // 800 px wide: the compact sidebar (260 px), the narrowest row; 1440: the desktop's narrowest (280 px); 390: a phone's sheet.
-  for (const [width, height, layout] of [[800, 1000, 'compact'], [1440, 1000, 'desktop'], [390, 844, 'phone']]) {
-    await page.setViewportSize({ width, height });
-    await open(page);
-    const labels = await page.evaluate(catalogLabels);
-    await showScene(page, 'labels', labels.map(each => each.label));
-    const facts = await page.locator('#history-graph').evaluate(async (graph, given) => {
-      const lines = element => {
-        const range = document.createRange();
-        range.selectNodeContents(element);
-        return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size;
-      };
-      // The room a label of a step on the main line has: its words' width, less the toggle beside it.
-      const row = graph.querySelector('.hg-row[aria-current="step"]');
-      const lead = row.querySelector('.hg-lead');
-      const room = row.querySelector('.hg-words').clientWidth - row.querySelector('.hg-toggle').getBoundingClientRect().width
-        - parseFloat(getComputedStyle(lead).columnGap);
-      // Measured in the shown step's font, the boldest a label is drawn in.
-      const context = document.createElement('canvas').getContext('2d');
-      context.font = getComputedStyle(row.querySelector('.hg-label')).font;
-      const widthOf = text => context.measureText(text).width;
-      // Every row drawn, from the first to the last: the list draws the rows in view, so it is scrolled through.
-      const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      const drawn = new Map();
-      for (let top = 0; ; top += graph.clientHeight) {
-        graph.scrollTop = top;
-        await frame();
-        for (const element of graph.querySelectorAll('.hg-row[data-kind="step"] .hg-label')) {
-          drawn.set(element.textContent, Math.max(drawn.get(element.textContent) ?? 0, lines(element)));
-        }
-        if (top + graph.clientHeight >= graph.scrollHeight) break;
-      }
-      return {
-        room,
-        // While the list scrolls, its rows end clear of the overlay scrollbar's strip (`_state.css`).
-        scrolls: graph.hasAttribute('data-overflows'),
-        times: graph.querySelectorAll('.hg-time').length,
-        labels: given.map(each => ({ ...each, width: widthOf(each.label) })),
-        drawn: [...drawn].map(([label, count]) => ({ label, lines: count })),
-      };
-    }, labels);
-    expect(facts.times, `${layout}: no row shows a time beside its label`).toBe(0);
-    expect(facts.scrolls, `${layout}: the list scrolls, its rows at their narrowest`).toBe(true);
-    const wider = facts.labels.filter(each => each.width > facts.room).map(each => `${each.type}: "${each.label}" (${Math.round(each.width)} px)`);
-    expect(wider, `${layout}: every label fits the row's ${Math.round(facts.room)} px`).toEqual([]);
-    const drawn = new Set(facts.drawn.map(each => each.label));
-    expect(labels.filter(each => !drawn.has(each.label)), `${layout}: every label was drawn`).toEqual([]);
-    expect(facts.drawn.filter(each => each.lines !== 1), `${layout}: every drawn label takes one line`).toEqual([]);
-    measured[layout] = {
-      room: Math.round(facts.room),
-      labels: facts.labels.length,
-      widest: facts.labels.sort((a, b) => b.width - a.width).slice(0, 12).map(each => ({ type: each.type, label: each.label, width: Math.round(each.width * 10) / 10 })),
-    };
-  }
-  await testInfo.attach('history-row-labels.json', { body: JSON.stringify(measured, null, 2), contentType: 'application/json' });
-
   await test.step('what the history adds is said beside the label: a required step by its run\'s group, the views a step changed by a badge', async () => {
-    // The compact sidebar: the narrowest row.
+    // The sidebar at its narrowest: the narrowest row.
     await page.setViewportSize({ width: 800, height: 1000 });
-    await open(page);
+    await openHistoryScenes(page);
     const given = await page.evaluate(purposeSteps);
-    await showScene(page, 'purposes', given);
+    await showHistoryScene(page, 'purposes', given);
     const graph = page.locator('#history-graph');
     const lines = locator => locator.evaluate(element => {
       const range = document.createRange();
@@ -514,10 +379,10 @@ test('a row\'s label takes its line: every catalog label, with realistic values,
 
 test('2 000 steps: the drawn rows stay bounded, End reaches the last row, a new step draws once, and a Details button takes its click once the scrollbar has shown', async ({ page }) => {
   const errors = observeProductErrors(page);
-  await open(page);
+  await openHistoryScenes(page);
 
   await test.step('2 000 steps: the drawn rows stay bounded, End reaches the last row, and a new step draws once', async () => {
-    await showScene(page, 'steps2000');
+    await showHistoryScene(page, 'steps2000');
     const drawn = await rows(page).count();
     expect(drawn).toBeLessThan(80);
     await rows(page).first().click();
@@ -526,7 +391,7 @@ test('2 000 steps: the drawn rows stay bounded, End reaches the last row, a new 
     await page.keyboard.press('Home');
     await expect(row(page, 'Opened')).toBeFocused();
     await expect(page.locator('#history-where')).toBeVisible();
-    await expect(page.locator('#history-where')).toHaveText('Shown: step 2000 ↓');
+    await expect(page.locator('#history-where')).toHaveText('Step shown ↓');
     await page.locator('#history-where').click();
     await expect(row(page, 'Step 2000')).toBeFocused();
     await page.evaluate(() => globalThis.__fakeHistory.append('Step 2001'));
@@ -534,8 +399,23 @@ test('2 000 steps: the drawn rows stay bounded, End reaches the last row, a new 
     expect(await rows(page).count()).toBeLessThan(80);
   });
 
+  await test.step('Print report lists its steps one under the other, however many there are', async () => {
+    await page.locator('#history-menu-btn').click();
+    await page.locator('#history-menu [data-history-command="report"]').click();
+    await page.locator('#history-report-pictures').setChecked(true);
+    const list = page.locator('#history-report-steps');
+    await expect(list.locator('.history-report-step')).toHaveCount(2001);
+    expect(await list.evaluate(element => [...element.children].slice(0, 40).filter((shown, index, all) => {
+      const text = shown.querySelector('span').getBoundingClientRect();
+      const next = all[index + 1]?.querySelector('span').getBoundingClientRect();
+      return next !== undefined && next.top < text.bottom;
+    }).length), 'steps drawn over the one before').toBe(0);
+    await page.keyboard.press('Escape');
+    await expect(list).toBeHidden();
+  });
+
   await test.step('a long history that scrolls: the Details button of a row takes its click once the scrollbar has shown', async () => {
-    await showScene(page, 'steps2000');
+    await showHistoryScene(page, 'steps2000');
     const graph = page.locator('#history-graph');
     // The list scrolls to its last row (End), so its overlay scrollbar shows;
     // WebKit's then takes the clicks in a strip at the list's edge.
@@ -560,6 +440,8 @@ test('2 000 steps: the drawn rows stay bounded, End reaches the last row, a new 
     });
     const shown = row(page, label);
     const button = shown.locator('.hg-details-btn');
+    // A row's tools show under the pointer.
+    await shown.locator('.hg-label').hover();
     // Nothing covers the button at its center: the row ends clear of the strip.
     expect(await button.evaluate(element => {
       const box = element.getBoundingClientRect();
@@ -573,7 +455,7 @@ test('2 000 steps: the drawn rows stay bounded, End reaches the last row, a new 
   });
 
   await test.step('a pointer resting on the list: the hint of a row the hover scrolled into view, then of the row under it once a scroll rests', async () => {
-    await showScene(page, 'steps2000');
+    await showHistoryScene(page, 'steps2000');
     const graph = page.locator('#history-graph');
     const hint = page.locator('#history-graph-hint');
     // From the list's top (the step before left it at its end), drawn there.
@@ -606,25 +488,36 @@ test('2 000 steps: the drawn rows stay bounded, End reaches the last row, a new 
       const shown = document.getElementById('history-graph-hint');
       return { moved: under !== null && under !== cut, hinted: !shown.hidden && shown.dataset.key === under };
     }, { ...at, cut })).toEqual({ moved: true, hinted: true });
+    // At the end of the list the wheel goes on with the panel that holds it: a hand over the History stops nothing.
+    const scrolled = () => page.evaluate(() => {
+      const list = document.getElementById('history-graph');
+      const panel = list.closest('.sidebar-scroll') ?? document.querySelector('.sidebar-scroll');
+      return { list: Math.round(list.scrollTop), panel: Math.round(panel.scrollTop) };
+    });
+    await page.evaluate(() => { const list = document.getElementById('history-graph'); list.scrollTop = list.scrollHeight; });
+    const atEnd = await scrolled();
+    // The hand goes on turning: Firefox keeps the wheel with what it scrolled last for a moment.
+    await expect.poll(async () => { await page.mouse.wheel(0, 200); return (await scrolled()).panel; }).toBeGreaterThan(atEnd.panel);
+    expect((await scrolled()).list).toBe(atEnd.list);
   });
   expect(errors).toEqual([]);
 });
 
 test('the history edited from the panel: merge and restore, paused, delete a branch, the branch picker, a branch with its sub-branch, Add to group, the keys and chrome, a note and a bookmark', async ({ page }) => {
   const errors = observeProductErrors(page);
-  await open(page);
+  await openHistoryScenes(page);
 
   await test.step('merge 3 steps into one from a selection, then restore them from Recently deleted', async () => {
-    await showScene(page, 'recolors');
+    await showHistoryScene(page, 'recolors');
     // Color tweaks present the analysis: they fold into one row, and the row stands for its steps (one line, which
     // its name says whole).
     const run = page.locator('#history-graph .hg-row[data-kind="run"]');
-    await expect(run.locator('.hg-label')).toHaveText('3 steps folded');
-    await expect(run).toHaveAccessibleName(/^Recolored 1 · Recolored 2 · 1 more step, 3 steps folded/);
+    await expect(run.locator('.hg-label')).toHaveText('3 display steps');
+    await expect(run).toHaveAccessibleName(/^Recolored 1 · Recolored 2 · 1 more step, 3 display steps/);
     await run.click();
     await run.click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Merge 3 steps into one…' }).click();
-    await expect(page.locator('.confirm-dialog-title')).toHaveText('Merge 3 steps into one?');
+    await expect(page.locator('.confirm-dialog h2')).toHaveText('Merge 3 steps into one?');
     await page.locator('dialog.confirm-dialog').getByRole('button', { name: 'Merge into one step' }).click();
     await expect(run).toHaveCount(0);
     await expect(page.locator('#history-graph .hg-row', { hasText: 'Merged 3 steps' })).toHaveCount(1);
@@ -633,11 +526,11 @@ test('the history edited from the panel: merge and restore, paused, delete a bra
     await expect(page.locator('#history-deleted-list li')).toHaveCount(1);
     await page.locator('#history-deleted-list').getByRole('button', { name: /^Restore/ }).click();
     await page.locator('#history-deleted-dialog .app-dialog-close').click();
-    await expect(run.locator('.hg-label')).toHaveText('3 steps folded');
+    await expect(run.locator('.hg-label')).toHaveText('3 display steps');
   });
 
   await test.step('paused: the switch, the marker, and Keep / Discard / Cancel before going back', async () => {
-    await showScene(page, 'twoSteps');
+    await showHistoryScene(page, 'twoSteps');
     const recording = page.locator('#history-recording');
     await expect(recording).toHaveAttribute('aria-checked', 'true');
     await recording.click();
@@ -648,7 +541,7 @@ test('the history edited from the panel: merge and restore, paused, delete a bra
     await expect(page.locator('#history-recording')).toHaveAttribute('title', /changes still apply/);
     await page.locator('#history-undo-btn').click();
     const ask = page.locator('dialog.confirm-dialog');
-    await expect(page.locator('.confirm-dialog-title')).toHaveText('Keep your changes first?');
+    await expect(page.locator('.confirm-dialog h2')).toHaveText('Keep your changes first?');
     await ask.getByRole('button', { name: 'Cancel' }).click();
     await expect.poll(() => head(page)).toBe('s2');
     await page.locator('#history-undo-btn').click();
@@ -660,14 +553,14 @@ test('the history edited from the panel: merge and restore, paused, delete a bra
   });
 
   await test.step('delete a branch: the confirmation names its steps, where you will be, and main cannot be deleted', async () => {
-    await showScene(page, 'forkedAtTip');
+    await showHistoryScene(page, 'forkedAtTip');
     await page.locator('#history-branch-btn').click();
     await page.locator('#history-branches .history-branch[data-branch="b0"] .history-branch-more').click();
     await expect(page.getByRole('menuitem', { name: 'Delete…' })).toHaveAttribute('aria-disabled', 'true');
     await page.keyboard.press('Escape');
     await page.locator('#history-branches .history-branch[data-branch="b1"] .history-branch-more').click();
     await page.getByRole('menuitem', { name: 'Delete…' }).click();
-    await expect(page.locator('.confirm-dialog-title')).toHaveText('Delete branch “Branch 1”?');
+    await expect(page.locator('.confirm-dialog h2')).toHaveText('Delete branch “Branch 1”?');
     await expect(page.locator('.confirm-dialog-message')).toHaveText(
       'Its 2 steps, from “Kept a view” to “Renamed 0 to T cells”, go to Recently deleted, where you can restore them.');
     await expect(page.locator('.confirm-dialog-list li')).toHaveText(['You are on this branch: you will see step 2 (“Hid alpha of cell_type”).']);
@@ -678,7 +571,7 @@ test('the history edited from the panel: merge and restore, paused, delete a bra
   });
 
   await test.step('the branch picker closes when a branch is chosen and on a press outside it, and keeps focus while it redraws', async () => {
-    await showScene(page, 'forkedAtTip');
+    await showHistoryScene(page, 'forkedAtTip');
     const picker = page.locator('#history-branches');
     const button = page.locator('#history-branch-btn');
     await button.click();
@@ -699,12 +592,12 @@ test('the history edited from the panel: merge and restore, paused, delete a bra
   });
 
   await test.step('delete a branch with its sub-branch, the records exact after it, and restore them whole', async () => {
-    await showScene(page, 'nested');
+    await showHistoryScene(page, 'nested');
     const before = await page.evaluate(() => structuredClone(globalThis.__fakeHistory.records));
     await page.locator('#history-branch-btn').click();
     await page.locator('#history-branches .history-branch[data-branch="b1"] .history-branch-more').click();
     await page.getByRole('menuitem', { name: 'Delete…' }).click();
-    await expect(page.locator('.confirm-dialog-title')).toHaveText('Delete branch “Branch 1”?');
+    await expect(page.locator('.confirm-dialog h2')).toHaveText('Delete branch “Branch 1”?');
     await expect(page.locator('.confirm-dialog-message')).toHaveText('Its 2 steps, from “Kept a view” to “Renamed 0 to T cells”, go to Recently deleted, where you can restore them.');
     const option = page.locator('.confirm-dialog-option input');
     await expect(page.locator('.confirm-dialog-option')).toHaveText('Also delete the branch that starts from it (1 step)');
@@ -723,6 +616,18 @@ test('the history edited from the panel: merge and restore, paused, delete a bra
     await page.locator('#history-menu-btn').click();
     await page.getByRole('menuitem', { name: 'Recently deleted…' }).click();
     await page.locator('#history-deleted-list').getByRole('button', { name: /^Restore/ }).click();
+    // Restored, the entry offers to take that back, and says so; the branch deleted again is restored again. By the
+    // keyboard: the focus stays on the entry's button.
+    const entry = page.locator('#history-deleted-list li');
+    await expect(entry.locator('.history-deleted-label')).toHaveText('Restored: Deleted branch “Branch 1” (3 steps)');
+    const undoRestore = entry.getByRole('button', { name: /^Undo restore/ });
+    await undoRestore.focus();
+    await page.keyboard.press('Enter');
+    await expect(entry.locator('.history-deleted-label')).toHaveText('Deleted branch “Branch 1” (3 steps)');
+    await expect(page.locator('.notification', { hasText: 'Deleted branch “Branch 1” (3 steps) again.' })).toHaveCount(1);
+    await expect(entry.getByRole('button', { name: /^Restore/ })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(undoRestore).toBeFocused();
     await page.locator('#history-deleted-dialog .app-dialog-close').click();
     const restored = await page.evaluate(() => structuredClone(globalThis.__fakeHistory.records));
     expect({ ...restored, journal: [], nextJournal: 0 }).toEqual({ ...before, journal: [], nextJournal: 0 });
@@ -730,8 +635,57 @@ test('the history edited from the panel: merge and restore, paused, delete a bra
     await closeBranchPicker(page);
   });
 
+  await test.step('Recently deleted and the map while something there is still being done: what is pressed meanwhile acts, and a button keeps the focus', async () => {
+    await showHistoryScene(page, 'nested');
+    const hold = () => page.evaluate(() => { globalThis.__letGo = globalThis.__fakeHistory.holdActs(); });
+    const letGo = () => page.evaluate(() => globalThis.__letGo());
+    await page.evaluate(async () => {
+      const { getActions } = await import('/assets/js/app/actions/index.js');
+      await getActions().dispatch('history.branch.rename', { branch: 'b1', name: 'Renamed' });
+      await getActions().dispatch('history.branch.lock', { branch: 'b2', locked: true });
+    });
+    await page.locator('#history-menu-btn').click();
+    await page.getByRole('menuitem', { name: 'Recently deleted…' }).click();
+    const edits = page.locator('#history-deleted-list');
+    await hold();
+    await edits.getByRole('button', { name: /^Undo: Locked/ }).click();
+    await pressAcross(page, edits.getByRole('button', { name: /^Undo: Renamed branch/ }), async () => {
+      await letGo();
+      await expect(page.locator('.notification', { hasText: 'Undid: Locked' })).toHaveCount(1);
+    });
+    const redo = edits.getByRole('button', { name: /^Redo: Undid: Renamed branch/ });
+    await expect(redo).toHaveCount(1);
+    // The panel draws again as another step is shown (an agent's move), and the list has nothing new to say.
+    await nextFrames(page);
+    await redo.focus();
+    await page.evaluate(async () => {
+      const { getActions } = await import('/assets/js/app/actions/index.js');
+      await getActions().dispatch('history.jump', { step: 's1' });
+    });
+    await expect(row(page, 'Colored by cell_type')).toHaveAttribute('aria-current', 'step');
+    await expect(redo).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(edits.getByRole('button', { name: /^Undo: Renamed branch/ })).toHaveCount(1);
+    await page.locator('#history-deleted-dialog .app-dialog-close').click();
+
+    await page.locator('#history-branch-btn').click();
+    await page.locator('#history-branches').getByRole('button', { name: 'Map' }).click();
+    const map = page.locator('#history-map-dialog');
+    await map.getByRole('checkbox', { name: 'Choose Branch 2' }).check();
+    await hold();
+    await map.getByRole('button', { name: 'Archive chosen' }).click();
+    const other = map.getByRole('checkbox', { name: 'Choose Renamed' });
+    await pressAcross(page, other, async () => {
+      await letGo();
+      await expect.poll(() => page.evaluate(() => globalThis.__fakeHistory.records.branches.find(each => each.id === 'b2').archived)).toBe(true);
+    });
+    await expect(other).toBeChecked();
+    await map.locator('.app-dialog-close').click();
+    await closeBranchPicker(page);
+  });
+
   await test.step('Add to group: a step after a group joins it from the row menu, and its toast undoes it', async () => {
-    await showScene(page, 'forkedAtTip');
+    await showHistoryScene(page, 'forkedAtTip');
     // A group of one step, then the step after it (same branch) joins it.
     await row(page, 'Kept a view').click();
     await page.keyboard.press('ControlOrMeta+g');
@@ -753,13 +707,13 @@ test('the history edited from the panel: merge and restore, paused, delete a bra
   });
 
   await test.step('the keys and chrome: Discard with “Don’t ask again”, settings, F2, Delete, [ ], Alt+↑/↓, the map\'s row rule', async () => {
-    await showScene(page, 'forkedAtTip');
+    await showHistoryScene(page, 'forkedAtTip');
     // Paused: Discard and go, remembered: the next move does not ask.
     await page.locator('#history-recording').click();
     await expect(page.locator('#history-recording')).toHaveAttribute('aria-checked', 'false');
     await expect(page.locator('#history-recording')).toHaveAttribute('aria-label', 'Recording');
     await page.locator('#history-undo-btn').click();
-    await expect(page.locator('.confirm-dialog-title')).toHaveText('Keep your changes first?');
+    await expect(page.locator('.confirm-dialog h2')).toHaveText('Keep your changes first?');
     await page.locator('.confirm-dialog-option input').check();
     await page.locator('dialog.confirm-dialog').getByRole('button', { name: 'Discard and go' }).click();
     await expect.poll(() => head(page)).toBe('s5');
@@ -800,11 +754,11 @@ test('the history edited from the panel: merge and restore, paused, delete a bra
     // F2 renames a branch; Delete asks before deleting a step.
     await row(page, 'Main').focus();
     await page.keyboard.press('F2');
-    await expect(page.locator('.confirm-dialog-title')).toHaveText('Rename “Main”');
+    await expect(page.locator('.confirm-dialog h2')).toHaveText('Rename “Main”');
     await page.keyboard.press('Escape');
     await row(page, 'Kept a view').focus();
     await page.keyboard.press('Delete');
-    await expect(page.locator('.confirm-dialog-title')).toHaveText('Delete step 5 (“Kept a view”)?');
+    await expect(page.locator('.confirm-dialog h2')).toHaveText('Delete step 5 (“Kept a view”)?');
     await page.locator('dialog.confirm-dialog').getByRole('button', { name: 'Cancel' }).click();
     await expect(row(page, 'Kept a view')).toHaveCount(1);
 
@@ -822,14 +776,37 @@ test('the history edited from the panel: merge and restore, paused, delete a bra
   });
 
   await test.step('a note and a bookmark, found by search and by the filters', async () => {
-    await showScene(page, 'forkedAtTip');
+    await showHistoryScene(page, 'forkedAtTip');
     const target = row(page, 'Hid alpha of cell_type');
+    await target.hover();
     await target.locator('.hg-details-btn').click();
+    // The rows below stand clear of the details at every size these take: the editor opened, its field dragged taller, closed.
+    const overlap = () => target.evaluate(element => {
+      const { bottom } = element.getBoundingClientRect();
+      const next = [...element.parentElement.querySelectorAll('.hg-row')].map(each => each.getBoundingClientRect().top).filter(top => top > element.getBoundingClientRect().top);
+      return Math.max(0, Math.round(bottom - Math.min(...next)));
+    });
+    const field = target.locator('.history-note-editor textarea');
     await target.locator('.history-note-add').click();
-    await target.locator('.history-note-editor textarea, textarea').first().fill('Alpha cells are *doublets* here.');
+    await expect.poll(overlap).toBe(0);
+    await field.evaluate(element => { element.style.height = '220px'; });
+    await expect.poll(overlap).toBe(0);
+    await field.fill('Alpha cells are *doublets* here.');
     await target.getByRole('button', { name: 'Save' }).click();
     await expect(target.locator('.history-note-text')).toHaveText('Alpha cells are doublets here.');
     await expect(target.locator('.history-note-text em')).toHaveText('doublets');
+    // An edit given up leaves the note as it was, the focus back on Edit; a saved one shows the new words.
+    const edit = target.locator('.history-note-edit');
+    await edit.click();
+    await field.fill('Nothing of the kind');
+    await field.press('Escape');
+    await expect(target.locator('.history-note-text')).toHaveText('Alpha cells are doublets here.');
+    await expect(edit).toBeFocused();
+    await edit.click();
+    await field.fill('Alpha cells are *all doublets* here.');
+    await target.getByRole('button', { name: 'Save' }).click();
+    await expect(target.locator('.history-note-text')).toHaveText('Alpha cells are all doublets here.');
+    await expect.poll(overlap).toBe(0);
     await target.locator('.hg-details-btn').click();
     await target.click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Bookmark…' }).click();
@@ -849,6 +826,24 @@ test('the history edited from the panel: merge and restore, paused, delete a bra
     await page.getByRole('menuitemcheckbox', { name: 'With a note' }).click();
     await expect(page.locator('#history-status')).toHaveText('1 of 4 steps');
     await expect(page.locator('#history-filter-btn')).toHaveText('Filter · 1');
+    await page.locator('#history-filter-btn').click();
+    await page.getByRole('menuitemcheckbox', { name: 'With a note' }).click();
+    await expect(page.locator('#history-filter-btn')).toHaveText('Filter');
+  });
+
+  await test.step('Escape from a search whose step folds into a run again: the keyboard is on the run, and goes on from it', async () => {
+    await showHistoryScene(page, 'recolors');
+    const input = page.locator('#history-search-input');
+    if (!await input.isVisible()) await page.locator('#history-search-btn').click();
+    await input.fill('Recolored 2');
+    await row(page, 'Recolored 2').dblclick();
+    await expect.poll(() => head(page)).toBe('s3');
+    await input.focus();
+    await page.keyboard.press('Escape');
+    // The steps after the one shown are a run of their own, below it.
+    await expect(page.locator('#history-graph .hg-row[data-kind="run"]').first()).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(row(page, 'Colored')).toBeFocused();
   });
   expect(errors).toEqual([]);
 });

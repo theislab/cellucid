@@ -4,7 +4,7 @@
  * Stop mid-turn, a refusal, a failure and its retry) is the same without a
  * key or a network.
  *
- * The script is `{agent?, reply(messages, tools, {effort})}`: `reply` is given the
+ * The script is `{agent?, reply(messages, tools, {effort, cacheLength})}`: `reply` is given the
  * provider-neutral messages so far (`contract.js`) and the MCP tools, and
  * returns (or resolves) what the model says next:
  *
@@ -14,8 +14,7 @@
  *   `call-<n>`, counted per provider, so a run is the same every time); a
  *   call's `note` is streamed before it as `progress`, as a model that
  *   writes notes between its calls does (`providers/anthropic.js`);
- * - `stop`: `refusal` or `max-tokens` instead of the reason the calls imply,
- *   with `detail` for a refusal;
+ * - `stop`: `refusal` or `max-tokens` instead of the reason the calls imply;
  * - `error`: `{kind, message, retryAfterMs?}`, a failure of the call instead
  *   (`ProviderError`), to drive a retry or a refusal of the key; with
  *   `usage`, the call reports those tokens before it fails (a provider that
@@ -26,8 +25,8 @@
  *   and before its calls (the model still answering until the test lets it
  *   go: a Stop mid-answer at a moment the test chooses).
  *
- * `reply` is also given `{effort}`, the effort the person chose (null: the
- * model's default).
+ * `reply` is also given `{effort, cacheLength}`: the effort the person chose
+ * (null: the model's default) and how long the prompt is kept (null: not).
  *
  * The page offers it only on a development host, and only once a script is
  * installed as `window.__CELLUCID_AGENT_SCRIPT__` (`providers/index.js`).
@@ -53,7 +52,7 @@ function pieces(text, count) {
 }
 
 /**
- * @param {{agent?: string, reply: (messages: object[], tools: object[], options: {effort: string|null}) => (object|Promise<object>)}} script
+ * @param {{agent?: string, reply: (messages: object[], tools: object[], options: {effort: string|null, cacheLength: string|null}) => (object|Promise<object>)}} script
  */
 export function createScriptedProvider(script) {
   if (typeof script?.reply !== 'function') throw new TypeError('A scripted model needs reply(messages, tools)');
@@ -63,13 +62,13 @@ export function createScriptedProvider(script) {
     label: 'Scripted model',
     agent: typeof script.agent === 'string' && script.agent !== '' ? script.agent : 'Scripted agent',
     needsKey: false,
-    defaultModel: 'scripted',
+    startsWith: Object.freeze({ label: 'Scripted', line: 'scripted' }),
     async models() {
-      return [Object.freeze({ id: 'scripted', label: 'Scripted', contextTokens: null, outputTokens: null, images: true, efforts: Object.freeze(['low', 'high']) })];
+      return [Object.freeze({ id: 'scripted', label: 'Scripted', line: 'scripted', contextTokens: null, outputTokens: null, images: true, efforts: Object.freeze(['low', 'high']) })];
     },
-    async *stream({ messages, tools, signal = null, effort = null }) {
+    async *stream({ messages, tools, signal = null, effort = null, cacheLength = '5m' }) {
       throwIfAborted(signal);
-      const step = await awaitWithSignal(Promise.resolve(script.reply(structuredClone(messages), tools, { effort })), signal);
+      const step = await awaitWithSignal(Promise.resolve(script.reply(structuredClone(messages), tools, { effort, cacheLength })), signal);
       if (step?.error) {
         if (step.usage) yield { type: 'usage', input: step.usage.input ?? 0, output: step.usage.output ?? 0, cacheRead: 0, cacheWrite: 0 };
         throw new ProviderError(step.error.kind, step.error.message, { retryAfterMs: step.error.retryAfterMs ?? null });
@@ -90,7 +89,7 @@ export function createScriptedProvider(script) {
       const output = step?.usage?.output ?? Math.ceil(text.length / 4);
       yield { type: 'usage', input, output, cacheRead: 0, cacheWrite: 0 };
       const reason = step?.stop ?? (calls.length > 0 ? 'tool-use' : 'end');
-      yield { type: 'stop', reason, ...(step?.detail ? { detail: step.detail } : {}) };
+      yield { type: 'stop', reason };
     },
   });
 }

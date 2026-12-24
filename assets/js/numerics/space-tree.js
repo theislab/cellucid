@@ -1,6 +1,6 @@
 /**
  * @fileoverview A space-partition tree over points in 2D (a quadtree) or 3D
- * (an octree), and the Barnes–Hut sum over it (Barnes & Hut 1986, "A
+ * (an octree), and the Barnes-Hut sum over it (Barnes & Hut 1986, "A
  * hierarchical O(N log N) force-calculation algorithm", Nature 324,
  * doi:10.1038/324446a0), written from the paper: ForceAtlas2's repulsion,
  * on a tree made again from every iteration's positions
@@ -18,9 +18,11 @@
  * part at the next level. A node with one child is that child, so every
  * inner node has two children or more: at most one fewer inner nodes than
  * leaves, and at most as many leaves as points, so `2 · points` slots hold
- * any tree. The leaves cut the order, so whoever walks a run of it finds
- * every node that starts there from the codes alone, going from leaf to
- * leaf (`nodesOfRange`).
+ * any tree. The inner nodes of one level lie apart, each of more points than
+ * a leaf holds, so with larger leaves a tree has fewer nodes, however its
+ * points lie (`treeNodesMost`). The leaves cut the order, so whoever walks a
+ * run of it finds every node that starts there from the codes alone, going
+ * from leaf to leaf (`nodesOfRange`).
  *
  * **Where a node lies.** Ranges of the order are units of `width` points.
  * An inner node that ends past the range it starts in lies in the range's
@@ -31,12 +33,13 @@
  * its own but those at the front, from children it made itself, and one
  * pass over the front sums the rest (`sumTopNodes`).
  *
- * **A node.** In `nodes`, `nodeStride(dim)` values: its mass, its cell's
- * side squared, its centre of mass. In `links`, `LINKS` integers: the node
- * after its subtree (`SKIP`), its first child (`DOWN`; `NONE` for a leaf),
- * and its run (`START`, `END`). A walk needs no stack: down, or past. The
- * side is that of the least cell its points share, and 0 for a leaf whose
- * points are all at one place, which used whole is exact.
+ * **A node.** In `links`, `LINKS` integers: the node after its subtree
+ * (`SKIP`), its first child (`DOWN`; `NONE` for a leaf), and its run
+ * (`START`, `END`). A walk needs no stack: down, or past. In `nodes`, of a
+ * tree that is summed over, `nodeStride(dim)` values: its mass, its cell's
+ * side squared, its centre of mass. The side is that of the least cell its
+ * points share, and 0 for a leaf whose points are all at one place, which
+ * used whole is exact.
  *
  * **The sum** at a point is `Σ m_q (x − x_q) / |x − x_q|²` over the other
  * points: the kernel `1 / d` along the direction, ForceAtlas2's, its own
@@ -94,9 +97,23 @@ const CENTRE = 2;
 /** The values of a node. */
 export const nodeStride = dim => CENTRE + dim;
 
+/**
+ * The most nodes a tree of `points` points has whose leaves hold
+ * `leafPoints` (the module overview): on each of `levels` levels as many
+ * inner nodes as runs of one point more than a leaf's, each with `2^dim`
+ * children at most, and the root.
+ *
+ * @param {number} points
+ * @param {number} dim
+ * @param {number} levels
+ * @param {number} leafPoints
+ * @returns {number}
+ */
+export const treeNodesMost = (points, dim, levels, leafPoints) => Math.min(2 * points, levels * Math.floor(points / (leafPoints + 1)) * 2 ** dim + 1);
+
 /** The values of a tree's box: its least corner (3), its side, and the cells of the deepest level a unit of length. */
 export const TREE_BOX = 5;
-const BOX_SIDE = 3;
+export const BOX_SIDE = 3;
 const BOX_SCALE = 4;
 
 /**
@@ -163,13 +180,14 @@ function spreadBy3(v) {
  * @param {number} levels
  * @param {ArrayLike<number>} box - `treeBox`'s values
  * @param {number} at - Where they begin
- * @returns {number} An integer of `[0, 2^(dim · levels))`
+ * @returns {number} An integer of `[0, 2^(dim · levels))`; on one axis, the cell
  */
 export function mortonCode(positions, i, dim, levels, box, at) {
   const last = 2 ** levels - 1;
   const scale = box[at + BOX_SCALE];
   const row = i * dim;
   const a = cellOf(positions[row], box[at], scale, last);
+  if (dim === 1) return a;
   const b = cellOf(positions[row + 1], box[at + 1], scale, last);
   if (dim === 2) return ((spreadBy2(a) << 1) | spreadBy2(b)) >>> 0;
   const c = cellOf(positions[row + 2], box[at + 2], scale, last);
@@ -232,11 +250,11 @@ function nodeAt(first, q, placed, width, begins, at) {
  * The nodes that start in range `unit` of the order (positions
  * `[unit · width, (unit + 1) · width)`), in a walk's order.
  *
- * Counted (`nodes` null): each start's first node is written to `first`, as
+ * Counted (`links` null): each start's first node is written to `first`, as
  * the nodes of the range before it, or `−1 − slot` where it lies at the
- * front. Written, once every range is counted: each node's links and side,
- * and its mass and centre but for those at the front (`sumTopNodes`).
- * Answers the nodes of the range behind the front.
+ * front. Written, once every range is counted: each node's links, and, where
+ * `nodes` is given, its side, and its mass and centre but for those at the
+ * front (`sumTopNodes`). Answers the nodes of the range behind the front.
  *
  * @param {Uint32Array} codes - The placed points', in order
  * @param {number} placedCount - The placed points
@@ -277,7 +295,7 @@ export function nodesOfRange(codes, placedCount, dim, levels, leafPoints, rangeW
       const shared = sharedLevels(codes[q], codes[end - 1], dim, levels);
       const leaf = end - q <= leafPoints || shared === levels;
       const atFront = !leaf && end > to;
-      if (nodes === null) {
+      if (links === null) {
         if (widest) first[q] = atFront ? -1 - front : count;
       } else {
         const id = atFront ? front : begin + count;
@@ -287,9 +305,11 @@ export function nodesOfRange(codes, placedCount, dim, levels, leafPoints, rangeW
         links[link + DOWN] = NONE;
         links[link + START] = q;
         links[link + END] = end;
-        const side = facts[boxAt + BOX_SIDE] / 2 ** shared;
-        nodes[id * nodeStride(dim) + SIDE2] = side * side;
-        if (leaf) sumLeaf(nodes, id, dim, points, masses, q, end, facts, boxAt);
+        if (nodes !== null) {
+          const side = facts[boxAt + BOX_SIDE] / 2 ** shared;
+          nodes[id * nodeStride(dim) + SIDE2] = side * side;
+          if (leaf) sumLeaf(nodes, id, dim, points, masses, q, end, facts, boxAt);
+        }
         opened = id;
       }
       widest = false;
@@ -300,9 +320,9 @@ export function nodesOfRange(codes, placedCount, dim, levels, leafPoints, rangeW
     }
     q = end;
   }
+  // The range's own slots it leaves empty say so, so no node of an earlier tree is read there.
+  if (links !== null) for (; front < (unit + 1) * levels; front++) links[front * LINKS + END] = 0;
   if (nodes !== null) {
-    // The range's own slots it leaves empty say so, so no node of an earlier tree is read there.
-    for (; front < (unit + 1) * levels; front++) links[front * LINKS + END] = 0;
     // Children lie after their parent, so from the last node back each finds its children summed.
     for (let id = begin + count - 1; id >= begin; id--) {
       if (links[id * LINKS + DOWN] !== NONE) sumChildren(nodes, links, id, dim, facts, boxAt);
@@ -378,7 +398,7 @@ function sumChildren(nodes, links, id, dim, box, at) {
 }
 
 /**
- * The Barnes–Hut sum (the module overview) at each placed point of
+ * The Barnes-Hut sum (the module overview) at each placed point of
  * positions `[from, to)` of the order, into `[from · dim, to · dim)` of
  * `sums`. Answers the nodes it looked at and the points it summed one by
  * one: the walk's work, the same on any gang.
@@ -504,7 +524,7 @@ function boxChildren(boxes, links, id, dim) {
  * @param {Int32Array} links
  * @param {ArrayLike<number>} points - The placed points, in order
  * @param {number} dim
- * @param {Float64Array} boxes - `boxStride(dim)` values a node
+ * @param {Float32Array|Float64Array} boxes - `boxStride(dim)` values a node, of the points' own type or a wider one
  * @param {number} firstNode
  * @param {number} endNode
  */
@@ -522,7 +542,7 @@ export function boxNodes(links, points, dim, boxes, firstNode, endNode) {
  * them.
  *
  * @param {Int32Array} links
- * @param {Float64Array} boxes
+ * @param {Float32Array|Float64Array} boxes
  * @param {number} slots
  * @param {number} dim
  */
@@ -541,7 +561,7 @@ const NEAREST_WINDOW = 1;
  * nearest so far (`held` of `k`, nearest first, an equal distance by the
  * smaller row). Answers how many it holds then.
  */
-function offer(near, at, distance, held, k, row, d) {
+export function offer(near, at, distance, held, k, row, d) {
   if (held === k && (d > distance[k - 1] || (d === distance[k - 1] && row > near[at + k - 1]))) return held;
   let s = held < k ? held : k - 1;
   while (s > 0 && (distance[s - 1] > d || (distance[s - 1] === d && near[at + s - 1] > row))) {
@@ -562,7 +582,7 @@ function offer(near, at, distance, held, k, row, d) {
  * looked at and the points it measured.
  *
  * @param {Int32Array} links
- * @param {Float64Array} boxes - Each node's (`boxNodes`, `boxTopNodes`)
+ * @param {Float32Array|Float64Array} boxes - Each node's (`boxNodes`, `boxTopNodes`)
  * @param {number} rootNode
  * @param {ArrayLike<number>} points - The placed points, in order
  * @param {ArrayLike<number>} rows - The row of each position of the order

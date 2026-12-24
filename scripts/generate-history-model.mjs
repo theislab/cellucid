@@ -32,6 +32,7 @@ import { fileURLToPath } from 'node:url';
 import { historyModelDocument } from '../assets/js/app/history/model.js';
 import { sortedKeys } from './generate-action-catalog.mjs';
 import { copyPaths, sharedFile } from './shared-files.mjs';
+import { wasStarted } from './lib/started.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const HISTORY_MODEL_PATH = path.join(ROOT, 'tests', 'fixtures', 'history-model.schema.json');
@@ -84,6 +85,6 @@ async function main() {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (wasStarted(import.meta)) {
   await main();
 }

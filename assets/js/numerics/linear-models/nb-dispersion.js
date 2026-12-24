@@ -9,8 +9,14 @@
  * 2. Each one's Cox–Reid adjusted profile log-likelihood at 21 dispersions
  *    `0.1·2^t`, `t = −10, −9, …, 10` (`grid.length`, `grid.range`;
  *    `nb-glm.js`; `dispersionProfiles`, a range of the kept rows at a
- *    time); the common dispersion maximizes their sum (step 4's spline
- *    through the 21 sums, `dispersionCommon`).
+ *    time), on the samples that are no fitted zero of its fit at 0.05 and
+ *    the columns of the design that are independent there: a sample fitted
+ *    at 0 leaves `XᵀWX` singular, and its likelihood would then follow
+ *    where the fit stopped, not the counts. A row with no residual degree
+ *    of freedom left is 0 at every dispersion. Each fit starts from the
+ *    one at the dispersion before (measured by tracing the likelihoods
+ *    `estimateDisp` asks for). The common dispersion maximizes their sum
+ *    (step 4's spline through the 21 sums, `dispersionCommon`).
  *    The rows' average log-CPM is then taken at the common dispersion (edgeR
  *    keeps that one as `AveLogCPM`, and smooths over it; `edger-ql.js`).
  * 3. Each of the 21 columns smoothed over the rows' average log-CPM by
@@ -19,7 +25,8 @@
  *    min.span = 0.3, power = 1/3)` (`0.3 + 0.7·(50/n)^⅓`, 1 for 50 rows or
  *    fewer); locfit's tree of fit points over the covariate's range, a cell
  *    `[a, b]` halved while `b − a > 0.8·min(h(a), h(b))`, `h(v)` the distance
- *    from v to its `⌊n·span⌋`-th nearest row; at each fit point the
+ *    from v to its `⌊n·span⌋`-th nearest row (a product a rounding under a
+ *    whole number is that number); at each fit point the
  *    tricube-weighted mean `Σ wᵢyᵢ / Σ wᵢ`, `wᵢ = (1 − (dᵢ/h)³)³` for
  *    `dᵢ < h`; between fit points the straight line (locfit's interpolation
  *    of a local-constant fit). The tree, the bandwidths and the
@@ -45,7 +52,7 @@ import { pow } from '../det-math.js';
 import { ascendingOrderInto } from '../numeric-order.js';
 import { KernelRefusal } from '../refusal.js';
 import { gammaLnRatio } from '../special.js';
-import { logFactorialSum, nbAdjustedProfileLik, nbFit } from './nb-glm.js';
+import { logFactorialSum, nbAdjustedProfileLik, nbFit, nbKeptDesignAt, nbWithoutFittedZeros } from './nb-glm.js';
 
 /** The dispersions the profile likelihoods are taken at: `0.1·2^t`, t from −10 to 10 by 1. */
 export const DISPERSION_GRID = 21;
@@ -56,8 +63,14 @@ const GRID_BASE = 0.1;
 /** edgeR's `min.row.sum`: the least count a row sums to for the trend to be estimated from it. */
 const MIN_ROW_SUM = 5;
 
+/** edgeR's dispersion of the fit that tells which samples of a row are fitted zeros. */
+const FITTED_ZEROS_DISPERSION = 0.05;
+
 /** locfit's `cut`: a cell is halved while its width is more than this share of its narrower bandwidth. */
 const LOCFIT_CUT = 0.8;
+
+/** What a product of rows and span may fall short of a whole number by and still count as it, as locfit counts it. */
+const LOCFIT_ROUNDING = 1e-12;
 
 /** The whole counts below this have their log-gamma ratio at each dispersion tabulated once. */
 const TABLED_COUNTS = 64;
@@ -69,7 +82,7 @@ export const DISPERSION_TABLE_LENGTH = DISPERSION_GRID * TABLED_COUNTS;
  * What the trend refuses of the data: no row sums to `min.row.sum`
  * (`dispersion-no-rows`, `{least}`).
  */
-const DISPERSION_REFUSALS = Object.freeze({ noRows: 'dispersion-no-rows' });
+export const DISPERSION_REFUSALS = Object.freeze({ noRows: 'dispersion-no-rows' });
 
 /**
  * locfit's `maxk`: the most fit points its tree holds. A tree that would
@@ -102,7 +115,6 @@ function dispersionSpan(n) {
  * @param {Float64Array} kept
  * @param {number} keptAt
  * @returns {number} How many
- * @throws {KernelRefusal} `DISPERSION_REFUSALS.noRows`
  */
 export function dispersionKept(counts, rows, samples, kept, keptAt) {
   let count = 0;
@@ -111,7 +123,6 @@ export function dispersionKept(counts, rows, samples, kept, keptAt) {
     for (let s = 0; s < samples; s++) sum += counts[row * samples + s];
     if (sum >= MIN_ROW_SUM) kept[keptAt + count++] = row;
   }
-  if (count === 0) throw new KernelRefusal(DISPERSION_REFUSALS.noRows, { least: MIN_ROW_SUM });
   return count;
 }
 
@@ -133,7 +144,8 @@ export function dispersionTableInto(table, tableAt) {
 
 /**
  * Step 2 for the kept rows `from … to − 1` (their places in `kept`): each
- * one's 21 profile likelihoods into `profiles` at `profilesAt + 21·k`.
+ * one's 21 profile likelihoods, its fitted zeros left out, into `profiles`
+ * at `profilesAt + 21·k`.
  *
  * @param {ArrayLike<number>} counts - rows × samples, row-major
  * @param {number} samples
@@ -151,18 +163,26 @@ export function dispersionTableInto(table, tableAt) {
  * @param {number} tableAt
  * @param {Float64Array} dw - The design's region (`nb-glm.js` `nbDesignInto`) at `d`
  * @param {number} d
- * @param {Float64Array} sw - The fit's scratch (`nbScratchLength`) at `scratch`, then a row of `samples` means
+ * @param {Float64Array} sw - The fit's scratch (`nbScratchLength`) at `scratch`
  * @param {number} scratch
- * @param {number} meansAt
+ * @param {number} meansAt - Where a row of `samples` means lies in `sw`, then the row's kept samples (`nbKeptLength`)
  */
 export function dispersionProfiles(counts, samples, kept, keptAt, from, to, profiles, profilesAt, libraries, libraryAt, offsets, offsetAt, table, tableAt, dw, d, sw, scratch, meansAt) {
+  const left = meansAt + samples;
+  const design = nbKeptDesignAt(left, samples);
   for (let k = from; k < to; k++) {
     const at = kept[keptAt + k] * samples;
+    const profile = profilesAt + k * DISPERSION_GRID;
+    nbFit(counts, at, libraries, libraryAt, offsets, offsetAt, FITTED_ZEROS_DISPERSION, dw, d, sw, scratch, sw, meansAt);
+    if (nbWithoutFittedZeros(counts, at, sw, meansAt, libraries, libraryAt, offsets, offsetAt, dw, d, sw, scratch, left) === 0) {
+      for (let g = 0; g < DISPERSION_GRID; g++) profiles[profile + g] = 0;
+      continue;
+    }
     const logFactorials = logFactorialSum(counts, at, samples);
     for (let g = 0; g < DISPERSION_GRID; g++) {
       const dispersion = gridDispersion(g);
-      nbFit(counts, at, libraries, libraryAt, offsets, offsetAt, dispersion, dw, d, sw, scratch, sw, meansAt);
-      profiles[profilesAt + k * DISPERSION_GRID + g] = nbAdjustedProfileLik(counts, at, sw, meansAt, dispersion, logFactorials, dw, d, sw, scratch, table, tableAt + g * TABLED_COUNTS, TABLED_COUNTS);
+      nbFit(sw, left, sw, left + samples, sw, left + 2 * samples, dispersion, sw, design, sw, scratch, sw, meansAt, g > 0);
+      profiles[profile + g] = nbAdjustedProfileLik(sw, left, sw, meansAt, dispersion, logFactorials, sw, design, sw, scratch, table, tableAt + g * TABLED_COUNTS, TABLED_COUNTS);
     }
   }
 }
@@ -197,8 +217,10 @@ export const dispersionTrendLength = rows => tStackAt(rows) + 2 * (TREE_POINTS_M
  * @param {Float64Array} sw - Scratch: `dispersionTrendLength` values at `at`
  * @param {number} at
  * @returns {number}
+ * @throws {KernelRefusal} `DISPERSION_REFUSALS.noRows`
  */
 export function dispersionCommon(profiles, profilesAt, count, sw, at) {
+  if (count === 0) throw new KernelRefusal(DISPERSION_REFUSALS.noRows, { least: MIN_ROW_SUM });
   for (let g = 0; g < DISPERSION_GRID; g++) {
     let sum = 0;
     for (let k = 0; k < count; k++) sum += profiles[profilesAt + k * DISPERSION_GRID + g];
@@ -234,7 +256,7 @@ export function dispersionTrend(rows, kept, keptAt, count, profiles, profilesAt,
   ascendingOrderInto(sw, covariate, count, order, keys);
   for (let r = 0; r < count; r++) sw[sorted + r] = sw[covariate + order[r]];
   const span = dispersionSpan(count);
-  const k = Math.max(1, Math.min(count, Math.floor(count * span)));
+  const k = Math.max(1, Math.min(count, Math.floor(count * span + LOCFIT_ROUNDING)));
   // The fit points: the ends, then each cell halved while it is wide for its bandwidths, the left half before the
   // right (a stack of cells, each two points' places), until the tree holds `TREE_POINTS_MOST` points.
   const points = at + tPointsAt(rows);

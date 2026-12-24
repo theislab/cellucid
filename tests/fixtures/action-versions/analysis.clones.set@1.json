@@ -1,0 +1,84 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "in": {
+        "default": "panel",
+        "oneOf": [
+          {
+            "const": "panel",
+            "type": "string"
+          },
+          {
+            "minimum": 1,
+            "type": "integer"
+          }
+        ]
+      },
+      "options": {
+        "additionalProperties": false,
+        "properties": {
+          "adjustFor": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": [
+              "array",
+              "null"
+            ],
+            "uniqueItems": true
+          },
+          "cells": {
+            "type": "string"
+          },
+          "clones": {
+            "type": "string"
+          },
+          "condition": {
+            "type": "string"
+          },
+          "correction": {
+            "enum": [
+              "bh",
+              "bonferroni"
+            ],
+            "type": "string"
+          },
+          "expandedFrom": {
+            "minimum": 2,
+            "type": "integer"
+          },
+          "groups": {
+            "type": "string"
+          },
+          "minCells": {
+            "minimum": 2,
+            "type": "integer"
+          },
+          "paired": {
+            "type": "boolean"
+          },
+          "reference": {
+            "type": "string"
+          },
+          "samples": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "show": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "options"
+    ],
+    "type": "object"
+  },
+  "type": "analysis.clones.set",
+  "version": 1
+}

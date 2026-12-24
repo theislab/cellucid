@@ -6,8 +6,10 @@
  *
  * It is the oracle the binaries are compared with, bit for bit, and never a
  * run-time path. One twin a C file: `neighbors-twin.mjs` for `neighbors.c`,
- * `shortest-paths-twin.mjs` for `shortest-paths.c`. A kernel added to a C
- * file joins its twin; a C file added joins this list
+ * `nmf-twin.mjs` for `nmf.c`, `shortest-paths-twin.mjs` for `shortest-paths.c`, `shuffles-twin.mjs` for
+ * `shuffles.c`, `tiles-twin.mjs` for `tiles.c`, `velocity-twin.mjs` for
+ * `velocity.c`. A kernel added to a C file joins its twin; a C file added
+ * joins this list
  * (`tests/numerics-neighbors.test.mjs` holds the binaries' exports equal to
  * this twin's).
  *
@@ -15,7 +17,11 @@
  */
 
 import { neighborsTwin } from './neighbors-twin.mjs';
+import { nmfTwin } from './nmf-twin.mjs';
 import { shortestPathsTwin } from './shortest-paths-twin.mjs';
+import { shufflesTwin } from './shuffles-twin.mjs';
+import { tilesTwin } from './tiles-twin.mjs';
+import { velocityTwin } from './velocity-twin.mjs';
 
 /**
  * The kernels over an arena's buffer.
@@ -24,5 +30,5 @@ import { shortestPathsTwin } from './shortest-paths-twin.mjs';
  * @returns {Record<string, Function>} The exports of `numerics.wasm`
  */
 export function twin(buffer) {
-  return { ...neighborsTwin(buffer), ...shortestPathsTwin(buffer) };
+  return { ...neighborsTwin(buffer), ...nmfTwin(buffer), ...shortestPathsTwin(buffer), ...shufflesTwin(buffer), ...tilesTwin(buffer), ...velocityTwin(buffer) };
 }

@@ -14,7 +14,8 @@ import zlib from 'node:zlib';
 
 import { openDatasetStore, openTranscodedStore } from '../assets/js/data/anndata/open.js';
 import { cellPriority } from '../assets/js/data/anndata/transcode/priority.js';
-import { matrixMarketSets, shareFit } from '../assets/js/data/anndata/transcode/matrix-market.js';
+import { matrixMarketSets } from '../assets/js/data/anndata/transcode/matrix-market-lists.js';
+import { shareFit } from '../assets/js/data/anndata/transcode/matrix-market.js';
 import { child } from '../assets/js/data/anndata/elements.js';
 import { DecodedBudget } from '../assets/js/formats/io/decoded-budget.js';
 import { matrixMarketFileSets, isMatrixMarketMatrix } from '../assets/js/data/matrix-market-files.js';
@@ -27,6 +28,8 @@ import { ZARR_FORMAT } from '../assets/js/data/anndata/elements.js';
 const t_after = [];
 test.after(() => { for (const close of t_after) close(); });
 import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
+import { createAnnDataReaderHandler } from '../assets/js/data/anndata-reader-worker.js';
+import { resultCode } from '../assets/js/data/kept/result-code.js';
 import { until } from './helpers/until.mjs';
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
@@ -113,7 +116,8 @@ test('sci-RNA-seq3 uploads pair their matrix with their cell and gene tables (GE
   const lone = matrixMarketSets(new Map([['GSE1_gene_count.txt.gz', {}], ['GSE1_cell_annotate.csv.gz', {}]]));
   assert.equal(lone.length, 1);
   assert.equal(lone[0].features, null);
-  assert.match(lone[0].problem, /GSE1_gene_count\.txt\.gz has no GSE1_gene_annotate\.csv\.gz beside it, so its features are not named/);
+  assert.equal(lone[0].problem.reason, 'no-gene-list');
+  assert.match(lone[0].problem.message, /GSE1_gene_count\.txt\.gz has no GSE1_gene_annotate\.csv\.gz beside it, so its features are not named/);
 });
 
 test('a cell list that is a table (MOCA): its header is dropped by count, its columns are obs, its tsne columns obsm; gene names from gene_short_name', async () => {
@@ -208,6 +212,93 @@ test('a small matrix, or one of several modalities, is read with its map into on
   assert.equal(stored.length, byCell.flat().filter(([gene]) => gene < 4).length, 'every entry of the modality');
 });
 
+/** A folder with two matrices of the same cells and genes, `x.matrix.mtx` (its values halved) and `x.raw.mtx`, and any others. */
+function twoMatrices(nCells, nGenes, { counts = new Map(), others = [] } = {}) {
+  const { source, byCell } = folder(nCells, nGenes, { counts });
+  const { text } = countMatrix(nCells, nGenes);
+  const [banner, size, ...entries] = text.trimEnd().split('\n');
+  const halved = [banner.replace('integer', 'real'), size, ...entries.map(line => line.replace(/\d+$/, value => String(Number(value) / 2 + 0.25)))].join('\n') + '\n';
+  const files = new Map([
+    ['f/x.matrix.mtx', countedFile(halved, 'matrix', counts)],
+    ['f/x.raw.mtx', countedFile(text, 'raw', counts)],
+    ['f/x.features.tsv', source.files.get('f/features.tsv')],
+    ['f/x.barcodes.tsv', source.files.get('f/barcodes.tsv')],
+    ...others,
+  ]);
+  return { source: { files, rootName: 'f' }, byCell, rawBytes: text.length };
+}
+
+/** Every value of a group stored gene by gene, as each store row's `[gene, value]` pairs. */
+async function rowsOfGenes(root, path) {
+  const { rows: genes } = await rowsOf(root, path);
+  const rows = Array.from({ length: child(root, path).attrs.shape[0] }, () => []);
+  genes.forEach((entries, gene) => entries.forEach(([cell, value]) => rows[cell].push([gene, value])));
+  return rows;
+}
+
+test('a small matrix beside another of the same cells and genes is read with it, as a layer; one that is damaged or of another size is said', async () => {
+  const cut = countMatrix(40, 3).text.split('\n').slice(0, -3).join('\n');
+  const { source, byCell } = twoMatrices(40, 3, { others: [
+    ['f/x.cut.mtx', new File([cut], 'x.cut.mtx')],
+    ['f/x.other.mtx', new File([countMatrix(30, 3).text], 'x.other.mtx')],
+    ['f/x.notes.mtx', new File(['cells and genes'], 'x.notes.mtx')],
+  ] });
+  // The lists are few bytes: a table beside them makes room for every matrix.
+  source.files.set('f/cells.csv', new File(['barcode,note\n' + Array.from({ length: 40 }, (_, i) => `CELL${i}-1,${'n'.repeat(200)}`).join('\n')], 'cells.csv'));
+  const opened = await openFolder(source);
+  assert.equal(opened.matrixPath, 'f/x.matrix.mtx');
+  assert.equal(opened.matrixStream, null);
+  assert.deepEqual([...child(opened.root, 'layers').keys()], ['raw']);
+  const { order } = cellPriority(40);
+  const raw = await rowsOfGenes(opened.root, 'layers/raw');
+  const x = await rowsOfGenes(opened.root, 'X');
+  order.forEach((cell, row) => {
+    assert.deepEqual(raw[row], byCell[cell]);
+    assert.deepEqual(x[row], byCell[cell].map(([gene, value]) => [gene, value / 2 + 0.25]));
+  });
+  const { notes, matrices } = opened.conversion;
+  assert.deepEqual(matrices, [{ matrix: 'X', file: 'f/x.matrix.mtx' }, { matrix: 'layer:raw', file: 'f/x.raw.mtx' }], 'which file each is of');
+  assert.equal(notes.length, 3, notes.join(' | '));
+  for (const name of ['x.cut.mtx', 'x.other.mtx', 'x.notes.mtx']) assert.equal(notes.filter(note => note.includes(name)).length, 1, `${name}: ${notes.join(' | ')}`);
+});
+
+test('a large matrix beside another is known at the opening and read when one of its values is asked for, once, and kept', async t => {
+  const disk = opfsOnDisk();
+  t.after(disk.cleanup);
+  const nCells = 3000;
+  const counts = new Map();
+  const { source, byCell, rawBytes } = twoMatrices(nCells, 60, { counts });
+  const { source: again } = twoMatrices(nCells, 60, { counts });
+  const { fileSource, loader } = await openInWorker(source, disk, null);
+  t.after(() => fileSource.clear());
+  const restore = disk.installAsGlobal();
+  t.after(restore);
+  const headBytes = counts.get('raw');
+  const facts = await loader.matrixPassFacts('layers/raw', { scope: null, genes: null });
+  assert.deepEqual([facts.entries, facts.holdsCounts, facts.held.ensureBytes], [byCell.flat().length, true, rawBytes], 'its price says that it is read first');
+  const catalog = await loader.probeMapping({ counts: true });
+  assert.equal(counts.get('raw'), headBytes, 'neither a price nor the catalog reads more than its first lines');
+  assert.deepEqual(catalog.layers.map(({ key, storage, shape, counts: whole }) => [key, storage, shape, whole]), [['raw', 'csc', [nCells, 60], true]]);
+  assert.equal(catalog.X.counts, false, 'halved counts are none');
+  // Two genes asked for at once, and a scope's rows: one pass.
+  counts.clear();
+  const [columns, others] = await Promise.all([loader.getMatrixColumns('layers/raw', [3]), loader.getMatrixColumns('layers/raw', [7])]);
+  assert.ok(counts.get('raw') <= rawBytes + 64, `read ${counts.get('raw')} of ${rawBytes} bytes`);
+  const order = loader.cellSubset?.openOrder ?? Uint32Array.from({ length: nCells }, (_, i) => i);
+  for (const [gene, column] of [[3, columns[0]], [7, others[0]]]) {
+    for (let i = 0; i < nCells; i++) assert.equal(column[i], byCell[order[i]].find(([at]) => at === gene)?.[1] ?? 0, `gene ${gene}, open cell ${i}`);
+  }
+  assert.equal((await loader.matrixPassFacts('layers/raw', { scope: null, genes: null })).held, null, 'its price is that of a matrix of the store now');
+  // Another visit finds it kept.
+  counts.clear();
+  const later = await openInWorker(again, disk, null);
+  t.after(() => later.fileSource.clear());
+  assert.equal((await later.loader.matrixPassFacts('layers/raw', { scope: null, genes: null })).held, null);
+  assert.deepEqual((await later.loader.getMatrixColumns('layers/raw', [3]))[0], columns[0]);
+  assert.deepEqual(later.fileSource.describeStorage().conversion.matrices.map(({ matrix }) => matrix), ['X', 'layer:raw'], 'which file each is of is kept with them');
+  assert.equal(counts.get('raw') ?? 0, 0);
+});
+
 test('sorted by cell, a share stops reading the stream after its last cell', async () => {
   // Under seed 0 the lowest rank of the first 12,647 to 63,628 cells is cell
   // 12,646's: the share of one cell ends a fifth into this file.
@@ -276,7 +367,7 @@ test('a reader of a share: its gene sample stops at the rows held, a growth too,
   const grown = await reader.growGeneSample('X', nCells);
   assert.equal(grown?.cells ?? nCells, G);
   // A cell past them, by name: refused, never zeros.
-  await assert.rejects(reader.getMatrixCellSubset('X', [G + 10], [5]), /holds genes for the first 900 open cells/);
+  await assert.rejects(reader.getMatrixCellSubset('X', [G + 10], [5]), { code: 'cell-subset-genes-held' });
   const within = await reader.getMatrixCellSubset('X', [3], [5]);
   assert.equal(within.values.length === 0 ? 0 : within.values[0], byCell[order[3]].find(([gene]) => gene === 5)?.[1] ?? 0);
 });
@@ -385,6 +476,67 @@ test('a gene asked for before the share arrives waits for it and is read with it
   } finally {
     fileSource.clear();
   }
+});
+
+test('across the swap onto the share, a result computed before it stays and a read under way is answered', async t => {
+  const disk = opfsOnDisk();
+  t.after(disk.cleanup);
+  t.after(disk.installAsGlobal());
+  const nCells = 4000;
+  const { source, byCell } = folder(nCells, 40);
+  // Everything of the matrix past the first read, its first lines, waits for the result.
+  const mounted = Promise.withResolvers();
+  const matrix = source.files.get('f/matrix.mtx');
+  let reads = 0;
+  const waiting = part => Object.assign(part, { arrayBuffer: async () => {
+    if (reads++ > 0) await mounted.promise;
+    return Blob.prototype.arrayBuffer.call(part);
+  } });
+  const slice = matrix.slice.bind(matrix);
+  matrix.slice = (...range) => waiting(slice(...range));
+  waiting(matrix);
+  const events = [];
+  let handle = null;
+  handle = createAnnDataReaderHandler({
+    post: message => {
+      if (message?.event === 'transcoded' && message.state === 'complete') queueMicrotask(() => handle({ storeHeld: message.directory }));
+      if (message?.event === 'genes-arrived') events.push(message);
+    },
+  });
+  let next = 1;
+  const call = async (method, ...args) => {
+    const { reply } = await handle({ id: next++, method, args });
+    assert.equal(reply.error, undefined, reply.error?.message);
+    return reply.result;
+  };
+  t.after(() => call('close'));
+  await call('open', { source });
+  const id = 'a'.repeat(64);
+  const claim = await call('computedClaim', id, resultCode('leiden'));
+  const codes = Int32Array.from({ length: nCells }, (_, i) => i % 3);
+  const element = await call('computedPut', claim.write, { slot: 'obs', key: 'leiden', role: 'final', column: { kind: 'categorical', codes, categories: ['0', '1', '2'], ordered: false } });
+  await call('computedFinish', claim.write, { recipe: { method: 'leiden', params: {}, inputs: [], scope: { cells: null, n: nCells }, seed: 0, keys: {} }, method: 'leiden', summary: {}, made: { ms: 1 } });
+  await call('mount', [{ id, code: resultCode('leiden'), scope: { digest: null, cells: null }, elements: [{ slot: 'obs', key: 'leiden', modality: element.modality, form: element.form, about: element.about }] }]);
+  const before = await call('getObsField', 'leiden', null, null, 'decide');
+  assert.equal((await call('probeMapping')).X.counts, true, 'that it holds counts is known from its first lines');
+  assert.equal(events.length, 0, 'the share has not arrived');
+  // A field whose read is still under way when its reader is replaced.
+  const swapped = Promise.withResolvers();
+  const { getObsField } = AnnDataReader.prototype;
+  t.mock.method(AnnDataReader.prototype, 'getObsField', async function (...asked) {
+    const generation = this._generation;
+    await swapped.promise;
+    this._assertGeneration(generation, 'reading a field');
+    return getObsField.apply(this, asked);
+  });
+  const field = call('getObsField', 'group', null, null, 'decide');
+  mounted.resolve();
+  const { column } = await call('getMatrixColumn', 'X', 3);
+  assert.equal(events.length, 1, 'the reader reads the share now');
+  swapped.resolve();
+  assert.deepEqual((await field).categories, ['g0', 'g1', 'g2']);
+  assert.equal(column.reduce((sum, value) => sum + value, 0), byCell.flat().reduce((sum, [gene, value]) => sum + (gene === 3 ? value : 0), 0));
+  assert.deepEqual([...(await call('getObsField', 'leiden', null, null, 'decide')).codes], [...before.codes]);
 });
 
 test('kept for later visits: the map and the share open again without reading the matrix', async t => {

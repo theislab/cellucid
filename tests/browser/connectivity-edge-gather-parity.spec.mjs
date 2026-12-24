@@ -3,12 +3,15 @@ import { expect, test } from './helpers/test.mjs';
 /**
  * The edge layer gathers each shown edge's endpoint positions on the GPU
  * (rendering/connectivity-edge-layer.js), copying bits from a position
- * texture into the instance records the draw shader reads as attributes.
+ * texture into the draw records the shader reads as attributes.
  * A frame must be the frame a CPU copy of the positions draws: on Metal, the
  * same vertex arithmetic on texture-fetched positions can rasterize some 3D
  * lines differently, which is why the draw keeps
  * attribute inputs. This draws one 3D graph both ways, through the same
- * shader program sources, with equal cameras and frame uniforms.
+ * shader program sources, with equal cameras and frame uniforms: the layer's
+ * edges as vertices of indexed triangles, and the reference as one instance
+ * of a four-vertex strip an edge, the form the layer takes past
+ * `EDGES_AS_VERTICES`, so the two forms draw the same pixels.
  */
 test('GPU-gathered edges draw exactly the pixels of CPU-gathered records', async ({ page }) => {
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
@@ -17,11 +20,11 @@ test('GPU-gathered edges draw exactly the pixels of CPU-gathered records', async
     const { untilSame, rendererOf } = await import('/tests/browser/helpers/settled-frame.mjs');
     const { pixelParityVerdict } = await import('/tests/browser/helpers/pixel-parity.mjs');
     const { edgePayloadOf } = await import('/tests/browser/helpers/viewer-payloads.mjs');
-    const { createConnectivityEdgeLayer, CONNECTIVITY_INSTANCE_FLOATS } = await import(
+    const { createConnectivityEdgeLayer, CONNECTIVITY_DRAW_FLOATS } = await import(
       '/assets/js/rendering/connectivity-edge-layer.js'
     );
     const { createConnectivityEdgeOrder } = await import('/assets/js/rendering/connectivity-edge-selection.js');
-    const { LINE_INSTANCED_FS_SOURCE, LINE_INSTANCED_VS_SOURCE } = await import(
+    const { EDGE_LINE_FS_SOURCE, EDGE_LINE_VS_SOURCE } = await import(
       '/assets/js/rendering/shaders/edge-grid-shaders.js'
     );
     const { createProgram, configureStraightAlphaBlending } = await import('/assets/js/rendering/gl-utils.js');
@@ -86,6 +89,7 @@ test('GPU-gathered edges draw exactly the pixels of CPU-gathered records', async
       widthPx: width,
       heightPx: height,
       lineWidth: 1,
+      pixelRatio: 1,
       lineColor: Float32Array.of(0.1, 0.2, 0.3),
       lineAlpha: 0.6,
       fogDensity: 0.4,
@@ -130,7 +134,7 @@ test('GPU-gathered edges draw exactly the pixels of CPU-gathered records', async
     // The reference: the same first K visible edges, gathered on the CPU into
     // 28-byte records, drawn with the same shader sources and uniforms.
     const order = createConnectivityEdgeOrder(nEdges);
-    const records = new Float32Array(shown * CONNECTIVITY_INSTANCE_FLOATS);
+    const records = new Float32Array(shown * CONNECTIVITY_DRAW_FLOATS);
     let written = 0;
     for (let rank = 0; rank < nEdges && written < shown; rank++) {
       const edge = order.at(rank);
@@ -142,7 +146,7 @@ test('GPU-gathered edges draw exactly the pixels of CPU-gathered records', async
       records[written * 7 + 6] = strength[edge];
       written++;
     }
-    const program = createProgram(gl, LINE_INSTANCED_VS_SOURCE, LINE_INSTANCED_FS_SOURCE);
+    const program = createProgram(gl, EDGE_LINE_VS_SOURCE, EDGE_LINE_FS_SOURCE);
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
     const quad = gl.createBuffer();
@@ -167,6 +171,7 @@ test('GPU-gathered edges draw exactly the pixels of CPU-gathered records', async
       gl.uniformMatrix4fv(at('u_modelViewMatrix'), false, frame.modelViewMatrix);
       gl.uniform2f(at('u_viewportSize'), width, height);
       gl.uniform1f(at('u_lineWidth'), frame.lineWidth);
+      gl.uniform1f(at('u_pixelRatio'), frame.pixelRatio);
       gl.uniform3fv(at('u_lineColor'), frame.lineColor);
       gl.uniform1f(at('u_lineAlpha'), frame.lineAlpha);
       writeFogUniforms(gl, at('u_fogNear'), at('u_fogScale'), frame.fogDensity, frame.fogNear, frame.fogFar);
@@ -216,18 +221,23 @@ test('GPU-gathered edges draw exactly the pixels of CPU-gathered records', async
 });
 
 /**
- * The gather writes each shown edge's instance record by copying bits: the
+ * The gather writes each shown edge's draw record, once or once for each of
+ * its four corners, by copying bits: the
  * positions of its two cells as the position texture holds them and the
  * strength's float32 bits, never through arithmetic. Run with the edge
  * layer's own gather program and position texture, its records are read back
- * and compared with a CPU copy, word for word.
+ * and compared with a CPU copy, word for word, and with the records a figure
+ * of the pane gathers from its own copy of the positions
+ * (`figure-export/components/connectivity-figure.js`), which its point pass
+ * and its vector lines draw.
  */
-test('the gathered instance records are the CPU\'s copy of the positions and strengths, bit for bit', async ({ page }) => {
+test('the gathered draw records are the CPU\'s copy of the positions and strengths, bit for bit, and a figure\'s', async ({ page }) => {
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
   const result = await page.evaluate(async () => {
-    const { EDGE_GATHER_FS_SOURCE, EDGE_GATHER_VARYINGS, EDGE_GATHER_VS_SOURCE } = await import('/assets/js/rendering/shaders/edge-grid-shaders.js');
+    const { EDGE_GATHER_FS_SOURCE, EDGE_GATHER_VARYINGS, EDGE_GATHER_VARYINGS_PER_RECORD, EDGE_GATHER_VS_SOURCE } = await import('/assets/js/rendering/shaders/edge-grid-shaders.js');
     const { createTransformFeedbackProgram } = await import('/assets/js/rendering/gl-utils.js');
     const { allocateLinearTexture, planLinearTextureFor, setLinearLayoutUniform, writeLinearTextureRows } = await import('/assets/js/rendering/linear-texture.js');
+    const { gatherConnectivityVertices } = await import('/assets/js/app/ui/modules/figure-export/components/connectivity-figure.js');
     const gl = document.createElement('canvas').getContext('webgl2');
     // Positions with every mantissa bit in use, over many magnitudes and both signs.
     const cellCount = 37;
@@ -238,7 +248,6 @@ test('the gathered instance records are the CPU\'s copy of the positions and str
     const selection = new Uint32Array(edges.length * 3);
     edges.forEach(([source, destination], edge) => selection.set([source, destination, strengthBits[edge]], edge * 3));
 
-    const program = createTransformFeedbackProgram(gl, EDGE_GATHER_VS_SOURCE, EDGE_GATHER_FS_SOURCE, EDGE_GATHER_VARYINGS);
     const plan = planLinearTextureFor(gl, cellCount);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, gl.createTexture());
@@ -254,59 +263,72 @@ test('the gathered instance records are the CPU\'s copy of the positions and str
       gl.enableVertexAttribArray(location);
       gl.vertexAttribIPointer(location, 1, gl.UNSIGNED_INT, 12, location * 4);
     }
-    const records = gl.createBuffer();
-    gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, records);
-    gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, edges.length * 28, gl.STATIC_READ);
     const feedback = gl.createTransformFeedback();
-    gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, feedback);
-    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, records);
-    gl.useProgram(program);
-    gl.uniform1i(gl.getUniformLocation(program, 'u_positions'), 0);
-    setLinearLayoutUniform(gl, gl.getUniformLocation(program, 'u_positionsShape'), plan);
-    gl.enable(gl.RASTERIZER_DISCARD);
-    gl.beginTransformFeedback(gl.POINTS);
-    gl.drawArrays(gl.POINTS, 0, edges.length);
-    gl.endTransformFeedback();
-    gl.disable(gl.RASTERIZER_DISCARD);
-    gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
-    const gathered = new Uint32Array(edges.length * 7);
-    gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, records);
-    gl.getBufferSubData(gl.TRANSFORM_FEEDBACK_BUFFER, 0, gathered);
+    /** What the gather writes with `recordsPerEdge` records an edge, read back. */
+    const gather = recordsPerEdge => {
+      const captured = EDGE_GATHER_VARYINGS.slice(0, recordsPerEdge * EDGE_GATHER_VARYINGS_PER_RECORD);
+      const program = createTransformFeedbackProgram(gl, EDGE_GATHER_VS_SOURCE, EDGE_GATHER_FS_SOURCE, captured);
+      const records = gl.createBuffer();
+      gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, records);
+      gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, edges.length * recordsPerEdge * 28, gl.STATIC_READ);
+      gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, feedback);
+      gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, records);
+      gl.useProgram(program);
+      gl.uniform1i(gl.getUniformLocation(program, 'u_positions'), 0);
+      setLinearLayoutUniform(gl, gl.getUniformLocation(program, 'u_positionsShape'), plan);
+      gl.enable(gl.RASTERIZER_DISCARD);
+      gl.beginTransformFeedback(gl.POINTS);
+      gl.drawArrays(gl.POINTS, 0, edges.length);
+      gl.endTransformFeedback();
+      gl.disable(gl.RASTERIZER_DISCARD);
+      gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null);
+      gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+      const gathered = new Uint32Array(edges.length * recordsPerEdge * 7);
+      gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, records);
+      gl.getBufferSubData(gl.TRANSFORM_FEEDBACK_BUFFER, 0, gathered);
+      gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, null);
+      return Array.from(gathered);
+    };
+    const once = gather(1);
+    const forEachCorner = gather(4);
 
     const positionBits = new Uint32Array(positions.buffer);
-    const copied = new Uint32Array(edges.length * 7);
-    edges.forEach(([source, destination], edge) => {
-      copied.set(positionBits.subarray(source * 3, source * 3 + 3), edge * 7);
-      copied.set(positionBits.subarray(destination * 3, destination * 3 + 3), edge * 7 + 3);
-      copied[edge * 7 + 6] = strengthBits[edge];
-    });
+    const copied = edges.map(([source, destination], edge) => [
+      ...positionBits.subarray(source * 3, source * 3 + 3),
+      ...positionBits.subarray(destination * 3, destination * 3 + 3),
+      strengthBits[edge],
+    ]);
+    const figure = new Uint32Array(gatherConnectivityVertices(selection, positions, 3).buffer);
     const error = gl.getError();
     gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return { error, gathered: Array.from(gathered), copied: Array.from(copied) };
+    return { error, once, forEachCorner, copied, figure: Array.from(figure) };
   });
   expect(result.error).toBe(0);
-  expect(result.gathered).toEqual(result.copied);
+  expect(result.once).toEqual(result.copied.flat());
+  expect(result.forEachCorner).toEqual(result.copied.flatMap(record => [record, record, record, record].flat()));
+  expect(result.figure).toEqual(result.forEachCorner);
 });
 
 /**
- * The edge draw reads each edge from its instance record alone (attributes,
+ * The edge draw reads each edge from its record alone (attributes,
  * no texture: on Metal the same vertex arithmetic on fetched positions can
  * rasterize a line differently), and draws its strength as its opacity:
  * the line's alpha times the edge's strength, unfogged. Its four corners make
  * one rectangle, every pixel of it covered once: added up, each pixel of the
- * edge holds one edge's opacity, and none outside it any.
+ * edge holds one edge's opacity, and none outside it any. Its width counts
+ * CSS pixels: the same view on a 2× screen (twice the pixels each way) draws
+ * it twice as many pixels wide.
  */
-test('an edge is drawn from its instance record, its strength as its opacity', async ({ page }) => {
+test('an edge is drawn from its record, its strength as its opacity, as wide in CSS pixels on a 2× screen', async ({ page }) => {
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
   const result = await page.evaluate(async () => {
-    const { LINE_INSTANCED_FS_SOURCE, LINE_INSTANCED_VS_SOURCE } = await import('/assets/js/rendering/shaders/edge-grid-shaders.js');
+    const { EDGE_LINE_FS_SOURCE, EDGE_LINE_VS_SOURCE } = await import('/assets/js/rendering/shaders/edge-grid-shaders.js');
     const { createProgram } = await import('/assets/js/rendering/gl-utils.js');
-    const size = 33;
     const canvas = document.createElement('canvas');
-    canvas.width = size;
-    canvas.height = size;
+    canvas.width = 66;
+    canvas.height = 66;
     const gl = canvas.getContext('webgl2', { antialias: false, preserveDrawingBuffer: true });
-    const program = createProgram(gl, LINE_INSTANCED_VS_SOURCE, LINE_INSTANCED_FS_SOURCE);
+    const program = createProgram(gl, EDGE_LINE_VS_SOURCE, EDGE_LINE_FS_SOURCE);
     const samplerTypes = new Set([
       gl.SAMPLER_2D, gl.SAMPLER_3D, gl.SAMPLER_CUBE, gl.SAMPLER_2D_ARRAY, gl.SAMPLER_2D_SHADOW,
       gl.INT_SAMPLER_2D, gl.INT_SAMPLER_3D, gl.INT_SAMPLER_2D_ARRAY,
@@ -330,9 +352,9 @@ test('an edge is drawn from its instance record, its strength as its opacity', a
       gl.vertexAttribDivisor(attributes[name], 1);
     }
     const identity = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
-    // One horizontal edge across the middle of the view, 3 px wide: pixel
-    // columns 7 to 25 (x from 6.6 to 26.4), rows 15 to 17 (y from 15 to 18).
-    const drawEdge = (strength, added) => {
+    // One horizontal edge across the middle of a view `size` pixels square,
+    // 3 CSS pixels wide at `pixelRatio` drawn pixels a CSS pixel.
+    const drawEdge = (strength, added, { size, pixelRatio }) => {
       gl.bufferData(gl.ARRAY_BUFFER, Float32Array.of(-0.6, 0, 0, 0.6, 0, 0, strength), gl.STATIC_DRAW);
       gl.viewport(0, 0, size, size);
       if (added) {
@@ -349,6 +371,7 @@ test('an edge is drawn from its instance record, its strength as its opacity', a
       gl.uniformMatrix4fv(at('u_modelViewMatrix'), false, identity);
       gl.uniform2f(at('u_viewportSize'), size, size);
       gl.uniform1f(at('u_lineWidth'), 3);
+      gl.uniform1f(at('u_pixelRatio'), pixelRatio);
       gl.uniform3f(at('u_lineColor'), 1, 1, 1);
       gl.uniform1f(at('u_lineAlpha'), 1);
       gl.uniform1f(at('u_fogNear'), 0);
@@ -358,28 +381,39 @@ test('an edge is drawn from its instance record, its strength as its opacity', a
       gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
       return pixels;
     };
-    const center = ((size - 1) / 2) * (size + 1) * 4 + 3;
-    const alphas = [1, 0.6, 0.25].map(strength => drawEdge(strength, false)[center]);
+    const oneX = { size: 33, pixelRatio: 1 };
+    const center = ((oneX.size - 1) / 2) * (oneX.size + 1) * 4 + 3;
+    const alphas = [1, 0.6, 0.25].map(strength => drawEdge(strength, false, oneX)[center]);
     // Added up, a pixel two of the edge's triangles cover holds twice its
-    // opacity, and one none covers holds none.
-    const added = drawEdge(0.25, true);
-    const covered = {};
-    for (let row = 0; row < size; row++) {
-      for (let column = 0; column < size; column++) {
-        const alpha = added[(row * size + column) * 4 + 3];
-        const inside = column >= 7 && column <= 25 && row >= 15 && row <= 17;
-        covered[alpha] = (covered[alpha] ?? 0) + 1;
-        if (inside !== (alpha === 64)) covered.misplaced = (covered.misplaced ?? 0) + 1;
+    // opacity, and one none covers holds none. On a 1× screen the edge
+    // covers columns 7 to 25 (x from 6.6 to 26.4) and rows 15 to 17 (y from
+    // 15 to 18); on a 2× one columns 13 to 52 (x from 13.2 to 52.8) and rows
+    // 30 to 35 (y from 30 to 36).
+    const coverage = (screen, [left, right], [bottom, top]) => {
+      const added = drawEdge(0.25, true, screen);
+      const covered = {};
+      for (let row = 0; row < screen.size; row++) {
+        for (let column = 0; column < screen.size; column++) {
+          const alpha = added[(row * screen.size + column) * 4 + 3];
+          const inside = column >= left && column <= right && row >= bottom && row <= top;
+          covered[alpha] = (covered[alpha] ?? 0) + 1;
+          if (inside !== (alpha === 64)) covered.misplaced = (covered.misplaced ?? 0) + 1;
+        }
       }
-    }
+      return covered;
+    };
+    const covered = coverage(oneX, [7, 25], [15, 17]);
+    const coveredTwoX = coverage({ size: 66, pixelRatio: 2 }, [13, 52], [30, 35]);
     const error = gl.getError();
     gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return { samplers, attributes, alphas, covered, error };
+    return { samplers, attributes, alphas, covered, coveredTwoX, error };
   });
   expect(result.error).toBe(0);
   expect(result.samplers).toEqual([]);
-  // The record's layout as the edge layer writes it (`CONNECTIVITY_INSTANCE_FLOATS`): the quad corner on its own.
+  // The record's layout as the edge layer writes it (`CONNECTIVITY_DRAW_FLOATS`): the quad corner on its own.
   expect(result.attributes).toEqual({ a_quadPos: 0, a_source: 1, a_destination: 2, a_strength: 3 });
   expect(result.alphas).toEqual([255, 153, 64]);
   expect(result.covered).toEqual({ 0: 33 * 33 - 19 * 3, 64: 19 * 3 });
+  // Six drawn rows on the 2× screen: three CSS pixels, as on the 1× one.
+  expect(result.coveredTwoX).toEqual({ 0: 66 * 66 - 40 * 6, 64: 40 * 6 });
 });

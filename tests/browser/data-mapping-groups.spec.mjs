@@ -11,6 +11,7 @@ import path from 'node:path';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from './helpers/test.mjs';
+import { lookAt } from './helpers/walk.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
@@ -145,7 +146,7 @@ for (const [format, input, file] of [
       await expect.poll(() => page.evaluate(() => window._cellucidViewer.hasConnectivityData())).toBe(true);
       await expect(page.locator('#dataset-connectivity')).toHaveText('1.2K edges');
 
-      // The KNN drag tool reads the new graph on its next use.
+      // The Neighbors tool reads the new graph on its next use.
       expect(await page.evaluate(() => window._cellucidViewer.isKnnEdgesLoaded())).toBe(false);
       await page.locator('.highlight-mode-btn[data-mode="knn"]').click();
       await expect.poll(() => page.evaluate(() => window._cellucidViewer.isKnnEdgesLoaded())).toBe(true);
@@ -283,9 +284,44 @@ for (const [format, input, file] of [
         'highly_variable · true/false values cannot name genes',
         'dispersions · floating-point values cannot name genes',
       ]);
-      // Nothing is guessed about X's names: no column is named but the one in use.
-      await expect(hint).not.toContainText('Guessed');
-      await expect(hint).not.toContainText('gene_symbols');
+      // Nothing is guessed about X's names, only about its values.
+      await expect(hint).toHaveText('Guessed: log1p (from the values).');
+
+      // A person says the same of them: a choice of its own in the menu, which changes no result, and nothing is guessed
+      // any more; taken back, the file speaks again.
+      const values = page.locator('#data-mapping-log1p');
+      await expect(values).toHaveValue('automatic');
+      await expect(values.locator('option')).toHaveText([
+        'Automatic: log1p (base e)', 'As stored (not logged)', 'log1p (base e)', 'log1p (base 2)', 'log1p (base 10)',
+      ]);
+      await values.selectOption({ label: 'log1p (base e)' });
+      await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'values-said');
+      await apply(page);
+      await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'applied');
+      await expect(values).toHaveValue('e');
+      await expect(hint).toBeHidden();
+      await values.selectOption('automatic');
+      await apply(page);
+      await expect(hint).toHaveText('Guessed: log1p (from the values).');
+
+      // A symbol typed in the gene search is no name in use: the search says which column holds it, and its button,
+      // pressed from the keyboard, names the genes by that column and lists the gene, the search still the person's.
+      const search = page.locator('#gene-expression-search');
+      const found = page.locator('#gene-expression-dropdown');
+      await search.fill('LYZ');
+      await expect(found.locator('.dropdown-no-results')).toContainText('Found in gene_symbols.');
+      await lookAt(page, test.info(), 'gene-found-in', {
+        subject: '#gene-expression-dropdown .dropdown-no-results', box: '#sidebar', controls: 'button',
+      });
+      await found.getByRole('button', { name: 'Name genes by it', exact: true }).focus();
+      await page.keyboard.press('Enter');
+      await expect(found.getByRole('option').first()).toContainText('LYZ');
+      await expect(search).toBeFocused();
+      await expect(names).toHaveValue('column:gene_symbols');
+      await search.press('Escape');
+      await names.selectOption('index');
+      await apply(page);
+      await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'applied');
 
       // A highlight and a filtered gene coloring are in place.
       await page.evaluate(() => {
@@ -296,10 +332,11 @@ for (const [format, input, file] of [
       await colorByGene(page, 'ENSG00000000003');
       const range = await page.evaluate(() => {
         const state = window._cellucidState;
-        const stats = state.ensureContinuousMetadata(state.varData.fields[state.activeVarFieldIndex]).stats;
+        const gene = state.varData.fields[state.activeVarFieldIndex];
+        const stats = state.ensureContinuousMetadata(gene).stats;
         const min = stats.min + (stats.max - stats.min) * 0.25;
         const max = stats.max;
-        state.applyContinuousFilter(null, min, max);
+        state.applyContinuousFilter(gene, min, max);
         return { min, max };
       });
 
@@ -311,10 +348,24 @@ for (const [format, input, file] of [
       expect(await activeGene(page)).toEqual({ key: 'LYZ', index: 2, filter: range });
       expect(await page.evaluate(() => window._cellucidState.getDataMapping().geneNames)).toBe('column:gene_symbols');
       await expect(hint).toHaveText(
-        "1 gene has no 'gene_symbols' value and uses its var index name. "
+        "Guessed: log1p (from the values). 1 gene has no 'gene_symbols' value and uses its var index name. "
           + "1 duplicate name was made unique, e.g. 'LYZ' → 'LYZ-1'."
       );
       expect(await page.evaluate(() => window._cellucidState.getHighlightedCellCount())).toBe(3);
+
+      // An analysis is set up, its row open.
+      const row = page.locator('#analysis-header-genesPanel');
+      if ((await row.getAttribute('aria-expanded')) !== 'true') await row.click();
+      const form = page.locator('.analysis-mode-content[data-mode="genesPanel"]');
+      const more = form.locator('.analysis-more-options > .disclosure-header');
+      const testOptions = form.getByRole('button', { name: /^Test\b/ });
+      const method = form.getByRole('combobox', { name: 'Method' });
+      const unfold = async () => {
+        await more.click();
+        if ((await testOptions.getAttribute('aria-expanded')) !== 'true') await testOptions.click();
+      };
+      await unfold();
+      await method.selectOption('ttest');
 
       // raw.X has its own, longer gene list: the gene is found there by name.
       await expression.selectOption('raw');
@@ -325,8 +376,14 @@ for (const [format, input, file] of [
       expect((await activeGene(page)).key).toBe('LYZ');
       expect(await page.evaluate(() => window._cellucidState.getVarAxisGeneCount())).toBe(8);
       await expect(page.locator('#dataset-genes')).toHaveText('8');
+      // The analysis stands as it was set up: its row is open, its options folded with what was changed in them kept,
+      // and Run is one press away.
+      await expect(row).toHaveAttribute('aria-expanded', 'true');
+      await expect(more).toContainText('1 changed');
+      await unfold();
+      await expect(method).toHaveValue('ttest');
 
-      // A gene only raw has is dropped, and the panel says so.
+      // A gene only raw has loses its coloring, and a notice says so.
       await colorByGene(page, 'PPBP');
       const downloadPromise = page.waitForEvent('download');
       await clickSaveSession(page);
@@ -334,8 +391,8 @@ for (const [format, input, file] of [
       await (await downloadPromise).saveAs(sessionPath);
       await expression.selectOption('X');
       await apply(page);
-      await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'applied-genes-dropped');
-      await expect(page.locator('.data-mapping-status')).toContainText('PPBP');
+      await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'applied');
+      await expect(page.locator('.notification', { hasText: 'Removed: coloring of PPBP' })).toBeVisible();
       expect(await activeGene(page)).toBeNull();
 
       expect(errors).toEqual([]);

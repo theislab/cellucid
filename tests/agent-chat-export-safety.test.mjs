@@ -145,7 +145,7 @@ test('generated texts: nothing outside the export\'s own code and links can star
 function recipe(step, params = { view: 'View 1' }) {
   return {
     tool: 'view.picture', params, of: { kind: 'view', view: 'View 1', label: 'View 1' }, kind: 'view', title: 'View 1',
-    size: { width: 800, height: 600 }, step, tracker: 't-1', state: {}, at: 0,
+    size: { width: 800, height: 600 }, step, history: 't-1', state: {}, at: 0,
   };
 }
 

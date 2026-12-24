@@ -2,7 +2,8 @@
  * @fileoverview The special functions the app's statistics take their
  * p-values and estimates from, once each: the log-gamma function, the
  * regularized incomplete gamma and beta functions, the tails of the normal,
- * Student's t, χ² and F distributions built on them, and the polygamma
+ * Student's t (with a noncentrality too), χ² and F distributions built on them, the normal's tail and
+ * quantile in logarithms, the hypergeometric probability, and the polygamma
  * functions with limma's two helpers.
  *
  * Every elementary function comes from `det-math.js`, and the rest is
@@ -143,8 +144,11 @@ function gammaSeries(a, x) {
   return NaN;
 }
 
-/** Q(a, x) by its continued fraction (modified Lentz), for x ≥ a + 1; NaN when it does not converge. */
-function gammaContinuedFraction(a, x) {
+/**
+ * Q(a, x) over e^−x x^a / Γ(a), by its continued fraction (modified Lentz), for x ≥ a + 1; NaN when it does not
+ * converge.
+ */
+function gammaFraction(a, x) {
   let b = x + 1 - a;
   if (Math.abs(b) < GAMMA_FPMIN) b = GAMMA_FPMIN;
   let c = 1 / GAMMA_FPMIN;
@@ -161,7 +165,7 @@ function gammaContinuedFraction(a, x) {
     d = 1 / d;
     const delta = d * c;
     h *= delta;
-    if (Math.abs(delta - 1) <= GAMMA_EPSILON) return gammaFront(a, x) * h;
+    if (Math.abs(delta - 1) <= GAMMA_EPSILON) return h;
   }
   return NaN;
 }
@@ -180,7 +184,7 @@ export function gammaQ(a, x) {
   if (x === 0) return 1;
   if (x === Infinity) return 0;
   if (a === Infinity) return NaN;
-  const value = x < a + 1 ? 1 - gammaSeries(a, x) : gammaContinuedFraction(a, x);
+  const value = x < a + 1 ? 1 - gammaSeries(a, x) : gammaFront(a, x) * gammaFraction(a, x);
   return Math.min(1, Math.max(0, value));
 }
 
@@ -233,7 +237,13 @@ function betaFront(x, y, a, b) {
 export function betaRegularized(x, complement, a, b) {
   if (x <= 0) return 0;
   if (complement <= 0) return 1;
-  if (x > (a + 1) / (a + b + 2)) return 1 - betaRegularized(complement, x, b, a);
+  // The two sides' bounds sum to 1, and x and its complement each round: at the bound both can stand past theirs,
+  // so the side is chosen once. The fraction converges on either there.
+  return x > (a + 1) / (a + b + 2) ? 1 - betaFraction(complement, x, b, a) : betaFraction(x, complement, a, b);
+}
+
+/** I_x(a, b) by its continued fraction, for an x up to about (a + 1) / (a + b + 2) (`betaRegularized`). */
+function betaFraction(x, complement, a, b) {
   const front = betaFront(x, complement, a, b) / a;
   let c = 1;
   // 1 − (a + b)x/(a + 1), from the smaller of x and its complement: near
@@ -283,6 +293,54 @@ export function normalSurvival(z) {
   return z >= 0 ? tail : 1 - tail;
 }
 
+/** ln √(8π), the double nearest it. */
+const LN_SQRT_8PI = 1.612085713764618;
+
+/**
+ * ln P(Z > z) of the standard normal, for every z: the logarithm of
+ * `normalSurvival` where that is a sum, and from z² / 2 = 1.5 on the
+ * continued fraction's own terms, `−z²/2 + ln z − ln √(8π) + ln(fraction)`,
+ * which no far tail underflows.
+ *
+ * @param {number} z
+ * @returns {number} −Infinity at Infinity, 0 at −Infinity
+ */
+export function normalLogSurvival(z) {
+  if (Number.isNaN(z)) return NaN;
+  if (z === Infinity) return -Infinity;
+  if (z < 0) return log1p(-normalSurvival(-z));
+  const x = (z * z) / 2;
+  if (x < 1.5) return log(normalSurvival(z));
+  return log(z) - LN_SQRT_8PI - x + log(gammaFraction(0.5, x));
+}
+
+/**
+ * The z ≥ 0 whose upper tail P(Z > z) has the logarithm `logTail`, by
+ * Halley's steps on `normalLogSurvival` from Abramowitz and Stegun's 26.2.23.
+ * Working on the logarithm, it answers for tails far below the smallest
+ * double.
+ *
+ * @param {number} logTail - At most ln ½
+ * @returns {number} Infinity at −Infinity; NaN above ln ½
+ */
+export function normalQuantileOfLogSurvival(logTail) {
+  if (!(logTail <= -LN2)) return NaN;
+  if (logTail === -LN2) return 0;
+  if (logTail === -Infinity) return Infinity;
+  const t = Math.sqrt(-2 * logTail);
+  let z = Math.max(0, t - (2.515517 + t * (0.802853 + t * 0.010328)) / (1 + t * (1.432788 + t * (0.189269 + t * 0.001308))));
+  for (let step = 0; step < 60; step++) {
+    const logOfZ = normalLogSurvival(z);
+    // f = ln P(Z > z) − logTail; f′ = −h, the hazard φ(z) / P(Z > z); f″ = −h (h − z).
+    const hazard = exp(-(z * z) / 2 - LN_SQRT_2PI - logOfZ);
+    const newton = (logOfZ - logTail) / hazard;
+    const next = Math.max(0, z + newton / (1 + newton * (hazard - z) / 2));
+    if (Math.abs(next - z) <= 1e-9 * next) return next;
+    z = next;
+  }
+  return z;
+}
+
 /**
  * The two-sided p-value of Student's t, `2 · pt(−|t|, df)`: the incomplete
  * beta's upper tail I(df/(df + t²); df/2, ½) for every finite df, and the
@@ -301,6 +359,65 @@ export function tTwoSidedP(t, df) {
   if (df === Infinity) return 2 * normalSurvival(x);
   const squared = x * x;
   return betaRegularized(df / (df + squared), squared / (df + squared), df / 2, 0.5);
+}
+
+/**
+ * How often a two-sided t-test finds a difference that is there: P(|T| > t)
+ * of Student's t with a noncentrality, as a function of the noncentrality,
+ * for many of one `t` and one df (R's `pt(-t, df, ncp) + pt(t, df, ncp,
+ * lower.tail = FALSE)`).
+ *
+ * T² is a noncentral F's, a Poisson mixture of central ones: the sum over j
+ * of Poisson(j; ncp²/2) · I(df/(df + t²); df/2, j + ½), every term positive,
+ * so nothing cancels. The incomplete betas are the same for every
+ * noncentrality, each the one before and a term more, and are taken as far
+ * as one is asked for or until they are 1.
+ *
+ * @param {number} t - Above 0
+ * @param {number} df - Above 0; Infinity for the normal
+ * @returns {(ncp: number) => number} In [0, 1]; NaN for a NaN
+ */
+export function noncentralTTail(t, df) {
+  if (!(t > 0) || !(df > 0)) return () => NaN;
+  if (t === Infinity) return () => 0;
+  if (df === Infinity) return ncp => normalSurvival(t - ncp) + normalSurvival(t + ncp);
+  const squared = t * t;
+  const x = df / (df + squared);
+  const complement = squared / (df + squared);
+  const a = df / 2;
+  const tails = [betaRegularized(x, complement, a, 0.5)];
+  // I(x; a, b + 1) − I(x; a, b) = x^a y^b / (b B(a, b)), and each next by y (a + b) / (b + 1).
+  let step = betaFront(x, complement, a, 0.5) / 0.5;
+  let whole = false;
+  const tailAt = j => {
+    while (tails.length <= j && !whole) {
+      const b = tails.length - 0.5;
+      const next = tails[tails.length - 1] + step;
+      // The steps shrink by more and more once they shrink; the rest of them is under a rounding of 1.
+      const shrink = (complement * (a + b)) / (b + 1);
+      whole = next >= 1 || (shrink < 1 && step * shrink < 2 ** -54 * (1 - shrink));
+      tails.push(Math.min(next, 1));
+      step *= shrink;
+    }
+    return j < tails.length ? tails[j] : 1;
+  };
+  return ncp => {
+    if (Number.isNaN(ncp)) return NaN;
+    const half = (ncp * ncp) / 2;
+    if (half === 0) return tails[0];
+    if (half === Infinity) return 1;
+    // From the likeliest j down and up, until what is left of the mixture is under a rounding of the sum.
+    const mode = Math.floor(half);
+    const likeliest = exp(mode * log(half) - half - gammaLn(mode + 1));
+    let sum = 0;
+    for (let j = mode, weight = likeliest; j >= 0; weight *= j / half, j--) {
+      const term = weight * tailAt(j);
+      sum += term;
+      if (weight < 2 ** -60 * sum) break;
+    }
+    for (let j = mode + 1, weight = likeliest * (half / (mode + 1)); weight > 2 ** -60 * sum; j++, weight *= half / j) sum += weight * tailAt(j);
+    return Math.min(sum, 1);
+  };
 }
 
 /**
@@ -447,6 +564,94 @@ function betaQuantile(p, a, b) {
     t = next;
   }
   return t;
+}
+
+// ============================================================================
+// The hypergeometric distribution
+// ============================================================================
+
+/** Stirling's remainder r(x) = ln x! − ((x + ½) ln x − x + ln √(2π)) of x = 1 … 11, below its series' reach (index 0 unused). */
+const STIRLING_OF_SMALL = [
+  0,
+  0.08106146679532726,
+  0.0413406959554093,
+  0.02767792568499834,
+  0.020790672103765093,
+  0.016644691189821193,
+  0.013876128823070748,
+  0.01189670994589177,
+  0.010411265261972096,
+  0.009255462182712733,
+  0.00833056343336287,
+  0.007573675487951841
+];
+
+/** Stirling's remainder of a whole number from 1. */
+function stirlingOfWhole(x) {
+  return x < ASYMPTOTIC_FROM ? STIRLING_OF_SMALL[x] : stirlingRemainder(x);
+}
+
+/**
+ * Loader's deviance x ln(x / mean) + mean − x, given x − mean as a caller
+ * knows it exactly. Near the mean its two halves cancel, so it is taken from
+ * v = (x − mean) / (x + mean): (x − mean) v + 2x (v³/3 + v⁵/5 + …).
+ */
+function deviance(x, mean, difference) {
+  if (Math.abs(difference) < 0.1 * (x + mean)) {
+    const v = difference / (x + mean);
+    const squared = v * v;
+    let sum = difference * v;
+    let power = 2 * x * v;
+    for (let odd = 3; ; odd += 2) {
+      power *= squared;
+      const next = sum + power / odd;
+      if (next === sum) return sum;
+      sum = next;
+    }
+  }
+  return x * log(x / mean) - difference;
+}
+
+/**
+ * ln of the binomial probability of x successes in m trials at the
+ * probability part / whole: Stirling's remainders and the two deviances
+ * (C. Loader, "Fast and accurate computation of binomial probabilities",
+ * 2000), so no two large logarithms cancel. `x · whole − m · part` is a
+ * difference of whole numbers a double holds, and exact.
+ */
+function binomialLogProbability(x, m, part, whole) {
+  const rest = whole - part;
+  if (x === 0) return m === 0 ? 0 : m * (part < rest ? log1p(-part / whole) : log(rest / whole));
+  if (x === m) return m * (rest < part ? log1p(-rest / whole) : log(part / whole));
+  const difference = (x * whole - m * part) / whole;
+  return stirlingOfWhole(m) - stirlingOfWhole(x) - stirlingOfWhole(m - x)
+    - deviance(x, (m * part) / whole, difference)
+    - deviance(m - x, (m * rest) / whole, -difference)
+    + 0.5 * log(m / (x * (m - x))) - LN_SQRT_2PI;
+}
+
+/**
+ * ln P(X = x) of the hypergeometric distribution: of `drawn` drawn without
+ * replacement from `total`, of which `marked` are marked, x are marked. It
+ * is the ratio of three binomial probabilities at drawn / total, each taken
+ * by Loader's form, so its error does not grow with the total as a
+ * difference of log-factorials' does (near 1e-9 at a million).
+ *
+ * The next one up is this times
+ * (marked − x)(drawn − x) / ((x + 1)(total − marked − drawn + x + 1)).
+ *
+ * @param {number} x
+ * @param {number} drawn - Whole, at most `total`
+ * @param {number} marked - Whole, at most `total`
+ * @param {number} total - Whole; `total²` below 2^53
+ * @returns {number} −Infinity for an x that cannot be
+ */
+export function hypergeometricLogProbability(x, drawn, marked, total) {
+  if (x < Math.max(0, drawn + marked - total) || x > Math.min(drawn, marked)) return -Infinity;
+  if (drawn === 0 || drawn === total) return 0;
+  return binomialLogProbability(x, marked, drawn, total)
+    + binomialLogProbability(drawn - x, total - marked, drawn, total)
+    - binomialLogProbability(drawn, total, drawn, total);
 }
 
 // ============================================================================

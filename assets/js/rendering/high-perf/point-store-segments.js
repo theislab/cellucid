@@ -53,6 +53,7 @@
 
 import { MAX_VERTICES_PER_DRAW, releaseVertexAttribute } from '../gl-utils.js';
 import { formatCount, formatCountOf } from '../../utils/format-units.js';
+import { ContractError } from '../../utils/errors.js';
 
 /** Slots one segment holds (every segment but the last). */
 export const POINT_STORE_SEGMENT_POINTS = MAX_VERTICES_PER_DRAW;
@@ -68,7 +69,7 @@ export const POINT_STORE_SEGMENT_POINTS = MAX_VERTICES_PER_DRAW;
 export function planStoreSegments(pointCount, segmentPoints = POINT_STORE_SEGMENT_POINTS) {
   requireSegmentPoints(segmentPoints);
   if (!Number.isSafeInteger(pointCount) || pointCount < 0) {
-    throw new RangeError(`A point store needs a non-negative slot count, not ${pointCount}.`);
+    throw Object.assign(new RangeError(`A point store needs a non-negative slot count, not ${pointCount}.`), { code: 'point-store-count' });
   }
   const segments = [];
   for (let first = 0; first < pointCount; first += segmentPoints) {
@@ -122,25 +123,25 @@ export function forEachSegmentRange(segments, first, count, visit) {
 export function requireStoreSegments(target, count) {
   if (target instanceof PointStore) return requireStoreSegments(target.segments, count);
   if (!Array.isArray(target)) {
-    if (!target) throw new TypeError('A point store needs a buffer or a list of segments.');
+    if (!target) throw new ContractError('point-store-source', 'A point store needs a buffer or a list of segments.');
     return [{ buffer: target, first: 0, count }];
   }
   let next = 0;
   for (const segment of target) {
     if (!segment?.buffer || segment.first !== next || !Number.isSafeInteger(segment.count) || segment.count <= 0) {
-      throw new TypeError('A segmented point store needs consecutive {buffer, first, count} segments.');
+      throw new ContractError('point-store-segments', 'A segmented point store needs consecutive {buffer, first, count} segments.');
     }
     next += segment.count;
   }
   if (next !== count) {
-    throw new RangeError(`A segmented point store holds ${next} slots, not ${count}.`);
+    throw Object.assign(new RangeError(`A segmented point store holds ${next} slots, not ${count}.`), { code: 'point-store-segments-total' });
   }
   return target;
 }
 
 function requireSegmentPoints(segmentPoints) {
   if (!Number.isSafeInteger(segmentPoints) || segmentPoints <= 0) {
-    throw new RangeError(`A point store segment holds a positive number of slots, not ${segmentPoints}.`);
+    throw Object.assign(new RangeError(`A point store segment holds a positive number of slots, not ${segmentPoints}.`), { code: 'point-store-segment-size' });
   }
 }
 
@@ -208,7 +209,7 @@ export class PointStore {
   allocate(pointCount, bytesPerPoint, usage, allocate, refusal, data = null) {
     const gl = this.gl;
     if (data !== null && data.byteLength !== pointCount * bytesPerPoint) {
-      throw new RangeError(`${refusal}: the data holds ${formatCountOf(data.byteLength, 'byte')}, not ${formatCount(pointCount * bytesPerPoint)}.`);
+      throw Object.assign(new RangeError(`${refusal}: the data holds ${formatCountOf(data.byteLength, 'byte')}, not ${formatCount(pointCount * bytesPerPoint)}.`), { code: 'point-store-data-length' });
     }
     const plan = planStoreSegments(pointCount, this.segmentPoints);
     const kept = this.segments;
@@ -220,7 +221,7 @@ export class PointStore {
         const { first, count } = plan[index];
         const buffer = index < kept.length ? kept[index].buffer : gl.createBuffer();
         if (index < kept.length) kept[index] = null;
-        if (!buffer) throw new Error(`${refusal}: no buffer could be created.`);
+        if (!buffer) throw Object.assign(new Error(`${refusal}: no buffer could be created.`), { code: 'gpu-buffer-creation' });
         this.segments.push({ buffer, first, count, capacity: count });
         gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
         const bytes = count * bytesPerPoint;
@@ -266,9 +267,9 @@ export class PointStore {
   resize(pointCount, usage, allocate, refusal, capacity = pointCount) {
     const gl = this.gl;
     const bytesPerPoint = this.bytesPerPoint;
-    if (!(bytesPerPoint > 0)) throw new Error(`${refusal}: a store is allocated before it is resized.`);
+    if (!(bytesPerPoint > 0)) throw Object.assign(new Error(`${refusal}: a store is allocated before it is resized.`), { code: 'point-store-resize-before-allocation' });
     if (!Number.isSafeInteger(capacity) || capacity < pointCount) {
-      throw new RangeError(`${refusal}: a capacity of ${capacity} slots does not hold ${formatCountOf(pointCount, 'point')}.`);
+      throw Object.assign(new RangeError(`${refusal}: a capacity of ${capacity} slots does not hold ${formatCountOf(pointCount, 'point')}.`), { code: 'point-store-capacity' });
     }
     const plan = planStoreSegments(pointCount, this.segmentPoints);
     const reach = planStoreSegments(capacity, this.segmentPoints);
@@ -284,7 +285,7 @@ export class PointStore {
           continue;
         }
         const buffer = gl.createBuffer();
-        if (!buffer) throw new Error(`${refusal}: no buffer could be created.`);
+        if (!buffer) throw Object.assign(new Error(`${refusal}: no buffer could be created.`), { code: 'gpu-buffer-creation' });
         made.push(buffer);
         gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
         const slots = reach[index].count;
@@ -326,7 +327,7 @@ export class PointStore {
     const elements = this.bytesPerPoint / data.BYTES_PER_ELEMENT;
     const points = data.length / elements;
     if (!Number.isInteger(points) || firstPoint < 0 || firstPoint + points > this.pointCount) {
-      throw new RangeError(`A point store of ${formatCountOf(this.pointCount, 'point')} cannot take ${formatCountOf(data.length, 'element')} at point ${firstPoint}.`);
+      throw Object.assign(new RangeError(`A point store of ${formatCountOf(this.pointCount, 'point')} cannot take ${formatCountOf(data.length, 'element')} at point ${firstPoint}.`), { code: 'point-store-range' });
     }
     try {
       forEachSegmentRange(this.segments, firstPoint, points, (index, localFirst, localCount) => {
@@ -342,6 +343,40 @@ export class PointStore {
       });
     } finally {
       gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    }
+  }
+
+  /**
+   * Whether `other` is another store of as many points of as many bytes, in
+   * segments of the same size: what `copyFrom` takes.
+   *
+   * @param {PointStore} other
+   */
+  isAlike(other) {
+    return other !== this && other.pointCount === this.pointCount
+      && other.bytesPerPoint === this.bytesPerPoint && other.segmentPoints === this.segmentPoints;
+  }
+
+  /**
+   * Take every point of `source`, a store alike (`isAlike`), by a copy on the
+   * GPU: nothing leaves the page, and nothing is waited for.
+   *
+   * @param {PointStore} source
+   */
+  copyFrom(source) {
+    if (!this.isAlike(source)) {
+      throw new ContractError('point-store-copy', 'A point store takes the points of another of the same size, stored alike.');
+    }
+    const gl = this.gl;
+    try {
+      this.segments.forEach((segment, index) => {
+        gl.bindBuffer(gl.COPY_READ_BUFFER, source.segments[index].buffer);
+        gl.bindBuffer(gl.COPY_WRITE_BUFFER, segment.buffer);
+        gl.copyBufferSubData(gl.COPY_READ_BUFFER, gl.COPY_WRITE_BUFFER, 0, 0, segment.count * this.bytesPerPoint);
+      });
+    } finally {
+      gl.bindBuffer(gl.COPY_READ_BUFFER, null);
+      gl.bindBuffer(gl.COPY_WRITE_BUFFER, null);
     }
   }
 
@@ -404,6 +439,8 @@ export class SegmentedVertexArray {
     // (`releaseVertexAttribute`), a buffer the VAO holds already.
     /** @type {WebGLBuffer[]} */
     this.positionBuffers = [];
+    /** The color store attribute 1 reads, null while there is none. @type {PointStore|null} */
+    this.colors = null;
     this.deleted = false;
   }
 
@@ -421,11 +458,12 @@ export class SegmentedVertexArray {
     while (this.vaos.length > positions.segments.length) gl.deleteVertexArray(this.vaos.pop());
     while (this.vaos.length < positions.segments.length) {
       const vao = gl.createVertexArray();
-      if (!vao) throw new Error('A point store could not create its vertex array.');
+      if (!vao) throw Object.assign(new Error('A point store could not create its vertex array.'), { code: 'gpu-vertex-array-creation' });
       this.vaos.push(vao);
     }
     this.segments = positions.segments.map(({ first, count }) => ({ first, count }));
     this.positionBuffers = positions.segments.map(segment => segment.buffer);
+    this.colors = colors;
     try {
       for (let index = 0; index < this.vaos.length; index++) {
         gl.bindVertexArray(this.vaos[index]);
@@ -448,8 +486,9 @@ export class SegmentedVertexArray {
   setColors(colors) {
     const gl = this.gl;
     if (colors !== null && colors.segments.length !== this.vaos.length) {
-      throw new RangeError('A color store must have the segments of the positions it is drawn with.');
+      throw Object.assign(new RangeError('A color store must have the segments of the positions it is drawn with.'), { code: 'point-store-color-segments' });
     }
+    this.colors = colors;
     try {
       for (let index = 0; index < this.vaos.length; index++) {
         gl.bindVertexArray(this.vaos[index]);
@@ -498,6 +537,7 @@ export class SegmentedVertexArray {
     }
     this.segments = [];
     this.positionBuffers = [];
+    this.colors = null;
     this.deleted = true;
   }
 }
@@ -557,11 +597,11 @@ function bindColorAttribute(gl, buffer, positionBuffer) {
 
 function requireMatchingSegments(positions, colors) {
   if (!(positions instanceof PointStore)) {
-    throw new TypeError('A segmented vertex array needs a position store.');
+    throw new ContractError('point-store-position-store', 'A segmented vertex array needs a position store.');
   }
   if (colors === null) return;
   if (!(colors instanceof PointStore) || colors.segments.length !== positions.segments.length
     || colors.segments.some((segment, index) => segment.count !== positions.segments[index].count)) {
-    throw new RangeError('A color store must have the segments of the positions it is drawn with.');
+    throw Object.assign(new RangeError('A color store must have the segments of the positions it is drawn with.'), { code: 'point-store-color-segments' });
   }
 }

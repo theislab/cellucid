@@ -73,6 +73,17 @@ export const ZARR_FOLDER = Object.freeze({
   cells: 48,
   select: UNLISTED_OPTION,
 });
+// Single-dataset links on the sample server (`generate-browser-catalog-fixtures.py`
+// names them): each opens as a link, which My datasets lists, never as a sample.
+const fixtureLink = (pathname, name, cells) => Object.freeze({ url: `${SAMPLE_ORIGIN}/tests/browser/fixtures/${pathname}`, name, cells, select: UNLISTED_OPTION });
+export const LINKS = Object.freeze({
+  forms: fixtureLink('forms-catalog/forms-h5ad.h5ad', 'Forms — .h5ad', 48),
+  formsZip: fixtureLink('forms-catalog/forms-zarr-zip.zarr.zip', 'Forms — Zarr ZIP', 48),
+  currentUi: fixtureLink('catalog/current-ui.h5ad', 'Current UI fixture', 120),
+  vector: fixtureLink('catalog/current-ui-vector.h5ad', 'Current UI vector fixture', 120),
+  outliers: fixtureLink('outliers-stored.h5ad', 'Outliers stored', 600),
+  mapping: fixtureLink('data-mapping-full.h5ad', 'data-mapping-full', 300),
+});
 export const NONE = Object.freeze({
   name: 'No dataset open',
   cells: 0,
@@ -106,6 +117,8 @@ export async function observePage(page) {
     const record = window.__datasetLoadRecord = { names: [] };
     document.addEventListener('DOMContentLoaded', () => {
       const name = document.getElementById('dataset-name');
+      // A page between two visits (about:blank) is not Cellucid.
+      if (name === null) return;
       new MutationObserver(() => {
         const text = name.textContent;
         if (record.names.at(-1) !== text) record.names.push(text);
@@ -337,6 +350,13 @@ export async function expectSettledOn(page, target) {
   ).evaluateAll(notices => notices.map(notice => `${notice.dataset.type}: ${
     notice.querySelector('.notification-content')?.textContent.replace(/\s+/g, ' ').trim() ?? ''}`)),
   { message: 'the notices of work still under way' }).toEqual([]);
+}
+
+/** Open `target` (one of `LINKS`) from the Link or server bar, as a person pastes it there. */
+export async function openLink(page, target) {
+  await page.locator('#data-address').fill(target.url);
+  await page.locator('#data-address-open-btn').click();
+  await expectSettledOn(page, target);
 }
 
 /** The superseded dataset never reached the panel after `since` names. */

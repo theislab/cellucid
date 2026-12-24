@@ -25,7 +25,7 @@
  */
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
-import { dismissWelcome, expectWelcomeShown } from './helpers/welcome.mjs';
+import { callUpStart, dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { settleStyleTransitions } from './helpers/style-transitions.mjs';
 
@@ -123,9 +123,11 @@ test.describe('touch layouts', () => {
     expect(report.overflow).toBeLessThanOrEqual(0);
     expect(report.sidebarOverflow).toBeLessThanOrEqual(0);
 
-    // The icon-only field and legend actions are drawn 36px square.
+    // The icon-only field and legend actions are drawn 36px square (a
+    // legend row's show while the row holds the focus, as a tap on it gives).
+    await page.locator('.legend-item .legend-checkbox').first().focus();
     for (const selector of [
-      '#copy-categorical-field',
+      '#new-field-from-categorical',
       '#clear-categorical-field',
       '.legend-rename-btn',
       '.legend-delete-btn',
@@ -241,7 +243,8 @@ test('desktop panels keep their geometry and their ink', async ({
     await expect(more.locator('> .disclosure-chevron')).toHaveCSS('transform', 'none');
     await more.click();
     await expect(more.locator('> .disclosure-chevron')).not.toHaveCSS('transform', 'none');
-    const headers = panel.locator('.analysis-options-group .disclosure-header');
+    // An option may open too (a gene list's genes), inside its group.
+    const headers = panel.locator('.analysis-options-group > .disclosure-header-row > .disclosure-header');
     await expect(headers).toHaveCount(4);
     for (const header of await headers.all()) {
       const chevron = header.locator('> .disclosure-chevron');
@@ -271,14 +274,15 @@ test('desktop panels keep their geometry and their ink', async ({
     const rights = new Set(edges.map(edge => Math.round(edge.keysRight)));
     expect([...lefts]).toHaveLength(1);
     expect([...rights]).toHaveLength(1);
-    // Every group stands the same distance from the one above it.
-    const groupGaps = await page.locator('#shortcuts-section').evaluate(section => {
-      const lists = [...section.querySelectorAll('.shortcuts-list')];
-      return lists.slice(1).map((list, index) =>
-        Math.round(list.getBoundingClientRect().top
-          - lists[index].getBoundingClientRect().bottom));
-    });
-    expect(new Set(groupGaps).size).toBe(1);
+    // Every description is one line, clear of its keys.
+    const unfit = await page.locator('#shortcuts-section').evaluate(section =>
+      [...section.querySelectorAll('.shortcut-item')].filter(item => {
+        const words = document.createRange();
+        words.selectNodeContents(item.querySelector('.shortcut-desc'));
+        const lines = [...words.getClientRects()];
+        return lines.length !== 1 || lines[0].right > item.querySelector('.shortcut-keys').getBoundingClientRect().left;
+      }).map(item => item.innerText));
+    expect(unfit).toEqual([]);
   });
 
   await test.step('the multiview layout select is named and takes the free width', async () => {
@@ -337,64 +341,36 @@ test('desktop panels keep their geometry and their ink', async ({
 test.describe('short screen', () => {
   test.use({ viewport: { width: 844, height: 390 }, hasTouch: true });
 
-  test('startup notifications never cover the welcome dialog', async ({ page }) => {
+  test('notifications never cover the start\'s window', async ({ page }) => {
     await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
-    const modal = page.locator('#welcome-modal');
-    await expectWelcomeShown(page);
+    await dismissWelcome(page);
     await expect(page.locator('#dataset-name')).toHaveText(
       'Current UI fixture',
     );
-    // Startup's own progress is the opening overlay; a notification published
-    // while the dialog is open (an outcome, a refusal) must still stay behind
-    // its card.
+    const modal = page.locator('#welcome-modal');
+    await callUpStart(page);
+    // A notification published while the window is open (an outcome, a
+    // refusal) leaves its card free.
     await page.evaluate(async () => {
       const { getNotificationCenter } = await import(
         '/assets/js/app/notification-center.js'
       );
-      getNotificationCenter().info('A notice during the welcome dialog', { duration: 0 });
+      getNotificationCenter().info('A notice while the window is open', { duration: 0 });
     });
     await expect(page.locator('.notification').first()).toBeAttached();
-    // The test's own card, in place (it slides in), meets the welcome card here: else the check
-    // below would check nothing.
-    await expect.poll(() => page.evaluate(() => {
-      const card = document.querySelector('#welcome-modal .welcome-content').getBoundingClientRect();
-      return [...document.querySelectorAll('.notification')].some(note => {
-        const { transform } = getComputedStyle(note);
-        const inPlace = transform === 'none' || new DOMMatrixReadOnly(transform).m41 === 0;
-        const box = note.getBoundingClientRect();
-        return inPlace && box.left < card.right && box.right > card.left && box.top < card.bottom && box.bottom > card.top;
-      });
-    })).toBe(true);
-    // The cards are kept inside the open dialog (app-dialog.js keepAboveModals), beside its card,
-    // where a short screen puts them under the card: wherever a card and the welcome card meet,
-    // the welcome card is what is drawn. Every point of each overlap is hit-tested on a grid.
-    const covering = await page.evaluate(() => {
-      const dialog = document.querySelector('#welcome-modal .welcome-content');
-      const card = dialog.getBoundingClientRect();
-      // Touch layouts let taps through notifications; hit-test what is drawn.
-      const probe = document.createElement('style');
-      probe.textContent = '.notification { pointer-events: auto !important; }';
-      document.head.appendChild(probe);
-      const over = [];
-      for (const note of document.querySelectorAll('.notification')) {
-        const box = note.getBoundingClientRect();
-        const left = Math.max(box.left, card.left) + 1;
-        const right = Math.min(box.right, card.right) - 1;
-        const top = Math.max(box.top, card.top) + 1;
-        const bottom = Math.min(box.bottom, card.bottom) - 1;
-        if (right <= left || bottom <= top) continue;
-        for (let i = 0; i <= 8; i += 1) {
-          for (let j = 0; j <= 8; j += 1) {
-            const hit = document.elementFromPoint(left + ((right - left) * i) / 8, top + ((bottom - top) * j) / 8);
-            if (hit !== null && note.contains(hit)) over.push(note.textContent.trim());
-          }
-        }
-      }
-      probe.remove();
-      return [...new Set(over)];
-    });
-    expect(covering, 'a notification drawn over the welcome card').toEqual([]);
-    await dismissWelcome(page);
+    // The rooms beside the window's card are too narrow for a card here: a line stands for it there
+    // (`ui/components/beside-dialog.js`), and nothing is drawn over the card.
+    const line = page.locator('.notification-overflow-toggle');
+    await expect(line).toBeVisible();
+    await expect(page.locator('.notification').first()).toBeHidden();
+    const [welcome, said] = [await modal.locator('.welcome-content').boundingBox(), await line.boundingBox()];
+    expect(
+      said.x >= welcome.x + welcome.width || said.x + said.width <= welcome.x
+      || said.y >= welcome.y + welcome.height || said.y + said.height <= welcome.y,
+      "the line is drawn over the start's window",
+    ).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(modal).toBeHidden();
     await openCollapsedPanels(page);
     // With the dialog gone the notification layer shows again. The startup
     // notices auto-dismiss after a few seconds, which a slow renderer can

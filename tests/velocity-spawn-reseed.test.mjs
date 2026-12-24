@@ -64,5 +64,5 @@ test('a refill reads only as many cells as it takes, a first build checks every 
   while (!overlay._advanceSpawnTableBuild(build, null));
   assert.equal(build.visited, 1_000, 'a refill visits as many cells as the table holds when all are visible');
   transparency[99_999] = 7;
-  assert.throws(() => spawnTableOf(overlay, transparency, transparency.length, null), /must be finite and between 0 and 1/);
+  assert.throws(() => spawnTableOf(overlay, transparency, transparency.length, null), { code: 'velocity-transparency-value' });
 });

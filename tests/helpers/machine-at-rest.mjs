@@ -17,7 +17,7 @@
  * several times over. An order whose sample brings the first gene sooner
  * (`orderPays`) turns likewise once its pass over thousands of cells stalls
  * for tens of milliseconds (measured:
- * 38_decisions_testing_and_hosted_runners.md).
+ * 38_decisions_testing_and_hosted_runners/01_contract_suite.md).
  *
  * So a test file whose assertions follow from a plan holds them
  * (`utils/machine.js` `holdMachine`, `MACHINE_AT_REST`): decoding at

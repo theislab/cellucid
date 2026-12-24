@@ -4,12 +4,11 @@
 
 # Cellucid
 
-**See every cell. Query any gene. Explore in 2D and 3D.**
+**Explore and analyze single-cell data in your browser.**
 
-Cellucid is a browser-first, GPU-accelerated workspace for exploring large
-single-cell datasets in real time. Move naturally through 1D, 2D, and 3D
-embeddings, compare populations side by side, follow cellular dynamics, and
-turn an exploratory view into a reproducible figure or shared session.
+Cellucid is a free, open-source web app for single-cell data. Open a count
+matrix or an annotated file, find cell types, compare conditions and samples,
+and make figures. Your files are read in the browser and are not uploaded.
 
 **[Explore Cellucid](https://www.cellucid.com)**
 
@@ -49,15 +48,20 @@ troubleshooting are covered in the
 
 ## Features
 
-- Fast WebGL rendering with adaptive detail for million-cell atlases
-- Interactive gene-expression and cell-metadata coloring, filtering, and highlighting
-- Independent multiview comparisons with per-view colors and filter stacks
-- Animated RNA-velocity and drift overlays, KNN connectivity, and volumetric smoke
-- Built-in differential expression, correlation, gene-signature, and quick-insight workflows
-- Orbit, Planar, and Free Fly navigation with reproducible Camera Path animation
-- Community annotation, voting, and consensus with optional GitHub collaboration
-- Shareable session state plus publication-ready SVG and high-DPI PNG export
-- Reads AnnData directly (`.h5ad`, Zarr folders, `.zarr.zip`), and Loom, 10x Cell Ranger HDF5 and `outs/` folders, MuData, Seurat and SingleCellExperiment `.rds` files and MatrixMarket folders as AnnData, from local files, links, dataset catalogs, servers, Jupyter and R; Cellucid-ready AnnData from the Python and R packages
+- Compute in the browser, from a raw count matrix: quality checks, PCA, batch correction, neighbors, UMAP, clusters, trajectories and scores, with scanpy's names and keys, written into the AnnData you save
+- Marker genes and differential expression, their enrichment in published gene sets, dot plots, gene signatures and cell-type composition
+- Surface proteins (CITE-seq) beside the genes: normalized by CLR or DSB, gated two at a time, clustered together with the RNA
+- Differences between conditions, mapping onto a reference atlas, cell types by a trained model, and ligand-receptor pairs between cell types
+- Gene expression and cell metadata coloring, filtering, selection and highlighting
+- UMAPs and other maps in 2D and 3D, and tissue sections, side by side
+- Real-time GPU (WebGL2) rendering of millions of cells with adaptive level of detail
+- Subsampled reading: a seeded share of the cells, downloading only the parts of the file that hold them
+- Animated RNA velocity and drift overlays, KNN connectivity edges, volumetric smoke and camera paths
+- An undoable, branching history of every step, shareable sessions and dataset links
+- Publication export: SVG and PDF (vector) and high-DPI PNG
+- Community annotation voting with optional GitHub sync
+- AI agents under your permissions: a chat bar with your own key, Claude or ChatGPT as an MCP connector, or a local MCP server
+- Opens AnnData (.h5ad, Zarr, .zarr.zip), MuData (.h5mu, MuData Zarr), Loom, 10x Cell Ranger (.h5, outs/), Xenium output folders, SpatialData Zarr stores, MatrixMarket folders and Seurat or SingleCellExperiment objects (.rds, .rda) in the browser
 
 ## Links
 

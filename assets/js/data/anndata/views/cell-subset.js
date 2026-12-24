@@ -14,7 +14,7 @@
  * | `obs` columns and index, categorical codes, nullable values and masks | the kept rows | `gatheredArray` |
  * | dense `obsm`, dense `X` / layers / `raw/X`, stored outlier quantiles | the kept rows | `gatheredArray` |
  * | CSR `X` / layers / `raw/X` / `obsm` | a CSR matrix of the kept rows: `indptr` recomputed from the stored one (read when the matrix is first read, the kept rows' only: invariant 4); `indices` and `data` the kept rows' entry ranges, one after another | `gatheredArray` over entry runs |
- * | CSC `X` / layers / `raw/X` | the stored matrix with `cellRows` set: the reader reads a gene's entries and keeps those of kept cells (`reader/matrices.js`, `_cellsOf`) | a gene's own entries |
+ * | CSC `X` / layers / `raw/X` | the stored matrix with `cellRows` set: the reader reads a gene's entries and keeps those of kept cells (`reader/matrices.js`, `_cellsOf`); with `ownEntries` (a view that is read as a file: `../droplet-choice.js`), a CSC matrix of the kept rows' entries alone (`by-gene-rows.js`) | a gene's own entries |
  * | `obsp` graphs | as stored; the reader reads the induced subgraph (`graph-lines.js` `inducedGraphLines`, `readInducedDenseGraph`) | the open rows' entry runs, or the whole graph streamed, whichever costs less; open columns renumbered |
  * | each modality | its rows the kept cells measured, its cell map renumbered to them | as the root's |
  * | `var`, `varm`, `varp`, the rest of `uns` | as stored | — |
@@ -88,7 +88,8 @@ import { formatCountOf } from '../../../utils/format-units.js';
 import { isArrayNode, isGroup, normalizeSelection, numericDtype, readsAsTypedArray } from '../../../formats/store.js';
 import { AnnDataFormatError, attributeValue, elementBytes, encodingType } from '../elements.js';
 import { SLAB_BYTES } from '../values.js';
-import { valueArray, viewGroup } from './view-nodes.js';
+import { columnWindowMatrix, valueArray, viewGroup } from './view-nodes.js';
+import { byGeneEntries, readByGenePointers } from './by-gene-rows.js';
 import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import { DecodedChunks } from '../decoded-chunks.js';
 import { orderByKey, sortUint32 } from '../../../utils/radix-order.js';
@@ -1704,17 +1705,17 @@ export function keptEntries(pointers, rows) {
   };
 }
 
+/** Note arrays the view made in `ctx.held`, weakly (`heldBuffers`). */
+function holdWeakly(ctx, ...arrays) {
+  for (const array of arrays) if (ArrayBuffer.isView(array) && array.byteLength > 0) ctx.held?.add(new WeakRef(array));
+}
+
 /**
  * A CSR matrix of the kept rows. Its `indptr`, `indices` and `data` are
  * made once its kept rows' pointers are read (`readRowPointers` on the view
  * root, which every read of the matrix awaits first); its shape and
  * attributes are known before.
  */
-/** Note arrays the view made in `ctx.held`, weakly (`heldBuffers`). */
-function holdWeakly(ctx, ...arrays) {
-  for (const array of arrays) if (ArrayBuffer.isView(array) && array.byteLength > 0) ctx.held?.add(new WeakRef(array));
-}
-
 function csrRows(matrix, rows, ctx) {
   const key = pathKey(matrix.path);
   ctx.matrices.set(key, { matrix, rows });
@@ -1765,6 +1766,29 @@ function csrOfRows(matrix, rows, keptOf, ctx, extra = {}) {
         return gatheredArray(node, keptOf().entries, { mergeGapBytes: ctx.mergeGapBytes, chunks: ctx.chunks, meter: ctx.meter });
       }
       return null;
+    }),
+  });
+}
+
+/**
+ * A CSC matrix of the kept rows, its entries theirs alone
+ * (`by-gene-rows.js`): made once its pointers are read (`readRowPointers` on
+ * the view root), as a CSR one is.
+ */
+function cscRows(matrix, rows, ctx) {
+  const key = pathKey(matrix.path);
+  const entry = ctx.columns.get(key) ?? { matrix, rows, pointers: null };
+  ctx.columns.set(key, entry);
+  return viewGroup({
+    path: matrix.path,
+    attrs: { ...matrix.attrs, shape: [rows.count, Number(attributeValue(matrix, 'shape')[1])] },
+    real: matrix,
+    ownAttributes: ['shape'],
+    extra: { load: (paths = [''], options = {}) => matrix.load(paths, options) },
+    children: () => passChildren(matrix, (name, node) => {
+      if (name !== 'indptr' && name !== 'indices' && name !== 'data') return null;
+      if (entry.pointers === null) throw new Error(`${matrix.path}: its rows' entries are counted before the matrix is read (readRowPointers)`);
+      return name === 'indptr' ? pointerArray(node.path, entry.pointers.kept) : byGeneEntries(matrix, name, rows, entry.pointers);
     }),
   });
 }
@@ -1831,15 +1855,24 @@ function unitedRowPointers(a, b) {
 /**
  * A matrix (cells × features) of the kept rows: a CSR one as `csrRows`, a
  * dense one gathered, a CSC one as stored with `cellRows` naming the kept
- * rows (its genes are read whole and their kept entries kept).
+ * rows (its genes are read whole and their kept entries kept), or, of a view
+ * another is laid on or a pass reads as a file (`ownEntries`), as a matrix of
+ * its rows' entries alone (`cscRows`). A window of a
+ * matrix's columns (one feature type of a 10x file, `columnWindowMatrix`) is
+ * the same window of that matrix's kept rows.
  */
 function matrixRows(matrix, rows, ctx) {
+  if (matrix.columnWindow !== undefined) {
+    const { matrix: whole, start, count } = matrix.columnWindow;
+    return columnWindowMatrix(matrixRows(whole, rows, ctx), { start, count, path: matrix.path });
+  }
   if (isArrayNode(matrix)) {
     return matrix.shape[0] === rows.nOriginal ? gatheredArray(matrix, rows.runs(), { mergeGapBytes: ctx.mergeGapBytes , chunks: ctx.chunks }) : matrix;
   }
   const format = sparseFormatOf(matrix);
   if (format === 'csr') return csrRows(matrix, rows, ctx);
   if (format === 'csc') {
+    if (ctx.columns !== null) return cscRows(matrix, rows, ctx);
     const shape = attributeValue(matrix, 'shape');
     return viewGroup({
       path: matrix.path,
@@ -1957,10 +1990,12 @@ async function modalityRows(modality, rows, options, mergeGapBytes, chunks = nul
  *   `knownRowPointers`: the rows' pointers an earlier view of the same store
  *   read (`knownRowPointers()` of that view), taken over where they hold
  *   the kept rows' pointers; the view reads the map it is given, so a clear
- *   of it lets them go
+ *   of it lets them go; `ownEntries`: a matrix stored by gene is presented
+ *   as its rows' entries alone (`cscRows`), for who reads the view as a file
+ *   of its own: its pointers (`readRowPointers`) are read before it is
  * @returns {Promise<Object>}
  */
-export async function cellSubsetView(root, { nObs, kept, rows: given = null, mergeGapBytes, readOptions = {}, indptrs = new Map(), knownRowPointers = new Map(), chunks = null, meter = null }) {
+export async function cellSubsetView(root, { nObs, kept, rows: given = null, mergeGapBytes, readOptions = {}, indptrs = new Map(), knownRowPointers = new Map(), chunks = null, meter = null, ownEntries = false }) {
   // The reader's own map, keyed as `knownRowPointersOf` keys it: the reader
   // counts what it holds and lets it go (`_rowPointerBytes`, `trimResident`).
   const known = knownRowPointers;
@@ -1990,6 +2025,8 @@ export async function cellSubsetView(root, { nObs, kept, rows: given = null, mer
     meter,
     indptrs: new Map([...indptrs].map(([path, pointers]) => [pathKey(path), pointers])),
     matrices: new Map(),
+    // Each CSC matrix presented as its rows' entries alone, the rows it keeps and its pointers once read; null: none is.
+    columns: ownEntries ? new Map() : null,
     // The arrays the view makes of its matrices' pointers (a CSR matrix's
     // kept row pointers and entry runs, its presented `indptr`), held weakly
     // here so the reader counts what they hold (`heldBuffers`) for as long
@@ -2031,13 +2068,14 @@ export async function cellSubsetView(root, { nObs, kept, rows: given = null, mer
    * The key a matrix's pointers are kept under: its node's own path. A view
    * that presents a store under other names (a 10x `.h5`'s `/matrix` as
    * `X`) names the element by where it is shown; the matrix is known by
-   * where it is stored. Reaching it makes its view (which names its rows).
+   * where it is stored (a window of its columns by the whole matrix).
+   * Reaching it makes its view (which names its rows).
    */
   const matrixKey = path => {
     const named = pathKey(path);
     if (named === '') return named;
     const node = view.get(named);
-    return node === null || node === undefined ? named : pathKey(node.path);
+    return node === null || node === undefined ? named : pathKey((node.columnWindow?.matrix ?? node).path);
   };
   /**
    * Read the row pointers of the CSR matrix at `path` (nothing for any
@@ -2053,6 +2091,11 @@ export async function cellSubsetView(root, { nObs, kept, rows: given = null, mer
    */
   const readRowPointers = (path, { rows = null, ...options } = {}) => {
     const key = matrixKey(path);
+    const byGene = ctx.columns?.get(key) ?? null;
+    if (byGene !== null) {
+      if (byGene.pointers !== null) return Promise.resolve();
+      return ctx.pointerReads.run(key, readOptions => readByGenePointers(byGene.matrix, byGene.rows, readOptions).then(pointers => { byGene.pointers = pointers; }), options);
+    }
     const entry = ctx.matrices.get(key) ?? null;
     if (entry === null || ctx.indptrs.has(key)) return Promise.resolve();
     const read = (cellRows, readOptions) => (
@@ -2060,7 +2103,7 @@ export async function cellSubsetView(root, { nObs, kept, rows: given = null, mer
       readKeptRowPointers(entry.matrix.get('indptr'), cellRows, { mergeGapBytes, readOptions, known: pointersHeld(key), chunks, meter }).then(pointers => {
         const last = pointers.values[pointers.values.length - 1];
         if (last > entry.matrix.get('indices').shape[0]) {
-          throw new AnnDataFormatError(`${path}: row pointers reach past its ${formatCountOf(entry.matrix.get('indices').shape[0], 'stored value')}`);
+          throw new AnnDataFormatError('anndata-indptr-past-end', `${path}: row pointers reach past its ${formatCountOf(entry.matrix.get('indices').shape[0], 'stored value')}`);
         }
         return pointers;
       })

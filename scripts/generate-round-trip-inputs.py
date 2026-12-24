@@ -7,8 +7,9 @@ golden's ``expected.dataset``), its format and layout, how its matrix is
 stored (by rows, by columns or dense; its chunks), its rows' order, and the
 file it is (``tests/fixtures/round-trip/``). This script writes each input the
 table says Python makes (``made: "python"``) by that declaration, with the
-libraries a person writes them with (anndata, mudata, h5py for the layouts no
-installed library writes: loom, 10x, MatrixMarket by scipy), and
+libraries a person writes them with (anndata, mudata, h5py and zarr for the
+layouts no installed library writes: loom, 10x, SpatialData; MatrixMarket by
+scipy), and
 ``cellucid.prepare`` for a Cellucid-ready store. ``generate-round-trip-inputs.R``
 writes the R objects.
 
@@ -125,6 +126,15 @@ def write_zarr(adata: ad.AnnData, target: Path, spec: dict[str, Any]) -> None:
             adata.write_zarr(target, chunks=None if chunks is None else (chunks["cells"], chunks["genes"]))
 
 
+def write_spatialdata(adata: ad.AnnData, target: Path, spec: dict[str, Any]) -> None:
+    """A SpatialData store of one table and no shapes: the groups and attributes spatialdata writes around it."""
+    import zarr
+
+    root = zarr.open_group(target, mode="w", zarr_format=spec["zarr"], attributes={"spatialdata_attrs": {"version": "0.2"}})
+    root.create_group("tables")
+    write_zarr(adata, target / "tables" / "table", spec)
+
+
 def write_loom(dataset: dict[str, Any], target: Path) -> None:
     """The loom layout (loompy 3): ``matrix`` genes by cells, row attributes by gene, column attributes by cell, text as bytes."""
     x = counts(dataset["X"]).toarray()
@@ -221,6 +231,12 @@ def write_input(spec: dict[str, Any], dataset: dict[str, Any], target: Path) -> 
     elif form == "tenx-outs":
         target.mkdir(parents=True)
         write_tenx_h5(dataset, target / "filtered_feature_bc_matrix.h5")
+    elif form == "xenium-outs":
+        target.mkdir(parents=True)
+        write_tenx_h5(dataset, target / "cell_feature_matrix.h5")
+        (target / "experiment.xenium").write_text(json.dumps({"region_name": "golden", "pixel_size": 0.2125}), encoding="ascii")
+    elif form == "spatialdata":
+        write_spatialdata(anndata_of(dataset, spec["matrix"]), target, spec)
     elif form == "mtx":
         write_mtx(dataset, target)
     elif spec.get("order") == "priority":
@@ -263,8 +279,8 @@ def read_input(spec: dict[str, Any], path: Path) -> dict[str, Any]:
                 "X": np.asarray(file["matrix"][()]).T,
                 "obs": columns,
             }
-    if form in ("tenx-h5", "tenx-outs"):
-        file_path = path / "filtered_feature_bc_matrix.h5" if form == "tenx-outs" else path
+    if form in ("tenx-h5", "tenx-outs", "xenium-outs"):
+        file_path = path / {"tenx-outs": "filtered_feature_bc_matrix.h5", "xenium-outs": "cell_feature_matrix.h5"}[form] if path.is_dir() else path
         with h5py.File(file_path, "r") as file:
             matrix = file["matrix"]
             shape = tuple(matrix["shape"][()])
@@ -282,6 +298,8 @@ def read_input(spec: dict[str, Any], path: Path) -> dict[str, Any]:
         return {"obs_names": barcodes, "var_names": [line.split("\t")[1] for line in features], "X": x, "obs": {}}
     if form == "h5ad":
         return held_of(ad.read_h5ad(path))
+    if form == "spatialdata":
+        return held_of(ad.read_zarr(path / "tables" / "table"))
     if form == "zarr":
         if spec["layout"] == "zip":
             import zarr

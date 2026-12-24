@@ -114,7 +114,7 @@ for (const [name, expected] of Object.entries(REFERENCE.score_genes)) {
   for (const [how, orientation] of BOTH) {
     test(`gene-score's module score, ${name}, ${how}: every cell's score is scanpy's`, () => {
       const set = expected.genes.map(gene => GENES.indexOf(gene));
-      const out = scoreOf(MATRIX, set, { flavor: 'module', ctrlSize: expected.ctrl_size, nBins: expected.n_bins, seed: 0 }, { orientation, wide: true });
+      const out = scoreOf(MATRIX, set, { flavor: 'module', ctrlSize: expected.ctrl_size, nBins: expected.n_bins, seed: 0, draws: 1 }, { orientation, wide: true });
       const controls = Array.from(out.controls.subarray(0, out.summary.controls), k => out.selected[k]);
       assert.ok(controls.length > 0 && controls.every(gene => !set.includes(gene)), 'controls, none of the set');
       for (let cell = 0; cell < CELLS; cell++) {
@@ -128,6 +128,26 @@ for (const [name, expected] of Object.entries(REFERENCE.score_genes)) {
     });
   }
 }
+
+test('gene-score\'s module score by several draws: each cell\'s score by each is the bits a run of that seed makes, on a shuffled scope, by cells and by genes', () => {
+  const set = [7, 2, 11].filter(gene => gene < GENES.length);
+  const scope = Int32Array.from({ length: CELLS }, (_, row) => (row * 7 + 3) % CELLS);
+  assert.equal(new Set(scope).size, CELLS, 'a shuffle');
+  const params = { flavor: 'module', ctrlSize: 2, nBins: 5 };
+  // The seeds run past the last of 32 bits, where the next is 0.
+  const seeds = [2 ** 32 - 2, 2 ** 32 - 1, 0, 1, 2, 3];
+  for (const [how, orientation] of BOTH) {
+    const at = { orientation, wide: true, scope, rowUnit: 64 };
+    const one = seeds.map(seed => scoreOf(MATRIX, set, { ...params, seed, draws: 1 }, at));
+    const all = scoreOf(MATRIX, set, { ...params, seed: seeds[0], draws: seeds.length }, at);
+    assert.deepEqual(all.score, one[0].score, `${how}: the score is the seed's own`);
+    assert.deepEqual(all.controls.subarray(0, all.summary.controls), one[0].controls.subarray(0, one[0].summary.controls), `${how}: and so are the controls`);
+    assert.equal(one[0].drawScore.length, 0);
+    const more = seeds.length - 1;
+    for (let d = 0; d < more; d++) assert.deepEqual(Float32Array.from({ length: CELLS }, (_, row) => all.drawScore[row * more + d]), one[d + 1].score, `${how}: seed ${seeds[d + 1]}`);
+    assert.ok(new Set(one.map(run => run.score.join())).size > 2, 'the seeds draw other controls');
+  }
+});
 
 for (const [name, expected] of Object.entries(REFERENCE.ucell)) {
   test(`gene-score's UCell, ${name}: the reference rounded to float32, by cells and by genes`, () => {
@@ -274,13 +294,13 @@ test('gene-score\'s mean, median and mean z-score are their definitions, a set o
 
 test('gene-score refuses a set it cannot hold or name: entries past heldEntries, none stated, a gene twice', () => {
   const set = [0, 5, 10];
-  const params = { flavor: 'module', ctrlSize: 5, nBins: 5, seed: 0 };
+  const params = { flavor: 'module', ctrlSize: 5, nBins: 5, seed: 0, draws: 1 };
   // By genes a wider stream holds the set's entries within the bound it is given, and needs one.
-  assert.throws(() => scoreOf(MATRIX, set, { ...params, heldEntries: 3 }, { orientation: BY_GENES, wide: true }), error => error instanceof RangeError && error.message.includes('heldEntries'));
-  assert.throws(() => scoreOf(MATRIX, set, { ...params, heldEntries: undefined }, { orientation: BY_GENES, wide: true }), error => error instanceof TypeError && error.message.includes('heldEntries'));
+  assert.throws(() => scoreOf(MATRIX, set, { ...params, heldEntries: 3 }, { orientation: BY_GENES, wide: true }), { code: 'gene-score-entries' });
+  assert.throws(() => scoreOf(MATRIX, set, { ...params, heldEntries: undefined }, { orientation: BY_GENES, wide: true }), { code: 'gene-score-held-entries' });
   // By cells nothing is held: no bound is read.
   assert.doesNotThrow(() => scoreOf(MATRIX, set, { ...params, heldEntries: undefined }, { orientation: BY_CELLS, wide: true }));
-  assert.throws(() => scoreOf(MATRIX, [0, 5, 0], params, { orientation: BY_CELLS, wide: true }), error => error instanceof TypeError && error.message.includes('setGenes'));
+  assert.throws(() => scoreOf(MATRIX, [0, 5, 0], params, { orientation: BY_CELLS, wide: true }), { code: 'gene-score-genes' });
 });
 
 test('gene-score refuses a max rank with no room for the set, by its code', () => {

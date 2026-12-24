@@ -11,6 +11,10 @@
  *   values make): means and dispersions within 1e-10, the normalised
  *   dispersions within a float32 rounding; against scanpy after its own
  *   normalisation, the means within 1e-6 and the selection's Jaccard 0.99;
+ * - on the log-normalised values of the same counts, stored: seurat reads
+ *   them back whatever the file says of them and cell_ranger reads them as
+ *   they are, both as scanpy does, within the bars above; a value no log1p
+ *   gives refuses seurat, where scanpy fails;
  * - seurat_v3 against dloess's direct fit: the normalised variances within
  *   1e-9; against scanpy's interpolated fit, within 1e-2 for 99% of the
  *   genes and the selection's Jaccard 0.98;
@@ -22,6 +26,11 @@
  * - every selection the one the flavour's order gives on the reference's
  *   statistics, exactly n genes, ties to the gene first in the file, but
  *   for genes whose statistic lies within the bar of the cut;
+ * - Least cells of a gene: scanpy's `filter_genes` before the call for
+ *   every flavour, the run the same bits as the run on the genes kept alone
+ *   and, against scanpy run that way (the method's lines) or the closed form
+ *   of the genes kept, within the bars above; with every cell one batch the
+ *   rank of a flavour that ranks marks exactly the genes selected;
  * - stored by cells or by genes, the same bytes; its keys, record, summary,
  *   notes; its refusal of values that are not counts.
  */
@@ -31,7 +40,7 @@ import test from 'node:test';
 
 import { HIGHLY_VARIABLE_GENES_KERNEL } from '../assets/js/app/compute/kernels/highly-variable-genes.js';
 import { KernelRefusal } from '../assets/js/numerics/refusal.js';
-import { keysAt, outputsOf } from '../assets/js/app/compute/methods/define-method.js';
+import { keysAt, outputsOf, refusalSentence } from '../assets/js/app/compute/methods/define-method.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { nonFiniteSentence } from '../assets/js/app/compute/methods/shared.js';
 import { openDatasetStore } from '../assets/js/data/anndata/open.js';
@@ -39,6 +48,7 @@ import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
 import { matrixPassMajors, streamFree, streamMatrix } from '../assets/js/data/anndata/reader/matrix-pass.js';
 import { inMemoryMatrix } from '../assets/js/numerics/pass/blocks.js';
 import { BY_CELLS, BY_GENES } from '../assets/js/numerics/pass/cuts.js';
+import { cellFactor, transformValue } from '../assets/js/numerics/expression-values.js';
 import { HVG_FLAVOR_IDS, flavorRow } from '../assets/js/numerics/programs/hvg-flavors.js';
 import { computeInline } from './helpers/compute-inline.mjs';
 import { cutOf, passMatrixOf, streamReader, wireOf } from './helpers/matrix-pass.mjs';
@@ -51,6 +61,38 @@ const HVG = methodOf('highly-variable-genes');
 const [CELLS, GENES] = MATRIX_DATA.shape;
 const MATRIX = inMemoryMatrix({ format: 'csr', shape: MATRIX_DATA.shape, indptr: MATRIX_DATA.indptr, indices: MATRIX_DATA.indices, data: MATRIX_DATA.data });
 const BATCHES = 4;
+
+/** The values of the seeded matrix as scanpy's `normalize_total(target_sum=1e4)` and `log1p` store them, over `scale` (the log of another base). */
+const loggedValues = (scale = 1) => MATRIX_DATA.indptr.slice(1).flatMap((end, row) => {
+  const counts = MATRIX_DATA.data.slice(MATRIX_DATA.indptr[row], end);
+  const factor = cellFactor(counts.reduce((sum, count) => sum + count, 0), 1e4);
+  return counts.map(count => Math.fround(transformValue(count, factor, true) / scale));
+});
+/** A matrix of other values at the entries of the seeded one. */
+const withValues = data => inMemoryMatrix({ format: 'csr', shape: MATRIX_DATA.shape, indptr: MATRIX_DATA.indptr, indices: MATRIX_DATA.indices, data });
+const LOGGED = withValues(loggedValues());
+
+/** The genes `genes` of a matrix held here, in that order, as a matrix of their own (stored by genes). */
+function genesOf(matrix, genes) {
+  const { indptr, indices, values } = matrix.byGenes;
+  const ptr = [0];
+  const rows = [];
+  const data = [];
+  for (const gene of genes) {
+    for (let e = indptr[gene]; e < indptr[gene + 1]; e++) {
+      rows.push(indices[e]);
+      data.push(values[e]);
+    }
+    ptr.push(rows.length);
+  }
+  return inMemoryMatrix({ format: 'csc', shape: [matrix.rows, genes.length], indptr: ptr, indices: rows, data });
+}
+
+/** The cells each gene of a matrix held here has a value in. */
+const cellsOfGenes = matrix => Array.from({ length: matrix.genes }, (_, gene) => matrix.byGenes.indptr[gene + 1] - matrix.byGenes.indptr[gene]);
+
+/** The columns that count (the flag, the batches that select a gene): a gene with none holds 0, the others no number. */
+const COUNTED_COLUMNS = new Set(['highly_variable', 'highly_variable_nbatches', 'highly_variable_intersection']);
 
 /** The rows `rows` of a matrix held here, as a matrix of their own. */
 function rowsOf(matrix, rows) {
@@ -72,10 +114,10 @@ function rowsOf(matrix, rows) {
  * The method run in one thread on `matrix` read `orientation`, every cell one batch or the batches `codes`: its
  * columns by key, its record and its summary, or what ended it.
  */
-function hvgRun(options, { matrix = MATRIX, orientation = BY_CELLS, codes = null, holdsCounts = true } = {}) {
+function hvgRun(options, { matrix = MATRIX, orientation = BY_CELLS, codes = null, holdsCounts = true, log1p = null } = {}) {
   const asked = { ...HVG.options.defaults(), min_cells: 0, n_top_genes: REFERENCE.top, ...options, batch_key: codes === null ? null : 'sample' };
   const shape = {
-    cells: matrix.rows, target_sum: 1e4, totals: { source: 'summed' }, log1p: null, labelings: { batches: codes === null ? null : { categories: BATCHES } },
+    cells: matrix.rows, target_sum: 1e4, totals: { source: 'summed' }, log1p, labelings: { batches: codes === null ? null : { categories: BATCHES } },
     expression: { genes: matrix.genes, selected: matrix.genes, entries: matrix.byRows.indices.length, orientation: 'cells', holdsCounts, varAxis: 'var' },
   };
   const resolved = HVG.kernel.resolve(asked, shape);
@@ -151,6 +193,71 @@ test('seurat and cell_ranger against a transcription from the counts, and agains
     assert.ok(jaccard(marked(columns.highly_variable), scanpy.highly_variable) >= 0.99, `${flavor}: scanpy's selection`);
     assert.deepEqual(record, { flavor });
     assert.equal(summary.selected, REFERENCE.top);
+  }
+});
+
+test('on log-normalised values stored, seurat reads them back through expm1 whether or not anything says they are log1p, and cell_ranger reads them as they are, both as scanpy; a value no log1p gives refuses seurat', () => {
+  for (const [flavor, scanpy] of [['seurat', REFERENCE.scanpy.seurat], ['cell_ranger', REFERENCE.scanpy.cellRanger]]) {
+    const { columns, summary } = hvgRun({ flavor }, { matrix: LOGGED, holdsCounts: false });
+    assert.ok(relative(columns.means, scanpy.means) <= 1e-6, `${flavor}: means against scanpy's`);
+    assert.ok(jaccard(marked(columns.highly_variable), scanpy.highly_variable) >= 0.99, `${flavor}: scanpy's selection`);
+    assert.equal(summary.counts, false);
+  }
+  // The data mapping's mark changes nothing but the base; without one the values are natural logarithms, as scanpy's.
+  const unmarked = hvgRun({ flavor: 'seurat' }, { matrix: LOGGED, holdsCounts: false });
+  const natural = hvgRun({ flavor: 'seurat' }, { matrix: LOGGED, holdsCounts: false, log1p: { base: null } });
+  assert.deepEqual([natural.resolved, natural.columns, natural.summary], [unmarked.resolved, unmarked.columns, unmarked.summary]);
+  const binary = hvgRun({ flavor: 'seurat' }, { matrix: withValues(loggedValues(Math.LN2)), holdsCounts: false, log1p: { base: 2 } });
+  assert.ok(relative(binary.columns.means, unmarked.columns.means) <= 1e-6, 'read back by its base');
+  assert.deepEqual(marked(binary.columns.highly_variable), marked(unmarked.columns.highly_variable));
+
+  // A value below 0 is read back as scanpy reads it, and counted: no log1p of a count is.
+  const below = hvgRun({ flavor: 'seurat' }, { matrix: withValues(loggedValues().map((value, at) => (at % 50 === 0 ? -value : value))), holdsCounts: false });
+  assert.equal(unmarked.summary.negative, 0);
+  assert.equal(below.summary.negative, Math.ceil(MATRIX_DATA.data.length / 50));
+  assert.notDeepEqual(HVG.notes(below.summary), HVG.notes(unmarked.summary), 'the note says so');
+  assert.equal(hvgRun({ flavor: 'cell_ranger' }, { matrix: LOGGED, holdsCounts: false }).summary.negative, undefined, 'read as stored, nothing is read back');
+
+  // Past the largest float32 read back, a value was no log1p (scanpy's bins fail on its infinity); 88 is within it.
+  const raised = largest => withValues(loggedValues().map((value, at) => (at === 5 || at === 90 ? largest : value)));
+  assert.equal(hvgRun({ flavor: 'seurat' }, { matrix: raised(88), holdsCounts: false }).summary.selected, REFERENCE.top);
+  for (const orientation of [BY_CELLS, BY_GENES]) {
+    assert.throws(() => hvgRun({ flavor: 'seurat' }, { matrix: raised(89), holdsCounts: false, orientation }),
+      error => error instanceof KernelRefusal && error.code === 'log1p-overflow' && error.facts.genes === 2);
+  }
+  // Only of a gene the selection reads: one in fewer cells than the least, or a cell of no batch, refuses nothing.
+  const [one, other] = [5, 90].map(at => MATRIX_DATA.indices[at]);
+  const cellsOf = gene => MATRIX_DATA.indices.reduce((cells, each) => cells + (each === gene ? 1 : 0), 0);
+  const least = Math.max(cellsOf(one), cellsOf(other));
+  const asked = min_cells => hvgRun({ flavor: 'seurat', min_cells, n_top_genes: 5 }, { matrix: raised(89), holdsCounts: false });
+  assert.equal(asked(least + 1).summary.selected, 5);
+  assert.throws(() => asked(least), { code: 'log1p-overflow' });
+  const cellOf = at => MATRIX_DATA.indptr.findLastIndex(from => from <= at);
+  const batched = none => hvgRun({ flavor: 'seurat', n_top_genes: 5 }, { matrix: raised(89), holdsCounts: false, codes: Int32Array.from(REFERENCE.batches, (code, cell) => (none.includes(cell) ? -1 : code)) });
+  assert.throws(() => batched([cellOf(5)]), error => error.code === 'log1p-overflow' && error.facts.genes === 1);
+  assert.equal(batched([cellOf(5), cellOf(90)]).summary.selected, 5);
+  assert.equal(hvgRun({ flavor: 'cell_ranger' }, { matrix: raised(89), holdsCounts: false }).summary.selected, REFERENCE.top, 'cell_ranger reads any value');
+});
+
+test('values normalized and not logged give seurat the genes of the same values logged, whatever the total they are normalized to, and the run says it read them as stored', () => {
+  for (const total of [1e4, 2000, 1000, 500]) {
+    const normalized = MATRIX_DATA.indptr.slice(1).flatMap((end, row) => {
+      const counts = MATRIX_DATA.data.slice(MATRIX_DATA.indptr[row], end);
+      const factor = cellFactor(counts.reduce((sum, count) => sum + count, 0), total);
+      return counts.map(count => Math.fround(count * factor));
+    });
+    const asStored = hvgRun({ flavor: 'seurat' }, { matrix: withValues(normalized), holdsCounts: false, log1p: false });
+    const logged = hvgRun({ flavor: 'seurat' }, { matrix: withValues(normalized.map(value => Math.fround(Math.log1p(value)))), holdsCounts: false, log1p: { base: null } });
+    assert.deepEqual(marked(asStored.columns.highly_variable), marked(logged.columns.highly_variable), `normalized to ${total}`);
+    assert.ok(relative(asStored.columns.means, logged.columns.means) <= 1e-6, `normalized to ${total}: the means of log1p values, as scanpy writes them`);
+    if (total === 1e4) assert.ok(jaccard(marked(asStored.columns.highly_variable), REFERENCE.scanpy.seurat.highly_variable) >= 0.99, 'scanpy\'s selection on the values logged');
+    // What was done is in the step's sentence, and the lines that give the same genes in scanpy log the values first.
+    const said = run => HVG.sentence(run.resolved.params, run.summary);
+    assert.match(said(asStored), /not logged/);
+    assert.doesNotMatch(said(logged), /not logged/);
+    const lines = run => HVG.code(run.resolved.params).split('\n');
+    assert.deepEqual(lines(asStored), ['sc.pp.log1p(adata)', ...lines(logged)]);
+    assert.equal(asStored.summary.negative, undefined, 'nothing is read back');
   }
 });
 
@@ -238,35 +345,147 @@ test('the deviance against its closed form and against the binomial log-likeliho
   assert.ok(relative(batched.columns.binomial_deviance, summed) <= 1e-12, 'the batches\' deviances summed');
 });
 
-test('every flavour: stored by cells or by genes, the same bytes; the candidate floor masks the selection only; no batch of two cells selects no gene', () => {
+test('every flavour: stored by cells or by genes, the same bytes; Least cells of a gene leaves genes out before the numbers, and a rank marks the genes selected; no batch of two cells is refused', () => {
   const codes = Int32Array.from(REFERENCE.batches);
+  const cells = cellsOfGenes(MATRIX);
+  const kept = cells.flatMap((count, gene) => (count >= 20 ? [gene] : []));
+  assert.ok(kept.length < GENES && kept.length > REFERENCE.top, 'the floor leaves genes out, and keeps more than are asked');
+  const [keptMatrix, keptLogged] = [genesOf(MATRIX, kept), genesOf(LOGGED, kept)];
   for (const flavor of HVG_FLAVOR_IDS) {
     for (const batched of [false, true]) {
+      const said = `${flavor}${batched ? ' in batches' : ''}`;
       const byCells = hvgRun({ flavor, min_cells: 20 }, { codes: batched ? codes : null });
       const byGenes = hvgRun({ flavor, min_cells: 20 }, { codes: batched ? codes : null, orientation: BY_GENES });
-      for (const key of Object.keys(byCells.columns)) assert.deepEqual(byGenes.columns[key], byCells.columns[key], `${flavor}${batched ? ' in batches' : ''}: ${key}`);
-      const open = hvgRun({ flavor, min_cells: 0 }, { codes: batched ? codes : null });
-      for (const key of Object.keys(byCells.columns).filter(name => name !== 'highly_variable')) assert.deepEqual(open.columns[key], byCells.columns[key], `${flavor}: ${key} does not follow the floor`);
-      const cells = Array.from({ length: GENES }, (_, gene) => MATRIX.byGenes.indptr[gene + 1] - MATRIX.byGenes.indptr[gene]);
-      assert.ok(marked(byCells.columns.highly_variable).every(gene => cells[gene] >= 20), `${flavor}: a selected gene is in 20 cells`);
-      assert.equal(byCells.summary.candidates, cells.filter(count => count >= 20).length);
+      for (const key of Object.keys(byCells.columns)) assert.deepEqual(byGenes.columns[key], byCells.columns[key], `${said}: ${key}`);
+      assert.ok(marked(byCells.columns.highly_variable).every(gene => cells[gene] >= 20), `${said}: a selected gene is in 20 cells`);
+      assert.equal(byCells.summary.candidates, kept.length);
+      // scanpy's filter_genes before its call: each gene kept has the bits of the run on the genes kept alone (its bins,
+      // its fit, its share of the cells' totals, its places among them), and a gene left out has no statistic and is in
+      // no batch's selection. seurat and cell_ranger read log-normalised values stored here: normalised from the counts,
+      // the genes alone would sum other totals.
+      const { needsCounts: holdsCounts } = flavorRow(flavor);
+      const floored = hvgRun({ flavor, min_cells: 20 }, { matrix: holdsCounts ? MATRIX : LOGGED, codes: batched ? codes : null, holdsCounts });
+      const alone = hvgRun({ flavor, min_cells: 0 }, { matrix: holdsCounts ? keptMatrix : keptLogged, codes: batched ? codes : null, holdsCounts });
+      assert.deepEqual({ ...floored.summary, genes: kept.length }, alone.summary, `${said}: the summary of the genes kept alone, but for the genes read`);
+      for (const [key, values] of Object.entries(floored.columns)) {
+        assert.deepEqual(kept.map(gene => values[gene]), [...alone.columns[key]], `${said}: ${key} of the genes kept, as of them alone`);
+        const none = COUNTED_COLUMNS.has(key) ? 0 : NaN;
+        assert.ok(cells.every((count, gene) => count >= 20 || Object.is(values[gene], none)), `${said}: ${key} of a gene left out is ${none}`);
+      }
+      // With every cell one batch, a rank is the gene's place among the genes kept: it marks exactly the genes selected,
+      // 0 to the number asked, whatever the floor leaves out.
+      if (batched || !('highly_variable_rank' in floored.columns)) continue;
+      const first = cells[hvgRun({ flavor, min_cells: 0 }).columns.highly_variable_rank.indexOf(0)];
+      for (const least of [20, first + 1]) {
+        const { columns, summary } = hvgRun({ flavor, min_cells: least });
+        const { highly_variable_rank: rank } = columns;
+        const ranked = [...rank].flatMap((place, gene) => (Number.isNaN(place) ? [] : [gene]));
+        assert.deepEqual(ranked, marked(columns.highly_variable), `${said}, in ${least} cells: the rank marks the genes selected`);
+        assert.deepEqual(ranked.map(gene => rank[gene]).sort((a, b) => a - b), Array.from({ length: REFERENCE.top }, (_, place) => place), `${said}, in ${least} cells: the places`);
+        assert.ok(summary.candidates > REFERENCE.top && summary.candidates < GENES, `${said}, in ${least} cells: genes are left out, and more than are asked kept`);
+      }
     }
     // A variance needs two cells: a scope of one cell, or batches of one cell each, leave every batch out, and no
-    // gene has the flavour's statistic, so none is a candidate and none is selected, by a number or by cut-offs.
-    const { statistic, cutoffs } = flavorRow(flavor);
+    // gene has the flavour's statistic, so none is a candidate, by a number or by cut-offs.
+    const { cutoffs } = flavorRow(flavor);
     for (const [what, run] of [
       ['one cell in scope', options => hvgRun({ flavor, ...options }, { matrix: rowsOf(MATRIX, [0]) })],
       ['four batches of one cell', options => hvgRun({ flavor, ...options }, { matrix: rowsOf(MATRIX, [0, 1, 2, 3]), codes: Int32Array.from([0, 1, 2, 3]) })],
     ]) {
       for (const options of cutoffs ? [{}, { n_top_genes: null }] : [{}]) {
-        const { columns, summary } = run(options);
-        const said = `${flavor}, ${what}${options.n_top_genes === null ? ', by cut-offs' : ''}`;
-        assert.deepEqual(marked(columns.highly_variable), [], `${said}: no gene selected`);
-        assert.ok(columns[statistic].every(Number.isNaN), `${said}: no gene has a ${statistic}`);
-        assert.deepEqual([summary.selected, summary.candidates, summary.tied, summary.batches], [0, 0, 0, 0], `${said}: nothing selected, no candidate, no tie, no batch used`);
-        assert.equal(summary.batches_left_out, what === 'one cell in scope' ? 1 : 4, `${said}: the batches left out are counted`);
-        assert.ok(HVG.notes(summary).length > 0, `${said}: a note says why`);
+        assert.throws(() => run(options), error => error instanceof KernelRefusal && error.code === 'no-candidate' && error.facts.batches === 0 && refusalSentence(HVG, error).length > 0,
+          `${flavor}, ${what}${options.n_top_genes === null ? ', by cut-offs' : ''}`);
       }
+    }
+  }
+});
+
+test('Least cells of a gene: seurat and cell_ranger binned over the genes kept, the deviance of the genes kept alone, and every scanpy flavour against scanpy after its filter_genes', () => {
+  const { minCells } = REFERENCE;
+  const cells = cellsOfGenes(MATRIX);
+  const kept = cells.flatMap((count, gene) => (count >= minCells ? [gene] : []));
+  const at = genes => values => genes.map(gene => values[gene]);
+  for (const [flavor, transcribed] of [['seurat', REFERENCE.seuratFiltered], ['cell_ranger', REFERENCE.cellRangerFiltered]]) {
+    const { columns } = hvgRun({ flavor, min_cells: minCells });
+    const ofKept = at(kept);
+    assert.ok(relative(ofKept(columns.means), ofKept(transcribed.means)) <= 1e-10, `${flavor}: means`);
+    assert.ok(relative(ofKept(columns.dispersions), ofKept(transcribed.dispersions)) <= 1e-10, `${flavor}: dispersions`);
+    assert.ok(relative(ofKept(columns.dispersions_norm), ofKept(transcribed.dispersionsNorm).map(value => Math.fround(valueOf(value)))) <= 2 ** -23, `${flavor}: normalised among the genes kept, within a float32 rounding`);
+    assertSelection(columns.highly_variable, selectionBy(transcribed.dispersionsNorm, { candidate: gene => cells[gene] >= minCells, bar: 1e-9 }), `${flavor} over the genes kept`);
+  }
+  const codes = Int32Array.from(REFERENCE.batches);
+  // The deviance reads each cell's total over the genes kept, as scry does on them; over batches they are summed.
+  for (const [what, batches, reference] of [
+    ['the deviance', null, REFERENCE.devianceFiltered],
+    ['the deviance in batches', codes, kept.map((_, place) => REFERENCE.devianceBatchesFiltered.reduce((sum, batch) => sum + batch[place], 0))],
+  ]) {
+    const { columns } = hvgRun({ flavor: 'deviance', min_cells: minCells }, { codes: batches });
+    assert.ok(relative(at(kept)(columns.binomial_deviance), reference) <= 1e-12, `${what}: the closed form of the genes kept`);
+    const ofGenes = Array.from({ length: GENES }, () => null);
+    kept.forEach((gene, place) => { ofGenes[gene] = reference[place]; });
+    assertSelection(columns.highly_variable, selectionBy(ofGenes, { bar: 1e-12 }), `${what} over the genes kept`);
+  }
+  const { sampled, counted } = REFERENCE;
+  const samples = rowsOf(MATRIX, sampled);
+  const withCounts = rowsOf(MATRIX, counted);
+  for (const [what, flavor, scanpy, matrix, batches, options] of [
+    ['seurat_v3', 'seurat_v3', REFERENCE.scanpy.v3Filtered, MATRIX, null],
+    ['seurat_v3 in the samples\' batches', 'seurat_v3', REFERENCE.scanpy.v3BatchesFiltered, samples, Int32Array.from(sampled, cell => codes[cell])],
+    ['seurat in batches', 'seurat', REFERENCE.scanpy.seuratBatchesFiltered, MATRIX, codes],
+    ['cell_ranger', 'cell_ranger', REFERENCE.scanpy.cellRangerFiltered, MATRIX, null],
+    ['Pearson residuals', 'pearson_residuals', REFERENCE.scanpy.pearsonFiltered, withCounts, null],
+    ['Pearson residuals in batches, a clip given', 'pearson_residuals', REFERENCE.scanpy.pearsonBatchesFiltered, withCounts, Int32Array.from(counted, cell => codes[cell]), { clip: REFERENCE.givenClip }],
+  ]) {
+    const { columns } = hvgRun({ flavor, min_cells: minCells, ...options }, { matrix, codes: batches });
+    // The genes scanpy kept are the ones in enough cells; one left out has no statistic, as the lines put the columns
+    // back, and is not selected.
+    assert.deepEqual(cellsOfGenes(matrix).flatMap((count, gene) => (count >= minCells ? [gene] : [])), scanpy.kept, `${what}: the genes kept`);
+    const left = new Set(scanpy.kept);
+    for (const [key, values] of Object.entries(columns)) {
+      const none = COUNTED_COLUMNS.has(key) ? 0 : NaN;
+      assert.ok(values.every((value, gene) => left.has(gene) || Object.is(value, none)), `${what}: ${key} of a gene left out is ${none}`);
+    }
+    const ofKept = at(scanpy.kept);
+    assert.ok(relative(ofKept(columns.means), scanpy.means) <= 1e-6, `${what}: means against scanpy's`);
+    const selected = scanpy.highly_variable.map(place => scanpy.kept[place]);
+    if (flavor === 'seurat_v3') {
+      const ours = ofKept(columns.variances_norm);
+      const close = ours.filter((value, i) => Math.abs(value - scanpy.variances_norm[i]) <= 1e-2 * Math.abs(scanpy.variances_norm[i])).length;
+      assert.ok(close >= 0.99 * ours.length, `${what}: ${close} of ${ours.length} genes within 1e-2 of scanpy's interpolated fit`);
+      // The direct fit and scanpy's interpolated one order genes at the cut apart: every gene, but those within 1e-3 of
+      // the cut of scanpy's own normalised variances; in batches (ordered by the median place), one gene of the 50.
+      if (batches === null) {
+        const spread = Array.from({ length: GENES }, () => null);
+        scanpy.kept.forEach((gene, i) => { spread[gene] = scanpy.variances_norm[i]; });
+        assertSelection(columns.highly_variable, selectionBy(spread, { bar: 1e-3 }), `${what}: scanpy's selection`);
+      } else {
+        assert.ok(jaccard(marked(columns.highly_variable), selected) >= 49 / 51, `${what}: scanpy's selection, but for one gene at the cut`);
+      }
+    } else {
+      assert.deepEqual(marked(columns.highly_variable), selected.sort((x, y) => x - y), `${what}: scanpy's selection`);
+    }
+    if (flavor === 'pearson_residuals') {
+      assert.ok(relative(ofKept(columns.residual_variances), scanpy.residual_variances) <= 1e-8, `${what}: scanpy's residual variances of the genes kept`);
+      // The rank is the median of the gene's places in the batches it is among the asked in; genes tied within a batch
+      // hold their places in file order. scanpy's argsort is not a stable one, so its places of those are in no stated
+      // order: every other gene has scanpy's rank.
+      const ranks = ofKept(columns.highly_variable_rank);
+      const theirs = scanpy.highly_variable_rank.map(valueOf);
+      const each = batches === null ? [scanpy.residual_variances] : REFERENCE.residualBatchesFiltered;
+      const places = each.map(values => {
+        const place = [];
+        values.map((_, i) => i).sort((x, y) => values[y] - values[x] || x - y).forEach((i, at) => { place[i] = at; });
+        return place;
+      });
+      assert.deepEqual(ranks, ranks.map((_, i) => {
+        const asked = places.map(place => place[i]).filter(place => place < REFERENCE.top).sort((x, y) => x - y);
+        return asked.length === 0 ? NaN : (asked[(asked.length - 1) >> 1] + asked[asked.length >> 1]) / 2;
+      }), `${what}: the median of the places in the batches`);
+      const tied = ranks.map((_, i) => each.some(values => values.filter(value => value === values[i]).length > 1));
+      const compared = ranks.flatMap((rank, i) => (tied[i] ? [] : [[i, rank, theirs[i]]]));
+      assert.ok(compared.filter(([, rank]) => !Number.isNaN(rank)).length >= REFERENCE.top, `${what}: as many genes ranked and tied with none as are asked`);
+      for (const [i, rank, their] of compared) assert.ok(Object.is(rank, their), `${what}: gene ${scanpy.kept[i]} ranks ${rank}, scanpy's ${their}`);
+      if (batches !== null) assert.deepEqual(ofKept(columns.highly_variable_nbatches), scanpy.highly_variable_nbatches, `${what}: the batches each gene is among the asked in`);
     }
   }
 });
@@ -287,10 +506,13 @@ test('gene selection on the synthetic Cell Ranger file: the deviance of its coun
   const matrix = inMemoryMatrix({ format: 'csr', shape: [rows, genes], indptr: held.indptr, indices: held.indices, data: held.data });
   const { index } = await reader.readVarNames('X', null);
   const reference = FIXTURE.synthetic.hvg;
-  const deviance = hvgRun({ flavor: 'deviance', n_top_genes: reference.top, min_cells: 20 }, { matrix });
-  assert.ok(relative(deviance.columns.binomial_deviance, reference.deviance) <= 1e-12, 'the deviance of every gene');
-  const cells = Array.from({ length: genes }, (_, gene) => matrix.byGenes.indptr[gene + 1] - matrix.byGenes.indptr[gene]);
-  assertSelection(deviance.columns.highly_variable, selectionBy(reference.deviance, { n: reference.top, candidate: gene => cells[gene] >= 20, bar: 1e-12 }), 'the deviance on the synthetic file');
+  const deviance = hvgRun({ flavor: 'deviance', n_top_genes: reference.top, min_cells: REFERENCE.minCells }, { matrix });
+  const kept = cellsOfGenes(matrix).flatMap((cells, gene) => (cells >= REFERENCE.minCells ? [gene] : []));
+  const ofKept = Array.from({ length: genes }, () => null);
+  kept.forEach((gene, place) => { ofKept[gene] = reference.deviance[place]; });
+  assert.equal(reference.deviance.length, kept.length, 'the reference is of the genes in enough cells');
+  assert.ok(relative(deviance.columns.binomial_deviance, ofKept) <= 1e-12, 'the deviance of the genes in enough cells, none of the others');
+  assertSelection(deviance.columns.highly_variable, selectionBy(ofKept, { n: reference.top, bar: 1e-12 }), 'the deviance on the synthetic file');
   const markers = Object.values(TRUTH.markers).flat().map(marker => marker.gene);
   const v3 = hvgRun({ flavor: 'seurat_v3', n_top_genes: reference.top, min_cells: 0 }, { matrix });
   const close = v3.columns.variances_norm.filter((value, gene) => Math.abs(value - reference.v3VariancesNorm[gene]) <= 1e-2 * Math.abs(reference.v3VariancesNorm[gene])).length;
@@ -299,16 +521,18 @@ test('gene selection on the synthetic Cell Ranger file: the deviance of its coun
   const selected = new Set(marked(v3.columns.highly_variable).map(gene => index[gene]));
   assert.deepEqual(markers.filter(name => !selected.has(name)), [], 'seurat_v3 selects every planted marker');
   const zero = index.indexOf(TRUTH.zeroGene);
-  assert.equal(deviance.columns.binomial_deviance[zero], 0, 'a gene with no count has no deviance');
+  assert.equal(hvgRun({ flavor: 'deviance', min_cells: 0 }, { matrix }).columns.binomial_deviance[zero], 0, 'let in, a gene with no count has the deviance 0');
   assert.equal(deviance.columns.highly_variable[zero], 0);
 });
 
 test('its recipe: the flavour Automatic takes, the options a flavour reads, the target of normalised values, cut-offs', () => {
   const defaults = HVG.options.defaults();
   const shape = (holdsCounts, extra = {}) => ({ cells: 10, target_sum: 1e4, totals: { source: 'summed' }, log1p: null, expression: { genes: 300, holdsCounts }, ...extra });
-  assert.deepEqual(HVG.kernel.resolve(defaults, shape(true)).params, { flavor: 'deviance', n_top_genes: 4000, min_cells: 20, batch_key: null, totals: { source: 'summed' } });
-  assert.deepEqual(HVG.kernel.resolve(defaults, shape(false)).params, { flavor: 'seurat', n_top_genes: 4000, min_cells: 20, batch_key: null, n_bins: 20 });
-  assert.deepEqual(HVG.kernel.resolve(defaults, shape(false, { log1p: { base: 2 } })).params.log_base, 2, 'a matrix marked log1p is read back');
+  assert.deepEqual(HVG.kernel.resolve(defaults, shape(true)).params, { flavor: 'deviance', n_top_genes: 4000, min_cells: 20, batch_key: null, totals: { source: 'kept' } }, 'the deviance is of each cell\'s total over the genes kept');
+  assert.deepEqual(HVG.kernel.resolve(defaults, shape(false)).params, { flavor: 'seurat', n_top_genes: 4000, min_cells: 20, batch_key: null, n_bins: 20, log_base: null }, 'values that are not counts are read back as natural log1p');
+  assert.equal(HVG.kernel.resolve(defaults, shape(false, { log1p: { base: 2 } })).params.log_base, 2, 'or by the base the matrix\'s log1p is of');
+  assert.equal(Object.hasOwn(HVG.kernel.resolve(defaults, shape(false, { log1p: false })).params, 'log_base'), false, 'and as stored where they are known not to be log1p');
+  assert.equal(Object.hasOwn(HVG.kernel.resolve({ ...defaults, flavor: 'cell_ranger' }, shape(false, { log1p: { base: 2 } })).params, 'log_base'), false, 'cell_ranger reads them as stored');
   // cell_ranger bins by percentiles: its recipe holds no number of bins, so another number of bins is the same recipe.
   for (const n_bins of [20, 7]) {
     assert.deepEqual(HVG.kernel.resolve({ ...defaults, flavor: 'cell_ranger', n_bins }, shape(true, { totals: { source: 'stored', key: 'n_counts' } })).params,
@@ -352,24 +576,23 @@ test('its keys as one set, its record, its summary and notes, a values that is n
   assert.match(HVG.notes(summary).join(' '), /fewer than the 500 asked/);
   assert.equal(marked(columns.highly_variable).length, summary.candidates);
   // A matrix read as counts that holds a value that is not one ends the run with the count of them.
-  const fractional = inMemoryMatrix({ format: 'csr', shape: MATRIX_DATA.shape, indptr: MATRIX_DATA.indptr, indices: MATRIX_DATA.indices, data: MATRIX_DATA.data.map((count, at) => (at % 97 === 0 ? count + 0.5 : count)) });
+  const fractional = withValues(MATRIX_DATA.data.map((count, at) => (at % 97 === 0 ? count + 0.5 : count)));
   const ended = hvgRun({ flavor: 'deviance' }, { matrix: fractional });
   assert.equal(ended.ended.nonInteger, Math.ceil(MATRIX_DATA.data.length / 97));
   // Read as stored, a matrix that is not counts is selected from as it is.
-  const stored = hvgRun({ flavor: 'seurat' }, { matrix: fractional, holdsCounts: false });
+  const stored = hvgRun({ flavor: 'cell_ranger' }, { matrix: fractional, holdsCounts: false });
   assert.equal(stored.summary.counts, false);
   assert.match(HVG.notes(stored.summary).join(' '), /not counts/);
   assert.equal(stored.summary.non_finite, 0);
-  // Read as stored, a value that is not finite is left out of its gene's numbers, counted, and said as QC metrics says it.
-  const holes = inMemoryMatrix({
-    format: 'csr', shape: MATRIX_DATA.shape, indptr: MATRIX_DATA.indptr, indices: MATRIX_DATA.indices,
-    data: MATRIX_DATA.data.map((count, at) => (at === 3 ? NaN : at === 11 ? Infinity : count + 0.5)),
-  });
+  // Of values read as no counts, one that is not finite is left out of its gene's numbers, counted, and said as QC
+  // metrics says it.
+  const holes = withValues(loggedValues().map((value, at) => (at === 3 ? NaN : at === 11 ? Infinity : at === 19 ? -Infinity : value)));
   const gene = MATRIX_DATA.indices[3];
   for (const flavor of HVG_FLAVOR_IDS.filter(id => !flavorRow(id).needsCounts)) {
     const missing = hvgRun({ flavor }, { matrix: holes, holdsCounts: false });
     assert.equal(missing.ended, undefined, `${flavor}: the result lands`);
-    assert.equal(missing.summary.non_finite, 2, `${flavor}: both values counted`);
+    assert.equal(missing.summary.non_finite, 3, `${flavor}: each counted`);
+    assert.equal(missing.summary.counts, false);
     assert.ok(HVG.notes(missing.summary).includes(nonFiniteSentence(missing.summary.non_finite)), `${flavor}: said as QC metrics says it`);
     assert.ok(Number.isFinite(missing.columns.means[gene]), `${flavor}: the gene of a missing value keeps a mean of the others`);
   }

@@ -13,14 +13,17 @@
  * The first pass is taken only when it pays, judged from what runs of the
  * same analysis measured on this device (`AnalysisCostModel`): a run costs a
  * part that does not depend on the cells (reading genes, starting workers)
- * plus a part per cell. With nothing measured yet an analysis runs once: a
- * first pass whose cost is unknown could double the part that does not shrink
- * with the cells (every gene read twice).
+ * plus a part per cell. A pass's reads of whole genes are timed apart from
+ * what it computes (its job's `readingMs`, the time its gene streams had such
+ * a read under way): a first pass on a sample reads every such gene whole
+ * again, so from the first measured run they count as the part that does not
+ * shrink. With nothing measured yet an analysis runs once: a first
+ * pass whose cost is unknown could double the part that does not shrink with
+ * the cells (every gene read twice).
  *
  * @module shared/progressive-cells
  */
 
-import { createSamplePageId, parseSamplePageId } from './page-derivation-utils.js';
 import { formatCount, formatCountOf, formatShare } from '../../../utils/format-units.js';
 import { getDataSourceManager } from '../../../data/data-source-manager.js';
 import { webStorage } from '../../../utils/web-storage.js';
@@ -33,25 +36,27 @@ import { webStorage } from '../../../utils/web-storage.js';
  */
 export const FIRST_ANSWER_TARGET_MS = 1000;
 
-const STORAGE_KEY = 'cellucid:analysis-cost:v3';
+const STORAGE_KEY = 'cellucid:analysis-cost:v4';
 
 /**
  * The measured cost of each analysis kind on this device: `fixedMs + perCellMs × cells`,
  * fitted from its last two passes of different sizes over the same work (one
- * pass: all of its time per cell). The work is the genes a run reads
+ * pass: its reads paid once, the rest of its time per cell). The work is the genes a run reads
  * (`units`): a cost is known only for the genes it was measured with. Per gene
  * the time of a run falls the more genes it reads (a run's start, its workers
  * and its first reads are paid once), so the time a run of 6 genes took says
  * nothing of a run of 3,691: scaled per gene, it would claim hours for a
  * marker run that takes a second (measured: 37_decisions_analysis.md). A
- * kind is named with its source (`analysisCostKind`): a local file
- * and a link cost differently. Kept in memory and, as a convenience across
+ * kind is an analysis, what its options have it compute and the source it
+ * reads (`analysisCostKind`): a test between cells spends its time computing
+ * and one between samples reading, and a local file and a link cost
+ * differently. Kept in memory and, as a convenience across
  * visits, in this browser's storage (never required).
  */
 export class AnalysisCostModel {
   constructor({ storage = defaultStorage() } = {}) {
     this._storage = storage;
-    /** kind → passes `{cells, units, ms}`, the last two of each `units`. */
+    /** kind → passes `{cells, units, ms, readMs}`, the last two of each `units`. */
     this._passes = new Map();
     try {
       const saved = JSON.parse(storage?.getItem(STORAGE_KEY) ?? 'null');
@@ -59,7 +64,8 @@ export class AnalysisCostModel {
         for (const [kind, passes] of Object.entries(saved)) {
           if (Array.isArray(passes)) {
             this._passes.set(kind, passes.filter(pass => Number.isFinite(pass?.cells) && pass.cells > 0
-              && Number.isFinite(pass?.units) && pass.units > 0 && Number.isFinite(pass?.ms) && pass.ms >= 0));
+              && Number.isFinite(pass?.units) && pass.units > 0 && Number.isFinite(pass?.ms) && pass.ms >= 0
+              && Number.isFinite(pass?.readMs) && pass.readMs >= 0 && pass.readMs <= pass.ms));
           }
         }
       }
@@ -68,12 +74,16 @@ export class AnalysisCostModel {
     }
   }
 
-  /** Record a pass of `kind` over `cells` cells and `units` of work (genes) that took `ms`. */
-  record(kind, cells, ms, units = 1) {
-    if (!(cells > 0) || !(ms >= 0) || !(units > 0)) return;
+  /**
+   * Record a pass of `kind` over `cells` cells and `units` of work (genes)
+   * that took `ms`, `readMs` of them with a read of whole genes under way.
+   */
+  record(kind, cells, ms, units = 1, readMs = 0) {
+    if (!(cells > 0) || !(ms >= 0) || !(units > 0) || !(readMs >= 0)) return;
     const all = this._passes.get(kind) ?? [];
     const same = all.filter(pass => pass.units === units && pass.cells !== cells);
-    same.push({ cells, units, ms });
+    // Reads overlap what the pass computes, never outlast it.
+    same.push({ cells, units, ms, readMs: Math.min(readMs, ms) });
     this._passes.set(kind, [...all.filter(pass => pass.units !== units), ...same.slice(-2)]);
     try {
       this._storage?.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(this._passes)));
@@ -86,7 +96,10 @@ export class AnalysisCostModel {
   cost(kind, units = 1) {
     const passes = (this._passes.get(kind) ?? []).filter(pass => pass.units === units);
     if (passes.length === 0) return null;
-    if (passes.length === 1) return { fixedMs: 0, perCellMs: passes[0].ms / passes[0].cells };
+    if (passes.length === 1) {
+      const [{ cells, ms, readMs }] = passes;
+      return { fixedMs: readMs, perCellMs: (ms - readMs) / cells };
+    }
     const [a, b] = passes;
     const perCellMs = Math.max(0, (b.ms - a.ms) / (b.cells - a.cells));
     return { fixedMs: Math.max(0, a.ms - perCellMs * a.cells), perCellMs };
@@ -113,14 +126,16 @@ function defaultStorage() {
 }
 
 /**
- * An analysis kind named with the open dataset's source (a local file, a
- * link, a served dataset...): what a pass costs depends on where its genes
- * are read from.
+ * What a run's cost is kept under: its analysis, what it computes and the
+ * open dataset's source (a local file, a link, a served dataset...), where
+ * its genes are read from. A run foretells only one that does the same.
  *
- * @param {string} kind
+ * @param {string} analysis
+ * @param {string} [computes] - What this run computes, where the analysis's options choose it
  * @returns {string}
  */
-export function analysisCostKind(kind) {
+export function analysisCostKind(analysis, computes = '') {
+  const kind = computes === '' ? analysis : `${analysis}: ${computes}`;
   let source = null;
   try {
     source = getDataSourceManager().getCurrentSourceType?.() ?? null;
@@ -164,7 +179,7 @@ export function firstPassSize(cost, n) {
 
 /**
  * The cells of a first pass: the first `m` of `n` open cells in priority
- * order, as each kind of cell scope an analysis has.
+ * order, taken of a list of cells or of a scope.
  *
  * @param {{cellSample: (m: number) => {has: (cell: number) => boolean, filter: (cells: ArrayLike<number>) => Uint32Array}}} dataLayer
  * @param {number} n
@@ -175,11 +190,8 @@ export function createCellSample(dataLayer, n, m) {
   return Object.freeze({
     n,
     m,
-    /** A page's sample, as a derived page id the data layer resolves. */
-    pageId: pageId => createSamplePageId(pageId, m),
-    pageIds: pageIds => pageIds.map(pageId => createSamplePageId(pageId, m)),
-    /** The page a sample page id stands for (results name their pages by it). */
-    basePageId: pageId => parseSamplePageId(pageId)?.baseId ?? pageId,
+    /** What is the same of two samples of the same cells (`DataLayer.cellSample`). */
+    prefix,
     /** The sample's cells of an ascending cell list. */
     cells: cells => prefix.filter(cells),
     /**
@@ -240,34 +252,52 @@ export function describeCellsUsed(sample, n, state = null, genes = null) {
  * Run an analysis progressively: when a first pass pays (`firstPassSize`),
  * `pass(sample)` on the first pass's cells, `onFirstPass(result, sample)`
  * draws it; then `pass(null)` on every open cell, whose result is returned.
- * Both passes are timed into the cost model under `kind`.
+ * Both passes are timed into the cost model under `kind`, each with the time
+ * it had a read of whole genes under way (what `job.readingMs` grew by).
+ *
+ * `answersOnSample` false: a sample of the cells is another question, not a
+ * rougher answer (sums per donor: another set of donors), so there is one
+ * pass, on every open cell, whatever it costs.
  *
  * A first pass that throws (a sample a group has too few cells in) is
  * skipped, unless the run was canceled or superseded. `progress.shown` is
  * the sample of the first pass on screen, if any, for a caller whose final
  * pass is canceled or fails to say what is shown.
  *
+ * `known()`, when given, answers with the result on every open cell when it
+ * is had without a run (a result an identical run left in a cache), else
+ * null: that result is returned at once, with no first pass, which would
+ * read genes again for nothing, and no time recorded, which would teach the
+ * cost model that a run costs nothing.
+ *
  * @template T
  * @param {{
  *   kind: string,
  *   units?: number,
+ *   answersOnSample?: boolean,
  *   dataLayer: object,
- *   job?: {step?: Function, signal?: AbortSignal}|null,
+ *   job?: {step?: Function, signal?: AbortSignal, readingMs?: number}|null,
  *   isCurrent: () => boolean,
  *   pass: (sample: ReturnType<typeof createCellSample>|null) => Promise<T|null>,
  *   onFirstPass: (result: T, sample: ReturnType<typeof createCellSample>) => Promise<boolean|void>,
+ *   known?: (() => Promise<T|null>|T|null)|null,
  *   progress?: {shown: object|null},
  *   model?: AnalysisCostModel,
  * }} run
  * @returns {Promise<T|null>} The result on every open cell; null when superseded
  */
-export async function runProgressively({ kind, units = 1, dataLayer, job = null, isCurrent, pass, onFirstPass, progress = { shown: null }, model = getAnalysisCostModel() }) {
+export async function runProgressively({ kind, units = 1, answersOnSample = true, dataLayer, job = null, isCurrent, pass, onFirstPass, known = null, progress = { shown: null }, model = getAnalysisCostModel() }) {
+  const kept = known === null || !isCurrent() ? null : await known();
+  if (!isCurrent()) return null;
+  if (kept !== null) return kept;
   const n = dataLayer.state?.pointCount ?? 0;
-  const m = firstPassSize(model.cost(kind, units), n);
+  const m = answersOnSample ? firstPassSize(model.cost(kind, units), n) : null;
+  const reading = () => job?.readingMs ?? 0;
   if (m !== null && isCurrent()) {
     const sample = createCellSample(dataLayer, n, m);
     job?.step?.(`First pass on about ${formatCount(m)} of ${formatCountOf(n, 'cell')}`);
     const started = performance.now();
+    const readBefore = reading();
     let first;
     try {
       first = await pass(sample);
@@ -277,7 +307,7 @@ export async function runProgressively({ kind, units = 1, dataLayer, job = null,
     }
     if (first === null || !isCurrent()) return null;
     if (first !== undefined) {
-      model.record(kind, m, performance.now() - started, units);
+      model.record(kind, m, performance.now() - started, units, reading() - readBefore);
       const drawn = await onFirstPass(first, sample);
       if (!isCurrent()) return null;
       if (drawn !== false) progress.shown = sample;
@@ -285,8 +315,9 @@ export async function runProgressively({ kind, units = 1, dataLayer, job = null,
     job?.step?.(`Refining on all ${formatCountOf(n, 'cell')}`);
   }
   const started = performance.now();
+  const readBefore = reading();
   const result = isCurrent() ? await pass(null) : null;
   if (result === null || !isCurrent()) return null;
-  model.record(kind, n, performance.now() - started, units);
+  model.record(kind, n, performance.now() - started, units, reading() - readBefore);
   return result;
 }

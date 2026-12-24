@@ -3,14 +3,13 @@
  * each sample opened from the datasets checkout's catalog as a host serves
  * it, from memory:
  *
- * - Suo (the developing human immune system, every one of its 561,947
+ * - Suo (the developing human immune system, every one of its 560,646
  *   cells), its stored 2-D UMAP colored by `cell_type`, the Clustering
  *   row's Draw on the plot:
- *   - a line cut across a cell type's long axis, the largest types tried in
- *     turn as a person tries the next when one does not split: a miss
- *     records nothing; the split records Leiden restricted to that type at
- *     the resolution found, shown as `leiden_R`, whose labels part that
- *     type's cells in two or more and leave every other cell its type;
+ *   - a line cut across a cell type between two of its parts records Leiden
+ *     restricted to that type at the resolution found, shown as `leiden_R`,
+ *     whose labels part that type's cells in two or more and leave every
+ *     other cell its type;
  *     Undo takes it back and Redo brings the same labels;
  *   - a line from one cell type into another merges the first into the
  *     second;
@@ -23,21 +22,17 @@
  *   - each of those steps undone and dispatched again with no gesture,
  *     making what the gesture made.
  * - Suo, the Scores and Clustering rows and the Dot plot: a gene set typed
- *   and scored, the view colored by its field; the cell cycle refused on a
- *   matrix that holds too few of its lists' genes, Run off and saying the
- *   genes it found (Tirosh's lists matched by case and by their renamed
- *   symbols, found here independently); the dendrogram of `cell_type`
+ *   and scored, the view colored by its field; the dendrogram of `cell_type`
  *   computed, and the dot plot of `cell_type` ordered by it.
  * - Pancreas: the cell cycle scored from the Scores row with its default
  *   lists, its set of keys numbered as one beside the S and G2/M scores the
- *   file stores (`S_score_2`, `G2M_score_2`, `phase_2`), shown by its first
+ *   file stores (`S_score_2`, `G2M_score_2`, `phase_2`, `phase_agreement_2`), shown by its first
  *   score, and the view colored by the phase from Coloring & filtering.
  *
  * The same gestures walked on Pancreas, each step replayed there with no
  * gesture, are `compute-gestures.spec.mjs`; the Gene signature analysis's
  * scores as fields on Pancreas are `analysis-signature-run.spec.mjs`. The
  * time each step takes at Suo is the scale spec's (`compute-scale.spec.mjs`).
- * A refusal is read by its facts (the names it gives), never its words.
  *
  * With `CELLUCID_WALK_DIR` set, each state `look` holds is also a picture
  * there (`helpers/walk.mjs`), the plot beside it.
@@ -45,17 +40,17 @@
 import { expect, test } from './helpers/test.mjs';
 import { look } from './helpers/compute-rows.mjs';
 import { idle, openRow } from './helpers/compute-workflow.mjs';
-import { skipWithoutSample } from './helpers/datasets-host.mjs';
+import { skipWithoutSample, stopServing } from './helpers/datasets-host.mjs';
 import { whenActionsDone, whenRecorded } from './helpers/dataset-ready.mjs';
 import { openPancreas } from './helpers/pancreas-sample.mjs';
 import { readyForGesture } from './helpers/selection-gesture.mjs';
-import { openSuo, serveSuo, stopServing } from './helpers/suo-sample.mjs';
+import { showMap } from './helpers/shown-map.mjs';
+import { openSuo, serveSuo } from './helpers/suo-sample.mjs';
 import {
-  coloredBy, cutSomeCluster, drawLine, drawSquare, headStep, labelsDigest, largest, openDrawing,
-  picturePlot, placesByCategory, replayHead, stepCount,
+  coloredBy, cutCluster, drawLine, drawSquare, headStep, heartOf, labelsDigest, largest, openDrawing,
+  picturePlot, placesByCategory, REGION_HALF, replayHead, stepCount,
 } from './helpers/drawing-gestures.mjs';
-import { middleOf } from './helpers/cut-line.mjs';
-import { G2M_PHASE_SET, RENAMED_SYMBOLS, S_PHASE_SET } from '../../assets/js/data/gene-sets/cell-cycle.js';
+import { JOIN_END_PX } from '../../assets/js/app/compute/ui/gestures/join.js';
 import { SUO_TAG } from '../../scripts/test-suites.mjs';
 
 const SPEC = 'compute-clustering-suo';
@@ -69,10 +64,6 @@ const SEARCHED = 900_000;
 const LADDER = [0.1, 0.2, 0.4, 0.6, 0.8, 1, 1.5, 2];
 /** A rung's key, as a single run at that resolution names it. */
 const rungKey = resolution => (resolution === 1 ? 'leiden' : `leiden_r${resolution}`);
-/** How many of the cell types that cover the most of the plot a person tries to cut before giving up. */
-const CUT_TRIES = 10;
-/** The region a separation draws around a place: a square of this many pixels each way. */
-const REGION_HALF = 22;
 
 /** The embedding the view in focus shows. */
 const shownEmbedding = page => page.evaluate(() => {
@@ -160,18 +151,6 @@ async function pressHistory(page, name) {
   await whenActionsDone(page);
 }
 
-/**
- * The genes of each of Tirosh's lists a matrix of these gene names holds,
- * in the list's order: by case, or by the symbol a renamed one has now, as
- * the dataset spells it.
- */
-function cycleGenesFound(geneNames) {
-  const byUpper = new Map(geneNames.map(name => [name.toUpperCase(), name]));
-  const found = genes => genes.map(gene => byUpper.get(gene.toUpperCase()) ?? byUpper.get((RENAMED_SYMBOLS[gene] ?? '').toUpperCase()))
-    .filter(name => name !== undefined);
-  return { s: found(S_PHASE_SET.genes), g2m: found(G2M_PHASE_SET.genes) };
-}
-
 test.describe('clustering and scores on Suo', { tag: SUO_TAG }, () => {
   skipWithoutSample(test, 'suo');
 
@@ -181,8 +160,7 @@ test.describe('clustering and scores on Suo', { tag: SUO_TAG }, () => {
     try {
       await openSuo(page, server, OPENING);
       await test.step('the stored 2-D UMAP, colored by the cell types, and Draw on the plot', async () => {
-        await page.locator('body').focus();
-        await page.keyboard.press('2');
+        await showMap(page, 2);
         await expect.poll(() => shownEmbedding(page)).toBe('X_umap_2d');
         await colorByField(page, CELL_TYPE);
       });
@@ -193,22 +171,19 @@ test.describe('clustering and scores on Suo', { tag: SUO_TAG }, () => {
       expect(await page.evaluate(() => window._cellucidViewer.isStrokesArmed())).toBe(true);
 
       const types = await countsOf(page, CELL_TYPE);
-      const ranked = largest(await placesByCategory(page, 'live', { step: 6 }));
-      const [[biggest, biggestPlaces], [second, secondPlaces]] = ranked;
+      const [[biggest], [second]] = largest(await placesByCategory(page, 'live', { step: 6 }));
       /** The cell type the cut split, and its refinement's labels' digest. */
       let cut = null;
 
-      await test.step('a cut across a cell type: the largest tried in turn, each miss recording nothing; the split shown as leiden_R', async () => {
-        const steps = await stepCount(page);
-        const tried = await cutSomeCluster(page, status, ranked, { timeout: SEARCHED, tries: CUT_TRIES });
-        cut = tried.cut;
-        testInfo.annotations.push({ type: 'cut', description: `${cut}, after no clean split in ${tried.missed.join(', ') || 'none'}` });
+      await test.step('a cut across a cell type, along a line between two of its parts; the split shown as leiden_R', async () => {
+        const made = await cutCluster(page, status, { timeout: SEARCHED });
+        cut = made.cut;
         await idle(page);
         const step = await headStep(page);
         expect(step.type).toBe('compute.leiden');
         expect(step.params.restrict_to).toEqual({ field: CELL_TYPE, categories: [cut] });
         expect(step.params.key_added).toBeNull();
-        expect(await stepCount(page), 'the cut is one step, the misses none').toBe(steps + 1);
+        expect(await stepCount(page), 'the cut is one step').toBe(made.steps + 1);
         expect(await coloredBy(page)).toBe('leiden_R');
         // scanpy's labels of a refinement: the type's cells parted under '<type>,<k>' (a cell with no edge to another
         // of them keeps its type's name), every other cell its type.
@@ -246,8 +221,7 @@ test.describe('clustering and scores on Suo', { tag: SUO_TAG }, () => {
         await tool('Join').click();
         await readyForGesture(page);
         const steps = await stepCount(page);
-        const places = await placesByCategory(page, 'live', { step: 6 });
-        await drawLine(page, { from: middleOf(places[biggest]), to: middleOf(places[second]) });
+        await drawLine(page, { from: await heartOf(page, 'live', biggest, JOIN_END_PX), to: await heartOf(page, 'live', second, JOIN_END_PX) });
         await expect.poll(() => headStep(page).then(step => step.type), { timeout: 120_000 }).toBe('category.merge');
         expect(await stepCount(page)).toBe(steps + 1);
         const step = await headStep(page);
@@ -269,13 +243,15 @@ test.describe('clustering and scores on Suo', { tag: SUO_TAG }, () => {
 
       /** The resolution a search over every cell separated the two regions at, which the ladder must agree with. */
       let searched = null;
-      const regions = { a: middleOf(biggestPlaces), b: middleOf(secondPlaces) };
+      /** Where the two regions are drawn: in the thick of the two cell types that cover the most of the plot. */
+      let regions = null;
 
       await test.step('two regions with no ladder computed: a search over every cell, then Leiden at the resolution found, the regions in different clusters', async () => {
         await colorByField(page, CELL_TYPE);
         await tool('Separate').click();
         await readyForGesture(page);
         const steps = await stepCount(page);
+        regions = { a: await heartOf(page, 'live', biggest, REGION_HALF), b: await heartOf(page, 'live', second, REGION_HALF) };
         await drawSquare(page, regions.a, REGION_HALF);
         await drawSquare(page, regions.b, REGION_HALF);
         await expect.poll(async () => (await stepCount(page)) > steps && (await headStep(page)).type === 'compute.leiden', { timeout: SEARCHED }).toBe(true);
@@ -341,7 +317,8 @@ test.describe('clustering and scores on Suo', { tag: SUO_TAG }, () => {
         const steps = await stepCount(page);
         await drawSquare(page, regions.a, REGION_HALF);
         await drawSquare(page, regions.b, REGION_HALF);
-        await expect.poll(() => headStep(page).then(step => step.type), { timeout: 120_000 }).toBe('color.by');
+        // The head is a coloring already (the cell types, just above): the step that counts is one more.
+        await expect.poll(async () => (await stepCount(page)) > steps && (await headStep(page)).type === 'color.by', { timeout: 120_000 }).toBe(true);
         expect(await stepCount(page)).toBe(steps + 1);
         expect((await headStep(page)).params.field.key, 'the rung the search found, read from the ladder computed').toBe(rungKey(searched));
         await replayHead(page, () => coloredBy(page));
@@ -353,14 +330,14 @@ test.describe('clustering and scores on Suo', { tag: SUO_TAG }, () => {
     }
   });
 
-  test('a gene set scored and the view colored by it; the cell cycle refused, naming the genes it found; the dendrogram of the cell types orders the dot plot', async ({ page }, testInfo) => {
+  test('a gene set scored and the view colored by it; the dendrogram of the cell types orders the dot plot', async ({ page }, testInfo) => {
     test.setTimeout(30 * 60_000);
     const server = await serveSuo();
     try {
       await openSuo(page, server, OPENING);
       const scores = await openRow(page, 'scores');
       const method = scores.getByRole('combobox', { name: 'Method' });
-      const SET = { name: 'Erythroid and B markers', genes: ['GATA1', 'KLF1', 'HBE1', 'CD19'] };
+      const SET = { name: 'Erythroid and B markers', genes: ['GATA1', 'KLF1', 'CD19'] };
 
       await test.step('a gene set typed and scored: its field, named after it, colors the view', async () => {
         await method.selectOption('score-genes');
@@ -382,21 +359,6 @@ test.describe('clustering and scores on Suo', { tag: SUO_TAG }, () => {
         await look(page, testInfo, 'suo-score-done', 'scores');
       });
 
-      await test.step('the cell cycle on Suo: Run is off, and says the genes of each list the matrix holds', async () => {
-        const geneNames = await page.evaluate(() => window._cellucidState.varData.fields.map(field => String(field.key)));
-        const found = cycleGenesFound(geneNames);
-        // Suo's matrix holds too few of the lists' genes: a list finds none.
-        expect(Math.min(found.s.length, found.g2m.length)).toBe(0);
-        await method.selectOption('score-genes-cell-cycle');
-        const run = scores.locator('.compute-run');
-        await expect(run).toBeDisabled({ timeout: 120_000 });
-        await expect(scores.locator('.compute-status')).toHaveAttribute('data-tone', 'warning');
-        // The names it gives are the genes found, each list's in its order; a list that finds none names none.
-        const named = [...(await run.getAttribute('title')).matchAll(/"([^"]*)"/g)].map(match => match[1].split(', ')).flat();
-        expect(named).toEqual([...found.s, ...found.g2m]);
-        await look(page, testInfo, 'suo-cell-cycle-refused', 'scores');
-      });
-
       await test.step('the dendrogram of the cell types, computed from the Clustering row', async () => {
         const clustering = await openRow(page, 'clustering');
         await clustering.getByRole('combobox', { name: 'Method' }).selectOption('dendrogram');
@@ -412,7 +374,7 @@ test.describe('clustering and scores on Suo', { tag: SUO_TAG }, () => {
         const panel = await openRow(page, 'dotplot');
         await panel.locator('select[name="groupBy"]').selectOption(CELL_TYPE);
         const genes = panel.getByRole('combobox', { name: 'Add genes to Set 1' });
-        await genes.fill('GATA1, KLF1, CD19, SPINK2, ELANE, PRF1, MS4A2');
+        await genes.fill('GATA1, KLF1, CD19, SPINK2, PRF1, CPA3');
         await genes.press('Enter');
         const order = panel.locator('select[name="groupOrder"]');
         if (!(await order.isVisible())) await panel.getByRole('button', { name: /^More options/ }).click();
@@ -444,7 +406,7 @@ test.describe('the cell cycle on Pancreas', () => {
       await scores.getByRole('combobox', { name: 'Method' }).selectOption('score-genes-cell-cycle');
       await runAndLand(page, scores, 'obs/phase_2');
       expect((await headStep(page)).type).toBe('compute.score-genes-cell-cycle');
-      expect(await computedKeys(page)).toEqual(expect.arrayContaining(['obs/S_score_2', 'obs/G2M_score_2', 'obs/phase_2']));
+      expect(await computedKeys(page)).toEqual(expect.arrayContaining(['obs/S_score_2', 'obs/G2M_score_2', 'obs/phase_2', 'obs/phase_agreement_2']));
       // Shown as a result that writes several is: colored by its first field; the phase is chosen as any field is.
       await expect.poll(() => coloredBy(page)).toBe('S_score_2');
       await colorByField(page, 'phase_2');

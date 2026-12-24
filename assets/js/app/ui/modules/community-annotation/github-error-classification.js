@@ -6,15 +6,17 @@
  * cannot be reached, and a repository that does not follow the annotation
  * layout. Each caller asks the same questions, so the questions live here.
  *
- * Every answer is read from what the error states -- its `code`, its HTTP
+ * Every answer is read from what the error states -- its `kind` (the
+ * category several rules share), its `code` (the one rule), its HTTP
  * `status`, where it was asked (`github.path`) and the flags the transport
  * sets (`rateLimited`) -- never from its message text, which is for people.
  *
  * @module ui/modules/community-annotation/github-error-classification
  */
 
-import { selectAnnotationPublicationMode } from '../../../community-annotations/github-sync.js';
-import { WORKER_RESPONSE_CUT, WORKER_UNREACHABLE } from '../../../community-annotations/worker-request.js';
+import { ANNOTATION_LAYOUT_INVALID, selectAnnotationPublicationMode } from '../../../community-annotations/github-sync.js';
+import { ANNOTATION_CONTRACT_INVALID } from '../../../community-annotations/wire-contract.js';
+import { WORKER_INCOMPATIBLE, WORKER_RESPONSE_CUT, WORKER_UNREACHABLE } from '../../../community-annotations/worker-request.js';
 import {
   BYTE_SOURCE_FAILURES,
   ByteSourceError,
@@ -58,23 +60,21 @@ export function isRateLimitError(err) {
 
 export function isWorkerOriginSecurityError(err) {
   const code = String(err?.code || '').trim();
-  return code === 'GITHUB_WORKER_ORIGIN_INVALID' || code === 'GITHUB_WORKER_ORIGIN_UNTRUSTED';
+  return code === 'github-worker-origin-invalid' || code === 'github-worker-origin-untrusted';
 }
 
 /**
- * The Worker runs another contract version than this Cellucid: an older one
- * (`GITHUB_WORKER_OUTDATED`: its owner redeploys it) or one this Cellucid
- * does not know (`GITHUB_WORKER_INCOMPATIBLE`: reload Cellucid). The error's
- * own message says which remedy applies.
+ * What answered is not a Worker this Cellucid can use: an older or a newer
+ * one, one that lacks a route, or no Cellucid Worker at all (`code` says
+ * which). The error's own message says what mends it.
  */
 export function isWorkerCompatibilityFailure(err) {
-  const code = String(err?.code || '').trim();
-  return code === 'GITHUB_WORKER_INCOMPATIBLE' || code === 'GITHUB_WORKER_OUTDATED';
+  return err?.kind === WORKER_INCOMPATIBLE;
 }
 
 /**
  * No answer this page may read came from the Worker: the transport's
- * `GITHUB_WORKER_UNREACHABLE` (its `answeredBefore` tells a Worker that
+ * `github-worker-unreachable` (its `answeredBefore` tells a Worker that
  * stopped answering from one never reached), or a request the byte layer
  * reports unanswered (`isUnanswered`: every request to the Worker goes
  * through `fetchOnce`, which names `fetch`'s own rejection so). A bare
@@ -115,13 +115,13 @@ export function isRepoNotFoundOrNoAccess(err) {
 
 /**
  * The repository does not follow the annotation layout
- * (`COMMUNITY_ANNOTATION_REPOSITORY_LAYOUT_INVALID`: a missing
+ * (kind `annotation-layout-invalid`: a missing
  * `annotations/users/` or config, a schema that is not the current one, a
  * branch that does not exist, a users tree GitHub truncated). Its message
  * names the path and the remedy.
  */
 export function isAnnotationRepoStructureError(err) {
-  return err?.code === 'COMMUNITY_ANNOTATION_REPOSITORY_LAYOUT_INVALID';
+  return err?.kind === ANNOTATION_LAYOUT_INVALID;
 }
 
 /**
@@ -130,8 +130,7 @@ export function isAnnotationRepoStructureError(err) {
  * repository's authors fix it; nothing local is wrong.
  */
 export function isAnnotationContractError(err) {
-  const code = String(err?.code || '').trim();
-  return code === 'COMMUNITY_ANNOTATION_CONTRACT_INVALID' || code === 'COMMUNITY_ANNOTATION_FILE_TOO_LARGE';
+  return err?.kind === ANNOTATION_CONTRACT_INVALID || err?.code === 'annotation-file-too-large';
 }
 
 export function getPublishCapability(repoInfo) {

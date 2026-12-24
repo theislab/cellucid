@@ -9,13 +9,19 @@
  * Touch ("Rhythm and touch"): on a phone every boxed control and option row
  * is drawn compact, 32–38px tall, and its hit area reaches at least 42px by
  * extending past the drawn box. No neighbor's extension may take a point
- * inside a control's own drawn box. The legend rows' icon buttons opt out of
+ * inside a control's own drawn box. A row with the next one against it is
+ * drawn 40px tall instead. The legend rows' icon buttons opt out of
  * the extension: rows are packed one per line and the row itself is the
  * target there.
  *
+ * The roles' tokens, as the page's root computes them on a mouse and on a
+ * touch screen: the same flat scale on both, a coarse pointer raising each
+ * role at most one step and never shrinking it. On a mouse no row or field is
+ * extended; a small button's 24px there are held by `ui-visual-consistency`.
+ *
  * No pixel snapshots: every check reads computed styles and hit testing.
  */
-import { expect, test } from './helpers/test.mjs';
+import { closeContextWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openPhoneSheet } from './helpers/panels.mjs';
@@ -207,8 +213,144 @@ test.describe('phone 390×844', () => {
         expect.soft(report.drawn, 'drawn 32–38px with a 42px hit area').toEqual([]);
         expect(report.stolen, 'points inside a control belong to it').toEqual([]);
       });
+      await test.step('a row with the next one against it is a finger tall, and pressed anywhere in it is that row', async () => {
+        await page.locator('#split-keep-view-btn').tap();
+        await expect(page.locator('.split-badge')).toHaveCount(2);
+        const rowsOf = selector => page.evaluate(async selector => {
+          const out = [];
+          for (const row of document.querySelectorAll(selector)) {
+            if (row.getClientRects().length === 0) continue;
+            row.scrollIntoView({ block: 'center', behavior: 'instant' });
+            await new Promise(resolve => requestAnimationFrame(() => resolve()));
+            const { left, top, width, height } = row.getBoundingClientRect();
+            const middle = top + height / 2;
+            // 19px above and below the middle: the 40px of a row, less its two edges.
+            const own = [-19, 0, 19].every(dy => row.contains(document.elementFromPoint(left + Math.min(width / 2, 12), middle + dy)));
+            out.push({ row: `${row.className}: ${(row.textContent ?? '').trim().slice(0, 24)}`, own });
+          }
+          return { rows: out.length, short: out.filter(({ own }) => !own).map(({ row }) => row) };
+        }, selector);
+        for (const [selector, atLeast] of [
+          ['#sidebar .disclosure-header', 10], ['#sidebar .legend-label', 3], ['#sidebar .split-badge-select', 2], ['#sidebar .split-badge-nav', 2],
+        ]) {
+          const { rows, short } = await rowsOf(selector);
+          expect(rows, selector).toBeGreaterThanOrEqual(atLeast);
+          expect.soft(short, selector).toEqual([]);
+        }
+        await page.locator('#history-menu-btn').tap();
+        const menu = await rowsOf('#history-menu .open-menu-item');
+        expect(menu.rows).toBeGreaterThan(3);
+        expect.soft(menu.short, 'the menu of the history').toEqual([]);
+        await page.keyboard.press('Escape');
+        await page.locator('#gene-expression-search').tap();
+        await expect(page.locator('#gene-expression-dropdown [role="option"]').first()).toBeVisible();
+        const genes = await rowsOf('#gene-expression-dropdown [role="option"]');
+        expect(genes.rows).toBeGreaterThan(3);
+        expect(genes.short, 'the list of genes').toEqual([]);
+        await page.keyboard.press('Escape');
+      });
+      await test.step('a tablet held across, the sidebar beside its plot, cuts no control at the panel\'s edge', async () => {
+        await page.setViewportSize({ width: 1024, height: 768 });
+        await expect.poll(() => page.evaluate(() => document.querySelector('#sidebar').getBoundingClientRect().width)).toBeLessThan(300);
+        const { seen, cut } = await page.evaluate(() => {
+          const controls = [...document.querySelectorAll('#sidebar :is(.btn, .icon-btn, .segmented-btn, .obs-select, .switch)')]
+            .filter(control => control.getClientRects().length > 0 && control.closest('details') !== null);
+          return {
+            seen: controls.length,
+            cut: controls.filter(control => control.getBoundingClientRect().right > control.closest('details').getBoundingClientRect().right + 0.5)
+              .map(control => control.id || control.className),
+          };
+        });
+        expect(seen, 'controls looked at').toBeGreaterThan(60);
+        expect(cut).toEqual([]);
+      });
     } finally {
       await touchScreen.stop();
+    }
+  });
+});
+
+const TYPE_ROLES = ['title', 'heading', 'body', 'label', 'control', 'button', 'hint', 'readout', 'compact'];
+
+/** Each type role's size and the controls' hit extension, in px, as the page's root computes them. */
+async function rootTokens(context) {
+  const page = await context.newPage();
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  return page.evaluate(roles => {
+    const style = getComputedStyle(document.documentElement);
+    const px = name => {
+      const value = style.getPropertyValue(name).trim();
+      if (!/^\d+(\.\d+)?px$/.test(value)) throw new Error(`${name} computes "${value}", not a length in px`);
+      return Number.parseFloat(value);
+    };
+    return {
+      coarse: matchMedia('(pointer: coarse)').matches,
+      type: Object.fromEntries(roles.map(role => [role, px(`--type-${role}`)])),
+      hitExtend: px('--control-hit-extend'),
+    };
+  }, TYPE_ROLES);
+}
+
+function expectFlatScale(type, label) {
+  // One size for the bulk of the interface; hierarchy above it is weight and color.
+  for (const role of ['heading', 'label', 'control', 'button']) expect(type[role], `${label}: ${role} is the base size`).toBe(type.body);
+  expect(type.title - type.body, `${label}: a title is one step above the base`).toBe(1);
+  for (const small of ['hint', 'readout']) expect(type.body - type[small], `${label}: ${small} is one step below the base`).toBe(1);
+  expect(type.hint - type.compact, `${label}: a badge is one step below secondary text`).toBe(1);
+  expect(type.title, `${label}: no interface text above 14px`).toBeLessThanOrEqual(14);
+  expect(type.compact, `${label}: no interface text below 10px`).toBeGreaterThanOrEqual(10);
+}
+
+test('the type roles keep their flat scale on a mouse and on a touch screen, and only a coarse pointer extends a row\'s hit area', async ({ browser }) => {
+  const mouseContext = await browser.newContext();
+  const touchContext = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  try {
+    const mouse = await rootTokens(mouseContext);
+    const touch = await rootTokens(touchContext);
+    expect([mouse.coarse, touch.coarse], 'a mouse and a touch screen').toEqual([false, true]);
+    expectFlatScale(mouse.type, 'mouse');
+    expectFlatScale(touch.type, 'touch');
+    for (const role of TYPE_ROLES) {
+      expect(touch.type[role] - mouse.type[role], `--type-${role} rises at most one step on touch, never shrinks`).toBeGreaterThanOrEqual(0);
+      expect(touch.type[role] - mouse.type[role], `--type-${role} rises at most one step on touch`).toBeLessThanOrEqual(1);
+    }
+    expect(mouse.hitExtend, 'a mouse layout extends no row and no field').toBe(0);
+    // Two extensions fit in the gap between stacked controls (--space-1-5).
+    expect(touch.hitExtend * 2, 'a touch hit extension fits between stacked controls').toBeLessThanOrEqual(6);
+  } finally {
+    await closeContextWithApplicationRetirement(touchContext);
+    await closeContextWithApplicationRetirement(mouseContext);
+  }
+});
+
+/** What the page reads of its pointer: `(pointer: coarse)`, `(hover: none)` and the touch points. */
+const pointerOf = page => page.evaluate(() => ({
+  coarse: matchMedia('(pointer: coarse)').matches,
+  hoverNone: matchMedia('(hover: none)').matches,
+  touchPoints: navigator.maxTouchPoints,
+}));
+
+test.describe('a touch screen 390×844', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test('stays a touch screen when Chromium updates the page\'s preferences, in the test\'s context and in one the spec opens', async ({ page, browser, browserName }) => {
+    test.skip(browserName !== 'chromium', 'the preferences update is sent through Chromium\'s DevTools protocol');
+    // The one context of its browser: the harness watches it, and slows it when a run asks for that (`throttleCpu`).
+    expect(page.context().browser().contexts()).toEqual([page.context()]);
+    const opened = await browser.newContext();
+    try {
+      for (const [label, own] of [['the test\'s page', page], ['a page of a context the spec opens', await opened.newPage()]]) {
+        await own.goto('/', { waitUntil: 'domcontentloaded' });
+        expect(await pointerOf(own), `${label} opens on a touch screen`).toEqual({ coarse: true, hoverNone: true, touchPoints: 1 });
+        // A screenshot beyond the viewport sets the page's preferences and restores them: the update macOS's system
+        // notifications have the browser send to every page.
+        const session = await own.context().newCDPSession(own);
+        await session.send('Page.captureScreenshot', { captureBeyondViewport: true });
+        expect(await pointerOf(own), `${label} after the browser updated its preferences`).toEqual({ coarse: true, hoverNone: true, touchPoints: 1 });
+        await session.detach();
+      }
+    } finally {
+      await closeContextWithApplicationRetirement(opened);
     }
   });
 });

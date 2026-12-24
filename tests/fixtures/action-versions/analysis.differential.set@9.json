@@ -1,0 +1,425 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "in": {
+        "default": "panel",
+        "oneOf": [
+          {
+            "const": "panel",
+            "type": "string"
+          },
+          {
+            "minimum": 1,
+            "type": "integer"
+          }
+        ]
+      },
+      "options": {
+        "additionalProperties": false,
+        "properties": {
+          "adjustFor": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": [
+              "array",
+              "null"
+            ],
+            "uniqueItems": true
+          },
+          "categoriesA": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "mode": {
+                    "const": "all",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "mode"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "ids": {
+                    "items": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "mode": {
+                    "const": "subset",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "mode",
+                  "ids"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "categoriesB": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "mode": {
+                    "const": "all",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "mode"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "ids": {
+                    "items": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "mode": {
+                    "const": "subset",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "mode",
+                  "ids"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "compare": {
+            "enum": [
+              "pages",
+              "categories",
+              "any",
+              "number"
+            ],
+            "type": "string"
+          },
+          "correction": {
+            "enum": [
+              "bh",
+              "bonferroni"
+            ],
+            "type": "string"
+          },
+          "excludeGenes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "excludePattern": {
+            "type": "string"
+          },
+          "field": {
+            "type": "string"
+          },
+          "filterByExpression": {
+            "type": "boolean"
+          },
+          "foldChange": {
+            "enum": [
+              "auto",
+              "log1p",
+              "stored"
+            ],
+            "type": "string"
+          },
+          "foldChangeLimit": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "forecast": {
+            "type": "boolean"
+          },
+          "forecastChange": {
+            "exclusiveMinimum": 1,
+            "type": "number"
+          },
+          "forecastP": {
+            "exclusiveMinimum": 0,
+            "maximum": 1,
+            "type": "number"
+          },
+          "groups": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "mode": {
+                    "const": "all",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "mode"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "ids": {
+                    "items": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "mode": {
+                    "const": "subset",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "mode",
+                  "ids"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "keepUnpaired": {
+            "type": "boolean"
+          },
+          "labelGenes": {
+            "type": "string"
+          },
+          "labels": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lessThatIn": {
+            "type": "string"
+          },
+          "matrix": {
+            "type": "string"
+          },
+          "maxAdjP": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          "method": {
+            "enum": [
+              "wilcox",
+              "ttest",
+              "ttest_overestim_var"
+            ],
+            "type": "string"
+          },
+          "minCells": {
+            "minimum": 2,
+            "type": "integer"
+          },
+          "minCellsPerSample": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "minChange": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "minLog2FC": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "minPct": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "number"
+          },
+          "number": {
+            "type": "string"
+          },
+          "onlyGenes": {
+            "type": "string"
+          },
+          "onlyGenesList": {
+            "additionalProperties": false,
+            "properties": {
+              "genes": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "library": {
+                "oneOf": [
+                  {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "entry": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "sha256": {
+                        "pattern": "^[0-9a-f]{64}$",
+                        "type": "string"
+                      },
+                      "version": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "entry"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "file": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "sha256": {
+                        "pattern": "^[0-9a-f]{64}$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "file",
+                      "sha256"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "pConvention": {
+            "enum": [
+              "exact",
+              "normal",
+              "normal_tie"
+            ],
+            "type": "string"
+          },
+          "pageA": {
+            "type": "string"
+          },
+          "pageB": {
+            "type": "string"
+          },
+          "paired": {
+            "type": "boolean"
+          },
+          "reference": {
+            "type": "string"
+          },
+          "replicates": {
+            "type": "string"
+          },
+          "responseIn": {
+            "type": "string"
+          },
+          "sampleTest": {
+            "enum": [
+              "limma-trend",
+              "quasi-likelihood"
+            ],
+            "type": "string"
+          },
+          "within": {
+            "type": "string"
+          },
+          "withinCategories": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "mode": {
+                    "const": "all",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "mode"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "ids": {
+                    "items": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "mode": {
+                    "const": "subset",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "mode",
+                  "ids"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "withinField": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "show": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "options"
+    ],
+    "type": "object"
+  },
+  "type": "analysis.differential.set",
+  "version": 9
+}

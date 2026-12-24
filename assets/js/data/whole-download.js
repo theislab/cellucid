@@ -80,11 +80,16 @@ export function wholeDownloadWhat({ name, bytes, why }) {
   return `downloads the whole file ${name} (${bytes === null ? 'all of it' : formatBytes(bytes)}) into this browser: ${why}`;
 }
 
-/** Why a remote file is downloaded whole (`transport: 'download'`), in a few words. */
+/**
+ * Why a remote file is downloaded whole (`transport: 'download'`), in a few
+ * words. A file whose ranges cannot be read while the whole file can
+ * (`contentCoded`) has one of two causes the page cannot tell apart, since
+ * it cannot see the answer's `Content-Encoding`: both are said.
+ */
 export function downloadReason(resource, host = new URL(resource.url).host) {
   if (resource.compression !== undefined) return 'it is a gzip-compressed copy, which has no index a part could be found by';
   return resource.contentCoded === true
-    ? `${host} sends it compressed for transfer (Content-Encoding), which leaves no part of it readable on its own`
+    ? `${host} compresses it for transfer (Content-Encoding) or sends all of it when a part is asked for, so no part of it can be read on its own`
     : `${host} does not serve parts of files`;
 }
 
@@ -119,11 +124,12 @@ export async function keptCopyOf(resource, { format = null } = {}) {
  * (`keptCopyOf`), else its download, made now.
  *
  * @param {{url: string, name: string, size: number, identity?: Object, contentCoded?: boolean}} resource
- * @param {{format?: string|null, signal?: AbortSignal|null,
+ * @param {{format?: string|null, title?: string|null, signal?: AbortSignal|null,
  *   opening?: {step?: (text: string) => void, notice?: (text: string|null) => void,
  *     confirmWhole?: ((download: {name: string, url: string, bytes: number|null, why: string, signal: AbortSignal|null}) => Promise<void>)|null}|null,
  *   transferKey?: string}} [options]
- *   `format`: the input format id it is opened as; `opening`: the opening
+ *   `format`: the input format id it is opened as; `title`: the name it is
+ *   opened under, which a kept download is listed by; `opening`: the opening
  *   that shows it (the opening under way by default), with who is asked
  *   before a download starts (`confirmWhole`, a reader's own; the page's
  *   gate when it names none); `transferKey`: the
@@ -133,7 +139,7 @@ export async function keptCopyOf(resource, { format = null } = {}) {
  *   page's entry of the same file never counts them
  * @returns {Promise<Object>}
  */
-export async function wholeFileOf(resource, { format = null, signal = null, opening = null, transferKey = resource.url } = {}) {
+export async function wholeFileOf(resource, { format = null, title = null, signal = null, opening = null, transferKey = resource.url } = {}) {
   const kept = await keptCopyOf(resource, { format });
   if (kept !== null) return kept;
   const identity = resource.identity ?? null;
@@ -150,6 +156,7 @@ export async function wholeFileOf(resource, { format = null, signal = null, open
     : wholeDownloadNote({ host, why: downloadReason(resource, 'its host'), bytes: size, ...where }));
   let counted = 0;
   const { file, checks } = await downloadRemoteFile(resource, {
+    title,
     signal,
     onBytes: received => {
       getTransferLog().record(transferKey, { bytes: Math.max(0, received - counted), requests: counted === 0 ? 1 : 0 });

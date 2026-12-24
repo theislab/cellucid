@@ -97,7 +97,7 @@ test('z per gene uses the population SD; a flat gene is 0', () => {
   const z = scaleByGene(Float64Array.from([1, 2, 3, 5, 5, 5]), 2, 3, 'z');
   const sd = Math.sqrt(2 / 3);
   assert.deepEqual([...z].map(v => Number(v.toFixed(12))), [-1 / sd, 0, 1 / sd, 0, 0, 0].map(v => Number(v.toFixed(12))));
-  assert.throws(() => scaleByGene(new Float64Array(1), 1, 1, 'rank'), /Unknown dot plot scale/);
+  assert.throws(() => scaleByGene(new Float64Array(1), 1, 1, 'rank'), { code: 'dot-plot-scale' });
 });
 
 test('dot sizes: area grows as fraction^1.5 up to the largest fraction rounded up to 10%', () => {
@@ -111,8 +111,8 @@ test('dot sizes: area grows as fraction^1.5 up to the largest fraction rounded u
 });
 
 test('a group summary context refuses a cell in no declared group', () => {
-  assert.throws(() => createGroupSummaryContext(Int16Array.from([0, 3]), 2), /names group 3 of 2/);
-  assert.throws(() => summarizeGenesByGroup(context(), [new Float32Array(3)], 0), /has 3 cells/);
+  assert.throws(() => createGroupSummaryContext(Int16Array.from([0, 3]), 2), { code: 'group-summary-group-outside' });
+  assert.throws(() => summarizeGenesByGroup(context(), [new Float32Array(3)], 0), { code: 'group-summary-gene-length' });
 });
 
 test('a stacked violin\'s bins: every grouped cell once, zeros in the bin holding 0', () => {
@@ -170,5 +170,5 @@ test('a cell without a value (NaN, an infinity) is out of the mean, the share an
   assert.ok(Number.isNaN(none.mean[0]) && Number.isNaN(none.fraction[0]));
   assert.deepEqual([none.mean[1], none.fraction[1]], [2, 1]);
   // The summary must say how many cells each gene measured.
-  assert.throws(() => groupSummaryValues({ sum: new Float64Array(2), expressing: new Uint32Array(2), sumExpressing: new Float64Array(2), geneCount: 1, groupCount: 2 }), /measured cells/);
+  assert.throws(() => groupSummaryValues({ sum: new Float64Array(2), expressing: new Uint32Array(2), sumExpressing: new Float64Array(2), geneCount: 1, groupCount: 2 }), { code: 'group-summary-measured-cells' });
 });

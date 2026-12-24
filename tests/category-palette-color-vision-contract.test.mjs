@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { getCategoryColor } from '../assets/js/data/palettes.js';
+import { CATEGORY_PALETTES, categoryPaletteColor, getCategoryColor } from '../assets/js/data/palettes.js';
 import { applyColorblindSimulationToImageData } from '../assets/js/app/exports/figure/colorblindness.js';
 
 /** One sRGB color as a reader with `mode` sees it, as the figure export simulates a picture: one pixel. */
@@ -74,9 +74,9 @@ const seen = (rgb, mode) => lab(simulateColorVision(rgb, mode));
 /** Two colors a reader tells apart at a glance in small marks. */
 const DISTINCT_DELTA_E = 10;
 
-/** How many of the first category colors stay distinct for a red–green colorblind reader. */
-function distinctRedGreenPrefix(limit = 24) {
-  const colors = Array.from({ length: limit }, (_, index) => bytes(getCategoryColor(index)));
+/** How many of the first colors of palette `paletteId` stay distinct for a red–green colorblind reader. */
+function distinctRedGreenPrefix(limit = 24, paletteId = 'cellucid') {
+  const colors = Array.from({ length: limit }, (_, index) => bytes(categoryPaletteColor(paletteId, index)));
   for (let n = 2; n <= limit; n++) {
     for (const mode of ['deuteranopia', 'protanopia']) {
       for (let i = 0; i < n - 1; i++) {
@@ -115,4 +115,23 @@ test('of the category colors, a red–green colorblind reader tells only the fir
   // deficiencies, so no page may call the palette colorblind-safe. A palette
   // chosen for color blindness changes this number.
   assert.equal(distinctRedGreenPrefix(), 2);
+});
+
+test('the palettes a legend offers for color blindness keep every two of their colors apart for a red–green colorblind reader', () => {
+  const palette = id => CATEGORY_PALETTES.find(each => each.id === id);
+  // Each of the three, every color of it: what the legend and the agent's
+  // action say of them (`color.category.palette`).
+  for (const id of ['okabe-ito', 'tol-bright', 'tol-muted']) {
+    const { length } = palette(id).colors;
+    assert.equal(distinctRedGreenPrefix(length, id), length, id);
+  }
+  // Tableau 10 is not one of them: its orange and green look alike to a protanope.
+  assert.ok(distinctRedGreenPrefix(palette('tableau10').colors.length, 'tableau10') < 10);
+  // Cellucid's palette is the one every field opens in.
+  assert.deepEqual(categoryPaletteColor('cellucid', 30), getCategoryColor(30));
+  // Past its last color a palette goes on around the color wheel, no two of the next 40 alike.
+  const okabe = palette('okabe-ito').colors.length;
+  const fanned = Array.from({ length: 40 }, (_, index) => bytes(categoryPaletteColor('okabe-ito', okabe + index)).join());
+  assert.equal(new Set(fanned).size, 40);
+  assert.throws(() => categoryPaletteColor('viridis', 0), { code: 'category-palette' });
 });

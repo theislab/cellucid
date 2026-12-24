@@ -5,13 +5,23 @@
  */
 
 import { FieldKind, FieldSource } from '../../../utils/field-constants.js';
+import { datasetFieldIndex, datasetKeyOf, isDatasetField } from '../../../utils/field-identity.js';
 import { StateValidator } from '../../../utils/state-validator.js';
 import { validateFieldKey } from '../../../../data/field-key.js';
+import { categoryDisplayName } from '../../../actions/targets/names.js';
+import { showFieldAs } from '../../../utils/field-names.js';
 import { getFieldRegistry } from '../../../utils/field-registry.js';
-import { requireObjectRecord } from '../../../../utils/exact-record.js';
+import { requireObjectRecord, requireMethod } from '../../../../utils/exact-record.js';
 import { formatBound } from '../../../../utils/format-units.js';
-import { hiddenCategoryCount } from '../../../utils/category-state.js';
+import { orderOfLabels } from '../../../utils/category-order.js';
+import { categoryStateOf, hiddenCategoryCount, takeCategoryState } from '../../../utils/category-state.js';
+import { openingCopyOf } from '../../../utils/view-field-state.js';
 import { fillDistinctColors } from '../../../../data/distinct-colors.js';
+import { hasFilterState } from './residency.js';
+import { datasetFieldCount } from './genes-read.js';
+import {
+  requireBoolean, requireField, requireFields, requireIdentifier, requireInventory, requireOriginalKey, requireSource,
+} from './field-checks.js';
 
 /**
  * A user field's own palette (`field.palette`: the colors its categories open
@@ -36,30 +46,6 @@ function carriedPalette(palette, before, after) {
   }));
 }
 
-function requireSource(source) {
-  if (source !== FieldSource.OBS && source !== FieldSource.VAR) {
-    throw new TypeError('Field source must be exactly obs or var');
-  }
-  return source;
-}
-
-function requireMethod(owner, methodName, label) {
-  if (
-    owner === null
-    || typeof owner !== 'object'
-    || typeof owner[methodName] !== 'function'
-  ) {
-    throw new TypeError(`${label} must implement ${methodName}()`);
-  }
-}
-
-function requireBoolean(value, label) {
-  if (typeof value !== 'boolean') {
-    throw new TypeError(`${label} must be exactly boolean`);
-  }
-  return value;
-}
-
 function requireIndex(value, label) {
   if (!Number.isSafeInteger(value) || value < 0) {
     throw new TypeError(`${label} must be a non-negative safe integer`);
@@ -67,86 +53,13 @@ function requireIndex(value, label) {
   return value;
 }
 
-function requireIdentifier(value, label) {
-  if (
-    typeof value !== 'string'
-    || value.length === 0
-    || value !== value.trim()
-  ) {
-    throw new TypeError(`${label} must be a non-empty trimmed string`);
-  }
-  return value;
-}
-
-function requireField(field, label) {
-  requireObjectRecord(field, label);
-  validateFieldKey(field.key);
-  if (
-    field.kind !== FieldKind.CATEGORY
-    && field.kind !== FieldKind.CONTINUOUS
-  ) {
-    throw new TypeError(`${label} has an unsupported kind`);
-  }
-  return field;
-}
-
-/**
- * How many leading fields of each inventory were checked. A field's key and
- * kind change only through checked paths (a rename validates its new key), and
- * an inventory only grows (user-defined fields are appended), so a checked
- * inventory is read again only from its first unchecked field.
- * @type {WeakMap<Object[], number>}
- */
-const checkedInventoryLengths = new WeakMap();
-
-/**
- * One exact field inventory: an array of field records with valid keys and
- * kinds.
- * @param {*} value
- * @param {string} label
- * @param {{nullable?: boolean}} [options]
- * @returns {Object[]|null}
- */
-export function requireFields(value, label, { nullable = false } = {}) {
-  if (nullable && value === null) return null;
-  if (!Array.isArray(value)) {
-    throw new TypeError(`${label} must be an array`);
-  }
-  const checked = checkedInventoryLengths.get(value) ?? 0;
-  for (let index = Math.min(checked, value.length); index < value.length; index++) {
-    requireField(value[index], `${label}[${index}]`);
-  }
-  checkedInventoryLengths.set(value, value.length);
-  return value;
-}
-
-function requireInventory(owner, source, { nullable = false } = {}) {
-  requireSource(source);
-  const data = source === FieldSource.VAR
-    ? owner.varData
-    : owner.obsData;
-  if (nullable && data === null) return null;
-  requireObjectRecord(data, `${source} field data`);
-  return requireFields(data.fields, `${source} field inventory`);
-}
-
 function requireCategoryInventory(field, label) {
-  if (!Array.isArray(field.categories) || field.categories.length === 0) {
-    throw new TypeError(`${label} categories must be a non-empty array`);
-  }
+  // A column none of whose cells holds a value has none: every cell is drawn as missing.
+  if (!Array.isArray(field.categories)) throw new TypeError(`${label} categories must be an array`);
   field.categories.forEach((category) => {
     StateValidator.validateCategoryLabel(category);
   });
   return field.categories;
-}
-
-function requireOriginalKey(field) {
-  if (Object.hasOwn(field, '_originalKey')) {
-    validateFieldKey(field._originalKey);
-    return field._originalKey;
-  }
-  validateFieldKey(field.key);
-  return field.key;
 }
 
 function formatRangeValue(value) {
@@ -191,10 +104,8 @@ function findFieldByOriginalKey(fields, source, originalKey) {
   // index is checked first; user-defined fields are never registry-edited.
   const indexed = getFieldRegistry().getIndexByKey(source, originalKey);
   const at = fields[indexed];
-  if (at !== undefined && (at._originalKey ?? at.key) === originalKey) {
-    return indexed;
-  }
-  return fields.findIndex(field => (field?._originalKey ?? field?.key) === originalKey);
+  if (at !== undefined && isDatasetField(at) && datasetKeyOf(at) === originalKey) return indexed;
+  return datasetFieldIndex(fields, originalKey);
 }
 
 export class FieldOverlayInternalMethods {
@@ -229,11 +140,51 @@ export class FieldOverlayInternalMethods {
         'Active field index is outside its exact inventory'
       );
     }
-    if (fields[activeIndex]._isDeleted === true) {
-      this.activeFieldIndex = -1;
-      this.activeVarFieldIndex = -1;
-      this.activeFieldSource = null;
+    // Cleared whole: with the selection alone dropped, the view would go on
+    // drawing a field its legend no longer names.
+    if (fields[activeIndex]._isDeleted === true) this.clearActiveField();
+  }
+
+  /**
+   * Bring the views not in focus in line with a field just deleted or
+   * restored, as the focused view already is: a view that colored by the
+   * deleted field is colored by its successor or by none, and a view that
+   * filters by the field has its shown cells worked out again (a deleted
+   * field's filter applies nowhere). Left until its next focus, such a view
+   * would be recorded colored by a field no view can be colored by, which
+   * nothing could open again.
+   *
+   * @this {import('../../core/data-state.js').DataState}
+   * @param {'obs'|'var'} source
+   * @param {(field: object) => boolean} isField - Whether a view's copy is the field's
+   * @param {{successorId?: string|null}} [options] - The user-defined field made
+   *   from it, which every view already holds (`_replaceEditedField`)
+   */
+  _followFieldDeletion(source, isField, { successorId = null } = {}) {
+    if (!(this.viewContexts instanceof Map)) return;
+    const focused = this.activeViewId;
+    const indexKey = source === FieldSource.VAR ? 'activeVarFieldIndex' : 'activeFieldIndex';
+    const due = [];
+    for (const [viewId, context] of this.viewContexts) {
+      if (viewId === focused) continue;
+      const fields = (source === FieldSource.VAR ? context.varData : context.obsData)?.fields ?? [];
+      const at = fields.findIndex(isField);
+      if (at < 0) continue;
+      const colored = context.activeFieldSource === source && context[indexKey] === at;
+      if (!colored && !hasFilterState(fields[at])) continue;
+      const succeeded = colored && successorId !== null;
+      if (succeeded) context[indexKey] = fields.findIndex(field => field._userDefinedId === successorId);
+      due.push({ viewId, succeeded });
     }
+    for (const { viewId, succeeded } of due) {
+      // Focusing a view shows its fields under the registries and clears a
+      // coloring by a deleted one (`_ensureActiveSelectionNotDeleted`).
+      this.setActiveView(viewId);
+      if (succeeded) this.setActiveField(this.activeFieldIndex);
+      else this.computeGlobalVisibility();
+      this.updateFilterSummary();
+    }
+    if (this.activeViewId !== focused) this.setActiveView(focused);
   }
 
   /**
@@ -254,6 +205,7 @@ export class FieldOverlayInternalMethods {
     }
     if (fields.length === 0) return;
     for (const methodName of [
+      'getCategoryOrder',
       'getDisplayCategory',
       'getDisplayKey',
       'getRevision',
@@ -293,10 +245,11 @@ export class FieldOverlayInternalMethods {
           || field._isUserDefined === true
           || Object.hasOwn(field, '_originalKey')
           || Object.hasOwn(field, '_originalCategories')
+          || Object.hasOwn(field, '_categoryOrder')
           || Object.hasOwn(field, '_isDeleted')
           || Object.hasOwn(field, '_isPurged')
         ) {
-          this._applyOverlayToField(field, source, fieldIndex);
+          this._applyOverlayToField(fields, source, fieldIndex);
         }
       }
     } else {
@@ -308,14 +261,15 @@ export class FieldOverlayInternalMethods {
         const fieldIndex = findFieldByOriginalKey(fields, source, originalKey);
         if (fieldIndex < 0) continue;
         requireField(fields[fieldIndex], `${source} overlay field inventory[${fieldIndex}]`);
-        this._applyOverlayToField(fields[fieldIndex], source, fieldIndex);
+        this._applyOverlayToField(fields, source, fieldIndex);
       }
     }
     overlayRevisions.set(fields, revisions);
   }
 
   /** Show one field under the rename and delete registries. @this {import('../../core/data-state.js').DataState} */
-  _applyOverlayToField(field, source, fieldIndex) {
+  _applyOverlayToField(fields, source, fieldIndex) {
+    const field = fields[fieldIndex];
     if (field._isUserDefined === true) {
       requireIdentifier(
         field._userDefinedId,
@@ -335,13 +289,7 @@ export class FieldOverlayInternalMethods {
       originalKey
     );
     validateFieldKey(displayKey);
-    if (displayKey === originalKey) {
-      field.key = originalKey;
-      delete field._originalKey;
-    } else {
-      field._originalKey = originalKey;
-      field.key = displayKey;
-    }
+    showFieldAs(fields, field, originalKey, displayKey);
 
     const deleted = requireBoolean(
       this._deleteRegistry.isDeleted(source, originalKey),
@@ -367,8 +315,9 @@ export class FieldOverlayInternalMethods {
   }
 
   /**
-   * Show one categorical field's categories under their display names (the
-   * rename registry), keeping the original names beside them.
+   * Show one categorical field's categories under their display names, in the
+   * order given them (the rename registry), keeping the original names beside
+   * them.
    *
    * @this {import('../../core/data-state.js').DataState}
    * @param {Object} field
@@ -420,6 +369,10 @@ export class FieldOverlayInternalMethods {
     } else {
       delete field._originalCategories;
     }
+    const listed = this._renameRegistry.getCategoryOrder(source, originalKey);
+    const order = listed === null ? null : orderOfLabels(originalCategories, listed);
+    if (order === null) delete field._categoryOrder;
+    else field._categoryOrder = order;
     this._syncCentroidCategoryLabels(field, previousCategories);
   }
 
@@ -455,7 +408,7 @@ export class FieldOverlayInternalMethods {
       const inventory = source === FieldSource.VAR ? view.varData : view.obsData;
       if (inventory === null || inventory === undefined) return;
       const fields = requireFields(inventory.fields, label);
-      for (const field of fields) {
+      for (const field of fields.slice(datasetFieldCount(fields))) {
         if (field._userDefinedId === id && !copies.includes(field)) copies.push(field);
       }
     };
@@ -477,8 +430,9 @@ export class FieldOverlayInternalMethods {
    * copy holds the same arrays and tables. A copy left holding the previous
    * ones would go on drawing them, compute a new layout's centroids into a table
    * it no longer shares, or meet the new categories under colors indexed for
-   * the old ones. What belongs to a view, its colors and hidden categories,
-   * is carried into the new categories by `carryCategoryState`, from that
+   * the old ones. What belongs to a view, its colors, hidden categories and
+   * the palette its colors were drawn in (which a new category takes), is
+   * carried into the new categories by `carryCategoryState`, from that
    * copy's own; what the previous definition derived (counts, outlier
    * quantiles, the record of renamed categories) is dropped from every copy.
    *
@@ -489,18 +443,15 @@ export class FieldOverlayInternalMethods {
    * @param {string} fieldId
    * @param {{
    *   categories: Array<string|number|boolean>,
+   *   order: ReadonlyArray<number>|null,
    *   codes: Uint8Array|Uint16Array|Uint32Array,
    *   centroidsByLayout: Map<string, Array<object>>,
    *   normalizedLayouts: Set<string>,
    *   operation: object|null,
    *   sourceField?: object|null
    * }} definition
-   * @param {(state: {
-   *   categories: Array<string|number|boolean>,
-   *   colors: Uint8Array,
-   *   visible: Uint8Array
-   * }) => {colors: Uint8Array, visible: Uint8Array}} carryCategoryState - colors and
-   *   visibility as `utils/category-state.js` holds them
+   * @param {(state: {categories: Array<string|number|boolean>} & import('../../../utils/category-state.js').CategoryState)
+   *   => import('../../../utils/category-state.js').CategoryState} carryCategoryState
    */
   _publishUserDefinedCategorical(fieldId, definition, carryCategoryState) {
     if (typeof carryCategoryState !== 'function') {
@@ -512,20 +463,17 @@ export class FieldOverlayInternalMethods {
         throw new TypeError('Every copy of a user-defined categorical must be categorical');
       }
     }
-    // Each copy's own category state, read before the categories change.
+    // Each copy's category state (its own, or what the field opens with: every
+    // view then shows a category in one color), read before the categories change.
     const carried = copies.map(copy => {
-      if (copy._categoryColors === undefined && copy._categoryVisible === undefined) return null;
       this.ensureCategoryMetadata(copy);
-      return carryCategoryState({
-        categories: copy.categories,
-        colors: copy._categoryColors,
-        visible: copy._categoryVisible,
-      });
+      return carryCategoryState({ categories: copy.categories, ...categoryStateOf(copy) });
     });
     const palette = carriedPalette(copies[0].palette, copies[0].categories, definition.categories);
     const updated = requireBoolean(
       this._userDefinedFields.updateField(fieldId, {
         categories: definition.categories,
+        order: definition.order,
         codes: definition.codes,
         centroidsByLayout: definition.centroidsByLayout,
         normalizedLayouts: definition.normalizedLayouts,
@@ -540,6 +488,7 @@ export class FieldOverlayInternalMethods {
     const [template] = copies;
     copies.forEach((copy, index) => {
       copy.categories = template.categories;
+      copy._categoryOrder = template._categoryOrder;
       copy.codes = template.codes;
       copy.centroidsByLayout = template.centroidsByLayout;
       copy._normalizedLayouts = template._normalizedLayouts;
@@ -548,11 +497,7 @@ export class FieldOverlayInternalMethods {
       if (palette === null) delete copy.palette;
       else copy.palette = palette;
       copy.loaded = true;
-      const state = carried[index];
-      if (state !== null) {
-        copy._categoryColors = state.colors;
-        copy._categoryVisible = state.visible;
-      }
+      takeCategoryState(copy, carried[index]);
       delete copy._categoryCounts;
       delete copy._originalCategories;
       delete copy.outlierQuantiles;
@@ -616,10 +561,17 @@ export class FieldOverlayInternalMethods {
     }
   }
 
-  /** @this {import('../../core/data-state.js').DataState} */
-  _injectUserDefinedFieldsForSource(source) {
+  /**
+   * Give a view the user-defined fields its field list lacks, and their
+   * deletion to the ones it holds.
+   *
+   * @this {import('../../core/data-state.js').DataState}
+   * @param {'obs'|'var'} source
+   * @param {{obsData: object|null, varData: object|null}} [view] - The focused view, or another's context
+   */
+  _injectUserDefinedFieldsForSource(source, view = this) {
     requireSource(source);
-    const fields = requireInventory(this, source, { nullable: true });
+    const fields = requireInventory(view, source, { nullable: true });
     if (fields === null) return;
     requireMethod(
       this._userDefinedFields,
@@ -628,9 +580,8 @@ export class FieldOverlayInternalMethods {
     );
 
     const existingIds = new Map();
-    for (let fieldIndex = 0; fieldIndex < fields.length; fieldIndex++) {
+    for (let fieldIndex = datasetFieldCount(fields); fieldIndex < fields.length; fieldIndex++) {
       const field = fields[fieldIndex];
-      if (field._isUserDefined !== true) continue;
       const fieldId = requireIdentifier(
         field._userDefinedId,
         `Injected ${source} field ${fieldIndex} id`
@@ -692,6 +643,7 @@ export class FieldOverlayInternalMethods {
             copy.codes = template.codes;
             copy.values = template.values;
             copy.categories = template.categories;
+            copy._categoryOrder = template._categoryOrder;
             copy.centroidsByLayout = template.centroidsByLayout;
             copy._normalizedLayouts = template._normalizedLayouts;
             copy.loaded = template.loaded;
@@ -700,13 +652,7 @@ export class FieldOverlayInternalMethods {
         continue;
       }
 
-      const clone = { ...template, _loadingPromise: null };
-      delete clone._categoryColors;
-      delete clone._categoryVisible;
-      delete clone._continuousStats;
-      delete clone._continuousFilter;
-      delete clone._continuousColorRange;
-      delete clone._categoryCounts;
+      const clone = openingCopyOf(template);
       fields.push(clone);
       existingIds.set(templateId, clone);
     }
@@ -897,12 +843,12 @@ export class FieldOverlayInternalMethods {
       if (group.type === 'category') {
         const categoryName = field.categories[group.categoryIndex];
         group.categoryName = categoryName;
-        group.label = `${field.key}: ${categoryName}`;
+        group.label = `${field.key}: ${categoryDisplayName(categoryName)}`.trim();
       } else {
         group.label = (
           `${field.key}: ${formatRangeValue(group.rangeMin)}`
           + ` – ${formatRangeValue(group.rangeMax)}`
-        );
+        ).trim();
       }
     }
     this._notifyHighlightChange();

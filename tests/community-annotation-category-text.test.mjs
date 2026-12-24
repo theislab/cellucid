@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { annotationCategories, annotationKeyable, keyFieldCategories } from '../assets/js/app/community-annotations/field-names.js';
+import { annotationCategories, annotationKeyable, keyFieldCategories, unvotableNameReason } from '../assets/js/app/community-annotations/field-names.js';
 import { CommunityAnnotationSession } from '../assets/js/app/community-annotations/session.js';
 
 test('categories are keyed by their text: numbers and booleans as the legend shows them', () => {
@@ -43,4 +43,15 @@ test('a field is opened to the session as the repository keys it, and only when 
     assert.equal(keyFieldCategories(session, { key: 'f', categories }), null, JSON.stringify(categories));
   }
   assert.equal(session.toBucketKey('f', 0), null, 'the session holds no category of f');
+});
+
+test('a field whose name has a space at an end is asked for as any other and open to no voting; opening it is refused', () => {
+  const session = new CommunityAnnotationSession();
+  const field = { key: 'Cell type ', categories: ['a', 'b'] };
+  assert.equal(session.isFieldAnnotated('Cell type '), false);
+  assert.equal(session.isFieldClosed('Cell type '), false);
+  assert.equal(keyFieldCategories(session, field), null);
+  assert.notEqual(unvotableNameReason('Cell type '), null);
+  assert.equal(unvotableNameReason('Cell type'), null);
+  assert.throws(() => session.setFieldAnnotated('Cell type ', true));
 });

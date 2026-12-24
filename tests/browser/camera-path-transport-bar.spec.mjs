@@ -1,5 +1,6 @@
 import { expect, test } from './helpers/test.mjs';
 import { whenActionsShown } from './helpers/dataset-ready.mjs';
+import { tabKey } from './helpers/dialog-keys.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
@@ -56,7 +57,7 @@ async function openCameraPathWithTwoKeyframes(page) {
 
 // One opening. The first step saves one keyframe, the second adds the one that makes a path;
 // the kept view of the last step comes after everything that reads a single view.
-test('navigation and Camera Path: the Navigation panel and Go to, the transport bar as a bounded strip, keyframes edited by keyboard, and the bar clear of the view title chips', async ({ page }) => {
+test('navigation and Camera Path: the Navigation panel and Go to, the transport bar as a bounded strip, keyframes edited by keyboard, and the bar clear of the view title chips', async ({ page, browserName }) => {
   const productErrors = observeProductErrors(page);
   await page.goto(PREPARED_DATASET_URL, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
@@ -125,6 +126,11 @@ test('navigation and Camera Path: the Navigation panel and Go to, the transport 
     await expect(page.locator('.cinematic-transport-bar')).toHaveClass(/visible/);
     // Ready and stopped, it says the path's length (never "0:00 / 0:00" before it is played).
     await expect(page.locator('.cinematic-time-readout')).toHaveText(/^0:00 \/ (?!0:00$)\d+:\d\d$/);
+    await expect(page.locator('.cinematic-timeline-scrubber')).toHaveAttribute('aria-valuetext', /^0:00 \/ (?!0:00$)\d+:\d\d$/);
+    // Each row's buttons name its keyframe, so no two of the list sound alike.
+    const names = await page.locator('.cinematic-keyframe-item button').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label')));
+    expect(names).toHaveLength(10);
+    expect(new Set(names).size).toBe(names.length);
 
     const layout = await page.evaluate(() => {
       const bar = document.querySelector('.cinematic-transport-bar');
@@ -204,6 +210,25 @@ test('navigation and Camera Path: the Navigation panel and Go to, the transport 
     await page.locator('.cinematic-duration-input[data-pair-index="0"]').press('Tab');
     await expect(page.locator('.cinematic-duration-input[data-pair-index="0"]'))
       .toHaveValue('1.5');
+
+    // From time to time with Tab: the box reached is selected whole, as the browser selects it, so what is typed there
+    // replaces its time, and nothing typed is lost while the time before it is taken.
+    const hold = page.locator('.cinematic-hold-input[data-hold-index="0"]');
+    const move = page.locator('.cinematic-duration-input[data-pair-index="0"]');
+    await hold.click();
+    await page.keyboard.type('2');
+    await page.keyboard.press('Tab');
+    await expect(move).toBeFocused();
+    await page.keyboard.type('4');
+    await page.keyboard.press(tabKey(browserName));
+    await whenActionsShown(page);
+    await expect(hold).toHaveValue('2');
+    await expect(move).toHaveValue('4');
+    await expect(items.nth(1).locator('.cinematic-keyframe-label')).toBeFocused();
+    await move.fill('1.5');
+    await hold.fill('');
+    await hold.press('Tab');
+    await expect(move).toHaveValue('1.5');
 
     const setAll = page.locator('#cinematic-set-all-duration');
     await setAll.fill('0');

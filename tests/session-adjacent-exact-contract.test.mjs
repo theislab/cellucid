@@ -40,6 +40,7 @@ import { createDomainRegistry } from '../assets/js/app/actions/domains.js';
 import { installStateDomains } from '../assets/js/app/state/domains/index.js';
 import { createActiveFieldDomain } from '../assets/js/app/state/domains/active-field.js';
 import { createFiltersDomain } from '../assets/js/app/state/domains/filters.js';
+import { groupsHeld } from '../assets/js/app/state/domains/cell-positions.js';
 import { createFieldOverlaysDomain } from '../assets/js/app/state/domains/field-overlays.js';
 import { createCameraPathDomain } from '../assets/js/app/state/domains/camera-path.js';
 import { createHighlightsDomain } from '../assets/js/app/state/domains/highlights.js';
@@ -154,6 +155,7 @@ function userCategoryField(id, key, values = Uint8Array.of(0, 1, 0)) {
     operation: null,
     categories: ['A', 'B'],
     codes: { cells: null, values },
+    groups: groupsHeld(values.length, { cells: null, values }, 2),
     sourcePages: [],
     overlapStrategy: 'first',
     overlapLabel: null,
@@ -165,11 +167,11 @@ function userCategoryField(id, key, values = Uint8Array.of(0, 1, 0)) {
 
 test('integer codecs reject coercion, overflow, non-canonical bytes and bad offsets', () => {
   for (const invalid of ['1', -1, 1.5, Number.NaN, 2 ** 53]) {
-    assert.throws(() => uvarintLength(invalid), /integer|safe|value/i);
-    assert.throws(() => writeUvarint(new Uint8Array(10), 0, invalid), /integer|safe|value/i);
+    assert.throws(() => uvarintLength(invalid), { code: 'varint-value' });
+    assert.throws(() => writeUvarint(new Uint8Array(10), 0, invalid), { code: 'varint-value' });
   }
   for (const invalid of ['1', -1, 1.5, 2 ** 32]) {
-    assert.throws(() => u32ToBytesLE(invalid), /u32|integer/i);
+    assert.throws(() => u32ToBytesLE(invalid), { code: 'bundle-u32' });
   }
   for (const value of [0, 1, 127, 128, 16383, 16384, 2 ** 31, 2 ** 32 + 5, 2 ** 53 - 1]) {
     const bytes = encodeUvarints([value]);
@@ -178,11 +180,11 @@ test('integer codecs reject coercion, overflow, non-canonical bytes and bad offs
   }
   assert.throws(
     () => decodeUvarint(new Uint8Array([0x80, 0x00])),
-    /canonical/i,
+    { code: 'varint-non-canonical' },
   );
   assert.throws(
     () => decodeUvarint(new Uint8Array([0x00]), -1),
-    /offset/i,
+    { code: 'varint-offset' },
   );
 });
 
@@ -204,24 +206,24 @@ test('cell sets round-trip in every encoding and the writer keeps the smallest',
   }
   // Unsorted input is sorted once; duplicates and out-of-range cells are refused.
   assert.deepEqual(await decode(encodeCellSet([999, 3, 500], { cellCount })), sparse);
-  assert.throws(() => encodeCellSet([3, 3], { cellCount }), /duplicates/i);
-  assert.throws(() => encodeCellSet([cellCount], { cellCount }), /exceeds/i);
-  assert.throws(() => encodeCellSet([2 ** 32], { cellCount }), /32-bit/i);
+  assert.throws(() => encodeCellSet([3, 3], { cellCount }), { code: 'cell-set-duplicate' });
+  assert.throws(() => encodeCellSet([cellCount], { cellCount }), { code: 'cell-set-index-range' });
+  assert.throws(() => encodeCellSet([2 ** 32], { cellCount }), { code: 'cell-set-index' });
 
   // Trailing bytes, bits past the cell count, and an unknown encoding.
   const delta = encodeCellSet(sparse, { cellCount });
   const withTrailing = new Uint8Array(delta.byteLength + 1);
   withTrailing.set(delta);
-  await assert.rejects(decode(withTrailing), /trailing/i);
+  await assert.rejects(decode(withTrailing), { code: 'cell-set-trailing-bytes' });
   const bitset = encodeCellSet(dense, { cellCount });
   const pastEnd = bitset.slice();
   pastEnd[pastEnd.byteLength - 1] |= 0x80;
-  await assert.rejects(decodeCellSet(pastEnd, { cellCount: 999, signal: null }), /wrong length|past/i);
-  await assert.rejects(decode(Uint8Array.from([9, 0])), /encoding 9/);
+  await assert.rejects(decodeCellSet(pastEnd, { cellCount: 999, signal: null }), { code: 'cell-set-bitset-past-end' });
+  await assert.rejects(decode(Uint8Array.from([9, 0])), { code: 'cell-set-encoding' });
   // Nothing writes a set relative to another (the former encodings 3 and 4): they are refused as unknown.
-  for (const encoding of [3, 4]) await assert.rejects(decode(Uint8Array.from([encoding, 1, 0, 0, 0, 0])), new RegExp(`encoding ${encoding} is not one`));
+  for (const encoding of [3, 4]) await assert.rejects(decode(Uint8Array.from([encoding, 1, 0, 0, 0, 0])), { code: 'cell-set-encoding' });
   // Runs that overlap or touch are not canonical.
-  await assert.rejects(decode(Uint8Array.from([CELL_SET_RUNS, 2, 0, 2, 0, 2])), /separated/i);
+  await assert.rejects(decode(Uint8Array.from([CELL_SET_RUNS, 2, 0, 2, 0, 2])), { code: 'cell-set-runs' });
 });
 
 test('stored value keys named like prototype members join as own keys', async () => {
@@ -255,7 +257,7 @@ test('bundle framing rejects chunk-count mismatches and trailing bytes', async (
   };
   assert.throws(
     () => writeBundle({ manifest, chunks: [] }),
-    /chunk count/i,
+    { code: 'bundle-chunk-count' },
   );
 
   const blob = writeBundle({
@@ -275,7 +277,7 @@ test('bundle framing rejects chunk-count mismatches and trailing bytes', async (
         // Consume the public iterator completely.
       }
     },
-    /trailing/i,
+    { code: 'bundle-trailing-bytes' },
   );
 });
 
@@ -323,7 +325,9 @@ test('dataset fingerprints are complete exact identities, never partial matches'
       getViewDimensionLevel: () => 3,
       pointCount: 3,
       ...fingerprintOwners(positionsArray),
-      varData: { fields: [{}, {}] },
+      // The genes are counted by the file's metadata: their list is read after the first picture.
+      describeMappingVarCount: () => 2,
+      varData: { fields: [] },
     },
   });
   assert.deepEqual(fingerprint, {
@@ -342,31 +346,23 @@ test('dataset fingerprints are complete exact identities, never partial matches'
   });
   assert.equal(datasetFingerprintMatches(fingerprint, { ...fingerprint }), true);
 
-  for (const incomplete of [
-    { datasetId: 'dataset-a' },
-    { ...fingerprint, sourceType: 'local-user' },
-    { ...fingerprint, cellCount: '3' },
-    { ...fingerprint, legacyDatasetName: 'A' },
-    { ...fingerprint, cellOrder: { ...fingerprint.cellOrder, digest: undefined } },
-    { ...fingerprint, cellOrder: { ...fingerprint.cellOrder, dimension: 4 } },
-    { ...fingerprint, cellOrder: { ...fingerprint.cellOrder, digest: 'NOTHEX0123456789' } },
-    { ...fingerprint, cellOrder: { dimension: 3, digest: fingerprint.cellOrder.digest } },
-    {
-      ...fingerprint,
-      cellOrder: { ...fingerprint.cellOrder, embedding: { key: 'X_umap', columns: null } },
-    },
-    {
-      ...fingerprint,
-      cellOrder: { ...fingerprint.cellOrder, embedding: { key: 'X_umap', columns: [0, 1] } },
-    },
-    { ...fingerprint, dataMapping: { ...IN_MEMORY_3D_MAPPING, kind: 'export' } },
-    { ...fingerprint, dataMapping: { ...IN_MEMORY_3D_MAPPING, dimension: 3 } },
-    { ...fingerprint, dataMapping: null },
+  const { cellOrder } = fingerprint;
+  for (const [code, incomplete, keys = {}] of [
+    ['record-keys', { datasetId: 'dataset-a' }, { missingKeys: ['cellCount', 'cellOrder', 'dataMapping', 'name', 'varCount'] }],
+    ['record-keys', { ...fingerprint, sourceType: 'local-user' }, { unexpectedKeys: ['sourceType'] }],
+    ['session-safe-integer', { ...fingerprint, cellCount: '3' }],
+    ['record-keys', { ...fingerprint, legacyDatasetName: 'A' }, { unexpectedKeys: ['legacyDatasetName'] }],
+    ['session-trimmed-text', { ...fingerprint, cellOrder: { ...cellOrder, digest: undefined } }],
+    ['session-safe-integer', { ...fingerprint, cellOrder: { ...cellOrder, dimension: 4 } }],
+    ['session-digest', { ...fingerprint, cellOrder: { ...cellOrder, digest: 'NOTHEX0123456789' } }],
+    ['record-keys', { ...fingerprint, cellOrder: { dimension: 3, digest: cellOrder.digest } }, { missingKeys: ['embedding'] }],
+    ['session-embedding', { ...fingerprint, cellOrder: { ...cellOrder, embedding: { key: 'X_umap', columns: null } } }],
+    ['session-embedding', { ...fingerprint, cellOrder: { ...cellOrder, embedding: { key: 'X_umap', columns: [0, 1] } } }],
+    ['session-data-mapping', { ...fingerprint, dataMapping: { ...IN_MEMORY_3D_MAPPING, kind: 'export' } }],
+    ['session-data-mapping', { ...fingerprint, dataMapping: { ...IN_MEMORY_3D_MAPPING, dimension: 3 } }],
+    ['session-data-mapping', { ...fingerprint, dataMapping: null }],
   ]) {
-    assert.throws(
-      () => datasetFingerprintMatches(fingerprint, incomplete),
-      /fingerprint|exact|cellCount|dimension|hexadecimal|embedding|dataMapping/i,
-    );
+    assert.throws(() => datasetFingerprintMatches(fingerprint, incomplete), { code, ...keys }, JSON.stringify(incomplete));
   }
   // The name is for messages only; it is not part of the identity.
   assert.equal(
@@ -399,7 +395,7 @@ test('dataset fingerprints are complete exact identities, never partial matches'
       },
       fingerprint,
     ),
-    /must contain exactly/,
+    { code: 'record-keys' },
   );
 });
 
@@ -423,12 +419,12 @@ test('the state domains use only the owners they are given, never one found in t
         getDockable: () => null,
         openCells: {},
       }),
-      /sidebar/i,
+      { code: 'state-domains-owner' },
     );
     // The control inventory the settings and layout domains read.
     assert.throws(
       () => createUiControlSerializer({ sidebar: null }),
-      /sidebar/i,
+      { code: 'controls-sidebar-root' },
     );
   } finally {
     restoreDocument();
@@ -462,7 +458,7 @@ test('active-field restore rejects an unavailable exact field before loading or 
   const active = createActiveFieldDomain({ state, viewer, refreshUi: () => { refreshes += 1; } });
   await assert.rejects(
     active.restore({ views: [{ source: 'obs', key: 'removed' }] }),
-    /names the obs field "removed", which this dataset does not have now/,
+    { code: 'named-field-missing' },
   );
   assert.equal(counts.loads, 0);
   assert.equal(counts.mutations, 0);
@@ -537,7 +533,7 @@ test('filter restore resolves every field it names before any preload or batch m
         { field: { source: 'obs', key: 'removed' }, off: true },
       ]],
     }),
-    /names the obs field "removed", which this dataset does not have now/,
+    { code: 'named-field-missing' },
   );
   assert.equal(counts.loads, 0);
   assert.equal(counts.batches, 0);
@@ -657,7 +653,7 @@ test('field-overlay restore validates its lists before replacing any registry', 
       deletedFields: [],
       userFields: 'not-an-array',
     }),
-    /must list renames, deletions and user fields/,
+    { code: 'field-changes-lists' },
   );
   assert.equal(replacements, 0);
   assert.deepEqual(overlays.capture(), before);
@@ -722,7 +718,7 @@ test('camera path owner failures are public restore failures', () => {
   assert.doesNotThrow(() => none.restore(null));
   assert.throws(
     () => none.restore(path),
-    /Camera Path is not available on this page/,
+    { code: 'camera-path-unavailable' },
   );
 });
 
@@ -769,7 +765,7 @@ test('highlight restore rejects an active page it does not hold before replacing
         groups: [],
       }],
     }),
-    /The highlight page shown, "missing-id", is not among the pages to restore/,
+    { code: 'highlights-shown-page' },
   );
   assert.equal(state.highlightPages, initialPages);
   assert.equal(state.activePageId, initialActive);
@@ -803,6 +799,7 @@ test('highlight constructors publish explicit enabled state and the highlights v
   owner._highlightIdCounter = 0;
   owner.getCellIndicesForCategory = () => Uint32Array.from([0, 2]);
   owner.getCellIndicesForRange = () => Uint32Array.from([1]);
+  owner.cellsKnownInColumn = () => null;
   owner._recomputeHighlightArray = () => {};
   owner._notifyHighlightChange = () => {};
 
@@ -887,7 +884,7 @@ test('user-defined codes that do not fit the open cells are refused before the f
   mismatched.userFields[0].codes = { cells: null, values: Uint8Array.of(0, 1) };
   await assert.rejects(
     overlays.restore(mismatched),
-    /A column of 2 values does not fit the 3 cells of this dataset/,
+    { code: 'cells-column-length' },
   );
   assert.strictEqual(template.codes, codes);
   assert.ok(sameValue(overlays.capture(), before));
@@ -947,7 +944,7 @@ test('views restore refuses a value that does not list its views before changing
   ]) {
     await assert.rejects(
       views.restore(malformed),
-      /must list the live view and each kept view/,
+      { code: 'views-to-restore-list' },
     );
   }
   assert.deepEqual(calls, []);

@@ -55,6 +55,7 @@ test('grid PNG and Hybrid SVG own per-pane scientific adornments, and both draw 
       cameraDistance: 3,
       // The sprite cap (rendering/point-sprite.js).
       pointSizeMax: 160,
+      pixelRatio: 1,
       cameraPosition: [0, 0, 3],
       far: 100,
       fogColor: Float32Array.from([1, 1, 1]),
@@ -70,6 +71,7 @@ test('grid PNG and Hybrid SVG own per-pane scientific adornments, and both draw 
       pointSize: 4,
       projectionMatrix: new Float32Array(identity),
       shaderQuality: 'full',
+      highlightTint: 0,
       ink: null,
       sizeAttenuation: 1,
       // The camera at (0, 0, 3) looking at the orbit target, the origin.
@@ -81,6 +83,7 @@ test('grid PNG and Hybrid SVG own per-pane scientific adornments, and both draw 
       ]),
       viewportHeight: 240,
       viewportWidth: 320,
+      coveredLeft: 0,
     });
     const categoryLegend = () => ({
       kind: 'category',
@@ -90,6 +93,7 @@ test('grid PNG and Hybrid SVG own per-pane scientific adornments, and both draw 
         [0, 1, 0],
       ],
       visible: [true, true],
+      order: [0, 1],
       picker: [
         [1, 0, 0],
         [0, 1, 0],
@@ -112,7 +116,7 @@ test('grid PNG and Hybrid SVG own per-pane scientific adornments, and both draw 
       data: {
         centroidColors: null,
         centroidFlags: { labels: false, points: false },
-        centroidLabelTexts: [],
+        centroidLabelTexts: [], centroidLabelCells: [],
         centroidPositions: null,
         colors: Uint8Array.from([255, 0, 0, 255]),
         pointCount: 1,
@@ -121,12 +125,16 @@ test('grid PNG and Hybrid SVG own per-pane scientific adornments, and both draw 
         // No vector field or PAGA graph drawn over the cells.
         vectorField: null,
         paga: null,
+        edges: null,
+        smoke: null,
+        tissueImages: null,
       },
       id,
       label,
       name,
       renderState: renderState(),
       scientificState: {
+        embedding: { name: 'UMAP', components: ['UMAP 1', 'UMAP 2', 'UMAP 3'].slice(0, dimension) },
         datasetGeneration: 7,
         dimensionLevel: dimension,
         fieldKey: 'cluster',
@@ -134,14 +142,13 @@ test('grid PNG and Hybrid SVG own per-pane scientific adornments, and both draw 
         filters: [],
         geometryGeneration: 11,
         legendModel,
-        lodMembership: null,
         drawOrder: null,
-        lodSizeMultiplier: 1,
-        pointLayers: { readScale: 1, readEveryLevel: true },
+        readScale: 1,
         normTransform: {
           center: [0, 0, 0],
           scale: 1,
         },
+        micrometerLength: null,
       },
     });
     const makePayload = ({
@@ -188,6 +195,9 @@ test('grid PNG and Hybrid SVG own per-pane scientific adornments, and both draw 
             name: view.name,
             vectorField: view.data.vectorField,
             paga: view.data.paga,
+            edges: null,
+            smoke: false,
+            tissueImage: null,
           })),
         },
         options: {
@@ -209,6 +219,7 @@ test('grid PNG and Hybrid SVG own per-pane scientific adornments, and both draw 
           referenceGrid,
           selectionMutedOpacity: 0.15,
           showOrientation: true,
+          sizeOf: 'plot',
           strategy,
           tickFontSizePx: 12,
           title: '',
@@ -221,7 +232,6 @@ test('grid PNG and Hybrid SVG own per-pane scientific adornments, and both draw 
           highlightArray: null,
           pageName: null,
           totalCount: 0,
-          visibleCount: 0,
         },
         title: '',
         views,
@@ -333,12 +343,13 @@ test('grid PNG and Hybrid SVG own per-pane scientific adornments, and both draw 
   // Axes on the flat 2-D panel with cells, the orientation on the 3-D one.
   expect(equalText.filter(text => text === 'az 0°')).toHaveLength(1);
   expect(equalText.filter(text => text === 'cluster')).toHaveLength(1);
-  // Each panel's title is the one the layout measured (`panelTitle`): its name, else its label.
-  expect(equalText).toContain('A. Visible');
-  expect(equalText).toContain('B. Filtered cells');
+  // Each panel's title is the one the layout measured (`panelTitle`): its name, else its label,
+  // after the representation it shows, as a 2-D and a 3-D one differ.
+  expect(equalText).toContain('A. UMAP 2D · Visible');
+  expect(equalText).toContain('B. UMAP 3D · Filtered cells');
 
   const paneLabels = result.equalCalls.filter(call =>
-    call.text === 'A. Visible' || call.text === 'B. Filtered cells'
+    call.text === 'A. UMAP 2D · Visible' || call.text === 'B. UMAP 3D · Filtered cells'
   );
   expect(paneLabels).toHaveLength(2);
   expect(paneLabels[0].x).toBeGreaterThan(20);

@@ -1,11 +1,12 @@
 {
-  "schema": 5,
+  "schema": 6,
   "channel": {
     "path": "_cellucid/ws",
     "hello": [
       "type",
       "viewerId",
-      "viewerToken"
+      "viewerToken",
+      "schema"
     ],
     "welcome": [
       "type"
@@ -41,6 +42,10 @@
       "label": "cellucid serve",
       "language": "python"
     },
+    "cellucid-replay": {
+      "label": "cellucid replay",
+      "language": "python"
+    },
     "cellucid-mcp": {
       "label": "cellucid mcp",
       "language": "python"
@@ -55,6 +60,7 @@
     }
   },
   "protocolDocument": {
+    "schema": 6,
     "channel": "_cellucid/ws",
     "commands": [
       "action",
@@ -66,16 +72,15 @@
       "freeze",
       "load_session",
       "ping",
-      "requestSessionBundle"
-    ],
-    "binaryCommands": [
-      "action",
-      "load_session"
+      "requestSessionBundle",
+      "take_files"
     ],
     "events": [
+      "action_file",
       "action_result",
       "agent_answered",
       "agent_asking",
+      "agent_progress",
       "agent_result",
       "agent_tools",
       "click",
@@ -119,6 +124,10 @@
       "turn",
       "turnLabel"
     ],
+    "take_files": [
+      "type",
+      "requestId"
+    ],
     "agent_list": [
       "type",
       "requestId",
@@ -155,7 +164,8 @@
     "load_session": [
       "type",
       "requestId",
-      "name"
+      "name",
+      "replay"
     ]
   },
   "action": {
@@ -174,16 +184,18 @@
       "retracted": "it put back what the step just before it changed, so that step was taken out and no step was recorded.",
       "off": "done, but the History settings do not record this kind of change, so no step was recorded and Undo does not take it back.",
       "paused": "done, but the history's recording is paused, so no step was recorded and Undo does not take it back.",
-      "elsewhere": "done, but another tracker of the history was shown meanwhile, so no step was recorded.",
+      "elsewhere": "done, but another history was shown meanwhile, so no step was recorded.",
       "no-history": "done, but the dataset's history has not started yet, so no step was recorded."
     },
     "body": "binary action: each of header.arrays in order, length elements of its type, little-endian, placed in params at its path (keys and list indices ending in a key params does not hold); action_result: the outcome as UTF-8 JSON",
+    "files": "take_files, sent just before the action of its requestId: each file that action writes comes as one action_file (name: the file's name without a folder; body: its bytes) before its action_result, and the browser downloads nothing",
     "turn": "turn and turnLabel: both exact text (the turn's id; what it was asked to do), or both null"
   },
   "agent": {
     "connectionFields": [
       "id",
-      "client"
+      "client",
+      "summariesOnly"
     ],
     "connectionIdPattern": "^[A-Za-z0-9_-]{1,64}$",
     "body": "agent_tools: the MCP tools (a JSON array) as UTF-8 JSON; agent_result: the MCP tool result ({content, isError, ...}) as UTF-8 JSON; every agent_call is answered by exactly one agent_result"
@@ -193,14 +205,20 @@
       "step",
       "moved",
       "edited",
-      "tracker",
+      "history",
       "loaded"
     ],
-    "sessionLoadedTrackerFields": [
+    "sessionLoadedHistoryFields": [
       "id",
       "name"
     ],
-    "loadSession": "binary load_session: the header padded to a multiple of 4 bytes, then the .cellucid-session file; name is the file's name without a folder"
+    "loadSession": "binary load_session: the header padded to a multiple of 4 bytes, then the .cellucid-session file; name is the file's name without a folder; replay is null (its histories are loaded beside the person's) or {history, branch, mapping}: that history and branch of the file (null: its history shown, its main branch) replayed on the dataset shown, in a new history, with the names of mapping (as history.replay takes them; null: none)",
+    "sessionReplayFields": [
+      "history",
+      "branch",
+      "mapping"
+    ],
+    "sessionLoadedReport": "session_loaded report: null for a load; for a replay every step replayed and what became of it, as history.replay reports it"
   },
   "events": {
     "hover": [
@@ -240,7 +258,9 @@
       "type",
       "command",
       "requestId",
-      "reason"
+      "reason",
+      "code",
+      "kind"
     ],
     "data_mapping": [
       "type",
@@ -272,7 +292,7 @@
     "history_changed": [
       "type",
       "kind",
-      "tracker",
+      "history",
       "head",
       "step",
       "branch"
@@ -280,8 +300,14 @@
     "session_loaded": [
       "type",
       "requestId",
-      "tracker",
-      "head"
+      "history",
+      "head",
+      "report"
+    ],
+    "agent_progress": [
+      "type",
+      "requestId",
+      "message"
     ],
     "agent_asking": [
       "type",
@@ -319,7 +345,13 @@
       "type",
       "requestId",
       "step",
-      "unrecorded"
+      "unrecorded",
+      "said"
+    ],
+    "action_file": [
+      "type",
+      "requestId",
+      "name"
     ],
     "agent_tools": [
       "type",
@@ -360,10 +392,21 @@
       "visibility": [],
       "subset": [
         "digest"
+      ],
+      "names": [
+        "history",
+        "branch",
+        "step",
+        "columns",
+        "categories"
+      ],
+      "unsent": [
+        "reason"
       ]
     },
     "highlightTools": [
       "annotation",
+      "box",
       "category",
       "combined",
       "knn",
@@ -376,6 +419,10 @@
       "markers",
       "notebook",
       "user"
+    ],
+    "unsentReasons": [
+      "no-values",
+      "not-obs"
     ],
     "valueTypes": {
       "uint8": 1,
@@ -395,11 +442,154 @@
     "notebook"
   ],
   "commandErrorReasonLimit": 1000,
+  "refusalCodes": [
+    "host-action-file",
+    "host-action-handler",
+    "host-action-handler-twice",
+    "host-action-unrecorded",
+    "host-action-unrecorded-step",
+    "host-agent-handler",
+    "host-agent-handler-twice",
+    "host-cell-identity-provider",
+    "host-channel-end-callback",
+    "host-channel-path",
+    "host-channel-reopen-callback",
+    "host-click-button",
+    "host-click-modifiers",
+    "host-color-by-cells",
+    "host-color-by-pair",
+    "host-color-by-source",
+    "host-color-by-symbol",
+    "host-command-failure-type",
+    "host-command-unknown",
+    "host-config-keys",
+    "host-config-server-url",
+    "host-config-text",
+    "host-data-mapping-origin",
+    "host-dataset-listing",
+    "host-event-type",
+    "host-fetch-response",
+    "host-health-format",
+    "host-health-status",
+    "host-health-type",
+    "host-hover-position",
+    "host-info-health",
+    "host-info-runtime",
+    "host-integer",
+    "host-integer-or-null",
+    "host-json-cycle",
+    "host-json-hole",
+    "host-json-number",
+    "host-json-object",
+    "host-json-value",
+    "host-list",
+    "host-list-repeat",
+    "host-message-callback",
+    "host-other-release",
+    "host-ready-dimensions",
+    "host-result-removal-epoch",
+    "host-result-removal-kind",
+    "host-results-epoch",
+    "host-results-items",
+    "host-results-other-dataset",
+    "host-session-bundle",
+    "host-session-load-handler",
+    "host-session-load-handler-twice",
+    "host-shown-dataset",
+    "host-shown-dataset-provider",
+    "host-text",
+    "protocol-action-params",
+    "protocol-action-request-id",
+    "protocol-action-turn",
+    "protocol-action-turn-label",
+    "protocol-action-turn-pair",
+    "protocol-action-type",
+    "protocol-action-typed-array",
+    "protocol-agent-allowed",
+    "protocol-agent-args",
+    "protocol-agent-command",
+    "protocol-agent-connection",
+    "protocol-agent-connection-client",
+    "protocol-agent-connection-id",
+    "protocol-agent-connection-summaries",
+    "protocol-agent-name",
+    "protocol-agent-request-id",
+    "protocol-agent-tool",
+    "protocol-array-path",
+    "protocol-array-path-form",
+    "protocol-array-path-nowhere",
+    "protocol-array-path-taken",
+    "protocol-binary-array",
+    "protocol-binary-array-length",
+    "protocol-binary-array-type",
+    "protocol-binary-arrays",
+    "protocol-binary-body-length",
+    "protocol-binary-command",
+    "protocol-binary-command-header",
+    "protocol-categorical-codes",
+    "protocol-categorical-colors",
+    "protocol-categorical-key",
+    "protocol-category-code",
+    "protocol-category-count",
+    "protocol-cells-empty",
+    "protocol-cells-order",
+    "protocol-cells-range",
+    "protocol-cells-type",
+    "protocol-continuous-key",
+    "protocol-continuous-values",
+    "protocol-event-header",
+    "protocol-frame-body",
+    "protocol-frame-bytes",
+    "protocol-frame-header-json",
+    "protocol-frame-header-length",
+    "protocol-frame-short",
+    "protocol-gene-set-cells",
+    "protocol-gene-set-name",
+    "protocol-gene-set-symbols",
+    "protocol-highlight-cells",
+    "protocol-highlight-color",
+    "protocol-highlight-label",
+    "protocol-highlight-page",
+    "protocol-history-changed",
+    "protocol-history-changed-id",
+    "protocol-history-changed-kind",
+    "protocol-host-runtime",
+    "protocol-json",
+    "protocol-json-number",
+    "protocol-names-result",
+    "protocol-result-cells",
+    "protocol-result-epoch",
+    "protocol-result-header",
+    "protocol-result-id",
+    "protocol-result-kind",
+    "protocol-result-meta",
+    "protocol-result-n-obs",
+    "protocol-result-origin",
+    "protocol-result-revision",
+    "protocol-result-values",
+    "protocol-session-body",
+    "protocol-session-name",
+    "protocol-session-replay",
+    "protocol-session-request-id",
+    "protocol-subset-digest",
+    "protocol-subset-result",
+    "protocol-text-list",
+    "protocol-text-list-entry",
+    "protocol-text-list-repeat",
+    "protocol-unsent-result",
+    "protocol-value-type",
+    "protocol-values-count",
+    "protocol-values-finite",
+    "protocol-visibility-result",
+    "record-keys",
+    "record-type"
+  ],
   "examples": {
     "hello": {
       "type": "hello",
       "viewerId": "0123456789abcdef",
-      "viewerToken": "0123456789abcdef0123456789abcdef"
+      "viewerToken": "0123456789abcdef0123456789abcdef",
+      "schema": 6
     },
     "welcome": {
       "type": "welcome"
@@ -477,11 +667,26 @@
         "turnLabel": null
       },
       {
+        "type": "take_files",
+        "requestId": "r17"
+      },
+      {
+        "type": "action",
+        "requestId": "r17",
+        "action": "cells.export",
+        "params": {
+          "format": "csv"
+        },
+        "turn": null,
+        "turnLabel": null
+      },
+      {
         "type": "agent_list",
         "requestId": "a1",
         "connection": {
           "id": "local-3f9c2a7d",
-          "client": "claude-code"
+          "client": "claude-code",
+          "summariesOnly": false
         }
       },
       {
@@ -497,7 +702,8 @@
         "agent": "Claude Code",
         "connection": {
           "id": "local-3f9c2a7d",
-          "client": "claude-code"
+          "client": "claude-code",
+          "summariesOnly": false
         }
       },
       {
@@ -508,7 +714,8 @@
         "agent": "Cursor",
         "connection": {
           "id": "local-77e0b1c4",
-          "client": null
+          "client": null,
+          "summariesOnly": true
         }
       },
       {
@@ -809,10 +1016,34 @@
         "header": {
           "type": "load_session",
           "requestId": "r15",
-          "name": "T cell analysis.cellucid-session"
+          "name": "T cell analysis.cellucid-session",
+          "replay": null
         },
-        "bodyText": "CELLUCID_SESSION/4\n",
-        "hex": "540000007b2274797065223a226c6f61645f73657373696f6e222c22726571756573744964223a22723135222c226e616d65223a22542063656c6c20616e616c797369732e63656c6c756369642d73657373696f6e227d2043454c4c554349445f53455353494f4e2f340a"
+        "bodyText": "CELLUCID_SESSION/5\n",
+        "hex": "640000007b2274797065223a226c6f61645f73657373696f6e222c22726571756573744964223a22723135222c226e616d65223a22542063656c6c20616e616c797369732e63656c6c756369642d73657373696f6e222c227265706c6179223a6e756c6c7d20202043454c4c554349445f53455353494f4e2f350a"
+      },
+      {
+        "header": {
+          "type": "load_session",
+          "requestId": "r16",
+          "name": "T cell analysis.cellucid-session",
+          "replay": {
+            "history": null,
+            "branch": "Main",
+            "mapping": {
+              "fields": [
+                {
+                  "from": "cell_type",
+                  "to": "celltype"
+                }
+              ],
+              "categories": [],
+              "genes": []
+            }
+          }
+        },
+        "bodyText": "CELLUCID_SESSION/5\n",
+        "hex": "d40000007b2274797065223a226c6f61645f73657373696f6e222c22726571756573744964223a22723136222c226e616d65223a22542063656c6c20616e616c797369732e63656c6c756369642d73657373696f6e222c227265706c6179223a7b22686973746f7279223a6e756c6c2c226272616e6368223a224d61696e222c226d617070696e67223a7b226669656c6473223a5b7b2266726f6d223a2263656c6c5f74797065222c22746f223a2263656c6c74797065227d5d2c2263617465676f72696573223a5b5d2c2267656e6573223a5b5d7d7d7d43454c4c554349445f53455353494f4e2f350a"
       }
     ],
     "events": [
@@ -868,13 +1099,25 @@
         "type": "command_error",
         "command": "action",
         "requestId": "r4",
-        "reason": "There is no field \"cell_typ\" in obs; did you mean cell_type?"
+        "reason": "There is no field \"cell_typ\" in obs; did you mean cell_type?",
+        "code": "no-such-field",
+        "kind": "no-target"
+      },
+      {
+        "type": "command_error",
+        "command": "action",
+        "requestId": "r5",
+        "reason": "An action command names its action by its dotted type, such as \"color.by\"",
+        "code": "protocol-action-type",
+        "kind": null
       },
       {
         "type": "command_error",
         "command": "freeze",
         "requestId": null,
-        "reason": "The viewer has no dataset open."
+        "reason": "The viewer has no dataset open.",
+        "code": null,
+        "kind": null
       },
       {
         "type": "data_mapping",
@@ -915,6 +1158,13 @@
       {
         "type": "color_by",
         "field": "cell_type",
+        "source": "obs",
+        "symbol": null,
+        "cells_read": null
+      },
+      {
+        "type": "color_by",
+        "field": "Cell type ",
         "source": "obs",
         "symbol": null,
         "cells_read": null
@@ -1004,7 +1254,7 @@
       {
         "type": "history_changed",
         "kind": "step",
-        "tracker": "t-0b7c6f0e-3c1a-4a52-9d1e-5f2b8c4a7e10",
+        "history": "t-0b7c6f0e-3c1a-4a52-9d1e-5f2b8c4a7e10",
         "head": "s4",
         "step": "s4",
         "branch": "b0"
@@ -1012,7 +1262,7 @@
       {
         "type": "history_changed",
         "kind": "moved",
-        "tracker": "t-0b7c6f0e-3c1a-4a52-9d1e-5f2b8c4a7e10",
+        "history": "t-0b7c6f0e-3c1a-4a52-9d1e-5f2b8c4a7e10",
         "head": "s2",
         "step": null,
         "branch": "b0"
@@ -1020,15 +1270,15 @@
       {
         "type": "history_changed",
         "kind": "edited",
-        "tracker": "t-0b7c6f0e-3c1a-4a52-9d1e-5f2b8c4a7e10",
+        "history": "t-0b7c6f0e-3c1a-4a52-9d1e-5f2b8c4a7e10",
         "head": "s2",
         "step": null,
         "branch": "b1"
       },
       {
         "type": "history_changed",
-        "kind": "tracker",
-        "tracker": "t-5d0e1c2b-7a4f-4e8b-9c3d-2f1a0b9c8d7e",
+        "kind": "history",
+        "history": "t-5d0e1c2b-7a4f-4e8b-9c3d-2f1a0b9c8d7e",
         "head": "s0",
         "step": null,
         "branch": null
@@ -1036,7 +1286,7 @@
       {
         "type": "history_changed",
         "kind": "loaded",
-        "tracker": "t-5d0e1c2b-7a4f-4e8b-9c3d-2f1a0b9c8d7e",
+        "history": "t-5d0e1c2b-7a4f-4e8b-9c3d-2f1a0b9c8d7e",
         "head": "s9",
         "step": null,
         "branch": "b2"
@@ -1044,11 +1294,50 @@
       {
         "type": "session_loaded",
         "requestId": "r15",
-        "tracker": {
+        "history": {
           "id": "t-5d0e1c2b-7a4f-4e8b-9c3d-2f1a0b9c8d7e",
           "name": "T cell analysis"
         },
-        "head": "s9"
+        "head": "s9",
+        "report": null
+      },
+      {
+        "type": "session_loaded",
+        "requestId": "r16",
+        "history": {
+          "id": "t-5d0e1c2b-7a4f-4e8b-9c3d-2f1a0b9c8d7e",
+          "name": "Replay of T cell analysis"
+        },
+        "head": "s1",
+        "report": [
+          {
+            "source": "s1",
+            "label": "Colored by \"cell_type\"",
+            "outcome": "applied",
+            "step": "s1",
+            "reason": null,
+            "missing": null,
+            "note": null
+          },
+          {
+            "source": "s2",
+            "label": "Colored by the gene CD3E",
+            "outcome": "unmatched",
+            "step": "s2",
+            "reason": "There is no gene \"CD3E\" in this dataset.",
+            "missing": {
+              "kind": "gene",
+              "name": "CD3E",
+              "field": null
+            },
+            "note": null
+          }
+        ]
+      },
+      {
+        "type": "agent_progress",
+        "requestId": "a3",
+        "message": "Marker genes: Reading genes, 34% · 12.0 MB/s · ~2 min left"
       },
       {
         "type": "agent_asking",
@@ -1085,16 +1374,26 @@
       },
       {
         "header": {
+          "type": "action_file",
+          "requestId": "r17",
+          "name": "Páncreas cells.csv"
+        },
+        "bodyText": "cell,cell_type\nAAAC-1,beta\n",
+        "hex": "450000007b2274797065223a22616374696f6e5f66696c65222c22726571756573744964223a22723137222c226e616d65223a2250c3a16e63726561732063656c6c732e637376227d63656c6c2c63656c6c5f747970650a414141432d312c626574610a"
+      },
+      {
+        "header": {
           "type": "action_result",
           "requestId": "r4",
           "step": {
             "id": "s3",
             "label": "Colored by cell_type"
           },
-          "unrecorded": null
+          "unrecorded": null,
+          "said": []
         },
         "outcome": null,
-        "hex": "6d0000007b2274797065223a22616374696f6e5f726573756c74222c22726571756573744964223a227234222c2273746570223a7b226964223a227333222c226c6162656c223a22436f6c6f7265642062792063656c6c5f74797065227d2c22756e7265636f72646564223a6e756c6c7d6e756c6c"
+        "hex": "770000007b2274797065223a22616374696f6e5f726573756c74222c22726571756573744964223a227234222c2273746570223a7b226964223a227333222c226c6162656c223a22436f6c6f7265642062792063656c6c5f74797065227d2c22756e7265636f72646564223a6e756c6c2c2273616964223a5b5d7d6e756c6c"
       },
       {
         "header": {
@@ -1104,21 +1403,23 @@
             "id": "s4",
             "label": "Added the categorical column leiden"
           },
-          "unrecorded": null
+          "unrecorded": null,
+          "said": []
         },
         "outcome": {
           "name": "leiden",
           "kind": "categorical",
           "id": "user_cat_1"
         },
-        "hex": "7d0000007b2274797065223a22616374696f6e5f726573756c74222c22726571756573744964223a22723131222c2273746570223a7b226964223a227334222c226c6162656c223a224164646564207468652063617465676f726963616c20636f6c756d6e206c656964656e227d2c22756e7265636f72646564223a6e756c6c7d7b226e616d65223a226c656964656e222c226b696e64223a2263617465676f726963616c222c226964223a22757365725f6361745f31227d"
+        "hex": "870000007b2274797065223a22616374696f6e5f726573756c74222c22726571756573744964223a22723131222c2273746570223a7b226964223a227334222c226c6162656c223a224164646564207468652063617465676f726963616c20636f6c756d6e206c656964656e227d2c22756e7265636f72646564223a6e756c6c2c2273616964223a5b5d7d7b226e616d65223a226c656964656e222c226b696e64223a2263617465676f726963616c222c226964223a22757365725f6361745f31227d"
       },
       {
         "header": {
           "type": "action_result",
           "requestId": "r5",
           "step": null,
-          "unrecorded": null
+          "unrecorded": null,
+          "said": []
         },
         "outcome": {
           "head": "s4",
@@ -1130,19 +1431,36 @@
           ],
           "note": "Ünïcode — kept as UTF-8"
         },
-        "hex": "470000007b2274797065223a22616374696f6e5f726573756c74222c22726571756573744964223a227235222c2273746570223a6e756c6c2c22756e7265636f72646564223a6e756c6c7d7b2268656164223a227334222c227374657073223a5b7b226964223a227330222c226c6162656c223a224f70656e6564204578616d706c65227d5d2c226e6f7465223a22c39c6ec3af636f646520e28094206b657074206173205554462d38227d"
+        "hex": "510000007b2274797065223a22616374696f6e5f726573756c74222c22726571756573744964223a227235222c2273746570223a6e756c6c2c22756e7265636f72646564223a6e756c6c2c2273616964223a5b5d7d7b2268656164223a227334222c227374657073223a5b7b226964223a227330222c226c6162656c223a224f70656e6564204578616d706c65227d5d2c226e6f7465223a22c39c6ec3af636f646520e28094206b657074206173205554462d38227d"
       },
       {
         "header": {
           "type": "action_result",
           "requestId": "r16",
           "step": null,
-          "unrecorded": "unchanged"
+          "unrecorded": "unchanged",
+          "said": []
         },
         "outcome": {
           "field": "cell_type"
         },
-        "hex": "4f0000007b2274797065223a22616374696f6e5f726573756c74222c22726571756573744964223a22723136222c2273746570223a6e756c6c2c22756e7265636f72646564223a22756e6368616e676564227d7b226669656c64223a2263656c6c5f74797065227d"
+        "hex": "590000007b2274797065223a22616374696f6e5f726573756c74222c22726571756573744964223a22723136222c2273746570223a6e756c6c2c22756e7265636f72646564223a22756e6368616e676564222c2273616964223a5b5d7d7b226669656c64223a2263656c6c5f74797065227d"
+      },
+      {
+        "header": {
+          "type": "action_result",
+          "requestId": "r17",
+          "step": {
+            "id": "s5",
+            "label": "Colored by PDCD1"
+          },
+          "unrecorded": null,
+          "said": [
+            "\"PD-1\" is \"PDCD1\" in this dataset."
+          ]
+        },
+        "outcome": null,
+        "hex": "9c0000007b2274797065223a22616374696f6e5f726573756c74222c22726571756573744964223a22723137222c2273746570223a7b226964223a227335222c226c6162656c223a22436f6c6f726564206279205044434431227d2c22756e7265636f72646564223a6e756c6c2c2273616964223a5b225c2250442d315c22206973205c2250444344315c2220696e207468697320646174617365742e225d7d6e756c6c"
       },
       {
         "header": {
@@ -1374,7 +1692,7 @@
             "description": "Marker genes",
             "genes": [
               "MS4A1",
-              "CD79A"
+              "CD79A "
             ],
             "symbols": null,
             "origin": "markers"
@@ -1384,7 +1702,7 @@
         },
         "cells": [],
         "values": null,
-        "hex": "ef0000007b2274797065223a22726573756c74222c2265706f6368223a2230313233343536373839616263646566222c227265766973696f6e223a372c226b696e64223a2267656e65536574222c226964223a226d61726b6572735f31222c226e4f6273223a31302c226d657461223a7b226e616d65223a22422063656c6c222c226465736372697074696f6e223a224d61726b65722067656e6573222c2267656e6573223a5b224d53344131222c224344373941225d2c2273796d626f6c73223a6e756c6c2c226f726967696e223a226d61726b657273227d2c2263656c6c73223a302c2276616c756573223a6e756c6c7d"
+        "hex": "f00000007b2274797065223a22726573756c74222c2265706f6368223a2230313233343536373839616263646566222c227265766973696f6e223a372c226b696e64223a2267656e65536574222c226964223a226d61726b6572735f31222c226e4f6273223a31302c226d657461223a7b226e616d65223a22422063656c6c222c226465736372697074696f6e223a224d61726b65722067656e6573222c2267656e6573223a5b224d53344131222c22434437394120225d2c2273796d626f6c73223a6e756c6c2c226f726967696e223a226d61726b657273227d2c2263656c6c73223a302c2276616c756573223a6e756c6c7d"
       },
       {
         "header": {
@@ -1416,6 +1734,57 @@
           1
         ],
         "hex": "e90000007b2274797065223a22726573756c74222c2265706f6368223a2230313233343536373839616263646566222c227265766973696f6e223a382c226b696e64223a2263617465676f726963616c222c226964223a226f62732f6c656964656e222c226e4f6273223a332c226d657461223a7b226b6579223a226c656964656e222c2263617465676f72696573223a5b2230222c2231225d2c22636f6c6f7273223a5b2223316637376234222c2223666637663065225d2c226f726967696e223a22636f6d7075746564227d2c2263656c6c73223a6e756c6c2c2276616c756573223a2275696e7438227d010001"
+      },
+      {
+        "header": {
+          "type": "result",
+          "epoch": "0123456789abcdef",
+          "revision": 9,
+          "kind": "unsent",
+          "id": "obsm/X_umap",
+          "nObs": 3,
+          "meta": {
+            "reason": "not-obs"
+          },
+          "cells": 0,
+          "values": null
+        },
+        "cells": [],
+        "values": null,
+        "hex": "990000007b2274797065223a22726573756c74222c2265706f6368223a2230313233343536373839616263646566222c227265766973696f6e223a392c226b696e64223a22756e73656e74222c226964223a226f62736d2f585f756d6170222c226e4f6273223a332c226d657461223a7b22726561736f6e223a226e6f742d6f6273227d2c2263656c6c73223a302c2276616c756573223a6e756c6c7d"
+      },
+      {
+        "header": {
+          "type": "result",
+          "epoch": "0123456789abcdef",
+          "revision": 10,
+          "kind": "names",
+          "id": "names",
+          "nObs": 3,
+          "meta": {
+            "history": "t-0b7c6f0e-3c1a-4a52-9d1e-5f2b8c4a7e10",
+            "branch": "b0",
+            "step": "s4",
+            "columns": [
+              {
+                "key": "total_counts",
+                "name": "depth"
+              }
+            ],
+            "categories": [
+              {
+                "column": "louvain",
+                "category": "0",
+                "name": "T cell"
+              }
+            ]
+          },
+          "cells": 0,
+          "values": null
+        },
+        "cells": [],
+        "values": null,
+        "hex": "420100007b2274797065223a22726573756c74222c2265706f6368223a2230313233343536373839616263646566222c227265766973696f6e223a31302c226b696e64223a226e616d6573222c226964223a226e616d6573222c226e4f6273223a332c226d657461223a7b22686973746f7279223a22742d30623763366630652d336331612d346135322d396431652d356632623863346137653130222c226272616e6368223a226230222c2273746570223a227334222c22636f6c756d6e73223a5b7b226b6579223a22746f74616c5f636f756e7473222c226e616d65223a226465707468227d5d2c2263617465676f72696573223a5b7b22636f6c756d6e223a226c6f757661696e222c2263617465676f7279223a2230222c226e616d65223a22542063656c6c227d5d7d2c2263656c6c73223a302c2276616c756573223a6e756c6c7d"
       }
     ]
   }

@@ -34,7 +34,7 @@
  */
 
 import { formatCountOf } from '../../../utils/format-units.js';
-import { EMPTY_COMPUTED, computedHolds, computedPart, computedPartMade, computedPartRead, describeComputed } from '../../compute/computed-value.js';
+import { EMPTY_COMPUTED, canonicalComputed, computedHolds, computedPart, computedPartMade, computedPartOver, computedPartRead, describeComputed } from '../../compute/computed-value.js';
 import { viewIdsOf } from './view-list.js';
 
 /**
@@ -58,6 +58,7 @@ export function createComputedDomain({ computed, viewer }) {
       const ids = viewIdsOf(viewer);
       await computed.follow(applied, {
         signal,
+        heavy,
         recolor: false,
         shows: (viewId, ref) => {
           const next = views?.views?.[ids.indexOf(viewId)]?.embedding;
@@ -74,7 +75,9 @@ export function createComputedDomain({ computed, viewer }) {
     absent() {
       return EMPTY_COMPUTED;
     },
+    canonical: canonicalComputed,
     partMade: computedPartMade,
+    partOver: computedPartOver,
     partRead: computedPartRead,
     part: computedPart,
     holds: computedHolds,

@@ -23,6 +23,7 @@ import { formatCountOf } from '../../utils/format-units.js';
 import { canonicalInto } from './entries.js';
 import { BY_CELLS, BY_GENES, passPlan } from './cuts.js';
 import { CELL_GRAIN, grainsOf } from './grain.js';
+import { ContractError } from '../../utils/errors.js';
 
 /**
  * The first of the entries `[from, to)` whose minor index is at least
@@ -75,11 +76,11 @@ export function firstAtOrAfter(minor, from, to, value) {
  * @returns {Readonly<InMemoryMatrix>}
  */
 export function inMemoryMatrix({ format, shape, indptr, indices, data }) {
-  if (format !== 'csr' && format !== 'csc') throw new TypeError(`A matrix held in memory is stored by rows ('csr') or by genes ('csc'), not ${String(format)}.`);
+  if (format !== 'csr' && format !== 'csc') throw new ContractError('pass-memory-format', `A matrix held in memory is stored by rows ('csr') or by genes ('csc'), not ${String(format)}.`);
   const [rows, genes] = shape;
   const majors = format === 'csr' ? rows : genes;
   const minors = format === 'csr' ? genes : rows;
-  if (indptr.length !== majors + 1) throw new RangeError(`A ${format} matrix of ${rows} × ${genes} has ${majors + 1} pointers, not ${indptr.length}.`);
+  if (indptr.length !== majors + 1) throw Object.assign(new RangeError(`A ${format} matrix of ${rows} × ${genes} has ${majors + 1} pointers, not ${indptr.length}.`), { code: 'pass-memory-pointers' });
   const stored = indptr[majors];
   const outPtr = new Float64Array(majors + 1);
   const outIndices = new Int32Array(stored);
@@ -87,7 +88,7 @@ export function inMemoryMatrix({ format, shape, indptr, indices, data }) {
   let at = 0;
   for (let major = 0; major < majors; major++) {
     for (let e = indptr[major]; e < indptr[major + 1]; e++) {
-      if (!(indices[e] >= 0 && indices[e] < minors)) throw new RangeError(`Entry ${e} of a ${format} matrix of ${rows} × ${genes} is at ${indices[e]}, outside its ${formatCountOf(minors, format === 'csr' ? 'gene' : 'row')}.`);
+      if (!(indices[e] >= 0 && indices[e] < minors)) throw Object.assign(new RangeError(`Entry ${e} of a ${format} matrix of ${rows} × ${genes} is at ${indices[e]}, outside its ${formatCountOf(minors, format === 'csr' ? 'gene' : 'row')}.`), { code: 'pass-memory-entry-outside' });
     }
     at = canonicalInto(indices, data, indptr[major], indptr[major + 1], outIndices, outValues, at);
     outPtr[major + 1] = at;
@@ -126,7 +127,7 @@ export function passOrderOf(scope) {
   const order = Uint32Array.from({ length: scope.length }, (_, s) => s).sort((left, right) => scope[left] - scope[right]);
   const storedRows = Int32Array.from(order, s => scope[s]);
   for (let p = 1; p < storedRows.length; p++) {
-    if (storedRows[p] === storedRows[p - 1]) throw new RangeError(`A scope holds each cell once: stored row ${storedRows[p]} is in it twice.`);
+    if (storedRows[p] === storedRows[p - 1]) throw Object.assign(new RangeError(`A scope holds each cell once: stored row ${storedRows[p]} is in it twice.`), { code: 'scope-cell-twice' });
   }
   let permuted = false;
   for (let p = 0; p < order.length; p++) {
@@ -163,7 +164,7 @@ export function blocksOf(matrix, { orientation = BY_CELLS, scope, genes, slotEnt
   const selected = genes === undefined ? Int32Array.from({ length: matrix.genes }, (_, gene) => gene) : Int32Array.from(genes);
   for (let k = 0; k < selected.length; k++) {
     if (!(selected[k] >= 0 && selected[k] < matrix.genes) || (k > 0 && selected[k] <= selected[k - 1])) {
-      throw new RangeError(`The selected genes are distinct var positions, ascending, of a matrix of ${formatCountOf(matrix.genes, 'gene')}: ${selected[k]} is not.`);
+      throw Object.assign(new RangeError(`The selected genes are distinct var positions, ascending, of a matrix of ${formatCountOf(matrix.genes, 'gene')}: ${selected[k]} is not.`), { code: 'pass-genes-ascending' });
     }
   }
   const n = storedRows.length;

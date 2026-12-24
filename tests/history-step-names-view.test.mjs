@@ -15,7 +15,7 @@ import { createActionCatalog, defineAction } from '../assets/js/app/actions/cata
 import { createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { createDomainRegistry } from '../assets/js/app/actions/domains.js';
 import { historyActions } from '../assets/js/app/actions/definitions/history.js';
-import { createHistory } from '../assets/js/app/history/history.js';
+import { createHistoryController } from '../assets/js/app/history/history.js';
 import { methodsParagraph } from '../assets/js/app/history/exports/methods.js';
 
 const object = (required, properties) => ({ type: 'object', additionalProperties: false, required, properties });
@@ -31,11 +31,12 @@ async function page() {
   domains.provide('active-field', perView('active-field'));
   for (const id of domains.missing()) domains.provide(id, { capture: () => null, restore: () => {} });
   const defs = [
-    defineAction({ type: 'color.gene', title: 'c', summary: 'x', group: 'T', params: object(['gene'], { gene: { type: 'string' } }), touches: ['active-field'], reads: [], effect: 'view', describe: p => `Colored by gene ${p.gene}`, code: p => `color(${JSON.stringify(p.gene)})` }),
+    defineAction({ type: 'color.gene', title: 'c', summary: 'x', group: 'T', params: object(['gene'], { gene: { type: 'string' } }), touches: ['active-field'], reads: [], effect: 'state', describe: p => `Colored by gene ${p.gene}`, code: p => `color(${JSON.stringify(p.gene)})` }),
     defineAction({ type: 'color.all', title: 'a', summary: 'x', group: 'T', params: object([], {}), touches: ['active-field'], reads: [], effect: 'view', describe: () => 'Colored every view gray', code: () => 'gray()' }),
     defineAction({ type: 'view.keep', title: 'k', summary: 'x', group: 'T', params: object([], { name: { type: 'string' } }), touches: ['views', 'active-field'], reads: [], effect: 'view', describe: () => 'Kept a view', code: () => 'keep()' }),
     defineAction({ type: 'view.focus', title: 'f', summary: 'x', group: 'T', params: object(['v'], { v: { type: 'integer' } }), touches: ['views'], reads: [], effect: 'view', describe: p => `Focused View ${p.v + 1}`, code: () => 'f()' }),
     defineAction({ type: 'view.color', title: 'v', summary: 'x', group: 'T', params: object(['v'], { v: { type: 'integer' } }), touches: ['active-field'], reads: [], effect: 'view', describe: p => `Colored View ${p.v + 1} red`, code: () => 'v()' }),
+    defineAction({ type: 'labels.show', title: 'l', summary: 'x', group: 'T', params: object([], {}), touches: ['settings', 'views'], reads: [], effect: 'view', describe: () => 'Show labels: on', code: () => 'labels()' }),
   ];
   const dispatcher = createActionDispatcher({ catalog: createActionCatalog([...defs, ...historyActions]) });
   const colorView = (index, entry) => { state['active-field'] = { views: state['active-field'].views.map((ref, i) => (i === index ? entry : ref)) }; };
@@ -47,12 +48,16 @@ async function page() {
   });
   dispatcher.provide('view.focus', ({ v }) => { state.views = { ...state.views, focus: v }; });
   dispatcher.provide('view.color', ({ v }) => colorView(v, { source: 'obs', key: 'red' }));
-  let n = 0;
-  const history = createHistory({
-    dispatcher, domains, dataset: { id: 'd', name: 'D', cellOrder: null },
-    newTrackerId: () => `t-00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`,
+  // The centroid switches are the selected view's own, in the views' value.
+  dispatcher.provide('labels.show', () => {
+    state.views = { ...state.views, views: state.views.views.map((view, i) => (i === state.views.focus ? { ...view, centroids: { points: false, labels: true } } : view)) };
   });
-  await history.startTracker();
+  let n = 0;
+  const history = createHistoryController({
+    dispatcher, domains, dataset: { id: 'd', name: 'D', cellOrder: null },
+    newHistoryId: () => `t-00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`,
+  });
+  await history.startHistory();
   const step = async (type, params = {}) => (await dispatcher.dispatch(type, params)).step;
   return { history, step };
 }
@@ -66,10 +71,11 @@ test('with several views a step names the view it changed, beside its label and 
   assert.deepEqual(texts(await step('color.gene', { gene: 'Sox9' })), ['Colored by gene Sox9', ['View 2'], 'Colored by gene Sox9 in View 2 "Early"']);
   await step('view.focus', { v: 0 });
   assert.deepEqual(texts(await step('color.gene', { gene: 'Neurog3' })), ['Colored by gene Neurog3', ['View 1'], 'Colored by gene Neurog3 in View 1']);
+  assert.deepEqual(texts(await step('labels.show')), ['Show labels: on', ['View 1'], 'Show labels: on in View 1'], 'a switch of the selected view, not of every panel');
   assert.deepEqual(texts(await step('color.all')), ['Colored every view gray', [], 'Colored every view gray'], 'every view changed: none to name');
   assert.deepEqual(texts(await step('view.color', { v: 1 })), ['Colored View 2 red', [], 'Colored View 2 red'], 'a text that names its view already');
   // The methods text says it too: it is written from the steps' sentences.
-  const text = methodsParagraph({ tracker: history.trackerRecord(history.active.id), dataset: { name: 'Pancreas', cells: 10 } });
+  const text = methodsParagraph({ history: history.historyRecord(history.active.id), catalog: history.catalog, dataset: { name: 'Pancreas', cells: 10 } });
   assert.match(text, /Sox9 in View 2 "Early"/);
   assert.match(text, /Neurog3 in View 1/);
 });

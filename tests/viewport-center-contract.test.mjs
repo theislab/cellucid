@@ -173,7 +173,7 @@ test('pane hit testing follows the presented layout, not the full canvas', () =>
   );
   assert.throws(
     () => getPresentedPane(layoutFor({ mode: 'single' }), 'snap_1'),
-    /not presented/i,
+    { code: 'presented-view-absent' },
   );
 });
 
@@ -198,7 +198,7 @@ test('the selection bar is placed from the presented layout, not its own occlusi
     '--select-bar-presented-width': `${layout.presentedArea.cssWidth}px`,
   });
   assert.equal(layout.presentedArea.cssLeft, layout.panes[0].cssLeft);
-  assert.throws(() => placeSelectBar(bar, 0.2), /presented layout/i);
+  assert.throws(() => placeSelectBar(bar, 0.2), { code: 'selection-bar-layout' });
   // That the page places the bar from the viewer's presented layout, and
   // tells the viewer the sidebar's share of the canvas, is walked in
   // tests/browser/presented-layout.spec.mjs; the sidebar's slide and its
@@ -245,5 +245,5 @@ test('grid panes keep a usable size: the arrangement follows the presented area\
       for (let other = 1; other <= count; other += 1) assert.ok(side(cols) >= side(other) - 1e-9, `${count} in ${width}×${height}`);
     }
   }
-  assert.throws(() => getPresentedGridColumns(3), /area width/);
+  assert.throws(() => getPresentedGridColumns(3), { code: 'presented-positive-number' });
 });

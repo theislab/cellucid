@@ -1,6 +1,6 @@
 /**
  * The published sample presets (`anndata/<id>.cellucid-session`, session
- * format 4 starting views: one tracker of one root, `published-default.js`)
+ * format 5 starting views: one history of one root, `published-default.js`)
  * record the *complete* settings control inventory in their root's `settings`
  * value (`app/state/domains/settings.js`). A stale preset applies what fits
  * and says what it skipped (`readSavedControls`): a control added to the
@@ -234,7 +234,7 @@ function skippedLines(reading) {
 /**
  * The settings controls a published starting view puts back: its root's
  * `settings` value, read as the application reads a starting view (the
- * format-4 reader, the starting-view profile and its one root).
+ * format-5 reader, the starting-view profile and its one root).
  */
 async function readPresetControls(bytes, label) {
   const file = await openHistoryFile(new Blob([bytes]), { signal: null, onProgress: null });
@@ -247,7 +247,7 @@ async function readPresetControls(bytes, label) {
     await file.cancel(error);
     throw new Error(`${label} is not a starting view this version of Cellucid reads: ${error.message}`, { cause: error });
   }
-  const [root] = eager.history.trackers[0].steps;
+  const [root] = eager.history.histories[0].steps;
   assertPublishedDefaultRoot(root);
   assert.ok(
     Object.hasOwn(root.after, 'settings'),
@@ -369,41 +369,9 @@ const anchorInput = (() => {
 
 const PROBE_ID = 'cel-probe-control';
 
-test('the parsed markup accounts for every control element in the file', () => {
-  // The tree walk is the part of this file that could fail open: a lost
-  // subtree looks exactly like "nothing was added". This compares it against a
-  // scan that shares none of its logic.
-  const scanTags = (tagName) => [...indexHtml.matchAll(new RegExp(`<${tagName}\\b`, 'gi'))]
-    .map(match => /^<(?:[^>"']|"[^"]*"|'[^']*')*>/.exec(indexHtml.slice(match.index))[0]);
-  const identifierOf = (tag) => {
-    const match = /\bid\s*=\s*"([^"]*)"/.exec(tag);
-    return match === null ? '' : match[1];
-  };
-
-  for (const tagName of ['input', 'select', 'details']) {
-    const accordionsOnly = tagName === 'details';
-    const walked = currentMarkup.documentRoot
-      .querySelectorAll(accordionsOnly ? 'details.accordion-section' : `${tagName}[id]`)
-      .map(element => element.id)
-      .filter(id => id.length > 0)
-      .sort();
-    const scanned = scanTags(tagName)
-      .filter(tag => !accordionsOnly
-        || (/\bclass\s*=\s*"([^"]*)"/.exec(tag)?.[1] ?? '')
-          .split(/\s+/)
-          .includes('accordion-section'))
-      .map(identifierOf)
-      .filter(id => id.length > 0)
-      .sort();
-    assert.deepEqual(
-      walked,
-      scanned,
-      `the parsed <${tagName}> elements must be exactly the ones an `
-        + 'independent scan of index.html finds; a difference means the tree '
-        + 'walk lost or invented markup and every inventory below is suspect',
-    );
-  }
-
+test('the derived inventory holds the sidebar\'s settings', () => {
+  // Whether the parsed tree holds every control of the page's bytes is the
+  // reader's own contract (`parsed-page-contract.test.mjs`).
   assert.ok(
     currentInventoryKeys.length > 0,
     'the derived inventory must not be empty, or every comparison below is '
@@ -482,7 +450,8 @@ test('every published preset records the current control inventory', async (t) =
  * A control marked `data-session-preference` records a preference its owner
  * keeps rather than the value it shows (`holdsPreference` in `ui-controls.js`),
  * and the restore checks that record in full whatever the control's range is
- * now — so, unlike other values, it is decidable from the markup. A save taken
+ * now (a select's: against its options and its word for none chosen) — so,
+ * unlike other values, it is decidable from the markup. A save taken
  * before the preference was recorded holds the value the slider showed, `0`
  * while no graph is read; restored, it would switch edges on with none shown,
  * and the restore skips it instead. This reads each preset's preference
@@ -502,13 +471,20 @@ test('every published preset records each preference the restore uses', async (t
     'index.html marks no control data-session-preference; this guard then has '
       + 'nothing to check and must go with the last such control',
   );
+  // Each control as `index.html` declares it, with what it holds (a
+  // preference select's options: its choices).
+  const markupOf = element => {
+    const attributes = Object.entries(element.attributes)
+      .map(([name, value]) => `${name}="${value.replaceAll('&', '&amp;').replaceAll('"', '&quot;')}"`)
+      .join(' ');
+    if (element.childNodes.length === 0) return `<${element.tagName} ${attributes}>`;
+    const inner = element.childNodes
+      .map(node => (typeof node === 'string' ? node.replaceAll('&', '&amp;').replaceAll('<', '&lt;') : markupOf(node)))
+      .join('');
+    return `<${element.tagName} ${attributes}>${inner}</${element.tagName}>`;
+  };
   const preferenceMarkup = deriveInventory(
-    `<div id="sidebar">${preferenceElements.map(element => {
-      const attributes = Object.entries(element.attributes)
-        .map(([name, value]) => `${name}="${value.replaceAll('"', '&quot;')}"`)
-        .join(' ');
-      return `<${element.tagName} ${attributes}>`;
-    }).join('')}</div>`,
+    `<div id="sidebar">${preferenceElements.map(markupOf).join('')}</div>`,
   );
   assert.deepEqual(
     Object.keys(preferenceMarkup.controls).sort(),

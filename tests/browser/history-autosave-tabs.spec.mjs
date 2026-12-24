@@ -6,7 +6,10 @@
  * - a tab holds a Web Lock on the saved state it writes; another tab is told
  *   the history is open there, and continuing it opens a copy, so the two
  *   never write one saved state;
- * - a write, a rename or a removal in one tab updates the other's lists;
+ * - a write, a rename or a removal in one tab updates the other's lists, a
+ *   history a tab lets go among them (Open… offers its Delete with no second
+ *   opening, and never draws over a row being renamed), and no removal takes a saved state from under a tab that writes it: that tab
+ *   goes on in one of its own, and the one removed goes once it has closed;
  * - a million-cell brush is kept in the cell-set encoding and reads back
  *   exactly;
  * - a conversation that made no step is kept, and offered back after the
@@ -85,7 +88,7 @@ test('a saved state is written by one tab: another is told it is open there, and
       const eager = await source.readEager();
       const rest = await source.readRest();
       for (const [hash, value] of [...eager.values, ...rest.values]) kit.history.pool.adopt(hash, value);
-      kit.history.load(eager.history.trackers);
+      kit.history.load(eager.history.histories);
     });
   }, id);
   expect(continued).toBe(false);
@@ -101,7 +104,7 @@ test('a saved state is written by one tab: another is told it is open there, and
   await expect.poll(() => b.evaluate(async () => (await navigator.locks.query()).held.map(lock => lock.name))).not.toContain(`cellucid-history/${id}`);
 });
 
-test('a removal in one tab updates the other\'s list', async ({ context }) => {
+test('a saved state a tab writes stays when another removes every one; once it is let go, a removal in one tab updates the other\'s list', async ({ context }) => {
   const a = await openTab(context);
   const b = await openTab(context);
   const id = await a.evaluate(async () => {
@@ -109,9 +112,71 @@ test('a removal in one tab updates the other\'s list', async ({ context }) => {
     await window.kit.run();
     return window.kit.instance.entryId;
   });
-  await expect.poll(() => b.evaluate(async () => (await window.kit.autosave.listSavedStates()).length)).toBe(1);
+  const inUse = page => page.evaluate(async () => (await window.kit.autosave.listSavedStates()).map(state => state.held));
+  await expect.poll(() => inUse(b)).toEqual(['other-tab']);
+  expect(await inUse(a)).toEqual(['this-tab']);
+  // Removed under the tab that writes it, it would be written again at its next step, or lost once it closes.
+  expect(await b.evaluate(() => window.kit.autosave.removeSavedStates(null))).toEqual({ removed: 0, held: 1 });
+  expect(await a.evaluate(() => window.kit.autosave.removeSavedStates(null))).toEqual({ removed: 0, held: 1 });
+  expect(await b.evaluate(async () => (await window.kit.autosave.listSavedStates()).length)).toBe(1);
+  // Open… in B: A's history cannot be deleted there while A uses it.
+  await b.evaluate(async () => {
+    const { createSavedStatesDialog } = await import('/assets/js/app/ui/modules/state/saved-states-dialog.js');
+    const { autosave } = window.kit;
+    const dialog = document.createElement('dialog');
+    const [list, empty, status, replayFileButton, openFileButton] = ['div', 'p', 'p', 'button', 'button'].map(tag => dialog.appendChild(document.createElement(tag)));
+    document.body.append(dialog);
+    const store = { list: options => autosave.readSavedStates(undefined, options), subscribe: autosave.onSavedStatesChange, rename: autosave.renameSavedState };
+    createSavedStatesDialog({
+      dialog, list, empty, status, replayFileButton, openFileButton,
+      remove: savedId => autosave.removeSavedStates([savedId]), store: () => store, hasHistory: () => false,
+    }).open();
+  });
+  const row = b.locator('.saved-state');
+  await expect(row.locator('.saved-state-meta')).toHaveText(/ · in use by another tab$/);
+  await expect(row.locator('[data-saved-action="delete"]')).toBeDisabled();
+  // A lets it go while its name is written in B: the name stays in hand, and the row follows once that is left.
+  await row.locator('[data-saved-action="rename"]').click();
+  const name = row.locator('.inline-rename-input');
+  await name.fill('Half a name');
+  const heard = await b.evaluate(() => window.kit.told());
+  await a.evaluate(() => window.kit.instance.retire());
+  await expect.poll(() => b.evaluate(() => window.kit.told())).toBeGreaterThan(heard);
+  await expect.poll(() => inUse(b)).toEqual(['none']);
+  await expect(name).toHaveValue('Half a name');
+  await name.press('Escape');
+  await expect(row.locator('[data-saved-action="delete"]')).toBeEnabled();
+  await expect(row.locator('.saved-state-meta')).not.toHaveText(/in use/);
   const before = await a.evaluate(() => window.kit.told());
-  expect(await b.evaluate(savedId => window.kit.autosave.removeSavedStates([savedId]), id)).toBe(1);
+  expect(await b.evaluate(savedId => window.kit.autosave.removeSavedStates([savedId]), id)).toEqual({ removed: 1, held: 0 });
   await expect.poll(() => a.evaluate(() => window.kit.told())).toBeGreaterThan(before);
   expect(await a.evaluate(async () => (await window.kit.autosave.listSavedStates()).length)).toBe(0);
+});
+
+test('removed for good in one tab, a saved state another writes is gone once that one closed; what that one did since is kept', async ({ context }) => {
+  const a = await openTab(context);
+  const b = await openTab(context);
+  const id = await a.evaluate(async () => {
+    await window.kit.history.step({ colors: { by: 'leiden' } });
+    await window.kit.run();
+    return window.kit.instance.entryId;
+  });
+  expect(await b.evaluate(() => window.kit.autosave.removeSavedStates(null, undefined, { whenFree: true }))).toEqual({ removed: 0, held: 1 });
+  const listed = (page, leaving = false) => page.evaluate(async all => (
+    (await window.kit.autosave.readSavedStates(undefined, { leaving: all })).map(state => [state.id, state.held, state.steps])), leaving);
+  expect(await listed(b)).toEqual([]);
+  expect(await listed(b, true)).toEqual([[id, 'other-tab', 1]]);
+  // The tab that writes it hears of it, and writes what comes into a saved state of its own.
+  await expect.poll(() => a.evaluate(async () => {
+    await window.kit.run();
+    return window.kit.instance.entryId;
+  })).toBeNull();
+  const own = await a.evaluate(async () => {
+    await window.kit.history.step({ colors: { by: 'louvain' } });
+    await window.kit.run();
+    return window.kit.instance.entryId;
+  });
+  expect(own).not.toBe(id);
+  await closePageWithApplicationRetirement(a);
+  await expect.poll(() => listed(b, true)).toEqual([[own, 'none', 1]]);
 });

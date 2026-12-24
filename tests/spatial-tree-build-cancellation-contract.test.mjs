@@ -14,6 +14,8 @@ import { toWire } from '../assets/js/utils/error-wire.js';
 
 import { HighPerfRenderer } from '../assets/js/rendering/high-perf-renderer.js';
 import { createCpuPermuter } from './helpers/cpu-permuter.mjs';
+import { virtualTime } from './helpers/virtual-time.mjs';
+import { ResponseClock } from '../assets/js/formats/io/link.js';
 
 class FakeWorker extends EventTarget {
   static made = [];
@@ -37,7 +39,6 @@ function makeRenderer(positions) {
     options: { LOD_MAX_POINTS_PER_NODE: 64, LOD_MAX_DEPTH: 8 },
     _positions: positions,
     snapshotBuffers: new Map(),
-    _spatialTreeWorker: null,
     // A build request starts compiling the adoption's GPU passes.
     _permuter: createCpuPermuter(null),
   });
@@ -47,7 +48,7 @@ function makeRenderer(positions) {
 function build(renderer, positions) {
   const outcome = { done: 0, failed: 0, cancelled: 0 };
   renderer._buildSpatialTreeJob(
-    positions, 3, true, DEFAULT_CELL_PRIORITY,
+    positions, 3, DEFAULT_CELL_PRIORITY,
     () => { outcome.done += 1; },
     () => { outcome.failed += 1; },
     () => { outcome.cancelled += 1; },
@@ -66,7 +67,7 @@ test('a build whose positions were replaced is dropped, and the worker with it',
   // The positions are copied in tasks of their own, not in the one that asked.
   assert.deepEqual(worker.posted, []);
   await new Promise(resolve => setTimeout(resolve, 0));
-  assert.deepEqual(worker.posted, ['positions', 'build']);
+  assert.deepEqual(worker.posted, ['values', 'build']);
 
   // Still drawn: nothing is dropped.
   renderer._cancelStaleSpatialTreeBuilds();
@@ -77,8 +78,8 @@ test('a build whose positions were replaced is dropped, and the worker with it',
   renderer._cancelStaleSpatialTreeBuilds();
   assert.equal(worker.terminated, true);
   assert.deepEqual(outcome, { done: 0, failed: 0, cancelled: 1 }, 'dropped, not failed');
-  assert.equal(renderer._spatialTreeRequests.size, 0);
-  assert.equal(renderer._spatialTreeWorker, null);
+  assert.equal(renderer._treeWorker.busy, false);
+  assert.equal(renderer._treeWorker.worker, null);
 
   // The next build starts a fresh worker.
   build(renderer, renderer._positions);
@@ -128,16 +129,16 @@ test('one build at a time: a second geometry\'s positions are sent only once the
   await new Promise(resolve => setTimeout(resolve, 0));
   await new Promise(resolve => setTimeout(resolve, 0));
   // Only the first geometry is in the worker; the second waits on this side.
-  assert.deepEqual(worker.posted, ['positions', 'build']);
-  assert.equal(renderer._spatialTreeQueue.length, 1);
+  assert.deepEqual(worker.posted, ['values', 'build']);
+  assert.equal(renderer._treeWorker.queued.length, 1);
   // The worker answers the first (here, with a failure: nothing to decode).
   worker.onmessage({ data: { id: 1, error: toWire(new Error('stub')) } });
   assert.deepEqual(firstOutcome, { done: 0, failed: 1, cancelled: 0 });
   await new Promise(resolve => setTimeout(resolve, 0));
-  assert.deepEqual(worker.posted, ['positions', 'build', 'positions', 'build']);
+  assert.deepEqual(worker.posted, ['values', 'build', 'values', 'build']);
   worker.onmessage({ data: { id: 2, error: toWire(new Error('stub')) } });
   assert.deepEqual(secondOutcome, { done: 0, failed: 1, cancelled: 0 });
-  assert.equal(renderer._spatialTreeActive, null);
+  assert.equal(renderer._treeWorker.active, null);
 });
 
 test('a worker whose code does not load fails its builds once, saying so, and the next build starts a new one', async t => {
@@ -148,7 +149,7 @@ test('a worker whose code does not load fails its builds once, saying so, and th
   const renderer = makeRenderer(positions);
   const errors = [];
   renderer._buildSpatialTreeJob(
-    positions, 3, true, DEFAULT_CELL_PRIORITY,
+    positions, 3, DEFAULT_CELL_PRIORITY,
     () => assert.fail('nothing was built'),
     error => errors.push(error.message),
     () => assert.fail('nothing was dropped'),
@@ -158,8 +159,8 @@ test('a worker whose code does not load fails its builds once, saying so, and th
   worker.onerror(new Event('error'));
   // Retired at once: kept, every later build was posted to it and never answered.
   assert.equal(worker.terminated, true);
-  assert.equal(renderer._spatialTreeWorker, null);
-  assert.equal(renderer._spatialTreeActive, null);
+  assert.equal(renderer._treeWorker.worker, null);
+  assert.equal(renderer._treeWorker.active, null);
   // Its builds fail once why is found (`explainWorkerFailure`; a module
   // file here, which no server is asked for).
   await new Promise(resolve => setTimeout(resolve, 0));
@@ -169,22 +170,22 @@ test('a worker whose code does not load fails its builds once, saying so, and th
   const next = FakeWorker.made.at(-1);
   assert.notEqual(next, worker);
   worker.onerror(new Event('error'));
-  assert.equal(renderer._spatialTreeWorker, next);
+  assert.equal(renderer._treeWorker.worker, next);
   await new Promise(resolve => setTimeout(resolve, 0));
-  assert.deepEqual(next.posted, ['positions', 'build']);
+  assert.deepEqual(next.posted, ['values', 'build']);
 
   // An answer that cannot be read here: which build it was for cannot be
   // told, so the worker is retired and its builds fail, never wait forever.
   const unreadable = [];
   renderer._buildSpatialTreeJob(
-    positions, 3, true, DEFAULT_CELL_PRIORITY,
+    positions, 3, DEFAULT_CELL_PRIORITY,
     () => assert.fail('nothing was built'),
     error => unreadable.push(error.message),
     () => assert.fail('nothing was dropped'),
   );
   next.onmessageerror(new Event('messageerror'));
   assert.equal(next.terminated, true);
-  assert.equal(renderer._spatialTreeWorker, null);
+  assert.equal(renderer._treeWorker.worker, null);
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.deepEqual(unreadable, ['Background spatial index worker failed: an answer of it could not be read here']);
 });
@@ -231,4 +232,14 @@ test('code that could not be loaded is explained by asking for the worker\'s scr
   assert.equal(await explainWorkerFailure({}, loadFailure, answering({ status: 404, type: '' })), 'its code could not be loaded');
   assert.equal(await explainWorkerFailure(noteWorkerScript({}, 'file:///worker.js'), loadFailure, answering({ status: 404, type: '' })), 'its code could not be loaded');
   assert.deepEqual(asked, []);
+  // A server that stops answering: the failure is still said, once its silence outlasts the stall watch.
+  const time = virtualTime();
+  const silent = {
+    navigator: { onLine: true },
+    fetch: (_address, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+    }),
+  };
+  assert.match(await explainWorkerFailure(worker, loadFailure, silent, { clock: new ResponseClock({ clock: time.now, after: time.after }) }),
+    new RegExp(`^its code could not be loaded: ${name.replaceAll('.', '\\.')} could not be fetched \\(no answer for \\d`));
 });

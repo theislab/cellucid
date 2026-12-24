@@ -15,30 +15,64 @@
  * while maintaining flexibility for custom implementations.
  */
 
-import { BasePlot, COMMON_HOVER_STYLE, createMinimalPlotly, getPlotlyConfig } from './plot-base.js';
+import { BasePlot, hoverStyle } from './plot-base.js';
+import { createMinimalPlotly, getPlotlyConfig } from './plotly-loader.js';
 import { PlotHelpers } from '../core/plugin-contract.js';
 import { finiteNumbers, mean, std } from '../shared/number-utils.js';
 import { selectSorted } from '../operations/math-utils.js';
 import { applyLegendPosition } from '../shared/legend-utils.js';
-import { getPlotTheme } from '../shared/plot-theme.js';
-import { escapeHtml } from '../../utils/dom-utils.js';
+import { getPlotTheme, inThemeOf } from '../shared/plot-theme.js';
+import { plotCategoryKey } from './category-key.js';
+import { escapeHtml, unescapeHtml } from '../../utils/dom-utils.js';
+import { namesWithin } from './text-measure.js';
+import { plotlyFindBin } from './plotly-histogram-bins.js';
 import { POINT_LAYER, plottedWithPoints } from './point-layer.js';
+import { SAMPLES_AS_SHAPES, pointsOfPage } from './sample-points.js';
+import { onPlot } from './plot-calls.js';
 import { fitToSize } from './size-fit.js';
-import { textHeight, textWidth } from './text-measure.js';
-import { bytesOfHex } from '../../../utils/hex-color.js';
+import { keepView } from './plot-view.js';
+import { boxOfPlot, nameAxes, titleOver, withSubtitle } from './plot-names.js';
+import { fitLegendAbove } from './legend-room.js';
+import { drawnWithTitlesWithin, titlesOf } from './axis-titles.js';
+import { withAlpha } from '../shared/color-utils.js';
+import { ContractError } from '../../../utils/errors.js';
+import { formatCount } from '../../../utils/format-units.js';
 import { isCancellation } from '../../../utils/abort.js';
 import { categoryCountsSteps, hasCategoryCounts } from '../shared/category-counts.js';
 import { finishEachInSlices } from '../shared/concurrency-utils.js';
 import { yieldToMacrotask } from '../../../utils/yield-macrotask.js';
 
-/** A horizontal legend entry: its marker, and the room after its text, in px. */
-const LEGEND_ENTRY_CHROME = 46;
-/** The smallest plot area a legend above it may leave, in px. */
-const LEGEND_MIN_PLOT_HEIGHT = 100;
+/** The margin above a plot whose axis names its marks: half a line of its topmost tick, in px. */
+const NO_LEGEND_TOP = 12;
 
-/** The size a plot is drawn at, in CSS px: its graph div's box. */
-function viewportOf(element) {
-  return { width: element?.clientWidth ?? 0, height: element?.clientHeight ?? 0 };
+/** How much of its color a box is filled with, and a violin: the line, the median and the points are read over it. */
+const BOX_FILL = 0x25 / 0xff;
+const VIOLIN_FILL = 0x60 / 0xff;
+
+/** How far from the middle of a violin of two halves its points begin, of a half's width: a point is read as its own half's. */
+const HALF_POINTS_FROM = 0.1;
+/**
+ * What Plotly leaves between a label that pushes a margin out and the
+ * figure's edge, in px: this, or the narrowest margin the figure was given
+ * where that is less (`Plots.autoMargin`).
+ */
+export const LABEL_PAD = 12;
+
+/**
+ * A layout whose axes' titles are in the theme's font: an axis a plot type
+ * makes with its title's words only would have them a fifth larger than the
+ * rest of its text, as Plotly draws a title it is told no size of.
+ *
+ * @param {Object} layout - Mutated in place
+ */
+function withTitleFonts(layout) {
+  const { titleFontSize: size, text: color } = getPlotTheme();
+  for (const [key, axis] of Object.entries(layout)) {
+    if (!/^[xy]axis\d*$/.test(key) || !axis?.title) continue;
+    const title = typeof axis.title === 'string' ? { text: axis.title } : axis.title;
+    axis.title = { ...title, font: { size, color, ...title.font } };
+  }
+  return layout;
 }
 
 // Tick-label metrics, in multiples of the tick font size.
@@ -50,6 +84,10 @@ function viewportOf(element) {
 const TICK_CHARACTER_WIDTH_RATIO = 0.58;
 const TICK_LINE_HEIGHT_RATIO = 1.3;
 const TICK_LABEL_GAP = 6;
+/** Between the lines of two turned names: what the tick labels beside the plot, drawn at any width, take from the axis. */
+const TURNED_LABEL_GAP = 2;
+/** The most of the plot's height (its width, for names beside it) the names of an axis take from the marks. */
+export const NAMES_SHARE = 0.4;
 
 // The fewest labels a thinned categorical axis is drawn with. Below two there
 // is no axis left to read: one label names a single band and says nothing about
@@ -58,14 +96,21 @@ const TICK_LABEL_GAP = 6;
 const MIN_ANCHORED_TICK_LABELS = 2;
 
 // =============================================================================
-// PLOT REGISTRY
-// =============================================================================
-
-export { PlotRegistry } from '../shared/plot-registry-utils.js';
-
-// =============================================================================
 // CORE PLOT FACTORY
 // =============================================================================
+
+/** What is written over each plot's marks, drawn for the series its legend shows now. @type {WeakMap<HTMLElement, () => Promise<void>>} */
+const writtenAgain = new WeakMap();
+
+/** Follow a drawn plot's legend: a series switched off or on moves the others, and what is written over them goes with them. */
+function followLegend(figure) {
+  figure.on?.('plotly_restyle', () => {
+    // A call on the plot of its own (`plot-calls.js`), after the one that switched the series.
+    void onPlot(figure, async () => { await writtenAgain.get(figure)?.(); }).catch(error => {
+      console.error('[plot-factory] What is written over the marks could not follow the legend:', error);
+    });
+  });
+}
 
 /**
  * PlotFactory - Shared plot rendering infrastructure
@@ -106,33 +151,45 @@ export class PlotFactory {
    * only once it has drawn the whole plot, and then draws it all again in
    * those margins: a plot of many traces (the composition bars' cell types)
    * spends most of its draw on the second pass, and so does the copy an image
-   * is taken of. A plot type whose draw is that heavy gives a light figure of
-   * the same axes (`marginFigure` on its definition: a trace or two, no
-   * legend); it is drawn off the page at the plot's size and its margins are
-   * the plot's (the top the larger of the two, for the legend above). The
-   * plot then draws once, in the margins it would have come to: the same
+   * is taken of. A plot type whose draw is that heavy, or that writes marks
+   * of so many px over its plot area (`sample-brackets.js`), gives a light
+   * figure of the same axes (`marginFigure` on its definition: no legend, and
+   * of each trace no more than its ends; null for none); it is drawn off the page at the plot's size and its margins are
+   * the plot's (the top the larger of the two, for the legend above, whose
+   * rows are counted again in the width they leave), and so are its axes'
+   * titles, broken where they ran past it (`axis-titles.js`).
+   * The plot then draws once, in the margins it would have come to: the same
    * picture. Were the light figure's margins short of the plot's, Plotly
-   * would still push them out and draw again, as it does without them.
+   * would still push them out and draw again, as it does without them: so a
+   * type with a light figure starts from margins of `LABEL_PAD` or more, or
+   * the plot's labels are padded by more than the light figure's were.
    *
    * @param {Object} Plotly
    * @param {Object} definition
    * @param {Object[]} traces
-   * @param {Object} layout - Given its margins
+   * @param {Object} layout - Given its margins and titles
    * @param {{width: number, height: number}} viewport
    * @param {Object} config
+   * @param {{element: HTMLElement, pageData: any, options: Object, bare: number}} plot - The element it is drawn in,
+   *   what it is drawn of and with, and the room above it without a legend
    */
-  static async settleMargins(Plotly, definition, traces, layout, viewport, config) {
+  static async settleMargins(Plotly, definition, traces, layout, viewport, config, { element, pageData, options, bare }) {
     if (typeof definition.marginFigure !== 'function' || !(viewport.width > 0) || !(viewport.height > 0)) return;
-    const light = definition.marginFigure(traces, layout);
+    const light = definition.marginFigure(traces, { pageData, options });
     if (light === null) return;
     const host = document.createElement('div');
     host.style.cssText = `position: fixed; left: -100000px; top: 0; width: ${viewport.width}px; height: ${viewport.height}px; contain: strict;`;
     host.setAttribute('aria-hidden', 'true');
     document.body.append(host);
     try {
-      await Plotly.newPlot(host, light.traces, { ...layout, showlegend: false, ...light.layout }, config);
+      const titles = titlesOf(layout);
+      await drawnWithTitlesWithin(Plotly, host, titles, () => (
+        Plotly.newPlot(host, light.traces, { ...layout, showlegend: false, ...light.layout }, config)
+      ));
+      for (const axis of Object.keys(titles)) layout[axis] = { ...layout[axis], title: host.layout[axis].title };
       const { l, r, t, b } = host._fullLayout._size;
       layout.margin = { ...layout.margin, l, r, b, t: Math.max(layout.margin?.t ?? 0, t) };
+      inThemeOf(element, () => fitLegendAbove(layout, traces, viewport, options?.legendPosition, bare));
     } finally {
       Plotly.purge(host);
       host.remove();
@@ -162,19 +219,60 @@ export class PlotFactory {
    * @param {Object} [config.layoutEngine] - Layout engine instance
    * @returns {Promise<Object>} Plotly figure reference
    */
-  static async render({ definition, pageData, options, container, layoutEngine }) {
+  static render({ definition, pageData, options, container, layoutEngine }) {
+    // Built and drawn as one call on the plot (`plot-calls.js`), at the size the container has then. What a resize
+    // lays out again is the draw asked last, from when it is asked, as for `update`.
+    const drawn = onPlot(container, () => PlotFactory.drawNew({ definition, pageData, options, container, layoutEngine }));
+    fitToSize(container, () => PlotFactory.update({ definition, figure: container, pageData, options, layoutEngine }));
+    return drawn;
+  }
+
+  /**
+   * A plot's traces and layout for the element it is drawn in: at its size, less what the title written on it takes
+   * (`plot-names.js`), and in its theme.
+   *
+   * @returns {{traces: Object[], layout: Object, config: Object, viewport: {width: number, height: number, onPaper: boolean}, bare: number}}
+   *   `viewport`: the box under the title; `bare`: the room above the plot without a legend
+   */
+  static built({ definition, pageData, options, element, layoutEngine }) {
+    return inThemeOf(element, () => {
+      // A plot type may lay itself out for the size it is drawn at (`viewport`),
+      // and is laid out again whenever that size changes (`size-fit.js`).
+      const viewport = boxOfPlot(element, withSubtitle(definition, pageData, options));
+      const traces = definition.buildTraces(pageData, options, layoutEngine, viewport);
+      const layout = PlotFactory.layoutForTraces(definition, traces, pageData, options, layoutEngine, viewport);
+      nameAxes(layout, definition, options, pageData);
+      // A plot whose every category must be named (a dot plot's genes and
+      // groups) sizes its own labels instead (`fitTickLabels`).
+      if (definition.fitTickLabels?.(pageData, options) !== false) PlotFactory.fitCategoricalTickLabels(layout, traces, viewport);
+      applyLegendPosition(layout, options?.legendPosition);
+      const bare = layout.margin?.t ?? 0;
+      fitLegendAbove(layout, traces, viewport, options?.legendPosition);
+      return { traces, layout, config: getPlotlyConfig(), viewport, bare };
+    });
+  }
+
+  /**
+   * The last done to a layout, once its margins and the series its legend shows are known: what the plot type writes
+   * over its marks (`finishLayout` of its definition, false for nothing), and the title over it all.
+   */
+  static finishOver({ definition, pageData, options, traces, layout, viewport, element }) {
+    const margin = { ...layout.margin };
+    if (definition.finishLayout?.(layout, { pageData, options, traces, viewport }) === true) {
+      writtenAgain.set(element, async () => {
+        const next = { ...element.layout, margin };
+        inThemeOf(element, () => definition.finishLayout(next, { pageData, options, traces: element.data, viewport }));
+        const Plotly = await createMinimalPlotly();
+        await Plotly.relayout(element, { shapes: next.shapes, annotations: next.annotations, 'xaxis.domain': next.xaxis.domain, 'yaxis.domain': next.yaxis.domain });
+      });
+    } else writtenAgain.delete(element);
+    titleOver(layout, withSubtitle(definition, pageData, options), element);
+  }
+
+  /** `render`'s work, made as one call on the container, which the render slot makes new for each drawing. */
+  static async drawNew({ definition, pageData, options, container, layoutEngine }) {
     await PlotFactory.countCategoriesBeforeDraw(definition, pageData);
-    // A plot type may lay itself out for the size it is drawn at (`viewport`),
-    // and is laid out again whenever that size changes (`size-fit.js`).
-    const viewport = viewportOf(container);
-    const traces = definition.buildTraces(pageData, options, layoutEngine, viewport);
-    const layout = PlotFactory.layoutForTraces(definition, traces, pageData, options, layoutEngine, viewport);
-    // A plot whose every category must be named (a dot plot's genes and
-    // groups) sizes its own labels instead (`fitTickLabels: false`).
-    if (definition.fitTickLabels !== false) PlotFactory.fitCategoricalTickLabels(layout, traces, container);
-    applyLegendPosition(layout, options?.legendPosition);
-    PlotFactory.fitLegendAbove(layout, traces, viewport, options?.legendPosition);
-    const config = getPlotlyConfig();
+    const { traces, layout, config, viewport, bare } = PlotFactory.built({ definition, pageData, options, element: container, layoutEngine });
     // The figure is built in one task and drawn in the next: a large one (a dot plot of many groups and genes, with
     // their hover texts) and its draw would otherwise hold the page's thread as one.
     await yieldToMacrotask();
@@ -182,15 +280,17 @@ export class PlotFactory {
     let figure;
     try {
       const Plotly = await createMinimalPlotly();
-      await PlotFactory.settleMargins(Plotly, definition, traces, layout, viewport, config);
-      figure = await plottedWithPoints(container, () => Plotly.newPlot(container, traces, layout, config));
+      await PlotFactory.settleMargins(Plotly, definition, traces, layout, viewport, config, { element: container, pageData, options, bare });
+      inThemeOf(container, () => PlotFactory.finishOver({ definition, pageData, options, traces, layout, viewport, element: container }));
+      figure = await plottedWithPoints(container, () => drawnWithTitlesWithin(Plotly, container, titlesOf(layout), () => Plotly.newPlot(container, traces, layout, config)));
     } catch (err) {
       // A cancellation (the page left while Plotly loaded) is no failure: it is passed on as it is.
       if (isCancellation(err)) throw err;
       console.error(`[${definition.id}] Render error:`, err);
-      throw new Error(`Failed to render ${definition.name}: ${err.message}`);
+      throw Object.assign(new Error(`Failed to render ${definition.name}: ${err.message}`, { cause: err }), { code: 'plot-render-failed' });
     }
-    return fitToSize(figure, () => PlotFactory.update({ definition, figure, pageData, options, layoutEngine }));
+    followLegend(container);
+    return figure;
   }
 
   /**
@@ -204,17 +304,24 @@ export class PlotFactory {
    * @param {Object} [config.layoutEngine] - Layout engine instance
    * @returns {Promise<Object>} Updated Plotly figure
   */
-  static async update({ definition, figure, pageData, options, layoutEngine }) {
+  static update({ definition, figure, pageData, options, layoutEngine }) {
+    // What a resize lays out again is the update asked last, from when it is asked: its call on the plot
+    // (`plot-calls.js`) runs after the calls asked before it, so the plot ends as the last one asked draws it.
+    fitToSize(figure, () => PlotFactory.update({ definition, figure, pageData, options, layoutEngine }));
+    return onPlot(figure, () => PlotFactory.drawAgain({ definition, figure, pageData, options, layoutEngine }));
+  }
+
+  /** `update`'s work, made as one call on the plot: built at the size the plot has when it runs. */
+  static async drawAgain({ definition, figure, pageData, options, layoutEngine }) {
     await PlotFactory.countCategoriesBeforeDraw(definition, pageData);
-    const viewport = viewportOf(figure);
-    const traces = definition.buildTraces(pageData, options, layoutEngine, viewport);
-    const layout = PlotFactory.layoutForTraces(definition, traces, pageData, options, layoutEngine, viewport);
-    if (definition.fitTickLabels !== false) PlotFactory.fitCategoricalTickLabels(layout, traces, figure);
-    applyLegendPosition(layout, options?.legendPosition);
-    PlotFactory.fitLegendAbove(layout, traces, viewport, options?.legendPosition);
+    const { traces, layout, config, viewport, bare } = PlotFactory.built({ definition, pageData, options, element: figure, layoutEngine });
+    // Built in one task and drawn in the next, as `drawNew` draws: the draw's slices count from its entry
+    // (`scripts/plotly-patches/draw-slices.mjs`), so the building is no part of the draw's first task.
+    await yieldToMacrotask();
     const Plotly = await createMinimalPlotly();
-    const config = getPlotlyConfig();
-    await PlotFactory.settleMargins(Plotly, definition, traces, layout, viewport, config);
+    await PlotFactory.settleMargins(Plotly, definition, traces, layout, viewport, config, { element: figure, pageData, options, bare });
+    const drawn = keepView(figure, { traces, layout });
+    inThemeOf(figure, () => PlotFactory.finishOver({ definition, pageData, options, traces, layout, viewport, element: figure }));
 
     // Plotly.react can render blank when switching trace types (notably between
     // WebGL and non-WebGL heatmaps). Select a clean render before execution when
@@ -235,78 +342,18 @@ export class PlotFactory {
       }
     }
 
-    fitToSize(figure, () => PlotFactory.update({ definition, figure, pageData, options, layoutEngine }));
     if (mustFullRender) {
       if (typeof Plotly.purge !== 'function') {
-        throw new Error('Plotly.purge is required when the trace type changes');
+        throw Object.assign(new Error('Plotly.purge is required when the trace type changes'), { code: 'plotly-purge-missing' });
       }
       Plotly.purge(figure);
-      return plottedWithPoints(figure, () => Plotly.newPlot(figure, traces, layout, config));
     }
 
-    return plottedWithPoints(figure, () => Plotly.react(figure, traces, layout, config));
-  }
-
-  // ===========================================================================
-  // LEGEND FITTING
-  // ===========================================================================
-
-  /**
-   * Make room for the automatic legend above the plot, or leave it out.
-   *
-   * The base layout draws the legend as rows above the plot area, in a top
-   * margin of fixed height; entries that wrap to more rows than the margin
-   * holds would be drawn over the plot's axis labels. The rows are counted from
-   * the measured entries at the drawn width and the margin is made their
-   * height; when that would squeeze the plot below `LEGEND_MIN_PLOT_HEIGHT`,
-   * the legend is left out of the automatic placement (as the volcano
-   * plot's is), and choosing a position still shows it.
-   *
-   * @param {Object} layout - Mutated in place
-   * @param {Object[]} traces
-   * @param {{width: number, height: number}} viewport
-   * @param {string|undefined|null} legendPosition
-   */
-  static fitLegendAbove(layout, traces, viewport, legendPosition) {
-    const legend = layout?.legend;
-    if (
-      (legendPosition ?? 'auto') !== 'auto' ||
-      layout.showlegend === false ||
-      legend?.orientation !== 'h' ||
-      !(legend.y >= 1) ||
-      !(viewport.width > 0) || !(viewport.height > 0) ||
-      !Array.isArray(traces)
-    ) {
-      return layout;
-    }
-    const names = traces
-      .filter(trace => trace?.showlegend !== false && typeof trace?.name === 'string' && trace.name.length > 0)
-      .map(trace => trace.name);
-    if (names.length === 0) return layout;
-    const font = {
-      size: legend.font?.size ?? getPlotTheme().legendFontSize,
-      family: legend.font?.family ?? layout.font?.family ?? getPlotTheme().fontFamily
-    };
-    const margin = layout.margin ?? {};
-    const available = viewport.width - (margin.l ?? 0) - (margin.r ?? 0);
-    let rows = 1;
-    let used = 0;
-    for (const name of names) {
-      const entry = textWidth(name, font) + LEGEND_ENTRY_CHROME;
-      if (used > 0 && used + entry > available) {
-        rows++;
-        used = 0;
-      }
-      used += entry;
-    }
-    const legendHeight = Math.ceil(rows * Math.max(19, textHeight(1, font.size) + 6)) + 8;
-    const top = Math.max(margin.t ?? 0, legendHeight + 8);
-    if (viewport.height - top - (margin.b ?? 0) < LEGEND_MIN_PLOT_HEIGHT) {
-      layout.showlegend = false;
-    } else {
-      layout.margin = { ...margin, t: top };
-    }
-    return layout;
+    const again = await plottedWithPoints(figure, () => drawnWithTitlesWithin(Plotly, figure, titlesOf(layout), () => Plotly[mustFullRender ? 'newPlot' : 'react'](figure, traces, layout, config)));
+    drawn();
+    // A plot drawn anew has lost its listeners; one drawn again has them still.
+    if (mustFullRender) followLegend(figure);
+    return again;
   }
 
   // ===========================================================================
@@ -314,50 +361,37 @@ export class PlotFactory {
   // ===========================================================================
 
   /**
-   * Thin categorical tick labels to the number the rendered box can show.
+   * Fit the names on a categorical axis to the box the plot is drawn in.
    *
    * A category axis draws every category it is given, however many there are
-   * and however wide the box is. The same names overlap in a narrow box and
-   * not in a wide one (measured through the real renderer:
-   * 37_decisions_analysis.md) — so the crowding is a property of the drawn
-   * box, and it is a defect rather than a limit, because a box that cannot
-   * show eighteen labels can still show six of them legibly. Rotation does not solve it:
-   * `tickangle: -45` changes the direction labels collide in, not whether they
-   * do.
+   * and however wide the box is: the same names overlap in a narrow box and
+   * not in a wide one (37_decisions_analysis.md), and long ones take the
+   * room the marks need. How many fit is a property of the drawn box, not of
+   * the data, so the decision belongs here, for every plot type alike,
+   * rather than in each one's `buildLayout`.
    *
-   * How many labels fit is a property of the drawn box, not of the data, so the
-   * decision belongs here — in the pipeline that holds the sized container —
-   * rather than in `buildLayout`, which never sees it. Labels are dropped, never
-   * rewritten, so the ones that remain still name real categories; the first and
-   * the last are always kept so the axis stays anchored at both ends.
+   * Names along the x axis that do not fit as the plot type drew them are
+   * turned, half and then fully; a name longer than its share of the box is
+   * cut in what is drawn (`ticktext`; the coordinate stays the category's,
+   * and what a mark says under the pointer names it in full); and only where
+   * a line of text a name is still too much are names dropped. The first and
+   * the last are always kept, so the axis stays anchored at both ends, even
+   * in a box with room for one: names stand at their categories, so two at
+   * the ends of an axis of n are (n-1)/n of the box apart, more than two
+   * short names need. A file has no pointer, so it says how many of an
+   * axis's names it has (`layout.meta.cellucidNote`, `plot-file.js`).
    *
-   * Anchoring both ends outranks the capacity when the two disagree, which they
-   * do at the narrow end of the range: an axis one category short of the
-   * rotation threshold in `configureCategoricalAxes` stays upright, and its
-   * longest name can need a slot wider than half the sidebar's box — a
-   * capacity of one, which cannot anchor two ends. Two is drawn instead, and
-   * the geometry is why that is free rather than a compromise: the capacity
-   * tiles slots of the widest label across the whole axis, while the thinner
-   * draws at category positions, so a pair at the ends of an n-band axis sits
-   * (n−1)/n of the box apart, far more than two short names need to clear each
-   * other (worked example: 37_decisions_analysis.md). Only a box narrower than
-   * one label can still collide, and that box has no readable outcome to
-   * choose between.
-   *
-   * A container without a measurable box (a test double, or a host not yet in
-   * the document) leaves the layout exactly as the plot type built it.
+   * A box of no size (a host not yet in the document) leaves the layout
+   * exactly as the plot type built it.
    *
    * @param {Object} layout - Plotly layout, mutated in place.
    * @param {Object[]} traces - The traces about to be drawn.
-   * @param {HTMLElement} container - The sized host Plotly will draw into.
+   * @param {{width: number, height: number, onPaper?: boolean}} box - The box the plot is laid out in, in px.
    * @returns {Object} The same layout reference.
    */
-  static fitCategoricalTickLabels(layout, traces, container) {
-    const width = container?.clientWidth;
-    const height = container?.clientHeight;
+  static fitCategoricalTickLabels(layout, traces, { width, height, onPaper = false }) {
     if (
-      !Number.isFinite(width) || width <= 0 ||
-      !Number.isFinite(height) || height <= 0 ||
+      !(width > 0) || !(height > 0) ||
       layout === null || typeof layout !== 'object' ||
       !Array.isArray(traces)
     ) {
@@ -378,38 +412,67 @@ export class PlotFactory {
       if (axis.visible === false || axis.showticklabels === false) continue;
 
       const ticks = PlotFactory.categoricalAxisTicks(traces, coordinate, axis);
-      if (ticks === null) continue;
-      const labels = ticks.values;
+      if (ticks === null || ticks.values.length === 0) continue;
 
       const fontSize = Number.isFinite(axis.tickfont?.size)
         ? axis.tickfont.size
         : theme.tickFontSize;
-      const capacity = axisKey === 'xaxis'
-        ? PlotFactory.horizontalTickCapacity({
-          available: width - marginOf('l') - marginOf('r'),
-          labels,
-          fontSize,
-          tickangle: axis.tickangle
-        })
-        : PlotFactory.verticalTickCapacity({
-          available: height - marginOf('t') - marginOf('b'),
-          fontSize
-        });
+      const across = axisKey === 'xaxis';
+      const available = across ? width - marginOf('l') - marginOf('r') : height - marginOf('t') - marginOf('b');
+      const own = Number.isFinite(axis.tickangle) ? axis.tickangle : 0;
+      let tickangle = own;
+      let text = ticks.text;
+      let capacity = 0;
+      for (const angle of across ? [own, ...[-45, -90].filter(turned => Math.abs(turned) > Math.abs(own))] : [own]) {
+        tickangle = angle;
+        // Upright, a name's length is held by its slot; turned, or beside the plot, it is taken from the marks.
+        const reach = across ? Math.sin(Math.abs(angle) * Math.PI / 180) : 1;
+        const room = (across ? height : width) * NAMES_SHARE;
+        text = reach === 0 ? ticks.text : PlotFactory.namesInRoom(ticks.text, { family: axis.tickfont?.family ?? theme.fontFamily, size: fontSize }, room / reach);
+        capacity = across
+          ? PlotFactory.horizontalTickCapacity({ available, labels: text, fontSize, tickangle: angle })
+          : PlotFactory.verticalTickCapacity({ available, fontSize });
+        if (ticks.values.length <= capacity) break;
+      }
 
-      const drawn = Math.max(MIN_ANCHORED_TICK_LABELS, capacity);
-      if (labels.length <= drawn) continue;
+      const kept = PlotFactory.spreadTickIndices(ticks.values.length, Math.max(MIN_ANCHORED_TICK_LABELS, capacity));
+      if (onPaper) {
+        // Of every category there is: a plot type may have chosen some of its names already.
+        const all = PlotFactory.categoricalAxisTicks(traces, coordinate, { ...axis, tickmode: undefined })?.values.length ?? ticks.values.length;
+        if (kept.length < all) {
+          const note = `${formatCount(kept.length)} of ${formatCount(all)} names fit ${across ? 'below the plot' : 'beside the plot'}`;
+          layout.meta = { ...layout.meta, cellucidNote: layout.meta?.cellucidNote === undefined ? note : `${layout.meta.cellucidNote} · ${note}` };
+        }
+      }
+      if (kept.length === ticks.values.length && text === ticks.text && tickangle === own) continue;
+      // Turned names are listed even where every one fits: Plotly, left to choose, drops every second one sooner.
+      if (tickangle !== own) axis.tickangle = tickangle;
 
-      const kept = PlotFactory.spreadTickIndices(labels.length, drawn);
       axis.tickmode = 'array';
       // `tickvals` addresses category coordinates and must stay exactly the
-      // strings the trace publishes; `ticktext` is what is drawn, and an axis
-      // that already shortened its own labels keeps those shortened forms. Both
-      // arrays are thinned by the same indices so they cannot fall out of step.
+      // strings the trace publishes; `ticktext` is what is drawn. Both are
+      // thinned by the same indices so they cannot fall out of step.
       axis.tickvals = kept.map(index => ticks.values[index]);
-      axis.ticktext = kept.map(index => ticks.text[index]);
+      axis.ticktext = kept.map(index => text[index]);
     }
 
     return layout;
+  }
+
+  /**
+   * An axis's names, each within `room` px (`namesWithin`); the list itself
+   * when none is longer. They are markup (`escapeHtml`): what is measured and
+   * cut is what they read as.
+   *
+   * @param {string[]} names
+   * @param {{family: string, size: number}} font
+   * @param {number} room
+   * @returns {string[]}
+   */
+  static namesInRoom(names, font, room) {
+    const read = names.map(unescapeHtml);
+    const within = namesWithin(read, font, room);
+    return within.every((name, at) => name === read[at]) ? names : within.map(escapeHtml);
   }
 
   /**
@@ -462,7 +525,7 @@ export class PlotFactory {
    *
    * Upright labels need their own width plus a gap. Rotated ones need enough
    * spacing that the perpendicular distance between neighbors clears a line of
-   * text — `spacing × sin(angle)` — which is why rotating buys room but does not
+   * text and a gap — `spacing × sin(angle)` — which is why rotating buys room but does not
    * make the axis unbounded.
    *
    * @param {{available: number, labels: string[], fontSize: number, tickangle: number|undefined}} config
@@ -475,7 +538,7 @@ export class PlotFactory {
     const spacing = angle === 0
       ? (Math.max(...labels.map(label => label.length)) * characterWidth) +
         TICK_LABEL_GAP
-      : (lineHeight / Math.sin(angle * Math.PI / 180)) + TICK_LABEL_GAP;
+      : (lineHeight + TURNED_LABEL_GAP) / Math.sin(angle * Math.PI / 180);
     return Math.max(1, Math.floor(available / spacing));
   }
 
@@ -533,11 +596,12 @@ export class PlotFactory {
    * Degenerate input - a page with no finite values, or fewer points than the
    * plot needs (a violin needs two) - makes every trace builder return null.
    * Drawing the normal layout then leaves bare axes around nothing, which reads
-   * as a broken plot rather than as "there is nothing to show". Say so instead.
+   * as a broken plot rather than as "there is nothing to show". Say so instead,
+   * in the words of data that has its own (`emptyText`).
    *
    * @param {Object} definition
    * @param {Object[]} traces
-   * @param {Object[]} pageData
+   * @param {Object[]|{emptyText?: string}} pageData
    * @param {Object} options
    * @param {Object} [layoutEngine]
    * @param {Object} [viewport]
@@ -545,9 +609,9 @@ export class PlotFactory {
    */
   static layoutForTraces(definition, traces, pageData, options, layoutEngine, viewport) {
     if (Array.isArray(traces) && traces.length === 0) {
-      return PlotFactory.createEmptyStateLayout('No values to plot');
+      return PlotFactory.createEmptyStateLayout(('emptyText' in pageData ? pageData.emptyText : undefined) ?? 'No values to plot');
     }
-    return definition.buildLayout(pageData, options, layoutEngine, viewport);
+    return withTitleFonts(definition.buildLayout(pageData, options, layoutEngine, viewport));
   }
 
   // ===========================================================================
@@ -567,12 +631,13 @@ export class PlotFactory {
    * @param {Function} config.traceBuilder - (pd, color, index, options) => trace object or null
    * @param {boolean} [config.filterNumeric=true] - Whether to pre-filter numeric values
    * @param {number} [config.minValues=0] - Minimum values required (0 = allow empty)
+   * @param {number[]} [config.order] - The pages' indices in the order their traces are drawn (the pages' own when left out)
    * @returns {Object[]} Array of Plotly trace objects
    */
-  static createTraces({ pageData, options, layoutEngine, traceBuilder, filterNumeric = false, minValues = 0 }) {
+  static createTraces({ pageData, options, layoutEngine, traceBuilder, filterNumeric = false, minValues = 0, order = [...pageData.keys()] }) {
     const traces = [];
 
-    for (let i = 0; i < pageData.length; i++) {
+    for (const i of order) {
       const pd = pageData[i];
       const color = BasePlot.colorOfPage(pd, layoutEngine, i);
 
@@ -607,6 +672,68 @@ export class PlotFactory {
   }
 
   /**
+   * The series of the pages of a plot that draws several marks at one name
+   * (a box or a violin a page): pages of one `pageName`, each with its
+   * `series` (before and after a correction, the two conditions a cell type
+   * is split by). The names in the order they first come, [] when no page
+   * has one.
+   *
+   * @param {Object[]} pageData
+   * @returns {string[]}
+   */
+  static seriesOf(pageData) {
+    const names = [...new Set(pageData.map(pd => pd.series).filter(series => series !== undefined))];
+    if (names.length > 0 && pageData.some(pd => typeof pd.series !== 'string' || pd.series === '')) {
+      throw new ContractError('plot-series', 'Every page of a plot names its series, or none does');
+    }
+    return names;
+  }
+
+  /**
+   * The traces of a box or violin plot, one a page with enough values. Pages
+   * in series (`seriesOf`) draw a series after another, so the marks at a
+   * name stand in the series' order whichever a name lacks, one color and one
+   * legend entry a series, side by side as wide as there is room for, or,
+   * two violins, as the two halves of one (`asHalves`).
+   *
+   * @param {Object} config - `createTraces`'s, with
+   * @param {(pd: Object, color: string, index: number, options: Object) => Object} config.traceBuilder
+   * @param {boolean} [config.asHalves=false]
+   * @returns {Object[]}
+   */
+  static createDistributionTraces({ pageData, layoutEngine, traceBuilder, asHalves = false, ...config }) {
+    const names = PlotFactory.seriesOf(pageData);
+    if (names.length === 0) return PlotFactory.createTraces({ pageData, layoutEngine, traceBuilder, ...config });
+    const at = pageData.map(pd => names.indexOf(pd.series));
+    const halves = asHalves && names.length === 2;
+    /** The series a legend entry stands for already. */
+    const listed = new Set();
+    return PlotFactory.createTraces({
+      pageData, layoutEngine, ...config,
+      order: [...pageData.keys()].sort((a, b) => at[a] - at[b] || a - b),
+      traceBuilder: (pd, _color, index, options) => {
+        const series = at[index];
+        const trace = traceBuilder(pd, BasePlot.colorOfPage({ pageColor: pd.pageColor }, layoutEngine, series), index, options);
+        const name = escapeHtml(pd.series);
+        // A width of its own would put every mark at the name's middle, one over the other.
+        // Two halves: each has its points on its own side, where they would mix along the middle; and two outlines run
+        // along it, thin, so that neither covers the other's.
+        const spread = trace.jitter / 2;
+        Object.assign(trace, { name, legendgroup: name, showlegend: !listed.has(name), width: 0 }, halves
+          ? {
+            side: series === 0 ? 'negative' : 'positive', line: { ...trace.line, width: 1 },
+            jitter: spread, pointpos: (series === 0 ? -1 : 1) * (HALF_POINTS_FROM + spread),
+          }
+          : { offsetgroup: name });
+        // Violins of one scale group are as wide as they have cells: each is a group of its own, as without series.
+        if (trace.type === 'violin') trace.scalegroup = String(index);
+        listed.add(name);
+        return trace;
+      }
+    });
+  }
+
+  /**
    * Build a distribution trace (box, violin) from its page's precomputed box
    * calc.
    *
@@ -618,11 +745,18 @@ export class PlotFactory {
    * violin also carries the density Plotly would sum at its grid
    * (`_precomputedKDE`, plotly-violin-density.js). The values ride as one array
    * in Plotly's own order, at the page's name stated once (`x0`/`y0`), which
-   * is what the bundle checks the entry against.
+   * is what the bundle checks the entry against. The entry holds no record of
+   * a point but an outlier's, so the few points of samples, a shape each, are
+   * left to Plotly's own calc over their values.
+   *
+   * Points left to the plot (`auto`) are a box's outliers and none of a
+   * violin where the values are cells', and every one where each is a
+   * sample's (`stats/sample-means.js`), which the point says when it is
+   * pointed at.
    *
    * @param {Object} config - Configuration
    * @param {string} config.type - Plotly trace type ('box', 'violin')
-   * @param {Object} config.pd - Page data
+   * @param {Object} config.pd - Page data; `samples`: whose value each is
    * @param {string} config.color - Page color
    * @param {Object} config.options - Plot options
    * @param {import('./plotly-box-statistics.js').PlotlyBoxCalc} config.boxCalc -
@@ -636,16 +770,19 @@ export class PlotFactory {
   static buildDistributionTrace({ type, pd, color, options, boxCalc, kde = null }) {
     const {
       orientation = 'vertical',
-      showPoints = 'outliers',
       jitter = 30,
       markerSize = 4
     } = options;
+    const samples = pd.samples ?? null;
+    const chosen = options.showPoints ?? 'auto';
+    const showPoints = chosen !== 'auto' ? chosen : samples !== null ? 'all' : type === 'box' ? 'outliers' : 'none';
     if (!(boxCalc?.sorted instanceof Float64Array) || boxCalc.sorted.length === 0) {
-      throw new TypeError('A box or violin trace is built from its page\'s box calc');
+      throw new ContractError('box-trace-calc', 'A box or violin trace is built from its page\'s box calc');
     }
 
     const isVertical = orientation === 'vertical';
     const jitterValue = showPoints === 'all' ? jitter / 100 : 0;
+    const asShapes = samples !== null && showPoints !== 'none' && samples.names.length <= SAMPLES_AS_SHAPES;
 
     // Page names are user/session supplied. Plotly parses its HTML subset in the
     // legend name and in category axis tick labels, so escape before display.
@@ -658,10 +795,7 @@ export class PlotFactory {
       name: safePageName,
       [`${positionAxis}0`]: safePageName,
       [valueAxis]: boxCalc.sorted,
-      _precomputedBox: {
-        sorted: boxCalc.sorted,
-        box: boxCalc.box
-      },
+      ...(asShapes ? {} : { _precomputedBox: { sorted: boxCalc.sorted, box: boxCalc.box } }),
       marker: {
         color,
         size: markerSize,
@@ -669,9 +803,9 @@ export class PlotFactory {
         line: { width: 0 }
       },
       line: { color, width: 2 },
-      fillcolor: color + '25',
+      fillcolor: withAlpha(color, BOX_FILL),
       hoverinfo: 'y+name',
-      hoverlabel: COMMON_HOVER_STYLE
+      hoverlabel: hoverStyle()
     };
     if (kde !== null) trace._precomputedKDE = kde;
 
@@ -679,10 +813,11 @@ export class PlotFactory {
       trace.orientation = 'h';
     }
 
-    // Points are laid out by Plotly and drawn as one image per box or violin
-    // (point-layer.js), never as one SVG path per point.
+    // Cells are laid out by Plotly and drawn as one image per box or violin
+    // (point-layer.js), never as one SVG path per point: samples are few.
     if (showPoints !== 'none') {
-      trace._cellucidPointLayer = POINT_LAYER;
+      if (samples !== null) Object.assign(trace, pointsOfPage(pd, { color, size: markerSize, axis: valueAxis }));
+      if (!asShapes) trace._cellucidPointLayer = POINT_LAYER;
     }
 
     // Box-specific options
@@ -698,15 +833,17 @@ export class PlotFactory {
     // Violin-specific options
     if (type === 'violin') {
       trace.points = showPoints === 'none' ? false : showPoints;
-      trace.jitter = showPoints === 'all' ? 0.1 : 0;
+      trace.jitter = showPoints !== 'all' ? 0 : samples === null ? 0.1 : jitterValue;
       trace.pointpos = 0;
       trace.side = options.side || 'both';
-      trace.spanmode = 'soft';
+      // The density over the values' own range, as scanpy's violins (`cut=0`):
+      // values never below zero draw no violin below zero (`plotly-violin-density.js`).
+      trace.spanmode = 'hard';
       trace.meanline = { visible: options.showMeanLine || false };
       trace.box = { visible: options.showBox !== false };
       trace.scalemode = 'count';
       trace.width = (options.violinWidth || 80) / 100;
-      trace.fillcolor = color + '60';
+      trace.fillcolor = withAlpha(color, VIOLIN_FILL);
     }
 
     return trace;
@@ -751,11 +888,16 @@ export class PlotFactory {
       showGrid = true
     } = options;
 
+    // The axis names every mark: a legend would say each name again, and its room is the plot's. Series are what
+    // the axis does not name.
+    layout.showlegend = PlotFactory.seriesOf(pageData).length > 0;
+    if (!layout.showlegend) layout.margin = { ...layout.margin, t: NO_LEGEND_TOP };
+
     const variableName = valueAxisLabel === undefined
       ? BasePlot.getValueLabel(pageData)
       : valueAxisLabel;
     if (typeof variableName !== 'string' || variableName.length === 0) {
-      throw new TypeError('Distribution axis label must be a non-empty string');
+      throw new ContractError('distribution-axis-label', 'Distribution axis label must be a non-empty string');
     }
     const theme = getPlotTheme();
     const gridColor = showGrid ? theme.grid : 'transparent';
@@ -765,11 +907,19 @@ export class PlotFactory {
     const safeVariableName = escapeHtml(variableName);
 
     // The pages' axis is of their names, numbers or not: Plotly makes an axis whose names are all numbers a
-    // linear one, and the pages would stand at those numbers.
+    // linear one, and the pages would stand at those numbers. The axis is in the pages' own order, which that of
+    // their traces need not be (`createDistributionTraces`), and, of series, as wide as a whole band at each end:
+    // Plotly's own range cuts the outer half of the first and the last violin.
+    const names = [...new Set(pageData.map(pd => escapeHtml(pd.pageName)))];
+    const inOrder = {
+      categoryorder: 'array', categoryarray: names,
+      ...(layout.showlegend ? { range: [-0.5, names.length - 0.5] } : {}),
+    };
     if (isVertical) {
       layout.xaxis = {
         title: '',
         type: 'category',
+        ...inOrder,
         automargin: true,
         showgrid: false
       };
@@ -791,10 +941,11 @@ export class PlotFactory {
       layout.yaxis = {
         title: '',
         type: 'category',
+        ...inOrder,
         automargin: true,
         showgrid: false
       };
-      layout.margin = { l: 100, r: 20, t: 30, b: 50 };
+      layout.margin = { l: 100, r: 20, t: layout.margin.t, b: 50 };
     }
 
     return layout;
@@ -897,7 +1048,7 @@ export class PlotFactory {
 
       if (values.length === 0) {
         rows.push({
-          page: pd.pageName,
+          page: BasePlot.nameOfPage(pd),
           n: 0,
           min: null, q1: null, median: null, q3: null, max: null,
           mean: null, std: null, iqr: null
@@ -921,7 +1072,7 @@ export class PlotFactory {
       const iqr = q3 - q1;
 
       rows.push({
-        page: pd.pageName,
+        page: BasePlot.nameOfPage(pd),
         n,
         min: minVal.toFixed(4),
         q1: q1.toFixed(4),
@@ -959,10 +1110,7 @@ export class PlotFactory {
 
     // If categories not provided, derive from data
     if (!categories) {
-      categories = PlotHelpers.sortCategories(
-        PlotFactory.mergedCategoryCounts(pageData),
-        options.sortBy || 'count'
-      );
+      categories = PlotFactory.getSortedCategories(pageData, options.sortBy || 'count');
     }
 
     const rows = [];
@@ -1004,78 +1152,46 @@ export class PlotFactory {
   }
 
   /**
-   * Export histogram bins
+   * Export histogram bins: the bars as drawn, the counts taken from the samples the traces carry
    *
    * @param {Object[]} pageData - Page data array
+   * @param {import('./plotly-histogram-bins.js').HistogramSamples} binned - The pages' bins and samples
    * @param {Object} options - Options including nbins
    * @returns {Object} { rows, columns, metadata }
    */
-  static exportHistogramCSV(pageData, options = {}) {
-    const { nbins = 20 } = options;
-    const { min: globalMin, max: globalMax } = BasePlot.getGlobalRange(pageData);
+  static exportHistogramCSV(pageData, { min, max, size, samples }, { nbins = 20 } = {}) {
+    // Values that are all the same have one bin of no width.
+    const binCount = size > 0 ? nbins : 1;
+    const columns = ['bin_start', 'bin_end'];
+    const pages = pageData.map((pd, page) => {
+      columns.push(`${pd.pageName}_count`, `${pd.pageName}_percent`);
+      const total = finiteNumbers(pd.values).length;
+      const counts = new Array(binCount).fill(0);
+      const sample = samples[page];
+      if (sample === null) counts[0] = total;
+      else sample.x.forEach((value, i) => { counts[plotlyFindBin(value, min, size)] += sample.y[i]; });
+      return { name: pd.pageName, counts, total };
+    });
 
-    if (!isFinite(globalMin) || !isFinite(globalMax)) {
-      return { rows: [], columns: ['bin'], metadata: { error: 'No valid numeric data' } };
-    }
-
-    const binSize = (globalMax - globalMin) / nbins;
-    const rows = [];
-    const columns = ['bin_start', 'bin_end', 'bin_label'];
-
-    // Add columns for each page
-    for (const pd of pageData) {
-      columns.push(`${pd.pageName}_count`);
-      columns.push(`${pd.pageName}_percent`);
-    }
-
-    // Compute bins for each page
-    const pageBins = new Map();
-    for (const pd of pageData) {
-      const bins = new Array(nbins).fill(0);
-      const numericValues = finiteNumbers(pd.values);
-
-      for (const v of numericValues) {
-        let binIdx = Math.floor((v - globalMin) / binSize);
-        if (binIdx >= nbins) binIdx = nbins - 1;
-        if (binIdx < 0) binIdx = 0;
-        bins[binIdx]++;
+    const rows = Array.from({ length: binCount }, (_, bin) => {
+      const start = min + bin * size;
+      const row = { bin_start: start, bin_end: Math.min(max, start + size) };
+      for (const { name, counts, total } of pages) {
+        row[`${name}_count`] = counts[bin];
+        row[`${name}_percent`] = (total > 0 ? (counts[bin] / total) * 100 : 0).toFixed(2);
       }
-
-      pageBins.set(pd.pageName, { bins, total: numericValues.length });
-    }
-
-    // Build rows
-    for (let i = 0; i < nbins; i++) {
-      const binStart = globalMin + i * binSize;
-      const binEnd = globalMin + (i + 1) * binSize;
-
-      const row = {
-        bin_start: binStart.toFixed(4),
-        bin_end: binEnd.toFixed(4),
-        bin_label: `${binStart.toFixed(2)} - ${binEnd.toFixed(2)}`
-      };
-
-      for (const pd of pageData) {
-        const { bins, total } = pageBins.get(pd.pageName);
-        const count = bins[i];
-        const percent = total > 0 ? (count / total * 100) : 0;
-
-        row[`${pd.pageName}_count`] = count;
-        row[`${pd.pageName}_percent`] = percent.toFixed(2);
-      }
-
-      rows.push(row);
-    }
+      return row;
+    });
 
     return {
       rows,
       columns,
       metadata: {
         plotType: 'histogram',
-        binCount: nbins,
-        binSize,
-        globalMin,
-        globalMax,
+        binCount,
+        binSize: size,
+        globalMin: min,
+        globalMax: max,
         pageCount: pageData.length,
         exportDate: new Date().toISOString()
       }
@@ -1087,14 +1203,18 @@ export class PlotFactory {
   // ===========================================================================
 
   /**
-   * Get sorted categories from page data
+   * Get sorted categories from page data. Under `none`, the pages of a
+   * categorical field list them as its legend does (their `categoryKey`).
    *
    * @param {Object[]} pageData - Page data array
    * @param {string} [sortBy='count'] - Sort method
    * @returns {string[]} Sorted category array
    */
   static getSortedCategories(pageData, sortBy = 'count') {
-    return PlotHelpers.sortCategories(PlotFactory.mergedCategoryCounts(pageData), sortBy);
+    const sorted = PlotHelpers.sortCategories(PlotFactory.mergedCategoryCounts(pageData), sortBy);
+    if (sortBy !== 'none' || !pageData.every(pd => Array.isArray(pd.categoryKey))) return sorted;
+    const places = new Map([...plotCategoryKey(pageData).keys()].map((value, place) => [value, place]));
+    return sorted.sort((a, b) => places.get(String(a)) - places.get(String(b)));
   }
 
   /**
@@ -1112,18 +1232,6 @@ export class PlotFactory {
       }
     }
     return globalCounts;
-  }
-
-  /**
-   * Convert hex color to rgba
-   *
-   * @param {string} hex - Hex color string
-   * @param {number} alpha - Alpha value (0-1)
-   * @returns {string} RGBA color string
-   */
-  static hexToRgba(hex, alpha) {
-    const [r, g, b] = bytesOfHex(hex) ?? [100, 100, 100];
-    return `rgba(${r},${g},${b},${alpha})`;
   }
 
   /**
@@ -1159,10 +1267,3 @@ export class PlotFactory {
     return layout;
   }
 }
-
-// =============================================================================
-// EXPORTS
-// =============================================================================
-
-// Re-export commonly used items for convenience
-export { BasePlot, COMMON_HOVER_STYLE, createMinimalPlotly, getPlotlyConfig, PlotHelpers };

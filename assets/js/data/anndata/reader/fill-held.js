@@ -30,9 +30,9 @@
  *   are not in the scope's order; never more than the array whole.
  * - **The blocks posted** to a stream's gang that have not landed in its
  *   slots (`numerics/engine/handoff.js` `openStreamWriter`'s
- *   `inFlightBytes`): a block is posted whole once its slot is free, so at
- *   most what the gang holds of the stream at once (`chain.js`
- *   `streamBytes`).
+ *   `inFlightBytes`): a block is posted whole, and no more of them at once
+ *   than `STREAM_WINDOW`, however many slots are free (`chain.js`
+ *   `postedBytes`).
  *
  * The scope's rows a fill reads at (`compute-reads.js` `scopeRows`) are
  * shared by the fills of one scope under way at once and counted once,
@@ -313,6 +313,8 @@ export const decodedValueBytes = array => elementBytes(array) * (stores64BitInte
  *   selected gene
  * @property {number} entryBytes - What one entry holds as it is decoded: its gene or row index and its value
  * @property {number} storedEntries - The matrix's stored entries: what every read together is of, at most
+ * @property {number} [madeBytes] - What the pass holds to make its values of those it reads (`corrected.js`: every selected
+ *   gene's ratios); 0 for a matrix read as stored
  * @property {number} besideBytes - What one read makes of what it read beside the block, by cells: the longest row's
  *   entries as it is cut to the selected genes (`passBlock`), or the selected genes listed (a dense matrix's)
  */
@@ -339,7 +341,7 @@ export function passHeldBytes({ rows, blocks, retained, read, byGenes, slotEntri
   const beside = byGenes ? Math.min(slotEntries, read.storedEntries) * KEPT_ENTRY_BYTES : read.besideBytes;
   return fillHeldBytes({
     rows,
-    whole: blocks + retained + READ_AHEAD * beside,
+    whole: blocks + retained + (read.madeBytes ?? 0) + READ_AHEAD * beside,
     read: {
       bytes: read.storedEntries * read.entryBytes, rowBytes: read.entryBytes,
       window: (read.inFlightEntries + read.largestEntries) * read.entryBytes, reads: READ_AHEAD,

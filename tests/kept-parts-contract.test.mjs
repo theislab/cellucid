@@ -60,15 +60,20 @@ import {
   removeKeptStores,
 } from '../assets/js/data/anndata/transcode/space.js';
 import { keptCatalog } from '../assets/js/data/kept/catalog.js';
-import { makeRoom } from '../assets/js/data/kept/room.js';
+import { makeRoom, writeMade } from '../assets/js/data/kept/room.js';
 import { KEPT_CODE_FINGERPRINTS } from '../assets/js/data/anndata/transcode/kept-code-fingerprints.js';
 import { parseKeptJournal } from '../assets/js/data/anndata/transcode/kept-journal.js';
+import { keptAbout } from '../assets/js/data/anndata/transcode/kept-format.js';
 import { writeVersion } from '../assets/js/formats/io/identity.js';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { bytesByteSource, httpByteSource } from '../assets/js/formats/io/byte-source.js';
 import { flushKeptParts, keptPartsOf, keptWriteBytesPerMs, withKeptParts } from '../assets/js/data/kept/kept-parts.js';
 import { until } from './helpers/until.mjs';
 import { zippedStoreEntries } from './helpers/zarr-corpus.mjs';
+import { createByteRangeCache } from '../assets/js/data/byte-range-cache.js';
+import { adoptRangeCachePort } from '../assets/js/formats/io/range-cache.js';
+import { openHdf5 } from '../assets/js/formats/hdf5/index.js';
+import { openZipArchive } from '../assets/js/formats/zip/index.js';
 
 const FIXTURE = new URL('./fixtures/gene-read/cellxgene-shaped.h5ad', import.meta.url);
 const BYTES = new Uint8Array(readFileSync(FIXTURE));
@@ -124,11 +129,12 @@ function newVisit(disk) {
  * the embedding, the obs column and genes read; the store closed (what it
  * kept completed). Returns the values read.
  */
-async function visit(disk, file, { genes = [3, 7], embedding = true, obs = true } = {}) {
+async function visit(disk, file, { genes = [3, 7], embedding = true, obs = true, said = null } = {}) {
   newVisit(disk);
   const opened = await openDatasetStore({ source: { file }, fromLink: true }, {
     decodedChunkCacheBytes: 0,
-    transcoding: { environment: disk.environment, tab: 'tab' },
+    // `said`: what the reader says of the dataset (the name it is opened or listed under, whether it is only listed).
+    transcoding: { environment: disk.environment, tab: 'tab', ...(said === null ? {} : { said }) },
   });
   const reader = new AnnDataReader();
   await reader.open(opened.root, { format: opened.readerFormat, name: opened.name, link: opened.link, decodedBudget: opened.decodedBudget });
@@ -193,6 +199,9 @@ function journalRanges(folder) {
   return parseKeptJournal(records, statSync(path.join(folder, 'd.bin')).size).ranges;
 }
 
+/** Whether a kept journal holds bytes of the folder's object `key`. */
+const holdsObject = (folder, key) => journalRanges(folder).some(range => range.key === key);
+
 for (const [label, version] of [
   ['a content name (a census build)', 'census:2025-11-10'],
   ['a size and a modification time', writeVersion({ size: BYTES.length, lastModified: MODIFIED, etag: '"v1"' })],
@@ -250,18 +259,57 @@ test('opening another version removes every kept copy of the old one and reads t
   assert.ok(partsOf(disk).length > 0, 'the new version is kept');
 });
 
+test('a link that answers with a web page is refused before anything kept of the file is touched, whatever validators the page has', async t => {
+  const { describeRemoteFile } = await import('../assets/js/data/sources/remote-file.js');
+  const disk = opfsOnDisk();
+  t.after(() => disk.cleanup());
+  const page = new TextEncoder().encode(`<!doctype html><html><head><title>Sign in</title></head><body>${' '.repeat(4000)}</body></html>`);
+  let answers = 'file';
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  // The probe looks up what this browser keeps of the link: this disk's.
+  t.after(disk.installAsGlobal());
+  globalThis.fetch = async (input, init = {}) => {
+    const body = answers === 'file' ? BYTES : page;
+    const type = answers === 'file' ? 'application/octet-stream' : 'text/html; charset=utf-8';
+    const validators = answers === 'file' ? { ETag: '"v1"', 'Last-Modified': MODIFIED } : { ETag: '"page"', 'Last-Modified': 'Wed, 28 Oct 2026 10:00:00 GMT' };
+    const [, from, to] = /^bytes=(\d+)-(\d*)$/.exec(new Headers(init.headers ?? {}).get('Range') ?? '') ?? [];
+    // A portal answers the whole page whatever is asked; a site's own page for a path it has nothing at is served as a file is.
+    if (answers === 'portal' || from === undefined) return new Response(init.method === 'HEAD' ? null : body, { status: 200, headers: { ...validators, 'Content-Type': type, 'Content-Length': String(body.length) } });
+    const start = Number(from);
+    const end = Math.min(to === '' ? Infinity : Number(to), body.length - 1);
+    return new Response(init.method === 'HEAD' ? null : body.slice(start, end + 1), {
+      status: 206, headers: { ...validators, 'Content-Type': type, 'Content-Range': `bytes ${start}-${end}/${body.length}`, 'Content-Length': String(end - start + 1) },
+    });
+  };
+  for (const name of ['lung.h5ad', 'lung.rds']) {
+    const opening = async () => {
+      newVisit(disk);
+      const { resource } = await describeRemoteFile({ url: `https://host.test/data/${name}`, id: `url:${name}`, name, attribution: { title: name, url: URL_OF_FILE } });
+      await openDatasetStore({ source: { file: resource }, fromLink: true }, { decodedChunkCacheBytes: 0, transcoding: { environment: disk.environment, tab: 'tab' } });
+    };
+    answers = 'file';
+    const { resource } = await describeRemoteFile({ url: `https://host.test/data/${name}`, id: `url:${name}`, name, attribution: { title: name, url: URL_OF_FILE } });
+    // What an earlier visit keeps of it.
+    await keepDownload(resource.identity, (async function* pieces() { yield BYTES.subarray(0, 1000); })(), { name, url: resource.url, environment: disk.environment });
+    const kept = async () => (await keptCatalog(disk.environment).list()).length;
+    const held = await kept();
+    assert.ok(held > 0);
+    for (const page of ['site', 'portal']) {
+      answers = page;
+      await assert.rejects(opening(), { code: 'link-web-page' }, `${name}, ${page}`);
+      assert.equal(await kept(), held, `${name}, ${page}`);
+    }
+  }
+});
+
 test('a damaged kept page is caught: its batch is removed, the bytes fetched again, the values exact', async t => {
   const disk = opfsOnDisk();
   t.after(() => disk.cleanup());
   const log = host(t);
   const version = 'census:1';
   const first = await visit(disk, remoteFile(version));
-  for (const { folder } of partsOf(disk)) {
-    const file = path.join(folder, 'd.bin');
-    const bytes = readFileSync(file);
-    for (let at = 0; at < bytes.length; at += 997) bytes[at] ^= 0xff;
-    writeFileSync(file, bytes);
-  }
+  damageKept(disk, { every: 997 });
   const damaged = new Set(partsOf(disk).map(item => item.name));
   const before = log.bytes;
   const again = await visit(disk, remoteFile(version));
@@ -289,7 +337,7 @@ test('a file that changes on its host while open is refused with the reopen mess
   assert.ok(directories(disk).some(item => item.manifest?.kind === 'parts'), 'what was read is kept');
   // The host now serves another version under the same address, while the file is open.
   tag = '"v2"';
-  await assert.rejects(() => reader.read(3 << 20, 1000), /changed on the host while it was open; open it again/);
+  await assert.rejects(() => reader.read(3 << 20, 1000), { name: 'ByteSourceError', code: 'changed' });
   await parts.close();
   // Forgotten as the change is found: no record of it is left, of any kind (what no tab holds is removed with it).
   await until(async () => (await keptCatalog(disk.environment).list()).length === 0, 'every kept copy of the file, every kind, forgotten');
@@ -323,6 +371,62 @@ test('a file with no version keeps nothing; no credential is ever filed', async 
   walk(path.join(disk.root, TRANSCODED_DIRECTORY));
   assert.ok(filed.every(text => !/SECRET/.test(text)), 'no credential in a directory name or a manifest');
   assert.ok(kept.every(({ manifest }) => manifest.about.host === 'host.test' && manifest.about.name === 'lung.h5ad'), 'its name and host, never its link');
+});
+
+test('what a catalog\'s listing kept is named as the catalog names the dataset and is only listed; an opening of it later makes it a dataset opened', async t => {
+  const disk = opfsOnDisk();
+  t.after(() => disk.cleanup());
+  host(t);
+  // The listing reads what the picker says (cells, genes): no embedding, no obs, no gene.
+  await visit(disk, remoteFile('census:1'), { genes: [], embedding: false, obs: false, said: { title: 'Lung atlas', listing: true } });
+  newVisit(disk);
+  const partsItem = async () => (await listKeptStores(disk.environment)).filter(item => item.kind === 'parts');
+  assert.deepEqual((await partsItem()).map(item => [item.name, item.title, item.listed]), [['lung.h5ad', 'Lung atlas', true]]);
+  // Opened with no name given: named by its file alone, and opened.
+  await visit(disk, remoteFile('census:1', { key: 'url:other', url: 'https://host.test/data/other.h5ad', name: 'other.h5ad' }), { genes: [] });
+  newVisit(disk);
+  assert.deepEqual((await partsItem()).filter(item => item.name === 'other.h5ad').map(item => [item.title, item.listed]), [[null, false]]);
+});
+
+test('an opening that finds what a listing kept takes it into a journal of its own once its reads went quiet: the file reads as opened, read alike', async t => {
+  const disk = opfsOnDisk();
+  t.after(() => disk.cleanup());
+  const size = 1 << 20;
+  const file = { url: 'https://host.test/data/small.h5ad', size, name: 'small.h5ad', identity: Object.freeze({ kind: 'remote', key: 'url:small', version: 'census:1' }) };
+  const piece = (start, length) => Uint8Array.from({ length }, (_, i) => (start + i * 5) % 251);
+  // A listing read the file's start for the picker's counts; a small file's start is all an opening reads of it.
+  const journal = await openKeptJournal({ parts: file.identity, size }, {
+    environment: disk.environment, tab: 'tab', manifest: { kind: 'parts', size, about: keptAbout({ name: file.name, url: file.url, title: 'Small atlas', listing: true }) },
+  });
+  await journal.appendRange('', 0, piece(0, 4000));
+  await journal.close();
+  journal.release();
+  newVisit(disk);
+  const kept = async () => (await listKeptStores(disk.environment)).filter(item => item.kind === 'parts').map(item => [item.title, item.listed]);
+  assert.deepEqual(await kept(), [['Small atlas', true]]);
+
+  const replaced = [];
+  const parts = keptPartsOf(file, {
+    environment: disk.environment,
+    tab: 'tab',
+    said: { title: 'Small atlas' },
+    onStore: async ({ directory, state }) => {
+      if (state === 'replaced') {
+        replaced.push(directory);
+        await letGoTranscodedStore(directory, disk.environment);
+      } else {
+        await holdTranscodedStore(directory, disk.environment);
+      }
+    },
+  });
+  // A link that answers at once: quiet is a few milliseconds.
+  parts.measuredBy({ timeoutMs: 5 });
+  await parts.open();
+  // Everything it reads was kept: nothing of its own to write, yet the file is one it opened.
+  assert.deepEqual(new Uint8Array(await parts.read(0, 4000)), piece(0, 4000));
+  await until(async () => replaced.length === 1 && JSON.stringify(await kept()) === JSON.stringify([['Small atlas', false]]), 'the listing\'s journal taken into one of the opening\'s');
+  assert.deepEqual(new Uint8Array(await parts.read(0, 4000)), piece(0, 4000), 'read alike from the opening\'s journal');
+  await parts.close();
 });
 
 test('the listing has one parts item per file with what it saves, removable on its own; work under way removes parts first', async t => {
@@ -474,12 +578,13 @@ async function folderVisit(disk, { genes = [3, 7], version = COMMIT } = {}) {
  * timeout; a store keeps its journal open past the reader), seen as its
  * writing lock let go. A directory is made only once that lock is held, so
  * one complete directory and no lock is a closed journal, never one not yet
- * begun.
+ * begun; of a later visit, by an object only it read (`holding`).
  */
-async function folderSettled(disk) {
+async function folderSettled(disk, { holding = null } = {}) {
   await until(() => {
     const all = directories(disk);
-    return all.length > 0 && all.every(item => item.manifest !== null) && noneWritten(disk);
+    return all.length > 0 && all.every(item => item.manifest !== null) && noneWritten(disk) &&
+      (holding === null || partsOf(disk).some(({ folder }) => holdsObject(folder, holding)));
   }, 'the kept objects completed');
 }
 
@@ -541,6 +646,17 @@ test('a Zarr folder read at a commit: an object its host answered as absent is n
   await later.close();
 });
 
+/** Damage what is kept of a file or folder (of one object: the batches that hold it), so it is fetched again. */
+function damageKept(disk, { key = null, every = 512 } = {}) {
+  for (const { folder } of partsOf(disk)) {
+    if (key !== null && !holdsObject(folder, key)) continue;
+    const file = path.join(folder, 'd.bin');
+    const bytes = readFileSync(file);
+    for (let at = 0; at < bytes.length; at += every) bytes[at] ^= 0xff;
+    writeFileSync(file, bytes);
+  }
+}
+
 test('a Zarr folder object fetched again with another validator is refused as changed; every kept copy is forgotten', async t => {
   const disk = opfsOnDisk();
   t.after(() => disk.cleanup());
@@ -550,16 +666,63 @@ test('a Zarr folder object fetched again with another validator is refused as ch
   await folderSettled(disk);
   // The kept copy of one chunk is damaged (it is fetched again), and the
   // host has rewritten that chunk without touching the store's metadata.
-  for (const { folder } of partsOf(disk)) {
-    const file = path.join(folder, 'd.bin');
-    const bytes = readFileSync(file);
-    for (let at = 0; at < bytes.length; at += 512) bytes[at] ^= 0xff;
-    writeFileSync(file, bytes);
-  }
+  damageKept(disk);
   generation = 2;
-  await assert.rejects(() => folderVisit(disk), /changed on the host while it was open/);
+  await assert.rejects(() => folderVisit(disk), { name: 'ByteSourceError', code: 'changed' });
   await until(() => directories(disk).every(item => item.manifest === null), 'every kept copy of the store forgotten');
 });
+
+/** Every address answered with the host's own page (a sign-in, a notice): no object of the store is there to be absent. */
+const pageForEverything = async (input, init) => new Response(
+  init?.method === 'HEAD' ? null : '<!DOCTYPE html><html><body>Sign in</body></html>',
+  { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+);
+
+test('a web page answered in place of a Zarr folder\'s objects, its metadata\'s too: the read fails, and no absence is kept for later visits', async t => {
+  const disk = opfsOnDisk();
+  t.after(() => disk.cleanup());
+  await folderHost(t);
+  const host = globalThis.fetch;
+  const right = (await folderVisit(disk, { version: null })).values;
+  // The version is opened, and none of its genes read.
+  await folderVisit(disk, { genes: [] });
+  await folderSettled(disk);
+  globalThis.fetch = pageForEverything;
+  await assert.rejects(() => folderVisit(disk), { name: 'ByteSourceError', code: 'unreadable' }, 'no gene of empty chunks');
+  await flushKeptParts();
+  // A version never opened: neither of its two root documents is absent for a page in place of both.
+  const other = `hf:${'c'.repeat(40)}`;
+  await assert.rejects(() => folderVisit(disk, { version: other }), { code: 'zarr-not-served' });
+  globalThis.fetch = host;
+  assert.deepEqual((await folderVisit(disk)).values, right, 'a later visit reads the genes');
+  assert.deepEqual((await folderVisit(disk, { version: other })).values, right, 'and opens the other version');
+});
+
+for (const [how, gone, code] of [
+  ['answers 404 for', async () => new Response(null, { status: 404 }), 'changed'],
+  ['answers with a page for', pageForEverything, 'unreadable'],
+]) {
+  test(`an object of a Zarr folder read on an earlier visit that its host now ${how}: never its fill value, and what is kept of the store stays, no other version of it was shown`, async t => {
+    const disk = opfsOnDisk();
+    t.after(() => disk.cleanup());
+    await folderHost(t);
+    const host = globalThis.fetch;
+    // Two visits' batches: the one with the object is damaged, so it is asked for again.
+    await folderVisit(disk, { genes: [] });
+    await folderSettled(disk);
+    const first = await folderVisit(disk);
+    await folderSettled(disk, { holding: 'X/indices/0' });
+    const whole = partsOf(disk).filter(({ folder }) => !holdsObject(folder, 'X/indices/0')).map(item => item.name);
+    damageKept(disk, { key: 'X/indices/0' });
+    globalThis.fetch = async (input, init) => (String(input instanceof Request ? input.url : input).endsWith('/X/indices/0') ? gone(input, init) : host(input, init));
+    await assert.rejects(() => folderVisit(disk), { name: 'ByteSourceError', code });
+    await flushKeptParts();
+    assert.ok(whole.length > 0);
+    assert.deepEqual(whole.filter(name => !partsOf(disk).some(item => item.name === name && item.manifest !== null)), [], 'the other batches stay');
+    globalThis.fetch = host;
+    assert.deepEqual((await folderVisit(disk)).values, first.values, 'read again once it is served again');
+  });
+}
 
 test('a Zarr folder whose content no version names keeps nothing across visits', async t => {
   const disk = opfsOnDisk();
@@ -749,6 +912,63 @@ test('the journals an opening finds of its file are merged into one once its rea
   await later.close();
 });
 
+test('the parts of the dataset open now go for what a person made, those being read once they are read: fetched again, and no more kept in that opening; without a network they stay', async t => {
+  const disk = opfsOnDisk();
+  t.after(() => disk.cleanup());
+  const size = 1 << 20;
+  const file = { url: 'https://host.test/data/open.h5ad', size, name: 'open.h5ad', identity: Object.freeze({ kind: 'remote', key: 'url:open', version: 'census:1' }) };
+  const piece = (start, length) => Uint8Array.from({ length }, (_, i) => (start + i * 7) % 251);
+  const page = disk.environment;
+  const worker = disk.as('worker', 'reader');
+  const opening = () => keptPartsOf(file, {
+    environment: worker,
+    tab: 'tab',
+    onStore: async ({ directory, state }) => {
+      if (state === 'replaced') await letGoTranscodedStore(directory, page);
+      else await holdTranscodedStore(directory, page);
+    },
+  });
+  const earlier = opening();
+  await earlier.open();
+  earlier.keep(0, piece(0, 40_000));
+  await earlier.close();
+  await until(() => noneWritten(disk), 'the earlier visit kept its part');
+
+  // One journal found and held by the page, one being written by this opening.
+  const parts = opening();
+  await parts.open();
+  for (const { name } of partsOf(disk)) await holdTranscodedStore(name, page);
+  parts.keep(50_000, piece(50_000, 100));
+  await parts.flush();
+  assert.deepEqual([directories(disk).length, parts.missing(0, 50_100)], [2, [[40_000, 50_000]]]);
+
+  const made = () => writeMade(async () => {
+    if (directories(disk).length > 0) throw new DOMException('Not enough space.', 'QuotaExceededError');
+  }, page);
+  const own = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { value: { onLine: false }, configurable: true });
+  try {
+    await assert.rejects(made(), { name: 'QuotaExceededError' });
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', own);
+  }
+  assert.deepEqual([directories(disk).length, parts.missing(0, 50_100)], [2, [[40_000, 50_000]]], 'what could not be fetched again stays');
+
+  const reading = parts.read(0, 40_000);
+  await made();
+  assert.deepEqual(new Uint8Array(await reading), piece(0, 40_000), 'read before it went');
+  assert.deepEqual([directories(disk), parts.missing(0, 50_100)], [[], [[0, 50_100]]], 'fetched from the host from now on');
+  parts.keep(0, piece(0, 300));
+  await parts.flush();
+  assert.deepEqual(directories(disk), [], 'no more is kept in this opening');
+  await parts.close();
+  const next = opening();
+  await next.open();
+  next.keep(0, piece(0, 300));
+  await next.close();
+  assert.equal(directories(disk).length, 1, 'the next one keeps as ever');
+});
+
 test('journals another tab uses are not merged', async t => {
   const disk = opfsOnDisk();
   t.after(() => disk.cleanup());
@@ -830,4 +1050,120 @@ test('reading the open dataset again keeps what is shown only for the same versi
   assert.equal(sized._loader.sameVersion, false, 'another opening of a file with no version');
   assert.equal(revived.resized, null, 'read anew');
   assert.equal(revived.reordered, false);
+});
+
+/**
+ * Change one byte of what the host answers, the first `times` answers that
+ * hold the bytes named by `where(url, start, end)` (a place in `[start, end)`
+ * of what `url` names, or null). `changed`: how many were.
+ */
+function changedOnTheWay(t, where, times) {
+  const answer = globalThis.fetch;
+  const state = { changed: 0 };
+  globalThis.fetch = async (input, init = {}) => {
+    const response = await answer(input, init);
+    if (!response.ok || state.changed >= times || (init.method ?? 'GET') === 'HEAD') return response;
+    const body = new Uint8Array(await response.arrayBuffer());
+    const start = Number(/^bytes (\d+)-/.exec(response.headers.get('Content-Range') ?? 'bytes 0-')[1]);
+    const at = where(String(input instanceof Request ? input.url : input), start, start + body.length);
+    if (at !== null) {
+      body[at - start] ^= 0xff;
+      state.changed++;
+    }
+    return new Response(body, { status: response.status, headers: response.headers });
+  };
+  t.after(() => { globalThis.fetch = answer; });
+  return state;
+}
+
+test('bytes changed on their way are read again from the host in place of every copy kept; those broken at the host are told, and nothing kept goes', async t => {
+  const zip = new Uint8Array(readFileSync(FOLDER_ZIP));
+  const { path: name, compressedSize } = (await openZipArchive(createByteReader(bytesByteSource(zip)))).entries.find(entry => entry.path.endsWith('X/indices/0'));
+  /** A byte of the header of one object of a folder: what its codec checks. */
+  const ofObject = key => url => (decodeURIComponent(url).endsWith(`/${key}`) ? 5 : null);
+  const ofFile = at => (url, start, end) => (at >= start && at < end ? at : null);
+  /** The middle of the last chunk of `X/indices` in an HDF5 file: what a read of its last value asks for last. */
+  const placeInMatrix = async bytes => {
+    const reader = createByteReader(bytesByteSource(bytes));
+    let last = 0;
+    const indices = (await openHdf5({ ...reader, read: (offset, length, options) => {
+      last = offset + Math.floor(length / 2);
+      return reader.read(offset, length, options);
+    } }, { load: ['X'] })).get('X/indices');
+    await indices.read([[indices.shape[0] - 1, indices.shape[0]]]);
+    return last;
+  };
+  const sources = {
+    h5ad: { serve: at => host(at), source: { file: remoteFile('census:1') }, piece: ofFile(await placeInMatrix(BYTES)) },
+    'zarr.zip': {
+      serve: at => host(at, { bytes: () => zip }),
+      source: { file: remoteFile('census:1', { url: 'https://host.test/data/lung.zarr.zip', size: zip.length, name: 'lung.zarr.zip' }) },
+      // The entry's name stands right before its bytes.
+      piece: ofFile(Buffer.from(zip).indexOf(name) + name.length + Math.floor(compressedSize / 2)),
+    },
+    'zarr folder': { serve: at => folderHost(at), source: { url: FOLDER_URL, name: 'lung.zarr', version: COMMIT }, piece: ofObject('X/indices/0') },
+  };
+  for (const [label, { serve, source, piece }] of Object.entries(sources)) {
+    await t.test(label, async t2 => {
+      const log = await serve(t2);
+      const asked = () => (Array.isArray(log.requests) ? log.requests.length : log.requests);
+      // The page's memory of what its readers fetched, beside this browser's storage.
+      const cache = createByteRangeCache({ budgetBytes: 64 * 1024 * 1024 });
+      const channel = new MessageChannel();
+      const disconnect = cache.connect(channel.port1);
+      adoptRangeCachePort(channel.port2);
+      t2.after(() => { adoptRangeCachePort(null); disconnect(); });
+      let disk;
+      /** Nothing kept, in the page or in this browser. */
+      const nothingKept = () => {
+        cache.clear();
+        disk = opfsOnDisk();
+        t2.after(disk.cleanup);
+      };
+      const opened = async () => {
+        newVisit(disk);
+        const store = await openDatasetStore({ source, fromLink: true }, { decodedChunkCacheBytes: 0, transcoding: { environment: disk.environment, tab: 'tab' } });
+        const reader = new AnnDataReader();
+        await reader.open(store.root, { format: store.readerFormat, name: store.name, link: store.link, decodedBudget: store.decodedBudget });
+        return reader;
+      };
+      nothingKept();
+      const right = await opened();
+      const expected = Array.from(await right.getMatrixColumn('X', 3));
+      right.close();
+      await settled(disk);
+
+      // Once on its way: read again, and what is kept is what the host holds.
+      nothingKept();
+      const once = changedOnTheWay(t2, piece, 1);
+      const reader = await opened();
+      assert.deepEqual(Array.from(await reader.getMatrixColumn('X', 3)), expected, 'the gene as the host holds it');
+      assert.equal(once.changed, 1, 'its bytes were changed on their way');
+      const before = asked();
+      assert.deepEqual(Array.from(await reader.getMatrixColumn('X', 3)), expected);
+      assert.equal(asked(), before, 'read from the copy that took its place');
+      reader.close();
+      await settled(disk);
+      cache.clear();
+      const later = await opened();
+      assert.deepEqual(Array.from(await later.getMatrixColumn('X', 3)), expected, 'exact on a later visit');
+      later.close();
+      await settled(disk);
+
+      // Broken at the host itself: told each time, and what else is kept stays.
+      nothingKept();
+      changedOnTheWay(t2, piece, Infinity);
+      const broken = await opened();
+      for (let i = 0; i < 2; i++) await assert.rejects(broken.getMatrixColumn('X', 3), error => ['Hdf5FormatError', 'ZarrFormatError', 'ZipFormatError'].includes(error.name));
+      await broken.readObsmColumns('X_umap', [0, 1]);
+      broken.close();
+      await settled(disk);
+      const again = await opened();
+      const fetched = asked();
+      await again.readObsmColumns('X_umap', [0, 1]);
+      assert.equal(asked(), fetched, 'what else was read is kept');
+      again.close();
+      await settled(disk);
+    });
+  }
 });

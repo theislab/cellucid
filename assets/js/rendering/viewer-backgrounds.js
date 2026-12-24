@@ -42,10 +42,29 @@ export const VIEWER_BACKGROUND_GROUPS = Object.freeze([
 ]);
 
 /**
+ * The background a page shows while none is chosen, in the light theme; in
+ * the dark theme its twin (`backgroundForTheme`). Restated, as the enum is,
+ * by `index.html` (`<html data-viewer-background>`, the menu's `selected`
+ * option); `tests/viewer-background-enum-contract.test.mjs` holds them to it.
+ */
+export const DEFAULT_VIEWER_BACKGROUND = 'studio';
+
+/**
+ * The Background's preference while no background is chosen: the page shows
+ * the theme's own (the twin of `DEFAULT_VIEWER_BACKGROUND`). A session, a
+ * history step and `setting.set` record it in place of a background
+ * (`#background-select` `data-session-preference-unchosen`,
+ * `app/ui/modules/render-controls.js`).
+ */
+export const BACKGROUND_FOLLOWS_THEME = 'theme';
+
+/**
  * A background's twin for a theme: the background in that theme's group at the
  * same place (Studio (light) ↔ Studio (dark), Atelier ↔ Nebula, White ↔
- * Black); itself when it is already in that group. A background the person
- * never chose follows the theme by it; one they chose stays.
+ * Black); itself when it is already in that group. While no background is
+ * chosen the page shows the twin of `DEFAULT_VIEWER_BACKGROUND` for the theme
+ * (the preference `theme`, `app/ui/modules/render-controls.js`); a chosen one
+ * stays whatever the theme.
  *
  * @param {string} background
  * @param {'light'|'dark'} theme

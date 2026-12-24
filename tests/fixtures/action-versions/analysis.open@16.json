@@ -1,0 +1,49 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "analysis": {
+        "enum": [
+          "markers",
+          "differential",
+          "enrichment",
+          "compare",
+          "dotplot",
+          "signature",
+          "samples",
+          "composition",
+          "clones",
+          "communication",
+          "genome-heatmap",
+          "quick",
+          "detailed",
+          "correlation",
+          "prepare",
+          "integration",
+          "neighbors",
+          "tissue",
+          "clustering",
+          "trajectory",
+          "scores",
+          "quality",
+          "conditions",
+          "perturbation",
+          "cell-types",
+          "ligand-receptor",
+          "computed"
+        ],
+        "type": "string"
+      },
+      "window": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "analysis"
+    ],
+    "type": "object"
+  },
+  "type": "analysis.open",
+  "version": 16
+}

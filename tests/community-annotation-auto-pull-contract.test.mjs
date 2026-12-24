@@ -36,15 +36,15 @@ test('auto-pull preferences round-trip one exact cache-scoped contract', () => {
 
 
 test('auto-pull preferences reject coercion, repair, and duplicate keys', () => {
-  for (const entry of [
-    { enabled: 1, intervalMs: 600_000 },
-    { enabled: true, intervalMs: '600000' },
-    { enabled: true, intervalMs: 60_000 },
-    { enabled: true, intervalMs: 600_000, legacy: true },
+  for (const [entry, code] of [
+    [{ enabled: 1, intervalMs: 600_000 }, 'auto-pull-preference-enabled'],
+    [{ enabled: true, intervalMs: '600000' }, 'auto-pull-interval'],
+    [{ enabled: true, intervalMs: 60_000 }, 'auto-pull-interval'],
+    [{ enabled: true, intervalMs: 600_000, legacy: true }, 'auto-pull-preference-keys'],
   ]) {
     assert.throws(
       () => serializeAutoPullPreferences({ [scopeKey]: entry }),
-      /Auto-pull/
+      { code }
     );
   }
   assert.throws(
@@ -54,13 +54,13 @@ test('auto-pull preferences reject coercion, repair, and duplicate keys', () => 
         intervalMs: 600_000,
       },
     }),
-    /canonical/
+    { code: 'auto-pull-scope-user' }
   );
   assert.throws(
     () => parseAutoPullPreferences(
       `{"${scopeKey}":{"enabled":true,"enabled":false,"intervalMs":600000}}`
     ),
-    /duplicate JSON object key/
+    { code: 'annotation-json-duplicate-key' }
   );
-  assert.throws(() => autoPullIntervalFromSelectValue(600_000), /string/);
+  assert.throws(() => autoPullIntervalFromSelectValue(600_000), { code: 'auto-pull-selection' });
 });

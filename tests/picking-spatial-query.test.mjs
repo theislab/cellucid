@@ -7,9 +7,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { DEFAULT_CELL_PRIORITY, OPEN_ORDER_PRIORITY } from '../assets/js/data/cell-priority.js';
+import { lastDrawnOf } from '../assets/js/rendering/high-perf/draw-order.js';
 import { SpatialIndex } from '../assets/js/rendering/high-perf/spatial-index.js';
 import {
   PICK_TOLERANCE_CSS_PX,
+  dotSprite,
   drawnPointRadiusCss,
   findScreenSpacePick,
 } from '../assets/js/rendering/picking.js';
@@ -65,8 +68,7 @@ function pick(overrides) {
 
 function makeSpatialIndex(positions, dimension = 3) {
   return new SpatialIndex(positions, null, dimension, 4, 12, {
-    buildLOD: false,
-  });
+    });
 }
 
 test('the dot under the pointer wins over a nearer dot beside it', () => {
@@ -81,10 +83,10 @@ test('the dot under the pointer wins over a nearer dot beside it', () => {
   const positions = Float32Array.from([...nearerBeside, ...under]);
   const cursor = project(mvp, under);
   const beside = project(mvp, nearerBeside);
-  const besideRadius = drawnPointRadiusCss({
-    w: beside.w, pointSize: 8, sizeAttenuation: 0, fov: FOV, framebufferHeight: 600, devicePixelRatio: 1,
+  const besideRadius = drawnPointRadiusCss(beside.w, dotSprite({
+    pointSize: 8, sizeAttenuation: 0, fov: FOV, framebufferHeight: 600, devicePixelRatio: 1,
     pointSizeMax: POINT_SPRITE_MAX_PX,
-  });
+  }));
   assert.ok(Math.hypot(beside.x - cursor.x, beside.y - cursor.y) > besideRadius + PICK_TOLERANCE_CSS_PX);
   assert.equal(pick({ positions, mvpMatrix: mvp, cursor }).cellIndex, 1);
 });
@@ -97,6 +99,52 @@ test('where drawn dots overlap, the front-most one is picked', () => {
   assert.equal(pick({ positions, mvpMatrix: mvp, cursor: project(mvp, [0, 0, 0]) }).cellIndex, 1);
 });
 
+test('of dots at one depth the cell is the one drawn last, whatever order its store is in; in a 1-D or 2-D view a highlighted one is over the others', () => {
+  let seed = 11;
+  const random = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 2 ** 32;
+  };
+  const pointCount = 6000;
+  const transparency = new Uint8Array(pointCount).fill(255);
+  const mvp = cameraMvp(3.2);
+  for (const dimension of [1, 2, 3]) {
+    // In 3-D a plane seen face on: every dot at one depth.
+    const positions = Float32Array.from({ length: pointCount * dimension }, (_, at) => (at % dimension === 2 ? 0 : random() * 2 - 1));
+    const centers = Array.from({ length: pointCount }, (_, cell) => project(mvp, [
+      positions[cell * dimension], dimension > 1 ? positions[cell * dimension + 1] : 0, 0,
+    ]));
+    // A file's own order, and one Cellucid did not write (its cells rank by hash).
+    const orders = [OPEN_ORDER_PRIORITY, DEFAULT_CELL_PRIORITY]
+      .map(priority => ({ priority, tree: new SpatialIndex(positions, null, dimension, 32, 8, { priority }) }));
+    const highlighted = Uint8Array.from({ length: pointCount }, () => (random() < 0.05 ? 1 : 0));
+    const stores = [
+      { order: Uint32Array.from({ length: pointCount }, (_, cell) => cell), lastDrawn: cells => Math.max(...cells) },
+      ...orders.map(({ priority, tree }) => ({
+        order: tree.drawOrder.indices,
+        spatialIndex: tree,
+        lastDrawn: cells => lastDrawnOf(tree.drawOrder, positions, dimension, priority, dimension === 3 ? tree.root : null, cells),
+      })),
+    ];
+    let overlaps = 0;
+    for (const { order, ...input } of stores) {
+      const slotOf = new Uint32Array(pointCount);
+      order.forEach((cell, slot) => { slotOf[cell] = slot; });
+      for (let trial = 0; trial < 60; trial++) {
+        const cursor = { x: 150 + random() * 500, y: dimension > 1 ? 50 + random() * 500 : 300 };
+        const under = centers.flatMap(({ x, y }, cell) => (Math.hypot(x - cursor.x, y - cursor.y) <= 8 ? [cell] : []));
+        if (under.length > 1) overlaps++;
+        const last = cells => cells.reduce((best, cell) => (best === -1 || slotOf[cell] > slotOf[best] ? cell : best), -1);
+        const common = { positions, dimension, transparency, mvpMatrix: mvp, cursor, pointSize: 16, ...input };
+        if (under.length > 0) assert.equal(pick(common).cellIndex, last(under), `${dimension}-D, trial ${trial}`);
+        const ringed = under.filter(cell => highlighted[cell] > 0);
+        if (dimension < 3 && ringed.length > 0) assert.equal(pick({ ...common, highlighted }).cellIndex, last(ringed));
+      }
+    }
+    assert.ok(overlaps > 100, `${overlaps} places with several cells`);
+  }
+});
+
 test('the hit area is the drawn dot plus the tolerance, and follows point size', () => {
   const mvp = cameraMvp();
   const positions = Float32Array.from([0, 0, 0]);
@@ -107,10 +155,10 @@ test('the hit area is the drawn dot plus the tolerance, and follows point size',
   // 2 px dot: radius 1 plus 3 px of tolerance does not reach 6 px away.
   assert.equal(pick({ positions, mvpMatrix: mvp, cursor, pointSize: 2 }).cellIndex, -1);
   // Perspective attenuation grows a near dot exactly as the shader does.
-  const radius = drawnPointRadiusCss({
-    w: centre.w, pointSize: 2, sizeAttenuation: 1, fov: FOV, framebufferHeight: 600, devicePixelRatio: 1,
+  const radius = drawnPointRadiusCss(centre.w, dotSprite({
+    pointSize: 2, sizeAttenuation: 1, fov: FOV, framebufferHeight: 600, devicePixelRatio: 1,
     pointSizeMax: POINT_SPRITE_MAX_PX,
-  });
+  }));
   assert.equal(
     pick({ positions, mvpMatrix: mvp, cursor, pointSize: 2, sizeAttenuation: 1 }).cellIndex,
     6 <= radius + PICK_TOLERANCE_CSS_PX ? 0 : -1,
@@ -131,13 +179,13 @@ test('a cell near the camera is picked whole, in front of what lies behind it (n
   // Alone and off the pointer by a little less than its drawn radius: still it.
   const near = [0.02, 0, 2.2];
   const offset = project(mvp, near);
-  const radius = drawnPointRadiusCss({ w: offset.w, pointSize: 8, sizeAttenuation: 1, fov: FOV, framebufferHeight: 600, devicePixelRatio: 1, pointSizeMax: POINT_SPRITE_MAX_PX });
+  const radius = drawnPointRadiusCss(offset.w, dotSprite({ pointSize: 8, sizeAttenuation: 1, fov: FOV, framebufferHeight: 600, devicePixelRatio: 1, pointSizeMax: POINT_SPRITE_MAX_PX }));
   assert.ok(Math.hypot(offset.x - cursor.x, offset.y - cursor.y) < radius);
   assert.equal(pick({ ...common, positions: Float32Array.from(near) }).cellIndex, 0);
   for (const depth of [0.39, 0.8, 1.4, 3]) {
     assert.equal(
-      drawnPointRadiusCss({ w: depth, pointSize: 8, sizeAttenuation: 1, fov: FOV, framebufferHeight: 600, devicePixelRatio: 1, pointSizeMax: POINT_SPRITE_MAX_PX }),
-      pointSpriteSize(depth, { pointSize: 8, pointScale: pointScaleFor(600, FOV), sizeAttenuation: 1, pointSizeMax: POINT_SPRITE_MAX_PX }) / 2,
+      drawnPointRadiusCss(depth, dotSprite({ pointSize: 8, sizeAttenuation: 1, fov: FOV, framebufferHeight: 600, devicePixelRatio: 1, pointSizeMax: POINT_SPRITE_MAX_PX })),
+      pointSpriteSize(depth, { pointSize: 8, pointScale: pointScaleFor(600, FOV), sizeAttenuation: 1, pointSizeMax: POINT_SPRITE_MAX_PX, pixelRatio: 1 }) / 2,
       'the picked size is the drawn sprite\'s',
     );
   }
@@ -208,14 +256,31 @@ test('a malformed level-of-detail record is refused', () => {
     lodLevel: 0,
     pointCount: 2,
   });
-  assert.throws(() => pick({ ...base, lodMembership: { ...membership() } }), /frozen/);
-  assert.throws(() => pick({ ...base, lodMembership: prefixMembership(3, 1) }), /describes 3 cells/);
-  assert.throws(() => pick({ ...base, lodMembership: prefixMembership(2, 1, { dimensionLevel: 2 }) }), /in 2D/);
-  assert.throws(() => pick({ ...base, lodMembership: membership({ indices: Uint32Array.of(2) }) }), /does not name an admitted source point/);
-  assert.throws(() => pick({ ...base, lodMembership: membership({ admissionLevels: Uint8Array.from([0xff, 0]) }) }), /does not name an admitted source point/);
+  assert.throws(() => pick({ ...base, lodMembership: { ...membership() } }), { code: 'render-lod-membership' });
+  assert.throws(() => pick({ ...base, lodMembership: prefixMembership(3, 1) }), { code: 'render-lod-membership-shape' });
+  assert.throws(() => pick({ ...base, lodMembership: prefixMembership(2, 1, { dimensionLevel: 2 }) }), { code: 'render-lod-membership-shape' });
+  assert.throws(() => pick({ ...base, lodMembership: membership({ indices: Uint32Array.of(2) }) }), { code: 'picking-compact-index' });
+  assert.throws(() => pick({ ...base, lodMembership: membership({ admissionLevels: Uint8Array.from([0xff, 0]) }) }), { code: 'picking-compact-index' });
 });
 
-test('the spatial index finds exactly what a full scan finds', () => {
+/** The cell under the cursor in 3-D by the rule alone: every visible dot sized and measured, one after the other. */
+function cellByTheRule({ positions, transparency, mvpMatrix, cursor, pointSize, sizeAttenuation }) {
+  let front = { cell: -1, w: Infinity };
+  let near = { cell: -1, gap: PICK_TOLERANCE_CSS_PX };
+  for (let cell = 0; cell < transparency.length; cell++) {
+    if (transparency[cell] === 0) continue;
+    const { x, y, w } = project(mvpMatrix, positions.subarray(cell * 3, cell * 3 + 3));
+    if (w <= 0.1) continue; // in front of the near plane
+    const gap = Math.hypot(x - cursor.x, y - cursor.y) - drawnPointRadiusCss(w, dotSprite({
+      pointSize, sizeAttenuation, fov: FOV, framebufferHeight: PANE.framebufferHeight, devicePixelRatio: 1, pointSizeMax: POINT_SPRITE_MAX_PX,
+    }));
+    if (gap <= 0 && w < front.w) front = { cell, w };
+    else if (gap > 0 && gap <= near.gap) near = { cell, gap };
+  }
+  return front.cell === -1 ? near.cell : front.cell;
+}
+
+test('a full scan and the spatial index find the cell the rule names', () => {
   let seed = 7;
   const random = () => {
     seed = (seed * 1664525 + 1013904223) >>> 0;
@@ -227,16 +292,37 @@ test('the spatial index finds exactly what a full scan finds', () => {
   const transparency = new Uint8Array(pointCount);
   for (let index = 0; index < pointCount; index++) transparency[index] = random() < 0.8 ? 1 : 0;
   const spatialIndex = makeSpatialIndex(positions);
-  const mvp = cameraMvp(3.2);
-  for (const attenuation of [0, 0.65, 1]) {
+  // From outside the cloud, from its edge and from within it: dots of every size, up to the cap.
+  for (const [distance, attenuation] of [3.2, 1.1, 0.2].flatMap(from => [-0.5, 0, 0.65, 1].map(part => [from, part]))) {
+    const mvp = cameraMvp(distance);
     for (let trial = 0; trial < 200; trial++) {
       const cursor = { x: random() * PANE.cssWidth, y: random() * PANE.cssHeight };
       const common = { positions, transparency, mvpMatrix: mvp, cursor, pointSize: 6, sizeAttenuation: attenuation };
       const direct = pick(common);
+      if (trial < 40) assert.equal(direct.cellIndex, cellByTheRule(common), `trial ${trial}, attenuation ${attenuation}, camera at ${distance}`);
       const indexed = pick({ ...common, spatialIndex });
-      assert.equal(indexed.cellIndex, direct.cellIndex, `trial ${trial}, attenuation ${attenuation}`);
+      assert.equal(indexed.cellIndex, direct.cellIndex, `trial ${trial}, attenuation ${attenuation}, camera at ${distance}`);
       assert.ok(indexed.examinedPointCount <= direct.examinedPointCount);
     }
+  }
+});
+
+test('a pick reads the cells whose dots can reach the pointer, not those within the largest dot a view may draw', () => {
+  // 40,000 cells about 3 px apart, each drawn 2 px wide: 4 px and the tolerance hold a few dozen,
+  // the widest sprite there is (160 px) thousands.
+  const side = 200;
+  const positions = new Float32Array(side * side * 2);
+  for (let index = 0; index < side * side; index++) {
+    positions[index * 2] = ((index % side) / side) * 2 - 1;
+    positions[index * 2 + 1] = (Math.floor(index / side) / side) * 2 - 1;
+  }
+  const spatialIndex = makeSpatialIndex(positions, 2);
+  const mvpMatrix = cameraMvp();
+  for (const target of [[0, 0, 0], [0.31, -0.42, 0], [-0.99, 0.99, 0]]) {
+    const common = { positions, dimension: 2, mvpMatrix, cursor: project(mvpMatrix, target), pointSize: 2 };
+    const found = pick({ ...common, spatialIndex });
+    assert.equal(found.cellIndex, pick(common).cellIndex);
+    assert.ok(found.examinedPointCount <= 60, `${found.examinedPointCount} cells read`);
   }
 });
 
@@ -274,12 +360,12 @@ test('nothing behind the camera or outside the clip range is picked', () => {
 
 test('picking input is validated', () => {
   const positions = Float32Array.from([0, 0, 0]);
-  assert.throws(() => pick({ positions, cursor: { x: 1, y: 1 }, mvpMatrix: new Float32Array(15) }), /16 values/);
-  assert.throws(() => pick({ positions, cursor: { x: Number.NaN, y: 1 } }), /cursor.x/);
-  assert.throws(() => pick({ positions, cursor: { x: 1, y: 1 }, pane: { ...PANE, cssWidth: 0 } }), /cssWidth/);
-  assert.throws(() => pick({ positions, cursor: { x: 1, y: 1 }, pointSize: 0 }), /pointSize/);
+  assert.throws(() => pick({ positions, cursor: { x: 1, y: 1 }, mvpMatrix: new Float32Array(15) }), { code: 'picking-matrix' });
+  assert.throws(() => pick({ positions, cursor: { x: Number.NaN, y: 1 } }), { code: 'picking-finite-number' });
+  assert.throws(() => pick({ positions, cursor: { x: 1, y: 1 }, pane: { ...PANE, cssWidth: 0 } }), { code: 'picking-finite-number' });
+  assert.throws(() => pick({ positions, cursor: { x: 1, y: 1 }, pointSize: 0 }), { code: 'picking-finite-number' });
   assert.throws(
     () => pick({ positions, cursor: { x: 1, y: 1 }, spatialIndex: makeSpatialIndex(Float32Array.from([1, 1, 1])) }),
-    /exact matching spatial owner/,
+    { code: 'picking-spatial-index' },
   );
 });

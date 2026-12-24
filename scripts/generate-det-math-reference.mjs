@@ -29,6 +29,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, copyFileS
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 
 import * as detMath from '../assets/js/numerics/det-math.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
@@ -104,10 +105,10 @@ int main(int argc, char **argv) {
 }
 `;
 
-function argument(name) {
-  const at = process.argv.indexOf(name);
-  return at === -1 ? null : process.argv[at + 1] ?? null;
-}
+// Strict: an argument it does not know stops it, where a misspelt --check would write.
+const { msun, check, compare } = parseArgs({
+  options: { msun: { type: 'string' }, check: { type: 'boolean' }, compare: { type: 'string' } },
+}).values;
 
 /** The harness built from the sources in `msun`, in a folder of its own; answers its path and the folder. */
 function buildHarness(msun) {
@@ -291,15 +292,13 @@ function powInputsOf(count, rng) {
 const argumentsOf = (name, count, rng) => (name === 'pow' ? powInputsOf(count, rng) : inputsOf(name, count, rng));
 const same = (a, b) => Object.is(a, b) || (Number.isNaN(a) && Number.isNaN(b));
 
-const msun = argument('--msun');
-if (msun === null) {
+if (msun === undefined) {
   console.error('usage: node scripts/generate-det-math-reference.mjs --msun DIR [--check] [--compare MILLIONS]');
   process.exit(2);
 }
 const { binary, work } = buildHarness(resolve(msun));
 try {
-  const compare = argument('--compare');
-  if (compare !== null) {
+  if (compare !== undefined) {
     const count = Math.round(Number(compare) * 1e6);
     for (const name of Object.keys(SOURCES)) {
       const inputs = argumentsOf(name, count, makeStream(2));
@@ -329,7 +328,7 @@ try {
       about: 'What FreeBSD msun (lib/msun/src e_exp.c, e_log.c, s_log1p.c, s_expm1.c, e_log2.c, e_log10.c with k_log.h, e_pow.c, s_cbrt.c, s_sin.c and s_cos.c with k_sin.c, k_cos.c, e_rem_pio2.c and k_rem_pio2.c) answers, built without fused operations (-ffp-contract=off): [x, f(x)] for each function, [x, y, pow(x, y)] for pow, as the 64 bits of each double in hexadecimal. Written by scripts/generate-det-math-reference.mjs.',
       functions,
     }, null, 1)}\n`;
-    if (process.argv.includes('--check')) {
+    if (check) {
       if (!existsSync(FIXTURE) || readFileSync(FIXTURE, 'utf8') !== text) {
         console.error(`${FIXTURE} is not what msun answers: run this script without --check.`);
         process.exitCode = 1;

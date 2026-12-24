@@ -7,7 +7,13 @@ import {
 import {
   AnalysisUIManager,
 } from '../assets/js/app/analysis/ui/analysis-ui-manager.js';
+import { holdCells } from '../assets/js/app/analysis/shared/held-cells.js';
 import { DataLayer } from '../assets/js/app/analysis/data/data-layer.js';
+import { PLACES } from '../assets/js/words/place-names.js';
+import { recordNotices } from './helpers/recorded-notices.mjs';
+
+// Work that runs as long as work in progress waits to be shown publishes its card.
+recordNotices();
 
 function deferred() {
   let resolve;
@@ -21,6 +27,8 @@ function deferred() {
 
 function quickInsightsOwnershipHarness({ isVisible = () => true } = {}) {
   const computation = deferred();
+  /** The update under way has its cells and computes. */
+  const computing = deferred();
   const publications = [];
   const pages = [
     { id: 'page-1', name: 'Page 1', highlightedGroups: [] },
@@ -29,8 +37,17 @@ function quickInsightsOwnershipHarness({ isVisible = () => true } = {}) {
   const insights = new QuickInsights({
     container: null,
     dataLayer: {
-      // A dataset is open (no dataset: `validateDataRequirements`).
-      state: { pointCount: 100 },
+      getAvailableVariables: () => [],
+      // A dataset is open (no dataset: `validateDataRequirements`), and its view hides no cell.
+      state: {
+        pointCount: 100, cellIdentity: { n: 100, nOriginal: 100, isSubset: false },
+        getFilteredCount: () => ({ shown: 100, total: 100 }),
+        getHighlightPages: () => pages,
+        getHighlightedCellCountForPage: () => 1,
+      },
+      getPageInfo: id => pages.find(page => page.id === id) ?? null,
+      getCellIndicesForPage: () => Uint32Array.of(0),
+      getPageCells: ids => ids.map(pageId => ({ pageId, pageName: pageId, cellIndices: Uint32Array.of(0) })),
       getActiveHighlightPageId() {
         return 'page-1';
       },
@@ -41,13 +58,16 @@ function quickInsightsOwnershipHarness({ isVisible = () => true } = {}) {
   });
 
   insights._isVisible = isVisible;
-  insights._computeInsights = () => computation.promise;
+  insights._computeInsights = () => {
+    computing.resolve();
+    return computation.promise;
+  };
   insights._renderEmpty = () => publications.push({ type: 'empty' });
   insights._renderError = message => publications.push({ message, type: 'error' });
   insights._renderInsights = result => publications.push({ result, type: 'insights' });
   insights._renderLoading = () => publications.push({ type: 'loading' });
 
-  return { computation, insights, publications };
+  return { computation, computing: computing.promise, insights, publications };
 }
 
 function quickInsightsHarness({
@@ -73,6 +93,7 @@ function quickInsightsHarness({
     getCellCountForPageId() {
       return 1;
     },
+    getPageCells: ids => ids.map(pageId => ({ pageId, pageName: pageId, cellIndices: Uint32Array.of(pages.findIndex(page => page.id === pageId)) })),
     getAvailableVariables(type) {
       if (type === 'categorical_obs') return categoricalFields;
       if (type === 'continuous_obs') return continuousFields;
@@ -92,7 +113,7 @@ test('Quick Insights propagates the required bulk observation failure', async ()
   });
 
   await assert.rejects(
-    insights._computeInsights(['page-1'], new AbortController().signal),
+    insights._computeInsights(['page-1'], new AbortController().signal, holdCells(insights.dataLayer, { pageIds: ['page-1'] })),
     error => error === injected,
   );
 });
@@ -101,24 +122,16 @@ test('Quick Insights rejects a missing requested field instead of returning part
   const insights = quickInsightsHarness({
     fetchBulkObsFields: async () => ({
       fields: {},
-      pageData: {
-        'page-1': {
-          name: 'Page 1',
-          cellIndices: Uint32Array.of(0),
-          cellCount: 1,
-        },
-      },
       stats: {
         fieldsLoaded: 0,
-        cellsTotal: 1,
         loadTimeMs: 1,
       },
     }),
   });
 
   await assert.rejects(
-    insights._computeInsights(['page-1'], new AbortController().signal),
-    /requested observation field "cell_type" is missing/i,
+    insights._computeInsights(['page-1'], new AbortController().signal, holdCells(insights.dataLayer, { pageIds: ['page-1'] })),
+    { code: 'insights-bulk-field-missing' },
   );
 });
 
@@ -144,22 +157,12 @@ test('Quick Insights preserves prototype-named field and page cross-products', a
       },
     ]),
   );
-  const pageData = Object.fromEntries(
-    exactNames.map((pageId, pageIndex) => [
-      pageId,
-      {
-        cellIndices: Uint32Array.of(pageIndex),
-      },
-    ]),
-  );
   const insights = quickInsightsHarness({
     categoricalFields: [],
     continuousFields,
     fetchBulkObsFields: async () => ({
       fields,
-      pageData,
       stats: {
-        cellsTotal: exactNames.length,
         fieldsLoaded: exactNames.length,
         loadTimeMs: 1,
       },
@@ -170,6 +173,7 @@ test('Quick Insights preserves prototype-named field and page cross-products', a
   const result = await insights._computeInsights(
     exactNames,
     new AbortController().signal,
+    holdCells(insights.dataLayer, { pageIds: exactNames }),
   );
 
   assert.deepEqual(result.pages.map(page => page.id), exactNames);
@@ -195,14 +199,9 @@ test('Quick Insights categorical summaries require exact raw codes and categorie
           values: ['T cell'],
         },
       },
-      ['page-1'],
-      {
-        'page-1': {
-          cellIndices: Uint32Array.of(0),
-        },
-      },
+      [{ cellIndices: Uint32Array.of(0) }],
     ),
-    /cell_type.*categorical codes and categories/i,
+    { code: 'insights-categorical-payload' },
   );
 
   await assert.rejects(
@@ -212,14 +211,9 @@ test('Quick Insights categorical summaries require exact raw codes and categorie
         categories: ['T cell'],
         codes: Uint16Array.of(1),
       },
-      ['page-1'],
-      {
-        'page-1': {
-          cellIndices: Uint32Array.of(0),
-        },
-      },
+      [{ cellIndices: Uint32Array.of(0) }],
     ),
-    /category code 1.*cell_type.*outside 1 categor/i,
+    { code: 'analysis-code-outside-categories' },
   );
 });
 
@@ -232,22 +226,12 @@ test('Quick Insights computes one deterministic exact continuous contract at eve
   const first = await insights._summarizeContinuousAcrossPages(
     'score',
     { values },
-    ['page-1'],
-    {
-      'page-1': {
-        cellIndices,
-      },
-    },
+    [{ cellIndices }],
   );
   const second = await insights._summarizeContinuousAcrossPages(
     'score',
     { values },
-    ['page-1'],
-    {
-      'page-1': {
-        cellIndices,
-      },
-    },
+    [{ cellIndices }],
   );
 
   assert.deepEqual(second, first);
@@ -267,22 +251,32 @@ test('Quick Insights summarizes a continuous field the reader gives as float64 (
   const values = Float64Array.from([16777217, 16777219, 3]);
   const insights = Object.create(QuickInsights.prototype);
   const summary = await insights._summarizeContinuousAcrossPages(
-    'n_genes', { values }, ['page-1'], { 'page-1': { cellIndices: Uint32Array.of(0, 1, 2) } },
+    'n_genes', { values }, [{ cellIndices: Uint32Array.of(0, 1, 2) }],
   );
   assert.equal(summary.count, 3);
   assert.equal(summary.min, 3);
   // Exact past float32's integers (2^24 + 3 would read as 2^24 + 4 in float32).
   assert.equal(summary.max, 16777219);
+  // The median and the quartiles are values of the field too, of an odd and of an even number of cells.
+  const of = async counts => {
+    const { q1, median, q3 } = await insights._summarizeContinuousAcrossPages(
+      'n_counts', { values: Float64Array.from(counts) }, [{ cellIndices: Uint32Array.from(counts, (_, cell) => cell) }],
+    );
+    return { q1, median, q3 };
+  };
+  assert.deepEqual(await of([33554439, 33554433, 33554437, 33554441, 33554435]), { q1: 33554435, median: 33554437, q3: 33554439 });
+  assert.deepEqual(await of([33554435, 33554441, 33554433, 33554438]), { q1: 33554435, median: 33554436.5, q3: 33554441 });
   await assert.rejects(
-    insights._summarizeContinuousAcrossPages('n_genes', { values: Int32Array.of(1) }, ['page-1'], { 'page-1': { cellIndices: Uint32Array.of(0) } }),
-    /Float32Array or Float64Array/,
+    insights._summarizeContinuousAcrossPages('n_genes', { values: Int32Array.of(1) }, [{ cellIndices: Uint32Array.of(0) }]),
+    { code: 'insights-continuous-payload' },
   );
 });
 
 test('Quick Insights publishes a new trigger generation before its debounce window', async t => {
   t.mock.method(console, 'error', () => {});
-  const { computation, insights, publications } = quickInsightsOwnershipHarness();
+  const { computation, computing, insights, publications } = quickInsightsOwnershipHarness();
   const pending = insights.updateForSelectedPages();
+  await computing;
   publications.length = 0;
   const previousRequestId = insights._currentRequestId;
 
@@ -311,19 +305,11 @@ test('Quick Insights page, destroy, and dataset-reset intents own all later publ
     isVisible: () => visible,
   });
   const pagePending = pageCase.insights.updateForSelectedPages();
+  await pageCase.computing;
   pageCase.publications.length = 0;
-  pageCase.insights._pageSelector = {
-    destroy() {},
-    getSelectedPages() {
-      return ['page-2'];
-    },
-    isDynamicMode() {
-      return false;
-    },
-  };
   const pageRequestId = pageCase.insights._currentRequestId;
   visible = false;
-  pageCase.insights._handlePageChange(['page-2']);
+  pageCase.insights._takePersonsPages(['page-2']);
   const pageRequestIdAfterIntent = pageCase.insights._currentRequestId;
   pageCase.computation.resolve({
     pages: [{ cellCount: 1, id: 'page-1', name: 'Page 1' }],
@@ -334,6 +320,7 @@ test('Quick Insights page, destroy, and dataset-reset intents own all later publ
 
   const destroyCase = quickInsightsOwnershipHarness();
   const destroyPending = destroyCase.insights.updateForSelectedPages();
+  await destroyCase.computing;
   destroyCase.publications.length = 0;
   destroyCase.insights.destroy();
   destroyCase.computation.reject(
@@ -343,6 +330,7 @@ test('Quick Insights page, destroy, and dataset-reset intents own all later publ
 
   const datasetCase = quickInsightsOwnershipHarness();
   const datasetPending = datasetCase.insights.updateForSelectedPages();
+  await datasetCase.computing;
   datasetCase.publications.length = 0;
   const manager = Object.create(AnalysisUIManager.prototype);
   manager._uis = new Map([
@@ -373,7 +361,7 @@ test('Quick Insights page, destroy, and dataset-reset intents own all later publ
   );
 });
 
-test('Quick Insights is aria-busy from an owed update until a result renders', () => {
+test('Quick Insights is aria-busy from an owed update until a result renders', t => {
   const attributes = new Map();
   let open = true;
   const container = {
@@ -391,7 +379,7 @@ test('Quick Insights is aria-busy from an owed update until a result renders', (
     _currentRequestId: 0,
     _job: null,
     _pendingUpdateWhenVisible: false,
-    _getEffectivePageIds: () => ['page-1'],
+    getSelectedPages: () => ['page-1'],
   });
 
   // An opened panel owes an update: busy before the debounce even starts.
@@ -400,19 +388,21 @@ test('Quick Insights is aria-busy from an owed update until a result renders', (
   assert.equal(attributes.get('aria-busy'), 'true');
 
   // Every terminal render settles the region.
+  const job = { title: 'Quick Insights', running: true, subscribe: () => () => {} };
+  t.after(() => insights._watchOfJob().destroy());
   for (const settle of [
     () => insights._renderInsights({ pages: [] }),
     () => insights._renderEmpty(),
     () => insights._renderJobOutcome({ state: 'failed' }),
   ]) {
-    insights._renderLoading();
+    insights._renderLoading(job);
     assert.equal(attributes.get('aria-busy'), 'true');
     settle();
     assert.equal(attributes.has('aria-busy'), false);
   }
 
   // A closed panel defers its update and is not busy meanwhile.
-  insights._renderLoading();
+  insights._renderLoading(job);
   open = false;
   insights._triggerUpdate();
   assert.equal(insights._pendingUpdateWhenVisible, true);
@@ -440,9 +430,37 @@ test('Quick Insights shows the first two obs columns of each kind by default; an
 
   assert.deepEqual(insights._shownObsKeys('categorical'), ['cell_type', 'region']);
   assert.deepEqual(insights._shownObsKeys('continuous'), ['score', 'pushed']);
-  assert.deepEqual(insights._getObsVariableItems('continuous_obs').map(item => item.key), ['score', 'X_umap_2d[0]', 'X_umap_2d[1]', 'pushed']);
+  // What the picker of the section lists.
+  assert.deepEqual(layer.getAvailableVariables('continuous_obs').map(field => field.key), ['score', 'X_umap_2d[0]', 'X_umap_2d[1]', 'pushed']);
 
   insights._selectedContinuousObsKeys = ['X_umap_2d[1]'];
   insights._hasUserSelectedContinuousObsFields = true;
   assert.deepEqual(insights._shownObsKeys('continuous'), ['X_umap_2d[1]']);
+});
+
+test('Quick with no highlighted cell says in one line where cells come from, not a header of 0 cells over empty sections', () => {
+  const savedDocument = globalThis.document;
+  const element = tag => ({
+    localName: tag, className: '', textContent: '', children: [],
+    appendChild(child) { this.children.push(child); return child; },
+  });
+  globalThis.document = { createElement: element, createTextNode: text => ({ textContent: text }) };
+  try {
+    const shown = element('div');
+    shown.parentNode = element('div');
+    shown.replaceChildren = (...children) => { shown.children = children; };
+    const insights = Object.create(QuickInsights.prototype);
+    Object.assign(insights, { _container: null, _contentContainer: shown, _fieldPickers: { categorical: null, continuous: null } });
+    insights._renderInsights({
+      pages: [{ id: 'page-1', name: 'Page 1', cellCount: 0, groupCount: 0 }],
+      totalCells: 0,
+      categoricalSummaries: [],
+      continuousSummaries: [],
+    });
+    assert.equal(shown.children.length, 1);
+    assert.equal(shown.children[0].className, 'empty-state');
+    assert.ok(shown.children[0].textContent.includes(PLACES.highlighting.name), shown.children[0].textContent);
+  } finally {
+    globalThis.document = savedDocument;
+  }
 });

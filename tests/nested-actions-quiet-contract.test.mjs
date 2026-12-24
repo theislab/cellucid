@@ -57,22 +57,33 @@ const NESTED_MODULES = [
     ],
   },
   {
-    file: 'assets/js/app/ui/modules/legend/categorical-legend.js',
+    file: 'assets/js/app/ui/modules/community-annotation/voting-detail.js',
     panel: [
-      { match: /label: 'Show all'/, why: 'the legend\'s own actions, above its rows' },
-      { match: /label: 'Hide all'/, why: 'the legend\'s own actions, above its rows' },
+      { match: /text: 'Previous suggestions'|text: 'Next suggestions'/, why: 'the suggestion list\'s paging' },
+      { match: /cap-btn/, why: 'the new-suggestion form\'s CAP tools' },
+      { match: /text: 'Add'|text: 'Clear'/, why: 'the new-suggestion form\'s own actions' },
     ],
   },
   {
-    file: 'assets/js/app/ui/modules/community-annotation-voting-modal.js',
+    file: 'assets/js/app/ui/modules/community-annotation/suggestion-card.js',
+    panel: [
+      { match: /community-annotation-vote-btn/, why: 'the vote toggles: the card\'s state, pressed is filled' },
+    ],
+  },
+  {
+    file: 'assets/js/app/ui/modules/community-annotation/suggestion-comments.js',
+    panel: [
+      { match: /text: 'Previous'|text: 'Next'/, why: 'a modal\'s paging' },
+    ],
+  },
+  {
+    file: 'assets/js/app/ui/modules/community-annotation/suggestion-merges.js',
+    panel: [],
+  },
+  {
+    file: 'assets/js/app/ui/modules/community-annotation/cap-search-results.js',
     panel: [
       { match: /cap-search-close/, why: 'the CAP search panel\'s Close' },
-      { match: /community-annotation-modal-close/, why: 'a modal\'s Close' },
-      { match: /text: 'Previous'|text: 'Next'/, why: 'a modal\'s paging' },
-      { match: /text: 'Previous suggestions'|text: 'Next suggestions'/, why: 'the suggestion list\'s paging' },
-      { match: /community-annotation-vote-btn/, why: 'the vote toggles: the card\'s state, pressed is filled' },
-      { match: /cap-btn/, why: 'the new-suggestion form\'s CAP tools' },
-      { match: /text: 'Add'|text: 'Clear'/, why: 'the new-suggestion form\'s own actions' },
     ],
   },
 ];
@@ -238,8 +249,9 @@ const UNDERLINED = Object.freeze({
   'components/_controls.css :: .fact-list > dd[title]': 'a fact whose whole text is its title (dotted cue, not an action)',
   'components/_modals.css :: .app-dialog-body a': 'links (`a`) in a dialog\'s prose',
   'components/_session.css :: .connection-help': 'the sign-in help link (`a`)',
+  'components/_start.css :: .start-foot a': 'the guide\'s link (`a`) at the foot of the start window',
   'components/_state.css :: .history-tip-settings-link': 'History settings…, a link inside a sentence of the History tip',
-  'components/_welcome.css :: .welcome-links a': 'the welcome card\'s links (`a`)',
+  'components/_welcome.css :: .welcome-links a': 'the start window\'s links (`a`)',
   'layouts/_page.css :: .page-prose a:not(.welcome-links a)': 'links (`a`) in a standalone page\'s prose',
 });
 
@@ -279,7 +291,7 @@ test('a removal glyph is quiet by color, not faded', async () => {
     const css = (await read(file)).replace(/\/\*[\s\S]*?\*\//g, '');
     for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
       if (!/-(?:remove|delete|combine)\b/.test(match[1])) continue;
-      if (/(?:^|;)\s*opacity\s*:\s*(?!1\b|var\(--opacity-100\)|var\(--control-disabled-opacity\))/.test(match[2])) {
+      if (/(?:^|;)\s*opacity\s*:\s*(?!1\b|var\(--control-disabled-opacity\))/.test(match[2])) {
         faded.push(`${file}: ${match[1].trim().replace(/\s+/g, ' ')}`);
       }
     }

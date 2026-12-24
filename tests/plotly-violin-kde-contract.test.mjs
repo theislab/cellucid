@@ -18,8 +18,7 @@
  * replaces: every density value, compared with `Object.is`, over the inputs
  * Plotly hands it (sorted samples, which is what violin `calc` and hover
  * pass) and over inputs it never does (unsorted, signed zeros, NaN, zero or
- * infinite bandwidth), where the patch must fall back to the plain ordered
- * sum.
+ * infinite bandwidth), where the patch takes the plain ordered sum.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -130,7 +129,7 @@ test('tie-heavy continuous samples take the run path and match upstream', () => 
   assertBitIdentical(ascending(values), 0.02, 'zero-inflated continuous, narrow');
 });
 
-test('unsorted samples fall back to the plain ordered sum', () => {
+test('unsorted samples take the plain ordered sum', () => {
   const random = lcg(5);
   assertBitIdentical(quantizedSample(10_000, 0.6, random), 0.05, 'unsorted quantized');
   assertBitIdentical(normalSample(10_000, random), 0.05, 'unsorted continuous');

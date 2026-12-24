@@ -6,6 +6,7 @@ import { openDatasetAsAgent } from './helpers/agent-dataset-open.mjs';
 import { currentUiLike, listCatalogDatasets } from './helpers/catalog-datasets.mjs';
 import { APP_ORIGIN } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
+import { databasesAnswer, silenceDatabases } from './helpers/origin-storage.mjs';
 import { outOfReach } from './helpers/dialog-keys.mjs';
 import {
   AUTH_USER,
@@ -54,6 +55,9 @@ function workerRoute(path) {
 async function corruptPullMarker(page, scope) {
   return page.evaluate(async ({ datasetId, repoRef, userId }) => {
     const { toCacheScopeKey } = await import('/assets/js/app/community-annotations/cache-scope.js');
+    const { getCommunityAnnotationFileCache } = await import('/assets/js/app/community-annotations/file-cache.js');
+    // The app makes its database on the first use, not when a repository is connected.
+    await getCommunityAnnotationFileCache().ready();
     const scopeKey = toCacheScopeKey({ datasetId, repoRef, userId });
     return new Promise((resolve, reject) => {
       const open = indexedDB.open('cellucid_community_annotation_file_cache');
@@ -558,6 +562,7 @@ async function installGitHubApi(
 async function installAlternateDataset(page) {
   await listCatalogDatasets(page, [{
     id: SECOND_DATASET_ID,
+    name: SECOND_DATASET_NAME,
     bytes: currentUiLike({ id: SECOND_DATASET_ID, name: SECOND_DATASET_NAME }),
   }]);
 }
@@ -589,14 +594,12 @@ async function runtimeSnapshot(page) {
   return page.evaluate(async () => {
     const [
       { getCommunityAnnotationAccessStore },
-      { getCommunityAnnotationFileCache },
       { getGitHubAuthSession },
       { getCommunityAnnotationSession },
       { getAnnotationRepoForDataset },
       { getDataSourceManager },
     ] = await Promise.all([
       import('/assets/js/app/community-annotations/access-store.js'),
-      import('/assets/js/app/community-annotations/file-cache.js'),
       import('/assets/js/app/community-annotations/github-auth.js'),
       import('/assets/js/app/community-annotations/session.js'),
       import('/assets/js/app/community-annotations/repo-store.js'),
@@ -616,7 +619,6 @@ async function runtimeSnapshot(page) {
         profile: session.getProfile(),
       },
       role: getCommunityAnnotationAccessStore().getRole(),
-      cacheMode: getCommunityAnnotationFileCache().getCacheMode(),
       currentRepo:
         currentDatasetId === null
           ? null
@@ -962,7 +964,7 @@ async function runExactAuthorBaselineLifecycle(page, target) {
 }
 
 test(
-  'stored-auth deep link initializes cache and identity before role settlement',
+  'stored-auth deep link has its scope and identity before role settlement',
   async ({ page }) => {
     const productErrors = observeProductErrors(page);
     await installStoredAuthentication(page);
@@ -992,7 +994,6 @@ test(
             githubUserId: AUTH_USER.id,
           },
         },
-        cacheMode: 'indexeddb',
         currentRepo: `${FIRST_REPO}@main`,
       });
       expect(productErrors).toEqual([]);
@@ -1705,7 +1706,6 @@ test(
     await expect.poll(() => runtimeSnapshot(page)).toMatchObject({
       authenticated: true,
       role: 'unknown',
-      cacheMode: 'indexeddb',
       currentRepo: `${FIRST_REPO}@main`,
       annotationParam: `${FIRST_REPO}@main`,
       session: {
@@ -1936,7 +1936,7 @@ test(
 );
 
 test(
-  'corrupt raw cache clears its exact scope so reconnect Pull recovers instead of looping',
+  'kept files that are damaged are read again in the same Pull, the repository connected',
   async ({ page }) => {
     const productErrors = observeProductErrors(page);
     await installStoredAuthentication(page);
@@ -2002,61 +2002,6 @@ test(
       name: 'Pull latest',
       exact: true,
     }).click();
-    const cacheRecoveryNotifications =
-      page.locator('.notification-error').filter({
-        hasText: 'exact local raw-file cache was cleared',
-      });
-    await expect(cacheRecoveryNotifications).toHaveCount(1);
-    await expect(cacheRecoveryNotifications).toBeVisible();
-    await expect(modal).toHaveCount(0);
-    await expect.poll(() => runtimeSnapshot(page)).toMatchObject({
-      currentRepo: null,
-      session: {
-        repoRef: null,
-        userId: AUTH_USER.id,
-      },
-    });
-    expect(await cachedScope(page, firstScope)).toEqual({ paths: [], completed: false });
-
-    await page.evaluate(
-      async ({ datasetId, repoRef, userKey }) => {
-        const [
-          { setAnnotationRepoForDataset },
-          { setUrlAnnotationRepo },
-        ] = await Promise.all([
-          import('/assets/js/app/community-annotations/repo-store.js'),
-          import('/assets/js/app/url-state.js'),
-        ]);
-        setAnnotationRepoForDataset(
-          datasetId,
-          repoRef,
-          userKey,
-          { branchMode: 'explicit' }
-        );
-        setUrlAnnotationRepo(repoRef);
-      },
-      {
-        datasetId: FIRST_DATASET_ID,
-        repoRef: `${FIRST_REPO}@main`,
-        userKey: AUTH_USER_KEY,
-      }
-    );
-    await expect.poll(() => runtimeSnapshot(page)).toMatchObject({
-      role: 'author',
-      currentRepo: `${FIRST_REPO}@main`,
-    });
-    await section.getByRole('button', {
-      name: 'GitHub sync…',
-      exact: true,
-    }).click();
-    modal = page.getByRole('dialog', {
-      name: 'GitHub sync',
-      exact: true,
-    });
-    await modal.getByRole('button', {
-      name: 'Pull latest',
-      exact: true,
-    }).click();
     await expect(modal.getByRole('status')).toHaveText(
       'Pulled latest annotations.'
     );
@@ -2067,6 +2012,11 @@ test(
       ],
       completed: true,
     });
+    expect(await runtimeSnapshot(page)).toMatchObject({
+      role: 'author',
+      currentRepo: `${FIRST_REPO}@main`,
+    });
+    await expect(page.locator('.notification-error')).toHaveCount(0);
     await modal.getByRole('button', {
       name: 'Close',
       exact: true,
@@ -2076,7 +2026,45 @@ test(
 );
 
 test(
-  'corrupt candidate cache preserves the connected repo and a same-modal retry completes the switch',
+  'a browser storage that gives no answer keeps the repository connected, and the next Pull asks it again',
+  async ({ page }) => {
+    const productErrors = observeProductErrors(page);
+    await installStoredAuthentication(page);
+    await installGitHubApi(page, async fullName => ({
+      body: repoInfo(fullName, { author: true }),
+    }));
+    await silenceDatabases(page, { only: 'cellucid_community_annotation_file_cache' });
+    await openCatalogDeepLink(page);
+    const connected = {
+      role: 'author',
+      currentRepo: `${FIRST_REPO}@main`,
+      session: { repoRef: `${FIRST_REPO}@main` },
+    };
+    await expect.poll(() => runtimeSnapshot(page)).toMatchObject(connected);
+
+    const section = page.locator('#community-annotation-section');
+    if (!(await section.evaluate(element => element.open))) {
+      await section.locator(':scope > summary').click();
+    }
+    await section.getByRole('button', { name: 'GitHub sync…', exact: true }).click();
+    const modal = page.getByRole('dialog', { name: 'GitHub sync', exact: true });
+    const pull = modal.getByRole('button', { name: 'Pull latest', exact: true });
+    await pull.click();
+    await expect(modal.getByRole('status')).toContainText('This browser\'s storage gives no answer');
+    await expect(page.locator('.notification-error')).toHaveCount(1);
+    await expect(page.locator('.notification-error')).toContainText('the connection is as it was');
+    expect(await runtimeSnapshot(page)).toMatchObject(connected);
+
+    await databasesAnswer(page);
+    await pull.click();
+    await expect(modal.getByRole('status')).toHaveText('Pulled latest annotations.');
+    expect(await runtimeSnapshot(page)).toMatchObject(connected);
+    expect(productErrors).toEqual([]);
+  },
+);
+
+test(
+  'damaged files of a repository switched to are read again in the same switch',
   async ({ page }) => {
     const productErrors = observeProductErrors(page);
     await installStoredAuthentication(page);
@@ -2135,9 +2123,6 @@ test(
       name: 'GitHub sync',
       exact: true,
     });
-    const status = modal.locator(
-      '.community-annotation-wizard-status'
-    );
     await modal.getByRole('button', {
       name: 'Back',
       exact: true,
@@ -2160,38 +2145,6 @@ test(
       exact: true,
     });
     await switchRepo.click();
-    await expect(status).toContainText(
-      /existing repository connection was preserved/i
-    );
-    const candidateFailure = {
-      errors: await page.locator('.notification-error').allTextContents(),
-      modalCount: await modal.count(),
-      runtime: await runtimeSnapshot(page),
-      status: await status.allTextContents(),
-    };
-    expect(candidateFailure).toMatchObject({
-      errors: [
-        expect.stringMatching(/candidate repository cache was cleared/i),
-      ],
-      modalCount: 1,
-      runtime: {
-        role: 'author',
-        currentRepo: `${FIRST_REPO}@main`,
-        annotationParam: `${FIRST_REPO}@main`,
-        session: {
-          repoRef: `${FIRST_REPO}@main`,
-          userId: AUTH_USER.id,
-        },
-      },
-      status: [
-        expect.stringMatching(
-          /existing repository connection was preserved/i
-        ),
-      ],
-    });
-    expect(await cachedScope(page, candidateScope)).toEqual({ paths: [], completed: false });
-
-    await switchRepo.click();
     await expect(modal).toHaveCount(0);
     await expect.poll(() => runtimeSnapshot(page)).toMatchObject({
       role: 'author',
@@ -2202,6 +2155,8 @@ test(
         userId: AUTH_USER.id,
       },
     });
+    expect((await cachedScope(page, candidateScope)).completed).toBe(true);
+    await expect(page.locator('.notification-error')).toHaveCount(0);
     expect(productErrors).toEqual([]);
   },
 );
@@ -2875,7 +2830,6 @@ test(
     await expect.poll(() => runtimeSnapshot(page)).toMatchObject({
       authenticated: true,
       role: 'author',
-      cacheMode: 'indexeddb',
       currentRepo: `${FIRST_REPO}@main`,
       annotationParam: `${FIRST_REPO}@main`,
       session: {
@@ -3144,7 +3098,7 @@ test(
       await manageHeader.click();
     }
     await expect(
-      section.getByRole('combobox', { name: 'Categorical obs' }),
+      section.getByRole('combobox', { name: 'Categorical fields' }),
     ).toHaveValue('__proto__');
 
     let settings = section.locator(
@@ -3469,7 +3423,7 @@ test(
     // no error and no word of a publication GitHub may have applied; the
     // sign-out is what happened, and the panel shows it.
     await expect(page.locator('.notification').filter({
-      hasText: `Publishing your annotations to ${FIRST_REPO}`,
+      hasText: 'Publish your annotations',
     })).toHaveCount(0);
     await expect.poll(() => runtimeSnapshot(page)).toMatchObject({
       authenticated: false,
@@ -3992,17 +3946,14 @@ test(
     await page.evaluate(async () => {
       const { getGitHubAuthSession } =
         await import('/assets/js/app/community-annotations/github-auth.js');
-      // The sign-in this tab started (`signIn`) named this state.
-      sessionStorage.setItem('cellucid:github-app-auth:pending', 'started-here');
-      const callbackUrl =
-        `${window.location.origin}${window.location.pathname}` +
-        `${window.location.search}` +
-        '#cellucid_github_state=started-here' +
-        '&cellucid_github_auth=1&cellucid_github_token=synthetic-token' +
-        '&cellucid_github_token_expires_in=28800';
-      await getGitHubAuthSession().completeSignInFromRedirect({
-        url: callbackUrl,
-      });
+      // What the head script hands over on the way back from GitHub (`auth-fragment-init.js`).
+      window.cellucidGitHubSignIn = {
+        answer:
+          'cellucid_github_auth=1&cellucid_github_token=synthetic-token' +
+          '&cellucid_github_token_expires_in=28800',
+        startedHere: true,
+      };
+      await getGitHubAuthSession().completeSignInFromRedirect();
     });
 
     await expect.poll(() => runtimeSnapshot(page)).toMatchObject({
@@ -4028,309 +3979,52 @@ test(
 );
 
 test(
-  'OAuth callbacks scrub credentials before validation and authentication',
+  'a link that carries someone else\'s GitHub sign-in signs nobody in, and opens what it names',
   async ({ page }) => {
     const pageErrors = [];
-    const authUserRequestHashes = [];
+    const asked = [];
     page.on('pageerror', error => {
       pageErrors.push(error.stack || error.message);
     });
     await page.addInitScript(workerOrigin => {
       window.__CELLUCID_GITHUB_WORKER_ORIGIN__ = workerOrigin;
-      sessionStorage.removeItem('cellucid:github-app-auth:session');
     }, WORKER_ORIGIN);
     await installWorkerCapability(page);
     await page.route(`${WORKER_ORIGIN}/auth/user`, async route => {
-      authUserRequestHashes.push(new URL(page.url()).hash);
+      asked.push(route.request().url());
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify(AUTH_USER),
       });
     });
-
-    const retainedBefore =
-      'view=umap&duplicate=first&lower=%2f&upper=%2F' +
-      '&space=%20&bare&&empty=';
-    const retainedAfter =
-      'tail=%FF&duplicate=second' +
-      '&payload=cellucid_github_token%3Dnot-a-field';
-    const cleanedHash = `#${retainedBefore}&${retainedAfter}`;
-    const callbackBase =
+    const address =
       `/?sampleCatalog=${encodeURIComponent(CATALOG_ROOT)}` +
-      `&dataset=${encodeURIComponent(FIRST_DATASET_ID)}` +
-      '&acceptance=community-annotation-auth-callback';
-    const startupOwned =
-      'cellucid_github_auth=1&cellucid_github_token=secret-one' +
-      '&cellucid_github_token=secret-two';
+      `&dataset=${encodeURIComponent(FIRST_DATASET_ID)}`;
     await page.goto(
-      `${callbackBase}#${retainedBefore}&${startupOwned}&${retainedAfter}`,
+      `${address}#cellucid_github_state=their-state&cellucid_github_auth=1` +
+        '&cellucid_github_token=their-token&cellucid_github_token_expires_in=28800',
       { waitUntil: 'domcontentloaded' },
     );
     await dismissWelcome(page);
     await expect(page.locator('#dataset-name')).toHaveText(
       'Current UI fixture',
     );
-    await expect.poll(
-      () => page.evaluate(() => window.location.hash),
-    ).toBe(cleanedHash);
     await expect(
       page.locator('.notification-error').filter({
-        hasText:
-          'GitHub auth callback must contain exactly one token with its lifetime, or one error',
+        hasText: 'This GitHub sign-in was not started in this tab',
       }),
     ).toHaveCount(1);
-
-    const malformedCases = [
-      {
-        owned:
-          'cellucid_github_auth=1&cellucid_github_auth=1' +
-          '&cellucid_github_token=secret',
-        message: 'flag must occur once',
-      },
-      {
-        owned:
-          'cellucid_github_auth=0&cellucid_github_token=secret',
-        message: 'flag must occur once',
-      },
-      {
-        owned: 'cellucid_github_auth=&cellucid_github_token=secret',
-        message: 'flag must occur once',
-      },
-      {
-        owned: 'cellucid_github_token=secret-without-flag',
-        message: 'flag must occur once',
-      },
-      {
-        owned: 'cellucid_github_error=denied-without-flag',
-        message: 'flag must occur once',
-      },
-      {
-        owned:
-          'cellucid_github_auth=1&cellucid_github_token=secret-one' +
-          '&%63ellucid_github_token=secret-two',
-        message: 'exactly one token with its lifetime, or one error',
-      },
-      {
-        owned:
-          'cellucid_github_auth=1&cellucid_github_error=first' +
-          '&cellucid_github_error=second',
-        message: 'exactly one token with its lifetime, or one error',
-      },
-      {
-        owned:
-          'cellucid_github_auth=1&cellucid_github_token=secret' +
-          '&cellucid_github_error=denied',
-        message: 'exactly one token with its lifetime, or one error',
-      },
-      {
-        owned: 'cellucid_github_auth=1',
-        message: 'exactly one token with its lifetime, or one error',
-      },
-      {
-        owned:
-          'cellucid_github_auth=1&cellucid_github_token=%20secret' +
-          '&cellucid_github_token_expires_in=28800',
-        message: 'token must be an exact nonblank string',
-      },
-      {
-        owned:
-          'cellucid_github_auth=1&cellucid_github_error=denied%20',
-        message: 'error must be an exact nonblank string',
-      },
-    ];
-    for (const [index, entry] of malformedCases.entries()) {
-      const outcome = await page.evaluate(
-        async ({ cleanedHashValue, owned, retainedAfterValue,
-          retainedBeforeValue, stateMarker }) => {
-          const { getGitHubAuthSession } =
-            await import(
-              '/assets/js/app/community-annotations/github-auth.js'
-            );
-          const state = {
-            marker: stateMarker,
-            nested: { exact: true },
-          };
-          const callbackUrl =
-            `${window.location.origin}${window.location.pathname}` +
-            `${window.location.search}` +
-            `#${retainedBeforeValue}&${owned}&${retainedAfterValue}`;
-          window.history.replaceState(state, '', callbackUrl);
-          let rejection = null;
-          try {
-            await getGitHubAuthSession().completeSignInFromRedirect();
-          } catch (error) {
-            rejection = {
-              name: error?.name ?? null,
-              message: error?.message ?? null,
-              code: error?.code ?? null,
-            };
-          }
-          return {
-            authenticated: getGitHubAuthSession().isAuthenticated(),
-            hash: window.location.hash,
-            historyState: window.history.state,
-            rejection,
-            expectedHash: cleanedHashValue,
-          };
-        },
-        {
-          cleanedHashValue: cleanedHash,
-          owned: entry.owned,
-          retainedAfterValue: retainedAfter,
-          retainedBeforeValue: retainedBefore,
-          stateMarker: `malformed-${index}`,
-        },
-      );
-      expect(outcome.hash).toBe(outcome.expectedHash);
-      expect(outcome.historyState).toEqual({
-        marker: `malformed-${index}`,
-        nested: { exact: true },
-      });
-      expect(outcome.rejection?.message).toContain(entry.message);
-      expect(outcome.authenticated).toBe(false);
-      expect(outcome.hash).not.toContain('secret');
-    }
-
-    const emptyComponent = await page.evaluate(async () => {
+    expect(await page.evaluate(async () => {
       const { getGitHubAuthSession } =
-        await import(
-          '/assets/js/app/community-annotations/github-auth.js'
-        );
-      window.history.replaceState(
-        { marker: 'empty-component' },
-        '',
-        `${window.location.origin}${window.location.pathname}` +
-          `${window.location.search}` +
-          '#&cellucid_github_auth=1' +
-          '&cellucid_github_error=access_denied',
-      );
-      let rejectionCode = null;
-      try {
-        await getGitHubAuthSession().completeSignInFromRedirect();
-      } catch (error) {
-        rejectionCode = error?.code ?? null;
-      }
+        await import('/assets/js/app/community-annotations/github-auth.js');
       return {
+        authenticated: getGitHubAuthSession().isAuthenticated(),
         hash: window.location.hash,
-        href: window.location.href,
-        historyState: window.history.state,
-        rejectionCode,
+        kept: Object.keys(sessionStorage).filter(key => key.startsWith('cellucid:github-app-auth')),
       };
-    });
-    expect(emptyComponent).toEqual({
-      hash: '',
-      href:
-        `${APP_ORIGIN}/?sampleCatalog=${encodeURIComponent(CATALOG_ROOT)}` +
-        `&dataset=${encodeURIComponent(FIRST_DATASET_ID)}` +
-        '&acceptance=community-annotation-auth-callback#',
-      historyState: { marker: 'empty-component' },
-      rejectionCode: 'GITHUB_AUTH_ERROR',
-    });
-
-    const denied = await page.evaluate(
-      async ({ retainedAfterValue, retainedBeforeValue }) => {
-        const { getGitHubAuthSession } =
-          await import(
-            '/assets/js/app/community-annotations/github-auth.js'
-          );
-        const state = { marker: 'valid-error' };
-        window.history.replaceState(
-          state,
-          '',
-          `${window.location.origin}${window.location.pathname}` +
-            `${window.location.search}` +
-            `#${retainedBeforeValue}` +
-            '&cellucid_github_auth=1' +
-            '&cellucid_github_error=access_denied' +
-            `&${retainedAfterValue}`,
-        );
-        let rejection = null;
-        try {
-          await getGitHubAuthSession().completeSignInFromRedirect();
-        } catch (error) {
-          rejection = {
-            message: error?.message ?? null,
-            code: error?.code ?? null,
-          };
-        }
-        return {
-          authenticated: getGitHubAuthSession().isAuthenticated(),
-          hash: window.location.hash,
-          historyState: window.history.state,
-          rejection,
-        };
-      },
-      {
-        retainedAfterValue: retainedAfter,
-        retainedBeforeValue: retainedBefore,
-      },
-    );
-    expect(denied).toEqual({
-      authenticated: false,
-      hash: cleanedHash,
-      historyState: { marker: 'valid-error' },
-      rejection: {
-        message: 'access_denied',
-        code: 'GITHUB_AUTH_ERROR',
-      },
-    });
-
-    const accepted = await page.evaluate(
-      async ({ retainedAfterValue, retainedBeforeValue }) => {
-        const { getGitHubAuthSession } =
-          await import(
-            '/assets/js/app/community-annotations/github-auth.js'
-          );
-        const state = { marker: 'valid-token' };
-        // The sign-in this tab started (`signIn`) named this state.
-        sessionStorage.setItem('cellucid:github-app-auth:pending', 'started-here');
-        window.history.replaceState(
-          state,
-          '',
-          `${window.location.origin}${window.location.pathname}` +
-            `${window.location.search}` +
-            `#${retainedBeforeValue}` +
-            '&cellucid_github_state=started-here' +
-            '&cellucid_github_auth=1' +
-            '&cellucid_github_token=synthetic-token' +
-            '&cellucid_github_token_expires_in=28800' +
-            `&${retainedAfterValue}`,
-        );
-        const result =
-          await getGitHubAuthSession().completeSignInFromRedirect();
-        return {
-          authenticated: getGitHubAuthSession().isAuthenticated(),
-          hash: window.location.hash,
-          historyState: window.history.state,
-          result,
-          stored:
-            sessionStorage.getItem('cellucid:github-app-auth:session'),
-        };
-      },
-      {
-        retainedAfterValue: retainedAfter,
-        retainedBeforeValue: retainedBefore,
-      },
-    );
-    expect(accepted).toMatchObject({
-      authenticated: true,
-      hash: cleanedHash,
-      historyState: { marker: 'valid-token' },
-      result: {
-        token: 'synthetic-token',
-        user: AUTH_USER,
-      },
-    });
-    const { expiresAt, ...stored } = JSON.parse(accepted.stored);
-    expect(stored).toEqual({
-      token: 'synthetic-token',
-      user: AUTH_USER,
-    });
-    // The token's own lifetime from now: an expiring user token, never indefinite.
-    expect(expiresAt).toBeGreaterThan(Date.now());
-    expect(expiresAt).toBeLessThanOrEqual(Date.now() + 28_800_000);
-    expect(authUserRequestHashes).toEqual([cleanedHash]);
+    })).toEqual({ authenticated: false, hash: '', kept: [] });
+    expect(asked).toEqual([]);
     expect(pageErrors).toEqual([]);
   },
 );

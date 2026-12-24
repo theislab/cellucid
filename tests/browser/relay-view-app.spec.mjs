@@ -48,7 +48,7 @@ async function pngOf(page, color) {
 }
 
 const HOST = `<!doctype html><html><head><meta charset="utf-8"><title>host</title></head><body>
-<iframe id="card" sandbox="allow-scripts" style="width:600px;height:500px;border:0"></iframe>
+<iframe id="card" sandbox="allow-scripts" style="width:600px;height:900px;border:0"></iframe>
 <script>
   window.hostLog = [];
   window.hostInitialized = false;
@@ -149,8 +149,9 @@ test('the card speaks MCP Apps: initialize, then a picture drawn, Refresh and Op
   // The step is said as the tab names it (`_meta`'s `step.name`, as the chat's figure cards name it) with its label.
   const { step } = meta['cellucid/view'];
   await expect(card.locator('#status')).toContainText(`, after ${step.name}: ${step.label}.`);
-  // It says its size to the host.
-  await expect.poll(() => page.evaluate(() => window.hostLog.filter(message => message.method === 'ui/notifications/size-changed').length)).toBeGreaterThan(0);
+  // It says its size to the host: the height of what it shows, less than its frame's here, and no more than the frame's width.
+  await expect.poll(() => page.evaluate(() => window.hostLog.findLast(message => message.method === 'ui/notifications/size-changed').params))
+    .toEqual({ width: 600, height: await card.locator('main').evaluate(main => Math.ceil(main.getBoundingClientRect().height)) });
 
   // Refresh asks the host for the same view, as it was asked, at the card's width.
   await page.evaluate(([png, metadata, text]) => {
@@ -209,7 +210,7 @@ const plotData = (titled, of) => ({
   png: { image: 1, mimeType: 'image/png', bytes: 100 }, width: 64, height: 48, title: titled, of, marks: 'groups',
   notes: ['Drawn at 64 × 48 px.'], stale: false,
 });
-const MARKERS_OF = { kind: 'analysis', analysis: 'markers', in: 1, pages: ['Page 1'], fields: [], label: 'Marker genes in window 1' };
+const MARKERS_OF = { kind: 'analysis', analysis: 'markers', in: 1, shows: null, pages: ['Page 1'], fields: [], label: 'Marker genes in window 1' };
 
 test('a plot\'s picture: a refusal said, then Refresh draws the same plot at the card\'s width, headed by its title', async ({ page }) => {
   const outside = [];

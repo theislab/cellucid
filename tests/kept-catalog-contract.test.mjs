@@ -9,21 +9,25 @@
  *   what the next sweep settles, and never a record without its bytes;
  * - holders refer to results, and what the last holder lets go is told;
  * - room is made in one order for every kind, never from what a tab holds,
- *   and an estimate alone costs only copies that spare later work.
+ *   and an estimate alone costs only copies that spare later work;
+ * - what a person made is written before all that can be worked out again,
+ *   what a tab uses of it too, and nothing a person made goes for it.
  *
  * Without it a closed tab's files stay for ever, a removal half made is
  * listed as kept, or room is made from the wrong thing.
  */
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 
 import { createKeptCatalog, keptCatalog, onKeptChange } from '../assets/js/data/kept/catalog.js';
-import { holdShared, holdTab, tabLock } from '../assets/js/data/kept/locks.js';
+import { codeCacheBytes } from '../assets/js/data/kept/code-cache.js';
+import { holdLock, holdShared, holdTab, onAskedFor, tabLock } from '../assets/js/data/kept/locks.js';
 import {
-  OPTIONAL_COPY_RANK, collectKept, forgetKept, makeRoom, makeRoomByEstimate, reconcileNames, registerKeptPlace, removeKept,
-  removeUnreferred, roomToMake, sweepPending,
+  OPTIONAL_COPY_RANK, collectKept, forgetKept, forgetLeft, goesOnceFree, largestKept, leavingPaths, makeRoom, makeRoomByEstimate, reconcileNames, registerKeptPlace,
+  removeKept, removeOnceFree, removeUnreferred, roomToMake, sweepPending, writeMade,
 } from '../assets/js/data/kept/room.js';
 import { memoryDatabase } from '../assets/js/utils/memory-database.js';
 import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
@@ -39,10 +43,11 @@ const recordOf = (name, more = {}) => ({
 });
 registerKeptPlace(PLACE, {
   async paths(environment) {
-    return existsSync(path.join(environment.root, PLACE)) ? readdirSync(path.join(environment.root, PLACE)).map(pathOf) : [];
+    const list = () => (existsSync(path.join(environment.root, PLACE)) ? readdirSync(path.join(environment.root, PLACE)).map(pathOf) : []);
+    return environment.listing === undefined ? list() : environment.listing(list);
   },
   stale: record => record.codeFingerprint !== CURRENT,
-  adopt: async (environment, at) => (existsSync(path.join(environment.root, at, 'whole')) ? recordOf(at.slice(PLACE.length + 1), { cost: { ms: null } }) : null),
+  adopt: async (environment, at) => (existsSync(path.join(environment.root, at, 'whole')) ? recordOf(at.slice(PLACE.length + 1), { cost: { ms: null }, ...(at.includes('spares') ? { rank: 0, gives: true } : {}) }) : null),
 });
 
 /** A storage with this test's place, and what puts and tells of a directory in it. */
@@ -160,7 +165,58 @@ test('a kept thing a tab uses is not removed; forgotten, its record goes at once
   assert.equal(there('used'), false);
 });
 
-test('what the catalog does not know is adopted when whole, else removed; a record whose bytes are gone goes', async t => {
+test('a thing removed while a tab uses it is kept as it is until that tab lets it go, however it ended, and no opening of the next start finds it', async t => {
+  const { environment, catalog, put, there } = storage(t);
+  for (const name of ['used', 'closed', 'free']) {
+    put(name);
+    await catalog.complete(recordOf(name));
+  }
+  const { locks } = environment.navigator;
+  const release = await holdShared(locks, pathOf('used'));
+  const releaseClosed = await holdShared(locks, pathOf('closed'));
+  assert.equal(await removeOnceFree(environment, pathOf('free')), true);
+  assert.equal(await removeOnceFree(environment, pathOf('used')), false);
+  assert.equal(await removeOnceFree(environment, pathOf('closed')), false);
+  assert.equal(there('free'), false);
+  assert.deepEqual((await catalog.list()).map(record => record.id).sort(), ['closed', 'used'], 'the tab that uses it finds it as before');
+  await releaseClosed();
+  // The next start of the app: what no tab uses is no longer there to open, before anything idles.
+  await forgetLeft(environment);
+  assert.deepEqual((await catalog.list()).map(record => record.id), ['used']);
+  assert.deepEqual(await leavingPaths(environment, PLACE), new Set([pathOf('used')]), 'and is gone where the place is listed');
+  assert.equal(there('closed'), false);
+  assert.deepEqual(await leavingPaths(environment, 'another-place'), new Set());
+  assert.equal(there('used'), true);
+  await release();
+  assert.deepEqual(await leavingPaths(environment, PLACE), new Set());
+  assert.equal(there('used'), false);
+  assert.deepEqual(await catalog.pending(), []);
+});
+
+test('a thing removed while it is still written is whole for the tab that writes it, and goes with that tab', async t => {
+  const { environment, catalog, put, there } = storage(t);
+  const { locks } = environment.navigator;
+  for (const name of ['made', 'cut-short']) await catalog.begin({ path: pathOf(name) });
+  const release = await holdShared(locks, pathOf('made'));
+  const releaseCut = await holdShared(locks, pathOf('cut-short'));
+  for (const name of ['made', 'cut-short']) await goesOnceFree(environment, pathOf(name));
+  for (const name of ['made', 'cut-short']) put(name);
+  await catalog.complete(recordOf('made'));
+  assert.deepEqual((await catalog.list()).map(record => record.id), ['made'], 'its tab finds it');
+  assert.deepEqual(await leavingPaths(environment, PLACE), new Set([pathOf('made'), pathOf('cut-short')]));
+  // One tab closes, the other ends in the middle, its bytes whole: neither is taken back.
+  await releaseCut();
+  assert.deepEqual(await leavingPaths(environment, PLACE), new Set([pathOf('made')]));
+  assert.equal(there('cut-short'), false);
+  await release();
+  await forgetLeft(environment);
+  assert.deepEqual(await catalog.list(), []);
+  await sweepPending(environment);
+  assert.equal(there('made'), false);
+  assert.deepEqual(await catalog.pending(), []);
+});
+
+test('what the catalog does not know is adopted when whole, else removed; a record whose bytes are gone goes; what is recorded meanwhile stays', async t => {
   const { environment, catalog, put, there } = storage(t);
   put('unknown-whole');
   put('unknown-half', { whole: false });
@@ -173,6 +229,21 @@ test('what the catalog does not know is adopted when whole, else removed; a reco
   put('another');
   await reconcileNames(environment, { adopt: false });
   assert.equal(there('another'), false);
+  // Written and let go while the names are compared: before the storage lists it, and after (its write had begun).
+  const record = async name => {
+    put(name, { whole: false });
+    await catalog.complete(recordOf(name));
+  };
+  await catalog.begin({ path: pathOf('listed-without') });
+  environment.listing = async list => {
+    await record('listed-with');
+    const names = list();
+    await record('listed-without');
+    return names;
+  };
+  await reconcileNames(environment);
+  assert.deepEqual(['listed-with', 'listed-without'].map(there), [true, true]);
+  assert.deepEqual((await catalog.list()).map(({ id }) => id).sort(), ['listed-with', 'listed-without', 'unknown-whole']);
 });
 
 test('holders refer to results; what the last one lets go is told, and removed', async t => {
@@ -221,24 +292,220 @@ test('room is made in one order for every kind, never from what a tab holds', as
     recordOf('index-held', { kind: 'gene-index', rank: 0, cost: { ms: 1 }, used: 0 }),
     recordOf('other-code', { rank: 1, codeFingerprint: 'older', used: 99 }),
     recordOf('unreferred', { kind: 'computed', byReference: true, rank: 1, used: 99 }),
+    // What cannot be made again: it stays while a saved state names it, and goes like any other when none does.
+    recordOf('own-named', { kind: 'library', unlessReferred: true, rank: 1, cost: { ms: null }, used: 0 }),
+    recordOf('own-unnamed', { kind: 'library', unlessReferred: true, rank: 1, cost: { ms: null }, used: 2 }),
     recordOf('tab-only', { persist: false, tab: 't', rank: 0 }),
   ];
   for (const record of kept) {
     put(record.id);
     await catalog.complete(record);
   }
+  await catalog.setRefs({ id: 'history:1', kind: 'history', fileKey: 'file-1', address: 'address-1' }, ['own-named']);
   const releases = [await holdShared(environment.navigator.locks, pathOf('index-held')), await holdShared(environment.navigator.locks, pathOf('tab-only'))];
-  const left = () => kept.map(record => record.id).filter(there);
+  // Cellucid's own files, two builds of them, beside a cache of something else.
+  const fileOf = (path, text) => ({ url: `https://site.test${path}`, text });
+  const files = new Map([
+    ['cellucid-code-a', [fileOf('/a.js?v=1', '12345'), fileOf('/?v=1', '678')]],
+    ['cellucid-code-b', [fileOf('/b.js?v=1', '9'), fileOf('/?v=1', '0')]],
+    ['other', [fileOf('/x', 'x')]],
+  ]);
+  const deletedFiles = [];
+  const noRoom = () => new DOMException('', 'NS_ERROR_FILE_NO_DEVICE_SPACE');
+  environment.caches = {
+    keys: async () => [...files.keys()],
+    // An open cache keeps its files when it is deleted, as a browser's does.
+    open: async name => {
+      const held = files.get(name);
+      return {
+        matchAll: async () => held.map(({ text }) => new Response(text)),
+        keys: async () => [...held],
+        delete: async file => {
+          deletedFiles.push(`${name.at(-1)}${new URL(file.url).pathname}`);
+          if (name === 'cellucid-code-b' && deletedFiles.filter(at => at.startsWith('b')).length === 1) throw noRoom();
+          return held.splice(held.indexOf(file), 1).length === 1;
+        },
+      };
+    },
+    // Firefox with no room left at all: a cache goes only once files of it went, and the first of them may not.
+    delete: async name => {
+      if (name === 'cellucid-code-b' && files.get(name).length > 1) throw noRoom();
+      return files.delete(name);
+    },
+  };
+  const openInAPage = await environment.caches.open('cellucid-code-a');
+  assert.equal(await codeCacheBytes(environment), 10);
+  assert.match(await readFile(new URL('../service-worker.js', import.meta.url), 'utf8'), /^const CACHE_PREFIX = 'cellucid-code-';$/m, 'the caches the service worker makes');
+  const left = () => [...kept.map(record => record.id).filter(there), ...files.has('cellucid-code-a') || files.has('cellucid-code-b') ? ['own-files'] : []];
   const order = [];
   for (;;) {
     const before = left();
     if (await makeRoom(environment, 1) === 0) break;
-    order.push(...before.filter(id => !there(id)));
+    const now = left();
+    order.push(...before.filter(id => !now.includes(id)));
   }
-  assert.deepEqual(order, ['other-code', 'unreferred', 'index-old', 'parts-cheap', 'parts-dear', 'store', 'download'],
-    'what other code wrote, what nothing refers to, copies that spare later work (the cheapest to make again per byte by order of magnitude, the least recently used among those), then the rest (a cost not known last)');
-  assert.deepEqual(left(), ['index-held', 'tab-only'], 'what a tab holds stays');
+  assert.deepEqual([...files.keys()], ['other']);
+  assert.deepEqual(await openInAPage.keys(), [], 'a cache a page still has open gives its room too');
+  assert.deepEqual(deletedFiles, ['a/', 'a/a.js', 'b/', 'b/b.js', 'b/'], 'the start page before the files it needs, and what was refused once there is room');
+  assert.deepEqual(order, ['other-code', 'unreferred', 'own-files', 'index-old', 'parts-cheap', 'parts-dear', 'store', 'download', 'own-unnamed'],
+    'what other code wrote, what nothing refers to, Cellucid\'s own files, copies that spare later work (the cheapest to make again per byte by order of magnitude, the least recently used among those), then the rest (a cost not known last)');
+  assert.deepEqual(left(), ['index-held', 'own-named', 'tab-only'], 'what a tab holds stays, and what cannot be made again and is named');
   for (const release of releases) release();
+});
+
+test('a storage too full for the note of a removal still gives up what is kept', async t => {
+  const { environment, catalog, put, there } = storage(t);
+  put('index');
+  await catalog.complete(recordOf('index', { kind: 'gene-index', rank: 0 }));
+  environment.indexedDB.refusePuts(() => (there('index') ? new DOMException('Not enough space.', 'QuotaExceededError') : null));
+  assert.equal(await makeRoom(environment, 1), 100);
+  assert.deepEqual([there('index'), await catalog.list(), await catalog.pending()], [false, [], []]);
+});
+
+/** What another tab holds: `gives`, let go when it is asked for; else it answers nothing (it cannot go on without it, or sleeps). */
+async function heldElsewhere(environment, name, { gives = true, options = { mode: 'shared' } } = {}) {
+  const release = await holdLock(environment.navigator.locks, pathOf(name), options);
+  if (gives) onAskedFor(environment, pathOf(name), () => void release());
+  return release;
+}
+
+test('what a person made is written before all that can be worked out again, one thing after another; what a person made stays', async t => {
+  const { disk, environment, catalog, put, there } = storage(t);
+  const spares = { kind: 'gene-index', rank: 0, gives: true, item: 'gene-index:a' };
+  const things = {
+    'copy': spares,
+    'part-1': { ...spares, createdAt: 10 },
+    // More than went before it: enough for one refusal, so the order of the two shows.
+    'part-2': { ...spares, createdAt: 20, bytes: 1000 },
+    'converted': {},
+    'converted-in-use': { fileKey: 'file-9', file: 'file-9', item: 'converted:b', bytes: 5000, about: { name: 'atlas.rds' } },
+    'result-named': { byReference: true, kind: 'computed', id: 'named' },
+    'own-file': { unlessReferred: true, kind: 'library' },
+  };
+  for (const [name, more] of Object.entries(things)) {
+    put(name);
+    await catalog.complete(recordOf(name, more));
+  }
+  await catalog.setRefs({ id: 'history:s1', kind: 'history', fileKey: 'file-1', address: 'address-1' }, ['named']);
+  const worker = disk.as('worker', 'worker');
+  for (const name of ['part-1', 'part-2']) await heldElsewhere(worker, name);
+  await heldElsewhere(environment, 'part-2');
+  await heldElsewhere(worker, 'converted-in-use', { gives: false });
+  // A copy being written, and a gene index on disk that did not fit in memory: known by their intents.
+  for (const [name, op] of [['being-written', 'write'], ['spill', 'tab']]) {
+    put(name);
+    await catalog.begin({ path: pathOf(name), op, gives: true });
+    await heldElsewhere(worker, name, { options: {} });
+  }
+
+  const everything = [...Object.keys(things), 'being-written', 'spill'];
+  const went = [];
+  const refusedWhile = keeps => writeMade(async () => {
+    went.push(...everything.filter(name => !there(name) && !went.includes(name)));
+    if (keeps()) throw new DOMException('Not enough space.', 'QuotaExceededError');
+    return 'written';
+  }, environment);
+  assert.equal(await refusedWhile(() => there('part-1')), 'written');
+  assert.deepEqual(went, ['copy', 'being-written', 'part-2', 'part-1'], 'what no tab uses, then what a tab gives, the last written first; then it fits, and nothing more goes');
+  await assert.rejects(refusedWhile(() => true), { name: 'QuotaExceededError' }, 'refused only once nothing is left to go');
+  assert.deepEqual(went, ['copy', 'being-written', 'part-2', 'part-1', 'converted', 'spill']);
+  assert.deepEqual(everything.filter(there), ['converted-in-use', 'result-named', 'own-file']);
+  assert.deepEqual(await largestKept(environment), { name: 'atlas.rds', bytes: 5000 }, 'and what to remove by hand is known');
+  assert.deepEqual(await catalog.pending(), []);
+  await assert.rejects(writeMade(async () => { throw new TypeError('not for room'); }, environment), TypeError);
+});
+
+test('a refused write that takes room itself is written all the same: each refusal asks for as much as went so far, of one kind at a time', async t => {
+  const { disk, environment, catalog, put, there } = storage(t);
+  const names = kind => Array.from({ length: 16 }, (_, i) => `${kind}-${String(i).padStart(2, '0')}`);
+  const [unused, used] = [names('unused'), names('used')];
+  for (const name of [...unused, ...used, 'converted']) {
+    put(name);
+    await catalog.complete(recordOf(name, name === 'converted' ? {} : { rank: 0, gives: true }));
+  }
+  for (const name of used) await heldElsewhere(disk.as('worker', 'worker'), name);
+  const left = () => [unused, used, ['converted']].map(kind => kind.filter(there).length);
+  // Full, and what a refused write wrote stays (Chromium, until it tidies up): more than any one thing frees.
+  const write = async () => {
+    const free = (33 - left().reduce((sum, count) => sum + count)) * 100 - written;
+    if (free >= 300) return left();
+    written += 110;
+    throw new DOMException('Not enough space.', 'QuotaExceededError');
+  };
+  let written = 0;
+  assert.deepEqual(await writeMade(write, environment), [8, 16, 1]);
+  written = 1700;
+  assert.deepEqual(await writeMade(write, environment), [0, 0, 1], 'then what a tab uses, before what is dearer');
+});
+
+test('a browser too full to open its databases gives by what is in the storage itself, until they open', async t => {
+  const { disk, environment, catalog, put, there } = storage(t);
+  await catalog.complete(recordOf('spares-used', { rank: 0, gives: true }));
+  await catalog.setRefs({ id: 'history:s1', kind: 'history', fileKey: 'file-1', address: 'address-1' }, ['converted']);
+  for (const name of ['spares', 'spares-used', 'converted']) put(name);
+  await heldElsewhere(disk.as('worker', 'worker'), 'spares-used');
+  environment.indexedDB.refuseOpens(() => (there('spares-used') ? new DOMException('Not enough space to open.', 'QuotaExceededError') : null));
+  for (const { name } of await environment.indexedDB.databases()) environment.indexedDB.closeAbnormally(name);
+
+  assert.equal(await catalog.lasts(), false);
+  assert.deepEqual((await writeMade(() => catalog.holders(), environment)).map(({ id }) => id), ['history:s1'], 'read once it opens');
+  assert.deepEqual(['spares', 'spares-used', 'converted'].map(there), [false, false, true]);
+  assert.equal(await catalog.lasts(), true, 'a refusal for room is not the last word');
+  await reconcileNames(environment);
+  assert.deepEqual((await catalog.list()).map(({ id }) => id), ['converted'], 'what went without a word to the catalog is forgotten');
+});
+
+test('a browser that takes no write, not even the note of a removal: each thing goes once, the write is refused, and nothing gone is named as what takes room', async t => {
+  const { disk, environment, catalog, put, there } = storage(t);
+  for (const name of ['copy', 'used', 'converted-in-use']) {
+    put(name);
+    await catalog.complete(recordOf(name, name === 'converted-in-use' ? { file: 'file-2', about: { name: 'small.rds' }, bytes: 10 } : { rank: 0, gives: true, about: { name: 'large.h5ad' } }));
+  }
+  await heldElsewhere(disk.as('worker', 'worker'), 'used');
+  await heldElsewhere(disk.as('worker', 'worker'), 'converted-in-use', { gives: false });
+  let full = true;
+  environment.indexedDB.refusePuts(() => (full ? new DOMException('Not enough space.', 'QuotaExceededError') : null));
+  let tries = 0;
+  const write = async () => {
+    tries++;
+    await catalog.setMeta('made', 1);
+  };
+  await assert.rejects(writeMade(write, environment), { name: 'QuotaExceededError' });
+  assert.deepEqual([tries, ['copy', 'used', 'converted-in-use'].map(there)], [3, [false, false, true]]);
+  assert.deepEqual(await largestKept(environment), { name: 'small.rds', bytes: 10 });
+  full = false;
+  await writeMade(write, environment);
+  assert.equal(await catalog.meta('made'), 1);
+});
+
+test('a tab that answers nothing is asked once and waited for no longer than the storage; the next is asked, and gives', async t => {
+  const { disk, environment, catalog, put, there } = storage(t);
+  const asleep = disk.as('worker', 'asleep');
+  for (const [name, createdAt] of [['asleep-1', 40], ['asleep-2', 30], ['answers', 20]]) {
+    put(name);
+    await catalog.complete(recordOf(name, { rank: 0, gives: true, createdAt }));
+  }
+  for (const name of ['asleep-1', 'asleep-2']) await heldElsewhere(asleep, name, { gives: false });
+  await heldElsewhere(disk.as('worker', 'awake'), 'answers');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let waits = 0;
+  let done = false;
+  const written = writeMade(async () => {
+    if (there('answers')) throw new DOMException('Not enough space.', 'QuotaExceededError');
+  }, environment).finally(() => { done = true; });
+  while (!done) {
+    await new Promise(resolve => setImmediate(resolve));
+    const { pending } = await environment.navigator.locks.query();
+    if (pending.some(({ name }) => name.startsWith(pathOf('asleep')))) {
+      waits++;
+      t.mock.timers.tick(5000);
+      t.mock.timers.tick(0);
+      while ((await environment.navigator.locks.query()).pending.length > 0) await new Promise(resolve => setImmediate(resolve));
+    }
+  }
+  await written;
+  assert.equal(waits, 1);
+  assert.deepEqual(['asleep-1', 'asleep-2', 'answers'].map(there), [true, true, false]);
 });
 
 test('an estimate alone costs only copies that spare later work; an optional copy makes room only from its like', async t => {

@@ -12,41 +12,22 @@
  * and maintain consistent behavior across the module.
  */
 
-import { PlotHelpers, getPageColor } from '../core/plugin-contract.js';
+import { PlotHelpers } from '../core/plugin-contract.js';
+import { getPageColor } from '../../utils/page-colors.js';
 import { createMinimalPlotly, getPlotlyConfig } from './plotly-loader.js';
-import { isFiniteNumber } from '../shared/number-utils.js';
 import { pageValueAt } from '../shared/category-counts.js';
 import { getPlotTheme } from '../shared/plot-theme.js';
-import { geneValueLabel } from '../../../data/expression-transform.js';
+import { geneValueLabel } from '../../../data/expression-words.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /**
- * Common hover label style used by all plots
+ * How the box under the pointer looks, in every plot. Its lines stand under
+ * each other wherever it stands: left to itself, Plotly centers them or sets
+ * them to the right with the side the box is on.
  */
-export const COMMON_HOVER_STYLE = {
-  bgcolor: '',
-  bordercolor: '',
-  font: {
-    family: '',
-    size: 12,
-    color: ''
-  }
-};
-
-function syncCommonHoverStyle() {
-  const theme = getPlotTheme();
-  COMMON_HOVER_STYLE.bgcolor = theme.hover.bg;
-  COMMON_HOVER_STYLE.bordercolor = theme.hover.border;
-  COMMON_HOVER_STYLE.font.family = theme.fontFamily;
-  COMMON_HOVER_STYLE.font.size = theme.titleFontSize;
-  COMMON_HOVER_STYLE.font.color = theme.hover.text;
-}
-
-syncCommonHoverStyle();
-
-if (typeof window !== 'undefined') {
-  window.addEventListener('cellucid:theme-change', () => {
-    syncCommonHoverStyle();
-  });
+export function hoverStyle() {
+  const { hover, fontFamily, titleFontSize } = getPlotTheme();
+  return { bgcolor: hover.bg, bordercolor: hover.border, align: 'left', font: { family: fontFamily, size: titleFontSize, color: hover.text } };
 }
 
 /**
@@ -92,16 +73,16 @@ export class BasePlot {
   static getPageColor(layoutEngine, pageId, index) {
     if (layoutEngine === null || layoutEngine === undefined) {
       if (!Number.isInteger(index) || index < 0) {
-        throw new RangeError('Palette index must be a non-negative integer');
+        throw Object.assign(new RangeError('Palette index must be a non-negative integer'), { code: 'plot-palette-index' });
       }
       return getPageColor(index);
     }
     if (typeof layoutEngine.getPageColor !== 'function') {
-      throw new TypeError('Layout engine getPageColor is required');
+      throw new ContractError('plot-page-color-reader', 'Layout engine getPageColor is required');
     }
     const color = layoutEngine.getPageColor(pageId);
     if (typeof color !== 'string' || color.length === 0) {
-      throw new TypeError(`Layout engine must own a color for page ${pageId}`);
+      throw new ContractError('plot-page-color-missing', `Layout engine must own a color for page ${pageId}`);
     }
     return color;
   }
@@ -109,39 +90,28 @@ export class BasePlot {
   /**
    * The color a page is drawn in: the one its data carries (`pageColor`,
    * the analysis's page selector's: as its swatch shows it), else
-   * `getPageColor`'s.
-   * @param {{pageId: string, pageColor?: string}} pd
+   * `getPageColor`'s. Pages in series (`PlotFactory.seriesOf`) carry the
+   * color of their series: on a plot where each is a mark of its own (a
+   * curve), each has one of the palette's.
+   * @param {{pageId: string, pageColor?: string, series?: string}} pd
    * @param {Object|null} layoutEngine
    * @param {number} index
    * @returns {string}
    */
   static colorOfPage(pd, layoutEngine, index) {
+    if (pd?.series !== undefined) return BasePlot.getPageColor(null, pd.pageId, index);
     if (typeof pd?.pageColor === 'string' && pd.pageColor.length > 0) return pd.pageColor;
     return BasePlot.getPageColor(layoutEngine, pd.pageId, index);
   }
 
   /**
-   * Calculate global min/max across all page data
-   * @param {Object[]} pageData - Array of page data objects
-   * @returns {{ min: number, max: number }}
+   * What a page is called where each is a mark of its own: its name, and of
+   * pages in series (`PlotFactory.seriesOf`) its series too.
+   * @param {{pageName: string, series?: string}} pd
+   * @returns {string}
    */
-  static getGlobalRange(pageData) {
-    let globalMin = Infinity;
-    let globalMax = -Infinity;
-
-    for (const pd of pageData) {
-      for (const v of pd.values) {
-        if (isFiniteNumber(v)) {
-          if (v < globalMin) globalMin = v;
-          if (v > globalMax) globalMax = v;
-        }
-      }
-    }
-
-    if (!Number.isFinite(globalMin) || !Number.isFinite(globalMax)) {
-      throw new RangeError('Plot range requires at least one finite numeric value');
-    }
-    return { min: globalMin, max: globalMax };
+  static nameOfPage(pd) {
+    return pd.series === undefined ? String(pd.pageName ?? '') : `${pd.pageName}, ${pd.series}`;
   }
 
   /**
@@ -151,7 +121,7 @@ export class BasePlot {
    */
   static createLayout(options = {}) {
     return PlotHelpers.createBaseLayout({
-      hoverlabel: COMMON_HOVER_STYLE,
+      hoverlabel: hoverStyle(),
       ...options
     });
   }
@@ -175,8 +145,11 @@ export class BasePlot {
   /**
    * The name of the values the pages hold, as an axis, a hover and a CSV
    * name them: the variable's name, with the units of a gene's values when
-   * they are not as stored ("Ins1 · log1p(norm.)", `geneValueLabel`, from
-   * `variableInfo.values`: what the gene was read in, `DataLayer.getDataForPages`).
+   * they are not as stored ("Ins1 · log1p(norm.)") or are raw counts
+   * (`geneValueLabel`, from `variableInfo.values` and `counts`: what the gene
+   * was read in, `DataLayer.getDataForPages`); of one value a sample, that
+   * they are means and of whose cells ("Mean Ins1 per donor":
+   * `variableInfo.meanPer`, `stats/sample-means.js`).
    * @param {Object[]} pageData - Page data array
    * @returns {string}
    */
@@ -184,9 +157,10 @@ export class BasePlot {
     const info = pageData?.[0]?.variableInfo;
     const name = info?.name;
     if (typeof name !== 'string' || name.length === 0) {
-      throw new TypeError('Plot pageData[0].variableInfo.name is required');
+      throw new ContractError('plot-variable-name', 'Plot pageData[0].variableInfo.name is required');
     }
-    return geneValueLabel(name, info.values ?? null);
+    const label = geneValueLabel(name, info.values ?? null, { counts: info.counts === true });
+    return info.meanPer === undefined ? label : `Mean ${label} per ${info.meanPer}`;
   }
 
   // ===========================================================================
@@ -221,7 +195,7 @@ export class BasePlot {
    * @returns {Promise<Object>} Plotly figure reference
    */
   async render(pageData, options, container, layoutEngine) {
-    throw new Error(`${this.id}: render() must be implemented by subclass`);
+    throw Object.assign(new Error(`${this.id}: render() must be implemented by subclass`), { code: 'plot-render-missing' });
   }
 
   /**
@@ -239,7 +213,7 @@ export class BasePlot {
         (!Array.isArray(pd.cellIndices) && !ArrayBuffer.isView(pd.cellIndices)) ||
         pd.cellIndices.length !== pd.values.length
       ) {
-        throw new TypeError(
+        throw new ContractError('plot-csv-cells',
           `Plot CSV requires one cell index per value for page ${pd.pageId}`
         );
       }
@@ -263,10 +237,3 @@ export class BasePlot {
     };
   }
 }
-
-// ===========================================================================
-// Exports
-// ===========================================================================
-
-// Re-export commonly used utilities for convenience
-export { createMinimalPlotly, getPlotlyConfig };

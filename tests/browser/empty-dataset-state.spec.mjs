@@ -19,7 +19,7 @@ import { dismissWelcome } from './helpers/welcome.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
 import { expectPositionsOff, expectPositionsOn } from './helpers/positions.mjs';
 
-// No `dataset` parameter: the app opens on the catalog default sample.
+// The address names a catalog and no dataset: the catalog's default opens.
 const APP_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&acceptance=empty-dataset-state-ci`;
 const SAMPLE_OPTION = 'dataset:local-demo:current-ui';
@@ -158,8 +158,8 @@ test('None leaves every dataset action unavailable or truthful, and a sample res
 
   await page.locator('#dataset-select').selectOption('__none__');
   await expect(page.locator('#dataset-name')).toHaveText('No dataset open');
-  // The empty viewer says what it waits for.
-  await expect(page.locator('.opening-overlay[data-state="empty"] .opening-title')).toHaveText('No dataset open');
+  // The empty viewer offers the ways to open data.
+  await expect(page.locator('.opening-overlay[data-state="empty"] .start-open-file')).toBeVisible();
   // Not the empty view of a dataset with no embedding: the two states are never mixed.
   await expect(page.locator('#empty-view')).toBeHidden();
   await openSections(page);
@@ -173,10 +173,10 @@ test('None leaves every dataset action unavailable or truthful, and a sample res
   await expect(shareButton).toBeDisabled();
   await expect(shareButton).toHaveAttribute(
     'title',
-    'Open a dataset to share a session.',
+    'Open a dataset to save its history.',
   );
 
-  // Load stays available and names the dataset the session needs.
+  // Open… stays available and names the dataset the session needs.
   const chooser = page.waitForEvent('filechooser');
   await clickLoadSession(page);
   await (await chooser).setFiles(sessionPath);
@@ -231,7 +231,7 @@ test('None leaves every dataset action unavailable or truthful, and a sample res
     await page.locator(`#highlight-mode-${tool}`).click();
     await selectAcrossCanvas(page);
   }
-  // KNN drag says there is no dataset, not that a dataset has no graph.
+  // Neighbors says there is no dataset, not that a dataset has no graph.
   await expect(page.locator('.notification', {
     hasText: 'No dataset is open. Open one in Session › Open data to select cells by their neighbors.',
   })).not.toHaveCount(0);
@@ -264,7 +264,7 @@ test('None leaves every dataset action unavailable or truthful, and a sample res
   ).toHaveCount(1);
   await keepView.click();
   await expect(page.locator('.split-badge')).toHaveCount(2);
-  // Share… › Save file says the file it wrote, for a few seconds: watched from before the save.
+  // Save… › Save file says the file it wrote, for a few seconds: watched from before the save.
   const saidSaved = expect(
     page.locator('.notification-success', {
       hasText: /Saved .+\.cellucid-session\./,

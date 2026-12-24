@@ -120,6 +120,11 @@
  * than the lists are wide is weighed as it stands, where umap-learn's mean
  * over the row's missing entries makes every one of its strengths 1.
  *
+ * Refused from the plan of the lists (`KernelRefusal`): no list holds a
+ * neighbour (`too-few-placed`: the search lists the cells whose row is
+ * finite, and fewer than two are), and no neighbour lies at a distance a
+ * float32 holds (`no-distance`): each would be as far as every other.
+ *
  * @module numerics/programs/neighbor-weights
  */
 
@@ -127,6 +132,7 @@ import { formatCountOf } from '../../utils/format-units.js';
 import { exp, expOfNonPositive, log } from '../det-math.js';
 import { PERPLEXITY_FOUND, PERPLEXITY_FOUND_LENGTH, PERPLEXITY_SEARCHES, PERPLEXITY_SIDE, perplexityPrecision, sortByColumn } from '../perplexity.js';
 import { AGAIN, defineProgram } from '../program.js';
+import { KernelRefusal } from '../refusal.js';
 import { UMAP_SIGMA_FOUND, UMAP_SIGMA_FOUND_LENGTH, UMAP_SIGMA_MEAN_SHARE, UMAP_SIGMA_STEPS, umapMembership, umapSigma, umapTarget } from '../umap-strength.js';
 import { exampleLatent } from './neighbor-exact.js';
 
@@ -139,6 +145,15 @@ import { exampleLatent } from './neighbor-exact.js';
 export const ROW_RANGES = 256;
 /** Ranges of rows the incoming entries are gathered by: each scans every list for the rows of its range. */
 const TARGET_RANGES = 16;
+
+/**
+ * The entries a graph of `listed` neighbours is expected to hold. Its room
+ * is two a listed neighbour, one at each end; two cells that list each other
+ * share their edge, and about half of the neighbours listed are of such
+ * pairs, whatever the cells and their number (developer doc 40, the graph's
+ * weights).
+ */
+const unionEntries = listed => Math.round(2 * listed * 0.76);
 /** List entries a unit scans between two checkpoints. */
 const SCAN_ENTRIES = 2 ** 22;
 
@@ -168,8 +183,8 @@ const KERNELS_READING = Object.freeze({
 const PROGRAM_READING = Object.freeze({ lists: 'neighbor-weights', graph: 'neighbor-graph-weights' });
 
 /** @returns {never} */
-function refuse(id, words) {
-  throw new RangeError(`Program '${id}': ${words}`);
+function refuse(id, code, words) {
+  throw Object.assign(new RangeError(`Program '${id}': ${words}`), { code });
 }
 
 /**
@@ -182,15 +197,15 @@ function refuse(id, words) {
 function kernelOf(form, params) {
   const id = PROGRAM_READING[form];
   const kernel = String(params.kernel);
-  if (typeof params.kernel !== 'string' || !Object.hasOwn(KERNELS, kernel)) refuse(id, `kernel is ${kernel}, not one of ${KERNELS_READING[form].join(', ')}.`);
+  if (typeof params.kernel !== 'string' || !Object.hasOwn(KERNELS, kernel)) refuse(id, 'neighbor-weights-kernel', `kernel is ${kernel}, not one of ${KERNELS_READING[form].join(', ')}.`);
   const row = KERNELS[kernel];
   if (row.reads !== form) {
-    refuse(id, `kernel is ${kernel}, which reads ${row.reads === 'graph' ? 'a graph of distances' : 'the lists'} (program '${PROGRAM_READING[row.reads]}'), not one of ${KERNELS_READING[form].join(', ')}.`);
+    refuse(id, 'neighbor-weights-kernel-form', `kernel is ${kernel}, which reads ${row.reads === 'graph' ? 'a graph of distances' : 'the lists'} (program '${PROGRAM_READING[row.reads]}'), not one of ${KERNELS_READING[form].join(', ')}.`);
   }
   for (const [name, value] of Object.entries(params)) {
     if (name === 'kernel' || value === null || value === undefined || row.params.includes(name)) continue;
     const owners = Object.keys(KERNELS).filter(other => KERNELS[other].params.includes(name));
-    refuse(id, owners.length === 0
+    refuse(id, 'neighbor-weights-kernel-parameter', owners.length === 0
       ? `${name} is no parameter of a kernel.`
       : `${name} is the ${owners.join(', ')} ${owners.length === 1 ? "kernel's" : "kernels'"} own; the ${kernel} kernel takes none.`);
   }
@@ -439,12 +454,115 @@ function adaptiveStrengths(knnDistances, strength, row, count, sigma) {
   }
 }
 
+/** The number of a strength phase after its others: the rows whose nearest neighbour lies at a distance a float32 holds. */
+const REACHED = 1;
+
+/** Whether the row whose `count` entries start at `row`, nearest first, is one of those (`REACHED`), as 1 or 0. */
+const reaches = (knnDistances, row, count) => (count > 0 && knnDistances[row] < Infinity ? 1 : 0);
+
 /** The entries a row of `k` lists holds: up to its first `−1`. */
 export function listedOf(knnIndices, row, k) {
   let count = 0;
   while (count < k && knnIndices[row + count] >= 0) count++;
   return count;
 }
+
+/**
+ * The two phases that gather the entries that list each cell, by their
+ * target, from the state `targets` (a cell an entry; one that is no cell,
+ * −1, is of none) into `inStart` and `inEntry`: cell j's are
+ * `inEntry[inStart[j] … inStart[j + 1])`, ascending. A program calls
+ * `inCount` with the entries scanned, then `inFill` with where each range's
+ * begin (`boundsOf` of the counts) and the entries again (`gatherIncoming`),
+ * and holds the scratch `cursor`, a number a cell of a range
+ * (`targetsOfRange`).
+ *
+ * @param {string} targets - The buffer that names each entry's target
+ */
+export const incomingPhases = targets => ({
+  // How many entries list each cell of a range of cells, left at inStart[cell + 1]; the entries scanned are the call's
+  // first argument.
+  inCount: {
+    units: () => TARGET_RANGES,
+    scratch: ['cursor'],
+    sends: (S, b) => b.inStart,
+    writes: (S, a, u, P, into) => into.write('inStart', rangeFirst(S.n, TARGET_RANGES, u) + 1, rangeFirst(S.n, TARGET_RANGES, u + 1) + 1),
+    partial: 1,
+    merged: TARGET_RANGES,
+    merge: countsThenSums(1),
+    // `SCAN_ENTRIES` of the entries a step, and the range's counts after the last.
+    run(c, u, a) {
+      const { n } = c.S;
+      const { inStart, cursor } = c.v;
+      const listed = c.v[targets];
+      const from = rangeFirst(n, TARGET_RANGES, u);
+      const to = rangeFirst(n, TARGET_RANGES, u + 1);
+      if (c.step === 0) cursor.fill(0, 0, to - from);
+      const entries = a[0];
+      const start = c.step * SCAN_ENTRIES;
+      const end = Math.min(entries, start + SCAN_ENTRIES);
+      for (let entry = start; entry < end; entry++) {
+        const j = listed[entry];
+        if (j >= from && j < to) cursor[j - from]++;
+      }
+      if (end < entries) return AGAIN;
+      let total = 0;
+      for (let j = from; j < to; j++) {
+        inStart[j + 1] = cursor[j - from];
+        total += cursor[j - from];
+      }
+      c.part[0] = total;
+      return undefined;
+    },
+  },
+
+  // The entries themselves, by the cell they list; a range's begin at the call's argument of its unit, the entries
+  // scanned the argument after the ranges' last.
+  inFill: {
+    units: () => TARGET_RANGES,
+    scratch: ['cursor'],
+    sends: (S, b) => b.inStart + b.inEntry,
+    writes: (S, a, u, P, into) => {
+      into.write('inStart', rangeFirst(S.n, TARGET_RANGES, u) + 1, rangeFirst(S.n, TARGET_RANGES, u + 1) + 1);
+      into.write('inEntry', a[u], a[u + 1]);
+    },
+    // The range's starts, then `SCAN_ENTRIES` of the entries a step.
+    run(c, u, a) {
+      const { n } = c.S;
+      const { inStart, inEntry, cursor } = c.v;
+      const listed = c.v[targets];
+      const from = rangeFirst(n, TARGET_RANGES, u);
+      const to = rangeFirst(n, TARGET_RANGES, u + 1);
+      if (c.step === 0) {
+        let running = a[u];
+        for (let j = from; j < to; j++) {
+          cursor[j - from] = running;
+          running += inStart[j + 1];
+          inStart[j + 1] = running;
+        }
+      }
+      const entries = a[TARGET_RANGES + 1];
+      const start = c.step * SCAN_ENTRIES;
+      const end = Math.min(entries, start + SCAN_ENTRIES);
+      for (let entry = start; entry < end; entry++) {
+        const j = listed[entry];
+        if (j >= from && j < to) inEntry[cursor[j - from]++] = entry;
+      }
+      return end < entries ? AGAIN : undefined;
+    },
+  },
+});
+
+/** The cells of one range the incoming entries are gathered by, at most: what the scratch `cursor` holds. @param {number} n */
+export const targetsOfRange = n => Math.ceil(n / TARGET_RANGES);
+
+/** The incoming entries of `entries` scanned, gathered (`incomingPhases`). @param {number} entries */
+export function* gatherIncoming(entries) {
+  yield ['inFill', ...boundsOf(yield ['inCount', entries], TARGET_RANGES), entries];
+}
+
+/** The work of gathering the incoming entries of `entries` scanned, `calls` times: each range scans them all. @param {number} entries @param {number} calls */
+export const incomingWork = (entries, calls) => ['inCount', 'inFill'].map(phase => ({ phase, count: entries * TARGET_RANGES * calls, calls }));
 
 /**
  * The phases of steps 2 and 3 for the program that reads `form`: the
@@ -462,77 +580,7 @@ const unionPhases = form => {
   const graph = form === 'graph';
   const own = graph ? [] : ['ownIndex', 'ownValue'];
   return {
-    // How many entries list each cell of a range of cells, left at inStart[cell + 1]; the entries scanned are the call's
-    // first argument.
-    inCount: {
-      units: () => TARGET_RANGES,
-      scratch: ['cursor'],
-      sends: (S, b) => b.inStart,
-      writes: (S, a, u, P, into) => into.write('inStart', rangeFirst(S.n, TARGET_RANGES, u) + 1, rangeFirst(S.n, TARGET_RANGES, u + 1) + 1),
-      partial: 1,
-      merged: TARGET_RANGES,
-      merge: countsThenSums(1),
-      // `SCAN_ENTRIES` of the entries a step, and the range's counts after the last.
-      run(c, u, a) {
-        const { n } = c.S;
-        const { inStart, cursor } = c.v;
-        const targets = graph ? c.v.column : c.v.knnIndices;
-        const from = rangeFirst(n, TARGET_RANGES, u);
-        const to = rangeFirst(n, TARGET_RANGES, u + 1);
-        if (c.step === 0) cursor.fill(0, 0, to - from);
-        const entries = a[0];
-        const start = c.step * SCAN_ENTRIES;
-        const end = Math.min(entries, start + SCAN_ENTRIES);
-        for (let entry = start; entry < end; entry++) {
-          const j = targets[entry];
-          if (j >= from && j < to) cursor[j - from]++;
-        }
-        if (end < entries) return AGAIN;
-        let total = 0;
-        for (let j = from; j < to; j++) {
-          inStart[j + 1] = cursor[j - from];
-          total += cursor[j - from];
-        }
-        c.part[0] = total;
-        return undefined;
-      },
-    },
-
-    // The entries themselves, by the cell they list; a range's begin at the call's argument of its unit, the entries
-    // scanned the argument after the ranges' last.
-    inFill: {
-      units: () => TARGET_RANGES,
-      scratch: ['cursor'],
-      sends: (S, b) => b.inStart + b.inEntry,
-      writes: (S, a, u, P, into) => {
-        into.write('inStart', rangeFirst(S.n, TARGET_RANGES, u) + 1, rangeFirst(S.n, TARGET_RANGES, u + 1) + 1);
-        into.write('inEntry', a[u], a[u + 1]);
-      },
-      // The range's starts, then `SCAN_ENTRIES` of the entries a step.
-      run(c, u, a) {
-        const { n } = c.S;
-        const { inStart, inEntry, cursor } = c.v;
-        const targets = graph ? c.v.column : c.v.knnIndices;
-        const from = rangeFirst(n, TARGET_RANGES, u);
-        const to = rangeFirst(n, TARGET_RANGES, u + 1);
-        if (c.step === 0) {
-          let running = a[u];
-          for (let j = from; j < to; j++) {
-            cursor[j - from] = running;
-            running += inStart[j + 1];
-            inStart[j + 1] = running;
-          }
-        }
-        const entries = a[TARGET_RANGES + 1];
-        const start = c.step * SCAN_ENTRIES;
-        const end = Math.min(entries, start + SCAN_ENTRIES);
-        for (let entry = start; entry < end; entry++) {
-          const j = targets[entry];
-          if (j >= from && j < to) inEntry[cursor[j - from]++] = entry;
-        }
-        return end < entries ? AGAIN : undefined;
-      },
-    },
+    ...incomingPhases(graph ? 'column' : 'knnIndices'),
 
     // How many entries the union rows of a range of rows hold.
     degree: {
@@ -557,6 +605,7 @@ const unionPhases = form => {
     // The union rows, each range from the call's argument of its unit.
     fill: {
       units: () => ROW_RANGES,
+      rows: (S, u) => [rangeFirst(S.n, ROW_RANGES, u), rangeFirst(S.n, ROW_RANGES, u + 1)],
       scratch: own,
       sends: (S, b) => b.indptr + b.indices + b.data,
       writes: rowWrites('indptr', 'indices', 'data'),
@@ -566,12 +615,14 @@ const unionPhases = form => {
         const from = rangeFirst(n, ROW_RANGES, u);
         const to = rangeFirst(n, ROW_RANGES, u + 1);
         const norm = a[ROW_RANGES + 1];
-        let out = a[u];
+        // Where the entries this unit's worker holds begin among the graph's.
+        const base = c.from.indices;
+        let out = a[u] - base;
         for (let i = from; i < to; i++) {
-          indptr[i] = out;
+          indptr[i] = base + out;
           out = graph ? graphUnionRow(i, n, kernel, zeroIsEdge, norm, c.v, true, out) : unionRow(i, k, kernel, zeroIsEdge, c.v, true, out);
         }
-        if (u === ROW_RANGES - 1) indptr[n] = out;
+        if (u === ROW_RANGES - 1) indptr[n] = base + out;
       },
     },
   };
@@ -585,19 +636,19 @@ export const NEIGHBOR_WEIGHTS = defineProgram({
     const id = PROGRAM_READING.lists;
     const row = kernelOf('lists', params);
     const { nNeighbors, scaleNeighbor = null } = params;
-    if (!Number.isSafeInteger(nNeighbors) || nNeighbors < 2) refuse(id, `nNeighbors is ${String(nNeighbors)}, not a whole number of 2 or more (it counts the cell itself).`);
+    if (!Number.isSafeInteger(nNeighbors) || nNeighbors < 2) refuse(id, 'neighbor-weights-n-neighbors', `nNeighbors is ${String(nNeighbors)}, not a whole number of 2 or more (it counts the cell itself).`);
     const k = nNeighbors - 1;
     if (row.params.includes('scaleNeighbor') && (!Number.isSafeInteger(scaleNeighbor) || scaleNeighbor < 1 || scaleNeighbor > k)) {
-      refuse(id, `scaleNeighbor is ${String(scaleNeighbor)}, not a whole number from 1 to ${k} (the neighbour whose distance is a cell's scale).`);
+      refuse(id, 'neighbor-weights-scale-neighbor', `scaleNeighbor is ${String(scaleNeighbor)}, not a whole number from 1 to ${k} (the neighbour whose distance is a cell's scale).`);
     }
     if (lengths.knnIndices % k !== 0 || lengths.knnDistances !== lengths.knnIndices) {
-      refuse(id, `the lists hold ${formatCountOf(lengths.knnIndices, 'index', 'indices')} and ${formatCountOf(lengths.knnDistances, 'distance')}, which are not rows of ${k} of each.`);
+      refuse(id, 'neighbor-weights-lists-length', `the lists hold ${formatCountOf(lengths.knnIndices, 'index', 'indices')} and ${formatCountOf(lengths.knnDistances, 'distance')}, which are not rows of ${k} of each.`);
     }
     const n = lengths.knnIndices / k;
     // A row pointer is a 32-bit integer: it counts every entry before its row.
-    if (2 * n * k > 2 ** 31 - 1) refuse(id, `${formatCountOf(n, 'cell')} with ${formatCountOf(k, 'neighbour')} each can make more entries than a 32-bit row pointer counts.`);
+    if (2 * n * k > 2 ** 31 - 1) refuse(id, 'neighbor-weights-row-pointer-range', `${formatCountOf(n, 'cell')} with ${formatCountOf(k, 'neighbour')} each can make more entries than a 32-bit row pointer counts.`);
     return {
-      n, k, targets: Math.ceil(n / TARGET_RANGES),
+      n, k, targets: targetsOfRange(n),
       kernel: row.code,
       zeroIsEdge: row.zeroIsEdge ? 1 : 0,
       lists: row.distances ? 1 : 0,
@@ -614,8 +665,9 @@ export const NEIGHBOR_WEIGHTS = defineProgram({
     inStart: { type: 'i32', length: S.n + 1, role: 'state' },
     inEntry: { type: 'i32', length: S.n * S.k, role: 'state' },
     indptr: { type: 'i32', length: S.n + 1, role: 'output' },
-    indices: { type: 'i32', length: 2 * S.n * S.k, role: 'output' },
-    data: { type: 'f32', length: 2 * S.n * S.k, role: 'output' },
+    // Written by rows (`fill`): on handed-over buffers a worker holds no more of them than its own rows' entries.
+    indices: { type: 'i32', length: 2 * S.n * S.k, role: 'output', held: { entries: 'indptr' }, expected: unionEntries(S.n * S.k) },
+    data: { type: 'f32', length: 2 * S.n * S.k, role: 'output', held: { entries: 'indptr' }, expected: unionEntries(S.n * S.k) },
     // The kernel that writes the lists as distances (`lists` 1) writes them last, where the strengths and the incoming
     // entries were: both are dead by then.
     distancesIndptr: { type: 'i32', length: S.lists * (S.n + 1), role: 'output' },
@@ -636,9 +688,9 @@ export const NEIGHBOR_WEIGHTS = defineProgram({
       scratch: ['distance', 'found'],
       sends: (S, b) => b.strength,
       writes: (S, a, u, P, into) => into.write('strength', rangeFirst(S.n, ROW_RANGES, u) * S.k, rangeFirst(S.n, ROW_RANGES, u + 1) * S.k),
-      partial: 3,
-      merged: ROW_RANGES + 2,
-      merge: countsThenSums(3),
+      partial: 3 + REACHED,
+      merged: ROW_RANGES + 2 + REACHED,
+      merge: countsThenSums(3 + REACHED),
       run(c, u) {
         const { n, k } = c.S;
         const { knnIndices, knnDistances, strength, distance, found } = c.v;
@@ -660,6 +712,7 @@ export const NEIGHBOR_WEIGHTS = defineProgram({
             if (rho === 0 && d > 0) rho = d;
           }
           entries += count;
+          c.part[3] += reaches(knnDistances, row, count);
           if (rho === 0) {
             // Every neighbour is at distance 0: each strength is 1, whatever sigma would be.
             strength.fill(1, row, row + count);
@@ -685,9 +738,9 @@ export const NEIGHBOR_WEIGHTS = defineProgram({
       scratch: [],
       sends: (S, b) => b.strength,
       writes: (S, a, u, P, into) => into.write('strength', rangeFirst(S.n, ROW_RANGES, u) * S.k, rangeFirst(S.n, ROW_RANGES, u + 1) * S.k),
-      partial: 1,
-      merged: ROW_RANGES,
-      merge: countsThenSums(1),
+      partial: 1 + REACHED,
+      merged: ROW_RANGES + REACHED,
+      merge: countsThenSums(1 + REACHED),
       run(c, u) {
         const { n, k, scale } = c.S;
         const { knnIndices, knnDistances, strength } = c.v;
@@ -697,6 +750,7 @@ export const NEIGHBOR_WEIGHTS = defineProgram({
           const count = listedOf(knnIndices, row, k);
           entries += count;
           if (count === 0) continue;
+          c.part[1] += reaches(knnDistances, row, count);
           // A list that holds fewer than the scale's neighbour: its farthest.
           const sigma = Math.fround(Math.sqrt(knnDistances[row + (count < scale ? count : scale) - 1]));
           adaptiveStrengths(knnDistances, strength, row, count, sigma);
@@ -711,9 +765,9 @@ export const NEIGHBOR_WEIGHTS = defineProgram({
       scratch: [],
       sends: (S, b) => b.strength,
       writes: (S, a, u, P, into) => into.write('strength', rangeFirst(S.n, ROW_RANGES, u) * S.k, rangeFirst(S.n, ROW_RANGES, u + 1) * S.k),
-      partial: 1,
-      merged: ROW_RANGES,
-      merge: countsThenSums(1),
+      partial: 1 + REACHED,
+      merged: ROW_RANGES + REACHED,
+      merge: countsThenSums(1 + REACHED),
       run(c, u) {
         const { n, k } = c.S;
         const { knnIndices, knnDistances, strength } = c.v;
@@ -722,6 +776,7 @@ export const NEIGHBOR_WEIGHTS = defineProgram({
           const row = i * k;
           const count = listedOf(knnIndices, row, k);
           entries += count;
+          c.part[1] += reaches(knnDistances, row, count);
           for (let entry = row; entry < row + count; entry++) strength[entry] = Math.fround(Math.sqrt(knnDistances[entry]));
         }
         c.part[0] = entries;
@@ -760,8 +815,11 @@ export const NEIGHBOR_WEIGHTS = defineProgram({
     const listed = boundsOf(strengths, ROW_RANGES);
     // A call's answer is the plan's until its next call: what the summary keeps of it is read now.
     const bisection = kernel.strengths === 'sigma' ? { sigmaSteps: strengths[ROW_RANGES], cellsAtStepLimit: strengths[ROW_RANGES + 1] } : {};
+    const reached = strengths[strengths.length - REACHED];
+    if (listed[ROW_RANGES] === 0) throw new KernelRefusal('too-few-placed', { cells: S.n });
+    if (reached === 0) throw new KernelRefusal('no-distance', { cells: S.n });
     const scanned = S.n * S.k;
-    yield ['inFill', ...boundsOf(yield ['inCount', scanned], TARGET_RANGES), scanned];
+    yield* gatherIncoming(scanned);
     const union = boundsOf(yield ['degree'], ROW_RANGES);
     yield ['fill', ...union];
     // Last: the distances lie where the strengths and the incoming entries were.
@@ -781,8 +839,7 @@ export const NEIGHBOR_WEIGHTS = defineProgram({
     const kernel = KERNEL_ROWS[S.kernel];
     return [
       { phase: kernel.strengths, count: entries, calls: 1 },
-      { phase: 'inCount', count: entries * TARGET_RANGES, calls: 1 },
-      { phase: 'inFill', count: entries * TARGET_RANGES, calls: 1 },
+      ...incomingWork(entries, 1),
       { phase: 'degree', count: entries, calls: 1 },
       { phase: 'fill', count: entries, calls: 1 },
       ...(kernel.distances ? [{ phase: 'distances', count: entries, calls: 1 }] : []),
@@ -796,8 +853,8 @@ export const NEIGHBOR_WEIGHTS = defineProgram({
   // own (developer doc 40, the numeric library); the adaptive and the distance kernels' strengths, Suo's alone, on handed-over buffers in
   // the proportion UMAP's strengths take there. The first run's own rates take their place.
   rates: {
-    shared: { sigma: 810, scale: 37, length: 7, inCount: 6.5, inFill: 4.2, degree: 95, fill: 100, distances: 23 },
-    handed: { sigma: 920, scale: 42, length: 8, inCount: 7.9, inFill: 7.7, degree: 100, fill: 200, distances: 30 },
+    shared: { sigma: 950, scale: 37, length: 7, inCount: 6.5, inFill: 4.2, degree: 95, fill: 100, distances: 23 },
+    handed: { sigma: 1500, scale: 42, length: 8, inCount: 7.9, inFill: 7.7, degree: 100, fill: 200, distances: 30 },
   },
 
   examples: [
@@ -812,24 +869,9 @@ export const NEIGHBOR_WEIGHTS = defineProgram({
       inputs: rng => exampleLists(rng, { n: 41, d: 3, k: 4, fewer: 2 }),
     },
     {
-      name: 'every cell a copy of one',
-      params: { nNeighbors: 4, kernel: 'umap' },
-      inputs: rng => exampleLists(rng, { n: 9, d: 2, k: 3, duplicates: 8 }),
-    },
-    {
       name: 'fewer cells than neighbours',
       params: { nNeighbors: 8, kernel: 'umap' },
       inputs: rng => exampleLists(rng, { n: 4, d: 2, k: 7 }),
-    },
-    {
-      name: 'one cell',
-      params: { nNeighbors: 3, kernel: 'umap' },
-      inputs: rng => exampleLists(rng, { n: 1, d: 2, k: 2 }),
-    },
-    {
-      name: 'no cell',
-      params: { nNeighbors: 3, kernel: 'umap' },
-      inputs: () => ({ knnIndices: new Int32Array(0), knnDistances: new Float32Array(0) }),
     },
     {
       name: 'the adaptive kernel: copies of a cell past its scale, short rows and cells no row lists',
@@ -837,19 +879,9 @@ export const NEIGHBOR_WEIGHTS = defineProgram({
       inputs: rng => exampleLists(rng, { n: 300, d: 5, k: 9, duplicates: 6, fewer: 11, empty: 2 }),
     },
     {
-      name: 'the adaptive kernel: every cell a copy of one',
-      params: { nNeighbors: 4, kernel: 'adaptive', scaleNeighbor: 2 },
-      inputs: rng => exampleLists(rng, { n: 9, d: 2, k: 3, duplicates: 8 }),
-    },
-    {
       name: 'the distance kernel: distances of 0 kept, short rows and cells no row lists',
       params: { nNeighbors: 7, kernel: 'distance' },
       inputs: rng => exampleLists(rng, { n: 280, d: 4, k: 6, duplicates: 9, fewer: 7, empty: 3 }),
-    },
-    {
-      name: 'the distance kernel: one cell',
-      params: { nNeighbors: 3, kernel: 'distance' },
-      inputs: rng => exampleLists(rng, { n: 1, d: 2, k: 2 }),
     },
   ],
 });
@@ -906,17 +938,17 @@ export const NEIGHBOR_GRAPH_WEIGHTS = defineProgram({
     const id = PROGRAM_READING.graph;
     const row = kernelOf('graph', params);
     const { perplexity } = params;
-    if (!(Number.isFinite(perplexity) && perplexity > 0)) refuse(id, `perplexity is ${String(perplexity)}, not a number over 0.`);
-    if (!(lengths.neighborsIndptr >= 1)) refuse(id, `the graph has ${formatCountOf(lengths.neighborsIndptr ?? 0, 'row pointer')}; a graph of n cells has n + 1.`);
+    if (!(Number.isFinite(perplexity) && perplexity > 0)) refuse(id, 'neighbor-weights-perplexity', `perplexity is ${String(perplexity)}, not a number over 0.`);
+    if (!(lengths.neighborsIndptr >= 1)) refuse(id, 'neighbor-weights-graph-indptr', `the graph has ${formatCountOf(lengths.neighborsIndptr ?? 0, 'row pointer')}; a graph of n cells has n + 1.`);
     if (lengths.neighborsIndices !== lengths.neighborsDistances) {
-      refuse(id, `the graph holds ${formatCountOf(lengths.neighborsIndices ?? 0, 'column')} and ${formatCountOf(lengths.neighborsDistances ?? 0, 'distance')}, not one of each an entry.`);
+      refuse(id, 'neighbor-weights-graph-entries', `the graph holds ${formatCountOf(lengths.neighborsIndices ?? 0, 'column')} and ${formatCountOf(lengths.neighborsDistances ?? 0, 'distance')}, not one of each an entry.`);
     }
     const n = lengths.neighborsIndptr - 1;
     const entries = lengths.neighborsIndices;
     // A row pointer is a 32-bit integer: it counts every entry before its row.
-    if (2 * entries > 2 ** 31 - 1) refuse(id, `a graph of ${formatCountOf(entries, 'entry', 'entries')} can make more entries than a 32-bit row pointer counts.`);
+    if (2 * entries > 2 ** 31 - 1) refuse(id, 'neighbor-weights-row-pointer-range', `a graph of ${formatCountOf(entries, 'entry', 'entries')} can make more entries than a 32-bit row pointer counts.`);
     return {
-      n, entries, targets: Math.ceil(n / TARGET_RANGES),
+      n, entries, targets: targetsOfRange(n),
       kernel: row.code,
       zeroIsEdge: row.zeroIsEdge ? 1 : 0,
     };
@@ -934,8 +966,9 @@ export const NEIGHBOR_GRAPH_WEIGHTS = defineProgram({
     inStart: { type: 'i32', length: S.n + 1, role: 'state' },
     inEntry: { type: 'i32', length: S.entries, role: 'state' },
     indptr: { type: 'i32', length: S.n + 1, role: 'output' },
-    indices: { type: 'i32', length: 2 * S.entries, role: 'output' },
-    data: { type: 'f32', length: 2 * S.entries, role: 'output' },
+    // Written by rows (`fill`), as `NEIGHBOR_WEIGHTS`' are.
+    indices: { type: 'i32', length: 2 * S.entries, role: 'output', held: { entries: 'indptr' }, expected: unionEntries(S.entries) },
+    data: { type: 'f32', length: 2 * S.entries, role: 'output', held: { entries: 'indptr' }, expected: unionEntries(S.entries) },
     cursor: { type: 'i32', length: S.targets, role: 'scratch' },
     // What the perplexity's search of a row found beside its precision (`../perplexity.js`).
     found: { type: 'f64', length: PERPLEXITY_FOUND_LENGTH, role: 'scratch' },
@@ -1022,7 +1055,7 @@ export const NEIGHBOR_GRAPH_WEIGHTS = defineProgram({
     // A call's answer is the plan's until its next call: what the summary keeps of it is read now.
     const [steps, fewNeighbors, tiedNearest, weighed] = [strengths[ROW_RANGES], strengths[ROW_RANGES + 1], strengths[ROW_RANGES + 2], strengths[ROW_RANGES + 3]];
     const scanned = listed[ROW_RANGES];
-    yield ['inFill', ...boundsOf(yield ['inCount', scanned], TARGET_RANGES), scanned];
+    yield* gatherIncoming(scanned);
     // Each cell with a neighbour holds conditionals that sum to 1: P sums to 1 over them.
     const norm = 2 * weighed;
     const union = boundsOf(yield ['degree', norm], ROW_RANGES);
@@ -1039,8 +1072,7 @@ export const NEIGHBOR_GRAPH_WEIGHTS = defineProgram({
   work: S => [
     { phase: 'rows', count: S.n, calls: 1 },
     { phase: KERNEL_ROWS[S.kernel].strengths, count: S.entries * PERPLEXITY_STEPS_EXPECTED, calls: 1 },
-    { phase: 'inCount', count: S.entries * TARGET_RANGES, calls: 1 },
-    { phase: 'inFill', count: S.entries * TARGET_RANGES, calls: 1 },
+    ...incomingWork(S.entries, 1),
     { phase: 'degree', count: S.entries, calls: 1 },
     { phase: 'fill', count: S.entries, calls: 1 },
 

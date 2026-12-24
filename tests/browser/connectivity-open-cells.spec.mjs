@@ -25,6 +25,17 @@ async function dispatch(page, type, params) {
   }, [type, params]);
 }
 
+/**
+ * Show the edges, and wait until they are drawn: the setting is made at
+ * once, the graph is read after it (`connectivity-controls.js`), and a page
+ * that reads one draws nothing meanwhile, so it is at rest.
+ */
+async function showEdges(page) {
+  expect(await dispatch(page, 'setting.set', { setting: 'toggle-connectivity', value: true })).not.toHaveProperty('error');
+  await expect.poll(() => page.evaluate(() => window._cellucidViewer.getShowConnectivity())).toBe(true);
+  await waitForPageAtRest(page);
+}
+
 const edgesState = page => page.evaluate(() => ({
   on: document.getElementById('toggle-connectivity').checked,
   info: document.getElementById('connectivity-info').textContent,
@@ -40,8 +51,7 @@ test('edges stay on and follow the cells open through a share, a smaller share a
   await whenActionsDone(page);
   await waitForPageAtRest(page);
 
-  expect(await dispatch(page, 'setting.set', { setting: 'toggle-connectivity', value: true })).not.toHaveProperty('error');
-  await waitForPageAtRest(page);
+  await showEdges(page);
   // The person's Max edges stays through every opening (a preference).
   expect(await dispatch(page, 'setting.set', { setting: 'connectivity-limit', value: 1000 })).not.toHaveProperty('error');
   await waitForPageAtRest(page);
@@ -76,8 +86,7 @@ test('each pane draws its own edges, the panel counts the selected pane, and one
   await dismissWelcome(page);
   await whenActionsDone(page);
   await waitForPageAtRest(page);
-  expect(await dispatch(page, 'setting.set', { setting: 'toggle-connectivity', value: true })).not.toHaveProperty('error');
-  await waitForPageAtRest(page);
+  await showEdges(page);
   /** Each pane's edges as the viewer holds them, and the panel's count (Max edges' range). */
   const edges = () => page.evaluate(() => {
     const viewer = window._cellucidViewer;
@@ -161,8 +170,7 @@ test('an edge refresh the GPU keeps refusing at a new level of detail is tried t
   await dismissWelcome(page);
   await whenActionsDone(page);
   await waitForPageAtRest(page);
-  expect(await dispatch(page, 'setting.set', { setting: 'toggle-connectivity', value: true })).not.toHaveProperty('error');
-  await waitForPageAtRest(page);
+  await showEdges(page);
   await page.evaluate(() => {
     const viewer = window._cellucidViewer;
     // Each pane's refreshes, by pane.

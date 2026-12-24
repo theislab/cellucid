@@ -310,11 +310,11 @@ test('an own descriptor present before instrumentation is restored verbatim', ()
 });
 
 test('instrumentation refuses anything that is not a GL context', () => {
-  assert.throws(() => instrumentGlUploads(null), /WebGL rendering context/);
-  assert.throws(() => instrumentGlUploads({}), /WebGL rendering context/);
+  assert.throws(() => instrumentGlUploads(null), { code: 'upload-counter-context' });
+  assert.throws(() => instrumentGlUploads({}), { code: 'upload-counter-context' });
   const partial = { bufferData() {}, getError() {} };
   assert.throws(
     () => instrumentGlUploads(partial),
-    /requires context method/
+    { code: 'upload-counter-method' }
   );
 });

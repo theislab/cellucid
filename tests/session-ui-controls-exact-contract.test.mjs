@@ -36,6 +36,8 @@ class FakeControl {
     if (selector === '[data-state-serializer-after-embedding]') {
       return this.afterEmbedding ? this : null;
     }
+    // Loose controls: in no section, with no readout beside them.
+    if (selector === 'details.accordion-section' || selector === '.slider-row') return null;
     throw new Error(`FakeControl.closest() does not implement ${selector}`);
   }
 
@@ -120,7 +122,7 @@ test('UI restore rejects an unavailable select option before mutating any contro
         enabled: { type: 'checkbox', checked: true },
         mode: { type: 'select', value: 'removed-mode' },
       }),
-      /option.*removed-mode.*mode/i,
+      { code: 'control-option-missing' },
     );
     assert.equal(enabled.checked, false);
     assert.deepEqual(enabled.events, []);
@@ -139,7 +141,7 @@ test('UI restore rejects missing controls instead of warning and continuing', ()
       () => serializer.restoreUIControls({
         removed: { type: 'text', value: 'stale' },
       }),
-      /control.*removed.*current interface/i,
+      { code: 'control-unknown' },
     );
   } finally {
     fixture.restore();
@@ -155,13 +157,13 @@ test('UI restore rejects coercive and open control records', () => {
       () => serializer.restoreUIControls({
         enabled: { type: 'checkbox', checked: 'false' },
       }),
-      /checked.*boolean/i,
+      { code: 'control-checked-type' },
     );
     assert.throws(
       () => serializer.restoreUIControls({
         enabled: { type: 'checkbox', checked: false, legacyValue: 0 },
       }),
-      /must contain exactly/i,
+      { code: 'record-keys' },
     );
     assert.equal(enabled.checked, false);
   } finally {
@@ -248,7 +250,7 @@ test('UI capture requires a stable id for every serialized accordion', () => {
     const serializer = createUiControlSerializer({ sidebar: fixture.sidebar });
     assert.throws(
       () => serializer.collectUIControls(),
-      /accordion.*stable.*id/i,
+      { code: 'control-id-missing' },
     );
   } finally {
     fixture.restore();
@@ -270,7 +272,7 @@ test('UI restore requires the complete current control inventory', () => {
       () => serializer.restoreUIControls({
         enabled: { type: 'checkbox', checked: true },
       }),
-      /missing current control.*mode/i,
+      { code: 'control-missing' },
     );
     assert.equal(enabled.checked, false);
   } finally {
@@ -364,7 +366,7 @@ test('UI restore rejects a consumer that silently reverts an exact value', () =>
       () => serializer.restoreUIControls({
         mode: { type: 'select', value: 'smoke' },
       }),
-      /mode.*rejected restored value.*smoke/i,
+      { code: 'control-value-rejected' },
     );
     assert.equal(mode.value, 'points');
     assert.deepEqual(mode.events, ['change']);
@@ -534,7 +536,7 @@ test('a withheld control is checked, never applied, and cannot also be deferred'
     };
     assert.throws(
       () => serializer.restoreUIControls({ ...controls, 'render-mode': { type: 'select', value: 'volume' } }, { withholdControlIds: ['render-mode'] }),
-      /option "volume" is not available/,
+      { code: 'control-option-missing' },
     );
     const restoreDeferred = serializer.restoreUIControls(controls, { withholdControlIds: ['render-mode'] });
     restoreDeferred();
@@ -542,11 +544,11 @@ test('a withheld control is checked, never applied, and cannot also be deferred'
     assert.deepEqual(mode.events, []);
     assert.throws(
       () => serializer.restoreUIControls(controls, { deferControlIds: ['render-mode'], withholdControlIds: ['render-mode'] }),
-      /cannot be both deferred and withheld/,
+      { code: 'control-deferred-and-withheld' },
     );
     assert.throws(
       () => serializer.restoreUIControls(controls, { withholdControlIds: ['missing'] }),
-      /"missing" does not exist/,
+      { code: 'control-deferred-unknown' },
     );
   } finally {
     fixture.restore();
@@ -704,11 +706,153 @@ test('a slider whose range follows unread data saves and restores the preference
     for (const value of ['2.5', '0', '-1', '01', '']) {
       assert.throws(
         () => serializer.restoreUIControls({ 'connectivity-limit': { type: 'range', value } }),
-        /preference must be a positive whole number/,
+        { code: 'control-preference-number' },
         `refuses ${JSON.stringify(value)}`,
       );
     }
     assert.equal(limit.dataset.sessionPreference, '250000', 'a refused preference changes nothing');
+  } finally {
+    fixture.restore();
+  }
+});
+
+test('a slider whose preference may be "none chosen" saves its word, or a value of its range', () => {
+  // The 3D lighting: `dimension` while none is set, when the slider shows
+  // what the view worked in opens with; a switch of dimension is then no
+  // change of the setting.
+  const lighting = new FakeControl({ id: 'lighting-strength', type: 'range', value: '60' });
+  lighting.min = '0';
+  lighting.max = '100';
+  lighting.step = '1';
+  lighting.dataset = {
+    sessionPreference: 'dimension', sessionPreferenceUnchosen: 'dimension', sessionPreferenceUnchosenLabel: 'Automatic',
+  };
+  const fixture = installDocument([lighting]);
+  try {
+    const serializer = createUiControlSerializer({ sidebar: fixture.sidebar });
+    const saved = () => serializer.collectUIControls()['lighting-strength'];
+    const setting = () => {
+      const { kind, value, at, min, max, step, options } = serializer.readSetting('lighting-strength');
+      return { kind, value, at, min, max, step, options };
+    };
+    const range = { kind: 'number', min: 0, max: 100, step: 1, options: [{ value: 'dimension', label: 'Automatic' }] };
+    assert.deepEqual(saved(), { type: 'range', value: 'dimension' }, 'the preference, not the value shown');
+    assert.deepEqual(setting(), { ...range, value: 'dimension', at: 60 }, 'and where the slider stands, so that more and less can be told');
+    assert.equal(serializer.stepWords('lighting-strength').shown, 'Automatic');
+
+    serializer.restoreUIControls({ 'lighting-strength': { type: 'range', value: '0' } });
+    assert.equal(lighting.dataset.sessionPreference, '0', 'off is a value a person can set');
+    assert.equal(lighting.value, '60', 'its owner shows what the preference means');
+    assert.deepEqual(lighting.events, ['session-preference']);
+    assert.deepEqual(setting(), { ...range, value: 0, at: undefined }, 'a number is its own place');
+
+    serializer.setSetting('lighting-strength', 45);
+    assert.deepEqual(saved(), { type: 'range', value: '45' });
+    serializer.setSetting('lighting-strength', 'dimension');
+    assert.deepEqual(saved(), { type: 'range', value: 'dimension' });
+
+    for (const [value, code] of [
+      ['101', 'control-value-above-maximum'],
+      ['-1', 'control-value-below-minimum'],
+      ['', 'control-value-not-number'],
+      ['Dimension', 'control-value-not-number'],
+      ['theme', 'control-value-not-number'],
+      ['6e', 'control-value-not-number'],
+    ]) {
+      assert.throws(
+        () => serializer.restoreUIControls({ 'lighting-strength': { type: 'range', value } }),
+        { code },
+        `refuses ${JSON.stringify(value)}`,
+      );
+    }
+    assert.throws(() => serializer.setSetting('lighting-strength', 101), RangeError);
+    assert.throws(() => serializer.setSetting('lighting-strength', 'theme'), { code: 'setting-not-number' });
+    assert.equal(lighting.dataset.sessionPreference, 'dimension', 'a refused preference changes nothing');
+    const read = serializer.readSavedControls({ 'lighting-strength': { type: 'range', value: '400' } });
+    assert.deepEqual(read.controls['lighting-strength'], { type: 'range', value: 'dimension' });
+    assert.deepEqual(read.unread.map(entry => entry.id), ['lighting-strength']);
+  } finally {
+    fixture.restore();
+  }
+});
+
+test('a switch whose preference may be "none chosen" saves its word, never what the page turned on, or on or off as chosen', () => {
+  // Level of detail: `automatic` while nobody has chosen, whatever the page turned on for this machine.
+  const levels = new FakeControl({ id: 'hp-lod-enabled', type: 'checkbox', checked: true });
+  levels.dataset = {
+    sessionPreference: 'automatic', sessionPreferenceUnchosen: 'automatic', sessionPreferenceUnchosenLabel: 'Automatic',
+  };
+  const fixture = installDocument([levels]);
+  try {
+    const serializer = createUiControlSerializer({ sidebar: fixture.sidebar });
+    const saved = () => serializer.collectUIControls()['hp-lod-enabled'];
+    const setting = () => {
+      const { kind, value, shown, options } = serializer.readSetting('hp-lod-enabled');
+      return { kind, value, shown, options };
+    };
+    const word = [{ value: 'automatic', label: 'Automatic' }];
+    assert.deepEqual(saved(), { type: 'checkbox', checked: 'automatic' }, 'not the box shown');
+    assert.deepEqual(setting(), { kind: 'switch', value: 'automatic', shown: 'on', options: word });
+    assert.equal(serializer.stepWords('hp-lod-enabled').shown, 'Automatic');
+
+    // On as the page had it, chosen now: a change of the setting.
+    serializer.restoreUIControls({ 'hp-lod-enabled': { type: 'checkbox', checked: true } });
+    assert.equal(levels.dataset.sessionPreference, 'on');
+    assert.deepEqual(levels.events, ['session-preference']);
+    assert.deepEqual(saved(), { type: 'checkbox', checked: true });
+    assert.equal(serializer.stepWords('hp-lod-enabled').shown, null, 'on and off the step says itself');
+    serializer.setSetting('hp-lod-enabled', false);
+    assert.deepEqual(saved(), { type: 'checkbox', checked: false });
+    serializer.setSetting('hp-lod-enabled', 'automatic');
+    assert.deepEqual(saved(), { type: 'checkbox', checked: 'automatic' });
+
+    for (const checked of ['on', 'Automatic', '', null, 1]) {
+      assert.throws(
+        () => serializer.restoreUIControls({ 'hp-lod-enabled': { type: 'checkbox', checked } }),
+        { code: 'control-checked-type' },
+        `refuses ${JSON.stringify(checked)}`,
+      );
+    }
+    assert.throws(() => serializer.setSetting('hp-lod-enabled', 'on'), { code: 'setting-not-switch-value' });
+    assert.equal(levels.dataset.sessionPreference, 'automatic', 'a refused preference changes nothing');
+  } finally {
+    fixture.restore();
+  }
+});
+
+test('a select whose preference may be "none chosen" saves and restores the preference, not the option it shows', () => {
+  // The Background: `theme` while no background is chosen, when the select
+  // shows the theme's own; a theme change is then no change of the setting.
+  const background = new FakeControl({
+    id: 'background-select', tagName: 'SELECT', value: 'studio-dark', options: ['studio', 'studio-dark', 'nebula'],
+  });
+  background.dataset = {
+    sessionPreference: 'theme', sessionPreferenceUnchosen: 'theme', sessionPreferenceUnchosenLabel: 'Automatic',
+  };
+  const fixture = installDocument([background]);
+  try {
+    const serializer = createUiControlSerializer({ sidebar: fixture.sidebar });
+    assert.deepEqual(serializer.collectUIControls()['background-select'], { type: 'select', value: 'theme' }, 'the preference, not the option shown');
+    assert.deepEqual(serializer.stepWords('background-select'), { label: 'background-select', shown: 'Automatic' });
+    serializer.restoreUIControls({ 'background-select': { type: 'select', value: 'nebula' } });
+    assert.equal(background.dataset.sessionPreference, 'nebula');
+    assert.equal(background.value, 'studio-dark', 'its owner shows what the preference means');
+    assert.deepEqual(background.events, ['session-preference']);
+    assert.deepEqual(serializer.stepWords('background-select'), { label: 'background-select', shown: 'nebula' });
+    serializer.restoreUIControls({ 'background-select': { type: 'select', value: 'theme' } });
+    assert.equal(background.dataset.sessionPreference, 'theme');
+    for (const value of ['plaid', '', 'Theme']) {
+      assert.throws(
+        () => serializer.restoreUIControls({ 'background-select': { type: 'select', value } }),
+        RangeError,
+        `refuses ${JSON.stringify(value)}`,
+      );
+    }
+    assert.equal(background.dataset.sessionPreference, 'theme', 'a refused preference changes nothing');
+    // A saved record read control by control: a preference it does not offer keeps the one now, and is said.
+    const read = serializer.readSavedControls({ 'background-select': { type: 'select', value: 'plaid' } });
+    assert.deepEqual(read.controls['background-select'], { type: 'select', value: 'theme' });
+    assert.deepEqual(read.unread.map(entry => entry.id), ['background-select']);
   } finally {
     fixture.restore();
   }

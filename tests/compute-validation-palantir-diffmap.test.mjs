@@ -80,7 +80,7 @@ test('palantir-diffmap: its recipe is Palantir\'s kernel and the transitions\' r
   assert.equal(errors.length, 1);
   assert.ok(errors[0].startsWith(METHOD.options.entry('n_eigs').label), errors[0]);
   assert.equal(METHOD.options.validate({ ...defaults, n_eigs: 10 }).valid, true);
-  assert.throws(() => PALANTIR_DIFFMAP_KERNEL.resolve({ ...defaults, n_eigs: 11 }, { cells: 1000, width: 50 }), /nEigs is 11/);
+  assert.throws(() => PALANTIR_DIFFMAP_KERNEL.resolve({ ...defaults, n_eigs: 11 }, { cells: 1000, width: 50 }), { code: 'multiscale-space-n-eigs' });
 });
 
 test('palantir-diffmap: on Pancreas, Palantir\'s columns, and its eigenvalues and multiscale space within the black box\'s spread over its seeds', async t => {
@@ -212,7 +212,7 @@ test('palantir-diffmap: the right eigenvectors are the transitions\' own, of uni
   // The same graph's symmetric vectors are another array: the right ones are `r · φ`, scaled to unit length.
   const symmetric = runInline(GRAPH_EIGEN, { params: { ...params, vectors: 'symmetric' }, inputs: { ...laid, ...order } }).outputs;
   assert.deepEqual(symmetric.values, outputs.values);
-  assert.throws(() => runInline(GRAPH_EIGEN, { params: { ...params, vectors: 'left' }, inputs: { ...laid, ...order } }), /vectors is 'left', not one of symmetric, right/);
+  assert.throws(() => runInline(GRAPH_EIGEN, { params: { ...params, vectors: 'left' }, inputs: { ...laid, ...order } }), { code: 'graph-eigen-vectors' });
 });
 
 test('the multiscale space: Palantir\'s eigengap rule, case by case', () => {
@@ -264,7 +264,7 @@ test('the multiscale space: Palantir\'s eigengap rule, case by case', () => {
   assert.deepEqual(spaceOf([1, 1, 0.99, 0.98, 0.6, 0.5], [0, 1, 0, 0, 1, 1], 2).summary, { cells: 3, columns: 2, eigs: 2, stationary: 2 });
   assert.deepEqual(spaceOf([1, 1, 0.9, 0.7], [0, 1, 0, 1], 4).summary, { cells: 3, columns: 2, eigs: 4, stationary: 2 });
   assert.deepEqual(spaceOf([1, 1, NaN], [0, 1, -1]).summary, { cells: 3, columns: 0, eigs: 3, stationary: 2 });
-  assert.throws(() => spaceOf([1, 0.9], [0, 0], 3), /nEigs is 3: null \(the eigengap\) or a whole number from 2 to the 2 eigenvalues/);
+  assert.throws(() => spaceOf([1, 0.9], [0, 0], 3), { code: 'multiscale-space-n-eigs' });
 });
 
 test('palantir-diffmap: two far groups fall into two parts, and a latent row that is not finite has no coordinates; both are said', () => {

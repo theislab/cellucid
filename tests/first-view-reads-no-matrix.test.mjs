@@ -84,8 +84,9 @@ test('opening a dataset reads no matrix value; whether each holds counts is read
   const mark = fetched.length;
   assert.equal(await adapter.completeMappingCandidates(), completed);
   assert.equal(fetched.length, mark);
-  // The choices are the opening's: only what is said of the matrices is new.
-  assert.deepEqual(completed.defaults, opened.defaults);
+  // The choices are the opening's: only what is said of the matrices is new, and with it that X, no counts, is taken for log1p.
+  assert.deepEqual(opened.defaults.log1p, {});
+  assert.deepEqual(completed.defaults, { ...opened.defaults, log1p: { X: { base: null } } });
 });
 
 test('a completion whose first values could not be read says so, and the next ask reads them again', async () => {
@@ -100,7 +101,7 @@ test('a completion whose first values could not be read says so, and the next as
   });
   const adapter = new BaseAnnDataAdapter(reader);
   await adapter.initialize();
-  await assert.rejects(adapter.completeMappingCandidates(), /The first values of .*raw\.X could not be read/);
+  await assert.rejects(adapter.completeMappingCandidates(), error => error.code === 'mapping-probe-unread' && /^raw\/X\/data\/.* did not answer$/.test(error.cause?.message));
   assert.equal(adapter.getMappingCandidates().raw.X.counts, null, 'nothing is guessed in its place');
   const completed = await adapter.completeMappingCandidates();
   assert.equal(completed.raw.X.counts, true, 'asked again, it is read again');

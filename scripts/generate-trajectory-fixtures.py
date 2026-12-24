@@ -7,7 +7,9 @@ two arms of 120 (``obs['cell_type']``: Stem, Alpha, Beta), drawn from one
 seeded model:
 
 - ``X``: int32 CSR counts of 60 genes whose rates rise or fall along the path,
-  some only on one arm, one gene with no count;
+  some only on one arm, one gene with no count; ``layers['spliced']``, those
+  counts again, and ``layers['unspliced']``, half of what a cell a little
+  further along the path holds;
 - ``obsm['X_pca']`` (10 columns: the path's place and the arm, with noise)
   and ``obsm['X_umap']`` (the path drawn in two dimensions);
 - ``obs['leiden']``: seven planted groups along the path (three of the stem,
@@ -18,6 +20,8 @@ seeded model:
   row of this file) and ``sc.tl.dpt`` from it (``obs['dpt_pseudotime']``),
   ``sc.tl.paga`` by ``leiden`` (``uns['paga']``, ``uns['leiden_sizes']``) and
   ``sc.pl.paga``'s places of the groups (``uns['paga']['pos']``);
+- ``obsm['velocity_umap']``, a step along the path from every cell, under
+  scVelo's name (scVelo is not run);
 - Palantir's results in the shape Palantir writes them, made here with
   numpy and anndata alone (Palantir is not run): ``obsm['DM_EigenVectors']``
   and ``uns['DM_EigenValues']`` (the diffusion map's first ten components),
@@ -54,17 +58,23 @@ of ``X_pca``, and scanpy's own embeddings and densities on it, the twins of
 what Compute's t-SNE, ForceAtlas2 and density write: ``sc.tl.tsne`` of
 ``X_pca`` (``obsm['X_tsne']``, ``uns['tsne']``), ``sc.tl.draw_graph`` with
 ``layout='fa'`` from ``X_umap`` (``obsm['X_draw_graph_fa']``,
-``uns['draw_graph']``), a UMAP in three dimensions (``obsm['X_umap_3d']``,
+``uns['draw_graph']``), the cell types of ``X_umap`` side by side
+(``obsm['X_umap_sections']`` and its record), a UMAP in three dimensions (``obsm['X_umap_3d']``,
 the stored twin of a layout in 3D: scanpy draws ForceAtlas2 in 2D only) and
 ``sc.tl.embedding_density`` of ``X_umap`` by ``cell_type``
 (``obs['umap_density_cell_type']``, ``uns['umap_density_cell_type_params']``).
 
+It runs only on the references' platform (``scripts/lib/reference_platform.py``
+says which, why, and what to do on another machine).
+
 Runs in the environment of the references that run GPL software
 (``.environments/palantir-ref``, from ``scripts/palantir-reference.lock``),
 because ``sc.tl.paga`` and ``sc.pl.paga`` need igraph and ``sc.tl.draw_graph``
-needs ``fa2_modified``; the priority order is
-cellucid-python's (``CELLUCID_PYTHON_ROOT``, else beside this checkout).
-Offline; nothing at test time imports it. From the repository root::
+needs ``fa2_modified``. That environment holds no cellucid, so the priority
+order is asked of the interpreter ``CELLUCID_PYTHON`` names, which has
+cellucid-python installed, with the checkout's sources first (``CELLUCID_PYTHON_ROOT``, else beside
+this checkout). Offline; nothing at test time imports it. From the repository
+root::
 
     python scripts/generate-trajectory-fixtures.py          # write
     python scripts/generate-trajectory-fixtures.py --check  # compare, write nothing
@@ -73,7 +83,9 @@ Offline; nothing at test time imports it. From the repository root::
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import subprocess
 import sys
 import tempfile
 import warnings
@@ -93,10 +105,21 @@ warnings.simplefilter("ignore")
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON_ROOT = Path(os.environ.get("CELLUCID_PYTHON_ROOT", ROOT.parent / "cellucid-python"))
-sys.path.insert(0, str(PYTHON_ROOT / "src"))
-
-from cellucid.prepare_data._priority import ORIGINAL_POSITION_COLUMN, prefix_levels  # noqa: E402
-from cellucid.subsample import SUBSAMPLE_SPEC_VERSION, _rank_argsort, _ranks  # noqa: E402
+#: An interpreter with cellucid-python installed: cellucid reads its version from the installation, so its sources
+#: alone import only where it is installed.
+PACKAGE_PYTHON = os.environ.get("CELLUCID_PYTHON")
+#: cellucid-python's priority order of ``[n_obs, seed]`` (stdin, JSON) and its record, as ``prepare`` writes them.
+PRIORITY = """
+import json, sys
+from cellucid.prepare_data._priority import ORIGINAL_POSITION_COLUMN, CellPriority, prefix_levels
+n_obs, seed = json.load(sys.stdin)
+priority = CellPriority.of(n_obs, seed)
+record = priority.record(prefix_levels(n_obs))
+print(json.dumps({"column": ORIGINAL_POSITION_COLUMN, "order": priority.order.tolist(),
+                  "record": {**record, "levels": record["levels"].tolist()}}))
+"""
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import reference_platform  # noqa: E402  (the one platform these bytes hold on)
 
 FIXTURES = ROOT / "tests" / "browser" / "fixtures"
 FIXTURE = FIXTURES / "compute-trajectory-first-class.h5ad"
@@ -119,6 +142,8 @@ WAYPOINTS = 40
 TREND_POINTS = 20
 FATES = ("Alpha", "Beta")
 #: One color a cell type, in category order, as Scanpy keeps them.
+#: How far along the path the unspliced counts are of.
+AHEAD = 0.08
 CELL_TYPE_COLORS = ["#1f77b4", "#ff7f0e", "#2ca02c"]
 
 
@@ -139,9 +164,9 @@ def planted(rng: np.random.Generator) -> dict[str, Any]:
     return {"time": time, "arm": arm, "group": group, "umap": umap.astype(np.float32), "latent": latent.astype(np.float32)}
 
 
-def counts(rng: np.random.Generator, path: dict[str, Any]) -> sparse.csr_matrix:
-    """Poisson counts of each gene, its rate a function of the place along the path and the arm."""
-    time, arm = path["time"], path["arm"]
+def counts(rng: np.random.Generator, path: dict[str, Any], *, ahead: float = 0, share: float = 1) -> sparse.csr_matrix:
+    """Poisson counts of each gene, its rate a function of the place along the path and the arm; ``share`` of it, ``ahead`` along the path."""
+    time, arm = np.minimum(path["time"] + ahead, 1), path["arm"]
     rates = np.empty((N_CELLS, N_GENES))
     for gene in range(N_GENES):
         kind = gene % 5
@@ -157,7 +182,7 @@ def counts(rng: np.random.Generator, path: dict[str, Any]) -> sparse.csr_matrix:
             rate = np.full(N_CELLS, 1.5)  # flat
         rates[:, gene] = rate
     rates[:, N_GENES - 1] = 0  # a gene with no count
-    return sparse.csr_matrix(rng.poisson(rates).astype(np.int32))
+    return sparse.csr_matrix(rng.poisson(rates * share).astype(np.int32))
 
 
 def palantir_shaped(adata: ad.AnnData, path: dict[str, Any], rng: np.random.Generator) -> None:
@@ -216,6 +241,10 @@ def trajectory_anndata(seed: int) -> ad.AnnData:
     sc.tl.paga(adata, groups="leiden")
     sc.pl.paga(adata, show=False, random_state=0)
     palantir_shaped(adata, path, rng)
+    # Of a stream of its own, so nothing drawn above moves with it.
+    adata.layers["spliced"] = adata.X.copy()
+    adata.layers["unspliced"] = counts(np.random.default_rng([seed, 1]), path, ahead=AHEAD, share=0.5)
+    adata.obsm["velocity_umap"] = np.stack([np.full(N_CELLS, 0.5), np.array([0, 0.6, -0.6])[path["arm"]]], axis=1).astype(np.float32)
     return adata
 
 
@@ -240,20 +269,53 @@ def embeddings_anndata(seed: int) -> ad.AnnData:
     sc.tl.tsne(adata, use_rep="X_pca", random_state=0)
     sc.tl.draw_graph(adata, layout="fa", init_pos="X_umap", random_state=0)
     sc.tl.embedding_density(adata, basis="umap", groupby="cell_type")
+    sections_side_by_side(adata, "X_umap", "cell_type")
     return adata
+
+
+def sections_side_by_side(adata: ad.AnnData, basis: str, section_key: str) -> None:
+    """The categories of ``section_key`` side by side, as the lines of Compute's ``arrange-sections`` lay them (no
+    package does it as one function)."""
+    places = np.asarray(adata.obsm[basis], dtype=np.float32).astype(np.float64)
+    codes = adata.obs[section_key].cat.codes.to_numpy()
+    boxes = pd.DataFrame(places).groupby(codes)
+    low, high = boxes.min().to_numpy(), boxes.max().to_numpy()
+    size = (high - low).max(axis=0)
+    field = size + 0.05 * size.max()
+    columns = min(range(1, len(low) + 1), key=lambda n: max(n * field[0], -(-len(low) // n) * field[1]))
+    row, column = np.divmod(np.arange(len(low)), columns)
+    shift = np.column_stack([column, row]) * field + (size - (high - low)) / 2 - low
+    adata.obsm[f"{basis}_sections"] = (places + shift[codes]).astype(np.float32)
+    adata.uns[f"{basis}_sections"] = {"basis": basis, "section_key": section_key, "shift": shift, "columns": columns}
+
+
+def cellucid_priority(n_obs: int, seed: int) -> dict[str, Any]:
+    """cellucid-python's priority order of ``n_obs`` cells under ``seed``, its record and the column of the cells'
+    original positions, from ``CELLUCID_PYTHON`` with the checkout's sources first."""
+    if not PACKAGE_PYTHON:
+        raise SystemExit("CELLUCID_PYTHON names no interpreter with cellucid-python installed")
+    # -I leaves PYTHONPATH and this folder off the path, so the sources go first from inside.
+    sources = f"import sys; sys.path.insert(0, {str(PYTHON_ROOT / 'src')!r})\n"
+    run = subprocess.run(
+        [PACKAGE_PYTHON, "-I", "-c", sources + PRIORITY],
+        input=json.dumps([n_obs, seed]), capture_output=True, text=True, check=False,
+    )
+    if run.returncode != 0:
+        raise SystemExit(f"cellucid-python's priority order failed in {PACKAGE_PYTHON}:\n{run.stderr}")
+    return json.loads(run.stdout.strip().splitlines()[-1])
 
 
 def in_priority_order(adata: ad.AnnData) -> ad.AnnData:
     """The cells by ascending rank under the file's seed, as cellucid-python writes a Cellucid-ready file; the root
     as its row here."""
     root = int(adata.uns["iroot"])
-    order = _rank_argsort(_ranks(np.arange(adata.n_obs), PRIORITY_SEED))
+    priority = cellucid_priority(adata.n_obs, PRIORITY_SEED)
+    order = np.asarray(priority["order"], dtype=np.int64)
     ordered = adata[order].copy()
-    ordered.obs[ORIGINAL_POSITION_COLUMN] = order.astype(np.uint32)
+    ordered.obs[priority["column"]] = order.astype(np.uint32)
     ordered.uns["iroot"] = np.int64(int(np.flatnonzero(order == root)[0]))
-    ordered.uns["cellucid"] = {
-        "priority": {"seed": PRIORITY_SEED, "specVersion": SUBSAMPLE_SPEC_VERSION, "nObs": adata.n_obs, "levels": np.asarray(prefix_levels(adata.n_obs), dtype=np.int64)},
-    }
+    record = priority["record"]
+    ordered.uns["cellucid"] = {"priority": {**record, "levels": np.asarray(record["levels"], dtype=np.int64)}}
     return ordered
 
 
@@ -322,6 +384,7 @@ def hdf5_content(path: Path) -> list[tuple[Any, ...]]:
 
 
 def main() -> int:
+    reference_platform.hold(__file__)
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--check", action="store_true", help="compare with the committed fixtures, write nothing")
     args = parser.parse_args()

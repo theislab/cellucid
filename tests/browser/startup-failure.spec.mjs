@@ -6,40 +6,37 @@ import { appUrl, ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { tabKey } from './helpers/dialog-keys.mjs';
 
 
-test('a link Cellucid cannot read leaves it running and says what is wrong with the link', async ({
-  page
-}) => {
-  // Each of these must not stop Cellucid on "Cellucid could not start —
-  // Something went wrong while starting", Try again first.
-  const pageErrors = [];
-  page.on('pageerror', error => pageErrors.push(error.stack || error.message));
-  const catalog = `sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`;
-  for (const [search, said] of [
-    [`${catalog}&remote=`, 'This link\'s "remote" has no value.'],
-    [`${catalog}&dataset=a&dataset=b`, 'This link names "dataset" 2 times; a link names it once.'],
-    [`${catalog}&dataset=%20a`, 'This link\'s "dataset" has spaces around its value (" a"); remove them.'],
-    [`${catalog}&anndata=1`, 'This link\'s "anndata" is "1"; it can only be "true".'],
-    [`${catalog}&source=foo`, 'This link\'s "source" is "foo"; a link\'s source is "local-demo" (a sample dataset) or "remote" (a Cellucid server).'],
-    [`${catalog}&remote=http%3A%2F%2F127.0.0.1%3A1&data=x`, 'This link names both a Cellucid server ("remote") and data ("data"); a link opens one of them.'],
-    [`${catalog}&viewer=1`, /^This link is the address of a viewer that Python or R opened/],
-  ]) {
-    await page.goto(`/?${search}`, { waitUntil: 'domcontentloaded' });
+for (const { what, search, said } of [
+  { what: 'a Cellucid server with no address', search: 'remote=', said: 'This link\'s "remote" has no value.' },
+  { what: 'two datasets', search: 'dataset=a&dataset=b', said: 'This link names "dataset" 2 times; a link names it once.' },
+  { what: 'a dataset with a space before its name', search: 'dataset=%20a', said: 'This link\'s "dataset" has spaces around its value (" a"); remove them.' },
+  { what: 'a value other than true', search: 'anndata=1', said: 'This link\'s "anndata" is "1"; it can only be "true".' },
+  { what: 'a source there is not', search: 'source=foo', said: 'This link\'s "source" is "foo"; a link\'s source is "local-demo" (a sample dataset) or "remote" (a Cellucid server).' },
+  { what: 'a Cellucid server and data', search: 'remote=http%3A%2F%2F127.0.0.1%3A1&data=x', said: 'This link names both a Cellucid server ("remote") and data ("data"); a link opens one of them.' },
+  { what: 'a viewer that Python or R opened', search: 'viewer=1', said: /^This link is the address of a viewer that Python or R opened/ },
+]) {
+  test(`a link Cellucid cannot read leaves it running and says what is wrong with the link: ${what}`, async ({ page }) => {
+    // It must not stop Cellucid on "Cellucid could not start —
+    // Something went wrong while starting", Try again first.
+    const pageErrors = [];
+    page.on('pageerror', error => pageErrors.push(error.stack || error.message));
+    await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&${search}`, { waitUntil: 'domcontentloaded' });
     const failed = page.locator('.opening-overlay[data-state="failed"]');
-    await expect(failed, search).toBeVisible();
+    await expect(failed).toBeVisible();
     await expect(page.locator('#cellucid-startup-failure')).toHaveCount(0);
     await expect(page.locator('html')).toHaveAttribute('data-startup-phase', 'ready');
-    await expect(failed.locator('.opening-step'), search).toHaveText(said);
+    await expect(failed.locator('.opening-step')).toHaveText(said);
     // Opening the same link again meets the same refusal: the way on leads.
     await expect(failed.locator('.opening-actions button')).toHaveText(['Open without this link', 'Try again']);
     await expect(page.locator('#welcome-modal[open]')).toHaveCount(0);
     await expect(page.locator('#dataset-name')).toHaveText('No dataset open');
-  }
-  // Open without this link drops every parameter the link named its data
-  // with, and keeps the page's own (the sample catalog).
-  await page.locator('.opening-overlay').getByRole('button', { name: 'Open without this link' }).click();
-  expect([...new URL(page.url()).searchParams.keys()]).toEqual(['sampleCatalog']);
-  expect(pageErrors).toEqual([]);
-});
+    // Open without this link drops every parameter the link named its data
+    // with, and keeps the page's own (the sample catalog).
+    await failed.getByRole('button', { name: 'Open without this link' }).click();
+    expect([...new URL(page.url()).searchParams.keys()]).toEqual(['sampleCatalog']);
+    expect(pageErrors).toEqual([]);
+  });
+}
 
 test('the startup failure screen holds the keyboard and folds the technical message under Details', async ({
   page
@@ -72,6 +69,20 @@ test('the startup failure screen holds the keyboard and folds the technical mess
     ),
     fullPage: true
   });
+
+  // In a notebook's cell the screen leaves the keyboard with the page around it: what a person
+  // types in the next cell stays there.
+  const app = page.url();
+  await page.route('**/notebook.html', route => route.fulfill({
+    contentType: 'text/html',
+    body: `<label>Next cell <input></label><iframe src="${app.replaceAll('&', '&amp;')}" width="900" height="600"></iframe>`,
+  }));
+  await page.goto('/notebook.html', { waitUntil: 'commit' });
+  const cell = page.getByLabel('Next cell');
+  await cell.focus();
+  await expect(page.frameLocator('iframe').locator('#cellucid-startup-failure')).toBeVisible();
+  await page.keyboard.type('adata.obs');
+  await expect(cell).toHaveValue('adata.obs');
 });
 
 test('a data link that does not open leaves Cellucid running and offers the ways on', async ({
@@ -106,18 +117,12 @@ test('a data link that does not open leaves Cellucid running and offers the ways
   expect([...new URL(page.url()).searchParams.keys()]).toEqual(['sampleCatalog']);
   await expect(page.locator('#dataset-name')).toHaveText('No dataset open');
   await expect(page.locator('#user-data-open-btn')).toBeEnabled();
-  // The empty viewer says what it waits for and where, and its
-  // button shows that place.
+  // The empty viewer offers the ways to open data, a sample in one click.
   const empty = page.locator('.opening-overlay[data-state="empty"]');
   await expect(empty).toBeVisible();
-  await expect(empty.locator('.opening-title')).toHaveText('No dataset open');
-  await expect(empty.locator('.opening-step')).toHaveText(
-    'Choose a sample, open a file or folder, or paste a link in Session › Open data; a file can also be dropped here.'
-  );
-  await empty.getByRole('button', { name: 'Show Open data' }).click();
-  await expect(page.locator('#dataset-select')).toBeFocused();
-  // A dataset chosen there takes the panel away.
-  await page.locator('#dataset-select').selectOption({ index: 1 });
+  await expect(empty.locator('.start-open-file')).toBeEnabled();
+  // One chosen there takes the panel away.
+  await empty.locator('button.start-sample-row').first().click();
   await expect(page.locator('#dataset-name')).not.toHaveText('No dataset open');
   await expect(page.locator('.opening-overlay')).toBeHidden();
 });

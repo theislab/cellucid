@@ -139,7 +139,7 @@ test('Pull prevalidates both raw field inventories before opening its transactio
       () => session.applyPulledRepositoryState(
         pulledStateOptions(session, overrides)
       ),
-      /reserved.*field-key|field.*reserved/i,
+      { code: 'annotation-reserved-field-key' },
       label
     );
     assert.equal(transactionEntries, 0, `${label} must fail pre-transaction`);
@@ -218,7 +218,7 @@ test('failed complete Pull application restores prior visible state and emits or
         'annotations/users/ghid_7.json': 'not-a-git-sha',
       },
     })),
-    /invalid path or SHA/
+    { code: 'annotation-path-or-sha' }
   );
 
   assert.deepEqual(session.getStateSnapshot(), before);
@@ -322,20 +322,79 @@ test('successful Pull application publishes the whole new session through one ch
 });
 
 
-test('Pull application preserves pre-existing local moderation intent', () => {
+/** One merge of the category Alpha, by the author ghid_<by>. */
+function merge(from, into, { by = 42, note = null, at = '2026-07-30T01:02:03.456Z' } = {}) {
+  return { bucket: 'cell_type:Alpha', fromSuggestionId: `ghid_1_${from}`, intoSuggestionId: `ghid_1_${into}`, by: `ghid_${by}`, at, note };
+}
+const pairsOf = (merges) => merges.map((entry) => `${entry.fromSuggestionId.slice(7)} into ${entry.intoSuggestionId.slice(7)}`);
+
+/** The merges here after a Pull that finds `repository`: `here` is what this browser held, `before` what the repository held then. */
+function mergesPulled({ here, before, repository }) {
   const { session } = createSession();
+  session.applyPulledRepositoryState(pulledStateOptions(session, { moderationDocument: moderationDocument(here) }));
+  session.applyPulledRepositoryState(pulledStateOptions(session, {
+    moderationDocument: repository === null ? null : moderationDocument(repository),
+    authorBefore: before === null ? null : { merges: before, settings: undefined },
+  }));
   clearPendingSave(session);
-  session.addModerationMerge({
-    fieldKey: 'cell_type',
-    catIdx: 0,
-    fromSuggestionId: 'ghid_42_local-alias',
-    intoSuggestionId: 'ghid_42_local-target',
-    note: 'Unpublished local merge',
-  });
-  const localMerges = session.getModerationMerges();
-  session.applyPulledRepositoryState(pulledStateOptions(session));
-  assert.deepEqual(session.getModerationMerges(), localMerges);
+  return session.getModerationMerges();
+}
+
+test('an annotator holds the merges the repository holds: a new one comes in, one undone goes', () => {
+  const [ab, cd] = [merge('a', 'b'), merge('c', 'd')];
+  assert.deepEqual(mergesPulled({ here: [ab], before: null, repository: [cd] }), [cd]);
+  assert.deepEqual(mergesPulled({ here: [ab, cd], before: null, repository: [cd] }), [cd]);
+  assert.deepEqual(mergesPulled({ here: [ab], before: null, repository: null }), [], 'the merges file is gone');
+});
+
+test('an author keeps what they changed since the last Pull or Publish, and takes what other authors did', () => {
+  const [ab, cd, ef] = [merge('a', 'b'), merge('c', 'd', { by: 7 }), merge('e', 'f')];
+  const after = (here, before, repository) => pairsOf(mergesPulled({ here, before, repository }));
+
+  assert.deepEqual(after([ab], [], [cd]), ['a into b', 'c into d'], 'a merge of each: both');
+  assert.deepEqual(after([ab, ef], [ab], []), ['e into f'], 'undone by the other: undone here, the unpublished one stays');
+  assert.deepEqual(after([ef], [ab, ef], [ab, ef]), ['e into f'], 'undone here: stays undone until published');
+  assert.deepEqual(after([], [ab], [merge('a', 'c', { by: 7 })]), ['a into c'], 'undone here, merged elsewhere by the other: that merge stands');
+  assert.deepEqual(after([ab], [], [merge('a', 'c', { by: 7 })]), ['a into b'], 'both merged one suggestion: the one here, to be published');
+  assert.deepEqual(after([ab], [], [merge('b', 'a', { by: 7 })]), ['b into a'], 'the other way round there: merged already, no cycle');
+  assert.deepEqual(after([ab], undefined, [cd]), ['a into b', 'c into d'], 'not known what the repository held: nothing here is lost');
+
+  const noted = merge('a', 'b', { note: 'Same marker genes' });
+  assert.equal(mergesPulled({ here: [noted], before: [ab], repository: [ab, cd] })[0].note, 'Same marker genes');
+  assert.deepEqual(after([noted], [ab], [cd]), ['c into d'], 'only its note was edited here: the undo stands');
+});
+
+test('an author\'s unpublished column settings stay through a Pull; the ones they left alone follow the repository', () => {
+  const settingsOf = (session) => [
+    session.getAnnotatedFields().sort(), session.getAnnotatableConsensusSettingsMap(), session.getClosedAnnotatableFields(),
+  ];
+  const before = { fieldsToAnnotate: ['cell_type'], annotatableSettings: { cell_type: { minAnnotators: 2, threshold: 0.75 } }, closedFields: ['cell_type'] };
+  const open = () => {
+    const { session } = createSession();
+    session.applyPulledRepositoryState(pulledStateOptions(session, before));
+    return session;
+  };
+
+  const session = open();
+  session.setFieldAnnotated('batch', true);
+  session.setAnnotatableConsensusSettings('cell_type', { minAnnotators: 3, threshold: 0.6 });
+  // Meanwhile another author opened the column for votes again.
+  session.applyPulledRepositoryState(pulledStateOptions(session, { closedFields: [], authorBefore: { merges: [], settings: before } }));
+  assert.deepEqual(settingsOf(session), [
+    ['batch', 'cell_type'],
+    { batch: { minAnnotators: 1, threshold: 0.5 }, cell_type: { minAnnotators: 3, threshold: 0.6 } },
+    [],
+  ]);
   clearPendingSave(session);
+
+  // What an annotator's browser holds of the settings is the repository's alone; so is an author's when it is not known what they changed.
+  for (const authorBefore of [null, { merges: undefined, settings: undefined }]) {
+    const other = open();
+    other.setFieldAnnotated('batch', true);
+    other.applyPulledRepositoryState(pulledStateOptions(other, { authorBefore }));
+    assert.deepEqual(settingsOf(other), [['cell_type'], before.annotatableSettings, ['cell_type']]);
+    clearPendingSave(other);
+  }
 });
 
 

@@ -8,25 +8,25 @@
  *   pages              [{id, name}] the highlight pages
  *   groupsFor(entry, record)  the groups of the chosen field
  *   getGenes(), getMarkerSets()  for the gene-set editor
- *   expressionMatrices the matrices the genes can be read from (as for marker genes)
+ *   numericFields()    the keys of the numeric columns of the cells
+ *   expressionMatrices the matrices the genes of the mapped modality can be read from (as for marker genes)
+ *   measuresProteins   whether the dataset measured proteins or hashtags, whose
+ *                      cutoff and colors are their own
  *
  * @module analysis/options/dotplot-options
  */
 
-import { CELL_SCOPE_MEANS, defineOptions } from './option-schema.js';
+import { defineOptions } from './option-schema.js';
 import { defaultCellTypeField } from './composition-options.js';
+import { cellsOption } from './cells-option.js';
 import { matrixOption } from './marker-options.js';
+import { VARIABLE_TYPE_LABELS } from '../../../words/data-names.js';
+
+/** Whether an option of the proteins' block applies: the data measured some, or it is set. */
+const ofProteins = isSet => (record, context) => isSet(record) || context?.measuresProteins === true;
 
 function fieldChoices(context) {
   return (context?.categoricalFields ?? []).map(field => ({ value: field.key, label: field.name }));
-}
-
-function cellChoices(context) {
-  return [
-    { value: 'all', label: 'All cells' },
-    { value: 'visible', label: 'Visible cells' },
-    ...(context?.pages ?? []).map(page => ({ value: `page:${page.id}`, label: page.name }))
-  ];
 }
 
 export const dotplotOptions = defineOptions({
@@ -49,34 +49,52 @@ export const dotplotOptions = defineOptions({
       check: value => (value === '' ? 'Choose the field to group the cells by' : null)
     },
     {
+      key: 'splitBy',
+      kind: 'select', names: 'obs',
+      label: 'Split by',
+      tip: 'dotplot-group-by',
+      group: 'essentials',
+      means: 'a second categorical field: a row for each of its categories in each group, the groups bracketed; empty: none',
+      default: '',
+      defaultText: 'None',
+      choices: (context, record) => [{ value: '', label: 'None' }, ...fieldChoices(context).filter(choice => choice.value !== record?.groupBy)],
+      when: record => record.groupBy !== ''
+    },
+    {
       key: 'geneSets',
       kind: 'gene-sets',
+      namedAfter: 'groupBy',
       label: 'Genes',
       tip: 'dotplot-genes',
       group: 'essentials',
+      means: 'a protein is prot:CD3, or CD3 where no gene has the name',
       default: [{ name: 'Set 1', genes: [] }],
-      defaultText: 'One empty set'
+      defaultText: 'One empty set',
+      // A dataset without genes has numeric fields to draw.
+      when: (record, context) => record.geneSets.some(set => set.genes.length > 0) || context?.getGenes?.().length !== 0
+    },
+    {
+      key: 'fields',
+      kind: 'fields',
+      label: VARIABLE_TYPE_LABELS.continuous_obs,
+      stepLabel: 'Fields',
+      tip: 'dotplot-fields',
+      group: 'essentials',
+      means: 'QC metrics, scores, activities (collectri_ulm[Neurog3]), drawn after the genes or alone',
+      default: [],
+      when: (record, context) => record.fields.length > 0 || (context?.numericFields?.().length ?? 0) > 0
     },
     {
       key: 'groups',
       kind: 'groups',
+      categoryOf: 'groupBy',
       label: 'Groups to show',
       stepLabel: 'Groups',
       tip: 'dotplot-groups',
       group: 'groups',
       default: { mode: 'all' }
     },
-    {
-      key: 'cells',
-      kind: 'select',
-      label: 'Cells',
-      tip: 'dotplot-groups',
-      group: 'groups',
-      means: CELL_SCOPE_MEANS,
-      default: 'all',
-      defaultText: 'All cells',
-      choices: cellChoices
-    },
+    cellsOption({ tip: 'dotplot-groups', group: 'groups' }),
     matrixOption('values'),
     {
       key: 'scale',
@@ -84,9 +102,11 @@ export const dotplotOptions = defineOptions({
       label: 'Color',
       tip: 'dotplot-values',
       group: 'values',
-      default: 'none',
+      means: 'auto: the mean; scaled as var once what is drawn has more than one unit (fields beside genes, fields of their own units)',
+      default: 'auto',
       choices: [
-        { value: 'none', label: 'Mean expression', stepLabel: 'Mean' },
+        { value: 'auto', label: 'Automatic', stepLabel: 'Auto' },
+        { value: 'none', label: 'Mean' },
         { value: 'var', label: 'Mean, scaled 0–1 per gene', stepLabel: 'Scaled 0–1' },
         { value: 'z', label: 'Mean, z-score per gene', stepLabel: 'Z-score' }
       ]
@@ -98,6 +118,18 @@ export const dotplotOptions = defineOptions({
       tip: 'dotplot-values',
       group: 'values',
       default: 0
+    },
+    {
+      key: 'proteinCutoff',
+      kind: 'number',
+      nullable: true,
+      label: 'Protein above',
+      tip: 'dotplot-proteins',
+      group: 'values',
+      means: 'null: ln 2 of CLR, 3.5 of dsb, else 0',
+      default: null,
+      defaultText: 'Automatic',
+      when: ofProteins(record => record.proteinCutoff !== null)
     },
     {
       key: 'meanOnlyExpressing',
@@ -139,7 +171,7 @@ export const dotplotOptions = defineOptions({
       group: 'layout',
       default: 'field',
       choices: [
-        { value: 'field', label: 'As in the field' },
+        { value: 'field', label: 'As in the legend' },
         { value: 'size', label: 'Largest first' },
         { value: 'dendrogram', label: 'Dendrogram' }
       ]
@@ -156,6 +188,21 @@ export const dotplotOptions = defineOptions({
         { value: 'Viridis', label: 'Viridis' },
         { value: 'Blues', label: 'Blues' }
       ]
+    },
+    {
+      key: 'proteinColorMap',
+      kind: 'select',
+      label: 'Protein color map',
+      stepLabel: 'Protein colors',
+      tip: 'dotplot-proteins',
+      group: 'layout',
+      default: 'Blues',
+      choices: [
+        { value: 'Reds', label: 'Reds' },
+        { value: 'Viridis', label: 'Viridis' },
+        { value: 'Blues', label: 'Blues' }
+      ],
+      when: ofProteins(record => record.proteinColorMap !== 'Blues')
     },
     {
       key: 'maxDotSize',
@@ -178,5 +225,5 @@ export const dotplotOptions = defineOptions({
 
 /** Options that change only how a result is drawn, never what is computed. */
 export const DOTPLOT_DISPLAY_OPTIONS = Object.freeze([
-  'scale', 'meanOnlyExpressing', 'plot', 'swapAxes', 'groupOrder', 'colorMap', 'maxDotSize'
+  'scale', 'meanOnlyExpressing', 'plot', 'swapAxes', 'groupOrder', 'colorMap', 'proteinColorMap', 'maxDotSize'
 ]);

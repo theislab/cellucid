@@ -26,16 +26,18 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { GENE_FAMILIES, QC_FAMILY_KEYS } from '../assets/js/app/analysis/shared/gene-sets.js';
-import { QC_FLAGS_KERNEL, metricsRead } from '../assets/js/app/compute/kernels/qc-flags.js';
+import { QC_FLAGS_KERNEL } from '../assets/js/app/compute/kernels/qc-flags.js';
 import { keysAt, outputsOf, resolvedParams } from '../assets/js/app/compute/methods/define-method.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { openDatasetStore } from '../assets/js/data/anndata/open.js';
 import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
 import { matrixPassMajors, streamFree, streamMatrix } from '../assets/js/data/anndata/reader/matrix-pass.js';
 import { inMemoryMatrix } from '../assets/js/numerics/pass/blocks.js';
-import { QC_FLAG_METRICS, QC_THRESHOLD_PARTS } from '../assets/js/numerics/programs/qc-flags.js';
+import { QC_THRESHOLD_PARTS } from '../assets/js/numerics/programs/qc-flags.js';
 import { computeInline } from './helpers/compute-inline.mjs';
 import { cutOf, passMatrixOf, streamReader, wireOf } from './helpers/matrix-pass.mjs';
+import { metricsRead } from '../assets/js/app/compute/kernels/facts/qc-flags.js';
+import { QC_FLAG_METRICS } from '../assets/js/numerics/facts/qc-flags.js';
 
 const FIXTURE = JSON.parse(readFileSync(new URL('./fixtures/compute/prepare-reference.json', import.meta.url), 'utf8'));
 const TRUTH = JSON.parse(readFileSync(new URL('./fixtures/compute/synthetic-counts.truth.json', import.meta.url), 'utf8'));
@@ -120,11 +122,18 @@ test('qc-flags against Best Practices\' rule on scanpy\'s metrics, over every ce
   const record = elementOf(made, 'outlier_thresholds').value;
   assert.deepEqual(record.groups, []);
   assertThresholds(record, [], every.thresholds);
-  assert.deepEqual([made.summary.flagged_total, made.summary.flagged_genes, made.summary.flagged_top],
+  assert.deepEqual([made.summary.flagged_by_total_counts, made.summary.flagged_by_genes, made.summary.flagged_by_top_20],
     ['log1p_total_counts', 'log1p_n_genes_by_counts', 'pct_counts_in_top_20_genes'].map(metric => every.byMetric[metric]));
   assert.deepEqual([made.summary.outliers, made.summary.mt_outliers, made.summary.cells, made.summary.groups], [every.outlier.length, every.mtOutlier.length, CELLS, 1]);
   assert.equal(made.summary.no_deviation, 0);
-  assert.deepEqual(FLAGS.notes(made.summary), [], 'every metric varies, over one group: nothing to say');
+  // Two fields: how many cells have either flag, and that the first alone does not hold them all.
+  const either = new Set([...every.outlier, ...every.mtOutlier]).size;
+  assert.ok(either > every.outlier.length, 'a cell flagged by its mitochondrial share alone');
+  assert.equal(made.summary.flagged_either, either);
+  const notes = FLAGS.notes(made.summary);
+  assert.equal(notes.length, 1, 'every metric varies, over one group: only the two flags are said');
+  assert.ok(notes[0].includes(`${either} cells have one or both`) && notes[0].includes('mt_outlier'), notes[0]);
+  assert.deepEqual(FLAGS.notes({ ...made.summary, flagged_either: made.summary.outliers }), [], 'the outlier flag holds every flagged cell: nothing to say');
 });
 
 /** How far from a cut, relative to it, Best Practices' float32 code may flag a cell otherwise: float32 rounding of a cut, with room (developer doc 40, the Prepare methods). */
@@ -171,7 +180,7 @@ test('qc-flags per sample: each sample held to its own thresholds, the cells of 
   assertThresholds(record, SAMPLES, perSample.thresholds);
   assert.equal(made.summary.groups, 4, 'three samples and the cells of none');
   assert.equal(made.summary.no_deviation, 0);
-  assert.equal(FLAGS.notes(made.summary).length, 1, 'thresholds per group, said');
+  assert.equal(FLAGS.notes(made.summary).length, 2, 'thresholds per group, and the cells only the mitochondrial flag holds');
 });
 
 /** Whether `value` lies beyond a reference threshold's bounds, strictly, on either side. */
@@ -201,15 +210,15 @@ test('qc-flags: a metric whose median absolute deviation is 0 in a group flags n
   assert.ok([...far.keys()].some(cell => !expected.includes(cell)), 'a far value no other metric flags');
   assert.deepEqual(flagged(elementOf(made, 'mt_outlier').column.values), perSample.mtOutlier);
   const flaggedTop = [...codes.keys()].filter(cell => codes[cell] !== group && beyondOf(REFERENCE.obs[top].values[cell] ?? NaN, perSample.thresholds[top][slotOf(cell)])).length;
-  assert.equal(made.summary.flagged_top, flaggedTop, 'the top share flags no cell of that group');
+  assert.equal(made.summary.flagged_by_top_20, flaggedTop, 'the top share flags no cell of that group');
 
   // The summary counts the metric and group with no deviation, and the notes say so beside the thresholds per group.
   assert.equal(made.summary.no_deviation, 1);
-  assert.equal(FLAGS.notes(made.summary).length, 2, 'the deviation of 0, and the thresholds per group');
+  assert.equal(FLAGS.notes(made.summary).length, 3, 'the deviation of 0, the thresholds per group, and the cells only the mitochondrial flag holds');
   const together = flagsRun({ ...SCANPY_METRICS, 'pct_counts_in_top.20': top20.map(value => (Number.isFinite(value) ? 40 : value)) });
   assert.equal(together.summary.no_deviation, 1);
-  assert.equal(together.summary.flagged_top, 0);
-  assert.equal(FLAGS.notes(together.summary).length, 1, 'the deviation of 0, over one group');
+  assert.equal(together.summary.flagged_by_top_20, 0);
+  assert.equal(FLAGS.notes(together.summary).length, 2, 'the deviation of 0, over one group, and the cells only the mitochondrial flag holds');
 });
 
 test('qc-flags fed by Cellucid\'s QC metrics in one run flag what Best Practices does on scanpy\'s', () => {
@@ -280,6 +289,14 @@ test('qc-flags: its recipe and keys; per sample as the run takes it; no mitochon
   assert.deepEqual(together.params, FLAGS.kernel.resolve({ ...defaults, per_sample: false }, { cells: 10, labelings: { groups: null } }).params);
   assert.equal(together.params.per_sample, false);
   assert.doesNotMatch(FLAGS.code(resolvedParams(FLAGS, defaults, together.params)), /groupby/);
+  // The form draws Per sample as the run takes it: off with no sample field found while Samples is left to Automatic,
+  // as asked once Samples names a field or a sample field is found; the record keeps the switch's value either way.
+  const perSample = FLAGS.options.entry('per_sample');
+  const found = reads => ({ labelingChoices: entry => (assert.equal(entry.automatic, 'sample'), { reads }) });
+  assert.equal(perSample.off(found(null), defaults), 'no sample field');
+  assert.equal(perSample.off(found('donor'), defaults), null);
+  assert.equal(perSample.off(found(null), { ...defaults, groupby: 'batch' }), null);
+  assert.equal(perSample.off({}, defaults), null, 'with no data to look in, nothing turns it off');
   assert.deepEqual(keysAt(FLAGS, { params: { ...defaults, ...resolved.params } }).written, { outlier: 'outlier', mt_outlier: 'mt_outlier', thresholds: 'outlier_thresholds' });
   assert.deepEqual(Object.values(keysAt(FLAGS, { params: { ...defaults, ...resolved.params }, number: 2 }).written), ['outlier_2', 'mt_outlier_2', 'outlier_thresholds_2']);
   const without = FLAGS.kernel.resolve({ ...defaults, mt_nmads: null }, { cells: 10, labelings: { groups: { categories: 3 } } });

@@ -53,6 +53,9 @@ share of 30 to 50 % and half their other genes gone; ambient counts in every
 droplet; near-empty droplets of ambient only, under 50 counts; one gene with no
 count and one at exactly 1 in every droplet. No doublets.
 
+It runs only on the references' platform (``scripts/lib/reference_platform.py``
+says which, why, and what to do on another machine).
+
 Runs in the reference environment (``.environments/compute-references``,
 built from ``scripts/compute-references.lock``), offline; nothing at test time
 imports it. Run from the repository root::
@@ -73,7 +76,6 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
-import os
 import sys
 import tempfile
 import warnings
@@ -82,15 +84,11 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any
 
-# One thread everywhere, set before numpy loads: the reference chain's numbers
-# then do not depend on how BLAS or numba split a sum across threads.
-for _name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
-              "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS", "NUMBA_NUM_THREADS"):
-    os.environ[_name] = "1"
-
-import h5py  # noqa: E402
-import numpy as np  # noqa: E402
-from scipy import sparse  # noqa: E402
+import h5py
+import numpy as np
+from scipy import sparse
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import reference_platform  # noqa: E402  (the one platform these bytes hold on)
 
 ROOT = Path(__file__).resolve().parent.parent
 TENX = ROOT / "tests" / "fixtures" / "compute" / "synthetic-counts.h5"
@@ -117,7 +115,7 @@ LIBRARIES = ("numpy", "scipy", "h5py", "pandas", "anndata", "scanpy", "scikit-le
 MITO = ("MT-ND1", "MT-ND2", "MT-CO1", "MT-CO2", "MT-ATP8", "MT-ATP6", "MT-CO3", "MT-ND3",
         "MT-ND4L", "MT-ND4", "MT-ND5", "MT-ND6", "MT-CYB")
 # Real ribosomal-protein genes whose symbol has a digit after RPS/RPL: every
-# family pattern (Cellucid's and Best Practices') counts each of them.
+# family rule (Cellucid's, scanpy's, Best Practices' and Seurat's) counts each of them.
 RIBO = (
     "RPL3", "RPL3L", "RPL4", "RPL5", "RPL6", "RPL7", "RPL7A", "RPL7L1", "RPL8", "RPL9",
     "RPL10", "RPL10A", "RPL10L", "RPL11", "RPL12", "RPL13", "RPL13A", "RPL14", "RPL15",
@@ -656,6 +654,7 @@ def same(left: Path, right: Path) -> bool:
 
 
 def main() -> int:
+    reference_platform.hold(__file__)
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--seed", type=int, default=None, help=f"the model's PCG64 seed (default {SEED})")
     parser.add_argument("--check", action="store_true", help="compare with the committed fixtures, write nothing")

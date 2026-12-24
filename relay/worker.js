@@ -22,6 +22,7 @@ import {
   publicCorsHeaders,
   relayEnvironment,
   relaySite,
+  withBaseHeaders,
 } from './http.js';
 import { pairingIdOf, relayKeys } from './keys.js';
 import { handleMcpPost } from './mcp.js';
@@ -49,6 +50,9 @@ const PUBLIC_ROUTES = new Set([
   '/oauth/register',
   '/oauth/token',
 ]);
+
+/** Where OpenAI reads that this server is the one its plugin directory lists: the word its form shows, a setting of the Worker. */
+const OPENAI_CHALLENGE = '/.well-known/openai-apps-challenge';
 
 const ENDPOINTS = Object.freeze([
   '/',
@@ -167,6 +171,12 @@ export default {
         case '/.well-known/oauth-authorization-server':
           requireGet(request);
           return jsonResponse(authorizationServerMetadata(site), 200, cors);
+        case OPENAI_CHALLENGE: {
+          requireGet(request);
+          const word = env.OPENAI_APPS_CHALLENGE;
+          if (typeof word !== 'string' || word === '') throw new RelayHttpError(404, `No route ${pathname}`);
+          return new Response(word, { headers: withBaseHeaders({ 'Content-Type': 'text/plain; charset=utf-8' }) });
+        }
         case '/oauth/register':
           return await handleRegister(request, keys);
         case '/oauth/authorize':

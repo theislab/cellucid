@@ -3,7 +3,7 @@
  * `X_diffmap[1]`), in the real page, on the Pancreas sample (3,696 cells,
  * its stored 50-component `X_pca` and neighbor graph):
  *
- * - the Continuous obs menu lists each element's columns under one heading,
+ * - the Numeric fields menu lists each element's columns under one heading,
  *   after the columns of obs; a person colors by one there, and its legend,
  *   a range filter of it and a highlight made from a range follow, as for
  *   any column; Rename and Delete stay off for it, and an agent asked to
@@ -18,18 +18,23 @@
  *   and opens in another browser colored and filtered as it was saved;
  * - a person's own field that holds the name of a column a diffusion map
  *   brings keeps the name: that column is not listed, and the Color by (i)
- *   names it first, with why.
+ *   names it first, with why;
+ * - on a synthetic dataset, the columns of obs whose name starts with "_"
+ *   (what a tool keeps for itself: scvi-tools' `_scvi_batch`) come after
+ *   the other columns of obs, before the headings, in both menus.
  */
 import { readFile } from 'node:fs/promises';
 
 import { closeContextWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { act } from './helpers/compute-rows.mjs';
-import { serveDatasets, skipWithoutSample } from './helpers/datasets-host.mjs';
+import { serveSyntheticCatalog } from './helpers/anndata-zarr-zip.mjs';
+import { serveDatasets, skipWithoutSample, stopServing } from './helpers/datasets-host.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { clickLoadSession, clickSaveSession } from './helpers/session-buttons.mjs';
 import { sessionManifest } from './helpers/session-files.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
+import { appUrl } from './helpers/origins.mjs';
 import { lookAt } from './helpers/walk.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 
@@ -108,13 +113,13 @@ test('a person colors by a column of a stored obsm array, its legend, filter and
     await expect(page.locator('#legend .colorbar-gradient')).toBeVisible();
     await expect(page.locator('#rename-continuous-field')).toBeDisabled();
     await expect(page.locator('#delete-continuous-field')).toBeDisabled();
-    await expect(page.locator('#copy-continuous-field')).toBeEnabled();
+    await expect(page.locator('#new-field-from-continuous')).toBeEnabled();
     await lookAtFields(page, testInfo, 'colored-by-pc');
 
     // An agent: renaming and deleting it are refused, and nothing changes.
     const field = { source: 'obs', key: 'X_pca[3]' };
-    expect(await act(page, 'field.rename', { field, name: 'PC4' })).toEqual({ refused: 'unusable' });
-    expect(await act(page, 'field.delete', { field })).toEqual({ refused: 'unusable' });
+    expect(await act(page, 'field.rename', { field, name: 'PC4' })).toEqual({ refused: 'field-obsm-column' });
+    expect(await act(page, 'field.delete', { field })).toEqual({ refused: 'field-obsm-column' });
     expect((await coloredBy(page)).key).toBe('X_pca[3]');
 
     // A range filter of it hides the cells outside, and Active filters names it.
@@ -140,7 +145,7 @@ test('a person colors by a column of a stored obsm array, its legend, filter and
     expect(await act(page, 'field.rename', { field: { source: 'obs', key: copy.name }, name: 'PC4 mine' })).toEqual({ name: 'PC4 mine' });
     await settled(page);
   } finally {
-    await new Promise(resolve => server.close(resolve));
+    await stopServing(server);
   }
 });
 
@@ -219,7 +224,7 @@ test('a computed diffusion map brings its columns as fields; one of fewer compon
       await closeContextWithApplicationRetirement(context);
     }
   } finally {
-    await new Promise(resolve => server.close(resolve));
+    await stopServing(server);
   }
 });
 
@@ -254,6 +259,52 @@ test('a person\'s field named as a column a computed element brings keeps its na
     await lookAt(page, testInfo, 'color-by-unlisted', { subject: '#coloring-filtering-section', part: '#color-by-info-tooltip' });
     await page.keyboard.press('Escape');
   } finally {
-    await new Promise(resolve => server.close(resolve));
+    await stopServing(server);
   }
+});
+
+test('the columns of obs whose name starts with "_" come after the other columns of obs, before the headings of obsm, in both menus', async ({ page }, testInfo) => {
+  const root = appUrl('/tests/browser/fixtures/generated-field-order/');
+  const cells = 40;
+  const values = f => Float32Array.from({ length: cells }, (_, cell) => f(cell));
+  const codes = Int8Array.from({ length: cells }, (_, cell) => cell % 2);
+  // As scvi-tools writes them: its bookkeeping columns among the others, in the file's order.
+  await serveSyntheticCatalog(page, root, {
+    id: 'field-order',
+    name: 'Field order fixture',
+    cells,
+    obs: {
+      _scvi_batch: values(cell => cell % 2),
+      cell_type: { categories: ['alpha', 'beta'], codes },
+      _scvi_labels: { categories: ['0', '1'], codes },
+      n_genes: values(cell => 100 + cell),
+      total_counts: values(cell => 1000 + 3 * cell),
+    },
+    obsm: {
+      X_umap: { data: Float32Array.from({ length: cells * 2 }, (_, i) => Math.sin(i) * 5), columns: 2 },
+      X_scvi: { data: Float32Array.from({ length: cells * 3 }, (_, i) => Math.cos(i)), columns: 3 },
+    },
+  });
+  await page.goto(`/?sampleCatalog=${encodeURIComponent(root)}&dataset=field-order`, { waitUntil: 'domcontentloaded' });
+  await dismissWelcome(page);
+  await expect(page.locator('#dataset-name')).toHaveText('Field order fixture');
+  await settled(page);
+  await openCollapsedPanels(page);
+  // Each menu's options in order, a heading as `[label]` before its options.
+  const sequence = id => page.locator(`#${id}`).evaluate(select => [...select.children].flatMap(node => (node.tagName === 'OPTGROUP'
+    ? [`[${node.label}]`, ...[...node.children].map(option => option.textContent)]
+    : [node.textContent])));
+  const continuous = await sequence('continuous-field');
+  expect(continuous.slice(0, 4)).toEqual(['None', 'n_genes', 'total_counts', '_scvi_batch']);
+  // After them only headings, each with its element's columns.
+  const under = heading => {
+    const rest = continuous.slice(continuous.indexOf(`[${heading}]`) + 1);
+    const next = rest.findIndex(entry => entry.startsWith('['));
+    return next === -1 ? rest : rest.slice(0, next);
+  };
+  expect(under("obsm['X_scvi']")).toEqual(['X_scvi[0]', 'X_scvi[1]', 'X_scvi[2]']);
+  expect(continuous[4].startsWith('[')).toBe(true);
+  expect(continuous.slice(4).every(entry => entry.startsWith('[') || /^X_(scvi|umap)\[\d\]$/.test(entry))).toBe(true);
+  expect(await sequence('categorical-field')).toEqual(['None', 'cell_type', '_scvi_labels']);
+  await lookAtFields(page, testInfo, 'field-order');
 });

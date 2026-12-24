@@ -10,7 +10,8 @@ const DATASET_URL =
 /**
  * Retained panes (viewer.js): in a grid, a pane whose scene and camera did not
  * change keeps the pixels it drew, so dragging the camera of one pane of four
- * redraws one pane, and the image is exactly what a full redraw draws.
+ * redraws one pane, and the image is exactly what a full redraw draws. A new
+ * background is drawn everywhere, where no pane is too.
  */
 test('a camera drag in one pane redraws only that pane, also when it pauses, and the image equals a full redraw', async ({ page }) => {
   const pageErrors = [];
@@ -157,5 +158,20 @@ test('a camera drag in one pane redraws only that pane, also when it pauses, and
     renderer: await pageRenderer(page),
   });
   expect(verdict).toBeNull();
+
+  // What no pane covers, beside the open sidebar, is the background too, and takes a new one with the panes.
+  const uncovered = () => page.evaluate(() => {
+    const gl = window._cellucidViewer.getGLContext();
+    const pixel = new Uint8Array(4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.readPixels(2, Math.floor(gl.drawingBufferHeight / 2), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    return [...pixel];
+  });
+  expect(await page.evaluate(() => Math.min(...window._cellucidViewer.getPresentedLayout().panes.map(each => each.viewportX)))).toBeGreaterThan(2);
+  for (const [background, color] of [['black', [0, 0, 0, 255]], ['white', [255, 255, 255, 255]]]) {
+    await page.evaluate(mode => window._cellucidViewer.setBackground(mode), background);
+    await settle();
+    expect(await uncovered(), `beside the sidebar, on ${background}`).toEqual(color);
+  }
   expect(pageErrors).toEqual([]);
 });

@@ -67,7 +67,13 @@ const NUMERIC = Object.freeze({
 });
 const CLASS_DTYPE = new Map(Object.entries(NUMERIC).map(([name, Class]) => [Class, name]));
 
-const sha256 = bytes => createHash('sha256').update(bytes).digest();
+/** The most bytes one `Hash.update` takes at a time: it refuses 2 GB or more, and Suo's row indices are more. */
+const HASH_PIECE = 2 ** 30;
+const sha256 = bytes => {
+  const hash = createHash('sha256');
+  for (let at = 0; at < bytes.length; at += HASH_PIECE) hash.update(bytes.subarray(at, at + HASH_PIECE));
+  return hash.digest();
+};
 const hex = digest => Buffer.from(digest).toString('hex');
 /** The digest of parts' digests in order (32 raw bytes each). */
 const digestOfParts = parts => sha256(Buffer.concat(parts));

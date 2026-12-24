@@ -13,8 +13,10 @@
 
 import { expOfNonPositive, log2 } from '../../../numerics/det-math.js';
 import { normalSurvival, tTwoSidedP } from '../../../numerics/special.js';
-import { ascendingOrder, ranksWithTies, sortedAscending } from '../../../numerics/numeric-order.js';
+import { ascendingOrder, ranksWithTies, sortedAscending, sortedAscendingSteps } from '../../../numerics/numeric-order.js';
+import { finishSteps } from '../shared/concurrency-utils.js';
 import { neumaierStep } from '../../../numerics/scores/column-moments.js';
+import { ExactRankSum } from './exact-rank-sum.js';
 
 // ============================================================================
 // Basic Statistical Functions
@@ -149,6 +151,9 @@ export function sampleMoments(values, pivot = 0) {
  */
 export const MAX_TABULATED_DISTINCT_VALUES = 4096;
 
+/** Values one step of a tabulation covers (`selectSortedSteps`). */
+const TABULATE_STEP = 16_384;
+
 /** Open-addressing slots: a power of two at most half full at the bound. */
 const DISTINCT_INDEX_SLOTS = 8192;
 const DISTINCT_INDEX_MASK = DISTINCT_INDEX_SLOTS - 1;
@@ -221,14 +226,15 @@ export class DistinctValueIndex {
   }
 
   /**
-   * Value numbers in ascending order of the values they stand for.
+   * Value numbers in ascending order of the values they stand for: the values
+   * sorted, then each looked up, for a sort of the numbers would call a
+   * comparator some ten times a value.
    * @returns {Uint16Array}
    */
   ascendingNumbers() {
+    const sorted = sortedAscending(this.values.subarray(0, this.size));
     const order = new Uint16Array(this.size);
-    for (let i = 0; i < order.length; i++) order[i] = i;
-    const values = this.values;
-    order.sort((left, right) => values[left] - values[right]);
+    for (let i = 0; i < order.length; i++) order[i] = this.numberOf(sorted[i]);
     return order;
   }
 }
@@ -260,17 +266,136 @@ function tabulateValueNumbers(values) {
  * does not read.
  *
  * @param {ArrayLike<number>} values
- * @returns {{index: DistinctValueIndex, counts: Float64Array}|null}
+ * @returns {import('../shared/concurrency-utils.js').Steps<{index: DistinctValueIndex, counts: Float64Array}|null>}
  */
-function tabulateValueCounts(values) {
+function* tabulateValueCountsSteps(values) {
   const index = new DistinctValueIndex();
   const counts = new Float64Array(MAX_TABULATED_DISTINCT_VALUES);
-  for (let i = 0; i < values.length; i++) {
-    const number = index.numberOf(values[i]);
-    if (number === -1) return null;
-    counts[number] += 1;
+  for (let from = 0; from < values.length; from += TABULATE_STEP) {
+    if (!countDistinct(values, index, counts, from, Math.min(values.length, from + TABULATE_STEP))) return null;
+    yield;
   }
   return { index, counts };
+}
+
+/** `values[from, to)` counted by their numbers; false at the first one past the tabulation bound. */
+function countDistinct(values, index, counts, from, to) {
+  for (let i = from; i < to; i++) {
+    const number = index.numberOf(values[i]);
+    if (number === -1) return false;
+    counts[number] += 1;
+  }
+  return true;
+}
+
+/** Buckets of `selectByBucketSteps`, at most: as many as 16 bits number. */
+const BUCKET_BITS = 16;
+
+/**
+ * A float32 number's bits as an integer in the numbers' order (-0 one below
+ * +0): a negative's grow as it falls, so all but its sign are turned about.
+ */
+const orderedBits = bits => (bits < 0 ? bits ^ 0x7fffffff : bits);
+
+/** `values[from, to)` as float32 numbers into `rounded`. */
+function roundInto(rounded, values, from, to) {
+  if (ArrayBuffer.isView(values)) rounded.set(/** @type {Float64Array} */ (values).subarray(from, to), from);
+  else for (let i = from; i < to; i++) rounded[i] = values[i];
+}
+
+/** The least and the greatest of `orderedBits` over `bits[from, to)` and `range`. */
+function widenRange(range, bits, from, to) {
+  let [least, greatest] = range;
+  for (let i = from; i < to; i++) {
+    const key = orderedBits(bits[i]);
+    if (key < least) least = key;
+    if (key > greatest) greatest = key;
+  }
+  range[0] = least;
+  range[1] = greatest;
+}
+
+/** The values whose float32 bits are `bits[from, to)`, counted by bucket: how far each is from the least, less its last `shift` bits. */
+function countBuckets(bits, least, shift, counts, from, to) {
+  for (let i = from; i < to; i++) counts[((orderedBits(bits[i]) - least) | 0) >>> shift]++;
+}
+
+/** Those of `values[from, to)` whose bucket has a place in `near` (`places[bucket]`, −1 for none), each at its bucket's next. */
+function gatherBuckets(values, bits, least, shift, places, near, from, to) {
+  for (let i = from; i < to; i++) {
+    const bucket = ((orderedBits(bits[i]) - least) | 0) >>> shift;
+    const place = places[bucket];
+    if (place === -1) continue;
+    near[place] = values[i];
+    places[bucket] = place + 1;
+  }
+}
+
+/**
+ * Values at given positions of the ascending order of `values`, with only
+ * the values near each position sorted: every value is counted in a bucket
+ * by the upper bits of its float32 number, and the value at a position is
+ * one of the bucket the counts reach there. Rounding to float32 only picks
+ * the bucket (it never turns two values about); what is sorted and given is
+ * the value as it stands.
+ *
+ * @param {ArrayLike<number>} values
+ * @param {ArrayLike<number>} positions
+ * @returns {import('../shared/concurrency-utils.js').Steps<number[]>}
+ */
+function* selectByBucketSteps(values, positions) {
+  const n = values.length;
+  let rounded = values;
+  if (!(rounded instanceof Float32Array)) {
+    rounded = new Float32Array(n);
+    for (let from = 0; from < n; from += TABULATE_STEP) {
+      roundInto(rounded, values, from, Math.min(n, from + TABULATE_STEP));
+      yield;
+    }
+  }
+  const bits = new Int32Array(rounded.buffer, rounded.byteOffset, n);
+  const range = Int32Array.of(0x7fffffff, -0x80000000);
+  for (let from = 0; from < n; from += TABULATE_STEP) {
+    widenRange(range, bits, from, Math.min(n, from + TABULATE_STEP));
+    yield;
+  }
+  const [least, greatest] = range;
+  const shift = Math.max(0, 32 - BUCKET_BITS - Math.clz32(greatest - least));
+  const counts = new Uint32Array(1 << BUCKET_BITS);
+  for (let from = 0; from < n; from += TABULATE_STEP) {
+    countBuckets(bits, least, shift, counts, from, Math.min(n, from + TABULATE_STEP));
+    yield;
+  }
+
+  // The bucket each position falls in, the values below it, and where its own are gathered.
+  const places = new Int32Array(1 << BUCKET_BITS).fill(-1);
+  const ascending = Array.from(positions, (_, i) => i).sort((a, b) => positions[a] - positions[b]);
+  const runs = [];
+  let gathered = 0;
+  for (let k = 0, bucket = 0, below = 0; k < ascending.length && bucket < counts.length;) {
+    const end = below + counts[bucket];
+    if (positions[ascending[k]] < end) {
+      const run = { below, start: gathered, size: counts[bucket], asked: [] };
+      while (k < ascending.length && positions[ascending[k]] < end) run.asked.push(ascending[k++]);
+      places[bucket] = gathered;
+      gathered += run.size;
+      runs.push(run);
+    }
+    below = end;
+    bucket++;
+  }
+  const near = new Float64Array(gathered);
+  for (let from = 0; from < n; from += TABULATE_STEP) {
+    gatherBuckets(values, bits, least, shift, places, near, from, Math.min(n, from + TABULATE_STEP));
+    yield;
+  }
+
+  const selected = new Array(positions.length);
+  for (const { below, start, size, asked } of runs) {
+    const sorted = yield* sortedAscendingSteps(near.subarray(start, start + size));
+    for (const i of asked) selected[i] = sorted[positions[i] - below];
+  }
+  return selected;
 }
 
 /**
@@ -278,9 +403,10 @@ function tabulateValueCounts(values) {
  *
  * This is what an order statistic — a minimum, a median, a quartile — needs: a
  * handful of positions. Values with few distinct numbers are read from a
- * counted tabulation, the others from a sorted copy (`sortedAscending`). Every
- * copy of a value is the same number, so reading position `p` from either
- * gives the same result.
+ * counted tabulation, the others from the sorted values around them
+ * (`selectByBucketSteps`).
+ * Every copy of a value is the same number, so reading position `p` from
+ * either gives the same result.
  *
  * `values` must already be free of non-finite entries; every caller filters
  * first. `positions` must be within `[0, values.length)`.
@@ -290,17 +416,23 @@ function tabulateValueCounts(values) {
  * @returns {number[]} One value per requested position, in the requested order
  */
 export function selectSorted(values, positions) {
+  return finishSteps(selectSortedSteps(values, positions));
+}
+
+/**
+ * `selectSorted` as steps, for a column on the page's thread.
+ *
+ * @param {ArrayLike<number>} values
+ * @param {ArrayLike<number>} positions
+ * @returns {import('../shared/concurrency-utils.js').Steps<number[]>}
+ */
+export function* selectSortedSteps(values, positions) {
   const requested = positions.length;
   const selected = new Array(requested);
   if (requested === 0) return selected;
 
-  const tabulated = tabulateValueCounts(values);
-  if (tabulated === null) {
-    // A sorted copy, read at the positions: the fastest way to them in every engine (37_decisions_analysis.md).
-    const sorted = sortedAscending(values);
-    for (let i = 0; i < requested; i++) selected[i] = sorted[positions[i]];
-    return selected;
-  }
+  const tabulated = yield* tabulateValueCountsSteps(values);
+  if (tabulated === null) return yield* selectByBucketSteps(values, positions);
 
   const { index, counts } = tabulated;
   const ascending = index.ascendingNumbers();
@@ -414,111 +546,30 @@ export function computeRanksWithTies(values) {
 // Statistical Tests
 // ============================================================================
 
-const exactMannWhitneyCache = new Map();
+/** R's rule for the exact rank-sum test of two samples: both hold fewer values than this. */
+const EXACT_RANK_SUM_BELOW = 50;
+
+/** The null distribution of an exact rank-sum test, one comparison at a time. */
+const exactNull = new ExactRankSum();
 
 /**
- * Build the exact null distribution for the smaller sample's U statistic.
- * The cache makes repeated comparisons with the same group sizes inexpensive.
- *
- * @param {number} nSmall
- * @param {number} nLarge
- * @returns {{cumulative: Float64Array, total: number}}
- */
-function getExactMannWhitneyDistribution(nSmall, nLarge) {
-  const key = `${nSmall}:${nLarge}`;
-  const cached = exactMannWhitneyCache.get(key);
-  if (cached) return cached;
-
-  const n = nSmall + nLarge;
-  const minRankSum = (nSmall * (nSmall + 1)) / 2;
-  const maxRankSum = (nSmall * (2 * n - nSmall + 1)) / 2;
-  const maxU = nSmall * nLarge;
-  const rankSumCounts = Array.from(
-    { length: nSmall + 1 },
-    () => new Float64Array(maxRankSum + 1)
-  );
-  rankSumCounts[0][0] = 1;
-
-  for (let rank = 1; rank <= n; rank++) {
-    for (let selected = Math.min(rank, nSmall); selected >= 1; selected--) {
-      for (let sum = maxRankSum; sum >= rank; sum--) {
-        rankSumCounts[selected][sum] += rankSumCounts[selected - 1][sum - rank];
-      }
-    }
-  }
-
-  const cumulative = new Float64Array(maxU + 1);
-  let running = 0;
-  for (let u = 0; u <= maxU; u++) {
-    running += rankSumCounts[nSmall][minRankSum + u];
-    cumulative[u] = running;
-  }
-
-  const distribution = { cumulative, total: running };
-  exactMannWhitneyCache.set(key, distribution);
-  return distribution;
-}
-
-/**
- * Calculate a two-sided Mann-Whitney p-value from a U statistic.
- *
- * Exact inference is used for small, untied inputs. Otherwise this applies the
- * tie-adjusted asymptotic variance and a continuity correction.
+ * The two-sided p-value of a Mann-Whitney U statistic by the normal with the
+ * ties' variance and a continuity correction, as R's `wilcox.test` gives it
+ * where a sample holds 50 values or more.
  *
  * @param {number} n1 - First sample size
  * @param {number} n2 - Second sample size
  * @param {number} statistic - U statistic (either tail)
- * @param {{tieTerm?: number, allowExact?: boolean}} [options]
- * @returns {{pValue: number, pValueMethod: 'exact'|'asymptotic'}}
- */
-export function mannWhitneyPValue(n1, n2, statistic, options = {}) {
-  const { tieTerm = 0, allowExact = true } = options;
-  const n = n1 + n2;
-  const hasTies = tieTerm > 0;
-  // Match R's long-standing automatic policy: exact only when both samples
-  // contain fewer than 50 finite values and there are no ties.
-  const canUseExact = allowExact && !hasTies && n1 < 50 && n2 < 50;
-
-  if (canUseExact) {
-    const nSmall = Math.min(n1, n2);
-    const nLarge = Math.max(n1, n2);
-    const maxU = nSmall * nLarge;
-    const observedU = Math.max(0, Math.min(maxU, Math.round(statistic)));
-    const lowerU = Math.min(observedU, maxU - observedU);
-    const { cumulative, total } = getExactMannWhitneyDistribution(nSmall, nLarge);
-    const pValue = Math.min(1, (2 * cumulative[lowerU]) / total);
-    return { pValue, pValueMethod: 'exact' };
-  }
-
-  const mu = (n1 * n2) / 2;
-  const tieAdjustment = n > 1 ? tieTerm / (n * (n - 1)) : 0;
-  const variance = (n1 * n2 / 12) * (n + 1 - tieAdjustment);
-  if (!(variance > 0)) {
-    if (statistic === mu) {
-      return { pValue: 1, pValueMethod: 'asymptotic' };
-    }
-    throw new RangeError(
-      'Mann-Whitney variance is zero for a non-null statistic'
-    );
-  }
-
-  const z = Math.max(0, (Math.abs(statistic - mu) - 0.5) / Math.sqrt(variance));
-  const pValue = Math.min(1, Math.max(0, 2 * normalSurvival(z)));
-  return { pValue, pValueMethod: 'asymptotic' };
-}
-
-/**
- * The two-sided normal probability of a rank-sum z score, `2Φ(−|z|)`, with no
- * continuity correction: scanpy's `rank_genes_groups` Wilcoxon p-value. Its
- * z is tie-corrected or not as `tie_correct` was (`operations/gene-statistics.js`
- * computes both). {@link mannWhitneyPValue} stays the default convention.
- *
- * @param {number} z
+ * @param {number} tieTerm - Σ(t³ − t) over the tie blocks of both
  * @returns {number}
  */
-export function mannWhitneyPValueScanpy(z) {
-  if (Number.isNaN(z)) return NaN;
-  return Math.min(1, 2 * normalSurvival(Math.abs(z)));
+function mannWhitneyNormalPValue(n1, n2, statistic, tieTerm) {
+  const n = n1 + n2;
+  const variance = (n1 * n2 / 12) * (n + 1 - tieTerm / (n * (n - 1)));
+  // Every value tied: the statistic is its mean, whatever the groups.
+  if (!(variance > 0)) return 1;
+  const z = Math.max(0, (Math.abs(statistic - (n1 * n2) / 2) - 0.5) / Math.sqrt(variance));
+  return Math.min(1, Math.max(0, 2 * normalSurvival(z)));
 }
 
 /**
@@ -529,9 +580,13 @@ export function mannWhitneyPValueScanpy(z) {
  * avgRank` replaces `countA` repeated additions of `avgRank`; both are exact in
  * IEEE-754 doubles because rank blocks are integers or exact halves and the
  * products and sums stay far below 2^53 for any dataset that fits in memory.
+ * For an exact p-value the blocks go on to the null distribution (`exact`,
+ * begun by the caller).
  */
 export class TwoSampleRankSum {
-  constructor() {
+  /** @param {ExactRankSum|null} exact */
+  constructor(exact) {
+    this.exact = exact;
     this.rankSumA = 0;
     this.tieTerm = 0;
     this.ranked = 0;
@@ -543,6 +598,7 @@ export class TwoSampleRankSum {
    */
   addBlock(countA, countB) {
     const tieCount = countA + countB;
+    if (this.exact !== null) this.exact.addBlock(tieCount);
     if (tieCount > 1) {
       this.tieTerm += tieCount * tieCount * tieCount - tieCount;
     }
@@ -630,7 +686,10 @@ function mergeTwoSampleBlocks(group1, group2, sums) {
 
 /**
  * Mann-Whitney U test (Wilcoxon rank-sum test).
- * Non-parametric test for comparing two independent samples.
+ * Non-parametric test for comparing two independent samples. As R 4.6's
+ * `wilcox.test`: exact, ties or not, where both samples hold fewer than 50
+ * values, else the normal with the ties' variance and a continuity
+ * correction.
  *
  * @param {ArrayLike<number>} group1 - First group of values
  * @param {ArrayLike<number>} group2 - Second group of values
@@ -654,20 +713,24 @@ export function mannWhitneyU(group1, group2) {
   // ascending value order — exactly the blocks an index sort of the pooled
   // sample produces, so the ranks, the rank sum and the tie term are the same
   // numbers.
-  const sums = new TwoSampleRankSum();
+  const exact = n1 < EXACT_RANK_SUM_BELOW && n2 < EXACT_RANK_SUM_BELOW ? exactNull : null;
+  exact?.begin();
+  const sums = new TwoSampleRankSum(exact);
   if (!tabulateTwoSampleBlocks(group1, group2, sums)) {
     mergeTwoSampleBlocks(group1, group2, sums);
   }
   const R1 = sums.rankSumA;
-  const tieTerm = sums.tieTerm;
-
   const U1 = R1 - (n1 * (n1 + 1)) / 2;
   const U2 = n1 * n2 - U1;
   const U = Math.min(U1, U2);
 
-  const { pValue, pValueMethod } = mannWhitneyPValue(n1, n2, U, { tieTerm });
-
-  return { statistic: U, pValue, pValueMethod, u1: U1, u2: U2 };
+  return {
+    statistic: U,
+    pValue: exact === null ? mannWhitneyNormalPValue(n1, n2, U, sums.tieTerm) : exact.test(n1, R1).pValue,
+    pValueMethod: exact === null ? 'asymptotic' : 'exact',
+    u1: U1,
+    u2: U2
+  };
 }
 
 /**

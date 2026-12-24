@@ -3,16 +3,17 @@
  * opening, one at a time, each with its caption, for a talk or a class. A
  * camera step is flown to through the camera path's interpolation (the two
  * cameras are its keyframes); every other step is applied at once and held
- * for its caption (the step's first note is its second line, and a group's
- * name titles its first step as a chapter). Pause holds the step on screen;
- * Previous and Next step by hand; Stop (or Escape) returns to the step that
- * was shown before. Each step is shown by the history's own move
+ * for its caption and the reading of its note (the step's first, its second
+ * line; a group's name titles its first step as a chapter). Pause holds the
+ * step on screen; Previous and Next (or the arrow and Page keys, which a
+ * presenter's clicker sends) step by hand; Stop (or Escape) returns to the
+ * step that was shown before. Each step is shown by the history's own move
  * (`history.jump`). An agent, a notebook and a replay start and stop it as
  * the panel's Tour button and Stop do (`history.tour.start`,
  * `history.tour.stop`, provided by `index.js`).
  * Under reduced motion nothing flies: each step is shown at once and held.
  * Anyone else changing what is shown while it plays (the person's step, an
- * agent's move, another tracker or a load, an edit that removed steps) ends
+ * agent's move, another history or a load, an edit that removed steps) ends
  * the tour where they are, without returning: its next jump would move away
  * from what they just did. A note, a bookmark or a rename
  * changes nothing shown and the tour plays on.
@@ -25,17 +26,31 @@
 
 import { tourPlan } from './model.js';
 import { STATE_ICONS, reportHistoryFailure } from './shared.js';
+import { returnFocus } from '../../core/kept-focus.js';
 import { pathTo } from './history-source.js';
 import { prefersReducedMotion } from '../../../../utils/reduced-motion.js';
-import { isPageEscape } from '../../../../utils/key-ownership.js';
+import { isPageEscape, isPageKey } from '../../../../utils/key-ownership.js';
 import { createCameraPathPlan, interpolatePlannedCameraState } from '../cinematic-camera/interpolation-engine.js';
 import { runBeforeNextFrame } from '../../../../rendering/frame-phases.js';
 import { onAbort } from '../../../../utils/abort.js';
 import { StyleManager } from '../../../../utils/style-manager.js';
+import { renderInlineMarkdown } from '../../../agent/chat/markdown.js';
 
 const FLY_OPTIONS = Object.freeze({
   autoPaceSpeed: 1, easing: 'ease-in-out', loop: false, positionMethod: 'linear', rotationMethod: 'slerp',
 });
+
+/** The keys that step a playing tour, and which way. */
+const STEP_KEYS = Object.freeze({ ArrowRight: 1, PageDown: 1, ArrowLeft: -1, PageUp: -1 });
+
+/**
+ * The way a key press steps the tour, or 0: a plain press that is the page's
+ * (`isPageKey`) and that no slider or radio button in focus moves by.
+ */
+function stepOfKey(event) {
+  const plain = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+  return plain && isPageKey(event) && event.target?.tagName !== 'INPUT' ? STEP_KEYS[event.key] ?? 0 : 0;
+}
 
 /** Two camera states as the keyframes of one flight (`keyframe-store.js` schema). */
 function flightPlan(from, to, seconds) {
@@ -49,7 +64,7 @@ function flightPlan(from, to, seconds) {
 /**
  * @param {object} options
  * @param {Document} options.ownerDocument
- * @param {() => import('./history-source.js').TrackerView|null} options.view - the tracker shown
+ * @param {() => import('./history-source.js').HistoryView|null} options.view - the history shown
  * @param {(stepId: string) => Promise<unknown>} options.jump - `history.jump`
  * @param {{getCameraState: () => object, setCameraState: (state: object) => void}|null} options.camera
  * @param {(playing: boolean) => void} [options.onChange]
@@ -57,7 +72,7 @@ function flightPlan(from, to, seconds) {
  *   step kept it, while camera moves are not recorded (a jump then leaves the camera; the tour, asked
  *   for, still shows each step's view); null while they are recorded
  * @param {(listener: (event: {kind: string, head?: string}) => void) => (() => void)} [options.subscribe] - the
- *   history's events (`history.subscribe`): one that leaves another step or tracker shown than the
+ *   history's events (`history.subscribe`): one that leaves another step or history shown than the
  *   tour's own jump, or an edit that removed steps, ends it
  */
 export function createTour({ ownerDocument, view, jump, camera, onChange = () => {}, recordedCamera = () => null, subscribe = () => () => {} }) {
@@ -162,11 +177,11 @@ export function createTour({ ownerDocument, view, jump, camera, onChange = () =>
   }
 
   /**
-   * Play the tour of the tracker shown; resolves when it ends. `onStart`
+   * Play the tour of the history shown; resolves when it ends. `onStart`
    * hears it begin (what it shows), before its first step is shown: the
    * history action `history.tour.start` answers then.
    *
-   * @typedef {{onStart?: (started: {tracker: {id: string, name: string}, branch: {id: string, name: string},
+   * @typedef {{onStart?: (started: {history: {id: string, name: string}, branch: {id: string, name: string},
    *   steps: number, returnsTo: string}) => void}} TourPlayOptions
    * @param {TourPlayOptions} [options]
    */
@@ -182,18 +197,20 @@ export function createTour({ ownerDocument, view, jump, camera, onChange = () =>
 
   /** @param {TourPlayOptions} [options] */
   async function playTour({ onStart = () => {} } = {}) {
-    const tracker = view();
-    if (tracker === null || session !== null) return;
-    const steps = pathTo(tracker, tracker.headId);
-    const plan = tourPlan(steps, { reducedMotion: prefersReducedMotion(), groupName: id => tracker.group(id)?.name ?? null });
+    const history = view();
+    if (history === null || session !== null) return;
+    const steps = pathTo(history, history.headId);
+    // The button it was started with: its bar hangs on the page, so the keyboard goes back there with the bar.
+    const opener = ownerDocument.activeElement;
+    const plan = tourPlan(steps, { reducedMotion: prefersReducedMotion(), groupName: id => history.group(id)?.name ?? null });
     const ui = buildBar();
     const controller = new AbortController();
     session = {
-      tracker: tracker.id, returnTo: tracker.headId, plan, index: 0, paused: false, skip: false,
+      history: history.id, returnTo: history.headId, opener, plan, index: 0, paused: false, skip: false,
       controller, ui, target: null,
       // The step the tour shows (or is showing: its own jump), and whether someone else changed
       // what is shown meanwhile (the tour then ends where they are).
-      at: tracker.headId, jumpingTo: null, interrupted: false,
+      at: history.headId, jumpingTo: null, interrupted: false,
       // Where the camera was: put back at the end when the tour moved it outside the history.
       cameraAtStart: camera === null ? null : camera.getCameraState(),
     };
@@ -209,7 +226,9 @@ export function createTour({ ownerDocument, view, jump, camera, onChange = () =>
     }, { signal: controller.signal });
     // A plain Escape that is the page's stops it; a dialog, a field and a modified Escape keep theirs.
     ownerDocument.addEventListener('keydown', event => {
+      const way = stepOfKey(event);
       if (isPageEscape(event)) { event.preventDefault(); stop(); }
+      else if (way !== 0) { event.preventDefault(); seek(way); }
     }, { signal: controller.signal });
     ui.pause.focus({ preventScroll: true });
     const own = session;
@@ -220,7 +239,7 @@ export function createTour({ ownerDocument, view, jump, camera, onChange = () =>
       // one it goes to: an event meanwhile that moves nothing (a chat kept with the history as an
       // agent's turn ends, a note) left it playing only once the head had moved.
       const ownStep = shown !== null && (shown.headId === own.at || (own.jumpingTo !== null && shown.headId === own.jumpingTo));
-      const elsewhere = shown === null || shown.id !== own.tracker || !ownStep;
+      const elsewhere = shown === null || shown.id !== own.history || !ownStep;
       const removed = event.kind === 'edited' && (event.removed?.length ?? 0) > 0;
       if (!elsewhere && !removed) return;
       own.interrupted = true;
@@ -236,12 +255,12 @@ export function createTour({ ownerDocument, view, jump, camera, onChange = () =>
         own.jumpingTo = null;
       }
     };
-    const branch = tracker.branch(tracker.activeBranch);
+    const branch = history.branch(history.activeBranch);
     onStart({
-      tracker: { id: tracker.id, name: tracker.name },
-      branch: { id: tracker.activeBranch, name: branch?.name ?? tracker.activeBranch },
+      history: { id: history.id, name: history.name },
+      branch: { id: history.activeBranch, name: branch?.name ?? history.activeBranch },
       steps: plan.length - 1,
-      returnsTo: tracker.headId,
+      returnsTo: history.headId,
     });
 
     try {
@@ -253,7 +272,8 @@ export function createTour({ ownerDocument, view, jump, camera, onChange = () =>
         ui.chapter.textContent = item.chapter ?? '';
         ui.chapter.hidden = item.chapter === null;
         ui.words.textContent = item.number === 0 ? `${item.caption}: the start of the tour` : item.caption;
-        ui.note.textContent = item.note ?? '';
+        ui.note.textContent = '';
+        if (item.note !== null) ui.note.append(renderInlineMarkdown(ownerDocument, item.note));
         ui.note.hidden = item.note === null;
         ui.by.hidden = item.by === null;
         ui.by.textContent = item.by ?? '';
@@ -301,10 +321,12 @@ export function createTour({ ownerDocument, view, jump, camera, onChange = () =>
     session.ui.pause.innerHTML = session.paused ? STATE_ICONS.play : STATE_ICONS.pause;
   }
 
+  /** Step by hand from the step shown, or from the one already asked for while a step is loading. */
   function seek(delta) {
     if (session === null) return;
-    const target = Math.max(0, Math.min(session.plan.length - 1, session.index + delta));
-    if (target === session.index) return;
+    const from = session.target ?? session.index;
+    const target = Math.max(0, Math.min(session.plan.length - 1, from + delta));
+    if (target === from) return;
     session.target = target;
     session.skip = true;
   }
@@ -320,20 +342,28 @@ export function createTour({ ownerDocument, view, jump, camera, onChange = () =>
 
   async function end() {
     if (session === null) return;
-    const { tracker, returnTo, ui, controller, cameraAtStart, interrupted } = session;
+    const { history, returnTo, opener, ui, controller, cameraAtStart, interrupted } = session;
     session = null;
     controller.abort();
+    // On the page itself: on Pause, which the tour's last step turned off.
+    const held = ui.bar.contains(ownerDocument.activeElement) || ownerDocument.activeElement === ownerDocument.body;
+    // The buttons over the history are on again only once it is told that the tour has ended. Who went elsewhere
+    // while the way back loaded stays there.
+    const handBack = () => {
+      onChange(false);
+      if (held && opener.isConnected && ownerDocument.activeElement === ownerDocument.body) returnFocus(opener);
+    };
     ui.bar.remove();
     ownerDocument.body.classList.remove('history-touring');
     try {
       // Someone else changed the history while it played: they moved on, and it ends where they are.
       if (interrupted) {
-        onChange(false);
+        handBack();
         return;
       }
       // Back where the person was, unless they acted meanwhile (a new step is theirs to keep).
       const shown = view();
-      if (shown !== null && shown.id === tracker && shown.step(returnTo) !== undefined && shown.headId !== returnTo
+      if (shown !== null && shown.id === history && shown.step(returnTo) !== undefined && shown.headId !== returnTo
         && pathTo(shown, returnTo).some(step => step.id === shown.headId)) {
         await jump(returnTo);
       }
@@ -344,7 +374,7 @@ export function createTour({ ownerDocument, view, jump, camera, onChange = () =>
     } catch (error) {
       reportHistoryFailure('Returning from the tour', error);
     }
-    onChange(false);
+    handBack();
   }
 
   return {

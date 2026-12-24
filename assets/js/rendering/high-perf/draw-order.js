@@ -1,12 +1,28 @@
 /**
- * The draw order of a spatial tree, as pure functions of the positions and
- * the tree, so it is computed the same way on the main thread
- * (`SpatialIndex`) and off it (`spatial-tree-worker.js`).
+ * The order the GPU stores and draws a geometry's points in, as pure
+ * functions of the positions and the tree, so it is computed the same way on
+ * the main thread and off it (`spatial-tree-worker.js`).
  *
- * The order the GPU stores and draws a geometry's points in is: band (a run
- * of consecutive priority ranks, `drawBands`), then draw unit (a tree leaf,
- * or a coarse node in 1D/2D), then ascending source id. A reduced LOD level
- * is a prefix of it; a run of units is one range per band.
+ * It is: band (a run of consecutive priority ranks, `drawBands`), then draw
+ * unit (an area of a 1D or 2D map, a tree leaf in 3D), then priority rank. A
+ * reduced LOD level is a prefix of it; a run of units is one range per band.
+ *
+ * ## Which cell lies over another
+ *
+ * A 1D or 2D map is drawn without depth, so of two cells at one place the
+ * later one is seen. Their priority decides (`data/cell-priority.js`), never
+ * their rows: of two samples joined in one file each is seen at half of the
+ * places both cover, whichever is stored last. The order is made of the
+ * open cells, their positions and their priority alone (`mapDrawOrder`):
+ * no tree, no level of detail and no filter has a part in it, so one map is
+ * one picture. Where two areas meet, the later area's cells lie over the
+ * earlier one's in each band; that too knows nothing of samples.
+ *
+ * In 3D the depth decides, and the order between cells at one depth. The
+ * leaves need the tree, which a 3D view may draw long before or without, so
+ * until its tree is there it is drawn in band and rank alone, as a map of one
+ * area (`hasMapOrder`). Cells at one place are in one leaf, so the same one of
+ * them is seen before the tree and after.
  *
  * ## Levels of detail: fixed counts in priority order
  *
@@ -42,12 +58,16 @@
  */
 
 import { formatCountOf } from '../../utils/format-units.js';
-import { buildPriorityOrder } from '../../data/cell-priority.js';
+import { allocateTypedArray } from '../../utils/large-arrays.js';
+import { cellRankOf, cellsByPriority } from '../../data/cell-priority.js';
+import { treeBounds } from './spatial-tree.js';
 import { LOD_FULL_DETAIL_ADMISSION_LEVEL } from './renderer-contracts.js';
+import { NO_DEPTH_MAX_DIMENSION } from '../shaders/high-perf-shaders.js';
+import { ContractError } from '../../utils/errors.js';
 
 /**
- * Depth of the draw units the stored point order is grouped by, per
- * dimension level (see `numberDrawUnits` and `buildDrawOrder`).
+ * How often a map drawn without depth is halved on each of its axes, by
+ * dimension level (1, 2), into the areas that are its draw units.
  *
  * In 3D the units are the tree's leaves: neighboring points stored next to
  * each other are drawn next to each other, which with the depth test makes a
@@ -57,81 +77,350 @@ import { LOD_FULL_DETAIL_ADMISSION_LEVEL } from './renderer-contracts.js';
  * A 1D or 2D view draws without depth and blends every point, and there
  * leaf order is the slowest order there is: with multisampling, points drawn
  * back to back over the same pixels serialize their blends (measured:
- * 28_decisions_rendering_layers.md). So 1D and 2D group points only into 64
- * coarse units (a quadtree at depth 3, a binary tree at depth 6) and keep
- * source order inside each, while frustum culling still draws whole unit
- * ranges; a 2D store adopts that order whenever its tree exists, as a 3D
- * store does.
+ * 28_decisions_rendering_layers.md). One order for the whole map would let
+ * no cell off screen be skipped, and costs a near view up to twice as much.
+ * So 1D and 2D group points into `DRAW_AREAS` areas, the halves of the map's
+ * box halved again on each axis (a quadtree at depth 3, a binary tree at
+ * depth 6), and frustum culling draws whole areas.
  */
-const DRAW_UNIT_DEPTH_BY_DIMENSION = Object.freeze([0, 6, 3, Infinity]);
+const AREA_DEPTH = Object.freeze({ 1: 6, 2: 3 });
+
+/** Areas of a 1D or 2D map: `2 ** (dimension * depth)`, the same in both. */
+export const DRAW_AREAS = 64;
+
+/** The draw units of positions ordered without a tree: a flat map's areas, or a 3D embedding whole. */
+const mapUnitsOf = dimensionLevel => (drawsByAreas(dimensionLevel) ? DRAW_AREAS : 1);
+
+/** Whether a map of this dimension is drawn without depth, in the order of its areas (`mapDrawOrder`), not by its tree's leaves. */
+export function drawsByAreas(dimensionLevel) {
+  return dimensionLevel <= NO_DEPTH_MAX_DIMENSION;
+}
 
 /**
- * Number the tree's draw units in traversal (child) order and give every
- * node down to them the half-open range of unit ordinals under it,
- * `[leafStart, leafEnd)`. A subtree is therefore one contiguous run of
- * units, which lets frustum culling emit unit runs without visiting the
- * units of a subtree that is wholly inside. A draw unit is a node at
- * `DRAW_UNIT_DEPTH_BY_DIMENSION[dimension]`, or a leaf above that depth;
- * nodes below a unit are not numbered, and the unit is marked `drawUnit`.
+ * Whether positions are put in an order that needs no tree (`mapDrawOrder`):
+ * a flat map's always, its only one; a 3D embedding's until its tree is there,
+ * unless its cells are open by rank and so in that order as they are.
+ *
+ * @param {number} dimensionLevel
+ * @param {Readonly<{seed: number|null}>} priority - The cells' (`data/cell-priority.js`)
+ */
+export function hasMapOrder(dimensionLevel, priority) {
+  return drawsByAreas(dimensionLevel) || priority.seed !== null;
+}
+
+/**
+ * Give every node of a 1D or 2D tree down to the areas the half-open range
+ * of areas under it, `[leafStart, leafEnd)`, and mark as `drawUnit` each node
+ * at an area's depth and each leaf above it (which holds several). The areas
+ * are numbered as the tree is split (`areaOf`), so a subtree is one
+ * contiguous run of them whatever cells it holds.
  *
  * @param {object} root - The tree's root node; its nodes are annotated.
  * @param {number} dimensionLevel
- * @returns {object[]} The units, by ordinal.
  */
-function numberDrawUnits(root, dimensionLevel) {
-  const unitDepth = DRAW_UNIT_DEPTH_BY_DIMENSION[dimensionLevel];
-  const units = [];
-  const visit = (node, depth) => {
-    node.leafStart = units.length;
-    if (node.indices !== null || node.children === null || depth >= unitDepth) {
-      if (node.indices !== null && !(node.indices instanceof Uint32Array)) {
-        throw new TypeError('Spatial tree leaf membership must be an exact Uint32Array.');
-      }
-      node.drawUnit = true;
-      units.push(node);
-    } else if (node.children) {
-      node.drawUnit = false;
-      for (const child of node.children) {
-        if (child) visit(child, depth + 1);
+export function numberDrawAreas(root, dimensionLevel) {
+  const visit = (node, first, count) => {
+    node.leafStart = first;
+    node.leafEnd = first + count;
+    node.drawUnit = node.children === null || count === 1;
+    if (node.drawUnit) return;
+    const each = count >>> dimensionLevel;
+    node.children.forEach((child, slot) => { if (child !== null) visit(child, first + slot * each, each); });
+  };
+  visit(root, 0, DRAW_AREAS);
+}
+
+/**
+ * The areas of a 1D or 2D map as a function of a cell: `DRAW_AREAS` for a
+ * cell the map does not place (NaN positions). The box is halved where the
+ * tree over the map halves it (`buildSpatialTree`), by the same sums, so a
+ * cell is in the area its tree node numbers. A 3D embedding is one unit
+ * (`mapUnitsOf`).
+ *
+ * @param {Float32Array} positions
+ * @param {1|2|3} dimensionLevel
+ * @param {{minX: number, maxX: number, minY: number, maxY: number}} bounds - `treeBounds`
+ * @returns {(cell: number) => number}
+ */
+function areaOf(positions, dimensionLevel, bounds) {
+  if (!drawsByAreas(dimensionLevel)) return cell => (Number.isNaN(positions[cell * dimensionLevel]) ? 1 : 0);
+  const depth = AREA_DEPTH[dimensionLevel];
+  // The middles of the halves in turn: `[1]` the box's, `[2 * i]` and `[2 * i + 1]` those of the halves of `i`.
+  const middles = (low, high) => {
+    const out = new Float64Array(1 << depth);
+    const halve = (at, from, to) => {
+      if (at >= out.length) return;
+      const middle = (from + to) * 0.5;
+      out[at] = middle;
+      halve(2 * at, from, middle);
+      halve(2 * at + 1, middle, to);
+    };
+    halve(1, low, high);
+    return out;
+  };
+  const alongX = middles(bounds.minX, bounds.maxX);
+  if (dimensionLevel === 1) {
+    return cell => {
+      const x = positions[cell];
+      if (x !== x) return DRAW_AREAS;
+      let at = 1;
+      for (let level = 0; level < 6; level++) at = 2 * at + (x >= alongX[at] ? 1 : 0);
+      return at - DRAW_AREAS;
+    };
+  }
+  const alongY = middles(bounds.minY, bounds.maxY);
+  // An area's number by its place along each axis: at each halving the upper half in x adds 1, in y 2.
+  const place = value => ((value & 4) << 2) | ((value & 2) << 1) | (value & 1);
+  const ofX = Uint8Array.from({ length: 8 }, (_, value) => place(value));
+  const ofY = Uint8Array.from({ length: 8 }, (_, value) => place(value) << 1);
+  return cell => {
+    const x = positions[cell * 2];
+    if (x !== x) return DRAW_AREAS;
+    const y = positions[cell * 2 + 1];
+    let atX = x >= alongX[1] ? 3 : 2;
+    atX = 2 * atX + (x >= alongX[atX] ? 1 : 0);
+    atX = 2 * atX + (x >= alongX[atX] ? 1 : 0);
+    let atY = y >= alongY[1] ? 3 : 2;
+    atY = 2 * atY + (y >= alongY[atY] ? 1 : 0);
+    atY = 2 * atY + (y >= alongY[atY] ? 1 : 0);
+    return ofX[atX - 8] | ofY[atY - 8];
+  };
+}
+
+/**
+ * A draw order.
+ *
+ * @typedef {Readonly<{
+ *   indices: Uint32Array, bandCount: number, bandEnds: Uint32Array, levelBands: Uint8Array, admissionLevels: Uint8Array|null,
+ *   leafCount: number, leafOffsets: Uint32Array, pointCount: number, ranked: boolean, bounds?: object,
+ * }>} DrawOrder
+ *
+ * `indices[slot]` is the cell of each slot. Band `b` holds the cells of
+ * priority ranks `[bandEnds[b - 1], bandEnds[b])` (`drawBands`), so a reduced
+ * level is one prefix, up to the end of band `levelBands[level]`.
+ * `leafOffsets[band * (leafCount + 1) + unit]` is where a draw unit's cells
+ * in a band start; they end where the next unit's start, so in each band a
+ * run of consecutive units is one contiguous range, and frustum culling draws
+ * whole ranges instead of rewriting per-point indices. A cell the embedding
+ * does not place (NaN positions) is in no unit: each band ends with its own,
+ * after its last unit (`leafOffsets[band * (leafCount + 1) + leafCount]`), so
+ * a culled draw never reaches them, and a prefix draw has them hidden by
+ * their visibility.
+ *
+ * `ranked`: the cells are open in priority order, so band `b` holds the open
+ * positions `[bandEnds[b - 1], bandEnds[b])`. Else `admissionLevels` holds
+ * the first reduced level that admits each cell (`LodMembership`), made here
+ * so that the page need not read every cell for it.
+ */
+
+/**
+ * Deal the cells to their slots: band, then draw unit, then priority rank.
+ *
+ * Within a band the cells are taken in priority order and each goes to the
+ * end of its unit's run, so a run is in priority order with nothing sorted.
+ * The units are read by cell, one small number each: the positions, eight
+ * bytes a cell and more, are read in their own sequence before.
+ *
+ * @param {Uint8Array|Uint32Array} unitOf - Each cell's unit; `unitCount` for a cell in none.
+ * @param {number} unitCount
+ * @param {Readonly<{seed: number|null, originals: Uint32Array|null}>} priority
+ * @param {Uint32Array|null} byPriority - The cells in it (`cellsByPriority`).
+ * @returns {DrawOrder}
+ */
+function dealToUnits(unitOf, unitCount, priority, byPriority) {
+  const n = unitOf.length;
+  const { bandEnds, levelBands } = drawBands(n);
+  const bandCount = bandEnds.length;
+  const stride = unitCount + 1;
+  const leafOffsets = new Uint32Array(bandCount * stride);
+  // Where the next cell of each unit of a band goes, the cells in none last.
+  const next = new Uint32Array(stride + 1);
+  const indices = allocateTypedArray(Uint32Array, n, 'Draw order');
+  const admissionLevels = priority.seed === null ? null : allocateTypedArray(Uint8Array, n, 'Level-of-detail admission');
+  for (let band = 0, start = 0, level = 0; band < bandCount; start = bandEnds[band++]) {
+    const end = bandEnds[band];
+    next.fill(0);
+    if (byPriority === null) for (let rank = start; rank < end; rank++) next[unitOf[rank] + 1]++;
+    else for (let rank = start; rank < end; rank++) next[unitOf[byPriority[rank]] + 1]++;
+    next[0] = start;
+    for (let unit = 1; unit <= stride; unit++) next[unit] += next[unit - 1];
+    leafOffsets.set(next.subarray(0, stride), band * stride);
+    if (byPriority === null) {
+      for (let cell = start; cell < end; cell++) indices[next[unitOf[cell]]++] = cell;
+    } else {
+      while (levelBands[level] < band) level++;
+      const admitted = level === levelBands.length - 1 ? LOD_FULL_DETAIL_ADMISSION_LEVEL : level;
+      for (let rank = start; rank < end; rank++) {
+        const cell = byPriority[rank];
+        indices[next[unitOf[cell]]++] = cell;
+        admissionLevels[cell] = admitted;
       }
     }
-    node.leafEnd = units.length;
-  };
-  visit(root, 0);
-  return units;
+  }
+  return { indices, bandCount, bandEnds, levelBands, admissionLevels, leafCount: unitCount, leafOffsets, pointCount: n, ranked: priority.seed === null };
 }
 
 /**
- * Whether a tree's leaf ids can be read from its draw order: its draw units
- * are its leaves (3D, `DRAW_UNIT_DEPTH_BY_DIMENSION`), so leaf `u`'s cells
- * are, in every band `b`, the order's slots `[leafOffsets[b * (leafCount +
- * 1) + u], leafOffsets[b * (leafCount + 1) + u + 1])`. A 1D or 2D unit is a
- * coarse node whose cells keep source order, so its leaves keep their ids.
+ * The draw order made without a tree (`hasMapOrder`): band, then area, then
+ * priority rank (see the module comment). A tree over a flat map numbers its
+ * nodes by the same areas (`numberDrawAreas`) and culls with this order; a 3D
+ * embedding's tree brings its own.
  *
- * @param {number} dimensionLevel
- * @returns {boolean}
+ * @param {Float32Array} positions
+ * @param {1|2|3} dimensionLevel
+ * @param {Readonly<{seed: number|null, originals: Uint32Array|null}>} priority - The cells' (`data/cell-priority.js`)
+ * @param {Uint32Array|null} [byPriority] - The cells in it, where the caller has them.
+ * @returns {DrawOrder} With `bounds`, the map's box its areas halve.
  */
-export function leafIdsFollowDrawOrder(dimensionLevel) {
-  return DRAW_UNIT_DEPTH_BY_DIMENSION[dimensionLevel] === Infinity;
+export function mapDrawOrder(positions, dimensionLevel, priority, byPriority = cellsByPriority(positions.length / dimensionLevel, priority)) {
+  const bounds = treeBounds(positions, dimensionLevel);
+  const area = areaOf(positions, dimensionLevel, bounds);
+  const areas = allocateTypedArray(Uint8Array, positions.length / dimensionLevel, 'Draw areas');
+  for (let cell = 0; cell < areas.length; cell++) areas[cell] = area(cell);
+  return { ...dealToUnits(areas, mapUnitsOf(dimensionLevel), priority, byPriority), bounds };
 }
 
 /**
- * Let go of a tree's leaf ids where its draw order holds them
- * (`leafIdsFollowDrawOrder`): 4 bytes a cell, as many as the order's own
- * indices. Call it once the order is computed (`buildDrawOrder` numbers the
- * leaves from their ids); `forEachLeafRun` reads them from the order after.
+ * The slot of one cell in one band of a draw order, -1 where the band does
+ * not hold it: its unit's run of the band is in rank order.
+ *
+ * @param {DrawOrder} order
+ * @param {number} band
+ * @param {number} unit - The cell's
+ * @param {(cell: number) => number} rankOf - Of the priority the order was made by (`cellRankOf`)
+ * @param {number} cell
+ * @returns {number}
+ */
+function slotInBand({ indices, leafCount, leafOffsets }, band, unit, rankOf, cell) {
+  const at = band * (leafCount + 1) + unit;
+  const rank = rankOf(cell);
+  let low = leafOffsets[at];
+  let high = leafOffsets[at + 1] - 1;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (rankOf(indices[middle]) < rank) low = middle + 1;
+    else high = middle;
+  }
+  return low === high && indices[low] === cell ? low : -1;
+}
+
+/** The draw unit of a placed cell in an order: its leaf of the tree it was made of (`root`), else its area. */
+function unitOfCell(order, positions, dimensionLevel, root) {
+  return root === null ? areaOf(positions, dimensionLevel, order.bounds) : leafOf(root, positions);
+}
+
+/**
+ * Of some cells, the one a draw order puts last: of cells under one place
+ * that is the dot on top, on a map drawn without depth and in 3D among those
+ * at one depth. Each cell is looked up in its own unit's run of a band, from
+ * the last band down, so nothing is held per cell and most cells are found in
+ * the first bands tried, which hold the most.
+ *
+ * @param {DrawOrder} order - Of `positions`
+ * @param {Float32Array} positions
+ * @param {1|2|3} dimensionLevel
+ * @param {Readonly<{seed: number|null, originals: Uint32Array|null}>} priority - The one the order was made by
+ * @param {object|null} root - The tree the order was made of; null for one made without (`mapDrawOrder`).
+ * @param {ArrayLike<number>} cells - Cells the embedding places, at least one.
+ * @returns {number} The cell.
+ */
+export function lastDrawnOf(order, positions, dimensionLevel, priority, root, cells) {
+  const units = Uint32Array.from(cells, unitOfCell(order, positions, dimensionLevel, root));
+  const rankOf = cellRankOf(priority);
+  for (let band = order.bandCount - 1; band >= 0; band--) {
+    let last = -1;
+    for (let k = 0; k < cells.length; k++) last = Math.max(last, slotInBand(order, band, units[k], rankOf, cells[k]));
+    if (last !== -1) return order.indices[last];
+  }
+  throw Object.assign(new RangeError('No draw unit holds the cells asked for.'), { code: 'draw-order-cell' });
+}
+
+/**
+ * The slot of a cell in a draw order, as a function of the cell, found as
+ * `lastDrawnOf` finds its cells: a sample of a view is put in the view's
+ * order without a pass over every cell.
+ *
+ * @param {DrawOrder} order - Of `positions`
+ * @param {Float32Array} positions
+ * @param {1|2|3} dimensionLevel
+ * @param {Readonly<{seed: number|null, originals: Uint32Array|null}>} priority - The one the order was made by
+ * @param {object|null} root - As for `lastDrawnOf`.
+ * @returns {(cell: number) => number} Of a cell the embedding places.
+ */
+export function slotsIn(order, positions, dimensionLevel, priority, root) {
+  const unitOf = unitOfCell(order, positions, dimensionLevel, root);
+  const rankOf = cellRankOf(priority);
+  return cell => {
+    const unit = unitOf(cell);
+    for (let band = order.bandCount - 1; band >= 0; band--) {
+      const slot = slotInBand(order, band, unit, rankOf, cell);
+      if (slot !== -1) return slot;
+    }
+    throw Object.assign(new RangeError('No draw unit holds the cell asked for.'), { code: 'draw-order-cell' });
+  };
+}
+
+/** The leaf of a 3D tree a placed cell is in, by its ordinal, found as the tree was split (`buildSpatialTree`). */
+function leafOf(root, positions) {
+  return cell => {
+    let node = root;
+    while (node.children !== null) {
+      const { bounds } = node;
+      node = node.children[
+        (positions[cell * 3] >= (bounds.minX + bounds.maxX) * 0.5 ? 1 : 0)
+        + (positions[cell * 3 + 1] >= (bounds.minY + bounds.maxY) * 0.5 ? 2 : 0)
+        + (positions[cell * 3 + 2] >= (bounds.minZ + bounds.maxZ) * 0.5 ? 4 : 0)
+      ];
+    }
+    return node.leafStart;
+  };
+}
+
+/**
+ * Number a 3D tree's draw units, its leaves, in traversal (child) order and
+ * give every node the half-open range of unit ordinals under it,
+ * `[leafStart, leafEnd)`. A subtree is therefore one contiguous run of
+ * units, which lets frustum culling emit unit runs without visiting the
+ * units of a subtree that is wholly inside. Each leaf is marked `drawUnit`.
+ *
+ * @param {object} root - The tree's root node; its nodes are annotated.
+ * @returns {object[]} The leaves, by ordinal.
+ */
+function numberDrawLeaves(root) {
+  const leaves = [];
+  const visit = node => {
+    node.leafStart = leaves.length;
+    node.drawUnit = node.children === null;
+    if (!node.drawUnit) {
+      for (const child of node.children) if (child !== null) visit(child);
+    } else if (node.indices instanceof Uint32Array) {
+      leaves.push(node);
+    } else {
+      throw new ContractError('spatial-tree-leaf-ids', 'A draw order is made of a tree whose every leaf holds its ids as a Uint32Array.');
+    }
+    node.leafEnd = leaves.length;
+  };
+  visit(root);
+  return leaves;
+}
+
+/**
+ * Let go of a 3D tree's leaf ids, which its draw order holds: its draw units
+ * are its leaves, so leaf `u`'s cells are, in every band, the order's slots
+ * of unit `u`. They are 4 bytes a cell, as many as the order's own indices.
+ * Call it once the order is made (`treeDrawOrder` deals the cells from the
+ * leaves' ids); `forEachLeafRun` reads them from the order after. A 1D or 2D
+ * unit is an area over many leaves, so those keep their ids.
  *
  * @param {object} root
- * @param {number} dimensionLevel
  */
-export function dropDerivableLeafIds(root, dimensionLevel) {
-  if (!leafIdsFollowDrawOrder(dimensionLevel)) return;
+export function dropLeafIds(root) {
   const stack = [root];
   while (stack.length > 0) {
     const node = stack.pop();
     if (node === null) continue;
     if (node.children === null) {
-      if (node.drawUnit !== true) throw new Error('A tree\'s leaf ids are dropped only after its draw order numbered its leaves.');
+      if (node.drawUnit !== true) throw Object.assign(new Error('A tree\'s leaf ids are dropped only after its draw order numbered its leaves.'), { code: 'draw-order-leaf-ids-unnumbered' });
       node.indices = null;
     } else {
       for (const child of node.children) stack.push(child);
@@ -142,9 +431,8 @@ export function dropDerivableLeafIds(root, dimensionLevel) {
 /**
  * Visit the cells of one leaf as runs of an array: `visit(array, start,
  * end)` for `array[start..end)`, its own ids in one run, or (ids dropped,
- * `dropDerivableLeafIds`) one run of the draw order's indices per band, in
- * band order, ascending cell within each. A `visit` that returns true stops
- * the walk; the function then returns true.
+ * `dropLeafIds`) one run of the draw order's indices per band, in band order.
+ * A `visit` that returns true stops the walk; the function then returns true.
  *
  * @param {object} leaf
  * @param {{indices: Uint32Array, bandCount: number, leafCount: number, leafOffsets: Uint32Array}|null} drawOrder
@@ -155,7 +443,7 @@ export function forEachLeafRun(leaf, drawOrder, visit) {
   if (leaf.indices !== null) return visit(leaf.indices, 0, leaf.indices.length) === true;
   if (leaf.pointCount === 0) return false;
   if (drawOrder === null || !Number.isSafeInteger(leaf.leafStart)) {
-    throw new Error('A leaf without its ids reads them from the draw order that numbered it.');
+    throw Object.assign(new Error('A leaf without its ids reads them from the draw order that numbered it.'), { code: 'draw-order-leaf-unnumbered' });
   }
   const stride = drawOrder.leafCount + 1;
   const offsets = drawOrder.leafOffsets;
@@ -190,7 +478,7 @@ export const DRAW_BAND_POINTS = 2 ** 21;
  */
 export function lodLadder(pointCount) {
   if (!Number.isSafeInteger(pointCount) || pointCount < 0) {
-    throw new RangeError(`A level-of-detail ladder needs a cell count, not ${pointCount}.`);
+    throw Object.assign(new RangeError(`A level-of-detail ladder needs a cell count, not ${pointCount}.`), { code: 'lod-ladder-cells' });
   }
   const counts = [];
   for (let count = LOD_LADDER_FIRST_COUNT; count < pointCount; count = Math.floor((count * 5) / 4)) {
@@ -213,7 +501,7 @@ export function lodLadder(pointCount) {
  */
 export function drawBands(pointCount, bandPoints = DRAW_BAND_POINTS) {
   if (!Number.isSafeInteger(bandPoints) || bandPoints <= 0) {
-    throw new RangeError(`A draw band holds a positive number of cells, not ${bandPoints}.`);
+    throw Object.assign(new RangeError(`A draw band holds a positive number of cells, not ${bandPoints}.`), { code: 'draw-band-size' });
   }
   const ladder = lodLadder(pointCount);
   const ends = [];
@@ -226,7 +514,7 @@ export function drawBands(pointCount, bandPoints = DRAW_BAND_POINTS) {
     }
     if (end > previous || ends.length === 0) ends.push(end);
     if (ends.length > LOD_FULL_DETAIL_ADMISSION_LEVEL) {
-      throw new RangeError(`A draw order of ${formatCountOf(pointCount, 'cell')} needs more than ${LOD_FULL_DETAIL_ADMISSION_LEVEL} bands.`);
+      throw Object.assign(new RangeError(`A draw order of ${formatCountOf(pointCount, 'cell')} needs more than ${LOD_FULL_DETAIL_ADMISSION_LEVEL} bands.`), { code: 'draw-order-too-many-bands' });
     }
     levelBands[level] = ends.length - 1;
     previous = end;
@@ -252,206 +540,43 @@ export function bandStartAtOrBelow(rank, bandPoints = DRAW_BAND_POINTS) {
 }
 
 /**
- * Publish the order the GPU draws this tree's points in, as indices into
- * the original-order point buffers.
+ * The draw order of a 3D tree: band, then leaf, then priority rank (see the
+ * module comment). Numbers the tree's leaves on its nodes.
  *
- * The points are grouped by band, then by draw unit (a leaf, or a coarse
- * node in 1D/2D, see `DRAW_UNIT_DEPTH_BY_DIMENSION`). Band `b` holds the
- * points of priority ranks `[bandEnds[b - 1], bandEnds[b])` (`drawBands`).
- * A reduced level is therefore one prefix (its bands), and within a band one
- * run of consecutive leaves is one contiguous range, so frustum culling
- * draws whole node ranges instead of rewriting per-point indices. Within a
- * unit, points keep ascending source order.
- *
- * `leafOffsets[band * (leafCount + 1) + leaf]` is where `leaf`'s points in
- * `band` start; the leaf's range ends where the next leaf's starts. Cells
- * the embedding does not place (NaN positions, `buildSpatialTree`) are in no
- * leaf: each band ends with its own, after its last leaf's range (`leafOffsets[band * (leafCount
- * + 1) + leafCount]`) and before the band's end, so a culled draw (leaf
- * ranges) never reaches them and a prefix draw has them hidden by their
- * visibility.
- *
- * Without bands there is one: the leaves in order.
- *
- * @param {object} root - The tree's root node (draw units are numbered on it).
- * @param {number} dimensionLevel
- * @param {number} pointCount
- * @param {{bandEnds: Uint32Array, levelBands: Uint8Array}|null} bands - `drawBands(pointCount)`;
- *   null for one band.
- * @param {Uint32Array|null} priorityOrder - The cells in priority order
- *   (`buildPriorityOrder`), consumed (rewritten in place); null when the
- *   open cells are in priority order already (cell `i` has rank `i`), or
- *   without bands.
- * @returns {{
- *   indices: Uint32Array,
- *   bandCount: number,
- *   bandEnds: Uint32Array,
- *   levelBands: Uint8Array|null,
- *   leafCount: number,
- *   leafOffsets: Uint32Array,
- *   pointCount: number,
- * }}
+ * @param {object} root - The tree's root node, its leaves with their ids.
+ * @param {number} pointCount - The points the tree was built over, placed or not.
+ * @param {Readonly<{seed: number|null, originals: Uint32Array|null}>} priority - The cells' (`data/cell-priority.js`)
+ * @returns {DrawOrder}
  */
-export function buildDrawOrder(root, dimensionLevel, pointCount, bands, priorityOrder) {
-  const n = pointCount;
-  const leaves = numberDrawUnits(root, dimensionLevel);
-  const leafCount = leaves.length;
-  const bandEnds = bands === null ? Uint32Array.of(n) : bands.bandEnds;
-  const bandCount = bandEnds.length;
-  if (bandCount > LOD_FULL_DETAIL_ADMISSION_LEVEL) {
-    throw new RangeError(`Draw order supports at most ${LOD_FULL_DETAIL_ADMISSION_LEVEL} bands.`);
-  }
-  let previousEnd = 0;
-  for (let band = 0; band < bandCount; band++) {
-    const end = bandEnds[band];
-    if (end < previousEnd || end > n || (end === previousEnd && band > 0)) {
-      throw new RangeError(`Draw order: band ${band} is not one monotonic run of ranks.`);
-    }
-    previousEnd = end;
-  }
-  if (previousEnd !== n) {
-    throw new RangeError('Draw order: bands must end with every point.');
-  }
-
-  // The band of every point, from its rank.
-  let bandOf = null;
-  if (bands !== null && bandCount > 1) {
-    bandOf = new Uint8Array(n);
-    if (priorityOrder === null) {
-      let rank = 0;
-      for (let band = 0; band < bandCount; band++) {
-        bandOf.fill(band, rank, bandEnds[band]);
-        rank = bandEnds[band];
-      }
-    } else {
-      if (!(priorityOrder instanceof Uint32Array) || priorityOrder.length !== n) {
-        throw new Error('Draw order requires one exact priority order of every point.');
-      }
-      let rank = 0;
-      for (let band = 0; band < bandCount; band++) {
-        const end = bandEnds[band];
-        for (; rank < end; rank++) bandOf[priorityOrder[rank]] = band;
-      }
-    }
-  }
-
-  // The unit of every point: units are leaves, or the subtrees under a
-  // coarse node (see `numberDrawUnits`); a cell in no leaf (unplaced) keeps
-  // `leafCount`, its band's tail.
-  const unitOf = new Uint32Array(n).fill(leafCount);
+export function treeDrawOrder(root, pointCount, priority) {
+  // Before the units: a sort's scratch is let go by the time they are held.
+  const byPriority = cellsByPriority(pointCount, priority);
+  const leaves = numberDrawLeaves(root);
+  // A cell in no leaf keeps `leaves.length`: no unit.
+  const unitOf = allocateTypedArray(Uint32Array, pointCount, 'Draw units').fill(leaves.length);
   let placed = 0;
-  const assign = (node, unit) => {
-    if (node.children === null && node.indices === null && node.pointCount > 0) {
-      throw new Error('Draw order: the tree\'s leaf ids follow its published draw order (`dropDerivableLeafIds`); a new order needs a new tree.');
-    }
-    if (node.indices !== null) {
-      const leafIndices = node.indices;
-      for (let i = 0; i < leafIndices.length; i++) {
-        const id = leafIndices[i];
-        if (id >= n) {
-          throw new RangeError(`Draw order: leaf contains source ID ${id} outside ${formatCountOf(n, 'point')}.`);
-        }
-        unitOf[id] = unit;
+  leaves.forEach((leaf, unit) => {
+    for (const cell of leaf.indices) {
+      if (cell >= pointCount) {
+        throw Object.assign(new RangeError(`Draw order: leaf contains source ID ${cell} outside ${formatCountOf(pointCount, 'point')}.`), { code: 'draw-order-leaf-outside' });
       }
-      placed += leafIndices.length;
-      return;
+      unitOf[cell] = unit;
     }
-    if (node.children) {
-      for (const child of node.children) {
-        if (child) assign(child, unit);
-      }
-    }
-  };
-  for (let unit = 0; unit < leafCount; unit++) assign(leaves[unit], unit);
-  if (placed > n) {
-    throw new Error(`Draw order: leaves own ${placed} source IDs but the dataset contains ${n}.`);
+    placed += leaf.indices.length;
+  });
+  if (placed > pointCount) {
+    throw Object.assign(new Error(`Draw order: leaves own ${placed} source IDs but the dataset contains ${pointCount}.`), { code: 'draw-order-leaf-count' });
   }
-  const unplacedCount = n - placed;
-
-  // Count each unit's points per band (the tail's apart), then turn the
-  // counts into starts.
-  const stride = leafCount + 1;
-  const leafOffsets = new Uint32Array(bandCount * stride);
-  const tails = unplacedCount > 0 ? new Uint32Array(bandCount) : null;
-  for (let id = 0; id < n; id++) {
-    const band = bandOf === null ? 0 : bandOf[id];
-    const unit = unitOf[id];
-    if (unit === leafCount) tails[band]++;
-    else leafOffsets[band * stride + unit + 1]++;
-  }
-  for (let band = 0; band < bandCount; band++) {
-    const base = band * stride;
-    let running = band === 0 ? 0 : bandEnds[band - 1];
-    leafOffsets[base] = running;
-    for (let unit = 1; unit <= leafCount; unit++) {
-      running += leafOffsets[base + unit];
-      leafOffsets[base + unit] = running;
-    }
-    if (tails !== null) running += tails[band];
-    if (running !== bandEnds[band]) {
-      throw new Error(`Draw order: units place ${formatCountOf(running, 'point')} in band ${band}, not ${bandEnds[band]}.`);
-    }
-  }
-
-  // Fill in ascending source order, so each (band, unit) segment holds its
-  // points in source order.
-  const indices = priorityOrder ?? new Uint32Array(n);
-  const cursors = leafOffsets.slice();
-  for (let id = 0; id < n; id++) {
-    const band = bandOf === null ? 0 : bandOf[id];
-    indices[cursors[band * stride + unitOf[id]]++] = id;
-  }
-
-  return {
-    indices,
-    bandCount,
-    bandEnds,
-    levelBands: bands === null ? null : bands.levelBands,
-    leafCount,
-    leafOffsets,
-    pointCount: n,
-  };
-}
-
-/**
- * The whole draw order of a tree: banded (`drawBands`) when it has levels of
- * detail (`buildLOD`), or whenever the open cells are in priority order
- * already (banding them costs nothing then, and every store of them keeps
- * its bands in any order), else one band. Annotates the tree's nodes with
- * their draw-unit ranges.
- *
- * @param {number} pointCount - The points the tree was built over.
- * @param {{bounds: object, root: object}} tree
- * @param {number} dimensionLevel
- * @param {boolean} buildLOD
- * @param {Readonly<{seed: number|null, originals: Uint32Array|null}>} priority - The
- *   cells' priority (`data/cell-priority.js`).
- * @returns {{indices: Uint32Array, bandCount: number, bandEnds: Uint32Array, levelBands: Uint8Array|null, leafCount: number, leafOffsets: Uint32Array, pointCount: number, ranked: boolean}}
- */
-export function computeTreeDrawOrder(pointCount, tree, dimensionLevel, buildLOD, priority) {
-  const inPriorityOrder = priority.seed === null;
-  if (!buildLOD && !inPriorityOrder) {
-    return { ...buildDrawOrder(tree.root, dimensionLevel, pointCount, null, null), ranked: false };
-  }
-  const order = buildDrawOrder(
-    tree.root,
-    dimensionLevel,
-    pointCount,
-    drawBands(pointCount),
-    inPriorityOrder ? null : buildPriorityOrder(pointCount, priority)
-  );
-  // Bands by open position: each band's slots hold the cells of its own
-  // positions (`ranked`), so a store can take the order band by band.
-  return { ...order, ranked: inPriorityOrder };
+  return dealToUnits(unitOf, leaves.length, priority, byPriority);
 }
 
 /**
  * The buffers a draw order can be transferred with.
- * @param {{indices: Uint32Array, bandEnds: Uint32Array, leafOffsets: Uint32Array, levelBands: Uint8Array|null}} order
+ * @param {DrawOrder} order
  * @returns {ArrayBuffer[]}
  */
 export function drawOrderTransferList(order) {
-  const list = [order.indices.buffer, order.bandEnds.buffer, order.leafOffsets.buffer];
-  if (order.levelBands !== null) list.push(order.levelBands.buffer);
+  const list = [order.indices.buffer, order.bandEnds.buffer, order.leafOffsets.buffer, order.levelBands.buffer];
+  if (order.admissionLevels !== null) list.push(order.admissionLevels.buffer);
   return list;
 }

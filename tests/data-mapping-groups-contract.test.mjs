@@ -22,6 +22,8 @@ import { getDataSourceManager } from '../assets/js/data/data-source-manager.js';
 import { matrixRead } from '../assets/js/app/compute/candidates.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { cancellationKind, cancelled } from '../assets/js/utils/abort.js';
+import { viewsSteady } from '../assets/js/app/state/managers/views-change.js';
+import { followGraphics } from '../assets/js/rendering/graphics-return.js';
 import { outcomeOf, staysPending } from './helpers/settles.mjs';
 
 const N_OBS = 4;
@@ -121,6 +123,8 @@ function makeState({ relayoutFails = false, publishFails = false } = {}) {
       manager.setViewLayout(viewId, layoutKey);
       this.viewContexts.get(viewId).followsDefault = followsDefault;
     },
+    // No gene is shown (`gene-choices-follow-data-contract.test.mjs` holds the redraw).
+    redrawForCountsKnown() {},
   };
   installDataMappingMethods(state, { mapping: null });
   state.publishDatasetMapping({
@@ -175,17 +179,26 @@ test('the graph menu lists every obsp matrix, with the reason one cannot be used
   assert.deepEqual(state.getConnectivityGraphFact(), { edges: 5 });
 });
 
-test('a graph is staged, then published in the mapping transaction', async t => {
+test('a graph is staged, then published in the mapping transaction, and no view is whole meanwhile', async t => {
   const requested = installServer(t);
   const { state, graphs, events, currentGraph } = makeState();
+  const whole = [];
+  Object.defineProperty(graphs, 'push', {
+    configurable: true,
+    value(...graph) {
+      whole.push(viewsSteady() === null);
+      return Array.prototype.push.apply(this, graph);
+    },
+  });
   const next = { ...state.getDataMapping(), knn: 'scvi_connectivities' };
   assert.equal(state.describeDataMappingRefusal(next), null);
-  assert.equal(await state.applyDataMapping(next, { origin: 'user' }), true);
+  assert.equal((await state.applyDataMapping(next, { origin: 'user' })).changed, true);
   assert.deepEqual(requested, ['obsp/2']);
   assert.deepEqual(graphs, [3]);
   assert.equal(currentGraph().url, `${BASE}obsp/2`);
   assert.equal(state.getDataMapping().knn, 'scvi_connectivities');
   assert.deepEqual(state.getConnectivityGraphFact(), { edges: 3 });
+  assert.deepEqual([whole, viewsSteady()], [[false], null]);
   assert.deepEqual(events.filter(([name]) => name === 'mapping:changed').at(-1), ['mapping:changed', {
     mapping: state.getDataMapping(),
     cause: 'apply',
@@ -193,7 +206,7 @@ test('a graph is staged, then published in the mapping transaction', async t => 
   }]);
 
   // None removes the graph without reading anything.
-  assert.equal(await state.applyDataMapping({ ...next, knn: null }, { origin: 'user' }), true);
+  assert.equal((await state.applyDataMapping({ ...next, knn: null }, { origin: 'user' })).changed, true);
   assert.deepEqual(graphs, [3, null]);
   assert.equal(state.getConnectivityGraphFact(), null);
   assert.equal(requested.length, 1);
@@ -278,6 +291,41 @@ test('a failed graph publication restores the embeddings already applied', async
   assert.equal(state.getDataMapping(), before);
 });
 
+test('a mapping under way as the graphics are reset is applied once they are back, whichever step they went at', async t => {
+  installServer(t);
+  const context = { lost: false };
+  const graphics = followGraphics(() => context.lost);
+  t.after(() => graphics.end());
+  /** Lose the graphics once `step` of the commit has run; `changed` counts the steps tried without them. */
+  const walk = async (step, finish) => {
+    const { state, manager, graphs } = makeState();
+    let steps = 0;
+    let refused = 0;
+    const stepDone = () => {
+      if (context.lost) refused += 1;
+      if (++steps === step) context.lost = true;
+    };
+    for (const [owner, name] of [[manager, 'setRepresentations'], [graphs, 'push']]) {
+      const own = owner[name];
+      owner[name] = function counted(...args) {
+        stepDone();
+        return own.apply(this, args);
+      };
+    }
+    if (step === 0) context.lost = true;
+    const applying = state.applyDataMapping({ ...state.getDataMapping(), embeddings: embeddingsWith(TSNE), knn: 'scvi_connectivities' }, { origin: 'user' });
+    if (step < 2) await staysPending(applying);
+    finish();
+    const { changed } = await applying;
+    assert.equal(changed, true);
+    assert.equal(refused, 0, `lost after step ${step}: no step is tried without the graphics`);
+    assert.deepEqual([...graphs], [3]);
+    assert.equal(manager.getViewLayout('live'), 'X_tsne');
+    assert.equal(state.getDataMapping().knn, 'scvi_connectivities');
+  };
+  for (const step of [0, 1, 2]) await walk(step, () => { context.lost = false; graphics.back(); });
+});
+
 test('a file without X opens on raw.X, marked guessed until another matrix is chosen', () => {
   const probes = mappingProbes({ nObs: N_OBS, nVars: 3, obsm: { X_umap: 2 }, hasX: false });
   probes.raw = { nVars: 5, X: { storage: 'dense', dtype: 'float32' }, varColumns: [] };
@@ -306,6 +354,10 @@ test('a file without X opens on raw.X, marked guessed until another matrix is ch
   state.dataMapping = { ...state.getDataMapping(), expression: null };
   assert.deepEqual(state.getGuessedMappingGroups(), []);
   assert.equal(state.describeMappingVarCount(state.getDataMapping()), 0);
+  // A matrix of another file's: not a dataset of no genes, one that cannot count them.
+  assert.equal(state.describeMappingVarCount({ ...state.getDataMapping(), expression: 'X', modality: 'RNA' }), null);
+  state.getMappingCandidates = () => ({ ...candidates, raw: null });
+  assert.equal(state.describeMappingVarCount({ ...state.getDataMapping(), expression: 'raw' }), null);
 });
 
 function makeVectorState({ failCommit = false } = {}) {
@@ -376,9 +428,9 @@ function makeVectorState({ failCommit = false } = {}) {
 
 test('whether a matrix holds counts is not known until the catalog has read its values: nothing is ruled out or said for it meanwhile', () => {
   const { state } = makeState();
-  const catalog = counts => {
+  const catalog = (counts, estimated = false) => {
     const probes = mappingProbes({ nObs: N_OBS, obsm: { X_umap: 2, X_tsne: 2 }, hasX: true });
-    probes.X = { ...probes.X, counts };
+    probes.X = { ...probes.X, counts, estimated };
     return assembleAnnDataCandidates(describeAnnDataProbes(probes), { slots: { '1d': null, '2d': UMAP, '3d': null }, guessed: [] });
   };
   const choiceX = () => state.getMappingGroupChoices('expression').find(choice => choice.value === 'X');
@@ -395,12 +447,16 @@ test('whether a matrix holds counts is not known until the catalog has read its 
   });
   // The opening's catalog has read no matrix value.
   const unknown = { label: choiceX().label, offer: state.expressionTransformOffer() };
-  assert.deepEqual(seen(), { choice: null, mapped: null, offered: false, read: { key: 'X', counts: null }, ruledOut: false });
+  assert.deepEqual(seen(), { choice: null, mapped: null, offered: false, read: { key: 'X', counts: null, corrected: false, estimated: false }, ruledOut: false });
   state.adoptMappingCandidates(catalog(true));
-  assert.deepEqual(seen(), { choice: true, mapped: true, offered: true, read: { key: 'X', counts: true }, ruledOut: false });
+  assert.deepEqual(seen(), { choice: true, mapped: true, offered: true, read: { key: 'X', counts: true, corrected: false, estimated: false }, ruledOut: false });
   const counted = choiceX().label;
+  // Estimated counts are counts to everything that asks, and said to be estimates.
+  state.adoptMappingCandidates(catalog(true, true));
+  assert.deepEqual(seen(), { choice: true, mapped: true, offered: true, read: { key: 'X', counts: true, corrected: false, estimated: true }, ruledOut: false });
+  assert.equal(choiceX().label, counted);
   state.adoptMappingCandidates(catalog(false));
-  assert.deepEqual(seen(), { choice: false, mapped: false, offered: false, read: { key: 'X', counts: false }, ruledOut: true });
+  assert.deepEqual(seen(), { choice: false, mapped: false, offered: false, read: { key: 'X', counts: false, corrected: false, estimated: false }, ruledOut: true });
   // The menu says counts only where they are known, and not known is said apart from no counts.
   assert.equal(unknown.label, choiceX().label);
   assert.notEqual(counted, choiceX().label);
@@ -483,6 +539,13 @@ test('vector fields: each embedding lists the arrays that fit it, the ones named
     ['X_pca[2,3]', [['velocity_pca', true], ['velocity_umap', false]]],
     ['X_umap', [['velocity_umap', true]]],
   ]);
+  // What a computation made is a vector field by what it is, not by its name: a PCA written as `own_pca` is none.
+  const named = () => [[...state.getVectorFieldKeys().keys()].sort(), state.getMappingGroupChoices('latent').some(({ value }) => value === 'velocity_pca')];
+  assert.deepEqual(named(), [['velocity_pca', 'velocity_umap'], false]);
+  state.adoptComputedArrays({ obs: [], obsm: ['velocity_pca'], obsp: [] });
+  assert.deepEqual(named(), [['velocity_umap'], true]);
+  state.adoptComputedArrays({ obs: [], obsm: ['velocity_pca'], obsp: [], vectors: ['velocity_pca'] });
+  assert.deepEqual(named(), [['velocity_pca', 'velocity_umap'], false]);
   // A binding that cannot be drawn is refused by name; drift is 3 wide.
   assert.equal(
     state.describeDataMappingRefusal({
@@ -497,7 +560,7 @@ test('vector fields: each embedding lists the arrays that fit it, the ones named
 test('vector fields: a new set of bindings replaces the manager in the transaction, and rolls back', async t => {
   const { state, created, published, resets } = makeVectorState();
   const before = state.getDataMapping();
-  assert.equal(await state.applyDataMapping({ ...before, vectorFields: [] }, { origin: 'user' }), true);
+  assert.equal((await state.applyDataMapping({ ...before, vectorFields: [] }, { origin: 'user' })).changed, true);
   // One manager is built for the new bindings and published; the overlay's
   // uploaded vectors are dropped with the old one.
   assert.deepEqual(created.map(manager => manager.mapping.vectorFields), [[]]);

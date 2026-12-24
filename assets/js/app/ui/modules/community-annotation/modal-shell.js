@@ -4,10 +4,10 @@
  * Builds the dialog of the identity profile editor and the GitHub connection
  * flow: an app dialog (`ui/components/app-dialog.js`, which owns the
  * backdrop, Escape, the inert page, stacking and the return of focus) drawn as
- * a full-screen layer holding the community annotation card, with the title
- * band and its Close button; and the promise-shaped confirmation wrapper.
+ * a full-screen layer holding the community annotation card, with every
+ * dialog's head; and the promise-shaped confirmation wrapper.
  *
- * The voting dialogs (`community-annotation-voting-modal.js`) are app dialogs
+ * The voting dialogs (`voting-modal-shell.js`) are app dialogs
  * built the same way; what differs is theirs alone: the primary/secondary
  * cascade, retiring their render lifecycle before the dialog leaves the page,
  * and the secondary's re-render with focus kept across each rebuild. Content
@@ -20,10 +20,9 @@
  */
 
 import { showConfirmDialog } from '../../components/confirm-dialog.js';
-import { wireAppDialog } from '../../components/app-dialog.js';
-import { claimCommunityAnnotationModal } from '../community-annotation-modal-owner.js';
+import { createDialogHead, wireAppDialog } from '../../components/app-dialog.js';
+import { claimCommunityAnnotationModal } from './modal-owner.js';
 import { el } from './dom.js';
-import { createDomId } from '../../../utils/dom-id.js';
 import { runExactCleanup } from './cleanup.js';
 import { onAbort, requireSignalOrNull } from '../../../../utils/abort.js';
 
@@ -32,11 +31,11 @@ const closeOf = new WeakMap();
 
 export function removeOwningCommunityModal(content) {
   if (!content || typeof content.closest !== 'function') {
-    throw new TypeError('Community annotation modal content must expose closest()');
+    throw Object.assign(new TypeError('Community annotation modal content must expose closest()'), { code: 'annotation-modal-content' });
   }
   const close = closeOf.get(content.closest('dialog.community-annotation-dialog'));
   if (typeof close !== 'function') {
-    throw new Error('Community annotation modal close owner is unavailable');
+    throw Object.assign(new Error('Community annotation modal close owner is unavailable'), { code: 'annotation-modal-close-owner' });
   }
   close();
 }
@@ -49,56 +48,60 @@ function cleanUpContent(content) {
   const cleanup = content.__cellucidCleanup;
   if (cleanup === undefined || cleanup === null) return;
   if (typeof cleanup !== 'function') {
-    throw new TypeError(
+    throw Object.assign(new TypeError(
       'Community annotation modal content cleanup must be a function'
-    );
+    ), { code: 'annotation-modal-cleanup' });
   }
   cleanup();
 }
 
+/**
+ * Open one cluster dialog. It takes the page's one community annotation
+ * place, closing the dialog that had it, unless it is opened `over` what is
+ * on the page: a form that work already under way asks for (Publish asks for
+ * the profile), whose own dialog must live on for that work to finish.
+ *
+ * @param {{title?: string, buildContent: (content: HTMLElement) => void, modalClassName?: string, returnFocusTo?: HTMLElement|null,
+ *   returnFocusResolver?: (() => HTMLElement|null)|null, onClosed?: (() => void)|null, over?: boolean}} options
+ */
 export function showClusterModal({
   title,
   buildContent,
   modalClassName = '',
   returnFocusTo = null,
   returnFocusResolver = null,
-  onClosed = null
+  onClosed = null,
+  over = false
 }) {
   if (typeof buildContent !== 'function') {
-    throw new TypeError('Community annotation modal requires a content builder');
+    throw Object.assign(new TypeError('Community annotation modal requires a content builder'), { code: 'modal-content-builder' });
   }
   if (
     returnFocusTo !== null &&
     !(returnFocusTo instanceof HTMLElement)
   ) {
-    throw new TypeError(
+    throw Object.assign(new TypeError(
       'Community annotation modal return focus target must be an element or null'
-    );
+    ), { code: 'modal-return-focus' });
   }
   if (
     returnFocusResolver !== null &&
     typeof returnFocusResolver !== 'function'
   ) {
-    throw new TypeError(
+    throw Object.assign(new TypeError(
       'Community annotation modal focus resolver must be a function or null'
-    );
+    ), { code: 'modal-return-focus-resolver' });
   }
   if (onClosed !== null && typeof onClosed !== 'function') {
-    throw new TypeError(
+    throw Object.assign(new TypeError(
       'Community annotation modal close settlement must be a function or null'
-    );
+    ), { code: 'modal-on-close' });
   }
   const dialog = el('dialog', { className: 'dialog-layer community-annotation-dialog' });
   const cls = String(modalClassName || '').trim();
   const modal = el('div', { className: `community-annotation-modal${cls ? ` ${cls}` : ''}` });
 
-  const header = el('div', { className: 'community-annotation-modal-header' });
-  const titleEl = el('div', { className: 'community-annotation-modal-title', text: title || 'Community annotation' });
-  titleEl.id = createDomId('community-annotation-modal-title');
-  dialog.setAttribute('aria-labelledby', titleEl.id);
-  header.appendChild(titleEl);
-  const closeBtn = el('button', { type: 'button', className: 'btn community-annotation-modal-close', text: 'Close' });
-  header.appendChild(closeBtn);
+  const { head } = createDialogHead(dialog, { title: title || 'Community annotation' });
 
   const content = el('div', { className: 'community-annotation-modal-body' });
   try {
@@ -115,7 +118,7 @@ export function showClusterModal({
     throw primaryError;
   }
 
-  modal.appendChild(header);
+  modal.appendChild(head);
   modal.appendChild(content);
   dialog.appendChild(modal);
 
@@ -139,9 +142,9 @@ export function showClusterModal({
         ['modal close owner', () => closeOf.delete(dialog)],
         ['shared modal owner', releaseClaim === null ? null : () => {
           if (releaseClaim() !== true) {
-            throw new Error(
+            throw Object.assign(new Error(
               'Community annotation modal lost its exact owner before teardown'
-            );
+            ), { code: 'annotation-modal-owner-lost' });
           }
         }],
         ['modal close settlement', onClosed]
@@ -149,13 +152,12 @@ export function showClusterModal({
     }
   });
   const close = () => owner.close();
-  closeBtn.addEventListener('click', close);
   closeOf.set(dialog, close);
 
   try {
-    releaseClaim = claimCommunityAnnotationModal(close);
+    if (!over) releaseClaim = claimCommunityAnnotationModal(close);
     document.body.appendChild(dialog);
-    owner.open(returnFocus, { focus: closeBtn });
+    owner.open(returnFocus);
     return { close, overlay: dialog, modal, content };
   } catch (primaryError) {
     try {

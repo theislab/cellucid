@@ -70,7 +70,7 @@ function inflateDecoder(name, format) {
       try {
         return await inflate(bytes, { format, expectedSize, label: `A ${name} chunk`, choices });
       } catch (cause) {
-        if (cause?.name === 'InflateError') throw new ZarrFormatError(cause.message, { cause });
+        if (cause?.name === 'InflateError') throw new ZarrFormatError(cause.code, cause.message, { cause });
         throw cause;
       }
     },
@@ -94,16 +94,18 @@ function streamDecoder(name, decompress) {
         for await (const piece of decompress((async function* one() { yield bytes; })())) {
           length += piece.length;
           if (expectedSize !== null && length > expectedSize) {
-            throw new ZarrFormatError(`A ${name} chunk decodes to more than its ${formatCountOf(expectedSize, 'byte')}.`);
+            throw new ZarrFormatError('zarr-chunk-decodes-too-large', `A ${name} chunk decodes to more than its ${formatCountOf(expectedSize, 'byte')}.`);
           }
           pieces.push(piece);
         }
       } catch (cause) {
-        if (cause instanceof ZarrFormatError) throw cause;
-        throw new ZarrFormatError(`A ${name} chunk could not be decompressed: ${cause?.message ?? cause}`, { cause });
+        // Only bytes the decompressor refused make the chunk damaged; any other failure stays what it is.
+        if (cause?.name === 'RdsUnsupportedError') throw new ZarrUnsupportedError(cause.feature, cause.message, { cause });
+        if (cause?.name !== 'RdsFormatError') throw cause;
+        throw new ZarrFormatError('zarr-chunk-decompress', `A ${name} chunk could not be decompressed: ${cause.message}`, { cause });
       }
       if (expectedSize !== null && length !== expectedSize) {
-        throw new ZarrFormatError(`A ${name} chunk decodes to ${formatCountOf(length, 'byte')}, not its ${expectedSize}.`);
+        throw new ZarrFormatError('zarr-chunk-size', `A ${name} chunk decodes to ${formatCountOf(length, 'byte')}, not its ${expectedSize}.`);
       }
       const output = allocateTypedArray(Uint8Array, length, `A ${name} chunk`);
       let at = 0;
@@ -119,7 +121,7 @@ function streamDecoder(name, decompress) {
 /** numcodecs `Shuffle`: bytes of each element gathered by position. */
 function shuffleDecoder(elementSize) {
   if (!Number.isSafeInteger(elementSize) || elementSize < 1) {
-    throw new ZarrFormatError('A shuffle codec needs a positive element size.');
+    throw new ZarrFormatError('zarr-shuffle-element-size', 'A shuffle codec needs a positive element size.');
   }
   return {
     name: 'shuffle',
@@ -219,21 +221,21 @@ export function v2Pipeline(meta, type, rank, what) {
     const compressor = meta.compressor;
     if (compressor !== null && compressor !== undefined) {
       if (typeof compressor !== 'object' || typeof compressor.id !== 'string') {
-        throw new ZarrFormatError(`${what}: the compressor must be null or an object with an id.`);
+        throw new ZarrFormatError('zarr-compressor', `${what}: the compressor must be null or an object with an id.`);
       }
       const decoder = numcodecsDecoder(compressor.id, compressor, what);
       if (decoder === null) throw unsupportedCodec(compressor.id, what);
       pipeline.decoders.push(decoder);
     }
     const filters = meta.filters ?? [];
-    if (!Array.isArray(filters)) throw new ZarrFormatError(`${what}: filters must be null or a list.`);
+    if (!Array.isArray(filters)) throw new ZarrFormatError('zarr-filters', `${what}: filters must be null or a list.`);
     // Filters were applied first when writing, so they are undone last.
     for (let i = filters.length - 1; i >= 0; i--) {
       const id = filters[i]?.id;
-      if (typeof id !== 'string') throw new ZarrFormatError(`${what}: a filter has no id.`);
+      if (typeof id !== 'string') throw new ZarrFormatError('zarr-filter-id', `${what}: a filter has no id.`);
       if (id === 'vlen-utf8' || id === 'vlen-bytes') {
         if (i !== 0) throw new ZarrUnsupportedError('filter after vlen', `${what} applies filters after its string codec, which this reader does not read.`);
-        if (type.form !== 'vlen') throw new ZarrFormatError(`${what}: the '${id}' filter needs an object dtype (|O).`);
+        if (type.form !== 'vlen') throw new ZarrFormatError('zarr-filter-object-dtype', `${what}: the '${id}' filter needs an object dtype (|O).`);
         pipeline.serializer = { kind: 'vlen' };
         pipeline.type = vlenType(id === 'vlen-utf8' ? 'utf-8' : 'bytes');
         continue;
@@ -246,7 +248,7 @@ export function v2Pipeline(meta, type, rank, what) {
       pipeline.decoders.push(decoder);
     }
     if (type.form === 'vlen' && pipeline.serializer.kind !== 'vlen') {
-      throw new ZarrFormatError(`${what} stores Python objects (|O) without a string codec (vlen-utf8 or vlen-bytes).`);
+      throw new ZarrFormatError('zarr-object-without-string-codec', `${what} stores Python objects (|O) without a string codec (vlen-utf8 or vlen-bytes).`);
     }
   } catch (error) {
     if (!(error instanceof Unsupported)) throw error;
@@ -259,7 +261,7 @@ export function v2Pipeline(meta, type, rank, what) {
 function codecName(codec, what) {
   if (typeof codec === 'string') return { name: codec, configuration: {} };
   if (codec === null || typeof codec !== 'object' || typeof codec.name !== 'string') {
-    throw new ZarrFormatError(`${what}: a codec must be an object with a name.`);
+    throw new ZarrFormatError('zarr-codec-name', `${what}: a codec must be an object with a name.`);
   }
   return { name: codec.name, configuration: codec.configuration ?? {} };
 }
@@ -270,7 +272,7 @@ function transposeOrder(configuration, rank, what) {
   if (order === 'F') order = Array.from({ length: rank }, (_, axis) => rank - 1 - axis);
   if (!Array.isArray(order) || order.length !== rank ||
       [...order].sort((a, b) => a - b).some((axis, index) => axis !== index)) {
-    throw new ZarrFormatError(`${what}: a transpose order must list every axis once.`);
+    throw new ZarrFormatError('zarr-transpose-order', `${what}: a transpose order must list every axis once.`);
   }
   return order;
 }
@@ -286,7 +288,7 @@ function transposeOrder(configuration, rank, what) {
  * @returns {Pipeline}
  */
 export function v3Pipeline(codecs, type, rank, what, { inner = false } = {}) {
-  if (!Array.isArray(codecs) || codecs.length === 0) throw new ZarrFormatError(`${what}: codecs must be a non-empty list.`);
+  if (!Array.isArray(codecs) || codecs.length === 0) throw new ZarrFormatError('zarr-codecs-list', `${what}: codecs must be a non-empty list.`);
   const pipeline = emptyPipeline(type);
   let serializerSeen = false;
   const encoders = [];
@@ -306,21 +308,21 @@ export function v3Pipeline(codecs, type, rank, what, { inner = false } = {}) {
         if (name === 'bytes' || name === 'endian') {
           const endian = configuration.endian;
           if (endian !== undefined && endian !== 'little' && endian !== 'big') {
-            throw new ZarrFormatError(`${what}: the bytes codec endian must be 'little' or 'big'.`);
+            throw new ZarrFormatError('zarr-bytes-endian', `${what}: the bytes codec endian must be 'little' or 'big'.`);
           }
           // A record (structured) type with no endian is read little-endian, as zarr-python reads one: zarr-python
           // 3.1 wrote its record arrays so (anndata's `rank_genes_groups`). A multi-byte number or text with none is
           // refused, as zarr-python refuses it.
           if (endian === undefined && type.form !== 'compound' && hasByteOrder(type)) {
-            throw new ZarrFormatError(`${what}: the bytes codec needs an endian for multi-byte elements.`);
+            throw new ZarrFormatError('zarr-bytes-endian-missing', `${what}: the bytes codec needs an endian for multi-byte elements.`);
           }
-          if (type.form === 'vlen') throw new ZarrFormatError(`${what}: variable-length strings need a vlen codec, not bytes.`);
+          if (type.form === 'vlen') throw new ZarrFormatError('zarr-vlen-codec-needed', `${what}: variable-length strings need a vlen codec, not bytes.`);
           pipeline.type = withByteOrder(type, endian !== 'big');
           serializerSeen = true;
           continue;
         }
         if (name === 'vlen-utf8' || name === 'vlen-bytes') {
-          if (type.form !== 'vlen') throw new ZarrFormatError(`${what}: '${name}' needs a variable-length data type.`);
+          if (type.form !== 'vlen') throw new ZarrFormatError('zarr-vlen-data-type', `${what}: '${name}' needs a variable-length data type.`);
           pipeline.serializer = { kind: 'vlen' };
           serializerSeen = true;
           continue;
@@ -343,7 +345,7 @@ export function v3Pipeline(codecs, type, rank, what, { inner = false } = {}) {
       if (decoder === null) throw unsupportedCodec(name, what);
       encoders.push(decoder);
     }
-    if (!serializerSeen) throw new ZarrFormatError(`${what}: the codecs have no array-to-bytes codec (such as bytes).`);
+    if (!serializerSeen) throw new ZarrFormatError('zarr-array-to-bytes-missing', `${what}: the codecs have no array-to-bytes codec (such as bytes).`);
   } catch (error) {
     if (!(error instanceof Unsupported)) throw error;
     pipeline.unsupported = error.error;
@@ -421,13 +423,13 @@ export async function decodeWithCodecs(input, codecs, sizes, choices = null) {
 
 /**
  * A worker's error data as the error it was: Zarr errors keep their class,
- * feature and message.
+ * code, feature and message.
  *
  * @param {{name: string, message: string, feature?: string}} data
  * @returns {Error}
  */
 export function reviveZarrError(data) {
-  if (data.name === 'ZarrFormatError') return new ZarrFormatError(data.message);
+  if (data.name === 'ZarrFormatError') return new ZarrFormatError(data.code, data.message);
   if (data.name === 'ZarrUnsupportedError') return new ZarrUnsupportedError(data.feature, data.message);
   return fromWire(data);
 }

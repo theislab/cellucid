@@ -3,10 +3,11 @@
  * options Differential expression shares with it.
  *
  * Context (`GenesPanelUI._getOptionsContext`):
- *   categoricalFields  [{key, obsm}] with two or more categories, in field
- *                      order (obsm null for a column of `obs`)
+ *   categoricalFields  [{key, obsm}] with two or more categories, or named
+ *                      by an option now, in field order (obsm null for a
+ *                      column of `obs`)
  *   groupsFor(entry, record)  the categories of `record.groupBy` in scope:
- *                      [{id, name, count, color}], largest first
+ *                      [{id, name, count, color}], as its legend lists them
  *   groupsKnown(record)  false while those categories are still being read:
  *                      the reference group is then not checked against them
  *                      (a restored session keeps its reference)
@@ -14,7 +15,7 @@
  *   pages              [{id, name}] (the "Cells" choice)
  *   geneFamilyCounts   {mito, ribo, hemo}: genes each family matches
  *   hasHighlyVariable  whether the file marks highly variable genes
- *   expressionMatrices {choices: [{value, label}], reason}: the matrices the
+ *   expressionMatrices {choices: [{value, label, counts}], reason}: the matrices the
  *                      genes can be read from (`DataLayer.getExpressionMatrices`)
  *
  * Display options (re-applied to a result without testing again): direction,
@@ -24,25 +25,51 @@
  * @module analysis/options/marker-options
  */
 
-import { CELL_SCOPE_MEANS, defineOptions } from './option-schema.js';
-import { defaultCellTypeField } from './composition-options.js';
+import { defineOptions } from './option-schema.js';
+import { cellsOption } from './cells-option.js';
+import { CORRECTION_CHOICES, defaultCellTypeField } from './composition-options.js';
 import { compileGenePattern, GENE_FAMILIES } from '../shared/gene-sets.js';
-import { SCANPY_CORRECTIONS, SCANPY_METHODS } from '../shared/rank-genes-groups.js';
+import { DEFAULT_P_CONVENTION, SCANPY_METHODS } from '../shared/scanpy-names.js';
 import { formatCount } from '../../../utils/format-units.js';
 
 
 /**
  * "Expression matrix": the mapped matrix, or another of the file
  * (`DataLayer.getExpressionMatrices`, given as `context.expressionMatrices`).
- * Shared by Marker genes, Differential expression and Dot plot.
+ * Shared by Marker genes, Dot plot, Differential expression and Samples.
+ *
+ * Where samples are the observations each one's cells are summed, which only
+ * counts can be: such an analysis leaves the matrix to Automatic, and says of
+ * a record whether that is the file's counts, as for a method of Compute
+ * (`compute/methods/shared.js` `MATRIX_OPTION`), or the mapped matrix
+ * (`automatic`; `DataLayer.matrixToRead`).
+ *
+ * @param {string} group
+ * @param {{automatic?: ((record: Object) => 'counts'|'mapped')|null}} [how]
  */
-export function matrixOption(group) {
+export function matrixOption(group, { automatic = null } = {}) {
+  const option = { key: 'matrix', kind: 'select', label: 'Expression matrix', stepLabel: 'Matrix', tip: 'analysis-expression-matrix', group };
+  const matrices = context => context?.expressionMatrices?.choices ?? null;
+  if (automatic === null) {
+    return {
+      ...option,
+      means: 'mapped (the Data mapping\'s), X, raw or layer:<name>; the result says when it holds counts',
+      default: 'mapped',
+      defaultText: 'The mapped matrix',
+      choices: matrices,
+    };
+  }
   return {
-    key: 'matrix', kind: 'select', label: 'Expression matrix', stepLabel: 'Matrix', tip: 'analysis-expression-matrix', group,
-    means: 'mapped (the Data mapping\'s), X, raw or layer:<name>; the result says when it holds counts',
-    default: 'mapped',
-    defaultText: 'The mapped matrix',
-    choices: context => context?.expressionMatrices?.choices ?? null,
+    ...option,
+    means: 'auto: where each sample is an observation, the counts (a layer named counts, else raw, else X, when they hold whole numbers), else the mapped matrix; or mapped (the Data mapping\'s), X, raw or layer:<name>. The result says which it read, and when it holds counts',
+    default: 'auto',
+    defaultText: 'Automatic: the counts of the file where each sample is an observation, else the mapped matrix',
+    choices(context, record) {
+      const listed = matrices(context);
+      if (listed === null) return null;
+      const { value: read, name } = context.expressionMatrices.automatic[automatic(record)];
+      return [{ value: 'auto', label: name === null ? 'Automatic' : `Automatic: ${name}`, counts: listed.find(({ value }) => value === read).counts }, ...listed];
+    },
   };
 }
 
@@ -58,8 +85,14 @@ export const TEST_METHOD_LABELS = Object.freeze({
   ttest: 't-test (Welch)',
   ttest_overestim_var: 't-test, overestimated variance',
 });
+/** How a Wilcoxon p-value is computed (`shared/scanpy-names.js`), as the form and a result name it. */
+export const P_CONVENTION_LABELS = Object.freeze({
+  exact: 'Exact',
+  normal: 'Normal (scanpy)',
+  normal_tie: 'Normal, tie-corrected',
+});
 export const CORRECTION_LABELS = Object.freeze({
-  bh: 'Benjamini–Hochberg',
+  bh: 'Benjamini-Hochberg',
   bonferroni: 'Bonferroni',
 });
 
@@ -68,7 +101,8 @@ const STEP_LABELS = Object.freeze({
   wilcox: 'Wilcoxon',
   ttest: 'Welch t-test',
   ttest_overestim_var: 'Overest. var',
-  bh: 'BH',
+  normal: 'Normal',
+  normal_tie: 'Normal, ties',
 });
 
 /** One choice for each row of a scanpy table, with the form's label (and a step's, `STEP_LABELS`). */
@@ -86,18 +120,14 @@ export function testOptions(group) {
     },
     {
       key: 'pConvention', kind: 'select', label: 'Wilcoxon p-values', stepLabel: 'P-values', tip: 'analysis-wilcoxon-p', group,
-      default: 'exact',
+      default: DEFAULT_P_CONVENTION,
       when: record => record.method === 'wilcox',
-      choices: [
-        { value: 'exact', label: 'Exact or continuity-corrected (R)', stepLabel: 'Exact (R)' },
-        { value: 'normal', label: 'Normal approximation (scanpy)', stepLabel: 'Normal' },
-        { value: 'normal_tie', label: 'Normal, tie-corrected', stepLabel: 'Normal, ties' },
-      ],
+      choices: choicesOf(P_CONVENTION_LABELS, P_CONVENTION_LABELS),
     },
     {
       key: 'correction', kind: 'segmented', label: 'Multiple testing', stepLabel: 'Adjust', tip: 'analysis-multiple-testing', group,
       default: 'bh',
-      choices: choicesOf(SCANPY_CORRECTIONS, CORRECTION_LABELS),
+      choices: CORRECTION_CHOICES,
     },
     matrixOption(group),
     {
@@ -145,31 +175,11 @@ export function geneFilterOptions(group) {
       ],
     },
     {
-      key: 'onlyGenesList', kind: 'text', label: 'Gene list', tip: 'analysis-gene-filters', group,
-      default: '',
+      key: 'onlyGenesList', kind: 'gene-sets', single: true, required: true, label: 'Gene list', tip: 'analysis-gene-filters', group,
+      default: null,
+      defaultText: 'None chosen yet',
       when: record => record.onlyGenes === 'list',
     },
-  ];
-}
-
-/**
- * Whether an analysis's options read the cells the view in focus shows
- * ("Visible cells" as its Cells, or as the cells a comparison is made
- * within): a change of those cells is a change of its input.
- *
- * @param {{cells?: unknown, within?: unknown}|null|undefined} options
- * @returns {boolean}
- */
-export function readsVisibleCells(options) {
-  return options?.cells === 'visible' || options?.within === 'visible';
-}
-
-/** Choices of "Cells": every cell, the visible ones, or a page's. */
-export function cellScopeChoices(context) {
-  return [
-    { value: 'all', label: 'All cells' },
-    { value: 'visible', label: 'Visible cells' },
-    ...(context?.pages ?? []).map(page => ({ value: `page:${page.id}`, label: page.name })),
   ];
 }
 
@@ -208,16 +218,10 @@ export const MARKER_OPTIONS = defineOptions({
       ]),
     },
     {
-      key: 'testGroups', kind: 'groups', label: 'Groups to test', stepLabel: 'Tested', tip: 'analysis-groups-and-cells', group: 'groups',
+      key: 'testGroups', kind: 'groups', categoryOf: 'groupBy', label: 'Groups to test', stepLabel: 'Tested', tip: 'analysis-groups-and-cells', group: 'groups',
       default: { mode: 'all' },
     },
-    {
-      key: 'cells', kind: 'select', label: 'Cells', tip: 'analysis-groups-and-cells', group: 'groups',
-      means: CELL_SCOPE_MEANS,
-      default: 'all',
-      defaultText: 'All cells',
-      choices: cellScopeChoices,
-    },
+    cellsOption({ tip: 'analysis-groups-and-cells', group: 'groups' }),
     {
       key: 'restIncludes', kind: 'segmented', label: 'Rest includes', stepLabel: 'Rest', tip: 'analysis-groups-and-cells', group: 'groups',
       default: 'all',

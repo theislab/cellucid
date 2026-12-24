@@ -41,6 +41,7 @@ import { clusteringWorkingSetBytes, condensedRowRanges, dendrogramNodes } from '
 import { analysisWorkerCount } from '../shared/performance-config.js';
 import { throwIfAborted } from '../../../utils/abort.js';
 import { DEFAULTS, ANALYSIS_PHASES } from './constants.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /** @typedef {import('./constants.js').ExpressionMatrix} ExpressionMatrix */
 /** @typedef {import('./constants.js').ClusteringResult} ClusteringResult */
@@ -82,7 +83,7 @@ function givenTree({ order, left, right, height }, count) {
     !(right instanceof Int32Array) || right.length !== merges ||
     !(height instanceof Float64Array) || height.length !== merges
   ) {
-    throw new TypeError('[ClusteringEngine] colTree must order every column once and join them all');
+    throw new ContractError('clustering-column-tree', '[ClusteringEngine] colTree must order every column once and join them all');
   }
   return { order: Array.from(order), dendrogram: count < 2 ? null : dendrogramNodes(left, right, height, count) };
 }
@@ -100,8 +101,8 @@ function givenTree({ order, left, right, height }, count) {
  * const engine = new ClusteringEngine();
  * const result = await engine.clusterMatrix({
  *   matrix: expressionMatrix,
- *   clusterRows: true,
- *   clusterCols: true,
+ *   clusterGenes: true,
+ *   clusterGroups: true,
  *   distance: 'correlation',
  *   linkage: 'average'
  * });
@@ -120,8 +121,8 @@ export class ClusteringEngine {
     this._config = {
       distance: config.distance ?? DEFAULTS.distance,
       linkage: config.linkage ?? DEFAULTS.linkage,
-      clusterRows: config.clusterRows ?? DEFAULTS.clusterRows,
-      clusterCols: config.clusterCols ?? DEFAULTS.clusterCols
+      clusterGenes: config.clusterGenes ?? DEFAULTS.clusterGenes,
+      clusterGroups: config.clusterGroups ?? DEFAULTS.clusterGroups
     };
   }
 
@@ -132,8 +133,8 @@ export class ClusteringEngine {
    * @param {ExpressionMatrix} options.matrix - Expression matrix to cluster; with
    *   `matrix.counts` (a typed array, one count per value) its entries are the means
    *   `values / counts`, 0 where the count is 0, which the workers compute
-   * @param {boolean} [options.clusterRows=true] - Whether to cluster rows (genes)
-   * @param {boolean} [options.clusterCols=true] - Whether to cluster columns (groups)
+   * @param {boolean} [options.clusterGenes=true] - Whether to cluster the genes (the matrix's rows)
+   * @param {boolean} [options.clusterGroups=true] - Whether to cluster the groups (the matrix's columns)
    * @param {'correlation'|'euclidean'|'cosine'} [options.distance='correlation'] - Distance metric
    * @param {'average'|'complete'|'single'} [options.linkage='average'] - Linkage method
    * @param {{order: Int32Array, left: Int32Array, right: Int32Array, height: Float64Array}|null} [options.colTree] - The
@@ -147,8 +148,8 @@ export class ClusteringEngine {
   async clusterMatrix(options) {
     const {
       matrix,
-      clusterRows = this._config.clusterRows,
-      clusterCols = this._config.clusterCols,
+      clusterGenes = this._config.clusterGenes,
+      clusterGroups = this._config.clusterGroups,
       distance = this._config.distance,
       linkage = this._config.linkage,
       colTree = null,
@@ -157,34 +158,34 @@ export class ClusteringEngine {
       signal
     } = options;
     if (!Number.isSafeInteger(memoryBudgetBytes) || memoryBudgetBytes <= 0) {
-      throw new TypeError('[ClusteringEngine] memoryBudgetBytes must be a positive integer');
+      throw new ContractError('clustering-memory-budget', '[ClusteringEngine] memoryBudgetBytes must be a positive integer');
     }
 
     if (!matrix || (!Array.isArray(matrix.values) && !ArrayBuffer.isView(matrix.values))) {
-      throw new TypeError('[ClusteringEngine] matrix with numeric values is required');
+      throw new ContractError('clustering-matrix', '[ClusteringEngine] matrix with numeric values is required');
     }
 
     const { values, nRows, nCols, counts = null } = matrix;
     if (!Number.isSafeInteger(nRows) || nRows < 1 || !Number.isSafeInteger(nCols) || nCols < 1) {
-      throw new RangeError('[ClusteringEngine] matrix dimensions must be positive integers');
+      throw Object.assign(new RangeError('[ClusteringEngine] matrix dimensions must be positive integers'), { code: 'clustering-dimensions' });
     }
     if (values.length !== nRows * nCols) {
-      throw new RangeError('[ClusteringEngine] matrix value count must equal nRows × nCols');
+      throw Object.assign(new RangeError('[ClusteringEngine] matrix value count must equal nRows × nCols'), { code: 'clustering-value-count' });
     }
     if (counts !== null && (!ArrayBuffer.isView(counts) || counts instanceof DataView || counts.length !== values.length)) {
-      throw new TypeError('[ClusteringEngine] matrix counts must be a typed array of one count per value');
+      throw new ContractError('clustering-counts', '[ClusteringEngine] matrix counts must be a typed array of one count per value');
     }
-    if (typeof clusterRows !== 'boolean' || typeof clusterCols !== 'boolean') {
-      throw new TypeError('[ClusteringEngine] clusterRows and clusterCols must be booleans');
+    if (typeof clusterGenes !== 'boolean' || typeof clusterGroups !== 'boolean') {
+      throw new ContractError('clustering-axis-flags', '[ClusteringEngine] clusterGenes and clusterGroups must be booleans');
     }
     if (!['correlation', 'euclidean', 'cosine'].includes(distance)) {
-      throw new RangeError(`[ClusteringEngine] unknown distance metric: ${String(distance)}`);
+      throw Object.assign(new RangeError(`[ClusteringEngine] unknown distance metric: ${String(distance)}`), { code: 'clustering-metric' });
     }
     if (!['average', 'complete', 'single'].includes(linkage)) {
-      throw new RangeError(`[ClusteringEngine] unknown linkage method: ${String(linkage)}`);
+      throw Object.assign(new RangeError(`[ClusteringEngine] unknown linkage method: ${String(linkage)}`), { code: 'clustering-linkage' });
     }
     if (onProgress !== undefined && typeof onProgress !== 'function') {
-      throw new TypeError('[ClusteringEngine] onProgress must be a function');
+      throw new ContractError('clustering-progress-callback', '[ClusteringEngine] onProgress must be a function');
     }
     // Clustering is O(n²) in memory. A requested axis whose working set does
     // not fit the analysis memory budget is refused before anything is
@@ -193,13 +194,13 @@ export class ClusteringEngine {
       if (!requested || count <= 1) return false;
       const requiredBytes = clusteringWorkingSetBytes(count);
       if (requiredBytes > memoryBudgetBytes) {
-        throw new RangeError(clusteringRefusal(axis, count, requiredBytes, memoryBudgetBytes));
+        throw Object.assign(new RangeError(clusteringRefusal(axis, count, requiredBytes, memoryBudgetBytes)), { code: 'clustering-too-large' });
       }
       return true;
     };
-    const givenCols = clusterCols && colTree !== null ? givenTree(colTree, nCols) : null;
-    const doClusterRows = admit(clusterRows, 'rows', nRows);
-    const doClusterCols = givenCols === null && admit(clusterCols, 'columns', nCols);
+    const givenCols = clusterGroups && colTree !== null ? givenTree(colTree, nCols) : null;
+    const doClusterRows = admit(clusterGenes, 'rows', nRows);
+    const doClusterCols = givenCols === null && admit(clusterGroups, 'columns', nCols);
     const identity = count => Array.from({ length: count }, (_, i) => i);
 
     if (!doClusterRows && !doClusterCols) {
@@ -284,7 +285,7 @@ export class ClusteringEngine {
       !(height instanceof Float64Array) || height.length !== nItems - 1 ||
       !(order instanceof Int32Array) || order.length !== nItems
     ) {
-      throw new Error('[ClusteringEngine] agglomeration returned a malformed merge table');
+      throw Object.assign(new Error('[ClusteringEngine] agglomeration returned a malformed merge table'), { code: 'clustering-merge-table' });
     }
     return {
       order: Array.from(order),
@@ -308,7 +309,7 @@ export class ClusteringEngine {
         new Set(order).size !== size ||
         order.some(index => !Number.isSafeInteger(index) || index < 0 || index >= size)
       ) {
-        throw new TypeError(`[ClusteringEngine] ${name} must be an exact permutation`);
+        throw new ContractError('clustering-permutation', `[ClusteringEngine] ${name} must be an exact permutation`);
       }
     };
     requirePermutation(rowOrder, matrix.nRows, 'rowOrder');

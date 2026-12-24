@@ -6,7 +6,9 @@
  *
  * A page and a group are named by their names as the Highlighting panel
  * shows them; cells by original position (their row of `obs`), so a step
- * replays on a subsample or on another dataset with the same names. A page's
+ * replays on a subsample or on another dataset with the same names; a box
+ * an agent draws on a picture of a view is recorded as the cells it holds
+ * (`highlight.box`, recorded as `highlight.cells`). A page's
  * color is the color the page has everywhere it is drawn (its tab, the
  * analyses that compare pages, the category builder); a highlight never
  * recolors a page it did not make (`highlight.cells` `color`).
@@ -18,13 +20,16 @@
 
 import { defineAction } from '../catalog.js';
 import { countNoun, formatCompactCount, formatCountOf } from '../../../utils/format-units.js';
-import { PLAIN_QUOTE, categoryLabel } from '../targets/names.js';
+import { PLAIN_QUOTE } from '../targets/names.js';
 import {
-  CATEGORY_LABEL, CELLS, COLOR, FIELD, PAGE, TRIMMED_NAME, VISIBLE_CELLS_READS, arraysOfVisibleCells, categoriesInSentence, categoriesWords, rangeWords,
+  CATEGORY_LABEL, CELLS, COLOR, FIELD, PAGE, TRIMMED_NAME, VISIBLE_CELLS_READS, arraysOfVisibleCells, categoriesInSentence, categoriesStepWords, rangeWords,
 } from './params.js';
 
 const GROUP = 'Highlights';
 const TOUCHES = Object.freeze(['highlights']);
+
+/** What a group of cells made on a page answers, a box on a picture as the cells it holds. */
+const HIGHLIGHTED_CELLS = Object.freeze({ page: 'name', group: 'name', cells: 'count', notOpen: 'count' });
 
 
 
@@ -41,6 +46,9 @@ const TARGET_PROPERTIES = Object.freeze({
     description: 'The color of the page the group goes on. With `page`, the color of the page made (an existing page must already have it). Without, the page shown when it has this color, else the first page that has it, else a new page of it.',
   },
 });
+
+/** An edge of a box on a picture (`highlight.box`): a fraction of the picture's width or height. */
+const PICTURE_FRACTION = Object.freeze({ type: 'number', minimum: 0, maximum: 1 });
 
 const GROUP_PARAM = Object.freeze({
   type: 'string', minLength: 1, pattern: TRIMMED_NAME,
@@ -82,6 +90,7 @@ export const highlightActions = Object.freeze([
     touches: TOUCHES,
     reads: [],
     effect: 'state',
+    outcome: { page: 'name' },
     describe: (params, outcome, quote = PLAIN_QUOTE) => (outcome?.page ?? params.name) === undefined ? 'Made a page' : `Made page ${quote.bare(outcome?.page ?? params.name)}`,
     sentence: (params, outcome, quote = PLAIN_QUOTE) => `Made highlight page ${quote(outcome?.page ?? params.name ?? 'new')}`,
     code: params => `create_highlight_page(${params.name === undefined ? '' : quoted(params.name)}${params.color === undefined ? '' : `, color=${quoted(params.color)}`})`,
@@ -97,7 +106,8 @@ export const highlightActions = Object.freeze([
     },
     touches: TOUCHES,
     reads: [],
-    effect: 'state',
+    effect: 'view',
+    outcome: { page: 'name' },
     describe: (params, outcome, quote = PLAIN_QUOTE) => `Showed page ${quote.bare(params.page)}`,
     sentence: (params, outcome, quote = PLAIN_QUOTE) => `Showed highlight page ${quote(params.page)}`,
     code: params => `show_highlight_page(${quoted(params.page)})`,
@@ -114,6 +124,7 @@ export const highlightActions = Object.freeze([
     touches: TOUCHES,
     reads: [],
     effect: 'state',
+    outcome: { page: 'name' },
     describe: (params, outcome, quote = PLAIN_QUOTE) => `Renamed: ${quote.bare(params.name)}`,
     sentence: (params, outcome, quote = PLAIN_QUOTE) => `Renamed highlight page ${quote(params.page)} to ${quote(params.name)}`,
     code: params => `rename_highlight_page(${quoted(params.page)}, ${quoted(params.name)})`,
@@ -129,7 +140,8 @@ export const highlightActions = Object.freeze([
     },
     touches: TOUCHES,
     reads: [],
-    effect: 'state',
+    effect: 'view',
+    outcome: { page: 'name' },
     // A color picker drag is one step per page.
     coalesce: params => params.page,
     describe: (params, outcome, quote = PLAIN_QUOTE) => `Recolored ${quote.bare(params.page)}`,
@@ -141,10 +153,7 @@ export const highlightActions = Object.freeze([
     title: 'Delete highlight pages',
     summary: 'Delete one or several highlight pages and their groups, as one step; at least one page stays.',
     group: GROUP,
-    // Version 2 deletes several pages at once, so clearing the pages an agent made is one call,
-    // not one per page; a version-1 step named one page.
     version: 2,
-    upgrade: { 1: ({ page }) => ({ pages: [page] }) },
     params: {
       type: 'object', additionalProperties: false, required: ['pages'],
       properties: {
@@ -158,6 +167,7 @@ export const highlightActions = Object.freeze([
     touches: TOUCHES,
     reads: [],
     effect: 'state',
+    outcome: { pages: 'name', deleted: 'count' },
     describe: (params, outcome, quote = PLAIN_QUOTE) => (params.pages.length === 1
       ? `Deleted page ${quote.bare(params.pages[0])}`
       : `Deleted ${formatCountOf(params.pages.length, 'page')}`),
@@ -186,6 +196,7 @@ export const highlightActions = Object.freeze([
     touches: TOUCHES,
     reads: [],
     effect: 'state',
+    outcome: { page: 'name', cells: 'count' },
     describe: params => `${params.operation === 'intersection' ? 'Intersected' : 'United'} ${formatCountOf(params.pages.length, 'page')}`,
     sentence: (params, outcome, quote = PLAIN_QUOTE) => {
       const [a, b] = params.pages;
@@ -206,6 +217,7 @@ export const highlightActions = Object.freeze([
     touches: TOUCHES,
     reads: [],
     effect: 'state',
+    outcome: { page: 'name', groups: 'count' },
     describe: (params, outcome, quote = PLAIN_QUOTE) => (params.page === undefined ? 'Cleared the page' : `Cleared page ${quote.bare(params.page)}`),
     sentence: (params, outcome, quote = PLAIN_QUOTE) => (
       `Cleared highlight page${params.page === undefined ? '' : ` ${quote(params.page)}`}` +
@@ -222,6 +234,7 @@ export const highlightActions = Object.freeze([
     touches: TOUCHES,
     reads: [],
     effect: 'state',
+    outcome: { groups: 'count' },
     describe: () => 'Cleared all highlights',
     sentence: (params, outcome) => (
       `Cleared every highlight${outcome?.groups === undefined ? '' : ` (${formatCountOf(outcome.groups, 'group')})`}`
@@ -233,13 +246,14 @@ export const highlightActions = Object.freeze([
     title: 'Highlight cells',
     summary: 'Add a group of cells to a highlight page: a confirmed selection, or cells an agent or notebook names.',
     group: GROUP,
+    version: 2,
     params: {
       type: 'object', additionalProperties: false, required: ['cells'],
       properties: {
         cells: CELLS,
         label: { ...GROUP_PARAM, description: 'The group\'s label; omitted, "Highlight" (the list shows its cell count). A label already on the page gets " (2)", " (3)", ….' },
         tool: {
-          enum: ['annotation', 'lasso', 'proximity', 'knn'],
+          enum: ['annotation', 'lasso', 'box', 'proximity', 'knn'],
           default: 'annotation',
           description: 'The selection tool that made the cells (annotation for cells named directly).',
         },
@@ -250,6 +264,7 @@ export const highlightActions = Object.freeze([
     reads: [],
     context: ['cells'],
     effect: 'state',
+    outcome: HIGHLIGHTED_CELLS,
     describe: (params, outcome, quote = PLAIN_QUOTE) => {
       // A group the step named is said by its name, else by its cells, counted compactly ("12.3K cells").
       if (params.label !== undefined) return `Highlighted ${quote.bare(outcome?.group ?? params.label)}`;
@@ -270,16 +285,40 @@ export const highlightActions = Object.freeze([
     ),
   }),
   defineAction({
+    type: 'highlight.box',
+    title: 'Highlight a box on a picture',
+    summary: 'Add the cells inside a box drawn on a picture of a view (view_picture, by the number its result gives) to a highlight page as a group named Box, exactly as a person\'s Box selection does: the cells the picture showed there, recorded as Highlight cells with tool box. Refused when the view shows other cells or positions than the picture (a filter or the embedding changed): take a new picture then.',
+    group: GROUP,
+    recordedAs: 'highlight.cells',
+    params: {
+      type: 'object', additionalProperties: false, required: ['picture', 'left', 'top', 'right', 'bottom'],
+      properties: {
+        picture: { type: 'integer', minimum: 1, description: 'The picture, by the number view_picture gave it (its result\'s picture): a picture of one view\'s plot, of any source.' },
+        left: { ...PICTURE_FRACTION, description: 'The box\'s left edge, as a fraction of the picture\'s width from its left edge (0 to 1); the whole picture counts, margins and legend included.' },
+        top: { ...PICTURE_FRACTION, description: 'The box\'s top edge, as a fraction of the picture\'s height from its top edge.' },
+        right: { ...PICTURE_FRACTION, description: 'The box\'s right edge, as a fraction of the picture\'s width; more than left.' },
+        bottom: { ...PICTURE_FRACTION, description: 'The box\'s bottom edge, as a fraction of the picture\'s height; more than top.' },
+        ...TARGET_PROPERTIES,
+      },
+      examples: [{ picture: 1, left: 0.2, top: 0.3, right: 0.45, bottom: 0.6 }],
+    },
+    touches: TOUCHES,
+    reads: [],
+    effect: 'state',
+    outcome: HIGHLIGHTED_CELLS,
+    describe: params => `Highlight: a box on picture ${params.picture}`,
+    code: params => (
+      `highlight_box(picture=${params.picture}, left=${params.left}, top=${params.top}, right=${params.right}, bottom=${params.bottom}` +
+      `${params.page === undefined ? '' : `, page=${quoted(params.page)}`}` +
+      `${params.color === undefined ? '' : `, color=${quoted(params.color)}`})`
+    ),
+  }),
+  defineAction({
     type: 'highlight.category',
     title: 'Highlight categories',
     summary: 'Add the cells of one or more categories of a field, as the selected view shows them, each category as a group of its own, in one step.',
     group: GROUP,
-    // Version 2 names several categories (`categories`) where version 1 named
-    // one (`category`): one act, one step, one undo for a page of ten donors.
-    // A label is the text the legend shows: a version-1 step named a category by its raw
-    // value (a number or a boolean), which version 2 turns into that text.
     version: 2,
-    upgrade: { 1: ({ category, ...rest }) => ({ ...rest, categories: [categoryLabel(category)] }) },
     params: {
       type: 'object', additionalProperties: false, required: ['field', 'categories'],
       properties: {
@@ -300,13 +339,14 @@ export const highlightActions = Object.freeze([
     names: (params, before) => arraysOfVisibleCells(before),
     rerun: true,
     effect: 'state',
+    outcome: { page: 'name', groups: 'name', categories: 'name', cells: 'count', updated: 'count' },
     describe: (params, outcome, quote = PLAIN_QUOTE) => {
       // What the step did: the categories it added or brought up to date (the
       // outcome's), else, before it ran, the categories asked for.
       const labels = outcome?.categories ?? params.categories;
       // Every one of them brought up to date: an update; any new one: a highlight.
       const updated = outcome?.updated ?? 0;
-      return `${updated > 0 && updated === labels.length ? 'Updated' : 'Highlighted'} ${categoriesWords(labels, quote)}`;
+      return categoriesStepWords(updated > 0 && updated === labels.length ? 'Updated' : 'Highlighted', params.field.key, labels, quote);
     },
     sentence: (params, outcome, quote = PLAIN_QUOTE) => {
       const labels = outcome?.categories ?? params.categories;
@@ -326,12 +366,12 @@ export const highlightActions = Object.freeze([
   defineAction({
     type: 'highlight.range',
     title: 'Highlight a range of values',
-    summary: 'Add the cells whose value of a continuous field or gene lies in a range, as the selected view shows them, as a group.',
+    summary: 'Add the cells whose value of a numeric field or gene lies in a range, as the selected view shows them, as a group.',
     group: GROUP,
     params: {
       type: 'object', additionalProperties: false, required: ['field', 'min', 'max'],
       properties: {
-        field: { ...FIELD, description: 'A continuous field or a gene, by name.' },
+        field: { ...FIELD, description: 'A numeric field or a gene, by name.' },
         min: { type: 'number', description: 'The smallest value included.' },
         max: { type: 'number', description: 'The largest value included.' },
         ...TARGET_PROPERTIES,
@@ -343,6 +383,7 @@ export const highlightActions = Object.freeze([
     names: (params, before) => arraysOfVisibleCells(before),
     rerun: true,
     effect: 'state',
+    outcome: { page: 'name', group: 'name', cells: 'count', updated: 'setting' },
     describe: (params, outcome) => `${outcome?.updated === true ? 'Updated' : 'Highlight:'} ${rangeWords(params.min, params.max)}`,
     sentence: (params, outcome, quote = PLAIN_QUOTE) => (
       `${outcome?.updated === true ? 'Updated the cells of' : 'Highlighted'} ${quote.bare(params.field.key)} from ${params.min} to ${params.max}` +
@@ -366,6 +407,7 @@ export const highlightActions = Object.freeze([
     touches: TOUCHES,
     reads: [],
     effect: 'state',
+    outcome: { page: 'name', group: 'name' },
     describe: (params, outcome, quote = PLAIN_QUOTE) => `${params.enabled ? 'Showed' : 'Hid'} ${quote.bare(params.group)}`,
     sentence: (params, outcome, quote = PLAIN_QUOTE) => `${params.enabled ? 'Showed' : 'Hid'} highlight ${quote(params.group)}${onPage(params, quote)}`,
     code: params => `set_highlight_enabled(${quoted(params.group)}, ${params.enabled ? 'True' : 'False'}${params.page === undefined ? '' : `, page=${quoted(params.page)}`})`,
@@ -385,6 +427,7 @@ export const highlightActions = Object.freeze([
     touches: TOUCHES,
     reads: [],
     effect: 'state',
+    outcome: { page: 'name', group: 'name', cells: 'count' },
     describe: (params, outcome, quote = PLAIN_QUOTE) => `Removed ${quote.bare(params.group)}`,
     sentence: (params, outcome, quote = PLAIN_QUOTE) => `Removed highlight ${quote(params.group)}${onPage(params, quote)}`,
     code: params => `remove_highlight(${quoted(params.group)}${params.page === undefined ? '' : `, page=${quoted(params.page)}`})`,

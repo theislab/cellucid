@@ -26,12 +26,16 @@
  *   (`assets/external`, the inflater `io/inflate.js` measures against the
  *   platform's), synchronous and at the level asked, so a chunk's bytes are
  *   the same in every engine and in Node (measured: 25_decisions_exports.md);
- *   a gzip member carries no time (`mtime` 0). A compressor with no level
+ *   a gzip member's header is the one cellucid-python and cellucid-r write
+ *   (`GZIP_HEADER`: no time, operating system 255). A compressor with no level
  *   (`CompressionStream`) cannot write the level the metadata names.
  * - **Chunks** are whole: a chunk at an array's edge holds the chunk's full
  *   shape (the fill value past the data), as every Zarr writer stores it
- *   and `chunks.js` decodes it. A chunk never written reads as the fill
- *   value.
+ *   and `chunks.js` decodes it.
+ * - **Every chunk.** Each array is written whole, a chunk of the fill value
+ *   alone too, and says so in its attributes (`every-chunk.js`): `finish()`
+ *   refuses a store with an array that lacks a chunk, before any document
+ *   that would say otherwise is written.
  *
  * `ZarrStoreWriter` writes through a key sink `{put(key, bytes)}`: each
  * chunk as soon as it is encoded (a ZIP entry, `zarrZipSink`; a file of a
@@ -46,11 +50,22 @@
 import { gzipSync, zlibSync } from '../../../external/fflate-0.8.2/browser.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { allocateTypedArray } from '../../utils/large-arrays.js';
+import { EVERY_CHUNK_STORED, chunkCountOf } from './every-chunk.js';
 import { VLEN_UTF8, defaultFillOf, itemSizeOf, jsonBytes, v2ArrayDocument, vlenUtf8Chunk } from './format-v2.js';
 import { v3ArrayDocument, v3ChunkKey, v3Codecs, v3ConsolidatedEntry, v3ConsolidatedRoot, v3GroupDocument } from './format-v3.js';
+import { ContractError } from '../../utils/errors.js';
 
 /** The deflate level of every Cellucid writer (cellucid-python's `DEFLATE_LEVEL`). */
 export const DEFLATE_LEVEL = 6;
+
+/**
+ * The header (RFC 1952) of every gzip chunk: deflate, no flags, modification
+ * time 0, no extra flags, operating system 255 ("unknown"). cellucid-python's
+ * writer (`prepare_data/_store.py` `GZIP_HEADER`) and cellucid-r's
+ * (`zarr-store.R` `.framed()`) write the same ten bytes, so a gzip chunk
+ * differs between writers only in its deflate data.
+ */
+const GZIP_HEADER = Uint8Array.of(0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0xff);
 
 /**
  * Float16 values as their bits, from the float32 values a store reads them
@@ -216,9 +231,9 @@ function bloscBlockSize(bytes, typesize, level) {
  * @returns {Uint8Array}
  */
 export function bloscFrame(bytes, typesize, level) {
-  if (!Number.isInteger(level) || level < 0 || level > 9) throw new RangeError(`A Blosc level is 0 to 9, not ${level}.`);
+  if (!Number.isInteger(level) || level < 0 || level > 9) throw Object.assign(new RangeError(`A Blosc level is 0 to 9, not ${level}.`), { code: 'zarr-write-blosc-level' });
   // The header holds the value size in one byte.
-  if (!Number.isInteger(typesize) || typesize < 1 || typesize > 255) throw new RangeError(`A Blosc frame holds values of 1 to 255 bytes, not ${typesize}.`);
+  if (!Number.isInteger(typesize) || typesize < 1 || typesize > 255) throw Object.assign(new RangeError(`A Blosc frame holds values of 1 to 255 bytes, not ${typesize}.`), { code: 'zarr-write-blosc-typesize' });
   const size = bytes.length;
   const block = bloscBlockSize(size, typesize, level);
   const flags = BLOSC_SHUFFLE | (bloscSplits(typesize, block) ? 0 : BLOSC_NO_SPLIT) | BLOSC_ZLIB;
@@ -298,21 +313,26 @@ export function encodeChunk(values, { filters, compressor }) {
   for (const filter of filters ?? []) {
     if (filter.id === 'vlen-utf8') bytes = vlenUtf8Chunk(bytes);
     else if (filter.id === 'shuffle') bytes = byteShuffle(bytes, filter.elementsize);
-    else throw new TypeError(`The Zarr filter '${filter.id}' is not one this writer writes.`);
+    else throw new ContractError('zarr-write-filter', `The Zarr filter '${filter.id}' is not one this writer writes.`);
   }
   if (compressor === null) return bytes;
   switch (compressor.id) {
     case 'zlib':
       return zlibSync(bytes, { level: compressor.level });
-    case 'gzip':
-      return gzipSync(bytes, { level: compressor.level, mtime: 0 });
+    case 'gzip': {
+      // fflate's own header names Unix (3) and a level's extra flags; with no
+      // name or time it is ten bytes, replaced by the one every writer writes.
+      const member = gzipSync(bytes, { level: compressor.level, mtime: 0 });
+      member.set(GZIP_HEADER);
+      return member;
+    }
     case 'blosc':
       if (compressor.cname !== 'zlib' || compressor.shuffle !== 1 || compressor.blocksize !== 0) {
-        throw new TypeError('This writer writes Blosc frames of zlib streams, byte-shuffled, in blocks of the automatic size.');
+        throw new ContractError('zarr-write-blosc-frames', 'This writer writes Blosc frames of zlib streams, byte-shuffled, in blocks of the automatic size.');
       }
       return bloscFrame(bytes, compressor.typesize, compressor.clevel);
     default:
-      throw new TypeError(`The Zarr compressor '${compressor.id}' is not one this writer writes.`);
+      throw new ContractError('zarr-write-compressor', `The Zarr compressor '${compressor.id}' is not one this writer writes.`);
   }
 }
 
@@ -394,7 +414,7 @@ const ZARR_V3 = Object.freeze({
   version: 3,
   group: (path, attrs) => [[keyOf(path, 'zarr.json'), v3GroupDocument(attrs)]],
   array(path, { shape, chunks, dtype, fill, filters, compressor, attrs }) {
-    if (compressor !== null && compressor.id !== 'zlib') throw new TypeError(`${path}: arrays are declared with zlib, not '${compressor.id}'.`);
+    if (compressor !== null && compressor.id !== 'zlib') throw new ContractError('zarr-write-declared-compressor', `${path}: arrays are declared with zlib, not '${compressor.id}'.`);
     const shuffle = (filters ?? []).some(filter => filter.id === 'shuffle');
     const codecs = v3Codecs(dtype, { shuffle, level: compressor?.level ?? null });
     return { documents: [[keyOf(path, 'zarr.json'), v3ArrayDocument({ shape, chunks, dtype, fill, codecs, attrs })]], codecs: v3Encoding(codecs) };
@@ -470,7 +490,7 @@ export class ZarrArrayWriter {
   async writeChunk(coords, values) {
     const length = this.itemSize === null ? values.length : values.byteLength / this.itemSize;
     if (length !== this.chunkLength) {
-      throw new RangeError(`${this.path}: a chunk holds ${formatCountOf(this.chunkLength, 'value')}, not ${length}.`);
+      throw Object.assign(new RangeError(`${this.path}: a chunk holds ${formatCountOf(this.chunkLength, 'value')}, not ${length}.`), { code: 'zarr-write-chunk-length' });
     }
     await this.store.putChunk(this.path, this.store.format.chunkKey(coords), values, this.codecs);
   }
@@ -486,7 +506,7 @@ export class ZarrArrayWriter {
   async appendRows(values) {
     const rowsPerChunk = this.chunks[0];
     if (this.chunks.slice(1).some((extent, axis) => extent !== this.shape[axis + 1])) {
-      throw new TypeError(`${this.path}: rows are appended only to an array chunked along its first dimension.`);
+      throw new ContractError('zarr-write-rows-chunking', `${this.path}: rows are appended only to an array chunked along its first dimension.`);
     }
     const strings = this.itemSize === null;
     // Values are counted in the array's elements: a typed array of its dtype,
@@ -494,7 +514,7 @@ export class ZarrArrayWriter {
     const items = strings ? values : new Uint8Array(values.buffer, values.byteOffset, values.byteLength);
     const size = strings ? 1 : this.itemSize;
     const count = items.length / size;
-    if (!Number.isInteger(count) || count % this.rowLength !== 0) throw new RangeError(`${this.path}: rows are appended whole.`);
+    if (!Number.isInteger(count) || count % this.rowLength !== 0) throw Object.assign(new RangeError(`${this.path}: rows are appended whole.`), { code: 'zarr-write-whole-rows' });
     this.appending = true;
     let at = 0;
     while (at < count) {
@@ -537,10 +557,10 @@ export class ZarrArrayWriter {
   async writeColumnBlock(band, firstColumn, values, width) {
     const [chunkRows, chunkColumns] = this.chunks;
     if (this.shape.length !== 2 || firstColumn % chunkColumns !== 0) {
-      throw new RangeError(`${this.path}: a block starts at a chunk of a two-dimensional array.`);
+      throw Object.assign(new RangeError(`${this.path}: a block starts at a chunk of a two-dimensional array.`), { code: 'zarr-write-block-start' });
     }
     const rows = Math.min(chunkRows, this.shape[0] - band * chunkRows);
-    if (values.length !== rows * width) throw new RangeError(`${this.path}: the block holds ${formatCountOf(values.length, 'value')}, not ${rows} × ${width}.`);
+    if (values.length !== rows * width) throw Object.assign(new RangeError(`${this.path}: the block holds ${formatCountOf(values.length, 'value')}, not ${rows} × ${width}.`), { code: 'zarr-write-block-length' });
     const size = this.itemSize;
     const source = byteView(values, 0, values.length);
     for (let column = 0; column < width; column += chunkColumns) {
@@ -577,7 +597,7 @@ export class ZarrArrayWriter {
       await this.flushPending(Math.floor((this.rowsWritten - 1) / this.chunks[0]));
     }
     if (this.appending && this.rowsWritten !== this.shape[0]) {
-      throw new RangeError(`${this.path}: ${formatCountOf(this.rowsWritten, 'row')} of ${this.shape[0]} were written.`);
+      throw Object.assign(new RangeError(`${this.path}: ${formatCountOf(this.rowsWritten, 'row')} of ${this.shape[0]} were written.`), { code: 'zarr-write-rows-missing' });
     }
   }
 }
@@ -611,10 +631,10 @@ export class ZarrStoreWriter {
    */
   constructor(sink, { format, consolidated = true, documentOrder = 'path', indent = 2, encode = encodeChunk, inFlight = 1 }) {
     if (sink === null || typeof sink !== 'object' || typeof sink.put !== 'function') {
-      throw new TypeError('A Zarr store writer writes through a sink with put(key, bytes).');
+      throw new ContractError('zarr-write-sink', 'A Zarr store writer writes through a sink with put(key, bytes).');
     }
-    if (!Object.hasOwn(STORE_FORMATS, format)) throw new TypeError(`Zarr format ${format} is not one this writer writes (2 or 3).`);
-    if (documentOrder !== 'path' && documentOrder !== 'innermost-first') throw new TypeError(`'${documentOrder}' is not a document order (path, innermost-first).`);
+    if (!Object.hasOwn(STORE_FORMATS, format)) throw new ContractError('zarr-write-format', `Zarr format ${format} is not one this writer writes (2 or 3).`);
+    if (documentOrder !== 'path' && documentOrder !== 'innermost-first') throw new ContractError('zarr-write-document-order', `'${documentOrder}' is not a document order (path, innermost-first).`);
     this.sink = sink;
     /** @type {ZarrStoreFormat} */
     this.format = STORE_FORMATS[format];
@@ -630,10 +650,12 @@ export class ZarrStoreWriter {
     this.finished = false;
     /** Chunks written. */
     this.chunks = 0;
+    /** The chunks each array still lacks, by its path. */
+    this.unwritten = new Map();
   }
 
   _documents(entries) {
-    if (this.finished) throw new Error('The Zarr store is finished.');
+    if (this.finished) throw Object.assign(new Error('The Zarr store is finished.'), { code: 'zarr-write-finished' });
     for (const [key, value] of entries) this.metadata.set(key, value);
   }
 
@@ -653,7 +675,8 @@ export class ZarrStoreWriter {
   }
 
   /**
-   * Declare an array and return its writer (`ZarrArrayWriter`). An array
+   * Declare an array and return its writer (`ZarrArrayWriter`), which writes
+   * every chunk of it: its attributes say so (`every-chunk.js`). An array
    * with no value has chunks of 1 along every empty dimension.
    *
    * @param {string} path
@@ -664,11 +687,12 @@ export class ZarrStoreWriter {
    */
   array(path, { shape, chunks, dtype, attrs = {}, fill = defaultFillOf(dtype), order = 'C', filters = null, compressor = null }) {
     if (shape.length !== chunks.length || chunks.some(extent => !Number.isSafeInteger(extent) || extent < 1)) {
-      throw new RangeError(`${path}: chunks [${chunks}] do not fit shape [${shape}].`);
+      throw Object.assign(new RangeError(`${path}: chunks [${chunks}] do not fit shape [${shape}].`), { code: 'zarr-write-chunks-fit' });
     }
-    if (order !== 'C') throw new TypeError(`${path}: this writer writes arrays in C order.`);
-    const { documents, codecs } = this.format.array(path, { shape, chunks, dtype, fill, order, filters, compressor, attrs });
+    if (order !== 'C') throw new ContractError('zarr-write-c-order', `${path}: this writer writes arrays in C order.`);
+    const { documents, codecs } = this.format.array(path, { shape, chunks, dtype, fill, order, filters, compressor, attrs: { ...attrs, [EVERY_CHUNK_STORED]: true } });
     this._documents(documents);
+    this.unwritten.set(path, chunkCountOf(shape, chunks));
     return new ZarrArrayWriter(this, path, { shape, chunks, dtype, codecs });
   }
 
@@ -677,8 +701,9 @@ export class ZarrStoreWriter {
    * being encoded at once. Called by the array writers of this store.
    */
   async putChunk(path, key, values, codecs) {
-    if (this.finished) throw new Error('The Zarr store is finished.');
+    if (this.finished) throw Object.assign(new Error('The Zarr store is finished.'), { code: 'zarr-write-finished' });
     this.chunks++;
+    this.unwritten.set(path, this.unwritten.get(path) - 1);
     const encoded = Promise.resolve().then(() => this.encode(values, codecs));
     // A failure is met when its turn comes (`putOldest`), never unhandled before.
     encoded.catch(() => {});
@@ -703,8 +728,11 @@ export class ZarrStoreWriter {
    *   metadata's value (null when not written)
    */
   async finish() {
-    if (this.finished) throw new Error('The Zarr store is finished already.');
+    if (this.finished) throw Object.assign(new Error('The Zarr store is finished already.'), { code: 'zarr-write-finished' });
     while (this.encoding.length > 0) await this.putOldest();
+    for (const [path, count] of this.unwritten) {
+      if (count !== 0) throw new ContractError('zarr-write-every-chunk', `${path}: every chunk is written once, and ${formatCountOf(Math.abs(count), 'chunk')} ${count > 0 ? 'never was' : 'too many were'}.`);
+    }
     this.finished = true;
     const inPath = [...this.metadata.keys()].sort(pathOrder);
     const documents = new Map(inPath.map(key => [key, this.metadata.get(key)]));

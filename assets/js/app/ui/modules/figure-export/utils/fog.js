@@ -12,7 +12,7 @@
  * lies behind them.
  *
  * The PNG and hybrid-SVG paths run that shader, so they carry the cue. The
- * `full-vector` and `optimized-vector` SVG strategies project points in
+ * `full-vector` and `optimized-vector` strategies project points in
  * JavaScript, so without the fog they would emit every circle at its raw
  * color, producing a figure in which foreground and background cells are
  * indistinguishable. That is not a cosmetic simplification: it flattens the

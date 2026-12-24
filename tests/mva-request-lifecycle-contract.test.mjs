@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { refusalSentence, runRefusal } from '../assets/js/app/analysis/shared/run-refusals.js';
 import { MultiVariableAnalysis } from '../assets/js/app/analysis/stats/multi-variable-analysis.js';
 import { getDataSourceManager } from '../assets/js/data/data-source-manager.js';
+import { pagesCompared } from './helpers/held-cells.mjs';
 
 function deferred() {
   let reject;
@@ -39,7 +41,7 @@ for (const ownershipCase of [
       return analysis.correlationAnalysis({
         varX: { type: 'continuous_obs', key: 'x' },
         varY: { type: 'continuous_obs', key: 'y' },
-        pageIds: ['page-A'],
+        pages: pagesCompared('page-A'),
         isCurrent: () => true,
       });
     },
@@ -77,7 +79,7 @@ for (const ownershipCase of [
 
     await assert.rejects(
       ownershipCase.invoke(analysis),
-      /requires registerInvalidationCleanup with isCurrent/i,
+      { code: 'analysis-request-cleanup' },
     );
     assert.equal(dataAccesses, 0);
   });
@@ -94,7 +96,7 @@ function createDEBoundaryProbe(pointCount = 6) {
     state: { pointCount },
     resolveExpressionMatrix: () => ({ matrix: 'X', read: null, label: 'Mapped (X)' }),
     // Genes are read for every open cell (no gene sample).
-    geneCellsOf: async () => null,
+    geneCellsOf: async () => null, geneCellsNow: () => null,
     matrixHoldsCounts: () => false,
     expressionTransformOf: () => ({ normalize: false, log1p: false }),
     runValues: async () => ({ transform: { normalize: false, log1p: false }, sizes: null, key: 'raw', record: null }),
@@ -139,13 +141,16 @@ test('DE rejects minCells below the backend minimum before data or compute acces
       geneList: ['Gene A'],
       minCells: 1,
     }),
-    /minCells.*at least 2/i,
+    { code: 'de-min-cells' },
   );
   assert.equal(dataAccesses, 0);
 });
 
 test('DE rejects a group of fewer than 2 cells before compute initialization or gene loading', async () => {
   const { analysis, calls } = createDEBoundaryProbe();
+  // The group that is short, and no other.
+  const facts = { short: [{ name: 'A', used: 1 }], sample: null };
+  assert.ok(refusalSentence('de-too-few-cells', facts).includes('"A" has 1 '));
   await assert.rejects(
     analysis.differentialExpression({
       groupA: { name: 'A', cells: Uint32Array.of(0) },
@@ -153,7 +158,7 @@ test('DE rejects a group of fewer than 2 cells before compute initialization or 
       geneList: ['Gene A'],
       minCells: 2,
     }),
-    /at least 2 cells in each group/i,
+    { code: 'de-too-few-cells', message: runRefusal('de-too-few-cells', facts).message },
   );
   assert.equal(calls.computeManager, 0);
   assert.equal(calls.expressionRead, 0);
@@ -168,7 +173,7 @@ test('DE rejects overlapping groups exactly, before any read', async () => {
       geneList: ['Gene A'],
       minCells: 2,
     }),
-    /groups must be disjoint; they share 1 cell/i,
+    { code: 'de-groups-share-cells' },
   );
   assert.equal(calls.computeManager, 0);
   assert.equal(calls.expressionRead, 0);
@@ -218,7 +223,7 @@ function createDEExecutionHarness(computeResult, genes = ['Gene A']) {
     state: { pointCount: 6 },
     resolveExpressionMatrix: () => ({ matrix: 'X', read: null, label: 'Mapped (X)' }),
     // Genes are read for every open cell (no gene sample).
-    geneCellsOf: async () => null,
+    geneCellsOf: async () => null, geneCellsNow: () => null,
     matrixHoldsCounts: () => false,
     expressionTransformOf: () => ({ normalize: false, log1p: false }),
     runValues: async () => ({ transform: { normalize: false, log1p: false }, sizes: null, key: 'raw', record: null }),
@@ -255,32 +260,32 @@ for (const malformedCase of [
   {
     label: 'a null result',
     result: null,
-    error: /invalid meanA for "Gene A"/i,
+    error: { code: 'de-backend-field-length' },
   },
   {
     label: 'negative p-value',
     result: validDEResult({ pValue: -0.01 }),
-    error: /invalid statistics/i,
+    error: { code: 'de-backend-statistics' },
   },
   {
     label: 'p-value above one',
     result: validDEResult({ pValue: 1.01 }),
-    error: /invalid statistics/i,
+    error: { code: 'de-backend-statistics' },
   },
   {
     label: 'noninteger sample count',
     result: validDEResult({ nA: 2.5 }),
-    error: /invalid sample counts/i,
+    error: { code: 'de-backend-sample-counts' },
   },
   {
     label: 'negative sample count',
     result: validDEResult({ nA: -1 }),
-    error: /invalid sample counts/i,
+    error: { code: 'de-backend-sample-counts' },
   },
   {
     label: 'sample count larger than its dispatched group',
     result: validDEResult({ nB: 4 }),
-    error: /invalid sample counts/i,
+    error: { code: 'de-backend-sample-counts' },
   },
 ]) {
   test(`DE rejects qualified backend output with ${malformedCase.label}`, async () => {
@@ -354,7 +359,7 @@ test('DE invalidation aborts streaming, dispatches no later gene, drains compute
     state: { pointCount: 6 },
     resolveExpressionMatrix: () => ({ matrix: 'X', read: null, label: 'Mapped (X)' }),
     // Genes are read for every open cell (no gene sample).
-    geneCellsOf: async () => null,
+    geneCellsOf: async () => null, geneCellsNow: () => null,
     matrixHoldsCounts: () => false,
     expressionTransformOf: () => ({ normalize: false, log1p: false }),
     runValues: async () => ({ transform: { normalize: false, log1p: false }, sizes: null, key: 'raw', record: null }),

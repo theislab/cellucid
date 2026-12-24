@@ -223,6 +223,16 @@ test('an object never read and absent is only absent: its array\'s fill value', 
   assert.equal(await store.get('obs/a/1'), null);
 });
 
+test('an object never read and absent after a deployment: its fill value where the store holds what was read, refused where it was written again', async () => {
+  const host = storeHost();
+  const store = await openedStore(host);
+  host.deploy();
+  assert.equal(await store.get('obs/a/1'), null, 'the same bytes deployed again');
+  host.deploy();
+  host.objects['.zmetadata'] = bytesOf(4, 300);
+  await assert.rejects(() => store.get('obs/a/2'), CHANGED, 'absent in another version of the store');
+});
+
 test('a suffix under a new validator is compared like any read: the same reads on, other bytes are refused', async () => {
   const shard = bytesOf(23, 100_000);
   const host = storeHost({ '.zmetadata': bytesOf(3, 300), 'X/data/c/0': shard });

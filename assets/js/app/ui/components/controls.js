@@ -21,12 +21,15 @@ import { runBeforeNextFrame } from '../../../rendering/frame-phases.js';
 import { createDomId } from '../../utils/dom-id.js';
 import { renderInfoTip } from './info-tips.js';
 import { parseDecimalText } from '../../../utils/format-units.js';
+import { lowerFirst } from '../../../utils/text-case.js';
+import { fitNames } from './name-list.js';
 import { shapedText } from './shape.js';
-import { writeText } from '../../utils/dom-utils.js';
+import { webLink, writeText } from '../../utils/dom-utils.js';
+import { ContractError } from '../../../utils/errors.js';
 
 function requireText(value, label) {
   if (typeof value !== 'string' || value.length === 0 || value.trim() !== value) {
-    throw new TypeError(`${label} must be exact non-empty text`);
+    throw new ContractError('control-text', `${label} must be exact non-empty text`);
   }
   return value;
 }
@@ -35,14 +38,14 @@ function requireLabelText(value) {
   requireText(value, 'Control label');
   // Labels sit above their control, so they never end in a colon.
   if (value.endsWith(':')) {
-    throw new TypeError(`Control label "${value}" must not end with a colon`);
+    throw new ContractError('control-label-colon', `Control label "${value}" must not end with a colon`);
   }
   return value;
 }
 
 function optionalFunction(value, label) {
   if (value !== undefined && value !== null && typeof value !== 'function') {
-    throw new TypeError(`${label} must be a function`);
+    throw new ContractError('control-function', `${label} must be a function`);
   }
   return typeof value === 'function' ? value : null;
 }
@@ -63,13 +66,14 @@ function idPrefix(text) {
  * @param {string} options.label - Visible label, sentence case, no colon.
  * @param {HTMLElement} options.control - The input, select or textarea.
  * @param {string} [options.tip] - Registry key of the field's (i) tip.
+ * @param {HTMLElement} [options.mark] - The control's mark (`control-mark.js`), on the label's line.
  * @param {string} [options.className] - Extra class for the block.
  * @returns {HTMLDivElement}
  */
-export function createField({ label, control, tip, className }) {
+export function createField({ label, control, tip, mark, className }) {
   requireLabelText(label);
   if (!(control instanceof HTMLElement)) {
-    throw new TypeError('A field requires its control element');
+    throw new ContractError('field-control-missing', 'A field requires its control element');
   }
   const block = document.createElement('div');
   block.className = className ? `control-block ${className}` : 'control-block';
@@ -77,14 +81,14 @@ export function createField({ label, control, tip, className }) {
   const labelEl = document.createElement('label');
   labelEl.htmlFor = control.id;
   labelEl.textContent = label;
-  if (tip === undefined) {
+  if (tip === undefined && mark === undefined) {
     block.appendChild(labelEl);
   } else {
-    const info = createInfoTip({ tip, label: `About ${label.toLowerCase()}` });
+    const info = tip === undefined ? null : createInfoTip({ tip, label: `About ${lowerFirst(label)}` });
     const row = document.createElement('div');
     row.className = 'field-label-row';
-    row.append(labelEl, info.button);
-    block.append(row, info.popover);
+    row.append(labelEl, ...(info === null ? [] : [info.button]), ...(mark === undefined ? [] : [mark]));
+    block.append(row, ...(info === null ? [] : [info.popover]));
   }
   block.appendChild(control);
   return block;
@@ -101,7 +105,7 @@ export function createField({ label, control, tip, className }) {
  * @returns {HTMLSelectElement}
  */
 export function createSelect({ options, name, id, onChange }) {
-  if (!Array.isArray(options)) throw new TypeError('A select requires its options');
+  if (!Array.isArray(options)) throw new ContractError('select-options-missing', 'A select requires its options');
   const select = document.createElement('select');
   select.className = 'obs-select';
   if (name !== undefined) select.name = requireText(name, 'Select name');
@@ -119,52 +123,6 @@ export function createSelect({ options, name, id, onChange }) {
 }
 
 /**
- * What the option of a value held says when the choices no longer offer it
- * (a field the dataset no longer holds): the value, and that it is missing,
- * in the select itself.
- *
- * @param {string} value
- * @returns {string}
- */
-export function missingChoiceLabel(value) {
-  return `${value} (missing)`;
-}
-
-/** Each marked select's description, read after its value. */
-const missingChoiceNotes = new WeakMap();
-
-/**
- * Mark a select that holds a value its choices no longer offer, or take the
- * mark off. Marked, it is invalid and described by why: words kept beside it
- * for a screen reader (its option says the same to the eye,
- * `missingChoiceLabel`). The select stands in its field when it is marked.
- *
- * @param {HTMLSelectElement} select
- * @param {boolean} missing
- */
-export function markMissingChoice(select, missing) {
-  let note = missingChoiceNotes.get(select) ?? null;
-  if (!missing) {
-    if (note === null) return;
-    select.removeAttribute('aria-invalid');
-    select.removeAttribute('aria-describedby');
-    note.remove();
-    missingChoiceNotes.delete(select);
-    return;
-  }
-  if (note === null) {
-    note = document.createElement('span');
-    note.className = 'sr-only';
-    note.id = createDomId('missing-choice');
-    note.textContent = 'The value held is no longer among the choices. Choose another.';
-    missingChoiceNotes.set(select, note);
-  }
-  if (note.parentNode !== select.parentNode) select.after(note);
-  select.setAttribute('aria-invalid', 'true');
-  select.setAttribute('aria-describedby', note.id);
-}
-
-/**
  * Coalesce a stream of calls to one per animation frame, always with the
  * latest arguments. A slider fires `input` for every pixel the thumb moves —
  * several times per frame on a fast pointer — and nothing it drives can show
@@ -179,7 +137,7 @@ export function markMissingChoice(select, missing) {
  * @returns {((...args: A) => void) & { flush: () => void, cancel: () => void }}
  */
 export function coalesceToFrame(fn) {
-  if (typeof fn !== 'function') throw new TypeError('coalesceToFrame requires a function');
+  if (typeof fn !== 'function') throw new ContractError('coalesce-function', 'coalesceToFrame requires a function');
   let cancelFrame = null;
   let pending = null;
   const run = () => {
@@ -241,10 +199,10 @@ export function createSliderField({
   requireLabelText(label);
   for (const [name, number] of [['min', min], ['max', max], ['step', step], ['value', value]]) {
     if (typeof number !== 'number' || !Number.isFinite(number)) {
-      throw new TypeError(`Slider ${name} must be a finite number`);
+      throw new ContractError('slider-number', `Slider ${name} must be a finite number`);
     }
   }
-  if (typeof format !== 'function') throw new TypeError('A slider requires a readout format');
+  if (typeof format !== 'function') throw new ContractError('slider-format-missing', 'A slider requires a readout format');
   const inputHandler = optionalFunction(onInput, 'Slider input handler');
   const commitHandler = optionalFunction(onCommit, 'Slider commit handler');
 
@@ -279,6 +237,7 @@ export function createSliderField({
   const readoutOf = defineControlReadout(input, value => format(Number(value)));
   const paint = () => {
     readout.textContent = readoutOf(input.value);
+    input.setAttribute('aria-valuetext', readout.textContent);
   };
   const frame = coalesceToFrame(() => {
     paint();
@@ -336,13 +295,53 @@ export function createDecimalInput({ id, className = 'obs-select', value = null,
 
 /**
  * The number a decimal box holds (`createDecimalInput`), typed with a point
- * or a comma; NaN when it holds none (empty included).
+ * or a comma; NaN when it holds none (empty included). A box whose values
+ * have a largest size says it (`reaches`), so thousands typed with a comma are
+ * told from a decimal comma (`parseDecimalText`).
  *
  * @param {HTMLInputElement} input
+ * @param {{reaches?: number}} [options]
  * @returns {number}
  */
-export function readDecimalInput(input) {
-  return parseDecimalText(input.value);
+export function readDecimalInput(input, options) {
+  return parseDecimalText(input.value, options);
+}
+
+/**
+ * The number a whole-number box (`type="number"`) holds: null when it is
+ * empty, NaN when it holds text the engine does not read as a number
+ * ("10,000" in Firefox). Its `value` is empty in both, so a box that means
+ * "automatic" or "no limit" when empty would take the second for the first.
+ *
+ * @param {HTMLInputElement} input
+ * @returns {number|null}
+ */
+export function readWholeInput(input) {
+  if (input.validity.badInput) return NaN;
+  return input.value.trim() === '' ? null : Number(input.value);
+}
+
+/**
+ * Call `entered` each time a whole-number box was given something: on its `change`, and as it is left after an edit
+ * that told none. Firefox keeps the box's `value` empty while it holds text it does not read as a number, so such text
+ * typed into an empty box, and taken out of it again, is no change to it.
+ *
+ * @param {HTMLInputElement} input
+ * @param {() => void} entered
+ * @param {{signal: AbortSignal}} options
+ */
+export function onWholeEntered(input, entered, options) {
+  let edited = false;
+  input.addEventListener('input', () => { edited = true; }, options);
+  input.addEventListener('change', () => {
+    edited = false;
+    entered();
+  }, options);
+  input.addEventListener('blur', () => {
+    if (!edited) return;
+    edited = false;
+    entered();
+  }, options);
 }
 
 /**
@@ -352,7 +351,7 @@ export function readDecimalInput(input) {
  * @param {number|null} value
  */
 export function writeDecimalInput(input, value) {
-  if (value !== null && !Number.isFinite(value)) throw new TypeError('A decimal box shows a finite number or nothing.');
+  if (value !== null && !Number.isFinite(value)) throw new ContractError('decimal-box-number', 'A decimal box shows a finite number or nothing.');
   input.value = value === null ? '' : String(value);
 }
 
@@ -370,7 +369,7 @@ export function writeDecimalInput(input, value) {
  */
 export function createCheckbox({ label, checked = false, name, id, onChange }) {
   requireLabelText(label);
-  if (typeof checked !== 'boolean') throw new TypeError('Checkbox state must be boolean');
+  if (typeof checked !== 'boolean') throw new ContractError('checkbox-flag', 'Checkbox state must be boolean');
   const input = document.createElement('input');
   input.type = 'checkbox';
   input.id = id === undefined ? createDomId(idPrefix(label)) : requireText(id, 'Checkbox id');
@@ -395,7 +394,7 @@ export function createCheckbox({ label, checked = false, name, id, onChange }) {
  * @param {string} options.label
  * @param {boolean} [options.checked=false]
  * @param {(checked: boolean) => void} [options.onChange]
- * @returns {{ root: HTMLButtonElement, setChecked: (checked: boolean) => void }}
+ * @returns {{ root: HTMLButtonElement, setChecked: (checked: boolean) => void, setLabel: (label: string) => void }}
  */
 export function createSwitch({ label, checked = false, onChange }) {
   requireLabelText(label);
@@ -412,8 +411,9 @@ export function createSwitch({ label, checked = false, onChange }) {
   root.appendChild(track);
   root.appendChild(text);
   const setChecked = next => {
-    if (typeof next !== 'boolean') throw new TypeError('Switch state must be boolean');
-    root.setAttribute('aria-checked', String(next));
+    if (typeof next !== 'boolean') throw new ContractError('switch-flag', 'Switch state must be boolean');
+    // Set again to what it shows, nothing on the page changes (a legend updated in place).
+    if (root.getAttribute('aria-checked') !== String(next)) root.setAttribute('aria-checked', String(next));
   };
   setChecked(checked);
   const handler = optionalFunction(onChange, 'Switch change handler');
@@ -422,7 +422,12 @@ export function createSwitch({ label, checked = false, onChange }) {
     setChecked(next);
     handler?.(next);
   });
-  return { root, setChecked };
+  /** The label again: a switch the data turns off says why beside its name. */
+  const setLabel = next => {
+    requireLabelText(next);
+    text.textContent = next;
+  };
+  return { root, setChecked, setLabel };
 }
 
 /** The button variants and their classes (`components/_buttons.css`). */
@@ -445,7 +450,7 @@ const BUTTON_VARIANT_CLASSES = Object.freeze({
  */
 export function buttonClassName(variant, className) {
   if (!Object.hasOwn(BUTTON_VARIANT_CLASSES, variant)) {
-    throw new TypeError(`Unknown button variant "${variant}"`);
+    throw new ContractError('button-variant-unknown', `Unknown button variant "${variant}"`);
   }
   return ['btn', BUTTON_VARIANT_CLASSES[variant], className].filter(Boolean).join(' ');
 }
@@ -502,7 +507,7 @@ export function createIconButton({ label, icon, tone = 'neutral', className, onC
   requireText(label, 'Icon button label');
   requireText(icon, 'Icon markup');
   if (tone !== 'neutral' && tone !== 'danger') {
-    throw new TypeError(`Unknown icon button tone "${tone}"`);
+    throw new ContractError('button-tone-unknown', `Unknown icon button tone "${tone}"`);
   }
   const button = document.createElement('button');
   button.type = 'button';
@@ -543,7 +548,7 @@ export const ICONS = Object.freeze({
 export function createSegmented({ label, options, value, onChange }) {
   requireLabelText(label);
   if (!Array.isArray(options) || options.length < 2) {
-    throw new TypeError('A segmented control requires at least two options');
+    throw new ContractError('segments-too-few', 'A segmented control requires at least two options');
   }
   const root = document.createElement('div');
   root.className = 'segmented';
@@ -560,7 +565,7 @@ export function createSegmented({ label, options, value, onChange }) {
   });
   const setValue = next => {
     if (!buttons.some(button => button.dataset.value === next)) {
-      throw new RangeError(`Segmented control has no option "${next}"`);
+      throw Object.assign(new RangeError(`Segmented control has no option "${next}"`), { code: 'segment-unknown' });
     }
     for (const button of buttons) {
       button.setAttribute('aria-pressed', String(button.dataset.value === next));
@@ -616,6 +621,22 @@ export function createInfoTip({ tip, label }) {
 }
 
 /**
+ * A group's color beside its name: the legend's square, to read and not to
+ * change. The name says which group it is, so a screen reader passes over it.
+ *
+ * @param {string|null} color - A CSS color; null while none is known
+ * @param {Document} [owner]
+ * @returns {HTMLSpanElement}
+ */
+export function createGroupSwatch(color, owner = document) {
+  const swatch = owner.createElement('span');
+  swatch.className = 'group-swatch';
+  swatch.setAttribute('aria-hidden', 'true');
+  if (color !== null) swatch.style.backgroundColor = color;
+  return swatch;
+}
+
+/**
  * A control with its (i) beside it: the control and the info button share one
  * row, and the popover follows the row. Explanations live in the tip, never
  * in a help line under the control.
@@ -627,10 +648,10 @@ export function createInfoTip({ tip, label }) {
  */
 export function createInfoRow(control, info) {
   if (!(control instanceof HTMLElement)) {
-    throw new TypeError('An info row requires its control element');
+    throw new ContractError('info-row-control-missing', 'An info row requires its control element');
   }
   if (!(info?.button instanceof HTMLElement) || !(info?.popover instanceof HTMLElement)) {
-    throw new TypeError('An info row requires the pair createInfoTip returns');
+    throw new ContractError('info-row-tip', 'An info row requires the pair createInfoTip returns');
   }
   const block = document.createElement('div');
   const row = document.createElement('div');
@@ -663,7 +684,7 @@ export function createGroup({ title, info }) {
   header.appendChild(heading);
   if (info !== undefined) {
     if (!(info instanceof HTMLElement) || !info.classList.contains('info-btn')) {
-      throw new TypeError('A group info control must be an .info-btn');
+      throw new ContractError('group-info-button', 'A group info control must be an .info-btn');
     }
     header.appendChild(info);
   }
@@ -681,10 +702,14 @@ export function createGroup({ title, info }) {
  * It is never hidden while empty: a live region must already be in the
  * accessibility tree when its first message arrives.
  *
+ * `set` says a sentence. `move` says one that moves (how far a run is): what
+ * a person sees follows it, and what is read out is `announced`, which
+ * changes more seldom.
+ *
  * @param {object} [options]
  * @param {'muted'|'info'|'success'|'warning'|'danger'} [options.tone='muted']
  * @param {string} [options.text]
- * @returns {{ root: HTMLParagraphElement, set: (text: string, tone?: string) => void }}
+ * @returns {{ root: HTMLParagraphElement, set: (text: string, tone?: string) => void, move: (text: string, announced: string, tone?: string) => void }}
  */
 export function createStatusLine({ tone = 'muted', text = '' } = {}) {
   const root = document.createElement('p');
@@ -692,15 +717,29 @@ export function createStatusLine({ tone = 'muted', text = '' } = {}) {
   root.setAttribute('role', 'status');
   root.setAttribute('aria-live', 'polite');
   const set = (nextText, nextTone = tone) => {
-    if (typeof nextText !== 'string') throw new TypeError('Status text must be a string');
-    if (!STATUS_TONES.has(nextTone)) throw new TypeError(`Unknown status tone "${nextTone}"`);
+    if (typeof nextText !== 'string') throw new ContractError('status-text', 'Status text must be a string');
+    if (!STATUS_TONES.has(nextTone)) throw new ContractError('status-tone-unknown', `Unknown status tone "${nextTone}"`);
     // Unchanged text is not rewritten: rewriting it replaces the text node,
     // which a browser's scroll anchoring can take as a change of content.
     if (root.dataset.tone !== nextTone) root.dataset.tone = nextTone;
-    if (root.textContent !== nextText) root.textContent = nextText;
+    if (root.childElementCount > 0 || root.textContent !== nextText) root.textContent = nextText;
+  };
+  const move = (nextText, announced, nextTone = tone) => {
+    if (!STATUS_TONES.has(nextTone)) throw new ContractError('status-tone-unknown', `Unknown status tone "${nextTone}"`);
+    if (root.dataset.tone !== nextTone) root.dataset.tone = nextTone;
+    if (root.childElementCount !== 2) {
+      const heard = document.createElement('span');
+      heard.className = 'sr-only';
+      const seen = document.createElement('span');
+      seen.setAttribute('aria-hidden', 'true');
+      root.replaceChildren(heard, seen);
+    }
+    const [heard, seen] = root.children;
+    if (heard.textContent !== announced) heard.textContent = announced;
+    if (seen.textContent !== nextText) seen.textContent = nextText;
   };
   set(text, tone);
-  return { root, set };
+  return { root, set, move };
 }
 
 const STATUS_TONES = new Set(['muted', 'info', 'success', 'warning', 'danger']);
@@ -711,13 +750,15 @@ const STATUS_TONES = new Set(['muted', 'info', 'success', 'warning', 'danger']);
  * narrowest panel, and the (i) holds the rest (the exact numbers, where the
  * setting lives, why), first under the tip's title. `set` writes the two
  * together, so the detail never says another state than the line; while the
- * line is empty its (i) is hidden. `root.hidden` hides both.
+ * line is empty, or says all there is (a null detail), its (i) is hidden.
+ * `root.hidden` hides both. `row` holds the line and its (i), for an action
+ * that belongs on the same line.
  *
  * @param {object} options
  * @param {string} options.tip - A key of the tip registry (info-tips.js)
  * @param {string} options.label - The (i)'s accessible name ("About …")
  * @param {'muted'|'info'|'success'|'warning'|'danger'} [options.tone='muted']
- * @returns {{ root: HTMLDivElement, line: HTMLParagraphElement, set: (text: string, detail: string, tone?: string) => void }}
+ * @returns {{ root: HTMLDivElement, row: HTMLDivElement, line: HTMLParagraphElement, set: (text: string, detail: string|null, tone?: string) => void }}
  */
 export function createDetailedStatusLine({ tip, label, tone = 'muted' }) {
   const status = createStatusLine({ tone });
@@ -735,13 +776,14 @@ export function createDetailedStatusLine({ tip, label, tone = 'muted' }) {
   root.append(row, info.popover);
   return {
     root,
+    row,
     line: status.root,
     set(text, detailText, nextTone = tone) {
-      if (typeof detailText !== 'string') throw new TypeError('Status detail must be a string');
+      if (detailText !== null && typeof detailText !== 'string') throw new ContractError('status-detail', 'Status detail must be a string, or null where the line says it all');
       status.set(text, nextTone);
-      if (detail.textContent !== detailText) detail.textContent = detailText;
+      if (detail.textContent !== (detailText ?? '')) detail.textContent = detailText ?? '';
       // An empty line (a live region stays in the tree while it says nothing) has nothing to detail.
-      info.button.hidden = text === '';
+      info.button.hidden = text === '' || detailText === null;
     },
   };
 }
@@ -785,8 +827,8 @@ export function createEmptyState(text) {
  * @param {ReadonlyArray<FactRow>} rows
  */
 export function renderFactList(list, rows) {
-  if (!list || typeof list.replaceChildren !== 'function') throw new TypeError('A fact list needs its <dl>');
-  if (!Array.isArray(rows)) throw new TypeError('Fact rows must be an array');
+  if (!list || typeof list.replaceChildren !== 'function') throw new ContractError('fact-list-element', 'A fact list needs its <dl>');
+  if (!Array.isArray(rows)) throw new ContractError('fact-rows-list', 'Fact rows must be an array');
   const doc = list.ownerDocument;
   const nodes = [];
   for (const row of rows) {
@@ -802,17 +844,11 @@ export function renderFactList(list, rows) {
         fact.textContent = line;
         value.appendChild(fact);
       }
-    } else if (row.href !== undefined && /^https?:\/\//i.test(row.href)) {
-      // Only a web address is a link: a dataset's own text names these (its
-      // citation, its source), and a `javascript:` or `data:` one would run.
-      const link = doc.createElement('a');
-      link.href = row.href;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      link.textContent = row.value;
-      value.appendChild(link);
     } else {
-      value.textContent = row.value;
+      // A dataset's own text names these (its citation, its source).
+      const link = webLink(row.href, row.value, doc);
+      if (link === null) value.textContent = row.value;
+      else value.appendChild(link);
     }
     if (typeof row.title === 'string' && row.title !== '') value.title = row.title;
     nodes.push(term, value);
@@ -821,9 +857,23 @@ export function renderFactList(list, rows) {
 }
 
 /**
+ * A table of facts of its own, filled (`renderFactList`).
+ *
+ * @param {ReadonlyArray<FactRow>} rows
+ * @param {Document} [owner]
+ * @returns {HTMLDListElement}
+ */
+export function createFactList(rows, owner = document) {
+  const list = owner.createElement('dl');
+  list.className = 'fact-list';
+  renderFactList(list, rows);
+  return list;
+}
+
+/**
  * A row of a `.list-box` that the person chooses for an action (Remove
- * selected): a checkbox named by the row's name, the name (one line, cut
- * with its whole text as the tooltip), a size or count at the right, and one
+ * selected): a checkbox named by the row's name, the name (one line, whole
+ * where it is pointed at: `full-text-reveal.js`), a size or count at the right, and one
  * line of facts under the name. A row that cannot be chosen has its
  * checkbox disabled and says why in its facts. Rows carry no listeners; the
  * list delegates `change`.
@@ -840,7 +890,7 @@ export function createSelectItem({ name, size, meta, unavailable = null }) {
   requireText(name, 'Selectable row name');
   requireText(meta, 'Selectable row facts');
   if (unavailable !== null && typeof unavailable !== 'string') {
-    throw new TypeError('Selectable row unavailability must be a reason or null');
+    throw new ContractError('row-unavailable-reason', 'Selectable row unavailability must be a reason or null');
   }
   const root = document.createElement('label');
   root.className = 'select-item';
@@ -854,7 +904,6 @@ export function createSelectItem({ name, size, meta, unavailable = null }) {
   const nameEl = document.createElement('span');
   nameEl.className = 'select-item-name';
   nameEl.textContent = name;
-  nameEl.title = name;
   head.appendChild(nameEl);
   if (size !== undefined) {
     const sizeEl = document.createElement('span');
@@ -887,7 +936,7 @@ export function createSelectItem({ name, size, meta, unavailable = null }) {
  */
 export function createDisclosure({ title, description, tip, expanded = false, onToggle, className }) {
   requireLabelText(title);
-  if (typeof expanded !== 'boolean') throw new TypeError('Disclosure state must be boolean');
+  if (typeof expanded !== 'boolean') throw new ContractError('disclosure-flag', 'Disclosure state must be boolean');
   const root = document.createElement('div');
   root.className = className ? `disclosure ${className}` : 'disclosure';
   const header = document.createElement('button');
@@ -914,7 +963,7 @@ export function createDisclosure({ title, description, tip, expanded = false, on
     root.appendChild(header);
   } else {
     // The (i) is the header's sibling, never nested in the toggle button.
-    const info = createInfoTip({ tip, label: `About ${title.toLowerCase()}` });
+    const info = createInfoTip({ tip, label: `About ${lowerFirst(title)}` });
     const row = document.createElement('div');
     row.className = 'disclosure-header-row';
     row.append(header, info.button);
@@ -940,15 +989,15 @@ export function createDisclosure({ title, description, tip, expanded = false, on
  */
 export function bindDisclosure({ header, content, expanded = false, onToggle, signal }) {
   if (!header || String(header.localName ?? header.tagName).toLowerCase() !== 'button') {
-    throw new TypeError('A disclosure header must be a button');
+    throw new ContractError('disclosure-header', 'A disclosure header must be a button');
   }
   if (!content || typeof content.setAttribute !== 'function') {
-    throw new TypeError('A disclosure requires its content region');
+    throw new ContractError('disclosure-region', 'A disclosure requires its content region');
   }
   if (!content.id) content.id = createDomId('disclosure');
   header.setAttribute('aria-controls', content.id);
   const setExpanded = next => {
-    if (typeof next !== 'boolean') throw new TypeError('Disclosure state must be boolean');
+    if (typeof next !== 'boolean') throw new ContractError('disclosure-flag', 'Disclosure state must be boolean');
     header.setAttribute('aria-expanded', String(next));
     content.hidden = !next;
   };
@@ -962,19 +1011,6 @@ export function bindDisclosure({ header, content, expanded = false, onToggle, si
   return setExpanded;
 }
 
-/**
- * A row in a `.list-box` the user switches on and off and removes (an active
- * filter, a highlighted group): an enable checkbox named by the row's text, the
- * text, and a remove icon button. Rows carry no listeners; the list delegates
- * `change` and `click` and finds the row by its `data-*` id.
- *
- * @param {object} options
- * @param {string} options.text - The visible text.
- * @param {boolean} options.enabled
- * @param {string} options.noun - What the row is ("filter", "highlight"), used
- *   in the accessible names of the checkbox and the remove button.
- * @returns {{ root: HTMLDivElement, checkbox: HTMLInputElement, remove: HTMLButtonElement }}
- */
 /**
  * The list-item control that has keyboard focus inside `list`, as where it
  * is (`createListItem` rows carrying their item's id in `dataset[idKey]`):
@@ -1022,12 +1058,17 @@ export function restoreListItemFocus(list, captured, idKey) {
 }
 
 /**
- * One row of a list box: its switch, its name and, when given, its count in
- * a column of its own (as the legend's rows have), which a long name never
- * pushes out of sight; then its remove button.
+ * One row of a `.list-box` that a person switches on and off and removes (an
+ * active filter, a highlighted group): its switch, its name and, when given,
+ * its count in a column of its own (as the legend's rows have), which a long
+ * name never pushes out of sight; then its remove button. A row carries no
+ * listeners: the list delegates `change` and `click` and finds the row by its
+ * `data-*` id.
  *
  * @param {{text: string, enabled: boolean, noun: string, count?: string|null, countTitle?: string|null}} options -
- *   `count`: what the row counts, as a number (`36,214`); `countTitle`: what it is, said whole
+ *   `noun`: what the row is ("filter", "highlight"), in the names of its switch and its remove button; `count`: what
+ *   the row counts, as a number (`36,214`); `countTitle`: what it is, said whole
+ * @returns {{root: HTMLDivElement, checkbox: HTMLInputElement, remove: HTMLButtonElement}}
  */
 export function createListItem(options) {
   requireListItem(options);
@@ -1065,13 +1106,16 @@ export function createListItem(options) {
 /** The elements of each row `createListItem` made. @type {WeakMap<HTMLElement, ListItemParts>} */
 const listItemParts = new WeakMap();
 
+/** The names each list shows. @type {WeakMap<HTMLElement, import('./name-list.js').NameList>} */
+const listNames = new WeakMap();
+
 /** The empty-state line `syncListItems` put in each list. @type {WeakMap<HTMLElement, HTMLElement>} */
 const listEmptyStates = new WeakMap();
 
 function requireListItem({ text, enabled, noun, count = null, countTitle = null }) {
   requireText(text, 'List item text');
   requireText(noun, 'List item noun');
-  if (typeof enabled !== 'boolean') throw new TypeError('List item state must be boolean');
+  if (typeof enabled !== 'boolean') throw new ContractError('list-item-flag', 'List item state must be boolean');
   if (count !== null) requireText(count, 'List item count');
   if (countTitle !== null) requireText(countTitle, 'List item count title');
 }
@@ -1095,7 +1139,6 @@ function writeListItem(root, options) {
   parts.checkbox.setAttribute('aria-label', `Apply ${noun}: ${text}`);
   parts.checkbox.title = enabled ? `Turn this ${noun} off` : `Turn this ${noun} on`;
   writeText(parts.text, text);
-  parts.text.title = text;
   // Every row has one: each is named for its own item, like its checkbox.
   parts.remove.setAttribute('aria-label', `Remove ${noun}: ${text}`);
   if (count === null) {
@@ -1170,6 +1213,7 @@ export function syncListItems(list, items, { idKey, empty }) {
       if (next === null) list.appendChild(row);
       else list.insertBefore(row, next);
     });
+    listNames.set(list, fitNames(wanted.map(row => listItemParts.get(row).text), listNames.get(list)));
   }
   if (focused !== null && !list.contains(document.activeElement)) restoreListItemFocus(list, focused, idKey);
 }

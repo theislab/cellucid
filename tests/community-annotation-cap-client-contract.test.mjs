@@ -12,7 +12,7 @@ import {
   mergeCapMarkerGenes,
   parseMarkerGenesInput,
   reconcileEditedMarkerChange,
-} from '../assets/js/app/ui/modules/community-annotation-voting-modal.js';
+} from '../assets/js/app/ui/modules/community-annotation/marker-genes.js';
 
 function capResult(overrides = {}) {
   return {
@@ -170,7 +170,7 @@ test('CAP marker ranking rejects an overlong marker gene before network access',
         kind: 'marker',
         markerGenes: ['A'.repeat(65)],
       }),
-      /at most 64 Unicode code points/
+      { code: 'cap-text-length' }
     )
   );
   assert.equal(fetchCalls, 0);
@@ -187,7 +187,7 @@ test('CAP rejects an oversized serialized marker request before network access',
       () => searchCellTypes('\u0000'.repeat(1000), 20, {
         kind: 'marker',
       }),
-      error => error?.code === 'CAP_REQUEST_TOO_LARGE'
+      error => error?.code === 'cap-request-too-large'
     )
   );
   assert.equal(fetchCalls, 0);
@@ -210,11 +210,11 @@ function virtualTransport(fetchImpl) {
   };
 }
 
-test('CAP names an older Worker as one to redeploy, any other version as incompatible', async () => {
+test('CAP names an older Worker as one to redeploy, a newer one as one to reload for, any other as none of ours', async () => {
   for (const [contractVersion, code, words] of [
-    [2, 'GITHUB_WORKER_OUTDATED', /older version \(contract 2\).*redeploy/],
-    [4, 'GITHUB_WORKER_INCOMPATIBLE', /reload Cellucid/],
-    ['3', 'GITHUB_WORKER_INCOMPATIBLE', /does not match/],
+    [2, 'github-worker-outdated', /older version \(contract 2\).*redeploy/],
+    [4, 'github-worker-newer', /reload Cellucid/],
+    ['3', 'github-worker-foreign', /does not match/],
   ]) {
     const { transport } = virtualTransport(async () => new Response(JSON.stringify({
       contractVersion,
@@ -223,7 +223,7 @@ test('CAP names an older Worker as one to redeploy, any other version as incompa
     }), { status: 200 }));
     await assert.rejects(
       () => searchCellTypes('T cell', 10, { transport }),
-      error => error?.code === code && words.test(error.message),
+      error => error?.code === code && error.kind === 'github-worker-incompatible' && words.test(error.message),
     );
   }
 });
@@ -238,11 +238,7 @@ test('CAP classifies every missing proxy route before parsing its body', async (
       const { transport } = virtualTransport(async () => new Response(body, { status: 404 }));
       await assert.rejects(
         () => searchCellTypes('T cell', 10, { transport }),
-        error => {
-          assert.equal(error?.code, 'GITHUB_WORKER_INCOMPATIBLE');
-          assert.match(error?.message ?? '', /deploy the matching Cellucid Worker/);
-          return true;
-        }
+        { code: 'github-worker-route-missing', kind: 'github-worker-incompatible' }
       );
     });
   }
@@ -279,7 +275,7 @@ test('CAP preserves a final non-success HTTP outcome with arbitrary bodies', asy
       });
       await assert.rejects(
         () => searchCellTypes('T cell', 10, { transport }),
-        error => error?.message === scenario.message && error.status === 400
+        { code: 'cap-http-error', status: 400, message: scenario.message }
       );
       assert.equal(calls, 1, 'a refusal is not asked again');
     });
@@ -331,7 +327,7 @@ test('CAP waits for a slow answer that keeps arriving, and gives up on a silent 
   });
   await assert.rejects(
     () => searchCellTypes('T cell', 10, { transport: silent.transport }),
-    error => error?.code === 'GITHUB_WORKER_UNREACHABLE' && error.transient === true,
+    error => error?.code === 'github-worker-unreachable' && error.transient === true,
   );
   assert.ok(calls >= 2, `asked ${calls} times`);
 });
@@ -377,7 +373,7 @@ test('CAP rejects a UTF-8 BOM instead of accepting an alternate JSON wire form',
   const { transport } = virtualTransport(async () => new Response(bytes, { status: 200 }));
   await assert.rejects(
     () => searchCellTypes('T cell', 10, { transport }),
-    error => error?.code === 'CAP_RESPONSE_INVALID'
+    error => error?.code === 'cap-answer-json' && error.cause?.code === 'annotation-json-syntax'
   );
 });
 
@@ -388,17 +384,17 @@ test('typed marker parsing is lossless and rejects malformed or excess intent', 
   );
   assert.throws(
     () => parseMarkerGenesInput('CD3D,,MS4A1'),
-    /empty comma-separated entry/
+    { code: 'voting-marker-empty-entry' }
   );
   assert.throws(
     () => parseMarkerGenesInput(`${'A'.repeat(65)}`),
-    /at most 64 Unicode characters/
+    { code: 'voting-marker-length' }
   );
   assert.throws(
     () => parseMarkerGenesInput(
       Array.from({ length: 51 }, (_, index) => `G${index}`).join(',')
     ),
-    /at most 50 unique entries/
+    { code: 'voting-markers-too-many' }
   );
   assert.deepEqual(parseMarkerGenesInput('🧬'.repeat(64)), ['🧬'.repeat(64)]);
 });

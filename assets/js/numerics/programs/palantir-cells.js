@@ -66,8 +66,8 @@ const rowFirst = u => u * ROOT_UNIT;
 const rowEnd = (S, u) => Math.min(S.n, (u + 1) * ROOT_UNIT);
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'palantir-cells': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'palantir-cells': ${words}`), { code });
 }
 
 /**
@@ -109,14 +109,14 @@ export const PALANTIR_CELLS = defineProgram({
 
   shape(params, lengths) {
     const { dims, named } = params;
-    if (!Number.isSafeInteger(dims) || dims < 1) refuse(`dims is the multiscale space's columns, 1 or more, not ${String(dims)}.`);
+    if (!Number.isSafeInteger(dims) || dims < 1) refuse('palantir-cells-dims', `dims is the multiscale space's columns, 1 or more, not ${String(dims)}.`);
     if (!Array.isArray(named) || !named.every(code => Number.isSafeInteger(code) && code >= 0) || new Set(named).size !== named.length) {
-      refuse('named is the codes of the terminal categories named, each a code of the field once (none: the terminal states are found).');
+      refuse('palantir-cells-named', 'named is the codes of the terminal categories named, each a code of the field once (none: the terminal states are found).');
     }
     const S = rootShapeOf('palantir-cells', params, { ...lengths, label: lengths.codes });
-    if (lengths.ms !== S.n * dims) refuse(`ms holds ${formatCountOf(lengths.ms, 'value')}: ${formatCountOf(S.n, 'row')} of ${dims} were expected.`);
+    if (lengths.ms !== S.n * dims) refuse('palantir-cells-ms-length', `ms holds ${formatCountOf(lengths.ms, 'value')}: ${formatCountOf(S.n, 'row')} of ${dims} were expected.`);
     const terminal = named.length > 0 ? S.n : 0;
-    if (lengths.terminalCodes !== terminal) refuse(`terminalCodes holds ${formatCountOf(lengths.terminalCodes ?? 0, 'code')}: one a cell where categories are named, else none.`);
+    if (lengths.terminalCodes !== terminal) refuse('palantir-cells-terminal-codes-length', `terminalCodes holds ${formatCountOf(lengths.terminalCodes ?? 0, 'code')}: one a cell where categories are named, else none.`);
     return { ...S, dims, named: named.length, terminal };
   },
 

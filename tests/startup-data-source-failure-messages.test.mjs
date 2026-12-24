@@ -11,10 +11,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  DataSourceError,
-  DataSourceErrorCode
-} from '../assets/js/data/data-source.js';
+import { DataSourceError } from '../assets/js/data/data-source.js';
 import {
   classifyDataSourceFailure,
   dataSourceFailureDetails,
@@ -27,37 +24,37 @@ const CATALOG_URL = 'https://catalog.cellucid.test/exports/datasets.json';
 const LOADER_FAILURES = Object.freeze({
   absent: new DataSourceError(
     `Resource not found: ${CATALOG_URL}`,
-    DataSourceErrorCode.NOT_FOUND,
+    'fetch-no-such-resource',
     'local-demo',
     { url: CATALOG_URL, status: 404 }
   ),
   forbidden: new DataSourceError(
     'Failed to fetch: Forbidden',
-    DataSourceErrorCode.NETWORK_ERROR,
+    'fetch-failed',
     'local-demo',
     { url: CATALOG_URL, status: 403 }
   ),
   serverError: new DataSourceError(
     'Failed to fetch: Internal Server Error',
-    DataSourceErrorCode.NETWORK_ERROR,
+    'fetch-failed',
     'local-demo',
     { url: CATALOG_URL, status: 500 }
   ),
   rejected: new DataSourceError(
     'Failed to fetch: Bad Request',
-    DataSourceErrorCode.NETWORK_ERROR,
+    'fetch-failed',
     'local-demo',
     { url: CATALOG_URL, status: 400 }
   ),
   html: new DataSourceError(
     'Network error: Unexpected token \'<\', "<!doctype "... is not valid JSON',
-    DataSourceErrorCode.NETWORK_ERROR,
+    'fetch-failed',
     'local-demo',
     { url: CATALOG_URL, originalError: 'Unexpected token' }
   ),
   malformedCatalog: new DataSourceError(
     'Invalid datasets.json: dataset \'a\' must declare a safe relative path',
-    DataSourceErrorCode.INVALID_FORMAT,
+    'catalog-address',
     'local-demo',
     { url: CATALOG_URL }
   ),
@@ -178,11 +175,11 @@ test('the sentence never quotes the raw text; the notification keeps it as its D
 test('failure descriptions require an exact subject and verb', () => {
   assert.throws(
     () => describeDataSourceFailure('', 'could not be loaded', new Error('x')),
-    /subject must be a non-empty string/
+    { code: 'source-failure-subject' }
   );
   assert.throws(
     () => describeDataSourceFailure('Sample datasets', '', new Error('x')),
-    /verb must be a non-empty string/
+    { code: 'source-failure-verb' }
   );
 });
 
@@ -190,7 +187,7 @@ test('one dataset a listing could not list is named by its id, with its own caus
   const storeUrl = 'http://127.0.0.1:54683/anndata/garcia.zarr/.zmetadata';
   const cause = new DataSourceError(
     `Failed to fetch: ${storeUrl}`,
-    DataSourceErrorCode.NETWORK_ERROR,
+    'fetch-failed',
     'anndata',
     { url: storeUrl, status: 503 },
   );

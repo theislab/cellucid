@@ -133,7 +133,7 @@ test('a pool keeping state for a run keeps its workers; the state is counted in 
   // positions) is counted as the caller says, every worker's.
   await pool.broadcast('SET', () => ({ groupOfCell: groups.slice() }), { retainAs: 'built', heldBytes: 5 * 1000 });
   assert.equal(pool.keptStateBytes(), 2 * 5 * 1000);
-  await assert.rejects(pool.broadcast('SET', () => ({}), { heldBytes: 10 }), /heldBytes counts retained state/);
+  await assert.rejects(pool.broadcast('SET', () => ({}), { heldBytes: 10 }), { code: 'worker-held-bytes' });
   await pool.broadcast('CLEAR', () => ({}), { releases: 'built' });
   assert.equal(pool.keptStateBytes(), 0);
   retireIdleWorkers();

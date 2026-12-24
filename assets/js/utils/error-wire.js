@@ -5,11 +5,12 @@
  * shown, so the page tells it apart exactly as the thread that raised it did:
  *
  * - its class (`name`: `RangeError` for a refused allocation, `TypeError`,
- *   a class the receiver names in `classes`) and its words;
+ *   a `ContractError`, a class the receiver names in `classes`) and its words;
  * - a cancellation's kind (`utils/abort.js`): rebuilt as the same kind of
  *   cancellation, never as a failure;
- * - its code, details (an explained failure's mark among them,
- *   `data/data-source.js`), the facts a refusal by a code names
+ * - its code and kind (the rule it broke and its category,
+ *   `data/data-source.js` `DATA_SOURCE_ERROR_CODES`), details (an explained
+ *   failure's mark among them), the facts a refusal by a code names
  *   (`numerics/refusal.js`), what it is about (`key`, `columns`, `feature`,
  *   `offset`, `bytes`, `status`, `url`), what a failure changed before it
  *   failed (`folderChanges`: a save into a folder, undone,
@@ -29,10 +30,10 @@
  */
 
 import { cancellationKind, cancelled, isCancellation } from './abort.js';
-import { isReported, markReported } from './errors.js';
+import { ContractError, isReported, markReported } from './errors.js';
 
 /** The properties an error keeps across the wire (cloned; text when not clonable). */
-const KEPT = ['code', 'key', 'reason', 'bytes', 'details', 'facts', 'columns', 'feature', 'offset', 'status', 'url', 'folderChanges', 'read', 'path'];
+const KEPT = ['code', 'kind', 'key', 'reason', 'bytes', 'details', 'facts', 'columns', 'feature', 'offset', 'status', 'url', 'folderChanges', 'read', 'path'];
 
 const STANDARD = { RangeError, TypeError, SyntaxError, EvalError, ReferenceError, URIError };
 
@@ -104,7 +105,7 @@ function joinedStack(local, record) {
 
 /**
  * The error `record` (`toWire`) describes, rebuilt: a cancellation of its
- * kind, a `TimeoutError`, a standard error class, or a class of `classes`
+ * kind, a `TimeoutError`, a `ContractError`, a standard error class, or a class of `classes`
  * (`{name: (record, cause) => Error}`, for the receiver's own classes).
  *
  * @param {Object} record
@@ -122,6 +123,9 @@ export function fromWire(record, classes = {}) {
     error = new DOMException(message, 'TimeoutError');
   } else if (Object.hasOwn(classes, record.name)) {
     error = classes[record.name](record, cause);
+  } else if (record.name === 'ContractError') {
+    // A `TypeError` in the thread that raised it, and here: what is told apart by that class is told apart alike.
+    error = new ContractError(record.code, message, cause === undefined ? undefined : { cause });
   } else if (record.name === 'AggregateError') {
     error = new AggregateError((record.errors ?? []).map(item => fromWire(item, classes)), message, cause === undefined ? undefined : { cause });
   } else {

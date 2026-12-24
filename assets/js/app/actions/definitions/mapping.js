@@ -8,16 +8,21 @@
  * `mapping.set` names only the groups it changes, each by the mapping's own
  * value, so a step that switched the expression matrix replays as that on
  * another dataset; the genes groups it does not name follow a named modality
- * or matrix there (`followMappingChanges`), as the panel's menus do. `log1p` is a list of `{matrix, base}` here (the mapping
- * holds it keyed by matrix: `mappingChangesOf` / `mappingParamsOf` convert).
+ * or matrix there (`followMappingChanges`), as the panel's menus do. `log1p` says how the matrices it names are read, and
+ * speaks of no other: what is said of each stays said (`DataState.getLog1pSaid`), also where it is how the matrix was read
+ * already, until `automatic` takes it back (`mappingChangesOf` / `mappingParamsOf` convert).
  *
  * @module app/actions/definitions/mapping
  */
 
 import { defineAction } from '../catalog.js';
+import { describeLog1pSaid } from '../../../data/dataset-mapping.js';
 import { formatCompactCount, formatCountOf } from '../../../utils/format-units.js';
-import { CELLS_TO_OPEN, cellsToOpenArguments, cellsToOpenInSentence, cellsToOpenWords } from './params.js';
+import { CELLS_TO_OPEN, OBS_FIELD_KEY, cellsToOpenArguments, cellsToOpenInSentence, cellsToOpenWords } from './params.js';
 import { PLACES, placePath } from '../../../words/place-names.js';
+import { PROTEIN_VALUES } from '../../../data/expression-transform.js';
+import { PROTEIN_WORDS } from '../../../data/expression-words.js';
+import { layerNamed } from '../param-names.js';
 import { transformLineWords, transformOfOutcome } from '../../state/domains/expression.js';
 
 const EXPRESSION_PLACE = placePath(PLACES.dataMapping, PLACES.expressionValues);
@@ -54,11 +59,13 @@ const GROUP_NAMES = Object.freeze({
   modality: 'modality',
   gene_names: 'gene names',
   expression: 'expression',
-  log1p: 'log1p',
   highly_variable: 'highly variable genes',
   latent: 'latent space',
   vector_fields: 'vector fields',
 });
+
+/** A group a step changed, as its sentence names it; how the matrices are read is said itself: "log1p of X (base 2)", "X as stored". */
+const groupChanged = (group, params) => (group === 'log1p' ? describeLog1pSaid(mappingChangesOf(params).log1p) : GROUP_NAMES[group]);
 
 /** Each group of the mapping in a step's label ("Mapped graph"), short enough for one line of a history row. */
 const GROUP_WORDS = Object.freeze({
@@ -67,14 +74,24 @@ const GROUP_WORDS = Object.freeze({
   modality: 'modality',
   gene_names: 'gene names',
   expression: 'expression',
-  log1p: 'log1p',
+  log1p: 'values',
   highly_variable: 'HVGs',
   latent: 'latent',
   vector_fields: 'vector fields',
 });
 
+/** What each way to read a matrix's values says of it (`DataState.log1pSaidWith`), by its word in the parameters. */
+const VALUES_SAID = Object.freeze({ log1p: base => ({ base }), stored: () => false, automatic: () => null });
+
+/** The parameter of a word on a matrix's values: `VALUES_SAID` the other way. */
+function valuesParam(matrix, word) {
+  if (word === null) return { matrix, values: 'automatic' };
+  return word === false ? { matrix, values: 'stored' } : { matrix, values: 'log1p', ...(word.base === null ? {} : { base: word.base }) };
+}
+
 /**
- * The mapping keys and values the parameters of `mapping.set` change.
+ * The mapping keys and values the parameters of `mapping.set` change; its
+ * `log1p` what is said of the matrices named (null: a word taken back).
  * @param {object} params
  * @returns {object}
  */
@@ -83,7 +100,7 @@ export function mappingChangesOf(params) {
   for (const [param, key] of MAPPING_GROUP_PARAMS) {
     if (!Object.hasOwn(params, param)) continue;
     changes[key] = param === 'log1p'
-      ? Object.fromEntries(params.log1p.map(({ matrix, base }) => [matrix, { base }]))
+      ? Object.fromEntries(params.log1p.map(({ matrix, values, base = null }) => [matrix, VALUES_SAID[values](base)]))
       : structuredClone(params[param]);
   }
   return changes;
@@ -91,43 +108,59 @@ export function mappingChangesOf(params) {
 
 /**
  * The parameters of `mapping.set` that change the groups of `current` that
- * `next` differs in (the panel's Apply names only what it changes).
+ * `next` differs in (the panel's Apply names only what it changes), and say
+ * `words` of the matrices' values.
  * @param {object} current - The mapping shown
- * @param {object} next - The mapping asked for
+ * @param {object} next - The mapping asked for; its `log1p` follows from `words` and the file, and is not named
+ * @param {Record<string, {base: number|null}|false|null>} [words]
  * @returns {object}
  */
-export function mappingParamsOf(current, next) {
+export function mappingParamsOf(current, next, words = {}) {
   const params = {};
   for (const [param, key] of MAPPING_GROUP_PARAMS) {
+    if (key === 'log1p') {
+      const said = Object.entries(words).map(([matrix, word]) => valuesParam(matrix, word));
+      if (said.length > 0) params.log1p = said;
+      continue;
+    }
     if (!Object.hasOwn(next, key)) continue;
     if (Object.hasOwn(current, key) && JSON.stringify(current[key]) === JSON.stringify(next[key])) continue;
-    params[param] = key === 'log1p'
-      ? Object.entries(next.log1p).map(([matrix, entry]) => ({ matrix, base: entry.base }))
-      : structuredClone(next[key]);
+    params[param] = structuredClone(next[key]);
   }
   return params;
 }
 
 /** The expression values a step asked for, as its sentence names them ("normalized · log1p"). */
 function expressionWords(params) {
+  if (onlyProteins(params)) return `proteins ${PROTEIN_WORDS[params.proteins]}`;
   const target = params.target === undefined ? null : `normalizing to ${params.target === 'median' ? 'the median of the cells\' totals' : '10,000'}`;
   if (params.normalize === undefined && params.log1p === undefined && target !== null) return target;
   const words = [params.normalize === true ? 'normalized' : null, params.log1p === true ? 'log1p' : null].filter(Boolean);
-  return [words.length === 0 ? 'as stored' : words.join(' · '), ...(target === null ? [] : [target])].join(', ');
+  return [words.length === 0 ? 'as stored' : words.join(' · '), ...(target === null ? [] : [target]), ...(params.proteins === undefined ? [] : [`proteins ${PROTEIN_WORDS[params.proteins]}`])].join(', ');
 }
+
+/** Whether a change of the expression values names the proteins' alone: it says nothing of the genes'. */
+const onlyProteins = params => params.proteins !== undefined && ['normalize', 'log1p', 'target'].every(key => params[key] === undefined);
 
 /**
  * The expression values as a step's label names them: its switches
  * ("Normalized · log1p", "Values: log1p", "Values as stored"), or the
- * target alone when only it was asked ("Target: median"). The target's
+ * target alone when only it was asked ("Target: median"), and so the
+ * proteins' values ("Proteins: CLR"). The target's
  * total is in the step's details (the expression domain's line), so the
  * label stays one line of the history's narrowest row.
- * @param {{normalize?: boolean, log1p?: boolean, target?: string}} switches
+ * @param {{normalize?: boolean, log1p?: boolean, target?: string, proteins?: string}} switches
  */
-function expressionLabel({ normalize, log1p, target }) {
+function expressionLabel({ normalize, log1p, target, proteins }) {
+  if (normalize === undefined && log1p === undefined && target === undefined && proteins !== undefined) return `Proteins: ${PROTEIN_WORDS[proteins]}`;
   if (normalize === undefined && log1p === undefined && target !== undefined) return `Target: ${target === 'median' ? 'median' : '10,000'}`;
   if (normalize === true) return log1p === true ? 'Normalized · log1p' : 'Normalized';
   return log1p === true ? 'Values: log1p' : 'Values as stored';
+}
+
+/** What the change removed that was set for genes, and the results it closed (`state/managers/carried-choices.js`), as its step's sentence ends. */
+function removedWords(outcome) {
+  return `${typeof outcome?.dropped === 'string' ? `; removed ${outcome.dropped}` : ''}${outcome?.closed_results > 0 ? `; closed ${formatCountOf(outcome.closed_results, 'analysis result')}` : ''}`;
 }
 
 export const mappingActions = Object.freeze([
@@ -136,10 +169,7 @@ export const mappingActions = Object.freeze([
     title: 'Change the data mapping',
     summary: 'Choose which stored arrays are the embeddings, neighbor graph, genes (modality, expression matrix, gene names, log1p, highly variable), latent space and vector fields; groups not named stay as they are, except the genes groups, which follow a named modality (its defaults) or expression matrix (a gene-name or highly variable column its var axis has is kept, else its default), as the panel does. Applied as one change: refused, nothing changes.',
     group: 'Data',
-    // Version 2 lets `embeddings.enabled` be empty: a dataset is shown with
-    // no embedding on (the empty view); a version 1 step named at least one.
-    version: 2,
-    upgrade: { 1: params => params },
+    version: 3,
     params: {
       type: 'object', additionalProperties: false,
       properties: {
@@ -159,10 +189,10 @@ export const mappingActions = Object.freeze([
         gene_names: { type: 'string', minLength: 1, description: '"index", or "column:<var column>".' },
         expression: { type: ['string', 'null'], minLength: 1, description: '"X", "raw", "layer:<name>", or null for no genes.' },
         log1p: {
-          type: 'array', description: 'Each expression matrix that holds log1p values, with its base (null: e).',
+          type: 'array', minItems: 1, description: 'How the values of the matrices named are read: log1p in `base` (e when left out), stored (not logged), or automatic (as the file says, else assumed). Say it only where it is known; log1p of a matrix known to hold counts is refused.',
           items: {
-            type: 'object', additionalProperties: false, required: ['matrix', 'base'],
-            properties: { matrix: { type: 'string', minLength: 1 }, base: { type: ['number', 'null'] } },
+            type: 'object', additionalProperties: false, required: ['matrix', 'values'],
+            properties: { matrix: { type: 'string', minLength: 1 }, values: { type: 'string', enum: Object.keys(VALUES_SAID) }, base: { type: 'number', exclusiveMinimum: 0 } },
           },
         },
         highly_variable: { ...NULLABLE_KEY, 'x-array': 'var', description: 'The boolean column of the genes the expression matrix is on (var, or raw.var for raw) marking highly variable genes, or null.' },
@@ -176,25 +206,27 @@ export const mappingActions = Object.freeze([
         },
       },
     },
-    // A mapping change can close analysis windows, drop a gene's coloring,
+    // A mapping change can clear the analyses' results, drop a gene's coloring,
     // change what views show and reset their cameras. Other vector fields
     // set the overlay's settings in the same step: a chosen field the
     // mapping binds to no embedding any more gives way in the Vector field
     // select to the dataset's default, and with no field left the overlay
     // is off (`velocity-overlay-controls.js` `listFields`).
     touches: ['mapping', 'views', 'active-field', 'filters', 'colors', 'camera', 'settings', 'analysis'],
+    names: (params, before) => layerNamed(params.expression, params.modality ?? before('mapping')?.modality ?? null),
     reads: [],
     effect: 'state',
+    outcome: { groups: 'count', dropped: 'words', closed_results: 'count' },
     describe: p => {
       const groups = MAPPING_GROUP_PARAMS.map(([param]) => param).filter(param => Object.hasOwn(p, param));
       if (groups.length === 0) return 'Applied the mapping';
       return `Mapped ${groups.length === 1 ? GROUP_WORDS[groups[0]] : formatCountOf(groups.length, 'part')}`;
     },
-    sentence: p => {
+    sentence: (p, outcome) => {
       const groups = MAPPING_GROUP_PARAMS.map(([param]) => param).filter(param => Object.hasOwn(p, param));
       return groups.length === 0
         ? 'Applied the data mapping'
-        : `Changed the data mapping: ${groups.map(group => GROUP_NAMES[group]).join(', ')}`;
+        : `Changed the data mapping: ${groups.map(group => groupChanged(group, p)).join(', ')}${removedWords(outcome)}`;
     },
     code: p => {
       const parts = MAPPING_GROUP_PARAMS.map(([param]) => param).filter(param => Object.hasOwn(p, param))
@@ -205,16 +237,9 @@ export const mappingActions = Object.freeze([
   defineAction({
     type: 'expression.transform.set',
     title: 'Set the expression values',
-    summary: `Show and analyze the genes normalized to a common total per cell and/or log1p (${EXPRESSION_PLACE}; scanpy normalize_total then log1p), the total being 10,000 or the median of the cells' totals (\`target\`). One setting for coloring, legends, filters, the cell card, reads, every analysis and the computations that normalize (pseudobulk differential expression always sums raw counts). The person's setting: an agent changes it only when the person asks. Offered when the mapped matrix holds counts; normalizing, or taking the median, reads each cell's total from an obs column, else sums every gene once (heavy on a large matrix: asked first). The median is taken when asked, over the cells whose totals are known (every cell of the file when it stores them), and kept as that number: the step records it, and a state put back keeps it.`,
+    summary: `Show the genes normalized to a common total per cell and/or log1p (${EXPRESSION_PLACE}; scanpy normalize_total then log1p), the total being 10,000 or the median of the cells' totals (\`target\`). One setting for coloring, legends, filters, the cell card, reads and the Detailed and Correlation analyses. Its target is also what the computations that normalize take, and what marker genes, differential expression of cells, the dot plot and gene signatures normalize counts to, which they test in log1p whatever is shown (pseudobulk sums raw counts). The surface proteins and hashtags of a CITE-seq dataset have values of their own (\`proteins\`), and are never divided by a library size: computations and tests read their counts as CLR whatever is shown. Asked for, a mapped modality of proteins is read from the matrix that holds them. The person's setting: an agent changes it only when the person asks. The genes' values are offered when the mapped matrix holds counts of genes, the proteins' when a modality of proteins does; normalizing, or taking the median, reads each cell's total from an obs column, else sums every gene once (heavy on a large matrix: asked first). The median is taken when asked, over the cells whose totals are known (every cell of the file when it stores them), and kept as that number: the step records it, and a state put back keeps it.`,
     group: 'Data',
-    // Version 2 spells the switch `normalize` (US, as every name of the
-    // catalog); a version 1 step named it `normalise`. Version 3 adds
-    // `target`; a version 2 step named none, and normalized to 10,000.
-    version: 3,
-    upgrade: {
-      1: ({ normalise, ...params }) => (normalise === undefined ? params : { normalize: normalise, ...params }),
-      2: params => params,
-    },
+    version: 5,
     params: {
       type: 'object', additionalProperties: false,
       properties: {
@@ -224,27 +249,37 @@ export const mappingActions = Object.freeze([
           type: 'string', enum: ['fixed', 'median'],
           description: 'The total each cell is scaled to: fixed, 10,000 (scanpy\'s usual target_sum=1e4); median, the median of the cells\' totals, taken now and kept as that number (Single-cell Best Practices\' target_sum=None). Kept while normalize is off.',
         },
+        proteins: {
+          type: 'string', enum: [...PROTEIN_VALUES],
+          description: 'The values of the proteins (a modality of antibody capture): raw, their counts; clr, the centered log ratio within each cell, ln(1 + x / g), g the exponential of the mean of ln(1 + x) over the cell\'s proteins (Seurat NormalizeData CLR with margin 2); dsb, the values compute.dsb made, or a layer named dsb holds: standard deviations above each protein\'s background in the empty droplets.',
+        },
       },
     },
     // Thresholds of a gene (its color range and filter) are in the old
-    // units: the views colored by a gene keep it and lose them.
-    touches: ['expression', 'filters', 'colors'],
+    // units: they are removed in every view, and the outcome says of which genes.
+    // Proteins mapped move to the matrix of their values, which resets what the analyses computed of the one before.
+    touches: ['expression', 'mapping', 'filters', 'colors', 'analysis'],
     reads: [],
     effect: 'state',
+    outcome: {
+      normalize: 'setting', log1p: 'setting', target: 'setting', target_cells: 'count', target_sum: 'cell',
+      // The words say a median target's sum too.
+      proteins: 'setting', shown: (shown, outcome) => outcome.target === 'median', dropped: 'words',
+    },
     // Once it ran, the value it set; before, what was asked.
     describe: (p, outcome) => {
       const set = transformOfOutcome(outcome);
-      return expressionLabel(set === null ? p : set);
+      return expressionLabel(set === null || onlyProteins(p) ? p : set);
     },
     // Once it ran, the value it set in the words of its history line (`transformLineWords`: a median with its sum and
     // cells); before, what was asked.
     sentence: (p, outcome) => {
       const set = transformOfOutcome(outcome);
-      return `Expression values: ${set === null ? expressionWords(p) : transformLineWords(set)}`;
+      return `Expression values: ${set === null || onlyProteins(p) ? expressionWords(p) : transformLineWords(set)}${removedWords(outcome)}`;
     },
     code: p => `set_expression_transform(${[
       ...['normalize', 'log1p'].filter(key => Object.hasOwn(p, key)).map(key => `${key}=${p[key] ? 'True' : 'False'}`),
-      ...(Object.hasOwn(p, 'target') ? [`target="${p.target}"`] : []),
+      ...['target', 'proteins'].filter(key => Object.hasOwn(p, key)).map(key => `${key}="${p[key]}"`),
     ].join(', ')})`,
   }),
   defineAction({
@@ -252,14 +287,13 @@ export const mappingActions = Object.freeze([
     title: 'Open a share of the cells',
     summary: 'Read the dataset again with every cell, or with a subsample: an exact `count` of cells or a `fraction` of them, chosen by a subsample method; highlights, labels, views and filters are kept for the cells still open.',
     group: 'Data',
-    // Version 2 adds `fraction` beside `count`; a version 1 step named a count.
     version: 2,
-    upgrade: { 1: params => params },
     params: {
       type: 'object', additionalProperties: false, required: ['mode'],
       properties: {
         mode: { type: 'string', enum: ['all', 'subsample'], description: 'all: every cell; subsample: the count or fraction given.' },
         ...CELLS_TO_OPEN,
+        field: { ...CELLS_TO_OPEN.field, ...OBS_FIELD_KEY, description: 'Stratified: the categorical column of the dataset it is stratified by, as the page names it.' },
       },
     },
     // Reading the cells again carries what was made across by original cell
@@ -268,6 +302,7 @@ export const mappingActions = Object.freeze([
       'visibility', 'highlights', 'camera', 'settings', 'analysis'],
     reads: [],
     effect: 'state',
+    outcome: { cells: 'count', of: 'count' },
     // Another share chosen while what was shown is still coming back replaces it.
     supersede: true,
     describe: p => (p.mode === 'all' ? 'Opened every cell' : `Opened ${cellsToOpenWords(p)}`),
@@ -286,6 +321,7 @@ export const mappingActions = Object.freeze([
     touches: ['cells'],
     reads: [],
     effect: 'state',
+    outcome: { cells: 'count', stopped: 'setting' },
     describe: (p, outcome) => {
       const cells = outcome?.cells ?? p.cells;
       return outcome?.stopped === true ? 'Read genes, stopped' : `Read genes: ${formatCompactCount(cells)}`;

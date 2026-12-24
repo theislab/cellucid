@@ -16,9 +16,11 @@ its summary to ``tests/fixtures/compute/pbmc10k-reference.json``:
     lies to a cut.
 ``genes``
     The 4,000 genes of the largest binomial deviance (Townes et al. 2019, the
-    closed form) of the counts of the cells no flag marks, among the genes
-    with a count in at least 20 of those cells, ties to the gene first in the
-    file: their original positions, ascending.
+    closed form) of the counts of the cells no flag marks. The genes with a
+    count in fewer than 20 of those cells are left out before it, as Best
+    Practices orders them and as the app does: each cell's total is over the
+    genes kept. Ties to the gene first in the file; original positions,
+    ascending.
 ``pca``
     The variance and variance ratio of the first 50 components scanpy's
     ARPACK finds on those genes' values as the app makes them (each cell's
@@ -37,9 +39,9 @@ its summary to ``tests/fixtures/compute/pbmc10k-reference.json``:
     Each canonical population of blood (``CANONICAL`` below) that some
     cluster of the labeling is: a cluster is the population whose canonical
     markers stand most often among its 20 first genes of scanpy's
-    ``rank_genes_groups`` (Wilcoxon, tie-corrected as the app's Marker genes
-    test is, on the log-normalised values of every gene), the first of them
-    on a tie; a cluster none stands in is none.
+    ``rank_genes_groups`` (Wilcoxon with no tie correction, scanpy's default
+    and the app's, on the log-normalised values of every gene), the first of
+    them on a tie; a cluster none stands in is none.
     Each population lists its markers, its clusters and its cells.
 
 The PBMC file is ``anndata/pbmc10k_v3_filtered_feature_bc_matrix.h5`` of the
@@ -47,6 +49,9 @@ cellucid-datasets checkout (``CELLUCID_DATASETS_ROOT``, else the folder beside
 this repository), found by its catalog entry. Before the deviance is taken
 from the sparse counts, its sparse form is checked against the dense closed
 form of ``generate-prepare-fixtures.py`` on the synthetic counts file.
+
+It runs only on the references' platform (``scripts/lib/reference_platform.py``
+says which, why, and what to do on another machine).
 
 Runs in the reference environment (``.environments/compute-references``,
 built from ``scripts/compute-references.lock``), offline; nothing at test time
@@ -61,29 +66,23 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
-import os
 import sys
 import warnings
 from importlib.metadata import version
 from pathlib import Path
 
-# One thread everywhere, set before numpy loads: the neighbours and the
-# clusters then do not depend on how BLAS or numba split a sum across threads.
-for _name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
-              "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS", "NUMBA_NUM_THREADS"):
-    os.environ[_name] = "1"
-
-import anndata as ad  # noqa: E402
-import networkx as nx  # noqa: E402
-import numpy as np  # noqa: E402
-import scanpy as sc  # noqa: E402
-from scipy import sparse  # noqa: E402
-from sklearn.metrics import adjusted_rand_score  # noqa: E402
+import anndata as ad
+import networkx as nx
+import numpy as np
+import scanpy as sc
+from scipy import sparse
+from sklearn.metrics import adjusted_rand_score
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import reference_platform  # noqa: E402  (the one platform these bytes hold on)
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = ROOT / "tests" / "fixtures" / "compute" / "pbmc10k-reference.json"
 SYNTHETIC = ROOT / "tests" / "fixtures" / "compute" / "synthetic-counts.h5"
-DATASETS = Path(os.environ.get("CELLUCID_DATASETS_ROOT", ROOT.parent / "cellucid-datasets"))
 CATALOG_ID = "pbmc10k"
 
 # The app's defaults of workflow 1 (methods/highly-variable-genes.js, methods/pca.js, methods/neighbors.js,
@@ -122,12 +121,6 @@ PREPARE = script("generate-prepare-fixtures")
 PCA_REFERENCE = script("generate-pca-reference")
 
 
-def pbmc_path() -> Path:
-    catalog = json.loads((DATASETS / "anndata" / "datasets.json").read_text(encoding="utf-8"))
-    entry = next(entry for entry in catalog["datasets"] if entry["id"] == CATALOG_ID)
-    return DATASETS / "anndata" / entry["path"]
-
-
 def deviance_sparse(counts: sparse.csr_matrix) -> np.ndarray:
     """Each gene's binomial deviance, the closed form of ``deviance_closed``, from sparse counts (cells x genes)."""
     n = np.asarray(counts.sum(axis=1), dtype=np.float64).ravel()
@@ -162,21 +155,19 @@ def check_deviance_form() -> float:
 
 
 def selected_genes(counts: sparse.csr_matrix) -> np.ndarray:
-    """The genes of the largest deviance among those in MIN_CELLS cells or more, ties to the first: ascending."""
-    deviance = deviance_sparse(counts)
+    """The genes of the largest deviance, of the counts of the genes in MIN_CELLS cells or more alone, ties to the first: ascending."""
     in_cells = np.asarray((counts > 0).sum(axis=0)).ravel()
-    candidates = np.flatnonzero(in_cells >= MIN_CELLS)
-    order = candidates[np.lexsort((candidates, -deviance[candidates]))]
-    return np.sort(order[:GENES])
+    kept = np.flatnonzero(in_cells >= MIN_CELLS)
+    deviance = deviance_sparse(counts[:, kept])
+    return np.sort(kept[np.lexsort((kept, -deviance))[:GENES]])
 
 
 def populations_of(labels: np.ndarray, values: sparse.csr_matrix, names: list[str]) -> list[dict]:
     """Each canonical population some cluster is, by the canonical markers among the cluster's TOP genes."""
     adata = ad.AnnData(values, obs={"cluster": [str(code) for code in labels]})
     adata.var_names = [f"g{position}" for position in range(len(names))]
-    # Tie-corrected, as the app's Marker genes test (R's wilcox.test): where most cells hold no count, the
-    # correction raises the z of a gene its cluster alone expresses above one also found in a few other cells.
-    sc.tl.rank_genes_groups(adata, "cluster", method="wilcoxon", tie_correct=True, n_genes=TOP)
+    # Ranked as the app's Marker genes ranks by default, which is scanpy's default too: with no tie correction.
+    sc.tl.rank_genes_groups(adata, "cluster", method="wilcoxon", tie_correct=False, n_genes=TOP)
     top = adata.uns["rank_genes_groups"]["names"]
     position_of = {name: position for position, name in enumerate(names)}
     found: dict[str, dict] = {}
@@ -202,7 +193,7 @@ def populations_of(labels: np.ndarray, values: sparse.csr_matrix, names: list[st
 
 def reference() -> dict:
     deviance_form = check_deviance_form()
-    path = pbmc_path()
+    path = reference_platform.store(CATALOG_ID)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         adata = sc.read_10x_h5(str(path))
@@ -267,6 +258,7 @@ def reference() -> dict:
 
 
 def main() -> None:
+    reference_platform.hold(__file__)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="compare with the committed reference, write nothing")
     args = parser.parse_args()

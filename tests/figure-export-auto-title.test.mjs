@@ -5,6 +5,7 @@ import { figureAutoTitle, gridPanelsDifferInField } from '../assets/js/app/ui/mo
 
 const model = (categories, { hidden = [], empty = [] } = {}) => ({
   kind: 'category',
+  order: categories.map((_, i) => i),
   categories,
   visible: Uint8Array.from(categories, (_, i) => (hidden.includes(i) ? 0 : 1)),
   counts: {
@@ -29,6 +30,8 @@ test('some categories hidden: the smaller side named, as the filter list says it
   const two = model(types, { hidden: types.map((_, i) => i).filter(i => i > 1) });
   assert.equal(figureAutoTitle({ datasetName: 'Suo', fieldLabel: 'cell_type', legendModel: two }), 'Suo • cell_type: showing only Type 0, Type 1');
   assert.equal(figureAutoTitle({ datasetName: '', fieldLabel: 'cell_type', legendModel: four }), 'cell_type: hiding Mono');
+  // With the field's filter off the unticked type is drawn, in gray: nothing is hidden.
+  assert.equal(figureAutoTitle({ datasetName: 'Suo', fieldLabel: 'cell_type', legendModel: { ...four, filterOn: false } }), 'Suo • cell_type');
 });
 
 test('a continuous field or none: the dataset and the field', () => {

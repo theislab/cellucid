@@ -21,10 +21,13 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { MCP_PROTOCOL } from '../assets/js/app/agent/bridge/mcp-protocol.js';
+import { parsePage } from './helpers/parsed-page.mjs';
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = name => readFile(path.join(ROOT, name), 'utf8');
 const SERVER = JSON.parse(await read('relay/server.json'));
-const INDEX = await read('index.html');
+const INDEX = parsePage(await read('index.html'));
 const SITE = 'https://www.cellucid.com/';
 
 test('the registry entry has the shape schema 2025-12-11 requires', () => {
@@ -48,17 +51,15 @@ test('the entry names the cellucid.com namespace, the deployed relay and this re
   const route = /"pattern":\s*"([^"]+)",\s*"custom_domain":\s*true/.exec(await read('wrangler.relay.jsonc'))[1];
   assert.deepEqual(SERVER.remotes, [{ type: 'streamable-http', url: `https://${route}` }]);
   assert.equal('packages' in SERVER, false, 'a remote server: nothing to install');
-  const version = /<meta name="cellucid-version" content="([^"]+)" \/> <!-- CELLUCID_VERSION -->/.exec(INDEX)[1];
-  assert.equal(SERVER.version, version);
+  assert.equal(SERVER.version, INDEX.querySelector('meta[name="cellucid-version"]').getAttribute('content'));
   // JSON has no comments: the version sweep finds the marker as a field, as it
   // does in npm/package.json.
   assert.deepEqual(SERVER._meta['io.modelcontextprotocol.registry/publisher-provided'], { 'cellucid-version-marker': 'CELLUCID_VERSION' });
   assert.equal(SERVER.websiteUrl, SITE);
   assert.deepEqual(SERVER.repository, { url: 'https://github.com/theislab/cellucid', source: 'github', subfolder: 'relay' });
   await stat(path.join(ROOT, SERVER.repository.subfolder, 'worker.js'));
-  // The relay's own serverInfo names the same server.
-  const mcp = await read('relay/mcp.js');
-  assert.match(mcp, /const SERVER_INFO = Object\.freeze\(\{\n  name: 'cellucid',\n  title: 'Cellucid',/);
+  // What the relay and the local servers call themselves is the same server.
+  assert.deepEqual(MCP_PROTOCOL.server, { name: SERVER.name.split('/')[1], title: SERVER.title });
 });
 
 test('every icon is a file this site serves, of the type and size it declares', async () => {

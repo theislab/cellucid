@@ -137,7 +137,7 @@ test('the CPU phase sweep never changes the quality the user is looking at', asy
     const renderer = recordingRenderer(quality);
     // A context with no timer extension: frames are timed by the clock alone.
     const gl = { canvas: { width: 800, height: 600 }, getExtension: () => null };
-    const analyzer = new BottleneckAnalyzer(gl, renderer, null, { pointSizeMax: 160 });
+    const analyzer = new BottleneckAnalyzer(gl, renderer, null, { pointSizeMax: 160, pixelRatio: 1 });
     const log = console.log;
     console.log = () => {};
     const phases = await withFrames(() => analyzer._runCPUPhaseAnalysis({ testFrames: 8 }))
@@ -219,13 +219,11 @@ test('no recommendation proposes a shader quality change for performance', () =>
         SHADER_SPEED_ADVICE,
         `recommendation title proposes a shader change: ${recommendation.title}`
       );
-      for (const action of recommendation.actions) {
-        assert.doesNotMatch(
-          String(action),
-          SHADER_SPEED_ADVICE,
-          `recommendation action proposes a shader change: ${action}`
-        );
-      }
+      assert.doesNotMatch(
+        recommendation.action,
+        SHADER_SPEED_ADVICE,
+        `recommendation action proposes a shader change: ${recommendation.action}`
+      );
     }
   }
 });
@@ -275,14 +273,11 @@ test('the summary drops the shader overhead figure for the point-size response',
   assert.equal(summary.bottleneck.pointSizeResponse, '1.82× over 1→16px');
 });
 
-test('a sweep too short to compare is refused, not scored as 1', () => {
+test('a sweep too short to compare is not scored as 1', () => {
   const analyzer = makeAnalyzer();
   assert.throws(
     () => analyzer._calculateScaling({ 4: { avg: 12 } }),
-    /point size/i
+    { code: 'point-size-scaling-too-few' }
   );
-  assert.throws(
-    () => analyzer._calculateLODScaling({ 0: { avg: 12, visiblePoints: 10 } }),
-    /LOD/i
-  );
+  assert.equal(analyzer._calculateLODScaling({ 0: { avg: 12, visiblePoints: 10 } }), null);
 });

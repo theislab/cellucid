@@ -6,6 +6,7 @@
  */
 import { createResultEnvelope } from '../../assets/js/app/analysis/shared/analysis-result-session.js';
 import { MARKER_OPTIONS } from '../../assets/js/app/analysis/options/marker-options.js';
+import { goldenCodeOf } from './golden-code.mjs';
 
 export const f32 = values => Float32Array.from(values);
 export const f64 = values => Float64Array.from(values);
@@ -14,6 +15,8 @@ export const f64 = values => Float64Array.from(values);
  * A Marker genes result over three genes: groups A and B tested against the
  * rest (or against `reference`), C not tested. In A gene 2 has no test and
  * gene 1 ranks first; in B genes 0 and 1 tie.
+ *
+ * It read X, the mapped matrix, as stored, and undid the log1p its file records; `metadata` says otherwise.
  *
  * @param {string[]} genes - Three genes of the dataset
  * @param {{metadata?: Object, cells?: Object, groups?: string[], reference?: string|null, scores?: Float32Array[]|null}} [options]
@@ -37,14 +40,18 @@ export function markersEnvelope(genes, { metadata = {}, cells = { digest: 'open-
     genesTestedByGroup: [2, 3, 0],
   };
   const meta = {
-    groupBy: 'cell_type', matrix: 'mapped', matrixLabel: 'X', counts: false, values: null, geneSample: null,
-    method: 'wilcox', pConvention: 'exact', correction: 'bh',
+    groupBy: 'cell_type', matrix: 'mapped', matrixLabel: 'Mapped (X)', matrixRead: { matrix: 'X', modality: null }, counts: false, values: null, geneSample: null, unreadGroups: [],
+    method: 'wilcox', pConvention: 'exact', correction: 'bh', foldChange: { mode: 'log1p', base: null, by: 'record' },
     grouping: { field: 'cell_type', columns: [{ key: 'cell_type', modality: null }], categories: [...groups] },
     groupCategories: groups.map((_, index) => index),
+    donors: null,
     ...metadata,
   };
   const envelope = createResultEnvelope('markers', { stats, metadata: meta });
-  const provenance = { dataset: 'history-golden', cells: { ...cells, method: null, seed: null }, genesReadFor: null, mapping: null, values: null, pages: [], visible: null, options: {} };
+  const provenance = {
+    dataset: 'history-golden', cells: { ...cells, method: null, seed: null }, genesReadFor: null, genesBy: null, mapping: null, values: null, pages: [], visible: null, options: {},
+    arrays: [], code: goldenCodeOf('markers'),
+  };
   return { ...envelope, provenance };
 }
 
@@ -57,6 +64,6 @@ export function analysesValue(...results) {
   const panel = MARKER_OPTIONS.id;
   return {
     windows: windows.map(result => ({ modeId: panel, headerTitle: 'Marker genes', settings: {}, result })),
-    docked: docked === undefined ? null : { openMode: panel, modes: { [panel]: { settings: {}, result: docked } } },
+    docked: docked === undefined ? null : { modes: { [panel]: { settings: {}, result: docked } } },
   };
 }

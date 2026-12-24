@@ -25,9 +25,44 @@
  */
 
 import { getPlotRegistry } from '../core/plugin-contract.js';
-import { validateOptionSchema } from '../core/analysis-types.js';
+import { isListOfPairs, validateOptionSchema } from '../core/analysis-types.js';
 import { LEGEND_DEFAULT_OPTIONS, LEGEND_POSITION_SCHEMA } from './legend-utils.js';
+import { PLOT_NAME_DEFAULTS, plotNameOptions } from './plot-name-options.js';
 import { setOwnDataProperty } from '../../../utils/exact-record.js';
+import { ContractError } from '../../../utils/errors.js';
+import { listNames, namedError, quoteName } from '../../actions/targets/names.js';
+
+/**
+ * Refuse options of a plot given by name (an action's or a session's, never a control's) that the plot does not have,
+ * or a value one does not take, saying which there are: a plot reads an unknown value as some other choice and draws
+ * that.
+ *
+ * @param {Record<string, any>} schema - The plot's `optionSchema`
+ * @param {Array<{option: string, value: unknown}>} given
+ * @param {string} plot - The plot as the refusal names it ("The barplot plot")
+ * @param {string} [moreIn] - Where another plot of the same has what is missing here (the plot's `moreOptionsIn`): said last,
+ *   as a list of this plot's options alone reads as if there were no other way
+ */
+export function requirePlotOptions(schema, given, plot, moreIn) {
+  const elsewhere = moreIn === undefined ? '' : ` ${moreIn}`;
+  for (const { option, value } of given) {
+    const entry = Object.hasOwn(schema, option) ? schema[option] : undefined;
+    if (entry === undefined) {
+      throw namedError(RangeError, 'plot-option-unknown', `${plot} has no option ${quoteName(option)}; its options are ${listNames(Object.keys(schema))}.${elsewhere}`);
+    }
+    if (entry.type === 'checkbox' && typeof value !== 'boolean') throw new ContractError('plot-option-type', `The plot option "${option}" is on or off (true or false)`);
+    if (entry.type === 'text' && typeof value !== 'string') throw new ContractError('plot-option-type', `The plot option "${option}" is text (empty: the plot's own)`);
+    if (entry.type === 'limit' && value !== null && !Number.isFinite(value)) throw new ContractError('plot-option-type', `The plot option "${option}" is a number, or null for the plot's own`);
+    if (entry.type === 'pairs' && !isListOfPairs(value)) throw new ContractError('plot-option-type', `The plot option "${option}" is a list of pairs of two group names, as [["A", "B"]]`);
+    if (entry.type === 'range') {
+      if (!Number.isFinite(value)) throw new ContractError('plot-option-type', `The plot option "${option}" is a number`);
+      if (value < entry.min || value > entry.max) throw namedError(RangeError, 'plot-option-value-out-of-range', `The plot option ${quoteName(option)} is from ${entry.min} to ${entry.max}.`);
+    }
+    if (entry.type === 'select' && Array.isArray(entry.options) && !entry.options.some(choice => choice.value === value)) {
+      throw namedError(RangeError, 'plot-option-choice-unknown', `The plot option ${quoteName(option)} has no choice ${JSON.stringify(value)}; its choices are ${listNames(entry.options.map(choice => String(choice.value)))}.${elsewhere}`);
+    }
+  }
+}
 
 /**
  * PlotRegistry wrapper with user-friendly method names
@@ -100,7 +135,7 @@ export const PlotRegistry = {
       typeof optionSchema !== 'object' ||
       Array.isArray(optionSchema)
     ) {
-      throw new TypeError('Plot option schema must be an object');
+      throw new ContractError('plot-option-schema', 'Plot option schema must be an object');
     }
     const visible = {};
     for (const [key, def] of Object.entries(optionSchema)) {
@@ -109,7 +144,7 @@ export const PlotRegistry = {
         typeof def !== 'object' ||
         Array.isArray(def)
       ) {
-        throw new TypeError(
+        throw new ContractError('plot-option-definition',
           `Plot option ${key} definition must be an object`
         );
       }
@@ -200,13 +235,18 @@ export const PlotRegistry = {
       }
     }
 
-    const defaultOptions = supportsLegend
-      ? { ...LEGEND_DEFAULT_OPTIONS, ...(plotDefaultOptions || {}) }
-      : (plotDefaultOptions || {});
-
-    const optionSchema = supportsLegend
-      ? { legendPosition: LEGEND_POSITION_SCHEMA, ...(plotOptionSchema || {}) }
-      : (plotOptionSchema || {});
+    // Every plot takes a title, and the names and the ends its axes let a person write.
+    const nameSchema = plotNameOptions(plotType.axes);
+    const defaultOptions = {
+      ...(supportsLegend ? LEGEND_DEFAULT_OPTIONS : {}),
+      ...plotDefaultOptions,
+      ...Object.fromEntries(Object.keys(nameSchema).map(key => [key, PLOT_NAME_DEFAULTS[key]])),
+    };
+    const optionSchema = {
+      ...(supportsLegend ? { legendPosition: LEGEND_POSITION_SCHEMA } : {}),
+      ...plotOptionSchema,
+      ...nameSchema,
+    };
 
     if (
       !Object.hasOwn(plotType, 'supportedTypes') ||

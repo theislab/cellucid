@@ -19,7 +19,7 @@
  * elsewhere is compared with.
  *
  * It imports only the app's modules, so a page imports it as well as Node:
- * `tests/compute-kernel-examples.test.mjs` runs it on Node's threads, and
+ * `tests/compute-kernel-examples.mjs` runs it on Node's threads, and
  * `tests/browser/compute-determinism-*.spec.mjs` in each engine.
  */
 import { arraysOf, arraysRead, emptyFill, heldOn, openingSteps, outputsLeaving, outputsWanted, partSteps, runChain, secondPartMade } from '../../assets/js/app/compute/chain.js';
@@ -37,6 +37,9 @@ import { sha256Hex } from '../../assets/js/utils/sha256.js';
 
 /** The seed every example is drawn from. */
 export const EXAMPLE_SEED = 1;
+
+/** An entry as the plan its passes are read of: a ladder's values, which an entry lists bare, where a plan says them. */
+export const entryPlan = entry => ({ ...entry, sweep: entry.sweep === undefined ? undefined : { values: entry.sweep } });
 
 /**
  * One example of `method` as a run's entry (`compute-inline.mjs`
@@ -63,7 +66,7 @@ export function exampleEntry(method, example, { orientation = BY_CELLS } = {}) {
     arrays[role] = parts.matrix === undefined ? { ...parts } : { ...parts, orientation };
     // A latent read at some of its columns is handed over as those columns of each row, as the reader fills it.
     const kind = method.inputs.find(each => each.role === role)?.kind;
-    if (kind === 'latent' && read[role].columns !== null) arrays[role].values = columnsOf(parts.values, shape.width, read[role].columns);
+    if (kind === 'latent' && read[role].columns !== null) arrays[role].values = columnsOf(parts.values, shape.latents?.[role]?.width ?? shape.width, read[role].columns);
     if (said !== undefined) answers[role] = said;
   }
   return { method, resolved, shape, keys, inputs: read, arrays, answers };
@@ -90,7 +93,7 @@ function examplePasses(entry, slotEntries) {
   const sources = {};
   const passes = {};
   if (role === undefined) return { sources, passes };
-  for (const [key, { genes, matrix: of }] of passGenesOf(entry)) {
+  for (const [key, { genes, matrix: of }] of passGenesOf(entryPlan(entry))) {
     const { matrix, orientation = BY_CELLS } = entry.arrays[of];
     const positions = genes === null ? null : entry.arrays[genes]?.positions ?? null;
     const source = blocksOf(matrix, {
@@ -118,15 +121,13 @@ function aboutOf(element) {
 /**
  * What a run of `method` made of `context` (`app/compute/run.js` takes the
  * same): its elements and summary, with what the store says of each
- * categorical; or what it read and cannot compute from.
+ * categorical.
  *
  * @param {Object} method
  * @param {Object} context - What its kernel makes them of (`run.js` `madeContext`)
  * @returns {{elements?: Object[], summary?: Object, ended: Object|null}}
  */
 export function madeOf(method, context) {
-  const ended = method.kernel.ended?.(context) ?? null;
-  if (ended !== null) return { ended };
   return madeOfElements(method, context, elementsOf(method, context));
 }
 
@@ -152,13 +153,16 @@ function mediansHere(kernel, read) {
   return medians;
 }
 
-/** A value with every handoff in it read into an array of its own, as the store reads an element a run hands it. */
-async function readHanded(value) {
+/** A value with every handoff in it read once (`read`, by its port), one two elements are made of too, as the store reads what a run hands it. */
+async function readHanded(value, read) {
   if (value === null || typeof value !== 'object' || ArrayBuffer.isView(value)) return value;
-  if (isHandoff(value)) return readHandoff(value, null);
-  if (Array.isArray(value)) return Promise.all(value.map(readHanded));
+  if (isHandoff(value)) {
+    if (!read.has(value.port)) read.set(value.port, readHandoff(value, null));
+    return read.get(value.port);
+  }
+  if (Array.isArray(value)) return Promise.all(value.map(item => readHanded(item, read)));
   const out = {};
-  for (const [key, item] of Object.entries(value)) out[key] = await readHanded(item);
+  for (const [key, item] of Object.entries(value)) out[key] = await readHanded(item, read);
   return out;
 }
 
@@ -169,10 +173,9 @@ async function readHanded(value) {
  * its `reads`), and the store reads each handoff of them.
  */
 async function madeOfHanded(method, context) {
-  const ended = method.kernel.ended?.(context) ?? null;
-  if (ended !== null) return { ended };
   const elements = [];
-  for (const element of elementsOf(method, context)) elements.push(await readHanded(element));
+  const read = new Map();
+  for (const element of elementsOf(method, context)) elements.push(await readHanded(element, read));
   return madeOfElements(method, context, elements);
 }
 
@@ -297,6 +300,9 @@ export async function runOnChain(entry, { slotEntries } = {}) {
       outputs.set(at, ran.outputs);
       summaries.push(ran.summary);
       made = ran.made;
+      // As the page's run asks it after each step.
+      const ended = entry.method.kernel.ended?.({ resolved: entry.resolved, summaries, filled }) ?? null;
+      if (ended !== null) return { ended, workers: made.workers, transport: made.transport };
     }
     // The outputs a method gives, as the engine hands them over (read by the store once the elements are made), and
     // what it reads of them into this thread, before the chain closes.
@@ -329,6 +335,15 @@ function partsOf(value, path, arrays, plain) {
     return;
   }
   plain[path] = value;
+}
+
+/** Every typed array of what a run made, by its element's slot and key and its path in the element. */
+export function elementArrays(made) {
+  return (made.elements ?? []).flatMap(element => {
+    const arrays = [];
+    partsOf(element, '', arrays, {});
+    return arrays.map(([path, array]) => [`${element.slot}/${element.key} ${path}`, array]);
+  });
 }
 
 /**

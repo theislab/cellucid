@@ -16,6 +16,13 @@
  *   applied channel by channel would hold its red at black and draw it cyan.
  * - A step of a still picture draws what a frame of the moving flow draws,
  *   times the step's weight (`u_weight`), channel by channel.
+ * - A particle is as wide in CSS pixels on a 2× screen as on a 1× one: its
+ *   size, read back from the particle vertex shader by transform feedback,
+ *   is twice as many drawn pixels at twice the pixel ratio, at every size
+ *   scaling and at its bounds.
+ * - The glow of a picture is the same on a 2× screen as on a 1× one: the
+ *   overlay's own bloom passes, over the same trails at each ratio, leave the
+ *   same texels.
  *
  * Each pass is drawn unblended into a float target (an 8-bit one for the
  * composite, which writes display values) and compared exactly: the weights
@@ -204,7 +211,7 @@ test('every pass that reads the trail or the bloom draws a texel past the ceilin
   await page.goto(WEBGL_HARNESS);
   const ceiling = TRAIL_ENERGY_CEILING;
   const fade = { u_fadeR: 0.75, u_fadeG: 0.5, u_fadeB: 0.25, u_fadeAlpha: 0.5, u_frameScale: 1 };
-  const threshold = { u_threshold: 0.8, u_softness: 0.5, u_knee: 0.5 };
+  const threshold = { u_threshold: 0.8, u_softness: 0.5, u_knee: 0.5, u_taps: 1, u_texel: [1 / SIZE, 1 / SIZE] };
   // A neutral grade: what the composite draws is its tone curve and its bloom.
   const composite = {
     u_opacity: 1, u_gamma: 1, u_bloomStrength: 0.5, u_exposure: 1, u_contrast: 1, u_saturation: 1, u_time: 0,
@@ -235,8 +242,8 @@ test('each blur answers one lit texel with its weights, every tap', async ({ pag
   await page.goto(WEBGL_HARNESS);
   const lit = [[MIDDLE, MIDDLE, 1, 1, 1, 1]];
   const { drawn } = await drawPasses(page, [
-    { what: 'bloom', program: 'blur', input: lit, uniforms: { u_direction: [1, 0], u_blurSize: 1 } },
-    { what: 'anamorphic', program: 'anamorphic', input: lit, uniforms: { u_anamorphicRatio: 1, u_blurSize: 1 } },
+    { what: 'bloom', program: 'blur', input: lit, uniforms: { u_blurStep: [1 / SIZE, 0] } },
+    { what: 'anamorphic', program: 'anamorphic', input: lit, uniforms: { u_anamorphicRatio: 1, u_blurStep: [1 / SIZE, 1 / SIZE] } },
   ]);
   const [bloom, anamorphic] = drawn;
   expect(bloom.error).toBe(0);
@@ -310,4 +317,142 @@ test('a step of a still picture draws what a frame of the flow draws, times its 
   expect(step.error).toBe(0);
   expect(flow.pixels.filter(value => value > 0).length, 'the particle is drawn').toBeGreaterThan(100);
   expect(verdict).toBeNull();
+});
+
+test('a particle is as wide in CSS pixels on a 2× screen as on a 1× one, at every size scaling and at its bounds', async ({ page }) => {
+  await page.goto(WEBGL_HARNESS);
+  const measured = await page.evaluate(async () => {
+    const velocity = await import('/assets/js/rendering/overlays/velocity/velocity-shaders.js');
+    const gl = document.createElement('canvas').getContext('webgl2');
+    const program = gl.createProgram();
+    for (const [type, source] of [[gl.VERTEX_SHADER, velocity.PARTICLE_RENDER_VS], [gl.FRAGMENT_SHADER, velocity.PARTICLE_RENDER_FS]]) {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+      gl.attachShader(program, shader);
+    }
+    gl.transformFeedbackVaryings(program, ['v_pointSize'], gl.SEPARATE_ATTRIBS);
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+    gl.useProgram(program);
+    const u = name => gl.getUniformLocation(program, name);
+    // Samplers of two types may not share a unit, even unread.
+    gl.uniform1i(u('u_alphaTex'), 1);
+    gl.uniform1i(u('u_colormapTex'), 2);
+    // One particle at the origin, 4 units in front of the eye, at half the
+    // field's largest speed, aged past its birth burst and before its fade.
+    // Attribute zero from a buffer (desktop OpenGL in Firefox needs it fed).
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 0]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    gl.vertexAttrib3f(1, 0.6, 0.8, 0);
+    gl.vertexAttrib1f(2, 0.3);
+    gl.vertexAttribI4ui(3, 0, 0, 0, 0);
+    const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    const out = gl.createBuffer();
+    gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, out);
+    gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, 4, gl.STREAM_READ);
+    gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, null);
+    const feedback = gl.createTransformFeedback();
+    const sizeAt = ({ ratio, sizeAttenuation, particleSize }) => {
+      gl.uniformMatrix4fv(u('u_mvpMatrix'), false, identity);
+      gl.uniformMatrix4fv(u('u_viewMatrix'), false, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -4, 1]);
+      gl.uniformMatrix4fv(u('u_modelMatrix'), false, identity);
+      gl.uniform3f(u('u_cameraPosition'), 0, 0, 4);
+      gl.uniform1f(u('u_viewportHeight'), 480 * ratio);
+      gl.uniform1f(u('u_fov'), 1);
+      gl.uniform1f(u('u_sizeAttenuation'), sizeAttenuation);
+      gl.uniform1f(u('u_rasterScale'), 1);
+      // As the particle pass hands them: sizes in CSS pixels and the ratio
+      // (point-sprite-contract.test.mjs holds the pass to it).
+      gl.uniform1f(u('u_particleSize'), particleSize);
+      gl.uniform1f(u('u_minSize'), 0.5);
+      gl.uniform1f(u('u_maxSize'), 30);
+      gl.uniform1f(u('u_pointPixelRatio'), ratio);
+      gl.uniform1f(u('u_cometStretch'), 0);
+      gl.uniform1f(u('u_invMaxMagnitude'), 0.5);
+      gl.uniform1i(u('u_useAlphaTex'), 0);
+      gl.enable(gl.RASTERIZER_DISCARD);
+      gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, feedback);
+      gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, out);
+      gl.beginTransformFeedback(gl.POINTS);
+      gl.drawArrays(gl.POINTS, 0, 1);
+      gl.endTransformFeedback();
+      gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null);
+      gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+      gl.disable(gl.RASTERIZER_DISCARD);
+      const size = new Float32Array(1);
+      gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, out);
+      gl.getBufferSubData(gl.TRANSFORM_FEEDBACK_BUFFER, 0, size);
+      gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, null);
+      return size[0];
+    };
+    // Within its bounds at each size scaling; above its largest and below its
+    // smallest with none.
+    const looks = [
+      { name: 'fixed', sizeAttenuation: 0, particleSize: 3 },
+      { name: 'half perspective', sizeAttenuation: 0.5, particleSize: 3 },
+      { name: 'perspective', sizeAttenuation: 1, particleSize: 3 },
+      { name: 'at the largest', sizeAttenuation: 0, particleSize: 60 },
+      { name: 'at the smallest', sizeAttenuation: 0, particleSize: 0.2 },
+    ];
+    const sizes = looks.map(look => ({
+      name: look.name,
+      one: sizeAt({ ...look, ratio: 1 }),
+      two: sizeAt({ ...look, ratio: 2 }),
+    }));
+    return { sizes, error: gl.getError() };
+  });
+  expect(measured.error).toBe(0);
+  for (const { name, one, two } of measured.sizes) {
+    expect(one, `${name}: drawn`).toBeGreaterThan(0);
+    // Twice the pixel ratio is twice the drawn pixels: a power of two, so exact.
+    expect(two, `${name}: ${one} drawn px at 1×, ${two} at 2×`).toBe(2 * one);
+  }
+  // The fixed size is the particle size times its speed factor (0.85 at half the largest speed), in CSS pixels.
+  expect(measured.sizes[0].one).toBeCloseTo(3 * 0.85, 5);
+  expect(measured.sizes[3].one).toBe(30);
+  expect(measured.sizes[4].one).toBe(0.5);
+});
+
+test('the glow of a picture is the same on a 2× screen as on a 1× one', async ({ page }) => {
+  await page.goto(WEBGL_HARNESS);
+  const glows = await page.evaluate(async () => {
+    const { VelocityOverlay } = await import('/assets/js/rendering/overlays/velocity/velocity-overlay.js');
+    // A pane of 64 × 64 CSS pixels: a one-pixel trail, a wide one and a spot, brighter than the glow's threshold.
+    const side = 64;
+    const lit = [[20, 10, 1, 30, [4, 2, 1]], [34, 40, 12, 3, [1, 4, 2]], [44, 18, 4, 4, [8, 8, 2]]];
+    return [1, 2].map(ratio => {
+      const gl = document.createElement('canvas').getContext('webgl2', { antialias: false });
+      const overlay = new VelocityOverlay(gl, {});
+      overlay.init();
+      const drawn = side * ratio;
+      const fbos = overlay._ensureFBOs('live', drawn, drawn, ratio);
+      const trail = new Float32Array(drawn * drawn * 4);
+      for (const [left, bottom, width, height, rgb] of lit) {
+        for (let y = bottom * ratio; y < (bottom + height) * ratio; y++) {
+          for (let x = left * ratio; x < (left + width) * ratio; x++) trail.set([...rgb, 1], (y * drawn + x) * 4);
+        }
+      }
+      gl.bindTexture(gl.TEXTURE_2D, fbos.trail[0]);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, drawn, drawn, gl.RGBA, gl.FLOAT, trail);
+      overlay._passBloom(fbos, 0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbos.bloomFramebuffers[fbos.glowIdx]);
+      const texels = new Float32Array(fbos.bloomWidth * fbos.bloomHeight * 4);
+      gl.readPixels(0, 0, fbos.bloomWidth, fbos.bloomHeight, gl.RGBA, gl.FLOAT, texels);
+      const error = gl.getError();
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+      return { size: [fbos.bloomWidth, fbos.bloomHeight], texels: Array.from(texels), error };
+    });
+  });
+  const [one, two] = glows;
+  expect([one.error, two.error]).toEqual([0, 0]);
+  expect(two.size).toEqual(one.size);
+  // The glow reaches past what is lit: more texels than the lit ones cover.
+  expect(one.texels.filter((value, index) => index % 4 === 1 && value > 0).length).toBeGreaterThan(200);
+  expect(two.texels.filter((value, index) => value !== one.texels[index]).length, 'channels that differ').toBe(0);
 });

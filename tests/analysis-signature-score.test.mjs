@@ -22,16 +22,18 @@ const OPTIONS = Object.freeze({
   geneSets: [{ name: 'T cells', genes: ['CD3E', 'cd3d', 'NOPE'] }, { name: 'Empty', genes: ['NOPE2'] }, { name: 'B', genes: ['MS4A1'] }],
 });
 
-test('a run takes one gene score a set it scores, the analysis\'s options under the method\'s names and only its flavour\'s', () => {
+test('a run takes one gene score a set it scores, the analysis\'s options under the method\'s names and only its flavour\'s, in a test\'s values', () => {
   const mode = analysisModeNamed('signature');
   assert.equal(mode.computes, signatureComputes);
   const scored = set => set.name !== 'Empty';
+  // Counts are scored normalized and log1p (a test's values); UCell ranks within each cell, which no transform changes.
+  const tested = { values: 'normalized_log1p' };
   for (const [method, own] of [
-    ['mean', {}], ['median', {}], ['mean_z', {}],
-    ['module', { ctrl_size: 4, n_bins: 3, random_state: 7 }],
+    ['mean', tested], ['median', tested], ['mean_z', tested],
+    ['module', { ctrl_size: 4, n_bins: 3, random_state: 7, ...tested }],
     ['ucell', { max_rank: 9 }],
   ]) {
-    const steps = signatureComputes({ ...OPTIONS, method, controlSize: 4, bins: 3, seed: 7, maxRank: 9 }, scored);
+    const steps = signatureComputes({ ...OPTIONS, method, controlSize: 4, bins: 3, seed: 7, maxRank: 9 }, scored, 'normalized_log1p');
     assert.deepEqual(steps.map(step => step.params.gene_list.name), ['T cells', 'B'], 'a set of which the dataset holds no gene is not scored');
     assert.deepEqual(steps[0], {
       type: 'compute.score-genes',
@@ -43,6 +45,9 @@ test('a run takes one gene score a set it scores, the analysis\'s options under 
     });
     // Every step is one the action takes as it is.
     for (const step of steps) getActionCatalog().check(step.type, step.params);
+    // A matrix that is not counts is scored as stored.
+    const [stored] = signatureComputes({ ...OPTIONS, method }, scored, 'stored');
+    assert.equal(stored.params.values, method === 'ucell' ? undefined : 'stored');
   }
   // The flavours are the method's.
   assert.deepEqual(SIGNATURE_OPTIONS.entry('method').choices.map(choice => choice.value), ['module', 'mean', 'median', 'mean_z', 'ucell']);
@@ -62,6 +67,24 @@ function mounted(id, step, key, { show = step.params.show, ifExists = step.param
     summary: null,
   };
 }
+
+test('a set scored from Compute is the set\'s score when it is the same score, in whatever words it was asked for', () => {
+  const step = (method, params = {}) => {
+    const [asked] = signatureComputes({ ...OPTIONS, geneSets: OPTIONS.geneSets.slice(0, 1), method }, () => true, 'normalized_log1p');
+    return { ...asked, params: { ...asked.params, ...params } };
+  };
+  const found = (wanted, given, recipe = { values: 'normalized_log1p' }) => {
+    const result = { ...mounted('r', given, 'T cells'), recipe: { params: recipe } };
+    return scoreResultOf({ results: [result], inputs: {} }, wanted, 'X')?.id ?? null;
+  };
+  const module = step('module');
+  assert.equal(found(module, step('module', { values: 'auto' })), 'r', 'Automatic values that came to these');
+  assert.equal(found(module, step('module', { values: 'auto' }), { values: 'stored' }), null, 'and Automatic values that did not');
+  assert.equal(found(module, step('module', { matrix: 'X' })), 'r', 'the mapped matrix, named');
+  assert.equal(found(module, step('module', { matrix: 'raw' })), null, 'another matrix');
+  assert.equal(found(step('mean'), step('mean', { ctrl_size: 7, random_state: 3 })), 'r', 'options of another flavour');
+  assert.equal(found(module, step('module', { ctrl_size: 7 })), null, 'an option of its own');
+});
 
 test('a set\'s score is the result mounted with its step\'s request, whatever it asked of showing and of a name held before', () => {
   const [t, b] = signatureComputes({ ...OPTIONS, method: 'module' }, set => set.name !== 'Empty');
@@ -84,7 +107,7 @@ test('a set\'s score is the result mounted with its step\'s request, whatever it
   assert.equal(scoreElementsOf(modal).field, 'rna:T cells');
 });
 
-test('the comparison reads each set\'s field at each group\'s cells, its statistics the exact ones', async () => {
+test('the comparison reads each set\'s field at each group\'s cells, its statistics the exact ones', async t => {
   const analysis = Object.create(MultiVariableAnalysis.prototype);
   analysis._computeManager = null;
   const scores = Float32Array.of(0.5, NaN, -1, 2, 3.25, 0);
@@ -113,8 +136,25 @@ test('the comparison reads each set\'s field at each group\'s cells, its statist
   // A group naming a cell that is not open is refused, not read past the field.
   await assert.rejects(
     analysis.signatureOfScores({ sets: [{ name: 'S', genes: [], controlGenes: [], constantGenes: [], scores }], groups: [{ pageId: 'c', pageName: 'C', cellIndices: Uint32Array.of(6) }] }),
-    /Cell 6 of C is not an open cell/,
+    { code: 'signature-cell-outside' },
   );
+  // Many small groups share the thread as one large one does: with every look at the clock past a slice, other work
+  // runs between two groups.
+  let now = performance.now();
+  t.mock.method(performance, 'now', () => (now += 1000));
+  let turns = 0;
+  let going = true;
+  const others = (async () => {
+    while (going) {
+      await new Promise(resolve => setImmediate(resolve));
+      turns++;
+    }
+  })();
+  const many = Array.from({ length: 20 }, (_, at) => ({ pageId: `g${at}`, pageName: `G${at}`, cellIndices: Uint32Array.of(0, 2, 4) }));
+  await analysis.signatureOfScores({ sets: [{ name: 'S', genes: [], controlGenes: [], constantGenes: [], scores }], groups: many });
+  going = false;
+  await others;
+  assert.ok(turns >= many.length, `${turns} turns of other work over ${many.length} groups`);
   // Superseded while it summarized: nothing.
   assert.equal(await analysis.signatureOfScores({ sets: [{ name: 'S', genes: [], controlGenes: [], constantGenes: [], scores }], groups, isCurrent: () => false }), null);
 });

@@ -16,15 +16,15 @@
  * - A **layout** is how a dataset arrives: `file` (one file that is the
  *   container itself, an `.h5ad`), `zip` (one ZIP archive holding a store
  *   folder, a `.zarr.zip`) or `folder` (a folder: a Zarr store, a Cell Ranger
- *   `outs/` folder or a MatrixMarket folder; picked, dropped, or on a web
+ *   `outs/` folder, a Xenium output folder, a SpatialData store or a MatrixMarket folder; picked, dropped, or on a web
  *   host).
  * - A **container** is what the reader opens the bytes with: `hdf5`
  *   (`formats/hdf5`), `zarr` (`formats/zarr`, over a folder, a ZIP archive
  *   or a web host), `rds` (`formats/rds`, an R serialization read once from
  *   the start) or `text` (`formats/text`, MatrixMarket and its lists).
  * - A **format** is what the container holds, by its id (`INPUT_FORMATS`:
- *   `h5ad`, `zarr`, `loom`, `tenx-h5`, `tenx-outs`, `h5mu`, `mudata-zarr`,
- *   `rds`, `rda`, `h5seurat`, `mtx`). The id is stable: sessions (a dataset
+ *   `h5ad`, `zarr`, `loom`, `tenx-h5`, `xenium-outs`, `tenx-outs`, `h5mu`,
+ *   `mudata-zarr`, `spatialdata`, `rds`, `rda`, `h5seurat`, `mtx`). The id is stable: sessions (a dataset
  *   that states no id is `<format>_<name>_<structure>`), a server's `anndata.file.kind`,
  *   its health `format`, and the tests name it. A format other than `h5ad`
  *   and `zarr` is presented as AnnData by a layout view
@@ -40,6 +40,8 @@
  */
 
 import { PLACES, placePath } from '../words/place-names.js';
+import { ContractError } from '../utils/errors.js';
+import { fmix32 } from '../numerics/rng.js';
 
 /**
  * @typedef {'file'|'zip'|'folder'} InputLayout
@@ -90,12 +92,28 @@ const SIGNATURES = Object.freeze([
  * The files that make a folder (or the folder inside a ZIP archive) one
  * format's, by format id: any one of them, at the folder's root or below
  * it. Formats are tried in registry order, so an earlier format's markers
- * win (a Cell Ranger `outs/` folder also holds a MatrixMarket folder).
+ * win (a Cell Ranger `outs/` folder also holds a MatrixMarket folder). A
+ * Xenium folder is told by its experiment file: Cell Ranger names its matrix
+ * otherwise, and a folder of the matrix alone holds no places of the cells.
  */
 const FOLDER_MARKERS = Object.freeze({
   zarr: Object.freeze(['.zarray', '.zattrs', '.zgroup', '.zmetadata', 'zarr.json']),
-  'tenx-outs': Object.freeze(['filtered_feature_bc_matrix.h5', 'sample_filtered_feature_bc_matrix.h5', 'filtered_gene_bc_matrices_h5.h5']),
+  'xenium-outs': Object.freeze(['experiment.xenium']),
+  'tenx-outs': Object.freeze(['filtered_feature_bc_matrix.h5', 'sample_filtered_feature_bc_matrix.h5', 'filtered_gene_bc_matrices_h5.h5', 'filtered_feature_cell_matrix.h5']),
 });
+
+/** What Cell Ranger names the matrix of every droplet of a capture, preferred first: a sample's own of a pooled capture, then its capture's. */
+export const RAW_DROPLETS_FILES = Object.freeze(['sample_raw_feature_bc_matrix.h5', 'raw_feature_bc_matrix.h5', 'raw_gene_bc_matrices_h5.h5']);
+
+/**
+ * Whether a file's name says it holds every droplet of a capture: Cell
+ * Ranger's name, or a sample's before it (`S1_raw_feature_bc_matrix.h5`).
+ *
+ * @param {string} name - Its name or path
+ */
+export function isRawDropletsFile(name) {
+  return RAW_DROPLETS_FILES.some(raw => name === raw || (name.endsWith(raw) && '/_.-'.includes(name.at(-raw.length - 1))));
+}
 
 /**
  * Folder formats known by the name of a file they hold: regular expressions
@@ -161,6 +179,15 @@ export const INPUT_FORMATS = Object.freeze([
     writeAgain: 'Read it with scanpy (sc.read_10x_h5(path)) or Seurat (Read10X_h5(path)) and save it as .h5ad or with cellucid_prepare(), then open the new file.',
   }),
   Object.freeze({
+    id: 'xenium-outs',
+    label: 'Xenium output folder',
+    ecosystem: 'any',
+    access: 'ranges',
+    container: 'hdf5',
+    names: Object.freeze({ folder: Object.freeze([]) }),
+    writeAgain: 'Read it with spatialdata-io (spatialdata_io.xenium(folder)) or Seurat (LoadXenium(folder)) and save its table as .h5ad or with cellucid_prepare(), then open the new file.',
+  }),
+  Object.freeze({
     id: 'tenx-outs',
     label: 'Cell Ranger outs/ folder',
     ecosystem: 'any',
@@ -188,6 +215,15 @@ export const INPUT_FORMATS = Object.freeze([
     writeAgain: 'Write it again with mudata (mdata.write_zarr(new_path)) or cellucid_prepare(), then open the new store.',
   }),
   Object.freeze({
+    id: 'spatialdata',
+    label: 'SpatialData Zarr',
+    ecosystem: 'python',
+    access: 'ranges',
+    container: 'zarr',
+    names: Object.freeze({ zip: Object.freeze([]), folder: Object.freeze([]) }),
+    writeAgain: 'Write it again with spatialdata (sdata.write(new_path)), or its table alone (sdata.tables[name].write_h5ad(new_path)), then open the new one.',
+  }),
+  Object.freeze({
     id: 'rds',
     label: 'R object (.rds)',
     ecosystem: 'r',
@@ -197,7 +233,7 @@ export const INPUT_FORMATS = Object.freeze([
     // stream gzipped again (or a plain one gzipped once); the content says
     // which (`formats/rds/stream.js`).
     names: Object.freeze({ file: Object.freeze(['.rds.gz', '.rds']) }),
-    writeAgain: 'In R, read it (obj <- readRDS(path)) and save it again with saveRDS(obj, new_path), or write it once with cellucid::cellucid_prepare(new_path, data = obj), then open the new file.',
+    writeAgain: 'In R, read it (obj <- readRDS(path)) and save it again with saveRDS(obj, new_path), or write it once with cellucid::cellucid_prepare(new_path, data = obj, dataset_id = "my-data", dataset_name = "My data"), then open the new file.',
   }),
   Object.freeze({
     id: 'rda',
@@ -205,7 +241,8 @@ export const INPUT_FORMATS = Object.freeze([
     ecosystem: 'r',
     access: 'stream',
     container: 'rds',
-    names: Object.freeze({ file: Object.freeze(['.rdata.gz', '.rda.gz', '.rdata', '.rda']) }),
+    // `.Robj` is what Seurat's first tutorials called the file `save()` writes (Tabula Muris, the Human Cell Atlas).
+    names: Object.freeze({ file: Object.freeze(['.rdata.gz', '.robj.gz', '.rda.gz', '.rdata', '.robj', '.rda']) }),
     writeAgain: 'In R, load it (load(path)) and save the object to open with saveRDS(obj, new_path), then open the new file.',
   }),
   Object.freeze({
@@ -231,12 +268,15 @@ export const INPUT_FORMATS = Object.freeze([
   }),
 ]);
 
+/** The file that makes a folder a dataset catalog; `sources/anndata-catalog.js` reads it. */
+export const CATALOG_FILENAME = 'datasets.json';
+
 /**
  * Cellucid's own files: not datasets, so no entry point opens them as one.
  * Each is named by its endings and says, in one sentence (`said`), what it
  * is and where it goes. The web app takes a library file dropped or chosen
  * in Open… › File… to My datasets' Import (`app/library/library-file.js`)
- * and loads a session file dropped or chosen there as Load… › Open a
+ * and loads a session file dropped or chosen there as the Session's Open… › Open a
  * session file… does, its dataset opened with it; Python
  * (`cellucid serve`) and R say the sentence when given one to serve.
  *
@@ -261,7 +301,7 @@ export const CELLUCID_FILES = Object.freeze([
     label: 'Cellucid session file',
     names: Object.freeze(['.cellucid-session']),
     said: 'This is a Cellucid session file: the history of one dataset, not a dataset. '
-      + `Open it in the web app: drop it on the page, or choose it with ${placePath(PLACES.state, PLACES.sessionFile)} › Load… › Open a session file…; its dataset opens with it. `
+      + `Open it in the web app: drop it on the page, choose it with ${placePath(PLACES.state, PLACES.sessionFile)} › Open… › Open a session file…, or name its address in a link (?session=); its dataset opens with it. `
       + 'In Python read it with cellucid.read_session(), in R with cellucid_read_session().',
   }),
 ]);
@@ -288,7 +328,7 @@ const LAYOUTS = Object.freeze(['file', 'zip', 'folder']);
  */
 export function inputFormat(id) {
   const format = BY_ID.get(id);
-  if (format === undefined) throw new TypeError(`Unknown input format '${String(id)}'.`);
+  if (format === undefined) throw new ContractError('input-format-unknown', `Unknown input format '${String(id)}'.`);
   return format;
 }
 
@@ -301,6 +341,12 @@ export function inputFormat(id) {
 export function isInputFormatId(id) {
   return typeof id === 'string' && BY_ID.has(id);
 }
+
+/** The formats a save writes into where they stand, each as a folder of this computer: an AnnData's root is the store's. */
+const WRITTEN_IN_PLACE = Object.freeze(['zarr', 'mudata-zarr']);
+
+/** Whether a save may write into a store of format `id` as it stands. */
+export const isWrittenInPlace = id => WRITTEN_IN_PLACE.includes(id);
 
 /**
  * The layouts a format arrives in.
@@ -343,6 +389,22 @@ function matchName(name, layouts) {
 export function fileFormatOfName(name) {
   const match = matchName(name, ['file', 'zip']);
   return match === null ? compressedFormatOfName(name) : Object.freeze({ format: match.format.id, layout: match.layout });
+}
+
+/** What a session file's name says it is, where a link may name one (`linkedFormatOfName`): no dataset format. */
+export const SESSION_FILE_FORMAT = Object.freeze({ format: 'cellucid-session', layout: 'file' });
+
+/**
+ * What a file a link names is by its name: a dataset (`fileFormatOfName`), a
+ * session file (`SESSION_FILE_FORMAT`), or null. A provider says where the
+ * file is and what it is; whether a link of its kind opens it is asked of
+ * whoever opens it (`link-source.js`).
+ *
+ * @param {string} name
+ * @returns {ReturnType<typeof fileFormatOfName>}
+ */
+export function linkedFormatOfName(name) {
+  return fileFormatOfName(name) ?? (cellucidFileOfName(name)?.id === 'session' ? SESSION_FILE_FORMAT : null);
 }
 
 /**
@@ -425,7 +487,7 @@ export function titleOfName(name) {
  */
 function structureDigestOf({ nObs, nVars, varNames }) {
   if (!Number.isSafeInteger(nObs) || nObs < 0 || !Number.isSafeInteger(nVars) || nVars < 0 || varNames?.length !== nVars) {
-    throw new TypeError('A dataset structure is its cell and gene counts and one name per gene.');
+    throw new ContractError('dataset-structure', 'A dataset structure is its cell and gene counts and one name per gene.');
   }
   let h = 0x811c9dc5;
   const add = word => {
@@ -441,12 +503,7 @@ function structureDigestOf({ nObs, nVars, varNames }) {
     add(name.length);
     for (let i = 0; i < name.length; i++) h = Math.imul(h ^ name.charCodeAt(i), 0x01000193);
   }
-  h ^= h >>> 16;
-  h = Math.imul(h, 0x85ebca6b);
-  h ^= h >>> 13;
-  h = Math.imul(h, 0xc2b2ae35);
-  h ^= h >>> 16;
-  return (h >>> 0).toString(16).padStart(8, '0');
+  return fmix32(h).toString(16).padStart(8, '0');
 }
 
 /**
@@ -485,7 +542,7 @@ const LAYOUT_NOUNS = Object.freeze({ file: 'file', folder: 'folder', zip: 'archi
 /**
  * A format's endings in one layout, as a message names them: every ending
  * that stands alone (`standsAlone`: `.rds`, never the compressed copy's
- * `.rds.gz`), shortest first, joined by `/` (`.rda/.rdata`), leaving out one
+ * `.rds.gz`), shortest first, joined by `/` (`.rda/.robj/.rdata`), leaving out one
  * another ends with (`.zip` of `.zarr.zip`); the first ending when none
  * stands alone. cellucid-python `_anndata_files.openable_files_text` and
  * cellucid-r `.openable_files_text()` apply the same rule.
@@ -502,7 +559,7 @@ function phraseEndings(names) {
 
 /**
  * What can be opened, as a message names it: one phrase per format and
- * layout, by its usual name endings (`.h5ad file`, `.rda/.rdata file`,
+ * layout, by its usual name endings (`.h5ad file`, `.rda/.robj/.rdata file`,
  * `.zarr folder`, `.zarr.zip archive`), or by its label for a folder known by its files
  * (`Cell Ranger outs/ folder`). A format known only by its content (MuData
  * Zarr, in a Zarr store's names) adds none, and a format with a `refusal`
@@ -544,6 +601,109 @@ export function openableNamesText({ layouts = ['file', 'folder', 'zip'], conjunc
   return phrases.length < 2 ? phrases.join('') : `${phrases.slice(0, -1).join(', ')} ${conjunction} ${phrases.at(-1)}`;
 }
 
+/**
+ * Whether a name says of its archive that it is a format's own (`.zarr.zip`);
+ * `.zip` alone says only that it may be one.
+ *
+ * @param {string} name
+ * @returns {boolean}
+ */
+export function namesFormatArchive(name) {
+  const match = matchName(name, ['zip']);
+  return match !== null && match.ending !== '.zip';
+}
+
+/** How a table of patients or samples is used, which is no dataset. */
+const ADD_AS_FACTS = `To add facts about donors or samples, open their dataset and press "Add facts from a table…" in ${placePath(PLACES.analysis)} › Samples`;
+
+/**
+ * What makes a table of counts a file that opens, by the function of scanpy
+ * that reads one of its name.
+ *
+ * @param {string} name
+ * @param {string} [which] - `one` of several
+ * @returns {string}
+ */
+export function countsAsH5ad(name, which = 'it') {
+  const reader = /\.csv(\.gz)?$/i.test(name) ? 'sc.read_csv' : 'sc.read_text';
+  return `If ${which} holds counts, ${reader}(path).write_h5ad(new_path) in Python makes the .h5ad to open (${reader}(path).T when its rows are genes).`;
+}
+
+/** What to do with a table, and with several, by the name's ending. */
+const tableStep = ending => ({
+  brief: 'A table, not a dataset',
+  one: `It is a table. ${ADD_AS_FACTS}. ${countsAsH5ad(ending)}`,
+  several: `They are tables. ${countsAsH5ad(ending, 'one')}`,
+});
+
+/**
+ * Files people are handed that open once something is done to them: by
+ * their names' endings, what to do with one, and with several of a folder
+ * or an archive; `brief`: what one is, in the few words of an opening's card
+ * (`refusals-in-brief.js`).
+ *
+ * @type {ReadonlyArray<{ending: RegExp, brief: string, one: string, several: string}>}
+ */
+const STEPS_BEFORE_OPENING = Object.freeze([
+  {
+    ending: /\.(tar|tar\.gz|tgz|tar\.bz2|tar\.xz|7z|rar)$/i,
+    brief: 'An archive: unpack it first',
+    one: 'It is an archive: unpack it, then open the file it holds, or the folder with Folder….',
+    several: 'They are archives: unpack one, then open the file it holds, or the folder with Folder….',
+  },
+  {
+    ending: /\.mtx(\.gz)?$/i,
+    brief: 'A matrix without its lists',
+    one: 'A matrix opens with the lists of its genes and cells: put the three files in one folder and choose Folder….',
+    several: 'A matrix opens with the lists of its genes and cells: put the three files in one folder and choose Folder….',
+  },
+  {
+    ending: /\.xls[xmb]?$/i,
+    brief: 'A spreadsheet, not a dataset',
+    one: `It is a spreadsheet. ${ADD_AS_FACTS}, then copy the rows in Excel and paste them there, or save the sheet as CSV.`,
+    several: `They are spreadsheets. ${ADD_AS_FACTS}, then copy the rows of one in Excel and paste them there, or save the sheet as CSV.`,
+  },
+  { ending: /\.csv(\.gz)?$/i, ...tableStep('.csv') },
+  { ending: /\.(tsv(\.gz)?|txt\.gz)$/i, ...tableStep('.tsv') },
+  // A text may be anything: a table of counts, or a note.
+  { ending: /\.txt$/i, brief: 'A text, not a dataset', one: countsAsH5ad('.txt'), several: countsAsH5ad('.txt', 'one') },
+]);
+
+/**
+ * What to do first with a file no format's name names, when its own name
+ * says: an archive (10x's and GEO's downloads), a matrix without its lists,
+ * a table of counts. Null for any other name.
+ *
+ * @param {string} name
+ * @returns {{step: string, brief: string}|null}
+ */
+export function stepBeforeOpening(name) {
+  const found = STEPS_BEFORE_OPENING.find(({ ending }) => ending.test(name));
+  return found === undefined ? null : { step: found.one, brief: found.brief };
+}
+
+/**
+ * What to do first with a folder or an archive that is no dataset, when
+ * what it holds says (`stepBeforeOpening`): the files a step is for, and the
+ * step. Null when none of its files has one.
+ *
+ * @param {Iterable<string>} paths
+ * @returns {{names: string[], step: string}|null}
+ */
+export function stepBeforeOpeningAny(paths) {
+  const all = [...paths].map(path => path.slice(path.lastIndexOf('/') + 1)).filter(name => !name.startsWith('.'));
+  for (const { ending, one, several } of STEPS_BEFORE_OPENING) {
+    const names = all.filter(name => ending.test(name));
+    if (names.length > 0) return { names, step: names.length === 1 ? one : several };
+  }
+  return null;
+}
+
+/** Whether a file may be a small table a person has beside a dataset, by its name: facts about its donors or samples. */
+export function namesTable(name) {
+  return /\.(csv|tsv|txt)(\.gz)?$/i.test(name);
+}
+
 /** Every single-file name ending (`file` and `zip` layouts). */
 function fileEndings() {
   return INPUT_FORMATS.flatMap(format => ['file', 'zip'].flatMap(layout => format.names[layout] ?? []));
@@ -564,8 +724,8 @@ function standsAlone(ending) {
 }
 
 /**
- * The `accept` list of the File… picker: every single-file name ending, and
- * a library file's (`CELLUCID_FILES`: its import), each in
+ * The `accept` list of the File… input: every single-file name ending, and
+ * those of Cellucid's own files (`CELLUCID_FILES`), each in
  * the shortest form that names only its format. A two-part ending whose
  * last part is an ending of its own is offered by that part (`.zip` covers
  * `.zarr.zip`); one whose last part is not (`.rds.gz`) is offered whole,
@@ -584,8 +744,8 @@ export function filePickerAccept() {
     if (last === ending || all.includes(last)) endings.add(last);
     else endings.add(ending);
   }
-  // A library file, which Open… › File… takes to My datasets' Import.
-  for (const ending of CELLUCID_FILES.find(file => file.id === 'library').names) endings.add(ending);
+  // Open… › File… takes them where they belong: a library file to My datasets' Import, a session file to the Session's.
+  for (const { names } of CELLUCID_FILES) for (const ending of names) endings.add(ending);
   // Compressed copies of the files read in parts (`compressedFormatOfName`),
   // offered whole, as `.rds.gz` is: an `.h5ad.gz`, never a bare `.gz`.
   for (const format of INPUT_FORMATS) {
@@ -624,6 +784,72 @@ export function folderFormatOfPaths(paths) {
     }
   }
   return null;
+}
+
+/** The formats of one file whose files side by side in a folder are the samples of a study: a matrix each, stored as arrays. */
+const SAMPLE_FILE_FORMATS = Object.freeze(new Set(['h5ad', 'loom', 'tenx-h5']));
+/** A file of a run that is not its matrix (`GSM7_molecule_info.h5`). */
+const NOT_A_MATRIX = /(^|[^a-z])molecule_info[^a-z]/i;
+/** A matrix of every droplet, not of the cells called. */
+const RAW_MATRIX = /(^|[^a-z])(raw|unfiltered)[^a-z]/i;
+
+/**
+ * The samples of a folder that holds two or more files of one format that
+ * opens as a file (`S1.h5ad` beside `S2.h5ad`; a GEO series'
+ * `GSM…_filtered_feature_bc_matrix.h5`), or null. A matrix of every droplet
+ * is a sample only where no other matrix is there. A folder that is a
+ * format of its own (`folderFormatOfPaths`) is that format, whatever files
+ * it holds; this is asked of the others.
+ *
+ * @param {Iterable<string>} paths
+ * @returns {{format: string, paths: string[], rawOnly: string[]}|null} In the order of their names; `rawOnly`: the path the
+ *   matrix of its cells would have, of each sample that has only one of every droplet
+ */
+export function sampleFilesOf(paths) {
+  const byFormat = new Map();
+  for (const path of paths) {
+    const leaf = String(path).split('/').at(-1);
+    const found = leaf.startsWith('.') || NOT_A_MATRIX.test(leaf) ? null : fileFormatOfName(leaf);
+    if (found === null || found.layout !== 'file' || found.compression !== undefined || !SAMPLE_FILE_FORMATS.has(found.format)) continue;
+    byFormat.set(found.format, [...(byFormat.get(found.format) ?? []), String(path)]);
+  }
+  if (byFormat.size !== 1) return null;
+  const [[format, all]] = byFormat;
+  all.sort((a, b) => (a < b ? -1 : 1));
+  const raw = all.filter(path => RAW_MATRIX.test(path.split('/').at(-1)));
+  if (raw.length === all.length) return all.length < 2 ? null : { format, paths: all, rawOnly: [] };
+  const called = all.filter(path => !raw.includes(path));
+  // The matrix of the cells is named `filtered` where the droplets' is `raw`, or says nothing of itself.
+  const asCalled = path => [path.replace(/(raw|unfiltered)(?=[^/]*$)/i, 'filtered'), path.replace(/[_.-]?(raw|unfiltered)(?=[^/]*$)/i, '')];
+  const saysFiltered = called.some(path => /filtered[^/]*$/i.test(path));
+  const rawOnly = raw.map(asCalled).filter(names => !names.some(name => called.includes(name))).map(names => names[saysFiltered ? 0 : 1]);
+  return called.length < 2 ? null : { format, paths: called, rawOnly };
+}
+
+/**
+ * The files of a folder of format `format` that are none of its dataset and
+ * open on their own: an `.h5ad` or an `.rds` beside a 10x matrix. A folder
+ * that is a store is its own files. What a run writes of the same matrix is
+ * no other dataset: Cell Ranger's `filtered_feature_bc_matrix.h5` beside the
+ * folder of that name, its droplets' matrix, its molecules.
+ *
+ * @param {Iterable<string>} paths
+ * @param {string|null} format
+ * @returns {string[]} In the order of their paths
+ */
+export function filesBeside(paths, format) {
+  if (format === null || inputFormat(format).container === 'zarr') return [];
+  const all = [...paths].map(String);
+  const own = new Set(folderMarkersOf(format));
+  const folders = new Set(all.flatMap(path => path.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'))));
+  return all.filter(path => {
+    const leaf = path.split('/').at(-1);
+    const found = leaf.startsWith('.') || own.has(leaf) ? null : fileFormatOfName(leaf);
+    if (found === null || found.layout !== 'file' || inputFormat(found.format).refusal !== undefined) return false;
+    if (found.format !== 'tenx-h5') return true;
+    // An `.h5` may be anything a run writes: one named as a matrix is one.
+    return format !== 'xenium-outs' && /matrix/i.test(leaf) && !NOT_A_MATRIX.test(leaf) && !RAW_MATRIX.test(leaf) && !folders.has(path.replace(/\.h5$/i, ''));
+  }).sort();
 }
 
 /**
@@ -683,7 +909,8 @@ export function layoutOfHead(head) {
  * @returns {boolean}
  */
 export function readsFromHead(named) {
-  return named !== null && named.layout === 'file' && named.compression === undefined && inputFormat(named.format).container === 'hdf5';
+  // A session file begins with what it says of itself.
+  return named === SESSION_FILE_FORMAT || named !== null && named.layout === 'file' && named.compression === undefined && inputFormat(named.format).container === 'hdf5';
 }
 
 /**

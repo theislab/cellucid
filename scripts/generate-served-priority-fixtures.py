@@ -13,14 +13,16 @@ source:
   gene-major, with ``varm['cellucid_prefix_counts']``), a gene-major layer,
   an embedding, a neighbor graph, a categorical and a float obs column;
 - ``file.json``: the same data written to an ``.h5ad`` with a cell-major
-  ``X`` and served from the file (``X`` stays cell-major, rows in order).
+  ``X`` and served from the file (``X`` laid out gene-major by the store's
+  worker, as the object's is, its values as stored).
 
 Each file is ``{"keys": {key: base64 bytes}, "source": {...}}``.
 
 Foreign formats served by path (``serve_anndata("x.loom")``, ``cellucid
 serve outs/``), which the browser itself presents through its layout views:
-``loom.json`` (a Loom file), ``outs.json`` (a Cell Ranger ``outs/`` folder of
-two feature types: a MuData of modalities) and ``h5mu.json`` (a MuData whose
+``loom.json`` (a Loom file), ``outs.json`` (a Space Ranger ``outs/`` folder of
+two feature types, with its slide: a MuData of modalities), ``xenium.json`` (a
+Xenium region: its genes and its control probes) and ``h5mu.json`` (a MuData whose
 second modality measured three cells in four) hold the served keys and the
 source files themselves (``{"keys", "files": {path: base64 bytes},
 "compare": {...}}``), so the web test opens both through the browser's reader
@@ -44,6 +46,7 @@ import h5py
 import anndata as ad
 import numpy as np
 import pandas as pd
+from PIL import Image
 from scipy import sparse
 
 from cellucid._anndata_files import classify_anndata_path
@@ -78,10 +81,9 @@ def source() -> ad.AnnData:
 
 
 def dump(store: PriorityStore, adata: ad.AnnData) -> dict:
-    keys = {key: base64.b64encode(store.get(key)).decode() for key in sorted(store.stored_keys())}
     graph = sparse.csr_matrix(adata.obsp["connectivities"])
     return {
-        "keys": keys,
+        "keys": _keys(store),
         "source": {
             "nObs": adata.n_obs,
             "names": list(adata.obs_names),
@@ -100,6 +102,10 @@ def dump(store: PriorityStore, adata: ad.AnnData) -> dict:
 
 
 def _keys(store: PriorityStore) -> dict[str, str]:
+    """Every key of the store once its matrices are laid out: a key of a
+    file's matrix the store's worker has not counted yet is ``NotReady``
+    (what the browser waits out), and the worker may not have run yet."""
+    store.laid_out()
     return {key: base64.b64encode(store.get(key)).decode() for key in sorted(store.stored_keys())}
 
 
@@ -130,16 +136,13 @@ def write_loom(path: Path, n_cells: int = 160, n_genes: int = 12) -> None:
         row.create_dataset("Gene", data=np.asarray([f"G{j}" for j in range(n_genes)], dtype=object), dtype=h5py.string_dtype())
 
 
-def write_outs(folder: Path, n_cells: int = 160) -> None:
-    rng = np.random.default_rng(12)
-    types = (("Gene Expression", 9), ("Antibody Capture", 3))
-    n_features = sum(count for _, count in types)
+def write_10x_matrix(path: Path, types: tuple[tuple[str, int], ...], barcodes: list[str]) -> None:
+    n_cells, n_features = len(barcodes), sum(count for _, count in types)
     cells = sparse.random(n_cells, n_features, density=0.35, format="csr", random_state=3, dtype=np.float64)
     cells.data = np.ceil(cells.data * 20)
     cells.sort_indices()
-    folder.mkdir(parents=True)
-    barcodes = [f"AAAC{i:06d}-1" for i in range(n_cells)]
-    with h5py.File(folder / "filtered_feature_bc_matrix.h5", "w") as file:
+    path.parent.mkdir(parents=True)
+    with h5py.File(path, "w") as file:
         file.attrs["filetype"] = "matrix"
         matrix = file.create_group("matrix")
         matrix.create_dataset("barcodes", data=np.asarray(barcodes, dtype="S14"))
@@ -150,14 +153,47 @@ def write_outs(folder: Path, n_cells: int = 160) -> None:
         features = matrix.create_group("features")
         features.create_dataset("id", data=np.asarray([f"ID{j}" for j in range(n_features)], dtype="S8"))
         features.create_dataset("name", data=np.asarray([f"{kind[:3]}{j}" for kind, count in types for j in range(count)], dtype="S8"))
-        features.create_dataset("feature_type", data=np.asarray([kind for kind, count in types for _ in range(count)], dtype="S20"))
+        features.create_dataset("feature_type", data=np.asarray([kind.encode() for kind, count in types for _ in range(count)]))
         features.create_dataset("genome", data=np.asarray(["GRCh38"] * n_features, dtype="S6"))
+
+
+def write_xenium(folder: Path, n_cells: int = 160) -> None:
+    rng = np.random.default_rng(14)
+    names = [f"cell{i:04d}-1" for i in range(n_cells)]
+    write_10x_matrix(folder / "cell_feature_matrix.h5", (("Gene Expression", 9), ("Negative Control Probe", 3)), names)
+    (folder / "experiment.xenium").write_text(json.dumps({"region_name": "Slide/region 1", "pixel_size": 0.2125}))
+    (folder / "morphology.ome.tif").write_bytes(b"II*\x00")
+    # The table in an order of its own, the matrix's last cell not in it, a cell without a nucleus area.
+    table = pd.DataFrame({
+        "cell_id": names,
+        "x_centroid": rng.uniform(0, 900, n_cells),
+        "y_centroid": rng.uniform(0, 700, n_cells),
+        "transcript_counts": rng.integers(0, 400, n_cells),
+        "nucleus_area": np.where(np.arange(n_cells) % 7 == 0, np.nan, rng.uniform(5, 40, n_cells)),
+        "segmentation_method": rng.choice(["Nucleus, expanded", "Boundary stain"], n_cells),
+    })
+    table.iloc[rng.permutation(n_cells - 1)].to_csv(folder / "cells.csv.gz", index=False, compression={"method": "gzip", "mtime": 0})
+
+
+def write_outs(folder: Path, n_cells: int = 160) -> None:
+    rng = np.random.default_rng(12)
+    barcodes = [f"AAAC{i:06d}-1" for i in range(n_cells)]
+    write_10x_matrix(folder / "filtered_feature_bc_matrix.h5", (("Gene Expression", 9), ("Antibody Capture", 3)), barcodes)
     umap = folder / "analysis" / "umap" / "gene_expression_2_components" / "projection.csv"
     umap.parent.mkdir(parents=True)
     umap.write_text("Barcode,UMAP-1,UMAP-2\n" + "".join(f"{b},{float(x)!r},{float(y)!r}\n" for b, (x, y) in zip(barcodes[:-1], rng.random((n_cells - 1, 2)), strict=True)))
     clusters = folder / "analysis" / "clustering" / "gene_expression_graphclust" / "clusters.csv"
     clusters.parent.mkdir(parents=True)
     clusters.write_text("Barcode,Cluster\n" + "".join(f"{b},{c}\n" for b, c in zip(barcodes, rng.integers(1, 12, n_cells), strict=True)))
+    # The slide of a Space Ranger folder, the matrix's last spot not listed.
+    spatial = folder / "spatial"
+    spatial.mkdir()
+    (spatial / "tissue_positions.csv").write_text(
+        "barcode,in_tissue,array_row,array_col,pxl_row_in_fullres,pxl_col_in_fullres\n"
+        + "".join(f"{b},{int(i % 5 > 0)},{i // 16},{i % 16},{100 + 7 * (i // 16)},{90 + 5 * (i % 16)}\n" for i, b in enumerate(barcodes[:-1]))
+    )
+    (spatial / "scalefactors_json.json").write_text(json.dumps({"spot_diameter_fullres": 4.5, "tissue_hires_scalef": 0.25}))
+    Image.fromarray(rng.integers(0, 256, (40, 52, 3), dtype=np.uint8)).save(spatial / "tissue_hires_image.png")
 
 
 def write_h5mu(path: Path, n_cells: int = 160) -> None:
@@ -188,9 +224,15 @@ COMPARE = {
     "loom": {"source": "data.loom", "fields": ["ClusterName", "Score"], "obsm": ["X_embedding", "X_pca"], "matrices": ["X", "layers/spliced"]},
     "outs": {
         "source": "outs",
-        "fields": ["gene_expression_graphclust"],
-        "obsm": ["X_umap"],
+        "fields": ["gene_expression_graphclust", "in_tissue", "array_row", "array_col"],
+        "obsm": ["X_umap", "spatial"],
         "matrices": ["mod/Gene Expression/X", "mod/Antibody Capture/X"],
+    },
+    "xenium": {
+        "source": "region",
+        "fields": ["transcript_counts", "nucleus_area", "segmentation_method"],
+        "obsm": ["spatial"],
+        "matrices": ["mod/Gene Expression/X", "mod/Negative Control Probe/X"],
     },
     "h5mu": {"source": "data.h5mu", "fields": ["sample", "rna:leiden"], "obsm": ["X_wnn_umap", "rna:X_umap"], "matrices": ["mod/rna/X", "mod/prot/X"]},
 }
@@ -204,8 +246,8 @@ def foreign() -> None:
             if name == "loom":
                 write_loom(path)
                 store = PriorityStore.of_loom(classify_anndata_path(path))
-            elif name == "outs":
-                write_outs(path)
+            elif name in ("outs", "xenium"):
+                (write_outs if name == "outs" else write_xenium)(path)
                 store = PriorityStore.of_cell_ranger(classify_anndata_path(path))
             else:
                 write_h5mu(path)

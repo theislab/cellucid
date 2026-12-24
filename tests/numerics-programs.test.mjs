@@ -28,7 +28,7 @@ import test, { after, before } from 'node:test';
 
 import { loadProgram, loadPrograms } from '../assets/js/numerics/programs/index.js';
 import { STREAM_SLOTS, inputLengthsOf, runInline, splitInputs } from '../assets/js/numerics/engine/inline.js';
-import { buffersOf, shapeOf, workOf } from '../assets/js/numerics/program.js';
+import { buffersOf, callsKernels, shapeOf, workOf } from '../assets/js/numerics/program.js';
 import { streamBuffers, streamShape } from '../assets/js/numerics/pass/stream.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
 import { blocksOf, exampleCounts } from '../assets/js/numerics/pass/blocks.js';
@@ -54,14 +54,14 @@ for (const program of [...PROGRAMS, ...COMPARED_TOYS]) {
 }
 
 test('a program that gives no example is refused, by its name', async () => {
-  await assert.rejects(compareProgram(TOY_BARE, gang), error => error.message.includes(`'${TOY_BARE.id}'`));
+  await assert.rejects(compareProgram(TOY_BARE, gang), error => error.code === 'ERR_ASSERTION' && error.message.includes(`'${TOY_BARE.id}'`));
 });
 
-test('each cut an example is compared under is a run of its own: no two give the same blocks in as many slots', () => {
+test('each cut an example is compared under is a run of its own: no two give the same blocks in as many slots, with as much room to keep them', () => {
   for (const program of [...PROGRAMS, ...COMPARED_TOYS]) {
     const streams = Object.keys(program.streams);
     for (const example of program.examples) {
-      const runs = cutsOf(program, example.inputs(makeStream(1))).map(({ inputs, slots }) => JSON.stringify([slots, ...streams.map(name => [inputs[name].integers, inputs[name].plan])]));
+      const runs = cutsOf(program, example.params, example.inputs(makeStream(1))).map(({ inputs, slots }) => JSON.stringify([slots, ...streams.map(name => [inputs[name].integers, inputs[name].plan, inputs[name].keep])]));
       assert.equal(new Set(runs).size, runs.length, `${program.id}, ${example.name}`);
     }
   }
@@ -72,13 +72,16 @@ test('a program that reads the matrix pass declares the one block form and the p
   assert.ok(passPrograms.length > 0, 'no program reads the matrix pass');
   for (const program of passPrograms) {
     for (const example of program.examples) {
-      for (const { what, inputs, slots } of cutsOf(program, example.inputs(makeStream(1)))) {
+      for (const { what, inputs, slots } of cutsOf(program, example.params, example.inputs(makeStream(1)))) {
         const { arrays, streams } = splitInputs(program, inputs);
         const lengths = inputLengthsOf(arrays);
         const S = shapeOf(program, example.params, lengths, streams, Object.fromEntries(Object.keys(streams).map(name => [name, slots])));
         const refuse = message => assert.fail(`${program.id}, ${example.name}${what}: ${message}`);
-        // Every integer of the pass's shape, as the cut gives it.
-        for (const [key, value] of Object.entries(streamShape(streams.X.integers, lengths, refuse))) {
+        // Every integer of the pass's shape, as the cut gives it; its row units those of the cut, or each cut in equal parts
+        // (PCA's: a tile's rows of its block of columns stay in a core's own cache).
+        const { rowUnit, rowUnits, ...shape } = streamShape(streams.X.integers, lengths, refuse);
+        assert.deepEqual([rowUnit % S.rowUnit, S.rowUnits], [0, S.rowUnit === rowUnit ? rowUnits : Math.max(1, Math.ceil(S.n / S.rowUnit))], `${program.id}, ${example.name}${what}: its row units are not the pass's, nor parts of them`);
+        for (const [key, value] of Object.entries(shape)) {
           assert.equal(S[key], value, `${program.id}, ${example.name}${what}: its shape's '${key}' is not the pass's`);
         }
         // Its stream's parts and its scope rows, as `stream.js` declares them; no other part of the stream.
@@ -98,7 +101,7 @@ test('a program that reads the matrix pass declares the one block form and the p
 
 test('every phase a program\'s plan calls with units to run, under the leading cuts, is work it states, at a rate on each transport', async () => {
   const { twin } = await import(new URL('./helpers/numerics-twin.mjs', import.meta.url).href);
-  for (const program of PROGRAMS) assertPlanStatesWork(program, { kernels: program.wasm ? twin : undefined });
+  for (const program of PROGRAMS) assertPlanStatesWork(program, { kernels: callsKernels(program) ? twin : undefined });
 });
 
 test('gene selection states what follows the moments over the genes that hold an entry: genes of none add no fit and no share to its price', () => {
@@ -106,19 +109,19 @@ test('gene selection states what follows the moments over the genes that hold an
   const rows = 120;
   // The same genes with entries, alone and beside as many that hold none.
   const held = exampleCounts(makeStream(5), { rows, genes: 80, density: 0.4, dropGenes: Array.from({ length: 40 }, (_, k) => 40 + k) });
-  const fitWork = (params, orientation, lengths = {}) => {
+  const fitWork = (params, orientation) => {
     const X = blocksOf(held, { orientation });
-    const S = shapeOf(hvg, params, { scopeRow: 0, totals: 0, batchOf: 0, ...lengths }, { X: { integers: X.integers, plan: X.plan } }, { X: 1 });
+    const S = shapeOf(hvg, params, { scopeRow: 0, totals: 0, batchOf: 0 }, { X: { integers: X.integers, plan: X.plan } }, { X: 1 });
     return Object.fromEntries(workOf(hvg, S, params).map(({ phase, count }) => [phase, count]));
   };
-  const v3 = { flavor: 'seurat_v3', values: 'raw', span: 0.3, batches: 1 };
+  const v3 = { flavor: 'seurat_v3', values: 'raw', span: 0.3, minCells: 0, batches: 1 };
   // By genes the reader knows which hold an entry: the fit runs over those and its window is theirs.
   const byGenes = fitWork(v3, BY_GENES);
   assert.equal(byGenes.fit, 40 * loessWindowOf(40, 0.3, 2));
   // By cells, before a traversal counted them, every gene may hold one: the bound.
   assert.equal(fitWork(v3, BY_CELLS).fit, 80 * loessWindowOf(80, 0.3, 2));
   // The deviance's shares: one a gene that holds an entry, in each batch.
-  const deviance = fitWork({ flavor: 'deviance', values: 'raw', batches: 1 }, BY_GENES, { totals: rows });
+  const deviance = fitWork({ flavor: 'deviance', values: 'raw', minCells: 0, batches: 1 }, BY_GENES);
   assert.equal(deviance.shares, 40);
 });
 
@@ -205,7 +208,7 @@ test('every program has an id of its own, and is loaded by it alone', async () =
   const ids = PROGRAMS.map(program => program.id);
   assert.deepEqual(ids.filter((id, index) => ids.indexOf(id) !== index), []);
   for (const program of PROGRAMS) assert.equal(await loadProgram(program.id), program, program.id);
-  await assert.rejects(loadProgram('no-such-program'), /No program is named 'no-such-program'/);
+  await assert.rejects(loadProgram('no-such-program'), { code: 'program-unknown' });
 });
 
 test('an executor makes no array a call: a run of ten times the calls makes no more, in one thread and in each member of a gang over both transports, beside what it posts', async () => {

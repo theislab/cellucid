@@ -1,0 +1,42 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "image_strength": {
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "key": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "micrometers": {
+        "oneOf": [
+          {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "scale_bar": {
+        "type": "boolean"
+      },
+      "tissue": {
+        "type": "boolean"
+      },
+      "y": {
+        "enum": [
+          "down",
+          "up"
+        ]
+      }
+    },
+    "type": "object"
+  },
+  "type": "view.tissue.set",
+  "version": 1
+}

@@ -6,7 +6,6 @@
  * `RangeError: too many arguments` for large datasets.
  *
  * This module provides:
- * - Finite number validation (isFiniteNumber)
  * - Basic statistics (mean, variance, std, median)
  * - Array filtering utilities
  * - Min/max computation for large arrays
@@ -26,14 +25,38 @@ import {
 } from '../operations/math-utils.js';
 import { isFiniteNumber } from '../../utils/number-utils.js';
 
-export { isFiniteNumber };
-
 // =============================================================================
 // NUMBER VALIDATION
 // =============================================================================
 
-// Note: `isFiniteNumber` is imported from `app/utils/number-utils.js` to keep a
-// single source of truth shared across the app and analysis layers.
+/**
+ * The number a category's name writes ("12", " 7.5"), NaN for any other name:
+ * a stage kept as text is a number all the same.
+ *
+ * @param {unknown} name
+ * @returns {number}
+ */
+function numberOfName(name) {
+  const text = String(name).trim();
+  const number = text === '' ? NaN : Number(text);
+  return Number.isFinite(number) ? number : NaN;
+}
+
+/** Whether categories are numbers kept as text ("0", "7", "28"): every one of them writes one, and there is one. */
+export const writeNumbers = categories => categories.length > 0 && categories.every(name => !Number.isNaN(numberOfName(name)));
+
+/**
+ * A field of the cells as numbers, one a cell (NaN: none): a numeric field's
+ * values, or the numbers its categories write.
+ *
+ * @param {{values: ArrayLike<number>}|{codes: ArrayLike<number>, categories: ReadonlyArray<unknown>}} field
+ * @returns {ArrayLike<number>}
+ */
+export function numbersOfField(field) {
+  if ('values' in field) return field.values;
+  const numbers = field.categories.map(numberOfName);
+  return Float64Array.from(field.codes, code => numbers[code] ?? NaN);
+}
 
 // =============================================================================
 // BASIC STATISTICS
@@ -191,7 +214,7 @@ export function adoptFiniteNumbers(values, finiteCount, finite) {
     return;
   }
   if (finite === null || finite.length !== finiteCount) {
-    throw new RangeError('Adopted finite values must hold exactly the finite count');
+    throw Object.assign(new RangeError('Adopted finite values must hold exactly the finite count'), { code: 'finite-values-count' });
   }
   finiteNumbersByValues.set(values, finite);
   finiteNumbersByValues.set(finite, finite);
@@ -234,3 +257,13 @@ export function getFiniteMinMax(values) {
   if (count === 0) return { min: NaN, max: NaN, count: 0 };
   return { min, max, count };
 }
+
+/**
+ * The fold change of a log2 fold change, to three digits, for a table an
+ * agent reads: it stands beside the log2, so that nobody says the one for the
+ * other (a log2 of 8 is no 8-fold change). Null where there is no log2.
+ *
+ * @param {number|null|undefined} log2
+ * @returns {number|null}
+ */
+export const foldOfLog2 = log2 => (log2 === null || log2 === undefined || Number.isNaN(log2) ? null : Number((2 ** log2).toPrecision(3)));

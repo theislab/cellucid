@@ -66,7 +66,7 @@ export function currentUiLike({
  */
 export async function listCatalogDatasets(page, datasets, { withCurrentUi = true } = {}) {
   const reads = new Map();
-  const entries = datasets.map(({ id, path = `${id}.zarr.zip` }) => ({ id, path }));
+  const entries = datasets.map(({ id, name = null, path = `${id}.zarr.zip` }) => ({ id, ...(name === null ? {} : { name }), path }));
   await page.route(`${CATALOG}datasets.json`, route => route.fulfill({
     status: 200,
     json: {

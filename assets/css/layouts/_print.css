@@ -28,9 +28,9 @@
   #glcanvas,
   #label-layer,
   #view-title-layer,
+  #scale-bar-layer,
   #sidebar,
-  #sidebar-toggle,
-  .no-print {
+  #sidebar-toggle {
     display: none !important;
   }
 

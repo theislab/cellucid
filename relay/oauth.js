@@ -326,12 +326,16 @@ function pairingStub(env, pairingId) {
 }
 
 export async function askPairing(env, pairingId, path, body) {
-  const response = await pairingStub(env, pairingId).fetch(`https://relay.internal${path}`, {
+  return (await pairingResponse(env, pairingId, path, body)).json();
+}
+
+/** The pairing's answer to one request, unread: a call followed as it runs answers with a stream (`pairing.js`). */
+export function pairingResponse(env, pairingId, path, body) {
+  return pairingStub(env, pairingId).fetch(`https://relay.internal${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', [PAIRING_HEADER]: pairingId },
     body: JSON.stringify(body),
   });
-  return response.json();
 }
 
 async function issueTokens(site, keys, { pairingId, grant, generation, scope }) {

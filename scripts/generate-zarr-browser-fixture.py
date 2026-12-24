@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import sys
 import tempfile
-import zipfile
 from pathlib import Path
 
 import anndata
 
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import zarr_v2  # noqa: E402  (the one way a fixture's Zarr store is written)
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_DIRECTORY = REPOSITORY_ROOT / "tests" / "browser" / "fixtures"
@@ -22,30 +24,9 @@ def main() -> None:
         raise FileNotFoundError(f"Missing source fixture: {H5AD_FIXTURE}")
 
     with tempfile.TemporaryDirectory(prefix="cellucid-zarr-fixture-") as temporary:
-        temporary_directory = Path(temporary)
-        store = temporary_directory / ARCHIVE_ROOT
-        anndata.read_h5ad(H5AD_FIXTURE).write_zarr(store)
-
-        staged_archive = temporary_directory / ARCHIVE_FIXTURE.name
-        with zipfile.ZipFile(
-            staged_archive,
-            mode="w",
-            compression=zipfile.ZIP_DEFLATED,
-            compresslevel=9,
-            strict_timestamps=True,
-        ) as archive:
-            for source in sorted(path for path in store.rglob("*") if path.is_file()):
-                relative = source.relative_to(store).as_posix()
-                info = zipfile.ZipInfo(
-                    filename=f"{ARCHIVE_ROOT}/{relative}",
-                    date_time=ZIP_TIMESTAMP,
-                )
-                info.compress_type = zipfile.ZIP_DEFLATED
-                info.external_attr = 0o100644 << 16
-                with source.open("rb") as handle:
-                    archive.writestr(info, handle.read(), compresslevel=9)
-
-        staged_archive.replace(ARCHIVE_FIXTURE)
+        store = Path(temporary) / ARCHIVE_ROOT
+        zarr_v2.write_store(anndata.read_h5ad(H5AD_FIXTURE), store)
+        ARCHIVE_FIXTURE.write_bytes(zarr_v2.deflated_zip(store, ARCHIVE_ROOT, ZIP_TIMESTAMP))
 
 
 if __name__ == "__main__":

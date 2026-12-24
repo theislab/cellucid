@@ -5,14 +5,22 @@
  * ```
  * ComputedValue = { results: MountedResult[],            // in the order their keys joined
  *                   inputs: { [id]: { method, recipe } } }  // the recipes of results the mounted ones were computed from and that are mounted no more
- * MountedResult = { id, method, asked: { type, v, params },   // the action as it was dispatched
- *                   recipe, elements: [{ slot, key, modality, role, structure, digest, about }], summary }
+ * MountedResult = { id, code, method, asked: { type, v, params },   // the action as it was dispatched
+ *                   recipe, elements: [{ slot, key, modality, role, structure, digest, about }], summary,
+ *                   own?: { [input role]: { field, values, categories } } }   // of each field of the person's own it read
  * ```
  *
- * A result is one run of one method, named by the hash of its recipe (`id`).
- * It is mounted with the elements it still presents: another result made
- * under one of its keys takes that key, and a result left with no element is
- * mounted no more. Nothing a machine decides is in the value (where its bytes
+ * A result is one run of one method, named by the hash of its recipe (`id`),
+ * and its values by the code behind them (`code`, `data/kept/result-code.js`):
+ * made again by another version of a method, it is the same result and
+ * another value.
+ * It is mounted with every element it wrote and leaves whole: when it is
+ * removed, or when its method is run again under one of its keys
+ * (`withResult`; whose key a run may take: `keys.js`). A result of a field of the person's own notes which
+ * (`own`: its id in the `field-overlays` value, the digest of its codes or
+ * values on the result's cells, and its categories' names, `own-fields.js`):
+ * its recipe names only what the field said, so this is how what is by its
+ * groups follows the field renamed since (`own-groups.js`). Nothing a machine decides is in the value (where its bytes
  * are, when it was made): two machines hold the same value for the same
  * state. The value holds no array, so it stays a few hundred bytes a result.
  *
@@ -35,8 +43,12 @@
  */
 
 import { canonicalJson } from '../../data/anndata/transcode/kept-format.js';
-import { presentedRef } from '../../data/anndata/element-slots.js';
+import { elementOfKey } from '../../data/anndata/cellucid-records.js';
+import { ELEMENT_SLOTS, presentedRef } from '../../data/anndata/element-slots.js';
+import { lacksParts } from '../../data/anndata/missing-parts.js';
+import { codesTogether, partsMissingCode } from '../../data/kept/result-code.js';
 import { STRUCTURES } from './structures.js';
+import { ContractError } from '../../utils/errors.js';
 
 /**
  * @typedef {object} MountedElement
@@ -48,13 +60,41 @@ import { STRUCTURES } from './structures.js';
  * @property {string} digest - Of its values
  * @property {any} about - What a list needs of it without its values (its kind, its categories, its width)
  *
+ * @typedef {object} OwnNote - A field of the person's own a result read
+ * @property {string|null} field - Its id in the `field-overlays` value; null for labels no field of theirs held then
+ * @property {string} values - The digest of its codes or values on the result's cells
+ * @property {ReadonlyArray<string>|null} categories - What its categories were called, by code; null for a numeric field
+ *
+ * @typedef {object} ClustersNote - The numbered clusters a result read. A column may show others since, under the same
+ *   numbers, so they are known by their values (`clusters-read.js`)
+ * @property {string|null} of - The digest of those values (`state/domains/fields.js`, "Numbered groups"); null where none was known
+ * @property {Readonly<Record<string, string>>} [called] - Once their column shows them no more: what each one renamed was
+ *   called last, by the name the result has for it
+ *
+ * @typedef {object} CellsNote - The field whose categories named a result's cells: its recipe holds only which cells they are
+ * @property {string|null} field - Of a field of the person's own, its id in the `field-overlays` value; null for a column of the dataset
+ * @property {string} key - The column's key in the dataset; for a field of the person's own, its name then
+ * @property {ReadonlyArray<string|number|boolean>} categories - What its categories were called, by code: a number, or
+ *   yes or no, where the column holds those
+ * @property {ReadonlyArray<string|number|boolean>} [stored] - What the dataset calls them, of a column of it with one renamed then
+ * @property {ClustersNote} [clusters] - Of a column of numbered clusters
+ *
  * @typedef {object} MountedResult
  * @property {string} id - The hash of its recipe
+ * @property {string} code - The code behind its values (`data/kept/result-code.js`): each method with its fingerprint
  * @property {string} method
  * @property {{type: string, v: number, params: any}} asked - The action as it was dispatched
  * @property {any} recipe
  * @property {ReadonlyArray<MountedElement>} elements
  * @property {any} summary
+ * @property {Readonly<Record<string, OwnNote>>} [own] - By input role, each field of the person's own it read
+ * @property {Readonly<Record<string, ClustersNote>>} [clusters] - By input role, each column of numbered clusters it read
+ * @property {CellsNote} [cellsBy] - What its cells were named by, where that is categories of a field
+ * @property {{cells: string|null, n: number}} [cellsShown] - Of a run on the visible cells its modality measured only some
+ *   of: the cells the view showed, as a recipe names a scope (`recipe.scope`, which holds the measured ones)
+ * @property {ReadonlyArray<{role: string, made: number}>} [inputsApart] - The inputs it read as they were though
+ *   they were made on other cells than its own, each by how many (`input-cells.js` `inputApart` says it)
+ * @property {string} [neededBy] - The action it was made first for (`compute.umap`); absent where it was asked for itself
  *
  * @typedef {{results: ReadonlyArray<MountedResult>, inputs: Readonly<Record<string, {method: string, recipe: any}>>}} ComputedValue
  */
@@ -76,6 +116,19 @@ export function elementKey({ slot, key, modality = null }) {
   return modality === null ? `${slot}/${key}` : `${modality}:${slot}/${key}`;
 }
 
+/**
+ * The output of `method` that `element` of `result` was written for: a
+ * family's (one instance a value) for each of its instances. Undefined for
+ * an element no output of it declares (a pushed array).
+ *
+ * @param {{outputs: ReadonlyArray<any>}} method
+ * @param {{recipe: {keys?: Record<string, string>}}} result
+ * @param {{key: string, structure: string}} element
+ */
+export function outputOfElement(method, result, element) {
+  const roles = Object.entries(result.recipe.keys ?? {}).filter(([, key]) => key === element.key).map(([role]) => role);
+  return method.outputs.find(output => output.structure === element.structure && roles.some(role => role === output.role || role.startsWith(`${output.role}.`)));
+}
 
 /**
  * The key the page finds an element by: `elementKey` of the element as the
@@ -108,7 +161,7 @@ export function indexOf(value) {
 }
 
 /** The ids of the results a recipe was computed from, each once, in the recipe's order. */
-function inputIdsOf(recipe) {
+export function inputIdsOf(recipe) {
   const ids = [];
   for (const input of recipe?.inputs ?? []) {
     const id = input?.from?.result;
@@ -154,8 +207,9 @@ function valueOf(results, before) {
 }
 
 /**
- * `value` with `result` mounted. Another result that presents an element
- * under one of its keys leaves whole: a result's keys are one set (a gene
+ * `value` with `result` mounted. An earlier result that presents an element
+ * under one of its keys (of its own method: `computed-data.js` `land` lets
+ * no other be taken) leaves whole: a result's keys are one set (a gene
  * selection of another flavour wrote other columns of it), so none of them
  * stays beside the new one's. A result of the same id is replaced where it
  * stands, any other joins last.
@@ -219,7 +273,7 @@ export function dependantsOf(value, ids) {
 
 /**
  * What the reader presents of `value` (`AnnDataReaderClient.mount`): each
- * result with its scope and the elements it presents, each with the form
+ * result with the code behind its values, its scope and the elements it presents, each with the form
  * its structure is written in (the reader imports nothing of `app/`, so the
  * request says it).
  * @param {ComputedValue} value
@@ -227,6 +281,7 @@ export function dependantsOf(value, ids) {
 export function mountRequestsOf(value) {
   return value.results.map(result => ({
     id: result.id,
+    code: result.code,
     scope: { digest: result.recipe?.scope?.cells ?? null },
     elements: result.elements.map(({ slot, key, modality, structure, about }) => ({ slot, key, modality: modality ?? null, form: formOfStructure(structure), about })),
   }));
@@ -234,25 +289,62 @@ export function mountRequestsOf(value) {
 
 /** The form an element of a structure is written in; a structure the table does not have is refused by name. */
 function formOfStructure(structure) {
-  if (typeof structure !== 'string' || !Object.hasOwn(STRUCTURES, structure)) throw new TypeError(`A computed element is of a structure the table holds, not '${String(structure)}'.`);
+  if (typeof structure !== 'string' || !Object.hasOwn(STRUCTURES, structure)) throw new ContractError('computed-structure-unknown', `A computed element is of a structure the table holds, not '${String(structure)}'.`);
   return STRUCTURES[structure].form;
 }
 
 /**
- * The value two values mount between them: `value`, then each result of `mounted` none of whose keys an element of
- * `value` is under (a result's keys are one set, as `withResult` mounts them).
+ * The value two values mount between them, while the page moves from `mounted` to `value`: `value`, then of each other
+ * result of `mounted` the elements no element of `value` is under the key of. A result one of whose keys `value` takes
+ * keeps the rest of them until the move is over (`settle`): what is put back meanwhile still names them.
  * @param {ComputedValue} mounted
  * @param {ComputedValue} value
  * @returns {ComputedValue}
  */
 export function unionOf(mounted, value) {
-  let out = value;
-  const index = indexOf(value);
-  for (const result of mounted.results) {
-    if (index.byId.has(result.id) || result.elements.some(element => index.byKey.has(pageKey(element)))) continue;
-    out = Object.freeze({ results: Object.freeze([...out.results, result]), inputs: out.inputs });
+  const { byId, byKey } = indexOf(value);
+  const beside = mounted.results.filter(result => !byId.has(result.id)).flatMap(result => {
+    const elements = result.elements.filter(element => !byKey.has(pageKey(element)));
+    if (elements.length === result.elements.length) return [result];
+    return elements.length === 0 ? [] : [Object.freeze({ ...result, elements: Object.freeze(elements) })];
+  });
+  return beside.length === 0 ? value : Object.freeze({ results: Object.freeze([...value.results, ...beside]), inputs: value.inputs });
+}
+
+/** @type {WeakMap<object, Map<string, string>>} */
+const codesInFile = new WeakMap();
+
+/**
+ * The code behind an element the file holds, as the file's own record of
+ * the computed results written into it says (`uns['cellucid']['computed']`),
+ * by the key the page finds it by; the empty text for what is the file's
+ * own: an element it does not record, or a matrix, which no result writes.
+ *
+ * @param {ReadonlyArray<{code: string, keys: ReadonlyArray<string>}>} recorded - `getFileMetadata().computed`
+ * @param {{slot: string, key: string, modality?: string|null}} element
+ */
+export function codeInFile(recorded, element) {
+  if (!Object.hasOwn(ELEMENT_SLOTS, element.slot)) return '';
+  let codes = codesInFile.get(recorded);
+  if (codes === undefined) {
+    codes = new Map(recorded.flatMap(({ code, keys }) => keys.map(elementOfKey).filter(at => at !== null).map(at => [pageKey(at), code])));
+    codesInFile.set(recorded, codes);
   }
-  return out;
+  return codes.get(pageKey(element)) ?? '';
+}
+
+/**
+ * The code behind an element as the open file is read now: what the file
+ * records of it (`codeInFile`), and, of one whose stored parts are not all
+ * there, that they were missing (`data/anndata/missing-parts.js`).
+ *
+ * @param {{getFileMetadata: () => {computed: ReadonlyArray<{code: string, keys: ReadonlyArray<string>}>}, missingParts?: () => import('../../data/anndata/missing-parts.js').MissingPartsSaid|null}} adapter
+ * @param {{slot: string, key: string|null, modality?: string|null}} element - A matrix's `key` is null
+ */
+export function codeOfStored(adapter, element) {
+  const made = typeof element.key === 'string' ? codeInFile(adapter.getFileMetadata().computed, /** @type {any} */ (element)) : '';
+  const missing = adapter.missingParts?.() ?? null;
+  return lacksParts(missing, element) ? codesTogether([made, partsMissingCode(missing.mark)]) : made;
 }
 
 // ---------------------------------------------------------------------------
@@ -313,9 +405,33 @@ export function siblingsOf(results, result, each) {
 // ---------------------------------------------------------------------------
 // The part of a value a step is about (the owner contract, `app/actions/domains.js`)
 
+/**
+ * The results a step made (`resultsMadeBy`), as the value it left holds them; none it does not hold.
+ *
+ * @param {ComputedValue|null|undefined} value
+ * @param {unknown} outcome
+ * @returns {MountedResult[]}
+ */
+export function resultsLeft(value, outcome) {
+  if (value === null || value === undefined) return [];
+  return resultsMadeBy(outcome).map(id => indexOf(value).byId.get(id)).filter(result => result !== undefined);
+}
+
 /** A result as a part: its id and each element it presents with its digest. */
 function presented(result) {
   return { id: result.id, elements: result.elements.map(element => ({ at: pageKey(element), digest: element.digest })) };
+}
+
+/**
+ * The value as a comparison of two states sees it (`app/actions/domains.js`
+ * `canonical`): the code behind each result's values says nothing (null),
+ * since they are compared themselves, by their digests. The value itself is
+ * what a restore puts back.
+ *
+ * @param {ComputedValue} value
+ */
+export function canonicalComputed(value) {
+  return { ...value, results: value.results.map(result => ({ ...result, code: null })) };
 }
 
 /**
@@ -326,6 +442,16 @@ function presented(result) {
 export function computedPartMade(of) {
   const made = resultsMadeBy(of.outcome);
   return made.length === 0 ? undefined : { made };
+}
+
+/**
+ * The keys the results a step made are mounted under, whatever holds them,
+ * or undefined for a step that made none its own value after it holds.
+ * @param {{outcome: unknown, after: ComputedValue|null|undefined}} of
+ */
+export function computedPartOver(of) {
+  const keys = resultsMadeBy(of.outcome).flatMap(id => (of.after ? indexOf(of.after).byId.get(id)?.elements ?? [] : [])).map(pageKey);
+  return keys.length === 0 ? undefined : { results: [], keys: [...new Set(keys)] };
 }
 
 /**
@@ -423,4 +549,21 @@ export function describeComputed(a, b, countOf) {
   }
   for (const key of before.keys()) if (!after.has(key)) lines.push(`Computed: ${key} removed`);
   return lines;
+}
+
+/**
+ * Whether an element of `result` holds other values here than the state
+ * names: `status`, the result as the reader found it (`computed-data.js`
+ * `statusOf`).
+ *
+ * @param {MountedResult} result
+ * @param {{made: boolean, digests: Readonly<Record<string, string|null>>}|null} status
+ */
+export function valuesDiffer(result, status) {
+  if (status === null || status.made !== true) return false;
+  return result.elements.some(element => {
+    const here = status.digests[elementKey(element)];
+    // An element landed before it was ever computed names no values to differ from.
+    return typeof here === 'string' && element.digest !== '' && here !== element.digest;
+  });
 }

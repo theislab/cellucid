@@ -9,7 +9,7 @@
  * `highlight.cells` is the one data action provided (it adds a group to a
  * highlights value the history captures); a pushed session file is "loaded"
  * by reading its manifest, so the answer proves the file arrived whole: the
- * tracker it shows and that tracker's head. A second file is refused.
+ * history it shows and that history's head. A second file is refused.
  */
 
 /**
@@ -29,7 +29,7 @@ export async function openHostHistoryPage(page, config) {
     const { ACTION_DEFINITIONS } = await import('/assets/js/app/actions/definitions/index.js');
     const { createActionDispatcher } = await import('/assets/js/app/actions/dispatcher.js');
     const { createDomainRegistry } = await import('/assets/js/app/actions/domains.js');
-    const { createHistory } = await import('/assets/js/app/history/history.js');
+    const { createHistoryController } = await import('/assets/js/app/history/history.js');
 
     let highlights = { active: null, pages: [] };
     const domains = createDomainRegistry();
@@ -51,10 +51,10 @@ export async function openHostHistoryPage(page, config) {
       return { group: id, page: 'Page 1', cells: cells.length };
     });
     let clock = 1_767_225_600_000;
-    let trackers = 0;
-    const history = createHistory({
+    let histories = 0;
+    const history = createHistoryController({
       dispatcher, domains, dataset: { id: config.dataset, name: config.dataset, cellOrder: null },
-      newTrackerId: () => `t-00000000-0000-4000-8000-00000000000${++trackers}`, now: () => (clock += 1000),
+      newHistoryId: () => `t-00000000-0000-4000-8000-00000000000${++histories}`, now: () => (clock += 1000),
     });
 
     const source = new ViewerHostDataSource({
@@ -71,14 +71,15 @@ export async function openHostHistoryPage(page, config) {
       loadSession: async file => {
         if (++loads > 1) throw new Error('This page loads one session.');
         const bytes = new Uint8Array(await file.arrayBuffer());
-        const signature = 'CELLUCID_SESSION/4\n';
+        const signature = 'CELLUCID_SESSION/5\n';
         if (new TextDecoder().decode(bytes.subarray(0, signature.length)) !== signature) throw new Error('Not a session file.');
         const length = new DataView(bytes.buffer).getUint32(signature.length, true);
         const manifest = JSON.parse(new TextDecoder().decode(bytes.subarray(signature.length + 4, signature.length + 4 + length)));
-        const shown = manifest.trackers.find(tracker => tracker.id === manifest.activeTracker);
+        const shown = manifest.histories.find(history => history.id === manifest.activeHistory);
         window.__hostHistory.loaded.push({ name: file.name, bytes: bytes.length });
-        return { tracker: { id: shown.id, name: shown.name }, head: shown.headId };
+        return { history: { id: shown.id, name: shown.name }, head: shown.headId };
       },
+      replaySession: async () => { throw new Error('This page replays no session.'); },
     });
     source.onAction(command => {
       commands.push({ action: command.action, turn: command.turn, turnLabel: command.turnLabel });
@@ -91,6 +92,7 @@ export async function openHostHistoryPage(page, config) {
     // The host's dataset is the one shown.
     source.setShownDatasetProvider(() => config.dataset);
     source.acceptCommands();
+    source.acceptDatasetCommands();
     await source.notifyReady({ dimensions: 2 });
     const errors = [];
     createViewerHostHistoryEvents({
@@ -99,7 +101,7 @@ export async function openHostHistoryPage(page, config) {
       subscribeCurrentHistory: () => () => {},
       onError: error => errors.push(String(error)),
     });
-    await history.startTracker({ name: 'Tracker 1' });
+    await history.startHistory({ name: 'History 1' });
 
     window.__hostHistory = {
       commands,

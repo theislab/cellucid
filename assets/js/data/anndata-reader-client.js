@@ -42,23 +42,27 @@
  */
 
 import { getTransferLog } from './transfer-log.js';
-import { onAbort, abortReason, cancelled, isCancellation } from '../utils/abort.js';
+import { onAbort, abortReason, awaitWithSignal, cancellationKind, cancelled, isCancellation } from '../utils/abort.js';
 import { progressiveRequest } from './opening-cost.js';
 import { getReadActivityLog } from './read-activity-log.js';
 import { setSourceRequestConcurrency } from './fetch-scheduler.js';
 import { requestOfOpenCells, requireCellSubsetRequest, takeCellSubsetRequest } from './cell-subset-policy.js';
-import { THIS_TAB, holdTranscodedStore, letGoTranscodedStore, removeTranscodedStore } from './anndata/transcode/space.js';
+import { rawDropletsNamed } from './raw-droplets-files.js';
+import { fileFields } from './anndata/transcode/kept-format.js';
+import { THIS_TAB, holdTranscodedStore, holdWhileRead, letGoTranscodedStore, noteRead, removeTranscodedStore } from './anndata/transcode/space.js';
 import { getOpeningProgress } from './opening-progress.js';
 import { wholeReadNote } from './whole-read-notice.js';
-import { DataSourceError, DataSourceErrorCode, hostFaultFailure } from './data-source.js';
+import { holdListedStore, takeListedStores } from './listed-stores.js';
+import { DataSourceError, hostFaultFailure, DataSourceErrorKind } from './data-source.js';
 import { EmbeddingLoadError, MappingLoadError } from './data-mapping-candidates.js';
 import { DataMappingError } from './data-mapping.js';
+import { uncheckedCopyOf } from './link-copy.js';
 import { confirmSourceUnreadable, confirmSourceVersion, onSourceAccessRevoked, resolveSourceAccess } from './sources/access.js';
 import { annDataReaderWorkerScript } from '../../workers/scripts.js';
-import { startWorker } from '../workers/worker-script.js';
+import { startWorker, workerEndedUnheard } from '../workers/worker-script.js';
 import { explainWorkerFailure, noteWorkerScript, workerFailureReason } from '../workers/worker-failure.js';
 import { hostRequesterPort } from '../formats/io/host-fetch.js';
-import { byteRangeCachePort } from './byte-range-cache.js';
+import { connectByteRangeCache } from './byte-range-cache-client.js';
 import { connectMemoryWorker } from './memory-budget.js';
 import { hostLinkSeed, hostOf, keepHostPace, rememberHostLink } from './host-link-memory.js';
 import { realmHosts } from '../formats/io/hosts.js';
@@ -66,6 +70,7 @@ import { deepFreeze } from '../formats/zarr/json.js';
 import { PieceReceiver, copyTypedArray } from '../utils/large-arrays.js';
 import { columnFormOf, noteColumnForm } from './column-forms.js';
 import { folderChangesOf, fromWire, toWire } from '../utils/error-wire.js';
+import { promiseWithResolvers } from '../utils/promise-resolvers.js';
 import { onNextMacrotask } from '../utils/yield-macrotask.js';
 import { createListenerSet } from '../utils/listener-set.js';
 import { senderOf } from '../numerics/engine/handoff.js';
@@ -74,6 +79,8 @@ import { holdTab, noteHeldHere, tabLock } from './kept/locks.js';
 import { notMadeOf } from './kept/not-made.js';
 import { createPersonWaitClaims, datasetReadClaims } from '../utils/person-wait.js';
 import { folderFilesAfter } from '../formats/zarr/stores/directory.js';
+import { ContractError } from '../utils/errors.js';
+import { storageWaitOf } from '../utils/storage-wait.js';
 
 /**
  * What a reader opens, as the function that names it makes it for every
@@ -95,6 +102,8 @@ import { folderFilesAfter } from '../formats/zarr/stores/directory.js';
  *   Transfers entry its reads count into (`transfer-log.js`), but its label; null for a source on this computer
  * @property {ReadonlyArray<Object>} resources - Its files read whole (`whole-download.js` `wholeFileOf`), for
  *   `afterWholeFileOpened`
+ * @property {import('./link-copy.js').Keep} [keep] - Keeps what its link opened, so it opens when its host does not
+ *   answer
  * @property {Readonly<Object>} [defaults] - The launch defaults its server states beside the file
  *   (`requireAnnDataLaunchDefaults`), which override the file's own; only a Cellucid server's dataset states them
  */
@@ -133,7 +142,6 @@ function specTransfer(spec, give) {
   return [...transfer];
 }
 
-/** Error details as a record that crosses to the worker. */
 /** This thread, as a failure it hands the reader worker names it there (`utils/error-wire.js`). */
 const PAGE_THREAD = 'the page';
 
@@ -150,6 +158,17 @@ export const READER_STARTING_STEP = 'Starting Cellucid\'s file reader';
  * @type {Set<object>}
  */
 const startingReaders = new Set();
+
+/**
+ * The stores a listing of this page read whole and kept (`describe()`: a
+ * dataset list describes a file that cannot be read in parts by converting
+ * it, kept for the opening that follows), by directory, until an opening
+ * of this page opens one. That opening is the first of the file: it says
+ * the listing's read as its own (read whole once, kept), not that an
+ * earlier open kept it (`transcode/session.js` `Conversion.reused`).
+ * @type {Set<string>}
+ */
+const keptByListing = new Set();
 
 /**
  * What the page's openings wait on while their reader worker has not
@@ -185,6 +204,8 @@ let spareStarted = false;
 let spareListener = null;
 /** Hears the spare's first message, until it is adopted: a worker's message with no listener is lost. */
 let spareStartListener = null;
+/** Settles once nothing waits for the spare's code: it spoke, failed, or was adopted or ended. */
+let spareSettled = null;
 
 /**
  * The spare worker, now owned by the caller, and whether it has spoken, or
@@ -205,6 +226,7 @@ function takeSpareWorker() {
     window.removeEventListener('pagehide', sparePageHide);
     sparePageHide = null;
   }
+  spareSettled?.resolve();
   if (worker !== null && spareListener !== null) {
     worker.removeEventListener?.('error', spareListener);
     worker.removeEventListener?.('message', spareStartListener);
@@ -222,16 +244,20 @@ function takeSpareWorker() {
 /**
  * Start one reader worker now, ahead of the client that will read with it:
  * its module graph and decode workers load while the caller is still
- * resolving what to open (a provider probe), not after. The next
+ * resolving what to open (the page's start, a provider probe), not after. The next
  * `AnnDataReaderClient` that needs a worker adopts it. At most one spare
  * exists: calling this again while one waits does nothing. A spare nothing
  * adopts is ended when the page is left, or by
  * `releaseSpareAnnDataReaderWorker` (a client closed before it started a
  * worker releases it: the open it was for was abandoned).
+ *
+ * @returns {Promise<void>} Settles once its code runs, or nothing waits for it:
+ *   it failed, or an opening adopted it, which waits for it itself
  */
 export function prewarmAnnDataReaderWorker() {
-  if (spareWorker !== null) return;
+  if (spareWorker !== null) return spareSettled.promise;
   spareWorker = workerFactory();
+  spareSettled = promiseWithResolvers();
   spareFailed = false;
   spareStarted = false;
   // Heard from its start: a script that fails to load fires `error` before
@@ -241,9 +267,11 @@ export function prewarmAnnDataReaderWorker() {
   spareListener = event => {
     event?.preventDefault?.();
     spareFailed = true;
+    spareSettled.resolve();
   };
   spareStartListener = () => {
     spareStarted = true;
+    spareSettled.resolve();
   };
   spareWorker.addEventListener?.('error', spareListener);
   spareWorker.addEventListener?.('message', spareStartListener);
@@ -255,13 +283,42 @@ export function prewarmAnnDataReaderWorker() {
     };
     window.addEventListener('pagehide', sparePageHide);
   }
+  return spareSettled.promise;
+}
+
+/**
+ * What a request to open says of the dataset whatever its cells: made here
+ * for an opening, and from what that opening said (`_source`) for a reading
+ * with other cells, so neither says less than the other.
+ *
+ * @param {{source: Object, expect: {format: string, layout: string}|null, fromLink: boolean, title: string|null,
+ *   droplets: number|'every'|null}} said - `droplets`: the molecules each opened droplet of a file of every droplet has at
+ *   least, or every one; null: the person is asked
+ */
+function sourceRequestOf({ source, expect, fromLink, title, droplets }) {
+  return { source, expect, fromLink, title, droplets };
+}
+
+/**
+ * `choose` (`AnnDataReaderClient.open`), asking the person each question
+ * once: a source opened again (its reader was ended, or its folder changed
+ * on its host) is asked about anew by its worker, and opens as the person
+ * said the first time.
+ */
+function askedOnce(choose) {
+  const answers = new Map();
+  return async choice => {
+    const question = JSON.stringify([choice.question, choice.options]);
+    if (!answers.has(question)) answers.set(question, await choose(choice));
+    return answers.get(question);
+  };
 }
 
 /**
  * Reader workers asked to leave that have not said they left (`{event:
- * 'left'}`), each with the closer of its channel to the page's byte range
- * cache, until the application is torn down (`retireAnnDataReaderWorkers`).
- * @type {Map<Worker, () => void>}
+ * 'left'}`), until the application is torn down (`retireAnnDataReaderWorkers`):
+ * `gone` closes its channel to the page's byte range cache and settles `left`.
+ * @type {Map<Worker, {gone: () => void, left: Promise<void>}>}
  */
 const leavingWorkers = new Map();
 /** Whether the application is torn down: a worker is then ended at once. */
@@ -278,31 +335,42 @@ let readersRetired = false;
  * and a script that never arrives would hold its request for the page's life.
  *
  * Its channel to the page's byte range cache (`closeRange`) stays open while
- * it leaves: the ranges it fetched last reach the page as messages (`keep`)
+ * it leaves: the ranges it fetched last reach the cache as messages (`keep`)
  * still queued when it is asked, and a channel closed then drops them. The
- * worker ends the channel after them (`endRangeCachePort`); a worker ended
- * from outside has its channel closed with it.
+ * worker ends the channel after them (`endRangeCachePort`), and the page then
+ * only forgets it (`closeRange(true)`); a worker ended from outside has its
+ * channel closed with it.
  *
  * @param {Worker} worker
- * @param {(() => void)|null} [closeRange]
+ * @param {((ended?: boolean) => void)|null} [closeRange]
  * @param {boolean} [started] - Whether the worker ever spoke
  */
 function endWorker(worker, closeRange = null, started = true) {
-  const endNow = () => {
+  let said = () => {};
+  /** @type {Promise<void>} */
+  const left = new Promise(resolve => {
+    said = resolve;
+  });
+  const gone = (itself = false) => {
     leavingWorkers.delete(worker);
+    closeRange?.(itself);
+    said();
+  };
+  const endNow = () => {
     worker.terminate?.();
-    closeRange?.();
+    gone();
   };
   if (readersRetired || !started) {
     endNow();
     return;
   }
-  leavingWorkers.set(worker, () => closeRange?.());
+  leavingWorkers.set(worker, { gone, left });
   worker.addEventListener?.('message', event => {
-    if (event.data?.event !== 'left') return;
-    leavingWorkers.delete(worker);
-    // Ended by the worker already (`{end: true}`); closing again is nothing.
-    closeRange?.();
+    if (event.data?.event === 'left') gone(true);
+  });
+  // Or the browser ended it before it could say so.
+  worker.addEventListener?.('error', event => {
+    if (workerEndedUnheard(event)) gone();
   });
   try {
     worker.postMessage({ leave: true });
@@ -320,12 +388,22 @@ function endWorker(worker, closeRange = null, started = true) {
  */
 export function retireAnnDataReaderWorkers() {
   readersRetired = true;
-  for (const [worker, closeRange] of leavingWorkers) {
+  for (const [worker, { gone }] of [...leavingWorkers]) {
     worker.terminate?.();
-    closeRange();
+    gone();
   }
-  leavingWorkers.clear();
   releaseSpareAnnDataReaderWorker();
+}
+
+/**
+ * Settles once every reader closed so far has left: what it kept of its
+ * files is written and the locks of what it read are let go, so nothing of
+ * them is written after, and all of it may be removed.
+ *
+ * @returns {Promise<void>}
+ */
+export function readersLeft() {
+  return Promise.all([...leavingWorkers.values()].map(({ left }) => left)).then(() => {});
 }
 
 /** End the spare reader worker, if one waits. */
@@ -341,7 +419,7 @@ export function releaseSpareAnnDataReaderWorker() {
  */
 export function setAnnDataReaderWorkerFactory(factory) {
   if (factory !== null && typeof factory !== 'function') {
-    throw new TypeError('An AnnData reader worker factory must be a function or null.');
+    throw new ContractError('reader-worker-factory', 'An AnnData reader worker factory must be a function or null.');
   }
   // A spare made by the previous factory is not what the next client expects.
   releaseSpareAnnDataReaderWorker();
@@ -362,7 +440,6 @@ const copiedColumn = column => copyTypedArray(column.constructor, column, 'Gene 
 /** A dense gene column the worker answered (`{column, form}`), its sparse form noted beside it. */
 const notedColumn = ({ column, form }) => noteColumnForm(column, form);
 
-/** The reader's own error classes, rebuilt as themselves (`utils/error-wire.js`). */
 /**
  * Listeners of a matrix read after its map (`anndata/transcode/matrix-market.js`),
  * in every reader: `{client, event: 'genes-arriving', cells, bytes, of}`
@@ -381,6 +458,24 @@ const matrixShareListeners = createListenerSet('a matrix read after its map');
  */
 export function onMatrixShare(listener) {
   return matrixShareListeners.add(listener);
+}
+
+/**
+ * Listeners of the parts the open store lacks (`anndata/missing-parts.js`),
+ * in every reader but a reference's: `{client, missing, mended}` as its
+ * reads find some missing (`missing`: `missingParts` now), and with `mended`
+ * once some are there again and what was read without them was let go of.
+ */
+const missingPartsListeners = createListenerSet('the parts a dataset lacks');
+
+/**
+ * Hear what every reader finds missing (`missingPartsListeners`).
+ *
+ * @param {(message: {client: AnnDataReaderClient, missing: import('./anndata/missing-parts.js').MissingPartsSaid|null, mended: boolean}) => void} listener
+ * @returns {() => void} Stops hearing
+ */
+export function onMissingParts(listener) {
+  return missingPartsListeners.add(listener);
 }
 
 // What is kept of a host's pace follows every change of it in this visit,
@@ -402,22 +497,19 @@ const READER_ERROR_CLASSES = {
 
 /**
  * Rebuild an error the worker sent (`toWire`), with its class, kind, code
- * and cause: a refusal for size raised as a plain error is the data
- * source's `TOO_LARGE`.
+ * and cause: a refusal for size raised as a plain error is a data
+ * source failure of kind `TOO_LARGE`.
  *
  * @param {Object} record
  * @returns {Error}
  */
 export function rebuildReaderError(record) {
-  if (record?.code === DataSourceErrorCode.TOO_LARGE && record.name !== 'DataSourceError' && !isCancellation(record)) {
+  if (record?.kind === DataSourceErrorKind.TOO_LARGE && record.name !== 'DataSourceError' && !isCancellation(record)) {
     return fromWire({ ...record, name: 'DataSourceError', sourceType: null, details: { bytes: record.bytes } }, READER_ERROR_CLASSES);
   }
   return fromWire(record, READER_ERROR_CLASSES);
 }
 
-/**
- * One reader worker and the dataset open in it.
- */
 /**
  * The key a reference's reads are counted under in Transfers
  * (`transfer-log.js`): an entry of its own, never the page's entry of the
@@ -430,17 +522,24 @@ export function referenceTransferKey(url) {
   return `reference:${url}`;
 }
 
+/**
+ * One reader worker and the dataset open in it.
+ */
 export class AnnDataReaderClient {
   constructor() {
     this._worker = null;
     this._nextId = 1;
     this._pending = new Map();
     this._snapshot = null;
+    /** What `rawDroplets` answers of the snapshot's. @type {{named: Object, droplets: import('./raw-droplets-files.js').RawDroplets|null}|null} */
+    this._rawDroplets = null;
     this._closed = false;
-    /** Ends the worker's channel to the page's byte range cache (`byte-range-cache.js`). */
+    /** Ends the worker's channel to the page's byte range cache (`byte-range-cache-client.js`). */
     this._closeRangeCache = null;
     /** The worker's memory channel (`memory-budget.js` `connectMemoryWorker`), while a worker runs. */
     this._memory = null;
+    /** What the worker's read operations are reported through (`read-activity-log.js` `reader`), while a worker runs. */
+    this._reads = null;
     this._obsFields = new Map();
     this._obsInfo = new Map();
     this._varNames = new Map();
@@ -455,8 +554,14 @@ export class AnnDataReaderClient {
      * @type {Map<string, () => void>}
      */
     this._computedHeld = new Map();
-    /** The path of each kept result the worker was told of, by id (`_noteComputedHeld`). @type {Map<string, string>} */
-    this._computedPaths = new Map();
+    /**
+     * The kept directories this reader's worker reads, each with what ends
+     * the note of it (`space.js` `noteRead`).
+     * @type {Map<string, () => void>}
+     */
+    this._storesRead = new Map();
+    /** What ends the notes of the kept downloads this reader's source is: read until it closes (a reader started again reads them again). @type {Array<() => void>} */
+    this._downloadsRead = [];
     /**
      * What is mounted (`mount`): the requests as last answered, sent again
      * to a worker started anew (the reader ended while the dataset was not
@@ -487,6 +592,14 @@ export class AnnDataReaderClient {
      * @type {Set<string>}
      */
     this._unfinishedStores = new Set();
+    /**
+     * What a listing of this reader kept, held while it reads and let go
+     * when it closes (`space.js` `holdWhileRead`): the tab does not show it.
+     * @type {Set<Promise<() => Promise<void>>>}
+     */
+    this._listingHolds = new Set();
+    /** Whether the opening under way opens a store this page's listing read whole (`keptByListing`). */
+    this._opensListedStore = false;
     /** Asks the person to pick one of a file's objects (`open()`'s `choose`). */
     this._choose = null;
     /**
@@ -535,11 +648,6 @@ export class AnnDataReaderClient {
   }
 
   /**
-   * The source's request concurrency as its worker reports it: kept here,
-   * and the page's download scheduler follows it unless this is a reference.
-   * @private
-   */
-  /**
    * Claim the waits on the person this reader's reads meet (a sign-in a
    * file's access asks again) while `claim` answers its wait for one: work
    * that reads through it outside a dispatch's own code (a computation's
@@ -554,6 +662,11 @@ export class AnnDataReaderClient {
     return this._personWaits.claim(claim);
   }
 
+  /**
+   * The source's request concurrency as its worker reports it: kept here,
+   * and the page's download scheduler follows it unless this is a reference.
+   * @private
+   */
   _noteRequestConcurrency(value) {
     if (value === undefined) return;
     this._requestConcurrency = value;
@@ -561,11 +674,15 @@ export class AnnDataReaderClient {
   }
 
   _ensureWorker() {
-    if (this._closed) throw new Error('No AnnData file is open. Call open() first.');
+    if (this._closed) throw Object.assign(new Error('No AnnData file is open. Call open() first.'), { code: 'reader-no-file-open' });
     if (this._worker !== null) return this._worker;
     // The spare was started for the page's next opening: a reference never takes it.
     const spare = this._reference ? null : takeSpareWorker();
     const worker = spare?.worker ?? workerFactory();
+    // Its read operations, in the read activity log: the shown dataset's (a
+    // reference's bytes are in the Transfers log, under its own entry).
+    const reads = this._reference ? null : getReadActivityLog().reader();
+    this._reads = reads;
     // The page's memory state goes first, so the worker's budgets are the
     // page's from its first request; its reports come back (`memory-budget.js`),
     // a reference's under its own name.
@@ -587,7 +704,7 @@ export class AnnDataReaderClient {
     worker.onmessage = event => {
       hear();
       if (event.data?.event === 'started') return;
-      this._receive(event.data);
+      this._receive(event.data, worker, reads);
     };
     // A sign-out drops the targets the worker holds (`sources/access.js`).
     this._stopAccessRevokes ??= onSourceAccessRevoked(ref => {
@@ -596,6 +713,17 @@ export class AnnDataReaderClient {
     worker.onerror = event => {
       event?.preventDefault?.();
       if (this._worker !== worker) return;
+      // It ended with no event of the browser (for memory, or its own code
+      // closed it; `startWorker`): retired, the calls waiting on it fail
+      // saying so, and the next call starts a new one, which opens the dataset again.
+      if (workerEndedUnheard(event)) {
+        spoke();
+        this._retireWorker(Promise.resolve(Object.assign(new Error(
+          'Cellucid\'s file reader stopped without a word (the browser may have ended it for memory); ' +
+          'asked again, a new reader opens the dataset.'
+        ), { code: 'reader-stopped' })));
+        return;
+      }
       if (!heard) {
         spoke();
         // Its script failed to load (this browser offline, a page that
@@ -609,12 +737,12 @@ export class AnnDataReaderClient {
         this._retireWorker(!realmHosts.online()
           ? Promise.resolve(hostFaultFailure(
             { kind: 'offline', host: globalThis.location?.host ?? 'this site', what: 'the code of Cellucid\'s file reader' },
-            { cause: new Error(`The AnnData reader could not start (${workerFailureReason(event)}).`) }
+            { cause: Object.assign(new Error(`The AnnData reader could not start (${workerFailureReason(event)}).`), { code: 'reader-not-started' }) }
           ))
-          : explainWorkerFailure(worker, event).then(reason => new Error(
+          : explainWorkerFailure(worker, event).then(reason => Object.assign(new Error(
             `The AnnData reader could not start (${reason}). ` +
             'Reload the page; if Cellucid was just updated, the reload loads the new version.'
-          )));
+          ), { code: 'reader-not-started' })));
         return;
       }
       // A stray error in a live worker (a timer, a port's handler): it goes
@@ -627,7 +755,7 @@ export class AnnDataReaderClient {
       if (this._worker !== worker) return;
       // It spoke: its code runs.
       hear();
-      this._failAll(new Error('A reply of the AnnData reader could not be read; ask again.'));
+      this._failAll(Object.assign(new Error('A reply of the AnnData reader could not be read; ask again.'), { code: 'reader-reply-unreadable' }));
     };
     this._worker = worker;
     // A notebook widget's viewer reads its host through the page
@@ -635,13 +763,6 @@ export class AnnDataReaderClient {
     // its first request.
     const hostPort = hostRequesterPort();
     if (hostPort !== null) worker.postMessage({ hostRequesterPort: hostPort }, [hostPort]);
-    // The bytes of remote files the page keeps (`data/byte-range-cache.js`):
-    // a worker opening a file another one read fetches none of them again.
-    const range = byteRangeCachePort();
-    if (range !== null) {
-      worker.postMessage({ rangeCachePort: range.port }, [range.port]);
-      this._closeRangeCache = range.close;
-    }
     // A worker outlives its document unless it is ended: once the page is
     // left, one still reading the file (a background gene index) fails its
     // reads, and in WebKit holds the next page's file reads waiting behind
@@ -698,11 +819,13 @@ export class AnnDataReaderClient {
     return end;
   }
 
-  _receive(message) {
+  /** A message of `worker`: this reader's, or one it asked to leave. `reads`: what its read operations are reported through. */
+  _receive(message, worker, reads) {
     if (message?.event === 'memory') {
       // What the worker's caches keep, an allocation it was refused or
-      // granted, what it let go (`memory-budget.js`).
-      this._memory?.receive(message);
+      // granted, what it let go (`memory-budget.js`). One asked to leave is
+      // counted no longer, and is not counted as the one after it.
+      if (this._worker === worker) this._memory?.receive(message);
       return;
     }
     if (message?.event === 'transcoded') {
@@ -712,10 +835,35 @@ export class AnnDataReaderClient {
       // nobody holds it); an unfinished one is removed if this reader
       // closes before it completes.
       if (message.state === 'complete') {
+        // Written by a listing (the worker says so: `listing`, whenever it
+        // arrives): its opening is the file's first. Found kept by an
+        // opening, one a listing wrote is that opening's own read.
+        if (message.listing === true) {
+          if (this._unfinishedStores.has(message.directory)) keptByListing.add(message.directory);
+        } else if (keptByListing.delete(message.directory) && !this._unfinishedStores.has(message.directory)) {
+          this._opensListedStore = true;
+        }
         this._unfinishedStores.delete(message.directory);
         const worker = this._worker;
-        void holdTranscodedStore(message.directory).then(() => worker?.postMessage({ storeHeld: message.directory }));
+        // What a listing read (the worker says so: `describe`) is held while
+        // this reader lasts, not for the tab's life: the tab does not show
+        // it, and an opening of it later holds what it finds. Its worker
+        // writes what is left as it leaves, after this reader closed: that
+        // is held by no one here.
+        if (message.listing === true) {
+          if (!this._closed) {
+            const held = holdWhileRead(message.directory);
+            this._listingHolds.add(held);
+            void held.then(() => worker?.postMessage({ storeHeld: message.directory }));
+          }
+        } else {
+          // A worker that left wrote its last of what this reader reads no more.
+          if (worker !== null && !this._storesRead.has(message.directory)) this._storesRead.set(message.directory, noteRead(message.directory));
+          void holdTranscodedStore(message.directory).then(() => worker?.postMessage({ storeHeld: message.directory }));
+        }
       } else if (message.state === 'replaced') {
+        this._storesRead.get(message.directory)?.();
+        this._storesRead.delete(message.directory);
         void letGoTranscodedStore(message.directory);
       } else {
         this._unfinishedStores.add(message.directory);
@@ -736,23 +884,40 @@ export class AnnDataReaderClient {
       matrixShareListeners.notify({ client: this, event, ...rest, ...(message.error === undefined ? {} : { error: rebuildReaderError(message.error) }) });
       return;
     }
+    if (message?.event === 'missing-parts') {
+      // Reads of the open store found parts missing, or there again.
+      if (this._worker !== worker || this._snapshot === null) return;
+      this._snapshot = Object.freeze({ ...this._snapshot, missing: message.missing });
+      if (!this._reference) missingPartsListeners.notify({ client: this, missing: message.missing, mended: message.mended === true });
+      return;
+    }
+    if (message?.event === 'listed-in-memory') {
+      // A listing's conversion with nowhere to keep it: the next opening's.
+      holdListedStore(message.store);
+      return;
+    }
     if (message?.event === 'whole-read') {
       // Up front, before the file is read: it cannot be read in parts, how
       // much is read, and what becomes of it (or that an earlier read's
-      // store opens instead). A reference's is its holder's to say.
-      if (this._reference) this._notices.push(wholeReadNote(message));
-      else getOpeningProgress().notice(wholeReadNote(message));
+      // store opens instead; the store of this page's listing is this
+      // opening's own read). A reference's is its holder's to say.
+      const read = this._opensListedStore ? { ...message, reused: false } : message;
+      if (this._reference) this._notices.push(wholeReadNote(read));
+      else getOpeningProgress().notice(wholeReadNote(read));
       return;
     }
     if (message?.event === 'choose') {
       const worker = this._worker;
       const choose = this._choose;
-      Promise.resolve(choose === null ? Promise.reject(new Error('No one can be asked which object to open.')) : choose({
+      Promise.resolve(choose === null ? Promise.reject(Object.assign(new Error('No one can be asked which object to open.'), { code: 'reader-no-one-to-ask' })) : choose({
         question: message.question,
         options: message.options,
+        amount: message.amount,
+        preferred: message.preferred,
+        facts: message.facts,
       })).then(
-        index => worker?.postMessage({ choice: message.request, index }),
-        error => worker?.postMessage({ choice: message.request, error: toWire(error, { thread: PAGE_THREAD, request: 'which object to open' }) })
+        answer => worker?.postMessage({ choice: message.request, answer }),
+        error => worker?.postMessage({ choice: message.request, error: toWire(error, { thread: PAGE_THREAD, request: 'what of the file to open' }) })
       );
       return;
     }
@@ -784,20 +949,20 @@ export class AnnDataReaderClient {
     }
     if (message?.event === 'source-version') {
       // Before a reader files what it kept under the version opened: whether
-      // the provider says the version still holds (`sources/access.js`).
-      const worker = this._worker;
-      confirmSourceVersion(message.ref).then(holds => {
-        worker?.postMessage({ sourceVersion: message.request, holds });
-      });
+      // the provider says the version still holds, or could not be asked
+      // (`sources/access.js`). The worker that asks is answered, this
+      // reader's or not: one asked to leave asks for what it read last, and
+      // waits for the answer to leave.
+      confirmSourceVersion(message.ref).then(
+        holds => worker.postMessage({ sourceVersion: message.request, holds }),
+        error => worker.postMessage({ sourceVersion: message.request, error: toWire(error, { thread: PAGE_THREAD, request: 'the version at the source' }) })
+      );
       return;
     }
     if (message?.event === 'activity') {
-      // What one read operation fetched and decoded, for the read activity
-      // log and the console: the shown dataset's (a reference's bytes are in
-      // the Transfers log, under its own entry).
-      if (this._reference) return;
+      // What one read operation fetched and decoded.
       const { event: _event, ...activity } = message;
-      getReadActivityLog().record(activity);
+      reads?.record(activity);
       return;
     }
     if (message?.event === 'link') {
@@ -904,7 +1069,7 @@ export class AnnDataReaderClient {
   }
 
   /**
-   * Retire a worker that cannot answer (its script failed to load): ended
+   * Retire a worker that cannot answer (its script failed to load, or it ended unheard: `startWorker`): ended
    * from outside at once, every call waiting on it failed with `failure`
    * once that is known, and the next call starts a new one (reopening the
    * file, `_callWith`).
@@ -918,9 +1083,12 @@ export class AnnDataReaderClient {
     this._worker = null;
     this._reopening = null;
     this._forgetComputedHeld();
+    this._forgetStoresRead();
     const waiting = [...this._pending.values()];
     this._pending.clear();
+    const reads = this._takeReads();
     void failure.then(error => {
+      reads?.end(error);
       for (const entry of waiting) entry.reject(error);
     });
     worker.terminate?.();
@@ -936,7 +1104,9 @@ export class AnnDataReaderClient {
     this._worker = null;
     this._reopening = null;
     this._forgetComputedHeld();
+    this._forgetStoresRead();
     this._failAll(reason);
+    this._takeReads()?.end(reason);
     endWorker(worker, this._takeRangeCacheClose(), this._workerSpoke);
     this._releaseMemoryChannel();
   }
@@ -952,6 +1122,13 @@ export class AnnDataReaderClient {
   releaseCaches(level, reason) {
     if (this._closed || this._worker === null) return;
     this._worker.postMessage({ memoryRelease: level, reason });
+  }
+
+  /** What the worker's read operations are reported through, its worker going. @private */
+  _takeReads() {
+    const reads = this._reads;
+    this._reads = null;
+    return reads;
   }
 
   /** @private */
@@ -987,30 +1164,48 @@ export class AnnDataReaderClient {
     });
   }
 
-  /** One request to the worker, which is started (and the dataset opened in it again) when it was ended. @private */
+  /**
+   * One request to the worker, which is started (and the dataset opened in
+   * it again) when it was ended. A request asked while that reopening is
+   * under way waits for it too, until its own signal aborts: the worker
+   * answers requests as they come, and one that came before the file is open
+   * again is refused. An opening that brings its own source needs nothing of
+   * the reopening but its end: one that failed fails only what reads the
+   * dataset it was to open. @private
+   */
   _send({ transfer, signal, onPartial, cancelAnswered = false }, method, args) {
     if (this._worker === null && method !== 'open' && this._source !== null && !this._closed) {
       // The reader was ended (the dataset no longer shown, the page back from
-      // the back/forward cache): open the file again, asking its source for
-      // its version before anything kept of it is used (`resumed`), and
-      // present again what was mounted.
-      if (this._reopening === null) {
-        const mounted = this._mountRequests;
-        const reopening = this._post([], null, 'open', [{ ...this._source, resumed: true }])
-          .then(opened => (mounted.length === 0 ? opened : this._post([], null, 'mount', [mounted]).then(snapshot => {
-            this._adoptMount(snapshot);
-            return opened;
-          })));
-        this._reopening = reopening;
+      // the back/forward cache, a worker that ended unheard): open the file
+      // again, asking its source for its version before anything kept of it
+      // is used (`resumed`), and present again what was mounted. One opened
+      // from this browser's copy goes on from it until its host confirmed
+      // the version (`link-copy.js`).
+      const mounted = this._mountRequests;
+      const copy = uncheckedCopyOf(this._source.source);
+      const reopening = this._post([], null, 'open', [{ ...this._source, resumed: copy === null || copy.state === 'same' }])
+        .then(opened => (mounted.length === 0 ? opened : this._post([], null, 'mount', [mounted]).then(snapshot => {
+          this._adoptMount(snapshot);
+          return opened;
+        })));
+      this._reopening = reopening;
+      reopening.then(() => {
+        if (this._reopening === reopening) this._reopening = null;
+      }, error => {
         // A failed reopen is not kept: its worker, with no file open in it,
         // is let go, and the next call opens the file again.
-        reopening.catch(error => {
-          if (this._reopening !== reopening) return;
-          this._reopening = null;
-          this._endWorker(error);
-        });
-      }
-      return this._reopening.then(() => this._post(transfer, signal, method, args, onPartial, cancelAnswered));
+        if (this._reopening !== reopening) return;
+        this._reopening = null;
+        this._endWorker(error);
+      });
+    }
+    if (this._reopening !== null) {
+      const ownSource = method === 'open' && args[0].heldSource !== true;
+      const reopened = !ownSource ? this._reopening : this._reopening.catch(error => {
+        // The reader itself was ended meanwhile (`suspend`, the page left): so is this opening.
+        if (['closed', 'page-left'].includes(cancellationKind(error))) throw error;
+      });
+      return awaitWithSignal(reopened, signal).then(() => this._post(transfer, signal, method, args, onPartial, cancelAnswered));
     }
     return this._post(transfer, signal, method, args, onPartial, cancelAnswered);
   }
@@ -1018,6 +1213,13 @@ export class AnnDataReaderClient {
   _post(transfer, signal, method, args, onPartial = null, cancelAnswered = false) {
     if (signal?.aborted) return Promise.reject(abortReason(signal));
     const worker = this._ensureWorker();
+    // The bytes of a host's files the page keeps, in a worker of their own
+    // (`data/byte-range-cache-client.js`): a worker opening a file another
+    // one read fetches none of them again. Reached with the first source on
+    // a host the worker is sent: a file of this computer is never kept there.
+    if (this._closeRangeCache === null && hostOf(args[0]?.source ?? null) !== null) {
+      this._closeRangeCache = connectByteRangeCache((port, running) => worker.postMessage({ rangeCachePort: port, rangeCacheRunning: running }, port === null ? [] : [port]));
+    }
     const id = this._nextId++;
     return new Promise((resolve, reject) => {
       let detach = () => {};
@@ -1051,7 +1253,7 @@ export class AnnDataReaderClient {
 
   _requireOpen() {
     if (this._closed || this._snapshot === null) {
-      throw new Error('No AnnData file is open. Call open() first.');
+      throw Object.assign(new Error('No AnnData file is open. Call open() first.'), { code: 'reader-no-file-open' });
     }
   }
 
@@ -1066,34 +1268,41 @@ export class AnnDataReaderClient {
    * @param {Object} source
    * @param {{expect?: {format: string, layout: 'file'|'zip'|'folder'}|null,
    *          fromLink?: boolean,
-   *          choose?: ((choice: {question: string, options: string[]}) => Promise<number>)|null,
-   *          reference?: {cellSubset?: Object|null}|null}} [options]
+   *          choose?: ((question: import('./opening-progress.js').OpeningQuestion) => Promise<import('./opening-progress.js').OpeningAnswer>)|null,
+   *          reference?: {cellSubset?: Object|null}|null, title?: string|null}} [options]
    *   `fromLink`: opened from a link (a refusal's advice is a link's).
+   *   `title`: the name it is opened under (a catalog's name for one of its
+   *   datasets), which names what is kept of it (`kept-format.js` `keptAbout`).
    *   `choose`: asks the person which object of a file holding several to
-   *   open (an `.rda` of several Seurat objects); resolves to its index.
+   *   open (an `.rda` of several Seurat objects), or which droplets of a file
+   *   of every droplet (`anndata/droplet-choice.js`; of a reference every one).
    *   `reference`: open it as a reference, a dataset read beside the shown
    *   one, with the cells `cellSubset` names (a cell subset request,
    *   `cell-subset-policy.js`; null: every cell): the page's in nothing
    *   (the module's header), and exactly as the page opens it otherwise, so
    *   every format reads and every refusal reads the same. A client is a
    *   reference from its first opening, or never.
-   * @returns {Promise<{name: string, format: string, layout: string, zarrVersion: 2|3|null,
-   *   conversion: import('./anndata/transcode/session.js').Conversion|null, notes: string[], interruptedSave: boolean}>}
+   * @returns {Promise<{name: string, dataset: string|null, format: string, layout: string, zarrVersion: 2|3|null,
+   *   conversion: import('./anndata/transcode/session.js').Conversion|null, notes: string[],
+   *   droplets: import('./anndata/droplet-choice.js').OpenedDroplets|null, interruptedSave: boolean}>}
+   *   `dataset`: which of the several datasets of a store is open (a
+   *   SpatialData store's table), null where it holds one;
    *   `conversion`: for a format read once into this browser (`.rds`, a
    *   MatrixMarket folder), where it is kept and what was not read;
    *   `notes`: what the reader left out of the dataset, and why (a column
-   *   it cannot read, `AnnDataReader.notes`); `interruptedSave`: a Zarr
+   *   it cannot read, `AnnDataReader.notes`); `droplets`: which droplets of
+   *   a file of every droplet are open; `interruptedSave`: a Zarr
    *   folder holds the journal of a save into it that did not finish
    *   (`anndata/write/in-place.js`), which the next save finishes
    */
-  async open(source, { expect = null, fromLink = false, choose = null, reference = null } = {}) {
+  async open(source, { expect = null, fromLink = false, choose = null, reference = null, title = null } = {}) {
     const asReference = reference !== null && reference !== undefined;
     // Its worker is counted, and its events heard, as what it was started for.
     if ((this._snapshot !== null || this._worker !== null) && asReference !== this._reference) {
-      throw new Error('A reader opened as a reference opens references only, and the page\'s reader never opens one.');
+      throw Object.assign(new Error('A reader opened as a reference opens references only, and the page\'s reader never opens one.'), { code: 'reader-reference-only' });
     }
     this._reference = asReference;
-    this._choose = choose;
+    this._choose = choose === null ? null : askedOnce(choose);
     this._notices = [];
     // Which cells to open: a reference's own; else the next opening's
     // request, else the tab's (`cell-subset-policy.js`); one that does not
@@ -1108,7 +1317,10 @@ export class AnnDataReaderClient {
       const requested = takeCellSubsetRequest();
       cellSubset = requested.mode === 'kept' ? requested : { ...requested, progressive: progressiveRequest() };
     }
-    const request = { source, expect, fromLink };
+    const request = sourceRequestOf({ source, expect, fromLink, title, droplets: asReference || choose === null ? 'every' : null });
+    for (const { downloadedChecks } of source?.files instanceof Map ? source.files.values() : [source?.file ?? {}]) {
+      if (typeof downloadedChecks?.directory === 'string') this._downloadsRead.push(noteRead(downloadedChecks.directory));
+    }
     this._linkHost = hostOf(source);
     // The page's tab: a store kept for one tab only is reopened by it alone.
     // What the host delivered on earlier visits sizes the page's opening
@@ -1117,16 +1329,30 @@ export class AnnDataReaderClient {
     // own requests) and in the worker (`host-link-memory.js` `hostLinkSeed`).
     // A reference sizes its reads from what it measures itself.
     const hostLink = asReference ? null : hostLinkSeed(this._linkHost);
-    const snapshot = await this._call('open', { ...request, cellSubset, tab: THIS_TAB, hostLink });
+    this._opensListedStore = false;
+    // The page's opening takes what its listings converted in memory; a reference's is not that opening.
+    const handed = asReference ? [] : takeListedStores();
+    let snapshot;
+    let listed;
+    try {
+      snapshot = await this._call('open', { ...request, cellSubset, tab: THIS_TAB, hostLink, handed, storageMs: storageWaitOf().remaining() });
+    } finally {
+      listed = this._opensListedStore;
+      this._opensListedStore = false;
+    }
     this._adoptSnapshot(request, snapshot);
+    const conversion = snapshot.conversion ?? null;
     return {
       name: snapshot.name,
+      dataset: snapshot.dataset ?? null,
       format: snapshot.format,
       layout: snapshot.layout,
       zarrVersion: snapshot.zarrVersion,
-      conversion: snapshot.conversion ?? null,
+      // The store this page's listing read whole was read for this opening (`keptByListing`).
+      conversion: listed && conversion?.reused === true ? { ...conversion, reused: false } : conversion,
       notes: snapshot.notes ?? [],
       cellSubset: snapshot.cellSubset ?? null,
+      droplets: snapshot.droplets ?? null,
       interruptedSave: snapshot.interruptedSave === true,
     };
   }
@@ -1148,7 +1374,7 @@ export class AnnDataReaderClient {
   async reopenCells({ cellSubset: requested, signal = null }) {
     this._requireOpen();
     const cellSubset = requireCellSubsetRequest(requested);
-    const request = { source: this._source.source, expect: this._source.expect, fromLink: this._source.fromLink };
+    const request = sourceRequestOf(this._source);
     // A live worker reads again through the source it holds; only a worker
     // started anew (the one before was ended) is sent the source.
     const sent = this._worker === null ? request : { ...request, source: null, heldSource: true };
@@ -1167,6 +1393,8 @@ export class AnnDataReaderClient {
     const subset = snapshot.cellSubset ?? null;
     this._source = {
       ...request,
+      // Which droplets were opened, not asked again.
+      droplets: snapshot.droplets?.atLeast ?? 'every',
       cellSubset: requestOfOpenCells(subset),
       tab: THIS_TAB,
     };
@@ -1195,6 +1423,25 @@ export class AnnDataReaderClient {
    */
   get embeddingHint() {
     return this._snapshot?.embeddingHint ?? null;
+  }
+
+  /**
+   * The parts the open store lacks, as its reads found them so far
+   * (`anndata/missing-parts.js`): `{mark, elements: [{element, parts}]}`, or
+   * null when none is known to be missing.
+   * @returns {import('./anndata/missing-parts.js').MissingPartsSaid|null}
+   */
+  get missingParts() {
+    return this._snapshot?.missing ?? null;
+  }
+
+  /**
+   * Ask for the parts the open store lacks again; `missingParts` says what
+   * the store lacks once this resolves.
+   * @param {{signal?: AbortSignal|null}} [options]
+   */
+  async askForMissing({ signal = null } = {}) {
+    await this._callWith({ signal }, 'askForMissing');
   }
 
   /**
@@ -1239,15 +1486,35 @@ export class AnnDataReaderClient {
 
   /**
    * What a catalog lists about one store, read from its metadata and `uns`
-   * alone (`describeAnnDataStore`), without opening it as the dataset.
+   * alone (`describeAnnDataStore`), without opening it as the dataset. A
+   * file that cannot be read in parts is read whole for it, once: its
+   * store is kept for the opening that follows, which says that read as
+   * its own (`keptByListing`).
    *
    * @param {Object} source - As `open()`
-   * @param {{signal?: AbortSignal|null, expect?: Object|null}} [options]
+   * @param {{signal?: AbortSignal|null, expect?: Object|null, title?: string|null, opensAs?: string|null}} [options] -
+   *   `title`: the name the catalog lists it under, which names what is kept of it (`kept-format.js` `keptAbout`);
+   *   `opensAs`: the key its opening files it under, when that is its provider's (`sources/registry.js` `keyOf`)
    * @returns {Promise<{nObs: number, nVars: number, hasExpressionMatrix: boolean,
    *   title: string|null, cellucid: Object|null}>}
    */
-  describe(source, { signal = null, expect = null } = {}) {
-    return this._callWith({ signal }, 'describe', { source, expect, tab: THIS_TAB });
+  async describe(source, { signal = null, expect = null, title = null, opensAs = null } = {}) {
+    const address = opensAs === null ? null : (await fileFields({ kind: 'remote', key: opensAs })).address;
+    return this._callWith({ signal }, 'describe', { source, expect, tab: THIS_TAB, title, opensAs: address, storageMs: storageWaitOf().remaining() });
+  }
+
+  /**
+   * What the matrix of every droplet of a capture says of its soup
+   * (`anndata/droplets.js`), read once from files of this computer beside
+   * the open dataset, if any.
+   *
+   * @param {Pick<import('./raw-droplets-files.js').RawDroplets, 'source'|'ofSlide'>} droplets
+   * @param {{signal?: AbortSignal|null, onProgress?: ((done: number) => void)|null}} [options] - `onProgress`: told the part
+   *   read so far, 0 to 1
+   * @returns {Promise<import('./anndata/droplets.js').DropletsRead>}
+   */
+  async readDroplets({ source, ofSlide }, { signal = null, onProgress = null } = {}) {
+    return this._callWith({ signal, onPartial: onProgress === null ? null : ({ done }) => onProgress(done) }, 'readDroplets', { source, ofSlide });
   }
 
   get nObs() {
@@ -1271,6 +1538,28 @@ export class AnnDataReaderClient {
   /** The Zarr format version (2 or 3) of an open Zarr store; null for any other container. */
   get zarrVersion() {
     return this._snapshot?.zarrVersion ?? null;
+  }
+
+  /**
+   * Which droplets of a file of every droplet are open (`anndata/droplet-choice.js`); null for any other dataset.
+   * @returns {Readonly<import('./anndata/droplet-choice.js').OpenedDroplets>|null}
+   */
+  get droplets() {
+    return this._snapshot?.droplets ?? null;
+  }
+
+  /**
+   * The files of every droplet of the capture the open dataset is of, where
+   * this computer holds them: those opened, of which some droplets are open,
+   * or some in the folder opened (`raw-droplets-files.js`); else null. The
+   * same one for as long as the opening is.
+   * @returns {import('./raw-droplets-files.js').RawDroplets|null}
+   */
+  get rawDroplets() {
+    const named = this._snapshot?.rawDroplets ?? null;
+    if (named === null) return null;
+    if (this._rawDroplets?.named !== named) this._rawDroplets = { named, droplets: rawDropletsNamed(named, this._source?.source ?? null) };
+    return this._rawDroplets.droplets;
   }
 
   /** Whether the open Zarr folder holds the journal of a save into it that did not finish (the next save finishes it). */
@@ -1298,10 +1587,10 @@ export class AnnDataReaderClient {
   /**
    * The columns of `obsm` offered as fields of the cells
    * (`reader/obsm-fields.js` `ObsmFieldListing`): `{fields: [{key, obsm,
-   * column}], unlisted: [{key, obsm, column, why}]}`, each field read by its
+   * column, at}], unlisted: [{key, obsm, column, why}]}`, each field read by its
    * key through the obs field calls; empty before a dataset is open.
    *
-   * @returns {Readonly<{fields: ReadonlyArray<{key: string, obsm: string, column: number|string}>,
+   * @returns {Readonly<{fields: ReadonlyArray<{key: string, obsm: string, column: number|string, at: number|null}>,
    *   unlisted: ReadonlyArray<{key: string|null, obsm: string, column: number|string|null, why: string}>}>}
    */
   get obsmFields() {
@@ -1428,16 +1717,17 @@ export class AnnDataReaderClient {
    * @param {string} key
    * @param {ReadonlyArray<number>} columns
    * @param {boolean} normalize
-   * @param {{signal?: AbortSignal|null, rows?: [number, number]|null}} [options] -
+   * @param {{signal?: AbortSignal|null, rows?: [number, number]|null, turned?: boolean}} [options] -
+   *   `turned`: shown half a turn about x (a tissue, `tissue.js`);
    *   `rows`: only rows `[start, end)` of the open cells, in the frame the
    *   embedding is shown in (`EmbeddingPayloads.embedding`)
    * @returns {Promise<Object>} `{positions, transform, bounds, unplacedCount,
    *   unplacedNames}` (`AnnDataReader.readEmbedding`): NaN positions for the
    *   cells it does not place, counted, the first named
    */
-  readEmbedding(key, columns, normalize, { signal = null, rows = null } = {}) {
+  readEmbedding(key, columns, normalize, { signal = null, rows = null, turned = false } = {}) {
     this._requireOpen();
-    return this._callWith({ signal }, 'readEmbedding', key, [...columns], normalize, ...(rows === null ? [] : [[rows[0], rows[1]]]));
+    return this._callWith({ signal }, 'readEmbedding', key, [...columns], normalize, turned, ...(rows === null ? [] : [[rows[0], rows[1]]]));
   }
 
   /**
@@ -1448,13 +1738,39 @@ export class AnnDataReaderClient {
    *
    * @param {string|null} key
    * @param {ReadonlyArray<number>|null} columns
-   * @param {{signal?: AbortSignal|null}} [options]
+   * @param {{of?: {kept: Uint32Array|null}|null, signal?: AbortSignal|null}} [options] - `of`: these cells of the file
+   *   by original position (`kept` null: every cell) in place of the open ones (`reader/stored-cell-order.js`)
    * @returns {Promise<string>}
    */
-  readCellOrderDigest(key, columns, { signal = null } = {}) {
+  readCellOrderDigest(key, columns, { of = null, signal = null } = {}) {
     this._requireOpen();
-    if ((key === null) !== (columns === null)) throw new TypeError('A cell-order digest names an embedding and its columns, or neither (the obs names).');
-    return this._callWith({ signal }, 'readCellOrderDigest', key, columns === null ? null : [...columns]);
+    if ((key === null) !== (columns === null)) throw new ContractError('cell-order-embedding', 'A cell-order digest names an embedding and its columns, or neither (the obs names).');
+    return this._callWith({ signal }, 'readCellOrderDigest', key, columns === null ? null : [...columns], of);
+  }
+
+  /**
+   * What the file says of its tissue: the micrometers of one unit, and its
+   * sections with an image (`AnnDataReader.readTissue`).
+   *
+   * @returns {Promise<{micrometers: number|null, sections: import('./tissue.js').TissueSection[]}>}
+   */
+  readTissue() {
+    this._requireOpen();
+    return this._call('readTissue');
+  }
+
+  /**
+   * The pixels of a window of a section's image, as stored or `reduce` times
+   * smaller, RGBA bytes with rows from the top (`AnnDataReader.readTissueImage`).
+   *
+   * @param {{section: string, modality: string|null, name: string, reduce: number}} image
+   * @param {readonly [number, number, number, number]} window
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<Uint8Array>}
+   */
+  readTissueImage(image, window, { signal = null } = {}) {
+    this._requireOpen();
+    return this._callWith({ signal }, 'readTissueImage', image, [...window]);
   }
 
   /**
@@ -1465,11 +1781,11 @@ export class AnnDataReaderClient {
    * @param {ReadonlyArray<number>} columns
    * @param {{key: string, columns: ReadonlyArray<number>}} embedding
    * @param {boolean} normalize
-   * @param {{signal?: AbortSignal|null, rows?: [number, number]|null}} [options] -
-   *   `rows`: only rows `[start, end)` of the open cells
+   * @param {{signal?: AbortSignal|null, rows?: [number, number]|null, turned?: boolean}} [options] -
+   *   `turned`: the embedding is shown so; `rows`: only rows `[start, end)` of the open cells
    * @returns {Promise<{vectors: Float32Array, maxMagnitude: number, unplacedCount: number, unplacedNames: string[]}>}
    */
-  readVectorField(key, columns, embedding, normalize, { signal = null, rows = null } = {}) {
+  readVectorField(key, columns, embedding, normalize, { signal = null, rows = null, turned = false } = {}) {
     this._requireOpen();
     return this._callWith(
       { signal },
@@ -1478,6 +1794,7 @@ export class AnnDataReaderClient {
       [...columns],
       { key: embedding.key, columns: [...embedding.columns] },
       normalize,
+      turned,
       ...(rows === null ? [] : [[rows[0], rows[1]]])
     );
   }
@@ -1560,6 +1877,21 @@ export class AnnDataReaderClient {
   }
 
   /**
+   * Which name source of a var axis holds the most of `names`
+   * (`AnnDataReader.findVarNames`): the names stay in the worker.
+   *
+   * @param {string} axis - `X`, `raw`, `mod/<name>` or `mod/<name>/raw`
+   * @param {ReadonlyArray<string|null>} sources - The var index (null) and var columns, in order
+   * @param {ReadonlyArray<string>} names
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<{source: string|null, names: string[]}|null>}
+   */
+  findVarNames(axis, sources, names, { signal = null } = {}) {
+    this._requireOpen();
+    return this._callWith({ signal }, 'findVarNames', axis, [...sources], [...names]);
+  }
+
+  /**
    * One gene column of one matrix, dense (float32, one value per cell). The
    * columns asked for within one task are sent to the worker together, one
    * request per matrix (`_sendGeneReads`); each caller owns the array it
@@ -1602,6 +1934,19 @@ export class AnnDataReaderClient {
   }
 
   /**
+   * The entries genes of one matrix hold, as far as the reader knows
+   * without a read (`AnnDataReader.countedGeneEntries`).
+   *
+   * @param {string} element
+   * @param {ReadonlyArray<number>} genes
+   * @returns {Promise<Array<number|null>>}
+   */
+  countedGeneEntries(element, genes) {
+    this._requireOpen();
+    return this._call('countedGeneEntries', element, genes);
+  }
+
+  /**
    * The open cells genes are read for (`AnnDataReader.geneSample`):
    * `{cells, of, fit}`, or null when every open cell's are. It is the part
    * of the opening that changes while it is open (`growGeneSample`), and it
@@ -1627,15 +1972,17 @@ export class AnnDataReaderClient {
   /**
    * The gene sample a gene of `element` is read for
    * (`AnnDataReader.geneSampleOf`): `{cells, of}`, or null when its genes
-   * are read for every open cell.
+   * are read for every open cell. `held`: answered once they are read for
+   * some cell (a matrix read after its map is read for none until then).
    *
    * @param {string} element
+   * @param {{held?: boolean, signal?: AbortSignal|null}} [options]
    * @returns {Promise<{cells: number, of: number}|null>}
    */
-  geneSampleOf(element) {
+  geneSampleOf(element, { held = false, signal = null } = {}) {
     this._requireOpen();
     if (this.geneSample === null) return Promise.resolve(null);
-    return this._call('geneSampleOf', element);
+    return this._callWith({ signal }, 'geneSampleOf', element, held);
   }
 
   /**
@@ -1837,9 +2184,10 @@ export class AnnDataReaderClient {
 
   /**
    * What a copy of the whole dataset is planned against
-   * (`anndata/write/copy-target.js`): the stored obs columns, the values of
-   * those `names` lists over every cell by original position, the root `uns`
-   * keys, the colors of the columns `colors` lists (`uns['<column>_colors']`)
+   * (`anndata/write/copy-target.js`): the modalities, the stored obs columns
+   * by the names the cells present them, the values of
+   * those `names` lists over every cell by original position, the keys of
+   * every slot's elements, the colors of the columns `colors` lists
    * and `uns['cellucid']`; its reads of the job `owner`. `without`: the
    * mounted computed elements to leave out of what is read (what the copy's
    * plan does not write: `AnnDataReader.storedRoot`).
@@ -1848,8 +2196,8 @@ export class AnnDataReaderClient {
    * @param {{signal?: AbortSignal|null, owner?: string|null, colors?: string[],
    *   analyses?: string[], without?: ReadonlyArray<{slot: string, key: string, modality?: string|null}>|null}} [options]
    *   `analyses`: root `uns` records to read as a copy writes them (`copy-target.js`)
-   * @returns {Promise<{nObs: number, obsColumns: string[], modalityColumns: string[],
-   *   columns: Record<string, Object>, unsKeys: string[], colors: Record<string, string[]|null>, cellucid: Object|null,
+   * @returns {Promise<{nObs: number, modalities: string[]|null, obsColumns: string[],
+   *   columns: Record<string, Object>, colors: Record<string, string[]|null>, cellucid: Object|null,
    *   elements: Record<string, Record<string, string[]>>, analyses: Record<string, Object|null>}>}
    */
   readCopyTarget(names, { signal = null, owner = null, colors = [], analyses = [], without = null } = {}) {
@@ -1891,7 +2239,7 @@ export class AnnDataReaderClient {
   async writeAnnDataCopy(changes, { sink, signal = null, owner = null, dataset = null, without = null }) {
     this._requireOpen();
     if (sink === null || typeof sink !== 'object' || typeof sink.write !== 'function') {
-      throw new TypeError('A copy is written to a sink with write(part).');
+      throw new ContractError('copy-sink', 'A copy is written to a sink with write(part).');
     }
     let writing = Promise.resolve();
     let failed = null;
@@ -1964,7 +2312,7 @@ export class AnnDataReaderClient {
   async writeInPlace(folder, save, { signal = null, owner = null, without = null } = {}) {
     this._requireOpen();
     if (folder === null || typeof folder !== 'object' || folder.kind !== 'directory') {
-      throw new TypeError('A save into a folder is written through the folder\'s directory handle.');
+      throw new ContractError('save-folder-handle', 'A save into a folder is written through the folder\'s directory handle.');
     }
     // A cancel is the worker's to answer: past the save's commit the folder holds it whole, and the reader here
     // follows it as it does any save.
@@ -2018,7 +2366,7 @@ export class AnnDataReaderClient {
   async removeInterruptedRecord(folder) {
     this._requireOpen();
     if (folder === null || typeof folder !== 'object' || folder.kind !== 'directory') {
-      throw new TypeError('The record is removed through the folder\'s directory handle.');
+      throw new ContractError('save-folder-handle', 'The record is removed through the folder\'s directory handle.');
     }
     const { held, gone } = await this._call('removeInterruptedRecord', folder);
     const source = this._source?.source ?? null;
@@ -2057,6 +2405,20 @@ export class AnnDataReaderClient {
     this._requireOpen();
     const positions = Uint32Array.from(cells);
     return this._callWith({ transfer: [positions.buffer] }, 'matrixRowsCost', element, positions);
+  }
+
+  /**
+   * Whether the obs column `key`, named like the cells' total counts, is
+   * their total in the matrix `element` (`reader/named-totals.js`).
+   *
+   * @param {string} element
+   * @param {string} key
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<import('./anndata/reader/named-totals.js').TotalsAgreement>}
+   */
+  namedTotalsAgree(element, key, { signal = null } = {}) {
+    this._requireOpen();
+    return this._callWith({ signal }, 'namedTotalsAgree', element, key);
   }
 
   /**
@@ -2204,6 +2566,21 @@ export class AnnDataReaderClient {
   }
 
   /**
+   * What a part of a column adds to the sums of its digest
+   * (`field-digest.js`), folded in the reader worker. The part is copied at
+   * its own width, so the caller keeps its arrays.
+   *
+   * @param {import('./field-digest.js').FieldPart} part
+   * @param {number} first - The open cell the part begins at
+   * @returns {Promise<{low: number, high: number}>}
+   */
+  sumObsField(part, first) {
+    this._requireOpen();
+    const copy = 'codes' in part ? { ...part, codes: part.codes.slice() } : { values: part.values.slice() };
+    return this._callWith({ transfer: [(copy.codes ?? copy.values).buffer] }, 'sumObsField', copy, first);
+  }
+
+  /**
    * One obs field's values (`AnnDataReader.getObsField`), the same object
    * until it is released. `rows` (`[start, end)` of the open cells) reads
    * only those rows, a payload of its own that is not kept.
@@ -2274,9 +2651,9 @@ export class AnnDataReaderClient {
     this._requireOpen();
     if (!Array.isArray(categories)) return;
     if (typeof ordered !== 'boolean') {
-      throw new Error(
+      throw Object.assign(new Error(
         `Categorical field '${key}' ordered must be a boolean`
-      );
+      ), { code: 'anndata-ordered-attribute' });
     }
     if (!this._obsInfo.has(key)) {
       this._obsInfo.set(key, { dtype: 'categorical', categories, ordered });
@@ -2353,17 +2730,19 @@ export class AnnDataReaderClient {
   }
 
   /**
-   * Start writing the computed result `id` (the SHA-256 of its recipe), or
-   * learn it is kept (`kept/computed-store.js` `claim`): the reader worker
+   * Start writing the values of `code` (`kept/result-code.js`) of the
+   * computed result `id` (the SHA-256 of its recipe), or
+   * learn they are kept (`kept/computed-store.js` `claim`): the reader worker
    * is the one writer of the open dataset's results. While another tab
-   * writes the same result this waits, and is answered that one's record.
+   * writes the same this waits, and is answered that one's record.
    *
    * @param {string} id
+   * @param {string} code
    * @returns {Promise<{record: Object}|{write: number}>}
    */
-  async computedClaim(id) {
+  async computedClaim(id, code) {
     this._requireOpen();
-    const claim = await this._call('computedClaim', id);
+    const claim = await this._call('computedClaim', id, code);
     if (claim.record !== undefined) this._noteComputedHeld(claim.record);
     return claim;
   }
@@ -2371,15 +2750,19 @@ export class AnnDataReaderClient {
   /** The worker holds the kept result of `record` from now on (one kept in memory has no path, and is nobody else's). @private */
   _noteComputedHeld(record) {
     if (typeof record?.path !== 'string') return;
-    this._computedPaths.set(record.id, record.path);
     if (!this._computedHeld.has(record.path)) this._computedHeld.set(record.path, noteHeldHere(record.path));
+  }
+
+  /** The worker reads no kept directory any more (it ended). @private */
+  _forgetStoresRead() {
+    for (const forget of this._storesRead.values()) forget();
+    this._storesRead.clear();
   }
 
   /** The worker holds no kept result any more (it ended, or another dataset is open in it). @private */
   _forgetComputedHeld() {
     for (const forget of this._computedHeld.values()) forget();
     this._computedHeld.clear();
-    this._computedPaths.clear();
   }
 
   /**
@@ -2452,7 +2835,7 @@ export class AnnDataReaderClient {
   computedStreamSpill(spill, { cut, target, signal = null }) {
     this._requireOpen();
     const { wire } = target;
-    if (typeof target.deliver !== 'function') throw new TypeError(`Stream '${wire.name}': the run passes each piece to its gang (deliver).`);
+    if (typeof target.deliver !== 'function') throw new ContractError('run-stream-deliver', `Stream '${wire.name}': the run passes each piece to its gang (deliver).`);
     target.free = upTo => {
       this._call('streamFree', wire.id, upTo).catch(() => {});
     };
@@ -2472,31 +2855,36 @@ export class AnnDataReaderClient {
   }
 
   /**
-   * One element of a kept result, whole (`computed-store.js` `read`): its
-   * arrays by name, each this thread's own, and what names them
-   * (`computed-format.js` `specOfRead` puts them together again).
+   * One element of a kept result, whole, or of a table the columns and the
+   * run of rows asked for (`computed-store.js` `read`): its arrays by name,
+   * each this thread's own, and what names them (`computed-format.js`
+   * `specOfRead` puts them together again).
    *
    * @param {string} id
    * @param {{slot: string, key: string, modality?: string|null}} element
-   * @param {{signal?: AbortSignal|null}} [options]
+   * @param {{code?: string|null, signal?: AbortSignal|null, columns?: ReadonlyArray<string>|null, rows?: [number, number]|null}} [options] -
+   *   `code`: the code behind the values wanted; where none of it are kept (or null), what is kept of the result
+   *   (`computed-store.js` `open`)
    * @returns {Promise<{parts: Record<string, ArrayBufferView>, literals: Object}>}
    */
-  computedRead(id, element, { signal = null } = {}) {
+  computedRead(id, element, { code = null, signal = null, columns = null, rows = null } = {}) {
     this._requireOpen();
-    return this._callWith({ signal }, 'computedRead', id, element);
+    return this._callWith({ signal }, 'computedRead', id, element, { code, columns, rows });
   }
 
   /**
-   * Whether the computed result `id` is kept for this dataset, asked with no
-   * claim: nothing is held, locked or written (a price asks it of a result
-   * the state does not show).
+   * Whether the values of `code` of the computed result `id` (null: any)
+   * are kept for this dataset, asked with no claim: nothing is held, locked
+   * or written (a price asks it of a result the state does not show). Each
+   * element with the digest of its values.
    *
    * @param {string} id
-   * @returns {Promise<{id: string, method: string}|null>}
+   * @param {string|null} [code]
+   * @returns {Promise<{id: string, code: string, method: string, elements: Array<{slot: string, key: string, modality: string|null, digest: string}>}|null>}
    */
-  computedRecord(id) {
+  computedRecord(id, code = null) {
     this._requireOpen();
-    return this._call('computedRecord', id);
+    return this._call('computedRecord', id, code);
   }
 
   /**
@@ -2657,6 +3045,18 @@ export class AnnDataReaderClient {
   }
 
   /**
+   * The code of the barcode in the name of every cell of the dataset, open
+   * or not, by original position (`compute-reads.js` `cellBarcodes`).
+   *
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<Uint32Array>}
+   */
+  cellBarcodes({ signal = null } = {}) {
+    this._requireOpen();
+    return this._callWith({ signal }, 'cellBarcodes');
+  }
+
+  /**
    * The keys the open file stores in one group, of a modality's own in a
    * dataset of several (`compute-reads.js` `storedKeys`).
    *
@@ -2681,6 +3081,18 @@ export class AnnDataReaderClient {
   storedReadBytes(refs, { signal = null, ...options } = {}) {
     this._requireOpen();
     return this._callWith({ signal }, 'storedReadBytes', refs.map(({ slot, key }) => ({ slot, key })), options);
+  }
+
+  /**
+   * Measure the round trip to the dataset's host while the page rests, where
+   * the next pass is priced at it (`reader/matrix-pass.js` `measureLinkAtRest`).
+   *
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<boolean>} Whether a price said before is worth asking again
+   */
+  measureLinkAtRest({ signal = null } = {}) {
+    this._requireOpen();
+    return this._callWith({ signal }, 'measureLinkAtRest');
   }
 
   /**
@@ -2772,29 +3184,39 @@ export class AnnDataReaderClient {
    * hands the stream's fill (`app/worker-pool/kernel-run.js`
    * `StreamTarget`). Its wire goes to the reader, and each piece the reader
    * posts is passed to the gang (`target.deliver`). The gang's release
-   * (`target.free`, set here) and the blocks that landed (`target.landed`)
-   * are posted on to the reader. `signal` stops the fill.
+   * (`target.free`, set here), the blocks that landed (`target.landed`) and
+   * how many the run keeps (`target.kept`) are posted on to the reader.
+   * `signal` stops the fill.
    *
    * @param {string} element
    * @param {{scope?: string|null, genes?: ArrayLike<number>|null, plan: Object, traversals: number, storeKey?: string,
-   *   target: {wire: Object, free?: Function, landed?: Function, deliver?: Function}, owner?: string|null,
+   *   hold?: {name: string, bytes: number}|null, target: {wire: Object, free?: Function, landed?: Function, kept?: Function, deliver?: Function}, owner?: string|null,
    *   signal?: AbortSignal|null}} options
    * @returns {Promise<import('../numerics/engine/handoff.js').StreamFill>}
    */
   streamMatrix(element, { signal = null, target, ...options }) {
     this._requireOpen();
     const { wire } = target;
-    if (typeof target.deliver !== 'function') throw new TypeError(`Stream '${wire.name}': the run passes each piece to its gang (deliver).`);
+    if (typeof target.deliver !== 'function') throw new ContractError('run-stream-deliver', `Stream '${wire.name}': the run passes each piece to its gang (deliver).`);
     target.free = upTo => {
       this._call('streamFree', wire.id, upTo).catch(() => {});
     };
     target.landed = upTo => {
       this._call('streamLanded', wire.id, upTo).catch(() => {});
     };
+    target.kept = blocks => {
+      this._call('streamKept', wire.id, blocks).catch(() => {});
+    };
     const onPartial = ({ event: _event, id: _id, ...piece }) => {
       target.deliver(piece, ArrayBuffer.isView(piece.values) ? [piece.values.buffer] : []);
     };
     return this._callWith({ signal, onPartial }, 'streamMatrix', element, { ...options, target: wire });
+  }
+
+  /** Hold a pass a run held (`reader/held-passes.js`) in `bytes` at most from now on, or let it go (0); a reader that is closed holds none. */
+  heldPassWithin(name, bytes) {
+    if (this._closed || this._worker === null) return Promise.resolve();
+    return this._call('heldPassWithin', name, bytes);
   }
 
   /**
@@ -2826,10 +3248,11 @@ export class AnnDataReaderClient {
   /**
    * One graph of groups of `uns`, read whole as edges, with the categories
    * of its column now and why it is not drawn (`compute-reads.js`
-   * `readPaga`); null when `uns` holds nothing at `key`.
+   * `readPaga`); null when `uns` holds nothing at `key`. `grouping`: the
+   * categories of a field of the person's own that groups it.
    *
    * @param {string} key
-   * @param {{modality?: string|null, sizes?: string|null, signal?: AbortSignal|null}} [options]
+   * @param {{modality?: string|null, sizes?: string|null, grouping?: ReadonlyArray<string>|null, signal?: AbortSignal|null}} [options]
    * @returns {Promise<Object|null>}
    */
   readPaga(key, { signal = null, ...options } = {}) {
@@ -2876,7 +3299,7 @@ export class AnnDataReaderClient {
    * @param {((missing: {id: string, slot: string|null, key: string|null}, options: {signal: AbortSignal|null}) => Promise<void>)|null} handler
    */
   setNotMadeHandler(handler) {
-    if (handler !== null && typeof handler !== 'function') throw new TypeError('The handler of a result that is not made is a function, or null.');
+    if (handler !== null && typeof handler !== 'function') throw new ContractError('reader-unmade-handler', 'The handler of a result that is not made is a function, or null.');
     this._notMadeHandler = handler;
   }
 
@@ -2937,12 +3360,11 @@ export class AnnDataReaderClient {
     // A mounted result is held by the worker, and one that left the mount is let go: the page says
     // this tab uses the first and no longer the second.
     for (const result of snapshot.results) if (result.made) this._noteComputedHeld(result);
-    const mounted = new Set(snapshot.results.filter(result => result.made).map(result => result.id));
-    for (const [id, path] of this._computedPaths) {
-      if (mounted.has(id)) continue;
-      this._computedHeld.get(path)?.();
+    const mounted = new Set(snapshot.results.filter(result => result.made).map(result => result.path));
+    for (const path of [...this._computedHeld.keys()]) {
+      if (mounted.has(path)) continue;
+      this._computedHeld.get(path)();
       this._computedHeld.delete(path);
-      this._computedPaths.delete(id);
     }
   }
 
@@ -2983,6 +3405,8 @@ export class AnnDataReaderClient {
     this._source = null;
     this._reopening = null;
     this._forgetComputedHeld();
+    this._forgetStoresRead();
+    for (const forget of this._downloadsRead.splice(0)) forget();
     // Closed before it started a worker: the open a spare was started for
     // was abandoned, so the spare goes too. A reference never adopts the
     // spare: the page's next opening still wants it.
@@ -2995,7 +3419,9 @@ export class AnnDataReaderClient {
       document.removeEventListener('visibilitychange', this._onHidden);
       this._onHidden = null;
     }
-    this._failAll(cancelled('closed', 'The AnnData file was closed.'));
+    const reason = cancelled('closed', 'The AnnData file was closed.');
+    this._failAll(reason);
+    this._takeReads()?.end(reason);
     this._stopAccessRevokes?.();
     this._stopAccessRevokes = null;
     if (worker !== null) endWorker(worker, closeRange, this._workerSpoke);
@@ -3004,5 +3430,7 @@ export class AnnDataReaderClient {
     // the stopped worker has let it go.
     for (const directory of this._unfinishedStores) void removeTranscodedStore(directory);
     this._unfinishedStores.clear();
+    for (const held of this._listingHolds) void held.then(release => release());
+    this._listingHolds.clear();
   }
 }

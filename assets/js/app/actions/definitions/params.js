@@ -15,8 +15,11 @@
  * @module app/actions/definitions/params
  */
 
-import { countNoun, formatCompactCount, formatCountOf, formatPercent, formatSignificant } from '../../../utils/format-units.js';
+import { countNoun, formatCompactCount, formatCountOf, formatOpenRange, formatPercent, formatSignificant } from '../../../utils/format-units.js';
+import { lowerFirst } from '../../../utils/text-case.js';
+import { roleOfFeature } from '../../../data/modality-roles.js';
 import { SUBSAMPLE_METHODS } from '../../../data/subsample.js';
+import { arrayLengthOf } from '../../history/value-pool.js';
 import { PLAIN_QUOTE } from '../targets/names.js';
 
 const FIELD_SOURCES = Object.freeze(['obs', 'var']);
@@ -30,6 +33,23 @@ const FIELD_SOURCES = Object.freeze(['obs', 'var']);
  * that takes the cells the view shows reads these (`reads`, `catalog.js`).
  */
 export const VISIBLE_CELLS_READS = Object.freeze(['cells', 'mapping', 'expression', 'field-overlays', 'filters', 'visibility', 'views']);
+
+/**
+ * What of it says which cells that view shows and nothing else: its filters,
+ * its cells hidden by hand, and the view. A computation and an analysis hold
+ * the cells they ran on, so their actions capture these (`captures`,
+ * `catalog.js`): hiding cells leaves a result as it is.
+ */
+export const VIEW_SHOWN = Object.freeze(['filters', 'visibility', 'views']);
+
+/**
+ * What every read of a result says beside whether it is stale: that it is of
+ * other cells than the view shows now (`app/analysis/shared/cells-taken.js`).
+ */
+export const OTHER_CELLS = Object.freeze({
+  type: ['string', 'null'],
+  description: 'Of a result of the cells the view showed, where it shows others now: how many each is. It is not stale; running it again (Quick and Detailed: analysis.redraw) takes the cells shown now.',
+});
 
 /**
  * The data mapping's roles a gene's values are read through
@@ -88,9 +108,10 @@ const rangeHides = entry => entry.range !== undefined && entry.off !== true;
  *   `filtersPart`).
  *
  * The one rule of it: a step's record names its arrays by it
- * (`arraysOfVisibleCells`), a computation's plan reads and follows by it as
- * it resolves its cells (`app/compute/resolve.js`), and the owners of the
- * domains a step read compare what it decides (`visibleCellsFound`).
+ * (`arraysOfVisibleCells`), and the owners of the domains a step read
+ * compare what it decides (`visibleCellsFound`). A computation and an
+ * analysis hold the cells they ran on and follow none of it
+ * (`followsVisibleCells`).
  *
  * @param {{latent?: string|null}|null|undefined} mapping
  * @param {ReadonlyArray<any>} filters - The view in focus's filters
@@ -125,8 +146,21 @@ export function visibleCellsFollow(mapping, filters) {
  *
  * @param {(domain: string) => any} found - A domain as the step found it (`app/history/parts.js`)
  */
-export function tookVisibleCells(found) {
+function tookVisibleCells(found) {
   return found('visibility') !== undefined && found('filters') !== undefined;
+}
+
+/**
+ * Whether what a step made follows the cells the view in focus shows: it
+ * took them, and does not hold them itself. A highlight of the visible cells
+ * is of those shown whenever it is made again; a computation's and an
+ * analysis's result is of the cells it ran on, whatever is shown since
+ * (their actions capture which cells are shown, `VIEW_SHOWN`).
+ *
+ * @param {{found: (domain: string) => any, captures: readonly string[]}} of - A step's facts (`app/history/parts.js`)
+ */
+export function followsVisibleCells({ found, captures }) {
+  return !captures.includes('visibility') && tookVisibleCells(found);
 }
 
 /**
@@ -142,15 +176,28 @@ export function visibleCellsFound(found) {
 }
 
 /**
- * Whether a step took the cells the view in focus shows while a gene's
- * range filter hid cells of it: what the genes' values are as the app shows
- * them (the expression values they are shown in, the cells they were read
- * for) then decides which cells it took.
+ * Whether the view in focus hid cells as a step found it, by a filter or by
+ * hand: a step that leaves its cells to Automatic took the visible ones then
+ * (`app/analysis/shared/cells-taken.js`), every open cell otherwise.
  *
  * @param {(domain: string) => any} found - A domain as the step found it (`app/history/parts.js`)
  */
-export function visibleCellsByGene(found) {
-  return tookVisibleCells(found) && visibleCellsFound(found).fields.some(field => field.source === 'var');
+export function cellsHiddenFound(found) {
+  if (visibleCellsFound(found).fields.length > 0) return true;
+  return (arrayLengthOf(found('visibility')?.views?.[found('views')?.focus]) ?? 0) > 0;
+}
+
+/**
+ * Whether a step follows the cells the view in focus shows
+ * (`followsVisibleCells`) while a gene's range filter hid cells of it: what
+ * the genes' values are as the app shows them (the expression values they
+ * are shown in, the cells they were read for) then decides which cells it
+ * took.
+ *
+ * @param {Parameters<typeof followsVisibleCells>[0]} of
+ */
+export function visibleCellsByGene(of) {
+  return followsVisibleCells(of) && visibleCellsFound(of.found).fields.some(field => field.source === 'var');
 }
 
 /**
@@ -167,7 +214,7 @@ export function arraysOfVisibleCells(before) {
 
 /**
  * What a setting of the field the view in focus is colored by reads (a
- * continuous color setting, a range or outlier filter): the field it names
+ * continuous color setting, an outlier filter): the field it names
  * (renames and user fields; a gene by the mapping's gene names, its values
  * in the expression values shown, `expression`), which must be the one the
  * view in focus (`views`) is colored by (`active-field`).
@@ -182,7 +229,7 @@ export const FIELD = Object.freeze({
   description: 'A field by name: source "obs" for a column of the cells, "var" for a gene; key is the name as shown.',
   properties: {
     source: { type: 'string', enum: [...FIELD_SOURCES], description: '"obs" for a column of the cells, "var" for a gene.' },
-    key: { type: 'string', minLength: 1, description: 'The field or gene name as the app shows it; a column of an obsm element is X_pca[0] (from 0) or <table>[<column>].' },
+    key: { type: 'string', minLength: 1, description: 'The field or gene name as the app shows it; a column of an obsm element is X_pca[0] (from 0) or <table>[<column>]; a feature of a modality not mapped is <modality>:<feature> ("var").' },
   },
   examples: [{ source: 'obs', key: 'cell_type' }],
 });
@@ -214,6 +261,9 @@ export const CATEGORY_LABEL = Object.freeze({
   description: 'A category label as the legend shows it.',
   examples: ['T cells'],
 });
+
+/** A second category beside one, by its label: the one a merge moves cells into. */
+export const OTHER_CATEGORY_LABEL = Object.freeze({ ...CATEGORY_LABEL, examples: ['B cells'] });
 
 /** A `#rrggbb` color. */
 export const COLOR = Object.freeze({
@@ -295,9 +345,19 @@ export const CELLS_TO_OPEN = Object.freeze({
     description: 'How the cells are chosen; null for the file\'s default.',
   },
   seed: { type: ['integer', 'null'], minimum: 0, maximum: 0xffffffff, default: null, description: 'The subsample\'s seed; null for the file\'s.' },
-  field: { type: 'string', minLength: 1, description: 'Stratified: the categorical column it is stratified by.' },
+  field: { type: 'string', minLength: 1, description: 'Stratified: the categorical column of the file it is stratified by.' },
   allocation: { type: 'string', enum: ['proportional', 'balanced'], default: 'proportional', description: 'Stratified: how the cells are split over the categories.' },
-  embedding: { type: 'string', minLength: 1, description: 'Spatial: the obsm embedding it thins.' },
+  embedding: { type: 'string', minLength: 1, description: 'Spatial: the obsm embedding of the file it thins.' },
+});
+
+/** What is still to come of the cells the open dataset was asked to open with (`data/opening-rest.js` `openingOf`), as a read and an opening answer it. */
+export const STILL_OPENING = Object.freeze({
+  type: ['object', 'null'], additionalProperties: false, required: ['to', 'stopped'],
+  description: 'Null: every cell asked for is open. Else the dataset is still opening, and the cells open grow to these by themselves: not a part the person chose.',
+  properties: {
+    to: { type: 'integer', minimum: 0, description: 'The cells asked for.' },
+    stopped: { type: ['string', 'null'], description: 'Why reading them ended before (cells_open reads them again); null while it goes on.' },
+  },
 });
 
 /** Whether the parameters of `CELLS_TO_OPEN` name a size (`count` or `fraction`). */
@@ -334,9 +394,14 @@ export function cellsToOpenArguments(params) {
   ].filter(argument => argument !== null);
 }
 
-/** The words a field is named with in a sentence: "cell_type", "gene CD3E". */
+/** What a feature of a modality shown beside the mapped genes (`prot:CD3`) is called, by what the modality measures. */
+const FEATURE_NOUNS = Object.freeze({ proteins: 'protein', hashtags: 'hashtag' });
+
+/** The words a field is named with in a sentence: "cell_type", "gene CD3E", "protein CD3" (`prot:CD3`). */
 export function fieldWords(field, quote = PLAIN_QUOTE) {
-  return field.source === 'var' ? `gene ${quote.bare(field.key)}` : quote.bare(field.key);
+  if (field.source !== 'var') return quote.bare(field.key);
+  const noun = FEATURE_NOUNS[roleOfFeature(field.key)];
+  return noun === undefined ? `gene ${quote.bare(field.key)}` : `${noun} ${quote.bare(field.key.slice(field.key.indexOf(':') + 1))}`;
 }
 
 /** A pseudocode argument naming a field: `"cell_type"` or `gene="CD3E"`. */
@@ -353,15 +418,33 @@ export function categoriesWords(labels, quote = PLAIN_QUOTE) {
   return labels.length === 1 ? quote.bare(labels[0]) : formatCountOf(labels.length, 'category', 'categories');
 }
 
+/** A category whose label says nothing without its field: true, false, or a number (a cluster's). */
+const BARE_LABEL = /^(true|false|\d+)$/i;
+
 /**
- * Categories as a step's sentence names them: "T cells", "T cells, B cells
- * and NK", or past three counted ("4 categories"); `noun` counts them as
- * something else ("4 groups" for the groups a field is grouped into).
+ * What a step did to categories, as its label says it: "Hid T cells", "Hid 3
+ * categories"; and of one whose label is no name, its field first ("leiden:
+ * hid 3", "outlier: hid true").
+ *
+ * @param {string} verb - What was done, before the category: "Hid", "Kept 100 of"
+ * @param {string} field - The field's key
+ * @param {readonly string[]} labels
  */
-export function categoriesInSentence(labels, quote = PLAIN_QUOTE, noun = ['category', 'categories']) {
+export function categoriesStepWords(verb, field, labels, quote = PLAIN_QUOTE) {
+  return labels.length === 1 && BARE_LABEL.test(labels[0])
+    ? `${quote.bare(field)}: ${lowerFirst(verb)} ${labels[0]}`
+    : `${verb} ${categoriesWords(labels, quote)}`;
+}
+
+/**
+ * Categories as a step's sentence names them, every one: "T cells", "T
+ * cells, B cells and NK". The sentence is the step in full, and the methods
+ * text is made of it: which clusters were hidden or compared is told nowhere
+ * else there.
+ */
+export function categoriesInSentence(labels, quote = PLAIN_QUOTE) {
   if (labels.length === 1) return quote.bare(labels[0]);
-  if (labels.length <= 3) return `${labels.slice(0, -1).map(quote.bare).join(', ')} and ${quote.bare(labels.at(-1))}`;
-  return formatCountOf(labels.length, noun[0], noun[1]);
+  return `${labels.slice(0, -1).map(quote.bare).join(', ')} and ${quote.bare(labels.at(-1))}`;
 }
 
 /**
@@ -372,10 +455,43 @@ export function categoriesInSentence(labels, quote = PLAIN_QUOTE, noun = ['categ
  */
 export function rangeWords(min, max) {
   const bound = value => (Math.abs(value) >= 1000 ? formatCompactCount(value) : formatSignificant(value, 3));
-  return `${bound(min)}–${bound(max)}`;
+  return formatOpenRange(min, max, bound) ?? `${bound(min)}–${bound(max)}`;
 }
+
+/**
+ * What a range action answers: the range applied, and which bound is the
+ * field's own lowest or highest value (`at_end`: `min`, `max` or `both`): a
+ * bound asked past the values stops there, and a slider left at its end
+ * stands there. Such a bound is one cell's own value; any other is the bound
+ * asked. One word, not a list: a step keeps only the scalars of its outcome.
+ */
+export const RANGE_APPLIED = Object.freeze({
+  min: (value, outcome) => atEnd(outcome, 'min'),
+  max: (value, outcome) => atEnd(outcome, 'max'),
+  at_end: 'setting',
+});
+
+/** Whether the bound `which` a range action applied is the field's own end. */
+function atEnd(outcome, which) {
+  return outcome?.at_end === which || outcome?.at_end === 'both';
+}
+
+/**
+ * The `[min, max]` a range action applied: its outcome's (a bound past the
+ * field's values stops at their end), else the params' (a step not run yet).
+ * Null for a bound at the field's own end whose value is withheld.
+ */
+export function appliedRange(params, outcome) {
+  return ['min', 'max'].map(which => (Number.isFinite(outcome?.[which]) ? outcome[which] : atEnd(outcome, which) ? null : params[which]));
+}
+
+/** A bound as a line of pseudocode writes it: `None` where it is withheld. */
+export const boundCode = bound => (bound === null ? 'None' : String(bound));
 
 /** A coalescing key for steps on one field (a slider drag on its range). */
 export function fieldCoalesceKey(field) {
   return `${field.source}:${field.key}`;
 }
+
+/** What `field.summary` says of a continuous field or a gene in each group, in the order it says it. */
+export const GROUP_STATISTICS = Object.freeze(['mean', 'median', 'min', 'max', 'above_zero']);

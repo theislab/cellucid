@@ -64,9 +64,14 @@ function source(
     getType() {
       return type;
     },
-    onDeactivate() {
-      deactivations.push(type);
-      if (deactivateError !== null) throw deactivateError;
+    // What a source keeps open is given back: its reader closes.
+    getAnnDataSource() {
+      return {
+        suspend() {
+          deactivations.push(type);
+          if (deactivateError !== null) throw deactivateError;
+        }
+      };
     }
   };
 }
@@ -102,7 +107,7 @@ test('dataset selection remains side-effect free until final publication', async
   assert.equal(events.length, 0);
   assert.throws(
     () => manager.commitDatasetSelection(stage),
-    /current manager-owned stage/i
+    { code: 'selection-commit-stage' }
   );
 
   const readyStage = await manager.stageDatasetSelection(
@@ -124,7 +129,7 @@ test('dataset selection remains side-effect free until final publication', async
   assert.equal(prior.deactivations.length, 1);
   assert.throws(
     () => manager.publishDatasetSelection(publication),
-    /unpublished manager commit/i
+    { code: 'selection-publication-commit' }
   );
 });
 
@@ -215,14 +220,14 @@ test('active source registry cannot be replaced or removed', async () => {
 
   assert.throws(
     () => manager.registerSource('remote', replacement),
-    /cannot replace active data source/i
+    { code: 'source-replace-active' }
   );
   assert.equal(manager.getSource('remote'), active);
   assert.equal(manager.getCurrentSourceType(), 'remote');
   assert.equal(manager.getCurrentDatasetId(), 'served');
   assert.throws(
     () => manager.unregisterSource('remote'),
-    /cannot unregister active data source/i
+    { code: 'source-unregister-active' }
   );
   assert.equal(manager.getSource('remote'), active);
   assert.equal(active.disconnections.length, 0);
@@ -252,13 +257,13 @@ test('malformed source results fail before manager publication', async t => {
   await t.test('metadata id mismatch', async () => {
     await assert.rejects(
       manager.stageDatasetSelection('wrong-identity', 'dataset'),
-      /does not match catalog id/i
+      { code: 'identity-id-differs' }
     );
   });
   await t.test('non-exact base URL', async () => {
     await assert.rejects(
       manager.stageDatasetSelection('invalid-base', 'dataset'),
-      /exact dataset base URL/i
+      { code: 'source-no-base-url' }
     );
   });
 
@@ -282,7 +287,7 @@ test('stale and failed staged commits preserve the exact prior selection', async
     await selectDataset(manager, 'alpha', 'newer');
     assert.throws(
       () => manager.commitDatasetSelection(stale),
-      /superseded/i
+      { code: 'selection-superseded' }
     );
     assert.equal(manager.getCurrentSourceType(), 'alpha');
     assert.equal(manager.getCurrentDatasetId(), 'newer');
@@ -427,9 +432,10 @@ test('unpublished manager commit can roll back after runtime publication failure
   assert.equal(manager.getCurrentDatasetId(), 'prior');
   assert.equal(manager.getSource('remote'), displaced);
   assert.equal(prior.deactivations.length, 0);
+  assert.equal(candidate.deactivations.length, 1, 'what the candidate opened is given back');
   assert.equal(displaced.disconnections.length, 0);
   assert.throws(
     () => manager.publishDatasetSelection(publication),
-    /unpublished manager commit/i
+    { code: 'selection-publication-commit' }
   );
 });

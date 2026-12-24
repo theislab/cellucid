@@ -32,16 +32,29 @@ export function panelLetter(index) {
   return letters;
 }
 
+/** The representation a panel shows and its dimension ("PCA 1,2 2D"), as the screen's pane label names it. */
+function shownRepresentation(view) {
+  const scientific = view?.scientificState;
+  return scientific?.embedding === undefined ? null : `${scientific.embedding.name} ${scientific.dimensionLevel}D`;
+}
+
 /**
  * A panel's title in a multi-panel figure: its letter and its view's name
- * (`view.rename`), else its label ("B. Day 7"). The grid composition
- * (`layout.js`) measures it and both renderers draw it, so a column is as
- * wide as its titles and no title is cut off.
+ * (`view.rename`), else its label ("B. Day 7"). When the panels show
+ * different representations, each title names its own first ("C. PCA 1,2
+ * 2D · Pyy"), as the screen's pane labels do; panels of one representation
+ * leave it to the axes' titles. The grid composition (`layout.js`) measures
+ * it and both renderers draw it, so a column is as wide as its titles and no
+ * title is cut off.
  *
- * @param {{ id?: string, name?: string|null, label?: string }|null|undefined} view
+ * @param {{ id?: string, name?: string|null, label?: string, scientificState?: { dimensionLevel: number, embedding: { name: string } } }|null|undefined} view
  * @param {number} index
+ * @param {ReadonlyArray<{ scientificState?: { dimensionLevel: number, embedding: { name: string } } }>} views - every panel of the figure
  * @returns {string}
  */
-export function panelTitle(view, index) {
-  return `${panelLetter(index)}. ${String(view?.name ?? (view?.label || String(view?.id || 'live')))}`;
+export function panelTitle(view, index, views) {
+  const own = String(view?.name ?? (view?.label || String(view?.id || 'live')));
+  const shown = shownRepresentation(view);
+  const differ = shown !== null && views.some(other => shownRepresentation(other) !== shown);
+  return `${panelLetter(index)}. ${differ ? `${shown} · ${own}` : own}`;
 }

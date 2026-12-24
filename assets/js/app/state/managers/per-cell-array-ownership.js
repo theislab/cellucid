@@ -29,6 +29,7 @@ import {
   NEUTRAL_INK_COLORING,
   requireInkColoring,
 } from '../../../rendering/ink/ink-coloring.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /** Colors arrays handed to a snapshot view; never written again. */
 const SNAPSHOT_PUBLISHED_COLORS = new WeakSet();
@@ -66,6 +67,50 @@ export function recordInkColoring(colors, coloring) {
 }
 
 /**
+ * What each colors array a category field colored holds: the field's codes,
+ * the RGBA word of each code, and the array's write count then
+ * (`recordCategoryColors`). `published`: the viewer has been given them since.
+ */
+const CATEGORY_COLORS = new WeakMap();
+
+/**
+ * Record that `colors` holds, for every cell, the word of `words` its code
+ * names.
+ *
+ * @param {Uint8Array} colors
+ * @param {ArrayBufferView} codes - never written in place once a field holds them
+ * @param {Uint32Array} words - one a category, then the missing value's
+ */
+export function recordCategoryColors(colors, codes, words) {
+  CATEGORY_COLORS.set(colors, { codes, words, writes: colorArrayWrites(colors), published: false });
+}
+
+/** Record that a view's viewer was given `colors` as they are now. */
+export function recordColorsPublished(colors) {
+  const held = CATEGORY_COLORS.get(colors);
+  if (held !== undefined && held.writes === colorArrayWrites(colors)) held.published = true;
+}
+
+/**
+ * Whether `colors` already holds exactly what writing `words` by `codes`
+ * would write, and the viewer was given them: neither has to happen again.
+ *
+ * @param {Uint8Array} colors
+ * @param {ArrayBufferView} codes
+ * @param {Uint32Array} words
+ * @returns {boolean}
+ */
+export function holdsPublishedCategoryColors(colors, codes, words) {
+  const held = CATEGORY_COLORS.get(colors);
+  return held !== undefined
+    && held.published
+    && held.writes === colorArrayWrites(colors)
+    && held.codes === codes
+    && held.words.length === words.length
+    && held.words.every((word, index) => word === words[index]);
+}
+
+/**
  * What coloured `colors`: none when every cell holds the neutral gray, the
  * record of its writer otherwise; an array no writer recorded (colors given
  * whole, as a session's view) mixes its colours.
@@ -97,6 +142,16 @@ export function publishInkColoring(viewer, viewId, colors) {
  */
 export function transparencyArrayWrites(transparency) {
   return TRANSPARENCY_WRITES.get(transparency) ?? 0;
+}
+
+/**
+ * Record on `state` the transparency array (and its write count) whose bytes
+ * the viewer now holds for `viewId`, or forget it (`null`).
+ */
+export function recordViewerTransparency(state, viewId, transparency) {
+  state._viewerTransparency ??= new Map();
+  if (transparency === null) state._viewerTransparency.delete(viewId);
+  else state._viewerTransparency.set(viewId, { transparency, writes: transparencyArrayWrites(transparency) });
 }
 
 /**
@@ -302,7 +357,7 @@ export function requireBinaryCellVisibilityMask(mask) {
   if (PROVEN_BINARY_MASKS.has(mask)) return mask;
   const index = firstNonBinaryByte(mask);
   if (index >= 0) {
-    throw new TypeError(`Cell visibility mask entry ${index} must be exactly 0 or 1.`);
+    throw new ContractError('visibility-mask-value', `Cell visibility mask entry ${index} must be exactly 0 or 1.`);
   }
   PROVEN_BINARY_MASKS.add(mask);
   return mask;

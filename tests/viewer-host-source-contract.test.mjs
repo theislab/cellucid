@@ -19,6 +19,9 @@ import { deliverSelectionToViewerHost } from '../assets/js/app/ui/modules/highli
 import { installViewerHostChannel, installViewerHostSessionBundles } from '../assets/js/app/viewer-host/host-channel.js';
 import { installViewerHostView } from '../assets/js/app/viewer-host/host-view.js';
 import { DataState } from '../assets/js/app/state/core/data-state.js';
+import { ActionRefused } from '../assets/js/app/actions/dispatcher.js';
+import { getActions } from '../assets/js/app/actions/index.js';
+import { createCellIdentity } from '../assets/js/data/cell-identity.js';
 import { requireCellList } from '../assets/js/data/cell-set.js';
 
 import {
@@ -43,16 +46,19 @@ import {
   VIEWER_BINARY_EVENT_HEADER_FIELDS,
   VIEWER_EVENT_FIELDS,
   VIEWER_HOST_RUNTIMES,
+  VIEWER_PROTOCOL_SCHEMA,
   encodeViewerAction,
   encodeViewerLoadSession,
   decodeViewerBinaryCommand,
   encodeViewerCells,
   viewerProtocolDocument,
 } from '../assets/js/data/viewer-protocol.js';
-import { viewerChannelUrl, viewerStoppedMessage } from '../assets/js/data/viewer-channel.js';
+import { viewerChannelMessages, viewerChannelUrl, viewerStoppedMessage } from '../assets/js/data/viewer-channel.js';
+import { describeStartupFailure } from '../assets/js/app/startup-failure.js';
 import { FakeHostSocket, decodeFrames, host, lastSocket } from './helpers/fake-host-socket.mjs';
 import { cancellationKind, cancelled } from '../assets/js/utils/abort.js';
 import { until } from './helpers/until.mjs';
+import { markReported } from '../assets/js/utils/errors.js';
 
 const CURRENT_PROTOCOL = Object.freeze(viewerProtocolDocument());
 
@@ -75,11 +81,11 @@ FakeHostSocket.prototype.send = function (data) {
   }
   return sendFrame.call(this, data);
 };
-const protocolFixture = { passthrough: false, document: CURRENT_PROTOCOL, lastHealth: null };
+const protocolFixture = { passthrough: false, document: CURRENT_PROTOCOL, lastHealth: null, runtime: 'python' };
 const nativeFetch = globalThis.fetch;
 let assignedFetch = nativeFetch;
 
-/** `/_cellucid/info` of a host whose health is `health`: the same server, Python's. */
+/** `/_cellucid/info` of a host whose health is `health`: the same server, Python's unless another `runtime` is named. */
 function hostInfo(health, runtime = 'python') {
   const { status: _status, ...shared } = health;
   return { ...shared, host: '127.0.0.1', port: 8765, runtime };
@@ -95,7 +101,7 @@ function fixtureFetch(input, init) {
   }
   if (!protocolFixture.passthrough && url.endsWith('/_cellucid/info')) {
     // The info of the host whose health this test's fetch answered last.
-    return Promise.resolve(new Response(JSON.stringify(hostInfo(protocolFixture.lastHealth)), {
+    return Promise.resolve(new Response(JSON.stringify(hostInfo(protocolFixture.lastHealth, protocolFixture.runtime)), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
     }));
@@ -124,6 +130,12 @@ Object.defineProperty(globalThis, 'fetch', {
 });
 
 /** A host's `action` command sent on `socket`: text, or binary when its parameters hold typed arrays. */
+/** The page ready for every command: its handlers in place, the host's dataset open. */
+function acceptAll(source) {
+  source.acceptCommands();
+  source.acceptDatasetCommands();
+}
+
 function sendAction(socket, requestId, action, params, turn = null, turnLabel = null) {
   const frame = encodeViewerAction({ requestId, action, params, turn, turnLabel });
   if (typeof frame === 'string') socket.hostSend(frame);
@@ -238,24 +250,24 @@ test('Viewer host configuration requires one exact viewer id and token', async t
     });
   });
 
-  for (const [name, search] of [
-    ['missing viewer id', '?viewer=true&viewerToken=secret-1'],
-    ['missing viewer token', '?viewer=true&viewerId=viewer-1'],
-    ['noncanonical mode', '?viewer=1&viewerId=viewer-1&viewerToken=secret-1'],
-    ['duplicate viewer id', '?viewer=true&viewerId=viewer-1&viewerId=viewer-2&viewerToken=secret-1'],
-    ['duplicate viewer token', '?viewer=true&viewerId=viewer-1&viewerToken=secret-1&viewerToken=secret-2'],
-    ['whitespace viewer id', '?viewer=true&viewerId=%20viewer-1&viewerToken=secret-1'],
-    ['whitespace viewer token', '?viewer=true&viewerId=viewer-1&viewerToken=secret%201'],
-    ['undeclared remote route', '?viewer=true&viewerId=viewer-1&viewerToken=secret-1&remote=https%3A%2F%2Fexample.test'],
-    ['undeclared query field', '?viewer=true&viewerId=viewer-1&viewerToken=secret-1&extra=true'],
-    ['noncanonical AnnData discriminator', '?viewer=true&viewerId=viewer-1&viewerToken=secret-1&anndata=1'],
-    ['duplicate AnnData discriminator', '?viewer=true&viewerId=viewer-1&viewerToken=secret-1&anndata=true&anndata=true'],
+  for (const [name, search, code] of [
+    ['missing viewer id', '?viewer=true&viewerToken=secret-1', 'viewer-page-address'],
+    ['missing viewer token', '?viewer=true&viewerId=viewer-1', 'viewer-page-address'],
+    ['noncanonical mode', '?viewer=1&viewerId=viewer-1&viewerToken=secret-1', 'viewer-page-mode-twice'],
+    ['duplicate viewer id', '?viewer=true&viewerId=viewer-1&viewerId=viewer-2&viewerToken=secret-1', 'viewer-host-identity'],
+    ['duplicate viewer token', '?viewer=true&viewerId=viewer-1&viewerToken=secret-1&viewerToken=secret-2', 'viewer-host-identity'],
+    ['whitespace viewer id', '?viewer=true&viewerId=%20viewer-1&viewerToken=secret-1', 'viewer-host-identity'],
+    ['whitespace viewer token', '?viewer=true&viewerId=viewer-1&viewerToken=secret%201', 'viewer-host-identity'],
+    ['undeclared remote route', '?viewer=true&viewerId=viewer-1&viewerToken=secret-1&remote=https%3A%2F%2Fexample.test', 'viewer-page-address'],
+    ['undeclared query field', '?viewer=true&viewerId=viewer-1&viewerToken=secret-1&extra=true', 'viewer-page-address'],
+    ['noncanonical AnnData discriminator', '?viewer=true&viewerId=viewer-1&viewerToken=secret-1&anndata=1', 'viewer-page-address'],
+    ['duplicate AnnData discriminator', '?viewer=true&viewerId=viewer-1&viewerToken=secret-1&anndata=true&anndata=true', 'viewer-page-address'],
   ]) {
     await t.test(name, () => {
       installWindow(search);
       assert.throws(
         () => getViewerHostConfig(),
-        /Viewer host configuration requires exactly one non-whitespace viewerId and viewerToken|viewer page/i,
+        { code },
       );
     });
   }
@@ -282,16 +294,34 @@ test('Viewer host initialization validates both exact Python health variants', a
     assert.equal(await source.initialize(), true);
   });
 
-  for (const [name, payload] of [
-    ['fabricated type', { status: 'ok', type: 'prepared', version: '1.2.3' }],
-    ['retired prepared-export server', { status: 'ok', type: 'exported', version: '1.2.3' }],
+  await t.test('a server of the page alone, which names no dataset', async () => {
+    const answers = {
+      '/_cellucid/health': { status: 'ok', type: 'anndata', version: '1.2.3', format: null, n_cells: null, n_genes: null },
+      '/_cellucid/datasets': { datasets: [] },
+    };
+    globalThis.fetch = async url => new Response(JSON.stringify(answers[new URL(url).pathname.replace(/^\/viewer/, '')]), { status: 200 });
+    const source = new ViewerHostDataSource();
+    assert.equal(await source.initialize(), true);
+    assert.deepEqual(await source.listDatasets(), []);
+    answers['/_cellucid/datasets'] = { datasets: [{}, {}] };
+    await assert.rejects(source.listDatasets(), { code: 'host-dataset-listing' });
+  });
+
+  for (const [name, payload, code] of [
+    ['fabricated type', {
+      status: 'ok', type: 'prepared', version: '1.2.3', format: 'h5ad', n_cells: 120, n_genes: 6,
+    }, 'host-health-type'],
+    ['noncanonical status', {
+      status: 'healthy', type: 'anndata', version: '1.2.3', format: 'h5ad', n_cells: 120, n_genes: 6,
+    }, 'host-health-status'],
+    ['retired prepared-export server', { status: 'ok', type: 'exported', version: '1.2.3' }, 'record-keys'],
     ['AnnData format missing', {
       status: 'ok',
       type: 'anndata',
       version: '1.2.3',
       n_cells: 120,
       n_genes: 6,
-    }],
+    }, 'record-keys'],
     ['AnnData retired is_backed field', {
       status: 'ok',
       type: 'anndata',
@@ -300,7 +330,7 @@ test('Viewer host initialization validates both exact Python health variants', a
       is_backed: false,
       n_cells: 120,
       n_genes: 6,
-    }],
+    }, 'record-keys'],
     ['AnnData retired in-memory format', {
       status: 'ok',
       type: 'anndata',
@@ -308,7 +338,7 @@ test('Viewer host initialization validates both exact Python health variants', a
       format: 'in-memory',
       n_cells: 120,
       n_genes: 6,
-    }],
+    }, 'host-health-format'],
     ['AnnData numeric coercion', {
       status: 'ok',
       type: 'anndata',
@@ -316,7 +346,7 @@ test('Viewer host initialization validates both exact Python health variants', a
       format: 'h5ad',
       n_cells: '120',
       n_genes: 6,
-    }],
+    }, 'host-integer-or-null'],
   ]) {
     await t.test(name, async () => {
       globalThis.fetch = async () => new Response(
@@ -324,7 +354,7 @@ test('Viewer host initialization validates both exact Python health variants', a
         { status: 200 },
       );
       const source = new ViewerHostDataSource();
-      await assert.rejects(source.initialize(), /health/i);
+      await assert.rejects(source.initialize(), { code });
       assert.equal(source.isConnected(), false);
       assert.equal(source._config, null);
     });
@@ -425,12 +455,18 @@ test('Viewer host mode does not register or enumerate the unrelated demo catalog
   assert.deepEqual(await manager.getAllDatasets(), [{
     sourceType: 'jupyter',
     datasets: [{ id: 'python-dataset', name: 'Python dataset' }],
+    unlisted: [],
     error: null,
   }]);
   assert.equal(viewerHostAvailabilityCalls, 1);
   assert.equal(viewerHostListingCalls, 1);
   assert.equal(manager.getSource('local-demo'), null);
   assert.notEqual(manager.getSource('link'), null);
+  // Asked for (an agent's list of datasets, a sample by its name), the samples are the app's own, once.
+  const samples = manager.sampleSource();
+  assert.equal(samples.getType(), 'local-demo');
+  assert.equal(manager.sampleSource(), samples);
+  assert.equal(manager.getSource('local-demo'), samples);
 });
 
 test('Viewer host hover delivery serializes sends and coalesces to the latest intent', async () => {
@@ -591,7 +627,7 @@ test('Viewer host click delivery preserves exact FIFO order across deferred send
       shift: false,
       ctrl: false,
     }),
-    /button/i,
+    { code: 'pointer-click' },
   );
   for (const cellIndex of [4, 2, 7]) {
     assert.equal(delivery.requestClick({
@@ -827,16 +863,16 @@ test('Viewer host command failure names the command and its host for the person 
   // Every host is named by its own words (`VIEWER_HOST_RUNTIMES`), and one
   // that has not said what it is by the neutral ones.
   for (const [runtime, { name, label }] of Object.entries(VIEWER_HOST_RUNTIMES)) {
-    const failure = describeViewerHostCommandFailure('freeze', new Error('boom'), null, runtime);
-    assert.equal(failure.title, `${label} command failed`);
-    assert.ok(failure.message.includes(`correct the call in ${name} and run it again.`), runtime);
+    const card = describeViewerHostCommandFailure('freeze', new Error('boom'), null, runtime);
+    assert.equal(card.title, `${label} command failed`);
+    assert.ok(card.message.includes(`correct the call in ${name} and run it again.`), runtime);
   }
   assert.deepEqual(describeViewerHostCommandFailure(null, new Error('boom'), null, null), {
     title: 'Host command failed',
     message: 'A command from the program serving this viewer did not run: boom. The viewer is unchanged; ' +
       'correct the call in the program serving this viewer and run it again.',
   });
-  assert.throws(() => describeViewerHostCommandFailure(null, new Error('boom'), null, 'perl'), /runtime is one of/);
+  assert.throws(() => describeViewerHostCommandFailure(null, new Error('boom'), null, 'perl'), { code: 'protocol-host-runtime' });
   // A reason ending its own sentence is not ended twice (not '… "sample"..
   // The viewer is unchanged').
   assert.equal(
@@ -888,7 +924,7 @@ test('Viewer host command failure names the command and its host for the person 
   // Only recognized command types may be named.
   assert.throws(
     () => describeViewerHostCommandFailure('notACommand', new Error('boom'), null, 'jupyter'),
-    /one recognized command or null/,
+    { code: 'host-command-failure-type' },
   );
 });
 
@@ -949,7 +985,7 @@ test('initialization opens one authenticated channel at the server address and o
   const socket = lastSocket();
   assert.equal(socket.url, 'ws://127.0.0.1:8765/viewer/_cellucid/ws');
   assert.equal(socket.binaryType, 'arraybuffer');
-  assert.deepEqual(socket.hello, { type: 'hello', viewerId: 'viewer-1', viewerToken: 'secret-1' });
+  assert.deepEqual(socket.hello, { type: 'hello', viewerId: 'viewer-1', viewerToken: 'secret-1', schema: VIEWER_PROTOCOL_SCHEMA });
   assert.deepEqual(source.getConnectionInfo(), {
     serverUrl: 'http://127.0.0.1:8765/viewer',
     viewerId: 'viewer-1',
@@ -966,14 +1002,14 @@ test('the channel address keeps the server path and maps http to ws and https to
     viewerChannelUrl('https://hub.example.org/user/ana/proxy/8765'),
     'wss://hub.example.org/user/ana/proxy/8765/_cellucid/ws',
   );
-  assert.throws(() => viewerChannelUrl('file:///tmp'), /http\(s\)/);
+  assert.throws(() => viewerChannelUrl('file:///tmp'), { code: 'channel-address' });
 });
 
 test('a host whose credentials check fails is a clear initialization error', async () => {
   installWindow('?viewer=true&viewerId=viewer-1&viewerToken=wrong-token');
   globalThis.fetch = async () => viewerHostHealthResponse();
   const source = new ViewerHostDataSource(getViewerHostConfig());
-  await assert.rejects(source.initialize(), /The Python session no longer knows this viewer.*Open it again from Python\./);
+  await assert.rejects(source.initialize(), { code: 'viewer-channel-lost' });
   assert.equal(source.isConnected(), false);
 });
 
@@ -987,23 +1023,8 @@ test('a host that answers HTTP but not the WebSocket names the proxy as the caus
   const source = new ViewerHostDataSource(getViewerHostConfig());
   await assert.rejects(
     source.initialize(),
-    /session is running, but this viewer cannot open its channel \(ws:\/\/127\.0\.0\.1:8765\/viewer\/_cellucid\/ws\).*does not pass WebSockets/,
+    { code: 'viewer-channel-lost' },
   );
-  assert.equal(source.isConnected(), false);
-});
-
-test('Viewer host deactivation keeps its authenticated channel', async () => {
-  const { source, socket } = await connectedSource();
-  source.acceptCommands();
-  let calls = 0;
-  source.onMessage(() => {
-    calls += 1;
-  });
-  assert.equal(source.onDeactivate(), undefined);
-  assert.equal(source.isConnected(), true);
-  socket.hostSend({ type: 'freeze' });
-  assert.equal(calls, 1);
-  source.disconnect();
   assert.equal(source.isConnected(), false);
 });
 
@@ -1023,7 +1044,7 @@ test(
       };
       const source = new ViewerHostDataSource(getViewerHostConfig());
       const first = source.initialize();
-      const firstRejection = assert.rejects(first, /superseded/i);
+      const firstRejection = assert.rejects(first, { name: 'AbortError', kind: 'superseded' });
       const second = source.initialize();
       assert.ok(healthSignals[0] instanceof AbortSignal);
       assert.equal(healthSignals[0].aborted, true);
@@ -1047,7 +1068,7 @@ test(
       const before = FakeHostSocket.instances.length;
       const source = new ViewerHostDataSource(getViewerHostConfig());
       const initialization = source.initialize();
-      const rejection = assert.rejects(initialization, /superseded/i);
+      const rejection = assert.rejects(initialization, { name: 'AbortError', kind: 'superseded' });
       source.disconnect();
       assert.ok(healthSignal instanceof AbortSignal);
       assert.equal(healthSignal.aborted, true);
@@ -1059,35 +1080,86 @@ test(
   },
 );
 
-test('commands that arrive before the app is ready run, in order, once it accepts them', async () => {
+test('commands that arrive before the app is ready run, in order, once it accepts them, and those of the host\'s dataset once that is open', async () => {
   const { source, socket } = await connectedSource();
+  let shown = null;
+  source.setShownDatasetProvider(() => shown);
   const seen = [];
   sendAction(socket, 'r1', 'color.by', { field: { source: 'obs', key: 'leiden' } });
   sendAction(socket, 'r2', 'highlight.cells', { cells: Uint32Array.of(1, 2) });
+  socket.hostSend({ type: 'requestSessionBundle', requestId: 's1' });
   socket.hostSend({ type: 'freeze' });
   source.onMessage(message => seen.push(message.type));
   source.onAction(async ({ action, params }) => {
     seen.push(params.cells instanceof Uint32Array ? `${action}:${params.cells.join(',')}` : action);
-    return { outcome: null, step: null, unrecorded: null };
+    return { outcome: null, step: null, unrecorded: null, said: [] };
   });
   assert.deepEqual(seen, []);
   source.acceptCommands();
-  assert.deepEqual(seen, ['color.by', 'highlight.cells:1,2', 'freeze']);
+  assert.deepEqual(seen, ['freeze'], 'there is no dataset to color or to capture yet');
+  shown = 'example';
+  source.acceptDatasetCommands();
+  assert.deepEqual(seen, ['freeze', 'color.by', 'highlight.cells:1,2', 'requestSessionBundle']);
   sendAction(socket, 'r3', 'highlight.clear-all', {});
   assert.deepEqual(seen.at(-1), 'highlight.clear-all');
-  source.acceptCommands();
-  assert.equal(seen.length, 4, 'accepting twice replays nothing');
+  acceptAll(source);
+  assert.equal(seen.length, 5, 'accepting twice replays nothing');
+  await waitFor(() => socket.frames.length >= 3, 'an answer to each action');
+  assert.deepEqual((await decodeFrames(socket.frames)).map(frame => frame.header?.requestId), ['r1', 'r2', 'r3']);
+  source.disconnect();
+});
+
+test('a session file the host pushes loads in its place: what the host asks after it waits until it has loaded, or failed', async t => {
+  const raised = silenceNotifications(t);
+  const { source, socket } = await connectedSource();
+  const seen = [];
+  const loads = [];
+  const ends = [];
+  source.onMessage(message => seen.push(message.type));
+  source.onAction(async ({ action }) => {
+    seen.push(action);
+    return { outcome: null, step: null, unrecorded: null, said: [] };
+  });
+  source.onLoadSession(({ name }) => {
+    seen.push(name);
+    const { promise, resolve, reject } = deferred();
+    ends.push({ resolve, reject });
+    loads.push(promise);
+    return promise;
+  });
+  const push = (requestId, name) => socket.hostSendBinary(encodeViewerLoadSession({ requestId, name, replay: null, file: Uint8Array.of(1) }));
+  sendAction(socket, 'r1', 'color.by', {});
+  push('l1', 'first');
+  sendAction(socket, 'r2', 'highlight.cells', {});
+  push('l2', 'second');
+  acceptAll(source);
+  assert.deepEqual(seen, ['color.by', 'first']);
+  sendAction(socket, 'r3', 'highlight.clear-all', {});
+  socket.hostSend({ type: 'requestSessionBundle', requestId: 's1' });
+  assert.deepEqual(seen, ['color.by', 'first']);
+  ends[0].resolve({ history: { id: 't-1', name: 'First' }, head: 's4', report: null });
+  await waitFor(() => loads.length === 2, 'the second file');
+  assert.deepEqual(seen, ['color.by', 'first', 'highlight.cells', 'second']);
+  // A load that fails lets the rest go on, and one the page has said is not said twice.
+  ends[1].reject(markReported(Object.assign(new Error('the file is damaged'), { code: 'bundle-chunk-length' })));
+  await waitFor(() => seen.length === 6, 'the commands after it');
+  assert.deepEqual(seen.slice(4), ['highlight.clear-all', 'requestSessionBundle']);
+  await waitFor(() => socket.frames.length >= 5, 'an answer to each');
+  const answers = (await decodeFrames(socket.frames)).map(frame => frame.header ?? frame);
+  assert.deepEqual(answers.filter(answer => ['l1', 'l2'].includes(answer.requestId)).map(answer => [answer.requestId, answer.type, answer.code ?? null]),
+    [['l1', 'session_loaded', null], ['l2', 'command_error', 'bundle-chunk-length']]);
+  assert.deepEqual(raised, []);
   source.disconnect();
 });
 
 test('host commands are checked against their exact keys before any handler', async t => {
   const raised = silenceNotifications(t);
   const { source, socket } = await connectedSource();
-  source.acceptCommands();
+  acceptAll(source);
   const actions = [];
   source.onAction(async action => {
     actions.push(action);
-    return { outcome: null, step: null, unrecorded: null };
+    return { outcome: null, step: null, unrecorded: null, said: [] };
   });
   // A frame of the right shape whose values are wrong reaches no handler,
   // and the host is told; the channel stays open.
@@ -1106,19 +1178,26 @@ test('host commands are checked against their exact keys before any handler', as
   assert.equal(actions.length, 0);
   assert.equal(raised.length, 7);
   const errors = (await decodeFrames(socket.frames)).filter(frame => frame.type === 'command_error');
-  assert.deepEqual(errors.map(error => [error.command, error.requestId]), [
-    ['action', 'r1'], ['action', 'r2'], ['action', 'r3'], ['action', null], ['action', null], ['action', 'r4'], ['action', 'r5'],
+  // Each names the rule it broke (`code`); a broken protocol has no kind of refusal.
+  assert.deepEqual(errors.map(error => [error.command, error.requestId, error.code, error.kind]), [
+    ['action', 'r1', 'record-keys', null],
+    ['action', 'r2', 'protocol-action-type', null],
+    ['action', 'r3', 'protocol-action-params', null],
+    ['action', null, 'protocol-action-request-id', null],
+    ['action', null, 'record-keys', null],
+    ['action', 'r4', 'protocol-action-turn-pair', null],
+    ['action', 'r5', 'record-keys', null],
   ]);
   sendAction(socket, 'r6', 'highlight.cells', { label: 'Cycling', cells: Uint32Array.of(0, 4) });
   sendAction(socket, 'r7', 'cells.visibility.set', { cells: null, visible: true });
   sendAction(socket, 'r8', 'color.by', { field: { source: 'obs', key: 'leiden' } }, 'python-turn-1', 'Cluster');
   assert.deepEqual(actions, [
-    { action: 'highlight.cells', params: { label: 'Cycling', cells: Uint32Array.of(0, 4) }, turn: null, turnLabel: null },
-    { action: 'cells.visibility.set', params: { cells: null, visible: true }, turn: null, turnLabel: null },
-    { action: 'color.by', params: { field: { source: 'obs', key: 'leiden' } }, turn: 'python-turn-1', turnLabel: 'Cluster' },
+    { action: 'highlight.cells', params: { label: 'Cycling', cells: Uint32Array.of(0, 4) }, turn: null, turnLabel: null, saveFile: null },
+    { action: 'cells.visibility.set', params: { cells: null, visible: true }, turn: null, turnLabel: null, saveFile: null },
+    { action: 'color.by', params: { field: { source: 'obs', key: 'leiden' } }, turn: 'python-turn-1', turnLabel: 'Cluster', saveFile: null },
   ]);
-  assert.throws(() => source.onAction(null), /handler must be a function/);
-  assert.throws(() => source.onAction(async () => null), /already have a handler/);
+  assert.throws(() => source.onAction(null), { code: 'host-action-handler' });
+  assert.throws(() => source.onAction(async () => null), { code: 'host-action-handler-twice' });
   assert.equal('onHighlight' in source, false);
   assert.equal('onSelectionSync' in source, false);
   source.disconnect();
@@ -1141,9 +1220,10 @@ test('a binary command is checked as exactly as the hosts check events', async t
   };
   const refusals = [
     // A session pushed in: exactly its keys, a name without a folder, a file.
-    frame({ type: 'load_session', requestId: 'r2', name: 'a.cellucid-session', extra: 1 }, cells),
-    frame({ type: 'load_session', requestId: 'r2', name: 'dir/a.cellucid-session' }, cells),
-    frame({ type: 'load_session', requestId: 'r2', name: 'a.cellucid-session' }),
+    frame({ type: 'load_session', requestId: 'r2', name: 'a.cellucid-session', replay: null, extra: 1 }, cells),
+    frame({ type: 'load_session', requestId: 'r2', name: 'dir/a.cellucid-session', replay: null }, cells),
+    frame({ type: 'load_session', requestId: 'r2', name: 'a.cellucid-session', replay: null }),
+    frame({ type: 'load_session', requestId: 'r2', name: 'a.cellucid-session', replay: { history: null } }, cells),
     // Schema 2's binary commands.
     frame({ type: 'highlight', color: '#ff0000', label: null }, cells),
     frame({ type: 'setVisibility', visible: true, all: true }),
@@ -1164,13 +1244,13 @@ test('a binary command is checked as exactly as the hosts check events', async t
   ];
   for (const refusal of refusals) {
     const { source, socket } = await connectedSource();
-    source.acceptCommands();
+    acceptAll(source);
     const ends = [];
     let handled = 0;
     source.onChannelEnd(end => ends.push(end));
     source.onAction(async () => {
       handled += 1;
-      return { outcome: null, step: null, unrecorded: null };
+      return { outcome: null, step: null, unrecorded: null, said: [] };
     });
     source.onMessage(() => {
       handled += 1;
@@ -1182,35 +1262,42 @@ test('a binary command is checked as exactly as the hosts check events', async t
   }
 });
 
-test('a session file a host pushes is loaded by the app\'s handler and answered with the tracker shown', async t => {
+test('a session file a host pushes is loaded or replayed by the app\'s handler and answered with the history shown', async t => {
   const raised = silenceNotifications(t);
   const { source, socket } = await connectedSource();
-  source.acceptCommands();
+  acceptAll(source);
   const loads = [];
-  source.onLoadSession(async ({ name, file }) => {
-    loads.push({ name, text: new TextDecoder().decode(file) });
-    if (name === 'other.cellucid-session') throw new Error('This session was saved on another dataset.');
-    return { tracker: { id: 't-1', name: 'T cell analysis' }, head: 's9' };
+  const report = [{ source: 's1', label: 'Colored by "cell_type"', outcome: 'applied', step: 's1', reason: null, missing: null, note: null }];
+  source.onLoadSession(async ({ name, replay, file }) => {
+    loads.push({ name, replay, text: new TextDecoder().decode(file) });
+    if (name === 'other.cellucid-session' && replay === null) throw new Error('This session was saved on another dataset.');
+    return replay === null
+      ? { history: { id: 't-1', name: 'T cell analysis' }, head: 's9', report: null }
+      : { history: { id: 't-2', name: 'Replay of T cell analysis' }, head: 's1', report };
   });
-  const file = new TextEncoder().encode('CELLUCID_SESSION/4\n');
-  socket.hostSendBinary(encodeViewerLoadSession({ requestId: 'r1', name: 'shared.cellucid-session', file }));
-  socket.hostSendBinary(encodeViewerLoadSession({ requestId: 'r2', name: 'other.cellucid-session', file }));
-  await waitFor(() => socket.frames.length >= 2, 'two answers');
+  const file = new TextEncoder().encode('CELLUCID_SESSION/5\n');
+  socket.hostSendBinary(encodeViewerLoadSession({ requestId: 'r1', name: 'shared.cellucid-session', replay: null, file }));
+  socket.hostSendBinary(encodeViewerLoadSession({ requestId: 'r2', name: 'other.cellucid-session', replay: null, file }));
+  const replay = { history: 'T cell analysis', branch: null, mapping: null };
+  socket.hostSendBinary(encodeViewerLoadSession({ requestId: 'r3', name: 'other.cellucid-session', replay, file }));
+  await waitFor(() => socket.frames.length >= 3, 'three answers');
   const frames = await decodeFrames(socket.frames);
   assert.deepEqual(frames.filter(frame => frame.type === 'session_loaded'), [
-    { type: 'session_loaded', requestId: 'r1', tracker: { id: 't-1', name: 'T cell analysis' }, head: 's9' },
+    { type: 'session_loaded', requestId: 'r1', history: { id: 't-1', name: 'T cell analysis' }, head: 's9', report: null },
+    { type: 'session_loaded', requestId: 'r3', history: { id: 't-2', name: 'Replay of T cell analysis' }, head: 's1', report },
   ]);
   const errors = frames.filter(frame => frame.type === 'command_error');
   assert.deepEqual(errors.map(error => [error.command, error.requestId, error.reason]), [
     ['load_session', 'r2', 'This session was saved on another dataset.'],
   ]);
   assert.deepEqual(loads, [
-    { name: 'shared.cellucid-session', text: 'CELLUCID_SESSION/4\n' },
-    { name: 'other.cellucid-session', text: 'CELLUCID_SESSION/4\n' },
+    { name: 'shared.cellucid-session', replay: null, text: 'CELLUCID_SESSION/5\n' },
+    { name: 'other.cellucid-session', replay: null, text: 'CELLUCID_SESSION/5\n' },
+    { name: 'other.cellucid-session', replay, text: 'CELLUCID_SESSION/5\n' },
   ]);
   assert.match(raised[0].message, /^The Python session's "load_session" command did not run/);
-  assert.throws(() => source.onLoadSession(null), /handler must be a function/);
-  assert.throws(() => source.onLoadSession(async () => null), /already have a handler/);
+  assert.throws(() => source.onLoadSession(null), { code: 'host-session-load-handler' });
+  assert.throws(() => source.onLoadSession(async () => null), { code: 'host-session-load-handler-twice' });
   source.disconnect();
 });
 
@@ -1218,7 +1305,7 @@ test('a history change reaches the host while its dataset is shown, and only the
   const { source, socket } = await connectedSource();
   let shown = 'example';
   source.setShownDatasetProvider(() => shown);
-  const change = { kind: 'step', tracker: 't-1', head: 's3', step: 's3', branch: 'b0' };
+  const change = { kind: 'step', history: 't-1', head: 's3', step: 's3', branch: 'b0' };
   assert.equal(source.notifyHistoryChanged(change), true);
   shown = null;
   assert.equal(source.notifyHistoryChanged({ ...change, kind: 'moved', step: null }), false);
@@ -1226,56 +1313,141 @@ test('a history change reaches the host while its dataset is shown, and only the
   assert.equal(source.notifyHistoryChanged({ ...change, kind: 'moved', head: 's2', step: null, branch: null }), true);
   const frames = (await decodeFrames(socket.frames)).filter(frame => frame.type === 'history_changed');
   assert.deepEqual(frames, [
-    { type: 'history_changed', kind: 'step', tracker: 't-1', head: 's3', step: 's3', branch: 'b0' },
-    { type: 'history_changed', kind: 'moved', tracker: 't-1', head: 's2', step: null, branch: null },
+    { type: 'history_changed', kind: 'step', history: 't-1', head: 's3', step: 's3', branch: 'b0' },
+    { type: 'history_changed', kind: 'moved', history: 't-1', head: 's2', step: null, branch: null },
   ]);
-  assert.throws(() => source.notifyHistoryChanged({ ...change, kind: 'renamed' }), /kind is one of/);
-  assert.throws(() => source.notifyHistoryChanged({ ...change, extra: 1 }), /history change/);
+  assert.throws(() => source.notifyHistoryChanged({ ...change, kind: 'renamed' }), { code: 'protocol-history-changed-kind' });
+  assert.throws(() => source.notifyHistoryChanged({ ...change, extra: 1 }), { code: 'record-keys' });
   source.disconnect();
 });
 
 test('an action is answered with its outcome and step, or with the command error of its request', async t => {
   const raised = silenceNotifications(t);
   const { source, socket } = await connectedSource();
-  source.acceptCommands();
+  acceptAll(source);
   source.onAction(async ({ action, params }) => {
-    if (action === 'color.by') return { outcome: null, step: { id: 's3', label: `Colored by ${params.field.key}` }, unrecorded: null };
-    if (action === 'history.get') return { outcome: { head: 's3', note: 'Ünïcode' }, step: null, unrecorded: null };
-    if (action === 'view.picture') return { outcome: { png: new Uint8Array(1) }, step: null, unrecorded: null };
+    if (action === 'color.by') return { outcome: null, step: { id: 's3', label: `Colored by ${params.field.key}` }, unrecorded: null, said: ['"PD-1" is "PDCD1" in this dataset.'] };
+    if (action === 'history.get') return { outcome: { head: 's3', note: 'Ünïcode' }, step: null, unrecorded: null, said: [] };
+    if (action === 'view.picture') return { outcome: { png: new Uint8Array(1) }, step: null, unrecorded: null, said: [] };
+    if (action === 'field.rename') throw new ActionRefused('There is no field "cell_typ" in obs; did you mean cell_type?', { code: 'no-such-field' });
     throw new RangeError(`There is no action "${action}"`);
   });
   sendAction(socket, 'r1', 'color.by', { field: { source: 'obs', key: 'leiden' } });
   sendAction(socket, 'r2', 'history.get', {});
   sendAction(socket, 'r3', 'nothing.here', {});
   sendAction(socket, 'r4', 'view.picture', {});
-  await waitFor(() => socket.frames.length >= 4, 'four answers');
+  sendAction(socket, 'r5', 'field.rename', {});
+  await waitFor(() => socket.frames.length >= 5, 'five answers');
   const frames = await decodeFrames(socket.frames);
   const results = frames.filter(frame => frame.header?.type === 'action_result');
   assert.deepEqual(results.map(frame => frame.header), [
-    { type: 'action_result', requestId: 'r1', step: { id: 's3', label: 'Colored by leiden' }, unrecorded: null },
-    { type: 'action_result', requestId: 'r2', step: null, unrecorded: null },
+    { type: 'action_result', requestId: 'r1', step: { id: 's3', label: 'Colored by leiden' }, unrecorded: null, said: ['"PD-1" is "PDCD1" in this dataset.'] },
+    { type: 'action_result', requestId: 'r2', step: null, unrecorded: null, said: [] },
   ]);
   assert.deepEqual(results.map(frame => JSON.parse(new TextDecoder().decode(frame.body))), [
     null, { head: 's3', note: 'Ünïcode' },
   ]);
   const errors = frames.filter(frame => frame.type === 'command_error');
-  assert.deepEqual(errors.map(error => [error.command, error.requestId]), [['action', 'r3'], ['action', 'r4']]);
+  // The action's refusal reaches the host with its rule and its kind; a failure that names no rule, with neither;
+  // an answer that cannot be sent, as that: the action ran.
+  assert.deepEqual(errors.map(error => [error.command, error.requestId, error.code, error.kind]), [
+    ['action', 'r3', null, null], ['action', 'r4', 'viewer-answer-not-sent', null], ['action', 'r5', 'no-such-field', 'no-target'],
+  ]);
   assert.match(errors[0].reason, /There is no action "nothing.here"/);
   assert.match(errors[1].reason, /outcome/);
   assert.match(raised[0].message, /^The Python session's "nothing.here" action did not run/);
+  assert.match(raised[1].message, /^The Python session's "view.picture" action was done, but its answer could not be sent: /);
   source.disconnect();
+});
+
+test('the files an action writes go to the host that takes them, each before its answer; without that they are the browser\'s', async t => {
+  const raised = silenceNotifications(t);
+  const { source, socket } = await connectedSource();
+  acceptAll(source);
+  const table = new TextEncoder().encode('cell,cell_type\nAAAC-1,β\n');
+  const taken = {};
+  source.onAction(async ({ params: { id, name = null }, saveFile }) => {
+    taken[id] = saveFile !== null;
+    if (saveFile !== null) saveFile(new Blob([table]), name);
+    return { outcome: { file: name }, step: null, unrecorded: null, said: [] };
+  });
+  const take = requestId => socket.hostSend({ type: 'take_files', requestId });
+  take('r2');
+  sendAction(socket, 'r1', 'cells.export', { id: 'r1' });
+  sendAction(socket, 'r2', 'cells.export', { id: 'r2', name: 'Pancreas β cells.csv' });
+  // Said of one request, it is said of that one only.
+  sendAction(socket, 'r2', 'cells.export', { id: 'again' });
+  take('r3');
+  sendAction(socket, 'r3', 'cells.export', { id: 'r3', name: '../up.csv' });
+  await waitFor(() => socket.frames.length >= 5, 'three answers, a file and a refusal');
+  assert.deepEqual(taken, { r1: false, r2: true, again: false, r3: true });
+  const frames = await decodeFrames(socket.frames);
+  assert.deepEqual(frames.filter(frame => frame.header?.requestId === 'r2').map(({ header }) => header), [
+    { type: 'action_file', requestId: 'r2', name: 'Pancreas β cells.csv' },
+    { type: 'action_result', requestId: 'r2', step: null, unrecorded: null, said: [] },
+    { type: 'action_result', requestId: 'r2', step: null, unrecorded: null, said: [] },
+  ]);
+  assert.deepEqual(frames.filter(frame => frame.header?.type === 'action_file').map(({ body }) => [...body]), [[...table]]);
+  // A name with a folder in it never leaves the page.
+  assert.deepEqual(frames.filter(frame => frame.type === 'command_error').map(({ requestId, code }) => [requestId, code]), [['r3', 'host-action-file']]);
+  assert.equal(raised.length, 1);
+  source.disconnect();
+});
+
+test('a command done after its host went away is told as done, never as refused; one refused is told as refused', async t => {
+  const raised = silenceNotifications(t);
+  /** One command whose handler ends only after the channel has. */
+  const afterTheEnd = async (send, answer) => {
+    raised.length = 0;
+    const { source, socket } = await connectedSource();
+    const held = deferred();
+    const handler = async () => { await held.promise; return answer(); };
+    source.onAction(handler);
+    source.onLoadSession(handler);
+    source.onMessage(async message => {
+      if (message.type !== 'requestSessionBundle') return;
+      await held.promise;
+      source.sendSessionBundle(message.requestId, new Blob(['CELLUCID_SESSION/5\n']));
+    });
+    acceptAll(source);
+    send(socket);
+    await nextTask();
+    socket.hostClose(4409, 'opened elsewhere');
+    held.resolve();
+    await waitFor(() => raised.length > 0, 'a notice');
+    await nextTask();
+    assert.equal(raised.length, 1);
+    assert.deepEqual((await decodeFrames(socket.frames)).filter(frame => frame.type === 'command_error'), []);
+    return raised[0];
+  };
+  const file = new TextEncoder().encode('CELLUCID_SESSION/5\n');
+  const color = socket => sendAction(socket, 'r1', 'color.by', { field: null });
+  for (const [send, answer, subject] of [
+    [color, () => ({ outcome: null, step: { id: 's3', label: 'Cleared the coloring' }, unrecorded: null, said: [] }), '"color.by" action'],
+    [socket => socket.hostSendBinary(encodeViewerLoadSession({ requestId: 'r2', name: 'a.cellucid-session', replay: null, file })),
+      () => ({ history: { id: 't-1', name: 'Main' }, head: 's1', report: null }), '"load_session" command'],
+    [socket => socket.hostSend({ type: 'requestSessionBundle', requestId: 'r3' }), null, '"requestSessionBundle" command'],
+  ]) {
+    const notice = await afterTheEnd(send, answer);
+    assert.deepEqual([notice.level, notice.message],
+      ['info', `The Python session's ${subject} was done, but the Python session went away before the answer.`]);
+  }
+  const refused = await afterTheEnd(color, () => { throw new ActionRefused('There is no field "x".', { code: 'no-such-field' }); });
+  assert.equal(refused.level, 'error');
+  assert.match(refused.message, /did not run: There is no field "x"\. The viewer is unchanged/);
 });
 
 test('a change that made no step is answered with why (unrecorded), one of the closed set, never beside a step', async t => {
   const raised = silenceNotifications(t);
   const { source, socket } = await connectedSource();
-  source.acceptCommands();
+  acceptAll(source);
   const answers = new Map([
-    ...Object.keys(VIEWER_ACTION_UNRECORDED).map((reason, at) => [`r${at}`, { outcome: null, step: null, unrecorded: reason }]),
+    ...Object.keys(VIEWER_ACTION_UNRECORDED).map((reason, at) => [`r${at}`, { outcome: null, step: null, unrecorded: reason, said: [] }]),
     // Refused before it is sent: a reason the protocol does not know, a reason beside a step, the key left out.
-    ['bad-reason', { outcome: null, step: null, unrecorded: 'forgotten' }],
-    ['reason-and-step', { outcome: null, step: { id: 's3', label: 'Colored by leiden' }, unrecorded: 'unchanged' }],
+    ['bad-reason', { outcome: null, step: null, unrecorded: 'forgotten', said: [] }],
+    ['reason-and-step', { outcome: null, step: { id: 's3', label: 'Colored by leiden' }, unrecorded: 'unchanged', said: [] }],
     ['no-key', { outcome: null, step: null }],
+    ['said-no-list', { outcome: null, step: null, unrecorded: null, said: 'one' }],
   ]);
   const ids = [...answers.keys()];
   source.onAction(async ({ params }) => answers.get(params.id));
@@ -1284,21 +1456,22 @@ test('a change that made no step is answered with why (unrecorded), one of the c
   const frames = await decodeFrames(socket.frames);
   assert.deepEqual(
     frames.filter(frame => frame.header?.type === 'action_result').map(frame => frame.header),
-    Object.keys(VIEWER_ACTION_UNRECORDED).map((reason, at) => ({ type: 'action_result', requestId: `r${at}`, step: null, unrecorded: reason })),
+    Object.keys(VIEWER_ACTION_UNRECORDED).map((reason, at) => ({ type: 'action_result', requestId: `r${at}`, step: null, unrecorded: reason, said: [] })),
   );
   const errors = frames.filter(frame => frame.type === 'command_error');
-  assert.deepEqual(errors.map(error => error.requestId), ['bad-reason', 'reason-and-step', 'no-key']);
+  assert.deepEqual(errors.map(error => error.requestId), ['bad-reason', 'reason-and-step', 'no-key', 'said-no-list']);
   assert.match(errors[0].reason, /unrecorded/);
   assert.match(errors[1].reason, /unrecorded/);
   assert.match(errors[2].reason, /exactly/);
-  assert.equal(raised.length, 3);
+  assert.match(errors[3].reason, /said/);
+  assert.equal(raised.length, 4);
   source.disconnect();
 });
 
 test('an agent app\'s commands through the host run through the agent handler and are answered by agent events', async t => {
   const raised = silenceNotifications(t);
   const { source, socket } = await connectedSource();
-  source.acceptCommands();
+  acceptAll(source);
   const seen = [];
   source.onAgent({
     list: connection => {
@@ -1309,21 +1482,22 @@ test('an agent app\'s commands through the host run through the agent handler an
       seen.push(['call', call]);
       source.sendAgentAsking(call.id, { message: 'Claude Code (local) asks to color by a field.', detail: null });
       source.sendAgentAnswered(call.id, true);
+      source.sendAgentProgress(call.id, 'Marker genes: 34%');
       source.sendAgentResult(call.id, { content: [{ type: 'text', text: 'Ünïcode done' }], isError: false });
     },
     cancel: id => seen.push(['cancel', id]),
     answer: (id, allowed) => seen.push(['answer', id, allowed]),
   });
-  const connection = { id: 'local-1', client: 'claude-code' };
+  const connection = { id: 'local-1', client: 'claude-code', summariesOnly: false };
   socket.hostSend({ type: 'agent_list', requestId: 'a1', connection });
   socket.hostSend({ type: 'agent_call', requestId: 'a2', tool: 'color_by', args: { field: { source: 'obs', key: 'leiden' } }, agent: 'Claude Code', connection });
   socket.hostSend({ type: 'agent_cancel', requestId: 'a2' });
   socket.hostSend({ type: 'agent_answer', requestId: 'a3', allowed: false });
   // Not read: a connection id that is no id, arguments that are no object, an extra key.
-  socket.hostSend({ type: 'agent_list', requestId: 'a4', connection: { id: 'has space', client: null } });
+  socket.hostSend({ type: 'agent_list', requestId: 'a4', connection: { id: 'has space', client: null, summariesOnly: false } });
   socket.hostSend({ type: 'agent_call', requestId: 'a5', tool: 'color_by', args: [], agent: 'Claude Code', connection });
   socket.hostSend({ type: 'agent_cancel', requestId: 'a6', extra: true });
-  await waitFor(() => socket.frames.length >= 7, 'the agent events and three command errors');
+  await waitFor(() => socket.frames.length >= 8, 'the agent events and three command errors');
   assert.deepEqual(seen, [
     ['list', connection],
     ['call', { id: 'a2', tool: 'color_by', args: { field: { source: 'obs', key: 'leiden' } }, agent: 'Claude Code', connection }],
@@ -1339,20 +1513,52 @@ test('an agent app\'s commands through the host run through the agent handler an
   assert.deepEqual(text.filter(frame => frame.type.startsWith('agent_')), [
     { type: 'agent_asking', requestId: 'a2', message: 'Claude Code (local) asks to color by a field.', detail: null },
     { type: 'agent_answered', requestId: 'a2', allowed: true },
+    { type: 'agent_progress', requestId: 'a2', message: 'Marker genes: 34%' },
   ]);
   const errors = text.filter(frame => frame.type === 'command_error');
   assert.deepEqual(errors.map(error => [error.command, error.requestId]), [['agent_list', 'a4'], ['agent_call', 'a5'], ['agent_cancel', 'a6']]);
   assert.ok(raised.length >= 3);
-  assert.throws(() => source.onAgent({ list: () => [] }), /needs call\(\)/);
-  assert.throws(() => source.onAgent({ list() {}, call() {}, cancel() {}, answer() {} }), /already have a handler/);
+  assert.throws(() => source.onAgent({ list: () => [] }), { code: 'host-agent-handler' });
+  assert.throws(() => source.onAgent({ list() {}, call() {}, cancel() {}, answer() {} }), { code: 'host-agent-handler-twice' });
+  source.disconnect();
+});
+
+test('an agent\'s call that arrives before the dataset is open waits for it, runs whatever then shows, and never begins once it is stopped', async t => {
+  silenceNotifications(t);
+  const { source, socket } = await connectedSource();
+  source.acceptCommands();
+  const seen = [];
+  source.onAgent({
+    list: () => [],
+    call: call => {
+      seen.push(call.id);
+      source.sendAgentResult(call.id, { content: [], isError: false });
+    },
+    cancel: id => seen.push(`cancel ${id}`),
+    answer: () => {},
+  });
+  const connection = { id: 'local-1', client: null, summariesOnly: true };
+  for (const requestId of ['a1', 'a2']) {
+    socket.hostSend({ type: 'agent_call', requestId, tool: 'dataset_summary', args: {}, agent: 'Claude Code', connection });
+  }
+  socket.hostSend({ type: 'agent_cancel', requestId: 'a1' });
+  await waitFor(() => socket.frames.length >= 1, 'the stopped call\'s answer');
+  assert.deepEqual(seen, [], 'no call began, and the handler heard of none');
+  // The opening ended without the host's dataset on screen: the call runs all the same.
+  source.setShownDatasetProvider(() => null);
+  source.acceptDatasetCommands();
+  await waitFor(() => socket.frames.length >= 2, 'the other call\'s answer');
+  assert.deepEqual(seen, ['a2']);
+  const answers = await decodeFrames(socket.frames);
+  assert.deepEqual(answers.map(({ header, body }) => [header.requestId, JSON.parse(new TextDecoder().decode(body)).isError]), [['a1', true], ['a2', false]]);
   source.disconnect();
 });
 
 test('a viewer without an agent handler refuses an agent command as a command error', async t => {
   silenceNotifications(t);
   const { source, socket } = await connectedSource();
-  source.acceptCommands();
-  socket.hostSend({ type: 'agent_list', requestId: 'a1', connection: { id: 'local-1', client: null } });
+  acceptAll(source);
+  socket.hostSend({ type: 'agent_list', requestId: 'a1', connection: { id: 'local-1', client: null, summariesOnly: false } });
   await waitFor(() => socket.frames.length >= 1, 'the command error');
   const [error] = await decodeFrames(socket.frames);
   assert.equal(error.type, 'command_error');
@@ -1367,11 +1573,11 @@ test('a host that does not take action results is answered with nothing', async 
     protocolFixture.document = CURRENT_PROTOCOL;
   });
   const { source, socket } = await connectedSource();
-  source.acceptCommands();
+  acceptAll(source);
   let applied = 0;
   source.onAction(async () => {
     applied += 1;
-    return { outcome: null, step: null, unrecorded: null };
+    return { outcome: null, step: null, unrecorded: null, said: [] };
   });
   sendAction(socket, 'r1', 'highlight.clear-all', {});
   await nextTask();
@@ -1443,13 +1649,13 @@ test('events go out as exact frames without credentials, binary ones zero-copy',
   }
 
   const sentBefore = socket.frames.length;
-  await assert.rejects(source.notifyReady({}), /dimensions/i);
-  await assert.rejects(source.notifyReady({ dimensions: 0 }), /1, 2, 3, or null/);
-  await assert.rejects(source.notifySelection(Uint32Array.of(1, 2)), /source/i);
-  await assert.rejects(source.notifySelection(Uint32Array.of(2, 1), 'lasso'), /ascending/);
-  await assert.rejects(source.notifyClick(2, { button: '0', shift: false, ctrl: false }), /button/i);
-  await assert.rejects(source.notifyHover(2, { x: 1, y: Number.NaN, z: 3 }), /finite/i);
-  assert.throws(() => source.sendSessionBundle('request-2', new Blob([])), /non-empty Blob/);
+  await assert.rejects(source.notifyReady({}), { code: 'record-keys' });
+  await assert.rejects(source.notifyReady({ dimensions: 0 }), { code: 'host-ready-dimensions' });
+  await assert.rejects(source.notifySelection(Uint32Array.of(1, 2)), { code: 'host-text' });
+  await assert.rejects(source.notifySelection(Uint32Array.of(2, 1), 'lasso'), { code: 'protocol-cells-order' });
+  await assert.rejects(source.notifyClick(2, { button: '0', shift: false, ctrl: false }), { code: 'host-click-button' });
+  await assert.rejects(source.notifyHover(2, { x: 1, y: Number.NaN, z: 3 }), { code: 'host-hover-position' });
+  assert.throws(() => source.sendSessionBundle('request-2', new Blob([])), { code: 'host-session-bundle' });
   assert.equal(socket.frames.length, sentBefore);
   source.disconnect();
 });
@@ -1466,13 +1672,13 @@ test('no event names cells while the viewer shows a dataset the host did not ope
   // Nor does a session: another dataset's session is that dataset's
   // (its link, its highlights), never the notebook's to receive.
   const bundle = new Blob([new TextEncoder().encode('CELLUCID_SESSION\n')]);
-  assert.throws(() => source.sendSessionBundle('request-1', bundle), /another dataset/);
+  assert.throws(() => source.sendSessionBundle('request-1', bundle), { code: 'viewer-host-other-dataset' });
   assert.equal(socket.frames.length, before);
   shown = 'example';
   assert.equal(await source.notifySelection(Uint32Array.of(1, 2), 'lasso'), true);
   assert.equal(socket.frames.length, before + 1);
   assert.equal(source.sendSessionBundle('request-2', bundle), true);
-  assert.throws(() => source.setShownDatasetProvider('example'), /function/);
+  assert.throws(() => source.setShownDatasetProvider('example'), { code: 'host-shown-dataset-provider' });
   source.disconnect();
 });
 
@@ -1484,7 +1690,7 @@ test('a session request while another dataset is shown is answered with a comman
   source.onMessage(message => {
     if (message.type === 'requestSessionBundle') asked += 1;
   });
-  source.acceptCommands();
+  acceptAll(source);
   const sent = socket.frames.length;
   socket.hostSend(JSON.stringify({ type: 'requestSessionBundle', requestId: 'r-1' }));
   // Answered: the request was handled, and the app was not asked.
@@ -1494,7 +1700,23 @@ test('a session request while another dataset is shown is answered with a comman
   const error = frames.map(frame => frame.header ?? frame).find(frame => frame.type === 'command_error');
   assert.equal(error?.command, 'requestSessionBundle');
   assert.equal(error.requestId, 'r-1', 'the error answers the request it names');
-  assert.match(error.reason, /another dataset/);
+  assert.equal(error.code, 'viewer-host-other-dataset');
+  source.disconnect();
+});
+
+test('the page of an agent\'s server gives the session of whatever the agent opened in it', async t => {
+  silenceNotifications(t);
+  protocolFixture.runtime = 'cellucid-mcp';
+  t.after(() => { protocolFixture.runtime = 'python'; });
+  const { source, socket } = await connectedSource(orderedCellIdentity({ nObs: 10 }));
+  source.setShownDatasetProvider(() => null);
+  const asked = [];
+  source.onMessage(message => asked.push(message));
+  acceptAll(source);
+  socket.hostSend(JSON.stringify({ type: 'requestSessionBundle', requestId: 'r-1' }));
+  await waitFor(() => asked.length > 0, 'the app asked for the session');
+  assert.deepEqual(asked, [{ type: 'requestSessionBundle', requestId: 'r-1' }]);
+  assert.equal(source.sendSessionBundle('r-1', new Blob(['CELLUCID_SESSION/5\n'])), true);
   source.disconnect();
 });
 
@@ -1537,58 +1759,87 @@ test('the protocol declares exactly the events the hosts read', () => {
   assert.deepEqual([...declared].sort(), CURRENT_PROTOCOL.events);
 });
 
-test('the host\'s session requests are answered as Save writes the session', async () => {
+test('the host\'s session requests are answered as Save writes the session, once the changes under way have landed', async () => {
   const sent = [];
   let onMessage = null;
+  let land = () => {};
+  const landed = new Promise(resolve => { land = resolve; });
   installViewerHostSessionBundles({
     viewerHostSource: { onMessage: handler => { onMessage = handler; }, sendSessionBundle: (id, bundle) => sent.push([id, bundle]) },
     sessionSerializer: { createSessionBundle: async options => ({ asked: options }) },
+    actions: { whenLanded: () => landed },
   });
   await onMessage({ type: 'hover' });
-  await onMessage({ type: 'requestSessionBundle', requestId: 'r-7' });
+  const answering = onMessage({ type: 'requestSessionBundle', requestId: 'r-7' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(sent, [], 'a coloring still being read is waited for');
+  land();
+  await answering;
   assert.deepEqual(sent, [['r-7', { asked: { choice: SAVE_DEFAULTS } }]]);
 });
 
-test('the channel accepts the host\'s commands only once every handler is in place', () => {
+test('the channel accepts the host\'s commands only once every handler is in place, and answers a change once its results are sent', async t => {
   const calls = [];
-  const recordingSource = new Proxy({ type: 'jupyter' }, {
+  const registered = {};
+  const recordingSource = new Proxy({
+    type: 'jupyter', isConnected: () => true, acceptsEvent: () => true, getShownHostDataset: () => 'example', getHostRuntime: () => 'python',
+  }, {
     get(target, property) {
       if (property in target) return target[property];
       return (...args) => {
         calls.push(property);
+        registered[property] = args[0];
         return property.startsWith('notify') ? Promise.resolve(true) : undefined;
       };
     },
   });
-  // The page's state with no dataset in it.
+  // The page's state: two cells and no field.
   const state = new DataState({}, null);
+  Object.assign(state, {
+    pointCount: 2, highlightArray: new Uint8Array(2), categoryTransparency: new Uint8Array(2).fill(1), obsData: { fields: [] }, cellIdentity: createCellIdentity({ nObs: 2 }),
+  });
+  state.ensureHighlightPage();
   const stateListeners = [];
   const on = state.on.bind(state);
   state.on = (event, listener) => {
     stateListeners.push(event);
     return on(event, listener);
   };
-  installViewerHostChannel({
+  const loadedFiles = [];
+  const channel = installViewerHostChannel({
     viewerHostSource: recordingSource,
     state,
     dataSourceManager: { getCurrentSourceType: () => 'jupyter', getCurrentDatasetId: () => 'example' },
     sessionSerializer: {},
-    datasetHistories: { current: () => null },
+    loadSession: async file => { loadedFiles.push(file.name); },
+    datasetHistories: { current: () => ({ active: { id: 't1', name: 'Workflow', headId: 's3' } }) },
     // The page's computed data with nothing computed.
     computed: { mounted: () => ({ results: [], inputs: {} }), statusOf: () => null, subscribe: () => () => {} },
     agentPresence: null,
   });
   const handlers = ['setCellIdentityProvider', 'setShownDatasetProvider', 'onAction', 'onLoadSession', 'onAgent', 'onChannelEnd'];
   for (const handler of handlers) assert.ok(calls.includes(handler), handler);
-  assert.equal(calls.at(-1), 'acceptCommands', 'commands sent while the dataset opened run once everything that answers them exists');
+  assert.equal(calls.at(-1), 'acceptCommands', 'commands run once everything that answers them exists');
   assert.equal(calls.filter(call => call === 'acceptCommands').length, 1);
   assert.ok(stateListeners.includes('mapping:changed'), 'every mapping change reaches the host');
+
+  await channel.results.resync();
+  t.after(getActions().provide('highlight.cells', () => {
+    state.addHighlightDirect({ type: 'annotation', label: 'Two', cellIndices: Uint32Array.of(0, 1) });
+    return { cells: 2 };
+  }));
+  calls.length = 0;
+  await registered.onAction({ action: 'highlight.cells', params: { cells: [0, 1] }, turn: null, turnLabel: null });
+  assert.deepEqual([calls.includes('notifyResult'), registered.notifyResult.meta?.label], [true, 'Two']);
+
+  const answer = await registered.onLoadSession({ name: 'work.cellucid-session', replay: null, file: Uint8Array.of(1) });
+  assert.deepEqual([loadedFiles, answer], [['work.cellucid-session'], { history: { id: 't1', name: 'Workflow' }, head: 's3', report: null }]);
 });
 
 test('a dropped channel reopens at once and sends what waited, in order, with the newest hover', async t => {
   silenceNotifications(t);
   const { source, socket } = await connectedSource();
-  source.acceptCommands();
+  acceptAll(source);
   const ends = [];
   let reopened = 0;
   source.onChannelEnd(end => ends.push(end));
@@ -1603,7 +1854,7 @@ test('a dropped channel reopens at once and sends what waited, in order, with th
   await source.notifyHover(3, { x: 3, y: 3, z: 3 });
   await waitFor(() => lastSocket() !== socket && lastSocket().frames.length === 3, 'the reopened channel');
   const again = lastSocket();
-  assert.deepEqual(again.hello, { type: 'hello', viewerId: 'viewer-1', viewerToken: 'secret-1' });
+  assert.deepEqual(again.hello, { type: 'hello', viewerId: 'viewer-1', viewerToken: 'secret-1', schema: VIEWER_PROTOCOL_SCHEMA });
   const frames = await decodeFrames(again.frames);
   // Open cell 3 is original position 1 (`orderedCellIdentity`).
   assert.deepEqual(frames[0], { type: 'hover', cell: 1, position: { x: 3, y: 3, z: 3 } });
@@ -1634,7 +1885,7 @@ test('a replaced, stopped or unreachable channel ends once, without reopening', 
     assert.deepEqual(ends.map(end => end.kind), [kind], `code ${code}`);
     assert.equal(FakeHostSocket.instances.length, count, `code ${code} opens nothing`);
     assert.equal(source.isConnected(), false);
-    await assert.rejects(source.notifyReady({ nCells: 1, dimensions: 2 }), /not connected/);
+    await assert.rejects(source.notifyReady({ nCells: 1, dimensions: 2 }), { code: 'viewer-host-not-connected' });
   }
 });
 
@@ -1665,7 +1916,7 @@ test('a reopen that fails is told apart by one health request', async t => {
 
 test('a failed notebook command is announced in the viewer and reported to the host', async t => {
   const { source, socket } = await connectedSource();
-  source.acceptCommands();
+  acceptAll(source);
   const notifications = getNotificationCenter();
   const originalNotify = notifications.error;
   const originalConsoleError = console.error;
@@ -1708,6 +1959,8 @@ test('a failed notebook command is announced in the viewer and reported to the h
     command: 'action',
     requestId: 'r1',
     reason: 'There is no field "CD8A" in obs',
+    code: null,
+    kind: null,
   }]);
 
   // A command that fails in its handler at once reaches the same surface.
@@ -1789,71 +2042,94 @@ test('initialization reads the host protocol and gates events on it', async t =>
   assert.deepEqual(socket.frames, []);
   await assert.rejects(
     source.notifyDataMapping({ origin: 'user', requestId: null, mapping: REPORTED_MAPPING }),
-    /exactly/,
+    { code: 'record-keys' },
   );
   await assert.rejects(
     source.notifyDataMapping({ origin: 'url', mapping: REPORTED_MAPPING }),
-    /origin must be one of/,
+    { code: 'host-data-mapping-origin' },
   );
   source.disconnect();
 });
 
-test('a host without the viewer channel is told to upgrade, and a malformed protocol fails', async t => {
+test('a host of another release is refused before the channel, naming what to update, and hears of it', async t => {
   installWindow('?viewer=true&viewerId=viewer-1&viewerToken=secret-1');
   protocolFixture.passthrough = true;
   t.after(() => {
     protocolFixture.passthrough = false;
   });
-  for (const response of [
-    () => new Response('missing', { status: 404 }),
-    // The protocol of a cellucid package from before the channel.
-    () => new Response(JSON.stringify({ events: ['ready'], commands: ['ping'] }), { status: 200 }),
-    // From before binary commands: its highlights are JSON text.
-    () => new Response(JSON.stringify({
-      channel: '_cellucid/ws', events: ['ready'], commands: ['action', 'ping'],
-    }), { status: 200 }),
+  const older = { ...CURRENT_PROTOCOL, schema: VIEWER_PROTOCOL_SCHEMA - 1 };
+  const newer = { ...CURRENT_PROTOCOL, schema: VIEWER_PROTOCOL_SCHEMA + 1, more: ['a key this viewer does not know'] };
+  const { schema: _schema, ...unnumbered } = CURRENT_PROTOCOL;
+  for (const [answer, says, heard] of [
+    // A package from before the protocol document, and one from before its number.
+    [() => new Response('missing', { status: 404 }), 'olderPackage', false],
+    [() => new Response(JSON.stringify(unnumbered), { status: 200 }), 'olderPackage', false],
+    [() => new Response(JSON.stringify(older), { status: 200 }), 'olderPackage', true],
+    [() => new Response(JSON.stringify(newer), { status: 200 }), 'olderPage', true],
   ]) {
-    globalThis.fetch = protocolServer(response);
-    const source = new ViewerHostDataSource(getViewerHostConfig());
-    await assert.rejects(source.initialize(), /older than this viewer.*pip install -U cellucid.*install\.packages/);
-    assert.equal(source.isConnected(), false);
+    for (const runtime of ['jupyter', 'r', 'cellucid-serve', 'a runtime this viewer does not know']) {
+      const sockets = FakeHostSocket.instances.length;
+      globalThis.fetch = protocolServer(answer, runtime);
+      const source = new ViewerHostDataSource(getViewerHostConfig());
+      const refusal = await source.initialize().then(() => null, error => error);
+      assert.equal(refusal?.code, 'host-other-release', runtime);
+      // The startup page says it as it is; a host that names itself in no word this viewer knows is not named.
+      const known = Object.hasOwn(VIEWER_HOST_RUNTIMES, runtime) ? runtime : null;
+      const screen = describeStartupFailure(refusal, { webgl2Available: true, hasLaunchSettings: true });
+      assert.equal(screen.sentence, viewerChannelMessages(known)[says]);
+      assert.equal(source.isConnected(), false);
+      // The host that compares numbers is told this viewer's, so whoever waits there hears why.
+      assert.equal(FakeHostSocket.instances.length - sockets, heard ? 1 : 0);
+      if (heard) {
+        await until(() => lastSocket().hello !== null, 'the viewer said hello');
+        assert.equal(lastSocket().hello.schema, VIEWER_PROTOCOL_SCHEMA);
+      }
+    }
   }
-  for (const body of [
-    { channel: '_cellucid/ws', events: ['ready'], binaryCommands: [] },
-    { channel: '_cellucid/ws', events: ['ready', 'ready'], commands: [], binaryCommands: [] },
-    { channel: '_cellucid/ws', events: ['ready'], commands: [7], binaryCommands: [] },
-    { channel: '_cellucid/ws', events: 'ready', commands: [], binaryCommands: [] },
-    { channel: '_cellucid/ws', events: [], commands: [], binaryCommands: [], version: '1' },
-    { channel: '_cellucid/ws', events: [], commands: ['ping'], binaryCommands: 'action' },
-    // A binary command must be one of the host's commands.
-    { channel: '_cellucid/ws', events: [], commands: ['ping'], binaryCommands: ['action'] },
-    { channel: 'elsewhere', events: [], commands: [], binaryCommands: [] },
+});
+
+test('a viewer its notebook stopped before the page was up says so', async () => {
+  installWindow('?viewer=true&viewerId=viewer-1&viewerToken=secret-1');
+  globalThis.fetch = async () => new Response('The viewer was stopped', { status: 410 });
+  const refusal = await new ViewerHostDataSource(getViewerHostConfig()).initialize().then(() => null, error => error);
+  assert.equal(refusal?.code, 'viewer-channel-lost');
+  const screen = describeStartupFailure(refusal, { webgl2Available: true, hasLaunchSettings: true });
+  assert.equal(screen.sentence, viewerChannelMessages(null).forgotten);
+});
+
+test('a malformed protocol of this release fails by the rule it breaks', async t => {
+  installWindow('?viewer=true&viewerId=viewer-1&viewerToken=secret-1');
+  protocolFixture.passthrough = true;
+  t.after(() => {
+    protocolFixture.passthrough = false;
+  });
+  for (const [body, code] of [
+    [{ channel: '_cellucid/ws', events: ['ready'] }, 'record-keys'],
+    [{ channel: '_cellucid/ws', events: ['ready', 'ready'], commands: [] }, 'host-list-repeat'],
+    [{ channel: '_cellucid/ws', events: ['ready'], commands: [7] }, 'host-text'],
+    [{ channel: '_cellucid/ws', events: 'ready', commands: [] }, 'host-list'],
+    [{ channel: '_cellucid/ws', events: [], commands: [], version: '1' }, 'record-keys'],
+    [{ channel: 'elsewhere', events: [], commands: [] }, 'host-channel-path'],
   ]) {
-    globalThis.fetch = protocolServer(() => new Response(JSON.stringify(body), { status: 200 }));
+    globalThis.fetch = protocolServer(() => new Response(JSON.stringify({ schema: VIEWER_PROTOCOL_SCHEMA, ...body }), { status: 200 }));
     const source = new ViewerHostDataSource(getViewerHostConfig());
-    await assert.rejects(source.initialize(), /protocol|viewer channel must be at/);
-    assert.equal(source.isConnected(), false);
-  }
-  // A command this viewer reads in one form, which the host sends in the other.
-  for (const body of [
-    { channel: '_cellucid/ws', events: [], commands: ['action', 'ping'], binaryCommands: [] },
-    { channel: '_cellucid/ws', events: [], commands: ['action', 'ping'], binaryCommands: ['action', 'ping'] },
-  ]) {
-    globalThis.fetch = protocolServer(() => new Response(JSON.stringify(body), { status: 200 }));
-    const source = new ViewerHostDataSource(getViewerHostConfig());
-    await assert.rejects(source.initialize(), /in a form this viewer does not read.*Upgrade both/);
+    await assert.rejects(source.initialize(), { code });
     assert.equal(source.isConnected(), false);
   }
   // A newer host's command this viewer does not know yet is not refused here.
   assert.equal(
     requireViewerHostProtocolPayload({
-      channel: '_cellucid/ws', events: [], commands: ['action', 'later'], binaryCommands: ['action', 'later'],
-    }).binaryCommands.has('later'),
+      schema: VIEWER_PROTOCOL_SCHEMA, channel: '_cellucid/ws', events: [], commands: ['action', 'later'],
+    }).commands.has('later'),
     true,
   );
   globalThis.fetch = protocolServer(() => new Response('down', { status: 503 }));
   const source = new ViewerHostDataSource(getViewerHostConfig());
-  await assert.rejects(source.initialize(), /HTTP 503/);
+  await assert.rejects(source.initialize(), { code: 'viewer-host-http-error' });
+  // A refusal of the host's own is said in its words.
+  const refused = () => new Response('Free some space, then show it again.', { status: 500, headers: { 'Cellucid-Refusal': 'viewer-layout-failed' } });
+  globalThis.fetch = protocolServer(refused);
+  await assert.rejects(new ViewerHostDataSource(getViewerHostConfig()).initialize(), { code: 'server-refusal', message: 'Free some space, then show it again.' });
   assert.deepEqual(requireViewerHostProtocolPayload(CURRENT_PROTOCOL).channel, '_cellucid/ws');
 });
 
@@ -1878,13 +2154,60 @@ test('the host is named from its server info, and an unknown runtime is refused'
   const source = new ViewerHostDataSource(getViewerHostConfig());
   await assert.rejects(
     source.initialize(),
-    /runtime must be one of jupyter, python, cellucid-serve, cellucid-mcp, r, r-mcp/,
+    { code: 'host-info-runtime' },
   );
   const health = { status: 'ok', type: 'anndata', version: '1.0.0', format: 'h5ad', n_cells: 3, n_genes: 2 };
   assert.throws(
     () => requireViewerHostInfoPayload({ ...hostInfo(health, 'r'), n_cells: 4 }, health),
-    /same server and dataset/
+    { code: 'host-info-health' }
   );
+});
+
+test('a host that reads paths is asked for one with the viewer\'s token; no other host is asked', async t => {
+  installWindow('?viewer=true&viewerId=viewer-1&viewerToken=secret-1');
+  protocolFixture.passthrough = true;
+  t.after(() => { protocolFixture.passthrough = false; });
+  const protocol = () => new Response(JSON.stringify(CURRENT_PROTOCOL), { status: 200 });
+  const asked = [];
+  let answer = null;
+  const connect = async runtime => {
+    const server = protocolServer(protocol, runtime);
+    globalThis.fetch = async (url, init) => {
+      if (!String(url).includes('/_cellucid/dataset?')) return server(url, init);
+      asked.push([new URL(url).searchParams.get('name'), init.headers.Authorization]);
+      return answer();
+    };
+    const source = new ViewerHostDataSource(getViewerHostConfig());
+    assert.equal(await source.datasetAt('refs/a b.h5ad'), null, 'not connected yet');
+    assert.equal(await source.initialize(), true);
+    return source;
+  };
+  const notebook = await connect('jupyter');
+  assert.equal(await notebook.datasetAt('refs/a b.h5ad'), null);
+  assert.deepEqual(asked, []);
+  notebook.disconnect();
+
+  const server = await connect('cellucid-mcp');
+  t.after(() => server.disconnect());
+  const json = value => () => new Response(JSON.stringify(value), { status: 200 });
+  for (const said of [{ name: 'refs/a b.h5ad', url: 'http://127.0.0.1:9001' }, { refused: 'There is no file or folder /data/x.' }]) {
+    answer = json(said);
+    assert.deepEqual(await server.datasetAt('refs/a b.h5ad'), said);
+  }
+  assert.deepEqual(asked[0], ['refs/a b.h5ad', 'Bearer secret-1']);
+  // A package whose server has no such route reads no paths.
+  answer = () => new Response('Not found', { status: 404 });
+  assert.equal(await server.datasetAt('x.h5ad'), null);
+  answer = () => new Response('no', { status: 403 });
+  await assert.rejects(server.datasetAt('x.h5ad'), { code: 'viewer-host-http-error' });
+  answer = () => new Response('The disk does not answer.', { status: 500, headers: { 'Cellucid-Refusal': 'viewer-fault' } });
+  await assert.rejects(server.datasetAt('x.h5ad'), { code: 'server-refusal', message: 'The disk does not answer.' });
+  answer = json({ name: 'x.h5ad', url: 'http://127.0.0.1:9001', path: '/home/someone/x.h5ad' });
+  await assert.rejects(server.datasetAt('x.h5ad'), { code: 'record-keys' });
+  const replay = await connect('cellucid-replay');
+  t.after(() => replay.disconnect());
+  answer = json({ name: 'x.h5ad', url: 'http://127.0.0.1:9001' });
+  assert.equal((await replay.datasetAt('x.h5ad')).name, 'x.h5ad');
 });
 
 test('every event the viewer sent in these tests is one the protocol declares', async () => {

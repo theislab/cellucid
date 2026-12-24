@@ -20,18 +20,22 @@
  *   grows from the link's retransmission timeout. A mutation is asked again
  *   only when the Worker states it did not apply it (`X-Cellucid-Operation-
  *   Outcome: not-applied`) and the answer is transient: a mutation whose
- *   outcome is unknown is never repeated blindly (its caller reconciles).
+ *   outcome is unknown is never repeated blindly (its caller reconciles). So
+ *   it is not given up at the first silence either (`fetchOnce`'s
+ *   `askedOnce`): GitHub can take longer over a commit than over any read.
  *
  * What a request that did not succeed is, as a caller acts on it (`code`):
  *
- * - `GITHUB_WORKER_UNREACHABLE`: no answer this page may read. `answeredBefore`
+ * - `github-worker-unreachable`: no answer this page may read. `answeredBefore`
  *   tells a Worker that answered this site before and now sends nothing
  *   readable (failing, refusing this network for now, or this computer lost
  *   its connection) from one never reached (down, or not allowing this site:
  *   CORS, its `ALLOWED_ORIGINS`).
- * - `COMMUNITY_ANNOTATION_RESPONSE_CUT`: the answer began (its headers came)
+ * - `github-answer-cut`: the answer began (its headers came)
  *   and its body failed before it was complete. Transient: asking again may
  *   succeed.
+ * - `github-http-error` and `github-worker-foreign`: an answer that is no
+ *   success, or a web page in the Worker's place (`workerAnswerFailure`).
  *
  * @module app/community-annotations/worker-request
  */
@@ -40,6 +44,8 @@ import {
   BYTE_SOURCE_FAILURES,
   ByteSourceError,
   fetchOnce,
+  hostFaultOfStatus,
+  hostFaultSentence,
   isTransientAnswer,
   isTransientFailure,
   spreadOf,
@@ -50,10 +56,23 @@ import { ResponseClock } from '../../formats/io/link.js';
 import { realmHosts, retryAfterMilliseconds } from '../../formats/io/hosts.js';
 import { OPERATION_OUTCOME_HEADER } from './worker-contract.js';
 import { formatDuration } from '../../utils/format-units.js';
+import { upperFirst } from '../../utils/text-case.js';
+import { ContractError } from '../../utils/errors.js';
 
-export const WORKER_UNREACHABLE = 'GITHUB_WORKER_UNREACHABLE';
-export const WORKER_RESPONSE_CUT = 'COMMUNITY_ANNOTATION_RESPONSE_CUT';
+export const WORKER_UNREACHABLE = 'github-worker-unreachable';
+export const WORKER_RESPONSE_CUT = 'github-answer-cut';
 
+/**
+ * The kind of every refusal of a Worker this Cellucid cannot use; its `code`
+ * says why, and so who can mend it: `github-worker-outdated` (its owner
+ * redeploys it), `github-worker-newer` (reload Cellucid),
+ * `github-worker-foreign` (not this Cellucid's Worker) and
+ * `github-worker-route-missing` (it lacks a route).
+ */
+export const WORKER_INCOMPATIBLE = 'github-worker-incompatible';
+
+/** The Worker answers for GitHub: a wait is said as GitHub's. */
+const SERVICE = 'GitHub';
 
 /** The link to each Worker origin, measured across every request and every Pull of this page. */
 const linksByOrigin = new Map();
@@ -91,7 +110,7 @@ export function assertWorkerTransport(transport) {
     typeof transport.hosts?.admit !== 'function' ||
     !(transport.clock instanceof ResponseClock)
   ) {
-    throw new TypeError(
+    throw new ContractError('worker-transport',
       'A Worker transport has fetch, hosts (a book of hosts) and clock (a ResponseClock)'
     );
   }
@@ -103,7 +122,7 @@ function utf8Text(bytes, label) {
   try {
     return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch (cause) {
-    const error = new Error(`${label} answered a body that is not UTF-8 text`);
+    const error = Object.assign(new Error(`${label} answered a body that is not UTF-8 text`), { code: 'github-answer-not-text' });
     error.cause = cause;
     throw error;
   }
@@ -157,12 +176,54 @@ function workerFailure(error, { origin, label, hosts, url }) {
   return error;
 }
 
+/** What the Worker says of a request it refuses or fails (`{"error": "..."}`), or null. */
+function workerErrorWords(text) {
+  try {
+    const document = JSON.parse(text);
+    if (typeof document?.error === 'string' && document.error.trim() !== '' && Object.keys(document).length === 1) return document.error.trim();
+  } catch {
+    // Not the Worker's error document: said by its status.
+  }
+  return null;
+}
+
+/**
+ * What a whole answer that is no success is, for every caller, or null for
+ * a success: a Worker (or GitHub behind it) failing on its side, as every
+ * host fault is said (`hostFaultSentence`), with the Worker's own words
+ * after; a web page in the Worker's place (a network that asks to sign in
+ * first or blocks the address, whatever its status), which tells nothing of
+ * the repository or the sign-in; else the Worker's words, or the status.
+ *
+ * @param {Response} response
+ * @param {string} text - The body
+ * @param {{origin: string, label: string}} asked
+ * @returns {Error|null}
+ */
+export function workerAnswerFailure(response, text, { origin, label }) {
+  const { status } = response;
+  const fault = hostFaultOfStatus(status);
+  if (fault !== 'failing' && (/^text\/html\b/i.test(response.headers.get('Content-Type') ?? '') || /^\s*</.test(text))) {
+    return Object.assign(new Error(
+      `What answered at ${origin} is a web page, not the community-annotation service: this network may ask you to ` +
+      'sign in first, or block the address. Open another web page to see, then try again.'
+    ), { code: 'github-worker-foreign', kind: WORKER_INCOMPATIBLE, transient: true, origin, status });
+  }
+  if (response.ok) return null;
+  const words = workerErrorWords(text);
+  const said = fault !== 'failing'
+    ? words ?? `${label} failed with HTTP ${status}`
+    : upperFirst(hostFaultSentence({ kind: fault, host: new URL(origin).host, status, what: label, service: 'the community-annotation service' })) +
+      (words === null ? '' : ` It said: ${words}`);
+  return Object.assign(new Error(said), { code: 'github-http-error', status });
+}
+
 /**
  * Send one request to the Worker (module doc) and answer it whole:
  * `{response, text}` with the body's text ('' for none). A transient answer
  * still failing once its repeats are spent is answered as it is (its caller
  * reports its status); a request with no usable answer throws
- * (`GITHUB_WORKER_UNREACHABLE`, `COMMUNITY_ANNOTATION_RESPONSE_CUT`).
+ * (`github-worker-unreachable`, `github-answer-cut`).
  *
  * @param {{fetch: typeof fetch, hosts: object, clock: ResponseClock}} transport
  * @param {string} url
@@ -170,11 +231,13 @@ function workerFailure(error, { origin, label, hosts, url }) {
  * @param {{signal?: AbortSignal|null, label: string, origin: string, mutation?: boolean,
  *   onWait?: ((wait: {host: string|null, untilMs: number|null, text: string}|null) => void)|null,
  *   answersAsIs?: ((response: Response) => boolean)|null,
- *   onDispatch?: (() => void)|null}} options
+ *   onUnderWay?: ((underWay: boolean) => void)|null}} options
  *   `mutation`: repeated only on a transient answer the Worker states it did
  *   not apply; `answersAsIs(response)`: a status the caller acts on itself
  *   instead of asking again (the blob batches halve on a `502`/`504`);
- *   `onDispatch`: told when a request reaches `fetch` (a mutation sent)
+ *   `onUnderWay`: told true when the request reaches `fetch`, and false once the
+ *   Worker states it did not apply a mutation: while that one waits to be
+ *   asked again (a rate limit), a stop leaves nothing in doubt
  * @returns {Promise<{response: Response, text: string}>}
  */
 export async function requestWorker(transport, url, init, {
@@ -184,11 +247,11 @@ export async function requestWorker(transport, url, init, {
   mutation = false,
   onWait = null,
   answersAsIs = null,
-  onDispatch = null,
+  onUnderWay = null,
 }) {
   const { hosts, clock } = transport;
   const fetchImpl = (target, options) => {
-    onDispatch?.();
+    onUnderWay?.(true);
     return transport.fetch(target, options);
   };
   // The last transient answer: answered as it is once asking again is over.
@@ -206,20 +269,22 @@ export async function requestWorker(transport, url, init, {
         hosts,
         label,
         onWait,
+        askedOnce: mutation,
+        service: SERVICE,
         wantsBody: (answer) => answersAsIs?.(answer) === true || !isTransientAnswer(answer),
       });
       if (bytes !== null) return { response, text: utf8Text(bytes, label) };
       const text = said ?? '';
       const notApplied = response.headers.get(OPERATION_OUTCOME_HEADER) === 'not-applied';
       if (mutation && !notApplied) return { response, text };
+      onUnderWay?.(false);
       lastTransient = { response, text };
       throw transientStatusError(response, label, said);
     }, {
       signal,
       clock,
       onWait,
-      // The Worker answers for GitHub: a repeat is said as GitHub's.
-      service: 'GitHub',
+      service: SERVICE,
       random: spreadOf(`${init?.method ?? 'GET'} ${url}`),
       // A mutation is repeated only on an answer stating it was not applied
       // (thrown above as a transient status); a request it sent and lost may

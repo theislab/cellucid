@@ -209,13 +209,13 @@ test('option merging rejects malformed records with descriptive errors', () => {
   for (const defaults of [null, [], 'not-defaults', 1, () => {}]) {
     assert.throws(
       () => mergeOptions(defaults, {}),
-      /Defaults must be an object/,
+      { code: 'analysis-defaults' },
     );
   }
   for (const overrides of [null, [], 'not-overrides', 1, () => {}]) {
     assert.throws(
       () => mergeOptions({}, overrides),
-      /Overrides must be an object/,
+      { code: 'analysis-overrides' },
     );
   }
 
@@ -385,6 +385,7 @@ test('plugin registration rejects malformed schemas without storing a plugin', t
         id,
         name: id,
         optionSchema,
+        exportCSV() { return { rows: [], columns: [] }; },
         render() {},
         supportedTypes: ['continuous'],
         supportsLegend: false,
@@ -394,6 +395,7 @@ test('plugin registration rejects malformed schemas without storing a plugin', t
       id: nullDefinitionId,
       name: nullDefinitionId,
       optionSchema: { broken: null },
+      exportCSV() { return { rows: [], columns: [] }; },
       render() {},
       supportedTypes: ['continuous'],
       supportsLegend: false,
@@ -408,6 +410,7 @@ test('plugin registration rejects malformed schemas without storing a plugin', t
         id,
         name: id,
         optionSchema: {},
+        exportCSV() { return { rows: [], columns: [] }; },
         render() {},
         supportedTypes: ['continuous'],
         supportsLegend: false,
@@ -428,6 +431,7 @@ test('plugin registration rejects malformed schemas without storing a plugin', t
     optionSchema: {
       visible: { label: 'Visible', type: 'text' },
     },
+    exportCSV() { return { rows: [], columns: [] }; },
     render() {},
     supportedTypes: ['continuous'],
     supportsLegend: false,
@@ -438,14 +442,14 @@ test('plugin registration rejects malformed schemas without storing a plugin', t
     mutablePlot.optionSchema = malformedSchema;
     assert.throws(
       () => PlotRegistry.getVisibleOptions(mutationId, {}),
-      /option schema must be an object/i,
+      { code: 'plot-option-schema' },
     );
   }
   mutablePlot.optionSchema = validSchema;
   mutablePlot.optionSchema.broken = null;
   assert.throws(
     () => PlotRegistry.getVisibleOptions(mutationId, {}),
-    /definition must be an object/i,
+    { code: 'plot-option-definition' },
   );
 });
 
@@ -458,6 +462,7 @@ test('the plot registry ignores inherited optional contract fields', () => {
     name: 'Inherited plot optionals',
     optionSchema: {},
     render() {},
+    exportCSV() { return { rows: [], columns: [] }; },
     supportedTypes: ['continuous'],
   });
   assert.equal(plotRegistry.register(plot), true);

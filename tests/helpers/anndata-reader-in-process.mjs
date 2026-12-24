@@ -1,6 +1,8 @@
 /**
  * Run the AnnData reader worker's own handler in-process, for Node contract
- * tests (Node has no Web Worker). Importing this module installs it.
+ * tests (Node has no Web Worker). Importing this module installs it, and the
+ * page's byte range cache worker the readers reach
+ * (`byte-range-cache-in-process.mjs`).
  *
  * Messages take the same path as in the browser: the request is handled by
  * `createAnnDataReaderHandler`, and the reply is structured-cloned with its
@@ -10,6 +12,7 @@
  */
 
 import './readers-at-rest.mjs';
+import './byte-range-cache-in-process.mjs';
 import { setAnnDataReaderWorkerFactory } from '../../assets/js/data/anndata-reader-client.js';
 import { createAnnDataReaderHandler } from '../../assets/js/data/anndata-reader-worker.js';
 
@@ -19,9 +22,14 @@ export function createInProcessAnnDataReaderWorker() {
     onerror: null,
     terminated: false,
     messages: [],
+    addEventListener: (type, listener) => { if (type === 'message') heard.push(listener); },
   };
+  /** Who else hears its messages (the page, that it left). */
+  const heard = [];
   const deliver = data => {
-    if (!worker.terminated) worker.onmessage?.({ data });
+    if (worker.terminated) return;
+    worker.onmessage?.({ data });
+    for (const listener of heard) listener({ data });
   };
   const handle = createAnnDataReaderHandler({
     post: message => queueMicrotask(() => {

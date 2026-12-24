@@ -1,7 +1,8 @@
 import { requireExactObjectKeys } from '../utils/exact-record.js';
-import { cancelled, isCancellation, cancel, onAbort, requireSignal } from '../utils/abort.js';
-import { InternalError } from '../utils/errors.js';
+import { cancellationWords, cancelled, isCancellation, cancel, onAbort, requireSignal } from '../utils/abort.js';
+import { ContractError, InternalError } from '../utils/errors.js';
 import { promiseWithResolvers } from '../utils/promise-resolvers.js';
+import { createListenerSet } from '../utils/listener-set.js';
 
 function attachSecondaryFailure(primaryError, secondaryError) {
   if (
@@ -69,7 +70,7 @@ export function isChangeStop(error, stopped) {
  * @returns {Error}
  */
 export function unaskedStopFailure(error) {
-  return new Error(error.message, { cause: error });
+  return Object.assign(new Error(cancellationWords(error), { cause: error }), { code: 'dataset-change-stopped' });
 }
 
 /**
@@ -85,7 +86,7 @@ export async function reportRequiredDatasetReloadFailure(
   reportFailure
 ) {
   if (typeof reportFailure !== 'function') {
-    throw new TypeError(
+    throw new ContractError('dataset-reload-reporter',
       'Required dataset reload failure reporter must be a function.'
     );
   }
@@ -126,37 +127,37 @@ export function validateDatasetPositionPayload(options) {
   const { positions, identity, dimension } = options;
   const nCells = identity?.stats?.n_cells;
   if (!Number.isSafeInteger(nCells) || nCells <= 0) {
-    throw new Error(
+    throw Object.assign(new Error(
       'The dataset identity stats.n_cells must be a positive safe integer.'
-    );
+    ), { code: 'dataset-cell-count' });
   }
   if (
     !Number.isSafeInteger(dimension) ||
     !SUPPORTED_EMBEDDING_DIMENSIONS.has(dimension)
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Dataset position dimension must be exactly 1, 2, or 3.'
-    );
+    ), { code: 'dataset-position-dimension' });
   }
   if (
     !(positions instanceof Float32Array) ||
     positions.byteLength !==
       positions.length * Float32Array.BYTES_PER_ELEMENT
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       `${dimension}D dataset positions must be an exact Float32Array.`
-    );
+    ), { code: 'dataset-positions-type' });
   }
   const expectedLength = nCells * dimension;
   if (
     !Number.isSafeInteger(expectedLength) ||
     positions.length !== expectedLength
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       `${dimension}D dataset positions contain ${positions.length} ` +
       `coordinates; the dataset identity stats.n_cells (${nCells}) ` +
       `requires exactly ${expectedLength} (${nCells} × ${dimension}).`
-    );
+    ), { code: 'dataset-positions-length' });
   }
   return positions;
 }
@@ -195,7 +196,7 @@ export async function stageDatasetPositionPayload(options) {
     typeof dimensionManager?.getPositions !== 'function' ||
     typeof dimensionManager?.clearCache !== 'function'
   ) {
-    throw new TypeError(
+    throw new ContractError('dataset-position-manager',
       'Dataset position staging requires a DimensionManager.'
     );
   }
@@ -238,7 +239,7 @@ export async function stageDatasetPositionPayload(options) {
       dimension: defaultDimension
     });
     if (dimensionManager.nCells !== generation.identity.stats.n_cells) {
-      throw new InternalError(
+      throw new InternalError('reload-cell-count-mismatch',
         `DimensionManager cell count (${dimensionManager.nCells}) must equal ` +
         `the dataset identity stats.n_cells ` +
         `(${generation.identity.stats.n_cells}).`
@@ -271,7 +272,7 @@ function captureReloadIdentity(captureIdentity) {
     source !== null &&
     (typeof source !== 'object' || Array.isArray(source))
   ) {
-    throw new TypeError(
+    throw new ContractError('dataset-reload-source',
       'Dataset reload identity source must be an object or null.'
     );
   }
@@ -279,7 +280,7 @@ function captureReloadIdentity(captureIdentity) {
     baseUrl !== null &&
     (typeof baseUrl !== 'string' || baseUrl.length === 0)
   ) {
-    throw new TypeError(
+    throw new ContractError('dataset-reload-base-url',
       'Dataset reload identity baseUrl must be a non-empty string or null.'
     );
   }
@@ -287,7 +288,7 @@ function captureReloadIdentity(captureIdentity) {
     datasetId !== null &&
     (typeof datasetId !== 'string' || datasetId.length === 0)
   ) {
-    throw new TypeError(
+    throw new ContractError('dataset-reload-dataset-id',
       'Dataset reload identity datasetId must be a non-empty string or null.'
     );
   }
@@ -298,7 +299,7 @@ function captureReloadIdentity(captureIdentity) {
       selectionIdentity < 0
     )
   ) {
-    throw new TypeError(
+    throw new ContractError('dataset-reload-selection-identity',
       'Dataset reload identity selectionIdentity must be a ' +
       'non-negative safe integer or null.'
     );
@@ -308,10 +309,10 @@ function captureReloadIdentity(captureIdentity) {
     (source === null) !== (datasetId === null) ||
     (source === null && selectionIdentity !== null)
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Dataset reload identity must describe either one exact selection ' +
       'or four explicit null fields.'
-    );
+    ), { code: 'dataset-reload-identity-partial' });
   }
   return Object.freeze({
     source,
@@ -348,19 +349,17 @@ function reloadIdentitiesMatch(left, right) {
  * Every user action that decides what the dataset should be advances one
  * `actionSequence`: each transaction begun, and each action that settles the
  * dataset without changing it — applying a session file — through
- * `recordAction()`. A change that may or may not touch the dataset (a
- * connection whose server turns out to list several datasets) reads
- * `actionSequence` when the user acts and later calls
- * `beginIfNoActionSince(sequence)`: it supersedes the loads that were already
- * running then, but never anything the user did after it.
+ * `recordAction()`. Each is told to `onAction`'s listeners as it happens: a
+ * connection still waiting for its server to answer is no change yet, and
+ * ends when the person does something newer (`dataset-connections.js`), so
+ * the change it begins once answered never replaces a later choice.
  *
  * `beginStartup()` begins the one change the page starts by itself (the
- * dataset startup opens: the default sample, or the one its address names).
+ * dataset startup opens: the person's last one, or the one its address names).
  * It supersedes like any change but is no action of the person's: a
- * connection the person asked for before it began still replaces it when
- * its server answers (a link typed while the default sample was still being
- * chosen would otherwise lose to it, the sample's own beginning counting as
- * a newer choice).
+ * connection the person asked for before it began goes on, and replaces it
+ * when its server answers (a link typed before the last dataset began to
+ * open would otherwise lose to it, its beginning counting as a newer choice).
  *
  * When the application is torn down, `retire()` stops the change in flight
  * as a newer choice would (its reads end, its opening lets go) and refuses
@@ -374,8 +373,8 @@ function reloadIdentitiesMatch(left, right) {
  *   readonly settled: boolean,
  *   begin: () => DatasetChangeTransaction,
  *   beginStartup: () => DatasetChangeTransaction,
- *   beginIfNoActionSince: (sequence: number) => DatasetChangeTransaction|null,
  *   recordAction: () => number,
+ *   onAction: (listener: () => void) => (() => void),
  *   retire: () => void,
  *   whenSettled: () => Promise<void>
  * }>}
@@ -391,19 +390,21 @@ function reloadIdentitiesMatch(left, right) {
  */
 export function createLatestDatasetReloadCoordinator(captureIdentity) {
   if (typeof captureIdentity !== 'function') {
-    throw new TypeError('Dataset reload identity capture must be a function.');
+    throw new ContractError('dataset-reload-capture', 'Dataset reload identity capture must be a function.');
   }
 
   let latestGeneration = 0;
   let actionSequence = 0;
   let latest = null;
   let retired = false;
+  const actions = createListenerSet('a dataset action');
 
-  function advanceActionSequence() {
+  function recordAction() {
     if (actionSequence >= Number.MAX_SAFE_INTEGER) {
-      throw new RangeError('Dataset action sequence is exhausted.');
+      throw Object.assign(new RangeError('Dataset action sequence is exhausted.'), { code: 'dataset-action-sequence-exhausted' });
     }
     actionSequence += 1;
+    actions.notify();
     return actionSequence;
   }
 
@@ -421,12 +422,11 @@ export function createLatestDatasetReloadCoordinator(captureIdentity) {
     }
     const identity = captureReloadIdentity(captureIdentity);
     if (latestGeneration >= Number.MAX_SAFE_INTEGER) {
-      throw new RangeError('Dataset change generation is exhausted.');
+      throw Object.assign(new RangeError('Dataset change generation is exhausted.'), { code: 'dataset-change-generation-exhausted' });
     }
     const previous = latest;
     const controller = new AbortController();
     const generation = ++latestGeneration;
-    if (choice) advanceActionSequence();
     const { promise: settled, resolve: resolveSettled } = promiseWithResolvers();
     const record = {
       controller,
@@ -442,6 +442,7 @@ export function createLatestDatasetReloadCoordinator(captureIdentity) {
       cancel(previous.controller, 'superseded', RELOAD_SUPERSEDED_MESSAGE);
       settle(previous);
     }
+    if (choice) recordAction();
     return Object.freeze({
       generation,
       signal: controller.signal,
@@ -495,20 +496,14 @@ export function createLatestDatasetReloadCoordinator(captureIdentity) {
     },
     begin: () => begin(),
     beginStartup: () => begin({ choice: false }),
-    beginIfNoActionSince(sequence) {
-      if (!Number.isSafeInteger(sequence) || sequence < 0) {
-        throw new TypeError(
-          'Dataset action sequence must be a non-negative safe integer.'
-        );
-      }
-      return sequence === actionSequence ? begin() : null;
-    },
     /**
      * Record a user action that decides the dataset without changing it, so
      * a slower change the user started earlier cannot override it. It begins
      * no transaction and supersedes nothing that is loading.
      */
-    recordAction: advanceActionSequence,
+    recordAction,
+    /** Hear each action as it happens; returns what stops hearing them. */
+    onAction: listener => actions.add(listener),
     /**
      * The application is closing: the change in flight stops now, as one a
      * newer choice replaced, and no other begins.
@@ -575,7 +570,7 @@ export function createLatestDatasetPublicationContinuationOwner() {
         Array.isArray(details) ||
         Object.getPrototypeOf(details) !== Object.prototype
       ) {
-        throw new TypeError(
+        throw new ContractError('dataset-continuation-details',
           'Dataset publication continuation details must be an object.'
         );
       }
@@ -585,14 +580,14 @@ export function createLatestDatasetPublicationContinuationOwner() {
           key => typeof key !== 'string' || reservedKeys.has(key)
         )
       ) {
-        throw new Error(
+        throw Object.assign(new Error(
           'Dataset publication continuation details contain a reserved key.'
-        );
+        ), { code: 'dataset-continuation-reserved-key' });
       }
       if (latestGeneration >= Number.MAX_SAFE_INTEGER) {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           'Dataset publication continuation generation is exhausted.'
-        );
+        ), { code: 'dataset-change-generation-exhausted' });
       }
 
       const generation = latestGeneration + 1;
@@ -668,7 +663,7 @@ export async function handleDatasetReloadFailure(options) {
     typeof transaction?.isCurrent !== 'function' ||
     typeof transaction?.assertCurrent !== 'function'
   ) {
-    throw new TypeError(
+    throw new ContractError('dataset-reload-failure-transaction',
       'Dataset reload failure transaction is invalid.'
     );
   }
@@ -676,7 +671,7 @@ export async function handleDatasetReloadFailure(options) {
     typeof cancel !== 'function' ||
     typeof reportFailure !== 'function'
   ) {
-    throw new TypeError(
+    throw new ContractError('dataset-reload-failure-handlers',
       'Dataset reload failure handlers must be functions.'
     );
   }
@@ -756,7 +751,7 @@ export async function settlePublishedDatasetStateOutcome(options) {
     || Array.isArray(outcome)
     || typeof outcome.status !== 'string'
   ) {
-    throw new TypeError(
+    throw new ContractError('dataset-outcome-status',
       'Published dataset state outcome must expose one status string.'
     );
   }
@@ -766,7 +761,7 @@ export async function settlePublishedDatasetStateOutcome(options) {
     || typeof cancel !== 'function'
     || typeof complete !== 'function'
   ) {
-    throw new TypeError(
+    throw new ContractError('dataset-outcome-owners',
       'Published dataset state settlement owners are invalid.'
     );
   }
@@ -781,14 +776,14 @@ export async function settlePublishedDatasetStateOutcome(options) {
       transaction,
       cancel,
       reportFailure() {
-        throw new Error(
+        throw Object.assign(new Error(
           'A superseded dataset reload must not publish failure analytics.'
-        );
+        ), { code: 'dataset-outcome-superseded-analytics' });
       }
     });
   }
   if (!PUBLISHED_STATE_READY_OUTCOMES.has(outcome.status)) {
-    throw new TypeError(
+    throw new ContractError('dataset-outcome-status-unknown',
       `Published dataset state outcome "${outcome.status}" is invalid.`
     );
   }
@@ -829,7 +824,7 @@ export async function settlePublishedDatasetUi(options) {
     typeof reportFailure !== 'function' ||
     typeof isCurrent !== 'function'
   ) {
-    throw new TypeError(
+    throw new ContractError('dataset-ui-sync-handlers',
       'Published dataset UI synchronization handlers must be functions.'
     );
   }
@@ -891,7 +886,7 @@ export function createDatasetRuntimeRetirementOwner() {
         typeof resource !== 'object' ||
         typeof resource.clearCache !== 'function'
       ) {
-        throw new TypeError(
+        throw new ContractError('dataset-runtime-retirement',
           'Dataset runtime retirement requires one cache-bearing resource.'
         );
       }

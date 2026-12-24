@@ -6,6 +6,7 @@
  * allows; a refusal releases everything kept and tries once more.
  */
 import assert from 'node:assert/strict';
+import { DEFAULT_CELL_PRIORITY } from '../assets/js/data/cell-priority.js';
 import test from 'node:test';
 
 import { HighPerfRenderer } from '../assets/js/rendering/high-perf-renderer.js';
@@ -83,7 +84,7 @@ test('a refusal with nothing kept, or a second refusal, names the allocation and
     const { renderer, allocate } = fixture(options);
     assert.throws(
       () => renderer._allocateGpu('the store could not be allocated', allocate),
-      error => error instanceof RangeError && /the store could not be allocated \(WebGL error 0x505\)/.test(error.message),
+      { code: 'gpu-allocation-refused' },
     );
   }
 });
@@ -98,16 +99,16 @@ test('a failed tree build is retried once memory has been released, not before',
     snapshotBuffers: new Map(),
   });
   let builds = 0;
-  renderer._buildSpatialTreeJob = (_positions, _dimension, _lod, _priority, _onDone, onError) => {
+  renderer._buildSpatialTreeJob = (_positions, _dimension, _priority, _onDone, onError) => {
     builds += 1;
     onError(new Error('the worker could not allocate the tree'));
   };
   const settled = [];
-  renderer._requestSpatialIndex({ kind: 'live' }, false, ok => settled.push(ok));
-  renderer._requestSpatialIndex({ kind: 'live' }, false, ok => settled.push(ok));
+  renderer._requestSpatialIndex({ kind: 'live' }, ok => settled.push(ok));
+  renderer._requestSpatialIndex({ kind: 'live' }, ok => settled.push(ok));
   assert.equal(builds, 1, 'no retry while nothing was released');
   renderer._noteGpuMemoryReleased();
-  renderer._requestSpatialIndex({ kind: 'live' }, false, ok => settled.push(ok));
+  renderer._requestSpatialIndex({ kind: 'live' }, ok => settled.push(ok));
   assert.equal(builds, 2, 'retried after memory was released');
   assert.deepEqual(settled, [false, false, false]);
 });
@@ -115,7 +116,7 @@ test('a failed tree build is retried once memory has been released, not before',
 test('a released kept view or a released store of the live cells lets a tree build refused for memory try again', async t => {
   let builds = 0;
   const build = HighPerfRenderer.prototype._buildSpatialTreeJob;
-  HighPerfRenderer.prototype._buildSpatialTreeJob = function (_positions, _dimension, _lod, _priority, _onDone, onError) {
+  HighPerfRenderer.prototype._buildSpatialTreeJob = function (_positions, _dimension, _priority, _onDone, onError) {
     builds += 1;
     onError(new Error('the worker could not allocate the tree'));
     return null;
@@ -177,29 +178,30 @@ test('a tree build that failed while offline is tried again once the browser is 
     snapshotBuffers: new Map(),
   });
   let builds = 0;
-  renderer._buildSpatialTreeJob = (_positions, _dimension, _lod, _priority, _onDone, onError) => {
+  renderer._buildSpatialTreeJob = (_positions, _dimension, _priority, _onDone, onError) => {
     builds += 1;
     // The worker's code could not be loaded (`workers/worker-failure.js`).
     onError(new Error('Background spatial index worker failed: its code could not be loaded: this browser is offline'));
   };
-  renderer._requestSpatialIndex({ kind: 'live' }, false);
-  renderer._requestSpatialIndex({ kind: 'live' }, false);
+  renderer._requestSpatialIndex({ kind: 'live' });
+  renderer._requestSpatialIndex({ kind: 'live' });
   assert.equal(builds, 1, 'offline: one failure, not one a frame');
   online.value = true;
-  renderer._requestSpatialIndex({ kind: 'live' }, false);
+  renderer._requestSpatialIndex({ kind: 'live' });
   assert.equal(builds, 2, 'online again: tried again');
   // Failed online: kept until memory is released, as any failure.
-  renderer._requestSpatialIndex({ kind: 'live' }, false);
+  renderer._requestSpatialIndex({ kind: 'live' });
   assert.equal(builds, 2);
 });
 
-test('a frame puts a bounded number of points in order; the stores beyond it wait for the next frame', () => {
+test('a frame puts a bounded number of points of 3D stores in order, the rest wait for the next frame; a flat map never waits', () => {
   const moved = [];
   let frames = 0;
   const orders = new Map();
   // Each store moves 2^20 points a call (half a band): two stores fill
   // a frame's 2^21 (`STORE_ORDER_POINTS_PER_FRAME`).
   const renderer = Object.assign(Object.create(HighPerfRenderer.prototype), {
+    _cellPriority: DEFAULT_CELL_PRIORITY,
     onAsyncTreeReady: () => { frames += 1; },
     _storeOrder: store => orders.get(store) ?? null,
     _advanceStoreOrder(store, _current, drawOrder, budget) {
@@ -210,16 +212,23 @@ test('a frame puts a bounded number of points in order; the stores beyond it wai
       return { order, moved: 2 ** 20 };
     },
   });
-  const tree = name => ({ ensureDrawOrder: () => name });
-  const stores = ['a', 'b', 'c'];
+  const tree = name => ({ drawOrder: name });
+  const storeOf = dimension => ({ kind: 'geometry', geometry: { dimension, positions: new Float32Array(dimension) } });
+  const stores = [storeOf(3), storeOf(3), storeOf(3)];
+  const [a, b, c] = stores;
   renderer.beginFrame();
-  const first = stores.map(store => renderer._ensureStoreDrawOrder(store, tree(`order-${store}`)));
-  assert.deepEqual(moved, ['a', 'b']);
+  const first = stores.map((store, i) => renderer._ensureStoreDrawOrder(store, tree(`order-${'abc'[i]}`)));
+  assert.deepEqual(moved, [a, b]);
   assert.deepEqual(first.map(record => record?.drawOrder ?? null), ['order-a', 'order-b', null]);
   assert.equal(frames, 1, 'the store that waits asks for another frame');
   renderer.beginFrame();
-  stores.forEach(store => renderer._ensureStoreDrawOrder(store, tree(`order-${store}`)));
-  assert.deepEqual(moved, ['a', 'b', 'c']);
+  stores.forEach((store, i) => renderer._ensureStoreDrawOrder(store, tree(`order-${'abc'[i]}`)));
+  assert.deepEqual(moved, [a, b, c]);
+  // Its order is its picture: it is taken in the frame that draws it, whatever that frame did before.
+  const flat = storeOf(2);
+  renderer._ensureStoreDrawOrder(storeOf(3), tree('order-d'));
+  assert.equal(renderer._ensureStoreDrawOrder(flat, null).drawOrder.pointCount, 1);
+  assert.equal(frames, 1);
 });
 
 test('each frame of the viewer is one frame of the renderer\'s ordering budget, begun before any pane draws', async t => {
@@ -263,7 +272,7 @@ test('an error other than OUT_OF_MEMORY is reported, never retried', () => {
   });
   assert.throws(
     () => renderer._allocateGpu('refused', () => events.push('allocate')),
-    /refused \(WebGL error 0x502\)/,
+    { code: 'gpu-allocation-refused' },
   );
   assert.deepEqual(events, ['allocate']);
 });

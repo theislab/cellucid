@@ -75,9 +75,9 @@ test.describe('the clusterings and scores of Pancreas, saved', () => {
       const [tree] = keyOf('dendrogram', 'uns');
       // Pancreas stores S_score and G2M_score: the cell cycle's set of keys is numbered as one.
       expect({ refined, rungs, score, cycle, tree }).toEqual({
-        refined: 'leiden_R', rungs: ['leiden_r0.5', 'leiden'], score: 'Beta markers', cycle: ['S_score_2', 'G2M_score_2', 'phase_2'], tree: 'dendrogram_clusters',
+        refined: 'leiden_R', rungs: ['leiden_r0.5', 'leiden'], score: 'Beta markers', cycle: ['S_score_2', 'G2M_score_2', 'phase_2', 'phase_agreement_2'], tree: 'dendrogram_clusters',
       });
-      // Shared with every value (it holds no intermediate, so the Share dialog offers no choice of them).
+      // Shared with every value (it holds no intermediate, so the Save dialog offers no choice of them).
       const session = testInfo.outputPath('pancreas-clustering.cellucid-session');
       await writeFile(session, await shared(page, WITH_VALUES));
       const copy = await saveAnnDataCopy(page, browserName);
@@ -106,7 +106,7 @@ test.describe('the clusterings and scores of Pancreas, saved', () => {
       for (const key of [refined, ...rungs, 'phase_2']) {
         expect(read.colored[key], `sc.pl.umap(color='${key}')`).toEqual({ dtype: 'category', categories: expect.any(Array), drawn: 'drawn' });
       }
-      for (const key of [score, 'S_score_2', 'G2M_score_2']) expect(read.colored[key], `sc.pl.umap(color='${key}')`).toEqual({ dtype: 'float32', drawn: 'drawn' });
+      for (const key of [score, 'S_score_2', 'G2M_score_2', 'phase_agreement_2']) expect(read.colored[key], `sc.pl.umap(color='${key}')`).toEqual({ dtype: 'float32', drawn: 'drawn' });
       expect(read.colored.phase_2.categories.sort(), 'the phases').toEqual(['G1', 'G2M', 'S']);
       expect(read.applied, 'cellucid-python\'s apply writes every element the copy holds').toEqual({ rows: ['write'], mismatched: [] });
     } finally {

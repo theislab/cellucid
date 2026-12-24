@@ -215,9 +215,9 @@ test('slabs must arrive in order and cover every cell once per pass', () => {
   const outliers = new LatentOutlierQuantiles({
     nCells: 4, width: 1, codes: [0, 0, 0, 0], nCategories: 1, minPoints: 1,
   });
-  assert.throws(() => outliers.addCentroidRows(Float32Array.of(1), 1), /arrive in order/);
+  assert.throws(() => outliers.addCentroidRows(Float32Array.of(1), 1), { code: 'latent-row-order' });
   outliers.addCentroidRows(Float32Array.of(1, 2), 0);
-  assert.throws(() => outliers.finishCentroids(), /every cell once/);
+  assert.throws(() => outliers.finishCentroids(), { code: 'latent-centroids-incomplete' });
 });
 
 test('the conformance cases give the bytes numpy computes by the stated rule', () => {

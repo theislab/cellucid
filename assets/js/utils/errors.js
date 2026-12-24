@@ -4,14 +4,18 @@
  * (`utils/abort.js`): nothing here reports one.
  *
  * - **Reported once** (`markReported`, `isReported`): the surface that shows
- *   a failure (a loading notification, a restore's progress card) marks the
+ *   a failure (a job's card, a loading notification, a restore's progress card) marks the
  *   error; a caller further up that would show the same failure again skips
  *   a marked one. The mark is a property of the error, so it holds whichever
- *   path the error travels.
+ *   path the error travels; one made from it that says no more takes it over
+ *   (`sameFailure`).
  * - **Settled quietly** (`settleQuietly`): work started and not awaited (a
  *   kept journal's removal, a store's discard) is observed, so a failure is
  *   logged with what was being done instead of surfacing as an unhandled
  *   rejection, and never stops the work that follows it.
+ *
+ * - **Gathered into one** (`combineErrors`, `throwCombined`): a teardown that
+ *   goes on after a failure ends with one error that holds every distinct one.
  *
  * - **Said to a person** (`sayFailure`, `failureDetails`): a failure written as a
  *   sentence is said as it is; a broken invariant of the code is named as such,
@@ -52,6 +56,20 @@ export function isReported(error) {
 }
 
 /**
+ * `error`, made from `from` to say the same failure another way (a refusal
+ * with a code, a sentence): shown to the person where `from` was. Returns
+ * `error`.
+ *
+ * @template E
+ * @param {unknown} from
+ * @param {E} error
+ * @returns {E}
+ */
+export function sameFailure(from, error) {
+  return isReported(from) ? markReported(error) : error;
+}
+
+/**
  * Observe `work` (a promise, or anything else, taken as done) that nobody
  * awaits for its result: a failure is logged with `doing` (what was being
  * done, a phrase: `discarding the journal of a changed file`), a
@@ -69,6 +87,40 @@ export function settleQuietly(work, doing) {
       if (!isCancellation(error)) console.warn(`[cellucid] Failed ${doing}:`, error);
     }
   );
+}
+
+/**
+ * The failures a teardown gathered, as one: null when there was none, the
+ * failure itself when there was one, else an `AggregateError` of the distinct
+ * ones under `message`.
+ *
+ * @param {ReadonlyArray<unknown>} errors - Empty places (`null`, `undefined`) are skipped
+ * @param {string} message
+ * @returns {any}
+ */
+export function combineErrors(errors, message) {
+  const present = [...new Set(errors.filter(Boolean))];
+  if (present.length === 0) return null;
+  if (present.length === 1) return present[0];
+  return new AggregateError(present, message);
+}
+
+/**
+ * Throw what an owner's teardown gathered, once everything it owns was
+ * released or tried: the one failure there was, or an `AggregateError` of the
+ * distinct ones under `message`; nothing when there was none. Every entry is a
+ * failure, whatever was thrown.
+ *
+ * @param {ReadonlyArray<unknown>} failures
+ * @param {string} message
+ * @param {string|null} [code] - The `code` of the `AggregateError`, for a caller that tells it apart
+ */
+export function throwCombined(failures, message, code = null) {
+  const distinct = [...new Set(failures)];
+  if (distinct.length === 0) return;
+  if (distinct.length === 1) throw distinct[0];
+  const combined = new AggregateError(distinct, message);
+  throw code === null ? combined : Object.assign(combined, { code });
 }
 
 /**
@@ -97,9 +149,10 @@ export class ContractError extends TypeError {
   /**
    * @param {string} code - The rule broken: lowercase words joined by hyphens, one per rule
    * @param {string} message
+   * @param {ErrorOptions} [options] - The check it rests on, as `cause`
    */
-  constructor(code, message) {
-    super(message);
+  constructor(code, message, options) {
+    super(message, options);
     this.name = 'ContractError';
     this.code = code;
   }
@@ -114,9 +167,15 @@ export class ContractError extends TypeError {
  * (`tests/failure-wording-contract.test.mjs`).
  */
 export class InternalError extends Error {
-  constructor(message, options) {
+  /**
+   * @param {string} code - The invariant broken: lowercase words joined by hyphens, one per rule, what a test of it asserts
+   * @param {string} message - Names the code, for a bug report
+   * @param {ErrorOptions} [options]
+   */
+  constructor(code, message, options) {
     super(message, options);
     this.name = 'InternalError';
+    this.code = code;
   }
 }
 
@@ -124,12 +183,35 @@ export class InternalError extends Error {
  * A failure as a person reads it: `failureText` when it is written for one
  * (a refusal, a read that says why), else that something inside went wrong.
  *
+ * A problem inside is said after what it stopped, where that is known
+ * (`nameStopped`).
+ *
  * @param {unknown} error
  * @returns {string}
  */
 export function sayFailure(error) {
   if (isDamagedFile(error)) return DAMAGED_FILE;
-  return isInternalFailure(error) ? INTERNAL_FAILURE : failureText(error);
+  if (!isInternalFailure(error)) return failureText(error);
+  const stopped = STOPPED.get(error);
+  return stopped === undefined ? INTERNAL_FAILURE : joinFailure(stopped, INTERNAL_FAILURE);
+}
+
+/** What a failure stopped, by the failure (`nameStopped`). @type {WeakMap<object, string>} */
+const STOPPED = new WeakMap();
+
+/**
+ * Name what `error` stopped ("Analyses could not be put back"), for the
+ * sentence of a failure whose own words are for a bug report (`sayFailure`).
+ * One written for a person says itself what it is of, and is said as it is.
+ *
+ * @template E
+ * @param {E} error
+ * @param {string} stopped - "<what> could not be <done>", no closing mark
+ * @returns {E}
+ */
+export function nameStopped(error, stopped) {
+  if (error !== null && typeof error === 'object') STOPPED.set(error, stopped);
+  return error;
 }
 
 /** What `sayFailure` says of a file that breaks its format (`markDamaged`): what breaks it goes under Details. */

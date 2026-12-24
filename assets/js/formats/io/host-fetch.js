@@ -49,7 +49,7 @@ let requester = null;
  */
 export function setHostRequester(next) {
   if (next !== null && typeof next !== 'function') {
-    throw new TypeError('A host requester is a function or null.');
+    throw Object.assign(new TypeError('A host requester is a function or null.'), { code: 'host-requester' });
   }
   requester = next;
 }
@@ -77,11 +77,11 @@ export async function routedFetch(input, init = {}) {
   // A failure names the address as every read failure does: its public form.
   const named = publicLink(url);
   if (own === null) {
-    throw new TypeError(`${named}: this page is connected to no notebook.`);
+    throw Object.assign(new TypeError(`${named}: this page is connected to no notebook.`), { code: 'host-not-connected' });
   }
   const method = String(init.method ?? 'GET').toUpperCase();
   if (method !== 'GET' && method !== 'HEAD') {
-    throw new TypeError(`${named}: a notebook host answers GET and HEAD only.`);
+    throw Object.assign(new TypeError(`${named}: a notebook host answers GET and HEAD only.`), { code: 'host-method' });
   }
   const parsed = new URL(url);
   const path = `${parsed.pathname.slice(1)}${parsed.search}`;
@@ -94,7 +94,7 @@ export async function routedFetch(input, init = {}) {
     // The notebook's kernel went away (`viewer-embed.js`): every request
     // ends as that cancellation; the viewer's channel says it, once.
     if (isCancellation(error)) throw error;
-    throw new TypeError(`${named}: the notebook did not answer (${error?.message ?? error}).`, { cause: error });
+    throw Object.assign(new TypeError(`${named}: the notebook did not answer (${error?.message ?? error}).`, { cause: error }), { code: 'host-no-answer' });
   }
   if (signal?.aborted) throw abortReason(signal);
   const empty = method === 'HEAD' || answer.status === 204 || answer.status === 304;
@@ -141,7 +141,7 @@ export function hostRequesterPort() {
  */
 export function adoptHostRequesterPort(port) {
   if (typeof MessagePort === 'undefined' || !(port instanceof MessagePort)) {
-    throw new TypeError('A host requester port is a MessagePort.');
+    throw Object.assign(new TypeError('A host requester port is a MessagePort.'), { code: 'host-requester-port' });
   }
   /** @type {Map<number, {resolve: Function, reject: Function}>} */
   const waiting = new Map();

@@ -10,7 +10,7 @@ import {
   LOD_NEAR_DISTANCE_RATIO,
   pathFrameForRegime
 } from '../assets/js/app/ui/modules/benchmark/camera-path.js';
-import { isExactCameraState } from '../assets/js/rendering/camera-state-contract.js';
+import { createDefaultCameraPose, isExactCameraState } from '../assets/js/rendering/camera-state-contract.js';
 
 const BASE_RADIUS = 3;
 
@@ -113,18 +113,12 @@ test('the default sweep spans the renderer LOD selection domain', () => {
   // [0.3, 3.0] and maps it logarithmically onto the level range. A path that
   // does not visit both ends measures a single LOD level and calls it a sweep.
   const dataDiagonal = 2 * Math.sqrt(3);
-  // The fitted camera radius is not exactly the data diagonal on real data,
-  // so the default sweep must still span the domain across the plausible band.
-  for (const fittedRatio of [0.8, 0.9, 1, 1.1, 1.2]) {
-    const fitted = new BenchmarkCameraPath({
-      baseRadius: dataDiagonal * fittedRatio
-    });
+  // Cells scaled to the cube of -1 to 1 reach from its faces (a ball) to its
+  // corners: the sweep spans the domain from wherever such a view opens.
+  for (const reach of [1, 1.2, 1.5, dataDiagonal / 2]) {
+    const fitted = new BenchmarkCameraPath({ baseRadius: createDefaultCameraPose(reach).orbit.radius });
     const fittedCoverage = fitted.describeLodCoverage(dataDiagonal);
-    assert.equal(
-      fittedCoverage.spansLodDomain,
-      true,
-      `fitted radius ${fittedRatio}x the diagonal must span the LOD domain`
-    );
+    assert.equal(fittedCoverage.spansLodDomain, true, `cells that reach ${reach} from the center: ${JSON.stringify(fittedCoverage)}`);
   }
 
   const path = new BenchmarkCameraPath({ baseRadius: dataDiagonal });
@@ -193,8 +187,8 @@ test('the static regime pins the path start and orbit advances', () => {
     assert.equal(pathFrameForRegime('static', frameIndex), 0);
     assert.equal(pathFrameForRegime('orbit', frameIndex), frameIndex);
   }
-  assert.throws(() => pathFrameForRegime('spin', 0), /Camera regime/);
-  assert.throws(() => pathFrameForRegime('orbit', -1), /non-negative/);
+  assert.throws(() => pathFrameForRegime('spin', 0), { code: 'camera-regime' });
+  assert.throws(() => pathFrameForRegime('orbit', -1), { code: 'camera-regime-frame-index' });
 });
 
 test('the seeded unit stream is repeatable and bounded', () => {
@@ -205,39 +199,39 @@ test('the seeded unit stream is repeatable and bounded', () => {
     assert.equal(value, second());
     assert.ok(value >= 0 && value < 1);
   }
-  assert.throws(() => createSeededUnitStream(1.5), /safe integer/);
+  assert.throws(() => createSeededUnitStream(1.5), { code: 'unit-stream-seed' });
 });
 
 test('path construction rejects an unusable description', () => {
   assert.throws(
     () => new BenchmarkCameraPath({ baseRadius: 0 }),
-    /greater than zero/
+    { code: 'camera-path-positive' }
   );
   assert.throws(
     () => new BenchmarkCameraPath({ baseRadius: 1, nearFactor: 3, farFactor: 2 }),
-    /farFactor must exceed nearFactor/
+    { code: 'camera-path-far-near' }
   );
   assert.throws(
     () => new BenchmarkCameraPath({ baseRadius: 1, periodFrames: 0 }),
-    /positive safe integer/
+    { code: 'camera-path-positive-integer' }
   );
   assert.throws(
     () => new BenchmarkCameraPath({ baseRadius: 1, center: [0, 0] }),
-    /three finite numbers/
+    { code: 'camera-path-point' }
   );
   assert.throws(
     () => new BenchmarkCameraPath({ baseRadius: 1, panFactor: -1 }),
-    /must not be negative/
+    { code: 'camera-path-pan' }
   );
   assert.throws(
     () => new BenchmarkCameraPath({ baseRadius: 1 }).sampleInto(
       createMutableCameraState(),
       -1
     ),
-    /non-negative safe integer/
+    { code: 'camera-path-frame-index' }
   );
   assert.throws(
     () => new BenchmarkCameraPath({ baseRadius: 1 }).describeLodCoverage(0),
-    /greater than zero/
+    { code: 'camera-path-positive' }
   );
 });

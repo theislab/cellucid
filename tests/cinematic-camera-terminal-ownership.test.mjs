@@ -158,12 +158,12 @@ test('cinematic-camera destroy cancels and fences DOM and list-frame owners', ()
     assert.equal(dom.saveBtn.listeners('click').length, 0);
     assert.throws(
       () => retainedPlaybackController.play(),
-      /after destruction/i
+      { code: 'playback-destroyed' }
     );
-    assert.throws(() => camera.getPlaybackController(), /after destruction/i);
-    assert.throws(() => camera.getKeyframeStore(), /after destruction/i);
-    assert.throws(() => camera.exportPath(), /after destruction/i);
-    assert.throws(() => camera.getNavigationMode(), /after destruction/i);
+    assert.throws(() => camera.getPlaybackController(), { code: 'camera-path-destroyed' });
+    assert.throws(() => camera.getKeyframeStore(), { code: 'camera-path-destroyed' });
+    assert.throws(() => camera.exportPath(), { code: 'camera-path-destroyed' });
+    assert.throws(() => camera.getNavigationMode(), { code: 'camera-path-destroyed' });
 
     navigationCalls.length = 0;
     retainedSaveListener();

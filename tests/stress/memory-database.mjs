@@ -18,7 +18,7 @@
  */
 
 // The object stores of `cellucid-history` (`app/history/autosave-store.js`).
-const STORES = ['entries', 'trackers', 'steps', 'turns', 'journal', 'chats', 'messages', 'values', 'parts', 'arrays'];
+const STORES = ['entries', 'histories', 'steps', 'turns', 'journal', 'chats', 'messages', 'values', 'parts', 'arrays'];
 
 /** IndexedDB's key order: numbers < strings < arrays, arrays element by element. */
 function compareKeys(a, b) {
@@ -74,6 +74,7 @@ export function memoryDatabase() {
   }
 
   const database = {
+    answered: async () => {},
     transaction(names, mode, work) {
       const run = tail.then(async () => {
         transactions++;

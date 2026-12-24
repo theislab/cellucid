@@ -8,12 +8,16 @@
  * - **Loading**: on first need in each thread (a decode worker, the reader
  *   thread), compiled from its address in `assets/workers/scripts.js`, which
  *   names its bytes (`?v=`), so the service worker keeps it as it keeps every
- *   script. A `file:` address (Node, the tests) is read from disk. Compiling
+ *   script; fetched as a dataset's bytes are, so a request that stalls is
+ *   made again, then fails as a read does (`wasm-module.js`). A `file:`
+ *   address (Node, the tests) is read from disk. Compiling
  *   WebAssembly needs `'wasm-unsafe-eval'` in the page's script policy
  *   (index.html); nothing else is evaluated.
  * - **Bounded output**: each call is given the size its format declares and
  *   the decoder writes no byte past it; a chunk that decodes to more or less
- *   is refused (`WasmCodecError`, with the library's reason as `code`).
+ *   is refused (`WasmCodecError`, with the library's answer as `reason`). A
+ *   call that gets no memory says nothing of the bytes: it is a refused
+ *   allocation (`refusedAllocation`), as anywhere else.
  * - **Memory**: one instance per thread, its memory grown to the largest
  *   chunk decoded so far (input, output and the decoder's own tables). An
  *   instance that grew past the memory a decode worker is budgeted
@@ -34,41 +38,59 @@
  */
 
 import { codecsWasm } from '../../../workers/scripts.js';
+import { compileWasmModule } from './wasm-module.js';
 import { DECODE_WORKER_BYTES } from './decode-pool.js';
 import { formatCountOf } from '../../utils/format-units.js';
+import { refusedAllocation } from '../../utils/large-arrays.js';
 import { byteUnshuffleInto } from './shuffle.js';
 
-/** What a decoder of the module answered instead of a size. */
+/** The bytes a decoder of the module refused. */
 export class WasmCodecError extends Error {
   /**
+   * @param {string} code - Why the bytes were not decoded: `wasm-…`
    * @param {string} message
-   * @param {string} code - The library's reason, in words
+   * @param {string} reason - The library's answer, in words
    */
-  constructor(message, code) {
+  constructor(code, message, reason) {
     super(message);
     this.name = 'WasmCodecError';
     this.code = code;
+    this.reason = reason;
   }
 }
 
-/** The module's own codes (codecs.c). */
-const CODES = new Map([[-1, 'out of memory'], [-2, 'corrupt data'], [-3, 'the wrong decoded size']]);
+/** The answer of a library that got no memory for its own tables: nothing it says of the bytes. */
+const NO_MEMORY = 'out of memory';
 
-/** zstd's error codes (zstd_errors.h, `ZSTD_ErrorCode`), negated by codecs.c. */
+/** The module's own codes (codecs.c). */
+const CODES = new Map([[-1, NO_MEMORY], [-2, 'corrupt data'], [-3, 'the wrong decoded size']]);
+
+/**
+ * zstd's error codes (zstd_errors.h, `ZSTD_ErrorCode`), negated by codecs.c.
+ * 1 is codecs.c's own answer, no memory for zstd's context: zstd's generic
+ * error has the same number, and its decoder does not give it for damaged bytes.
+ */
 const ZSTD_CODES = new Map([
-  [1, 'a generic error'], [10, 'an unknown frame prefix'], [12, 'an unsupported version'],
+  [1, NO_MEMORY], [10, 'an unknown frame prefix'], [12, 'an unsupported version'],
   [14, 'an unsupported frame parameter'], [16, 'a window too large'], [20, 'corruption detected'],
   [22, 'a wrong checksum'], [24, 'a literals header that is wrong'], [30, 'a dictionary that is corrupt'],
   [32, 'a wrong dictionary'], [34, 'a dictionary creation failure'], [40, 'an unsupported parameter'],
   [42, 'a parameter out of bound'], [44, 'a table log too large'], [46, 'a max symbol value too large'],
   [48, 'a max symbol value too small'], [50, 'a stability condition not respected'], [60, 'a stage error'],
-  [62, 'an init missing'], [64, 'a memory allocation failure'], [66, 'a workspace too small'],
+  [62, 'an init missing'], [64, NO_MEMORY], [66, 'a workspace too small'],
   [70, 'a destination too small'], [72, 'a source too small'], [74, 'a destination buffer that is null'],
   [80, 'no forward progress on the destination'], [82, 'no forward progress on the input'],
 ]);
 
 function codeOf(result, codes = CODES) {
   return codes.get(-result) ?? codes.get(result) ?? `code ${result}`;
+}
+
+/** Why `what` was not decoded, by the library's answer: its bytes were refused, or it got no memory. */
+function refusal(what, result, codes = CODES) {
+  const reason = codeOf(result, codes);
+  if (reason === NO_MEMORY) return refusedAllocation('Decoding compressed data');
+  return new WasmCodecError('wasm-decode-refused', `${what} could not be decoded: ${reason}.`, reason);
 }
 
 /** @type {Promise<WebAssembly.Module>|null} */
@@ -78,36 +100,24 @@ let current = null;
 
 /** Why this browser cannot decode Zstandard, LZ4 or Blosc here, in words a person can act on. */
 function unavailable(cause) {
-  return new Error(
+  return Object.assign(new Error(
     'This data is compressed with Zstandard, LZ4 or Blosc, which Cellucid decodes with WebAssembly, '
       + 'and this browser does not run WebAssembly here (Lockdown Mode, an enhanced security mode or a policy turns it off). '
       + 'Allow WebAssembly for this site, or open the data in another browser.',
     { cause }
-  );
+  ), { code: 'webassembly-unavailable' });
 }
 
 async function compile() {
   if (typeof globalThis.WebAssembly?.compile !== 'function') throw unavailable(null);
   try {
-    return await load();
+    // Fetched as a dataset's bytes are: a silent request is made again, then fails naming the file (`wasm-module.js`).
+    return await compileWasmModule(codecsWasm());
   } catch (error) {
     // A module that fetched but would not compile: WebAssembly is refused here.
     if (error?.name === 'CompileError' || error?.name === 'EvalError' || error?.name === 'SecurityError') throw unavailable(error);
     throw error;
   }
-}
-
-async function load() {
-  const url = codecsWasm();
-  if (url.protocol === 'file:') {
-    // Node (tests, measuring scripts): the module beside the sources.
-    const { readFileSync } = globalThis.process.getBuiltinModule('node:fs');
-    const { fileURLToPath } = globalThis.process.getBuiltinModule('node:url');
-    return WebAssembly.compile(readFileSync(fileURLToPath(url)));
-  }
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`The decoders (${url.pathname}) could not be loaded: the server answered ${response.status}.`);
-  return WebAssembly.compileStreaming(response);
 }
 
 /**
@@ -140,7 +150,7 @@ export async function zstdStream() {
   const { module } = await wasmCodecs();
   const { exports } = /** @type {{exports: CodecExports}} */ (new WebAssembly.Instance(module, {}));
   const begun = exports.codecs_zstd_stream_begin();
-  if (begun < 0) throw new WasmCodecError('A Zstandard stream could not be started.', codeOf(begun));
+  if (begun < 0) throw refusal('A Zstandard stream', begun);
   const input = exports.codecs_zstd_stream_input();
   const inputSize = exports.codecs_zstd_stream_input_size();
   const output = exports.codecs_zstd_stream_output();
@@ -155,7 +165,7 @@ export async function zstdStream() {
         let from = 0;
         for (;;) {
           const produced = exports.codecs_zstd_stream_step(from, length);
-          if (produced < 0) throw new WasmCodecError(`A Zstandard stream could not be decoded: ${codeOf(produced, ZSTD_CODES)}.`, codeOf(produced, ZSTD_CODES));
+          if (produced < 0) throw refusal('A Zstandard stream', produced, ZSTD_CODES);
           if (produced > 0) yield new Uint8Array(exports.memory.buffer).slice(output, output + produced);
           from = exports.codecs_zstd_stream_consumed();
           // Input left, or an output buffer filled (more may be waiting): step again.
@@ -165,7 +175,7 @@ export async function zstdStream() {
     },
     end() {
       if (pushed && exports.codecs_zstd_stream_ended() !== 1) {
-        throw new WasmCodecError('A Zstandard stream ends inside a frame: it is truncated.', 'a source too small');
+        throw new WasmCodecError('wasm-stream-truncated', 'A Zstandard stream ends inside a frame: it is truncated.', 'a source too small');
       }
     },
   };
@@ -214,13 +224,22 @@ class Codecs {
   }
 
   /**
+   * Set out a call's buffers, `inputBytes` and `outputBytes`: the input's
+   * address (the output's is `codecs_output()`).
+   */
+  buffers(inputBytes, outputBytes) {
+    const at = this.exports.codecs_buffers(inputBytes, outputBytes);
+    if (at === 0) throw refusedAllocation('Decoding compressed data', inputBytes + outputBytes);
+    return at;
+  }
+
+  /**
    * Run one call over `input` copied into the module and an output region of
    * `outputSize` bytes: `decode(inputAddress, outputAddress)` returns the
    * bytes written, or a negative code. Returns the output, copied out.
    */
   call(input, outputSize, decode) {
-    const at = this.exports.codecs_buffers(input.length, outputSize);
-    if (at === 0) throw new WasmCodecError(`${formatCountOf(input.length + outputSize, 'byte')} do not fit in this thread's memory.`, 'out of memory');
+    const at = this.buffers(input.length, outputSize);
     const out = this.exports.codecs_output();
     this.memory.set(input, at);
     const written = decode(at, out);
@@ -243,9 +262,9 @@ class Codecs {
   zstd(input, expectedSize, bound = null) {
     if (expectedSize !== null) return this.zstdInto(input, expectedSize);
     const stated = this.statedZstdSize(input);
-    if (stated === -2) throw new WasmCodecError('It is not Zstandard frames.', ZSTD_CODES.get(10));
+    if (stated === -2) throw new WasmCodecError('wasm-zstd-frames', 'It is not Zstandard frames.', ZSTD_CODES.get(10));
     if (stated >= 0) {
-      if (bound !== null && stated > bound) throw new WasmCodecError(`Its frames state ${formatCountOf(stated, 'byte')}, more than the ${bound} it may hold.`, ZSTD_CODES.get(70));
+      if (bound !== null && stated > bound) throw new WasmCodecError('wasm-zstd-stated-size', `Its frames state ${formatCountOf(stated, 'byte')}, more than the ${bound} it may hold.`, ZSTD_CODES.get(70));
       return this.zstdInto(input, stated);
     }
     return this.zstdGrowing(input, bound);
@@ -254,15 +273,14 @@ class Codecs {
   /** Frames that must decode to exactly `size` bytes. */
   zstdInto(input, size) {
     const { written, output } = this.call(input, size, (at, out) => this.exports.codecs_zstd(at, input.length, out, size));
-    if (written < 0) throw new WasmCodecError(`It could not be decoded: ${codeOf(written, ZSTD_CODES)}.`, codeOf(written, ZSTD_CODES));
-    if (written !== size) throw new WasmCodecError(`It decodes to ${formatCountOf(written, 'byte')}, not the ${size} expected.`, 'the wrong decoded size');
+    if (written < 0) throw refusal('It', written, ZSTD_CODES);
+    if (written !== size) throw new WasmCodecError('wasm-output-length', `It decodes to ${formatCountOf(written, 'byte')}, not the ${size} expected.`, 'the wrong decoded size');
     return output;
   }
 
   /** The decoded size `input`'s frames state (-1 when one does not, -2 when it is not frames). */
   statedZstdSize(input) {
-    const at = this.exports.codecs_buffers(input.length, 0);
-    if (at === 0) throw new WasmCodecError(`${formatCountOf(input.length, 'byte')} do not fit in this thread's memory.`, 'out of memory');
+    const at = this.buffers(input.length, 0);
     this.memory.set(input, at);
     return this.exports.codecs_zstd_content_size(at, input.length);
   }
@@ -279,8 +297,8 @@ class Codecs {
       const size = capacity;
       const { written, output } = this.call(input, size, (at, out) => this.exports.codecs_zstd(at, input.length, out, size));
       if (written >= 0) return output;
-      if (-written !== 70) throw new WasmCodecError(`It could not be decoded: ${codeOf(written, ZSTD_CODES)}.`, codeOf(written, ZSTD_CODES));
-      if (bound !== null && capacity >= bound) throw new WasmCodecError(`It decodes to more than the ${formatCountOf(bound, 'byte')} it may hold.`, ZSTD_CODES.get(70));
+      if (-written !== 70) throw refusal('It', written, ZSTD_CODES);
+      if (bound !== null && capacity >= bound) throw new WasmCodecError('wasm-output-too-long', `It decodes to more than the ${formatCountOf(bound, 'byte')} it may hold.`, ZSTD_CODES.get(70));
       capacity = bound === null ? capacity * 2 : Math.min(capacity * 2, bound);
     }
   }
@@ -294,7 +312,7 @@ class Codecs {
    */
   lz4Block(input, size) {
     const { written, output } = this.call(input, size, (at, out) => this.exports.codecs_lz4_block(at, input.length, out, size));
-    if (written < 0 && size > 0) throw new WasmCodecError(`An LZ4 block could not be decoded: ${codeOf(written)}.`, codeOf(written));
+    if (written < 0 && size > 0) throw refusal('An LZ4 block', written);
     return size === 0 ? new Uint8Array(0) : output;
   }
 
@@ -330,7 +348,7 @@ class Codecs {
       }
       return total;
     });
-    if (failed !== null) throw new WasmCodecError(`An LZ4 block could not be decoded: ${failed}.`, failed);
+    if (failed !== null) throw new WasmCodecError('wasm-decode-refused', `An LZ4 block could not be decoded: ${failed}.`, failed);
     return total === 0 ? new Uint8Array(0) : output;
   }
 
@@ -344,7 +362,7 @@ class Codecs {
    */
   blosc(input, size) {
     const { written, output } = this.call(input, size, (at, out) => this.exports.codecs_blosc(at, input.length, out, size));
-    if (written < 0 || (written === 0 && size > 0)) throw new WasmCodecError(`It could not be decoded: ${codeOf(written)}.`, codeOf(written));
+    if (written < 0 || (written === 0 && size > 0)) throw refusal('It', written);
     return size === 0 ? new Uint8Array(0) : output;
   }
 
@@ -363,13 +381,11 @@ class Codecs {
    * @returns {Promise<Uint8Array>}
    */
   async bloscZlib(input, size, inflateStream) {
-    const fail = result => new WasmCodecError(`It could not be decoded: ${codeOf(result)}.`, codeOf(result));
-    const at = this.exports.codecs_buffers(input.length, size);
-    if (at === 0) throw new WasmCodecError(`${formatCountOf(input.length + size, 'byte')} do not fit in this thread's memory.`, 'out of memory');
+    const at = this.buffers(input.length, size);
     this.memory.set(input, at);
     const out = this.exports.codecs_output();
     const count = this.exports.codecs_blosc_zlib_record(at, input.length, out, size);
-    if (count < 0) throw fail(count);
+    if (count < 0) throw refusal('It', count);
     const table = new Uint32Array(this.exports.memory.buffer, this.exports.codecs_blosc_zlib_streams(), 4 * count).slice();
     let inflated = 0;
     for (let i = 0; i < count; i++) inflated += table[4 * i + 3];
@@ -378,7 +394,7 @@ class Codecs {
     const streams = [];
     for (let i = 0; i < count; i++) {
       const [offset, length, place, bytes] = table.subarray(4 * i, 4 * i + 4);
-      if (offset + length > input.length || place + bytes > size) throw fail(-2);
+      if (offset + length > input.length || place + bytes > size) throw refusal('It', -2);
       streams.push(inflateStream(input.subarray(offset, offset + length), blocks.subarray(place, place + bytes)));
     }
     await Promise.all(streams);
@@ -396,14 +412,13 @@ class Codecs {
       return output;
     }
     // A bit shuffle or a delta: c-blosc's code, in one call (this instance is used by nothing else meanwhile).
-    const again = this.exports.codecs_buffers(16 + size, size);
-    if (again === 0) throw new WasmCodecError(`${formatCountOf(16 + 2 * size, 'byte')} do not fit in this thread's memory.`, 'out of memory');
+    const again = this.buffers(16 + size, size);
     const memory = this.memory;
     memory.set(input.subarray(0, 16), again);
     memory.set(blocks, again + 16);
     const target = this.exports.codecs_output();
     const written = this.exports.codecs_blosc_unshuffle(again, again + 16, target, size);
-    if (written < 0) throw fail(written);
+    if (written < 0) throw refusal('It', written);
     const output = this.memory.slice(target, target + size);
     if (this.exports.memory.buffer.byteLength > DECODE_WORKER_BYTES && current === this) current = null;
     return output;
@@ -427,7 +442,7 @@ class Codecs {
     const { written, output } = this.call(input, size, (at, out) => (
       this.exports.codecs_bitshuffle_chunk(at, input.length, out, size, elemSize, blockElems, compression)
     ));
-    if (written < 0) throw new WasmCodecError(`It could not be decoded: ${codeOf(written)}.`, codeOf(written));
+    if (written < 0) throw refusal('It', written);
     return size === 0 ? new Uint8Array(0) : output;
   }
 }

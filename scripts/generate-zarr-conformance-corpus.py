@@ -31,16 +31,14 @@ Expected-value encoding (decoded by tests/zarr-format-conformance.test.mjs):
 - attributes as JSON, with {"$bigint": "..."} for integers outside the
   JavaScript safe range and {"$float": "NaN"} for non-finite floats.
 An array zarr-python cannot read, or that the reader must refuse, carries
-`"error"`: a word the reader's error must mention.
+`"error"`: the code of the reader's refusal.
 """
 
 from __future__ import annotations
 
-import base64
 import gzip
 import json
 import math
-import os
 import shutil
 import sys
 import warnings
@@ -359,7 +357,7 @@ def v2_cases(base: Path):
     nf.create_array("text_empty", shape=(), dtype=str, fill_value=None, compressors=None)[...] = ""
 
     # Written by hand: things zarr-python 3 does not write.
-    hand = g.create_group("hand")
+    g.create_group("hand")
     hand_dir = store / "hand"
     overrides = {}
 
@@ -384,11 +382,11 @@ def v2_cases(base: Path):
     write_v2("object_fill_zero", {"shape": [3], "chunks": [3], "dtype": "|O", "fill_value": 0, "filters": [{"id": "vlen-utf8"}]},
              {"0": numcodecs.VLenUTF8().encode(np.array(["a", "b", "c"], dtype=object))})
     write_v2("bool_invalid", {"shape": [3], "chunks": [3], "dtype": "|b1", "fill_value": False}, {"0": bytes([0, 1, 2])})
-    overrides["/hand/bool_invalid"] = {"error": "boolean"}
+    overrides["/hand/bool_invalid"] = {"error": "zarr-boolean-byte"}
     write_v2("bytes_invalid_utf8", {"shape": [2], "chunks": [2], "dtype": "|S2", "fill_value": ""}, {"0": b"ok\xff\xfe"})
-    overrides["/hand/bytes_invalid_utf8"] = {"error": "UTF-8"}
+    overrides["/hand/bytes_invalid_utf8"] = {"error": "zarr-string-utf8"}
     write_v2("unicode_surrogate", {"shape": [1], "chunks": [1], "dtype": "<U1", "fill_value": ""}, {"0": np.array([0xD800], "<u4").tobytes()})
-    overrides["/hand/unicode_surrogate"] = {"error": "code point"}
+    overrides["/hand/unicode_surrogate"] = {"error": "zarr-utf32-code-point"}
     # zarr-python 3 reads an object fill of 0 (as anndata < 0.8 wrote it) as
     # the string "0"; it means "no particular string", read as "".
     overrides["/hand/object_fill_zero"] = {"fill": ""}

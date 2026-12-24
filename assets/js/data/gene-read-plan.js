@@ -121,11 +121,11 @@ export function factsText(rows) {
  * for zero on, or a log scale: `zeroGray.drawn` of the legend model), the
  * cells read where it is 0 gray; the others are in the color scale.
  *
- * @param {boolean} zeroGray - Whether the gene's zeros are drawn gray
+ * @param {string|null} gray - The values of the gene drawn gray, in words ("0"); null when none is
  * @returns {string}
  */
-export function geneSampleLayersNote(zeroGray) {
-  return zeroGray ? 'Faded: not read · gray: 0' : 'Faded: not read';
+export function geneSampleLayersNote(gray) {
+  return gray === null ? 'Faded: not read' : `Faded: not read · gray: ${gray}`;
 }
 
 /**

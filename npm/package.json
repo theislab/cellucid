@@ -1,8 +1,8 @@
 {
   "name": "cellucid",
-  "version": "0.9.8",
+  "version": "0.9.9",
   "config": { "cellucid-version-marker": "CELLUCID_VERSION" },
-  "description": "Name reservation for Cellucid — a browser-first, GPU-accelerated workspace for exploring large single-cell datasets, released with each Cellucid version. The application runs at https://www.cellucid.com",
+  "description": "Name reservation for Cellucid, the web app to explore and analyze single-cell data in your browser, released with each Cellucid version. The application runs at https://www.cellucid.com",
   "keywords": [
     "single-cell",
     "visualization",

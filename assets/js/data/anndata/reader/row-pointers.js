@@ -53,7 +53,17 @@ export class AnnDataReaderRowPointerMethods {
    */
   async _storedIndptr(resolved) {
     const stored = child(this._fullRoot, resolved.key);
-    if (!isGroup(stored)) return null;
+    return isGroup(stored) ? this._storedPointersOf(stored) : null;
+  }
+
+  /**
+   * The same of a CSR matrix by its node (`stored`): an element's, or one a
+   * view of the file shows under another path or a part of (a 10x matrix, a
+   * column window's whole one). By the node's own path, which names it in
+   * its store.
+   * @this {import('../reader.js').AnnDataReader}
+   */
+  async _storedPointersOf(stored) {
     let pointers = this._indptrs.get(stored.path);
     if (pointers === undefined) {
       pointers = await readRowPointers(stored);
@@ -130,9 +140,9 @@ export class AnnDataReaderRowPointerMethods {
     if (held !== null) pointers.set(held);
     for (let i = 0; i < read.length; i++) pointers[from + i] = Number(read[i]);
     const nnz = matrix.get('indices').shape[0];
-    if (pointers[0] !== 0) throw new AnnDataFormatError(`${matrix.path} indptr must start at zero`);
+    if (pointers[0] !== 0) throw new AnnDataFormatError('anndata-indptr-start', `${matrix.path} indptr must start at zero`);
     for (let i = Math.max(1, from); i <= rows; i++) {
-      if (!(pointers[i] >= pointers[i - 1]) || pointers[i] > nnz) throw new AnnDataFormatError(`${matrix.path} indptr must be monotonic and within its ${formatCountOf(nnz, 'stored value')}`);
+      if (!(pointers[i] >= pointers[i - 1]) || pointers[i] > nnz) throw new AnnDataFormatError('anndata-indptr-order', `${matrix.path} indptr must be monotonic and within its ${formatCountOf(nnz, 'stored value')}`);
     }
     // Another read may have taken more meanwhile: the longer prefix is kept.
     if ((this._indptrPrefixes.get(matrix.path)?.length ?? 0) < pointers.length) this._indptrPrefixes.set(matrix.path, pointers);

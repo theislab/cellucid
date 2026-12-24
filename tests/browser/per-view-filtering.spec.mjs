@@ -301,7 +301,7 @@ function exportFingerprint(bytes, format) {
 async function exportFigure(page, format) {
   await page.getByLabel('Download format').selectOption(format);
   if (format === 'svg') {
-    await page.getByLabel('SVG point strategy').selectOption('full-vector');
+    await page.getByLabel('Vector point strategy').selectOption('full-vector');
   }
   const downloadPromise = page.waitForEvent('download');
   await page.locator('#figure-export-btn').click();

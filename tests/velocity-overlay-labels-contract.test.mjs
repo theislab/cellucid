@@ -9,27 +9,32 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
+import { collectDOMReferences } from '../assets/js/app/ui/core/dom-cache.js';
 import {
   initVelocityOverlayControls,
   VELOCITY_NUMERIC_INPUTS,
 } from '../assets/js/app/ui/modules/velocity-overlay-controls.js';
+import { parsePage } from './helpers/parsed-page.mjs';
 
-const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-const domCache = readFileSync(new URL('../assets/js/app/ui/core/dom-cache.js', import.meta.url), 'utf8');
-const idOf = Object.fromEntries([...domCache.matchAll(/(velocity\w+Input): byId\('([\w-]+)'\)/g)].map(m => [m[1], m[2]]));
+const page = parsePage(readFileSync(new URL('../index.html', import.meta.url), 'utf8'));
+// The element each key of the DOM cache is collected from, by id.
+const dom = collectDOMReferences({ getElementById: id => ({ id }) });
+const idOf = Object.fromEntries(Object.values(dom).flatMap(group => (
+  group !== null && typeof group === 'object' ? Object.entries(group).filter(([, value]) => typeof value?.id === 'string').map(([key, value]) => [key, value.id]) : []
+)));
 
 test('every overlay slider contract names its control as the page does, with the page’s range', () => {
   for (const [name, contract] of Object.entries(VELOCITY_NUMERIC_INPUTS)) {
     const id = idOf[contract.domKey];
     assert.ok(id, `${name}: ${contract.domKey} is collected by dom-cache.js`);
-    const label = new RegExp(`<label for="${id}">([^<]+)</label>`).exec(html);
+    const label = page.querySelector(`label[for="${id}"]`);
     assert.ok(label, `${id} has a label`);
-    assert.equal(contract.label, label[1].trim(), `${id}: the contract names it as the page does`);
-    const input = new RegExp(`<input id="${id}" type="range" min="([^"]+)" max="([^"]+)" step="([^"]+)"`).exec(html);
-    assert.ok(input, `${id} is a range`);
-    assert.equal(contract.minimum, Number(input[1]), `${id} minimum`);
-    assert.equal(contract.maximum, Number(input[2]), `${id} maximum`);
-    assert.equal(contract.integer, Number.isInteger(Number(input[3])), `${id}: whole steps or not`);
+    assert.equal(contract.label, label.textContent.trim(), `${id}: the contract names it as the page does`);
+    const input = page.getElementById(id);
+    assert.equal(input?.getAttribute('type'), 'range', `${id} is a range`);
+    assert.equal(contract.minimum, Number(input.getAttribute('min')), `${id} minimum`);
+    assert.equal(contract.maximum, Number(input.getAttribute('max')), `${id} maximum`);
+    assert.equal(contract.integer, Number.isInteger(Number(input.getAttribute('step'))), `${id}: whole steps or not`);
   }
 });
 

@@ -7,20 +7,17 @@
  * reads say a step the same way.
  *
  * Every function reads the history's records (`app/history/model.js`): a step's
- * `kind`, `by` and `squashed`, a tracker's `branches`, `groups` and `notes`;
- * never the tracker's recording switch.
+ * `kind`, `by` and `squashed`, a history's `branches`, `groups` and `notes`;
+ * never the history's recording switch.
  *
  * @module app/history/exports/step-text
  */
 
 import { formatBound, formatCount, formatCountOf } from '../../../utils/format-units.js';
 import { domainName } from '../../actions/domains.js';
-import { idNumber, nameKey, OUTSIDE_CHANGE_TYPE } from '../model.js';
+import { asComputed, idNumber, nameKey } from '../model.js';
 import { namedArrayLength } from '../value-pool.js';
 import { upperFirst } from '../../../utils/text-case.js';
-
-/** The type of the step the history keeps for a change made outside an action (`model.js`). */
-export { OUTSIDE_CHANGE_TYPE };
 
 const AGENT_KEYS = new Map([['claude', 'claude'], ['chatgpt', 'chatgpt']]);
 const HOST_NAMES = new Map([['python', 'Python'], ['r', 'R']]);
@@ -54,8 +51,8 @@ export function originOf(by) {
 }
 
 /**
- * Who acted, as a methods paragraph says it ("an AI assistant (Claude,
- * claude-sonnet-4-6) at the user's request"); null for a change made outside
+ * Who acted, as a methods paragraph says it ("an AI assistant (Claude, the
+ * model's id) at the user's request"); null for a change made outside
  * an action, whose author is not known.
  * @param {{origin: string, agent?: string|null, model?: string|null, host?: string|null}} by - A `By` record
  */
@@ -98,7 +95,7 @@ export function squashPhrase(squashed) {
     case 'steps': return `${formatCountOf(squashed.count, 'step')} merged into one`;
     case 'clear': return 'A fresh start from the state reached before the history was cleared';
     case 'share': return 'A shared state, received without its history';
-    default: throw new RangeError(`A squashed step is made for paused, steps, clear or share, not ${squashed.cause}`);
+    default: throw Object.assign(new RangeError(`A squashed step is made for paused, steps, clear or share, not ${squashed.cause}`), { code: 'step-squash-cause' });
   }
 }
 
@@ -155,7 +152,7 @@ function shortNumber(value) {
 
 /**
  * One parameter value as a short fact: a field by its name (a gene marked),
- * a list of cells or of per-cell values as their count, a list of names cut after five with the
+ * a list of cells, of per-cell values or of a table's rows as their count, a list of names cut after five with the
  * whole list as the title.
  *
  * @param {unknown} value
@@ -163,6 +160,7 @@ function shortNumber(value) {
  * @returns {{value: string, title: string|null}}
  */
 export function parameterValue(value, schema = null) {
+  if (value === null && schema?.['x-table'] === true) return { value: 'Left out', title: null };
   if (value === null || value === undefined) return { value: 'None', title: null };
   if (typeof value === 'boolean') return { value: value ? 'Yes' : 'No', title: null };
   if (typeof value === 'number') return { value: Number.isFinite(value) ? shortNumber(value) : String(value), title: null };
@@ -176,6 +174,10 @@ export function parameterValue(value, schema = null) {
   // Per-cell numbers (a column a notebook pushed) as their count, never the values themselves.
   if (Array.isArray(value) && schema?.['x-values'] === true) {
     return { value: formatCountOf(value.length, 'value'), title: null };
+  }
+  // What a person's table says of categories (the ages of donors): its rows counted, its values never shown.
+  if (Array.isArray(value) && schema?.['x-table'] === true) {
+    return { value: formatCountOf(value.length, 'row'), title: null };
   }
   if (isFieldReference(value)) {
     return { value: value.source === 'var' ? `${value.key} (gene)` : value.key, title: null };
@@ -215,49 +217,55 @@ export function parameterFacts(params, schema = null) {
   });
 }
 
-/** A tracker's records of one kind as a list (the model's arrays, or a live tracker's Maps). */
+/** A history's records of one kind as a list (the model's arrays, or a live history's Maps). */
 function listOf(records) {
   return records instanceof Map ? [...records.values()] : records;
 }
 
 /**
- * The steps of a tracker from its root to `stepId`, root first.
+ * The steps of a history from its root to `stepId`, root first.
  *
- * @param {{steps: Map<string, object>|object[]}} tracker
+ * @param {{steps: Map<string, object>|object[]}} history
  * @param {string} stepId
  */
-function pathOf(tracker, stepId) {
-  const byId = tracker.steps instanceof Map ? tracker.steps : new Map(tracker.steps.map(step => [step.id, step]));
+function pathOf(history, stepId) {
+  const byId = history.steps instanceof Map ? history.steps : new Map(history.steps.map(step => [step.id, step]));
   const path = [];
   for (let step = byId.get(stepId); step !== undefined; step = step.parent === null ? undefined : byId.get(step.parent)) {
     path.push(step);
   }
-  if (path.length === 0) throw new RangeError(`There is no step "${stepId}" in this history`);
+  if (path.length === 0) throw Object.assign(new RangeError(`There is no step "${stepId}" in this history`), { code: 'step-unknown' });
   return path.reverse();
 }
 
 /**
- * The path an export covers: a branch of the tracker (by id or name; its
- * main branch when null) from the root to its tip, or to `to`, one of the
- * steps on that path (the step shown, after an undo).
+ * The path an export covers. With no branch named, what the history shows:
+ * the branch shown up to the step shown, so no undone step and no other
+ * branch. A branch named (by its id or name) is covered to its tip. `to`, one
+ * of the steps on that path, ends either there. This is the one place that
+ * says so, for the panel, the report, an agent and a notebook;
+ * cellucid-python's `history.py` and cellucid-r's `history.R` read a file by
+ * the same rule. Its steps are in the order the work was computed
+ * (`model.js` `asComputed`).
  *
- * @param {object} tracker - A `Tracker` record
+ * @param {object} history - A `History` record
  * @param {{branch?: string|null, to?: string|null}} [options]
  * @returns {{branch: object, to: string|null, steps: object[]}} `to` is null when the path runs to the tip
  */
-export function branchPath(tracker, { branch = null, to = null } = {}) {
-  const branches = listOf(tracker.branches);
-  const ref = branch ?? tracker.mainBranch;
+export function branchPath(history, { branch = null, to = null } = {}) {
+  const branches = listOf(history.branches);
+  const ref = branch ?? history.activeBranch;
+  const end = to ?? (branch === null ? history.headId : null);
   const found = branches.find(candidate => candidate.id === ref)
     ?? branches.find(candidate => nameKey(candidate.name) === nameKey(ref));
   if (found === undefined) {
-    throw new RangeError(`There is no branch "${ref}"; the branches are ${branches.map(b => `"${b.name}"`).join(', ')}.`);
+    throw Object.assign(new RangeError(`There is no branch "${ref}"; the branches are ${branches.map(b => `"${b.name}"`).join(', ')}.`), { code: 'step-branch-unknown' });
   }
-  const steps = pathOf(tracker, found.tip);
-  if (to === null || to === found.tip) return { branch: found, to: null, steps };
-  const index = steps.findIndex(step => step.id === to);
-  if (index < 0) throw new RangeError(`Step ${idNumber(to)} is not on the path of the branch "${found.name}".`);
-  return { branch: found, to, steps: steps.slice(0, index + 1) };
+  const steps = pathOf(history, found.tip);
+  if (end === null || end === found.tip) return { branch: found, to: null, steps: asComputed(steps) };
+  const index = steps.findIndex(step => step.id === end);
+  if (index < 0) throw Object.assign(new RangeError(`Step ${idNumber(end)} is not on the path of the branch "${found.name}".`), { code: 'step-not-on-branch' });
+  return { branch: found, to: end, steps: asComputed(steps.slice(0, index + 1)) };
 }
 
 /**
@@ -265,11 +273,11 @@ export function branchPath(tracker, { branch = null, to = null } = {}) {
  * per stretch of steps in no group (`group` null).
  *
  * @param {object[]} steps
- * @param {object} tracker - Its `groups` name each run's group
+ * @param {object} history - Its `groups` name each run's group
  * @returns {Array<{group: object|null, steps: object[]}>}
  */
-export function groupRuns(steps, tracker) {
-  const groups = new Map(listOf(tracker.groups ?? []).map(group => [group.id, group]));
+export function groupRuns(steps, history) {
+  const groups = new Map(listOf(history.groups ?? []).map(group => [group.id, group]));
   const runs = [];
   for (const step of steps) {
     const id = step.group ?? null;
@@ -278,7 +286,7 @@ export function groupRuns(steps, tracker) {
       last.steps.push(step);
       continue;
     }
-    if (id !== null && !groups.has(id)) throw new RangeError(`Step ${idNumber(step.id)} names the group "${id}", which the tracker does not hold`);
+    if (id !== null && !groups.has(id)) throw Object.assign(new RangeError(`Step ${idNumber(step.id)} names the group "${id}", which the history does not hold`), { code: 'step-group-unknown' });
     runs.push({ group: id === null ? null : groups.get(id), steps: [step] });
   }
   return runs;

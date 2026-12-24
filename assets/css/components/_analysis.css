@@ -3,10 +3,10 @@
    ===================================================================== */
 
 /* Set by scripts while the page is used: where a group picker's panel opens
-   and how tall a multi-select's list may be (analysis/ui/components/group-
-   picker.js, multi-select-dropdown.js), each on that element. Each is read
-   by the element it is set on, so none inherits: a write restyles that
-   element and nothing under it (the rule and its reason: base/_global.css). */
+   and what room it has there (analysis/ui/components/group-picker.js), each
+   on that panel. Each is read by the element it is set on, so none inherits:
+   a write restyles that element and nothing under it (the rule and its
+   reason: base/_global.css). */
 @property --group-picker-bottom {
   syntax: "*";
   inherits: false;
@@ -15,15 +15,15 @@
   syntax: "*";
   inherits: false;
 }
+@property --group-picker-room {
+  syntax: "*";
+  inherits: false;
+}
 @property --group-picker-top {
   syntax: "*";
   inherits: false;
 }
 @property --group-picker-width {
-  syntax: "*";
-  inherits: false;
-}
-@property --multi-select-list-max-height {
   syntax: "*";
   inherits: false;
 }
@@ -49,6 +49,7 @@
 }
 
 .benchmark-stats {
+  margin-top: var(--control-block-gap);
   padding: var(--control-box-padding-y) var(--control-box-padding-x);
   background: var(--color-surface-secondary);
   border: var(--border-light);
@@ -85,6 +86,7 @@
    frame, under the frame interval) sits on its own line, so the reading itself
    stays on one. */
 .benchmark-stat-note {
+  min-height: 1lh;
   font-size: var(--type-hint);
   color: var(--color-text-secondary);
   font-variant-numeric: tabular-nums;
@@ -457,32 +459,34 @@
   display: none;
 }
 
-/* Show container when loading even if empty */
+/* Said in the words that fit, the line keeps its width whatever it says. */
+.status-line-row > .analysis-result-line {
+  flex: 1 1 auto;
+}
+
+/* Where no Run stands between them (Detailed), the line of a plot is set apart from the settings over it and stands with
+   its plot. Found from what stands before it: found by what follows (:has), it would be styled again whenever anything
+   is added in its analysis, a label Plotly measures included. */
+.detailed-analysis-controls ~ .analysis-result-status {
+  margin-top: var(--control-block-gap);
+}
+
+/* A button on the line (Cancel, Draw again) takes no height of it: the line stays as high as it comes and goes, so the
+   plot under it neither moves nor is laid out again at another size. It lies over what it reaches into. */
+.analysis-result-status > .status-line-row > .btn {
+  z-index: var(--z-raised);
+  margin-block: calc(-0.5 * max(var(--control-compact-height), var(--control-target-min)));
+}
+
+.analysis-result-status:not([hidden]) + .analysis-preview-container {
+  margin-top: var(--space-1);
+}
+
+/* The room of a plot to come is held while it is drawn first; one drawn before stands until the new one takes its
+   place. The line above says what goes on. */
 .analysis-preview-container.loading {
   display: block;
   min-height: 180px;
-}
-
-.analysis-preview-container.loading::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: color-mix(in srgb, var(--color-surface-elevated) 90%, transparent);
-  z-index: 10;
-}
-
-.analysis-preview-container.loading::before {
-  content: 'Loading...';
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  font-size: var(--type-hint);
-  color: var(--color-text-secondary);
-  z-index: 11;
 }
 
 .analysis-preview-plot-host {
@@ -510,105 +514,60 @@
 }
 
 /* =========================================================================
-   Analysis Summary Stats Table - Matches Website Patterns
-   ========================================================================= */
-
-.analysis-stats-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--type-control);
-}
-
-.analysis-stats-table th,
-.analysis-stats-table td {
-  padding: var(--control-row-gap) var(--control-box-padding-x);
-  text-align: left;
-}
-
-.analysis-stats-table th {
-  font-weight: var(--font-weight-medium);
-  font-size: var(--type-label);
-  color: var(--color-text-secondary);
-  background: var(--color-surface-tertiary);
-  border-bottom: var(--border-width-1) solid var(--color-border-light);
-  position: sticky;
-  top: 0;
-}
-
-.analysis-stats-table td {
-  font-variant-numeric: tabular-nums;
-  font-size: var(--type-control);
-  color: var(--color-text-secondary);
-  border-bottom: var(--border-width-1) solid var(--color-border-light);
-}
-
-.analysis-stats-table td:first-child {
-  font-family: var(--font-sans);
-  font-weight: var(--font-weight-medium);
-  font-size: var(--type-label);
-  color: var(--color-text-secondary);
-}
-
-.analysis-stats-table tr:last-child td {
-  border-bottom: none;
-}
-
-.analysis-stats-more {
-  font-style: italic;
-  color: var(--color-text-tertiary);
-}
-
-/* =========================================================================
    Plotly Minimal Styling for Analysis Module
    ========================================================================= */
 
-/* Hide modebar by default, show when hovering near the modebar area */
+/* The toolbar shows while the pointer is over its plot, or a button of it has
+   the focus. Nothing of it reaches past its buttons: a mark beside them is
+   hovered and pressed as any other. A legend above the plot begins under it
+   (`plots/legend-room.js` `TOOLBAR_FOOT`), and it stands under the title
+   written on the plot (`plots/plot-names.js`). */
 .analysis-preview-plot .modebar-container,
 .analysis-modal-plot .modebar-container {
+  top: var(--plot-title-room, 0px) !important;
   background: transparent !important;
   background-color: transparent !important;
 }
 
 .analysis-preview-plot .modebar,
 .analysis-modal-plot .modebar {
-  top: 6px !important;
+  top: 2px !important;
   right: 6px !important;
   opacity: 0;
   transition: opacity var(--duration-fast) var(--easing-standard);
   background: transparent !important;
   background-color: transparent !important;
   box-shadow: none !important;
-  padding: var(--space-0-5) var(--space-1) !important;
+  padding: 0 var(--space-1) !important;
 }
 
 .analysis-preview-plot .modebar-group,
 .analysis-modal-plot .modebar-group {
+  display: flex !important;
   background: transparent !important;
   background-color: transparent !important;
 }
 
-/* Expand hover detection area around the modebar */
-.analysis-preview-plot .modebar::before,
-.analysis-modal-plot .modebar::before {
-  content: '';
-  position: absolute;
-  top: -25px;
-  right: -25px;
-  bottom: -15px;
-  left: -25px;
-}
-
-.analysis-preview-plot .modebar:hover,
-.analysis-modal-plot .modebar:hover,
+.analysis-preview-plot:hover .modebar,
+.analysis-modal-plot:hover .modebar,
 .analysis-preview-plot .modebar:focus-within,
 .analysis-modal-plot .modebar:focus-within {
   opacity: 1;
 }
 
+/* A button is its icon and its padding high, whatever a line of the page is. */
 .analysis-preview-plot .modebar-btn,
 .analysis-modal-plot .modebar-btn {
+  display: block !important;
+  height: auto !important;
   font-size: var(--type-control) !important;
   color: var(--color-text-tertiary) !important;
+}
+
+.analysis-preview-plot .modebar-btn svg,
+.analysis-modal-plot .modebar-btn svg {
+  display: block;
+  top: 0 !important;
 }
 
 .analysis-preview-plot .modebar-btn path,
@@ -685,34 +644,6 @@
   color: var(--color-text-secondary);
 }
 
-/* Stats table within card */
-.analysis-test-stats {
-  width: 100%;
-  border-collapse: collapse;
-  margin-bottom: var(--control-row-gap);
-  font-size: var(--type-readout);
-}
-
-.analysis-test-stats td {
-  padding: var(--space-0-5) 0;
-  border: none;
-}
-
-.analysis-test-stats td.stat-label {
-  color: var(--color-text-secondary);
-  width: 70px;
-}
-
-.analysis-test-stats td.stat-value {
-  font-variant-numeric: tabular-nums;
-  color: var(--color-text-secondary);
-}
-
-.analysis-test-stats tr.highlight td.stat-value {
-  font-weight: var(--font-weight-semibold);
-  color: var(--color-text-primary);
-}
-
 /* Interpretation text */
 .analysis-test-interpretation {
   font-size: var(--type-hint);
@@ -780,6 +711,11 @@
   margin-bottom: var(--space-1);
 }
 
+/* Which cells the insights are of, under the pages they are of. */
+.insights-header + .analysis-result-status {
+  margin-bottom: var(--space-1-5);
+}
+
 .insights-summary {
   font-size: var(--type-control);
   color: var(--color-text-secondary);
@@ -811,108 +747,6 @@
 
 .insights-section-title-text {
   flex: 0 1 auto;
-}
-
-/* Multi-select dropdown (field picker) */
-.multi-select-dropdown {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-}
-
-.multi-select-dropdown-btn[aria-expanded="true"] {
-  background: var(--color-interactive-primary);
-  color: var(--color-text-inverse);
-  border-color: var(--color-interactive-primary);
-}
-
-/* A popover in the top layer, placed under its button (`top`/`left` inline). */
-.multi-select-dropdown-panel {
-  position: fixed;
-  inset: auto;
-  margin: 0;
-  padding: 0;
-  color: var(--color-text-primary);
-  width: 220px;
-  max-width: calc(100vw - 40px);
-  background: var(--color-surface-elevated);
-  border: var(--border-default);
-  border-radius: var(--radius-none);
-  box-shadow: var(--shadow-sm);
-  z-index: var(--z-popover);
-  box-sizing: border-box;
-  overflow-x: hidden;
-}
-
-.multi-select-dropdown-header {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-2);
-  border-bottom: var(--border-width-1) solid var(--color-border-light);
-  background: var(--color-surface-secondary);
-}
-
-.multi-select-dropdown-title {
-  font-size: var(--type-label);
-  font-weight: var(--font-weight-medium);
-  color: var(--color-text-secondary);
-}
-
-.multi-select-dropdown-meta {
-  font-variant-numeric: tabular-nums;
-  font-size: var(--type-readout);
-  color: var(--color-text-tertiary);
-}
-
-.multi-select-dropdown-search {
-  width: calc(100% - 2 * var(--space-1-5));
-  margin: var(--space-1) var(--space-1-5);
-}
-
-.multi-select-dropdown-list {
-  display: flex;
-  flex-direction: column;
-  max-height: var(--multi-select-list-max-height, 240px);
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding: var(--space-0-5) 0;
-}
-
-/* Rows are .checkbox-inline labels spanning the list. */
-.multi-select-dropdown-item {
-  width: 100%;
-  min-width: 0;
-  margin: 0;
-  padding: var(--space-0-5) var(--space-2);
-  box-sizing: border-box;
-  -webkit-user-select: none;
-  user-select: none;
-}
-
-.multi-select-dropdown-item:hover {
-  background: var(--color-surface-tertiary);
-}
-
-.multi-select-dropdown-label {
-  color: var(--color-text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  flex: 1;
-  min-width: 0;
-}
-
-.multi-select-dropdown-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-1);
-  padding: var(--space-1) var(--space-1-5);
-  border-top: var(--border-width-1) solid var(--color-border-light);
-  background: var(--color-surface-secondary);
 }
 
 /* Insights Field */
@@ -987,37 +821,6 @@
   border-radius: var(--radius-sm);
 }
 
-/* Stats Table */
-.insights-stats-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--type-control);
-}
-
-.insights-stats-table th,
-.insights-stats-table td {
-  padding: var(--space-0-5) var(--space-1-5);
-  text-align: left;
-  border-bottom: var(--border-width-1) solid var(--color-border-light);
-}
-
-.insights-stats-table th {
-  font-weight: var(--font-weight-medium);
-  color: var(--color-text-tertiary);
-  font-size: var(--type-label);
-}
-
-.insights-stats-table td {
-  color: var(--color-text-secondary);
-}
-
-.insights-stats-table td:first-child {
-  font-weight: var(--font-weight-regular);
-  color: var(--color-text-secondary);
-  /* A long field name wraps inside its cell: the table never runs past the panel. */
-  overflow-wrap: anywhere;
-}
-
 /* Collapsible Page Selector Section (a .disclosure-inline) */
 .insights-page-selector-section {
   margin-top: var(--control-block-gap);
@@ -1041,12 +844,6 @@
 
 .insights-dynamic-tab[aria-pressed="true"] .insights-dynamic-icon {
   opacity: 1;
-}
-
-/* Analysis intro - hidden since accordion provides title/description */
-.analysis-run-btn {
-  margin-top: var(--control-block-gap);
-  width: 100%;
 }
 
 /* ========================================================================= */
@@ -1091,77 +888,39 @@
   border-color: color-mix(in srgb, var(--color-border-strong) 50%, transparent);
 }
 
-.stat-value {
-  color: var(--color-text-primary);
-  font-weight: var(--font-weight-medium);
-  font-variant-numeric: tabular-nums;
-}
-
-.stat-value.significant {
-  color: var(--color-success-text);
-}
-
-.stat-value.not-significant {
-  color: var(--color-text-tertiary);
-}
-
 /* ========================================================================= */
-/* DE Analysis Specific Styles                                                */
+/* Enrichment Specific Styles                                                 */
 /* ========================================================================= */
 
-/* DE Modal Stats */
-.de-modal-stats {
-  font-size: var(--type-control);
+.enrichment-sets-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--control-row-gap);
+  min-width: 0;
 }
 
-/* DE Genes Table in Modal */
-/* A group's genes table's controls (the group, Copy genes, the CSV, GMT): every one stays in the pane, onto a second
-   row when the pane is narrower than the four. */
-.de-modal-genes-header {
+.enrichment-genes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--control-row-gap) var(--control-block-gap);
+  max-height: 160px;
+  overflow-y: auto;
+  padding: var(--control-row-gap) 0;
+}
+
+.enrichment-set-actions,
+.interaction-genes {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--control-block-gap);
-  margin: 0 0 var(--control-block-gap) 0;
+  gap: var(--control-row-gap) var(--control-block-gap);
 }
 
-.de-modal-genes-header h5 {
-  margin: 0;
-}
-
-.de-modal-genes-header .obs-select {
-  width: auto;
-  min-width: 140px;
-  margin-top: 0;
-}
-
-.modal-de-genes {
+/* The genes of an interaction pressed, between its plot and the buttons under it. */
+.interaction-genes {
+  margin-block: var(--control-block-gap);
   font-size: var(--type-control);
-  width: 100%;
-}
-
-.modal-de-genes th,
-.modal-de-genes td {
-  padding: var(--control-row-gap) var(--control-box-padding-x);
-  text-align: left;
-  border-bottom: var(--border-width-1) solid var(--color-border-light);
-}
-
-.modal-de-genes th {
-  background: var(--color-surface-tertiary);
-  font-weight: var(--font-weight-semibold);
   color: var(--color-text-secondary);
-}
-
-.modal-de-genes tr.up td.gene-name {
-  color: var(--color-success-text);
-  font-weight: var(--font-weight-semibold);
-}
-
-.modal-de-genes tr.down td.gene-name {
-  color: var(--color-danger-text);
-  font-weight: var(--font-weight-semibold);
 }
 
 /* ========================================================================= */
@@ -1179,24 +938,6 @@
 }
 
 /* ========================================================================= */
-/* Correlation Analysis Specific Styles                                       */
-/* ========================================================================= */
-
-/* Correlation Interpretation Table */
-.correlation-interpretation {
-  font-size: var(--type-control);
-  width: 100%;
-  margin-bottom: var(--control-block-gap);
-}
-
-/* Correlation strength classes */
-.correlation-very-strong { color: var(--color-success-text); font-weight: var(--font-weight-semibold); }
-.correlation-strong { color: var(--color-success-text); }
-.correlation-moderate { color: var(--color-warning-text); }
-.correlation-weak { color: var(--color-text-tertiary); }
-.correlation-none { color: var(--color-text-tertiary); font-style: italic; }
-
-/* ========================================================================= */
 /* Shared Modal Panel Styles                                                   */
 /* ========================================================================= */
 
@@ -1211,89 +952,12 @@
   border-bottom: var(--border-width-1) solid var(--color-border-light);
 }
 
-/* Up/down styling for direction indicators */
-.up, td.up, .up strong {
-  color: var(--color-success-text);
-}
-
-.down, td.down, .down strong {
-  color: var(--color-danger-text);
-}
-
-/* Significance styling */
-.significant, td.significant, .significant strong {
-  color: var(--color-accent-text);
-}
-
-.not-significant {
-  color: var(--color-text-tertiary);
-}
-
-/* Gene-heatmap hover details */
-.hover-context-tooltip {
-  position: fixed;
-  z-index: var(--z-tooltip);
-  max-width: 280px;
-  padding: var(--control-box-padding-y) var(--control-box-padding-x);
-  pointer-events: none;
-  opacity: var(--opacity-0);
-  color: var(--color-text-primary);
-  background: var(--color-surface-elevated);
-  border: var(--border-width-1) solid var(--color-border-default);
-  border-radius: var(--radius-none);
-  box-shadow: var(--shadow-md);
-  font-family: var(--font-sans);
+/* What holds of every row of the table under it. */
+.analysis-modal-said {
+  margin: 0 0 var(--control-row-gap) 0;
   font-size: var(--type-control);
   line-height: var(--leading-relaxed);
-  transform: translateY(var(--space-1));
-  transition:
-    opacity var(--duration-fast) var(--easing-standard),
-    transform var(--duration-fast) var(--easing-standard);
-}
-
-.hover-context-tooltip.visible {
-  opacity: var(--opacity-100);
-  transform: translateY(0);
-}
-
-.hover-context-tooltip .gene-name {
-  margin-bottom: var(--space-1);
-  color: var(--color-text-primary);
-  font-size: var(--type-heading);
-  font-weight: var(--font-weight-semibold);
-}
-
-.hover-context-tooltip .group-name {
-  margin-bottom: var(--space-1-5);
   color: var(--color-text-secondary);
-}
-
-.hover-context-tooltip .stat-row {
-  display: flex;
-  justify-content: space-between;
-  margin-top: var(--space-0-5);
-}
-
-.hover-context-tooltip .stat-label {
-  color: var(--color-text-secondary);
-}
-
-.hover-context-tooltip .stat-value {
-  color: var(--color-text-primary);
-  font-weight: var(--font-weight-medium);
-}
-
-.hover-context-tooltip .stat-value.positive {
-  color: var(--color-success-text);
-}
-
-.hover-context-tooltip .stat-value.negative {
-  color: var(--color-danger-text);
-}
-
-.hover-context-tooltip .divider {
-  margin: var(--space-1-5) 0;
-  border-top: var(--border-width-1) solid var(--color-border-default);
 }
 
 .modal-gene-section {
@@ -1309,6 +973,12 @@
   display: flex;
   flex-direction: column;
   gap: var(--control-block-gap);
+}
+
+/* Under a control of its own (Detailed's variable), a block apart as the options are; at no specificity, as every
+   block's own margin is, so that a form that spaces its parts by its gap (`.analysis-form`) adds none. */
+:where(.control-block + .analysis-options-form) {
+  margin-top: var(--control-block-gap);
 }
 
 .analysis-options-essentials {
@@ -1345,12 +1015,16 @@
   align-self: flex-start;
 }
 
-.analysis-number-input[aria-invalid="true"],
-.analysis-options-form input[aria-invalid="true"] {
-  border-color: var(--color-danger-text);
+/* What a form offers under an option (a number to read, a table to add): one line, at the control's own left edge. */
+.btn.analysis-option-beside {
+  align-self: flex-start;
+  max-width: 100%;
+  padding-inline: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-/* Toggle chips (Exclude genes): each a button with aria-pressed. */
+/* Toggle chips (Exclude genes): each a button with aria-pressed, as high as every pill and button. */
 .analysis-flag-row {
   display: flex;
   flex-wrap: wrap;
@@ -1358,7 +1032,7 @@
 }
 
 .analysis-flag {
-  min-height: var(--control-target-min);
+  min-height: max(var(--control-height), var(--control-target-min));
   padding: 0 var(--space-2);
   border: var(--border-width-1) solid var(--color-border-default);
   border-radius: var(--radius-full);
@@ -1373,6 +1047,12 @@
   background: var(--color-interactive-primary);
   border-color: var(--color-interactive-primary);
   color: var(--color-text-inverse);
+}
+
+/* One that cannot be taken. The last one on, which cannot be turned off, looks as it stands. */
+.analysis-flag:disabled:not([aria-pressed="true"]) {
+  opacity: var(--control-disabled-opacity);
+  cursor: not-allowed;
 }
 
 .analysis-flag:focus-visible {
@@ -1412,33 +1092,27 @@
   display: none;
 }
 
-/* Run: one muted line above it says why it is disabled; nothing below it.
-   The line is a status line, in the page while it says nothing: it takes
-   room only when it says something. */
+/* The cells a run takes, the line at Run (components/_jobs.css `.run-line`) and Run, spaced as a form's controls are. */
 .analysis-run-row {
   display: flex;
   flex-direction: column;
-  align-items: stretch;
-}
-
-.analysis-run-reason {
-  margin: 0;
-  font-size: var(--type-hint);
-  color: var(--color-text-tertiary);
-}
-
-.analysis-run-row > .analysis-run-reason:not(:empty) {
-  margin-bottom: var(--space-1);
+  gap: var(--control-block-gap);
 }
 
 /* ========================================================================= */
 /* Group picker (analysis/ui/components/group-picker.js)                      */
 /* ========================================================================= */
 
+/* The button and, beside it, its mark (a group chosen that is no more). */
+.group-picker {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
 .group-picker-toggle {
-  width: 100%;
-  text-align: left;
-  cursor: pointer;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 /* In the top layer, placed under its toggle. */
@@ -1447,6 +1121,7 @@
   inset: var(--group-picker-top, auto) auto var(--group-picker-bottom, auto) var(--group-picker-left, 0);
   width: var(--group-picker-width, 280px);
   max-width: calc(100vw - 16px);
+  max-height: var(--group-picker-room, none);
   margin: 0;
   padding: var(--space-2);
   border: var(--border-width-1) solid var(--color-border-default);
@@ -1478,6 +1153,7 @@
 
 .group-picker-list {
   max-height: 280px;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -1487,21 +1163,15 @@
   align-items: center;
   gap: var(--space-1-5);
   height: 28px;
-  padding-inline: var(--space-1);
+  margin: 0;
+  /* The count at the row's end stands clear of the list's scroll bar. */
+  padding-inline: var(--space-1) var(--control-scrollbar-strip);
   font-size: var(--type-control);
   cursor: pointer;
 }
 
 .group-picker-row:hover {
   background: var(--color-surface-tertiary);
-}
-
-.group-picker-swatch {
-  flex: 0 0 auto;
-  width: 10px;
-  height: 10px;
-  border-radius: var(--radius-full);
-  background: var(--color-border-default);
 }
 
 .group-picker-name {
@@ -1583,17 +1253,6 @@
   color: var(--color-warning-text);
 }
 
-.gene-set-name-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-}
-
-.gene-set-name-row > input {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
 .gene-set-chips {
   display: flex;
   flex-wrap: wrap;
@@ -1605,13 +1264,14 @@
 }
 
 /* One gene, in a set editor or a signature result: a pill, as it can carry
-   its own remove button. (One rule: an earlier square .gene-chip lost every
-   property but its padding to this one.) */
+   its own remove button, as high as every pill and button. */
 .gene-chip {
   display: inline-flex;
   align-items: center;
   gap: var(--space-0-5);
-  padding: calc(var(--space-0-5) + var(--space-px)) var(--space-2) calc(var(--space-0-5) + var(--space-px)) var(--space-1-5);
+  box-sizing: border-box;
+  min-height: max(var(--control-height), var(--control-target-min));
+  padding: 0 var(--space-2);
   border: var(--border-width-1) solid var(--color-border-light);
   border-radius: var(--radius-full);
   background: var(--color-surface-elevated);
@@ -1626,9 +1286,11 @@
   color: var(--color-warning-text);
 }
 
+/* Its target is as high as the pill, border and all, and reaches the pill's end. */
 .gene-chip-remove {
   min-width: 24px;
   min-height: 24px;
+  margin: calc(-1 * var(--border-width-1)) calc(-1 * var(--space-2)) calc(-1 * var(--border-width-1)) 0;
   border: none;
   background: none;
   /* Quiet by the secondary text color, never by opacity. */
@@ -1645,6 +1307,22 @@
 /* On a not-found gene's warning fill, the chip's own warning text. */
 .gene-chip-missing .gene-chip-remove {
   color: inherit;
+}
+
+/* A collection of the library chosen: the box that finds one of its sets, over what it is. */
+.gene-set-library {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.gene-set-library[hidden] {
+  display: none;
+}
+
+/* A published set's name is one long word (HALLMARK_INTERFERON_GAMMA_RESPONSE). */
+.gene-set-library .dropdown-item {
+  overflow-wrap: anywhere;
 }
 
 .gene-set-tools,
@@ -1714,9 +1392,7 @@
   align-items: center;
   gap: var(--space-1);
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   color: var(--color-text-primary);
 }
 
@@ -1748,16 +1424,6 @@
   outline-offset: 1px;
 }
 
-/* Sortable table headers: the whole header is the button. */
-.analysis-sort-btn {
-  border: none;
-  background: none;
-  padding: 0;
-  font: inherit;
-  color: inherit;
-  cursor: pointer;
-}
-
 /* A result that no longer matches its form: dimmed until the next run (its line says it is out of date). */
 .analysis-result-stale > * {
   opacity: var(--opacity-55);
@@ -1780,6 +1446,12 @@
   margin-top: 0;
 }
 
+/* One option in two fields (the kind of a variable, and which): a row apart. */
+.analysis-options-form [data-option] > .field-select + .field-select,
+.analysis-setting-gone {
+  margin-top: var(--control-row-gap);
+}
+
 /* ---------------------------------------------------------------------------
    Compute: a family's row and the Computed list (app/compute/ui/).
    --------------------------------------------------------------------------- */
@@ -1798,6 +1470,21 @@
   flex-direction: column;
   gap: var(--space-1);
   margin-top: var(--space-1);
+}
+
+/* The two categories compared, under their field (`analysis/ui/components/comparison-control.js`): side by side
+   where the longest name of each fits in half the width, else one under the other. */
+.options-comparison-sides {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+}
+
+.options-comparison-sides > * {
+  flex: 1 1 max-content;
+  min-width: calc((100% - var(--space-1)) / 2);
+  max-width: 100%;
 }
 
 /* One cell of a category (`analysis/ui/components/cell-control.js`): its state word and Clear on the
@@ -1842,38 +1529,32 @@
   color: var(--color-accent);
 }
 
-/* One line, never wrapped: what a run would need and cost, or the run under
-   way; its (i) beside it holds the steps and any sentence. The line is made
-   of words of a known length (`family-row.js` `priceLine`), so it fits the
-   narrowest sidebar. A run of the Computed row's queue is such a line with
-   its Cancel. */
-.compute-status-row,
-.compute-queue-run {
+/* A run of the Computed row's queue, with its Cancel, and a correction to carry over: one line, never wrapped, of
+   words of a known length, as a row's own line is (components/_jobs.css `.run-line`). */
+.compute-queue-run,
+.compute-carry {
   display: flex;
   align-items: center;
   gap: var(--space-1-5);
   min-width: 0;
 }
 
-.compute-status-row > .compute-status,
-.compute-queue-line {
+.compute-queue-line,
+.compute-carry-line {
   flex: 1 1 auto;
   min-width: 0;
-  /* The line's room is held while it is empty (the row opened, its price not come yet), so the row does not
-     change height when the line arrives. */
-  min-height: calc(var(--leading-normal) * 1em);
   margin: 0;
   white-space: nowrap;
 }
 
-.compute-status-row > .info-btn,
-.compute-cancel {
-  flex: 0 0 auto;
+/* A correction's name longer than the row leaves the button a line of its own. */
+.compute-carry {
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
-/* The steps behind the status line's (i): the tip's own table of label and value. */
-.compute-status-steps:empty {
-  display: none;
+.compute-queue-run > .compute-cancel {
+  flex: 0 0 auto;
 }
 
 /* The drawing mode of a family row (`app/compute/ui/gestures/draw-mode.js`): its toggle with its (i) on one
@@ -1918,9 +1599,7 @@
   display: none;
 }
 
-/* Run, with Cancel beside it while a run of the family is under way; a result's actions.
-   One line each: a result's are quiet buttons, which never wrap, with Remove at the far end. */
-.compute-actions,
+/* A result's actions on one line: quiet buttons, which never wrap, with Remove at the far end. */
 .compute-result-actions {
   display: flex;
   align-items: center;
@@ -1988,6 +1667,13 @@
 /* State is said in words; the mark beside a state that needs attention only repeats it. */
 .compute-result:not([data-state="ready"]) .compute-result-state {
   color: var(--color-warning-text);
+}
+
+/* Of how many cells it is and how many are shown, above its details. */
+.compute-result-others {
+  margin: 0;
+  font-size: var(--type-hint);
+  line-height: var(--leading-normal);
 }
 
 .compute-result-panel,
@@ -2072,13 +1758,8 @@
   color: var(--color-text-secondary);
 }
 
-/* A list of numbers opened under the Numbers table, and a diagnostic's numbers beside its expanded plot. */
+/* A list of numbers opened under the Numbers table. */
 .compute-numbers-list .disclosure-content {
   max-height: 16rem;
   overflow-y: auto;
-}
-
-.compute-table td,
-.compute-table th {
-  font-variant-numeric: tabular-nums;
 }

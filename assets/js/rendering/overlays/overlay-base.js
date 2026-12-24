@@ -16,12 +16,13 @@
 export class OverlayBase {
   /**
    * @param {WebGL2RenderingContext} gl
-   * @param {{ id?: string; priority?: number }} [options]
+   * @param {{ id: string; layer: import('../pane-layers.js').PaneLayer }} options -
+   *   `layer`: where it is drawn among a pane's layers (`PANE_LAYERS`)
    */
-  constructor(gl, options = {}) {
+  constructor(gl, { id, layer }) {
     this.gl = gl;
-    this.id = options.id ? String(options.id) : 'overlay';
-    this.priority = Number.isFinite(options.priority) ? options.priority : 0;
+    this.id = id;
+    this.layer = layer;
 
     this.enabled = false;
     this.visible = true;
@@ -40,9 +41,9 @@ export class OverlayBase {
 
   _assertMutableLifecycle(operation = 'mutate') {
     if (this._disposeRequested || this._disposed) {
-      throw new Error(
+      throw Object.assign(new Error(
         `${this.constructor.name} cannot ${operation} after disposal has begun.`
-      );
+      ), { code: 'overlay-disposed' });
     }
   }
 
@@ -125,15 +126,15 @@ export class OverlayBase {
   // ---------------------------------------------------------------------------
 
   _doInit() {
-    throw new Error(`${this.constructor.name}: _doInit() not implemented`);
+    throw Object.assign(new Error(`${this.constructor.name}: _doInit() not implemented`), { code: 'overlay-init-missing' });
   }
 
   _doUpdate(_dtSeconds, _context) {
-    throw new Error(`${this.constructor.name}: _doUpdate() not implemented`);
+    throw Object.assign(new Error(`${this.constructor.name}: _doUpdate() not implemented`), { code: 'overlay-update-missing' });
   }
 
   _doRender(_context) {
-    throw new Error(`${this.constructor.name}: _doRender() not implemented`);
+    throw Object.assign(new Error(`${this.constructor.name}: _doRender() not implemented`), { code: 'overlay-render-missing' });
   }
 
   _doDispose() {

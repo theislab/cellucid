@@ -9,8 +9,8 @@
  *
  * Two splits, each the one its numbers of scanpy's were measured on:
  * - `donor`: Suo's donors (`integration_donor`) in descending size, each to
- *   the side with fewer cells so far (281,099 reference cells of 13 donors,
- *   280,848 query cells of 12; no query cell type absent from the reference);
+ *   the side with fewer cells so far (280,160 reference cells of 13 donors,
+ *   280,486 query cells of 12; no query cell type absent from the reference);
  * - `hash`: the cells in the order of their original position, a cell of the
  *   reference where the top bit of (position × 2654435761) mod 2³² is 0
  *   (Pancreas: 1,848 and 1,848).

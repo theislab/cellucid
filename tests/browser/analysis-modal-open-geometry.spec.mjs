@@ -106,11 +106,11 @@ test('an expanded analysis view settles centred with its resizer corner on the c
       ),
       crossing: {
         x: centre(
-          modal.querySelector('.analysis-modal-resizer-vertical')
+          modal.querySelector('.analysis-modal-resizer-options')
             .getBoundingClientRect(),
         ).x,
         y: centre(
-          modal.querySelector('.analysis-modal-resizer-horizontal')
+          modal.querySelector('.analysis-modal-resizer-statistics')
             .getBoundingClientRect(),
         ).y,
       },

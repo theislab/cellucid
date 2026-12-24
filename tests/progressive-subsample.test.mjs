@@ -298,19 +298,28 @@ test('a gene\'s notice says when its first colors come', async () => {
   assert.doesNotMatch(geneReadPlanText({ ...plan, progressive: null }), /colors/i);
 });
 
-test('reading the open file again with other cells keeps its reader; a failed reading leaves the cells open before', async t => {
+test('reading the open file again with other cells keeps its reader; a failed reading leaves the cells open before; which cells open is told before their embedding is read', async t => {
   await import('./helpers/anndata-reader-in-process.mjs');
   const { readFileSync } = await import('node:fs');
-  const { AnnDataFileSource } = await import('../assets/js/data/anndata-file-source.js');
+  const { AnnDataFileSource, onCellsOpened } = await import('../assets/js/data/anndata-file-source.js');
+  const { DEFAULT_CELL_PRIORITY, OPEN_ORDER_PRIORITY } = await import('../assets/js/data/cell-priority.js');
+  const { recordReadActivities } = await import('./helpers/read-activities.mjs');
   const { setNextCellSubsetRequest, takeCellSubsetRequest, getTabCellSubsetRequest } = await import('../assets/js/data/cell-subset-policy.js');
   const name = 'data-mapping-full.h5ad';
   const file = new File([readFileSync(new URL(`./browser/fixtures/${name}`, import.meta.url))], name);
   const source = new AnnDataFileSource();
   t.after(() => source._loader?.close());
+  const reads = recordReadActivities();
+  t.after(reads.stop);
+  const told = [];
+  const embeddingsRead = () => reads.all().filter(({ kind }) => kind === 'embedding').length;
+  t.after(onCellsOpened((cells, priority) => told.push([cells, priority, embeddingsRead()])));
   await source.loadFile(file);
   const reader = source._loader;
   const adapter = source._adapter;
   assert.equal(source.getCellSubset().kept, null);
+  assert.deepEqual(told, [[reader.nObs, DEFAULT_CELL_PRIORITY, 0]]);
+  assert.equal(embeddingsRead(), 1);
 
   // A reading names its own cells: the next opening's request (a link's)
   // is neither taken nor overwritten by it.
@@ -321,6 +330,7 @@ test('reading the open file again with other cells keeps its reader; a failed re
   assert.notEqual(source._adapter, adapter, 'a new adapter for the new cells');
   assert.equal(adapter._closed, true, 'the earlier adapter let go');
   assert.equal(source.getCellSubset().kept.length, 120);
+  assert.deepEqual(told.slice(1).map(([cells, priority]) => [cells, priority]), [[120, OPEN_ORDER_PRIORITY]]);
   const identity = source.getCellIdentity();
   assert.deepEqual(identity.openOrder, priorityOrder(source.getCellSubset().spec, identity.kept));
   assert.equal((await source._adapter.getGeneValues('var/0')).length, 120);
@@ -328,7 +338,7 @@ test('reading the open file again with other cells keeps its reader; a failed re
   // A reading that fails (a field the file does not have, asked for strictly).
   await assert.rejects(
     source.reopenCells({ cellSubset: { mode: 'subsample', method: 'stratified', field: 'no_such_field', k: 60, seed: 1, strict: true } }),
-    /no_such_field/
+    { code: 'subsample-no-such-field' }
   );
   assert.equal(source._loader, reader);
   assert.equal(source.getCellSubset().kept.length, 120, 'the cells open before');
@@ -337,7 +347,7 @@ test('reading the open file again with other cells keeps its reader; a failed re
   // The link's request is still the next opening's, untouched.
   assert.deepEqual({ ...takeCellSubsetRequest() }, linked);
   assert.equal(takeCellSubsetRequest(), getTabCellSubsetRequest());
-  await assert.rejects(source.reopenCells({}), /cell subset request/);
+  await assert.rejects(source.reopenCells({}), { code: 'subset-request-mode' });
 });
 
 /**

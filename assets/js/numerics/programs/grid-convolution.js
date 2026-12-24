@@ -81,7 +81,7 @@ export function convolutionShapeOf(id, { dims, fields, signal, radius }) {
   try {
     g = convolutionGeometry(dims, fields, signal, radius, true);
   } catch (error) {
-    throw new RangeError(`Program '${id}': ${/** @type {Error} */ (error).message}`);
+    throw Object.assign(new RangeError(`Program '${id}': ${/** @type {Error} */ (error).message}`), { code: 'grid-convolution-geometry' });
   }
   const lengths = convolutionLengths(g);
   /** @type {Record<string, number>} */
@@ -135,7 +135,11 @@ export function convolutionBuffers(S) {
 /** The first item of unit `u` of a pass whose units run `per` items each. */
 const firstItem = (per, u) => u * per;
 
-/** The phase of one pass: its units cut its items; each unit writes its items' one range. */
+/**
+ * The phase of one pass: its units cut its items; each unit writes its items' one range. A unit weighs its items, each
+ * the same work in a call: the units are the largest geometry's, so past a smaller call's items they weigh nothing, and
+ * handed over (units assigned by weight, `engine/share.js`) the members share each call's items.
+ */
 function passPhase(name) {
   const items = itemsKey(name);
   const units = unitsKey(name);
@@ -144,6 +148,10 @@ function passPhase(name) {
   const target = { 2: BUFFER[convolutionPassOf(name, 2).writes], 3: BUFFER[convolutionPassOf(name, 3).writes] };
   return {
     units: S => S[units],
+    weight: (S, a, u) => {
+      const total = convolutionItems(name, a);
+      return Math.min(total, firstItem(S[items], u + 1)) - Math.min(total, firstItem(S[items], u));
+    },
     scratch: ['convScratch'],
     sends: (S, bytes) => bytes[target[S.convDims]],
     writes(S, a, u, P, into) {
@@ -210,7 +218,7 @@ export function convolutionCall(S, signal, radius) {
   const widest = [S.convR0, S.convR1, S.convR2];
   for (let axis = 0; axis < S.convDims; axis++) {
     if (g[GEOMETRY.m + axis] > most[axis] || g[GEOMETRY.r + axis] > widest[axis]) {
-      throw new RangeError(`A convolution's axis ${axis} of ${formatCountOf(g[GEOMETRY.m + axis], 'point')} and radius ${g[GEOMETRY.r + axis]} is past the ${most[axis]} and ${widest[axis]} its run was made for.`);
+      throw Object.assign(new RangeError(`A convolution's axis ${axis} of ${formatCountOf(g[GEOMETRY.m + axis], 'point')} and radius ${g[GEOMETRY.r + axis]} is past the ${most[axis]} and ${widest[axis]} its run was made for.`), { code: 'grid-convolution-past-shape' });
     }
   }
   return g;
@@ -368,19 +376,22 @@ const copyUnits = S => Math.max(1, Math.ceil(Math.max(S.convSignal, S.convKernel
 /** The values unit `u` of a copy of `count` copies: `[u · COPY_UNIT, …)` within the count. */
 const copyFrom = (count, u) => Math.min(count, u * COPY_UNIT);
 
+/** A copy's unit weighs its values of the call's `a[1]`: the units are the largest call's, so past a smaller one's they weigh nothing. */
+const copyWeight = (S, a, u) => copyFrom(a[1], u + 1) - copyFrom(a[1], u);
+
 export const GRID_CONVOLUTION = defineProgram({
   id: 'grid-convolution',
   wasm: false,
   shape: (params, lengths) => {
-    const refuse = message => {
-      throw new RangeError(`Program 'grid-convolution': ${message}`);
+    const refuse = (code, message) => {
+      throw Object.assign(new RangeError(`Program 'grid-convolution': ${message}`), { code });
     };
     const { dims, fields, calls } = params;
-    if (!Array.isArray(calls) || calls.length === 0) refuse('calls lists one or more convolutions, each { signal, radius }.');
+    if (!Array.isArray(calls) || calls.length === 0) refuse('grid-convolution-calls', 'calls lists one or more convolutions, each { signal, radius }.');
     const largest = { signal: [1, 1, 1], radius: [0, 0, 0] };
     for (const call of calls) {
       if (!Array.isArray(call?.signal) || !Array.isArray(call?.radius) || call.signal.length !== dims || call.radius.length !== dims) {
-        refuse(`each call names its points and its radius on each axis of the ${String(dims)}D grid.`);
+        refuse('grid-convolution-call-form', `each call names its points and its radius on each axis of the ${String(dims)}D grid.`);
       }
       for (let axis = 0; axis < dims; axis++) {
         largest.signal[axis] = Math.max(largest.signal[axis], call.signal[axis]);
@@ -394,14 +405,14 @@ export const GRID_CONVOLUTION = defineProgram({
     try {
       planned = callsOf(params);
     } catch (error) {
-      refuse(/** @type {Error} */ (error).message);
+      refuse('grid-convolution-plan', /** @type {Error} */ (error).message);
     }
     for (const call of planned) {
       signal += call.signalLength;
       kernel += call.kernelLength;
     }
-    if (lengths.signal !== signal) refuse(`signal holds ${formatCountOf(lengths.signal, 'value')}; the calls' fields are ${signal}.`);
-    if (lengths.kernel !== kernel) refuse(`kernel holds ${formatCountOf(lengths.kernel, 'value')}; the calls' kernels are ${kernel}.`);
+    if (lengths.signal !== signal) refuse('grid-convolution-signal-length', `signal holds ${formatCountOf(lengths.signal, 'value')}; the calls' fields are ${signal}.`);
+    if (lengths.kernel !== kernel) refuse('grid-convolution-kernel-length', `kernel holds ${formatCountOf(lengths.kernel, 'value')}; the calls' kernels are ${kernel}.`);
     return { ...S, signalValues: signal, kernelValues: kernel };
   },
   buffers: S => ({
@@ -415,6 +426,7 @@ export const GRID_CONVOLUTION = defineProgram({
     // a: where the call's kernel lies in the input, its values.
     placeKernel: {
       units: copyUnits,
+      weight: copyWeight,
       scratch: [],
       sends: (S, bytes) => bytes.convKernel,
       writes(S, a, u, P, into) {
@@ -431,6 +443,7 @@ export const GRID_CONVOLUTION = defineProgram({
     // a: where the call's fields lie in the input, their values.
     placeSignal: {
       units: copyUnits,
+      weight: copyWeight,
       scratch: [],
       sends: (S, bytes) => bytes.convSignal,
       writes(S, a, u, P, into) {
@@ -447,6 +460,7 @@ export const GRID_CONVOLUTION = defineProgram({
     // a: where the call's convolution goes in the output, its values.
     answer: {
       units: copyUnits,
+      weight: copyWeight,
       scratch: [],
       sends: (S, bytes) => bytes.convolved,
       writes(S, a, u, P, into) {

@@ -37,7 +37,7 @@ test('a link not seen in this tab is asked first: declined, its host hears nothi
   await expect(card).toHaveAttribute('data-action', 'dataset.open');
   await expect(card.locator('.agent-confirm-why')).toHaveText(`It opens "${LINK.url}", an address not typed, pasted or opened in this tab before.`);
   await card.locator('.agent-confirm-deny').click();
-  expect((await declining).refused).toMatchObject({ code: 'declined' });
+  expect((await declining).refused).toMatchObject({ code: 'action-declined' });
   expect(requests).toBe(0);
   await expectSettledOn(page, START);
 

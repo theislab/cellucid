@@ -10,7 +10,8 @@
  * worker's fetch of a routed 16 MiB body holds the page for a quarter of a
  * second, with no application code involved, while the same file served
  * over HTTP holds it for none (measured:
- * 38_decisions_testing_and_hosted_runners.md). A routed dataset makes the harness, not the
+ * 38_decisions_testing_and_hosted_runners/measurements.md).
+ * A routed dataset makes the harness, not the
  * application, the long task such a spec reports.
  */
 import { mkdirSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';

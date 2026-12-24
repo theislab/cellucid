@@ -221,7 +221,7 @@ test('a label never ends in a colon', () => {
         name: 'method',
         options: [{ value: 'ttest', label: 't-test' }]
       }),
-      /must not end with a colon/
+      { code: 'control-label-colon' }
     );
   });
 });

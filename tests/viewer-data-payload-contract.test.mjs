@@ -47,19 +47,19 @@ test('cells with a layout carry its positions, its key and its dimension togethe
     { positions: Float32Array.from([0, 0, 1, 1]), layoutKey: 'X_umap' },
     { positions: Float32Array.from([0, 0, 1, 1]), dimensionLevel: 2 },
   ]) {
-    assert.throws(() => assertViewerDataPayload(cells(2, half)), /together, or none of them/);
+    assert.throws(() => assertViewerDataPayload(cells(2, half)), { code: 'viewer-positions-together' });
   }
 });
 
 test('every per-cell array is held to the cell count', () => {
   assert.throws(() => assertViewerDataPayload(cells(2, {
     positions: Float32Array.from([0, 0, 1]), dimensionLevel: 2, layoutKey: 'X_umap',
-  })), /Viewer positions/);
-  assert.throws(() => assertViewerDataPayload({ ...cells(2), colors: new Uint8Array(4) }), /Viewer colors/);
-  assert.throws(() => assertViewerDataPayload({ ...cells(2), transparency: new Uint8Array(3) }), /Viewer transparency/);
+  })), { code: 'float32-array-length' });
+  assert.throws(() => assertViewerDataPayload({ ...cells(2), colors: new Uint8Array(4) }), { code: 'uint8-array-length' });
+  assert.throws(() => assertViewerDataPayload({ ...cells(2), transparency: new Uint8Array(3) }), { code: 'uint8-array-length' });
   for (const pointCount of [-1, 1.5, Number.NaN, '2']) {
-    assert.throws(() => assertViewerDataPayload({ ...cells(2), pointCount }), /pointCount/);
+    assert.throws(() => assertViewerDataPayload({ ...cells(2), pointCount }), { code: 'viewer-point-count' });
   }
   const { pointCount: _dropped, ...withoutCount } = cells(2);
-  assert.throws(() => assertViewerDataPayload(withoutCount), /pointCount/);
+  assert.throws(() => assertViewerDataPayload(withoutCount), { code: 'record-keys' });
 });

@@ -29,6 +29,9 @@ import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Script } from 'node:vm';
+import { parseArgs } from 'node:util';
+
+import { wasStarted } from './lib/started.mjs';
 
 /**
  * @typedef {{ upstream: string, patched: string }} PlotlyEdit
@@ -220,7 +223,8 @@ export async function buildPlotlyBundle(root = ROOT) {
 }
 
 async function main() {
-  const check = process.argv.includes('--check');
+  // An option it does not know is refused: a misspelt `--check` would build over the shipped bundle.
+  const { check } = parseArgs({ options: { check: { type: 'boolean', default: false } } }).values;
   let bundle;
   try {
     bundle = await buildPlotlyBundle();
@@ -245,4 +249,4 @@ async function main() {
   console.log(`${PLOTLY_BUNDLE} (${Buffer.byteLength(bundle)} bytes)`);
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();
+if (wasStarted(import.meta)) await main();

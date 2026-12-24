@@ -1,0 +1,57 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "edges": {
+        "items": {
+          "type": "number"
+        },
+        "minItems": 1,
+        "type": "array"
+      },
+      "field": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "obs",
+              "var"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "key"
+        ],
+        "type": "object"
+      },
+      "labels": {
+        "items": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "minItems": 2,
+        "type": "array"
+      },
+      "name": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "parts": {
+        "minimum": 2,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "field"
+    ],
+    "type": "object"
+  },
+  "type": "field.cut",
+  "version": 1
+}

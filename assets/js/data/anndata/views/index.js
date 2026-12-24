@@ -20,11 +20,17 @@
  *       openingPaths: Array,               // what `view` reads of the root (`Group.load` paths)
  *       view(root, context): Promise<Object>,   // the AnnData store root (view-nodes.js)
  *       readerFormat: {storage, file},     // how the AnnData reader names it in messages
- *       matrixFile?(files): {path, file, base}|null,   // a folder format: the file it opens
+ *       matrixNames?: string[],            // a folder format: what its matrix file is called, preferred first
+ *       datasetsOf?: root => string[],     // the names of the datasets a store holds, each with cells of its own, the likeliest first
+ *       sample?: string,                   // what one of several in a folder or a store is, for the question which opens
+ *       resolutionsOf?: matrices => {what, matrices: [{...matrix, label}]} | null,
+ *                                          // a folder format: the matrices of one folder that are one slide at several resolutions
+ *       dropletsBeside?: true,             // a folder format: every droplet of a sample's capture may lie beside its matrix (`raw-droplets-files.js`)
  *     }
  *
  * `options` and `context` carry the opening's `signal` and `activity`;
- * `context` is also `{name, layout}`, and for a folder format
+ * `context` is also `{name, layout}`, for a store of several datasets
+ * `{dataset}` (the name of the one asked for), and for a folder format
  * `{files, base}` (the folder's files, and the folder of the file it
  * opened). The root is opened with its own children known (`openHdf5`,
  * `formats/store.js`); `recognize` loads anything deeper it looks at, and
@@ -48,13 +54,17 @@ import { H5MU_VIEW, MUDATA_ZARR_VIEW } from './mudata.js';
 import { TENX_H5_VIEW } from './tenx-h5.js';
 import { TENX_OUTS_VIEW } from './tenx-outs.js';
 import { H5SEURAT_VIEW } from './h5seurat.js';
+import { SPATIALDATA_VIEW } from './spatialdata.js';
+import { XENIUM_VIEW } from './xenium.js';
 
-/** @type {Readonly<Record<string, Readonly<{recognize: Function, view: Function, readerFormat: Object, matrixFile?: Function}>>>} */
+/** @type {Readonly<Record<string, Readonly<{recognize: Function, view: Function, readerFormat: Object, matrixNames?: ReadonlyArray<string>, sample?: string, resolutionsOf?: Function, datasetsOf?: Function, dropletsBeside?: true}>>>} */
 export const LAYOUT_VIEWS = Object.freeze({
   loom: LOOM_VIEW,
   'tenx-h5': TENX_H5_VIEW,
   'tenx-outs': TENX_OUTS_VIEW,
+  'xenium-outs': XENIUM_VIEW,
   h5mu: H5MU_VIEW,
   'mudata-zarr': MUDATA_ZARR_VIEW,
+  spatialdata: SPATIALDATA_VIEW,
   h5seurat: H5SEURAT_VIEW,
 });

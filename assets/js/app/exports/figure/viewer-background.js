@@ -7,8 +7,7 @@
  * (`Studio`), or nothing (`White`, `Black`). `viewer.setBackground()`
  * (`rendering/viewer.js`) sets every layer scalar from that one enum and the
  * viewer exposes no reader for them, so figure export resolves the appearance
- * the same way `render-mode.js` resolves the render mode: from the
- * control that owns it.
+ * from the control that owns it.
  *
  * The grid constants below mirror `setBackground()` exactly;
  * `tests/figure-export-viewer-layer-fidelity.test.mjs` compares them with
@@ -29,17 +28,11 @@ import {
   isViewerBackground,
 } from '../../../rendering/viewer-backgrounds.js';
 import { backdropLookSurface01 } from '../../../rendering/backdrops/backdrop-looks.js';
-
-export { VIEWER_BACKGROUND_LABELS } from '../../../rendering/viewer-backgrounds.js';
+import { ContractError } from '../../../utils/errors.js';
+import { GRID_SIZE } from '../../../rendering/grid-planes.js';
 
 /** Element id of the control that owns the viewer background. */
 const VIEWER_BACKGROUND_CONTROL_ID = 'background-select';
-
-/**
- * Half-extent of the viewer's reference grid box (`GRID_SIZE`).
- * `rendering/viewer.js` builds all six planes at ±2.0.
- */
-export const REFERENCE_GRID_SIZE = 2.0;
 
 /**
  * The exact reference-layer appearance `setBackground()` publishes for each
@@ -74,6 +67,10 @@ export const REFERENCE_GRID_SIZE = 2.0;
  *   mode: string;
  *   palette: object;
  *   surfaceColor: readonly number[];
+ * }> | Readonly<{
+ *   kind: 'look';
+ *   mode: string;
+ *   surfaceColor: readonly number[];
  * }>>>}
  */
 const REFERENCE_GRID_APPEARANCE_BY_MODE = Object.freeze({
@@ -83,7 +80,7 @@ const REFERENCE_GRID_APPEARANCE_BY_MODE = Object.freeze({
     opacity: 0.85,
     spacing: 0.2,
     lineWidth: 0.010,
-    size: REFERENCE_GRID_SIZE,
+    size: GRID_SIZE,
     lineColor: Object.freeze([0.56, 0.56, 0.57]),
     surfaceColor: Object.freeze([0.965, 0.965, 0.970]),
     axisColors: Object.freeze({
@@ -98,7 +95,7 @@ const REFERENCE_GRID_APPEARANCE_BY_MODE = Object.freeze({
     opacity: 0.75,
     spacing: 0.2,
     lineWidth: 0.008,
-    size: REFERENCE_GRID_SIZE,
+    size: GRID_SIZE,
     lineColor: Object.freeze([0.38, 0.38, 0.42]),
     surfaceColor: Object.freeze([0.08, 0.09, 0.10]),
     axisColors: Object.freeze({
@@ -187,7 +184,7 @@ export function assertReferenceGridAppearance(appearance, context) {
   if (appearance === null) return null;
   const published = Object.values(REFERENCE_GRID_APPEARANCE_BY_MODE);
   if (!published.includes(appearance)) {
-    throw new TypeError(
+    throw new ContractError('viewer-background-appearance',
       `${context} must be null or a published viewer reference-layer appearance.`
     );
   }

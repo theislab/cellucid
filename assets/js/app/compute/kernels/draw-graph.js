@@ -16,7 +16,7 @@
  *   units, as scanpy's layout starts from the coordinates it is handed.
  * - **The layout** is `forceatlas2.js` over the graph's connectivities,
  *   its forces scanpy's (`scaling_ratio`, `gravity`; the jitter tolerance
- *   and the Barnes–Hut tree's depth and leaves are recipe constants) with
+ *   and the Barnes-Hut tree's depth and leaves are recipe constants) with
  *   θ, the repulsion's accuracy, an option.
  * - **What it writes** is scanpy's: the positions as an embedding, and
  *   `uns['draw_graph']`'s record of the layout and the seed. The movement of
@@ -35,37 +35,13 @@ import { exampleLatent } from '../../../numerics/programs/neighbor-exact.js';
 import {
   START_PROGRAMS, checkStart, examplePagaRun, exampleUnplaced, layoutChain, requireStart, startRecipe, startSummary,
 } from './layout-start.js';
-
-/** The layout scanpy's record names: ForceAtlas2 (`tl.draw_graph(layout='fa')`), the one this method lays out by. */
-export const DRAW_GRAPH_LAYOUT = 'fa';
+import { DRAW_GRAPH_LAYOUT, movementIterations } from './facts/draw-graph.js';
 
 /**
  * The jitter tolerance (τ of the paper's Eq. 14), every recipe alike:
  * scanpy's `jitterTolerance`, which its call of ForceAtlas2 fixes.
  */
 const JITTER_TOLERANCE = 1;
-
-/**
- * Every how many iterations the summary keeps the layout's movement, and
- * the last: what its plot and an agent read of whether the iterations were
- * enough. The layout's movement falls smoothly, so fifty numbers at
- * scanpy's 500 iterations show what all 500 would, in a tenth of the answer.
- */
-const MOVEMENT_EVERY = 10;
-
-/**
- * The iterations whose movement the summary keeps: every `MOVEMENT_EVERY`,
- * and the last.
- *
- * @param {{maxiter: number}} params
- * @returns {number[]}
- */
-export function movementIterations(params) {
-  const at = [];
-  for (let iteration = MOVEMENT_EVERY; iteration < params.maxiter; iteration += MOVEMENT_EVERY) at.push(iteration);
-  at.push(params.maxiter);
-  return at;
-}
 
 /** The layout program's own parameters from a recipe's (`resolve`). */
 function layoutOf(params) {

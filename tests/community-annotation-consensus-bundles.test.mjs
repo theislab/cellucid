@@ -5,7 +5,8 @@
  *   people who propose "T cell" independently agree, they do not tie.
  * - A majority split across duplicate suggestions is counted whole.
  * - Votes are de-duplicated per user across a bundle (majority; a tie is no vote).
- * - Zero voters never make a consensus.
+ * - Zero voters never make a consensus, nor does a label nobody voted for.
+ * - A model's labels are suggested in the person's name without their vote.
  * - Derived results are memoised per session revision and follow every change.
  */
 import assert from 'node:assert/strict';
@@ -173,12 +174,41 @@ test('zero voters are pending whatever the settings', () => {
   }
 });
 
+test('a predicted label is the person\'s suggestion without their vote: it makes no consensus, not even ahead of one voted down, and is written to their file', () => {
+  const s = session();
+  s.setFieldCategories('leiden', ['0', '1', '2']);
+  s.addSuggestion('leiden', '1', { label: 'B cell' });
+  s.mergeFromUserFiles([view(1, { suggestions: { 'leiden:0': [sugg(1, 'a', 'T cell')] }, votes: { [id(1, 'a')]: 'down' } })]);
+  let changes = 0;
+  s.on('changed', () => { changes++; });
+  const evidence = 'Predicted · Immune_All_Low v2: 412 of 431 cells, median confidence 0.93';
+  const predicted = [['0', 'NK cell'], ['1', 'B cell'], ['2', 'Monocyte']].map(([category, label]) => ({ category, label, evidence }));
+  assert.equal(s.addPredictedSuggestions('leiden', predicted), 2, 'a category that has the label keeps its own');
+  assert.equal(changes, 1, 'one change, however many labels');
+  assert.equal(s.addPredictedSuggestions('leiden', predicted), 0);
+  assert.equal(changes, 1);
+
+  const [mine] = s.getSuggestions('leiden', '2');
+  assert.deepEqual([mine.label, mine.proposedBy, mine.evidence, mine.upvotes, mine.downvotes], ['Monocyte', `ghid_${ME}`, evidence, [], []]);
+  assert.equal(s.getMyVote('leiden', '2', mine.id), null);
+  assert.deepEqual([0, 0.5, -1].map(threshold => s.computeConsensus('leiden', '2', { minAnnotators: 0, threshold }).status), ['pending', 'pending', 'pending']);
+  // Ahead of a label somebody voted down, at a threshold its net of 0 reaches.
+  const led = s.computeConsensus('leiden', '0', { minAnnotators: 1, threshold: -1 });
+  assert.deepEqual([led.label, led.voters, led.status], ['NK cell', 1, 'disputed']);
+  s.vote('leiden', '0', s.getSuggestions('leiden', '0').find(each => each.label === 'NK cell').id, 'up');
+  assert.equal(s.computeConsensus('leiden', '0', { minAnnotators: 1, threshold: 0.5 }).status, 'consensus', 'the vote of a person makes it one');
+
+  const { suggestions, votes } = s.buildUserFileDocument({ githubUserId: ME });
+  assert.deepEqual(suggestions['leiden:2'].map(({ label, evidence: said }) => [label, said]), [['Monocyte', evidence]]);
+  assert.ok(!Object.hasOwn(votes, mine.id), 'published without a vote');
+});
+
 test('proposing a label already shown is refused under NFC; renaming keeps a bundled suggestion editable', () => {
   const s = session();
   s.mergeFromUserFiles([
     view(1, { suggestions: { 'leiden:0': [sugg(1, 'a', 'Café cell'.normalize('NFC'))] }, votes: { [id(1, 'a')]: 'up' } }),
   ]);
-  assert.throws(() => s.addSuggestion('leiden', '0', { label: 'Café cell'.normalize('NFD') }), /already exists/);
+  assert.throws(() => s.addSuggestion('leiden', '0', { label: 'Café cell'.normalize('NFD') }), { code: 'annotation-suggestion-exists' });
   const mine = s.addSuggestion('leiden', '0', { label: 'Ependymal' });
   assert.match(mine, /^ghid_99_[0-9a-f-]{36}$/);
   // Another user proposes the same label later: the two are bundled.
@@ -188,7 +218,7 @@ test('proposing a label already shown is refused under NFC; renaming keeps a bun
   ]);
   // Editing the evidence (label unchanged) of a bundled suggestion is not a duplicate.
   assert.equal(s.editMySuggestion('leiden', '0', mine, { label: 'Ependymal', evidence: 'FOXJ1' }), true);
-  assert.throws(() => s.editMySuggestion('leiden', '0', mine, { label: 'Café cell' }), /already exists/);
+  assert.throws(() => s.editMySuggestion('leiden', '0', mine, { label: 'Café cell' }), { code: 'annotation-suggestion-exists' });
 });
 
 test('a suggestion cannot be proposed without a GitHub identity', () => {
@@ -196,7 +226,7 @@ test('a suggestion cannot be proposed without a GitHub identity', () => {
   s.setFieldCategories('leiden', ['0']);
   assert.throws(
     () => s.addSuggestion('leiden', '0', { label: 'T cell' }),
-    (error) => error.code === 'COMMUNITY_ANNOTATION_IDENTITY_REQUIRED',
+    (error) => error.code === 'annotation-identity-needed',
   );
 });
 
@@ -232,7 +262,7 @@ test('a merge that would close a cycle is refused when added', () => {
   s.addModerationMerge({ fieldKey: 'leiden', catIdx: '0', fromSuggestionId: id(1, 'a'), intoSuggestionId: id(2, 'b') });
   assert.throws(
     () => s.addModerationMerge({ fieldKey: 'leiden', catIdx: '0', fromSuggestionId: id(2, 'b'), intoSuggestionId: id(1, 'a') }),
-    /cycle/,
+    { code: 'annotation-merge-cycle' },
   );
   assert.equal(s.getModerationMerges().length, 1);
 });
@@ -261,7 +291,7 @@ test('a user file that does not own its suggestion ids is refused alone, with it
   const forged = view(2, { suggestions: { 'leiden:0': [{ ...sugg(1, 'a', 'Forged'), proposedBy: 'ghid_2' }] } });
   assert.throws(
     () => remote.add(forged, { path: 'annotations/users/ghid_2.json' }),
-    (error) => error.code === 'COMMUNITY_ANNOTATION_FILE_REJECTED' && error.path === 'annotations/users/ghid_2.json',
+    (error) => error.code === 'annotation-file-rejected' && error.path === 'annotations/users/ghid_2.json',
   );
   assert.equal(remote.count, 1);
   assert.equal(remote.suggestions.get(id(1, 'a')).suggestion.label, 'T cell');

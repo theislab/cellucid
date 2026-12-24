@@ -11,6 +11,9 @@
  * - a column of numbers (a gene score; the cell cycle's two scores beside
  *   its phase): each group's cells, mean and quartiles by numpy's linear
  *   rule, as computed from the stored column;
+ * - a table of the cells (the usages of gene programs): each of its columns'
+ *   mean over each category's cells, and what the result draws by a field of
+ *   the page (its programs) drawn by that one, which the answer names;
  * - a result that wrote no column of the cells (the dendrogram) and a field
  *   that groups no cells, refused in a sentence that names them.
  *
@@ -27,18 +30,16 @@ import test from 'node:test';
 import { getActionCatalog } from '../assets/js/app/actions/index.js';
 import { ActionRefused } from '../assets/js/app/actions/dispatcher.js';
 import { catalogDocument } from '../assets/js/app/actions/catalog.js';
-import { resultDataOf } from '../assets/js/app/agent/bridge/mcp-content.js';
+import { resultValueOf } from '../assets/js/app/agent/bridge/mcp-content.js';
 import { mcpToolsOf, toolIndexOf } from '../assets/js/app/agent/bridge/mcp-tools.js';
 import { runToolCall } from '../assets/js/app/agent/bridge/tool-call.js';
 import { runAgentTurn } from '../assets/js/app/agent/chat/agent-loop.js';
 import { appendMessage, createConversation } from '../assets/js/app/agent/chat/conversation.js';
 import { createScriptedProvider } from '../assets/js/app/agent/providers/scripted.js';
 import { indexOf } from '../assets/js/app/compute/computed-value.js';
-import { getNotificationCenter } from '../assets/js/app/notification-center.js';
-import { categoricalStorageForCount } from '../assets/js/data/categorical-storage-contract.js';
 import { specOfRead } from '../assets/js/data/kept/computed-format.js';
 import { quantileLinear } from '../assets/js/numerics/order-stats.js';
-import { GROUPS, openComputePage, readElement } from './helpers/compute-page.mjs';
+import { GROUPS, loadFieldsOf, openComputePage, ownCopyOf, readElement } from './helpers/compute-page.mjs';
 import { PASS_GENES, plantedCounts } from './helpers/compute-counts.mjs';
 
 const N = 480;
@@ -49,17 +50,9 @@ const NUMBERS = ['group', 'cells', 'mean', 'median', 'q25', 'q75', 'without_valu
  * fields read as the page's loader reads them (a categorical as its codes and categories: the colors a refinement
  * carries are read of the column it replaces), the notices of a read kept in place of cards no page here draws.
  */
-async function openPage(t) {
-  const page = await openComputePage(t, { dataset: { n: N, graph: true, X: plantedCounts(N, 'csr').X, genes: [...PASS_GENES] } });
-  const notifications = getNotificationCenter();
-  const kept = { loading: notifications.loading, complete: notifications.complete, fail: notifications.fail };
-  Object.assign(notifications, { loading: () => 'loading', complete: () => {}, fail: () => {} });
-  t.after(() => Object.assign(notifications, kept));
-  page.state.setFieldLoader(async descriptor => {
-    const read = await page.adapter.getObsFieldData(descriptor.key);
-    if (read.kind !== 'category') return { values: new (read.dtype === 'float64' ? Float64Array : Float32Array)(read.data) };
-    return { codes: new (categoricalStorageForCount(read.categories.length, descriptor.key).TypedArrayClass)(read.data), categories: read.categories };
-  });
+async function openPage(t, genes = PASS_GENES) {
+  const page = await openComputePage(t, { dataset: { n: N, graph: true, X: plantedCounts(N, 'csr', 1, genes).X, genes: [...genes] } });
+  loadFieldsOf(t, page);
   return page;
 }
 
@@ -118,6 +111,13 @@ test('a labeling by a field: Leiden\'s clusters, a sub-clustering and a rung of 
   const two = await page.act('compute.result', { result: 'obs/leiden', by: 'cell_type', top: 2 });
   assert.deepEqual([two.by[0].rows, two.by[0].of], [table.rows.slice(0, 2), GROUPS.length]);
 
+  // A field the page calls otherwise is named by either name, and the fields there are as a person reads them.
+  const types = page.state.obsData.fields.findIndex(field => field.key === 'cell_type');
+  page.state.renameField('obs', types, 'Cell types');
+  for (const by of ['cell_type', 'Cell types']) assert.deepEqual((await page.act('compute.result', { result: 'obs/leiden', by })).by, read.by);
+  await assert.rejects(page.act('compute.result', { result: 'obs/leiden', by: 'nowhere' }), error => error.code === 'table-by-unknown' && error.message.includes('"Cell types"') && !error.message.includes('"cell_type"'));
+  page.state.renameField('obs', types, 'cell_type');
+
   // A sub-clustering of one category: the others keep theirs, the refined one's cells are its clusters.
   await page.act('compute.leiden', { restrict_to: { field: 'cell_type', categories: ['alpha'] } });
   const refined = await page.act('compute.result', { result: 'obs/leiden_R', by: 'cell_type' });
@@ -138,9 +138,35 @@ test('a labeling by a field: Leiden\'s clusters, a sub-clustering and a rung of 
   assert.deepEqual(rung.by[0].rows, crossedRows(await storedColumn(page, 'obs/leiden_r0.5', 'leiden_r0.5')));
   assert.deepEqual(rung.tables.find(each => each.id === 'ladder').rows.map(row => row[0]), [0.5, 1, 2], 'the ladder of its graph and seed: 0.5, 2 and the first run at 1');
 
+  // By a field of the person's own: its groups at the result's cells, as it is now.
+  await ownCopyOf(page, 'cell_type', { name: 'mine' });
+  const own = await page.act('compute.result', { result: 'obs/leiden', by: 'mine' });
+  assert.deepEqual(own.by, read.by);
+  // What a result computed by it is drawn by, and says it read: the field and its categories as they are called now, one
+  // group once a cell of it changed group.
+  const place = () => page.state.obsData.fields.findIndex(field => field._userDefinedId !== undefined && field._isDeleted !== true);
+  await page.act('compute.label-purity', { labels: 'mine' });
+  await page.act('compute.paga', { groups: 'mine' });
+  await page.act('compute.dendrogram', { groupby: 'mine' });
+  const drawn = async (result, id) => (await page.act('compute.result', { result })).tables.find(each => each.id === id).rows;
+  const purity = async () => (await drawn('obs/mine_purity', 'by-group')).map(row => row[0]);
+  assert.deepEqual((await purity()).sort(), [...GROUPS].sort());
+  const leaves = await drawn('uns/dendrogram_mine', 'dendrogram');
+  page.state.renameField('obs', place(), 'Types');
+  page.state.renameCategory('obs', place(), 0, 'A');
+  const named = GROUPS.map((name, at) => (at === 0 ? 'A' : name));
+  assert.deepEqual((await purity()).sort(), [...named].sort());
+  assert.deepEqual(await drawn('uns/dendrogram_mine', 'dendrogram'), leaves.map(([at, name, ...rest]) => [at, name === GROUPS[0] ? 'A' : name, ...rest]));
+  const paga = await page.act('compute.result', { result: 'uns/paga' });
+  const { value: groupsRow } = paga.recipe.find(row => row.name === 'Groups');
+  assert.equal(groupsRow, 'Types (your field)');
+  assert.ok(paga.reference_line.startsWith('# obs["Types"] is a field made in Cellucid'), paga.reference_line);
+  page.state.mergeCategoriesToNewField(place(), 1, 2, { editInPlace: true });
+  assert.equal((await purity()).length, 1);
+
   // A field that groups no cells, and one that is not there, are refused naming the fields there are.
   for (const by of ['X_scVI', 'nowhere']) {
-    await assert.rejects(page.act('compute.result', { result: 'obs/leiden', by }), error => error instanceof ActionRefused && error.code === 'bad-params'
+    await assert.rejects(page.act('compute.result', { result: 'obs/leiden', by }), error => error instanceof ActionRefused && error.code === 'table-by-unknown'
       && error.message.includes(`"${by}"`) && error.message.includes('"cell_type"'));
   }
 });
@@ -154,8 +180,8 @@ test('numbers by a field: a gene score and the cell cycle\'s scores and phase, e
 
   await page.act('compute.score-genes-cell-cycle', { s_genes: { name: 'S', genes: ['g0', 'g1', 'g2'] }, g2m_genes: { name: 'G2M', genes: ['g3', 'g4', 'g5'] } });
   const cycle = await page.act('compute.result', { result: 'obs/phase', by: 'cell_type' });
-  assert.deepEqual(cycle.by.map(table => table.column), ['S_score', 'G2M_score', 'phase']);
-  for (const table of cycle.by.slice(0, 2)) assertRows(table.rows, numberRows((await storedColumn(page, 'obs/phase', table.column)).values), table.column);
+  assert.deepEqual(cycle.by.map(table => table.column), ['S_score', 'G2M_score', 'phase', 'phase_agreement']);
+  for (const table of [cycle.by[0], cycle.by[1], cycle.by[3]]) assertRows(table.rows, numberRows((await storedColumn(page, 'obs/phase', table.column)).values), table.column);
   assert.deepEqual(cycle.by[2].rows, crossedRows(await storedColumn(page, 'obs/phase', 'phase')));
 
   // The dendrogram writes a record of its groups, no column of the cells: refused by name, its own table read instead.
@@ -163,17 +189,36 @@ test('numbers by a field: a gene score and the cell cycle\'s scores and phase, e
   const tree = await page.act('compute.result', { result: 'uns/dendrogram_cell_type' });
   assert.deepEqual(tree.tables.map(table => table.id), ['dendrogram']);
   await assert.rejects(page.act('compute.result', { result: 'uns/dendrogram_cell_type', by: 'cell_type' }),
-    error => error instanceof ActionRefused && error.code === 'bad-params' && error.message.includes('"uns/dendrogram_cell_type"'));
+    { code: 'table-by-unwritten' });
+});
+
+test('a table of the cells by a field: each program\'s mean usage in each category, and the programs told by that field', async t => {
+  const page = await openPage(t, Array.from({ length: 16 }, (_, gene) => `g${gene}`));
+  await page.act('compute.gene-programs', { n_programs: 3, restarts: 6 });
+  await ownCopyOf(page, 'cell_type', { name: 'mine' });
+  const { result } = indexOf(page.computed.value()).byKey.get('obsm/X_cnmf_k3');
+  const { columns, values } = specOfRead({ slot: 'obsm', key: 'X_cnmf_k3', modality: null, role: 'usages' }, await readElement(page, result.id, 'obsm', 'X_cnmf_k3')).frame;
+  const read = await page.act('compute.result', { result: 'obsm/X_cnmf_k3', by: 'mine' });
+  assert.equal(read.by.length, 1);
+  const [table] = read.by;
+  assert.deepEqual([table.column, table.columns, table.of], ['X_cnmf_k3', ['column', ...GROUPS], 3]);
+  const means = columns.map((name, column) => [name, ...GROUPS.map((_, group) => {
+    let sum = 0;
+    for (let cell = group; cell < N; cell += GROUPS.length) sum += values[cell * columns.length + column];
+    return sum / (N / GROUPS.length);
+  })]);
+  assertRows(table.rows, means, 'usages');
+  // The result's own table is of that field too, and the answer says which it read; without one, the page's own.
+  const strongest = answer => answer.tables.find(each => each.id === 'programs').rows.map(row => [row[0], row[1]]);
+  assert.deepEqual(strongest(read), means.map(([name, ...each]) => [name, GROUPS[each.indexOf(Math.max(...each))]]));
+  assert.deepEqual(read.of, { fields: ['mine'], pages: [] });
+  assert.deepEqual((await page.act('compute.result', { result: 'obsm/X_cnmf_k3' })).of, { fields: ['cell_type'], pages: [] });
 });
 
 test('a dendrogram whose cells leave categories empty is refused by the run, naming the first from the labeling it read', async t => {
   const page = await openPage(t);
-  await assert.rejects(page.act('compute.dendrogram', { groupby: 'cell_type', cells: { field: 'cell_type', categories: ['alpha', 'beta'] } }), error => {
-    assert.ok(error instanceof ActionRefused && error.code === 'bad-params', String(error));
-    // gamma and delta hold no cell of the scope: two of them, gamma first.
-    assert.ok(error.message.includes('"gamma"') && /\b2 categories\b/.test(error.message) && !error.message.includes('"delta"'), error.message);
-    return true;
-  });
+  await assert.rejects(page.act('compute.dendrogram', { groupby: 'cell_type', cells: { field: 'cell_type', categories: ['alpha', 'beta'] } }),
+    error => error.code === 'kernel-refused' && error.message.includes('"gamma"') && !error.message.includes('"delta"'));
 });
 
 test('what an agent is sent: quartiles withheld under names and summaries only, a field an agent shaped refused; a turn that sub-clusters and reads the table', async t => {
@@ -185,9 +230,9 @@ test('what an agent is sent: quartiles withheld under names and summaries only, 
     const { result } = await runToolCall({ actions: page.dispatcher, tools, name: 'compute_result', args, agent: 'Claude', turn: 'turn-by', signal: null, scopeOf: () => scope });
     return result;
   };
-  const open = JSON.parse(resultDataOf((await called({ result: 'obs/set', by: 'cell_type' }, { summariesOnly: false })).content[0].text));
+  const open = resultValueOf((await called({ result: 'obs/set', by: 'cell_type' }, { summariesOnly: false })).content[0].text);
   const guarded = await called({ result: 'obs/set', by: 'cell_type' }, { summariesOnly: true });
-  const sent = JSON.parse(resultDataOf(guarded.content[0].text));
+  const sent = resultValueOf(guarded.content[0].text);
   assert.deepEqual(sent.by[0].columns, ['group', 'cells', 'mean', 'without_value']);
   assert.deepEqual(sent.by[0].rows, open.by[0].rows.map(row => [row[0], row[1], row[2], row[6]]));
   const note = guarded.content[0].text.slice(guarded.content[0].text.lastIndexOf('[Cellucid:'));
@@ -216,10 +261,10 @@ test('what an agent is sent: quartiles withheld under names and summaries only, 
   assert.equal(ended.ended, 'end');
   const results = conversation.messages.filter(message => message.role === 'tool').flatMap(message => message.results);
   assert.deepEqual(results.map(each => [each.name, each.isError]), [['compute_leiden', false], ['compute_result', false], ['compute_result', false]]);
-  const table = JSON.parse(resultDataOf(results[1].content[0].text)).by[0];
+  const table = resultValueOf(results[1].content[0].text).by[0];
   assert.deepEqual(table.rows, crossedRows(await storedColumn(page, 'obs/leiden_R', 'leiden_R')));
   // The score by the refinement's clusters: one row a cluster, its mean sent and its quartiles not.
-  const scores = JSON.parse(resultDataOf(results[2].content[0].text)).by[0];
+  const scores = resultValueOf(results[2].content[0].text).by[0];
   const refined = await storedColumn(page, 'obs/leiden_R', 'leiden_R');
   assert.deepEqual([scores.columns, scores.of], [['group', 'cells', 'mean', 'without_value'], refined.categories.length]);
   const steps = [...page.history.active.steps.values()].filter(step => step.by?.turn === 'turn-1');

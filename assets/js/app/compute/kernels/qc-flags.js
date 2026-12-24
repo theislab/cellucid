@@ -28,34 +28,12 @@
  * @module app/compute/kernels/qc-flags
  */
 
-import { QC_FLAGS, QC_FLAG_METRICS, QC_FLAG_METRIC_BUFFERS, QC_THRESHOLD_PARTS, exampleMetrics } from '../../../numerics/programs/qc-flags.js';
-
-/** The roles of a QC metrics result the three metrics are read from, as the program's inputs take them. */
-const METRIC_INPUTS = Object.freeze({
-  total_counts: 'total',
-  log1p_total_counts: 'logTotal',
-  log1p_n_genes_by_counts: 'logGenes',
-  'pct_counts_in_top.20': 'top20',
-});
-
-/**
- * The role of a QC metrics result each metric of the thresholds record is
- * the values of, by the metric's name: the metrics read as stored. The logit
- * of the mitochondrial share is computed by the program and is of no role.
- */
-export const THRESHOLD_ROLES = Object.freeze(Object.fromEntries(QC_FLAG_METRICS.flatMap(metric => {
-  const role = Object.keys(METRIC_INPUTS).find(each => METRIC_INPUTS[each] === QC_FLAG_METRIC_BUFFERS[metric]);
-  return role === undefined ? [] : [[metric, role]];
-})));
-
-/** The roles the mitochondrial flag reads besides. */
-const MT_INPUTS = Object.freeze({ 'total_counts_qc.mt': 'totalMt', 'pct_counts_qc.mt': 'pctMt' });
+import { QC_FLAGS, QC_THRESHOLD_PARTS, exampleMetrics } from '../../../numerics/programs/qc-flags.js';
+import { QC_FLAG_METRICS } from '../../../numerics/facts/qc-flags.js';
+import { METRIC_INPUTS, MT_INPUTS, flagsMitochondria } from './facts/qc-flags.js';
 
 /** The groups a run's thresholds are taken in (`shape.labelings.groups`), or null: every cell together. */
 const groupsRead = shape => shape.labelings.groups;
-
-/** Whether a recipe flags the mitochondrial fraction. */
-export const flagsMitochondria = params => params.mt_nmads !== null && params.mt_nmads !== undefined;
 
 /**
  * A flags column as a file of scanpy's holds one: plain booleans when every
@@ -71,17 +49,6 @@ export const flagsMitochondria = params => params.mt_nmads !== null && params.mt
  */
 function flagColumn({ values, mask }, masked) {
   return masked > 0 ? { kind: 'nullable-boolean', values, mask } : { kind: 'booleans', values };
-}
-
-/**
- * The roles of a QC metrics result a run reads: the three metrics and the
- * total, and the mitochondrial counts and share when it flags them.
- *
- * @param {{mt_nmads: number|null}} params
- * @returns {{required: string[], optional: string[]}}
- */
-export function metricsRead(params) {
-  return { required: [...Object.keys(METRIC_INPUTS), ...(flagsMitochondria(params) ? Object.keys(MT_INPUTS) : [])], optional: [] };
 }
 
 export const QC_FLAGS_KERNEL = Object.freeze({
@@ -170,9 +137,10 @@ export const QC_FLAGS_KERNEL = Object.freeze({
       cells: flags.cells,
       outliers: flags.outliers,
       mt_outliers: flags.mtOutliers,
-      flagged_total: flags.byTotal,
-      flagged_genes: flags.byGenes,
-      flagged_top: flags.byTop,
+      flagged_either: flags.either,
+      flagged_by_total_counts: flags.byTotal,
+      flagged_by_genes: flags.byGenes,
+      flagged_by_top_20: flags.byTop,
       groups,
       no_deviation: flags.madZero,
     };

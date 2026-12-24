@@ -12,8 +12,8 @@
  *
  * - `treePhases({ positions, masses })` reads the positions from the
  *   buffer a call names by its place in `positions` (a layout's two
- *   snapshots, in turn) and the masses from `masses`, both by row; with
- *   `masses` null every point weighs 1;
+ *   snapshots, in turn), and of a tree that is summed over (`weighed` of its
+ *   shape) the masses from `masses`, both by row;
  * - the plan delegates `const tree = yield* buildTree(S, which)` and passes
  *   `tree.root` and `tree.placed` to a call of its own;
  * - that call's units run `barnesHutSums` over ranges of the order's
@@ -21,13 +21,24 @@
  *   row's are at `treePlace[row]`, −1 where the row has no place.
  *
  * A program that searches the tree for each point's nearest
- * (`layout-neighbors.js`) spreads the boxes' calls too (`treeBoxPhases`,
- * `treeBoxBuffers`, `treeBoxWork`, `TREE_BOX_RATES`) and delegates
- * `yield* boxTree(S, tree)` after the build: each node's box, which
- * `../space-tree.js` `nearestInTree` bounds it by.
+ * (`layout-neighbors.js`) weighs nothing (`masses` null, `weighed` false:
+ * its nodes have no sums, and its positions are 32-bit floats). It spreads
+ * the boxes' calls too (`treeBoxPhases`, `treeBoxBuffers`, `treeBoxWork`,
+ * `TREE_BOX_RATES`) and delegates `yield* boxTree(S, tree)` after the build:
+ * each node's box, which `../space-tree.js` `nearestInTree` bounds it by.
  *
  * Every buffer is made once, for the rows, and every build overwrites it.
  * What an iteration makes is its calls' arguments.
+ *
+ * **The room for the nodes.** Points spread as cells are have a node for
+ * every four or five of them, and any tree fits two nodes a point; a gang on
+ * handed-over buffers holds the nodes once a worker. So the room is a node
+ * for every two points (`treeShapeOf`), and a tree that needs more, points
+ * piled ever closer about their places, is counted again with leaves twice
+ * as large until it fits: `treeNodesMost` says how many counts that is at
+ * most (`treeRecountsOf`), and a layout's next tree starts from the leaves
+ * the last one took (`buildTree`'s `leafPoints`). What a search answers does
+ * not follow the leaves; a sum over larger leaves is nearer the exact one.
  *
  * **The cut.** The rows are in `ROW_UNITS` ranges and the order in
  * `TREE_RANGES`. The order is made by counting (`treeCodes`: each range of
@@ -49,8 +60,8 @@ import { formatCountOf } from '../../utils/format-units.js';
 import { sortRangeCarried } from '../../utils/radix-order.js';
 import { defineProgram } from '../program.js';
 import {
-  LINKS, NONE, TREE_BOX, TREE_LEAF_POINTS, TREE_LEVELS, barnesHutSums, boxNodes, boxStride, boxTopNodes, mortonCode, nodeStride, nodesOfRange, rowPlaced,
-  sumTopNodes, treeBox,
+  BOX_SIDE, LINKS, NONE, TREE_BOX, TREE_LEAF_POINTS, TREE_LEVELS, barnesHutSums, boxNodes, boxStride, boxTopNodes, mortonCode, nodeStride, nodesOfRange, rowPlaced,
+  sumTopNodes, treeBox, treeNodesMost,
 } from '../space-tree.js';
 
 /** Ranges of rows, of the codes sorted apart, and of the order: units enough that a gang's workers end together. */
@@ -83,55 +94,81 @@ export const walkUnitsOf = rows => Math.max(1, Math.ceil(rows / WALK_POINTS));
 /** The first position of unit `u` of a walk over an order of `placed` positions; unit `u + 1`'s is past its last. */
 export const walkFirst = (placed, u) => Math.min(placed, u * WALK_POINTS);
 
+/**
+ * The length and the parts of owned state (`../program.js` `BufferSpec.owned`) of `width` values a position: each unit
+ * of a walk over `rows` rows owns its own positions'.
+ */
+export const walkParts = (rows, width) => ({ length: walkUnitsOf(rows) * WALK_POINTS * width, owned: { by: walkUnitsOf(rows), row: WALK_POINTS * width } });
+
 /** Slots at the front of the nodes: `levels` a range (`../space-tree.js`). */
 const frontSlots = S => TREE_RANGES * S.treeLevels;
+
+/** The room for the nodes behind the front beside a node for every two points, so a few hundred points fit whatever tree they make. */
+const SPARE_NODES = 512;
+
+/** The nodes behind the front a run of `rows` points has room for (the module overview). */
+const nodesRoom = rows => Math.min(2 * rows, Math.ceil(rows / 2) + SPARE_NODES);
+
+/** How often a tree's nodes are counted again at most, over every tree of a run (the module overview). @param {Record<string, number>} S */
+function treeRecountsOf(S) {
+  let recounts = 0;
+  for (let leaf = S.treeLeafPoints; treeNodesMost(S.treeRows, S.treeDim, S.treeLevels, leaf) > nodesRoom(S.treeRows); leaf *= 2) recounts++;
+  return recounts;
+}
 
 /**
  * The integers a run with a tree takes into its shape.
  *
  * @param {string} id - The program's, for its refusals
- * @param {{rows: number, dim: number, levels: number, leafPoints: number}} tree
+ * @param {{rows: number, dim: number, levels: number, leafPoints: number, weighed: boolean}} tree - `weighed`: whether
+ *   its nodes hold their points' masses and centres, for a sum over it
  * @returns {Record<string, number>}
  */
-export function treeShapeOf(id, { rows, dim, levels, leafPoints }) {
-  const refuse = words => {
-    throw new RangeError(`Program '${id}': ${words}`);
+export function treeShapeOf(id, { rows, dim, levels, leafPoints, weighed }) {
+  const refuse = (code, words) => {
+    throw Object.assign(new RangeError(`Program '${id}': ${words}`), { code });
   };
-  if (dim !== 2 && dim !== 3) refuse(`a tree has 2 or 3 dimensions, not ${String(dim)}.`);
-  if (!Number.isSafeInteger(levels) || levels < 1 || levels * dim > 32) refuse(`levels is ${String(levels)}, not a whole number from 1 to ${Math.floor(32 / dim)} in ${dim}D.`);
-  if (!Number.isSafeInteger(leafPoints) || leafPoints < 1) refuse(`leafPoints is ${String(leafPoints)}, not a whole number of 1 or more.`);
+  if (dim !== 2 && dim !== 3) refuse('space-tree-dimensions', `a tree has 2 or 3 dimensions, not ${String(dim)}.`);
+  if (!Number.isSafeInteger(levels) || levels < 1 || levels * dim > 32) refuse('space-tree-levels', `levels is ${String(levels)}, not a whole number from 1 to ${Math.floor(32 / dim)} in ${dim}D.`);
+  if (!Number.isSafeInteger(leafPoints) || leafPoints < 1) refuse('space-tree-leaf-points', `leafPoints is ${String(leafPoints)}, not a whole number of 1 or more.`);
   return {
     treeRows: rows,
     treeDim: dim,
     treeLevels: levels,
     treeLeafPoints: leafPoints,
+    treeWeighed: weighed ? 1 : 0,
     treeRowUnit: Math.max(1, Math.ceil(rows / ROW_UNITS)),
-    // At most one leaf a point and one inner node fewer (`../space-tree.js`), and the front.
-    treeSlots: 2 * rows + TREE_RANGES * levels,
+    treeSlots: nodesRoom(rows) + TREE_RANGES * levels,
   };
 }
 
 /**
  * The buffers of a run with a tree: each row's code and place; the order,
- * its codes, points and masses; the first node at each leaf's start; the
- * nodes.
+ * its codes and points; the first node at each leaf's start; the nodes'
+ * links; and of a tree that is summed over its points' masses and its
+ * nodes' sums. The points are the positions' own type: 64-bit floats where
+ * the tree is summed over, else 32-bit.
  *
  * @param {Record<string, number>} S
  */
 export function treeBuffers(S) {
-  const { treeRows: rows, treeDim: dim, treeSlots: slots } = S;
+  const { treeRows: rows, treeDim: dim, treeSlots: slots, treeWeighed: weighed } = S;
+  const words = rows * dim * (weighed === 1 ? 2 : 1);
   return {
     treeCode: { type: 'u32', length: rows, role: 'state' },
     treePlace: { type: 'i32', length: rows, role: 'state' },
     treeOrder: { type: 'i32', length: rows, role: 'state' },
     treeSorted: { type: 'u32', length: rows, role: 'state' },
-    treePoints: { type: 'f64', length: rows * dim, role: 'state' },
+    treePoints: { type: weighed === 1 ? 'f64' : 'f32', length: rows * dim, role: 'state' },
     // The other half of each pass of a sorting unit's sort, in the bytes of that unit's points (`treeSort`).
-    treeSpareKeys: { type: 'u32', length: 2 * rows * dim, role: 'state', over: 'treePoints' },
-    treeSpareOrder: { type: 'i32', length: 2 * rows * dim, role: 'state', over: 'treePoints' },
-    treeMasses: { type: 'f64', length: rows, role: 'state' },
-    treeFirst: { type: 'i32', length: rows, role: 'state' },
-    treeNodes: { type: 'f64', length: slots * nodeStride(dim), role: 'state' },
+    treeSpareKeys: { type: 'u32', length: words, role: 'state', over: 'treePoints' },
+    treeSpareOrder: { type: 'i32', length: words, role: 'state', over: 'treePoints' },
+    // Counted once the rows are in order: their codes by row are read no more.
+    treeFirst: { type: 'i32', length: rows, role: 'state', over: 'treeCode' },
+    ...(weighed === 1 ? {
+      treeMasses: { type: 'f64', length: rows, role: 'state' },
+      treeNodes: { type: 'f64', length: slots * nodeStride(dim), role: 'state' },
+    } : {}),
     treeLinks: { type: 'i32', length: slots * LINKS, role: 'state' },
     treeCells: { type: 'i32', length: CELLS + SORT_UNITS, role: 'scratch' },
   };
@@ -140,8 +177,8 @@ export function treeBuffers(S) {
 /** Where `treeScatter`'s arguments begin: the first cell of each sorting unit, then where each unit's rows of each range go. */
 const SCATTER_CELLS = 1;
 const SCATTER_BEGINS = SCATTER_CELLS + SORT_UNITS + 1;
-/** Where `treeNodes`' arguments begin: the box, then where each range's nodes do. */
-const NODES_BOX = 1;
+/** Where `treeNodes`' arguments begin, after the points in the tree and a leaf's at most: the box, then where each range's nodes do. */
+const NODES_BOX = 2;
 const NODES_BEGINS = NODES_BOX + TREE_BOX;
 
 /** The cell of a code: its first `CELL_BITS` bits. */
@@ -171,11 +208,13 @@ function cutCells(parts, units, out) {
 
 /**
  * The tree's calls (the module overview), reading a snapshot by its place in
- * `positions` and the masses, both by row: 1 each where `masses` is null.
+ * `positions` and the masses, both by row; `masses` is null of a tree that
+ * is not weighed.
  *
  * @param {{positions: readonly string[], masses: string|null}} from
  */
 export function treePhases({ positions, masses }) {
+  const weighed = masses !== null;
   return {
     // A range of rows: how many have a place, and each axis's least and greatest value over them.
     treeExtent: {
@@ -275,30 +314,32 @@ export function treePhases({ positions, masses }) {
       units: () => SORT_UNITS,
       scratch: [],
       weight: (S, a, u) => a[u + 2] - a[u + 1],
-      sends: (S, bytes) => bytes.treeOrder + bytes.treeSorted + bytes.treePoints + bytes.treeMasses,
+      sends: (S, bytes) => bytes.treeOrder + bytes.treeSorted + bytes.treePoints + (weighed ? bytes.treeMasses : 0),
       writes(S, a, u, P, into) {
         if (a[u + 1] === a[u + 2]) return;
         into.write('treeOrder', a[u + 1], a[u + 2]);
         into.write('treeSorted', a[u + 1], a[u + 2]);
         into.write('treePoints', a[u + 1] * S.treeDim, a[u + 2] * S.treeDim);
-        into.write('treeMasses', a[u + 1], a[u + 2]);
+        if (weighed) into.write('treeMasses', a[u + 1], a[u + 2]);
       },
       run(c, u, a) {
         const { treeDim: dim } = c.S;
         const { treeCode, treeOrder, treeSorted, treePoints, treeMasses, treeSpareKeys, treeSpareOrder } = c.v;
         const at = c.v[positions[a[0]]];
-        const mass = masses === null ? null : c.v[masses];
+        const mass = weighed ? c.v[masses] : null;
+        // A position's 32-bit words among the points': the spare halves of the sort take two of them.
+        const words = weighed ? 2 * dim : dim;
         // Integers, as `../space-tree.js` `nodesOfRange` makes its counts.
         const from = a[u + 1] | 0;
         const to = a[u + 2] | 0;
         for (let p = from; p < to; p++) treeSorted[p] = treeCode[treeOrder[p]];
         // The rows ascend within a unit (`treeScatter`), and the sort keeps equal codes in order: ties to the smaller
-        // row. Its spare halves are the unit's points' bytes, `2 · dim` 32-bit values a position, written below.
-        const spare = 2 * dim * from;
+        // row. Its spare halves are the unit's points' bytes, written below.
+        const spare = words * from;
         sortRangeCarried(treeSorted, treeOrder, from, to, treeSpareKeys, spare, treeSpareOrder, spare + to - from);
         for (let p = from; p < to; p++) {
           const i = treeOrder[p];
-          treeMasses[p] = mass === null ? 1 : mass[i];
+          if (mass !== null) treeMasses[p] = mass[i];
           for (let axis = 0; axis < dim; axis++) treePoints[p * dim + axis] = at[i * dim + axis];
         }
       },
@@ -323,7 +364,7 @@ export function treePhases({ positions, masses }) {
       },
     },
 
-    // The nodes that start in a range of the order, counted.
+    // The nodes that start in a range of the order, counted: a is the points in the tree and a leaf's at most.
     treeCount: {
       units: () => TREE_RANGES,
       scratch: [],
@@ -337,46 +378,49 @@ export function treePhases({ positions, masses }) {
         out[units] = parts[1];
       },
       run(c, u, a) {
-        const { treeDim: dim, treeLevels: levels, treeLeafPoints: leafPoints } = c.S;
+        const { treeDim: dim, treeLevels: levels } = c.S;
         const { treeSorted, treeFirst } = c.v;
-        c.part[0] = nodesOfRange(treeSorted, a[0], dim, levels, leafPoints, rangeWidth(a[0]), u, treeFirst, null, null, null, null, null, 0, 0);
+        c.part[0] = nodesOfRange(treeSorted, a[0], dim, levels, a[1], rangeWidth(a[0]), u, treeFirst, null, null, null, null, null, 0, 0);
         if (u === 0 && a[0] > 0) c.part[1] = treeFirst[0];
       },
     },
 
-    // The same nodes, written: behind the front whole, at the front but for their sums.
+    // The same nodes, written: behind the front whole, at the front but for their sums. a is the points in the tree, a
+    // leaf's at most, the box, and where each range's nodes begin.
     treeNodes: {
       units: () => TREE_RANGES,
       scratch: [],
-      sends: (S, bytes) => bytes.treeNodes + bytes.treeLinks,
+      sends: (S, bytes) => (weighed ? bytes.treeNodes : 0) + bytes.treeLinks,
       writes(S, a, u, P, into) {
         const front = u * S.treeLevels;
         const stride = nodeStride(S.treeDim);
         into.write('treeLinks', front * LINKS, (front + S.treeLevels) * LINKS);
-        into.write('treeNodes', front * stride, (front + S.treeLevels) * stride);
+        if (weighed) into.write('treeNodes', front * stride, (front + S.treeLevels) * stride);
         const from = a[NODES_BEGINS + u];
         const to = a[NODES_BEGINS + u + 1];
         if (from === to) return;
         into.write('treeLinks', from * LINKS, to * LINKS);
-        into.write('treeNodes', from * stride, to * stride);
+        if (weighed) into.write('treeNodes', from * stride, to * stride);
       },
       run(c, u, a) {
-        const { treeDim: dim, treeLevels: levels, treeLeafPoints: leafPoints } = c.S;
+        const { treeDim: dim, treeLevels: levels } = c.S;
         const { treeSorted, treeFirst, treeNodes, treeLinks, treePoints, treeMasses } = c.v;
-        nodesOfRange(treeSorted, a[0], dim, levels, leafPoints, rangeWidth(a[0]), u, treeFirst, treeNodes, treeLinks, treePoints, treeMasses, a, NODES_BOX, NODES_BEGINS);
+        nodesOfRange(treeSorted, a[0], dim, levels, a[1], rangeWidth(a[0]), u, treeFirst, weighed ? treeNodes : null, treeLinks, treePoints, weighed ? treeMasses : null, a, NODES_BOX, NODES_BEGINS);
       },
     },
 
-    // The sums of the nodes at the front.
-    treeTop: {
-      units: () => 1,
-      scratch: [],
-      sends: S => frontSlots(S) * nodeStride(S.treeDim) * 8,
-      writes: (S, a, u, P, into) => into.write('treeNodes', 0, frontSlots(S) * nodeStride(S.treeDim)),
-      run(c, u, a) {
-        sumTopNodes(c.v.treeNodes, c.v.treeLinks, frontSlots(c.S), c.S.treeDim, a, 0);
+    // The sums of the nodes at the front, of a tree that is summed over.
+    ...(weighed ? {
+      treeTop: {
+        units: () => 1,
+        scratch: [],
+        sends: S => frontSlots(S) * nodeStride(S.treeDim) * 8,
+        writes: (S, a, u, P, into) => into.write('treeNodes', 0, frontSlots(S) * nodeStride(S.treeDim)),
+        run(c, u, a) {
+          sumTopNodes(c.v.treeNodes, c.v.treeLinks, frontSlots(c.S), c.S.treeDim, a, 0);
+        },
       },
-    },
+    } : {}),
   };
 }
 
@@ -386,11 +430,12 @@ export function treePhases({ positions, masses }) {
  *
  * @param {Record<string, number>} S
  * @param {number} which - The snapshot's place in `treePhases`' `positions`
- * @returns {Generator<Array<string|number>, {placed: number, root: number, nodes: number, begins: number[]}, Float64Array>}
- *   The points in the tree, its root (`barnesHutSums`'; `NONE` for a tree of none), its nodes behind the front, and
- *   where each range's nodes behind the front begin (`TREE_RANGES + 1` numbers, the last past them all)
+ * @param {number} [leafPoints] - The points of a leaf at most: those the run's last tree took
+ * @returns {Generator<Array<string|number>, {placed: number, side: number, root: number, nodes: number, begins: number[], leafPoints: number}, Float64Array>}
+ *   The points in the tree, the side of its box (0 where they are all at one place), its root (`barnesHutSums`'; `NONE` for a tree of none), its nodes behind the front,
+ *   where each range's nodes behind the front begin (`TREE_RANGES + 1` numbers, the last past them all), and the points of a leaf at most
  */
-export function* buildTree(S, which) {
+export function* buildTree(S, which, leafPoints = S.treeLeafPoints) {
   const extent = yield ['treeExtent', which];
   const placed = extent[0];
   const box = treeBox(extent, 1, S.treeDim, S.treeLevels);
@@ -410,24 +455,31 @@ export function* buildTree(S, which) {
   yield scatter;
   yield sort;
   yield ['treePlaces', placed];
-  const counts = yield ['treeCount', placed];
-  const first = counts[TREE_RANGES];
   const front = frontSlots(S);
-  const nodesBegin = [front];
-  for (let range = 0; range < TREE_RANGES; range++) nodesBegin.push(nodesBegin[range] + counts[range]);
-  yield ['treeNodes', placed, ...box, ...nodesBegin];
-  yield ['treeTop', ...box];
-  return { placed, root: placed === 0 ? NONE : first < 0 ? -1 - first : front + first, nodes: nodesBegin[TREE_RANGES] - front, begins: nodesBegin };
+  let leaf = leafPoints;
+  let first;
+  let nodesBegin;
+  for (;;) {
+    const counts = yield ['treeCount', placed, leaf];
+    first = counts[TREE_RANGES];
+    nodesBegin = [front];
+    for (let range = 0; range < TREE_RANGES; range++) nodesBegin.push(nodesBegin[range] + counts[range]);
+    if (nodesBegin[TREE_RANGES] <= S.treeSlots) break;
+    leaf *= 2;
+  }
+  yield ['treeNodes', placed, leaf, ...box, ...nodesBegin];
+  if (S.treeWeighed === 1) yield ['treeTop', ...box];
+  return { placed, side: box[BOX_SIDE], root: placed === 0 ? NONE : first < 0 ? -1 - first : front + first, nodes: nodesBegin[TREE_RANGES] - front, begins: nodesBegin, leafPoints: leaf };
 }
 
 /**
  * The buffer of each node's box (`../space-tree.js` `boxStride`), for a
- * program that searches its tree.
+ * program that searches its tree: values of its points, so of their type.
  *
  * @param {Record<string, number>} S
  */
 export const treeBoxBuffers = S => ({
-  treeBoxes: { type: 'f64', length: S.treeSlots * boxStride(S.treeDim), role: 'state' },
+  treeBoxes: { type: 'f32', length: S.treeSlots * boxStride(S.treeDim), role: 'state' },
 });
 
 /** The calls that make each node's box once its tree is built (`boxTree`). */
@@ -450,7 +502,7 @@ export function treeBoxPhases() {
     treeTopBoxes: {
       units: () => 1,
       scratch: [],
-      sends: S => frontSlots(S) * boxStride(S.treeDim) * 8,
+      sends: S => frontSlots(S) * boxStride(S.treeDim) * 4,
       writes: (S, a, u, P, into) => into.write('treeBoxes', 0, frontSlots(S) * boxStride(S.treeDim)),
       run(c) {
         boxTopNodes(c.v.treeLinks, c.v.treeBoxes, frontSlots(c.S), c.S.treeDim);
@@ -473,8 +525,8 @@ export function* boxTree(S, tree) {
 }
 
 /**
- * What making the boxes of `builds` trees costs: the rows (a node is a
- * point's at most twice over), and the front.
+ * What making the boxes of `builds` trees costs: the rows (there are fewer
+ * nodes than points), and the front.
  *
  * @param {Record<string, number>} S
  * @param {number} builds
@@ -514,9 +566,9 @@ export function treeWork(S, builds) {
     { phase: 'treeScatter', count: rows, calls: builds },
     { phase: 'treeSort', count: rows, calls: builds },
     { phase: 'treePlaces', count: rows * ROW_UNITS, calls: builds },
-    { phase: 'treeCount', count: rows, calls: builds },
+    { phase: 'treeCount', count: rows, calls: builds + treeRecountsOf(S) },
     { phase: 'treeNodes', count: rows, calls: builds },
-    { phase: 'treeTop', count: builds * frontSlots(S), calls: builds },
+    ...(S.treeWeighed === 1 ? [{ phase: 'treeTop', count: builds * frontSlots(S), calls: builds }] : []),
   ];
 }
 
@@ -525,14 +577,19 @@ export function treeWork(S, builds) {
  * (`treeWork`), on each transport, as one of a gang of every worker the pool
  * runs takes it (the gang's time a count, times the workers the call ran
  * on: the front is one unit's work, so its rate is that unit's time), for a
- * price before this machine has run them: the mean of ForceAtlas2's 2D and
- * 3D runs at Suo in the page, on gangs of 8, the engine's parts a run and a
- * call taken out (developer doc 40, the numeric library: the space tree).
+ * price before this machine has run them, from ForceAtlas2's runs in the
+ * page, the engine's parts a run and a call taken out: sharing memory, the
+ * mean of 2D and 3D at Suo on gangs of 8; handed over, between Lung (He) and
+ * Suo in 2D on gangs of 14 (developer doc 40, the numeric library: the space
+ * tree). The front's sums are a weighed tree's alone (`TREE_SUM_RATES`).
  */
 export const TREE_RATES = Object.freeze({
-  shared: Object.freeze({ treeExtent: 8.9, treeCodes: 34, treeScatter: 8.4, treeSort: 38, treePlaces: 2.9, treeCount: 9.4, treeNodes: 41, treeTop: 13 }),
-  handed: Object.freeze({ treeExtent: 5, treeCodes: 38, treeScatter: 42, treeSort: 89, treePlaces: 3.8, treeCount: 13, treeNodes: 54, treeTop: 10 }),
+  shared: Object.freeze({ treeExtent: 8.9, treeCodes: 34, treeScatter: 8.4, treeSort: 38, treePlaces: 2.9, treeCount: 9.4, treeNodes: 41 }),
+  handed: Object.freeze({ treeExtent: 10, treeCodes: 78, treeScatter: 28, treeSort: 180, treePlaces: 6.3, treeCount: 20, treeNodes: 100 }),
 });
+
+/** The same of the sums at the front, for a program that sums over its tree. */
+export const TREE_SUM_RATES = Object.freeze({ shared: Object.freeze({ treeTop: 13 }), handed: Object.freeze({ treeTop: 450 }) });
 
 /** The program's two snapshots, read in turn, as a layout's are. */
 const SNAPSHOTS = Object.freeze(['snapshot0', 'snapshot1']);
@@ -544,12 +601,12 @@ export const SPACE_TREE = defineProgram({
   shape(params, lengths) {
     const { dim, theta, levels, leafPoints } = params;
     const rows = lengths.masses;
-    const S = treeShapeOf('space-tree', { rows, dim, levels, leafPoints });
-    if (!(theta >= 0) || !Number.isFinite(theta)) throw new RangeError(`Program 'space-tree': theta is ${String(theta)}, not a number of 0 or more.`);
+    const S = treeShapeOf('space-tree', { rows, dim, levels, leafPoints, weighed: true });
+    if (!(theta >= 0) || !Number.isFinite(theta)) throw Object.assign(new RangeError(`Program 'space-tree': theta is ${String(theta)}, not a number of 0 or more.`), { code: 'space-tree-theta' });
     const { snapshots } = params;
-    if (!Number.isSafeInteger(snapshots) || snapshots < 1) throw new RangeError(`Program 'space-tree': snapshots is ${String(snapshots)}, not a whole number of 1 or more.`);
+    if (!Number.isSafeInteger(snapshots) || snapshots < 1) throw Object.assign(new RangeError(`Program 'space-tree': snapshots is ${String(snapshots)}, not a whole number of 1 or more.`), { code: 'space-tree-snapshots' });
     if (lengths.positions !== snapshots * rows * dim) {
-      throw new RangeError(`Program 'space-tree': positions holds ${formatCountOf(lengths.positions, 'value')}, not ${snapshots} snapshots of ${formatCountOf(rows, 'row')} of ${dim}.`);
+      throw Object.assign(new RangeError(`Program 'space-tree': positions holds ${formatCountOf(lengths.positions, 'value')}, not ${snapshots} snapshots of ${formatCountOf(rows, 'row')} of ${dim}.`), { code: 'space-tree-positions-length' });
     }
     return { ...S, snapshots };
   },
@@ -618,9 +675,11 @@ export const SPACE_TREE = defineProgram({
     let work = 0;
     let nodes = 0;
     let placed = 0;
+    let leafPoints = S.treeLeafPoints;
     for (let snapshot = 0; snapshot < S.snapshots; snapshot++) {
       yield ['load', snapshot];
-      const tree = yield* buildTree(S, snapshot & 1);
+      const tree = yield* buildTree(S, snapshot & 1, leafPoints);
+      ({ leafPoints } = tree);
       work += (yield ['walk', tree.root, tree.placed])[0];
       yield ['answer', snapshot];
       nodes += tree.nodes;
@@ -638,8 +697,8 @@ export const SPACE_TREE = defineProgram({
   ],
 
   rates: {
-    shared: { ...TREE_RATES.shared, load: 13, walk: 850, answer: 77 },
-    handed: { ...TREE_RATES.handed, load: 73, walk: 1500, answer: 228 },
+    shared: { ...TREE_RATES.shared, ...TREE_SUM_RATES.shared, load: 13, walk: 850, answer: 77 },
+    handed: { ...TREE_RATES.handed, ...TREE_SUM_RATES.handed, load: 73, walk: 1500, answer: 228 },
   },
 
   examples: [
@@ -657,6 +716,18 @@ export const SPACE_TREE = defineProgram({
       name: 'the direct sum, few levels, so the deepest cells hold more than a leaf',
       params: { dim: 2, theta: 0, levels: 3, leafPoints: 4, snapshots: 1 },
       inputs: rng => exampleSnapshots(rng, { rows: 260, dim: 2, snapshots: 1, unplaced: [], together: 0 }),
+    },
+    {
+      name: 'points ever closer about their places, so the leaves double until the nodes fit, over two snapshots',
+      params: { dim: 2, theta: 1.2, levels: TREE_LEVELS[2], leafPoints: TREE_LEAF_POINTS, snapshots: 2 },
+      inputs: rng => {
+        const positions = Float64Array.from(exampleHalvings(110));
+        const rows = positions.length / 2;
+        const snapshots = new Float64Array(2 * positions.length);
+        snapshots.set(positions);
+        snapshots.set(positions, positions.length);
+        return { positions: snapshots, masses: Float64Array.from({ length: rows }, () => 1 + rng.below(30)) };
+      },
     },
     {
       name: 'every point at one place, then apart',
@@ -678,6 +749,29 @@ export const SPACE_TREE = defineProgram({
     },
   ],
 });
+
+/**
+ * An example's points in 2D that make a node each, nearly: about each of
+ * `places` places, a leaf's points at the place and one more at each
+ * halving of the distance to it, down to the tree's deepest level; and one
+ * point at the far corner, so its levels halve where the points do.
+ *
+ * @param {number} places
+ * @returns {number[]} Whole numbers, by row
+ */
+export function exampleHalvings(places) {
+  const [across, halvings] = [16, TREE_LEVELS[2] - 4];
+  const values = [];
+  for (let place = 0; place < places; place++) {
+    const [x, y] = [place % across, Math.floor(place / across)].map(cell => cell * 2 ** halvings);
+    for (let point = 0; point < TREE_LEAF_POINTS + halvings; point++) {
+      const away = point < TREE_LEAF_POINTS ? 0 : 2 ** (point - TREE_LEAF_POINTS);
+      values.push(x + away, y + away);
+    }
+  }
+  values.push(across * 2 ** halvings, across * 2 ** halvings);
+  return values;
+}
 
 /**
  * An example's inputs: rows around a few centres that move from one snapshot

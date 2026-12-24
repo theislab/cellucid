@@ -78,6 +78,21 @@ export function array(values, {
   };
 }
 
+/**
+ * A tree with each of its arrays cut into chunks of `length` along its first
+ * axis (null: one chunk of it all), compressed or not (`array`): the same
+ * dataset, read a chunk at a time, in part, or whole.
+ *
+ * @param {Object} node
+ * @param {{length?: number|null, compressed?: boolean}} how
+ */
+export function rechunked(node, { length = null, compressed = false }) {
+  if (node.kind === 'group') return { ...node, children: Object.fromEntries(Object.entries(node.children).map(([key, child]) => [key, rechunked(child, { length, compressed })])) };
+  if (node.shape.length === 0) return node;
+  const [rows, ...others] = node.shape.map(extent => Math.max(1, extent));
+  return { ...node, chunks: [Math.min(length ?? rows, rows), ...others], compressed };
+}
+
 /** A variable-length UTF-8 string array (as anndata writes text). */
 export function strings(values, options = {}) {
   return array(values, { dtype: '|O', ...options });

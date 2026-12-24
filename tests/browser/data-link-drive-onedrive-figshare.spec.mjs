@@ -3,9 +3,13 @@ import { fileURLToPath } from 'node:url';
 
 import { expect, test } from './helpers/test.mjs';
 import { GOOGLE_SCRIPT_HEADERS } from './helpers/google-hosts.mjs';
+import { whenActionsDone } from './helpers/dataset-ready.mjs';
 import { serveIsolated } from './helpers/isolation.mjs';
 import { APP_ORIGIN, ENCODED_SAMPLE_CATALOG_URL, SAMPLE_PORT } from './helpers/origins.mjs';
+import { workersKeepFiles } from './helpers/origin-storage.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
+import { waitForHistory } from './helpers/state-history.mjs';
+import { lookAt } from './helpers/walk.mjs';
 
 /**
  * The collapsed panels, but not the Session panel's sections: an opening that
@@ -232,7 +236,7 @@ test('a public Google Drive file opens with the key, no sign-in and no header bu
   await page.goto(`/?${PINNED}data=${encodeURIComponent(`https://drive.google.com/file/d/${DRIVE_ID}/view?usp=sharing`)}`, { waitUntil: 'domcontentloaded' });
   await openPanels(page);
   await expect(page.locator('#dataset-cells')).toHaveText('120');
-  await expect(page.locator('#data-link-connection-target')).toHaveAttribute('title', `gdrive:${DRIVE_ID}`);
+  await expect(page.locator('#data-link-connection-target')).toHaveAttribute('data-full-text', `gdrive:${DRIVE_ID}`);
   // The address names the file in Drive's form, not the sharing link pasted.
   expect(new URL(page.url()).searchParams.get('data')).toBe(`gdrive:${DRIVE_ID}`);
   expect(drive.requests.every(request => request.authorization === null && request.url.includes('key=test-key'))).toBe(true);
@@ -263,10 +267,12 @@ eachWay('a private Google Drive file: Sign in to Google, the picker on that file
   expect(drive.scripts).toEqual([]);
   expect(page.context().pages()).toHaveLength(1);
   const googleWindow = await signInToGoogle(page, drive, {
-    // Google's window is a page of this site that is never isolated, and its address keeps nothing of the link.
+    // Google's window is a page of this site that is never isolated, and neither its address nor the page it says
+    // it came from, which Google's scripts there read, keeps anything of the link.
     inWindow: async opened => {
       expect(await isIsolated(opened)).toBe(false);
       expect(opened.url()).toBe(`${APP_ORIGIN}/assets/auth/google.html`);
+      expect(await opened.evaluate(() => document.referrer)).toBe(`${APP_ORIGIN}/`);
     },
   });
   await expect(page.locator('#dataset-cells')).toHaveText('120');
@@ -286,7 +292,7 @@ eachWay('a private Google Drive file: Sign in to Google, the picker on that file
   expect(signed.every(request => !request.url.includes('key='))).toBe(true);
   // The token is the tab's: in sessionStorage, never in the address or localStorage.
   expect(page.url()).not.toContain(TOKEN);
-  await expect(page.locator('#data-link-connection-target')).toHaveAttribute('title', `gdrive:${DRIVE_ID}`);
+  await expect(page.locator('#data-link-connection-target')).toHaveAttribute('data-full-text', `gdrive:${DRIVE_ID}`);
   const storage = await page.evaluate(() => ({
     session: Object.keys(sessionStorage),
     local: JSON.stringify({ ...localStorage }),
@@ -305,6 +311,108 @@ eachWay('a private Google Drive file: Sign in to Google, the picker on that file
   await expect(step).toBeHidden();
   expect(await page.evaluate(() => Object.keys(sessionStorage))).not.toContain('cellucid:google-auth:session');
   expect(errors).toEqual([]);
+});
+
+/**
+ * What this browser keeps, as the page's own lists say it: kinds of what is kept of files, saved states, My datasets.
+ * Each says none while the storage gives no answer in time, so what is kept is polled for.
+ */
+const keptHere = page => page.evaluate(async () => {
+  const [{ listKeptStores }, { listSavedStates }, { listMyDatasets }] = await Promise.all([
+    import('/assets/js/data/anndata/transcode/space.js'), import('/assets/js/app/history/autosave.js'), import('/assets/js/app/library/my-datasets.js'),
+  ]);
+  const [stores, states, datasets] = await Promise.all([listKeptStores(), listSavedStates(), listMyDatasets()]);
+  return { files: stores.filter(item => !item.listed && item.address !== null).length, states: states.length, datasets: datasets.length };
+});
+
+test.describe('what this browser keeps of a private file', () => {
+  // A later visit finds what this one kept (`helpers/test.mjs` `persistentStorage`).
+  test.use({ persistentStorage: true });
+
+  test('signing out asks whether to remove it: Keep leaves it, unsaved work is named, Remove closes the file and takes it', async ({ page }, testInfo) => {
+    test.setTimeout(240_000);
+    await useTestConfig(page.context());
+    const drive = await routeDrive(page.context(), await fixtureBytes(), { isPublic: false });
+    const errors = watchErrors(page, { expected404: true, itsWindows: true });
+    const question = page.locator('dialog.confirm-dialog');
+    const said = page.locator('#notification-center .notification');
+    const signOut = page.locator('#data-sign-in-btn');
+    /** Open the private file as a visit of its own, signing in, and color its cells by a field: one step of work. */
+    const visit = async () => {
+      drive.picked = false;
+      await page.goto(`/?${PINNED}data=gdrive:${DRIVE_ID}`, { waitUntil: 'domcontentloaded' });
+      await openPanels(page);
+      await signInToGoogle(page, drive);
+      await expect(page.locator('#dataset-cells')).toHaveText('120');
+      await waitForHistory(page);
+      const field = await page.locator('#categorical-field option:not([value=""])').first().getAttribute('value');
+      await page.locator('#categorical-field').selectOption(field);
+      await whenActionsDone(page);
+      await expect(signOut).toHaveText('Sign out');
+    };
+    const autosave = on => page.evaluate(async value => (await import('/assets/js/app/history/history-settings.js')).setHistorySetting('autosave', value), on);
+    /** The question and the cards beside it: the rule of the interface, and neither over the other. */
+    const look = async name => {
+      await lookAt(page, testInfo, name, { subject: 'dialog.confirm-dialog', box: 'dialog.confirm-dialog', oneRow: 'dialog.confirm-dialog .app-dialog-actions', beside: '#notification-center', widths: 'as-is' });
+      const over = await page.evaluate(() => {
+        const box = document.querySelector('dialog.confirm-dialog').getBoundingClientRect();
+        return [...document.querySelectorAll('#notification-center .notification')].map(card => card.getBoundingClientRect())
+          .filter(card => card.left < box.right && card.right > box.left && card.top < box.bottom && card.bottom > box.top).length;
+      });
+      expect(over).toBe(0);
+    };
+
+    await test.step('signed out, the question says how much is kept and that the file shown closes; Escape keeps it all', async () => {
+      await visit();
+      test.skip(!(await workersKeepFiles(page)), 'this browser gives the page no storage a later visit finds');
+      await expect.poll(async () => (await keptHere(page)).states).toBe(1);
+      await signOut.click();
+      await expect(question.getByRole('heading')).toHaveText('Remove your Google files from this browser?');
+      await expect(question.locator('.confirm-dialog-message')).toHaveText(/^This browser keeps [\d.,]+ [KM]?B of 1 file opened with a Google sign-in\./);
+      await expect(question.locator('.confirm-dialog-list')).toContainText('is open: removing closes it');
+      await expect(question.locator('.confirm-dialog-list')).toContainText('Saved work stays: "atlas" (1 saved state, 1 step).');
+      await expect(question.getByRole('button', { name: 'Keep' })).toBeFocused();
+      expect(await page.evaluate(() => Object.keys(sessionStorage))).not.toContain('cellucid:google-auth:session');
+      await look('sign-out-question');
+      await page.keyboard.press('Escape');
+      await expect(question).toHaveCount(0);
+      await expect(said.filter({ hasText: 'Kept in this browser. Remove it any time in Session › Stored.' })).toBeVisible();
+      await expect(page.locator('#dataset-cells')).toHaveText('120');
+      await expect.poll(() => keptHere(page)).toEqual({ files: 1, states: 1, datasets: 1 });
+    });
+
+    await test.step('work this browser is not keeping is named, and Save first… opens the Save dialog and removes nothing', async () => {
+      await autosave(false);
+      await visit();
+      await signOut.click();
+      await expect(question.locator('.confirm-dialog-list')).toContainText('not kept: Autosave in this browser is off');
+      await page.setViewportSize({ width: 520, height: 800 });
+      await look('sign-out-question-unsaved-narrow');
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await question.getByRole('button', { name: 'Save first…' }).click();
+      await expect(page.locator('#history-share-dialog')).toBeVisible();
+      await expect(page.locator('#dataset-cells')).toHaveText('120');
+      await expect.poll(() => keptHere(page)).toEqual({ files: 1, states: 1, datasets: 1 });
+      await page.keyboard.press('Escape');
+    });
+
+    await test.step('Remove, by the keyboard, with the saved states: the file closes, and nothing of it is left', async () => {
+      await visit();
+      await signOut.click();
+      const box = question.getByRole('checkbox', { name: 'Also remove the saved state' });
+      await box.focus();
+      await page.keyboard.press('Space');
+      await expect(question.locator('.confirm-dialog-list')).toContainText('Saved work goes too, and there is no way back:');
+      await look('sign-out-question-saved-too');
+      await question.getByRole('button', { name: 'Remove' }).focus();
+      await page.keyboard.press('Enter');
+      await expect(said.filter({ hasText: 'Removed what this browser kept of 1 file.' })).toBeVisible();
+      await expect(page.locator('#dataset-select')).toHaveValue('__none__');
+      await expect.poll(() => keptHere(page)).toEqual({ files: 0, states: 0, datasets: 0 });
+      await lookAt(page, testInfo, 'signed-out-and-removed', { subject: '#data-address-block', beside: '#notification-center' });
+    });
+    expect(errors).toEqual([]);
+  });
 });
 
 test('a public Google Drive file whose download Google holds back opens after Sign in to Google and the picker', async ({ page }) => {
@@ -550,7 +658,7 @@ eachWay('a OneDrive share link: Sign in with Microsoft (PKCE popup), then read f
   expect(seen.downloads.every(headers => headers.authorization === undefined)).toBe(true);
   // Named from now on by drive and item (sessions, Share), never by the
   // share link or a token.
-  await expect(page.locator('#data-link-connection-target')).toHaveAttribute('title', 'onedrive:drive1/ITEM!101');
+  await expect(page.locator('#data-link-connection-target')).toHaveAttribute('data-full-text', 'onedrive:drive1/ITEM!101');
   expect(new URL(page.url()).searchParams.get('data')).toBe('onedrive:drive1/ITEM!101');
   expect(page.url()).not.toContain('TEMPAUTH');
   expect(page.url()).not.toContain(TOKEN);

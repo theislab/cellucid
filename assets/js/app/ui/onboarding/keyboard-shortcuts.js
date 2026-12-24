@@ -12,7 +12,7 @@
 
 import { isPageKey } from '../../../utils/key-ownership.js';
 import { revealInSidebar } from '../modules/sidebar-controls.js';
-import { SHORTCUT_COMMANDS, SHORTCUT_PRESSES, renderShortcutPanel } from './shortcut-table.js';
+import { SHORTCUT_COMMANDS, SHORTCUT_GROUPS, SHORTCUT_PRESSES, renderShortcutPanel } from './shortcut-table.js';
 
 /** command → the function that runs it (`provideShortcut`). */
 const shortcutHandlers = new Map();
@@ -35,6 +35,23 @@ export function provideShortcut(command, handler) {
   return () => {
     if (shortcutHandlers.get(command) === handler) shortcutHandlers.delete(command);
   };
+}
+
+/**
+ * What one key alone does now, for the find field (`ui/find/find-field.js`):
+ * its line in the shortcut table, its key and the command, where the module
+ * that owns it has provided it.
+ *
+ * @returns {Array<{name: string, key: string, run: () => void}>}
+ */
+export function keyCommands() {
+  return SHORTCUT_GROUPS.flatMap(group => group.rows)
+    .filter(row => row.presses?.length === 1 && shortcutHandlers.has(row.presses[0].command))
+    .map(row => ({
+      name: row.label,
+      key: row.combos[0].keys[0],
+      run: () => shortcutHandlers.get(row.presses[0].command)?.(row.presses[0].arg),
+    }));
 }
 
 /**

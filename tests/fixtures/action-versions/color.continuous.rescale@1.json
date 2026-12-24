@@ -1,13 +1,4 @@
 {
-  "examples": [
-    {
-      "enabled": false,
-      "field": {
-        "key": "x",
-        "source": "obs"
-      }
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

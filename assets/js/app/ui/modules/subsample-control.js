@@ -9,8 +9,8 @@
  * history, undone by reading the cells before again: the `cells` state
  * domain, `app/state/domains/cells.js`), whose implementation is here:
  * it reads the open dataset again in place with the chosen cells
- * (`dataset-controls.js`, `reopenOpenDataset`), carrying highlights and
- * labels across by original cell position (`cell-subset-carry.js`), and
+ * (`dataset-controls.js`, `reopenOpenDataset`), carrying what was made
+ * across by original cell position (`session/view-carry.js`), and
  * makes the choice this tab's for datasets opened next
  * (`data/cell-subset-policy.js`). A dataset too large for this device opens
  * fitted to it (`subsample-plan.js`, auto-fit): the control says so, with
@@ -41,11 +41,15 @@ import {
 import { captureCarried, describeCarried, restoreCarried, takeInNewCells } from '../../cell-subset-carry.js';
 import { formatBytes, formatCount, formatCountOf, formatShare, parseDecimalText } from '../../../utils/format-units.js';
 import { geneReadPlanFacts, geneSampleFacts } from '../../../data/gene-read-plan.js';
+import { representationOptionText } from '../../../data/representation-names.js';
 import { cellShareReadShare } from '../../../data/anndata/subsample-plan.js';
 import { renderFactList } from '../components/controls.js';
+import { acceptField, refuseEntry, refuseField } from '../core/focus-field.js';
 import { readDataSourceUrlParameters } from '../../url-state.js';
 import { SUBSAMPLE_URL_PARAMETERS, linkedSubsampleSpec, subsampleLink } from '../../subsample-url.js';
 import { identityField } from '../../utils/field-roles.js';
+import { datasetKeyOf, isDatasetField, storedCategoriesOf } from '../../utils/field-identity.js';
+import { listNames, quoteName } from '../../actions/targets/names.js';
 import { onAbort, throwIfAborted } from '../../../utils/abort.js';
 import { claimWaitsOnPerson } from '../../../utils/person-wait.js';
 import { getActions } from '../../actions/index.js';
@@ -53,7 +57,7 @@ import { shownMsPerCell } from '../../../data/opening-cost.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
 import { cellsToOpenRequestOf } from '../../actions/targets/cells-to-open.js';
 import { dispatchFromControl } from '../../actions/control-dispatch.js';
-import { markReported } from '../../../utils/errors.js';
+import { ContractError, markReported } from '../../../utils/errors.js';
 import { PLACES, placePath } from '../../../words/place-names.js';
 import { setControlAvailability } from '../../utils/control-availability.js';
 import { copyText } from '../../utils/clipboard.js';
@@ -94,9 +98,9 @@ export function describeShare(percent, nObs, k = shareCount(percent, nObs)) {
   // cells than it opens says how many.
   if (k >= nObs) return `All ${formatCountOf(nObs, 'cell')}`;
   const share = `${formatCount(k)} of ${formatCountOf(nObs, 'cell')}`;
-  return k < FEWEST_OPEN_CELLS
-    ? `${share}: ${FEWEST_OPEN_CELLS_REASON}, so at least ${formatCountOf(FEWEST_OPEN_CELLS, 'cell')} open.`
-    : share;
+  if (k >= FEWEST_OPEN_CELLS) return share;
+  const least = `at least ${formatCountOf(FEWEST_OPEN_CELLS, 'cell')} open.`;
+  return k === 0 ? `${share}: ${least}` : `${share}: ${FEWEST_OPEN_CELLS_REASON}, so ${least}`;
 }
 
 /**
@@ -116,8 +120,6 @@ export function shareShown(k, nObs) {
   while (figures < 17 && Number(percent.toPrecision(figures)) >= 100) figures += 1;
   return Number(percent.toPrecision(figures));
 }
-
-/** A sentence's first letter in upper case. */
 
 /**
  * The one short line under the settings: how the open cells were chosen, or
@@ -327,12 +329,15 @@ export function geneCostFacts(plan) {
  */
 export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify = () => {}, representation = async () => null, geneCost = async () => null, viewCarry = null }) {
   for (const key of DOM_KEYS) {
-    if (!dom?.[key]) throw new TypeError(`The cells-to-open control needs its ${key}.`);
+    if (!dom?.[key]) throw new ContractError('cells-to-open-part', `The cells-to-open control needs its ${key}.`);
   }
   // Opening a share of the cells, whoever asks, is this control's reading
   // again (`openCellsAction`); provided first, so a second control on the
   // page fails before it starts anything.
-  const unprovide = getActions().provide('cells.open', (params, context) => openCellsAction(params, context));
+  const unprovide = getActions().provide('cells.open', (params, context) => openCellsAction(params, context), {
+    // Cells the dataset cannot be opened with are refused before they end the opening before.
+    aim: params => { cellsAskedFor(params); return { id: 'cells', name: 'the open cells' }; },
+  });
   // What opening the cells again would take, from what openings of this page measured per cell (the agent presence's heavy work).
   const unestimate = getActions().provideEstimate('cells.open', params => {
     const subset = getCellSubset();
@@ -384,40 +389,80 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
    * other number in the app is written.
    */
   function percentShown() {
-    const value = parseDecimalText(dom.percent.value);
+    const value = parseDecimalText(dom.percent.value, { reaches: 100 });
     if (Number.isFinite(value)) lastPercent = Math.min(100, Math.max(0, value));
     return lastPercent;
   }
 
+  /** The box whose number cannot be taken as it stands, and why; null when the share and the seed can. */
+  function refusedBox() {
+    const share = parseDecimalText(dom.percent.value, { reaches: 100 });
+    if (!(share >= 0 && share <= 100)) return { box: dom.percent, reason: 'The share must be a number from 0 to 100.' };
+    acceptField(dom.seed);
+    // The seed is no part of opening every cell, and is not shown then.
+    if (!dom.settings.hidden && !dom.seed.validity.valid) return { box: dom.seed, reason: `The seed must be a whole number from 0 to ${formatCount(Number(dom.seed.max))}.` };
+    return null;
+  }
+
+  /**
+   * The fields a subsample can be stratified and judged by: the categorical
+   * columns of the file's `obs`, from which the cells are chosen before any
+   * is open. A column a computation made, one of an `obsm` table and a field
+   * of the person's own are not among them. The page may show one renamed:
+   * the reader knows it by the file's name of it (`datasetKeyOf`), which the
+   * menu's values, a request and a subsample's specification hold.
+   */
+  function stratifyingFields() {
+    return (state.obsData?.fields ?? []).filter(field => field?.kind === 'category' && isDatasetField(field)
+      && (field.obsm ?? null) === null && !state.isComputedField(field));
+  }
+
+  /** The one of them the file calls `key`, or null. */
+  const columnOf = key => stratifyingFields().find(field => datasetKeyOf(field) === key) ?? null;
+
+  /** The name the page shows it by. */
+  const shownNameOf = key => columnOf(key)?.key ?? key;
+
+  /** The open subsample with the column it was stratified by called as the menu calls it. */
+  const asShown = subset => (subset?.spec?.field === undefined ? subset : { ...subset, spec: { ...subset.spec, field: shownNameOf(subset.spec.field) } });
+
+  /** The menus of Stratified and Spatial. What the person is choosing stays chosen, else what is open is. */
   function fillChoices(subset) {
-    const fields = (state.obsData?.fields ?? []).filter(field => field?.kind === 'category' && field._isUserDefined !== true);
-    const chosenField = subset?.spec?.field ?? dom.field.value;
-    dom.field.replaceChildren(...fields.map(field => new Option(field.key, field.key, false, field.key === chosenField)));
+    const open = edited ? undefined : subset?.spec;
+    const chosenField = open?.field ?? dom.field.value;
+    const fields = stratifyingFields().filter(field => field._isDeleted !== true || datasetKeyOf(field) === subset?.spec?.field);
+    dom.field.replaceChildren(...fields.map(field => new Option(field.key, datasetKeyOf(field), false, datasetKeyOf(field) === chosenField)));
+    const stratified = [...dom.method.options].find(option => option.value === 'stratified');
+    if (stratified !== undefined) setControlAvailability(stratified, fields.length > 0 ? null : 'needs a categorical column of the file');
     const embeddings = spatialEmbeddings();
-    const chosenEmbedding = subset?.spec?.embedding ?? dom.embedding.value;
-    dom.embedding.replaceChildren(...embeddings.map(key => new Option(state.representationNameOf({ layoutKey: key, label: key, provenance: null }), key, false, key === chosenEmbedding)));
+    const chosenEmbedding = open?.embedding ?? dom.embedding.value;
+    dom.embedding.replaceChildren(...embeddings.map(({ key, dimension }) => new Option(
+      representationOptionText({ name: state.representationNameOf({ layoutKey: key, label: key, provenance: null }), dimension }), key, false, key === chosenEmbedding,
+    )));
     // A spatial subsample thins an embedding: with none shown it is not offered.
     const spatial = [...dom.method.options].find(option => option.value === 'spatial');
-    if (spatial !== undefined) setControlAvailability(spatial, embeddings.length > 0 ? null : 'needs an embedding to thin');
+    if (spatial !== undefined) setControlAvailability(spatial, embeddings.length > 0 ? null : 'needs an embedding of the file to thin');
   }
 
   /**
    * The embeddings a spatial subsample can thin, by the data mapping's own
-   * rule: the obsm arrays its embeddings show in 2D or 3D (Session › Data
-   * mapping › Embeddings), the 2D default first. A vector field, a table, a
-   * sparse array or an array the mapping does not show is no embedding here
-   * either; the reader thins columns 0 and 1.
+   * rule: the file's obsm arrays its embeddings show in 2D or 3D (Session ›
+   * Data mapping › Embeddings), the 2D default first. A vector field, a table,
+   * a sparse array or an array the mapping does not show is no embedding here
+   * either, and one a computation made is of the open cells; the reader thins
+   * columns 0 and 1.
    */
   function spatialEmbeddings() {
-    const keys = [];
+    const embeddings = /** @type {Array<{key: string, dimension: number}>} */ ([]);
     const representations = state.getEnabledRepresentations?.() ?? [];
     for (const dimension of [2, 3]) {
       for (const representation of representations) {
         const key = representation.ref?.key ?? null;
-        if (representation.dimension === dimension && key !== null && !keys.includes(key)) keys.push(key);
+        if (representation.dimension !== dimension || key === null || embeddings.some(each => each.key === key) || state.isComputedArray('obsm', key)) continue;
+        embeddings.push({ key, dimension });
       }
     }
-    return keys;
+    return embeddings;
   }
 
   /**
@@ -457,7 +502,7 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
     if (dom.method.value !== '') request.method = dom.method.value;
     if (exactK !== null) request.k = exactK;
     else request.percent = String(percent);
-    if (dom.seed.value.trim() !== '') request.seed = Math.max(0, Math.min(0xffffffff, Math.trunc(Number(dom.seed.value) || 0)));
+    if (dom.seed.value.trim() !== '') request.seed = Number(dom.seed.value);
     if (request.method === 'stratified') {
       request.field = dom.field.value;
       request.allocation = dom.balanced.checked ? 'balanced' : 'proportional';
@@ -506,7 +551,7 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
     const pending = growth === null && !all && !dom.apply.disabled && request.mode === 'subsample'
       ? scatteredShareCost(subset, { method: request.method ?? fileDefaults(subset).method, seed: request.seed ?? null, fraction: chosenCount(nObs) / nObs })
       : null;
-    const status = pending === null ? openCellsStatus(subset, growth) : { text: pending.text, tone: 'warning', growing: false };
+    const status = pending === null ? openCellsStatus(asShown(subset), growth) : { text: pending.text, tone: 'warning', growing: false };
     dom.notice.textContent = status.text;
     dom.notice.title = pending?.title ?? '';
     dom.notice.dataset.tone = status.tone;
@@ -515,14 +560,14 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
     dom.useBlocks.hidden = pending === null;
     if (pending !== null) dom.useBlocks.textContent = pending.alternative === 'file' ? "Use the file's order" : 'Use blocks';
     const open = subset?.kept != null;
-    const facts = openCellsFacts(subset, {
+    const facts = openCellsFacts(asShown(subset), {
       growth,
       // The cells' digest: two people who see the same one see the same
       // cells. Said once the cells settle: a step of a progressive opening
       // would pay a pass over every open cell for a set that is about to
       // change (81 ms of a 10M-cell opening's growth).
       digest: open && !status.growing ? state.cellIdentity.digest : null,
-      representation: open ? represented : null,
+      representation: open ? representedAsShown() : null,
       geneCost: open ? geneCostRows : null,
     });
     dom.details.hidden = facts.length === 0;
@@ -539,22 +584,32 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
   }
 
   /**
-   * The field a subsample is judged by: its stratifying field, else the
-   * categorical obs field shown now, else the field of the cells' identity
-   * among the columns of `obs` (`utils/field-roles.js` `identityField`: a
-   * cell type name first; a column of an `obsm` frame is no default).
+   * The column a subsample is judged by, by the file's name of it: its
+   * stratifying field, else the categorical obs field shown now, else the
+   * field of the cells' identity among the columns of `obs`
+   * (`utils/field-roles.js` `identityField`: a cell type name first).
    */
   function judgedField(subset) {
     if (subset?.spec?.field) return subset.spec.field;
-    const fields = state.obsData?.fields ?? [];
-    const shown = state.activeFieldSource === 'obs' ? fields[state.activeFieldIndex] : null;
-    const usable = field => field?.kind === 'category' && field._isUserDefined !== true;
-    if (usable(shown)) return shown.key;
-    const candidates = fields.filter(field => usable(field) && (field.obsm ?? null) === null).map(field => ({
-      key: field.key,
+    const usable = stratifyingFields().filter(field => field._isDeleted !== true);
+    const shown = state.activeFieldSource === 'obs' ? state.obsData?.fields?.[state.activeFieldIndex] : null;
+    if (usable.includes(shown)) return datasetKeyOf(shown);
+    return identityField(usable.map(field => ({
+      key: datasetKeyOf(field),
       categoryCount: Array.isArray(field.categories) ? field.categories.length : (field.categoryCount ?? null),
-    }));
-    return identityField(candidates) || null;
+    }))) || null;
+  }
+
+  /** The Details row of how the subsample represents that column, the column and its category as the page names them. */
+  function representedAsShown() {
+    if (represented === null) return null;
+    const column = columnOf(represented.field);
+    const code = column === null ? -1 : (storedCategoriesOf(column) ?? []).indexOf(represented.category);
+    return representationFact({
+      ...represented,
+      field: shownNameOf(represented.field),
+      category: code < 0 ? represented.category : column.categories[code],
+    });
   }
 
   /** The parameters that name the open dataset in a link (none for a local file). */
@@ -596,7 +651,7 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
     if (key !== null) {
       representation(key).then(result => {
         if (request !== representationRequest) return;
-        represented = representationFact(result);
+        represented = result ?? null;
         render();
       }, () => {});
     }
@@ -609,6 +664,7 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
     // A progressive opening shows the share it grows to.
     const openCount = growth !== null ? growth.target : subset?.kept != null ? subset.kept.length : null;
     const shown = openCount !== null && subset !== null ? shareShown(openCount, subset.nObs) : 100;
+    acceptField(dom.percent);
     dom.percent.value = String(shown);
     dom.slider.value = String(shown);
     exactK = openCount !== null && openCount < (subset?.nObs ?? 0) ? openCount : null;
@@ -629,18 +685,18 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
     render();
   }
 
-  /** Readings of the open dataset made by this control: a restoring older than the last says nothing. */
-  let reopenings = 0;
+  /** What was taken before the last reading, until the cells newly open in it joined what is derived from the file. @type {ReturnType<typeof captureCarried>|null} */
+  let untaken = null;
 
   /**
    * Read the open dataset again with the cells `cellSubset` asks for,
-   * keeping what the person made and where they were: highlights and labels
-   * by original cell position (`cell-subset-carry.js`), and every other
-   * state domain but the cells themselves (`viewCarry`: the views and their
-   * cameras, colors and filters, the settings, the analyses, through each
-   * domain's owner). The cells newly open then join what is derived from the file (a
-   * label made from a column, a category or range group), as growing in
-   * place gives the cells added (`takeInNewCells`).
+   * keeping what the person made and where they were: every state domain but
+   * the cells themselves (`viewCarry`: the fields, their names and what was
+   * made of them, the highlight pages, the views and their cameras, colors
+   * and filters, the settings, the analyses, through each domain's owner).
+   * The cells newly open then join what is derived from the file (a label
+   * made from a column, a category or range group), as growing in place
+   * gives the cells added (`cell-subset-carry.js` `takeInNewCells`).
    *
    * Resolves once the new cells are open (`shown`: false when the reading
    * was canceled or failed, the cells open before still open; `failure`:
@@ -648,16 +704,16 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
    * coming back on them (a view colored by a gene reads that gene again
    * for the new cells: on a large atlas tens of seconds). The control is
    * the person's again as soon as the cells are open, so a share chosen by
-   * mistake can be changed at once; a later Apply supersedes the restoring
-   * (its reads end with the cells they were for), whose notes are then not
-   * said. `heavy`: an action's `ctx.heavy`, asked before the Expression
-   * values put back sum the new cells' totals (normalized values).
+   * mistake can be changed at once; a later Apply takes over what was not
+   * back yet, and the notes of the first are then not said. `heavy`: an
+   * action's `ctx.heavy`, asked before the Expression values put back sum
+   * the new cells' totals (normalized values).
    * `signal`: what stops the action or the move that asked (its Stop): the
    * reading is canceled as its Cancel cancels it, and the cells open
    * before stay (`reopen`).
    */
   async function reopenKeeping(cellSubset, { heavy = null, signal = null } = {}) {
-    const carried = captureCarried(state);
+    const carried = captureCarried(state, untaken);
     const view = viewCarry === null ? null : await viewCarry.capture();
     const { shown, inPlace, failure = null } = await reopen(cellSubset, { signal });
     // Cells grown or cut in place kept everything shown
@@ -665,21 +721,27 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
     // the reading was canceled or failed (said where it failed), and the
     // cells open before are still open.
     if (shown !== true || inPlace === true) return { shown: shown === true, failure, restoring: Promise.resolve() };
-    // Labels first: a view may be colored by one.
-    const restored = restoreCarried(state, carried);
-    const reading = ++reopenings;
+    untaken = carried;
+    const back = view === null ? { first: async () => {}, rest: async () => [] } : viewCarry.giveBack(view, { heavy });
+    await back.first();
+    const kept = restoreCarried(state, carried, view?.highlights ?? null);
     const restoring = (async () => {
-      const lost = view === null ? [] : await viewCarry.restore(view, { heavy });
-      await takeInNewCells(state, carried, restored);
-      if (reading !== reopenings) return;
-      const said = describeCarried(restored);
+      // Null when other cells or another dataset are shown by now: a newer
+      // reading gives back what was not back yet, and takes in these cells too.
+      const lost = await back.rest();
+      if (lost !== null && untaken === carried) await takeInNewCells(state, carried);
+      if (untaken !== carried) return;
+      untaken = null;
+      state.cellsCarried = false;
+      if (lost === null) return;
+      const said = describeCarried(kept);
       if (said !== '') notify(said);
       for (const reason of lost) notify(`Not kept after reading the cells again — ${reason}`);
     })();
     return { shown: true, restoring };
   }
 
-  /** The parameters of `cells.open` the control's choice stands for. */
+  /** The parameters of `cells.open` the control's choice stands for: a field by the name it is shown as, as every action names one. */
   function actionParamsOf(request, nObs) {
     if (request.mode === 'all') return { mode: 'all' };
     return {
@@ -687,7 +749,7 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
       count: request.k ?? shareCount(Number(request.percent), nObs),
       method: request.method ?? null,
       seed: request.seed ?? null,
-      ...(request.field === undefined ? {} : { field: request.field }),
+      ...(request.field === undefined ? {} : { field: shownNameOf(request.field) }),
       ...(request.allocation === undefined ? {} : { allocation: request.allocation }),
       ...(request.embedding === undefined ? {} : { embedding: request.embedding }),
     };
@@ -708,6 +770,43 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
     });
   }
 
+  /** The cells an opening asks for, as the reading takes them; refused where the open dataset cannot be read with them. */
+  function cellsAskedFor(params) {
+    const subset = getCellSubset();
+    if (subset === null) {
+      throw new ActionRefused('The dataset shown cannot be read again with other cells.', { code: 'subsample-not-offered' });
+    }
+    if (params.mode === 'all') return { mode: 'all' };
+    let { embedding, field } = params;
+    if (params.method === 'stratified' && field !== undefined) {
+      const usable = stratifyingFields();
+      const named = usable.find(each => each.key === field && each._isDeleted !== true) ?? usable.find(each => each.key === field);
+      if (named === undefined) {
+        throw new ActionRefused(
+          `A stratified subsample is by a categorical column of the file${usable.length === 0 ? ', and it has none' : ` (${listNames(usable.map(each => each.key))}); ${quoteName(field)} is not one`}.`,
+          { code: 'subsample-stratified-column' },
+        );
+      }
+      field = datasetKeyOf(named);
+    }
+    if (params.method === 'spatial') {
+      // The embedding is one the data mapping shows (the menu's rule), its 2D default when none is named.
+      const allowed = spatialEmbeddings().map(each => each.key);
+      if (allowed.length === 0) {
+        throw new ActionRefused(`A spatial subsample thins an embedding of the file shown in 2D or 3D, and ${placePath(PLACES.dataMapping)} shows none.`, { code: 'subsample-spatial-no-embedding' });
+      }
+      embedding ??= allowed[0];
+      if (!allowed.includes(embedding)) {
+        throw new ActionRefused(
+          `A spatial subsample thins an embedding of the file that ${placePath(PLACES.dataMapping)} shows in 2D or 3D (${allowed.map(key => `'${key}'`).join(', ')}); '${embedding}' is not one.`,
+          { code: 'subsample-spatial-embedding' },
+        );
+      }
+    }
+    // The open dataset is read with exactly these cells (`cells-to-open.js`, as `dataset.open` opens them).
+    return cellsToOpenRequestOf({ ...params, ...(field === undefined ? {} : { field }), ...(embedding === undefined ? {} : { embedding }) }, subset.nObs);
+  }
+
   /**
    * The action `cells.open`: read the open dataset again with every cell or
    * with exactly `count` cells (or a `fraction` of them) chosen by `method`
@@ -720,28 +819,9 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
    * (`ctx.waitOnPerson`, `utils/person-wait.js`).
    */
   async function openCellsAction(params, { signal, heavy = null, waitOnPerson }) {
-    const subset = getCellSubset();
-    if (subset === null) {
-      throw new ActionRefused('The dataset shown cannot be read again with other cells.', { code: 'unavailable' });
-    }
-    if (busy) throw new ActionRefused('The cells are being read again; wait until that ends.', { code: 'busy' });
-    const nObs = subset.nObs;
-    if (params.mode !== 'all' && params.method === 'spatial') {
-      // The embedding is one the data mapping shows (the menu's rule), its 2D default when none is named.
-      const allowed = spatialEmbeddings();
-      if (allowed.length === 0) {
-        throw new ActionRefused(`A spatial subsample thins an embedding shown in 2D or 3D, and ${placePath(PLACES.dataMapping)} shows none.`, { code: 'refused' });
-      }
-      if (params.embedding !== undefined && !allowed.includes(params.embedding)) {
-        throw new ActionRefused(
-          `A spatial subsample thins an embedding ${placePath(PLACES.dataMapping)} shows in 2D or 3D (${allowed.map(key => `'${key}'`).join(', ')}); '${params.embedding}' is not one.`,
-          { code: 'refused' },
-        );
-      }
-      if (params.embedding === undefined) params = { ...params, embedding: allowed[0] };
-    }
-    // The open dataset is read with exactly these cells (`cells-to-open.js`, as `dataset.open` opens them).
-    const exact = params.mode === 'all' ? { mode: 'all' } : cellsToOpenRequestOf(params, nObs);
+    const exact = cellsAskedFor(params);
+    const { nObs } = getCellSubset();
+    if (busy) throw new ActionRefused('The cells are being read again; wait until that ends.', { code: 'subsample-running' });
     throwIfAborted(signal);
     busy = true;
     render();
@@ -756,7 +836,12 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
       // the cells open before are still open, and no step says otherwise.
       throwIfAborted(signal);
       // The agent or notebook gets the reason the person read.
-      if (!shown) throw markReported(new Error(failure ?? 'The cells could not be read again; the cells open before are still open.'));
+      if (!shown) {
+        throw markReported(Object.assign(
+          new Error(failure ?? 'The cells could not be read again; the cells open before are still open.'),
+          { code: 'cells-not-reopened' }
+        ));
+      }
       let removeStop = () => {};
       const replaced = new Promise(resolve => { removeStop = onAbort(signal, resolve); });
       try {
@@ -781,6 +866,7 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
   on(dom.slider, 'input', () => {
     edited = true;
     exactK = null;
+    acceptField(dom.percent);
     dom.percent.value = dom.slider.value;
     render();
   });
@@ -790,13 +876,25 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
     dom.slider.value = String(percentShown());
     render();
   });
+  // A box left with a number that is none says so where it stands: the slider and the count beside it hold the
+  // nearest share, or the last there was. (Pressed, Apply says the same and puts the keyboard there.)
+  const markRefused = box => {
+    const refused = refusedBox();
+    if (refused?.box === box) refuseEntry(box, refused.reason);
+  };
+  on(dom.percent, 'change', () => markRefused(dom.percent));
   for (const element of [dom.method, dom.seed, dom.field, dom.balanced, dom.embedding]) {
     on(element, 'change', () => {
       edited = true;
       render();
+      markRefused(element);
     });
   }
-  on(dom.apply, 'click', () => { void apply(chosenRequest()); });
+  on(dom.apply, 'click', () => {
+    const refused = refusedBox();
+    if (refused !== null) refuseField(refused.box, refused.reason);
+    else void apply(chosenRequest());
+  });
   on(dom.useBlocks, 'click', () => {
     // A priority-ordered file's own order is its default (uniform, its seed); any other file's, blocks.
     const own = getCellSubset()?.prioritySeed != null;
@@ -829,12 +927,16 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
     };
     state.on('gene-sample:changed', onGeneSample);
     onAbort(lifecycle.signal, () => state.off?.('gene-sample:changed', onGeneSample));
-    // The data mapping changed what it shows: the spatial menu follows it.
-    const onRepresentations = () => {
-      if (!lifecycle.signal.aborted) fillChoices(getCellSubset());
+    // The data mapping changed what it shows, or a field was renamed, deleted or came: the menus follow, and what is said of the open cells.
+    const onChoices = () => {
+      if (lifecycle.signal.aborted) return;
+      fillChoices(getCellSubset());
+      render();
     };
-    state.on('representations:changed', onRepresentations);
-    onAbort(lifecycle.signal, () => state.off?.('representations:changed', onRepresentations));
+    for (const event of ['representations:changed', 'field:changed']) {
+      state.on(event, onChoices);
+      onAbort(lifecycle.signal, () => state.off?.(event, onChoices));
+    }
   }
   refresh();
   return {

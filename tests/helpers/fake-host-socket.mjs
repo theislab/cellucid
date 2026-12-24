@@ -7,6 +7,8 @@
  *
  * Importing this module installs it as `globalThis.WebSocket`.
  */
+import { VIEWER_HELLO_FIELDS, VIEWER_PROTOCOL_SCHEMA } from '../../assets/js/data/viewer-protocol.js';
+
 /**
  * The host end of one viewer channel. `host` holds what the fake host knows:
  * the viewer it registered, and whether its WebSocket can be reached.
@@ -51,8 +53,9 @@ export class FakeHostSocket {
     if (this.hello === null) {
       this.hello = JSON.parse(data);
       const accepted =
-        Object.keys(this.hello).length === 3 &&
+        Object.keys(this.hello).length === VIEWER_HELLO_FIELDS.length &&
         this.hello.type === 'hello' &&
+        this.hello.schema === VIEWER_PROTOCOL_SCHEMA &&
         this.hello.viewerId === host.viewerId &&
         this.hello.viewerToken === host.viewerToken;
       setImmediate(() => {

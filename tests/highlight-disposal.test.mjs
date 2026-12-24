@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  createLassoOverlay,
-  HighlightRenderer,
-  HighlightTools,
-} from '../assets/js/rendering/highlight-renderer.js';
+import { createLassoOverlay } from '../assets/js/rendering/selection-overlay.js';
+import { HighlightRenderer } from '../assets/js/rendering/highlight-renderer.js';
+import { HighlightTools } from '../assets/js/rendering/highlight-tools.js';
 
 function createRendererForDisposal(gl, {
   buffers = [],
@@ -595,6 +593,8 @@ test('highlight tools disposal fences callbacks and attempts every DOM/GPU owner
   assert.equal(lassoCanvasRemoveAttempts, 1);
   assert.equal(cursorCleanupAttempts, 1);
   assert.equal(canvas.style.cursor, 'wait');
+  // Fenced while it waits for the retry: a filter change is refused.
+  assert.throws(() => tools.handleTransparencyChange('live'), { code: 'highlight-disposed' });
 
   assert.equal(tools.dispose(), true);
   assert.equal(tools.dispose(), false);

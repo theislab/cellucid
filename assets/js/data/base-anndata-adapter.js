@@ -24,7 +24,6 @@
  */
 
 import {
-  DataSourceErrorCode,
   explainedFailure,
   validateDatasetIdentity,
 } from './data-source.js';
@@ -33,11 +32,13 @@ import {
   canonicalEmbeddingId,
   compareCodePoints,
   defaultColumns,
+  hasEmbedding,
   defaultEmbeddingSlots,
   defaultGraph,
   describeObsmEntry,
   dimensionSlot,
   isBooleanVarDtype,
+  isTextVarDtype,
   makeUniqueNames,
   noEmbeddingDetail,
   obsmEntryDefect,
@@ -71,11 +72,13 @@ import {
   resolveCandidateRef,
   obsmIndexOf,
   requireObspKey,
+  requireSlotEntry,
   openingSlot,
-  resolveEmbeddingSlotsAsync,
+  resolveEmbeddingSlots,
 } from './data-mapping-candidates.js';
 import { validateConnectivitySummary } from './connectivity-summary-contract.js';
 import { CELL_ORDER_NAMES_ROUTE } from './cell-order-digest.js';
+import { fieldDigest } from './field-digest.js';
 import { requireCellucidFileMetadata } from './anndata-cellucid-metadata.js';
 import { OutlierQuantileSource } from './outlier-quantile-source.js';
 import {
@@ -94,11 +97,14 @@ import { categoryNameSlots, paletteOfSlots } from './discovered-categories.js';
 import { onAbort, abortReason, cancelled, cancel, throwIfAborted, awaitWithSignal } from '../utils/abort.js';
 import { getReadActivityLog } from './read-activity-log.js';
 import { formatCountOf, countNoun } from '../utils/format-units.js';
+import { ContractError } from '../utils/errors.js';
+import { displayTransform } from './display-transform.js';
+import { DEFAULT_TISSUE_SETTINGS, imageLevels, imagesUnder, isInImageUnits, laidSectionsOf, requireTissueSettings, sectionsOf, sectionsWithImages, tissueOf } from './tissue.js';
 import { copyLargeArray, copyTypedArray } from '../utils/large-arrays.js';
 import { folderChangesOf } from '../utils/error-wire.js';
 import { isContinuousValues } from './continuous-values.js';
-import { varAxisRoute } from './anndata/var-axes.js';
-import { geneAxisOfSlot, geneSlotOfMatrix, isGeneColumnSlot, matrixRef, presentedRef } from './anndata/element-slots.js';
+import { geneOrderDigest, varAxisRoute } from './anndata/var-axes.js';
+import { geneAxisOfSlot, geneSlotOfMatrix, isGeneColumnSlot, matrixPath, matrixRef, presentedRef } from './anndata/element-slots.js';
 
 /** Each shared gene read's key, for a job that joins it to adopt it (`getGeneValues`). */
 let nextGeneReadKey = 1;
@@ -107,27 +113,14 @@ let nextGeneReadKey = 1;
 const JS_ARRAY_ELEMENT_BYTES = 8n;
 
 /**
- * The refusal of one neighbor graph that fails its load-time check, in the
- * words `cellucid serve` uses for the same graph.
- *
- * @param {string} key
- * @param {unknown} error
- * @returns {MappingLoadError}
- */
-/** Whether a dimension slot shows an embedding (none does for a file that stores no embedding). */
-function hasEmbedding(slots) {
-  return DIMENSION_SLOTS.some(slot => slots[slot] !== null);
-}
-
-/**
  * The mapping probes of a mount (`fresh`, read without a matrix value) with
  * what an earlier read of each expression matrix's values told (`counted`:
- * whether it holds counts, whether they refute `uns['log1p']`): a mount
- * adds no matrix and changes none, so those facts stand.
+ * whether it holds counts, corrected ones, and what they say for and against
+ * a log1p): a mount adds no matrix and changes none, so those facts stand.
  */
 function withMatrixFacts(fresh, counted) {
   if (counted === null) return fresh;
-  const facts = (to, from) => (to === null || to === undefined || from === null || from === undefined ? to : { ...to, counts: from.counts ?? to.counts, notLog1p: from.notLog1p ?? to.notLog1p });
+  const facts = (to, from) => (to === null || to === undefined || from === null || from === undefined ? to : { ...to, counts: from.counts ?? to.counts, corrected: from.corrected ?? to.corrected, negative: from.negative ?? to.negative, notLog1p: from.notLog1p ?? to.notLog1p, log1p: from.log1p ?? to.log1p });
   const group = (to, from) => (from === null || from === undefined ? to : {
     ...to,
     X: facts(to.X, from.X),
@@ -140,6 +133,14 @@ function withMatrixFacts(fresh, counted) {
   };
 }
 
+/**
+ * The refusal of one neighbor graph that fails its load-time check, in the
+ * words `cellucid serve` uses for the same graph.
+ *
+ * @param {string} key
+ * @param {unknown} error
+ * @returns {MappingLoadError}
+ */
 function connectivityRefusal(key, error) {
   const message = error instanceof Error ? error.message : String(error);
   if (/symmetric/i.test(message)) {
@@ -159,9 +160,9 @@ function validateCellucidCategoryCount(nCategories, fieldKey) {
 
 function validateCellucidCategories(categories, fieldKey) {
   if (!Array.isArray(categories)) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Categorical observation field "${fieldKey}" is missing its category labels`
-    );
+    ), { code: 'categorical-labels-missing' });
   }
   const nCategories = categories.length;
   validateCellucidCategoryCount(nCategories, fieldKey);
@@ -174,19 +175,19 @@ function validateCellucidCategories(categories, fieldKey) {
       type !== 'number' &&
       type !== 'boolean'
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Categorical observation field "${fieldKey}" has an unsupported category label type`
-      );
+      ), { code: 'categorical-category-scalar' });
     }
     if (type === 'number' && !Number.isFinite(category)) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Categorical observation field "${fieldKey}" has a non-finite numeric category label`
-      );
+      ), { code: 'categorical-category-scalar' });
     }
     if (seen.has(category)) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Categorical observation field "${fieldKey}" has a duplicate category label`
-      );
+      ), { code: 'categorical-categories-unique' });
     }
     seen.add(category);
   }
@@ -308,10 +309,19 @@ function formatKeyList(keys) {
   return `[${keys.map(key => `'${key}'`).join(', ')}]`;
 }
 
+/**
+ * The refusal of a launch default this file cannot honour: `what` it is, and
+ * what the file `has` in its place, which the note of a file's own stale
+ * default leaves out (`BaseAnnDataAdapter._named`).
+ */
+function unmetDefault(code, what, has = null, options = undefined) {
+  return Object.assign(new RangeError(has === null ? what : `${what} ${has}`, options), { code, what });
+}
+
 function requireLaunchKeyOrNull(value, name, what) {
   if (value === null) return null;
   if (typeof value !== 'string' || value.length === 0) {
-    throw new TypeError(`defaults.${name} must be null or one non-empty ${what}; got ${describeLaunchValue(value)}.`);
+    throw new ContractError('launch-default-text', `defaults.${name} must be null or one non-empty ${what}; got ${describeLaunchValue(value)}.`);
   }
   return value;
 }
@@ -406,14 +416,14 @@ function joinFieldChanges(fields, obsm) {
  */
 export function requireAnnDataLaunchDefaults(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    throw new TypeError('AnnData launch defaults must be an object.');
+    throw new ContractError('launch-defaults-object', 'AnnData launch defaults must be an object.');
   }
   const unknown = Object.keys(value).filter(key => !LAUNCH_DEFAULT_KEYS.includes(key));
   if (unknown.length > 0) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `Unknown AnnData launch ${countNoun(unknown.length, 'default')} ${formatKeyList(unknown)}; ` +
       `the defaults are ${formatKeyList(LAUNCH_DEFAULT_KEYS)}.`
-    );
+    ), { code: 'launch-defaults-unknown' });
   }
   const checked = {};
   for (const slot of DIMENSION_SLOTS) {
@@ -434,7 +444,7 @@ export function requireAnnDataLaunchDefaults(value) {
         columns: spec.columns === null ? null : Object.freeze([...spec.columns]),
       });
     } else {
-      throw new TypeError(
+      throw new ContractError('launch-default-embedding',
         `defaults.${name} must be null, an obsm key, or {key, columns}; got ${describeLaunchValue(spec)}.`
       );
     }
@@ -450,9 +460,9 @@ export function requireAnnDataLaunchDefaults(value) {
       !(expression === 'X' || expression === 'raw/X' ||
         (expression.startsWith('layers/') && expression.length > 'layers/'.length && !expression.slice('layers/'.length).includes('/')))
     ) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `defaults.expression must be 'X', 'raw/X', 'layers/<name>' or null; got ${describeLaunchValue(expression)}.`
-      );
+      ), { code: 'launch-default-expression' });
     }
     checked.expression = expression;
   }
@@ -468,23 +478,23 @@ export function requireAnnDataLaunchDefaults(value) {
   if (Object.hasOwn(value, 'obsKeys') && value.obsKeys !== null) {
     const keys = value.obsKeys;
     if (!Array.isArray(keys) || keys.some(key => typeof key !== 'string' || key.length === 0)) {
-      throw new TypeError('defaults.obsKeys must be null or a list of obs column names.');
+      throw new ContractError('launch-default-obs-keys', 'defaults.obsKeys must be null or a list of obs column names.');
     }
-    if (keys.length === 0) throw new RangeError('defaults.obsKeys must name at least one obs column.');
+    if (keys.length === 0) throw Object.assign(new RangeError('defaults.obsKeys must name at least one obs column.'), { code: 'launch-default-obs-keys' });
     const repeated = keys.filter((key, index) => keys.indexOf(key) !== index);
-    if (repeated.length > 0) throw new RangeError(`defaults.obsKeys repeats ${formatKeyList([...new Set(repeated)])}.`);
+    if (repeated.length > 0) throw Object.assign(new RangeError(`defaults.obsKeys repeats ${formatKeyList([...new Set(repeated)])}.`), { code: 'launch-default-obs-keys-repeat' });
     checked.obsKeys = Object.freeze([...keys]);
   }
   if (Object.hasOwn(value, 'normalizeEmbeddings')) {
     if (typeof value.normalizeEmbeddings !== 'boolean') {
-      throw new TypeError('defaults.normalizeEmbeddings must be true or false.');
+      throw new ContractError('launch-default-normalize', 'defaults.normalizeEmbeddings must be true or false.');
     }
     checked.normalizeEmbeddings = value.normalizeEmbeddings;
   }
   if (Object.hasOwn(value, 'centroidMinPoints')) {
     const minPoints = value.centroidMinPoints;
     if (!Number.isSafeInteger(minPoints) || minPoints < 1) {
-      throw new RangeError('defaults.centroidMinPoints must be a positive integer.');
+      throw Object.assign(new RangeError('defaults.centroidMinPoints must be a positive integer.'), { code: 'launch-default-centroid-min-points' });
     }
     checked.centroidMinPoints = minPoints;
   }
@@ -503,6 +513,7 @@ export class BaseAnnDataAdapter {
    * @param {number} [options.cacheBudgetBytes] - A fixed residency budget of the caches (tests);
    *   by default the `adapterCache` share, read whenever it is used
    * @param {Object} [options.defaults] - Launch defaults (`requireAnnDataLaunchDefaults`)
+   * @param {import('./tissue.js').TissueSettings} [options.tissueSettings] - What was set of its tissues (`setTissueSettings`)
    */
   constructor(loader, options = {}) {
     /** @protected */
@@ -522,6 +533,23 @@ export class BaseAnnDataAdapter {
      * @type {Readonly<Object>}
      */
     this._defaults = this._explicitDefaults;
+
+    /** What of the file's own launch defaults it no longer holds (`unmetDefaults`). @type {string[]} */
+    this._unmetDefaults = [];
+
+    /** What the person set of the tissues (`setTissueSettings`). */
+    this._tissueSettings = requireTissueSettings(options.tissueSettings ?? DEFAULT_TISSUE_SETTINGS);
+
+    /** What the file says of its tissue, once read (`readTissue`). @type {{micrometers: number|null, spot: number|null, sections: import('./tissue.js').TissueSection[]}} */
+    this._tissue = { micrometers: null, spot: null, sections: [] };
+    /** @type {Promise<void>|null} */
+    this._tissueRead = null;
+    /** The sections each embedding read lays side by side, once read; null where it says none. @type {Map<string, import('./tissue.js').LaidSections|null>} */
+    this._laidSections = new Map();
+    /** The sizes each section's image is drawn from, as the viewer reads them. @type {Map<import('./tissue.js').TissueSection, ReadonlyArray<import('./tissue.js').ReadableImage>>} */
+    this._imageLevels = new Map();
+    /** Counts the arrays let go of (`_dropCoordinatesOf`). */
+    this._laidGeneration = 0;
 
     /** The graph the default rule opens the file with (`defaultGraph`), once `initialize()` has listed `obsp`. @type {string|null} */
     this._ruleGraph = null;
@@ -683,7 +711,7 @@ export class BaseAnnDataAdapter {
         cacheBudgetBytes < 0
       )
     ) {
-      throw new TypeError(
+      throw new ContractError('adapter-cache-budget',
         'AnnData adapter cache budget must be a non-negative safe integer.'
       );
     }
@@ -766,9 +794,9 @@ export class BaseAnnDataAdapter {
    */
   _captureLifecycleGeneration() {
     if (this._closed) {
-      throw new Error(
+      throw Object.assign(new Error(
         'AnnData adapter is closed; reopen the dataset before requesting data'
-      );
+      ), { code: 'adapter-closed' });
     }
     return this._lifecycleGeneration;
   }
@@ -936,7 +964,7 @@ export class BaseAnnDataAdapter {
    */
   _describeCoordinateBuffer(value) {
     if (!value || typeof value !== 'object') {
-      throw new Error('Coordinate cache result is not a typed buffer.');
+      throw Object.assign(new Error('Coordinate cache result is not a typed buffer.'), { code: 'coordinate-cache-buffer' });
     }
     const backingBuffer = value.buffer;
     const identity = (
@@ -949,9 +977,9 @@ export class BaseAnnDataAdapter {
         : value.byteLength
     );
     if (!Number.isSafeInteger(byteLength) || byteLength < 0) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Coordinate cache result has an invalid retained byte length.'
-      );
+      ), { code: 'coordinate-cache-length' });
     }
     return { identity, bytes: BigInt(byteLength) };
   }
@@ -1088,26 +1116,32 @@ export class BaseAnnDataAdapter {
   }
 
   /**
-   * Initialize the adapter and compute metadata.
-   *
-   * The loader describes the file from metadata alone. The adapter then
-   * resolves which embedding each dimension shows -- the default rule, else
-   * the best guess, whose candidates must pass the load-time check -- and
-   * assembles the data-mapping candidate catalog the panel lists.
-   *
-   * @returns {Promise<void>}
-   */
-  /**
-   * The title the file gives itself (`uns['title']`), or null.
-   * @returns {string|null}
-   */
-  /**
    * The link this file is read over, as its reader last measured it
    * (`AnnDataReaderClient.linkMeasurement()`), or null.
    * @returns {Readonly<Object>|null}
    */
   linkMeasurement() {
     return this._loader?.linkMeasurement?.() ?? null;
+  }
+
+  /**
+   * The parts the open store lacks, as its reads found them so far
+   * (`AnnDataReaderClient.missingParts`), or null.
+   * @returns {import('./anndata/missing-parts.js').MissingPartsSaid|null}
+   */
+  missingParts() {
+    return this._loader?.missingParts ?? null;
+  }
+
+  /**
+   * Ask for the parts the open store is known to lack again, before what was
+   * read without them answers for anything (`AnnDataReaderClient.askForMissing`):
+   * nothing while none is known to be missing.
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<void>}
+   */
+  async askForMissing(options) {
+    if (this.missingParts() !== null) await this._loader.askForMissing(options);
   }
 
   /**
@@ -1121,6 +1155,10 @@ export class BaseAnnDataAdapter {
     return this._loader?.geneSample ?? null;
   }
 
+  /**
+   * The title the file gives itself (`uns['title']`), or null.
+   * @returns {string|null}
+   */
   getFileTitle() {
     const title = this._metadata?.title;
     return typeof title === 'string' && title.length > 0 ? title : null;
@@ -1135,14 +1173,17 @@ export class BaseAnnDataAdapter {
    */
   getFileMetadata() {
     if (this._fileMetadata === null) {
-      throw new Error('AnnData file metadata is read by initialize()');
+      throw Object.assign(new Error('AnnData file metadata is read by initialize()'), { code: 'adapter-metadata-before-initialize' });
     }
     return this._fileMetadata;
   }
 
   /**
    * Read what the dataset is: its metadata, embeddings, fields and mapping
-   * candidates, and the embedding the first view draws. `firstView: false`
+   * candidates, and the embedding the first view draws. The loader describes
+   * the file from metadata alone; which embedding each dimension shows is the
+   * default rule's, else the best guess, whose candidates must pass the
+   * load-time check. `firstView: false`
    * leaves that embedding unread: an opening grown or cut in place
    * (`AnnDataFileSource.reopenCells`) keeps the coordinates on screen and
    * reads only the cells it adds. `signal`: the opening's; aborted, the
@@ -1166,13 +1207,14 @@ export class BaseAnnDataAdapter {
         throw explainedFailure(
           `uns['cellucid']['defaults'] cannot be used: ${error?.message ?? error} ` +
           'Write the file again with cellucid.prepare() in Python or cellucid_prepare() in R.',
-          DataSourceErrorCode.INVALID_FORMAT,
+          'anndata-defaults-value',
           sourceType,
           { cause: error }
         );
       }
       this._fileMetadata = fileMetadata;
       this._defaults = Object.freeze({ ...fileDefaults, ...this._explicitDefaults });
+      this._unmetDefaults = [];
       this._outliers?.close();
       this._outliers = new OutlierQuantileSource({
         loader: this._loader,
@@ -1180,7 +1222,7 @@ export class BaseAnnDataAdapter {
         minPoints: this._defaults.centroidMinPoints ?? LATENT_OUTLIER_MIN_POINTS,
       });
       if (!Number.isSafeInteger(this._loader.nObs) || this._loader.nObs < 0) {
-        throw new Error('AnnData loader cell count must be a non-negative safe integer');
+        throw Object.assign(new Error('AnnData loader cell count must be a non-negative safe integer'), { code: 'adapter-cell-count' });
       }
       // A file with no cells is the person's data, not a failed read: say so,
       // rather than leaving it to a generic cause ("check your connection").
@@ -1188,15 +1230,15 @@ export class BaseAnnDataAdapter {
         throw explainedFailure(
           'This AnnData has no cells (n_obs is 0), so there is nothing to plot. ' +
           'Open a file that holds at least one cell.',
-          DataSourceErrorCode.VALIDATION_ERROR,
+          'anndata-no-cells',
           sourceType
         );
       }
       const described = describeAnnDataProbes(metadata?.probes);
       if (described.nObs !== this._loader.nObs) {
-        throw new Error(
+        throw Object.assign(new Error(
           'AnnData mapping probes must describe the loader cell axis exactly'
-        );
+        ), { code: 'adapter-mapping-probes' });
       }
       this._metadata = metadata;
       this._describedObsm = described.obsm;
@@ -1240,6 +1282,7 @@ export class BaseAnnDataAdapter {
         this._metadata = null;
         this._fileMetadata = null;
         this._defaults = this._explicitDefaults;
+        this._unmetDefaults = [];
         this._slots = null;
         this._noEmbeddingDetail = null;
         this._candidates = null;
@@ -1260,7 +1303,7 @@ export class BaseAnnDataAdapter {
   /**
    * The candidate catalog, its defaults seeded by the launch defaults: the
    * neighbor graph, expression matrix, gene names and latent space a launch
-   * named, each checked against the file, become the catalog's initial
+   * named, each checked against the file (`_named`), become the catalog's initial
    * choices, which the data-mapping panel can still change.
    *
    * @param {ReturnType<typeof describeAnnDataProbes>} described
@@ -1269,95 +1312,128 @@ export class BaseAnnDataAdapter {
    * @private
    */
   _assembleCandidates(described, resolution) {
-    const launch = this._defaults;
     const chosen = {};
-    if (Object.hasOwn(launch, 'knn')) {
-      const key = launch.knn;
-      if (key !== null) {
-        const item = described.obsp.find(entry => entry.key === key);
-        if (item === undefined) {
-          throw new RangeError(
-            `defaults.knn names obsp['${key}'], which this file does not have. ` +
-            `obsp holds: ${formatKeyList(described.obsp.map(entry => entry.key))}.`
-          );
-        }
-        if (!item.usable) throw new RangeError(`defaults.knn: obsp['${key}'] ${item.reason}.`);
+    const choose = (name, value) => { if (value !== undefined) chosen[name] = value; };
+    choose('knn', this._named('knn', key => {
+      if (key === null) return key;
+      const item = described.obsp.find(entry => entry.key === key);
+      if (item === undefined) {
+        throw unmetDefault('launch-default-knn-missing',
+          `defaults.knn names obsp['${key}'], which this file does not have.`,
+          `obsp holds: ${formatKeyList(described.obsp.map(entry => entry.key))}.`
+        );
       }
-      chosen.knn = key;
-    }
-    if (Object.hasOwn(launch, 'modality')) {
+      if (!item.usable) throw unmetDefault('launch-default-knn-unusable', `defaults.knn: obsp['${key}'] ${item.reason}.`);
+      return key;
+    }));
+    choose('modality', this._named('modality', modality => {
       const names = modalityNames(described);
       if (names === null) {
-        throw new RangeError(`defaults.modality names '${launch.modality}', and this file has one feature space.`);
+        throw unmetDefault('launch-default-modality-single', `defaults.modality names '${modality}', and this file has one feature space.`);
       }
-      if (!names.includes(launch.modality)) {
-        throw new RangeError(
-          `defaults.modality names '${launch.modality}', which this file does not have. ` +
+      if (!names.includes(modality)) {
+        throw unmetDefault('launch-default-modality-missing',
+          `defaults.modality names '${modality}', which this file does not have.`,
           `Its modalities are ${formatKeyList(names)}.`
         );
       }
-      chosen.modality = launch.modality;
-    }
+      return modality;
+    }));
     // A multimodal file's expression defaults are its modality's.
     const scope = modalityScope(
       described,
       described.modalities === null ? null : (chosen.modality ?? described.defaultModality)
     ).scope;
-    if (Object.hasOwn(launch, 'expression')) {
-      const element = launch.expression;
+    choose('expression', this._named('expression', element => {
       if (element === 'X') {
-        if (scope.X === null) throw new RangeError("defaults.expression names X, which this file does not have.");
-        chosen.expression = 'X';
-      } else if (element === 'raw/X') {
+        if (scope.X === null) throw unmetDefault('launch-default-expression-missing', "defaults.expression names X, which this file does not have.");
+        return 'X';
+      }
+      if (element === 'raw/X') {
         if (scope.raw === null || scope.raw.X === null) {
-          throw new RangeError("defaults.expression names raw.X, which this file does not have.");
+          throw unmetDefault('launch-default-expression-missing', "defaults.expression names raw.X, which this file does not have.");
         }
-        chosen.expression = 'raw';
-      } else {
-        const name = element.slice('layers/'.length);
-        const layer = scope.layers.find(entry => entry.key === name);
-        if (layer === undefined) {
-          throw new RangeError(
-            `defaults.expression names layers['${name}'], which this file does not have. ` +
-            `layers holds: ${formatKeyList(scope.layers.map(entry => entry.key))}.`
-          );
-        }
-        if (!layer.usable) throw new RangeError(`defaults.expression: layers['${name}'] ${layer.reason}.`);
-        chosen.expression = `layer:${name}`;
+        return 'raw';
       }
-    }
-    if (Object.hasOwn(launch, 'latentKey')) {
-      const key = launch.latentKey;
-      if (key !== null) {
-        const item = described.obsm.find(entry => entry.key === key);
-        if (item === undefined) {
-          throw new RangeError(`defaults.latentKey '${key}' was not found in obsm.`);
-        }
-        const reason = latentCandidateReason(item);
-        if (reason !== null) throw new RangeError(`defaults.latentKey: obsm['${key}'] ${reason}.`);
+      const name = element.slice('layers/'.length);
+      const layer = scope.layers.find(entry => entry.key === name);
+      if (layer === undefined) {
+        throw unmetDefault('launch-default-expression-missing',
+          `defaults.expression names layers['${name}'], which this file does not have.`,
+          `layers holds: ${formatKeyList(scope.layers.map(entry => entry.key))}.`
+        );
       }
-      chosen.latent = key;
-    }
-    let candidates = assembleAnnDataCandidates(described, resolution, chosen);
-    if (Object.hasOwn(launch, 'geneIdColumn') && launch.geneIdColumn !== null) {
-      const column = launch.geneIdColumn;
+      if (!layer.usable) throw unmetDefault('launch-default-expression-unusable', `defaults.expression: layers['${name}'] ${layer.reason}.`);
+      return `layer:${name}`;
+    }));
+    choose('latent', this._named('latentKey', key => {
+      if (key === null) return key;
+      const item = described.obsm.find(entry => entry.key === key);
+      if (item === undefined) {
+        throw unmetDefault('launch-default-latent-missing', `defaults.latentKey '${key}' was not found in obsm.`);
+      }
+      const reason = latentCandidateReason(item);
+      if (reason !== null) throw unmetDefault('launch-default-latent-unusable', `defaults.latentKey: obsm['${key}'] ${reason}.`);
+      return key;
+    }));
+    const candidates = assembleAnnDataCandidates(described, resolution, chosen);
+    const column = this._named('geneIdColumn', column => {
+      if (column === null) return column;
       const axisRoute = expressionAxisRoute(candidates, candidates.defaults.expression, candidates.defaults.modality ?? null);
       if (axisRoute === null) {
-        throw new RangeError(`defaults.geneIdColumn '${column}' names genes, and this file has no expression matrix.`);
+        throw unmetDefault('launch-default-gene-id-no-matrix', `defaults.geneIdColumn '${column}' names genes, and this file has no expression matrix.`);
       }
       const columns = axisVarColumns(candidates, axisRoute);
       const entry = columns.find(item => item.key === column);
       const axis = geneSlotOfMatrix(matrixRef(candidates.defaults.expression));
       if (entry === undefined) {
-        throw new RangeError(
-          `defaults.geneIdColumn '${column}' not found in ${axis}. ` +
+        throw unmetDefault('launch-default-gene-id-missing',
+          `defaults.geneIdColumn '${column}' not found in ${axis}.`,
           `Available columns: ${formatKeyList(columns.map(item => item.key))}.`
         );
       }
-      if (!entry.usable) throw new RangeError(`defaults.geneIdColumn '${column}': ${entry.reason}.`);
-      candidates = assembleAnnDataCandidates(described, resolution, { ...chosen, geneNames: `column:${column}` });
+      if (!entry.usable) throw unmetDefault('launch-default-gene-id-unusable', `defaults.geneIdColumn '${column}': ${entry.reason}.`);
+      return column;
+    }) ?? null;
+    return column === null ? candidates : assembleAnnDataCandidates(described, resolution, { ...chosen, geneNames: `column:${column}` });
+  }
+
+  /**
+   * What `resolve` makes of the default `name`, checked against the file;
+   * undefined where none is given. A default the caller of this opening named
+   * that the file cannot honour refuses the opening. One the file states
+   * about itself (`uns['cellucid']['defaults']`) went stale when another
+   * program renamed, dropped or changed what it names: the automatic choice
+   * stands in for it, and the dataset's notes say so (`unmetDefaults`).
+   *
+   * @template T
+   * @param {string} name - One of `LAUNCH_DEFAULT_KEYS`
+   * @param {(value: any) => T} resolve - Throws an `unmetDefault` where the file cannot honour the value
+   * @returns {T|undefined}
+   * @private
+   */
+  _named(name, resolve) {
+    if (!Object.hasOwn(this._defaults, name)) return undefined;
+    try {
+      return resolve(this._defaults[name]);
+    } catch (error) {
+      if (Object.hasOwn(this._explicitDefaults, name) || error?.what === undefined) throw error;
+      const { [name]: _stale, ...others } = this._defaults;
+      this._defaults = Object.freeze(others);
+      this._unmetDefaults.push(
+        `The file names what it opens with, and one of these names no longer fits it: the automatic choice is used instead. ${error.what}`
+      );
+      return undefined;
     }
-    return candidates;
+  }
+
+  /**
+   * The defaults the file states about itself that it no longer holds, a
+   * sentence each (`_named`). Available once `initialize()` has resolved.
+   * @returns {string[]}
+   */
+  unmetDefaults() {
+    return [...this._unmetDefaults];
   }
 
   /**
@@ -1372,32 +1448,30 @@ export class BaseAnnDataAdapter {
    * @private
    */
   _requestedEmbeddingSlots(entries) {
-    const named = DIMENSION_SLOTS.filter(slot => Object.hasOwn(this._defaults, `embedding${slot}`));
-    if (named.length === 0) return null;
     const requested = {};
-    for (const slot of named) {
+    for (const slot of DIMENSION_SLOTS) {
       const name = `embedding${slot}`;
-      const { key, columns } = this._defaults[name];
-      const entry = entries.find(item => item.key === key);
-      if (entry === undefined) {
-        throw new RangeError(
-          `defaults.${name} names obsm['${key}'], which this file does not have. ` +
-          `obsm holds: ${formatKeyList(entries.map(item => item.key))}.`
-        );
-      }
-      if (!entry.usable || entry.width === null) {
-        throw new RangeError(`defaults.${name}: obsm['${key}'] ${entry.reason ?? 'is not a dense array'}.`);
-      }
-      const dimension = slotDimension(slot);
-      let resolved;
-      try {
-        resolved = validateEmbeddingColumns(columns ?? defaultColumns(dimension), { dimension, width: entry.width });
-      } catch (error) {
-        throw new RangeError(`defaults.${name} obsm['${key}']: ${error.message}`, { cause: error });
-      }
-      requested[slot] = { key, columns: resolved };
+      const ref = this._named(name, ({ key, columns }) => {
+        const entry = entries.find(item => item.key === key);
+        if (entry === undefined) {
+          throw unmetDefault('launch-default-embedding-missing',
+            `defaults.${name} names obsm['${key}'], which this file does not have.`,
+            `obsm holds: ${formatKeyList(entries.map(item => item.key))}.`
+          );
+        }
+        if (!entry.usable || entry.width === null) {
+          throw unmetDefault('launch-default-embedding-unusable', `defaults.${name}: obsm['${key}'] ${entry.reason ?? 'is not a dense array'}.`);
+        }
+        const dimension = slotDimension(slot);
+        try {
+          return { key, columns: validateEmbeddingColumns(columns ?? defaultColumns(dimension), { dimension, width: entry.width }) };
+        } catch (error) {
+          throw unmetDefault('launch-default-embedding-unusable', `defaults.${name} obsm['${key}']: ${error.message}`, null, { cause: error });
+        }
+      });
+      if (ref !== undefined) requested[slot] = ref;
     }
-    return requested;
+    return Object.keys(requested).length === 0 ? null : requested;
   }
 
   /**
@@ -1414,11 +1488,7 @@ export class BaseAnnDataAdapter {
       }
       const ref = slots[slot];
       if (ref === null) continue;
-      const entry = entries.find(item => item.key === ref.key);
-      if (!entry.usable || entry.width === null) throw new Error(`Embedding '${ref.key}' ${entry.reason}.`);
-      if (entry.width !== slotDimension(slot)) {
-        throw new Error(`Embedding '${ref.key}' must have exactly ${formatCountOf(slotDimension(slot), 'column')}; got ${entry.width}.`);
-      }
+      requireSlotEntry(entries.find(item => item.key === ref.key), slot);
     }
     return slots;
   }
@@ -1449,7 +1519,11 @@ export class BaseAnnDataAdapter {
     // rule, and every slot neither fills is guessed (each width alike).
     const requested = this._requestedEmbeddingSlots(entries);
     const modality = described.defaultModality ?? null;
-    const resolution = await resolveEmbeddingSlotsAsync(entries, loadCheck, {
+    // The latent space a launch names, or the file, is not guessed to be an embedding. One the file does not hold rules
+    // out nothing, and is refused, or passed over, with the other defaults (`_assembleCandidates`).
+    const latentKey = this._defaults.latentKey ?? null;
+    const resolution = await resolveEmbeddingSlots(entries, loadCheck, {
+      latentKey,
       modality,
       filled: requested === null ? null : this._withDefaultRuleSlots(entries, requested, modality),
     });
@@ -1461,7 +1535,7 @@ export class BaseAnnDataAdapter {
       key: item.key,
       storage: item.storage,
       shape: item.shape,
-      defect: obsmEntryDefect(item, { latentKey: null, rejected, vectorKeys }),
+      defect: obsmEntryDefect(item, { latentKey, rejected, vectorKeys }),
     }));
     return { ...resolution, detail: noEmbeddingDetail({ descriptions }) };
   }
@@ -1477,7 +1551,7 @@ export class BaseAnnDataAdapter {
    * @returns {{hint: string|null, detail: string|null}}
    */
   noEmbeddingNotes() {
-    if (this._slots === null) throw new Error('No dataset is open.');
+    if (this._slots === null) throw Object.assign(new Error('No dataset is open.'), { code: 'adapter-no-dataset' });
     if (hasEmbedding(this._slots)) return Object.freeze({ hint: null, detail: null });
     return Object.freeze({ hint: this._loader.embeddingHint ?? null, detail: this._noEmbeddingDetail });
   }
@@ -1504,7 +1578,7 @@ export class BaseAnnDataAdapter {
     for (const binding of bindings) {
       const resolved = resolveVectorBinding(this._candidates, binding);
       if (!resolved.ok) {
-        throw new Error(`Vector field obsm['${binding.key}'] cannot be drawn: ${resolved.reason}`);
+        throw Object.assign(new Error(`Vector field obsm['${binding.key}'] cannot be drawn: ${resolved.reason}`), { code: 'vector-field-unusable' });
       }
       const fieldId = resolved.fieldId;
       const embeddingId = this._embeddingIdOf(binding.embedding);
@@ -1519,18 +1593,18 @@ export class BaseAnnDataAdapter {
     for (const fieldId of [...byField.keys()].sort(compareCodePoints)) {
       this._vectorBindings.set(fieldId, byField.get(fieldId));
     }
-    if (Object.hasOwn(this._defaults, 'vectorFieldDefault') && this._defaults.vectorFieldDefault !== null) {
-      const fieldId = this._defaults.vectorFieldDefault;
+    this._named('vectorFieldDefault', fieldId => {
+      if (fieldId === null) return;
       if (this._vectorBindings.size === 0) {
-        throw new RangeError('defaults.vectorFieldDefault was provided but no vector fields exist.');
+        throw unmetDefault('launch-default-vector-field-none', 'defaults.vectorFieldDefault was provided but no vector fields exist.');
       }
       if (!this._vectorBindings.has(fieldId)) {
-        throw new RangeError(
-          `defaults.vectorFieldDefault '${fieldId}' does not match an available field: ` +
-          `${formatKeyList([...this._vectorBindings.keys()])}.`
+        throw unmetDefault('launch-default-vector-field-missing',
+          `defaults.vectorFieldDefault '${fieldId}' is no vector field of this file.`,
+          `Its vector fields: ${formatKeyList([...this._vectorBindings.keys()])}.`
         );
       }
-    }
+    });
   }
 
   /**
@@ -1544,7 +1618,7 @@ export class BaseAnnDataAdapter {
   _embeddingIdOf(ref) {
     const item = this._describedObsm?.find(entry => entry.key === ref.key);
     if (item === undefined) {
-      throw new RangeError(`obsm['${ref.key}'] does not exist in this file`);
+      throw Object.assign(new RangeError(`obsm['${ref.key}'] does not exist in this file`), { code: 'obsm-missing' });
     }
     return canonicalEmbeddingId(ref.key, ref.columns, { width: obsmWidth(item) });
   }
@@ -1557,7 +1631,7 @@ export class BaseAnnDataAdapter {
    */
   getMappingCandidates() {
     if (this._candidates === null) {
-      throw new Error('AnnData data-mapping candidates are not initialized');
+      throw Object.assign(new Error('AnnData data-mapping candidates are not initialized'), { code: 'adapter-candidates-uninitialized' });
     }
     return this._candidates;
   }
@@ -1578,7 +1652,7 @@ export class BaseAnnDataAdapter {
    */
   completeMappingCandidates() {
     if (this._candidates === null) {
-      return Promise.reject(new Error('AnnData data-mapping candidates are not initialized'));
+      return Promise.reject(Object.assign(new Error('AnnData data-mapping candidates are not initialized'), { code: 'adapter-candidates-uninitialized' }));
     }
     if (this._candidatesCompleted === null) {
       const generation = this._captureLifecycleGeneration();
@@ -1635,13 +1709,14 @@ export class BaseAnnDataAdapter {
    * The obsm column fields of a listing (the reader's `obsmFields`), in its
    * order, described from metadata alone: the column of an array (or of a
    * sparse matrix) is continuous, as the reader offers only numbers of
-   * those; a data frame's column is described as an obs column of its kind
-   * is. A field `kept` holds (by key) is kept as it is, with what was
-   * loaded of it. Nothing is read, and a column of an array asks the
-   * reader nothing: an `obsm` of thousands of columns lists in one pass.
+   * those (`at`, its place there); a data frame's column is described as an
+   * obs column of its kind is. A field `kept` holds (by key) is kept as it
+   * is, with what was loaded of it. Nothing is read, and a column of an
+   * array asks the reader nothing: an `obsm` of thousands of columns lists
+   * in one pass.
    * @private
    *
-   * @param {{fields: ReadonlyArray<{key: string, obsm: string, column: number|string}>}} listing
+   * @param {{fields: ReadonlyArray<{key: string, obsm: string, column: number|string, at: number|null}>}} listing
    * @param {ReadonlyMap<string, Object>} kept
    * @param {number} generation
    * @returns {Promise<Object[]>}
@@ -1649,11 +1724,11 @@ export class BaseAnnDataAdapter {
   async _describeObsmColumnFields(listing, kept, generation) {
     const described = new Array(listing.fields.length);
     const frames = [];
-    listing.fields.forEach(({ key, obsm: element, column }, at) => {
+    listing.fields.forEach(({ key, obsm: element, column, at }, index) => {
       const obsm = { key: element, column };
-      if (kept.has(key)) described[at] = kept.get(key);
-      else if (typeof column === 'number') described[at] = { key, kind: 'continuous', min: null, max: null, obsm };
-      else frames.push(this._describeObsField(key, generation, obsm).then(field => { described[at] = field; }));
+      if (kept.has(key)) described[index] = kept.get(key);
+      else if (at !== null) described[index] = { key, kind: 'continuous', min: null, max: null, obsm };
+      else frames.push(this._describeObsField(key, generation, obsm).then(field => { described[index] = field; }));
     });
     await Promise.all(frames);
     return described;
@@ -1691,7 +1766,7 @@ export class BaseAnnDataAdapter {
       // the color its label names.
       return { key, obsm, kind: 'category', categories: null, categorySlots: null, palette: null, _needsCodeComputation: true };
     }
-    throw new Error(`Observation field '${key}' has unsupported dtype '${fieldInfo.dtype}'`);
+    throw Object.assign(new Error(`Observation field '${key}' has unsupported dtype '${fieldInfo.dtype}'`), { code: 'obs-field-dtype' });
   }
 
   /**
@@ -1744,7 +1819,7 @@ export class BaseAnnDataAdapter {
    * each column Cellucid wrote into it (`_writtenObsKeys`) and each computed
    * column mounted since (`_mountedObsKeys`): a launch chooses among the
    * file's columns, never hides the person's work. A named column the file
-   * lacks refuses the opening (`_requireNamedObsKeys`); one an in-place save
+   * lacks is met at the opening (`_requireNamedObsKeys`); one an in-place save
    * removed since is no longer shown.
    *
    * @returns {string[]}
@@ -1761,20 +1836,22 @@ export class BaseAnnDataAdapter {
   }
 
   /**
-   * Refuse an opening whose launch names an obs column the file does not
-   * have (`defaults.obsKeys`), naming the columns it has. @private
+   * Hold the obs columns named (`defaults.obsKeys`) to those the file has
+   * (`_named`): the file's own list, once a column it names is gone, chooses
+   * nothing, so the column's new name is among those shown. @private
    */
   _requireNamedObsKeys() {
-    if (!Object.hasOwn(this._defaults, 'obsKeys')) return;
-    const available = this._loader.obsKeys;
-    const held = new Set(available);
-    const missing = this._defaults.obsKeys.filter(key => !held.has(key));
-    if (missing.length > 0) {
-      throw new RangeError(
-        `defaults.obsKeys contain columns not in obs: ${formatKeyList(missing)}. ` +
-        `Available columns: ${formatKeyList(available)}.`
-      );
-    }
+    this._named('obsKeys', keys => {
+      const available = this._loader.obsKeys;
+      const held = new Set(available);
+      const missing = keys.filter(key => !held.has(key));
+      if (missing.length > 0) {
+        throw unmetDefault('launch-default-obs-keys-missing',
+          `defaults.obsKeys contain columns not in obs: ${formatKeyList(missing)}.`,
+          `Available columns: ${formatKeyList(available)}.`
+        );
+      }
+    });
   }
 
   /**
@@ -1790,16 +1867,6 @@ export class BaseAnnDataAdapter {
     return this._loader.writtenObsKeys({ signal });
   }
 
-  /**
-   * Adopt the categories a text or boolean column was coded under in the
-   * reader worker (`codeDiscoveredColumn`): the first ones, or more of them
-   * (every earlier one kept, in label order), each with the color its label
-   * names (`categoryNameSlots`: a label shown keeps its color). @private
-   *
-   * @param {Object} meta - The field's metadata
-   * @param {ReadonlyArray<string|boolean>} categories
-   * @param {string} key
-   */
   /**
    * Make the continuous field `meta` a text column: an integer column whose
    * first load found identifiers past 2^53 (`readExactIntegers`), coded from
@@ -1827,6 +1894,16 @@ export class BaseAnnDataAdapter {
     }
   }
 
+  /**
+   * Adopt the categories a text or boolean column was coded under in the
+   * reader worker (`codeDiscoveredColumn`): the first ones, or more of them
+   * (every earlier one kept, in label order), each with the color its label
+   * names (`categoryNameSlots`: a label shown keeps its color). @private
+   *
+   * @param {Object} meta - The field's metadata
+   * @param {ReadonlyArray<string|boolean>} categories
+   * @param {string} key
+   */
   _adoptDiscoveredCategories(meta, categories, key) {
     validateCellucidCategories(categories, key);
     const known = meta.categories;
@@ -1836,7 +1913,7 @@ export class BaseAnnDataAdapter {
       const kept = new Set(categories);
       known.forEach((label, i) => {
         if (!kept.has(label)) {
-          throw new Error(`Observation field '${key}' was coded without its category ${JSON.stringify(label)}`);
+          throw Object.assign(new Error(`Observation field '${key}' was coded without its category ${JSON.stringify(label)}`), { code: 'categorical-code-without-category' });
         }
         previous.set(label, meta.categorySlots[i]);
       });
@@ -1864,7 +1941,7 @@ export class BaseAnnDataAdapter {
     validateCellucidCategories(categories, key);
     if (!(present?.stored instanceof Uint32Array) || present.stored.length !== categories.length ||
         !Number.isSafeInteger(present.count) || present.count < categories.length) {
-      throw new Error(`Categorical observation field '${key}' arrived without the stored place of each of its categories`);
+      throw Object.assign(new Error(`Categorical observation field '${key}' arrived without the stored place of each of its categories`), { code: 'categorical-stored-places' });
     }
     meta._presentCategories = true;
     meta._dictionaryOnLoad = false;
@@ -1874,7 +1951,7 @@ export class BaseAnnDataAdapter {
     if (!same && Array.isArray(known)) {
       const kept = new Set(categories);
       for (const label of known) {
-        if (!kept.has(label)) throw new Error(`Observation field '${key}' was coded without its category ${JSON.stringify(label)}`);
+        if (!kept.has(label)) throw Object.assign(new Error(`Observation field '${key}' was coded without its category ${JSON.stringify(label)}`), { code: 'categorical-code-without-category' });
       }
     }
     if (!same) meta.categories = Object.freeze([...categories]);
@@ -1914,7 +1991,7 @@ export class BaseAnnDataAdapter {
     }
     const length = Number(values.length);
     if (!Number.isSafeInteger(length) || length < 0) {
-      throw new Error('Observation field has an invalid retained length');
+      throw Object.assign(new Error('Observation field has an invalid retained length'), { code: 'obs-field-retained-length' });
     }
     return BigInt(length) * JS_ARRAY_ELEMENT_BYTES;
   }
@@ -1982,7 +2059,7 @@ export class BaseAnnDataAdapter {
 
     const meta = this._obsFieldsMetadata.find(f => f.key === key);
     if (!meta) {
-      throw new Error(`Obs field '${key}' not found`);
+      throw Object.assign(new Error(`Obs field '${key}' not found`), { code: 'obs-field-not-found' });
     }
 
     // A stored category dictionary is read with the field's first load, with
@@ -2027,6 +2104,10 @@ export class BaseAnnDataAdapter {
     });
     try {
       this._assertLifecycleGeneration(generation);
+      // The read had the column's result made, and the mount of what was made described the column anew
+      // (`applyMount`): other code may give other categories. It is read by what it is now; the loader holds the
+      // values until this read lets them go.
+      if (this._obsFieldsMetadata.find(described => described.key === key) !== meta) return await this._getOrLoadFieldData(key, signal);
       // An integer column listed as numbers whose values are identifiers
       // past 2^53 (`readExactIntegers`) arrives as text: it is a text column
       // from now on.
@@ -2067,10 +2148,10 @@ export class BaseAnnDataAdapter {
         let codes, categories;
         if (field.dtype !== 'categorical' || !field.codes || (field.discovered === true) !== (meta._needsCodeComputation === true) ||
             (field.present !== undefined) !== (meta._presentCategories === true)) {
-          throw new Error(
+          throw Object.assign(new Error(
             `Categorical observation field '${key}' no longer matches its ` +
             'adopted categorical storage'
-          );
+          ), { code: 'categorical-storage-mismatch' });
         }
         if (meta._presentCategories === true) {
           // Coded by the categories its open cells hold, in stored order:
@@ -2080,9 +2161,9 @@ export class BaseAnnDataAdapter {
           categories = meta.categories;
           const { TypedArrayClass } = getCellucidCategoryStorage(categories, key);
           if (!(codes instanceof TypedArrayClass) || codes.length !== this._loader.nObs) {
-            throw new Error(
+            throw Object.assign(new Error(
               `Categorical observation field '${key}' must arrive as narrowed codes, one per cell`
-            );
+            ), { code: 'categorical-narrowed-codes' });
           }
         } else if (!meta._needsCodeComputation) {
           validateCellucidCategories(field.categories, key);
@@ -2092,19 +2173,19 @@ export class BaseAnnDataAdapter {
               (category, index) => category !== meta.categories[index]
             )
           ) {
-            throw new Error(
+            throw Object.assign(new Error(
               `Categorical observation field '${key}' changed its category ` +
               'dictionary after metadata adoption'
-            );
+            ), { code: 'categorical-dictionary-changed' });
           }
           // Narrowed by the reader worker (`narrowCategoricalCodes`).
           codes = field.codes;
           categories = meta.categories;
           const { TypedArrayClass } = getCellucidCategoryStorage(categories, key);
           if (!(codes instanceof TypedArrayClass) || codes.length !== this._loader.nObs) {
-            throw new Error(
+            throw Object.assign(new Error(
               `Categorical observation field '${key}' must arrive as narrowed codes, one per cell`
-            );
+            ), { code: 'categorical-narrowed-codes' });
           }
         } else {
           // A text or boolean column, coded in the reader worker under the
@@ -2115,9 +2196,9 @@ export class BaseAnnDataAdapter {
           categories = meta.categories;
           const { TypedArrayClass } = getCellucidCategoryStorage(categories, key);
           if (!(codes instanceof TypedArrayClass) || codes.length !== this._loader.nObs) {
-            throw new Error(
+            throw Object.assign(new Error(
               `Categorical observation field '${key}' must arrive as narrowed codes, one per cell`
-            );
+            ), { code: 'categorical-narrowed-codes' });
           }
         }
 
@@ -2159,9 +2240,9 @@ export class BaseAnnDataAdapter {
       !this._directIdentityFinalized ||
       this._connectivitySummary === undefined
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Direct AnnData connectivity metadata is not finalized'
-      );
+      ), { code: 'connectivity-not-finalized' });
     }
     return this._connectivitySummary;
   }
@@ -2197,9 +2278,9 @@ export class BaseAnnDataAdapter {
   }) {
     const generation = this._captureLifecycleGeneration();
     if (this._directIdentityFinalized) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Direct AnnData identity is already finalized for this adapter'
-      );
+      ), { code: 'identity-finalized-twice' });
     }
     if (
       typeof id !== 'string' ||
@@ -2212,7 +2293,7 @@ export class BaseAnnDataAdapter {
       typeof source !== 'object' ||
       Array.isArray(source)
     ) {
-      throw new TypeError(
+      throw new ContractError('identity-descriptor-incomplete',
         'Direct AnnData identity descriptor is incomplete'
       );
     }
@@ -2232,7 +2313,7 @@ export class BaseAnnDataAdapter {
         : null;
 
     if (this._slots === null) {
-      throw new Error('Direct AnnData embeddings are not resolved');
+      throw Object.assign(new Error('Direct AnnData embeddings are not resolved'), { code: 'embeddings-unresolved' });
     }
     const resolved = [];
     for (const slot of DIMENSION_SLOTS) {
@@ -2328,8 +2409,8 @@ export class BaseAnnDataAdapter {
    * catalog read at `cols`.
    *
    * The reader worker checked and normalized them (`embedding-payload.js`);
-   * `transform` is their display transform (the identity for normalized
-   * coordinates) and `bounds` their per-axis bounds, so the page neither
+   * `transform` is their display transform (of normalized coordinates, the
+   * center and scale they were normalized by) and `bounds` their per-axis bounds, so the page neither
    * normalizes nor scans them again. A cell the embedding does not place
    * (a NaN or infinite row) has NaN coordinates; `unplacedCount` counts
    * those cells and `unplacedNames` names the first of them.
@@ -2349,13 +2430,13 @@ export class BaseAnnDataAdapter {
     const route = parseMappingEmbeddingPath(path);
     const item = route === null ? undefined : this._candidates?.obsm[route.obsmIndex];
     if (item === undefined) {
-      throw new RangeError(`This dataset has no embedding '${path}'.`);
+      throw Object.assign(new RangeError(`This dataset has no embedding '${path}'.`), { code: 'embedding-missing' });
     }
     const ref = { key: item.key, columns: route.columns };
     if (ref.columns.length !== dimension) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `Embedding payload '${path}' holds ${ref.columns.length}D coordinates, not ${dimension}D.`
-      );
+      ), { code: 'embedding-dimension' });
     }
     const embedding = await this.getEmbeddingForRef(ref, { signal });
     const { embeddingId } = this._resolveEmbeddingRef(ref);
@@ -2369,6 +2450,143 @@ export class BaseAnnDataAdapter {
     return { positions: copyLargeArray(embedding), transform, bounds, unplacedCount, unplacedNames };
   }
 
+  /** What the person set of this dataset's tissues (`tissue.js` `TissueSettings`). */
+  get tissueSettings() {
+    return this._tissueSettings;
+  }
+
+  /**
+   * How the columns of an `obsm` array are shown as a tissue (`tissue.js`
+   * `tissueOf`), or null when they are not one.
+   *
+   * @param {{key: string, columns: ReadonlyArray<number>}} ref
+   * @returns {{y: 'down'|'up', micrometers: number|null}|null}
+   */
+  tissueOf({ key, columns }) {
+    const width = this.tissueArrayWidth(key);
+    return width === null ? null : tissueOf({ key, width, dimension: columns.length }, this._tissueSettings.arrays, this._tissue.micrometers);
+  }
+
+  /**
+   * The number of columns of an `obsm` array of coordinates, which can be a
+   * tissue from two on; null for a key that names none.
+   *
+   * @param {string} key
+   * @returns {number|null}
+   */
+  tissueArrayWidth(key) {
+    const item = this._describedObsm?.find(entry => entry.key === key) ?? null;
+    return item === null ? null : obsmWidth(item);
+  }
+
+  /**
+   * Take these settings of the tissues in place of the ones held, and let go
+   * of the coordinates and vectors read of an array whose way up they change.
+   *
+   * @param {import('./tissue.js').TissueSettings} settings
+   * @returns {string[]} the keys of the arrays shown the other way up now
+   */
+  setTissueSettings(settings) {
+    const next = requireTissueSettings(settings);
+    const obsm = this._describedObsm ?? [];
+    const wayUp = () => obsm.map(({ key }) => this._isTurned({ key, columns: [0, 1] }));
+    const before = wayUp();
+    this._tissueSettings = next;
+    const after = wayUp();
+    const turned = obsm.filter((_, index) => before[index] !== after[index]).map(({ key }) => key);
+    this._dropCoordinatesOf(new Set(turned));
+    return turned;
+  }
+
+  /** Whether there is anything `readTissue` would still read for `obsm[key]`. */
+  tissueKnown(key) {
+    return this._tissueRead !== null && (sectionsOf(key) === null || this._laidSections.has(key));
+  }
+
+  /**
+   * Read what the file says of its tissue: how long a unit is, which
+   * `tissueOf` answers with from then on, and which images its sections have;
+   * and, of an array that lays sections side by side, where each is. A few
+   * small values and no pixel, read once and only for a tissue that is shown,
+   * so no opening waits for them.
+   *
+   * @param {string} key - of the `obsm` array shown
+   * @returns {Promise<void>}
+   */
+  async readTissue(key) {
+    this._tissueRead ??= this._loader.readTissue().then(
+      tissue => { this._tissue = tissue; },
+      error => {
+        this._tissueRead = null;
+        throw error;
+      }
+    );
+    await this._tissueRead;
+    if (sectionsOf(key) === null || this._laidSections.has(key)) return;
+    // An array replaced meanwhile has other sections: its own reading is asked for anew.
+    const generation = this._laidGeneration;
+    const record = await this._loader.readUns([key]);
+    if (generation === this._laidGeneration) this._laidSections.set(key, laidSectionsOf(record));
+  }
+
+  /** How many units of `obsm[key]` a spot is wide, where the file says it (`tissue.js` `spotWidth`), else null. @param {string} key @returns {number|null} */
+  tissueSpotOf(key) {
+    return isInImageUnits(key) ? this._tissue.spot : null;
+  }
+
+  /**
+   * What is known of the images under the cells of `obsm[key]`: `stored`,
+   * how many sections of the file have one that can lie there, and `under`,
+   * those that do (`tissue.js` `imagesUnder`), each with its stored sizes,
+   * from the coarsest, where its first pixel's corner lies, and how many units of the tissue one down the image is.
+   *
+   * @param {string} key
+   * @returns {{stored: number, under: Array<{levels: ReadonlyArray<import('./tissue.js').ReadableImage>, corner: [number, number], stretch: number}>}}
+   */
+  tissueImagesOf(key) {
+    const { sections } = this._tissue;
+    return {
+      stored: sectionsWithImages(key, sections).length,
+      under: imagesUnder(key, sections, this._laidSections.get(key) ?? null).map(({ section, corner }) => ({ levels: this._levelsOf(section), corner, stretch: section.stretch })),
+    };
+  }
+
+  /** The sizes a section's image is drawn from (`imageLevels`): the same objects every time, by which the viewer keeps what it read. @private */
+  _levelsOf(section) {
+    let levels = this._imageLevels.get(section);
+    if (levels === undefined) {
+      const { name, modality, images } = section;
+      levels = Object.freeze(imageLevels(images).map(image => Object.freeze({
+        ...image,
+        read: (window, options) => this._loader.readTissueImage({ section: name, modality, name: image.name, reduce: image.reduce }, window, options),
+      })));
+      this._imageLevels.set(section, levels);
+    }
+    return levels;
+  }
+
+  /** Whether an embedding is shown half a turn about x (`display-transform.js`): a tissue whose y grows downwards. @private */
+  _isTurned(ref) {
+    return this.tissueOf(ref)?.y === 'down';
+  }
+
+  /** What was read is of this dataset, and of the way up its array is shown now. @private */
+  _assertFrame(ref, turned, generation) {
+    this._assertLifecycleGeneration(generation);
+    if (this._isTurned(ref) !== turned) throw cancelled('superseded', `obsm['${ref.key}'] was turned while it was read.`);
+  }
+
+  /** Let go of the coordinates read of these arrays, and of every vector field (one may be bound to them). @private */
+  _dropCoordinatesOf(keys) {
+    if (keys.size === 0) return;
+    this._laidGeneration += 1;
+    for (const key of keys) this._laidSections.delete(key);
+    for (const [cacheKey, entry] of [...this._coordinateCacheLru]) {
+      const named = entry.kind === 'embedding' ? [...keys].some(key => entry.embeddingId === key || entry.embeddingId.startsWith(`${key}[`)) : true;
+      if (named && !this._isCoordinateCacheKeyPinned(cacheKey)) this._deleteCoordinateCacheEntry(cacheKey);
+    }
+  }
+
   /**
    * The checked columns and canonical embedding id of one `obsm` reference.
    *
@@ -2378,12 +2596,12 @@ export class BaseAnnDataAdapter {
    */
   _resolveEmbeddingRef(ref) {
     if (this._describedObsm === null) {
-      throw new Error('AnnData obsm entries are not described yet');
+      throw Object.assign(new Error('AnnData obsm entries are not described yet'), { code: 'obsm-undescribed' });
     }
     const dimension = ref.columns.length;
     const resolved = resolveCandidateRef({ obsm: this._describedObsm }, ref, dimension);
     if (!resolved.ok) {
-      throw new RangeError(`Cannot plot this embedding: ${resolved.reason}.`);
+      throw Object.assign(new RangeError(`Cannot plot this embedding: ${resolved.reason}.`), { code: 'embedding-unplottable' });
     }
     const columns = resolved.columns;
     return {
@@ -2410,6 +2628,7 @@ export class BaseAnnDataAdapter {
     const generation = this._captureLifecycleGeneration();
     const { columns, dimension, embeddingId } = this._resolveEmbeddingRef(ref);
     const coordinateCacheKey = this._embeddingCoordinateCacheKey(embeddingId);
+    const turned = this._isTurned(ref);
     const releasePin = this._pinCoordinateCacheKey(coordinateCacheKey);
 
     try {
@@ -2423,7 +2642,7 @@ export class BaseAnnDataAdapter {
 
       return await this._coalesceInFlight(
         this._embeddingInFlight,
-        embeddingId,
+        JSON.stringify([embeddingId, turned]),
         generation,
         async workSignal => {
           if (this._embeddingCache.has(embeddingId)) {
@@ -2436,16 +2655,16 @@ export class BaseAnnDataAdapter {
             ref.key,
             columns,
             this._defaults.normalizeEmbeddings !== false,
-            { signal: workSignal }
+            { signal: workSignal, turned }
           );
-          this._assertLifecycleGeneration(generation);
+          this._assertFrame(ref, turned, generation);
           const label = `Embedding '${embeddingId}'`;
           const { positions } = payload;
           if (!(positions instanceof Float32Array) || positions.length !== this._loader.nObs * dimension) {
-            throw new Error(`${label} read did not return one row per cell`);
+            throw Object.assign(new Error(`${label} read did not return one row per cell`), { code: 'read-one-per-cell' });
           }
           this._embeddingInfo.set(embeddingId, {
-            transform: Object.freeze({ center: Object.freeze([...payload.transform.center]), scale: payload.transform.scale }),
+            transform: displayTransform(payload.transform.center, payload.transform.scale, payload.transform.turned === true),
             bounds: payload.bounds === null
               ? null
               : Object.freeze({ min: Object.freeze([...payload.bounds.min]), max: Object.freeze([...payload.bounds.max]) }),
@@ -2494,26 +2713,27 @@ export class BaseAnnDataAdapter {
     const vectorItem = route === null ? undefined : this._candidates?.obsm[route.vectorIndex];
     const embeddingItem = route === null ? undefined : this._candidates?.obsm[route.embeddingIndex];
     if (vectorItem === undefined || embeddingItem === undefined) {
-      throw new RangeError(`This dataset has no vector route '${path}'.`);
+      throw Object.assign(new RangeError(`This dataset has no vector route '${path}'.`), { code: 'vector-route-missing' });
     }
     const embeddingRef = { key: embeddingItem.key, columns: route.embeddingColumns };
     const resolved = resolveVectorBinding(this._candidates, { key: vectorItem.key, embedding: embeddingRef });
     if (!resolved.ok) {
-      throw new RangeError(`Cannot draw this vector field: ${resolved.reason}.`);
+      throw Object.assign(new RangeError(`Cannot draw this vector field: ${resolved.reason}.`), { code: 'vector-field-unusable' });
     }
     if (resolved.path !== path) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `obsm['${vectorItem.key}'] cannot be bound to obsm['${embeddingItem.key}'] at these columns.`
-      );
+      ), { code: 'vector-field-binding' });
     }
     if (resolved.dimension !== dimension) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `Vector payload '${path}' holds ${resolved.dimension}D vectors, not ${dimension}D.`
-      );
+      ), { code: 'vector-field-dimension' });
     }
     const embeddingColumns = this._resolveEmbeddingRef(embeddingRef).columns;
     const embeddingId = resolved.layoutKey;
     const coordinateCacheKey = this._vectorCoordinateCacheKey(path);
+    const turned = this._isTurned(embeddingRef);
     const releasePin = this._pinCoordinateCacheKey(coordinateCacheKey);
     const cachedPayload = () => {
       const vectors = this._vectorFieldCache.get(path);
@@ -2531,7 +2751,7 @@ export class BaseAnnDataAdapter {
 
       return await this._coalesceInFlight(
         this._vectorFieldInFlight,
-        path,
+        JSON.stringify([path, turned]),
         generation,
         async workSignal => {
           if (this._vectorFieldCache.has(path)) {
@@ -2543,12 +2763,12 @@ export class BaseAnnDataAdapter {
             route.vectorColumns,
             { key: embeddingItem.key, columns: embeddingColumns },
             this._defaults.normalizeEmbeddings !== false,
-            { signal: workSignal }
+            { signal: workSignal, turned }
           );
-          this._assertLifecycleGeneration(generation);
+          this._assertFrame(embeddingRef, turned, generation);
           const { vectors, maxMagnitude, unplacedCount, unplacedNames } = payload;
           if (!(vectors instanceof Float32Array) || vectors.length !== this._loader.nObs * dimension) {
-            throw new Error(`Vector field '${vectorItem.key}' read did not return one vector per cell`);
+            throw Object.assign(new Error(`Vector field '${vectorItem.key}' read did not return one vector per cell`), { code: 'read-one-per-cell' });
           }
           this._retainCoordinateCacheEntry({
             cacheKey: coordinateCacheKey,
@@ -2567,6 +2787,25 @@ export class BaseAnnDataAdapter {
     } finally {
       releasePin();
     }
+  }
+
+  /**
+   * An obs column's stored category dictionary, its values not read: the
+   * labels of a categorical column, or only how many there are when they
+   * outnumber the open cells (read whole when the field loads). Kept by the
+   * reader client, so the field's first load reads it no second time. Null
+   * for a column that is not a stored categorical (numbers; a text, boolean
+   * or labels column, whose categories are what its open cells hold) and
+   * for one the dataset does not have.
+   *
+   * @param {string} key - the column's key in `obs`
+   * @returns {Promise<{categories: ReadonlyArray<string|boolean>}|{categoryCount: number}|null>}
+   */
+  async getObsFieldDictionary(key) {
+    const meta = this._obsFieldsMetadata.find(field => field.key === key) ?? null;
+    if (meta === null || meta.obsm != null || meta.kind !== 'category' || meta._needsCodeComputation === true) return null;
+    const info = await this._loader.getObsFieldInfo(key);
+    return info.present === true ? { categoryCount: info.categoryCount } : { categories: info.categories };
   }
 
   /**
@@ -2593,9 +2832,9 @@ export class BaseAnnDataAdapter {
       !Number.isSafeInteger(this._loader.nObs) ||
       this._loader.nObs <= 0
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         'AnnData datasets must contain at least one observation'
-      );
+      ), { code: 'dataset-no-observations' });
     }
     // The latent space the dataset opens with (a launch's `latentKey`): every
     // categorical field's outlier quantiles are computed in it, on its
@@ -2656,9 +2895,9 @@ export class BaseAnnDataAdapter {
       !Number.isSafeInteger(this._loader.nObs) ||
       this._loader.nObs <= 0
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         'AnnData datasets must contain at least one observation'
-      );
+      ), { code: 'dataset-no-observations' });
     }
     const route = this._resolveGeneRoute(path, 'list');
     const names = route === null ? null : await this._geneNames(route);
@@ -2759,11 +2998,14 @@ export class BaseAnnDataAdapter {
   /**
    * The store the dataset was opened from, as the reader opened it: its
    * input format and layout (`data/input-formats.js`), its Zarr version (2
-   * or 3; null for another container), and whether it holds the journal of
+   * or 3; null for another container), whether it is an AnnData shown with
+   * its table of proteins or hashtags as a modality
+   * (`anndata/views/feature-tables.js`), and whether it holds the journal of
    * a save into it that did not finish (`AnnDataReaderClient.interruptedSave`):
    * what tells whether a save into the folder is offered.
    *
-   * @returns {{format: string|null, layout: string|null, zarrVersion: 2|3|null, interruptedSave: boolean}}
+   * @returns {{format: string|null, layout: string|null, zarrVersion: 2|3|null, featureTables: boolean, interruptedSave: boolean, someDroplets: boolean}}
+   *   `someDroplets`: whether of a file of every droplet only some are open (`anndata/droplet-choice.js`)
    */
   openedStore() {
     const loader = this._loader;
@@ -2771,7 +3013,9 @@ export class BaseAnnDataAdapter {
       format: loader?.format ?? null,
       layout: loader?.layout ?? null,
       zarrVersion: loader?.zarrVersion ?? null,
+      featureTables: loader?.format === 'zarr' && Array.isArray(this._candidates?.modalities),
       interruptedSave: loader?.interruptedSave === true,
+      someDroplets: (loader?.droplets?.atLeast ?? null) !== null,
     };
   }
 
@@ -2939,6 +3183,31 @@ export class BaseAnnDataAdapter {
   }
 
   /**
+   * Which of `choices`, other name sources of the genes a gene list names
+   * (`index`, `column:<name>`), holds the most of `names`: what a search
+   * that finds nothing offers. Text columns alone are read, when asked; null
+   * when none of them holds any, and for a file without an expression matrix.
+   *
+   * @param {string} path - The gene list searched (`var` or a mapped `var/{axis}/{names}`)
+   * @param {ReadonlyArray<string>} choices
+   * @param {ReadonlyArray<string>} names
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<{choice: string, names: string[]}|null>}
+   */
+  async findGeneNames(path, choices, names, { signal = null } = {}) {
+    const generation = this._captureLifecycleGeneration();
+    const route = this._resolveGeneRoute(path, 'list');
+    if (route === null) return null;
+    const columns = axisVarColumns(this.getMappingCandidates(), route.axisRoute);
+    const sources = new Map(choices.map(choice => [choice === 'index' ? null : columns.find(column => `column:${column.key}` === choice), choice])
+      .filter(([column]) => column === null || (column !== undefined && column.usable && isTextVarDtype(column.dtype)))
+      .map(([column, choice]) => [column?.key ?? null, choice]));
+    const found = sources.size === 0 ? null : await this._loader.findVarNames(route.varAxis, [...sources.keys()], names, { signal });
+    this._assertLifecycleGeneration(generation);
+    return found === null ? null : { choice: sources.get(found.source), names: found.names };
+  }
+
+  /**
    * One column of numbers or true/false values of the genes as the file
    * stores it, whole, one value a gene of its axis, in the form a computed
    * column of the genes takes (`kept/computed-format.js` `ElementSpec`'s
@@ -2954,7 +3223,7 @@ export class BaseAnnDataAdapter {
    * @returns {Promise<{kind: string, values: ArrayLike<number>, mask?: Uint8Array}>}
    */
   async readVarColumn(slot, key, { modality = null } = {}) {
-    if (!isGeneColumnSlot(slot)) throw new TypeError(`A column of the genes is in var or raw.var, not '${String(slot)}'.`);
+    if (!isGeneColumnSlot(slot)) throw new ContractError('gene-column-slot', `A column of the genes is in var or raw.var, not '${String(slot)}'.`);
     const generation = this._captureLifecycleGeneration();
     const column = await this._loader.readVarColumn(varAxisRoute(modality, geneAxisOfSlot(slot)), key);
     this._assertLifecycleGeneration(generation);
@@ -2985,12 +3254,12 @@ export class BaseAnnDataAdapter {
         ? (path === 'var' ? {} : null)
         : /^var\/(0|[1-9][0-9]*)$/.exec(path);
       if (own === null) {
-        throw new RangeError(`This file has no gene route '${path}'.`);
+        throw Object.assign(new RangeError(`This file has no gene route '${path}'.`), { code: 'gene-route-missing' });
       }
       const defaults = candidates.defaults;
       if (defaults.expression === null) {
         if (kind === 'gene') {
-          throw new Error('This AnnData file has no expression matrix; gene expression is unavailable.');
+          throw Object.assign(new Error('This AnnData file has no expression matrix; gene expression is unavailable.'), { code: 'expression-matrix-missing' });
         }
         return null;
       }
@@ -2999,7 +3268,7 @@ export class BaseAnnDataAdapter {
       gene = kind === 'gene' ? Number(own[1]) : null;
     }
     if ((kind === 'gene') !== (gene !== null)) {
-      throw new RangeError(`This file has no gene route '${path}'.`);
+      throw Object.assign(new RangeError(`This file has no gene route '${path}'.`), { code: 'gene-route-missing' });
     }
     // A modality's matrices and var axes are under its own group.
     const { scope, modality, matrix } = axisScope(candidates, axisRoute);
@@ -3007,15 +3276,15 @@ export class BaseAnnDataAdapter {
     let element;
     let varAxis = modality === null ? 'X' : `mod/${modality}`;
     if (matrix === 'X') {
-      if (scope.X === null) throw new RangeError('This file has no X.');
+      if (scope.X === null) throw Object.assign(new RangeError('This file has no X.'), { code: 'expression-element-missing' });
       element = `${base}X`;
     } else if (matrix === 'raw') {
-      if (scope.raw === null) throw new RangeError('This file has no raw.');
+      if (scope.raw === null) throw Object.assign(new RangeError('This file has no raw.'), { code: 'expression-element-missing' });
       element = `${base}raw/X`;
       varAxis = modality === null ? 'raw' : `mod/${modality}/raw`;
     } else {
       const layer = scope.layers[Number(matrix.slice('layer-'.length))];
-      if (layer === undefined) throw new RangeError(`This file has no layer ${axisRoute}.`);
+      if (layer === undefined) throw Object.assign(new RangeError(`This file has no layer ${axisRoute}.`), { code: 'expression-element-missing' });
       if (!layer.usable) {
         throw new MappingLoadError(layer.key, layer.reason, `layers['${layer.key}'] ${layer.reason}.`);
       }
@@ -3024,7 +3293,7 @@ export class BaseAnnDataAdapter {
     let column = null;
     if (namesRoute !== 'index') {
       const entry = axisVarColumns(candidates, axisRoute)[Number(namesRoute.slice('column-'.length))];
-      if (entry === undefined) throw new RangeError(`This file has no var column ${namesRoute}.`);
+      if (entry === undefined) throw Object.assign(new RangeError(`This file has no var column ${namesRoute}.`), { code: 'expression-element-missing' });
       if (!entry.usable) {
         throw new MappingLoadError(entry.key, entry.reason, `var column '${entry.key}': ${entry.reason}.`);
       }
@@ -3037,10 +3306,11 @@ export class BaseAnnDataAdapter {
    * The unique gene names of one axis and name source, read once and kept:
    * the var index, or one var column whose empty values take the index name.
    * Names from a column keep the var index beside them (`ids`): what every
-   * boundary names a gene by (`geneIdentities`).
+   * boundary names a gene by (`geneIdentities`). So does an index a writer
+   * made unique, whose own names are read beside it (`readVarNames`).
    *
    * @param {{varAxis: 'X'|'raw', column: string|null}} route
-   * @returns {Promise<{names: string[], renamed: Array<[string, string]>, filledFromIndex: number, source: string|null, ids: string[]|null}>}
+   * @returns {Promise<import('./gene-names.js').AxisGeneNames & {filledFromIndex: number, source: string|null}>}
    * @private
    */
   async _geneNames(route) {
@@ -3050,22 +3320,43 @@ export class BaseAnnDataAdapter {
     const generation = this._captureLifecycleGeneration();
     const { index, values } = await this._loader.readVarNames(route.varAxis, route.column);
     this._assertLifecycleGeneration(generation);
+    const byIndex = route.column === null;
     let unique;
     try {
-      unique = makeUniqueNames(values, { index: route.column === null ? null : index });
+      unique = makeUniqueNames(byIndex ? index : values, { index: byIndex ? null : index });
     } catch (error) {
       const key = route.column ?? 'index';
       throw new MappingLoadError(key, error.message.replace(/\.\s*$/, ''), error.message);
     }
+    const given = byIndex ? values : unique.filled;
+    const renamed = unique.names.flatMap((name, gene) => (given[gene] === name ? [] : [[given[gene], name]]));
     const result = Object.freeze({
       names: unique.names,
-      renamed: unique.renamed,
+      given: renamed.length === 0 ? unique.names : given,
+      renamed,
       filledFromIndex: unique.filledFromIndex,
       source: route.column,
-      ids: route.column === null ? null : Object.freeze([...index]),
+      ids: byIndex && index.every((name, gene) => name === values[gene]) ? null : Object.freeze([...index]),
     });
     this._geneNamesByRoute.set(cacheKey, result);
     return result;
+  }
+
+  /**
+   * The digest of an obs column the caller holds over the open cells
+   * (`field-digest.js`), folded in the reader worker.
+   *
+   * @param {Parameters<typeof fieldDigest>[0]} column
+   * @returns {Promise<string>}
+   */
+  async digestObsField(column) {
+    const generation = this._captureLifecycleGeneration();
+    const digest = await fieldDigest(column, (part, first) => {
+      this._assertLifecycleGeneration(generation);
+      return this._loader.sumObsField(part, first);
+    });
+    this._assertLifecycleGeneration(generation);
+    return digest;
   }
 
   /**
@@ -3207,7 +3498,7 @@ export class BaseAnnDataAdapter {
     const n = this._loader.nObs;
     if (!Array.isArray(rows) || rows.length !== 2 || !Number.isSafeInteger(rows[0]) || !Number.isSafeInteger(rows[1]) ||
         rows[0] < 0 || rows[1] < rows[0] || rows[1] > n) {
-      throw new RangeError(`${label}: rows are [start, end) within the ${formatCountOf(n, 'open cell')}; got ${JSON.stringify(rows)}.`);
+      throw Object.assign(new RangeError(`${label}: rows are [start, end) within the ${formatCountOf(n, 'open cell')}; got ${JSON.stringify(rows)}.`), { code: 'rows-range' });
     }
     return [rows[0], rows[1]];
   }
@@ -3230,9 +3521,9 @@ export class BaseAnnDataAdapter {
     const generation = this._captureLifecycleGeneration();
     const [start, end] = this._requireRows(rows, `Obs field '${key}'`);
     const meta = this._obsFieldsMetadata?.find(field => field.key === key);
-    if (!meta) throw new Error(`Obs field '${key}' not found`);
+    if (!meta) throw Object.assign(new Error(`Obs field '${key}' not found`), { code: 'obs-field-not-found' });
     if (meta.kind !== 'continuous' && !Array.isArray(categories)) {
-      throw new TypeError(`Rows of categorical field '${key}' are coded under the categories it was loaded with.`);
+      throw new ContractError('categorical-rows-categories', `Rows of categorical field '${key}' are coded under the categories it was loaded with.`);
     }
     const field = await this._loader.getObsField(key, {
       signal,
@@ -3246,29 +3537,29 @@ export class BaseAnnDataAdapter {
     const count = end - start;
     if (meta.kind === 'continuous') {
       const values = isContinuousValues(field.values) ? field.values : copyTypedArray(Float32Array, field.values, `Observation field '${key}'`);
-      if (values.length !== count) throw new Error(`Continuous observation field '${key}' rows did not read one value per cell`);
+      if (values.length !== count) throw Object.assign(new Error(`Continuous observation field '${key}' rows did not read one value per cell`), { code: 'read-one-per-cell' });
       return { kind: 'continuous', values };
     }
     if (field.dtype === 'categorical' && field.present !== undefined) {
       // Coded by the categories its open cells hold (carried by the reader
       // from the opening these rows grow): every one the caller shows is
       // among them, in stored order, with any these rows add.
-      if (meta._needsCodeComputation) throw new Error(`Observation field '${key}' rows must arrive coded`);
+      if (meta._needsCodeComputation) throw Object.assign(new Error(`Observation field '${key}' rows must arrive coded`), { code: 'obs-field-rows-coded' });
       if (!Array.isArray(meta.categories)) meta.categories = Object.freeze([...categories]);
       this._adoptPresentCategories(meta, field, key);
     } else if (meta._presentCategories === true) {
-      throw new Error(`Categorical observation field '${key}' rows must arrive coded by the categories its open cells hold`);
+      throw Object.assign(new Error(`Categorical observation field '${key}' rows must arrive coded by the categories its open cells hold`), { code: 'categorical-rows-open-categories' });
     } else if (!meta._needsCodeComputation) {
       if (field.dtype !== 'categorical' || field.categories.length !== categories.length ||
           field.categories.some((category, index) => category !== categories[index])) {
-        throw new Error(`Categorical observation field '${key}' changed its category dictionary after it was loaded`);
+        throw Object.assign(new Error(`Categorical observation field '${key}' changed its category dictionary after it was loaded`), { code: 'categorical-dictionary-changed' });
       }
     } else if (field.dtype !== 'categorical' || field.discovered !== true) {
-      throw new Error(`Observation field '${key}' rows must arrive coded`);
+      throw Object.assign(new Error(`Observation field '${key}' rows must arrive coded`), { code: 'obs-field-rows-coded' });
     }
     const { TypedArrayClass } = getCellucidCategoryStorage(field.categories, key);
     if (!(field.codes instanceof TypedArrayClass) || field.codes.length !== count) {
-      throw new Error(`Categorical observation field '${key}' rows must arrive as narrowed codes, one per cell`);
+      throw Object.assign(new Error(`Categorical observation field '${key}' rows must arrive as narrowed codes, one per cell`), { code: 'categorical-narrowed-codes' });
     }
     if (field.categories.length === categories.length) return { kind: 'category', codes: field.codes };
     // A text or boolean column whose added cells hold labels it had not
@@ -3296,15 +3587,15 @@ export class BaseAnnDataAdapter {
     const [start, end] = this._requireRows(rows, `Embedding '${path}'`);
     const route = parseMappingEmbeddingPath(path);
     const item = route === null ? undefined : this._candidates?.obsm[route.obsmIndex];
-    if (item === undefined) throw new RangeError(`This dataset has no embedding '${path}'.`);
+    if (item === undefined) throw Object.assign(new RangeError(`This dataset has no embedding '${path}'.`), { code: 'embedding-missing' });
     if (route.columns.length !== dimension) {
-      throw new RangeError(`Embedding payload '${path}' holds ${route.columns.length}D coordinates, not ${dimension}D.`);
+      throw Object.assign(new RangeError(`Embedding payload '${path}' holds ${route.columns.length}D coordinates, not ${dimension}D.`), { code: 'embedding-dimension' });
     }
     const { columns } = this._resolveEmbeddingRef({ key: item.key, columns: route.columns });
-    const payload = await this._loader.readEmbedding(item.key, columns, this._defaults.normalizeEmbeddings !== false, { signal, rows: [start, end] });
+    const payload = await this._loader.readEmbedding(item.key, columns, this._defaults.normalizeEmbeddings !== false, { signal, rows: [start, end], turned: this._isTurned({ key: item.key, columns }) });
     this._assertLifecycleGeneration(generation);
     if (!(payload.positions instanceof Float32Array) || payload.positions.length !== (end - start) * dimension) {
-      throw new Error(`Embedding '${path}' rows did not read one row per cell`);
+      throw Object.assign(new Error(`Embedding '${path}' rows did not read one row per cell`), { code: 'read-one-per-cell' });
     }
     return payload;
   }
@@ -3319,21 +3610,22 @@ export class BaseAnnDataAdapter {
    * names basis, when no embedding the file stores is shown).
    *
    * @param {string} path
-   * @param {{signal?: AbortSignal|null}} [options]
+   * @param {{of?: {kept: Uint32Array|null}|null, signal?: AbortSignal|null}} [options] - `of`: these cells of the file
+   *   in place of the open ones (`AnnDataReaderClient.readCellOrderDigest`)
    * @returns {Promise<string>}
    */
-  async getCellOrderDigest(path, { signal = null } = {}) {
+  async getCellOrderDigest(path, { of = null, signal = null } = {}) {
     const generation = this._captureLifecycleGeneration();
     if (path === CELL_ORDER_NAMES_ROUTE) {
-      const digest = await this._loader.readCellOrderDigest(null, null, { signal });
+      const digest = await this._loader.readCellOrderDigest(null, null, { of, signal });
       this._assertLifecycleGeneration(generation);
       return digest;
     }
     const route = parseMappingEmbeddingPath(path);
     const item = route === null ? undefined : this._candidates?.obsm[route.obsmIndex];
-    if (item === undefined) throw new RangeError(`This dataset has no embedding '${path}'.`);
+    if (item === undefined) throw Object.assign(new RangeError(`This dataset has no embedding '${path}'.`), { code: 'embedding-missing' });
     const { columns } = this._resolveEmbeddingRef({ key: item.key, columns: route.columns });
-    const digest = await this._loader.readCellOrderDigest(item.key, columns, { signal });
+    const digest = await this._loader.readCellOrderDigest(item.key, columns, { of, signal });
     this._assertLifecycleGeneration(generation);
     return digest;
   }
@@ -3355,22 +3647,22 @@ export class BaseAnnDataAdapter {
     const route = parseMappingVectorPath(path);
     const vectorItem = route === null ? undefined : this._candidates?.obsm[route.vectorIndex];
     const embeddingItem = route === null ? undefined : this._candidates?.obsm[route.embeddingIndex];
-    if (vectorItem === undefined || embeddingItem === undefined) throw new RangeError(`This dataset has no vector route '${path}'.`);
+    if (vectorItem === undefined || embeddingItem === undefined) throw Object.assign(new RangeError(`This dataset has no vector route '${path}'.`), { code: 'vector-route-missing' });
     const embeddingRef = { key: embeddingItem.key, columns: route.embeddingColumns };
     const resolved = resolveVectorBinding(this._candidates, { key: vectorItem.key, embedding: embeddingRef });
     if (!resolved.ok || resolved.path !== path || resolved.dimension !== dimension) {
-      throw new RangeError(`Cannot draw vector field '${path}' at ${dimension}D.`);
+      throw Object.assign(new RangeError(`Cannot draw vector field '${path}' at ${dimension}D.`), { code: 'vector-field-dimension' });
     }
     const payload = await this._loader.readVectorField(
       vectorItem.key,
       route.vectorColumns,
       { key: embeddingItem.key, columns: this._resolveEmbeddingRef(embeddingRef).columns },
       this._defaults.normalizeEmbeddings !== false,
-      { signal, rows: [start, end] }
+      { signal, rows: [start, end], turned: this._isTurned(embeddingRef) }
     );
     this._assertLifecycleGeneration(generation);
     if (!(payload.vectors instanceof Float32Array) || payload.vectors.length !== (end - start) * dimension) {
-      throw new Error(`Vector field '${vectorItem.key}' rows did not read one vector per cell`);
+      throw Object.assign(new Error(`Vector field '${vectorItem.key}' rows did not read one vector per cell`), { code: 'read-one-per-cell' });
     }
     return payload;
   }
@@ -3392,9 +3684,27 @@ export class BaseAnnDataAdapter {
     const column = await this._loader.getMatrixColumn(route.element, route.gene, { signal, owner, rows: [start, end] });
     this._assertLifecycleGeneration(generation);
     if (!(column instanceof Float32Array) || column.length !== end - start) {
-      throw new Error(`Gene '${path}' rows did not read one value per cell`);
+      throw Object.assign(new Error(`Gene '${path}' rows did not read one value per cell`), { code: 'read-one-per-cell' });
     }
     return column;
+  }
+
+  /**
+   * The entries the genes at `paths` hold, as far as the reader knows
+   * without a read (`AnnDataReader.countedGeneEntries`).
+   *
+   * @param {ReadonlyArray<string>} paths - Gene routes of one matrix, as `getGeneValues`
+   * @returns {Promise<Array<number|null>>}
+   */
+  async getCountedGeneEntries(paths) {
+    const generation = this._captureLifecycleGeneration();
+    const { element, genes } = await this._geneRoutesOf(paths, generation, 'A count of entries');
+    return this.countedGeneEntries(element, genes);
+  }
+
+  /** The same of genes by their positions in the matrix `element`. */
+  countedGeneEntries(element, genes) {
+    return this._loader.countedGeneEntries(element, [...genes]);
   }
 
   /**
@@ -3415,18 +3725,40 @@ export class BaseAnnDataAdapter {
   }
 
   /**
+   * Whether the obs column `key`, named like the cells' total counts, is
+   * their total in the matrix `element` (`anndata/reader/named-totals.js`).
+   *
+   * @param {string} element
+   * @param {string} key
+   * @param {{signal?: AbortSignal|null}} [options]
+   */
+  namedTotalsAgree(element, key, options) {
+    return this._loader.namedTotalsAgree(element, key, options);
+  }
+
+  /** The same of the matrix of the gene at `path` (a gene route, as `getGeneValues`). */
+  async getNamedTotalsAgree(path, key, options) {
+    const generation = this._captureLifecycleGeneration();
+    const route = await this._geneRoute(path, generation);
+    const answer = await this.namedTotalsAgree(route.element, key, options);
+    this._assertLifecycleGeneration(generation);
+    return answer;
+  }
+
+  /**
    * The gene sample the gene at `path` is read for
    * (`AnnDataReader.geneSampleOf`): `{cells, of}` when its matrix's genes
    * are read for the first open cells only, else null.
    *
    * @param {string} path - A gene route, as `getGeneValues`
+   * @param {{held?: boolean, signal?: AbortSignal|null}} [options] - `held`: once they are read for some cell
    * @returns {Promise<{cells: number, of: number}|null>}
    */
-  async getGeneSample(path) {
+  async getGeneSample(path, options = {}) {
     if (typeof this._loader.geneSampleOf !== 'function' || this.geneSample() === null) return null;
     const generation = this._captureLifecycleGeneration();
     const route = await this._geneRoute(path, generation);
-    const sample = await this._loader.geneSampleOf(route.element);
+    const sample = await this._loader.geneSampleOf(route.element, options);
     this._assertLifecycleGeneration(generation);
     return sample;
   }
@@ -3497,7 +3829,7 @@ export class BaseAnnDataAdapter {
     const names = await this._geneNames(route);
     this._assertLifecycleGeneration(generation);
     if (route.gene >= names.names.length) {
-      throw new RangeError(`This file has no gene ${route.gene} in ${route.element}.`);
+      throw Object.assign(new RangeError(`This file has no gene ${route.gene} in ${route.element}.`), { code: 'gene-missing' });
     }
     return route;
   }
@@ -3531,18 +3863,18 @@ export class BaseAnnDataAdapter {
    */
   async _geneRoutesOf(paths, generation, what) {
     if (!Array.isArray(paths) || paths.length === 0) {
-      throw new TypeError(`${what} reads at least one gene.`);
+      throw new ContractError('genes-none', `${what} reads at least one gene.`);
     }
     const routes = paths.map(path => this._resolveGeneRoute(path, 'gene'));
     const element = routes[0].element;
     if (routes.some(route => route.element !== element)) {
-      throw new RangeError(`${what} reads the genes of one expression matrix.`);
+      throw Object.assign(new RangeError(`${what} reads the genes of one expression matrix.`), { code: 'genes-one-matrix' });
     }
     const names = await this._geneNames(routes[0]);
     this._assertLifecycleGeneration(generation);
     for (const route of routes) {
       if (route.gene >= names.names.length) {
-        throw new RangeError(`This file has no gene ${route.gene} in ${element}.`);
+        throw Object.assign(new RangeError(`This file has no gene ${route.gene} in ${element}.`), { code: 'gene-missing' });
       }
     }
     return { element, genes: routes.map(route => route.gene) };
@@ -3644,7 +3976,7 @@ export class BaseAnnDataAdapter {
    *   uns: {added: string[], removed: string[], replaced: string[]}}>}
    */
   async applyMount(snapshot) {
-    if (this._candidates === null || this._metadata === null) throw new Error('A mount is taken once the dataset is open.');
+    if (this._candidates === null || this._metadata === null) throw Object.assign(new Error('A mount is taken once the dataset is open.'), { code: 'adapter-mount-after-open' });
     const generation = this._captureLifecycleGeneration();
     const of = slot => Object.fromEntries(['added', 'removed', 'replaced'].map(change => [
       change,
@@ -3654,7 +3986,7 @@ export class BaseAnnDataAdapter {
     // The catalog, from the mount's probes; a matrix's counts, read once, are the file's whatever is mounted.
     const probes = withMatrixFacts(snapshot.probes, this._countedProbes);
     const described = describeAnnDataProbes(probes);
-    if (described.nObs !== this._loader.nObs) throw new Error('AnnData mapping probes must describe the loader cell axis exactly');
+    if (described.nObs !== this._loader.nObs) throw Object.assign(new Error('AnnData mapping probes must describe the loader cell axis exactly'), { code: 'adapter-mapping-probes' });
     const candidates = this._assembleCandidates(described, this._mappingResolution);
     // The fields: those that left go with what was read of them; those that joined are described.
     const mounted = mountedObsKeys(snapshot.results);
@@ -3686,16 +4018,13 @@ export class BaseAnnDataAdapter {
     // Once the dataset's identity is made, the metadata is that identity: its fields are listed as an identity lists them.
     if (this._directIdentityFinalized) this._metadata.obs_fields = this._identityObsFields();
     await this._computeVectorFieldsMetadata(generation);
+    // A gene of a matrix that changed, being read: whoever asks from now on reads the one under its name now.
+    const matrices = new Set([...snapshot.removed, ...snapshot.replaced].filter(ref => ref.slot === 'layers').map(matrixPath));
+    if (matrices.size > 0) for (const inFlight of [...this._geneExpressionInFlight.keys()]) if (matrices.has(JSON.parse(inFlight)[0])) this._geneExpressionInFlight.delete(inFlight);
     // What was cached of an element that changed: a graph's edges by its key, coordinates by their
     // embedding (a vector field's route names positions, which a mounted key that left may have moved).
     for (const key of [...changed.obsp.removed, ...changed.obsp.replaced]) this._connectivityCache.delete(key);
-    const obsm = new Set([...changed.obsm.removed, ...changed.obsm.replaced]);
-    if (obsm.size > 0) {
-      for (const [cacheKey, entry] of [...this._coordinateCacheLru]) {
-        const named = entry.kind === 'embedding' ? [...obsm].some(key => entry.embeddingId === key || entry.embeddingId.startsWith(`${key}[`)) : true;
-        if (named && !this._isCoordinateCacheKeyPinned(cacheKey)) this._deleteCoordinateCacheEntry(cacheKey);
-      }
-    }
+    this._dropCoordinatesOf(new Set([...changed.obsm.removed, ...changed.obsm.replaced]));
     return changed;
   }
 
@@ -3714,11 +4043,11 @@ export class BaseAnnDataAdapter {
 
   /**
    * The computed results of the open dataset (`kept/computed-store.js`),
-   * written and read by its reader. `computedClaim(id)`: the record of the
-   * result kept, or a write to store it with.
+   * written and read by its reader. `computedClaim(id, code)`: the record of
+   * the result's values of that code kept, or a write to store them with.
    */
-  computedClaim(id) {
-    return this._loader.computedClaim(id);
+  computedClaim(id, code) {
+    return this._loader.computedClaim(id, code);
   }
 
   /** Store one element of the result being written; its digest and what a list needs of it. */
@@ -3751,11 +4080,12 @@ export class BaseAnnDataAdapter {
     return this._loader.computedDropSpill(spill);
   }
 
-  /** One element of a kept result, whole: `{parts, literals}`. */
-  computedRecord(id) {
-    return this._loader.computedRecord(id);
+  /** Whether the values of `code` of a result (null: any) are kept: `{id, code, method, elements}`, or null. */
+  computedRecord(id, code) {
+    return this._loader.computedRecord(id, code);
   }
 
+  /** One element of a kept result, whole: `{parts, literals}`. */
   computedRead(id, element, options) {
     return this._loader.computedRead(id, element, options);
   }
@@ -3775,6 +4105,22 @@ export class BaseAnnDataAdapter {
     return this._loader.scopeCells(digest);
   }
 
+  /**
+   * The digest of a gene axis's names in their order (`anndata/var-axes.js`);
+   * null where the file has no such axis.
+   *
+   * @param {string} axis - `varAxisRoute`'s
+   * @returns {Promise<string|null>}
+   */
+  async geneOrder(axis) {
+    try {
+      return geneOrderDigest((await this._loader.readVarNames(axis, null)).index);
+    } catch (error) {
+      if (error?.code === 'var-axis-no-raw' || error?.code === 'modality-unknown') return null;
+      throw error;
+    }
+  }
+
   /** Fill an array a computation holds with a latent space's rows at a scope's cells. */
   fillObsmRows(key, options) {
     return this._loader.fillObsmRows(key, options);
@@ -3782,10 +4128,10 @@ export class BaseAnnDataAdapter {
 
   /**
    * The column a computation reads of the element an obsm column field is
-   * of (`fillObsmRows` `columns`): an array's column is its number; a data
-   * frame's is its place in the frame's column order, known from the
-   * reader's listing when every column of the frame is listed (each listed
-   * in order). Null for a field that is no obsm column, and for a frame
+   * of (`fillObsmRows` `columns`): an array's column is its place there,
+   * which the reader's listing says (`at`); a data frame's is its place in
+   * the frame's column order, known from the reader's listing when every
+   * column of the frame is listed (each listed in order). Null for a field that is no obsm column, and for a frame
    * column of a frame one of whose columns is not listed (`obs` holds its
    * name): its place is not known then.
    *
@@ -3795,8 +4141,9 @@ export class BaseAnnDataAdapter {
   obsmColumnIndex(key) {
     const obsm = this._obsFieldsMetadata?.find(field => field.key === key)?.obsm ?? null;
     if (obsm === null) return null;
-    if (typeof obsm.column === 'number') return obsm.column;
     const listing = this._loader.obsmFields;
+    const placed = listing.fields.find(field => field.key === key)?.at ?? null;
+    if (placed !== null) return placed;
     if (listing.unlisted.some(item => item.obsm === obsm.key && item.column !== null)) return null;
     const at = listing.fields.filter(field => field.obsm === obsm.key).findIndex(field => field.column === obsm.column);
     return at < 0 ? null : at;
@@ -3843,29 +4190,44 @@ export class BaseAnnDataAdapter {
     return this._loader.modalityCells(name, options);
   }
 
+  /** The code of the barcode in the name of every cell of the dataset, by original position. */
+  cellBarcodes(options) {
+    return this._loader.cellBarcodes(options);
+  }
+
+  /** The files of every droplet of the capture this dataset is of, where what was opened holds them, or null. @returns {import('./raw-droplets-files.js').RawDroplets|null} */
+  get rawDroplets() {
+    return this._loader.rawDroplets ?? null;
+  }
+
   /** The keys the open file stores in one group (`obs`, `var`, `raw.var`, `obsm`, `varm`, `raw.varm`, `obsp`, `uns`), of a modality's own. */
   storedKeys(slot, options) {
     return this._loader.storedKeys(slot, options);
   }
 
   /**
-   * The gene names of a gene axis as this dataset lists them (unique, by
-   * the data mapping's rule): `var` (X and its layers) or `raw` (`raw.X`),
-   * of `modality`'s own in a dataset of several, named by the index or by
-   * the var column `column`. What a form counts a gene family on when the
-   * matrix it reads is not the mapped one.
+   * The gene names of a gene axis: `names` as this dataset lists them
+   * (unique, by the data mapping's rule), `given` as the file gives them,
+   * and, where the var column `column` names the genes, the index beside
+   * them (`ids`). The axis is `var` (X and its layers) or `raw` (`raw.X`),
+   * of `modality`'s own in a dataset of several.
    *
    * @param {'var'|'raw'} axis
    * @param {{modality?: string|null, column?: string|null}} [options]
-   * @returns {Promise<string[]>}
+   * @returns {Promise<import('./gene-names.js').AxisGeneNames>}
    */
   async geneNamesOf(axis, { modality = null, column = null } = {}) {
-    return (await this._geneNames({ varAxis: varAxisRoute(modality, axis), column })).names;
+    return this._geneNames({ varAxis: varAxisRoute(modality, axis), column });
   }
 
   /** What a computation's reads of the file's elements fetch from its store, in bytes. */
   storedReadBytes(refs, options) {
     return this._loader.storedReadBytes(refs, options);
+  }
+
+  /** Measure the round trip to the dataset's host while the page rests, where the next pass is priced at it: whether that shortened a price. */
+  measureLinkAtRest(options) {
+    return this._loader.measureLinkAtRest(options);
   }
 
   /** Entries a computation's graph read keeps asked for ahead, as the reader judges its link now. */
@@ -3908,6 +4270,32 @@ export class BaseAnnDataAdapter {
     return this._loader.storedElementFits(ref, structure, options);
   }
 
+  /**
+   * One gene of a matrix by its position on the matrix's gene axis, at the
+   * open cells in their order: the matrix as a computation names it (its path
+   * in the store), whatever matrix the genes shown are of.
+   *
+   * @param {string} element
+   * @param {number} gene
+   * @param {{signal?: AbortSignal|null, owner?: string|null}} [options]
+   * @returns {Promise<Float32Array>} The caller's own
+   */
+  matrixGene(element, gene, options) {
+    return this._loader.getMatrixColumn(element, gene, options);
+  }
+
+  /**
+   * The gene sample a gene of a matrix is read for
+   * (`AnnDataReader.geneSampleOf`), the matrix named as `matrixGene` names
+   * it: `{cells, of}`, or null when its genes are read for every open cell.
+   *
+   * @param {string} element
+   * @returns {Promise<{cells: number, of: number}|null>}
+   */
+  async matrixGeneSample(element) {
+    return this.geneSample() === null ? null : this._loader.geneSampleOf(element);
+  }
+
   /** What a run of a pass over a matrix is planned and priced by (`anndata/reader/matrix-pass.js`). */
   matrixPassFacts(element, options) {
     return this._loader.matrixPassFacts(element, options);
@@ -3926,6 +4314,11 @@ export class BaseAnnDataAdapter {
   /** Fill a run's stream with a matrix, block by block, through the stream's target. */
   streamMatrix(element, options) {
     return this._loader.streamMatrix(element, options);
+  }
+
+  /** Hold a matrix pass a run held (`streamMatrix`'s `hold`) in `bytes` at most from now on, or let it go (0). */
+  heldPassWithin(name, bytes) {
+    return this._loader.heldPassWithin(name, bytes);
   }
 
   /** Which results a tab (`{kind: 'tab'}`) or a saved state (`{kind: 'history', id}`) refers to from now on, and the scopes they are computed on. */
@@ -3984,7 +4377,7 @@ export class BaseAnnDataAdapter {
     const route = parseMappingLatentPath(path);
     const item = route === null ? undefined : this._candidates?.obsm[route.obsmIndex];
     if (item === undefined) {
-      throw new RangeError(`This dataset has no outlier route '${path}'.`);
+      throw Object.assign(new RangeError(`This dataset has no outlier route '${path}'.`), { code: 'outlier-route-missing' });
     }
     const reason = latentCandidateReason(item);
     if (reason !== null) {
@@ -3992,9 +4385,9 @@ export class BaseAnnDataAdapter {
     }
     const field = this._obsFieldsMetadata?.[route.fieldIndex];
     if (field === undefined || field.kind !== 'category') {
-      throw new RangeError(`This dataset has no categorical obs field ${route.fieldIndex}.`);
+      throw Object.assign(new RangeError(`This dataset has no categorical obs field ${route.fieldIndex}.`), { code: 'categorical-field-missing' });
     }
-    if (this._outliers === null) throw new Error('Outlier quantiles are available once the dataset is open.');
+    if (this._outliers === null) throw Object.assign(new Error('Outlier quantiles are available once the dataset is open.'), { code: 'outliers-before-open' });
     return { item, field, width: obsmWidth(item) };
   }
 
@@ -4049,7 +4442,7 @@ export class BaseAnnDataAdapter {
           nCategories = fieldData.categories.length;
         }
         if (!isCategoricalCodes(fieldCodes) || fieldCodes.length !== this._loader.nObs) {
-          throw new TypeError(`The codes of '${field.key}' must be one narrowed code per cell.`);
+          throw new ContractError('categorical-codes-per-cell', `The codes of '${field.key}' must be one narrowed code per cell.`);
         }
         const quantiles = await this._outliers.quantiles({
           latentKey: item.key,
@@ -4091,7 +4484,7 @@ export class BaseAnnDataAdapter {
    */
   async getConnectivityEdges(options = {}) {
     if (options === null || typeof options !== 'object' || Array.isArray(options)) {
-      throw new TypeError('Connectivity edge options must be an object.');
+      throw new ContractError('connectivity-options-object', 'Connectivity edge options must be an object.');
     }
     const { key = this._defaultGraphKey(), readKey = null, ...rest } = options;
     const signal = getMetadataLoadSignal(
@@ -4149,7 +4542,7 @@ export class BaseAnnDataAdapter {
             return null;
           }
           if (!edges || typeof edges !== 'object' || Array.isArray(edges)) {
-            throw new TypeError(
+            throw new ContractError('connectivity-loader-answer',
               'Connectivity loader must return an exact null absence or one edge list'
             );
           }
@@ -4179,22 +4572,22 @@ export class BaseAnnDataAdapter {
    */
   async getConnectivityRows(options) {
     if (options === null || typeof options !== 'object' || Array.isArray(options)) {
-      throw new TypeError('Connectivity row options must be an object.');
+      throw new ContractError('connectivity-options-object', 'Connectivity row options must be an object.');
     }
     const { key = this._defaultGraphKey(), cells, ...rest } = options;
     const signal = getMetadataLoadSignal(rest, 'Direct AnnData connectivity rows');
     throwIfAborted(signal);
-    if (key === null) throw new Error('This file opens with no neighbor graph to read rows of.');
+    if (key === null) throw Object.assign(new Error('This file opens with no neighbor graph to read rows of.'), { code: 'connectivity-no-graph' });
     requireObspKey(key);
-    if (!(cells instanceof Uint32Array)) throw new TypeError('Connectivity rows are asked for by a Uint32Array of cells.');
+    if (!(cells instanceof Uint32Array)) throw new ContractError('connectivity-rows-cells', 'Connectivity rows are asked for by a Uint32Array of cells.');
     if (typeof this._loader.getConnectivityRows !== 'function') {
-      throw new TypeError('Direct AnnData loaders are required to implement getConnectivityRows()');
+      throw new ContractError('connectivity-rows-loader', 'Direct AnnData loaders are required to implement getConnectivityRows()');
     }
     const generation = this._captureLifecycleGeneration();
     const rows = await this._loader.getConnectivityRows(key, cells, { signal });
     this._assertLifecycleGeneration(generation);
     throwIfAborted(signal);
-    if (rows === null) throw new Error(`obsp['${key}'] is not present in this file.`);
+    if (rows === null) throw Object.assign(new Error(`obsp['${key}'] is not present in this file.`), { code: 'obsp-missing' });
     return rows;
   }
 
@@ -4238,7 +4631,7 @@ export class BaseAnnDataAdapter {
   async getMappedConnectivitySummary(obspIndex, options = {}) {
     const item = this.getMappingCandidates().obsp[obspIndex];
     if (item === undefined) {
-      throw new RangeError(`This file has no obsp entry ${obspIndex}.`);
+      throw Object.assign(new RangeError(`This file has no obsp entry ${obspIndex}.`), { code: 'obsp-missing' });
     }
     if (!item.usable) {
       throw new MappingLoadError(

@@ -15,10 +15,10 @@ import assert from 'node:assert/strict';
 import { createActionCatalog, defineAction } from '../assets/js/app/actions/catalog.js';
 import { ActionRefused, createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { historyActions } from '../assets/js/app/actions/definitions/history.js';
-import { createHistory } from '../assets/js/app/history/history.js';
+import { createHistoryController } from '../assets/js/app/history/history.js';
 import { readReplayPlan, replayPlanOf } from '../assets/js/app/history/replay.js';
 import { cancelled, isCancellation } from '../assets/js/utils/abort.js';
-import { deferred, definitions, fakePage, historyProblem, makePage, trackerId } from './history-fake-page.mjs';
+import { deferred, definitions, fakePage, historyProblem, makePage, historyId } from './history-fake-page.mjs';
 // A Stop not answered or a lock not freed never ends: a test that finishes nothing, which the runner's stall bound fails.
 import { outcomeOf } from './helpers/settles.mjs';
 
@@ -34,11 +34,11 @@ async function pageWithSaved(openSaved) {
   dispatcher.provide('a.set', ({ v }) => { page.state.a = v; });
   dispatcher.provide('b.inc', () => { page.state.b += 1; });
   let t = 0;
-  const history = createHistory({
+  const history = createHistoryController({
     dispatcher, domains: page.domains, dataset: { id: 'd1', name: 'Demo', cellOrder: null },
-    newTrackerId: () => trackerId(9000 + ++made), now: () => ++t * 1000, openSaved,
+    newHistoryId: () => historyId(9000 + ++made), now: () => ++t * 1000, openSaved,
   });
-  await history.startTracker();
+  await history.startHistory();
   return { page, dispatcher, history };
 }
 
@@ -100,13 +100,13 @@ test('the history.replay action reads the saved state as Replay… does: whole, 
   const { history, dispatcher, page } = await pageWithSaved(null);
   await dispatcher.dispatch('a.set', { v: 3 });
   const snapshot = history.snapshot();
-  const tracker = snapshot.trackers[0];
-  const step = tracker.steps.find(each => each.type === 'a.set');
+  const tree = snapshot.histories[0];
+  const step = tree.steps.find(each => each.type === 'a.set');
   // The eager part names the step; its parameters come with the rest (`history-file.js` `assembleHistory`).
-  const eagerHistory = { ...snapshot, trackers: [{ ...tracker, steps: tracker.steps.map(each => (each.id === step.id ? { ...each, params: { v: 0 } } : each)) }] };
+  const eagerHistory = { ...snapshot, histories: [{ ...tree, steps: tree.steps.map(each => (each.id === step.id ? { ...each, params: { v: 0 } } : each)) }] };
   const source = {
     readEager: async () => ({ history: eagerHistory, values: new Map() }),
-    readRest: async () => ({ values: new Map(), chats: [], journals: [], params: [{ tracker: tracker.id, step: step.id, params: { v: 7 }, outcome: null }] }),
+    readRest: async () => ({ values: new Map(), chats: [], journals: [], params: [{ history: tree.id, step: step.id, params: { v: 7 }, outcome: null }] }),
     cancel: async () => {},
   };
   const { history: replayed, dispatcher: other, page: target } = await pageWithSaved(async () => source);
@@ -129,7 +129,7 @@ test('a replay whose step is refused, fails or is stopped between steps ends, an
     const { history, dispatcher, step } = await makePage({
       extra: [Z_SET],
       provide: (d, page) => d.provide('z.set', ({ theme }) => {
-        if (mode === 'refused') throw new ActionRefused('Not this theme here.');
+        if (mode === 'refused') throw new ActionRefused('Not this theme here.', { code: 'theme-not-shown' });
         if (mode === 'failed') throw new Error('The theme could not be read.');
         page.state.theme = theme;
       }),

@@ -12,6 +12,7 @@ import {
   decodeCellSet,
 } from '../assets/js/app/session/codecs/cell-set.js';
 import { encodeUvarints } from './helpers/uvarints.mjs';
+import { groupsHeld } from '../assets/js/app/state/domains/cell-positions.js';
 import { createFieldOverlaysDomain } from '../assets/js/app/state/domains/field-overlays.js';
 import { DataState } from '../assets/js/app/state/core/data-state.js';
 import { createCellIdentity } from '../assets/js/data/cell-identity.js';
@@ -142,7 +143,7 @@ test('a large user field is laid in whole, with centroids for the one resident l
     userFields: [{
       id: 'user_cat_1', source: 'obs', kind: 'category', key: 'restored_groups', deleted: false, purged: false,
       createdAt: 1, sourceField: null, operation: null, categories, codes: { cells: null, values: codes },
-      sourcePages: [], overlapStrategy: 'first', overlapLabel: null, intersectionLabels: null, uncoveredLabel: null, palette: null,
+      groups: groupsHeld(codes.length, { cells: null, values: codes }, categories.length), sourcePages: [], overlapStrategy: 'first', overlapLabel: null, intersectionLabels: null, uncoveredLabel: null, palette: null,
     }],
   };
   const { state, viewer } = stateWithResidentLayout(pointCount);

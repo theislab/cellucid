@@ -17,8 +17,11 @@
  * @module app/ui/modules/benchmark/generation-worker
  */
 
+// Holds the lock by which its starter hears it end unheard (`startWorker`).
+import '../../../../workers/worker-script.js';
 import { SyntheticDataGenerator } from '../../../../dev/benchmark.js';
 import { assertGenerationRequest } from './generation-contract.js';
+import { readPositionBounds, requireFinitePositions } from '../../../../data/position-layout.js';
 import { PieceSender, canTransfer, placeArrays } from '../../../../utils/large-arrays.js';
 import { toWire } from '../../../../utils/error-wire.js';
 
@@ -57,6 +60,8 @@ self.addEventListener('message', async event => {
       request.count,
       request.sourceUrl
     );
+    // Proven and bounded here: the page that publishes the cells walks them for neither.
+    const bounds = readPositionBounds(requireFinitePositions(data.positions, 'Generated positions'), data.dimensionLevel);
     const elapsedMs = performance.now() - startedAt;
     const sender = new PieceSender((piece, transfer) =>
       self.postMessage({ requestId: request.requestId, piece }, transfer)
@@ -72,6 +77,7 @@ self.addEventListener('message', async event => {
         positions: arrays.positions,
         colors: arrays.colors,
         dimensionLevel: data.dimensionLevel,
+        bounds,
         elapsedMs
       },
       [data.positions, data.colors].filter(canTransfer).map(view => view.buffer)

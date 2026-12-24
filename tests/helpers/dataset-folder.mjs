@@ -5,10 +5,10 @@
  * diagonal apart), an obsm array's rows, a categorical column's codes and a
  * pass over the matrix.
  *
- * The folders a test may read are `DATASET_FOLDERS`: CI's Node job checks
- * out each of them (`tests/ci-sibling-checkouts-contract.test.mjs`), so a
- * folder a test starts reading fails that contract until the job checks it
- * out. A folder that is not there skips its test through `skipAbsentSibling`,
+ * What a test may read is `DATASET_FOLDERS` and `DATASET_FILES`: CI's Node
+ * job checks out each of them (`tests/ci-sibling-checkouts-contract.test.mjs`),
+ * so one a test starts reading fails that contract until the job checks it
+ * out. One that is not there skips its test through `skipAbsentSibling`,
  * which fails it where siblings are required.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -17,29 +17,32 @@ import path from 'node:path';
 import { fillGraph, fillObsmRows, fillObsValues, graphReadAhead, graphShape } from '../../assets/js/data/anndata/reader/compute-reads.js';
 import { fillPassOrder, matrixPassMajors, streamFree, streamMatrix } from '../../assets/js/data/anndata/reader/matrix-pass.js';
 import { readHandoff } from '../../assets/js/numerics/engine/handoff.js';
-import { siblingRoot, skipAbsentSibling } from '../../scripts/shared-files.mjs';
+import { skipAbsentSibling } from '../../scripts/shared-files.mjs';
 import { graphTargets, sourceReader, target } from './compute-reads.mjs';
 import { cutOf, streamReader, wireOf } from './matrix-pass.mjs';
+import { siblingFile } from './sibling-file.mjs';
 
 /** The folders of `cellucid-datasets/anndata` the tests read. */
 export const DATASET_FOLDERS = Object.freeze(['pancreas.zarr']);
 
+/** The files of `cellucid-datasets/anndata` the tests read. */
+export const DATASET_FILES = Object.freeze(['pbmc10k_v3_filtered_feature_bc_matrix.h5']);
+
 /**
- * Where the folder `name` of `cellucid-datasets/anndata` is; null where it is
- * not checked out (the repository is not, or only part of it is).
+ * Where `name` of `cellucid-datasets/anndata` is; null where it is not
+ * checked out (the repository is not, or only part of it is).
  *
- * @param {string} name - One of `DATASET_FOLDERS`
+ * @param {string} name - One of `DATASET_FOLDERS` or `DATASET_FILES`
  * @returns {string|null}
  */
-export function datasetFolder(name) {
-  if (!DATASET_FOLDERS.includes(name)) throw new RangeError(`${name} is not a folder the tests read (DATASET_FOLDERS), which CI checks out`);
-  const root = siblingRoot('cellucid-datasets');
-  const folder = root === null ? null : path.join(root, 'anndata', name);
-  return folder !== null && existsSync(folder) ? folder : null;
+export function datasetPath(name) {
+  if (!DATASET_FOLDERS.includes(name) && !DATASET_FILES.includes(name)) throw new RangeError(`${name} is not a dataset the tests read (DATASET_FOLDERS, DATASET_FILES), which CI checks out`);
+  const found = siblingFile('cellucid-datasets', `anndata/${name}${DATASET_FOLDERS.includes(name) ? '/' : ''}`);
+  return found !== null && existsSync(found) ? found : null;
 }
 
 /**
- * Skips the running test when the folder `name` is not checked out
+ * Skips the running test when the dataset `name` is not checked out
  * (`skipAbsentSibling`: a failure where siblings are required); true when it
  * did.
  *
@@ -47,7 +50,7 @@ export function datasetFolder(name) {
  * @param {string} name
  */
 export function skipAbsentDataset(t, name) {
-  return skipAbsentSibling(t, datasetFolder(name) !== null, `cellucid-datasets/anndata/${name} is not checked out beside this repository`);
+  return skipAbsentSibling(t, datasetPath(name) !== null, `cellucid-datasets/anndata/${name} is not checked out beside this repository`);
 }
 
 /**
@@ -72,22 +75,23 @@ export function pickedDisk(folder) {
 }
 
 /**
- * The folder `name` of `cellucid-datasets/anndata` as a person picks it;
+ * The dataset `name` of `cellucid-datasets/anndata` as a person picks it;
  * null where it is not checked out.
  *
- * @param {string} name - One of `DATASET_FOLDERS`
+ * @param {string} name - One of `DATASET_FOLDERS` or `DATASET_FILES`
  */
 export function datasetSource(name) {
-  const folder = datasetFolder(name);
-  return folder === null ? null : pickedDisk(folder);
+  const found = datasetPath(name);
+  if (found === null) return null;
+  return DATASET_FILES.includes(name) ? { file: new File([readFileSync(found)], name) } : pickedDisk(found);
 }
 
 /**
- * The dataset folder `name` open in a reader closed when the test ends;
+ * The dataset `name` open in a reader closed when the test ends;
  * null, the test skipped (`skipAbsentDataset`), where it is not checked out.
  *
  * @param {import('node:test').TestContext} t
- * @param {string} name - One of `DATASET_FOLDERS`
+ * @param {string} name - One of `DATASET_FOLDERS` or `DATASET_FILES`
  * @returns {Promise<import('../../assets/js/data/anndata/reader.js').AnnDataReader|null>}
  */
 export async function datasetReader(t, name) {
@@ -95,12 +99,12 @@ export async function datasetReader(t, name) {
   return sourceReader(t, datasetSource(name));
 }
 
-/** The graph `obsp[key]` as a computation is handed it: its rows, and each cell's weight to itself apart. */
-export async function readGraph(reader, key) {
+/** The graph `obsp[key]` as a computation is handed it: its rows, and each cell's weight to itself apart; `directed`: read as the directed graph it is. */
+export async function readGraph(reader, key, { directed = false } = {}) {
   const readAhead = graphReadAhead(reader);
-  const shape = await graphShape(reader, key, { readAhead });
-  const given = graphTargets(shape.n, shape.nnzBound, { diagonal: true });
-  await fillGraph(reader, key, { targets: given.targets, signal: new AbortController().signal, readAhead });
+  const shape = await graphShape(reader, key, { readAhead, directed });
+  const given = graphTargets(shape.n, shape.nnzBound, { diagonal: !directed });
+  await fillGraph(reader, key, { targets: given.targets, signal: new AbortController().signal, readAhead, directed });
   return given.taken();
 }
 

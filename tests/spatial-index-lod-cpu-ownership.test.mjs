@@ -9,11 +9,11 @@ import {
   ADAPTIVE_LOD_MAXIMUM_REDUCTION,
   ADAPTIVE_LOD_POINT_BUDGET,
 } from '../assets/js/rendering/high-perf/lod-levels.js';
-import { buildSpatialTree } from '../assets/js/rendering/high-perf/spatial-tree.js';
 import {
   VelocityOverlay,
 } from '../assets/js/rendering/overlays/velocity/velocity-overlay.js';
-import { DEFAULT_CELL_PRIORITY, buildPriorityOrder } from '../assets/js/data/cell-priority.js';
+import { DEFAULT_CELL_PRIORITY, OPEN_ORDER_PRIORITY } from '../assets/js/data/cell-priority.js';
+import { priorityOrderOf } from './helpers/priority-order.mjs';
 import { spawnTableOf } from './helpers/velocity-overlay.mjs';
 
 // The fixed ladder (draw-order.js `lodLadder`): 1,000 cells, then 5/4 of
@@ -57,8 +57,7 @@ function makeSpatialIndex() {
     colors,
     2,
     2,
-    4,
-    { buildLOD: true },
+    4
   );
   return { colors, positions, spatialIndex };
 }
@@ -78,31 +77,9 @@ function makeLodOnlySpatialIndex(pointCount) {
     colors[colorOffset + 3] = 255;
   }
 
-  // LOD generation depends only on these source fields and the leaves the
-  // draw order groups points by. One leaf over every point keeps the tree out
-  // of what this contract measures: the LOD index ownership itself.
-  const spatialIndex = Object.assign(
-    Object.create(SpatialIndex.prototype),
-    {
-      colors,
-      dimensionLevel: 2,
-      pointCount,
-      positions,
-      drawOrder: null,
-      _lodMembershipOwner: null,
-    },
-  );
-  // The bounds the tree is built in, as the app builds one.
-  spatialIndex.bounds = buildSpatialTree(positions, 2, pointCount, 0).bounds;
-  spatialIndex.root = singleLeafRoot(pointCount, spatialIndex.bounds);
-  spatialIndex.lodLevels = spatialIndex._generateLODLevels(DEFAULT_CELL_PRIORITY);
+  // One leaf over every point: the levels are the draw order's, not the leaves'.
+  const spatialIndex = new SpatialIndex(positions, colors, 2, pointCount, 1);
   return { colors, positions, spatialIndex };
-}
-
-function singleLeafRoot(pointCount, bounds) {
-  const indices = new Uint32Array(pointCount);
-  for (let index = 0; index < pointCount; index++) indices[index] = index;
-  return { bounds, indices, children: null, pointCount };
 }
 
 test('a dataset below the first level has one level: every cell', () => {
@@ -128,7 +105,7 @@ test('reduced CPU LOD levels are the fixed ladder, views of one draw order, in p
   const reducedLevels = levelsIdentity.slice(0, LARGE_REDUCED_COUNTS.length);
   const indexIdentities = reducedLevels.map(level => level.indices);
   const hierarchicalOrder = spatialIndex.drawOrder.indices;
-  const priority = buildPriorityOrder(LARGE_POINT_COUNT, DEFAULT_CELL_PRIORITY);
+  const priority = priorityOrderOf(LARGE_POINT_COUNT, DEFAULT_CELL_PRIORITY);
 
   assert.equal(levelsIdentity.length, LARGE_REDUCED_COUNTS.length + 1);
   assert.deepEqual(
@@ -233,21 +210,8 @@ const makeNormalizedIndex = pointCount => {
     positions[index * 2] = ((index % 977) / 977) * 2 - 1;
     positions[index * 2 + 1] = (((index * 31) % 1021) / 1021) * 2 - 1;
   }
-  const index = Object.assign(
-    Object.create(SpatialIndex.prototype),
-    {
-      bounds: { minX: -1, maxX: 1, minY: -1, maxY: 1, minZ: 0, maxZ: 0 },
-      dimensionLevel: 2,
-      pointCount,
-      positions,
-      _adaptiveMinimumLevel: 0,
-      drawOrder: null,
-      _lodMembershipOwner: null,
-    },
-  );
-  index.root = singleLeafRoot(pointCount, index.bounds);
-  index.lodLevels = index._generateLODLevels(DEFAULT_CELL_PRIORITY);
-  return index;
+  // In open order: which cells a level holds is not asked here.
+  return new SpatialIndex(positions, null, 2, pointCount, 1, { priority: OPEN_ORDER_PRIORITY });
 };
 
 // Pull back through the selector's whole useful range and return to where it

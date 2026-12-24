@@ -3,7 +3,7 @@
  * dialog: "Replayed “Main” on Sample B · 14 of 16 steps applied", then each
  * step replayed, ✓ applied, = unchanged here, ✗ not applied (with why),
  * skipped or stopped; a step not applied is shown in the graph by its button.
- * It reads the tracker's own record (`start.report`), so a saved and loaded
+ * It reads the history's own record (`start.report`), so a saved and loaded
  * replay reports the same.
  *
  * A step that did not match because a name it gave is not here (a field, a
@@ -11,8 +11,8 @@
  * names this dataset has, read as an agent reads them (`fields.list`,
  * `field.categories`, `genes.search`). "Replay again with these names"
  * shows where the replay started (its first step), then replays the same
- * steps from the same source in a new tracker, with the
- * tracker's mapping and the names chosen (`replay.js` `mappingWith`); "Keep
+ * steps from the same source in a new history, with the
+ * history's mapping and the names chosen (`replay.js` `mappingWith`); "Keep
  * as is" closes. The same name missing in several steps is chosen once.
  *
  * @module ui/modules/state/replay-report-dialog
@@ -32,11 +32,11 @@ const WORDS = Object.freeze({
 const KIND_WORDS = Object.freeze({ field: 'field', category: 'category', gene: 'gene' });
 
 /**
- * The report's heading for a replayed tracker.
- * @param {object} tracker
+ * The report's heading for a replayed history.
+ * @param {object} history
  */
-function replayHeading(tracker) {
-  const start = tracker.start;
+function replayHeading(history) {
+  const start = history.start;
   const report = start?.report ?? [];
   const applied = report.filter(entry => entry.outcome === 'applied' || entry.outcome === 'unchanged').length;
   const branch = start?.from?.branch?.name ? `“${start.from.branch.name}”` : 'the steps';
@@ -64,16 +64,15 @@ function missingNames(report) {
  * @param {HTMLDialogElement} options.dialog
  * @param {(stepId: string) => void} options.reveal - shows a step's row in the graph
  * @param {(type: string, params: object) => Promise<unknown>} options.read - a read action's outcome
- * @param {{can: (trackerId: string) => boolean, replay: (tracker: object, mapping: object) => void}|null} options.again -
- *   replays the tracker's steps again with `mapping` (the panel's progress and report), or null where it cannot
+ * @param {{can: (historyId: string) => boolean, replay: (history: object, mapping: object) => void}|null} options.again -
+ *   replays the history's steps again with `mapping` (the panel's progress and report), or null where it cannot
  */
 export function createReplayReport({ dialog, reveal, read, again }) {
   const doc = dialog.ownerDocument;
-  const app = wireAppDialog(dialog);
+  const app = wireAppDialog(dialog, { ofDataset: true });
   const summary = doc.getElementById('history-replay-summary');
   const list = doc.getElementById('history-replay-list');
-  const closeButton = dialog.querySelector('.app-dialog-actions [data-dialog-close]');
-  const actions = closeButton.parentElement;
+  const actions = dialog.querySelector('.app-dialog-actions');
   const againButton = doc.createElement('button');
   againButton.type = 'button';
   againButton.className = 'btn btn-compact btn-primary history-replay-again';
@@ -81,9 +80,9 @@ export function createReplayReport({ dialog, reveal, read, again }) {
   const againWhy = doc.createElement('p');
   againWhy.className = 'status-line history-replay-again-why';
   againWhy.hidden = true;
-  actions.prepend(againButton);
+  actions.append(againButton);
   actions.before(againWhy);
-  /** The tracker shown, and the name chosen for each missing one (by `missingKey`). */
+  /** The history shown, and the name chosen for each missing one (by `missingKey`). */
   let shown = null;
   const chosen = new Map();
   /** One read per field, and the dataset's fields, while the dialog is open. */
@@ -105,11 +104,10 @@ export function createReplayReport({ dialog, reveal, read, again }) {
   function renderAgain() {
     const offered = shown === null ? [] : missingNames(shown.start?.report ?? []);
     const able = offered.length > 0 && again !== null && again.can(shown.id);
-    againButton.hidden = offered.length === 0;
+    actions.hidden = offered.length === 0;
     againButton.disabled = !able || ![...chosen.values()].some(value => value !== '');
     againWhy.hidden = offered.length === 0 || able;
-    againWhy.textContent = able ? '' : 'The steps it replayed are not at hand on this page: replay the session file again (Load… › Replay a session file here…).';
-    closeButton.textContent = offered.length === 0 ? 'Close' : 'Keep as is';
+    againWhy.textContent = able ? '' : 'The steps it replayed are not at hand on this page: replay the session file again (Open… › Replay a session file here…).';
   }
 
   /** Every control of one missing name shows the same choice. */
@@ -204,22 +202,22 @@ export function createReplayReport({ dialog, reveal, read, again }) {
       .map(missing => ({ missing, to: chosen.get(missingKey(missing)) ?? '' }))
       .filter(choice => choice.to !== '');
     if (choices.length === 0) return;
-    const tracker = shown;
+    const history = shown;
     app.close();
-    void again.replay(tracker, mappingWith(tracker.start?.mapping ?? null, choices));
+    void again.replay(history, mappingWith(history.start?.mapping ?? null, choices));
   });
 
   return {
     /**
-     * @param {object} tracker - the replayed tracker
+     * @param {object} history - the replayed history
      * @param {HTMLElement|null} [opener]
      */
-    open(tracker, opener = null) {
-      shown = tracker;
+    open(history, opener = null) {
+      shown = history;
       chosen.clear();
       reads = new Map();
-      summary.textContent = replayHeading(tracker);
-      list.replaceChildren(...(tracker.start?.report ?? []).map(entry => {
+      summary.textContent = replayHeading(history);
+      list.replaceChildren(...(history.start?.report ?? []).map(entry => {
         const item = doc.createElement('li');
         item.className = 'history-replay-item';
         item.dataset.outcome = entry.outcome;
@@ -238,7 +236,7 @@ export function createReplayReport({ dialog, reveal, read, again }) {
         }
         const what = doc.createElement('span');
         what.className = 'history-replay-reason';
-        // Why it was not applied, else what it was applied with that it was not recorded with.
+        // Why it was not applied, else what to check of it here.
         const why = entry.reason ?? entry.note;
         what.textContent = why === null ? WORDS[entry.outcome] : `${WORDS[entry.outcome]}: ${why}`;
         item.append(mark, label, what);

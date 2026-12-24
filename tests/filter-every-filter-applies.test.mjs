@@ -14,6 +14,8 @@ import { DataStateFilterMethods, collectViewFilters } from '../assets/js/app/sta
 import { DataStateColorMethods } from '../assets/js/app/state/managers/color-manager.js';
 import { FieldSummaryMethods } from '../assets/js/app/state/managers/field/summary.js';
 import { visibleOf } from './helpers/category-state.mjs';
+import { countedInSlices } from './helpers/filter-cell-counts.mjs';
+import { createShownCellVisibilityMask, writableCellVisibilityMask } from '../assets/js/app/state/managers/per-cell-array-ownership.js';
 
 const N = 8;
 
@@ -56,6 +58,8 @@ function liveState() {
     cellVisibilityMask: new Uint8Array(N).fill(1),
     colorsArray: new Uint8Array(N * 4).fill(255),
     ensureCategoryMetadata() {},
+    geneSampleOfField: () => null,
+    valuesShownOf: () => null,
     getActiveField() {
       return this.obsData.fields[this.activeFieldIndex];
     },
@@ -97,9 +101,9 @@ test('the filter list shows every gene and outlier filter, not only the colored 
   const { state, gene } = liveState();
   const rows = collectViewFilters(state);
   assert.deepEqual(rows.map(row => row.id), ['obs-outlier-0', 'var-continuous-1']);
-  assert.deepEqual(rows.map(row => row.text), ['cluster: outlier ≤ 90%', 'CD3E: 1 – 2']);
+  assert.deepEqual(rows.map(row => row.text), ['cluster: outlier ≤ 90%', 'CD3E: from 1']);
   gene._filterEnabled = false;
-  assert.equal(collectViewFilters(state)[1].text, 'CD3E: 1 – 2 (disabled)');
+  assert.equal(collectViewFilters(state)[1].text, 'CD3E: from 1 (disabled)');
   // Removing one through the list removes it, wherever the view is colored.
   state.removeFilter('var-continuous-1');
   assert.deepEqual(gene._continuousFilter, { min: 0, max: 2 });
@@ -109,7 +113,7 @@ test('the filter list shows every gene and outlier filter, not only the colored 
   assert.deepEqual(Array.from(state.categoryTransparency), [1, 1, 1, 1, 1, 1, 1, 1]);
 });
 
-test('the counts read the same filters as the visibility pass', () => {
+test('the counts read the same filters as the visibility pass', async () => {
   const { state, cluster } = liveState();
   state.computeGlobalVisibility();
   // "Available" for the cluster legend: every other filter (the gene and its
@@ -117,8 +121,72 @@ test('the counts read the same filters as the visibility pass', () => {
   const counts = state.computeCategoryCountsForField(cluster);
   assert.deepEqual(counts.available, [1, 1]);
   assert.deepEqual(counts.visible, [1, 1]);
-  const continuous = state._computeCountsForContinuous(state.obsData.fields[1], 'obs', { ignoreSelfFilter: true });
-  assert.deepEqual(continuous, { available: 2, visible: 2 });
+  await countedInSlices(state);
+  // A range's row, of a field with none on: what every filter keeps.
+  assert.deepEqual(state.getFilterCellCounts({ type: 'continuous', source: 'obs', fieldIndex: 1 }), { available: 2, visible: 2 });
+  // The gene's: of the cells the outlier filter keeps.
+  assert.deepEqual(state.getFilterCellCounts({ type: 'continuous', source: 'var', fieldIndex: 1 }), { available: 6, visible: 2 });
+});
+
+test('a filter\'s row says the exact cells shown at once, and of how many once that is counted', async () => {
+  const { state, cluster, gene } = liveState();
+  const score = state.obsData.fields[1];
+  Object.assign(score, { _continuousStats: { min: 0, max: 7 }, _continuousFilter: { min: 0, max: 5 }, _filterEnabled: true });
+  cluster._categoryVisible = visibleOf([true, false]);
+  state.cellVisibilityMask = createShownCellVisibilityMask(N);
+  const rows = () => state.getActiveFiltersStructured().filter(row => row.type !== 'outlier');
+  const keeps = {
+    category: i => cluster._categoryVisible[cluster.codes[i]] === 1,
+    outlier: i => cluster._outlierFilterEnabled === false || !(cluster.outlierQuantiles[i] > cluster._outlierThreshold),
+    obs: i => score.values[i] >= score._continuousFilter.min && score.values[i] <= score._continuousFilter.max,
+    var: i => gene.values[i] >= gene._continuousFilter.min && gene.values[i] <= gene._continuousFilter.max,
+  };
+  const byCell = row => {
+    const own = row.type === 'category' ? 'category' : row.source;
+    const cells = Array.from({ length: N }, (_, i) => i).filter(i => Object.entries(keeps).every(([name, keep]) => name === own || keep(i)));
+    const passing = cells.filter(keeps[own]);
+    return { available: cells.length, visible: own === 'category' ? passing.filter(i => state.cellVisibilityMask[i] === 1).length : passing.length };
+  };
+  const compare = async (expected) => {
+    state.computeGlobalVisibility();
+    for (const row of rows()) {
+      const exact = byCell(row);
+      // A list of fields of its own holds no count yet.
+      state.obsData = { ...state.obsData };
+      assert.deepEqual(state.getFilterCellCounts(row), expected(exact, row), row.id);
+      await countedInSlices(state, { aborted: true });
+      assert.deepEqual(state.getFilterCellCounts(row), expected(exact, row), `${row.id}, its count stopped`);
+      await countedInSlices(state);
+      assert.deepEqual(state.getFilterCellCounts(row), exact, `${row.id}, counted`);
+    }
+  };
+  assert.deepEqual(rows().map(row => row.id), ['obs-category-0', 'obs-continuous-1', 'var-continuous-1']);
+  await compare(exact => ({ available: null, visible: exact.visible }));
+
+  // A gene read for some of the cells, or a cell hidden by hand: the cells shown are not those a range keeps, which are counted.
+  const rangesCounted = (exact, row) => (row.type === 'category' ? { available: null, visible: exact.visible } : exact);
+  state.getGeneSample = () => ({ cells: N });
+  await compare(rangesCounted);
+  delete state.getGeneSample;
+  writableCellVisibilityMask(state)[1] = 0;
+  await compare(rangesCounted);
+
+  // One filter alone: every cell is there for it.
+  state.cellVisibilityMask = createShownCellVisibilityMask(N);
+  cluster._categoryVisible = visibleOf([true, true]);
+  cluster._outlierFilterEnabled = false;
+  gene._filterEnabled = false;
+  gene._continuousFilter = { min: 0, max: 2 };
+  assert.deepEqual(rows().map(row => row.id), ['obs-continuous-1']);
+  await compare(exact => exact);
+  assert.deepEqual(state.getFilterCellCounts(rows()[0]), { available: N, visible: 6 });
+  // Moved since it was counted: no number of the filter before.
+  gene._filterEnabled = true;
+  gene._continuousFilter = { min: 1, max: 2 };
+  await countedInSlices(state);
+  score._continuousFilter = { min: 0, max: 3 };
+  state.computeGlobalVisibility();
+  assert.deepEqual(state.getFilterCellCounts(rows()[0]), { available: null, visible: 2 });
 });
 
 test('cells without a category are counted, and hidden or shown like a category', () => {
@@ -167,6 +235,8 @@ test('the filter list names the smaller side of a legend, and "Missing" only whe
   assert.deepEqual(textOf(field(withMissing, [2, 5], true)), ['cell_type: showing only c2, c5, Missing']);
   // Fewer hidden than shown: the hidden are named.
   assert.deepEqual(textOf(field(everyCategory, [0, 1, 2, 3, 4, 5], true)), ['cell_type: hiding c6, c7']);
+  // As many shown as hidden (one of two sexes): what is shown, as a view split by a field is read.
+  assert.deepEqual(textOf(field(everyCategory, [0, 1, 2, 3], true)), ['cell_type: showing only c0, c1, c2, c3']);
   assert.deepEqual(textOf(field(everyCategory, [0, 1, 2, 3, 4, 5, 6], false)), ['cell_type: hiding c7']);
   // Everything hidden: said so, Missing with it.
   assert.deepEqual(textOf(field(everyCategory, [], false)), ['cell_type: hiding every category']);

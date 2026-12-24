@@ -17,6 +17,7 @@
  */
 
 import { cellPriorityOf } from './cell-priority.js';
+import { ContractError } from '../utils/errors.js';
 import { getDataSourceManager } from './data-source-manager.js';
 import { ANNDATA_SOURCE_TYPE } from './anndata-file-source.js';
 import { parseMappingGraphPath } from './data-mapping-candidates.js';
@@ -24,6 +25,7 @@ import {
   getMetadataLoadSignal,
 } from './metadata-load-contract.js';
 import { throwIfAborted, awaitWithSignal } from '../utils/abort.js';
+import { requireMethod } from '../utils/exact-record.js';
 
 const candidateAnnDataBindings = new WeakMap();
 
@@ -66,16 +68,6 @@ function getAnnDataSource() {
   return null;
 }
 
-function requireMethod(owner, method, label) {
-  if (
-    owner === null ||
-    typeof owner !== 'object' ||
-    typeof owner[method] !== 'function'
-  ) {
-    throw new TypeError(`${label} must implement ${method}().`);
-  }
-}
-
 function requireCandidateAnnDataSource(url, candidateSource) {
   const parsed = parseAnnDataUrl(url);
   if (
@@ -83,7 +75,7 @@ function requireCandidateAnnDataSource(url, candidateSource) {
     typeof parsed.datasetId !== 'string' ||
     parsed.datasetId.length === 0
   ) {
-    throw new TypeError(
+    throw new ContractError('direct-anndata-binding-url',
       'Candidate AnnData binding requires an exact anndata:// dataset URL.'
     );
   }
@@ -100,43 +92,43 @@ function requireCandidateAnnDataSource(url, candidateSource) {
   } else if (typeof candidateSource.getAnnDataSource === 'function') {
     directSource = candidateSource.getAnnDataSource(parsed.datasetId);
     if (directSource === null || typeof directSource !== 'object') {
-      throw new TypeError(
+      throw new ContractError('direct-anndata-candidate-none',
         `Candidate ${candidateType} source reads no direct AnnData file.`
       );
     }
     requireMethod(directSource, 'getType', 'Candidate direct AnnData source');
     const owned = directSource.getType();
     if (owned !== parsed.protocol) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Candidate AnnData URL uses ${parsed.protocol}://, but the candidate ` +
         `${candidateType} source owns ${String(owned)}://.`
-      );
+      ), { code: 'direct-anndata-candidate-protocol' });
     }
   } else {
-    throw new TypeError(
+    throw new ContractError('direct-anndata-candidate-type',
       `Candidate AnnData source must be an "${ANNDATA_SOURCE_TYPE}" source, or ` +
       `expose getAnnDataSource(); received "${String(candidateType)}".`
     );
   }
 
   if (candidateSource.datasetId !== parsed.datasetId) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Candidate AnnData URL belongs to dataset "${parsed.datasetId}", but ` +
       `the candidate source owns "${String(candidateSource.datasetId)}".`
-    );
+    ), { code: 'direct-anndata-candidate-dataset' });
   }
   requireMethod(directSource, 'getAdapter', 'Candidate direct AnnData source');
   requireMethod(directSource, 'getType', 'Candidate direct AnnData source');
   if (directSource.getType() !== parsed.protocol) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Candidate direct AnnData source does not own ${parsed.protocol}://.`
-    );
+    ), { code: 'direct-anndata-candidate-protocol' });
   }
   if (directSource.datasetId !== parsed.datasetId) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Candidate direct AnnData source does not own dataset ` +
       `"${parsed.datasetId}".`
-    );
+    ), { code: 'direct-anndata-candidate-dataset' });
   }
   currentAdapterOf(directSource, parsed.datasetId);
   return Object.freeze({
@@ -154,10 +146,10 @@ function requireCandidateAnnDataSource(url, candidateSource) {
 function currentAdapterOf(directSource, datasetId) {
   const adapter = directSource.getAdapter();
   if (adapter === null || typeof adapter !== 'object') {
-    throw new Error(
+    throw Object.assign(new Error(
       `Candidate direct AnnData adapter is unavailable for dataset ` +
       `"${datasetId}".`
-    );
+    ), { code: 'direct-anndata-adapter-unavailable' });
   }
   return adapter;
 }
@@ -218,7 +210,7 @@ function getAnnDataBinding(url, candidateBinding) {
     typeof candidateBinding !== 'object' ||
     !candidateAnnDataBindings.has(candidateBinding)
   ) {
-    throw new TypeError(
+    throw new ContractError('direct-anndata-binding-origin',
       'Direct AnnData candidate binding must be created by ' +
       'createCandidateAnnDataBinding().'
     );
@@ -230,10 +222,10 @@ function getAnnDataBinding(url, candidateBinding) {
     parsed.protocol !== owner.parsed.protocol ||
     parsed.datasetId !== owner.parsed.datasetId
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Direct AnnData candidate binding does not own the requested protocol ' +
       'and dataset id.'
-    );
+    ), { code: 'direct-anndata-binding-mismatch' });
   }
   // The owner was parsed from the binding's dataset base; the path a caller
   // names belongs to the request, exactly as for an active binding.
@@ -251,44 +243,44 @@ function getAnnDataBinding(url, candidateBinding) {
 export function getActiveAnnDataBinding(url) {
   const parsed = parseAnnDataUrl(url);
   if (!parsed) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Direct AnnData access requires an explicit anndata:// URL: ${String(url)}`
-    );
+    ), { code: 'direct-anndata-url' });
   }
   if (
     typeof parsed.datasetId !== 'string' ||
     parsed.datasetId.length === 0
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Direct AnnData URL is missing its exact dataset id: ${String(url)}`
-    );
+    ), { code: 'direct-anndata-url-dataset-id' });
   }
 
   const manager = getDataSourceManager();
   if (!isAnnDataActive()) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Direct AnnData URL uses ${parsed.protocol}://, but the active ` +
       'dataset is not read by a direct AnnData source'
-    );
+    ), { code: 'direct-anndata-not-active' });
   }
   if (manager.activeDatasetId !== parsed.datasetId) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Direct AnnData URL belongs to dataset "${parsed.datasetId}", but ` +
       `the active dataset is "${String(manager.activeDatasetId)}"`
-    );
+    ), { code: 'direct-anndata-other-dataset' });
   }
 
   const source = getAnnDataSource();
   if (!source || source.datasetId !== parsed.datasetId) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Direct AnnData source does not own dataset "${parsed.datasetId}"`
-    );
+    ), { code: 'direct-anndata-source-dataset' });
   }
   const adapter = source.getAdapter?.();
   if (!adapter) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Direct AnnData adapter is unavailable for dataset "${parsed.datasetId}"`
-    );
+    ), { code: 'direct-anndata-adapter-unavailable' });
   }
   return { adapter, source, parsed };
 }
@@ -324,12 +316,13 @@ export async function anndataLoadPoints(
  * `obs_names` for the names basis: `getCellOrderDigest`).
  *
  * @param {string} url - Explicit direct AnnData URL
- * @param {{signal?: AbortSignal|null}} [options] - Cancels what is read for it
+ * @param {{of?: {kept: Uint32Array|null}|null, signal?: AbortSignal|null}} [options] - `of`: these cells of the file in
+ *   place of the open ones; `signal` cancels what is read for it
  * @returns {Promise<string>}
  */
 export async function anndataCellOrderDigest(url, options = {}, candidateBinding = null) {
   const { adapter, parsed } = getAnnDataBinding(url, candidateBinding);
-  return adapter.getCellOrderDigest(parsed.path, { signal: options.signal ?? null });
+  return adapter.getCellOrderDigest(parsed.path, { of: options.of ?? null, signal: options.signal ?? null });
 }
 
 /**
@@ -432,6 +425,21 @@ export async function anndataGetGeneList(
 }
 
 /**
+ * Which other name source of one gene list's genes holds the most of `names`
+ * (`BaseAnnDataAdapter.findGeneNames`).
+ *
+ * @param {string} url - The gene list's URL (`<base>var` or a mapped route)
+ * @param {ReadonlyArray<string>} choices - `index`, `column:<name>`
+ * @param {ReadonlyArray<string>} names
+ * @param {{signal?: AbortSignal|null}} [options]
+ * @returns {Promise<{choice: string, names: string[]}|null>}
+ */
+export async function anndataFindGeneNames(url, choices, names, { signal = null } = {}) {
+  const { adapter, parsed } = getActiveAnnDataBinding(url);
+  return adapter.findGeneNames(parsed.path, choices, names, { signal });
+}
+
+/**
  * The genes of one gene list that one boolean var column of their axis marks
  * (`BaseAnnDataAdapter.getMarkedGenes`), by their names in that list.
  *
@@ -459,6 +467,18 @@ export async function anndataLoadObsField(
 ) {
   const { adapter } = getAnnDataBinding(url, candidateBinding);
   return adapter.getObsFieldData(fieldKey, { signal: options.signal ?? null });
+}
+
+/**
+ * The digest of an obs column the caller holds over the open cells of an
+ * AnnData source (`BaseAnnDataAdapter.digestObsField`).
+ * @param {string} url - Explicit direct AnnData URL
+ * @param {Parameters<typeof import('./field-digest.js').fieldDigest>[0]} column
+ * @returns {Promise<string>}
+ */
+export async function anndataDigestObsField(url, column, candidateBinding = null) {
+  const { adapter } = getAnnDataBinding(url, candidateBinding);
+  return adapter.digestObsField(column);
 }
 
 /**
@@ -507,7 +527,7 @@ export async function anndataLoadRows(kind, url, rows, options = {}, candidateBi
   if (kind === 'vectors') return adapter.getVectorRows(parsed.path, options.dimension, rows, { signal });
   if (kind === 'obs') return adapter.getObsFieldRows(options.key, rows, { categories: options.categories ?? null, signal });
   if (kind === 'gene') return adapter.getGeneValueRows(parsed.path, rows, { signal, owner: options.owner ?? null });
-  throw new TypeError(`No rows of a dataset part of kind '${String(kind)}'.`);
+  throw new ContractError('dataset-part-kind', `No rows of a dataset part of kind '${String(kind)}'.`);
 }
 
 /**
@@ -523,15 +543,42 @@ export async function anndataGeneReadPlan(url, candidateBinding = null) {
 }
 
 /**
+ * Whether the obs column `key`, named like the cells' total counts, is their
+ * total in the matrix of the gene at `url` (`getNamedTotalsAgree`).
+ *
+ * @param {string} url - Explicit direct AnnData URL of a gene of the matrix
+ * @param {string} key
+ * @param {{signal?: AbortSignal|null}} [options]
+ * @returns {Promise<import('./anndata/reader/named-totals.js').TotalsAgreement>}
+ */
+export async function anndataNamedTotalsAgree(url, key, options = {}) {
+  const { adapter, parsed } = getAnnDataBinding(url, null);
+  return adapter.getNamedTotalsAgree(parsed.path, key, options);
+}
+
+/**
+ * The entries the genes at `urls` hold, as far as the reader knows without
+ * a read (`getCountedGeneEntries`): null for each it does not know.
+ *
+ * @param {ReadonlyArray<string>} urls - Genes of one matrix
+ * @returns {Promise<Array<number|null>>}
+ */
+export async function anndataCountedGeneEntries(urls) {
+  const bindings = urls.map(url => getAnnDataBinding(url, null));
+  return bindings[0].adapter.getCountedGeneEntries(bindings.map(binding => binding.parsed.path));
+}
+
+/**
  * The gene sample of the gene at `url` (`getGeneSample`): `{cells, of}` when
  * its matrix's genes are read for the first open cells only, else null.
  *
  * @param {string} url
+ * @param {{held?: boolean, signal?: AbortSignal|null}} [options] - `held`: once they are read for some cell
  * @returns {Promise<{cells: number, of: number}|null>}
  */
-export async function anndataGeneSampleOf(url, candidateBinding = null) {
-  const { adapter, parsed } = getAnnDataBinding(url, candidateBinding);
-  return adapter.getGeneSample?.(parsed.path) ?? null;
+export async function anndataGeneSampleOf(url, options = {}) {
+  const { adapter, parsed } = getAnnDataBinding(url, null);
+  return adapter.getGeneSample?.(parsed.path, options) ?? null;
 }
 
 /**
@@ -648,7 +695,7 @@ export async function anndataLoadGeneCellSubset(
   const bindings = urls.map(url => getAnnDataBinding(url, candidateBinding));
   const { adapter } = bindings[0];
   if (bindings.some(binding => binding.adapter !== adapter)) {
-    throw new RangeError('A cell subset reads the genes of one dataset.');
+    throw Object.assign(new RangeError('A cell subset reads the genes of one dataset.'), { code: 'cells-one-dataset' });
   }
   return adapter.getGeneCellSubset(
     bindings.map(binding => binding.parsed.path),
@@ -711,7 +758,7 @@ export async function anndataDeliverGeneColumns(urls, delivery, options = {}, ca
   const bindings = urls.map(url => getAnnDataBinding(url, candidateBinding));
   const { adapter } = bindings[0];
   if (bindings.some(binding => binding.adapter !== adapter)) {
-    throw new RangeError('A gene delivery reads the genes of one dataset.');
+    throw Object.assign(new RangeError('A gene delivery reads the genes of one dataset.'), { code: 'genes-one-dataset' });
   }
   return adapter.deliverGeneColumns(
     bindings.map(binding => binding.parsed.path),
@@ -734,7 +781,7 @@ export async function anndataDeliverGeneCellSubset(urls, cells, delivery, option
   const bindings = urls.map(url => getAnnDataBinding(url, candidateBinding));
   const { adapter } = bindings[0];
   if (bindings.some(binding => binding.adapter !== adapter)) {
-    throw new RangeError('A cell subset reads the genes of one dataset.');
+    throw Object.assign(new RangeError('A cell subset reads the genes of one dataset.'), { code: 'cells-one-dataset' });
   }
   return adapter.deliverGeneCellSubset(
     bindings.map(binding => binding.parsed.path),
@@ -781,7 +828,7 @@ export async function anndataLoadOutlierQuantiles(
 function requireMappedObspKey(adapter, obspIndex) {
   const item = adapter.getMappingCandidates().obsp[obspIndex];
   if (item === undefined) {
-    throw new RangeError(`This file has no obsp entry ${obspIndex}.`);
+    throw Object.assign(new RangeError(`This file has no obsp entry ${obspIndex}.`), { code: 'obsp-missing' });
   }
   return item.key;
 }
@@ -805,14 +852,14 @@ export async function anndataLoadConnectivity(
     'Direct AnnData connectivity payload'
   );
   if (signal === null) {
-    throw new TypeError(
+    throw new ContractError('connectivity-signal',
       'Direct AnnData connectivity payload options.signal is required'
     );
   }
   throwIfAborted(signal);
   const { adapter, parsed } = getAnnDataBinding(url, candidateBinding);
   if (typeof adapter.getConnectivityEdges !== 'function') {
-    throw new TypeError(
+    throw new ContractError('direct-anndata-adapter-method',
       'Direct AnnData adapters are required to implement getConnectivityEdges()'
     );
   }
@@ -840,12 +887,12 @@ export async function anndataLoadConnectivity(
 export async function anndataLoadConnectivityRows(url, cells, options, candidateBinding = null) {
   const signal = getMetadataLoadSignal(options, 'Direct AnnData connectivity rows');
   if (signal === null) {
-    throw new TypeError('Direct AnnData connectivity rows options.signal is required');
+    throw new ContractError('connectivity-signal', 'Direct AnnData connectivity rows options.signal is required');
   }
   throwIfAborted(signal);
   const { adapter, parsed } = getAnnDataBinding(url, candidateBinding);
   if (typeof adapter.getConnectivityRows !== 'function') {
-    throw new TypeError('Direct AnnData adapters are required to implement getConnectivityRows()');
+    throw new ContractError('direct-anndata-adapter-method', 'Direct AnnData adapters are required to implement getConnectivityRows()');
   }
   const obspIndex = parseMappingGraphPath(parsed.path);
   const rowOptions = obspIndex === null
@@ -877,7 +924,7 @@ export async function anndataGetConnectivitySummary(
     return awaitWithSignal(adapter.getMappedConnectivitySummary(obspIndex, { signal }), signal);
   }
   if (typeof source.getConnectivitySummary !== 'function') {
-    throw new TypeError(
+    throw new ContractError('direct-anndata-adapter-method',
       'Direct AnnData sources are required to implement getConnectivitySummary()'
     );
   }
@@ -886,9 +933,9 @@ export async function anndataGetConnectivitySummary(
     return null;
   }
   if (!summary) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Invalid direct connectivity summary: only exact null represents absence'
-    );
+    ), { code: 'connectivity-summary-absence' });
   }
   return summary;
 }

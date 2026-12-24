@@ -8,7 +8,6 @@
  * - selectors: Variable, gene, page-comparison, and plot type selectors
  * - modal: Modal system with resize and drag
  * - export: Export toolbar and expand button
- * - multi-select-dropdown: Reusable multi-select popup dropdown
  * - stats-display: Statistics rendering
  * - options: Plot options rendering
  */
@@ -53,5 +52,6 @@ export {
 // =============================================================================
 
 export {
+  clearPlotOptions,
   renderPlotOptions
 } from './options.js';

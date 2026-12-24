@@ -19,6 +19,8 @@
  * @module app/actions/outcome
  */
 
+import { ContractError } from '../../utils/errors.js';
+
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
 function isBlob(value) {
@@ -42,7 +44,7 @@ export function outcomeAsJson(value, images = [], path = new Set()) {
     case 'function': case 'symbol': return null;
     default: break;
   }
-  if (path.has(value)) throw new TypeError('The result refers to itself and cannot be written as JSON');
+  if (path.has(value)) throw new ContractError('action-result-cyclic', 'The result refers to itself and cannot be written as JSON');
   if (isBlob(value)) {
     if (IMAGE_TYPES.has(value.type)) {
       images.push(value);

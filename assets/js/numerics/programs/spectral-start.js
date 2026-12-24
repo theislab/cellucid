@@ -66,8 +66,8 @@ const BOX_STEP = 1 << 16;
 const BOX_AXIS = 4;
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'spectral-start': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'spectral-start': ${words}`), { code });
 }
 
 /**
@@ -96,13 +96,13 @@ export const SPECTRAL_START = defineProgram({
 
   shape(params, lengths) {
     const { dim, components } = params;
-    if (dim !== 2 && dim !== 3) refuse(`a start has 2 or 3 dimensions, not ${String(dim)}.`);
-    if (!Number.isSafeInteger(components) || components < 1 || components > dim) refuse(`components is ${String(components)}, not a whole number of 1 to dim (${dim}).`);
+    if (dim !== 2 && dim !== 3) refuse('spectral-start-dimensions', `a start has 2 or 3 dimensions, not ${String(dim)}.`);
+    if (!Number.isSafeInteger(components) || components < 1 || components > dim) refuse('spectral-start-components', `components is ${String(components)}, not a whole number of 1 to dim (${dim}).`);
     const n = lengths.label;
-    if (!Number.isSafeInteger(n) || n < 0) refuse(`label holds ${formatCountOf(n ?? 0, 'value')}: one a vertex.`);
-    if (lengths.vectors !== n * (dim + 1)) refuse(`vectors holds ${formatCountOf(lengths.vectors, 'value')}, not ${dim + 1} for each of ${formatCountOf(n, 'vertex', 'vertices')}.`);
-    if (lengths.start !== n * components) refuse(`start holds ${formatCountOf(lengths.start, 'value')}, not ${components} for each of ${formatCountOf(n, 'vertex', 'vertices')}.`);
-    if (!(lengths.segStart >= 1 && lengths.segStart <= n + 1)) refuse(`segStart holds ${formatCountOf(lengths.segStart ?? 0, 'value')}: one more than the segments, at most n + 1 (${n + 1}), as graph-order writes it.`);
+    if (!Number.isSafeInteger(n) || n < 0) refuse('spectral-start-label-length', `label holds ${formatCountOf(n ?? 0, 'value')}: one a vertex.`);
+    if (lengths.vectors !== n * (dim + 1)) refuse('spectral-start-vectors-length', `vectors holds ${formatCountOf(lengths.vectors, 'value')}, not ${dim + 1} for each of ${formatCountOf(n, 'vertex', 'vertices')}.`);
+    if (lengths.start !== n * components) refuse('spectral-start-start-length', `start holds ${formatCountOf(lengths.start, 'value')}, not ${components} for each of ${formatCountOf(n, 'vertex', 'vertices')}.`);
+    if (!(lengths.segStart >= 1 && lengths.segStart <= n + 1)) refuse('spectral-start-seg-start-length', `segStart holds ${formatCountOf(lengths.segStart ?? 0, 'value')}: one more than the segments, at most n + 1 (${n + 1}), as graph-order writes it.`);
     const rowUnit = rowUnitOf(n);
     return {
       n, dim, components, starts: lengths.segStart, rowUnit, rowUnits: Math.ceil(n / rowUnit),

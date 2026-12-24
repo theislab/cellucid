@@ -8,7 +8,7 @@ import {
 } from '../../../assets/js/app/session/history-file.js';
 import { staleOfFiled } from '../../helpers/owners-without-page.mjs';
 
-/** Every tracker, step and value of a session file: `{manifest, history, values}`. */
+/** Every history, step and value of a session file: `{manifest, history, values}`. */
 export function readWholeSession(bytes) {
   return readHistoryFile(new Blob([bytes]));
 }
@@ -17,7 +17,7 @@ export function readWholeSession(bytes) {
 export async function writeWholeSession({ manifest, history, values }) {
   const blob = await writeHistoryFile({
     header: sessionHeaderOf(manifest), app: manifest.app, actions: manifest.actions, scope: manifest.scope,
-    chrome: manifest.chrome, history, stale: staleOfFiled({ trackers: history.trackers, valueOf: hash => values.get(hash) }),
+    chrome: manifest.chrome, history, stale: staleOfFiled({ histories: history.histories, valueOf: hash => values.get(hash) }),
     valueOf: hash => values.get(hash),
   });
   return Buffer.from(await blob.arrayBuffer());

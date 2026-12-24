@@ -350,10 +350,6 @@ async function startForLocal(page, port, target) {
     return element !== null && !element.disabled && document.documentElement.dataset.startupPhase === 'ready' &&
       (document.getElementById('dataset-name')?.textContent.trim() ?? '') !== '';
   }, input, { timeout: timeoutMs, polling: 100 });
-  if (await page.locator('#welcome-modal').isVisible()) {
-    await page.keyboard.press('Escape');
-    await page.locator('#welcome-modal').waitFor({ state: 'hidden' });
-  }
   return input;
 }
 

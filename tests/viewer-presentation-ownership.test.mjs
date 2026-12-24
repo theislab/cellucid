@@ -11,6 +11,7 @@ import {
   runSynchronousBorrowedViewDataCallback,
   selectPresentedCameraState,
 } from '../assets/js/rendering/viewer/presented-view-layout.js';
+import { connectivityEdgesFromPairs } from './helpers/connectivity-edges.mjs';
 import { viewerInNode } from './helpers/viewer-in-node.mjs';
 
 function cameraState(seed, navigationMode = 'orbit') {
@@ -102,7 +103,7 @@ test('borrowed view callbacks are synchronous and validate every exit path', asy
         validations += 1;
       },
     ),
-    /synchronously|Promise|thenable/i,
+    { code: 'borrowed-view-sync' },
   );
   assert.equal(validations, 1);
 
@@ -160,9 +161,9 @@ test('a borrowed view hands out the viewer\'s own arrays for one synchronous cal
   assert.deepEqual(borrowed.transparency, published.transparency);
   assert.equal(viewer.withBorrowedViewData('live', data => data.transparency), borrowed.transparency);
   // A callback that is not over when it returns would read arrays a later publication replaces.
-  assert.throws(() => viewer.withBorrowedViewData('live', async () => 1), /synchronous/i);
+  assert.throws(() => viewer.withBorrowedViewData('live', async () => 1), { code: 'borrowed-view-sync' });
   // A publication during the call: the borrowed generation changed under it.
-  assert.throws(() => viewer.withBorrowedViewData('live', () => { harness.publishCells(300, 3); }), /generation|changed|current/i);
+  assert.throws(() => viewer.withBorrowedViewData('live', () => { harness.publishCells(300, 3); }), { code: 'view-changed-while-captured' });
 });
 
 test('presented layout mirrors exact odd-sized framebuffer grid arithmetic', () => {
@@ -244,7 +245,7 @@ test('presented layout mirrors exact odd-sized framebuffer grid arithmetic', () 
   });
   assert.throws(
     () => getPresentedPane(single, 'live'),
-    /not presented/i,
+    { code: 'presented-view-absent' },
   );
   const focused = getPresentedPane(single, 'snap_1');
   assert.equal(focused.viewportWidth, canvasWidth);
@@ -262,7 +263,7 @@ test('presented layout mirrors exact odd-sized framebuffer grid arithmetic', () 
       mode: 'grid',
       viewIds: ['live', 'live'],
     }),
-    /unique/i,
+    { code: 'presented-view-ids' },
   );
   assert.throws(
     () => resolvePresentedLayout({
@@ -275,7 +276,7 @@ test('presented layout mirrors exact odd-sized framebuffer grid arithmetic', () 
       mode: 'single',
       viewIds: ['live'],
     }),
-    /absent/i,
+    { code: 'presented-focused-view-absent' },
   );
   assert.throws(
     () => resolvePresentedLayout({
@@ -288,11 +289,11 @@ test('presented layout mirrors exact odd-sized framebuffer grid arithmetic', () 
       mode: 'grid',
       viewIds: ['live'],
     }),
-    /occlusion/i,
+    { code: 'presented-occlusion-ratio' },
   );
 });
 
-test('presented camera selection follows the focused camera, its linked followers, and grid owners', () => {
+test('presented camera selection follows the focused camera, its linked followers, and every other view takes its own', () => {
   const globalCameraState = cameraState(1, 'planar');
   const storedCameraState = cameraState(10, 'free');
 
@@ -302,7 +303,6 @@ test('presented camera selection follows the focused camera, its linked follower
     {
       followsFocusedCamera: true,
       globalCameraState,
-      gridMultiview: true,
       storedCameraState,
       viewId: 'snap_1',
       expected: globalCameraState,
@@ -311,29 +311,18 @@ test('presented camera selection follows the focused camera, its linked follower
     {
       followsFocusedCamera: true,
       globalCameraState,
-      gridMultiview: true,
       storedCameraState,
       viewId: 'live',
       expected: globalCameraState,
     },
-    // Any other grid pane -- another representation, or cameras unlinked --
-    // is drawn from its own stored camera, navigation mode included.
+    // Any other view -- another representation, or cameras unlinked -- is
+    // drawn from its own stored camera, navigation mode included.
     {
       followsFocusedCamera: false,
       globalCameraState,
-      gridMultiview: true,
       storedCameraState,
       viewId: 'snap_1',
       expected: storedCameraState,
-    },
-    // Outside a grid only the focused pane is presented.
-    {
-      followsFocusedCamera: false,
-      globalCameraState,
-      gridMultiview: false,
-      storedCameraState,
-      viewId: 'snap_1',
-      expected: globalCameraState,
     },
   ]) {
     const { expected, ...selection } = options;
@@ -353,11 +342,10 @@ test('presented camera selection follows the focused camera, its linked follower
     () => selectPresentedCameraState({
       followsFocusedCamera: false,
       globalCameraState,
-      gridMultiview: true,
       storedCameraState: null,
       viewId: 'snap_1',
     }),
-    /camera state/i,
+    { code: 'camera-state' },
   );
   // The selection is driven by one exact boolean, never by a truthy value.
   for (const followsFocusedCamera of [1, 'true', null, undefined]) {
@@ -365,11 +353,10 @@ test('presented camera selection follows the focused camera, its linked follower
       () => selectPresentedCameraState({
         followsFocusedCamera,
         globalCameraState,
-        gridMultiview: true,
         storedCameraState,
         viewId: 'snap_1',
       }),
-      /following/i,
+      { code: 'exact-boolean' },
     );
   }
 });
@@ -445,11 +432,11 @@ test('view fog ranges use exact live and snapshot owners without mutation', () =
   );
   assert.throws(
     () => renderer.getViewFogRange('missing', [0, 0, 0]),
-    /does not exist/i,
+    { code: 'render-no-such-view' },
   );
   assert.throws(
     () => renderer.getViewFogRange('live', [0, Number.NaN, 0]),
-    /finite/i,
+    { code: 'render-vector-finite' },
   );
 
   renderer.snapshotBuffers.set('invalid', {
@@ -464,7 +451,7 @@ test('view fog ranges use exact live and snapshot owners without mutation', () =
   });
   assert.throws(
     () => renderer.getViewFogRange('invalid', [0, 0, 0]),
-    /minima/i,
+    { code: 'render-fog-bounds' },
   );
 });
 
@@ -586,13 +573,32 @@ test('presented-state observers hear one change and one settling per camera moti
   viewer.setShaderQuality('light');
   assert.deepEqual(heard.map(event => event.reason), ['overlay', 'overlay', 'style']);
 
+  // Edges on screen: the same number of them again, or a pane asked again,
+  // changes none; fewer do.
+  const cells = Array.from({ length: viewer.getPointCount() - 1 }, (_, cell) => cell);
+  viewer.setupEdgesV2(connectivityEdgesFromPairs(cells, cells.map(cell => cell + 1), viewer.getPointCount()));
+  viewer.setEdgeVisibleTarget(10);
+  viewer.setShowConnectivity(true);
+  heard.length = 0;
+  viewer.setEdgeVisibleTarget(10);
+  viewer.refreshEdgeSelectionForView('live');
+  assert.deepEqual(heard, [], 'the same edges are no change');
+  viewer.setEdgeVisibleTarget(5);
+  assert.deepEqual(heard.map(event => event.reason), ['overlay']);
+  heard.length = 0;
+  viewer.updateEdgeVisibilityV2FromLod(new Uint8Array(viewer.getPointCount()).fill(1), null);
+  viewer.refreshEdgeSelectionForView('live');
+  assert.deepEqual(heard.map(event => event.reason), ['overlay'], 'edges selected again are');
+  viewer.setShowConnectivity(false);
+
   // Gone once unsubscribed; unsubscribing again touches no other observer.
   const other = [];
   viewer.onPresentedViewStateChanged(event => other.push(event.reason));
   unsubscribe();
   unsubscribe();
+  heard.length = 0;
   viewer.setShaderQuality('full');
-  assert.equal(heard.length, 3);
+  assert.deepEqual(heard, []);
   assert.deepEqual(other, ['style']);
 });
 

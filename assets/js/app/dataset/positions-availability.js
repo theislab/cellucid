@@ -80,7 +80,7 @@ export function positionsUnavailableReason(positions, purpose) {
  * Why an action that needs positions is refused (or a gesture said no), or
  * null when it may go on: the fact and the way on, "No dataset is open. Open
  * one in Session › Open data to reset the camera." or the no-embedding
- * sentence. Callers refuse with `{code: 'unavailable'}`.
+ * sentence. Callers refuse with `{code: 'no-positions'}` (kind `unavailable`).
  *
  * @param {Positions} positions
  * @param {string} purpose - What waits for positions, as a verb phrase

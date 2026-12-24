@@ -9,7 +9,8 @@
  * summed while reading (`EmbeddingPayloads.cellOrderDigest`), reading only
  * the rows its sums do not cover. Over the names basis (a dataset whose
  * mapping enables no stored embedding) a cell's obs name, as stored, stands
- * for its coordinates, under the same rule (`reader/names.js`).
+ * for its coordinates, under the same rule (`reader/names.js`). Cells that
+ * are not open digest the same from the file (`reader/stored-cell-order.js`).
  */
 import './helpers/anndata-reader-in-process.mjs';
 import assert from 'node:assert/strict';
@@ -22,6 +23,7 @@ import { annData, countingStore, dataFrame, dense, mapping, strings } from './he
 import { zippedStoreEntries } from './helpers/zarr-corpus.mjs';
 import { memoryStore, openZarr } from '../assets/js/formats/zarr/index.js';
 import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
+import { storedCellOrderDigest } from '../assets/js/data/anndata/reader/stored-cell-order.js';
 import { ZARR_FORMAT } from '../assets/js/data/anndata/elements.js';
 import { EmbeddingPayloads } from '../assets/js/data/embedding-payload.js';
 import {
@@ -35,6 +37,8 @@ import {
   cellOrderNameDigest,
   nameHash,
 } from '../assets/js/data/cell-order-digest.js';
+import { fieldDigest, fieldSums } from '../assets/js/data/field-digest.js';
+import { geneOrderDigest } from '../assets/js/data/anndata/var-axes.js';
 import { createMulberry32 } from '../assets/js/app/utils/random-utils.js';
 import { AnnDataFileSource } from '../assets/js/data/anndata-file-source.js';
 import { storedObsm } from './helpers/stored-obsm.mjs';
@@ -45,7 +49,7 @@ test('the digest is MurmurHash3 lanes of (original position, float32 words), sum
   // Independent reference values (a byte-wise MurmurHash3_x86_32 in Python):
   // the cell at original position 7 with values (1.5, -2.25, 3).
   assert.deepEqual(
-    addCellOrderSums({ low: 0, high: 0 }, new Float32Array([1.5, -2.25, 3]), 3, () => 7),
+    addCellOrderSums({ low: 0, high: 0 }, new Float32Array([1.5, -2.25, 3]), 3, [7]),
     { low: 2472614701, high: 112963305 },
   );
   const values = [1.5, -2.25, 3, 0, 7, -0, NaN, 1e-30, 5, 0.1, 0.2, 0.3];
@@ -71,13 +75,51 @@ test('over the names, each cell is its original position and the MurmurHash3 of 
   assert.equal(cellOrderNameDigest(names), '145a9cf5a01d9f0e');
   assert.equal(cellOrderNameDigest(names, new Uint32Array([5, 0, 9, 2, 7, 3])), 'fbe54b71f0f03b1d');
   assert.equal(cellOrderNameDigest(['test'], new Uint32Array([7])), 'b2ee94aa1caca3bb');
-  assert.deepEqual(addCellOrderNameSums({ low: 0, high: 0 }, ['test'], () => 7), { low: 3269183745, high: 1038015100 });
+  assert.deepEqual(addCellOrderNameSums({ low: 0, high: 0 }, ['test'], [7]), { low: 3269183745, high: 1038015100 });
   // A name longer than any before it: its bytes are all read.
   const long = 'é'.repeat(5000);
   assert.notEqual(nameHash(long), nameHash(`${'é'.repeat(4999)}e`));
   // The cells, not their order; another name at a position digests differently.
   assert.equal(cellOrderNameDigest(['b', 'a'], new Uint32Array([1, 0])), cellOrderNameDigest(['a', 'b']));
   assert.notEqual(cellOrderNameDigest(['b', 'a']), cellOrderNameDigest(['a', 'b']));
+});
+
+test('two files with their genes in another order have another digest; names written apart by a writer have the same', () => {
+  const genes = ['Gcg', 'Ins1', 'Ppy', 'HLA_A', 'TBCE', 'TBCE'];
+  const digest = geneOrderDigest(genes);
+  // Every gene at its own place: any two that change places are seen, the first and the last too.
+  for (const [a, b] of [[0, 1], [2, 3], [0, 5]]) {
+    const swapped = [...genes];
+    [swapped[a], swapped[b]] = [genes[b], genes[a]];
+    assert.notEqual(geneOrderDigest(swapped), digest, `places ${a} and ${b}`);
+  }
+  assert.notEqual(geneOrderDigest(genes.slice(1)), digest);
+  assert.equal(geneOrderDigest(['Gcg', 'Ins1', 'Ppy', 'HLA-A', 'TBCE', 'TBCE-1']), digest);
+  // Each name with its place, counted from 0, as the packages compute it.
+  assert.equal(geneOrderDigest(['', 'a', 'ab', 'abc']), cellOrderNameDigest(['', 'a', 'ab', 'abc'], Uint32Array.of(0, 1, 2, 3)));
+});
+
+test('a column\'s digest is of what each cell carries: its label, or its number as float32', async () => {
+  /** The digest of a column whose open cell `i` is position `originals[i]`; null: `i`. */
+  const digestOf = (column, originals = null) => fieldDigest(column, (part, first) => fieldSums(part, originals, first));
+  // The names' hashes above, each a label of one cell; the same cells whatever number each label has in the column.
+  const labels = ['T', 'B', '', 'NK'];
+  const digest = await digestOf({ codes: Uint8Array.of(0, 1, 1, 255, 2), labels });
+  assert.match(digest, /^[0-9a-f]{16}$/);
+  assert.equal(await digestOf({ codes: Uint16Array.of(2, 0, 0, 65535, 1), labels: ['B', '', 'T'] }), digest, 'the order of the labels, and one no cell carries');
+  assert.equal(await digestOf({ codes: Uint8Array.of(2, 255, 1, 1, 0), labels }, [4, 3, 2, 1, 0]), digest, 'the cells read in another order');
+  assert.notEqual(await digestOf({ codes: Uint8Array.of(1, 0, 1, 255, 2), labels }), digest, 'two cells changed places');
+  assert.notEqual(await digestOf({ codes: Uint8Array.of(0, 1, 1, 2, 2), labels }), digest, 'an empty label is a label');
+  assert.notEqual(await digestOf({ codes: Uint8Array.of(0, 1, 1, 255, 2), labels: ['T cell', 'B', '', 'NK'] }), digest, 'a label by another name');
+  // A label is its text, as it is shown.
+  assert.equal(await digestOf({ codes: Uint8Array.of(0, 1), labels: [1, true] }), await digestOf({ codes: Uint8Array.of(0, 1), labels: ['1', 'true'] }));
+  const values = Float64Array.of(0.1, NaN, -3, 16777217);
+  assert.equal(await digestOf({ values }), cellOrderDigest(values, 1));
+  assert.equal(await digestOf({ values: Float32Array.from(values) }), cellOrderDigest(values, 1));
+  // More cells than one part holds.
+  const many = Uint8Array.from({ length: 1_100_000 }, (_, at) => at % 3);
+  const reversed = many.slice().reverse();
+  assert.equal(await digestOf({ codes: reversed, labels }, Uint32Array.from(many, (_, at) => many.length - 1 - at)), await digestOf({ codes: many, labels }));
 });
 
 test('the digest names cells, not rows: any order, any parts, stored float64 or float32', () => {
@@ -94,8 +136,8 @@ test('the digest names cells, not rows: any order, any parts, stored float64 or 
   // Rounded to float32 first: the same digest.
   assert.equal(cellOrderDigest(Float32Array.from(stored), 2, originals), whole);
   // Sums of parts add.
-  const head = addCellOrderSums({ low: 0, high: 0 }, stored.subarray(0, 300), 2, row => row);
-  const tail = addCellOrderSums({ low: 0, high: 0 }, stored.subarray(300), 2, row => 150 + row);
+  const head = addCellOrderSums({ low: 0, high: 0 }, stored.subarray(0, 300), 2, null);
+  const tail = addCellOrderSums({ low: 0, high: 0 }, stored.subarray(300), 2, null, 150);
   assert.equal(cellOrderDigestOf({ low: (head.low + tail.low) >>> 0, high: (head.high + tail.high) >>> 0 }, n), whole);
   // Another cell at a position, or other values, digest differently.
   const swapped = Uint32Array.from(originals);
@@ -120,7 +162,7 @@ test('block sums: a prefix keeps its whole blocks, a reordered total keeps only 
   sums.add(stored.subarray(0, 5000 * 3), 3, 0, null);
   sums.add(stored.subarray(5000 * 3), 3, 5000, null);
   assert.equal(sums.digest(), cellOrderDigest(stored, 3));
-  assert.throws(() => sums.add(stored.subarray(0, 3), 3, 7, null), /cannot be added/);
+  assert.throws(() => sums.add(stored.subarray(0, 3), 3, 7, null), { code: 'cell-order-digest-rows' });
   const cut = sums.prefix(2 * CELL_ORDER_BLOCK_ROWS + 10);
   assert.equal(cut.covered, 2 * CELL_ORDER_BLOCK_ROWS, 'the block the cut goes through is read again');
   cut.add(stored.subarray(cut.covered * 3, (2 * CELL_ORDER_BLOCK_ROWS + 10) * 3), 3, cut.covered, null);
@@ -323,6 +365,39 @@ test('over the names, a priority-ordered file and the same cells as given digest
   assert.equal(await priority.readCellOrderNameDigest(), cellOrderNameDigest(given));
 });
 
+test('cells that are not open are digested from the file, as the same cells opened are: over a map or the names', async () => {
+  const root = await openRoot(N);
+  const opened = async subset => (await sharedStore(root)).open(subset);
+  const whole = await opened(null);
+  const small = await opened(subsample(3_000));
+  const large = await opened(subsample(12_000));
+  const { kept } = small.cellSubset;
+  for (const [key, columns, digestOf] of [
+    ['X_umap', [0, 1], reader => reader.readCellOrderDigest('X_umap', [0, 1])],
+    // Columns that are not the array's first, stored as float64.
+    ['X_pca', [2, 1], reader => reader.readCellOrderDigest('X_pca', [2, 1])],
+    [null, null, reader => reader.readCellOrderNameDigest()],
+  ]) {
+    const some = await digestOf(small);
+    const all = await digestOf(whole);
+    assert.notEqual(some, all);
+    for (const reader of [whole, small, large]) {
+      assert.equal(await storedCellOrderDigest(reader, key, columns, kept), some, `${key}: a list of cells, ${reader.nObs} open`);
+      assert.equal(await storedCellOrderDigest(reader, key, columns, null), all, `${key}: every cell, ${reader.nObs} open`);
+    }
+  }
+  assert.equal(whole._cache.has('obs_names'), false, 'only the digest is kept');
+
+  // A file that stores its cells in priority order: each cell is named by its original position all the same.
+  const entries = await zippedStoreEntries(path.join(PRIORITY_FIXTURES, 'written.zarr.zip'));
+  const priority = async subset => (await sharedStore(await openZarr(memoryStore(entries), { decodedChunkCacheBytes: 0 }))).open(subset);
+  const [every, first] = [await priority(null), await priority({ mode: 'subsample', k: 30 })];
+  for (const [reader, cells, as] of [[every, first.cellSubset.kept, first], [first, null, every]]) {
+    assert.equal(await storedCellOrderDigest(reader, 'X_umap', [0, 1], cells), await as.readCellOrderDigest('X_umap', [0, 1]));
+    assert.equal(await storedCellOrderDigest(reader, null, null, cells), await as.readCellOrderNameDigest());
+  }
+});
+
 test('over the names, more cells than one step reads digest as one pass over them', async () => {
   // Past one step of the names read (64 blocks of the digest's rows), in
   // index chunks that do not divide it.
@@ -402,11 +477,11 @@ test('through the reader worker, a file that stores no embedding digests its cel
   assert.equal(await source.getAdapter().getCellOrderDigest(CELL_ORDER_NAMES_ROUTE), cellOrderNameDigest(Array.from(originals, p => names[p]), originals));
 });
 
-test('after the cells grow in place, a staged binding reads through the reading now, and the digest is the cells\' ', async t => {
+test('after the cells grow in place, a staged binding reads through the reading now, and the digests are the cells\' ', async t => {
   const log = console.log;
   console.log = () => {};
   t.after(() => { console.log = log; });
-  const { createCandidateAnnDataBinding, anndataCellOrderDigest } = await import('../assets/js/data/anndata-provider.js');
+  const { createCandidateAnnDataBinding, anndataCellOrderDigest, anndataDigestObsField } = await import('../assets/js/data/anndata-provider.js');
   const { anndataZarrZip } = await import('./browser/helpers/anndata-zarr-zip.mjs');
   const n = 600;
   const umap = Float32Array.from({ length: n * 2 }, (_, i) => Math.sin(i * 0.37) * 10);
@@ -433,4 +508,13 @@ test('after the cells grow in place, a staged binding reads through the reading 
   const values = new Float32Array(identity.n * 2);
   originals.forEach((p, row) => values.set([umap[p * 2], umap[p * 2 + 1]], row * 2));
   assert.equal(digest, cellOrderDigest(values, 2, originals));
+  // A column the page holds, its cells named by the reader that opened them; the page keeps its arrays.
+  const numbers = Float32Array.from(originals, p => (p % 7 === 0 ? NaN : p / 3));
+  const labels = ['a', 'b', 'c'];
+  const codes = Uint8Array.from(originals, p => (p % 5 === 0 ? 255 : p % 3));
+  for (const column of [{ values: numbers }, { codes, labels }]) {
+    assert.equal(await anndataDigestObsField(url, column, binding), await fieldDigest(column, (part, first) => fieldSums(part, originals, first)));
+  }
+  assert.deepEqual([numbers.length, codes.length], [identity.n, identity.n]);
+  await assert.rejects(anndataDigestObsField(url, { values: new Float32Array(identity.n + 1) }, binding), { code: 'reader-row-range' });
 });

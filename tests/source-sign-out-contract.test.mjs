@@ -2,7 +2,9 @@
  * Sign out of Google Drive and OneDrive (`app/source-sign-in-view.js`): the
  * sign-in is forgotten at once, and a sign-in the provider did not revoke is
  * said in a notification, never left silent (Google unreachable; Microsoft
- * offers no revocation). Its own process: the page's sign-ins are singletons.
+ * offers no revocation). Whoever shows the line is told which accounts were
+ * signed out, once they are (`sign-out-question-contract` holds what is asked
+ * then). Its own process: the page's sign-ins are singletons.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -46,6 +48,7 @@ test('signing out of a sign-in Google could not revoke says so', async t => {
   values.set('cellucid:google-auth:session', JSON.stringify({
     accessToken: 'TOKEN',
     expiresAt: Date.now() + 3_600_000,
+    connection: 'CONNECTION',
     scope: 'https://www.googleapis.com/auth/drive.file',
   }));
   const { showSourceSignIn } = await import('../assets/js/app/source-sign-in-view.js');
@@ -61,11 +64,17 @@ test('signing out of a sign-in Google could not revoke says so', async t => {
     info: () => 'n',
     warning: (message, options) => warnings.push({ message, options }),
   };
-  const stop = showSourceSignIn({ notifications, documentRef: { getElementById: id => elements[id] ?? null } });
+  const signedOut = [];
+  const stop = showSourceSignIn({
+    notifications,
+    onSignedOut: accounts => signedOut.push([accounts.map(({ name, providers }) => [name, ...providers]), values.has('cellucid:google-auth:session')]),
+    documentRef: { getElementById: id => elements[id] ?? null },
+  });
   t.after(stop);
   assert.equal(elements['data-sign-in-btn'].textContent, 'Sign out');
   elements['data-sign-in-btn'].listeners.get('click')();
   assert.equal(values.has('cellucid:google-auth:session'), false, 'forgotten at once');
+  assert.deepEqual(signedOut, [[[['Google', 'gdrive']], false]], 'told once it is forgotten');
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.deepEqual(revocations, ['https://oauth2.googleapis.com/revoke']);
   assert.equal(warnings.length, 1);

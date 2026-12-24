@@ -13,6 +13,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { DimensionManager } from '../assets/js/data/dimension-manager.js';
+import { tissueArray } from '../assets/js/data/tissue.js';
 import {
   EmbeddingLoadError,
   assembleAnnDataCandidates,
@@ -30,6 +31,7 @@ import {
   UMAP_KEYS,
   defaultEmbeddingSlots,
 } from '../assets/js/data/data-mapping.js';
+import { LOG1P_AS_STORED, LOG1P_AUTOMATIC, describeLikeCounts } from '../assets/js/data/dataset-mapping.js';
 import { NotificationCenter } from '../assets/js/app/notification-center.js';
 import {
   EMBEDDING_CANDIDATE_BUCKETS,
@@ -76,12 +78,10 @@ function anndataMapping({ enabled, defaults }) {
  * live view and snapshot-1 show UMAP because it is the 2D default;
  * snapshot-2 shows t-SNE because the user chose it.
  */
-function makeMappingState({ failLoads = {}, failMoveFor = null, obsm = { X_umap: 2, X_tsne: 2, X_pca: 6, velocity_umap: 2 } } = {}) {
-  const described = describeAnnDataProbes(mappingProbes({
-    nObs: N_OBS,
-    obsm,
-    hasX: true,
-  }));
+function makeMappingState({ failLoads = {}, failMoveFor = null, values = {}, obsm = { X_umap: 2, X_tsne: 2, X_pca: 6, velocity_umap: 2 } } = {}) {
+  const probes = mappingProbes({ nObs: N_OBS, obsm, hasX: true });
+  // `values`: what X's own first values tell of it.
+  const described = describeAnnDataProbes({ ...probes, X: { ...probes.X, ...values } });
   const candidates = assembleAnnDataCandidates(described, {
     slots: { '1d': null, '2d': UMAP, '3d': null },
     guessed: [],
@@ -131,6 +131,7 @@ function makeMappingState({ failLoads = {}, failMoveFor = null, obsm = { X_umap:
     getViewLayoutKey(viewId) {
       return manager.getViewLayout(viewId);
     },
+    getTissueArray: key => ({ ...tissueArray({ key, width: obsm[key] }, []), width: obsm[key] }),
     viewFollowsDefault(viewId) {
       return this.viewContexts.get(viewId).followsDefault;
     },
@@ -224,7 +225,7 @@ test('changing a default loads it first, then moves only the views that follow i
   assert.equal(state.describeDataMappingRefusal(next), null);
   assert.equal(state.previewRepresentationMoves(next), 2);
 
-  assert.equal(await state.applyDataMapping(next, { origin: 'user' }), true);
+  assert.equal((await state.applyDataMapping(next, { origin: 'user' })).changed, true);
   assert.deepEqual(loads, ['X_pca[3,1]'], 'only the layout views move to is loaded');
   assert.equal(manager.getLayout('X_pca[3,1]').origin, 'mapping');
   assert.equal(
@@ -245,7 +246,7 @@ test('changing a default loads it first, then moves only the views that follow i
   );
 
   // The same mapping again changes nothing and announces nothing.
-  assert.equal(await state.applyDataMapping(next, { origin: 'user' }), false);
+  assert.equal((await state.applyDataMapping(next, { origin: 'user' })).changed, false);
   assert.equal(events.length, 2);
 });
 
@@ -254,7 +255,7 @@ test('enabling a representation loads nothing and moves no view', async () => {
   const pca3 = { key: 'X_pca', columns: [0, 1, 2] };
   const next = anndataMapping({ enabled: [pca3, TSNE, UMAP], defaults: { '2d': UMAP } });
   assert.equal(state.previewRepresentationMoves(next), 0);
-  assert.equal(await state.applyDataMapping(next, { origin: 'user' }), true);
+  assert.equal((await state.applyDataMapping(next, { origin: 'user' })).changed, true);
   assert.deepEqual(loads, []);
   assert.deepEqual(moves, []);
   assert.equal(manager.isEnabled('X_pca[0,1,2]'), true);
@@ -268,7 +269,7 @@ test('a view showing a representation that is turned off moves to its dimension\
   const { state, manager, moves } = makeMappingState();
   const next = anndataMapping({ enabled: [UMAP], defaults: { '2d': UMAP } });
   assert.equal(state.previewRepresentationMoves(next), 1);
-  assert.equal(await state.applyDataMapping(next, { origin: 'user' }), true);
+  assert.equal((await state.applyDataMapping(next, { origin: 'user' })).changed, true);
   assert.deepEqual(moves, [['snapshot-2', 'X_umap', true]]);
   assert.equal(manager.isEnabled('X_tsne'), false);
   assert.equal(state.viewFollowsDefault('snapshot-2'), true);
@@ -282,7 +283,7 @@ test('a mapping that enables no embedding empties the live view and retires the 
   const empty = { ...anndataMapping({ enabled: [], defaults: {} }), vectorFields: [] };
   // The live view goes to no layout and each kept view is retired: three views change.
   assert.equal(state.previewRepresentationMoves(empty), 3);
-  assert.equal(await state.applyDataMapping(empty, { origin: 'user' }), true);
+  assert.equal((await state.applyDataMapping(empty, { origin: 'user' })).changed, true);
   assert.deepEqual(moves, [['live', null, true]]);
   assert.deepEqual(loads, []);
   assert.deepEqual([...state.viewContexts.keys()], ['live']);
@@ -298,10 +299,20 @@ test('the first embedding a mapping enables becomes what the empty view shows', 
   moves.length = 0;
   const first = anndataMapping({ enabled: [TSNE], defaults: { '2d': TSNE } });
   assert.equal(state.previewRepresentationMoves({ ...first, vectorFields: [] }), 1);
-  assert.equal(await state.applyDataMapping({ ...first, vectorFields: [] }, { origin: 'user' }), true);
+  assert.equal((await state.applyDataMapping({ ...first, vectorFields: [] }, { origin: 'user' })).changed, true);
   assert.deepEqual(moves, [['live', manager.resolveRepresentation(TSNE), true]]);
   assert.deepEqual(loads, [manager.resolveRepresentation(TSNE)]);
   assert.equal(state.viewFollowsDefault('live'), true);
+});
+
+test('an empty view opens flat when a mapping turns on maps of several dimensions at once', async () => {
+  const { state, manager, moves } = makeMappingState({ obsm: NO_VECTORS });
+  await state.applyDataMapping({ ...anndataMapping({ enabled: [], defaults: {} }), vectorFields: [] }, { origin: 'user' });
+  moves.length = 0;
+  const deep = { key: 'X_pca', columns: [0, 1, 2] };
+  await state.applyDataMapping({ ...anndataMapping({ enabled: [deep, UMAP], defaults: { '2d': UMAP, '3d': deep } }), vectorFields: [] }, { origin: 'user' });
+  assert.deepEqual(moves, [['live', manager.resolveRepresentation(UMAP), true]]);
+  assert.equal(manager.getDefaultDimension(), 2);
 });
 
 test('a failure after the empty view took its first layout takes it back to none', async () => {
@@ -395,15 +406,17 @@ test('a mapping the panel cannot apply is refused with its reason', async () => 
   // nothing enabled, an enabled embedding and no default, a default that is
   // not enabled, a vector field bound to an embedding that is off.
   for (const [mapping, code] of [
-    [anndataMapping({ enabled: [], defaults: { '2d': UMAP } }), 'default_not_enabled'],
-    [anndataMapping({ enabled: [UMAP], defaults: {} }), 'no_default'],
-    [anndataMapping({ enabled: [UMAP], defaults: { '2d': TSNE } }), 'default_not_enabled'],
-    [anndataMapping({ enabled: [TSNE], defaults: { '2d': TSNE } }), 'vector_not_enabled'],
+    [anndataMapping({ enabled: [], defaults: { '2d': UMAP } }), 'mapping-default-not-enabled'],
+    [anndataMapping({ enabled: [UMAP], defaults: {} }), 'mapping-no-default'],
+    [anndataMapping({ enabled: [UMAP], defaults: { '2d': TSNE } }), 'mapping-default-not-enabled'],
+    [anndataMapping({ enabled: [TSNE], defaults: { '2d': TSNE } }), 'mapping-vector-not-enabled'],
   ]) {
     await assert.rejects(
       state.applyDataMapping(mapping, { origin: 'user' }),
       error => error.code === code
     );
+    // The panel's refusal is the validator's too, so what it previews never throws.
+    assert.notEqual(state.describeDataMappingRefusal(mapping), null, code);
   }
 });
 
@@ -719,13 +732,60 @@ test('the checklist lists every representation, its dimension, its default and w
   assert.equal(panel.root.querySelectorAll('.data-mapping-add').filter(node => !node.hidden).length, 1);
   assert.equal(panel.row('PCA 1,2').querySelector('.data-mapping-editor').hidden, true);
   assert.equal(add.dataset.key, 'X_pca');
-  assert.equal(panel.root.querySelector('.disclosure-desc').textContent, '2 on · UMAP 2D');
+  assert.equal(panel.root.querySelector('.disclosure-desc').textContent, '2 on · defaults 2D');
   // Nothing staged: nothing to apply or revert, and each says why.
   assert.equal(panel.apply.disabled, true);
   assert.equal(panel.apply.title, 'Change something above first.');
   assert.equal(panel.revert.disabled, true);
   assert.equal(panel.status().dataset.reason, '');
   assert.equal(panel.status().textContent, '');
+});
+
+test('Expression values asks the file about a column named like the cells\' totals when it is opened, and then says what it answered', async t => {
+  const panel = mountPanel(t);
+  const { state } = panel;
+  const refused = { key: 'UMI count', why: 'short', cells: 255, of: 256 };
+  let plan = { field: null, over: null, genes: 3, refused: [], unasked: 'UMI count' };
+  let asked = 0;
+  Object.assign(state, {
+    varFieldLoader: () => {},
+    getVarAxisGeneCount: () => 3,
+    expressionTransformOffer: () => ({ offered: true, reason: null }),
+    cellTotalsPlan: () => plan,
+    expressionTransformCost: async () => {
+      asked += 1;
+      plan = { ...plan, refused: [refused], unasked: null };
+      return { bytes: 2 * 1024 * 1024, ms: null };
+    },
+  });
+  panel.controls.datasetPublished();
+  const section = [...panel.root.walk()].find(node => node.dataset.mappingSection === 'expression-values');
+  const source = section.querySelector('.expression-values-source');
+  assert.equal(section.hidden, false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(asked, 0, 'closed, nothing is read for its line');
+  section.querySelector('.disclosure-header').dispatch('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(asked, 1);
+  assert.match([...source.walk(), source].map(node => node.textContent).join(''), /Totals: summed \(reads ~2(\.0)? MB\)$/);
+  assert.match(source.title, /obs\['UMI count'\] holds less than the genes of 255 of the 256 cells looked at\.$/);
+});
+
+test('Values offers no log1p of a matrix known to hold counts and says why; of one only taken for counts it offers each, and says what was seen', async t => {
+  const cases = [
+    ['known to hold counts', { counts: true, log1p: false }, { refused: true, said: false }],
+    ['taken for counts', { counts: true, log1p: null }, { refused: false, said: true }],
+    ['no counts', { counts: false, log1p: null }, { refused: false, said: false }],
+  ];
+  for (const [name, values, { refused, said }] of cases) {
+    await t.test(name, panelTest => {
+      const nodes = [...mountPanel(panelTest, { values }).root.walk()];
+      const menu = nodes.find(node => node.localName === 'select' && node.children.some(({ value }) => value === LOG1P_AS_STORED));
+      assert.deepEqual(menu.children.map(({ value, disabled }) => [value, disabled]), [[LOG1P_AUTOMATIC, false], [LOG1P_AS_STORED, false], ...['e', '2', '10'].map(base => [base, refused])]);
+      assert.equal(menu.children.at(-1).textContent.endsWith('holds counts'), refused);
+      assert.equal(nodes.some(node => node.textContent === describeLikeCounts(true, 'X').text), said);
+    });
+  }
 });
 
 test('turning a representation off stages its views\' move to the default, and Revert drops it', t => {
@@ -766,7 +826,7 @@ test('Default makes one representation per dimension the default, and Apply move
   assert.deepEqual(panel.moves, [['live', 'X_tsne', true], ['snapshot-1', 'X_tsne', true]]);
   assert.equal(panel.status().dataset.reason, 'applied');
   assert.equal(panel.apply.disabled, true);
-  assert.equal(panel.root.querySelector('.disclosure-desc').textContent, '2 on · t-SNE 2D');
+  assert.equal(panel.root.querySelector('.disclosure-desc').textContent, '2 on · defaults 2D');
 });
 
 test('turning a representation of a new dimension on makes it that dimension\'s default', t => {
@@ -900,7 +960,7 @@ test('every array of two or more columns offers each dimension its columns allow
   // Applied and restaged: the row is the same node, its editor still open.
   assert.equal(tsne().querySelector('.data-mapping-editor'), editor);
   assert.equal(editor.hidden, false);
-  assert.equal(panel.root.querySelector('.disclosure-desc').textContent, '2 on · UMAP 2D · t-SNE 2 1D');
+  assert.equal(panel.root.querySelector('.disclosure-desc').textContent, '2 on · defaults 2D, 1D');
 });
 
 test('a render updates the rows in place: a change elsewhere replaces no row and keeps the focus', t => {
@@ -937,7 +997,7 @@ test('a notification carries one action, which settles it when taken', t => {
   const hadDocument = Object.hasOwn(globalThis, 'document');
   const hadRaf = Object.hasOwn(globalThis, 'requestAnimationFrame');
   const previousDocument = globalThis.document;
-  globalThis.document = { createElement: () => new FakeNotificationElement() };
+  globalThis.document = { activeElement: null, createElement: () => new FakeNotificationElement(), getElementById: () => null };
   globalThis.requestAnimationFrame = () => 0;
   t.after(() => {
     if (!hadDocument) delete globalThis.document;
@@ -958,21 +1018,22 @@ test('a notification carries one action, which settles it when taken', t => {
 
   assert.throws(
     () => center.info('x', { action: { label: '', run() {} } }),
-    /exactly \{ label, run \}/
+    { code: 'notification-action-shape' }
   );
   assert.throws(
     () => center.loading('x', { action: { label: 'Show', run() {} } }),
-    /not in progress/
+    { code: 'notification-action-type' }
   );
   const other = center.info('y', { duration: 0, action: { label: 'Show', run() {} } });
   assert.throws(
     () => center.show({ id: other, action: { label: 'Other', run() {} } }),
-    /cannot replace the "action" owner/
+    { code: 'notification-update-owner' }
   );
 });
 
 class FakeNotificationElement {
   constructor() {
+    this.ownerDocument = globalThis.document;
     this.listeners = {};
     this.children = [];
     this.dataset = {};
@@ -1098,10 +1159,7 @@ test('a grid export draws each view with the embedding it shows', async () => {
     },
     dimensionLevel: 2,
     geometryGeneration: 3,
-    lodMembership: null,
     drawOrder: null,
-    lodSizeMultiplier: 1,
-    pointLayers: { readSizeMultiplier: 1, readEveryLevel: true },
     renderState: {
       antialias: true,
       backdrop: {
@@ -1109,29 +1167,29 @@ test('a grid export draws each view with the embedding it shows', async () => {
         glowCenterX: 0, look: null, pixelRatio: 1, planarity: 1, stageX: 0, stageZ: 0,
       },
       bgColor: Float32Array.from([1, 1, 1]), cameraDistance: 3,
-      cameraPosition: [0, 0, 3], far: 100, fogColor: Float32Array.from([1, 1, 1]),
+      cameraPosition: [0, 0, 3], coveredLeft: 0, far: 100, fogColor: Float32Array.from([1, 1, 1]),
       fogDensity: 0, fogFar: 3.5, fogNear: 2.5, fov: Math.PI / 4,
       lightDir: Float32Array.from([0, 0, 1]), lightingStrength: 1,
       modelMatrix: new Float32Array(identity), mvpMatrix: new Float32Array(identity),
-      near: 0.01, pointSize: 4, pointSizeMax: 160, projectionMatrix: new Float32Array(identity),
+      near: 0.01, pointSize: 4, pointSizeMax: 160, pixelRatio: 1, projectionMatrix: new Float32Array(identity),
       shaderQuality: 'full', sizeAttenuation: 1, viewMatrix: new Float32Array(identity),
       viewportHeight: 100, viewportWidth: 100,
     },
   };
-  const context = () => ({ centroidColors: null, centroidLabels: [], centroidPositions: null });
   const state = {
-    centroidColors: null,
-    centroidLabels: [],
-    centroidPositions: null,
     dimensionManager: {
       getNormTransform(layoutKey) {
         normTransformReads.push(layoutKey);
         return transforms[layoutKey];
       },
+      getLayout: layoutKey => ({ label: layoutKey, dimension: 2, provenance: { key: layoutKey, columns: null } }),
     },
+    representationNameOf: layout => layout.label,
+    componentNamesOf: () => ['1', '2'],
     getActivePage: () => null,
     getActiveViewId: () => 'live',
     getDatasetGeneration: () => 1,
+    getCentroidsForView: () => ({ positions: null, colors: null, labels: [] }),
     getFieldForView: () => null,
     getFilterSummaryForView: () => [],
     getHighlightedCellCount: () => 0,
@@ -1140,7 +1198,6 @@ test('a grid export draws each view with the embedding it shows', async () => {
     getViewDimensionLevel: () => 2,
     getViewLayoutKey: viewId => layouts[viewId],
     pointCount: 1,
-    viewContexts: new Map([['snapshot-1', context()]]),
   };
   const viewer = {
     getAntialiasing: () => true,
@@ -1151,6 +1208,10 @@ test('a grid export draws each view with the embedding it shows', async () => {
     getSnapshotViews: () => [{ id: 'snapshot-1', label: 't-SNE' }],
     getViewName: () => null,
     getViewLayout: () => ({ liveViewHidden: false, mode: 'grid' }),
+    getFigureConnectivityEdges: () => null,
+    getPresentedSmoke: () => null,
+    getPresentedTissueImages: () => null,
+    getPresentedScaleBarLength: () => null,
     withBorrowedViewData(viewId, callback) {
       borrowed.push(viewId);
       if (viewId === 'snapshot-1') controller.abort(reason);
@@ -1158,10 +1219,10 @@ test('a grid export draws each view with the embedding it shows', async () => {
         colors: Uint8Array.from([255, 255, 255, 255]),
         dimensionLevel: 2,
         geometryGeneration: 3,
-        lodMembership: null,
         drawOrder: null,
         pointCount: 1,
         positions: viewId === 'live' ? Float32Array.from([0.5, 0.5]) : Float32Array.from([-0.5, 0.25]),
+        readProbes: null,
         transparency: Uint8Array.from([1]),
       });
     },
@@ -1174,7 +1235,7 @@ test('a grid export draws each view with the embedding it shows', async () => {
       emphasizeSelection: false, exportAllViews: true, fontFamily: 'Arial, sans-serif',
       fontSizePx: 12, format: 'png', height: 100, includeAxes: true, includeLegend: false,
       legendFontSizePx: 12, legendPosition: 'right', optimizedTargetCount: null,
-      referenceGrid: null, selectionMutedOpacity: 0.15, showOrientation: true,
+      referenceGrid: null, selectionMutedOpacity: 0.15, showOrientation: true, sizeOf: 'plot',
       signal: controller.signal, strategy: null, tickFontSizePx: 12, title: '',
       titleFontSizePx: 15, width: 100, xLabel: 'X', yLabel: 'Y',
     }),
@@ -1183,6 +1244,25 @@ test('a grid export draws each view with the embedding it shows', async () => {
   // Each view's normalization comes from the layout it shows.
   assert.deepEqual(normTransformReads, ['X_umap', 'X_tsne']);
   assert.deepEqual(borrowed, ['live', 'snapshot-1']);
+});
+
+test('a render the next dataset causes before it is published here shows its own mapping, never the last one\'s checklist', t => {
+  const panel = mountPanel(t);
+  // The next dataset's mapping is in the state (its gene list is read, which renders the panel) before the panel
+  // is told it was published: it enables only PCA's first two columns, its velocity drawn on them.
+  const PCA = { key: 'X_pca', columns: [0, 1] };
+  panel.state.publishDatasetMapping({
+    mapping: {
+      ...anndataMapping({ enabled: [PCA], defaults: { '2d': PCA } }),
+      vectorFields: [{ key: 'velocity_umap', embedding: PCA }],
+    },
+    candidates: panel.candidates,
+    origin: 'default',
+  });
+  assert.doesNotThrow(() => panel.controls.render());
+  assert.deepEqual(panel.rows().filter(row => row.enabled).map(row => row.name), ['PCA 1,2']);
+  assert.equal(panel.apply.disabled, true);
+  assert.notEqual(panel.status().dataset.tone, 'danger');
 });
 
 test('an Apply that another dataset supersedes writes nothing into the panel that replaced it', async t => {
@@ -1212,7 +1292,7 @@ test('an Apply whose open cells grow meanwhile is still this dataset\'s: it says
   // not the dataset: the panel reports the outcome.
   panel.state.applyDataMapping = async () => {
     panel.state._datasetGeneration += 1;
-    return true;
+    return { changed: true, dropped: [] };
   };
   panel.apply.dispatch('click');
   await new Promise(resolve => setTimeout(resolve, 0));

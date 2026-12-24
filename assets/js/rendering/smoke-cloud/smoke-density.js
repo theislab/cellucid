@@ -15,7 +15,7 @@ import {
 } from '../shaders/density-shaders.js';
 import { POINT_VISIBILITY_THRESHOLD } from '../alpha-visibility.js';
 import { cellLayerColors } from '../read-cell-layer.js';
-import { requireCleanWebGLState, requireLiveContext } from '../gl-errors.js';
+import { requireCleanWebGLState, requireLiveContext, settleEarlierWebGLErrors } from '../gl-errors.js';
 import { glStateOf } from '../gl-state-shadow.js';
 import {
   createProgram,
@@ -33,6 +33,7 @@ import {
 } from './smoke-density-contract.js';
 import { detectSmokeSupport } from './smoke-capabilities.js';
 import { formatCountOf } from '../../utils/format-units.js';
+import { ContractError } from '../../utils/errors.js';
 
 const gpuSplatResourcesByContext = new WeakMap();
 export const MAX_SPLAT_POINTS_PER_BATCH = 262_144;
@@ -117,7 +118,7 @@ function cachedGPUSplatResourcesAreCurrent(gl, resources) {
 
 export function disposeDensityPipelineResources(gl) {
   if (!gl || typeof gl !== 'object') {
-    throw new TypeError(
+    throw new ContractError('webgl2-required',
       'Smoke density resource disposal requires a WebGL2 rendering context.'
     );
   }
@@ -129,7 +130,7 @@ export function disposeDensityPipelineResources(gl) {
 
 export function invalidateDensityPipelineResources(gl) {
   if (!gl || typeof gl !== 'object') {
-    throw new TypeError(
+    throw new ContractError('webgl2-required',
       'Smoke density resource invalidation requires a WebGL2 rendering context.'
     );
   }
@@ -163,7 +164,7 @@ function getOrCreateGPUSplatResources(gl) {
   function requireAttribute(program, name) {
     const location = gl.getAttribLocation(program, name);
     if (!Number.isInteger(location) || location < 0) {
-      throw new Error(`Smoke density attribute ${name} is unavailable.`);
+      throw Object.assign(new Error(`Smoke density attribute ${name} is unavailable.`), { code: 'gpu-attribute-missing' });
     }
     return location;
   }
@@ -171,7 +172,7 @@ function getOrCreateGPUSplatResources(gl) {
   function requireUniform(program, name) {
     const location = gl.getUniformLocation(program, name);
     if (location === null) {
-      throw new Error(`Smoke density uniform ${name} is unavailable.`);
+      throw Object.assign(new Error(`Smoke density uniform ${name} is unavailable.`), { code: 'gpu-uniform-missing' });
     }
     return location;
   }
@@ -184,9 +185,9 @@ function getOrCreateGPUSplatResources(gl) {
     );
     requireCleanWebGLState(gl, `Smoke density ${label} validation`);
     if (actualBytes !== expectedBytes) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Smoke density ${label} store is ${formatCountOf(actualBytes, 'byte')}; expected exactly ${expectedBytes}.`
-      );
+      ), { code: 'smoke-store-size' });
     }
   }
 
@@ -253,7 +254,7 @@ function getOrCreateGPUSplatResources(gl) {
 
     const cornerBuffer = gl.createBuffer();
     if (!cornerBuffer) {
-      throw new Error('Smoke density corner-buffer allocation failed.');
+      throw Object.assign(new Error('Smoke density corner-buffer allocation failed.'), { code: 'gpu-buffer-creation' });
     }
     createdBuffers.push(cornerBuffer);
     gl.bindBuffer(gl.ARRAY_BUFFER, cornerBuffer);
@@ -337,7 +338,7 @@ function getOrCreateGPUSplatResources(gl) {
 function createAtlasTexture(gl, internalFormat, width, height, format, type) {
   const texture = gl.createTexture();
   if (!texture) {
-    throw new Error('GPU smoke density atlas texture allocation failed.');
+    throw Object.assign(new Error('GPU smoke density atlas texture allocation failed.'), { code: 'gpu-texture-creation' });
   }
   try {
     gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -373,22 +374,22 @@ function attachColorTarget(gl, framebuffer, texture, label) {
     0
   );
   if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-    throw new Error(`GPU smoke density ${label} framebuffer is incomplete.`);
+    throw Object.assign(new Error(`GPU smoke density ${label} framebuffer is incomplete.`), { code: 'gpu-framebuffer-incomplete' });
   }
 }
 
 function requireExactPositionArray(positions, dimension) {
   if (dimension !== 1 && dimension !== 2 && dimension !== 3) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'GPU smoke density dimension must be exactly 1, 2, or 3.'
-    );
+    ), { code: 'smoke-dimension' });
   }
   if (
     !(positions instanceof Float32Array)
     || positions.length === 0
     || positions.length % dimension !== 0
   ) {
-    throw new TypeError(
+    throw new ContractError('smoke-positions',
       'GPU smoke density positions must be a non-empty Float32Array with exactly dimension values per point.'
     );
   }
@@ -396,7 +397,7 @@ function requireExactPositionArray(positions, dimension) {
 
 function requireExactColors(colors, pointCount) {
   if (!(colors instanceof Uint8Array) || colors.length !== pointCount * 4) {
-    throw new TypeError(
+    throw new ContractError('smoke-colors',
       'GPU smoke density colors must be an exact point-count RGBA Uint8Array.'
     );
   }
@@ -410,7 +411,7 @@ function requireExactColors(colors, pointCount) {
 export function requireSmokeLayerColors(layerColors) {
   const isBytes = rgb => Array.isArray(rgb) && rgb.length === 3 && rgb.every(channel => Number.isInteger(channel) && channel >= 0 && channel <= 255);
   if (layerColors === null || typeof layerColors !== 'object' || !isBytes(layerColors.zero) || !isBytes(layerColors.unread)) {
-    throw new TypeError('GPU smoke density layer colors must be {zero, unread}, three bytes each.');
+    throw new ContractError('smoke-layer-colors', 'GPU smoke density layer colors must be {zero, unread}, three bytes each.');
   }
   return layerColors;
 }
@@ -424,7 +425,7 @@ function requireExactVisibility(visibility, pointCount) {
     || visibility === undefined
     || Array.isArray(visibility)
   ) {
-    throw new TypeError(
+    throw new ContractError('smoke-visibility',
       'GPU smoke density visibility must be null or an object of alpha, outlierQuantiles, and outlierThreshold.'
     );
   }
@@ -432,7 +433,7 @@ function requireExactVisibility(visibility, pointCount) {
     !(visibility.alpha instanceof Uint8Array)
     || visibility.alpha.length !== pointCount
   ) {
-    throw new TypeError(
+    throw new ContractError('smoke-visibility-alpha',
       'GPU smoke density visibility alpha must be an exact point-count Uint8Array.'
     );
   }
@@ -444,7 +445,7 @@ function requireExactVisibility(visibility, pointCount) {
       || visibility.outlierQuantiles.length !== pointCount
     )
   ) {
-    throw new TypeError(
+    throw new ContractError('smoke-outlier-quantiles',
       'GPU smoke density outlier quantiles must be null or an exact point-count Float32Array.'
     );
   }
@@ -457,12 +458,12 @@ function requireExactVisibility(visibility, pointCount) {
       || visibility.outlierThreshold > 1
     )
   ) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'GPU smoke density outlier threshold must be between 0 and 1 when quantiles are active.'
-    );
+    ), { code: 'smoke-outlier-threshold' });
   }
   if (!hasOutliers && visibility.outlierThreshold !== null) {
-    throw new TypeError(
+    throw new ContractError('smoke-outlier-threshold',
       'GPU smoke density outlier threshold must be null when quantiles are inactive.'
     );
   }
@@ -489,19 +490,19 @@ function inspectDensitySource(positions, dimension, visibility) {
     // `unplaced-positions.js`) is in no volume.
     if (x !== x && (dimension < 2 || y !== y) && (dimension < 3 || z !== z)) continue;
     if (!Number.isFinite(x)) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `GPU smoke density position component ${positionIndex} must be finite.`
-      );
+      ), { code: 'smoke-position-finite' });
     }
     if (!Number.isFinite(y)) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `GPU smoke density position component ${positionIndex + 1} must be finite.`
-      );
+      ), { code: 'smoke-position-finite' });
     }
     if (!Number.isFinite(z)) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `GPU smoke density position component ${positionIndex + 2} must be finite.`
-      );
+      ), { code: 'smoke-position-finite' });
     }
 
     let visible = true;
@@ -512,9 +513,9 @@ function inspectDensitySource(positions, dimension, visibility) {
         || alphaValue < 0
         || alphaValue > 1
       ) {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           `GPU smoke density visibility alpha ${pointIndex} must be finite and between 0 and 1.`
-        );
+        ), { code: 'smoke-visibility-alpha-value' });
       }
       visible = alphaValue >= POINT_VISIBILITY_THRESHOLD;
     }
@@ -525,9 +526,9 @@ function inspectDensitySource(positions, dimension, visibility) {
         || quantile < -1
         || quantile > 1
       ) {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           `GPU smoke density outlier quantile ${pointIndex} must be finite and between -1 and 1.`
-        );
+        ), { code: 'smoke-outlier-quantile-value' });
       }
       if (visible && quantile >= 0 && quantile > outlierThreshold) {
         visible = false;
@@ -555,9 +556,9 @@ function inspectDensitySource(positions, dimension, visibility) {
   }
 
   if (visiblePointCount > 0 && !containsVisibleInBoundsPoint) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'GPU smoke density requires at least one visible point inside the exact [-1, 1] volume.'
-    );
+    ), { code: 'smoke-no-visible-point' });
   }
   return {
     visiblePointCount,
@@ -598,9 +599,9 @@ function deleteResources(gl, resources, deleteMethod, failures, label) {
 function releaseTrackedResource(gl, resources, resource, deleteMethod, label) {
   const index = resources.indexOf(resource);
   if (index < 0) {
-    throw new Error(
+    throw Object.assign(new Error(
       `GPU smoke density ${label} is not owned by the active build transaction.`
-    );
+    ), { code: 'smoke-build-ownership' });
   }
   deleteGlObject(gl, deleteMethod, resource);
   resources.splice(index, 1);
@@ -625,7 +626,7 @@ function releaseTrackedResource(gl, resources, resource, deleteMethod, label) {
  */
 export function buildDensityTextureGPU(gl, positions, options = {}) {
   if (!gl || typeof gl !== 'object') {
-    throw new TypeError('GPU smoke density requires a WebGL2 rendering context.');
+    throw new ContractError('webgl2-required', 'GPU smoke density requires a WebGL2 rendering context.');
   }
   if (
     !options
@@ -633,7 +634,7 @@ export function buildDensityTextureGPU(gl, positions, options = {}) {
     || Array.isArray(options)
     || Object.getPrototypeOf(options) !== Object.prototype
   ) {
-    throw new TypeError('GPU smoke density options must be one exact plain object.');
+    throw new ContractError('smoke-options-object', 'GPU smoke density options must be one exact plain object.');
   }
   const optionKeys = Object.keys(options);
   const unexpectedOption = optionKeys.find(
@@ -646,15 +647,15 @@ export function buildDensityTextureGPU(gl, positions, options = {}) {
       key !== 'visibility'
   );
   if (unexpectedOption !== undefined) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `GPU smoke density option "${unexpectedOption}" is unknown.`
-    );
+    ), { code: 'smoke-option-unknown' });
   }
   // Positions hold exactly as many components per cell as the embedding has
   // (data/position-layout.js); the splat attribute reads that many and
   // the shader's vec3 input receives zero for the rest.
   if (!Object.hasOwn(options, 'dimension')) {
-    throw new TypeError(
+    throw new ContractError('smoke-dimension',
       'GPU smoke density requires the positions dimension.'
     );
   }
@@ -666,25 +667,25 @@ export function buildDensityTextureGPU(gl, positions, options = {}) {
     || gridSize < 8
     || gridSize > MAX_SMOKE_GRID_SIZE
   ) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `GPU smoke density gridSize must be an integer from 8 through ${MAX_SMOKE_GRID_SIZE}.`
-    );
+    ), { code: 'smoke-grid-size' });
   }
   const gamma = Object.hasOwn(options, 'gamma') ? options.gamma : 0.75;
   if (typeof gamma !== 'number' || !Number.isFinite(gamma)) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'GPU smoke density gamma must remain a finite positive normal Float32 value.'
-    );
+    ), { code: 'smoke-gamma' });
   }
   const gammaFloat32 = Math.fround(gamma);
   if (!Number.isFinite(gammaFloat32) || gammaFloat32 < MIN_NORMAL_FLOAT32) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'GPU smoke density gamma must remain a finite positive normal Float32 value.'
-    );
+    ), { code: 'smoke-gamma' });
   }
   const pointCount = positions.length / dimension;
   if (!Object.hasOwn(options, 'colors')) {
-    throw new TypeError(
+    throw new ContractError('smoke-colors',
       'GPU smoke density requires the per-point display colors.'
     );
   }
@@ -706,14 +707,14 @@ export function buildDensityTextureGPU(gl, positions, options = {}) {
   if (visiblePointCount === 0) return null;
   const flatAxes = smokeFlatAxes(extent, gridSize);
   if (typeof gl.isContextLost !== 'function') {
-    throw new TypeError(
+    throw new ContractError('smoke-context-loss-contract',
       'GPU smoke density requires the exact WebGL2 context-loss contract.'
     );
   }
   if (gl.isContextLost()) {
-    throw new Error(
+    throw Object.assign(new Error(
       'GPU smoke density cannot build while the WebGL2 context is lost.'
-    );
+    ), { code: 'smoke-context-lost' });
   }
   const support = detectSmokeSupport(gl);
   if (!support.supported) throw new SmokeUnsupportedError(support);
@@ -733,21 +734,22 @@ export function buildDensityTextureGPU(gl, positions, options = {}) {
     || !Number.isInteger(maximumTexture3DSize)
     || maximumTexture3DSize < 1
   ) {
-    throw new Error('GPU smoke density received invalid WebGL texture limits.');
+    throw Object.assign(new Error('GPU smoke density received invalid WebGL texture limits.'), { code: 'smoke-texture-limits' });
   }
   if (gridSize > maximumTexture3DSize) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `GPU smoke density gridSize ${gridSize} exceeds MAX_3D_TEXTURE_SIZE ${maximumTexture3DSize}.`
-    );
+    ), { code: 'smoke-grid-past-texture' });
   }
   if (
     atlasWidth > maximumTextureSize
     || atlasHeight > maximumTextureSize
   ) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `GPU smoke density ${atlasWidth}×${atlasHeight} atlas exceeds MAX_TEXTURE_SIZE ${maximumTextureSize}.`
-    );
+    ), { code: 'smoke-atlas-past-texture' });
   }
+  settleEarlierWebGLErrors(gl, 'the GPU smoke density build');
   const previousState = capturePipelineState(gl);
   const startTime = performance.now();
   const transientTextures = [];
@@ -779,12 +781,12 @@ export function buildDensityTextureGPU(gl, positions, options = {}) {
 
     const framebuffer = gl.createFramebuffer();
     if (!framebuffer) {
-      throw new Error('GPU smoke density framebuffer allocation failed.');
+      throw Object.assign(new Error('GPU smoke density framebuffer allocation failed.'), { code: 'gpu-framebuffer-creation' });
     }
     transientFramebuffers.push(framebuffer);
     const colorFramebuffer = gl.createFramebuffer();
     if (!colorFramebuffer) {
-      throw new Error('GPU smoke density color framebuffer allocation failed.');
+      throw Object.assign(new Error('GPU smoke density color framebuffer allocation failed.'), { code: 'gpu-framebuffer-creation' });
     }
     transientFramebuffers.push(colorFramebuffer);
 
@@ -820,7 +822,7 @@ export function buildDensityTextureGPU(gl, positions, options = {}) {
 
     const positionBuffer = gl.createBuffer();
     if (!positionBuffer) {
-      throw new Error('GPU smoke density position-buffer allocation failed.');
+      throw Object.assign(new Error('GPU smoke density position-buffer allocation failed.'), { code: 'gpu-buffer-creation' });
     }
     transientBuffers.push(positionBuffer);
     gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
@@ -835,7 +837,7 @@ export function buildDensityTextureGPU(gl, positions, options = {}) {
     );
     const colorBuffer = gl.createBuffer();
     if (!colorBuffer) {
-      throw new Error('GPU smoke density color-buffer allocation failed.');
+      throw Object.assign(new Error('GPU smoke density color-buffer allocation failed.'), { code: 'gpu-buffer-creation' });
     }
     transientBuffers.push(colorBuffer);
     gl.bindBuffer(gl.ARRAY_BUFFER, colorBuffer);
@@ -844,7 +846,7 @@ export function buildDensityTextureGPU(gl, positions, options = {}) {
     // Density pass: one instance per cell, eight corner vertices each.
     const splatVertexArray = gl.createVertexArray();
     if (!splatVertexArray) {
-      throw new Error('GPU smoke density splat VAO allocation failed.');
+      throw Object.assign(new Error('GPU smoke density splat VAO allocation failed.'), { code: 'gpu-vertex-array-creation' });
     }
     transientVertexArrays.push(splatVertexArray);
     gl.bindVertexArray(splatVertexArray);
@@ -874,7 +876,7 @@ export function buildDensityTextureGPU(gl, positions, options = {}) {
     // Color pass: one point vertex per cell.
     const colorVertexArray = gl.createVertexArray();
     if (!colorVertexArray) {
-      throw new Error('GPU smoke density color VAO allocation failed.');
+      throw Object.assign(new Error('GPU smoke density color VAO allocation failed.'), { code: 'gpu-vertex-array-creation' });
     }
     transientVertexArrays.push(colorVertexArray);
     gl.bindVertexArray(colorVertexArray);
@@ -1007,9 +1009,9 @@ export function buildDensityTextureGPU(gl, positions, options = {}) {
         submittedPointCount += batchPointCount;
       }
       if (submittedPointCount !== visiblePointCount) {
-        throw new Error(
+        throw Object.assign(new Error(
           'GPU smoke density visibility changed during the build transaction.'
-        );
+        ), { code: 'smoke-visibility-changed' });
       }
     }
     gl.disable(gl.BLEND);
@@ -1080,7 +1082,7 @@ export function buildDensityTextureGPU(gl, positions, options = {}) {
 
     candidateTexture = gl.createTexture();
     if (!candidateTexture) {
-      throw new Error('GPU smoke density 3D texture allocation failed.');
+      throw Object.assign(new Error('GPU smoke density 3D texture allocation failed.'), { code: 'gpu-texture-creation' });
     }
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_3D, candidateTexture);
@@ -1246,7 +1248,7 @@ export function buildDensityTextureGPU(gl, positions, options = {}) {
  */
 export function requireSmokeVolume(volumeDesc, owner) {
   if (volumeDesc === null || typeof volumeDesc !== 'object' || Array.isArray(volumeDesc)) {
-    throw new TypeError(`${owner} volume must be an object of data, gridSize, boundsMin, and boundsMax.`);
+    throw new ContractError('smoke-volume', `${owner} volume must be an object of data, gridSize, boundsMin, and boundsMax.`);
   }
   const { data: volume, gridSize, boundsMin, boundsMax } = volumeDesc;
   if (
@@ -1254,15 +1256,15 @@ export function requireSmokeVolume(volumeDesc, owner) {
     || gridSize < 8
     || gridSize > MAX_SMOKE_GRID_SIZE
   ) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `${owner} volume gridSize must be an integer from 8 through ${MAX_SMOKE_GRID_SIZE}.`
-    );
+    ), { code: 'smoke-grid-size' });
   }
   if (
     !(volume instanceof Float32Array) ||
     volume.length !== gridSize * gridSize * gridSize
   ) {
-    throw new TypeError(
+    throw new ContractError('smoke-volume-data',
       `${owner} volume data must be an exact gridSize³ Float32Array.`
     );
   }
@@ -1272,14 +1274,14 @@ export function requireSmokeVolume(volumeDesc, owner) {
       || bound.length !== 3
       || Array.from(bound).some(entry => !Number.isFinite(entry))
     ) {
-      throw new TypeError(`${owner} volume ${name} must contain exactly three finite numbers.`);
+      throw new ContractError('smoke-vector3', `${owner} volume ${name} must contain exactly three finite numbers.`);
     }
   }
   for (let axis = 0; axis < 3; axis++) {
     if (boundsMin[axis] >= boundsMax[axis]) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `${owner} volume boundsMin[${axis}] must be smaller than boundsMax[${axis}].`
-      );
+      ), { code: 'smoke-bounds-order' });
     }
   }
   return volumeDesc;
@@ -1287,7 +1289,7 @@ export function requireSmokeVolume(volumeDesc, owner) {
 
 export function createDensityTexture3D(gl, volumeDesc) {
   if (!gl || typeof gl !== 'object') {
-    throw new TypeError('Smoke density texture creation requires WebGL2.');
+    throw new ContractError('webgl2-required', 'Smoke density texture creation requires WebGL2.');
   }
   const { data: volume, gridSize } = requireSmokeVolume(volumeDesc, 'Smoke density texture');
 
@@ -1297,25 +1299,20 @@ export function createDensityTexture3D(gl, volumeDesc) {
   for (let i = 0; i < volume.length; i++) {
     const value = volume[i];
     if (!Number.isFinite(value) || value < 0 || value > 1) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `Smoke density texture value ${i} must be finite and between 0 and 1.`
-      );
+      ), { code: 'smoke-texture-value' });
     }
     const byte = Math.floor(value * 255 + 0.5);
     texData.fill(byte, i * 4, i * 4 + 4);
   }
 
-  const priorError = gl.getError();
-  if (priorError !== gl.NO_ERROR) {
-    throw new Error(
-      `Smoke density texture cannot start while WebGL error 0x${priorError.toString(16)} is pending.`
-    );
-  }
+  settleEarlierWebGLErrors(gl, 'the smoke density texture upload');
   const previousBinding = gl.getParameter(gl.TEXTURE_BINDING_3D);
   const previousAlignment = gl.getParameter(gl.UNPACK_ALIGNMENT);
   const texture = gl.createTexture();
   if (!texture) {
-    throw new Error('Smoke density 3D texture allocation failed.');
+    throw Object.assign(new Error('Smoke density 3D texture allocation failed.'), { code: 'gpu-texture-creation' });
   }
   try {
     gl.bindTexture(gl.TEXTURE_3D, texture);
@@ -1359,9 +1356,9 @@ export function createDensityTexture3D(gl, volumeDesc) {
     );
     const uploadError = gl.getError();
     if (uploadError !== gl.NO_ERROR) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Smoke density texture upload failed with WebGL error 0x${uploadError.toString(16)}.`
-      );
+      ), { code: 'smoke-texture-upload' });
     }
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, previousAlignment);
     gl.bindTexture(gl.TEXTURE_3D, restorableTexture(previousBinding));
@@ -1401,7 +1398,7 @@ export function createDensityTexture3D(gl, volumeDesc) {
 function allocateVolumeTexture(gl, internalFormat, format, type, size, filter) {
   const texture = gl.createTexture();
   if (!texture) {
-    throw new Error('Smoke derived-volume texture allocation failed.');
+    throw Object.assign(new Error('Smoke derived-volume texture allocation failed.'), { code: 'gpu-texture-creation' });
   }
   gl.bindTexture(gl.TEXTURE_3D, texture);
   gl.texImage3D(
@@ -1431,7 +1428,7 @@ function drawVolumeLayers(gl, fullPane, framebuffer, texture, size, drawLayer, l
       layer === 0
       && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE
     ) {
-      throw new Error(`Smoke ${label} framebuffer is incomplete.`);
+      throw Object.assign(new Error(`Smoke ${label} framebuffer is incomplete.`), { code: 'gpu-framebuffer-incomplete' });
     }
     drawLayer(layer);
     fullPane.draw();
@@ -1466,17 +1463,17 @@ export function smokeOccupancyGridSize(gridSize) {
  */
 export function buildDerivedVolumesGPU(gl, densityTexture, options) {
   if (!gl || typeof gl !== 'object') {
-    throw new TypeError('Smoke derived volumes require a WebGL2 rendering context.');
+    throw new ContractError('webgl2-required', 'Smoke derived volumes require a WebGL2 rendering context.');
   }
   if (!densityTexture) {
-    throw new TypeError('Smoke derived volumes require a density texture.');
+    throw new ContractError('smoke-density-texture', 'Smoke derived volumes require a density texture.');
   }
   if (
     !options
     || typeof options !== 'object'
     || Object.keys(options).sort().join(',') !== 'gridSize,lightDir'
   ) {
-    throw new TypeError(
+    throw new ContractError('smoke-derived-options',
       'Smoke derived-volume options must contain exactly gridSize and lightDir.'
     );
   }
@@ -1486,9 +1483,9 @@ export function buildDerivedVolumesGPU(gl, densityTexture, options) {
     || gridSize < 8
     || gridSize > MAX_SMOKE_GRID_SIZE
   ) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `Smoke derived-volume gridSize must be an integer from 8 through ${MAX_SMOKE_GRID_SIZE}.`
-    );
+    ), { code: 'smoke-grid-size' });
   }
   if (
     !(Array.isArray(lightDir) || lightDir instanceof Float32Array)
@@ -1496,13 +1493,13 @@ export function buildDerivedVolumesGPU(gl, densityTexture, options) {
     || Array.from(lightDir).some(value => !Number.isFinite(value))
     || Math.hypot(...lightDir) < 1e-6
   ) {
-    throw new TypeError(
+    throw new ContractError('smoke-light-direction',
       'Smoke derived-volume lightDir must be three finite numbers of non-zero length.'
     );
   }
   const support = detectSmokeSupport(gl);
   if (!support.supported) throw new SmokeUnsupportedError(support);
-  requireCleanWebGLState(gl, 'Smoke derived-volume preflight');
+  settleEarlierWebGLErrors(gl, 'the smoke derived-volume build');
   const lightGridSize = smokeLightGridSize(gridSize);
   const occupancyGridSize = smokeOccupancyGridSize(gridSize);
   const previousState = capturePipelineState(gl);
@@ -1540,7 +1537,7 @@ export function buildDerivedVolumesGPU(gl, densityTexture, options) {
 
     const framebuffer = gl.createFramebuffer();
     if (!framebuffer) {
-      throw new Error('Smoke derived-volume framebuffer allocation failed.');
+      throw Object.assign(new Error('Smoke derived-volume framebuffer allocation failed.'), { code: 'gpu-framebuffer-creation' });
     }
     transientFramebuffers.push(framebuffer);
     gl.activeTexture(gl.TEXTURE0);

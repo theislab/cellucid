@@ -12,10 +12,11 @@ import {
 } from '../../../data/categorical-storage-contract.js';
 import { isCategoricalCodes } from '../../../data/categorical-storage-contract.js';
 import { abortReason } from '../../../utils/abort.js';
+import { ContractError } from '../../../utils/errors.js';
 
 function requireCategoryInventory(categories) {
-  if (!Array.isArray(categories) || categories.length === 0) {
-    throw new TypeError('Centroid categories must be a non-empty array');
+  if (!Array.isArray(categories)) {
+    throw new ContractError('centroid-categories', 'Centroid categories must be an array');
   }
   const seen = new Set();
   for (let categoryIndex = 0; categoryIndex < categories.length; categoryIndex++) {
@@ -25,12 +26,12 @@ function requireCategoryInventory(categories) {
       (type !== 'string' && type !== 'number' && type !== 'boolean')
       || (type === 'number' && !Number.isFinite(category))
     ) {
-      throw new TypeError(
+      throw new ContractError('centroid-category-type',
         `Centroid category ${categoryIndex} must be a string, finite number, or boolean`
       );
     }
     if (seen.has(category)) {
-      throw new TypeError(`Centroid category ${categoryIndex} is duplicated`);
+      throw new ContractError('centroid-category-twice', `Centroid category ${categoryIndex} is duplicated`);
     }
     seen.add(category);
   }
@@ -63,7 +64,7 @@ function requireCategoryInventory(categories) {
  */
 export function computeAllLayoutCentroids(codes, categories, state) {
   if (!isCategoricalCodes(codes)) {
-    throw new TypeError('Centroid category codes must be Uint8Array, Uint16Array or Uint32Array');
+    throw new ContractError('centroid-codes-type', 'Centroid category codes must be Uint8Array, Uint16Array or Uint32Array');
   }
   requireCategoryInventory(categories);
   const { missingValue: missingCode } = categoricalStorageForCodes(
@@ -72,7 +73,7 @@ export function computeAllLayoutCentroids(codes, categories, state) {
   );
   for (let codeIndex = 0; codeIndex < codes.length; codeIndex++) {
     if (codes[codeIndex] >= categories.length && codes[codeIndex] !== missingCode) {
-      throw new RangeError(`Centroid category code ${codeIndex} is outside the category inventory`);
+      throw Object.assign(new RangeError(`Centroid category code ${codeIndex} is outside the category inventory`), { code: 'centroid-code-outside' });
     }
   }
   if (
@@ -82,7 +83,7 @@ export function computeAllLayoutCentroids(codes, categories, state) {
     || state.pointCount < 1
     || codes.length !== state.pointCount
   ) {
-    throw new TypeError('Centroid computation requires exact current dataset state');
+    throw new ContractError('centroid-state', 'Centroid computation requires exact current dataset state');
   }
   const dimensionManager = state.dimensionManager;
   if (
@@ -90,7 +91,7 @@ export function computeAllLayoutCentroids(codes, categories, state) {
     || typeof dimensionManager.getRegisteredLayouts !== 'function'
     || typeof dimensionManager.getResidentPositions !== 'function'
   ) {
-    throw new TypeError('Centroid computation requires the current DimensionManager');
+    throw new ContractError('centroid-dimension-manager', 'Centroid computation requires the current DimensionManager');
   }
 
   // Every representation whose positions are resident now gets its centroids
@@ -179,14 +180,14 @@ const ACCUMULATORS = [null, accumulateCentroids1, accumulateCentroids2, accumula
  */
 function centroidAccumulator(codes, categories, positions, dim) {
   if (!isCategoricalCodes(codes)) {
-    throw new TypeError('Centroid category codes must be Uint8Array, Uint16Array or Uint32Array');
+    throw new ContractError('centroid-codes-type', 'Centroid category codes must be Uint8Array, Uint16Array or Uint32Array');
   }
   requireCategoryInventory(categories);
   if (!Number.isSafeInteger(dim) || dim < 1 || dim > 3) {
-    throw new TypeError('Centroid dimension must be an integer from 1 through 3');
+    throw new ContractError('centroid-dimension', 'Centroid dimension must be an integer from 1 through 3');
   }
   if (!(positions instanceof Float32Array) || positions.length !== codes.length * dim) {
-    throw new TypeError('Centroid positions must be an exact dataset-length Float32Array');
+    throw new ContractError('centroid-positions', 'Centroid positions must be an exact dataset-length Float32Array');
   }
   const numCategories = categories.length;
   const { missingValue: missingCode } = categoricalStorageForCodes(
@@ -203,13 +204,13 @@ function centroidAccumulator(codes, categories, positions, dim) {
     add(from, to) {
       const failed = accumulate(codes, positions, missingCode, numCategories, sums, counts, from, to);
       if (failed < 0) {
-        throw new RangeError(`Centroid category code ${-failed - 1} is outside the category inventory`);
+        throw Object.assign(new RangeError(`Centroid category code ${-failed - 1} is outside the category inventory`), { code: 'centroid-code-outside' });
       }
       if (failed > 0) {
         const cell = failed - 1;
         for (let axis = 0; axis < dim; axis++) {
           if (!Number.isFinite(positions[cell * dim + axis])) {
-            throw new TypeError(`Centroid position ${cell}, axis ${axis} must be finite`);
+            throw new ContractError('centroid-position-finite', `Centroid position ${cell}, axis ${axis} must be finite`);
           }
         }
       }

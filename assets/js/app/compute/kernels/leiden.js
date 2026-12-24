@@ -53,13 +53,12 @@ import { exampleGraph } from '../../../numerics/programs/graph-input.js';
 import { CODES_SUBSET } from '../../../numerics/programs/codes-subset.js';
 import { LEIDEN } from '../../../numerics/programs/leiden.js';
 import { LEIDEN_SEARCH } from '../../../numerics/programs/leiden-search.js';
+import { isRestricted } from './facts/leiden.js';
+import { chosenRecipe } from './labeling.js';
 
 /** What the clusters are the best of, and how freely a vertex joins a group in the refinement: the one choice of each this method has. */
 const QUALITY = 'modularity';
 const RANDOMNESS = 0.01;
-
-/** Whether a method's params (asked, or a recipe's) refine some categories of a labeling. */
-export const isRestricted = params => params.restrict_to !== undefined && params.restrict_to !== null;
 
 /** The clustering program's own parameters from a recipe's (`resolve`), at its resolution or at a ladder's. */
 function clusteringOf(params, seed, resolutions = [params.resolution]) {
@@ -71,18 +70,6 @@ const prefixOf = categories => `${categories.map(String).join('-')},`;
 
 /** Whether `label` is one a cluster of a refinement with this prefix is named: the prefix, then a whole number as text. */
 const isClusterLabel = (label, prefix) => label.startsWith(prefix) && /^(0|[1-9][0-9]*)$/.test(label.slice(prefix.length));
-
-/**
- * The categories refined as the recipe records them: the field's stored key
- * and its stored categories in the order named (`shape.categories`, as the
- * plan placed them; the names asked where no plan placed them).
- *
- * @param {{field: string, categories: string[]}} named
- * @param {{field: string, categories: string[]}|null|undefined} placed
- */
-function restrictRecipe(named, placed) {
-  return { field: placed?.field ?? named.field, categories: [...(placed?.categories ?? named.categories)] };
-}
 
 /**
  * The plan's placing of the categories refined: their codes, ascending, and
@@ -174,7 +161,7 @@ export const LEIDEN_KERNEL = Object.freeze({
    */
   resolve(params, shape) {
     const { resolution, n_iterations, random_state } = params;
-    const restrict = isRestricted(params) ? restrictRecipe(params.restrict_to, shape.categories) : null;
+    const restrict = isRestricted(params) ? chosenRecipe(params.restrict_to, shape.categories) : null;
     const resolved = {
       params: { resolution, n_iterations, quality: QUALITY, randomness: RANDOMNESS, weighted: true, ...(restrict === null ? {} : { restrict_to: restrict }) },
       seed: random_state,

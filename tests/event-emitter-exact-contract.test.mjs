@@ -10,33 +10,33 @@ test('event subscriptions require exact event and callback ownership', () => {
   for (const event of [null, undefined, 7, '', ' changed ', '\n']) {
     assert.throws(
       () => emitter.on(event, callback),
-      /event.*non-empty.*trimmed string/i,
+      { code: 'event-name' },
     );
     assert.throws(
       () => emitter.once(event, callback),
-      /event.*non-empty.*trimmed string/i,
+      { code: 'event-name' },
     );
     assert.throws(
       () => emitter.emit(event),
-      /event.*non-empty.*trimmed string/i,
+      { code: 'event-name' },
     );
     assert.throws(
       () => emitter.listenerCount(event),
-      /event.*non-empty.*trimmed string/i,
+      { code: 'event-name' },
     );
   }
 
   assert.throws(
     () => emitter.on('changed', null),
-    /callback.*function/i,
+    { code: 'event-callback' },
   );
   assert.throws(
     () => emitter.once('changed', {}),
-    /callback.*function/i,
+    { code: 'event-callback' },
   );
   assert.throws(
     () => emitter.off('changed', 'callback'),
-    /callback.*function/i,
+    { code: 'event-callback' },
   );
 });
 

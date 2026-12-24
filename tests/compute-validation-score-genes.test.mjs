@@ -20,7 +20,8 @@
  *   in single and double precision), UCell within one float32 rounding of
  *   the numpy transcription of its package's `u_stat`;
  * - a list matched by the one name rule (by case; a name the matrix does
- *   not hold left out and recorded), the record of what was scored, the
+ *   not hold left out and recorded), the values left to Automatic (counts
+ *   log-normalised, as each run here is asked), the record of what was scored, the
  *   refusal of a list of which the matrix holds no gene, in its method's
  *   words.
  */
@@ -29,6 +30,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { SCORE_GENES_KERNEL } from '../assets/js/app/compute/kernels/score-genes.js';
+import '../assets/js/app/compute/kernels/index.js';
 import { refusalSentence } from '../assets/js/app/compute/methods/define-method.js';
 import { plainSentence } from '../assets/js/app/actions/targets/names.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
@@ -61,7 +63,7 @@ test('the module score of Pancreas is scanpy\'s to float rounding where the cont
   if (skipAbsentDataset(t, 'pancreas.zarr')) return;
   const read = await pancreas();
   const exact = REFERENCE.module.exact;
-  const all = await scoreOnPancreas(SCORE_GENES, { gene_list: ASKED, flavor: 'module', ctrl_size: exact.ctrl_size, n_bins: exact.n_bins, values: 'normalized_log1p' }, read);
+  const all = await scoreOnPancreas(SCORE_GENES, { gene_list: ASKED, flavor: 'module', ctrl_size: exact.ctrl_size, n_bins: exact.n_bins }, read);
   const ours = scoreOf(all.elements);
   const distance = largestDistance(ours.score, exact.scores);
   t.diagnostic(`exact controls: largest distance ${distance.toExponential(2)}, ${ours.record.control_genes.length} controls`);
@@ -73,7 +75,7 @@ test('the module score of Pancreas is scanpy\'s to float rounding where the cont
   assert.equal(all.summary.controls, ours.record.control_genes.length);
 
   const seeded = REFERENCE.module.seeds;
-  const usual = await scoreOnPancreas(SCORE_GENES, { gene_list: ASKED, flavor: 'module', values: 'normalized_log1p' }, read);
+  const usual = await scoreOnPancreas(SCORE_GENES, { gene_list: ASKED, flavor: 'module' }, read);
   const score = scoreOf(usual.elements).score;
   let squares = 0;
   for (let cell = 0; cell < score.length; cell++) squares += (score[cell] - seeded.mean[cell]) ** 2;
@@ -89,7 +91,7 @@ test('the mean, the median, the mean z-score and UCell of Pancreas are numpy\'s'
   if (skipAbsentDataset(t, 'pancreas.zarr')) return;
   const read = await pancreas();
   for (const flavor of ['mean', 'median', 'mean_z']) {
-    const { elements, summary } = await scoreOnPancreas(SCORE_GENES, { gene_list: ASKED, flavor, values: 'normalized_log1p' }, read);
+    const { elements, summary } = await scoreOnPancreas(SCORE_GENES, { gene_list: ASKED, flavor }, read);
     const distance = largestDistance(scoreOf(elements).score, REFERENCE[flavor]);
     t.diagnostic(`${flavor}: largest distance ${distance.toExponential(2)}`);
     assert.ok(distance <= ROUNDING, `${flavor}: ${distance} from numpy's`);
@@ -125,8 +127,32 @@ test('a list of which the matrix holds no gene is refused in its method\'s words
   assert.throws(() => SCORE_GENES_KERNEL.resolve({ ...defaults, flavor: 'ucell', max_rank: 3, gene_list: { name: 'S', genes: ['a', 'b', 'c', 'd', 'e'] } },
     { ...shape, geneLists: { genes: { genes: ['a', 'b', 'c', 'd', 'e'], missing: [], entries: 9 } } }), error => error instanceof KernelRefusal && error.code === 'max-rank'
       && /UCell's rank cutoff \(3, at most the genes of the matrix\) must be more than half of one more than the list's 5 genes/.test(refusalSentence(SCORE_GENES, error)));
-  // Normalised values need counts: refused before a run on a matrix that holds none, Automatic reads them as stored.
-  const noCounts = { ...shape, expression: { ...shape.expression, holdsCounts: false }, geneLists: { genes: { genes: ['a'], missing: [], entries: 1 } } };
-  assert.throws(() => SCORE_GENES_KERNEL.resolve({ ...defaults, gene_list: { name: 'S', genes: ['a'] }, values: 'normalized' }, noCounts), /needs-counts/);
-  assert.equal(SCORE_GENES_KERNEL.resolve({ ...defaults, gene_list: { name: 'S', genes: ['a'] } }, { ...noCounts, transform: { normalize: true, log1p: true } }).params.values, 'stored');
+});
+
+test('Automatic values are counts normalized and log1p, and any other matrix as stored; the named ones as named, the normalized refused where there are no counts', () => {
+  const totals = { source: 'stored', key: 'total_counts' };
+  const list = { genes: ['a'], missing: [], entries: 1 };
+  /** The values a method's recipe holds of a matrix. */
+  const valuesOf = (id, values, holdsCounts) => {
+    const method = methodOf(id);
+    const { params } = method.kernel.resolve({ ...method.options.defaults(), ...(id === 'score-genes' ? { gene_list: { name: 'S', genes: ['a'] } } : {}), ...(values === null ? {} : { values }) }, {
+      cells: 10, target_sum: 1e4, totals, geneLists: { genes: list, s: list, g2m: list },
+      expression: { genes: 5, selected: 5, entries: 20, orientation: 'cells', holdsCounts, varAxis: 'var' },
+    });
+    return { values: params.values, target_sum: params.target_sum, totals: params.totals };
+  };
+  const stored = { values: 'stored', target_sum: undefined, totals: undefined };
+  for (const id of ['score-genes', 'score-genes-cell-cycle']) {
+    assert.deepEqual(valuesOf(id, null, true), { values: 'normalized_log1p', target_sum: 1e4, totals }, id);
+    for (const holdsCounts of [false, null]) assert.deepEqual(valuesOf(id, null, holdsCounts), stored, id);
+    assert.deepEqual(valuesOf(id, 'stored', true), stored, id);
+    assert.deepEqual(valuesOf(id, 'normalized', true), { values: 'normalized', target_sum: 1e4, totals }, id);
+    assert.deepEqual(valuesOf(id, 'log1p', true), { ...stored, values: 'log1p' }, id);
+    assert.throws(() => valuesOf(id, 'normalized', false), { code: 'needs-counts' });
+  }
+  // The sentence of the methods text names them, once a run resolved them.
+  const said = params => methodOf('score-genes-cell-cycle').sentence(params, null);
+  assert.equal(said({ values: 'normalized_log1p', target_sum: 1e4 }), 'Scored the cell cycle of values normalized to 10,000 · log1p');
+  assert.equal(said({ values: 'stored' }), 'Scored the cell cycle of the values as stored');
+  assert.equal(said({ values: 'auto' }), 'Scored the cell cycle');
 });

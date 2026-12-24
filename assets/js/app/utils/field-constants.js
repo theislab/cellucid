@@ -22,6 +22,7 @@ export const FieldSource = Object.freeze({
 export const ChangeType = Object.freeze({
   RENAME: 'rename',
   CATEGORY_RENAME: 'category-rename',
+  CATEGORY_ORDER: 'category-order',
   DELETE: 'delete',
   RESTORE: 'restore',
   CREATE: 'create',
@@ -35,12 +36,24 @@ export const OverlapStrategy = Object.freeze({
   INTERSECTIONS: 'intersections'
 });
 
+/** The `_operation.type` of a field made of what a table says of another field's categories (the `field.from-table` action). */
+export const TABLE_COLUMN_OPERATION = 'table-column';
+
+/** What made a column of what a table says of each cell (`field.push` with `from`): its `_operation.type`. */
+export const CELLS_TABLE_OPERATION = 'cells-table';
+
+/** What made a column of the categories cells have in several others (`field.combine`): its `_operation.type`. */
+export const COMBINE_OPERATION = 'combine';
+
 /**
  * The one spelling of the category of cells without a label: a deleted
  * category's cells (`category.delete`), the cells on no page of Create
  * categorical (`field.create-from-pages`, the builder).
  */
 export const UNASSIGNED_LABEL = 'Unassigned';
+
+/** The one option of a list of fields that has none to offer: short, so it shows whole in the narrowest list. */
+export const NONE_TO_CHOOSE = 'None to choose';
 
 /**
  * Generate a stable composite identifier for a field.

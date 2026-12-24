@@ -32,6 +32,7 @@
  */
 
 import { openFileWritable } from '../../../utils/file-writable.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /** The suffix of the file a replacement is written to before it is moved over its key's. */
 export const REPLACING_SUFFIX = '.cellucid-replacing';
@@ -50,7 +51,7 @@ export const REPLACING_SUFFIX = '.cellucid-replacing';
  */
 export function folderStoreWriter(root) {
   if (root === null || typeof root !== 'object' || root.kind !== 'directory' || typeof root.getDirectoryHandle !== 'function') {
-    throw new TypeError('A Zarr store is written into a folder through its directory handle.');
+    throw new ContractError('zarr-folder-handle', 'A Zarr store is written into a folder through its directory handle.');
   }
   /** Folder handles by path below the root (`''` the root), each a promise while it is found or made. */
   const folders = new Map([['', Promise.resolve(root)]]);
@@ -71,7 +72,7 @@ export function folderStoreWriter(root) {
   /** The folder holding a key's file, and the file's name. */
   async function placeOf(key, create) {
     const names = key.split('/');
-    if (names.some(name => name === '' || name === '.' || name === '..')) throw new TypeError(`'${key}' is not a key of a store's file.`);
+    if (names.some(name => name === '' || name === '.' || name === '..')) throw new ContractError('zarr-folder-key', `'${key}' is not a key of a store's file.`);
     const name = names.pop();
     return { folder: await folderOf(names.join('/'), create), name };
   }
@@ -99,7 +100,7 @@ export function folderStoreWriter(root) {
     async replace(key, bytes) {
       const { folder, name } = await placeOf(key, true);
       const written = await writeWhole(folder, name + REPLACING_SUFFIX, bytes);
-      if (typeof written.move !== 'function') throw new TypeError('This browser cannot move a file in a folder, which replacing one needs.');
+      if (typeof written.move !== 'function') throw new ContractError('zarr-folder-move-unavailable', 'This browser cannot move a file in a folder, which replacing one needs.');
       await written.move(name);
     },
 

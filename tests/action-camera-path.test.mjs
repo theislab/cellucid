@@ -10,7 +10,6 @@ import test from 'node:test';
 
 import { createKeyframeStore } from '../assets/js/app/ui/modules/cinematic-camera/keyframe-store.js';
 import { getActionCatalog, getActions } from '../assets/js/app/actions/index.js';
-import { ActionRefused } from '../assets/js/app/actions/dispatcher.js';
 import { cancelled } from '../assets/js/utils/abort.js';
 import { exampleOf } from '../assets/js/app/actions/schema.js';
 import { cameraStateForOrbitPose } from '../assets/js/rendering/camera-state-contract.js';
@@ -106,8 +105,8 @@ test('keyframe labels are unique: a default label skips labels in use, add and r
   const second = store.add(camera(1), undefined, null);
   assert.deepEqual(store.getAll().map(kf => kf.label), ['KF 2', 'KF 3'],
     'the default "KF 2" is someone\'s already, so the next default is "KF 3"');
-  assert.throws(() => store.add(camera(2), 'KF 3', null), /labeled "KF 3" already/);
-  assert.throws(() => store.rename(first, 'KF 3'), /labeled "KF 3" already/);
+  assert.throws(() => store.add(camera(2), 'KF 3', null), { code: 'keyframe-label-taken' });
+  assert.throws(() => store.rename(first, 'KF 3'), { code: 'keyframe-label-taken' });
   store.rename(second, 'KF 3');
   assert.equal(store.getById(second).label, 'KF 3', 'a keyframe keeps its own label');
   assert.equal(store.getCount(), 2, 'a refused add adds nothing');
@@ -142,11 +141,11 @@ test('camera-path.keyframe.add saves the named camera, label and embedding, befo
 
     await assert.rejects(
       dispatch('camera-path.keyframe.add', { camera: camera(3), label: 'Overview' }),
-      error => error instanceof ActionRefused && error.message === 'A keyframe is labeled "Overview" already; choose another label.'
+      { code: 'keyframe-label-taken' }
     );
     await assert.rejects(
       dispatch('camera-path.keyframe.add', { camera: camera(3), label: LOOP_BACK }),
-      error => error instanceof ActionRefused && /names the return to the first keyframe/.test(error.message)
+      { code: 'keyframe-label-reserved' }
     );
     assert.equal(module.camera.getKeyframeStore().getCount(), 4, 'a refused add saves nothing');
   }, { focusedRepresentation: () => null });
@@ -163,11 +162,11 @@ test('camera-path.keyframe.remove, move and rename name keyframes by label, and 
     assert.deepEqual(labels(module), ['KF 3', 'KF 1', 'KF 2']);
     await assert.rejects(
       dispatch('camera-path.keyframe.move', { keyframe: 'KF 3', direction: 'up' }),
-      { name: 'ActionRefused', message: '"KF 3" is the first keyframe already.' }
+      { code: 'keyframe-move-at-end' }
     );
     await assert.rejects(
       dispatch('camera-path.keyframe.move', { keyframe: 'KF 2', direction: 'down' }),
-      { name: 'ActionRefused', message: '"KF 2" is the last keyframe already.' }
+      { code: 'keyframe-move-at-end' }
     );
 
     await dispatch('camera-path.keyframe.rename', { keyframe: 'KF 1', label: 'Close-up' });
@@ -176,11 +175,11 @@ test('camera-path.keyframe.remove, move and rename name keyframes by label, and 
       'renaming to its own label changes nothing');
     await assert.rejects(
       dispatch('camera-path.keyframe.rename', { keyframe: 'KF 2', label: 'Close-up' }),
-      { name: 'ActionRefused', message: 'A keyframe is labeled "Close-up" already; choose another label.' }
+      { code: 'keyframe-label-taken' }
     );
     await assert.rejects(
       dispatch('camera-path.keyframe.remove', { keyframe: 'KF 9' }),
-      { name: 'ActionRefused', message: 'There is no keyframe "KF 9"; its keyframes are "KF 3", "Close-up" and "KF 2".' }
+      { code: 'no-such-keyframe' }
     );
 
     // The return to start follows its toggle: it is not edited, and nothing moves past it.
@@ -190,13 +189,11 @@ test('camera-path.keyframe.remove, move and rename name keyframes by label, and 
       ['camera-path.keyframe.move', { keyframe: LOOP_BACK, direction: 'up' }],
       ['camera-path.keyframe.rename', { keyframe: LOOP_BACK, label: 'Back' }]
     ]) {
-      await assert.rejects(dispatch(type, params), error => (
-        error instanceof ActionRefused && /The return to the first keyframe cannot be/.test(error.message)
-      ), type);
+      await assert.rejects(dispatch(type, params), { code: 'keyframe-return-fixed' }, type);
     }
     await assert.rejects(
       dispatch('camera-path.keyframe.move', { keyframe: 'KF 2', direction: 'down' }),
-      { name: 'ActionRefused', message: '"KF 2" is the last keyframe before the return to start already.' }
+      { code: 'keyframe-move-at-end' }
     );
 
     await dispatch('camera-path.keyframe.remove', { keyframe: 'Close-up' });
@@ -216,7 +213,7 @@ test('camera-path.keyframe.* refuses a label two restored keyframes share', asyn
     module.camera.restorePath(saved);
     await assert.rejects(
       dispatch('camera-path.keyframe.remove', { keyframe: 'KF 1' }),
-      { name: 'ActionRefused', message: '2 keyframes are labeled "KF 1"; rename all but one first.' }
+      { code: 'ambiguous-keyframe' }
     );
   });
 });
@@ -226,7 +223,7 @@ test('camera-path.duration.set times one transition or every one; the last keyfr
     await addKeyframes(1);
     await assert.rejects(
       dispatch('camera-path.duration.set', { seconds: 2 }),
-      { name: 'ActionRefused', message: 'A transition needs two keyframes; save another camera position first.' }
+      { code: 'transition-needs-two-keyframes' }
     );
     await addKeyframes(2);
     const durations = () => module.camera.getKeyframeStore().getAll().map(kf => kf.transitionDuration);
@@ -234,13 +231,13 @@ test('camera-path.duration.set times one transition or every one; the last keyfr
     assert.deepEqual(durations(), [null, 2.5, null]);
     await assert.rejects(
       dispatch('camera-path.duration.set', { keyframe: 'KF 3', seconds: 1 }),
-      { name: 'ActionRefused', message: 'No transition starts at "KF 3": it is the last keyframe.' }
+      { code: 'transition-from-last-keyframe' }
     );
     assert.deepEqual((await dispatch('camera-path.duration.set', { seconds: 1.5 })).outcome, { keyframes: 3 });
     assert.deepEqual(durations(), [1.5, 1.5, 1.5]);
     await dispatch('camera-path.duration.set', { keyframe: 'KF 1', seconds: null });
     assert.deepEqual(durations(), [null, 1.5, 1.5]);
-    await assert.rejects(dispatch('camera-path.duration.set', { keyframe: 'KF 1', seconds: 0.05 }), /at least 0\.1/);
+    await assert.rejects(dispatch('camera-path.duration.set', { keyframe: 'KF 1', seconds: 0.05 }), { code: 'param-too-small' });
   });
 });
 
@@ -248,7 +245,7 @@ test('a keyframe holds: camera-path.keyframe.add takes a hold, camera-path.hold.
   await withCameraPath(async module => {
     await assert.rejects(
       dispatch('camera-path.hold.set', { seconds: 2 }),
-      { name: 'ActionRefused', message: 'The camera path has no keyframes; save a camera position first.' }
+      { code: 'camera-path-empty' }
     );
     const added = await dispatch('camera-path.keyframe.add', { camera: camera(0), label: 'Wide', hold: 1.5 });
     assert.deepEqual(added.outcome, { keyframe: 'Wide' });
@@ -263,9 +260,9 @@ test('a keyframe holds: camera-path.keyframe.add takes a hold, camera-path.hold.
     assert.equal((await dispatch('camera-path.hold.set', { keyframe: 'KF 1', seconds: 3 })).outcome, null);
     await assert.rejects(
       dispatch('camera-path.hold.set', { keyframe: 'Nope', seconds: 1 }),
-      { name: 'ActionRefused', message: /There is no keyframe "Nope"/ }
+      { code: 'no-such-keyframe' }
     );
-    await assert.rejects(dispatch('camera-path.hold.set', { keyframe: 'KF 1', seconds: -1 }), /seconds/);
+    await assert.rejects(dispatch('camera-path.hold.set', { keyframe: 'KF 1', seconds: -1 }), { code: 'param-too-small' });
 
     const read = (await dispatch('camera-path.get', {})).outcome;
     assert.deepEqual(read.keyframes.map(kf => [kf.label, kf.at, kf.hold, kf.seconds]), [
@@ -280,11 +277,12 @@ test('a keyframe holds: camera-path.keyframe.add takes a hold, camera-path.hold.
     // The hold field of the panel makes one step with exact parameters; a malformed entry none.
     const holdInput = value => ({
       dataset: { holdIndex: '0' }, value,
-      setCustomValidity() {}, reportValidity() {},
+      setCustomValidity() {}, reportValidity() {}, addEventListener() {}, setAttribute() {}, removeAttribute() {},
     });
-    const change = input => module.dom.keyframeList.listeners('change')[0]({
-      target: { closest: selector => (selector === '.cinematic-hold-input' ? input : null) },
-    });
+    const change = input => {
+      const target = { closest: selector => (selector === '.cinematic-hold-input' ? input : null) };
+      for (const listener of module.dom.keyframeList.listeners('change')) listener({ target });
+    };
     assert.deepEqual(await dispatchedDuring(() => change(holdInput('2,5'))), [
       { type: 'camera-path.hold.set', params: { keyframe: 'Wide', seconds: 2.5 } },
     ]);
@@ -303,7 +301,7 @@ test('camera-path.loop-back.set needs two keyframes; camera-path.clear stops pla
     await addKeyframes(1);
     await assert.rejects(
       dispatch('camera-path.loop-back.set', { enabled: true }),
-      { name: 'ActionRefused', message: 'A return to the first keyframe needs two keyframes; save another camera position first.' }
+      { code: 'camera-path-return-needs-two' }
     );
     await addKeyframes(1);
     await dispatch('camera-path.loop-back.set', { enabled: true });
@@ -351,7 +349,17 @@ test('camera-path.playback.set sets each playback control as a person would', as
     await dispatch('camera-path.playback.set', { autoplay: true });
     assert.equal(dom.autoplayCheckbox.checked, true);
     assert.equal(module.camera.getPlaybackController().getState(), 'PLAYING');
-    await assert.rejects(dispatch('camera-path.playback.set', { easing: 'bounce' }), /must be one of/);
+    await assert.rejects(dispatch('camera-path.playback.set', { easing: 'bounce' }), { code: 'param-not-listed' });
+
+    // Its step names a menu's choice as the panel does, a switch on or off.
+    const playback = getActionCatalog().get('camera-path.playback.set');
+    assert.deepEqual(
+      [
+        { position_interpolation: 'catmull-rom' }, { position_interpolation: 'bezier' }, { rotation_interpolation: 'linear' },
+        { easing: 'ease-in-out' }, { loop: true },
+      ].map(params => playback.describe(params, null)),
+      ['Path: smooth curve', 'Path: Bezier', 'Turning: direct', 'Easing: ease in-out', 'Loop: on']
+    );
   });
 });
 
@@ -456,7 +464,7 @@ test('camera-path.play plays the path to its end as one step, camera-path.stop e
   performance.now = () => clock;
   try {
     await withCameraPath(async (module, environment) => {
-      await assert.rejects(dispatch('camera-path.play', {}), { name: 'ActionRefused', message: /plays between two keyframes or more/ });
+      await assert.rejects(dispatch('camera-path.play', {}), { code: 'camera-path-needs-two' });
       assert.deepEqual((await dispatch('camera-path.stop', {})).outcome, { stopped: false }, 'nothing playing: nothing stopped, said');
       await addKeyframes(3);
       await dispatch('camera-path.duration.set', { seconds: 2 });
@@ -669,7 +677,7 @@ test('a keyframe composed by hand keeps the pose its mode drives; its free-fly p
   });
 });
 
-test('a field given as {source, key} where its name is asked for is shown as sent, with the name to give', () => {
+test('a field given in the other of its two forms is shown as sent, with the form to give', () => {
   const catalog = getActions().catalog;
   const problem = (type, params) => {
     try {
@@ -684,9 +692,57 @@ test('a field given as {source, key} where its name is asked for is shown as sen
     problem('analysis.differential.set', { options: { field: { source: 'obs', key: 'cell_type' } } }),
     'analysis.differential.set.options.field must be string, not the object {"source":"obs","key":"cell_type"}: give the name itself, "cell_type"',
   );
+  // And a name where {source, key} is asked for.
+  assert.equal(
+    problem('color.by', { field: 'cell_type' }),
+    'color.by.field must be object or null, not "cell_type": give {"source":"obs","key":"cell_type"}',
+  );
+  // And a list of genes where a named set is.
+  assert.equal(
+    problem('compute.score-genes', { gene_list: ['CD3D', 'CD3E'] }),
+    'compute.score-genes.gene_list must be object or null, not an array: give {name, genes?, library?}',
+  );
+  // A value whose other form is plain is given back in it; an object asked for is said by its parameters.
+  assert.deepEqual([
+    problem('filter.category.visibility', { field: { source: 'obs', key: 'leiden' }, categories: '0', visible: false }),
+    problem('filter.category.visibility', { field: { source: 'obs', key: 'leiden' }, categories: [0], visible: false }),
+    problem('compute.leiden', { resolution: '0.5' }),
+    problem('history.jump', { step: 3 }),
+    problem('history.diff', { a: 's3', b: { step: 's6' } }),
+    problem('field.group', { field: { source: 'obs', key: 'leiden' }, groups: { T: ['0', '1'] } }),
+  ].map(message => / give ([^;]+)/.exec(message)?.[1] ?? null), ['["0"]', '"0"', '0.5', null, '{step, history?}', '[{label, categories}]']);
   // An object without a name is shown as sent, and keeps the leave-it-out hint of an optional parameter.
   assert.equal(
     problem('analysis.differential.set', { options: { field: { name: 'x' } } }),
     'analysis.differential.set.options.field must be string, not the object {"name":"x"}; field is optional: leave it out',
   );
+  // An empty list for one that null empties: left out, the option would keep what it has.
+  assert.equal(
+    problem('analysis.differential.set', { options: { adjustFor: [] } }),
+    'analysis.differential.set.options.adjustFor needs at least 1 item; give null, not an empty list',
+  );
+  assert.equal(problem('analysis.differential.set', { options: { adjustFor: null } }), null);
+});
+
+test('a value that is none of a parameter\'s forms is refused by what is wrong with it as the form it is nearest to, or by the forms there are', () => {
+  const { catalog } = getActions();
+  const problem = params => {
+    try {
+      catalog.check('analysis.enrichment.set', { options: params });
+      return null;
+    } catch (error) {
+      return error.message.replace('analysis.enrichment.set.options.', '');
+    }
+  };
+  const sets = [{ name: 'Beta', genes: ['Ins1'] }, { name: 'Alpha', genes: ['Gcg'], Name: 'Alpha' }];
+  // The person's own gene sets, one key misspelt in the second: where it is, and not to leave the sets out.
+  assert.equal(problem({ geneSets: { name: 'Mine', sets } }), 'geneSets.sets[1] has no parameter "Name" (known: name, genes)');
+  assert.equal(problem({ geneSets: { name: 'Mine', sets: [{ name: 'Beta' }] } }), 'geneSets.sets[0].genes is required');
+  // As near to one form as to another: every form, by its parameters.
+  assert.match(problem({ geneSets: 7 }), /^geneSets must be null, or string, or \{entry, version\?, sha256\?\}, or \{file, sha256\}, or \{file, content\}, or \{name, sets\}, not 7; geneSets is optional: leave it out/);
+  // A constant names a form, so another value there is near none of them.
+  assert.throws(() => catalog.check('analysis.composition.set', { options: { onlyTypes: { mode: 'some' } } }), { code: 'param-no-form' });
+  // A parameter of few choices is said with them, so the form can be written from the refusal.
+  assert.throws(() => catalog.check('analysis.correlation.set', { options: { variableX: 'S_score' } }), ({ message }) => (
+    message.includes('variableX must be null, or {type: "continuous_obs" or "gene_expression", key}, not "S_score"')));
 });

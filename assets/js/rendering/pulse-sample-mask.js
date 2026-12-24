@@ -5,7 +5,7 @@
  * samples the rings cover.
  *
  * Single-sampled frames keep each pane's base layer in a framebuffer of their
- * own (`pulse-layer-cache.js`). A multisampled frame cannot: WebGL2 has no
+ * own (`base-layer-cache.js`). A multisampled frame cannot: WebGL2 has no
  * multisampled texture, a blit into a multisampled framebuffer is an error, and
  * a copy of the resolved base would change every pixel where a ring edge and a
  * base edge share a pixel (the resolve averages the ring blended over each
@@ -27,7 +27,7 @@
  *    depth, and the stencil test is left passing only there
  *    (`beginMaskedPane`);
  * 2. the pane is drawn exactly as a whole frame draws it (backdrop, grid,
- *    points, overlays, rings, edges, centroids, projectiles, anchor);
+ *    points, rings, edges, overlays, centroids, projectiles, anchor);
  * 3. `endPane` checks that no pass turned the stencil test off.
  *
  * A sample outside the mark keeps the value the last frame gave it, which a
@@ -51,7 +51,7 @@
  *   written by a draw: `clear` ignores the stencil test.
  */
 
-import { deleteProgramReleasingUse } from './gl-utils.js';
+import { deleteProgramReleasingUse, enableParallelCompile, linkIsSettled, readLinkStatus, startLink } from './gl-utils.js';
 import { glStateOf } from './gl-state-shadow.js';
 
 // One triangle over the whole viewport. Its corners are an attribute at
@@ -89,7 +89,7 @@ function startProgram(gl) {
   const program = gl.createProgram();
   gl.attachShader(program, vs);
   gl.attachShader(program, fs);
-  gl.linkProgram(program);
+  startLink(gl, program);
   return { program, vs, fs };
 }
 
@@ -126,13 +126,13 @@ export function createPulseSampleMask(gl) {
   let paneActive = false;
   // The reset program `prepare` started, linked on first use.
   let started = null;
-  const parallelCompile = gl.getExtension('KHR_parallel_shader_compile');
+  enableParallelCompile(gl);
 
   function ensureProgram() {
     if (program !== null) return;
     const { program: candidate, vs, fs } = started ?? startProgram(gl);
     started = null;
-    const linked = gl.getProgramParameter(candidate, gl.LINK_STATUS) === true;
+    const linked = readLinkStatus(gl, candidate);
     const log = linked ? '' : `${gl.getProgramInfoLog(candidate)} ${gl.getShaderInfoLog(fs)}`;
     gl.deleteShader(vs);
     gl.deleteShader(fs);
@@ -170,8 +170,7 @@ export function createPulseSampleMask(gl) {
      */
     isReady() {
       if (lost) return false;
-      if (program !== null || started === null || parallelCompile === null) return true;
-      return gl.getProgramParameter(started.program, parallelCompile.COMPLETION_STATUS_KHR) === true;
+      return program !== null || started === null || linkIsSettled(gl, started.program);
     },
 
     /**

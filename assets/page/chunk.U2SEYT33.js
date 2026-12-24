@@ -1,0 +1,1 @@
+import{a as s}from"./chunk.BLB2Q6XA.js";var t=class extends RangeError{static{s(this,"KernelRefusal")}constructor(e,r={}){super(e),this.name="KernelRefusal",this.code=e,this.facts=Object.freeze({...r})}};export{t as a};

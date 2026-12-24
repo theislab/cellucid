@@ -84,7 +84,7 @@ export class SignInSteps {
    * @returns {Promise<unknown>} What `act` resolved with
    */
   request({ account, kind, subject = null, text, action, act, signal = null, claims = null }) {
-    if (typeof act !== 'function') throw new TypeError('A sign-in step needs act().');
+    if (typeof act !== 'function') throw Object.assign(new TypeError('A sign-in step needs act().'), { code: 'sign-in-act' });
     if (signal?.aborted) return Promise.reject(abortReason(signal));
     let step = [...this._steps.values()]
       .find(item => item.account === account && item.kind === kind && item.subject === subject) ?? null;

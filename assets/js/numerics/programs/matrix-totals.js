@@ -21,8 +21,11 @@
  * Either way a cell's total is one float64 sum in ascending gene and a
  * gene's one sum in ascending pass row, so a matrix stored by rows and the
  * same one stored by genes give the same bits, however the stream is cut.
- * A value that is not finite adds nothing; the calls that first walk the
- * entries count their kinds (`pass/kinds.js`), which the summary says.
+ * The calls that first walk the entries count their kinds
+ * (`pass/kinds.js`), which the summary says. A value that is not finite ends
+ * the program after that read (`matrix-not-finite`): the other genes of its
+ * cell do not add up to the cell's library, which every chain that takes
+ * these totals divides by.
  * The totals are placed at scope rows at the end; the summary's `total` is
  * their sum, a grain at a time, folded in grain order.
  *
@@ -32,6 +35,13 @@
  * genes, for doublets): an entry adds where its gene is of its cell's
  * group, in the same order as every other entry, and a cell of no group
  * has no total (NaN) and no gene.
+ *
+ * **Centered log ratio** (`params.clr`, of a matrix of proteins): a cell's
+ * total is what its proteins are divided by, the exponential of the mean of
+ * their `log1p` over every gene of the stream (`../expression-values.js`
+ * `clrSize`), so a program that reads normalised log1p values to a common
+ * total of 1 reads the ratio. Never with groups: a cell's ratio is over all
+ * the proteins of the matrix.
  *
  * Inputs: `scopeRow` (u32, one a pass row: where it is in the scope; an
  * empty array when pass rows are the scope's order), `genes` (i32: the
@@ -53,8 +63,12 @@ import { geneRunEnd, geneRunFirst, grainEnd, grainFirst, grainsOf, rowUnitEnd, r
 import {
   blockOf, geneRunReads, geneUnitEnd, geneUnitFirst, geneUnitReads, geneUnitsOf, grainOf, grainReads, rowUnitReads, scopeRowOf, streamBuffers, streamShape,
 } from '../pass/stream.js';
-import { addGeneToCells, nonzeroOfRow, sumOfRow } from '../pass/sums.js';
+import { addGeneToCells, addLogsToCells, nonzeroOfRow, sumOfRow, sumOfRowLogs } from '../pass/sums.js';
+import { TRANSFORMED_ENTRY } from '../pass/values.js';
+import { clrSize } from '../expression-values.js';
 import { defineProgram } from '../program.js';
+import { KernelRefusal } from '../refusal.js';
+import { ContractError } from '../../utils/errors.js';
 
 /** Tell `into` that a unit writes the totals and the counts of genes with a value of the pass rows `[from, to)`. */
 function writeCells(into, from, to) {
@@ -85,9 +99,9 @@ function groupRow(S, v, row, from, to) {
 
 /**
  * With groups, by genes: stream gene `gene`'s entries `[from, to)` added to the cells whose group reads it,
- * `pass/sums.js` `addGeneToCells`'s rule.
+ * `pass/sums.js` `addGeneToCells`'s rule; `first` is the pass row the totals' element 0 is.
  */
-function addGroupGene(S, v, gene, from, to) {
+function addGroupGene(S, v, gene, from, to, first) {
   const { minor, val, member, rowGroup, cellTotal, cellNonzero } = v;
   const at = gene * S.groups;
   for (let e = from; e < to; e++) {
@@ -95,29 +109,37 @@ function addGroupGene(S, v, gene, from, to) {
     if (value - value !== 0 || value === 0) continue;
     const group = rowGroup[minor[e]];
     if (group < 0 || member[at + group] < 0) continue;
-    cellTotal[minor[e]] += value;
-    cellNonzero[minor[e]]++;
+    cellTotal[minor[e] - first] += value;
+    cellNonzero[minor[e] - first]++;
   }
 }
+
+/**
+ * By genes a cell's totals are owned by its row unit (`cells`), so handed over each worker holds its own rows' alone;
+ * by cells a block's grains write them (`rows`), which makes them state, whole on every worker.
+ */
+const ownedRows = S => (S.orientation === BY_GENES ? { owned: { by: S.rowUnits, row: S.rowUnit } } : {});
 
 export const MATRIX_TOTALS = defineProgram({
   id: 'matrix-totals',
   wasm: false,
   streams: { X: { traversals: () => 1 } },
   shape: (params, lengths, { X }) => {
-    const refuse = message => {
-      throw new TypeError(`Program 'matrix-totals': ${message}`);
+    const refuse = (code, message) => {
+      throw new ContractError(code, `Program 'matrix-totals': ${message}`);
     };
     const pass = streamShape(X, lengths, refuse);
-    if (lengths.genes > X.genes) refuse(`genes asks for the sums of ${formatCountOf(lengths.genes, 'gene')}, of a stream of ${X.genes}.`);
+    if (lengths.genes > X.genes) refuse('matrix-totals-genes-outside', `genes asks for the sums of ${formatCountOf(lengths.genes, 'gene')}, of a stream of ${X.genes}.`);
     const grouped = params.groups === undefined ? 0 : 1;
     const groups = grouped === 1 ? params.groups : 1;
+    const clr = params.clr === true ? 1 : 0;
+    if (clr === 1 && grouped === 1) refuse('matrix-totals-clr-groups', 'a cell\'s centered log ratio is over every gene of the matrix, never over a group\'s.');
     if (grouped === 1) {
-      if (!Number.isSafeInteger(groups) || groups < 1) refuse(`groups is how many group codes the cells have, 1 or more, not ${String(groups)}.`);
-      if (lengths.groupOf !== X.rows) refuse(`groupOf holds ${formatCountOf(lengths.groupOf ?? 0, 'value')}: one a cell (${X.rows}).`);
-      if (lengths.member !== X.genes * groups) refuse(`member holds ${formatCountOf(lengths.member ?? 0, 'value')}: one a stream gene and a group (${X.genes} × ${groups}).`);
+      if (!Number.isSafeInteger(groups) || groups < 1) refuse('matrix-totals-groups', `groups is how many group codes the cells have, 1 or more, not ${String(groups)}.`);
+      if (lengths.groupOf !== X.rows) refuse('matrix-totals-group-of-length', `groupOf holds ${formatCountOf(lengths.groupOf ?? 0, 'value')}: one a cell (${X.rows}).`);
+      if (lengths.member !== X.genes * groups) refuse('matrix-totals-member-length', `member holds ${formatCountOf(lengths.member ?? 0, 'value')}: one a stream gene and a group (${X.genes} × ${groups}).`);
     }
-    return { ...pass, K: lengths.genes, grouped, groups, grains: grainsOf(X.rows) };
+    return { ...pass, K: lengths.genes, grouped, groups, clr, grains: grainsOf(X.rows) };
   },
   buffers: S => ({
     ...streamBuffers(S, 'X'),
@@ -131,8 +153,8 @@ export const MATRIX_TOTALS = defineProgram({
     // With groups, each pass row's group (−1 none).
     rowGroup: { type: 'i32', length: S.grouped * S.n, role: 'state' },
     // By pass row. By genes, row unit u owns its part; by cells, a grain's unit writes its rows once.
-    cellTotal: { type: 'f64', length: S.rowUnits * S.rowUnit, role: 'state', owned: { by: S.rowUnits, row: S.rowUnit } },
-    cellNonzero: { type: 'u32', length: S.rowUnits * S.rowUnit, role: 'state', owned: { by: S.rowUnits, row: S.rowUnit } },
+    cellTotal: { type: 'f64', length: S.rowUnits * S.rowUnit, role: 'state', ...ownedRows(S) },
+    cellNonzero: { type: 'u32', length: S.rowUnits * S.rowUnit, role: 'state', ...ownedRows(S) },
     // By the stream's gene: 1 where its sum is wanted, and the sum.
     wanted: { type: 'u8', length: S.K > 0 ? S.G : 0, role: 'state' },
     geneSum: { type: 'f64', length: S.K > 0 ? S.G : 0, role: 'state' },
@@ -191,10 +213,10 @@ export const MATRIX_TOTALS = defineProgram({
           const to = ptr[row - first + 1];
           if (S.grouped === 1) groupRow(S, v, row, from, to);
           else {
-            cellTotal[row] = sumOfRow(val, from, to);
+            cellTotal[row] = S.clr === 1 ? sumOfRowLogs(val, from, to) : sumOfRow(val, from, to);
             cellNonzero[row] = nonzeroOfRow(val, from, to);
           }
-          addEntryKinds(c.part, 0, val, from, to);
+          addEntryKinds(c.part, 0, val, from, to, S.fractional);
         }
       },
     },
@@ -233,12 +255,14 @@ export const MATRIX_TOTALS = defineProgram({
         const { head, ptr, minor, val, cellTotal, cellNonzero } = c.v;
         const from = rowUnitFirst(c.S, u);
         const to = rowUnitEnd(c.S, u);
+        // Both totals are cut alike: the same first row.
+        const first = c.from.cellTotal;
         for (let gene = 0; gene < head[1] - head[0]; gene++) {
           const low = firstAtOrAfter(minor, ptr[gene], ptr[gene + 1], from);
           const high = firstAtOrAfter(minor, low, ptr[gene + 1], to);
-          if (c.S.grouped === 1) addGroupGene(c.S, c.v, head[0] + gene, low, high);
-          else addGeneToCells(cellTotal, cellNonzero, minor, val, low, high);
-          addEntryKinds(c.part, 0, val, low, high);
+          if (c.S.grouped === 1) addGroupGene(c.S, c.v, head[0] + gene, low, high, first);
+          else (c.S.clr === 1 ? addLogsToCells : addGeneToCells)(cellTotal, cellNonzero, minor, val, low, high, first);
+          addEntryKinds(c.part, 0, val, low, high, c.S.fractional);
         }
       },
     },
@@ -292,9 +316,9 @@ export const MATRIX_TOTALS = defineProgram({
             const at = scopeRowOf(S, scopeRow, row);
             // A cell of no group has no total; a sum of none is no number, and adds none to the summary's.
             const none = S.grouped === 1 && v.rowGroup[row] < 0;
-            total[at] = none ? NaN : cellTotal[row];
+            total[at] = none ? NaN : S.clr === 1 ? clrSize(cellTotal[row], S.G) : cellTotal[row];
             nonzero[at] = cellNonzero[row];
-            if (!none) grain += cellTotal[row];
+            if (!none) grain += total[at];
           }
           sum += grain;
         }
@@ -314,22 +338,26 @@ export const MATRIX_TOTALS = defineProgram({
       for (let i = 0; i < counted.length; i++) counted[i] += kinds[i];
       if (S.K > 0) yield [perGene, j];
     }
-    yield ['gather', 'cellTotal'];
-    yield ['gather', 'cellNonzero'];
-    const [total] = yield ['place'];
     const [counts, nonFinite, negative, nonInteger] = counted;
+    if (nonFinite > 0) throw new KernelRefusal('matrix-not-finite', { count: nonFinite });
+    // By genes the totals are each row unit's own: the first worker, which places them, takes every part.
+    if (S.orientation === BY_GENES) {
+      yield ['gather', 'cellTotal'];
+      yield ['gather', 'cellNonzero'];
+    }
+    const [total] = yield ['place'];
     return { summary: { cells: S.n, entries: counts + nonFinite + negative + nonInteger, nonFinite, negative, nonInteger, total } };
   },
   work: S => [
-    { phase: S.orientation === BY_GENES ? 'cells' : 'rows', count: S.entries, calls: S.blocks },
+    { phase: S.orientation === BY_GENES ? 'cells' : 'rows', count: S.entries * (S.clr === 1 ? TRANSFORMED_ENTRY : 1), calls: S.blocks },
     // The genes whose sums are asked for: marked, then summed beside the cells' totals.
     { phase: 'want', count: S.K, calls: S.K > 0 ? 1 : 0 },
     { phase: S.orientation === BY_GENES ? 'genes' : 'gsum', count: S.K > 0 ? S.entries : 0, calls: S.K > 0 ? S.blocks : 0 },
     { phase: 'place', count: S.n + S.K, calls: 1 },
     { phase: 'rowGroups', count: S.grouped * S.n, calls: S.grouped },
 
-    { exchange: 'gather', buffer: 'cellTotal', count: 1 },
-    { exchange: 'gather', buffer: 'cellNonzero', count: 1 },
+    // By cells the totals are state, which no gather moves.
+    ...(S.orientation === BY_GENES ? [{ exchange: 'gather', buffer: 'cellTotal', count: 1 }, { exchange: 'gather', buffer: 'cellNonzero', count: 1 }] : []),
   ],
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of every worker the pool runs takes
   // it (the gang's time a count, times its workers), for a price before this machine has run the program: the
@@ -373,7 +401,7 @@ export const MATRIX_TOTALS = defineProgram({
       name: 'values that are not counts, fewer cells than a grain, no gene summed',
       params: {},
       inputs: rng => ({
-        X: streamOfMatrix(exampleCounts(rng, { rows: 20, genes: 9, density: 0.6, values: { 2: -3, 5: 0.5, 8: NaN, 11: Infinity, 13: 2.25 } }), { slotEntries: 12 }),
+        X: streamOfMatrix(exampleCounts(rng, { rows: 20, genes: 9, density: 0.6, values: { 2: -3, 5: 0.5, 13: 2.25 } }), { slotEntries: 12 }),
         scopeRow: new Uint32Array(0),
         genes: new Int32Array(0),
       }),
@@ -385,6 +413,15 @@ export const MATRIX_TOTALS = defineProgram({
         X: streamOfMatrix(exampleCounts(rng, { rows: 100, genes: 16, density: 0.3, real: true }), { slotEntries: 100, unitEntries: 30 }),
         scopeRow: new Uint32Array(0),
         genes: Int32Array.from({ length: 16 }, (_, gene) => gene),
+      }),
+    },
+    {
+      name: 'the centered log ratios of proteins, a cell of no count, a protein of none',
+      params: { clr: true },
+      inputs: rng => ({
+        X: streamOfMatrix(exampleCounts(rng, { rows: 90, genes: 14, density: 0.7, dropRows: [11], dropGenes: [5] }), { slotEntries: 120, unitEntries: 30 }),
+        scopeRow: new Uint32Array(0),
+        genes: Int32Array.of(2),
       }),
     },
     {

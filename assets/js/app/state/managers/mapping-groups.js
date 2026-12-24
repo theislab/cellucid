@@ -34,24 +34,29 @@ import {
   ANNDATA_KIND,
   EMBEDDING_KEY_PREFIX,
   canonicalEmbeddingId,
+  countsForSure,
   defaultExpression,
   defaultHighlyVariable,
-  defaultLog1p,
+  expressionMatrixLabel,
   expressionMatrixName,
   highlyVariableCandidates,
-  vectorFieldKeys,
+  readingOfLog1p,
 } from '../../../data/data-mapping.js';
 import {
   MappingLoadError,
   axisVarColumns,
+  defaultLog1pOf,
   expressionAxisRoute,
   modalityNames,
   modalityScope,
+  modalityShare,
   geneNamesRoute,
   latentCandidateReason,
+  markedLog1p,
   mappingGeneListPath,
   mappingGraphPath,
   mappingLatentOutlierPath,
+  matrixFacts,
   obsmIndexOf,
   obsmWidth,
   obspIndexOf,
@@ -61,19 +66,24 @@ import {
   createVarFieldLoader,
   loadConnectivitySummary,
   loadGeneList,
-  varLoaderMappingOf,
 } from '../../../data/data-loaders.js';
 import {
   describeMappingGroupValue,
   log1pMenu,
+  log1pWordOf,
   MAPPING_GROUP_LABELS,
   UNCHANGEABLE_GROUP_CLAUSE,
 } from '../../../data/dataset-mapping.js';
+import { anndataFindGeneNames } from '../../../data/anndata-provider.js';
+import { correctedTotalsKey } from '../../../data/anndata/corrected-layers.js';
+import { matrixRef } from '../../../data/anndata/element-slots.js';
 import { sameJson } from '../../utils/same-json.js';
 import { formatCount, formatCountOf } from '../../../utils/format-units.js';
 import { awaitWithSignal, cancelled } from '../../../utils/abort.js';
-import { transformKey } from '../../../data/expression-transform.js';
-import { shownLoaderParts, shownTransformOf } from './expression-values.js';
+import { sameSetting, transformKey } from '../../../data/expression-transform.js';
+import { shownLoaderParts } from './expression-values.js';
+import { ContractError } from '../../../utils/errors.js';
+import { untilGraphicsBack } from '../../../rendering/graphics-return.js';
 
 /** The groups beside the embeddings, in the order a transaction applies them. */
 const MAPPING_GROUPS = Object.freeze([
@@ -89,6 +99,9 @@ const MAPPING_GROUPS = Object.freeze([
 
 /** The groups read within a modality, and on the axis of its expression matrix. */
 const EXPRESSION_GROUPS = Object.freeze(['expression', 'geneNames', 'log1p', 'highlyVariable']);
+
+/** A group's step that puts nothing in place: what it is of stays as it is. */
+const NOTHING_STAGED = Object.freeze({ dropped: Object.freeze([]), commit: () => {}, rollback: () => {} });
 
 const RUNTIME_METHODS = Object.freeze([
   'getBaseUrl',
@@ -157,34 +170,34 @@ function formatGeneCount(count) {
 }
 
 /**
- * Whether one expression choice holds counts (an integer dtype, or whole
- * non-negative first values: `holdsCounts` in the reader), as the catalog
+ * Whether one expression choice holds counts (an integer dtype, whole
+ * non-negative first values, or estimated counts), as the catalog
  * says: true or false once the catalog has read its values
  * (`BaseAnnDataAdapter.completeMappingCandidates`), null while it has not
  * (the opening's catalog, before it is completed, or one whose values could
  * not be read) and for a matrix the catalog does not list: not known yet,
- * never taken for "no counts".
+ * never taken for "no counts". One the mapping reads as log1p holds none
+ * (`markedLog1p`).
  *
+ * @param {Object} scope
+ * @param {string} expression
+ * @param {{base: number|null}|undefined} marked
  * @returns {boolean|null}
  */
-function expressionHoldsCounts(scope, expression) {
-  let matrix;
-  if (expression === 'X') matrix = scope.X;
-  else if (expression === 'raw') matrix = scope.raw?.X;
-  else matrix = scope.layers.find(layer => layer.key === expression.slice('layer:'.length));
-  return typeof matrix?.counts === 'boolean' ? matrix.counts : null;
+function expressionHoldsCounts(scope, expression, marked) {
+  return marked !== undefined ? false : matrixFacts(scope, expression)?.counts ?? null;
 }
 
 /**
  * The words one expression choice is listed with: `X`, `raw.X · 30,000
  * genes`, `layers['counts']`, each followed by `· counts` when it holds
- * counts. `scope` is the dataset's or its modality's expression side
- * (`modalityScope`).
+ * counts, or by `· not of one kind` where its samples' values are not
+ * (`expressionMatrixLabel`). `scope` is the dataset's or its modality's
+ * expression side (`modalityScope`).
  */
-function describeExpression(scope, expression) {
-  const counts = expressionHoldsCounts(scope, expression) === true ? ' · counts' : '';
+function describeExpression(scope, expression, holdsCounts) {
   const genes = expression === 'raw' ? ` · ${formatGeneCount(scope.raw.n_vars)}` : '';
-  return `${expressionMatrixName(expression)}${genes}${counts}`;
+  return expressionMatrixLabel(expression, { ...matrixFacts(scope, expression), counts: holdsCounts }, genes);
 }
 
 /**
@@ -193,8 +206,8 @@ function describeExpression(scope, expression) {
  */
 function describeModality(item, nObs) {
   const features = `${formatCountOf(item.var.n_vars, 'feature')}`;
-  const cells = item.n_cells === nObs ? [] : [`${formatCount(item.n_cells)} of ${formatCountOf(nObs, 'cell')}`];
-  return [item.name, features, ...cells].join(' · ');
+  const cells = modalityShare(item, nObs);
+  return [item.name, features, ...(cells === null ? [] : [cells])].join(' · ');
 }
 
 export class DataStateMappingGroupMethods {
@@ -213,7 +226,7 @@ export class DataStateMappingGroupMethods {
     if (runtime !== null) {
       for (const method of RUNTIME_METHODS) {
         if (typeof runtime?.[method] !== 'function') {
-          throw new TypeError(`The data-mapping runtime requires ${method}().`);
+          throw new ContractError('mapping-runtime-method', `The data-mapping runtime requires ${method}().`);
         }
       }
     }
@@ -231,22 +244,26 @@ export class DataStateMappingGroupMethods {
    * - `vectorFields`: the vector fields are bound again (nothing is read
    *   until a view shows one);
    * - `latent`: the outlier quantiles held are of the latent space that was
-   *   under the key, and go (`stageLatentReplacement`).
+   *   under the key, and go (`stageLatentReplacement`);
+   * - `expression`: the genes shown are read again of the matrix under the
+   *   name now, as when another matrix is mapped.
    *
    * A mapping applied meanwhile bound its own arrays: nothing is published
    * then.
    *
    * @this {import('../core/data-state.js').DataState}
-   * @param {{knn?: boolean, vectorFields?: boolean, latent?: boolean}} [groups]
+   * @param {{knn?: boolean, vectorFields?: boolean, latent?: boolean, expression?: boolean}} [groups]
    * @returns {Promise<boolean>} Whether anything was bound again
    */
-  async rebindMappedArrays({ knn = false, vectorFields = false, latent = false } = {}) {
+  async rebindMappedArrays({ knn = false, vectorFields = false, latent = false, expression = false } = {}) {
     const mapping = this.dataMapping;
     if (mapping === null) return false;
     const stages = [];
     if (knn && mapping.knn !== null) stages.push(await GROUP_STAGES.knn.call(this, mapping));
     if (vectorFields && mapping.vectorFields.length > 0) stages.push(await GROUP_STAGES.vectorFields.call(this, mapping, mapping));
     if (latent && mapping.latent !== null) stages.push(await GROUP_STAGES.latent.call(this, mapping));
+    if (stages.length > 0) await untilGraphicsBack();
+    if (expression && mapping.expression !== null) stages.push(await GROUP_STAGES.genes.call(this, mapping, mapping, { again: true }));
     if (this.dataMapping !== mapping || stages.length === 0) return false;
     for (const stage of stages) stage.commit();
     return true;
@@ -349,7 +366,10 @@ export class DataStateMappingGroupMethods {
           const reason = layer !== null && !layer.usable
             ? layer.reason
             : this.getMappingChoiceUnusableReason('expression', value);
-          return { value, label: describeExpression(scope, value), counts: expressionHoldsCounts(scope, value), usable: reason === null, reason };
+          const facts = matrixFacts(scope, value);
+          const counts = expressionHoldsCounts(scope, value, markedLog1p(this.dataMapping, { modality: this._modalityInUse(), expression: value }));
+          const [corrected, estimated] = [facts?.corrected, facts?.estimated].map(said => counts === true && said === true);
+          return { value, label: describeExpression(scope, value, counts), counts, corrected, estimated, mixed: facts?.mixed ?? null, usable: reason === null, reason };
         }),
       ];
     }
@@ -360,10 +380,10 @@ export class DataStateMappingGroupMethods {
       return this.getHighlyVariableChoices(this.dataMapping.expression);
     }
     if (group === 'log1p') {
-      return this.getLog1pChoices();
+      return this.getLog1pChoices(this.dataMapping.expression);
     }
     if (group === 'latent') {
-      const vectorKeys = vectorFieldKeys(candidates.obsm.map(item => item.key));
+      const vectorKeys = this.getVectorFieldKeys();
       // The latent space the file stores outlier quantiles for filters at
       // once; any other is read whole on the filter's first use.
       const stored = this.fieldLoader?.storedOutlierLatentKey ?? null;
@@ -427,6 +447,31 @@ export class DataStateMappingGroupMethods {
   }
 
   /**
+   * The gene-name choice not in use that holds the most of `names`, which no
+   * gene shown has: a CELLxGENE file is named by `ENSG…` identifiers, and its
+   * `feature_name` holds the symbols a person types. Read from the file when
+   * asked, for a search that found nothing; null when no other choice holds
+   * any, or the dataset's gene names cannot be changed.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {ReadonlyArray<string>} names
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<{value: string, label: string, names: string[]}|null>}
+   *   `value`: what `mapping.set` takes as `gene_names`; `names`: those of `names` it holds
+   */
+  async findGeneNamesChoice(names, { signal = null } = {}) {
+    const mapping = this.dataMapping;
+    if (names.length === 0 || mapping === null || mapping.expression === null || !this.canChangeMappingGroup('geneNames')) return null;
+    const choices = this.getGeneNameChoices(mapping.expression).filter(choice => choice.usable && choice.value !== mapping.geneNames);
+    if (choices.length === 0) return null;
+    const found = await anndataFindGeneNames(this._mappingGeneListUrl(mapping), choices.map(choice => choice.value), names, { signal });
+    // Asked of a mapping no longer shown: its answer is about names no longer in use.
+    if (found === null || this.dataMapping !== mapping) return null;
+    const { value, label } = choices.find(choice => choice.value === found.choice);
+    return { value, label, names: found.names };
+  }
+
+  /**
    * The highly-variable-gene choices of one expression source: None, then
    * every boolean column of that axis's var (`raw.var` for `raw`),
    * `highly_variable` first (`highlyVariableCandidates`).
@@ -451,20 +496,39 @@ export class DataStateMappingGroupMethods {
   }
 
   /**
-   * The transforms an expression matrix can be read as (`log1pMenu`): as
-   * stored, or log1p of a base, with the base the file's `uns['log1p']`
-   * records and any the mapping names offered too.
+   * How the values of `expression` can be read (`log1pMenu`): as the file
+   * says, named, or as somebody says in its place, with the base the file's
+   * `uns['log1p']` records and any the mapping names offered too. No log1p is
+   * said of a matrix known to hold counts (`countsForSure`).
    *
    * @this {import('../core/data-state.js').DataState}
-   * @returns {Array<{value: string, label: string, usable: boolean, reason: null}>}
+   * @param {string|null} expression
+   * @returns {Array<{value: string, label: string, usable: boolean, reason: string|null}>}
    */
-  getLog1pChoices() {
-    const recorded = this._expressionScope().log1p;
+  getLog1pChoices(expression) {
+    const scope = this._expressionScope();
+    const facts = expression === null ? undefined : matrixFacts(scope, expression);
+    const recorded = scope.log1p;
     const bases = [
       ...(recorded === null ? [] : [recorded.base]),
       ...Object.values(this.dataMapping.log1p).map(entry => entry.base),
     ];
-    return log1pMenu(bases).map(choice => ({ ...choice, usable: true, reason: null }));
+    const reading = facts === undefined ? { log1p: null, by: null } : readingOfLog1p(recorded, facts);
+    const refusal = this._log1pRefusal(expression);
+    return log1pMenu(bases, reading).map(choice => {
+      const reason = log1pWordOf(choice.value) ? refusal : null;
+      return { ...choice, usable: reason === null, reason };
+    });
+  }
+
+  /**
+   * Why one expression matrix cannot be read as log1p, or null.
+   * @this {import('../core/data-state.js').DataState}
+   * @private
+   */
+  _log1pRefusal(expression) {
+    const facts = expression === null ? undefined : matrixFacts(this._expressionScope(), expression);
+    return facts !== undefined && countsForSure(facts) ? 'holds counts' : null;
   }
 
   /**
@@ -486,7 +550,7 @@ export class DataStateMappingGroupMethods {
   getVectorBindingChoices(mapping) {
     if (!this.canChangeMappingGroup('vectorFields')) return null;
     const candidates = this.getMappingCandidates();
-    const vectorKeys = vectorFieldKeys(candidates.obsm.map(item => item.key));
+    const vectorKeys = this.getVectorFieldKeys();
     const refs = new Map();
     for (const ref of mapping.embeddings.enabled) refs.set(JSON.stringify(ref), ref);
     // An embedding stays listed while its bindings are being edited: those
@@ -530,19 +594,20 @@ export class DataStateMappingGroupMethods {
   /**
    * The number of genes the var axis of one mapping holds: what a session
    * fingerprint's `varCount` is compared against before that mapping is
-   * restored. Metadata only.
+   * restored; null for a matrix the open dataset does not have (`raw`, a
+   * modality of another file), whose genes it cannot count. Metadata only.
    *
    * @this {import('../core/data-state.js').DataState}
    * @param {Object} mapping - A canonical mapping of the open dataset's kind.
-   * @returns {number}
+   * @returns {number|null}
    */
   describeMappingVarCount(mapping) {
     // A gene list the dataset cannot change is the one it shows.
     if (!this.canChangeMappingGroup('expression')) return this.getVarAxisGeneCount();
     if (mapping.expression === null) return 0;
     const scope = modalityScope(this.getMappingCandidates(), mapping.modality ?? null)?.scope ?? null;
-    if (scope === null) return 0;
-    if (mapping.expression === 'raw') return scope.raw?.n_vars ?? 0;
+    if (scope === null) return null;
+    if (mapping.expression === 'raw') return scope.raw?.n_vars ?? null;
     return scope.var.n_vars;
   }
 
@@ -619,9 +684,11 @@ export class DataStateMappingGroupMethods {
       const matrices = this.getMappingGroupChoices('expression')
         .map(choice => choice.value)
         .filter(matrix => matrix !== null);
-      return Object.keys(value).every(matrix => matrices.includes(matrix))
-        ? null
-        : 'this dataset does not have';
+      if (!Object.keys(value).every(matrix => matrices.includes(matrix))) return 'this dataset does not have';
+      // One in use already stands: another matrix's can change beside it.
+      const inUse = matrix => sameJson(markedLog1p(current, { modality: this._modalityInUse(), expression: matrix }), value[matrix]);
+      const refused = Object.keys(value).find(matrix => !inUse(matrix) && this._log1pRefusal(matrix) !== null);
+      return refused === undefined ? null : `this dataset cannot use (${expressionMatrixName(refused)} ${this._log1pRefusal(refused)})`;
     }
     return UNCHANGEABLE_GROUP_CLAUSE;
   }
@@ -695,16 +762,17 @@ export class DataStateMappingGroupMethods {
    *
    * @this {import('../core/data-state.js').DataState}
    * @param {string} expression - `X`, `raw` or `layer:<key>`
-   * @returns {Promise<{expression: string, generation: number, fields: ReadonlyArray<{key: string, kind: string, path: string}>, loader: Function}>}
+   * @returns {Promise<{expression: string, generation: number, fields: ReadonlyArray<{key: string, kind: string, path: string}>, geneNames: Object, loader: Function}>}
+   *   `geneNames`: how its genes are named, as `varData.geneNames` says it of the mapped matrix's
    */
   async openExpressionMatrix(expression) {
     if (!this.canChangeMappingGroup('expression')) {
-      throw new Error('This dataset reads only its mapped expression matrix.');
+      throw Object.assign(new Error('This dataset reads only its mapped expression matrix.'), { code: 'mapping-expression-only' });
     }
     const candidates = this.getMappingCandidates();
     const axisRoute = expressionAxisRoute(candidates, expression, this.dataMapping.modality ?? null);
     if (axisRoute === null) {
-      throw new RangeError(`This dataset has no expression matrix ${String(expression)}.`);
+      throw Object.assign(new RangeError(`This dataset has no expression matrix ${String(expression)}.`), { code: 'mapping-expression-missing' });
     }
     const mapping = this.dataMapping;
     const column = mapping.geneNames === 'index'
@@ -718,16 +786,17 @@ export class DataStateMappingGroupMethods {
     const geneList = await loadGeneList(url, {});
     if (this._datasetGeneration !== generation) throw cancelled('superseded', 'Field loading was superseded by a replacement dataset generation.');
     if (geneList.n_points !== this.pointCount) {
-      throw new RangeError(`${String(expression)} has ${formatCountOf(geneList.n_points, 'cell')}; the dataset has ${this.pointCount}.`);
+      throw Object.assign(new RangeError(`${String(expression)} has ${formatCountOf(geneList.n_points, 'cell')}; the dataset has ${this.pointCount}.`), { code: 'mapping-expression-cells' });
     }
     const loader = createVarFieldLoader(url, {
       pointCount: geneList.n_points,
-      mapping: { expression, log1p: mapping.log1p, highlyVariable: null },
     });
     return Object.freeze({
       expression,
       generation,
       fields: Object.freeze(geneList.fields.map(field => Object.freeze({ ...field }))),
+      geneNames: geneList.geneNames,
+      modality: mapping.modality ?? null,
       loader,
     });
   }
@@ -747,7 +816,7 @@ export class DataStateMappingGroupMethods {
     const geneList = await loadGeneList(url, {});
     const varFieldLoader = createVarFieldLoader(url, {
       pointCount: geneList.n_points,
-      mapping: varLoaderMappingOf(mapping),
+      highlyVariable: mapping.highlyVariable,
     });
     return { geneList, varFieldLoader };
   }
@@ -768,7 +837,7 @@ export class DataStateMappingGroupMethods {
     const axisRoute = expressionAxisRoute(candidates, mapping.expression, mapping.modality ?? null);
     const namesRoute = axisRoute === null ? null : geneNamesRoute(candidates, axisRoute, mapping.geneNames);
     if (axisRoute === null || namesRoute === null) {
-      throw new RangeError('This dataset does not have the expression matrix or gene names this mapping names.');
+      throw Object.assign(new RangeError('This dataset does not have the expression matrix or gene names this mapping names.'), { code: 'mapping-gene-names-missing' });
     }
     return `${runtime.getBaseUrl()}${mappingGeneListPath(axisRoute, namesRoute)}`;
   }
@@ -786,7 +855,7 @@ export class DataStateMappingGroupMethods {
   _markingVarLoaderOf(mapping) {
     const base = createVarFieldLoader(this._mappingGeneListUrl(mapping), {
       pointCount: this.pointCount,
-      mapping: varLoaderMappingOf(mapping),
+      highlyVariable: mapping.highlyVariable,
     });
     const shown = shownLoaderParts(this.varFieldLoader);
     return shown === null ? base : this.shownVarLoader(base, shown.transform, { lineage: shown.lineage });
@@ -798,7 +867,7 @@ export class DataStateMappingGroupMethods {
    *
    * @this {import('../core/data-state.js').DataState}
    * @param {Function} loader
-   * @returns {{dropped: string[], commit: () => void, rollback: () => void}}
+   * @returns {{dropped: import('./carried-choices.js').DroppedChoice[], commit: () => void, rollback: () => void}}
    */
   _stageVarLoader(loader) {
     const previous = this.varFieldLoader;
@@ -813,12 +882,13 @@ export class DataStateMappingGroupMethods {
    * The gene list `next` maps, read (with its values' cells' totals where
    * they are shown normalized) and staged to replace the var axis
    * (`var-axis.js` `stageVarAxisReplacement`). `sameMatrix`: `next` maps the
-   * matrix shown; `transform`, `unitsChanged`: the values it is shown in,
-   * and whether they are in other units than now.
+   * matrix shown; `asked`: the Expression values asked; `transform`,
+   * `transformChanged`: the values it is shown in, and whether they are
+   * another transform's than now.
    *
    * @this {import('../core/data-state.js').DataState}
    */
-  async _stageGeneList(next, current, { heavy, transform, unitsChanged, sameMatrix }) {
+  async _stageGeneList(next, current, { heavy, asked, transform, transformChanged, sameMatrix, again }) {
     let geneList;
     let varFieldLoader;
     // X and every layer share var; raw has its own axis.
@@ -842,11 +912,30 @@ export class DataStateMappingGroupMethods {
       varFieldLoader,
       sameAxis,
       // A gene's values carried over only in the units they were read in.
-      sameMatrix: sameMatrix && !unitsChanged,
+      sameMatrix: sameMatrix && !transformChanged,
       transform,
       lineage,
-      unitsChanged,
+      unitsChanged: transformChanged || !(sameMatrix || this._matricesInSameUnits(current, next)),
+      mapping: next,
+      asked,
+      heavy,
+      // The mapped features among them: a view keeps one that was opened while another modality was mapped.
+      again: again ? [next.modality] : [],
     });
+  }
+
+  /**
+   * Whether the matrices two mappings map are known to hold values in the same
+   * units: both hold counts, or both hold `log1p` values with one base, which
+   * something says of each (taken for log1p for want of a word is not known).
+   * A threshold set on one then means the same on the other.
+   * @this {import('../core/data-state.js').DataState}
+   * @private
+   */
+  _matricesInSameUnits(current, next) {
+    const [before, after] = [current, next].map(mapping => ({ counts: this.mappingMatrixHoldsCounts(mapping), ...this.getLog1pReading({ mapping }) }));
+    if (before.counts === true || after.counts === true) return before.counts === after.counts;
+    return [before, after].every(({ log1p, by }) => log1p && by !== 'assumed') && sameJson(before.log1p, after.log1p);
   }
 
   /**
@@ -908,7 +997,7 @@ export class DataStateMappingGroupMethods {
   /**
    * The expression groups a mapping takes when it moves to `modality`: that
    * modality's default expression matrix (`defaultExpression`), its var
-   * index for names, its recorded log1p, and its highly variable column
+   * index for names, its log1p, and its highly variable column
    * (each as a dataset opening with that modality would).
    *
    * @this {import('../core/data-state.js').DataState}
@@ -917,21 +1006,14 @@ export class DataStateMappingGroupMethods {
    */
   defaultModalityGroups(modality) {
     const scope = modalityScope(this.getMappingCandidates(), modality)?.scope;
-    if (scope === undefined) throw new RangeError(`This dataset has no modality '${modality}'.`);
+    if (scope === undefined) throw Object.assign(new RangeError(`This dataset has no modality '${modality}'.`), { code: 'modality-unknown' });
     const layers = scope.layers.filter(layer => layer.usable).map(layer => layer.key);
     const { expression } = defaultExpression({
       hasX: scope.X !== null,
       hasRaw: scope.raw !== null && scope.raw.X !== null,
       layers,
     });
-    // The probes themselves: their dtypes, and what in their values refutes uns['log1p'].
-    const { log1p } = defaultLog1p({
-      log1p: scope.log1p,
-      X: scope.X,
-      raw: scope.raw === null || scope.raw.X === null ? null : scope.raw.X,
-      layers: scope.layers.filter(layer => layer.usable),
-    });
-    return { expression, geneNames: 'index', log1p, highlyVariable: defaultHighlyVariableOf(scope, expression) };
+    return { expression, geneNames: 'index', log1p: defaultLog1pOf(scope).log1p, highlyVariable: defaultHighlyVariableOf(scope, expression) };
   }
 
   /**
@@ -967,8 +1049,9 @@ export class DataStateMappingGroupMethods {
       const scope = modalityScope(candidates, next.modality ?? null)?.scope;
       if (scope === undefined || !(modalityNames(candidates) ?? []).includes(next.modality)) return next;
       const defaults = this.defaultModalityGroups(next.modality);
-      if (!named('expression')) next.expression = defaults.expression;
-      if (!named('log1p')) next.log1p = defaults.log1p;
+      // Proteins are read from the matrix of the values they are asked in.
+      if (!named('expression')) next.expression = this.matrixOfValues?.({ modality: next.modality, expression: defaults.expression }) ?? defaults.expression;
+      next.log1p = defaults.log1p;
       if (!named('geneNames')) next.geneNames = 'index';
       if (!named('highlyVariable')) next.highlyVariable = defaultHighlyVariableOf(scope, next.expression);
       return next;
@@ -996,7 +1079,7 @@ export class DataStateMappingGroupMethods {
   /**
    * Whether the expression matrix `mapping` maps holds counts (an integer
    * dtype, or whole non-negative first values, as its menu says
-   * "· counts"); false when it maps none; null while it is not known
+   * "· counts"); false when it maps none, or reads it as log1p; null while it is not known
    * (`expressionHoldsCounts`: the catalog has not read its values).
    *
    * @this {import('../core/data-state.js').DataState}
@@ -1006,7 +1089,40 @@ export class DataStateMappingGroupMethods {
   mappingMatrixHoldsCounts(mapping) {
     if (mapping?.expression == null) return false;
     if (this.getMappingCandidates() === null) return null;
-    return this.withMappingModality(mapping.modality ?? null, () => expressionHoldsCounts(this._expressionScope(), mapping.expression));
+    return this.withMappingModality(mapping.modality ?? null, () => expressionHoldsCounts(
+      this._expressionScope(), mapping.expression, markedLog1p(mapping, { modality: mapping.modality ?? null, expression: mapping.expression }),
+    ));
+  }
+
+  /**
+   * The obs field of the cells' totals of the expression matrix `mapping`
+   * maps, where that holds counts without their ambient RNA, as its menu says
+   * "· corrected" (`data/library-sizes.js` `totalsFieldsOf`); null for any
+   * other matrix.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {Object|null} mapping
+   * @returns {string|null}
+   */
+  mappingOwnTotals(mapping) {
+    if (mapping?.expression == null || this.getMappingCandidates() === null) return null;
+    const modality = mapping.modality ?? null;
+    const corrected = this.withMappingModality(modality, () => matrixFacts(this._expressionScope(), mapping.expression)?.corrected === true);
+    return corrected ? correctedTotalsKey(matrixRef(mapping.expression, modality)) : null;
+  }
+
+  /**
+   * What the samples of the matrix `mapping` maps hold, where that is not of
+   * one kind (`data/anndata/probe.js` `MixedValues`); null for one kind, for
+   * none, and while it is not known.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {Object|null} mapping
+   * @returns {import('../../../data/anndata/probe.js').MixedValues|null}
+   */
+  mappingMatrixMixes(mapping) {
+    if (mapping?.expression == null || this.getMappingCandidates() === null) return null;
+    return this.withMappingModality(mapping.modality ?? null, () => matrixFacts(this._expressionScope(), mapping.expression)?.mixed ?? null);
   }
 
   /**
@@ -1044,7 +1160,9 @@ export class DataStateMappingGroupMethods {
    *   `cellTotalsForChange`), the action's `ctx.heavy`; null for the person.
    *   `expression`: the Expression values the genes stage shows the matrix
    *   in (`applyDataMapping`), else the ones asked now.
-   * @returns {Promise<{changed: boolean, commit: () => Promise<void>, rollback: () => Promise<Error[]>}>}
+   * @returns {Promise<{changed: boolean, dropped: import('./carried-choices.js').DroppedChoice[],
+   *   commit: () => Promise<number>, rollback: () => Promise<Error[]>}>} `dropped`: what the genes stage cannot carry;
+   *   `commit` answers how many analysis results it closed
    */
   async _stageMappingGroups(current, next, { requireCurrent, heavy = null, expression = undefined, signal = null }) {
     const steps = [];
@@ -1056,9 +1174,9 @@ export class DataStateMappingGroupMethods {
       staged.add(stageName);
       const stage = GROUP_STAGES[stageName];
       if (stage === undefined) {
-        throw new RangeError(
+        throw Object.assign(new RangeError(
           `This mapping changes the ${MAPPING_GROUP_LABELS[group]}, which ${UNCHANGEABLE_GROUP_CLAUSE}.`
-        );
+        ), { code: 'mapping-group-unchangeable' });
       }
       try {
         // Stopped, a stage's reads are left (they publish nothing) and nothing more is staged.
@@ -1075,17 +1193,22 @@ export class DataStateMappingGroupMethods {
     const committed = [];
     return {
       changed: steps.length > 0,
+      dropped: steps.flatMap(step => step.dropped ?? []),
       async commit() {
+        let closed = 0;
         for (const step of steps) {
+          await untilGraphicsBack(signal);
           requireCurrent();
-          await step.commit();
+          closed += await step.commit() ?? 0;
           committed.push(step);
         }
+        return closed;
       },
       async rollback() {
         const errors = [];
         for (const step of committed.reverse()) {
           try {
+            await untilGraphicsBack();
             await step.rollback();
           } catch (error) {
             errors.push(error);
@@ -1103,7 +1226,7 @@ export class DataStateMappingGroupMethods {
    */
   _requireMappingRuntime() {
     if (this._mappingRuntime === null || this._mappingRuntime === undefined) {
-      throw new Error('The data-mapping runtime is not registered.');
+      throw Object.assign(new Error('The data-mapping runtime is not registered.'), { code: 'mapping-runtime-missing' });
     }
     return this._mappingRuntime;
   }
@@ -1137,7 +1260,7 @@ const GROUP_STAGES = Object.freeze({
     if (key !== null) {
       const index = obspIndexOf(this.getMappingCandidates(), key);
       if (index < 0) {
-        throw new RangeError(`This dataset has no obsp['${key}'].`);
+        throw Object.assign(new RangeError(`This dataset has no obsp['${key}'].`), { code: 'obsp-missing' });
       }
       const url = `${runtime.getBaseUrl()}${mappingGraphPath(index)}`;
       const summary = await loadConnectivitySummary(url, {});
@@ -1173,7 +1296,7 @@ const GROUP_STAGES = Object.freeze({
     const candidates = this.getMappingCandidates();
     const obsmIndex = next.latent === null ? -1 : obsmIndexOf(candidates, next.latent);
     if (next.latent !== null && obsmIndex < 0) {
-      throw new RangeError(`This dataset has no obsm['${next.latent}'].`);
+      throw Object.assign(new RangeError(`This dataset has no obsm['${next.latent}'].`), { code: 'obsm-missing' });
     }
     return this.stageLatentReplacement({
       outlierPathFor: fieldIndex => (
@@ -1209,53 +1332,65 @@ const GROUP_STAGES = Object.freeze({
   /**
    * The gene list: an AnnData file's gene names and expression matrix are
    * read through `var/{axis}/{names}`. Only the genes a
-   * view is colored by are read now; the rest load on demand. Normalized
+   * view is colored or filtered by are read now; the rest load on demand. Normalized
    * values of a matrix whose cells' totals are not kept yet read them first
    * (asked for as heavy work by `heavy`, `cellTotalsForChange`), so the
    * change, not a later read, sums the matrix.
    *
-   * A change of the highly variable genes alone (a person's choice, a
-   * computed gene selection landing) leaves every gene, every value and
-   * the var axis as they are: the gene list shown is kept, not read again
-   * or published anew, and only its loader is made anew for the column
-   * (`_markingVarLoaderOf`). The analyses are then told, as when the column
-   * they name is made again (`highlyVariableGenesChanged`), and the
-   * Analysis panel stays as it stands. What they computed from is reset
-   * (`resetGeneAnalysis`: their windows close, their rows and caches are
-   * made anew) only when the genes, their values or the matrix's log1p
-   * change.
+   * A change of the highly variable genes (a person's choice, a computed
+   * gene selection landing) or of how the matrices are read (a person's
+   * choice, what their values tell once they are read) leaves every gene,
+   * every value and the var axis as they are: the gene list shown is kept,
+   * not read again or published anew, and only its loader is made anew for
+   * another column (`_markingVarLoaderOf`). The analyses are then told
+   * (`highlyVariableGenesChanged`; `'mapping:changed'`), a result that read
+   * what changed is out of date, and the Analysis panel stays as it stands,
+   * a run that waited for the values among it. What they computed goes
+   * (`resetGeneAnalysis`: results and caches, and it answers how many results
+   * those were; the settings stay) only when the genes or their values
+   * change, as they do where counts shown normalized are now read as log1p;
+   * the change then ends once the analyses stand again: a state put back next
+   * opens its own in a panel that is whole. `again`: the matrix is another one
+   * under the same name, so nothing read of it stays.
    */
-  async genes(next, current, { heavy = null, expression = undefined } = {}) {
+  async genes(next, current, { heavy = null, expression = undefined, again = false } = {}) {
     const runtime = this._requireMappingRuntime();
     // The expression transform asked (with the mapping, or now), as the new
     // matrix takes it.
     const asked = expression ?? this.getExpressionTransform();
     const transform = this.shownTransformFor(next, asked);
-    const unitsChanged = transformKey(transform) !== transformKey(shownTransformOf(this.varFieldLoader));
-    const sameMatrix = next.expression !== null && next.modality === current.modality && next.expression === current.expression;
-    const onlyMarkedGenes = sameMatrix && !unitsChanged && next.geneNames === current.geneNames && sameJson(next.log1p, current.log1p);
+    const transformChanged = transformKey(transform) !== transformKey(this.getShownExpressionTransform());
+    const sameMatrix = !again && next.expression !== null && next.modality === current.modality && next.expression === current.expression;
+    const genesKept = sameMatrix && !transformChanged && !this.featureValuesChange(asked) && next.geneNames === current.geneNames;
+    const marksChanged = genesKept && next.highlyVariable !== current.highlyVariable;
+    // Read as counts now, or no longer: the genes kept are drawn with their zeros gray, or in the scale.
+    const holdsCounts = mapping => this.mappingMatrixHoldsCounts(mapping) === true;
+    const zerosChanged = genesKept && holdsCounts(next) !== holdsCounts(current);
     // The gene list is kept only where it is shown: one that could not be read is read again.
     const listShown = this.varFieldLoader !== null && !this.areGenesPending() && this.getGeneListFailure() === null;
-    const step = onlyMarkedGenes && listShown
-      ? this._stageVarLoader(this._markingVarLoaderOf(next))
-      : await this._stageGeneList(next, current, { heavy, transform, unitsChanged, sameMatrix });
+    const step = !(genesKept && listShown) ? await this._stageGeneList(next, current, { heavy, asked, transform, transformChanged, sameMatrix, again })
+      : marksChanged ? this._stageVarLoader(this._markingVarLoaderOf(next))
+        : NOTHING_STAGED;
     const askedBefore = this.getExpressionTransform();
     return {
-      commit: () => {
+      dropped: step.dropped,
+      commit: async () => {
         step.commit();
         // Values asked with the mapping (a restore's) are the ones asked now.
-        if (transformKey(asked) !== transformKey(askedBefore)) {
+        if (!sameSetting(asked, askedBefore)) {
           this._expressionTransform = asked;
-          this.emit('expression:changed', { asked, shown: transform, dropped: step.dropped });
+          this.emit('expression:changed', { asked, shown: transform });
         }
-        if (onlyMarkedGenes) this.highlyVariableGenesChanged();
-        else runtime.resetGeneAnalysis();
+        if (marksChanged) this.highlyVariableGenesChanged();
+        if (zerosChanged) this.redrawForCountsKnown();
+        return genesKept ? 0 : runtime.resetGeneAnalysis();
       },
       rollback: () => {
         step.rollback();
         this._expressionTransform = askedBefore;
         // The genes marked before are the marked ones again: told as their change was.
-        if (onlyMarkedGenes) this.highlyVariableGenesChanged();
+        if (marksChanged) this.highlyVariableGenesChanged();
+        if (zerosChanged) this.redrawForCountsKnown();
       },
     };
   },

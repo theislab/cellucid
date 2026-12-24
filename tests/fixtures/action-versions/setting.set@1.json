@@ -1,10 +1,4 @@
 {
-  "examples": [
-    {
-      "setting": "point-size",
-      "value": 20
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

@@ -37,40 +37,52 @@
 import { isContinuousValues } from '../../../data/continuous-values.js';
 import { LRUCache } from '../shared/lru-cache.js';
 import { notices } from '../../../utils/notices.js';
-import { abortReason, throwIfAborted, SharedWork, cancel, onAbort, requireSignalOrNull } from '../../../utils/abort.js';
+import { abortReason, isCancellation, throwIfAborted, SharedWork, cancel, onAbort, requireSignalOrNull } from '../../../utils/abort.js';
 import {
   isRestOfPageId,
-  isDerivedPageId,
   getBasePageIdFromRestOf,
-  getRestOfPageName,
-  parseSamplePageId
+  getRestOfPageName
 } from '../shared/page-derivation-utils.js';
+import { inputsNow } from '../shared/held-cells.js';
 import { priorityPrefix } from '../../../data/cell-priority.js';
+import { fmix32 } from '../../../numerics/rng.js';
 import { setOwnDataProperty } from '../../../utils/exact-record.js';
-import { fieldCategoryCss } from '../../utils/category-state.js';
-import { sameKind } from '../../../utils/large-arrays.js';
+import { categoryLookOf, fieldCategoryCss } from '../../utils/category-state.js';
+import { fieldIdentity } from '../../utils/field-identity.js';
+import { categoryOrderName, categoryOrderOf, placesByField } from '../../utils/category-order.js';
+import { fieldsSamplesMayShare, referenceAmong } from '../../utils/field-roles.js';
+import { categoryTotals } from '../../state/managers/field/summary.js';
+import { matrixRead } from '../../compute/candidates.js';
+import { categoryDisplayName } from '../../actions/targets/names.js';
+import { categoryKeyOfField } from '../shared/field-category-key.js';
+import { donorsOfGroups } from '../stats/replicate-checks.js';
+import { foldChangeChosen } from '../operations/gene-statistics.js';
 import {
   isCategoricalCodes,
   missingCategoryCode
 } from '../../../data/categorical-storage-contract.js';
 import { debugWarn } from '../shared/debug-utils.js';
-import { adoptCategoryCounts, categoryCounts } from '../shared/category-counts.js';
+import { categoryCounts } from '../shared/category-counts.js';
+import { createGeneIndex, geneIdentities, matrixIdentities, namesGiven } from '../shared/gene-sets.js';
+import { EMPTY_CELLS, cellsGivenBy, cellsReadFor, restOfCells, unionOfCells } from '../shared/run-cells.js';
+import { featureValues, geneChoices, mayBeFeature, modalityOfMatrix } from './named-gene.js';
+import { gatherCodes, gatherGene, gatherListed, gatherValues } from './page-values.js';
 import {
   createSlicedYield,
   waitForAvailableSlot
 } from '../shared/concurrency-utils.js';
-import { formatDuration, formatCountOf, formatPercent } from '../../../utils/format-units.js';
+import { formatDuration, formatCountOf } from '../../../utils/format-units.js';
 import { cellsSteady } from '../../../data/open-cells-work.js';
-import { isCellList } from '../../../data/cell-set.js';
+import { countedSharedNames } from '../../../data/gene-names.js';
 import { registerResidentHolder, residencyBudgetBytes } from '../../../data/memory-budget.js';
-import { failureDetails, joinFailure, sayFailure } from '../../../utils/errors.js';
+import { ContractError, failureDetails, failureSentence } from '../../../utils/errors.js';
 import { dispatchFromControl } from '../../actions/control-dispatch.js';
-import { cellLibrarySizes, factorsOf, totalsFieldsOf, totalsOfObsField } from '../../../data/library-sizes.js';
-import { expressionMatrixName } from '../../../data/data-mapping.js';
-import {
-  RAW_VALUES, effectiveTransform, factorsOfCells, isRawValues, transformBlock, transformColumn,
-  transformKey, valuesRecord,
-} from '../../../data/expression-transform.js';
+import { cellLibrarySizes, factorsOf, totalsOfObsField, totalsSourceOf } from '../../../data/library-sizes.js';
+import { countsAntibodies } from '../../../data/modality-roles.js';
+import { expressionMatrixLabel, expressionMatrixName } from '../../../data/data-mapping.js';
+import { correctedTotalsKey } from '../../../data/anndata/corrected-layers.js';
+import { matrixRef } from '../../../data/anndata/element-slots.js';
+import { DSB_VALUES, RAW_VALUES, STORED_SETTING, effectiveTransform, factorsOfCells, isRawValues, testTransform, transformBlock, transformColumn, transformKey, valuesRecord } from '../../../data/expression-transform.js';
 
 // =============================================================================
 // PARALLEL LOADING
@@ -84,22 +96,29 @@ import {
 // what the link carries (`backgroundConcurrency`, measured), which no number
 // here could know.
 
-
 /**
- * A matrix as an analysis names it: `X`, `raw.X`, `layers['counts']`, with
- * `· counts` when it holds counts (Data mapping's `expressionHoldsCounts`):
- * a result says beside it the values it computed from (the expression
- * transform, `data/expression-transform.js`).
+ * The mapped matrix as an analysis names it (`Mapped (X · counts)`,
+ * `expressionMatrixLabel`): a result says beside it the values it computed
+ * from (the expression transform, `data/expression-transform.js`).
  */
-function matrixName(matrix, counts = false) {
-  const name = expressionMatrixName(matrix);
-  return counts ? `${name} · counts` : name;
-}
+const mappedName = (mapped, holds) => (mapped === null ? 'Mapped' : `Mapped (${expressionMatrixLabel(mapped, holds)})`);
 
 /** @typedef {import('../operations/task-values.js').RunValues} RunValues */
+/**
+ * The key of a plot colored by a field's categories (`categoryKeyOf`), each
+ * category in the legend's order: `value` its label as text, `null` for the
+ * cells without a category (the legend's Missing row, last); `name` as the
+ * legend names it; `color` as CSS. What the plots draw it with:
+ * `plots/category-key.js`.
+ *
+ * @typedef {Array<{value: string|null, name: string, color: string}>} CategoryKey
+ */
 
 /** The values as stored, as a run's values. */
 const RAW_RUN_VALUES = Object.freeze({ transform: RAW_VALUES, sizes: null, factors: null, key: transformKey(RAW_VALUES), record: null });
+
+/** The run values of a matrix of proteins normalized by dsb: as stored, and said to be so. @type {RunValues} */
+const DSB_RUN_VALUES = Object.freeze({ transform: DSB_VALUES, sizes: null, factors: null, key: transformKey(DSB_VALUES), record: Object.freeze(valuesRecord(DSB_VALUES, null)) });
 
 /** A gene read from the source in a run's values (null: as stored). */
 function transformedBy(column, values) {
@@ -107,24 +126,23 @@ function transformedBy(column, values) {
   return transformColumn(column, values.factors, values.transform.log1p);
 }
 
-/** Whether the expression menu says `matrix` holds counts. */
-function countsIn(menu, matrix) {
-  return menu?.find(choice => choice.value === matrix)?.counts === true;
+/** What the expression menu says of `matrix`: whether it holds counts, and corrected ones, and what its samples hold where that is not of one kind (`mixed`). */
+function holdsIn(menu, matrix) {
+  const choice = menu?.find(each => each.value === matrix);
+  const mixed = choice?.mixed ?? null;
+  return { counts: choice?.counts === true, corrected: choice?.corrected === true, ...(mixed === null ? {} : { mixed }) };
 }
 
 /**
  * A gene an expression matrix does not have, refused by name: `code`
- * `GENE_NOT_IN_MATRIX`, `gene` the key.
+ * `analysis-gene-not-found`, `gene` the key.
  *
  * @param {string} gene
  * @param {string} label - The matrix as its choice names it
  * @returns {RangeError}
  */
 function geneNotInMatrixError(gene, label) {
-  const error = new RangeError(`${gene} is not a gene of ${label}`);
-  error.code = 'GENE_NOT_IN_MATRIX';
-  error.gene = gene;
-  return error;
+  return Object.assign(new RangeError(`${gene} is not a gene of ${label}`), { code: 'analysis-gene-not-found', gene });
 }
 
 /**
@@ -143,138 +161,12 @@ function geneNotInMatrixError(gene, label) {
  */
 function requireAnalysisCategoryCodes(codes, fieldKey) {
   if (!isCategoricalCodes(codes)) {
-    throw new TypeError(
+    throw new ContractError('analysis-field-codes',
       `Categorical observation field "${fieldKey}" must hold Uint8Array, ` +
       'Uint16Array or Uint32Array codes'
     );
   }
   return codes;
-}
-
-/**
- * Drop cells whose category is missing (the page's `missingCode`) from
- * single-variable categorical page data, keeping `values`, `cellIndices` and
- * `cellCount` aligned. Missing values are excluded per variable: counts,
- * percentages and the categorical tests are computed over the cells that have
- * a category. A page with no missing cell is returned unchanged.
- *
- * @param {Array<{values: Uint8Array|Uint16Array|Uint32Array, categories: string[], missingCode: number, cellIndices: ArrayLike<number>, cellCount: number}>} pageData
- * @returns {Array<Object>}
- */
-export function excludeMissingCategoricalValues(pageData) {
-  if (!Array.isArray(pageData)) {
-    throw new TypeError('Categorical page data must be an array');
-  }
-  return pageData.map((page, pageIndex) => {
-    if (
-      page === null
-      || typeof page !== 'object'
-      || !isCategoricalCodes(page.values)
-      || !Array.isArray(page.categories)
-      || !Number.isSafeInteger(page.missingCode)
-      || page.cellIndices === null
-      || typeof page.cellIndices !== 'object'
-      || page.cellIndices.length !== page.values.length
-    ) {
-      throw new TypeError(
-        `Categorical page ${pageIndex + 1} requires aligned codes, categories, ` +
-        'missingCode and cellIndices'
-      );
-    }
-    const counts = categoryCounts(page.values);
-    const missing = counts.get(null) ?? 0;
-    if (missing === 0) return page;
-    const kept = page.values.length - missing;
-    const values = sameKind(page.values, kept);
-    const cellIndices = new Uint32Array(kept);
-    let write = 0;
-    for (let index = 0; index < page.values.length; index++) {
-      const code = page.values[index];
-      if (code === page.missingCode) continue;
-      values[write] = code;
-      cellIndices[write] = page.cellIndices[index];
-      write++;
-    }
-    // The same counts without the missing label, in the same order.
-    const keptCounts = new Map(counts);
-    keptCounts.delete(null);
-    adoptCategoryCounts(values, keptCounts);
-    return {
-      ...page,
-      values,
-      cellIndices,
-      cellCount: kept
-    };
-  });
-}
-
-/**
- * The array type a page's continuous values are gathered into: the field's own
- * typed-array type, so each value is the exact number the field stores. A
- * categorical field decodes codes to category names, and a field held in a
- * plain array has no element type to keep; both gather into a plain array.
- *
- * @param {string} kind - Field kind
- * @param {ArrayLike<number>} rawValues - The field's per-cell values or codes
- * @returns {(new (length: number) => ArrayLike<number>)|null}
- */
-/**
- * A page's values of a gene read as its entries (`SparseColumn`: `indices`
- * ascending, every other cell zero), at the page's cells `from` to `to`: the
- * values the gene's dense column holds there, bit for bit, so nothing as long
- * as every open cell is made.
- *
- * A page's cells ascend too, so each is found by galloping forward from
- * where the one before it was found: a merge walk (O(cells + entries)) when
- * the page is dense in the entries, a binary search per cell (O(cells ·
- * log entries)) when it is sparse, and never worse than either. A cell
- * below the one before it starts again from the first entry.
- *
- * @param {{length: number, indices: ArrayLike<number>, values: Float32Array}} column
- * @param {ArrayLike<number>} cellIndices
- * @param {Float32Array} out
- * @param {number} from
- * @param {number} to
- * @param {number} cursor - Where the entries were left (`0` to start)
- * @returns {number} Where the entries are left, for the next slice
- */
-function gatherSparseColumn(column, cellIndices, out, from, to, cursor) {
-  const { indices, values } = column;
-  const entries = indices.length;
-  let previous = from > 0 ? cellIndices[from - 1] : -1;
-  for (let i = from; i < to; i++) {
-    const cell = cellIndices[i];
-    if (cell < previous) cursor = 0;
-    previous = cell;
-    let low = cursor;
-    if (low < entries && indices[low] < cell) {
-      // Gallop: double the step until an entry at or past the cell, then
-      // search the last step's span.
-      let step = 1;
-      let high = low + 1;
-      while (high < entries && indices[high] < cell) {
-        low = high;
-        step *= 2;
-        high = low + step;
-      }
-      if (high > entries) high = entries;
-      low += 1;
-      while (low < high) {
-        const middle = (low + high) >>> 1;
-        if (indices[middle] < cell) low = middle + 1;
-        else high = middle;
-      }
-    }
-    cursor = low;
-    out[i] = low < entries && indices[low] === cell ? values[low] : 0;
-  }
-  return cursor;
-}
-
-function continuousPageValueStorage(kind, rawValues) {
-  if (kind === 'category') return null;
-  if (!ArrayBuffer.isView(rawValues) || rawValues instanceof DataView) return null;
-  return rawValues.constructor;
 }
 
 /**
@@ -350,21 +242,6 @@ function trackSettlement(inFlight, task) {
 // used by the cache key formats and by `invalidatePages()`.
 
 /**
- * Finalizing 32-bit avalanche mix (MurmurHash3 `fmix32` constants).
- * @param {number} value
- * @returns {number} Well-mixed uint32
- */
-function mixDigestLane(value) {
-  let h = value >>> 0;
-  h ^= h >>> 16;
-  h = Math.imul(h, 0x85ebca6b);
-  h ^= h >>> 13;
-  h = Math.imul(h, 0xc2b2ae35);
-  h ^= h >>> 16;
-  return h >>> 0;
-}
-
-/**
  * Create the four independent digest lanes with distinct offset bases.
  * @returns {Uint32Array}
  */
@@ -386,7 +263,7 @@ function foldDigestWord(lanes, word) {
   const w = word >>> 0;
   lanes[0] = Math.imul(lanes[0] ^ w, 0x01000193);
   lanes[1] = Math.imul(lanes[1], 0x27220a95) + w + 1;
-  lanes[2] = mixDigestLane(lanes[2] ^ Math.imul(w + 0x9e3779b9, 0x85ebca6b));
+  lanes[2] = fmix32(lanes[2] ^ Math.imul(w + 0x9e3779b9, 0x85ebca6b));
   lanes[3] = Math.imul(lanes[3] ^ w, 0x1b873593) + (lanes[3] >>> 7);
 }
 
@@ -433,7 +310,7 @@ function foldDigestIndexSet(lanes, cellIndices) {
 function finalizeDigest(lanes) {
   let out = '';
   for (let i = 0; i < lanes.length; i++) {
-    out += mixDigestLane(lanes[i]).toString(16).padStart(8, '0');
+    out += fmix32(lanes[i]).toString(16).padStart(8, '0');
   }
   return out;
 }
@@ -453,99 +330,6 @@ function finalizeDigest(lanes) {
  * @property {string|null} digestName - Page name the digest was folded with
  * @property {string|null} digest - `pageId:digest`, or null until computed
  */
-
-/**
- * @param {ArrayLike<number>} list
- * @param {number} total
- * @returns {boolean} Whether `list` holds strictly ascending safe integers
- *   inside `[0, total)`.
- */
-function isAscendingIndexList(list, total) {
-  let previous = -1;
-  for (let i = 0; i < list.length; i++) {
-    const index = list[i];
-    if (!Number.isSafeInteger(index) || index <= previous || index >= total) {
-      return false;
-    }
-    previous = index;
-  }
-  return true;
-}
-
-/** The cell list of no cells, shared (never written: it has no elements). */
-const EMPTY_CELLS = new Uint32Array(0);
-
-/**
- * The deduplicated, ascending union of several cell-index lists, as its size
- * now and its cell list (`Uint32Array`) on first use.
- *
- * A single list that is already strictly ascending is the union itself — a
- * category highlight, a lasso, a host's selection all are — so its size is
- * its length and it is its own cell list, never copied: the page selectors
- * ask for counts on every highlight change, and a selection of millions of
- * cells copied into an array for a count would cost most of that change's time
- * (measured: 37_decisions_analysis.md). Several lists,
- * or an unordered one, are united through a dataset-sized membership mask
- * scanned in index order into a cell list sized by the count, which is
- * linear and runs no comparator. Lists carrying indices past the dataset's
- * end (a page left over from before a reload) keep a sort-based union, so
- * they are reported as they are and the fetch rejects them loudly.
- *
- * Every page membership is a `Uint32Array` (4 bytes a cell, transferable),
- * never a JavaScript number array: at 10 million cells an `Array.from` of
- * one costs time and tens of megabytes per read (measured:
- * 37_decisions_analysis.md).
- *
- * @param {ArrayLike<number>[]} lists
- * @param {number|undefined} pointCount
- * @returns {{count: number, cells: ArrayLike<number>, indices: () => Uint32Array}}
- *   `cells`: the union as stored (the one list itself, uncopied), for readers
- *   that only walk it (the page digest)
- */
-function sortedUnionOf(lists, pointCount) {
-  if (lists.length === 0) return { count: 0, cells: EMPTY_CELLS, indices: () => EMPTY_CELLS };
-  const total = Number.isSafeInteger(pointCount) && pointCount > 0
-    ? pointCount
-    : 0;
-  const single = lists.length === 1 ? lists[0] : null;
-  if (single instanceof Uint32Array && isCellList(single, total)) {
-    // A Uint32Array is one of integers: a cell list is proven once
-    // (`isCellList`), not walked again on every highlight change.
-    return { count: single.length, cells: single, indices: () => single };
-  }
-  if (single !== null && isAscendingIndexList(single, total)) {
-    let built = null;
-    return {
-      count: single.length,
-      cells: single,
-      indices: () => (built ??= Uint32Array.from(single))
-    };
-  }
-
-  const mask = new Uint8Array(total);
-  let count = 0;
-  for (const list of lists) {
-    for (let i = 0; i < list.length; i++) {
-      const index = list[i];
-      if (!Number.isSafeInteger(index) || index < 0 || index > 0xffffffff) {
-        throw new RangeError(`A cell index must be an integer in [0, 2^32 - 1]; got ${String(index)}`);
-      }
-      if (index >= total) {
-        const sorted = new Uint32Array(new Set(lists.flatMap(each => Array.from(each)))).sort();
-        return { count: sorted.length, cells: sorted, indices: () => sorted };
-      }
-      if (mask[index] === 0) {
-        mask[index] = 1;
-        count++;
-      }
-    }
-  }
-  const union = new Uint32Array(count);
-  for (let index = 0, write = 0; write < count; index++) {
-    if (mask[index] !== 0) union[write++] = index;
-  }
-  return { count, cells: union, indices: () => union };
-}
 
 /**
  * Digest the exact per-cell category-code assignment a grouped analysis was
@@ -574,7 +358,7 @@ function sortedUnionOf(lists, pointCount) {
  */
 export function computeCategoryGroupingDigest(codes) {
   if (!isCategoricalCodes(codes) || codes.length === 0) {
-    throw new TypeError(
+    throw new ContractError('analysis-grouping-codes',
       'Category grouping digest requires non-empty per-cell categorical codes'
     );
   }
@@ -629,7 +413,9 @@ export function computeCategoryGroupingDigest(codes) {
  * @typedef {Object} FetchOptions
  * @property {DataType} type - Type of data to fetch
  * @property {string} variableKey - Variable key/name to fetch
- * @property {string[]} pageIds - Array of page IDs to include
+ * @property {string[]} [pageIds] - Array of page IDs to include
+ * @property {{key: string, groups: import('./cell-groups.js').CellGroup[]}} [cellGroups] - The groups to include in
+ *   place of pages (`cell-groups.js`): each comes back as a page of its own `id` and name
  * @property {boolean} [noCache=false] - If true, bypass DataLayer caches for this call
  */
 
@@ -699,11 +485,42 @@ export function computeCategoryGroupingDigest(codes) {
  *   enablePrefetch: true
  * });
  */
+/** Whether `field` is an obs field the page shows: not one the person deleted (Deleted fields holds it to restore). */
+function isShownObsField(field) {
+  return field !== null && field !== undefined && field._isDeleted !== true;
+}
+
+/** The variable record of an obs field where it is of the kind `type` asks for, else null. */
+function obsVariableInfo(type, field, index) {
+  if (type === 'categorical_obs') return field.kind === 'category' ? categoricalVariableInfo(field, index) : null;
+  return field.kind === 'continuous' ? continuousVariableInfo(field, index) : null;
+}
+
 /**
- * The variable record of one gene field.
+ * What an analysis reads of an obs field that is loaded (`DataLayer.ensureObsFieldLoaded`): the field itself, or a run's
+ * copy of it (`DataLayer.holdInputs`).
+ */
+function obsFieldData(field, fieldIndex) {
+  if (field.kind !== 'category') return { fieldIndex, field, kind: 'continuous', values: field.values };
+  return {
+    fieldIndex,
+    field,
+    kind: 'category',
+    codes: requireAnalysisCategoryCodes(field.codes, field.key),
+    categories: field.categories || [],
+    // The order they are listed in, as indices (`utils/category-order.js`).
+    order: categoryOrderOf(field),
+    // The color each category is drawn in, read when asked
+    // (`fieldCategoryCss`): a group's swatch or bar matches the view's.
+    categoryCss: index => fieldCategoryCss(field, index)
+  };
+}
+
+/**
+ * The variable record of one categorical obs field.
  *
  * @param {Object} field
- * @param {number} index - The field's position in `varData.fields`
+ * @param {number} index - The field's position in `obsData.fields`
  */
 function categoricalVariableInfo(field, index) {
   return {
@@ -748,35 +565,6 @@ function geneVariableInfo(field, index) {
     _fieldIndex: index,
     _isGene: true
   };
-}
-
-/**
- * Index sets already checked against a field length: an index array and the
- * largest length it was found inside.
- * @type {WeakMap<ArrayLike<number>, number>}
- */
-const indicesCheckedWithin = new WeakMap();
-
-/**
- * Throw unless every index is a non-negative integer below `length`; an
- * index set checked once is not walked again for a field at least as long.
- *
- * @param {ArrayLike<number>} indices
- * @param {number} length
- * @param {string} variableKey
- */
-function requireIndicesWithin(indices, length, variableKey) {
-  const checked = indicesCheckedWithin.get(indices);
-  if (checked !== undefined && checked <= length) return;
-  for (let i = 0; i < indices.length; i++) {
-    const idx = indices[i];
-    if (!Number.isSafeInteger(idx) || idx < 0 || idx >= length) {
-      throw new RangeError(
-        `Cell index ${String(idx)} is outside field "${variableKey}" length ${length}`
-      );
-    }
-  }
-  if (typeof indices === 'object' && indices !== null) indicesCheckedWithin.set(indices, length);
 }
 
 export class DataLayer {
@@ -838,24 +626,33 @@ export class DataLayer {
     /**
      * The expression matrices other than the mapped one an analysis has read
      * this generation (`_openMatrix`), by matrix and gene-name source.
-     * @type {Map<string, Promise<{handle: Object, indexOf: Map<string, number>, keys: string[]}>>}
+     * @type {Map<string, Promise<{handle: Object, label: string, keys: string[], placeOf: (gene: string) => number|undefined}>>}
      */
     this._matrixHandles = new Map();
+    /** The genes of each of those a gene list was matched with (`geneIndexOf`). @type {Map<string, ReturnType<typeof createGeneIndex>>} */
+    this._geneIndexes = new Map();
+    /** The cells genes of a matrix are read for, by its name, as it last answered (`geneCellsNow`). */
+    this._geneCellsKnown = new Map();
     this._destroyed = false;
     // Genes read for more of the open cells (`gene-sample.js`, Genes read
     // for): every gene's values changed, so what was computed from them is
     // of another load, as when the mapping changes; work under way on the
     // earlier cells is let go at its next check.
+    // Genes read again on the same cells (`readGenesAgain`) are too.
     this._geneSampleCells = state?.getGeneSample?.()?.cells ?? null;
+    this._onGeneValues = () => {
+      if (!this._destroyed) this._forgetGeneValues();
+    };
     this._onGeneSample = ({ sample } = {}) => {
       const cells = sample?.cells ?? null;
-      if (cells === this._geneSampleCells || this._destroyed) return;
+      if (cells === this._geneSampleCells) return;
       this._geneSampleCells = cells;
-      this._datasetGeneration += 1;
-      this._matrixHandles.clear();
-      this.clearAllCaches();
+      this._onGeneValues();
     };
     state?.on?.('gene-sample:changed', this._onGeneSample);
+    state?.on?.('gene-values:changed', this._onGeneValues);
+    // So for a computed matrix that left, or is another one under its name.
+    state?.on?.('matrix:changed', this._onGeneValues);
     this._destroyPromise = null;
 
     // Prefetch queue
@@ -908,20 +705,26 @@ export class DataLayer {
    * A key -> field index lookup over `fields`, kept until a lookup finds it
    * out of date: an answer is checked against the field it names, and a key
    * that is absent or names another field (a field added, renamed or
-   * replaced since) rebuilds the index once before answering.
+   * replaced since) rebuilds the index once before answering. Only the
+   * fields `admits` are indexed, and one it no longer admits (deleted since)
+   * is out of date too. A name the page shows a field under is that field's,
+   * whatever deleted one had it.
    *
    * @param {() => Array<{key?: string}>} fieldsOf
+   * @param {(field: any) => boolean} [admits]
    * @returns {{get: (key: string) => number|undefined}}
    * @private
    */
-  _createFieldIndexLookup(fieldsOf) {
+  _createFieldIndexLookup(fieldsOf, admits = () => true) {
     let map = null;
     let indexedFields = null;
     const build = fields => {
       map = new Map();
       for (let i = 0; i < fields.length; i++) {
         const key = fields[i]?.key;
-        if (typeof key === 'string' && key.length > 0) map.set(key, i);
+        if (typeof key !== 'string' || key.length === 0 || !admits(fields[i])) continue;
+        const held = fields[map.get(key)];
+        if (held === undefined || held._isDeleted === true) map.set(key, i);
       }
       indexedFields = fields;
     };
@@ -930,7 +733,7 @@ export class DataLayer {
         const fields = fieldsOf() || [];
         if (map === null || indexedFields !== fields) build(fields);
         let index = map.get(key);
-        if (index === undefined || fields[index]?.key !== key) {
+        if (index === undefined || fields[index]?.key !== key || !admits(fields[index])) {
           build(fields);
           index = map.get(key);
         }
@@ -940,20 +743,50 @@ export class DataLayer {
   }
 
   /**
-   * The geneKey -> var fieldIndex lookup.
+   * The geneKey -> var fieldIndex lookup, of every gene of the list: those of
+   * the mapped matrix, and the features of other modalities opened beside
+   * them (`_placeOfGene` opens one). A gene renamed since a result was made
+   * is found by the name the result has of it.
    * @private
    */
   _getGeneFieldIndexMap() {
-    this._geneFieldIndexByKey ??= this._createFieldIndexLookup(() => this.state?.varData?.fields);
+    if (!this._geneFieldIndexByKey) {
+      const shown = this._createFieldIndexLookup(() => this.state?.varData?.fields);
+      this._geneFieldIndexByKey = {
+        get: key => {
+          const index = shown.get(key);
+          const name = index === undefined ? geneIdentities(this.state?.varData).aliases.get(key) : undefined;
+          return name === undefined ? index : shown.get(name);
+        },
+      };
+    }
     return this._geneFieldIndexByKey;
   }
 
   /**
-   * The obsKey -> obs fieldIndex lookup.
+   * Where the gene `geneKey` names is in the gene list; a feature of another
+   * modality (`prot:CD3`) is made a field of it the first time it is read, as
+   * coloring by it does (`DataState.openFeatures`). Undefined for a name of
+   * no gene.
+   *
+   * @param {string} geneKey
+   * @param {AbortSignal|null} signal
+   * @returns {number|undefined|Promise<number|undefined>} At once for a gene of the list
+   * @private
+   */
+  _placeOfGene(geneKey, signal) {
+    const place = this._getGeneFieldIndexMap().get(geneKey);
+    if (place !== undefined || typeof this.state.openFeatures !== 'function') return place;
+    return this.state.openFeatures([geneKey], { signal }).then(() => this._getGeneFieldIndexMap().get(geneKey));
+  }
+
+  /**
+   * The obsKey -> obs fieldIndex lookup, of the fields shown: a field the
+   * person deleted is neither listed nor read until they restore it.
    * @private
    */
   _getObsFieldIndexMap() {
-    this._obsFieldIndexByKey ??= this._createFieldIndexLookup(() => this.state?.obsData?.fields);
+    this._obsFieldIndexByKey ??= this._createFieldIndexLookup(() => this.state?.obsData?.fields, isShownObsField);
     return this._obsFieldIndexByKey;
   }
 
@@ -1032,12 +865,13 @@ export class DataLayer {
       case 'gene_expression':
         return this._getGeneExpressionVariables();
       default:
-        throw new TypeError(`Unknown variable type: ${String(type)}`);
+        throw new ContractError('analysis-variable-type', `Unknown variable type: ${String(type)}`);
     }
   }
 
   /**
-   * Get categorical obs variables
+   * The categorical obs fields shown: one the person deleted is no field to
+   * analyse until they restore it.
    * @returns {VariableInfo[]}
    * @private
    */
@@ -1048,13 +882,13 @@ export class DataLayer {
     const results = [];
     for (let i = 0; i < obsData.fields.length; i++) {
       const field = obsData.fields[i];
-      if (field.kind === 'category') results.push(categoricalVariableInfo(field, i));
+      if (isShownObsField(field) && field.kind === 'category') results.push(categoricalVariableInfo(field, i));
     }
     return results;
   }
 
   /**
-   * Get continuous obs variables
+   * The continuous obs fields shown (a deleted one is none).
    * @returns {VariableInfo[]}
    * @private
    */
@@ -1065,21 +899,166 @@ export class DataLayer {
     const results = [];
     for (let i = 0; i < obsData.fields.length; i++) {
       const field = obsData.fields[i];
-      if (field.kind === 'continuous') results.push(continuousVariableInfo(field, i));
+      if (isShownObsField(field) && field.kind === 'continuous') results.push(continuousVariableInfo(field, i));
     }
     return results;
   }
 
   /**
-   * Get gene expression variables
+   * The genes of the mapped matrix, what an analysis over a list of genes
+   * reads; one gene is chosen from `geneChoices`.
    * @returns {VariableInfo[]}
    * @private
    */
   _getGeneExpressionVariables() {
-    const varData = this.state.varData;
-    if (!varData || !varData.fields) return [];
+    const results = [];
+    (this.state.varData?.fields ?? []).forEach((field, index) => {
+      if (this._isMappedGene(field)) results.push(geneVariableInfo(field, index));
+    });
+    return results;
+  }
 
-    return varData.fields.map(geneVariableInfo);
+  /**
+   * Whether a field of the gene list is a gene of the mapped matrix, or a
+   * copy of one. A feature of another modality shown beside them
+   * (`prot:CD3`, `managers/modality-features.js`) is read wherever one gene
+   * is named (`getVariableInfo`); a run over a list of genes reads them from
+   * one matrix, in one kind of values, and takes it once its modality is
+   * mapped.
+   * @param {Object|null} field
+   * @returns {boolean}
+   * @private
+   */
+  _isMappedGene(field) {
+    return field != null && (field._isUserDefined !== true || (this.state.featureOf?.(field) ?? null) === null);
+  }
+
+  /**
+   * Whether `key` names a gene of this dataset, told without a read: true
+   * too of a feature of another modality no one opened yet (`prot:CD3`), and
+   * while the names that would say are not read.
+   *
+   * @param {string} key
+   * @returns {boolean}
+   */
+  holdsGene(key) {
+    return this.getVariableInfo('gene_expression', key) !== null || mayBeFeature(this.state, key);
+  }
+
+  /**
+   * The genes of the mapped matrix indexed for matching a list
+   * (`shared/gene-sets.js` `resolveGenes`), made once a gene list.
+   * @returns {ReturnType<typeof createGeneIndex>}
+   */
+  mappedGeneIndex() {
+    const variables = this._getGeneExpressionVariables();
+    if (this._mappedGeneIndex?.of !== variables) {
+      this._mappedGeneIndex = { of: variables, index: createGeneIndex(variables.map(({ key }) => key), geneIdentities(this.state?.varData)) };
+    }
+    return this._mappedGeneIndex.index;
+  }
+
+  /**
+   * The genes of one "Expression matrix" indexed for matching a list, on its
+   * own axis (raw has its own).
+   *
+   * @param {string} [matrix='mapped']
+   * @returns {Promise<ReturnType<typeof createGeneIndex>>}
+   */
+  async geneIndexOf(matrix = 'mapped') {
+    if (this.resolveExpressionMatrix(matrix).read === null) return this.mappedGeneIndex();
+    const generation = this._datasetGeneration;
+    const index = createGeneIndex(await this.getGeneKeys(matrix), await this.getGeneIdentities(matrix));
+    if (generation === this._datasetGeneration) this._geneIndexes.set(matrix, index);
+    return index;
+  }
+
+  /** The same without a read: null for a matrix whose genes no list was matched with yet. @param {string} [matrix='mapped'] */
+  geneIndexRead(matrix = 'mapped') {
+    const mapped = this.state?.getDataMapping?.()?.expression ?? null;
+    return matrix === 'mapped' || matrix === mapped ? this.mappedGeneIndex() : this._geneIndexes.get(matrix) ?? null;
+  }
+
+  /**
+   * What one gene is chosen from: the genes of the mapped matrix and the
+   * features of every other modality (`data/named-gene.js`).
+   * @returns {ReturnType<typeof geneChoices>}
+   */
+  geneChoices() {
+    return geneChoices(this.state, this._getGeneExpressionVariables());
+  }
+
+  /**
+   * What the values of the gene `key` are shown in, whether as stored they
+   * are counts, and what they are where the samples hold several kinds: the
+   * mapped matrix's, or a feature's own modality's.
+   *
+   * @param {string} key
+   * @returns {{transform: import('../../../data/expression-transform.js').ExpressionTransform, counts: boolean, mixed: import('../../../data/anndata/probe.js').MixedValues|null}}
+   */
+  valuesOfGene(key) {
+    return featureValues(this.state, key, this._geneFieldOf(key))
+      ?? { transform: this.expressionTransformOf('mapped'), counts: this.matrixHoldsCounts('mapped'), mixed: this.matrixMixes('mapped') };
+  }
+
+  /**
+   * The open cells the genes `keys` are read for, the fewest any of them is:
+   * a feature of another modality has a sample of its own
+   * (`DataState.geneSampleOfField`). Null when each is read for every one.
+   *
+   * @param {ReadonlyArray<string>} keys
+   * @returns {{cells: number, of: number}|null}
+   */
+  geneSampleOf(keys) {
+    const samples = keys.map(key => {
+      const field = this._geneFieldOf(key);
+      return field !== null && typeof this.state.geneSampleOfField === 'function' ? this.state.geneSampleOfField(field) : this.state.getGeneSample?.() ?? null;
+    }).filter(sample => sample !== null);
+    return samples.length === 0 ? null : samples.reduce((least, sample) => (sample.cells < least.cells ? sample : least));
+  }
+
+  /**
+   * Make each of `keys` that is a feature of another modality a field of the
+   * gene list, as reading it would (`_placeOfGene`): a result put back is
+   * asked for its genes before any is read.
+   *
+   * @param {ReadonlyArray<string>} keys
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<void>}
+   */
+  async openGenes(keys, { signal = null } = {}) {
+    await Promise.all(keys.map(key => this._placeOfGene(key, signal)));
+  }
+
+  /** The gene's field, or null for a name of none in the gene list. @private */
+  _geneFieldOf(key) {
+    const place = this._getGeneFieldIndexMap().get(key);
+    return place === undefined ? null : this.state.varData?.fields?.[place] ?? null;
+  }
+
+  /**
+   * Whether the person took the gene `key` names away: `'deleted'` (Deleted
+   * fields holds it to restore), `'purged'` (deleted for good), or null.
+   * Deleting a gene is a choice of what is shown: it is still read and
+   * tested with every gene, and a form that names it refuses it
+   * (`FormBasedAnalysisUI._goneOption`).
+   * @param {string} key
+   * @returns {'deleted'|'purged'|null}
+   */
+  geneDeletion(key) {
+    const index = this._getGeneFieldIndexMap().get(key);
+    const field = index === undefined ? undefined : this.state.varData?.fields?.[index];
+    if (field?._isDeleted !== true) return null;
+    return field._isPurged === true ? 'purged' : 'deleted';
+  }
+
+  /**
+   * The keys of the genes the person deleted, for good or to restore, in the
+   * order of var (`geneDeletion`).
+   * @returns {string[]}
+   */
+  deletedGeneKeys() {
+    return (this.state.varData?.fields ?? []).filter(field => field?._isDeleted === true).map(field => field.key);
   }
 
   /**
@@ -1101,16 +1080,13 @@ export class DataLayer {
       return field === undefined ? null : geneVariableInfo(field, index);
     }
     if (type !== 'categorical_obs' && type !== 'continuous_obs') {
-      throw new TypeError(`Unknown variable type: ${String(type)}`);
+      throw new ContractError('analysis-variable-type', `Unknown variable type: ${String(type)}`);
     }
-    // One field's record, found through the key index.
+    // One field's record, found through the key index (of the fields shown).
     const index = this._getObsFieldIndexMap().get(key);
     const field = index === undefined ? undefined : this.state.obsData?.fields?.[index];
     if (field === undefined) return null;
-    if (type === 'categorical_obs') {
-      return field.kind === 'category' ? categoricalVariableInfo(field, index) : null;
-    }
-    return field.kind === 'continuous' ? continuousVariableInfo(field, index) : null;
+    return obsVariableInfo(type, field, index);
   }
 
   // ===========================================================================
@@ -1123,11 +1099,11 @@ export class DataLayer {
    */
   getPages() {
     if (typeof this.state?.getHighlightPages !== 'function') {
-      throw new TypeError('DataLayer state.getHighlightPages is required');
+      throw new ContractError('analysis-page-reader', 'DataLayer state.getHighlightPages is required');
     }
     const pages = this.state.getHighlightPages();
     if (!Array.isArray(pages)) {
-      throw new TypeError('DataLayer state.getHighlightPages must return an array');
+      throw new ContractError('analysis-page-reader', 'DataLayer state.getHighlightPages must return an array');
     }
     return pages;
   }
@@ -1139,13 +1115,13 @@ export class DataLayer {
    */
   getActiveHighlightPageId() {
     if (typeof this.state?.getActivePageId !== 'function') {
-      throw new TypeError(
+      throw new ContractError('analysis-page-reader',
         'DataLayer state.getActivePageId is required as the active page owner'
       );
     }
     const pageId = this.state.getActivePageId();
     if (pageId !== null && (typeof pageId !== 'string' || pageId.length === 0)) {
-      throw new TypeError('DataLayer active page ID must be a non-empty string or null');
+      throw new ContractError('analysis-active-page', 'DataLayer active page ID must be a non-empty string or null');
     }
     return pageId;
   }
@@ -1157,21 +1133,18 @@ export class DataLayer {
    */
   getPageColor(pageId) {
     if (typeof this.state?.getHighlightPageColor !== 'function') {
-      throw new TypeError('DataLayer state.getHighlightPageColor is required');
+      throw new ContractError('analysis-page-reader', 'DataLayer state.getHighlightPageColor is required');
     }
-    // A sample of a page is drawn in its page's color.
-    const sample = parseSamplePageId(pageId);
-    if (sample !== null) return this.getPageColor(sample.baseId);
     const color = this.state.getHighlightPageColor(pageId);
     if (color !== null && (typeof color !== 'string' || color.length === 0)) {
-      throw new TypeError('DataLayer page color must be a non-empty string or null');
+      throw new ContractError('analysis-page-color', 'DataLayer page color must be a non-empty string or null');
     }
     return color;
   }
 
   /**
-   * Set the persistent color for a highlight page (a sample of a page
-   * recolors its page): a highlight action, named by the page's name.
+   * Set the persistent color for a highlight page: a highlight action, named
+   * by the page's name.
    * @param {string} pageId
    * @param {string} color
    * @returns {Promise<object|null>} The action's result, or null when it was
@@ -1179,11 +1152,9 @@ export class DataLayer {
    */
   setPageColor(pageId, color) {
     if (typeof this.state?.getHighlightPages !== 'function') {
-      throw new TypeError('DataLayer state.getHighlightPages is required');
+      throw new ContractError('analysis-page-reader', 'DataLayer state.getHighlightPages is required');
     }
-    const sample = parseSamplePageId(pageId);
-    const baseId = sample === null ? pageId : sample.baseId;
-    const page = this.state.getHighlightPages().find(candidate => candidate.id === baseId);
+    const page = this.state.getHighlightPages().find(candidate => candidate.id === pageId);
     if (page === undefined) return Promise.resolve(null);
     return dispatchFromControl(
       'highlight.page.recolor',
@@ -1200,13 +1171,6 @@ export class DataLayer {
    */
   getPageInfo(pageId) {
     if (!pageId) return null;
-
-    // A sample of a page (`progressive-cells.js`) is its page, on fewer cells.
-    const sample = parseSamplePageId(pageId);
-    if (sample !== null) {
-      const base = this.getPageInfo(sample.baseId);
-      return base === null ? null : { id: pageId, name: base.name, derived: { kind: 'sample', baseId: sample.baseId, m: sample.m } };
-    }
 
     if (isRestOfPageId(pageId)) {
       const baseId = getBasePageIdFromRestOf(pageId);
@@ -1233,8 +1197,6 @@ export class DataLayer {
    */
   getCellCountForPageId(pageId) {
     if (!pageId) return 0;
-
-    if (parseSamplePageId(pageId) !== null) return this.getCellIndicesForPage(pageId).length;
 
     if (isRestOfPageId(pageId)) {
       const baseId = getBasePageIdFromRestOf(pageId);
@@ -1269,24 +1231,6 @@ export class DataLayer {
   }
 
   /**
-   * A number naming the open cells' priority, for page versions: equal for
-   * the same priority object, different for any other.
-   * @private
-   */
-  _cellPriorityGeneration() {
-    const priority = this.state?.cellPriority;
-    this._priorityGenerations ??= new WeakMap();
-    if (priority === null || typeof priority !== 'object') return 0;
-    let generation = this._priorityGenerations.get(priority);
-    if (generation === undefined) {
-      this._priorityGenerationCounter = (this._priorityGenerationCounter ?? 0) + 1;
-      generation = this._priorityGenerationCounter;
-      this._priorityGenerations.set(priority, generation);
-    }
-    return generation;
-  }
-
-  /**
    * The cells of a page, as a cell list: a `Uint32Array` of open cell
    * positions, ascending, each once. A base page's is its membership,
    * shared with every read of it (and, for a page of one group, the group's
@@ -1301,14 +1245,7 @@ export class DataLayer {
    */
   getCellIndicesForPage(pageId) {
     if (typeof pageId !== 'string' || pageId.length === 0) {
-      throw new TypeError('pageId must be exact non-empty text');
-    }
-
-    // Derived "sample" page: the base page's cells among the first `m` of
-    // the open cells' priority order.
-    const sample = parseSamplePageId(pageId);
-    if (sample !== null) {
-      return this.cellSample(sample.m).filter(this.getCellIndicesForPage(sample.baseId));
+      throw new ContractError('analysis-page-id', 'pageId must be exact non-empty text');
     }
 
     // Derived "rest-of" page: complement of base page indices
@@ -1321,25 +1258,12 @@ export class DataLayer {
         debugWarn('DataLayer', `Cannot compute derived page indices without pointCount (pageId=${pageId})`);
         return EMPTY_CELLS;
       }
-
-      // One merge walk of the base page's cell list against every cell.
-      const baseIndices = this.getCellIndicesForPage(baseId);
-      const complement = new Uint32Array(Math.max(0, total - baseIndices.length));
-      let write = 0;
-      let basePtr = 0;
-      for (let i = 0; i < total; i++) {
-        if (basePtr < baseIndices.length && baseIndices[basePtr] === i) {
-          basePtr++;
-          continue;
-        }
-        complement[write++] = i;
-      }
-      return complement;
+      return restOfCells(this.getCellIndicesForPage(baseId), total);
     }
 
     const page = this.getPages().find(p => p.id === pageId);
     if (!page) {
-      throw new Error(`Page not found: ${pageId}`);
+      throw Object.assign(new Error(`Page not found: ${pageId}`), { code: 'analysis-page-not-found' });
     }
 
     return this._getPageMembership(page).indices;
@@ -1418,9 +1342,7 @@ export class DataLayer {
         const group = groups[i];
         unchanged =
           cached.structure[i * 3] === group &&
-          cached.structure[i * 3 + 1] === (group.enabled !== false
-            ? group.cellIndices ?? null
-            : null) &&
+          cached.structure[i * 3 + 1] === cellsGivenBy(group) &&
           cached.structure[i * 3 + 2] === (group.cellIndices?.length ?? -1);
       }
       if (unchanged) return cached;
@@ -1429,17 +1351,11 @@ export class DataLayer {
     const structure = [];
     const lists = [];
     for (const group of groups) {
-      const active = group.enabled !== false && group.cellIndices
-        ? group.cellIndices
-        : null;
-      structure.push(
-        group,
-        group.enabled !== false ? group.cellIndices ?? null : null,
-        group.cellIndices?.length ?? -1
-      );
-      if (active !== null) lists.push(active);
+      const cells = cellsGivenBy(group);
+      structure.push(group, cells, group.cellIndices?.length ?? -1);
+      if (cells !== null) lists.push(cells);
     }
-    const union = sortedUnionOf(lists, this.state?.pointCount);
+    const union = unionOfCells(lists, this.state?.pointCount);
     const record = {
       page,
       groups,
@@ -1495,7 +1411,7 @@ export class DataLayer {
     const datasetGeneration = this._datasetGeneration;
     const lifecycle = this._fieldLoadLifecycle;
     if (!(lifecycle instanceof AbortController)) {
-      throw new TypeError(
+      throw new ContractError('analysis-load-owner',
         'DataLayer field-load lifecycle owner must be an AbortController'
       );
     }
@@ -1517,7 +1433,7 @@ export class DataLayer {
     // cancel the core while analysis still needs it.
     if (source === 'obs') {
       if (typeof this.state.ensureFieldLoaded !== 'function') {
-        throw new Error('Observation field loader is unavailable');
+        throw Object.assign(new Error('Observation field loader is unavailable'), { code: 'analysis-field-loader' });
       }
       await this.state.ensureFieldLoaded(fieldIndex, {
         signal: loadSignal,
@@ -1536,7 +1452,7 @@ export class DataLayer {
     }
     if (source === 'var') {
       if (typeof this.state.ensureVarFieldLoaded !== 'function') {
-        throw new Error('Gene field loader is unavailable');
+        throw Object.assign(new Error('Gene field loader is unavailable'), { code: 'analysis-field-loader' });
       }
       await this.state.ensureVarFieldLoaded(fieldIndex, {
         signal: loadSignal,
@@ -1555,7 +1471,7 @@ export class DataLayer {
       }
       return;
     }
-    throw new TypeError(`Field source must be exactly "obs" or "var"; received ${String(source)}`);
+    throw new ContractError('analysis-field-source', `Field source must be exactly "obs" or "var"; received ${String(source)}`);
   }
 
   // ===========================================================================
@@ -1586,19 +1502,21 @@ export class DataLayer {
     const datasetGeneration = this._datasetGeneration;
     this._requireCurrentDatasetGeneration(datasetGeneration);
 
-    const fields = this.state.varData?.fields;
-    if (!fields) {
-      throw new Error('[DataLayer] No var fields available (gene expression disabled)');
+    if (!this.state.varData?.fields) {
+      throw Object.assign(new Error('[DataLayer] No var fields available (gene expression disabled)'), { code: 'analysis-no-gene-expression' });
     }
 
-    const fieldIndex = this._getGeneFieldIndexMap().get(geneKey);
+    const place = this._placeOfGene(geneKey, signal);
+    const fieldIndex = typeof place === 'number' ? place : await place;
+    this._requireCurrentDatasetGeneration(datasetGeneration);
+    const { fields } = this.state.varData;
     if (typeof fieldIndex !== 'number') {
-      throw new Error(`[DataLayer] Gene not found: ${geneKey}`);
+      throw Object.assign(new Error(`[DataLayer] Gene not found: ${geneKey}`), { code: 'analysis-gene-not-found' });
     }
 
     const field = fields[fieldIndex];
     if (!field) {
-      throw new Error(`[DataLayer] Var field not found for gene: ${geneKey}`);
+      throw Object.assign(new Error(`[DataLayer] Var field not found for gene: ${geneKey}`), { code: 'analysis-gene-not-found' });
     }
 
     const wasLoaded = !!field.loaded;
@@ -1629,15 +1547,16 @@ export class DataLayer {
    * `matrix` is an analysis's "Expression matrix" (`getExpressionMatrices`):
    * `mapped` (the one shown), or another matrix of the file, whose genes are
    * named on its own axis (`getGeneKeys`) and always read from the source; a
-   * gene that matrix lacks is refused by name (`GENE_NOT_IN_MATRIX`).
+   * gene that matrix lacks is refused by name (`analysis-gene-not-found`).
    *
    * `values` are the values read (`runValues`): a run's, so every gene of the
    * run is in one transform whatever changes meanwhile; null for the values
    * as stored (pseudobulk sums raw counts); omitted, the matrix's values now
    * (the mapped one's as shown). A loaded field's array is given when it is
    * in them (every field of the mapped matrix is in the transform shown);
-   * otherwise the gene is read from the source and transformed here. A gene
-   * field made in the app (a copy) is given as it is.
+   * otherwise the gene is read from the source and transformed here. A copy
+   * a person made of a gene is given in the transform shown, and a feature
+   * of another modality in its own (`valuesOfGene`), whatever is asked.
    *
    * @param {string} geneKey
    * @param {{signal?: AbortSignal|null, priority?: 'high'|'normal'|'bulk'|'low', owner?: string|null, matrix?: string, values?: RunValues|null}} [options]
@@ -1658,7 +1577,7 @@ export class DataLayer {
     if (expression !== null) {
       const opened = await this._openMatrix(expression);
       this._requireCurrentDatasetGeneration(datasetGeneration);
-      const gene = opened.indexOf.get(geneKey);
+      const gene = opened.placeOf(geneKey);
       if (gene === undefined) throw geneNotInMatrixError(geneKey, opened.label);
       const sample = await this.state.readMatrixSparseColumn(opened.handle, gene, {
         priority,
@@ -1670,20 +1589,23 @@ export class DataLayer {
       this._requireCurrentDatasetGeneration(datasetGeneration);
       return { fieldIndex: gene, values: transformedBy(sample, values), owned: true };
     }
-    const fields = this.state.varData?.fields;
-    if (!fields) {
-      throw new Error('[DataLayer] No var fields available (gene expression disabled)');
+    if (!this.state.varData?.fields) {
+      throw Object.assign(new Error('[DataLayer] No var fields available (gene expression disabled)'), { code: 'analysis-no-gene-expression' });
     }
-    const fieldIndex = this._getGeneFieldIndexMap().get(geneKey);
+    // A gene of the list, as every gene of a run is, is found at once.
+    const place = this._placeOfGene(geneKey, signal);
+    const fieldIndex = typeof place === 'number' ? place : await place;
+    this._requireCurrentDatasetGeneration(datasetGeneration);
+    const { fields } = this.state.varData;
     if (typeof fieldIndex !== 'number') {
-      throw new Error(`[DataLayer] Gene not found: ${geneKey}`);
+      throw Object.assign(new Error(`[DataLayer] Gene not found: ${geneKey}`), { code: 'analysis-gene-not-found' });
     }
     const field = fields[fieldIndex];
     if (!field) {
-      throw new Error(`[DataLayer] Var field not found for gene: ${geneKey}`);
+      throw Object.assign(new Error(`[DataLayer] Var field not found for gene: ${geneKey}`), { code: 'analysis-gene-not-found' });
     }
-    // A loaded gene is in the transform shown; a copy made in the app is
-    // given as it is.
+    // A loaded gene is in the transform shown; a copy a person made is given
+    // in it whatever is asked, a feature of another modality in its own.
     if (field.loaded && field.values && (field._isUserDefined === true || this._showsValues(values))) {
       return { fieldIndex, values: field.values, owned: false };
     }
@@ -1698,8 +1620,8 @@ export class DataLayer {
       : null;
     this._requireCurrentDatasetGeneration(datasetGeneration);
     if (sample !== null) return { fieldIndex, values: transformedBy(sample, values), owned: true };
-    // No source to read entries from (a field with no payload of its own):
-    // its values are loaded into field state, and let go of again unless
+    // No entries of the mapped matrix to read (a copy, a feature of another
+    // modality): its values are loaded into field state, and let go of again unless
     // something else had them loaded, so the caller then owns them.
     const loaded = await this.ensureGeneExpressionLoaded(geneKey, { silent: true, signal, priority });
     const released = !loaded.wasLoaded && this.unloadGeneExpression(geneKey, { preserveActive: true });
@@ -1713,18 +1635,32 @@ export class DataLayer {
    * (named in its label), then every other usable matrix of the file (`X`,
    * each layer, `raw`). `reason` says why only the mapped one is listed: the
    * dataset cannot change its expression matrix, or has no expression matrix.
+   * `counts` says whether the matrix holds counts (`matrixHoldsCounts`),
+   * `corrected` whether they are without their ambient RNA, and `automatic`
+   * which of them is read where an analysis leaves it to
+   * Automatic (`matrixToRead`), and its name (null: the dataset has none).
    *
-   * @returns {{choices: Array<{value: string, label: string}>, reason: string|null}}
+   * @returns {{choices: Array<{value: string, label: string, counts: boolean, corrected: boolean, aliases?: string[]}>, automatic: Record<'counts'|'mapped', {value: string, name: string|null}>, reason: string|null}}
    */
   getExpressionMatrices() {
+    const mapped = this.state.getDataMapping?.()?.expression ?? null;
+    const reads = value => ({ value, name: value === 'mapped' ? mapped && expressionMatrixName(mapped) : expressionMatrixName(value) });
+    return { ...this._matricesListed(), automatic: { counts: reads(this.matrixToRead('auto', 'counts')), mapped: reads('mapped') } };
+  }
+
+  /** The matrices of `getExpressionMatrices`, which a gene's read asks for its own. @private */
+  _matricesListed() {
     const mapping = this.state.getDataMapping?.() ?? null;
     const mapped = mapping?.expression ?? null;
     const menu = mapped === null ? null : (this.state.getMappingGroupChoices?.('expression') ?? null);
     // The mapped matrix is also named as the dataset names it (`X`,
     // `raw`, `layer:<name>`): either names the same choice.
+    const holds = holdsIn(menu, mapped);
     const choices = [{
       value: 'mapped',
-      label: mapped === null ? 'Mapped' : `Mapped (${matrixName(mapped, countsIn(menu, mapped))})`,
+      // A menu has one line of the narrowest panel: a corrected layer is its name alone there.
+      label: holds.corrected ? `Mapped (${mapped.replace(/^layer:/, '')})` : mappedName(mapped, holds),
+      ...holds,
       ...(mapped === null ? {} : { aliases: [mapped] }),
     }];
     if (menu === null) {
@@ -1735,32 +1671,73 @@ export class DataLayer {
     }
     for (const choice of menu) {
       if (choice.value !== null && choice.value !== mapped && choice.usable) {
-        choices.push({ value: choice.value, label: choice.label, counts: choice.counts === true });
+        choices.push({ value: choice.value, label: choice.label, ...holdsIn(menu, choice.value) });
       }
     }
     return { choices, reason: null };
   }
 
   /**
+   * The "Expression matrix" a run reads: as the option names it, or, left to
+   * Automatic (`auto`), what a method of Compute left to it reads
+   * (`compute/candidates.js` `matrixRead`): the file's counts
+   * (`automatic: 'counts'`, a run whose observations are samples), else the
+   * mapped matrix. Whether a matrix holds counts is known once the catalog
+   * has read its values, which a run waits for (`whenMatricesKnown`).
+   *
+   * @param {string} matrix
+   * @param {'counts'|'mapped'} [automatic]
+   * @returns {string} `mapped`, or a matrix by its name
+   */
+  matrixToRead(matrix, automatic = 'mapped') {
+    if (matrix !== 'auto') return matrix;
+    const mapped = this.state.getDataMapping()?.expression ?? null;
+    const read = mapped === null ? mapped : matrixRead(this.state, null, automatic)?.key ?? null;
+    return read === mapped || read === null ? 'mapped' : read;
+  }
+
+  /**
+   * Once the catalog has said which matrices hold counts, which it reads
+   * after the file is open; null when it has (`DataState.whenMappingCompleted`).
+   *
+   * @param {AbortSignal|null} [signal]
+   * @returns {Promise<void>|null}
+   */
+  whenMatricesKnown(signal = null) {
+    return this.state.mappingCompletes?.() === true ? this.state.whenMappingCompleted(signal) : null;
+  }
+
+  /**
    * What one "Expression matrix" value reads: `matrix` the matrix it names
    * (`X`, `raw`, `layer:<key>`; the mapping's for `mapped`), `read` null when
    * that is the mapped matrix (read through the shown gene list) else the
-   * matrix, and its short `label` (`Mapped (X)`, `raw`, `layers['counts']`).
+   * matrix, its short `label` (`Mapped (X)`, `raw`, `layers['counts']`), and
+   * whether it holds counts without their ambient RNA (`corrected`). The
+   * matrix of another modality (`matrixOfModality`) is the one its features
+   * are shown from ("X of prot").
    *
    * @param {string} matrix
-   * @returns {{matrix: string|null, read: string|null, label: string}}
+   * @returns {{matrix: string|null, read: string|null, label: string, corrected: boolean}}
    */
   resolveExpressionMatrix(matrix) {
+    const modality = modalityOfMatrix(matrix);
+    if (modality !== null) {
+      const mapping = this.state.featureMapping(modality);
+      return {
+        matrix: mapping.expression, read: matrix, label: `${expressionMatrixName(mapping.expression)} of ${modality}`,
+        corrected: (this.state.mappingOwnTotals?.(mapping) ?? null) !== null,
+      };
+    }
     const mapped = this.state.getDataMapping?.()?.expression ?? null;
-    const { choices } = this.getExpressionMatrices();
+    const { choices } = this._matricesListed();
     if (matrix === 'mapped' || matrix === mapped) {
-      return { matrix: mapped, read: null, label: choices[0].label };
+      return { matrix: mapped, read: null, label: mappedName(mapped, choices[0]), corrected: choices[0].corrected };
     }
     const choice = choices.find(entry => entry.value === matrix);
     if (choice === undefined) {
-      throw new RangeError(`This dataset has no expression matrix ${String(matrix)} to read`);
+      throw Object.assign(new RangeError(`This dataset has no expression matrix ${String(matrix)} to read`), { code: 'analysis-matrix-missing' });
     }
-    return { matrix, read: matrix, label: matrixName(matrix, choice.counts === true) };
+    return { matrix, read: matrix, label: expressionMatrixLabel(matrix, choice), corrected: choice.corrected };
   }
 
   /**
@@ -1773,10 +1750,25 @@ export class DataLayer {
    * @returns {boolean}
    */
   matrixHoldsCounts(matrix = 'mapped') {
+    const modality = modalityOfMatrix(matrix);
+    if (modality !== null) return this.state.mappingMatrixHoldsCounts(this.state.featureMapping(modality)) === true;
     const mapped = this.state.getDataMapping?.()?.expression ?? null;
     const name = matrix === 'mapped' ? mapped : matrix;
     if (name === null) return false;
-    return countsIn(this.state.getMappingGroupChoices?.('expression') ?? null, name);
+    return holdsIn(this.state.getMappingGroupChoices?.('expression') ?? null, name).counts;
+  }
+
+  /**
+   * What the samples of one "Expression matrix" hold, where that is not of
+   * one kind (`data/anndata/probe.js` `MixedValues`), or null.
+   *
+   * @param {string} [matrix='mapped']
+   */
+  matrixMixes(matrix = 'mapped') {
+    const modality = modalityOfMatrix(matrix);
+    if (modality !== null) return this.state.mappingMatrixMixes(this.state.featureMapping(modality));
+    const name = matrix === 'mapped' ? this.state.getDataMapping?.()?.expression ?? null : matrix;
+    return (this.state.getMappingGroupChoices?.('expression') ?? []).find(choice => choice.value === name)?.mixed ?? null;
   }
 
   /**
@@ -1784,36 +1776,98 @@ export class DataLayer {
    * (Data mapping › Expression values, `data/expression-transform.js`): the
    * mapped matrix's as shown; another matrix's, the transform asked when
    * that matrix holds counts and its values are not `log1p` already, else
-   * its values as stored.
+   * its values as stored (of dsb, where it holds proteins so).
    *
    * @param {string} [matrix='mapped']
+   * @param {import('../shared/held-cells.js').Inputs['transform']} [held] - As a run holds it; null: as it is now
    * @returns {import('../../../data/expression-transform.js').ExpressionTransform}
    */
-  expressionTransformOf(matrix = 'mapped') {
+  expressionTransformOf(matrix = 'mapped', held = null) {
+    const modality = modalityOfMatrix(matrix);
+    if (modality !== null) return this.state.shownTransformFor(this.state.featureMapping(modality), held?.asked);
     const resolved = this.resolveExpressionMatrix(matrix);
-    if (resolved.read === null) return this.state.getShownExpressionTransform?.() ?? RAW_VALUES;
-    const mapping = this.state.getDataMapping?.() ?? null;
-    const takes = this.matrixHoldsCounts(matrix) && mapping?.log1p?.[resolved.read] === undefined;
-    return effectiveTransform(this.state.getExpressionTransform?.() ?? RAW_VALUES, takes);
+    if (resolved.read === null) return held?.shown ?? this._shownTransform();
+    if (this._readsDsb(resolved)) return DSB_VALUES;
+    return effectiveTransform(held?.asked ?? this.state.getExpressionTransform?.() ?? STORED_SETTING, this._matrixTaking(this.matrixHoldsCounts(resolved.read)));
+  }
+
+  /**
+   * The transform a cell-level test of one "Expression matrix" computes from
+   * (`data/expression-transform.js` `testTransform`): on a matrix the
+   * expression transform applies to, normalized and log1p whatever is shown,
+   * to the target of Expression values, or for proteins their centered log
+   * ratio; another matrix as stored.
+   *
+   * @param {string} [matrix='mapped']
+   * @param {import('../shared/held-cells.js').Inputs['transform']} [held] - As a run holds it; null: as it is now
+   * @returns {import('../../../data/expression-transform.js').ExpressionTransform}
+   */
+  testTransformOf(matrix = 'mapped', held = null) {
+    const modality = modalityOfMatrix(matrix);
+    if (modality !== null) {
+      const { offered } = this.state.expressionTransformOffer(this.state.featureMapping(modality));
+      return offered ? testTransform(held?.asked ?? this.state.getExpressionTransform(), { holdsCounts: true, modality }) : this.expressionTransformOf(matrix, held);
+    }
+    const resolved = this.resolveExpressionMatrix(matrix);
+    if (this._readsDsb(resolved)) return DSB_VALUES;
+    const takes = resolved.read === null
+      ? this.state.expressionTransformOffer?.().offered === true
+      : this.matrixHoldsCounts(resolved.read);
+    return testTransform(held?.asked ?? this.state.getExpressionTransform?.() ?? STORED_SETTING, this._matrixTaking(takes));
+  }
+
+  /** Whether the matrix resolved holds proteins normalized by dsb. @private */
+  _readsDsb({ matrix }) {
+    return this.state.readsDsb?.({ ...this.state.getDataMapping?.(), expression: matrix }) === true;
+  }
+
+  /** What decides the values a matrix of the mapped modality takes: whether it `holdsCounts`, and the modality. @private */
+  _matrixTaking(holdsCounts) {
+    return { holdsCounts, modality: this.state.getDataMapping?.()?.modality ?? null };
+  }
+
+  /**
+   * The fold change a run on one "Expression matrix" reports
+   * (`foldChangeChosen`): what its values' log1p is undone by, and what says
+   * so.
+   *
+   * @param {'auto'|'log1p'|'stored'} choice - "Fold change from"
+   * @param {string} [matrix='mapped'] - The matrix read: how its own values are written is what counts
+   * @param {{normalize: boolean, log1p: boolean}} [transform] - The run's
+   *   expression transform (`testTransformOf`: as stored, or normalized and
+   *   log1p)
+   * @returns {import('../operations/gene-statistics.js').FoldChange}
+   */
+  foldChangeOf(choice, matrix = 'mapped', transform = RAW_VALUES) {
+    const { matrix: expression } = this.resolveExpressionMatrix(matrix);
+    return foldChangeChosen(choice, transform.log1p, this.state.getLog1pReading({ expression }));
   }
 
   /**
    * The values a run of one "Expression matrix" computes from, fixed for the
-   * run: its transform (`expressionTransformOf`), the cells' totals and
+   * run: its transform (`expressionTransformOf`; a cell-level test's,
+   * `test`, `testTransformOf`), the cells' totals and
    * factors when it normalizes (read before any gene: an obs total, else one
    * pass over the matrix's genes, kept and shared by every run and by the
    * coloring), and what its result keeps of them (`record`, `valuesRecord`).
    *
    * @param {string} [matrix='mapped']
-   * @param {{readTo?: number|null, signal?: AbortSignal|null, owner?: string|null}} [options] -
-   *   `readTo`: the open cells genes are read for, as the run read them
-   *   (`geneCellsOf`); the gene sample's when null
+   * @param {{readTo?: number|null, signal?: AbortSignal|null, owner?: string|null, job?: import('../../jobs/cancellable-job.js').CancellableJob|null, test?: boolean, held?: import('../shared/held-cells.js').Inputs['transform']}} [options] -
+   *   `held`: the transform a run holds. `readTo`: the open cells genes are read for, as the run read them
+   *   (`geneCellsOf`); the gene sample's when null. `job`: the run's, which
+   *   owns the reads and says the pass over the genes as its step
    * @returns {Promise<RunValues>}
    */
-  async runValues(matrix = 'mapped', { readTo = null, signal = null, owner = null } = {}) {
-    const transform = this.expressionTransformOf(matrix);
-    if (isRawValues(transform)) return RAW_RUN_VALUES;
-    const sizes = transform.normalize ? await this.librarySizes(matrix, { readTo, signal, owner }) : null;
+  async runValues(matrix = 'mapped', { readTo = null, signal = null, job = null, owner = job?.id ?? null, test = false, held = null } = {}) {
+    const transform = test ? this.testTransformOf(matrix, held) : this.expressionTransformOf(matrix, held);
+    if (isRawValues(transform)) return transform === DSB_VALUES ? DSB_RUN_VALUES : RAW_RUN_VALUES;
+    const clr = transform.target.rule === 'clr';
+    const sizes = transform.normalize ? await this.librarySizes(matrix, {
+      readTo,
+      signal,
+      owner,
+      onGenes: job === null ? null : (done, of) => job.step(clr ? 'Reading each cell\'s proteins' : 'Adding up each cell\'s counts').items(done, of, clr ? 'proteins' : 'genes'),
+    }) : null;
     return Object.freeze({
       transform,
       sizes,
@@ -1825,8 +1879,14 @@ export class DataLayer {
 
   /** Whether `values` are those a loaded gene of the mapped matrix holds (the transform shown). @private */
   _showsValues(values) {
-    const shown = this.state.getShownExpressionTransform?.() ?? RAW_VALUES;
-    return transformKey(values?.transform ?? RAW_VALUES) === transformKey(shown);
+    const shown = this._shownTransform();
+    const read = values?.transform ?? RAW_VALUES;
+    return isRawValues(read) ? isRawValues(shown) : transformKey(read) === transformKey(shown);
+  }
+
+  /** The expression transform the mapped matrix is shown in now. @private */
+  _shownTransform() {
+    return this.state.getShownExpressionTransform?.() ?? RAW_VALUES;
   }
 
   /**
@@ -1834,24 +1894,28 @@ export class DataLayer {
    * (`data/library-sizes.js`): for the mapped matrix an obs total when the
    * file records one (the field `uns['cellucid']['totalCounts']` names
    * first), else one pass over the matrix's genes; another matrix's always
-   * the pass (`totalsFieldsOf`: no obs field says it is over that matrix);
+   * the pass (`totalsSourceOf`: no obs field says it is over that matrix),
+   * but for counts without their ambient RNA, whose own total is one;
    * computed once per matrix and the cells read, shared by every run that
    * asks (the mapped matrix's with its shown values,
    * `DataState.mappedLibrarySizes`).
    *
    * @param {string} [matrix='mapped']
-   * @param {{readTo?: number|null, signal?: AbortSignal|null, owner?: string|null}} [options] -
+   * @param {{readTo?: number|null, signal?: AbortSignal|null, owner?: string|null, onGenes?: import('../../../data/library-sizes.js').GenesSummed|null}} [options] -
    *   `readTo`: the open cells genes are read for; the gene sample's when null
    * @returns {Promise<import('../../../data/library-sizes.js').LibrarySizes>}
    */
-  async librarySizes(matrix = 'mapped', { readTo = null, signal = null, owner = null } = {}) {
+  async librarySizes(matrix = 'mapped', { readTo = null, signal = null, owner = null, onGenes = null } = {}) {
     const datasetGeneration = this._datasetGeneration;
     this._requireCurrentDatasetGeneration(datasetGeneration);
     const read = signal === null ? this._fieldLoadLifecycle.signal : AbortSignal.any([this._fieldLoadLifecycle.signal, signal]);
-    const expression = this.resolveExpressionMatrix(matrix).read;
+    const { read: expression, corrected } = this.resolveExpressionMatrix(matrix);
+    const modality = modalityOfMatrix(matrix);
     let sizes;
-    if (expression === null) {
-      sizes = await this.state.mappedLibrarySizes({ ...(readTo === null ? {} : { readTo }), signal: read, owner });
+    if (modality !== null) {
+      sizes = await this.state.featureLibrarySizes(modality, { readTo: readTo ?? (await this.geneCellsOf(matrix))?.cells ?? this.state.pointCount, signal: read, owner, onGenes });
+    } else if (expression === null) {
+      sizes = await this.state.mappedLibrarySizes({ ...(readTo === null ? {} : { readTo }), signal: read, owner, onGenes });
     } else {
       const { handle } = await this._openMatrix(expression);
       this._requireCurrentDatasetGeneration(datasetGeneration);
@@ -1860,18 +1924,22 @@ export class DataLayer {
       sizes = await cellLibrarySizes({
         holder: handle,
         mapped: false,
+        ownTotals: corrected ? this._ownTotalsOf(expression) : null,
         pointCount: this.state.pointCount,
         readTo: cells,
         matrixLabel: expressionMatrixName(expression),
         stored: null,
         candidates,
         readObs: (key, readSignal) => this._readObsValues(positions, key, readSignal),
+        agrees: (key, readSignal) => this.state.namedTotalsAgree(key, { signal: readSignal }),
         geneCount: handle.fields.length,
         readGene: (gene, readSignal) => this.state.readMatrixSparseColumn(handle, gene, { signal: readSignal, priority: 'bulk', owner }),
         readGenesInCells: typeof this.state.readMatrixCellSubset === 'function'
           ? (genes, cellList, readSignal) => this.state.readMatrixCellSubset(handle, genes, cellList, { signal: readSignal, owner })
           : null,
+        clr: countsAntibodies(this.state.getDataMapping?.()?.modality ?? null),
         signal: read,
+        onGenes,
       });
     }
     this._requireCurrentDatasetGeneration(datasetGeneration);
@@ -1881,7 +1949,7 @@ export class DataLayer {
   /**
    * Each open cell's stored total count of one "Expression matrix", from the
    * obs field the file names (`uns['cellucid']['totalCounts']`) or one named
-   * like a total (`totalsFieldsOf`: the mapped matrix's only), never from
+   * like a total that agrees with it (`totalsSourceOf`: the mapped matrix's only), never from
    * the genes: what pseudobulk takes its samples' library sizes from
    * (`stats/pseudobulk.js`, `cellTotals`). Null when the file stores none
    * for it.
@@ -1891,15 +1959,24 @@ export class DataLayer {
    */
   async storedCellTotals({ matrix = 'mapped', signal = null } = {}) {
     const { positions, candidates } = this.state.libraryTotalCandidates();
-    const fields = totalsFieldsOf({ mapped: this.resolveExpressionMatrix(matrix).read === null }, {
+    const { matrix: expression, read, corrected } = this.resolveExpressionMatrix(matrix);
+    /** @type {Float64Array|null} */
+    let totals = null;
+    const source = await totalsSourceOf({ mapped: read === null, ownTotals: corrected ? this._ownTotalsOf(expression) : null }, {
       stored: this.state.storedCellTotals?.() ?? null,
       candidates,
+      holds: async key => {
+        totals = totalsOfObsField(await this._readObsValues(positions, key, signal), this.state.pointCount);
+        return totals !== null;
+      },
+      agrees: key => this.state.namedTotalsAgree(key, { signal }),
     });
-    for (const { key } of fields) {
-      const totals = totalsOfObsField(await this._readObsValues(positions, key, signal), this.state.pointCount);
-      if (totals !== null) return { field: key, totals };
-    }
-    return null;
+    return source.source === 'stored' ? { field: source.key, totals: /** @type {Float64Array} */ (totals) } : null;
+  }
+
+  /** The obs field of the cells' totals of the matrix `expression`, which holds counts without their ambient RNA. @private */
+  _ownTotalsOf(expression) {
+    return correctedTotalsKey(matrixRef(expression, this.state.getDataMapping?.()?.modality ?? null));
   }
 
   /** One obs field's values on every open cell (`positions`: `DataState.libraryTotalCandidates`), or null when it is not one. @private */
@@ -1923,24 +2000,94 @@ export class DataLayer {
   }
 
   /**
+   * Where a gene a result names is among the genes of one "Expression
+   * matrix" (`getGeneKeys`): by the name it has there, or the one it had
+   * before it was renamed; undefined for a gene the matrix lacks.
+   *
+   * @param {string} [matrix='mapped']
+   * @returns {Promise<(gene: string) => number|undefined>}
+   */
+  async getGenePlaces(matrix = 'mapped') {
+    const expression = this.resolveExpressionMatrix(matrix).read;
+    if (expression !== null) return (await this._openMatrix(expression)).placeOf;
+    return gene => (this._isMappedGene(this._geneFieldOf(gene)) ? this._getGeneFieldIndexMap().get(gene) : undefined);
+  }
+
+  /**
+   * How the genes of one "Expression matrix" are identified, on its own axis
+   * (`shared/gene-sets.js` `geneIdentities`).
+   *
+   * @param {string} [matrix='mapped']
+   * @returns {Promise<import('../../../data/gene-names.js').GeneIdentities>}
+   */
+  async getGeneIdentities(matrix = 'mapped') {
+    const expression = this.resolveExpressionMatrix(matrix).read;
+    const genes = this.state?.varData;
+    return expression === null ? geneIdentities(genes) : matrixIdentities((await this._openMatrix(expression)).handle, this._namesGivenIn(expression));
+  }
+
+  /**
+   * Names of a gene list that several genes have (`shared/gene-sets.js`
+   * `resolveGenes`), each with the values its genes hold in `matrix`, as
+   * far as they are known without a read.
+   *
+   * @param {ReadonlyArray<import('../../../data/gene-names.js').SharedName>} names
+   * @param {string} [matrix='mapped']
+   * @returns {Promise<import('../../../data/gene-names.js').SharedName[]>}
+   */
+  async countedSharedNames(names, matrix = 'mapped') {
+    if (names.length === 0) return [];
+    const expression = this.resolveExpressionMatrix(matrix).read;
+    return countedSharedNames(names, expression === null
+      ? { fields: this.state.varData.fields, loader: this.state.varFieldLoader }
+      : (await this._openMatrix(expression)).handle);
+  }
+
+  /**
+   * Let go of every gene's values: they are other ones from now on. What was
+   * computed from them is of another load, and work under way on them is
+   * let go at its next check.
+   * @private
+   */
+  _forgetGeneValues() {
+    this._datasetGeneration += 1;
+    this._matrixHandles.clear();
+    this._geneIndexes.clear();
+    this.clearAllCaches();
+  }
+
+  /**
    * A matrix other than the mapped one, opened once per generation and gene
    * name source (`DataState.openExpressionMatrix`).
    * @private
    */
   _openMatrix(expression) {
+    const modality = modalityOfMatrix(expression);
+    // The state keeps the features of each modality, for as long as their matrix is the one read.
+    if (modality !== null) return this.state.openFeatureMatrix(modality).then(handle => this._opened(expression, handle));
     const geneNames = this.state.getDataMapping?.()?.geneNames ?? 'index';
     const key = JSON.stringify([this._datasetGeneration, expression, geneNames]);
     let opened = this._matrixHandles.get(key);
     if (opened === undefined) {
-      const label = this.resolveExpressionMatrix(expression).label;
-      opened = this.state.openExpressionMatrix(expression).then(handle => {
-        const keys = handle.fields.map(field => field.key);
-        return { handle, label, keys, indexOf: new Map(keys.map((gene, index) => [gene, index])) };
-      });
+      opened = this.state.openExpressionMatrix(expression).then(handle => this._opened(expression, handle));
       opened.catch(() => this._matrixHandles.delete(key));
       this._matrixHandles.set(key, opened);
     }
     return opened;
+  }
+
+  /** What a matrix opened is read by: its handle, its short label, its genes and the place of each. @private */
+  _opened(expression, handle) {
+    const keys = handle.fields.map(field => field.key);
+    const places = new Map(keys.map((gene, index) => [gene, index]));
+    // A gene is on this axis under the dataset's name of it, whatever a person calls it.
+    const placeOf = gene => places.get(gene) ?? places.get(matrixIdentities(handle, this._namesGivenIn(expression)).aliases.get(gene) ?? '');
+    return { handle, label: this.resolveExpressionMatrix(expression).label, keys, placeOf };
+  }
+
+  /** The names a person gave the genes a matrix lists: those of the mapped modality's genes, in every matrix of it. @private */
+  _namesGivenIn(expression) {
+    return namesGiven(modalityOfMatrix(expression) === null ? this.state?.varData : null);
   }
 
   /**
@@ -1969,6 +2116,35 @@ export class DataLayer {
   }
 
   /**
+   * `geneCellsOf` as it is known now, for a form that says before Run what a run would take. Undefined where it is
+   * not: genes are read for no cell yet, or another matrix than the mapped one has not answered. That one is asked
+   * here, once a load and again when genes of the mapped one are read for more cells (Genes read for reads them of
+   * every matrix stored cell by cell), and `onKnown` called when it has.
+   *
+   * @param {string} matrix
+   * @param {() => void} onKnown
+   * @returns {{cells: number, of: number}|null|undefined}
+   */
+  geneCellsNow(matrix, onKnown) {
+    const sample = this.state?.getGeneSample?.() ?? null;
+    if (this.resolveExpressionMatrix(matrix).read === null) return sample?.cells === 0 ? undefined : sample;
+    const [generation, mapped] = [this._datasetGeneration, sample?.cells ?? null];
+    const kept = this._geneCellsKnown.get(matrix);
+    if (kept?.generation === generation && kept.mapped === mapped) return kept.cells;
+    const asked = { generation, mapped, cells: /** @type {{cells: number, of: number}|null|undefined} */ (undefined) };
+    this._geneCellsKnown.set(matrix, asked);
+    this.geneCellsOf(matrix).then(cells => {
+      if (this._geneCellsKnown.get(matrix) !== asked || generation !== this._datasetGeneration) return;
+      asked.cells = cells?.cells === 0 ? undefined : cells;
+      onKnown();
+    }).catch(error => {
+      // The run asks again, and says why it cannot be read.
+      if (!isCancellation(error)) console.warn('[DataLayer] The cells genes are read for could not be asked:', error);
+    });
+    return undefined;
+  }
+
+  /**
    * The load the data layer reads from: it changes whenever the dataset (or
    * its expression mapping) is replaced, so what was computed from one load
    * is never served for another.
@@ -1976,22 +2152,6 @@ export class DataLayer {
    */
   getDatasetGeneration() {
     return this._datasetGeneration;
-  }
-
-  /**
-   * The cells the active view shows (its filters applied), one byte a cell:
-   * 1 shown, 0 hidden. A copy: an analysis scoped to the visible cells keeps
-   * the cells it started with whatever the filters do next.
-   *
-   * @returns {Uint8Array}
-   */
-  getVisibleCellMask() {
-    const pointCount = this.state?.pointCount;
-    const visibility = this.state?.categoryTransparency;
-    if (!(visibility instanceof Uint8Array) || visibility.length !== pointCount) {
-      throw new Error('The view has no visibility of every cell to scope an analysis by');
-    }
-    return visibility.slice();
   }
 
   /**
@@ -2060,7 +2220,7 @@ export class DataLayer {
       const opened = await this._openMatrix(expression);
       this._requireCurrentDatasetGeneration(datasetGeneration);
       const genes = geneKeys.map(geneKey => {
-        const gene = opened.indexOf.get(geneKey);
+        const gene = opened.placeOf(geneKey);
         if (gene === undefined) throw geneNotInMatrixError(geneKey, opened.label);
         return gene;
       });
@@ -2080,7 +2240,7 @@ export class DataLayer {
     const fieldIndices = geneKeys.map(geneKey => {
       const fieldIndex = indexOf.get(geneKey);
       if (typeof fieldIndex !== 'number') {
-        throw new Error(`[DataLayer] Gene not found: ${geneKey}`);
+        throw Object.assign(new Error(`[DataLayer] Gene not found: ${geneKey}`), { code: 'analysis-gene-not-found' });
       }
       return fieldIndex;
     });
@@ -2104,6 +2264,17 @@ export class DataLayer {
    */
   holdGeneSample() {
     return this.state?.holdGeneSample?.() ?? null;
+  }
+
+  /**
+   * Once genes are read for some open cell, which a run that reads genes waits for (`DataState.whenGenesHeld`);
+   * null when they are.
+   *
+   * @param {AbortSignal|null} [signal]
+   * @returns {Promise<void>|null}
+   */
+  whenGenesHeld(signal = null) {
+    return this.state?.whenGenesHeld?.(signal) ?? null;
   }
 
   /**
@@ -2131,7 +2302,7 @@ export class DataLayer {
     if (matrix !== 'mapped' && this.resolveExpressionMatrix(matrix).read !== null) return true;
     const fieldIndex = this._getGeneFieldIndexMap().get(geneKey);
     if (typeof fieldIndex !== 'number') {
-      throw new Error(`[DataLayer] Gene not found: ${geneKey}`);
+      throw Object.assign(new Error(`[DataLayer] Gene not found: ${geneKey}`), { code: 'analysis-gene-not-found' });
     }
     return this.state.isVarFieldDeliverable(fieldIndex);
   }
@@ -2195,7 +2366,7 @@ export class DataLayer {
       const opened = await this._openMatrix(expression);
       this._requireCurrentDatasetGeneration(datasetGeneration);
       const genes = geneKeys.map(geneKey => {
-        const gene = opened.indexOf.get(geneKey);
+        const gene = opened.placeOf(geneKey);
         if (gene === undefined) throw geneNotInMatrixError(geneKey, opened.label);
         return gene;
       });
@@ -2204,7 +2375,7 @@ export class DataLayer {
       const indexOf = this._getGeneFieldIndexMap();
       const fieldIndices = geneKeys.map(geneKey => {
         const fieldIndex = indexOf.get(geneKey);
-        if (typeof fieldIndex !== 'number') throw new Error(`[DataLayer] Gene not found: ${geneKey}`);
+        if (typeof fieldIndex !== 'number') throw Object.assign(new Error(`[DataLayer] Gene not found: ${geneKey}`), { code: 'analysis-gene-not-found' });
         return fieldIndex;
       });
       delivered = await this.state.deliverVarSparseColumns(fieldIndices, delivery, { priority, owner, signal: readSignal });
@@ -2242,7 +2413,7 @@ export class DataLayer {
       const opened = await this._openMatrix(expression);
       this._requireCurrentDatasetGeneration(datasetGeneration);
       const genes = geneKeys.map(geneKey => {
-        const gene = opened.indexOf.get(geneKey);
+        const gene = opened.placeOf(geneKey);
         if (gene === undefined) throw geneNotInMatrixError(geneKey, opened.label);
         return gene;
       });
@@ -2251,7 +2422,7 @@ export class DataLayer {
       const indexOf = this._getGeneFieldIndexMap();
       const fieldIndices = geneKeys.map(geneKey => {
         const fieldIndex = indexOf.get(geneKey);
-        if (typeof fieldIndex !== 'number') throw new Error(`[DataLayer] Gene not found: ${geneKey}`);
+        if (typeof fieldIndex !== 'number') throw Object.assign(new Error(`[DataLayer] Gene not found: ${geneKey}`), { code: 'analysis-gene-not-found' });
         return fieldIndex;
       });
       delivered = await this.state.deliverVarCellSubset(fieldIndices, cellIndices, delivery, { owner, runGenes, signal: readSignal });
@@ -2281,7 +2452,7 @@ export class DataLayer {
     const steady = cellsSteady();
     if (steady !== null) await steady;
     if (!Array.isArray(geneKeys)) {
-      throw new TypeError('Gene column keys must be an array');
+      throw new ContractError('analysis-gene-columns-request', 'Gene column keys must be an array');
     }
     const {
       isCurrent,
@@ -2293,13 +2464,13 @@ export class DataLayer {
     } = options;
     requireSignalOrNull(signal, 'Gene column signal');
     if (isCurrent !== undefined && typeof isCurrent !== 'function') {
-      throw new TypeError('Gene column isCurrent must be a function when provided');
+      throw new ContractError('analysis-gene-columns-request', 'Gene column isCurrent must be a function when provided');
     }
     if (
       registerInvalidationCleanup !== undefined &&
       typeof registerInvalidationCleanup !== 'function'
     ) {
-      throw new TypeError('Gene column registerInvalidationCleanup must be a function when provided');
+      throw new ContractError('analysis-gene-columns-request', 'Gene column registerInvalidationCleanup must be a function when provided');
     }
     const datasetGeneration = this._datasetGeneration;
     const owner = new AbortController();
@@ -2363,15 +2534,15 @@ export class DataLayer {
    */
   getPageCells(pageIds) {
     if (!Array.isArray(pageIds)) {
-      throw new TypeError('Page cell IDs must be an array');
+      throw new ContractError('analysis-page-cells', 'Page cell IDs must be an array');
     }
     this.refreshPageVersions(
-      Array.from(new Set(pageIds)).filter(id => !isDerivedPageId(id))
+      Array.from(new Set(pageIds)).filter(id => !isRestOfPageId(id))
     );
     return pageIds.map(pageId => {
       const pageInfo = this.getPageInfo(pageId);
       if (!pageInfo) {
-        throw new Error(`Page not found: ${pageId}`);
+        throw Object.assign(new Error(`Page not found: ${pageId}`), { code: 'analysis-page-not-found' });
       }
       return {
         pageId,
@@ -2394,6 +2565,38 @@ export class DataLayer {
     if (typeof fieldIndex !== 'number') return false;
     if (typeof this.state.unloadVarField !== 'function') return false;
     return this.state.unloadVarField(fieldIndex, options);
+  }
+
+  /**
+   * The fields that may say several samples of `obsKey` are one donor's,
+   * by their names, best first (`utils/field-roles.js`
+   * `fieldsSamplesMayShare`), read: what a test across samples is checked
+   * against (`stats/replicate-checks.js` `sharedDonorsOf`).
+   *
+   * @param {string} obsKey - The field the samples are read from
+   * @param {{signal?: AbortSignal|null, inputs?: import('../shared/held-cells.js').Inputs}} [options] - `inputs`: a run's
+   * @returns {Promise<Array<{field: string, of: 'donor'|'sample', codes: Uint8Array|Uint16Array|Uint32Array, categories: string[]}>>}
+   */
+  async readFieldsSamplesMayShare(obsKey, { signal = null, inputs = inputsNow(this) } = {}) {
+    const columns = inputs.available('categorical_obs').filter(variable => (variable.obsm ?? null) === null);
+    return Promise.all(fieldsSamplesMayShare(columns, obsKey).map(async ({ field, of }) => {
+      const { codes, categories } = await inputs.field(field.key, { silent: true, signal });
+      return { field: field.key, of, codes, categories: categories.map(categoryDisplayName) };
+    }));
+  }
+
+  /**
+   * The donors the cells of a test's groups are of, by the fields' names
+   * (`stats/replicate-checks.js` `donorsOfGroups`): what a test of cells is
+   * told against.
+   *
+   * @param {Uint32Array[]} groups - Each group's cells
+   * @param {{sample?: {cells: number}|null, signal?: AbortSignal|null, inputs?: import('../shared/held-cells.js').Inputs}} [options] -
+   *   `sample`: the cells genes are read for (`geneCellsOf`), of which a test of genes takes the groups'; `inputs`: a run's
+   * @returns {Promise<import('../stats/replicate-checks.js').GroupDonors|null>}
+   */
+  async readDonorsOfGroups(groups, { sample = null, ...how } = {}) {
+    return donorsOfGroups({ groups: groups.map(cells => cellsReadFor(cells, sample)), open: groups, candidates: await this.readFieldsSamplesMayShare('', how) });
   }
 
   /**
@@ -2421,12 +2624,12 @@ export class DataLayer {
 
     const obsData = this.state.obsData;
     if (!obsData || !obsData.fields) {
-      throw new Error(`[DataLayer] No observation data available`);
+      throw Object.assign(new Error(`[DataLayer] No observation data available`), { code: 'analysis-no-obs-fields' });
     }
 
     const fieldIndex = this._getObsFieldIndexMap().get(obsKey);
     if (typeof fieldIndex !== 'number') {
-      throw new Error(`[DataLayer] Observation field not found: ${obsKey}`);
+      throw Object.assign(new Error(`[DataLayer] Observation field not found: ${obsKey}`), { code: 'analysis-field-not-found' });
     }
 
     const field = obsData.fields[fieldIndex];
@@ -2441,23 +2644,159 @@ export class DataLayer {
       );
     }
 
-    if (field.kind === 'category') {
-      return {
-        fieldIndex,
-        kind: 'category',
-        codes: requireAnalysisCategoryCodes(field.codes, obsKey),
-        categories: field.categories || [],
-        // The color each category is drawn in, read when asked
-        // (`fieldCategoryCss`): a group's swatch or bar matches the view's.
-        categoryCss: index => fieldCategoryCss(field, index)
-      };
-    } else {
-      return {
-        fieldIndex,
-        kind: 'continuous',
-        values: field.values
-      };
+    return obsFieldData(field, fieldIndex);
+  }
+
+  /**
+   * What a run reads of its cells beside the genes, as it is now
+   * (`shared/held-cells.js` `Inputs`): each field under the name it has now,
+   * with its groups and values of now (a field's arrays are replaced, never
+   * written, so nothing is copied), the expression transform, and the highly
+   * variable genes where the run is kept to them. A field not read yet is
+   * read from the file: at once for one in `fields` (those the run names),
+   * else when it is asked for.
+   *
+   * @param {{fields?: Iterable<string>, highlyVariable?: boolean, signal?: AbortSignal|null}} [of]
+   * @returns {import('../shared/held-cells.js').Inputs}
+   */
+  holdInputs({ fields: named = [], highlyVariable = false, signal = null } = {}) {
+    const { fields = [] } = this.state.obsData ?? {};
+    /** By its name now: the field as it is now, or, not read yet, the field itself. */
+    const held = new Map();
+    fields.forEach((field, index) => {
+      if (isShownObsField(field) && !held.has(field.key)) held.set(field.key, { field, index, now: field.loaded ? { ...field } : null, read: null });
+    });
+    const field = async (key, how = {}) => {
+      const entry = held.get(key);
+      if (entry === undefined) return this.ensureObsFieldLoaded(key, how);
+      if (entry.now === null) {
+        entry.read ??= this.ensureObsFieldLoaded(entry.field.key, how).then(() => { entry.now ??= { ...entry.field, key }; });
+        try {
+          await entry.read;
+        } catch (error) {
+          entry.read = null;
+          throw error;
+        }
+      }
+      return obsFieldData(entry.now, entry.index);
+    };
+    const variables = new Map(['categorical_obs', 'continuous_obs'].map(type => [type, this.getAvailableVariables(type)]));
+    const genes = highlyVariable ? this.state.varFieldLoader.highlyVariableGenes() : null;
+    // Why one could not be read is said where the run reads it.
+    for (const early of [...[...named].filter(key => held.get(key)?.now === null).map(key => field(key, { signal })), ...(genes === null ? [] : [genes])]) early.catch(() => {});
+    return {
+      field,
+      available: type => variables.get(type),
+      transform: { asked: this.state.getExpressionTransform?.() ?? STORED_SETTING, shown: this._shownTransform() },
+      highlyVariable: () => genes ?? this.state.varFieldLoader.highlyVariableGenes(),
+    };
+  }
+
+  /** The obs field shown under `obsKey`, or null when there is none. @param {string|null} obsKey */
+  obsFieldOf(obsKey) {
+    return this.state?.obsData?.fields?.find(field => field.key === obsKey && field._isDeleted !== true) ?? null;
+  }
+
+  /**
+   * The places of `names` in the order the legend of the obs field `obsKey`
+   * lists its categories now (`placesByField`): how a result's groups are
+   * drawn and tabled, which are numbered as its run found them. `names` are
+   * the categories as shown (`categoryDisplayName`).
+   *
+   * @param {string|null} obsKey
+   * @param {ReadonlyArray<unknown>} names
+   * @param {any} [field] - The field, as a run holds it (`holdInputs`); as it is now when not given
+   * @returns {ReadonlyArray<number>}
+   */
+  placesOf(obsKey, names, field = this.obsFieldOf(obsKey)) {
+    return placesByField(field, names, categoryDisplayName);
+  }
+
+  /**
+   * The place among `names`, groups to compare as they are listed, of the one
+   * the others are compared with where a person named none
+   * (`field-roles.js` `referenceAmong`): by its name, or the first listed; the
+   * first too of categories a person moved by hand, in the legend's own words
+   * for their order.
+   *
+   * @param {string|null} obsKey - The field they are categories of, whose values are loaded; null for highlight pages
+   * @param {ReadonlyArray<string>} names - As shown (`categoryDisplayName`)
+   * @param {any} [field] - As `placesOf` takes it
+   * @returns {number}
+   */
+  referenceAmong(obsKey, names, field = this.obsFieldOf(obsKey)) {
+    if (field === null || !Array.isArray(field.categories)) return referenceAmong(names);
+    const cells = () => categoryTotals(field.codes, field.categories.length, Math.min(this.state.pointCount, field.codes.length));
+    const byHand = (field._categoryOrder ?? null) !== null && categoryOrderName(field, cells()) === 'hand';
+    return referenceAmong(names, { field: field.categories.map(categoryDisplayName), byHand });
+  }
+
+  /**
+   * The colors the categories of the field `obsKey` called `names` have in the
+   * legend now (`fieldCategoryCss`); one the field has none of keeps its own in
+   * `kept`, the color it was shown in before.
+   *
+   * @template {string|null} C
+   * @param {string} obsKey
+   * @param {ReadonlyArray<string>} names - As shown (`categoryDisplayName`)
+   * @param {ReadonlyArray<C>} kept
+   * @returns {Array<string|C>}
+   */
+  colorsOf(obsKey, names, kept) {
+    const field = this.obsFieldOf(obsKey);
+    if (!Array.isArray(field?.categories)) return [...kept];
+    const at = new Map(field.categories.map((category, index) => [categoryDisplayName(category), index]));
+    return names.map((name, place) => (at.has(name) ? fieldCategoryCss(field, at.get(name)) : kept[place]));
+  }
+
+  /**
+   * Groups that are categories of the field `obsKey`, as its legend lists
+   * and colors them now (`placesOf`, `colorsOf`).
+   *
+   * @template {{color: string}} G
+   * @param {string} obsKey
+   * @param {ReadonlyArray<G>} groups
+   * @param {(group: G) => string} nameOf - As shown (`categoryDisplayName`)
+   * @returns {G[]}
+   */
+  groupsListed(obsKey, groups, nameOf) {
+    const names = groups.map(nameOf);
+    const colors = this.colorsOf(obsKey, names, groups.map(({ color }) => color));
+    return this.placesOf(obsKey, names).map(place => ({ ...groups[place], color: colors[place] }));
+  }
+
+  /**
+   * How the legend shows each categorical field of `keys` now, by its name
+   * (`category-state.js` `categoryLookOf`): what a drawing of them follows.
+   *
+   * @param {ReadonlyArray<string>} keys
+   * @returns {Map<string, import('../../utils/category-state.js').CategoryLook|null>} Null of a field with no categories, or that is not read or not here
+   */
+  looksOf(keys) {
+    return new Map(keys.map(key => {
+      const field = this.obsFieldOf(key);
+      return [key, Array.isArray(field?.categories) ? categoryLookOf(field) : null];
+    }));
+  }
+
+  /**
+   * The key of a plot whose marks are colored by the categorical obs field
+   * `obsKey`, as the view in focus shows them
+   * (`shared/field-category-key.js`). A plot never colors a category by a
+   * palette of its own; the key is read when the analysis runs, kept with
+   * its result, and read again when a name, an order or a color of the field
+   * changes.
+   *
+   * @param {string} obsKey
+   * @param {Iterable<unknown>} values
+   * @param {any} [field] - The field as a run holds it (`holdInputs`); as it is now without one
+   * @returns {CategoryKey}
+   */
+  categoryKeyOf(obsKey, values, field = this.obsFieldOf(obsKey)) {
+    if (field?.kind !== 'category' || !Array.isArray(field.categories)) {
+      throw new ContractError('analysis-color-field-kind', `A plot is colored by a categorical obs field; "${String(obsKey)}" is none`);
     }
+    return categoryKeyOfField(field, String(obsKey), values);
   }
 
   /**
@@ -2469,7 +2808,7 @@ export class DataLayer {
    */
   invalidateVariable(type, variableKey) {
     if (!this._dataCache) return;
-    const prefix = `${type}:${variableKey}:`;
+    const prefix = `${type}:${this._variableId(type, variableKey)}${type === 'gene_expression' ? '@' : ':'}`;
     for (const key of this._dataCache.keys()) {
       if (key.startsWith(prefix)) {
         this._dataCache.delete(key);
@@ -2481,11 +2820,12 @@ export class DataLayer {
    * The fields changed (one created, deleted, replaced under its key, its
    * categories edited): the page values kept of every obs field are let go,
    * and a read of one under way is neither joined nor kept, so the next read
-   * of a key is of the field under it now. A gene's values stay: no field
-   * change moves them.
+   * of a key is of the field under it now. A gene's values stay, kept by what
+   * the gene is (`_variableId`), and the genes are looked up by name anew.
    */
   forgetObsFieldValues() {
     this._cacheGeneration += 1;
+    this._geneFieldIndexByKey = null;
     const ofObsField = key => typeof key === 'string' && (key.startsWith('categorical_obs:') || key.startsWith('continuous_obs:'));
     for (const kept of [this._dataCache, this._pendingRequests]) {
       if (!kept) continue;
@@ -2504,10 +2844,11 @@ export class DataLayer {
    * request goes on for the other callers and stops when none is left, and
    * a stopped request is never cached.
    *
-   * @param {FetchOptions & {silent?: boolean, signal?: AbortSignal|null, owner?: string|null}} options -
+   * @param {FetchOptions & {silent?: boolean, signal?: AbortSignal|null, owner?: string|null, inputs?: import('../shared/held-cells.js').Inputs|null}} options -
    *   Fetch options. `silent`: suppress loading notifications (for bulk
    *   operations); `signal`: ends this caller's wait; `owner`: the job a
-   *   gene read it starts is for (`app/jobs/cancellable-job.js`)
+   *   gene read it starts is for (`app/jobs/cancellable-job.js`); `inputs`:
+   *   what a run holds (`holdInputs`), for the variable as it was at its press
    * @returns {Promise<PageData[]>} Array of page data objects
    *
    * @example
@@ -2527,26 +2868,37 @@ export class DataLayer {
     const steady = cellsSteady();
     if (steady !== null) await steady;
     if (!options || typeof options !== 'object' || Array.isArray(options)) {
-      throw new TypeError('Page-data fetch options must be an object');
+      throw new ContractError('analysis-fetch-options', 'Page-data fetch options must be an object');
     }
     const {
       type,
       variableKey,
       pageIds: requestedPageIds,
+      cellGroups = null,
       silent = false,
       noCache = false,
-      signal = null
+      signal = null,
+      inputs = null
     } = options;
     requireSignalOrNull(signal, 'Page-data fetch signal');
     throwIfAborted(signal);
+    // A run reads the variable as it holds it. Where the page has it so still, what is read is kept for the others too.
+    const gene = type === 'gene_expression';
+    const held = inputs === null || gene ? null : await inputs.field(variableKey, { silent, signal });
+    const asHeld = inputs === null || (gene
+      ? transformKey(inputs.transform?.shown ?? this._shownTransform()) === transformKey(this._shownTransform())
+      : ['codes', 'values', 'categories'].every(part => this.obsFieldOf(variableKey)?.[part] === held.field[part]));
     const pageIds = Array.isArray(requestedPageIds)
       ? [...requestedPageIds]
       : requestedPageIds;
     // The request is shared: its options never carry one caller's signal.
     const requestOptions = { ...options };
     delete requestOptions.signal;
+    delete requestOptions.inputs;
     const ownedOptions = {
       ...requestOptions,
+      held,
+      transform: inputs?.transform ?? null,
       type,
       variableKey,
       pageIds,
@@ -2557,18 +2909,26 @@ export class DataLayer {
     const cacheGeneration = this._cacheGeneration;
     this._requireCurrentDatasetGeneration(datasetGeneration);
 
-    if (!pageIds || pageIds.length === 0) {
+    if (cellGroups !== null ? cellGroups.groups.length === 0 : !pageIds || pageIds.length === 0) {
       return [];
+    }
+
+    // A feature of another modality is a field of the gene list before its pages are looked up: they are kept by the
+    // values it is shown in.
+    const place = type === 'gene_expression' ? this._placeOfGene(variableKey, signal) : null;
+    if (place !== null && typeof place === 'object') {
+      await place;
+      this._requireCurrentDatasetGeneration(datasetGeneration);
     }
 
     // Keep cache keys correct as highlight pages change.
     // Without refreshing page versions, cached results can become stale and plots lag behind
     // (e.g., a newly created page remains "empty" in analysis until another page change occurs).
-    const uniquePageIds = Array.from(new Set(pageIds));
-    this.refreshPageVersions(uniquePageIds.filter(id => !isDerivedPageId(id)));
+    // Groups come with their cells, listed anew when their field or a page changed (`cell-groups.js`).
+    if (cellGroups === null) this.refreshPageVersions(Array.from(new Set(pageIds)).filter(id => !isRestOfPageId(id)));
 
     // Check cache first (if enabled)
-    if (this._dataCache && !noCache) {
+    if (this._dataCache && !noCache && asHeld) {
       const cacheKey = this._getCacheKey(ownedOptions);
 
       if (this._dataCache.has(cacheKey)) {
@@ -2635,17 +2995,14 @@ export class DataLayer {
    * @private
    */
   _createAnalysisDataInvalidationError(reason) {
-    const error = new Error(
-      `Analysis data request was invalidated by ${reason}`
-    );
-    error.code = 'ANALYSIS_DATA_REQUEST_INVALIDATED';
-    return error;
+    return Object.assign(new Error(`Analysis data request was invalidated by ${reason}`), { code: 'analysis-read-invalidated' });
   }
 
   /**
    * Internal fetch implementation (without caching)
-   * @param {FetchOptions & {silent?: boolean}} options - Fetch options;
-   *   `silent`: suppress loading notifications
+   * @param {FetchOptions & {silent?: boolean, held?: ReturnType<typeof obsFieldData>|null, transform?: import('../shared/held-cells.js').Inputs['transform']}} options -
+   *   Fetch options; `silent`: suppress loading notifications; `held`, `transform`: an obs field, and the expression
+   *   transform, as a run holds them
    * @param {number} [datasetGeneration]
    * @param {AbortSignal|null} [signal=null] - Stops the request's field load
    * @returns {Promise<PageData[]>}
@@ -2656,15 +3013,15 @@ export class DataLayer {
     datasetGeneration = this._datasetGeneration,
     signal = null
   ) {
-    const { type, variableKey, pageIds, silent = false } = options;
+    const { type, variableKey, pageIds, cellGroups = null, silent = false, held = null, transform = null } = options;
     this._requireCurrentDatasetGeneration(datasetGeneration);
 
     // Get the variable info and field
-    const listedInfo = this.getVariableInfo(type, variableKey);
+    const listedInfo = held === null ? this.getVariableInfo(type, variableKey) : obsVariableInfo(type, held.field, held.fieldIndex);
     if (!listedInfo) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Variable not found: ${String(variableKey)} (type: ${String(type)})`
-      );
+      ), { code: 'analysis-field-not-found' });
     }
 
     // Get the source and field
@@ -2674,26 +3031,27 @@ export class DataLayer {
       : this.state.obsData?.fields;
 
     if (!fields) {
-      throw new Error(`No ${source} fields are available`);
+      throw Object.assign(new Error(`No ${source} fields are available`), { code: 'analysis-no-fields' });
     }
 
     const fieldIndex = listedInfo._fieldIndex;
-    const field = fields[fieldIndex];
+    const field = held?.field ?? fields[fieldIndex];
 
     if (!field) {
-      throw new Error(`Field not found at index ${String(fieldIndex)}`);
+      throw Object.assign(new Error(`Field not found at index ${String(fieldIndex)}`), { code: 'analysis-field-not-found' });
     }
 
     // What a gene's pages hold: the values shown (Data mapping › Expression
     // values), fixed for this read and named with the pages
     // (`variableInfo.values`, `valuesRecord`), so a plot, a table and a CSV
-    // name its units (`geneValueLabel`) as they were when read. A gene made
-    // in the app keeps its own values (null), as an obs field has none.
-    const geneValues = source === 'var' && field._isUserDefined !== true
-      ? await this.runValues('mapped', { signal, owner: options.owner ?? null })
+    // name its units (`geneValueLabel`) as they were when read. `counts`:
+    // they are the counts the matrix holds. An obs field has neither. A
+    // feature of another modality is in its own values, known once it is read.
+    const ofFeature = source === 'var' && (this.state.featureOf?.(field) ?? null) !== null;
+    const geneValues = source === 'var' && !ofFeature
+      ? await this.runValues('mapped', { signal, owner: options.owner ?? null, held: transform })
       : null;
     this._requireCurrentDatasetGeneration(datasetGeneration);
-    const variableInfo = source === 'var' ? { ...listedInfo, values: geneValues?.record ?? null } : listedInfo;
 
     // Ensure field is loaded - show notification if not already loaded (unless silent)
     let loadingNotificationId = null;
@@ -2703,10 +3061,9 @@ export class DataLayer {
     const notifications = this._notifications;
     if (!field.loaded && notifications && !silent) {
       loadStartTime = performance.now();
-      loadingNotificationId = notifications.show({
-        type: 'loading',
-        category: 'data',
-        message: `Loading ${variableKey}…`
+      loadingNotificationId = notifications.loading(`Load ${variableKey}`, {
+        shortTitle: source === 'var' ? 'Load a gene' : 'Load a field',
+        category: 'data'
       });
     }
 
@@ -2714,15 +3071,14 @@ export class DataLayer {
     // (`readGeneColumn`), never installed as a column of every open cell:
     // what a page reads costs the gene's stored values and the page's cells.
     let sparseGene = null;
+    // A column read whole: the field's own, or one let go of again (a feature of another modality, a copy).
+    let column = null;
     try {
       if (source === 'var' && !(field.loaded && field.values) && typeof this.state.readVarSparseColumn === 'function') {
-        const read = await this.readGeneColumn(variableKey, { signal, owner: options.owner ?? null, ...(geneValues === null ? {} : { values: geneValues }) });
-        if (ArrayBuffer.isView(read.values)) {
-          // Loaded meanwhile: the field's own array.
-        } else {
-          sparseGene = read.values;
-        }
-      } else {
+        const read = await this.readGeneColumn(variableKey, { signal, owner: options.owner ?? null, values: geneValues });
+        if (ArrayBuffer.isView(read.values)) column = read.values;
+        else sparseGene = read.values;
+      } else if (held === null) {
         await this._ensureFieldLoaded(field, fieldIndex, source, {
           signal,
           owner: options.owner ?? null
@@ -2745,211 +3101,63 @@ export class DataLayer {
     }
     this._requireCurrentDatasetGeneration(datasetGeneration);
 
+    const values = source !== 'var' ? null
+      : ofFeature ? this.state.shownValuesRecord(field) : geneValues?.record ?? null;
+    const variableInfo = source === 'var'
+      ? { ...listedInfo, values, counts: values === null && (ofFeature ? this.valuesOfGene(variableKey).counts : field._isUserDefined !== true && this.matrixHoldsCounts('mapped')) }
+      : listedInfo;
+
     // Get values array
     const rawValues = sparseGene !== null
       ? sparseGene.values
       : field.kind === 'category'
         ? requireAnalysisCategoryCodes(field.codes, variableKey)
-        : field.values;
+        : column ?? field.values;
     const missingCode = field.kind === 'category'
       ? missingCategoryCode(rawValues)
       : null;
 
     if (!rawValues || (sparseGene === null && rawValues.length === 0)) {
-      throw new Error(`No values are available for field: ${variableKey}`);
+      throw Object.assign(new Error(`No values are available for field: ${variableKey}`), { code: 'analysis-field-no-values' });
     }
 
     // A categorical page holds its cells' codes at the field's own width,
-    // with the field's categories and missing code beside them.
+    // with the field's categories and missing code beside them; a continuous
+    // one its values in the field's own element type (4 bytes a cell of a
+    // Float32 field, which is what the page-data cache holds).
     const isCategory = field.kind === 'category';
     const categories = field.categories || [];
-    const ValueStorage = isCategory
-      ? rawValues.constructor
-      : continuousPageValueStorage(field.kind, rawValues);
-    const categoricalRecord = isCategory ? { categories, missingCode } : {};
+    const gather = sparseGene !== null
+      ? how => gatherGene(sparseGene, how.cells, how)
+      : isCategory
+        ? how => gatherCodes(rawValues, categories, how.cells, how)
+        : ArrayBuffer.isView(rawValues)
+          ? how => gatherValues(rawValues, how.cells, how)
+          : how => gatherListed(rawValues, how.cells, how);
+
+    /** A page's name and cells, read when its turn comes. */
+    const pageOf = pageId => {
+      const pageInfo = this.getPageInfo(pageId);
+      if (!pageInfo) {
+        throw Object.assign(new Error(`Page not found: ${pageId}`), { code: 'analysis-page-not-found' });
+      }
+      return { id: pageId, name: pageInfo.name, cellIndices: this._getVersionedCellIndices(pageId) };
+    };
 
     // Process each page
     const results = [];
-
-    for (const pageId of pageIds) {
-      const pageInfo = this.getPageInfo(pageId);
-      if (!pageInfo) {
-        throw new Error(`Page not found: ${pageId}`);
-      }
-
-      const cellIndices = this._getVersionedCellIndices(pageId);
-
-      if (cellIndices.length === 0) {
-        const values = ValueStorage === null ? [] : new ValueStorage(0);
-        if (isCategory) adoptCategoryCounts(values, new Map());
-        results.push({
-          pageId,
-          pageName: pageInfo.name,
-          variableInfo: { ...variableInfo },
-          values,
-          ...categoricalRecord,
-          cellIndices: EMPTY_CELLS,
-          cellCount: 0
-        });
-        continue;
-      }
-
-      // Extract values for cells in this page.
-      //
-      // `cellIndices` is already the exact, deduplicated, ascending index set
-      // this page owns, and the loop below validates every entry before any
-      // result is published, so copying it into a second array of the same
-      // contents bought nothing and cost one full allocation per page per
-      // variable — 60 of them for a 60-gene signature over one page.
-      //
-      // Continuous values keep the field's own element type, so every value
-      // is exactly the number the field holds, at its width: a Float32 field
-      // gives 4 bytes per cell instead of a JavaScript number array's 8, which
-      // halves what the page-data cache holds.
-      const values = ValueStorage === null
-        ? []
-        : new ValueStorage(cellIndices.length);
-      let position = 0;
-      if (sparseGene !== null) {
-        requireIndicesWithin(cellIndices, sparseGene.length, variableKey);
-        // In slices, handing the event loop back as the dense branch does.
-        const yieldIfSliceSpent = createSlicedYield();
-        let cursor = 0;
-        for (let from = 0; from < cellIndices.length; from += 0x10000) {
-          const to = Math.min(cellIndices.length, from + 0x10000);
-          cursor = gatherSparseColumn(sparseGene, cellIndices, values, from, to, cursor);
-          const pending = yieldIfSliceSpent();
-          if (pending !== undefined) {
-            await pending;
-            this._requireCurrentDatasetGeneration(datasetGeneration);
-          }
-        }
-        results.push({
-          pageId,
-          pageName: pageInfo.name,
-          variableInfo: { ...variableInfo, categories: undefined },
-          values,
-          cellIndices,
-          cellCount: values.length
-        });
-        continue;
-      }
-      // A typed continuous field is gathered in one tight loop: its values are
-      // numbers by type, and the page's indices are checked against the field
-      // once per index set (a page's index array is shared by every variable
-      // read for it — 50 genes of a signature check it once, not 50 times).
-      if (field.kind !== 'category' && ValueStorage !== null && ArrayBuffer.isView(rawValues)) {
-        requireIndicesWithin(cellIndices, rawValues.length, variableKey);
-        const yieldIfSliceSpent = createSlicedYield();
-        for (let from = 0; from < cellIndices.length; from += 0x10000) {
-          const to = Math.min(cellIndices.length, from + 0x10000);
-          for (let i = from; i < to; i++) values[i] = rawValues[cellIndices[i]];
-          const pending = yieldIfSliceSpent();
-          if (pending !== undefined) {
-            await pending;
-            this._requireCurrentDatasetGeneration(datasetGeneration);
-          }
-        }
-        results.push({
-          pageId,
-          pageName: pageInfo.name,
-          variableInfo: { ...variableInfo, categories: undefined },
-          values,
-          cellIndices,
-          cellCount: values.length
-        });
-        continue;
-      }
-      if (isCategory) {
-        // Codes are gathered in one typed loop and counted by code as they
-        // are; the label counts are adopted for the published codes, so no
-        // categorical consumer walks the cells again
-        // (shared/category-counts.js).
-        requireIndicesWithin(cellIndices, rawValues.length, variableKey);
-        const categoryCount = categories.length;
-        const codeCounts = new Float64Array(categoryCount + 1);
-        const codesInOrder = [];
-        const yieldIfSliceSpent = createSlicedYield();
-        for (let from = 0; from < cellIndices.length; from += 0x10000) {
-          const to = Math.min(cellIndices.length, from + 0x10000);
-          for (let i = from; i < to; i++) {
-            const code = rawValues[cellIndices[i]];
-            values[i] = code;
-            if (code === missingCode) {
-              if (codeCounts[categoryCount]++ === 0) codesInOrder.push(categoryCount);
-            } else if (code >= categoryCount) {
-              throw new RangeError(
-                `Category code ${code} for "${variableKey}" is outside ` +
-                `${formatCountOf(categoryCount, 'category', 'categories')}`
-              );
-            } else if (codeCounts[code]++ === 0) {
-              codesInOrder.push(code);
-            }
-          }
-          const pending = yieldIfSliceSpent();
-          if (pending !== undefined) {
-            await pending;
-            this._requireCurrentDatasetGeneration(datasetGeneration);
-          }
-        }
-        const counts = new Map();
-        for (const code of codesInOrder) {
-          counts.set(code === categoryCount ? null : categories[code], codeCounts[code]);
-        }
-        adoptCategoryCounts(values, counts);
-        results.push({
-          pageId,
-          pageName: pageInfo.name,
-          variableInfo: { ...variableInfo, categories },
-          values,
-          categories,
-          missingCode,
-          cellIndices,
-          cellCount: values.length
-        });
-        continue;
-      }
-
-      // A field held in a plain array is gathered value by value, handing the
-      // event loop back between slices of a large page.
+    for (const page of cellGroups?.groups ?? pageIds) {
+      const { id: pageId, name: pageName, cellIndices } = typeof page === 'string' ? pageOf(page) : page;
       const yieldIfSliceSpent = createSlicedYield();
-      for (const idx of cellIndices) {
-        if ((position & 0xffff) === 0xffff) {
-          const pending = yieldIfSliceSpent();
-          if (pending !== undefined) {
-            await pending;
-            this._requireCurrentDatasetGeneration(datasetGeneration);
-          }
-        }
-        if (
-          !Number.isSafeInteger(idx) ||
-          idx < 0 ||
-          idx >= rawValues.length
-        ) {
-          throw new RangeError(
-            `Cell index ${String(idx)} is outside field "${variableKey}" ` +
-            `length ${rawValues.length}`
-          );
-        }
-        const value = rawValues[idx];
-        if (typeof value !== 'number') {
-          // NaN is the missing value of a continuous field. It stays in place
-          // so values remain aligned with cellIndices (correlation pairs two
-          // variables by cell); every statistic drops it per variable.
-          throw new TypeError(
-            `Continuous value at cell ${idx} for "${variableKey}" must be a number`
-          );
-        }
-        if (ValueStorage === null) values.push(value);
-        else values[position] = value;
-        position++;
-      }
-
+      const pause = () => yieldIfSliceSpent()?.then(() => this._requireCurrentDatasetGeneration(datasetGeneration));
+      const values = await gather({ cells: cellIndices, key: variableKey, pause });
+      this._requireCurrentDatasetGeneration(datasetGeneration);
       results.push({
         pageId,
-        pageName: pageInfo.name,
-        variableInfo: { ...variableInfo, categories: undefined },
+        pageName,
+        variableInfo: { ...variableInfo, categories: isCategory ? categories : undefined },
         values,
+        ...(isCategory ? { categories, missingCode } : {}),
         cellIndices,
         cellCount: values.length
       });
@@ -3020,12 +3228,15 @@ export class DataLayer {
    * @private
    */
   _getCacheKey(options) {
-    const { type, variableKey: asked, pageIds } = options;
-    const sortedPageIds = [...pageIds].sort();
-    // A gene's values are those of the transform shown (Expression values).
+    const { type, pageIds, cellGroups = null } = options;
+    const asked = this._variableId(type, options.variableKey);
+    // A gene's values are those of the transform shown (Expression values), a feature's of its own modality's.
+    const feature = type === 'gene_expression' ? featureValues(this.state, options.variableKey, this._geneFieldOf(options.variableKey)) : null;
     const variableKey = type === 'gene_expression'
-      ? `${asked}@${transformKey(this.state.getShownExpressionTransform?.() ?? RAW_VALUES)}`
+      ? `${asked}@${transformKey(feature?.transform ?? this._shownTransform())}`
       : asked;
+    if (cellGroups !== null) return `${type}:${variableKey}:${cellGroups.key}`;
+    const sortedPageIds = [...pageIds].sort();
 
     // Include page version digests for cache correctness
     if (this._pageVersions) {
@@ -3034,6 +3245,23 @@ export class DataLayer {
     }
 
     return `${type}:${variableKey}:${sortedPageIds.join(',')}`;
+  }
+
+  /**
+   * What the field or gene shown as `key` is (`field-identity.js`): what is
+   * kept of its values is kept under this, since a rename can give its name
+   * to another. A name nothing has now is itself: its read is refused.
+   *
+   * @param {DataType} type
+   * @param {string} key
+   * @returns {string}
+   * @private
+   */
+  _variableId(type, key) {
+    const gene = type === 'gene_expression';
+    const at = (gene ? this._getGeneFieldIndexMap() : this._getObsFieldIndexMap()).get(key);
+    const field = at === undefined ? undefined : (gene ? this.state.varData : this.state.obsData).fields[at];
+    return field === undefined ? key : fieldIdentity(field);
   }
 
   /**
@@ -3085,17 +3313,6 @@ export class DataLayer {
   _computePageHash(pageId) {
     const lanes = createDigestLanes();
 
-    const sample = parseSamplePageId(pageId);
-    if (sample !== null) {
-      // A sample of a page is determined by its base page's version, the
-      // sample size and the priority it is taken in.
-      foldDigestText(lanes, this._getPageVersion(sample.baseId));
-      foldDigestNumber(lanes, sample.m);
-      foldDigestNumber(lanes, this._cellPriorityGeneration());
-      foldDigestNumber(lanes, this.state?.pointCount || 0);
-      return `${pageId}:${finalizeDigest(lanes)}`;
-    }
-
     if (isRestOfPageId(pageId)) {
       // A derived "rest of" page is the exact complement of its base page
       // within the dataset, so its identity is fully determined by the base
@@ -3109,7 +3326,7 @@ export class DataLayer {
 
     const page = this.getPages().find(p => p.id === pageId);
     if (!page) {
-      throw new Error(`Page not found: ${pageId}`);
+      throw Object.assign(new Error(`Page not found: ${pageId}`), { code: 'analysis-page-not-found' });
     }
     const pageName = page.name || '';
     const membership = this._getPageMembership(page);
@@ -3184,7 +3401,7 @@ export class DataLayer {
 
     // Derived pages are not stored in the version map; their exact version is
     // derived from the base page's version on demand.
-    if (isDerivedPageId(pageId)) {
+    if (isRestOfPageId(pageId)) {
       return this._computePageHash(pageId);
     }
 
@@ -3203,7 +3420,7 @@ export class DataLayer {
     if (!this._pageVersions) return;
 
     const idsToRefresh = (pageIds || this.getPages().map(p => p.id))
-      .filter(id => !isDerivedPageId(id));
+      .filter(id => !isRestOfPageId(id));
 
     for (const pageId of idsToRefresh) {
       const oldHash = this._pageVersions.get(pageId);
@@ -3304,7 +3521,7 @@ export class DataLayer {
    */
   resetForDatasetReload() {
     if (this._destroyed) {
-      throw new Error('Cannot reset a destroyed DataLayer.');
+      throw Object.assign(new Error('Cannot reset a destroyed DataLayer.'), { code: 'analysis-data-layer-destroyed' });
     }
     this._fieldLoadLifecycle.abort(
       this._createAnalysisDataInvalidationError(
@@ -3314,6 +3531,7 @@ export class DataLayer {
     this._fieldLoadLifecycle = new AbortController();
     this._datasetGeneration += 1;
     this._matrixHandles.clear();
+    this._geneIndexes.clear();
     this.clearAllCaches();
     if (this._pendingRequests !== null) {
       this._pendingRequests.clear();
@@ -3397,22 +3615,19 @@ export class DataLayer {
   // ===========================================================================
 
   /**
-   * Fetch bulk observation field data for analysis
+   * Read several observation fields whole, at the same time.
    *
    * @param {Object} options - Fetch options
-   * @param {string[]} options.pageIds - Page IDs
    * @param {string[]} options.obsFields - Observation field keys
    * @param {Function} [options.onProgress] - Progress callback
    * @param {AbortSignal|null} [options.signal=null] - Stops the reads (a
    *   job's; its job then owns the notification)
-   * @returns {Promise<Object>} { fields, pageData, stats }
+   * @returns {Promise<{fields: Object<string, {kind: string, categories: string[]|null, values?: Float32Array|Float64Array, codes?: ArrayLike<number>}>, stats: {fieldsLoaded: number, loadTimeMs: number}}>}
    */
   async fetchBulkObsFields(options) {
     const {
-      pageIds,
       obsFields,
       onProgress,
-      subsetPages = true,
       signal = null
     } = options || {};
 
@@ -3420,10 +3635,8 @@ export class DataLayer {
 
     const result = {
       fields: {},
-      pageData: {},
       stats: {
         fieldsLoaded: 0,
-        cellsTotal: 0,
         loadTimeMs: 0
       }
     };
@@ -3434,7 +3647,7 @@ export class DataLayer {
         typeof fieldData !== 'object' ||
         Array.isArray(fieldData)
       ) {
-        throw new TypeError(
+        throw new ContractError('analysis-field-record',
           `Observation field "${fieldKey}" must load as an object`
         );
       }
@@ -3447,7 +3660,7 @@ export class DataLayer {
         fieldData.kind === 'continuous' &&
         !isContinuousValues(rawFieldValues)
       ) {
-        throw new TypeError(
+        throw new ContractError('analysis-field-values',
           `Continuous observation field "${fieldKey}" must load as Float32Array or Float64Array`
         );
       }
@@ -3456,103 +3669,29 @@ export class DataLayer {
         (!isCategoricalCodes(rawFieldValues) ||
           !Array.isArray(fieldData.categories))
       ) {
-        throw new TypeError(
+        throw new ContractError('analysis-field-codes',
           `Categorical observation field "${fieldKey}" must load exact codes and categories`
         );
       }
       if (!rawFieldValues) {
-        throw new TypeError(
+        throw new ContractError('analysis-field-kind',
           `Observation field "${fieldKey}" must declare the exact current kind`
         );
       }
-      const missingCode = fieldData.kind === 'category'
-        ? missingCategoryCode(rawFieldValues)
-        : null;
-
-      for (const pageId of pageIds) {
-        for (const cellIdx of result.pageData[pageId].cellIndices) {
-          if (
-            !Number.isSafeInteger(cellIdx) ||
-            cellIdx < 0 ||
-            cellIdx >= rawFieldValues.length
-          ) {
-            throw new RangeError(
-              `Cell index ${String(cellIdx)} is outside observation field ` +
-              `"${fieldKey}" length ${rawFieldValues.length}`
-            );
-          }
-          if (
-            fieldData.kind === 'category' &&
-            rawFieldValues[cellIdx] !== missingCode &&
-            rawFieldValues[cellIdx] >= fieldData.categories.length
-          ) {
-            throw new RangeError(
-              `Category code ${rawFieldValues[cellIdx]} for observation field ` +
-              `"${fieldKey}" is outside ${formatCountOf(fieldData.categories.length, 'category', 'categories')}`
-            );
-          }
-        }
-      }
-
       const published = {
         kind: fieldData.kind,
         categories: fieldData.kind === 'category'
           ? fieldData.categories
           : null
       };
-      if (!subsetPages) {
-        if (fieldData.kind === 'continuous') {
-          published.values = rawFieldValues;
-        } else {
-          published.codes = rawFieldValues;
-        }
-        setOwnDataProperty(result.fields, fieldKey, published);
-        result.stats.fieldsLoaded++;
-        return;
+      if (fieldData.kind === 'continuous') {
+        published.values = rawFieldValues;
+      } else {
+        published.codes = rawFieldValues;
       }
-
-      for (const pageId of pageIds) {
-        const cellIndices = result.pageData[pageId].cellIndices;
-        if (fieldData.kind === 'continuous') {
-          // The field's own width: an exact integer column stays exact.
-          const pageValues = new rawFieldValues.constructor(cellIndices.length);
-          for (let i = 0; i < cellIndices.length; i++) {
-            pageValues[i] = rawFieldValues[cellIndices[i]];
-          }
-          setOwnDataProperty(published, pageId, {
-            values: pageValues,
-            cellCount: cellIndices.length
-          });
-          continue;
-        }
-
-        // A page's codes keep the field's width, and so its missing code.
-        const pageCodes = new rawFieldValues.constructor(cellIndices.length);
-        for (let i = 0; i < cellIndices.length; i++) {
-          pageCodes[i] = rawFieldValues[cellIndices[i]];
-        }
-        const pageEntry = {
-          codes: pageCodes,
-          cellCount: cellIndices.length
-        };
-        setOwnDataProperty(published, pageId, pageEntry);
-      }
-
       setOwnDataProperty(result.fields, fieldKey, published);
       result.stats.fieldsLoaded++;
     };
-
-    // Get cell indices for each page
-    for (const pageId of pageIds) {
-      const cellIndices = this.getCellIndicesForPage(pageId);
-      const page = this.getPages().find(p => p.id === pageId);
-      setOwnDataProperty(result.pageData, pageId, {
-        name: page?.name || pageId,
-        cellIndices,
-        cellCount: cellIndices.length
-      });
-      result.stats.cellsTotal += cellIndices.length;
-    }
 
     if (!obsFields || obsFields.length === 0) {
       return result;
@@ -3561,20 +3700,13 @@ export class DataLayer {
     // Show progress notification for bulk obs loading
     let notificationId = null;
     if (this._notifications && obsFields.length > 1 && signal === null) {
-      notificationId = this._notifications.show({
-        type: 'progress',
-        category: 'data',
-        message: `Loading ${formatCountOf(obsFields.length, 'field')}…`,
-        progress: 0
-      });
+      notificationId = this._notifications.progress(`Load ${formatCountOf(obsFields.length, 'field')}`, 0, { category: 'data' });
     }
 
     // Progress handler that updates both notification and external callback
     const handleProgress = (progress) => {
       if (notificationId && this._notifications) {
-        this._notifications.updateProgress(notificationId, progress, {
-          message: `Loading fields… ${formatPercent(progress)}`
-        });
+        this._notifications.updateProgress(notificationId, progress);
       }
       if (onProgress) {
         onProgress(progress);
@@ -3599,7 +3731,7 @@ export class DataLayer {
     } catch (error) {
       // Fail notification on error
       if (notificationId && this._notifications) {
-        this._notifications.fail(notificationId, `${joinFailure(`The fields could not be loaded`, sayFailure(error))}`, failureDetails(error));
+        this._notifications.fail(notificationId, failureSentence(error), failureDetails(error));
       }
       throw error;
     }
@@ -3642,10 +3774,10 @@ export class DataLayer {
       const isCategorical = catFields.some(field => field.key === fieldKey);
       const isContinuous = continuousFields.some(field => field.key === fieldKey);
       if (isCategorical === isContinuous) {
-        throw new Error(
+        throw Object.assign(new Error(
           `Observation field "${fieldKey}" must have exactly one categorical ` +
           'or continuous declaration'
-        );
+        ), { code: 'analysis-field-kind' });
       }
 
       await waitForAvailableSlot(inFlight, maxInFlight);
@@ -3703,6 +3835,8 @@ export class DataLayer {
     if (this._destroyPromise != null) return this._destroyPromise;
     this._destroyed = true;
     this.state?.off?.('gene-sample:changed', this._onGeneSample);
+    this.state?.off?.('gene-values:changed', this._onGeneValues);
+    this.state?.off?.('matrix:changed', this._onGeneValues);
     this._fieldLoadLifecycle.abort(
       this._createAnalysisDataInvalidationError(
         'DataLayer destruction'

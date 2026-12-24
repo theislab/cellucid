@@ -14,7 +14,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  ZarrFormatError,
   ZarrUnsupportedError,
   memoryStore,
   openZarr,
@@ -63,7 +62,7 @@ import { matrixRows } from './helpers/matrix-rows.mjs';
 
 const MiB = 1024 * 1024;
 const encoder = new TextEncoder();
-const SUPERSEDED = /dataset.*(changed|superseded)|superseded.*dataset/i;
+const SUPERSEDED = { name: 'AbortError', kind: 'released' };
 
 // ---------------------------------------------------------------------------
 // Stores built from entries.
@@ -475,7 +474,7 @@ test('Zarr v2 arrays require a fill_value and refuse a codec they cannot decode'
     delete candidate.fill_value;
     await assert.rejects(
       readArray('values', candidate, { 0: new Uint8Array(4) }),
-      error => error instanceof ZarrFormatError && /has no 'fill_value'/.test(error.message)
+      { code: 'zarr-zarray-field-missing' }
     );
   });
 
@@ -495,7 +494,7 @@ test('Zarr v2 arrays require a fill_value and refuse a codec they cannot decode'
   await t.test('an object compressor named null is a codec it cannot decode', async () => {
     await assert.rejects(
       readArray('values', metadata({ compressor: { id: 'null' } }), { 0: new Uint8Array(4) }),
-      error => error instanceof ZarrUnsupportedError && /'null'/.test(error.message)
+      { name: 'ZarrUnsupportedError', feature: 'codec null' }
     );
   });
 });
@@ -519,7 +518,7 @@ test('AnnData string arrays accept any string storage, and object arrays need a 
     setArray(entries, 'obs/label', metadata({ shape: [1], chunks: [1], dtype: '|O', filters: null }));
     await assert.rejects(
       openRoot(entries),
-      error => error instanceof ZarrFormatError && /without a string codec/.test(error.message)
+      { code: 'zarr-object-without-string-codec' }
     );
   });
 
@@ -569,14 +568,14 @@ test('a group marker that is not Zarr v2 JSON is refused when the store opens', 
       label: categorical([0, 1], ['a', 'b']),
       count: nullable('nullable-integer', new BigInt64Array([1n, 2n]), [0, 0]),
     });
-    for (const [name, bytes, pattern] of [
-      ['malformed', json('{'), /\.zgroup is not valid JSON/],
-      ['non-v2', json('{"zarr_format":3}'), /\.zgroup' must declare "zarr_format": 2/],
+    for (const [name, bytes, refusal] of [
+      ['malformed', json('{'), { code: 'zarr-json-syntax' }],
+      ['non-v2', json('{"zarr_format":3}'), { code: 'zarr-zgroup-format' }],
     ]) {
       await t.test(`${path} ${name} marker`, async () => {
         const entries = zarrEntries(tree);
         entries.set(`${path}/.zgroup`, bytes);
-        await assert.rejects(openRoot(entries), error => error instanceof ZarrFormatError && pattern.test(error.message));
+        await assert.rejects(openRoot(entries), refusal);
       });
     }
   }
@@ -609,13 +608,7 @@ test('rejects directory selections that omit required Zarr v2 metadata', async (
     await assert.rejects(
       source.loadFolder(fileList
     ),
-      error => {
-        assert.match(error.message, /zarr\.json, \.zgroup, \.zarray or \.zmetadata/);
-        // A browser folder picker may leave out the metadata files; the
-        // person is told to open the store as a Zarr ZIP archive instead.
-        assert.match(error.message, /Zarr ZIP/i);
-        return true;
-      }
+      error => error.code === 'zarr-metadata-hidden' && error.cause?.code === 'zarr-not-a-store'
     );
     assert.equal(await source.isAvailable(), false);
   } finally {
@@ -718,13 +711,13 @@ test('rejects unsupported dtypes and filters instead of returning plausible corr
 
   await assert.rejects(
     readArray('filtered', metadata({ filters: [{ id: 'delta' }] }), { 0: bytesFromHex('01000000') }),
-    error => error instanceof ZarrUnsupportedError && /'delta'/.test(error.message)
+    { name: 'ZarrUnsupportedError', feature: 'codec delta' }
   );
   // A fixed-string size past the safe integers is malformed metadata, named
   // as such, not a crash.
   await assert.rejects(
     readArray('labels', metadata({ dtype: '|S9007199254740993' })),
-    error => (error instanceof ZarrFormatError || error instanceof ZarrUnsupportedError) && /\/labels/.test(error.message)
+    { code: 'zarr-dtype-size' }
   );
 });
 
@@ -748,7 +741,7 @@ test('Blosc frames are read by their own header, as c-blosc reads them', async t
     frame[1] = 2;
     await assert.rejects(
       readArray('values', metadata({ shape: [256], chunks: [256], compressor: bloscLz4Metadata() }), { 0: frame }),
-      /Blosc lz4 stream format 2/
+      { name: 'ZarrUnsupportedError', feature: 'Blosc lz4 format 2' }
     );
   });
 
@@ -787,7 +780,7 @@ test('treats Blosc metadata blocksize as an encoder hint, not a frame invariant'
 const lz4Block = (block, size) => lz4DecodeBlocks(block, [{ at: 0, stored: block.length, start: 0, size }], size);
 
 test('rejects an LZ4 stream that omits the required final literal sequence', async () => {
-  await assert.rejects(lz4Block(bytesFromHex('10410100'), 5), /LZ4 data is corrupt/);
+  await assert.rejects(lz4Block(bytesFromHex('10410100'), 5), { code: 'lz4-block-size' });
 });
 
 test('decodes a real multi-block Blosc chunk with a final partial unsplit block', async () => {
@@ -842,11 +835,11 @@ test('rejects invalid boolean bytes and malformed fixed-string UTF-8', async () 
   const entries = zarrEntries(storeWith({ nObs: 2, obs: { flag: array([false, true], { dtype: '|b1' }) } }));
   entries.set('obs/flag/0', bytesFromHex('0002'));
   const { reader } = await openAnnData(entries);
-  await assert.rejects(reader.getObsField('flag'), /boolean/i);
+  await assert.rejects(reader.getObsField('flag'), { code: 'zarr-boolean-byte' });
 
   await assert.rejects(
     readArray('labels', metadata({ shape: [1], chunks: [1], dtype: '|S1', fill_value: 'AA==' }), { 0: bytesFromHex('ff') }),
-    /not valid UTF-8/
+    { code: 'zarr-string-utf8' }
   );
 });
 
@@ -878,7 +871,7 @@ test('rejects categorical codes outside missing-or-category bounds', async () =>
   }));
   await assert.rejects(
     reader.getObsField('cell_type'),
-    /categorical code.*bounds/i
+    { code: 'anndata-code-range' }
   );
 });
 
@@ -888,7 +881,7 @@ test('categorical codes of a non-integer dtype refuse that column when it is rea
   // Opening checks the column's own encoding; its parts, when it is read.
   assert.deepEqual(reader.obsKeys, ['cell_type']);
   assert.deepEqual(reader.notes, []);
-  await assert.rejects(reader.getObsField('cell_type'), /categorical codes.*integer dtype/i);
+  await assert.rejects(reader.getObsField('cell_type'), { code: 'anndata-codes-dtype' });
 });
 
 test('refuses oversized category dictionaries when read, before code or label payloads', async () => {
@@ -900,7 +893,7 @@ test('refuses oversized category dictionaries when read, before code or label pa
   await reader.open(root, { format: ZARR_FORMAT, name: 'oversized.zarr' });
   assert.deepEqual(reader.obsKeys, ['group']);
   assert.deepEqual(reader.notes, []);
-  await assert.rejects(reader.getObsField('group'), /4,294,967,296 categories.*at most 4,294,967,295.*reduce or merge/i);
+  await assert.rejects(reader.getObsField('group'), { code: 'categorical-too-many-categories' });
   assert.deepEqual(chunksOf(fetched, 'obs/group/categories'), []);
   assert.deepEqual(chunksOf(fetched, 'obs/group/codes'), []);
 });
@@ -1043,7 +1036,7 @@ test('Zarr rejects duplicate categorical labels under exact primitive semantics'
       }));
       await assert.rejects(
         reader.getObsFieldInfo('group'),
-        /categorical categories.*group.*duplicate.*label/i
+        { code: 'anndata-category-label-duplicate' }
       );
       assert.equal(reader._cache.has('obs_info:group'), false);
     });
@@ -1057,7 +1050,7 @@ test('rejects malformed boolean categorical categories', async () => {
   }));
   entries.set('obs/group/categories/0', Uint8Array.from([2]));
   const { reader } = await openAnnData(entries);
-  await assert.rejects(reader.getObsField('group'), /boolean/i);
+  await assert.rejects(reader.getObsField('group'), { code: 'zarr-boolean-byte' });
 });
 
 // ---------------------------------------------------------------------------
@@ -1066,17 +1059,17 @@ test('rejects malformed boolean categorical categories', async () => {
 
 test('rejects out-of-range integer fill values instead of TypedArray wraparound', async t => {
   const cases = [
-    ['uint8 negative', '|u1', -1],
-    ['uint8 overflow', '|u1', 300],
-    ['int8 overflow', '|i1', 128],
-    ['uint64 overflow', '<u8', '18446744073709551616']
+    ['uint8 negative', '|u1', -1, 'zarr-fill-range'],
+    ['uint8 overflow', '|u1', 300, 'zarr-fill-range'],
+    ['int8 overflow', '|i1', 128, 'zarr-fill-range'],
+    ['uint64 overflow', '<u8', '18446744073709551616', 'zarr-fill-invalid']
   ];
 
-  for (const [name, dtype, fillValue] of cases) {
+  for (const [name, dtype, fillValue, code] of cases) {
     await t.test(name, async () => {
       await assert.rejects(
         readArray('values', metadata({ shape: [1], chunks: [1], dtype, fill_value: fillValue })),
-        /fill_value.*(range|valid)/i
+        { code }
       );
     });
   }
@@ -1097,7 +1090,7 @@ test('reads int64 fill metadata beyond JSON safe integers exactly', async () => 
 test('rejects finite Float32 fill overflow while preserving explicit infinity', async () => {
   await assert.rejects(
     readArray('values', metadata({ dtype: '<f4', fill_value: 1e308 })),
-    /fill_value.*float32 range/i
+    { code: 'zarr-fill-range' }
   );
   assert.deepEqual(
     Array.from(await readArray('values', metadata({ dtype: '<f4', fill_value: 'Infinity' }))),
@@ -1114,7 +1107,7 @@ test('decodes canonical short Base64 fixed-byte-string fills', async () => {
   }
   await assert.rejects(
     readArray('labels', metadata({ shape: [1], chunks: [1], dtype: '|S3', fill_value: 'YWJjZA==' })),
-    /fill_value holds more bytes than one element/
+    { code: 'zarr-fill-bytes-length' }
   );
 });
 
@@ -1132,14 +1125,14 @@ test('truncates fixed-Unicode fills by code point to the declared width', async 
 test('rejects unpaired surrogates in fixed-Unicode fill metadata', async () => {
   await assert.rejects(
     readArray('invalid_labels', metadata({ shape: [1], chunks: [1], dtype: '<U1', fill_value: '\ud800' })),
-    /invalid code point/
+    { code: 'zarr-utf32-code-point' }
   );
 });
 
 test('VLen item counts are bounded by their payload, and chunks by their declared shape alone', async t => {
   assert.throws(
     () => vlenItems(bytesFromHex('ffffff7f'), 0x7fffffff, 'labels'),
-    /truncated/i
+    { code: 'zarr-vlen-truncated' }
   );
 
   await t.test('no array size, chunk count or chunk size is refused for being large', async () => {
@@ -1172,19 +1165,19 @@ test('VLen item counts are bounded by their payload, and chunks by their declare
 });
 
 test('validates fill metadata before any value is allocated', async () => {
-  for (const [dtype, fillValue] of [['|u1', -1], ['|S1', 'not Base64']]) {
+  for (const [dtype, fillValue, code] of [['|u1', -1, 'zarr-fill-range'], ['|S1', 'not Base64', 'zarr-fill-base64']]) {
     await assert.rejects(
       openRoot(new Map([
         ['.zgroup', json({ zarr_format: 2 })],
         ['a/.zarray', json(metadata({ shape: [60_000_000], chunks: [600], dtype, fill_value: fillValue }))],
       ])),
-      /fill_value/i
+      { code }
     );
   }
 });
 
 test('bounds extended LZ4 lengths against remaining output during parsing', async () => {
-  await assert.rejects(lz4Block(Uint8Array.from([0xf0, ...new Array(20).fill(0xff), 0x00]), 10), /LZ4 data is corrupt/);
+  await assert.rejects(lz4Block(Uint8Array.from([0xf0, ...new Array(20).fill(0xff), 0x00]), 10), { code: 'lz4-block-size' });
 });
 
 test('supports overlapping LZ4 matches followed by a final literal sequence', async () => {
@@ -1313,7 +1306,7 @@ test('rejects out-of-range sparse columns instead of returning plausible zeros',
       }));
       await assert.rejects(
         reader.getMatrixColumn('X', 2),
-        /X has no gene column 2/i
+        { code: 'gene-column-missing' }
       );
     });
   }
@@ -1331,7 +1324,7 @@ test('a sparse coordinate outside its shape is corruption, never a dropped value
       indices: new Int32Array([0, 7]),
       indptr: new Int32Array([0, 2]),
     }));
-    await assert.rejects(reader.getMatrixColumn('X', 0), /row index 7 at entry 1 is outside its 2-row shape/i);
+    await assert.rejects(reader.getMatrixColumn('X', 0), { code: 'anndata-sparse-row-range' });
   });
   for (const bad of [5, -1]) {
     await t.test(`a CSR column index ${bad}`, async () => {
@@ -1342,25 +1335,25 @@ test('a sparse coordinate outside its shape is corruption, never a dropped value
         indices: new Int32Array([0, bad]),
         indptr: new Int32Array([0, 1, 2]),
       }));
-      await assert.rejects(reader.getMatrixColumn('X', 0), new RegExp(`${bad}.*outside`, 'i'));
-      await assert.rejects(matrixRows(reader, 'X', [1]), new RegExp(`${bad}.*outside`, 'i'));
+      await assert.rejects(reader.getMatrixColumn('X', 0), { code: 'anndata-sparse-column-range' });
+      await assert.rejects(matrixRows(reader, 'X', [1]), { code: 'anndata-gene-index-range' });
     });
   }
 });
 
 test('a sparse matrix must agree with its own declared shape', async t => {
   const cases = [
-    ['more values than indices', { data: new Float32Array([1, 2]), indices: new Int32Array([0]), indptr: new Int32Array([0, 1, 2]) }],
-    ['too few row pointers', { data: new Float32Array([1, 2]), indices: new Int32Array([0, 1]), indptr: new Int32Array([0, 1]) }],
-    ['pointers ending before the values', { data: new Float32Array([1, 2]), indices: new Int32Array([0, 1]), indptr: new Int32Array([0, 1, 1]) }],
+    ['more values than indices', { data: new Float32Array([1, 2]), indices: new Int32Array([0]), indptr: new Int32Array([0, 1, 2]) }, 'anndata-sparse-lengths'],
+    ['too few row pointers', { data: new Float32Array([1, 2]), indices: new Int32Array([0, 1]), indptr: new Int32Array([0, 1]) }, 'anndata-length'],
+    ['pointers ending before the values', { data: new Float32Array([1, 2]), indices: new Int32Array([0, 1]), indptr: new Int32Array([0, 1, 1]) }, 'anndata-indptr-last'],
   ];
-  for (const [name, arrays] of cases) {
+  for (const [name, arrays, code] of cases) {
     await t.test(name, async () => {
       await assert.rejects(async () => {
         const { reader } = await openAnnData(sparseStore({ format: 'csr', shape: [2, 2], ...arrays }));
         await reader.getMatrixColumn('X', 0);
         await matrixRows(reader, 'X', [0, 1]);
-      }, /sparse X/i);
+      }, { code });
     });
   }
 });
@@ -1549,8 +1542,8 @@ test('Zarr mapping probes describe every element from metadata, with the catalog
       { key: 'score', dtype: 'float32', usable: false, reason: 'floating-point values cannot name genes' },
     ],
   });
-  // No uns['log1p'] here: nothing for the values to refute (`notLog1p` null).
-  assert.deepEqual(described.X, { storage: 'dense', dtype: 'float32', scaled: false, counts: true, notLog1p: null });
+  // X holds zeros: whole and non-negative, so counts.
+  assert.deepEqual(described.X, { storage: 'dense', dtype: 'float32', scaled: false, counts: true, negative: false, corrected: false, estimated: false, notLog1p: null, log1p: null, mixed: null });
   assert.deepEqual(
     described.layers.map(({ key, dtype, counts, usable, reason }) => [key, dtype, counts, usable, reason]),
     [
@@ -1560,7 +1553,7 @@ test('Zarr mapping probes describe every element from metadata, with the catalog
   );
   assert.deepEqual(described.raw, {
     n_vars: 4,
-    X: { storage: 'csr', dtype: 'float32', scaled: null, counts: null, notLog1p: null },
+    X: { storage: 'csr', dtype: 'float32', scaled: null, counts: null, negative: null, corrected: false, estimated: false, notLog1p: null, log1p: null, mixed: null },
     var: { columns: [] },
   });
 });
@@ -1575,7 +1568,7 @@ test('sparse components are checked for kind and length, never for size', async 
   })));
   assert.throws(
     () => sparseContract(floatIndices.root.get('X'), ZARR_FORMAT, 'Sparse X'),
-    /indices.*integer dtype/i
+    { code: 'anndata-sparse-index-dtype' }
   );
 
   // 50 million cells and 500 million values, described by metadata alone.
@@ -1613,32 +1606,32 @@ test('validates sparse matrix structure before narrowing or conversion, read lin
     [
       'data/indices length mismatch',
       { data: new Float32Array([1]), indices: new Int32Array([0, 2]) },
-      /data.*indices.*length/i
+      { code: 'anndata-sparse-lengths' }
     ],
     [
       'indptr axis length',
       { indptr: new Int32Array([0, 2]) },
-      /indptr.*length/i
+      { code: 'anndata-length' }
     ],
     [
       'indptr starts away from zero',
       { indptr: new Int32Array([1, 1, 2]) },
-      /indptr.*start.*zero/i
+      { code: 'anndata-indptr-start' }
     ],
     [
       'indptr decreases',
       { indptr: new Int32Array([0, 2, 1]) },
-      /indptr.*monotonic/i
+      { code: 'anndata-indptr-order' }
     ],
     [
       'indptr does not end at nnz',
       { indptr: new Int32Array([0, 1, 1]) },
-      /indptr.*last.*non-zero/i
+      { code: 'anndata-indptr-last' }
     ],
     [
       'index outside the opposite axis',
       { indices: new Int32Array([0, 3]) },
-      /sparse.*index.*bounds/i
+      { code: 'sparse-index-outside' }
     ],
     [
       '64-bit index outside the opposite axis is refused, never narrowed',
@@ -1648,12 +1641,12 @@ test('validates sparse matrix structure before narrowing or conversion, read lin
         indicesDtype: '<i8',
         indptr: new Int32Array([0, 1, 1]),
       },
-      /sparse X index 2147483648 is outside axis bounds/i
+      { code: 'sparse-index-outside' }
     ],
     [
       'floating-point index dtype',
       { indices: new Float32Array([0, 2]), indicesDtype: '<f4' },
-      /indices.*integer dtype/i
+      { code: 'anndata-sparse-index-dtype' }
     ]
   ];
 
@@ -1672,7 +1665,7 @@ test('requires unambiguous standard sparse format and shape metadata', async () 
   missingFormat.set('X/.zattrs', json({ shape: [2, 3] }));
   await assert.rejects(
     openAnnData(missingFormat),
-    /sparse.*encoding-type.*required/i
+    { code: 'anndata-sparse-encoding' }
   );
 
   const missingShape = zarrEntries(sparseStore());
@@ -1682,14 +1675,14 @@ test('requires unambiguous standard sparse format and shape metadata', async () 
   }));
   await assert.rejects(
     openAnnData(missingShape),
-    /sparse.*shape.*required/i
+    { code: 'anndata-shape-missing' }
   );
 });
 
 test('validates sparse component metadata while opening the AnnData structure', async () => {
   await assert.rejects(
     openAnnData(sparseStore({ data: new Float32Array([1]), indices: new Int32Array([0, 2]) })),
-    /data.*indices.*length/i
+    { code: 'anndata-sparse-lengths' }
   );
 
   const unsupportedEncoding = zarrEntries(sparseStore());
@@ -1700,7 +1693,7 @@ test('validates sparse component metadata while opening the AnnData structure', 
   }));
   await assert.rejects(
     openAnnData(unsupportedEncoding),
-    /sparse.*encoding-type.*required/i
+    { code: 'anndata-sparse-encoding' }
   );
 });
 
@@ -1715,19 +1708,19 @@ test('rejects X dimensions that disagree with obs or var, including zero axes', 
     var: stringFrame(varNames),
   });
   const cases = [
-    ['obs shorter', { obsCount: 1 }, /Observation index length 1 does not match 2/],
-    ['obs longer', { obsCount: 3 }, /Observation index length 3 does not match 2/],
-    ['var shorter', { varNames: ['A'] }, /Variable index length 1 does not match 2/],
-    ['var longer', { varNames: ['A', 'B', 'C'] }, /Variable index length 3 does not match 2/],
+    ['obs shorter', { obsCount: 1 }, { code: 'anndata-length' }],
+    ['obs longer', { obsCount: 3 }, { code: 'anndata-length' }],
+    ['var shorter', { varNames: ['A'] }, { code: 'anndata-length' }],
+    ['var longer', { varNames: ['A', 'B', 'C'] }, { code: 'anndata-length' }],
     [
       'zero-cell X is known rather than missing',
       { xShape: [0, 2], obsCount: 1 },
-      /Observation index length 1 does not match 0/
+      { code: 'anndata-length' }
     ],
     [
       'zero-gene X is known rather than missing',
       { xShape: [2, 0], varNames: ['A'] },
-      /Variable index length 1 does not match 0/
+      { code: 'anndata-length' }
     ]
   ];
 
@@ -1837,12 +1830,12 @@ test('requires canonical AnnData Zarr root identity without replacing working da
     [
       'malformed root group metadata',
       files => files.set('.zgroup', json('{')),
-      /\.zgroup is not valid JSON/i
+      { code: 'zarr-json-syntax' }
     ],
     [
       'non-v2 root group metadata',
       files => files.set('.zgroup', json('{"zarr_format":3}')),
-      /\.zgroup' must declare "zarr_format": 2/i
+      { code: 'zarr-zgroup-format' }
     ],
     [
       'lookalike encoding identity',
@@ -1850,12 +1843,12 @@ test('requires canonical AnnData Zarr root identity without replacing working da
         'encoding-type': 'not-anndata',
         'encoding-version': '0.1.0'
       })),
-      /AnnData Zarr root.*encoding-type.*exactly.*anndata/i
+      { code: 'anndata-encoding-type' }
     ],
     [
       'missing AnnData encoding version',
       files => files.set('.zattrs', json({ 'encoding-type': 'anndata' })),
-      /AnnData Zarr root.*encoding-version.*exactly.*0\.1\.0/i
+      { code: 'anndata-encoding-version' }
     ],
     [
       'unsupported AnnData encoding version',
@@ -1863,7 +1856,7 @@ test('requires canonical AnnData Zarr root identity without replacing working da
         'encoding-type': 'anndata',
         'encoding-version': '0.2.0'
       })),
-      /AnnData Zarr root.*encoding-version.*exactly.*0\.1\.0/i
+      { code: 'anndata-encoding-version' }
     ]
   ];
 
@@ -1877,17 +1870,17 @@ test('requires exact AnnData mapping identity before enumerating obsm', async t 
     [
       'malformed obsm group metadata',
       files => files.set('obsm/.zgroup', json('{')),
-      /obsm\/\.zgroup is not valid JSON/i,
+      { code: 'zarr-json-syntax' },
     ],
     [
       'non-v2 obsm group metadata',
       files => files.set('obsm/.zgroup', json('{"zarr_format":3}')),
-      /obsm\/\.zgroup' must declare "zarr_format": 2/i,
+      { code: 'zarr-zgroup-format' },
     ],
     [
       'missing obsm attributes',
       files => files.delete('obsm/.zattrs'),
-      /AnnData Zarr obsm mapping encoding-type must be exactly 'dict'/,
+      { code: 'anndata-encoding-type' },
     ],
     [
       'wrong obsm encoding type',
@@ -1895,7 +1888,7 @@ test('requires exact AnnData mapping identity before enumerating obsm', async t 
         'encoding-type': 'mapping',
         'encoding-version': '0.1.0',
       })),
-      /obsm.*encoding-type.*dict/i,
+      { code: 'anndata-encoding-type' },
     ],
     [
       'wrong obsm encoding version',
@@ -1903,7 +1896,7 @@ test('requires exact AnnData mapping identity before enumerating obsm', async t 
         'encoding-type': 'dict',
         'encoding-version': '9.9.9',
       })),
-      /obsm.*encoding-version.*0\.1\.0/i,
+      { code: 'anndata-encoding-version' },
     ],
   ];
 
@@ -1924,17 +1917,17 @@ test('requires the canonical AnnData obs dataframe contract without replacing wo
     [
       'malformed obs group metadata',
       files => files.set('obs/.zgroup', json('{')),
-      /obs\/\.zgroup is not valid JSON/i
+      { code: 'zarr-json-syntax' }
     ],
     [
       'non-v2 obs group metadata',
       files => files.set('obs/.zgroup', json('{"zarr_format":3}')),
-      /obs\/\.zgroup' must declare "zarr_format": 2/i
+      { code: 'zarr-zgroup-format' }
     ],
     [
       'missing obs attributes',
       files => files.delete('obs/.zattrs'),
-      /AnnData Zarr obs encoding-type must be exactly 'dataframe'/
+      { code: 'anndata-encoding-type' }
     ],
     [
       'missing dataframe encoding identity',
@@ -1943,12 +1936,12 @@ test('requires the canonical AnnData obs dataframe contract without replacing wo
         _index: '_index',
         'column-order': []
       })),
-      /AnnData Zarr obs.*encoding-type.*exactly.*dataframe/i
+      { code: 'anndata-encoding-type' }
     ],
     [
       'unsupported dataframe encoding identity',
       files => files.set('obs/.zattrs', json(frameAttrs({ 'encoding-type': 'not-dataframe' }))),
-      /AnnData Zarr obs.*encoding-type.*exactly.*dataframe/i
+      { code: 'anndata-encoding-type' }
     ],
     [
       'missing dataframe encoding version',
@@ -1957,12 +1950,12 @@ test('requires the canonical AnnData obs dataframe contract without replacing wo
         _index: '_index',
         'column-order': []
       })),
-      /AnnData Zarr obs.*encoding-version.*exactly.*0\.2\.0/i
+      { code: 'anndata-encoding-version' }
     ],
     [
       'unsupported dataframe encoding version',
       files => files.set('obs/.zattrs', json(frameAttrs({ 'encoding-version': '0.3.0' }))),
-      /AnnData Zarr obs.*encoding-version.*exactly.*0\.2\.0/i
+      { code: 'anndata-encoding-version' }
     ],
     [
       'missing dataframe index declaration',
@@ -1971,12 +1964,12 @@ test('requires the canonical AnnData obs dataframe contract without replacing wo
         'encoding-version': '0.2.0',
         'column-order': []
       })),
-      /AnnData Zarr obs.*_index.*non-empty string/i
+      { code: 'anndata-dataframe-index' }
     ],
     [
       'invalid dataframe index declaration',
       files => files.set('obs/.zattrs', json(frameAttrs({ _index: 7 }))),
-      /AnnData Zarr obs.*_index.*non-empty string/i
+      { code: 'anndata-dataframe-index' }
     ],
     [
       'duplicate column-order member',
@@ -1984,12 +1977,12 @@ test('requires the canonical AnnData obs dataframe contract without replacing wo
         files.set('obs/.zattrs', json(frameAttrs({ 'column-order': ['score', 'score'] })));
         setArray(files, 'obs/score', metadata({ shape: [2], chunks: [2], dtype: '<f4' }));
       },
-      /AnnData Zarr obs column-order contains duplicate column 'score'/
+      { code: 'anndata-column-order-duplicate' }
     ],
     [
       'unversioned primitive dataframe index',
       files => files.set('obs/_index/.zattrs', json({ 'encoding-type': 'string-array' })),
-      /Observation index encoding-version must be exactly '0\.2\.0'/
+      { code: 'anndata-encoding-version' }
     ]
   ];
 
@@ -2031,7 +2024,7 @@ test('validates every observation column declared by column-order, leaving out o
           ordered: false
         }));
       },
-      /Categorical field 'missing' must contain codes and categories/,
+      { code: 'anndata-categorical-parts' },
       'when read'
     ],
     [
@@ -2064,17 +2057,17 @@ test('requires the canonical AnnData var dataframe contract without replacing wo
     [
       'malformed var group metadata',
       files => files.set('var/.zgroup', json('{')),
-      /var\/\.zgroup is not valid JSON/i
+      { code: 'zarr-json-syntax' }
     ],
     [
       'non-v2 var group metadata',
       files => files.set('var/.zgroup', json('{"zarr_format":3}')),
-      /var\/\.zgroup' must declare "zarr_format": 2/i
+      { code: 'zarr-zgroup-format' }
     ],
     [
       'missing var attributes',
       files => files.delete('var/.zattrs'),
-      /AnnData Zarr var encoding-type must be exactly 'dataframe'/
+      { code: 'anndata-encoding-type' }
     ],
     [
       'missing dataframe encoding identity',
@@ -2083,12 +2076,12 @@ test('requires the canonical AnnData var dataframe contract without replacing wo
         _index: '_index',
         'column-order': []
       })),
-      /AnnData Zarr var.*encoding-type.*exactly.*dataframe/i
+      { code: 'anndata-encoding-type' }
     ],
     [
       'unsupported dataframe encoding identity',
       files => files.set('var/.zattrs', json(frameAttrs({ 'encoding-type': 'not-dataframe' }))),
-      /AnnData Zarr var.*encoding-type.*exactly.*dataframe/i
+      { code: 'anndata-encoding-type' }
     ],
     [
       'missing dataframe encoding version',
@@ -2097,12 +2090,12 @@ test('requires the canonical AnnData var dataframe contract without replacing wo
         _index: '_index',
         'column-order': []
       })),
-      /AnnData Zarr var.*encoding-version.*exactly.*0\.2\.0/i
+      { code: 'anndata-encoding-version' }
     ],
     [
       'unsupported dataframe encoding version',
       files => files.set('var/.zattrs', json(frameAttrs({ 'encoding-version': '0.3.0' }))),
-      /AnnData Zarr var.*encoding-version.*exactly.*0\.2\.0/i
+      { code: 'anndata-encoding-version' }
     ],
     [
       'missing dataframe index declaration',
@@ -2111,12 +2104,12 @@ test('requires the canonical AnnData var dataframe contract without replacing wo
         'encoding-version': '0.2.0',
         'column-order': []
       })),
-      /AnnData Zarr var.*_index.*non-empty string/i
+      { code: 'anndata-dataframe-index' }
     ],
     [
       'invalid dataframe index declaration',
       files => files.set('var/.zattrs', json(frameAttrs({ _index: 7 }))),
-      /AnnData Zarr var.*_index.*non-empty string/i
+      { code: 'anndata-dataframe-index' }
     ],
     [
       'missing column-order declaration',
@@ -2125,17 +2118,17 @@ test('requires the canonical AnnData var dataframe contract without replacing wo
         'encoding-version': '0.2.0',
         _index: '_index'
       })),
-      /AnnData Zarr var column-order must be an array of non-empty strings/
+      { code: 'anndata-column-order' }
     ],
     [
       'invalid column-order member',
       files => files.set('var/.zattrs', json(frameAttrs({ 'column-order': ['score', 7] }))),
-      /AnnData Zarr var column-order must be an array of non-empty strings/
+      { code: 'anndata-column-order' }
     ],
     [
       'duplicate column-order member',
       files => files.set('var/.zattrs', json(frameAttrs({ 'column-order': ['score', 'score'] }))),
-      /AnnData Zarr var column-order contains duplicate column 'score'/
+      { code: 'anndata-column-order-duplicate' }
     ],
     [
       'missing declared index node',
@@ -2144,7 +2137,7 @@ test('requires the canonical AnnData var dataframe contract without replacing wo
         files.delete('var/_index/.zattrs');
         files.delete('var/_index/0');
       },
-      /AnnData Zarr var index child '_index' was not found/
+      { code: 'anndata-index-missing' }
     ]
   ];
 
@@ -2188,7 +2181,7 @@ test('validates every variable column declared by column-order, leaving out one 
           ordered: false
         }));
       },
-      /Categorical field 'missing' must contain codes and categories/,
+      { code: 'anndata-categorical-parts' },
       'when read'
     ],
     [
@@ -2246,7 +2239,7 @@ test('public Zarr loading rejects X with no canonical var and preserves the work
       source.loadFolder(
         fileListFromMap(missingVar, 'missing-var.zarr')
     ),
-      /var.*(required|must be exactly 'dataframe')/i
+      { code: 'file-breaks-format' }
     );
     assert.equal(source.filename, 'working.zarr');
     assert.equal(source.getAdapter(), workingAdapter);
@@ -2287,7 +2280,7 @@ test('Zarr opening supports official nullable-string dataframe indices', async t
         nullable('nullable-string-array', ['cell-a', 'ignored'], [0, 1]),
         names(['gene-a', 'gene-b'])
       )),
-      /Observation index cannot contain missing names/
+      { code: 'anndata-names-missing' }
     );
   });
 
@@ -2297,14 +2290,14 @@ test('Zarr opening supports official nullable-string dataframe indices', async t
         nullable('nullable-string-array', new Int32Array([1, 2]), [0, 0], { valuesDtype: '<i4' }),
         names(['gene-a', 'gene-b'])
       )),
-      /Nullable values for 'Observation index' declares string-array but does not use a string dtype|Observation index.*string/
+      { code: 'anndata-encoding-type' }
     );
   });
 
   await t.test('nullable index lengths remain axis-aligned', async () => {
     await assert.rejects(
       openAnnData(withIndices(names(['only-one']), names(['gene-a', 'gene-b']))),
-      /Nullable values for 'Observation index' length 1 does not match 2/
+      { code: 'anndata-length' }
     );
   });
 });
@@ -2328,7 +2321,7 @@ test('an observation field that is not one-dimensional and cell-aligned is left 
   await t.test('categorical codes metadata: listed, refused when read', async () => {
     const { reader } = await openAnnData(storeWith({ obs: { batch: categorical([0], ['A', 'B']) } }));
     assert.deepEqual(reader.obsKeys, ['batch']);
-    await assert.rejects(reader.getObsField('batch'), /Categorical codes for 'batch' length 1 does not match 2/);
+    await assert.rejects(reader.getObsField('batch'), { code: 'anndata-length' });
   });
 });
 
@@ -2387,7 +2380,7 @@ test('propagates malformed connectivity and enforces obs-aligned square shape', 
     })));
     await assert.rejects(
       reader.getConnectivityEdges('connectivities'),
-      /data.*indices.*length/i
+      { code: 'anndata-sparse-lengths' }
     );
   });
 
@@ -2400,7 +2393,7 @@ test('propagates malformed connectivity and enforces obs-aligned square shape', 
     }), 2));
     await assert.rejects(
       reader.getConnectivityEdges('connectivities'),
-      /connectivity.*shape.*3.*2 cells/i
+      { code: 'anndata-graph-shape' }
     );
   });
 
@@ -2553,7 +2546,7 @@ test('Zarr slots follow the default rule, and a plain X_umap by width', async t 
         X_umap_2d: [[2, 3], [0, 0, 0, 1, 1, 1]],
         X_umap_3d: [[2, 3], [2, 2, 2, 3, 3, 3]],
       })),
-      /Embedding 'X_umap_2d' must have exactly 2 columns; got 3/
+      { code: 'mapping-embedding-width' }
     );
   });
 });
@@ -2564,19 +2557,19 @@ test('centralizes the numeric, rank, width, and observation-axis embedding contr
       'zero columns',
       storeWith({ obsm: mapping({ X_umap: dense(new Float32Array(0), [2, 0], { chunks: [2, 1] }) }) }),
       'has no columns',
-      /reads distinct columns/i
+      { code: 'mapping-distinct-columns' }
     ],
     [
       'wrong row count',
       obsmStore({ X_umap: [[1, 2], [0, 1]] }),
       'has 1 row, the dataset has 2 cells',
-      /obsm\['X_umap'\] has 1 row but the dataset has 2 cells/
+      { code: 'anndata-obsm-rows' }
     ],
     [
       'nonnumeric dtype',
       storeWith({ obsm: mapping({ X_umap: array(['a', 'b', 'c', 'd'], { dtype: '|S1', shape: [2, 2] }) }) }),
       'not a numeric array',
-      /obsm\['X_umap'\] holds text, not numbers/
+      { code: 'anndata-obsm-text' }
     ],
     [
       // A boolean is not a coordinate; the H5AD reader refuses the same
@@ -2584,7 +2577,7 @@ test('centralizes the numeric, rank, width, and observation-axis embedding contr
       'boolean dtype',
       storeWith({ obsm: mapping({ X_umap: array([false, true, true, false], { dtype: '|b1', shape: [2, 2] }) }) }),
       'not a numeric array',
-      /obsm\['X_umap'\] must use a numeric dtype/
+      { code: 'anndata-obsm-dtype' }
     ]
   ];
 
@@ -2648,7 +2641,7 @@ test('extracts exact symmetric CSC connectivity and rejects duplicate coordinate
       indptr: Int32Array.from([0, 2, 3]),
       indices: Int32Array.from([1, 1, 0])
     }, 2),
-    /duplicate coordinate/i
+    { code: 'connectivity-duplicate' }
   );
 });
 
@@ -2660,8 +2653,8 @@ test('Zarr connectivity requires exact obsp mapping identity', async t => {
     indptr: new Int32Array([0, 1, 2]),
   })));
   const storeRefusals = [
-    ['malformed group marker', files => files.set('obsp/.zgroup', json('{')), /obsp\/\.zgroup is not valid JSON/i],
-    ['non-v2 group marker', files => files.set('obsp/.zgroup', json('{"zarr_format":3}')), /obsp\/\.zgroup' must declare "zarr_format": 2/i],
+    ['malformed group marker', files => files.set('obsp/.zgroup', json('{')), { code: 'zarr-json-syntax' }],
+    ['non-v2 group marker', files => files.set('obsp/.zgroup', json('{"zarr_format":3}')), { code: 'zarr-zgroup-format' }],
   ];
   for (const [name, mutate, expected] of storeRefusals) {
     await t.test(name, async () => {
@@ -2672,16 +2665,16 @@ test('Zarr connectivity requires exact obsp mapping identity', async t => {
   }
 
   const readerRefusals = [
-    ['missing mapping attributes', files => files.delete('obsp/.zattrs'), /AnnData Zarr obsp mapping encoding-type must be exactly 'dict'/],
+    ['missing mapping attributes', files => files.delete('obsp/.zattrs'), { code: 'anndata-encoding-type' }],
     [
       'wrong mapping type',
       files => files.set('obsp/.zattrs', json({ 'encoding-type': 'mapping', 'encoding-version': '0.1.0' })),
-      /obsp.*encoding-type.*dict/i
+      { code: 'anndata-encoding-type' }
     ],
     [
       'wrong mapping version',
       files => files.set('obsp/.zattrs', json({ 'encoding-type': 'dict', 'encoding-version': '9.9.9' })),
-      /obsp.*encoding-version.*0\.1\.0/i
+      { code: 'anndata-encoding-version' }
     ]
   ];
   for (const [name, mutate, expected] of readerRefusals) {
@@ -2723,7 +2716,7 @@ test('rejects mixed dense and sparse connectivity representations', async () => 
   entries.set('obsp/connectivities/.zgroup', json({ zarr_format: 2 }));
   await assert.rejects(
     openRoot(entries),
-    /is both an array \(\.zarray\) and a group \(\.zgroup\)/
+    { code: 'zarr-array-and-group' }
   );
 });
 
@@ -2792,7 +2785,7 @@ test('opens and replaces Zarr stores transactionally without stale caches', asyn
     await reader.open(root, { format: ZARR_FORMAT, name });
   };
 
-  await assert.rejects(openInto(malformed, 'malformed.zarr'), /not valid JSON/i);
+  await assert.rejects(openInto(malformed, 'malformed.zarr'), { code: 'zarr-json-syntax' });
   assert.equal(reader.isOpen, false);
 
   await openInto(completeZarrStoreFiles({ embeddingValues: [0, 0, 2, 4], geneValues: [1, 2, 3, 4] }), 'first.zarr');
@@ -2806,7 +2799,7 @@ test('opens and replaces Zarr stores transactionally without stale caches', asyn
   );
   assert.deepEqual(Array.from(await geneColumnByName(reader, 'A')), [5, 7]);
 
-  await assert.rejects(openInto(malformed, 'replacement.zarr'), /not valid JSON/i);
+  await assert.rejects(openInto(malformed, 'replacement.zarr'), { code: 'zarr-json-syntax' });
   assert.equal(reader.isOpen, true);
   assert.deepEqual(
     Array.from(await reader.readObsmColumns('X_umap_2d', [0, 1])),
@@ -3173,7 +3166,7 @@ test('keeps the latest concurrent Zarr open request', async () => {
   );
   const firstAssertion = assert.rejects(
     firstRequest,
-    /open request.*superseded|superseded.*open request/i
+    { name: 'AbortError', kind: 'superseded' }
   );
   await hold.started;
   await openAnnData(
@@ -3200,7 +3193,7 @@ test('the Zarr reader publishes no notifications and a newer store supersedes an
   const hold = holdFirst('var/_index/mask/0');
   const overlapping = new AnnDataReader();
   const older = openAnnData(slowOpeningTree({ embeddingValues: [1, 2, 3, 4], geneValues: [1, 0, 2, 0] }), { reader: overlapping, name: 'older.zarr', onChunk: hold.onChunk });
-  const olderAssertion = assert.rejects(older, /superseded/i);
+  const olderAssertion = assert.rejects(older, { name: 'AbortError', kind: 'superseded' });
   await hold.started;
   await openAnnData(createStore([9, 10, 11, 12]), { reader: overlapping, name: 'newer.zarr' });
   hold.release();
@@ -3265,7 +3258,7 @@ test('keeps the latest concurrent AnnDataFileSource selection', async () => {
     );
     const firstAssertion = assert.rejects(
       firstRequest,
-      /load request was superseded by a newer selection/i
+      { name: 'AbortError', kind: 'superseded' }
     );
     await started.promise;
     await source.loadFolder(
@@ -3315,7 +3308,7 @@ test('a superseded Zarr candidate leaves the opening to the newer one, which end
   const older = source.loadFolder(
     fileListFromMap(firstStore, 'older.zarr')
   );
-  const olderAssertion = assert.rejects(older, /superseded/i);
+  const olderAssertion = assert.rejects(older, { name: 'AbortError', kind: 'superseded' });
   await started.promise;
   const newer = await source.loadFolder(
     fileListFromMap(
@@ -3378,7 +3371,7 @@ test('AnnDataFileSource preserves a working source when required embedding bytes
       source.loadFolder(
         fileListFromMap(corrupt, 'corrupt-embedding.zarr')
       ),
-      /embedding|chunk|byte length|payload|decodes to/i
+      { code: 'file-store-damaged' }
     );
     assert.equal(source.filename, 'working.zarr');
     assert.equal(source.getAdapter(), workingAdapter);
@@ -3422,7 +3415,7 @@ test('Zarr observation dtype metadata cannot be replaced by value inference', as
   setArray(entries, 'obs/score', metadata({ shape: [2], chunks: [2], dtype: 'not-a-zarr-dtype' }), {
     0: littleEndianBytes([1, 2], 'setFloat32', 4),
   }, { 'encoding-type': 'array', 'encoding-version': '0.2.0' });
-  await assert.rejects(openRoot(entries), /'not-a-zarr-dtype' is not a NumPy type/);
+  await assert.rejects(openRoot(entries), { code: 'zarr-dtype-not-numpy' });
 });
 
 test('Zarr and H5AD share one value-kind contract for dense X and booleans', async () => {
@@ -3439,7 +3432,7 @@ test('Zarr and H5AD share one value-kind contract for dense X and booleans', asy
     assert.equal(decodeAnnDataBoolean(stored, 'bad'), decoded);
   }
   for (const corrupt of [2, -1, 255, 0.5, '1', null, Number.NaN]) {
-    assert.throws(() => decodeAnnDataBoolean(corrupt, 'not a boolean'), /not a boolean/);
+    assert.throws(() => decodeAnnDataBoolean(corrupt, 'not a boolean'), { code: 'anndata-boolean-value' });
   }
 });
 

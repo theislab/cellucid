@@ -166,6 +166,19 @@ test('a compressed copy is named by the file it copies, read whole, never head-r
   assert.deepEqual(geoDatasets(files).singles.map(file => file.name), ['GSE1_cite.h5ad.gz', 'GSE1_rna.h5ad']);
 });
 
+test('a link to a file of a format only refused is refused by its name, before anything of it is read', async t => {
+  const { describeRemoteFile } = await import('../assets/js/data/sources/remote-file.js');
+  const asked = t.mock.method(globalThis, 'fetch', async () => { throw new Error('nothing is asked'); });
+  for (const name of ['pbmc.h5seurat', 'pbmc.h5seurat.gz']) {
+    const url = `https://example.org/${name}`;
+    await assert.rejects(
+      describeRemoteFile({ url, id: `url:${name}`, name, attribution: { title: name, url } }),
+      error => error.code === 'link-format-refused' && error.details.explained === true
+    );
+  }
+  assert.equal(asked.mock.callCount(), 0);
+});
+
 test('a linked compressed copy is downloaded once, decompressed as it arrives, and opened from what is kept; a second visit only asks its version', async t => {
   const { opfsOnDisk } = await import('./helpers/opfs-on-disk.mjs');
   const { describeRemoteFile } = await import('../assets/js/data/sources/remote-file.js');
@@ -359,6 +372,7 @@ test('a host that stopped answering this site is said to refuse this network for
   };
   // First contact: CORS cannot be ruled out.
   await assert.rejects(fetchOnce('https://first.test/a.h5ad', {}, { fetchImpl: refused, hosts: createHostBook({ channel: null }) }), error => {
+    assert.equal(error.code, 'network');
     assert.match(error.message, /no answer this page may read \(no connection, or an answer without CORS headers.*refusing requests from this network for now\)/);
     assert.equal(error.details.answeredBefore, false);
     return true;
@@ -450,7 +464,7 @@ test('a store folder whose host stops answering is asked for the folder, not twi
   assert.equal(ended.length, 40);
   // Another folder of the same host, which never delivered an object, fails as before; a provider's own request is never held.
   const other = httpStore('https://refusing.test/other.zarr/', { fetch: fetchImpl, hosts, concurrency: new LinkMeter({ ...REMOTE_POLICY, concurrency: 6, streams: 6 }, { clock: () => clock, after: jump }) });
-  await assert.rejects(other.get('zarr.json'), /stopped answering this site/);
+  await assert.rejects(other.get('zarr.json'), error => error.code === 'network' && error.details.hostFault.kind === 'silent');
   // A provider's own request is never held for the losses: only spaced at the host's pace.
   assert.equal(typeof await hosts.admit('https://refusing.test/api/record'), 'function');
 });
@@ -469,6 +483,7 @@ test('a provider whose host gives no readable answer is said not to answer this 
   const source = new LinkDataSource({ registry: new ProviderRegistry(DEFAULT_PROVIDERS) });
   // The record is asked again after the link's back-off: on virtual time, that wait takes no real time.
   await onVirtualTime(() => assert.rejects(source.connect('zenodo:7/atlas.h5ad'), error => {
+    assert.equal(error.code, 'link-host-silent');
     assert.equal(error.message, 'Zenodo (zenodo.org) is not answering this site: no answer arrived. Zenodo lets other ' +
       'websites read it, so this is a problem on Zenodo\'s side (an outage, or a block of this network for a while after ' +
       'many requests from it) or this computer\'s connection, not the link or Cellucid. Try again later.');
@@ -567,7 +582,7 @@ function countingReader(bytes, name, time = virtualTime()) {
   };
 }
 
-test('an .rds whose object is not an S4 object is refused from its first bytes, not after its whole download', async () => {
+test('an .rds whose object no reader shows is refused from its first bytes, not after its whole download', async () => {
   // GEO GSE131907's raw_UMI_matrix.rds.gz (a 604 MB data frame) is refused
   // from its first word, which says it is a list, not after its whole download.
   const { gzipSync } = await import('node:zlib');
@@ -578,8 +593,6 @@ test('an .rds whose object is not an S4 object is refused from its first bytes, 
   await assert.rejects(readRFile(file, { plan: rObjectPlan('raw_UMI_matrix.rds.gz') }), error => {
     assert.equal(error.name, 'RObjectRefusal');
     assert.equal(error.reason, 'not-single-cell');
-    assert.match(error.message, /^raw_UMI_matrix\.rds\.gz holds an R list with a class \(a data frame, for one\), not a Seurat object/);
-    assert.match(error.message, /told from its first bytes, nothing more of it was read/);
     return true;
   });
   const asked = file.requests.filter(request => !request.aborted).reduce((sum, request) => sum + request.length, 0);
@@ -588,11 +601,11 @@ test('an .rds whose object is not an S4 object is refused from its first bytes, 
   assert.ok(file.requests.length < 8, 'the stream stops with the refusal');
   // Uncompressed, read by ranges: the same refusal, before any payload.
   const plain = countingReader(rStream().header().dataFrame(1_000_000).bytes(), 'frame.rds');
-  await assert.rejects(readRFile(plain, { plan: rObjectPlan('frame.rds') }), /frame\.rds holds an R list with a class/);
+  await assert.rejects(readRFile(plain, { plan: rObjectPlan('frame.rds') }), { name: 'RObjectRefusal', reason: 'not-single-cell' });
   assert.ok(plain.requests.reduce((sum, request) => sum + request.length, 0) <= (1 << 20) + 16);
 });
 
-test('a save() file passes its objects that are not S4 objects over as they stream, keeping nothing of them, and names them', async () => {
+test('a save() file passes its objects no reader shows over as they stream, keeping nothing of them, and names them', async () => {
   const { readRFile } = await import('../assets/js/formats/rds/index.js');
   const { rObjectPlan } = await import('../assets/js/data/anndata/transcode/r-object.js');
   const writer = rStream();
@@ -604,13 +617,13 @@ test('a save() file passes its objects that are not S4 objects over as they stre
   const parsed = await readRFile(countingReader(bytes, 'objects.rda'), { plan: rObjectPlan('objects.rda') });
   const [counts, ids] = parsed.root.items;
   assert.equal(counts.value.kind, 'skipped');
-  assert.deepEqual({ ...counts.value.item }, { type: 'list', s4: false, classed: true });
+  assert.deepEqual({ ...counts.value.item }, { type: 'list', s4: false, classed: true, attributes: true });
   assert.ok(counts.value.bytes > 1_600_000, 'the bytes it spanned are counted');
   assert.equal(ids.value.kind, 'skipped');
   assert.equal(ids.value.item.type, 'integer');
   await assert.rejects(
     openDatasetStore({ source: { file: new File([bytes], 'objects.rda') } }, { decodedChunkCacheBytes: CACHE_BYTES, transcoding: { memory: true } }),
-    /objects\.rda holds counts \(an R list with a class \(a data frame, for one\)\), ids \(an R integer vector or matrix\), not a Seurat object/
+    { code: 'file-layout-refused' }
   );
 });
 
@@ -773,7 +786,7 @@ test('a write the storage reports whole and keeps in part is refused as the full
       return part.length;
     },
   };
-  assert.throws(() => writeWhole(short, new Uint8Array(10), 0), error => error.name === 'QuotaExceededError' && /kept 6 of 10 bytes/.test(error.message));
+  assert.throws(() => writeWhole(short, new Uint8Array(10), 0), { name: 'QuotaExceededError' });
   assert.throws(() => readWhole(short, new Uint8Array(10), 0), KeptBytesMissing);
 
   const { opfsOnDisk } = await import('./helpers/opfs-on-disk.mjs');
@@ -797,10 +810,6 @@ test('a write the storage reports whole and keeps in part is refused as the full
   };
   await assert.rejects(
     TRANSCODERS.rds.transcode({ file }, { byteReaderOf: source => createByteReader(blobByteSource(source)), environment }),
-    error => {
-      assert.equal(error.details?.reason, 'storage-full');
-      assert.match(error.message, /storage for this site is full after .* \(a private window gives a site little\)/);
-      return true;
-    }
+    error => error.code === 'storage-full' && error.details.reason === 'storage-full'
   );
 });

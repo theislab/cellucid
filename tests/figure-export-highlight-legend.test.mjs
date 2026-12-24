@@ -8,7 +8,9 @@
  * for that color. So the legend of every panel that draws highlighted cells
  * carries an entry for them — the highlight's color, the page's name and its
  * cell count — in the PNG and the SVG alike, and the layout sizes the legend
- * with it.
+ * with it. The cells a figure draws gray because they have no value are the
+ * same: no category and no place of the color bar has their color, so the
+ * legend has an entry for them.
  */
 
 import assert from 'node:assert/strict';
@@ -18,6 +20,7 @@ import {
   drawCanvasLegend,
   planLegend,
   renderSvgLegend,
+  resolveSharedGridLegend,
 } from '../assets/js/app/ui/modules/figure-export/components/legend-builder.js';
 import {
   computeFigureLayout,
@@ -26,13 +29,16 @@ import {
 } from '../assets/js/app/ui/modules/figure-export/utils/layout.js';
 import {
   HIGHLIGHT_CSS,
+  emphasizedLegendModel,
   figureHighlightLegend,
   highlightLegendEntry,
 } from '../assets/js/app/ui/modules/figure-export/utils/highlight-legend.js';
+import { drawnLegendModel, drawsMissing } from '../assets/js/app/ui/modules/figure-export/utils/drawn-legend.js';
+import { cellLayerColors } from '../assets/js/rendering/read-cell-layer.js';
 import { HIGHLIGHT_COLOR } from '../assets/js/rendering/shaders/high-perf-shaders.js';
 import { renderFigureToSvgBlob } from '../assets/js/app/ui/modules/figure-export/renderers/svg-renderer.js';
 import { assertFigureExportPayload } from '../assets/js/app/ui/modules/figure-export/figure-export-contract.js';
-import { estimateTextWidth } from '../assets/js/app/ui/modules/figure-export/utils/text-measure.js';
+import { estimateTextWidth } from '../assets/js/utils/text-measure.js';
 import './helpers/figure-export-worker-in-process.mjs';
 import { colorsOf, visibleOf } from './helpers/category-state.mjs';
 
@@ -44,6 +50,7 @@ function categoryLegend() {
   return {
     kind: 'category',
     categories: ['Alpha', 'Beta'],
+    order: [0, 1],
     colors: colorsOf([[1, 0, 0], [0, 1, 0]]),
     visible: visibleOf([true, true]),
     picker: [[1, 0, 0], [0, 1, 0]],
@@ -69,7 +76,8 @@ function recordingContext() {
     save() {}, restore() {}, strokeRect() {},
     fillRect(x, y, w, h) { record.filled.push({ x, y, w, h, fill: ctx.fillStyle }); },
     fillText(text, x, y) { record.texts.push({ text, x, y }); },
-    createLinearGradient() { return { addColorStop() {} }; },
+    getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+    setTransform() {},
   };
   return { ctx, record };
 }
@@ -110,13 +118,13 @@ test('every kind of legend lists the highlight in one more row, the same in PNG 
     }
   }
   // Beside a plot, the entries leave the highlight's row free.
-  const many = { ...categoryLegend(), categories: Array.from({ length: 40 }, (_, i) => `Type ${i}`), colors: new Uint8Array(120), visible: null };
+  const many = { ...categoryLegend(), categories: Array.from({ length: 40 }, (_, i) => `Type ${i}`), order: Array.from({ length: 40 }, (_, i) => i), colors: new Uint8Array(120), visible: null };
   const plan = planLegend({ model: many, fieldKey: 'cluster', fontPx: 12, measureText: estimateTextWidth, placement: 'beside', extentPx: 300, highlight: ENTRY });
   assert.ok(plan.height <= 300, `${plan.height} px beside a 300 px plot`);
 });
 
 /** One panel of an export payload: a flat 2-D view seen planar, or a 3-D one. */
-function makeView({ id, legendModel = null, transparency = [1, 1], dimension = 2 }) {
+function makeView({ id, legendModel = null, transparency = [1, 1], dimension = 2, highlightTint = 0 }) {
   return {
     cameraState: {
       navigationMode: dimension === 3 ? 'orbit' : 'planar',
@@ -128,7 +136,10 @@ function makeView({ id, legendModel = null, transparency = [1, 1], dimension = 2
       centroidFlags: { labels: false, points: false },
       vectorField: null,
       paga: null,
-      centroidLabelTexts: [],
+      edges: null,
+      smoke: null,
+      tissueImages: null,
+      centroidLabelTexts: [], centroidLabelCells: [],
       centroidPositions: null,
       colors: Uint8Array.from([255, 0, 0, 255, 0, 255, 0, 255]),
       pointCount: 2,
@@ -144,6 +155,7 @@ function makeView({ id, legendModel = null, transparency = [1, 1], dimension = 2
       bgColor: Float32Array.from([1, 1, 1]),
       cameraDistance: 3,
       pointSizeMax: 160,
+      pixelRatio: 1,
       cameraPosition: [0, 0, 3],
       far: 100,
       fogColor: Float32Array.from([1, 1, 1]),
@@ -159,13 +171,16 @@ function makeView({ id, legendModel = null, transparency = [1, 1], dimension = 2
       pointSize: 4,
       projectionMatrix: new Float32Array(IDENTITY),
       shaderQuality: 'full',
+      highlightTint,
       ink: null,
       sizeAttenuation: 1,
       viewMatrix: Float32Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -3, 1]),
       viewportHeight: 240,
       viewportWidth: 320,
+      coveredLeft: 0,
     },
     scientificState: {
+      embedding: { name: 'UMAP', components: ['UMAP 1', 'UMAP 2', 'UMAP 3'].slice(0, dimension) },
       datasetGeneration: 7,
       dimensionLevel: dimension,
       fieldKey: legendModel === null ? null : 'cluster',
@@ -173,11 +188,9 @@ function makeView({ id, legendModel = null, transparency = [1, 1], dimension = 2
       filters: [],
       geometryGeneration: 11,
       legendModel,
-      lodMembership: null,
       drawOrder: null,
-      lodSizeMultiplier: 1,
-      pointLayers: { readScale: 1, readEveryLevel: true },
-      normTransform: { center: [0, 0, 0], scale: 1 },
+      readScale: 1,
+      normTransform: { center: [0, 0, 0], scale: 1 }, micrometerLength: null,
     },
   };
 }
@@ -191,7 +204,7 @@ function payload(views, { highlighted = true, includeLegend = true, legendPositi
     meta: {
       views: views.map(view => ({
         fieldKey: view.scientificState.fieldKey, fieldKind: view.scientificState.fieldKind,
-        filters: [], id: view.id, label: view.label, name: view.name, vectorField: null, paga: null,
+        filters: [], id: view.id, label: view.label, name: view.name, vectorField: null, paga: null, edges: null, smoke: false, tissueImage: null,
       })),
     },
     options: {
@@ -213,6 +226,7 @@ function payload(views, { highlighted = true, includeLegend = true, legendPositi
       referenceGrid: null,
       selectionMutedOpacity: 0.15,
       showOrientation: false,
+      sizeOf: 'plot',
       strategy: 'full-vector',
       tickFontSizePx: 12,
       title: '',
@@ -223,8 +237,8 @@ function payload(views, { highlighted = true, includeLegend = true, legendPositi
     },
     // The second cell is on the page "Germ cells".
     selection: highlighted
-      ? { highlightArray: Uint8Array.from([0, 255]), pageName: 'Germ cells', totalCount: 1, visibleCount: 1 }
-      : { highlightArray: null, pageName: null, totalCount: 0, visibleCount: 0 },
+      ? { highlightArray: Uint8Array.from([0, 255]), pageName: 'Germ cells', totalCount: 1 }
+      : { highlightArray: null, pageName: null, totalCount: 0 },
     title: '',
     views,
     width: 400,
@@ -312,18 +326,137 @@ test('a grid lists the highlight in the legend of each panel that draws it, and 
   assert.ok(withEntry.sharedLegendRect.width >= 16 + 16 + estimateTextWidth(ENTRY.label, 12));
   assert.throws(
     () => computeGridFigureLayout({ columns: views.length <= 3 ? views.length : Math.ceil(Math.sqrt(views.length)),  width: 900, height: 500, views, plotAspects: [1.6, 1.6], panelAxes: [null, null], fontSize: 12, legendHighlight: { entry: ENTRY, panels: [true] } }),
-    /whether each panel draws highlighted cells/
+    { code: 'figure-grid-highlighted' }
   );
+});
+
+test('an SVG draws its cells in the pane\'s tint toward the figure\'s paper; an emphasized figure mutes the other cells instead', async () => {
+  /** The fills of the SVG's circles: the red cell's, the green (highlighted) cell's, then its highlight's. */
+  const fills = async ({ highlightTint, paper = null, emphasizeSelection = false }) => {
+    const exact = payload([makeView({ id: 'live', highlightTint })]);
+    if (paper !== null) Object.assign(exact.options, { background: 'custom', backgroundColor: paper });
+    exact.options.emphasizeSelection = emphasizeSelection;
+    assertFigureExportPayload(exact);
+    const svg = await (await renderFigureToSvgBlob({ payload: exact })).text();
+    return [...svg.matchAll(/<circle [^>]*fill="(rgb\([^"]+\))"/g)].map(match => match[1]).slice(0, 2);
+  };
+  assert.deepEqual(await fills({ highlightTint: 0 }), ['rgb(255,0,0)', 'rgb(0,255,0)']);
+  // Three quarters of the way to the viewer's white, each channel rounded as a byte is.
+  assert.deepEqual(await fills({ highlightTint: 0.75 }), ['rgb(255,191,191)', 'rgb(191,255,191)']);
+  // Toward the figure's own paper.
+  assert.deepEqual(await fills({ highlightTint: 0.75, paper: '#000000' }), ['rgb(64,0,0)', 'rgb(0,64,0)']);
+  assert.deepEqual(await fills({ highlightTint: 0.75, emphasizeSelection: true }), ['rgb(160,160,160)', 'rgb(0,255,0)']);
+  const exact = payload([makeView({ id: 'live', highlightTint: 1.5 })]);
+  assert.throws(() => assertFigureExportPayload(exact), { code: 'figure-highlight-tint' });
+});
+
+test('a figure that emphasizes its highlight lists the gray of every other cell, and the colors only where they are seen', () => {
+  // Alpha, Beta and Gamma colored; the highlight on one Alpha cell and one Beta cell, the Beta one filtered out.
+  const model = {
+    kind: 'category',
+    categories: ['Alpha', 'Beta', 'Gamma'],
+    order: [0, 1, 2],
+    colors: colorsOf([[1, 0, 0], [0, 1, 0], [0, 0, 1]]),
+    visible: visibleOf([true, true, true]),
+    picker: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+    counts: { available: [2, 1, 1] },
+  };
+  const cells = {
+    colors: Uint8Array.from([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 0, 0, 255]),
+    transparency: Float32Array.of(1, 0, 1, 1),
+    highlightArray: Uint8Array.of(255, 255, 0, 0),
+  };
+  /** The legend's entries, as the SVG and the PNG write them. */
+  const written = (legendModel, placement) => {
+    const plan = planLegend({ model: legendModel, fieldKey: 'cell_type', fontPx: 14, measureText: estimateTextWidth, placement, extentPx: 400, highlight: ENTRY });
+    const legendRect = { x: 0, y: 0, width: plan.width, height: plan.height };
+    const svg = svgEntries(renderSvgLegend({ legendRect, legendPlan: plan, model: legendModel }).svg).map(({ label, fill }) => [label, fill]);
+    const { ctx, record } = recordingContext();
+    drawCanvasLegend({ ctx, legendRect, legendPlan: plan, model: legendModel });
+    return { svg, png: record.texts.map(text => text.text).filter(text => text !== 'cell_type') };
+  };
+  // A point look draws every highlighted cell under the highlight's disc: no category's color is seen.
+  const points = emphasizedLegendModel(model, { ...cells, highlightedColorsShown: false });
+  // The density ink's haze keeps the colors of the highlighted cells drawn (Alpha's), never a color drawn nowhere.
+  const ink = emphasizedLegendModel(model, { ...cells, highlightedColorsShown: true });
+  for (const placement of ['beside', 'below']) {
+    const muted = ['Other cells', 'rgb(160,160,160)'];
+    const highlight = [ENTRY.label, HIGHLIGHT_CSS];
+    assert.deepEqual(written(points, placement).svg, [muted, highlight], placement);
+    assert.deepEqual(written(points, placement).png, ['Other cells', ENTRY.label], `${placement}: the PNG's legend`);
+    assert.deepEqual(written(ink, placement).svg, [['Alpha', 'rgb(255,0,0)'], muted, highlight], `${placement}, ink`);
+    assert.deepEqual(written(ink, placement).png, ['Alpha', 'Other cells', ENTRY.label], `${placement}, ink: the PNG's legend`);
+  }
+  // Unticked with the filter off, a highlighted cell is seen in gray, and so is its type listed.
+  const gray = { ...cells, colors: Uint8Array.from([128, 128, 128, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 0, 0, 255]) };
+  const off = emphasizedLegendModel({ ...model, visible: visibleOf([false, true, true]), filterOn: false }, { ...gray, highlightedColorsShown: true });
+  assert.deepEqual(written(off, 'beside').svg.slice(0, 2), [['Alpha', 'rgb(128, 128, 128)'], ['Other cells', 'rgb(160,160,160)']]);
+  // A color bar is kept where its colors are seen, and gives way to the gray where they are not.
+  assert.deepEqual(emphasizedLegendModel(colorBar(), { ...cells, highlightedColorsShown: true }), colorBar());
+  assert.deepEqual(emphasizedLegendModel(colorBar(), { ...cells, highlightedColorsShown: false }).categories, ['Other cells']);
+  assert.equal(emphasizedLegendModel(null, { ...cells, highlightedColorsShown: false }), null);
+  // Every drawn cell highlighted: no other cell, no gray entry; nothing else seen, no legend but the highlight's.
+  const all = { ...cells, highlightArray: Uint8Array.of(255, 255, 255, 255) };
+  assert.deepEqual(emphasizedLegendModel(model, { ...all, highlightedColorsShown: true }).categories, ['Alpha', 'Beta', 'Gamma']);
+  assert.equal(emphasizedLegendModel(model, { ...all, highlightedColorsShown: false }), null);
+});
+
+test('a figure that draws a cell without a value lists "Missing" in its gray, for a category and a number alike', () => {
+  // Four cells: the second and the fourth have no value.
+  const category = { kind: 'category', codes: Uint8Array.of(0, 255, 1, 255) };
+  const number = { kind: 'continuous', values: Float32Array.of(1, NaN, 2, NaN) };
+  const sparse = { kind: 'continuous', values: { length: 4, indices: Uint32Array.of(0, 1, 2, 3), values: Float32Array.of(1, NaN, 2, NaN), readRows: 4 } };
+  const layered = layers => Uint8Array.from(layers.flatMap(layer => [9, 9, 9, layer]));
+  const cells = { colors: layered([255, 254, 255, 254]), transparency: Uint8Array.of(1, 1, 1, 1), emphasized: null, highlightedColorsShown: true };
+  for (const field of [category, number, sparse]) {
+    assert.equal(drawsMissing(field, cells), true);
+    assert.equal(drawsMissing(field, { ...cells, transparency: Uint8Array.of(1, 0, 1, 0) }), false, 'filtered away');
+    assert.equal(drawsMissing(field, { ...cells, colors: layered([255, 253, 255, 253]) }), false, 'not read yet, which the note says');
+    // Of an emphasized figure, a cell under its highlight where that look shows its color; no other keeps its own.
+    assert.equal(drawsMissing(field, { ...cells, emphasized: Uint8Array.of(0, 255, 0, 0) }), true);
+    assert.equal(drawsMissing(field, { ...cells, emphasized: Uint8Array.of(255, 0, 0, 0) }), false);
+    assert.equal(drawsMissing(field, { ...cells, emphasized: Uint8Array.of(0, 255, 0, 0), highlightedColorsShown: false }), false);
+  }
+  assert.equal(drawsMissing({ kind: 'continuous', values: Float32Array.of(1, 0, 2, 0) }, cells), false, 'a gray 0 is a value');
+
+  const white = [1, 1, 1];
+  for (const [model, listed] of [[categoryLegend(), ['Alpha', 'Beta']], [colorBar(), []]]) {
+    assert.deepEqual(drawnLegendModel(model, cells, { missing: false, ground: white }), model);
+    const drawn = drawnLegendModel(model, cells, { missing: true, ground: white });
+    for (const placement of ['beside', 'below']) {
+      const options = { fieldKey: 'cluster', fontPx: 14, measureText: estimateTextWidth, placement, extentPx: 400, highlight: ENTRY };
+      const plan = planLegend({ model: drawn, ...options });
+      assert.ok(plan.height > planLegend({ model, ...options }).height, 'the box holds the row');
+      const legendRect = { x: 0, y: 0, width: plan.width, height: plan.height };
+      const entries = svgEntries(renderSvgLegend({ legendRect, legendPlan: plan, model: drawn }).svg);
+      assert.deepEqual(entries.map(entry => entry.label), [...listed, 'Missing', ENTRY.label]);
+      const row = entries.at(-2);
+      assert.equal(row.fill, 'rgb(226, 226, 226)');
+      const { ctx, record } = recordingContext();
+      drawCanvasLegend({ ctx, legendRect, legendPlan: plan, model: drawn });
+      const swatch = record.filled.find(rect => rect.fill === row.fill);
+      const text = record.texts.find(each => each.text === 'Missing');
+      assert.deepEqual([swatch.x, swatch.y, text.x, text.y], [row.x, row.y, row.textX, row.textY], 'the PNG\'s where the SVG\'s is');
+      assert.throws(() => renderSvgLegend({ legendRect, legendPlan: planLegend({ model, ...options }), model: drawn }), { code: 'legend-missing' });
+    }
+    // One legend for two panels though one of them draws no such cell.
+    for (const pair of [[model, drawn], [drawn, model]]) {
+      const shared = resolveSharedGridLegend(pair.map(legendModel => ({ scientificState: { fieldKey: 'cluster', legendModel } })));
+      assert.deepEqual(shared.model.missing, drawn.missing);
+    }
+  }
+  // The gray is made from the paper, as the cells' is.
+  assert.equal(drawnLegendModel(colorBar(), cells, { missing: true, ground: [0, 0, 0] }).missing.color, `rgb(${cellLayerColors([0, 0, 0]).zero.join(', ')})`);
 });
 
 test('the payload names the highlight page whose cells it draws', () => {
   const view = makeView({ id: 'live' });
   const exact = payload([view]);
   assertFigureExportPayload(exact);
-  assert.throws(() => assertFigureExportPayload({ ...exact, selection: { ...exact.selection, pageName: null } }), /pageName/);
+  assert.throws(() => assertFigureExportPayload({ ...exact, selection: { ...exact.selection, pageName: null } }), { code: 'figure-highlight-page' });
   const none = payload([view], { highlighted: false });
   assertFigureExportPayload(none);
-  assert.throws(() => assertFigureExportPayload({ ...none, selection: { ...none.selection, pageName: 'Page 1' } }), /pageName/);
+  assert.throws(() => assertFigureExportPayload({ ...none, selection: { ...none.selection, pageName: 'Page 1' } }), { code: 'figure-highlight-page-absent' });
   // The single-view layout of the preview takes the same entry.
   const layout = computeSingleViewLayout({ width: 400, height: 300, plotAspect: 4 / 3, legendHighlight: ENTRY, measureText: estimateTextWidth });
   assert.equal(layout.legendPlan.highlight.label, ENTRY.label);

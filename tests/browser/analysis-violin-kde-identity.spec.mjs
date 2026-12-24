@@ -101,7 +101,14 @@ test('violin densities are the upstream per-value kernel sums, bit for bit', asy
         }
         if (!Object.is(scale * sum, v)) mismatches++;
       }
-      return { name: trace[0].trace.name, points: box.density.length, mismatches, zeroTerms };
+      let lowest = Infinity;
+      let highest = -Infinity;
+      for (const value of values) {
+        if (value < lowest) lowest = value;
+        if (value > highest) highest = value;
+      }
+      const reach = [box.density[0].t, box.density[box.density.length - 1].t];
+      return { name: trace[0].trace.name, points: box.density.length, mismatches, zeroTerms, reach, values: [lowest, highest], step: box.density[1].t - box.density[0].t };
     });
     return { traces, readBack };
   });
@@ -119,7 +126,12 @@ test('violin densities are the upstream per-value kernel sums, bit for bit', asy
   for (const trace of report) {
     expect(trace.points, `${trace.name} draws a density`).toBeGreaterThan(10);
     expect(trace.mismatches, `${trace.name} densities differ from upstream`).toBe(0);
+    // A violin spans its values, no further (as scanpy's, `cut=0`): values never below zero draw none below zero.
+    expect(trace.reach[0], `${trace.name} starts at its smallest value`).toBe(trace.values[0]);
+    expect(trace.reach[1], `${trace.name} ends at its largest value`).toBeLessThanOrEqual(trace.values[1] + trace.step / 2);
+    expect(trace.reach[1], `${trace.name} reaches its largest value`).toBeGreaterThan(trace.values[1] - trace.step / 2);
   }
+  expect(report[0].values[0], 'the quantized fixture is never negative').toBe(0);
   expect(
     report[1].zeroTerms,
     'the continuous fixture must exercise the exact-zero window',

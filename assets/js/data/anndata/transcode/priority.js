@@ -157,14 +157,15 @@ export async function rowsInOrder(part, { rows, width, layout }, order, readRegi
  * `levels`; any other layer in its own layout (a matrix by cell with its
  * rows in order, a matrix by feature renumbered, a dense one with its rows
  * in order). `rows` null keeps the cells as the source holds them.
+ * `context.passed` is told how many entries more each pass has gone over.
  */
 export async function matrixInOrder(matrix, rows, context, { expression, levels = null }) {
-  const { space, readRegion, signal = null } = context;
+  const { readRegion } = context;
   if (rows === null) {
     // Cells as the source holds them (an uncompressed R file, read in place):
     // a cell-major X still by feature, unless its arrays are the file's own.
     const inPlace = [matrix.indptr, matrix.indices, matrix.data].some(part => part?.region?.store === 'file');
-    return expression && matrix.format === 'csr' && !inPlace ? byFeature(matrix, { space, readRegion, signal }) : matrix;
+    return expression && matrix.format === 'csr' && !inPlace ? byFeature(matrix, context) : matrix;
   }
   if (matrix.format === 'dense') {
     const [nRows, width] = matrix.shape;
@@ -172,9 +173,9 @@ export async function matrixInOrder(matrix, rows, context, { expression, levels 
     return { ...matrix, data };
   }
   if (expression || matrix.format === 'csc') {
-    return byFeature(matrix, { space, readRegion, signal }, { rows: rows.position, levels: expression ? levels : null });
+    return byFeature(matrix, context, { rows: rows.position, levels: expression ? levels : null });
   }
-  return majorInOrder(matrix, { space, readRegion, signal }, { order: rows.order, position: rows.position });
+  return majorInOrder(matrix, context, { order: rows.order, position: rows.position });
 }
 
 /** A cells × cells graph with both axes in priority order (as it is when `priority` is null). */

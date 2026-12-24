@@ -1,5 +1,5 @@
 /**
- * What the community-annotation Worker (`_worker-code.js`) and the Cellucid
+ * What the community-annotation Worker (`annotation-worker/worker.js`) and the Cellucid
  * page agree on, in the one module both can import: the Worker's identity,
  * contract version and route inventory (its root `/` document), the headers
  * of its mutation protocol and the response headers a page may read, and the

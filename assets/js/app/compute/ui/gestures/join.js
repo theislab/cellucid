@@ -17,7 +17,7 @@ import { majorityCode } from './cut.js';
 import { NEXT, joinDone, joinMissed, noLabeling } from './words.js';
 
 /** How near an end of the line a cell is read as that end's, in CSS pixels. */
-const JOIN_END_PX = 16;
+export const JOIN_END_PX = 16;
 
 /**
  * The categories a join's ends are in, from the cells near each end.

@@ -1,7 +1,7 @@
 /**
  * @fileoverview The files and folders opened from this computer, kept as the
- * browser's handles, so that a reload, or a session saved on one, reopens it
- * with one click instead of the file dialog.
+ * browser's handles, so that a later visit, or a session saved on one,
+ * reopens it without the file dialog.
  *
  * - **Kept**: where the browser hands the page a handle — Chromium-based
  *   browsers, in a page that is not inside a frame: a file or folder chosen
@@ -32,9 +32,6 @@
  *   given), and once it wrote, the folder's handle is kept again with what
  *   the folder holds now (`keepWrittenFolder`), so a reopen does not find it
  *   changed.
- * - **This tab's**: which local dataset this tab shows is in its
- *   sessionStorage, so its reload knows what to offer (`rememberTabDataset`,
- *   `tabLocalDataset`); never in the address.
  * - Elsewhere (Firefox, Safari, a page in a frame) no handle is given:
  *   nothing is kept, offered or said. Every storage failure only means no
  *   handle is kept.
@@ -42,12 +39,13 @@
  * @module app/library/local-file-handles
  */
 
-import { DataSourceErrorCode, explainedFailure } from '../../data/data-source.js';
+import { explainedFailure } from '../../data/data-source.js';
 import { readFolderHandle } from '../../data/local-folder.js';
+import { writeMade } from '../../data/kept/room.js';
 import { indexedDbKeyValueStore } from '../../utils/indexed-db-store.js';
+import { askOnPress } from '../../utils/storage-wait.js';
 import { awaitPerson } from '../../utils/person-wait.js';
 import { isCancellation } from '../../utils/abort.js';
-import { webStorage } from '../../utils/web-storage.js';
 import { sha256Hex } from '../../utils/sha256.js';
 import { lowerFirst } from '../../utils/text-case.js';
 import { createListenerSet } from '../../utils/listener-set.js';
@@ -56,8 +54,6 @@ const DB_NAME = 'cellucid-local-files';
 const STORE_NAME = 'handles';
 /** The layout of a kept handle's record. */
 const RECORD_VERSION = 1;
-/** This tab's local dataset, in its sessionStorage. */
-const TAB_KEY = 'cellucid:tab-local-dataset';
 
 /**
  * @typedef {{version: number, kind: 'file'|'folder', name: string, handle: FileSystemHandle,
@@ -79,12 +75,8 @@ export function localHandlesAvailable(view = globalThis) {
     && view.indexedDB != null;
 }
 
-/** The page's handle store, opened once (null without IndexedDB). */
-let pageStore;
-function defaultStore() {
-  if (pageStore === undefined) pageStore = indexedDbKeyValueStore(DB_NAME, STORE_NAME);
-  return pageStore;
-}
+/** The page's handle store (null without IndexedDB). */
+const defaultStore = () => indexedDbKeyValueStore(DB_NAME, STORE_NAME);
 
 /** Whoever lists the handles hears when one is kept or forgotten (`onLocalFilesChange`). */
 const listeners = createListenerSet('the files of this computer kept');
@@ -104,7 +96,8 @@ function announce() {
   listeners.notify();
 }
 
-function pathOf(file) {
+/** What a picked file is called: its path below the folder picked, or its name. @param {File} file */
+export function pathOf(file) {
   return typeof file?.webkitRelativePath === 'string' && file.webkitRelativePath !== ''
     ? file.webkitRelativePath
     : String(file?.name ?? '');
@@ -160,14 +153,15 @@ export async function keepLocalFile(datasetId, { handle, files, kind }, store = 
       || (kind === 'file' && files.length !== 1)) {
       return false;
     }
-    await store.put(datasetId, {
+    const record = {
       version: RECORD_VERSION,
       kind,
       name: resolved.name,
       handle: resolved,
       held: await heldBy(kind, files),
       openedAt: Date.now(),
-    });
+    };
+    await writeMade(() => store.put(datasetId, record));
   } catch {
     return false;
   }
@@ -176,7 +170,9 @@ export async function keepLocalFile(datasetId, { handle, files, kind }, store = 
 }
 
 /**
- * The handle kept for the dataset `datasetId`, or null; never throws.
+ * The handle kept for the dataset `datasetId`, or null; never throws. It
+ * comes once the browser's storage answers, however late: whatever a person
+ * waits for asks `keptLocalFileInTime`.
  *
  * @param {string} datasetId
  * @param {import('../../utils/indexed-db-store.js').KeyValueStore|null} [store]
@@ -190,6 +186,22 @@ export async function keptLocalFile(datasetId, store = defaultStore()) {
   } catch {
     return null;
   }
+}
+
+/**
+ * `keptLocalFile` for what a person waits for: where the browser's storage
+ * gives no answer in time (`utils/storage-wait.js`) it fails saying so,
+ * which is not that none is kept.
+ *
+ * @param {string} datasetId
+ * @param {import('../../utils/indexed-db-store.js').KeyValueStore|null} [store]
+ * @returns {Promise<KeptLocalFile|null>}
+ */
+export async function keptLocalFileInTime(datasetId, store = defaultStore()) {
+  const record = await askOnPress(() => keptLocalFile(datasetId, store), undefined);
+  if (record !== undefined) return record;
+  throw explainedFailure('This browser\'s storage gives no answer yet, so what was opened from this computer cannot be opened again from it now. '
+    + 'Try again in a moment, or choose it with Open….', 'handle-unread', 'local-user', { reopen: 'unread' });
 }
 
 /**
@@ -276,12 +288,12 @@ function reopenFailureOf(cause) {
 function reopenFailure(reason, record, cause = null) {
   const choose = `Choose it with Open… › ${record.kind === 'folder' ? 'Folder…' : 'File…'}`;
   const said = {
-    refused: [`Reading "${record.name}" was not allowed. ${choose} to open it.`, DataSourceErrorCode.PERMISSION_DENIED],
-    gone: [`"${record.name}" is no longer where it was opened from (moved, renamed or deleted). ${choose} where it is now.`, DataSourceErrorCode.FILE_NOT_FOUND],
-    changed: [`"${record.name}" changed since it was opened here. ${choose} to open it as it is now.`, DataSourceErrorCode.VALIDATION_ERROR],
+    refused: [`Reading "${record.name}" was not allowed. ${choose} to open it.`, 'handle-refused'],
+    gone: [`"${record.name}" is no longer where it was opened from (moved, renamed or deleted). ${choose} where it is now.`, 'handle-gone'],
+    changed: [`"${record.name}" changed since it was opened here. ${choose} to open it as it is now.`, 'handle-changed'],
     unreadable: [`"${record.name}" could not be read just now: it may be in use by another program, or not on this computer ` +
       `yet (a file in a cloud folder before it downloads). Try again in a moment, or ${lowerFirst(choose)} to open it.`,
-    DataSourceErrorCode.PERMISSION_DENIED],
+    'handle-unreadable'],
   }[reason];
   const error = explainedFailure(said[0], said[1], 'local-user', { reopen: reason });
   if (cause !== null) error.cause = cause;
@@ -386,44 +398,4 @@ export async function forgetLocalFiles(keys, store = defaultStore()) {
   }
   if (forgotten > 0) announce();
   return forgotten;
-}
-
-function tabStorage() {
-  return webStorage('sessionStorage');
-}
-
-/**
- * Note which dataset this tab shows, when it is one opened from this
- * computer (its id), so a reload of the tab can offer it back; any other
- * clears the note. Never throws.
- *
- * @param {{sourceType: string|null, datasetId: string|null}} shown
- * @param {Storage|null} [storage]
- */
-export function rememberTabDataset({ sourceType, datasetId }, storage = tabStorage()) {
-  try {
-    if (sourceType === 'local-user' && typeof datasetId === 'string' && datasetId !== '') {
-      storage?.setItem(TAB_KEY, datasetId);
-    } else {
-      storage?.removeItem(TAB_KEY);
-    }
-  } catch {
-    // No note: a reload offers nothing.
-  }
-}
-
-/**
- * The id of the dataset opened from this computer that this tab showed
- * last, before it was reloaded; null when it showed another. Never throws.
- *
- * @param {Storage|null} [storage]
- * @returns {string|null}
- */
-export function tabLocalDataset(storage = tabStorage()) {
-  try {
-    const value = storage?.getItem(TAB_KEY) ?? null;
-    return typeof value === 'string' && value !== '' ? value : null;
-  } catch {
-    return null;
-  }
 }

@@ -31,13 +31,12 @@ import { SHAPED_INPUTS, SINGLE_CELL_COLUMN, SINGLE_CELL_STATISTICS, resultDataOf
 import { INSTRUCTION_SURFACES, instructionsFor } from '../assets/js/app/agent/instructions.js';
 import * as geneSets from '../assets/js/app/analysis/shared/gene-sets.js';
 import { PlotRegistry } from '../assets/js/app/analysis/shared/plot-registry-utils.js';
-import { isSentenceCase } from '../assets/js/app/analysis/options/option-schema.js';
+import { categoriesOfValue, isSentenceCase } from '../assets/js/app/analysis/options/option-schema.js';
 import { runChain } from '../assets/js/app/compute/chain.js';
 import { recipeRows } from '../assets/js/app/compute/describe.js';
 import { memoryAllowanceBytes, setWorkingSet } from '../assets/js/data/memory-budget.js';
 import {
-  GESTURE_NEEDS, INPUT_KINDS, INPUT_PARTS, KERNEL_PARTS, MAKES_PARTS, METHOD_GESTURES, METHOD_PARTS, NAME_FORMS, SHARED_OPTIONS, SWEEP_PARTS, citesOf, defineMethod,
-  gestureOptions, inputOfRole, inputsAt, isSharedOption, keysAt, makerParams,
+  GESTURE_NEEDS, INPUT_KINDS, INPUT_PARTS, KERNEL_PARTS, MAKES_PARTS, METHOD_GESTURES, METHOD_PARTS, NAME_FORMS, SHARED_OPTIONS, SWEEP_PARTS, citesOf, gestureOptions, giveKernel, inputOfRole, inputsAt, isSharedOption, keysAt, makerParams,
   outputsOf, parameterGrid, referenceCall, referenceLanguage, referenceName, referenceOf, requireEveryInputKind, resolvedParams, rungParams, shownRung,
   stepTitle, supersetOf, sweepValues,
 } from '../assets/js/app/compute/methods/define-method.js';
@@ -55,7 +54,8 @@ import { INPUT_FORMATS } from '../assets/js/data/input-formats.js';
 import { openHistoryFile } from '../assets/js/app/session/history-file.js';
 import { forgetKernelRuns } from '../assets/js/app/worker-pool/kernel-run.js';
 import { STREAM_SLOTS } from '../assets/js/numerics/engine/inline.js';
-import { AUTOMATIC_FLAVOR, CUTOFF_OPTIONS, HVG_FLAVORS, HVG_FLAVOR_IDS, orderOf, statisticsWritten } from '../assets/js/numerics/programs/hvg-flavors.js';
+import { callsKernels } from '../assets/js/numerics/program.js';
+import { AUTOMATIC_FLAVOR, CUTOFF_OPTIONS, HVG_FLAVORS, HVG_FLAVOR_IDS, flavorRow, orderOf, statisticsWritten } from '../assets/js/numerics/programs/hvg-flavors.js';
 import { KEPT_CODE_FINGERPRINTS } from '../assets/js/data/anndata/transcode/kept-code-fingerprints.js';
 import { loadPrograms } from '../assets/js/numerics/programs/index.js';
 import { exampleLatent } from '../assets/js/numerics/programs/neighbor-exact.js';
@@ -63,13 +63,15 @@ import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
 import { formatBytes } from '../assets/js/utils/format-units.js';
 import { holdMachine } from '../assets/js/utils/machine.js';
-import { computeReferencePath, embeddingsRead, recipeAt, referenceRead, referenceTarget, renderComputeReference } from '../scripts/generate-compute-reference.mjs';
+import { categoriesRead, computeReferencePath, embeddingsRead, latentsRead, namesRead, recipeAt, referenceRead, referenceTarget, renderComputeReference, valuesRead } from '../scripts/generate-compute-reference.mjs';
 import { sortedKeys } from '../scripts/generate-action-catalog.mjs';
 import { ROUND_TRIP_CASES_PATH, roundTripCasesJson } from '../scripts/generate-round-trip-cases.mjs';
-import { codeDigest, computeKind, computeMethods, kernelModule, keptCodeClosure, keptKinds, sourceClosure } from '../scripts/kept-code-fingerprints.mjs';
+import { codeDigest, computeKind, kernelModule, keptCodeClosure, keptKindsOf, sourceClosure } from '../scripts/kept-code-fingerprints.mjs';
 import { pythonDocsRoot, skipAbsentSibling } from '../scripts/shared-files.mjs';
+import { defineExample } from './helpers/define-example.mjs';
 import { priceChain } from './helpers/chain-price.mjs';
-import { EXAMPLE_LAYOUT_SPEC, EXAMPLE_REFERENCE_SPEC, EXAMPLE_SPEC } from './helpers/compute-example-method.mjs';
+import { withEvenMajors } from './helpers/matrix-pass.mjs';
+import { EXAMPLE_BATCH_GRAPH_SPEC, EXAMPLE_CORRECTION_SPEC, EXAMPLE_LAYOUT_SPEC, EXAMPLE_NETWORK_SPEC, EXAMPLE_PAIR_SPEC, EXAMPLE_REFERENCE_SPEC, EXAMPLE_SPEC, EXAMPLE_TISSUE_SPEC, EXAMPLE_VALUES_SPEC } from './helpers/compute-example-method.mjs';
 
 /** The orders a ranked gene list is sorted in, by each of its statistics (`diagnostics.js` `rankedGenes`). */
 const RANK_ORDERS = Object.freeze(['descending', 'ascending']);
@@ -89,7 +91,8 @@ function otherValue(entry) {
   switch (entry.kind) {
     case 'number': {
       if (entry.values !== undefined) return entry.values.find(value => value !== entry.default);
-      if (entry.default === null) return entry.min ?? 1;
+      // One that may be nothing: its least, or more where its least is fewer cells or genes than any run takes.
+      if (entry.default === null) return Math.min(entry.max ?? Infinity, Math.max(entry.min ?? 1, entry.integer === true ? 15 : 1));
       // A value its bounds and its own check take: one more or one less, else halfway to a bound or to 0.
       const within = value => (entry.min === undefined || value >= entry.min) && (entry.max === undefined || value <= entry.max)
         && (entry.above === undefined || value > entry.above) && (entry.integer !== true || Number.isSafeInteger(value))
@@ -98,7 +101,8 @@ function otherValue(entry) {
       return candidates.find(value => value !== entry.default && within(value)) ?? entry.default + 1;
     }
     case 'boolean': return !entry.default;
-    case 'text': return 'mine';
+    // Two features of the stated shape's matrix: what a method that reads names finds there.
+    case 'text': return 'GENE1, GENE2';
     case 'select':
     case 'segmented': return entry.choices.find(choice => choice.value !== entry.default).value;
     case 'flags': return entry.default.length === entry.choices.length ? [] : entry.choices.map(choice => choice.value);
@@ -114,6 +118,9 @@ function otherValue(entry) {
     case 'result': return 'obs/other_result';
     case 'cell': return { field: 'clusters', category: 'Ductal', cell: null };
     case 'categories': return { field: 'clusters', categories: ['Alpha', 'Beta'] };
+    case 'order': return { field: 'sample', categories: ['s2'] };
+    case 'variable': return { type: 'gene_expression', key: 'GENE3' };
+    case 'comparison': return { field: 'clusters', reference: 'Alpha', test: 'Beta' };
     case 'pseudotime': return 'dpt_pseudotime';
     case 'gene-sets': return entry.single === true ? { name: 'other', genes: ['OTHER1', 'OTHER2'] } : [{ name: 'other', genes: ['OTHER1'] }];
     case 'numbers': return entry.preset?.value ?? [entry.min ?? (entry.above ?? 0) + 1];
@@ -142,29 +149,45 @@ const CELL_ENTRIES = 200;
  * method is handed it by its embedding inputs' roles, `shapeFor`; its rows
  * not read: no sizes) and a graph of 40 entries a cell, with its distances beside it; a matrix of `GENES` genes stored by genes, every
  * one selected, normalised to 10,000 by totals summed from it, of counts
- * unless `holdsCounts` is false.
+ * unless `holdsCounts` is false, on the genes of X (`varAxis` 'raw': of
+ * raw's).
  */
-const shapeAt = (cells, width, holdsCounts = true, dims = 2) => ({
+const shapeAt = (cells, width, holdsCounts = true, dims = 2, varAxis = 'var') => ({
   cells, width, embedding: { key: dims === 2 ? 'X_umap' : 'X_umap_3d', dims }, entriesMost: cells * 40, distances: true,
-  expression: { genes: GENES, selected: GENES, entries: cells * CELL_ENTRIES, orientation: 'genes', holdsCounts, varAxis: 'var' },
+  expression: { genes: GENES, selected: GENES, entries: cells * CELL_ENTRIES, orientation: 'genes', holdsCounts, varAxis },
   genesSelected: GENES, target_sum: 10_000, totals: { source: 'summed' },
 });
 
 /**
  * The data a method is resolved for here: latent spaces under the size the exact search runs at and over it, each
  * with a matrix of counts and one of values that are not counts (what an Automatic choice resolves by), and an
- * embedding of 2 dimensions and one of 3 (what a recipe of a method that reads one resolves by).
+ * embedding of 2 dimensions and one of 3 (what a recipe of a method that reads one resolves by); counts of proteins,
+ * normalized as their centered log ratio; and counts that are raw's (what an element on the genes of X alone is
+ * written by).
  */
-const SHAPES = [800, 40_000].flatMap(cells => [true, false].flatMap(holdsCounts => [2, 3].map(dims => shapeAt(cells, 20, holdsCounts, dims))));
+const SHAPES = [
+  ...[800, 40_000].flatMap(cells => [true, false].flatMap(holdsCounts => [2, 3].map(dims => shapeAt(cells, 20, holdsCounts, dims)))),
+  { ...shapeAt(800, 20), totals: { source: 'clr' } },
+  shapeAt(800, 20, true, 2, 'raw'),
+];
 
 /**
  * Whether a labeling input of a method always reads a field: one that makes
  * clusters when the dataset has none (PAGA's groups), one a person must name
  * (`required`), and one whose Automatic falls back to the first categorical
- * field (`automatic: 'cluster'`).
+ * field (`automatic: 'cluster'`, `'identity'`).
  */
 const readsLabeling = (method, input) => input.kind === 'labeling'
-  && (input.makes !== null || method.options.entry(input.option).required === true || method.options.entry(input.option).automatic === 'cluster');
+  && (input.makes !== null || method.options.entry(input.option).required === true || ['cluster', 'identity'].includes(method.options.entry(input.option).automatic));
+
+/** What the library's list counts of a file of each kind a method reads. */
+const LIBRARY_COUNTS = Object.freeze({
+  network: Object.freeze({ sources: 1_185, edges: 42_990, genes: 6_675 }),
+  'ligand-receptor': Object.freeze({ pairs: 4_620, genes: 1_876, members: 10_379 }),
+  'celltypist-model': Object.freeze({ types: 98, genes: 6_639, cells: 675_608 }),
+  droplets: Object.freeze({ captures: 1, droplets: 1_088_029, genes: 20_293 }),
+  'gene-positions': Object.freeze({ genes: 62_619, chromosomes: 24, arms: 46 }),
+});
 
 /** `shape` with each labeling `method` reads told by its input's role (`shape.labelings`, as the plan tells it): `labeling(input)`. */
 const withLabelings = (method, shape, labeling) => ({
@@ -172,20 +195,51 @@ const withLabelings = (method, shape, labeling) => ({
   labelings: Object.fromEntries(method.inputs.filter(input => input.kind === 'labeling').map(input => [input.role, labeling(input)])),
 });
 
+/** A panel's centered log ratio, as a run names the values it was handed (`ValuesRecord`). */
+const CLR_RECORD = Object.freeze({ normalize: true, log1p: true, totals: 'summed over 25 genes', field: null, target: { rule: 'clr', sum: 1, cells: null } });
+
+/** What each value a cell that `method` reads was handed in (`shape.values`), where it reads one. */
+function valuesFor(method, stated, asked) {
+  const values = Object.entries(valuesRead(method, asked));
+  if (values.length === 0) return {};
+  return { values: Object.fromEntries(values.map(([role, { record }]) => [role, record === undefined ? {} : { record: stated.totals.source === 'clr' ? CLR_RECORD : null }])) };
+}
+
 /**
  * What the plan of `method` hands its kernel at a shape and the options
- * `asked` (its defaults where none are given): the shape, the embeddings it
- * reads (`embeddingsRead`), and each labeling by its role: of 4 categories
- * where it always reads one (`readsLabeling`), else none.
+ * `asked` (its defaults where none are given): the shape, the matrices it
+ * reads beside its own (as many entries), the embeddings it reads
+ * (`embeddingsRead`), each labeling by its role: of 4 categories
+ * where it always reads one (`readsLabeling`), else none, each value a
+ * cell: a gene's as stored, a protein's as its centered log ratio; the
+ * categories it reads, those a person must name placed before one is named;
+ * and the names of the features to one that reads them (`namesRead`).
  */
 const shapeFor = (method, stated, asked = method.options.defaults()) => {
   const { embedding: layout, ...rest } = stated;
-  const read = method.inputs.some(input => input.kind === 'embedding') ? { ...rest, embeddings: embeddingsRead(method, asked, layout) } : rest;
+  const required = method.inputs.find(input => input.kind === 'categories' && method.options.entry(input.option).required === true)?.option;
+  const naming = required === undefined ? asked : { ...asked, [required]: asked[required] ?? otherValue(method.options.entry(required)) };
+  const beside = method.inputs.filter(input => input.beside !== null);
+  const matrices = beside.length === 0 ? rest : { ...rest, beside: Object.fromEntries(beside.map(input => [input.role, rest.expression])) };
+  const read = method.inputs.some(input => input.kind === 'embedding') ? { ...matrices, embeddings: embeddingsRead(method, asked, layout) } : matrices;
   // A method that reads another dataset is told of it too.
-  const shape = { ...read, ...referenceRead(method, asked, read, { labeling: { key: 'clusters', categories: 4 } }) };
+  const shape = {
+    ...read, ...latentsRead(method, asked, stated.width), ...valuesFor(method, stated, asked), ...categoriesRead(method, naming, stated.cells), ...namesRead(method, stated.expression.genes),
+    ...referenceRead(method, asked, read, { labeling: { key: 'clusters', categories: 4 } }),
+  };
+  // A latent space compared with another, as the plan tells it where Automatic finds one or one is named.
+  const second = method.inputs.find(input => input.against !== null);
+  const compared = second === undefined ? shape : { ...shape, compared: asked[second.option] === false ? null : { key: asked[second.option] ?? 'X_before', against: 'X_latent' } };
   const grouped = method.inputs.some(input => input.kind === 'labeling')
-    ? withLabelings(method, shape, input => (readsLabeling(method, input) ? { key: 'clusters', categories: 4 } : null))
-    : shape;
+    ? withLabelings(method, compared, input => (readsLabeling(method, input) ? { key: 'clusters', categories: 4 } : null))
+    : compared;
+  // A library file as the library's list counts it: CollecTRI's factors, edges and genes; LIANA consensus's pairs, their genes and their members; the types and genes of Immune_All_Low; the genes of Ensembl's human annotation.
+  // One an option may name or none is read where it is named: no file lies beside this dataset.
+  const files = method.inputs.filter(input => input.kind === 'library' && (method.options.entry(input.option).explicitNone === undefined || (asked[input.option] ?? false) !== false));
+  if (files.length > 0) {
+    const most = input => ({ counts: LIBRARY_COUNTS[method.options.entry(input.option).accepts], genes: shape.expression.genes });
+    return { ...grouped, libraries: Object.fromEntries(files.map(input => [input.role, method.kernel.libraries[input.role].most(most(input), asked)])), room: 2 ** 32 };
+  }
   const lists = method.inputs.filter(input => input.kind === 'geneList');
   if (lists.length === 0) return grouped;
   // Each gene list placed as the plan places one of 50 genes it found, its entries the cells' share of them.
@@ -198,32 +252,37 @@ const shapeFor = (method, stated, asked = method.options.defaults()) => {
 const LISTED_GENES = 50;
 
 /**
- * What a run of a method is asked with where nothing is chosen for it: its
- * defaults, with each option a person must name (a gene list to score, a
- * sample field) named as its parameter grid names it (`parameterGrid`):
- * by a value, not by a labeling's explicit none, so what it names is read.
- */
-/**
  * A method's recipe at `asked` on `shape` (`kernel.resolve`), or null where
- * the method computes from counts and the shape's matrix holds none: its
- * kernel refuses that matrix ('needs-counts'), and the plan says so. Any
- * other refusal is the test's to see.
+ * the method cannot read the shape's matrix: it computes from counts and
+ * that holds none ('needs-counts'), or writes a matrix beside it and `raw`
+ * has no layers ('counts-in-raw'). Its kernel refuses the matrix, and the
+ * plan says so. Any other refusal is the test's to see.
  */
 function resolvedOn(method, asked, shape) {
   try {
     return method.kernel.resolve(asked, shape);
   } catch (error) {
     if (error instanceof KernelRefusal && error.code === 'needs-counts' && shape.expression?.holdsCounts === false) return null;
+    if (error instanceof KernelRefusal && error.code === 'counts-in-raw' && shape.expression?.varAxis === 'raw') return null;
     throw error;
   }
 }
 
+/**
+ * What a run of a method is asked with where nothing is chosen for it: its
+ * defaults, with each option a person must name (a gene list to score, a
+ * sample field) named as its parameter grid names it (`parameterGrid`):
+ * by a value, not by a labeling's explicit none, so what it names is read.
+ */
 function usualAsked(method) {
   const defaults = method.options.defaults();
   const unnamed = method.options.entries.filter(entry => entry.required === true);
   if (unnamed.length === 0) return defaults;
   return parameterGrid(method).find(point => unnamed.every(entry => point[entry.key] !== null && point[entry.key] !== false)) ?? defaults;
 }
+
+/** Options that change no number: the result's name and what becomes of an earlier one of it, whether it is shown, and where a reference's name is looked up. */
+const SAID_ELSEWHERE = new Set(['key_added', 'if_exists', 'show', 'reference_kind']);
 
 /**
  * The passes of a method that reads the matrix, at a shape (`price.js`
@@ -238,16 +297,22 @@ function passesAt(method, resolved, shape, { fetched = false } = {}) {
   const bytes = entries * 8;
   const fetch = fetched ? bytes : 0;
   const cost = { storedBytes: bytes, fetchBytes: fetch, requests: 0, decodedBytes: bytes, keptBytes: 0, keepsBytes: 0, repeats: fetched ? 'fetch' : 'local', keepsBytesPerMs: null };
-  const facts = {
-    orientation: shape.expression.orientation, rows: shape.cells, varAxis: 'var', geneCount: genes, selected: genes, storedEntries: entries, storedRows: shape.cells,
-    entries, entriesExact: true, largestMajor: Math.ceil(entries / genes), permuted: false, prefix: null, holdsCounts: true, cost,
+  const factsOf = selected => withEvenMajors({
+    orientation: shape.expression.orientation, rows: shape.cells, varAxis: 'var', geneCount: genes, selected, storedEntries: entries, storedRows: shape.cells,
+    entries: Math.ceil((entries * selected) / genes), entriesExact: true, permuted: false, prefix: null, holdsCounts: true, cost,
     costAt: [0.1, 0.25, 0.5, 1].map(share => ({ cells: Math.ceil(shape.cells * share), storedBytes: bytes * share, fetchBytes: fetch * share, decodedBytes: bytes * share })), held: null, storeKey: 'stored',
-  };
-  const selection = method.inputs.find(input => input.kind === 'genes' || input.kind === 'geneList');
+  });
+  const facts = factsOf(genes);
+  // The genes of a library file are as many as its shape says (`shape.libraries`), of a gene list and a selection every one.
+  const selection = method.inputs.find(input => input.kind === 'genes' || input.kind === 'geneList' || method.kernel.libraries?.[input.role]?.selects === true);
+  const selected = selection?.kind === 'library' ? factsOf(shape.libraries[selection.role].genes) : facts;
   const inputs = Object.fromEntries(method.inputs.map(input => [input.role, { key: input.kind === 'genes' ? 'highly_variable' : null }]));
   // A matrix of the reference is of the reference's facts: a stated reference is of the shape's size.
   const sources = method.inputs.some(input => input.source === 'reference') ? { reference: { facts, selection: null } } : undefined;
-  return passesOf({ method, resolved, shape, inputs, facts, sources, selection: selection === undefined ? null : { role: selection.role, facts, fed: false } });
+  const read = { facts, selection: selection === undefined ? null : { role: selection.role, facts: selected, fed: false } };
+  // One read beside the matrix is of a matrix as large.
+  const beside = Object.fromEntries(method.inputs.filter(input => input.beside !== null).map(input => [input.role, read]));
+  return passesOf({ method, resolved, shape, inputs, sources, ...read, beside });
 }
 
 /**
@@ -261,10 +326,21 @@ function recipesOf(method) {
   }));
 }
 
+/** `shape` with the categories each order `asked` names first, as a plan places them (`first` of the labeling it orders, read where `asked` names its field). */
+function orderedShape(method, asked, shape) {
+  const labelings = { ...shape.labelings };
+  for (const input of method.inputs.filter(each => each.order !== null)) {
+    const read = labelings[input.role] ?? (asked[input.option] === null ? null : { key: asked[input.option], categories: 4 });
+    const categories = asked[input.order]?.categories ?? [];
+    labelings[input.role] = read === null ? null : { ...read, first: { categories, codes: categories.map((_, code) => code) } };
+  }
+  return method.inputs.some(input => input.order !== null) ? { ...shape, labelings } : shape;
+}
+
 /** What a kernel resolves of `asked` at `shape` (its params and its seed), or null where a run is refused. */
 function resolvedAt(method, asked, shape) {
   try {
-    const { params, seed } = method.kernel.resolve(asked, shape);
+    const { params, seed } = method.kernel.resolve(asked, orderedShape(method, asked, shape));
     return JSON.stringify([params, seed]);
   } catch (error) {
     if (error instanceof RangeError) return null;
@@ -277,14 +353,16 @@ function resolvedAt(method, asked, shape) {
  * option of its own reaches the recipe when it names an input the plan reads, when it is handed on to the method that
  * makes an input (whose own option of that name is held here in turn), or when, at every point of the grid that shows it
  * and is not refused, a value other than the one asked changes what the kernel resolves (its params or its seed) at
- * some shape, or shows or hides an input's option: a kernel can drop it with one flavour alone. The options every method has reach it by the run's own rules: the cells are its scope, the name and what
+ * some shape, or shows or hides an input's option: a kernel can drop it with one flavour alone. The options methods share reach it by the run's own rules: the cells are its scope, the name and what
  * happens when the key exists are its keys; Show when done is what the page does once the result is made, and is no
  * part of it.
  */
 function unrecordedOptions(method) {
   const gaps = [];
   const grid = parameterGrid(method);
-  const shapes = SHAPES.map(stated => shapeFor(method, stated));
+  // Each shape as it is, and where every labeling a run may do without is one the data holds.
+  const shapes = SHAPES.map(stated => shapeFor(method, stated)).flatMap(shape => (shape.labelings === undefined ? [shape]
+    : [shape, withLabelings(method, shape, input => shape.labelings[input.role] ?? { key: 'sample', categories: 4 })]));
   for (const entry of method.options.entries.filter(each => !isSharedOption(each))) {
     if (method.inputs.some(input => input.option === entry.key)) continue;
     // A sweep's list is in no recipe: each of its values is a run of its own, whose recipe records the option it sets.
@@ -349,14 +427,17 @@ function recipeGaps(method, plots, families = geneSets.QC_FAMILY_KEYS) {
         gaps.push(`${method.id}: its recipe keeps ${entry.key} 'auto'; its kernel's resolve writes the choice it takes`);
       }
     }
+    // A list's length is of the recipe, and of the numbers listed before it: one of each here.
+    const numbers = Object.fromEntries(method.summary.filter(each => each.length === null).map(({ key }) => [key, 1]));
     for (const entry of method.summary.filter(each => each.length !== null)) {
-      const length = entry.length(params);
+      const length = entry.length(params, numbers);
       if (!Number.isSafeInteger(length) || length < 0) gaps.push(`${method.id}: the summary list '${entry.key}' is ${String(length)} long at ${JSON.stringify(asked)}`);
     }
     if (method.ranked !== null) {
       const ranked = method.ranked(params);
       const flag = method.superset.find(output => output.role === ranked?.flag);
-      if (flag === undefined || !writes.includes(flag.role)) gaps.push(`${method.id}: it ranks by the flag '${ranked?.flag}', which ${JSON.stringify(asked)} does not write`);
+      // A ranking of every gene (flag null) marks none.
+      if (ranked?.flag !== null && (flag === undefined || !writes.includes(flag.role))) gaps.push(`${method.id}: it ranks by the flag '${ranked?.flag}', which ${JSON.stringify(asked)} does not write`);
       if (!Array.isArray(ranked?.by) || !Array.isArray(ranked?.order) || ranked.by.length === 0 || ranked.by.length !== ranked.order.length
         || ranked.by.some(role => !writes.includes(role)) || ranked.order.some(order => !RANK_ORDERS.includes(order))) {
         gaps.push(`${method.id}: at ${JSON.stringify(asked)} it ranks by ${JSON.stringify(ranked?.by)} ${JSON.stringify(ranked?.order)}, not statistics it writes each with an order (${RANK_ORDERS.join(', ')})`);
@@ -398,6 +479,16 @@ function recipeGaps(method, plots, families = geneSets.QC_FAMILY_KEYS) {
       if (!method.code(params).includes(`${entry.scanpy}=`)) gaps.push(`${method.id}: the scanpy line leaves out ${entry.key}`);
     }
   }
+  // An option the package has not is said too, by a line of its own or in a comment: the lines never pass for a recipe they leave part of out.
+  for (const entry of method.options.entries) {
+    if (entry.scanpy !== null || !['number', 'boolean', 'select', 'segmented', 'text'].includes(entry.kind) || SAID_ELSEWHERE.has(entry.key)) continue;
+    const usual = usualAsked(method);
+    const asked = { ...usual, [entry.key]: otherValue(entry) };
+    if (!method.options.isVisible(entry.key, asked)) continue;
+    const [before, after] = [usual, asked].map(each => recipeAt(method, each, shapeFor(method, SHAPES[0])));
+    if (before === null || after === null || JSON.stringify(before) === JSON.stringify(after)) continue;
+    if (method.code(before) === method.code(after)) gaps.push(`${method.id}: its lines say nothing of ${entry.key} at ${JSON.stringify(after[entry.key])}`);
+  }
   for (const diagnostic of method.diagnostics) {
     if (!plots.has(diagnostic.plot)) gaps.push(`${method.id}: its diagnostic '${diagnostic.id}' is drawn as '${diagnostic.plot}', which no plot type of app/analysis/plots/types registers`);
   }
@@ -421,11 +512,15 @@ test('the registry is its methods, each of a family, and a family with a method 
   assert.ok(families.every(family => family.methods.length > 0));
 });
 
-test('every program a method\'s kernel names is a program of the app', () => {
+test('every program a method\'s kernel names is a program of the app; where it sums the cells\' totals, the method words their refusal of a missing value', () => {
   const gaps = [];
   for (const method of METHODS) {
     for (const program of method.kernel.programs) {
       if (!PROGRAMS.includes(program)) gaps.push(`${method.id}: its kernel names the program '${program?.id}', which numerics/programs/index.js does not list`);
+    }
+    if (method.kernel.programs.some(program => program.id === 'matrix-totals')) {
+      const words = method.refusals['matrix-not-finite']?.({ count: 2 }) ?? '';
+      if (!/^2 values of the matrix are .*choose another matrix/.test(words)) gaps.push(`${method.id}: its refusals do not word 'matrix-not-finite', which matrix-totals refuses a missing value with`);
     }
   }
   noGaps(gaps);
@@ -441,7 +536,7 @@ async function definedIn(covered, program) {
 
 test('every method has a kept kind whose code is its kernel with every program it runs, and no words', async () => {
   const gaps = [];
-  const kinds = keptKinds(await computeMethods(ROOT));
+  const kinds = await keptKindsOf(ROOT);
   for (const method of METHODS) {
     const kind = computeKind(method.id);
     if (!Object.hasOwn(kinds, kind) || !existsSync(path.join(ROOT, kernelModule(method.id)))) {
@@ -459,7 +554,7 @@ test('every method has a kept kind whose code is its kernel with every program i
     }
     const words = covered.filter(file => file.startsWith('assets/js/app/compute/methods/'));
     if (words.length > 0) gaps.push(`${method.id}: its kernel imports ${words.join(', ')}; a reworded label would make every kept result again`);
-    if (kinds[kind].assets.length > 0 !== method.kernel.programs.some(program => program.wasm)) gaps.push(`${method.id}: the kept kind ${kind} takes the kernels' binaries exactly when one of its programs calls them`);
+    if (kinds[kind].assets.length > 0 !== method.kernel.programs.some(callsKernels)) gaps.push(`${method.id}: the kept kind ${kind} takes the kernels' binaries exactly when one of its programs calls them`);
   }
   noGaps(gaps);
 });
@@ -472,7 +567,9 @@ test('every option has a sentence-case label, a default, its help, and what an a
     // A root is chosen before a run: the defaults are a draft, whose required options may still be nothing.
     const draft = method.options.validate(defaults, undefined, null, { draft: true });
     if (!draft.valid) gaps.push(`${method.id}: its defaults are not values its options take (${draft.errors.join('; ')})`);
-    for (const shared of SHARED_OPTIONS) if (!method.options.keys.includes(shared.key)) gaps.push(`${method.id}: it lacks the option '${shared.key}' every method has`);
+    // A method whose outputs no view shows and the data mapping takes no differently when asked has nothing to show.
+    const shows = method.outputs.some(({ structure, mapped }) => ['color', 'embedding', 'components', 'overlay', 'graph', 'genes', 'gene'].includes(STRUCTURES[structure].lands) && mapped === null);
+    for (const { key } of SHARED_OPTIONS) if (method.options.keys.includes(key) !== (key !== 'show' || shows)) gaps.push(`${method.id}: it ${shows || key !== 'show' ? 'lacks' : 'has'} the option '${key}'`);
     for (const entry of method.options.entries) {
       if (!isSentenceCase(entry.label)) gaps.push(`${method.id}: option ${entry.key} has the label '${entry.label}', which is not sentence case`);
       if (entry.default === undefined) gaps.push(`${method.id}: option ${entry.key} has no default`);
@@ -524,7 +621,7 @@ test('compute.options answers every option of every method as the registry holds
   for (const method of METHODS) {
     const options = optionAnswers(method);
     const problem = schemaProblem(definition.result, { method: method.id, options });
-    assert.equal(problem, null, `${method.id}: what compute.options answers of it is not its result's schema: ${problem}`);
+    assert.equal(problem, null, `${method.id}: what compute.options answers of it is not its result's schema: ${problem?.message}`);
     assert.deepEqual(options.map(option => option.key), method.options.keys, `${method.id}: every option, in the form's order`);
     const tool = tools.find(each => each.name === toolNameOf(method.action));
     assert.ok(tool !== undefined, `${method.id}: tests/fixtures/mcp-tools.json has no tool ${toolNameOf(method.action)}; run node scripts/generate-action-catalog.mjs`);
@@ -536,7 +633,7 @@ test('compute.options answers every option of every method as the registry holds
       for (const said of ['label', 'kind', 'help', 'min', 'above', 'max', 'default']) assert.deepEqual(option[said], entry[said], `${what}: ${said}`);
       assert.equal(option.default_text, entry.defaultText, `${what}: what its default stands for`);
       assert.equal(option.in_tool, Object.hasOwn(listed, option.key), `${what}: whether its tool lists it; run node scripts/generate-action-catalog.mjs`);
-      assert.equal(option.shared, SHARED_OPTIONS.some(shared => shared.key === option.key), `${what}: whether every method has it`);
+      assert.equal(option.shared, SHARED_OPTIONS.some(shared => shared.key === option.key), `${what}: whether it is one methods share`);
       assert.ok(option.takes.length > 0, `${what}: the values it takes`);
       // The values and bounds it says are those its call is checked against (of each item of a list).
       const schema = properties[option.key];
@@ -579,7 +676,7 @@ test('every method\'s action is what its options derive, as the catalog and its 
     }
     const definition = getActionCatalog().get(method.action);
     // An option that says nothing to an agent beyond its name carries its tip's words for people (`x-doc`), and none for a tool;
-    // one of More options that says nothing to an agent, and is not one every method has, is left out of the tool (`x-tool`).
+    // one of More options that says nothing to an agent, and is not one methods share, is left out of the tool (`x-tool`).
     const derived = Object.fromEntries(method.options.entries.map(entry => {
       const schema = optionParamSchema(entry, { labelled: false });
       const tuning = entry.group !== 'essentials' && entry.means === undefined && !SHARED_OPTIONS.some(option => option.key === entry.key);
@@ -595,13 +692,13 @@ test('every method\'s action is what its options derive, as the catalog and its 
     if (method.sweep !== null && (definition.result.oneOf?.length !== 2 || forms[1] === undefined)) gaps.push(`${method.id}: it declares a sweep, and its step does not answer a run of one value or a ladder of rungs`);
     for (const form of forms.filter(each => each !== undefined)) {
       for (const entry of method.summary) {
-        const type = entry.type === 'numbers' ? 'array' : entry.type;
+        const type = { numbers: 'array', names: 'array', share: 'number' }[entry.type] ?? entry.type;
         if (form.properties[entry.key]?.type !== type) gaps.push(`${method.id}: its step does not answer the number '${entry.key}' its summary lists`);
         if (form.required.includes(entry.key) !== (entry.when === null)) gaps.push(`${method.id}: its step requires the number '${entry.key}' ${entry.when === null ? 'not, though every recipe answers it' : 'though only some recipes answer it'}`);
       }
     }
     if (!existsSync(path.join(ROOT, 'tests/fixtures/action-versions', `${method.action}@${definition.version}.json`))) {
-      gaps.push(`${method.id}: no kept examples of version ${definition.version} of ${method.action}; run node scripts/generate-action-versions.mjs`);
+      gaps.push(`${method.id}: no kept shape of version ${definition.version} of ${method.action}; run node scripts/generate-action-versions.mjs`);
     }
   }
   noGaps(gaps);
@@ -614,7 +711,15 @@ test('every method resolves to a recipe it can say in words, a chain the engine 
     for (const shape of SHAPES.map(stated => shapeFor(method, stated, defaults))) {
       const resolved = resolvedOn(method, defaults, shape);
       if (resolved === null) continue;
-      const unlabelled = Object.keys(resolved.params).filter(key => !method.options.keys.includes(key) && !Object.hasOwn(method.recorded, key));
+      // A Seurat object keeps a table of the genes where it keeps a record (`misc`): under one key the second would be written over the first.
+      const { written } = keysAt(method, { params: { ...defaults, ...resolved.params } });
+      const slotted = slot => outputsOf(method, resolved.params).filter(output => STRUCTURES[output.structure].slot === slot).map(output => written[output.role]).filter(key => key !== undefined);
+      const shared = slotted('varm').filter(key => slotted('uns').includes(key));
+      if (shared.length > 0) gaps.push(`${method.id}: it writes ${shared.map(key => `varm['${key}'] and uns['${key}']`).join(', ')} under one key`);
+      // Of a matrix of estimated counts, and a reference of one, a recipe says so.
+      const estimated = of => (of?.expression == null ? of : { ...of, expression: { ...of.expression, estimated: true } });
+      const onEstimated = resolvedOn(method, defaults, { ...estimated(shape), ...(shape.reference == null ? {} : { reference: estimated(shape.reference) }) });
+      const unlabelled = Object.keys({ ...resolved.params, ...onEstimated?.params }).filter(key => !method.options.keys.includes(key) && !Object.hasOwn(method.recorded, key));
       if (unlabelled.length > 0) gaps.push(`${method.id}: its recipe records ${unlabelled.join(', ')} with no label (recorded)`);
       const recipe = recipeOf({
         method, resolved, keys: keysAt(method, { params: { ...defaults, ...resolved.params } }).written, scope: { cells: null, n: shape.cells },
@@ -625,10 +730,12 @@ test('every method resolves to a recipe it can say in words, a chain the engine 
           ...(input.slot === null && input.kind === 'expression' ? { slot: 'X', key: null } : { key: 'key' }), from: { file: 'file' },
           ...(input.kind === 'families' ? { patterns: [] } : {}),
           ...(input.kind === 'result' ? { slot: 'obs', keys: {} } : {}),
+          // A library file is no element of the dataset: named by its digest, in no slot.
+          ...(input.kind === 'library' ? { slot: undefined, key: null, from: { library: 'f'.repeat(64) } } : {}),
         }])),
       });
       const rows = recipeRows(recipe);
-      assert.ok(rows.every(row => typeof row.name === 'string' && row.name !== '' && typeof row.value === 'string'), method.id);
+      assert.ok(rows.every(row => typeof row.name === 'string' && row.name !== '' && typeof row.value === 'string' && row.value !== 'null'), `${method.id}: each row says its value in words`);
       // Each row is a thing of its own: an input named by an option is said in that option's row.
       const twice = rows.map(row => row.name).filter((name, at, names) => names.indexOf(name) !== at);
       const named = `${method.id}: its recipe's rows name ${[...new Set(twice)].join(', ')} more than once (app/compute/describe.js recipeRows)`;
@@ -649,7 +756,7 @@ test('every method resolves to a recipe it can say in words, a chain the engine 
       const superset = supersetOf(method, { ...defaults, ...resolved.params });
       for (const role of Object.keys(own.gives)) if (!superset.some(output => output.role === role)) gaps.push(`${method.id}: its chain gives '${role}', which is no output of it`);
       if (method.kernel.sizedBy !== undefined) {
-        const ungrouped = withLabelings(method, shape, () => null);
+        const ungrouped = withLabelings(method, shape, input => (input.none === null ? shape.labelings[input.role] : null));
         gaps.push(...sizedGaps(method, defaults, ungrouped));
         // Grouped by a labeling it is sized by, where one is named.
         for (const input of method.inputs.filter(each => each.kind === 'labeling' && method.kernel.sizedBy.roles.includes(each.role))) {
@@ -677,10 +784,14 @@ function sizedGaps(method, asked, shape) {
   }
   const rng = makeStream(5);
   // A field is read where its option names one: a labeling that must be named always, any other where the shape groups
-  // the cells; the categories an option names are placed on the cells as the plan places them (`shape.categories`).
+  // the cells; the field of the categories read where the shape places them (`categoriesRead`).
   const fieldRead = input => {
     const value = asked[input.option];
     const entry = method.options.entry(input.option);
+    // The field of the categories read, those beside them too.
+    if (input.kind === 'categories') return shape.categories === undefined ? null : Int32Array.from({ length: shape.cells }, (_, cell) => cell % shape.categories.all.length);
+    // Several fields are read as a list, one a field named; none named, none.
+    if (input.kind === 'labelings') return (value || []).map((_, at) => Int32Array.from({ length: shape.cells }, (__, cell) => Math.floor(cell / 4 ** (at + 1)) % 4));
     // Nothing named that reads nothing (None, one that must be named, an explicit none), or a field left to Automatic
     // where the shape groups no cells.
     const labeling = shape.labelings?.[input.role] ?? null;
@@ -692,15 +803,12 @@ function sizedGaps(method, asked, shape) {
     if (input.kind === 'embedding') return [role, exampleLatent(rng, shape.cells, shape.embeddings[role].dims)];
     return [role, fieldRead(input)];
   }));
-  const named = method.inputs.find(input => input.kind === 'categories' && method.kernel.sizedBy.roles.includes(input.role) && asked[input.option] !== null);
-  const placed = named === undefined ? shape : {
-    ...shape,
-    categories: { field: asked[named.option].field, categories: asked[named.option].categories, codes: asked[named.option].categories.map((_, at) => at), cells: asked[named.option].categories.map(() => 1), all: [...asked[named.option].categories] },
-  };
-  const steps = method.kernel.sizedBy.sizes(placed, read);
+  const namesOf = codes => Array.from({ length: Math.max(...codes) + 1 }, (_, code) => `v${code}`);
+  const names = Object.fromEntries(Object.entries(read).map(([role, codes]) => [role, Array.isArray(codes) ? codes.map(namesOf) : codes instanceof Int32Array ? namesOf(codes) : null]));
+  const steps = method.kernel.sizedBy.sizes(shape, read, names);
   let step;
   do step = steps.next(); while (step.done !== true);
-  const sized = { ...placed, sized: step.value };
+  const sized = { ...shape, sized: step.value };
   let resolved;
   let chain;
   try {
@@ -784,28 +892,30 @@ test('every structure a method writes is a structure, and a saved history holds 
       if (!Object.hasOwn(STRUCTURES, output.structure)) gaps.push(`${method.id}: structure '${output.structure}' is not in app/compute/structures.js`);
     }
   }
-  // The golden history is what Python and R are held to: each structure is written by them once it is in it.
+  // The golden histories are what Python and R are held to, of one modality and of two: each structure is written by them once it is in one.
   // Each method has a result of its own there too: its keys, records and words (the methods paragraph, the pseudocode)
   // are what the packages write and say of it.
   const held = new Set();
   const methods = new Set();
-  const file = await openHistoryFile(new Blob([readFileSync(path.join(ROOT, 'tests/fixtures/history-golden.cellucid-session'))]), { signal: null, onProgress: null });
-  const eager = await file.readEager();
-  const rest = await file.readRest();
-  const pool = new Map([...eager.values, ...(rest.values ?? new Map())]);
-  for (const tracker of eager.history.trackers) {
-    for (const step of tracker.steps) {
-      const value = pool.get(step.after?.computed);
-      for (const result of value?.results ?? []) {
-        methods.add(result.method);
-        for (const element of result.elements) held.add(element.structure);
+  for (const name of ['history-golden', 'history-golden-mudata']) {
+    const file = await openHistoryFile(new Blob([readFileSync(path.join(ROOT, `tests/fixtures/${name}.cellucid-session`))]), { signal: null, onProgress: null });
+    const eager = await file.readEager();
+    const rest = await file.readRest();
+    const pool = new Map([...eager.values, ...(rest.values ?? new Map())]);
+    for (const history of eager.history.histories) {
+      for (const step of history.steps) {
+        const value = pool.get(step.after?.computed);
+        for (const result of value?.results ?? []) {
+          methods.add(result.method);
+          for (const element of result.elements) held.add(element.structure);
+        }
       }
     }
   }
   for (const method of METHODS) {
-    if (!methods.has(method.id)) gaps.push(`${method.id}: no result of it in history-golden (scripts/generate-history-golden.mjs)`);
+    if (!methods.has(method.id)) gaps.push(`${method.id}: no result of it in a golden history (scripts/generate-history-golden.mjs)`);
     for (const output of method.outputs) {
-      if (!held.has(output.structure)) gaps.push(`${method.id}: structure '${output.structure}' is in no result of history-golden (scripts/generate-history-golden.mjs)`);
+      if (!held.has(output.structure)) gaps.push(`${method.id}: structure '${output.structure}' is in no result of a golden history (scripts/generate-history-golden.mjs)`);
     }
   }
   noGaps([...new Set(gaps)]);
@@ -939,12 +1049,12 @@ test('every recipe of every method writes outputs it declares, ranks and plots w
   noGaps(gaps);
 });
 
-/** A summary a method's step could answer at a recipe: every number it lists, a small value of its type. */
+/** A summary a method's step could answer at a recipe: everything it lists, a small value of its type. */
 function plantedSummary(method, params) {
   const out = {};
   for (const entry of method.summary) {
     if (entry.when !== null && entry.when(params) !== true) continue;
-    out[entry.key] = entry.type === 'boolean' ? true : entry.type === 'numbers' ? Array.from({ length: entry.length(params) }, () => 0.25) : entry.type === 'integer' ? 3 : 0.5;
+    out[entry.key] = entry.type === 'boolean' ? true : entry.type === 'names' ? ['batch'] : entry.type === 'numbers' ? Array.from({ length: entry.length(params, out) }, () => 0.25) : entry.type === 'integer' ? 3 : 0.5;
   }
   return out;
 }
@@ -962,6 +1072,11 @@ test('what a step says is said of the recipe that ran: its label from the recipe
       // The step is said from its record alone: the outcome as the history keeps it (JSON) says the same.
       if (definition.describe(asked, JSON.parse(JSON.stringify(outcome))) !== label) gaps.push(`${method.id}: its label is not said again the same from the outcome its step keeps`);
       if (label !== method.describe(resolvedParams(method, asked, said.resolved), outcome)) gaps.push(`${method.id}: its step's label is not said from the recipe its outcome holds (resolved)`);
+      // What the outcome leaves out of the recipe (a record) is nothing the words are said by.
+      for (const say of ['describe', 'sentence']) {
+        const [held, whole] = [said.resolved, recipe].map(of => method[say](resolvedParams(method, asked, of), outcome));
+        if (held !== whole) gaps.push(`${method.id}: at ${JSON.stringify(asked)} its ${say} is “${held}” of its outcome and “${whole}” of its recipe`);
+      }
       // A choice left to Automatic is said as the choice the run took, never as Automatic.
       for (const entry of method.options.entries) {
         const automatic = entry.choices?.find(choice => choice.value === 'auto');
@@ -970,7 +1085,7 @@ test('what a step says is said of the recipe that ran: its label from the recipe
         }
       }
       const chosen = citesOf(method, resolvedParams(method, asked, recipe));
-      if (chosen.length === 0) gaps.push(`${method.id}: at ${JSON.stringify(asked)} its recipe cites nothing`);
+      if (chosen.length === 0 && method.cite.length > 0) gaps.push(`${method.id}: at ${JSON.stringify(asked)} its recipe cites nothing`);
       for (const entry of method.cite) cites.get(entry).push(chosen.includes(entry));
       if (said.cite !== chosen.map(entry => `${entry.text} doi:${entry.doi}`).join('; ')) gaps.push(`${method.id}: its step does not cite its recipe's references, each with its DOI, apart by "; "`);
     }
@@ -982,25 +1097,192 @@ test('what a step says is said of the recipe that ran: its label from the recipe
   noGaps(gaps);
 });
 
+/** The kinds of input a sentence names by the key of what was read. */
+const NAMED_INPUTS = new Set(['latent', 'graph', 'embedding', 'labeling', 'labelings', 'genes', 'expression', 'pseudotime', 'result']);
+
+/** The params a kernel resolves of `asked` on `shape`, or null where it refuses them. */
+function resolvedParts(method, asked, shape) {
+  try {
+    return method.kernel.resolve(asked, shape).params;
+  } catch (error) {
+    if (error instanceof KernelRefusal) return null;
+    throw error;
+  }
+}
+
+/**
+ * What a run of `asked` that resolved to `recipe` answers of the inputs it
+ * read (`describe.js` `recipeReads`): each by the key its recipe holds or
+ * was asked, or one of its own where Automatic found it; a graph and a
+ * result as one computed of the space 'X_found'.
+ */
+function plantedReads(method, asked, recipe) {
+  return Object.fromEntries(method.inputs.filter(input => NAMED_INPUTS.has(input.kind)).flatMap(input => {
+    const entry = input.option === null ? null : method.options.entry(input.option);
+    const value = entry === null ? null : recipe[input.option] ?? asked[input.option] ?? null;
+    if (value === false || (entry?.when !== undefined && !entry.when({ ...asked, ...recipe })) || (value === null && ['none', undefined].includes(entry?.automatic) && ['labeling', 'labelings'].includes(input.kind))) return [];
+    const found = `found_${input.role}`;
+    if (input.kind === 'labelings') return [[input.role, { words: found, slot: 'obs', keys: value ?? [found] }]];
+    if (input.kind === 'expression') return [[input.role, { words: found, slot: 'layers', key: value === null ? found : value.replace(/^layer:/, '') }]];
+    if (input.kind === 'graph' && value === null) return [[input.role, { words: found, slot: 'obsp', key: found, by: 'neighbors', of: [asked.use_rep ?? 'X_found'] }]];
+    if (input.kind === 'result') return [[input.role, { words: found, slot: 'uns', key: value?.replace(/^[a-z]+\//, '') ?? found, by: methodOf(input.of).title, of: [asked.pca_key ?? 'X_found'] }]];
+    return [[input.role, { words: found, slot: 'obsm', key: value ?? found }]];
+  }));
+}
+
+/** The layouts a stated shape tells of, each by the name asked for it. */
+const namedLayouts = (method, asked, embeddings) => Object.fromEntries(Object.entries(embeddings ?? {}).map(([role, layout]) => {
+  const key = asked[method.inputs.find(input => input.role === role).option];
+  return [role, layout !== null && typeof key === 'string' ? { ...layout, key } : layout];
+}));
+
+/** What a person names for an option that has no value of its own to plant. */
+const PLANTED_NAMES = Object.freeze({ cell: { field: 'cells_of', category: 'first' }, dataset: 'reference', library: { file: 'usual.txt', sha256: '0'.repeat(64) } });
+
+/** The methods whose result is a map of a space: a step that reads one names the space. */
+const SPACED_RESULTS = new Set(['palantir-diffmap']);
+
+/** The values of an option away from its default, at the params `asked`, that its declaration takes. */
+function awayValues(method, entry, asked) {
+  const { default: usual, min, max } = entry;
+  const near = typeof usual === 'number' ? [usual + 1, usual / 2, usual * 1.5] : [2, 0.5, 500];
+  const candidates = entry.kind === 'number' ? [...(entry.values ?? []), ...near, min, max]
+    : entry.kind === 'boolean' ? [!usual]
+      : ['select', 'segmented'].includes(entry.kind) ? entry.choices.map(choice => choice.value)
+        : entry.kind === 'flags' ? [[], ...entry.choices.map(choice => [choice.value])]
+          : entry.kind === 'expression' ? ['layer:chosen']
+            : ['labeling', 'graph', 'latent', 'embedding', 'genes', 'pseudotime', 'dataset'].includes(entry.kind) ? ['chosen']
+              // A word of the person's own, or features the matrix has, to a method that finds them there.
+              : entry.kind === 'text' ? ['chosen', otherValue(entry)]
+              : entry.kind === 'library' ? [{ file: 'chosen', sha256: '1'.repeat(64) }]
+              : entry.kind === 'result' ? ['uns/chosen', 'obsm/chosen', 'obs/chosen']
+                : entry.kind === 'labelings' ? [['chosen']]
+                  : entry.kind === 'numbers' ? [[0.25, 0.75], [5, 7]]
+                    : entry.kind === 'gene-sets' ? [{ name: 'chosen', genes: ['GENE1', 'GENE2'] }]
+                      : entry.kind === 'cell' ? [{ field: 'chosen', category: 'c1' }]
+                        : entry.kind === 'variable' ? [{ type: 'gene_expression', key: 'chosen' }]
+                          : entry.kind === 'order' ? ['chosen', asked.section_key, asked.within_key].filter(field => typeof field === 'string').map(field => ({ field, categories: ['c1', 'c2'] }))
+                        : entry.kind === 'comparison' ? [{ field: 'chosen', reference: 'c1', test: 'c2' }]
+                        : ['categories', 'cells'].includes(entry.kind) ? ['chosen', asked.labels].flatMap(field => [{ field, categories: ['c1', 'c2', 'c3', 'c4', 'c5'] }, { field, categories: ['c1', 'c2'] }]) : [];
+  return candidates.filter(value => value !== undefined && JSON.stringify(value) !== JSON.stringify(usual) && value !== asked[entry.key]
+    && method.options.validate({ ...asked, [entry.key]: value }).errors.length === 0);
+}
+
+test('a step in full names every input its run found and every choice that changes its result', () => {
+  const gaps = [];
+  for (const method of METHODS) {
+    const definition = getActionCatalog().get(method.action);
+    const say = asked => {
+      for (const stated of SHAPES) {
+        const told = shapeFor(method, stated, asked);
+        // Each labeling and each embedding the run reads is told of by the name asked.
+        const labeled = told.labelings === undefined ? told : withLabelings(method, told, input => (typeof asked[input.option] === 'string'
+          ? { key: asked[input.option], categories: 4 } : told.labelings[input.role]));
+        const shape = { ...labeled, categories: labeled.categories ?? null, embeddings: namedLayouts(method, asked, labeled.embeddings),
+          ...(labeled.reference === undefined ? {} : { reference: { ...labeled.reference, embeddings: namedLayouts(method, asked, labeled.reference.embeddings) } }) };
+        const recipe = resolvedParts(method, asked, shape);
+        if (recipe === null) continue;
+        const outcome = { ...plantedSummary(method, { ...asked, ...recipe }), ...recipeOutcome(method, asked, recipe), reads: plantedReads(method, asked, recipe) };
+        return { sentence: definition.sentence(asked, outcome), outcome, params: { ...asked, ...recipe } };
+      }
+      return null;
+    };
+    // What a person must name and the grid has no value for (a cell, a reference, a model) is named.
+    const needed = method.options.entries.filter(entry => entry.required === true && Object.hasOwn(PLANTED_NAMES, entry.kind));
+    const named = Object.fromEntries(needed.map(entry => [entry.key, PLANTED_NAMES[entry.kind]]));
+    const points = [usualAsked(method), ...parameterGrid(method)];
+    // Last, each field it may read named: an option of one field read beside another (`within_key`) is asked with both.
+    const fields = Object.fromEntries(method.options.entries.filter(entry => entry.kind === 'labeling' && entry.required !== true).map(entry => [entry.key, `labeling_${entry.key}`]));
+    const bases = [...points, { ...points[0], ...fields }].map(point => ({ ...point, ...named }));
+    const usual = bases.find(base => say(base) !== null);
+    if (usual === undefined) { gaps.push(`${method.id}: no stated shape lets it run (SHAPES)`); continue; }
+    const { sentence, outcome } = say(usual);
+    for (const input of method.inputs) {
+      const read = outcome.reads[input.role];
+      if (read === undefined || input.option === null || usual[input.option] !== null) continue;
+      // A result with no space of its own (a table of QC metrics, PAGA's groups) is named only when it is chosen.
+      if (read.by !== undefined && input.kind === 'result' && !SPACED_RESULTS.has(input.of)) continue;
+      const names = read.of ?? read.keys ?? [read.key];
+      if (!names.every(name => sentence.includes(name))) gaps.push(`${method.id}: its step does not name the ${input.role} its run found (${names.join(', ')}): ${sentence}`);
+    }
+    for (const entry of method.options.entries.filter(each => !SAID_ELSEWHERE.has(each.key))) {
+      // At the first base whose recipe reads it: an option of one flavor is asked with that flavor.
+      const asks = bases.flatMap(base => awayValues(method, entry, base).map(value => ({ base, value })))
+        .find(({ base, value }) => { const ran = say({ ...base, [entry.key]: value }); return ran !== null && (entry.when === undefined || entry.when(ran.params)); });
+      if (asks === undefined) { gaps.push(`${method.id}: no recipe of its options reads ${entry.key} (${entry.kind})`); continue; }
+      const { base, value } = asks;
+      const chosen = say({ ...base, [entry.key]: value });
+      const before = say(base);
+      if (before === null) continue;
+      // A choice named that Automatic takes too is the same run, said the same.
+      const { [entry.key]: _asked, ...elsewhere } = base;
+      if (JSON.stringify({ ...elsewhere, ...chosen.params }) !== JSON.stringify({ ...elsewhere, ...before.params }) && chosen.sentence === before.sentence) gaps.push(`${method.id}: its step does not say ${entry.key} (${JSON.stringify(value)}): ${chosen.sentence}`);
+      if ((typeof value === 'string' || value?.file === 'chosen') && !['select', 'segmented'].includes(entry.kind) && !chosen.sentence.includes(entry.kind === 'text' ? value : 'chosen')) gaps.push(`${method.id}: its step does not name the ${entry.key} chosen: ${chosen.sentence}`);
+      if (['categories', 'comparison'].includes(entry.kind) && !categoriesOfValue(value).every(name => chosen.sentence.includes(name))) gaps.push(`${method.id}: its step does not name each category of ${entry.key}: ${chosen.sentence}`);
+    }
+  }
+  noGaps(gaps);
+});
+
+test('a step\'s sentence states the settings a methods section needs, a default as much as a choice', () => {
+  const said = (id, given = {}, outcome = null) => {
+    const method = methodOf(id);
+    return method.sentence(resolvedParams(method, given, null), outcome);
+  };
+  // The mitochondrial flag needs both its deviations and its share.
+  const flags = 'Flagged QC outliers (beyond 5 median absolute deviations; mitochondrial where both above 3 deviations and above 8%';
+  assert.equal(said('qc-flags'), `${flags})`);
+  assert.equal(said('qc-flags', { cells: 'visible' }, { outliers: 915, cells: 11769, mt_outliers: 997, groups: 1 }), `${flags}) on the visible cells: 915 outliers of 11,769 cells, 997 mitochondrial`);
+  assert.ok(said('qc-flags', {}, { outliers: 9, cells: 90, mt_outliers: 1, groups: 12 }).startsWith(`${flags}, each of 12 samples on its own)`));
+  assert.equal(said('qc-flags', { nmads: 4.5, mt_nmads: null }), 'Flagged QC outliers (beyond 4.5 median absolute deviations)');
+  assert.equal(said('qc-metrics', {}, { cells: 11769, median_total: 6521 }), 'Computed QC metrics: 11,769 cells, median 6,521 counts');
+  assert.equal(said('scrublet', { batch_key: false }), 'Scored doublets as one sample (expected rate 5%)');
+  assert.equal(said('scrublet', { batch_key: false, expected_doublet_rate: 0.075, threshold: 0.25 }), 'Scored doublets as one sample (expected rate 7.5%, threshold 0.25)');
+  assert.equal(said('neighbors', { n_pcs: 20 }), 'Computed neighbors (15 neighbors, first 20 components)');
+  assert.equal(said('umap'), 'Computed UMAP in 2D (minimum distance 0.5)');
+  assert.equal(said('umap', { min_dist: 0.1, spread: 2 }), 'Computed UMAP in 2D (minimum distance 0.1, spread 2)');
+  assert.equal(said('leiden'), 'Computed Leiden clusters at resolution 1');
+  assert.equal(said('harmony'), 'Corrected the batches with Harmony (theta 2)');
+  assert.equal(said('dpt'), 'Computed DPT over 10 diffusion components');
+  assert.equal(said('label-propagation'), 'Propagated a labeling (alpha 0.2)');
+  assert.ok(said('condition-enrichment', {}, { nhoods: 400, nhoods_up: 20, nhoods_down: 5 }).endsWith('400 neighborhoods, 25 significant at a spatial FDR of 0.1'));
+  assert.equal(said('liana', { n_perms: null }), 'Ranked the ligand-receptor pairs between cell types (in at least 5% of a type\'s cells)');
+  assert.ok(said('liana').includes('(in at least 5% of a type\'s cells, 1,000 shuffles)'));
+});
+
 test('the checks over every recipe hold of the two methods that use every part of the vocabulary, and name what a broken one lacks', async () => {
   const plots = await plotTypes();
-  const example = defineMethod(EXAMPLE_SPEC);
+  const example = defineExample(EXAMPLE_SPEC);
   // The example names gene families of a table of its own; the app's methods name the app's.
   const families = { mt: 'mito', ribo: 'ribo' };
   noGaps(recipeGaps(example, plots, families));
-  const layout = defineMethod(EXAMPLE_LAYOUT_SPEC);
+  const layout = defineExample(EXAMPLE_LAYOUT_SPEC);
   noGaps(recipeGaps(layout, plots));
   noGaps(madeFirstGaps(layout));
+  // The two corrections, whose batches a person must name: held at recipes that name them.
+  for (const spec of [EXAMPLE_CORRECTION_SPEC, EXAMPLE_BATCH_GRAPH_SPEC]) {
+    const correction = defineExample(spec);
+    noGaps(recipeGaps(correction, plots));
+    noGaps(madeFirstGaps(correction));
+    assert.match(correction.options.validate(correction.options.defaults()).errors.join(), /^Batch fields? (is|are) needed/);
+  }
+  // Two latent spaces, each told the kernel by its role.
+  noGaps(recipeGaps(defineExample(EXAMPLE_PAIR_SPEC), plots));
+  // A value a cell its person must name, which the map's columns are called by.
+  const values = defineExample(EXAMPLE_VALUES_SPEC);
+  noGaps(recipeGaps(values, plots));
+  assert.match(values.options.validate(values.options.defaults()).errors.join(), /^Value is needed/);
+  assert.deepEqual(values.axes({ value: { type: 'gene_expression', key: 'CD4' }, twice: true }), ['CD4', 'CD4']);
   // A root's null is no default a run takes: the defaults are a draft until one is chosen.
   assert.match(example.options.validate(example.options.defaults()).errors.join(), /Root is needed/);
   assert.deepEqual(example.options.validate(example.options.defaults(), undefined, null, { draft: true }).errors, []);
-  const unsaid = recipeGaps(defineMethod({ ...EXAMPLE_SPEC, options: EXAMPLE_SPEC.options.map(option => ({ ...option, means: ['root', 'terminal_states', 'pseudotime'].includes(option.key) ? undefined : option.means })) }), plots, families);
+  const unsaid = recipeGaps(defineExample({ ...EXAMPLE_SPEC, options: EXAMPLE_SPEC.options.map(option => ({ ...option, means: ['root', 'terminal_states', 'pseudotime'].includes(option.key) ? undefined : option.means })) }), plots, families);
   for (const key of ['root', 'terminal_states', 'pseudotime']) assert.ok(unsaid.some(gap => gap.includes(`option ${key} names what the data has and does not tell an agent what`)), key);
   // The reference says a key derived from an option, and a family over a list, as what they are made of.
   const page = renderComputeReference([example]);
   assert.match(page, /\| `sizes` \| `uns\['<groupby>_sizes'\]` \|/);
   assert.match(page, /\| `trend\.<i>` \| `varm\['trend_<lineages>'\]` \| `varm\.table` \| Yes \| For each value of `lineages` its recipe resolves, with the extra record \|/);
-  const broken = defineMethod({
+  const broken = defineExample({
     ...EXAMPLE_SPEC,
     code: () => 'sc.pp.example(adata)',
     diagnostics: [
@@ -1034,11 +1316,11 @@ test('the checks over every recipe hold of the two methods that use every part o
     const resolved = EXAMPLE_SPEC.kernel.resolve(params);
     return params.flavor === 'paper' ? { ...resolved, params: { ...resolved.params, with_extra: false } } : resolved;
   };
-  assert.match(recipeGaps(defineMethod({ ...EXAMPLE_SPEC, kernel: { ...EXAMPLE_SPEC.kernel, resolve } }), plots, families).join('\n'), /its option with_extra changes nothing its kernel resolves at .*"flavor":"paper"/);
+  assert.match(recipeGaps(defineExample({ ...EXAMPLE_SPEC, kernel: { ...EXAMPLE_SPEC.kernel, resolve } }), plots, families).join('\n'), /its option with_extra changes nothing its kernel resolves at .*"flavor":"paper"/);
 });
 
 test('the examples use, between them, every input kind, every part of a method, an input, what makes one and a kernel, and both forms of a name', () => {
-  const specs = [EXAMPLE_SPEC, EXAMPLE_LAYOUT_SPEC, EXAMPLE_REFERENCE_SPEC];
+  const specs = [EXAMPLE_SPEC, EXAMPLE_LAYOUT_SPEC, EXAMPLE_REFERENCE_SPEC, EXAMPLE_NETWORK_SPEC, EXAMPLE_CORRECTION_SPEC, EXAMPLE_BATCH_GRAPH_SPEC, EXAMPLE_TISSUE_SPEC, EXAMPLE_VALUES_SPEC, EXAMPLE_PAIR_SPEC];
   const inputs = specs.flatMap(spec => spec.inputs);
   const used = {
     'input kind (INPUT_KINDS)': [Object.keys(INPUT_KINDS), inputs.map(input => input.kind)],
@@ -1059,7 +1341,7 @@ test('the examples use, between them, every input kind, every part of a method, 
 test('a method\'s sweep lands each value as the run of that value alone: the list in no recipe, the ladder\'s chain its rung\'s at every value, each rung named apart; a sweep declared wrong is refused by name', () => {
   const gaps = [];
   const shape = shapeAt(800, 20);
-  for (const method of [...METHODS, defineMethod(EXAMPLE_LAYOUT_SPEC)].filter(each => each.sweep !== null)) {
+  for (const method of [...METHODS, defineExample(EXAMPLE_LAYOUT_SPEC)].filter(each => each.sweep !== null)) {
     const { list, each } = method.sweep;
     const defaults = method.options.defaults();
     const preset = method.options.entry(list).preset?.value;
@@ -1098,12 +1380,12 @@ test('a method\'s sweep lands each value as the run of that value alone: the lis
   // The rung shown is the one at the value a run takes by default, else the nearest, the lower of two as near.
   const leiden = methodOf('leiden');
   assert.deepEqual([[0.1, 0.5, 1, 2], [0.1, 0.4, 1.5, 2], [0.5, 1.5], [3, 5]].map(values => shownRung(leiden, values)), [2, 2, 0, 0]);
-  assert.equal(stepTitle(leiden, { each: 'resolution', values: [0.5, 1, 2] }), 'Leiden · 3 resolutions');
-  assert.equal(stepTitle(leiden, { each: 'resolution', values: [2] }), 'Leiden · 1 resolution');
+  assert.equal(stepTitle(leiden, { list: 'resolutions', each: 'resolution', values: [0.5, 1, 2] }), 'Leiden · 3 resolutions');
+  assert.equal(stepTitle(leiden, { list: 'resolutions', each: 'resolution', values: [2] }), 'Leiden · 1 resolution');
   assert.equal(stepTitle(leiden, undefined), 'Leiden');
 
   // A sweep declared wrong is refused by name.
-  const layout = spec => () => defineMethod({ ...EXAMPLE_LAYOUT_SPEC, ...spec });
+  const layout = spec => () => defineExample({ ...EXAMPLE_LAYOUT_SPEC, ...spec });
   const options = EXAMPLE_LAYOUT_SPEC.options;
   assert.throws(layout({ sweep: { list: 'spreads' } }), { code: 'sweep-shape' });
   assert.throws(layout({ sweep: { list: 'spread', each: 'spread' } }), { code: 'sweep-list' });
@@ -1111,8 +1393,8 @@ test('a method\'s sweep lands each value as the run of that value alone: the lis
   assert.throws(layout({ options: options.map(option => (option.key === 'spreads' ? { ...option, default: [1] } : option)) }), { code: 'sweep-list' });
   assert.throws(layout({ kernel: { ...EXAMPLE_LAYOUT_SPEC.kernel, sweepChain: undefined } }), { code: 'kernel-sweep' });
   assert.throws(layout({ name: { ...EXAMPLE_LAYOUT_SPEC.name, base: () => 'X_example' } }), { code: 'sweep-rung-keys' });
-  assert.throws(() => defineMethod({ ...EXAMPLE_SPEC, kernel: { ...EXAMPLE_SPEC.kernel, sweepChain: 1 } }), { code: 'kernel-sweep' });
-  assert.throws(() => defineMethod({ ...EXAMPLE_LAYOUT_SPEC, diagnostics: [{ id: 'ladder', title: 'By spread', plot: 'barplot', reads: { summary: ['cells'], siblings: 'random_state' } }] }), { code: 'diagnostic-reads-siblings' });
+  assert.throws(() => defineExample({ ...EXAMPLE_SPEC, kernel: { ...EXAMPLE_SPEC.kernel, sweepChain: 1 } }), { code: 'kernel-sweep' });
+  assert.throws(() => defineExample({ ...EXAMPLE_LAYOUT_SPEC, diagnostics: [{ id: 'ladder', title: 'By spread', plot: 'barplot', reads: { summary: ['cells'], siblings: 'random_state' } }] }), { code: 'diagnostic-reads-siblings' });
 });
 
 test('every gesture a method offers fills in a step its action takes as it stands, so the step replays with no gesture; a gesture declared without what it fills is refused by name', () => {
@@ -1131,7 +1413,7 @@ test('every gesture a method offers fills in a step its action takes as it stand
     if (problem !== null) gaps.push(`${method.id}: its ${gesture} records a step ${type} refuses: ${problem}`);
     else if (type === method.action && !method.options.validate(params).valid) gaps.push(`${method.id}: its ${gesture} records options its form refuses`);
   };
-  for (const method of [...METHODS, defineMethod(EXAMPLE_SPEC)].filter(each => each.gestures.length > 0)) {
+  for (const method of [...METHODS, defineExample(EXAMPLE_SPEC)].filter(each => each.gestures.length > 0)) {
     const options = gestureOptions(method);
     const draft = { ...method.options.defaults(), show: true };
     for (const gesture of method.gestures) {
@@ -1154,17 +1436,17 @@ test('every gesture a method offers fills in a step its action takes as it stand
   assert.deepEqual(gestureOptions(methodOf('leiden')), { each: 'resolution', list: 'resolutions', ladder: [0.1, 0.2, 0.4, 0.6, 0.8, 1, 1.5, 2], restrict: 'restrict_to' });
 
   // Declared wrong, a gesture is refused with what it needs.
-  const example = gestures => () => defineMethod({ ...EXAMPLE_SPEC, gestures });
+  const example = gestures => () => defineExample({ ...EXAMPLE_SPEC, gestures });
   assert.throws(example(['draw']), { code: 'gestures-list' });
   assert.throws(example(['join', 'join']), { code: 'gestures-list' });
   assert.throws(example([]), { code: 'gestures-list' });
   assert.throws(example('join'), { code: 'gestures-list' });
-  assert.throws(() => defineMethod({ ...EXAMPLE_LAYOUT_SPEC, gestures: ['scrub', 'join'] }), { code: 'gestures-list' });
+  assert.throws(() => defineExample({ ...EXAMPLE_LAYOUT_SPEC, gestures: ['scrub', 'join'] }), { code: 'gestures-list' });
   assert.throws(example(['scrub']), { code: 'gesture-needs' });
   assert.throws(example(['cut']), { code: 'gesture-needs' });
-  assert.throws(() => defineMethod({ ...EXAMPLE_LAYOUT_SPEC, gestures: ['separate'] }), { code: 'gesture-needs' });
+  assert.throws(() => defineExample({ ...EXAMPLE_LAYOUT_SPEC, gestures: ['separate'] }), { code: 'gesture-needs' });
   const { searchChain: _chain, searched: _searched, ...unsearching } = methodOf('leiden').kernel;
-  assert.throws(() => defineMethod({ ...EXAMPLE_LAYOUT_SPEC, outputs: [...EXAMPLE_LAYOUT_SPEC.outputs, { role: 'labels', structure: 'obs.labels', final: true }], kernel: { ...EXAMPLE_LAYOUT_SPEC.kernel, ...unsearching, searchChain: undefined, searched: undefined }, gestures: ['separate'] }), { code: 'gesture-needs' });
+  assert.throws(() => giveKernel(methodOf('leiden'), unsearching), { code: 'gesture-needs' });
   for (const [gesture, needs] of Object.entries(GESTURE_NEEDS)) assert.ok(METHOD_GESTURES.includes(gesture) && Array.isArray(needs), gesture);
 });
 
@@ -1207,6 +1489,57 @@ test('gene selection offers the flavours of its table, rules out without counts 
   assert.equal(method.options.isVisible('n_bins', defaults, said(true)), false, 'Automatic on counts is the deviance, which reads no bins');
   assert.equal(method.options.isVisible('n_bins', defaults, said(false)), true, 'Automatic on values that are not counts is seurat');
   assert.equal(method.options.isVisible('min_mean', { ...defaults, n_top_genes: null }, said(true)), true, 'Automatic by cut-offs is seurat, on any matrix');
+});
+
+test('a gene selection\'s lines ask for the genes its run selects: Least cells of a gene leaves genes out before the call, for every flavour', () => {
+  const method = methodOf('highly-variable-genes');
+  const defaults = method.options.defaults();
+  // The lines a person copies, run in scanpy on the cells it ran on, select its genes and write its columns: scanpy's
+  // filter_genes, its call on a copy of the genes kept, and the copy's columns back at every gene's place.
+  assert.equal(method.code({ ...defaults, flavor: 'seurat', n_top_genes: 2000, n_bins: 20, target_sum: 1e4 }), [
+    'sc.pp.normalize_total(adata, target_sum=10000)',
+    'sc.pp.log1p(adata)',
+    '# Least cells of a gene (20): scanpy\'s filter_genes before the selection, on a copy; a gene left out has no statistics',
+    'kept = sc.pp.filter_genes(adata.X, min_cells=20)[0]',
+    'filtered = adata[:, kept].copy()',
+    'sc.pp.highly_variable_genes(filtered, flavor="seurat", n_top_genes=2000, n_bins=20)',
+    'adata.uns["hvg"] = filtered.uns["hvg"]',
+    'for key in ["highly_variable", "means", "dispersions", "dispersions_norm"]:',
+    '    column = np.full(adata.n_vars, np.nan) if filtered.var[key].dtype.kind == "f" else np.zeros(adata.n_vars, filtered.var[key].dtype)',
+    '    column[kept] = filtered.var[key].to_numpy()',
+    '    adata.var[key] = column',
+  ].join('\n'));
+  // Values that are not counts are read back by the base scanpy finds in the object: said where it is not e.
+  const readBack = log_base => method.code({ ...defaults, flavor: 'seurat', n_top_genes: 100, n_bins: 20, min_cells: 0, log_base }).split('\n');
+  const call = 'sc.pp.highly_variable_genes(adata, flavor="seurat", n_top_genes=100, n_bins=20)';
+  assert.deepEqual(readBack(null), [call]);
+  assert.deepEqual(readBack(2), ['adata.uns["log1p"] = {"base": 2}', call]);
+  // scry's call answers the genes selected of the genes it is given.
+  const deviance = { ...defaults, flavor: 'deviance', n_top_genes: 4000 };
+  assert.equal(method.code(deviance).split('\n').slice(1).join('\n'), [
+    '# Least cells of a gene (20): the genes in fewer cells are left out before the selection',
+    'selected <- scry::devianceFeatureSelection(sce[Matrix::rowSums(counts(sce) > 0) >= 20, ], assay = "counts", fam = "binomial", nkeep = 4000)',
+  ].join('\n'));
+  assert.equal(method.code({ ...deviance, min_cells: 0, batch_key: 'sample' }).split('\n').slice(1).join('\n'),
+    'selected <- scry::devianceFeatureSelection(sce, assay = "counts", fam = "binomial", nkeep = 4000, batch = sce[["sample"]])', 'with every gene in, the call alone');
+  for (const id of HVG_FLAVOR_IDS.filter(flavor => flavor !== 'deviance')) {
+    const called = `${id === 'pearson_residuals' ? 'sc.experimental.pp' : 'sc.pp'}.highly_variable_genes(`;
+    for (const batch_key of [null, 'sample']) {
+      for (const n_top_genes of flavorRow(id).cutoffs ? [500, null] : [500]) {
+        const params = { ...defaults, flavor: id, n_top_genes, batch_key, matrix: 'layer:counts' };
+        const said = `${id}${batch_key === null ? '' : ' in batches'}${n_top_genes === null ? ' by cut-offs' : ''}`;
+        const lines = method.code(params).split('\n');
+        const call = lines.find(line => line.startsWith(called));
+        // The genes kept by the matrix read, the call on them alone, and every column it writes put back.
+        assert.ok(lines.includes('kept = sc.pp.filter_genes(adata.layers["counts"], min_cells=20)[0]'), `${said}: filter_genes on the matrix read`);
+        assert.ok(call.startsWith(`${called}filtered, `) && call.includes(`flavor="${id}"`) && call.includes('layer="counts"') && call.includes(batch_key === null ? '' : 'batch_key="sample"'), `${said}: the call on the genes kept: ${call}`);
+        const written = keysAt(method, { params }).written;
+        const putBack = lines.find(line => line.startsWith('for key in '));
+        assert.equal(putBack, `for key in [${Object.entries(written).filter(([role]) => role !== 'record').map(([, key]) => `"${key}"`).join(', ')}]:`, `${said}: every column the run writes`);
+        assert.equal(method.code({ ...params, min_cells: 0 }).split('\n').at(-1), call.replace('(filtered, ', '(adata, '), `${said}: with every gene in, scanpy's call alone`);
+      }
+    }
+  }
 });
 
 test('the method reference writes each method\'s lines from a recipe, its fence in the language of what the recipe stands for, and hands no Automatic choice to its lines or what they stand for', () => {
@@ -1283,10 +1616,12 @@ function fetchedChainAt(method, shape) {
   run.push({ method, resolved, shape, feeds, passes: passesAt(method, resolved, shape, { fetched: true }) });
   const { steps, methods } = runChain(run);
   const fetches = methods.flatMap(own => own.fills.filter(fill => fill.pass !== undefined && fill.part !== 'order').map(fill => ({ step: fill.step, bytes: own.passes[fill.pass].facts.cost.fetchBytes })));
-  return { steps, downloadOf: price => fetches.reduce((sum, { step, bytes }) => sum + price.steps[step].reads * bytes, 0) };
+  // A second part laid out at the most before the first made its lengths is priced at the most too.
+  const secondAtMost = methods.some(own => (own.second ?? null) !== null && own.second.least !== true);
+  return { steps, secondAtMost, downloadOf: price => fetches.reduce((sum, { step, bytes }) => sum + price.steps[step].reads * bytes, 0) };
 }
 
-test('every method\'s chain is priced, and a share of the cells never costs more time, download or memory than a larger share, on either transport and in any room; memory only where every cell fits the room on some number of workers', t => {
+test('every method\'s chain is priced, one priced at the most it can take says why only a run tells, and a share of the cells never costs more time, download or memory than a larger share, on either transport and in any room; memory only where every cell fits the room on some number of workers', t => {
   holdMachine({ cores: 8, gangWorkers: null, kernelRuns: null });
   forgetKernelRuns();
   const isolated = Object.getOwnPropertyDescriptor(globalThis, 'crossOriginIsolated');
@@ -1297,6 +1632,7 @@ test('every method\'s chain is priced, and a share of the cells never costs more
     else Object.defineProperty(globalThis, 'crossOriginIsolated', isolated);
   });
   const gaps = [];
+  const ceilings = new Set();
   const allowance = memoryAllowanceBytes();
   for (const transport of ['shared', 'handed']) {
     Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: transport === 'shared' });
@@ -1308,7 +1644,7 @@ test('every method\'s chain is priced, and a share of the cells never costs more
       for (const [cells, width] of [[7_000, 24], [60_000, 24], [400_000, 50]]) {
         for (const [holdsCounts, dims] of [true, false].flatMap(counts => [2, 3].map(dims => [counts, dims]))) {
           for (const method of METHODS) {
-            const chains = [10, 25, 50, 100].map(percent => ({ percent, chain: fetchedChainAt(method, shapeFor(method, shapeAt(Math.round((cells * percent) / 100), width, holdsCounts, dims))) }));
+            const chains = [10, 25, 50, 100].map(percent => ({ percent, chain: fetchedChainAt(method, shapeFor(method, shapeAt(Math.round((cells * percent) / 100), width, holdsCounts, dims), usualAsked(method))) }));
             // A method that computes from counts has no chain on a matrix of none.
             if (chains.some(({ chain }) => chain === null)) continue;
             const shares = chains.map(({ percent, chain }) => ({ percent, ...chain }));
@@ -1320,8 +1656,9 @@ test('every method\'s chain is priced, and a share of the cells never costs more
             const unbound = wholePrice.peakBytes > wholePrice.roomBytes;
             const where = `${method.id} (${transport}, a room of ${formatBytes(room)}, ${cells} cells of ${width} columns, ${holdsCounts ? 'counts' : 'no counts'}, ${dims} dimensions)`;
             let before = null;
-            for (const { percent, steps, downloadOf } of shares) {
+            for (const { percent, steps, secondAtMost, downloadOf } of shares) {
               const price = steps === whole ? wholePrice : priceChain(steps, { whole });
+              if (price.upTo || secondAtMost) ceilings.add(method.id);
               if (unbound && steps !== whole) {
                 const alone = priceChain(steps);
                 if (price.workers !== alone.workers || price.peakBytes !== alone.peakBytes || price.ms !== alone.ms) gaps.push(`${where}: every cell fits on no number of workers, and a ${percent}% share is not planned as it is alone (${price.workers} workers, ${formatBytes(price.peakBytes)} against ${alone.workers}, ${formatBytes(alone.peakBytes)})`);
@@ -1340,6 +1677,8 @@ test('every method\'s chain is priced, and a share of the cells never costs more
     }
   }
   noGaps(gaps);
+  // The words the (i) says beside the most: of every method priced so, and of no other.
+  assert.deepEqual(METHODS.filter(method => method.mostWhy !== null).map(method => method.id).sort(), [...ceilings].sort());
 });
 
 test('a traversal a run makes only where an earlier one found it needed is priced, and counted apart from those it always makes', t => {
@@ -1361,9 +1700,10 @@ test('a traversal a run makes only where an earlier one found it needed is price
     const step = priceChain(rereading).steps[steps.findIndex(each => each.program.id === 'hvg-pass')];
     return [step.reads, step.fewestReads];
   };
-  // seurat_v3 reads the values again only where a pair passed its clip; the deviance always reads them twice.
+  // seurat_v3 reads the values again only where a pair passed its clip; a model of the cells' totals always reads the
+  // genes' cells, the totals over the genes kept, then its sums.
   assert.deepEqual(reads('seurat_v3'), [2, 1]);
-  assert.deepEqual(reads('deviance'), [2, 2]);
+  for (const flavor of ['deviance', 'pearson_residuals']) assert.deepEqual(reads(flavor), [3, 3], flavor);
 });
 
 test('every method has its section of the generated reference and of the guide', t => {

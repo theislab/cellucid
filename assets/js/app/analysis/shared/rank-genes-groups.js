@@ -10,10 +10,20 @@
  *
  * - `params`: `groupby` (the obs column its groups are the categories of,
  *   as the object written names it: a column the same apply renames, or an
- *   earlier one did, by its name there), `reference` (`rest`, or the reference group's
+ *   earlier one did, by its name there, as every group is by the name its
+ *   category has there), `reference` (`rest`, or the reference group's
  *   name), `method` and `corr_method` in scanpy's words (`SCANPY_METHODS`,
  *   `SCANPY_CORRECTIONS`), `use_raw` (the result read `raw.X`) and `layer`
- *   (the layer it read; absent when none).
+ *   (the layer it read; absent when none); for a Wilcoxon result also
+ *   `tie_correct`, whether ties count in its scores, as scanpy's argument
+ *   says it (`SCANPY_TIE_CORRECT`), and `cellucid_pvals`, its p-value
+ *   convention (`exact`, `normal` or `normal_tie`), which scanpy's own
+ *   record does not hold. scanpy's `params` has no word for the values tested: a test of
+ *   counts reads them normalized and log1p, which the record's provenance and
+ *   its row's note say (`anndata-copy.js`). On those values a rerun in scanpy
+ *   with `tie_correct` gives these scores, ranking and p-values under
+ *   `normal` and `normal_tie`. Under `exact` it gives others: scanpy has no
+ *   exact test, and these scores are the z of the exact p-values.
  * - `names`, `scores`, `logfoldchanges`, `pvals`, `pvals_adj`: record
  *   arrays, one field a tested group (its name), one row a gene of the
  *   result. A group's rows are its tested genes by score, highest first
@@ -24,7 +34,11 @@
  *   identifier `idOf` gives), not the name the data mapping shows.
  * - `pts` (and `pts_rest` when the reference is the rest): data frames of
  *   the genes by the tested groups, the share of a group's cells (of the
- *   rest's) in which the gene is non-zero: Cellucid's percents over 100.
+ *   rest's) in which the gene is non-zero: Cellucid's percents over 100. A
+ *   group is a column of theirs, and so a path in a file, where a field of
+ *   a record array is none: of a group named `NK/T` a writer leaves both
+ *   out (`anndata-copy.js` `groupOfNoColumn`), as scanpy does without
+ *   `pts=True`.
  *
  * The markers' own statistics scanpy has no key for (AUROC, a small
  * group's fate) are not written (the CSV export keeps them).
@@ -40,28 +54,11 @@
  */
 
 import { matrixRef } from '../../../data/anndata/element-slots.js';
+import { ContractError } from '../../../utils/errors.js';
+import { SCANPY_CORRECTIONS, SCANPY_METHODS, SCANPY_TIE_CORRECT } from './scanpy-names.js';
 
 /** The `uns` key scanpy keeps the record under; a second is numbered (`rank_genes_groups_2`). */
 export const RANK_GENES_GROUPS_KEY = 'rank_genes_groups';
-
-/**
- * Cellucid's test (`metadata.method`) in scanpy's words (`params.method`).
- * Its keys are the tests the options offer (`options/marker-options.js`).
- */
-export const SCANPY_METHODS = Object.freeze({
-  wilcox: 'wilcoxon',
-  ttest: 't-test',
-  ttest_overestim_var: 't-test_overestim_var',
-});
-
-/**
- * Cellucid's multiple-testing correction (`metadata.correction`) in scanpy's
- * words (`params.corr_method`). Its keys are the corrections the options offer.
- */
-export const SCANPY_CORRECTIONS = Object.freeze({
-  bh: 'benjamini-hochberg',
-  bonferroni: 'bonferroni',
-});
 
 /** `value`'s row of a scanpy table, or null: only the table's own rows (never `constructor`). */
 function scanpyName(table, value) {
@@ -69,28 +66,13 @@ function scanpyName(table, value) {
 }
 
 /**
- * Both tables as the exact bytes of the shared `rank-genes-groups-names.json`,
+ * The tables as the exact bytes of the shared `rank-genes-groups-names.json`,
  * which cellucid-python and cellucid-r read to write the same record.
  */
 export function scanpyNamesJson() {
-  return `${JSON.stringify({ schema: 1, methods: SCANPY_METHODS, corrections: SCANPY_CORRECTIONS }, null, 2)}\n`;
-}
-
-/**
- * The cells a Marker genes result was computed on, and whether they were
- * the cells genes were read for (a cell-major file's gene sample). Against
- * the rest, every cell of its groups (the cells in its scope with a
- * category of the column it grouped by: a group not tested is in the rest);
- * against a group, the tested groups' cells and that group's.
- *
- * @param {{stats: {groups: ReadonlyArray<{cellCount: number, tested: boolean, reference?: boolean}>}, metadata: {geneSample?: object|null}}} result
- * @returns {{cells: number, geneSample: boolean}}
- */
-export function markersComputedOn({ stats, metadata }) {
-  const against = stats.groups.some(group => group.reference === true);
-  let cells = 0;
-  for (const group of stats.groups) if (!against || group.tested === true || group.reference === true) cells += group.cellCount;
-  return { cells, geneSample: (metadata.geneSample ?? null) !== null };
+  return `${JSON.stringify({
+    schema: 1, methods: SCANPY_METHODS, corrections: SCANPY_CORRECTIONS, tie_correct: SCANPY_TIE_CORRECT,
+  }, null, 2)}\n`;
 }
 
 /**
@@ -123,26 +105,35 @@ const fractions = percents => Float64Array.from(percents, value => value / 100);
  * `CopyChanges.uns` takes it.
  *
  * @param {{stats: import('../genes-panel/constants.js').MarkerStatistics, metadata: Object}} result
- * @param {{matrix: string, idOf?: (name: string) => string, groupby?: string}} read - `matrix`: the matrix the
- *   result read (`X`, `raw` or `layer:<name>`; the mapped one resolved); `idOf`: a gene's var index name from the
+ * @param {{matrix: string, idOf?: (name: string) => string, groupby?: string, groupNames?: ReadonlyArray<string>}} read - `matrix`: the matrix the
+ *   result read (`X`, `raw` or `layer:<name>`: its `metadata.matrixRead`); `idOf`: a gene's var index name from the
  *   name the result holds (`gene-sets.js` `geneIdentities`); `groupby`: the column it grouped by as the object
- *   written names it (`anndata-copy.js` `columnNamesAfter`), the result's own `groupBy` by default
+ *   written names it, and `groupNames`: each of its groups, tested or not, as that column's categories are called there
+ *   (`anndata-copy.js` `groupNamesOf`); the result's own names by default
  * @returns {Record<string, unknown>}
  */
-export function rankGenesGroupsOf({ stats, metadata }, { matrix, idOf = name => name, groupby = metadata.groupBy }) {
+export function rankGenesGroupsOf({ stats, metadata }, {
+  matrix, idOf = name => name, groupby = metadata.groupBy, groupNames = stats.groups.map(group => String(group.groupName)),
+}) {
   const method = scanpyName(SCANPY_METHODS, metadata.method);
-  if (method === null) throw new RangeError(`A Marker genes result tested with '${String(metadata.method)}' has no scanpy name.`);
+  if (method === null) throw new ContractError('scanpy-method-name', `A Marker genes result tested with '${String(metadata.method)}' has no scanpy name.`);
   const corr = scanpyName(SCANPY_CORRECTIONS, metadata.correction);
-  if (corr === null) throw new RangeError(`A Marker genes result corrected with '${String(metadata.correction)}' has no scanpy name.`);
+  if (corr === null) throw new ContractError('scanpy-correction-name', `A Marker genes result corrected with '${String(metadata.correction)}' has no scanpy name.`);
+  const wilcoxon = metadata.method === 'wilcox';
+  const tieCorrect = wilcoxon ? scanpyName(SCANPY_TIE_CORRECT, metadata.pConvention) : null;
+  if (wilcoxon && tieCorrect === null) {
+    throw new ContractError('scanpy-p-convention-name', `A Marker genes result with Wilcoxon p-values '${String(metadata.pConvention)}' has no scanpy name.`);
+  }
   const read = matrixRef(matrix);
-  const reference = stats.groups.find(group => group.reference === true) ?? null;
+  const reference = stats.groups.findIndex(group => group.reference === true);
   const params = {
     groupby,
-    reference: reference === null ? 'rest' : String(reference.groupName),
+    reference: reference < 0 ? 'rest' : groupNames[reference],
     method,
     use_raw: read.slot === 'raw',
     ...(read.slot === 'layers' ? { layer: read.key } : {}),
     corr_method: corr,
+    ...(wilcoxon ? { tie_correct: tieCorrect, cellucid_pvals: metadata.pConvention } : {}),
   };
   const ids = stats.genes.map(gene => idOf(gene));
   const fields = { names: [], scores: [], logfoldchanges: [], pvals: [], pvals_adj: [] };
@@ -150,7 +141,7 @@ export function rankGenesGroupsOf({ stats, metadata }, { matrix, idOf = name => 
   const ptsRest = [];
   stats.groups.forEach((group, index) => {
     if (group.tested !== true) return;
-    const name = String(group.groupName);
+    const name = groupNames[index];
     const { order, tested } = rowOrder(stats.scoresByGroup[index], stats.pValuesByGroup[index]);
     fields.names.push({ name, values: order.map(gene => ids[gene]) });
     fields.scores.push({ name, values: inOrder(Float32Array, stats.scoresByGroup[index], order, tested) });
@@ -164,6 +155,6 @@ export function rankGenesGroupsOf({ stats, metadata }, { matrix, idOf = name => 
   const record = { params };
   for (const [key, list] of Object.entries(fields)) record[key] = { $records: { rows, fields: list } };
   record.pts = { $frame: { index: ids, columns: pts } };
-  if (reference === null) record.pts_rest = { $frame: { index: ids, columns: ptsRest } };
+  if (reference < 0) record.pts_rest = { $frame: { index: ids, columns: ptsRest } };
   return record;
 }

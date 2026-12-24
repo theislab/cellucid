@@ -30,6 +30,12 @@ export const ROWS_CELLS = 300;
 export const PREPARE_FIXTURE = path.join(FIXTURES, 'compute-counts.h5ad');
 export const PREPARE_LOG1P_FIXTURE = path.join(FIXTURES, 'compute-counts-log1p.h5ad');
 export const PREPARE_CELLS = 600;
+/** A cut of a public CITE-seq dataset, its proteins in `obsm` (`scripts/generate-cite-fixtures.py`). */
+export const CITE_FIXTURE = path.join(FIXTURES, 'compute-cite.h5ad');
+export const CITE_CELLS = 800;
+/** Counts of 400 cells in four samples, two of each condition, with cell types that every sample holds. */
+export const SAMPLES_FIXTURE = path.join(FIXTURES, 'compute-quality-first-class.h5ad');
+export const SAMPLES_CELLS = 400;
 /**
  * A Cell Ranger `.h5` of counts and nothing else (`tests/fixtures/compute/synthetic-counts.h5`, 3,000 cells; no obs
  * field, so none names a sample): the file workflow 1 starts from.
@@ -42,7 +48,7 @@ export const TIMED = /^(estimate|unknown)$/;
 
 /**
  * A row's status line is a price: the methods it makes first (space-separated ids, none by default), its time (an
- * `estimate` by default, a `ceiling`, `computed` or `unknown`) and, where given, its cells. Read from the keys the
+ * `estimate` by default, `usual`, a `ceiling`, `computed` or `unknown`) and, where given, its cells. Read from the keys the
  * line carries beside its words (`family-row.js` `priceKeys`); waits until the line is that price.
  *
  * @param {import('@playwright/test').Locator} status - The row's `.compute-status`
@@ -60,13 +66,13 @@ export async function expectPriced(status, { first = '', time = 'estimate', cell
  * the dataset no longer holds, the values its genes are read in, its result's one line).
  */
 const ONE_LINE = [
-  '.compute-status', '.compute-queue-line', '.compute-result-about', '.compute-result-state', '.compute-computed > .empty-state',
+  '.compute-status', '.cells-line', '.compute-queue-line', '.compute-carry-line', '.compute-result-about', '.compute-result-state', '.compute-computed > .empty-state',
   '.compute-family .field-label', '.compute-family .disclosure-title', '.compute-diagnostic-title > span', '.compute-diagnostic-missing',
   '.compute-numbers-list .disclosure-title', '.compute-draw-status', '.compute-draw-scrub .slider-value',
   '.analysis-run-reason', '.analysis-setting-gone', '.analysis-values-line', '.analysis-result-line', '.reference-field .status-line',
 ].join(', ');
 /** The rows of controls that stand on one line: every control of one is at the same height. */
-const ONE_ROW = '.compute-status-row, .reference-field .status-line-row, .compute-actions, .compute-result-actions, .compute-queue-run, .compute-diagnostic-title, .compute-draw-row, .compute-draw-tools';
+const ONE_ROW = '.compute-status-row, .reference-field .status-line-row, .run-actions, .compute-result-actions, .compute-queue-run, .compute-diagnostic-title, .compute-draw-row, .compute-draw-tools';
 
 /**
  * Dispatch an action in the page: its outcome, or `{refused: code}`. Through the registry the app sets for dev
@@ -80,6 +86,17 @@ export const act = (page, type, params = {}) => page.evaluate(async ([actionType
     throw error;
   }
 }, [type, params]);
+
+/** The step the history is at. */
+export const headStep = page => page.evaluate(() => window._cellucidHistories.current().active.headId);
+
+/** Undo, a step at a time as a person does, until the history is at `step` again. */
+export async function undoTo(page, step) {
+  while (await headStep(page) !== step) {
+    expect((await act(page, 'history.undo')).refused, 'Undo').toBeUndefined();
+    await whenActionsDone(page);
+  }
+}
 
 /**
  * Open the app, pick the file, and answer the Analysis panel's rows.
@@ -106,6 +123,16 @@ export async function openRows(page, acceptance, { file = ROWS_FIXTURE, cells = 
     header: id => panel.locator(`#analysis-header-${id}`),
     region: id => panel.locator(`#analysis-panel-${id}`),
   };
+}
+
+/** The facts behind a row's line, by label: what its (i) holds now. */
+export async function lineFacts(page, row, family) {
+  await row.getByRole('button', { name: `About a run of ${family}` }).click();
+  const tip = page.getByRole('dialog', { name: `About a run of ${family}` });
+  await expect(tip).toBeVisible();
+  const labels = await tip.locator('.compute-status-steps dt').allTextContents();
+  const values = await tip.locator('.compute-status-steps dd').allTextContents();
+  return { tip, facts: Object.fromEntries(labels.map((label, at) => [label, values[at]])) };
 }
 
 /**

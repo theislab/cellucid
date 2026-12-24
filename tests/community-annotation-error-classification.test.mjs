@@ -18,6 +18,7 @@ import {
   isWorkerUnreachable,
 } from '../assets/js/app/ui/modules/community-annotation/github-error-classification.js';
 import { BYTE_SOURCE_FAILURES, ByteSourceError } from '../assets/js/formats/io/byte-source.js';
+import { parseExactJson } from '../assets/js/app/community-annotations/wire-contract.js';
 
 const withProps = (message, props) => Object.assign(new Error(message), props);
 
@@ -42,12 +43,17 @@ test('statuses and the transport\'s flags decide', () => {
 });
 
 test('codes decide: Worker versions, layout, contract, unreachable, cut answers', () => {
-  assert.equal(isWorkerCompatibilityFailure(withProps('x', { code: 'GITHUB_WORKER_OUTDATED' })), true);
-  assert.equal(isWorkerCompatibilityFailure(withProps('x', { code: 'GITHUB_WORKER_INCOMPATIBLE' })), true);
-  assert.equal(isAnnotationRepoStructureError(withProps('x', { code: 'COMMUNITY_ANNOTATION_REPOSITORY_LAYOUT_INVALID' })), true);
-  assert.equal(isAnnotationContractError(withProps('x', { code: 'COMMUNITY_ANNOTATION_CONTRACT_INVALID' })), true);
-  assert.equal(isAnnotationContractError(withProps('x', { code: 'COMMUNITY_ANNOTATION_FILE_TOO_LARGE' })), true);
-  const unreachable = withProps('x', { code: 'GITHUB_WORKER_UNREACHABLE', answeredBefore: true });
+  // A Worker this Cellucid cannot use is one by its kind, whichever reason its code names.
+  assert.equal(isWorkerCompatibilityFailure(withProps('x', { code: 'github-worker-outdated', kind: 'github-worker-incompatible' })), true);
+  assert.equal(isWorkerCompatibilityFailure(withProps('x', { code: 'github-worker-unreachable' })), false);
+  assert.equal(isAnnotationRepoStructureError(withProps('x', { kind: 'annotation-layout-invalid' })), true);
+  // A refusal of the annotation contract is one by its kind, whichever rule its code names.
+  const refusalOf = text => { try { parseExactJson(text); } catch (error) { return error; } throw new Error('accepted'); };
+  assert.equal(isAnnotationContractError(refusalOf('{')), true);
+  assert.equal(isAnnotationContractError(refusalOf('{"a":1,"a":2}')), true);
+  assert.equal(isAnnotationContractError(withProps('x', { code: 'annotation-json-syntax' })), false);
+  assert.equal(isAnnotationContractError(withProps('x', { code: 'annotation-file-too-large' })), true);
+  const unreachable = withProps('x', { code: 'github-worker-unreachable', answeredBefore: true });
   assert.equal(isWorkerUnreachable(unreachable), true);
   assert.equal(isTransientRoleResolutionFailure(unreachable), true);
   const unanswered = new ByteSourceError(BYTE_SOURCE_FAILURES.NETWORK, 'x', { phase: 'answer' });
@@ -55,8 +61,8 @@ test('codes decide: Worker versions, layout, contract, unreachable, cut answers'
   const cut = new ByteSourceError(BYTE_SOURCE_FAILURES.NETWORK, 'x', { phase: 'body' });
   assert.equal(isResponseCut(cut), true);
   assert.equal(isWorkerUnreachable(cut), false, 'an answer that began is not an unreachable Worker');
-  assert.equal(isResponseCut(withProps('x', { code: 'COMMUNITY_ANNOTATION_RESPONSE_CUT' })), true);
-  assert.equal(isTransientRoleResolutionFailure(withProps('x', { code: 'COMMUNITY_ANNOTATION_RESPONSE_CUT', transient: true })), true);
+  assert.equal(isResponseCut(withProps('x', { code: 'github-answer-cut' })), true);
+  assert.equal(isTransientRoleResolutionFailure(withProps('x', { code: 'github-answer-cut', transient: true })), true);
   assert.equal(isTransientRoleResolutionFailure(withProps('x', { status: 503 })), true);
   assert.equal(isTransientRoleResolutionFailure(withProps('x', { status: 422 })), false);
 });

@@ -10,7 +10,8 @@
  * every provider whose values can carry a key
  * (web addresses, Dropbox, Google Drive); and the sinks: the connection's
  * locator (sessions, the connection list), the page address, Share links,
- * badges and the subsample link, the debug snapshot's address, the opening
+ * badges, the subsample link and the annotation repository's link, the debug
+ * snapshot's address, the opening
  * progress, and every read and opening failure (message, details, console).
  */
 import './helpers/anndata-reader-in-process.mjs';
@@ -19,7 +20,7 @@ import nodeTest from 'node:test';
 
 import { getNotificationCenter } from '../assets/js/app/notification-center.js';
 import { captureDatasetSourceRecord } from '../assets/js/app/session/dataset-source-record.js';
-import { dataLinkLeavesOutAccess, readDataSourceUrlParameters } from '../assets/js/app/url-state.js';
+import { annotationShareLink, dataLinkLeavesOutAccess, readDataSourceUrlParameters } from '../assets/js/app/url-state.js';
 import { buildShareUrl } from '../assets/js/app/ui/modules/share-dialog.js';
 import { DataSourceError } from '../assets/js/data/data-source.js';
 import { LinkDataSource } from '../assets/js/data/link-source.js';
@@ -28,6 +29,7 @@ import { TransferLog } from '../assets/js/data/transfer-log.js';
 import { linkIdentity, publicLink } from '../assets/js/formats/io/link-credentials.js';
 import { linkLeavesOutParts, textWithPublicLinks } from '../assets/js/formats/io/link-text.js';
 import { getProviderRegistry, publicPageAddress } from '../assets/js/data/sources/registry.js';
+import { keptLinkOf, readTargetOf } from '../assets/js/data/sources/link-read-targets.js';
 import { BYTE_SOURCE_FAILURES, ByteSourceError } from '../assets/js/formats/io/byte-source.js';
 import { serveFixtureHost } from './helpers/fixture-web-host.mjs';
 import { onVirtualTimeEach } from './helpers/virtual-time.mjs';
@@ -117,6 +119,15 @@ test('a link\'s identity holds no credential, is the same however it is signed, 
   );
 });
 
+test('a path of this computer is kept as its file\'s name, and read through the path in this tab', () => {
+  for (const [path, name] of [['/home/someone/study/trial.h5ad', 'trial.h5ad'], ['~/atlas.zarr/', 'atlas.zarr'], ['D:\\data\\trial.rds', 'trial.rds']]) {
+    assert.equal(keptLinkOf(path), name);
+    assert.equal(readTargetOf(name), path);
+  }
+  // A place in a folder the host reads, a sample, an address of a host's own: as given.
+  for (const text of ['refs/trial.h5ad', 'pancreas', 'gh:theislab/data', '10.1038/s41586-024']) assert.equal(keptLinkOf(text), text);
+});
+
 test('text names every link by its public form; a documentation anchor stays', () => {
   assert.equal(
     textWithPublicLinks('https://b.example/a.h5ad?X-Amz-Signature=SECRET&versionId=3: the host answered HTTP 403.'),
@@ -170,6 +181,7 @@ test('every provider whose values can carry a key resolves to a read target and 
   // Unrecognized text is shown without whatever looks like a credential.
   assert.equal(registry.publicFormOf('ftp://bucket/a.h5ad?X-Amz-Signature=SECRET'), 'ftp://bucket/a.h5ad');
   assert.throws(() => registry.resolve('ftp://bucket/a.h5ad?X-Amz-Signature=SECRET'), error => {
+    assert.equal(error.code, 'link-not-web-address');
     assertNoSecret(error.message, 'refusal message');
     assertNoSecret(JSON.stringify(error.details), 'refusal details');
     return true;
@@ -213,6 +225,13 @@ test('an opened link gives its public form to the connection, sessions and Share
   assertNoSecret(decodeURIComponent(buildShareUrl('link', dropbox)), 'Dropbox share link');
   assert.equal(dataLinkLeavesOutAccess(dropbox), true);
 
+  // The annotation repository's link opens the same dataset of the same catalog with it, and holds nothing else
+  // of the address (a served viewer's token).
+  assert.deepEqual(
+    [...new URL(annotationShareLink(`${page}&sampleCatalog=https%3A%2F%2Fhost.example%2Fsets%2F&viewerToken=SECRET&annotations=old/repo#view=2`, 'lab/atlas@main')).searchParams],
+    [['data', shown], ['cells', '100'], ['seed', '1'], ['sampleCatalog', 'https://host.example/sets/'], ['annotations', 'lab/atlas@main']],
+  );
+
   // The debug snapshot reports where the page is with the public form.
   assert.equal(publicPageAddress(page), `https://www.cellucid.com/?data=${encodeURIComponent(shown)}&cells=100&seed=1`.replace(/%2F/g, '%2F'));
   assertNoSecret(decodeURIComponent(publicPageAddress(page)), 'debug snapshot address');
@@ -222,14 +241,15 @@ test('a link that fails to open is named by its public form in the failure, its 
   const logged = silence(t);
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
-  for (const answer of [
-    () => new Response('denied', { status: 403 }),
-    () => { throw new TypeError('Failed to fetch'); },
+  for (const [answer, code] of [
+    [() => new Response('denied', { status: 403 }), 'host-refused'],
+    [() => { throw new TypeError('Failed to fetch'); }, 'host-refusing'],
   ]) {
     globalThis.fetch = async () => answer();
     const source = new LinkDataSource();
     const signed = `https://bucket.example.org/private/atlas.h5ad?${SIGNED['AWS SigV2']}`;
     await assert.rejects(source.connect(signed), error => {
+      assert.equal(error.code, code);
       assertNoSecret(error.message, 'message');
       assertNoSecret(JSON.stringify(error.details ?? {}), 'details');
       assertNoSecret(String(error.cause?.message ?? ''), 'cause');
@@ -250,7 +270,7 @@ test('every read and opening failure names a link by its public form, whichever 
     assert.equal(error.status, 403);
     assert.equal(error.details.phase, 'answer', 'other details are kept');
   }
-  const opening = new DataSourceError(`Failed to open ${signed}: no`, 'NETWORK_ERROR', 'link', { input: signed, url: signed });
+  const opening = new DataSourceError(`Failed to open ${signed}: no`, 'fetch-failed', 'link', { input: signed, url: signed });
   assertNoSecret(opening.message, 'DataSourceError message');
   assertNoSecret(JSON.stringify(opening.details), 'DataSourceError details');
 });

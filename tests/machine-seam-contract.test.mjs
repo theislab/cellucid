@@ -6,11 +6,15 @@
  *   measured, and a hold is refused whole when any of it is not a measure.
  * - A thread's holds are handed to every worker it starts, in the fragment
  *   of the worker's address, and a worker's module instance begins with
- *   them; a page never reads its own fragment.
+ *   them; a page never reads its own fragment. What one worker alone holds
+ *   (the lock its end is heard by) is no part of it: where the service
+ *   worker answers, WebKit may give a worker the address of another started
+ *   with it.
  * - Each measure's readers follow a hold: the link the reader plans on
  *   (its requests still measured by the source's meter), the host's seed,
- *   the decoding rate, the opening cost, the index pass rates, the cores,
- *   the reader's time an entry of a pass.
+ *   the decoding rate, the opening cost, the index pass rates, the cores
+ *   (the chunks a store decodes at once among them), the reader's time an
+ *   entry of a pass.
  * - The measures are the app's: every one is read somewhere in the
  *   sources, none is pinned beside this module, and the cores a pool is
  *   sized by are read nowhere else.
@@ -26,14 +30,15 @@ import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 
 import { MACHINE_MEASURES, heldMachine, holdMachine, isHeld, measureOf, reportedCores } from '../assets/js/utils/machine.js';
-import { handToWorkers, handedByStarter, startWorker } from '../assets/js/workers/worker-script.js';
+import { handToWorkers, handedByStarter, startWorker, workerEndedUnheard } from '../assets/js/workers/worker-script.js';
 import { LinkMeter, plannedLink } from '../assets/js/formats/io/link.js';
 import { LOCAL_POLICY, REMOTE_POLICY } from '../assets/js/formats/io/byte-source.js';
 import { plannedHostLink, pricingLink } from '../assets/js/data/host-link-memory.js';
 import { decodingRate } from '../assets/js/data/anndata/progressive-open.js';
 import { PassRates, wholeIsCheaper } from '../assets/js/data/anndata/prefix-column-index.js';
 import { decodeWorkerCount } from '../assets/js/formats/io/decode-pool.js';
-import { passEntryNs, passIntakeNs } from '../assets/js/app/worker-pool/kernel-run.js';
+import { decodeConcurrency } from '../assets/js/formats/zarr/open.js';
+import { kernelPace, passEntryNs, passIntakeNs } from '../assets/js/app/worker-pool/kernel-run.js';
 import { analysisWorkerCount } from '../assets/js/app/analysis/shared/performance-config.js';
 import { recordShownCells, resetShownCells, shownMsPerCell } from '../assets/js/data/opening-cost.js';
 import { DEVICE_DEFAULTS, deviceOf, machineOf } from './browser/helpers/device.mjs';
@@ -75,7 +80,7 @@ test('a held measure takes its measurement\'s place; one not held is measured', 
 test('a hold that is not of the machine\'s measures is refused whole', t => {
   releasing(t);
   holdMachine({ decodeBytesPerMs: 5 });
-  assert.throws(() => holdMachine({ decodeBytesPerMs: 9, frameMs: 1 }), /Unknown machine measure "frameMs"/);
+  assert.throws(() => holdMachine({ decodeBytesPerMs: 9, frameMs: 1 }), { code: 'machine-measure-unknown' });
   assert.throws(() => isHeld('frameMs'), TypeError);
   for (const refused of [
     { decodeBytesPerMs: 0 },
@@ -117,20 +122,23 @@ test('a thread\'s holds are handed to every worker it starts, in the fragment of
     }
 
     addEventListener() {}
+
+    terminate() {}
   };
   t.after(() => {
     if (previous === undefined) delete globalThis.Worker;
     else Object.defineProperty(globalThis, 'Worker', previous);
   });
   const script = new URL('https://app.example/assets/workers/reader.0123456789ab.js');
-
-  // Nothing held: the worker is started exactly as its caller asked.
-  holdMachine(null);
   const asked = { type: 'module', name: 'cellucid-decode' };
+  const sameRequest = address => `${address.origin}${address.pathname}${address.search}`;
+
+  // Nothing held: the worker is started at its caller's script, with its caller's options, handed no measures.
+  holdMachine(null);
   startWorker(script, asked);
-  assert.equal(started.at(-1).script, script);
+  assert.equal(sameRequest(started.at(-1).script), sameRequest(script));
   assert.equal(started.at(-1).options, asked);
-  assert.equal(handedByStarter('machine', workerScope(script)), undefined);
+  assert.equal(handedByStarter('machine', workerScope(started.at(-1).script)), undefined);
 
   // Held: in the fragment of the worker's address, read when the worker starts.
   const held = { link: { latencyMs: 2, bytesPerMs: 32_000 }, decodeBytesPerMs: 1e6, keptReadBytesPerMs: null, cores: 4 };
@@ -141,7 +149,7 @@ test('a thread\'s holds are handed to every worker it starts, in the fragment of
   assert.notEqual(address, script, 'the caller\'s address is not written to');
   assert.equal(script.hash, '');
   // The script asked for is the same: a fragment is no part of a request.
-  assert.equal(`${address.origin}${address.pathname}${address.search}`, `${script.origin}${script.pathname}${script.search}`);
+  assert.equal(sameRequest(address), sameRequest(script));
   assert.deepEqual(handedByStarter('machine', workerScope(address)), held);
   assert.equal(handedByStarter('another', workerScope(address)), undefined);
 
@@ -157,6 +165,106 @@ test('a thread\'s holds are handed to every worker it starts, in the fragment of
   assert.equal(handedByStarter('machine', workerScope('https://app.example/w.js#section')), undefined);
   assert.throws(() => handToWorkers('', () => 1), TypeError);
   assert.throws(() => handToWorkers('key', 1), TypeError);
+});
+
+/**
+ * The Web Locks of the page and the workers it starts, each lock held by the thread that asked for it until what it
+ * runs settles or the thread ends (`end`), and then by the next that asked. `as(thread)`: the locks as `thread` asks.
+ */
+function webLocks() {
+  const asked = new Map();
+  const grant = name => {
+    const [first] = asked.get(name) ?? [];
+    if (first === undefined || first.held) return;
+    first.held = true;
+    void Promise.resolve().then(() => first.run({ name })).then(() => release(name, first));
+  };
+  const release = (name, request) => {
+    asked.set(name, asked.get(name).filter(each => each !== request));
+    grant(name);
+  };
+  return {
+    as: thread => ({
+      request(name, run) {
+        const queue = asked.get(name) ?? [];
+        asked.set(name, [...queue, { thread, run, held: false }]);
+        grant(name);
+        return new Promise(() => {});
+      },
+    }),
+    end(thread) {
+      for (const [name, queue] of asked) for (const request of queue) if (request.thread === thread) release(name, request);
+    },
+  };
+}
+
+test('of workers started together one may be given another\'s address (WebKit): each is known as running, its caller hears nothing it did not ask for, and only the one that ends is said to have ended', async t => {
+  const globals = ['navigator', 'Worker', 'ErrorEvent', 'DedicatedWorkerGlobalScope', 'location', 'postMessage'];
+  const before = globals.map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+  t.after(() => {
+    for (const [name, descriptor] of before) {
+      if (descriptor === undefined) delete globalThis[name];
+      else Object.defineProperty(globalThis, name, descriptor);
+    }
+  });
+  const define = values => {
+    for (const [name, value] of Object.entries(values)) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  };
+  /** Every promise continuation queued so far has run. */
+  const settled = () => new Promise(resolve => setImmediate(resolve));
+  /** The module as each worker's own thread evaluates it: an instance a start. */
+  let instances = 0;
+  for (const [what, addressOf] of [
+    ['each at the other\'s', (addresses, k) => addresses[1 - k]],
+    ['both at one', addresses => addresses[0]],
+    ['each at its own', (addresses, k) => addresses[k]],
+  ]) {
+    const locks = webLocks();
+    const page = {
+      navigator: { locks: locks.as('page') },
+      ErrorEvent: class extends Event {
+        constructor(type, { error = null, message = '', ...init } = {}) {
+          super(type, init);
+          Object.assign(this, { error, message });
+        }
+      },
+      Worker: class extends EventTarget {
+        constructor(script) {
+          super();
+          this.address = script;
+        }
+
+        terminate() {}
+      },
+    };
+    define(page);
+    const heard = [[], []];
+    const workers = [0, 1].map(k => {
+      const worker = startWorker(new URL('https://app.example/assets/workers/pool-worker.js'), { type: 'module' });
+      worker.addEventListener('message', event => heard[k].push(event.data));
+      worker.addEventListener('error', event => heard[k].push(workerEndedUnheard(event) ? 'ended' : 'failed'));
+      return worker;
+    });
+    const addresses = workers.map(worker => worker.address);
+    for (const [k, worker] of workers.entries()) {
+      define({
+        navigator: { locks: locks.as(worker) },
+        DedicatedWorkerGlobalScope: class { static [Symbol.hasInstance](value) { return value === globalThis; } },
+        location: new URL(addressOf(addresses, k)),
+        postMessage: data => { worker.dispatchEvent(Object.assign(new Event('message'), { data })); },
+      });
+      await import(`../assets/js/workers/worker-script.js?instance=${++instances}`);
+      await settled();
+      delete globalThis.DedicatedWorkerGlobalScope;
+      define(page);
+    }
+    assert.deepEqual(heard, [[], []], `${what}: a worker's word that it runs is its starter's alone`);
+    for (const [k, worker] of workers.entries()) {
+      locks.end(worker);
+      await settled();
+      assert.deepEqual(heard, k === 0 ? [['ended'], []] : [['ended'], ['ended']], `${what}: worker ${k} ended`);
+    }
+  }
 });
 
 test('a worker\'s machine begins with what its starter handed it, before any of its code plans', async () => {
@@ -291,6 +399,10 @@ test('the decoding rate, the opening cost, the index pass rates, the cores and a
   assert.equal(reportedCores(), 4);
   assert.equal(decodeWorkerCount(Infinity), 2);
   assert.equal(analysisWorkerCount(), 2);
+  // Held after the modules loaded, as a test holds it: a store opened now decodes as many chunks at once as it says.
+  holdMachine({ cores: 12 });
+  assert.equal(decodeConcurrency(), 12);
+  holdMachine({ cores: 4 });
   assert.equal(reportedCores({ navigator: { hardwareConcurrency: 16 } }), 16);
   assert.equal(decodeWorkerCount(Infinity, { navigator: { hardwareConcurrency: 16 } }), 14);
   assert.equal(reportedCores({ navigator: {} }), null);
@@ -308,6 +420,12 @@ test('the decoding rate, the opening cost, the index pass rates, the cores and a
   holdMachine({ passIntakeNs: null });
   assert.equal(passIntakeNs(), null, 'held at none measured');
   assert.throws(() => holdMachine({ passIntakeNs: -1 }), RangeError);
+  // And how long this machine takes over what the kernel programs state.
+  holdMachine({ kernelPace: 2.5 });
+  assert.equal(kernelPace(), 2.5);
+  holdMachine({ kernelPace: null });
+  assert.equal(kernelPace(), null, 'held at none learnt');
+  assert.throws(() => holdMachine({ kernelPace: 0 }), RangeError);
 });
 
 /** Every source file of the app (no vendored code, no generated bundle). */
@@ -367,7 +485,7 @@ test('the tests\' machines hold measures only, and the specs\' device holds ever
   assert.deepEqual(DEVICE_DEFAULTS.link, LINK_AT_REST, 'one link at rest in both suites');
   // A spec whose subject is a measurement leaves it measured; one about a slow link gives its link.
   const measuring = machineOf(deviceOf({ link: 'measured', decodeBytesPerMs: 'measured', openingMsPerCell: 'measured' }));
-  assert.deepEqual(Object.keys(measuring).sort(), ['cores', 'gangWorkers', 'indexPassMs', 'keptReadBytesPerMs', 'keptWriteBytesPerMs', 'kernelRuns', 'orderMadeMs', 'passEntryNs', 'passIntakeNs', 'workerStartMs']);
+  assert.deepEqual(Object.keys(measuring).sort(), ['cores', 'framePageMs', 'gangWorkers', 'heldPassNs', 'indexPassMs', 'keptReadBytesPerMs', 'keptWriteBytesPerMs', 'kernelPace', 'kernelRuns', 'orderMadeMs', 'passEntryNs', 'passIntakeNs', 'workerStartMs']);
   holdMachine(machineOf(deviceOf({ link: { latencyMs: 200, bytesPerMs: 100 } })));
   assert.deepEqual(heldMachine().link, { latencyMs: 200, bytesPerMs: 100 });
   assert.throws(() => deviceOf({ decodeRate: 5 }), /Unknown device input/);

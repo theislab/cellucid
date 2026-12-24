@@ -11,7 +11,7 @@
  * - `runMixedHistory`: one history built from a mix of every kind of step
  *   (camera, color by field and gene, filters, highlight brushes of 1k,
  *   100k and ~1M cells, label edits, user fields, settings, layout, analysis
- *   results), with branches (undo, then act) and trackers, up to the largest
+ *   results), with branches (undo, then act) and histories, up to the largest
  *   size asked; at each checkpoint (1k, 10k, 50k, 100k steps) it measures
  *   recording, jumps, undo and redo, delete-a-step, replay, the autosave,
  *   the memory accounting, `history.get`, the session file (write, size,
@@ -25,7 +25,7 @@
  * reported as where the run stopped), never because a history is "too big".
  */
 
-import { createHistory } from '../../assets/js/app/history/history.js';
+import { createHistoryController } from '../../assets/js/app/history/history.js';
 import { createValuePool } from '../../assets/js/app/history/value-pool.js';
 import { splitValue } from '../../assets/js/app/history/value-parts.js';
 import { pathTo } from '../../assets/js/app/history/tree.js';
@@ -33,6 +33,7 @@ import { createAutosave, keepAsSavedState, openSavedState } from '../../assets/j
 import { createHistoryStore } from '../../assets/js/app/history/autosave-store.js';
 import { openHistoryFile } from '../../assets/js/app/session/history-file.js';
 import { SAVE_DEFAULTS, STATE_DEFAULTS, writeSharedHistory } from '../../assets/js/app/session/share-scope.js';
+import { SAME_CELLS } from '../../assets/js/app/session/same-cells.js';
 import { setWorkingSet } from '../../assets/js/data/memory-budget.js';
 import { memoryDatabase } from './memory-database.mjs';
 import { syntheticDataset, syntheticPage } from './synthetic-page.mjs';
@@ -163,11 +164,13 @@ export async function createStressPage({ cells, genes = 20_000, seed = 1, marker
   const timing = { hash: 0, puts: 0, check: 0 };
   const shown = dataset ?? syntheticDataset({ cells, genes });
   const page = syntheticPage({ dataset: shown, seed, markerGroups, correlationCells, catalog: timedCatalog(timing) });
-  let trackerCount = 0;
+  let historyCount = 0;
   let clock = 1_700_000_000_000;
-  const history = createHistory({
+  const history = createHistoryController({
     dispatcher: page.dispatcher, domains: page.domains, dataset: { id: 'stress', name: 'History stress', cellOrder: null },
-    newTrackerId: () => `t-00000000-0000-4000-8000-${String(++trackerCount).padStart(12, '0')}`, now: () => (clock += 1000), pool: timedPool(timing),
+    newHistoryId: () => `t-00000000-0000-4000-8000-${String(++historyCount).padStart(12, '0')}`, now: () => (clock += 1000), pool: timedPool(timing),
+    // The one dataset of the page: a replay's cells are its own.
+    cellsHere: async () => SAME_CELLS,
   });
   const database = memoryDatabase();
   const store = createHistoryStore(database);
@@ -211,7 +214,7 @@ async function dispatchTimed(stress, type, params, meta = {}) {
 }
 
 function stepCount(history) {
-  return history.trackers().reduce((sum, tree) => sum + tree.steps.size - 1, 0);
+  return history.histories().reduce((sum, tree) => sum + tree.steps.size - 1, 0);
 }
 
 /** One sentence of what a session file holds, by chunk kind (stored and uncompressed bytes). */
@@ -233,9 +236,9 @@ async function sessionFileOf(stress, choice) {
   const whole = await history.readWhole();
   try {
     return await writeSharedHistory({
-      snapshot: whole.snapshot, shown: history.shownHashes(), valueOf: whole.valueOf, staleAt: history.staleAt, choice,
+      snapshot: whole.snapshot, shown: whole.shown, valueOf: whole.valueOf, staleAt: whole.staleAt, choice,
       header: dataset.header, catalog: page.dispatcher.catalog, version: '0.9.7',
-      newTrackerId: () => 't-00000000-0000-4000-8000-0000000000ff', now: Date.now(),
+      newHistoryId: () => 't-00000000-0000-4000-8000-0000000000ff', now: Date.now(),
     });
   } finally {
     whole.release();
@@ -269,7 +272,7 @@ export async function measureSessionFile(stress, { load = true } = {}) {
     return result;
   }
   const fresh = await createStressPage({ cells: dataset.cells, autosave: false, dataset });
-  await fresh.history.startTracker();
+  await fresh.history.startHistory();
   start = now();
   const eager = await file.readEager();
   result.readEagerMs = now() - start;
@@ -302,7 +305,7 @@ export async function measureSessionFile(stress, { load = true } = {}) {
  */
 async function valuesByDomain(history) {
   const domainOf = new Map();
-  for (const tree of history.trackers()) {
+  for (const tree of history.histories()) {
     for (const step of tree.steps.values()) {
       for (const [domain, hash] of [...Object.entries(step.before), ...Object.entries(step.after)]) domainOf.set(hash, domain);
     }
@@ -323,7 +326,7 @@ async function valuesByDomain(history) {
   return out;
 }
 
-/** Steps on the active tracker's path that a replay can apply again. */
+/** Steps on the active history's path that a replay can apply again. */
 function replayable(history, count) {
   const tree = history.active;
   return pathTo(tree, tree.headId).filter(step => step.type !== null && step.type !== 'history.outside-change').slice(-count);
@@ -338,10 +341,10 @@ async function checkpoint(stress, { sampleSteps, deletes, replaySteps, jumps, se
   const { history, page, autosave, database } = stress;
   const out = { steps: stepCount(history) };
   const tree = history.active;
-  out.activeTrackerSteps = tree.steps.size - 1;
+  out.activeHistorySteps = tree.steps.size - 1;
   out.activeDepth = pathTo(tree, tree.headId).length - 1;
-  out.trackers = history.trackers().length;
-  out.branches = history.trackers().reduce((sum, t) => sum + t.branches.size, 0);
+  out.histories = history.histories().length;
+  out.branches = history.histories().reduce((sum, t) => sum + t.branches.size, 0);
   out.activeBranches = tree.branches.size;
   out.poolValues = history.pool.size;
   const accounting = [];
@@ -410,7 +413,7 @@ async function checkpoint(stress, { sampleSteps, deletes, replaySteps, jumps, se
     out.historySummary = { ms: now() - start, characters, branches: outcome.branches.length, overConnectorLimit: characters > CONNECTOR_RESULT_CHARACTERS };
   });
 
-  // Jumps to random steps of the active tracker, then back to the head.
+  // Jumps to random steps of the active history, then back to the head.
   const head = history.active.headId;
   await attempt('jump', async () => {
     const ids = [...history.active.steps.keys()];
@@ -468,26 +471,26 @@ async function checkpoint(stress, { sampleSteps, deletes, replaySteps, jumps, se
   }
 
   // Replay the last steps of the shown path, as "run my workflow" does: in a
-  // new tracker on the state shown, linked to the one they come from. The
-  // history then goes back to the tracker in use and drops the replay's, so
-  // the next checkpoint builds on the same tracker.
+  // new history on the state shown, linked to the one they come from. The
+  // history then goes back to the history in use and drops the replay's, so
+  // the next checkpoint builds on the same history.
   await attempt('replay', async () => {
     const source = history.active;
     const toReplay = replayable(history, replaySteps);
     const from = {
       dataset: { id: source.dataset?.id ?? null, name: source.dataset?.name ?? null },
-      tracker: { id: source.id, name: source.name }, branch: null, step: source.headId, file: null, saved: null,
+      history: { id: source.id, name: source.name }, branch: null, step: source.headId, file: null, saved: null,
     };
     const replayStart = now();
-    const { tracker, report } = await history.replay({ steps: toReplay, from, name: `Replay of ${source.name}` });
+    const { history: tree, report } = await history.replay({ steps: toReplay, from, name: `Replay of ${source.name}`, savedOn: stress.dataset.header });
     const replayMs = now() - replayStart;
     out.replay = {
       steps: toReplay.length, ms: replayMs, msPerStep: replayMs / Math.max(1, toReplay.length),
       failed: report.filter(entry => entry.outcome === 'unmatched' || entry.outcome === 'stopped').length,
     };
-    await history.useTracker(source.id);
-    await page.dispatcher.dispatch('history.tracker.remove', { tracker });
-    await page.dispatcher.dispatch('history.journal.empty', { tracker });
+    await history.useHistory(source.id);
+    await page.dispatcher.dispatch('history.remove', { history: tree });
+    await page.dispatcher.dispatch('history.journal.empty', { history: tree });
   });
 
   // The whole history written at once (what a resumed autosave or "Save as" writes), and read back.
@@ -524,7 +527,7 @@ async function checkpoint(stress, { sampleSteps, deletes, replaySteps, jumps, se
         const eager = await source.readEager();
         out.savedStateReadEagerMs = now() - start;
         const fresh = await createStressPage({ cells: stress.dataset.cells, autosave: false, dataset: stress.dataset });
-        await fresh.history.startTracker();
+        await fresh.history.startHistory();
         start = now();
         await fresh.history.load(eager.history, { values: eager.values, rest: source.readRest });
         out.savedStateLoadMs = now() - start;
@@ -549,21 +552,21 @@ async function checkpoint(stress, { sampleSteps, deletes, replaySteps, jumps, se
  * `checkpoints`.
  *
  * @param {{steps: number, cells: number, genes?: number, seed?: number, checkpoints?: number[],
- *   branches?: number, trackers?: number, autosaveEvery?: number, sampleSteps?: number,
+ *   branches?: number, histories?: number, autosaveEvery?: number, sampleSteps?: number,
  *   deletes?: number[], replaySteps?: number, jumps?: number, sessionLoad?: boolean, savedStateLoad?: boolean,
  *   savedStateLoadUpTo?: number,
  *   memoryGuardBytes?: number, markerGroups?: number, correlationCells?: number,
  *   onProgress?: (line: string) => void}} options
  */
 export async function runMixedHistory({
-  steps, cells, genes = 20_000, seed = 1, checkpoints = [1_000, 10_000, 50_000, 100_000], branches = 100, trackers = 10,
+  steps, cells, genes = 20_000, seed = 1, checkpoints = [1_000, 10_000, 50_000, 100_000], branches = 100, histories = 10,
   autosaveEvery = 500, sampleSteps = 20, deletes = [10, 100, 1000], replaySteps = 100, jumps = 20, sessionLoad = true,
   savedStateLoad = true, savedStateLoadUpTo = 10_000, memoryGuardBytes = 8 * 1024 ** 3, markerGroups = 12, correlationCells = 50_000, onProgress = () => {},
 }) {
   const stress = await createStressPage({ cells, genes, seed, markerGroups, correlationCells });
   const { page, history, autosave } = stress;
   const memory0 = memorySnapshot();
-  await history.startTracker({ name: 'Main' });
+  await history.startHistory({ name: 'Main' });
   const main = history.active.id;
   const weights = MIX.map(([, weight]) => weight);
   const totalWeight = weights.reduce((a, b) => a + b, 0);
@@ -580,17 +583,17 @@ export async function runMixedHistory({
   const marks = checkpoints.filter(mark => mark <= steps).sort((a, b) => a - b);
   if (!marks.includes(steps)) marks.push(steps);
   const branchEvery = Math.max(1, Math.floor(steps / (branches + 1)));
-  const sideTrackers = Math.max(0, trackers - 1);
-  const trackerEvery = sideTrackers > 0 ? Math.floor(steps / sideTrackers) : Infinity;
+  const sideHistories = Math.max(0, histories - 1);
+  const historyEvery = sideHistories > 0 ? Math.floor(steps / sideHistories) : Infinity;
   const sideSteps = Math.max(1, Math.floor(steps / 100));
 
   const kinds = MIX.map(([kind]) => kind);
   const perKind = new Map([...kinds, 'highlight-remove'].map(kind => [kind, { total: [], recorder: [], hash: [], handler: [], coalesced: 0 }]));
-  const results = { options: { steps, cells, genes, seed, branches, trackers, autosaveEvery, sampleSteps, deletes, replaySteps, jumps, markerGroups, correlationCells }, mix: MIX.map(([kind, weight]) => [kind, weight]), checkpoints: [], memoryAtStart: memory0 };
+  const results = { options: { steps, cells, genes, seed, branches, histories, autosaveEvery, sampleSteps, deletes, replaySteps, jumps, markerGroups, correlationCells }, mix: MIX.map(([kind, weight]) => [kind, weight]), checkpoints: [], memoryAtStart: memory0 };
   const buildStart = now();
   let dispatches = 0;
   let nextBranch = branchEvery;
-  let nextTracker = trackerEvery;
+  let nextHistory = historyEvery;
   let sideCount = 0;
   let windowStart = now();
   let stoppedEarly = null;
@@ -613,15 +616,15 @@ export async function runMixedHistory({
   for (const mark of marks) {
     while (stepCount(history) < mark) {
       const count = stepCount(history);
-      if (count >= nextTracker && sideCount < sideTrackers) {
+      if (count >= nextHistory && sideCount < sideHistories) {
         sideCount++;
-        nextTracker += trackerEvery;
-        await history.startTracker({ name: `Side ${sideCount}`, start: 'shown' });
+        nextHistory += historyEvery;
+        await history.startHistory({ name: `Side ${sideCount}`, start: 'shown' });
         for (let i = 0; i < sideSteps; i++) {
           const [kind, type, params] = mixDraw();
           await take(kind, type, params);
         }
-        await history.useTracker(main);
+        await history.useHistory(main);
         continue;
       }
       if (count >= nextBranch) {
@@ -699,9 +702,9 @@ export const STEP_KINDS = Object.freeze([
   ['correlation', 'correlation'],
 ]);
 
-/** The JSON bytes of every tracker's turn records. */
+/** The JSON bytes of every history's turn records. */
 function turnRecordBytes(history) {
-  return history.trackers().reduce((sum, tree) => sum + JSON.stringify([...tree.turns.values()]).length, 0);
+  return history.histories().reduce((sum, tree) => sum + JSON.stringify([...tree.turns.values()]).length, 0);
 }
 
 /** A dispatch's meta as a notebook cell of its own: a host turn named `turn`. */
@@ -729,7 +732,7 @@ export async function runStepKinds({ cells, genes = 20_000, seed = 7, counts = {
     const { page, history, autosave, database } = stress;
     for (const analysis of ['differential', 'markers', 'correlation']) await page.dispatcher.dispatch('analysis.run', { analysis });
     await page.dispatcher.dispatch('highlight.cells', { cells: Uint32Array.of(1, 2, 3), label: 'Seed group' });
-    await history.startTracker({ name: 'Kind' });
+    await history.startHistory({ name: 'Kind' });
     // One step first: the autosave writes the whole history (every root value) at its first write, which is no step's cost.
     for (let tries = 0; ; tries++) {
       const warm = resolveParams(page, recipe);
@@ -772,7 +775,7 @@ export async function runStepKinds({ cells, genes = 20_000, seed = 7, counts = {
       steps: made,
       merged,
       fileBytesPerStep: per(after.bytes - base.bytes),
-      // Of which the turn record each cell adds to its tracker (a person's step has none).
+      // Of which the turn record each cell adds to its history (a person's step has none).
       turnRecordBytesPerStep: per(turnRecordBytes(history) - baseTurns),
       stepsChunkBytesPerStep: stepsBytes,
       valueBytesPerStep: valueBytes,

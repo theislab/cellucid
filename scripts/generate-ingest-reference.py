@@ -61,11 +61,16 @@ in the projection's space that are among its 15 nearest on the placement;
 ``labels``, whether the label most of its 15 nearest reference cells on the
 placement carry is its own (a tie to the smaller code).
 
+It runs only on the references' platform (``scripts/lib/reference_platform.py``
+says which, why, and what to do on another machine).
+
 Runs in the reference environment (``.environments/compute-references``,
 built from ``scripts/compute-references.lock``: scanpy 1.11.5, umap-learn
-0.5.12, pynndescent 0.6.0), offline; nothing at test time imports it::
+0.5.12, pynndescent 0.6.0), offline; nothing at test time imports it. The
+cellucid-datasets checkout is ``CELLUCID_DATASETS_ROOT``, else the folder beside
+this repository::
 
-    python scripts/generate-ingest-reference.py [--datasets ../cellucid-datasets]
+    python scripts/generate-ingest-reference.py
     python scripts/generate-ingest-reference.py --check  # compare, write nothing
 """
 
@@ -73,7 +78,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from importlib.metadata import version
 from pathlib import Path
@@ -84,6 +88,8 @@ import scanpy as sc
 import scipy.sparse as sp
 from sklearn.neighbors import NearestNeighbors
 from umap.umap_ import find_ab_params
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import reference_platform  # noqa: E402  (the one platform these bytes hold on)
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / 'tests' / 'fixtures' / 'compute' / 'ingest-reference'
@@ -134,11 +140,11 @@ def array_file(files: dict, name: str, values: np.ndarray, dtype: str) -> dict:
 
 
 def main() -> int:
+    reference_platform.hold(__file__)
     parser = argparse.ArgumentParser(description=__doc__.split('\n', 1)[0])
-    parser.add_argument('--datasets', default=os.environ.get('CELLUCID_DATASETS_ROOT', str(ROOT.parent / 'cellucid-datasets')))
     parser.add_argument('--check', action='store_true', help='compare with the committed fixtures, write nothing')
     args = parser.parse_args()
-    data = ad.read_zarr(Path(args.datasets) / 'anndata' / 'pancreas.zarr')
+    data = ad.read_zarr(reference_platform.store('pancreas'))
     data = data[np.argsort(data.obs['cellucid_original_position'].to_numpy(), kind='stable')].copy()
     data.X = sp.csr_matrix(data.X)
     stored = np.asarray(data.obsm['X_umap'], dtype=np.float32)

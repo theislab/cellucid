@@ -168,18 +168,18 @@ test('a served mapping is read from the catalog and must agree with the identity
   disagreeing.defaults.embeddings.defaults['2d'] = { key: 'X_pca', columns: [0, 1] };
   assert.throws(
     () => resolveAnnDataMapping(disagreeing, directIdentity()),
-    /data mapping shows .*X_pca.* in 2d, but the dataset identity shows/
+    { code: 'mapping-identity-differs' }
   );
   assert.throws(
     () => resolveAnnDataMapping({ kind: 'anndata' }, directIdentity()),
-    /must be of kind "anndata" and state its defaults/
+    { code: 'mapping-catalog-kind' }
   );
   assert.throws(
     () => resolveAnnDataMapping(
       { kind: 'anndata', defaults: { ...served, knn: 3 } },
       directIdentity()
     ),
-    /knn/
+    { code: 'mapping-not-string' }
   );
 });
 
@@ -206,7 +206,7 @@ test('layouts are named by their obsm provenance and named references resolve ba
   });
   assert.throws(
     () => layoutEmbeddingRef(generated, '2d'),
-    /no AnnData obsm provenance/
+    { code: 'mapping-layout-no-obsm' }
   );
   assert.equal(
     resolveEmbeddingRefLayout(manager, { key: 'X_tsne', columns: [0, 1] }, 2, 'ref'),
@@ -214,7 +214,7 @@ test('layouts are named by their obsm provenance and named references resolve ba
   );
   assert.throws(
     () => resolveEmbeddingRefLayout(manager, { key: 'X_tsne', columns: [0, 1] }, 3, 'ref'),
-    /exactly 3 columns/
+    { code: 'mapping-column-count' }
   );
   assert.equal(
     resolveEmbeddingRefLayout(manager, { key: 'missing', columns: [0, 1] }, null, 'ref'),
@@ -230,7 +230,7 @@ test('layouts are named by their obsm provenance and named references resolve ba
   );
   assert.throws(
     () => resolveEmbeddingRefLayout(manager, { key: 'X_tsne', columns: null }, 2, 'ref'),
-    /columns/
+    { code: 'mapping-columns-not-list' }
   );
 });
 

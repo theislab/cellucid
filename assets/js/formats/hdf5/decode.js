@@ -23,6 +23,7 @@ import { formatError } from './errors.js';
 import { valueArrayClass } from '../store.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { allocateTypedArray, copyTypedArray } from '../../utils/large-arrays.js';
+import { ContractError } from '../../utils/errors.js';
 
 /* ---------- half precision ---------- */
 
@@ -93,8 +94,8 @@ const PREFIX_SPREAD = 1.125;
 export function rowHeapNeeds(file, type, bytes, count, rows, beside = []) {
   const size = type.size;
   const unit = type.variable === 'string' ? 1 : type.base.size;
-  const fail = problem => {
-    throw formatError('Variable-length data', NaN, problem);
+  const fail = (code, problem) => {
+    throw formatError(code, 'Variable-length data', NaN, problem);
   };
   const header = 8 + file.lengthSize;
   // Every element's object, by collection: its index and the bytes it takes;
@@ -189,8 +190,8 @@ export function heapAddresses(file, type, bytes, count, into = new Map()) {
     const size = type.size;
     // Bytes per element of the referenced data: a string's are its bytes.
     const unit = type.variable === 'string' ? 1 : type.base.size;
-    const fail = problem => {
-      throw formatError('Variable-length data', NaN, problem);
+    const fail = (code, problem) => {
+      throw formatError(code, 'Variable-length data', NaN, problem);
     };
     // Per collection: the bytes of the objects referenced, and how far into
     // the collection the furthest of them lies. A collection is parsed from
@@ -288,8 +289,8 @@ function scalarReader(type, context) {
     case 'variable-length': {
       const { file, collections } = context;
       const O = file.offsetSize;
-      const fail = problem => {
-        throw formatError('Variable-length data', NaN, problem);
+      const fail = (code, problem) => {
+        throw formatError(code, 'Variable-length data', NaN, problem);
       };
       if (type.variable === 'string') {
         // Neighboring strings are usually in the same collection: remember the last.
@@ -325,7 +326,7 @@ function scalarReader(type, context) {
         const heap = collection.bytes;
         const size = collection.sizes[index];
         if (length * baseSize > size) {
-          throw formatError('Variable-length sequence', NaN, `${formatCountOf(length, 'element')} do not fit its ${size}-byte heap object`);
+          throw formatError('hdf5-sequence-length', 'Variable-length sequence', NaN, `${formatCountOf(length, 'element')} do not fit its ${size}-byte heap object`);
         }
         return decodeElements(file, baseType, heap.slice(start, start + length * baseSize), length, collections);
       };
@@ -368,7 +369,7 @@ function numberReader(dtype, exactIntegers) {
     }
     case 'float32': return (bytes, view, offset) => view.getFloat32(offset, le);
     case 'float64': return (bytes, view, offset) => view.getFloat64(offset, le);
-    default: throw new TypeError(`No reader for ${dtype.name}.`);
+    default: throw new ContractError('hdf5-dtype-reader', `No reader for ${dtype.name}.`);
   }
 }
 
@@ -534,7 +535,7 @@ export function attributeValue(file, type, space, bytes, collections) {
   const count = shape.reduce((a, b) => a * b, 1);
   const size = elementType.size;
   if (bytes.length < count * size) {
-    throw formatError('Attribute', NaN, `its ${formatCountOf(count, 'element')} need ${formatCountOf(count * size, 'byte')} but it holds ${bytes.length}`);
+    throw formatError('hdf5-attribute-bytes', 'Attribute', NaN, `its ${formatCountOf(count, 'element')} need ${formatCountOf(count * size, 'byte')} but it holds ${bytes.length}`);
   }
   const read = scalarReader(elementType, { file, collections, booleans: true, exactIntegers: false });
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);

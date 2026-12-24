@@ -47,8 +47,8 @@ const ZLIB = 3;
 /** The codecs whose stream format c-blosc 1 checks (`*_VERSION_FORMAT`, all 1). */
 const VERSIONED_CODECS = new Set([0, 1, 2]);
 
-function corrupt(detail) {
-  return new ZarrFormatError(`Blosc data is corrupt: ${detail}.`);
+function corrupt(code, detail) {
+  return new ZarrFormatError(code, `Blosc data is corrupt: ${detail}.`);
 }
 
 /**
@@ -73,7 +73,7 @@ export function bloscFamily(frame) {
  * @returns {Promise<Uint8Array>}
  */
 export async function bloscDecode(input, expectedSize, choices = null) {
-  if (input.length < HEADER_BYTES) throw corrupt('the header is truncated');
+  if (input.length < HEADER_BYTES) throw corrupt('blosc-header-truncated', 'the header is truncated');
   const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
   const version = input[0];
   const codecVersion = input[1];
@@ -83,17 +83,17 @@ export async function bloscDecode(input, expectedSize, choices = null) {
   if (version < 1 || version > 2) {
     throw new ZarrUnsupportedError(`Blosc format version ${version}`, `This array uses Blosc format version ${version}; this reader reads Blosc 1 frames (versions 1 and 2), as numcodecs writes them.`);
   }
-  if (cbytes !== input.length) throw corrupt(`the frame declares ${formatCountOf(cbytes, 'byte')} and holds ${input.length}`);
+  if (cbytes !== input.length) throw corrupt('blosc-frame-size', `the frame declares ${formatCountOf(cbytes, 'byte')} and holds ${input.length}`);
   if (expectedSize !== null && nbytes !== expectedSize) {
-    throw corrupt(`the frame decodes to ${formatCountOf(nbytes, 'byte')}, not the ${expectedSize} expected`);
+    throw corrupt('blosc-decoded-size', `the frame decodes to ${formatCountOf(nbytes, 'byte')}, not the ${expectedSize} expected`);
   }
   if (expectedSize === null && nbytes > input.length * LZ4_MAX_EXPANSION + 64) {
-    throw corrupt(`the frame declares more bytes than its codecs can encode in ${input.length}`);
+    throw corrupt('blosc-declared-size-impossible', `the frame declares more bytes than its codecs can encode in ${input.length}`);
   }
-  if (input[3] === 0) throw corrupt('the element size is zero');
+  if (input[3] === 0) throw corrupt('blosc-element-size-zero', 'the element size is zero');
   if ((flags & MEMCPYED) === 0) {
     const codec = flags >>> 5;
-    if (codec > 4) throw corrupt(`the codec format ${codec} is unknown`);
+    if (codec > 4) throw corrupt('blosc-codec-format-unknown', `the codec format ${codec} is unknown`);
     if (codec === 2) {
       throw new ZarrUnsupportedError('Blosc snappy', 'This array is compressed with Blosc using snappy, which this reader cannot decompress.');
     }
@@ -113,8 +113,8 @@ export async function bloscDecode(input, expectedSize, choices = null) {
     if (decoderFor('blosc', nbytes, choices) === 'js') return await bloscInJavaScript(input, expectedSize);
     return codecs.blosc(input, nbytes);
   } catch (error) {
-    if (error?.name === 'InflateError') throw corrupt(error.message.replace(/\.$/, ''));
+    if (error?.name === 'InflateError') throw corrupt(error.code, error.message.replace(/\.$/, ''));
     if (!(error instanceof WasmCodecError)) throw error;
-    throw corrupt(`c-blosc refused it (${error.code})`);
+    throw corrupt('blosc-native-refused', `c-blosc refused it (${error.reason})`);
   }
 }

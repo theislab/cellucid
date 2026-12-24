@@ -11,16 +11,17 @@
  */
 
 import { formatCountOf } from '../utils/format-units.js';
-import { DataSourceErrorCode, explainedFailure } from '../data/data-source.js';
+import { explainedFailure } from '../data/data-source.js';
 import { SUBSAMPLE_URL_PARAMETERS } from './subsample-url.js';
 import { lowerFirst } from '../utils/text-case.js';
+import { ContractError } from '../utils/errors.js';
 
 /**
  * Every parameter a launch link names its data with; Open without this link
  * drops them all when the link itself is refused.
  */
 export const LAUNCH_LINK_PARAMETERS = Object.freeze([
-  'remote', 'data', 'source', 'dataset', 'anndata', 'viewer', 'viewerId', 'viewerToken', ...SUBSAMPLE_URL_PARAMETERS,
+  'remote', 'data', 'session', 'source', 'dataset', 'anndata', 'viewer', 'viewerId', 'viewerToken', ...SUBSAMPLE_URL_PARAMETERS,
 ]);
 
 /** The `source` values a link may name. */
@@ -30,15 +31,21 @@ const LINK_SOURCES = Object.freeze(['local-demo', 'remote']);
  * A launch link Cellucid cannot read, said for the person: settled (opening
  * it again meets the same refusal), so Open without this link leads.
  *
+ * Its code says what mends the link: `launch-link-parameter` (one parameter is
+ * written wrongly, `details.parameter`), `launch-link-conflict` (it names two
+ * places to read from), `launch-link-dataset` (it names no dataset that is
+ * there, or not which of several), `launch-link-viewer` (the address of a
+ * viewer Python or R opened, not as the program printed it) or
+ * `launch-link-no-data` (the server it points at has nothing to open).
+ *
+ * @param {string} code
  * @param {string} sentence
- * @param {unknown} [cause] - What refused it (under Details)
+ * @param {{parameter?: string, cause?: unknown}} [about] - `parameter`: the one written wrongly;
+ *   `cause`: what refused it (under Details)
  * @returns {Error}
  */
-export function refusedLaunchLink(sentence, cause = undefined) {
-  return explainedFailure(sentence, DataSourceErrorCode.VALIDATION_ERROR, 'link', {
-    launchLink: true,
-    ...(cause === undefined ? {} : { cause }),
-  });
+export function refusedLaunchLink(code, sentence, about = {}) {
+  return explainedFailure(sentence, code, 'link', { launchLink: true, ...about });
 }
 
 /** Whether `error` is a launch link's refusal (`refusedLaunchLink`). */
@@ -48,7 +55,7 @@ export function isRefusedLaunchLink(error) {
 
 function requireSearchParams(searchParams) {
   if (!(searchParams instanceof URLSearchParams)) {
-    throw new TypeError(
+    throw new ContractError('startup-url-params',
       'Startup URL intent requires an exact URLSearchParams owner.'
     );
   }
@@ -61,7 +68,7 @@ function requireParameterName(name) {
     name.length === 0 ||
     name !== name.trim()
   ) {
-    throw new TypeError(
+    throw new ContractError('startup-url-param-name',
       'Startup URL parameter name must be a non-empty trimmed string.'
     );
   }
@@ -81,17 +88,19 @@ export function readOptionalExactUrlParameter(searchParams, name) {
   const values = params.getAll(exactName);
   if (values.length === 0) return null;
   if (values.length !== 1) {
-    throw refusedLaunchLink(
-      `This link names "${exactName}" ${formatCountOf(values.length, 'time')}; a link names it once.`
+    throw refusedLaunchLink('launch-link-parameter',
+      `This link names "${exactName}" ${formatCountOf(values.length, 'time')}; a link names it once.`,
+      { parameter: exactName }
     );
   }
   const value = values[0];
   if (typeof value !== 'string' || value.length === 0) {
-    throw refusedLaunchLink(`This link's "${exactName}" has no value.`);
+    throw refusedLaunchLink('launch-link-parameter', `This link's "${exactName}" has no value.`, { parameter: exactName });
   }
   if (value !== value.trim()) {
-    throw refusedLaunchLink(
-      `This link's "${exactName}" has spaces around its value ("${value}"); remove them.`
+    throw refusedLaunchLink('launch-link-parameter',
+      `This link's "${exactName}" has spaces around its value ("${value}"); remove them.`,
+      { parameter: exactName }
     );
   }
   return value;
@@ -108,7 +117,7 @@ export function readExactTrueUrlFlag(searchParams, name) {
   const value = readOptionalExactUrlParameter(searchParams, name);
   if (value === null) return false;
   if (value !== 'true') {
-    throw refusedLaunchLink(`This link's "${name}" is "${value}"; it can only be "true".`);
+    throw refusedLaunchLink('launch-link-parameter', `This link's "${name}" is "${value}"; it can only be "true".`, { parameter: name });
   }
   return true;
 }
@@ -134,7 +143,7 @@ function requireViewerHostConfigEvidence(value) {
     !Object.hasOwn(value, 'viewerId') ||
     !Object.hasOwn(value, 'viewerToken')
   ) {
-    throw new TypeError(
+    throw new ContractError('startup-host-evidence',
       'Startup viewer host evidence must be null or one exact configuration.'
     );
   }
@@ -145,7 +154,7 @@ function requireViewerHostConfigEvidence(value) {
       value[key] !== value[key].trim() ||
       /\s/.test(value[key])
     ) {
-      throw new TypeError(
+      throw new ContractError('startup-host-evidence-text',
         `Startup viewer host evidence ${key} must be exact non-whitespace text.`
       );
     }
@@ -165,6 +174,7 @@ function requireViewerHostConfigEvidence(value) {
  * @returns {{
  *   remoteUrlParam: string|null,
  *   dataLinkParam: string|null,
+ *   sessionLinkParam: string|null,
  *   sourceParam: string|null,
  *   requestedDataset: string|null,
  *   isAnndataMode: boolean,
@@ -176,13 +186,14 @@ export function resolveStartupUrlIntent(searchParams, viewerHostConfig) {
   const params = requireSearchParams(searchParams);
   const remoteUrlParam = readOptionalExactUrlParameter(params, 'remote');
   const dataLinkParam = readOptionalExactUrlParameter(params, 'data');
+  const sessionLinkParam = readOptionalExactUrlParameter(params, 'session');
   const sourceParam = readOptionalExactUrlParameter(params, 'source');
   const requestedDataset = readOptionalExactUrlParameter(params, 'dataset');
   const isAnndataMode = readExactTrueUrlFlag(params, 'anndata');
   const inViewerHost = requireViewerHostConfigEvidence(viewerHostConfig);
 
   if (remoteUrlParam !== null && dataLinkParam !== null) {
-    throw refusedLaunchLink(
+    throw refusedLaunchLink('launch-link-conflict',
       'This link names both a Cellucid server ("remote") and data ("data"); a link opens one of them.'
     );
   }
@@ -191,12 +202,19 @@ export function resolveStartupUrlIntent(searchParams, viewerHostConfig) {
     (
       remoteUrlParam !== null ||
       dataLinkParam !== null ||
+      sessionLinkParam !== null ||
       (sourceParam !== null && sourceParam !== 'jupyter')
     )
   ) {
-    throw refusedLaunchLink(
+    throw refusedLaunchLink('launch-link-viewer',
       'This link is the address of a viewer that Python or R opened, and it names other data too ' +
-      '("remote", "data" or "source"); open the address the program printed.'
+      '("remote", "data", "session" or "source"); open the address the program printed.'
+    );
+  }
+  const subsampled = SUBSAMPLE_URL_PARAMETERS.find(name => params.has(name));
+  if (sessionLinkParam !== null && subsampled !== undefined) {
+    throw refusedLaunchLink('launch-link-conflict',
+      `This link names a session ("session"), which says which cells are open, and cells too ("${subsampled}"); a link says one of them.`
     );
   }
   if (
@@ -204,7 +222,7 @@ export function resolveStartupUrlIntent(searchParams, viewerHostConfig) {
     sourceParam !== null &&
     sourceParam !== 'remote'
   ) {
-    throw refusedLaunchLink(
+    throw refusedLaunchLink('launch-link-conflict',
       `This link names a Cellucid server ("remote") but its "source" is "${sourceParam}"; remove "source".`
     );
   }
@@ -212,7 +230,7 @@ export function resolveStartupUrlIntent(searchParams, viewerHostConfig) {
     dataLinkParam !== null &&
     sourceParam !== null
   ) {
-    throw refusedLaunchLink(
+    throw refusedLaunchLink('launch-link-conflict',
       'This link\'s "data" names where its data is; remove "source".'
     );
   }
@@ -224,21 +242,27 @@ export function resolveStartupUrlIntent(searchParams, viewerHostConfig) {
     sourceParam !== null &&
     sourceParam !== 'remote'
   ) {
-    throw refusedLaunchLink(
+    throw refusedLaunchLink('launch-link-conflict',
       `This link's "anndata=true" names a Cellucid server, but its "source" is "${sourceParam}"; remove "source".`
     );
   }
   if (!inViewerHost && sourceParam !== null && !LINK_SOURCES.includes(sourceParam)) {
-    throw refusedLaunchLink(
+    throw refusedLaunchLink('launch-link-parameter',
       `This link's "source" is "${sourceParam}"; a link's source is "local-demo" (a sample dataset) ` +
-      'or "remote" (a Cellucid server).'
+      'or "remote" (a Cellucid server).',
+      { parameter: 'source' }
     );
   }
 
+  // An address that says what to open opens it, without the start's window. A
+  // catalog of its own shows the window only once it names no default (`main.js`).
   const shouldShowWelcome = !(
     inViewerHost ||
     remoteUrlParam !== null ||
     dataLinkParam !== null ||
+    sessionLinkParam !== null ||
+    requestedDataset !== null ||
+    params.has('sampleCatalog') ||
     sourceParam === 'remote' ||
     isAnndataMode
   );
@@ -246,6 +270,7 @@ export function resolveStartupUrlIntent(searchParams, viewerHostConfig) {
   return Object.freeze({
     remoteUrlParam,
     dataLinkParam,
+    sessionLinkParam,
     sourceParam,
     requestedDataset,
     isAnndataMode,
@@ -272,7 +297,7 @@ export function classifySameOriginHealthAdvertisement(payload) {
     Array.isArray(payload) ||
     Object.getPrototypeOf(payload) !== Object.prototype
   ) {
-    throw new TypeError(
+    throw new ContractError('startup-health-object',
       'Same-origin Cellucid health advertisement must be a JSON object.'
     );
   }
@@ -288,7 +313,7 @@ export function classifySameOriginHealthAdvertisement(payload) {
       payload.message !==
         'Cellucid web viewer (no same-origin Python server)'
     ) {
-      throw new TypeError(
+      throw new ContractError('startup-health-static',
         'Static Cellucid health advertisement does not match the current contract.'
       );
     }
@@ -299,19 +324,11 @@ export function classifySameOriginHealthAdvertisement(payload) {
     return 'server';
   }
 
-  throw new TypeError(
+  throw new ContractError('startup-health-identity',
     'Same-origin Cellucid health advertisement has no current server or static identity.'
   );
 }
 
-/**
- * Select the sole dataset owned by an explicit source intent.
- *
- * @param {unknown} datasets
- * @param {string|null} requestedDatasetId
- * @param {string} sourceLabel
- * @returns {string}
- */
 /** `"a", "b" and "c"`, the first few of `ids` and how many more. */
 function idList(ids) {
   const shown = ids.slice(0, 6).map(id => `"${id}"`);
@@ -327,7 +344,7 @@ function placeOf(sourceLabel) {
 
 /** The link names a dataset its source does not hold: the link's refusal. */
 function missingDatasetRefusal(requestedDatasetId, ids, sourceLabel) {
-  return refusedLaunchLink(
+  return refusedLaunchLink('launch-link-dataset',
     `This link names the dataset "${requestedDatasetId}", which ${placeOf(sourceLabel)} does not hold; ` +
     `it holds ${idList(ids)}.`
   );
@@ -335,7 +352,7 @@ function missingDatasetRefusal(requestedDatasetId, ids, sourceLabel) {
 
 function requireIntentDatasetIds(datasets, sourceLabel) {
   if (!Array.isArray(datasets) || datasets.length === 0) {
-    throw refusedLaunchLink(`${sourceLabel} holds no dataset.`);
+    throw refusedLaunchLink('launch-link-no-data', `${sourceLabel} holds no dataset.`);
   }
   const ids = [];
   const seen = new Set();
@@ -350,7 +367,7 @@ function requireIntentDatasetIds(datasets, sourceLabel) {
       dataset.id !== dataset.id.trim() ||
       seen.has(dataset.id)
     ) {
-      throw new TypeError(
+      throw new ContractError('startup-dataset-id-unique',
         `${sourceLabel} dataset ${index} must have one unique non-empty exact id.`
       );
     }
@@ -360,6 +377,14 @@ function requireIntentDatasetIds(datasets, sourceLabel) {
   return { ids, seen };
 }
 
+/**
+ * Select the sole dataset owned by an explicit source intent.
+ *
+ * @param {unknown} datasets
+ * @param {string|null} requestedDatasetId
+ * @param {string} sourceLabel
+ * @returns {string}
+ */
 export function selectIntentDatasetId(
   datasets,
   requestedDatasetId,
@@ -373,7 +398,7 @@ export function selectIntentDatasetId(
       requestedDatasetId.length === 0 ||
       requestedDatasetId !== requestedDatasetId.trim()
     ) {
-      throw new TypeError(
+      throw new ContractError('startup-dataset-id',
         'Requested startup dataset id must be one non-empty exact string.'
       );
     }
@@ -384,7 +409,7 @@ export function selectIntentDatasetId(
   }
 
   if (ids.length !== 1) {
-    throw refusedLaunchLink(
+    throw refusedLaunchLink('launch-link-dataset',
       `${sourceLabel} holds ${formatCountOf(ids.length, 'dataset')} (${idList(ids)}), and this link ` +
       'does not say which to open: add "dataset=" with one of them.'
     );
@@ -414,7 +439,7 @@ export function selectConnectedDatasetId(
       requestedDatasetId.length === 0 ||
       requestedDatasetId !== requestedDatasetId.trim()
     ) {
-      throw new TypeError(
+      throw new ContractError('startup-dataset-id',
         'Requested startup dataset id must be one non-empty exact string.'
       );
     }

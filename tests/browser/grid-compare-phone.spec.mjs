@@ -50,7 +50,7 @@ function presented(page) {
       panes: layout.panes.map(pane => ({ width: pane.cssWidth, height: pane.cssHeight, left: pane.cssLeft, top: pane.cssTop })),
       chips: [...document.querySelectorAll('.view-title-chip')].map(chip => {
         const box = chip.getBoundingClientRect();
-        return { left: box.left - canvas.left, top: box.top - canvas.top };
+        return { left: box.left - canvas.left, right: box.right - canvas.left, top: box.top - canvas.top };
       }),
     };
   });
@@ -64,7 +64,7 @@ test('three views on an upright phone stack, each the full width; turned sideway
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForHistory(page);
   expect((await dispatch(page, 'view.keep', { name: 'Second' })).refused).toBeUndefined();
-  expect((await dispatch(page, 'view.keep', { name: 'Third' })).refused).toBeUndefined();
+  expect((await dispatch(page, 'view.keep', { name: 'Third, by a name that is longer than an upright phone is wide' })).refused).toBeUndefined();
   expect((await dispatch(page, 'view.layout.set', { layout: 'grid' })).refused).toBeUndefined();
   // The phone's sidebar over the canvas closed: the panes take the whole width.
   expect((await dispatch(page, 'layout.sidebar.show', { shown: false })).refused).toBeUndefined();
@@ -82,6 +82,11 @@ test('three views on an upright phone stack, each the full width; turned sideway
   // Each pane's title chip stands in its own pane: one above the other.
   const tops = upright.chips.map(chip => chip.top).sort((a, b) => a - b);
   expect(tops[1] - tops[0]).toBeGreaterThan(upright.panes[0].height * 0.8);
+
+  // Nothing stands at the plot's left while the panel is closed: a long name takes its pane's whole width.
+  const long = upright.chips.reduce((widest, chip) => (chip.right - chip.left > widest.right - widest.left ? chip : widest));
+  expect(long.left).toBeLessThan(10);
+  expect(long.right).toBeGreaterThan(upright.area.width - 10);
 
   // Turned sideways: one row of three.
   await page.setViewportSize({ width: 844, height: 390 });

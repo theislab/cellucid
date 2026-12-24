@@ -10,8 +10,11 @@
  * names and summaries only, an export still runs and tells the agent no
  * value of a cell.
  */
+import { readFile } from 'node:fs/promises';
+
 import { expect, test } from './helpers/test.mjs';
 import { expectDownloadNamed } from './helpers/downloads.mjs';
+import { addImportedDataset } from './helpers/my-datasets.mjs';
 import {
   CELL_TYPE, SCORE, agentRequests, installScriptedModel, observeProductErrors, openAgentDataset, openChat, queueReplies,
   resultJson, waitForTurnEnd,
@@ -133,9 +136,21 @@ test.describe('agent: what a person does', () => {
       expect(refusedPictures.text).toContain('A report as text has no pictures');
 
       const download = page.waitForEvent('download');
-      const asFile = await callTool(page, 'history_report', { file: 'My report.html' }, { asks: 'writes-file' });
+      const asFile = await callTool(page, 'history_report', { file: 'My report' }, { asks: 'writes-file' });
       await expectDownloadNamed(await download, 'My report.html');
       expect(resultJson(asFile.text)).toMatchObject({ as: 'file', file: 'My report.html', html: null, steps: tour.steps });
+
+      const written = page.waitForEvent('download');
+      const asMethods = await callTool(page, 'history_report', { as: 'methods' }, { asks: 'writes-file' });
+      const methodsFile = await written;
+      const { file: methodsName } = resultJson(asMethods.text);
+      expect(methodsName).toMatch(/ methods\.txt$/);
+      await expectDownloadNamed(methodsFile, methodsName);
+      expect(await readFile(await methodsFile.path(), 'utf8'))
+        .toBe(`${resultJson((await callTool(page, 'history_methods', {})).text).text}\n`);
+      const asked = page.waitForEvent('download');
+      await callTool(page, 'history_report', { as: 'methods', file: 'methods.md' }, { asks: 'writes-file' });
+      await expectDownloadNamed(await asked, 'methods.md');
 
       // Stopped while it shows a step for a picture, a report ends at once: the step under way is stopped with it, no
       // later step is shown, and the step shown before comes back.
@@ -143,10 +158,10 @@ test.describe('agent: what a person does', () => {
         const { getActions } = await import('/assets/js/app/actions/index.js');
         const { cancelled } = await import('/assets/js/utils/abort.js');
         const actions = getActions();
-        const tracker = window._cellucidHistories.current().active;
-        const head = tracker.headId;
+        const history = window._cellucidHistories.current().active;
+        const head = history.headId;
         const path = [];
-        for (let id = head; tracker.steps.get(id).parent !== null; id = tracker.steps.get(id).parent) path.unshift(id);
+        for (let id = head; history.steps.get(id).parent !== null; id = history.steps.get(id).parent) path.unshift(id);
         const stop = new AbortController();
         const jumps = [];
         const off = actions.subscribe(event => {
@@ -156,7 +171,7 @@ test.describe('agent: what a person does', () => {
         });
         try {
           const ended = await actions.dispatch('history.report', { pictures: path }, { signal: stop.signal }).then(() => 'made', error => error.name);
-          return { ended, jumps, path, head, shown: tracker.headId };
+          return { ended, jumps, path, head, shown: history.headId };
         } finally {
           off();
         }
@@ -184,25 +199,27 @@ test.describe('agent: what a person does', () => {
       const removed = resultJson((await callTool(page, 'stored_remove', { connection_speeds: true }, { asks: 'deletes-saved' })).text);
       expect(removed).toMatchObject({ removed: 0, saved_states: 0, my_datasets: 0, decoder_choices: 0, said: expect.any(String) });
 
+      // The sample open is one of My datasets, with the history kept of it; so is a link the person imported from a library file.
+      await addImportedDataset(page);
       const listed = resultJson((await callTool(page, 'datasets_list', {})).text);
-      for (const entry of listed.my_datasets) {
-        expect(entry).toMatchObject({ size: expect.anything(), saved_states_bytes: expect.any(Number), kept_bytes: expect.any(Number) });
-      }
+      const open = expect.objectContaining({ name: 'Current UI fixture', kind: 'sample', agent_can_open: true });
+      expect(listed.my_datasets).toHaveLength(2);
+      expect(listed.my_datasets).toContainEqual(open);
+      expect(listed.my_datasets).toContainEqual(expect.objectContaining({
+        name: 'Imported atlas', kind: 'link', size: null, saved_states: 0, saved_states_bytes: 0, kept_bytes: 0, agent_can_open: true,
+      }));
       const unknown = await callTool(page, 'my_datasets_forget', { name: 'No such dataset' }, { asks: 'deletes-saved' });
       expect(unknown.isError).toBe(true);
       expect(unknown.text).toContain('No dataset in My datasets is called');
-      if (listed.my_datasets.length > 0) {
-        const name = listed.my_datasets[0].name;
-        const forgotten = resultJson((await callTool(page, 'my_datasets_forget', { name }, { asks: 'deletes-saved' })).text);
-        expect(forgotten).toMatchObject({ name, saved_states: 0 });
-        const after = resultJson((await callTool(page, 'datasets_list', {})).text);
-        expect(after.my_datasets.map(entry => entry.name)).not.toContain(name);
-      }
+      const forgotten = resultJson((await callTool(page, 'my_datasets_forget', { name: 'imported atlas' }, { asks: 'deletes-saved' })).text);
+      expect(forgotten).toMatchObject({ name: 'Imported atlas', saved_states: 0 });
+      const after = resultJson((await callTool(page, 'datasets_list', {})).text);
+      expect(after.my_datasets).toEqual([open]);
       expect(errors).toEqual([]);
     });
 
-    await test.step('publishing is asked as publishes: the share link once allowed, a vote refused in one sentence, before any question, until the person connects a repository', async () => {
-      const link = await callTool(page, 'dataset_share_link', {}, { asks: 'publishes' });
+    await test.step('the share link is made without a question (it sends nothing); a vote, which publishes, refused in one sentence, before any question, until the person connects a repository', async () => {
+      const link = await callTool(page, 'dataset_share_link', {});
       const made = resultJson(link.text);
       expect(made.link).toMatch(/^https:\/\/www\.cellucid\.com\/\?/);
       expect(made.badge).toContain(made.link);

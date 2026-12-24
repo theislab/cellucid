@@ -14,6 +14,13 @@
  * this page's address and is never shared; the dialog says so when it left
  * something out.
  *
+ * With a session: a link may also name the address of a session file, which
+ * then opens on the dataset as it was saved. It is filled in when the page
+ * was opened from such a link and shows it as it came; an address typed here
+ * is read once, so a link is made only of a file that is there, that this
+ * version reads and that was saved on this dataset. The session says which
+ * cells are open, so the link names no subsample beside it.
+ *
  * An agent, a notebook and a replay get the same link and snippets with
  * `dataset.share-link` (asked of an agent as `publishes`: the link goes to
  * the agent, and from there wherever it is sent).
@@ -21,7 +28,12 @@
  * @module ui/modules/share-dialog
  */
 
-import { dataLinkLeavesOutAccess, readDataSourceUrlParameters } from '../../url-state.js';
+import { dataLinkLeavesOutAccess, readDataSourceUrlParameters, SESSION_URL_PARAMETER, sharedSessionOf } from '../../url-state.js';
+import { SUBSAMPLE_URL_PARAMETERS } from '../../subsample-url.js';
+import { readLinkedSession, savedOn } from '../../session/linked-session.js';
+import { describeOpeningFailure, LINK_SESSION_UNREAD } from './dataset-connections.js';
+import { cancelled, isCancellation } from '../../../utils/abort.js';
+import { isSeenAddress, noteSeenAddress } from './seen-addresses.js';
 import { wireAppDialog } from '../components/app-dialog.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
 import { isLoopbackHostname } from '../../../utils/loopback.js';
@@ -46,11 +58,16 @@ function isLoopbackServer(serverUrl) {
  *
  * @param {string|null} sourceType - The active data source's type.
  * @param {string} href - The page URL.
+ * @param {string|null} [session] - A session file's address in public form, to open on it
  * @returns {string|null}
  */
-export function buildShareUrl(sourceType, href) {
+export function buildShareUrl(sourceType, href, session = null) {
   if (!SHAREABLE_SOURCE_TYPES.has(sourceType)) return null;
   const params = readDataSourceUrlParameters(href);
+  if (session !== null) {
+    for (const name of SUBSAMPLE_URL_PARAMETERS) params.delete(name);
+    params.set(SESSION_URL_PARAMETER, session);
+  }
   if (sourceType === 'link') {
     // A link names its own dataset when it holds one; a loopback web address
     // reopens only on this computer.
@@ -81,11 +98,19 @@ export function embedHtml(shareUrl, datasetName) {
 }
 
 /**
+ * A session a link may name: its address in public form, whether that leaves
+ * out what grants access, and its name.
+ * @typedef {{address: string, accessLeftOut: boolean, name: string}} SharedSession
+ */
+
+/**
  * @param {{ownerDocument?: Document, dataSourceManager: object,
+ *   isDatasetShown?: (header: object) => Promise<boolean>, readSession?: typeof readLinkedSession,
  *   actions?: {provide: (type: string, handler: Function) => () => void}|null}} options -
+ *   `isDatasetShown`: whether a session of this header was saved on the dataset shown;
  *   `actions`: the page's dispatcher, on which the dialog's link is provided as `dataset.share-link`
  */
-export function initShareDialog({ ownerDocument = document, dataSourceManager, actions = null }) {
+export function initShareDialog({ ownerDocument = document, dataSourceManager, isDatasetShown = async () => false, readSession = readLinkedSession, actions = null }) {
   if (dataSourceManager === null || typeof dataSourceManager?.getCurrentSourceType !== 'function') {
     throw new TypeError('Share needs the data source manager.');
   }
@@ -100,18 +125,108 @@ export function initShareDialog({ ownerDocument = document, dataSourceManager, a
   const badge = byId('share-badge');
   const embed = byId('share-embed');
   const accessNote = byId('share-access-note');
-  const owner = wireAppDialog(dialog);
+  const sessionField = byId('share-session');
+  const sessionStatus = byId('share-session-status');
+  const owner = wireAppDialog(dialog, { ofDataset: true });
   const controller = new AbortController();
   let shareUrl = null;
+  /** The session the link in the dialog names. @type {SharedSession|null} */
+  let session = null;
+  /** The address in the dialog being read; a newer one, or its closing, ends it. @type {AbortController|null} */
+  let reading = null;
 
-  function currentShareUrl() {
+  const pageAddress = () => ownerDocument.defaultView.location.href;
+
+  /** Whether a session's address is on this computer, where nobody else can open it. */
+  const isHere = address => /^https?:\/\//i.test(address) && isLoopbackServer(address);
+
+  /** The session this page was opened with and shows as it came, or null: none, or one nobody else can open. @returns {SharedSession|null} */
+  function sessionShown() {
+    const address = sharedSessionOf(pageAddress());
+    return address === null || isHere(address) ? null : { address, accessLeftOut: dataLinkLeavesOutAccess(pageAddress(), 'session'), name: '' };
+  }
+
+  /**
+   * Read the start of the session file at `address`: it is there, this
+   * version reads it, and it was saved on the dataset shown.
+   *
+   * @param {string} address
+   * @param {AbortSignal|null} signal
+   * @returns {Promise<SharedSession>} Rejects with a sentence for the person
+   */
+  async function sessionAt(address, signal) {
+    if (isHere(address)) {
+      throw Object.assign(new Error('This session is on this computer, where nobody else can open it.'), { code: 'share-session-here' });
+    }
+    let read;
+    try {
+      read = await readSession(address, { signal });
+    } catch (error) {
+      if (isCancellation(error)) throw error;
+      throw Object.assign(new Error(describeOpeningFailure(LINK_SESSION_UNREAD, error, { withoutLink: false }).summary, { cause: error }), { code: 'share-session-unread' });
+    }
+    read.close();
+    if (!await isDatasetShown(read.described.header)) {
+      throw Object.assign(new Error(`This session was saved on ${savedOn(read.described)}, not on the cells and genes shown here.`), { code: 'share-session-other-dataset' });
+    }
+    return { address: read.publicLocator, accessLeftOut: read.locator !== read.publicLocator, name: read.name };
+  }
+
+  function currentShareUrl(withSession = null) {
     let sourceType = null;
     try {
       sourceType = dataSourceManager.getCurrentSourceType();
     } catch {
       return null;
     }
-    return buildShareUrl(sourceType, ownerDocument.defaultView.location.href);
+    return buildShareUrl(sourceType, pageAddress(), withSession?.address ?? null);
+  }
+
+  function sayOfSession(text, tone = 'muted') {
+    sessionStatus.textContent = text;
+    sessionStatus.dataset.tone = tone;
+    sessionStatus.hidden = text === '';
+  }
+
+  /** The fields for the link with the dialog's session, or without one. */
+  function write() {
+    shareUrl = currentShareUrl(session);
+    if (shareUrl === null) return;
+    const made = snippets(shareUrl, session);
+    link.value = made.link;
+    accessNote.hidden = !made.accessLeftOut;
+    badge.value = made.badge;
+    embed.value = made.embed;
+  }
+
+  /** Take the address in the field: read once, then the link names it. */
+  async function takeSession() {
+    reading?.abort(cancelled('superseded', 'Another address was given.'));
+    reading = null;
+    session = null;
+    const address = sessionField.value.trim();
+    if (address === '') {
+      sayOfSession('');
+      write();
+      return;
+    }
+    noteSeenAddress(address);
+    const own = reading = new AbortController();
+    write();
+    sayOfSession('Reading its start…');
+    try {
+      const read = await sessionAt(address, own.signal);
+      if (reading !== own) return;
+      session = read;
+      sessionField.value = read.address;
+      sayOfSession(`The link opens "${read.name}" on this dataset.`);
+      write();
+    } catch (error) {
+      if (reading !== own) return;
+      sayOfSession(`${error.message} The link opens the dataset alone.`, 'warning');
+    } finally {
+      if (reading === own) reading = null;
+    }
   }
 
   function refresh() {
@@ -123,12 +238,16 @@ export function initShareDialog({ ownerDocument = document, dataSourceManager, a
   button.addEventListener('click', () => {
     refresh();
     if (shareUrl === null) return;
-    const made = snippets(shareUrl);
-    link.value = made.link;
-    accessNote.hidden = !made.accessLeftOut;
-    badge.value = made.badge;
-    embed.value = made.embed;
+    session = sessionShown();
+    sessionField.value = session?.address ?? '';
+    sayOfSession(session === null ? '' : 'The link opens the session shown here, as it came.');
+    write();
     owner.open(button);
+  }, { signal: controller.signal });
+  sessionField.addEventListener('change', () => void takeSession(), { signal: controller.signal });
+  dialog.addEventListener('close', () => {
+    reading?.abort(cancelled('user', 'The dialog was closed.'));
+    reading = null;
   }, { signal: controller.signal });
 
   for (const copy of dialog.querySelectorAll('[data-copy-from]')) {
@@ -144,27 +263,32 @@ export function initShareDialog({ ownerDocument = document, dataSourceManager, a
   }
 
   /** What the dialog shows for the dataset shown: the link, the badge, the embed snippet, and whether access was left out. */
-  function snippets(url) {
+  function snippets(url, withSession) {
     const name = dataSourceManager.getCurrentMetadata?.()?.name ?? '';
     return {
       link: url,
       badge: badgeMarkdown(url),
       embed: embedHtml(url, name),
-      accessLeftOut: dataLinkLeavesOutAccess(ownerDocument.defaultView.location.href),
+      accessLeftOut: dataLinkLeavesOutAccess(pageAddress()) || withSession?.accessLeftOut === true,
     };
   }
 
   // An agent's, a notebook's or a replay's Share (`dataset.share-link`): the dialog's link and snippets.
-  const unprovide = actions === null ? () => {} : actions.provide('dataset.share-link', () => {
-    const url = currentShareUrl();
+  const unprovide = actions === null ? () => {} : actions.provide('dataset.share-link', async (params, { signal, confirmLink }) => {
+    const refusedFor = error => { throw new ActionRefused(error.message, { code: error.code, type: 'dataset.share-link' }); };
+    // An address the person has not seen here is asked about before anything of it is requested.
+    if (params.session !== undefined && !isSeenAddress(params.session, [sharedSessionOf(pageAddress())])) await confirmLink(params.session);
+    const withSession = params.session === undefined ? sessionShown()
+      : await sessionAt(params.session, signal).catch(error => (isCancellation(error) ? Promise.reject(error) : refusedFor(error)));
+    const url = currentShareUrl(withSession);
     if (url === null) {
       throw new ActionRefused(
         'The dataset shown has no link that opens it for someone else (a file of this computer, a notebook\'s dataset or a server on this computer): the person shares the file itself.',
-        { code: 'unavailable', type: 'dataset.share-link' },
+        { code: 'share-no-link', type: 'dataset.share-link' },
       );
     }
-    const made = snippets(url);
-    return { link: made.link, badge: made.badge, embed: made.embed, access_left_out: made.accessLeftOut };
+    const made = snippets(url, withSession);
+    return { link: made.link, badge: made.badge, embed: made.embed, session: withSession !== null, access_left_out: made.accessLeftOut };
   });
 
   refresh();
@@ -172,6 +296,7 @@ export function initShareDialog({ ownerDocument = document, dataSourceManager, a
     refresh,
     destroy() {
       unprovide();
+      reading?.abort(cancelled('superseded', 'The dialog is gone.'));
       controller.abort();
       owner.destroy();
     },

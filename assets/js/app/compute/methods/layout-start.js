@@ -10,9 +10,9 @@
  */
 
 import { formatCountOf } from '../../../utils/format-units.js';
-import { LAYOUT_STARTS } from '../kernels/layout-start.js';
 import { pythonLiteral } from './define-method.js';
 import { firstCode } from './lines.js';
+import { LAYOUT_STARTS } from '../kernels/facts/layout-start.js';
 
 /** Whether a recipe starts from `start` (an option's, a summary number's or a cite's `when`). */
 const startsFrom = start => params => params.init_pos === start;
@@ -61,11 +61,17 @@ export const START_INPUTS = Object.freeze([
  * more dimensions than the latent the graph was made from has columns
  * (`latent-too-narrow`, through `checkStart`, before anything is read), or
  * than its cells spread along (`latent-rank`, its rank, once the run has
- * solved its covariance). Each method that takes a start words its
+ * solved its covariance), and a start that places fewer than two cells
+ * or all of them at one place (`too-few-placed`, `start-at-one-place`, of the
+ * layout). Each method that takes a start words its
  * kernel's refusals with these.
  */
 export const START_REFUSALS = Object.freeze({
   'latent-too-narrow': ({ columns, dimensions }) => `A PCA start in ${formatCountOf(dimensions, 'dimension')} places the cells at the first ${dimensions} principal components of the latent space the graph was made from, and it has ${formatCountOf(columns, 'column')}: start from the graph's spectral layout or from PAGA, make the graph from a latent space of at least ${formatCountOf(dimensions, 'column')}${columns >= 2 ? `, or lay it out in ${formatCountOf(columns, 'dimension')}` : ''}.`,
+  'too-few-placed': ({ cells }) => (cells === 1
+    ? 'There is 1 cell here, and a layout holds cells apart from one another: choose more cells (Cells).'
+    : `Fewer than two of these ${formatCountOf(cells, 'cell')} have a place to start from, for want of finite values in what the start reads: choose another start, or other cells (Cells).`),
+  'start-at-one-place': ({ cells }) => `The start puts these ${formatCountOf(cells, 'cell')} at one place, from which no layout can move them apart: choose another start, or make the graph from a latent space its cells spread in.`,
   'latent-rank': ({ columns, rank, dimensions }) => `A PCA start in ${formatCountOf(dimensions, 'dimension')} places the cells at the first ${dimensions} principal components of the latent space the graph was made from, and its cells spread along ${rank === 0 ? 'none' : formatCountOf(rank, 'direction')} of its ${formatCountOf(columns, 'column')} (its rank): the layout would stay flat. Start from the graph's spectral layout or from PAGA${rank >= 2 ? `, or lay it out in ${formatCountOf(rank, 'dimension')}` : ''}.`,
 });
 

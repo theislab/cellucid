@@ -1,10 +1,4 @@
 {
-  "examples": [
-    {
-      "keyframe": "x",
-      "seconds": 0.1
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

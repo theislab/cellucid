@@ -28,6 +28,8 @@
  * @module formats/io/decoded-budget
  */
 
+import { ContractError } from '../../utils/errors.js';
+
 /**
  * The budgets of decoded chunks, weakly: a store dropped without closing
  * takes its budget with it.
@@ -59,7 +61,7 @@ export class DecodedBudget {
     if (typeof budgetBytes === 'function') {
       this._budget = budgetBytes;
     } else {
-      if (!Number.isSafeInteger(budgetBytes) || budgetBytes < 0) throw new TypeError('A cache budget must be a whole number of bytes.');
+      if (!Number.isSafeInteger(budgetBytes) || budgetBytes < 0) throw new ContractError('cache-budget-bytes', 'A cache budget must be a whole number of bytes.');
       this._budget = () => budgetBytes;
     }
     /** @type {Set<{bytes: number, evictOldest: () => boolean, clear: () => void}>} */

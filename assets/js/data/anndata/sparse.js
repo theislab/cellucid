@@ -26,16 +26,16 @@ import {
  *   format: 'csr'|'csc', indicesArray: Object, indptrArray: Object, shape: number[]}}
  */
 export function sparseContract(group, format, label = 'Sparse matrix') {
-  if (!isGroup(group)) throw new AnnDataFormatError(`${label} must be a ${format.storage} group`);
+  if (!isGroup(group)) throw new AnnDataFormatError('anndata-sparse-group', `${label} must be a ${format.storage} group`);
   const declared = encodingType(group);
   if (declared !== 'csr_matrix' && declared !== 'csc_matrix') {
-    throw new AnnDataFormatError(`${label} encoding-type is required and must be 'csr_matrix' or 'csc_matrix'`);
+    throw new AnnDataFormatError('anndata-sparse-encoding', `${label} encoding-type is required and must be 'csr_matrix' or 'csc_matrix'`);
   }
   requireEncoding(group, declared, '0.1.0', label);
   const shape = shapeFromAttribute(attributeValue(group, 'shape'), label);
-  if (shape.length !== 2) throw new AnnDataFormatError(`${label} shape must contain exactly two dimensions`);
+  if (shape.length !== 2) throw new AnnDataFormatError('anndata-sparse-shape', `${label} shape must contain exactly two dimensions`);
   for (const key of ['data', 'indices', 'indptr']) {
-    if (!group.has(key)) throw new AnnDataFormatError(`${label} is missing required '${key}' dataset`);
+    if (!group.has(key)) throw new AnnDataFormatError('anndata-sparse-part-missing', `${label} is missing required '${key}' dataset`);
   }
   const dataArray = group.get('data');
   const indicesArray = group.get('indices');
@@ -46,14 +46,14 @@ export function sparseContract(group, format, label = 'Sparse matrix') {
   const pointerAxis = sparseFormat === 'csr' ? shape[0] : shape[1];
   validateOneDimensional(indptrArray, format, `${label} indptr`, pointerAxis + 1);
   if (dataLength !== indicesLength) {
-    throw new AnnDataFormatError(`${label} data and indices lengths differ (${dataLength} versus ${indicesLength})`);
+    throw new AnnDataFormatError('anndata-sparse-lengths', `${label} data and indices lengths differ (${dataLength} versus ${indicesLength})`);
   }
   const dataKind = valueKind(dataArray);
-  if (!isAnnDataMatrixDataKind(dataKind)) throw new AnnDataFormatError(`${label} data must use a numeric dtype`);
+  if (!isAnnDataMatrixDataKind(dataKind)) throw new AnnDataFormatError('anndata-sparse-data-dtype', `${label} data must use a numeric dtype`);
   const indicesKind = valueKind(indicesArray);
   const indptrKind = valueKind(indptrArray);
   if (!['int', 'uint'].includes(indicesKind) || !['int', 'uint'].includes(indptrKind)) {
-    throw new AnnDataFormatError(`${label} indices and indptr must use integer dtypes`);
+    throw new AnnDataFormatError('anndata-sparse-index-dtype', `${label} indices and indptr must use integer dtypes`);
   }
   return {
     dataArray,
@@ -72,12 +72,12 @@ export function sparseContract(group, format, label = 'Sparse matrix') {
  * the non-zero count.
  */
 export function checkPointers(pointers, nnz, label) {
-  if (pointers[0] !== 0) throw new AnnDataFormatError(`${label} indptr must start at zero`);
+  if (pointers[0] !== 0) throw new AnnDataFormatError('anndata-indptr-start', `${label} indptr must start at zero`);
   for (let i = 1; i < pointers.length; i++) {
-    if (!(pointers[i] >= pointers[i - 1])) throw new AnnDataFormatError(`${label} indptr must be monotonic`);
+    if (!(pointers[i] >= pointers[i - 1])) throw new AnnDataFormatError('anndata-indptr-order', `${label} indptr must be monotonic`);
   }
   if (pointers[pointers.length - 1] !== nnz) {
-    throw new AnnDataFormatError(`${label} indptr last value must equal the non-zero count (${nnz})`);
+    throw new AnnDataFormatError('anndata-indptr-last', `${label} indptr last value must equal the non-zero count (${nnz})`);
   }
   return pointers;
 }

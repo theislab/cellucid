@@ -45,7 +45,7 @@ test('a read failure after the request stopped being current reports the ownersh
   });
   await assert.rejects(
     layer.readGeneColumns(['Missing'], { isCurrent: () => current }),
-    error => error.code === 'ANALYSIS_DATA_REQUEST_INVALIDATED' &&
+    error => error.code === 'analysis-read-invalidated' &&
       /ownership change/.test(error.message)
   );
 });

@@ -41,3 +41,18 @@ export async function armSelection(page, tool, gesture) {
   await gesture();
   await expect(page.locator(`#${tool}-step-controls`)).toBeAttached();
 }
+
+/**
+ * Draw through `corners` (client coordinates) with Alt held, as a lasso is drawn.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {Array<[number, number]>} corners
+ */
+export async function altDraw(page, corners) {
+  await page.mouse.move(corners[0][0], corners[0][1]);
+  await page.keyboard.down('Alt');
+  await page.mouse.down();
+  for (const [x, y] of corners.slice(1)) await page.mouse.move(x, y, { steps: 2 });
+  await page.mouse.up();
+  await page.keyboard.up('Alt');
+}

@@ -8,6 +8,8 @@
  *
  * Then what no row of the matrix holds:
  *
+ * - RNA velocity's phase portrait, in the result's details: the gene typed,
+ *   its cells in the view's colors, and again when the view wears others;
  * - a share of the cells: a trajectory computed on them holds nothing on the
  *   others, and its root is the same cell once every cell is open;
  * - a file with no embedding: the trajectory is computed there, and its
@@ -245,6 +247,41 @@ print(json.dumps(answer))
   expect(leftOut(read.merged)).toEqual(['uns/leiden_sizes_2', 'uns/paga_2']);
   expect(leftOut(read.renamed)).toEqual([]);
   expect(read.groups[0]).toBe('First');
+});
+
+test('a gene\'s phase portrait is drawn in the view\'s colors, of the gene typed, and drawn again when the view wears others', async ({ page }) => {
+  test.setTimeout(180_000);
+  await openFixture(page, TRAJECTORY_FIXTURE);
+  await taken(page, [['compute.velocity', {}], ['color.by', { field: field('leiden') }]]);
+  await page.locator('#analysis-header-computed').click();
+  const result = page.locator('#analysis-panel-computed .compute-result[data-result="obsm/velocity_2_umap"]');
+  await result.locator('.compute-result-header').click();
+  // The one shown: another is made behind it before it takes its place.
+  await expect(result.locator('.compute-diagnostic .js-plotly-plot:not([aria-hidden="true"])')).toHaveCount(1);
+  /** The plot's axis across, the categories its cells are drawn in, and how many cells a color bar is of: found and read in one step (`helpers/shown-plot.mjs`). */
+  const drawn = () => result.evaluate(row => {
+    const { data, layout } = row.querySelector('.compute-diagnostic .js-plotly-plot:not([aria-hidden="true"])');
+    const cells = data.filter(trace => trace.mode === 'markers');
+    return { across: layout.xaxis.title.text, named: cells.map(trace => trace.name), onScale: cells.map(trace => trace.marker).filter(marker => marker.showscale === true).map(marker => marker.color.length) };
+  });
+  const gene = result.locator('.compute-diagnostic').getByRole('combobox', { name: 'Gene' });
+  const first = await gene.inputValue();
+  expect(await drawn()).toEqual({ across: `${first} · spliced`, named: expect.arrayContaining(['0', '1']), onScale: [] });
+
+  // Another gene, by its name.
+  const { tables } = await act(page, 'compute.result', { result: 'obsm/velocity_2_umap', top: 5 });
+  const [[best], [other]] = tables.find(table => table.id === 'phase-portrait').rows;
+  expect(first, 'the best fitted gene is drawn first').toBe(best);
+  await gene.click();
+  await gene.fill(other);
+  await gene.press('Enter');
+  await expect.poll(async () => (await drawn()).across).toBe(`${other} · spliced`);
+
+  // Other colors: the same gene, drawn again in them.
+  await taken(page, [['color.by', { field: field('dpt_pseudotime') }]]);
+  await expect.poll(async () => (await drawn()).onScale).toEqual([TRAJECTORY_CELLS]);
+  expect((await drawn()).across).toBe(`${other} · spliced`);
+  await expect(gene).toHaveValue(other);
 });
 
 test('on a file with no embedding a trajectory is computed and its components are the first thing a view shows, the PAGA switch and the root\'s pick coming on with them; a column of obs keeps the name of a column of obsm', async ({ page, browser, browserName }, testInfo) => {

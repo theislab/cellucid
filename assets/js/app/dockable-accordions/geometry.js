@@ -9,6 +9,8 @@
  * @module dockable-accordions/geometry
  */
 
+import { ContractError } from '../../utils/errors.js';
+
 /**
  * How much of a panel must remain inside the viewport, in pixels.
  *
@@ -90,7 +92,7 @@ export function clearOfOpenHeaders({
   reach
 }) {
   if (!Array.isArray(headers) || !(step > 0) || !(minHeight >= 0) || !(reach >= 0)) {
-    throw new TypeError(
+    throw new ContractError('window-placement-input',
       'Window placement requires the open headers, a positive step, a minimum height and the window\'s reach'
     );
   }
@@ -176,7 +178,7 @@ export function resizeFloatingRect({
   snap = null
 }) {
   if (!RESIZE_EDGES.includes(edge)) {
-    throw new TypeError(`Unknown resize edge "${edge}"`);
+    throw new ContractError('window-resize-edge', `Unknown resize edge "${edge}"`);
   }
   const lowX = FLOATING_MARGIN;
   const highX = Math.max(lowX, viewportWidth - FLOATING_MARGIN);

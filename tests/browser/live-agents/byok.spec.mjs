@@ -30,17 +30,17 @@ import { serveAnnDataServer } from '../helpers/anndata-server.mjs';
 import { dismissWelcome } from '../helpers/welcome.mjs';
 import { waitForHistory } from '../helpers/state-history.mjs';
 import {
-  LIVE_DATASET_URL, LIVE_USE, createLedger, liveKey, liveSkipReason, liveTurn, routeLiveKey, standInKey, stepsOfTurn,
+  LIVE_DATASET_URL, LIVE_USE, createLedger, liveKey, liveSkipReason, liveTurn, newestModel, routeLiveKey, standInKey, stepsOfTurn,
 } from './live-harness.mjs';
 
 const RUNS = [
   {
-    provider: 'anthropic', model: 'claude-haiku-5-5', agent: 'Claude', label: 'Anthropic',
+    provider: 'anthropic', line: 'haiku', agent: 'Claude', label: 'Anthropic',
     preflight: { url: 'https://api.anthropic.com/v1/messages', headers: 'content-type,x-api-key,anthropic-version,anthropic-dangerous-direct-browser-access' },
     models: key => ({ url: 'https://api.anthropic.com/v1/models?limit=1', headers: { 'x-api-key': key, 'anthropic-version': ANTHROPIC_VERSION, 'anthropic-dangerous-direct-browser-access': 'true' } }),
   },
   {
-    provider: 'openai', model: 'gpt-6-luna', agent: 'ChatGPT', label: 'OpenAI',
+    provider: 'openai', line: 'luna', agent: 'ChatGPT', label: 'OpenAI',
     preflight: { url: 'https://api.openai.com/v1/responses', headers: 'content-type,authorization' },
     models: key => ({ url: 'https://api.openai.com/v1/models', headers: { authorization: `Bearer ${key}` } }),
   },
@@ -60,8 +60,9 @@ async function openChatWithKey(page, run, { remember = false } = {}) {
   await page.locator('#agent-chat-key').press('Enter');
   // Remember is offered once a key is kept: ticking it moves the key to this browser's storage.
   if (remember) await page.locator('#agent-chat-remember').check();
-  await expect(page.locator(`#agent-chat-model option[value="${run.model}"]`)).toHaveCount(1);
-  await page.locator('#agent-chat-model').selectOption(run.model);
+  const model = await newestModel(run.provider, run.line);
+  await expect(page.locator(`#agent-chat-model option[value="${model}"]`)).toHaveCount(1);
+  await page.locator('#agent-chat-model').selectOption(model);
   await page.locator('#agent-chat-settings-btn').click();
 }
 
@@ -72,7 +73,7 @@ async function openFixture(page) {
 }
 
 for (const run of RUNS) {
-  test.describe(`live BYOK: ${run.provider} ${run.model}`, () => {
+  test.describe(`live BYOK: ${run.provider} ${run.line}`, () => {
     const ledger = createLedger();
     test.skip(() => liveSkipReason(run.provider) !== null, liveSkipReason(run.provider) ?? '');
     test.afterAll(({ browserName }) => {

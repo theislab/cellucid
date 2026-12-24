@@ -71,7 +71,7 @@ export function describeConnectStatus(status, { paired, connections, now }) {
         ? { text: 'Off', detail: 'Not connected to the Cellucid relay.', tone: 'muted' }
         : {
           text: 'Not connected yet',
-          detail: 'Not connected. Add the connector address to Claude or ChatGPT, then approve the connection here.',
+          detail: 'Not connected. Add Cellucid to your Claude or ChatGPT, then approve the connection here.',
           tone: 'muted',
         };
   }

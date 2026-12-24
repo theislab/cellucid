@@ -163,6 +163,7 @@ test('the no-depth point shaders draw what discarding draws where they write zer
       gl.uniform1f(uniform('u_pointSize'), pointSize);
       // The viewer's cap (rendering/point-sprite.js POINT_SPRITE_MAX_PX).
       gl.uniform1f(uniform('u_pointSizeMax'), 160);
+      gl.uniform1f(uniform('u_pointPixelRatio'), 1);
       gl.uniform1f(uniform('u_sizeAttenuation'), 0);
       gl.uniform1f(uniform('u_pointScale'), height / (2 * Math.tan(0.4)) * 0.01);
       // Full's lighting and fog, so its whole fragment path is exercised.

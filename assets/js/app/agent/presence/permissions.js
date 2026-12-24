@@ -38,7 +38,7 @@
  */
 
 import { formatDuration } from '../../../utils/format-units.js';
-import { webStorage } from '../../../utils/web-storage.js';
+import { onKeptElsewhere, webStorage } from '../../../utils/web-storage.js';
 import { createListenerSet } from '../../../utils/listener-set.js';
 
 /**
@@ -204,7 +204,7 @@ export function decide({ meta, estimate = null, confirm = null, stage = 'start',
  */
 export function permissionFor({ kind, connection }, settings, grants = new Set()) {
   const choice = settings.kinds[kind];
-  if (choice === undefined) throw new RangeError(`There is no permission kind "${kind}"`);
+  if (choice === undefined) throw Object.assign(new RangeError(`There is no permission kind "${kind}"`), { code: 'permission-kind-unknown' });
   return choice === 'ask' && grants.has(grantKey({ connection }, kind)) ? 'allow' : choice;
 }
 
@@ -238,26 +238,35 @@ export function permissionsForAgent(settings) {
 }
 
 /**
- * The settings kept in this browser.
- * @param {{storage?: Storage|null}} [options]
+ * The settings kept in this browser, the same in every tab: one a person
+ * withdraws in a tab holds at once for the agents working in the others.
+ *
+ * @param {{storage?: Storage|null, win?: {addEventListener?: Function}|null}} [options] - left out: `localStorage`, and
+ *   this window's `storage` events (another tab's change)
  */
-export function createPermissionStore({ storage } = {}) {
+export function createPermissionStore({ storage, win = storage === undefined ? globalThis.window ?? null : null } = {}) {
   const store = () => (storage === undefined ? webStorage('localStorage') : storage);
-  let current;
-  try {
-    current = normalizePermissions(JSON.parse(store()?.getItem(PERMISSIONS_STORAGE_KEY) ?? 'null'));
-  } catch {
-    current = normalizePermissions(null);
-  }
+  const kept = () => {
+    try {
+      return normalizePermissions(JSON.parse(store()?.getItem(PERMISSIONS_STORAGE_KEY) ?? 'null'));
+    } catch {
+      return normalizePermissions(null);
+    }
+  };
+  let current = kept();
   const listeners = createListenerSet('the agent permissions');
+  onKeptElsewhere(PERMISSIONS_STORAGE_KEY, () => {
+    current = kept();
+    listeners.notify(current);
+  }, win);
   return Object.freeze({
     get: () => current,
     /** Set kinds (`{kind: choice}`) or a whole mode (`mode`). */
     set({ mode = null, kinds = {} } = {}) {
       const base = mode === null ? current.kinds : PERMISSION_MODES[mode]?.kinds;
-      if (base === undefined) throw new RangeError(`There is no permission mode "${mode}"`);
+      if (base === undefined) throw Object.assign(new RangeError(`There is no permission mode "${mode}"`), { code: 'permission-mode-unknown' });
       for (const [kind, choice] of Object.entries(kinds)) {
-        if (!PERMISSION_KINDS.includes(kind) || !PERMISSION_CHOICES.includes(choice)) throw new RangeError(`"${kind}: ${choice}" is not a permission`);
+        if (!PERMISSION_KINDS.includes(kind) || !PERMISSION_CHOICES.includes(choice)) throw Object.assign(new RangeError(`"${kind}: ${choice}" is not a permission`), { code: 'permission-choice-unknown' });
       }
       current = normalizePermissions({ kinds: { ...base, ...kinds } });
       try {

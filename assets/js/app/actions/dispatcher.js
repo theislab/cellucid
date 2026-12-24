@@ -12,7 +12,45 @@
  *   as it is. A dispatch of a type nobody provides fails and names the type.
  * - **Ordering.** Two actions whose domains overlap run one after the other,
  *   in dispatch order; actions on disjoint domains run side by side. A
- *   `supersede` action cancels the unfinished one of its type first.
+ *   `supersede` action, a choice, ends the unfinished one of its type first,
+ *   when it is a newer choice of the person or of the same caller
+ *   (`replaces`). One stopped or replaced while it waits its turn ends there;
+ *   the one before it goes on.
+ * - **What an action is asked for** (`provide(type, handler, {aim})`: the
+ *   view a coloring is for). `aim(params)` answers it, `{id, name}`, read
+ *   once, before anything is read or the person is asked: however long the
+ *   action's data takes, it is applied to that (`ctx.aim`), not to what is in
+ *   its place by then, and refused when it is gone. A choice for one replaces
+ *   none for another, and one refused here, for a name that is not there,
+ *   replaces nothing.
+ * - **A notebook's or an agent's commands** act as if each had ended before
+ *   the next began: one waits for the caller's own earlier ones that touch
+ *   what it touches or reads, those still reading their data included
+ *   (`earlierOfCaller`). The person's clicks pass a load: they see it wait.
+ *   Long work (`prepares`) is not waited for: a name it has yet to make is
+ *   refused with that said (`saysWhatComes`).
+ * - **The view in focus** is the one an action finds once the views are set.
+ *   A kept view takes the focus when it is made, which may take a while; from
+ *   the press of Keep view on, what is asked for of the view in focus is of
+ *   that one. So an action asked for after one that sets the views (a
+ *   definition's `setsViews`: a view kept, split, removed, selected) begins
+ *   once that is done (`viewsSetBefore`), and only then are its parameters
+ *   read, when its caller gives them as a function (a control that names the
+ *   view in focus), and what it is asked for (`aim`). One that names its view,
+ *   or works on nothing a view holds, waits for none. The person's waits in
+ *   its place among the changes (`standInLine`), so they apply in the order
+ *   they were asked for, each a step, and an undo asked for after them takes
+ *   back the last; while the views' own action waits for a load, all of them
+ *   do, holding nothing. A view a notebook or an agent asks for counts once
+ *   it is being made (`settingViews`): until then the person means the view
+ *   they see.
+ * - **What needs every cell** (a definition's `awaitsOpening`: a computation, an
+ *   analysis, a file) waits, asked for by a notebook or an agent, until an
+ *   opening under way has come to rest (`openedInFull`, `data/opening-rest.js`),
+ *   before it is estimated or asked about: begun on the first view of a
+ *   dataset that still grows, its result would be of a part of the cells and
+ *   out of date at once. It holds nothing meanwhile. Subscribers hear it wait
+ *   (`waiting`, with `opening`).
  * - **Required actions.** An implementation may say what must be done first
  *   (`provide(type, handler, {requires})`: `requires(params, ctx)` answers
  *   `[{type, params}]`, read from one state as a plan is). Each is dispatched
@@ -22,8 +60,47 @@
  *   they are one run of (`meta.chain`: `{id, of}`, `of` the outer action's
  *   type), which only this dispatcher sets. One that fails or is refused
  *   ends the outer action (`ActionRefused`, code `requirement-failed`); the
- *   required steps already recorded stay, each a valid step of its own. A
- *   cancellation passes as itself.
+ *   required steps already recorded stay, each a valid step of its own, and
+ *   so they do when the outer action itself fails or is stopped after them:
+ *   what it ended with names them (`stepsMadeFirst`), so whoever asked can be
+ *   told what is there. A cancellation passes as itself.
+ * - **Genes by their common names** (`setNamer`, `genes-named.js`). A
+ *   notebook's or an agent's action that names a gene the data call
+ *   otherwise (`PD-1`) runs in its place with the data's names (`PDCD1`):
+ *   asked about, run, recorded and replayed with those, its answer says what
+ *   was understood (`said`). The person's own controls name their genes as
+ *   they are typed.
+ * - **An action recorded as another** (a definition's `recordedAs`: a box
+ *   drawn on a picture, recorded as the cells it holds). Its handler answers
+ *   the parameters of the action it stands for, read in order with the
+ *   actions on what that one touches; that action is then dispatched in its
+ *   place with the same meta, asked about, ordered and recorded as itself,
+ *   and its answer is the dispatch's. It asks nothing and records no step of
+ *   its own.
+ * - **Data read before its turn** (`provide(type, handler, {load})`: the
+ *   values of a field or gene a coloring, a copy, a filter or a category
+ *   edit works on). After its go-ahead, what it requires and the gate,
+ *   `load(params, {signal, meta, waitOnPerson})` reads what the handler
+ *   needs, outside every order: it holds no domain, so the person's other
+ *   actions, every move of the history and `whenApplied` pass it while a
+ *   gene is read (a minute on a slow link, for ever offline). `idle` waits
+ *   for it: the action lands when its data is in. It records nothing: no
+ *   reading is taken, and the step its landing records takes its inputs as
+ *   they are then. The dispatch's `start` is told as it begins; a newer
+ *   choice ends it (`replaces`). Then the action is applied as any other,
+ *   its handler given what the load answered (`ctx.loaded`); it finds its
+ *   data read, and reads it again in order only if it was let go meanwhile.
+ *   The open cells do not change between the two, and a turn the history
+ *   takes meanwhile has the load run again after it (`applyLoaded`). A refusal, a failure or
+ *   a Stop while it loads ends it having changed nothing; a dataset or a
+ *   history replaced meanwhile ends it as planned work.
+ * - **An action that takes the state whole** (a definition's `awaitsLoads`:
+ *   a session file, a saved state, a copy of the dataset, a kept view) holds
+ *   what was last chosen, so it begins once the changes asked for before it
+ *   have landed or ended, those still reading their data included
+ *   (`landedBefore`). It holds nothing while it waits: every other action
+ *   and every move of the history pass it. Subscribers hear what it waits
+ *   for (`waiting`, then `waited`), with what stops it (`wait-cards.js`).
  * - **Long work that changes no state** (a definition with `prepares`,
  *   `provide(type, handler, {plan, prepare})`). After its go-ahead and what
  *   it requires, the action is applied in three stages. **Plan**, short and
@@ -34,7 +111,7 @@
  *   outside the order could see the cells of no state); a refusal here has
  *   cost nothing. What it answers may narrow the reading to the inputs it
  *   read (`reads`). **Prepare**, long and outside every order:
- *   `prepare(planned, {signal, meta, heavy})` holds no domain, so the
+ *   `prepare(planned, {signal, meta, heavy, onEnd})` holds no domain, so the
  *   person's actions, every move of the history and `whenApplied` pass it,
  *   and `idle` does too (it waits for work that holds no state, as one
  *   waiting for the person does); `preparing()` lists such work and
@@ -121,6 +198,9 @@
  * @module app/actions/dispatcher
  */
 
+import { ContractError } from '../../utils/errors.js';
+import { ACTION_REFUSAL_CODES, CELL_VALUE_REFUSALS } from './refusal-codes.js';
+import { VIEW } from './definitions/params.js';
 import { withDefaults } from './schema.js';
 import { MARKED_QUOTE, plainSentence } from './targets/names.js';
 import { isSteplessEffect } from './catalog.js';
@@ -128,14 +208,62 @@ import { awaitWithSignal, cancel, cancelled, isAbortSignal, isCancellation, onAb
 import { createListenerSet } from '../../utils/listener-set.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
 import { claimDatasetReads, whileWaitingOnPerson } from '../../utils/person-wait.js';
+import { yieldToMacrotask } from '../../utils/yield-macrotask.js';
+import { leaseOpenCells } from '../../data/open-cells-work.js';
+import { openingAtRest } from '../../data/opening-rest.js';
 import { keptLinkOf } from '../../data/sources/link-read-targets.js';
+import { graphicsBack } from '../../rendering/graphics-return.js';
 
-/** What a session's work is asked about beside what it publishes: what it fetches (`confirmIfNeeded`). */
-const FETCH_QUESTIONS = new Set(['unseen-link', 'large-download']);
+/** What work written elsewhere is asked about, by its origin, beside what it publishes: what it fetches (`confirmIfNeeded`). */
+const WRITTEN_ELSEWHERE = Object.freeze({
+  session: new Set(['unseen-link', 'large-download']),
+  replay: new Set(['unseen-link']),
+});
 
 export const ACTION_ORIGINS = Object.freeze([
   'user', 'agent', 'host', 'session', 'replay', 'startup',
 ]);
+
+/**
+ * Whose sequence of commands a dispatch is part of: a notebook's, by its
+ * language, or one agent's, by its connection. Null for the person and for
+ * the page's own work (a session, the start, a replay): their dispatches are
+ * no script, so none waits for the one before it to end.
+ */
+function callerOf(meta) {
+  if (meta.origin === 'host') return `host ${meta.host}`;
+  return meta.origin === 'agent' ? `agent ${meta.connection?.id ?? meta.agent}` : null;
+}
+
+/** Whether an action changes, by its definition, a domain the other changes, reads or takes as its context. */
+function meets(one, other) {
+  const needs = definition => [...definition.reads, ...definition.context];
+  return one.touches.some(domain => other.touches.includes(domain) || needs(other).includes(domain))
+    || other.touches.some(domain => needs(one).includes(domain));
+}
+
+/** Whether taking its turn an action may change which cells are open, under one that reads its data first. */
+function changesCellsUnder(definition, loading) {
+  return definition.touches.includes('cells') && definition.touches.some(domain => loading.touches.includes(domain));
+}
+
+/** The effects that never wait for the views to be set: a move of the history and another dataset replace them, a control ends work. */
+const NOT_OF_A_VIEW = new Set(['history', 'dataset', 'control']);
+
+/** An error a dispatch ended with → the steps its required actions had recorded by then (`stepsMadeFirst`). */
+const MADE_FIRST = new WeakMap();
+
+/**
+ * The steps that stay of a dispatch that failed, was refused or was stopped:
+ * those of the actions it required, recorded before it ended with `error`, in
+ * order; none for any other error.
+ *
+ * @param {unknown} error
+ * @returns {readonly {id: string, type: string}[]}
+ */
+export function stepsMadeFirst(error) {
+  return (error instanceof Error ? MADE_FIRST.get(error) : undefined) ?? [];
+}
 
 /** The notebook hosts an action of origin `host` comes from, by language (a step records it: `By.host`). */
 export const ACTION_HOSTS = Object.freeze(['python', 'r']);
@@ -144,19 +272,40 @@ export const ACTION_HOSTS = Object.freeze(['python', 'r']);
  * An action that was not applied, with the reason a person or agent can act
  * on. The sentence marks the names it quotes as data (`targets/names.js`
  * `quoteName`): `marked` is what an agent reads, `message` what a person
- * reads (each marked name written `"name"`). `missing`, when a name it was given resolves to nothing here (a target
+ * reads (each marked name written `"name"`). `code` names the rule it was
+ * refused by and `kind` the category of that rule, both from
+ * `refusal-codes.js` (`ACTION_REFUSAL_CODES`): a reader acts on `kind`, a test
+ * tells refusals apart by `code`. `missing`, when a name it was given resolves to nothing here (a target
  * resolver's refusal): `{kind: 'field'|'category'|'gene', name, field}`
  * (`field`: the field a category was looked for in, else null), what a
  * replay's report keeps so "Use instead" can offer a name in its place.
+ * `withheld`: the sentence for a reader who is sent names and summaries only
+ * (names marked), where `message` says a value that is one cell's own (a rule
+ * of `CELL_VALUE_REFUSALS`); null where it says none.
  */
 export class ActionRefused extends Error {
-  constructor(message, { code = 'refused', type = null, missing = null } = {}) {
-    super(plainSentence(message));
+  /**
+   * @param {string} message - The sentence, the names it quotes marked
+   * @param {{code: string, type?: string|null, missing?: {kind: string, name: string, field: string|null}|null, withheld?: string|null, cause?: unknown}} options -
+   *   `code`: a key of `ACTION_REFUSAL_CODES`; `type`: the action refused; `cause`: what refused it, whose own
+   *   `code` names the finer rule (a control's value check, a kernel's rule)
+   */
+  constructor(message, options) {
+    const { code, type = null, missing = null, withheld = null, cause } = options ?? {};
+    if (!Object.hasOwn(ACTION_REFUSAL_CODES, code)) {
+      throw new ContractError('action-refusal-code', `An action's refusal names its rule by a code of ACTION_REFUSAL_CODES, not ${JSON.stringify(code)}`);
+    }
+    if (withheld !== null && !CELL_VALUE_REFUSALS.has(code)) {
+      throw new ContractError('action-refusal-withheld', `A refusal that says a cell's own value is of a rule of CELL_VALUE_REFUSALS, not ${JSON.stringify(code)}`);
+    }
+    super(plainSentence(message), cause === undefined ? undefined : { cause });
     this.name = 'ActionRefused';
     this.marked = String(message);
     this.code = code;
+    this.kind = ACTION_REFUSAL_CODES[code];
     this.type = type;
     this.missing = missing;
+    this.withheld = withheld;
   }
 }
 
@@ -179,13 +328,13 @@ function requireConnection(connection) {
   if (connection === undefined || connection === null) return null;
   if (typeof connection !== 'object' || typeof connection.id !== 'string' || connection.id.length === 0
     || !AGENT_CONNECTION_KINDS.includes(connection.kind)) {
-    throw new TypeError(`An agent's connection names its id and kind (${AGENT_CONNECTION_KINDS.join(', ')})`);
+    throw new ContractError('dispatch-agent-connection', `An agent's connection names its id and kind (${AGENT_CONNECTION_KINDS.join(', ')})`);
   }
   for (const key of ['client', 'host']) {
     const value = connection[key] ?? null;
-    if (value !== null && typeof value !== 'string') throw new TypeError(`An agent's connection ${key} is text or null`);
+    if (value !== null && typeof value !== 'string') throw new ContractError('dispatch-agent-connection-field', `An agent's connection ${key} is text or null`);
   }
-  if (connection.known !== undefined && typeof connection.known !== 'boolean') throw new TypeError('An agent\'s connection known is true or false');
+  if (connection.known !== undefined && typeof connection.known !== 'boolean') throw new ContractError('dispatch-agent-connection-known', 'An agent\'s connection known is true or false');
   return Object.freeze({
     id: connection.id, kind: connection.kind, client: connection.client ?? null, host: connection.host ?? null, known: connection.known === true,
   });
@@ -200,19 +349,19 @@ function requireConnection(connection) {
 function requireMeta(meta, chained = null) {
   const origin = meta?.origin ?? 'user';
   if (!ACTION_ORIGINS.includes(origin)) {
-    throw new TypeError(`Action origin must be one of ${ACTION_ORIGINS.join(', ')}`);
+    throw new ContractError('dispatch-origin', `Action origin must be one of ${ACTION_ORIGINS.join(', ')}`);
   }
   const agent = meta?.agent ?? null;
   if (origin === 'agent' && (typeof agent !== 'string' || agent.length === 0)) {
-    throw new TypeError('An agent action names its agent (Claude, ChatGPT, …)');
+    throw new ContractError('dispatch-agent-name', 'An agent action names its agent (Claude, ChatGPT, …)');
   }
   const host = meta?.host ?? null;
   // Checked here, before anything runs: the history records it (`By.host`), and refuses a step without one.
   if (origin === 'host' && !ACTION_HOSTS.includes(host)) {
-    throw new TypeError(`A host action names its language: one of ${ACTION_HOSTS.join(', ')}`);
+    throw new ContractError('dispatch-host-language', `A host action names its language: one of ${ACTION_HOSTS.join(', ')}`);
   }
   const turn = meta?.turn ?? null;
-  if (turn !== null && (typeof turn !== 'string' || turn.length === 0)) throw new TypeError('A turn is named by a non-empty text');
+  if (turn !== null && (typeof turn !== 'string' || turn.length === 0)) throw new ContractError('dispatch-turn', 'A turn is named by a non-empty text');
   const actsInTurns = origin === 'agent' || origin === 'host';
   return {
     origin,
@@ -228,6 +377,9 @@ function requireMeta(meta, chained = null) {
     // What the turn was asked to do, in a few words (the turn's label).
     turnLabel: actsInTurns && turn !== null ? optionalText(meta?.turnLabel, 'turnLabel') : null,
     signal: meta?.signal ?? null,
+    // Takes the files it writes, for the host that asked for them (`viewer-host/command-handler.js`); null: they are
+    // the browser's downloads, as a person's.
+    saveFile: origin === 'host' && typeof meta?.saveFile === 'function' ? meta.saveFile : null,
     // The dataset is set to names and summaries only, as the agent's tool call says: an action that says
     // its words for its reader says no number the data guard withholds (`agent/bridge/data-guard.js`
     // `SAID_FOR_THE_READER`).
@@ -250,7 +402,7 @@ function requireMeta(meta, chained = null) {
 
 function optionalText(value, label) {
   if (value === undefined || value === null) return null;
-  if (typeof value !== 'string' || value.length === 0) throw new TypeError(`A dispatch's ${label} is a non-empty text or null`);
+  if (typeof value !== 'string' || value.length === 0) throw new ContractError('dispatch-text', `A dispatch's ${label} is a non-empty text or null`);
   return value;
 }
 
@@ -258,8 +410,10 @@ function optionalText(value, label) {
  * @param {{catalog: ReturnType<typeof import('./catalog.js').createActionCatalog>}} options
  */
 export function createActionDispatcher({ catalog }) {
-  /** type → its implementation (`provide`): {handler, requires, plan, prepare}, the last three null when not given. */
+  /** type → its implementation (`provide`): {handler, requires, load, aim, plan, prepare}, all but the first null when not given. */
   const implementations = new Map();
+  /** Actions whose code the page loads later (`provideLater`): `{of, arrives}` each. */
+  const later = [];
   /**
    * In-flight dispatches: {definition, domains:Set, done:Promise, controller,
    * applying}; `applying` once its before-values are kept and its handler
@@ -270,30 +424,56 @@ export function createActionDispatcher({ catalog }) {
   const inFlight = new Set();
   /**
    * Every dispatch from the moment it is made until it ends, reads included:
-   * {definition, meta, controller, asking, preparing, requiring, planned};
-   * what `stop` reaches and `idle` waits for. `asking`: how many of the
+   * its record (`workOf`); what `stop` reaches and `idle` waits for.
+   * `caller`: whose sequence of commands it is part of (`callerOf`), or null;
+   * `number` its place among them all and `follows` that of its caller's
+   * command before it (0 for none). `within`: the dispatch it is a part of
+   * (the action that requires it, or the one recorded as it), or null.
+   * `loads`: it reads its data before its turn. `aim`: what it is asked
+   * for (`aimOf`), or null. `begun`: it passed the gate
+   * and what it waits for there (`itsTurn`), to load or to be applied: from
+   * then until it ends a newer choice of its type may replace it
+   * (`replaces`). `holding`: it takes the state whole and waits for changes
+   * to land (`landedBefore`). `opening`: it waits for an opening under way
+   * to come to rest (`openedInFull`). `asking`: how many of the
    * person's answers it waits for now (asked at its start, by its
    * implementation, or about heavy work an internal dispatch it runs finds:
    * `askConfirmer`; or a question of the page's own or the browser's its
    * implementation awaits: `ctx.waitOnPerson`). `preparing`: its long work
-   * runs now, holding no state. `requiring`: the dispatch of the action it
-   * requires that it waits for now, or null. `planned`: for an action that prepares, from its plan
-   * until it lands, the recorder that took its reading (`{recorder}`), else
-   * null.
+   * runs now, holding no state. `requiring`: the dispatch it waits for now
+   * that is a part of it (`within`), or null. `planned`: for an action that prepares, from its plan
+   * until it lands, the recorder that took its reading (`{recorder}`); for
+   * one that loads first, from its load until it is applied, the recorder
+   * installed then; else null. `madeFirst`: the steps its required actions
+   * recorded so far. `behindViews`: it waits for the views to be set, or in
+   * its place behind that (`afterViewsSet`). `place`: its place among the
+   * changes in flight (`standInLine`), taken early behind the views or as it
+   * is applied, until it leaves it (`leaveLine`); else null.
    */
   const running = new Set();
+  /** How many commands of notebooks and agents were dispatched, and the number of each caller's last one. */
+  let commands = 0;
+  const lastCommand = new Map();
+  function workOf(definition, params, meta, { controller = null, loads = false, within = null } = {}) {
+    return {
+      definition, params, meta, controller, loads, within,
+      caller: callerOf(meta), number: 0, follows: 0, aim: null, begun: false, holding: false, opening: false,
+      asking: 0, preparing: false, requiring: null, planned: null, madeFirst: [], behindViews: false, place: null,
+    };
+  }
   /** How many chains of required actions this dispatcher has named (`meta.chain.id`). */
   let chains = 0;
-  /** Wakes each `idle` and `whenPrepared` waiting now: a dispatch ended, the person was asked or answered, long work began or ended. */
+  /** Wakes each `idle`, `whenPrepared`, `whenLanded` and `landedBefore` waiting now: a dispatch ended, the person was asked or answered, long work began or ended. */
   const idleWaiters = new Set();
   /**
    * Whether a dispatch is under way with work that holds or may hold state:
    * not one waiting for the person, nor one whose long work runs
-   * (`preparing`), nor one waiting for a required action that is in either
+   * (`preparing`), nor one waiting for an opening to come to rest
+   * (`opening`), nor one waiting for a part of it that is in either
    * (`idle`).
    */
   function busy(work) {
-    if (work.asking > 0 || work.preparing) return false;
+    if (work.asking > 0 || work.preparing || work.opening) return false;
     return work.requiring === null || busy(work.requiring);
   }
   function runningChanged() {
@@ -357,7 +537,7 @@ export function createActionDispatcher({ catalog }) {
    */
   function personWaitFor(work) {
     return answer => {
-      if (typeof answer?.then !== 'function') return Promise.reject(new TypeError('What a handler waits on the person for is a promise'));
+      if (typeof answer?.then !== 'function') return Promise.reject(new ContractError('action-wait-promise', 'What a handler waits on the person for is a promise'));
       const answered = waitingOnPerson([work]);
       return whileWaitingOnPerson(Promise.resolve(answer).finally(answered));
     };
@@ -401,10 +581,28 @@ export function createActionDispatcher({ catalog }) {
   const listeners = createListenerSet('the actions');
   let recorder = null;
   let confirmer = null;
+  /** Names the genes of a notebook's or an agent's action as the data do (`setNamer`). */
+  let namer = null;
   /** type → the owner's estimate of an action's work (`provideEstimate`). */
   const estimators = new Map();
-  /** Resolves when a new action may start (the history holds it during a jump). */
+  /** Refuses text that names no view, saying the views open (`provideViewNames`); null while there are none. */
+  let refuseViewName = null;
+  /** Resolves when a new action may start (the history holds it during a jump): one promise for each turn the history takes. */
   let gate = () => undefined;
+  /** The last turn of the history seen to end: while `gate()` still answers it, the history holds none. */
+  let turnEnded = null;
+  /** The turn the history holds or was asked for now, or null: an action may start. */
+  function heldTurn() {
+    const turn = gate() ?? null;
+    return turn === turnEnded ? null : turn;
+  }
+  /** Wait until the history holds no turn, one asked for meanwhile included. */
+  async function behindGate(signal) {
+    for (let turn = heldTurn(); turn !== null; turn = heldTurn()) {
+      await awaitWithSignal(turn, signal);
+      turnEnded = turn;
+    }
+  }
   /** Owners of gestures recorded when they settle (a camera drag): each ends its gesture now (`settle`). */
   const settlers = new Set();
   /**
@@ -426,6 +624,35 @@ export function createActionDispatcher({ catalog }) {
       }
     }
     return waits;
+  }
+
+  /**
+   * Take a place among the changes in flight over `domains`: behind those
+   * there that hold one of them (`waits`), before every later one, until
+   * `leave`. What a move of the history waits for (`whenApplied`).
+   */
+  function standInLine({ definition, controller }, domains) {
+    const waits = overlapping(domains);
+    const { promise: done, resolve: settle } = promiseWithResolvers();
+    const entry = { definition, domains, controller, applying: false, done };
+    inFlight.add(entry);
+    return {
+      entry,
+      waits,
+      leave() {
+        inFlight.delete(entry);
+        settle();
+      },
+    };
+  }
+
+  /** Leave the place `work` has in line, if any: it has ended, or goes on holding nothing. */
+  function leaveLine(work) {
+    work.place?.leave();
+    work.place = null;
+    if (!work.behindViews) return;
+    work.behindViews = false;
+    runningChanged();
   }
 
   /**
@@ -497,14 +724,15 @@ export function createActionDispatcher({ catalog }) {
     // Only an agent is asked about every change. A session's work (a result
     // made from a recipe written elsewhere) is no choice of the person's of
     // what this tab fetches: it is asked what it fetches (an address not
-    // seen in this tab, a download) and what it publishes. Any other origin
-    // that is not a click in the page (a notebook, a replay or the start,
-    // which never publish) is asked before it publishes.
-    if (meta.origin !== 'agent' && confirm !== 'publishes' && !(meta.origin === 'session' && FETCH_QUESTIONS.has(confirm))) return null;
+    // seen in this tab, a download) and what it publishes. Steps replayed may
+    // be somebody else's too: an address one names that was not seen in this
+    // tab is asked about. Any other origin that is not a click in the page (a
+    // notebook or the start, which never publish) is asked before it publishes.
+    if (meta.origin !== 'agent' && confirm !== 'publishes' && !WRITTEN_ELSEWHERE[meta.origin]?.has(confirm)) return null;
     if (confirmer === null) {
       if (confirm === null) return null;
       throw new ActionRefused(
-        `${definition.title} needs the person's go-ahead, and this page cannot ask for it`,
+        `${definition.title} needs the person's go-ahead, and this page cannot ask for it.`,
         { code: 'needs-confirmation', type: definition.type },
       );
     }
@@ -514,7 +742,7 @@ export function createActionDispatcher({ catalog }) {
     const yes = await askConfirmer([work], { definition, params, meta, signal, estimate, confirm, detail, stage: atHandler ? 'handler' : 'start' });
     if (yes !== true) {
       throw new ActionRefused(`The person declined, so this was not done: ${definition.title} (${definition.describe(params, null, MARKED_QUOTE)}).`, {
-        code: 'declined', type: definition.type,
+        code: 'action-declined', type: definition.type,
       });
     }
     return estimate;
@@ -539,7 +767,7 @@ export function createActionDispatcher({ catalog }) {
       if (estimate === null || estimate === undefined) return;
       if (typeof estimate !== 'object' || typeof estimate.what !== 'string' || estimate.what.length === 0
         || (estimate.doing !== undefined && (typeof estimate.doing !== 'string' || estimate.doing.length === 0))) {
-        throw new TypeError('Heavy work found by a handler is an estimate {ms, bytes, what, doing?}');
+        throw new ContractError('dispatch-heavy-estimate', 'Heavy work found by a handler is an estimate {ms, bytes, what, doing?}');
       }
       if (meta.heavy !== null) {
         const outer = heavyAskers.get(meta.heavy);
@@ -551,7 +779,7 @@ export function createActionDispatcher({ catalog }) {
       const yes = await askConfirmer(waiting, { definition, params, meta, signal, estimate, confirm: null, detail, stage: 'handler', started: started() });
       if (yes !== true) {
         throw new ActionRefused(`The person declined, so this was not done: ${definition.title} (${definition.describe(params, null, MARKED_QUOTE)}). ${plainSentence(detail)}.`, {
-          code: 'declined', type: definition.type,
+          code: 'action-declined', type: definition.type,
         });
       }
     };
@@ -564,10 +792,10 @@ export function createActionDispatcher({ catalog }) {
   function askerFor(definition, params, meta, signal, work) {
     return detail => {
       if (definition.confirm === null || definition.confirmAt !== 'handler') {
-        return Promise.reject(new TypeError(`"${definition.type}" asks the person only as its definition says (confirm, confirmAt: 'handler')`));
+        return Promise.reject(new ContractError('action-confirm-undeclared', `"${definition.type}" asks the person only as its definition says (confirm, confirmAt: 'handler')`));
       }
       if (detail !== null && (typeof detail !== 'string' || detail.length === 0)) {
-        return Promise.reject(new TypeError('What a confirmation is about is one sentence, or null'));
+        return Promise.reject(new ContractError('action-confirm-subject', 'What a confirmation is about is one sentence, or null'));
       }
       return confirmIfNeeded(definition, params, meta, { signal, work, atHandler: true, detail });
     };
@@ -586,32 +814,33 @@ export function createActionDispatcher({ catalog }) {
   function datasetWriteAskerFor(definition, params, meta, signal, work) {
     return detail => {
       if (definition.confirm !== 'writes-file' || definition.confirmAt !== 'handler') {
-        return Promise.reject(new TypeError(`"${definition.type}" writes no file it asks about at its handler (confirm 'writes-file', confirmAt: 'handler')`));
+        return Promise.reject(new ContractError('action-writes-undeclared', `"${definition.type}" writes no file it asks about at its handler (confirm 'writes-file', confirmAt: 'handler')`));
       }
       if (typeof detail !== 'string' || detail.length === 0) {
-        return Promise.reject(new TypeError('What a write into the dataset does is one sentence'));
+        return Promise.reject(new ContractError('action-write-sentence', 'What a write into the dataset does is one sentence'));
       }
       return confirmIfNeeded(definition, params, meta, { signal, work, atHandler: true, detail, kind: 'writes-dataset' });
     };
   }
 
   /**
-   * The `ctx.confirmReplacing(detail)` a handler of an action that replaces
+   * The `ctx.confirmReplacing(detail, takeBack)` a handler of an action that replaces
    * the dataset shown (`effect: 'dataset'`) asks with when the work on it is
    * not kept in this browser (`app/unkept-work-guard.js`): of the kind
    * `replaces-unkept`, with what would be lost in the sentence the card
    * shows. Only an agent is asked; any other origin is the person's own
-   * choice, asked in the page. Rejects with the refusal when declined.
+   * choice, asked in the page. Rejects with the refusal when declined, and
+   * once `takeBack` takes the question back.
    */
   function replaceAskerFor(definition, params, meta, signal, work) {
-    return detail => {
+    return (detail, takeBack) => {
       if (definition.effect !== 'dataset') {
-        return Promise.reject(new TypeError(`"${definition.type}" does not replace the dataset shown (effect 'dataset')`));
+        return Promise.reject(new ContractError('action-dataset-effect-undeclared', `"${definition.type}" does not replace the dataset shown (effect 'dataset')`));
       }
       if (typeof detail !== 'string' || detail.length === 0) {
-        return Promise.reject(new TypeError('What would be lost is one sentence'));
+        return Promise.reject(new ContractError('action-lost-sentence', 'What would be lost is one sentence'));
       }
-      return confirmIfNeeded(definition, params, meta, { signal, work, atHandler: true, detail, kind: 'replaces-unkept' });
+      return confirmIfNeeded(definition, params, meta, { signal: AbortSignal.any([signal, takeBack]), work, atHandler: true, detail, kind: 'replaces-unkept' });
     };
   }
 
@@ -620,17 +849,18 @@ export function createActionDispatcher({ catalog }) {
    * with before it requests an address the person has not seen in this tab
    * (the handler tells: `ui/modules/seen-addresses.js`): of the kind
    * `unseen-link`, with the address, marked as data, in the sentence the
-   * card shows and the waiting agent reads. Only an agent is asked; a
-   * notebook, a session or a replay acts for the person. Rejects with the
-   * refusal when declined.
+   * card shows and the waiting agent reads. An agent is asked, and what may
+   * be written elsewhere (`confirmIfNeeded`: a session's work, a replayed
+   * step); a notebook acts for the person. Rejects with the refusal when
+   * declined.
    */
   function linkAskerFor(definition, params, meta, signal, work) {
     return address => {
       if (definition.opensLinks !== true) {
-        return Promise.reject(new TypeError(`"${definition.type}" fetches no address its parameters name (opensLinks)`));
+        return Promise.reject(new ContractError('action-links-undeclared', `"${definition.type}" fetches no address its parameters name (opensLinks)`));
       }
       if (typeof address !== 'string' || address.length === 0) {
-        return Promise.reject(new TypeError('The address asked about is its text'));
+        return Promise.reject(new ContractError('action-address-text', 'The address asked about is its text'));
       }
       const detail = `It opens ${MARKED_QUOTE(address)}, an address not typed, pasted or opened in this tab before.`;
       return confirmIfNeeded(definition, params, meta, { signal, work, atHandler: true, detail, kind: 'unseen-link' });
@@ -651,55 +881,110 @@ export function createActionDispatcher({ catalog }) {
   /**
    * Apply one action.
    * @param {string} type
-   * @param {object} params
+   * @param {object|(() => object)} params - Its parameters; as a function for one of the view in focus that names it: read
+   *   now, and again once the views are set when they are being set now (`afterViewsSet`)
    * @param {{origin?: string, agent?: string, model?: string, conversation?: string, message?: string, host?: string,
    *   turn?: string, turnLabel?: string, signal?: AbortSignal}} [meta]
-   * @returns {Promise<{outcome: unknown, step: object|null, unrecorded: string|null}>} `unrecorded`:
+   * @returns {Promise<{outcome: unknown, step: object|null, unrecorded: string|null, said?: string[]}>} `said`: what was
+   *   understood of the names a notebook or an agent gave (`setNamer`), a sentence each, its names marked (`quoteName`); `unrecorded`:
    *   why a change made no step (a key of `data/viewer-protocol.js` `VIEWER_ACTION_UNRECORDED`, the closed set a host hears and
    *   `agent/bridge/mcp-content.js` `UNRECORDED_NOTES` tells an agent), null when it made one or is no change (a read, a
    *   move of the history, a dataset opened, an act outside the state)
    */
   function dispatch(type, params = {}, meta = {}) {
-    return run(type, params, meta, null);
+    return run(type, params, meta);
   }
 
+  /** The refusal of an action this page has no implementation of. */
+  const notProvided = ({ type, title }) => new ActionRefused(`"${title}" is not available on this page yet.`, { code: 'action-not-provided', type });
+
   /**
-   * One dispatch: a caller's (`chained` null), or that of an action another
-   * one requires (`requireFirst`: `{record, heavy, work}`, the chain it is
-   * one run of, the outer action's `ctx.heavy` and its dispatch).
+   * One dispatch: a caller's (`within` null), or a part of the dispatch
+   * `within`, which waits for it and whose end ends it: the action that one
+   * is recorded as, or, with `chained`, one it requires (`requireFirst`:
+   * `{record, heavy}`, the chain it is one run of and the outer action's
+   * `ctx.heavy`).
    */
-  async function run(type, params, meta, chained) {
+  async function run(type, params, meta, { within = null, chained = null } = {}) {
     if (retired !== null) throw retired;
-    const definition = catalog.check(type, params);
-    const exactMeta = requireMeta(meta, chained);
-    const exactParams = linksKept(definition, withDefaults(definition.params, params));
-    const implementation = implementations.get(type);
-    if (implementation === undefined) {
-      throw new ActionRefused(`"${definition.title}" is not available on this page yet`, {
-        code: 'unavailable', type,
+    const ofFocus = typeof params === 'function';
+    const readParams = () => {
+      const given = ofFocus ? params() : params;
+      // A step applied again, by the history or by a person's Run again (`ofStep`), brings what it alone holds (`schema.js` `x-step`).
+      const checked = catalog.check(type, given, {
+        ofStep: meta?.internal === true || meta?.ofStep === true,
+        refused: ({ pattern, value }) => { if (pattern === VIEW.pattern) refuseViewName?.(value); },
       });
-    }
+      return linksKept(checked, withDefaults(checked.params, given));
+    };
+    let exactParams = readParams();
+    const definition = catalog.get(type);
+    const exactMeta = requireMeta(meta, chained);
+    let implementation = implementations.get(type) ?? null;
+    const arrival = implementation === null ? later.find(({ of }) => of(type)) ?? null : null;
+    if (implementation === null && arrival === null) throw notProvided(definition);
     // Its work, from now on: `stop` (the person's Stop of an agent) reaches
     // it while its estimate is made, while the person is asked and while it
     // waits at the gate, as while it runs; so does its caller's signal.
     const controller = new AbortController();
     const { signal } = controller;
-    const work = { definition, meta: exactMeta, controller, asking: 0, preparing: false, requiring: null, planned: null };
+    const work = workOf(definition, exactParams, exactMeta, { controller, loads: implementation !== null && implementation.load !== null, within });
     running.add(work);
-    if (chained !== null) chained.work.requiring = work;
-    const removeOuter = onAbort(exactMeta.signal, () => controller.abort(exactMeta.signal.reason));
-    const confirm = askerFor(definition, exactParams, exactMeta, signal, work);
-    const confirmLink = linkAskerFor(definition, exactParams, exactMeta, signal, work);
-    const confirmReplacing = replaceAskerFor(definition, exactParams, exactMeta, signal, work);
-    const confirmDatasetWrite = datasetWriteAskerFor(definition, exactParams, exactMeta, signal, work);
-    let started = null;
-    const heavy = heavyAskerFor(definition, exactParams, exactMeta, signal, () => started, work);
-    const ctx = {
-      signal, meta: exactMeta, confirm, confirmLink, confirmReplacing, confirmDatasetWrite, heavy, waitOnPerson: personWaitFor(work), ongoing: ongoingFor(exactMeta),
-    };
+    if (within !== null) {
+      within.requiring = work;
+    } else if (work.caller !== null) {
+      work.number = ++commands;
+      work.follows = lastCommand.get(work.caller) ?? 0;
+      lastCommand.set(work.caller, work.number);
+    }
+    const unlinks = [exactMeta.signal, within?.controller.signal ?? null].map(outer => onAbort(outer, () => controller.abort(outer.reason)));
     try {
+      if (arrival !== null) {
+        await awaitWithSignal(Promise.resolve(arrival.arrives()), signal);
+        implementation = implementations.get(type) ?? null;
+        // Its code could not load.
+        if (implementation === null) throw notProvided(definition);
+        work.loads = implementation.load !== null;
+      }
+      // A notebook's or an agent's command finds what its earlier ones did, its estimate and its question too.
+      if (work.caller !== null && within === null) await letEnd(work, () => earlierOfCaller(work), { quiet: true });
+      // With no view being set it is asked for in this same turn of the page.
+      if (viewsSetBefore(work, ofFocus).length > 0) {
+        await afterViewsSet(work, ofFocus);
+        exactParams = readParams();
+        work.params = exactParams;
+      }
+      if (work.caller !== null && within === null && definition.awaitsOpening(exactParams)) await openedInFull(work);
+      if (work.caller !== null && within === null && namer !== null) {
+        // Named as the data name them, its genes are what is asked about, run and recorded.
+        const named = await awaitWithSignal(namer(definition, exactParams, { signal }), signal);
+        if (named !== null) return { ...await run(type, named.params, meta, { within: work, chained }), said: named.said };
+      }
+      const confirm = askerFor(definition, exactParams, exactMeta, signal, work);
+      const confirmLink = linkAskerFor(definition, exactParams, exactMeta, signal, work);
+      const confirmReplacing = replaceAskerFor(definition, exactParams, exactMeta, signal, work);
+      const confirmDatasetWrite = datasetWriteAskerFor(definition, exactParams, exactMeta, signal, work);
+      let started = null;
+      const heavy = heavyAskerFor(definition, exactParams, exactMeta, signal, () => started, work);
+      const ctx = {
+        signal, meta: exactMeta, confirm, confirmLink, confirmReplacing, confirmDatasetWrite, heavy, waitOnPerson: personWaitFor(work), ongoing: ongoingFor(exactMeta),
+        aim: null,
+        // Takes each file it writes in place of the browser's download (`requireMeta`), or null.
+        saveFile: exactMeta.saveFile,
+      };
+      if (implementation.aim !== null) {
+        work.aim = implementation.aim(exactParams);
+        ctx.aim = work.aim;
+      }
+      // What it names resolved, the action it is recorded as runs in its place, asked about as itself.
+      if (definition.recordedAs !== null) {
+        const resolved = await ordered(work, () => asOwnCode(ctx.waitOnPerson, () => implementation.handler(exactParams, ctx)));
+        return await run(definition.recordedAs, resolved, meta, { within: work, chained });
+      }
       // An action another one requires runs under that one's go-ahead, which was asked with the whole run's estimate.
       if (chained === null) started = await awaitWithSignal(confirmIfNeeded(definition, exactParams, exactMeta, { signal, work }), signal);
+      // A step the history applies again finds the state it applies to; a required action runs in its outer action's place.
+      if (definition.awaitsLoads && !exactMeta.internal && chained === null) await landedBefore(work);
       if (isSteplessEffect(definition.effect)) {
         // A read, a move of the history (undo, redo, a jump), another
         // dataset opened or an act outside the state (a file written, a
@@ -723,47 +1008,322 @@ export function createActionDispatcher({ catalog }) {
           throw error;
         }
       }
-      if (implementation.requires !== null) await requireFirst(definition, exactParams, exactMeta, implementation, controller, work, heavy);
-      if (definition.prepares) return await applyPrepared(definition, exactParams, exactMeta, implementation, controller, work, ctx);
-      if (!exactMeta.internal) await awaitWithSignal(gate(), signal);
-      throwIfAborted(signal);
-      return await apply(definition, exactParams, exactMeta, implementation.handler, controller, ctx);
+      if (implementation.requires !== null) await requireFirst(work, implementation, heavy);
+      if (definition.prepares) return await applyPrepared(work, implementation, ctx);
+      if (work.loads) return await applyLoaded(work, implementation, ctx);
+      await itsTurn(work);
+      return await apply(work, implementation.handler, ctx);
+    } catch (thrown) {
+      const error = saysWhatComes(work, thrown);
+      if (work.madeFirst.length > 0 && error instanceof Error) MADE_FIRST.set(error, Object.freeze([...work.madeFirst]));
+      throw error;
     } finally {
-      removeOuter();
-      if (chained !== null && chained.work.requiring === work) chained.work.requiring = null;
+      for (const unlink of unlinks) unlink();
+      if (within !== null && within.requiring === work) within.requiring = null;
+      leaveLine(work);
       running.delete(work);
       runningChanged();
     }
   }
 
   /**
-   * Run `task` in order with the actions on the domains `definition` reads
+   * What refused `work`, saying too that long work its caller asked for
+   * before is still under way, when a name was not there (`missing`): no
+   * command waits for long work, and it may be what makes the name
+   * (`compute_leiden(); color_by("leiden")` in one cell).
+   */
+  function saysWhatComes(work, error) {
+    if (!(error instanceof ActionRefused) || error.missing === null || work.caller === null || work.within !== null) return error;
+    const coming = [];
+    for (const other of running) {
+      if (other === work) break;
+      if (other.caller === work.caller && other.within === null && other.definition.prepares) coming.push(other.definition.title);
+    }
+    if (coming.length === 0) return error;
+    const { code, type, missing } = error;
+    return new ActionRefused(`${error.marked} ${coming.join(', ')} ${coming.length === 1 ? 'is' : 'are'} still under way, and may make it: collect the result first.`, { code, type, missing, cause: error });
+  }
+
+  /**
+   * The changes still to land that what takes the state whole waits for:
+   * every one under way (`busy`) when `work` is null (a caller outside any
+   * dispatch) or the person's and records no step (a save); those asked for
+   * before it when it is a change itself (a kept view: two that waited for
+   * each other would never end) or a command of a notebook or an agent (what
+   * it asks for after a save is not in it).
+   */
+  function toLand(work) {
+    const asOfNow = work !== null && (work.caller !== null || !isSteplessEffect(work.definition.effect));
+    const out = [];
+    for (const other of running) {
+      if (other === work) {
+        if (asOfNow) break;
+        continue;
+      }
+      if (other.within === null && !isSteplessEffect(other.definition.effect) && busy(other)) out.push(other);
+    }
+    return out;
+  }
+
+  /**
+   * What a command of a notebook or an agent lets end before it begins: each
+   * earlier one of the same caller still under way (`busy`) that changes what
+   * this one changes, reads or takes as its context (any change, for one that
+   * declares nothing of the state: a read, a move of the history, a file
+   * written), and one that waits to take the state whole. So a script does
+   * what its lines say, however long the data of one takes to read: a color
+   * range set after a coloring is that coloring's. An earlier choice this one
+   * replaces is not waited for (`replaces`). A control (a stop, a cancel)
+   * waits for nothing: what it ends may be what it would wait for.
+   */
+  function earlierOfCaller(work) {
+    const { definition } = work;
+    if (definition.effect === 'control') return [];
+    const out = [];
+    for (const other of running) {
+      if (other === work) break;
+      if (other.caller !== work.caller || other.within !== null || replaces(work, other)) continue;
+      const changes = !isSteplessEffect(other.definition.effect) && (busy(other) || other.opening)
+        && (isSteplessEffect(definition.effect) || meets(other.definition, definition));
+      if (changes || other.holding) out.push(other);
+    }
+    return out;
+  }
+
+  /**
+   * Whether `work` is setting the views (`setsViews`): one of the person's
+   * from their press on, one of a notebook or an agent once it is in line
+   * (while it still waits, the person sees, and means, the view shown). One
+   * that waits for the person's go-ahead has set nothing and may never
+   * (`busy`). The history's own set them inside its turn, where nothing else
+   * is.
+   */
+  function settingViews(work) {
+    return work.definition.setsViews && work.within === null && !work.meta.internal && (work.caller === null || work.place !== null) && busy(work);
+  }
+
+  /**
+   * The actions setting the views (`settingViews`) `work` begins after: those
+   * asked for before it, when it is of the view in focus (`ofFocus`: its
+   * caller reads its parameters from it), sets the views itself, or changes,
+   * reads or takes as its context what a view holds and names no view.
+   */
+  function viewsSetBefore(work, ofFocus) {
+    const { definition, params, meta, within } = work;
+    if (within !== null || meta.internal || NOT_OF_A_VIEW.has(definition.effect)) return [];
+    const out = [];
+    for (const other of running) {
+      if (other === work) break;
+      if (!settingViews(other)) continue;
+      if (ofFocus || definition.setsViews || (params.view === undefined && meets(other.definition, definition))) out.push(other);
+    }
+    return out;
+  }
+
+  /**
+   * Wait until the views are set as asked for before `work` (`viewsSetBefore`).
+   *
+   * The person's change waits in its place in line (`standInLine`) as soon as
+   * those have theirs, and keeps it until it is applied, or begins to load or
+   * to prepare: what they ask for next comes after it, and an undo asked for
+   * meanwhile takes it back, not the view it was for. While one of those
+   * waits for a load it has no place, and this one takes none: a move of the
+   * history passes both. Any other (a command of a notebook or an agent,
+   * which may wait for its go-ahead next; one that takes the state whole, or
+   * records no step) takes no place, and begins once they have ended.
+   */
+  async function afterViewsSet(work, ofFocus) {
+    const { definition, controller: { signal } } = work;
+    const stands = work.caller === null && !isSteplessEffect(definition.effect) && !definition.awaitsLoads;
+    work.behindViews = true;
+    await letEnd(work, () => viewsSetBefore(work, ofFocus).filter(other => !stands || other.place === null), { quiet: work.caller !== null });
+    if (stands) {
+      // The history's turn first, if it has one: what it shows is what this one is for.
+      while (heldTurn() !== null) {
+        await behindGate(signal);
+        await letEnd(work, () => viewsSetBefore(work, ofFocus).filter(other => other.place === null));
+      }
+      // Behind each other too, whatever they touch: their steps are in the order they were asked for.
+      const ahead = [...running].filter(other => other !== work && other.place !== null && (other.behindViews || other.definition.setsViews)).map(other => other.place.entry.done);
+      work.place = standInLine(work, new Set([...definition.touches, ...definition.reads.filter(input => input !== 'history')]));
+      await awaitWithSignal(Promise.all([...work.place.waits, ...ahead]), signal);
+    } else {
+      work.behindViews = false;
+    }
+    throwIfAborted(signal);
+  }
+
+  /**
+   * What an action past the gate lets end before it loads or is applied:
+   * - for a notebook's or an agent's choice (a `supersede` type), one of its
+   *   type still loading that it does not replace (`replaces`): the person's,
+   *   or another caller's. The page has one choice under way at a time;
+   * - for an action that changes which cells are open, every one that reads
+   *   its data first and has not landed (`changesCellsUnder`), and the other
+   *   way round: data read for the cells open is landed on them.
+   */
+  function begunBefore(work) {
+    const { definition } = work;
+    return [...running].filter(other => other !== work && other.begun && !replaces(work, other) && (
+      (other.loads && definition.supersede && other.definition.type === definition.type)
+      || (other.loads && changesCellsUnder(definition, other.definition))
+      || (work.loads && changesCellsUnder(other.definition, definition))
+    ));
+  }
+
+  /**
+   * Wait until `waitsOf()` answers no dispatch: each lands, or ends (refused,
+   * failed, stopped) and leaves what is shown. The wait may be long (a gene
+   * read offline, until the connection is back), so it is told: `waiting`
+   * with the labels of what `work` waits for, again when they change, and
+   * `stop`, which ends the action having done nothing; then `waited`.
+   * `quiet`: a command behind its caller's own earlier ones, which the caller
+   * knows of and the person sees each by its own card.
+   */
+  async function letEnd(work, waitsOf, { quiet = false } = {}) {
+    const { definition, params, meta, controller } = work;
+    const { type } = definition;
+    let told = null;
+    try {
+      for (let waits = waitsOf(); waits.length > 0; waits = waitsOf()) {
+        const labels = waits.map(other => other.definition.describe(other.params, null));
+        if (JSON.stringify(labels) !== told) {
+          told = JSON.stringify(labels);
+          emit({ kind: 'waiting', type, params, meta, labels, quiet, stop: () => cancel(controller, 'user', `${definition.title} was canceled.`) });
+        }
+        await awaitWithSignal(new Promise(resolve => idleWaiters.add(resolve)), controller.signal);
+      }
+    } finally {
+      if (told !== null) emit({ kind: 'waited', type, params, meta });
+    }
+  }
+
+  /**
+   * Wait until no opening is under way: its first view is drawn and the cells
+   * asked for are all read (`data/opening-rest.js`). Told as every wait is
+   * (`waiting`, `waited`), quiet, since the page shows the opening itself.
+   */
+  async function openedInFull(work) {
+    const { definition, params, meta, controller } = work;
+    const { type } = definition;
+    const stop = () => cancel(controller, 'user', `${definition.title} was canceled.`);
+    try {
+      await openingAtRest(controller.signal, words => {
+        work.opening = true;
+        emit({ kind: 'waiting', type, params, meta, labels: [words], quiet: true, opening: true, stop });
+        runningChanged();
+      });
+    } finally {
+      if (work.opening) {
+        work.opening = false;
+        emit({ kind: 'waited', type, params, meta });
+        runningChanged();
+      }
+    }
+  }
+
+  /** Wait until what `work` takes whole holds every change asked for (`toLand`). */
+  async function landedBefore(work) {
+    work.holding = true;
+    try {
+      await letEnd(work, () => toLand(work));
+    } finally {
+      work.holding = false;
+    }
+  }
+
+  /**
+   * Wait for a change's turn to load or to be applied: the history holds no
+   * turn, and nothing of `begunBefore` is under way. In the same turn as it
+   * sees both it has begun (`work.begun`), and ends the older choices it
+   * replaces. An internal dispatch runs inside the history's own turn, which
+   * waited for the changes in flight and which nothing else enters.
+   *
+   * It begins with the plot's graphics here (`rendering/graphics-return.js`),
+   * and is refused once they are known not to come back. It waits before it
+   * is in flight: the session captured at the loss waits for what is
+   * (`whenApplied`).
+   */
+  async function itsTurn(work) {
+    const { signal } = work.controller;
+    if (!work.meta.internal) {
+      // In its place already, it was asked for before the turn the history waits for (`afterViewsSet`).
+      if (work.place === null) await behindGate(signal);
+      for (let back = graphicsBack(); back !== null || begunBefore(work).length > 0; back = graphicsBack()) {
+        leaveLine(work);
+        if (back !== null) await awaitWithSignal(back, signal);
+        await letEnd(work, () => begunBefore(work));
+        await behindGate(signal);
+      }
+    }
+    throwIfAborted(signal);
+    work.begun = true;
+    for (const other of running) {
+      if (other.begun && replaces(work, other)) other.controller.abort(new ActionRefused('A newer choice replaced it.', { code: 'action-superseded', type: other.definition.type }));
+    }
+  }
+
+  /**
+   * What `work` is asked for (`aim`): as it was read when its dispatch had its
+   * turn among its caller's commands, else as the page stands now. Null for a
+   * type that has none, and for one that names nothing shown yet (an earlier
+   * command of its caller may be what makes it).
+   */
+  function aimOf(work) {
+    const aim = implementations.get(work.definition.type)?.aim ?? null;
+    if (work.aim !== null || aim === null) return work.aim;
+    try {
+      return aim(work.params);
+    } catch (error) {
+      if (error instanceof ActionRefused) return null;
+      throw error;
+    }
+  }
+
+  /**
+   * Whether `work`, a choice (`supersede`), ends the unfinished `other` of its
+   * type (`ActionRefused`, kind `superseded`). The person's newest choice ends
+   * an older one, whoever asked for it, as the page's own does. A notebook's
+   * or an agent's ends only its own, and only when no other command of it
+   * stands between the two: that command was asked for on the older choice (a
+   * view kept with it). One asked for something else (`aimOf`: another view)
+   * ends nothing, but for the person's choice of a type that loads: the page
+   * reads one at a time, and the person never waits for the one before. The
+   * history's own (`internal`) end nothing: it applies recorded steps again
+   * while the person's choice is under way.
+   */
+  function replaces(work, other) {
+    if (!work.definition.supersede || other === work || other.definition.type !== work.definition.type || work.meta.internal) return false;
+    if (work.caller === null && work.loads) return true;
+    if (work.caller !== null && (other.caller !== work.caller || other.number !== work.follows)) return false;
+    return aimOf(work)?.id === aimOf(other)?.id;
+  }
+
+  /**
+   * Run `task` in order with the actions on the domains `work`'s action reads
    * or touches, behind the gate (an internal dispatch runs inside the
    * history's own operation, which holds it): what an action reads of the
    * state before its long work, taken from one state. A move of the history
    * waits for it as for any action in flight, and it for a move. `announce`
    * is called once it is in flight.
    */
-  async function ordered(definition, exactMeta, controller, task, announce = null) {
+  async function ordered(work, task, announce = null) {
+    const { definition, meta, controller } = work;
     const { signal } = controller;
-    if (!exactMeta.internal) await awaitWithSignal(gate(), signal);
+    if (work.place === null && !meta.internal) await behindGate(signal);
     throwIfAborted(signal);
-    const domains = new Set([...definition.touches, ...definition.reads.filter(input => input !== 'history')]);
-    const waits = overlapping(domains);
-    const { promise: done, resolve: settle } = promiseWithResolvers();
-    const entry = { definition, domains, controller, applying: false, done };
-    inFlight.add(entry);
+    work.place ??= standInLine(work, new Set([...definition.touches, ...definition.reads.filter(input => input !== 'history')]));
     try {
       announce?.();
-      await Promise.all(waits);
+      // Stopped while it waits its turn, it ends there: it has read and changed nothing.
+      await awaitWithSignal(Promise.all(work.place.waits), signal);
       throwIfAborted(signal);
       const result = await task();
       // Stopped while it read, by a task that went on to its end: it ends as its cancellation all the same.
       throwIfAborted(signal);
       return result;
     } finally {
-      inFlight.delete(entry);
-      settle();
+      leaveLine(work);
     }
   }
 
@@ -778,25 +1338,26 @@ export function createActionDispatcher({ catalog }) {
    * about nothing), or the go-ahead given for the outer action would cover
    * what it cannot take back.
    */
-  async function requireFirst(definition, exactParams, exactMeta, implementation, controller, work, heavy) {
-    const { signal } = controller;
-    const needed = await ordered(definition, exactMeta, controller, () => asOwnCode(personWaitFor(work), () => implementation.requires(exactParams, { signal, meta: exactMeta })));
-    if (!Array.isArray(needed)) throw new TypeError(`What "${definition.type}" requires is a list of actions, each {type, params}`);
+  async function requireFirst(work, implementation, heavy) {
+    const { definition, params: exactParams, meta: exactMeta } = work;
+    const { signal } = work.controller;
+    const needed = await ordered(work, () => asOwnCode(personWaitFor(work), () => implementation.requires(exactParams, { signal, meta: exactMeta })));
+    if (!Array.isArray(needed)) throw new ContractError('action-requires-list', `What "${definition.type}" requires is a list of actions, each {type, params}`);
     if (needed.length === 0) return;
     const requirements = needed.map(each => {
       if (each === null || typeof each !== 'object' || typeof each.type !== 'string' || !catalog.has(each.type)) {
-        throw new TypeError(`"${definition.type}" requires ${JSON.stringify(each?.type ?? each)}, which is no action`);
+        throw new ContractError('action-requires-unknown', `"${definition.type}" requires ${JSON.stringify(each?.type ?? each)}, which is no action`);
       }
       const required = catalog.get(each.type);
       if (isSteplessEffect(required.effect) || required.confirm !== null) {
-        throw new TypeError(`"${definition.type}" requires "${required.type}", which is not a change the history can undo: a required action records a step and asks about nothing`);
+        throw new ContractError('action-requires-undoable', `"${definition.type}" requires "${required.type}", which is not a change the history can undo: a required action records a step and asks about nothing`);
       }
       return { required, params: each.params ?? {} };
     });
     // A step applied again in place (a deleted step's dependant) is written into its own record:
     // an action it would need first has no place before it, so it no longer applies there.
     if (exactMeta.rewrite !== null) {
-      throw new ActionRefused(`${definition.title} needs ${requirements[0].required.title} first, and a step applied again in its place cannot add a step before it`, {
+      throw new ActionRefused(`${definition.title} needs ${requirements[0].required.title} first, and a step applied again in its place cannot add a step before it.`, {
         code: 'requirement-missing', type: definition.type,
       });
     }
@@ -808,20 +1369,116 @@ export function createActionDispatcher({ catalog }) {
     for (const { required, params } of requirements) {
       throwIfAborted(signal);
       try {
-        await run(required.type, params, { ...exactMeta, signal, replayOf: null }, { record, heavy, work });
+        const { step } = await run(required.type, params, { ...exactMeta, signal, replayOf: null }, { within: work, chained: { record, heavy } });
+        if (step !== null) work.madeFirst.push(step);
       } catch (error) {
+        work.madeFirst.push(...stepsMadeFirst(error));
         if (isCancellation(error)) throw error;
         const reason = error instanceof ActionRefused ? error.marked : (error?.message || String(error));
-        const refusal = new ActionRefused(`${definition.title} needs ${required.title} first, which was not done: ${reason}`, {
+        throw new ActionRefused(`${definition.title} needs ${required.title} first, which was not done: ${reason}`, {
           code: 'requirement-failed', type: definition.type, missing: error instanceof ActionRefused ? error.missing : null,
+          cause: error,
         });
-        refusal.cause = error;
-        throw refusal;
       }
     }
     // What it required is done: its own stages say from here whether it is planned work (an action that
-    // prepares is, from its plan, which follows at once; one that applies at once never is).
+    // prepares is, from its plan, which follows at once; one that loads first is, from its load; one that
+    // applies at once never is).
     work.planned = null;
+  }
+
+  /**
+   * Apply an action that reads what its handler needs before it takes its
+   * turn (its implementation's `load`). The load runs behind the gate and
+   * outside every order: it holds no domain, so other actions and the
+   * history's moves pass it, and it is not among the changes in flight
+   * (`running()`, `whenApplied`); `idle` waits for it. No reading is taken:
+   * the step its landing records takes its inputs as they are then. The
+   * dispatch's start is told as the load begins. From then until it is applied
+   * it is planned work of the recorder installed then: another dataset or
+   * another history shown meanwhile ends it (`setRecorder`, `closePlanned`).
+   *
+   * What the load answers is for the state it was read on, so nothing comes
+   * between the two:
+   * - it is applied in the same turn of the page as its load is seen to end:
+   *   a move asked for since would run beside it;
+   * - the open cells are held (`data/open-cells-work.js`) from the load until
+   *   the landing has ended, however it ends: a progressive opening's step
+   *   waits for both, as an action on the cells does (`begunBefore`);
+   * - the history taking a turn while it loads (a move, a replay, a delete's
+   *   re-apply) may read the cells again, and may show another field through
+   *   the owner this load reads through, which ends it there. So the load's
+   *   answer, its refusal included, is dropped, the cells are let go, and it
+   *   is loaded again after that turn: at once, for what was read already.
+   *
+   * One that waited in its place in line for the views (`afterViewsSet`)
+   * keeps the place while its load needs no more than this turn of the page
+   * (`readAtOnce`): a filter of a field shown is a step where it was asked
+   * for, not after what was asked for next.
+   */
+  async function applyLoaded(work, implementation, ctx) {
+    const { definition, params, meta, controller } = work;
+    const { type } = definition;
+    const { signal } = controller;
+    await itsTurn(work);
+    work.planned = { recorder };
+    emit({ kind: 'start', type, params, meta });
+    /** What ends with the load, or with the landing it is for: the hold on the cells, then what its owner asked for (`onEnd`). */
+    let ends = [];
+    const end = () => {
+      const each = ends;
+      ends = [];
+      for (const run of each) run();
+    };
+    let landing = null;
+    try {
+      while (landing === null) {
+        const turn = gate() ?? null;
+        ends.push(leaseOpenCells());
+        let loaded = null;
+        let failure = null;
+        try {
+          // Stopped, it ends at once wherever its implementation is: it holds no state, so nothing waits for it.
+          const loading = awaitWithSignal(asOwnCode(ctx.waitOnPerson, () => implementation.load(params, {
+            signal, meta, aim: work.aim, waitOnPerson: ctx.waitOnPerson, onEnd: run => { ends.push(run); },
+          })), signal);
+          if (work.place !== null && !await readAtOnce(loading)) leaveLine(work);
+          loaded = await loading;
+        } catch (error) {
+          failure = { error };
+        }
+        throwIfAborted(signal);
+        if (retired !== null) throw retired;
+        // In its place, a turn the history was asked for since waits for it.
+        if (!meta.internal && work.place === null && (heldTurn() !== null || (gate() ?? null) !== turn)) {
+          end();
+          await behindGate(signal);
+          throwIfAborted(signal);
+        } else if (failure !== null) {
+          throw failure.error;
+        } else {
+          work.planned = null;
+          landing = apply(work, implementation.handler, { ...ctx, loaded: loaded ?? null }, { announced: true });
+        }
+      }
+    } catch (error) {
+      const reason = retired ?? error;
+      end();
+      emit({ kind: 'failed', type, params, meta, error: reason });
+      throw reason;
+    } finally {
+      work.planned = null;
+    }
+    try {
+      return await landing;
+    } finally {
+      end();
+    }
+  }
+
+  /** Whether `loading` ends within this turn of the page: what it reads is there. */
+  function readAtOnce(loading) {
+    return Promise.race([loading.then(() => true, () => true), yieldToMacrotask().then(() => false)]);
   }
 
   /**
@@ -833,18 +1490,21 @@ export function createActionDispatcher({ catalog }) {
    * action ends as a cancellation there and then (`setRecorder`), its work
    * stopped, having changed nothing.
    */
-  async function applyPrepared(definition, exactParams, exactMeta, implementation, controller, work, ctx) {
+  async function applyPrepared(work, implementation, ctx) {
+    const { definition, params: exactParams, meta: exactMeta } = work;
     const { type } = definition;
-    const { signal } = controller;
+    const { signal } = work.controller;
     const recording = recorder;
     let reading = null;
     let announced = false;
+    /** What its owner asked for once it has ended, however it ends (`onEnd`): what its work held until it landed. */
+    const ends = [];
     work.planned = { recorder: recording };
     try {
       let planned;
       let prepared;
       try {
-        planned = await ordered(definition, exactMeta, controller, async () => {
+        planned = await ordered(work, async () => {
           reading = recording === null ? null : await recording.reading({ definition, params: exactParams, meta: exactMeta, signal });
           const answer = await asOwnCode(ctx.waitOnPerson, () => implementation.plan(exactParams, ctx));
           if (reading !== null && answer?.reads !== undefined) reading.narrow(answer.reads);
@@ -857,13 +1517,14 @@ export function createActionDispatcher({ catalog }) {
         runningChanged();
         try {
           // Stopped, it ends at once wherever its implementation is: it holds no state, so nothing waits for it.
-          prepared = await awaitWithSignal(Promise.resolve().then(() => implementation.prepare(planned, { signal, meta: exactMeta, heavy: ctx.heavy, waitOnPerson: ctx.waitOnPerson })), signal);
+          prepared = await awaitWithSignal(Promise.resolve().then(() => implementation.prepare(planned, {
+            signal, meta: exactMeta, heavy: ctx.heavy, waitOnPerson: ctx.waitOnPerson, onEnd: run => { ends.push(run); },
+          })), signal);
         } finally {
           work.preparing = false;
           runningChanged();
         }
-        if (!exactMeta.internal) await awaitWithSignal(gate(), signal);
-        throwIfAborted(signal);
+        await itsTurn(work);
         if (retired !== null) throw retired;
         if (recorder !== recording) throw cancelled('closed', 'The dataset this was started on is no longer the one shown.');
       } catch (error) {
@@ -873,35 +1534,35 @@ export function createActionDispatcher({ catalog }) {
       }
       // From here it is a change being applied: the recorder that began recording it is told how it ended.
       work.planned = null;
-      return await apply(definition, exactParams, exactMeta, implementation.handler, controller, { ...ctx, planned, prepared }, { reading, recording, announced: true });
+      return await apply(work, implementation.handler, { ...ctx, planned, prepared }, { reading, recording, announced: true });
     } finally {
       work.planned = null;
       // Recorded in its step, or never used: either way the history no longer holds its inputs for it.
       if (reading !== null) recording.release(reading);
+      for (const run of ends) run();
     }
   }
 
   /**
-   * Apply a change (after its go-ahead and the gate): in order with the
+   * Apply a change (in its turn: `itsTurn`): in order with the
    * others on its domains, recorded as a step. `landing`, for an action that
    * prepared: the reading its plan took (its step's inputs), the recorder
    * that took it, and that its start was told already.
    */
-  async function apply(definition, exactParams, exactMeta, handler, controller, ctx, { reading = null, recording: readingRecorder = null, announced = false } = {}) {
+  async function apply(work, handler, ctx, { reading = null, recording: readingRecorder = null, announced = false } = {}) {
+    const { definition, params: exactParams, meta: exactMeta, controller } = work;
     const { type } = definition;
-    if (definition.supersede) {
-      for (const entry of inFlight) {
-        if (entry.definition.type === type) entry.controller.abort(new ActionRefused('A newer choice replaced it', { code: 'superseded', type }));
-      }
-    }
     const domains = new Set(definition.touches);
-    const waits = overlapping(domains);
-    const { promise: done, resolve: settle } = promiseWithResolvers();
-    const entry = { definition, domains, controller, applying: false, done };
-    inFlight.add(entry);
+    work.place ??= standInLine(work, domains);
+    const { entry, waits } = work.place;
+    // What it read as it waited in its place is read: from here it holds what it changes.
+    entry.domains = domains;
+    // What was asked for after it takes its place behind it.
+    if (definition.setsViews) runningChanged();
     if (!announced) emit({ kind: 'start', type, params: exactParams, meta: exactMeta });
     try {
-      await Promise.all(waits);
+      // Stopped or replaced while it waits its turn, it ends there: it has changed nothing.
+      await awaitWithSignal(Promise.all(waits), controller.signal);
       throwIfAborted(controller.signal);
       // The history that began recording it is the one told how it ended: another dataset opened
       // meanwhile has a history of its own, which never puts back or records the replaced one's
@@ -910,8 +1571,14 @@ export function createActionDispatcher({ catalog }) {
       const token = recording === null ? null : await recording.before({ definition, params: exactParams, meta: exactMeta, reading, signal: controller.signal });
       entry.applying = true;
       let outcome;
+      // What its step holds: the parameters as given, or as its handler completed them.
+      let stepParams = exactParams;
+      const stepWith = params => {
+        catalog.check(type, params, { ofStep: true });
+        stepParams = params;
+      };
       try {
-        outcome = await asOwnCode(ctx.waitOnPerson, () => handler(exactParams, ctx));
+        outcome = await asOwnCode(ctx.waitOnPerson, () => handler(exactParams, { ...ctx, stepWith }));
         // Stopped (the person's Stop, the page closing) while it ran, by a
         // handler that went on to its end: it ends as a cancellation all the
         // same and what it changed is put back, so "stopped" never leaves a
@@ -925,7 +1592,7 @@ export function createActionDispatcher({ catalog }) {
         // its step.
         if (
           controller.signal.aborted
-          && controller.signal.reason?.code !== 'superseded'
+          && !(controller.signal.reason instanceof ActionRefused && controller.signal.reason.kind === 'superseded')
           && !definition.keepsWhenStopped
         ) throwIfAborted(controller.signal);
       } catch (error) {
@@ -935,7 +1602,7 @@ export function createActionDispatcher({ catalog }) {
       }
       // Nor a step to record: its owners are being withdrawn.
       if (retired !== null) throw retired;
-      const step = token === null ? null : await recording.after(token, outcome ?? null);
+      const step = token === null ? null : await recording.after(token, outcome ?? null, stepParams);
       emit({ kind: 'done', type, params: exactParams, meta: exactMeta, step, outcome });
       // No history records here yet (its dataset's history not started), or the recorder said why it recorded none.
       const unrecorded = step !== null ? null : token === null ? 'no-history' : (token.unrecorded ?? null);
@@ -947,8 +1614,7 @@ export function createActionDispatcher({ catalog }) {
       emit({ kind: 'failed', type, params: exactParams, meta: exactMeta, error: reason });
       throw reason;
     } finally {
-      inFlight.delete(entry);
-      settle();
+      leaveLine(work);
     }
   }
 
@@ -956,9 +1622,11 @@ export function createActionDispatcher({ catalog }) {
    * Stop the dispatches whose meta `match` names (every key given must
    * equal: `origin`, `agent`, `turn`): the person's Stop of an agent. Each is
    * aborted with `reason` (a cancellation, `utils/abort.js`) wherever it is:
-   * its estimate, a question to the person, the gate (it never runs),
-   * what it requires (the required action under way ends with it), its plan
-   * or its long work (it ends at once, nothing changed), or
+   * its estimate, a question to the person, the gate (it never runs), its
+   * turn behind another action on its domains (it ends at once, nothing
+   * changed; the one before it goes on), what it requires (the required
+   * action under way ends with it), its load, its plan or its long work (it
+   * ends at once, nothing changed), or
    * running (a read ends and a change is rolled back, but for one that
    * keeps what it did when stopped, `keepsWhenStopped`). Returns how many
    * were stopped.
@@ -968,7 +1636,7 @@ export function createActionDispatcher({ catalog }) {
    */
   function stop(match, reason) {
     const keys = Object.keys(match ?? {});
-    if (keys.length === 0) throw new TypeError('Stopping names whose work to stop (origin, agent or turn)');
+    if (keys.length === 0) throw new ContractError('stop-work-keys', 'Stopping names whose work to stop (origin, agent or turn)');
     let stopped = 0;
     for (const work of [...running]) {
       if (work.controller.signal.aborted || !keys.every(key => work.meta[key] === match[key])) continue;
@@ -997,7 +1665,7 @@ export function createActionDispatcher({ catalog }) {
    */
   function ongoingFor(meta) {
     return stopWork => {
-      if (typeof stopWork !== 'function') throw new TypeError('Ongoing work is stopped by a function');
+      if (typeof stopWork !== 'function') throw new ContractError('stop-work-function', 'Ongoing work is stopped by a function');
       const work = { meta, stop: stopWork };
       ongoingWork.add(work);
       return () => { ongoingWork.delete(work); };
@@ -1049,9 +1717,9 @@ export function createActionDispatcher({ catalog }) {
      *   confirmLink: (address: string) => Promise<void>,
      *   heavy: (estimate: {ms: number|null, bytes: number|null, what: string}|null) => Promise<void>,
      *   waitOnPerson: <T>(answer: Promise<T>) => Promise<T>,
-     *   planned?: unknown, prepared?: unknown}) => unknown} handler
+     *   loaded?: unknown, planned?: unknown, prepared?: unknown}) => unknown} handler
      *   `ctx.confirm`: for a `confirmAt: 'handler'` action, ask the person now
-     *   (an agent's action only; refused: `ActionRefused` code `declined`);
+     *   (an agent's action only; refused: `ActionRefused` kind `declined`);
      *   `ctx.confirmLink`: for an `opensLinks` action, ask before requesting
      *   an address the person has not seen in this tab (an agent's only);
      *   `ctx.heavy`: work found once it runs, asked as heavy work is (an
@@ -1059,15 +1727,33 @@ export function createActionDispatcher({ catalog }) {
      *   `ctx.waitOnPerson`: every other wait on the person's answer (a dialog
      *   of the page's, the browser's file picker or permission prompt), so the
      *   dispatch waits for the person meanwhile, not for work (`idle`);
-     *   `ctx.planned`, `ctx.prepared`: for an action that prepares, what its
-     *   `plan` and its `prepare` answered
+     *   `ctx.loaded`: for an implementation that loads first, what its `load`
+     *   answered (null for nothing); `ctx.planned`, `ctx.prepared`: for an
+     *   action that prepares, what its `plan` and its `prepare` answered;
+     *   `ctx.aim`: what its `aim` answered (null without one);
+     *   `ctx.stepWith(params)`: the parameters its step holds in place of
+     *   those given, when what it did depends on one its caller left out (the
+     *   view a coloring landed in, another being in focus by then)
      * @param {{
      *   requires?: ((params: object, ctx: {signal: AbortSignal, meta: object}) => (Array<{type: string, params?: object}>|Promise<Array<{type: string, params?: object}>>))|null,
+     *   load?: ((params: object, ctx: {signal: AbortSignal, meta: object,
+     *     aim: {id: string, name: string}|null,
+     *     waitOnPerson: <T>(answer: Promise<T>) => Promise<T>, onEnd: (run: () => void) => void}) => unknown)|null,
+     *   aim?: ((params: object) => {id: string, name: string})|null,
      *   plan?: ((params: object, ctx: object) => unknown)|null,
      *   prepare?: ((planned: unknown, ctx: {signal: AbortSignal, meta: object, heavy: Function,
      *     waitOnPerson: <T>(answer: Promise<T>) => Promise<T>}) => unknown)|null,
      * }} [stages] `requires`: the actions to apply first, in order, none when the state has what it
-     *   needs (only for an action that records a step). `plan` and `prepare`: exactly for a
+     *   needs (only for an action that records a step). `load`: reads the data the handler needs
+     *   (a field's codes, a gene's values) before the action takes its turn, holding no domain, and
+     *   answers what the handler is given as `ctx.loaded`; it changes no state, and refuses as the
+     *   handler would (a name that resolves to nothing). It may run more than once, each time for
+     *   the state as it is then (`applyLoaded`); what it gives to `onEnd` is called once, when the
+     *   dispatch has ended or that load is dropped to run again. Only for an action that records a step and
+     *   does not prepare (that one reads in its `prepare`). `aim`: what
+     *   it is asked for, read at once from what is shown (`id` tells one from another, `name` is how
+     *   a sentence says it), refusing a name that resolves to nothing; only for an action that
+     *   records a step. `plan` and `prepare`: exactly for a
      *   definition with `prepares`. `plan` takes the handler's `ctx` and reads the state, changing
      *   nothing; what it answers is handed to `prepare` and the handler as it is, and its `reads`,
      *   when it has one, names the declared inputs it read (the step records those alone).
@@ -1076,27 +1762,50 @@ export function createActionDispatcher({ catalog }) {
      *   (its reads claimed by itself from its turn; the handler's, the plan's and `requires`' are
      *   claimed by the dispatch, `asOwnCode`).
      */
-    provide(type, handler, { requires = null, plan = null, prepare = null } = {}) {
+    provide(type, handler, { requires = null, load = null, aim = null, plan = null, prepare = null } = {}) {
       const definition = catalog.get(type);
-      if (typeof handler !== 'function') throw new TypeError(`Action "${type}" handler must be a function`);
-      for (const [name, stage] of Object.entries({ requires, plan, prepare })) {
-        if (stage !== null && typeof stage !== 'function') throw new TypeError(`Action "${type}" ${name} must be a function`);
+      if (typeof handler !== 'function') throw new ContractError('action-handler', `Action "${type}" handler must be a function`);
+      for (const [name, stage] of Object.entries({ requires, load, aim, plan, prepare })) {
+        if (stage !== null && typeof stage !== 'function') throw new ContractError('action-handler-stage', `Action "${type}" ${name} must be a function`);
       }
       if (!definition.prepares && (plan !== null || prepare !== null)) {
-        throw new TypeError(`Action "${type}" does not prepare its result (its definition has no prepares), so it has no plan or prepare`);
+        throw new ContractError('action-handler-prepare', `Action "${type}" does not prepare its result (its definition has no prepares), so it has no plan or prepare`);
       }
       if (definition.prepares && (plan === null || prepare === null)) {
-        throw new TypeError(`Action "${type}" prepares its result, so its implementation gives both plan and prepare`);
+        throw new ContractError('action-handler-plan', `Action "${type}" prepares its result, so its implementation gives both plan and prepare`);
       }
       if (requires !== null && isSteplessEffect(definition.effect)) {
-        throw new TypeError(`Action "${type}" records no step, so no action is required first (requires)`);
+        throw new ContractError('action-handler-requires', `Action "${type}" records no step, so no action is required first (requires)`);
       }
-      if (implementations.has(type)) throw new Error(`Action "${type}" already has an implementation`);
-      const implementation = Object.freeze({ handler, requires, plan, prepare });
+      if (definition.recordedAs !== null && (requires !== null || load !== null)) {
+        throw new ContractError('action-handler-recorded-as', `Action "${type}" is recorded as "${definition.recordedAs}": its handler answers that action's parameters, and it has no stage of its own`);
+      }
+      if (load !== null && (isSteplessEffect(definition.effect) || definition.prepares)) {
+        throw new ContractError('action-handler-load', `Action "${type}" ${definition.prepares ? 'prepares its result, so what its work reads is read in its prepare' : 'records no step and runs at once, so it reads in its handler'}: it has no load`);
+      }
+      if (aim !== null && isSteplessEffect(definition.effect)) {
+        throw new ContractError('action-handler-aim', `Action "${type}" records no step and runs at once, so nothing can take the place of what it is asked for (aim)`);
+      }
+      if (implementations.has(type)) throw new ContractError('action-implementation-twice', `Action "${type}" already has an implementation`);
+      const implementation = Object.freeze({ handler, requires, load, aim, plan, prepare });
       implementations.set(type, implementation);
       return () => { if (implementations.get(type) === implementation) implementations.delete(type); };
     },
     provided: type => implementations.has(type),
+    /**
+     * Name actions whose implementations come with code the page loads by
+     * itself, later than it takes its first command: one dispatched before
+     * waits for that code in place of being refused.
+     * @param {(type: string) => boolean} of - Whether the action is one of them
+     * @param {() => PromiseLike<unknown>} arrives - Asks for the code; settles once it has run, or could not load
+     * @returns {() => void} Ends it
+     */
+    provideLater(of, arrives) {
+      if (typeof of !== 'function' || typeof arrives !== 'function') throw new ContractError('action-later', 'Actions provided later are named by a function, and asked for by another');
+      const entry = { of, arrives };
+      later.push(entry);
+      return () => { later.splice(later.indexOf(entry), 1); };
+    },
     /**
      * The questions an action of `type` asks at its handler (`ctx.confirm`,
      * `ctx.confirmLink`), for its work that runs outside any dispatch of it
@@ -1117,10 +1826,10 @@ export function createActionDispatcher({ catalog }) {
       const exactMeta = requireMeta(meta);
       const exactParams = linksKept(definition, withDefaults(definition.params, params));
       // Its own work record: the person's answer is awaited by whoever awaits the question, no dispatch.
-      const work = { definition, meta: exactMeta, controller: null, asking: 0, preparing: false, requiring: null, planned: null };
+      const work = workOf(definition, exactParams, exactMeta);
       const asked = asker => (question, asking) => {
         if (!isAbortSignal(asking?.signal)) {
-          return Promise.reject(new TypeError('A question asked outside a dispatch is asked under the signal of the work that asks it ({signal})'));
+          return Promise.reject(new ContractError('action-ask-signal', 'A question asked outside a dispatch is asked under the signal of the work that asks it ({signal})'));
         }
         return asker(definition, exactParams, exactMeta, asking.signal, work)(question);
       };
@@ -1143,10 +1852,38 @@ export function createActionDispatcher({ catalog }) {
      */
     provideEstimate(type, estimator) {
       catalog.get(type);
-      if (typeof estimator !== 'function') throw new TypeError(`Action "${type}" estimate must be a function`);
-      if (estimators.has(type)) throw new Error(`Action "${type}" already has an estimate`);
+      if (typeof estimator !== 'function') throw new ContractError('action-estimate', `Action "${type}" estimate must be a function`);
+      if (estimators.has(type)) throw new ContractError('action-estimate-twice', `Action "${type}" already has an estimate`);
       estimators.set(type, estimator);
       return () => { if (estimators.get(type) === estimator) estimators.delete(type); };
+    },
+    /**
+     * What an action of `type` would do here and now, as its owner estimates
+     * it (`provideEstimate`): for a line that offers it with its time. Null
+     * when it is not known, or the action would be refused.
+     * @param {string} type
+     * @param {object} params
+     * @param {{signal?: AbortSignal|null}} [options]
+     * @returns {Promise<{ms: number|null, bytes: number|null, what: string}|null>}
+     */
+    async estimate(type, params, { signal = null } = {}) {
+      try {
+        return await estimateOf(catalog.get(type), params, signal, { origin: 'user' });
+      } catch (error) {
+        if (error instanceof ActionRefused) return null;
+        throw error;
+      }
+    },
+    /**
+     * Register what says which views are open to a call whose text is no
+     * view's name, as a call that names a view that is not open is told
+     * (`resolveViewName`): the schema knows the form alone. Returns the remover.
+     * @param {(name: string) => never} refuse
+     */
+    provideViewNames(refuse) {
+      if (typeof refuse !== 'function') throw new ContractError('action-view-names', 'What refuses a view name must be a function');
+      refuseViewName = refuse;
+      return () => { if (refuseViewName === refuse) refuseViewName = null; };
     },
     unprovided: () => catalog.list().map(d => d.type).filter(type => !implementations.has(type)),
     /**
@@ -1157,7 +1894,7 @@ export function createActionDispatcher({ catalog }) {
      * @param {() => (void|Promise<void>)} settle
      */
     addSettler(settle) {
-      if (typeof settle !== 'function') throw new TypeError('A settler is a function');
+      if (typeof settle !== 'function') throw new ContractError('action-settler', 'A settler is a function');
       settlers.add(settle);
       return () => settlers.delete(settle);
     },
@@ -1167,8 +1904,13 @@ export function createActionDispatcher({ catalog }) {
         try { await settle(); } catch (error) { console.error('[actions] a gesture could not be settled', error); }
       }
     },
-    /** The changes running now, oldest first (what a move waits for: "Waiting for …"). */
+    /**
+     * The changes running now, oldest first (what a move waits for: "Waiting
+     * for …"); never one while it loads first (`load`), which holds no domain.
+     */
     running: () => [...inFlight].map(entry => ({ type: entry.definition.type, title: entry.definition.title, applying: entry.applying })),
+    /** Whether any dispatch is under way, one that waits (for its data, its turn, the person) included. */
+    atWork: () => running.size > 0 || inFlight.size > 0,
     /** The actions whose long work runs now, holding no state (their `prepare`), oldest first. */
     preparing: () => [...running].filter(work => work.preparing).map(work => ({ type: work.definition.type, title: work.definition.title })),
     /**
@@ -1186,7 +1928,8 @@ export function createActionDispatcher({ catalog }) {
     /**
      * End the work planned and not yet landing (an action that prepares,
      * from its plan, or from the first action it required, until its
-     * result begins to land): what it was planned in is gone. A history
+     * result begins to land; one that loads first, from its load until it
+     * is applied): what it was planned in is gone. A history
      * replaced whole calls it (`history.js` `load`): a result planned in
      * the history before must not land as a step of the one loaded, on a
      * state it never read. A cancellation of kind `closed`, said by nobody.
@@ -1199,6 +1942,11 @@ export function createActionDispatcher({ catalog }) {
       }
     },
     setConfirmer(next) { confirmer = next; },
+    /**
+     * What names the genes of a notebook's or an agent's action as the data do (`genes-named.js`); null for nobody.
+     * @param {((definition: object, params: object, asked: {signal: AbortSignal}) => Promise<{params: object, said: string[]}|null>)|null} next
+     */
+    setNamer(next) { namer = next; },
     /** @param {() => (Promise<void>|void)} next */
     setGate(next) { gate = next; },
     /** @param {(event: object) => void} listener */
@@ -1233,7 +1981,12 @@ export function createActionDispatcher({ catalog }) {
      * browser's file picker or permission prompt), while it awaits it. Nor
      * is one whose long work runs (`prepare`), or that waits for such a
      * required action: that work holds no state, and what awaits `idle` in the page (the history's `idle`, a step revealed)
-     * would wait minutes for it; `whenPrepared` waits for it. Judged again
+     * would wait minutes for it; `whenPrepared` waits for it. Nor is one that
+     * waits for an opening to come to rest, which has not begun. One that
+     * reads its data before its turn (`load`) counts, though it holds no
+     * domain either: the action lands as soon as its data is in, so what
+     * waits for the page to settle waits for the coloring or the filter
+     * asked, as it did when that read was part of its handler. Judged again
      * whenever a dispatch ends, or begins or stops waiting for the person or
      * preparing. What a control's caller waits for (a test, a host); never
      * awaited inside a dispatch, which would wait for itself (that waits for
@@ -1242,6 +1995,31 @@ export function createActionDispatcher({ catalog }) {
     async idle() {
       while ([...running].some(busy)) {
         await new Promise(resolve => idleWaiters.add(resolve));
+      }
+    },
+    /**
+     * Resolves once no change asked for is still to land, one that reads its
+     * data first included: what takes the state whole outside any dispatch
+     * waits for (a session the viewer's host asks for), as an action that
+     * takes it does (`awaitsLoads`).
+     */
+    async whenLanded() {
+      while (toLand(null).length > 0) await new Promise(resolve => idleWaiters.add(resolve));
+    },
+    /** Whether an action that sets the views is under way: the view in focus is not yet the one asked for. */
+    viewsChanging: () => [...running].some(settingViews),
+    /**
+     * Resolves once the views are set as asked for by now, and what was asked
+     * for of them since has been applied or reads its data: what an act of
+     * the person on the view in focus waits for that is no dispatch (a figure
+     * written). Rejects when `signal` stops the wait.
+     *
+     * @param {AbortSignal|null} [signal]
+     */
+    async whenViewsSet(signal = null) {
+      const asked = [...running].filter(work => work.behindViews || settingViews(work));
+      while (asked.some(work => running.has(work) && (settingViews(work) || (work.behindViews && busy(work))))) {
+        await awaitWithSignal(new Promise(resolve => idleWaiters.add(resolve)), signal);
       }
     },
     /**
@@ -1259,7 +2037,9 @@ export function createActionDispatcher({ catalog }) {
      * Resolves once no change is applying: the changes past the gate, those
      * started meanwhile included. What a history move and a saved file wait
      * for from inside their own turn, where a change waiting at the gate
-     * waits for them.
+     * waits for them. One that reads its data first is not applying while it
+     * reads: a move passes it, and a save waited for it before its turn
+     * (`awaitsLoads`).
      */
     async whenApplied() {
       while (inFlight.size > 0) await Promise.all([...inFlight].map(entry => entry.done));

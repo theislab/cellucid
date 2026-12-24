@@ -14,7 +14,10 @@
  *   every pair of a sample whose pairs fill its grid, as likely each;
  * - a whole run equals the same steps done by brute force: each point's
  *   list by comparing every pair of points with the kernel's distance
- *   arithmetic, its score, the threshold and the calls.
+ *   arithmetic, its score, the threshold and the calls;
+ * - handed over, a gang's members share each sample's points and queries
+ *   evenly, a smaller sample's too (its calls have the largest sample's
+ *   units).
  *
  * The program's bytes on gangs, transports and engines are
  * `tests/numerics-programs.test.mjs`' and the determinism specs', from its
@@ -25,6 +28,8 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { runInline } from '../assets/js/numerics/engine/inline.js';
+import { unitRunsOf } from '../assets/js/numerics/engine/share.js';
+import { shapeOf } from '../assets/js/numerics/program.js';
 import { exampleLatent } from '../assets/js/numerics/programs/neighbor-exact.js';
 import {
   SCRUBLET_FACTS, SCRUBLET_SCORES, adjustedOf, doubletScore, drawPairsInto, neighborsOf, scrubletSampleSizes,
@@ -303,9 +308,48 @@ test("a run refuses groups whose cells are not groupOf's, and a sample whose dou
   const example = SCRUBLET_SCORES.examples[0];
   const inputs = example.inputs(makeStream(1));
   const wrong = { ...example.params, groups: example.params.groups.map((group, g) => (g === 1 ? { ...group, cells: group.cells + 1 } : group)) };
-  assert.throws(() => runInline(SCRUBLET_SCORES, { params: wrong, inputs, kernels: binary }), /groupOf and groups differ on the cells of 1 sample/);
+  assert.throws(() => runInline(SCRUBLET_SCORES, { params: wrong, inputs, kernels: binary }), { code: 'scrublet-scores-groups-differ' });
   const one = { d: 2, groups: [{ cells: 1, components: 2 }], ratio: 2, nNeighbors: null, expectedRate: 0.05, seed: 0, threshold: null };
-  assert.throws(() => runInline(SCRUBLET_SCORES, { params: one, inputs: { scores: new Float32Array(2), totals: new Float64Array(1), groupOf: new Int32Array(1) }, kernels: binary }), /simulates/);
+  assert.throws(() => runInline(SCRUBLET_SCORES, { params: one, inputs: { scores: new Float32Array(2), totals: new Float64Array(1), groupOf: new Int32Array(1) }, kernels: binary }), { code: 'scrublet-scores-sample-simulated' });
+});
+
+test("handed over, a gang's members share each sample's points and queries evenly, a smaller sample's too", () => {
+  const cells = [6000, 1500, 400];
+  const params = { d: 4, groups: cells.map(count => ({ cells: count, components: 4 })), ratio: 2, nNeighbors: null, expectedRate: 0.05, seed: 0, threshold: null };
+  const n = cells.reduce((sum, count) => sum + count, 0);
+  const S = shapeOf(SCRUBLET_SCORES, params, { scores: n * 4, totals: n, groupOf: n });
+  // The plan's calls, each answered with zeros: no phase's arguments follow its answers but for a refusal.
+  const calls = [];
+  const plan = SCRUBLET_SCORES.plan(S, params);
+  for (let step = plan.next(); !step.done; step = plan.next([0, 0])) calls.push(step.value);
+  // A unit's rows, as it says it writes them: the points it makes (whether each is finite), the queries it scores.
+  const rowBuffers = { points: ['finite'], search: ['cellScore', 'simScore'] };
+  const rowsOf = (name, a, u) => {
+    let rows = 0;
+    SCRUBLET_SCORES.phases[name].writes(S, a, u, {}, { write: (buffer, from, to) => { if (rowBuffers[name].includes(buffer)) rows += to - from; } });
+    return rows;
+  };
+  const sampleRows = { points: a => a[2] + a[4], search: a => a[1] };
+  const members = 6;
+  for (const name of Object.keys(rowBuffers)) {
+    const called = calls.filter(call => call[0] === name).map(call => call.slice(1));
+    assert.equal(called.length, cells.length, name);
+    for (const a of called) {
+      const bounds = unitRunsOf(SCRUBLET_SCORES, name, S, a, {}, members);
+      let unitMost = 0;
+      const held = Array.from({ length: members }, (_, m) => {
+        let sum = 0;
+        for (let u = bounds[m]; u < bounds[m + 1]; u++) {
+          const rows = rowsOf(name, a, u);
+          sum += rows;
+          unitMost = Math.max(unitMost, rows);
+        }
+        return sum;
+      });
+      assert.equal(held.reduce((sum, count) => sum + count, 0), sampleRows[name](a), `${name}, sample ${a[0]}`);
+      assert.ok(Math.max(...held) - Math.min(...held) <= unitMost, `${name}, sample ${a[0]}: ${held.join(', ')} rows a member, ${unitMost} a unit at most`);
+    }
+  }
 });
 
 test('a sample of points spread over a whole grid and a cluster of planted doublets: the doublets score above the threshold', () => {

@@ -9,7 +9,7 @@
  */
 
 import { StateValidator } from '../../../utils/state-validator.js';
-import { validateFieldKey } from '../../../../data/field-key.js';
+import { validateFieldKey, validateNewFieldKey } from '../../../../data/field-key.js';
 import {
   ChangeType,
   FieldKind,
@@ -19,70 +19,25 @@ import {
   categoricalStorageForCodes,
   requireCategoricalCategoryCount
 } from '../../../../data/categorical-storage-contract.js';
+import { DEFAULT_COLORMAP_ID } from '../../../../data/palettes.js';
+import { hasFilterState } from './residency.js';
+import { datasetKeyOf, fieldIdentity, isDatasetField, sourceOfFieldFrom } from '../../../utils/field-identity.js';
+import { showFieldAs } from '../../../utils/field-names.js';
 import { getFieldRegistry } from '../../../utils/field-registry.js';
 import { makeUniqueLabel } from '../../../utils/label-utils.js';
 import { carryCategoryStateByCategory } from '../../../utils/categorical-ops.js';
+import { labelsInOrder, orderOfLabels, orderWithFirst, underKeptNumbers } from '../../../utils/category-order.js';
+import { categoryStateOf, takeCategoryState } from '../../../utils/category-state.js';
+import { openingCopyOf } from '../../../utils/view-field-state.js';
 import { isCategoricalCodes } from '../../../../data/categorical-storage-contract.js';
-import { requireFields } from './overlay-internals.js';
-import { requireObjectKeys, requireObjectRecord } from '../../../../utils/exact-record.js';
+import { cutThrough } from './numeric-cut.js';
+import {
+  readDatasetGeneration, requireBoolean, requireField, requireIdentifier, requireInventory, requireOriginalKey,
+  requireSource,
+} from './field-checks.js';
+import { requireObjectKeys, requireObjectRecord, requireMethod } from '../../../../utils/exact-record.js';
 import { cancelled, throwIfAborted } from '../../../../utils/abort.js';
-
-function requireSource(source) {
-  if (source !== FieldSource.OBS && source !== FieldSource.VAR) {
-    throw new TypeError('Field source must be exactly obs or var');
-  }
-  return source;
-}
-
-function requireMethod(owner, methodName, label) {
-  if (
-    owner === null
-    || typeof owner !== 'object'
-    || typeof owner[methodName] !== 'function'
-  ) {
-    throw new TypeError(`${label} must implement ${methodName}()`);
-  }
-}
-
-function requireBoolean(value, label) {
-  if (typeof value !== 'boolean') {
-    throw new TypeError(`${label} must be exactly boolean`);
-  }
-  return value;
-}
-
-function requireIdentifier(value, label) {
-  if (
-    typeof value !== 'string'
-    || value.length === 0
-    || value !== value.trim()
-  ) {
-    throw new TypeError(`${label} must be a non-empty trimmed string`);
-  }
-  return value;
-}
-
-function requireField(field, label) {
-  requireObjectRecord(field, label);
-  validateFieldKey(field.key);
-  if (
-    field.kind !== FieldKind.CATEGORY
-    && field.kind !== FieldKind.CONTINUOUS
-  ) {
-    throw new TypeError(`${label} has an unsupported kind`);
-  }
-  return field;
-}
-
-function requireInventory(owner, source, { allowAbsent = false } = {}) {
-  requireSource(source);
-  const data = source === FieldSource.VAR
-    ? owner.varData
-    : owner.obsData;
-  if (allowAbsent && data === null) return [];
-  requireObjectRecord(data, `${source} field data`);
-  return requireFields(data.fields, `${source} field inventory`);
-}
+import { ContractError } from '../../../../utils/errors.js';
 
 function requireFieldAt(owner, source, fieldIndex) {
   const fields = requireInventory(owner, source);
@@ -90,19 +45,29 @@ function requireFieldAt(owner, source, fieldIndex) {
   return { fields, field: fields[fieldIndex], fieldIndex };
 }
 
+/** Whether a view's copy of a field is the dataset's column or gene `originalKey`. */
+function isFieldOfDataset(originalKey) {
+  return field => isDatasetField(field) && datasetKeyOf(field) === originalKey;
+}
+
+/** Whether a view's copy of a field is the user-defined field `fieldId`. */
+function isUserField(fieldId) {
+  return field => field._userDefinedId === fieldId;
+}
+
 function requireCategoryField(field, label) {
   requireField(field, label);
   if (field.kind !== FieldKind.CATEGORY) {
-    throw new TypeError(`${label} must be categorical`);
+    throw new ContractError('field-not-categorical', `${label} must be categorical`);
   }
   if (!Array.isArray(field.categories) || field.categories.length === 0) {
-    throw new TypeError(`${label} categories must be a non-empty array`);
+    throw new ContractError('field-categories', `${label} categories must be a non-empty array`);
   }
   const seen = new Set();
   for (const category of field.categories) {
     StateValidator.validateCategoryLabel(category);
     if (seen.has(category)) {
-      throw new TypeError(`${label} contains duplicate category labels`);
+      throw new ContractError('field-category-twice', `${label} contains duplicate category labels`);
     }
     seen.add(category);
   }
@@ -111,14 +76,14 @@ function requireCategoryField(field, label) {
 
 function requireCategoryPayload(categories, codes, pointCount, label) {
   if (!Array.isArray(categories) || categories.length === 0) {
-    throw new TypeError(`${label} categories must contain at least one value`);
+    throw new ContractError('field-categories-empty', `${label} categories must contain at least one value`);
   }
   requireCategoricalCategoryCount(categories.length, `${label} categories`);
   const seen = new Set();
   for (const category of categories) {
     StateValidator.validateCategoryLabel(category);
     if (seen.has(category)) {
-      throw new TypeError(`${label} category labels must be unique`);
+      throw new ContractError('field-category-twice', `${label} category labels must be unique`);
     }
     seen.add(category);
   }
@@ -126,27 +91,18 @@ function requireCategoryPayload(categories, codes, pointCount, label) {
     !isCategoricalCodes(codes)
     || codes.length !== pointCount
   ) {
-    throw new TypeError(
+    throw new ContractError('field-codes',
       `${label} codes must be an exact dataset-length typed array`
     );
   }
   const { missingValue: missing } = categoricalStorageForCodes(codes, label);
   for (let index = 0; index < codes.length; index++) {
     if (codes[index] >= categories.length && codes[index] !== missing) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `${label} code ${index} is outside the category inventory`
-      );
+      ), { code: 'field-code-outside' });
     }
   }
-}
-
-function requireOriginalKey(field) {
-  if (Object.hasOwn(field, '_originalKey')) {
-    validateFieldKey(field._originalKey);
-    return field._originalKey;
-  }
-  validateFieldKey(field.key);
-  return field.key;
 }
 
 function requireUserDefinedOwner(owner) {
@@ -170,29 +126,17 @@ function requireExactOptions(options, allowedKeys, label) {
   return requireObjectKeys(options, [], allowedKeys, label);
 }
 
-function readDatasetGeneration(owner) {
-  const generation = typeof owner.getDatasetGeneration === 'function'
-    ? owner.getDatasetGeneration()
-    : (owner._datasetGeneration ?? 0);
-  if (!Number.isSafeInteger(generation) || generation < 0) {
-    throw new TypeError(
-      'Field operation dataset generation must be a non-negative safe integer'
-    );
-  }
-  return generation;
-}
-
 export class FieldOverlayPublicMethods {
   // --- Existing API -------------------------------------------------------------
 
   /** @this {import('../../core/data-state.js').DataState} */
   getFields() {
-    return requireInventory(this, FieldSource.OBS, { allowAbsent: true });
+    return requireInventory(this, FieldSource.OBS, { nullable: true }) ?? [];
   }
 
   /** @this {import('../../core/data-state.js').DataState} */
   getVarFields() {
-    return requireInventory(this, FieldSource.VAR, { allowAbsent: true });
+    return requireInventory(this, FieldSource.VAR, { nullable: true }) ?? [];
   }
 
   /** @this {import('../../core/data-state.js').DataState} */
@@ -202,9 +146,9 @@ export class FieldOverlayPublicMethods {
         this.activeFieldIndex !== -1 ||
         this.activeVarFieldIndex !== -1
       ) {
-        throw new Error(
+        throw Object.assign(new Error(
           'No active field requires both field indices to be -1.'
-        );
+        ), { code: 'active-field-none-indices' });
       }
       return null;
     }
@@ -212,7 +156,7 @@ export class FieldOverlayPublicMethods {
       this.activeFieldSource !== FieldSource.OBS &&
       this.activeFieldSource !== FieldSource.VAR
     ) {
-      throw new TypeError(
+      throw new ContractError('active-field-source',
         'Active field source must be exactly obs, var, or null.'
       );
     }
@@ -224,7 +168,7 @@ export class FieldOverlayPublicMethods {
       ? this.activeFieldIndex
       : this.activeVarFieldIndex;
     if (inactiveIndex !== -1) {
-      throw new Error('The inactive field source index must be -1.');
+      throw Object.assign(new Error('The inactive field source index must be -1.'), { code: 'active-field-inactive-index' });
     }
     const data = isVar ? this.varData : this.obsData;
     const sourceLabel = isVar ? 'Variable' : 'Observation';
@@ -233,7 +177,7 @@ export class FieldOverlayPublicMethods {
       typeof data !== 'object' ||
       !Array.isArray(data.fields)
     ) {
-      throw new TypeError(
+      throw new ContractError('active-field-list',
         `${sourceLabel} field metadata must publish a fields array.`
       );
     }
@@ -242,9 +186,9 @@ export class FieldOverlayPublicMethods {
       activeIndex < 0 ||
       activeIndex >= data.fields.length
     ) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `${sourceLabel} active field index is outside its exact inventory.`
-      );
+      ), { code: 'active-field-index' });
     }
     const field = data.fields[activeIndex];
     if (
@@ -252,7 +196,7 @@ export class FieldOverlayPublicMethods {
       typeof field !== 'object' ||
       Array.isArray(field)
     ) {
-      throw new TypeError(
+      throw new ContractError('active-field-metadata',
         `${sourceLabel} active field must be one metadata object.`
       );
     }
@@ -303,10 +247,11 @@ export class FieldOverlayPublicMethods {
   renameField(source, fieldIndex, newKey) {
     const src = requireSource(source);
     const { fields, field } = requireFieldAt(this, src, fieldIndex);
-    validateFieldKey(newKey);
+    // Its own name in the file may be given back to it, whatever that is.
+    if (newKey !== requireOriginalKey(field)) validateNewFieldKey(newKey);
 
     if (StateValidator.isDuplicateKey(newKey, fields, fieldIndex)) {
-      throw new Error(`Visible field name "${newKey}" already exists`);
+      throw Object.assign(new Error(`Visible field name "${newKey}" already exists`), { code: 'field-name-taken' });
     }
 
     const isUserDefined = field._isUserDefined === true;
@@ -317,25 +262,18 @@ export class FieldOverlayPublicMethods {
     const previousKey = field.key;
     // A field the person made has no original name to go back to: it
     // is named by its id (`state/domains/fields.js`), its name is whatever
-    // it is called now, so it shows no `*` and offers no "Put name back",
-    // in the page and after a session's round trip alike.
+    // it is called now, so it shows no `*`, in the page and after a session's
+    // round trip alike.
     let originalKey = previousKey;
     if (isUserDefined) {
       delete field._originalKey;
       field.key = newKey;
     } else {
-      if (!Object.hasOwn(field, '_originalKey')) {
-        field._originalKey = field.key;
-      }
       originalKey = requireOriginalKey(field);
-      if (newKey === originalKey) {
-        field.key = originalKey;
-        delete field._originalKey;
-        this._renameRegistry.revertFieldRename(src, originalKey);
-      } else {
-        field.key = newKey;
-        this._renameRegistry.setFieldRename(src, originalKey, newKey);
-      }
+      showFieldAs(fields, field, originalKey, newKey);
+      if (newKey === originalKey) this._renameRegistry.revertFieldRename(src, originalKey);
+      // Program 3 of another run is another program; the clusters a person called otherwise are, run again, still the column of that name.
+      else this._renameRegistry.setFieldRename(src, originalKey, newKey, (field.obsm ?? null) === null ? undefined : field._groupsOf ?? undefined);
     }
 
     if (isUserDefined) {
@@ -347,7 +285,7 @@ export class FieldOverlayPublicMethods {
         'User-defined field rename result'
       );
       if (!updated) {
-        throw new Error('User-defined field rename did not complete');
+        throw Object.assign(new Error('User-defined field rename did not complete'), { code: 'field-rename-incomplete' });
       }
     }
 
@@ -379,6 +317,42 @@ export class FieldOverlayPublicMethods {
     return this.renameField(src, fieldIndex, field._originalKey);
   }
 
+  /**
+   * List a field's categories in another order (`utils/category-order.js`):
+   * in its legend, the figures, the plots, every list of groups and what is
+   * exported, in every view. Nothing is recolored or computed again: the
+   * order is how the categories are listed, never what a cell holds.
+   *
+   * @this {import('../../core/data-state.js').DataState}
+   * @param {'obs'|'var'} source
+   * @param {number} fieldIndex
+   * @param {ReadonlyArray<number>|null} order - Every category's index once, in the order listed; null: the file's
+   * @returns {boolean} Whether the order changed
+   */
+  setCategoryOrder(source, fieldIndex, order) {
+    const src = requireSource(source);
+    const { field } = requireFieldAt(this, src, fieldIndex);
+    requireCategoryField(field, 'Category order field');
+    const next = order === null ? null : orderWithFirst(order, field.categories.map((_, index) => index));
+    const now = field._categoryOrder ?? null;
+    if (next === now || (next !== null && now !== null && next.every((index, place) => index === now[place]))) return false;
+    if (field._isUserDefined === true) {
+      requireUserDefinedOwner(this);
+      const fieldId = requireIdentifier(field._userDefinedId, 'User-defined field id');
+      this._userDefinedFields.updateField(fieldId, { order: next });
+      for (const copy of this._userDefinedFieldCopies(fieldId, src)) copy._categoryOrder = next;
+    } else {
+      const labels = field._originalCategories ?? field.categories;
+      this._renameRegistry.setCategoryOrder(src, requireOriginalKey(field), next === null ? null : next.map(index => labels[index]), field._groupsOf ?? undefined);
+      if (next === null) delete field._categoryOrder;
+      else field._categoryOrder = next;
+    }
+    this._propagateRenameToViewContexts(src, field);
+    this._syncActiveContext();
+    this._notifyFieldChange(src, fieldIndex, ChangeType.CATEGORY_ORDER);
+    return true;
+  }
+
   /** @this {import('../../core/data-state.js').DataState} */
   renameCategory(source, fieldIndex, categoryIndex, newLabel) {
     const src = requireSource(source);
@@ -391,7 +365,7 @@ export class FieldOverlayPublicMethods {
         (label, index) => index !== categoryIndex && label === newLabel
       )
     ) {
-      throw new Error('Category labels must remain unique');
+      throw Object.assign(new Error('Category labels must remain unique'), { code: 'field-category-twice' });
     }
     const isUserDefined = field._isUserDefined === true;
     if (isUserDefined) {
@@ -404,7 +378,7 @@ export class FieldOverlayPublicMethods {
       !Array.isArray(field._originalCategories)
       || field._originalCategories.length !== field.categories.length
     ) {
-      throw new TypeError(
+      throw new ContractError('field-original-categories',
         'Original category inventory must match the current categories'
       );
     }
@@ -423,7 +397,7 @@ export class FieldOverlayPublicMethods {
       if (newLabel === originalLabel) {
         this._renameRegistry.revertCategoryRename(src, originalFieldKey, originalLabel);
       } else {
-        this._renameRegistry.setCategoryRename(src, originalFieldKey, originalLabel, newLabel);
+        this._renameRegistry.setCategoryRename(src, originalFieldKey, originalLabel, newLabel, field._groupsOf ?? undefined);
       }
     }
     field.categories = categories;
@@ -447,7 +421,7 @@ export class FieldOverlayPublicMethods {
         'User-defined category rename result'
       );
       if (!updated) {
-        throw new Error('User-defined category rename did not complete');
+        throw Object.assign(new Error('User-defined category rename did not complete'), { code: 'field-category-rename-incomplete' });
       }
       for (const copy of this._userDefinedFieldCopies(field._userDefinedId, src)) {
         copy.categories = field.categories;
@@ -477,12 +451,23 @@ export class FieldOverlayPublicMethods {
     return true;
   }
 
-  /** @this {import('../../core/data-state.js').DataState} */
-  deleteField(source, fieldIndex) {
+  /**
+   * Delete a field, softly: it leaves every view's field lists for Deleted
+   * fields, a view colored by it is colored by `successorId` or by none, and
+   * its filter applies in no view until it is restored.
+   *
+   * @this {import('../../core/data-state.js').DataState}
+   * @param {'obs'|'var'} source
+   * @param {number} fieldIndex
+   * @param {{successorId?: string|null}} [options] - The user-defined field an
+   *   edit of this one made, which takes its place in the other views
+   * @returns {true}
+   */
+  deleteField(source, fieldIndex, { successorId = null } = {}) {
     const src = requireSource(source);
     const { field } = requireFieldAt(this, src, fieldIndex);
     if (field._isDeleted === true) {
-      throw new Error('Field is already deleted');
+      throw Object.assign(new Error('Field is already deleted'), { code: 'field-already-deleted' });
     }
     if (field._isUserDefined === true) {
       requireIdentifier(field._userDefinedId, 'User-defined field id');
@@ -500,19 +485,19 @@ export class FieldOverlayPublicMethods {
     if (wasActive) {
       this.clearActiveField();
     }
+    getFieldRegistry().invalidate();
+    // A filter applies whatever is colored; clearing the coloring has worked
+    // the shown cells out again already.
+    if (!wasActive && hasFilterState(field)) this.computeGlobalVisibility();
+    this._followFieldDeletion(src, isFieldOfDataset(originalKey), { successorId });
 
     if (src === FieldSource.VAR) {
-      // Free memory when possible; preserveActive prevents unloading if any view still references it.
+      // Free memory when possible: a view that filters by it needs its values when it is restored.
       requireBoolean(
         this.unloadVarField(fieldIndex, { preserveActive: true }),
         'Var field unload result'
       );
     }
-
-    getFieldRegistry().invalidate();
-    // Every obs field's filter takes part in which cells are shown; a gene's
-    // only while it colors the view, and clearing it has recomputed them.
-    if (!wasActive && src === FieldSource.OBS) this.computeGlobalVisibility();
     this.updateFilterSummary();
     this._notifyFieldChange(src, fieldIndex, ChangeType.DELETE, { originalKey });
     return true;
@@ -533,7 +518,7 @@ export class FieldOverlayPublicMethods {
     const src = requireSource(source);
     const { field } = requireFieldAt(this, src, fieldIndex);
     if (field._isDeleted !== true) {
-      throw new Error('Only a soft-deleted field can be purged');
+      throw Object.assign(new Error('Only a soft-deleted field can be purged'), { code: 'field-not-deleted' });
     }
     if (field._isPurged === true) return true;
 
@@ -574,10 +559,10 @@ export class FieldOverlayPublicMethods {
     const src = requireSource(source);
     const { fields, field } = requireFieldAt(this, src, fieldIndex);
     if (field._isDeleted !== true) {
-      throw new Error('Only a soft-deleted field can be restored');
+      throw Object.assign(new Error('Only a soft-deleted field can be restored'), { code: 'field-not-deleted' });
     }
     if (field._isPurged === true) {
-      throw new Error('A purged field cannot be restored');
+      throw Object.assign(new Error('A purged field cannot be restored'), { code: 'field-purged' });
     }
     const isUserDefined = field._isUserDefined === true;
     const originalKey = requireOriginalKey(field);
@@ -590,9 +575,9 @@ export class FieldOverlayPublicMethods {
         )
       )
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Cannot restore "${field.key}" while that visible field name exists`
-      );
+      ), { code: 'field-name-taken' });
     }
 
     let userDefinedId = null;
@@ -610,14 +595,14 @@ export class FieldOverlayPublicMethods {
         template._userDefinedId !== userDefinedId
         || template._fieldSource !== src
       ) {
-        throw new Error(
+        throw Object.assign(new Error(
           'User-defined field registry ownership is inconsistent'
-        );
+        ), { code: 'user-field-registry-differs' });
       }
       if (template._isDeleted !== true || template._isPurged === true) {
-        throw new Error(
+        throw Object.assign(new Error(
           'User-defined field template is not in a restorable state'
-        );
+        ), { code: 'user-field-not-restorable' });
       }
       template._isDeleted = false;
       field._isDeleted = false;
@@ -632,9 +617,9 @@ export class FieldOverlayPublicMethods {
     }
 
     getFieldRegistry().invalidate();
-    // A restored gene colors no view, so only an obs field's filter can
-    // change which cells are shown.
-    if (src === FieldSource.OBS) this.computeGlobalVisibility();
+    // A restored field colors no view, and its filter applies again.
+    if (hasFilterState(field)) this.computeGlobalVisibility();
+    this._followFieldDeletion(src, isUserDefined ? isUserField(userDefinedId) : isFieldOfDataset(originalKey));
     this.updateFilterSummary();
     this._notifyFieldChange(src, fieldIndex, ChangeType.RESTORE, {
       originalKey,
@@ -675,13 +660,13 @@ export class FieldOverlayPublicMethods {
       || template._userDefinedId !== fieldId
       || template._fieldSource !== src
     ) {
-      throw new Error('User-defined field template ownership is inconsistent');
+      throw Object.assign(new Error('User-defined field template ownership is inconsistent'), { code: 'user-field-registry-differs' });
     }
     if (template._isDeleted !== true) {
-      throw new Error('Only a soft-deleted user-defined field can be restored');
+      throw Object.assign(new Error('Only a soft-deleted user-defined field can be restored'), { code: 'field-not-deleted' });
     }
     if (template._isPurged === true) {
-      throw new Error('A purged user-defined field cannot be restored');
+      throw Object.assign(new Error('A purged user-defined field cannot be restored'), { code: 'field-purged' });
     }
 
     const fields = requireInventory(this, src);
@@ -689,9 +674,9 @@ export class FieldOverlayPublicMethods {
       field => field._userDefinedId === fieldId
     );
     if (matches.length > 1) {
-      throw new Error(
+      throw Object.assign(new Error(
         `User-defined field id "${fieldId}" is duplicated in ${src}`
-      );
+      ), { code: 'user-field-twice' });
     }
     const injected = matches.length === 1 ? matches[0] : null;
     const key = injected === null ? template.key : injected.key;
@@ -705,29 +690,22 @@ export class FieldOverlayPublicMethods {
         )
       )
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Cannot restore "${key}" while that visible field name exists`
-      );
+      ), { code: 'field-name-taken' });
     }
 
     let field = injected;
     if (field === null) {
-      const clone = { ...template };
-      delete clone._categoryColors;
-      delete clone._categoryVisible;
-      delete clone._continuousStats;
-      delete clone._continuousFilter;
-      delete clone._continuousColorRange;
-      delete clone._categoryCounts;
-      clone._loadingPromise = null;
-      fields.push(clone);
-      field = clone;
+      field = openingCopyOf(template);
+      fields.push(field);
     }
     field._isDeleted = false;
     template._isDeleted = false;
 
     getFieldRegistry().invalidate();
     this.computeGlobalVisibility();
+    this._followFieldDeletion(src, isUserField(fieldId));
     this.updateFilterSummary();
     this._notifyFieldChange(
       src,
@@ -766,10 +744,10 @@ export class FieldOverlayPublicMethods {
       || template._userDefinedId !== fieldId
       || template._fieldSource !== src
     ) {
-      throw new Error('User-defined field template ownership is inconsistent');
+      throw Object.assign(new Error('User-defined field template ownership is inconsistent'), { code: 'user-field-registry-differs' });
     }
     if (template._isDeleted !== true) {
-      throw new Error('Only a soft-deleted user-defined field can be purged');
+      throw Object.assign(new Error('Only a soft-deleted user-defined field can be purged'), { code: 'field-not-deleted' });
     }
     if (template._isPurged === true) return true;
 
@@ -784,16 +762,16 @@ export class FieldOverlayPublicMethods {
       field => field._userDefinedId === fieldId
     );
     if (matches.length > 1) {
-      throw new Error(
+      throw Object.assign(new Error(
         `User-defined field id "${fieldId}" is duplicated in ${src}`
-      );
+      ), { code: 'user-field-twice' });
     }
     const field = matches.length === 1 ? matches[0] : null;
     if (field !== null) {
       if (field._isDeleted !== true) {
-        throw new Error(
+        throw Object.assign(new Error(
           'Injected user-defined field is not in a deleted state'
-        );
+        ), { code: 'user-field-injected-not-deleted' });
       }
       // The injected entry is a distinct object from the template when the
       // field reached the inventory, so releasing only the template would
@@ -803,6 +781,7 @@ export class FieldOverlayPublicMethods {
       field.codes = null;
       field.values = null;
       field.categories = [];
+      field._categoryOrder = null;
       field.centroidsByLayout = new Map();
       field._normalizedLayouts = new Set();
       field.loaded = false;
@@ -851,7 +830,7 @@ export class FieldOverlayPublicMethods {
     );
     const signal = options.signal ?? null;
     if (field._isDeleted === true) {
-      throw new Error('A deleted field cannot be duplicated');
+      throw Object.assign(new Error('A deleted field cannot be duplicated'), { code: 'field-deleted-not-copied' });
     }
 
     // Ensure the source field has its heavy data materialized first.
@@ -876,25 +855,26 @@ export class FieldOverlayPublicMethods {
       .map(candidate => candidate.key);
     let newKey;
     if (Object.hasOwn(options, 'newKey')) {
-      validateFieldKey(options.newKey);
+      validateNewFieldKey(options.newKey);
       if (existingKeys.includes(options.newKey)) {
-        throw new Error(
+        throw Object.assign(new Error(
           `Visible field name "${options.newKey}" already exists`
-        );
+        ), { code: 'field-name-taken' });
       }
       newKey = options.newKey;
     } else {
       newKey = makeUniqueLabel(`${field.key} (copy)`, existingKeys);
-      validateFieldKey(newKey);
+      validateNewFieldKey(newKey);
     }
     const userDefinedRegistry = requireUserDefinedOwner(this);
+    const copied = { type: 'copy-field', source: src, sourceKey: requireOriginalKey(field) };
 
     // ---------------------------------------------------------------------
     // Categorical obs: deep copy codes so subsequent merges don't affect the original.
     // ---------------------------------------------------------------------
     if (field.kind === FieldKind.CATEGORY) {
       if (src !== FieldSource.OBS) {
-        throw new TypeError(
+        throw new ContractError('gene-copy-categorical',
           'Categorical var fields cannot be duplicated as gene aliases'
         );
       }
@@ -906,37 +886,22 @@ export class FieldOverlayPublicMethods {
         !isCategoricalCodes(codes)
         || codes.length !== this.pointCount
       ) {
-        throw new TypeError(
+        throw new ContractError('field-copy-codes',
           'Categorical duplicate source requires exact dataset-length codes'
         );
       }
       const codesCopy = codes.slice();
 
-      let sourceKey = requireOriginalKey(field);
-      if (Object.hasOwn(field, '_sourceField') && field._sourceField !== null) {
-        requireObjectRecord(field._sourceField, 'Categorical source descriptor');
-        sourceKey = requireIdentifier(
-          field._sourceField.sourceKey,
-          'Categorical source descriptor.sourceKey'
-        );
-      }
       const created = userDefinedRegistry.createFromCategoricalCodes(
         {
           key: newKey,
           categories,
+          order: field._categoryOrder ?? null,
           codes: codesCopy,
           source: FieldSource.OBS,
           meta: {
-            _sourceField: {
-              kind: 'categorical-obs',
-              sourceKey,
-              sourceIndex: fieldIndex
-            },
-            _operation: {
-              type: 'copy-field',
-              source: FieldSource.OBS,
-              sourceKey
-            }
+            _sourceField: sourceOfFieldFrom(field, { kind: 'categorical-obs', index: fieldIndex }),
+            _operation: { ...copied, ...cutThrough(field, categories.map((_, category) => category)) }
           }
         },
         this
@@ -951,22 +916,14 @@ export class FieldOverlayPublicMethods {
         'Categorical duplicate field'
       );
 
-      // Carry forward category UI state (colors/visibility) as a
-      // convenience: shared, as neither array is ever written
-      // (`utils/category-state.js`).
+      // Its colors, visibility and palette, shared: neither array is ever
+      // written (`utils/category-state.js`).
       this.ensureCategoryMetadata(field);
-      created.field._categoryColors = field._categoryColors;
-      created.field._categoryVisible = field._categoryVisible;
+      takeCategoryState(created.field, categoryStateOf(field));
       created.field._categoryFilterEnabled = requireBoolean(
         field._categoryFilterEnabled,
         'Categorical duplicate filter state'
       );
-      if (Object.hasOwn(field, '_colormapId')) {
-        created.field._colormapId = requireIdentifier(
-          field._colormapId,
-          'Categorical duplicate colormap id'
-        );
-      }
 
       fields.push(created.field);
       const newFieldIndex = fields.length - 1;
@@ -984,19 +941,19 @@ export class FieldOverlayPublicMethods {
     }
 
     // ---------------------------------------------------------------------
-    // Continuous obs/var: create an alias that can be re-materialized on load.
+    // Continuous: a copy of a column of the file or of a gene names it, and
+    // reads its values again from there. Any other field can be replaced or
+    // go (a notebook pushes it again, a computation is run again or removed),
+    // and its copy is what is left of it: it holds its own values.
     // ---------------------------------------------------------------------
     if (field.kind === FieldKind.CONTINUOUS) {
-      const sourceKey = requireOriginalKey(field);
       const kind = src === FieldSource.VAR ? 'gene-expression' : 'continuous-obs';
-      const created = userDefinedRegistry.createContinuousAlias({
-        key: newKey,
-        source: src,
-        sourceField: { kind, sourceKey, sourceIndex: fieldIndex },
-        meta: {
-          _operation: { type: 'copy-field', source: src, sourceKey }
-        }
-      });
+      const sourceField = src === FieldSource.OBS && this.isComputedField(field)
+        ? null
+        : sourceOfFieldFrom(field, { kind, index: fieldIndex });
+      const created = sourceField === null
+        ? userDefinedRegistry.createStoredContinuous({ key: newKey, values: field.values, operation: copied }, this)
+        : userDefinedRegistry.createContinuousAlias({ key: newKey, source: src, sourceField, meta: { _operation: copied } });
       requireObjectRecord(created, 'Continuous duplicate creation result');
       const createdId = requireIdentifier(
         created.id,
@@ -1012,20 +969,20 @@ export class FieldOverlayPublicMethods {
         !ArrayBuffer.isView(values)
         || values instanceof DataView
         || values.length !== this.pointCount
-        || typeof values.slice !== 'function'
       ) {
-        throw new TypeError(
+        throw new ContractError('field-copy-values',
           'Continuous duplicate source requires exact dataset-length typed values'
         );
       }
-      aliasField.values = values.slice();
+      // The one array of both: a field's values are never written in place.
+      aliasField.values = values;
       aliasField.loaded = true;
       if (src === FieldSource.OBS && Object.hasOwn(field, 'outlierQuantiles')) {
         if (
           !(field.outlierQuantiles instanceof Float32Array)
           || field.outlierQuantiles.length !== this.pointCount
         ) {
-          throw new TypeError(
+          throw new ContractError('field-copy-outliers',
             'Continuous duplicate outlier quantiles must match the dataset'
           );
         }
@@ -1055,20 +1012,24 @@ export class FieldOverlayPublicMethods {
           aliasField[key] = requireBoolean(field[key], key);
         }
       }
+      // The copy is drawn as its source is: a field made here is no gene of
+      // the mapped matrix, so the log scale and the gray zeros its source has
+      // by default are set on it.
+      if (src === FieldSource.VAR) {
+        if (this._zeroGrayOn(field)) aliasField._zeroGray = true;
+        if (this.getContinuousColorDomain(field).scale === 'log') aliasField._useLogScale = true;
+      }
       if (Object.hasOwn(field, '_outlierThreshold')) {
         if (!Number.isFinite(field._outlierThreshold)) {
-          throw new TypeError(
+          throw new ContractError('field-copy-outlier-threshold',
             'Continuous duplicate outlier threshold must be finite'
           );
         }
         aliasField._outlierThreshold = field._outlierThreshold;
       }
-      if (Object.hasOwn(field, '_colormapId')) {
-        aliasField._colormapId = requireIdentifier(
-          field._colormapId,
-          'Continuous duplicate colormap id'
-        );
-      }
+      // So is a signed column's color map, its default there.
+      const { id: colormap } = this.colormapOf(field);
+      if (colormap !== DEFAULT_COLORMAP_ID) aliasField._colormapId = colormap;
 
       fields.push(aliasField);
       const newFieldIndex = fields.length - 1;
@@ -1085,7 +1046,7 @@ export class FieldOverlayPublicMethods {
       return { newFieldIndex, newKey };
     }
 
-    throw new TypeError(`Unsupported duplicate field kind "${field.kind}"`);
+    throw new ContractError('field-copy-kind', `Unsupported duplicate field kind "${field.kind}"`);
   }
 
   /** @this {import('../../core/data-state.js').DataState} */
@@ -1105,19 +1066,19 @@ export class FieldOverlayPublicMethods {
       || template._userDefinedId !== exactFieldId
       || template._fieldSource !== src
     ) {
-      throw new Error('User-defined field template ownership is inconsistent');
+      throw Object.assign(new Error('User-defined field template ownership is inconsistent'), { code: 'user-field-registry-differs' });
     }
     if (template._isDeleted === true) {
-      throw new Error('User-defined field is already deleted');
+      throw Object.assign(new Error('User-defined field is already deleted'), { code: 'field-already-deleted' });
     }
     const fields = requireInventory(this, src);
     const matches = fields.filter(
       field => field._userDefinedId === exactFieldId
     );
     if (matches.length > 1) {
-      throw new Error(
+      throw Object.assign(new Error(
         `User-defined field id "${exactFieldId}" is duplicated in ${src}`
-      );
+      ), { code: 'user-field-twice' });
     }
     const field = matches.length === 1 ? matches[0] : null;
 
@@ -1135,6 +1096,7 @@ export class FieldOverlayPublicMethods {
 
     getFieldRegistry().invalidate();
     this.computeGlobalVisibility();
+    this._followFieldDeletion(src, isUserField(exactFieldId));
     this.updateFilterSummary();
     const fieldIndex = field === null ? -1 : fields.indexOf(field);
     this._notifyFieldChange(src, fieldIndex, ChangeType.DELETE, {
@@ -1161,30 +1123,31 @@ export class FieldOverlayPublicMethods {
    * @param {string} options.key
    * @param {string[]} options.categories
    * @param {Uint8Array|Uint16Array} options.codes
+   * @param {ReadonlyArray<number>|null} [options.order] - The order its categories are listed in (`utils/category-order.js`); a field written again keeps its own when none is given
    * @param {object} [options.meta]
    * @returns {{ fieldIndex: number, key: string, updatedInPlace: boolean }}
    */
   upsertUserDefinedCategoricalField(options) {
     requireExactOptions(
       options,
-      new Set(['key', 'categories', 'codes', 'meta']),
+      new Set(['key', 'categories', 'codes', 'order', 'meta']),
       'User-defined categorical upsert options'
     );
     for (const key of ['key', 'categories', 'codes']) {
       if (!Object.hasOwn(options, key)) {
-        throw new TypeError(
+        throw new ContractError('categorical-field-part-missing',
           `User-defined categorical upsert requires "${key}"`
         );
       }
     }
     if (!Number.isSafeInteger(this.pointCount) || this.pointCount < 1) {
-      throw new TypeError(
+      throw new ContractError('categorical-field-cells',
         'User-defined categorical upsert requires a current positive pointCount'
       );
     }
     const fields = requireInventory(this, FieldSource.OBS);
-    const { key, categories, codes, meta } = options;
-    validateFieldKey(key);
+    const { key, categories, codes, order, meta } = options;
+    validateNewFieldKey(key);
     requireCategoryPayload(
       categories,
       codes,
@@ -1202,7 +1165,7 @@ export class FieldOverlayPublicMethods {
         )
       )
     ) {
-      throw new TypeError(
+      throw new ContractError('categorical-field-metadata-keys',
         'User-defined categorical metadata may contain only _sourceField and _operation.'
       );
     }
@@ -1213,7 +1176,7 @@ export class FieldOverlayPublicMethods {
           || typeof meta[metadataKey] !== 'object'
           || Array.isArray(meta[metadataKey])
         ) {
-          throw new TypeError(
+          throw new ContractError('categorical-field-metadata',
             `User-defined categorical metadata ${metadataKey} must be an object.`
           );
         }
@@ -1230,18 +1193,18 @@ export class FieldOverlayPublicMethods {
         existing.kind !== FieldKind.CATEGORY
         || existing._isUserDefined !== true
       ) {
-        throw new Error(
+        throw Object.assign(new Error(
           `Cannot upsert "${key}" because that visible field is not the owned categorical target`
-        );
+        ), { code: 'field-name-taken' });
       }
       const fieldId = requireIdentifier(
         existing._userDefinedId,
         'User-defined categorical target id'
       );
       if (existing._fieldSource !== FieldSource.OBS) {
-        throw new Error(
+        throw Object.assign(new Error(
           'User-defined categorical target has mismatched source ownership'
-        );
+        ), { code: 'user-field-source-differs' });
       }
       const template = requireField(
         registry.getField(fieldId),
@@ -1251,13 +1214,19 @@ export class FieldOverlayPublicMethods {
         template._userDefinedId !== fieldId
         || template._fieldSource !== FieldSource.OBS
       ) {
-        throw new Error(
+        throw Object.assign(new Error(
           'User-defined categorical template ownership is inconsistent'
-        );
+        ), { code: 'user-field-registry-differs' });
       }
 
+      const given = underKeptNumbers(existing, { categories, codes, order }, held => categoricalStorageForCodes(held, `User-defined field "${key}"`).missingValue)
+        ?? {
+          categories: [...categories], codes,
+          order: order !== undefined ? order
+            : existing._categoryOrder === null ? null : orderOfLabels(categories, labelsInOrder(existing)),
+        };
       const { centroidsByLayout, normalizedLayouts } =
-        registry.computeCentroidsByLayout(codes, categories, this);
+        registry.computeCentroidsByLayout(given.codes, given.categories, this);
       const sourceField = (
         meta === undefined
         || !Object.hasOwn(meta, '_sourceField')
@@ -1276,18 +1245,16 @@ export class FieldOverlayPublicMethods {
       if (operation !== null) {
         requireObjectRecord(operation, 'User-defined categorical operation metadata');
       }
-      const nextCategories = [...categories];
       this.ensureCategoryMetadata(existing);
       // Every view's copy of the column takes the new definition; each keeps
       // the color and visibility of every category it already had.
       this._publishUserDefinedCategorical(fieldId, {
-        categories: nextCategories,
-        codes,
+        ...given,
         centroidsByLayout,
         normalizedLayouts,
         sourceField,
         operation
-      }, state => carryCategoryStateByCategory(state.categories, nextCategories, state));
+      }, state => carryCategoryStateByCategory(state.categories, given.categories, state));
 
       this._syncActiveContext();
       // Every view that shows the column, or hides some of its categories, is
@@ -1308,6 +1275,7 @@ export class FieldOverlayPublicMethods {
         key,
         categories,
         codes,
+        order,
         source: FieldSource.OBS,
         meta
       },
@@ -1353,7 +1321,7 @@ export class FieldOverlayPublicMethods {
       'User-defined continuous upsert options'
     );
     const { key, values, operation } = options;
-    validateFieldKey(key);
+    validateNewFieldKey(key);
     requireObjectRecord(operation, 'User-defined continuous operation');
     const registry = requireUserDefinedOwner(this);
     const fields = requireInventory(this, FieldSource.OBS);
@@ -1368,9 +1336,9 @@ export class FieldOverlayPublicMethods {
         || existing._sourceField !== null
         || existing._operation?.type !== operation.type
       ) {
-        throw new Error(
+        throw Object.assign(new Error(
           `A field named "${key}" exists already; push the column under another key`
-        );
+        ), { code: 'field-name-taken' });
       }
       const fieldId = requireIdentifier(existing._userDefinedId, 'User-defined continuous target id');
       registry.replaceStoredValues(fieldId, values, this);
@@ -1394,8 +1362,7 @@ export class FieldOverlayPublicMethods {
           delete copy[derived];
         }
       }
-      const cacheKey = existing._originalKey || existing.key;
-      this._fieldDataCache.set(cacheKey, { values });
+      this._fieldDataCache.set(fieldIdentity(existing), { values });
       getFieldRegistry().invalidate();
       if (this.activeFieldSource === FieldSource.OBS && this.activeFieldIndex === existingIndex) {
         this.setActiveField(existingIndex);

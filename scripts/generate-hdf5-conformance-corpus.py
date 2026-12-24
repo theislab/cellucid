@@ -368,8 +368,53 @@ def write_unsupported(f, directory: Path):
         dataset(f, "external_storage", np.arange(10, dtype="<i4"), external=[("unsupported-features-external.bin", 0, 40)])
 
 
+LARGE = (1200, 1000)
+LARGE_VALUES = (1 + (7 * np.arange(LARGE[0])[:, None] + 3 * np.arange(LARGE[1])[None, :]) % 11).ravel()
+PACKED = {"compression": "gzip", "compression_opts": 9, "shuffle": True}
+
+
+def write_one_chunk_matrix(f):
+    """A 10x matrix whose every array is one chunk, as DropletUtils' `write10xCounts` stores it.
+
+    1,200 cells and 1,000 genes, the values doubles; cell `c` holds
+    `1 + (7c + 3g) % 11` of gene `g`.
+    """
+    (cells, genes), values, packed = LARGE, LARGE_VALUES, PACKED
+    matrix = f.create_group("matrix")
+    dataset(matrix, "barcodes", np.array([f"CELL{c:04d}-1" for c in range(cells)], dtype="S10"), chunks=(cells,), **packed)
+    dataset(matrix, "data", values.astype("<f8"), chunks=values.shape, **packed).attrs["note"] = "one chunk"
+    dataset(matrix, "indices", np.tile(np.arange(genes, dtype="<i4"), cells), chunks=values.shape, **packed)
+    dataset(matrix, "indptr", np.arange(cells + 1, dtype="<i4") * genes, chunks=(cells + 1,), **packed)
+    dataset(matrix, "shape", np.array([genes, cells], dtype="<i4"))
+    features = matrix.create_group("features")
+    dataset(features, "id", np.array([f"ENSG{g:06d}" for g in range(genes)], dtype="S10"), chunks=(genes,), **packed)
+    dataset(features, "name", np.array([f"GENE{g}" for g in range(genes)], dtype="S8"), chunks=(genes,), **packed)
+    dataset(features, "feature_type", np.array(["Gene Expression"] * genes, dtype="S15"), chunks=(genes,), **packed)
+    dataset(features, "genome", np.array(["GRCh38"] * genes, dtype="S6"), chunks=(genes,), **packed)
+
+
+def write_large_chunks(f):
+    """The values of `write_one_chunk_matrix` under every other storage of chunks of millions of bytes.
+
+    Chunks the array ends within, no shuffle, a checksum, the other byte
+    order, two dimensions, a chunk never written.
+    """
+    (cells, genes), values, packed = LARGE, LARGE_VALUES, PACKED
+    dataset(f, "chunk_past_the_end", values.astype("<f8"), chunks=(700_000,), maxshape=(None,), **packed)
+    dataset(f, "no_shuffle", values.astype("<f8"), chunks=(700_000,), maxshape=(None,), compression="gzip", compression_opts=9)
+    dataset(f, "checksum", values.astype("<f8"), chunks=values.shape, fletcher32=True, **packed)
+    dataset(f, "big_endian", values.astype(">i8"), chunks=values.shape, **packed)
+    dataset(f, "two_dimensional", values.astype("<f8").reshape(cells, genes), chunks=(700, genes), **packed)
+    gap = dataset(f, "one_never_written", shape=values.shape, dtype="<f8", chunks=(600_000,), fillvalue=3.0, **packed)
+    gap[600_000:] = values[600_000:]
+
+
 def main() -> None:
     CORPUS.mkdir(parents=True, exist_ok=True)
+    with h5py.File(CORPUS / "one-chunk-matrix.h5", "w") as f:
+        write_one_chunk_matrix(f)
+    with h5py.File(CORPUS / "large-chunks.h5", "w") as f:
+        write_large_chunks(f)
     with h5py.File(CORPUS / "default-format.h5", "w", track_order=False) as f:
         write_layout_family(f)
     with h5py.File(CORPUS / "latest-format.h5", "w", libver="latest") as f:

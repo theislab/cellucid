@@ -131,7 +131,7 @@ export async function askedDownload(download) {
  * makes is same-origin to it: a name with a space, a comma, two spaces, no
  * extension, `/ : ?` or non-ASCII letters is saved exactly as a page of the
  * app's origin saves it, in Chromium, Firefox and WebKit
- * (measured: 38_decisions_testing_and_hosted_runners.md).
+ * (measured: 38_decisions_testing_and_hosted_runners/03_hosted_runners_and_engines.md).
  *
  * @param {import('@playwright/test').Page} page a page of the application
  * @param {string} name

@@ -1,0 +1,97 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "analysis": {
+        "enum": [
+          "markers",
+          "differential",
+          "enrichment",
+          "compare",
+          "dotplot",
+          "signature",
+          "samples",
+          "composition",
+          "clones",
+          "communication",
+          "genome-heatmap",
+          "quick",
+          "detailed",
+          "correlation"
+        ],
+        "type": "string"
+      },
+      "diagnostic": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "height": {
+        "minimum": 10,
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "in": {
+        "oneOf": [
+          {
+            "const": "panel",
+            "type": "string"
+          },
+          {
+            "minimum": 1,
+            "type": "integer"
+          }
+        ]
+      },
+      "panel": {
+        "pattern": "^[a-z][a-z0-9_-]*$",
+        "type": "string"
+      },
+      "pick": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "key",
+            "value"
+          ],
+          "type": "object"
+        },
+        "type": "array",
+        "uniqueItems": true
+      },
+      "result": {
+        "pattern": "^([^:/]+:)?(obs|var|raw\\.var|obsm|varm|raw\\.varm|obsp|uns)/.+$",
+        "type": "string"
+      },
+      "row": {
+        "minimum": 1,
+        "type": "integer"
+      },
+      "share": {
+        "exclusiveMinimum": 0,
+        "type": "number"
+      },
+      "text": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "view": {
+        "pattern": "^View [1-9][0-9]*$",
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
+  "type": "figure.panel.add",
+  "version": 3
+}

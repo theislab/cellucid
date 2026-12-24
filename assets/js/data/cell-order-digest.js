@@ -46,13 +46,20 @@
  * @module data/cell-order-digest
  */
 
-import { fmix32 } from './cell-identity.js';
+import { fmix32 } from '../numerics/rng.js';
 import { allocateTypedArray } from '../utils/large-arrays.js';
+import { ContractError } from '../utils/errors.js';
 
-const SEED_LOW = 0x9e3779b1;
-const SEED_HIGH = 0x85ebca6b;
-const C1 = 0xcc9e2d51;
+// MurmurHash3's constants as signed 32-bit integers: past 2^31 an engine
+// adds and multiplies them as doubles, which slows every cell
+// (23_decisions_partial_reading.md).
+const SEED_LOW = 0x9e3779b1 | 0;
+const SEED_HIGH = 0x85ebca6b | 0;
+const C1 = 0xcc9e2d51 | 0;
 const C2 = 0x1b873593;
+const ADDED = 0xe6546b64 | 0;
+const FINAL_1 = 0x85ebca6b | 0;
+const FINAL_2 = 0xc2b2ae35 | 0;
 const CANONICAL_NAN = 0x7fc00000;
 
 /**
@@ -80,21 +87,41 @@ function scramble(word) {
 function step(h, k) {
   h ^= k;
   h = (h << 13) | (h >>> 19);
-  return (Math.imul(h, 5) + 0xe6546b64) | 0;
+  return (Math.imul(h, 5) + ADDED) | 0;
 }
 
-/** A float32 bit pattern with every NaN made the one NaN. */
-function canonical(word) {
-  return (word & 0x7f800000) === 0x7f800000 && (word & 0x007fffff) !== 0 ? CANONICAL_NAN : word;
+/** MurmurHash3's final mix (`fmix32`), of a hash that is only summed: its bits as a signed integer. */
+function finish(h) {
+  h ^= h >>> 16;
+  h = Math.imul(h, FINAL_1);
+  h ^= h >>> 13;
+  h = Math.imul(h, FINAL_2);
+  return h ^ (h >>> 16);
 }
 
-const SCRATCH = new Float32Array(1);
-const SCRATCH_BITS = new Uint32Array(SCRATCH.buffer);
+/** The words of the cells being folded, up to three a cell, and the same bytes as float32 values. */
+const WORDS = new Int32Array(3 * CELL_ORDER_BLOCK_ROWS);
+const VALUES = new Float32Array(WORDS.buffer);
 
-/** The float32 bit pattern of a stored value, rounded to float32. */
-function float32Bits(value) {
-  SCRATCH[0] = value;
-  return canonical(SCRATCH_BITS[0]);
+/**
+ * Add the first `cells` cells of `WORDS`, `width` words each, to running
+ * lane sums: the one fold of every digest here. A word a cell does not have
+ * is the zero word, which its scramble leaves zero.
+ */
+function foldWords(sums, cells, width, originals, first) {
+  let low = sums.low | 0;
+  let high = sums.high | 0;
+  for (let row = 0, at = 0; row < cells; row++, at += width) {
+    const position = scramble((originals === null ? first + row : originals[first + row]) | 0);
+    const w0 = scramble(WORDS[at]);
+    const w1 = width > 1 ? scramble(WORDS[at + 1]) : 0;
+    const w2 = width > 2 ? scramble(WORDS[at + 2]) : 0;
+    // The length of what is hashed ends it: four words, 16 bytes.
+    low = (low + finish(step(step(step(step(SEED_LOW, position), w0), w1), w2) ^ 16)) | 0;
+    high = (high + finish(step(step(step(step(SEED_HIGH, position), w0), w1), w2) ^ 16)) | 0;
+  }
+  sums.low = low >>> 0;
+  sums.high = high >>> 0;
 }
 
 const UTF8 = new TextEncoder();
@@ -109,7 +136,7 @@ let nameBytes = new Uint8Array(256);
  * @returns {number} An unsigned 32-bit integer
  */
 export function nameHash(name) {
-  if (typeof name !== 'string') throw new TypeError('An obs name is a string.');
+  if (typeof name !== 'string') throw new ContractError('obs-name-type', 'An obs name is a string.');
   if (nameBytes.length < 3 * name.length) nameBytes = allocateTypedArray(Uint8Array, Math.max(3 * name.length, 2 * nameBytes.length), 'An obs name\'s bytes');
   const bytes = nameBytes;
   const length = UTF8.encodeInto(name, bytes).written;
@@ -134,36 +161,22 @@ export function nameHash(name) {
  * @param {{low: number, high: number}} sums - Updated in place
  * @param {Float32Array|Float64Array} values - `width` stored values per cell, row-major
  * @param {number} width - 1, 2 or 3
- * @param {(row: number) => number} originalOf - The original position of row `row` of `values`
+ * @param {ArrayLike<number>|null} originals - The original position of each open row (`openOriginalsOf`); null: row `i` is `i`
+ * @param {number} [first=0] - The open row of `values`' first cell
  */
-export function addCellOrderSums(sums, values, width, originalOf) {
+export function addCellOrderSums(sums, values, width, originals, first = 0) {
   if (!Number.isSafeInteger(width) || width < 1 || width > 3) {
-    throw new RangeError('A cell-order digest is taken over 1, 2 or 3 columns.');
+    throw Object.assign(new RangeError('A cell-order digest is taken over 1, 2 or 3 columns.'), { code: 'cell-order-digest-columns' });
   }
-  if (values.length % width !== 0) throw new RangeError('Values do not fill whole cells.');
-  const bits = values instanceof Float32Array
-    ? new Uint32Array(values.buffer, values.byteOffset, values.length)
-    : null;
+  if (values.length % width !== 0) throw Object.assign(new RangeError('Values do not fill whole cells.'), { code: 'cell-order-digest-values' });
   const cells = values.length / width;
-  let low = sums.low | 0;
-  let high = sums.high | 0;
-  // An axis' word, scrambled; the words in locals (an array of three costs a
-  // third of the digest's time at 10M cells).
-  const word = index => scramble(bits === null ? float32Bits(values[index]) : canonical(bits[index]));
-  for (let row = 0, index = 0; row < cells; row++) {
-    const w0 = word(index);
-    const w1 = width > 1 ? word(index + 1) : 0;
-    const w2 = width > 2 ? word(index + 2) : 0;
-    index += width;
-    const position = scramble(originalOf(row) >>> 0);
-    // An axis the embedding does not have is the zero word, scrambled.
-    const a = step(step(step(step(SEED_LOW, position), w0), w1), w2);
-    const b = step(step(step(step(SEED_HIGH, position), w0), w1), w2);
-    low = (low + fmix32(a ^ 16)) | 0;
-    high = (high + fmix32(b ^ 16)) | 0;
+  for (let row = 0; row < cells; row += CELL_ORDER_BLOCK_ROWS) {
+    const rows = Math.min(CELL_ORDER_BLOCK_ROWS, cells - row);
+    const block = values.subarray(row * width, (row + rows) * width);
+    VALUES.set(block);
+    for (let at = 0; at < block.length; at++) if (block[at] !== block[at]) WORDS[at] = CANONICAL_NAN;
+    foldWords(sums, rows, width, originals, first + row);
   }
-  sums.low = low >>> 0;
-  sums.high = high >>> 0;
   return sums;
 }
 
@@ -172,27 +185,47 @@ export function addCellOrderSums(sums, values, width, originalOf) {
  *
  * @param {{low: number, high: number}} sums - Updated in place
  * @param {ArrayLike<string>} names - One obs name per cell, as stored
- * @param {(row: number) => number} originalOf - The original position of row `row` of `names`
+ * @param {ArrayLike<number>|null} originals - As in `addCellOrderSums`
+ * @param {number} [first=0] - The open row of the first name
  */
-export function addCellOrderNameSums(sums, names, originalOf) {
-  let low = sums.low | 0;
-  let high = sums.high | 0;
-  for (let row = 0; row < names.length; row++) {
-    const position = scramble(originalOf(row) >>> 0);
-    const name = scramble(nameHash(names[row]));
-    // The two words after the name are zero (scrambled, still zero).
-    const a = step(step(step(step(SEED_LOW, position), name), 0), 0);
-    const b = step(step(step(step(SEED_HIGH, position), name), 0), 0);
-    low = (low + fmix32(a ^ 16)) | 0;
-    high = (high + fmix32(b ^ 16)) | 0;
+export function addCellOrderNameSums(sums, names, originals, first = 0) {
+  for (let row = 0; row < names.length; row += CELL_ORDER_BLOCK_ROWS) {
+    const rows = Math.min(CELL_ORDER_BLOCK_ROWS, names.length - row);
+    for (let at = 0; at < rows; at++) WORDS[at] = nameHash(names[row + at]);
+    foldWords(sums, rows, 1, originals, first + row);
   }
-  sums.low = low >>> 0;
-  sums.high = high >>> 0;
   return sums;
 }
 
 /**
- * The digest of some cells' obs names in one pass (a test, a tool).
+ * Add cells to running lane sums over their labels in a column of
+ * categories (`field-digest.js`): each cell's original position, the hash of
+ * its label (`nameHash`) and two zero words; a cell with no label has the
+ * zero word for the hash, and 1 for the word after it.
+ *
+ * @param {{low: number, high: number}} sums - Updated in place
+ * @param {Uint8Array|Uint16Array|Uint32Array} codes - One code per cell
+ * @param {Uint32Array} hashes - The hash of each category's label; a code past them is a cell with no label
+ * @param {ArrayLike<number>|null} originals - As in `addCellOrderSums`
+ * @param {number} [first=0] - The open row of the first code
+ */
+export function addCellLabelSums(sums, codes, hashes, originals, first = 0) {
+  for (let row = 0; row < codes.length; row += CELL_ORDER_BLOCK_ROWS) {
+    const rows = Math.min(CELL_ORDER_BLOCK_ROWS, codes.length - row);
+    for (let at = 0; at < rows; at++) {
+      const code = codes[row + at];
+      const labeled = code < hashes.length;
+      WORDS[2 * at] = labeled ? hashes[code] : 0;
+      WORDS[2 * at + 1] = labeled ? 0 : 1;
+    }
+    foldWords(sums, rows, 2, originals, first + row);
+  }
+  return sums;
+}
+
+/**
+ * The digest of some cells' obs names in one pass (a test, a tool), or of an
+ * axis's gene names, each at its place (`anndata/var-axes.js`).
  *
  * @param {ArrayLike<string>} names
  * @param {Uint32Array|null} [originals=null] - The original position of each
@@ -201,9 +234,9 @@ export function addCellOrderNameSums(sums, names, originalOf) {
  */
 export function cellOrderNameDigest(names, originals = null) {
   if (originals !== null && originals.length !== names.length) {
-    throw new RangeError('A cell-order digest names one original position per cell.');
+    throw Object.assign(new RangeError('A cell-order digest names one original position per cell.'), { code: 'cell-order-digest-positions' });
   }
-  const sums = addCellOrderNameSums({ low: 0, high: 0 }, names, originals === null ? row => row : row => originals[row]);
+  const sums = addCellOrderNameSums({ low: 0, high: 0 }, names, originals);
   return cellOrderDigestOf(sums, names.length);
 }
 
@@ -216,7 +249,7 @@ export function cellOrderNameDigest(names, originals = null) {
  */
 export function cellOrderDigestOf({ low, high }, cells) {
   if (!Number.isSafeInteger(cells) || cells < 0 || cells > 0xffffffff) {
-    throw new RangeError(`A cell-order digest counts 0 to 2^32 - 1 cells, not ${cells}.`);
+    throw Object.assign(new RangeError(`A cell-order digest counts 0 to 2^32 - 1 cells, not ${cells}.`), { code: 'cell-order-digest-count' });
   }
   const first = fmix32((high ^ fmix32(cells ^ 0x297a2d39)) >>> 0);
   const second = fmix32((low ^ fmix32(cells ^ 0x2c1b3c6d)) >>> 0);
@@ -236,9 +269,9 @@ export function cellOrderDigestOf({ low, high }, cells) {
 export function cellOrderDigest(values, width, originals = null) {
   const cells = values.length / width;
   if (originals !== null && originals.length !== cells) {
-    throw new RangeError('A cell-order digest names one original position per cell.');
+    throw Object.assign(new RangeError('A cell-order digest names one original position per cell.'), { code: 'cell-order-digest-positions' });
   }
-  const sums = addCellOrderSums({ low: 0, high: 0 }, values, width, originals === null ? row => row : row => originals[row]);
+  const sums = addCellOrderSums({ low: 0, high: 0 }, values, width, originals);
   return cellOrderDigestOf(sums, cells);
 }
 
@@ -294,7 +327,7 @@ export class CellOrderSums {
    */
   add(values, width, first, originals) {
     if (this._blocks === null || first !== this.covered) {
-      throw new RangeError(`Cell-order sums cover rows to ${this.covered}; rows from ${first} cannot be added.`);
+      throw Object.assign(new RangeError(`Cell-order sums cover rows to ${this.covered}; rows from ${first} cannot be added.`), { code: 'cell-order-digest-rows' });
     }
     const cells = values.length / width;
     const end = first + cells;
@@ -304,13 +337,11 @@ export class CellOrderSums {
       grown.set(this._blocks);
       this._blocks = grown;
     }
-    const originalOf = originals === null ? row => row : row => originals[row];
     for (let row = first; row < end;) {
       const block = Math.floor(row / CELL_ORDER_BLOCK_ROWS);
       const stop = Math.min(end, (block + 1) * CELL_ORDER_BLOCK_ROWS);
       const part = values.subarray((row - first) * width, (stop - first) * width);
-      const start = row;
-      const added = addCellOrderSums({ low: 0, high: 0 }, part, width, at => originalOf(start + at));
+      const added = addCellOrderSums({ low: 0, high: 0 }, part, width, originals, row);
       this._blocks[2 * block] = (this._blocks[2 * block] + added.low) >>> 0;
       this._blocks[2 * block + 1] = (this._blocks[2 * block + 1] + added.high) >>> 0;
       this._total.low = (this._total.low + added.low) >>> 0;

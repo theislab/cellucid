@@ -81,16 +81,27 @@ function folderEntry(name, tree, { time, delay = () => 0, batch = 100, calls = {
 
 const bytes = n => new Uint8Array(n).fill(1);
 
-test('the files come back sorted by path, each with its path, whatever order they arrive in', async () => {
-  const tree = { '.zgroup': bytes(1), X: { '.zarray': bytes(1) }, obs: {} };
+test('the files come back sorted by path, each with its path, whatever order they arrive in', async t => {
+  // Names around a directory's: "obs.md" and "obs-1" come before what is in "obs", "obs1" after it.
+  const tree = { '.zgroup': bytes(1), X: { '.zarray': bytes(1) }, obs: {}, 'obs.md': bytes(1), 'obs-1': { 0: bytes(1) }, obs1: bytes(1), empty: {} };
   for (let i = 0; i < 300; i++) tree.X[`${i}.0`] = bytes(2);
   for (let i = 0; i < 40; i++) tree.obs[`c${i}`] = { '.zarray': bytes(1), 0: bytes(3) };
   // Later files answer first.
   const time = virtualTime();
   const root = folderEntry('cells.zarr', tree, { time, delay: path => (path.length * 7) % 5 });
+  // No sort holds the thread for the whole folder: the longest is of the largest directory's names.
+  const sort = Array.prototype.sort;
+  let longest = 0;
+  t.after(() => { Array.prototype.sort = sort; });
+  Array.prototype.sort = function counted(...args) {
+    longest = Math.max(longest, this.length);
+    return sort.apply(this, args);
+  };
   const files = await readFolderEntry(root, { clock: time.now });
+  assert.equal(longest, 301, 'the names of X');
+  Array.prototype.sort = sort;
   const paths = files.map(file => file.webkitRelativePath);
-  assert.equal(paths.length, 2 + 300 + 80);
+  assert.equal(paths.length, 5 + 300 + 80);
   assert.deepEqual(paths, [...paths].sort());
   assert.ok(paths.includes('cells.zarr/.zgroup'));
   assert.ok(paths.includes('cells.zarr/obs/c7/.zarray'));

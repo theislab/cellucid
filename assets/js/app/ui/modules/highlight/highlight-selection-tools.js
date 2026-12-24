@@ -2,7 +2,8 @@
  * @fileoverview Highlight selection tool system initializer.
  *
  * Composes the mode toolbelt UI + individual selection tools (annotation,
- * lasso, proximity, KNN) and connects their events to DataState + viewer.
+ * lasso and box, proximity, KNN) and connects their events to DataState +
+ * viewer.
  *
  * @module ui/modules/highlight/highlight-selection-tools
  */
@@ -26,6 +27,7 @@ import {
   SELECT_MODE_DOM_KEYS,
 } from './exact-contract.js';
 import { requireExactKeys } from '../../../../utils/exact-record.js';
+import { throwCombined } from '../../../../utils/errors.js';
 
 const REQUIRED_SELECTION_STATE_METHODS = Object.freeze([
   'clearPreviewHighlight',
@@ -65,6 +67,7 @@ const REQUIRED_SELECTION_VIEWER_METHODS = Object.freeze([
   'setLassoCallback',
   'setLassoEnabled',
   'setLassoPreviewCallback',
+  'setLassoShape',
   'setLassoStepCallback',
   'setProximityCallback',
   'setProximityEnabled',
@@ -212,6 +215,7 @@ export function initHighlightSelectionTools(options) {
     modeHandlers: {
       restoreAnnotationSelection: annotation.restoreAnnotationSelection,
       restoreLassoSelection: lasso.restoreLassoSelection,
+      restoreBoxSelection: lasso.restoreBoxSelection,
       restoreProximitySelection: proximity.restoreProximitySelection,
       restoreKnnSelection: knn.restoreKnnSelection
     }
@@ -252,14 +256,7 @@ export function initHighlightSelectionTools(options) {
         for (const outcome of outcomes) {
           if (outcome.status === 'rejected') failures.push(outcome.reason);
         }
-        const exactFailures = [...new Set(failures)];
-        if (exactFailures.length === 1) throw exactFailures[0];
-        if (exactFailures.length > 1) {
-          throw new AggregateError(
-            exactFailures,
-            'Highlight selection tools failed to release every owned resource.'
-          );
-        }
+        throwCombined(failures, 'Highlight selection tools failed to release every owned resource.');
       });
       return destructionPromise;
     }

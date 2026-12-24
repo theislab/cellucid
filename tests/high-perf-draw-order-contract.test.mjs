@@ -1,6 +1,7 @@
 /**
- * The renderer draws each geometry from a store kept in its tree's draw
- * order (see "DRAW ORDER" in high-perf-renderer.js):
+ * The renderer draws each geometry from a store kept in its draw order (see
+ * "STORE ORDERS" in high-perf-renderer.js), a flat map's from its first frame
+ * on, a 3D one's once its tree brings it:
  *
  * - full detail is one `drawArrays` over every point, a reduced level one
  *   `drawArrays` prefix;
@@ -9,13 +10,15 @@
  *   engine has it and one `drawArrays` a range where it does not, and never
  *   uploads a per-point index: a steady frame and a camera move upload
  *   nothing;
- * - a store adopts its tree order in the frame that needs it, on the GPU, positions and
- *   every color stream of the views drawing it together;
+ * - a store adopts its order in the frame that needs it, on the GPU, positions
+ *   and every color stream of the views drawing it together: a flat map's
+ *   whole, a 3D one's a bounded number of points a frame;
  * - views drawing one geometry draw it through the same permutation.
  */
 import { DEFAULT_CELL_PRIORITY, OPEN_ORDER_PRIORITY } from '../assets/js/data/cell-priority.js';
-import { DRAW_BAND_POINTS, lodLadder } from '../assets/js/rendering/high-perf/draw-order.js';
+import { DRAW_BAND_POINTS, mapDrawOrder, lodLadder } from '../assets/js/rendering/high-perf/draw-order.js';
 import { lodMembershipAdmits } from '../assets/js/rendering/high-perf/renderer-contracts.js';
+import { figureReadScale } from '../assets/js/app/ui/modules/figure-export/utils/point-size.js';
 import { BENEATH_ALPHA_BYTE, UNREAD_ALPHA_BYTE } from '../assets/js/rendering/alpha-visibility.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -40,16 +43,16 @@ const STORE_ORDER_BUDGET_FOR_TEST = 2 ** 21;
 function silenceCalculationNotifications(t) {
   const notifications = getNotificationCenter();
   const previous = {
-    completeCalculation: notifications.completeCalculation,
-    failCalculation: notifications.failCalculation,
+    complete: notifications.complete,
+    fail: notifications.fail,
     hasNotification: notifications.hasNotification,
-    startCalculation: notifications.startCalculation,
+    loading: notifications.loading,
   };
   Object.assign(notifications, {
-    completeCalculation() {},
-    failCalculation() {},
+    complete() {},
+    fail() {},
     hasNotification: () => true,
-    startCalculation: () => 'draw-order-contract',
+    loading: () => 'draw-order-contract',
   });
   t.after(() => Object.assign(notifications, previous));
 }
@@ -217,21 +220,20 @@ function nullUniforms() {
     'u_halfDir', 'u_invCenterShade', 'u_coverageFloor', 'u_lightDir',
     'u_lightingStrength', 'u_lodIndexTex', 'u_lodIndexTexWidth',
     'u_modelViewMatrix', 'u_mvpMatrix', 'u_pointSize', 'u_projectionMatrix',
-    'u_sizeAttenuation', 'u_useAlphaTex', 'u_orderedSlots', 'u_pointScale',
+    'u_sizeAttenuation', 'u_useAlphaTex', 'u_orderedSlots', 'u_pointScale', 'u_tint',
   ].map(name => [name, null]));
 }
 
-function makeCloud(pointCount, seed = 3) {
+function makeCloud(pointCount, seed = 3, dimension = 2) {
   let state = seed;
   const random = () => {
     state = (Math.imul(state, 1103515245) + 12345) >>> 0;
     return state / 2 ** 32;
   };
-  const positions = new Float32Array(pointCount * 2);
+  const positions = new Float32Array(pointCount * dimension);
   const colors = new Uint8Array(pointCount * 4);
   for (let id = 0; id < pointCount; id++) {
-    positions[id * 2] = random() * 4 - 2;
-    positions[id * 2 + 1] = random() * 4 - 2;
+    for (let axis = 0; axis < dimension; axis++) positions[id * dimension + axis] = random() * 4 - 2;
     colors[id * 4] = id & 0xff;
     colors[id * 4 + 1] = (id >> 8) & 0xff;
     colors[id * 4 + 2] = (id >> 16) & 0xff;
@@ -246,12 +248,13 @@ function createRenderer(gl, {
   frustum = false,
   maxPointsPerNode = 32,
   segmentPoints = null,
+  dimension = 2,
 } = {}) {
-  const { positions, colors } = makeCloud(pointCount);
+  const { positions, colors } = makeCloud(pointCount, 3, dimension);
   let positionBuffer;
   let colorBuffer;
   if (segmentPoints === null) {
-    positionBuffer = pointStoreOver(gl, gl.createBuffer(), pointCount, 8);
+    positionBuffer = pointStoreOver(gl, gl.createBuffer(), pointCount, dimension * 4);
     colorBuffer = pointStoreOver(gl, gl.createBuffer(), pointCount, 4);
     gl._state.stores.set(bufferOf(positionBuffer), new Uint8Array(positions.buffer.slice(0)));
     gl._state.stores.set(bufferOf(colorBuffer), new Uint8Array(colors.buffer.slice(0)));
@@ -259,7 +262,7 @@ function createRenderer(gl, {
     // Stores of several segments, as a publication allocates them.
     const allocate = (refusal, run) => run();
     positionBuffer = new PointStore(gl, segmentPoints);
-    positionBuffer.allocate(pointCount, 8, gl.STATIC_DRAW, allocate, 'test positions');
+    positionBuffer.allocate(pointCount, dimension * 4, gl.STATIC_DRAW, allocate, 'test positions');
     positionBuffer.write(positions);
     colorBuffer = new PointStore(gl, segmentPoints);
     colorBuffer.allocate(pointCount, 4, gl.DYNAMIC_DRAW, allocate, 'test colors');
@@ -282,9 +285,9 @@ function createRenderer(gl, {
     programs: { full: {}, fullNoDepth: {} },
     uniformLocations: new Map([['full', nullUniforms()], ['fullNoDepth', nullUniforms()]]),
     buffers: { positions: positionBuffer, colors: colorBuffer },
-    vao: vertexArrayOver(gl, positionBuffer, colorBuffer, 2),
+    vao: vertexArrayOver(gl, positionBuffer, colorBuffer, dimension),
     pointCount,
-    currentDimensionLevel: 2,
+    currentDimensionLevel: dimension,
     fogNear: 0,
     fogFar: 10,
     stats: {
@@ -327,15 +330,16 @@ function matrix(scale = 1, x = 0, y = 0) {
   ]);
 }
 
-function params(viewId, { mvp = matrix(0.5), forceLOD = -1 } = {}) {
+function params(viewId, { mvp = matrix(0.5), forceLOD = -1, dimension = 2 } = {}) {
   const identity = matrix();
   return {
     autoFog: false,
     cameraDistance: 4,
     // The sprite cap (rendering/point-sprite.js).
     pointSizeMax: 160,
+    pixelRatio: 1,
     cameraPosition: Float32Array.from([0, 0, 4]),
-    dimensionLevel: 2,
+    dimensionLevel: dimension,
     fogColor: Float32Array.from([0, 0, 0]),
     fogDensity: 0,
     forceLOD,
@@ -377,39 +381,38 @@ function drawnIds(renderer, draws) {
   return ids;
 }
 
-function insideClip(positions, mvp) {
+function insideClip(positions, mvp, dimension = 2) {
   const inside = [];
-  for (let id = 0; id < positions.length / 2; id++) {
-    const x = mvp[0] * positions[id * 2] + mvp[12];
-    const y = mvp[5] * positions[id * 2 + 1] + mvp[13];
-    if (Math.abs(x) <= 1 && Math.abs(y) <= 1) inside.push(id);
+  for (let id = 0; id < positions.length / dimension; id++) {
+    const clip = Array.from({ length: dimension }, (_, axis) => mvp[axis * 5] * positions[id * dimension + axis] + mvp[12 + axis]);
+    if (clip.every(value => Math.abs(value) <= 1)) inside.push(id);
   }
   return inside;
 }
 
 test('a culled frame draws node ranges covering every visible point, and a steady frame or a camera move uploads nothing', t => {
   silenceCalculationNotifications(t);
-  for (const multiDraw of [false, true]) {
+  for (const [multiDraw, dimension] of [[false, 2], [true, 2], [false, 3], [true, 3]]) {
     const gl = createGl({ multiDraw });
-    const { renderer, positions } = createRenderer(gl, { frustum: true, pointCount: 6_000 });
+    const { renderer, positions } = createRenderer(gl, { frustum: true, pointCount: 6_000, dimension });
 
-    // First frame: the tree is built and the store adopts its order.
+    // First frame: the tree is built and the store adopts the order.
     const zoomed = matrix(1.6, 0.4, -0.2);
-    renderer.render(params('live', { mvp: zoomed }));
+    renderer.render(params('live', { mvp: zoomed, dimension }));
     assert.ok(renderer._liveOrder !== null, 'the store holds the tree\'s order');
-    assert.equal(renderer._liveOrder.drawOrder, renderer.spatialIndices.get(2).drawOrder);
+    assert.equal(renderer._liveOrder.drawOrder, renderer.spatialIndices.get(dimension).drawOrder);
 
     // Steady frame: the same camera re-draws the accepted ranges, uploading nothing.
     let mark = gl._state.calls.length;
     let drawMark = gl._state.draws.length;
-    renderer.render(params('live', { mvp: zoomed }));
+    renderer.render(params('live', { mvp: zoomed, dimension }));
     assert.deepEqual(uploadsSince(gl, mark), [], 'a steady culled frame uploads nothing');
     const steadyDraws = gl._state.draws.slice(drawMark);
     const covered = drawnIds(renderer, steadyDraws);
-    for (const id of insideClip(positions, zoomed)) {
+    for (const id of insideClip(positions, zoomed, dimension)) {
       assert.ok(covered.has(id), `visible point ${id} must be drawn`);
     }
-    assert.ok(covered.size < positions.length / 2, 'culling drops points outside the frustum');
+    assert.ok(covered.size < positions.length / dimension, 'culling drops points outside the frustum');
     if (multiDraw) {
       assert.equal(steadyDraws.length, 1, 'one multi-draw call');
       assert.equal(steadyDraws[0].kind, 'multi');
@@ -423,10 +426,10 @@ test('a culled frame draws node ranges covering every visible point, and a stead
     const moved = matrix(1.6, -0.5, 0.3);
     mark = gl._state.calls.length;
     drawMark = gl._state.draws.length;
-    renderer.render(params('live', { mvp: moved }));
+    renderer.render(params('live', { mvp: moved, dimension }));
     assert.deepEqual(uploadsSince(gl, mark), [], 'a camera move re-culls without uploading');
     const movedCovered = drawnIds(renderer, gl._state.draws.slice(drawMark));
-    for (const id of insideClip(positions, moved)) {
+    for (const id of insideClip(positions, moved, dimension)) {
       assert.ok(movedCovered.has(id), `visible point ${id} must be drawn after the move`);
     }
   }
@@ -500,7 +503,7 @@ test('full detail draws every stored point, a reduced level its prefix', t => {
   assert.strictEqual(draws[0].unit1, renderer._liveOrder.texture);
 });
 
-test('the store adopts its tree order in the frame that needs it: positions and colors together, gathered on the GPU', t => {
+test('the store adopts its order in the frame that needs it: positions and colors together, gathered on the GPU', t => {
   silenceCalculationNotifications(t);
   const gl = createGl();
   const pointCount = 140_000;
@@ -512,7 +515,6 @@ test('the store adopts its tree order in the frame that needs it: positions and 
   renderer.render(params('live'));
   assert.ok(renderer._liveOrder !== null, 'adopted in the first frame');
   assert.strictEqual(renderer._liveColorOrder, renderer._liveOrder);
-  assert.equal(renderer._perViewState.get('live').lodConverging, false, 'no frames kept alive for the adoption');
   // One GPU pass for the positions (2 words a point), one for the colors.
   assert.equal(renderer._permuter.wordWrites[2], 1);
   assert.equal(renderer._permuter.wordWrites[1], 1);
@@ -607,6 +609,49 @@ test('a view of the live geometry draws through the live permutation, its colors
   assert.deepEqual(uploadsSince(gl, mark), [], 'colors already in order are not regathered');
 });
 
+test('a kept view takes the colors it shares with another view from the store that holds them, not from the page', t => {
+  silenceCalculationNotifications(t);
+  const gl = createGl();
+  const pointCount = 3_000;
+  const { renderer, positions, colors } = createRenderer(gl, { lod: true, pointCount, segmentPoints: 1_000 });
+  renderer.render(params('live'));
+  assert.ok(renderer._liveOrder !== null);
+  const permuter = renderer._permuter;
+  const storeOf = id => (id === 'live' ? renderer.buffers.colors : renderer.snapshotBuffers.get(id).colorOwner.buffer);
+  const held = id => storeOf(id).segments.map(({ buffer }) => gl._state.stores.get(buffer));
+  const keep = (id, given) => {
+    const mark = gl._state.calls.length;
+    const gathers = permuter.wordWrites[1];
+    renderer.createSnapshotBuffer(id, given, null, positions, 2, 'live');
+    const colorStore = new Set(storeOf(id).segments.map(({ buffer }) => buffer));
+    return {
+      gathers: permuter.wordWrites[1] - gathers,
+      copies: gl._state.calls.slice(mark).filter(call => call.kind === 'copy' && colorStore.has(call.to)).map(call => call.from),
+    };
+  };
+  const buffersOf = id => storeOf(id).segments.map(({ buffer }) => buffer);
+
+  assert.deepEqual(keep('first', colors), { gathers: 0, copies: buffersOf('live') });
+  assert.deepEqual(held('first'), held('live'));
+
+  // The live view is recolored since, not yet drawn, then drawn: the first
+  // kept view still holds the colors, the live store does not.
+  const recolored = new Uint8Array(pointCount * 4).fill(7);
+  renderer.updateColors(recolored);
+  assert.deepEqual(keep('second', colors), { gathers: 0, copies: buffersOf('first') });
+  const early = keep('early', recolored);
+  assert.deepEqual(early.copies, [], 'the live store does not hold the new colors yet');
+  assert.ok(early.gathers > 0);
+  assert.ok(held('early').every(bytes => bytes.every(byte => byte === 7)));
+  renderer.render(params('live'));
+  assert.deepEqual(keep('third', recolored).copies, buffersOf('live'));
+  assert.deepEqual(held('third'), held('early'));
+
+  // Equal colors in an array of their own are sent.
+  assert.deepEqual(keep('fourth', Uint8Array.from(colors)).copies, []);
+  assert.deepEqual(held('fourth'), held('first'));
+});
+
 test('evicting a retained geometry deletes its permutation texture with its store', () => {
   const gl = createGl();
   const { renderer } = createRenderer(gl);
@@ -682,6 +727,7 @@ test('a recolor of an ordered store sends 4 bytes a point once and gathers nothi
   const mark = gl._state.calls.length;
 
   const recolored = new Uint8Array(pointCount * 4).fill(7);
+  for (let cell = 0; cell < pointCount; cell++) recolored[cell * 4 + 3] = 255;
   renderer.updateColors(recolored);
   renderer.render(params('live'));
 
@@ -693,6 +739,8 @@ test('a recolor of an ordered store sends 4 bytes a point once and gathers nothi
     [['bufferSubData', bufferOf(renderer.buffers.colors), pointCount * 4]],
     'the stand-in for the GPU pass is the only write, 4 bytes a point',
   );
+  // Nothing is read back while the person waits: the gather is checked later.
+  assert.equal(typeof permuter.lastOnError, 'function');
   // The color path reads no draw-order index on the CPU: the renderer's
   // color writers hand the permutation to the GPU.
   for (const name of ['_writeOrderedColors', '_publishLiveColors', '_adoptDrawOrder', '_swapColorStore']) {
@@ -709,13 +757,12 @@ test('a recolor of an ordered store sends 4 bytes a point once and gathers nothi
 /** Replace the worker with a queue the test drains when it chooses. */
 function deferTreeBuilds(renderer) {
   const jobs = [];
-  renderer._buildSpatialTreeJob = (positions, dimensionLevel, buildLOD, priority, onDone, onError) => {
-    jobs.push({ positions, dimensionLevel, buildLOD, priority, onDone, onError });
+  renderer._buildSpatialTreeJob = (positions, dimensionLevel, priority, onDone, onError) => {
+    jobs.push({ positions, dimensionLevel, priority, onDone, onError });
   };
   const land = job => job.onDone(buildSpatialTreeJob({
     positions: job.positions,
     dimensionLevel: job.dimensionLevel,
-    buildLOD: job.buildLOD,
     priority: job.priority,
     maxPointsPerNode: renderer.options.LOD_MAX_POINTS_PER_NODE,
     maxDepth: renderer.options.LOD_MAX_DEPTH,
@@ -723,32 +770,68 @@ function deferTreeBuilds(renderer) {
   return { jobs, land };
 }
 
-test('a frame that needs a tree draws full detail and asks a worker for it once; the tree lands, then is adopted', t => {
+test('a 3D frame that needs a tree draws full detail and asks a worker for it once; the tree lands, then its order is adopted', t => {
   silenceCalculationNotifications(t);
   const gl = createGl();
   const pointCount = 5_000;
-  const { renderer } = createRenderer(gl, { lod: true, pointCount });
+  const { renderer } = createRenderer(gl, { lod: true, pointCount, dimension: 3 });
   const { jobs, land } = deferTreeBuilds(renderer);
   let ready = 0;
   renderer.onAsyncTreeReady = () => { ready += 1; };
 
   for (let frame = 0; frame < 3; frame++) {
     const mark = gl._state.draws.length;
-    renderer.render(params('live'));
+    renderer.render(params('live', { dimension: 3 }));
     const draws = gl._state.draws.slice(mark);
     assert.deepEqual(draws.map(draw => [draw.first, draw.count]), [[0, pointCount]], 'full detail while building');
-    assert.equal(renderer._perViewState.get('live').lodConverging, false, 'waiting for a worker keeps no frames alive');
   }
   assert.equal(jobs.length, 1, 'one build, not one per frame');
-  assert.equal(jobs[0].buildLOD, true);
   assert.equal(renderer.spatialIndices.size, 0, 'nothing built on the main thread');
 
   land(jobs[0]);
   assert.equal(ready, 1, 'the embedder is asked for a frame');
-  const tree = renderer.spatialIndices.get(2);
+  const tree = renderer.spatialIndices.get(3);
   assert.ok(tree.lodLevels.length > 1);
-  renderer.render(params('live'));
-  assert.equal(renderer._liveOrder.drawOrder, tree.drawOrder, 'the store adopts the tree it was handed');
+  renderer.render(params('live', { dimension: 3 }));
+  assert.equal(renderer._liveOrder.drawOrder, tree.drawOrder, 'the store adopts the order the tree brings');
+});
+
+test('a flat map draws in one order from its first frame on: with level of detail or without, before its tree lands, after it, and off and on again', t => {
+  silenceCalculationNotifications(t);
+  const pointCount = 20_000;
+  const expected = mapDrawOrder(makeCloud(pointCount).positions, 2, DEFAULT_CELL_PRIORITY).indices;
+  const ladder = lodLadder(pointCount);
+  for (const toggles of [{}, { lod: true }, { frustum: true }, { lod: true, frustum: true }]) {
+    const gl = createGl();
+    const { renderer } = createRenderer(gl, { ...toggles, pointCount });
+    renderer._boundingSphere = renderer._computeBoundingSphere(renderer._positions, 2);
+    renderer.onAsyncTreeReady = () => {};
+    const { jobs, land } = deferTreeBuilds(renderer);
+    const draw = (drawnCells, label) => {
+      const mark = gl._state.draws.length;
+      renderer.render(params('live', { forceLOD: renderer.useAdaptiveLOD ? 3 : -1 }));
+      assert.deepEqual(renderer._liveOrder.drawOrder.indices, expected, label);
+      const slots = gl._state.draws.slice(mark).reduce((sum, { count, counts }) => sum + (count ?? counts.reduce((a, b) => a + b)), 0);
+      assert.equal(slots, drawnCells, label);
+    };
+    const levelOr = lod => (lod ? ladder[3] : pointCount);
+    draw(levelOr(toggles.lod), 'the first frame, no tree there: a level is drawn at once');
+    const { drawOrder } = renderer._liveOrder;
+    const asked = jobs.length;
+    assert.equal(asked, toggles.lod || toggles.frustum ? 1 : 0);
+    if (asked > 0) land(jobs[0]);
+    draw(levelOr(toggles.lod), 'the tree landed');
+    for (const lod of [true, false, true]) {
+      renderer.setAdaptiveLOD(lod);
+      draw(levelOr(lod), `level of detail ${lod ? 'on' : 'off'}`);
+      if (jobs.length > asked) land(jobs[asked]);
+      draw(levelOr(lod), `level of detail ${lod ? 'on' : 'off'}, its tree there`);
+    }
+    assert.ok(jobs.length <= 1, 'one tree built, whatever is turned on');
+    assert.strictEqual(renderer._liveOrder.drawOrder, drawOrder);
+    assert.strictEqual(renderer.spatialIndices.get(2).drawOrder, drawOrder, 'the tree reads the order the map is drawn in');
+    assert.equal(renderer._permuter.wordWrites[2], 1, 'the store was put in order once');
+  }
 });
 
 test('a tree whose positions were replaced before it landed is dropped, never installed', t => {
@@ -770,29 +853,52 @@ test('a tree whose positions were replaced before it landed is dropped, never in
   assert.strictEqual(jobs[1].positions, renderer._positions);
 });
 
-test('without culling or LOD, a lookup tree reorders the store: the view is settled only once its order is adopted', t => {
+test('without culling or LOD a store is drawn in its cells\' order from its first frame; a lookup tree brings a 3D one its own, and the view is settled only once that is adopted', t => {
   silenceCalculationNotifications(t);
-  const gl = createGl();
-  const { renderer } = createRenderer(gl, { pointCount: 3_000 });
-  const { jobs, land } = deferTreeBuilds(renderer);
-  renderer.onAsyncTreeReady = () => {};
-  renderer._assertOperational = () => {};
-  renderer._presentedViewIds = ['live'];
-  renderer.render(params('live'));
-  assert.equal(renderer._liveOrder, null);
-  assert.equal(renderer.isPresentedGeometrySettled(), true, 'no tree: final in source order');
+  // Of a 3D store, cells open by rank are in their order as they are stored.
+  for (const [dimension, priority] of [[2, DEFAULT_CELL_PRIORITY], [3, DEFAULT_CELL_PRIORITY], [3, OPEN_ORDER_PRIORITY]]) {
+    const gl = createGl();
+    const { renderer } = createRenderer(gl, { pointCount: 3_000, dimension });
+    renderer._cellPriority = priority;
+    const { jobs, land } = deferTreeBuilds(renderer);
+    renderer.onAsyncTreeReady = () => {};
+    renderer._assertOperational = () => {};
+    renderer._presentedViewIds = ['live'];
+    const flat = dimension === 2;
+    const asStored = priority.seed === null;
+    assert.equal(renderer.isPresentedGeometrySettled(), asStored, 'final once it is drawn in its order');
+    renderer.render(params('live', { dimension }));
+    const first = renderer._liveOrder;
+    const own = mapDrawOrder(renderer._positions, dimension, priority);
+    assert.deepEqual(first?.drawOrder.indices ?? null, asStored ? null : own.indices);
+    assert.deepEqual(renderer.getViewDrawOrder('live'), asStored ? null : own.indices);
+    assert.equal(renderer.isPresentedGeometrySettled(), true);
 
-  // A cell lookup's tree (prepareCellPicking), built in a worker.
-  void renderer.buildSpatialIndexInBackground('live');
-  assert.equal(jobs.length, 1);
-  assert.equal(renderer.isPresentedGeometrySettled(), false, 'a tree being built reorders the store when it lands');
-  land(jobs[0]);
-  const tree = renderer.spatialIndices.get(2);
-  assert.ok(tree);
-  assert.equal(renderer.isPresentedGeometrySettled(), false, 'landed, not adopted: the next frame draws another order');
-  renderer.render(params('live'));
-  assert.equal(renderer._liveOrder.drawOrder, tree.drawOrder, 'the store adopts the lookup tree');
-  assert.equal(renderer.isPresentedGeometrySettled(), true);
+    // A cell lookup's tree (prepareCellPicking), built in a worker.
+    void renderer.buildSpatialIndexInBackground('live');
+    assert.equal(jobs.length, 1);
+    assert.equal(renderer.isPresentedGeometrySettled(), flat, 'a 3D tree being built reorders the store when it lands');
+    land(jobs[0]);
+    const tree = renderer.spatialIndices.get(dimension);
+    assert.ok(tree);
+    assert.equal(renderer.isPresentedGeometrySettled(), flat, 'landed, not adopted: the next 3D frame draws another order');
+    renderer.render(params('live', { dimension }));
+    assert.equal(renderer._liveOrder.drawOrder, tree.drawOrder, 'the store holds the order of the lookup tree');
+    assert.equal(renderer.getViewDrawOrder('live'), tree.drawOrder.indices);
+    if (flat) assert.strictEqual(renderer._liveOrder, first);
+    assert.equal(renderer.isPresentedGeometrySettled(), true);
+
+    // More cells opened in place, and fewer: no tree is asked for them, and they are drawn in their own order too.
+    const cloud = makeCloud(6_000, 3, dimension);
+    for (const pointCount of [6_000, 2_000]) {
+      const positions = cloud.positions.slice(0, pointCount * dimension);
+      renderer.resizeLiveCells(positions, cloud.colors.slice(0, pointCount * 4), { dimensionLevel: dimension });
+      renderer.render(params('live', { dimension }));
+      assert.equal(renderer.isPresentedGeometrySettled(), true, `${dimension}D, ${pointCount} cells: settled`);
+      if (!asStored) assert.deepEqual(renderer.getViewDrawOrder('live'), mapDrawOrder(positions, dimension, priority).indices);
+    }
+    assert.equal(jobs.length, 1, 'no tree was built for them');
+  }
 });
 
 test('color stores kept for an order are deleted when the order is retired', () => {
@@ -922,7 +1028,7 @@ test('a draw order the store cannot adopt is said once, the view draws full deta
   assert.equal(gathers, 1, 'not retried every frame');
   assert.equal(errors.length, 1, 'said once');
   // Said for the person, the GPU's own words under Details.
-  assert.equal(errors[0], 'Drawing the live view may be slower: the graphics card could not sort its 5,000 cells, so every cell is drawn at full detail.');
+  assert.equal(errors[0], 'Drawing the live view may be slower: the graphics card could not sort its 5,000 cells, so every cell is drawn at full detail. Of cells at one place, the one stored last in the file is seen.');
   assert.match(details[0], /GPU permute could not allocate/);
   renderer._presentedViewIds = ['live'];
   assert.equal(renderer.isPresentedGeometrySettled(), true, 'the view draws its final picture');
@@ -946,14 +1052,14 @@ test('a draw order the store cannot adopt is said once, the view draws full deta
 // ---------------------------------------------------------------------------
 // Levels in rank order (rendering/high-perf/lod-levels.js `RankLevels`,
 // rendering/high-perf/store-order.js): a store of cells opened in priority
-// order draws its levels at once as prefixes, takes its tree's order band by
-// band, and grows or shrinks in place.
+// order draws its levels at once as prefixes, in 3D takes its tree's order
+// band by band, and grows or shrinks in place.
 // ---------------------------------------------------------------------------
 
 /** A renderer over `pointCount` cells opened in priority order (`OPEN_ORDER_PRIORITY`). */
-function createRankRenderer(gl, pointCount, cloud = null) {
+function createRankRenderer(gl, pointCount, cloud = null, dimension = 2) {
   const { renderer, positions, colors } = createRenderer(gl, {
-    lod: true, pointCount, maxPointsPerNode: 64, segmentPoints: 4096,
+    lod: true, pointCount, maxPointsPerNode: 64, segmentPoints: 4096, dimension,
   });
   if (cloud !== null) {
     renderer.buffers.positions.write(cloud.positions);
@@ -963,7 +1069,7 @@ function createRankRenderer(gl, pointCount, cloud = null) {
   }
   Object.assign(renderer, {
     _cellPriority: OPEN_ORDER_PRIORITY,
-    _boundingSphere: renderer._computeBoundingSphere(renderer._positions, 2),
+    _boundingSphere: renderer._computeBoundingSphere(renderer._positions, dimension),
     _liveColorCache: new Map(),
     _assertOperational() {},
   });
@@ -974,13 +1080,14 @@ function createRankRenderer(gl, pointCount, cloud = null) {
 function assertStoreHolds(renderer, label) {
   const order = renderer._liveOrder;
   const n = renderer.pointCount;
-  const positions = new Float32Array(n * 2);
+  const dimension = renderer.currentDimensionLevel;
+  const positions = new Float32Array(n * dimension);
   renderer.buffers.positions.read(positions);
   const colors = new Uint8Array(n * 4);
   renderer.buffers.colors.read(colors);
   for (let slot = 0; slot < n; slot++) {
     const id = order === null ? slot : order.sourceOf(slot);
-    if (positions[slot * 2] !== renderer._positions[id * 2] || positions[slot * 2 + 1] !== renderer._positions[id * 2 + 1]
+    if (positions.subarray(slot * dimension, (slot + 1) * dimension).some((value, axis) => value !== renderer._positions[id * dimension + axis])
       || colors[slot * 4] !== renderer._colors[id * 4] || colors[slot * 4 + 1] !== renderer._colors[id * 4 + 1]) {
       assert.fail(`${label}: slot ${slot} does not hold cell ${id}`);
     }
@@ -1004,14 +1111,14 @@ test('cells in rank order draw every level at once, as a prefix of the store, wi
   silenceCalculationNotifications(t);
   const gl = createGl();
   const pointCount = 30_000;
-  const { renderer } = createRankRenderer(gl, pointCount);
+  const { renderer } = createRankRenderer(gl, pointCount, null, 3);
   // No tree yet (the worker is still building it).
   renderer._requestSpatialIndex = () => {};
   const ladder = lodLadder(pointCount);
   for (const level of [0, 5, ladder.length - 2]) {
     const mark = gl._state.draws.length;
     const uploads = gl._state.calls.length;
-    renderer.render(params('live', { forceLOD: level }));
+    renderer.render(params('live', { forceLOD: level, dimension: 3 }));
     const slots = drawnSlots(renderer, gl._state.draws.slice(mark));
     assert.equal(slots.length, ladder[level]);
     assert.deepEqual([slots[0], slots.at(-1)], [0, ladder[level] - 1]);
@@ -1019,25 +1126,25 @@ test('cells in rank order draw every level at once, as a prefix of the store, wi
     assert.equal(renderer._liveOrder, null, 'no permutation');
     assert.deepEqual(uploadsSince(gl, uploads), [], 'nothing gathered or uploaded');
   }
-  assert.equal(renderer.getLODLevelCount(2), ladder.length);
+  assert.equal(renderer.getLODLevelCount(3), ladder.length);
   // The level's cells, as consumers read them: the first ranks, named by
   // their count, with nothing built per cell.
-  const membership = renderer.getCurrentLodMembership('live', 2);
+  const membership = renderer.getCurrentLodMembership('live', 3);
   assert.equal(membership.count, ladder[ladder.length - 2]);
   assert.equal(membership.admissionLevels, null);
   assert.equal(membership.indices, null);
   assert.equal(lodMembershipAdmits(membership, membership.count - 1), true);
   assert.equal(lodMembershipAdmits(membership, membership.count), false);
-  assert.strictEqual(renderer.getCurrentLodMembership('live', 2), membership, 'one record a level');
+  assert.strictEqual(renderer.getCurrentLodMembership('live', 3), membership, 'one record a level');
 });
 
-test('a store takes its tree order band by band; every level draws its own cells at every step', t => {
+test('a 3D store takes its tree\'s order band by band; every level draws its own cells at every step', t => {
   silenceCalculationNotifications(t);
   const gl = createGl();
   const pointCount = 30_000;
-  const { renderer } = createRankRenderer(gl, pointCount);
+  const { renderer } = createRankRenderer(gl, pointCount, null, 3);
   renderer._ensureLiveColorsInOrder();
-  const tree = renderer._getOrBuildSpatialIndexForDimension(2, false, true);
+  const tree = renderer._getOrBuildSpatialIndexForDimension(3, false);
   assert.equal(tree.drawOrder.ranked, true);
   let steps = 0;
   while (renderer._liveOrder?.drawOrder !== tree.drawOrder) {
@@ -1051,7 +1158,7 @@ test('a store takes its tree order band by band; every level draws its own cells
   // Then the tree draws, culled, as a store adopted at once would.
   const mark = gl._state.draws.length;
   renderer.useFrustumCulling = true;
-  renderer.render(params('live', { forceLOD: 3, mvp: matrix(1.5) }));
+  renderer.render(params('live', { forceLOD: 3, mvp: matrix(1.5), dimension: 3 }));
   assert.ok(renderer.getStats('live').frustumCulled);
   assert.ok(gl._state.draws.length > mark);
   // A forced level culled draws at most that level's cells.
@@ -1059,48 +1166,71 @@ test('a store takes its tree order band by band; every level draws its own cells
   assert.ok(renderer.getStats('live').visiblePoints <= lodLadder(pointCount)[3], String(renderer.getStats('live').visiblePoints));
 });
 
-test('a frame moves a bounded number of points; the frames between draw levels by rank', t => {
+test('a frame moves a bounded number of points of a 3D store; the frames between draw levels by rank', t => {
   silenceCalculationNotifications(t);
   const gl = createGl();
-  const { renderer } = createRankRenderer(gl, 30_000);
+  const { renderer } = createRankRenderer(gl, 30_000, null, 3);
   let asked = 0;
   renderer.onAsyncTreeReady = () => { asked += 1; };
   renderer._frameAdoptionPoints = 0;
   // A frame whose budget is one band: the store moves one band and asks for
   // the next frame.
   renderer._frameAdoptionPoints = STORE_ORDER_BUDGET_FOR_TEST - 1;
-  renderer.render(params('live', { forceLOD: 2 }));
+  renderer.render(params('live', { forceLOD: 2, dimension: 3 }));
   const order = renderer._liveOrder;
   assert.ok(order !== null && order.complete === false && order.adopted > 0, 'one step taken');
   assert.ok(asked > 0, 'another frame is asked for');
   assert.equal(renderer.getStats('live').lodLevel, 2, 'the level still draws, by rank');
   renderer.beginFrame();
-  renderer.render(params('live', { forceLOD: 2 }));
+  renderer.render(params('live', { forceLOD: 2, dimension: 3 }));
   assert.equal(renderer._liveOrder.complete, true);
 });
 
+/**
+ * What holds the deferred check of each band the renderer writes from now on
+ * (`writeWordsRange`'s `readAfter`, `deferWebGLErrorCheck`): the check is
+ * read only once it answers true.
+ */
+function holdsOfBandChecks(renderer) {
+  const holds = [];
+  const write = renderer._permuter.writeWordsRange;
+  renderer._permuter.writeWordsRange = (...args) => {
+    if (typeof args[6]?.readAfter === 'function') holds.push(args[6].readAfter);
+    return write(...args);
+  };
+  return holds;
+}
+
 /** Run frames until the live store holds its tree's order whole. */
 function adoptAll(renderer) {
+  const dimension = renderer.currentDimensionLevel;
   for (let frame = 0; frame < 100; frame++) {
     renderer.beginFrame();
-    renderer.render(params('live', { forceLOD: 1 }));
-    const tree = renderer.spatialIndices.get(2);
+    renderer.render(params('live', { forceLOD: 1, dimension }));
+    const tree = renderer.spatialIndices.get(dimension);
     if (tree && renderer._liveOrder?.drawOrder === tree.drawOrder) return tree;
   }
   throw new Error('the store never took its tree order');
 }
 
-for (const [from, to] of [[20_000, 30_000], [30_000, 12_345], [30_000, 20_000], [12_345, 30_000]]) {
-  test(`cells resized in place ${from} -> ${to}: kept slots are not uploaded, and after the tree is adopted the store is a direct open's, byte for byte`, t => {
+for (const dimension of [2, 3]) for (const [from, to] of [[20_000, 30_000], [30_000, 12_345], [30_000, 20_000], [12_345, 30_000]]) {
+  test(`${dimension}D cells resized in place ${from} -> ${to}: kept slots are not uploaded, the checks of the bands written before are let be read, and after the next order is adopted the store is a direct open's, byte for byte`, t => {
     silenceCalculationNotifications(t);
-    const cloud = makeCloud(Math.max(from, to), 11);
-    const prefix = n => ({ positions: cloud.positions.slice(0, n * 2), colors: cloud.colors.slice(0, n * 4) });
+    const cloud = makeCloud(Math.max(from, to), 11, dimension);
+    const prefix = n => ({ positions: cloud.positions.slice(0, n * dimension), colors: cloud.colors.slice(0, n * 4) });
     const gl = createGl();
-    const { renderer } = createRankRenderer(gl, from, prefix(from));
+    const { renderer } = createRankRenderer(gl, from, prefix(from), dimension);
+    const bandChecks = holdsOfBandChecks(renderer);
     adoptAll(renderer);
     const next = prefix(to);
     const mark = gl._state.calls.length;
-    const result = renderer.resizeLiveCells(next.positions, next.colors, { dimensionLevel: 2 });
+    const result = renderer.resizeLiveCells(next.positions, next.colors, { dimensionLevel: dimension });
+    // The order's bands were written in the frames before; their checks are
+    // read once the GPU has run them, which can come after the Apply. The
+    // store's order now describes the resized cells and will not be completed
+    // by its tree's order (a new tree replaces it), so nothing holds them.
+    assert.ok(bandChecks.length > 0, 'the bands were checked later');
+    assert.deepEqual(bandChecks.map(readAfter => readAfter()), bandChecks.map(() => true), 'the bands\' checks are let be read');
     const written = gl._state.calls.slice(mark).filter(call => call.kind === 'bufferSubData')
       .reduce((sum, call) => sum + call.bytes, 0);
     const alphaWritten = gl._state.calls.slice(mark).filter(call => call.kind === 'texSubImage2D')
@@ -1109,7 +1239,7 @@ for (const [from, to] of [[20_000, 30_000], [30_000, 12_345], [30_000, 20_000], 
     assert.equal(alphaWritten, result.alphaBytes, 'the alpha texture, a byte a cell, is made anew');
     if (to > from) {
       assert.deepEqual([result.appended, result.rewritten], [to - from, 0]);
-      assert.equal(result.storeBytes, (to - from) * 12, 'only the added cells go up');
+      assert.equal(result.storeBytes, (to - from) * (dimension * 4 + 4), 'only the added cells go up');
     } else {
       assert.equal(result.removed, from - to);
       assert.ok(result.rewritten <= DRAW_BAND_POINTS && result.rewritten < to, 'at most the band of the cut is rewritten');
@@ -1133,7 +1263,7 @@ for (const [from, to] of [[20_000, 30_000], [30_000, 12_345], [30_000, 20_000], 
     assertStoreHolds(renderer, 'adopted');
 
     const directGl = createGl();
-    const direct = createRankRenderer(directGl, to, prefix(to)).renderer;
+    const direct = createRankRenderer(directGl, to, prefix(to), dimension).renderer;
     adoptAll(direct);
     assert.deepEqual(renderer._liveOrder.target.indices, direct._liveOrder.target.indices);
     const read = (store, n, bytes) => {
@@ -1141,12 +1271,12 @@ for (const [from, to] of [[20_000, 30_000], [30_000, 12_345], [30_000, 20_000], 
       store.read(out);
       return out;
     };
-    assert.deepEqual(read(renderer.buffers.positions, to, 8), read(direct.buffers.positions, to, 8));
+    assert.deepEqual(read(renderer.buffers.positions, to, dimension * 4), read(direct.buffers.positions, to, dimension * 4));
     assert.deepEqual(read(renderer.buffers.colors, to, 4), read(direct.buffers.colors, to, 4));
   });
 }
 
-test('cells resized while their tree builds in the worker cancel that build; mid-adoption, the store stays drawable and the next tree completes it', async t => {
+test('3D cells resized while their tree builds in the worker cancel that build; mid-adoption, the store stays drawable and the next tree completes it', async t => {
   silenceCalculationNotifications(t);
   class FakeWorker extends EventTarget {
     static made = [];
@@ -1161,13 +1291,13 @@ test('cells resized while their tree builds in the worker cancel that build; mid
   const previousWorker = globalThis.Worker;
   globalThis.Worker = FakeWorker;
   t.after(() => { globalThis.Worker = previousWorker; });
-  const cloud = makeCloud(30_000, 5);
-  const prefix = n => ({ positions: cloud.positions.slice(0, n * 2), colors: cloud.colors.slice(0, n * 4) });
+  const cloud = makeCloud(30_000, 5, 3);
+  const prefix = n => ({ positions: cloud.positions.slice(0, n * 3), colors: cloud.colors.slice(0, n * 4) });
   const gl = createGl();
-  const { renderer } = createRankRenderer(gl, 20_000, prefix(20_000));
+  const { renderer } = createRankRenderer(gl, 20_000, prefix(20_000), 3);
   renderer._permuter = createCpuPermuter(gl);
   renderer.beginFrame();
-  renderer.render(params('live', { forceLOD: 2 }));
+  renderer.render(params('live', { forceLOD: 2, dimension: 3 }));
   await new Promise(resolve => setTimeout(resolve, 0));
   const worker = FakeWorker.made.at(-1);
   assert.ok(worker && !worker.terminated, 'the tree builds in the worker; the frame drew levels by rank');
@@ -1175,10 +1305,10 @@ test('cells resized while their tree builds in the worker cancel that build; mid
 
   // An Apply lands before the tree: the build for the old positions stops.
   const grown = prefix(30_000);
-  renderer.resizeLiveCells(grown.positions, grown.colors, { dimensionLevel: 2 });
+  renderer.resizeLiveCells(grown.positions, grown.colors, { dimensionLevel: 3 });
   assert.equal(worker.terminated, true);
   renderer.beginFrame();
-  renderer.render(params('live', { forceLOD: 2 }));
+  renderer.render(params('live', { forceLOD: 2, dimension: 3 }));
   assert.equal(renderer.getStats('live').lodLevel, 2, 'levels by rank at once after the Apply');
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.ok(FakeWorker.made.at(-1) !== worker && !FakeWorker.made.at(-1).terminated, 'a build for the new positions');
@@ -1186,26 +1316,82 @@ test('cells resized while their tree builds in the worker cancel that build; mid
   // A store part way through its order when cells are cut, then the next
   // tree's order: drawable at every point, and a direct open's in the end.
   globalThis.Worker = previousWorker;
-  renderer._retireSpatialTreeWorker?.();
-  const tree = renderer._getOrBuildSpatialIndexForDimension(2, false, true);
+  renderer._retireSpatialTreeWorker();
+  const tree = renderer._getOrBuildSpatialIndexForDimension(3, false);
+  const bandChecks = holdsOfBandChecks(renderer);
   renderer._advanceStoreOrder(LIVE_STORE_FOR_TEST, renderer._liveOrder, tree.drawOrder, 1);
   renderer._advanceStoreOrder(LIVE_STORE_FOR_TEST, renderer._liveOrder, tree.drawOrder, 1);
   assert.equal(renderer._liveOrder.complete, false);
+  // The bands' checks wait for the end of the adoption (each read waits for
+  // a whole frame of commands in Chromium): the cut ends it.
+  assert.ok(bandChecks.length > 0 && bandChecks.every(readAfter => readAfter() === false), 'held while the store takes its order');
   const cut = prefix(17_000);
-  renderer.resizeLiveCells(cut.positions, cut.colors, { dimensionLevel: 2 });
+  renderer.resizeLiveCells(cut.positions, cut.colors, { dimensionLevel: 3 });
+  assert.ok(bandChecks.every(readAfter => readAfter() === true), 'let be read once the cut ends the adoption');
   assertStoreHolds(renderer, 'cut mid-adoption');
   assertLevelsAreRankPrefixes(renderer, 'cut mid-adoption');
   adoptAll(renderer);
-  const direct = createRankRenderer(createGl(), 17_000, prefix(17_000)).renderer;
+  const direct = createRankRenderer(createGl(), 17_000, prefix(17_000), 3).renderer;
   adoptAll(direct);
   const read = (store, n, bytes) => {
     const out = new Uint8Array(n * bytes);
     store.read(out);
     return out;
   };
-  assert.deepEqual(read(renderer.buffers.positions, 17_000, 8), read(direct.buffers.positions, 17_000, 8));
+  assert.deepEqual(read(renderer.buffers.positions, 17_000, 12), read(direct.buffers.positions, 17_000, 12));
   assert.deepEqual(read(renderer.buffers.colors, 17_000, 4), read(direct.buffers.colors, 17_000, 4));
 });
+
+// How an adoption spread over frames stops short: no later frame takes the order further. `whole`: the store takes another one instead.
+const ADOPTION_STOPS = [
+  ['its tree dropped by a change of the cell priority, with none needed since', { whole: true }, renderer => {
+    renderer.setAdaptiveLOD(false);
+    renderer.setCellPriority(DEFAULT_CELL_PRIORITY);
+    assert.equal(renderer.spatialIndices.size, 0, 'the tree is dropped');
+    return () => renderer.render(params('live', { dimension: 3 }));
+  }],
+  ['its view no longer shown', { whole: false }, () => () => {}],
+  ['a later band refused', { whole: false }, renderer => {
+    renderer._permuter.writeWordsRange = () => {
+      throw new RangeError('GPU permute could not allocate its source texture (WebGL error 0x505).');
+    };
+    return () => renderer.render(params('live', { forceLOD: 2, dimension: 3 }));
+  }],
+];
+for (const [stop, { whole }, stopAdoption] of ADOPTION_STOPS) {
+  test(`a store part way through its tree's order, ${stop}: the checks of its bands are let be read, its source texture is given back and it stays drawable`, t => {
+    silenceCalculationNotifications(t);
+    const notifications = getNotificationCenter();
+    const { error: previousError } = notifications;
+    notifications.error = () => {};
+    t.after(() => { notifications.error = previousError; });
+    const gl = createGl();
+    const { renderer } = createRankRenderer(gl, 30_000, null, 3);
+    // One band a frame.
+    const frame = draw => {
+      renderer.beginFrame();
+      renderer._frameAdoptionPoints = STORE_ORDER_BUDGET_FOR_TEST - 1;
+      draw();
+    };
+    let sourceHeld = false;
+    renderer._permuter.holdRangeSource = () => { sourceHeld = true; };
+    renderer._permuter.releaseRangeSource = () => { sourceHeld = false; };
+    const bandChecks = holdsOfBandChecks(renderer);
+    for (let drawn = 0; drawn < 2; drawn++) {
+      frame(() => renderer.render(params('live', { forceLOD: 2, dimension: 3 })));
+      assert.ok(renderer._liveOrder.adopted > 0 && renderer._liveOrder.complete === false, 'part way through the order');
+      assert.deepEqual([bandChecks.length > 0, bandChecks.some(readAfter => readAfter()), sourceHeld], [true, false, true], 'held while frames take the order further');
+    }
+    const draw = stopAdoption(renderer);
+    frame(draw);
+    assert.equal(renderer._liveOrder.complete, whole);
+    if (whole) assert.deepEqual(renderer.getViewDrawOrder('live'), mapDrawOrder(renderer._positions, 3, DEFAULT_CELL_PRIORITY).indices, 'the map\'s own order');
+    assert.deepEqual(bandChecks.map(readAfter => readAfter()), bandChecks.map(() => true), 'let be read once a frame took the order no further');
+    frame(draw);
+    assert.equal(sourceHeld, false, 'the source texture is given back');
+    assertStoreHolds(renderer, 'stopped part way');
+  });
+}
 
 test('a recolor with the same colors in another array sends nothing; the same array rewritten is sent again', t => {
   silenceCalculationNotifications(t);
@@ -1235,9 +1421,9 @@ test('a band whose deferred error check fails gives the order up: the store is w
   notifications.error = (message, options = {}) => { errors.push(String(message)); details.push(options.details); };
   t.after(() => { notifications.error = previousError; });
   const gl = createGl();
-  const { renderer } = createRankRenderer(gl, 30_000);
+  const { renderer } = createRankRenderer(gl, 30_000, null, 3);
   renderer._ensureLiveColorsInOrder();
-  const tree = renderer._getOrBuildSpatialIndexForDimension(2, false, true);
+  const tree = renderer._getOrBuildSpatialIndexForDimension(3, false);
   // The renderer hands each band its deferred check's failure handler.
   let onError = null;
   const write = renderer._permuter.writeWordsRange;
@@ -1254,23 +1440,75 @@ test('a band whose deferred error check fails gives the order up: the store is w
   assert.equal(errors.length, 1);
   assert.match(errors[0], /^Drawing the live view may be slower: the graphics card could not sort its [\d,]+ cells, so cells off screen are drawn too\.$/);
   assert.equal(typeof details[0], 'string');
-  renderer.render(params('live', { forceLOD: 2 }));
+  renderer.render(params('live', { forceLOD: 2, dimension: 3 }));
   assertStoreHolds(renderer, 'after the failure');
   assert.equal(renderer._liveOrder, null, 'not tried again until LOD or culling is toggled');
+});
+
+test('a recolor the GPU could not gather, found in a later frame, is made again once the memory kept for speed is let go; with none kept the store is put in source order, its colors written with no gather', t => {
+  silenceCalculationNotifications(t);
+  const notifications = getNotificationCenter();
+  const errors = [];
+  const previousError = notifications.error;
+  notifications.error = message => { errors.push(String(message)); };
+  t.after(() => { notifications.error = previousError; });
+  const gl = createGl();
+  const { renderer } = createRenderer(gl, { lod: true, frustum: true, pointCount: 6_000 });
+  renderer.render(params('live'));
+  const permuter = renderer._permuter;
+  const recolor = value => {
+    renderer.updateColors(new Uint8Array(6_000 * 4).fill(value));
+    renderer.render(params('live'));
+  };
+  recolor(7);
+  const failed = permuter.lastOnError;
+  recolor(9);
+  // A view kept before the refusal is known takes the store's bytes, whatever they are.
+  const kept = ['kept', 'kept, not presented'];
+  const bytesOf = id => gl._state.stores.get(renderer.snapshotBuffers.get(id).colorOwner.buffer.segments[0].buffer);
+  for (const id of kept) {
+    renderer.createSnapshotBuffer(id, renderer._colors, null, renderer._positions, 2, 'live');
+    bytesOf(id).fill(0);
+  }
+  renderer.setPresentedViews(['live', 'kept']);
+  const warned = t.mock.method(console, 'warn', () => {});
+  const refusal = new Error('GPU permute write of 6,000 points (1 word a point): OUT_OF_MEMORY');
+  permuter.lastOnError(refusal);
+  renderer.render(params('live'));
+  assert.equal(renderer.snapshotBuffers.get('kept, not presented').storesReleased, true, 'the view not shown lets its stores go');
+  assert.notEqual(renderer._liveOrder, null);
+  assertStoreHolds(renderer, 'made again');
+  assert.deepEqual([errors, warned.mock.callCount()], [[], 1]);
+  const gathers = permuter.wordWrites[1];
+  permuter.lastOnError(refusal);
+  renderer.render(params('live'));
+  assert.equal(renderer._liveOrder, null);
+  assertStoreHolds(renderer, 'after the refused recolor');
+  renderer.setPresentedViews(['live', ...kept]);
+  for (const id of kept) {
+    renderer.renderWithSnapshot(id, params(id));
+    assert.ok(bytesOf(id).every(byte => byte === 9), `${id}: written again from the page`);
+  }
+  // The recolor before it failed too: its order is no store's any more.
+  failed(new Error('the same, of the recolor before'));
+  recolor(11);
+  assertStoreHolds(renderer, 'recolored since');
+  assert.equal(permuter.wordWrites[1], gathers, 'written with no gather');
+  assert.deepEqual(errors, ['Drawing the live view may be slower: the graphics card could not sort its 6,000 cells, so every cell is drawn at full detail. Of cells at one place, the one stored last in the file is seen.']);
 });
 
 test('every CPU reader sees the store as drawn while it takes its order: one rank record throughout, figure export draw order, highlight prefixes', async t => {
   silenceCalculationNotifications(t);
   const gl = createGl();
   const pointCount = 30_000;
-  const { renderer } = createRankRenderer(gl, pointCount);
+  const { renderer } = createRankRenderer(gl, pointCount, null, 3);
   Object.assign(renderer, { _lodSpatialOwnerTokens: new WeakMap() });
   renderer._requestSpatialIndex = () => {};
   const ladder = lodLadder(pointCount);
   // Rank phase: a forced level is the first ranks, read without a tree.
-  renderer.render(params('live', { forceLOD: 3 }));
+  renderer.render(params('live', { forceLOD: 3, dimension: 3 }));
   assert.equal(renderer.getViewDrawOrder('live'), null, 'source order: figure export draws by cell');
-  const membership = renderer.getCurrentLodMembership('live', 2);
+  const membership = renderer.getCurrentLodMembership('live', 3);
   assert.deepEqual(
     [membership.count, membership.admissionLevels, membership.indices],
     [ladder[3], null, null],
@@ -1279,7 +1517,7 @@ test('every CPU reader sees the store as drawn while it takes its order: one ran
   // Part way through the tree's order: the draw order a figure follows is
   // each slot's cell, and the level is still the first slots, the same record.
   delete renderer._requestSpatialIndex;
-  const tree = renderer._getOrBuildSpatialIndexForDimension(2, false, true);
+  const tree = renderer._getOrBuildSpatialIndexForDimension(3, false);
   for (let step = 0; step < 4; step++) {
     renderer._advanceStoreOrder(LIVE_STORE_FOR_TEST, renderer._liveOrder, tree.drawOrder, 1);
     assert.strictEqual(
@@ -1297,20 +1535,15 @@ test('every CPU reader sees the store as drawn while it takes its order: one ran
   // A frame whose adoption budget is spent: the store stays part way.
   renderer.beginFrame();
   renderer._frameAdoptionPoints = STORE_ORDER_BUDGET_FOR_TEST;
-  renderer.render(params('live', { forceLOD: 3 }));
+  renderer.render(params('live', { forceLOD: 3, dimension: 3 }));
   assert.strictEqual(renderer._liveOrder, partial);
-  assert.strictEqual(renderer.getCurrentLodMembership('live', 2), membership);
-  // A figure copies the level in the order it is drawn: the store's first slots.
-  const { ownedLodMembership } = await import('../assets/js/app/ui/modules/figure-export/utils/lod-membership.js');
-  const figure = ownedLodMembership(membership, drawOrder, { pointCount, dimensionLevel: 2, label: 'figure' });
-  assert.deepEqual(Array.from(figure.indices), Array.from(drawOrder.subarray(0, ladder[3])), 'the level in the order it is drawn');
-  assert.deepEqual(Array.from(figure.indices).sort((a, b) => a - b), Array.from({ length: ladder[3] }, (_, cell) => cell));
+  assert.strictEqual(renderer.getCurrentLodMembership('live', 3), membership);
   // The highlight renderer draws such a level from the store itself.
   const { HighlightRenderer } = await import('../assets/js/rendering/highlight-renderer.js');
-  const store = { buffer: renderer.buffers.positions, dimension: 2, positions: renderer._positions, order: partial };
+  const store = { buffer: renderer.buffers.positions, dimension: 3, positions: renderer._positions, order: partial };
   const slots = HighlightRenderer.prototype._slotStoreFor.call(
     { hpRenderer: { getViewPointStore: () => store } },
-    'live', renderer._positions, 2, membership,
+    'live', renderer._positions, 3, membership,
   );
   assert.deepEqual([slots.order, slots.slots], [partial, ladder[3]]);
   // Once the store holds the tree's order whole, the tree's own record:
@@ -1319,37 +1552,36 @@ test('every CPU reader sees the store as drawn while it takes its order: one ran
     renderer._advanceStoreOrder(LIVE_STORE_FOR_TEST, renderer._liveOrder, tree.drawOrder, Infinity);
   }
   renderer.beginFrame();
-  renderer.render(params('live', { forceLOD: 3 }));
-  const adopted = renderer.getCurrentLodMembership('live', 2);
+  renderer.render(params('live', { forceLOD: 3, dimension: 3 }));
+  const adopted = renderer.getCurrentLodMembership('live', 3);
   assert.notStrictEqual(adopted, membership);
   assert.equal(adopted.admissionLevels, null, 'a ranked tree builds no admission bytes');
   assert.equal(adopted.count, ladder[3]);
   assert.deepEqual(Array.from(adopted.indices), Array.from(tree.drawOrder.indices.subarray(0, ladder[3])));
 });
 
-test('a tree built under a priority the cells no longer have is not adopted: no store takes an order whole when its cells are now in priority order', t => {
+test('a tree built under a priority the cells no longer have is not adopted', t => {
   silenceCalculationNotifications(t);
   const gl = createGl();
-  const { renderer, positions } = createRenderer(gl, { pointCount: 6_000 });
-  Object.assign(renderer, { _liveColorCache: new Map(), _assertOperational() {}, _boundingSphere: renderer._computeBoundingSphere(renderer._positions, 2) });
-  // The worker answers when told to: a tree requested for culling only,
-  // under the default priority (one band, its order not by open position).
+  const { renderer, positions } = createRenderer(gl, { pointCount: 6_000, dimension: 3 });
+  Object.assign(renderer, { _liveColorCache: new Map(), _assertOperational() {}, _boundingSphere: renderer._computeBoundingSphere(renderer._positions, 3) });
+  // The worker answers when told to: a tree under the default priority.
   const builds = [];
-  renderer._buildSpatialTreeJob = (pos, dimension, buildLOD, priority, onDone) => builds.push({ pos, dimension, buildLOD, priority, onDone });
-  renderer._requestSpatialIndex({ kind: 'live' }, false);
+  renderer._buildSpatialTreeJob = (pos, dimension, priority, onDone) => builds.push({ pos, dimension, priority, onDone });
+  renderer._requestSpatialIndex({ kind: 'live' });
   assert.equal(builds.length, 1);
   // The cells are published in priority order meanwhile.
   renderer.setCellPriority(OPEN_ORDER_PRIORITY);
-  // A request now does not join that build: its order could not be taken band by band.
-  renderer._requestSpatialIndex({ kind: 'live' }, false);
+  // A request now does not join that build.
+  renderer._requestSpatialIndex({ kind: 'live' });
   assert.equal(builds.length, 2, 'a build under the cells\' priority is asked for');
   const job = priority => buildSpatialTreeJob({
-    positions: positions.slice(), dimensionLevel: 2, maxPointsPerNode: 32, maxDepth: 8, buildLOD: false, priority,
+    positions: positions.slice(), dimensionLevel: 3, maxPointsPerNode: 32, maxDepth: 8, priority,
   });
   builds[0].onDone(job(builds[0].priority));
   assert.equal(renderer.spatialIndices.size, 0, 'the stale tree is dropped when it lands');
   builds[1].onDone(job(builds[1].priority));
-  const tree = renderer.spatialIndices.get(2);
+  const tree = renderer.spatialIndices.get(3);
   assert.ok(tree && tree.drawOrder.ranked === true, 'the tree built under the cells\' priority is installed, its order by open position');
 });
 
@@ -1452,6 +1684,14 @@ test('cells not read are drawn first, then the cells read from their own slot li
     assert.equal(drawn.layers.readEveryLevel, true);
     assert.ok(drawn.layers.readSizeMultiplier > drawn.layers.sizeMultiplier, 'the read cells are drawn larger');
     assert.equal(drawn.sizes.at(-1), 2 * drawn.layers.readSizeMultiplier, 'the read passes use the read size');
+    // A figure draws every cell, whatever the level: its read cells take the pane's full-detail size.
+    if (level === -1) {
+      const { mvpMatrix, viewportWidth, viewportHeight, pointSize, sizeAttenuation, fov, pointSizeMax, pixelRatio } = params('live');
+      assert.equal(figureReadScale({
+        positions: renderer._positions, dimension: 2, probes: renderer.getReadProbes(colors), transparency: null,
+        renderState: { mvpMatrix, viewportWidth, viewportHeight, pointSize, sizeAttenuation, fov, pointSizeMax, pixelRatio },
+      }), drawn.layers.readSizeMultiplier);
+    }
   }
   // A level of fewer cells than are read draws its own share of them, by range.
   const coarse = drawsOf(0);
@@ -1537,7 +1777,7 @@ test('a growth toward a known target makes its stores and alpha texture once: la
   const past = step(30_000);
   assert.equal(past.alphaBytes > 0, true);
   assertStoreHolds(renderer, 'grown again');
-  assert.throws(() => renderer.resizeLiveCells(prefix(20_000).positions, prefix(20_000).colors, { dimensionLevel: 2, capacity: 10 }), /capacity/);
+  assert.throws(() => renderer.resizeLiveCells(prefix(20_000).positions, prefix(20_000).colors, { dimensionLevel: 2, capacity: 10 }), { code: 'render-resize-capacity' });
 });
 
 test('a store resized toward a capacity makes each segment once, keeps its slots, and a texture plan takes fewer items in place', () => {
@@ -1568,11 +1808,11 @@ test('a store resized toward a capacity makes each segment once, keeps its slots
   assert.deepEqual(Array.from(store.read(new Uint32Array(9))), Array.from(words(9)));
   assert.equal(store.byteLength, 9 * 4);
   assert.equal(store.allocatedByteLength, (4 + 4 + 4) * 4);
-  assert.throws(() => store.resize(12, gl.STATIC_DRAW, allocate, 'test', 11), /capacity/);
+  assert.throws(() => store.resize(12, gl.STATIC_DRAW, allocate, 'test', 11), { code: 'point-store-capacity' });
 
   const plan = planLinearTexture(30_000, 4096, 256);
   const fewer = resizedLinearPlan(plan, 17_000);
   assert.deepEqual([fewer.width, fewer.widthShift, fewer.rowsPerLayer, fewer.layers, fewer.texels], [plan.width, plan.widthShift, plan.rowsPerLayer, plan.layers, plan.texels]);
   assert.deepEqual([fewer.itemCount, fewer.rows], [17_000, Math.ceil(17_000 / plan.width)]);
-  assert.throws(() => resizedLinearPlan(plan, plan.texels + 1), /cannot hold/);
+  assert.throws(() => resizedLinearPlan(plan, plan.texels + 1), { code: 'linear-texture-capacity' });
 });

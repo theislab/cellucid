@@ -18,7 +18,12 @@
  *   refuses requests to it from other sites (the "0.0.0.0 day" fix), so it
  *   is never where a secret may go over plain HTTP.
  *
- * Both read a host as `URL.hostname` gives it (lower case, `[::1]`
+ * - **This machine or its network** (`isLocalNetworkHost`): those, the
+ *   addresses no other network reaches (RFC 1918, link-local, IPv6 unique
+ *   local), a `.local` name (RFC 6762) and a name without a dot. What a
+ *   stranger's link names there is read only once the person says so.
+ *
+ * They read a host as `URL.hostname` gives it (lower case, `[::1]`
  * bracketed) or bare, in any case: `LOCALHOST` is `localhost`, `::1` is
  * `[::1]`. A name that only starts or ends like one (`localhost.example`,
  * `127.0.0.1.example`, `xlocalhost`) is neither.
@@ -52,6 +57,26 @@ export function isSecureContextLoopbackHost(hostname) {
  */
 export function isLoopbackHostname(hostname) {
   return isSecureContextLoopbackHost(hostname) || bareHost(hostname) === '0.0.0.0';
+}
+
+/**
+ * Whether `hostname` is this machine or one on its own network (module
+ * overview).
+ *
+ * @param {string} hostname - As `URL.hostname` gives it (`[::1]` bracketed) or bare
+ * @returns {boolean}
+ */
+export function isLocalNetworkHost(hostname) {
+  // An IPv4 address written as an IPv6 one, as a URL keeps it (`[::ffff:c0a8:1]`), is that IPv4 address.
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(bareHost(hostname))?.slice(1).map(word => Number.parseInt(word, 16)) ?? null;
+  const host = mapped === null ? bareHost(hostname).replace(/\.$/, '') : mapped.flatMap(word => [word >> 8, word & 255]).join('.');
+  if (isLoopbackHostname(host) || host.endsWith('.local')) return true;
+  // `::` is every address of this machine, as `0.0.0.0` is.
+  if (host.includes(':')) return host === '::' || /^(?:f[cd]|fe[89ab])/.test(host);
+  const parts = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(host)?.slice(1).map(Number) ?? null;
+  if (parts === null) return !host.includes('.');
+  const [first, second] = parts;
+  return first === 10 || (first === 172 && second >= 16 && second <= 31) || (first === 192 && second === 168) || (first === 169 && second === 254);
 }
 
 /**

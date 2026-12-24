@@ -17,7 +17,9 @@
  * 2. the viewer draws (or decides nothing changed);
  * 3. **after** -- work queued with `runAfterNextFrame` (readouts, counts,
  *    observers that only reflect what was drawn) runs once the frame is
- *    drawn, so DOM work never sits between input and pixels.
+ *    drawn, so DOM work never sits between input and pixels. A frame left to
+ *    the page (`frame-rest.js`) draws nothing yet and leaves this work to the
+ *    frame after it.
  *
  * The viewer's loop stops once its scene has settled; queuing work asks the
  * driver for a frame (`requestFrame`), so queued work starts the loop again.

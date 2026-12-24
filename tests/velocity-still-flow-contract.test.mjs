@@ -317,7 +317,7 @@ test('under reduced motion an update advances nothing; the flow resumes when the
   fixture.update(false);
   assert.deepEqual(fixture.calls, ['camera', 'simulate']);
   assert.equal(fixture.particle.still, false);
-  assert.throws(() => fixture.update(undefined), /reducedMotion must be an exact boolean/);
+  assert.throws(() => fixture.update(undefined), { code: 'exact-boolean' });
 });
 
 function spawnTableFixture(stateOverrides) {
@@ -486,7 +486,7 @@ test('the preference module reads the platform live and announces changes', asyn
     stop();
     assert.equal(listeners.size, 0);
     assert.deepEqual(queries, ['(prefers-reduced-motion: reduce)'], 'one media query list, kept');
-    assert.throws(() => onReducedMotionChange(null), /must be a function/);
+    assert.throws(() => onReducedMotionChange(null), { code: 'reduced-motion-listener' });
   } finally {
     media.matches = false;
     if (originalMatchMedia === undefined) delete globalThis.matchMedia;

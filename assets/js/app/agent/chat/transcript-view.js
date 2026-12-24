@@ -45,7 +45,8 @@
 import { createMarkdownStream, renderMarkdown } from './markdown.js';
 import { offersRetry, progressNotes, replyText } from './conversation.js';
 import { ASK_TOOL, askOf } from './ask.js';
-import { plainText, resultDataOf } from '../bridge/mcp-content.js';
+import { toolTitle } from './tools.js';
+import { plainText, resultDataOf, resultValueOf } from '../bridge/mcp-content.js';
 import { RESULT_DATA_TAGS } from '../bridge/relay-protocol.js';
 import { SUMMARIES_ONLY_PICTURED, SUMMARIES_ONLY_PICTURES_OUT } from '../data-scope.js';
 import { selectionLabel, selectionTitle } from './selection.js';
@@ -69,10 +70,36 @@ export function workingTextOf(status, now = Date.now()) {
   }
 }
 
-/** The tokens of a turn as a short fact. */
-export function tokensText(usage) {
+/**
+ * The tokens of a turn or a chat as a short fact, with what they cost where
+ * that is known.
+ * @param {{input: number, output: number, cacheRead: number, calls: number}|null|undefined} usage - `conversation.js` `usageOf`
+ * @param {number|null} dollars - `conversation.js` `costOf`
+ */
+export function tokensText(usage, dollars) {
   if (usage === null || usage === undefined || usage.calls === 0) return null;
-  return `${formatCount(usage.input)} tokens read (${formatCount(usage.cacheRead)} from the cache), ${formatCount(usage.output)} written, in ${formatCountOf(usage.calls, 'call')}`;
+  const cost = dollars === null ? '' : `, ${costText(dollars)}`;
+  return `${formatCount(usage.input)} tokens read (${formatCount(usage.cacheRead)} from the cache), ${formatCount(usage.output)} written, in ${formatCountOf(usage.calls, 'call')}${cost}`;
+}
+
+/**
+ * What a chat used so far, in one short line: its tokens together, about what they cost, and what
+ * its limit leaves. `tokensText` says them apart.
+ * @param {{input: number, output: number, calls: number}} usage - `conversation.js` `usageOf`
+ * @param {number|null} dollars - `conversation.js` `costOf`
+ * @param {number|null} limit - The spending limit in tokens, or null
+ */
+export function chatUsedText(usage, dollars, limit) {
+  const spent = usage.input + usage.output;
+  const cost = dollars === null ? '' : `, ${costText(dollars)}`;
+  const used = usage.calls === 0 ? 'no tokens yet' : `${formatCountOf(spent, 'token')}${cost}`;
+  const left = limit === null ? '' : ` · ${spent >= limit ? 'limit spent' : `${formatCount(limit - spent)} left`}`;
+  return `This chat: ${used}${left}`;
+}
+
+/** An estimated cost, to the cent. */
+export function costText(dollars) {
+  return dollars < 0.005 ? 'under $0.01' : `about $${dollars.toFixed(2)}`;
 }
 
 /**
@@ -107,18 +134,15 @@ function resultText(result) {
   return result.content.map(item => (item.type === 'image' ? `[A picture (${item.mimeType})]` : item.text)).join('\n');
 }
 
-/** A result's text for a person: its data (`RESULT_DATA_TAGS`) as indented JSON, then Cellucid's notes. */
+/** A result's text for a person: its data (`RESULT_DATA_TAGS`) as indented JSON, each entry of a list with its names (`resultValueOf`), then Cellucid's notes. */
 function prettyJson(text) {
   const data = resultDataOf(text);
   // A sentence of Cellucid's (a refusal): its names without the marks the model reads.
   if (data === null) return plainText(text);
   const after = text.slice(text.indexOf(RESULT_DATA_TAGS.close) + RESULT_DATA_TAGS.close.length);
-  try {
-    return `${JSON.stringify(JSON.parse(data), null, 1)}${after}`;
-  } catch {
-    // Cut (too long for a chat): shown as it was sent.
-    return `${data}${after}`;
-  }
+  const value = resultValueOf(text);
+  // Cut (too long for a chat): shown as it was sent.
+  return `${value === null ? data : JSON.stringify(value, null, 1)}${after}`;
 }
 
 /**
@@ -371,10 +395,7 @@ export function createTranscriptView({ log, onUndoTurn, onSuggestion, onRevealSt
     parts.result = result;
     const { state, label } = toolRowText(parts.call, result, { running });
     parts.root.dataset.state = state;
-    if (parts.label.textContent !== label) {
-      parts.label.textContent = label;
-      parts.label.title = label;
-    }
+    if (parts.label.textContent !== label) parts.label.textContent = label;
     parts.show.hidden = !(result?.step);
     if (parts.drawn && result !== null && parts.drawnWithout) drawDetails(parts);
   }
@@ -414,7 +435,8 @@ export function createTranscriptView({ log, onUndoTurn, onSuggestion, onRevealSt
         asks += 1;
         continue;
       }
-      const call = namedCall(part, toolIndex.get(part.name), part.name === ASK_TOOL.name ? ASK_TOOL.title : undefined);
+      const definition = toolIndex.get(part.name);
+      const call = namedCall(part, definition, toolTitle(part.name, definition));
       const row = toolRow({ id: part.id, ...call });
       row.notes = notes;
       notes = [];

@@ -16,7 +16,8 @@
  *
  * The walk: the file opens to the empty view; Prepare › QC metrics, then QC
  * flags, from the Prepare row; the flagged cells hidden; Gene selection
- * (Automatic: the deviance) and PCA on the visible cells; PCA's diagnostic
+ * (Automatic: the deviance) and PCA, which take the visible cells by
+ * themselves; PCA's diagnostic
  * expanded and its CSV downloaded; Neighbors and embeddings › UMAP, which
  * becomes the first view; Clustering › Leiden; the expression values
  * normalized and log1p; Marker genes on the clusters;
@@ -75,7 +76,7 @@ import { act, look } from './helpers/compute-rows.mjs';
 import { expectWithinPrice, loadNow, resultsOf, runFromRow, saveSession, valuesByCell } from './helpers/compute-workflow.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
 import { copyElements, saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
-import { DATASETS, SAMPLES, serveDatasets, skipWithoutSample } from './helpers/datasets-host.mjs';
+import { DATASETS, SAMPLES, serveDatasets, skipWithoutSample, stopServing } from './helpers/datasets-host.mjs';
 import { viewerInterpreter } from './helpers/viewer-interpreters.mjs';
 import { adjustedRand } from '../helpers/cluster-quality.mjs';
 import { runChild } from '../helpers/sync-child.mjs';
@@ -184,7 +185,7 @@ async function openPbmc(page) {
   await dismissWelcome(page);
   await expect(page.locator('#dataset-name')).toHaveText(PBMC_NAME, { timeout: 120_000 });
   await openCollapsedPanels(page);
-  return { file: PBMC_FILE, close: () => new Promise(resolve => server.close(resolve)) };
+  return { file: PBMC_FILE, close: () => stopServing(server) };
 }
 
 const WORKFLOWS = [
@@ -193,16 +194,17 @@ const WORKFLOWS = [
 ];
 
 /**
- * The walk's computed steps, each run from its family's row: the method and the cells it runs on, the action priced,
- * and the result whose landing ends it. Gene selection and the steps after it run on the cells no QC flag marks.
+ * The walk's computed steps, each run from its family's row: the method, the action priced, and the result whose
+ * landing ends it. No form's cells are chosen: gene selection and the steps after it are of the cells no QC flag marks
+ * because the view hides the others, and are held to scanpy's on the same cells.
  */
 const STEP = {
   qcMetrics: { family: 'prepare', method: 'qc-metrics', type: 'compute.qc-metrics', lands: 'obs/total_counts', picture: 'qc-metrics' },
   qcFlags: { family: 'prepare', method: 'qc-flags', type: 'compute.qc-flags', lands: 'obs/outlier', picture: 'qc-flags' },
-  geneSelection: { family: 'prepare', method: 'highly-variable-genes', cells: 'visible', type: 'compute.highly-variable-genes', lands: 'var/highly_variable', picture: 'gene-selection' },
-  pca: { family: 'prepare', method: 'pca', cells: 'visible', type: 'compute.pca', lands: 'obsm/X_pca', picture: 'pca' },
-  umap: { family: 'neighbors', method: 'umap', cells: 'visible', type: 'compute.umap', lands: 'obsm/X_umap', picture: 'umap' },
-  leiden: { family: 'clustering', cells: 'visible', type: 'compute.leiden', lands: 'obs/leiden', picture: 'leiden' },
+  geneSelection: { family: 'prepare', method: 'highly-variable-genes', type: 'compute.highly-variable-genes', lands: 'var/highly_variable', picture: 'gene-selection' },
+  pca: { family: 'prepare', method: 'pca', type: 'compute.pca', lands: 'obsm/X_pca', picture: 'pca' },
+  umap: { family: 'neighbors', method: 'umap', type: 'compute.umap', lands: 'obsm/X_umap', picture: 'umap' },
+  leiden: { family: 'clustering', type: 'compute.leiden', lands: 'obs/leiden', picture: 'leiden' },
 };
 
 /** The QC flags' two columns. */
@@ -272,8 +274,12 @@ for (const workflow of WORKFLOWS) {
       const shown = (await act(page, 'field.categories', { field: { source: 'obs', key: 'outlier' } })).categories.reduce((sum, category) => sum + category.visible, 0);
       expect(shown, 'the cells no flag marks are the visible ones').toBe(reference.cells - flagged.size);
 
-      // 3. Gene selection (Automatic: the deviance), then PCA, on the visible cells.
+      // 3. Gene selection (Automatic: the deviance), then PCA, on the visible cells, how many the line above Run says.
       await runFromRow(page, testInfo, STEP.geneSelection);
+      const line = page.locator('#analysis-panel-prepare .cells-line');
+      await expect(line).toHaveText(`${shown.toLocaleString('en-US')} of ${reference.cells.toLocaleString('en-US')} cells`);
+      const ofCells = await page.evaluate(() => window._cellucidCompute.results().find(row => row.result === 'var/highly_variable').cells);
+      expect(ofCells, 'the selection is of the cells shown').toBe(shown);
       const selection = await act(page, 'compute.result', { result: 'var/highly_variable', top: 100_000 });
       const selectedNames = new Set(selection.genes.names);
       if (reference.genes !== null) {
@@ -423,9 +429,9 @@ for (const workflow of WORKFLOWS) {
 }
 
 test.describe('the walk against its price', () => {
-  // The machine's own cores, as a person's browser has them: each step runs on the workers they give and is priced
-  // on them (the suite's device holds a hosted runner's four cores).
-  test.use({ device: { hardwareConcurrency: os.cpus().length } });
+  // The cores this run may use (a job's cpuset, never the whole node's), as a person's browser has them: each step
+  // runs on the workers they give and is priced on them (the suite's device holds a hosted runner's four cores).
+  test.use({ device: { hardwareConcurrency: os.availableParallelism() } });
 
   for (const workflow of WORKFLOWS) {
     test(`workflow 1 on ${workflow.name}: each computed step lands within twice its price, timed from Run`, { tag: BROWSER_ALONE_TAG }, async ({ page, browserName }, testInfo) => {

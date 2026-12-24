@@ -59,7 +59,6 @@ function preventSelect(e) {
 function setGlobalDragState(isDragging) {
   document.body.classList.toggle('dock-dragging', isDragging);
   if (isDragging) {
-    try { document.getSelection()?.removeAllRanges?.(); } catch {}
     document.addEventListener('selectstart', preventSelect, { capture: true });
   } else {
     document.removeEventListener('selectstart', preventSelect, { capture: true });
@@ -532,7 +531,10 @@ export function createAccordionInteractions({
     if (!isFloating(details)) return;
     const frame = panelFrame(details);
     if (isSheet(frame)) return;
-    e.preventDefault();
+    // The press keeps its default, which focuses the handle (a separator a
+    // person can also move by keys), so Ctrl/⌘+Z next undoes the history, not
+    // a field typed in before; the page selects no text while it resizes
+    // (`setGlobalResizeState`).
     e.stopPropagation();
 
     const state = getState(details);
@@ -677,7 +679,9 @@ export function createAccordionInteractions({
       if (!state.dockable) return;
       const frame = panelFrame(details);
 
-      e.preventDefault();
+      // The press keeps its default, which focuses the header, so Ctrl/⌘+Z
+      // next undoes the history, not a field typed in before; the header's
+      // title is not selectable (`_accordion.css`), so a drag selects nothing.
 
       const startX = e.clientX;
       const startY = e.clientY;
@@ -764,7 +768,8 @@ export function createAccordionInteractions({
       // A phone sheet keeps its place at the bottom; its header only toggles.
       if (isSheet(frame)) return;
 
-      e.preventDefault();
+      // The press keeps its default, which focuses the header, as a docked
+      // header's does (`setupDockedDrag`).
 
       const startX = e.clientX;
       const startY = e.clientY;

@@ -10,10 +10,9 @@
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
 import { PLACES } from '../../../words/place-names.js';
 import { countNoun, formatCount, formatCountOf } from '../../../utils/format-units.js';
-import { NORMALIZE_TOTAL_KERNEL } from '../kernels/normalize-total.js';
-import { cellsWords, defineMethod, normalizedWords, pythonLiteral, targetSumArgument } from './define-method.js';
+import { cellsWords, defineMethod, matrixWords, normalizedWords, pythonLiteral, targetSumArgument } from './define-method.js';
 import { matrixCode } from './lines.js';
-import { MATRIX_OPTION, VALUES_PLACE, nonFiniteSentence } from './shared.js';
+import { ESTIMATED_RECORDED, MATRIX_OPTION, VALUES_PLACE } from './shared.js';
 
 /** The name a result is written under unless another is given: the obs column a SingleCellExperiment's size factors are read into (`data/anndata/transcode/sce.js`). */
 const USUAL_NAME = 'size_factor';
@@ -23,6 +22,7 @@ const USUAL_MAX_FRACTION = 0.05;
 
 export const NORMALIZE_TOTAL = defineMethod({
   id: 'normalize-total',
+  version: 2,
   family: 'prepare',
   scanpy: 'pp.normalize_total',
   title: 'size factors',
@@ -49,22 +49,24 @@ export const NORMALIZE_TOTAL = defineMethod({
     base: () => USUAL_NAME,
     keys: base => ({ size_factor: base }),
   },
-  kernel: NORMALIZE_TOTAL_KERNEL,
+  refusals: {
+    'no-totals': ({ cells }) => `None of the cells here (${formatCountOf(cells, 'cell')}) has a count in the genes it is normalized by: choose another matrix or other cells (Cells), or, where highly expressed genes are left out, raise Share of a cell.`,
+    'matrix-not-finite': ({ count }) => `${formatCountOf(count, 'value')} of the matrix ${countNoun(count, 'is', 'are')} missing (not a number), so the genes of ${countNoun(count, 'its cell', 'their cells')} do not add up to a total count: choose another matrix.`,
+  },
   recorded: {
     values: 'Values',
     target_sum: 'Normalized to',
+    ...ESTIMATED_RECORDED,
   },
   summary: [
     { key: 'cells', label: 'Cells', type: 'integer' },
     { key: 'zero_cells', label: 'Cells with no counts', type: 'integer' },
     { key: 'excluded_genes', label: 'Highly expressed genes left out', type: 'integer', when: params => params.exclude_highly_expressed === true },
     { key: 'counts', label: 'Read counts', type: 'boolean' },
-    { key: 'non_finite', label: 'Values left out', type: 'integer' },
   ],
   notes: summary => [
     summary.zero_cells > 0 ? `${formatCountOf(summary.zero_cells, 'cell')} ${countNoun(summary.zero_cells, 'has', 'have')} no counts${summary.excluded_genes > 0 ? ' outside the genes left out' : ''}: ${summary.zero_cells === 1 ? 'its' : 'their'} factor is 0.` : null,
     summary.counts === false ? `The matrix holds values that are not counts: the factors are of its values as stored, and ${VALUES_PLACE} does not normalize such a matrix.` : null,
-    summary.non_finite > 0 ? nonFiniteSentence(summary.non_finite) : null,
   ].filter(sentence => sentence !== null),
   diagnostics: [{ id: 'distributions', title: 'Size factor of each cell', plot: 'histogram', reads: { elements: ['size_factor'] } }],
   describe: params => `Size factors: ${typeof params.target_sum === 'number' ? formatCount(params.target_sum) : 'median'}`,
@@ -73,7 +75,7 @@ export const NORMALIZE_TOTAL = defineMethod({
       ? ` without the highly expressed genes${typeof outcome?.excluded_genes === 'number' ? ` (${formatCountOf(outcome.excluded_genes, 'gene')})` : ''}`
       : '';
     const made = typeof outcome?.cells === 'number' ? `: ${formatCountOf(outcome.cells, 'cell')}` : '';
-    return `Computed size factors ${normalizedWords(params.target_sum)}${without}${cellsWords(params.cells, quote)}${made}`;
+    return `Computed size factors${matrixWords(params.matrix, quote)} ${normalizedWords(params.target_sum)}${without}${cellsWords(params.cells, quote)}${made}`;
   },
   code: (params, read = {}) => {
     const { before, data, layer } = matrixCode(params, read);
@@ -90,7 +92,8 @@ export const NORMALIZE_TOTAL = defineMethod({
   ],
   differsFromReference: [
     'The target is the Expression values target (10,000, or the median of the cells\' totals it took), the total every method that normalizes and the values shown share; scanpy\'s target_sum=None is a median of its own, over the totals after the genes left out where it leaves some out, and over the cells with a count on a dense matrix only.',
-    'Each cell\'s total is a float64 sum of the matrix read, ascending gene, a value that is not a number left out (and counted); scanpy sums in the matrix\'s type, where such a value makes the total not a number.',
+    'Each cell\'s total is a float64 sum of the matrix read, ascending gene; scanpy sums in the matrix\'s type.',
+    'A matrix with a missing value (not a number) is refused; scanpy gives such a cell no factor.',
     'A gene is highly expressed by its count against each cell\'s float64 total; scanpy compares against a float32 total on a sparse matrix.',
     'The factor is written as a field only: the matrix is never rewritten, where scanpy normalizes X in place.',
     'A cell outside the cells it is computed on has no value.',

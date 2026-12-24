@@ -20,18 +20,27 @@
  *   (`keysAt`: `rna:cell_type` gives `rna_cell_type_sizes`), and the run
  *   says which (`renamed`).
  * - **A key the dataset holds is never replaced.** The usual name takes the
- *   first number at which no key is one the file stores, one a computed
- *   element holds under another spelling, or one Cellucid or anndata keeps
- *   for itself (`write/names.js` `computedKeyRefusal`); a given name is
- *   refused, with the one that is free. Names are compared as a file system
- *   compares them (`folderKey`: letter case and Unicode form folded), since
- *   each becomes a folder of the group the element is written in.
- * - **Among computed keys, the person says** (`if_exists`): `replace` (a
- *   result holding a key this run writes leaves whole with this step, its
- *   other keys of the set too, and Undo brings it back), or `keep`
- *   (the next number no key of the dataset or of a computed result has).
- *   Running a step again with the same options therefore replaces what it
- *   made, also where the file's own key moved its name to a number.
+ *   first number at which no key is one the file stores or one Cellucid or
+ *   anndata keeps for itself (`write/names.js` `computedKeyRefusal`); a
+ *   given name is refused, with the one that is free. Names are compared as
+ *   a file system compares them (`folderKey`: letter case and Unicode form
+ *   folded), since each becomes a folder of the group the element is
+ *   written in.
+ * - **A computed result gives its keys only to its own method** (`givesWay`):
+ *   to the step run again. Then the person says (`if_exists`): `replace`
+ *   (the result leaves whole with this step, its other keys of the set
+ *   too, and Undo brings it back), or `keep`. Running a step again with the
+ *   same options therefore replaces what it made, also where another's key
+ *   moved its name to a number.
+ * - **Everything else computed stays, and the new result is numbered.** Two
+ *   methods given one name can share a key (neighbors and Leiden each
+ *   write `uns['<name>']`, a mapping's projection and PCA `X_pca`), and what
+ *   the earlier result holds besides it (a graph the data mapping names) is
+ *   no part of what the later one makes anew. So a key held by another
+ *   method's result, by one spelled otherwise, by one kept, by a run that
+ *   has not landed yet, or by an earlier step of this run moves the name to
+ *   the next number, one a person gave too, and the run says whose it is
+ *   (`beside`).
  *
  * A method may write several elements in one slot, each under a key of its
  * own: every rule here asks about one element at a time (slot, key and,
@@ -57,17 +66,28 @@ const elementWords = ({ slot, key, modality }) => (modality === null ? `${slot}[
 
 /**
  * @typedef {Object} TakenKeys - The keys in use on the dataset shown, asked one element at a time (`takenKeys`)
- * @property {(slot: string, key: string, modality: string|null) => boolean} file - Whether the element cannot
- *   take the key: the open file stores one there under it or under a name of its `folderKey`, or a computed
- *   element there holds a name of its `folderKey` and spelled otherwise
- * @property {(slot: string, key: string, modality: string|null) => string|null} computed - The id of the computed
- *   result mounted under exactly that key, or planned there by an earlier method of the run; null for none
+ * @property {(slot: string, key: string, modality: string|null) => boolean} file - Whether the open file stores an
+ *   element there under the key or under a name of its `folderKey`
+ * @property {(slot: string, key: string, modality: string|null) => HeldKey|null} computed - The computed element
+ *   there under the key, else one under a name of its `folderKey` spelled otherwise; null for none
+ *
+ * @typedef {Object} HeldKey - A computed element as the holder of its key
+ * @property {string} key - As its result spells it
+ * @property {string} result - The result's id
+ * @property {string} method - The method that made it, or is to
+ * @property {boolean} sameRun - An earlier step of the very run that asks makes it
+ *
+ * @typedef {Object} KeyHolder - A computed result as the holder of its keys
+ * @property {string} id - The result's
+ * @property {string} method - The method that made it, or is to
+ * @property {ReadonlyArray<{slot: string, key: string, modality?: string|null}>} elements
+ * @property {boolean} [sameRun] - An earlier step of the very run that asks makes it
  */
 
 /**
- * The keys in use, as `decideKeys` asks them, from the keys of each group:
- * those the open file stores and those computed elements hold. Each group is
- * folded once, when first asked.
+ * The keys in use, as `decideKeys` asks them: those the open file stores and
+ * those computed results hold. Each group of elements is folded once, when
+ * first asked.
  *
  * A modality's element of a per-cell slot is also blocked by the global
  * element the dataset presents it as (`obs['rna:total_counts']`, as a
@@ -77,23 +97,25 @@ const elementWords = ({ slot, key, modality }) => (modality === null ? `${slot}[
  * @param {Object} inUse
  * @param {(slot: string, modality: string|null) => Iterable<string>} inUse.stored - The keys of a group the open
  *   file stores (the stored base: no computed element), the person's own fields' keys with `obs`
- * @param {(slot: string, modality: string|null) => Iterable<{key: string, result: string}>} inUse.computed - The
- *   elements of a group computed results hold: the mounted ones, and the ones the run's earlier methods plan
+ * @param {ReadonlyArray<KeyHolder>} inUse.holders - The computed results that hold keys: the mounted ones and those of
+ *   runs under way (`computed-data.js` `holders`), then the ones the run's earlier steps plan
  * @returns {TakenKeys}
  */
-export function takenKeys({ stored, computed }) {
-  /** @type {Map<string, {stored: Set<string>, exact: Map<string, string>, folded: Map<string, Set<string>>}>} */
+export function takenKeys({ stored, holders }) {
+  /** @type {Map<string, {stored: Set<string>, exact: Map<string, HeldKey>, folded: Map<string, HeldKey>}>} */
   const groups = new Map();
   const groupOf = (slot, modality) => {
     const id = `${modality ?? ''}\u0000${slot}`;
     let group = groups.get(id);
     if (group === undefined) {
       group = { stored: new Set([...stored(slot, modality)].map(folderKey)), exact: new Map(), folded: new Map() };
-      for (const { key, result } of computed(slot, modality)) {
-        group.exact.set(key, result);
-        const fold = folderKey(key);
-        if (!group.folded.has(fold)) group.folded.set(fold, new Set());
-        group.folded.get(fold).add(key);
+      for (const { id: result, method, elements, sameRun = false } of holders) {
+        for (const element of elements) {
+          if (element.slot !== slot || (element.modality ?? null) !== modality) continue;
+          const held = { key: element.key, result, method, sameRun };
+          group.exact.set(held.key, held);
+          group.folded.set(folderKey(held.key), held);
+        }
       }
       groups.set(id, group);
     }
@@ -101,17 +123,25 @@ export function takenKeys({ stored, computed }) {
   };
   return {
     file(slot, key, modality) {
-      const fold = folderKey(key);
-      const group = groupOf(slot, modality);
-      if (group.stored.has(fold)) return true;
-      if ([...(group.folded.get(fold) ?? [])].some(spelled => spelled !== key)) return true;
+      if (groupOf(slot, modality).stored.has(folderKey(key))) return true;
       return modality !== null && perCell(slot) && groupOf(slot, null).stored.has(folderKey(modalityKey(modality, key)));
     },
     computed(slot, key, modality) {
-      return groupOf(slot, modality).exact.get(key) ?? null;
+      const { exact, folded } = groupOf(slot, modality);
+      return exact.get(key) ?? folded.get(folderKey(key)) ?? null;
     },
   };
 }
+
+/**
+ * Whether a computed result of `method` gives its keys to a run: only to
+ * one of its own method (the step run again), and not where that run is
+ * asked to keep both.
+ *
+ * @param {string} method - Of the result that holds them
+ * @param {{method: string, keep: boolean}} run
+ */
+export const givesWay = (method, run) => method === run.method && !run.keep;
 
 /**
  * The name and keys of a run, and what it replaces.
@@ -126,12 +156,15 @@ export function takenKeys({ stored, computed }) {
  * @param {TakenKeys} run.taken
  * @returns {{refusal: null, name: string|null, keys: Record<string, string>,
  *   replaces: Array<{slot: string, key: string, modality: string|null, result: string}>,
- *   renamed: Array<{slot: string, key: string, modality: string|null, from: string}>}
+ *   renamed: Array<{slot: string, key: string, modality: string|null, from: string}>,
+ *   beside: {slot: string, key: string, modality: string|null, method: string, number: number}|null}
  *   | {refusal: string, reason: 'not-portable'|'frame-index'|'reserved'|'reserved-prefix'|'held', free?: string}}
  *   `name`: a `named` result's (`leiden_2`), null for a set of fixed keys; `keys`: by output role, of the
  *   outputs this run writes; `replaces`: the mounted elements this run takes the place of (every element, under
  *   a key of the set, of a result holding a key it writes), in the outputs' order; `renamed`: each element this
- *   run writes under another key than its data made (`from`), in the outputs' order; `refusal`: one sentence,
+ *   run writes under another key than its data made (`from`), in the outputs' order; `beside`: the computed element
+ *   that keeps the name this run would have had though it was to replace what has it, the method it is of, and the
+ *   number the run takes instead; `refusal`: one sentence,
  *   when the given name cannot be written, and `reason`, the rule that refuses it: a key no file can hold
  *   (`not-portable`), one `computedKeyRefusal` refuses (its `code`), or one the dataset holds (`held`, with the
  *   name that is `free`)
@@ -169,19 +202,24 @@ export function decideKeys({ method, params, modality = null, varAxis = 'var', t
     if (reserved !== null) return { refusal: reserved.words, reason: reserved.code };
   }
 
-  /** The first element at a number that keeps the result from being written there, or undefined. */
-  const blockerAt = (number, { orComputed }) => at(number).any.find(element => computedKeyRefusal(element.slot, element.key) !== null
-    || taken.file(element.slot, element.key, element.modality)
-    || (orComputed && taken.computed(element.slot, element.key, element.modality) !== null));
+  const run = { method: method.id, keep: params.if_exists === 'keep' };
+  /** Whether the element is written where the file's own, or one Cellucid or anndata keeps for itself, is. */
+  const isTheirs = ({ slot, key, modality: of }) => computedKeyRefusal(slot, key) !== null || taken.file(slot, key, of);
+  /** The computed element that keeps the key of `element` from this run, or null. */
+  const keptBy = ({ slot, key, modality: of }) => {
+    const held = taken.computed(slot, key, of);
+    return held === null || (held.key === key && held.sameRun !== true && givesWay(held.method, run)) ? null : held;
+  };
   /**
-   * The first number from `from` that nothing blocks. A key that blocks one
-   * number and is the same at the next, or is reserved at both (a reserved
-   * start stays at the start), blocks every number: the method's keys do not
-   * follow its name, which is a fault of its definition, not of the data.
+   * The first number from `from` with no element `blocks` holds back. A key
+   * that is held at one number and is the same at the next, or is reserved
+   * at both (a reserved start stays at the start), is held at every number:
+   * the method's keys do not follow its name, which is a fault of its
+   * definition, not of the data.
    */
-  const firstFree = (from, rule) => {
+  const firstFree = (from, blocks) => {
     let number = from;
-    for (let blocker = blockerAt(number, rule); blocker !== undefined; blocker = blockerAt(number, rule)) {
+    for (let blocker = at(number).any.find(blocks); blocker !== undefined; blocker = at(number).any.find(blocks)) {
       const next = at(number + 1).any.find(element => element.role === blocker.role);
       if (next.key === blocker.key || (computedKeyRefusal(blocker.slot, blocker.key) !== null && computedKeyRefusal(next.slot, next.key) !== null)) {
         throw new ContractError('name-keys-every-number', `Method '${method.id}': name.keys gives '${next.key}' to its output '${blocker.role}' at every number, so ${elementWords(blocker)} never frees.`);
@@ -191,31 +229,35 @@ export function decideKeys({ method, params, modality = null, varAxis = 'var', t
     return number;
   };
 
-  // The first number no key of the dataset has: where a result of this name is written on this dataset.
-  let number = firstFree(1, { orComputed: false });
-  if (given !== null && number > 1) {
-    const held = /** @type {{slot: string, key: string, modality: string|null}} */ (blockerAt(1, { orComputed: false }));
+  const stored = given === null ? undefined : at(1).any.find(isTheirs);
+  if (stored !== undefined) {
+    const free = `${given}_${firstFree(1, element => isTheirs(element) || taken.computed(element.slot, element.key, element.modality) !== null)}`;
     return {
-      refusal: `The dataset holds ${elementWords(held)} (or a name that differs from it only in letter case), and a computed result never `
-        + `replaces it: give another name (${given}_${number} is free).`,
+      refusal: `The dataset holds ${elementWords(stored)} (or a name that differs from it only in letter case), and a computed result never `
+        + `replaces it: give another name (${free} is free).`,
       reason: 'held',
-      free: `${given}_${number}`,
+      free,
     };
   }
-  if (params.if_exists === 'keep') number = firstFree(number, { orComputed: true });
+  // Where a result of this name is written on this dataset: the first number neither the file nor a computed result
+  // that stays has.
+  const alone = firstFree(1, isTheirs);
+  const number = firstFree(alone, element => isTheirs(element) || keptBy(element) !== null);
   const { name, keys, renamed: madeOf, any } = at(number);
-  // A result this run writes a key of is replaced whole: its keys are one set (a gene selection of another flavour
-  // wrote other columns of it), so none of them stays beside this run's.
+  const keeper = number === alone || run.keep ? undefined : at(alone).any.find(element => keptBy(element) !== null);
+  const beside = keeper === undefined ? null : { slot: keeper.slot, key: keptBy(keeper).key, modality: keeper.modality, method: keptBy(keeper).method, number };
+  // The earlier result of this method that this run writes a key of is replaced whole: its keys are one set (a gene
+  // selection of another flavour wrote other columns of it), so none of them stays beside this run's.
   const displaced = new Set();
   for (const { role, slot, key, modality: of } of any) {
-    const result = written.has(role) ? taken.computed(slot, key, of) : null;
-    if (result !== null) displaced.add(result);
+    const held = written.has(role) ? taken.computed(slot, key, of) : null;
+    if (held !== null) displaced.add(held.result);
   }
   const replaces = [];
   for (const { slot, key, modality: of } of any) {
-    const result = taken.computed(slot, key, of);
-    if (result !== null && displaced.has(result)) replaces.push({ slot, key, modality: of, result });
+    const held = taken.computed(slot, key, of);
+    if (held !== null && displaced.has(held.result)) replaces.push({ slot, key, modality: of, result: held.result });
   }
   const renamed = any.filter(({ role }) => Object.hasOwn(keys, role) && Object.hasOwn(madeOf, role)).map(({ role, slot, key, modality: of }) => ({ slot, key, modality: of, from: madeOf[role] }));
-  return { refusal: null, name, keys, replaces, renamed };
+  return { refusal: null, name, keys, replaces, renamed, beside };
 }

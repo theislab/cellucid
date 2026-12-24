@@ -32,6 +32,7 @@
 import { formatCountOf } from '../../../utils/format-units.js';
 import { slotOf } from '../element-slots.js';
 import { DEFAULT_FRAME_INDEX, RESERVED_ELEMENT_NAMES } from '../reserved-names.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /** What cannot appear in a file name on every platform, with the path separators and control characters. */
 const FORBIDDEN = /[/\\<>:"|?*\u0000-\u001f]/;
@@ -55,14 +56,14 @@ const encoder = new TextEncoder();
  * @returns {string}
  */
 export function requireElementKey(key, what) {
-  if (typeof key !== 'string' || key === '') throw new TypeError(`${what} names must be non-empty text; got ${JSON.stringify(key) ?? String(key)}.`);
+  if (typeof key !== 'string' || key === '') throw new ContractError('store-name-text', `${what} names must be non-empty text; got ${JSON.stringify(key) ?? String(key)}.`);
   let problem = null;
   if (FORBIDDEN.test(key)) problem = 'contains a character that cannot appear in a file name on every platform (/ \\ < > : " | ? * or a control character)';
   else if (key === '.' || key === '..' || ZARR_METADATA_NAMES.includes(key)) problem = 'is reserved by the Zarr store layout';
   else if (key.endsWith(' ') || key.endsWith('.')) problem = 'ends with a space or a dot, which Windows removes from file names';
   else if (DEVICE_NAMES.has(key.split('.', 1)[0].toUpperCase())) problem = 'is a reserved device name on Windows';
   else if (encoder.encode(key).length > MAX_ELEMENT_NAME_BYTES) problem = `is ${formatCountOf(encoder.encode(key).length, 'byte')} long in UTF-8, longer than the ${MAX_ELEMENT_NAME_BYTES} a file name may be`;
-  if (problem !== null) throw new TypeError(`${what} '${key}' ${problem}. It becomes a path in the store, so rename it.`);
+  if (problem !== null) throw new ContractError('store-name-path', `${what} '${key}' ${problem}. It becomes a path in the store, so rename it.`);
   return key;
 }
 
@@ -197,8 +198,8 @@ export function requireDistinctElementKeys(keys, what) {
     const folded = folderKey(key);
     if (seen.has(folded)) {
       const first = seen.get(folded);
-      if (first === key) throw new TypeError(`${what} name '${key}' is used twice.`);
-      throw new TypeError(
+      if (first === key) throw new ContractError('store-name-twice', `${what} name '${key}' is used twice.`);
+      throw new ContractError('store-names-too-alike',
         `${what} names '${first}' and '${key}' differ only in letter case or Unicode form. They become folders of one ` +
         'Zarr group, which macOS and Windows take for one folder, so rename one of them.'
       );

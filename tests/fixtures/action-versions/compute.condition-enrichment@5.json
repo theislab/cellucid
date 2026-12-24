@@ -1,0 +1,170 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "alpha": {
+        "default": 0.1,
+        "exclusiveMinimum": 0,
+        "maximum": 1,
+        "type": "number"
+      },
+      "cells": {
+        "default": "auto",
+        "oneOf": [
+          {
+            "pattern": "^(auto|all|visible|((all|visible):)?page:.+)$",
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "among": {
+                "enum": [
+                  "all",
+                  "visible"
+                ]
+              },
+              "categories": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              "field": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "field",
+              "categories"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "condition": {
+        "additionalProperties": false,
+        "default": null,
+        "properties": {
+          "field": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "reference": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "test": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "reference",
+          "test"
+        ],
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "covariates": {
+        "default": null,
+        "items": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "minItems": 1,
+        "type": [
+          "array",
+          "null"
+        ],
+        "uniqueItems": true
+      },
+      "graph": {
+        "default": null,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "if_exists": {
+        "default": "replace",
+        "enum": [
+          "replace",
+          "keep"
+        ],
+        "type": "string"
+      },
+      "key_added": {
+        "default": null,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "n_pcs": {
+        "default": null,
+        "minimum": 1,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "paired": {
+        "default": false,
+        "type": "boolean"
+      },
+      "prop": {
+        "default": 0.1,
+        "exclusiveMinimum": 0,
+        "maximum": 1,
+        "type": "number"
+      },
+      "random_state": {
+        "default": 0,
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "sample_key": {
+        "default": null,
+        "oneOf": [
+          {
+            "const": false,
+            "type": "boolean"
+          },
+          {
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        ]
+      },
+      "show": {
+        "default": false,
+        "type": "boolean"
+      },
+      "use_rep": {
+        "default": null,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "type": "object"
+  },
+  "type": "compute.condition-enrichment",
+  "version": 5
+}

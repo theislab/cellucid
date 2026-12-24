@@ -1,0 +1,137 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "alpha": {
+        "default": 1,
+        "exclusiveMinimum": 0,
+        "type": "number"
+      },
+      "cells": {
+        "default": "auto",
+        "oneOf": [
+          {
+            "pattern": "^(auto|all|visible|((all|visible):)?page:.+)$",
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "among": {
+                "enum": [
+                  "all",
+                  "visible"
+                ]
+              },
+              "categories": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              "field": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "field",
+              "categories"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "gamma": {
+        "default": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "graph": {
+        "default": null,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "if_exists": {
+        "default": "replace",
+        "enum": [
+          "replace",
+          "keep"
+        ],
+        "type": "string"
+      },
+      "init_paga": {
+        "default": null,
+        "pattern": "^([^:/]+:)?(obs|var|raw\\.var|obsm|varm|raw\\.varm|obsp|uns)/.+$",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "init_pos": {
+        "default": "pca",
+        "enum": [
+          "pca",
+          "spectral",
+          "paga"
+        ],
+        "type": "string"
+      },
+      "key_added": {
+        "default": null,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "maxiter": {
+        "default": 300,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "min_dist": {
+        "default": 0.5,
+        "minimum": 0,
+        "type": "number"
+      },
+      "n_components": {
+        "default": 2,
+        "enum": [
+          2,
+          3
+        ],
+        "type": "integer"
+      },
+      "negative_sample_rate": {
+        "default": 5,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "random_state": {
+        "default": 0,
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "show": {
+        "default": false,
+        "type": "boolean"
+      },
+      "spread": {
+        "default": 1,
+        "exclusiveMinimum": 0,
+        "type": "number"
+      }
+    },
+    "type": "object"
+  },
+  "type": "compute.umap",
+  "version": 3
+}

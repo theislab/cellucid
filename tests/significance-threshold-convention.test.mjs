@@ -22,10 +22,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { mannWhitneyU as coreMannWhitneyU } from '../assets/js/app/analysis/operations/math-utils.js';
-import {
-  benjaminiHochbergAdjusted,
-  mannWhitneyU,
-} from '../assets/js/app/analysis/stats/statistical-tests.js';
+import { benjaminiHochbergAdjusted } from '../assets/js/app/analysis/stats/corrected-p-values.js';
+import { mannWhitneyU } from '../assets/js/app/analysis/stats/statistical-tests.js';
 import { rankGroupGenes } from '../assets/js/app/analysis/genes-panel/marker-selection.js';
 import volcanoPlotDefinition from '../assets/js/app/analysis/plots/types/volcanoplot.js';
 
@@ -61,6 +59,7 @@ function volcanoOptions(overrides = {}) {
     pointSize: 6,
     showThresholdLines: false,
     highlightGenes: [],
+    xLimit: 0,
     ...overrides,
   };
 }

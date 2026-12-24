@@ -7,7 +7,8 @@
  * answer it), the effort chosen and sent, a message and its steps finding
  * each other (Show, the timeline's turn with its agent and model, its Chat
  * button), and the chat's own tools: Copy, what was sent, the tokens, Edit,
- * Export, Try again, the first prompts offered, `/`, and a token budget;
+ * Export, Try again, the first prompts offered, `/`, and a spending limit;
+ * a message sent while a turn runs, and the earlier chats of the history;
  * and the chat across datasets (the chat belongs to the tab, a history to
  * its dataset): the agent opening another dataset goes on there, the person
  * opening one stops the turn, each history keeps its part. The Agents
@@ -20,19 +21,13 @@ import { expectDownloadNamed } from './helpers/downloads.mjs';
 import { START, TRAJECTORY, expectSettledOn, startUrl } from './helpers/dataset-loading.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { tabKey } from './helpers/dialog-keys.mjs';
+import { lookAt } from './helpers/walk.mjs';
+import { pricesDay } from '../../assets/js/app/agent/providers/prices.js';
 import {
   COLOR_BY_SCORE, agentRequests, installScriptedModel, observeProductErrors, openAgentDataset, openChat,
-  queueReplies, say, stepFacts, waitForHold, waitForTurnEnd,
+  queueReplies, releaseHold, say, stepFacts, waitForHold, waitForTurnEnd,
 } from './helpers/agent-chat.mjs';
-
-/** A clipboard that keeps what was copied (`window.__copied`), the same in every engine. */
-function installClipboard() {
-  window.__copied = [];
-  Object.defineProperty(navigator, 'clipboard', {
-    configurable: true,
-    value: { writeText: async text => { window.__copied.push(text); } },
-  });
-}
+import { installClipboard } from './helpers/clipboard.mjs';
 
 async function openSettings(page) {
   await page.locator('#agent-chat-settings-btn').click();
@@ -182,14 +177,23 @@ test.describe('agent chat features', () => {
       await say(page, 'Take the color away');
       expect(await stepTypes()).toEqual(['color.by', 'color.by']);
 
-      // A new chat asks again; Always sets heavy work to Allow for every agent.
+      // A new chat asks again, for a tool the model looked for and called by its name too; Always sets heavy work to Allow for every agent.
       await page.locator('#agent-chat-new').click();
-      await queueReplies(page, [{ calls: [COLOR_BY_SCORE] }, { text: 'Colored again.' }]);
+      await queueReplies(page, [
+        { calls: [{ name: 'cellucid_find_tools', args: { words: 'color the cells by a field' } }] },
+        { calls: [{ name: 'cellucid_call', args: { name: 'color_by', arguments: COLOR_BY_SCORE.args } }] },
+        { text: 'Colored again.' },
+      ]);
       await page.locator('#agent-chat-input').fill('Color by score again');
       await page.locator('#agent-chat-input').press('Enter');
       await expect(card).toHaveCount(1);
+      await expect(card.locator('.agent-confirm-title')).toHaveText(/^Claude \(chat\) asks to color the cells by a field or gene: /);
       await card.locator('.agent-confirm-allow-always').click();
       await waitForTurnEnd(page);
+      // Its row is the tool's own, as if it had been called without the search.
+      await expect(page.locator('#agent-chat-log .agent-tool')).toHaveCount(2);
+      await expect(page.locator('#agent-chat-log .agent-tool[data-tool="cellucid_find_tools"]')).toContainText('Find a Cellucid tool: color the cells by a field');
+      await expect(page.locator('#agent-chat-log .agent-tool[data-tool="color_by"]')).toHaveCount(1);
       expect(await stepTypes()).toEqual(['color.by', 'color.by', 'color.by']);
       expect((await storedPermissions(page)).kinds.heavy).toBe('allow');
       await openSettings(page);
@@ -224,7 +228,18 @@ test.describe('agent chat features', () => {
       await expect(foot.locator('.agent-turn-sent')).toHaveAttribute('aria-expanded', 'true');
       await expect(foot.locator('.agent-turn-sent-line')).toHaveText(/^Sent to Scripted model: your message and 1 tool result \([\d,]+ characters\)\. That is all that left this browser for this turn; the dataset's files stay here, but a result can carry part of the data \(the values of cells, a picture of the plot\)\. This turn: [\d,]+ tokens read \(0 from the cache\), 30 written, in 2 calls\.$/);
       await openSettings(page);
-      await expect(page.locator('#agent-chat-usage')).toHaveText(/^This chat: [\d,]+ tokens read \(0 from the cache\), 30 written, in 2 calls\.$/);
+      await expect(page.locator('#agent-chat-usage')).toHaveText(/^This chat: [\d,]+ tokens$/);
+      await lookAt(page, test.info(), 'chat-usage', {
+        subject: '#agent-chat-settings', part: '.agent-chat-usage', box: '#agent-chat-panel', controls: '.agent-chat-usage button', widths: 'as-is',
+      });
+      // The (i) beside it says the same tokens apart, then what the estimate of a model with a list price is, and of which day.
+      await page.locator('#agent-chat-usage-info-btn').click();
+      await expect(page.locator('#agent-chat-usage-info-tooltip')).toBeVisible();
+      await expect(page.locator('#agent-chat-usage-info-tooltip')).toContainText(/[\d,]+ tokens read \(0 from the cache\), 30 written, in 2 calls\./);
+      await expect(page.locator('#agent-chat-usage-info-tooltip')).toContainText(pricesDay());
+      await page.keyboard.press('Escape');
+      await expect(page.locator('#agent-chat-usage-info-tooltip')).toBeHidden();
+      await expect(page.locator('#agent-chat-settings')).toBeVisible();
       await closeSettings(page);
 
       await log.locator('.agent-msg-user .agent-msg-edit').click();
@@ -312,6 +327,8 @@ test.describe('agent chat features', () => {
     }), 'the agent and model: one line').toBe(1);
     await page.locator('#agent-chat-collapse').click();
     await expect(page.locator('#agent-chat-panel')).toBeHidden();
+    // A row's tools show under the pointer.
+    await turn.hover();
     await turn.locator('.hg-chat').click();
     await expect(page.locator('#agent-chat-panel')).toBeVisible();
     await expect(log.locator(`.agent-msg-user[data-turn="${step.turn}"]`)).toBeInViewport();
@@ -338,7 +355,7 @@ test.describe('agent chat features', () => {
     expect(await page.evaluate(() => [...document.querySelectorAll('#agent-chat-log .agent-msg-agent')].at(-1)?.textContent ?? '')).toContain('Colored by');
   });
 
-  test('the empty chat offers first prompts from the dataset; / opens the chat at its message; a budget stops the chat before its next call', async ({ page }) => {
+  test('the empty chat offers first prompts from the dataset; / opens the chat at its message; a spending limit stops the chat before its next call', async ({ page }) => {
     const errors = observeProductErrors(page);
     await openAgentDataset(page);
     await openChat(page);
@@ -370,14 +387,123 @@ test.describe('agent chat features', () => {
     await openSettings(page);
     await page.locator('#agent-chat-budget').fill('500');
     await page.locator('#agent-chat-budget').press('Tab');
-    await expect(page.locator('#agent-chat-usage')).toHaveText('This chat: 900 tokens read (0 from the cache), 100 written, in 1 call. Budget 500 tokens: spent.');
+    await expect(page.locator('#agent-chat-usage')).toHaveText('This chat: 1,000 tokens · limit spent');
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cellucid:agent-chat')).budget)).toBe(500);
+    // A number the box cannot take keeps the limit there is: only an emptied box lifts it.
+    await page.locator('#agent-chat-budget').fill('0');
+    await page.locator('#agent-chat-budget').press('Tab');
+    await expect.poll(() => page.locator('#agent-chat-budget').evaluate(box => box.validationMessage)).toContain('a whole number of tokens');
     expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cellucid:agent-chat')).budget)).toBe(500);
     await closeSettings(page);
     const calls = (await agentRequests(page)).length;
     await say(page, 'Go on');
     await expect(page.locator('#agent-chat-log .agent-msg-note[data-kind="limit"]'))
-      .toContainText('This chat used 1,000 tokens, its budget is 500; raise it in the chat settings to go on.');
+      .toContainText('This chat used 1,000 tokens, its spending limit is 500; raise it in the chat settings to go on.');
     expect((await agentRequests(page)).length).toBe(calls);
+    expect(errors).toEqual([]);
+  });
+
+  test('a message sent while a turn runs waits for the step under way, is read next, and can be taken back; Stop has it read at once', async ({ page }) => {
+    const errors = observeProductErrors(page);
+    await openAgentDataset(page);
+    await openChat(page);
+    const input = page.locator('#agent-chat-input');
+    const waiting = page.locator('#agent-chat-tray .agent-chat-waiting');
+    const asked = page.locator('#agent-chat-log .agent-msg-user .agent-msg-text');
+    const sendTyped = async text => {
+      await input.fill(text);
+      await expect(page.locator('#agent-chat-send')).toBeVisible();
+      await input.press('Enter');
+      await expect(input).toHaveValue('');
+      await expect(waiting).toContainText(`Next: ${text}`);
+    };
+    const begin = async (text, hold) => {
+      await input.fill(text);
+      await input.press('Enter');
+      await waitForHold(page, hold);
+      await expect(page.locator('#agent-chat-send')).toBeHidden();
+    };
+
+    // The reply under way makes one more call, then the person's words are read before anything else is done.
+    await queueReplies(page, [
+      { text: 'Coloring.', hold: 'first', calls: [COLOR_BY_SCORE] },
+      { text: 'By cell type, as you said.' },
+    ]);
+    await begin('Color by score and go through every field', 'first');
+    await sendTyped('No, by cell type');
+    await releaseHold(page, 'first');
+    await waitForTurnEnd(page);
+    await expect(asked).toHaveText(['Color by score and go through every field', 'No, by cell type']);
+    await expect(waiting).toBeHidden();
+    await expect(page.locator('#agent-chat-log .agent-msg-agent').last()).toContainText('By cell type, as you said.');
+    expect((await agentRequests(page)).at(-1).messages.map(message => message.role)).toEqual(['user', 'assistant', 'tool', 'user']);
+
+    // Taken back, it is in the field, and the turn goes on to its end.
+    await queueReplies(page, [{ text: 'Reading.', hold: 'second' }]);
+    await begin('Read the fields', 'second');
+    await sendTyped('Only the clusters');
+    await waiting.getByRole('button', { name: 'Take the message back into the field' }).click();
+    await expect(input).toHaveValue('Only the clusters');
+    await expect(input).toBeFocused();
+    await releaseHold(page, 'second');
+    await waitForTurnEnd(page);
+    await expect(asked).toHaveCount(3);
+    await expect(input).toHaveValue('Only the clusters');
+
+    // Stop: read now.
+    await queueReplies(page, [{ text: 'A long look. '.repeat(20), hold: 'third' }, { text: 'Stopped that; only the clusters.' }]);
+    await begin('Look at everything', 'third');
+    await sendTyped('Only the clusters');
+    await page.locator('#agent-chat-stop').click();
+    await expect(page.locator('#agent-chat-log .agent-msg-agent').last()).toContainText('Stopped that; only the clusters.');
+    await waitForTurnEnd(page);
+    await expect(asked.last()).toHaveText('Only the clusters');
+    expect(errors).toEqual([]);
+  });
+
+  test('an earlier chat of the history is a click away, goes on where it stood, and its turn opens it from the history; settings keep their height under a long chat', async ({ page }) => {
+    const errors = observeProductErrors(page);
+    await openAgentDataset(page);
+    await openChat(page);
+    const earlier = page.locator('#agent-chat-earlier');
+    const asked = page.locator('#agent-chat-log .agent-msg-user .agent-msg-text');
+    await expect(earlier).toBeHidden();
+    await queueReplies(page, [{ calls: [COLOR_BY_SCORE] }, { text: 'Colored by **score**.' }]);
+    await say(page, 'Color by score');
+    const turn = await page.evaluate(() => window._cellucidHistories.current().active.steps.values().toArray().at(-1).by.turn);
+    await page.locator('#agent-chat-new').click();
+    await expect(asked).toHaveCount(0);
+    await queueReplies(page, [{ text: 'Line by line.\n\n'.repeat(60) }]);
+    await say(page, 'Tell me everything about the clusters');
+
+    // The settings are as high under this chat as under an empty one.
+    const height = async () => {
+      await openSettings(page);
+      const { height: shown } = await page.locator('#agent-chat-settings').boundingBox();
+      await closeSettings(page);
+      return shown;
+    };
+    const long = await height();
+    await page.locator('#agent-chat-new').click();
+    expect(long).toBe(await height());
+
+    // Both chats, the latest first.
+    await earlier.click();
+    const items = page.locator('.agent-chat-earlier-menu').getByRole('menuitem');
+    await expect(items.locator('.open-menu-item-label')).toHaveText(['Tell me everything about the clusters', 'Color by score']);
+    await items.last().click();
+    await expect(asked).toHaveText(['Color by score']);
+    await expect(page.locator('#agent-chat-input')).toBeFocused();
+    // It goes on: the model reads what was said in it.
+    await queueReplies(page, [{ text: 'It was the score.' }]);
+    await say(page, 'What was it?');
+    expect((await agentRequests(page)).at(-1).messages.map(message => message.role)).toEqual(['user', 'assistant', 'tool', 'assistant', 'user']);
+
+    // From the history, a turn opens the chat that holds it.
+    await page.locator('#agent-chat-new').click();
+    await expect(asked).toHaveCount(0);
+    expect(await page.evaluate(async id => (await import('/assets/js/app/agent/history-link.js')).revealTurn(id), turn)).toBe(true);
+    await expect(asked).toHaveText(['Color by score', 'What was it?']);
     expect(errors).toEqual([]);
   });
 

@@ -64,9 +64,11 @@ import {
   pagaInk,
   pagaNodeDisc,
 } from '../../../../../rendering/overlays/paga/paga-plan.js';
+import { drawnLineWidth } from '../../../../../rendering/shaders/edge-grid-shaders.js';
 import { createPlotPlacement, projectOntoSource } from '../utils/plot-fit.js';
-import { figureTextMeasure, wrapWords } from '../utils/text-measure.js';
+import { textMeasureIn, wrapWords } from '../../../../../utils/text-measure.js';
 import { pagaEdgesText } from '../../../../exports/figure/overlay-fidelity.js';
+import { ContractError } from '../../../../../utils/errors.js';
 
 /**
  * The graph a view draws, as a figure carries it (`planFor` of the PAGA
@@ -93,20 +95,20 @@ const GRAPH_KEYS = Object.freeze(['categories', 'groups', 'name', 'plan']);
 export function assertFigurePagaGraph(graph, dimension, context) {
   if (graph === null) return null;
   if (graph === undefined || typeof graph !== 'object' || Array.isArray(graph)) {
-    throw new TypeError(`${context} must be a view's PAGA graph or null.`);
+    throw new ContractError('figure-groups-graph', `${context} must be a view's PAGA graph or null.`);
   }
   const keys = Object.keys(graph).sort();
   if (keys.length !== GRAPH_KEYS.length || keys.some((key, index) => key !== GRAPH_KEYS[index])) {
-    throw new TypeError(`${context} must have exactly ${GRAPH_KEYS.join(', ')}.`);
+    throw new ContractError('figure-groups-keys', `${context} must have exactly ${GRAPH_KEYS.join(', ')}.`);
   }
   const { plan, name, groups, categories } = /** @type {any} */ (graph);
-  if (!isPagaPlan(plan)) throw new TypeError(`${context}.plan must be a plan the PAGA overlay draws (planPagaGraph).`);
-  if (plan.dimension !== dimension) throw new RangeError(`${context}.plan is of a ${plan.dimension}-dimensional view; its view has ${dimension}.`);
+  if (!isPagaPlan(plan)) throw new ContractError('figure-groups-plan', `${context}.plan must be a plan the PAGA overlay draws (planPagaGraph).`);
+  if (plan.dimension !== dimension) throw Object.assign(new RangeError(`${context}.plan is of a ${plan.dimension}-dimensional view; its view has ${dimension}.`), { code: 'figure-groups-dimension' });
   for (const [label, value] of [['name', name], ['groups', groups]]) {
-    if (typeof value !== 'string' || value.length === 0) throw new TypeError(`${context}.${label} must be a non-empty string.`);
+    if (typeof value !== 'string' || value.length === 0) throw new ContractError('figure-groups-text', `${context}.${label} must be a non-empty string.`);
   }
   if (!Array.isArray(categories) || plan.nodes.some(node => node.group >= categories.length)) {
-    throw new TypeError(`${context}.categories must name every group of its plan.`);
+    throw new ContractError('figure-groups-names', `${context}.categories must name every group of its plan.`);
   }
   return /** @type {FigurePagaGraph} */ (graph);
 }
@@ -148,7 +150,7 @@ export function pagaLegendKey(graph) {
 function paperOf(background, backgroundColor) {
   if (background === 'transparent') return [1, 1, 1];
   const rgb = rgb01OfHex(backgroundColor);
-  if (rgb === null) throw new TypeError('A figure\'s PAGA graph needs its paper as an exact #RRGGBB color.');
+  if (rgb === null) throw new ContractError('figure-groups-paper', 'A figure\'s PAGA graph needs its paper as an exact #RRGGBB color.');
   return rgb;
 }
 
@@ -177,7 +179,7 @@ const cssOf = rgba => `rgb(${rgba[0]},${rgba[1]},${rgba[2]})`;
  *
  * @param {object} options
  * @param {FigurePagaGraph} options.graph
- * @param {object} options.renderState - the view's: its `mvpMatrix`, viewport and `backdrop.pixelRatio`
+ * @param {object} options.renderState - the view's: its `mvpMatrix`, viewport and `pixelRatio`
  * @param {{x: number, y: number, width: number, height: number}} options.plotRect
  * @param {object|null} [options.crop]
  * @param {string} options.background - the figure's background mode
@@ -187,13 +189,13 @@ const cssOf = rgba => `rgb(${rgba[0]},${rgba[1]},${rgba[2]})`;
  */
 export function planPagaFigure({ graph, renderState, plotRect, crop = null, background, backgroundColor, leastLine = 0 }) {
   if (!(Number.isFinite(leastLine) && leastLine >= 0)) {
-    throw new TypeError('A figure\'s PAGA graph takes the least width of a line as plot units, 0 or more (leastLine).');
+    throw new ContractError('figure-groups-least-line', 'A figure\'s PAGA graph takes the least width of a line as plot units, 0 or more (leastLine).');
   }
   const { plan } = graph;
   const { source, scale } = createPlotPlacement({ renderState, plotRect, crop });
-  const pixelRatio = renderState.backdrop?.pixelRatio;
+  const { pixelRatio } = renderState;
   if (!(Number.isFinite(pixelRatio) && pixelRatio > 0)) {
-    throw new TypeError('A figure\'s PAGA graph needs its pane\'s device pixels a CSS pixel (renderState.backdrop.pixelRatio).');
+    throw new ContractError('figure-groups-pixel-ratio', 'A figure\'s PAGA graph needs its pane\'s device pixels a CSS pixel (renderState.pixelRatio).');
   }
   // Plot units a CSS pixel of the pane covers, and a pixel of the pane.
   const css = pixelRatio * scale;
@@ -235,8 +237,8 @@ export function planPagaFigure({ graph, renderState, plotRect, crop = null, back
       y0: ay + uy * trimFrom,
       x1: bx - ux * end,
       y1: by - uy * end,
-      // Never thinner than a pixel of the pane, as the screen draws a line, nor than the least asked for.
-      width: Math.max(edge.widthPx * pixelRatio * scale, scale, leastLine),
+      // The pane's drawn width (never under a pixel of it), nor thinner than the least asked for.
+      width: Math.max(drawnLineWidth(edge.widthPx, pixelRatio) * scale, leastLine),
       // The byte the screen draws the edge's opacity in.
       opacity: Math.round(edge.alpha * 255) / 255,
       head: edge.arrow
@@ -284,7 +286,7 @@ const edgeName = edge => `${edge.from} ${edge.arrow ? '→' : '–'} ${edge.to}`
  * to the plot), its glyph and box, in plot units, at the figure's text size.
  */
 function planInPlotKey(figure, { plotRect, fontFamily, fontSizePx }) {
-  const measure = figureTextMeasure(fontFamily);
+  const measure = textMeasureIn(fontFamily);
   const size = Math.max(8, fontSizePx * 0.85);
   const pad = size * 0.5;
   const glyph = size * 2.2;
@@ -317,7 +319,7 @@ function glyphShapes(key) {
  * @returns {string}
  */
 export function renderSvgPaga(figure, { plotRect, ink, fontFamily, fontSizePx, inPlotKey }) {
-  if (typeof inPlotKey !== 'boolean') throw new TypeError('A PAGA graph is drawn with its key in the plot or in the legend (inPlotKey).');
+  if (typeof inPlotKey !== 'boolean') throw new ContractError('figure-groups-key-place', 'A PAGA graph is drawn with its key in the plot or in the legend (inPlotKey).');
   const parts = [`<g class="cellucid-paga">`];
   const edgeInk = escapeXml(figure.ink);
   for (const edge of figure.edges) {
@@ -359,7 +361,7 @@ export function renderSvgPaga(figure, { plotRect, ink, fontFamily, fontSizePx, i
  * @param {{plotRect: object, ink: object, fontFamily: string, fontSizePx: number, inPlotKey: boolean}} style
  */
 export function drawCanvasPaga(ctx, figure, { plotRect, ink, fontFamily, fontSizePx, inPlotKey }) {
-  if (typeof inPlotKey !== 'boolean') throw new TypeError('A PAGA graph is drawn with its key in the plot or in the legend (inPlotKey).');
+  if (typeof inPlotKey !== 'boolean') throw new ContractError('figure-groups-key-place', 'A PAGA graph is drawn with its key in the plot or in the legend (inPlotKey).');
   ctx.save();
   ctx.beginPath();
   ctx.rect(plotRect.x, plotRect.y, plotRect.width, plotRect.height);

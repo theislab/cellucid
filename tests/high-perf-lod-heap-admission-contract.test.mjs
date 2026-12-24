@@ -1,5 +1,5 @@
 /**
- * A level-of-detail build is admitted against the tab's heap before it starts.
+ * A spatial index build is admitted against the tab's heap before it starts.
  *
  * The renderer already refuses a dataset larger than the device's alpha-texture
  * capacity before allocating anything, because `MAX_TEXTURE_SIZE` is a number
@@ -16,7 +16,7 @@
  */
 import { DEFAULT_CELL_PRIORITY } from '../assets/js/data/cell-priority.js';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -29,9 +29,9 @@ import {
   HighPerfRenderer,
 } from '../assets/js/rendering/high-perf-renderer.js';
 
-const RENDERER_SOURCE_PATH = path.resolve(
+const RENDERING_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
-  '../assets/js/rendering/high-perf-renderer.js',
+  '../assets/js/rendering',
 );
 
 const MIB = 1024 * 1024;
@@ -103,18 +103,18 @@ function simulateHeap(t, usage) {
 function recordCalculationNotifications(t) {
   const notifications = getNotificationCenter();
   const previous = {
-    completeCalculation: notifications.completeCalculation,
-    failCalculation: notifications.failCalculation,
+    complete: notifications.complete,
+    fail: notifications.fail,
     hasNotification: notifications.hasNotification,
-    startCalculation: notifications.startCalculation,
+    loading: notifications.loading,
   };
   const started = [];
   let nextId = 1;
   Object.assign(notifications, {
-    completeCalculation() {},
-    failCalculation() {},
+    complete() {},
+    fail() {},
     hasNotification: () => true,
-    startCalculation(message, kind) {
+    loading(message, kind) {
       started.push({ kind, message });
       return `lod-admission-${nextId++}`;
     },
@@ -145,7 +145,7 @@ function recordErrorNotifications(t) {
  */
 function enableLodAndRequest(renderer) {
   renderer.setAdaptiveLOD(true);
-  renderer._requestSpatialIndex({ kind: 'live' }, true);
+  renderer._requestSpatialIndex({ kind: 'live' });
 }
 
 function makePositions(pointCount) {
@@ -265,7 +265,7 @@ test(
     assert.equal(staged.length, 0);
     assert.deepEqual(started, [], 'no build was started');
     // A refused build is not retried every frame.
-    renderer._requestSpatialIndex({ kind: 'live' }, true);
+    renderer._requestSpatialIndex({ kind: 'live' });
     assert.equal(errors.length, 1);
   },
 );
@@ -346,27 +346,6 @@ test(
   },
 );
 
-test('the plain path is never refused by the LOD admission check', (t) => {
-  // LOD off and frustum culling being switched on: the tree carries no LOD
-  // levels, so none of the projected heap applies. The limit here is far below
-  // anything a LOD build of this size could fit in.
-  simulateHeap(t, { limitBytes: 1, usedBytes: 0 });
-  recordCalculationNotifications(t);
-  const { renderer, staged } = makeRenderer({ pointCount: 40_000_000 });
-
-  renderer.setFrustumCulling(true);
-  renderer._requestSpatialIndex({ kind: 'live' }, false);
-
-  assert.equal(renderer.useFrustumCulling, true);
-  assert.equal(staged.length, 0);
-  const tree = renderer.spatialIndices.get(3);
-  assert.ok(tree !== undefined, 'a frustum-only tree must still be built');
-  assert.ok(
-    !Array.isArray(tree.lodLevels) || tree.lodLevels.length === 0,
-    'a frustum-only tree must carry no LOD levels',
-  );
-});
-
 test(
   'the live-geometry build path refuses before it starts any work',
   (t) => {
@@ -381,17 +360,8 @@ test(
     const { renderer } = makeRenderer({ geometryPoints, pointCount: 8 });
 
     assert.throws(
-      () => renderer._getOrBuildSpatialIndexForDimension(3, false, true),
-      (error) => {
-        assert.ok(error instanceof RangeError);
-        assert.ok(
-          error.message.includes(
-            `level-of-detail index for ${geometryPoints.toLocaleString('en-US')} cells`,
-          ),
-          error.message,
-        );
-        return true;
-      },
+      () => renderer._getOrBuildSpatialIndexForDimension(3, false),
+      { code: 'render-lod-build-memory' },
     );
     assert.deepEqual(started, []);
     assert.equal(renderer.spatialIndices.size, 0);
@@ -403,28 +373,28 @@ test('every LOD tree construction is admitted first', async () => {
   // unbounded path for one entry point while the others stayed bounded. A
   // build request (`_buildSpatialTreeJob`, worker or inline) is a LOD build
   // like any other.
-  const source = await readFile(RENDERER_SOURCE_PATH, 'utf8');
   const events = [];
   const pattern =
-    /(?<definition>function\s+)?requireLodBuildHeapHeadroom\(|new SpatialIndex\(|this\._buildSpatialTreeJob\(|\.ensureLODLevels\(\)/g;
-  for (const match of source.matchAll(pattern)) {
-    if (match[0].startsWith('new SpatialIndex') || match[0].startsWith('this._buildSpatialTreeJob') || match[0] === '.ensureLODLevels()') {
-      events.push('construct');
-    } else if (match.groups.definition === undefined) {
-      events.push('admit');
+    /(?<definition>function\s+)?requireLodBuildHeapHeadroom\(|new SpatialIndex\(|this\._buildSpatialTreeJob\(/g;
+  const files = (await readdir(RENDERING_ROOT, { recursive: true })).filter(file => file.endsWith('.js')).sort();
+  for (const file of files) {
+    const source = await readFile(path.join(RENDERING_ROOT, file), 'utf8');
+    for (const match of source.matchAll(pattern)) {
+      if (match[0].startsWith('new SpatialIndex') || match[0].startsWith('this._buildSpatialTreeJob')) {
+        events.push(`construct in ${file}`);
+      } else if (match.groups.definition === undefined) {
+        events.push(`admit in ${file}`);
+      }
     }
   }
-  const constructions = events.filter((e) => e === 'construct').length;
+  const constructions = events.filter((e) => e.startsWith('construct'));
   assert.ok(
-    constructions >= 3,
-    `expected the known LOD construction sites, found ${constructions}`,
+    constructions.length >= 3,
+    `expected the known LOD construction sites, found ${constructions.length}`,
   );
   assert.deepEqual(
     events,
-    Array.from(
-      { length: constructions * 2 },
-      (_unused, index) => (index % 2 === 0 ? 'admit' : 'construct'),
-    ),
+    constructions.flatMap((e) => [e.replace('construct', 'admit'), e]),
     'every `new SpatialIndex(` must be immediately preceded by its ' +
     '`requireLodBuildHeapHeadroom(` admission check',
   );
@@ -450,7 +420,7 @@ test(
     const builds = [];
     renderer._buildSpatialTreeJob = (...args) => builds.push(args);
     renderer.setAdaptiveLOD(true);
-    renderer._requestSpatialIndex({ kind: 'live' }, true);
+    renderer._requestSpatialIndex({ kind: 'live' });
     assert.deepEqual(errors, []);
     assert.equal(builds.length, 1, 'the worker build is started');
     // Where there is no worker the build runs on this thread, and the whole
@@ -458,7 +428,7 @@ test(
     delete globalThis.Worker;
     const inline = makeRenderer({ pointCount });
     inline.renderer.setAdaptiveLOD(true);
-    inline.renderer._requestSpatialIndex({ kind: 'live' }, true);
+    inline.renderer._requestSpatialIndex({ kind: 'live' });
     assert.equal(errors.length, 1);
     assert.match(errors[0], /The live view \(\dD\) cannot build a level-of-detail index for 100,000,000 cells/);
   },

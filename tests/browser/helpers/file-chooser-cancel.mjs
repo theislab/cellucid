@@ -20,7 +20,7 @@
  * its chooser intercepted, a file set, fires in Firefox 159 `cancel`, then
  * `input`, `change`; in Firefox 153, Chromium 158 and WebKit 27.2 `input`,
  * `change`. Without the guard the session picker settles on that `cancel`,
- * and a spec that loads a session file through Load… › Open a session
+ * and a spec that loads a session file through Open… › Open a session
  * file… sees nothing loaded.
  *
  * In a person's Firefox the picker is the real one and `cancel` means they

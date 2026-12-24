@@ -1,55 +1,45 @@
 #!/usr/bin/env node
 /**
- * Keep examples of every version of the parameters of every action whose
- * steps are recorded (effect `state`, `view` or `layout`; a read or a move of
- * the history records no step, so it has no version), so a history recorded
- * with older parameters keeps replaying:
+ * Keep the shape of the parameters of every action whose steps are recorded
+ * (effect `state`, `view` or `layout`; a read or a move of the history
+ * records no step, so it has no version), at the version it is at:
  *
  *   tests/fixtures/action-versions/<type>@<version>.json
- *     {type, version, params: <the shape of that version's params schema>, examples: [<params of that version>, …]}
+ *     {type, version, params: <the shape of that version's params schema>}
  *
  * The shape is the schema without its words (`actionParamsShape` in
  * `app/actions/catalog.js`): rewording a description changes no parameter,
  * while a new, renamed or retyped parameter, another enumeration, bound or
- * default does. The examples use every property of the schema, optional ones
- * included, and every branch of every `oneOf` (`examplesOf` in
- * `app/actions/schema.js`), so an upgrader that forgets one fails.
+ * default does. A step records its action's version (`Step.v`), and a step of
+ * another version is shown, never applied again, so a changed shape must
+ * bump the version. The drift test (`tests/action-versions-contract.test.mjs`)
+ * fails
  *
- * A file is written once, for the version an action is at now, and never
- * changed afterwards: it is the record of what that version's parameters
- * were. The drift test (`tests/action-versions-contract.test.mjs`) fails
+ * - when an action's params shape differs from its version's file: a change
+ *   of the parameters without a version bump (bump `version` in its
+ *   definition and run this script, which writes the new version's file in
+ *   place of the old one's);
+ * - when a recorded action has no file at its version, or a file names an
+ *   action, or a version, the catalog is not at.
  *
- * - when an action's params shape differs from its current version's file: a
- *   change of the parameters without a version bump (bump `version` in its
- *   definition, add `upgrade[<old version>]`, and run this script, which
- *   writes the new version's file beside the old one's);
- * - when an example of an earlier version, upgraded step by step
- *   (`upgradeParams`), is not valid for the parameters now (an upgrader the
- *   action declares values-only, `valuesOnlyUpgrade`, refuses instead, and
- *   that is its record);
- * - when a version of an action has no file, or a file names an action, or a
- *   version, the catalog does not record.
+ * This script never writes over a file of the version an action is at, so
+ * that version's shape stays what it was when the version was made.
  *
- * A file is written once and kept: this script never writes over one that
- * exists, so a version's shape stays what it was when the version was made.
- *
- *   node scripts/generate-action-versions.mjs            # write the missing files, remove those of removed actions
+ *   node scripts/generate-action-versions.mjs            # write the missing files, remove those of other versions and removed actions
  *   node scripts/generate-action-versions.mjs --check    # exit 1 when a file is missing, stale or orphaned
  *
- * An action removed from the catalog (or that no longer records steps)
- * takes its files with it: nothing can replay its steps any more ("Recorded
- * with another version"). The files are canonical JSON (keys sorted,
- * two-space indent, one trailing newline), as the catalog is.
+ * The files are canonical JSON (keys sorted, two-space indent, one trailing
+ * newline), as the catalog is.
  */
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { actionParamsShape, createActionCatalog, ParamsNotUpgradable, upgradeParams } from '../assets/js/app/actions/catalog.js';
+import { actionParamsShape, createActionCatalog } from '../assets/js/app/actions/catalog.js';
 import { ACTION_DEFINITIONS } from '../assets/js/app/actions/definitions/index.js';
-import { examplesOf, schemaProblem } from '../assets/js/app/actions/schema.js';
 import { sortedKeys } from './generate-action-catalog.mjs';
+import { wasStarted } from './lib/started.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const ACTION_VERSIONS_DIR = path.join(ROOT, 'tests', 'fixtures', 'action-versions');
@@ -66,11 +56,9 @@ function shapeText(schema) {
   return JSON.stringify(sortedKeys(actionParamsShape(schema)));
 }
 
-/** The canonical text of the current version's file of a recorded action. */
-export function renderVersionExample(definition) {
-  const record = {
-    type: definition.type, version: definition.version, params: actionParamsShape(definition.params), examples: examplesOf(definition.params),
-  };
+/** The canonical text of the file of a recorded action at the version it is at. */
+export function renderVersionFile(definition) {
+  const record = { type: definition.type, version: definition.version, params: actionParamsShape(definition.params) };
   return `${JSON.stringify(sortedKeys(record), null, 2)}\n`;
 }
 
@@ -103,50 +91,31 @@ export function versionProblems(definitions, files) {
   const recorded = catalog.list().filter(definition => definition.version !== null);
   const problems = [];
   const byName = new Map(files.map(file => [file.name, file]));
-  const changed = new Set();
   for (const definition of recorded) {
-    for (let version = 1; version <= definition.version; version++) {
-      const name = versionFileName(definition.type, version);
-      if (!byName.has(name)) problems.push(`${name} is missing: every version of "${definition.type}" keeps examples of its parameters (run node scripts/generate-action-versions.mjs)`);
-    }
-    const current = byName.get(versionFileName(definition.type, definition.version));
-    if (current?.record?.params !== undefined && JSON.stringify(sortedKeys(current.record.params)) !== shapeText(definition.params)) {
-      changed.add(current.name);
-      problems.push(`The parameters of "${definition.type}" changed at version ${definition.version}: bump its version to ${definition.version + 1}, `
-        + `add upgrade[${definition.version}] (parameters of version ${definition.version} to ${definition.version + 1}), `
-        + 'and run node scripts/generate-action-versions.mjs to keep examples of the new version');
+    const name = versionFileName(definition.type, definition.version);
+    const current = byName.get(name);
+    if (current === undefined) {
+      problems.push(`${name} is missing: every recorded action keeps the shape of its parameters at its version (run node scripts/generate-action-versions.mjs)`);
+    } else if (current.record?.params !== undefined && JSON.stringify(sortedKeys(current.record.params)) !== shapeText(definition.params)) {
+      problems.push(`The parameters of "${definition.type}" changed at version ${definition.version}: bump its version to ${definition.version + 1} `
+        + 'and run node scripts/generate-action-versions.mjs to keep the shape of the new version');
     }
   }
   for (const file of files) {
     if (file.type === null) { problems.push(`${file.name} is not named <type>@<version>.json`); continue; }
-    if (changed.has(file.name)) continue;
     if (!catalog.has(file.type) || catalog.get(file.type).version === null) {
       problems.push(`${file.name} names an action whose steps the catalog does not record (run node scripts/generate-action-versions.mjs to remove it)`);
       continue;
     }
     const definition = catalog.get(file.type);
-    if (file.version > definition.version) { problems.push(`${file.name} is newer than "${file.type}" (version ${definition.version})`); continue; }
-    const { record } = file;
-    if (record === null || record.type !== file.type || record.version !== file.version || record.params === undefined
-      || !Array.isArray(record.examples) || record.examples.length === 0) {
-      problems.push(`${file.name} must hold its type, its version, its params shape and its examples`);
+    if (file.version !== definition.version) {
+      problems.push(`${file.name} is not the version "${file.type}" is at (${definition.version}; run node scripts/generate-action-versions.mjs)`);
       continue;
     }
-    record.examples.forEach((example, index) => {
-      const own = schemaProblem(record.params, example, `${file.type}@${file.version}`);
-      if (own !== null) { problems.push(`${file.name}: example ${index} is not valid for its own shape: ${own}`); return; }
-      let upgraded;
-      try {
-        upgraded = upgradeParams(definition, file.version, example);
-      } catch (error) {
-        // Declared by the action (`valuesOnlyUpgrade`): its steps are put back by their values.
-        if (error instanceof ParamsNotUpgradable) return;
-        problems.push(`${file.name}: upgrading example ${index} failed: ${error.message}`);
-        return;
-      }
-      const now = schemaProblem(definition.params, upgraded, file.type);
-      if (now !== null) problems.push(`${file.name}: example ${index} upgraded to version ${definition.version} is not valid now: ${now}`);
-    });
+    const { record } = file;
+    if (record === null || record.type !== file.type || record.version !== file.version || record.params === undefined || Object.keys(record).length !== 3) {
+      problems.push(`${file.name} must hold its type, its version and its params shape, and nothing else`);
+    }
   }
   return problems;
 }
@@ -160,16 +129,16 @@ function main() {
   if (!flags.includes('--check')) {
     mkdirSync(ACTION_VERSIONS_DIR, { recursive: true });
     for (const file of readVersionFiles()) {
-      if (file.type !== null && (!catalog.has(file.type) || catalog.get(file.type).version === null)) {
+      if (file.type !== null && (!catalog.has(file.type) || catalog.get(file.type).version !== file.version)) {
         rmSync(path.join(ACTION_VERSIONS_DIR, file.name));
-        console.log(`removed ${file.name} (its action records no step, or is gone)`);
+        console.log(`removed ${file.name} (its action is at another version, records no step, or is gone)`);
       }
     }
     let written = 0;
     for (const definition of recorded) {
       const target = path.join(ACTION_VERSIONS_DIR, versionFileName(definition.type, definition.version));
       if (existsSync(target)) continue;
-      writeFileSync(target, renderVersionExample(definition));
+      writeFileSync(target, renderVersionFile(definition));
       written += 1;
       console.log(`wrote   ${path.relative(ROOT, target)}`);
     }
@@ -180,4 +149,4 @@ function main() {
   if (problems.length > 0) process.exitCode = 1;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) main();
+if (wasStarted(import.meta)) main();

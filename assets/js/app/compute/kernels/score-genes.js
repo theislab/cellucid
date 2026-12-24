@@ -36,8 +36,9 @@ import { GENE_SCORE } from '../../../numerics/programs/gene-score.js';
 import { MATRIX_TOTALS } from '../../../numerics/programs/matrix-totals.js';
 import { KernelRefusal } from '../../../numerics/refusal.js';
 import { ucellRankFits } from '../../../numerics/scores/ucell.js';
+import { totalsStep } from './cell-totals.js';
 import {
-  STORED, TOTALS_STEP, heldEntriesOf, listPart, listRecipe, listRecord, missingKey, recordParams, scoreStep, scoreValues, storedTotals, summedTotals,
+  STORED, heldEntriesOf, listPart, listRecipe, listRecord, missingKey, recordParams, scoreStep, scoreValues, storedTotals, summedTotals,
 } from './scores.js';
 
 /** The option that names the list, and the input that reads it. */
@@ -59,14 +60,14 @@ export const SCORE_GENES_KERNEL = Object.freeze({
   /**
    * @param {{gene_list: {name: string, genes: string[]}|null, flavor: string, ctrl_size: number, n_bins: number,
    *   max_rank: number, values: string, random_state: number}} params - The method's options
-   * @param {{cells: number, expression: {genes: number, entries: number, holdsCounts: boolean|null}, transform?: {normalize: boolean, log1p: boolean},
+   * @param {{cells: number, expression: {genes: number, entries: number, holdsCounts: boolean|null},
    *   target_sum?: number, totals?: {source: string, key?: string}, geneLists?: Record<string, {genes: string[], missing: string[], entries: number}>}} shape -
-   *   The scope's cells, the reader's facts of the matrix, the switches and target of Expression values with where the
+   *   The scope's cells, the reader's facts of the matrix, the target of the Expression values with where the
    *   cells' totals come from, and the list as the plan placed it
    * @returns {{params: Object, seed: number|null, columns: {}}}
    */
   resolve(params, shape) {
-    const { list, missing } = listRecipe(params, LIST_OPTION, shape.geneLists?.[LIST_ROLE]);
+    const { list, noted } = listRecipe(params, LIST_OPTION, shape.geneLists?.[LIST_ROLE]);
     if (list === null || list.genes.length === 0) {
       throw new KernelRefusal('no-genes', { set: list?.name ?? null, asked: (params[LIST_OPTION]?.genes.length ?? 0) });
     }
@@ -77,7 +78,7 @@ export const SCORE_GENES_KERNEL = Object.freeze({
     if (flavor === 'ucell' && !ucellRankFits(rankCap, list.genes.length)) throw new KernelRefusal('max-rank', { maxRank: rankCap, genes: list.genes.length });
     // UCell ranks a cell's values, which no transform reorders.
     const values = flavor === 'ucell' ? { values: STORED } : scoreValues(params.values, shape);
-    const said = { [LIST_OPTION]: list, [missingKey(LIST_OPTION)]: missing, flavor, ...values };
+    const said = { [LIST_OPTION]: list, ...noted, flavor, ...values };
     for (const key of FLAVOR_PARAMS[flavor]) said[key] = params[key];
     // Only the module score draws: its seed is the recipe's.
     return { params: said, seed: flavor === 'module' ? params.random_state : null, columns: {} };
@@ -90,7 +91,7 @@ export const SCORE_GENES_KERNEL = Object.freeze({
   chain(resolved, shape) {
     const { params } = resolved;
     const steps = [];
-    if (summedTotals(params)) steps.push(TOTALS_STEP);
+    if (summedTotals(params)) steps.push(totalsStep(params.totals));
     const at = steps.length;
     const list = { role: LIST_ROLE, genes: params[LIST_OPTION].genes.length, entries: heldEntriesOf(shape, LIST_ROLE) };
     steps.push(scoreStep(params, {
@@ -203,7 +204,7 @@ function exampleRun(rng, { rows, genes, density, list, missing = [], totals = fa
   for (let e = 0; e < matrix.byRows.indices.length; e++) if (list.includes(matrix.byRows.indices[e])) entries++;
   return {
     shape: {
-      cells: rows, target_sum: 1e4, totals: totals ? { source: 'stored', key: 'total_counts' } : { source: 'summed' }, transform: { normalize: true, log1p: true },
+      cells: rows, target_sum: 1e4, totals: totals ? { source: 'stored', key: 'total_counts' } : { source: 'summed' },
       expression: { genes, selected: genes, entries: matrix.byRows.indices.length, orientation: 'cells', holdsCounts: true, varAxis: 'var' },
       geneLists: { [LIST_ROLE]: { genes: list.map(gene => names[gene]), missing, entries } },
     },

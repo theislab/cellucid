@@ -21,6 +21,7 @@
  */
 
 import { publishLength, withdrawLength } from '../core/published-lengths.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /**
  * Center the bar in the presented area of one resolved layout.
@@ -37,7 +38,7 @@ export function placeSelectBar(bar, layout) {
     || area.cssLeft < 0
     || area.cssWidth <= 0
   ) {
-    throw new TypeError('Selection bar placement requires one presented layout.');
+    throw new ContractError('selection-bar-layout', 'Selection bar placement requires one presented layout.');
   }
   bar.style.setProperty('--select-bar-presented-left', `${area.cssLeft}px`);
   bar.style.setProperty('--select-bar-presented-width', `${area.cssWidth}px`);
@@ -50,15 +51,15 @@ export function placeSelectBar(bar, layout) {
  */
 export function initSelectBarPlacement({ bar }) {
   if (!(bar instanceof HTMLElement)) {
-    throw new TypeError('Selection bar placement requires the bar HTMLElement.');
+    throw new ContractError('selection-bar-element', 'Selection bar placement requires the bar HTMLElement.');
   }
   const card = bar.firstElementChild;
   if (!(card instanceof HTMLElement)) {
-    throw new TypeError('Selection bar placement requires the bar card.');
+    throw new ContractError('selection-bar-card', 'Selection bar placement requires the bar card.');
   }
   const root = bar.ownerDocument.documentElement;
   if (typeof ResizeObserver !== 'function') {
-    throw new Error('Selection bar placement requires ResizeObserver support.');
+    throw Object.assign(new Error('Selection bar placement requires ResizeObserver support.'), { code: 'selection-bar-resize-observer' });
   }
   let destroyed = false;
 
@@ -72,17 +73,26 @@ export function initSelectBarPlacement({ bar }) {
   };
   const observer = new ResizeObserver(publishBlockSize);
   observer.observe(card);
+  // The reserved height counts how far above the window's foot the bar
+  // stands, which another window changes with the card's size as it was: a
+  // phone turned upright gets the panel's bar under it.
+  const view = bar.ownerDocument.defaultView;
+  view.addEventListener('resize', publishBlockSize);
   publishBlockSize();
 
   return {
     place(layout) {
       if (destroyed) return;
       placeSelectBar(bar, layout);
+      // The panel opens, closes or turns into the phone's sheet after the window's `resize`: the bar then stands
+      // elsewhere, or is shown again, its card as large as it was.
+      publishBlockSize();
     },
     destroy() {
       if (destroyed) return;
       destroyed = true;
       observer.disconnect();
+      view.removeEventListener('resize', publishBlockSize);
       withdrawLength(bar.ownerDocument, '--select-bar-block-size');
     }
   };

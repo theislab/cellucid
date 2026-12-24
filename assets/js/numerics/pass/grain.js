@@ -87,12 +87,15 @@ export const rowUnitFirst = (S, u) => u * S.rowUnit;
 /** Past the last pass row row unit `u` owns (`rowUnitFirst`). @param {{n: number, rowUnit: number}} S @param {number} u */
 export const rowUnitEnd = (S, u) => Math.min(S.n, (u + 1) * S.rowUnit);
 
-/** The smallest and the largest row unit: whole grains, and few enough units that a by-genes call keeps every worker busy. */
+/** The smallest and the largest row unit: whole grains, and few enough units that a by-genes call is not all calls. */
 const ROW_UNIT_LEAST = CELL_GRAIN;
 const ROW_UNIT_MOST = 4096;
 
 /** The entries a row unit is sized to hold. */
 const ROW_UNIT_ENTRIES = 2 ** 18;
+
+/** The row units a by-genes call has at least, where its rows make them: enough to keep every worker busy. */
+const ROW_UNITS_LEAST = 64;
 
 /**
  * The grains of `rows` pass rows.
@@ -113,7 +116,8 @@ export const groupsOf = genes => Math.ceil(genes / GENE_GROUP);
 /**
  * The pass rows a row unit owns in a by-genes traversal: the largest power
  * of two of pass rows whose stored entries come to about 2^18 at the
- * matrix's density, at least a grain and at most 4,096 rows.
+ * matrix's density, at least a grain and at most 4,096 rows, and no more
+ * than leaves 64 units of them.
  *
  * @param {number} entries - Stored entries of the matrix read
  * @param {number} rows - Its stored rows
@@ -123,6 +127,6 @@ export function rowUnitOf(entries, rows) {
   const density = rows > 0 ? entries / rows : 0;
   const fits = ROW_UNIT_ENTRIES / (density > 1 ? density : 1);
   let unit = ROW_UNIT_LEAST;
-  while (unit < ROW_UNIT_MOST && unit * 2 <= fits) unit *= 2;
+  while (unit < ROW_UNIT_MOST && unit * 2 <= fits && unit * 2 * ROW_UNITS_LEAST <= rows) unit *= 2;
   return unit;
 }

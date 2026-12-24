@@ -16,11 +16,13 @@
  * a row names is one its vocabulary says in words, checked here when the
  * module loads.
  *
- * scanpy's records that name an obs column (`GROUPINGS`: a Marker genes
- * record's `params.groupby`, a dendrogram's key and `groupby`, PAGA's
+ * The records that name an obs column (`GROUPINGS`: a Marker genes record's
+ * and an enrichment's `params.groupby`, a dendrogram's key and `groupby`, PAGA's
  * `groups` and its sizes' key, an embedding density's `covariate`, the
- * doublet scores' `batched_by`) are said here too: what follows a renamed
- * column in every writer, and how such a record is told from another.
+ * doublet scores' `batched_by`), and where each names that column's
+ * categories, are said here too: what follows a renamed column or category in
+ * every writer (`grouping-names.js`), and how such a record is told from
+ * another.
  *
  * A leaf with no imports.
  *
@@ -42,6 +44,7 @@ export const R_HOMES = Object.freeze({
     'reduction.loadings': 'The feature.loadings of the reduction of the latent space it is written with.',
     'reduction.stdev': 'The stdev of the reduction of the latent space it is written with.',
     graphs: 'graphs$<key>: a Graph of the cells.',
+    'assay.layer': 'A layer <key> of the assay of its modality, where the assay is an Assay5.',
     misc: 'misc$<key> of the object.',
   }),
   sce: Object.freeze({
@@ -51,6 +54,7 @@ export const R_HOMES = Object.freeze({
     'reducedDim.rotation': 'The "rotation" attribute of the reducedDim of the latent space it is written with.',
     'reducedDim.percentVar': 'The "percentVar" attribute of the reducedDim of the latent space it is written with.',
     colPair: 'colPair(x, "<key>"): a graph of the cells.',
+    assay: 'assay(x, "<key>") (of the altExp of its modality).',
     metadata: 'metadata(x)$<key>.',
     'rowData.matrix': 'A matrix column <key> of rowData, genes by the table\'s columns.',
   }),
@@ -74,6 +78,7 @@ export const CONSUMERS = Object.freeze({
     'pl.embedding(basis=)': 'sc.pl.embedding draws the cells at the embedding\'s first two columns.',
     'pp.neighbors(use_rep=)': 'sc.pp.neighbors finds each cell\'s neighbors in the representation.',
     'get.var_df(varm_keys=)': 'sc.get.var_df reads the columns of the varm element.',
+    'get.obs_df(layer=)': 'sc.get.obs_df reads genes of the cells from the layer.',
     'Neighbors(neighbors_key=)': 'sc.Neighbors reads the graph through its record in uns (connectivities_key, distances_key).',
     'tl.umap(neighbors_key=)': 'sc.tl.umap lays out the cells by the graph its record in uns names.',
     'pl.paga': 'sc.pl.paga draws the graph of groups uns[\'paga\'] holds.',
@@ -99,6 +104,7 @@ export const CONSUMERS = Object.freeze({
     'FindClusters(graph.name=)': 'FindClusters clusters the cells on the Graph.',
     'RunUMAP(graph=)': 'RunUMAP lays out the cells by the Graph.',
     'Graphs()': 'Graphs names every Graph the object holds; [[ ]] reads one.',
+    'FetchData(layer=)': 'FetchData reads features of the cells from the layer.',
     'Misc(slot=)': 'Misc reads the record misc holds under the key.',
   }),
 });
@@ -134,17 +140,26 @@ const ROWS = {
   'obs.counts': { r: META, scanpy: ['get.obs_df(keys=)', 'pl.embedding(color=)'], seurat: ['FetchData(vars=)', 'FeaturePlot(features=)'] },
   'obs.flags': { r: META, scanpy: ['get.obs_df(keys=)'], seurat: ['FetchData(vars=)'] },
   'var.numbers': { r: FEATURES, scanpy: ['get.var_df(keys=)'], seurat: ['assay[[]]'] },
+  'var.ranking': { r: FEATURES, scanpy: ['get.var_df(keys=)'], seurat: ['assay[[]]'] },
   'var.selection': { r: { ...FEATURES, seurat: ['features', 'VariableFeatures'] }, scanpy: ['get.var_df(keys=)', 'pp.pca(mask_var=)'], seurat: ['assay[[]]', 'VariableFeatures()'] },
   'var.flags': { r: FEATURES, scanpy: ['get.var_df(keys=)'], seurat: ['assay[[]]'] },
   'obsm.embedding': { r: REDUCTION, scanpy: ['get.obs_df(obsm_keys=)', 'pl.embedding(basis=)'], seurat: ['Embeddings(reduction=)', 'DimPlot(reduction=)'] },
   'obsm.latent': { r: REDUCTION, scanpy: ['get.obs_df(obsm_keys=)', 'pp.neighbors(use_rep=)'], seurat: ['Embeddings(reduction=)', 'FindNeighbors(reduction=)'] },
   'obsm.components': { r: REDUCTION, scanpy: ['get.obs_df(obsm_keys=)', 'pp.neighbors(use_rep=)'], seurat: ['Embeddings(reduction=)'] },
   'obsm.space': { r: REDUCTION, scanpy: ['get.obs_df(obsm_keys=)'], seurat: ['Embeddings(reduction=)'] },
+  'obsm.vectors': { r: REDUCTION, scanpy: ['get.obs_df(obsm_keys=)'], seurat: ['Embeddings(reduction=)'] },
   'obsm.table': { r: { ...REDUCTION, seurat: ['reduction', 'reduction.columns'] }, scanpy: ['get.obs_df(obsm_keys=)'], seurat: ['Embeddings(reduction=)'] },
   'varm.loadings': { r: { seurat: 'reduction.loadings', sce: 'reducedDim.rotation', se: null }, scanpy: ['get.var_df(varm_keys=)'], seurat: ['Loadings(reduction=)'] },
   'varm.table': { r: { seurat: 'misc', sce: 'rowData.matrix', se: 'rowData.matrix' }, scanpy: ['get.var_df(varm_keys=)'], seurat: ['Misc(slot=)'] },
   'obsp.connectivities': { r: GRAPH, scanpy: ['Neighbors(neighbors_key=)', 'tl.umap(neighbors_key=)'], seurat: ['Graphs()', 'FindClusters(graph.name=)', 'RunUMAP(graph=)'] },
   'obsp.distances': { r: GRAPH, scanpy: ['Neighbors(neighbors_key=)'], seurat: ['Graphs()'] },
+  'layers.normalized': { r: { seurat: 'assay.layer', sce: 'assay', se: 'assay' }, scanpy: ['get.obs_df(layer=)'], seurat: ['FetchData(layer=)'] },
+  'obsp.adjacency': {
+    r: GRAPH,
+    scanpy: { none: 'Which cells of a tissue lie beside which: scanpy reads graphs of which cells are alike; squidpy\'s statistics (sq.gr.nhood_enrichment, sq.gr.spatial_autocorr) read this one.' },
+    seurat: ['Graphs()'],
+  },
+  'layers.corrected': { r: { seurat: 'assay.layer', sce: 'assay', se: 'assay' }, scanpy: ['get.obs_df(layer=)'], seurat: ['FetchData(layer=)'] },
   'uns.record': {
     r: RECORD,
     scanpy: { none: 'A record of a result\'s parameters is read by the call that reads the element it describes (a graph\'s by Neighbors, a layout\'s by its plot), not on its own.' },
@@ -157,6 +172,12 @@ const ROWS = {
   'uns.abstraction': { r: RECORD, scanpy: [['pl.paga', 'paga']], seurat: ['Misc(slot=)'] },
   'uns.sizes': { r: RECORD, scanpy: { none: 'Each group\'s size is read with the graph of groups it follows (sc.pl.paga), not on its own.' }, seurat: ['Misc(slot=)'] },
   'uns.hierarchy': { r: RECORD, scanpy: [['pl.dendrogram(groupby=)', 'dendrogram_<groupby>']], seurat: ['Misc(slot=)'] },
+  'uns.pairs': {
+    r: RECORD,
+    scanpy: { none: 'Types by types of a tissue, in the order of their field\'s categories: squidpy\'s plots (sq.pl.nhood_enrichment) read it by the field\'s name.' },
+    seurat: ['Misc(slot=)'],
+  },
+  'uns.table': { r: RECORD, scanpy: { none: 'A table on neither the cells nor the genes: no scanpy call reads one; the package whose method wrote it does (LIANA\'s plots read uns[\'liana_res\']).' }, seurat: ['Misc(slot=)'] },
 };
 
 /** A row's home in one kind of object, checked against that kind's vocabulary. */
@@ -190,25 +211,41 @@ export const STRUCTURE_HOMES = Object.freeze(Object.fromEntries(Object.entries(R
 })])));
 
 /**
- * @typedef {{title: string, calls: ReadonlyArray<string>, key: string | null,
- *   names: ReadonlyArray<ReadonlyArray<string>>, holds: ReadonlyArray<ReadonlyArray<string>>}} Grouping
- *   A kind of scanpy record that names an obs column: `title`, the words a
+ * @typedef {{title: string, calls: ReadonlyArray<string>, key: string | null, of: 'obs' | 'obsm',
+ *   names: ReadonlyArray<ReadonlyArray<string>>, holds: ReadonlyArray<ReadonlyArray<string>>,
+ *   categories: ReadonlyArray<{path: ReadonlyArray<string>, as: string, except: string | null}>}} Grouping
+ *   A kind of record that names an obs column: `title`, the words a
  *   person reads it by in the note of a renamed column (`renamedColumnNote`;
- *   two kinds of one record, PAGA's and its sizes, share theirs); the scanpy calls that
+ *   two kinds of one record, PAGA's and its sizes, share theirs); `calls`, the scanpy calls that
  *   read a record of the kind, the first of them the column back by that
- *   name (`CONSUMERS.scanpy`); `key`, the root
+ *   name (`CONSUMERS.scanpy`), none for a record scanpy has none of; `key`, the root
  *   `uns` key scanpy names the record by the column (`<column>` its name),
- *   or null where the key is given (`key_added`); `names`, the members (each
+ *   or null where the key is given (`key_added`); `of`, what a name is of: an obs column (`obs`) and its
+ *   categories, or a table of the cells (`obsm`) and its columns, which stand for the groups; `names`, the members (each
  *   a path below the record) that hold the column's name, a text or a list
  *   of one text; `holds`, the members a record of the kind holds besides,
- *   by which it is told from another record.
+ *   by which it is told from another record; `categories`, the members that
+ *   name the column's categories: `as` says how (`CATEGORY_FORMS`), and
+ *   `except` is a text that names no category there, whatever the column's
+ *   are called (null: none). A kind with none keeps its groups by their
+ *   places among the categories, which a rename keeps.
  */
+
+/** How a member of a record names categories (`GROUPINGS`' `categories`), each in words. */
+const CATEGORY_FORMS = Object.freeze({
+  text: 'One category, as a text.',
+  list: 'A list of categories, each as often as it has entries; a column of a data frame is one.',
+  fields: 'A record array: each field is named by a category.',
+  columns: 'A data frame: each column is named by a category.',
+  keys: 'A mapping: each key is a category.',
+});
 
 /** Where a key of `GROUPINGS` puts the column's name. */
 const GROUPING_COLUMN = '<column>';
 
 /**
- * scanpy's records that name an obs column, the one rule of what follows a
+ * The records that name an obs column, scanpy's and Cellucid's own of an
+ * enrichment, the one rule of what follows a
  * column an apply or a copy renames (the web copy, `write/copy.js`; the
  * plan, `app/history/exports/anndata-copy.js`; cellucid-python's and
  * cellucid-r's applies, from `computed-structures.json` `groupings`): a
@@ -218,26 +255,47 @@ const GROUPING_COLUMN = '<column>';
  * A record is of the first kind whose `names` and `holds` it holds all; a
  * kind with no members is any record under its key. A column's colors
  * (`uns['<column>_colors']`) follow it by the colors rule of each writer.
+ * A category renamed is named anew where a kind names categories
+ * (`categories`), as `grouping-names.js` says. The comparison of `rest` in a
+ * Marker genes record is with every other cell, never with a category.
  * Every other record is left as it is: its structure is not known, so
  * nothing in it is taken for a column's name.
  *
  * @type {Readonly<Record<string, Grouping>>}
  */
 export const GROUPINGS = Object.freeze(Object.fromEntries(Object.entries({
-  rank_genes_groups: { title: 'marker genes', calls: ['pl.rank_genes_groups(key=)', 'get.rank_genes_groups_df(key=)'], key: null, names: [['params', 'groupby']], holds: [['names']] },
-  dendrogram: { title: 'dendrogram', calls: ['pl.dendrogram(groupby=)'], key: `dendrogram_${GROUPING_COLUMN}`, names: [['groupby']], holds: [['linkage']] },
+  rank_genes_groups: { title: 'marker genes', calls: ['pl.rank_genes_groups(key=)', 'get.rank_genes_groups_df(key=)'], key: null, names: [['params', 'groupby']], holds: [['names']],
+    categories: [
+      ...['names', 'scores', 'logfoldchanges', 'pvals', 'pvals_adj'].map(member => ({ path: [member], as: 'fields' })),
+      { path: ['pts'], as: 'columns' }, { path: ['pts_rest'], as: 'columns' }, { path: ['params', 'reference'], as: 'text', except: 'rest' },
+    ] },
+  enrichment: { title: 'enrichment', calls: [], key: null, names: [['params', 'groupby']], holds: [['table']],
+    categories: [{ path: ['table', 'group'], as: 'list' }] },
+  enrichment_of_programs: { title: 'enrichment', calls: [], key: null, of: 'obsm', names: [['params', 'programs']], holds: [['table']],
+    categories: [{ path: ['table', 'group'], as: 'list' }] },
+  dendrogram: { title: 'dendrogram', calls: ['pl.dendrogram(groupby=)'], key: `dendrogram_${GROUPING_COLUMN}`, names: [['groupby']], holds: [['linkage']],
+    categories: [{ path: ['categories_ordered'], as: 'list' }, { path: ['dendrogram_info', 'ivl'], as: 'list' }] },
   paga: { title: 'PAGA', calls: ['pl.paga'], key: null, names: [['groups']], holds: [['connectivities']] },
   paga_sizes: { title: 'PAGA', calls: ['pl.paga'], key: `${GROUPING_COLUMN}_sizes`, names: [], holds: [] },
+  nhood_enrichment: { title: 'neighborhood enrichment', calls: [], key: `${GROUPING_COLUMN}_nhood_enrichment`, names: [], holds: [] },
   embedding_density: { title: 'embedding density', calls: ['pl.embedding_density(key=)'], key: null, names: [['covariate']], holds: [['components']] },
-  scrublet: { title: 'doublet scores', calls: ['pl.scrublet_score_distribution'], key: null, names: [['batched_by']], holds: [['batches']] },
+  scrublet: { title: 'doublet scores', calls: ['pl.scrublet_score_distribution'], key: null, names: [['batched_by']], holds: [['batches']],
+    categories: [{ path: ['batches'], as: 'keys' }] },
 }).map(([id, row]) => {
   if (typeof row.title !== 'string' || row.title.trim() !== row.title || row.title === '') throw new TypeError(`Grouping '${id}' has no title a person reads it by.`);
-  if (row.calls.length === 0) throw new TypeError(`Grouping '${id}' names no scanpy call that reads it.`);
   for (const call of row.calls) if (!Object.hasOwn(CONSUMERS.scanpy, call)) throw new TypeError(`Grouping '${id}': '${call}' is no scanpy call of CONSUMERS.`);
   if (row.key !== null && row.key.split(GROUPING_COLUMN).length !== 2) throw new TypeError(`Grouping '${id}': its key names the column once (${GROUPING_COLUMN}).`);
   if (row.names.length === 0 && row.key === null) throw new TypeError(`Grouping '${id}' names the column neither by a member nor by its key.`);
   const paths = list => Object.freeze(list.map(path => Object.freeze([...path])));
-  return [id, Object.freeze({ title: row.title, calls: Object.freeze([...row.calls]), key: row.key, names: paths(row.names), holds: paths(row.holds) })];
+  /** @type {Array<{path: string[], as: string, except?: string}>} */
+  const named = row.categories ?? [];
+  const categories = Object.freeze(named.map(({ path, as, except = null }) => {
+    if (!Object.hasOwn(CATEGORY_FORMS, as)) throw new TypeError(`Grouping '${id}' names categories as the unknown '${as}'.`);
+    return Object.freeze({ path: Object.freeze([...path]), as, except });
+  }));
+  if (categories.length > 0 && row.names.length === 0) throw new TypeError(`Grouping '${id}' names the categories of a column it does not name.`);
+  if (row.of !== undefined && row.key !== null) throw new TypeError(`Grouping '${id}': a key names a column, never a table.`);
+  return [id, Object.freeze({ title: row.title, calls: Object.freeze([...row.calls]), key: row.key, of: /** @type {'obs'|'obsm'} */ (row.of ?? 'obs'), names: paths(row.names), holds: paths(row.holds), categories })];
 })));
 
 /**
@@ -252,7 +310,7 @@ export const GROUPINGS = Object.freeze(Object.fromEntries(Object.entries({
  */
 export function renamedColumnNote(groupings = GROUPINGS) {
   const titles = [...new Set(Object.values(groupings).map(row => row.title))];
-  return `Its colors and scanpy's records that name it (${titles.join(', ')}) name it anew; uns records of other structures are left as they are.`;
+  return `Its colors and the records that name it (${titles.join(', ')}) name it anew; uns records of other structures are left as they are.`;
 }
 
 /**
@@ -292,6 +350,16 @@ export function groupingOf(has) {
 }
 
 /**
+ * What the names of groups are found by (`grouping-names.js`): an obs column's by its name, a table's by `obsm/<table>`,
+ * which no column of a file is called.
+ *
+ * @param {{of: string}} row - `Grouping`
+ * @param {string} name - The column or the table, as the record names it
+ * @returns {string}
+ */
+export const groupsKey = (row, name) => (row.of === 'obs' ? name : `${row.of}/${name}`);
+
+/**
  * A column's name as a member of a record holds it: a text, or a list of
  * one text (as scanpy keeps a dendrogram's `groupby`); null for anything
  * else (several columns among them).
@@ -302,42 +370,4 @@ export function groupingOf(has) {
 export function groupingName(value) {
   if (typeof value === 'string') return value;
   return Array.isArray(value) && value.length === 1 && typeof value[0] === 'string' ? value[0] : null;
-}
-
-/**
- * A record of plain values (`uns` as a reader gives it) with each member
- * of its kind of `GROUPINGS` that names a column `names` renames naming
- * the new one, in the form it was (a text, a list of one); the record
- * itself when it names none.
- *
- * @template T
- * @param {T} record
- * @param {ReadonlyMap<string, string>} names - Each column's old name to its new one
- * @returns {T}
- */
-export function renamedGrouping(record, names) {
-  const at = path => path.reduce((value, member) => (isMapping(value) && Object.hasOwn(value, member) ? value[member] : undefined), /** @type {unknown} */ (record));
-  if (names.size === 0 || !isMapping(record)) return record;
-  const row = groupingOf(path => at(path) !== undefined);
-  if (row === null) return record;
-  let out = record;
-  for (const path of row.names) {
-    const value = at(path);
-    const name = groupingName(value);
-    const to = name === null ? undefined : names.get(name);
-    if (to === undefined) continue;
-    out = withMember(out, path, typeof value === 'string' ? to : [to]);
-  }
-  return out;
-}
-
-/** Whether a value is a record of members (not a list, not an array of numbers). */
-function isMapping(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) && !ArrayBuffer.isView(value);
-}
-
-/** `record` with the member at `path` set to `value`, every record on the way copied. */
-function withMember(record, path, value) {
-  const [member, ...rest] = path;
-  return { ...record, [member]: rest.length === 0 ? value : withMember(record[member], rest, value) };
 }

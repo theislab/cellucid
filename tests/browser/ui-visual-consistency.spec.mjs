@@ -1,7 +1,7 @@
 /**
  * Visual consistency of the running app in both themes.
  *
- * - In dark theme the welcome dialog's logo, dark ink by design, does not sit
+ * - In dark theme the start's window's logo, dark ink by design, does not sit
  *   on the dark dialog surface and vanish; the sidebar's copy of the same logo
  *   is on a light card.
  * - Selects draw no chevron over their own text ("Current UI
@@ -17,7 +17,7 @@ import { chooseCategoricalField, waitForPageAtRest } from './helpers/dataset-rea
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL, SAMPLE_ORIGIN } from './helpers/origins.mjs';
 import { dismissWelcome, expectWelcomeShown } from './helpers/welcome.mjs';
-import { openCollapsedPanels } from './helpers/panels.mjs';
+import { openCollapsedPanels, openPhoneSheet } from './helpers/panels.mjs';
 import { settleStyleTransitions } from './helpers/style-transitions.mjs';
 
 const DATASET_URL =
@@ -135,7 +135,7 @@ test('the sidebar as a mouse layout draws it: selects, typefaces, chevrons, anal
   await test.step('a mouse layout keeps its dense icon controls', async () => {
     expect(await page.evaluate(() => matchMedia('(pointer: fine)').matches))
       .toBe(true);
-    const box = await page.locator('#copy-categorical-field').boundingBox();
+    const box = await page.locator('#new-field-from-categorical').boundingBox();
     expect(box.width).toBeLessThan(20);
     expect(productErrors).toEqual([]);
   });
@@ -190,13 +190,15 @@ test('the sidebar as a mouse layout draws it: selects, typefaces, chevrons, anal
     // rows' copy buttons are announced as what they do, not as "Copy Quick analysis
     // window" with only "Copy" on hover (which reads as copy-to-clipboard), and the
     // add-page button shows "Add highlight page", not "Add new page".
-    await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+    await chooseCategoricalField(page, 'Current UI fixture', 'cell_type');
     await expect(page.locator('.legend-item')).toHaveCount(3);
     await page.evaluate(() => {
       for (const section of document.querySelectorAll(
         '#sidebar details.accordion-section',
       )) section.open = true;
     });
+    // What the opened sections and the choice draw is drawn: it is measured below.
+    await waitForPageAtRest(page);
     const mismatches = await page.evaluate(() =>
       [...document.querySelectorAll('#sidebar button[title][aria-label]')]
         .filter(button => button.getClientRects().length > 0)
@@ -206,6 +208,89 @@ test('the sidebar as a mouse layout draws it: selects, typefaces, chevrons, anal
         .map(button => `${button.id || button.className}: title "${button.title}"`
           + ` vs label "${button.getAttribute('aria-label')}"`));
     expect(mismatches).toEqual([]);
+    expect(productErrors).toEqual([]);
+  });
+  await test.step('things that stand beside each other alike stand equally far apart, and no two small targets meet', async () => {
+    const measured = await page.evaluate(() => {
+      const shown = element => element.checkVisibility({ visibilityProperty: true }) && element.getBoundingClientRect().height > 0;
+      const box = element => element.getBoundingClientRect();
+      const token = name => { const probe = document.createElement('div'); probe.style.height = `var(${name})`; document.body.append(probe); const { height } = box(probe); probe.remove(); return height; };
+      /** The first thing in sight that `element` draws: itself, or what a wrapper holds. */
+      const drawn = element => (!shown(element) ? null : element.matches('div:not([class]), .control-block, .control-group, .control-group-body, .analysis-mode-sections')
+        ? [...element.children].map(drawn).find(each => each !== null) ?? null : element);
+      const contents = [...document.querySelectorAll('#sidebar .accordion-content')].filter(shown);
+      const off = [];
+      for (const content of contents) {
+        const first = [...content.children].map(drawn).find(each => each !== null);
+        const top = box(first).top - box(content).top - Number.parseFloat(getComputedStyle(content).paddingTop);
+        if (Math.abs(top) > 0.6) off.push(`${content.parentElement.id}: its first thing stands ${top.toFixed(1)}px below its edge`);
+      }
+      const [rowGap, groupGap] = [token('--control-row-gap'), token('--control-group-gap')];
+      const headers = [...document.querySelectorAll('#sidebar .control-group-header')].filter(shown);
+      for (const header of headers) {
+        let next = header.nextElementSibling;
+        while (next !== null && drawn(next) === null) next = next.nextElementSibling;
+        if (next === null) continue;
+        const gap = box(drawn(next)).top - box(header).bottom;
+        const name = header.querySelector('.section-title')?.textContent ?? header.textContent.trim();
+        if (Math.abs(gap - rowGap) > 0.6) off.push(`${name}: what it names stands ${gap.toFixed(1)}px under it`);
+        // The groups of a panel, from the end of one to the heading of the next.
+        let above = header.closest('.control-group') ?? header;
+        while (above !== null && (above === header || !shown(above) || above.matches('.control-group') && above.contains(header))) above = above.previousElementSibling;
+        if (above !== null && header.closest('.control-box') === null) {
+          const apart = box(header).top - box(above).bottom;
+          if (Math.abs(apart - groupGap) > 0.6) off.push(`${name}: ${apart.toFixed(1)}px under the group above it`);
+        }
+      }
+      // The middle of a label is its field's, where they share a line.
+      for (const label of [...document.querySelectorAll('#sidebar .label-beside > label')].filter(shown)) {
+        const field = document.getElementById(label.htmlFor);
+        const apart = (box(label).top + box(label).bottom - box(field).top - box(field).bottom) / 2;
+        if (Math.abs(apart) > 0.6) off.push(`${label.textContent}: ${apart}px off its field's middle`);
+      }
+      // A button drawn smaller than 24px: 24px around its middle are its own, and touch no neighbor's.
+      const small = [...document.querySelectorAll('#sidebar .icon-btn, #sidebar .btn-compact')].filter(shown)
+        .filter(button => button.closest('.legend-item, .legend-items-scrollable') === null && Math.min(box(button).width, box(button).height) < 23.9);
+      const middle = button => { const { left, right, top, bottom } = box(button); return { x: (left + right) / 2, y: (top + bottom) / 2 }; };
+      const meet = [];
+      for (const [index, button] of small.entries()) {
+        for (const other of small.slice(index + 1)) {
+          const [a, b] = [middle(button), middle(other)];
+          if (Math.hypot(a.x - b.x, a.y - b.y) < 23.9) meet.push(`${button.id || button.title} and ${other.id || other.title}`);
+        }
+      }
+      return { panels: contents.length, headers: headers.length, small: small.length, off, meet };
+    });
+    expect(measured.panels).toBeGreaterThan(8);
+    expect(measured.headers).toBeGreaterThan(20);
+    expect(measured.small).toBeGreaterThan(20);
+    expect(measured.off).toEqual([]);
+    expect(measured.meet).toEqual([]);
+    // Pressed 11px off its middle, over and beside, a small button is still what is pressed.
+    for (const id of ['clear-categorical-field', 'delete-categorical-field', 'history-share-btn']) {
+      const button = page.locator(`#${id}`);
+      await button.scrollIntoViewIfNeeded();
+      const missed = await button.evaluate(element => {
+        const { left, right, top, bottom, width } = element.getBoundingClientRect();
+        const [x, y] = [(left + right) / 2, (top + bottom) / 2];
+        return [[0, -11], [0, 11], ...(width < 24 ? [[-11, 0], [11, 0]] : [])]
+          .filter(([dx, dy]) => document.elementFromPoint(x + dx, y + dy)?.closest('button') !== element);
+      });
+      expect(missed, id).toEqual([]);
+    }
+    expect(productErrors).toEqual([]);
+  });
+  await test.step('the list of genes is as wide as its row, whatever stands beside the field', async () => {
+    const search = page.locator('#gene-expression-search');
+    await search.fill('zzzz');
+    const list = page.locator('#gene-expression-dropdown');
+    await expect(list).toBeVisible();
+    const widths = await page.evaluate(() => ['#gene-expression-dropdown', '#gene-expression-row', '#gene-expression-search']
+      .map(selector => document.querySelector(selector).getBoundingClientRect()).map(({ left, right }) => [Math.round(left), Math.round(right)]));
+    expect(widths[0]).toEqual(widths[1]);
+    expect(widths[2][1], 'the field shares the row with its buttons').toBeLessThan(widths[1][1]);
+    await page.keyboard.press('Escape');
+    await search.fill('');
     expect(productErrors).toEqual([]);
   });
   await test.step('Select mode and its combine choice never look like a highlight tool', async () => {
@@ -365,7 +450,40 @@ function renderedContrastFailures(page, scope = '#sidebar') {
   }, scope);
 }
 
-/** The controls that open the dialogs measured beside the welcome card and the licence. */
+/**
+ * Every text in `scope` whose box cuts the head or the feet of its letters:
+ * a field, which clips its text to its line, and a line cut with an ellipsis,
+ * whose box clips above and below too. Measured against the height of the
+ * font each is drawn in, not against a picture.
+ */
+function cutLetters(page, scope = '#sidebar') {
+  return page.evaluate(scope => {
+    const pen = document.createElement('canvas').getContext('2d');
+    const cut = [];
+    for (const element of document.querySelectorAll(`${scope} *`)) {
+      const field = element.matches('select, textarea, input:not([type=checkbox], [type=radio], [type=range], [type=color], [type=file])');
+      const ownText = [...element.childNodes].some(
+        node => node.nodeType === Node.TEXT_NODE && node.textContent.trim(),
+      );
+      if (!(field || ownText) || !element.checkVisibility({ visibilityProperty: true })) continue;
+      const style = getComputedStyle(element);
+      if (!field && !['hidden', 'clip', 'auto', 'scroll'].includes(style.overflowY)) continue;
+      if (element.matches('.sr-only') || element.clientHeight <= 1) continue;
+      pen.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      const { fontBoundingBoxAscent, fontBoundingBoxDescent } = pen.measureText('g');
+      const letters = fontBoundingBoxAscent + fontBoundingBoxDescent;
+      const line = Number.parseFloat(style.lineHeight);
+      if (Number.isNaN(line)) continue;
+      const room = field ? 0 : Math.min(Number.parseFloat(style.paddingTop), Number.parseFloat(style.paddingBottom));
+      if (line + 2 * room < letters - 0.05) {
+        cut.push(`${element.id || element.className}: ${letters.toFixed(1)}px letters in ${(line + 2 * room).toFixed(1)}px`);
+      }
+    }
+    return [...new Set(cut)];
+  }, scope);
+}
+
+/** The controls that open the dialogs measured beside the start's window and the licence. */
 const DIALOG_OPENERS = Object.freeze([
   '#share-dataset-btn',
   '#kept-stores-manage-btn',
@@ -377,11 +495,11 @@ const DIALOG_OPENERS = Object.freeze([
 ]);
 
 /**
- * One test a theme, on one opening. The welcome card and the dialogs come
- * first (the welcome is measured as startup shows it), then the sidebar, then
+ * One test a theme, on one opening. The start's window and the dialogs come
+ * first (the start's window, called up from the logo), then the sidebar, then
  * the colormap menu:
  *
- * - The surfaces outside the sidebar: the welcome card's quote attribution
+ * - The surfaces outside the sidebar: the start's window's quote attribution
  *   (secondary text faded to 60%) keeps its contrast in the light theme.
  * - The sidebar sweep samples a closed legend. The colormap menu only exists
  *   for a continuous field and only renders while open, so its selected row
@@ -391,15 +509,20 @@ const DIALOG_OPENERS = Object.freeze([
  *   badge is measured on the same highlight.
  */
 for (const theme of ['light', 'dark']) {
-  test(`the welcome, the dialogs, the sidebar and the colormap menu as rendered in ${theme} theme`, async ({
+  test(`the start's window, the dialogs, the sidebar and the colormap menu as rendered in ${theme} theme`, async ({
     page,
   }) => {
     const productErrors = observeProductErrors(page);
     await useTheme(page, theme);
     await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
 
+    await dismissWelcome(page);
+    await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+    await page.locator('#start-window-open').click();
+    await expectWelcomeShown(page);
+
     if (theme === 'dark') {
-      // Read while the welcome stands; the next step closes it.
+      // Read while the start's window stands; the next step closes it.
       await test.step('in dark theme both logo surfaces follow the theme and the wordmark is inverted', async () => {
         await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
         const welcome = page.locator('#welcome-modal');
@@ -426,11 +549,11 @@ for (const theme of ['light', 'dark']) {
       });
     }
 
-    await test.step(`the welcome card and the dialogs clear WCAG AA as rendered in ${theme} theme`, async () => {
-      await expectWelcomeShown(page);
+    await test.step(`the start's window and the dialogs clear WCAG AA as rendered in ${theme} theme`, async () => {
       await settleStyleTransitions(page);
       expect(await renderedContrastFailures(page, '#welcome-modal')).toEqual([]);
-      await dismissWelcome(page);
+      await page.keyboard.press('Escape');
+      await expect(page.locator('#welcome-modal')).toBeHidden();
       await openCollapsedPanels(page);
       await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
       // The openers sit in the Session, State and Agents panels and the footer.
@@ -443,6 +566,8 @@ for (const theme of ['light', 'dark']) {
         await expect(dialog).toHaveCount(1);
         await settleStyleTransitions(page);
         expect(await renderedContrastFailures(page, 'dialog[open]'), opener).toEqual([]);
+        expect(await cutLetters(page, 'dialog[open]'), opener).toEqual([]);
+        expect(await page.evaluate(() => document.activeElement.matches('dialog[open] *') && !document.activeElement.matches('.info-btn')), `${opener}: it starts at what it is for`).toBe(true);
         await page.keyboard.press('Escape');
         await expect(dialog).toHaveCount(0);
       }
@@ -450,6 +575,7 @@ for (const theme of ['light', 'dark']) {
       await expect(page.locator('#license-modal')).toBeVisible();
       await settleStyleTransitions(page);
       expect(await renderedContrastFailures(page, '#license-modal')).toEqual([]);
+      expect(await cutLetters(page, '#license-modal')).toEqual([]);
       expect(productErrors).toEqual([]);
       await page.keyboard.press('Escape');
       await expect(page.locator('#license-modal')).toBeHidden();
@@ -460,15 +586,8 @@ for (const theme of ['light', 'dark']) {
         // The license and expanded-analysis dialogs are not rounded glass panels
         // with gradients beside square welcome, confirm, figure-export and
         // community dialogs: every dialog is one square card with the quiet
-        // surface edge. The welcome is opened again, as its control opens it.
-        await page.evaluate(async () => {
-          const { showWelcomeModal } = await import(
-            '/assets/js/app/ui/onboarding/welcome-modal.js'
-          );
-          if (showWelcomeModal() !== true) {
-            throw new Error('Welcome modal did not reopen');
-          }
-        });
+        // surface edge.
+        await page.locator('#start-window-open').click();
         const welcome = page.locator('#welcome-modal');
         await expectWelcomeShown(page);
         const frame = selector => page.locator(selector).evaluate(element => {
@@ -527,6 +646,7 @@ for (const theme of ['light', 'dark']) {
       // Let the theme and disclosure transitions settle before sampling color.
       await settleStyleTransitions(page);
       expect(await renderedContrastFailures(page)).toEqual([]);
+      expect(await cutLetters(page)).toEqual([]);
       expect(productErrors).toEqual([]);
     });
 
@@ -568,6 +688,14 @@ test('a theme change settles while a long legend\'s rows are out of view', async
   await chooseCategoricalField(page, 'Outliers stored', 'rare');
   const rows = page.locator('.legend-items-scrollable > .legend-item');
   await expect(rows).toHaveCount(75);
+  // A scroll bar that takes no room of its own (macOS, Firefox) covers nothing: the end of the list is kept free for it.
+  expect(await page.locator('.legend-items-scrollable').evaluate(list => {
+    const strip = 8;
+    const edge = list.getBoundingClientRect().right;
+    return [...list.querySelectorAll('.legend-count, button, input')]
+      .filter(element => element.getBoundingClientRect().width > 0 && element.getBoundingClientRect().right > edge - strip + 0.5)
+      .map(element => `${element.className}: ${element.textContent}`);
+  })).toEqual([]);
   // The sidebar scrolled to its end: the legend is above the view as well.
   await page.locator('#sidebar').evaluate(sidebar => { sidebar.scrollTop = sidebar.scrollHeight; });
   const skipped = () => rows.evaluateAll(items => items.filter(row => !row.querySelector('button')
@@ -588,26 +716,30 @@ test.describe('a phone held sideways', () => {
   test('keeps every dialog inside the screen, scrolling instead of clipping', async ({
     page,
   }) => {
-    // A card taller than a short screen (the welcome card, 477px, on a 375px-tall
+    // A card taller than a short screen (the start's window on a 375px-tall
     // screen) is not cut off past the top and bottom edges with nothing to scroll;
     // the expanded analysis view has no fixed 500px minimum height.
     const productErrors = observeProductErrors(page);
     await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
+    await dismissWelcome(page);
+    await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+    // On a phone's width the logo is in the panel's sheet.
+    await openPhoneSheet(page);
+    await page.locator('#start-window-open').click();
     const welcome = page.locator('#welcome-modal');
     await expect(welcome).toBeVisible();
     const card = page.locator('.welcome-content');
     const box = await card.boundingBox();
     expect(box.y).toBeGreaterThanOrEqual(0);
     expect(box.y + box.height).toBeLessThanOrEqual(375);
-    // Whatever the card does not show it scrolls to (the welcome card fits
-    // a 375px-tall screen whole, so there is then nothing to scroll).
+    // Whatever the card does not show it scrolls to.
     const { overflows, scrolls } = await card.evaluate(element => {
       element.scrollTop = element.scrollHeight;
       return { overflows: element.scrollHeight > element.clientHeight, scrolls: element.scrollTop > 0 };
     });
     expect(scrolls).toBe(overflows);
     // The card's last part, its quote, is on the screen.
-    await expect(page.locator('#welcome-modal .welcome-quote')).toBeInViewport();
+    await expect(page.locator('#welcome-modal .start-quote')).toBeInViewport();
     await page.keyboard.press('Escape');
     await expect(welcome).toBeHidden();
 

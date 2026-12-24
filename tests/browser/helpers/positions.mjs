@@ -64,7 +64,7 @@ export async function expectPositionsOff(page, positions) {
     return out;
   }, POSITION_ACTIONS.map(([type, params]) => [type, params]));
   expect(refused).toEqual(Object.fromEntries(POSITION_ACTIONS.map(([type, , purpose]) => (
-    [type, { code: 'unavailable', message: words.refusal(purpose) }]
+    [type, { code: 'no-positions', message: words.refusal(purpose) }]
   ))));
 }
 

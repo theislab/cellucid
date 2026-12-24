@@ -36,12 +36,12 @@ for (const cancel of [false, true]) {
     const made = await observed;
     assert.equal(out instanceof Error, cancel);
     assert.ok(made !== null, 'the drag is a step');
-    const tracker = history.active;
-    assert.equal(tracker.headId, made.id, 'recorded at the head, after the delete');
-    assert.equal(history.pool.get(valuesAt(tracker, made.id).camera), 7);
+    const tree = history.active;
+    assert.equal(tree.headId, made.id, 'recorded at the head, after the delete');
+    assert.equal(history.pool.get(valuesAt(tree, made.id).camera), 7);
     assert.equal(page.state.cam, 7);
     assert.equal(historyProblem(history), null);
-    assert.deepEqual(beforeInvariantBreaks(tracker), []);
+    assert.deepEqual(beforeInvariantBreaks(tree), []);
   });
 
   test(`a squash asked for while a delete runs waits for it (${cancel ? 'cancelled' : 'completed'})`, async () => {
@@ -64,11 +64,11 @@ for (const cancel of [false, true]) {
     const out = await deleting;
     assert.equal(out instanceof Error, cancel);
     const made = await squash;
-    const tracker = history.active;
-    assert.equal(tracker.steps.get(made.step).kind, 'squashed');
-    assert.deepEqual(tracker.journal.map(entry => entry.op), cancel ? ['squash'] : ['step.delete', 'squash']);
+    const tree = history.active;
+    assert.equal(tree.steps.get(made.step).kind, 'squashed');
+    assert.deepEqual(tree.journal.map(entry => entry.op), cancel ? ['squash'] : ['step.delete', 'squash']);
     assert.equal(historyProblem(history), null);
-    assert.deepEqual(beforeInvariantBreaks(tracker), []);
+    assert.deepEqual(beforeInvariantBreaks(tree), []);
   });
 }
 
@@ -87,7 +87,7 @@ test('every journaled edit waits for the exclusive operation running', async () 
     act('history.group.create', { from: s2.id, to: s2.id, name: 'QC' }),
     act('history.note.add', { target: { step: s2.id }, text: 'checked' }),
     act('history.bookmark.set', { step: s2.id, name: 'Mark' }),
-    act('history.tracker.rename', { tracker: history.active.id, name: 'Mine' }),
+    act('history.rename', { history: history.active.id, name: 'Mine' }),
   ].map((promise, index) => promise.then(() => order.push(index)));
   slow.release();
   await deleting.then(() => order.push('delete'));
@@ -121,8 +121,8 @@ test('a queued move never runs while an action the gate let through is still app
   const start = log.indexOf('a.set start');
   const done = log.indexOf('a.set done');
   assert.deepEqual(log.filter((entry, index) => entry.startsWith('moved') && index > start && index < done), []);
-  const tracker = history.active;
-  assert.deepEqual(history.shownHashes(), { ...history.shownHashes(), ...valuesAt(tracker, tracker.headId) });
+  const tree = history.active;
+  assert.deepEqual(history.shownHashes(), { ...history.shownHashes(), ...valuesAt(tree, tree.headId) });
   assert.equal(historyProblem(history), null);
 });
 
@@ -144,8 +144,8 @@ test('an action queued while "Branch here" runs starts the named branch', async 
   const queued = dispatcher.dispatch('b.inc', {});
   held.resolve();
   await Promise.all([creating, queued]);
-  const tracker = history.active;
-  assert.equal(tracker.branches.get(tracker.steps.get(tracker.headId).branch).name, 'Idea');
+  const tree = history.active;
+  assert.equal(tree.branches.get(tree.steps.get(tree.headId).branch).name, 'Idea');
 });
 
 for (const how of ['dispatched', 'observed']) {

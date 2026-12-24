@@ -11,7 +11,7 @@
  * `anndata` is
  *
  *     {
- *       file: {url, kind, layout: 'file'|'zip'|'folder', size?, etag?, files?},
+ *       file: {url, kind, layout: 'file'|'zip'|'folder', size?, etag?, files?, version?},
  *       defaults: {embedding1d?, embedding2d?, embedding3d?, knn?, modality?,
  *                  expression?, geneIdColumn?, latentKey?, vectorFieldDefault?,
  *                  obsKeys?, normalizeEmbeddings?, centroidMinPoints?}
@@ -28,6 +28,13 @@
  * cannot list a folder; each is read at `<url><path>` (`loadRemoteFileSet`).
  * A Zarr store folder lists nothing: its consolidated metadata names its
  * keys, and its version is that metadata's validator (`http.js` `version()`).
+ * That one tells whether the store changed while it is read; whether it is
+ * the store of an earlier visit it does not. A store the server makes of one
+ * file (one not in priority order) says so: `version` names that file's
+ * version and what makes the store of it, so what is computed on it is found
+ * again after a reload and by a later server. One made of an object in
+ * memory, or of a folder, has none, and what is computed on it lasts as long
+ * as it is open.
  *
  * `file.url` is the store's route relative to the server's base URL (the
  * server cannot know the address a browser reaches it by: a tunnel, a proxy).
@@ -49,7 +56,7 @@
  * @module data/served-anndata
  */
 
-import { DataSourceError, DataSourceErrorCode } from './data-source.js';
+import { DataSourceError } from './data-source.js';
 import { requireAnnDataLaunchDefaults } from './base-anndata-adapter.js';
 import { AnnDataReaderClient } from './anndata-reader-client.js';
 import { requireCellucidFileMetadata } from './anndata-cellucid-metadata.js';
@@ -58,17 +65,19 @@ import { inputFormat, isInputFormatId, layoutsOf } from './input-formats.js';
 import { getTransferLog } from './transfer-log.js';
 import { isPlainRecord, requireExactKeys } from '../utils/exact-record.js';
 import { linkIdentity } from '../formats/io/link-credentials.js';
+import { ContractError } from '../utils/errors.js';
 
 const ROUTE_PREFIX = '_cellucid/anndata/';
 const FILE_KEYS = Object.freeze(['url', 'kind', 'layout', 'size', 'etag']);
 const FOLDER_KEYS = Object.freeze(['url', 'kind', 'layout']);
+const VERSIONED_FOLDER_KEYS = Object.freeze([...FOLDER_KEYS, 'version']);
 const LISTED_FOLDER_KEYS = Object.freeze(['url', 'kind', 'layout', 'files']);
 
 function requireLaunchDefaults(value, label) {
   try {
     return requireAnnDataLaunchDefaults(value);
   } catch (error) {
-    throw new TypeError(`${label}: ${error?.message ?? error}`, { cause: error });
+    throw new ContractError('served-defaults', `${label}: ${error?.message ?? error}`, { cause: error });
   }
 }
 
@@ -80,14 +89,14 @@ const STRONG_ETAG = /^"[\x21\x23-\x7e\x80-\xff]*"$/;
 
 function requireStrongEtag(value, label) {
   if (typeof value !== 'string' || !STRONG_ETAG.test(value)) {
-    throw new TypeError(`${label} must be the file's strong ETag, a quoted string`);
+    throw new ContractError('served-file-etag', `${label} must be the file's strong ETag, a quoted string`);
   }
   return value;
 }
 
 function requireRoute(value, layout, label) {
   if (typeof value !== 'string' || !value.startsWith(ROUTE_PREFIX)) {
-    throw new TypeError(`${label} must be a route under ${ROUTE_PREFIX}`);
+    throw new ContractError('served-file-route', `${label} must be a route under ${ROUTE_PREFIX}`);
   }
   const name = value.slice(ROUTE_PREFIX.length);
   const folder = layout === 'folder';
@@ -99,7 +108,7 @@ function requireRoute(value, layout, label) {
     segment.includes('?') ||
     segment.includes('#')
   ) {
-    throw new TypeError(
+    throw new ContractError('served-file-name',
       `${label} must name one ${folder ? 'store folder, ending in "/"' : 'file'}`
     );
   }
@@ -107,10 +116,10 @@ function requireRoute(value, layout, label) {
   try {
     decoded = decodeURIComponent(segment);
   } catch {
-    throw new TypeError(`${label} contains invalid percent encoding`);
+    throw new ContractError('served-file-percent-encoding', `${label} contains invalid percent encoding`);
   }
   if (decoded === '.' || decoded === '..' || encodeURIComponent(decoded) !== segment) {
-    throw new TypeError(`${label} must spell its name canonically`);
+    throw new ContractError('served-file-name-canonical', `${label} must spell its name canonically`);
   }
   return Object.freeze({ route: value, name: decoded });
 }
@@ -121,7 +130,7 @@ function requireRoute(value, layout, label) {
  */
 function requireListedFiles(value, label) {
   if (!Array.isArray(value) || value.length === 0) {
-    throw new TypeError(`${label} must list the folder's files`);
+    throw new ContractError('served-folder-files', `${label} must list the folder's files`);
   }
   const seen = new Set();
   return Object.freeze(value.map((entry, index) => {
@@ -133,12 +142,12 @@ function requireListedFiles(value, label) {
       path.startsWith('/') ||
       path.split('/').some(part => part === '' || part === '.' || part === '..' || /[\\\u0000-\u001f]/.test(part))
     ) {
-      throw new TypeError(`${label}[${index}].path must be a plain relative path`);
+      throw new ContractError('served-folder-file-path', `${label}[${index}].path must be a plain relative path`);
     }
-    if (seen.has(path)) throw new TypeError(`${label} lists ${JSON.stringify(path)} twice`);
+    if (seen.has(path)) throw new ContractError('served-folder-file-twice', `${label} lists ${JSON.stringify(path)} twice`);
     seen.add(path);
     if (!Number.isSafeInteger(size) || size < 0) {
-      throw new TypeError(`${label}[${index}].size must be the file's exact byte length`);
+      throw new ContractError('served-folder-file-size', `${label}[${index}].size must be the file's exact byte length`);
     }
     return Object.freeze({ path, size, etag: requireStrongEtag(etag, `${label}[${index}].etag`) });
   }));
@@ -157,17 +166,21 @@ export function requireServedAnnData(value, label) {
   const kind = isPlainRecord(file) ? file.kind : undefined;
   const layout = isPlainRecord(file) ? file.layout : undefined;
   if (!isInputFormatId(kind) || !layoutsOf(kind).includes(layout)) {
-    throw new TypeError(
+    throw new ContractError('served-file-format',
       `${label}.file must name an input format this viewer reads and one of its layouts ` +
       '(an h5ad file, a zipped Zarr store or a Zarr store folder, an R object, a MatrixMarket folder, …)'
     );
   }
   const sized = layout !== 'folder';
   const listed = !sized && inputFormat(kind).container !== 'zarr';
-  const keys = sized ? FILE_KEYS : listed ? LISTED_FOLDER_KEYS : FOLDER_KEYS;
+  const versioned = !sized && !listed && Object.hasOwn(file, 'version');
+  const keys = sized ? FILE_KEYS : listed ? LISTED_FOLDER_KEYS : versioned ? VERSIONED_FOLDER_KEYS : FOLDER_KEYS;
   requireExactKeys(file, keys, `${label}.file`);
   if (sized && (!Number.isSafeInteger(file.size) || file.size < 1)) {
-    throw new TypeError(`${label}.file.size must be the file's exact positive byte length`);
+    throw new ContractError('served-file-size', `${label}.file.size must be the file's exact positive byte length`);
+  }
+  if (versioned && (typeof file.version !== 'string' || file.version === '')) {
+    throw new ContractError('served-folder-version', `${label}.file.version must be a text that names the store's version`);
   }
   const etag = sized ? requireStrongEtag(file.etag, `${label}.file.etag`) : null;
   const { route, name } = requireRoute(file.url, layout, `${label}.file.url`);
@@ -179,6 +192,7 @@ export function requireServedAnnData(value, label) {
       layout,
       size: sized ? file.size : null,
       etag,
+      version: versioned ? file.version : null,
       files: listed ? requireListedFiles(file.files, `${label}.file.files`) : null,
     }),
     defaults: requireLaunchDefaults(value.defaults, `${label}.defaults`),
@@ -187,7 +201,7 @@ export function requireServedAnnData(value, label) {
 
 /**
  * What identifies one served store's open: the server, the dataset id and
- * the store's route, size and ETag (each listed file's). A listing that
+ * the store's route, size and ETag (each listed file's) or version. A listing that
  * declares the same key declares the same version of the same store, so an
  * open of it stands; a file rewritten since is opened again.
  *
@@ -197,7 +211,7 @@ export function requireServedAnnData(value, label) {
  */
 export function servedStoreKey(serverUrl, dataset) {
   const { file } = dataset.anndata;
-  return JSON.stringify([serverUrl, dataset.id, file.route, file.size, file.etag, file.files]);
+  return JSON.stringify([serverUrl, dataset.id, file.route, file.size, file.etag, file.version, file.files]);
 }
 
 /**
@@ -213,13 +227,13 @@ function servedKey(serverUrl, dataset, sourceType) {
 /**
  * Where one served store's bytes are, as this browser reaches the server:
  * its URL and the remote file the reader reads in place, its identity's
- * version the file's ETag (a Zarr folder's is read from its metadata). Its
+ * version the file's ETag (a Zarr folder's is `version`, else read from its metadata). Its
  * parts are not kept in this browser (`keptParts: false`,
  * `data/kept/kept-parts.js`): the server reads the data beside it (on this
  * machine, or a kernel's), so a copy spares nothing, and a store a server
  * makes from an object in memory is named by a tag new for every run.
  */
-function servedResource(serverUrl, dataset, sourceType) {
+function servedResource(serverUrl, dataset, key) {
   const { file } = dataset.anndata;
   const url = new URL(file.route, `${serverUrl}/`).href;
   return {
@@ -232,7 +246,7 @@ function servedResource(serverUrl, dataset, sourceType) {
       keptParts: false,
       identity: Object.freeze({
         kind: 'remote',
-        key: servedKey(serverUrl, dataset, sourceType),
+        key,
         version: file.etag,
       }),
     },
@@ -244,7 +258,7 @@ function servedResource(serverUrl, dataset, sourceType) {
  * read at `<folder url><path>` (`{files, rootName}`, the shape of a picked
  * folder).
  */
-function servedFileSet(serverUrl, url, dataset, sourceType) {
+function servedFileSet(url, dataset, key) {
   const { file } = dataset.anndata;
   return {
     files: new Map(file.files.map(({ path, size, etag }) => [path, Object.freeze({
@@ -255,7 +269,7 @@ function servedFileSet(serverUrl, url, dataset, sourceType) {
       keptParts: false,
       identity: Object.freeze({
         kind: 'remote',
-        key: `${servedKey(serverUrl, dataset, sourceType)}:${path}`,
+        key: `${key}:${path}`,
         version: etag,
       }),
     })])),
@@ -267,10 +281,11 @@ function servedFileSet(serverUrl, url, dataset, sourceType) {
  * The reader's source for one served store: a remote file, a Zarr folder
  * URL, or a folder of remote files.
  */
-function servedSource(serverUrl, url, resource, dataset, sourceType) {
+function servedSource(url, resource, dataset, key, named) {
   const { file } = dataset.anndata;
-  if (file.files !== null) return servedFileSet(serverUrl, url, dataset, sourceType);
-  return file.layout === 'folder' ? { url, name: file.name, keptParts: false } : { file: resource };
+  if (file.files !== null) return servedFileSet(url, dataset, key);
+  if (file.layout !== 'folder') return { file: resource };
+  return { url, name: file.name, keptParts: false, ...(named || file.version !== null ? { key } : {}), ...(file.version === null ? {} : { version: file.version }) };
 }
 
 /**
@@ -281,15 +296,17 @@ function servedSource(serverUrl, url, resource, dataset, sourceType) {
  * launch defaults the server states (`defaults`), which override the
  * store's own; nothing of it is downloaded whole (a server serves ranges).
  *
- * @param {{serverUrl: string, dataset: {id: string, name: string, anndata: Object}, sourceType: string}} options -
- *   `dataset`: a validated catalog entry
+ * @param {{serverUrl: string, dataset: {id: string, name: string, anndata: Object}, sourceType: string, key?: string|null}} options -
+ *   `dataset`: a validated catalog entry; `key`: what names its bytes where the server's address does not (a file by
+ *   its path, `readerSourceOf` in `app/ui/modules/dataset-open-action.js`: its server takes a new port in every session)
  * @returns {import('./anndata-reader-client.js').ReaderSource}
  */
-export function servedReaderSource({ serverUrl, dataset, sourceType }) {
+export function servedReaderSource({ serverUrl, dataset, sourceType, key = null }) {
   const { file, defaults } = dataset.anndata;
-  const { url, resource } = servedResource(serverUrl, dataset, sourceType);
+  const named = key ?? servedKey(serverUrl, dataset, sourceType);
+  const { url, resource } = servedResource(serverUrl, dataset, named);
   return Object.freeze({
-    source: Object.freeze(servedSource(serverUrl, url, resource, dataset, sourceType)),
+    source: Object.freeze(servedSource(url, resource, dataset, named, key !== null)),
     expect: Object.freeze({ format: file.kind, layout: file.layout }),
     fromLink: false,
     datasetId: dataset.id,
@@ -382,7 +399,7 @@ export async function openServedAnnData({ serverUrl, dataset, sourceType }) {
     if (metadata.id !== dataset.id || metadata.name !== dataset.name) {
       throw new DataSourceError(
         `The served AnnData store did not open as dataset ${JSON.stringify(dataset.id)}.`,
-        DataSourceErrorCode.VALIDATION_ERROR,
+        'served-dataset-mismatch',
         sourceType,
         { datasetId: dataset.id }
       );

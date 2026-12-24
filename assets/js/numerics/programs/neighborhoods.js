@@ -51,6 +51,7 @@ import { formatCountOf } from '../../utils/format-units.js';
 import { medianInPlace } from '../order-stats.js';
 import { grainEnd, grainFirst, grainsOf } from '../pass/grain.js';
 import { defineProgram } from '../program.js';
+import { KernelRefusal } from '../refusal.js';
 import { draw, key3 } from '../rng.js';
 import { exampleGraph } from './graph-input.js';
 import { exampleLatent } from './neighbor-exact.js';
@@ -62,8 +63,8 @@ const CELLS_A_UNIT = 256;
 const HALF_BINS = 65536;
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'neighborhoods': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'neighborhoods': ${words}`), { code });
 }
 
 /** The cells a run draws, `⌊prop · placed⌋`: as many as miloR's sample of `prop` of the cells holds. */
@@ -75,6 +76,12 @@ const drawOf = (seed, cell) => draw(key3(seed, cell, 0), 0);
 /** The first drawn cell (or neighbourhood) of unit `u`, and past its last of `count`. */
 const unitFirst = u => u * CELLS_A_UNIT;
 const unitEnd = (u, count) => Math.min(count, (u + 1) * CELLS_A_UNIT);
+/**
+ * A unit of a call over `a[0]` drawn cells or neighbourhoods weighs those it takes: the units are the most drawn, so
+ * past the call's they weigh nothing, and handed over (units assigned by weight, `engine/share.js`) the members share
+ * the call's.
+ */
+const unitWeight = (S, a, u) => Math.max(0, unitEnd(u, a[0] | 0) - unitFirst(u));
 
 /**
  * The squared Euclidean distance of `cell`'s latent row from the medians,
@@ -160,14 +167,14 @@ export const NEIGHBORHOODS = defineProgram({
 
   shape(params, lengths) {
     const { d, prop, seed } = params;
-    if (!Number.isSafeInteger(d) || d < 1) refuse(`d is ${String(d)}, not a whole number of 1 or more.`);
-    if (!(prop > 0 && prop <= 1)) refuse(`prop is ${String(prop)}, not a share of the cells over 0 and at most 1.`);
-    if (!Number.isSafeInteger(seed) || seed < 0 || seed >= 2 ** 32) refuse(`seed is ${String(seed)}, not a whole number of 0 to 2^32 − 1.`);
-    if (!(lengths.distancesIndptr >= 1)) refuse(`the graph of distances has ${formatCountOf(lengths.distancesIndptr ?? 0, 'row pointer')}; a graph of n cells has n + 1.`);
+    if (!Number.isSafeInteger(d) || d < 1) refuse('neighborhoods-d', `d is ${String(d)}, not a whole number of 1 or more.`);
+    if (!(prop > 0 && prop <= 1)) refuse('neighborhoods-prop', `prop is ${String(prop)}, not a share of the cells over 0 and at most 1.`);
+    if (!Number.isSafeInteger(seed) || seed < 0 || seed >= 2 ** 32) refuse('neighborhoods-seed', `seed is ${String(seed)}, not a whole number of 0 to 2^32 − 1.`);
+    if (!(lengths.distancesIndptr >= 1)) refuse('neighborhoods-graph-indptr', `the graph of distances has ${formatCountOf(lengths.distancesIndptr ?? 0, 'row pointer')}; a graph of n cells has n + 1.`);
     const n = lengths.distancesIndptr - 1;
-    if (lengths.latent !== n * d) refuse(`the latent holds ${formatCountOf(lengths.latent ?? 0, 'value')}, not ${d} for each of the graph's ${formatCountOf(n, 'cell')}.`);
+    if (lengths.latent !== n * d) refuse('neighborhoods-latent-length', `the latent holds ${formatCountOf(lengths.latent ?? 0, 'value')}, not ${d} for each of the graph's ${formatCountOf(n, 'cell')}.`);
     if (lengths.distancesIndices !== lengths.distancesData) {
-      refuse(`the graph of distances holds ${formatCountOf(lengths.distancesIndices ?? 0, 'column')} and ${formatCountOf(lengths.distancesData ?? 0, 'distance')}, not one of each an entry.`);
+      refuse('neighborhoods-graph-entries', `the graph of distances holds ${formatCountOf(lengths.distancesIndices ?? 0, 'column')} and ${formatCountOf(lengths.distancesData ?? 0, 'distance')}, not one of each an entry.`);
     }
     const sampledMost = drawnOf(prop, n);
     return {
@@ -268,6 +275,7 @@ export const NEIGHBORHOODS = defineProgram({
     // A range of the `a[0]` drawn cells: the index each refines to.
     refine: {
       units: S => S.units,
+      weight: unitWeight,
       scratch: ['column', 'median'],
       sends: (S, b) => b.refined,
       writes: (S, a, u, P, into) => into.write('refined', unitFirst(u), Math.max(unitFirst(u), unitEnd(u, S.sampledMost))),
@@ -307,10 +315,13 @@ export const NEIGHBORHOODS = defineProgram({
       },
     },
 
-    // A range of the `a[0]` neighbourhoods: the largest distance of each index's row of the graph of distances.
+    // A range of the `a[0]` neighbourhoods: the largest distance of each index's row of the graph of distances. Answers
+    // how many are over 0: the neighbourhoods that hold a cell beside their index.
     kth: {
       units: S => S.units,
+      weight: unitWeight,
       scratch: [],
+      partial: 1,
       sends: (S, b) => b.kth,
       writes: (S, a, u, P, into) => into.write('kth', unitFirst(u), Math.max(unitFirst(u), unitEnd(u, S.sampledMost))),
       run(c, u, a) {
@@ -323,6 +334,7 @@ export const NEIGHBORHOODS = defineProgram({
             if (distancesIndices[e] !== cell && distance > farthest) farthest = distance;
           }
           kth[h] = farthest;
+          if (farthest > 0) c.part[0]++;
         }
       },
     },
@@ -334,7 +346,8 @@ export const NEIGHBORHOODS = defineProgram({
     yield ['sample', sampled];
     yield ['refine', sampled];
     const [nhoods] = yield ['mark', sampled];
-    yield ['kth', nhoods];
+    const [spread] = yield ['kth', nhoods];
+    if (spread === 0) throw new KernelRefusal('no-neighborhood', { cells: S.n, placed, sampled });
     return { summary: { cells: S.n, placed, sampled, nhoods }, lengths: { index: nhoods, kth: nhoods } };
   },
 
@@ -377,23 +390,6 @@ export const NEIGHBORHOODS = defineProgram({
         for (let cell = 40; cell < 70; cell++) for (let t = 0; t < 3; t++) latent[cell * 3 + t] = latent[40 * 3 + t];
         return { latent, ...exampleDistances(rng, latent, n, 3, { alone: 9 }) };
       },
-    },
-    {
-      name: 'a share too small to draw a cell',
-      params: { d: 2, prop: 0.001, seed: 3 },
-      inputs: rng => {
-        const n = 90;
-        const latent = exampleLatent(rng, n, 2);
-        return { latent, ...exampleDistances(rng, latent, n, 2) };
-      },
-    },
-    {
-      name: 'no cell',
-      params: { d: 2, prop: 0.5, seed: 1 },
-      inputs: () => ({
-        latent: new Float32Array(0),
-        distancesIndptr: new Int32Array(1), distancesIndices: new Int32Array(0), distancesData: new Float32Array(0),
-      }),
     },
   ],
 });

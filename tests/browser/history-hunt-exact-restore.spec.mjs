@@ -9,12 +9,14 @@
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
-import { waitForHistory } from './helpers/state-history.mjs';
+import { recordLayoutSteps, waitForHistory } from './helpers/state-history.mjs';
 import { jumpAndCompare, mixedRun, observeOutsideChanges, observeProductErrors, recordRun, seeded } from './helpers/history-hunt.mjs';
 
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=history-hunt-exact`;
 
 async function open(page) {
+  // The run's steps span every domain, the layout's among them (its theme): each is restored exactly.
+  await recordLayoutSteps(page);
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
@@ -32,7 +34,7 @@ test('a long mixed run: every far jump back and forward gives each step\'s state
   const targets = [{ step: run.root.step, fingerprint: run.root.fingerprint, label: 'root' },
     ...run.after.map(entry => ({ step: entry.step, fingerprint: entry.fingerprint, label: `#${entry.index} ${entry.type}` }))];
   const random = seeded(7);
-  const order = [targets[0], targets.at(-1), targets[12], targets[3], targets.at(-1), targets[0]];
+  const order = [targets[0], targets.at(-1), targets[13], targets[3], targets.at(-1), targets[0]];
   for (let i = 0; i < 40; i++) order.push(targets[Math.floor(random() * targets.length)]);
   const report = await jumpAndCompare(page, order);
   const bad = report.filter(entry => entry.error !== null || entry.differs.length > 0);

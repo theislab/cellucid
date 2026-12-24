@@ -37,13 +37,13 @@ import {
   obsmEntryDefect,
   parseVectorFieldKey,
   requireMappingModality,
-  resolveEmbeddingSlots,
   uniqueNamesNote,
   validateDataMapping,
   validateEmbeddingColumns,
   vectorFieldKeys,
 } from '../assets/js/data/data-mapping.js';
 import { BaseAnnDataAdapter } from '../assets/js/data/base-anndata-adapter.js';
+import { resolveEmbeddingSlots } from '../assets/js/data/data-mapping-candidates.js';
 import { withObsmPayloads } from './helpers/anndata-mapping-mocks.mjs';
 
 const FIXTURE_URL = new URL('./fixtures/data-mapping-conformance.json', import.meta.url);
@@ -116,7 +116,7 @@ function assertDataMappingError(callback, code) {
 }
 
 test('the fixture is the shared one, at its version', () => {
-  assert.equal(FIXTURE.version, 10);
+  assert.equal(FIXTURE.version, 11);
   assert.deepEqual(Object.keys(FIXTURE), [
     '_about',
     'version',
@@ -186,7 +186,7 @@ for (const testCase of cases('bestGuessTier')) {
 }
 
 for (const testCase of cases('embeddingSlots')) {
-  test(`embeddingSlots: ${testCase.name}`, () => {
+  test(`embeddingSlots: ${testCase.name}`, async () => {
     const entries = testCase.obsm.map(entry => ({
       key: entry.key,
       width: entry.width,
@@ -195,13 +195,12 @@ for (const testCase of cases('embeddingSlots')) {
     }));
     const failures = testCase.loadFailures;
     const checked = [];
-    const loadCheck = (key, columns) => {
+    const loadCheck = async (key, columns) => {
       checked.push([key, [...columns]]);
       return Object.hasOwn(failures, key) ? failures[key] : null;
     };
-    const guess = resolveEmbeddingSlots(entries, {
+    const guess = await resolveEmbeddingSlots(entries, loadCheck, {
       latentKey: testCase.latentKey,
-      loadCheck,
       modality: testCase.modality ?? null,
     });
     assert.deepEqual(guess.slots, testCase.expected.slots);
@@ -275,8 +274,9 @@ for (const testCase of cases('embeddingSlots').filter(item => (item.modality ?? 
       },
       close() {},
     };
-    const adapter = new BaseAnnDataAdapter(withObsmPayloads(loader));
-    const expected = testCase.expected;
+    // A latent space is one a launch names, or the file.
+    const { latentKey, expected } = testCase;
+    const adapter = new BaseAnnDataAdapter(withObsmPayloads(loader), { defaults: latentKey === null ? {} : { latentKey } });
     const filled = Object.values(expected.slots).some(ref => ref !== null);
     await adapter.initialize();
     if (!filled) {
@@ -296,13 +296,12 @@ for (const testCase of cases('embeddingSlots').filter(item => (item.modality ?? 
     const candidates = adapter.getMappingCandidates();
     assert.deepEqual(candidates.guessed, expected.guessed);
     // The slots are the catalog's defaults, and the shared rule enables every
-    // other narrow array beside them. A file read in the browser names no
-    // latent space, so none is excluded as one.
+    // other narrow array beside them, but the latent space.
     assert.deepEqual(candidates.defaults.embeddings.defaults, expected.slots);
     assert.deepEqual(
       candidates.defaults.embeddings.enabled,
       defaultEnabledEmbeddings(testCase.obsm, expected.slots, {
-        latentKey: null,
+        latentKey,
         rejected: expected.rejected.map(([key]) => key),
       })
     );
@@ -415,12 +414,9 @@ cases('noEmbeddingDetail').forEach((testCase, position) => {
 });
 
 for (const testCase of cases('enabledEmbeddings')) {
-  test(`enabledEmbeddings: ${testCase.name}`, () => {
+  test(`enabledEmbeddings: ${testCase.name}`, async () => {
     const failures = testCase.loadFailures;
-    const guess = resolveEmbeddingSlots(testCase.obsm, {
-      latentKey: testCase.latentKey,
-      loadCheck: key => failures[key] ?? null,
-    });
+    const guess = await resolveEmbeddingSlots(testCase.obsm, async key => failures[key] ?? null, { latentKey: testCase.latentKey });
     assert.deepEqual(
       defaultEnabledEmbeddings(testCase.obsm, guess.slots, {
         latentKey: testCase.latentKey,
@@ -479,12 +475,12 @@ for (const testCase of cases('defaultGraph')) {
   });
 }
 
-test('the best guess skips vector keys and the latent space by role', () => {
+test('the best guess skips vector keys and the latent space by role', async () => {
   const entries = [
     { key: 'velocity_scvi', width: 2, usable: true, reason: null },
     { key: 'X_scvi', width: 2, usable: true, reason: null },
   ];
-  const guess = resolveEmbeddingSlots(entries, { latentKey: 'X_scvi' });
+  const guess = await resolveEmbeddingSlots(entries, async () => null, { latentKey: 'X_scvi' });
   assert.deepEqual(guess.slots, { '1d': null, '2d': null, '3d': null });
   const described = [
     { key: 'velocity_scvi', storage: 'dense', shape: [5, 2], usable: true, reason: null },

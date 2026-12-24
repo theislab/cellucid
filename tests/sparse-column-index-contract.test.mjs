@@ -250,7 +250,7 @@ test('a gene withdrawn by its caller stops a build no one else waits for; the ne
   const build = index.start();
   await until(() => pointerReads > 0, 'the build reading');
   controller.abort(new DOMException('The person canceled', 'AbortError'));
-  await assert.rejects(read, { name: 'AbortError', message: 'The person canceled' });
+  await assert.rejects(read, error => error === controller.signal.reason);
   await assert.rejects(build, error => error.indexStopped === true);
   assert.equal(index.phase, 'idle', 'the stopped build is forgotten');
   const readsWhenStopped = reads.indices;
@@ -542,11 +542,11 @@ test('malformed CSR structure is refused, never clamped', async () => {
     indices: Int32Array.from([0, 1, 0]),
     data: Float32Array.from([1, 1, 1]),
   };
-  await assert.rejects(sparseIndex(nonMonotonic, factory).index.start(), /indptr must be monotonic/);
+  await assert.rejects(sparseIndex(nonMonotonic, factory).index.start(), { code: 'anndata-indptr-order' });
   assert.ok(base.indices.length > 0);
   const outside = { ...base, indices: Int32Array.from(base.indices) };
   outside.indices[0] = 3;
-  await assert.rejects(sparseIndex(outside, factory).index.start(), /outside its 3-column shape/);
+  await assert.rejects(sparseIndex(outside, factory).index.start(), { code: 'anndata-sparse-column-range' });
 });
 
 test('the column-index memory budget is its share of the estimated device memory', () => {
@@ -597,7 +597,24 @@ test('a retired index still answers the genes already asked for, then lets go', 
 
   const idle = sparseIndex(fixture, createColumnStoreFactory({ memoryBudgetBytes: 1 << 30 })).index;
   idle.retire();
-  await assert.rejects(idle.column(0), /released|superseded/);
+  await assert.rejects(idle.column(0), { code: 'sparse-matrix-released' });
+});
+
+test('an index released while its matrix is read ends as released: nothing is written into the store it let go of', async () => {
+  const fixture = csrFixture(120, 5);
+  const values = Float32Array.from({ length: 120 * 5 }, (_, i) => i);
+  for (const layout of ['sparse', 'dense']) {
+    let index = null;
+    const whileFilling = read => async (start, end) => {
+      if (index._filling !== null) index.dispose();
+      return read(start, end);
+    };
+    const shared = { nRows: 120, nCols: 5, storeFactory: createColumnStoreFactory({ memoryBudgetBytes: 1 << 30 }) };
+    index = layout === 'sparse'
+      ? sparseIndex(fixture, shared.storeFactory, { readValues: whileFilling((start, end) => fixture.data.slice(start, end)) }).index
+      : new RowMajorColumnIndex({ layout, ...shared, slabEntries: 20, label: 'X', readRows: whileFilling((start, end) => values.slice(start * 5, end * 5)) });
+    await assert.rejects(index.start(), { code: 'sparse-matrix-released' }, layout);
+  }
 });
 
 /** An index over the network: values read on demand, every read range recorded. */
@@ -938,7 +955,10 @@ function keptCopyOf(parts, { rowPointers = null, readMs = 0, sleep = null } = {}
     };
   }
   const events = { released: 0, discarded: 0 };
+  let give = null;
   return {
+    /** What a person made needs its room: the index is asked for it. */
+    ask: () => give(),
     kept: {
       layout: parts.layout,
       nRows: parts.nRows,
@@ -950,6 +970,7 @@ function keptCopyOf(parts, { rowPointers = null, readMs = 0, sleep = null } = {}
       checks,
       label: 'X',
       release: () => { events.released++; },
+      whenAsked: said => { give = said; },
       discard: () => { events.discarded++; },
     },
     reads,
@@ -1096,6 +1117,82 @@ test('a damaged gene of a kept copy held in memory is found when it is served: t
   assert.ok(reads.indices > 0, 'the index is built again from the file');
   assert.equal(index.kept, false);
   index.dispose();
+});
+
+test('a kept index asked for is read from memory from then on where memory holds it, else built again from the file, once; never kept again', async () => {
+  const fixture = csrFixture(2000, 32, 19);
+  const exact = (columns, message) => columns.forEach((values, column) =>
+    assert.deepEqual(Array.from(values), Array.from(denseColumn(fixture, column)), `${message}: gene ${column}`));
+  for (const structure of [false, true]) {
+    const parts = await keptPartsOf(fixture, { structure });
+    for (const holds of [true, false]) {
+      const copy = keptCopyOf(parts, { rowPointers: fixture.indptr });
+      const built = [];
+      const { index, reads } = sparseIndex(fixture, createColumnStoreFactory({ memoryBudgetBytes: holds ? 1 << 30 : 0 }), {
+        kept: copy.kept, onBuilt: store => built.push(store),
+        ...(structure ? { valuesOnDemand: true, retainIndicesBytes: 1 << 30 } : {}),
+        readValues: async (start, end) => fixture.data.slice(start, end),
+      });
+      // Asked for while genes are read from it: those are answered, and only then is it let go.
+      const reading = readInBatches(index, fixture.nCols, 8);
+      await index.column(0);
+      await copy.ask();
+      assert.equal(copy.events.released, 1, 'let go');
+      const readOfCopy = { ...copy.reads };
+      exact(await reading, 'asked for while they are read');
+      exact(await readInBatches(index, fixture.nCols, 4), 'after it was let go');
+      const passes = reads.indices;
+      exact(await readInBatches(index, fixture.nCols, 1), 'again');
+      assert.deepEqual(copy.reads, readOfCopy, 'the copy is read no more');
+      assert.equal(passes > 0, !holds, holds ? 'nothing is read of the file' : 'the index is built again from the file');
+      assert.equal(reads.indices, passes, 'once, not at each gene');
+      assert.deepEqual([copy.events.discarded, built.length], [0, 0], 'neither damaged nor kept again');
+      index.dispose();
+    }
+  }
+});
+
+test('an index on disk asked for is let go, filled or half filled: its genes are read from one in memory, exact', async () => {
+  const fixture = csrFixture(3000, 24, 23);
+  for (const filled of [true, false]) {
+    let give = null;
+    const opened = [];
+    let asked = false;
+    const factory = createColumnStoreFactory({
+      memoryBudgetBytes: 0,
+      openDiskFiles: async () => {
+        if (asked) return null;
+        const files = { rows: fakeSyncHandle(), values: fakeSyncHandle(), released: 0 };
+        opened.push(files);
+        return { rows: files.rows, values: files.values, release: () => { files.released++; }, whenAsked: said => { give = said; } };
+      },
+    });
+    const kept = [];
+    const { index } = sparseIndex(fixture, factory, {
+      slabEntries: 500,
+      onBuilt: store => kept.push(store.kind),
+      // Asked for as the second pass begins to fill it.
+      onSecondPass: () => {
+        if (filled || asked) return;
+        asked = true;
+        give();
+      },
+    });
+    const first = readInBatches(index, fixture.nCols, fixture.nCols);
+    if (filled) {
+      await first;
+      await index.start();
+      assert.deepEqual(kept, ['disk']);
+      asked = true;
+      give();
+    }
+    for (const columns of [await first, await readInBatches(index, fixture.nCols, 5)]) {
+      columns.forEach((values, column) => assert.deepEqual(Array.from(values), Array.from(denseColumn(fixture, column)), `gene ${column}`));
+    }
+    assert.deepEqual(opened.map(files => files.released), [1], 'let go, and no other opened');
+    assert.deepEqual(kept, filled ? ['disk'] : [], 'an index made after it is not kept');
+    index.dispose();
+  }
 });
 
 test('a kept copy priced slower to read than building the index again is let go at its first gene and the index built (not kept again); priced faster, it is read', async () => {

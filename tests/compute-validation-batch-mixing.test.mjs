@@ -15,9 +15,12 @@
  *   different places inside that window.
  * - **What it answers**: the medians are numpy's `nanmedian` of the cells'
  *   indices, the scaled indices scib's; the keys are the fields'.
- * - **Its rules**: a labeling's categories read of its codes; cell types of
- *   missing values renormalised over the neighbours that have one; the
- *   refusals, in the method's words.
+ * - **Before and after**: compared with a second latent space, the indices
+ *   of both are those of a run on each alone, bit for bit, under the exact
+ *   search and the approximate one.
+ * - **Its rules**: a labeling's categories read of its codes, cells of none
+ *   no category; cell types of missing values renormalised over the
+ *   neighbours that have one; the refusals, in the method's words.
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -30,8 +33,9 @@ import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { exampleGraph } from '../assets/js/numerics/programs/neighbor-weights.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
+import { categorical } from './helpers/anndata-store.mjs';
 import { computeInline } from './helpers/compute-inline.mjs';
-import { GROUPS, openComputePage, readElement, stepsOf } from './helpers/compute-page.mjs';
+import { GROUPS, loadFieldsOf, openComputePage, readElement, stepsOf } from './helpers/compute-page.mjs';
 import { elementOf, resolvedMethod } from './helpers/compute-run.mjs';
 import { datasetReader, readRows } from './helpers/dataset-folder.mjs';
 import { exampleEntry } from './helpers/kernel-examples.mjs';
@@ -59,18 +63,27 @@ function nanmedian(values) {
 /**
  * The method run whole on `latent` as a run makes it: its own neighbors
  * first (the options it sets them with), their distances linked to it, the
- * batch field's codes and the cell types' (null: none) handed over.
+ * batch field's codes and the cell types' (null: none) handed over; and,
+ * with `before`, the latent space compared with (`{values, width}`).
  */
-function batchMixingOn(latent, cells, width, { batch, labels = null }, options = {}) {
+function batchMixingOn(latent, cells, width, { batch, labels = null, before = null }, options = {}) {
   const params = { ...DEFAULTS, batch_key: 'batch', label_key: labels === null ? null : 'cell_type', ...options };
-  const sets = METHOD.inputs.find(input => input.role === 'graph').makes.sets(params, cells);
-  const neighbors = resolvedMethod('neighbors', sets, { cells, width });
-  const shape = { cells, entriesMost: null, distances: true };
+  const { makes } = METHOD.inputs.find(input => input.role === 'graph');
+  const passed = Object.fromEntries(['n_pcs', 'random_state'].map(key => [key, params[key]]));
+  const neighbors = resolvedMethod('neighbors', { ...passed, ...makes.sets(params, cells) }, { cells, width });
+  const shape = {
+    cells, entriesMost: null, distances: true,
+    ...(before === null ? {} : { width: before.width, compared: { key: 'X_before', against: 'X_after' } }),
+  };
   const sized = { ...shape, sized: finished(BATCH_MIXING_KERNEL.sizedBy.sizes(shape, { batch, labels })) };
   const entry = resolvedMethod('batch-mixing', params, sized, { feeds: { graph: { method: 0, output: 'distances' } }, graph: neighbors.keys.distances });
-  const arrays = { rep: { values: latent } };
-  const [, made] = computeInline([{ ...neighbors, arrays }, { ...entry, arrays: { batch: { codes: batch }, ...(labels === null ? {} : { labels: { codes: labels } }) } }]);
-  return { made };
+  /** A latent space as the reader hands it over: the columns searched. */
+  const read = ({ values, width: stored }) => ({ values: Float32Array.from({ length: cells * (params.n_pcs ?? stored) }, (_, at) => values[Math.floor(at / (params.n_pcs ?? stored)) * stored + (at % (params.n_pcs ?? stored))]) });
+  const [found, made] = computeInline([
+    { ...neighbors, arrays: { rep: read({ values: latent, width }) } },
+    { ...entry, arrays: { batch: { codes: batch }, ...(labels === null ? {} : { labels: { codes: labels } }), ...(before === null ? {} : { compared: read(before) }) } },
+  ]);
+  return { made, neighbors: found, recipe: entry.resolved };
 }
 
 test('batch-mixing is the method whose kernel this file validates', () => {
@@ -162,6 +175,70 @@ test('batch mixing: a labeling\'s categories are read of its codes, those the ce
   assert.equal(made.summary.batches, 3);
 });
 
+test('batch mixing compared with a second latent space: the indices of both are those of a run on each alone, bit for bit, under the exact search and the approximate one', () => {
+  const PCS = 6;
+  for (const [cells, exact] of [[500, true], [6000, false]]) {
+    const rng = makeStream(29);
+    const batch = Int32Array.from({ length: cells }, (_, cell) => cell % 3);
+    const labels = Int32Array.from({ length: cells }, (_, cell) => Math.floor(cell / 7) % 4);
+    /** Cells of four types on `columns` axes, the batches `apart` along one of them. */
+    const planted = (columns, apart) => {
+      const values = new Float32Array(cells * columns);
+      for (let cell = 0; cell < cells; cell++) {
+        for (let at = 0; at < columns; at++) values[cell * columns + at] = rng.unit() + rng.unit() + (at === labels[cell] ? 1.5 : 0) + (at === 4 ? apart * batch[cell] : 0);
+      }
+      return values;
+    };
+    const before = { values: planted(9, 1), width: 9 };
+    const after = planted(7, 0);
+    const options = { perplexity: 8, n_pcs: PCS, random_state: 11 };
+    const together = batchMixingOn(after, cells, 7, { batch, labels, before }, options);
+    const alone = {
+      after: batchMixingOn(after, cells, 7, { batch, labels }, options),
+      before: batchMixingOn(before.values, cells, before.width, { batch, labels }, options),
+    };
+    const valuesOf = ({ made }, key) => elementOf(made, 'obs', key).column.values;
+    for (const field of ['batch', 'cell_type']) {
+      assert.deepEqual(valuesOf(together, `${field}_lisi`), valuesOf(alone.after, `${field}_lisi`));
+      assert.deepEqual(valuesOf(together, `${field}_lisi_before`), valuesOf(alone.before, `${field}_lisi`));
+      assert.notDeepEqual(valuesOf(together, `${field}_lisi`), valuesOf(together, `${field}_lisi_before`));
+    }
+    const { summary } = together.made;
+    for (const number of ['median_ilisi', 'scaled_ilisi', 'median_clisi', 'scaled_clisi', 'cells_lisi']) {
+      assert.equal(summary[number], alone.after.made.summary[number], number);
+      assert.equal(summary[`${number}_before`], alone.before.made.summary[number], `${number} before`);
+    }
+    assert.ok(summary.median_ilisi > summary.median_ilisi_before + 0.5, `the batches mix more after: ${summary.median_ilisi_before} to ${summary.median_ilisi}`);
+    // The search in the space compared with is recorded and answered as the neighbors' own is.
+    assert.deepEqual([summary.recall_before, summary.under_bar_before], [alone.before.neighbors.summary.recall_mean, alone.before.neighbors.summary.under_bar]);
+    const { params, seed, columns } = together.recipe;
+    assert.deepEqual([params.compare_to, params.use_rep, params.exact, params.dimensions, params.n_neighbors, seed], ['X_before', 'X_after', exact, PCS, 25, exact ? null : 11]);
+    assert.deepEqual(columns, { compared: [0, PCS] });
+    assert.deepEqual([alone.after.recipe.params.compare_to, alone.after.recipe.seed], [false, null]);
+  }
+});
+
+test('the space measured is in view, before the one it is compared with', () => {
+  const shown = METHOD.options.entries.filter(option => option.group === 'essentials').map(option => option.key);
+  assert.deepEqual(shown.slice(0, 5), ['batch_key', 'label_key', 'use_rep', 'compare_to', 'perplexity']);
+});
+
+test('batch mixing says what it found in one line, and in its sentence of which spaces', () => {
+  const params = { ...DEFAULTS, batch_key: 'donor', label_key: 'cell_type', compare_to: 'X_pca', use_rep: 'X_pca_harmony' };
+  const outcome = { batches: 4, median_ilisi: 1.61, median_ilisi_before: 1.23, median_clisi: 1.53, median_clisi_before: 1.45 };
+  assert.equal(METHOD.answer(params, outcome), 'Batches 1.23 → 1.61 of 4 · cell types 1.45 → 1.53', 'the batches beside how many there are');
+  assert.equal(METHOD.answer(params, { ...outcome, median_clisi: 1.004, median_clisi_before: 1 }), 'Batches 1.23 → 1.61 of 4 · cell types 1.00 → 1.00', 'to two decimals, a whole number too');
+  assert.equal(METHOD.sentence(params, outcome), 'Computed batch mixing of donor and cell_type in X_pca_harmony against X_pca (perplexity 30): median LISI, batches 1.23 → 1.61 of 4 · cell types 1.45 → 1.53');
+  assert.equal(METHOD.answer(params, { batches: 2, median_ilisi: 1 }), 'Batches 1.00 of 2', 'one batch around each cell, of two');
+  // Withheld from who asks for no cell's value, or not run yet.
+  assert.equal(METHOD.answer(params, { cells: 3 }), null);
+  assert.equal(METHOD.sentence({ ...DEFAULTS, batch_key: 'donor' }, null), 'Computed batch mixing of donor (perplexity 30)');
+  assert.deepEqual(METHOD.code(params).split('\n').filter(line => line.includes('ilisi')), [
+    'ilisi = scib.metrics.ilisi_graph(adata, batch_key="donor", type_="embed", use_rep="X_pca_harmony", k0=90, scale=True)',
+    'ilisi_before = scib.metrics.ilisi_graph(adata, batch_key="donor", type_="embed", use_rep="X_pca", k0=90, scale=True)',
+  ]);
+});
+
 test('batch mixing: refused in its method\'s words, before anything is read and once its fields\' codes are', () => {
   const shape = { cells: 100, distances: true };
   const asked = { ...DEFAULTS, batch_key: 'batch' };
@@ -178,8 +255,12 @@ test('batch mixing: refused in its method\'s words, before anything is read and 
     return plainSentence(refusalSentence(METHOD, refusal));
   };
   assert.match(refusedWith(() => BATCH_MIXING_KERNEL.resolve(asked, { ...shape, distances: false }), 'no-distances'), /holds none beside it/);
-  assert.match(refusedWith(() => BATCH_MIXING_KERNEL.resolve(asked, { ...shape, cells: 1 }), 'too-few-cells'), /there is 1 cell\./);
+  assert.match(refusedWith(() => BATCH_MIXING_KERNEL.resolve(asked, { ...shape, cells: 1 }), 'too-few-cells'), /1 cell/);
   assert.match(refusedWith(() => BATCH_MIXING_KERNEL.resolve({ ...asked, label_key: 'batch' }, shape), 'same-field'), /the batch field itself \("batch"\)/);
+  // Each cell's neighbors hold every batch by the making of such a graph: said before its distances are looked for.
+  assert.match(refusedWith(() => BATCH_MIXING_KERNEL.resolve(asked, { ...shape, distances: false, balanced: true }), 'balanced-graph'), /neighbors from every batch.*compare the pictures instead/);
+  assert.match(refusedWith(() => BATCH_MIXING_KERNEL.resolve(asked, { ...shape, width: 5, compared: { key: 'X_pca', against: 'X_pca' } }), 'same-space'), /measured itself \("X_pca"\)/);
+  assert.match(refusedWith(() => BATCH_MIXING_KERNEL.resolve({ ...asked, n_pcs: 9 }, { ...shape, width: 5, compared: { key: 'X_pca', against: 'X_new' } }), 'too-few-columns'), /has 5 columns, and 9 are used/);
   const resolved = BATCH_MIXING_KERNEL.resolve({ ...asked, label_key: 'cell_type' }, shape);
   const sizedAt = (batch, labels) => ({ ...shape, sized: { batch, labels } });
   assert.match(refusedWith(() => BATCH_MIXING_KERNEL.chain(resolved, sizedAt({ classes: 4, present: 1 }, { classes: 3, present: 3 })), 'one-batch'), /holds 1 category among these cells/);
@@ -198,7 +279,7 @@ test('batch mixing on a page: its own neighbors made first and read again, both 
   const { n } = page;
   for (const [key, categories, codeOf] of [['cell_type', [...GROUPS], cell => cell % GROUPS.length], ['leiden', ['0', '1'], cell => cell % 2]]) {
     const field = page.state.obsData.fields.find(each => (each._originalKey ?? each.key) === key);
-    Object.assign(field, { categories, codes: Int8Array.from({ length: n }, (_, cell) => codeOf(cell)), loaded: true });
+    Object.assign(field, { categories, codes: Uint8Array.from({ length: n }, (_, cell) => codeOf(cell)), loaded: true });
   }
   const outcome = await page.act('compute.batch-mixing', { batch_key: 'leiden', label_key: 'cell_type', perplexity: 10 });
   await page.compute.queue.whenIdle();
@@ -212,5 +293,20 @@ test('batch mixing on a page: its own neighbors made first and read again, both 
   await page.compute.queue.whenIdle();
   assert.equal(stepsOf(page.history).length, 3);
   // One field as both is refused in its words.
-  await assert.rejects(page.act('compute.batch-mixing', { batch_key: 'leiden', label_key: 'leiden' }), error => error.message === plainSentence(METHOD.refusals['same-field']({ field: 'leiden' })));
+  await assert.rejects(page.act('compute.batch-mixing', { batch_key: 'leiden', label_key: 'leiden' }), { code: 'kernel-refused', message: plainSentence(METHOD.refusals['same-field']({ field: 'leiden' })) });
+});
+
+test('batch mixing on a page: cells of no batch and cells of no type are of no category, and the scaled indices divide by the categories there are', async t => {
+  const n = 480;
+  const page = await openComputePage(t, { dataset: {
+    n, categorical: false,
+    obs: {
+      batch: categorical(Int8Array.from({ length: n }, (_, cell) => (cell % 10 === 1 ? -1 : cell % 3)), ['b0', 'b1', 'b2']),
+      type: categorical(Int8Array.from({ length: n }, (_, cell) => (cell % 7 === 2 ? -1 : cell % 2)), ['t0', 't1']),
+    },
+  } });
+  loadFieldsOf(t, page);
+  const { batches, labels, median_ilisi, scaled_ilisi, median_clisi, scaled_clisi } = await page.act('compute.batch-mixing', { batch_key: 'batch', label_key: 'type', perplexity: 10 });
+  await page.compute.queue.whenIdle();
+  assert.deepEqual({ batches, labels, scaled_ilisi, scaled_clisi }, { batches: 3, labels: 2, scaled_ilisi: (median_ilisi - 1) / 2, scaled_clisi: 2 - median_clisi });
 });

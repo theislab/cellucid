@@ -26,6 +26,9 @@ drawn with two seeds:
   of the method's numbers: those are held by Compute's validation against
   scanpy (``scripts/generate-ingest-reference.py``).
 
+It runs only on the references' platform (``scripts/lib/reference_platform.py``
+says which, why, and what to do on another machine).
+
 Runs where ``scripts/generate-ingest-reference.py`` runs, the reference
 environment (``.environments/compute-references``, built from
 ``scripts/compute-references.lock``: scanpy 1.11.5, umap-learn 0.5.12,
@@ -50,6 +53,8 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 import scanpy as sc
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import reference_platform  # noqa: E402  (the one platform these bytes hold on)
 
 warnings.simplefilter("ignore")
 
@@ -137,6 +142,7 @@ def write(folder: Path) -> list[Path]:
 
 
 def main() -> int:
+    reference_platform.hold(__file__)
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--check", action="store_true", help="compare with the committed fixtures, write nothing")
     args = parser.parse_args()

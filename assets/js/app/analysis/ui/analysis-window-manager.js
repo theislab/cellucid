@@ -19,17 +19,18 @@
 
 import { getDockableAccordions } from '../../dockable-accordions-registry.js';
 import { SIDEBAR_MIN_WIDTH_PX } from '../../sidebar-metrics.js';
-import { isFiniteNumber } from '../shared/number-utils.js';
+import { isFiniteNumber } from '../../utils/number-utils.js';
+import { requireFolds } from '../options/form-folds.js';
 import { analysisViewSizes } from '../shared/analysis-view-sizes.js';
-import { expandPagesWithDerived } from '../shared/page-derivation-utils.js';
 import { isPlainRecord, requireExactKeys } from '../../../utils/exact-record.js';
 import { isLeftOutResult } from '../shared/analysis-result-session.js';
-import { promiseWithResolvers } from '../../../utils/promise-resolvers.js';
 import { createShape } from '../../ui/components/shape.js';
+import { ContractError, throwCombined } from '../../../utils/errors.js';
+import { appendRejectedOutcomes, createOwnedOperation } from './lifecycle-operations.js';
 
 function requireNonEmptyString(value, label) {
   if (typeof value !== 'string' || value.length === 0) {
-    throw new TypeError(`${label} must be a non-empty string`);
+    throw new ContractError('analysis-window-text', `${label} must be a non-empty string`);
   }
 }
 
@@ -47,9 +48,9 @@ function requireDockableAccordions() {
     typeof dockable.unregister !== 'function' ||
     typeof dockable.panelFrame !== 'function'
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Analysis windows require an initialized dockable-accordions registry'
-    );
+    ), { code: 'analysis-window-accordions' });
   }
   return dockable;
 }
@@ -90,7 +91,7 @@ function requireSessionRect(rect) {
     rect.width <= 0 ||
     rect.height <= 0
   ) {
-    throw new TypeError(
+    throw new ContractError('analysis-window-rect',
       'Analysis window rect requires finite left/top and positive finite width/height'
     );
   }
@@ -111,7 +112,7 @@ function readWindowRect(frame, windowId) {
   const read = (property) => {
     const match = PANEL_LENGTH_PATTERN.exec(frame.style.getPropertyValue(property).trim());
     if (match === null) {
-      throw new TypeError(`Analysis window "${windowId}" ${property} must be a pixel length`);
+      throw new ContractError('analysis-window-pixels', `Analysis window "${windowId}" ${property} must be a pixel length`);
     }
     return Number(match[1]);
   };
@@ -123,12 +124,21 @@ function readWindowRect(frame, windowId) {
   };
 }
 
-/** A window's place: its box and whether it is open (`exportWindowPlaces`). */
+/**
+ * How a window is arranged (`exportWindowPlaces`).
+ * @typedef {Object} WindowPlace
+ * @property {{left: number, top: number, width: number, height: number}} rect - Its box
+ * @property {boolean} open - Whether it is unfolded
+ * @property {import('../options/form-folds.js').FormFolds|null} folds - What of its analysis's options form is open
+ */
+
+/** Refuse what is no `WindowPlace`. */
 function requireWindowPlace(place) {
-  requireExactKeys(place, ['open', 'rect'], 'Analysis window place');
+  requireExactKeys(place, ['folds', 'open', 'rect'], 'Analysis window place');
+  if (place.folds !== null) requireFolds(place.folds, 'Analysis window place folds');
   requireSessionRect(place.rect);
   if (typeof place.open !== 'boolean') {
-    throw new TypeError('Analysis window place open must be a boolean');
+    throw new ContractError('analysis-window-place-open', 'Analysis window place open must be a boolean');
   }
 }
 
@@ -138,13 +148,13 @@ function requireWindowEntry(entry) {
     typeof entry !== 'object' ||
     typeof entry.frame?.getBoundingClientRect !== 'function'
   ) {
-    throw new TypeError('Analysis window registry contains an invalid entry');
+    throw new ContractError('analysis-window-registry-entry', 'Analysis window registry contains an invalid entry');
   }
 }
 
 function requireSettings(settings) {
   if (!isPlainRecord(settings)) {
-    throw new TypeError('Analysis window settings must be an object');
+    throw new ContractError('analysis-window-settings', 'Analysis window settings must be an object');
   }
   return structuredClone(settings);
 }
@@ -155,31 +165,6 @@ function isPromiseLike(value) {
     (typeof value === 'object' || typeof value === 'function') &&
     typeof value.then === 'function'
   );
-}
-
-function createOwnedOperation(assign, operation) {
-  const { promise: task, resolve: resolveOperation, reject: rejectOperation } = promiseWithResolvers();
-  assign(task);
-  void Promise.resolve()
-    .then(operation)
-    .then(resolveOperation, rejectOperation);
-  return task;
-}
-
-function appendRejectedOutcomes(errors, outcomes) {
-  for (const outcome of outcomes) {
-    if (outcome.status === 'rejected') {
-      errors.push(outcome.reason);
-    }
-  }
-}
-
-function throwLifecycleErrors(errors, message) {
-  const exactErrors = [...new Set(errors)];
-  if (exactErrors.length === 1) throw exactErrors[0];
-  if (exactErrors.length > 1) {
-    throw new AggregateError(exactErrors, message);
-  }
 }
 
 function observeWindowAction(action, context) {
@@ -213,7 +198,7 @@ export class AnalysisWindowManager {
       options.sidebar === null ||
       typeof options.sidebar !== 'object'
     ) {
-      throw new TypeError(
+      throw new ContractError('analysis-window-owners',
         'AnalysisWindowManager requires comparisonModule, uiManager, and sidebar'
       );
     }
@@ -221,7 +206,7 @@ export class AnalysisWindowManager {
     this._uiManager = options.uiManager;
     this._sidebar = options.sidebar;
 
-    /** @type {Map<string, { id: string, modeId: string, details: HTMLDetailsElement, frame: HTMLElement, content: HTMLDivElement, ui: any, lastKnownPageIds: string[], headerTitle: string, floatConstraints: any }>} */
+    /** @type {Map<string, { id: string, modeId: string, details: HTMLDetailsElement, frame: HTMLElement, content: HTMLDivElement, ui: any, headerTitle: string, floatConstraints: any }>} */
     this._windows = new Map();
 
     this._counter = 0;
@@ -287,7 +272,7 @@ export class AnalysisWindowManager {
     return [...this._windows.values()].map(entry => {
       requireWindowEntry(entry);
       if (typeof entry.ui?.exportSettings !== 'function') {
-        throw new TypeError(
+        throw new ContractError('analysis-window-export-settings',
           `Analysis window "${entry.id}" UI must implement exportSettings()`
         );
       }
@@ -304,19 +289,19 @@ export class AnalysisWindowManager {
 
   /**
    * Each open window's place, in the order they opened: its own box (not
-   * the collapsed or phone layout the stylesheet may be drawing) and whether
-   * it is open (unfolded). Which window is in front is not part of it: a
-   * press on a window raises it (`dockable-accordions.js`), and raising a
-   * panel is not a step.
+   * the collapsed or phone layout the stylesheet may be drawing), whether
+   * it is open (unfolded), and what of its options form is. Which window is
+   * in front is not part of it: a press on a window raises it
+   * (`dockable-accordions.js`), and raising a panel is not a step.
    *
-   * @returns {Array<{ rect: { left: number, top: number, width: number, height: number }, open: boolean }>}
+   * @returns {WindowPlace[]}
    */
   exportWindowPlaces() {
     return [...this._windows.values()].map(entry => {
       requireWindowEntry(entry);
       const rect = readWindowRect(entry.frame, entry.id);
       requireSessionRect(rect);
-      return { rect, open: entry.details.open === true };
+      return { rect, open: entry.details.open === true, folds: entry.ui.getFolds() };
     });
   }
 
@@ -330,20 +315,21 @@ export class AnalysisWindowManager {
    * are applied to the windows both name, in order: the rest stay where they
    * are, and the extra places are ignored.
    *
-   * @param {Array<{ rect: { left: number, top: number, width: number, height: number }, open: boolean }>} places
+   * @param {WindowPlace[]} places
    */
   applyWindowPlaces(places) {
-    if (!Array.isArray(places)) throw new TypeError('Analysis window places must be a list');
+    if (!Array.isArray(places)) throw new ContractError('analysis-window-places', 'Analysis window places must be a list');
     const entries = [...this._windows.values()];
     places.forEach(requireWindowPlace);
     const dockable = requireDockableAccordions();
     entries.slice(0, places.length).forEach((entry, index) => {
-      const { rect, open } = places[index];
+      const { rect, open, folds } = places[index];
       const now = readWindowRect(entry.frame, entry.id);
       if (now.left !== rect.left || now.top !== rect.top || now.width !== rect.width || now.height !== rect.height) {
         dockable.place(entry.details, { ...rect });
       }
       if (entry.details.open !== open) entry.details.open = open;
+      entry.ui.setFolds(folds);
     });
   }
 
@@ -365,15 +351,14 @@ export class AnalysisWindowManager {
 
   /**
    * Create a floating analysis window from a session restore descriptor:
-   * its analysis and settings, then its result, at `place` (its box and
-   * open state, `exportWindowPlaces`'s shape), or where a new window of its
-   * analysis opens when `place` is null. With a result the window ID comes
+   * its analysis and settings, then its result, at `place`, or where a new
+   * window of its analysis opens when `place` is null. With a result the window ID comes
    * once the result is shown; a refused result closes the window again. A
    * result a shared session left out (`isLeftOutResult`) opens the window
    * with its settings and no result (`importLeftOutResult`).
    *
    * @param {{ modeId: string, settings: Object, result: null|Object, headerTitle: string }} descriptor
-   * @param {{ rect: { left: number, top: number, width: number, height: number }, open: boolean }|null} [place]
+   * @param {WindowPlace|null} [place]
    * @returns {string|Promise<string>} windowId, or a promise of it (or of the
    *   failure, after rollback)
    */
@@ -394,7 +379,7 @@ export class AnalysisWindowManager {
 
     const { result } = descriptor;
     if (result !== null && !isPlainRecord(result)) {
-      throw new TypeError('Analysis window descriptor result must be null or an object');
+      throw new ContractError('analysis-window-result', 'Analysis window descriptor result must be null or an object');
     }
 
     const remembered = analysisViewSizes.windowSize(descriptor.modeId);
@@ -405,7 +390,8 @@ export class AnalysisWindowManager {
         top: place.rect.top,
         preferredSize: { width: place.rect.width, height: place.rect.height },
         headerTitle: descriptor.headerTitle,
-        open: place.open
+        open: place.open,
+        folds: place.folds
       });
     if (result === null || typeof created !== 'string') return created;
     const ui = this._windows.get(created)?.ui;
@@ -437,25 +423,25 @@ export class AnalysisWindowManager {
     this._assertWindowCreationAvailable();
     requireNonEmptyString(modeId, 'Analysis mode ID');
     if (typeof this._uiManager.getUI !== 'function') {
-      throw new TypeError('Analysis UI manager must implement getUI()');
+      throw new ContractError('analysis-window-ui-reader', 'Analysis UI manager must implement getUI()');
     }
     const originUi = this._uiManager.getUI(modeId);
     if (originUi === null || typeof originUi !== 'object') {
-      throw new Error(`Analysis UI is not registered: ${modeId}`);
+      throw Object.assign(new Error(`Analysis UI is not registered: ${modeId}`), { code: 'analysis-window-ui-unregistered' });
     }
-    if (typeof originUi.exportSettings !== 'function') {
-      throw new TypeError(
-        `Analysis UI "${modeId}" must implement exportSettings()`
+    if (typeof originUi.exportSettingsApart !== 'function') {
+      throw new ContractError('analysis-window-export-settings',
+        `Analysis UI "${modeId}" must implement exportSettingsApart()`
       );
     }
-    const settings = requireSettings(originUi.exportSettings());
+    const settings = requireSettings(originUi.exportSettingsApart());
     // A new window opens at the size the last one of this analysis was given.
     const remembered = analysisViewSizes.windowSize(modeId);
-    return this._createWindow(
-      modeId,
-      settings,
-      remembered === null ? options : { ...options, preferredSize: remembered }
-    );
+    return this._createWindow(modeId, settings, {
+      ...options,
+      ...(remembered === null ? {} : { preferredSize: remembered }),
+      folds: originUi.getFolds()
+    });
   }
 
   /**
@@ -468,10 +454,10 @@ export class AnalysisWindowManager {
     requireNonEmptyString(windowId, 'Analysis window ID');
     const entry = this._windows.get(windowId);
     if (!entry) {
-      throw new Error(`Analysis window not found: ${windowId}`);
+      throw Object.assign(new Error(`Analysis window not found: ${windowId}`), { code: 'analysis-window-missing' });
     }
     if (typeof entry.ui?.exportSettings !== 'function') {
-      throw new TypeError(
+      throw new ContractError('analysis-window-export-settings',
         `Analysis window "${windowId}" UI must implement exportSettings()`
       );
     }
@@ -481,7 +467,8 @@ export class AnalysisWindowManager {
       sourceRect: rect,
       preferredSize: { width: rect.width, height: rect.height },
       constraints: entry.floatConstraints,
-      headerTitle: entry.headerTitle
+      headerTitle: entry.headerTitle,
+      folds: entry.ui.getFolds()
     });
   }
 
@@ -498,7 +485,7 @@ export class AnalysisWindowManager {
     if (existingTask !== undefined) return existingTask;
     const entry = this._windows.get(windowId);
     if (!entry) {
-      throw new Error(`Analysis window not found: ${windowId}`);
+      throw Object.assign(new Error(`Analysis window not found: ${windowId}`), { code: 'analysis-window-missing' });
     }
     const dockable = requireDockableAccordions();
     const task = createOwnedOperation(
@@ -529,7 +516,7 @@ export class AnalysisWindowManager {
         } catch (error) {
           errors.push(error);
         }
-        throwLifecycleErrors(
+        throwCombined(
           errors,
           `Failed to close analysis window "${windowId}"`
         );
@@ -570,7 +557,7 @@ export class AnalysisWindowManager {
           const outcomes = await Promise.allSettled([...closeTasks]);
           appendRejectedOutcomes(errors, outcomes);
         }
-        throwLifecycleErrors(
+        throwCombined(
           errors,
           'Failed to close all analysis windows'
         );
@@ -585,132 +572,19 @@ export class AnalysisWindowManager {
     return task;
   }
 
-  /**
-   * Propagate page add/remove/rename events to all floating windows.
-   * Mirrors ComparisonModule "select all" preservation semantics per window.
-   */
+  /** The pages changed: each window follows them (`BaseAnalysisUI.followPages`) and is drawn again of those there are. */
   onPagesChanged() {
-    const pages = this._comparisonModule.dataLayer.getPages();
-    if (!Array.isArray(pages)) {
-      throw new TypeError('Analysis data layer must return an array of pages');
-    }
-    const currentPageIds = pages.map(p => p.id);
-    const selectablePageIds = this._getSelectablePageIds(pages);
-    const selectablePageIdSet = new Set(selectablePageIds);
-    const selectableBasePageIds = currentPageIds.filter(
-      pageId => selectablePageIdSet.has(pageId)
-    );
-
-    for (const entry of this._windows.values()) {
-      const ui = entry.ui;
-      if (
-        typeof ui.onPageSelectionChange !== 'function' ||
-        typeof ui.getSelectedPages !== 'function'
-      ) {
-        throw new TypeError(
-          `Analysis window "${entry.id}" UI is missing its page selection API`
-        );
-      }
-
-      if (!Array.isArray(entry.lastKnownPageIds)) {
-        throw new TypeError(
-          `Analysis window "${entry.id}" has invalid page history`
-        );
-      }
-      const previousPageIds = entry.lastKnownPageIds;
-      const previousPageIdSet = new Set(previousPageIds);
-      if (!Array.isArray(entry.lastKnownSelectableBasePageIds)) {
-        throw new TypeError(
-          `Analysis window "${entry.id}" has invalid selectable-page history`
-        );
-      }
-      const previousSelectableBasePageIds =
-        entry.lastKnownSelectableBasePageIds;
-      const previousSelectableBasePageIdSet =
-        new Set(previousSelectableBasePageIds);
-      const addedSelectableBasePageIds = selectableBasePageIds.filter(
-        id => !previousPageIdSet.has(id) ||
-          !previousSelectableBasePageIdSet.has(id)
-      );
-      const previousSelection = ui.getSelectedPages();
-      if (!Array.isArray(previousSelection)) {
-        throw new TypeError(
-          `Analysis window "${entry.id}" selected pages must be an array`
-        );
-      }
-      const previousSelectionSet = new Set(previousSelection);
-
-      const hadAllPreviously =
-        previousSelectableBasePageIds.length > 0 &&
-        previousSelectableBasePageIds.every(
-          id => previousSelectionSet.has(id)
-        );
-
-      const nextSelection = previousSelection.filter(
-        id => selectablePageIdSet.has(id)
-      );
-      const nextSelectionSet = new Set(nextSelection);
-
-      if (hadAllPreviously) {
-        for (const id of addedSelectableBasePageIds) {
-          if (!nextSelectionSet.has(id)) {
-            nextSelectionSet.add(id);
-            nextSelection.push(id);
-          }
-        }
-      }
-
-      ui.onPageSelectionChange(nextSelection);
-
-      entry.lastKnownPageIds = currentPageIds;
-      entry.lastKnownSelectableBasePageIds = selectableBasePageIds;
+    for (const { ui } of this._windows.values()) {
+      ui.followPages({ shown: false });
+      ui.showPages();
     }
   }
 
-  /**
-   * Propagate highlight changes (cell counts) to all floating windows.
-   */
+  /** The pages hold other cells: each window follows them and hears it. */
   onHighlightChanged() {
-    const pages = this._comparisonModule.dataLayer.getPages();
-    if (!Array.isArray(pages)) {
-      throw new TypeError('Analysis data layer must return an array of pages');
-    }
-    const selectablePageIds = this._getSelectablePageIds(pages);
-    const selectablePageIdSet = new Set(selectablePageIds);
-    const basePageIdSet = new Set(pages.map(page => page.id));
-    const selectableBasePageIds = selectablePageIds.filter(
-      pageId => basePageIdSet.has(pageId)
-    );
-
-    for (const entry of this._windows.values()) {
-      if (
-        typeof entry.ui?.getSelectedPages !== 'function' ||
-        typeof entry.ui?.onPageSelectionChange !== 'function' ||
-        typeof entry.ui?.onHighlightChanged !== 'function'
-      ) {
-        throw new TypeError(
-          `Analysis window "${entry.id}" UI is missing its highlight page API`
-        );
-      }
-      const previousSelection = entry.ui.getSelectedPages();
-      if (!Array.isArray(previousSelection)) {
-        throw new TypeError(
-          `Analysis window "${entry.id}" selected pages must be an array`
-        );
-      }
-      const nextSelection = previousSelection.filter(
-        pageId => selectablePageIdSet.has(pageId)
-      );
-      if (
-        nextSelection.length !== previousSelection.length ||
-        nextSelection.some(
-          (pageId, index) => pageId !== previousSelection[index]
-        )
-      ) {
-        entry.ui.onPageSelectionChange(nextSelection);
-      }
-      entry.lastKnownSelectableBasePageIds = selectableBasePageIds;
-      entry.ui.onHighlightChanged();
+    for (const { ui } of this._windows.values()) {
+      ui.followPages({ shown: true });
+      ui.onHighlightChanged();
     }
   }
 
@@ -728,6 +602,11 @@ export class AnalysisWindowManager {
     }
   }
 
+  /** Something was renamed: each window calls it so (`BaseAnalysisUI.followRenames`). */
+  followRenames() {
+    for (const entry of this._windows.values()) entry.ui.followRenames();
+  }
+
   /** The fields changed: each window offers the fields there are now (`BaseAnalysisUI.onFieldsChanged`). */
   onFieldsChanged() {
     for (const entry of this._windows.values()) {
@@ -735,48 +614,16 @@ export class AnalysisWindowManager {
     }
   }
 
+  /** A field's colors changed: what each window draws in them follows (`BaseAnalysisUI.onColorsChanged`). */
+  onColorsChanged() {
+    for (const entry of this._windows.values()) {
+      entry.ui.onColorsChanged();
+    }
+  }
+
   // ===========================================================================
   // Internal helpers
   // ===========================================================================
-
-  _getSelectablePageIds(basePages) {
-    const pages = expandPagesWithDerived(
-      basePages,
-      { includeRestOf: true }
-    );
-    const selectablePageIds = [];
-    const seenPageIds = new Set();
-    for (const page of pages) {
-      if (
-        page === null ||
-        typeof page !== 'object' ||
-        Array.isArray(page) ||
-        typeof page.id !== 'string' ||
-        page.id.length === 0
-      ) {
-        throw new TypeError(
-          'Analysis window pages require a non-empty string id'
-        );
-      }
-      if (seenPageIds.has(page.id)) {
-        throw new TypeError(
-          `Analysis window page ID "${page.id}" is duplicated`
-        );
-      }
-      seenPageIds.add(page.id);
-      const cellCount =
-        this._comparisonModule.dataLayer.getCellCountForPageId(page.id);
-      if (!Number.isSafeInteger(cellCount) || cellCount < 0) {
-        throw new TypeError(
-          `Analysis window page "${page.id}" cell count must be a non-negative safe integer`
-        );
-      }
-      if (cellCount > 0) {
-        selectablePageIds.push(page.id);
-      }
-    }
-    return selectablePageIds;
-  }
 
   _createWindow(modeId, settings, options = {}) {
     this._assertWindowCreationAvailable();
@@ -791,19 +638,14 @@ export class AnalysisWindowManager {
     requireNonEmptyString(modeId, 'Analysis mode ID');
     const exactSettings = requireSettings(settings);
     if (typeof this._uiManager.getTypeInfo !== 'function') {
-      throw new TypeError('Analysis UI manager must implement getTypeInfo()');
+      throw new ContractError('analysis-window-type-reader', 'Analysis UI manager must implement getTypeInfo()');
     }
     const typeInfo = this._uiManager.getTypeInfo(modeId);
     if (typeInfo === null || typeof typeInfo !== 'object') {
-      throw new Error(`Unknown analysis mode: ${modeId}`);
+      throw Object.assign(new Error(`Unknown analysis mode: ${modeId}`), { code: 'analysis-window-mode-unknown' });
     }
     if (typeof typeInfo.factory !== 'function') {
-      throw new TypeError(`Analysis mode "${modeId}" must define a factory`);
-    }
-    if (!isPlainRecord(typeInfo.factoryOptions)) {
-      throw new TypeError(
-        `Analysis mode "${modeId}" factoryOptions must be an object`
-      );
+      throw new ContractError('analysis-window-factory', `Analysis mode "${modeId}" must define a factory`);
     }
 
     const dockable = requireDockableAccordions();
@@ -816,7 +658,7 @@ export class AnalysisWindowManager {
     const hasLeft = options.left !== undefined;
     const hasTop = options.top !== undefined;
     if (hasLeft !== hasTop) {
-      throw new TypeError(
+      throw new ContractError('analysis-window-position',
         'Analysis window position requires both left and top'
       );
     }
@@ -824,7 +666,7 @@ export class AnalysisWindowManager {
       hasLeft &&
       (!isFiniteNumber(options.left) || !isFiniteNumber(options.top))
     ) {
-      throw new TypeError('Analysis window left and top must be finite numbers');
+      throw new ContractError('analysis-window-position', 'Analysis window left and top must be finite numbers');
     }
     const computed = hasLeft
       ? { left: options.left, top: options.top }
@@ -834,7 +676,7 @@ export class AnalysisWindowManager {
     const windowId = createWindowId(this._counter);
 
     const details = document.createElement('details');
-    details.className = 'accordion-section analysis-window-panel';
+    details.className = 'accordion-section window-panel analysis-window-panel';
     details.open = true;
     details.dataset.analysisWindowId = windowId;
     details.dataset.analysisMode = modeId;
@@ -861,8 +703,6 @@ export class AnalysisWindowManager {
     const titleEl = document.createElement('span');
     titleEl.className = 'disclosure-title';
     titleEl.textContent = headerTitle;
-    // A narrow window ends its title in an ellipsis; the tooltip has it all.
-    titleEl.title = headerTitle;
 
     summary.appendChild(titleEl);
     details.appendChild(summary);
@@ -930,32 +770,6 @@ export class AnalysisWindowManager {
     content.className = 'accordion-content';
     details.appendChild(content);
 
-    const currentPages = this._comparisonModule.dataLayer.getPages();
-    if (!Array.isArray(currentPages)) {
-      throw new TypeError('Analysis data layer must return an array of pages');
-    }
-    const currentPageIds = [];
-    const seenPageIds = new Set();
-    for (const page of currentPages) {
-      if (
-        page === null ||
-        typeof page !== 'object' ||
-        typeof page.id !== 'string' ||
-        page.id.length === 0
-      ) {
-        throw new TypeError('Analysis pages require non-empty string IDs');
-      }
-      if (seenPageIds.has(page.id)) {
-        throw new TypeError(`Analysis page ID "${page.id}" is duplicated`);
-      }
-      seenPageIds.add(page.id);
-      currentPageIds.push(page.id);
-    }
-    const currentPageIdSet = new Set(currentPageIds);
-    const currentSelectableBasePageIds = this._getSelectablePageIds(
-      currentPages
-    ).filter(pageId => currentPageIdSet.has(pageId));
-
     const windowEntry = {
       id: windowId,
       modeId,
@@ -963,8 +777,6 @@ export class AnalysisWindowManager {
       frame: null,
       content,
       ui: null,
-      lastKnownPageIds: currentPageIds,
-      lastKnownSelectableBasePageIds: currentSelectableBasePageIds,
       headerTitle,
       floatConstraints
     };
@@ -973,13 +785,7 @@ export class AnalysisWindowManager {
     let ui = null;
     let registrationAttempted = false;
     try {
-      const {
-        onConfigChange: _embeddedConfigCallback,
-        ...factoryOptions
-      } = typeInfo.factoryOptions;
-
       ui = typeInfo.factory({
-        ...factoryOptions,
         comparisonModule: this._comparisonModule,
         dataLayer: this._comparisonModule.dataLayer,
         multiVariableAnalysis: this._comparisonModule.multiVariableAnalysis,
@@ -992,7 +798,7 @@ export class AnalysisWindowManager {
         typeof ui !== 'object' ||
         ui._container !== content
       ) {
-        throw new TypeError(
+        throw new ContractError('analysis-factory-ui',
           `Analysis factory "${modeId}" must return a fully initialized UI in the supplied container`
         );
       }
@@ -1000,19 +806,22 @@ export class AnalysisWindowManager {
         'destroy',
         'exportResult',
         'exportSettings',
-        'getSelectedPages',
+        'followPages',
+        'getFolds',
         'importResult',
         'importSettings',
         'onHighlightChanged',
-        'onPageSelectionChange'
+        'setFolds',
+        'showPages'
       ]) {
         if (typeof ui[method] !== 'function') {
-          throw new TypeError(
+          throw new ContractError('analysis-factory-ui-method',
             `Analysis factory "${modeId}" UI must implement ${method}()`
           );
         }
       }
       ui.importSettings(exactSettings);
+      if ((options.folds ?? null) !== null) ui.setFolds(options.folds);
       windowEntry.ui = ui;
       registrationAttempted = true;
       dockable.register(details, {
@@ -1028,7 +837,7 @@ export class AnalysisWindowManager {
         sheet: true
       });
       windowEntry.frame = dockable.panelFrame(details);
-      windowEntry.frame.classList.add('analysis-window-frame');
+      windowEntry.frame.classList.add('window-frame', 'analysis-window-frame');
       dockable.float(details, {
         left: computed.left,
         top: computed.top,
@@ -1107,33 +916,33 @@ export class AnalysisWindowManager {
       this._closeAllPromise !== null &&
       this._closeAllPromise !== undefined
     ) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Cannot create an analysis window while closeAll() is in progress'
-      );
+      ), { code: 'analysis-windows-closing' });
     }
     if (this._comparisonModule?._destroyPromise != null) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Cannot create an analysis window while Comparison destruction is in progress'
-      );
+      ), { code: 'analysis-windows-destroyed' });
     }
     if (this._comparisonModule?._datasetResetPromise != null) {
-      throw new Error(
+      throw Object.assign(new Error(
         'Cannot create an analysis window while a dataset reset is in progress'
-      );
+      ), { code: 'analysis-windows-resetting' });
     }
   }
 
   _resolvePreferredSize(options = {}) {
     if (options.preferredSize !== undefined) {
       if (!isPlainRecord(options.preferredSize)) {
-        throw new TypeError('Analysis window preferredSize must be an object');
+        throw new ContractError('analysis-window-preferred-size', 'Analysis window preferredSize must be an object');
       }
       const keys = Object.keys(options.preferredSize);
       if (
         keys.some(key => key !== 'width' && key !== 'height') ||
         (!keys.includes('width') && !keys.includes('height'))
       ) {
-        throw new TypeError(
+        throw new ContractError('analysis-window-preferred-size-keys',
           'Analysis window preferredSize supports only width and height'
         );
       }
@@ -1142,7 +951,7 @@ export class AnalysisWindowManager {
         width !== undefined &&
         (!isFiniteNumber(width) || width <= 0)
       ) {
-        throw new TypeError(
+        throw new ContractError('analysis-window-preferred-length',
           'Analysis window preferred width must be a positive finite number'
         );
       }
@@ -1150,12 +959,12 @@ export class AnalysisWindowManager {
         height !== undefined &&
         (!isFiniteNumber(height) || height <= 0)
       ) {
-        throw new TypeError(
+        throw new ContractError('analysis-window-preferred-length',
           'Analysis window preferred height must be a positive finite number'
         );
       }
       if (width === undefined && height === undefined) {
-        throw new TypeError(
+        throw new ContractError('analysis-window-preferred-size-empty',
           'Analysis window preferredSize requires width or height'
         );
       }
@@ -1171,7 +980,7 @@ export class AnalysisWindowManager {
         options.sourceRect.width <= 0 ||
         options.sourceRect.height <= 0
       ) {
-        throw new TypeError(
+        throw new ContractError('analysis-window-source-rect',
           'Analysis window sourceRect requires a positive finite DOM rectangle'
         );
       }
@@ -1181,7 +990,9 @@ export class AnalysisWindowManager {
       };
     }
 
-    return null;
+    // Asked for by an action, from no place on the page: as wide as the section its form is docked in, as a
+    // copy by hand is. Without a width the frame would take all the page leaves, the plot and the chat under it.
+    return { width: this._dockedWidths().section, height: undefined };
   }
 
   /**
@@ -1206,30 +1017,36 @@ export class AnalysisWindowManager {
         minWidth <= 0 ||
         minHeight < 0
       ) {
-        throw new TypeError('Analysis window constraints are invalid');
+        throw new ContractError('analysis-window-constraints', 'Analysis window constraints are invalid');
       }
       return structuredClone(options.constraints);
     }
 
-    if (typeof this._sidebar.getBoundingClientRect !== 'function') {
-      throw new TypeError('Analysis window sidebar must expose its geometry');
-    }
-    const sidebarWidth = this._sidebar.getBoundingClientRect().width;
-    if (!isFiniteNumber(sidebarWidth) || sidebarWidth <= 0) {
-      throw new TypeError('Analysis window sidebar width must be positive and finite');
-    }
-    const referenceDetails = typeof this._sidebar.querySelector === 'function'
-      ? this._sidebar.querySelector('details.accordion-section')
-      : null;
-    const referenceWidth = referenceDetails?.getBoundingClientRect().width;
-    const gutter = isFiniteNumber(referenceWidth)
-      ? Math.max(0, sidebarWidth - referenceWidth)
-      : 0;
-
+    const { sidebar, section } = this._dockedWidths();
     return {
-      minWidth: Math.max(180, SIDEBAR_MIN_WIDTH_PX - gutter),
+      minWidth: Math.max(180, SIDEBAR_MIN_WIDTH_PX - Math.max(0, sidebar - section)),
       minHeight: 0
     };
+  }
+
+  /**
+   * The widths a docked form has now: the sidebar's, and that of a section in
+   * it (the sidebar's own where it holds none, or shows none).
+   *
+   * @returns {{sidebar: number, section: number}}
+   */
+  _dockedWidths() {
+    if (typeof this._sidebar.getBoundingClientRect !== 'function') {
+      throw new ContractError('analysis-window-sidebar', 'Analysis window sidebar must expose its geometry');
+    }
+    const sidebar = this._sidebar.getBoundingClientRect().width;
+    if (!isFiniteNumber(sidebar) || sidebar <= 0) {
+      throw new ContractError('analysis-window-sidebar-width', 'Analysis window sidebar width must be positive and finite');
+    }
+    const section = typeof this._sidebar.querySelector === 'function'
+      ? this._sidebar.querySelector('details.accordion-section')?.getBoundingClientRect().width
+      : undefined;
+    return { sidebar, section: isFiniteNumber(section) && section > 0 ? section : sidebar };
   }
 
   _computeInitialPosition(sourceRect) {
@@ -1241,18 +1058,18 @@ export class AnalysisWindowManager {
       viewportWidth <= 0 ||
       viewportHeight <= 0
     ) {
-      throw new TypeError('Analysis window requires a positive finite viewport');
+      throw new ContractError('analysis-window-viewport', 'Analysis window requires a positive finite viewport');
     }
 
     if (typeof this._sidebar.getBoundingClientRect !== 'function') {
-      throw new TypeError('Analysis window sidebar must expose its geometry');
+      throw new ContractError('analysis-window-sidebar', 'Analysis window sidebar must expose its geometry');
     }
     const sidebarRect = this._sidebar.getBoundingClientRect();
     if (!isDomRectLike(sidebarRect)) {
-      throw new TypeError('Analysis window sidebar geometry is invalid');
+      throw new ContractError('analysis-window-sidebar-geometry', 'Analysis window sidebar geometry is invalid');
     }
     if (sourceRect !== undefined && !isDomRectLike(sourceRect)) {
-      throw new TypeError('Analysis window source geometry is invalid');
+      throw new ContractError('analysis-window-source-geometry', 'Analysis window source geometry is invalid');
     }
     const baseLeft = sidebarRect.right + 24;
     const baseTop = 80;

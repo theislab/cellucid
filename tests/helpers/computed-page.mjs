@@ -18,9 +18,11 @@ import { adoptScientificFieldDescriptors, runtimeObsField } from '../../assets/j
 import { createMappingLayoutProvider } from '../../assets/js/app/state/managers/mapping-manager.js';
 import { AnnDataReaderClient } from '../../assets/js/data/anndata-reader-client.js';
 import { canonicalJson } from '../../assets/js/data/anndata/transcode/kept-format.js';
+import { resultCode } from '../../assets/js/data/kept/result-code.js';
 import { BaseAnnDataAdapter } from '../../assets/js/data/base-anndata-adapter.js';
 import { checkObsFields } from '../../assets/js/data/data-loaders.js';
 import { mappingEmbeddingPath, obsmIndexOf } from '../../assets/js/data/data-mapping-candidates.js';
+import { setNextCellSubsetRequest } from '../../assets/js/data/cell-subset-policy.js';
 import { DimensionManager } from '../../assets/js/data/dimension-manager.js';
 import { sha256Hex } from '../../assets/js/utils/sha256.js';
 import { opfsOnDisk } from './opfs-on-disk.mjs';
@@ -73,16 +75,17 @@ export const graph = (n, key) => {
 
 /**
  * @param {import('node:test').TestContext} t
- * @param {{source?: object|null}} [options] - `source`: what the reader opens (`AnnDataReaderClient.open`) in
- *   place of the smoke fixture, as a folder a person picked
+ * @param {{source?: object|null, cellSubset?: object|null}} [options] - `source`: what the reader opens (`AnnDataReaderClient.open`) in
+ *   place of the smoke fixture, as a folder a person picked; `cellSubset`: the request of the cells it opens (`cell-subset-policy.js`; every cell unless said)
  * @returns {Promise<Object>} `{client, adapter, state, manager, computed, n, recipe, result, make, forget}`
  */
-export async function openComputedPage(t, { source = null } = {}) {
+export async function openComputedPage(t, { source = null, cellSubset = null } = {}) {
   const disk = opfsOnDisk();
   t.after(disk.cleanup);
   t.after(disk.installAsGlobal());
   const client = new AnnDataReaderClient();
   t.after(() => client.close());
+  if (cellSubset !== null) setNextCellSubsetRequest(cellSubset);
   await client.open(source ?? { file: new File([readFileSync(SMOKE)], 'smoke.h5ad', { lastModified: 1_700_000_000_000 }) });
   const adapter = new BaseAnnDataAdapter(client);
   await adapter.initialize();
@@ -128,10 +131,17 @@ export async function openComputedPage(t, { source = null } = {}) {
     scope: { cells: null, n }, seed: 0, keys,
   });
   const idOf = async of => sha256Hex(new TextEncoder().encode(canonicalJson(of)));
+  /** The code behind the values of each recipe made here, by its result's id. */
+  const codes = new Map();
+  const codeOf = async of => {
+    const code = resultCode(of.method, of.inputs.map(input => codes.get(input.from.result) ?? ''));
+    codes.set(await idOf(of), code);
+    return code;
+  };
   /** Store `elements` as the result of `of` (a recipe) in the dataset's computed store, when it is not kept already. */
   async function make(of, elements) {
     const id = await idOf(of);
-    const claim = await adapter.computedClaim(id);
+    const claim = await adapter.computedClaim(id, await codeOf(of));
     if (claim.record !== undefined) return claim.record.elements;
     const stored = [];
     for (const { structure: _structure, ...element } of elements) stored.push(await adapter.computedPut(claim.write, structuredClone(element)));
@@ -147,7 +157,7 @@ export async function openComputedPage(t, { source = null } = {}) {
     const id = await idOf(of);
     const stored = store ? await make(of, elements) : described;
     return {
-      id, method: of.method, asked: { type: `compute.${of.method}`, v: 1, params: of.params }, recipe: of,
+      id, code: await codeOf(of), method: of.method, asked: { type: `compute.${of.method}`, v: 1, params: of.params }, recipe: of,
       elements: elements.map(element => {
         const kept = stored.find(each => each.slot === element.slot && each.key === element.key);
         return { slot: element.slot, key: element.key, modality: element.modality ?? null, role: element.role, structure: element.structure, digest: kept.digest, about: kept.about };

@@ -10,7 +10,6 @@
 import { PLAIN_QUOTE, quoteName } from '../../actions/targets/names.js';
 import { portableElementName } from '../../../data/anndata/write/names.js';
 import { formatCountOf, formatSignificant } from '../../../utils/format-units.js';
-import { DENDROGRAM_KERNEL } from '../kernels/dendrogram.js';
 import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
 import { cellsCode } from './lines.js';
 import { nonFiniteSentence } from './shared.js';
@@ -31,6 +30,7 @@ export const DENDROGRAM_METHOD = defineMethod({
   title: 'dendrogram',
   does: 'the hierarchy of a labeling\'s groups, by the correlation of their means in a latent space',
   writes: 'uns dendrogram_<groupby>',
+  version: 2,
   tip: 'Joins the groups of a labeling (clusters, cell types) into a tree: groups whose mean cells correlate most in the latent space are joined first. The dot plot and the heatmap of marker genes then order their groups by it, and scanpy\'s plots read it as they read their own (dendrogram=True).',
   options: [
     {
@@ -73,8 +73,8 @@ export const DENDROGRAM_METHOD = defineMethod({
     base: usualName,
     keys: base => ({ dendrogram: base }),
   },
-  kernel: DENDROGRAM_KERNEL,
   refusals: {
+    'groups-alike': ({ groups }) => `The ${formatCountOf(groups, 'category', 'categories')} have the same mean in every column read, so none is nearer than another: choose another latent space, or another labeling.`,
     'too-few-columns': ({ columns, asked }) => `The latent space holds ${formatCountOf(columns, 'column')}, fewer than the ${asked} asked for (Columns used).`,
     'one-group': ({ groups }) => `A dendrogram joins two groups or more, and the labeling has ${formatCountOf(groups, 'category', 'categories')}.`,
     // A category scanpy's mean has no row for: its dendrogram fails, and a dendrogram follows every category. The program
@@ -104,7 +104,8 @@ export const DENDROGRAM_METHOD = defineMethod({
     const made = typeof outcome?.groups === 'number'
       ? `: ${formatCountOf(outcome.groups, 'group')} joined at ${formatSignificant(outcome.height)}`
       : '';
-    return `Computed the dendrogram${groups}${cellsWords(params.cells, quote)}${made}`;
+    const rep = typeof params.use_rep === 'string' ? ` in ${quote.bare(params.use_rep)}` : '';
+    return `Computed the dendrogram${groups}${rep}${cellsWords(params.cells, quote)}${made}`;
   },
   code: (params, read = {}) => {
     const { before, data } = cellsCode(params.cells);
@@ -127,12 +128,12 @@ export const DENDROGRAM_METHOD = defineMethod({
   differsFromReference: [
     'It offers three linkages, complete, average and single; scanpy takes any of scipy\'s (ward, weighted, centroid and median too).',
     'It compares the groups\' means in a latent space; scanpy can take them of genes (var_names) too.',
-    'It draws the leaves in scipy\'s order; scanpy can reorder them for the closest neighbours (optimal_ordering).',
+    'It draws the leaves in scipy\'s order; scanpy can reorder them for the closest neighbors (optimal_ordering).',
     'A group whose mean is the same in every column has a correlation of 0 with every other and lies at distance 1 from each, where pandas\' correlation is not a number and scipy\'s linkage refuses it.',
     'A cell whose latent row holds a value that is not finite is left out of its group, where pandas\' mean leaves out a missing value alone and takes an infinite one in.',
     'A latent space stored in double precision is read in single precision, so its groups\' means are those of a float32 latent, which scanpy averages in double precision.',
     'Its groups\' means are summed over the cells in their original order, the order of the dataset a Cellucid-ready file was prepared from; scanpy reading such a file sums them in the order it stores them, and a float32 mean summed in another order can differ in its last bit.',
-    'Its correlations are pandas\' as its builds for arm64 compute them, each update of a sum rounded once (a fused multiply-add); pandas\' builds for x86-64 round each update twice, so their correlations can differ in the last bit.',
+    'Its correlations and average linkage are pandas\' and scipy\'s as their builds for x86-64 compute them, each update of a sum rounded twice; their builds for arm64 (an Apple silicon Mac) round each update once, in a fused multiply-add, so scanpy there can differ in the last bit.',
     'The result is the same in every browser and on any number of cores.',
   ],
 });

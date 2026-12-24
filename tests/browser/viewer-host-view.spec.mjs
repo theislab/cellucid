@@ -1,7 +1,9 @@
 /**
  * The page of a viewer that Python or R opened, as its host sees it and as the
- * person sees it: a hover and a click on a cell reach the host as the host's
- * cell, and the host stopping the viewer leaves one still picture of the last
+ * person sees it: what the host asked before the page was open is carried out
+ * once its dataset is, a hover and a click on a cell reach the host as the host's
+ * cell, a figure the host asked to have itself is sent to it and not
+ * downloaded, and the host stopping the viewer leaves one still picture of the last
  * view with the reason on it, a page that takes no more pointer input, and an
  * application that has let go of its renderer.
  *
@@ -49,17 +51,24 @@ async function findCellPoint(page) {
 
 const sentOfType = (events, type) => events.filter(event => event?.type === type);
 
-test('a host viewer sends hover and click as the host\'s cells, and a stop leaves its last picture', async ({
+test('a host viewer carries out what was asked before it opened, sends hover, click and a figure to the host, and a stop leaves its last picture', async ({
   page,
 }) => {
   const productErrors = await observePage(page);
   const host = await serveAnnDataServer(page, APP_ORIGIN, {
     ...START,
     file: path.join(demoCatalogDirectory, `${START.id}.zarr.zip`),
-  }, { viewerHost: true, hostEvents: ['ready', 'hover', 'click'] });
+  }, {
+    viewerHost: true,
+    hostEvents: ['ready', 'hover', 'click', 'command_error', 'action_file', 'action_result'],
+    // `viewer = show_anndata(adata); viewer.color_by(field="batch")` in one cell.
+    queued: [{ type: 'action', requestId: 'r1', action: 'color.by', params: { field: { source: 'obs', key: 'batch' } }, turn: null, turnLabel: null }],
+  });
   await page.goto(viewerHostUrl(), { waitUntil: 'domcontentloaded' });
   await expectSettledOn(page, { ...START, select: UNLISTED_OPTION });
   await expect.poll(() => sentOfType(host.events, 'ready').length).toBe(1);
+  await expect(page.locator('#categorical-field option:checked')).toHaveText('batch');
+  expect(sentOfType(host.events, 'command_error')).toEqual([]);
 
   const point = await findCellPoint(page);
 
@@ -82,6 +91,21 @@ test('a host viewer sends hover and click as the host\'s cells, and a stop leave
     await expect.poll(() => sentOfType(host.events, 'click')).toEqual([{
       type: 'click', cell: point.cell, button: 0, shift: true, ctrl: false,
     }]);
+  });
+
+  await test.step('a figure the host takes itself is sent to it, and the browser downloads nothing', async () => {
+    const downloads = [];
+    page.on('download', download => downloads.push(download));
+    // `viewer.figure_export(save_to="umap.svg")`.
+    host.send({ type: 'take_files', requestId: 'r2' });
+    host.send({ type: 'action', requestId: 'r2', action: 'figure.export', params: { format: 'svg' }, turn: null, turnLabel: null });
+    const answers = () => host.events.filter(event => event?.requestId === 'r2');
+    // Playwright's host reads each frame's Blob on its own, so in no order; that the file goes first, `viewer-host-source-contract` holds.
+    await expect.poll(() => answers().map(event => event.type).sort()).toEqual(['action_file', 'action_result']);
+    const [file, answer] = answers().sort((a, b) => a.type.localeCompare(b.type));
+    expect(file.body.toString('utf8')).toMatch(/^<\?xml|^<svg/);
+    expect(JSON.parse(answer.body.toString('utf8'))).toEqual({ files: [{ format: 'svg', file: file.name, dpi: null }], zip: false });
+    expect(downloads).toEqual([]);
   });
 
   await test.step('the host stopping the viewer leaves its last view, said on it', async () => {

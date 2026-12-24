@@ -14,8 +14,9 @@
  *   work runs, ends at once too: that work holds no state. Work that
  *   finishes later all the same never lands.
  * - A change stopped while it waits for a person's change on its domains
- *   still settling (the history records that first) ends at once, at its
- *   landing as at its plan: it has changed nothing.
+ *   still settling (the history records that first), or for its turn behind
+ *   another action on them, ends at once, at its landing as at its plan: it
+ *   has changed nothing, and the one before it goes on.
  * - A change that keeps what it did when stopped (`keepsWhenStopped`: a
  *   camera path stays where the film stopped) answers and keeps its
  *   step; its implementation hears the signal and ends where it is.
@@ -199,6 +200,27 @@ test('a change stopped while it waits for a person\'s change still settling ends
   assert.deepEqual(made.map(step => step.label), ['a = 3', 'b + 1'], 'the person\'s changes are steps, and nothing else');
 });
 
+test('a change stopped while it waits its turn behind another action on its domains ends at once; the one before it goes on', async () => {
+  const { page, history, dispatcher, hold, inside } = await pageWithSlowActions();
+  const steps = history.active.steps.size;
+  const reached = inside();
+  const before = dispatcher.dispatch('slow.set', { v: 4 });
+  await reached;
+  // Waiting to land, and to plan, behind the change of a under way.
+  const waiting = ['slow.set', 'slow.work'].map(type => dispatcher.dispatch(type, { v: 9 }, AGENT).then(() => 'answered', error => error));
+  await settle();
+  const reason = cancelled('user', 'The person stopped Claude.');
+  assert.equal(dispatcher.stop({ turn: AGENT.turn }, reason), 2);
+  for (const [at, ended] of waiting.entries()) {
+    assert.equal(await Promise.race([ended, settle().then(() => 'still waiting')]), reason, `${at === 0 ? 'to land' : 'to plan'}: ends at once`);
+  }
+  hold.resolve();
+  assert.deepEqual((await before).outcome, { a: 4 });
+  await dispatcher.idle();
+  assert.equal(page.state.a, 4, 'neither stopped one ran');
+  assert.deepEqual([...history.active.steps.values()].slice(steps).map(step => step.label), ['a = 4']);
+});
+
 test('an action not stopped is untouched: its change and its step stay', async () => {
   const { page, history, dispatcher, hold } = await pageWithSlowActions();
   const steps = history.active.steps.size;
@@ -225,10 +247,40 @@ test('a change that keeps what it did when stopped (keepsWhenStopped) answers, k
   await dispatcher.idle();
 });
 
+test('an action whose code the page loads later waits for it, before what its caller asks for next; stopped it ends at once, and refused it is where the code could not load', async () => {
+  const { page, dispatcher, hold } = await pageWithSlowActions();
+  hold.resolve();
+  await assert.rejects(dispatcher.dispatch('slow.loop', {}, AGENT), { code: 'action-not-provided' }, 'none is named: refused');
+  const code = deferred();
+  const end = dispatcher.provideLater(type => type === 'slow.loop', () => code.promise);
+  const order = [];
+  const tell = (name, dispatched) => dispatched.then(() => order.push(name), error => order.push(`${name}: ${isCancellation(error) ? 'stopped' : error.code}`));
+  const stop = new AbortController();
+  const all = [
+    tell('one', dispatcher.dispatch('slow.loop', {}, { signal: stop.signal })),
+    tell('two', dispatcher.dispatch('slow.loop', {}, AGENT)),
+    tell('next', dispatcher.dispatch('slow.set', { v: 3 }, AGENT)),
+  ];
+  await settle();
+  assert.deepEqual(order, []);
+  stop.abort(cancelled('user', 'Stopped.'));
+  await settle();
+  assert.deepEqual(order, ['one: stopped']);
+  let found = null;
+  const remove = dispatcher.provide('slow.loop', () => { found = page.state.a; });
+  code.resolve();
+  await Promise.all(all);
+  assert.deepEqual(order, ['one: stopped', 'two', 'next']);
+  assert.deepEqual([found, page.state.a], [0, 3], 'what its caller asked for next came after it');
+  remove();
+  await assert.rejects(dispatcher.dispatch('slow.loop', {}, AGENT), { code: 'action-not-provided' }, 'its code came without it');
+  end();
+});
+
 test('keepsWhenStopped is a boolean of an action that records a step', () => {
   const base = { type: 'x.film', title: 'Film', summary: 'A film.', group: 'T', params: NONE, describe: () => 'x', code: () => 'x()' };
-  assert.throws(() => defineAction({ ...base, reads: [], effect: 'read', keepsWhenStopped: true }), /records no step, so there is nothing a Stop could keep/);
-  assert.throws(() => defineAction({ ...base, touches: ['filters'], reads: [], effect: 'state', keepsWhenStopped: 'yes' }), /keepsWhenStopped must be a boolean/);
+  assert.throws(() => defineAction({ ...base, reads: [], effect: 'read', keepsWhenStopped: true }), { code: 'action-keeps-when-stopped-stepless' });
+  assert.throws(() => defineAction({ ...base, touches: ['filters'], reads: [], effect: 'state', keepsWhenStopped: 'yes' }), { code: 'action-keeps-when-stopped' });
   assert.equal(defineAction({ ...base, touches: ['filters'], reads: [], effect: 'state' }).keepsWhenStopped, false);
 });
 

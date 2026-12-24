@@ -35,7 +35,8 @@
  *   and its history: writes a file the person receives, publishes, or
  *   removes what this browser keeps for later visits; it records no step,
  *   touches no domain, and what it does the history cannot take back, so it
- *   names its `confirm` unless it only keeps something new in this browser).
+ *   names its `confirm` unless nothing leaves this browser and nothing is
+ *   lost: a saved state kept, a link made for the person to give).
  * - `reads`: required. Its **result inputs**: what its result is computed
  *   from beyond its parameters and the domains it touches
  *   (`ACTION_READ_INPUTS`: state domains, and `history` for another
@@ -48,8 +49,10 @@
  *   whatever the action.
  * - `captures`: optional (none by default). The inputs of `reads` its
  *   result holds the value of itself (a keyframe holds the camera it was
- *   saved at): replay still knows the step read them, but a later change of
- *   one never makes the step stale (`provenance.js`).
+ *   saved at, a computation the cells the view showed as it ran): replay
+ *   still knows the step read them, but a later change of one never makes
+ *   the step stale (`provenance.js`), nor applies it again when a step that
+ *   changed it is deleted (`delete-restore.js`).
  * - `reading`: optional, of an action that does not prepare. `(params,
  *   before) => inputs`: the inputs of `reads` a step of it takes, from its
  *   parameters and the state it finds (`before(domain)`, as for `names`); a
@@ -65,6 +68,16 @@
  *   step that names a computed array, either way, reads that part of the
  *   computed data and is out of date once another array is under the key
  *   (`param-names.js` `arraysNamed`, `app/history/history.js`).
+ * - `completes`: optional. `(params, found, left) => object | null`: the
+ *   parameters its step holds beside those it was given (`x-step` ones,
+ *   `schema.js`), where what it did follows something no step before it says
+ *   and its parameters do not either: a run of an analysis nobody chose
+ *   anything in says what that analysis had opened with. Read from the
+ *   state the step found and the one it left (`found(domain)`,
+ *   `left(domain)`: that domain's value, or undefined), by the history as it
+ *   records the step (`app/history/history.js` `completed`), so a person's
+ *   change and an agent's action say the same. A replay gives them back to
+ *   the handler.
  * - `context`: optional (none by default). The **name context**: the state
  *   its parameters' names resolve in, which its result does not follow (a
  *   field's name in `field-overlays`, the view in focus in `views`, a gene's
@@ -91,6 +104,10 @@
  *   has not seen in this tab (`ui/modules/seen-addresses.js`), before
  *   anything is requested, so an agent misled by text it read cannot make
  *   the tab send what it read to any host. False by default.
+ * - `everyday`: true for an action most work of an agent needs. An app that
+ *   searches for tools is given these at once and finds the rest; one that
+ *   loads every tool it is told of is given these alone, with a tool that
+ *   finds the rest (`agent/bridge/local-agents.js`). False by default.
  * - `keepsLinks`: for an action that opens links and records a step, the
  *   parameters that may hold a link it keeps (a reference's): the dispatcher
  *   puts each into its public form before anything reads the parameters, so
@@ -105,7 +122,8 @@
  * - `coalesce(params)`: optional; consecutive steps with the same key merge
  *   into one (a slider drag, a camera gesture).
  * - `supersede`: a newer dispatch of the same type cancels an unfinished one
- *   (choosing another field while the first is still read).
+ *   (choosing another field while the first is still read), when both are
+ *   asked for the same thing (their implementation's `aim`: the same view).
  * - `keepsWhenStopped`: stopped while it runs (the person's Stop of an agent
  *   turn), it keeps what it did and records it, where any other change is put
  *   back (false by default): a film stopped stays at the frame it stopped on
@@ -126,6 +144,44 @@
  *   records a step and reads an input, and never one that supersedes,
  *   coalesces or keeps what it did when stopped: its work is never one of
  *   several merged into a step, and a stopped one has changed nothing.
+ * - `outcome`: what each member of its answer holds, by the member's name,
+ *   for an action that records a step and declares no `result` (which is
+ *   data, classified by the data guard): one of `OUTCOME_KINDS`, or
+ *   `(value, outcome) => boolean` for a member that is one cell's own value
+ *   only sometimes. `{}` for one that answers nothing. While a dataset is
+ *   set to names and summaries only, an agent is sent the declared members
+ *   alone, those that are one cell's own value withheld with the parameter
+ *   of the same name, and an action that declares nothing is refused
+ *   (`agent/bridge/data-guard.js`).
+ * - `answersWith`: optional, of an action that records a step. The read an
+ *   agent would call next to see what the change made: `{read, as, params:
+ *   params => the read's parameters}`. An agent's call then answers with the
+ *   step and, under the name `as`, what that read answers it
+ *   (`agent/bridge/tool-call.js`), so what must be known of a result is there
+ *   without a second call. The step, its `outcome` and what a notebook or a
+ *   replay hears are as without it.
+ * - `awaitsLoads`: whether it takes the state as a whole (false by default):
+ *   a session file, a saved state, a copy of the dataset, a kept view hold
+ *   what was last chosen, so the dispatcher begins it once every change asked
+ *   for before it has landed or ended, one still reading its data included
+ *   (`dispatcher.js`). Not for what shows or tells the state as it is now (a
+ *   picture, a figure, a read), nor for a change to a part of it, which
+ *   passes a change that reads. Never with a stage of its own before its turn
+ *   (`prepares`).
+ * - `setsViews`: whether it decides which views there are, or which one is in
+ *   focus (false by default): what is asked for after it of the view in focus
+ *   is of the view it leaves in focus, so the dispatcher begins that once this
+ *   one is done (`dispatcher.js`, `viewsSetBefore`). Only for an action that
+ *   records a step and touches the views.
+ * - `awaitsOpening`: whether what it makes is meant of every cell the dataset
+ *   was asked to open with (a result, a file, a replay), or
+ *   `params => boolean` where its parameters say so: a notebook's or an
+ *   agent's then begins once an opening under way has come to rest
+ *   (`data/opening-rest.js`), since neither sees that the cells still grow.
+ *   Every action that prepares does; left out, no other. The person's own
+ *   begins at once: they see the opening, and its result says when it is out
+ *   of date. Not for a cheap change, which the cells still to come take part
+ *   in, nor for a read, which is told that they do (`agent/while-opening.js`).
  * - `rerun`: whether the same params dispatched again bring a step's own
  *   result up to date with its inputs (false by default): the analysis run
  *   again, a category or range group given the cells the view shows now.
@@ -135,7 +191,7 @@
  *   options does not. Needs `reads` (only a step with inputs is stale).
  * - `describe(params, outcome, quote)`: a step's label, its history row;
  *   the confirm card, a decline and an agent's activity line say it too.
- *   It is one line of the history's narrowest row (the compact sidebar's):
+ *   It is one line of the history's narrowest row (a 280 px sidebar's):
  *   the act and its value in a few words ("Shader: Density ink", "Hid T
  *   cells", "Leiden at 0.5"), with the names a dataset usually has; what the
  *   step acted within (a category's field, a highlight's page, an
@@ -157,7 +213,8 @@
  *   `quote(name)` a quoted name, `quote.bare(name)` one shown without
  *   quotes. Left out, it is `PLAIN_QUOTE` (a person reads it); a sentence an
  *   agent reads passes `MARKED_QUOTE`, so a name written by others is marked
- *   as data. `code(params)`: one line of pseudocode.
+ *   as data. `code(params, outcome)`: one line of pseudocode, said of what
+ *   the step answered once it ran.
  * - `acts`: for an act outside the state that cannot be taken back (effect
  *   `outside` with a `confirm`), how it is counted where an agent's turn is
  *   told: `{one, other}` ("vote published", "votes published"), and
@@ -168,28 +225,28 @@
  * - `version`: for an action whose steps are recorded (effect `state`,
  *   `view` or `layout`), the version of its parameters, a whole number from
  *   1 (1 when left out); null for every other effect, which records no step.
- *   A step records it (`app/history/model.js` `Step.v`), so a history
- *   recorded with older parameters keeps replaying: `upgradeParams` brings
- *   them to this version first. A change to the shape of `params`
- *   (`actionParamsShape`: the schema without its words) bumps it, adds the
- *   upgrader and keeps examples of the new version
+ *   A step records it (`app/history/model.js` `Step.v`); a step recorded
+ *   with another version is shown and never applied again
+ *   (`stepOfAnotherVersion`). A change to the shape of `params`
+ *   (`actionParamsShape`: the schema without its words) bumps it and keeps
+ *   the shape of the new version
  *   (`tests/fixtures/action-versions/<type>@<version>.json`,
  *   `scripts/generate-action-versions.mjs`); the drift test fails on a
  *   shape that differs from its version's kept one.
- * - `upgrade`: `{<from>: params => params}`, one pure function for each
- *   earlier version (1 … version - 1), taking parameters of version `from`
- *   to those of version `from + 1`. None for version 1. When parameters of
- *   version `from` hold nothing the next version could be made from (a
- *   column recorded as one value per cell, where the next version names the
- *   outcome of each category), its upgrader is `valuesOnlyUpgrade(reason)`:
- *   such a step is not applied again by its parameters; a replay on the
- *   dataset it was recorded on puts its values back, and flags it on another
- *   with `reason` (`app/history/history.js` `replaySteps`).
+ * - `recordedAs`: for an action that names what it acts on in terms only
+ *   this page can resolve (a box on a picture it took), the action it is
+ *   recorded as: its implementation answers that action's parameters, and
+ *   the dispatcher dispatches that action in its place (`dispatcher.js`),
+ *   asked about, ordered and recorded as itself, so its step is exactly that
+ *   action's and replays without the page that resolved it. It touches what
+ *   that action touches and reads nothing a step would record; it asks about
+ *   nothing, prepares nothing, has no stage of its own and no step sentence.
+ *   Its `version` versions its own parameters, as a host calls it.
  *
  * @module app/actions/catalog
  */
 
-import { assertActionSchema, exampleOf, schemaProblem } from './schema.js';
+import { assertActionSchema, exampleOf, forCallers, schemaProblem } from './schema.js';
 import { DOMAIN_IDS } from './domains.js';
 import { ContractError } from '../../utils/errors.js';
 
@@ -210,6 +267,16 @@ export function outsideActOf(definition, params, outcome) {
     return { one: definition.acts.one, other: definition.acts.other };
   }
 }
+
+/**
+ * A step's text without white space at its ends: a name it starts or ends with
+ * is said as its dataset has it (`"Cell type "`), and a label is one trimmed
+ * line wherever it is read, a notebook among them.
+ *
+ * @param {(...values: any[]) => string} text - an action's `describe` or `sentence`
+ * @returns {(...values: any[]) => string}
+ */
+const unpadded = text => (...values) => text(...values).trim();
 
 /**
  * A step's sentence as its action says it (`sentence`), else its label
@@ -271,10 +338,19 @@ const ACTION_CONFIRM_TIMES = Object.freeze(['start', 'handler']);
  */
 export const ACTION_TYPE_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*)+$/;
 const DEFINITION_KEYS = new Set([
-  'type', 'title', 'summary', 'group', 'params', 'touches', 'reads', 'captures', 'context', 'effect', 'confirm', 'confirmAt', 'opensLinks', 'keepsLinks',
-  'coalesce', 'supersede', 'keepsWhenStopped', 'prepares', 'rerun', 'describe', 'sentence', 'code', 'result', 'version', 'upgrade', 'acts', 'names',
-  'reading',
+  'type', 'title', 'summary', 'group', 'everyday', 'params', 'touches', 'reads', 'captures', 'context', 'effect', 'confirm', 'confirmAt', 'opensLinks', 'keepsLinks',
+  'coalesce', 'supersede', 'keepsWhenStopped', 'prepares', 'awaitsLoads', 'setsViews', 'awaitsOpening', 'rerun', 'describe', 'sentence', 'code', 'result', 'version', 'acts', 'names',
+  'reading', 'completes', 'recordedAs', 'outcome', 'answersWith',
 ]);
+
+/**
+ * What a member of a change's answer may hold (`outcome`): a name or an id
+ * (or a list of them), a count, a setting as it was asked or as it is now,
+ * words of Cellucid's that say no value of a cell, or a number that is one
+ * cell's own value or is placed from such values (a bound at a field's
+ * lowest value, a quantile, a median).
+ */
+const OUTCOME_KINDS = Object.freeze(['name', 'count', 'setting', 'words', 'cell']);
 
 function requireLine(value, label, type) {
   if (typeof value !== 'string' || value.trim() !== value || value.length === 0 || value.includes('\n')) {
@@ -336,6 +412,10 @@ export function defineAction(definition) {
   if (definition.names !== undefined && (typeof definition.names !== 'function' || isSteplessEffect(definition.effect))) {
     throw new ContractError('action-names', `Action "${type}" names is a function of its parameters and the state it runs on, of an action that records a step`);
   }
+  const heldByStep = Object.values(definition.params?.properties ?? {}).some(schema => schema['x-step'] === true);
+  if (definition.completes !== undefined ? typeof definition.completes !== 'function' || !heldByStep || isSteplessEffect(definition.effect) : heldByStep) {
+    throw new ContractError('action-completes', `Action "${type}" completes is a function of its parameters and the states it found and left, of an action that records a step and has a parameter that step alone holds (x-step)`);
+  }
   for (const input of context) {
     if (!ACTION_READ_INPUTS.includes(input)) throw new ContractError('action-context-input', `Action "${type}" context names unknown input "${input}"`);
     if (reads.includes(input) || touches.includes(input)) {
@@ -355,6 +435,9 @@ export function defineAction(definition) {
   }
   if (definition.confirmAt !== undefined && confirm === null) {
     throw new ContractError('action-confirm-at-nothing', `Action "${type}" says when to ask (confirmAt) but asks about nothing (confirm is null)`);
+  }
+  if (definition.everyday !== undefined && typeof definition.everyday !== 'boolean') {
+    throw new ContractError('action-everyday', `Action "${type}" everyday must be a boolean`);
   }
   if (definition.opensLinks !== undefined && typeof definition.opensLinks !== 'boolean') {
     throw new ContractError('action-opens-links', `Action "${type}" opensLinks must be a boolean`);
@@ -410,6 +493,21 @@ export function defineAction(definition) {
       throw new ContractError('action-prepares-coalesce', `Action "${type}" prepares its result outside every order, so its steps never merge (coalesce)`);
     }
   }
+  if (definition.awaitsLoads !== undefined && typeof definition.awaitsLoads !== 'boolean') {
+    throw new ContractError('action-awaits-loads', `Action "${type}" awaitsLoads must be a boolean`);
+  }
+  if (definition.awaitsLoads === true && definition.prepares === true) {
+    throw new ContractError('action-awaits-loads-prepares', `Action "${type}" prepares its result outside every order, so it waits for no load (awaitsLoads)`);
+  }
+  if (definition.setsViews !== undefined && typeof definition.setsViews !== 'boolean') {
+    throw new ContractError('action-sets-views', `Action "${type}" setsViews must be a boolean`);
+  }
+  if (definition.setsViews === true && (isSteplessEffect(definition.effect) || definition.prepares === true || !touches.includes('views'))) {
+    throw new ContractError('action-sets-views-touches', `Action "${type}" sets the views (setsViews) only as a change of them that applies in its turn: it records a step, touches "views" and does not prepare`);
+  }
+  if (definition.awaitsOpening !== undefined && typeof definition.awaitsOpening !== 'boolean' && typeof definition.awaitsOpening !== 'function') {
+    throw new ContractError('action-awaits-opening', `Action "${type}" awaitsOpening must be a boolean, or a function of its parameters that answers one`);
+  }
   if (definition.rerun !== undefined && typeof definition.rerun !== 'boolean') {
     throw new ContractError('action-rerun', `Action "${type}" rerun must be a boolean`);
   }
@@ -417,6 +515,25 @@ export function defineAction(definition) {
     throw new ContractError('action-rerun-reads', `Action "${type}" is run again on a stale step (rerun), but reads no input, so no step of it is ever stale`);
   }
   if (definition.result !== undefined) assertActionSchema(definition.result, `${type} result`);
+  if (definition.outcome !== undefined) {
+    if (isSteplessEffect(definition.effect) || definition.result !== undefined) {
+      throw new ContractError('action-outcome-of', `Action "${type}" says what each member of its answer holds (outcome) only as one that records a step and declares no result`);
+    }
+    const kinds = definition.outcome;
+    if (kinds === null || typeof kinds !== 'object' || Object.values(kinds).some(kind => typeof kind !== 'function' && !OUTCOME_KINDS.includes(kind))) {
+      throw new ContractError('action-outcome', `Action "${type}" outcome must give each member of its answer one of ${OUTCOME_KINDS.join(', ')}, or a function that says when it is one cell's own value`);
+    }
+  }
+  const answersWith = definition.answersWith ?? null;
+  if (answersWith !== null) {
+    if (isSteplessEffect(definition.effect)) {
+      throw new ContractError('action-answers-with-stepless', `Action "${type}" records no step: its own result is its answer (answersWith)`);
+    }
+    if (Object.keys(answersWith).sort().join() !== 'as,params,read' || typeof answersWith.read !== 'string' || !/^[a-z_]+$/.test(answersWith.as)
+      || ['step', 'result'].includes(answersWith.as) || typeof answersWith.params !== 'function') {
+      throw new ContractError('action-answers-with', `Action "${type}" answersWith is a read's type (read), the name its answer has beside the step (as) and its parameters as a function (params)`);
+    }
+  }
   const counted = definition.effect === 'outside' && confirm !== null;
   if (counted !== (definition.acts !== undefined)) {
     throw new ContractError('action-acts', `Action "${type}" ${counted ? 'acts outside the state where no undo reaches, so it says how it is counted (acts)' : 'is no act outside the state that cannot be taken back, so it has no acts'}`);
@@ -430,24 +547,23 @@ export function defineAction(definition) {
       if (!['one', 'other', 'when'].includes(key)) throw new ContractError('action-acts-field', `Action "${type}" acts has unknown field "${key}"`);
     }
   }
+  const recordedAs = definition.recordedAs ?? null;
+  if (recordedAs !== null) {
+    if (typeof recordedAs !== 'string' || !ACTION_TYPE_PATTERN.test(recordedAs) || recordedAs === type) {
+      throw new ContractError('action-recorded-as', `Action "${type}" recordedAs names another action's type`);
+    }
+    const ownStages = ['confirm', 'opensLinks', 'keepsLinks', 'coalesce', 'supersede', 'keepsWhenStopped', 'prepares', 'awaitsLoads', 'setsViews', 'awaitsOpening', 'rerun', 'names', 'reading', 'sentence']
+      .filter(key => definition[key] !== undefined && definition[key] !== null && definition[key] !== false);
+    if (isSteplessEffect(definition.effect) || reads.length > 0 || context.length > 0 || ownStages.length > 0) {
+      throw new ContractError('action-recorded-as-own', `Action "${type}" is recorded as "${recordedAs}", so it changes state and has no inputs, asks, stages, merges or step sentence of its own${ownStages.length > 0 ? ` (${ownStages.join(', ')})` : ''}`);
+    }
+  }
   const recorded = !isSteplessEffect(definition.effect);
-  if (!recorded && (definition.version !== undefined || definition.upgrade !== undefined)) {
-    throw new ContractError('action-version-stepless', `Action "${type}" records no step, so its parameters have no version (version, upgrade)`);
+  if (!recorded && definition.version !== undefined) {
+    throw new ContractError('action-version-stepless', `Action "${type}" records no step, so its parameters have no version`);
   }
   const version = recorded ? definition.version ?? 1 : null;
   if (recorded && (!Number.isSafeInteger(version) || version < 1)) throw new ContractError('action-version', `Action "${type}" version must be a whole number from 1`);
-  const upgrade = definition.upgrade ?? {};
-  if (upgrade === null || typeof upgrade !== 'object' || Array.isArray(upgrade)) {
-    throw new ContractError('action-upgrade-map', `Action "${type}" upgrade must map each earlier version to a function`);
-  }
-  const earlier = Array.from({ length: recorded ? version - 1 : 0 }, (_, index) => String(index + 1));
-  const given = Object.keys(upgrade).sort((a, b) => Number(a) - Number(b));
-  if (given.length !== earlier.length || given.some((key, index) => key !== earlier[index])) {
-    throw new ContractError('action-upgrade-versions', `Action "${type}" is at version ${version}, so upgrade must hold exactly one function for each of ${earlier.length === 0 ? 'no earlier version' : `versions ${earlier.join(', ')}`}`);
-  }
-  for (const key of given) {
-    if (typeof upgrade[key] !== 'function') throw new ContractError('action-upgrade-function', `Action "${type}" upgrade from version ${key} must be a function`);
-  }
   return Object.freeze({
     ...definition,
     touches: Object.freeze([...touches]),
@@ -456,18 +572,25 @@ export function defineAction(definition) {
     context: Object.freeze([...context]),
     confirm,
     confirmAt,
+    everyday: definition.everyday === true,
     opensLinks: definition.opensLinks === true,
     keepsLinks: Object.freeze([...keepsLinks]),
+    describe: unpadded(definition.describe),
     supersede: definition.supersede === true,
     keepsWhenStopped: definition.keepsWhenStopped === true,
     prepares: definition.prepares === true,
+    awaitsLoads: definition.awaitsLoads === true,
+    setsViews: definition.setsViews === true,
+    awaitsOpening: typeof definition.awaitsOpening === 'function' ? definition.awaitsOpening : () => definition.awaitsOpening ?? definition.prepares === true,
     rerun: definition.rerun === true,
-    sentence: definition.sentence ?? null,
+    sentence: definition.sentence === undefined ? null : unpadded(definition.sentence),
     coalesce: definition.coalesce ?? null,
     result: definition.result ?? null,
+    outcome: definition.outcome === undefined ? null : Object.freeze({ ...definition.outcome }),
+    answersWith: answersWith === null ? null : Object.freeze({ ...answersWith }),
     acts: counted ? Object.freeze({ one: definition.acts.one, other: definition.acts.other, when: definition.acts.when ?? (() => true) }) : null,
     version,
-    upgrade: Object.freeze({ ...upgrade }),
+    recordedAs,
   });
 }
 
@@ -477,13 +600,15 @@ export function defineAction(definition) {
  * changes no value the parameter accepts (`schema.js`); `x-tool` another:
  * it says only whether an agent's tool lists the parameter.
  */
-const SCHEMA_WORDS = new Set(['description', 'title', 'examples', 'x-array', 'x-doc', 'x-tool']);
+const SCHEMA_WORDS = new Set(['description', 'title', 'examples', 'x-array', 'x-category-of', 'x-dataset', 'x-gene', 'x-doc', 'x-tool']);
 
 /**
  * A params schema without its words (`description`, `title`, `examples`,
  * `x-array`): what a version of an action's parameters is. A new, renamed or
  * retyped parameter, another enumeration, bound or default changes it;
- * rewording a description or saying which array a string names does not. The version files and a session's action stamps
+ * rewording a description or saying which array a string names does not, nor
+ * does one a step alone holds (`x-step`): a step without it is applied as
+ * it is. The version files and a session's action stamps
  * (`Session.actions[].params`, the SHA-256 of its canonical JSON) hold it.
  * @param {object} schema
  */
@@ -495,62 +620,27 @@ export function actionParamsShape(schema) {
     if (SCHEMA_WORDS.has(key)) continue;
     // `properties` names parameters: its keys are kept whatever they are called.
     out[key] = key === 'properties'
-      ? Object.fromEntries(Object.entries(value).map(([name, sub]) => [name, actionParamsShape(sub)]))
+      ? Object.fromEntries(Object.entries(forCallers(schema).properties).map(([name, sub]) => [name, actionParamsShape(sub)]))
       : actionParamsShape(value);
   }
   return out;
 }
 
 /**
- * Parameters recorded with version `from` of an action, brought to its
- * version now, one upgrader at a time (what a replay dispatches), on a
- * copy: the recorded parameters are never changed. The result is
- * checked by the caller against the schema now, as any parameters are.
- * Throws `ParamsNotUpgradable` when an upgrader on the way is a
- * `valuesOnlyUpgrade`.
+ * Why a step recorded with version `v` of its action's parameters is not
+ * applied again by this catalog, in the sentence its row shows; null when
+ * `v` is the version this catalog is at. A step of another version (an
+ * earlier Cellucid's, or a newer one's) is shown as recorded, never applied
+ * again: this version reads one shape of each action's parameters.
  *
- * @param {{type: string, version: number, upgrade: Record<string, (params: object) => object>}} definition
- * @param {number} from - the version the parameters were recorded with (`Step.v`)
- * @param {object} params
- * @returns {object}
+ * @param {{type: string, version: number|null}} definition
+ * @param {number} v - the version the step was recorded with (`Step.v`)
+ * @returns {string|null}
  */
-export function upgradeParams(definition, from, params) {
-  if (definition.version === null) throw new RangeError(`"${definition.type}" records no step, so its parameters have no version`);
-  if (!Number.isSafeInteger(from) || from < 1) throw new RangeError(`An action version is a whole number from 1, not ${from}`);
-  if (from > definition.version) {
-    throw new RangeError(`"${definition.type}" was recorded with version ${from} of its parameters, newer than this catalog's ${definition.version}`);
-  }
-  let upgraded = structuredClone(params);
-  for (let version = from; version < definition.version; version++) upgraded = definition.upgrade[String(version)](upgraded);
-  return upgraded;
-}
-
-/**
- * Why parameters recorded with an earlier version of an action cannot be
- * brought to its version now (`valuesOnlyUpgrade`): the step is put back by
- * its values on the dataset it was recorded on, and flagged with `reason`
- * on another.
- */
-export class ParamsNotUpgradable extends Error {
-  constructor(reason) {
-    super(reason);
-    this.name = 'ParamsNotUpgradable';
-    this.reason = reason;
-  }
-}
-
-/**
- * The upgrader of an earlier version whose parameters hold nothing the next
- * version can be made from: it refuses with `reason` (`ParamsNotUpgradable`),
- * one sentence a replay's report shows.
- * @param {string} reason
- * @returns {(params: object) => never}
- */
-export function valuesOnlyUpgrade(reason) {
-  if (typeof reason !== 'string' || reason.length === 0 || reason.trim() !== reason) {
-    throw new ContractError('values-only-reason', 'A values-only upgrade says why, in one trimmed sentence');
-  }
-  return () => { throw new ParamsNotUpgradable(reason); };
+export function stepOfAnotherVersion(definition, v) {
+  if (definition.version === null) throw new ContractError('action-version-stepless', `"${definition.type}" records no step, so its parameters have no version`);
+  if (v === definition.version) return null;
+  return `It was recorded with ${v > definition.version ? 'a newer' : 'an earlier'} Cellucid (version ${v} of "${definition.type}"; this one reads version ${definition.version}), so it is shown and not applied again.`;
 }
 
 /**
@@ -563,13 +653,21 @@ export function createActionCatalog(definitions) {
     if (byType.has(definition.type)) throw new ContractError('action-twice', `Action "${definition.type}" is defined twice`);
     byType.set(definition.type, definition);
   }
+  for (const definition of byType.values()) {
+    if ((definition.recordedAs ?? null) === null) continue;
+    const recorded = byType.get(definition.recordedAs);
+    if (recorded === undefined || (recorded.recordedAs ?? null) !== null || recorded.awaitsLoads === true || isSteplessEffect(recorded.effect)
+      || recorded.touches.length !== definition.touches.length || recorded.touches.some(domain => !definition.touches.includes(domain))) {
+      throw new ContractError('action-recorded-as-target', `Action "${definition.type}" is recorded as "${definition.recordedAs}", which must be an action of the catalog that records its own step, waits for no other (awaitsLoads) and touches the same domains`);
+    }
+  }
   const sorted = Object.freeze([...byType.values()].sort((a, b) => a.type.localeCompare(b.type)));
   return Object.freeze({
     /** @param {string} type */
     get(type) {
       const definition = byType.get(type);
       if (definition === undefined) {
-        throw new RangeError(`There is no action "${type}"`);
+        throw Object.assign(new RangeError(`There is no action "${type}"`), { code: 'action-unknown' });
       }
       return definition;
     },
@@ -577,12 +675,19 @@ export function createActionCatalog(definitions) {
     list: () => sorted,
     /**
      * Check `params` against the action's schema, or throw one sentence that
-     * names the parameter.
+     * names the parameter, its `code` the rule broken (`schemaProblem`).
+     * `ofStep`: the parameters a step holds, those it alone holds (`x-step`)
+     * among them, which no caller gives. `refused` is given the problem
+     * first: a caller that knows more than a schema (the views open now)
+     * refuses it in its own words.
      */
-    check(type, params) {
+    check(type, params, { ofStep = false, refused = null } = {}) {
       const definition = this.get(type);
-      const problem = schemaProblem(definition.params, params, type);
-      if (problem !== null) throw new TypeError(problem);
+      const problem = schemaProblem(ofStep ? definition.params : forCallers(definition.params), params, type);
+      if (problem !== null) {
+        refused?.(problem);
+        throw new ContractError(problem.code, problem.message);
+      }
       return definition;
     },
   });
@@ -608,6 +713,7 @@ export function catalogDocument(catalog) {
       title: definition.title,
       summary: definition.summary,
       group: definition.group,
+      everyday: definition.everyday,
       version: definition.version,
       effect: definition.effect,
       confirm: definition.confirm,
@@ -617,7 +723,7 @@ export function catalogDocument(catalog) {
       reads: [...definition.reads],
       captures: [...definition.captures],
       context: [...definition.context],
-      params: definition.params,
+      params: forCallers(definition.params),
       result: definition.result,
       example: exampleOf(definition.params),
     })),

@@ -150,6 +150,7 @@ function fakeGoogle({ signedIn = false } = {}) {
     refused: () => {},
     signOut: () => {},
     signedIn: () => state.token !== null,
+    connection: () => (state.token === null ? null : 'CONNECTION'),
   });
 }
 
@@ -166,6 +167,7 @@ function fakeMicrosoft() {
     refused: () => {},
     signOut: () => {},
     signedIn: () => state.token !== null,
+    connection: () => (state.token === null ? null : 'CONNECTION'),
   });
 }
 

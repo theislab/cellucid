@@ -17,7 +17,7 @@
 import { wireAppDialog } from '../../components/app-dialog.js';
 import { createButton } from '../../components/controls.js';
 import { formatBytes } from '../../../../utils/format-units.js';
-import { idNumber } from '../../../history/model.js';
+import { stepInWords } from '../../../history/model.js';
 import { createPressHold } from '../../core/press-hold.js';
 
 /**
@@ -32,15 +32,15 @@ export function historyOverBudget({ historyBytes, workingSetBytes, allowanceByte
 }
 
 /**
- * One part in words: "Highlights at step 31", "Recently deleted: Deleted
+ * One part in words: "Highlights at step 31 (“Brushed”)", "Recently deleted: Deleted
  * “Hid alpha”", "Changes made while paused", "Colors shown now".
- * @param {{kind: string, tracker: string|null, step: string|null, domain: string|null, label: string}} part
- * @param {{domainName: (id: string) => string, trackerName: (id: string) => string|null, shownTracker: string|null}} context
+ * @param {{kind: string, history: string|null, step: string|null, domain: string|null, label: string}} part
+ * @param {{domainName: (id: string) => string, historyName: (id: string) => string|null, shownHistory: string|null}} context
  */
-export function memoryPartWords(part, { domainName, trackerName, shownTracker }) {
-  const elsewhere = part.tracker !== null && part.tracker !== shownTracker ? ` (${trackerName(part.tracker) ?? 'another tracker'})` : '';
+export function memoryPartWords(part, { domainName, historyName, shownHistory }) {
+  const elsewhere = part.history !== null && part.history !== shownHistory ? ` (${historyName(part.history) ?? 'another history'})` : '';
   switch (part.kind) {
-    case 'step': return `${domainName(part.domain)} at ${part.step === null ? 'a step' : `step ${idNumber(part.step)}`}${elsewhere}`;
+    case 'step': return `${domainName(part.domain)} at ${part.step === null ? 'a step' : stepInWords({ id: part.step, label: part.label })}${elsewhere}`;
     case 'deleted': return `Recently deleted: ${part.label}${elsewhere}`;
     case 'paused': return `Changes made while paused${elsewhere}`;
     default: return `${domainName(part.domain)} shown now`;
@@ -72,7 +72,7 @@ export function memoryWords(memory, context) {
  */
 export function createMemoryDialog({ dialog, shown, domainName, reveal, openDeleted }) {
   const doc = dialog.ownerDocument;
-  const app = wireAppDialog(dialog);
+  const app = wireAppDialog(dialog, { ofDataset: true });
   const lifecycle = new AbortController();
   // Kept current while open, never under a press in the dialog (`press-hold.js`).
   const holdForPress = createPressHold(dialog, lifecycle.signal);
@@ -87,8 +87,8 @@ export function createMemoryDialog({ dialog, shown, domainName, reveal, openDele
   function contextOf(history, view) {
     return {
       domainName,
-      shownTracker: view?.id ?? null,
-      trackerName: id => history.allTrackers().find(tracker => tracker.id === id)?.name ?? null,
+      shownHistory: view?.id ?? null,
+      historyName: id => history.allHistories().find(history => history.id === id)?.name ?? null,
     };
   }
 
@@ -113,12 +113,12 @@ export function createMemoryDialog({ dialog, shown, domainName, reveal, openDele
       size.className = 'history-memory-bytes';
       size.textContent = formatBytes(part.bytes);
       item.append(words, size);
-      if (part.kind === 'step' && part.tracker === view?.id && view.step(part.step) !== undefined) {
+      if (part.kind === 'step' && part.history === view?.id && view.step(part.step) !== undefined) {
         // A row of the list: its action is quiet.
         const show = createButton({
           label: 'Show',
           variant: 'quiet',
-          ariaLabel: `Show step ${idNumber(part.step)} (${part.label})`,
+          ariaLabel: `Show ${stepInWords({ id: part.step, label: part.label })}`,
           className: 'history-memory-show',
         });
         show.addEventListener('click', () => {

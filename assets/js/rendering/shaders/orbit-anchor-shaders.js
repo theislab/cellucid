@@ -1,10 +1,14 @@
 // orbit-anchor-shaders.js - Precision Scientific Compass Shaders
 
 import { FOG_GLSL } from './fog-shaders.js';
+import { LINE_QUAD_GLSL } from './edge-grid-shaders.js';
 
 // One lit, fogged mesh program draws both the 3D and the flat 2D compass.
 // The mesh is built once in anchor-local units (center at the origin, unit
 // radius); u_partMatrix places, scales and turns each part of it every frame.
+// The 3D compass's crosshair is two hairlines, drawn by the same program as
+// quads a CSS pixel wide (LINE_QUAD_GLSL): the GPU's own lines are a drawn
+// pixel wide, half as wide on a 2× screen.
 
 export const ORBIT_ANCHOR_VS = `#version 300 es
 precision highp float;
@@ -12,13 +16,22 @@ precision highp float;
 layout(location = 0) in vec3 a_position;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec4 a_color;
+// A hairline's corner: the line's other end, and the side of the line the
+// corner is on as seen from this end (+1 left, -1 right). The mesh has none.
+layout(location = 3) in vec4 a_hairline;
 
 uniform mat4 u_mvpMatrix;
 uniform mat4 u_viewMatrix;
 uniform mat4 u_modelMatrix;
 uniform mat4 u_partMatrix;
 uniform vec3 u_cameraPos;
+uniform vec2 u_viewportSize;
+// The hairlines' width in CSS pixels, 0 while the mesh is drawn, and the
+// drawn pixels a CSS pixel.
+uniform float u_hairlineWidth;
+uniform float u_pixelRatio;
 ${FOG_GLSL}
+${LINE_QUAD_GLSL}
 out vec4 v_color;
 out vec3 v_normal;
 out vec3 v_worldPos;
@@ -34,6 +47,15 @@ void main() {
   vec4 eyePos = u_viewMatrix * worldPos;
   v_fogOpacity = fogOpacity(fogTransmittance(length(eyePos.xyz)));
   gl_Position = u_mvpMatrix * anchorPos;
+  if (u_hairlineWidth > 0.0) {
+    vec4 otherEnd = u_mvpMatrix * (u_partMatrix * vec4(a_hairline.xyz, 1.0));
+    vec2 normal = lineScreenNormal(
+      lineScreenPoint(gl_Position, u_viewportSize),
+      lineScreenPoint(otherEnd, u_viewportSize)
+    );
+    float halfWidth = lineHalfWidth(u_hairlineWidth, u_pixelRatio);
+    gl_Position = lineQuadCorner(gl_Position, normal * a_hairline.w * halfWidth, u_viewportSize);
+  }
   v_color = a_color;
   v_normal = normalize(mat3(u_modelMatrix) * (mat3(u_partMatrix) * a_normal));
 }

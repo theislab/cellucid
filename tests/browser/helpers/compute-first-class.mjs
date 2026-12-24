@@ -16,6 +16,7 @@
  * wears the computed elements, and each row's walk is asked again after each
  * reading), and those called `session` and `anndata`.
  */
+import { G2M_PHASE_SET, S_PHASE_SET } from '../../../assets/js/data/gene-sets/cell-cycle.js';
 import { SAMPLE_ORIGIN } from './origins.mjs';
 
 /**
@@ -103,7 +104,9 @@ export const TRAJECTORY_NULLABLE_TEXT_FIXTURE = 'compute-trajectory-nullable-tex
  * so each set is numbered as one (`X_diffmap_2` with `diffmap_evals_2`,
  * `paga_2` with `leiden_sizes_2`, …); Palantir reads the diffusion maps made
  * before it, and gene trends follow the newest pseudotime (Palantir's, a
- * lineage a fate) over every gene.
+ * lineage a fate) over every gene; RNA velocity makes the gene selection the
+ * file stores none of first (`velocity_2_umap` with `velocity_2_confidence`,
+ * …), which the fates along it, of the arms again, then read.
  */
 export const TRAJECTORY_RUNS = Object.freeze([
   { type: 'compute.diffmap', params: {} },
@@ -112,6 +115,8 @@ export const TRAJECTORY_RUNS = Object.freeze([
   { type: 'compute.palantir-diffmap', params: {} },
   { type: 'compute.palantir', params: { root: { field: 'cell_type', category: 'Stem', cell: 0 }, terminal_states: { field: 'cell_type', categories: ['Alpha', 'Beta'] }, num_waypoints: 100 } },
   { type: 'compute.gene-trends', params: { use_mask: false } },
+  { type: 'compute.velocity', params: {} },
+  { type: 'compute.velocity-fates', params: { terminal_states: { field: 'cell_type', categories: ['Alpha', 'Beta'] } } },
 ]);
 
 /**
@@ -139,6 +144,8 @@ export const EMBEDDINGS_RUNS = Object.freeze([
   { type: 'compute.tsne', params: { early_exaggeration_iter: 50, n_iter: 100 } },
   { type: 'compute.draw-graph', params: {} },
   { type: 'compute.embedding-density', params: { basis: 'X_umap', groupby: 'cell_type' } },
+  { type: 'compute.arrange-sections', params: { basis: 'X_umap', section_key: 'cell_type' } },
+  { type: 'compute.value-axes', params: { x: { type: 'gene_expression', key: 'G00' }, y: { type: 'continuous_obs', key: 'umap_density_cell_type' } } },
 ]);
 
 /**
@@ -147,17 +154,35 @@ export const EMBEDDINGS_RUNS = Object.freeze([
  * a sub-clustering, a ladder's rung, a gene score, the cell cycle and the
  * dendrogram write (`scripts/generate-clustering-fixtures.py`):
  * `leiden_R` (the T cells refined at 0.5), `leiden_r0.5`, `T markers`, `S_score`,
- * `G2M_score`, `phase` and `dendrogram_cell_type`, beside `X_pca`, `X_umap`
- * and the neighbors of `X_pca`.
+ * `G2M_score`, `phase` and `dendrogram_cell_type`, and the activity of the
+ * types' markers as decoupler writes one (`markers_ulm`), the gene programs
+ * as cNMF does (`X_cnmf_k4`, `cnmf_k4_scores`), the ligands and
+ * receptors between the types as LIANA does (`liana_res`), and the type a
+ * model gives most cells of each as CellTypist does (`majority_voting`) with
+ * the table of that vote (`celltypist_clusters`), and the T cells' copy number
+ * against the other types as infercnvpy scores it (`cnv_score`), beside
+ * `X_pca`, `X_umap` and the neighbors of `X_pca`.
  */
 export const CLUSTERING_FIXTURE = 'compute-clustering-first-class.h5ad';
 export const CLUSTERING_CELLS = 400;
+
+/** The markers of each of its types, and all its genes in the file's order. */
+const CLUSTERING_MARKERS = Object.freeze({ B: ['MS4A1', 'CD79A', 'CD79B', 'CD19'], T: ['CD3E', 'CD3D', 'IL7R', 'CD2'], NK: ['NKG7', 'GNLY', 'KLRD1', 'PRF1'], Mono: ['LYZ', 'CD14', 'S100A8', 'FCN1'] });
+const CLUSTERING_GENES = Object.freeze([
+  ...Object.values(CLUSTERING_MARKERS).flat(), ...S_PHASE_SET.genes.slice(0, 10), ...G2M_PHASE_SET.genes.slice(0, 10),
+  ...Array.from({ length: 24 }, (_, at) => `FLAT${String(at).padStart(2, '0')}`),
+]);
 
 /**
  * The computations of the clusterings' rows on their fixture, in order. The
  * file stores a twin of each, so each is numbered as one (`leiden_R_2`,
  * `leiden_r0.5_2` beside the ladder's `leiden`, `T markers_2`, `S_score_2`
- * with the rest of its set, `dendrogram_cell_type_2`). The score is the one
+ * with the rest of its set, `dendrogram_cell_type_2`, `markers_ulm_2`,
+ * `X_cnmf_k4_2` and `cnmf_k4_2_scores`,
+ * `liana_res_2`, `majority_voting_2` and `celltypist_clusters_2` with the rest
+ * of their set, `cnv_2_score` with the rest of its own). The activity is that of a network given with the run, the
+ * types' markers, the ligands and receptors are five pairs of them, as the
+ * file's table is of, and the model is one of the tests' library. The score is the one
  * Gene signature's run of that set with scanpy's module score requires
  * (`signature-options.js` `signatureComputes`), so the analysis reads it
  * and computes nothing; the cell cycle takes Tirosh et al.'s lists, of which
@@ -169,6 +194,37 @@ export const CLUSTERING_RUNS = Object.freeze([
   { type: 'compute.score-genes', params: { gene_list: { name: 'T markers', genes: ['CD3E', 'CD3D', 'IL7R', 'CD2'] }, flavor: 'module', ctrl_size: 50, n_bins: 25, random_state: 0 } },
   { type: 'compute.score-genes-cell-cycle', params: {} },
   { type: 'compute.dendrogram', params: { groupby: 'cell_type', use_rep: 'X_pca' } },
+  {
+    type: 'compute.ulm',
+    params: {
+      network: {
+        name: 'markers',
+        edges: Object.entries(CLUSTERING_MARKERS)
+          .flatMap(([source, targets]) => targets.map(target => ({ source, target }))),
+      },
+      tmin: 4,
+    },
+  },
+  { type: 'compute.gene-programs', params: { n_programs: 4, restarts: 8, use_mask: false } },
+  {
+    type: 'compute.liana',
+    params: {
+      groupby: 'cell_type',
+      resource: {
+        name: 'marker pairs',
+        pairs: Object.entries({ CD2: 'CD19', GNLY: 'CD14', LYZ: 'CD3E', MS4A1: 'KLRD1', S100A8: 'CD79A_CD79B' }).map(([ligand, receptor]) => ({ ligand, receptor })),
+      },
+      n_perms: 100,
+    },
+  },
+  { type: 'compute.celltypist', params: { model: 'cells-human', over_clustering: 'cell_type' } },
+  {
+    type: 'compute.copy-number',
+    params: {
+      reference: { field: 'cell_type', categories: ['B', 'NK', 'Mono'] }, groupby: 'cell_type', window_size: 5, step: 1, n_comps: 5,
+      positions: { name: 'places', genes: CLUSTERING_GENES.map((gene, at) => ({ gene, chromosome: at < CLUSTERING_GENES.length / 2 ? '1' : '2', start: 1000 * at + 1, end: 1000 * at + 900 })) },
+    },
+  },
 ]);
 
 /**
@@ -177,10 +233,11 @@ export const CLUSTERING_RUNS = Object.freeze([
  * two stimulated (the NK cells enriched there), a clustering that mostly
  * follows the types and an annotation of the types (a third of the cells
  * none, one in eight given another type), with
- * the stored twin of every element doublets, layout quality, label purity,
- * label propagation, labeling agreement, batch mixing and condition
- * enrichment write (`scripts/generate-quality-fixtures.py`): scanpy's
+ * the stored twin of every element doublets, hashtag samples (a marker of
+ * each type read as one), layout quality, label purity, label propagation,
+ * labeling agreement, batch mixing and condition enrichment write (`scripts/generate-quality-fixtures.py`): scanpy's
  * Scrublet by sample (`doublet_score`, `predicted_doublet`, `scrublet`),
+ * `hash.ID` with the rest of its set,
  * `umap_quality` with its Split and its other dimension's, `cell_type_purity`,
  * `annotation_propagated` with its confidence, `cluster_vs_cell_type_agreement`
  * (a column and a record), `sample_lisi`, and `condition_enrichment_logfc`,
@@ -196,17 +253,20 @@ export const QUALITY_CELLS = 400;
  * (`doublet_score_2` with the rest of its set, `umap_quality_2`, …). Layout
  * quality compares `X_umap` with its other dimension (the second layout
  * left to Automatic) with Split; it, batch mixing and condition enrichment
- * make neighbors of their own first. Doublets take as many principal
+ * make neighbors of their own first. The markers read as hashtags are genes,
+ * so their matrix is named. Doublets take as many principal
  * components as the file's twin was made with.
  */
 export const QUALITY_RUNS = Object.freeze([
   { type: 'compute.scrublet', params: { batch_key: 'sample', n_prin_comps: 10 } },
+  { type: 'compute.decontx', params: { batch_key: 'sample', groupby: 'cell_type' } },
+  { type: 'compute.hashtags', params: { matrix: 'X', tags: 'MS4A1, CD3E, NKG7, LYZ' } },
   { type: 'compute.layout-quality', params: { basis: 'X_umap', basis2: null, split: true } },
   { type: 'compute.label-purity', params: { labels: 'cell_type' } },
   { type: 'compute.label-propagation', params: { labels: 'annotation' } },
   { type: 'compute.label-agreement', params: { labels: 'cluster', reference: 'cell_type' } },
   { type: 'compute.batch-mixing', params: { batch_key: 'sample', label_key: 'cell_type' } },
-  { type: 'compute.condition-enrichment', params: { condition: { field: 'condition', categories: ['ctrl', 'stim'] }, sample_key: 'sample' } },
+  { type: 'compute.condition-enrichment', params: { condition: { field: 'condition', reference: 'ctrl', test: 'stim' }, sample_key: 'sample' } },
 ]);
 
 /**
@@ -243,6 +303,88 @@ export const REFERENCE_RUNS = Object.freeze([
 ]);
 
 /**
+ * The fixture of the batch corrections' rows: 420 cells of four planted
+ * types from three donors, each of which raises and lowers every gene by a
+ * factor of its own (`scripts/generate-integration-fixtures.py`), with the
+ * stored twin of every element a correction writes: scanpy's `pp.combat`
+ * and the components of what it corrects (`X_pca_combat`, `PCs_combat`,
+ * `uns['pca_combat']`, `combat_scale` and `combat_shift`, data frames of the
+ * genes), bbknn's graph (`bbknn_distances`, `bbknn_connectivities`,
+ * `uns['bbknn']`) and harmonypy's components (`X_pca_harmony`,
+ * `uns['harmony']`), beside `X_pca`, `X_umap` and `condition`.
+ */
+export const INTEGRATION_FIXTURE = 'compute-integration-first-class.h5ad';
+export const INTEGRATION_CELLS = 420;
+
+/**
+ * The computations of the corrections' rows on their fixture, in order. The
+ * file stores a twin of each set of keys, so each set is numbered as one
+ * (`bbknn_2` with its two matrices; `X_pca_harmony_2` with its record;
+ * `pca_combat_2` with its two tables). Each
+ * takes the mapping's place for the next steps, and none starts from what
+ * another corrected.
+ */
+export const INTEGRATION_RUNS = Object.freeze([
+  { type: 'compute.bbknn', params: { batch_key: 'donor' } },
+  { type: 'compute.harmony', params: { batch_key: ['donor'] } },
+  { type: 'compute.combat', params: { batch_key: 'donor', n_comps: 10 } },
+  // One graph of two spaces of the cells: the components stored, and the embedding.
+  { type: 'compute.weighted-neighbors', params: { rna_rep: 'X_pca', protein_rep: 'X_umap', n_neighbors: 15, n_multineighbors: 100 } },
+]);
+
+/**
+ * The fixture of the tissue's rows: 480 cells of four planted types in
+ * layers, in four sections that lie on top of each other
+ * (`scripts/generate-spatial-reference.py`), with squidpy's stored twin of
+ * what each method over a tissue writes: `spatial_connectivities` and
+ * `spatial_distances` with their record, the enrichment of the cell
+ * types, their co-occurrence (SciPy's counts), Moran's I of the
+ * genes, and the niches (scikit-learn's).
+ */
+export const TISSUE_FIXTURE = 'compute-tissue-first-class.h5ad';
+export const TISSUE_CELLS = 480;
+export const TISSUE_RUNS = Object.freeze([
+  { type: 'compute.tissue-neighbors', params: {} },
+  { type: 'compute.neighborhood-enrichment', params: { groupby: 'cell_type' } },
+  { type: 'compute.co-occurrence', params: { groupby: 'cell_type' } },
+  { type: 'compute.neighborhood-change', params: { groupby: 'cell_type', condition: { field: 'condition', reference: 'control', test: 'treated' }, sample_key: 'section' } },
+  { type: 'compute.spatial-genes', params: {} },
+  { type: 'compute.niches', params: { groupby: 'cell_type', n_niches: 5 } },
+]);
+
+/**
+ * The fixture of the perturbation screens' rows: 420 cells of a planted
+ * screen in three replicates, a control and four targets
+ * (`scripts/generate-perturbation-fixtures.py`), with pertpy's stored twin of
+ * every element a method writes: its energy distances with their test
+ * (`edistance`, a data frame with a row a target), Mixscape's class and
+ * chance of each cell (`mixscape_class`, `mixscape_class_global`,
+ * `mixscape_class_p_ko`) with a row a target (`mixscape`), and what each was
+ * asked (`edistance_params`, `mixscape_params`), beside `X_pca` and `X_umap`.
+ */
+export const PERTURBATION_FIXTURE = 'compute-perturbation-first-class.h5ad';
+export const PERTURBATION_CELLS = 420;
+
+/**
+ * The computations of the screens' rows on their fixture, in order, the
+ * control found by its name. The file stores a twin of each set of keys, so
+ * each set is numbered as one (`edistance_2` with its record).
+ */
+export const PERTURBATION_RUNS = Object.freeze([
+  { type: 'compute.edistance', params: { permutations: 200 } },
+  { type: 'compute.mixscape', params: {} },
+]);
+
+/**
+ * A MuData whose proteins store a layer of dsb's values with what made them (`scripts/generate-droplets-fixtures.py`),
+ * and the computation of its twin: its droplets are the raw file of the same cells, which the spec opens as a person
+ * does.
+ */
+export const PROTEINS_FIXTURE = 'compute-proteins-first-class.h5mu';
+export const PROTEINS_CELLS = 160;
+export const PROTEINS_RUNS = Object.freeze([{ type: 'compute.dsb', params: {} }]);
+
+/**
  * Each fixture of the matrix: the cells it opens with, the computations that
  * make its computed twins, the categorical field its walks group by, and
  * whether a session of it is applied in R too (`r`; workflow 1's spec
@@ -257,6 +399,10 @@ export const FIRST_CLASS_FIXTURES = Object.freeze({
   [CLUSTERING_FIXTURE]: Object.freeze({ cells: CLUSTERING_CELLS, runs: CLUSTERING_RUNS, groups: 'cell_type', r: true }),
   [QUALITY_FIXTURE]: Object.freeze({ cells: QUALITY_CELLS, runs: QUALITY_RUNS, groups: 'cell_type', r: true }),
   [REFERENCE_FIXTURE]: Object.freeze({ cells: REFERENCE_CELLS, runs: REFERENCE_RUNS, groups: 'sample', r: true }),
+  [INTEGRATION_FIXTURE]: Object.freeze({ cells: INTEGRATION_CELLS, runs: INTEGRATION_RUNS, groups: 'cell_type', r: true }),
+  [TISSUE_FIXTURE]: Object.freeze({ cells: TISSUE_CELLS, runs: TISSUE_RUNS, groups: 'cell_type', r: true }),
+  [PERTURBATION_FIXTURE]: Object.freeze({ cells: PERTURBATION_CELLS, runs: PERTURBATION_RUNS, groups: 'replicate', r: true }),
+  [PROTEINS_FIXTURE]: Object.freeze({ cells: PROTEINS_CELLS, runs: PROTEINS_RUNS, groups: 'cell_type', r: false }),
 });
 
 /**
@@ -272,6 +418,10 @@ export const FIRST_CLASS_SPECS = Object.freeze({
   'compute-first-class-clustering.spec.mjs': Object.freeze([CLUSTERING_FIXTURE]),
   'compute-first-class-quality.spec.mjs': Object.freeze([QUALITY_FIXTURE]),
   'compute-first-class-reference.spec.mjs': Object.freeze([REFERENCE_FIXTURE]),
+  'compute-first-class-integration.spec.mjs': Object.freeze([INTEGRATION_FIXTURE]),
+  'compute-first-class-tissue.spec.mjs': Object.freeze([TISSUE_FIXTURE]),
+  'compute-first-class-perturbation.spec.mjs': Object.freeze([PERTURBATION_FIXTURE]),
+  'compute-first-class-proteins.spec.mjs': Object.freeze([PROTEINS_FIXTURE]),
 });
 
 /**
@@ -296,6 +446,11 @@ const COLUMN_WALKS = Object.freeze([
   { id: 'quick', says: 'Quick shows a column\'s statistics' },
   { id: 'read-only', says: 'a column is renamed and deleted nowhere, and a copy of it is a field of a person\'s own' },
 ]);
+
+/** The walks of a table's column that a computation only numbers: the same, but it takes the name a person gives it. */
+const NUMBERED_COLUMN_WALKS = Object.freeze(COLUMN_WALKS.map(walk => (walk.id === 'read-only'
+  ? { id: 'named', says: 'a column of the file is renamed nowhere, and one computed here takes the name a person gives it, is deleted nowhere and is copied under that name' }
+  : walk)));
 
 /** The walks of every element of the trajectory: its step taken back and brought again, its cells read again, and where it is written. */
 const KEPT_WALKS = Object.freeze([
@@ -325,7 +480,7 @@ const NUMBERS_WALKS = Object.freeze([
 /**
  * @type {ReadonlyArray<{fixture: string, structure: string, run: string, stored: {slot: string, key: string}, computed: {slot: string, key: string},
  *   own?: number, floats?: 'own'|null, reopened?: string, again?: Object, walks: ReadonlyArray<{id: string, says: string, refused?: boolean, diagnostic?: string}>}>} `fixture`:
- *   the file the row runs on (a key of `FIRST_CLASS_FIXTURES`); `run`: the computation of the fixture's runs that
+ *   the file the row runs on (a key of `FIRST_CLASS_FIXTURES`), whose `modality` its elements are of where it is a MuData; `run`: the computation of the fixture's runs that
  *   makes the computed twin, by its action (the rows of one are a test); `stored`: the file's own element, with the `column` of
  *   an `obsm` element that is walked as a field, the `columns` of its layout, the `graph` a sizes element is of;
  *   `own`: the extents, from the last, its method chooses for itself (a stored and a computed one differ in them);
@@ -621,6 +776,31 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
     ],
   },
   {
+    // The fates along a velocity are a frame as Palantir's are, of the same two arms: the file's twin is Palantir's.
+    fixture: TRAJECTORY_FIXTURE,
+    structure: 'obsm.table',
+    run: 'compute.velocity-fates',
+    stored: { slot: 'obsm', key: 'palantir_fate_probabilities', column: 'Beta' },
+    computed: { slot: 'obsm', key: 'velocity_fate_probabilities', column: 'Beta' },
+    walks: [
+      ...COLUMN_WALKS,
+      { id: 'drawn', diagnostic: 'fates', says: 'its Computed details draw each fate by group, the numbers in a table' },
+      ...KEPT_WALKS,
+    ],
+  },
+  {
+    fixture: TRAJECTORY_FIXTURE,
+    structure: 'obsm.vectors',
+    run: 'compute.velocity',
+    stored: { slot: 'obsm', key: 'velocity_umap' },
+    computed: { slot: 'obsm', key: 'velocity_2_umap' },
+    walks: [
+      { id: 'arrows', says: 'the vector field overlay lists it for the layout it is of, and draws it in the view and in the figure' },
+      { id: 'result', says: 'the result that holds it lists it among its elements' },
+      ...KEPT_WALKS,
+    ],
+  },
+  {
     fixture: TRAJECTORY_FIXTURE,
     structure: 'varm.table',
     run: 'compute.gene-trends',
@@ -708,7 +888,8 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
     ],
   },
   // The embeddings' rows: each layout is an embedding as UMAP's is, the density a field of numbers as a pseudotime is.
-  ...[['X_tsne', 'X_tsne_2', 'compute.tsne'], ['X_draw_graph_fa', 'X_draw_graph_fa_2', 'compute.draw-graph']].map(([stored, computed, run]) => ({
+  // The map of two values has no twin of a tool's: its twin is a map the file stores.
+  ...[['X_tsne', 'X_tsne_2', 'compute.tsne'], ['X_draw_graph_fa', 'X_draw_graph_fa_2', 'compute.draw-graph'], ['X_umap_sections', 'X_umap_sections_2', 'compute.arrange-sections'], ['X_umap', 'X_G00_umap_density_cell_type', 'compute.value-axes']].map(([stored, computed, run]) => ({
     fixture: EMBEDDINGS_FIXTURE,
     structure: 'obsm.embedding',
     run,
@@ -730,6 +911,86 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
     // scanpy writes float64, Cellucid float32.
     floats: 'own',
     walks: [...NUMBERS_WALKS, ...KEPT_WALKS],
+  },
+  // The tissue's rows: which cells lie beside which is a graph, but not one of which are alike, nor a symmetric one: the
+  // mapping refuses the file's and the computed one alike.
+  ...[['obsp.adjacency', 'connectivities'], ['obsp.distances', 'distances']].map(([structure, matrix]) => ({
+    fixture: TISSUE_FIXTURE,
+    structure,
+    run: 'compute.tissue-neighbors',
+    stored: { slot: 'obsp', key: `spatial_${matrix}` },
+    computed: { slot: 'obsp', key: `spatial_2_${matrix}` },
+    walks: [
+      { id: 'mapped', says: 'mapping it as the neighbor graph is refused the same way', refused: true },
+      ...KEPT_WALKS.filter(walk => walk.id !== 'reread'),
+    ],
+  })),
+  {
+    fixture: TISSUE_FIXTURE,
+    structure: 'uns.pairs',
+    run: 'compute.neighborhood-enrichment',
+    stored: { slot: 'uns', key: 'cell_type_nhood_enrichment' },
+    computed: { slot: 'uns', key: 'cell_type_nhood_enrichment_2' },
+    walks: [
+      { id: 'result', says: 'the result that holds it lists it among its elements' },
+      { id: 'drawn', diagnostic: 'type-pairs', says: 'its Computed details draw the types by their neighbors\' types, every pair in a table' },
+      // No list of the page reads a record by the cell types: the dataset reopened is saved again, and its copy holds it.
+      ...KEPT_WALKS.filter(walk => walk.id !== 'reread'),
+    ],
+  },
+  {
+    fixture: TISSUE_FIXTURE,
+    structure: 'uns.pairs',
+    run: 'compute.co-occurrence',
+    stored: { slot: 'uns', key: 'cell_type_co_occurrence' },
+    computed: { slot: 'uns', key: 'cell_type_co_occurrence_2' },
+    walks: [
+      { id: 'result', says: 'the result that holds it lists it among its elements' },
+      { id: 'drawn', diagnostic: 'type-curves', says: 'its Computed details draw how near each other cells of each type lie at every distance, the numbers in a table' },
+      ...KEPT_WALKS.filter(walk => walk.id !== 'reread'),
+    ],
+  },
+  {
+    fixture: TISSUE_FIXTURE,
+    structure: 'uns.pairs',
+    run: 'compute.neighborhood-change',
+    stored: { slot: 'uns', key: 'cell_type_nhood_change' },
+    computed: { slot: 'uns', key: 'cell_type_nhood_change_2' },
+    walks: [
+      { id: 'result', says: 'the result that holds it lists it among its elements' },
+      { id: 'drawn', diagnostic: 'type-changes', says: 'its Computed details draw how much more every two types lie together in one condition, every pair in a table' },
+      ...KEPT_WALKS.filter(walk => walk.id !== 'reread'),
+    ],
+  },
+  {
+    fixture: TISSUE_FIXTURE,
+    structure: 'var.ranking',
+    run: 'compute.spatial-genes',
+    stored: { slot: 'var', key: 'moranI' },
+    computed: { slot: 'var', key: 'moranI_2' },
+    walks: [
+      // A column of numbers marks no genes: the mapping refuses the file's and the computed one alike.
+      { id: 'mapped-genes', says: 'mapping it as the highly variable genes is refused the same way', refused: true },
+      ...KEPT_WALKS.filter(walk => walk.id !== 'reread'),
+    ],
+  },
+  {
+    fixture: TISSUE_FIXTURE,
+    structure: 'obs.labels',
+    run: 'compute.niches',
+    stored: { slot: 'obs', key: 'niche' },
+    computed: { slot: 'obs', key: 'niche_2' },
+    again: { n_niches: 3 },
+    walks: [
+      { id: 'listed', says: 'the niches are a categorical field of the dataset' },
+      { id: 'counted', says: 'once it is read, the field list says as many categories as it has' },
+      { id: 'color', says: 'the view is colored by them, and its legend counts every cell once' },
+      { id: 'filter', says: 'hiding one of the niches hides its cells, and showing it brings them back' },
+      { id: 'rename', says: 'a niche is renamed, and Undo takes the name back' },
+      { id: 'composition', says: 'Composition runs on them as the field of cell types' },
+      { id: 'markers', says: 'Marker genes run on them: every niche has its genes, and the run is out of date once other niches are computed under its key, not when another result lands' },
+      ...KEPT_WALKS,
+    ],
   },
   // The clusterings' and scores' rows: a refinement and a ladder's rung are clusterings as Leiden's is, a score and
   // the cell cycle's scores numbers of the cells, the phase a labeling, the dendrogram a record by its labeling.
@@ -819,6 +1080,76 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
       ...KEPT_WALKS.filter(walk => walk.id !== 'reread'),
     ],
   },
+  {
+    fixture: CLUSTERING_FIXTURE,
+    structure: 'obsm.table',
+    run: 'compute.ulm',
+    stored: { slot: 'obsm', key: 'markers_ulm', column: 'T' },
+    computed: { slot: 'obsm', key: 'markers_ulm_2', column: 'T' },
+    walks: [...COLUMN_WALKS, ...KEPT_WALKS],
+  },
+  {
+    fixture: CLUSTERING_FIXTURE,
+    structure: 'obs.numbers',
+    run: 'compute.copy-number',
+    stored: { slot: 'obs', key: 'cnv_score' },
+    computed: { slot: 'obs', key: 'cnv_2_score' },
+    walks: [...NUMBERS_WALKS, ...KEPT_WALKS],
+  },
+  {
+    fixture: CLUSTERING_FIXTURE,
+    structure: 'obsm.table',
+    run: 'compute.gene-programs',
+    stored: { slot: 'obsm', key: 'X_cnmf_k4', column: 'Program 1' },
+    computed: { slot: 'obsm', key: 'X_cnmf_k4_2', column: 'Program 1' },
+    walks: [...NUMBERED_COLUMN_WALKS, ...KEPT_WALKS],
+  },
+  {
+    fixture: CLUSTERING_FIXTURE,
+    structure: 'varm.table',
+    run: 'compute.gene-programs',
+    stored: { slot: 'varm', key: 'cnmf_k4_scores' },
+    computed: { slot: 'varm', key: 'cnmf_k4_2_scores' },
+    walks: [{ id: 'result', says: 'the result that holds it lists it among its elements' }, ...KEPT_WALKS],
+  },
+  {
+    fixture: CLUSTERING_FIXTURE,
+    structure: 'uns.table',
+    run: 'compute.liana',
+    stored: { slot: 'uns', key: 'liana_res' },
+    computed: { slot: 'uns', key: 'liana_res_2' },
+    walks: [
+      { id: 'result', says: 'the result that holds it lists it among its elements' },
+      // No list of the page reads a table by the cell types: the dataset reopened is saved again, and its copy holds it.
+      ...KEPT_WALKS.filter(walk => walk.id !== 'reread'),
+    ],
+  },
+  {
+    fixture: CLUSTERING_FIXTURE,
+    structure: 'obs.labels',
+    run: 'compute.celltypist',
+    stored: { slot: 'obs', key: 'majority_voting' },
+    computed: { slot: 'obs', key: 'majority_voting_2' },
+    walks: [
+      { id: 'listed', says: 'the voted types are a categorical field of the dataset' },
+      { id: 'color', says: 'the view is colored by them, and its legend counts every cell once' },
+      { id: 'filter', says: 'hiding one of the types hides its cells, and showing it brings them back' },
+      { id: 'composition', says: 'Composition runs on them as the field of cell types' },
+      ...KEPT_WALKS,
+    ],
+  },
+  {
+    fixture: CLUSTERING_FIXTURE,
+    structure: 'uns.table',
+    run: 'compute.celltypist',
+    stored: { slot: 'uns', key: 'celltypist_clusters' },
+    computed: { slot: 'uns', key: 'celltypist_clusters_2' },
+    walks: [
+      { id: 'result', says: 'the result that holds it lists it among its elements' },
+      // No list of the page reads a table by the clusters: the dataset reopened is saved again, and its copy holds it.
+      ...KEPT_WALKS.filter(walk => walk.id !== 'reread'),
+    ],
+  },
   // The quality checks' and graph tools' rows, on the quality fixture.
   {
     fixture: QUALITY_FIXTURE,
@@ -850,6 +1181,52 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
       { id: 'result', says: 'the result that holds it lists it among its elements' },
       { id: 'drawn', diagnostic: 'score-distribution', says: 'its Computed details draw the scores by sample, a row a sample in a table' },
       ...KEPT_WALKS.filter(walk => walk.id !== 'reread'),
+    ],
+  },
+  {
+    fixture: QUALITY_FIXTURE,
+    structure: 'obs.labels',
+    run: 'compute.hashtags',
+    stored: { slot: 'obs', key: 'hash.ID' },
+    computed: { slot: 'obs', key: 'hash.ID_2' },
+    walks: [
+      { id: 'listed', says: 'the samples are a categorical field of the dataset' },
+      { id: 'color', says: 'the view is colored by it, and its legend counts every cell once' },
+      { id: 'filter', says: 'hiding one of its categories hides that category\'s cells, and showing it brings them back' },
+      { id: 'composition', says: 'Composition runs on it as the field of cell types' },
+      ...KEPT_WALKS,
+    ],
+  },
+  {
+    fixture: QUALITY_FIXTURE,
+    structure: 'obs.numbers',
+    run: 'compute.decontx',
+    stored: { slot: 'obs', key: 'decontX_contamination' },
+    computed: { slot: 'obs', key: 'decontX_contamination_2' },
+    walks: [...NUMBERS_WALKS, ...KEPT_WALKS],
+  },
+  {
+    fixture: QUALITY_FIXTURE,
+    structure: 'varm.table',
+    run: 'compute.decontx',
+    stored: { slot: 'varm', key: 'decontX_ambient' },
+    computed: { slot: 'varm', key: 'decontX_ambient_2' },
+    walks: [
+      { id: 'result', says: 'the result that holds it lists it among its elements' },
+      { id: 'drawn', diagnostic: 'ambient-genes', says: 'its Computed details draw the genes of the ambient RNA, and an agent reads them' },
+      ...KEPT_WALKS,
+    ],
+  },
+  {
+    fixture: QUALITY_FIXTURE,
+    structure: 'layers.corrected',
+    run: 'compute.decontx',
+    stored: { slot: 'layers', key: 'decontXcounts' },
+    computed: { slot: 'layers', key: 'decontXcounts_2' },
+    walks: [
+      { id: 'result', says: 'the result that holds it lists it among its elements' },
+      { id: 'mapped-matrix', says: 'Data mapping reads the expression from it: every count of X is there, less its ambient RNA' },
+      ...KEPT_WALKS,
     ],
   },
   {
@@ -1047,6 +1424,183 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
       { id: 'result', says: 'the result that holds it lists it among its elements' },
       { id: 'drawn', diagnostic: 'placement', says: 'its Computed details draw where the cells land over the reference, a row a bin in a table' },
       ...KEPT_WALKS.filter(walk => walk.id !== 'reread'),
+    ],
+  },
+  // The corrections' rows, on cells of three donors.
+  {
+    fixture: INTEGRATION_FIXTURE,
+    structure: 'obsp.connectivities',
+    run: 'compute.bbknn',
+    stored: { slot: 'obsp', key: 'bbknn_connectivities' },
+    computed: { slot: 'obsp', key: 'bbknn_2_connectivities' },
+    walks: [
+      { id: 'mapped', says: 'it is mapped as the neighbor graph' },
+      { id: 'read', says: 'a method reads it: clusters are computed from it' },
+      { id: 'edges', says: 'its edges are drawn in a view: the screen with them on is another picture' },
+      ...KEPT_WALKS,
+    ],
+  },
+  // The graph of two spaces has no twin of a tool's: its twin is a graph the file stores.
+  {
+    fixture: INTEGRATION_FIXTURE,
+    structure: 'obsp.connectivities',
+    run: 'compute.weighted-neighbors',
+    stored: { slot: 'obsp', key: 'bbknn_connectivities' },
+    computed: { slot: 'obsp', key: 'wnn_connectivities' },
+    walks: [
+      { id: 'mapped', says: 'it is mapped as the neighbor graph' },
+      { id: 'read', says: 'a method reads it: clusters are computed from it' },
+      { id: 'edges', says: 'its edges are drawn in a view: the screen with them on is another picture' },
+      ...KEPT_WALKS,
+    ],
+  },
+  {
+    fixture: INTEGRATION_FIXTURE,
+    structure: 'obsp.distances',
+    run: 'compute.bbknn',
+    stored: { slot: 'obsp', key: 'bbknn_distances' },
+    computed: { slot: 'obsp', key: 'bbknn_2_distances' },
+    walks: [
+      { id: 'mapped', says: 'mapping it as the neighbor graph is refused the same way', refused: true },
+      ...KEPT_WALKS.filter(walk => walk.id !== 'reread'),
+    ],
+  },
+  {
+    fixture: INTEGRATION_FIXTURE,
+    structure: 'uns.record',
+    run: 'compute.bbknn',
+    stored: { slot: 'uns', key: 'bbknn' },
+    computed: { slot: 'uns', key: 'bbknn_2' },
+    walks: [
+      { id: 'record', says: 'it is read as the record of a neighbor graph: where its matrices are and how it was made' },
+      { id: 'result', says: 'the result that holds it lists it among its elements' },
+      ...KEPT_WALKS,
+    ],
+  },
+  {
+    fixture: INTEGRATION_FIXTURE,
+    structure: 'obsm.latent',
+    run: 'compute.harmony',
+    stored: { slot: 'obsm', key: 'X_pca_harmony', column: 3 },
+    computed: { slot: 'obsm', key: 'X_pca_harmony_2', column: 3 },
+    walks: [
+      { id: 'mapped-latent', says: 'it is mapped as the latent space' },
+      { id: 'neighbors', says: 'a method reads it: neighbors are computed in it' },
+      ...KEPT_WALKS,
+    ],
+  },
+  {
+    fixture: INTEGRATION_FIXTURE,
+    structure: 'uns.record',
+    run: 'compute.harmony',
+    stored: { slot: 'uns', key: 'harmony' },
+    computed: { slot: 'uns', key: 'X_pca_harmony_2' },
+    // No list of the page reads a correction's record: the dataset reopened is saved again, and its copy holds it.
+    reopened: 'saved',
+    walks: [
+      { id: 'result', says: 'the result that holds it lists it among its elements' },
+      ...KEPT_WALKS.filter(walk => walk.id !== 'reread'),
+    ],
+  },
+  {
+    fixture: INTEGRATION_FIXTURE,
+    structure: 'obsm.latent',
+    run: 'compute.combat',
+    stored: { slot: 'obsm', key: 'X_pca_combat', column: 3 },
+    computed: { slot: 'obsm', key: 'pca_combat_2', column: 3 },
+    walks: [
+      ...COLUMN_WALKS,
+      { id: 'mapped-latent', says: 'it is mapped as the latent space' },
+      { id: 'latent-outliers', says: 'mapped as the latent space, the outlier filter of a field hides the cells of each category furthest from it there, as many of each, and its threshold of 1 shows them again' },
+      { id: 'neighbors', says: 'a method reads it: neighbors are computed in it' },
+      { id: 'layout', says: 'its first two columns are a layout Data mapping offers, and once enabled a view shows them, every cell placed' },
+      ...KEPT_WALKS,
+    ],
+  },
+  {
+    fixture: INTEGRATION_FIXTURE,
+    structure: 'varm.loadings',
+    run: 'compute.combat',
+    stored: { slot: 'varm', key: 'PCs_combat' },
+    computed: { slot: 'varm', key: 'pca_combat_2' },
+    walks: [{ id: 'result', says: 'the result that holds it lists it among its elements' }, ...KEPT_WALKS],
+  },
+  {
+    fixture: INTEGRATION_FIXTURE,
+    structure: 'uns.decomposition',
+    run: 'compute.combat',
+    stored: { slot: 'uns', key: 'pca_combat' },
+    computed: { slot: 'uns', key: 'pca_combat_2' },
+    walks: [
+      { id: 'decomposition', says: 'it is read as the record of a decomposition: its variance and the share of it each component explains' },
+      { id: 'diagnostic', says: 'the variance plot draws from it: a bar a component, its share, the cumulative share, and a table row a component (for the computed twin, what its Computed details draw)' },
+      { id: 'result', says: 'the result that holds it lists it among its elements' },
+      ...KEPT_WALKS,
+    ],
+  },
+  ...['scale', 'shift'].map(table => ({
+    fixture: INTEGRATION_FIXTURE,
+    structure: 'varm.table',
+    run: 'compute.combat',
+    stored: { slot: 'varm', key: `combat_${table}` },
+    computed: { slot: 'varm', key: `pca_combat_2_${table}` },
+    walks: [{ id: 'result', says: 'the result that holds it lists it among its elements' }, ...KEPT_WALKS],
+  })),
+  // The perturbation screens' rows, on the planted screen.
+  {
+    fixture: PERTURBATION_FIXTURE,
+    structure: 'uns.table',
+    run: 'compute.edistance',
+    stored: { slot: 'uns', key: 'edistance' },
+    computed: { slot: 'uns', key: 'edistance_2' },
+    walks: [
+      { id: 'result', says: 'the result that holds it lists it among its elements' },
+      { id: 'drawn', diagnostic: 'perturbation-strength', says: 'its Computed details draw a bar a perturbation, a row each in a table' },
+      // No list of the page reads a table by the perturbations: the dataset reopened is saved again, and its copy holds it.
+      ...KEPT_WALKS.filter(walk => walk.id !== 'reread'),
+    ],
+  },
+  {
+    fixture: PERTURBATION_FIXTURE,
+    structure: 'obs.labels',
+    run: 'compute.mixscape',
+    stored: { slot: 'obs', key: 'mixscape_class_global' },
+    computed: { slot: 'obs', key: 'mixscape_class_2_global' },
+    walks: [...FLAGS_WALKS, { id: 'result', says: 'the result that holds it lists it among its elements' }, ...KEPT_WALKS],
+  },
+  {
+    fixture: PERTURBATION_FIXTURE,
+    structure: 'obs.numbers',
+    run: 'compute.mixscape',
+    stored: { slot: 'obs', key: 'mixscape_class_p_ko' },
+    computed: { slot: 'obs', key: 'mixscape_class_2_p_ko' },
+    walks: [...NUMBERS_WALKS, ...KEPT_WALKS],
+  },
+  {
+    fixture: PERTURBATION_FIXTURE,
+    structure: 'uns.table',
+    run: 'compute.mixscape',
+    stored: { slot: 'uns', key: 'mixscape' },
+    computed: { slot: 'uns', key: 'mixscape_2' },
+    walks: [
+      { id: 'result', says: 'the result that holds it lists it among its elements' },
+      { id: 'drawn', diagnostic: 'perturbed-cells', says: 'its Computed details draw a bar a perturbation, a row each in a table' },
+      ...KEPT_WALKS.filter(walk => walk.id !== 'reread'),
+    ],
+  },
+  {
+    fixture: PROTEINS_FIXTURE,
+    structure: 'layers.normalized',
+    run: 'compute.dsb',
+    modality: 'prot',
+    stored: { slot: 'layers', key: 'dsb' },
+    computed: { slot: 'layers', key: 'dsb_2' },
+    walks: [
+      { id: 'result', says: 'the result that holds it lists it among its elements' },
+      { id: 'mapped-values', says: 'Data mapping reads the proteins from it: every protein has a value in every cell, below 0 where the cell shows none of it' },
+      { id: 'shown-values', says: 'the values of the proteins are its own once DSB is chosen, beside the genes, and the counts again once it is gone' },
+      ...KEPT_WALKS.slice(0, -1),
+      { id: 'anndata', says: 'Save AnnData writes it, mudata reads it, cellucid-python writes the same onto the dataset, and both open again' },
     ],
   },
 ].map(row => Object.freeze({ fixture: FIRST_CLASS_FIXTURE, ...row, walks: Object.freeze(row.walks.map(walk => Object.freeze(walk))) })));

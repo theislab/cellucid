@@ -35,6 +35,9 @@ import { codecsWasm } from '../assets/workers/scripts.js';
 import { WasmCodecError, wasmCodecs, zstdStream } from '../assets/js/formats/io/wasm-codecs.js';
 import { DECODE_WORKER_BYTES } from '../assets/js/formats/io/decode-pool.js';
 import { inflate } from '../assets/js/formats/io/inflate.js';
+import { FILTER, unfilter } from '../assets/js/formats/hdf5/filters.js';
+import { bloscDecode } from '../assets/js/formats/zarr/codecs/blosc.js';
+import { zstdDecompress } from '../assets/js/formats/zarr/codecs/zstd.js';
 import { runChild } from './helpers/sync-child.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -210,19 +213,19 @@ test('fflate refuses what the platform stream refuses: a stream past or short of
   for (const [format, compress] of DEFLATE_FORMATS) {
     const stream = new Uint8Array(compress(data));
     const fflate = size => ({ format, expectedSize: size, choices: fflateChoices(size) });
-    await assert.rejects(inflate(stream, fflate(data.length - 1)), /more than the/);
-    await assert.rejects(inflate(stream, fflate(data.length + 1)), /not the/);
+    await assert.rejects(inflate(stream, fflate(data.length - 1)), { code: 'inflate-output-too-long' });
+    await assert.rejects(inflate(stream, fflate(data.length + 1)), { code: 'inflate-output-length' });
     await assert.rejects(inflate(stream.subarray(0, stream.length - 9), fflate(data.length)), { name: 'InflateError' });
     if (format === 'deflate-raw') continue;
     // The trailer: zlib's Adler-32, gzip's CRC-32.
     const damaged = stream.slice();
     damaged[damaged.length - (format === 'gzip' ? 6 : 1)] ^= 0x40;
-    await assert.rejects(inflate(damaged, fflate(data.length)), /checksum|corrupt/);
+    await assert.rejects(inflate(damaged, fflate(data.length)), { code: 'inflate-checksum' });
     await assert.rejects(inflate(damaged, { format, expectedSize: data.length }), { name: 'InflateError' });
   }
   // A DEFLATE bomb stops at its declared size plus one byte.
   const bomb = new Uint8Array(deflateSync(new Uint8Array(32 * 1024 * 1024)));
-  await assert.rejects(inflate(bomb, { format: 'deflate', expectedSize: 1024, choices: fflateChoices(1024) }), /more than the/);
+  await assert.rejects(inflate(bomb, { format: 'deflate', expectedSize: 1024, choices: fflateChoices(1024) }), { code: 'inflate-output-too-long' });
 });
 
 test('Zstandard through the module: frames of every level, several frames, and a stated size the bound refuses', async () => {
@@ -232,7 +235,7 @@ test('Zstandard through the module: frames of every level, several frames, and a
     const frame = new Uint8Array(zstdCompressSync(data, { params: { [constants.ZSTD_c_compressionLevel]: level } }));
     assert.deepEqual(codecs.zstd(frame, data.length), data);
     assert.deepEqual(codecs.zstd(frame, null), data);
-    assert.throws(() => codecs.zstd(frame, null, data.length - 1), /more than/);
+    assert.throws(() => codecs.zstd(frame, null, data.length - 1), { code: 'wasm-zstd-stated-size' });
   }
 });
 
@@ -249,11 +252,60 @@ test('a Zstandard stream decodes piece by piece, frame after frame, and refuses 
   }
   const cut = await zstdStream();
   [...cut.push(frames.subarray(0, frames.length - 7))];
-  assert.throws(() => cut.end(), /truncated/);
+  assert.throws(() => cut.end(), { code: 'wasm-stream-truncated' });
   const damaged = frames.slice();
   damaged[damaged.length - 2] ^= 0xff;
   const wrong = await zstdStream();
   assert.throws(() => [...wrong.push(damaged)], WasmCodecError);
+});
+
+test('a decoder that gets no memory is a refused allocation in every reader, never damaged data; the same bytes decode once there is some', async t => {
+  const codecs = await wasmCodecs();
+  const plain = new Uint8Array(240).fill(7);
+  const zstd = new Uint8Array(zstdCompressSync(plain));
+  // Blosc's and hdf5plugin's LZ4 framing over the bytes stored as they are.
+  const blosc = Uint8Array.of(2, 1, 0x02, 1, 240, 0, 0, 0, 240, 0, 0, 0, 0, 1, 0, 0, ...plain);
+  const lz4 = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 240, 0, 0, 0, 240, 0, 0, 0, 240, ...plain);
+  const chunk = (bytes, id, clientData = []) => () => unfilter(bytes, [{ id, flags: 0, clientData }], 0, plain.length, 'Chunk [0] of /x');
+  const readings = {
+    'Zarr zstd': () => zstdDecompress(zstd, plain.length),
+    'Zarr zstd of no declared size': () => zstdDecompress(zstd),
+    'Zarr Blosc': () => bloscDecode(blosc, plain.length),
+    'HDF5 zstd': chunk(zstd, FILTER.ZSTD),
+    'HDF5 Blosc': chunk(blosc, FILTER.BLOSC),
+    'HDF5 LZ4': chunk(lz4, FILTER.LZ4),
+    'HDF5 bitshuffle': chunk(bitTranspose(plain, plain.length, 1), FILTER.BITSHUFFLE, [0, 3, 1, 0, 0]),
+  };
+  const real = codecs.exports;
+  const { Instance } = WebAssembly;
+  t.after(() => {
+    codecs.exports = real;
+    WebAssembly.Instance = Instance;
+  });
+  for (const [what, read] of Object.entries(readings)) {
+    // The module's memory cannot grow to hold the call's buffers.
+    codecs.exports = { ...real, codecs_buffers: () => 0 };
+    await assert.rejects(read(), { name: 'RangeError', code: 'allocation-refused', kind: 'TOO_LARGE' }, what);
+    codecs.exports = real;
+    assert.deepEqual(await read(), plain, what);
+  }
+  // Nor its library's own tables, as the library answers it (`CODECS_NO_MEMORY`; zstd's error 64).
+  for (const [what, exports] of [
+    ['Zarr zstd', { codecs_zstd: () => -1 }],
+    ['HDF5 zstd', { codecs_zstd: () => -64 }],
+    ['Zarr Blosc', { codecs_blosc: () => -1 }],
+    ['HDF5 bitshuffle', { codecs_bitshuffle_chunk: () => -1 }],
+  ]) {
+    codecs.exports = { ...real, ...exports };
+    await assert.rejects(readings[what](), { code: 'allocation-refused' }, what);
+  }
+  // An R file's zstd stream has an instance of its own.
+  WebAssembly.Instance = class {
+    constructor(module, imports) {
+      this.exports = { ...new Instance(module, imports).exports, codecs_zstd_stream_begin: () => -1 };
+    }
+  };
+  await assert.rejects(zstdStream(), { code: 'allocation-refused' });
 });
 
 test('a browser that does not run WebAssembly is told so, with what to do, when data needs the decoders', async () => {
@@ -262,7 +314,7 @@ test('a browser that does not run WebAssembly is told so, with what to do, when 
   const fresh = await import('../assets/js/formats/io/wasm-codecs.js?without-webassembly');
   globalThis.WebAssembly = {};
   try {
-    await assert.rejects(fresh.wasmCodecs(), /does not run WebAssembly here \(Lockdown Mode[^)]*\)\. Allow WebAssembly for this site/);
+    await assert.rejects(fresh.wasmCodecs(), { code: 'webassembly-unavailable' });
   } finally {
     globalThis.WebAssembly = real;
   }
@@ -270,9 +322,7 @@ test('a browser that does not run WebAssembly is told so, with what to do, when 
 
 test('the JavaScript candidates give the WebAssembly reference\'s bytes on every Zstandard, LZ4 and Blosc chunk of the corpora', async () => {
   const { corpusEntries } = await import('./helpers/zarr-corpus.mjs');
-  const { zstdDecompress } = await import('../assets/js/formats/zarr/codecs/zstd.js');
   const { numcodecsLz4Decode } = await import('../assets/js/formats/zarr/codecs/lz4.js');
-  const { bloscDecode } = await import('../assets/js/formats/zarr/codecs/blosc.js');
   const decoders = {
     zstd: (bytes, decoder) => zstdDecompress(bytes, null, { choices: { 'zstd:0': decoder } }),
     lz4: (bytes, decoder) => numcodecsLz4Decode(bytes, null, { 'lz4:0': decoder }),

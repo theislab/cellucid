@@ -21,6 +21,7 @@ import {
   hostFaultOfStatus,
   hostFaultSentence,
   isTransientAnswer,
+  ownFaultOf,
   isWebPageAnswer,
   spreadOf,
   transientStatusError,
@@ -28,12 +29,14 @@ import {
   withRetries,
 } from '../formats/io/byte-source.js';
 import { ResponseClock } from '../formats/io/link.js';
+import { streamBytes } from '../formats/io/whole-bytes.js';
 import { realmHosts, retryAfterMilliseconds } from '../formats/io/hosts.js';
 import { isObjectRecord, requireObjectKeys } from '../utils/exact-record.js';
 import { formatCountOf } from '../utils/format-units.js';
 import { publicLink } from '../formats/io/link-credentials.js';
-import { textWithPublicLinks } from '../formats/io/link-text.js';
+import { fileNameOfUrl, textWithPublicLinks } from '../formats/io/link-text.js';
 import { throwIfAborted } from '../utils/abort.js';
+import { ContractError } from '../utils/errors.js';
 
 /**
  * @typedef {Object} DatasetStats
@@ -95,7 +98,8 @@ import { throwIfAborted } from '../utils/abort.js';
  * @property {string} id
  * @property {string} name
  * @property {string} description
- * @property {{n_cells: number, n_genes: number}} stats
+ * @property {{n_cells: number|null, n_genes: number|null}} stats - Null where a catalog lists the dataset and does not say
+ * @property {ReadonlyArray<number>|null} [dimensions] - Of the embeddings it can be shown on; null where nobody said
  */
 
 // ============================================================================
@@ -123,7 +127,7 @@ import { throwIfAborted } from '../utils/abort.js';
 export function payloadTooLargeError(message, details = {}) {
   return new DataSourceError(
     message,
-    DataSourceErrorCode.TOO_LARGE,
+    'payload-too-large',
     null,
     details
   );
@@ -153,10 +157,10 @@ export function allocatePayloadBytes(byteLength, label) {
 
 function requireByteCeiling(maxBytes, label) {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       `${label}: byte ceiling must be a non-negative safe integer, ` +
       `received ${String(maxBytes)}`
-    );
+    ), { code: 'byte-ceiling' });
   }
   return maxBytes;
 }
@@ -199,7 +203,7 @@ export async function readBoundedBody(response, options) {
   ) {
     throw new DataSourceError(
       `${label}: response carried no readable body`,
-      DataSourceErrorCode.INVALID_FORMAT,
+      'response-no-body',
       null,
       { label }
     );
@@ -437,7 +441,7 @@ export async function fetchAnswer(url, init = {}, { clock = new ResponseClock() 
  */
 export async function fetchCatalogFile(url, init, options = {}) {
   if (init !== undefined && init !== null && Object.hasOwn(init, 'cache')) {
-    throw new TypeError(
+    throw new ContractError('catalog-cache-mode',
       'Catalog files are always revalidated; a request cannot choose its cache mode.'
     );
   }
@@ -450,9 +454,10 @@ export async function fetchCatalogFile(url, init, options = {}) {
 }
 
 /**
- * Error codes for data source operations
+ * The kinds of data source failure: the category a reader acts on (which
+ * advice, whether asking again may help), read from a failure's `kind`.
  */
-export const DataSourceErrorCode = {
+export const DataSourceErrorKind = {
   NOT_FOUND: 'NOT_FOUND',
   FILE_NOT_FOUND: 'FILE_NOT_FOUND',
   INVALID_FORMAT: 'INVALID_FORMAT',
@@ -465,6 +470,323 @@ export const DataSourceErrorCode = {
   VALIDATION_ERROR: 'VALIDATION_ERROR',
   UNSUPPORTED: 'UNSUPPORTED'
 };
+
+/**
+ * The rules a data source failure is raised by: each failure's `code`, with
+ * the kind of failure it is (`DataSourceErrorKind`, or null for one whose
+ * cause is told as it is). A failure of another class that a reader treats
+ * as a data source's (a refused allocation, a file the reader cannot open)
+ * carries a code and kind of this table too.
+ */
+export const DATA_SOURCE_ERROR_CODES = Object.freeze({
+  // NOT_FOUND: what was asked for is not there.
+  'catalog-no-such-dataset': DataSourceErrorKind.NOT_FOUND,
+  'cellxgene-not-in-census': DataSourceErrorKind.NOT_FOUND,
+  'fetch-no-such-resource': DataSourceErrorKind.NOT_FOUND,
+  'fetch-web-page': DataSourceErrorKind.NOT_FOUND,
+  'figshare-no-such-doi': DataSourceErrorKind.NOT_FOUND,
+  'figshare-no-such-file': DataSourceErrorKind.NOT_FOUND,
+  'figshare-no-such-item': DataSourceErrorKind.NOT_FOUND,
+  'file-source-other-dataset': DataSourceErrorKind.NOT_FOUND,
+  'geo-no-files': DataSourceErrorKind.NOT_FOUND,
+  'geo-no-such-file': DataSourceErrorKind.NOT_FOUND,
+  'github-no-such-item': DataSourceErrorKind.NOT_FOUND,
+  'host-no-such-file': DataSourceErrorKind.NOT_FOUND,
+  'huggingface-no-such-dataset': DataSourceErrorKind.NOT_FOUND,
+  'huggingface-no-such-file': DataSourceErrorKind.NOT_FOUND,
+  'link-dataset-not-open': DataSourceErrorKind.NOT_FOUND,
+  'link-folder-no-such-file': DataSourceErrorKind.NOT_FOUND,
+  'link-no-such-dataset': DataSourceErrorKind.NOT_FOUND,
+  'link-not-a-catalog': DataSourceErrorKind.NOT_FOUND,
+  'local-no-file': DataSourceErrorKind.NOT_FOUND,
+  'local-no-such-dataset': DataSourceErrorKind.NOT_FOUND,
+  'no-dataset-open': DataSourceErrorKind.NOT_FOUND,
+  'sample-dataset-not-open': DataSourceErrorKind.NOT_FOUND,
+  'sample-no-such-dataset': DataSourceErrorKind.NOT_FOUND,
+  'server-dataset-changed': DataSourceErrorKind.NOT_FOUND,
+  'server-dataset-not-open': DataSourceErrorKind.NOT_FOUND,
+  'server-no-such-dataset': DataSourceErrorKind.NOT_FOUND,
+  'server-not-cellucid': DataSourceErrorKind.NOT_FOUND,
+  'source-type-unknown': DataSourceErrorKind.NOT_FOUND,
+  'viewer-host-dataset-not-open': DataSourceErrorKind.NOT_FOUND,
+  'viewer-host-no-such-dataset': DataSourceErrorKind.NOT_FOUND,
+  'zenodo-no-such-record': DataSourceErrorKind.NOT_FOUND,
+  // FILE_NOT_FOUND: a file of this computer is not where it was.
+  'folder-entry-gone': DataSourceErrorKind.FILE_NOT_FOUND,
+  'handle-gone': DataSourceErrorKind.FILE_NOT_FOUND,
+  // INVALID_FORMAT: what was given is not in a form Cellucid reads.
+  'anndata-defaults-value': DataSourceErrorKind.INVALID_FORMAT,
+  'catalog-address': DataSourceErrorKind.INVALID_FORMAT,
+  'catalog-address-outside': DataSourceErrorKind.INVALID_FORMAT,
+  'catalog-address-spelling': DataSourceErrorKind.INVALID_FORMAT,
+  'catalog-citation-text': DataSourceErrorKind.INVALID_FORMAT,
+  'catalog-cells': DataSourceErrorKind.INVALID_FORMAT,
+  'catalog-citation-url': DataSourceErrorKind.INVALID_FORMAT,
+  'catalog-dataset-id': DataSourceErrorKind.INVALID_FORMAT,
+  'catalog-dataset-id-twice': DataSourceErrorKind.INVALID_FORMAT,
+  'catalog-default': DataSourceErrorKind.INVALID_FORMAT,
+  'catalog-dimensions': DataSourceErrorKind.INVALID_FORMAT,
+  'catalog-empty': DataSourceErrorKind.INVALID_FORMAT,
+  'catalog-entry-unlisted': DataSourceErrorKind.INVALID_FORMAT,
+  'catalog-file-version': DataSourceErrorKind.INVALID_FORMAT,
+  'catalog-keys': DataSourceErrorKind.INVALID_FORMAT,
+  'catalog-license': DataSourceErrorKind.INVALID_FORMAT,
+  'catalog-list-facts': DataSourceErrorKind.INVALID_FORMAT,
+  'catalog-name': DataSourceErrorKind.INVALID_FORMAT,
+  'catalog-names-no-default': DataSourceErrorKind.NOT_FOUND,
+  'catalog-path-format': DataSourceErrorKind.INVALID_FORMAT,
+  'catalog-path-twice': DataSourceErrorKind.INVALID_FORMAT,
+  'catalog-record': DataSourceErrorKind.INVALID_FORMAT,
+  'catalog-schema': DataSourceErrorKind.INVALID_FORMAT,
+  'catalog-session-bytes': DataSourceErrorKind.INVALID_FORMAT,
+  'catalog-session-path': DataSourceErrorKind.INVALID_FORMAT,
+  'catalog-session-sha256': DataSourceErrorKind.INVALID_FORMAT,
+  'catalog-version': DataSourceErrorKind.INVALID_FORMAT,
+  'cellxgene-link-form': DataSourceErrorKind.INVALID_FORMAT,
+  'cellxgene-no-release': DataSourceErrorKind.INVALID_FORMAT,
+  'dropbox-link-form': DataSourceErrorKind.INVALID_FORMAT,
+  'figshare-link-form': DataSourceErrorKind.INVALID_FORMAT,
+  'file-source-file-set-form': DataSourceErrorKind.INVALID_FORMAT,
+  'file-source-input-form': DataSourceErrorKind.INVALID_FORMAT,
+  'file-source-store-address': DataSourceErrorKind.INVALID_FORMAT,
+  'gdrive-link-form': DataSourceErrorKind.INVALID_FORMAT,
+  'geo-link-form': DataSourceErrorKind.INVALID_FORMAT,
+  'github-path-form': DataSourceErrorKind.INVALID_FORMAT,
+  'http-catalog-query': DataSourceErrorKind.INVALID_FORMAT,
+  'http-link-form': DataSourceErrorKind.INVALID_FORMAT,
+  'huggingface-link-form': DataSourceErrorKind.INVALID_FORMAT,
+  'huggingface-no-commit': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-connectivity-flag': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-count': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-dataset-id': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-default-dimension': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-default-dimension-without-embedding': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-description': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-display-name': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-edges-without-graph': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-embedding-columns': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-embedding-default-item': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-embedding-defaults': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-embedding-defaults-dimensions': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-embedding-dimension': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-embedding-items': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-embedding-order': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-embedding-path': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-field-counts': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-id-differs': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-keys': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-listed-dataset': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-obs-field': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-obs-field-kind': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-obs-field-kinds-counted': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-obs-field-twice': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-obs-fields': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-obs-fields-length': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-record': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-stats': DataSourceErrorKind.INVALID_FORMAT,
+  'identity-text': DataSourceErrorKind.INVALID_FORMAT,
+  'link-empty': DataSourceErrorKind.INVALID_FORMAT,
+  'link-not-a-session': DataSourceErrorKind.INVALID_FORMAT,
+  'link-not-web-address': DataSourceErrorKind.INVALID_FORMAT,
+  'link-provider-reference-form': DataSourceErrorKind.INVALID_FORMAT,
+  'link-session-unread': DataSourceErrorKind.INVALID_FORMAT,
+  'link-unrecognized': DataSourceErrorKind.INVALID_FORMAT,
+  'local-file-not-openable': DataSourceErrorKind.INVALID_FORMAT,
+  'local-folder-not-openable': DataSourceErrorKind.INVALID_FORMAT,
+  'onedrive-link-form': DataSourceErrorKind.INVALID_FORMAT,
+  'onedrive-page': DataSourceErrorKind.INVALID_FORMAT,
+  'response-no-body': DataSourceErrorKind.INVALID_FORMAT,
+  'sample-catalog-misconfigured': DataSourceErrorKind.INVALID_FORMAT,
+  'sample-catalog-unset': DataSourceErrorKind.INVALID_FORMAT,
+  'server-answer-json': DataSourceErrorKind.INVALID_FORMAT,
+  'server-content-type': DataSourceErrorKind.INVALID_FORMAT,
+  'source-no-base-url': DataSourceErrorKind.INVALID_FORMAT,
+  'source-no-dataset-id': DataSourceErrorKind.INVALID_FORMAT,
+  'uns-cellucid-address': DataSourceErrorKind.INVALID_FORMAT,
+  'uns-cellucid-defaults': DataSourceErrorKind.INVALID_FORMAT,
+  'uns-cellucid-dimensions': DataSourceErrorKind.INVALID_FORMAT,
+  'uns-cellucid-element': DataSourceErrorKind.INVALID_FORMAT,
+  'uns-cellucid-encoding': DataSourceErrorKind.INVALID_FORMAT,
+  'uns-cellucid-id': DataSourceErrorKind.INVALID_FORMAT,
+  'uns-cellucid-integer-unsafe': DataSourceErrorKind.INVALID_FORMAT,
+  'uns-cellucid-keys': DataSourceErrorKind.INVALID_FORMAT,
+  'uns-cellucid-outliers': DataSourceErrorKind.INVALID_FORMAT,
+  'uns-cellucid-outliers-fields': DataSourceErrorKind.INVALID_FORMAT,
+  'uns-cellucid-outliers-incomplete': DataSourceErrorKind.INVALID_FORMAT,
+  'uns-cellucid-outliers-min-points': DataSourceErrorKind.INVALID_FORMAT,
+  'uns-cellucid-outliers-vector': DataSourceErrorKind.INVALID_FORMAT,
+  'uns-cellucid-record': DataSourceErrorKind.INVALID_FORMAT,
+  'uns-cellucid-schema': DataSourceErrorKind.INVALID_FORMAT,
+  'uns-cellucid-text': DataSourceErrorKind.INVALID_FORMAT,
+  'uns-cellucid-text-invisible': DataSourceErrorKind.INVALID_FORMAT,
+  'uns-cellucid-text-padded': DataSourceErrorKind.INVALID_FORMAT,
+  'uns-cellucid-totals': DataSourceErrorKind.INVALID_FORMAT,
+  'uns-cellucid-totals-incomplete': DataSourceErrorKind.INVALID_FORMAT,
+  'uns-cellucid-totals-over': DataSourceErrorKind.INVALID_FORMAT,
+  'uns-cellucid-value-type': DataSourceErrorKind.INVALID_FORMAT,
+  'zenodo-link-form': DataSourceErrorKind.INVALID_FORMAT,
+  'zenodo-no-file-listing': DataSourceErrorKind.INVALID_FORMAT,
+  // PERMISSION_DENIED: who holds it does not let this site read it.
+  'figshare-private-link': DataSourceErrorKind.PERMISSION_DENIED,
+  'folder-entry-refused': DataSourceErrorKind.PERMISSION_DENIED,
+  'gdrive-download-off': DataSourceErrorKind.PERMISSION_DENIED,
+  'gdrive-flagged': DataSourceErrorKind.PERMISSION_DENIED,
+  'gdrive-not-shared': DataSourceErrorKind.PERMISSION_DENIED,
+  'gdrive-private': DataSourceErrorKind.PERMISSION_DENIED,
+  'handle-refused': DataSourceErrorKind.PERMISSION_DENIED,
+  'handle-unread': DataSourceErrorKind.PERMISSION_DENIED,
+  'handle-unreadable': DataSourceErrorKind.PERMISSION_DENIED,
+  'host-file-no-cors': DataSourceErrorKind.PERMISSION_DENIED,
+  'host-no-cors': DataSourceErrorKind.PERMISSION_DENIED,
+  'host-refused': DataSourceErrorKind.PERMISSION_DENIED,
+  'onedrive-not-shared': DataSourceErrorKind.PERMISSION_DENIED,
+  // NETWORK_ERROR: the host or the connection did not give it.
+  'api-http-error': DataSourceErrorKind.NETWORK_ERROR,
+  'cellxgene-releases-unreadable': DataSourceErrorKind.NETWORK_ERROR,
+  'fetch-failed': DataSourceErrorKind.NETWORK_ERROR,
+  'fetch-http-error': DataSourceErrorKind.NETWORK_ERROR,
+  'figshare-bot-check': DataSourceErrorKind.NETWORK_ERROR,
+  'figshare-host-unreachable': DataSourceErrorKind.NETWORK_ERROR,
+  'figshare-http-error': DataSourceErrorKind.NETWORK_ERROR,
+  'figshare-unreachable': DataSourceErrorKind.NETWORK_ERROR,
+  'gdrive-download-limited': DataSourceErrorKind.NETWORK_ERROR,
+  'gdrive-held-back': DataSourceErrorKind.NETWORK_ERROR,
+  'gdrive-http-error': DataSourceErrorKind.NETWORK_ERROR,
+  'gdrive-quota-spent': DataSourceErrorKind.NETWORK_ERROR,
+  'geo-unreachable': DataSourceErrorKind.NETWORK_ERROR,
+  'github-read-failed': DataSourceErrorKind.NETWORK_ERROR,
+  'github-size-unknown': DataSourceErrorKind.NETWORK_ERROR,
+  'github-unreachable': DataSourceErrorKind.NETWORK_ERROR,
+  'host-connection': DataSourceErrorKind.NETWORK_ERROR,
+  'host-failing': DataSourceErrorKind.NETWORK_ERROR,
+  'host-http-error': DataSourceErrorKind.NETWORK_ERROR,
+  'host-limiting': DataSourceErrorKind.NETWORK_ERROR,
+  'host-no-answer': DataSourceErrorKind.NETWORK_ERROR,
+  'host-offline': DataSourceErrorKind.NETWORK_ERROR,
+  'host-refusing': DataSourceErrorKind.NETWORK_ERROR,
+  'host-silent': DataSourceErrorKind.NETWORK_ERROR,
+  'host-unreachable': DataSourceErrorKind.NETWORK_ERROR,
+  'host-unreachable-or-no-cors': DataSourceErrorKind.NETWORK_ERROR,
+  'huggingface-unreachable': DataSourceErrorKind.NETWORK_ERROR,
+  'link-copy-changed': DataSourceErrorKind.NETWORK_ERROR,
+  'link-copy-part': DataSourceErrorKind.NETWORK_ERROR,
+  'link-download-failed': DataSourceErrorKind.NETWORK_ERROR,
+  'link-download-http-error': DataSourceErrorKind.NETWORK_ERROR,
+  'link-download-short': DataSourceErrorKind.NETWORK_ERROR,
+  'link-host-silent': DataSourceErrorKind.NETWORK_ERROR,
+  'link-none-open': DataSourceErrorKind.NETWORK_ERROR,
+  'link-unanswered': DataSourceErrorKind.NETWORK_ERROR,
+  'onedrive-http-error': DataSourceErrorKind.NETWORK_ERROR,
+  'onedrive-item-incomplete': DataSourceErrorKind.NETWORK_ERROR,
+  'server-connecting': DataSourceErrorKind.NETWORK_ERROR,
+  'server-http-error': DataSourceErrorKind.NETWORK_ERROR,
+  'server-not-connected': DataSourceErrorKind.NETWORK_ERROR,
+  'server-refusal': DataSourceErrorKind.NETWORK_ERROR,
+  'server-request-failed': DataSourceErrorKind.NETWORK_ERROR,
+  'viewer-channel-lost': DataSourceErrorKind.NETWORK_ERROR,
+  'viewer-host-http-error': DataSourceErrorKind.NETWORK_ERROR,
+  'viewer-host-not-connected': DataSourceErrorKind.NETWORK_ERROR,
+  'zenodo-unreachable': DataSourceErrorKind.NETWORK_ERROR,
+  // TOO_LARGE: well formed, but larger than this browser can hold.
+  'allocation-refused': DataSourceErrorKind.TOO_LARGE,
+  'graph-build-too-large': DataSourceErrorKind.TOO_LARGE,
+  'graph-check-too-large': DataSourceErrorKind.TOO_LARGE,
+  'payload-too-large': DataSourceErrorKind.TOO_LARGE,
+  // VALIDATION_ERROR: readable, but not what it says it is or must be.
+  'anndata-no-cells': DataSourceErrorKind.VALIDATION_ERROR,
+  'catalog-id-mismatch': DataSourceErrorKind.VALIDATION_ERROR,
+  'gdrive-other-file-picked': DataSourceErrorKind.VALIDATION_ERROR,
+  'geo-files-incomplete': DataSourceErrorKind.VALIDATION_ERROR,
+  'geo-several-datasets': DataSourceErrorKind.VALIDATION_ERROR,
+  'field-name-undisplayable': DataSourceErrorKind.VALIDATION_ERROR,
+  'handle-changed': DataSourceErrorKind.VALIDATION_ERROR,
+  'launch-link-conflict': DataSourceErrorKind.VALIDATION_ERROR,
+  'launch-link-dataset': DataSourceErrorKind.VALIDATION_ERROR,
+  'launch-link-no-data': DataSourceErrorKind.VALIDATION_ERROR,
+  'launch-link-parameter': DataSourceErrorKind.VALIDATION_ERROR,
+  'launch-link-viewer': DataSourceErrorKind.VALIDATION_ERROR,
+  'link-folder-several-openable': DataSourceErrorKind.VALIDATION_ERROR,
+  'sample-catalog-link-form': DataSourceErrorKind.VALIDATION_ERROR,
+  'served-dataset-mismatch': DataSourceErrorKind.VALIDATION_ERROR,
+  'server-answer-contract': DataSourceErrorKind.VALIDATION_ERROR,
+  // UNSUPPORTED: readable, but not something Cellucid opens this way.
+  'catalog-compression-unreadable': DataSourceErrorKind.UNSUPPORTED,
+  'cellxgene-collection': DataSourceErrorKind.UNSUPPORTED,
+  'cellxgene-version-link': DataSourceErrorKind.UNSUPPORTED,
+  'dropbox-folder': DataSourceErrorKind.UNSUPPORTED,
+  'figshare-doi-elsewhere': DataSourceErrorKind.UNSUPPORTED,
+  'figshare-download-link': DataSourceErrorKind.UNSUPPORTED,
+  'file-archive-of-other-data': DataSourceErrorKind.UNSUPPORTED,
+  'file-breaks-format': DataSourceErrorKind.UNSUPPORTED,
+  'file-container-no-format': DataSourceErrorKind.UNSUPPORTED,
+  'file-empty': DataSourceErrorKind.UNSUPPORTED,
+  'file-feature-unreadable': DataSourceErrorKind.UNSUPPORTED,
+  'file-hdf5-damaged': DataSourceErrorKind.UNSUPPORTED,
+  'file-incomplete': DataSourceErrorKind.UNSUPPORTED,
+  'file-layout-refused': DataSourceErrorKind.UNSUPPORTED,
+  'file-lfs-pointer': DataSourceErrorKind.UNSUPPORTED,
+  'file-name-bytes-disagree': DataSourceErrorKind.UNSUPPORTED,
+  'file-not-hdf5': DataSourceErrorKind.UNSUPPORTED,
+  'file-parquet-damaged': DataSourceErrorKind.UNSUPPORTED,
+  'file-rds-damaged': DataSourceErrorKind.UNSUPPORTED,
+  'file-store-damaged': DataSourceErrorKind.UNSUPPORTED,
+  'file-store-incomplete': DataSourceErrorKind.UNSUPPORTED,
+  'file-stream-format-unnamed': DataSourceErrorKind.UNSUPPORTED,
+  'file-web-page': DataSourceErrorKind.UNSUPPORTED,
+  'folder-format-needs-folder': DataSourceErrorKind.UNSUPPORTED,
+  'folder-no-count-matrix': DataSourceErrorKind.UNSUPPORTED,
+  'folder-of-stores': DataSourceErrorKind.UNSUPPORTED,
+  'gdrive-document': DataSourceErrorKind.UNSUPPORTED,
+  'gdrive-folder': DataSourceErrorKind.UNSUPPORTED,
+  'gdrive-key-refused': DataSourceErrorKind.UNSUPPORTED,
+  'gdrive-not-configured': DataSourceErrorKind.UNSUPPORTED,
+  'geo-dataset-incomplete': DataSourceErrorKind.UNSUPPORTED,
+  'geo-file-not-a-dataset': DataSourceErrorKind.UNSUPPORTED,
+  'geo-file-unread': DataSourceErrorKind.UNSUPPORTED,
+  'geo-nothing-openable': DataSourceErrorKind.UNSUPPORTED,
+  'host-other-release': DataSourceErrorKind.UNSUPPORTED,
+  'link-file-not-openable': DataSourceErrorKind.UNSUPPORTED,
+  'link-folder-nothing-openable': DataSourceErrorKind.UNSUPPORTED,
+  'link-format-refused': DataSourceErrorKind.UNSUPPORTED,
+  'link-is-a-session': DataSourceErrorKind.UNSUPPORTED,
+  'link-web-page': DataSourceErrorKind.UNSUPPORTED,
+  'onedrive-folder': DataSourceErrorKind.UNSUPPORTED,
+  'onedrive-needs-sign-in': DataSourceErrorKind.UNSUPPORTED,
+  'onedrive-not-a-file': DataSourceErrorKind.UNSUPPORTED,
+  'storage-full': DataSourceErrorKind.UNSUPPORTED,
+  'subsample-column-past-width': DataSourceErrorKind.UNSUPPORTED,
+  'subsample-embedding-not-numeric': DataSourceErrorKind.UNSUPPORTED,
+  'subsample-field-not-categorical': DataSourceErrorKind.UNSUPPORTED,
+  'subsample-no-2d-embedding': DataSourceErrorKind.UNSUPPORTED,
+  'subsample-no-such-embedding': DataSourceErrorKind.UNSUPPORTED,
+  'subsample-no-such-field': DataSourceErrorKind.UNSUPPORTED,
+  'zarr-array-not-store': DataSourceErrorKind.UNSUPPORTED,
+  'zarr-metadata-hidden': DataSourceErrorKind.UNSUPPORTED,
+  'zarr-not-served': DataSourceErrorKind.UNSUPPORTED,
+  // null: no category: the cause is told as it is.
+  'catalog-entry-unopened': null,
+  'link-open-failed': null,
+  'opening-failed': null,
+});
+
+const DATA_SOURCE_ERROR_KINDS = new Set(Object.values(DataSourceErrorKind));
+for (const [code, kind] of Object.entries(DATA_SOURCE_ERROR_CODES)) {
+  if (kind !== null && !DATA_SOURCE_ERROR_KINDS.has(kind)) throw new ContractError('data-source-kind-unknown', `The data source code ${code} names no kind of failure: ${kind}.`);
+}
+
+/**
+ * The code of the data source failure an error is, when it carries one of
+ * `DATA_SOURCE_ERROR_CODES`, else `otherwise`: a failure raised again in
+ * other words keeps the rule its cause broke.
+ *
+ * @param {unknown} error
+ * @param {string} otherwise - A code of `DATA_SOURCE_ERROR_CODES`
+ * @returns {string}
+ */
+export function dataSourceCodeOf(error, otherwise) {
+  const code = error !== null && typeof error === 'object' ? /** @type {{code?: unknown}} */ (error).code : undefined;
+  return typeof code === 'string' && Object.hasOwn(DATA_SOURCE_ERROR_CODES, code) ? code : otherwise;
+}
 
 /** Error details with the links they name (`input`, `url`) in public form. */
 function publicDetails(details) {
@@ -487,14 +809,20 @@ function publicDetails(details) {
 export class DataSourceError extends Error {
   /**
    * @param {string} message - Error message
-   * @param {string} code - Error code from DataSourceErrorCode
-   * @param {string} [source] - Source type that generated the error
+   * @param {string} code - The rule it is raised by: a key of
+   *   `DATA_SOURCE_ERROR_CODES`, whose kind becomes `kind`
+   * @param {string|null} [source] - Source type that generated the error
    * @param {Object} [details] - Additional error details
    */
   constructor(message, code, source, details = {}) {
+    if (!Object.hasOwn(DATA_SOURCE_ERROR_CODES, code)) {
+      throw new ContractError('data-source-error-code', `A data source failure names its rule by a code of DATA_SOURCE_ERROR_CODES, not ${JSON.stringify(code)}`);
+    }
     super(textWithPublicLinks(message));
     this.name = 'DataSourceError';
     this.code = code;
+    /** @type {string|null} */
+    this.kind = DATA_SOURCE_ERROR_CODES[code];
     this.source = source;
     this.details = publicDetails(details);
   }
@@ -509,8 +837,8 @@ export class DataSourceError extends Error {
  * detail, so it survives the AnnData reader worker's error serialization.
  *
  * @param {string} message
- * @param {string} code - From DataSourceErrorCode
- * @param {string} [source]
+ * @param {string} code - A key of `DATA_SOURCE_ERROR_CODES`
+ * @param {string|null} [source]
  * @param {Object} [details]
  * @returns {DataSourceError}
  */
@@ -518,20 +846,39 @@ export function explainedFailure(message, code, source, details = {}) {
   return new DataSourceError(message, code, source, { ...details, explained: true });
 }
 
-/** The data source code each host fault (`HOST_FAULTS`) is classified by. */
+/**
+ * A dataset asked of a source that does not hold it (any more): a session
+ * file, a kept entry or a listing of before names one that was renamed or
+ * taken out since. `place` begins the sentence with its verb ("The samples hold").
+ *
+ * @param {string} place
+ * @param {string} code
+ * @param {string} source
+ * @param {string} datasetId
+ * @returns {DataSourceError}
+ */
+export function datasetGoneFailure(place, code, source, datasetId) {
+  return explainedFailure(`${place} no such dataset now; it may have been renamed or taken out.`, code, source, { datasetId });
+}
+
+/** The data source code of each host fault (`HOST_FAULTS`). */
 const HOST_FAULT_CODES = Object.freeze({
-  failing: DataSourceErrorCode.NETWORK_ERROR,
-  limiting: DataSourceErrorCode.NETWORK_ERROR,
-  refusing: DataSourceErrorCode.NETWORK_ERROR,
-  silent: DataSourceErrorCode.NETWORK_ERROR,
-  refused: DataSourceErrorCode.PERMISSION_DENIED,
-  missing: DataSourceErrorCode.NOT_FOUND,
-  offline: DataSourceErrorCode.NETWORK_ERROR,
-  connection: DataSourceErrorCode.NETWORK_ERROR,
+  failing: 'host-failing',
+  limiting: 'host-limiting',
+  refusing: 'host-refusing',
+  silent: 'host-silent',
+  refused: 'host-refused',
+  missing: 'host-no-such-file',
+  own: 'server-refusal',
+  offline: 'host-offline',
+  connection: 'host-connection',
 });
 
-/** The host faults asking again may cure (the person is offered Try again first). */
-export const PASSING_HOST_FAULTS = Object.freeze(new Set(['failing', 'limiting', 'refusing', 'silent', 'offline', 'connection']));
+/**
+ * The host faults asking again may cure (the person is offered Try again
+ * first): a Cellucid server's own once what it says was done.
+ */
+export const PASSING_HOST_FAULTS = Object.freeze(new Set(['failing', 'limiting', 'refusing', 'silent', 'own', 'offline', 'connection']));
 
 /**
  * A host that did not give what was asked for, said as who is at fault
@@ -546,17 +893,21 @@ export const PASSING_HOST_FAULTS = Object.freeze(new Set(['failing', 'limiting',
  * are all public into `refusing`.
  *
  * @param {{kind?: string, host: string, status?: number|null, what: string,
- *   service?: string|null, retryAfterMs?: number|null}} fault
+ *   service?: string|null, retryAfterMs?: number|null, also?: string|null, code?: string|null, words?: string|null}} fault
  *   `kind`: from `HOST_FAULTS`, by default the status's (`hostFaultOfStatus`);
  *   `what`: what was asked for, a noun phrase ("GSE1_x.h5ad", "the file list
- *   of GSE1"); `service`: the provider the host serves, when known
+ *   of GSE1"); `service`: the provider the host serves, when known; `code`,
+ *   `words`: a Cellucid server's own (`ownFaultOf`)
  * @param {Object} [details] - `cause`: what it keeps under Details (the
  *   requests that met it, `hostFaultCause`), or null
  * @returns {DataSourceError}
  */
-export function hostFaultFailure({ kind = null, host, status = null, what, service = null, retryAfterMs = null }, { cause = null, ...details } = {}) {
-  const fault = { kind: kind ?? hostFaultOfStatus(status), host, status, what, service, retryAfterMs };
-  if (!HOST_FAULTS.includes(fault.kind)) throw new TypeError(`No host fault for HTTP ${status}.`);
+export function hostFaultFailure({ kind = null, host, status = null, what, service = null, retryAfterMs = null, also = null, code = null, words = null }, { cause = null, ...details } = {}) {
+  const fault = {
+    kind: kind ?? hostFaultOfStatus(status), host, status, what, service, retryAfterMs,
+    ...(also === null ? {} : { also }), ...(code === null ? {} : { code, words }),
+  };
+  if (!HOST_FAULTS.includes(fault.kind)) throw new ContractError('host-fault-status', `No host fault for HTTP ${status}.`);
   return explainedFailure(hostFaultSentence(fault), HOST_FAULT_CODES[fault.kind], 'link', {
     ...details,
     ...(cause === null ? {} : { cause }),
@@ -564,6 +915,27 @@ export function hostFaultFailure({ kind = null, host, status = null, what, servi
     host,
     hostFault: fault,
   });
+}
+
+/**
+ * A failure with a sentence said after its own, wherever it is said again
+ * (a host fault: `details.hostFault.also`; one a caller words anew:
+ * `details.also`).
+ *
+ * @param {any} error
+ * @param {string} words
+ * @returns {any}
+ */
+export function alsoSaid(error, words) {
+  const fault = error?.details?.hostFault ?? null;
+  if (fault !== null) {
+    const { hostFault, cause, ...details } = error.details;
+    return hostFaultFailure({ ...fault, also: words }, { ...details, also: words, cause: hostFaultCause(error) });
+  }
+  if (!(error instanceof Error)) return error;
+  error.message = `${error.message} ${words}`;
+  /** @type {any} */ (error).details = { .../** @type {any} */ (error).details, also: words };
+  return error;
 }
 
 /**
@@ -604,6 +976,21 @@ export function hostFaultCause(error) {
 }
 
 /**
+ * The refusal of a document a Cellucid server was asked for (its health, its
+ * dataset list) in the server's own words, or null where the answer is no
+ * refusal of one (`ownFaultOf`).
+ *
+ * @param {Response} response - An answer that is not OK, its body unread
+ * @param {string} url - The address asked
+ * @returns {Promise<DataSourceError|null>}
+ */
+export async function ownRefusalOf(response, url) {
+  if (ownFaultOf(response, null, url) === null) return null;
+  const fault = ownFaultOf(response, new TextDecoder().decode(await streamBytes(response.body)), url);
+  return hostFaultFailure(fault, { url });
+}
+
+/**
  * The host fault (`hostFaultFailure`'s fields, without `what`) a failure
  * stands for, or null: one said so already (`hostFaultFailure`, or a read
  * the byte layer gave up on, `withRetries`, also as rebuilt from a reader
@@ -612,15 +999,17 @@ export function hostFaultCause(error) {
  * it came from (a catalog's `datasets.json`, `fetchJson`).
  *
  * @param {unknown} error
- * @returns {{kind: string, host: string, status: number|null, service: string|null, retryAfterMs: number|null}|null}
+ * @returns {{kind: string, host: string, status: number|null, service: string|null, retryAfterMs: number|null, also?: string,
+ *   code?: string, words?: string|null}|null}
  */
 export function hostFaultOf(error) {
   if (error instanceof AggregateError && error.errors.length > 0) return hostFaultOf(error.errors[0]);
   const details = error?.details;
   if (details === null || typeof details !== 'object') return null;
   if (details.hostFault !== undefined && details.hostFault !== null) {
-    const { kind, host, status = null, service = null, retryAfterMs = null } = details.hostFault;
-    return { kind, host, status, service, retryAfterMs };
+    const { kind, host, status = null, service = null, retryAfterMs = null, also = null, code = null, words = null } = details.hostFault;
+    const more = { ...(also === null ? {} : { also }), ...(code === null ? {} : { code, words }) };
+    return { kind, host, status, service, retryAfterMs, ...more };
   }
   const status = Number.isInteger(details.status) ? details.status : error?.status;
   const kind = hostFaultOfStatus(status);
@@ -643,12 +1032,16 @@ export function hostFaultOf(error) {
  * refusal of what it read, or a cause it cannot tell).
  *
  * @param {unknown} error
+ * @param {string|null} [asked] - What was asked for, said in place of the one address the failure names (several
+ *   datasets one host did not answer for)
  * @returns {{kind: string, sentence: string}|null}
  */
-export function describeHostFault(error) {
-  if (error instanceof AggregateError && error.errors.length > 0) return describeHostFault(error.errors[0]);
+export function describeHostFault(error, asked = null) {
+  if (error instanceof AggregateError && error.errors.length > 0) return describeHostFault(error.errors[0], asked);
   const said = error?.details?.hostFault;
-  if (said !== undefined && said !== null) return { kind: said.kind, sentence: hostFaultSentence(said) };
+  if (said !== undefined && said !== null) {
+    return { kind: said.kind, sentence: hostFaultSentence(asked === null ? said : { ...said, what: asked }) };
+  }
   const details = error?.details;
   const status = Number.isInteger(details?.status) ? details.status : null;
   if (status === null || typeof details.url !== 'string' || !URL.canParse(details.url, globalThis.location?.href)) return null;
@@ -656,8 +1049,7 @@ export function describeHostFault(error) {
     (status === 401 || status === 403 ? 'refused' : status === 404 || status === 410 ? 'missing' : null);
   if (kind === null) return null;
   const address = new URL(details.url, globalThis.location?.href);
-  const what = decodeURIComponent(address.pathname.split('/').filter(Boolean).at(-1) ?? address.host);
-  return { kind, sentence: hostFaultSentence({ kind, host: address.host, status, what }) };
+  return { kind, sentence: hostFaultSentence({ kind, host: address.host, status, what: asked ?? fileNameOfUrl(address) }) };
 }
 
 /**
@@ -674,19 +1066,35 @@ export function isExplainedFailure(error) {
 }
 
 /**
+ * What an explained failure (the first of an AggregateError) says to the
+ * person: its own sentence. A source that names the file in front of it for
+ * the console and a notification's Details keeps that sentence apart
+ * (`details.sentence`): the person asked for the dataset by its name.
+ *
+ * @param {any} error - `isExplainedFailure`
+ * @returns {string}
+ */
+export function explainedSentence(error) {
+  if (error instanceof AggregateError && error.errors.length > 0) return explainedSentence(error.errors[0]);
+  return typeof error.details?.sentence === 'string' ? error.details.sentence : error.message;
+}
+
+/**
  * Whether a read failed because the file or store changed on its host while
  * it was open (`BYTE_SOURCE_FAILURES.CHANGED`, a sentence written for the
  * person). Reading again in this session gives the same answer: it keeps what
  * it was first answered with, so a host that redeploys the same bytes under
  * new validators counts as changed too (it cannot be told apart from new
- * bytes). Opening the data again reads what is there now.
+ * bytes). Opening the data again reads what is there now. A dataset opened
+ * from this browser's copy that its host names another version of
+ * (`link-copy.js`) is changed the same way.
  *
  * @param {unknown} error
  * @returns {boolean}
  */
 export function isChangedOnHost(error) {
   if (error instanceof AggregateError && error.errors.length > 0) return isChangedOnHost(error.errors[0]);
-  return error?.code === BYTE_SOURCE_FAILURES.CHANGED;
+  return error?.code === BYTE_SOURCE_FAILURES.CHANGED || error?.code === 'link-copy-changed';
 }
 
 /**
@@ -697,10 +1105,10 @@ export function isChangedOnHost(error) {
  */
 export function resolveUrl(base, relative) {
   if (typeof base !== 'string' || base.length === 0) {
-    throw new TypeError('URL base must be a non-empty string');
+    throw new ContractError('url-base', 'URL base must be a non-empty string');
   }
   if (typeof relative !== 'string' || relative.length === 0) {
-    throw new TypeError('URL relative path must be a non-empty string');
+    throw new ContractError('url-relative-path', 'URL relative path must be a non-empty string');
   }
 
   const documentUrl = (
@@ -725,7 +1133,7 @@ function requireAskOnce(options, label) {
   requireObjectKeys(options, [], ['askOnce'], `${label} options`);
   const askOnce = Object.hasOwn(options, 'askOnce') ? options.askOnce : false;
   if (typeof askOnce !== 'boolean') {
-    throw new TypeError(`${label} options.askOnce must be a boolean`);
+    throw new ContractError('ask-once-flag', `${label} options.askOnce must be a boolean`);
   }
   return askOnce;
 }
@@ -741,11 +1149,11 @@ function requireAskOnce(options, label) {
  */
 export async function fetchJson(url, sourceType, options = {}) {
   if (options === null || typeof options !== 'object' || Array.isArray(options)) {
-    throw new TypeError('JSON loader options must be an object');
+    throw new ContractError('json-loader-options', 'JSON loader options must be an object');
   }
   const { askOnce = false, ...signalOptions } = options;
   if (typeof askOnce !== 'boolean') {
-    throw new TypeError('JSON loader options.askOnce must be a boolean');
+    throw new ContractError('ask-once-flag', 'JSON loader options.askOnce must be a boolean');
   }
   const signal = getMetadataLoadSignal(signalOptions, 'JSON loader');
   try {
@@ -758,28 +1166,33 @@ export async function fetchJson(url, sourceType, options = {}) {
     );
     throwIfAborted(signal);
     if (!response.ok) {
+      const own = await ownRefusalOf(response, url);
+      if (own !== null) throw own;
       if (response.status === 404) {
         throw new DataSourceError(
           `Resource not found: ${url}`,
-          DataSourceErrorCode.NOT_FOUND,
+          'fetch-no-such-resource',
           sourceType,
           { url, status: response.status }
         );
       }
       throw new DataSourceError(
         `Failed to fetch: ${response.statusText}`,
-        DataSourceErrorCode.NETWORK_ERROR,
+        'fetch-http-error',
         sourceType,
         { url, status: response.status }
       );
     }
     if (isWebPageAnswer(response)) {
       // A site's page for a path it has nothing at (a single-page site
-      // answers every unknown path with it, 200): nothing is there, as a 404
-      // says, not a network failure to try again.
-      throw new DataSourceError(
-        `Resource not found: ${url} (its host answered with a web page)`,
-        DataSourceErrorCode.NOT_FOUND,
+      // answers every unknown path with it, 200), or a sign-in page, its own
+      // or the network's: what was asked for is not there, as after a 404,
+      // and which of them it is only the page itself says.
+      const address = new URL(url, globalThis.location?.href);
+      throw explainedFailure(
+        `${address.host} answered with a web page instead of ${fileNameOfUrl(address)}: a sign-in page, ` +
+        'an error page, or a site with no datasets there. Open the address in a new tab to see which.',
+        'fetch-web-page',
         sourceType,
         { url }
       );
@@ -800,7 +1213,7 @@ export async function fetchJson(url, sourceType, options = {}) {
     if (fault != null) throw hostFaultFailure(fault, { url, cause: err });
     throw new DataSourceError(
       `Network error: ${err.message}`,
-      DataSourceErrorCode.NETWORK_ERROR,
+      'fetch-failed',
       sourceType,
       // The byte layer's own failure, so a caller can say who is at fault.
       { url, originalError: err.message, cause: err }
@@ -808,10 +1221,11 @@ export async function fetchJson(url, sourceType, options = {}) {
   }
 }
 
-function invalidDatasetIdentity(message, sourceType, details = {}) {
+/** A refusal of a dataset identity: `code` names the rule it breaks (`DATA_SOURCE_ERROR_CODES`). */
+function invalidDatasetIdentity(code, message, sourceType, details = {}) {
   return new DataSourceError(
     `Invalid dataset identity: ${message}`,
-    DataSourceErrorCode.INVALID_FORMAT,
+    code,
     sourceType,
     details
   );
@@ -819,12 +1233,13 @@ function invalidDatasetIdentity(message, sourceType, details = {}) {
 
 function requireIdentityKeys(value, required, optional, label, sourceType) {
   return requireObjectKeys(value, required, optional, label, (message, detail) =>
-    invalidDatasetIdentity(message, sourceType, { label, ...detail }));
+    invalidDatasetIdentity(detail.reason === 'keys' ? 'identity-keys' : 'identity-record', message, sourceType, { label, ...detail }));
 }
 
 function requireNonEmptyString(value, label, sourceType) {
   if (typeof value !== 'string' || value.trim().length === 0) {
     throw invalidDatasetIdentity(
+      'identity-text',
       `${label} must be a non-empty string`,
       sourceType,
       { label, value }
@@ -847,7 +1262,7 @@ export function validateDatasetId(value, label = 'Dataset id') {
     value !== value.trim() ||
     /[\u0000-\u001f\u007f]/.test(value)
   ) {
-    throw new TypeError(
+    throw new ContractError('dataset-text',
       `${label} must be one non-empty, unpadded string without control characters.`
     );
   }
@@ -857,6 +1272,7 @@ export function validateDatasetId(value, label = 'Dataset id') {
 function requireCount(value, label, sourceType) {
   if (!Number.isSafeInteger(value) || value < 0) {
     throw invalidDatasetIdentity(
+      'identity-count',
       `${label} must be a non-negative safe integer`,
       sourceType,
       { label, value }
@@ -887,6 +1303,7 @@ function validateIdentityStats(stats, sourceType) {
     stats.n_categorical_fields + stats.n_continuous_fields
   ) {
     throw invalidDatasetIdentity(
+      'identity-field-counts',
       'stats.n_obs_fields must equal categorical plus continuous fields',
       sourceType,
       {
@@ -898,6 +1315,7 @@ function validateIdentityStats(stats, sourceType) {
   }
   if (typeof stats.has_connectivity !== 'boolean') {
     throw invalidDatasetIdentity(
+      'identity-connectivity-flag',
       'stats.has_connectivity must be a boolean',
       sourceType,
       { value: stats.has_connectivity }
@@ -909,6 +1327,7 @@ function validateIdentityStats(stats, sourceType) {
     if (stats.n_edges !== null) requireCount(stats.n_edges, 'stats.n_edges', sourceType);
   } else if (stats.n_edges !== null) {
     throw invalidDatasetIdentity(
+      'identity-edges-without-graph',
       'stats.n_edges must be null when has_connectivity is false',
       sourceType,
       { value: stats.n_edges }
@@ -921,6 +1340,7 @@ function requireDisplayIdentity(value, label, sourceType) {
     validateFieldKey(value);
   } catch (error) {
     throw invalidDatasetIdentity(
+      'identity-display-name',
       `${label} ${JSON.stringify(value)} cannot be displayed exactly: ${error.message}`,
       sourceType,
       { label, value }
@@ -939,6 +1359,7 @@ function validateEmbeddingSource(source, dimension, label, sourceType) {
     new Set(columns).size !== columns.length
   ) {
     throw invalidDatasetIdentity(
+      'identity-embedding-columns',
       `${label}.source.columns must be ${dimension} distinct 0-based column indices`,
       sourceType,
       { value: columns }
@@ -977,7 +1398,7 @@ function validateIdentityEmbeddings(embeddings, sourceType) {
   );
   const items = embeddings.items;
   if (!isObjectRecord(items)) {
-    throw invalidDatasetIdentity('embeddings.items must be an object', sourceType);
+    throw invalidDatasetIdentity('identity-embedding-items', 'embeddings.items must be an object', sourceType);
   }
   const dimensions = [];
   let previous = null;
@@ -988,6 +1409,7 @@ function validateIdentityEmbeddings(embeddings, sourceType) {
     requireDisplayIdentity(item.label, `${label}.label`, sourceType);
     if (!Number.isSafeInteger(item.dimension) || item.dimension < 1 || item.dimension > 3) {
       throw invalidDatasetIdentity(
+        'identity-embedding-dimension',
         `${label}.dimension must be 1, 2, or 3`,
         sourceType,
         { value: item.dimension }
@@ -1001,6 +1423,7 @@ function validateIdentityEmbeddings(embeddings, sourceType) {
       )
     ) {
       throw invalidDatasetIdentity(
+        'identity-embedding-order',
         'embeddings.items must be ordered by dimension, then id in code-point order',
         sourceType,
         { previous: previous.id, next: id }
@@ -1014,6 +1437,7 @@ function validateIdentityEmbeddings(embeddings, sourceType) {
       route.columns.some((column, position) => column !== item.source.columns[position])
     ) {
       throw invalidDatasetIdentity(
+        'identity-embedding-path',
         `${label}.path must be the obsm route of its source columns`,
         sourceType,
         { value: item.path }
@@ -1027,12 +1451,13 @@ function validateIdentityEmbeddings(embeddings, sourceType) {
 
   const defaults = embeddings.defaults;
   if (!isObjectRecord(defaults)) {
-    throw invalidDatasetIdentity('embeddings.defaults must be an object', sourceType);
+    throw invalidDatasetIdentity('identity-embedding-defaults', 'embeddings.defaults must be an object', sourceType);
   }
   const expectedSlots = dimensions.map(dimension => `${dimension}d`);
   const actualSlots = Object.keys(defaults);
   if (actualSlots.join(',') !== expectedSlots.join(',')) {
     throw invalidDatasetIdentity(
+      'identity-embedding-defaults-dimensions',
       'embeddings.defaults must name exactly one item per embedding dimension, ascending',
       sourceType,
       { expected: expectedSlots, actual: actualSlots }
@@ -1046,6 +1471,7 @@ function validateIdentityEmbeddings(embeddings, sourceType) {
       `${items[id].dimension}d` !== slot
     ) {
       throw invalidDatasetIdentity(
+        'identity-embedding-default-item',
         `embeddings.defaults.${slot} must name an item of that dimension`,
         sourceType,
         { value: id }
@@ -1055,6 +1481,7 @@ function validateIdentityEmbeddings(embeddings, sourceType) {
   if (expectedSlots.length === 0) {
     if (embeddings.default_dimension !== null) {
       throw invalidDatasetIdentity(
+        'identity-default-dimension-without-embedding',
         'embeddings.default_dimension must be null when the dataset has no embedding',
         sourceType,
         { value: embeddings.default_dimension }
@@ -1067,6 +1494,7 @@ function validateIdentityEmbeddings(embeddings, sourceType) {
     !Object.hasOwn(defaults, `${embeddings.default_dimension}d`)
   ) {
     throw invalidDatasetIdentity(
+      'identity-default-dimension',
       'embeddings.default_dimension must be a dimension named in embeddings.defaults',
       sourceType,
       { value: embeddings.default_dimension }
@@ -1105,12 +1533,14 @@ function validateIdentityCitation(citation, sourceType) {
 function validateIdentityObsFields(obsFields, stats, sourceType) {
   if (!Array.isArray(obsFields)) {
     throw invalidDatasetIdentity(
+      'identity-obs-fields',
       'obs_fields must be an array',
       sourceType
     );
   }
   if (obsFields.length !== stats.n_obs_fields) {
     throw invalidDatasetIdentity(
+      'identity-obs-fields-length',
       'obs_fields length must equal stats.n_obs_fields',
       sourceType,
       { actual: obsFields.length, expected: stats.n_obs_fields }
@@ -1125,6 +1555,7 @@ function validateIdentityObsFields(obsFields, stats, sourceType) {
     const label = `obs_fields[${index}]`;
     if (!isObjectRecord(field)) {
       throw invalidDatasetIdentity(
+        'identity-obs-field',
         `${label} must be an object`,
         sourceType
       );
@@ -1158,6 +1589,7 @@ function validateIdentityObsFields(obsFields, stats, sourceType) {
       continuousCount++;
     } else {
       throw invalidDatasetIdentity(
+        'identity-obs-field-kind',
         `${label}.kind must be 'category' or 'continuous'`,
         sourceType,
         { value: field.kind }
@@ -1166,6 +1598,7 @@ function validateIdentityObsFields(obsFields, stats, sourceType) {
     requireNonEmptyString(field.key, `${label}.key`, sourceType);
     if (keys.has(field.key)) {
       throw invalidDatasetIdentity(
+        'identity-obs-field-twice',
         `obs_fields contains duplicate key '${field.key}'`,
         sourceType,
         { key: field.key }
@@ -1178,6 +1611,7 @@ function validateIdentityObsFields(obsFields, stats, sourceType) {
     continuousCount !== stats.n_continuous_fields
   ) {
     throw invalidDatasetIdentity(
+      'identity-obs-field-kinds-counted',
       'obs_fields kinds must agree with categorical and continuous stats',
       sourceType,
       {
@@ -1207,6 +1641,7 @@ export function validateDatasetIdentity(
     validateDatasetId(datasetId, 'Catalog dataset id');
   } catch (error) {
     throw invalidDatasetIdentity(
+      'identity-dataset-id',
       error.message,
       sourceType,
       { datasetId }
@@ -1233,6 +1668,7 @@ export function validateDatasetIdentity(
   requireNonEmptyString(identity.name, 'name', sourceType);
   if (typeof identity.description !== 'string') {
     throw invalidDatasetIdentity(
+      'identity-description',
       'description must be a string',
       sourceType,
       { value: identity.description }
@@ -1242,6 +1678,7 @@ export function validateDatasetIdentity(
     validateDatasetId(identity.id, 'Dataset identity id');
   } catch (error) {
     throw invalidDatasetIdentity(
+      'identity-dataset-id',
       error.message,
       sourceType,
       { value: identity.id }
@@ -1249,6 +1686,7 @@ export function validateDatasetIdentity(
   }
   if (identity.id !== datasetId) {
     throw invalidDatasetIdentity(
+      'identity-id-differs',
       `id '${identity.id}' does not match catalog id '${datasetId}'`,
       sourceType,
       { identityId: identity.id, datasetId }
@@ -1286,22 +1724,23 @@ export function validateDatasetIdentity(
  */
 export function validateDatasetSummary(summary, sourceType) {
   if (!isObjectRecord(summary)) {
-    throw invalidDatasetIdentity('a listed dataset must be an object', sourceType);
+    throw invalidDatasetIdentity('identity-listed-dataset', 'a listed dataset must be an object', sourceType);
   }
   try {
     validateDatasetId(summary.id, 'Listed dataset id');
   } catch (error) {
-    throw invalidDatasetIdentity(error.message, sourceType, { value: summary.id });
+    throw invalidDatasetIdentity('identity-dataset-id', error.message, sourceType, { value: summary.id });
   }
   requireNonEmptyString(summary.name, 'name', sourceType);
   if (typeof summary.description !== 'string') {
-    throw invalidDatasetIdentity('description must be a string', sourceType, { value: summary.description });
+    throw invalidDatasetIdentity('identity-description', 'description must be a string', sourceType, { value: summary.description });
   }
   if (!isObjectRecord(summary.stats)) {
-    throw invalidDatasetIdentity('stats must be an object', sourceType);
+    throw invalidDatasetIdentity('identity-stats', 'stats must be an object', sourceType);
   }
-  requireCount(summary.stats.n_cells, 'stats.n_cells', sourceType);
-  requireCount(summary.stats.n_genes, 'stats.n_genes', sourceType);
+  for (const count of ['n_cells', 'n_genes']) {
+    if (summary.stats[count] !== null) requireCount(summary.stats[count], `stats.${count}`, sourceType);
+  }
   return summary;
 }
 
@@ -1321,12 +1760,15 @@ export function validateDatasetSummary(summary, sourceType) {
  *   base, under which the data loaders address its parts.
  *
  * Optional:
- * - `isAvailable(): Promise<boolean>`, `hasDataset(datasetId)`, `refresh()`,
- *   `onDeactivate()`.
+ * - `isAvailable(): Promise<boolean>`, `hasDataset(datasetId)`, `refresh()`.
+ * - `unlistedDatasets(): UnlistedDataset[]` -- what a catalog holds and the
+ *   last `listDatasets()` could not read, each with why; `refresh()` then asks
+ *   for those alone (`sources/anndata-catalog.js`).
  * - `getAnnDataSource(datasetId)` -- the `AnnDataFileSource` a wrapper
  *   source reads `datasetId` from (`anndata-provider.js`).
  * - `getStateDescriptor(datasetId)` -- the default view a catalog names for a
  *   dataset (`app/session/catalog-default-session.js`), or null.
- * - `releaseExcept(datasetId)` -- release every open dataset but this one
- *   (null: all); called once a selection from the source is shown.
+ * - `releaseExcept(datasetIds)` -- release every dataset open or opening but
+ *   these: the one shown and those being opened, which the manager knows
+ *   (`data-source-manager.js` `_giveBack`).
  */

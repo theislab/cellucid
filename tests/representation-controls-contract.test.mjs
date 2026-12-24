@@ -1,10 +1,12 @@
 /**
- * The representation picker of the selected view, and the keyboard's 1/2/3
- * gesture (`ui/modules/representation-controls.js`).
+ * The line "Map" of the selected view, and the keyboard's 1/2/3 gesture
+ * (`ui/modules/representation-controls.js`).
  *
- * The picker lists every enabled representation of the open dataset, grouped
- * by dimension, and edits the view selected in Compare views; its label says
- * which view. Keys 1, 2 and 3 show a dimension's default in the selected view
+ * The line holds what there is to choose and nothing else: 2D and 3D while the
+ * map shown has both, the menu of every enabled representation, grouped by
+ * dimension, while one is on that no button shows, and what is offered while
+ * no view shows a map. It edits the view selected in Compare views; its label
+ * says which view. Keys 1, 2 and 3 show a dimension's default in the selected view
  * and, pressed again, step through that dimension's other representations; a
  * short notice names what is shown and its place in the cycle.
  */
@@ -20,7 +22,7 @@ import {
 } from '../assets/js/app/ui/modules/representation-controls.js';
 import { representationOptionText } from '../assets/js/data/representation-names.js';
 import { noDatasetOpenTo } from '../assets/js/words/no-dataset.js';
-import { noEmbeddingTo } from '../assets/js/app/compute/no-embedding.js';
+import { MAKE_ONE, NO_EMBEDDING_ON, NO_EMBEDDING_YET, noEmbeddingTo, showStored } from '../assets/js/app/compute/no-embedding.js';
 
 function createDeferred() {
   let reject;
@@ -42,6 +44,7 @@ const REPRESENTATIONS = Object.freeze([
 /** Views as the viewer lists them: the live view and one kept view (View 2). */
 const VIEWER = Object.freeze({
   getLiveViewHidden: () => false,
+  getFocusedViewId: () => 'snap_1',
   getSnapshotViews: () => [{ id: 'snap_1' }],
   getViewName: () => null,
 });
@@ -105,10 +108,29 @@ function installDom(t) {
       this.groups = groups;
     },
   });
-  const label = Object.assign(new FakeHTMLElement(), { textContent: '' });
-  const controls = Object.assign(new FakeHTMLElement(), { hidden: false });
+  const element = () => Object.assign(new FakeHTMLElement(), { hidden: true, textContent: '', title: '', addEventListener() {} });
+  const dimensions = [2, 3].map(dimension => {
+    const attributes = new Map();
+    const clicks = [];
+    return Object.assign(new FakeHTMLElement(), {
+      dataset: { dimension: String(dimension) },
+      title: '',
+      getAttribute: name => attributes.get(name) ?? null,
+      setAttribute: (name, value) => attributes.set(name, value),
+      addEventListener(type, listener, options) {
+        assert.equal(type, 'click');
+        clicks.push({ listener, signal: options.signal });
+      },
+      click() {
+        for (const { listener, signal } of clicks) if (!signal.aborted) listener();
+      },
+    });
+  });
   return {
-    dom: { controls, label, select },
+    dom: {
+      line: element(), label: element(), dimensionGroup: element(), dimensions, select,
+      none: element(), offers: element(), showStored: element(), make: element(), after: element(),
+    },
     fireChange(value) {
       select.value = value;
       for (const { listener, signal } of listeners) {
@@ -162,6 +184,10 @@ function createState({ layoutKey = 'X_umap_2d', representations = REPRESENTATION
     layouts: new Map([['live', 'X_umap_3d'], ['snap_1', layoutKey]]),
     representations,
     pending: null,
+    storedMap: null,
+    getStoredEmbeddingToShow() {
+      return this.storedMap;
+    },
     getActiveViewId() {
       return this.activeViewId;
     },
@@ -170,7 +196,7 @@ function createState({ layoutKey = 'X_umap_2d', representations = REPRESENTATION
     },
     getViewLayoutKey(viewId) {
       if (!this.layouts.has(viewId)) {
-        throw new RangeError(`Layout state is not published for view "${viewId}".`);
+        throw Object.assign(new RangeError(`Layout state is not published for view "${viewId}".`), { code: 'layout-state-unpublished' });
       }
       return this.layouts.get(viewId);
     },
@@ -178,16 +204,20 @@ function createState({ layoutKey = 'X_umap_2d', representations = REPRESENTATION
       listeners.set(name, listener);
       return () => listeners.delete(name);
     },
-    async setViewEmbeddingRef(viewId, ref, { signal = null } = {}) {
-      calls.push(['setViewEmbeddingRef', viewId, ref]);
-      await this.held(signal);
-      if (this.pending !== null) await this.pending;
+    requireEmbeddingShown(ref) {
       const shown = this.representations.find(item => (
         item.ref.key === ref.key && item.ref.columns.join() === ref.columns.join()
       ));
       if (shown === undefined) throw new RangeError(`This dataset cannot plot obsm['${ref.key}'].`);
-      this.layouts.set(viewId, shown.layoutKey);
       return shown.layoutKey;
+    },
+    async setViewEmbeddingRef(viewId, ref, { signal = null } = {}) {
+      calls.push(['setViewEmbeddingRef', viewId, ref]);
+      await this.held(signal);
+      if (this.pending !== null) await this.pending;
+      const layoutKey = this.requireEmbeddingShown(ref);
+      this.layouts.set(viewId, layoutKey);
+      return layoutKey;
     },
     async showDefaultRepresentation(viewId, dimension, { signal = null } = {}) {
       calls.push(['showDefaultRepresentation', viewId, dimension]);
@@ -221,10 +251,11 @@ function createState({ layoutKey = 'X_umap_2d', representations = REPRESENTATION
   return { calls, listeners, state };
 }
 
-function pickerGroups(select) {
-  return select.groups.map(group => ({
-    label: group.label,
-    options: group.children.map(option => option.textContent),
+/** The menu as it is read: a map with both dimensions by its name, then each dimension's others under its heading. */
+function menuOf(select) {
+  return select.groups.map(entry => (entry.children.length === 0 ? entry.textContent : {
+    label: entry.label,
+    options: entry.children.map(option => option.textContent),
   }));
 }
 
@@ -240,7 +271,7 @@ test('option text names the representation and its dimension; the title says wha
   );
 });
 
-test('the picker lists every enabled representation by dimension and names the view it edits', t => {
+test('the menu has one entry for a map in both dimensions and every other one by its dimension, and the line names the view it edits', t => {
   const { dom } = installDom(t);
   const { state } = createState();
   const controls = initRepresentationControls({
@@ -248,37 +279,151 @@ test('the picker lists every enabled representation by dimension and names the v
     viewer: VIEWER,
     dom,
     callbacks: {
-      viewLabel: viewId => (viewId === 'snap_1' ? 'View 2' : null),
+      viewLabel: viewId => (viewId === 'snap_1' ? 'View 2 "Early"' : null),
       onViewBadgesMaybeChanged() {},
     },
   });
   t.after(() => controls.destroy());
 
-  assert.equal(dom.controls.hidden, false);
-  assert.equal(dom.label.textContent, 'View 2 shows');
-  assert.deepEqual(pickerGroups(dom.select), [
-    { label: '3D', options: ['UMAP · 3D'] },
-    { label: '2D', options: ['PCA (unintegrated) · 2D', 'UMAP · 2D', 't-SNE · 2D'] },
-  ]);
+  assert.deepEqual([dom.line.hidden, dom.select.hidden, dom.offers.hidden], [false, false, true]);
+  assert.deepEqual([dom.label.textContent, dom.label.title], ['View 2 map', 'View 2 "Early"']);
+  assert.deepEqual(menuOf(dom.select), ['UMAP', { label: '2D', options: ['PCA (unintegrated) · 2D', 't-SNE · 2D'] }]);
   assert.equal(dom.select.value, 'X_umap_2d');
   assert.equal(dom.select.title, 'The 2D default of this dataset (UMAP).');
   assert.equal(dom.select.disabled, false);
 
-  // One view open: the picker edits "the" view.
+  // One view open: the line edits "the" view.
   state.activeViewId = 'live';
   controls.render();
-  assert.equal(dom.label.textContent, 'Shows');
+  assert.equal(dom.label.textContent, 'Map');
   assert.equal(dom.select.value, 'X_umap_3d');
 
   // No dataset layout published, or nothing enabled: nothing to pick.
   state.layouts.delete('live');
   controls.render();
-  assert.equal(dom.controls.hidden, true);
+  assert.equal(dom.line.hidden, true);
   assert.deepEqual(dom.select.groups, []);
   state.layouts.set('live', 'X_umap_3d');
   state.representations = [];
   controls.render();
-  assert.equal(dom.controls.hidden, true);
+  assert.equal(dom.line.hidden, true);
+});
+
+test('2D and 3D are offered for the map shown while it has both, and a press shows that map in the other dimension', async t => {
+  const { dom } = installDom(t);
+  const dispatched = recordDispatches(t);
+  const { state } = createState();
+  const controls = initRepresentationControls({
+    state,
+    viewer: VIEWER,
+    dom,
+    callbacks: { viewLabel: () => null, onViewBadgesMaybeChanged() {} },
+  });
+  t.after(() => controls.destroy());
+  const [flat, deep] = dom.dimensions;
+  const pressed = () => dom.dimensions.map(button => button.getAttribute('aria-pressed'));
+  const settled = () => new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(dom.dimensionGroup.hidden, false);
+  assert.deepEqual(pressed(), ['true', 'false']);
+  assert.equal(deep.title, 'UMAP · 3D (key 3)');
+  // The dimension shown already: nothing to do, no step.
+  flat.click();
+  await settled();
+  assert.deepEqual(dispatched, []);
+  deep.click();
+  // Pressed while the first switch is under way: done after it, not dropped.
+  flat.click();
+  await settled();
+  await settled();
+  assert.deepEqual(dispatched.map(([type, params]) => [type, params.dimension]), [['view.embedding.default', 3], ['view.embedding.default', 2]]);
+  assert.deepEqual(pressed(), ['true', 'false']);
+  deep.click();
+  assert.deepEqual(pressed(), ['false', 'true'], 'the one pressed, while its map is still to come');
+  await settled();
+  assert.equal(state.layouts.get('snap_1'), 'X_umap_3d');
+  assert.deepEqual(pressed(), ['false', 'true']);
+
+  // t-SNE has no 3D one: UMAP's is another map, and the menu's to offer.
+  state.layouts.set('snap_1', 'X_tsne');
+  controls.render();
+  assert.deepEqual([dom.line.hidden, dom.dimensionGroup.hidden, dom.select.hidden], [false, true, false]);
+  assert.deepEqual(dom.select.groups[0].value, 'X_umap_2d', 'from a flat map UMAP is shown flat');
+
+  // A map that is not its dimension's default goes to its own other dimension, by its name.
+  const phate = [2, 3].map(dimension => ({
+    layoutKey: `X_phate_${dimension}d`, dimension, name: 'PHATE', label: 'PHATE', isDefault: false,
+    ref: { key: `X_phate_${dimension}d`, columns: [0, 1, 2].slice(0, dimension) },
+  }));
+  state.representations = [...REPRESENTATIONS, ...phate];
+  state.layouts.set('snap_1', 'X_phate_2d');
+  controls.render();
+  assert.equal(deep.title, 'PHATE · 3D', 'the key 3 shows UMAP');
+  dispatched.length = 0;
+  deep.click();
+  await settled();
+  assert.deepEqual(dispatched, [['view.embedding.set', { view: 'View 2', embedding: { key: 'X_phate_3d', columns: [0, 1, 2] } }]]);
+});
+
+test('the line holds what there is to choose and nothing else', t => {
+  const { dom } = installDom(t);
+  const { state } = createState();
+  const controls = initRepresentationControls({
+    state,
+    viewer: VIEWER,
+    dom,
+    callbacks: { viewLabel: () => null, onViewBadgesMaybeChanged() {} },
+  });
+  t.after(() => controls.destroy());
+  const [deep, pca, flat] = REPRESENTATIONS;
+  const parts = representations => {
+    state.representations = representations;
+    controls.render();
+    return { line: !dom.line.hidden, buttons: !dom.dimensionGroup.hidden, menu: !dom.select.hidden };
+  };
+  assert.deepEqual(parts([flat]), { line: false, buttons: false, menu: false }, 'one map');
+  assert.deepEqual(parts([deep, flat]), { line: true, buttons: true, menu: false }, 'one map in 2D and in 3D');
+  assert.deepEqual(parts([pca, flat]), { line: true, buttons: false, menu: true }, 'two flat maps');
+  assert.deepEqual(parts([deep, pca, flat]), { line: true, buttons: true, menu: true }, 'both');
+  // Two flat arrays of one name: the default is the 3D one's other dimension, the older one a map of its own.
+  const keyed = { ...flat, name: 'UMAP (X_umap_2d)', ref: { key: 'X_umap_2d', columns: [0, 1] } };
+  const older = { ...flat, layoutKey: 'X_umap', name: 'UMAP (X_umap)', isDefault: false, ref: { key: 'X_umap', columns: [0, 1] } };
+  assert.deepEqual(parts([deep, older, keyed]), { line: true, buttons: true, menu: true });
+  assert.deepEqual(menuOf(dom.select), ['UMAP', { label: '2D', options: ['UMAP (X_umap) · 2D'] }]);
+  state.layouts.set('snap_1', 'X_umap');
+  assert.deepEqual(parts([deep, older, keyed]), { line: true, buttons: false, menu: true });
+  // A 1D one is no button's: it stays in the menu, and UMAP is shown flat from it.
+  const line = { ...flat, layoutKey: 'X_umap_1d', dimension: 1, ref: { key: 'X_umap_1d', columns: [0] } };
+  state.layouts.set('snap_1', 'X_umap_1d');
+  assert.deepEqual(parts([deep, flat, line]), { line: true, buttons: false, menu: true });
+  assert.deepEqual(menuOf(dom.select), ['UMAP', { label: '1D', options: ['UMAP · 1D'] }]);
+  assert.equal(dom.select.groups[0].value, 'X_umap_2d');
+});
+
+test('while no view shows a map the line says so and offers the stored one and a new one, as the line on the plot does', t => {
+  const { dom } = installDom(t);
+  const { state } = createState({ representations: [] });
+  const controls = initRepresentationControls({
+    state,
+    viewer: VIEWER,
+    dom,
+    callbacks: { viewLabel: () => null, onViewBadgesMaybeChanged() {} },
+  });
+  t.after(() => controls.destroy());
+  controls.setPositions('no-dataset');
+  assert.equal(dom.line.hidden, true, 'no dataset is another state');
+  controls.setPositions('no-embedding');
+  assert.deepEqual([dom.line.hidden, dom.none.hidden, dom.offers.hidden, dom.showStored.hidden], [false, false, false, true]);
+  assert.deepEqual([dom.none.textContent, dom.make.textContent], [NO_EMBEDDING_YET, MAKE_ONE]);
+  assert.deepEqual([dom.dimensionGroup.hidden, dom.select.hidden], [true, true]);
+  // Another dataset: its file stores one that is not on.
+  state.storedMap = { key: 'coords', columns: [0, 1] };
+  controls.setPositions('no-embedding');
+  assert.deepEqual([dom.none.textContent, dom.showStored.hidden, dom.showStored.textContent], [NO_EMBEDDING_ON, false, showStored('coords')]);
+  // A map is made: the line has nothing left to say.
+  state.representations = [REPRESENTATIONS[2]];
+  controls.setPositions('shown');
+  assert.deepEqual([dom.line.hidden, dom.none.hidden, dom.offers.hidden], [true, true, true]);
 });
 
 test('choosing a representation is the view.embedding.set action of the selected view', async t => {
@@ -307,6 +452,7 @@ test('choosing a representation is the view.embedding.set action of the selected
   assert.equal(dom.select.disabled, true);
   assert.equal(dom.select.title, 'another embedding is being shown; try again once it is');
   await settle();
+  assert.equal(dom.select.value, 'X_tsne', 'it names the one chosen, not the one still shown');
   assert.deepEqual(dispatched, [
     ['view.embedding.set', { view: 'View 2', embedding: { key: 'X_tsne', columns: [0, 1] } }],
   ]);
@@ -394,17 +540,17 @@ test('agents and replays name the view and the embedding; unknown names are refu
 
   await assert.rejects(
     actions.dispatch('view.embedding.set', { view: 'View 3', embedding: { key: 'X_pca', columns: [0, 1] } }),
-    { name: 'ActionRefused', message: 'There is no View 3: 2 views are open (View 1 and View 2).' }
+    { code: 'no-such-view' }
   );
   await assert.rejects(
     actions.dispatch('view.embedding.set', { view: 'View 1', embedding: { key: 'X_nope', columns: [0, 1] } }),
-    { name: 'ActionRefused', message: "This dataset cannot plot obsm['X_nope']." }
+    error => error.code === 'embedding-unshowable' && error.cause?.message === "This dataset cannot plot obsm['X_nope']."
   );
   await assert.rejects(
     actions.dispatch('view.embedding.cycle', { view: 'View 1', dimension: 1 }),
-    { name: 'ActionRefused', message: 'No 1D embedding is on. Turn one on in Session › Data mapping.' }
+    { code: 'no-embedding-of-dimension' }
   );
-  assert.equal(calls.length, 4, 'only the refused embedding reached the state');
+  assert.equal(calls.length, 3, 'a refused choice changes nothing');
 });
 
 test('each embedding action gives the view\'s change its signal: stopped while the coordinates are read, it ends as the stop says', async t => {
@@ -436,19 +582,27 @@ test('each embedding action gives the view\'s change its signal: stopped while t
   }
 });
 
-test('one enabled representation is named, not offered as a choice', t => {
+test('a notebook\'s embeddings for two views in one cell both land; a newer one for the same view ends the older', async t => {
   const { dom } = installDom(t);
-  const { state } = createState({ representations: [REPRESENTATIONS[2]] });
+  captureNotifications(t);
+  const { state } = createState();
   const controls = initRepresentationControls({
     state,
     viewer: VIEWER,
     dom,
-    callbacks: { viewLabel: () => null, onViewBadgesMaybeChanged() {} },
+    callbacks: { viewLabel: () => 'View 2', onViewBadgesMaybeChanged() {} },
   });
   t.after(() => controls.destroy());
-  assert.equal(dom.controls.hidden, false);
-  assert.equal(dom.select.disabled, true);
-  assert.match(dom.select.title, /one embedding.*Session › Data mapping/);
+  const show = (view, key) => getActions().dispatch('view.embedding.set', { view, embedding: { key, columns: [0, 1] } }, { origin: 'host', host: 'python' });
+  const cell = await Promise.allSettled([show('View 1', 'X_pca'), show('View 2', 'X_tsne'), show('View 2', 'X_umap')]);
+  assert.deepEqual(cell.map(each => each.reason?.code ?? each.status), ['fulfilled', 'action-superseded', 'fulfilled']);
+  assert.deepEqual([cell[0].value.outcome.embedding, cell[2].value.outcome.embedding], ['PCA (unintegrated) · 2D', 'UMAP · 2D']);
+  // One the dataset cannot show ends nothing: the one before it lands.
+  const refused = await Promise.allSettled([show('View 1', 'X_tsne'), show('View 1', 'X_nope')]);
+  assert.deepEqual(refused.map(each => each.reason?.code ?? each.value.outcome.embedding), ['t-SNE · 2D', 'embedding-unshowable']);
+  const byDimension = dimension => getActions().dispatch('view.embedding.default', { view: 'View 1', dimension }, { origin: 'host', host: 'python' });
+  const none = await Promise.allSettled([byDimension(3), byDimension(1)]);
+  assert.deepEqual(none.map(each => each.reason?.code ?? each.value.outcome.embedding), ['UMAP', 'no-embedding-of-dimension']);
 });
 
 test('keys 1, 2 and 3 step through a dimension and say where they are in the cycle', async t => {
@@ -529,7 +683,7 @@ test('with no dataset, or no embedding on, the keys and the actions say which, i
     assert.deepEqual(events, [['info', message, { category: 'dimension', duration: 2200 }]]);
     for (const type of ['view.embedding.default', 'view.embedding.cycle']) {
       await assert.rejects(getActions().dispatch(type, { view: 'View 1', dimension: 2 }), {
-        name: 'ActionRefused', code: 'unavailable', message,
+        name: 'ActionRefused', code: 'no-positions', message,
       });
     }
     assert.deepEqual(calls, [], 'nothing reached the state');
@@ -538,7 +692,7 @@ test('with no dataset, or no embedding on, the keys and the actions say which, i
   }
 });
 
-test('the picker follows every representation change and mapping change', t => {
+test('the line follows every representation change and mapping change', t => {
   const { dom } = installDom(t);
   const { listeners, state } = createState();
   const controls = initRepresentationControls({
@@ -556,7 +710,7 @@ test('the picker follows every representation change and mapping change', t => {
 
   state.representations = REPRESENTATIONS.filter(item => item.layoutKey !== 'X_tsne');
   listeners.get('mapping:changed')({});
-  assert.deepEqual(pickerGroups(dom.select)[1].options, ['PCA (unintegrated) · 2D', 'UMAP · 2D']);
+  assert.deepEqual(menuOf(dom.select), ['UMAP', { label: '2D', options: ['PCA (unintegrated) · 2D'] }]);
 });
 
 test('teardown removes every listener and fences a switch still settling', async t => {

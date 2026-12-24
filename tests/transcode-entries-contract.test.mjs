@@ -181,7 +181,7 @@ test('an entry outside the matrix, and a count other than the declared one, fail
   assert.throws(() => collector.add(2, 0, 1), RangeError);
   assert.throws(() => collector.add(0, -1, 1), RangeError);
   collector.add(0, 0, 1);
-  await assert.rejects(collector.finish(), /declared 2 entries and 1 arrived/);
+  await assert.rejects(collector.finish(), { code: 'matrix-entry-count' });
 });
 
 test('pieces of a split R matrix assemble into one matrix by cell, block by block', async () => {

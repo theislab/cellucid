@@ -32,7 +32,7 @@
  * @module data/sources/providers/onedrive
  */
 
-import { DataSourceError, DataSourceErrorCode, explainedFailure } from '../../data-source.js';
+import { DataSourceError, explainedFailure } from '../../data-source.js';
 import { describeRemoteFile, headBytesFor } from '../remote-file.js';
 import { requestJson } from '../api-request.js';
 import { registerSourceAccess, revokeSourceAccess } from '../access.js';
@@ -190,7 +190,16 @@ export function createOneDriveProvider({ microsoft = null, now = () => Date.now(
         },
         signal,
       });
-      if (answer.ok) return answer.body ?? {};
+      if (answer.ok) {
+        // An item is a record; a web page in its place names nothing of the file.
+        if (answer.body !== null && typeof answer.body === 'object') return answer.body;
+        throw new DataSourceError(
+          'Microsoft Graph answered with something other than the file\'s details (a sign-in or error page).',
+          'onedrive-no-item',
+          'link',
+          { status: answer.status }
+        );
+      }
       if (answer.status === 401 && !renewed) {
         renewed = true;
         microsoftAuth.refused(token);
@@ -213,13 +222,13 @@ export function createOneDriveProvider({ microsoft = null, now = () => Date.now(
         throw refusal(
           'Your Microsoft account cannot open this file: it was not shared with you, the link is wrong, or ' +
           'your organization does not allow sharing with you. Ask its owner to share it with your account.',
-          DataSourceErrorCode.PERMISSION_DENIED,
+          'onedrive-not-shared',
           { status: answer.status }
         );
       }
       throw new DataSourceError(
         `Microsoft Graph could not read the file (HTTP ${answer.status}).`,
-        DataSourceErrorCode.NETWORK_ERROR,
+        'onedrive-http-error',
         'link',
         { status: answer.status }
       );
@@ -268,6 +277,7 @@ export function createOneDriveProvider({ microsoft = null, now = () => Date.now(
       // whether the file is still the one opened is asked of Graph (its
       // cTag), before what is read of it is kept and when it is read again.
       version: { confirm: async () => (await readItem(ids, { interactive: false })).cTag === cTag },
+      signedIn: true,
     });
   }
 
@@ -294,6 +304,7 @@ export function createOneDriveProvider({ microsoft = null, now = () => Date.now(
       signIn,
       signOut,
       authorize: () => auth().silentToken(),
+      connection: () => auth().connection(),
     }),
     match(input, { explicit = true } = {}) {
       return parseOneDrive(input, explicit);
@@ -310,22 +321,22 @@ export function createOneDriveProvider({ microsoft = null, now = () => Date.now(
     async open(value, { signal = null, onStep = null } = {}) {
       const parsed = parseOneDrive(value);
       if (parsed === null) {
-        throw refusal(`"${value}" is not a OneDrive or SharePoint file link.`, DataSourceErrorCode.INVALID_FORMAT, { input: value });
+        throw refusal(`"${value}" is not a OneDrive or SharePoint file link.`, 'onedrive-link-form', { input: value });
       }
-      if (parsed.startsWith('folder:')) throw refusal(FOLDER_REFUSAL, DataSourceErrorCode.UNSUPPORTED, { input: value });
-      if (parsed.startsWith('page:')) throw refusal(PAGE_REFUSAL, DataSourceErrorCode.INVALID_FORMAT, { input: value });
+      if (parsed.startsWith('folder:')) throw refusal(FOLDER_REFUSAL, 'onedrive-folder', { input: value });
+      if (parsed.startsWith('page:')) throw refusal(PAGE_REFUSAL, 'onedrive-page', { input: value });
       const noSignIn = auth().whyNoSignIn();
       if (noSignIn !== null) {
         throw refusal(
           `OneDrive files open only after a Microsoft sign-in. ${noSignIn}`,
-          DataSourceErrorCode.UNSUPPORTED,
+          'onedrive-needs-sign-in',
           { input: value }
         );
       }
       onStep?.('Reading the file\'s details on OneDrive');
       const askedAt = now();
       const item = await readItem(parsed, { signal, onStep });
-      if (item.folder !== undefined) throw refusal(FOLDER_REFUSAL, DataSourceErrorCode.UNSUPPORTED, { input: value });
+      if (item.folder !== undefined) throw refusal(FOLDER_REFUSAL, 'onedrive-folder', { input: value });
       const driveId = item.parentReference?.driveId;
       const name = String(item.name ?? '');
       if (item.file === undefined) {
@@ -333,7 +344,7 @@ export function createOneDriveProvider({ microsoft = null, now = () => Date.now(
         throw refusal(
           `${name || 'This item'} is not a file on OneDrive (it is a ${item.package?.type ?? 'drive item'} with no ` +
           `file content). Share the file itself (${openableNamesText({ layouts: ['file', 'zip'] })}).`,
-          DataSourceErrorCode.UNSUPPORTED,
+          'onedrive-not-a-file',
           { input: value }
         );
       }
@@ -347,7 +358,7 @@ export function createOneDriveProvider({ microsoft = null, now = () => Date.now(
         throw refusal(
           `Microsoft Graph described ${name || 'the file'} without ${missing.join(' or ')}, so Cellucid cannot read ` +
           'it. Try again in a moment; if this stays, report it with the link.',
-          DataSourceErrorCode.NETWORK_ERROR,
+          'onedrive-item-incomplete',
           { input: value, missing }
         );
       }

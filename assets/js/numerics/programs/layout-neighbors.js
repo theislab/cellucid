@@ -25,13 +25,13 @@ import { formatCountOf } from '../../utils/format-units.js';
 import { defineProgram } from '../program.js';
 import { NONE, TREE_LEAF_POINTS, TREE_LEVELS, nearestInTree } from '../space-tree.js';
 import {
-  TREE_BOX_RATES, TREE_RATES, boxTree, buildTree, treeBoxBuffers, treeBoxPhases, treeBoxWork, treeBuffers, treePhases, treeShapeOf, treeWork, walkFirst,
-  walkUnitsOf,
+  TREE_BOX_RATES, TREE_RATES, boxTree, buildTree, exampleHalvings, treeBoxBuffers, treeBoxPhases, treeBoxWork, treeBuffers, treePhases, treeShapeOf, treeWork,
+  walkFirst, walkUnitsOf,
 } from './space-tree.js';
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'layout-neighbors': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'layout-neighbors': ${words}`), { code });
 }
 
 /** Rows one unit of the answer writes: a cut of the data, not of the workers. */
@@ -49,11 +49,11 @@ export const LAYOUT_NEIGHBORS = defineProgram({
 
   shape(params, lengths) {
     const { k, dim } = params;
-    if (!Number.isSafeInteger(k) || k < 1) refuse(`k is ${String(k)}, not a whole number of 1 or more.`);
-    if (dim !== 2 && dim !== 3) refuse(`a layout has 2 or 3 dimensions, not ${String(dim)}.`);
+    if (!Number.isSafeInteger(k) || k < 1) refuse('layout-neighbors-k', `k is ${String(k)}, not a whole number of 1 or more.`);
+    if (dim !== 2 && dim !== 3) refuse('layout-neighbors-dimensions', `a layout has 2 or 3 dimensions, not ${String(dim)}.`);
     const rows = lengths.positions / dim;
-    if (!Number.isSafeInteger(rows)) refuse(`the layout holds ${formatCountOf(lengths.positions ?? 0, 'value')}, not ${dim} a row.`);
-    return { ...treeShapeOf('layout-neighbors', { rows, dim, levels: TREE_LEVELS[dim], leafPoints: TREE_LEAF_POINTS }), k };
+    if (!Number.isSafeInteger(rows)) refuse('layout-neighbors-layout-length', `the layout holds ${formatCountOf(lengths.positions ?? 0, 'value')}, not ${dim} a row.`);
+    return { ...treeShapeOf('layout-neighbors', { rows, dim, levels: TREE_LEVELS[dim], leafPoints: TREE_LEAF_POINTS, weighed: false }), k };
   },
 
   buffers: S => ({
@@ -148,6 +148,11 @@ export const LAYOUT_NEIGHBORS = defineProgram({
       name: 'groups in 3D, a few neighbours',
       params: { k: 3, dim: 3 },
       inputs: rng => ({ positions: examplePositions(rng, { rows: 1200, dim: 3, unplaced: [0], together: 4 }) }),
+    },
+    {
+      name: 'rows ever closer about their places, so the leaves double until the nodes fit',
+      params: { k: 5, dim: 2 },
+      inputs: () => ({ positions: Float32Array.from(exampleHalvings(110)) }),
     },
     {
       name: 'more neighbours than other placed rows',

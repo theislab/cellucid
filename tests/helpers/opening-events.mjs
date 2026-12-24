@@ -1,7 +1,8 @@
 /**
  * The openings (`data/opening-progress.js`) a test started, recorded as the
  * notification events they show as: `loading` when one begins, then one of
- * `complete` (with what it said), `fail` (with why) or `dismiss`.
+ * `complete` (with what it said, and how many datasets a catalog lists where
+ * none opened), `fail` (with why) or `dismiss`.
  */
 import { getOpeningProgress } from '../../assets/js/data/opening-progress.js';
 import { dataSourceFailureDetails } from '../../assets/js/app/ui/modules/dataset-connections.js';
@@ -22,7 +23,7 @@ export function recordOpenings(t, events) {
     if (snapshot.state === 'running' || seen.has(`${id}:ended`)) return;
     seen.add(`${id}:ended`);
     if (snapshot.state === 'done') {
-      events.push({ id, kind: 'complete', message: snapshot.message });
+      events.push({ id, kind: 'complete', message: snapshot.message, ...(snapshot.listed === null ? {} : { listed: snapshot.listed }) });
     } else if (snapshot.state === 'failed') {
       // A sentence of the layer's own, or an error whose cause (the raw
       // text) the notification folds under its Details.

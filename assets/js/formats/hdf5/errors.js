@@ -3,7 +3,8 @@
  *
  * - `Hdf5FormatError`: the bytes are not what the format says they must be
  *   (a wrong signature, a pointer past the end of the file, a checksum that
- *   does not match). The message names the structure and its file offset.
+ *   does not match). `code` is the rule broken (`hdf5-…`); the message names
+ *   the structure and its file offset.
  * - `Hdf5UnsupportedError`: the file is valid, but uses a feature this reader
  *   does not read (a compression filter, an external link, a datatype with no
  *   counterpart in the array store). `feature` says which, as a short
@@ -18,12 +19,14 @@
 /** The file is not valid HDF5 where the reader looked. */
 export class Hdf5FormatError extends Error {
   /**
+   * @param {string} code - The rule of the format broken: `hdf5-…`, or why its DEFLATE data could not be read: `inflate-…`
    * @param {string} message
    * @param {{cause?: unknown, offset?: number|null}} [options]
    */
-  constructor(message, { cause, offset = null } = {}) {
+  constructor(code, message, { cause, offset = null } = {}) {
     super(message, cause === undefined ? undefined : { cause });
     this.name = 'Hdf5FormatError';
+    this.code = code;
     this.offset = offset;
   }
 }
@@ -42,9 +45,9 @@ export class Hdf5UnsupportedError extends Error {
   }
 }
 
-/** A format error about the structure `what` at absolute file offset `offset`. */
-export function formatError(what, offset, problem, options = {}) {
+/** A format error by the rule `code`, about the structure `what` at absolute file offset `offset`. */
+export function formatError(code, what, offset, problem, options = {}) {
   const where = Number.isFinite(offset) ? ` at offset ${offset}` : '';
-  return new Hdf5FormatError(`${what}${where}: ${problem}`, { ...options, offset });
+  return new Hdf5FormatError(code, `${what}${where}: ${problem}`, { ...options, offset });
 }
 

@@ -21,6 +21,9 @@ holds Cellucid's expression values to:
     median>)`` without and with ``log1p``. The matrix has a cell of no count
     added (a ninth row of zeros), so the rule is seen to leave it out.
 
+It runs only on the references' platform (``scripts/lib/reference_platform.py``
+says which, why, and what to do on another machine).
+
 Runs in the reference environment (``.environments/compute-references``,
 built from ``scripts/compute-references.lock``), offline; nothing at test time
 imports it. Run from the repository root::
@@ -42,6 +45,8 @@ import anndata as ad
 import numpy as np
 import scanpy as sc
 from scipy import sparse
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import reference_platform  # noqa: E402  (the one platform these bytes hold on)
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = ROOT / "tests" / "fixtures" / "analysis" / "scanpy-expression-transform.json"
@@ -150,6 +155,7 @@ def build() -> dict:
 
 
 def main() -> int:
+    reference_platform.hold(__file__)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="exit 1 when the fixture differs from what this writes")
     args = parser.parse_args()

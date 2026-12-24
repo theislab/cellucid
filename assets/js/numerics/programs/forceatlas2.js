@@ -10,7 +10,7 @@
  * paper's equation each, summed in this order:
  * - repulsion from every other vertex, `k_r (deg(n) + 1)(deg(m) + 1) / d`
  *   along their direction (Eq. 2; `k_r` the scaling, scanpy's
- *   `scalingRatio` 2), by the Barnes–Hut sum over a tree made again from
+ *   `scalingRatio` 2), by the Barnes-Hut sum over a tree made again from
  *   every iteration's positions (`../space-tree.js`, `space-tree.js`: θ on
  *   the side of the least cell a node's points share);
  * - gravity towards the origin, `k_g (deg(n) + 1)` (Eq. 4; scanpy's
@@ -57,7 +57,10 @@
  * A row is finite throughout or NaN throughout, so one coordinate says
  * which. Forces whose swinging or traction pass what a double holds (a
  * scaling far past any layout's) are refused (`forces-past-double`, with the
- * iteration), never laid out as infinities.
+ * iteration), never laid out as infinities; so are a graph that joins no two
+ * vertices (`no-neighbors`), which would be laid out by repulsion alone, and
+ * a start with fewer than two rows that have a place (`too-few-placed`) or
+ * with all of them at one (`start-at-one-place`).
  *
  * **Movement.** Each iteration's mean step over the vertices with a place,
  * relative to the layout's size (the root mean square of their distances to
@@ -80,7 +83,7 @@ import { KernelRefusal } from '../refusal.js';
 import { TREE_LEAF_POINTS, TREE_LEVELS, barnesHutSums } from '../space-tree.js';
 import { exampleGraph, graphBuffers, graphShapeOf } from './graph-input.js';
 import { exampleLatent, rowUnitOf, unitRowEnd, unitRowFirst } from './neighbor-exact.js';
-import { TREE_RATES, buildTree, treeBuffers, treePhases, treeShapeOf, treeWork, walkFirst, walkUnitsOf } from './space-tree.js';
+import { TREE_RATES, TREE_SUM_RATES, buildTree, treeBuffers, treePhases, treeShapeOf, treeWork, walkFirst, walkUnitsOf } from './space-tree.js';
 
 /** The first global speed and efficiency: the rule's start (the module overview). */
 const FIRST_SPEED = 1;
@@ -102,8 +105,8 @@ const POSITIONS = Object.freeze(['pos0', 'pos1']);
 const FORCES = Object.freeze(['force0', 'force1']);
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'forceatlas2': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'forceatlas2': ${words}`), { code });
 }
 
 /**
@@ -151,19 +154,19 @@ export const FORCEATLAS2 = defineProgram({
 
   shape(params, lengths) {
     const { dim, iterations, scaling, gravity, tolerance, theta, levels, leafPoints } = params;
-    if (dim !== 2 && dim !== 3) refuse(`a layout has 2 or 3 dimensions, not ${String(dim)}.`);
-    if (!Number.isSafeInteger(iterations) || iterations < 1) refuse(`iterations is ${String(iterations)}, not a whole number of 1 or more.`);
-    if (!(scaling > 0) || !Number.isFinite(scaling)) refuse(`scaling is ${String(scaling)}, not a number above 0.`);
-    if (!(gravity >= 0) || !Number.isFinite(gravity)) refuse(`gravity is ${String(gravity)}, not a number of 0 or more.`);
-    if (!(tolerance > 0) || !Number.isFinite(tolerance)) refuse(`tolerance is ${String(tolerance)}, not a number above 0.`);
-    if (!(theta >= 0) || !Number.isFinite(theta)) refuse(`theta is ${String(theta)}, not a number of 0 or more.`);
+    if (dim !== 2 && dim !== 3) refuse('forceatlas2-dimensions', `a layout has 2 or 3 dimensions, not ${String(dim)}.`);
+    if (!Number.isSafeInteger(iterations) || iterations < 1) refuse('forceatlas2-iterations', `iterations is ${String(iterations)}, not a whole number of 1 or more.`);
+    if (!(scaling > 0) || !Number.isFinite(scaling)) refuse('forceatlas2-scaling', `scaling is ${String(scaling)}, not a number above 0.`);
+    if (!(gravity >= 0) || !Number.isFinite(gravity)) refuse('forceatlas2-gravity', `gravity is ${String(gravity)}, not a number of 0 or more.`);
+    if (!(tolerance > 0) || !Number.isFinite(tolerance)) refuse('forceatlas2-tolerance', `tolerance is ${String(tolerance)}, not a number above 0.`);
+    if (!(theta >= 0) || !Number.isFinite(theta)) refuse('forceatlas2-theta', `theta is ${String(theta)}, not a number of 0 or more.`);
     const { n, entriesMost } = graphShapeOf('forceatlas2', lengths);
-    if (lengths.start !== n * dim) refuse(`the start holds ${formatCountOf(lengths.start ?? 0, 'value')}, not ${dim} for each of the graph's ${formatCountOf(n, 'vertex', 'vertices')}.`);
+    if (lengths.start !== n * dim) refuse('forceatlas2-start-length', `the start holds ${formatCountOf(lengths.start ?? 0, 'value')}, not ${dim} for each of the graph's ${formatCountOf(n, 'vertex', 'vertices')}.`);
     const rowUnit = rowUnitOf(n);
     return {
       n, dim, iterations, entriesMost,
       rowUnit, rowUnits: Math.ceil(n / rowUnit),
-      ...treeShapeOf('forceatlas2', { rows: n, dim, levels, leafPoints }),
+      ...treeShapeOf('forceatlas2', { rows: n, dim, levels, leafPoints, weighed: true }),
     };
   },
 
@@ -175,7 +178,7 @@ export const FORCEATLAS2 = defineProgram({
     mass: { type: 'f64', length: S.n, role: 'state' },
     force0: { type: 'f64', length: S.n * S.dim, role: 'state' },
     force1: { type: 'f64', length: S.n * S.dim, role: 'state' },
-    // Each placed vertex's Barnes–Hut sum, in the tree's order.
+    // Each placed vertex's Barnes-Hut sum, in the tree's order.
     repulsion: { type: 'f64', length: S.n * S.dim, role: 'state' },
     ...treeBuffers(S),
     positions: { type: 'f32', length: S.n * S.dim, role: 'output', row: S.dim },
@@ -186,10 +189,11 @@ export const FORCEATLAS2 = defineProgram({
     ...treePhases({ positions: POSITIONS, masses: 'mass' }),
 
     // A range of rows: the start as the first snapshot (NaN throughout where a value is not finite), and each
-    // vertex's degree plus one, the mass every force weighs it by.
+    // vertex's degree plus one, the mass every force weighs it by. Answers the rows' entries.
     begin: {
       units: S => S.rowUnits,
       scratch: [],
+      partial: 1,
       sends: (S, bytes) => bytes.pos0 + bytes.mass,
       writes(S, a, u, P, into) {
         into.write('pos0', unitRowFirst(S, u) * S.dim, unitRowEnd(S, u) * S.dim);
@@ -203,11 +207,12 @@ export const FORCEATLAS2 = defineProgram({
           for (let axis = 0; axis < dim; axis++) finite += start[i * dim + axis] - start[i * dim + axis];
           for (let axis = 0; axis < dim; axis++) pos0[i * dim + axis] = finite === 0 ? start[i * dim + axis] : NaN;
           mass[i] = 1 + indptr[i + 1] - indptr[i];
+          c.part[0] += indptr[i + 1] - indptr[i];
         }
       },
     },
 
-    // The Barnes–Hut sums at a range of the order's positions: a is the tree's root and its points.
+    // The Barnes-Hut sums at a range of the order's positions: a is the tree's root and its points.
     repel: {
       units: S => walkUnitsOf(S.treeRows),
       scratch: [],
@@ -361,33 +366,37 @@ export const FORCEATLAS2 = defineProgram({
   },
 
   *plan(S, params) {
-    yield ['begin'];
+    const [entries] = yield ['begin'];
+    if (entries === 0) throw new KernelRefusal('no-neighbors', { cells: S.n });
     let speed = FIRST_SPEED;
     let efficiency = FIRST_EFFICIENCY;
     let placed = 0;
     let visits = 0;
     let movement = 0;
+    let leafPoints = S.treeLeafPoints;
     for (let iteration = 0; iteration < S.iterations; iteration++) {
+      yield ['round', iteration + 1];
       const which = iteration & 1;
-      const tree = yield* buildTree(S, which);
-      placed = tree.placed;
+      const tree = yield* buildTree(S, which, leafPoints);
+      ({ placed, leafPoints } = tree);
+      if (placed < 2) throw new KernelRefusal('too-few-placed', { cells: S.n });
+      // Two vertices at one place have no direction to push or pull along: they would stay there.
+      if (iteration === 0 && tree.side === 0) throw new KernelRefusal('start-at-one-place', { cells: placed });
       visits += (yield ['repel', tree.root, placed])[0];
       const forces = yield ['force', which, iteration - 1, movement];
-      if (placed > 0) {
-        // The global speed (Eq. 11, 13, 14 and the module overview's rule), in plain numbers: the plan keeps nothing.
-        const swinging = forces[0];
-        const traction = forces[1];
-        if (swinging - swinging + traction - traction !== 0) throw new KernelRefusal('forces-past-double', { iteration });
-        const erratic = traction > 0 && swinging / traction > SWINGING_ERRATIC;
-        const tolerated = toleratedOf(traction, placed, params.tolerance, erratic);
-        if (erratic && efficiency > EFFICIENCY_LEAST) efficiency *= EFFICIENCY_ERRATIC;
-        // No swinging tolerates any speed, so the rise's limit sets it.
-        const target = swinging === 0 ? Infinity : (tolerated * efficiency * traction) / swinging;
-        if (swinging > tolerated * traction) {
-          if (efficiency > EFFICIENCY_LEAST) efficiency *= EFFICIENCY_FALL;
-        } else if (speed < SPEED_RISING_BELOW) efficiency *= EFFICIENCY_RISE;
-        speed += Math.min(target - speed, SPEED_RISE_MOST * speed);
-      }
+      // The global speed (Eq. 11, 13, 14 and the module overview's rule), in plain numbers: the plan keeps nothing.
+      const swinging = forces[0];
+      const traction = forces[1];
+      if (swinging - swinging + traction - traction !== 0) throw new KernelRefusal('forces-past-double', { iteration });
+      const erratic = traction > 0 && swinging / traction > SWINGING_ERRATIC;
+      const tolerated = toleratedOf(traction, placed, params.tolerance, erratic);
+      if (erratic && efficiency > EFFICIENCY_LEAST) efficiency *= EFFICIENCY_ERRATIC;
+      // No swinging tolerates any speed, so the rise's limit sets it.
+      const target = swinging === 0 ? Infinity : (tolerated * efficiency * traction) / swinging;
+      if (swinging > tolerated * traction) {
+        if (efficiency > EFFICIENCY_LEAST) efficiency *= EFFICIENCY_FALL;
+      } else if (speed < SPEED_RISING_BELOW) efficiency *= EFFICIENCY_RISE;
+      speed += Math.min(target - speed, SPEED_RISE_MOST * speed);
       const steps = yield ['step', which, speed];
       // The mean step over the layout's root mean square distance to the origin; nothing moved, 0.
       movement = steps[0] === 0 ? 0 : steps[0] / placed / Math.sqrt(steps[1] / placed);
@@ -410,13 +419,16 @@ export const FORCEATLAS2 = defineProgram({
   ],
 
   // One worker's nanoseconds for one count of each phase, as one of a gang of every worker the pool runs takes it,
-  // for a price before this machine has run the program: the mean of 2D and 3D at Suo in the page, on gangs of 8, the
-  // engine's parts a run and a call taken out; the walks' at their own visits (developer doc 40, ForceAtlas2). The
-  // first run's own rates take their place.
+  // for a price before this machine has run the program, the engine's parts a run and a call taken out, the walks' at
+  // their own visits: sharing memory, the mean of 2D and 3D at Suo in the page, on gangs of 8; handed over, between
+  // Lung (He) and Suo in 2D, on gangs of 14 (developer doc 40, ForceAtlas2). The first run's own rates take their
+  // place.
   rates: {
-    shared: { ...TREE_RATES.shared, begin: 85, repel: 5.5, force: 9.5, step: 15, answer: 16 },
-    handed: { ...TREE_RATES.handed, begin: 89, repel: 5.6, force: 16, step: 29, answer: 20 },
+    shared: { ...TREE_RATES.shared, ...TREE_SUM_RATES.shared, begin: 85, repel: 5.5, force: 9.5, step: 15, answer: 16 },
+    handed: { ...TREE_RATES.handed, ...TREE_SUM_RATES.handed, begin: 89, repel: 7.4, force: 20, step: 80, answer: 20 },
   },
+
+  rounds: { word: 'iteration', most: S => S.iterations, behind: (S, params, iteration) => (iteration - 1) / S.iterations },
 
   examples: [
     {
@@ -438,21 +450,6 @@ export const FORCEATLAS2 = defineProgram({
       name: 'the direct sum, few levels, no gravity, a looser tolerance',
       params: { dim: 2, iterations: 4, scaling: 2, gravity: 0, tolerance: 10, theta: 0, levels: 3, leafPoints: 4 },
       inputs: rng => ({ start: exampleLatent(rng, 200, 2), ...exampleGraph(rng, { n: 200, degree: 6 }) }),
-    },
-    {
-      name: 'every vertex at one place, at the origin',
-      params: { dim: 2, iterations: 4, scaling: 2, gravity: 1, tolerance: 1, theta: 1.2, levels: TREE_LEVELS[2], leafPoints: TREE_LEAF_POINTS },
-      inputs: rng => ({ start: new Float32Array(30 * 2), ...exampleGraph(rng, { n: 30, groups: 2, degree: 3 }) }),
-    },
-    {
-      name: 'one vertex, off the origin',
-      params: { dim: 3, iterations: 3, scaling: 2, gravity: 1, tolerance: 1, theta: 1.2, levels: TREE_LEVELS[3], leafPoints: TREE_LEAF_POINTS },
-      inputs: () => ({ start: Float32Array.of(3, -4, 12), indptr: new Int32Array(2), indices: new Int32Array(0), data: new Float32Array(0) }),
-    },
-    {
-      name: 'no vertex',
-      params: { dim: 2, iterations: 2, scaling: 2, gravity: 1, tolerance: 1, theta: 1.2, levels: TREE_LEVELS[2], leafPoints: TREE_LEAF_POINTS },
-      inputs: () => ({ start: new Float32Array(0), indptr: new Int32Array(1), indices: new Int32Array(0), data: new Float32Array(0) }),
     },
   ],
 });

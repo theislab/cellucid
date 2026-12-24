@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import worker from '../assets/js/app/community-annotations/_worker-code.js';
+import worker from '../annotation-worker/worker.js';
 import * as contract from '../assets/js/app/community-annotations/worker-contract.js';
 import * as originAllowlist from '../assets/js/utils/origin-allowlist.js';
 import * as loopback from '../assets/js/utils/loopback.js';
@@ -69,8 +69,8 @@ test('the Worker answers with the shared version, identity and route inventory',
   });
 });
 
-test('what the Worker and the page share is declared only in its home, anywhere in the app or the relay', () => {
-  const sources = ['assets/js', 'relay'].flatMap(folder => sourceFiles(folder, { enter: name => name !== 'vendor' })
+test('what the Worker and the page share is declared only in its home, anywhere in the app or the two Workers', () => {
+  const sources = ['assets/js', 'annotation-worker', 'relay'].flatMap(folder => sourceFiles(folder, { enter: name => name !== 'vendor' })
     .map(({ path, relative }) => ({ file: `${folder}/${relative}`, text: readFileSync(path, 'utf8') })));
   const copies = [];
   for (const [home, module, allowed] of HOMES) {

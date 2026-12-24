@@ -94,15 +94,12 @@ export const colorOutlierMethods = {
       if (state !== 'available' && state !== 'running' && state !== 'failed') return;
       field._outlierThreshold = threshold;
       if (threshold >= 0.9999) return;
-      let quantiles;
       try {
-        quantiles = await this.ensureOutlierQuantiles(fieldIndex);
+        // Every view that filters by them does once they are got (`_applyOutlierFilters`).
+        await this.ensureOutlierQuantiles(fieldIndex);
       } catch {
         // Canceled or failed: the outlier status says which, and why.
-        return;
       }
-      if (quantiles === null || this.getActiveField() !== field) return;
-      this.computeGlobalVisibility();
       return;
     }
     if (!field.outlierQuantiles.length) return;

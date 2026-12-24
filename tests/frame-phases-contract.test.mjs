@@ -129,9 +129,10 @@ test('the viewer runs queued input at the top of each of its frames and readouts
   harness.frame();
   viewer.setPointSize(3);
   const before = draws();
+  const asked = harness.frames.size;
   runBeforeNextFrame(() => order.push(['input', draws() - before]));
   runAfterNextFrame(() => order.push(['readout', draws() - before]));
-  assert.equal(harness.frames.size, 1, 'nothing asks for a frame of its own while the viewer runs');
+  assert.equal(harness.frames.size, asked, 'nothing asks for a frame of its own while the viewer runs');
   harness.frame();
   const drawn = draws() - before;
   assert.ok(drawn > 0);
@@ -145,6 +146,28 @@ test('the viewer runs queued input at the top of each of its frames and readouts
     harness.frame();
     assert.deepEqual(order, ['input', 'readout'], `frame ${frame}, ${draws() - at} draws`);
   }
+});
+
+test('where drawn frames hold the page, what waits for the next frame runs once one has drawn, and the frame left to the page is told', async t => {
+  const harness = await viewerInNode(t);
+  const { viewer, context } = harness;
+  harness.publishCells(500, 3);
+  viewer.start();
+  const drew = [];
+  let rested = 0;
+  // Each drawn frame holds the page for 100 ms, so the one after it is left to the page (`rendering/frame-rest.js`).
+  for (let frame = 0; frame < 24; frame++) {
+    viewer.redrawScene();
+    const queuedAt = context.draws.length;
+    runAfterNextFrame(() => drew.push(context.draws.length > queuedAt));
+    harness.frame(100);
+    const drawn = context.draws.length > queuedAt;
+    assert.equal(viewer.getFrameScheduleState().rested, !drawn, `frame ${frame}`);
+    if (!drawn) rested += 1;
+  }
+  assert.ok(rested > 3, `${rested} frames were left to the page`);
+  assert.ok(drew.length >= 23, `${drew.length} of 24 ran`);
+  assert.ok(drew.every(Boolean), 'none before the change it waited for was drawn');
 });
 
 test('a coalesced control value is drawn in the frame it runs in, not a frame late', async t => {
@@ -215,8 +238,9 @@ test('a measured frame opens its timer before its first command, and closes and 
   const { viewer, context } = harness;
   viewer.start();
   harness.frame();
-  // A publication of cells arms the measurement and asks for its frame.
-  harness.publishCells(500, 3);
+  // A publication of cells arms the measurement and asks for its frame: more
+  // cells than the coarsest level of detail holds, so it could draw fewer.
+  harness.publishCells(1_200, 3);
   assert.equal(harness.frames.size, 1);
   const from = context.calls.length;
   let readoutAt = null;
@@ -228,7 +252,7 @@ test('a measured frame opens its timer before its first command, and closes and 
   assert.ok(frame.includes('draw'));
   const lastDraw = frame.lastIndexOf('draw');
   assert.ok(frame.indexOf('endQuery') > lastDraw, 'and closes after the last draw');
-  assert.ok(frame.indexOf('fenceSync') > lastDraw, 'the drawn frame is fenced for the pacer');
+  assert.ok(frame.lastIndexOf('fenceSync') > lastDraw, 'the drawn frame is fenced for the pacer');
   assert.equal(readoutAt, context.calls.length, 'readouts run once the frame is closed and fenced');
   assert.equal(viewer.getFrameScheduleState().frameCostPhase, 'full');
 });
@@ -265,8 +289,9 @@ test('a frame an ambient animation alone asks for waits for the pacer; one a zoo
   let polled = 0;
   for (let frame = 0; frame < 20; frame++) {
     const drawsBefore = context.draws.length;
-    // The viewer's frame, every time; beside it once, after the pulse's
-    // layers were made, the poll of their deferred check (`deferFramebufferCheck`).
+    // The viewer's frame, every time; beside it, once each, the poll of a
+    // deferred check: the cells' stores (`deferWebGLErrorCheck`), then the
+    // framebuffers of the base kept under the pulse (`deferFramebufferCheck`).
     const ran = harness.frame();
     assert.ok(ran === 1 || ran === 2, `${ran} callbacks ran`);
     if (ran === 2) polled += 1;
@@ -286,7 +311,7 @@ test('a frame an ambient animation alone asks for waits for the pacer; one a zoo
     }
   }
   assert.ok(held >= 2, 'the pacer held frames the pulse alone asked for');
-  assert.equal(polled, 1, 'the layers\' check is read once');
+  assert.equal(polled, 2, 'the check of the stores and the check of the kept base are read once each');
 });
 
 test('a gesture in another pane moves the camera focus at once and the sidebar when it ends', async t => {
@@ -351,6 +376,22 @@ test('a camera press captures the mouse; a selection press does not', async t =>
   assert.deepEqual(captured, [7]);
 });
 
+test('the stores of the next cells are made, filled and waited for with no frame of the cells shown', async t => {
+  const harness = await viewerInNode(t);
+  const { viewer } = harness;
+  harness.publishCells(500, 3);
+  viewer.start();
+  while (harness.frame() > 0);
+  const waited = viewer.whenGpuIdle();
+  viewer.prepareDataStores(1000, 2);
+  viewer.settlePreparedDataStores();
+  while (viewer.fillPreparedDataStores(new Float32Array(2000), Infinity));
+  viewer.releasePreparedDataStores();
+  assert.equal(harness.frames.size, 0);
+  harness.advance(10);
+  await waited;
+});
+
 test('a frame that changed no pixel resolves nothing onto the canvas', async t => {
   const harness = await viewerInNode(t);
   const { viewer, context } = harness;
@@ -390,4 +431,30 @@ test('a zoom that steps the levels of detail is one camera change: it starts onc
   assert.ok(reasons.filter(reason => reason === 'lod').length > 1, 'the zoom stepped the levels of detail');
   assert.deepEqual(reasons.filter(reason => reason !== 'lod'), ['camera-changing', 'camera-settled']);
   assert.equal(reasons.at(-1), 'camera-settled');
+});
+
+test('a camera that jumps is drawn at its level of detail in its first frame', async t => {
+  const harness = await viewerInNode(t);
+  const { viewer } = harness;
+  harness.publishCells(60_000, 3);
+  viewer.setAdaptiveLOD(true);
+  viewer.start();
+  const levelAfterFirstFrameAndAtRest = radius => {
+    const camera = structuredClone(viewer.getViewCameraState('live'));
+    camera.orbit.radius = camera.orbit.targetRadius = radius;
+    viewer.setViewCameraState('live', camera);
+    harness.frame();
+    const first = viewer.getCurrentLODLevel('live');
+    while (harness.frame() > 0);
+    return [first, viewer.getCurrentLODLevel('live')];
+  };
+  while (harness.frame() > 0);
+  const { radius } = viewer.getViewCameraState('live').orbit;
+  const near = levelAfterFirstFrameAndAtRest(radius / 4);
+  const far = levelAfterFirstFrameAndAtRest(radius * 3);
+  assert.equal(near[0], near[1]);
+  assert.equal(far[0], far[1]);
+  assert.ok(near[1] - far[1] > 1, `several levels apart: ${near[1]} and ${far[1]}`);
+  // And back: the level is the camera's, not the way it came.
+  assert.deepEqual(levelAfterFirstFrameAndAtRest(radius / 4), near);
 });

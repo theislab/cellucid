@@ -12,10 +12,13 @@
  *   stops when switched off.
  * - A look fading in changes the layer under the highlights: while it fades,
  *   a pulse draws its panes whole every frame instead of over what they keep
- *   (`rendering/pulse-layer-cache.js`, `pulse-sample-mask.js`), and draws
+ *   (`rendering/base-layer-cache.js`, `pulse-sample-mask.js`), and draws
  *   over it again once the look has faded in.
  * - A session carries a look out and back.
  * - Figure export redraws the look under the points, in PNG and in SVG.
+ * - A mote of the Abyss is as wide in CSS pixels on a 2× screen as on a 1×
+ *   one, the widest too: the sizes the renderer's own draw gives its points,
+ *   read back by transform feedback.
  */
 
 import { expect, test } from './helpers/test.mjs';
@@ -24,6 +27,7 @@ import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { sceneQuietness } from './helpers/frame-scheduling.mjs';
 import { installMultiDimensionFixture } from './helpers/multi-dimension-fixture.mjs';
+import { showDimension } from './helpers/shown-map.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
 import { BACKDROP_LOOKS, BACKDROP_LOOK_IDS } from '../../assets/js/rendering/backdrops/backdrop-looks.js';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
@@ -76,13 +80,7 @@ async function setControl(page, id, value) {
 }
 
 async function setDimension(page, viewId, dimension) {
-  const option = page
-    .locator(`#view-representation-select optgroup[label="${dimension}D"] option`)
-    .first();
-  await page.selectOption(
-    '#view-representation-select',
-    await option.getAttribute('value'),
-  );
+  await showDimension(page, dimension);
   await expect.poll(() => page.evaluate(
     id => window._cellucidViewer.getViewDimension(id),
     viewId,
@@ -299,40 +297,43 @@ test('while a look fades in, a pulse draws its panes whole every frame, and draw
   // apart, so the wait is for the next one, however many animation frames that takes, not for one within a count
   // of them.
   const keptAtStart = await page.evaluate(() => {
-    const stats = window._cellucidViewer.getPulseLayerStats();
+    const stats = window._cellucidViewer.getBaseLayerStats();
     return stats.basesReused + stats.panesMasked;
   });
   await expect.poll(() => page.evaluate(() => {
-    const stats = window._cellucidViewer.getPulseLayerStats();
+    const stats = window._cellucidViewer.getBaseLayerStats();
     return stats.basesReused + stats.panesMasked;
   })).toBeGreaterThan(keptAtStart);
 
-  // The look chosen; then, frame by frame, how far its fade is and how the pulse drew.
+  // From before the look is chosen, frame by frame: how far its fade is, and how the pulse drew.
   const frames = await page.evaluate(async () => {
     const { getActions } = await import('/assets/js/app/actions/index.js');
     const viewer = window._cellucidViewer;
     const kept = stats => stats.basesReused + stats.panesMasked;
-    await getActions().dispatch('setting.set', { setting: 'background-select', value: 'abyss' });
     const seen = [];
     let done;
     const sampled = new Promise(resolve => { done = resolve; });
     const sample = () => {
       const look = viewer.getBackdropLookDiagnostics();
-      seen.push({ ready: look.families.abyss?.ready === true, opacity: look.opacity, kept: kept(viewer.getPulseLayerStats()) });
+      seen.push({ ready: look.families.abyss?.ready === true, opacity: look.opacity, kept: kept(viewer.getBaseLayerStats()) });
       const faded = seen.findIndex(frame => frame.opacity === 1);
       // Until the pulse draws over what the panes keep again, after the fade.
       if (faded >= 0 && seen.at(-1).kept > seen[faded].kept) done(seen);
       else requestAnimationFrame(sample);
     };
-    requestAnimationFrame(sample);
+    sample();
+    await getActions().dispatch('setting.set', { setting: 'background-select', value: 'abyss' });
     return sampled;
   });
   const ready = frames.findIndex(frame => frame.ready);
   const faded = frames.findIndex(frame => frame.opacity === 1);
   expect(ready, 'the look\'s bake lands').toBeGreaterThanOrEqual(0);
-  expect(faded, 'the look fades in').toBeGreaterThan(ready);
+  // The fade takes a time, not a count of frames: where a frame takes longer, the one after the last without the look
+  // shows all of it, and the bake landed in between. No pulse drew over kept panes there either.
+  const unseen = frames.findLastIndex((frame, i) => i < faded && frame.opacity === 0);
+  expect(unseen, 'the look fades in').toBeGreaterThanOrEqual(0);
   // From the frame its bake landed in to the frame its fade ended in, every pane was drawn whole.
-  const fading = frames.slice(ready, faded + 1);
+  const fading = frames.slice(Math.min(ready, unseen), faded + 1);
   expect(fading.at(-1).kept, JSON.stringify(fading)).toBe(fading[0].kept);
   expect(frames.at(-1).kept).toBeGreaterThan(frames[faded].kept);
   expect(productErrors).toEqual([]);
@@ -422,7 +423,7 @@ test('a session carries a look out and back', async ({ page }, testInfo) => {
 async function exportFigure(page, format) {
   await page.getByLabel('Download format').selectOption(format);
   if (format === 'svg') {
-    await page.getByLabel('SVG point strategy').selectOption('full-vector');
+    await page.getByLabel('Vector point strategy').selectOption('full-vector');
   }
   const downloadPromise = page.waitForEvent('download');
   await page.locator('#figure-export-btn').click();
@@ -483,6 +484,101 @@ function svgLookColors(svg) {
   return values;
 }
 
+test('a mote of the Abyss is as wide in CSS pixels on a 2× screen as on a 1× one, the widest too', async ({ page }) => {
+  await page.goto('/tests/browser/fixtures/webgl-harness.html');
+  const { one, two, error } = await page.evaluate(async () => {
+    const { createBackdropLookRenderer } = await import('/assets/js/rendering/backdrops/backdrop-look-renderer.js');
+    const { BACKDROP_LOOK_PROGRAMS } = await import('/assets/js/rendering/backdrops/backdrop-look-shaders.js');
+    const { resolveStudioPaneGeometry } = await import('/assets/js/rendering/studio-backdrop.js');
+    const gl = document.createElement('canvas').getContext('webgl2', { antialias: false });
+    const renderer = createBackdropLookRenderer(gl, {
+      invalidate() {}, requestFrame() {}, prefersReducedMotion: () => true, readViewSource: () => null,
+    });
+    // The motes' own program, its point size captured.
+    const sizer = gl.createProgram();
+    const { vs, fs } = BACKDROP_LOOK_PROGRAMS['draw:motes'];
+    for (const [type, source] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      gl.attachShader(sizer, shader);
+    }
+    gl.transformFeedbackVaryings(sizer, ['gl_PointSize'], gl.SEPARATE_ATTRIBS);
+    gl.linkProgram(sizer);
+    if (!gl.getProgramParameter(sizer, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(sizer));
+    const feedback = gl.createTransformFeedback();
+    const held = gl.createBuffer();
+    let sizes = null;
+    // The renderer's draw of its points, drawn once more with the uniforms it set, into the buffer.
+    const drawArrays = gl.drawArrays.bind(gl);
+    gl.drawArrays = (mode, first, count) => {
+      drawArrays(mode, first, count);
+      if (mode !== gl.POINTS) return;
+      const program = gl.getParameter(gl.CURRENT_PROGRAM);
+      const uniforms = Array.from({ length: gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS) }, (_, index) => {
+        const { name, type } = gl.getActiveUniform(program, index);
+        return { name, type, value: gl.getUniform(program, gl.getUniformLocation(program, name)) };
+      });
+      gl.useProgram(sizer);
+      for (const { name, type, value } of uniforms) {
+        const location = gl.getUniformLocation(sizer, name);
+        if (type === gl.FLOAT) gl.uniform1f(location, value);
+        else if (type === gl.FLOAT_VEC3) gl.uniform3fv(location, value);
+        else if (type === gl.FLOAT_VEC4) gl.uniform4fv(location, value);
+        else if (type === gl.FLOAT_MAT4) gl.uniformMatrix4fv(location, false, value);
+        else throw new Error(`${name}: a uniform type this test does not copy`);
+      }
+      gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, held);
+      gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, count * 4, gl.STREAM_READ);
+      gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, null);
+      gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, feedback);
+      gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, held);
+      gl.enable(gl.RASTERIZER_DISCARD);
+      gl.beginTransformFeedback(gl.POINTS);
+      drawArrays(gl.POINTS, first, count);
+      gl.endTransformFeedback();
+      gl.disable(gl.RASTERIZER_DISCARD);
+      gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null);
+      gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+      sizes = new Float32Array(count);
+      gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, held);
+      gl.getBufferSubData(gl.TRANSFORM_FEEDBACK_BUFFER, 0, sizes);
+      gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, null);
+      gl.useProgram(program);
+    };
+    renderer.setLook('abyss-dark');
+    await renderer.whenReady();
+    renderer.advance(1);
+    // The camera at the origin of the cloud, looking down -z at a quarter turn: motes near it and far.
+    const [near, far, scale] = [0.01, 100, 2.4142135];
+    const projection = Float32Array.from([
+      scale / 1.6, 0, 0, 0, 0, scale, 0, 0, 0, 0, (far + near) / (near - far), -1, 0, 0, (2 * far * near) / (near - far), 0,
+    ]);
+    const inverse = Float32Array.from([
+      1.6 / scale, 0, 0, 0, 0, 1 / scale, 0, 0, 0, 0, 0, (near - far) / (2 * far * near), 0, 0, -1, (far + near) / (2 * far * near),
+    ]);
+    const sizesAt = pixelRatio => {
+      gl.canvas.width = 480 * pixelRatio;
+      gl.canvas.height = 300 * pixelRatio;
+      gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
+      sizes = null;
+      renderer.draw({
+        viewId: 'live', mvp: projection, invMvp: inverse, projection, eye: new Float32Array(3), pixelRatio, glowCenterX: 0,
+        viewportWidth: gl.canvas.width, viewportHeight: gl.canvas.height, planar: 0,
+        geometry: resolveStudioPaneGeometry({ min: [-1, -1, -1], max: [1, 1, 1] }, 3, {}),
+      });
+      return Array.from(sizes);
+    };
+    return { one: sizesAt(1), two: sizesAt(2), error: gl.getError() };
+  });
+  expect(error).toBe(0);
+  // The sizes are spread, and some motes near the camera are at the widest: 64 CSS pixels.
+  expect(new Set(one).size).toBeGreaterThan(100);
+  expect(Math.max(...one)).toBe(64);
+  // Twice the pixel ratio is twice the drawn pixels: a power of two, so exact.
+  expect(two.filter((size, index) => size !== 2 * one[index]).length, 'motes of another size on a 2× screen').toBe(0);
+});
+
 test('figure export redraws the look under the points', async ({ page }, testInfo) => {
   const productErrors = observeProductErrors(page);
   await openFixture(page);
@@ -491,7 +587,8 @@ test('figure export redraws the look under the points', async ({ page }, testInf
   // Each exported file goes with a failure, so a PNG that lost a layer can be
   // looked at; the checks below each name the layer they read.
   const keep = (name, body, contentType) => testInfo.attach(name, { body, contentType });
-  // The point pass on its own, on a plain paper: the plot area holds points.
+  // The point pass on its own, on a plain paper: the plot area holds points, shaded as a 3D view's are.
+  await setDimension(page, 'live', 3);
   await setControl(page, 'figure-export-background', 'white');
   const plainPngBytes = await exportFigure(page, 'png');
   await keep('plain.png', plainPngBytes, 'image/png');

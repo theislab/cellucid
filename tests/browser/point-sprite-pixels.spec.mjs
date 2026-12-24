@@ -22,13 +22,21 @@
  *   pass antialiases through coverage (a mask when multisampled, the outer
  *   half of the rim discarded otherwise), never through a blended rim.
  *
+ * - A point size counts CSS pixels: at the largest point size (the cap,
+ *   `pointSpriteCap`) and below it (`u_pointPixelRatio`) the cells are as wide on
+ *   a 2× screen as on a 1× one.
+ *
  * A sprite of an even width whose center is a pixel corner covers exactly that
  * many pixels in a row, so each width is compared exactly; the colors are
  * written unblended and compared byte for byte. A sprite of an odd width at
  * the center of an odd window covers whole pixels, the middle one at the
  * sprite's center.
  */
-import { expect, test } from './helpers/test.mjs';
+import { closeContextWithApplicationRetirement, expect, test } from './helpers/test.mjs';
+import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
+import { dismissWelcome } from './helpers/welcome.mjs';
+import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
+import { decodePng } from './helpers/png-pixels.mjs';
 
 const WEBGL_HARNESS = '/tests/browser/fixtures/webgl-harness.html';
 
@@ -108,22 +116,22 @@ async function drawPoints(page, cases) {
       gl.uniform1f(at('u_pointScale'), uniforms.pointScale);
       gl.uniform1f(at('u_sizeAttenuation'), uniforms.sizeAttenuation);
       gl.uniform1f(at('u_pointSizeMax'), uniforms.pointSizeMax);
+      gl.uniform1f(at('u_pointPixelRatio'), uniforms.pixelRatio);
       // The samplers of different kinds on units of their own, never sampled (no alpha texture).
       gl.uniform1i(at('u_alphaTex'), 0);
       gl.uniform1i(at('u_lodIndexTex'), 1);
       gl.uniform1i(at('u_useAlphaTex'), 0);
       gl.uniform1i(at('u_drawPass'), 0);
-      gl.uniform1i(at('u_yieldDepth'), 0);
+      gl.uniform1f(at('u_yieldDepth'), 0);
       gl.uniform1f(at('u_fogScale'), 0);
       gl.uniform1f(at('u_fogNear'), 0);
       if (highlight !== null) {
         gl.uniform1f(at('u_highlightScale'), highlight.scale);
         gl.uniform1f(at('u_gpuPointSizeMax'), highlight.gpuPointSizeMax);
+        gl.uniform1f(at('u_pixelsPerScreenPixel'), highlight.pixelsPerScreenPixel ?? 1);
         gl.uniform3fv(at('u_highlightColor'), highlight.dot ?? [1, 1, 1]);
         gl.uniform3fv(at('u_highlightRingColor'), highlight.ring ?? [1, 1, 1]);
         gl.uniform1f(at('u_ringWidth'), highlight.ringWidth ?? 0);
-        gl.uniform1f(at('u_haloStrength'), highlight.haloStrength ?? 0);
-        gl.uniform1f(at('u_haloShape'), highlight.haloShape ?? 0);
         gl.uniform1f(at('u_ringStyle'), highlight.ringStyle ?? 0);
         // At rest: no pulse, no lighting, so each region is its color alone.
         gl.uniform1f(at('u_time'), 0);
@@ -164,11 +172,14 @@ test('every point program draws its sprite at the one shared size, the highlight
   await page.goto(WEBGL_HARNESS);
   // Each sprite of an even width, within the smallest largest-point of the engines (64 px).
   const sprites = [
-    { what: 'perspective', eyeDepth: 2, sprite: { pointSize: 10, pointScale: 4, sizeAttenuation: 1, pointSizeMax: 160 } },
-    { what: 'plain', eyeDepth: 2, sprite: { pointSize: 10, pointScale: 4, sizeAttenuation: 0, pointSizeMax: 160 } },
-    { what: 'mixed', eyeDepth: 2, sprite: { pointSize: 12, pointScale: 4, sizeAttenuation: 0.5, pointSizeMax: 160 } },
-    { what: 'capped', eyeDepth: 2, sprite: { pointSize: 60, pointScale: 4, sizeAttenuation: 1, pointSizeMax: 40 } },
-    { what: 'at the eye', eyeDepth: 0.0001, sprite: { pointSize: 10, pointScale: 4, sizeAttenuation: 1, pointSizeMax: 48 } },
+    { what: 'perspective', eyeDepth: 2, sprite: { pointSize: 10, pointScale: 4, sizeAttenuation: 1, pointSizeMax: 160, pixelRatio: 1 } },
+    { what: 'plain', eyeDepth: 2, sprite: { pointSize: 10, pointScale: 4, sizeAttenuation: 0, pointSizeMax: 160, pixelRatio: 1 } },
+    { what: 'mixed', eyeDepth: 2, sprite: { pointSize: 12, pointScale: 4, sizeAttenuation: 0.5, pointSizeMax: 160, pixelRatio: 1 } },
+    { what: 'capped', eyeDepth: 2, sprite: { pointSize: 60, pointScale: 4, sizeAttenuation: 1, pointSizeMax: 40, pixelRatio: 1 } },
+    { what: 'at the eye', eyeDepth: 0.0001, sprite: { pointSize: 10, pointScale: 4, sizeAttenuation: 1, pointSizeMax: 48, pixelRatio: 1 } },
+    // On a 2× screen the plain part is the point size in CSS pixels, twice as many drawn.
+    { what: 'plain on a 2× screen', eyeDepth: 2, sprite: { pointSize: 10, pointScale: 4, sizeAttenuation: 0, pointSizeMax: 320, pixelRatio: 2 } },
+    { what: 'mixed on a 2× screen', eyeDepth: 2, sprite: { pointSize: 12, pointScale: 8, sizeAttenuation: 0.5, pointSizeMax: 320, pixelRatio: 2 } },
   ];
   const cases = [
     ...['full', 'light', 'centroid'].flatMap(program => sprites.map(each => ({ ...each, program }))),
@@ -185,7 +196,10 @@ test('every point program draws its sprite at the one shared size, the highlight
     const width = highlight ? Math.min(Math.max(dot * highlight.scale, 1), highlight.gpuPointSizeMax) : dot;
     return { program, what, error: 0, width };
   });
-  expect(expected.map(({ width }) => width)).toEqual([20, 10, 18, 40, 48, 20, 10, 18, 40, 48, 20, 10, 18, 40, 48, 40, 60, 30]);
+  expect(expected.map(({ width }) => width)).toEqual([
+    ...[1, 2, 3].flatMap(() => [20, 10, 18, 40, 48, 20, 36]),
+    40, 60, 30,
+  ]);
   expect(widths).toEqual(expected);
 });
 
@@ -199,7 +213,7 @@ test('the highlight draws its dot in the highlight color and its ring in the rin
     what: quality,
     program: 'highlight',
     eyeDepth: 2,
-    sprite: { pointSize: 36, pointScale: 4, sizeAttenuation: 0, pointSizeMax: 160 },
+    sprite: { pointSize: 36, pointScale: 4, sizeAttenuation: 0, pointSizeMax: 160, pixelRatio: 1 },
     highlight: { ...style, gpuPointSizeMax: 256, dot, ring },
   }));
   const { drawn } = await drawPoints(page, cases);
@@ -219,6 +233,21 @@ test('the highlight draws its dot in the highlight color and its ring in the rin
     expect(colors(entry), entry.what).toEqual(across);
   }
   expect(drawn.map(entry => entry.what).sort()).toEqual(['full', 'ink', 'light', 'sculpted', 'ultralight']);
+
+  // A dot of 2 CSS pixels has no ring, at any pixel ratio and in a figure's raster of any scale, nor one that rounding leaves a trace larger;
+  // between 2 and 4 the ring is as faint as it is small.
+  const small = await drawPoints(page, cases.flatMap(each => [
+    { ...each, what: `${each.what}, 2 px`, sprite: { ...each.sprite, pointSize: 2 } },
+    { ...each, what: `${each.what}, 2 px and a rounding`, sprite: { ...each.sprite, pointSize: 2.000001 } },
+    { ...each, what: `${each.what}, 2 px at 9 times the screen of 2 drawn pixels a pixel`, sprite: { ...each.sprite, pointSize: 18, pixelRatio: 2 }, highlight: { ...each.highlight, pixelsPerScreenPixel: 9 } },
+    { ...each, what: `${each.what}, 3 px at 12 times the screen`, highlight: { ...each.highlight, pixelsPerScreenPixel: 12 } },
+  ]));
+  for (const entry of small.drawn) {
+    expect(entry.error, entry.what).toBe(0);
+    const rings = colors(entry).filter(([red, green]) => red > 200 && green === 0);
+    if (entry.what.includes('3 px')) expect(rings, entry.what).toEqual([1, 2].map(() => [255, 0, 0, Math.round(0.95 * 0.5 * 255)]));
+    else expect(rings, entry.what).toEqual([]);
+  }
 });
 
 /** An odd window, so the center of the view is the center of a pixel and an odd sprite covers whole pixels. */
@@ -264,23 +293,28 @@ async function drawCells(page, cases) {
     const WHITE = '#version 300 es\nprecision highp float;\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n';
     const GREEN = '#version 300 es\nprecision highp float;\nout vec4 fragColor;\nvoid main() { fragColor = vec4(0.0, 1.0, 0.0, 1.0); }\n';
     // The cell as given, at the center and at a depth, for the point fragment
-    // shaders' inputs: flat as the point passes hand them, smooth as the
-    // centroids' do. Unfogged.
-    const given = interpolation => `#version 300 es
+    // shaders' inputs, flat as every pass hands them. Unfogged.
+    const GIVEN = `#version 300 es
 precision highp float;
 uniform float u_cellSize;
 uniform float u_cellDepth;
 uniform vec3 u_cellColor;
 uniform float u_cellAlpha;
-${interpolation} out vec3 v_color;
-${interpolation} out float v_alpha;
-${interpolation === 'flat' ? 'flat out float v_radiusPx;\nflat out float v_fogT;\nflat out float v_fogOpacity;' : ''}
+flat out vec3 v_color;
+flat out float v_alpha;
+flat out float v_radiusPx;
+flat out float v_fogT;
+flat out float v_fogOpacity;
+flat out float v_ringOpacity;
 void main() {
   gl_Position = vec4(0.0, 0.0, u_cellDepth, 1.0);
   gl_PointSize = u_cellSize;
   v_color = u_cellColor;
   v_alpha = u_cellAlpha;
-  ${interpolation === 'flat' ? 'v_radiusPx = 0.5 * u_cellSize;\n  v_fogT = 1.0;\n  v_fogOpacity = 1.0;' : ''}
+  v_radiusPx = 0.5 * u_cellSize;
+  v_fogT = 1.0;
+  v_fogOpacity = 1.0;
+  v_ringOpacity = 1.0;
 }
 `;
     const programs = {
@@ -291,18 +325,18 @@ void main() {
         centroid: compile(centroids.CENTROID_VS, WHITE),
       },
       fragment: {
-        full: compile(given('flat'), shaders.HP_FS_FULL),
-        fullNoDepth: compile(given('flat'), shaders.HP_FS_FULL_NO_DEPTH),
-        sculpted: compile(given('flat'), shaders.HP_FS_SCULPTED),
-        sculptedNoDepth: compile(given('flat'), shaders.HP_FS_SCULPTED_NO_DEPTH),
-        light: compile(given('flat'), shaders.HP_FS_LIGHT),
-        lightNoDepth: compile(given('flat'), shaders.HP_FS_LIGHT_NO_DEPTH),
-        ultralight: compile(given('flat'), shaders.HP_FS_ULTRALIGHT),
-        highlight: compile(given('flat'), shaders.HP_FS_HIGHLIGHT),
-        centroid: compile(given('smooth'), centroids.CENTROID_FS),
+        full: compile(GIVEN, shaders.HP_FS_FULL),
+        fullNoDepth: compile(GIVEN, shaders.HP_FS_FULL_NO_DEPTH),
+        sculpted: compile(GIVEN, shaders.HP_FS_SCULPTED),
+        sculptedNoDepth: compile(GIVEN, shaders.HP_FS_SCULPTED_NO_DEPTH),
+        light: compile(GIVEN, shaders.HP_FS_LIGHT),
+        lightNoDepth: compile(GIVEN, shaders.HP_FS_LIGHT_NO_DEPTH),
+        ultralight: compile(GIVEN, shaders.HP_FS_ULTRALIGHT),
+        highlight: compile(GIVEN, shaders.HP_FS_HIGHLIGHT),
+        centroid: compile(GIVEN, centroids.CENTROID_FS),
       },
     };
-    const occluder = compile(given('flat'), GREEN);
+    const occluder = compile(GIVEN, GREEN);
 
     // One cell at the origin, for the live vertex shaders: its color's alpha byte is the case's.
     const vao = gl.createVertexArray();
@@ -358,11 +392,13 @@ void main() {
         gl.uniform1f(at('u_pointScale'), 1);
         gl.uniform1f(at('u_sizeAttenuation'), 0);
         gl.uniform1f(at('u_pointSizeMax'), 160);
+        gl.uniform1f(at('u_pointPixelRatio'), 1);
         gl.uniform1i(at('u_alphaTex'), 0);
         gl.uniform1i(at('u_lodIndexTex'), 1);
         gl.uniform1i(at('u_useAlphaTex'), 0);
         gl.uniform1f(at('u_highlightScale'), 1);
         gl.uniform1f(at('u_gpuPointSizeMax'), 160);
+        gl.uniform1f(at('u_pixelsPerScreenPixel'), 1);
         gl.bindVertexArray(vao);
       } else {
         gl.uniform1f(at('u_cellSize'), cell.size);
@@ -371,7 +407,8 @@ void main() {
         gl.uniform1f(at('u_cellAlpha'), cell.alpha);
         // Lit as the renderer lights it, its center normalized to the legend
         // color (`writePointShaderFrame`); the lighting at full strength.
-        gl.uniform1f(at('u_lightingStrength'), 1);
+        gl.uniform1f(at('u_lightingStrength'), uniforms.lightingStrength ?? 1);
+        gl.uniform3fv(at('u_outlineColor'), [1, 1, 1]);
         gl.uniform3fv(at('u_lightDir'), lightDir);
         gl.uniform3fv(at('u_halfDir'), halfDir);
         gl.uniform1f(at('u_invCenterShade'), 1 / shaders.sculptedCenterShade(lightDir));
@@ -482,6 +519,8 @@ test('each point fragment shader draws its disc and nothing past it: the depth p
     // the cell's color and opacity: only its vertex shader keeps a hidden cell off.
     { what: 'ultralight shown', stage: 'fragment', program: 'ultralight', cell: { size: 11, color, alpha: 0.6 } },
     { what: 'ultralight hidden', stage: 'fragment', program: 'ultralight', cell: { size: 11, color, alpha: 0.005 } },
+    // A centroid of a view without depth: its category's color whole, in an outline.
+    { what: 'centroid flat', stage: 'fragment', program: 'centroid', uniforms: { lightingStrength: 0 }, cell: { size: 31, color, alpha: 1 } },
     // Light draws the cell in its own color and opacity, where its disc covers the pixel.
     { what: 'light translucent', stage: 'fragment', program: 'light', cell: { size: 11, color, alpha: 0.6 } },
     { what: 'lightNoDepth translucent', stage: 'fragment', program: 'lightNoDepth', cell: { size: 11, color, alpha: 0.6 } },
@@ -491,7 +530,7 @@ test('each point fragment shader draws its disc and nothing past it: the depth p
   for (const [what, { error, inside, corners }] of Object.entries(result)) {
     expect(error, what).toBe(0);
     expect(inside.length, what).toBeGreaterThan(40);
-    expect(corners.length, what).toBe(12);
+    if (what !== 'centroid flat') expect(corners.length, what).toBe(12);
   }
   for (const program of ['full', 'sculpted', 'light', 'centroid']) {
     expect(only(result[program].corners, GREEN), `${program}: its corners keep the depth they found`).toBe(true);
@@ -503,6 +542,9 @@ test('each point fragment shader draws its disc and nothing past it: the depth p
     expect(only([...result[`${program} hidden, blended`].inside, ...result[`${program} hidden, blended`].corners], BLUE), `${program}: blended, a hidden cell leaves the destination`).toBe(true);
     expect(only(result[`${program} shown, blended`].corners, BLUE), `${program}: blended, its corners leave the destination`).toBe(true);
   }
+  expect(only(result['centroid flat'].inside, [...color.map(byte), 255]), 'a flat centroid is the color its legend row shows').toBe(true);
+  const rim = drawn.find(entry => entry.what === 'centroid flat').pixels;
+  expect([at(rim, 15, 0), at(rim, 0, -15)].map(pixel => pixel.slice(0, 3)), 'its outline lies inside its disc').toEqual([[255, 255, 255], [255, 255, 255]]);
   const translucent = [...color.map(byte), byte(0.6)];
   expect(only([...result['ultralight shown'].inside, ...result['ultralight shown'].corners], translucent), 'ultralight fills its square').toBe(true);
   expect(only([...result['ultralight hidden'].inside, ...result['ultralight hidden'].corners], [...color.map(byte), byte(0.005)]), 'ultralight discards nothing').toBe(true);
@@ -542,3 +584,98 @@ test('a sculpted sphere\'s center shows the legend color; its depth pass antiali
   expect(soft.length).toBeGreaterThan(hard.length);
   expect(soft.some(([, pixel]) => pixel[3] > 0 && pixel[3] < 255)).toBe(true);
 });
+
+/** The columns and rows of a CSS-scale canvas picture that hold any non-white pixel. */
+function inkedSpan(image) {
+  let left = image.width;
+  let right = -1;
+  let top = image.height;
+  let bottom = -1;
+  for (let y = 0; y < image.height; y += 1) {
+    for (let x = 0; x < image.width; x += 1) {
+      const at = (y * image.width + x) * image.channels;
+      if (image.pixels[at] === 255 && image.pixels[at + 1] === 255 && image.pixels[at + 2] === 255) continue;
+      left = Math.min(left, x);
+      right = Math.max(right, x);
+      top = Math.min(top, y);
+      bottom = Math.max(bottom, y);
+    }
+  }
+  return { width: right - left + 1, height: bottom - top + 1 };
+}
+
+/**
+ * The looks the 2× test draws: the slider's end in full perspective scaling,
+ * where every disc is drawn at the cap, and a point size of 40 CSS pixels
+ * without perspective scaling, where every disc is the point size itself.
+ */
+const SCREEN_LOOKS = [
+  { name: 'at the cap', pointSize: 100, sizeAttenuation: 100 },
+  { name: 'below the cap', pointSize: 78.5, sizeAttenuation: 0 },
+];
+
+for (const look of SCREEN_LOOKS) {
+  test(`cells are as wide in CSS pixels on a 2× screen as on a 1× one, ${look.name}`, async ({ browser }) => {
+    const spans = [];
+    for (const deviceScaleFactor of [1, 2]) {
+      const context = await browser.newContext({ deviceScaleFactor, viewport: { width: 1100, height: 700 } });
+      const page = await context.newPage();
+      try {
+        await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=point-sprite-cap-css`, { waitUntil: 'domcontentloaded' });
+        await dismissWelcome(page);
+        await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+        // The plot alone: the sidebar hidden, its slide finished.
+        await page.locator('#sidebar-toggle').click();
+        await expect(page.locator('#sidebar')).toHaveClass(/\bhidden\b/);
+        await expect.poll(() => page.evaluate(() => document.getElementById('sidebar').getAnimations().length)).toBe(0);
+        const pointSize = await page.evaluate(async ({ pointSize, sizeAttenuation }) => {
+          const { getActions } = await import('/assets/js/app/actions/index.js');
+          const { sliderPositionToPointSize } = await import('/assets/js/rendering/point-size-scale.js');
+          const dispatch = async (type, params) => {
+            const outcome = await getActions().dispatch(type, params);
+            if (outcome.error) throw new Error(outcome.error);
+          };
+          // The plain white background, the look's point size and scaling,
+          // and the camera back far enough that the cells and their discs
+          // fit the middle of the plot, still near enough that every disc is
+          // drawn at the cap where the look asks for it.
+          await dispatch('setting.set', { setting: 'background-select', value: 'white' });
+          await dispatch('setting.set', { setting: 'point-size', value: pointSize });
+          await dispatch('setting.set', { setting: 'size-attenuation', value: sizeAttenuation });
+          const camera = window._cellucidViewer.getCameraState();
+          await dispatch('camera.set', { view: 'View 1', camera: { ...camera, orbit: { ...camera.orbit, radius: 6, targetRadius: 6 } } });
+          return sliderPositionToPointSize(pointSize);
+        }, look);
+        await whenActionsDone(page);
+        await waitForPageAtRest(page);
+        expect(await page.evaluate(() => window.devicePixelRatio)).toBe(deviceScaleFactor);
+        // The GPU's largest point bounds the cap where it is smaller (a real
+        // limit: Mesa's software renderer draws at most 256 px).
+        const gpuMax = await page.evaluate(() => {
+          const gl = document.createElement('canvas').getContext('webgl2');
+          return gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1];
+        });
+        // The middle 600 × 600 CSS pixels, clear of the controls at the edges.
+        const middle = { x: 250, y: 50, width: 600, height: 600 };
+        const span = inkedSpan(decodePng(await page.screenshot({ clip: middle, scale: 'css' })));
+        const disc = look.sizeAttenuation === 0 ? pointSize : 160;
+        spans.push({ ...span, disc: Math.min(disc, gpuMax / deviceScaleFactor) });
+      } finally {
+        await closeContextWithApplicationRetirement(context);
+      }
+    }
+    // The cells' centers fall at the same CSS place on both screens, so the
+    // inked span is the data's extent plus one cell's width: the same number
+    // of CSS pixels on both, where the GPU draws a point that large (counted
+    // in device pixels, the cap made the 2× disc 80 CSS pixels narrower, and
+    // a point size 20). Each edge may land one CSS pixel apart where the 2×
+    // screen's antialiased rim covers half of one.
+    const [one, two] = spans;
+    for (const side of ['width', 'height']) {
+      expect(one[side], `${side}: the cells and their discs inside the middle`).toBeLessThan(600);
+      expect(one[side], `${side}: wider than one disc`).toBeGreaterThan(one.disc);
+      const expected = one[side] - one.disc + two.disc;
+      expect(Math.abs(two[side] - expected), `${side}: ${one[side]} at 1×, ${two[side]} at 2× (discs ${one.disc}, ${two.disc} CSS px)`).toBeLessThanOrEqual(2);
+    }
+  });
+}

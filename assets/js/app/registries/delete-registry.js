@@ -9,10 +9,11 @@ import { makeFieldId } from '../utils/field-constants.js';
 import { BaseRegistry } from './base-registry.js';
 import { FieldSource } from '../utils/field-constants.js';
 import { validateFieldKey } from '../../data/field-key.js';
+import { ContractError } from '../../utils/errors.js';
 
 function requireSourceAndKey(source, originalKey) {
   if (source !== FieldSource.OBS && source !== FieldSource.VAR) {
-    throw new TypeError('Delete source must be exactly obs or var');
+    throw new ContractError('field-source', 'Delete source must be exactly obs or var');
   }
   validateFieldKey(originalKey);
 }
@@ -62,7 +63,7 @@ export class DeleteRegistry extends BaseRegistry {
    */
   hasEntriesFor(source) {
     if (source !== FieldSource.OBS && source !== FieldSource.VAR) {
-      throw new TypeError('Delete source must be exactly obs or var');
+      throw new ContractError('field-source', 'Delete source must be exactly obs or var');
     }
     const prefix = `${source}:`;
     for (const id of this._deletedFields) if (id.startsWith(prefix)) return true;
@@ -94,14 +95,14 @@ export class DeleteRegistry extends BaseRegistry {
    * @param {ReturnType<DeleteRegistry['toEntries']>} entries
    */
   fromEntries(entries) {
-    if (!Array.isArray(entries)) throw new TypeError('Deleted field entries must be a list');
+    if (!Array.isArray(entries)) throw new ContractError('deleted-fields-list', 'Deleted field entries must be a list');
     const deleted = new Set();
     const purged = new Set();
     for (const { source, key, purged: isPurged } of entries) {
       requireSourceAndKey(source, key);
-      if (typeof isPurged !== 'boolean') throw new TypeError('A deleted field entry says whether it is purged');
+      if (typeof isPurged !== 'boolean') throw new ContractError('deleted-field-purged-flag', 'A deleted field entry says whether it is purged');
       const id = makeFieldId(source, key);
-      if (deleted.has(id)) throw new TypeError(`Field "${id}" is deleted twice`);
+      if (deleted.has(id)) throw new ContractError('deleted-field-twice', `Field "${id}" is deleted twice`);
       deleted.add(id);
       if (isPurged) purged.add(id);
     }

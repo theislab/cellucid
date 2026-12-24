@@ -27,6 +27,7 @@ import { categoricalStorageForCount } from './categorical-storage-contract.js';
 import { compareCodePoints } from './data-mapping.js';
 import { allocateTypedArray } from '../utils/large-arrays.js';
 import { getCategoryColor, getCategoryColorSeedCount } from './palettes.js';
+import { ContractError } from '../utils/errors.js';
 
 /**
  * The order of category labels: booleans (`false` first), then numbers in
@@ -92,7 +93,7 @@ export function codeDiscoveredColumn(values, known, label) {
     previous = value;
     if (value === null || value === undefined || value !== value || index.has(value)) continue;
     if (typeof value !== 'string' && typeof value !== 'boolean' && !(typeof value === 'number' && Number.isFinite(value))) {
-      throw new TypeError(`${label} holds a ${typeof value} value; a category is text, true/false or a number`);
+      throw new ContractError('category-value-type', `${label} holds a ${typeof value} value; a category is text, true/false or a number`);
     }
     (found ??= new Set()).add(value);
   }
@@ -129,7 +130,7 @@ export function codeDiscoveredColumn(values, known, label) {
  * @returns {{categories: Array<string|boolean>, codes: Uint8Array|Uint16Array|Uint32Array, added: boolean}}
  */
 export function codeBooleanColumn(flags, known, label) {
-  if (!(flags instanceof Uint8Array)) throw new TypeError(`${label} flags must be a Uint8Array`);
+  if (!(flags instanceof Uint8Array)) throw new ContractError('category-flags', `${label} flags must be a Uint8Array`);
   let seen = 0;
   for (let i = 0; i < flags.length && seen !== 3; i++) if (flags[i] < BOOLEAN_FLAG_MISSING) seen |= 1 << flags[i];
   const knownLabels = known ?? [];

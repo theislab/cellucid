@@ -18,8 +18,8 @@
  * | `history_applied` | the record of each saved history the Python or R package applied to the data (`apply_cellucid_session_to_anndata`, `cellucid_apply_session()`), and of each copy and save into the folder: JSON text; read when a launch names the file's columns, for the columns each wrote (`writtenObsKeys`) |
  * | `gene_sets` | the gene sets a package pulled from the viewer or wrote from an applied history, by name; never read |
  * | `pulled` | what each column a package's pull wrote came from, by column; read when a launch names the file's columns, for those columns (`writtenObsKeys`) |
- * | `computed` | the computed results a copy of the dataset or a package's apply wrote into it (Save AnnData with this state, `apply_cellucid_session_to_anndata`, `cellucid_apply_session()`), each `{id, method, recipe, keys}`: JSON text; read at opening as which results the file holds and under which keys (a state that names one of them finds it in the file, `app/compute/computed-data.js`), and when a copy is planned; its obs keys are shown beside the columns a launch names (`writtenObsKeys`); one this viewer cannot read is not used, never refused |
- * | `analyses` | the analysis results a copy of the dataset or a package's apply wrote into it as scanpy keeps them (a Marker genes result as `uns['rank_genes_groups']`, the next `rank_genes_groups_2`, …), each `{kind, key, provenance}` with the cells it was computed on: JSON text; read when a copy is planned (a key it lists is Cellucid's, written again unchanged or, asked to, replaced); never read at opening |
+ * | `computed` | the computed results a copy of the dataset or a package's apply wrote into it (Save AnnData with this state, `apply_cellucid_session_to_anndata`, `cellucid_apply_session()`), each `{id, code, method, recipe, keys, tables, follows}`: JSON text; read at opening as which results the file holds, the code behind their values and under which keys (a state that names one of them by that code finds it in the file, `app/compute/computed-data.js`), and when a copy is planned; its obs keys are shown beside the columns a launch names (`writtenObsKeys`); one this viewer cannot read is not used, never refused |
+ * | `analyses` | the analysis results a copy of the dataset or a package's apply wrote into its `uns` (a Marker genes result as scanpy keeps it, `rank_genes_groups`, an Enrichment result as `enrichment`; the next `rank_genes_groups_2`, …), each `{kind, key, code, provenance}` with the cells it was computed on, and of numbered clusters `clusters`, which they are: JSON text; read when a copy is planned (a key it lists is Cellucid's, written again unchanged or, asked to, replaced); never read at opening |
  * | `totalCounts` | `{field, over}`: the obs field holding each cell's total count (its library size), `over` `'all genes'` (the writer's caller's column, before any gene was selected), `'source panel'` (the writer's caller's column, over every gene of the source's gene panel: more than the file stores, not the whole transcriptome) or `'stored genes'` (the sum of X's rows as written); a MuData's maps each modality to its own record, `field` named as the viewer shows it (`rna:total_counts`) |
  * | `in_place` | the elements saves into this Zarr folder wrote and it still holds (`anndata/write/in-place.js`), each `{key, id}` (`slot/key`, a modality's `<modality>:slot/key`; the id its element's `cellucid-in-place` attribute names too): JSON text; what a save into the folder may replace or remove, nothing else (a record this viewer cannot read names nothing); its obs columns are shown beside the columns a launch names (`writtenObsKeys`) |
  * | `priority` | `{seed, specVersion, nObs, levels}`: the file stores its cells in priority order (`anndata/priority-layout.js`): the subsampling specification's `uniform` rank under `seed`, `specVersion` that specification's version, `nObs` the cell count it was written with, `levels` the ascending prefix sizes `varm['cellucid_prefix_counts']` counts at |
@@ -42,9 +42,11 @@
  * @module data/anndata-cellucid-metadata
  */
 
-import { DataSourceErrorCode, explainedFailure } from './data-source.js';
+import { explainedFailure } from './data-source.js';
 import { isObjectRecord, requireObjectKeys } from '../utils/exact-record.js';
-import { ELEMENT_SLOTS, presentedRef } from './anndata/element-slots.js';
+import { elementOfKey, recordEntries } from './anndata/cellucid-records.js';
+import { presentedRef } from './anndata/element-slots.js';
+import { isResultCode } from './kept/result-code.js';
 
 /** The one schema this viewer reads. */
 export const CELLUCID_UNS_SCHEMA = 1;
@@ -116,20 +118,22 @@ function describe(value) {
 }
 
 /**
+ * @param {string} code - The rule `uns['cellucid']` breaks (`DATA_SOURCE_ERROR_CODES`)
  * @param {string} message
  * @param {string} sourceType
  */
-function refuse(message, sourceType) {
+function refuse(code, message, sourceType) {
   return explainedFailure(
     `${message}. uns['cellucid'] is what a file says about itself for Cellucid; ` +
     'write it again with cellucid.prepare() in Python or cellucid_prepare() in R, or remove it.',
-    DataSourceErrorCode.INVALID_FORMAT,
+    code,
     sourceType
   );
 }
 
 function requireMetadataKeys(value, allowed, label, sourceType) {
-  return requireObjectKeys(value, [], allowed, label, message => refuse(message.replace(/\.$/, ''), sourceType));
+  return requireObjectKeys(value, [], allowed, label, (message, { reason }) =>
+    refuse(reason === 'keys' ? 'uns-cellucid-keys' : 'uns-cellucid-record', message.replace(/\.$/, ''), sourceType));
 }
 
 /** One value stored as itself or as a one-element list. */
@@ -140,13 +144,13 @@ function single(value) {
 function requireText(value, label, sourceType, { allowEmpty = false } = {}) {
   const text = single(value);
   if (typeof text !== 'string' || (!allowEmpty && text.length === 0)) {
-    throw refuse(`${label} must be ${allowEmpty ? 'text' : 'non-empty text'}; got ${describe(value)}`, sourceType);
+    throw refuse('uns-cellucid-text', `${label} must be ${allowEmpty ? 'text' : 'non-empty text'}; got ${describe(value)}`, sourceType);
   }
   if (text.length > 0 && text.trim() !== text) {
-    throw refuse(`${label} must not start or end with white space; got ${describe(text)}`, sourceType);
+    throw refuse('uns-cellucid-text-padded', `${label} must not start or end with white space; got ${describe(text)}`, sourceType);
   }
   if (CONTROL.test(text) || INVISIBLE.test(text)) {
-    throw refuse(`${label} holds a character with no glyph, so it would not show as stored: ${describe(text)}`, sourceType);
+    throw refuse('uns-cellucid-text-invisible', `${label} holds a character with no glyph, so it would not show as stored: ${describe(text)}`, sourceType);
   }
   return text;
 }
@@ -201,10 +205,10 @@ function requireUrl(value, label, sourceType) {
   try {
     url = new URL(text);
   } catch {
-    throw refuse(`${label} must be an absolute http(s) address; got ${describe(text)}`, sourceType);
+    throw refuse('uns-cellucid-address', `${label} must be an absolute http(s) address; got ${describe(text)}`, sourceType);
   }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    throw refuse(`${label} must be an absolute http(s) address; got ${describe(text)}`, sourceType);
+    throw refuse('uns-cellucid-address', `${label} must be an absolute http(s) address; got ${describe(text)}`, sourceType);
   }
   return text;
 }
@@ -216,7 +220,7 @@ function requireUrl(value, label, sourceType) {
  * its column list.
  */
 function launchDefaultsOf(value, sourceType) {
-  if (!isObjectRecord(value)) throw refuse(`uns['cellucid']['defaults'] must be a mapping; got ${describe(value)}`, sourceType);
+  if (!isObjectRecord(value)) throw refuse('uns-cellucid-defaults', `uns['cellucid']['defaults'] must be a mapping; got ${describe(value)}`, sourceType);
   const defaults = {};
   for (const [key, stored] of Object.entries(value)) {
     if (key === 'obsKeys') {
@@ -242,18 +246,18 @@ function storedOutlierQuantilesOf(value, sourceType) {
   const label = "uns['cellucid']['outlierQuantiles']";
   requireMetadataKeys(value, OUTLIER_KEYS, label, sourceType);
   for (const key of OUTLIER_KEYS) {
-    if (value[key] === undefined) throw refuse(`${label} must hold '${key}'`, sourceType);
+    if (value[key] === undefined) throw refuse('uns-cellucid-outliers-incomplete', `${label} must hold '${key}'`, sourceType);
   }
   const latentKey = requireText(value.latentKey, `${label}['latentKey']`, sourceType);
   const minPoints = single(value.minPoints);
   if (!Number.isSafeInteger(minPoints) || minPoints < 1) {
-    throw refuse(`${label}['minPoints'] must be a positive integer; got ${describe(value.minPoints)}`, sourceType);
+    throw refuse('uns-cellucid-outliers-min-points', `${label}['minPoints'] must be a positive integer; got ${describe(value.minPoints)}`, sourceType);
   }
-  if (!isObjectRecord(value.fields)) throw refuse(`${label}['fields'] must be a mapping`, sourceType);
+  if (!isObjectRecord(value.fields)) throw refuse('uns-cellucid-outliers-fields', `${label}['fields'] must be a mapping`, sourceType);
   const fields = new Map();
   for (const [key, array] of Object.entries(value.fields)) {
     if (array?.dtype !== 'float32' || !Array.isArray(array.shape) || array.shape.length !== 1) {
-      throw refuse(`${label}['fields']['${key}'] must be a vector of float32 values, one per cell`, sourceType);
+      throw refuse('uns-cellucid-outliers-vector', `${label}['fields']['${key}'] must be a vector of float32 values, one per cell`, sourceType);
     }
     fields.set(key, array.shape[0]);
   }
@@ -263,13 +267,13 @@ function storedOutlierQuantilesOf(value, sourceType) {
 function totalCountsRecordOf(value, label, sourceType) {
   requireMetadataKeys(value, TOTAL_COUNTS_KEYS, label, sourceType);
   for (const key of TOTAL_COUNTS_KEYS) {
-    if (value[key] === undefined) throw refuse(`${label} must hold '${key}'`, sourceType);
+    if (value[key] === undefined) throw refuse('uns-cellucid-totals-incomplete', `${label} must hold '${key}'`, sourceType);
   }
   const field = requireText(value.field, `${label}['field']`, sourceType);
   const over = requireText(value.over, `${label}['over']`, sourceType);
   if (!TOTAL_COUNTS_OVER.includes(over)) {
     const allowed = TOTAL_COUNTS_OVER.map(describe);
-    throw refuse(`${label}['over'] must be ${allowed.slice(0, -1).join(', ')} or ${allowed.at(-1)}; got ${describe(over)}`, sourceType);
+    throw refuse('uns-cellucid-totals-over', `${label}['over'] must be ${allowed.slice(0, -1).join(', ')} or ${allowed.at(-1)}; got ${describe(over)}`, sourceType);
   }
   return Object.freeze({ field, over });
 }
@@ -281,11 +285,11 @@ function totalCountsRecordOf(value, label, sourceType) {
  */
 function totalCountsOf(value, sourceType) {
   const label = "uns['cellucid']['totalCounts']";
-  if (!isObjectRecord(value)) throw refuse(`${label} must be a mapping; got ${describe(value)}`, sourceType);
+  if (!isObjectRecord(value)) throw refuse('uns-cellucid-totals', `${label} must be a mapping; got ${describe(value)}`, sourceType);
   if (Object.hasOwn(value, 'field')) return new Map([[null, totalCountsRecordOf(value, label, sourceType)]]);
   const records = new Map();
   for (const [modality, record] of Object.entries(value)) {
-    if (!isObjectRecord(record)) throw refuse(`${label}['${modality}'] must be a mapping {field, over}; got ${describe(record)}`, sourceType);
+    if (!isObjectRecord(record)) throw refuse('uns-cellucid-totals', `${label}['${modality}'] must be a mapping {field, over}; got ${describe(record)}`, sourceType);
     records.set(modality, totalCountsRecordOf(record, `${label}['${modality}']`, sourceType));
   }
   return records;
@@ -333,6 +337,7 @@ export function requireCellucidFileMetadata(value, sourceType) {
     const schema = single(value.schema);
     if (schema !== CELLUCID_UNS_SCHEMA) {
       throw refuse(
+        'uns-cellucid-schema',
         `uns['cellucid']['schema'] is ${describe(value.schema)}; this viewer reads schema ${CELLUCID_UNS_SCHEMA}` +
         (Number.isSafeInteger(schema) && schema > CELLUCID_UNS_SCHEMA ? ', so open the file in a newer Cellucid' : ''),
         sourceType
@@ -343,7 +348,7 @@ export function requireCellucidFileMetadata(value, sourceType) {
   if (Object.hasOwn(value, 'id')) {
     const id = requireText(value.id, "uns['cellucid']['id']", sourceType);
     if (!isPortableDatasetId(id)) {
-      throw refuse(`uns['cellucid']['id'] ${describe(id)} must be ${PORTABLE_DATASET_ID_RULE}`, sourceType);
+      throw refuse('uns-cellucid-id', `uns['cellucid']['id'] ${describe(id)} must be ${PORTABLE_DATASET_ID_RULE}`, sourceType);
     }
     metadata.id = id;
   }
@@ -376,66 +381,39 @@ export function requireCellucidFileMetadata(value, sourceType) {
 
 /**
  * The computed results a file says it holds (`uns['cellucid']['computed']`,
- * JSON text: a list of `{id, method, recipe, keys}` a copy of the dataset or
- * a package's apply wrote): each id with the elements stored under it. The
+ * JSON text: the history model's `AppliedComputed`s a copy of the dataset or
+ * a package's apply wrote): each id with the code behind its values
+ * (`kept/result-code.js`) and the elements stored under it. The
  * page reads them so that a state which names one of these results finds it
  * in the file (`app/compute/computed-data.js`). A package keeps this record
  * on the object a person works with, so one this viewer cannot read (not
  * JSON, not that list) is not used, never a reason to refuse the file; an
- * entry without an id or keys is passed over.
+ * entry without an id, a code or keys is passed over: its arrays are the
+ * file's own.
  *
  * @param {unknown} value
- * @returns {ReadonlyArray<{id: string, keys: ReadonlyArray<string>}>}
+ * @returns {ReadonlyArray<{id: string, code: string, keys: ReadonlyArray<string>}>}
  */
 function storedComputedOf(value) {
   return Object.freeze(recordEntries(value)
-    .filter(entry => isObjectRecord(entry) && typeof entry.id === 'string' && Array.isArray(entry.keys) && entry.keys.every(key => typeof key === 'string'))
-    .map(entry => Object.freeze({ id: entry.id, keys: Object.freeze([...entry.keys]) })));
+    .filter(entry => isObjectRecord(entry) && typeof entry.id === 'string' && isResultCode(entry.code) && Array.isArray(entry.keys) && entry.keys.every(key => typeof key === 'string'))
+    .map(entry => Object.freeze({ id: entry.id, code: entry.code, keys: Object.freeze([...entry.keys]) })));
 }
 
 /**
- * The entries of a record Cellucid keeps in `uns['cellucid']` as the JSON
- * text of a list (`history_applied`, `computed`, `in_place`), stored as
- * that text or a one-element list of it. A package keeps these records on
- * the object a person works with, so one that is no such list (not text,
- * not JSON, not a list) has no entries: never a reason to refuse the file.
+ * The applies a dataset records (`history_applied`), oldest first, for what
+ * they renamed: each names its history and step. None where one of them is
+ * not to be read: the names before it would not be known.
  *
- * @param {unknown} value
- * @returns {unknown[]}
+ * @param {Object|null} record - `uns['cellucid']` as plain values
+ * @returns {Array<{history: string, step: string, branch: string, renamed: Array<{kind: string, column: string|null, from: string, to: string}>}>}
  */
-export function recordEntries(value) {
-  const text = single(value);
-  if (typeof text !== 'string') return [];
-  let entries;
-  try {
-    entries = JSON.parse(text);
-  } catch {
-    return [];
-  }
-  return Array.isArray(entries) ? entries : [];
-}
-
-/**
- * The element a name in Cellucid's records stands for, the other way from
- * how they write one (`computed`'s keys and `in_place`'s,
- * `app/compute/computed-value.js` `elementKey`, `anndata/write/in-place.js`
- * `inPlaceKey`): `slot/key`, a modality's `<modality>:slot/key`. A `:` after
- * the first `/` is the key's own (an obs column `obs/rna:depth` of the
- * global obs). Null for a name that is no element of a slot of
- * `anndata/element-slots.js` `ELEMENT_SLOTS`.
- *
- * @param {string} name
- * @returns {{slot: string, key: string, modality: string|null}|null}
- */
-export function elementOfKey(name) {
-  const slash = name.indexOf('/');
-  const colon = name.indexOf(':');
-  const modality = colon >= 0 && colon < slash ? name.slice(0, colon) : null;
-  const rest = modality === null ? name : name.slice(colon + 1);
-  const at = rest.indexOf('/');
-  const slot = rest.slice(0, at);
-  if (at < 0 || at === rest.length - 1 || !Object.hasOwn(ELEMENT_SLOTS, slot)) return null;
-  return { slot, key: rest.slice(at + 1), modality };
+export function appliesRecorded(record) {
+  const entries = isObjectRecord(record) ? recordEntries(record.history_applied) : [];
+  const isText = value => typeof value === 'string';
+  const readable = entry => isObjectRecord(entry) && [entry.history, entry.step, entry.branch].every(isText) && Array.isArray(entry.renamed)
+    && entry.renamed.every(move => isObjectRecord(move) && [move.kind, move.from, move.to].every(isText) && (move.column === null || isText(move.column)));
+  return /** @type {any} */ (entries.every(readable) ? entries : []);
 }
 
 /**

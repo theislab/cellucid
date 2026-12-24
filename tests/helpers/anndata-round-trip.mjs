@@ -55,7 +55,9 @@ import { setNextCellSubsetRequest } from '../../assets/js/data/cell-subset-polic
 import { openDatasetStore, openTranscodedStore } from '../../assets/js/data/anndata/open.js';
 import { readUnsCellucid, readUnsCellucidRecords } from '../../assets/js/data/anndata/uns.js';
 import { requireCellucidFileMetadata } from '../../assets/js/data/anndata-cellucid-metadata.js';
+import { valuesName } from '../../assets/js/data/kept/computed-format.js';
 import { isArrayNode, isGroup } from '../../assets/js/formats/store.js';
+import { elementPath } from '../../assets/js/data/anndata/element-slots.js';
 import { createCellIdentity } from '../../assets/js/data/cell-identity.js';
 import { openHistoryFile } from '../../assets/js/app/session/history-file.js';
 import { keepCarried } from '../../assets/js/app/session/session-serializer.js';
@@ -66,7 +68,6 @@ import {
   analysesApplied, chooseStep, computedApplied, geneSetFrame, historyApplied, planAnnDataCopy, unwritableName,
 } from '../../assets/js/app/history/exports/anndata-copy.js';
 import { requireElementKey } from '../../assets/js/data/anndata/write/names.js';
-import { goldenCopiesOf, goldenCopyValues } from './golden-copies.mjs';
 import { memorySink } from './anndata-copy.mjs';
 import { dumpRows, dumpStore, elementRow } from './anndata-dump.mjs';
 import { folderHandle, scratchFolder } from './folder-handle.mjs';
@@ -85,6 +86,12 @@ export const TABLE = JSON.parse(readFileSync(path.join(FIXTURES, 'anndata-round-
 export function casesOf(driver, tier) {
   return TABLE.cases.filter(each => each.driver === driver && each.tier === tier);
 }
+
+/**
+ * Why the cross-language tests beside the matrix (`anndata-round-trip-cross-language-*`) do not run in the tier
+ * asked for, or false: the heavy tier (`CELLUCID_ROUND_TRIP_TIER=heavy`) runs the Suo cases only.
+ */
+export const BESIDE_THE_MATRIX = process.env.CELLUCID_ROUND_TRIP_TIER === 'heavy' ? 'the heavy tier runs the Suo cases only' : false;
 
 /** A fixture input's path (`tests/fixtures/<fixture>`), or null for an input reached another way. */
 export function inputPath(id) {
@@ -117,7 +124,7 @@ const goldens = new Map();
 /**
  * A golden of the table (`sessions[id]`): its expected reading, and its
  * session file read whole as the app reads it (`openHistoryFile`): the
- * trackers, every value, and what it carries of computed results.
+ * histories, every value, and what it carries of computed results.
  */
 export async function goldenOf(id) {
   if (!goldens.has(id)) {
@@ -129,13 +136,13 @@ export async function goldenOf(id) {
       const eager = await file.readEager();
       const rest = await file.readRest();
       const values = new Map([...eager.values, ...(rest.values ?? new Map())]);
-      const journals = new Map((rest.journals ?? []).map(entry => [entry.tracker, entry.journal]));
-      const trackers = eager.history.trackers.map(tracker => ({ ...tracker, journal: journals.get(tracker.id) ?? tracker.journal ?? [] }));
+      const journals = new Map((rest.journals ?? []).map(entry => [entry.history, entry.journal]));
+      const histories = eager.history.histories.map(history => ({ ...history, journal: journals.get(history.id) ?? history.journal ?? [] }));
       const carried = {
         scopes: eager.computed?.scopes ?? new Map(),
         results: [...(eager.computed?.results ?? []), ...(rest.computed?.results ?? [])],
       };
-      return { id, expected, trackers, activeTracker: eager.history.activeTracker, values, carried, said: resultsSaid(values) };
+      return { id, expected, histories, activeHistory: eager.history.activeHistory, values, carried, said: resultsSaid(values) };
     })());
   }
   return goldens.get(id);
@@ -153,9 +160,10 @@ function resultsSaid(values) {
   return said;
 }
 
-/** The entry of a golden's apply sequence named `name`. */
+/** The entry of a golden's apply sequence named `name`; `columns`: the MuData golden's branch of a modality's names. */
 export function entryOf(golden, name) {
-  const entry = golden.expected.apply.sequence.find(each => each.name === name);
+  const { sequence, columns } = golden.expected.apply;
+  const entry = name === 'columns' && columns !== undefined ? { history: null, branch: columns.branch, step: null } : sequence.find(each => each.name === name);
   if (entry === undefined) throw new Error(`${golden.id} has no apply entry ${name}`);
   return entry;
 }
@@ -202,11 +210,11 @@ async function restore(page, golden) {
   page.restored = golden.id;
 }
 
-/** The golden's trackers with the entry's step shown: what the page's history snapshot answers there. */
+/** The golden's histories with the entry's step shown: what the page's history snapshot answers there. */
 function shownAt(golden, entry) {
-  const choice = chooseStep(golden.trackers, { activeTracker: golden.activeTracker, tracker: entry.tracker, branch: entry.branch, step: entry.step });
-  const trackers = golden.trackers.map(each => (each.id === choice.tracker.id ? { ...each, headId: choice.step, activeBranch: choice.branch } : each));
-  return { trackers, activeTracker: choice.tracker.id, choice: chooseStep(trackers, { activeTracker: choice.tracker.id }) };
+  const choice = chooseStep(golden.histories, { activeHistory: golden.activeHistory, history: entry.history, branch: entry.branch, step: entry.step });
+  const histories = golden.histories.map(each => (each.id === choice.history.id ? { ...each, headId: choice.step, activeBranch: choice.branch } : each));
+  return { histories, activeHistory: choice.history.id, choice: chooseStep(histories, { activeHistory: choice.history.id }) };
 }
 
 /**
@@ -227,9 +235,9 @@ function openCells(page, nOriginal) {
  * mounted from the computed store.
  */
 async function mountAt(page, value) {
-  const stored = new Map(page.adapter.getFileMetadata().computed.map(({ id, keys }) => [id, new Set(keys)]));
+  const stored = new Map(page.adapter.getFileMetadata().computed.map(({ id, code, keys }) => [valuesName(id, code), new Set(keys)]));
   const results = value.results.flatMap(result => {
-    const held = stored.get(result.id);
+    const held = stored.get(valuesName(result.id, result.code));
     const rest = held === undefined ? result.elements : result.elements.filter(element => !held.has(`${element.modality ? `${element.modality}:` : ''}${element.slot}/${element.key}`));
     return rest.length === 0 ? [] : [{ ...result, elements: rest }];
   });
@@ -254,10 +262,10 @@ async function planEntry(page, golden, entry, { inPlace }) {
   const { stored: storedResults } = await mountAt(page, value);
   const mapping = valueOf('mapping');
   const refOf = ({ slot, key, modality }) => ({ slot, key, modality: modality ?? null });
-  const mounted = value.results.flatMap(result => result.elements.map(element => ({ result: result.id, ...refOf(element) })));
+  const mounted = value.results.flatMap(result => result.elements.map(element => ({ result, ...refOf(element) })));
   // A result is here when the store kept it (the session carried it) or the file holds it.
-  const kept = new Set(golden.carried.results.map(result => result.id));
-  const here = id => kept.has(id) || storedResults.has(id);
+  const kept = new Set(golden.carried.results.map(result => valuesName(result.id, result.code)));
+  const here = ({ id, code }) => kept.has(valuesName(id, code)) || storedResults.has(valuesName(id, code));
   const stored = await adapter.readCopyTarget([], { without: mounted.map(refOf) });
   const notMade = mounted.filter(element => !here(element.result)).map(refOf);
   const columns = new Map();
@@ -269,15 +277,13 @@ async function planEntry(page, golden, entry, { inPlace }) {
   const listed = new Set(analysesApplied(stored.cellucid).map(each => each.key));
   const { expected } = golden;
   const cells = openCells(page, stored.nObs);
-  const overlays = valueOf('field-overlays');
-  const copies = overlays === undefined ? [] : goldenCopiesOf(overlays);
   const target = {
     nObs: stored.nObs,
+    modalities: stored.modalities,
     obsColumns: stored.obsColumns,
-    modalityColumns: new Set(stored.modalityColumns),
-    unsKeys: stored.unsKeys,
     keysOf: ({ slot, modality }) => stored.elements[slot]?.[modality ?? ''] ?? [],
-    carried: here,
+    columnsOf: element => stored.tables[elementPath(element)] ?? null,
+    carried: result => (here(result) ? result.code : null),
     computedColumn: element => readColumn(element.key, notMade),
     colors: async column => (await adapter.readCopyTarget([], { colors: [column], without: mounted.map(refOf) })).colors[column] ?? null,
     cellucid: stored.cellucid,
@@ -286,12 +292,6 @@ async function planEntry(page, golden, entry, { inPlace }) {
     geneIdOf: () => name => name,
     known: cells.kept,
     column: column => readColumn(column, mounted.map(refOf)),
-    // A person's copies of computed numbers, as the open fields hold them: their values on the open cells.
-    copiedValues: async field => {
-      if (!copies.some(each => each.id === field.id)) throw new Error(`The field "${field.key}" is not open, so its values cannot be copied.`);
-      const { values } = goldenCopyValues(expected, field);
-      return { cells: cells.positions, values: Float32Array.from(cells.positions, cell => values[cell]) };
-    },
     geneNames: geneSetFrame(mapping) === null ? null : (geneSetFrame(mapping).varAxis === 'raw' ? expected.dataset.raw.var_names : expected.dataset.var_names),
   };
   const made = await planAnnDataCopy({
@@ -423,7 +423,8 @@ async function cellOrderOf(root, prefix, names) {
   return stored.map(name => at.get(name) ?? -1);
 }
 
-const listed = values => Array.from(values, value => (typeof value === 'number' && Number.isNaN(value) ? null : typeof value === 'bigint' ? Number(value) : value));
+/** Values as the golden writes them (`scripts/generate-history-golden.mjs` `jsonNumbers`): NaN is null, and an infinity its name. */
+const listed = values => Array.from(values, value => (typeof value === 'bigint' ? Number(value) : typeof value !== 'number' || Number.isFinite(value) ? value : Number.isNaN(value) ? null : String(value)));
 
 /** A column of the store read into the golden's cell order: `[values by golden cell]`, a cell not stored undefined; a gene's column (no `order`) as stored. */
 function inGoldenOrder(values, order, n) {
@@ -497,6 +498,16 @@ function onStored(value, order, n) {
   return value;
 }
 
+/** Two values as the golden writes them: an empty string when they are one, else each from a little before where they first differ. */
+function againstGolden(name, actual, wanted) {
+  const [one, other] = [actual, wanted].map(value => String(JSON.stringify(value)));
+  if (one === other) return '';
+  let at = 0;
+  while (one[at] === other[at]) at++;
+  const from = text => `${at > 40 ? '…' : ''}${text.slice(Math.max(0, at - 40), at + 120)}`;
+  return `${name}: ${from(one)} where the golden holds ${from(other)}`;
+}
+
 /**
  * One element of a written store against the golden: an empty string when it
  * is as expected, else what differs (or that it is absent).
@@ -511,11 +522,15 @@ async function elementAgainst(root, name, held, context) {
   if (!isGroup(frame)) return `${name}: absent (no ${slot})`;
   const node = slot === 'raw' ? frame.get(key.slice('var/'.length)) : frame.get(key);
   if (node === null || node === undefined || (!isGroup(node) && !isArrayNode(node))) return `${name}: absent`;
-  const order = slot === 'obs' || slot === 'obsm' || slot === 'obsp' ? await cellOrderOf(root, prefix, names) : null;
-  const want = held.content === 'computed' ? computedValue(expected, held) : null;
+  const computed = held.content === 'computed';
+  const order = slot === 'obs' || slot === 'obsm' || slot === 'obsp' || (computed && slot === 'layers') ? await cellOrderOf(root, prefix, names) : null;
+  const want = computed ? computedValue(expected, held) : null;
+  // The golden's value of each cell of a modality, on the dataset's cells: a store of every cell holds none of the ones the modality did not measure.
+  const measured = prefix === '' || order === null ? null : expected.dataset.mod[prefix.split('/')[1]].obs_names;
+  const onCells = values => (measured === null || measured.length === n ? values : Array.from(inGoldenOrder(values, measured.map(cell => names.indexOf(cell)), n), value => value ?? null));
   const differs = (whole, wholeWanted) => {
     const [actual, wanted] = [onStored(whole, order, n), onStored(wholeWanted, order, n)];
-    return JSON.stringify(actual) === JSON.stringify(wanted) ? '' : `${name}: ${JSON.stringify(actual).slice(0, 160)} where the golden holds ${JSON.stringify(wanted).slice(0, 160)}`;
+    return againstGolden(name, actual, wanted);
   };
   if (held.content === 'own') return ownAgainst(node, name, held, { ...context, order });
   if (held.content === 'record') return isGroup(node) ? '' : `${name}: not a mapping`;
@@ -526,7 +541,7 @@ async function elementAgainst(root, name, held, context) {
   if (want.categories !== undefined) {
     const column = await columnByCell(node, order, n);
     const categories = held.categories ?? want.categories;
-    const labels = want.codes.map(code => (code < 0 ? null : categories[code]));
+    const labels = onCells(want.codes.map(code => (code < 0 ? null : categories[code])));
     return differs({ categories: column.categories, labels: column.labels }, { categories, labels });
   }
   // As a page holds it (`form: 'viewer'`, the cell export): flags as a categorical of booleans, numbers float32.
@@ -539,7 +554,7 @@ async function elementAgainst(root, name, held, context) {
     if (held.form === 'viewer' && column.labels !== undefined) return differs(column.labels.map(label => label ?? null), want.values);
     const values = want.dtype === 'bool' ? column.values.map(Boolean) : column.values.map(value => (value === undefined ? null : value));
     const wanted = held.form === 'viewer' && column.dtype === 'Float32Array' ? want.values.map(value => (value === null ? null : Math.fround(value))) : want.values;
-    return differs(values, wanted);
+    return differs(values, onCells(wanted));
   }
   if (want.columns !== undefined) {
     const columns = Array.from(node.attrs['column-order'], String);
@@ -551,10 +566,18 @@ async function elementAgainst(root, name, held, context) {
     const byCell = slot === 'obsm' ? inGoldenOrder(rows, order, n) : rows;
     return differs({ columns, rows: byCell }, { columns: want.columns, rows: want.rows });
   }
+  if (want.table !== undefined) {
+    // A table of rows of its own: its columns by name, each a row's value; a column's categories by the names an apply gave them.
+    const columns = Array.from(node.attrs['column-order'], String);
+    const read = await Promise.all(columns.map(column => node.get(column).read()));
+    return differs(columns.map((column, at) => ({ name: column, values: listed(read[at]) })), want.table.map(({ name: column, values }) => ({ name: column, values: want.labels.includes(column) ? values.map(value => held.names?.[value] ?? value) : values })));
+  }
+  // Counts without their ambient RNA: a matrix of the cells by the genes, only its rows by cell.
+  if (want.of !== undefined) return graphAgainst(node, name, want, order, context.doubles === true, false);
   if (want.nnz !== undefined) return graphAgainst(node, name, want, order, context.doubles === true);
   if (want.rows !== undefined) {
-    const rows = (await rowsByCell(node, order, n, slot === 'obsm')).map(row => (row.every(value => value === null) ? null : row));
-    return differs(rows, want.rows);
+    const rows = (await rowsByCell(node, order, n, slot === 'obsm' || slot === 'layers')).map(row => (row.every(value => value === null) ? null : row));
+    return differs(rows, onCells(want.rows));
   }
   if (held.structure === 'uns.cell') {
     // A cell by its row in the store's order (a store in priority order moves it with the cells): the golden's row of that cell.
@@ -567,20 +590,23 @@ async function elementAgainst(root, name, held, context) {
 }
 
 /**
- * A graph against the golden's fingerprint of it: shape, nnz, sums, and the sampled rows, each cell by name. Its
- * weights are float32, or (`doubles`, an R object's) doubles each of which is a float32 value.
+ * A sparse matrix against the golden's fingerprint of it: shape, nnz, sums, and the sampled rows, each cell by name
+ * (of a graph, its columns too: `graph`; a matrix that is no graph is dense where the matrix it is made of is). Its
+ * values are float32, or (`doubles`, an R object's) doubles each of which is a float32 value.
  */
-async function graphAgainst(node, name, want, order, doubles) {
-  if (!isGroup(node) || !['csr_matrix', 'csc_matrix'].includes(node.attrs['encoding-type'])) return `${name}: not a sparse matrix`;
-  const [indptr, indices, data] = await Promise.all(['indptr', 'indices', 'data'].map(part => node.get(part).read()));
-  const shape = Array.from(node.attrs.shape, Number);
+async function graphAgainst(node, name, want, order, doubles, graph = true) {
+  const dense = !graph && isArrayNode(node);
+  if (!dense && (!isGroup(node) || !['csr_matrix', 'csc_matrix'].includes(node.attrs['encoding-type']))) return `${name}: not a sparse matrix`;
+  const [indptr, indices, data] = dense ? [[], [], await node.read()] : await Promise.all(['indptr', 'indices', 'data'].map(part => node.get(part).read()));
+  const shape = Array.from(dense ? node.shape : node.attrs.shape, Number);
   // Every entry by golden cell: (row, column, weight).
   const entries = [];
-  const csr = node.attrs['encoding-type'] === 'csr_matrix';
+  const csr = !dense && node.attrs['encoding-type'] === 'csr_matrix';
+  if (dense) data.forEach((value, at) => { if (value !== 0) entries.push([order[Math.floor(at / shape[1])], at % shape[1], value]); });
   for (let line = 0; line + 1 < indptr.length; line++) {
     for (let k = Number(indptr[line]); k < Number(indptr[line + 1]); k++) {
       const [r, c] = csr ? [line, Number(indices[k])] : [Number(indices[k]), line];
-      entries.push([order[r], order[c], data[k]]);
+      entries.push([order[r], graph ? order[c] : c, data[k]]);
     }
   }
   const failures = [];
@@ -591,7 +617,7 @@ async function graphAgainst(node, name, want, order, doubles) {
   const sum = entries.reduce((total, entry) => total + entry[2], 0);
   if (Math.abs(sum - want.data_sum) > 1e-6 * Math.max(1, Math.abs(want.data_sum))) failures.push(`weights sum ${sum}`);
   const indexSum = entries.reduce((total, entry) => total + entry[1], 0);
-  if (indexSum !== want.index_sum) failures.push(`index sum ${indexSum}`);
+  if (graph && indexSum !== want.index_sum) failures.push(`index sum ${indexSum}`);
   for (const [cell, row] of Object.entries(want.rows)) {
     const got = entries.filter(entry => entry[0] === Number(cell)).map(entry => [entry[1], entry[2]]).sort((a, b) => a[0] - b[0]);
     const wanted = row.indices.map((column, i) => [column, row.data[i]]).sort((a, b) => a[0] - b[0]);
@@ -605,7 +631,7 @@ async function ownAgainst(node, name, held, { expected, n, order }) {
   const { dataset } = expected;
   const differs = (whole, wholeWanted) => {
     const [actual, wanted] = [onStored(whole, order, n), onStored(wholeWanted, order, n)];
-    return JSON.stringify(actual) === JSON.stringify(wanted) ? '' : `${name}: ${JSON.stringify(actual).slice(0, 160)} where the golden holds ${JSON.stringify(wanted).slice(0, 160)}`;
+    return againstGolden(name, actual, wanted);
   };
   if (held.from !== 'dataset') {
     // A column an apply wrote as the object then holds it (the categoricals golden's own).
@@ -634,7 +660,7 @@ async function ownAgainst(node, name, held, { expected, n, order }) {
   return '';
 }
 
-/** An element a domain of the session wrote (a field, a highlight, a gene set's column, a Marker genes record). */
+/** An element a domain of the session wrote (a field, a highlight, a gene set's column, an analysis's record). */
 async function domainAgainst(node, name, held, { expected, n, order, root, sessionValue }) {
   const differs = (whole, wholeWanted) => {
     const [actual, wanted] = [onStored(whole, order, n), onStored(wholeWanted, order, n)];
@@ -646,7 +672,7 @@ async function domainAgainst(node, name, held, { expected, n, order, root, sessi
     if (want === undefined) return '';
     return differs(Array.from(await node.read(), Boolean), want.values);
   }
-  if (held.kind === 'analysis-result') return analysisAgainst(node, name, analysisAsHeld(expected.apply.analyses[held.key], root, expected));
+  if (held.kind === 'analysis-result') return analysisAgainst(node, name, await analysisAsHeld(expected.apply.analyses[held.key], root, expected));
   const want = sessionValue(held);
   if (want === null) return '';
   const column = await columnByCell(node, order, n);
@@ -656,27 +682,39 @@ async function domainAgainst(node, name, held, { expected, n, order, root, sessi
 }
 
 /**
- * The shared record (`apply.analyses[key]`) as the written object names its grouping column. The record names the
- * column as the golden's sequence leaves it; a save into the folder renames no column (its `column-renamed` rows are
- * not applied), so what it writes names the column the folder holds, the one the sequence renamed from.
+ * The shared record (`apply.analyses[key]`) as the written object names its grouping column and that column's
+ * categories. The record names them as the golden's sequence leaves them; a save into the folder renames no column of
+ * its own and no category of one (its `column-renamed` and `categories-renamed` rows are not applied), so what it
+ * writes names what the folder holds, the one the sequence renamed from. A record names a category as a field of a
+ * record array or a column of a data frame, an enrichment's table in the values of its column `group`.
  */
-function analysisAsHeld(want, root, expected) {
+async function analysisAsHeld(want, root, expected) {
   const groupby = want?.params?.groupby;
   const obs = root.get('obs');
-  const columns = isGroup(obs) ? Array.from(obs.attrs['column-order'] ?? [], String) : [];
-  if (typeof groupby !== 'string' || columns.includes(groupby)) return want;
-  const from = expected.apply.sequence.flatMap(entry => entry.rows ?? [])
-    .filter(row => row.kind === 'column-renamed' && row.status === 'write' && row.name === groupby)
-    .map(row => row.from[0]).find(name => columns.includes(name));
-  return from === undefined ? want : { ...want, params: { ...want.params, groupby: from } };
+  if (typeof groupby !== 'string' || !isGroup(obs)) return want;
+  const renames = expected.apply.sequence.flatMap(entry => entry.rows ?? []).filter(row => row.status === 'write');
+  const columns = Array.from(obs.attrs['column-order'] ?? [], String);
+  const column = columns.includes(groupby) ? groupby
+    : renames.filter(row => row.kind === 'column-renamed' && row.name === groupby).map(row => row.from[0]).find(name => columns.includes(name));
+  if (column === undefined) return want;
+  const categories = Array.from(await obs.get(column).get('categories').read(), String);
+  const held = name => (categories.includes(name) ? name
+    : renames.find(row => row.kind === 'categories-renamed' && row.column === groupby && row.name === name)?.from[0] ?? name);
+  const named = list => list.map(each => (each.name === 'group' ? { ...each, values: each.values.map(held) } : { ...each, name: held(each.name) }));
+  return Object.fromEntries(Object.entries(want).map(([part, value]) => {
+    if (part === 'params') return [part, { ...value, groupby: column }];
+    if (value?.$records !== undefined) return [part, { $records: { ...value.$records, fields: named(value.$records.fields) } }];
+    if (value?.$frame !== undefined) return [part, { $frame: { ...value.$frame, columns: named(value.$frame.columns) } }];
+    return [part, value];
+  }));
 }
 
 /** A value as JSON with each mapping's keys sorted: a record read back in any key order is the same record. */
 const keyed = value => JSON.stringify(value, (_, item) => (item !== null && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : item));
 
 /**
- * A Marker genes result against the shared record (`apply.analyses[key]`),
- * as scanpy keeps one: each record array's fields, each frame's index and
+ * An analysis's result against the shared record (`apply.analyses[key]`),
+ * as an object keeps one: each record array's fields, each frame's index and
  * columns, every other part as `recordOf` reads it.
  */
 async function analysisAgainst(node, name, want) {
@@ -741,10 +779,6 @@ function sessionValues(golden, entryName, known) {
       const labels = new Array(n).fill(null);
       cells.forEach((cell, i) => { if (isOpen(cell) && field.codes.values[i] !== missing) labels[cell] = field.categories[field.codes.values[i]]; });
       return { categories: [...field.categories], labels };
-    }
-    if (field.sourceField !== null && field.sourceField !== undefined) {
-      const { values } = goldenCopyValues(golden.expected, field);
-      return { values: Array.from(values, (value, cell) => (isOpen(cell) && !Number.isNaN(value) ? Math.fround(value) : null)) };
     }
     if (field.values === undefined) return null;
     const cells = cellsOf(field.values.cells);

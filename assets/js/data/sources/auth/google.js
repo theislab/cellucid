@@ -53,6 +53,7 @@ import { finalSignInFailure, getSignInSteps } from './sign-in.js';
 import { readSignInRecord, removeSignIn, setSignInExpiry, writeSignInRecord } from './token-store.js';
 import { createLinkNonce, pageEnd } from './window-link.js';
 import { awaitWithSignal } from '../../../utils/abort.js';
+import { createOpaqueId } from '../../../utils/opaque-id.js';
 
 /** Google's OAuth 2.0 token revocation endpoint (RFC 7009). */
 export const REVOKE_URL = 'https://oauth2.googleapis.com/revoke';
@@ -77,7 +78,8 @@ const STEP_ACTIONS = Object.freeze({
 
 function validRecord(record) {
   return typeof record.accessToken === 'string' && record.accessToken !== '' &&
-    Number.isFinite(record.expiresAt) && typeof record.scope === 'string';
+    Number.isFinite(record.expiresAt) && typeof record.scope === 'string' &&
+    typeof record.connection === 'string' && record.connection !== '';
 }
 
 /** A refusal the person reads, with a code the UI and tests can name. */
@@ -122,7 +124,7 @@ function describeGoogleError(error) {
     case 'access_denied':
       return signInFailure(
         'You declined Cellucid\'s request to read the Google Drive files you choose for it. Sign in again and allow it.',
-        'DECLINED',
+        'sign-in-declined',
         { retryAction: 'Sign in again' }
       );
     case 'admin_policy_enforced':
@@ -130,7 +132,7 @@ function describeGoogleError(error) {
         'Your Google Workspace administrator does not allow Cellucid for this account. Ask them to allow it ' +
         '(the Cellucid documentation, "Google Workspace accounts: administrator approval", says how), or sign ' +
         'in with a personal Google account.',
-        'ADMIN_POLICY',
+        'sign-in-admin-policy',
         { retryAction: 'Use another account', help: GOOGLE_ADMIN_HELP, prompt: 'select_account' }
       );
     case 'org_internal':
@@ -141,29 +143,29 @@ function describeGoogleError(error) {
       return signInFailure(
         `Google does not accept this site's sign-in (${error}). The problem is the site's, not your account's: ` +
         'open Cellucid at www.cellucid.com.',
-        'NOT_AVAILABLE',
+        'sign-in-site-refused',
         { final: true }
       );
     case 'popup_failed_to_open':
       return signInFailure(
         'The browser blocked Google\'s sign-in window. Allow pop-ups for this site and try again.',
-        'POPUP_BLOCKED'
+        'sign-in-popup-blocked'
       );
     case 'script_blocked':
       return signInFailure(
         'Google\'s sign-in could not be loaded: the network or a browser extension blocked accounts.google.com or apis.google.com.',
-        'SCRIPT_BLOCKED'
+        'sign-in-script-blocked'
       );
     case 'popup_closed':
       return signInFailure(
         'Google\'s sign-in window was closed before it finished. If Google said "Access blocked", your ' +
         'organization\'s administrator does not allow Cellucid: sign in with a personal Google account, or ask ' +
         'them (the Cellucid documentation, "Google Workspace accounts: administrator approval", says how).',
-        'POPUP_CLOSED',
+        'sign-in-popup-closed',
         { help: GOOGLE_ADMIN_HELP }
       );
     default:
-      return signInFailure(`Google sign-in did not finish (${error}).`, 'DECLINED');
+      return signInFailure(`Google sign-in did not finish (${error}).`, 'sign-in-failed');
   }
 }
 
@@ -239,12 +241,12 @@ export function createGoogleAuth({
   /** Keep the sign-in the window answered with (`google-window.js`), asked for at `askedAt`. */
   function adopt(answer, askedAt) {
     if (typeof answer?.accessToken !== 'string' || answer.accessToken === '' || !Number.isFinite(Number(answer.expiresIn))) {
-      throw new GoogleSignInError('Google did not return a sign-in.', 'NO_TOKEN');
+      throw new GoogleSignInError('Google did not return a sign-in.', 'sign-in-no-token');
     }
     if (!String(answer.scope ?? '').split(' ').includes(DRIVE_FILE_SCOPE)) {
       throw new GoogleSignInError(
         'Google did not grant access to the files you choose for Cellucid. Sign in again and allow it.',
-        'SCOPE_DENIED'
+        'sign-in-scope-denied'
       );
     }
     // Counted from when the token was asked for: it cannot have been issued earlier.
@@ -252,6 +254,7 @@ export function createGoogleAuth({
       accessToken: answer.accessToken,
       expiresAt: askedAt + Number(answer.expiresIn) * 1000,
       scope: String(answer.scope),
+      connection: createOpaqueId(),
     };
     writeSignInRecord(STORE_NAME, session);
     setSignInExpiry(STORE_NAME, session.expiresAt, now);
@@ -282,7 +285,7 @@ export function createGoogleAuth({
       : new GoogleSignInError(
         `No sign-in window opened for Cellucid inside this page${embedderWords()}. ` +
         'Allow pop-ups, or open Cellucid in its own tab, such as www.cellucid.com.',
-        'POPUP_BLOCKED'
+        'sign-in-popup-blocked'
       );
   }
 
@@ -293,7 +296,7 @@ export function createGoogleAuth({
         ? 'Google\'s sign-in window did not answer. Close it and click the button again.'
         : `Google's sign-in window did not reach Cellucid inside this page${embedderWords()}. ` +
           'Open Cellucid in its own tab, such as www.cellucid.com.',
-      'NO_ANSWER'
+      'sign-in-no-answer'
     );
   }
 
@@ -315,18 +318,18 @@ export function createGoogleAuth({
   /** Show Google's picker on `fileId` in the window of `link`: the id the person selected. */
   async function windowPick(link, fileId, signal) {
     const token = validToken();
-    if (token === null) throw new GoogleSignInError('Google sign-in expired.', 'EXPIRED');
+    if (token === null) throw new GoogleSignInError('Google sign-in expired.', 'sign-in-expired');
     const answer = await link.request(pickRequest(fileId, token), { signal });
     if (typeof answer?.picked === 'string') return answer.picked;
     if (answer?.picked === null) {
       throw new GoogleSignInError(
         'Google\'s file picker was closed without choosing the file, so Cellucid cannot read it. ' +
         'If the picker showed no file, your Google account has no access to it: ask its owner to share it with you.',
-        'NOT_PICKED'
+        'drive-no-file-picked'
       );
     }
     if (answer?.error === 'script_blocked') throw describeGoogleError('script_blocked');
-    throw new GoogleSignInError('Google\'s file picker returned no file.', 'NOT_PICKED');
+    throw new GoogleSignInError('Google\'s file picker returned no file.', 'drive-no-file-picked');
   }
 
   /**
@@ -391,7 +394,7 @@ export function createGoogleAuth({
    */
   function inWindow({ kind, text, subject = null, signal = null, claims = null }, work) {
     const refusal = whyNoSignIn();
-    if (refusal !== null) return Promise.reject(new GoogleSignInError(refusal, 'NOT_AVAILABLE'));
+    if (refusal !== null) return Promise.reject(new GoogleSignInError(refusal, 'sign-in-not-offered'));
     return steps.request({
       account: 'google',
       kind,
@@ -458,6 +461,11 @@ export function createGoogleAuth({
     return validToken() !== null;
   }
 
+  /** A name of this sign-in's own, made when the person signed in; null when not signed in now. */
+  function connection() {
+    return signedIn() ? session.connection : null;
+  }
+
   /** The token Google refused (HTTP 401): it is forgotten, and the next read asks again. */
   function refused(token) {
     if (session?.accessToken === token) {
@@ -478,6 +486,7 @@ export function createGoogleAuth({
     inWindow,
     signOut,
     signedIn,
+    connection,
     refused,
     get apiKey() {
       return config.apiKey;

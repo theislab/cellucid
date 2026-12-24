@@ -105,7 +105,9 @@
  * from a pass's first block to its last (measured: developer doc 40, the matrix pass).
  * A tunnel to a remote server (`ssh -L`) is a loopback
  * address too and is priced so: its first gene is read for every open cell
- * unless that is past the gene time even at a disk's rate. A notebook kernel's host (the widget's,
+ * unless that is past the gene time even at a disk's rate. The time said for
+ * reading genes for more cells is the tunnel's own, once measured
+ * (`reader/gene-sample.js` `geneSampleCost`). A notebook kernel's host (the widget's,
  * `host-fetch.js` `EMBEDDED_HOST_ORIGIN`) is not one: the kernel may run
  * across the internet (Colab, a JupyterHub), and is priced as measured.
  *

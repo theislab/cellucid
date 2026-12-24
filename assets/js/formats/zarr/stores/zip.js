@@ -24,7 +24,7 @@ export function zipStore(archive, { name } = {}) {
   const all = entryMap(archive);
   const prefix = storeRootPrefix(all.keys());
   if (prefix === null) {
-    throw new ZarrFormatError(`${archive.name} does not hold a Zarr store: no zarr.json, .zgroup, .zarray or .zmetadata at its top or inside its one folder.`);
+    throw new ZarrFormatError('zarr-not-a-store', `${archive.name} does not hold a Zarr store: no zarr.json, .zgroup, .zarray or .zmetadata at its top or inside its one folder.`);
   }
   const map = prefix === '' ? all : entryMap(archive, prefix);
   const storeName = name ?? (prefix ? prefix.slice(0, -1) : archive.name.replace(/\.zip$/i, ''));
@@ -56,20 +56,26 @@ export function zipStore(archive, { name } = {}) {
         return bounds.map(([start, end]) => whole.subarray(start, end));
       }
       return Promise.all(bounds.map(([start, end]) => {
-        if (end > entry.size) throw new ZarrFormatError(`${storeName}: '${key}' is shorter than its index says.`);
+        if (end > entry.size) throw new ZarrFormatError('zarr-key-truncated', `${storeName}: '${key}' is shorter than its index says.`);
         return entry.readRange(start, end - start, options);
       }));
     },
+    fileSize: async key => entryOf(key)?.size ?? null,
     storedSize: key => entryOf(key)?.compressedSize ?? 0,
     /** The bytes a read of `key` would fetch now (none for an absent key: `ZipEntry.bytesToFetch`). */
     bytesToFetch: key => entryOf(key)?.bytesToFetch() ?? 0,
+    inMemory: key => entryOf(key)?.inMemory() ?? false,
+    keepsInMemory: () => archive.keepsInMemory(),
     keptReady: archive.keptReady,
     /** What one more request costs on the archive's link, in bytes (its merge gap). */
     ...(archive.link == null ? {} : { mergeGapBytes: () => archive.link.mergeGapBytes }),
+    readsAnew: archive.readsAnew,
+    letGoOfCopies: () => archive.letGoOfCopies(),
     list: () => [...map.keys()],
     stats: () => {
       const { bytes, requests } = archive.stats();
       return { bytes, requests };
     },
+    close: () => archive.close(),
   });
 }

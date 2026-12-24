@@ -4,7 +4,9 @@
  * Genome Biol 15:R29), in one flat work the caller hands, so a kernel's unit
  * fits as often as it runs and makes nothing (`engine/README.md`, rule 9).
  *
- * - `lmFit`: limma's `lmFit` (`lm.series`) of one coefficient: each gene's
+ * - `lmFit`: limma's `lmFit` (`lm.series`) of the design's last columns, the
+ *   ones tested (one: two groups, or a number; several: groups against the
+ *   first of them, `design.js`): each gene's
  *   least-squares fit on its observed samples (a NaN value is a missing one,
  *   as limma leaves out an NA), by Householder QR with R's `lm.fit` rank rule
  *   (a column whose remaining norm is under 1e-7 of its own is aliased and
@@ -13,7 +15,10 @@
  *   factorization; a gene with a missing sample is solved on its own rows in
  *   a second slot, kept while the next gene misses the same samples (the same
  *   Householder steps on the same rows: the same bits as a factorization
- *   made for it alone).
+ *   made for it alone). With `blocks` and the `correlation` their samples
+ *   share (`block-correlation.js`) it is limma's `lmFit(block, correlation)`
+ *   (`gls.series`): generalized least squares, the values and the design
+ *   first made independent (`decorrelate`), `Amean` still of the values.
  * - `eBayes`: limma's `eBayes(fit, trend = TRUE)` with `fitFDist`:
  *   `squeezeVar` estimates the prior degrees of freedom d0 and the prior
  *   variance s0² from every gene's residual variance, s0² a natural cubic
@@ -23,7 +28,13 @@
  *   shoves a knot on a boundary); each gene's posterior variance
  *   `(d·s² + d0·s0²) / (d + d0)`, its moderated t `coefficient /
  *   stdev.unscaled / sqrt(s2.post)` on `min(d + d0, Σd)` degrees of freedom,
- *   and the two-sided p of R's `pt`.
+ *   and the two-sided p of R's `pt`. With a smallest change τ it is limma's
+ *   `treat(lfc = τ)` (McCarthy & Smyth 2009, Bioinformatics 25:765): the p
+ *   that the coefficient lies outside ±τ, `P(T > (|β| − τ)/se) + P(T > (|β|
+ *   + τ)/se)`, and a t of the coefficient beyond τ (0 within). Several columns:
+ *   limma's moderated F, the squares they explain beside the others over
+ *   their number and the posterior variance, on that number and `d + d0`
+ *   degrees of freedom.
  *
  * `fitFDist` is the estimator limma's `eBayes` itself takes whenever every
  * gene has the same residual degrees of freedom — the usual case, every
@@ -42,7 +53,9 @@
  * of the median; when the variances spread no more than chance (d0
  * infinite) every gene's variance is s0²; with fewer than three genes there
  * is no moderation. A coefficient that is not estimable (its column aliased
- * among the gene's observed samples) has no t.
+ * among the gene's observed samples) has no t; of several, an F tests those
+ * that are, on the gene's own samples, where limma's takes the design's
+ * correlations of every sample for each gene.
  *
  * **The work** (`limmaWorkLength(genes, samples, columns)` values): its
  * first `genes` values are where a median is selected and a covariate
@@ -60,7 +73,7 @@
 import { medianInPlace, quantileLinear, sortInPlace } from '../order-stats.js';
 import { exp, log } from '../det-math.js';
 import { KernelRefusal } from '../refusal.js';
-import { logmdigamma, tTwoSidedP, trigamma, trigammaInverse } from '../special.js';
+import { fTail, logmdigamma, tTwoSidedP, trigamma, trigammaInverse } from '../special.js';
 
 /**
  * What a fit refuses of the data it is handed, each a `KernelRefusal` code
@@ -70,14 +83,16 @@ import { logmdigamma, tTwoSidedP, trigamma, trigammaInverse } from '../special.j
  * (`no-prior-variance`), the prior's degrees of freedom are not a number
  * (`prior-df-unknown`), every interior knot of the trend lies on one
  * boundary (`trend-knots-at-boundary`, its `side` `left` or `right`: more
- * than two thirds of the rows share the lowest or the highest mean).
+ * than two thirds of the rows share the lowest or the highest mean), no row
+ * tells how alike the samples of one block are (`no-correlation`).
  */
 export const LIMMA_REFUSALS = Object.freeze({
   noResidualDf: 'limma-no-residual-df',
   noFiniteSigma: 'limma-no-finite-sigma',
   noPriorVariance: 'limma-no-prior-variance',
   priorDfUnknown: 'limma-prior-df-unknown',
-  trendKnotsAtBoundary: 'limma-trend-knots-at-boundary'
+  trendKnotsAtBoundary: 'limma-trend-knots-at-boundary',
+  noCorrelation: 'limma-no-correlation'
 });
 
 // ============================================================================
@@ -95,7 +110,12 @@ export const LIMMA_VALUE = Object.freeze({
 });
 const VALUES = 3;
 
-/** The per-gene answers, each a row of `genes` values at `limmaRowAt(row, genes)`. */
+/**
+ * The per-gene answers, each a row of `genes` values at `limmaRowAt(row,
+ * genes)`. One column tested: its `coefficient`, `stdevUnscaled` and `t`;
+ * several: their `F`, with the squares they explain (`testedSquares`) and how
+ * many of them the gene's samples tell apart (`dfTested`).
+ */
 export const LIMMA_ROW = Object.freeze({
   coefficient: 0,
   stdevUnscaled: 1,
@@ -106,9 +126,14 @@ export const LIMMA_ROW = Object.freeze({
   pValue: 6,
   dfTotal: 7,
   s2Post: 8,
-  s2Prior: 9
+  s2Prior: 9,
+  testedSquares: 10,
+  dfTested: 11,
+  F: 12,
+  /** The prior degrees of freedom each gene's variance is moderated by: d0, or less for one that spreads beyond the others (`limma-robust.js`). */
+  dfPriorOwn: 13
 });
-const ROWS = 10;
+const ROWS = 14;
 
 /** Where the fit's number `value` (`LIMMA_VALUE`) lies in a work for `genes` genes. */
 export const limmaValueAt = (value, genes) => genes + value;
@@ -131,7 +156,7 @@ const QR_TOLERANCE = 1e-7;
 
 /*
  * A QR slot of `n` rows and `p` columns, at `q`: its header (rows, columns,
- * rank, the solved coefficient's position or -1, that coefficient's
+ * rank, how many of the tested columns are independent, the last one's
  * unscaled standard deviation), the pivot (the original column at each
  * position), each original column's norm, the reflections' betas, R (p × p,
  * row-major), R⁻¹ of its leading rank × rank triangle, the columns
@@ -141,7 +166,7 @@ const QR_TOLERANCE = 1e-7;
 const QR_ROWS = 0;
 const QR_COLUMNS = 1;
 const QR_RANK = 2;
-const QR_POSITION = 3;
+const QR_TESTED = 3;
 const QR_STDEV = 4;
 const QR_HEADER = 5;
 const qrPivotAt = q => q + QR_HEADER;
@@ -251,8 +276,19 @@ export function designRank(work, q, n, p) {
   return work[q + QR_RANK];
 }
 
-/** Qᵀy in place, y the slot's row count of values at `at` (the "effects" of R's lm.fit). */
-function applyQt(work, q, y, at) {
+/**
+ * Where `designRank` leaves, once it answered the rank of the matrix at `q`,
+ * which of its columns are independent: `rank` columns from here, in their
+ * order, each one no combination of those before it.
+ */
+export const designRankColumnsAt = qrPivotAt;
+
+/**
+ * Qᵀy in place, y the slot's row count of values at `at`: the "effects" of
+ * R's `lm.fit`, the first `rank` of them along the design, the rest beside
+ * it. The slot at `q` of the work is one `designRank` answered.
+ */
+export function designEffects(work, q, y, at) {
   const n = work[q + QR_ROWS];
   const p = work[q + QR_COLUMNS];
   const rank = work[q + QR_RANK];
@@ -287,41 +323,67 @@ function inverseUpperTriangle(work, q) {
 }
 
 /**
- * A design's fit of one coefficient: its position among the slot's columns
- * (-1 when it is aliased) and its unscaled standard deviation (√ of its
- * diagonal entry of (XᵀX)⁻¹, limma's `stdev.unscaled`; NaN when aliased).
+ * What a design tells of its last `tested` columns: how many of them are no
+ * combination of the others (the pivot keeps the independent columns in their
+ * order, so these are the last places of the rank), and the unscaled standard
+ * deviation of the last place's coefficient (√ of its diagonal entry of
+ * (XᵀX)⁻¹, limma's `stdev.unscaled`).
  */
-function solveCoefficient(work, q, coefficient) {
+function solveTested(work, q, tested) {
   const p = work[q + QR_COLUMNS];
   const rank = work[q + QR_RANK];
-  let position = -1;
-  for (let k = 0; k < p; k++) {
-    if (work[qrPivotAt(q) + k] === coefficient) {
-      position = k;
-      break;
-    }
-  }
-  if (position < 0 || position >= rank) {
-    work[q + QR_POSITION] = -1;
+  let independent = 0;
+  while (independent < rank && work[qrPivotAt(q) + rank - 1 - independent] >= p - tested) independent++;
+  work[q + QR_TESTED] = independent;
+  if (independent === 0) {
     work[q + QR_STDEV] = NaN;
     return;
   }
   inverseUpperTriangle(work, q);
-  const row = qrInverseAt(q, p) + position * rank;
+  const row = qrInverseAt(q, p) + (rank - 1) * rank;
   let squares = 0;
   for (let k = 0; k < rank; k++) squares += work[row + k] * work[row + k];
-  work[q + QR_POSITION] = position;
   work[q + QR_STDEV] = Math.sqrt(squares);
 }
 
+/**
+ * A row of values of samples whose blocks share a correlation made one of
+ * independent ones, of the same variance: `V^(-1/2)` times it, `V` 1 on its
+ * diagonal and `correlation` between two samples of a block. A block's mean
+ * varies by `1 + (n − 1)·ρ` over n, what is left of its values by `1 − ρ`.
+ *
+ * @param {Float64Array} work
+ * @param {number} at - The row's `n` values, replaced
+ * @param {number} rowsAt - Their samples
+ * @param {number} n
+ * @param {{blocks: ArrayLike<number>, correlation: number}} shared
+ * @param {number} scratch - Two values a block
+ */
+function decorrelate(work, at, rowsAt, n, { blocks, correlation }, scratch) {
+  for (let i = 0; i < n; i++) work.fill(0, scratch + 2 * blocks[work[rowsAt + i]], scratch + 2 * blocks[work[rowsAt + i]] + 2);
+  for (let i = 0; i < n; i++) {
+    const block = scratch + 2 * blocks[work[rowsAt + i]];
+    work[block] += work[at + i];
+    work[block + 1] += 1;
+  }
+  const within = 1 / Math.sqrt(1 - correlation);
+  for (let i = 0; i < n; i++) {
+    const block = scratch + 2 * blocks[work[rowsAt + i]];
+    const size = work[block + 1];
+    const mean = work[block] / size;
+    work[at + i] = (work[at + i] - mean) * within + mean / Math.sqrt(1 + (size - 1) * correlation);
+  }
+}
+
 /** The design's rows `rows` (the work's `n` values at `rowsAt`), column-major into the slot, factorized and solved. */
-function factorizeDesign(work, q, design, columns, coefficient, rowsAt, n) {
+function factorizeDesign(work, q, design, columns, tested, rowsAt, n, shared, scratch) {
   const matrix = qrMatrixAt(q, columns);
   for (let j = 0; j < columns; j++) {
     for (let i = 0; i < n; i++) work[matrix + j * n + i] = design[work[rowsAt + i] * columns + j];
+    if (shared !== null) decorrelate(work, matrix + j * n, rowsAt, n, shared, scratch);
   }
   householderQr(work, q, n, columns);
-  solveCoefficient(work, q, coefficient);
+  solveTested(work, q, tested);
 }
 
 // ============================================================================
@@ -331,38 +393,50 @@ function factorizeDesign(work, q, design, columns, coefficient, rowsAt, n) {
 /*
  * lmFit's scratch, from `scratchAt(genes)`: the gene's observed samples
  * (`samples`), its effects (`samples`), the slot of the genes observed on
- * every sample, the slot of the last gene missing some, and the samples
- * that slot was made on (their count, then the samples).
+ * every sample, the slot of the last gene missing some, the samples that
+ * slot was made on (their count, then the samples), and the scratch of
+ * `decorrelate`.
  */
-const lmFitLength = (samples, columns) => 2 * samples + 2 * qrLength(samples, columns) + 1 + samples;
+const lmFitLength = (samples, columns) => 2 * samples + 2 * qrLength(samples, columns) + 1 + samples + 2 * samples;
 
 /**
- * limma's `lmFit` of one coefficient over every gene (`lm.series`), into the
- * work's rows `coefficient`, `stdevUnscaled`, `sigma`, `dfResidual` and
- * `Amean` (`LIMMA_ROW`): a gene observed on no sample keeps NaN and 0 df.
+ * limma's `lmFit` of the design's last columns over every gene (`lm.series`),
+ * into the work's rows `coefficient`, `stdevUnscaled`, `sigma`, `dfResidual`,
+ * `Amean`, `testedSquares` and `dfTested` (`LIMMA_ROW`): a gene observed on no
+ * sample keeps NaN and 0 df.
  *
  * @param {ArrayLike<number>} values - genes × samples, gene-major; NaN: not observed
  * @param {number} genes
  * @param {number} samples
  * @param {ArrayLike<number>} design - samples × columns, row-major
  * @param {number} columns
- * @param {number} coefficient - The column whose coefficient is wanted
+ * @param {number} tested - How many of its last columns are tested
  * @param {Float64Array} work - `limmaWorkLength(genes, samples, columns)` values at least
+ * @param {Object} [how]
+ * @param {Float64Array|null} [how.coefficients] - Of several columns: receives genes × tested, each one's coefficient (NaN:
+ *   not told apart on the gene's samples)
+ * @param {{blocks: ArrayLike<number>, correlation: number}|null} [how.shared] - Each sample's block (0 and up, under
+ *   `samples`) and the correlation of the samples of one; null: every sample by itself
  */
-export function lmFit(values, genes, samples, design, columns, coefficient, work) {
-  if (values.length < genes * samples) throw new RangeError('lmFit values are genes × samples');
-  if (design.length < samples * columns) throw new RangeError('lmFit design is samples × columns');
-  if (work.length < limmaWorkLength(genes, samples, columns)) throw new RangeError('The limma work is too short for its genes, samples and columns');
+export function lmFit(values, genes, samples, design, columns, tested, work, { coefficients = null, shared = null } = {}) {
+  if (values.length < genes * samples) throw Object.assign(new RangeError('lmFit values are genes × samples'), { code: 'lmfit-values' });
+  if (design.length < samples * columns) throw Object.assign(new RangeError('lmFit design is samples × columns'), { code: 'lmfit-design' });
+  if (!Number.isInteger(tested) || tested < 1 || tested > columns) throw Object.assign(new RangeError('lmFit tests one or more of the design\'s last columns'), { code: 'lmfit-tested' });
+  if (tested > 1 && !(coefficients?.length >= genes * tested)) throw Object.assign(new RangeError('lmFit coefficients are genes × tested'), { code: 'lmfit-coefficients' });
+  if (work.length < limmaWorkLength(genes, samples, columns)) throw Object.assign(new RangeError('The limma work is too short for its genes, samples and columns'), { code: 'limma-work-length' });
   const coefficientRow = limmaRowAt(LIMMA_ROW.coefficient, genes);
   const stdevRow = limmaRowAt(LIMMA_ROW.stdevUnscaled, genes);
   const sigmaRow = limmaRowAt(LIMMA_ROW.sigma, genes);
   const dfRow = limmaRowAt(LIMMA_ROW.dfResidual, genes);
   const ameanRow = limmaRowAt(LIMMA_ROW.Amean, genes);
+  const squaresRow = limmaRowAt(LIMMA_ROW.testedSquares, genes);
+  const dfTestedRow = limmaRowAt(LIMMA_ROW.dfTested, genes);
   const rows = scratchAt(genes);
   const effects = rows + samples;
   const complete = effects + samples;
   const partial = complete + qrLength(samples, columns);
   const partialRows = partial + qrLength(samples, columns);
+  const blockScratch = partialRows + 1 + samples;
   let completeMade = false;
   work[partialRows] = -1;
   for (let gene = 0; gene < genes; gene++) {
@@ -371,6 +445,9 @@ export function lmFit(values, genes, samples, design, columns, coefficient, work
     work[sigmaRow + gene] = NaN;
     work[dfRow + gene] = 0;
     work[ameanRow + gene] = NaN;
+    work[squaresRow + gene] = NaN;
+    work[dfTestedRow + gene] = 0;
+    if (tested > 1) for (let k = 0; k < tested; k++) coefficients[gene * tested + k] = NaN;
     const base = gene * samples;
     let n = 0;
     let sum = 0;
@@ -386,7 +463,7 @@ export function lmFit(values, genes, samples, design, columns, coefficient, work
     let slot = complete;
     if (n === samples) {
       if (!completeMade) {
-        factorizeDesign(work, complete, design, columns, coefficient, rows, n);
+        factorizeDesign(work, complete, design, columns, tested, rows, n, shared, blockScratch);
         completeMade = true;
       }
     } else {
@@ -394,13 +471,14 @@ export function lmFit(values, genes, samples, design, columns, coefficient, work
       let same = work[partialRows] === n;
       for (let i = 0; same && i < n; i++) same = work[partialRows + 1 + i] === work[rows + i];
       if (!same) {
-        factorizeDesign(work, partial, design, columns, coefficient, rows, n);
+        factorizeDesign(work, partial, design, columns, tested, rows, n, shared, blockScratch);
         work[partialRows] = n;
         for (let i = 0; i < n; i++) work[partialRows + 1 + i] = work[rows + i];
       }
     }
     for (let i = 0; i < n; i++) work[effects + i] = values[base + work[rows + i]];
-    applyQt(work, slot, work, effects);
+    if (shared !== null) decorrelate(work, effects, rows, n, shared, blockScratch);
+    designEffects(work, slot, work, effects);
     const rank = work[slot + QR_RANK];
     const df = n - rank;
     work[dfRow + gene] = df;
@@ -409,13 +487,22 @@ export function lmFit(values, genes, samples, design, columns, coefficient, work
       for (let i = rank; i < n; i++) squares += work[effects + i] * work[effects + i];
       work[sigmaRow + gene] = Math.sqrt(squares / df);
     }
-    const position = work[slot + QR_POSITION];
-    if (position >= 0) {
+    const independent = work[slot + QR_TESTED];
+    work[dfTestedRow + gene] = independent;
+    if (independent === 0) continue;
+    let explained = 0;
+    for (let k = rank - independent; k < rank; k++) explained += work[effects + k] * work[effects + k];
+    work[squaresRow + gene] = explained;
+    for (let position = rank - independent; position < rank; position++) {
       const row = qrInverseAt(slot, columns) + position * rank;
       let estimate = 0;
       for (let k = 0; k < rank; k++) estimate += work[row + k] * work[effects + k];
-      work[coefficientRow + gene] = estimate;
-      work[stdevRow + gene] = work[slot + QR_STDEV];
+      if (tested === 1) {
+        work[coefficientRow + gene] = estimate;
+        work[stdevRow + gene] = work[slot + QR_STDEV];
+      } else {
+        coefficients[gene * tested + work[qrPivotAt(slot) + position] - (columns - tested)] = estimate;
+      }
     }
   }
 }
@@ -591,7 +678,7 @@ function naturalSplineRow(work, at, point, out) {
   } else {
     bsplineRow(work, at, point, 0, value);
   }
-  applyQt(work, at + SPLINE_QR, work, value);
+  designEffects(work, at + SPLINE_QR, work, value);
   for (let i = 2; i < width; i++) work[out + i - 2] = work[value + i];
 }
 
@@ -707,7 +794,7 @@ function fitFDist(work, n) {
       k += 1;
     }
     householderQr(work, q, nok, splineDf);
-    applyQt(work, q, work, e);
+    designEffects(work, q, work, e);
     const rank = work[q + QR_RANK];
     for (let i = rank; i < nok; i++) work[terms + i - rank] = work[e + i] * work[e + i];
     evar = rMean(work, terms, nok - rank);
@@ -744,6 +831,36 @@ function fitFDist(work, n) {
 }
 
 /**
+ * The trend of the prior variance `eBayes` left in its work, for a gene of
+ * any mean: a natural cubic spline of its logarithm, which its values at its
+ * own knots are the whole of (`natural-spline.js` reads it from them).
+ *
+ * @param {Float64Array} work - After `eBayes`, or a fit that ends with it
+ * @param {number} genes
+ * @returns {{at: number[], logVariance: number[]}|null} Null where every gene has one prior
+ */
+export function priorVarianceTrend(work, genes) {
+  const splineDf = work[limmaValueAt(LIMMA_VALUE.splineDf, genes)];
+  if (!(splineDf >= 2)) return null;
+  const spline = eSplineAt(genes);
+  const coefficients = eCoefficientsAt(genes);
+  const row = eRowAt(E_TERMS, genes);
+  const interior = Array.from({ length: splineDf - 2 }, (_, i) => work[spline + SPLINE_INTERIOR + i]);
+  const at = [work[spline + SPLINE_BOUNDARY], ...interior, work[spline + SPLINE_BOUNDARY + 1]].filter((knot, i, knots) => i === 0 || knot > knots[i - 1]);
+  const df2 = work[limmaValueAt(LIMMA_VALUE.dfPrior, genes)];
+  const shift = df2 === Infinity ? 0 : logmdigamma(df2 / 2);
+  return {
+    at,
+    logVariance: at.map(knot => {
+      naturalSplineRow(work, spline, knot, row);
+      let sum = 0;
+      for (let j = 0; j < splineDf; j++) sum += work[row + j] * work[coefficients + j];
+      return sum - shift;
+    })
+  };
+}
+
+/**
  * The rows `fitFDistAlone` reads and writes in its work, each `n` values
  * from `fitFDistRowAt(row, n)`: the variances `x`, their degrees of freedom
  * `df1`, the trend's `covariate`, and the `scale` it answers.
@@ -777,53 +894,128 @@ export const fitFDistWorkLength = n => scratchAt(n) + eBayesLength(n);
  * @throws {KernelRefusal} `LIMMA_REFUSALS.noPriorVariance`
  */
 export function fitFDistAlone(work, n) {
-  if (work.length < fitFDistWorkLength(n)) throw new RangeError('The fitFDist work is too short for its values');
+  if (work.length < fitFDistWorkLength(n)) throw Object.assign(new RangeError('The fitFDist work is too short for its values'), { code: 'fitfdist-work-length' });
   fitFDist(work, n);
 }
 
 /**
- * limma's `eBayes(fit, trend = TRUE)` of one coefficient, with `fitFDist`, on the
- * work `lmFit` left: the rows `t`, `pValue`, `dfTotal`, `s2Post` and
- * `s2Prior` and the fit's values `dfPrior`, `dfPooled` and `splineDf`.
+ * The residual degrees of freedom of every gene together, which no gene's
+ * moderated t is on more than; left in the fit's `dfPooled`.
+ *
+ * @param {Float64Array} work - The work `lmFit` filled
+ * @param {number} genes
+ * @returns {number}
+ * @throws {KernelRefusal} No gene has a residual variance
+ */
+export function poolResidualDf(work, genes) {
+  const sigmaRow = limmaRowAt(LIMMA_ROW.sigma, genes);
+  const dfRow = limmaRowAt(LIMMA_ROW.dfResidual, genes);
+  let pooled = 0;
+  let anyFinite = false;
+  for (let i = 0; i < genes; i++) {
+    pooled += work[dfRow + i];
+    if (Number.isFinite(work[sigmaRow + i])) anyFinite = true;
+  }
+  if (pooled === 0) throw new KernelRefusal(LIMMA_REFUSALS.noResidualDf);
+  if (!anyFinite) throw new KernelRefusal(LIMMA_REFUSALS.noFiniteSigma);
+  work[limmaValueAt(LIMMA_VALUE.dfPooled, genes)] = pooled;
+  return pooled;
+}
+
+/** Each gene's own variance as its posterior: fewer than three genes have no prior to share. */
+export function leaveUnmoderated(work, genes) {
+  for (let i = 0; i < genes; i++) {
+    const sigma = work[limmaRowAt(LIMMA_ROW.sigma, genes) + i];
+    work[limmaRowAt(LIMMA_ROW.s2Prior, genes) + i] = sigma * sigma;
+    work[limmaRowAt(LIMMA_ROW.s2Post, genes) + i] = sigma * sigma;
+    work[limmaRowAt(LIMMA_ROW.dfPriorOwn, genes) + i] = 0;
+  }
+  work[limmaValueAt(LIMMA_VALUE.dfPrior, genes)] = 0;
+  work[limmaValueAt(LIMMA_VALUE.splineDf, genes)] = 0;
+}
+
+/**
+ * The tests of the columns `lmFit` tested on the posterior variances
+ * (`s2Post`) and the prior degrees of freedom (`dfPriorOwn`) a moderation left:
+ * the rows `t` (one column) or `F` (several), `pValue` and `dfTotal`.
+ *
+ * @param {Float64Array} work
+ * @param {number} genes
+ * @param {number} tested
+ * @param {number} [change] - One column: the smallest change tested, 0 for any
+ */
+export function moderatedTests(work, genes, tested, change = 0) {
+  const n = genes;
+  const coefficientRow = limmaRowAt(LIMMA_ROW.coefficient, n);
+  const stdevRow = limmaRowAt(LIMMA_ROW.stdevUnscaled, n);
+  const dfRow = limmaRowAt(LIMMA_ROW.dfResidual, n);
+  const dfPriorRow = limmaRowAt(LIMMA_ROW.dfPriorOwn, n);
+  const tRow = limmaRowAt(LIMMA_ROW.t, n);
+  const pRow = limmaRowAt(LIMMA_ROW.pValue, n);
+  const dfTotalRow = limmaRowAt(LIMMA_ROW.dfTotal, n);
+  const postRow = limmaRowAt(LIMMA_ROW.s2Post, n);
+  const squaresRow = limmaRowAt(LIMMA_ROW.testedSquares, n);
+  const dfTestedRow = limmaRowAt(LIMMA_ROW.dfTested, n);
+  const fRow = limmaRowAt(LIMMA_ROW.F, n);
+  const dfPooled = work[limmaValueAt(LIMMA_VALUE.dfPooled, n)];
+  for (let i = 0; i < n; i++) {
+    const own = work[dfRow + i] + work[dfPriorRow + i];
+    // As limma: a t is on no more degrees of freedom than every gene has together, an F on its own.
+    const dfTotal = tested > 1 ? own : Math.min(own, dfPooled);
+    work[dfTotalRow + i] = dfTotal;
+    if (tested > 1) {
+      const F = work[squaresRow + i] / work[dfTestedRow + i] / work[postRow + i];
+      work[tRow + i] = NaN;
+      work[fRow + i] = F;
+      work[pRow + i] = work[dfTestedRow + i] > 0 ? fTail(F, work[dfTestedRow + i], dfTotal, true) : NaN;
+      continue;
+    }
+    work[fRow + i] = NaN;
+    if (change === 0) {
+      const t = work[coefficientRow + i] / work[stdevRow + i] / Math.sqrt(work[postRow + i]);
+      work[tRow + i] = t;
+      work[pRow + i] = tTwoSidedP(t, dfTotal);
+      continue;
+    }
+    const estimate = work[coefficientRow + i];
+    const error = work[stdevRow + i] * Math.sqrt(work[postRow + i]);
+    const beyond = (Math.abs(estimate) - change) / error;
+    work[tRow + i] = Number.isNaN(beyond) ? NaN : Math.sign(estimate) * Math.max(beyond, 0);
+    work[pRow + i] = tUpperP(beyond, dfTotal) + tUpperP((Math.abs(estimate) + change) / error, dfTotal);
+  }
+}
+
+/** P(T > t) of R's `pt(t, df, lower.tail = FALSE)`. */
+const tUpperP = (t, df) => (t >= 0 ? tTwoSidedP(t, df) / 2 : 1 - tTwoSidedP(t, df) / 2);
+
+/**
+ * limma's `eBayes(fit, trend = TRUE)` of the columns `lmFit` tested, with
+ * `fitFDist`, or its `treat(fit, lfc = change, trend = TRUE)`, on the work
+ * `lmFit` left: the rows `s2Prior`, `dfPriorOwn` and `s2Post`, the tests'
+ * (`moderatedTests`) and the fit's values `dfPrior`, `dfPooled` and
+ * `splineDf`.
  *
  * @param {Float64Array} work - The work `lmFit` filled for the same genes, samples and columns
  * @param {number} genes
  * @param {number} samples
  * @param {number} columns
+ * @param {number} tested - As `lmFit` was given it
+ * @param {number} [change] - One column: the smallest change tested, 0 for any
  * @throws {KernelRefusal} `LIMMA_REFUSALS`
  */
-export function eBayes(work, genes, samples, columns) {
-  if (work.length < limmaWorkLength(genes, samples, columns)) throw new RangeError('The limma work is too short for its genes, samples and columns');
+export function eBayes(work, genes, samples, columns, tested, change = 0) {
+  if (!(change >= 0) || (change > 0 && tested > 1)) throw Object.assign(new RangeError('A smallest change is 0 or more, of one column'), { code: 'ebayes-change' });
+  if (work.length < limmaWorkLength(genes, samples, columns)) throw Object.assign(new RangeError('The limma work is too short for its genes, samples and columns'), { code: 'limma-work-length' });
   const n = genes;
-  const coefficientRow = limmaRowAt(LIMMA_ROW.coefficient, n);
-  const stdevRow = limmaRowAt(LIMMA_ROW.stdevUnscaled, n);
   const sigmaRow = limmaRowAt(LIMMA_ROW.sigma, n);
   const dfRow = limmaRowAt(LIMMA_ROW.dfResidual, n);
-  const tRow = limmaRowAt(LIMMA_ROW.t, n);
-  const pRow = limmaRowAt(LIMMA_ROW.pValue, n);
-  const dfTotalRow = limmaRowAt(LIMMA_ROW.dfTotal, n);
+  const dfPriorRow = limmaRowAt(LIMMA_ROW.dfPriorOwn, n);
   const postRow = limmaRowAt(LIMMA_ROW.s2Post, n);
   const priorRow = limmaRowAt(LIMMA_ROW.s2Prior, n);
   const variance = eRowAt(E_VARIANCE, n);
-  let maxDf = 0;
-  let anyFinite = false;
-  let dfPooled = 0;
-  for (let i = 0; i < n; i++) {
-    maxDf = Math.max(maxDf, work[dfRow + i]);
-    dfPooled += work[dfRow + i];
-    if (Number.isFinite(work[sigmaRow + i])) anyFinite = true;
-  }
-  if (maxDf === 0) throw new KernelRefusal(LIMMA_REFUSALS.noResidualDf);
-  if (!anyFinite) throw new KernelRefusal(LIMMA_REFUSALS.noFiniteSigma);
-  work[limmaValueAt(LIMMA_VALUE.dfPooled, n)] = dfPooled;
-  // squeezeVar: fewer than three genes are not moderated.
+  poolResidualDf(work, n);
   if (n < 3) {
-    for (let i = 0; i < n; i++) {
-      work[priorRow + i] = work[sigmaRow + i] * work[sigmaRow + i];
-      work[postRow + i] = work[priorRow + i];
-    }
-    work[limmaValueAt(LIMMA_VALUE.dfPrior, n)] = 0;
-    work[limmaValueAt(LIMMA_VALUE.splineDf, n)] = 0;
+    leaveUnmoderated(work, n);
   } else {
     for (let i = 0; i < n; i++) work[variance + i] = work[dfRow + i] === 0 ? 0 : work[sigmaRow + i] * work[sigmaRow + i];
     fitFDist(work, n);
@@ -831,19 +1023,13 @@ export function eBayes(work, genes, samples, columns) {
     if (Number.isNaN(dfPrior)) throw new KernelRefusal(LIMMA_REFUSALS.priorDfUnknown);
     for (let i = 0; i < n; i++) {
       const df = work[dfRow + i];
+      work[dfPriorRow + i] = dfPrior;
       work[postRow + i] = dfPrior === Infinity
         ? work[priorRow + i]
         : (df * work[variance + i] + dfPrior * work[priorRow + i]) / (df + dfPrior);
     }
   }
-  const dfPrior = work[limmaValueAt(LIMMA_VALUE.dfPrior, n)];
-  for (let i = 0; i < n; i++) {
-    const t = work[coefficientRow + i] / work[stdevRow + i] / Math.sqrt(work[postRow + i]);
-    const dfTotal = Math.min(work[dfRow + i] + dfPrior, dfPooled);
-    work[tRow + i] = t;
-    work[dfTotalRow + i] = dfTotal;
-    work[pRow + i] = tTwoSidedP(t, dfTotal);
-  }
+  moderatedTests(work, n, tested, change);
 }
 
 /**

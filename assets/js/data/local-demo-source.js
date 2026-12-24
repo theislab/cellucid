@@ -10,17 +10,15 @@
 
 import {
   DataSourceError,
-  DataSourceErrorCode,
+  datasetGoneFailure,
   explainedFailure,
   resolveUrl,
 } from './data-source.js';
 import { DATA_CONFIG } from './sample-catalog-config.js';
-import {
-  AnnDataCatalog,
-  CATALOG_FILENAME,
-  fetchAnnDataCatalog,
-} from './sources/anndata-catalog.js';
+import { CATALOG_FILENAME } from './input-formats.js';
+import { AnnDataCatalog, fetchAnnDataCatalog } from './sources/anndata-catalog.js';
 import { cancel, cancelled } from '../utils/abort.js';
+import { ContractError } from '../utils/errors.js';
 
 /**
  * @typedef {import('./data-source.js').DatasetMetadata} DatasetMetadata
@@ -49,7 +47,7 @@ export class LocalDemoDataSource {
         new URL(baseUrl).href !== baseUrl
       )
     ) {
-      throw new TypeError(
+      throw new ContractError('demo-base-url',
         'LocalDemoDataSource baseUrl must be one exact absolute folder URL or null.'
       );
     }
@@ -57,7 +55,7 @@ export class LocalDemoDataSource {
       configurationError !== null &&
       !(configurationError instanceof Error)
     ) {
-      throw new TypeError(
+      throw new ContractError('demo-configuration-error',
         'LocalDemoDataSource configurationError must be an Error or null.'
       );
     }
@@ -71,31 +69,21 @@ export class LocalDemoDataSource {
     /** @type {AnnDataCatalog|null} */
     this._catalog = null;
     /**
-     * The catalog a refresh replaced: its open datasets stay readable until
-     * the next selection is shown.
-     * @type {AnnDataCatalog|null}
+     * The catalogs a refresh replaced that still hold a dataset, open or
+     * opening, newest first (`refresh`).
+     * @type {AnnDataCatalog[]}
      */
-    this._retired = null;
-    /** @type {DatasetSummary[]|null} */
-    this._datasets = null;
-    this._datasetError = null;
-    this._availabilityError = null;
+    this._retired = [];
+    this._catalogError = null;
     this._catalogRevision = 0;
     this._catalogController = new AbortController();
     this._catalogInFlight = null;
-    this._datasetsInFlight = null;
     /**
      * Whether the catalog is read again because the person asked
      * (`refresh()`): their retry is one request, never a schedule of
      * requests behind the failure they are looking at.
      */
     this._askOnce = false;
-    /**
-     * What the listing's reads of the samples' files wait for
-     * (`holdListingUntil`): startup's dataset settled. Null: nothing.
-     * @type {Promise<void>|null}
-     */
-    this._listingHold = null;
 
     /** @type {string|null} Dataset whose base URL was handed out last */
     this.datasetId = null;
@@ -130,20 +118,14 @@ export class LocalDemoDataSource {
     if (this.catalogUrl === null && this.configurationError === null) {
       return false;
     }
-    if (this._availabilityError !== null) throw this._availabilityError;
-    const owner = this._captureCatalogGeneration();
-    try {
-      await this._loadCatalog(owner);
-      return true;
-    } catch (error) {
-      this._assertCatalogGeneration(owner);
-      this._availabilityError = error;
-      throw error;
-    }
+    await this._loadCatalog();
+    return true;
   }
 
   /**
-   * Load `datasets.json` once per catalog generation.
+   * Load `datasets.json` once per catalog generation. One that did not load
+   * is not asked for again, whoever asks: only a person's retry does
+   * (`refresh`).
    * @returns {Promise<AnnDataCatalog>}
    * @private
    */
@@ -154,13 +136,13 @@ export class LocalDemoDataSource {
       // the page's own meta element is a deployment's error.
       const sentence = this.configurationError.sentence;
       throw typeof sentence === 'string'
-        ? explainedFailure(sentence, DataSourceErrorCode.VALIDATION_ERROR, this.type, {
+        ? explainedFailure(sentence, 'sample-catalog-link-form', this.type, {
           cause: this.configurationError,
           parameter: this.configurationError.parameter,
         })
         : new DataSourceError(
           this.configurationError.message,
-          DataSourceErrorCode.INVALID_FORMAT,
+          'sample-catalog-misconfigured',
           this.type,
           { cause: this.configurationError }
         );
@@ -169,23 +151,31 @@ export class LocalDemoDataSource {
       throw new DataSourceError(
         'Sample datasets are not configured. Set exactly one ?sampleCatalog=https://host/folder/ ' +
         'query field or one cellucid-sample-catalog meta element.',
-        DataSourceErrorCode.INVALID_FORMAT,
+        'sample-catalog-unset',
         this.type,
         { hint: 'configure cellucid-sample-catalog' }
       );
     }
     if (this._catalog !== null) return this._catalog;
+    if (this._catalogError !== null) throw this._catalogError;
     const current = this._catalogInFlight;
     if (current?.controller === owner.controller && current.revision === owner.revision) {
       return current.promise;
     }
     const promise = (async () => {
-      const catalog = await fetchAnnDataCatalog(
-        this.baseUrl,
-        this.type,
-        owner.controller.signal,
-        { askOnce: this._askOnce }
-      );
+      let catalog;
+      try {
+        catalog = await fetchAnnDataCatalog(
+          this.baseUrl,
+          this.type,
+          owner.controller.signal,
+          { askOnce: this._askOnce }
+        );
+      } catch (error) {
+        this._assertCatalogGeneration(owner);
+        this._catalogError = error;
+        throw error;
+      }
       this._assertCatalogGeneration(owner);
       this._catalog = new AnnDataCatalog({
         baseUrl: this.baseUrl,
@@ -205,88 +195,17 @@ export class LocalDemoDataSource {
   }
 
   /**
-   * Read the samples' files for the listing (`listDatasets`) only once
-   * `settled` settles: startup's dataset has opened (or failed, or was
-   * replaced). The listing is asked for as the page starts, a moment before
-   * startup opens its dataset, so it cannot see that opening
-   * (`AnnDataCatalog.describe` takes an opening's own description and reads
-   * the other files after its first view): it would read every sample's
-   * file, the one being opened too, against that first view. The catalog
-   * itself (`datasets.json`, `listCatalogEntries`) is not held.
-   *
-   * @param {Promise<unknown>} settled
-   */
-  holdListingUntil(settled) {
-    if (typeof settled?.then !== 'function') {
-      throw new TypeError('LocalDemoDataSource.holdListingUntil needs a promise.');
-    }
-    this._listingHold = Promise.resolve(settled).then(() => {}, () => {});
-  }
-
-  /**
-   * What the Sample dataset list shows: every dataset's name and counts, read
-   * from its file's metadata (after startup's dataset: `holdListingUntil`).
-   * @returns {Promise<DatasetSummary[]>}
+   * What the Sample dataset list shows: every dataset as `datasets.json`
+   * lists it (`AnnDataCatalog.entries`). No sample's file is read for it.
+   * @returns {Promise<ReadonlyArray<DatasetSummary>>}
    */
   async listDatasets() {
-    if (this._datasets) return this._datasets;
-    if (this._datasetError !== null) throw this._datasetError;
-    const owner = this._captureCatalogGeneration();
-    const current = this._datasetsInFlight;
-    if (current?.controller === owner.controller && current.revision === owner.revision) {
-      return current.promise;
-    }
-    const promise = (async () => {
-      const catalog = await this._loadCatalog(owner);
-      try {
-        if (this._listingHold !== null) await this._listingHold;
-        this._assertCatalogGeneration(owner);
-        const datasets = await catalog.describe(owner.controller.signal);
-        this._assertCatalogGeneration(owner);
-        this._datasets = datasets;
-        return datasets;
-      } catch (error) {
-        this._assertCatalogGeneration(owner);
-        this._datasetError = error;
-        throw error;
-      }
-    })();
-    const inFlight = { controller: owner.controller, revision: owner.revision, promise };
-    this._datasetsInFlight = inFlight;
-    try {
-      return await promise;
-    } finally {
-      if (this._datasetsInFlight === inFlight) this._datasetsInFlight = null;
-    }
-  }
-
-  /**
-   * Settles once the listing under way (`listDatasets`) has ended, listed or
-   * failed; at once when none is. It starts none. The listing reads the
-   * samples' files in a reader worker of its own after startup's dataset has
-   * settled, so it is still under way when the page is otherwise at rest.
-   * @returns {Promise<void>}
-   */
-  whenListed() {
-    const inFlight = this._datasetsInFlight;
-    return inFlight === null ? Promise.resolve() : inFlight.promise.then(() => {}, () => {});
-  }
-
-  /**
-   * The datasets `datasets.json` lists, before their files are read:
-   * `{id, name}` in catalog order (`AnnDataCatalog.entries`).
-   * @returns {Promise<ReadonlyArray<Readonly<{id: string, name: string}>>>}
-   */
-  async listCatalogEntries() {
-    // A catalog that did not load is not asked for again here: its failure
-    // is the listing's to report, and only a retry asks again.
-    if (this._availabilityError !== null) throw this._availabilityError;
     return (await this._loadCatalog()).entries();
   }
 
   /**
-   * The catalog's default dataset id.
-   * @returns {Promise<string>}
+   * The dataset the catalog opens on (`AnnDataCatalog.defaultDatasetId`), or null.
+   * @returns {Promise<string|null>}
    */
   async getDefaultDatasetId() {
     return (await this._loadCatalog()).defaultDatasetId;
@@ -302,12 +221,7 @@ export class LocalDemoDataSource {
   async getMetadata(datasetId, { signal = null } = {}) {
     const catalog = await this._loadCatalog();
     if (!catalog.has(datasetId)) {
-      throw new DataSourceError(
-        `Dataset '${datasetId}' not found`,
-        DataSourceErrorCode.NOT_FOUND,
-        this.type,
-        { datasetId }
-      );
+      throw datasetGoneFailure('The samples hold', 'sample-no-such-dataset', this.type, datasetId);
     }
     return (await catalog.open(datasetId, signal)).metadata;
   }
@@ -337,7 +251,9 @@ export class LocalDemoDataSource {
 
   /** @private */
   _openedSource(datasetId) {
-    return this._catalog?.openedSource(datasetId) ?? this._retired?.openedSource(datasetId) ?? null;
+    return [this._catalog, ...this._retired]
+      .map(catalog => catalog?.openedSource(datasetId) ?? null)
+      .find(source => source !== null) ?? null;
   }
 
   /**
@@ -350,7 +266,7 @@ export class LocalDemoDataSource {
     if (source === null) {
       throw new DataSourceError(
         `Sample dataset '${datasetId}' is not open; its metadata is read first`,
-        DataSourceErrorCode.NOT_FOUND,
+        'sample-dataset-not-open',
         this.type,
         { datasetId }
       );
@@ -382,20 +298,28 @@ export class LocalDemoDataSource {
   }
 
   /**
-   * Release every open dataset but `keepId` (null releases all).
-   * @param {string|null} keepId
+   * Release every dataset open or opening but `needed`, and with its last
+   * dataset each catalog a refresh replaced.
+   * @param {ReadonlySet<string>} needed - Dataset ids
    */
-  releaseExcept(keepId) {
-    this._catalog?.releaseExcept(keepId);
-    if (this._retired !== null && this._retired.openedSource(keepId) === null) {
-      this._retired.close();
-      this._retired = null;
-    }
+  releaseExcept(needed) {
+    this._catalog?.releaseExcept(needed);
+    for (const catalog of this._retired) catalog.releaseExcept(needed);
+    this._dropIdleCatalogs();
+  }
+
+  /** Close the replaced catalogs that hold no dataset any more. @private */
+  _dropIdleCatalogs() {
+    this._retired = this._retired.filter(catalog => {
+      if (catalog.idle) catalog.close();
+      return !catalog.idle;
+    });
   }
 
   /**
-   * Read the catalog again, as one new generation, because the person asked.
-   * The datasets already open stay readable until another is shown.
+   * Ask for the catalog again, because the person asked, as one new
+   * generation. The datasets already open or opening stay with the catalog
+   * that opened them until they are released.
    */
   refresh() {
     this._askOnce = true;
@@ -404,20 +328,23 @@ export class LocalDemoDataSource {
     this._catalogRevision += 1;
     cancel(previousController, 'superseded', 'The sample catalog was refreshed.');
     this._catalogInFlight = null;
-    this._datasetsInFlight = null;
-    if (this._catalog !== null) {
-      this._retired?.close();
-      this._retired = this._catalog;
-    }
+    if (this._catalog !== null) this._retired.unshift(this._catalog);
+    this._dropIdleCatalogs();
     this._catalog = null;
-    this._datasets = null;
-    this._datasetError = null;
-    this._availabilityError = null;
+    this._catalogError = null;
   }
 
-  /** Another source is shown: its datasets are released. */
-  onDeactivate() {
-    this.releaseExcept(null);
+  /** The samples as their host lists them now, as a source of its own: a dataset of it opens beside the one shown from this one. */
+  again() {
+    const samples = new LocalDemoDataSource(this.baseUrl, this.configurationError);
+    samples._askOnce = true;
+    return samples;
+  }
+
+  /** Another source of the samples took this one's place (`again`): nothing of it is read or listed any more. */
+  disconnect() {
+    this.releaseExcept(new Set());
+    cancel(this._catalogController, 'closed', 'The sample catalog was replaced.');
   }
 }
 

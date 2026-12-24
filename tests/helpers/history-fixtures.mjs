@@ -8,7 +8,7 @@ import { historyActions } from '../../assets/js/app/actions/definitions/history.
 import { createActionCatalog, defineAction } from '../../assets/js/app/actions/catalog.js';
 import { createActionDispatcher } from '../../assets/js/app/actions/dispatcher.js';
 import { createDomainRegistry } from '../../assets/js/app/actions/domains.js';
-import { createHistory } from '../../assets/js/app/history/history.js';
+import { createHistoryController } from '../../assets/js/app/history/history.js';
 import { validateDataMapping } from '../../assets/js/data/data-mapping.js';
 
 const MAPPING = validateDataMapping({
@@ -69,19 +69,20 @@ const DEFINITIONS = [
   }),
 ];
 
-export function setup({ withHistoryActions = false } = {}) {
+/** `readField(field)`: what a coloring reads before its turn (its `load`); none when left out. */
+export function setup({ withHistoryActions = false, readField = null } = {}) {
   const { state, domains } = page();
   const dispatcher = createActionDispatcher({ catalog: createActionCatalog(withHistoryActions ? [...DEFINITIONS, ...historyActions] : DEFINITIONS) });
   dispatcher.provide('highlight.cells', ({ label, cells }) => {
     state.highlights = { groups: [...state.highlights.groups, { label, cells: Uint32Array.from(cells) }] };
   });
-  dispatcher.provide('color.by', ({ field }) => { state.colors = { ...state.colors, by: field }; });
+  dispatcher.provide('color.by', ({ field }) => { state.colors = { ...state.colors, by: field }; }, readField === null ? {} : { load: ({ field }) => readField(field) });
   dispatcher.provide('camera.set', ({ at }) => { state.camera = { ...state.camera, at }; });
   let n = 0;
   let t = 1000;
-  const history = createHistory({
+  const history = createHistoryController({
     dispatcher, domains, dataset: { id: 'demo', name: 'Demo', cellOrder: null },
-    newTrackerId: () => `t-00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`, now: () => ++t,
+    newHistoryId: () => `t-00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`, now: () => ++t,
   });
   return { state, domains, dispatcher, history };
 }

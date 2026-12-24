@@ -14,7 +14,6 @@ import {
   computeRanks,
   DistinctValueIndex,
   MAX_TABULATED_DISTINCT_VALUES,
-  mannWhitneyPValue,
   mannWhitneyU,
   sampleMoments,
   selectSorted,
@@ -22,21 +21,17 @@ import {
   mean,
   variance
 } from '../assets/js/app/analysis/operations/math-utils.js';
-import {
-  computeCorrelation,
-  computeDifferential
-} from '../assets/js/app/analysis/operations/operation-handlers.js';
-import {
-  kruskalWallis,
-  mannWhitneyU as displayedMannWhitneyU,
-  tTest
-} from '../assets/js/app/analysis/stats/statistical-tests.js';
+import { computeCorrelation } from '../assets/js/app/analysis/operations/correlation.js';
+import { computeDifferential } from '../assets/js/app/analysis/operations/two-group-tests.js';
+import { kruskalWallis, mannWhitneyU as displayedMannWhitneyU, tTest } from '../assets/js/app/analysis/stats/statistical-tests.js';
 import { computeStats as numberUtilsComputeStats } from '../assets/js/app/analysis/shared/number-utils.js';
 import { MultiVariableAnalysis } from '../assets/js/app/analysis/stats/multi-variable-analysis.js';
 import { runInline } from '../assets/js/numerics/engine/inline.js';
 import { blocksOf, inMemoryMatrix } from '../assets/js/numerics/pass/blocks.js';
 import { GENE_SCORE } from '../assets/js/numerics/programs/gene-score.js';
 import { exp, log2, pow } from '../assets/js/numerics/det-math.js';
+import { normalSurvival } from '../assets/js/numerics/special.js';
+import { ExactRankSum } from '../assets/js/app/analysis/operations/exact-rank-sum.js';
 
 // ---------------------------------------------------------------------------
 // Deterministic generators
@@ -108,8 +103,22 @@ function referenceMidRanks(values) {
   return ranks;
 }
 
-/** Mann-Whitney U from the rank-sum definition, using the reference mid-ranks. */
-function referenceMannWhitneyU(group1, group2) {
+/** The exact p of a rank sum from every tie block, in ascending order. */
+function referenceExactPValue(tieCounts, n1, rankSum1) {
+  const exact = new ExactRankSum();
+  for (const [, count] of [...tieCounts].sort((x, y) => x[0] - y[0])) exact.addBlock(count);
+  return exact.test(n1, rankSum1).pValue;
+}
+
+/**
+ * Mann-Whitney U from the rank-sum definition, using the reference mid-ranks:
+ * under 50 values a side the exact null of the pooled tie blocks (its own
+ * test, `analysis-exact-rank-sum`, holds it to R's and to counting), else
+ * R's normal with the tie-corrected variance and the continuity correction.
+ * Under the `exact` convention of differential expression, the exact null at
+ * any size.
+ */
+function referenceMannWhitneyU(group1, group2, { convention = 'sample size' } = {}) {
   const n1 = group1.length;
   const n2 = group2.length;
   const pooled = new Array(n1 + n2);
@@ -132,8 +141,13 @@ function referenceMannWhitneyU(group1, group2) {
   const u1 = rankSum1 - (n1 * (n1 + 1)) / 2;
   const u2 = n1 * n2 - u1;
   const statistic = Math.min(u1, u2);
-  const { pValue, pValueMethod } = mannWhitneyPValue(n1, n2, statistic, { tieTerm });
-  return { statistic, pValue, pValueMethod, u1, u2 };
+  if (convention === 'exact' || (n1 < 50 && n2 < 50)) {
+    return { statistic, pValue: referenceExactPValue(tieCounts, n1, rankSum1), pValueMethod: 'exact', u1, u2 };
+  }
+  const n = n1 + n2;
+  const variance = (n1 * n2 / 12) * (n + 1 - tieTerm / (n * (n - 1)));
+  const z = Math.max(0, (Math.abs(statistic - (n1 * n2) / 2) - 0.5) / Math.sqrt(variance));
+  return { statistic, pValue: variance > 0 ? Math.min(1, 2 * normalSurvival(z)) : 1, pValueMethod: 'asymptotic', u1, u2 };
 }
 
 /** Within `tolerance` of `expected`, relative to its size or to `floor`, whichever is larger. */
@@ -463,7 +477,7 @@ test('differential expression reports the same numbers through the operation han
       dropout: 0.5
     });
     for (const method of ['wilcox', 'ttest']) {
-      const result = computeDifferential({ groupAValues, groupBValues, method });
+      const result = computeDifferential({ groupAValues, groupBValues, method, pConvention: 'exact' });
       const referenceA = referenceMoments(groupAValues);
       const referenceB = referenceMoments(groupBValues);
       assert.ok(Object.is(result.meanA, referenceA.mean), `trial ${trial} meanA`);
@@ -476,7 +490,7 @@ test('differential expression reports the same numbers through the operation han
         `trial ${trial} log2FC`
       );
       const expected = method === 'wilcox'
-        ? referenceMannWhitneyU(groupAValues, groupBValues)
+        ? referenceMannWhitneyU(groupAValues, groupBValues, { convention: 'exact' })
         : welchTTestFromMoments(
             referenceA.mean, referenceA.variance, groupAValues.length,
             referenceB.mean, referenceB.variance, groupBValues.length
@@ -548,18 +562,18 @@ test('numeric array validation still rejects every non-numeric container', () =>
   holed[0] = 1;
   holed[1] = 2;
   holed[3] = 4;
-  assert.throws(() => tTest(holed, [1, 2, 3, 4]), /numeric value at every index/);
-  assert.throws(() => tTest([1, 2, '3', 4], [1, 2, 3, 4]), /numeric value at every index/);
+  assert.throws(() => tTest(holed, [1, 2, 3, 4]), { code: 'stats-numeric-values' });
+  assert.throws(() => tTest([1, 2, '3', 4], [1, 2, 3, 4]), { code: 'stats-numeric-values' });
   assert.throws(
     () => tTest(new BigInt64Array([1n, 2n, 3n]), [1, 2, 3]),
-    /numeric value at every index/
+    { code: 'stats-numeric-values' }
   );
   assert.throws(
     () => tTest(new BigUint64Array([1n, 2n, 3n]), [1, 2, 3]),
-    /numeric value at every index/
+    { code: 'stats-numeric-values' }
   );
-  assert.throws(() => tTest(new DataView(new ArrayBuffer(8)), [1, 2, 3]), /Array or TypedArray/);
-  assert.throws(() => tTest({ length: 3 }, [1, 2, 3]), /Array or TypedArray/);
+  assert.throws(() => tTest(new DataView(new ArrayBuffer(8)), [1, 2, 3]), { code: 'stats-numeric-array' });
+  assert.throws(() => tTest({ length: 3 }, [1, 2, 3]), { code: 'stats-numeric-array' });
 
   // And the accepted containers stay accepted.
   assert.equal(typeof tTest(new Float32Array([1, 2, 3]), [4, 5, 6]).pValue, 'number');
@@ -589,8 +603,15 @@ test('DistinctValueIndex numbers values exactly as SameValueZero keys would', ()
   }
   assert.equal(bounded.numberOf(-1), -1);
   assert.equal(bounded.numberOf(10.5), 10);
-  const ascending = Array.from(bounded.ascendingNumbers(), n => bounded.values[n]);
-  assert.deepEqual(ascending, [...ascending].sort((a, b) => a - b));
+
+  // Every number once, in its value's order, for few values and many, in single and double precision.
+  for (const [count, rounded] of [[1, Math.fround], [40, Math.fround], [MAX_TABULATED_DISTINCT_VALUES, Math.fround], [MAX_TABULATED_DISTINCT_VALUES, Number]]) {
+    const mixed = new DistinctValueIndex();
+    mixed.numberOf(-0);
+    while (mixed.size < count) mixed.numberOf(rounded((random() - 0.5) * 9));
+    const order = mixed.ascendingNumbers();
+    assert.deepEqual([...order], Array.from({ length: count }, (_, n) => n).sort((a, b) => mixed.values[a] - mixed.values[b]));
+  }
 });
 
 test('signature median scores and their statistics equal the sort-based definition', async () => {

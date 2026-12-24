@@ -34,9 +34,17 @@ test('every action\'s own example is valid and labelled in one line with one lin
       assert.notEqual(definition.result, null, `${definition.type} says what it returns`);
     } else {
       assert.ok(definition.touches.length > 0, `${definition.type} changes state, so it names what`);
+      if (definition.answersWith !== null) {
+        const read = catalog.get(definition.answersWith.read);
+        assert.equal(read?.effect, 'read', `${definition.type} answers with a read`);
+        // Asked for as an agent asks at the least, with nothing it may leave out.
+        const least = Object.fromEntries((definition.params.required ?? []).map(name => [name, definition.params.properties[name].enum[0]]));
+        assert.equal(schemaProblem(read.params, definition.answersWith.params(least)), null, `${definition.type} asks that read of what it was given`);
+      }
       // Its step's sentence is what the methods text lists of it: what was done, on which cells and fields, with
       // which inputs and results, which its one-line label leaves to the details (`catalog.js` `sentence`).
-      if (definition.touches.some(domain => METHOD_DOMAINS.has(domain))) {
+      // One recorded as another (`recordedAs`) has that one's step, and its sentence.
+      if (definition.recordedAs === null && definition.touches.some(domain => METHOD_DOMAINS.has(domain))) {
         assert.equal(typeof definition.sentence, 'function', `${definition.type} changes ${definition.touches.filter(domain => METHOD_DOMAINS.has(domain)).join(', ')}, which the methods text lists, so it says its step in a sentence`);
       }
     }
@@ -67,9 +75,11 @@ const PERSON_FEATURES = Object.freeze({
   'My datasets › All…: Forget, and the sizes it shows': { 'my-datasets.forget': 'deletes-saved', 'datasets.list': null },
   'Stored › Manage…: the list and its removals': { 'stored.list': null, 'stored.remove': 'deletes-saved' },
   'Figure export: its settings and Download': { 'figure-export.set': null, 'figure.export': 'writes-file' },
+  'the figure page: its panels, its layout and its files': { 'figure.panel.add': null, 'figure.page.set': null, 'figure.page.export': 'writes-file' },
   'the highlighted cells and a field as a file': { 'cells.export': 'writes-file', 'field.export': 'writes-file' },
   'community annotation: the suggestions, votes, suggestions and Publish': { 'annotation.suggestions': null, 'annotation.publish': 'publishes' },
-  'Share (Open data): the link, the badge, the embed': { 'dataset.share-link': 'publishes' },
+  // Making the link sends nothing anywhere: never asked.
+  'Share (Open data): the link, the badge, the embed': { 'dataset.share-link': null },
   'Share and Save of the history': { 'history.share': 'writes-file', 'history.save': null, 'history.saved.delete': 'deletes-saved' },
 });
 
@@ -91,7 +101,7 @@ test('every permission kind governs real tools: each confirmation kind is asked 
   const used = new Set(catalog.list().map(definition => definition.confirm).filter(confirm => confirm !== null));
   assert.deepEqual([...ACTION_CONFIRMS].filter(kind => !used.has(kind)), [], 'a kind no action asks is a setting that governs nothing');
   const publishes = catalog.list().filter(definition => definition.confirm === 'publishes').map(definition => definition.type).sort();
-  assert.deepEqual(publishes, ['annotation.publish', 'dataset.share-link']);
+  assert.deepEqual(publishes, ['annotation.publish']);
 });
 
 // An action's example never tells the agent to "Ask the person first.": a chat model would ask in its
@@ -121,4 +131,21 @@ test('no action\'s example names one value for two of its parameters (a merge in
     }
   }
   assert.deepEqual(doubled, []);
+});
+
+test('an agent is given six significant digits of every table of statistics', () => {
+  // A table is a list of rows, each a list of cells: ranks, p-values and shares, whose further digits only cost tokens.
+  // The one kept whole holds medians and quartiles, which come back as a filter's bound: cells at it stay only when it is exact.
+  const tables = [];
+  const visit = (schema, path) => {
+    if (schema === null || typeof schema !== 'object') return;
+    const cell = schema.items?.items;
+    if ([].concat(cell?.type ?? []).includes('number')) tables.push([path, cell['x-rounded'] === true]);
+    if (schema.items !== undefined) visit(schema.items, `${path}[]`);
+    for (const [key, sub] of Object.entries(schema.properties ?? {})) visit(sub, `${path}.${key}`);
+    for (const form of schema.oneOf ?? schema.anyOf ?? []) visit(form, path);
+  };
+  for (const definition of getActionCatalog().list()) visit(definition.result, definition.type);
+  assert.deepEqual(tables.filter(([, rounded]) => !rounded).map(([path]) => path), ['compute.result.by[].rows']);
+  assert.ok(tables.some(([path]) => path === 'compute.interactions.rows'));
 });

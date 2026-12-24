@@ -77,13 +77,14 @@ test('every analysis that reads a uint32 categorical field counts each cell unde
     );
 
     // Quick Insights over the three pages.
+    const { holdCells } = await import('/assets/js/app/analysis/shared/held-cells.js');
     const { QuickInsights } = await import('/assets/js/app/analysis/ui/analysis-types/quick-insights-ui.js');
     const insights = new QuickInsights({ container: null, dataLayer });
     insights._selectedCategoricalObsKeys = ['cell_type'];
     insights._selectedContinuousObsKeys = [];
     insights._hasUserSelectedCategoricalObsFields = true;
     insights._hasUserSelectedContinuousObsFields = true;
-    const quick = await insights._computeInsights(pageIds);
+    const quick = await insights._computeInsights(pageIds, null, holdCells(insights.dataLayer, { pageIds }));
     const summary = quick.categoricalSummaries.find(entry => entry.field === 'cell_type');
 
     // Marker discovery by the field, through the analysis workers.
@@ -93,7 +94,8 @@ test('every analysis that reads a uint32 categorical field counts each cell unde
     let markers;
     try {
       const { stats } = await controller.runAnalysis({
-        options: MARKER_OPTIONS.withDefaults({ groupBy: 'cell_type' }, { categoricalFields: [{ key: 'cell_type' }] }),
+        options: MARKER_OPTIONS.withDefaults({ groupBy: 'cell_type', cells: 'all' }, { categoricalFields: [{ key: 'cell_type' }] }),
+        cells: holdCells(dataLayer),
       });
       markers = Object.fromEntries(
         stats.groups.map((group, index) => [

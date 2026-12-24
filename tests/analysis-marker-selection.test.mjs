@@ -10,10 +10,13 @@
  *   shows nothing;
  * - ranking by score, adjusted p, log2FC, AUROC or %in − %ref in the
  *   direction's sense, ties by dataset gene order; Top N cuts the list.
+ *
+ * And what a square of their heatmap says of a gene in a group.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { markerFacts, markerMatrix } from '../assets/js/app/analysis/genes-panel/expression-matrix-builder.js';
 import {
   DIRECTIONS,
   MARKER_DISPLAY_KEYS,
@@ -127,6 +130,16 @@ test('ranking follows the key in the direction’s sense, ties by gene order', (
   assert.deepEqual(ranked({ direction: 'both', rankBy: 'pct_diff' }), ['G0', 'G2', 'G3', 'G5', 'G1', 'G4', 'G7']);
 });
 
+test('an endless score, a t of cells that do not vary, ranks before every other in its direction', () => {
+  const stats = statistics();
+  stats.scoresByGroup[0].set([Infinity, -Infinity], 3);
+  const order = display => [...rankGroupGenes(stats, 0, { ...OPEN, ...display })].map(i => GENES[i]);
+  assert.deepEqual(order({ direction: 'up' }), ['G3', 'G7', 'G0', 'G1', 'G5']);
+  assert.deepEqual(order({ direction: 'down' }), ['G4', 'G2']);
+  assert.deepEqual(order({ direction: 'both' }), ['G3', 'G4', 'G7', 'G0', 'G2', 'G1', 'G5']);
+  assert.deepEqual(selectMarkers(stats, { ...OPEN, direction: 'up', topN: 2 }).groups[0].markers.map(marker => marker.gene), ['G3', 'G7']);
+});
+
 test('selectMarkers cuts each tested group at Top N and shows nothing for an untested group', () => {
   const result = selectMarkers(statistics(), { ...OPEN, direction: 'up', topN: 2 });
   assert.equal(result.groups.length, 2);
@@ -148,6 +161,26 @@ test('selectMarkers cuts each tested group at Top N and shows nothing for an unt
   });
   assert.deepEqual(b, { group: statistics().groups[1], passing: 0, markers: [] });
   assert.deepEqual(result.shownGenes, ['G7', 'G0']);
+  // The groups in the order they are listed, each with the markers it has.
+  const listed = selectMarkers(statistics(), { ...OPEN, direction: 'up', topN: 2 }, [1, 0]);
+  assert.deepEqual(listed.groups, [b, a]);
+});
+
+test('a square of the marker heatmap says every number the run has of its gene in its group, and in words the ones it does not', () => {
+  const stats = statistics();
+  // Drawn in another order than the run's: a square is told by its place in the matrix.
+  const matrix = markerMatrix(stats, { genes: ['G7', 'G0'], groupIndices: [1, 0], transform: 'none' });
+  const said = (foldChange = { mode: 'log1p' }) => markerFacts(stats, matrix, foldChange)(1, 1);
+  assert.deepEqual(said(), ['log2FC: 2.00', 'Adj. p: 1e-3', 'p: 1e-4', 'Expressing: 90%', 'In the rest: 10%']);
+  assert.equal(said({ mode: 'stored' })[0], 'log2 ratio: 2.00', 'the change is called what it is');
+  // A small number is not written as none.
+  stats.log2FoldChangeByGroup[0][0] = 0.0032;
+  stats.pctInByGroup[0][0] = 0.25;
+  assert.deepEqual([said()[0], said()[3]], ['log2FC: 3.2e-3', 'Expressing: 0.25%']);
+  for (const lanes of ['log2FoldChange', 'adjustedPValues', 'pValues', 'pctIn', 'pctRef']) stats[`${lanes}ByGroup`][0][0] = NaN;
+  assert.deepEqual(said(), ['log2FC: none', 'Adj. p: not tested', 'p: not tested', 'Expressing: not measured', 'In the rest: not measured']);
+  stats.groups[1].reference = true;
+  assert.equal(said()[4], 'In the reference: not measured');
 });
 
 test('the selection refuses a direction, a ranking or a Top N it does not know', () => {

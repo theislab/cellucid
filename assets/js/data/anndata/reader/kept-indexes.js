@@ -1,11 +1,14 @@
 /**
  * The reader's gene indexes kept in this browser (`kept-column-index.js`):
  * the runs a matrix's index was kept in, found for an opening and taken by
- * its index, and the runs it builds kept as they are built.
+ * its index, and the runs it builds kept as they are built. Once this
+ * browser has no room for one (refused, or asked for: what a person made
+ * needs it, `../../kept/room.js`), this opening keeps no more. None is kept
+ * while the store lacks parts (`../missing-parts.js`).
  *
  * A method group of `AnnDataReader` (`reader.js`), mixed onto its
- * prototype: `this` is the reader. It writes `_keptRuns`, `_keeping` and
- * `_keptRunDirectories`.
+ * prototype: `this` is the reader. It writes `_keptRuns` and
+ * `_keptRunDirectories`, and what `_keptIndexes` is `keeping`.
  *
  * @module data/anndata/reader/kept-indexes
  */
@@ -14,6 +17,7 @@ import { allocateTypedArray, copyTypedArray } from '../../../utils/large-arrays.
 import { isGroup } from '../../../formats/store.js';
 import { child } from '../elements.js';
 import { openOrderSpecOf } from '../subsample-plan.js';
+import { awaitWithSignal } from '../../../utils/abort.js';
 import { sortUint32 } from '../../../utils/radix-order.js';
 import { findKeptRuns, keepRun, keptIndexGroup, orderKey } from '../kept-column-index.js';
 
@@ -39,7 +43,7 @@ export class AnnDataReaderKeptIndexMethods {
       },
       pointers: isGroup(stored) ? () => this._storedIndptr(resolved) : null,
       label: resolved.label,
-    }, { environment: kept.environment, tab: kept.tab }).catch(() => []);
+    }, { environment: kept.environment, tab: kept.tab, onStore: kept.onStore, onAsked: () => { kept.keeping.noRoom = true; } }).catch(() => []);
     const whole = runs.find(run => run.start === 0 && run.rows === nFile && !run.storeOrder) ?? null;
     for (const run of runs) if (run !== whole) run.kept.release();
     return whole;
@@ -102,7 +106,7 @@ export class AnnDataReaderKeptIndexMethods {
     if (rows === null) return Promise.resolve([]);
     let found = this._keptRuns.get(resolved.key);
     if (found === undefined) {
-      const { tab, environment } = this._keptIndexes;
+      const { tab, environment, onStore, keeping } = this._keptIndexes;
       found = findKeptRuns(this._keptGroup(resolved), {
         nRows: resolved.nRows,
         within,
@@ -116,10 +120,22 @@ export class AnnDataReaderKeptIndexMethods {
           pointers: async (start, end) => (await this._storeOrderMatrix(resolved, start, end)).pointers,
         },
         label: resolved.label,
-      }, { environment, tab }).catch(() => []);
+      }, { environment, tab, onStore, onAsked: () => { keeping.noRoom = true; } }).catch(() => []).then(runs => this._letGoWhenAsked(runs));
       this._keptRuns.set(resolved.key, found);
     }
     return found;
+  }
+
+  /** Runs no index has taken yet: one asked for leaves `runs` and is let go. An index that takes one says what it does then (`whenAsked`). */
+  _letGoWhenAsked(runs) {
+    for (const run of [...runs]) {
+      run.kept.whenAsked(() => {
+        const at = runs.indexOf(run);
+        if (at >= 0) runs.splice(at, 1);
+        run.kept.release();
+      });
+    }
+    return runs;
   }
 
   /**
@@ -127,7 +143,7 @@ export class AnnDataReaderKeptIndexMethods {
    * @this {import('../reader.js').AnnDataReader}
    */
   async _takeKeptRuns(resolved, pointers, within = resolved.nRows) {
-    const runs = [...await this._keptRunsOf(resolved, pointers, within)];
+    const runs = this._letGoWhenAsked([...await this._keptRunsOf(resolved, pointers, within)]);
     this._keptRuns.delete(resolved.key);
     return runs;
   }
@@ -147,6 +163,9 @@ export class AnnDataReaderKeptIndexMethods {
     const rows = everyCell ? (this._keptIndexes === null ? null : { fileRows: null }) : this._keptRowsOf(resolved);
     if (rows === null || typeof store?.keptParts !== 'function') return;
     const kept = this._keptIndexes;
+    if (kept.keeping.noRoom) return;
+    // One of a matrix read with parts missing goes with the page: it would answer for them once they are there.
+    if (this._missing?.none === false) return;
     const group = this._keptGroup(resolved, { everyCell });
     const job = (async () => {
       const all = pointers ?? (everyCell
@@ -180,12 +199,23 @@ export class AnnDataReaderKeptIndexMethods {
         environment: kept.environment,
         tab: kept.tab,
         onStore: kept.onStore,
-        yieldControl: () => this._backgroundTurn(),
+        yieldControl: () => awaitWithSignal(this._backgroundTurn(), kept.signal),
+        onAsked: () => { kept.keeping.noRoom = true; },
         replaces: this._keptRunDirectories.get(slot) ?? null,
       });
-      if (directory !== null) this._keptRunDirectories.set(slot, directory);
-    })().catch(() => {});
-    this._keeping.add(job);
-    void job.finally(() => this._keeping.delete(job));
+      if (directory === null) kept.keeping.noRoom = true;
+      else this._keptRunDirectories.set(slot, directory);
+    })();
+    this._underWay(job);
+  }
+
+  /**
+   * `work` keeps a run in this browser, or lets one go: whoever closes the reader can wait for it (`open`, `keptIndexes.keeping`).
+   * @this {import('../reader.js').AnnDataReader}
+   */
+  _underWay(work) {
+    const { works } = this._keptIndexes.keeping;
+    const settled = work.then(() => {}, () => {}).finally(() => works.delete(settled));
+    works.add(settled);
   }
 }

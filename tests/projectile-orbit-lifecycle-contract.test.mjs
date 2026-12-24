@@ -241,6 +241,7 @@ const orbitBufferProperties = [
   'linePositionBuffer',
   'lineNormalBuffer',
   'lineColorBuffer',
+  'lineHairlineBuffer',
 ];
 
 const orbitVertexArrayProperties = ['meshVao', 'lineVao'];
@@ -439,7 +440,7 @@ test('projectile disposal attempts every buffer and retries only failed handles'
   assert.throws(
     () => system.dispose(),
     error => (
-      error instanceof AggregateError
+      error.code === 'projectile-disposal-incomplete'
       && error.errors.length === 2
       && error.errors.every(item => /synthetic buffer [13]/.test(item.message))
     )
@@ -452,7 +453,7 @@ test('projectile disposal attempts every buffer and retries only failed handles'
   const fencedCalls = { ...calls };
   assert.throws(
     () => system.setEnabled(true),
-    /disposing projectile system cannot be re-enabled/i
+    { code: 'projectiles-disposing' }
   );
   system.update(1);
   system.draw(drawParams);
@@ -483,7 +484,7 @@ test('projectile context loss drops invalid buffers without issuing GL deletion'
   assert.equal(deleteAttempts.size, 0);
   assert.throws(
     () => system.setEnabled(true),
-    /disposing projectile system cannot be re-enabled/i
+    { code: 'projectiles-disposing' }
   );
   system.update(1);
   system.draw(drawParams);
@@ -517,7 +518,7 @@ test('orbit view retirement detaches first and retries only failed buffers', () 
   assert.equal(bufferDeleteAttempts.size, orbitBufferProperties.length);
   assert.throws(
     () => renderer.getViewState('snap'),
-    /pending resource retirement/i
+    { code: 'orbit-anchor-view-retiring' }
   );
 
   assert.equal(renderer.deleteViewState('snap'), true);
@@ -601,7 +602,7 @@ test('orbit disposal detaches all views and attempts every program and buffer', 
   );
   assert.throws(
     () => renderer.getViewState('new-view'),
-    /disposing orbit-anchor renderer/i
+    { code: 'orbit-anchor-disposing' }
   );
   assert.doesNotThrow(() => renderer.draw());
 

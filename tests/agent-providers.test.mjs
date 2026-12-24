@@ -11,10 +11,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  ProviderError, checkProvider, isRetryable, readServerEvents, retryAfterOf,
+  ProviderError, checkProvider, isRetryable, modelToCall, readServerEvents, retryAfterOf,
 } from '../assets/js/app/agent/providers/contract.js';
 import {
-  ANTHROPIC_EFFORTS, ANTHROPIC_VERSION, PROGRESS_BETA, PROGRESS_MODELS, anthropicEventsOf, anthropicMessagesOf, createAnthropicProvider, effortsOf,
+  ANTHROPIC_EFFORTS, ANTHROPIC_VERSION, PROGRESS_BETA, anthropicEventsOf, anthropicMessagesOf, createAnthropicProvider, effortsOf,
 } from '../assets/js/app/agent/providers/anthropic.js';
 import {
   OPENAI_EFFORTS, argsFromStrict, createOpenAIProvider, openaiEventsOf, openaiInputOf, openaiToolsOf, strictSchemaOf,
@@ -85,13 +85,13 @@ const MESSAGES = Object.freeze([
 // ------------------------------------------------------------------ Contract
 
 test('the contract: a provider without what it promises is refused; failures have kinds, some waited out', () => {
-  assert.throws(() => checkProvider({ id: 'x' }), /needs label/);
-  assert.throws(() => checkProvider({ id: 'X', label: 'x', agent: 'x', needsKey: false, defaultModel: 'm', models() {}, stream() {} }), /lowercase/);
-  assert.throws(() => checkProvider({ id: 'x', label: 'x', agent: 'x', needsKey: true, defaultModel: 'm', models() {}, stream() {} }), /keyLabel/);
+  assert.throws(() => checkProvider({ id: 'x' }), { code: 'provider-field' });
+  assert.throws(() => checkProvider({ id: 'X', label: 'x', agent: 'x', needsKey: false, startsWith: { label: 'm', line: 'm' }, models() {}, stream() {} }), { code: 'provider-id' });
+  assert.throws(() => checkProvider({ id: 'x', label: 'x', agent: 'x', needsKey: true, startsWith: { label: 'm', line: 'm' }, models() {}, stream() {} }), { code: 'provider-field' });
   assert.throws(() => new ProviderError('nope', 'x'), RangeError);
   // An unreadable answer is not waited out: the turn asks for it once more (`agent-loop.js`).
-  assert.deepEqual(['rate', 'busy', 'network', 'auth', 'quota', 'model', 'too-long', 'request', 'permission', 'unreadable']
-    .map(kind => isRetryable(new ProviderError(kind, 'x'))), [true, true, true, false, false, false, false, false, false, false]);
+  assert.deepEqual(['rate', 'busy', 'network', 'auth', 'quota', 'model', 'too-long', 'reasoning', 'request', 'permission', 'unreadable']
+    .map(kind => isRetryable(new ProviderError(kind, 'x'))), [true, true, true, false, false, false, false, false, false, false, false]);
   assert.equal(isRetryable(new Error('x')), false);
   assert.equal(retryAfterOf(new Headers({ 'retry-after': '7' })), 7000);
   assert.equal(retryAfterOf(new Headers({ 'retry-after': new Date(61_000).toUTCString() }), () => 1_000), 60_000);
@@ -132,16 +132,24 @@ test('Anthropic: the request sends the key to Anthropic only, with the browser h
   assert.equal(request.body.stream, true);
   assert.deepEqual(request.body.cache_control, { type: 'ephemeral' });
   assert.deepEqual(request.body.system, [{ type: 'text', text: 'Be brief.', cache_control: { type: 'ephemeral' } }]);
-  // The person's choice of an hour (Chat settings › Prompt cache) marks both breakpoints.
+  // The person's choice of an hour (Chat settings › Keep the chat cached for) marks both breakpoints.
   assert.deepEqual(provider.cacheLengths, ['5m', '1h']);
-  const hour = recordingFetch([sse([
-    { event: 'message_start', data: { type: 'message_start', message: { usage: { input_tokens: 10, output_tokens: 1 } } } },
+  const answer = () => sse([
+    { event: 'message_start', data: { type: 'message_start', message: { usage: {
+      input_tokens: 10, output_tokens: 1, cache_creation_input_tokens: 90, cache_creation: { ephemeral_5m_input_tokens: 30, ephemeral_1h_input_tokens: 60 },
+    } } } },
     { event: 'message_delta', data: { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 5 } } },
     { event: 'message_stop', data: { type: 'message_stop' } },
-  ])]);
-  await collect(createAnthropicProvider({ fetch: hour.fetch }).stream({ key: 'sk-ant-x', model: 'claude-x', system: 'Be brief.', messages: MESSAGES, tools: TOOLS, cacheLength: '1h' }));
+  ]);
+  const hour = recordingFetch([answer(), answer()]);
+  const hourEvents = await collect(createAnthropicProvider({ fetch: hour.fetch }).stream({ key: 'sk-ant-x', model: 'claude-x', system: 'Be brief.', messages: MESSAGES, tools: TOOLS, cacheLength: '1h' }));
   assert.deepEqual(hour.requests[0].body.cache_control, { type: 'ephemeral', ttl: '1h' });
+  // What was written for an hour is told apart: it costs more.
+  assert.deepEqual(hourEvents.at(-2), { type: 'usage', input: 100, output: 5, cacheRead: 0, cacheWrite: 90, cacheWriteLong: 60 });
   assert.deepEqual(hour.requests[0].body.system[0].cache_control, { type: 'ephemeral', ttl: '1h' });
+  // A prompt sent once (the summary of a long chat) marks none: a kept prompt costs a quarter more to send.
+  await collect(createAnthropicProvider({ fetch: hour.fetch }).stream({ key: 'sk-ant-x', model: 'claude-x', system: 'Be brief.', messages: MESSAGES, tools: [], cacheLength: null }));
+  assert.equal(JSON.stringify(hour.requests[1].body).includes('cache_control'), false);
   assert.equal(request.body.tools.length, TOOLS.length);
   assert.deepEqual(Object.keys(request.body.tools[0]), ['name', 'description', 'input_schema']);
   assert.deepEqual(request.body.messages, [
@@ -199,9 +207,9 @@ test('Anthropic: streamed text, reasoning kept whole with its signature, a tool 
   ]);
   const refused = await collect(anthropicEventsOf((async function* stream() {
     yield { data: { type: 'message_start', message: { usage: {} } } };
-    yield { data: { type: 'message_delta', delta: { stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'bio', explanation: 'Declined for safety.' } } } };
+    yield { data: { type: 'message_delta', delta: { stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'bio', explanation: 'API integrators: configure a fallback model.' } } } };
   })()));
-  assert.deepEqual(refused.at(-1), { type: 'stop', reason: 'refusal', detail: 'Declined for safety.' });
+  assert.deepEqual(refused.at(-1), { type: 'stop', reason: 'refusal' }, 'the explanation may be meant for whoever wrote the app');
   await assert.rejects(collect(anthropicEventsOf((async function* stream() {
     yield { data: { type: 'message_start', message: { usage: {} } } };
   })())), error => error.kind === 'network');
@@ -218,30 +226,49 @@ test('Anthropic: streamed text, reasoning kept whole with its signature, a tool 
   await assert.rejects(collect(readServerEvents(torn, null, 'Anthropic')), error => error.kind === 'unreadable' && error.message === 'Anthropic sent an answer Cellucid could not read.');
 });
 
-test('Anthropic: a model that writes notes between its calls is asked for them as text (display "updates", its beta); any other model is asked nothing', async () => {
+/**
+ * The model list's answer (`/v1/models`) for `models`: each id with the thinking types it takes, as the API said them on
+ * 2026-12-23 (`disabled: false` with `enabled: false`: the model always thinks).
+ */
+function thinkingList(models) {
+  return () => json({ data: Object.entries(models).map(([id, types]) => ({
+    id, display_name: id, max_input_tokens: 1_000_000, max_tokens: 128_000,
+    capabilities: { thinking: { supported: true, types: Object.fromEntries(Object.entries(types).map(([type, supported]) => [type, { supported }])) } },
+  })), has_more: false, last_id: null });
+}
+const ALWAYS = { adaptive: true, disabled: false, enabled: false };
+
+test('Anthropic: a model that always thinks, as the model list says, is asked for its notes between calls as text (display "updates", its beta); any other model is asked nothing', async () => {
   const ended = () => sse([
     { data: { type: 'message_start', message: { usage: { input_tokens: 1, output_tokens: 1 } } } },
     { data: { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 2 } } },
   ]);
-  // The documented models (Anthropic's Thinking page, "Progress updates between tool calls"), never one that runs without thinking by default.
-  assert.deepEqual([...PROGRESS_MODELS].sort(), [
-    'claude-fable-5', 'claude-fable-5-1', 'claude-fable-5-2', 'claude-mythos-5-1', 'claude-mythos-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5',
-  ]);
   assert.equal(PROGRESS_BETA, 'thinking-display-updates-2026-08-18');
-  for (const model of ['claude-opus-5-5', 'claude-sonnet-5-5']) {
-    const { fetch, requests } = recordingFetch([ended]);
-    await collect(createAnthropicProvider({ fetch }).stream({ key: 'k', model, system: 's', messages: MESSAGES, tools: TOOLS, effort: 'high' }));
-    assert.deepEqual(requests[0].body.thinking, { type: 'adaptive', display: 'updates' }, model);
-    assert.equal(requests[0].headers['anthropic-beta'], PROGRESS_BETA, model);
+  const listed = thinkingList({
+    'claude-opus-5-6': ALWAYS, 'claude-sonnet-5-6': ALWAYS, 'claude-next': ALWAYS,
+    // Runs without thinking when the person asks for less, by default, or with a budget: asking would turn it on.
+    'claude-haiku-5-5': { adaptive: true, disabled: true, enabled: false }, 'claude-sonnet-4-6': { adaptive: true, disabled: true, enabled: true },
+    'claude-haiku-4-5': { adaptive: false, disabled: true, enabled: true },
+  });
+  const asking = async model => {
+    const { fetch, requests } = recordingFetch([listed, ended]);
+    const provider = createAnthropicProvider({ fetch });
+    await provider.models({ key: 'k' });
+    await collect(provider.stream({ key: 'k', model, system: 's', messages: MESSAGES, tools: TOOLS, effort: 'high' }));
+    return requests[1];
+  };
+  for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-next']) {
+    const request = await asking(model);
+    assert.deepEqual(request.body.thinking, { type: 'adaptive', display: 'updates' }, model);
+    assert.equal(request.headers['anthropic-beta'], PROGRESS_BETA, model);
     // Nothing else of the request changes: the effort chosen, the cached prefix.
-    assert.deepEqual(requests[0].body.output_config, { effort: 'high' });
-    assert.deepEqual(requests[0].body.cache_control, { type: 'ephemeral' });
+    assert.deepEqual(request.body.output_config, { effort: 'high' });
+    assert.deepEqual(request.body.cache_control, { type: 'ephemeral' });
   }
-  for (const model of ['claude-haiku-5-5', 'claude-opus-4-8', 'claude-sonnet-5', 'claude-x']) {
-    const { fetch, requests } = recordingFetch([ended]);
-    await collect(createAnthropicProvider({ fetch }).stream({ key: 'k', model, system: 's', messages: MESSAGES, tools: TOOLS }));
-    assert.equal(requests[0].body.thinking, undefined, model);
-    assert.equal(requests[0].headers['anthropic-beta'], undefined, model);
+  for (const model of ['claude-haiku-5-5', 'claude-sonnet-4-6', 'claude-haiku-4-5', 'claude-x']) {
+    const request = await asking(model);
+    assert.equal(request.body.thinking, undefined, model);
+    assert.equal(request.headers['anthropic-beta'], undefined, model);
   }
 });
 
@@ -251,19 +278,22 @@ test('Anthropic: a request refused for the notes setting is sent again without i
     { data: { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 2 } } },
   ]);
   const refusedDisplay = () => json({ type: 'error', error: { type: 'invalid_request_error', message: 'thinking.display: Input should be \'summarized\' or \'omitted\'' } }, { status: 400 });
-  const { fetch, requests } = recordingFetch([refusedDisplay, ended, ended]);
+  const listed = thinkingList({ 'claude-opus-5-6': ALWAYS });
+  const { fetch, requests } = recordingFetch([listed, refusedDisplay, ended, ended]);
   const provider = createAnthropicProvider({ fetch });
-  await collect(provider.stream({ key: 'k', model: 'claude-opus-5-5', system: 's', messages: MESSAGES, tools: [] }));
-  await collect(provider.stream({ key: 'k', model: 'claude-opus-5-5', system: 's', messages: MESSAGES, tools: [] }));
-  assert.deepEqual(requests.map(request => [request.body.thinking ?? null, request.headers['anthropic-beta'] ?? null]), [
+  await provider.models({ key: 'k' });
+  await collect(provider.stream({ key: 'k', model: 'claude-opus-5-6', system: 's', messages: MESSAGES, tools: [] }));
+  await collect(provider.stream({ key: 'k', model: 'claude-opus-5-6', system: 's', messages: MESSAGES, tools: [] }));
+  assert.deepEqual(requests.slice(1).map(request => [request.body.thinking ?? null, request.headers['anthropic-beta'] ?? null]), [
     [{ type: 'adaptive', display: 'updates' }, PROGRESS_BETA], [null, null], [null, null],
   ]);
   // A refusal of something else is not a reason to stop asking for the notes.
-  const other = recordingFetch([json({ type: 'error', error: { type: 'invalid_request_error', message: 'tools.0: bad' } }, { status: 400 }), ended]);
+  const other = recordingFetch([listed, json({ type: 'error', error: { type: 'invalid_request_error', message: 'tools.0: bad' } }, { status: 400 }), ended]);
   const kept = createAnthropicProvider({ fetch: other.fetch });
-  await assert.rejects(collect(kept.stream({ key: 'k', model: 'claude-opus-5-5', system: 's', messages: MESSAGES, tools: [] })), error => error.kind === 'request');
-  await collect(kept.stream({ key: 'k', model: 'claude-opus-5-5', system: 's', messages: MESSAGES, tools: [] }));
-  assert.deepEqual(other.requests.map(request => request.body.thinking ?? null), [{ type: 'adaptive', display: 'updates' }, { type: 'adaptive', display: 'updates' }]);
+  await kept.models({ key: 'k' });
+  await assert.rejects(collect(kept.stream({ key: 'k', model: 'claude-opus-5-6', system: 's', messages: MESSAGES, tools: [] })), error => error.kind === 'request');
+  await collect(kept.stream({ key: 'k', model: 'claude-opus-5-6', system: 's', messages: MESSAGES, tools: [] }));
+  assert.deepEqual(other.requests.slice(1).map(request => request.body.thinking ?? null), [{ type: 'adaptive', display: 'updates' }, { type: 'adaptive', display: 'updates' }]);
 });
 
 test('Anthropic: asked for, a note\'s text streams as progress before the call it introduces, its block kept whole; a reasoning block stays silent; not asked, no progress', async () => {
@@ -315,6 +345,8 @@ test('Anthropic: each refusal of a request is one sentence of its kind', async (
     [400, { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' }, {}, 'quota', /no credit left/],
     [404, { type: 'not_found_error', message: 'model: claude-x' }, {}, 'model', /not available to this Anthropic API key/],
     [400, { type: 'invalid_request_error', message: 'prompt is too long: 1200000 tokens > 1000000 maximum' }, {}, 'too-long', /too long for this model/],
+    // As Anthropic answered a chat whose earlier result read otherwise than when the reasoning was made.
+    [400, { type: 'invalid_request_error', message: 'messages.3.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation. Remove the block, or set `thinking.block_binding.prefix_mismatch_behavior` to "drop_block".' }, {}, 'reasoning', /refused the reasoning sent back/],
     [429, { type: 'rate_limit_error', message: 'slow' }, { 'retry-after': '12' }, 'rate', /slow down/],
     [529, { type: 'overloaded_error', message: 'Overloaded' }, {}, 'busy', /busy/],
     [500, { type: 'api_error', message: 'x' }, {}, 'busy', /busy/],
@@ -336,13 +368,13 @@ test('Anthropic: each refusal of a request is one sentence of its kind', async (
 
 test('Anthropic: models are listed from every page, with their window, output limit and pictures', async () => {
   const model = (id, more = {}) => ({
-    id, display_name: id.toUpperCase(), max_input_tokens: 1_000_000, max_tokens: 128_000,
+    id, display_name: id.toUpperCase(), line: 'opus', max_input_tokens: 1_000_000, max_tokens: 128_000,
     capabilities: { image_input: { supported: true }, effort: { supported: true, low: { supported: true }, medium: { supported: true }, high: { supported: true }, xhigh: { supported: false }, max: { supported: true } } },
     ...more,
   });
   const { fetch, requests } = recordingFetch([
     json({ data: [model('claude-new')], has_more: true, last_id: 'claude-new' }),
-    json({ data: [model('claude-old', { max_input_tokens: 200_000, max_tokens: 64_000, capabilities: {} })], has_more: false, last_id: 'claude-old' }),
+    json({ data: [model('claude-old', { max_input_tokens: 200_000, max_tokens: 64_000, line: null, capabilities: {} })], has_more: false, last_id: 'claude-old' }),
   ]);
   const models = await createAnthropicProvider({ fetch }).models({ key: 'k' });
   assert.deepEqual(requests.map(request => request.url), [
@@ -350,9 +382,24 @@ test('Anthropic: models are listed from every page, with their window, output li
     'https://api.anthropic.com/v1/models?limit=1000&after_id=claude-new',
   ]);
   assert.deepEqual(models, [
-    { id: 'claude-new', label: 'CLAUDE-NEW', contextTokens: 1_000_000, outputTokens: 128_000, images: true, efforts: ['low', 'medium', 'high', 'max'] },
-    { id: 'claude-old', label: 'CLAUDE-OLD', contextTokens: 200_000, outputTokens: 64_000, images: null, efforts: null },
+    { id: 'claude-new', label: 'CLAUDE-NEW', line: 'opus', contextTokens: 1_000_000, outputTokens: 128_000, images: true, efforts: ['low', 'medium', 'high', 'max'] },
+    { id: 'claude-old', label: 'CLAUDE-OLD', line: null, contextTokens: 200_000, outputTokens: 64_000, images: null, efforts: null },
   ]);
+});
+
+test('a chat starts with the newest model of its provider\'s line that the key lists, whatever its version, until the person picks one', async () => {
+  const listed = ids => ids.map(([id, line]) => ({ id, line }));
+  const claude = createAnthropicProvider();
+  const known = listed([['claude-haiku-9', 'haiku'], ['claude-opus-9', 'opus'], ['claude-opus-8', 'opus']]);
+  const called = (list, wanted = null, provider = claude) => modelToCall(provider, { list, wanted })?.id ?? null;
+  assert.equal(called(known), 'claude-opus-9');
+  assert.equal(called([...listed([['claude-opus-10', 'opus']]), ...known]), 'claude-opus-10', 'a newer Opus takes its place by itself');
+  assert.equal(called(known, 'claude-opus-8'), 'claude-opus-8', 'the person\'s own pick stays');
+  assert.equal(called(known, 'claude-opus-7'), 'claude-opus-9', 'a pick the key no longer lists');
+  assert.equal(called(known.slice(0, 1)), 'claude-haiku-9', 'a key without an Opus');
+  assert.equal(called(listed([['gpt-9-luna', 'luna'], ['gpt-9-sol', 'sol']]), null, createOpenAIProvider()), 'gpt-9-sol');
+  // Not listed yet: only the person's own pick is known.
+  assert.deepEqual([called(null), called(null, 'claude-opus-8'), called([])], [null, 'claude-opus-8', null]);
 });
 
 // -------------------------------------------------------------------- OpenAI
@@ -432,7 +479,7 @@ test('OpenAI: a strict schema says in words what strict mode lacks, and a strict
 });
 
 test('OpenAI: the request keeps nothing at OpenAI, asks for encrypted reasoning, and sends the conversation as input items', async () => {
-  const { fetch, requests } = recordingFetch([sse([{ data: { type: 'response.completed', response: { output: [], usage: { input_tokens: 50, output_tokens: 2, input_tokens_details: { cached_tokens: 40 } } } } }])]);
+  const { fetch, requests } = recordingFetch([sse([{ data: { type: 'response.completed', response: { output: [], usage: { input_tokens: 50, output_tokens: 2, input_tokens_details: { cached_tokens: 40, cache_write_tokens: 6 } } } } }])]);
   const events = await collect(createOpenAIProvider({ fetch }).stream({ key: 'sk-x', model: 'gpt-x', system: 'Be brief.', messages: MESSAGES, tools: TOOLS }));
   const [request] = requests;
   assert.equal(request.url, 'https://api.openai.com/v1/responses');
@@ -453,7 +500,7 @@ test('OpenAI: the request keeps nothing at OpenAI, asks for encrypted reasoning,
     ] },
     { role: 'user', content: [{ type: 'input_text', text: 'Thanks' }] },
   ]);
-  assert.deepEqual(events, [{ type: 'usage', input: 50, output: 2, cacheRead: 40, cacheWrite: 0 }, { type: 'stop', reason: 'end' }]);
+  assert.deepEqual(events, [{ type: 'usage', input: 50, output: 2, cacheRead: 40, cacheWrite: 6 }, { type: 'stop', reason: 'end' }]);
   assert.deepEqual(openaiInputOf([{ role: 'tool', results: [{ id: 'c', name: 'n', isError: true, content: [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }] }] }]),
     [{ type: 'function_call_output', call_id: 'c', output: 'a\nb' }]);
 });
@@ -520,6 +567,7 @@ test('OpenAI: each refusal of a request is one sentence of its kind; quota is no
     [429, { code: 'rate_limit_exceeded', message: 'Rate limit reached' }, 'rate'],
     [404, { code: 'model_not_found', message: 'The model does not exist' }, 'model'],
     [400, { code: 'context_length_exceeded', message: 'too long' }, 'too-long'],
+    [400, { type: 'invalid_request_error', code: 'invalid_encrypted_content', message: 'The encrypted content for item rs_1 could not be verified.' }, 'reasoning'],
     [403, { code: null, message: 'Project does not have access' }, 'permission'],
     [503, { code: null, message: 'unavailable' }, 'busy'],
     [400, { code: 'invalid_value', message: 'bad tool' }, 'request'],
@@ -540,7 +588,8 @@ test('OpenAI: the models listed are the ones that hold a conversation with tools
   const { fetch } = recordingFetch([json({ data: ids.map(([id, created]) => ({ id, created, object: 'model' })) })]);
   const models = await createOpenAIProvider({ fetch }).models({ key: 'k' });
   assert.deepEqual(models.map(model => model.id), ['gpt-6.1-sol', 'gpt-6-luna', 'o4-mini', 'gpt-4o-2024-05-13']);
-  assert.deepEqual(models[0], { id: 'gpt-6.1-sol', label: 'gpt-6.1-sol', contextTokens: null, outputTokens: null, images: null, efforts: OPENAI_EFFORTS });
+  assert.deepEqual(models.map(model => model.line), ['sol', 'luna', null, null]);
+  assert.deepEqual(models[0], { id: 'gpt-6.1-sol', label: 'gpt-6.1-sol', line: 'sol', contextTokens: null, outputTokens: null, images: null, efforts: OPENAI_EFFORTS });
 });
 
 // ------------------------------------------------------------------ Scripted
@@ -549,7 +598,7 @@ test('the scripted model streams its text in pieces, numbers its calls, fails as
   const replies = [
     { text: 'abcdef', chunks: 3, calls: [{ name: 'fields_list' }, { name: 'color_by', args: { field: { source: 'obs', key: 'x' } } }] },
     { error: { kind: 'rate', message: 'Slow down.', retryAfterMs: 5 } },
-    { text: 'no', stop: 'refusal', detail: 'Declined.' },
+    { text: 'no', stop: 'refusal' },
     { text: 'slow', chunks: 4, delayMs: 50 },
   ];
   const seen = [];
@@ -564,7 +613,7 @@ test('the scripted model streams its text in pieces, numbers its calls, fails as
     { type: 'stop', reason: 'tool-use' },
   ]);
   await assert.rejects(collect(provider.stream({ messages: [], tools: [] })), error => error.kind === 'rate' && error.retryAfterMs === 5);
-  assert.deepEqual((await collect(provider.stream({ messages: [], tools: [] }))).at(-1), { type: 'stop', reason: 'refusal', detail: 'Declined.' });
+  assert.deepEqual((await collect(provider.stream({ messages: [], tools: [] }))).at(-1), { type: 'stop', reason: 'refusal' });
   const controller = new AbortController();
   const got = [];
   await assert.rejects((async () => {

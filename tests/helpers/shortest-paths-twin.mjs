@@ -191,5 +191,10 @@ export function shortestPathsTwin(buffer) {
     return at === n ? 1 : 0;
   }
 
-  return { paths_start, paths_step };
+  // `shortest-paths.c` `warm_paths`: the twin has no code an engine optimises once it has run a while, so nothing to warm.
+  function warm_paths() {
+    return 1;
+  }
+
+  return { paths_start, paths_step, warm_paths };
 }

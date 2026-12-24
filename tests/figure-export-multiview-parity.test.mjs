@@ -59,6 +59,7 @@ function renderState() {
     cameraDistance: 3,
     // The sprite cap (rendering/point-sprite.js).
     pointSizeMax: 160,
+    pixelRatio: 1,
     cameraPosition: [0, 0, 3],
     far: 100,
     fogColor: Float32Array.from([1, 1, 1]),
@@ -74,6 +75,7 @@ function renderState() {
     pointSize: 4,
     projectionMatrix: new Float32Array(IDENTITY),
     shaderQuality: 'full',
+    highlightTint: 0,
     ink: null,
     sizeAttenuation: 1,
     // The camera at (0, 0, 3) looking at the orbit target, the origin.
@@ -85,6 +87,7 @@ function renderState() {
     ]),
     viewportHeight: 240,
     viewportWidth: 320,
+    coveredLeft: 0,
   };
 }
 
@@ -92,6 +95,7 @@ function categoryLegend() {
   return {
     kind: 'category',
     categories: ['Alpha', 'Beta'],
+    order: [0, 1],
     colors: colorsOf([
       [1, 0, 0],
       [0, 1, 0],
@@ -124,7 +128,10 @@ function makeView({
       centroidFlags: { labels: false, points: false },
       vectorField: null,
       paga: null,
-      centroidLabelTexts: [],
+      edges: null,
+      smoke: null,
+      tissueImages: null,
+      centroidLabelTexts: [], centroidLabelCells: [],
       centroidPositions: null,
       colors: Uint8Array.from([255, 0, 0, 255]),
       pointCount: 1,
@@ -136,6 +143,7 @@ function makeView({
     name,
     renderState: renderState(),
     scientificState: {
+      embedding: { name: 'UMAP', components: ['UMAP 1', 'UMAP 2', 'UMAP 3'].slice(0, dimension) },
       datasetGeneration: 7,
       dimensionLevel: dimension,
       fieldKey,
@@ -143,14 +151,13 @@ function makeView({
       filters,
       geometryGeneration: 11,
       legendModel,
-      lodMembership: null,
       drawOrder: null,
-      lodSizeMultiplier: 1,
-      pointLayers: { readScale: 1, readEveryLevel: true },
+      readScale: 1,
       normTransform: {
         center: [0, 0, 0],
         scale: 1,
       },
+      micrometerLength: null,
     },
   };
 }
@@ -166,6 +173,9 @@ function provenanceViews(views) {
     name: view.name,
     vectorField: view.data.vectorField === null ? null : view.data.vectorField.label,
     paga: null,
+    edges: null,
+    smoke: false,
+    tissueImage: null,
   }));
 }
 
@@ -207,6 +217,7 @@ function payload({
       referenceGrid,
       selectionMutedOpacity: 0.15,
       showOrientation,
+      sizeOf: 'plot',
       strategy,
       tickFontSizePx: 12,
       title: '',
@@ -219,7 +230,6 @@ function payload({
       highlightArray: null,
       pageName: null,
       totalCount: 0,
-      visibleCount: 0,
     },
     title: '',
     views,
@@ -245,6 +255,7 @@ test('legend-model equality is deep, key-order independent, and non-mutating', (
       [0, 1, 0],
     ]),
     categories: ['Alpha', 'Beta'],
+    order: [0, 1],
     kind: 'category',
   };
   const leftBefore = structuredClone(left);
@@ -372,8 +383,9 @@ test('multiview SVG draws axes where they are rulers, the 3-D orientation where 
   assert.equal(occurrences(svg, />UMAP 1<\/text>/g), 1);
   assert.equal(occurrences(svg, />UMAP 2<\/text>/g), 1);
   assert.equal(occurrences(svg, />az 0°<\/text>/g), 1);
-  assert.match(svg, />A\. Live<\/text>/);
-  assert.match(svg, />B\. Snapshot<\/text>/);
+  // A 2-D and a 3-D representation: each title names its own.
+  assert.match(svg, />A\. UMAP 2D · Live<\/text>/);
+  assert.match(svg, />B\. UMAP 3D · Snapshot<\/text>/);
 
   // A grid of 3-D views has no axes at all, whatever the Axes choice.
   const orbit = payload({
@@ -394,7 +406,6 @@ test('single-view SVG emits orientation and selection annotations after every po
     highlightArray: Uint8Array.from([255]),
     pageName: 'Page 1',
     totalCount: 1,
-    visibleCount: 1,
   };
 
   const svg = await (await renderFigureToSvgBlob({ payload: exact })).text();
@@ -576,5 +587,5 @@ test('a grid panel is titled by the name its view was given, escaped; its proven
   // The payload's record must name the panel's view's name.
   const disagreeing = payload({ views });
   disagreeing.meta.views[0] = { ...disagreeing.meta.views[0], name: 'Other' };
-  assert.throws(() => assertFigureExportPayload(disagreeing), /must describe the exported view "live"/);
+  assert.throws(() => assertFigureExportPayload(disagreeing), { code: 'figure-view-record-differs' });
 });

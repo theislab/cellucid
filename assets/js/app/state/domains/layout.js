@@ -1,9 +1,12 @@
 /**
  * @fileoverview The `layout` state domain: how the page is arranged around
- * the data. Floating panels and where they float, the analysis windows'
+ * the data. Floating panels and where they float, the row of Analysis that
+ * is open, what of the analyses' options forms is, the analysis windows'
  * places and the sizes remembered per analysis, which sidebar sections are
- * open, the sidebar itself, and the theme. History settings › "Panels,
- * windows and theme" switches its recording.
+ * open, the sidebar itself, and the theme. History settings › "Panels and
+ * theme" switches its recording, off by default (`history-settings.js`):
+ * opening a section, a row or "More options" is finding one's way, not work
+ * to undo.
  *
  * Value:
  *
@@ -13,8 +16,13 @@
  *                                            // floating sections (not analysis windows),
  *                                            // by id: their own box, not what the
  *                                            // stylesheet draws of it
- *      analysis: {windows: [{rect, open}, …],   // each analysis window's own box and
- *                                            // whether it is unfolded, in window order
+ *      analysis: {row: string|null,          // the row of Analysis that is open
+ *                                            // (an analysis's mode id, or a row of Compute)
+ *                 folds: {[mode]: {more, groups}},  // what is open of the options forms of
+ *                                            // its rows; a form folded whole is left out
+ *                 windows: [{rect, open, folds}, …],  // each analysis window's own box,
+ *                                            // whether it is unfolded and what of its
+ *                                            // options form is open, in window order
  *                                            // (the `analysis` domain's windows)
  *                 sizes: {window, expandedView} | null},
  *                                            // the sizes remembered per analysis;
@@ -24,8 +32,9 @@
  *                                            // a width the person dragged it to, null
  *                                            // for the default
  *
- * The theme is part of the dataset's history (layout, panels, docking and
- * theme are steps). Page chrome is not: the phone sheet open or closed, the sidebar's
+ * The theme is part of this value (with that setting on, layout, panels,
+ * docking and theme are steps; a session keeps it either way). Page chrome
+ * is not: the phone sheet open or closed, the sidebar's
  * scroll and focus, which panel is in front. The sidebar's `open` is the
  * choice its owner keeps (`ui/modules/sidebar-controls.js`), which on the
  * phone layout the sheet does not change. A restore shows
@@ -37,9 +46,10 @@
  * panel is not a step, and a restore leaves the order as it is.
  *
  * Restore docks, floats and places only the panels that differ, through the
- * dockable owner (`dockable-accordions.js` `dock`/`float`/`place`); puts
- * each analysis window at its place and the remembered sizes back through
- * the window manager (`applyWindowPlaces`, `importViewSizes`; the `analysis`
+ * dockable owner (`dockable-accordions.js` `dock`/`float`/`place`); opens
+ * the row of Analysis as a click does (`ComparisonModule.openMode`) and the
+ * forms' folds (`applyFolds`), puts each analysis window at its place and the
+ * remembered sizes back through the window manager (`applyWindowPlaces`, `importViewSizes`; the `analysis`
  * domain, restored before this one, opened the windows), sets each section's open state
  * and the theme through the generic control path
  * (`state-serializer/ui-controls.js`), and shows, hides and sizes the sidebar
@@ -52,9 +62,16 @@
  */
 
 import { StyleManager } from '../../../utils/style-manager.js';
-import { createUiControlSerializer, isAnalysisWindowSection } from '../../state-serializer/ui-controls.js';
+import { createUiControlSerializer, isWindowSection, sectionStepName } from '../../state-serializer/ui-controls.js';
 import { sameValue } from './same-value.js';
 import { reportUnreadSettings } from './unread-settings.js';
+import { requireFolds } from '../../analysis/options/form-folds.js';
+import { rowsOf } from '../../analysis/options/analysis-rows.js';
+import { ACCORDION_SECTIONS } from '../../compute/rows.js';
+import { PLACES } from '../../../words/place-names.js';
+import { ContractError } from '../../../utils/errors.js';
+import { isPlainRecord } from '../../../utils/exact-record.js';
+import { formatCount, formatCountOf } from '../../../utils/format-units.js';
 
 const THEME_CONTROL_ID = 'theme-select';
 const SIDEBAR_WIDTH_VARIABLE = '--sidebar-user-width';
@@ -65,10 +82,10 @@ const SIDEBAR_WIDTH_VARIABLE = '--sidebar-user-width';
 
 function requireDetailsElement(value, context) {
   if (typeof HTMLDetailsElement === 'undefined' || !(value instanceof HTMLDetailsElement)) {
-    throw new TypeError(`${context} must be an HTMLDetailsElement.`);
+    throw new ContractError('layout-details-element', `${context} must be an HTMLDetailsElement.`);
   }
   if (typeof value.matches !== 'function' || !value.matches('details.accordion-section')) {
-    throw new TypeError(`${context} must be a current accordion section.`);
+    throw new ContractError('layout-accordion-section', `${context} must be a current accordion section.`);
   }
   return value;
 }
@@ -79,15 +96,15 @@ const PANEL_LENGTH_PATTERN = /^(-?(?:\d+(?:\.\d+)?|\.\d+))px$/;
 function readPanelLength(frame, property, context) {
   const raw = StyleManager.getVariable(frame, property);
   const match = typeof raw === 'string' ? PANEL_LENGTH_PATTERN.exec(raw.trim()) : null;
-  if (match === null) throw new TypeError(`${context} must be an exact pixel length.`);
+  if (match === null) throw new ContractError('layout-panel-length', `${context} must be an exact pixel length.`);
   const value = Number(match[1]);
-  if (!Number.isFinite(value)) throw new TypeError(`${context} must be an exact pixel length.`);
+  if (!Number.isFinite(value)) throw new ContractError('layout-panel-length', `${context} must be an exact pixel length.`);
   return value;
 }
 
 function requirePanelFrame(dockable, details, context) {
   const frame = dockable.panelFrame(details);
-  if (frame === null || typeof frame !== 'object') throw new TypeError(`${context} must stand in its dockable panel frame.`);
+  if (frame === null || typeof frame !== 'object') throw new ContractError('layout-panel-frame', `${context} must stand in its dockable panel frame.`);
   return frame;
 }
 
@@ -106,30 +123,30 @@ function readPanelRect(frame, context) {
     width: readPanelLength(frame, '--pos-width', `${context} width`),
     height: readPanelLength(frame, '--pos-height', `${context} height`),
   };
-  if (rect.width <= 0 || rect.height <= 0) throw new RangeError(`${context} width and height must be positive.`);
+  if (rect.width <= 0 || rect.height <= 0) throw Object.assign(new RangeError(`${context} width and height must be positive.`), { code: 'layout-panel-size' });
   return rect;
 }
 
 function requireFloatingRoot(dockable) {
   const root = dockable?.floatingRoot;
   if (root === null || typeof root !== 'object' || typeof root.querySelectorAll !== 'function') {
-    throw new TypeError('The floating panels need the current floating root.');
+    throw new ContractError('layout-floating-root', 'The floating panels need the current floating root.');
   }
   return root;
 }
 
-/** Every floating section of the layout (not analysis windows) with its frame. */
+/** Every floating section of the layout (not a window of its own) with its frame. */
 function floatingSections(dockable) {
   const sections = [];
   const ids = new Set();
   for (const candidate of requireFloatingRoot(dockable).querySelectorAll('details.accordion-section')) {
     const details = requireDetailsElement(candidate, 'Floating accordion');
     const frame = requirePanelFrame(dockable, details, 'Floating accordion');
-    if (!frame.classList.contains('accordion-floating')) throw new TypeError('Every accordion in the floating root must be marked floating.');
-    if (isAnalysisWindowSection(details)) continue;
+    if (!frame.classList.contains('accordion-floating')) throw new ContractError('layout-floating-mark', 'Every accordion in the floating root must be marked floating.');
+    if (isWindowSection(details)) continue;
     const id = details.id;
-    if (typeof id !== 'string' || id.length === 0) throw new TypeError('Every floating accordion needs a stable nonempty DOM id.');
-    if (ids.has(id)) throw new TypeError(`Floating accordion id "${id}" is duplicated.`);
+    if (typeof id !== 'string' || id.length === 0) throw new ContractError('layout-panel-id', 'Every floating accordion needs a stable nonempty DOM id.');
+    if (ids.has(id)) throw new ContractError('layout-panel-id-twice', `Floating accordion id "${id}" is duplicated.`);
     ids.add(id);
     sections.push({ id, details, frame });
   }
@@ -137,7 +154,7 @@ function floatingSections(dockable) {
 }
 
 /**
- * Every floating section (not analysis windows) and its box, by id.
+ * Every floating section (not a window of its own) and its box, by id.
  *
  * @param {object} dockable - The dockable-accordions owner
  * @returns {Array<{id: string, rect: {left: number, top: number, width: number, height: number}}>}
@@ -160,34 +177,34 @@ function captureFloatingPanels(dockable) {
  * @param {Array<{id: string, rect: object}>} panels
  */
 function applyFloatingPanels(dockable, panels) {
-  if (!Array.isArray(panels)) throw new TypeError('The floating panels must be a list.');
+  if (!Array.isArray(panels)) throw new ContractError('layout-panels-list', 'The floating panels must be a list.');
   const wanted = new Map();
   panels.forEach((panel, index) => {
     const context = `Floating panel ${index}`;
     if (panel === null || typeof panel !== 'object' || typeof panel.id !== 'string' || panel.id.length === 0) {
-      throw new TypeError(`${context} needs a stable nonempty DOM id.`);
+      throw new ContractError('layout-panel-id', `${context} needs a stable nonempty DOM id.`);
     }
     const { left, top, width, height } = panel.rect ?? {};
     if (![left, top, width, height].every(Number.isFinite) || width <= 0 || height <= 0) {
-      throw new RangeError(`${context} needs a box with a positive width and height.`);
+      throw Object.assign(new RangeError(`${context} needs a box with a positive width and height.`), { code: 'layout-panel-size' });
     }
-    if (wanted.has(panel.id)) throw new TypeError(`Floating panel id "${panel.id}" is duplicated.`);
+    if (wanted.has(panel.id)) throw new ContractError('layout-panel-id-twice', `Floating panel id "${panel.id}" is duplicated.`);
     const details = requireDetailsElement(document.getElementById(panel.id), `Floating panel "${panel.id}" current element`);
-    if (isAnalysisWindowSection(details)) throw new TypeError(`Floating panel "${panel.id}" is not part of the saved layout.`);
+    if (isWindowSection(details)) throw new ContractError('layout-panel-not-saved', `Floating panel "${panel.id}" is not part of the saved layout.`);
     wanted.set(panel.id, { rect: panel.rect, details });
   });
   const floating = new Map(floatingSections(dockable).map(section => [section.id, section]));
   for (const [id, { details, frame }] of floating) {
     if (wanted.has(id)) continue;
     dockable.dock(details);
-    if (frame.classList.contains('accordion-floating')) throw new Error(`The panel "${id}" could not be docked.`);
+    if (frame.classList.contains('accordion-floating')) throw Object.assign(new Error(`The panel "${id}" could not be docked.`), { code: 'layout-panel-not-docked' });
   }
   for (const [id, { rect, details }] of wanted) {
     const now = floating.get(id);
     if (now === undefined) {
       dockable.float(details, { left: rect.left, top: rect.top, preferredSize: { width: rect.width, height: rect.height } });
       if (!requirePanelFrame(dockable, details, `Floating panel "${id}"`).classList.contains('accordion-floating')) {
-        throw new Error(`The panel "${id}" could not be floated.`);
+        throw Object.assign(new Error(`The panel "${id}" could not be floated.`), { code: 'layout-panel-not-floated' });
       }
     } else if (!sameValue(readPanelRect(now.frame, `Floating accordion "${id}" geometry`), rect)) {
       dockable.place(details, rect);
@@ -213,66 +230,87 @@ function readSidebar(sidebarLayout) {
 }
 
 // ---------------------------------------------------------------------------
-// The analysis windows' places and the sizes remembered per analysis
+// The open row of Analysis, its windows' places and the sizes remembered per analysis
 // ---------------------------------------------------------------------------
 
 /** No size remembered, as the analysis window manager exports it. */
 const NO_VIEW_SIZES = Object.freeze({ window: Object.freeze({}), expandedView: Object.freeze({}) });
 
-/** Whether two values place and size the analysis windows alike (`sizes: null` is no size remembered). */
+/** A row of Analysis as its header names it ("Marker genes"); one this version no longer has, by its id. */
+function rowTitle(id) {
+  return rowsOf(ACCORDION_SECTIONS).find(row => row.id === id)?.title ?? id;
+}
+
+/** Whether two values arrange the analyses alike (`sizes: null` is no size remembered). */
 function sameAnalysisLayout(a, b) {
-  return sameValue(a.windows, b.windows) && sameValue(a.sizes ?? NO_VIEW_SIZES, b.sizes ?? NO_VIEW_SIZES);
+  return a.row === b.row && sameValue(a.folds, b.folds) && sameValue(a.windows, b.windows) && sameValue(a.sizes ?? NO_VIEW_SIZES, b.sizes ?? NO_VIEW_SIZES);
 }
 
 /**
- * The part of the layout the analysis windows make (`layout.analysis`):
- * `{windows: [{rect, open}, …], sizes: {window, expandedView} | null}`, read
- * and put back through the analysis window manager. Pure of the DOM. Capture
- * never waits for the analysis code; restore waits for it only to place or
- * size what it shows.
+ * The part of the layout the analyses make (`layout.analysis`):
+ * `{row: string|null, folds: {<mode>: {more, groups}}, windows: [{rect, open, folds}, …], sizes: {window, expandedView} | null}`
+ * (`folds`: what of the options forms is open, those of the panel's rows folded whole left out),
+ * read and put back through the Analysis panel's module and the analysis
+ * window manager. Pure of the DOM. Capture never waits for the analysis
+ * code; restore waits for it only to open, place or size what it shows.
  *
- * @param {() => {analysisWindowManager: object}|null} analysis - The analyses now, null before their code has
- *   arrived and when it could not load
- * @param {() => Promise<{analysisWindowManager: object}|null>} analysisArrived - Settles with them once the code
- *   has arrived, or with null once it could not load
+ * @param {() => {comparisonModule: object, analysisWindowManager: object}|null} analysis - The analyses now, null
+ *   before their code has arrived and when it could not load
+ * @param {() => Promise<{comparisonModule: object, analysisWindowManager: object}|null>} analysisArrived - Settles
+ *   with them once the code has arrived, or with null once it could not load
  */
-export function createAnalysisWindowLayout(analysis, analysisArrived) {
+export function createAnalysisLayout(analysis, analysisArrived) {
   if (typeof analysis !== 'function' || typeof analysisArrived !== 'function') {
-    throw new TypeError('The layout domain needs the analyses (analysis() and analysisArrived()).');
+    throw new ContractError('layout-analysis-reader', 'The layout domain needs the analyses (analysis() and analysisArrived()).');
   }
 
   /**
-   * `{windows: [], sizes: null}` is no window and no size remembered: before
-   * the analysis code has arrived, on a page where it could not load, and
-   * where it has and nothing was placed or sized, which is one value, so the
-   * code's arrival changes nothing the history holds.
+   * `{row: null, folds: {}, windows: [], sizes: null}` is no row open, every
+   * options form folded, no window and no size remembered: before the
+   * analysis code has arrived, on a page where it could not load, and where
+   * it has and nothing was opened, placed or sized, which is one value, so
+   * the code's arrival changes nothing the history holds.
    */
   async function capture() {
     const refs = analysis();
-    if (refs === null) return { windows: [], sizes: null };
+    if (refs === null) return { row: null, folds: {}, windows: [], sizes: null };
     const sizes = refs.analysisWindowManager.exportViewSizes();
-    return { windows: refs.analysisWindowManager.exportWindowPlaces(), sizes: sameValue(sizes, NO_VIEW_SIZES) ? null : sizes };
+    return {
+      row: refs.comparisonModule.getOpenMode(),
+      folds: refs.comparisonModule.exportFolds(),
+      windows: refs.analysisWindowManager.exportWindowPlaces(),
+      sizes: sameValue(sizes, NO_VIEW_SIZES) ? null : sizes,
+    };
   }
 
   /** Checked whole before anything moves. */
   function check(value) {
-    if (value === null || typeof value !== 'object' || Object.keys(value).length !== 2 || !Array.isArray(value.windows)
+    if (value === null || typeof value !== 'object' || Object.keys(value).length !== 4 || !Array.isArray(value.windows)
+      || (value.row !== null && typeof value.row !== 'string') || !isPlainRecord(value.folds)
       || !Object.hasOwn(value, 'sizes') || (value.sizes !== null && typeof value.sizes !== 'object')) {
-      throw new TypeError('The analysis windows\' layout must be exactly their places and the sizes remembered per analysis.');
+      throw new ContractError('layout-analysis-windows', 'The analyses\' layout must be exactly the open row, the forms\' folds, the windows\' places and the sizes remembered per analysis.');
     }
+    for (const [id, folds] of Object.entries(value.folds)) requireFolds(folds, `The folds of ${rowTitle(id)}`);
   }
 
   async function restore(current, value) {
     if (sameAnalysisLayout(current, value)) return;
-    // Places and sizes to put back while the analysis code is still loading are put back once it has arrived.
+    // A row, places and sizes to put back while the analysis code is still loading are put back once it has arrived.
     if (analysis() === null) {
       if (await analysisArrived() === null) {
-        throw new Error('The analysis tools could not load on this page, so its analysis windows cannot be arranged.');
+        throw Object.assign(new Error('The analysis tools could not load on this page, so its open row and its windows cannot be put back.'), { code: 'layout-analysis-unavailable' });
       }
       current = await capture();
       if (sameAnalysisLayout(current, value)) return;
     }
     const refs = analysis();
+    if (current.row !== value.row) {
+      if (value.row === null) refs.comparisonModule.closeOpenMode();
+      else if (refs.comparisonModule.getRows().some(row => row.id === value.row)) refs.comparisonModule.openMode(value.row);
+      // A row this version no longer has never fails the rest of the layout.
+      else reportUnreadSettings([{ label: 'Open row of Analysis', reason: `there is no row "${value.row}"` }]);
+    }
+    if (!sameValue(current.folds, value.folds)) refs.comparisonModule.applyFolds(structuredClone(value.folds));
     // Places first: placing a window remembers its size for its analysis,
     // which the remembered sizes then set exactly. Places for other windows
     // than are open (the analysis domain left as it is) are applied to those
@@ -284,12 +322,17 @@ export function createAnalysisWindowLayout(analysis, analysisArrived) {
 
   function describe(a, b) {
     const lines = [];
-    if (a.windows.length !== b.windows.length) lines.push(`${b.windows.length} analysis windows placed (was ${a.windows.length})`);
+    if (a.row !== b.row) lines.push(`${rowTitle(b.row ?? a.row)} ${b.row === null ? 'closed' : 'opened'} in ${PLACES.analysis.name}`);
+    for (const id of new Set([...Object.keys(a.folds), ...Object.keys(b.folds)])) {
+      if (!sameValue(a.folds[id], b.folds[id])) lines.push(`Options of ${rowTitle(id)} opened or folded`);
+    }
+    if (a.windows.length !== b.windows.length) lines.push(`${formatCountOf(b.windows.length, 'analysis window')} placed (was ${formatCount(a.windows.length)})`);
     else {
       b.windows.forEach((place, index) => {
         const was = a.windows[index];
         if (was.open !== place.open) lines.push(`Analysis window ${index + 1} ${place.open ? 'unfolded' : 'folded'}`);
         if (!sameValue(was.rect, place.rect)) lines.push(`Analysis window ${index + 1} moved`);
+        if (!sameValue(was.folds, place.folds)) lines.push(`Options of analysis window ${index + 1} opened or folded`);
       });
     }
     if (!sameValue(a.sizes, b.sizes)) lines.push('Analysis sizes remembered');
@@ -299,20 +342,26 @@ export function createAnalysisWindowLayout(analysis, analysisArrived) {
   return { capture, check, restore, describe };
 }
 
+/** A panel of the sidebar as its heading names it ("Camera path panel"); one this page no longer has, by its id. */
+function panelName(id) {
+  const section = document.getElementById(id);
+  return `${section === null ? id : sectionStepName(section)} panel`;
+}
+
 /**
  * @param {{sidebar: HTMLElement, getDockable: () => object|null,
- *   analysis: () => {analysisWindowManager: object}|null,
- *   analysisArrived: () => Promise<{analysisWindowManager: object}|null>,
+ *   analysis: () => {comparisonModule: object, analysisWindowManager: object}|null,
+ *   analysisArrived: () => Promise<{comparisonModule: object, analysisWindowManager: object}|null>,
  *   sidebarLayout: {isSidebarShown: () => boolean, showSidebar: (shown: boolean) => void,
  *     setSidebarWidth: (width: number|null) => void}}} options
  */
 export function createLayoutDomain({ sidebar, getDockable, analysis, analysisArrived, sidebarLayout }) {
   for (const method of ['isSidebarShown', 'showSidebar', 'setSidebarWidth']) {
     if (typeof sidebarLayout?.[method] !== 'function') {
-      throw new TypeError('The layout domain needs the sidebar\'s owner (isSidebarShown, showSidebar, setSidebarWidth).');
+      throw new ContractError('layout-sidebar-reader', 'The layout domain needs the sidebar\'s owner (isSidebarShown, showSidebar, setSidebarWidth).');
     }
   }
-  const analysisWindows = createAnalysisWindowLayout(analysis, analysisArrived);
+  const analyses = createAnalysisLayout(analysis, analysisArrived);
   const controls = createUiControlSerializer({ sidebar, domains: ['layout'] });
 
   async function capture() {
@@ -328,24 +377,24 @@ export function createLayoutDomain({ sidebar, getDockable, analysis, analysisArr
       theme,
       sections,
       panels: dockable === null ? [] : captureFloatingPanels(dockable),
-      analysis: await analysisWindows.capture(),
+      analysis: await analyses.capture(),
       sidebar: readSidebar(sidebarLayout),
     };
   }
 
   async function restore(value) {
     if (value === null || typeof value !== 'object' || typeof value.sections !== 'object' || !Array.isArray(value.panels)) {
-      throw new TypeError('The layout to restore must name its sections, panels, analysis windows and sidebar.');
+      throw new ContractError('layout-record', 'The layout to restore must name its sections, panels, analysis windows and sidebar.');
     }
-    analysisWindows.check(value.analysis);
+    analyses.check(value.analysis);
     const current = await capture();
     if (sameValue(current, value)) return;
     const dockable = getDockable();
     if (!sameValue(current.panels, value.panels)) {
-      if (dockable === null) throw new Error('Floating panels cannot be arranged on this page.');
+      if (dockable === null) throw Object.assign(new Error('Floating panels cannot be arranged on this page.'), { code: 'layout-floating-unavailable' });
       applyFloatingPanels(dockable, value.panels);
     }
-    await analysisWindows.restore(current.analysis, value.analysis);
+    await analyses.restore(current.analysis, value.analysis);
     const records = {};
     for (const [id, open] of Object.entries(value.sections)) records[`accordion:${id}`] = { type: 'details', open };
     if (value.theme !== null) records[THEME_CONTROL_ID] = { type: 'select', value: value.theme };
@@ -365,17 +414,17 @@ export function createLayoutDomain({ sidebar, getDockable, analysis, analysisArr
       const lines = [];
       if (a.theme !== b.theme) lines.push(`Theme ${b.theme}`);
       for (const [id, open] of Object.entries(b.sections)) {
-        if (a.sections[id] !== open) lines.push(`Section ${id.replace(/-section$/, '').replace(/-/g, ' ')} ${open ? 'opened' : 'closed'}`);
+        if (a.sections[id] !== open) lines.push(`${panelName(id)} ${open ? 'opened' : 'closed'}`);
       }
       const panelsA = new Map(a.panels.map(panel => [panel.id, panel]));
       const panelsB = new Map(b.panels.map(panel => [panel.id, panel]));
       for (const [id, panel] of panelsB) {
         const was = panelsA.get(id);
-        if (was === undefined) lines.push(`Panel ${id.replace(/-section$/, '').replace(/-/g, ' ')} floated`);
-        else if (!sameValue(was, panel)) lines.push(`Panel ${id.replace(/-section$/, '').replace(/-/g, ' ')} moved`);
+        if (was === undefined) lines.push(`${panelName(id)} floated`);
+        else if (!sameValue(was, panel)) lines.push(`${panelName(id)} moved`);
       }
-      for (const id of panelsA.keys()) if (!panelsB.has(id)) lines.push(`Panel ${id.replace(/-section$/, '').replace(/-/g, ' ')} docked`);
-      lines.push(...analysisWindows.describe(a.analysis, b.analysis));
+      for (const id of panelsA.keys()) if (!panelsB.has(id)) lines.push(`${panelName(id)} docked`);
+      lines.push(...analyses.describe(a.analysis, b.analysis));
       if (a.sidebar.open !== b.sidebar.open) lines.push(b.sidebar.open ? 'Sidebar shown' : 'Sidebar hidden');
       if (a.sidebar.width !== b.sidebar.width) lines.push(b.sidebar.width === null ? 'Sidebar at its default width' : `Sidebar ${Math.round(b.sidebar.width)} px wide`);
       return lines;

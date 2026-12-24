@@ -127,8 +127,18 @@ void main() {
 }
 `;
 
-export const STUDIO_FS_SOURCE = `#version 300 es
+/**
+ * The fragment shader of the surfaces shown. Which they are is constant in it,
+ * so a renderer without a GPU, which runs both sides of every branch, runs no
+ * instruction of a surface that is not drawn.
+ *
+ * @param {{ floor: boolean, backdrop: boolean }} shown
+ */
+const studioFragmentSource = ({ floor, backdrop }) => `#version 300 es
 precision highp float;
+
+const bool FLOOR_SHOWN = ${floor};
+const bool BACKDROP_SHOWN = ${backdrop};
 
 in vec2 v_ndc;
 
@@ -204,7 +214,7 @@ void main() {
   vec2 backDdy = dFdy(backUv);
 
   float marks = 0.0;
-  if (u_floorWeight > 0.0) {
+  if (FLOOR_SHOWN && u_floorWeight > 0.0) {
     float fade = u_floorWeight
       * (1.0 - smoothstep(STAGE_INNER, STAGE_OUTER, length(floorUv - u_stageCenter)))
       * smoothstep(GRAZING_START, GRAZING_END, -ray.y)
@@ -216,7 +226,7 @@ void main() {
       );
     }
   }
-  if (u_backdropWeight > 0.0) {
+  if (BACKDROP_SHOWN && u_backdropWeight > 0.0) {
     float fade = u_backdropWeight
       * step(0.0, backGap * backRate)
       * smoothstep(GRAZING_START, GRAZING_END, abs(backRate))
@@ -251,3 +261,10 @@ void main() {
   fragColor = vec4(color, 1.0);
 }
 `;
+
+/** The backdrop with the floor alone, with the dot surface alone, and with both, while a pane crossfades. */
+export const STUDIO_FS_SOURCES = Object.freeze({
+  floor: studioFragmentSource({ floor: true, backdrop: false }),
+  backdrop: studioFragmentSource({ floor: false, backdrop: true }),
+  both: studioFragmentSource({ floor: true, backdrop: true }),
+});

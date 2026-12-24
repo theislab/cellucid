@@ -1,10 +1,4 @@
 {
-  "examples": [
-    {
-      "result": "obs/leiden",
-      "with_dependents": false
-    }
-  ],
   "params": {
     "additionalProperties": false,
     "properties": {

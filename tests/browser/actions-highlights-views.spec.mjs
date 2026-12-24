@@ -6,6 +6,8 @@
  *   tool confirmed, the cells the step names (original positions) and the
  *   cells the group holds are one set, by identity, and stay that set when
  *   the step is undone and redone (once the state domains are installed);
+ *   an agent's box on a picture of the view (`highlight_box`) holds the cells
+ *   a person's Box drawn there holds, and is the same step;
  * - every Highlighting control (page tabs, the group list, Clear, the X key,
  *   the legend's highlight button) dispatches exactly one action with exact
  *   parameters, named by page and group names, and leaves the exact state;
@@ -19,7 +21,7 @@ import { expect, test } from './helpers/test.mjs';
 import { applyUndoRedo, takeSteps, waitForHistory } from './helpers/state-history.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
-import { armSelection } from './helpers/selection-gesture.mjs';
+import { altDraw, armSelection, readyForGesture } from './helpers/selection-gesture.mjs';
 import { pressAcross } from './helpers/press-across.mjs';
 
 const DATASET_URL =
@@ -135,15 +137,6 @@ async function colorByCellType(page) {
   await expect.poll(() => page.evaluate(() => window._cellucidState.getActiveField()?.key)).toBe('cell_type');
 }
 
-async function altDraw(page, corners) {
-  await page.mouse.move(corners[0][0], corners[0][1]);
-  await page.keyboard.down('Alt');
-  await page.mouse.down();
-  for (const [x, y] of corners.slice(1)) await page.mouse.move(x, y, { steps: 2 });
-  await page.mouse.up();
-  await page.keyboard.up('Alt');
-}
-
 /** The selection the tool holds now, by original position (ascending). */
 function candidatesNow(page) {
   return page.evaluate(() => {
@@ -153,8 +146,8 @@ function candidatesNow(page) {
   });
 }
 
-// One opening: the lasso's group stays on the page, and the annotation adds its own after it.
-test('a selection confirmed is one highlight.cells step of exactly its cells: a lasso, then an annotation of a category', async ({ page }) => {
+// One opening: the lasso's group stays on the page, and the box and the annotation add their own after it.
+test('a selection confirmed is one highlight.cells step of exactly its cells: a lasso, a box, then an annotation of a category', async ({ page }) => {
   const productErrors = observeProductErrors(page);
   await openDataset(page);
 
@@ -162,8 +155,10 @@ test('a selection confirmed is one highlight.cells step of exactly its cells: a 
     await takeDispatched(page);
 
     await page.locator('.highlight-mode-btn[data-mode="lasso"]').click();
+    // Inside the 1280 × 720 plot: a box ends where the pointer is let go, and
+    // one let go outside the view selects nothing.
     await armSelection(page, 'lasso', () => altDraw(page, [
-      [400, 200], [1000, 200], [1000, 900], [400, 900], [400, 200],
+      [400, 200], [1000, 200], [1000, 650], [400, 650], [400, 200],
     ]));
     const selected = await candidatesNow(page);
     expect(selected.length).toBeGreaterThan(0);
@@ -191,6 +186,104 @@ test('a selection confirmed is one highlight.cells step of exactly its cells: a 
       return Array.from(state.cellIdentity.toOriginal(state._highlightedCellIndices)).sort((a, b) => a - b);
     })).toEqual(selected);
     await expect(page.locator('#highlight-count')).toHaveText(`${selected.length} ${selected.length === 1 ? 'cell' : 'cells'} highlighted`);
+    expect(productErrors).toEqual([]);
+  });
+
+  await test.step('a box from corner to corner holds the cells of the lasso along its sides; Ctrl takes a box away, Undo puts it back, and Confirm is one highlight.cells step named Box', async () => {
+    const lassoed = (await readHighlights(page))[0].groups[0].cells;
+    await page.locator('.highlight-mode-btn[data-mode="box"]').click();
+    const altBox = async (from, to, modifier = null) => {
+      await page.mouse.move(from[0], from[1]);
+      await page.keyboard.down('Alt');
+      if (modifier !== null) await page.keyboard.down(modifier);
+      await page.mouse.down();
+      await page.mouse.move(to[0], to[1], { steps: 4 });
+      await page.mouse.up();
+      if (modifier !== null) await page.keyboard.up(modifier);
+      await page.keyboard.up('Alt');
+    };
+    await armSelection(page, 'box', () => altBox([400, 200], [1000, 650]));
+    expect(await candidatesNow(page)).toEqual(lassoed);
+
+    // A box with Ctrl around a point of a cell of the selection takes that
+    // cell away: a cell is drawn as a disc, and the box holds its centre.
+    const picked = await page.evaluate(held => {
+      const viewer = window._cellucidViewer;
+      const identity = window._cellucidState.cellIdentity;
+      for (let y = 220; y < 630; y += 5) {
+        for (let x = 420; x < 980; x += 5) {
+          const cell = viewer.pickCellAtScreen(x, y);
+          if (cell >= 0 && held.includes(identity.toOriginal(Uint32Array.of(cell))[0])) {
+            return { x, y, cell: identity.toOriginal(Uint32Array.of(cell))[0] };
+          }
+        }
+      }
+      return null;
+    }, lassoed);
+    expect(picked).not.toBeNull();
+    await readyForGesture(page);
+    await altBox([picked.x - 40, picked.y - 40], [picked.x + 40, picked.y + 40], 'Control');
+    await expect.poll(async () => (await candidatesNow(page)).includes(picked.cell)).toBe(false);
+    const carved = await candidatesNow(page);
+    expect(carved.length).toBeLessThan(lassoed.length);
+    for (const cell of carved) expect(lassoed).toContain(cell);
+    await page.locator('#box-undo-btn').click();
+    expect(await candidatesNow(page)).toEqual(lassoed);
+
+    await takeDispatched(page);
+    await page.locator('#box-confirm-btn').click();
+    expect(await takeDispatched(page)).toEqual([{
+      type: 'highlight.cells',
+      params: { cells: lassoed, label: 'Box', tool: 'box', page: 'Page 1' },
+    }]);
+    expect((await readHighlights(page))[0].groups.slice(1)).toEqual([
+      { label: 'Box', enabled: true, cells: lassoed },
+    ]);
+    expect(productErrors).toEqual([]);
+  });
+
+  await test.step('by keys on the focused plot, Box draws the box a pointer draws from the view\'s centre; Esc abandons one in flight', async () => {
+    const centre = await page.evaluate(() => {
+      const pane = window._cellucidViewer.getPresentedLayout().panes[0];
+      const rect = document.getElementById('glcanvas').getBoundingClientRect();
+      return [
+        rect.left + pane.cssLeft + ((pane.projectionCenterNdcX + 1) / 2) * pane.cssWidth,
+        rect.top + pane.cssTop + pane.cssHeight / 2,
+      ];
+    });
+    await readyForGesture(page);
+    await page.locator('#glcanvas').focus();
+    await page.keyboard.press('Enter');
+    for (let index = 0; index < 3; index++) await page.keyboard.press('Shift+ArrowRight');
+    for (let index = 0; index < 3; index++) await page.keyboard.press('Shift+ArrowDown');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#box-step-controls')).toBeAttached();
+    const byKeys = await candidatesNow(page);
+    expect(byKeys.length).toBeGreaterThan(0);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#box-step-controls')).toHaveCount(0);
+
+    await readyForGesture(page);
+    await page.mouse.move(centre[0], centre[1]);
+    await page.keyboard.down('Alt');
+    await page.mouse.down();
+    await page.mouse.move(centre[0] + 120, centre[1] + 120, { steps: 4 });
+    await page.mouse.up();
+    await page.keyboard.up('Alt');
+    await expect(page.locator('#box-step-controls')).toBeAttached();
+    expect(await candidatesNow(page)).toEqual(byKeys);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#box-step-controls')).toHaveCount(0);
+
+    // Esc with a box in flight abandons it, and says so.
+    await page.locator('#glcanvas').focus();
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Shift+ArrowRight');
+    await page.keyboard.press('Shift+ArrowDown');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#highlight-mode-description')).toContainText('Esc let that gesture go, so nothing was selected.');
+    await expect(page.locator('#box-step-controls')).toHaveCount(0);
+    expect((await readHighlights(page))[0].groups.map(group => group.label)).toEqual(['Lasso', 'Box']);
     expect(productErrors).toEqual([]);
   });
 
@@ -229,10 +322,53 @@ test('a selection confirmed is one highlight.cells step of exactly its cells: a 
       type: 'highlight.cells',
       params: { cells: beta, label: 'beta', tool: 'annotation', page: 'Page 1' },
     }]);
-    // The group this step added, after the lasso's.
-    expect((await readHighlights(page))[0].groups.slice(1)).toEqual([
+    // The group this step added, after the lasso's and the box's.
+    expect((await readHighlights(page))[0].groups.slice(2)).toEqual([
       { label: 'beta', enabled: true, cells: beta },
     ]);
+    expect(productErrors).toEqual([]);
+  });
+
+  await test.step('an agent\'s box on a picture of the view, as fractions of it, holds the cells the person\'s Box drawn there holds, and is their step: one highlight.cells named Box', async () => {
+    const boxed = (await readHighlights(page))[0].groups[1].cells;
+    // The person's box above, from (400, 200) to (1000, 650) on the page, as fractions of the picture of the
+    // view on screen: the pane's part right of the sidebar.
+    const box = await page.evaluate(([from, to]) => {
+      const pane = window._cellucidViewer.getPresentedLayout().panes[0];
+      const rect = document.getElementById('glcanvas').getBoundingClientRect();
+      const across = x => (x - rect.left - pane.visibleCssLeft) / pane.visibleCssWidth;
+      const down = y => (y - rect.top - pane.visibleCssTop) / pane.visibleCssHeight;
+      return { left: across(from[0]), top: down(from[1]), right: across(to[0]), bottom: down(to[1]) };
+    }, [[400, 200], [1000, 650]]);
+    await takeDispatched(page);
+    // The agent's two tool calls, as its connection makes them (no model: the calls are the walk's).
+    const calls = await page.evaluate(async corners => {
+      const { getActions, getActionCatalog } = await import('/assets/js/app/actions/index.js');
+      const { runToolCall } = await import('/assets/js/app/agent/bridge/tool-call.js');
+      const { toolIndexOf } = await import('/assets/js/app/agent/bridge/mcp-tools.js');
+      const { resultValueOf } = await import('/assets/js/app/agent/bridge/mcp-content.js');
+      const tools = toolIndexOf(getActionCatalog());
+      const call = async (name, args) => {
+        const { result } = await runToolCall({
+          actions: getActions(), tools, name, args, agent: 'Claude', turn: 'turn-box', connection: { id: 'walk', kind: 'chat' }, signal: null,
+        });
+        return { isError: result.isError, data: resultValueOf(result.content.find(item => item.type === 'text').text) };
+      };
+      const picture = await call('view_picture', { source: 'screen', width: 1600, height: 1600 });
+      const boxedByAgent = await call('highlight_box', { picture: picture.data.picture, ...corners });
+      const tree = window._cellucidHistories.current().active;
+      const head = tree.steps.get(tree.headId);
+      return { picture: picture.data.picture, boxed: boxedByAgent, head: { type: head.type, label: head.label, origin: head.by.origin, agent: head.by.agent } };
+    }, box);
+    expect(calls.boxed.isError).toBe(false);
+    expect(calls.boxed.data).toMatchObject({ step: { label: 'Highlighted Box (2)' }, result: { group: 'Box (2)', cells: boxed.length } });
+    // What is recorded is the person's Box: Highlight cells with tool box, the group "Box", the same cells; no step of its own.
+    expect(await takeDispatched(page)).toEqual([
+      { type: 'view.picture', params: { source: 'screen', width: 1600, height: 1600, legend: true } },
+      { type: 'highlight.cells', params: { cells: boxed, label: 'Box', tool: 'box' } },
+    ]);
+    expect(calls.head).toEqual({ type: 'highlight.cells', label: 'Highlighted Box (2)', origin: 'agent', agent: 'Claude' });
+    expect((await readHighlights(page))[0].groups.slice(3)).toEqual([{ label: 'Box (2)', enabled: true, cells: boxed }]);
     expect(productErrors).toEqual([]);
   });
 });
@@ -272,6 +408,22 @@ test('every Highlighting control dispatches one action named by page and group, 
     { type: 'highlight.page.rename', params: { page: 'Page 2', name: 'T cells' } },
   ]);
   expect(await readTabs(page)).toEqual([['Page 1', false], ['T cells', true]]);
+
+  // A name left for another box is taken, and the keyboard stays in that box; a page left without a name keeps its own.
+  const genes = page.locator('#gene-expression-search');
+  for (const [typed, renamed] of [['', []], ['T and NK', [{ type: 'highlight.page.rename', params: { page: 'T cells', name: 'T and NK' } }]]]) {
+    await tab(page, 'T cells').locator('.highlight-page-tab-name').dblclick();
+    await rename.fill(typed);
+    await genes.focus();
+    await expect(rename).toHaveCount(0);
+    expect((await takeDispatched(page)).filter(action => action.type === 'highlight.page.rename')).toEqual(renamed);
+    await expect(genes).toBeFocused();
+  }
+  await tab(page, 'T and NK').locator('.highlight-page-tab-name').dblclick();
+  await rename.fill('T cells');
+  await rename.press('Enter');
+  await expect(tab(page, 'T cells')).toHaveCount(1);
+  await takeDispatched(page);
 
   // The swatch recolors the page (one step for the drag).
   await tab(page, 'T cells').locator('.color-swatch-input').fill('#123456');
@@ -350,9 +502,9 @@ test('the legend highlight button (annotation mode) dispatches highlight.categor
     const { getCommunityAnnotationSession } = await import('/assets/js/app/community-annotations/session.js');
     getCommunityAnnotationSession().setFieldAnnotated('cell_type', true);
   });
-  const annotatedOption = page.locator('#categorical-field option', { hasText: /cell_type \(voting\)$/ });
-  await expect(annotatedOption).toHaveCount(1);
-  await page.locator('#categorical-field').selectOption(await annotatedOption.getAttribute('value'));
+  const fields = page.locator('#categorical-field');
+  await expect(fields.locator('optgroup[label="Voting"] option')).toHaveCount(1);
+  await fields.selectOption({ label: 'cell_type' });
   const button = page.locator('.legend-item', {
     has: page.locator('.legend-label-main', { hasText: /^alpha$/ }),
   }).locator('.legend-highlight-btn');
@@ -408,7 +560,7 @@ test('undoing each highlight action gives back the whole state, and each changes
   for (const outcome of report) {
     if (outcome.type === 'highlight.range') {
       // cell_type is categorical: the range is refused and changes nothing.
-      expect(outcome.refused, outcome.type).toMatch(/is categorical; highlight one of its categories instead/);
+      expect(outcome.code, outcome.type).toBe('highlight-range-categorical');
       expect(outcome.changed, outcome.type).toEqual([]);
       continue;
     }

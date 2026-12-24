@@ -20,6 +20,7 @@
  */
 
 import { withCategoryChanges } from '../../../utils/category-state.js';
+import { fieldsOfView } from './genes-read.js';
 
 /** @type {WeakMap<object, {visibility: Map<string|boolean, boolean>, colors: Map<string|boolean, number[]>}>} */
 const PENDING = new WeakMap();
@@ -114,14 +115,12 @@ export function heldCategoriesOf(state) {
   }
   const held = new Map();
   for (const owner of owners) {
-    for (const [data, source] of [[owner.obsData, 'obs'], [owner.varData, 'var']]) {
-      for (const field of data?.fields ?? []) {
-        const pending = field !== null && typeof field === 'object' ? PENDING.get(field) : undefined;
-        if (pending === undefined) continue;
-        const id = `${source}:${field.key}`;
-        if (!held.has(id)) held.set(id, { source, key: field.key, labels: new Set() });
-        for (const label of [...pending.visibility.keys(), ...pending.colors.keys()]) held.get(id).labels.add(label);
-      }
+    for (const { field, source } of fieldsOfView(owner)) {
+      const pending = field !== null && typeof field === 'object' ? PENDING.get(field) : undefined;
+      if (pending === undefined) continue;
+      const id = `${source}:${field.key}`;
+      if (!held.has(id)) held.set(id, { source, key: field.key, labels: new Set() });
+      for (const label of [...pending.visibility.keys(), ...pending.colors.keys()]) held.get(id).labels.add(label);
     }
   }
   return [...held.values()].map(({ source, key, labels }) => ({ source, key, labels: [...labels] }));

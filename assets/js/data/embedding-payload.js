@@ -17,13 +17,18 @@
  *
  * - normalized (the default): Cellucid's one rule -- centered per axis, one
  *   `2 / max(axis ranges)` scale for every axis, computed at the stored
- *   precision and rounded to float32 once. The display transform of the
- *   result is the identity.
+ *   precision and rounded to float32 once. Its display transform is that
+ *   centre and scale, so figure axes (and centroids) map the coordinates the
+ *   file holds, as for a file's own coordinates below.
  * - `normalizeEmbeddings: false` (a launch asking for a file's own
  *   coordinates): the stored values rounded to float32, then fitted to the
  *   view as the renderer fits any coordinates (`normalizePositions`,
  *   `rendering/gl-utils.js`), whose transform is reported so figure axes,
  *   centroids and vectors map the coordinates the file holds.
+ *
+ * - `turned` (a tissue, `tissue.js`): the same coordinates half a turn about
+ *   the x axis, y and z negated; its transform and its vectors say so
+ *   (`display-transform.js`).
  *
  * Every payload carries its per-axis bounds, so the page does not scan for
  * them. A vector field bound to an embedding is scaled by that embedding's
@@ -56,10 +61,12 @@
  */
 
 import { EmbeddingLoadError, MappingLoadError, everyRowMissing } from './data-mapping-candidates.js';
+import { axisScale, displayTransform } from './display-transform.js';
 import { ArrayAssembly, allocateTypedArray } from '../utils/large-arrays.js';
 import { CELL_ORDER_BLOCK_ROWS, CellOrderSums } from './cell-order-digest.js';
 import { GROWTH_READ_REASON } from './read-activity-log.js';
 import { isCancellation, cancel } from '../utils/abort.js';
+import { ContractError } from '../utils/errors.js';
 
 /**
  * Cells in one piece of an embedding or vector field: the point store's
@@ -77,8 +84,9 @@ const CELL_ORDER_SLICE_ROWS = 64 * CELL_ORDER_BLOCK_ROWS;
 
 /**
  * Where the pieces of one array go: `put(offset, values)` takes each piece
- * (offset in elements; the sink owns `values` from then on), `result` is
- * what the payload carries once every piece was put.
+ * (offset in elements; the sink owns `values` from then on, and one that
+ * transfers them leaves them empty), `result` is what the payload carries
+ * once every piece was put.
  *
  * @typedef {{put: (offset: number, values: Float32Array) => void, result: *}} PieceSink
  * @typedef {(ArrayType: Float32ArrayConstructor, length: number) => PieceSink} PieceSinks
@@ -188,10 +196,10 @@ class UnplacedCells {
 
 function requireWidth(values, width) {
   if (!Number.isSafeInteger(width) || width < 1 || width > 3) {
-    throw new TypeError('An embedding has 1, 2 or 3 columns.');
+    throw new ContractError('embedding-columns', 'An embedding has 1, 2 or 3 columns.');
   }
   if (values.length % width !== 0) {
-    throw new RangeError('Array values do not fill whole cells.');
+    throw Object.assign(new RangeError('Array values do not fill whole cells.'), { code: 'array-whole-cells' });
   }
 }
 
@@ -204,12 +212,13 @@ function requireWidth(values, width) {
  *   Row-major, `width` values a cell; `first` numbers a piece's first cell
  * @param {number} width
  * @param {boolean} normalize
+ * @param {boolean} turned
  * @returns {{defect: string|null, transform: EmbeddingTransform|null, stored: StoredBounds|null}}
  *   `stored`: the stored bounds when every cell is placed (null otherwise),
  *   from which the display bounds follow without a pass over the
  *   coordinates (`coordinatesOfPieces`)
  */
-function embeddingTransformOf(pieces, width, normalize) {
+function embeddingTransformOf(pieces, width, normalize, turned) {
   const mins = [Infinity, Infinity, Infinity];
   const maxs = [-Infinity, -Infinity, -Infinity];
   let nCells = 0;
@@ -240,7 +249,7 @@ function embeddingTransformOf(pieces, width, normalize) {
   if (nCells === 0) {
     return {
       defect: null,
-      transform: { centers: [0, 0, 0].slice(0, width), scale: 1, display: { center: [0, 0, 0], scale: 1 }, vectorScale: 1, roundFirst: !normalize },
+      transform: embeddingTransform([0, 0, 0], 1, width, { turned, roundFirst: !normalize }),
       stored: null,
     };
   }
@@ -249,16 +258,11 @@ function embeddingTransformOf(pieces, width, normalize) {
     let maxRange = 0;
     for (let axis = 0; axis < width; axis++) maxRange = Math.max(maxRange, maxs[axis] - mins[axis]);
     if (!(maxRange > 0)) return { defect: 'no coordinate variation', transform: null, stored: null };
+    const centers = mins.slice(0, width).map((min, axis) => (min + maxs[axis]) / 2);
     return {
       defect: null,
       stored,
-      transform: {
-        centers: mins.slice(0, width).map((min, axis) => (min + maxs[axis]) / 2),
-        scale: 2 / maxRange,
-        display: { center: [0, 0, 0], scale: 1 },
-        vectorScale: 2 / maxRange,
-        roundFirst: false,
-      },
+      transform: embeddingTransform(centers, 2 / maxRange, width, { turned, roundFirst: false }),
     };
   }
   // The stored values rounded to float32 (rounding is monotonic, so their
@@ -272,28 +276,31 @@ function embeddingTransformOf(pieces, width, normalize) {
   const center = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2])];
   let maxRange = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
   if (maxRange === 0) maxRange = 1.0;
-  const scale = 2.0 / maxRange;
-  return {
-    defect: null,
-    stored,
-    transform: {
-      centers: center.slice(0, width),
-      scale,
-      display: { center, scale },
-      vectorScale: scale,
-      roundFirst: true,
-    },
-  };
+  return { defect: null, stored, transform: embeddingTransform(center, 2.0 / maxRange, width, { turned, roundFirst: true }) };
+}
+
+/**
+ * The transform of an embedding centred at `center` and scaled by `scale`
+ * on every axis: what a figure's axes read the stored coordinates back
+ * through (`display`), and each axis's own factor.
+ *
+ * @returns {EmbeddingTransform}
+ */
+function embeddingTransform(center, scale, width, { turned, roundFirst }) {
+  const display = displayTransform([0, 1, 2].map(axis => center[axis] ?? 0), scale, turned);
+  const axes = Array.from({ length: width }, (_, axis) => axis);
+  return { centers: axes.map(axis => display.center[axis]), scales: axes.map(axis => axisScale(display, axis)), display, roundFirst };
 }
 
 /**
  * @typedef {Object} EmbeddingTransform
- * @property {number[]} [centers] - Subtracted from the stored values, per axis
- * @property {number} [scale] - Then multiplied by
- * @property {{center: number[], scale: number}} display - The transform from
- *   the coordinates the file holds to the ones shown (`getNormTransform`):
- *   the identity for normalized coordinates, the fit for a file's own
- * @property {number} vectorScale - What a bound vector field is multiplied by
+ * @property {number[]} centers - Subtracted from the stored values, per axis
+ * @property {number[]} scales - Then multiplied by, per axis; what a bound
+ *   vector field's components are multiplied by too
+ * @property {import('./display-transform.js').DisplayTransform} display - The
+ *   transform from the coordinates the file holds to the ones shown
+ *   (`getNormTransform`): the normalization's centre and scale, or the fit
+ *   of a file's own
  * @property {boolean} roundFirst - Whether a bound vector is rounded to
  *   float32 before it is scaled (as the coordinates are)
  */
@@ -307,7 +314,7 @@ function embeddingTransformOf(pieces, width, normalize) {
  * @typedef {Object} EmbeddingPayload
  * @property {Float32Array} positions - Display coordinates, `width` a cell;
  *   NaN on every axis for a cell this embedding does not place
- * @property {{center: number[], scale: number}} transform - Its display transform
+ * @property {import('./display-transform.js').DisplayTransform} transform - Its display transform
  * @property {{min: number[], max: number[]}|null} bounds - Per-axis bounds of
  *   the placed cells' `positions` (three components, zero for absent axes),
  *   null when no cell of the payload is placed
@@ -315,6 +322,9 @@ function embeddingTransformOf(pieces, width, normalize) {
  * @property {string[]} unplacedNames - The obs names of the first of them
  *   (at most `UNPLACED_CELLS_NAMED`), in open-cell order
  */
+
+/** What an embedding's transform is remembered by: its array, its columns and the frame it is shown in. */
+const frameKey = (key, columns, normalize, turned) => JSON.stringify([key, columns, normalize, turned]);
 
 /** The payload fields of counted unplaced cells. */
 function unplacedFields(unplaced) {
@@ -352,10 +362,11 @@ function rowsDefect(values, width, firstCell) {
  * pieces whose every cell is placed (`stored`, `embeddingTransformOf`), no
  * cell is looked for and the bounds are the transform of the stored ones:
  * a coordinate is the stored value (rounded to float32 first for a file's
- * own coordinates) moved and scaled by a positive factor, then rounded to
- * float32 -- each step keeps the order of values, so the least and the
- * greatest coordinates are those of the least and the greatest stored
- * values, exactly (one pass over a 10M-cell embedding fewer).
+ * own coordinates) moved and scaled by one factor an axis, then rounded to
+ * float32 -- each step keeps the order of values, or turns it round where
+ * the factor is negative (a turned axis), so the least and the greatest
+ * coordinates are those of the least and the greatest stored values,
+ * exactly (one pass over a 10M-cell embedding fewer).
  *
  * @param {Array<{first: number, values: Float32Array|Float64Array}|null>} pieces - Emptied as they are written
  * @param {number} width
@@ -375,13 +386,15 @@ function coordinatesOfPieces(pieces, width, transform, normalize, sinks, stored 
   for (let i = 0; i < pieces.length; i++) {
     const positions = displayCoordinatesOf(pieces[i].values, width, transform, normalize, pieces[i].first, stored === null ? unplaced : null, min, max);
     pieces[i] = null;
-    sink.put(offset, positions);
+    const at = offset;
     offset += positions.length;
+    sink.put(at, positions);
   }
   if (stored !== null) {
     for (let axis = 0; axis < width; axis++) {
-      min[axis] = displayCoordinateOf(stored.mins[axis], transform, normalize, axis);
-      max[axis] = displayCoordinateOf(stored.maxs[axis], transform, normalize, axis);
+      const ends = [stored.mins[axis], stored.maxs[axis]].map(value => displayCoordinateOf(value, transform, normalize, axis));
+      min[axis] = Math.min(...ends);
+      max[axis] = Math.max(...ends);
     }
   }
   if (unplaced.count === total / width) return { positions: sink.result, bounds: null, unplaced };
@@ -393,8 +406,8 @@ function coordinatesOfPieces(pieces, width, transform, normalize, sinks, stored 
 }
 
 /** The display coordinate of one stored value on `axis`, as `displayCoordinatesOf` makes it. */
-function displayCoordinateOf(value, { centers, scale }, normalize, axis) {
-  return Math.fround(((normalize ? value : Math.fround(value)) - centers[axis]) * scale);
+function displayCoordinateOf(value, { centers, scales }, normalize, axis) {
+  return Math.fround(((normalize ? value : Math.fround(value)) - centers[axis]) * scales[axis]);
 }
 
 /**
@@ -405,7 +418,7 @@ function displayCoordinateOf(value, { centers, scale }, normalize, axis) {
  */
 function displayCoordinatesOf(values, width, transform, normalize, firstCell, unplaced, min, max) {
   const positions = allocateTypedArray(Float32Array, values.length, 'Embedding coordinates');
-  const { centers, scale } = transform;
+  const { centers, scales } = transform;
   // Each axis in a loop of its own; a value that is not finite gives a
   // position that is not finite (a finite one stays finite: the transform
   // maps the placed bounds into [-1, 1]), so the rows not placed are found
@@ -413,6 +426,7 @@ function displayCoordinatesOf(values, width, transform, normalize, firstCell, un
   // the rest (`placedBounds`).
   for (let axis = 0; axis < width; axis++) {
     const center = centers[axis];
+    const scale = scales[axis];
     if (normalize) for (let index = axis; index < values.length; index += width) positions[index] = (values[index] - center) * scale;
     else for (let index = axis; index < values.length; index += width) positions[index] = (Math.fround(values[index]) - center) * scale;
   }
@@ -428,7 +442,7 @@ function displayCoordinatesOf(values, width, transform, normalize, firstCell, un
 
 /**
  * A vector field's display vectors: each stored component scaled by its
- * embedding's transform (`vectorScale`, after rounding to float32 when the
+ * embedding's transform (`scales`, after rounding to float32 when the
  * embedding's coordinates were), rounded to float32 once, with the largest
  * vector's magnitude. A cell whose row is not finite has no vector: NaN
  * components, counted in `unplaced` (made here when not given). A value
@@ -443,7 +457,7 @@ function displayCoordinatesOf(values, width, transform, normalize, firstCell, un
  * @param {UnplacedCells} [unplaced]
  * @returns {{defect: string|null, overflow: number|null, vectors: Float32Array|null, maxMagnitude: number, unplacedCount: number, firstUnplaced: number[]}}
  */
-export function vectorPayloadOf(values, width, { vectorScale, roundFirst }, firstCell = 0, unplaced = new UnplacedCells()) {
+export function vectorPayloadOf(values, width, { scales, roundFirst }, firstCell = 0, unplaced = new UnplacedCells()) {
   requireWidth(values, width);
   const vectors = allocateTypedArray(Float32Array, values.length, 'Vector field');
   const refused = defect => ({ defect, overflow: null, vectors: null, maxMagnitude: 0, ...unplacedFields(unplaced) });
@@ -460,7 +474,7 @@ export function vectorPayloadOf(values, width, { vectorScale, roundFirst }, firs
       const raw = values[index];
       const rounded = Math.fround(raw);
       if (raw !== 0 && (rounded === 0 || !Number.isFinite(rounded))) return refused(unrepresentable(firstCell + start / width));
-      const scaled = (roundFirst ? rounded : raw) * vectorScale;
+      const scaled = (roundFirst ? rounded : raw) * scales[index - start];
       vectors[index] = scaled;
       const shown = vectors[index];
       if (overflow === null && (!Number.isFinite(scaled) || !Number.isFinite(shown))) overflow = firstCell * width + index;
@@ -502,10 +516,10 @@ export class EmbeddingPayloads {
    *   piece holds (tests use fewer, to make pieces at sizes that fit).
    */
   constructor(readObsmColumns, { cellCount, cellNames, generation = () => 0, originals = () => null, pieceCells = COORDINATE_PIECE_CELLS }) {
-    if (typeof cellCount !== 'function') throw new TypeError('Embedding payloads need the count of open cells.');
-    if (typeof cellNames !== 'function') throw new TypeError('Embedding payloads need the names of open cells.');
-    if (typeof originals !== 'function') throw new TypeError('Embedding payloads need the original positions of the open cells.');
-    if (!Number.isSafeInteger(pieceCells) || pieceCells < 1) throw new RangeError(`A piece holds 1 or more cells, not ${pieceCells}.`);
+    if (typeof cellCount !== 'function') throw new ContractError('embedding-open-count', 'Embedding payloads need the count of open cells.');
+    if (typeof cellNames !== 'function') throw new ContractError('embedding-open-names', 'Embedding payloads need the names of open cells.');
+    if (typeof originals !== 'function') throw new ContractError('embedding-original-positions', 'Embedding payloads need the original positions of the open cells.');
+    if (!Number.isSafeInteger(pieceCells) || pieceCells < 1) throw Object.assign(new RangeError(`A piece holds 1 or more cells, not ${pieceCells}.`), { code: 'embedding-piece-cells' });
     this._read = readObsmColumns;
     this._cellCount = cellCount;
     this._cellNames = cellNames;
@@ -623,10 +637,10 @@ export class EmbeddingPayloads {
    * Read and make one embedding's payload, its coordinates handed to
    * `sinks` piece by piece; a defect is its `EmbeddingLoadError`. @private
    */
-  async _makePayload(key, columns, normalize, signal, sinks = assembledPieces) {
+  async _makePayload(key, columns, normalize, turned, signal, sinks = assembledPieces) {
     const generation = this._generation;
     const pieces = await this._readPieces(key, columns, null, signal, 'embedding');
-    const { defect, transform, stored } = embeddingTransformOf(pieces, columns.length, normalize);
+    const { defect, transform, stored } = embeddingTransformOf(pieces, columns.length, normalize, turned);
     if (defect !== null) throw new EmbeddingLoadError(key, columns, defect);
     // Its cell-order sums once the payload is handed over (`_deferSums`):
     // the stored pieces are held until then.
@@ -659,7 +673,8 @@ export class EmbeddingPayloads {
    * @param {string} key
    * @param {number[]} columns
    * @param {boolean} normalize
-   * @param {{signal?: AbortSignal|null, rows?: [number, number]|null, pieces?: PieceSinks}} [options] -
+   * @param {{signal?: AbortSignal|null, rows?: [number, number]|null, pieces?: PieceSinks, turned?: boolean}} [options] -
+   *   `turned`: shown half a turn about x (a tissue);
    *   `rows`: only rows `[start, end)` of the open cells, under the
    *   embedding's transform (`_rows`); `pieces`: where the coordinates go
    *   as they are made (the payload's `positions` is its sink's `result`),
@@ -682,10 +697,10 @@ export class EmbeddingPayloads {
   }
 
   /** `embedding`, its unplaced cells by open cell. @private */
-  async _embedding(key, columns, normalize, { signal = null, rows = null, pieces = assembledPieces } = {}) {
+  async _embedding(key, columns, normalize, { signal = null, rows = null, pieces = assembledPieces, turned = false } = {}) {
     this._sync();
-    if (rows !== null) return this._rows(key, columns, normalize, rows, signal, pieces);
-    const refKey = JSON.stringify([key, columns, normalize]);
+    if (rows !== null) return this._rows(key, columns, normalize, turned, rows, signal, pieces);
+    const refKey = frameKey(key, columns, normalize, turned);
     const handoff = this._handoffs.get(refKey);
     if (handoff !== undefined) {
       this._handoffs.delete(refKey);
@@ -699,8 +714,8 @@ export class EmbeddingPayloads {
     }
     // The transform of the opening this one grew or was cut from
     // (`adoptTransforms`) is the one the cells are shown in.
-    if (this._adopted.has(refKey)) return this._rows(key, columns, normalize, null, signal, pieces);
-    const work = this._makePayload(key, columns, normalize, signal, pieces);
+    if (this._adopted.has(refKey)) return this._rows(key, columns, normalize, turned, null, signal, pieces);
+    const work = this._makePayload(key, columns, normalize, turned, signal, pieces);
     this._remember(refKey, work.then(payload => payload.vectorTransform), this._generation);
     const { positions, transform, bounds, unplacedCount, firstUnplaced } = await work;
     return { positions, transform, bounds, unplacedCount, firstUnplaced };
@@ -712,10 +727,10 @@ export class EmbeddingPayloads {
    * reading it whole): coordinates of cells an opening grown in place
    * appends, in the frame of the cells already shown. @private
    */
-  async _rows(key, columns, normalize, rows, signal, sinks) {
-    const transform = await this._transformOf(key, columns, normalize, signal);
+  async _rows(key, columns, normalize, turned, rows, signal, sinks) {
+    const transform = await this._transformOf(key, columns, normalize, turned, signal);
     // A whole read made for the transform waits for nobody else now.
-    this._handoffs.delete(JSON.stringify([key, columns, normalize]));
+    this._handoffs.delete(frameKey(key, columns, normalize, turned));
     const generation = this._generation;
     const pieces = await this._readPieces(key, columns, rows, signal, rows === null ? 'embedding' : `embedding, ${GROWTH_READ_REASON}`);
     this._flushSums();
@@ -803,8 +818,8 @@ export class EmbeddingPayloads {
    * it -- the whole payload, handed to the embedding request that follows
    * (a layout and its vector field are asked for together). @private
    */
-  async _transformOf(key, columns, normalize, signal) {
-    const refKey = JSON.stringify([key, columns, normalize]);
+  async _transformOf(key, columns, normalize, turned, signal) {
+    const refKey = frameKey(key, columns, normalize, turned);
     const known = this._transforms.get(refKey);
     if (known !== undefined) {
       try {
@@ -815,7 +830,7 @@ export class EmbeddingPayloads {
       }
     }
     const generation = this._generation;
-    const work = this._makePayload(key, columns, normalize, signal);
+    const work = this._makePayload(key, columns, normalize, turned, signal);
     work.catch(() => {});
     this._handoffs.set(refKey, work);
     const transform = work.then(payload => payload.vectorTransform);
@@ -833,8 +848,9 @@ export class EmbeddingPayloads {
    * @param {number[]} columns
    * @param {{key: string, columns: number[]}} embedding
    * @param {boolean} normalize
-   * @param {{signal?: AbortSignal|null, rows?: [number, number]|null, pieces?: PieceSinks}} [options] -
-   *   `rows`: only rows `[start, end)` of the open cells (an opening grown in
+   * @param {{signal?: AbortSignal|null, rows?: [number, number]|null, pieces?: PieceSinks, turned?: boolean}} [options] -
+   *   `turned`: the embedding is shown half a turn about x, and so are its
+   *   vectors; `rows`: only rows `[start, end)` of the open cells (an opening grown in
    *   place), scaled as the whole field is; `pieces`: where the vectors go
    *   as they are made (`embedding`)
    * @returns {Promise<{vectors: Float32Array, maxMagnitude: number, unplacedCount: number, unplacedNames: string[]}>}
@@ -846,7 +862,7 @@ export class EmbeddingPayloads {
   }
 
   /** `vectors`, its cells without a vector by open cell. @private */
-  async _vectors(key, columns, embedding, normalize, { signal = null, rows = null, pieces: sinks = assembledPieces } = {}) {
+  async _vectors(key, columns, embedding, normalize, { signal = null, rows = null, pieces: sinks = assembledPieces, turned = false } = {}) {
     this._sync();
     const end = new AbortController();
     const readSignal = signal === null ? end.signal : AbortSignal.any([signal, end.signal]);
@@ -854,7 +870,7 @@ export class EmbeddingPayloads {
     read.catch(() => {});
     let transform;
     try {
-      transform = await this._transformOf(embedding.key, embedding.columns, normalize, signal);
+      transform = await this._transformOf(embedding.key, embedding.columns, normalize, turned, signal);
     } catch (error) {
       // Vectors without their embedding cannot be drawn: their read stops.
       cancel(end, 'superseded', 'The embedding of these vectors could not be read.');
@@ -876,13 +892,14 @@ export class EmbeddingPayloads {
         throw new MappingLoadError(key, payload.defect, `${label} cannot be drawn: ${payload.defect}.`);
       }
       if (payload.overflow !== null) {
-        throw new Error(
+        throw Object.assign(new Error(
           `${label} component at flat index ${payload.overflow} is outside the finite Float32 range after normalization`
-        );
+        ), { code: 'embedding-outside-float32' });
       }
       maxMagnitude = Math.max(maxMagnitude, payload.maxMagnitude);
-      sink.put(offset, payload.vectors);
+      const at = offset;
       offset += payload.vectors.length;
+      sink.put(at, payload.vectors);
     }
     if (rows === null && total > 0 && unplaced.count === total / width) {
       const reason = everyRowMissing('vector is');

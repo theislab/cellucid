@@ -26,14 +26,14 @@
 
 import {
   DataSourceError,
-  DataSourceErrorCode,
   fetchWhenNotBusy,
   hostFaultFailure,
 } from '../../data-source.js';
 import { fetchOnce, hostFaultOfStatus } from '../../../formats/io/byte-source.js';
+import { decodedPart } from '../../../formats/io/link-text.js';
 import { describeRemoteFile, describeRemoteFileSet } from '../remote-file.js';
 import { fileFormatOfName, titleOfName } from '../../input-formats.js';
-import { cellTablesBySet, isMatrixMarketMatrix, matrixMarketFileSets } from '../../matrix-market-files.js';
+import { cellTablesByMatrix, datasetsOf, isMatrixMarketMatrix, matrixMarketFileSets } from '../../matrix-market-files.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 
 const GEO_FTP = 'https://ftp.ncbi.nlm.nih.gov/geo/';
@@ -79,7 +79,7 @@ function parseGeo(input) {
     if (match === null) return null;
     const accession = match[1].toUpperCase();
     if (match[2] === '') return accession;
-    const file = decodeURIComponent(match[2]);
+    const file = decodedPart(match[2]);
     return safeFileName(file) ? `${accession}/${file}` : null;
   }
   return null;
@@ -143,7 +143,7 @@ function listingFailure(accession, status) {
     status === 404
       ? `GEO ${accession} has no supplementary files. Check the accession on GEO.`
       : `GEO ${accession} could not be listed (HTTP ${status}). Try again later.`,
-    status === 404 ? DataSourceErrorCode.NOT_FOUND : DataSourceErrorCode.NETWORK_ERROR,
+    status === 404 ? 'geo-no-files' : 'geo-unreachable',
     'link',
     { accession }
   );
@@ -238,8 +238,31 @@ async function listAccession(accession, { signal, onStep }) {
 }
 
 /**
+ * The cell tables of each matrix of a listing (`cellTablesByMatrix`), each
+ * accession's folder by itself: a table of the series is of the matrices the
+ * series keeps beside it, so a sample's opening downloads its own files.
+ *
+ * @param {Iterable<string>} paths
+ * @param {ReadonlyArray<{features: string, cells: string}>} sets
+ * @returns {Map<string, string[]>}
+ */
+function tablesOfListing(paths, sets) {
+  const lists = new Set(sets.flatMap(set => [set.features, set.cells]));
+  const byAccession = new Map();
+  for (const path of paths) {
+    const accession = path.slice(0, path.lastIndexOf('/') + 1);
+    if (!byAccession.has(accession)) byAccession.set(accession, []);
+    byAccession.get(accession).push(path);
+  }
+  return new Map([...byAccession.values()].flatMap(own => [...cellTablesByMatrix(own, lists)]));
+}
+
+/**
  * What a listing offers: the single files Cellucid opens, and the
- * MatrixMarket samples (complete, and those that are not, with why).
+ * MatrixMarket samples (complete, and those that are not, with why). The
+ * matrices of the same cells and genes are one sample (`datasetsOf`), opened
+ * by the name of the one its lists are of; naming another that has them too
+ * opens that one alone (`others`).
  */
 export function geoDatasets(files) {
   // A compressed copy (`.h5ad.gz`, as GEO ships many) opens too, read whole;
@@ -251,17 +274,26 @@ export function geoDatasets(files) {
   });
   const byPath = new Map(files.map(file => [file.path, file]));
   const { sets, problems } = matrixMarketFileSets(files.map(file => file.path));
-  const tables = cellTablesBySet(byPath.keys(), sets);
-  const samples = sets.map(set => ({
+  const tables = tablesOfListing(byPath.keys(), sets);
+  const datasets = datasetsOf(sets, problems);
+  const sharing = new Map();
+  for (const { prefix } of datasets) sharing.set(prefix, (sharing.get(prefix) ?? 0) + 1);
+  const sampleOf = (set, matrices) => ({
     matrix: byPath.get(set.matrix),
+    matrices: matrices.map(path => byPath.get(path)),
     features: byPath.get(set.features),
     cells: byPath.get(set.cells),
     tables: tables.get(set.matrix).map(path => byPath.get(path)),
-    prefix: set.prefix,
+    // Samples of one prefix (matrices of other cells) are told apart by their matrices' names.
+    prefix: sharing.get(set.prefix) > 1 ? '' : set.prefix,
     shared: set.shared,
-  }));
-  const incomplete = problems.map(item => ({ ...item, matrix: byPath.get(item.matrix) }));
-  return { singles, samples, incomplete };
+  });
+  const samples = datasets.map(set => sampleOf(set, set.matrices.map(({ matrix }) => matrix)));
+  const opened = new Set(datasets.flatMap(set => set.matrices.map(({ matrix }) => matrix)));
+  const first = new Set(datasets.map(set => set.matrix));
+  const others = sets.filter(set => !first.has(set.matrix)).map(set => sampleOf(set, [set.matrix]));
+  const incomplete = problems.filter(item => !opened.has(item.matrix)).map(item => ({ ...item, matrix: byPath.get(item.matrix) }));
+  return { singles, samples, others, incomplete };
 }
 
 /** A matrix stored as text, one value a gene and cell (`GSE131907_…_raw_UMI_matrix.txt.gz`). */
@@ -284,8 +316,8 @@ function unreadNote(files) {
       'in Python with adata = sc.read_text(path) (sc.read_csv for a .csv; adata = adata.T when its rows are genes), ' +
       'or in R with counts <- as.matrix(data.table::fread(path), rownames = 1) and Seurat::CreateSeuratObject(counts); ' +
       'compute an embedding (sc.pp.normalize_total, sc.pp.log1p, sc.pp.pca, sc.pp.neighbors, sc.tl.umap; or Seurat\'s ' +
-      'NormalizeData, FindVariableFeatures, ScaleData, RunPCA, RunUMAP), save it with cellucid.prepare(path, format="h5ad", data=adata) ' +
-      'or cellucid::cellucid_prepare(path, data = obj), and open the file it writes.';
+      'NormalizeData, FindVariableFeatures, ScaleData, RunPCA, RunUMAP), save it with cellucid.prepare(path, format="h5ad", data=adata, dataset_id="my-data", dataset_name="My data") ' +
+      'or cellucid::cellucid_prepare(path, data = obj, dataset_id = "my-data", dataset_name = "My data"), and open the file it writes.';
   }
   if (archives.length > 0) {
     note += ` ${archives.join(', ')} ${archives.length === 1 ? 'is an archive' : 'are archives'}, which Cellucid does not open: ` +
@@ -299,7 +331,7 @@ function incompleteMessage(accession, item) {
   const name = item.matrix.name;
   if (item.missing.length > 0) {
     return `GEO ${accession} has ${name}, but no ${item.missing.join(' and no ')} for it, so its ` +
-      `${item.missing.length === 2 ? 'rows and columns are' : /barcodes|cell_annotat/.test(item.missing[0]) ? 'cells are' : 'features are'} not named. ` +
+      `${{ 'no-lists': 'rows and columns', 'no-cell-list': 'cells', 'no-gene-list': 'features' }[item.reason]} are not named. ` +
       'The submitter may have uploaded them under another name or inside an archive: download the files from the GEO page, ' +
       'put the three beside each other, and open the folder with Open… › Folder….';
   }
@@ -315,12 +347,19 @@ function attributionOf(accession) {
   };
 }
 
-/** Open one MatrixMarket sample: its matrix, lists and cell tables, read from where GEO keeps them. */
-async function openSample(accession, sample, { signal, onStep }) {
-  const members = [sample.matrix, sample.features, sample.cells, ...sample.tables];
+/** The matrices of a listing's other samples that a table of `sample` is of too: which of its rows are whose is told by their names. */
+function besideIts(sample, samples) {
+  const tables = new Set(sample.tables);
+  return samples.filter(other => other !== sample && other.tables.some(table => tables.has(table))).map(other => other.matrix.name);
+}
+
+/** Open one MatrixMarket sample of a listing's `samples`: its matrices, lists and cell tables, read from where GEO keeps them. */
+async function openSample(accession, sample, samples, { signal, onStep }) {
+  const members = [...sample.matrices, sample.features, sample.cells, ...sample.tables];
   const title = `${accession} ${sample.prefix.replace(/[_.-]+$/, '') || titleOfName(sample.matrix.name)}`;
   const set = await describeRemoteFileSet({
     files: members.map(file => ({ url: file.url, name: file.name })),
+    beside: besideIts(sample, samples),
     id: `geo:${accession}:${encodeURIComponent(sample.matrix.name)}`,
     rootName: title,
     title,
@@ -354,7 +393,7 @@ export default Object.freeze({
     if (parsed === null) {
       throw new DataSourceError(
         `"${value}" is not a GEO series or sample accession (GSE…, GSM…) or GEO link.`,
-        DataSourceErrorCode.INVALID_FORMAT,
+        'geo-link-form',
         'link',
         { input: value }
       );
@@ -370,24 +409,24 @@ export default Object.freeze({
       // A matrix stored as text, or an archive: said with what to do, before
       // anything is read.
       const note = unreadNote([{ name: requested }]);
-      if (note !== '') throw new DataSourceError(`GEO ${accession}:${note}`, DataSourceErrorCode.UNSUPPORTED, 'link', { accession, file: requested, explained: true });
+      if (note !== '') throw new DataSourceError(`GEO ${accession}:${note}`, 'geo-file-unread', 'link', { accession, file: requested, explained: true });
       return openSingle(accession, { name: requested, url: `${folder}${encodeURIComponent(requested)}` }, { signal, onStep });
     }
     const { files, archiveStatus } = await listAccession(accession, { signal, onStep });
-    const { singles, samples, incomplete } = geoDatasets(files);
+    const { singles, samples, others, incomplete } = geoDatasets(files);
     // A listing that lacks what is looked for may be NCBI failing: asked
     // before it is said to be missing.
     const unlessFailing = async (missing, refusal) => {
       throw (await geoFailing(accession, archiveStatus, missing, signal)) ?? refusal;
     };
     if (requested !== null) {
-      const sample = samples.find(item => item.matrix.name === requested);
-      if (sample !== undefined) return openSample(accession, sample, { signal, onStep });
+      const sample = [...samples, ...others].find(item => item.matrix.name === requested);
+      if (sample !== undefined) return openSample(accession, sample, samples, { signal, onStep });
       const broken = incomplete.find(item => item.matrix.name === requested);
       if (broken !== undefined) {
         await unlessFailing(
           `no ${broken.missing.length > 0 ? broken.missing.join(' or ') : 'single list'} for ${requested}`,
-          new DataSourceError(incompleteMessage(accession, broken), DataSourceErrorCode.VALIDATION_ERROR, 'link', { accession, file: requested })
+          new DataSourceError(incompleteMessage(accession, broken), 'geo-files-incomplete', 'link', { accession, file: requested, reason: broken.reason })
         );
       }
       const single = singles.find(file => file.name === requested);
@@ -396,7 +435,7 @@ export default Object.freeze({
       if (listedFile === undefined) {
         await unlessFailing(`no ${requested}`, new DataSourceError(
           `GEO ${accession} has no file named ${requested}.`,
-          DataSourceErrorCode.NOT_FOUND,
+          'geo-no-such-file',
           'link',
           { accession, file: requested }
         ));
@@ -405,7 +444,7 @@ export default Object.freeze({
         `${requested} is not a dataset Cellucid opens on its own` +
           (samples.length > 0 ? `. Open a MatrixMarket sample by its matrix: ${samples.map(item => `geo:${accession}/${item.matrix.name}`).join(', ')}.` : '.') +
           unreadNote([listedFile]),
-        DataSourceErrorCode.UNSUPPORTED,
+        'geo-file-not-a-dataset',
         'link',
         { accession, file: requested }
       );
@@ -414,7 +453,7 @@ export default Object.freeze({
     if (choices.length === 1) {
       return singles.length === 1
         ? openSingle(accession, singles[0], { signal, onStep })
-        : openSample(accession, samples[0], { signal, onStep });
+        : openSample(accession, samples[0], samples, { signal, onStep });
     }
     if (choices.length > 1) {
       throw new DataSourceError(
@@ -424,7 +463,7 @@ export default Object.freeze({
         (incomplete.length > 0
           ? ` ${incomplete.map(item => item.matrix.name).join(', ')} cannot open: ${incomplete.length === 1 ? 'its' : 'their'} feature or barcode files are missing or ambiguous.`
           : ''),
-        DataSourceErrorCode.VALIDATION_ERROR,
+        'geo-several-datasets',
         'link',
         { accession, files: choices }
       );
@@ -432,14 +471,14 @@ export default Object.freeze({
     if (incomplete.length > 0) {
       await unlessFailing(
         `no ${incomplete[0].missing.length > 0 ? incomplete[0].missing.join(' or ') : 'single list'} for ${incomplete[0].matrix.name}`,
-        new DataSourceError(incompleteMessage(accession, incomplete[0]), DataSourceErrorCode.UNSUPPORTED, 'link', { accession })
+        new DataSourceError(incompleteMessage(accession, incomplete[0]), 'geo-dataset-incomplete', 'link', { accession, reason: incomplete[0].reason })
       );
     }
     const names = files.map(file => file.name);
     return unlessFailing(files.length === 0 ? 'no files' : 'no file Cellucid opens', new DataSourceError(
       `GEO ${accession} has no supplementary file Cellucid opens` +
         (names.length > 0 ? ` (it has: ${names.join(', ')}).` : '.') + unreadNote(files),
-      DataSourceErrorCode.UNSUPPORTED,
+      'geo-nothing-openable',
       'link',
       { accession, files: names }
     ));

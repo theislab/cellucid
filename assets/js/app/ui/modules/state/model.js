@@ -11,13 +11,14 @@
  * @module ui/modules/state/model
  */
 
-import { OUTSIDE_CHANGE_TYPE, originOf } from '../../../history/exports/step-text.js';
+import { OUTSIDE_CHANGE_TYPE } from '../../../history/model.js';
+import { originOf } from '../../../history/exports/step-text.js';
 import { formatAgo, formatCount, formatCountOf, formatStepTime } from '../../../../utils/format-units.js';
-import { idNumber } from '../../../history/model.js';
+import { idNumber, stepInWords } from '../../../history/model.js';
 import { upperFirst } from '../../../../utils/text-case.js';
 
 /**
- * What a saved state is, in the words every list of them uses (Load…,
+ * What a saved state is, in the words every list of them uses (Open…,
  * Stored, My datasets): a save by its name, an autosave by its latest step.
  * An autosave is named by its latest step, never "History kept in this
  * browser" or "Autosave" alike, which would make eight of them read the same.
@@ -31,8 +32,9 @@ export function savedStateWords(entry) {
 }
 
 /**
- * An agent's model as people say it: `claude-sonnet-4-6` → "Sonnet 4.6",
- * `claude-opus-4-1-20250805` → "Opus 4.1"; any other model as it is named.
+ * An agent's model as people say it: a Claude id by its line and version
+ * (`claude-<line>-<major>-<minor>`, a date after it left out → "Sonnet 4.6");
+ * any other model as it is named.
  * @param {string|null} model
  */
 export function modelName(model) {
@@ -105,13 +107,13 @@ export function runChanges(row) {
 /**
  * A folded run's row label, one line of the history's narrowest row like
  * every step's: one change by its label ("Moved the camera ×6"), several
- * counted ("3 steps folded", `runChanges` in its details); a filtered run
- * counts its steps.
+ * counted by what they are ("3 display steps": camera, view or layout,
+ * `runChanges` in its details); a filtered run counts its steps.
  */
 export function runLabel(row) {
   if (row.filtered) return `${formatCountOf(row.count, 'step')} hidden`;
   if (row.changes.length === 1) return runChanges(row);
-  return `${formatCountOf(row.count, 'step')} folded`;
+  return formatCountOf(row.count, 'display step');
 }
 
 /** The mark a row draws at its lane (decorative; its name carries the meaning): a name of `shared.js` `ROW_MARKS`. */
@@ -139,7 +141,7 @@ export function rowMark(row) {
  * the group its chain makes, its sentence and its details.
  *
  * @param {import('./graph-layout.js').GraphRow} row
- * @param {{view: import('./history-source.js').TrackerView, now: number}} context
+ * @param {{view: import('./history-source.js').HistoryView, now: number}} context
  * @returns {{label: string, meta: string, badge: string|null, name: string, hint: string}}
  */
 export function describeRow(row, { view, now }) {
@@ -183,17 +185,18 @@ export function describeRow(row, { view, now }) {
       const name = [`${upperFirst(what)}, ${count}, last change ${ago.long}`, ...flags,
         row.forksInside > 0 ? `${formatCountOf(row.forksInside, 'branch', 'branches')} start from it` : null,
         row.expanded ? null : 'collapsed'].filter(Boolean).join(', ');
-      return { label: branch.name, meta: count, badge: null, name, hint: `From step ${idNumber(row.base)} · last change ${formatStepTime(row.last, now)}` };
+      return { label: branch.name, meta: count, badge: null, name, hint: `From ${stepInWords(view.step(row.base))} · last change ${formatStepTime(row.last, now)}` };
     }
     case 'turn': {
       const author = authorOf(row.by, null);
       const count = formatCountOf(row.count, 'step');
       const summary = row.turn?.notes?.[0]?.text ?? null;
       const label = author.badge ?? author.name;
-      const at = row.headAt === null ? null : `at step ${idNumber(view.headId)}`;
+      // The head inside the turn, by its place among the turn's steps, as a group says it ("at 2 of 3").
+      const at = row.headAt === null ? null : `at ${formatCount(row.headAt.index)} of ${formatCount(row.headAt.count)}`;
       const name = [`${author.name}'s turn${row.turn?.label ? ` “${row.turn.label}”` : ''}`, count, at, summary === null ? null : 'has a summary',
         row.position === 'undone' ? 'undone' : null].filter(Boolean).join(', ');
-      return { label, meta: [count, at].filter(Boolean).join(' · '), badge: null, name, hint: summary ?? row.turn?.label ?? '' };
+      return { label, meta: at ?? count, badge: null, name, hint: summary ?? row.turn?.label ?? '' };
     }
     case 'group': {
       const count = formatCountOf(row.count, 'step');
@@ -212,10 +215,11 @@ export function describeRow(row, { view, now }) {
     }
     case 'run': {
       const label = runLabel(row);
-      const at = row.headAt === null ? null : `at step ${idNumber(view.headId)}`;
+      // The head inside the run, by its place among the run's steps, as a group says it ("at 3 of 3").
+      const at = row.headAt === null ? null : `at ${formatCount(row.headAt.index)} of ${formatCount(row.headAt.count)}`;
       // A run of a part whose recording is off says so after its label, as a count is.
       const off = row.off && !row.filtered ? 'not recorded now' : null;
-      const said = row.filtered ? label : `${runChanges(row)}, ${formatCountOf(row.count, 'step')} folded`;
+      const said = row.filtered ? label : `${runChanges(row)}, ${formatCountOf(row.count, 'display step')}`;
       const name = [said, off, at, row.expanded ? null : 'collapsed'].filter(Boolean).join(', ');
       const span = row.first === null ? null : `${formatStepTime(row.first, now)}–${formatStepTime(row.last, now)}`;
       return { label, meta: [at, off].filter(Boolean).join(' · '), badge: null, name, hint: [span, 'Folded for reading; undo still goes step by step.'].filter(Boolean).join(' · ') };
@@ -225,7 +229,7 @@ export function describeRow(row, { view, now }) {
       return { label: 'Paused', meta: '', badge: null, name: `Recording paused${since}: changes apply but are not steps`, hint: '' };
     }
     default:
-      throw new RangeError(`There is no graph row kind "${row.kind}"`);
+      throw Object.assign(new RangeError(`There is no graph row kind "${row.kind}"`), { code: 'graph-row-kind' });
   }
 }
 
@@ -254,10 +258,19 @@ export function isCameraStep(step) {
     && (step.touches ?? []).length > 0 && step.touches.every(id => id === 'camera');
 }
 
+/** Reading a word silently: 238 words a minute (Brysbaert 2019, https://doi.org/10.1016/j.jml.2019.104047). */
+const READING_MS_PER_WORD = 60_000 / 238;
+
+/** How long a text takes to read: by its words, an ideograph taking about as long as a word. */
+function readingMs(text) {
+  return (text.match(/\p{Ideographic}|[^\s\p{Ideographic}]+/gu)?.length ?? 0) * READING_MS_PER_WORD;
+}
+
 /**
  * The plan of a guided tour over the steps shown: the opening, then each
- * step with its caption (its first note as a second line) and how long it is
- * held, and the group it opens as a chapter title. A camera step flies to its
+ * step with its caption (its first note, in Markdown, as a second line) and
+ * how long it is held (`holdMs`, and the time its note takes to read), and
+ * the group it opens as a chapter title. A camera step flies to its
  * view first (`flyMs`); under reduced motion nothing flies, every step is
  * shown at once and held.
  *
@@ -268,7 +281,7 @@ export function isCameraStep(step) {
  */
 export function tourPlan(steps, { holdMs = 2600, flyMs = 1600, reducedMotion = false, groupName = () => null } = {}) {
   if (!Number.isFinite(holdMs) || holdMs < 0 || !Number.isFinite(flyMs) || flyMs < 0) {
-    throw new RangeError('A tour holds and flies for a number of milliseconds');
+    throw Object.assign(new RangeError('A tour holds and flies for a number of milliseconds'), { code: 'tour-time' });
   }
   return steps.map((step, index) => {
     const author = authorOf(step.by, step.type);
@@ -276,16 +289,17 @@ export function tourPlan(steps, { holdMs = 2600, flyMs = 1600, reducedMotion = f
     const caption = step.status === 'unapplicable' ? `${step.label} (no longer applies)` : step.label;
     const group = step.group ?? null;
     const opens = group !== null && (index === 0 || steps[index - 1].group !== group);
+    const note = step.notes?.[0]?.text ?? null;
     return {
       stepId: step.id,
       number: index,
       caption,
-      note: step.notes?.[0]?.text ?? null,
+      note,
       chapter: opens ? groupName(group) : null,
       by: author.badge === null || author.key === 'outside' ? null : author.badge,
       fly,
       flyMs: fly ? flyMs : 0,
-      holdMs,
+      holdMs: holdMs + (note === null ? 0 : readingMs(note)),
     };
   });
 }

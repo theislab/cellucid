@@ -308,11 +308,7 @@ test('a renamed highlighted field is refused by name', async () => {
 
   await assert.rejects(
     restore(destination, saved),
-    error => {
-      assert.match(error.message, /"cell_type"/);
-      assert.match(error.message, /does not have/);
-      return true;
-    },
+    error => error.code === 'highlight-field-gone' && error.message.includes('"cell_type"'),
   );
   assert.strictEqual(destination.highlightPages, untouched);
   assert.deepEqual(untouched[0].highlightedGroups, []);
@@ -328,14 +324,7 @@ test('a highlighted field that is gone entirely is refused by name', async () =>
 
   await assert.rejects(
     restore(destination, saved),
-    error => {
-      // The group names its field, so a field that is gone is refused by
-      // that name before anything is replaced (a session file's `requires`
-      // names it before anything is read: `session-cell-order-identity`).
-      assert.ok(error instanceof RangeError);
-      assert.match(error.message, /saved on the obs field "cell_type", which the dataset that is open now does not have/);
-      return true;
-    },
+    error => error.code === 'highlight-field-gone' && error.message.includes('"cell_type"'),
   );
   assert.strictEqual(destination.highlightPages, untouched);
 });
@@ -354,11 +343,7 @@ test('a highlighted field that changed kind is refused by name', async () => {
 
   await assert.rejects(
     restore(destination, saved),
-    error => {
-      assert.match(error.message, /obs field "cell_type"/);
-      assert.match(error.message, /continuous/);
-      return true;
-    },
+    error => error.code === 'highlight-field-kind-changed' && error.message.includes('"cell_type"'),
   );
 });
 
@@ -409,12 +394,7 @@ test('a highlighted category that is gone is refused by name', async () => {
 
   await assert.rejects(
     restore(destination, saved),
-    error => {
-      assert.ok(error instanceof RangeError);
-      assert.match(error.message, /category "beta"/);
-      assert.match(error.message, /"cell_type"/);
-      return true;
-    },
+    error => error.code === 'highlight-category-gone' && error.message.includes('"beta"') && error.message.includes('"cell_type"'),
   );
   assert.strictEqual(destination.highlightPages, untouched);
 });
@@ -467,7 +447,7 @@ test(
     });
     await assert.rejects(
       restore(gone, saved),
-      /saved on the obs field "score", which the dataset that is open now does not have/,
+      error => error.code === 'highlight-field-gone' && error.message.includes('"score"'),
     );
   },
 );

@@ -30,28 +30,36 @@
  * Without it a run would make a diffusion map, a PAGA or fates the file
  * already holds, read a stored element as one it is not, or group the cells
  * by a field a person said there is none of.
+ *
+ * And a field of the person's own as an input, whatever option names it: what
+ * its recipe names it by, how it is found again and what refuses it.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { ActionRefused } from '../assets/js/app/actions/dispatcher.js';
-import { storedRefusalWords, storedResultKeys } from '../assets/js/app/compute/candidates.js';
+import { plainSentence } from '../assets/js/app/actions/targets/names.js';
+import { askedNow, storedRefusalWords, storedResultKeys } from '../assets/js/app/compute/candidates.js';
 import { indexOf } from '../assets/js/app/compute/computed-value.js';
 import { recipeRows } from '../assets/js/app/compute/describe.js';
 import { METHODS, methodOf } from '../assets/js/app/compute/methods/index.js';
 import { PRICED_ONCE_OPEN, createResolver } from '../assets/js/app/compute/resolve.js';
 import { chainOf, chainSplit, priceOfPlans } from '../assets/js/app/compute/price.js';
 import { stepsPlanned } from '../assets/js/numerics/engine/chain.js';
+import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { keptCatalog } from '../assets/js/data/kept/catalog.js';
 import { removeComputedResults } from '../assets/js/data/kept/computed-results.js';
-import { defineMethod } from '../assets/js/app/compute/methods/define-method.js';
 import { defineOptions } from '../assets/js/app/analysis/options/option-schema.js';
 import { createAnnDataReaderHandler } from '../assets/js/data/anndata-reader-worker.js';
+import { resultCode } from '../assets/js/data/kept/result-code.js';
+import { defineExample } from './helpers/define-example.mjs';
 import { array, categorical, dataFrame, dense, mapping, minimalAnnData, sparse, strings } from './helpers/anndata-store.mjs';
-import { EXAMPLE_REFERENCE_SPEC, EXAMPLE_SPEC } from './helpers/compute-example-method.mjs';
-import { DATASET_KEY, GROUPS, LATENT, keptIds, loadFieldsOf, openComputePage, openReferenceLease, plantedDataset, plantedLatent, readElement, stepsOf } from './helpers/compute-page.mjs';
+import { EXAMPLE_CORRECTION_SPEC, EXAMPLE_REFERENCE_SPEC, EXAMPLE_SPEC } from './helpers/compute-example-method.mjs';
+import { DATASET_KEY, GROUPS, LATENT, keptIds, loadFieldsOf, openComputePage, openReferenceLease, ownCopyOf, plantedDataset, plantedLatent, readElement, removeValues, stepsOf } from './helpers/compute-page.mjs';
 import { pickedFolder } from './helpers/mounted-twins.mjs';
+import { PASS_GENES, plantedCounts } from './helpers/compute-counts.mjs';
 import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
+import { lineDataset, plantedLine } from './helpers/velocity-line.mjs';
 import './helpers/anndata-reader-in-process.mjs';
 
 /**
@@ -59,7 +67,7 @@ import './helpers/anndata-reader-in-process.mjs';
  * in its own group under scanpy's and Palantir's keys: the planted maker of
  * the result a reading method's input names.
  */
-const TRAJECTORY = defineMethod({
+const TRAJECTORY = defineExample({
   ...EXAMPLE_SPEC,
   id: 'planted-trajectory',
   title: 'planted trajectory',
@@ -69,8 +77,8 @@ const TRAJECTORY = defineMethod({
     { role: 'eigenvalues', structure: 'uns.eigenvalues', final: false },
     { role: 'pseudotime', structure: 'obs.numbers', final: true },
     { role: 'root', structure: 'uns.cell', final: true },
-    { role: 'abstraction', structure: 'uns.abstraction', final: true },
-    { role: 'fates', structure: 'obsm.table', final: true },
+    { role: 'abstraction', structure: 'uns.abstraction', by: 'groups', final: true },
+    { role: 'fates', structure: 'obsm.table', groups: 'names', final: true },
     { role: 'trends', structure: 'varm.table', final: true },
     { role: 'waypoints', structure: 'uns.cells', final: true },
   ],
@@ -206,10 +214,11 @@ test('a computed element is never the file\'s own', async t => {
   const { call, file } = await openFile(t, planted({ obsm: { X_diffmap: rows(3) } }));
   // The eigenvalues computed and mounted beside the stored components: the file holds the components alone.
   const id = 'c'.repeat(64);
-  const claim = await call('computedClaim', id);
+  const code = resultCode('diffmap');
+  const claim = await call('computedClaim', id, code);
   const element = await call('computedPut', claim.write, { slot: 'uns', key: 'diffmap_evals', modality: null, role: 'intermediate', value: { $array: Float32Array.of(1, 0.9, 0.8), shape: [3] } });
   await call('computedFinish', claim.write, { recipe: { method: 'diffmap', params: {}, inputs: [], scope: { cells: null, n: CELLS }, seed: 0, keys: {} }, method: 'diffmap' });
-  await call('mount', [{ id, scope: { digest: null }, elements: [{ slot: element.slot, key: element.key, modality: null, about: element.about }] }]);
+  await call('mount', [{ id, code, scope: { digest: null }, elements: [{ slot: element.slot, key: element.key, modality: null, about: element.about }] }]);
   assert.ok((await call('readUns', 'diffmap_evals')) instanceof Float32Array, 'mounted, it is read');
   assert.equal(await storedResultKeys(file, TRAJECTORY, reading(['components', 'eigenvalues']), {}), null);
 });
@@ -221,13 +230,14 @@ test('a result is presented in the place of an element a copy recorded of a resu
   const recipe = { method: 'diffmap', params: {}, inputs: [], scope: { cells: null, n: CELLS }, seed: 0, keys: {} };
   // A copy wrote X_diffmap of a result and recorded it in uns['cellucid']['computed'] (no in-place marks: a new file);
   // obs['groups'] is the file's own.
-  const copied = { id: 'a'.repeat(64), method: 'diffmap', recipe, keys: ['obsm/X_diffmap'] };
+  const code = resultCode('diffmap');
+  const copied = { id: 'a'.repeat(64), code, method: 'diffmap', recipe, keys: ['obsm/X_diffmap'] };
   const { call } = await openFile(t, planted({ obsm: { X_diffmap: rows(3) }, uns: { cellucid: mapping({ computed: text(JSON.stringify([copied])) }) } }));
   const keep = async (id, spec) => {
-    const claim = await call('computedClaim', id);
+    const claim = await call('computedClaim', id, code);
     const element = await call('computedPut', claim.write, { modality: null, role: 'final', ...spec });
     await call('computedFinish', claim.write, { recipe, method: 'diffmap' });
-    return { id, scope: { digest: null }, elements: [{ slot: element.slot, key: element.key, modality: null, about: element.about }] };
+    return { id, code, scope: { digest: null }, elements: [{ slot: element.slot, key: element.key, modality: null, about: element.about }] };
   };
   // The result made again in the session (other values) is shown under the key, in the copy's element's place.
   const again = await keep('b'.repeat(64), { slot: 'obsm', key: 'X_diffmap', array: { values: Float32Array.from({ length: CELLS * 3 }, (_, i) => -i - 1), shape: [CELLS, 3] } });
@@ -253,7 +263,7 @@ test('a result is presented in the place of an element a copy recorded of a resu
 async function groupsPage(t, dataset) {
   const page = await openComputePage(t, { dataset });
   const field = page.state.obsData.fields.find(each => (each._originalKey ?? each.key) === 'cell_type');
-  Object.assign(field, { categories: [...GROUPS], codes: Int8Array.from({ length: page.n }, (_, cell) => cell % GROUPS.length), loaded: true });
+  Object.assign(field, { categories: [...GROUPS], codes: Uint8Array.from({ length: page.n }, (_, cell) => cell % GROUPS.length), loaded: true });
   return page;
 }
 
@@ -285,7 +295,9 @@ test('a labeling chosen as its explicit none reads no field and makes none where
   assert.equal(none.id, ungrouped.id, 'one result: the recipe of no labeling');
   assert.deepEqual(await priceOfPlans([none]), await priceOfPlans([ungrouped]));
   // True is no labeling's value.
-  await assert.rejects(plan(grouping, { groupby: true }), /Groups must be a categorical field \(an obs key\), false for one group \(every cell together\), or left to Automatic/);
+  await assert.rejects(plan(grouping, { groupby: true }), { code: 'method-option-value' });
+  // One that must be said is named by its parameter, with the value that says none.
+  await assert.rejects(plan(methodOf('scrublet'), {}), error => error.code === 'method-option-value' && /\bbatch_key\b.*\bfalse\b/.test(error.message));
 });
 
 /** DPT's plans on a page, priced (nothing told to the reader) or for a run. */
@@ -347,6 +359,127 @@ test('a root is placed on the run\'s cells: the field\'s stored key, the stored 
   assert.equal(byName.shape.cell.row, 1);
   assert.deepEqual(byName.recipe.params.root, rootOf('beta', 5));
   assert.equal(byName.id, picked.id);
+  // Run so, it is that result, and its step says the name it was asked by.
+  const asked = { root: rootOf('beta', 'cell-5'), cells: { field: 'cell_type', categories: ['beta'] } };
+  const { outcome, step } = await page.dispatcher.dispatch('compute.dpt', asked);
+  await page.compute.queue.whenIdle();
+  assert.equal(outcome.result, picked.id);
+  assert.match(step.sentence, /^Computed DPT from cell cell-5 of beta \(cell_type\)/);
+});
+
+test('two categories compared are recorded each as what it is, by their stored names: exchanging them is another result', async t => {
+  const page = await groupsPage(t, { graph: true });
+  const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
+  const method = methodOf('condition-enrichment');
+  const planned = async condition => (await resolver.runPlans(method, { ...method.options.defaults(), condition, sample_key: false }, { pricing: true })).at(-1);
+  const compared = (reference, test) => ({ field: 'cell_type', reference, test });
+  // The reference is listed after the test in the field, and stays the reference.
+  const later = await planned(compared('beta', 'alpha'));
+  assert.deepEqual([later.recipe.params.condition, later.shape.categories.codes], [compared('beta', 'alpha'), [1, 0]]);
+  const other = await planned(compared('alpha', 'beta'));
+  assert.deepEqual([other.recipe.params.condition, other.shape.categories.codes], [compared('alpha', 'beta'), [0, 1]]);
+  assert.notEqual(other.id, later.id);
+  const field = page.state.obsData.fields.find(each => (each._originalKey ?? each.key) === 'cell_type');
+  field._originalCategories = [...field.categories];
+  field.categories = ['Alpha cells', ...field.categories.slice(1)];
+  const renamed = await planned(compared('beta', 'Alpha cells'));
+  assert.deepEqual([renamed.recipe.params.condition, renamed.id], [compared('beta', 'alpha'), later.id]);
+  await assert.rejects(planned(compared('beta', 'omega')), { code: 'no-such-category' });
+});
+
+test('a category is named by its text and compared by what its column holds: a number, a decimal one, yes or no; the lines say it so, and Run again takes what they say', async t => {
+  const n = 480;
+  const ofFour = (categories, dtype) => categorical(Int8Array.from({ length: n }, (_, cell) => cell % 4 % categories.length), array(categories, { dtype }));
+  const page = await openComputePage(t, { dataset: {
+    n, graph: true,
+    obs: {
+      batch: ofFour([1n, 2n, 10n, 11n], '<i8'), dose: ofFour([0.5, 1, 2.5, 3], '<f8'), late: ofFour([false, true], '|b1'), yes: array(Array.from({ length: n }, (_, cell) => cell % 4 < 2), { dtype: '|b1' }),
+    },
+  } });
+  loadFieldsOf(t, page);
+  /** The lines of a run of `type`, once it is asked again as the page asks it: what it answers is the same result. */
+  const linesOf = async (type, params) => {
+    await page.act(type, params);
+    await page.compute.queue.whenIdle();
+    const result = page.computed.value().results.at(-1);
+    await page.act(type, { ...askedNow(page.state, result), if_exists: 'replace' });
+    await page.compute.queue.whenIdle();
+    assert.equal(page.computed.value().results.at(-1).id, result.id, `${type} ${JSON.stringify(params)}`);
+    const [{ slot, key }] = result.elements;
+    return (await page.act('compute.result', { result: `${slot}/${key}` })).reference_line;
+  };
+  for (const [field, categories, held] of [['batch', ['1', '10'], '[1,10]'], ['dose', ['0.5', '1'], '[0.5,1]'], ['late', ['true'], '[True]'], ['yes', ['false'], '[False]'], ['cell_type', ['alpha'], '["alpha"]']]) {
+    assert.ok((await linesOf('compute.leiden', { cells: { field, categories }, key_added: `within_${field}` })).includes(`adata.obs["${field}"].isin(${held})`), field);
+  }
+  assert.ok((await linesOf('compute.dpt', { root: { field: 'batch', category: '10' } })).includes('adata.obs["batch"] == 10)'));
+  assert.ok((await linesOf('compute.edistance', { control: { field: 'batch', categories: ['1', '2'] } })).includes('.where(~adata.obs["batch"].isin([1,2]), \'control\')'));
+  assert.ok((await linesOf('compute.arrange-sections', { basis: 'X_umap_2d', section_key: 'batch', section_order: { field: 'batch', categories: ['10'] } })).includes('first = [10]\n'));
+  // scanpy restricts by categories of text alone: a column of text beside it.
+  const within = await linesOf('compute.leiden', { restrict_to: { field: 'batch', categories: ['10', '1'] } });
+  assert.match(within, /get_indexer\(\[10,1\]\)[^]*rename_categories\(str\)[^]*restrict_to=\("batch_text", named\)/);
+
+  // A category called otherwise since is asked by its new name, and is in the file what it was.
+  const field = page.state.obsData.fields.find(each => each.key === 'batch');
+  field._originalCategories = [...field.categories];
+  field.categories = ['First', ...field.categories.slice(1)];
+  const [first] = page.computed.value().results;
+  assert.deepEqual(askedNow(page.state, first).cells.categories, ['First', '10']);
+  assert.ok((await page.act('compute.result', { result: 'obs/within_batch' })).reference_line.includes('adata.obs["batch"].isin([1,10])'));
+  assert.ok((await linesOf('compute.leiden', { cells: { field: 'batch', categories: ['First', '2'] } })).includes('adata.obs["batch"].isin([1,2])'));
+});
+
+test('a run asked by a category of a column of numbers, or of yes and no, holds it in its recipe as the column does, and names what it writes by the text', async t => {
+  /** A page of `dataset` with such columns, and `ran`: what a run on it wrote, after the same is asked again from its recipe. */
+  const pageOf = async ({ n, ...dataset }) => {
+    const page = await openComputePage(t, { dataset: { n, ...dataset, obs: {
+      batch: categorical(Int8Array.from({ length: n }, (_, cell) => cell % 4), array([1n, 2n, 10n, 11n], { dtype: '<i8' })),
+      late: categorical(Int8Array.from({ length: n }, (_, cell) => cell % 2), array([false, true], { dtype: '|b1' })),
+    } } });
+    loadFieldsOf(t, page);
+    const ran = async (type, params) => {
+      const outcome = await page.act(type, params);
+      const result = page.computed.value().results.at(-1);
+      await page.act(type, { ...askedNow(page.state, result), if_exists: 'replace' });
+      assert.equal(page.computed.value().results.at(-1).id, result.id, `${type}: asked again`);
+      const [{ slot, key }] = result.elements;
+      const { reference_line: lines } = await page.act('compute.result', { result: `${slot}/${key}` });
+      return { outcome, lines, asked: result.recipe.params, of: at => result.elements.find(element => element.key === at).about };
+    };
+    return { page, ran };
+  };
+
+  const { ran } = await pageOf({ n: 480, graph: true, X: plantedCounts(480, 'csr').X, genes: [...PASS_GENES] });
+  // The control's cells keep its name, which is text in a labeling whatever the column holds.
+  for (const [field, name, held] of [['batch', '10', 10], ['late', 'false', false]]) {
+    const { asked, of } = await ran('compute.mixscape', { control: { field, categories: [name] }, split_by: false });
+    assert.deepEqual(asked.control, { field, categories: [held] });
+    assert.ok(of('mixscape_class_global').categories.includes(name), `${field}: ${of('mixscape_class_global').categories}`);
+  }
+  // The categories read as no label are none of the labels carried over.
+  const spread = await ran('compute.label-propagation', { labels: 'batch', unlabeled: { field: 'batch', categories: ['2'] } });
+  assert.deepEqual([spread.asked.unlabeled.categories, spread.of('batch_propagated').categories], [[2], ['1', '10', '11']]);
+  // A fate called what its category is called is not named otherwise.
+  const ordered = await ran('compute.palantir', { root: { field: 'cell_type', category: 'alpha', cell: null }, num_waypoints: 40, knn: 10, terminal_states: { field: 'batch', categories: ['10', '2'] } });
+  assert.deepEqual([ordered.asked.terminal_states.categories, ordered.of('palantir_fate_probabilities').columns, ordered.outcome.renamed_fates], [[10, 2], ['10', '2'], 0]);
+
+  const line = await pageOf(lineDataset(plantedLine()));
+  const fates = await line.ran('compute.velocity-fates', { terminal_states: { field: 'batch', categories: ['1', '10'] }, n_cells: 10 });
+  assert.deepEqual([fates.asked.terminal_states.categories, fates.of('velocity_fate_probabilities').columns, fates.outcome.renamed_fates], [[1, 10], ['1', '10'], 0]);
+  assert.match(fates.lines, /for end in \[1,10\]:/);
+  const positions = { name: 'planted positions', genes: Array.from({ length: 40 }, (_, gene) => ({ gene: `g${gene}`, chromosome: gene < 20 ? '1' : '2', start: 1 + 1000 * gene, end: 500 + 1000 * gene })) };
+  const copies = { reference: { field: 'batch', categories: ['2', '10'] }, groupby: 'batch', positions, window_size: 5, step: 1, n_comps: null, values: 'stored' };
+  const measured = await line.ran('compute.copy-number', copies);
+  assert.deepEqual(measured.asked.reference.categories, [2, 10]);
+  assert.match(measured.lines, /reference_key="batch", reference_cat=\[2,10\]/);
+
+  // A category called otherwise on the page is in the recipe what the file calls it, of a column of text too.
+  assert.deepEqual((await line.ran('compute.velocity-fates', { terminal_states: { field: 'cell_type', categories: ['alpha', 'gamma'] }, n_cells: 10, key_added: 'text' })).asked.terminal_states.categories, ['alpha', 'gamma']);
+  for (const [type, option, params] of [['compute.velocity-fates', 'terminal_states', { n_cells: 10 }], ['compute.copy-number', 'reference', copies]]) {
+    const field = line.page.state.obsData.fields.find(each => (each._originalKey ?? each.key) === 'cell_type');
+    Object.assign(field, { _originalCategories: ['alpha', ...field.categories.slice(1)], categories: ['First', ...field.categories.slice(1)] });
+    const { asked } = await line.ran(type, { ...params, [option]: { field: 'cell_type', categories: ['First', 'gamma'] }, key_added: 'renamed' });
+    assert.deepEqual(asked[option].categories, ['alpha', 'gamma'], type);
+  }
 });
 
 test('a root the dataset or the cells do not hold is refused in the option\'s words, a missing category named for a replay to ask about', async t => {
@@ -363,25 +496,33 @@ test('a root the dataset or the cells do not hold is refused in the option\'s wo
   };
   await refused({ root: rootOf('omega') }, /^Root: There is no category "omega" in "cell_type"/, 'no-such-category', { kind: 'category', name: 'omega', field: 'cell_type' });
   // A name no open cell has: the nearest the open cells have, the same but for case first, then those that hold it or that it holds, in the cells' order.
-  await refused({ root: rootOf('alpha', 'CELL-47') }, /^Root: no open cell is named "CELL-47"; the nearest names are "cell-47", "cell-4", "cell-470", "cell-471" and "cell-472"\.$/, 'no-target', { kind: 'cell', name: 'CELL-47', field: 'cell_type' });
+  await refused({ root: rootOf('alpha', 'CELL-47') }, /^Root: no open cell is named "CELL-47"; the nearest names are "cell-47", "cell-4", "cell-470", "cell-471" and "cell-472"\.$/, 'no-such-cell', { kind: 'cell', name: 'CELL-47', field: 'cell_type' });
   // A named cell is held to its category as a position is.
-  await refused({ root: rootOf('alpha', 'cell-1') }, /^Root: cell 1 is in "beta", not "alpha", in "cell_type"\.$/, 'bad-params');
-  await refused({ root: { field: 'absent', category: 'alpha', cell: null } }, /^Root: There is no obs field "absent"/, 'no-target');
-  await refused({ root: rootOf('alpha', 1) }, /^Root: cell 1 is in "beta", not "alpha", in "cell_type"\.$/, 'bad-params');
-  await refused({ root: rootOf('alpha'), cells: { field: 'cell_type', categories: ['beta'] } }, /^Root: no cell of "alpha" is among the cells it is computed on\.$/, 'no-cells');
-  await refused({ root: rootOf('alpha', 0), cells: { field: 'cell_type', categories: ['beta'] } }, /^Root: the cell is outside the cells it is computed on\.$/, 'no-cells');
-  await refused({ root: null }, /^DPT: Root is needed/, 'bad-params');
-  await refused({ root: rootOf('alpha'), n_dcs: 16 }, /^The diffusion map holds 15 components, fewer than the 16/, 'bad-params');
+  await refused({ root: rootOf('alpha', 'cell-1') }, /^Root: cell 1 is in "beta", not "alpha", in "cell_type"\.$/, 'cell-other-category');
+  await refused({ root: { field: 'absent', category: 'alpha', cell: null } }, /^Root: There is no obs field "absent"/, 'no-such-labeling');
+  await refused({ root: rootOf('alpha', 1) }, /^Root: cell 1 is in "beta", not "alpha", in "cell_type"\.$/, 'cell-other-category');
+  await refused({ root: rootOf('alpha'), cells: { field: 'cell_type', categories: ['beta'] } }, /^Root: no cell of "alpha" is among the cells it is computed on\.$/, 'category-no-cells');
+  await refused({ root: rootOf('alpha', 0), cells: { field: 'cell_type', categories: ['beta'] } }, /^Root: the cell is outside the cells it is computed on\.$/, 'cell-outside-scope');
+  // What a call left out is named as it is written there.
+  await refused({ root: null }, /^DPT: Root is needed.*\broot\b/, 'method-option-value');
+  await refused({ root: rootOf('alpha'), n_dcs: 16 }, /^The diffusion map holds 15 components, fewer than the 16/, 'kernel-refused');
+  // A column the page calls otherwise is refused by the name a person reads, the ones offered in its place too; what a
+  // replay asks about keeps the name it was given.
+  const place = page.state.obsData.fields.findIndex(field => field.key === 'cell_type');
+  page.state.renameField('obs', place, 'Cell types');
+  await refused({ root: rootOf('alpha', 1) }, /^Root: cell 1 is in "beta", not "alpha", in "Cell types"\.$/, 'cell-other-category');
+  await refused({ root: { field: 'absent', category: 'alpha', cell: null } }, /^Root: There is no obs field "absent" in this dataset; its categorical fields are "Cell types"/, 'no-such-labeling', { kind: 'field', name: 'absent', field: null });
+  page.state.renameField('obs', place, 'cell_type');
   // A cell that is not open, or not among the cells, while its category has some: its earliest cell is offered.
-  await refused({ root: rootOf('alpha', page.n + 4) }, /^Root: cell 484 is not open; leave the cell out to start at the earliest cell of "alpha"\.$/, 'no-cells');
+  await refused({ root: rootOf('alpha', page.n + 4) }, /^Root: cell 484 is not open; leave the cell out to start at the earliest cell of "alpha"\.$/, 'compute-cell-not-open');
   page.state.categoryTransparency = Uint8Array.from({ length: page.n }, (_, cell) => (cell < 8 ? 0 : 1));
-  await refused({ root: rootOf('alpha', 0), cells: 'visible' }, /^Root: the cell is outside the cells it is computed on; leave the cell out to start at the earliest cell of "alpha"\.$/, 'no-cells');
+  await refused({ root: rootOf('alpha', 0), cells: 'visible' }, /^Root: the cell is outside the cells it is computed on; leave the cell out to start at the earliest cell of "alpha"\.$/, 'cell-outside-scope');
 });
 
 test('a method that reads a reference plans its inputs of it on the lease\'s reader and cells, named in its recipe by the reference\'s identity, and is planned whole only once the reference is open', async t => {
   const page = await groupsPage(t, {});
   const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
-  const method = defineMethod(EXAMPLE_REFERENCE_SPEC);
+  const method = defineExample(EXAMPLE_REFERENCE_SPEC);
   const params = { ...method.options.defaults(), reference: 'Planted reference', reference_labels: ['cell_type'] };
   // Before its reference is open (what a run needs first): its method alone; a price waits for the reference.
   const [partial] = await resolver.runPlans(method, params);
@@ -402,13 +543,13 @@ test('a method that reads a reference plans its inputs of it on the lease\'s rea
   assert.equal(plan.scope.n, page.n, 'the run itself is on the cells of the dataset open');
   assert.deepEqual(plan.inner, [], 'the reference holds what it reads: nothing is made there first');
   // A labeling the reference does not hold is refused as one of the dataset open is.
-  await assert.rejects(resolver.runPlans(method, { ...params, reference_labels: ['absent'] }, { pricing: true, reference: lease }), error => error.code === 'no-target' || error.code === 'bad-params');
+  await assert.rejects(resolver.runPlans(method, { ...params, reference_labels: ['absent'] }, { pricing: true, reference: lease }), { code: 'no-such-labeling' });
 });
 
 test('a share of the reference is never priced above a larger share, and every price of it reads its own reader', async t => {
   const page = await groupsPage(t, {});
   const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
-  const method = defineMethod(EXAMPLE_REFERENCE_SPEC);
+  const method = defineExample(EXAMPLE_REFERENCE_SPEC);
   const prices = [];
   // Every share up to all but one cell, then every cell: a share is read at its rows among the others, every cell is not.
   for (const cells of [0.25, 0.5, 399 / 400, null]) {
@@ -462,6 +603,120 @@ test('DPT runs: from the earliest cell of a category, on a diffusion map made fi
   assert.deepEqual(remade.at(-1).inputs.diffmap.keys, { components: 'X_diffmap', evals: 'diffmap_evals' });
 });
 
+test('a diffusion map out of date is made again before a DPT that is left to find it, in its place or beside one of more cells; a named one is read as it is', async t => {
+  const page = await groupsPage(t, { adt: 400, latent: false });
+  const alpha = { cells: { field: 'cell_type', categories: ['alpha'] }, root: rootOf('alpha') };
+  const act = async (type, params) => {
+    const before = stepsOf(page.history).length;
+    const outcome = await page.act(type, params);
+    await page.compute.queue.whenIdle();
+    return { outcome, steps: stepsOf(page.history).slice(before).map(([, , each]) => each) };
+  };
+  const mounted = () => page.computed.value().results;
+  const read = ({ outcome }) => {
+    const { recipe } = indexOf(page.computed.value()).byId.get(outcome.result);
+    const { from } = recipe.inputs.find(({ role }) => role === 'diffmap');
+    return mounted().find(({ id }) => id === from.result);
+  };
+  const stateOf = id => page.compute.results().find(row => row.id === id).state;
+
+  // Another PCA under its name: the graph was made from the one before, and no diffusion map is here yet.
+  await act('compute.neighbors', {});
+  await act('compute.pca', { random_state: 6 });
+  const first = await act('compute.dpt', { ...alpha, key_added: 'first' });
+  assert.deepEqual(first.steps, ['compute.neighbors', 'compute.diffmap', 'compute.dpt']);
+  // And another: the graph, and the diffusion map made of it, are of the one before.
+  await act('compute.pca', { random_state: 7 });
+  const second = await act('compute.dpt', { ...alpha, key_added: 'second' });
+  assert.deepEqual(second.steps, ['compute.neighbors', 'compute.diffmap', 'compute.dpt']);
+  assert.equal(mounted().filter(({ method }) => method === 'diffmap').length, 1, 'made again in its place');
+  assert.deepEqual([stateOf(read(second).id), stateOf(second.outcome.result)], ['ready', 'ready'], 'both are of the data now');
+
+  // Asked on every open cell, it is made again on those, in its place, and read of these.
+  await act('compute.diffmap', { key_added: 'every' });
+  await act('compute.pca', { random_state: 8 });
+  const third = await act('compute.dpt', { ...alpha, key_added: 'third' });
+  assert.deepEqual([read(third).elements[0].key, read(third).recipe.scope.n], ['X_diffmap_every', page.n]);
+  assert.deepEqual([stateOf(read(third).id), stateOf(third.outcome.result)], ['ready', 'ready']);
+
+  // Asked on the cells of two groups: made again of one it would lose the other, so one of these cells is made beside it.
+  await act('compute.diffmap', { cells: { field: 'cell_type', categories: ['alpha', 'beta'] }, key_added: 'two' });
+  const two = mounted().at(-1).id;
+  await act('compute.pca', { random_state: 9 });
+  const fourth = await act('compute.dpt', { ...alpha, key_added: 'fourth' });
+  assert.ok(mounted().some(({ id }) => id === two), 'the one of two groups stays');
+  assert.notEqual(read(fourth).id, two);
+  assert.equal(read(fourth).recipe.scope.n, fourth.outcome.cells);
+  assert.deepEqual([stateOf(read(fourth).id), stateOf(fourth.outcome.result)], ['ready', 'ready']);
+
+  // Named, it is read as it is, and what is made from it says so.
+  const named = await act('compute.dpt', { ...alpha, diffmap: 'obsm/X_diffmap_two', key_added: 'fifth' });
+  assert.equal(named.steps.includes('compute.diffmap'), false);
+  assert.equal(read(named).id, two);
+  assert.notEqual(stateOf(named.outcome.result), 'ready');
+});
+
+test('a result left to find is made again as it was asked, not as the run that reads it would make a first one: in its place, and on some of its cells beside it', async t => {
+  // Counts along one path: each gene is high where the path passes it.
+  const [n, genes] = [320, 40];
+  const counts = Float32Array.from({ length: n * genes }, (_, at) => {
+    const [cell, gene] = [Math.floor(at / genes), at % genes];
+    return Math.floor(12 * Math.exp(-((cell / n * genes - gene) ** 2) / 40)) + (cell * (gene + 3)) % 3;
+  });
+  const page = await groupsPage(t, { latent: false, n, X: dense(counts, [n, genes]), genes: Array.from({ length: genes }, (_, gene) => `g${gene}`) });
+  const act = async (type, params) => {
+    const outcome = await page.act(type, params);
+    await page.compute.queue.whenIdle();
+    return outcome;
+  };
+  const mapsOf = ({ result }) => {
+    const { byId } = indexOf(page.computed.value());
+    const { recipe } = byId.get(byId.get(result).recipe.inputs.find(({ role }) => role === 'diffusion').from.result);
+    return [recipe.params.n_components, recipe.params.knn, recipe.scope.n];
+  };
+  const run = { root: rootOf('alpha'), num_waypoints: 60 };
+  await act('compute.palantir-diffmap', { n_components: 6, knn: 12 });
+  assert.deepEqual(mapsOf(await act('compute.palantir', { ...run, key_added: 'first' })), [6, 12, n]);
+  // Of another PCA the maps are made again; Palantir's own Components and Neighbors are for maps nobody made.
+  await act('compute.pca', { random_state: 6 });
+  const again = await act('compute.palantir', { ...run, key_added: 'second' });
+  assert.deepEqual(mapsOf(again), [6, 12, n]);
+  assert.equal(page.compute.results().find(({ id }) => id === again.result).state, 'ready');
+  // Maps of three groups, out of date, for a run on two: made of the two beside them, as they were asked.
+  await act('compute.palantir-diffmap', { n_components: 7, knn: 11, cells: { field: 'cell_type', categories: ['alpha', 'beta', 'gamma'] }, key_added: 'three' });
+  await act('compute.pca', { random_state: 7 });
+  const some = await act('compute.palantir', { ...run, cells: { field: 'cell_type', categories: ['alpha', 'beta'] }, key_added: 'some' });
+  assert.deepEqual(mapsOf(some), [7, 11, n / 2]);
+  assert.ok(page.computed.value().results.some(({ recipe }) => recipe.scope.n === n * 3 / 4), 'the maps of three groups stay');
+});
+
+test('an input read as it is though it is out of date is said before the run, when it ends and by its step: a PAGA a layout starts from, and one a person names; what the run makes again first is not', async t => {
+  const page = await groupsPage(t, { adt: 400, latent: false });
+  const act = async (type, params) => {
+    const outcome = await page.act(type, params);
+    await page.compute.queue.whenIdle();
+    return outcome;
+  };
+  /** What the form says before a run of it; its price in words, the notification at its end and its step say it too. */
+  const said = async (type, params) => {
+    const { inputsStale, steps, words } = await page.compute.priceRun(type, params);
+    const { notes = [] } = await act(type, params);
+    for (const { sentence } of inputsStale) {
+      assert.ok(notes.includes(sentence), notes.join(' '));
+      for (const place of [words, JSON.stringify(page.told.at(-1))]) assert.ok(place.includes(sentence.slice(0, -1)), place);
+    }
+    assert.equal(notes.filter(note => note.includes('is read as it is')).length, inputsStale.length);
+    return [steps.map(({ method }) => method), inputsStale.map(({ role, line }) => [role, line])];
+  };
+  for (const type of ['neighbors', 'diffmap', 'leiden', 'paga']) await act(`compute.${type}`, {});
+  assert.deepEqual(await said('compute.umap', { init_pos: 'paga', key_added: 'before' }), [['umap'], []]);
+  await act('compute.pca', { random_state: 6 });
+  assert.deepEqual(await said('compute.umap', { init_pos: 'paga', key_added: 'after' }), [['neighbors', 'umap'], [['paga', 'Result out of date']]]);
+  assert.deepEqual(await said('compute.dpt', { root: rootOf('alpha'), diffmap: 'obsm/X_diffmap', key_added: 'named' }), [['dpt'], [['diffmap', 'Result out of date']]]);
+  assert.deepEqual(await said('compute.label-purity', { labels: 'leiden' }), [['label-purity'], [['labels', 'Input out of date']]]);
+  assert.deepEqual(await said('compute.dpt', { root: rootOf('alpha'), key_added: 'found' }), [['diffmap', 'dpt'], []]);
+});
+
 /** A graph of the planted groups of `cell_type`: alpha joined to beta and gamma, gamma to delta; places where `pos`. */
 const pagaOfGroups = ({ pos = true, groups = GROUPS.length } = {}) => mapping({
   connectivities: sparse({
@@ -508,9 +763,9 @@ test('a UMAP reads a PAGA only for a PAGA start: the record read whole when it i
     });
   };
   // None is never made first: which groups it is by is the person's choice.
-  await refused({ graph: true }, /^UMAP reads PAGA, and none was computed on this dataset\.$/, 'no-input');
+  await refused({ graph: true }, /^UMAP reads PAGA, and none was computed on this dataset\.$/, 'compute-input-not-computed');
   // A stored one whose groups are no longer its column's is no PAGA a start can read (`storedElementFits`): said so.
-  await refused({ graph: true, uns: { paga: pagaOfGroups({ groups: 3 }) } }, /^UMAP reads PAGA, and the file's uns\['paga'\] cannot be read: uns\['paga'\] has 3 groups; .+\.$/, 'unusable');
+  await refused({ graph: true, uns: { paga: pagaOfGroups({ groups: 3 }) } }, /^UMAP reads PAGA, and the file's uns\['paga'\] cannot be read: uns\['paga'\] has 3 groups; .+\.$/, 'computed-input-unusable');
 });
 
 test('a UMAP started from a stored PAGA runs, each cell near its group, and is planned again from its recipe', async t => {
@@ -597,24 +852,25 @@ test('a UMAP started from a computed PAGA is made again after that PAGA was repl
   assert.ok((await keptIds(page)).includes(paga.result));
 });
 
-test('a UMAP whose PAGA and the groups that PAGA was computed by are both mounted no more is refused with why', async t => {
+test('a UMAP whose PAGA and the groups that PAGA was computed by are both mounted no more reads each cell\'s group as the clusters it was computed by hold it', async t => {
   const page = await groupsPage(t, { graph: true });
   const recipes = recipesOf(page);
-  await page.act('compute.leiden', {});
-  await page.act('compute.paga', { groups: 'leiden' });
+  const leiden = await page.act('compute.leiden', {});
+  const paga = await page.act('compute.paga', { groups: 'leiden' });
   const umap = await page.act('compute.umap', { init_pos: 'paga', maxiter: 20 });
   recipes.note();
   await page.act('compute.leiden', { resolution: 0.5, key_added: 'leiden' });
   await page.act('compute.paga', { groups: 'leiden' });
   await page.compute.queue.whenIdle();
-  const result = indexOf(page.computed.value()).byId.get(umap.result);
-  // Each cell's group is read from the field as the page shows it, which holds other clusters now.
-  await assert.rejects(umapPlans(page).resolver.recipePlans({ id: result.id, recipe: result.recipe }, recipes.recipeOf), error => {
-    assert.ok(error instanceof ActionRefused, String(error));
-    assert.equal(error.code, 'no-input');
-    assert.ok(error.message.includes("obs['leiden']"), `the refusal names the groups that are gone: ${error.message}`);
-    return true;
-  });
+  const { id, recipe } = indexOf(page.computed.value()).byId.get(umap.result);
+  const { resolver } = umapPlans(page);
+  assert.deepEqual(resolver.keptFirst({ recipe }, recipes.recipeOf), [leiden.result], 'kept in this browser before the run is planned');
+  const [first, again] = await resolver.recipePlans({ id, recipe }, recipes.recipeOf);
+  assert.deepEqual([first.id, again.id], [paga.result, id]);
+  const { parts, literals } = await readElement(page, leiden.result, 'obs', 'leiden');
+  for (const { labels } of [first.inputs.groups.own, again.inputs.paga.groupsOwn.paga]) {
+    assert.deepEqual([labels.categories, [...labels.column.values]], [literals.categories, [...parts.codes]]);
+  }
 });
 
 test('a method that makes its PAGA first reads it as parts once it is stored, on its own chain, sized by the PAGA\'s programs before', async t => {
@@ -680,6 +936,32 @@ test('DPT from a diffusion map a modality stores reads it of the modality and is
   assert.deepEqual([again.modality, again.inputs.diffmap.resultModality], ['hto', 'hto']);
 });
 
+test('the components of a panel of proteins are of every one but its isotype controls and hashtags, no gene selection made first, and are made again alike', async t => {
+  const page = await groupsPage(t, { adt: 480, panel: ['CD3', 'Mouse-IgG1', 'CD4', 'CD8', 'IgG2a_control', 'IgD', 'Hashtag_1', 'CD19'] });
+  const pca = methodOf('pca');
+  const resolverOf = of => createResolver({ state: of.state, computed: of.computed, getAdapter: () => of.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
+  const resolver = resolverOf(page);
+  const plan = params => resolver.runPlans(pca, { ...pca.options.defaults(), ...params }, { pricing: true });
+  const [own, ...rest] = await plan({});
+  assert.deepEqual(rest, [], 'no gene selection is made');
+  assert.deepEqual([own.inputs.mask.key, own.inputs.mask.without.names, own.inputs.mask.without.patterns.map(({ family }) => family), own.shape.genesSelected], [null, null, ['isotype', 'hashtag'], 5]);
+  const outcome = await page.act('compute.pca', {});
+  await page.compute.queue.whenIdle();
+  assert.equal(outcome.genes, 5);
+  const { values } = (await readElement(page, outcome.result, 'varm', 'PCs', 'adt')).parts;
+  const width = values.length / 8;
+  const read = Array.from({ length: 8 }, (_, protein) => values.subarray(protein * width, (protein + 1) * width).some(value => value !== 0 && !Number.isNaN(value)));
+  assert.deepEqual(read, [true, false, true, true, false, true, false, true]);
+  const result = indexOf(page.computed.value()).byId.get(outcome.result);
+  const [again] = await resolver.recipePlans({ id: result.id, recipe: result.recipe }, () => null);
+  assert.deepEqual([again.id, again.shape.genesSelected, again.selection.facts.selected], [result.id, 5, 5]);
+  const [every] = await plan({ use_mask: false });
+  assert.deepEqual([every.inputs.mask.without, every.shape.genesSelected], [undefined, 8]);
+  // A panel with neither reads every protein, recorded as such.
+  const [plain] = await resolverOf(await groupsPage(t, { adt: 480 })).runPlans(pca, pca.options.defaults(), { pricing: true });
+  assert.deepEqual([plain.inputs.mask.without, plain.shape.genesSelected], [undefined, 3]);
+});
+
 test('a UMAP started from a PAGA a modality stores reads it of the modality, by the modality\'s column, and is the modality\'s', async t => {
   const page = await groupsPage(t, { graph: true, adt: 40, modalityGroups: true, modalityElements: { hto: { uns: { paga: pagaOfGroups() } } } });
   const [started] = await umapPlans(page).plan({ init_pos: 'paga' });
@@ -705,6 +987,8 @@ test('a UMAP started from a PAGA a modality of some cells stores, with no graph 
   // A graph of every cell is not handed row for row to a plan of the modality's cells: it is stored first, and read
   // stored on those cells.
   assert.deepEqual(umap.feeds, { graph: { method: 0, output: 'connectivities', stored: true } });
+  // No cells a run can name are the modality's alone, so the layout reads the graph of the others too, and says so.
+  assert.deepEqual(umap.inputsApart.map(({ role, made, line }) => [role, made, line]), [['graph', page.n, 'Graph of other cells']]);
   const { now, later } = chainSplit(plans);
   assert.deepEqual([now.map(plan => plan.method.id), later.map(plan => plan.method.id)], [['neighbors'], ['umap']]);
   // Priced before the graph is made, the layout reads it at the entries its maker declares: as many as a UMAP of every
@@ -724,6 +1008,9 @@ test('a UMAP started from a PAGA a modality of some cells stores, with no graph 
   await page.compute.queue.whenIdle();
   assert.deepEqual({ groups: outcome.start_groups, ungrouped: outcome.start_ungrouped, cells: outcome.cells }, { groups: 4, ungrouped: 0, cells: 40 });
   assert.deepEqual(outcome.arrays.map(array => [array.key, array.modality]), [['X_umap', 'adt'], ['umap', 'adt']]);
+  // The file's own graph is read there too, and said: made again on the cells a run names, it would be the same one.
+  const read = await umapPlans(await groupsPage(t, { graph: true, adt: 40, modalityGroups: 'adt', modalityElements: { adt: { uns: { paga: pagaOfGroups() } } } })).plan({ init_pos: 'paga' });
+  assert.deepEqual(read.map(plan => [plan.method.id, plan.scope.n, plan.inputsApart.map(({ role, made }) => [role, made])]), [['umap', 40, [['graph', page.n]]]]);
 });
 
 test('Palantir from diffusion maps a modality stores is the modality\'s, and gene trends along its pseudotime follow its fates by the names the page gives them', async t => {
@@ -799,13 +1086,13 @@ test('a layout of a stored graph starts from the latent its record names (X_pca 
   await mapLatent(usual, LATENT.key);
   assert.deepEqual(await startsOf(usual), everyStart({ key: 'X_pca', columns: null, followed: false }));
 
-  // A graph stored with no record (as every sample dataset stores its own) is of the mapped latent, not of an X_pca of two columns.
+  // A graph stored with no record is of the mapped latent, not of an X_pca of two columns.
   const bare = await groupsPage(t, { graph: true, record: false, obsm: pca(2) });
   await mapLatent(bare, LATENT.key);
   assert.deepEqual(await startsOf(bare), everyStart({ key: LATENT.key, columns: null, followed: true }));
   // Mapped, the X_pca of two columns is read, and a PCA start in 3 dimensions is refused (a spectral start is not).
   await mapLatent(bare, 'X_pca');
-  assert.deepEqual(await startsOf(bare), everyStart({ key: 'X_pca', columns: null, followed: true }, 'bad-params'));
+  assert.deepEqual(await startsOf(bare), everyStart({ key: 'X_pca', columns: null, followed: true }, 'kernel-refused'));
   assert.deepEqual((await startsOf(bare, { init_pos: 'spectral' })).map(start => start.key), LAYOUTS.flatMap(() => ['X_pca', 'X_pca']));
   // Nothing mapped: the best latent space by its name, never the X_pca of two columns.
   const unmapped = await groupsPage(t, { graph: true, record: false, obsm: pca(2) });
@@ -826,7 +1113,7 @@ test('a layout of a stored graph starts from the latent its record names (X_pca 
 
   // A record that names a latent space the file does not hold, and none recognized by its name: refused.
   const unknown = await groupsPage(t, { graph: true, latent: 'X_custom' });
-  assert.deepEqual(await startsOf(unknown), LAYOUTS.flatMap(method => [2, 3].map(dimensions => ({ method: method.id, dimensions, refused: 'no-input' }))));
+  assert.deepEqual(await startsOf(unknown), LAYOUTS.flatMap(method => [2, 3].map(dimensions => ({ method: method.id, dimensions, refused: 'compute-no-graph-latent' }))));
 });
 
 test('neighbors of every cell of a MuData whose mapped modality measured some, with no latent stored: PCA made first on the modality\'s cells, read stored through every cell', async t => {
@@ -834,12 +1121,12 @@ test('neighbors of every cell of a MuData whose mapped modality measured some, w
   const { resolver } = dptPlans(page);
   const neighbors = methodOf('neighbors');
   const plans = await resolver.runPlans(neighbors, neighbors.options.defaults(), { pricing: true });
-  assert.deepEqual(plans.map(plan => [plan.method.id, plan.scope.n]), [['highly-variable-genes', 400], ['pca', 400], ['neighbors', 480]]);
+  assert.deepEqual(plans.map(plan => [plan.method.id, plan.scope.n]), [['pca', 400], ['neighbors', 480]]);
   // The chain links rows of the same cells only: the PCA of 400 cells is read stored, as a latent the modality stores is.
-  const [, , reader] = plans;
-  assert.deepEqual(reader.feeds, { rep: { method: 1, output: 'latent', stored: true } });
-  // PCA's chain (after the gene selection it is cut by) stops before it.
-  const { now, later } = chainSplit(chainSplit(plans).later);
+  const [, reader] = plans;
+  assert.deepEqual(reader.feeds, { rep: { method: 0, output: 'latent', stored: true } });
+  // PCA's chain stops before it. (A panel of proteins has no gene selection to make first.)
+  const { now, later } = chainSplit(plans);
   assert.deepEqual([now.map(plan => plan.method.id), later.map(plan => plan.method.id)], [['pca'], ['neighbors']]);
   const outcome = await page.act('compute.neighbors', {});
   await page.compute.queue.whenIdle();
@@ -850,18 +1137,42 @@ test('neighbors of every cell of a MuData whose mapped modality measured some, w
   const made = page.computed.value().results.find(result => result.method === 'neighbors');
   assert.equal(made.recipe.scope.n, 480);
   assert.deepEqual(made.recipe.inputs.find(input => input.role === 'rep').key, 'adt:X_pca');
+  // Its lines run on the modality those components are in, and what reads its graph finds it there.
+  const linesOf = async result => (await page.act('compute.result', { result })).reference_line.split('\n');
+  assert.deepEqual((await linesOf('obsp/connectivities')).slice(0, 2), ['adata = mdata.mod["adt"]', 'adata.obsm["adt:X_pca"] = adata.obsm["X_pca"]']);
+  await page.act('compute.leiden', {});
+  await page.compute.queue.whenIdle();
+  assert.equal((await linesOf('obs/leiden'))[0], 'adata = mdata.mod["adt"]');
+  // Of the proteins of some clusters: the column is where the clusters' lines wrote it.
+  loadFieldsOf(t, page);
+  await page.act('compute.qc-metrics', { cells: { field: 'leiden', categories: ['0'] } });
+  await page.compute.queue.whenIdle();
+  assert.deepEqual((await linesOf('obs/adt:total_counts')).slice(0, 4), [
+    'adata = mdata.mod["adt"]', 'held = mdata if "leiden" in mdata.obs else mdata.mod["adt"]  # a copy Cellucid saved holds it on the whole object',
+    'adata.obs["leiden"] = held.obs["leiden"]', 'subset = adata[adata.obs["leiden"].isin(["0"])].copy()',
+  ]);
 
-  // Made again from its recipe once that PCA is replaced, the PCA of 400 cells would be read stored through cells no
-  // result shown holds: by the one rule of a stored feed, refused, as a run planned reads it stored.
+  // Made again from its recipe once that PCA is replaced, it reads what the PCA of 400 cells keeps, whose rows no chain
+  // links to those of every cell: the same graph, the 80 cells left out again.
   const recipes = recipesOf(page);
   recipes.note();
   const pca = page.computed.value().results.find(result => result.method === 'pca');
   await page.act('compute.pca', { random_state: 7 });
   await page.compute.queue.whenIdle();
   assert.equal(indexOf(page.computed.value()).byId.has(pca.id), false);
-  await assert.rejects(resolver.recipePlans({ id: made.id, recipe: made.recipe }, recipes.recipeOf), error => (
-    error.code === 'no-input' && /cannot be computed again: it read obsm\['adt:X_pca'\] of a result computed on other cells/.test(error.message)
-  ));
+  assert.deepEqual(resolver.keptFirst(made, recipes.recipeOf), [pca.id]);
+  const again = await resolver.recipePlans(made, recipes.recipeOf);
+  assert.deepEqual(again.map(plan => [plan.id, plan.feeds, plan.inputs.rep.rowsOwn.width, plan.shape.width]), [[made.id, {}, plans[1].shape.width, plans[1].shape.width]]);
+  const { rows, width } = again[0].inputs.rep.rowsOwn;
+  const kept = (await readElement(page, pca.id, 'obsm', 'X_pca', 'adt')).parts.values;
+  assert.deepEqual(rows.filter(value => !Number.isNaN(value)), kept);
+  assert.equal(rows.length - kept.length, 80 * width);
+  const { distances } = made.recipe.keys;
+  const graph = (await readElement(page, made.id, 'obsp', distances)).parts;
+  await removeValues(page, page.computed.value().results.filter(({ recipe }) => recipe.scope.cells !== null).map(({ id }) => id));
+  await page.compute.make(made.id);
+  await page.compute.queue.whenIdle();
+  assert.deepEqual((await readElement(page, made.id, 'obsp', distances)).parts, graph);
 });
 
 test('a diffusion map of a modality\'s graph, and DPT from it, are the dataset\'s: they read the graph as the page names it', async t => {
@@ -872,4 +1183,234 @@ test('a diffusion map of a modality\'s graph, and DPT from it, are the dataset\'
   assert.deepEqual([...diffmap.arrays, ...dpt.arrays].map(array => array.modality ?? null), [null, null, null, null]);
   // The planted groups are apart in the graph: alpha's part alone is reached, as on the graph stored at the root.
   assert.equal(dpt.reached, page.n / GROUPS.length);
+});
+
+test('a field of the person\'s own is named in a recipe by what it says of the run\'s cells: the same labels are one input under any name, a category or a cell changed another, worked out once an array', async t => {
+  const page = await groupsPage(t, { graph: true });
+  const { state, n } = page;
+  const resolver = createResolver({ state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
+  const paga = methodOf('paga');
+  const planOf = async (groups, more = {}) => (await resolver.runPlans(paga, { ...paga.options.defaults(), groups, ...more }, { pricing: true })).at(-1);
+  const hashed = [];
+  const digest = globalThis.crypto.subtle.digest.bind(globalThis.crypto.subtle);
+  t.mock.method(globalThis.crypto.subtle, 'digest', (name, bytes) => {
+    hashed.push(bytes.byteLength);
+    return digest(name, bytes);
+  });
+  const codesHashed = cells => hashed.filter(length => length === 4 * cells).length;
+
+  const mine = await ownCopyOf(page, 'cell_type', { name: 'My types' });
+  const first = await planOf('My types');
+  assert.deepEqual(first.recipe.inputs.find(input => input.role === 'groups'), { role: 'groups', slot: 'obs', key: 'My types', modality: null, from: { own: first.inputs.groups.own.digest }, columns: null });
+  assert.deepEqual(first.shape.labelings.groups, { key: 'My types', categories: GROUPS.length });
+  assert.ok(first.reads.includes('field-overlays'));
+  // Priced again it is found by what was worked out, and so is a copy that holds the same labels; on other cells it is another.
+  assert.equal((await planOf('My types')).id, first.id);
+  assert.equal(codesHashed(n), 1);
+  const same = await ownCopyOf(page, 'cell_type', { name: 'The same' });
+  const fromOf = plan => plan.recipe.inputs.find(input => input.role === 'groups').from.own;
+  assert.equal(fromOf(await planOf('The same')), fromOf(first));
+  const some = { cells: { field: 'cell_type', categories: ['alpha', 'beta'] } };
+  assert.notEqual(fromOf(await planOf('My types', some)), fromOf(first));
+  await planOf('My types', some);
+  assert.deepEqual([codesHashed(n), codesHashed(n / 2)], [2, 1]);
+  // A category's name is part of what a graph of groups holds; which cells are in it, always.
+  state.renameField('obs', state.obsData.fields.indexOf(mine), 'Renamed');
+  assert.equal(fromOf(await planOf('Renamed')), fromOf(first));
+  state.renameCategory('obs', state.obsData.fields.indexOf(mine), 0, 'A');
+  const named = await planOf('Renamed');
+  assert.notEqual(fromOf(named), fromOf(first));
+  assert.equal(named.inputs.groups.own.values, first.inputs.groups.own.values, 'the cells\' part of it is what it was');
+  state.mergeCategoriesToNewField(state.obsData.fields.indexOf(same), 0, 1, { editInPlace: true });
+  const merged = await planOf('The same');
+  assert.equal(merged.shape.labelings.groups.categories, GROUPS.length - 1);
+  assert.notEqual(merged.inputs.groups.own.values, first.inputs.groups.own.values);
+});
+
+test('a labeling taken in the order its field lists is planned in it and says it: the step by the names shown, the recipe by those stored, whatever the legend lists afterwards', async t => {
+  const page = await groupsPage(t, {});
+  const { state } = page;
+  const resolver = createResolver({ state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
+  const grid = methodOf('arrange-sections');
+  const planOf = async params => (await resolver.runPlans(grid, { ...grid.options.defaults(), section_key: 'cell_type', ...params }, { pricing: true })).at(-1);
+  const at = () => state.obsData.fields.findIndex(field => field.key === 'cell_type');
+  const orderOf = plan => [plan.params.section_order.categories, plan.recipe.params.section_order.categories, plan.shape.labelings.sections.first.codes];
+  const [alpha, beta, gamma, delta] = GROUPS;
+
+  const inFile = await planOf({});
+  assert.deepEqual(orderOf(inFile), [[], [], []], 'the order of the file, said');
+  assert.deepEqual([inFile.params.within_order, Object.hasOwn(inFile.recipe.params, 'within_order')], [null, false], 'counted within nothing, nothing is said of its order');
+
+  // The fewest names that say it: those after them are as the file stores them.
+  state.setCategoryOrder('obs', at(), [3, 1, 0, 2]);
+  const listed = await planOf({});
+  assert.deepEqual(orderOf(listed), [[delta, beta], [delta, beta], [3, 1]]);
+  assert.notEqual(listed.id, inFile.id);
+  assert.equal((await planOf({ section_order: { field: 'cell_type', categories: [delta, beta] } })).id, listed.id, 'asked for by name it is the same result');
+  assert.equal((await planOf({ section_order: { field: 'cell_type', categories: [delta, beta, alpha, gamma] } })).id, listed.id, 'every name written out too');
+  assert.equal((await planOf({ section_order: { field: 'cell_type', categories: [] } })).id, inFile.id);
+
+  // A renamed category keeps its place.
+  state.renameCategory('obs', at(), 3, 'D');
+  const renamed = await planOf({});
+  assert.deepEqual([orderOf(renamed), renamed.id], [[['D', beta], [delta, beta], [3, 1]], listed.id]);
+
+  // Listed otherwise since, what was laid is planned again as it was laid; a step run again names its order.
+  state.setCategoryOrder('obs', at(), null);
+  const again = (await resolver.recipePlans({ id: listed.id, recipe: listed.recipe }, () => null)).at(-1);
+  assert.deepEqual([again.shape.labelings.sections.first, again.id], [{ categories: [delta, beta], codes: [3, 1] }, listed.id]);
+  assert.equal((await planOf({ section_order: renamed.params.section_order })).id, listed.id);
+
+  // A name the field does not have is said and left out; another field's order is refused.
+  const strange = await planOf({ section_order: { field: 'cell_type', categories: ['epsilon', beta] } });
+  assert.deepEqual(orderOf(strange)[2], [1]);
+  assert.match(plainSentence(strange.notes.join(' ')), /^Order of the sections: "cell_type" has no "epsilon", so the order leaves it out\./);
+  await assert.rejects(planOf({ section_order: { field: 'site', categories: [beta] } }), { code: 'method-option-value' });
+
+  // A field of the person's own, by its labels.
+  const mine = await ownCopyOf(page, 'cell_type', { name: 'My types' });
+  state.setCategoryOrder('obs', state.obsData.fields.indexOf(mine), [2, 0, 1, 3]);
+  const own = (await resolver.runPlans(grid, { ...grid.options.defaults(), section_key: 'My types' }, { pricing: true })).at(-1);
+  assert.deepEqual(orderOf(own), [[gamma], [gamma], [2]]);
+});
+
+test('a kernel sized by what it reads is told each category by its name, whoever holds the field, a column of the dataset or a field of the person\'s own, and of several fields each one\'s in the order named', async t => {
+  const halves = Int8Array.from({ length: 480 }, (_, cell) => cell % 2);
+  const page = await groupsPage(t, { obs: { half: categorical(halves, ['even', 'odd']) } });
+  Object.assign(page.state.obsData.fields.find(field => field.key === 'half'), { categories: ['even', 'odd'], codes: Uint8Array.from(halves), loaded: true });
+  await ownCopyOf(page, 'cell_type', { name: 'My types' });
+  const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
+  const density = methodOf('embedding-density');
+  const told = [];
+  const sizedBy = { ...density.kernel.sizedBy, * sizes(shape, read, names) { told.push({ names, codes: read.groups === null ? null : Array.from(read.groups.subarray(0, 5)) }); return yield* density.kernel.sizedBy.sizes(shape, read, names); } };
+  const spied = { ...density, kernel: { ...density.kernel, sizedBy } };
+  for (const groupby of ['cell_type', 'My types', null]) await resolver.runPlans(spied, { ...density.options.defaults(), groupby }, { pricing: true });
+  // An embedding has no categories, so none of its role; a labeling not read, null.
+  assert.deepEqual(told, [
+    { names: { groups: [...GROUPS] }, codes: [0, 1, 2, 3, 0] },
+    { names: { groups: [...GROUPS] }, codes: [0, 1, 2, 3, 0] },
+    { names: { groups: null }, codes: null },
+  ]);
+  // Several fields named at once: the codes and the categories of each, in the order named.
+  const lists = [];
+  const { kernel } = EXAMPLE_CORRECTION_SPEC;
+  const correction = defineExample({
+    ...EXAMPLE_CORRECTION_SPEC,
+    kernel: { ...kernel, sizedBy: { roles: ['batch'], * sizes(shape, read, names) { lists.push({ codes: read.batch.map(codes => Array.from(codes.subarray(0, 5))), names: names.batch }); return {}; }, measured: () => ({ series: 'fields', cellNs: 1 }) } },
+  });
+  for (const batch_key of [['My types', 'half'], ['half']]) await resolver.runPlans(correction, { ...correction.options.defaults(), batch_key, use_rep: LATENT.key }, { pricing: true });
+  assert.deepEqual(lists, [
+    { codes: [[0, 1, 2, 3, 0], [0, 1, 0, 1, 0]], names: [[...GROUPS], ['even', 'odd']] },
+    { codes: [[0, 1, 0, 1, 0]], names: [['even', 'odd']] },
+  ]);
+});
+
+test('a screen\'s control left to Automatic is the categories named like one, of the fields named like a perturbation, read until one holds some: the result is that of naming them, and says which it took', async t => {
+  const n = 120;
+  const screen = (names, codeOf) => categorical(Int8Array.from({ length: n }, (_, cell) => codeOf(cell)), names);
+  const open = async obs => {
+    const page = await openComputePage(t, { dataset: { n, obs } });
+    return { page, read: loadFieldsOf(t, page) };
+  };
+  const strength = (page, params = {}) => page.act('compute.edistance', { permutations: 20, ...params });
+  const targets = screen(['JAK2', 'NT', 'STAT1'], cell => cell % 3);
+  const { page } = await open({ gene_target: targets, plate: screen(['control', 'p2'], cell => cell % 2) });
+  const found = await strength(page);
+  assert.equal(found.refused, undefined);
+  const [result] = page.computed.value().results;
+  assert.deepEqual(result.recipe.params.control, { field: 'gene_target', categories: ['NT'] });
+  assert.deepEqual(found.resolved.control, { field: 'gene_target', categories: ['NT'] });
+  await page.act('compute.remove', { result: 'uns/edistance' });
+  await strength(page, { control: { field: 'gene_target', categories: ['NT'] } });
+  assert.equal(page.computed.value().results[0].id, result.id, 'one result, found or named');
+
+  // The best named field holds no control: the next one's guides are read, and every one that targets nothing is the control.
+  const { page: guided, read } = await open({ gene_target: screen(['JAK2', 'STAT1'], cell => cell % 2), guide_id: screen(['JAK2g1', 'NTg1', 'NTg2', 'STAT1g1'], cell => cell % 4) });
+  assert.deepEqual((await strength(guided)).resolved.control, { field: 'guide_id', categories: ['NTg1', 'NTg2'] });
+  assert.equal(read.length, 2);
+
+  // None found, or nothing beside it: refused with what to do.
+  const { page: none } = await open({ gene_target: screen(['JAK2', 'STAT1'], cell => cell % 2) });
+  await assert.rejects(strength(none), { code: 'kernel-refused', message: /under Control, choose the field/ });
+  await assert.rejects(strength(page, { control: { field: 'gene_target', categories: ['NT'] }, cells: { field: 'gene_target', categories: ['NT'] } }), { code: 'kernel-refused', message: /Every cell here is of the control/ });
+});
+
+test('a kernel that refuses values is told as a refusal; one that fails is not', async t => {
+  const page = await groupsPage(t);
+  const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
+  const density = methodOf('embedding-density');
+  const planned = thrown => resolver.runPlans({ ...density, kernel: { ...density.kernel, resolve() { throw thrown; } } }, density.options.defaults(), { pricing: true });
+  for (const failure of [new TypeError('cells is undefined'), new RangeError('Invalid typed array length: -1')]) {
+    await assert.rejects(planned(failure), error => error === failure);
+  }
+  await assert.rejects(planned(new KernelRefusal('no-density', { cells: 3, groups: 1, dimensions: 2 })), error => error instanceof ActionRefused && error.code === 'kernel-refused');
+});
+
+test('a field of the person\'s own is found again for a result made again, by its labels whatever it is called now, else in what the History keeps; deleted, changed or of another kind it is refused with what to do', async t => {
+  const n = 300;
+  const time = Float32Array.from({ length: n }, (_, cell) => ((cell * 7) % n) / n);
+  const X = plantedCounts(n, 'csr').X;
+  const samples = Int8Array.from({ length: n }, (_, cell) => (cell >> 2) % 6);
+  const page = await openComputePage(t, { dataset: { n, X, genes: [...PASS_GENES], graph: true, obs: { time: array(time, { dtype: '<f4' }), stage: categorical(samples.map(sample => sample % 2), ['a', 'b']), sample: categorical(samples, ['s0', 's1', 's2', 's3', 's4', 's5']) } } });
+  loadFieldsOf(t, page);
+  const { state } = page;
+  /** The labels the History of a page would hold, when it holds any. */
+  const kept = [];
+  const resolver = createResolver({ state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready', labelsKept: async function* () { yield* kept; } });
+  const fresh = (id, params) => resolver.runPlans(methodOf(id), { ...methodOf(id).options.defaults(), ...params }, { pricing: true });
+  await ownCopyOf(page, 'cell_type', { name: 'types' });
+  await ownCopyOf(page, 'time', { name: 'pushed', values: time });
+  await ownCopyOf(page, 'time', { name: 'age', values: Float32Array.from(samples, sample => 30 + 3 * ((sample * 5) % 7)) });
+  await page.act('compute.paga', { groups: 'types' });
+  // What the runs below read first is made: a plan made again names what is here.
+  for (const id of ['diffmap', 'highly-variable-genes']) await page.act(`compute.${id}`, {});
+  const compared = { condition: { field: 'stage', reference: 'a', test: 'b' }, sample_key: 'sample' };
+  await page.act('compute.condition-enrichment', compared);
+  const root = { field: 'types', category: GROUPS[0], cell: null };
+  // One a kind of input that reads a field of the cells: the method, what names the field, the field.
+  const kinds = [
+    ['paga', { groups: 'types', key_added: 'again' }, 'types'],
+    ['dpt', { root }, 'types'],
+    ['leiden', { restrict_to: { field: 'types', categories: [GROUPS[0], GROUPS[1]] } }, 'types'],
+    ['gene-trends', { pseudotime: 'pushed' }, 'pushed'],
+    ['value-axes', { x: { type: 'continuous_obs', key: 'time' }, y: { type: 'continuous_obs', key: 'pushed' } }, 'pushed'],
+    ['condition-enrichment', { ...compared, covariates: ['age'] }, 'age'],
+    ['umap', { init_pos: 'paga', init_paga: 'uns/paga', maxiter: 2 }, 'types'],
+  ];
+  const refused = code => error => error instanceof ActionRefused && error.code === code;
+  for (const [id, params, name] of kinds) {
+    const [plan] = (await fresh(id, params)).slice(-1);
+    const again = () => resolver.recipePlans({ id: plan.id, recipe: plan.recipe }, () => null);
+    const ownOf = plans => Object.values(plans.at(-1).inputs).map(input => input.own ?? Object.values(input.groupsOwn ?? {})[0]).find(own => own !== undefined);
+    const read = ownOf([plan]);
+    assert.equal(ownOf(await again()).digest, read.digest, id);
+    const at = state.obsData.fields.findIndex(field => field.key === name && field._isUserDefined === true);
+    // Called otherwise, it is the field still, and is not there under its old name.
+    state.renameField('obs', at, 'otherwise');
+    const found = ownOf(await again());
+    assert.deepEqual([found.digest, found.labels.key], [read.digest, 'otherwise'], id);
+    // A graph of its groups is read under the names it has now.
+    if (id === 'umap') assert.equal(ownOf(await fresh(id, params)).labels.key, 'otherwise');
+    else await assert.rejects(fresh(id, params), error => ['no-such-labeling', 'no-such-numeric-field'].includes(error.code), id);
+    state.renameField('obs', at, name);
+    // Deleted, a run asked by it says so; what was computed by it is made again of what the History keeps, else refused.
+    state.deleteField('obs', at);
+    await assert.rejects(fresh(id, params), refused('field-deleted'), id);
+    await assert.rejects(again(), refused(id === 'umap' ? 'result-unreadable' : 'rerun-own-field-gone'), id);
+    kept.push(read.labels);
+    assert.equal(ownOf(await again()).digest, read.digest, id);
+    kept.length = 0;
+    state.restoreField('obs', at);
+    assert.equal(ownOf(await fresh(id, params)).digest, read.digest, id);
+  }
+  // One of another kind than the option reads.
+  await assert.rejects(fresh('paga', { groups: 'pushed' }), refused('field-not-categorical'));
+  await assert.rejects(fresh('gene-trends', { pseudotime: 'types' }), refused('field-not-numeric'));
+  // A numeric copy holds no values of its own: it is read as the column it copies, one result with it, until that is deleted.
+  const place = key => state.obsData.fields.findIndex(field => field.key === key);
+  await state.duplicateField('obs', place('time'), { newKey: 'copied' });
+  const trends = async pseudotime => (await fresh('gene-trends', { pseudotime })).at(-1);
+  assert.equal((await trends('copied')).id, (await trends('time')).id);
+  state.deleteField('obs', place('time'));
+  await assert.rejects(trends('copied'), refused('field-deleted'));
 });

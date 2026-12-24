@@ -65,7 +65,7 @@ function fieldFacts(page, key) {
   }, key);
 }
 
-/** What the person is looking at, and which step of which tracker it is. */
+/** What the person is looking at, and which step of which history it is. */
 function shownNow(page) {
   return page.evaluate(() => {
     const state = window._cellucidState;
@@ -75,8 +75,8 @@ function shownNow(page) {
       filtered: state.filteredCount.shown,
       shownCells: state.categoryTransparency.reduce((sum, value) => sum + (value > 0 ? 1 : 0), 0),
       colors: Array.from(state.colorsArray).join(),
-      tracker: history.active.name,
-      trackers: history.trackers().length,
+      history: history.active.name,
+      histories: history.histories().length,
       head: history.active.headId,
     };
   });
@@ -197,12 +197,12 @@ test('whatever narrows a filter keeps its arrays through a tab switch: a hidden 
       state.computeGlobalVisibility();
       return null;
     } catch (error) {
-      return error.message;
+      return error.code ?? error.message;
     } finally {
       Object.assign(field, { codes, loaded });
     }
   });
-  expect(refused).toMatch(/requires exact dataset-length codes/);
+  expect(refused).toBe('visibility-category-codes');
   expect(errors).toEqual([]);
 });
 

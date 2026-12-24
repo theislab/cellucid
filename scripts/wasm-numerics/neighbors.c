@@ -1,7 +1,7 @@
-// The kernels of the neighbour search (`../programs/neighbor-search.js`, its
-// self search and its query phase) and of the exact search
-// (`../programs/neighbor-exact.js`): the loops whose time is distance
-// arithmetic, in WebAssembly with 128-bit SIMD.
+// The kernels of the neighbour search (`../programs/neighbor-search.js`), of
+// the exact search (`../programs/neighbor-exact.js`) and of the search in sets
+// (`../programs/set-search.js`): the loops whose time is distance arithmetic,
+// in WebAssembly with 128-bit SIMD.
 //
 // Rules every function here keeps, because the workers of a run share one
 // memory and every engine must give the same bytes:
@@ -33,7 +33,8 @@ typedef int32_t i32;
 typedef uint32_t u32;
 typedef uint8_t u8;
 
-#define EXPORT(name) __attribute__((export_name(#name)))
+// An export is never inlined: `warm_neighbors` calls each as the engine does, so each is the function that runs.
+#define EXPORT(name) __attribute__((export_name(#name), noinline))
 // The sign bit of a tree's entry: the entry is the first of its leaf.
 #define LEAF_START ((i32)0x80000000)
 #define CELL 0x7fffffff
@@ -133,8 +134,7 @@ static inline float plane_of(const float *xa, const float *xb, i32 d, float *nor
 }
 
 // normal . xp - offset: over the plane where it is positive, under it where
-// it is negative. A query is placed by the same arithmetic as the cells were
-// split by, so a query equal to a cell is on the cell's side.
+// it is negative.
 static inline float margin_of(const float *xp, i32 d, const float *normal, float offset) {
   v128_t acc = wasm_f32x4_splat(0.0f);
   i32 t = 0;
@@ -152,29 +152,11 @@ static inline i32 side_of(const float *x, i32 d, const float *normal, float offs
   return margin > 0.0f ? 1 : margin < 0.0f ? 0 : (i32)(draw(tieKey, (u32)cell) & 1u);
 }
 
-// A tree's splits, kept where a query can follow them (`splits` given): four
-// i32 for each position of the tree's cells. A node [lo, hi) splits at a
-// position mid strictly inside it, which no other node of the tree splits at,
-// so the node's record is at mid: the two cells its plane lies between, then
-// the split positions of its children under and over the plane (a child that
-// is a leaf, at most leafSize cells, splits nowhere and is never asked for).
-// A child under the plane is [lo, mid), over it [mid, hi): a node of side 0
-// is a child of the split at its hi, of side 1 of the split at its lo. The
-// root [0, m) is the child over the plane of a split at 0 no node makes, so
-// record 0 holds where the root splits (its fourth value).
-static inline void record_split(i32 *splits, i32 lo, i32 hi, i32 side, i32 mid, i32 cellA, i32 cellB) {
-  splits[(size_t)4 * mid] = cellA;
-  splits[(size_t)4 * mid + 1] = cellB;
-  splits[(size_t)4 * (side ? lo : hi) + 2 + side] = mid;
-}
-
 // Splits the cells perm[lo, hi) (at least two) by the hyperplane half way
 // between two of them drawn under `key`: the cells under it come first.
 // Returns how many those are. A split that leaves a side empty is made at
-// the middle of the range instead. normal: f32[d] of scratch. With `splits`
-// given, the split is recorded (`record_split`; `side`: the node's side
-// under its parent).
-static inline i32 split_node(const float *x, i32 d, i32 *perm, i32 lo, i32 hi, u32 key, float *normal, i32 *splits, i32 side) {
+// the middle of the range instead. normal: f32[d] of scratch.
+static inline i32 split_node(const float *x, i32 d, i32 *perm, i32 lo, i32 hi, u32 key, float *normal) {
   i32 size = hi - lo;
   i32 pa = lo + below(draw(key, 0u), size);
   i32 pb = lo + below(draw(key, 1u), size - 1);
@@ -196,17 +178,14 @@ static inline i32 split_node(const float *x, i32 d, i32 *perm, i32 lo, i32 hi, u
     j--;
   }
   i32 under = i - lo;
-  if (under == 0 || under == size) under = size >> 1;
-  if (splits) record_split(splits, lo, hi, side, lo + under, cellA, cellB);
-  return under;
+  return under == 0 || under == size ? size >> 1 : under;
 }
 
 // One split of a tree's top levels: `split_node` of the cells
-// perm[tree * n + lo .. tree * n + hi) of the node of `key`, recorded in
-// `splits` where it is given (`side`: the node's side under its parent).
+// perm[tree * n + lo .. tree * n + hi) of the node of `key`.
 EXPORT(tree_split)
-i32 tree_split(const float *x, i32 d, i32 *perm, i32 tree, i32 n, i32 lo, i32 hi, u32 key, float *normal, i32 *splits, i32 side) {
-  return split_node(x, d, perm + (size_t)tree * n, lo, hi, key, normal, splits, side);
+i32 tree_split(const float *x, i32 d, i32 *perm, i32 tree, i32 n, i32 lo, i32 hi, u32 key, float *normal) {
+  return split_node(x, d, perm + (size_t)tree * n, lo, hi, key, normal);
 }
 
 // perm[tree * n + i] = i for i < m: tree `tree` before it is built.
@@ -219,37 +198,32 @@ void tree_identity(i32 *perm, i32 tree, i32 n, i32 m) {
 // Builds the subtree of the node of `key` over the cells perm[tree * n + lo ..
 // tree * n + hi): splits until a node holds at most leafSize cells. With
 // leafOf given, a leaf's first entry gets LEAF_START and
-// leafOf[tree * n + cell] is where the cell's leaf starts. With `splits`
-// given, every split is recorded (`record_split`; `side`: the subtree's
-// side under its parent). The smaller child of a split is built first and the
-// larger waits, four numbers on the stack, so at most 31 nodes wait at once.
-// scratch: normal f32[d], stack i32[128].
+// leafOf[tree * n + cell] is where the cell's leaf starts. The smaller child
+// of a split is built first and the larger waits, three numbers on the stack,
+// so at most 31 nodes wait at once.
+// scratch: normal f32[d], stack i32[96].
 EXPORT(tree_build)
 void tree_build(const float *x, i32 d, i32 *perm, i32 *leafOf, i32 tree, i32 n, i32 lo, i32 hi, u32 key, i32 leafSize,
-                float *normal, i32 *stack, i32 *splits, i32 side) {
+                float *normal, i32 *stack) {
   i32 *p = perm + (size_t)tree * n;
   i32 *leaf = leafOf ? leafOf + (size_t)tree * n : 0;
   i32 waiting = 0;
   for (;;) {
     while (hi - lo > leafSize) {
-      i32 mid = lo + split_node(x, d, p, lo, hi, key, normal, splits, side);
+      i32 mid = lo + split_node(x, d, p, lo, hi, key, normal);
       u32 keyUnder = draw(key, 2u), keyOver = draw(key, 3u);
       if (mid - lo <= hi - mid) {
         stack[waiting++] = mid;
         stack[waiting++] = hi;
         stack[waiting++] = (i32)keyOver;
-        stack[waiting++] = 1;
         hi = mid;
         key = keyUnder;
-        side = 0;
       } else {
         stack[waiting++] = lo;
         stack[waiting++] = mid;
         stack[waiting++] = (i32)keyUnder;
-        stack[waiting++] = 0;
         lo = mid;
         key = keyOver;
-        side = 1;
       }
     }
     if (leaf && hi > lo) {
@@ -257,7 +231,6 @@ void tree_build(const float *x, i32 d, i32 *perm, i32 *leafOf, i32 tree, i32 n, 
       p[lo] |= LEAF_START;
     }
     if (waiting == 0) break;
-    side = stack[--waiting];
     key = (u32)stack[--waiting];
     hi = stack[--waiting];
     lo = stack[--waiting];
@@ -585,158 +558,131 @@ void exact_rows(const float *x, i32 d, i32 k, const i32 *pi, const u8 *finite, c
   }
 }
 
-// ---------------------------------------------------------------- queries
-
-// The walk's frontier: a binary heap of (distance, position) with the entry
-// that comes first by `before` on top, `size` entries.
-static inline void heap_push(float *hD, i32 *hI, i32 size, float dd, i32 p, const i32 *pi) {
-  i32 at = size;
-  while (at > 0) {
-    i32 up = (at - 1) >> 1;
-    if (!before(dd, p, hD[up], hI[up], pi)) break;
-    hD[at] = hD[up];
-    hI[at] = hI[up];
-    at = up;
-  }
-  hD[at] = dd;
-  hI[at] = p;
+// The squared distance of row i of x to each of the rows [j0, j1), in their
+// order: NaN where either holds one.
+EXPORT(row_distances)
+void row_distances(const float *x, i32 d, i32 i, i32 j0, i32 j1, float *out) {
+  const float *xi = x + (size_t)i * d;
+  for (i32 j = j0; j < j1; j++) out[j - j0] = squared_distance(xi, x + (size_t)j * d, d);
 }
 
-// Takes the top off a heap of `size` entries (at least one): the last entry
-// sinks from the top. The heap then holds size - 1.
-static inline void heap_pop(float *hD, i32 *hI, i32 size, const i32 *pi) {
-  i32 last = size - 1;
-  float dd = hD[last];
-  i32 p = hI[last];
-  i32 at = 0;
-  for (;;) {
-    i32 child = 2 * at + 1;
-    if (child >= last) break;
-    if (child + 1 < last && before(hD[child + 1], hI[child + 1], hD[child], hI[child], pi)) child++;
-    if (!before(hD[child], hI[child], dd, p, pi)) break;
-    hD[at] = hD[child];
-    hI[at] = hI[child];
-    at = child;
-  }
-  if (last > 0) {
-    hD[at] = dd;
-    hI[at] = p;
-  }
-}
+// ---------------------------------------------------------------- warm-up
 
-// The leaf of the reference's order tree each query row [a, b) of x (rows
-// past the reference's) lies in: the query follows the recorded splits of
-// the tree (`record_split`; the cells of a split are found at inverse[cell],
-// the reference's rows being in the tree's order, finite ones first,
-// [0, m)), by the same arithmetic the cells were split by, to its leaf,
-// positions [lo, hi). Query row i's leaf is leaves[2 (i - q0)] and
-// leaves[2 (i - q0) + 1]: -1 and -1 for a row with a value that is not
-// finite, or a reference of no cell. Answers the finite query rows.
-// scratch: normal f32[d].
-EXPORT(query_leaves)
-i32 query_leaves(const float *x, i32 d, i32 m, i32 leafSize, const i32 *inverse, const i32 *splits, i32 a, i32 b, i32 q0,
-                 i32 *leaves, float *normal) {
-  i32 finite = 0;
-  for (i32 i = a; i < b; i++) {
-    const float *xi = x + (size_t)i * d;
-    u8 ok = 1;
-    for (i32 t = 0; t < d; t++) {
-      float v = xi[t];
-      if (!(v - v == 0.0f)) ok = 0;
-    }
-    finite += ok;
-    i32 lo = -1, hi = -1;
-    if (ok && m > 0) {
-      i32 mid = splits[3];
-      lo = 0;
-      hi = m;
-      while (hi - lo > leafSize) {
-        const i32 *record = splits + (size_t)4 * mid;
-        float offset = plane_of(x + (size_t)inverse[record[0]] * d, x + (size_t)inverse[record[1]] * d, d, normal);
-        if (margin_of(xi, d, normal, offset) > 0.0f) {
-          lo = mid;
-          mid = record[3];
-        } else {
-          hi = mid;
-          mid = record[2];
-        }
-      }
-    }
-    leaves[(size_t)2 * (i - q0)] = lo;
-    leaves[(size_t)2 * (i - q0) + 1] = hi;
-  }
-  return finite;
-}
+// A problem of its own for `warm_neighbors`: cells, dimensions (past HEAD), neighbours a row
+// keeps (and the join's and the reverse lists' width), a leaf's most cells, the met set's slots (a power of two over
+// twice what a join's row meets: 1 + cap + 2 cap · 2 cap), and the rounds. A kernel whose loops do little a call is
+// called more times a round (WARM_SMALL, WARM_TINY): V8 optimises a function once it has run a number of its
+// instructions, whatever their work (developer doc 40, the engine: the kernels' warm-up).
+#define WARM_CELLS 256
+#define WARM_D 16
+#define WARM_CAP 8
+#define WARM_LEAF 16
+#define WARM_SLOTS 1024
+#define WARM_ROUNDS 4
+#define WARM_SMALL 16
+#define WARM_TINY 256
 
-// The k nearest reference cells of the queries at positions [a, b) of
-// `order`, each searched on its own: query order[p] (counted from the first
-// query row, q0) starts from the cells of its leaf (`leaves`,
-// `query_leaves`), its first candidates; then, nearest first, the
-// reference's own lists (`lists`, `cap` columns a position, the first kg
-// walked) bring their cells, and a cell is kept, and its list walked in
-// turn, while it is nearer than `scale` times the kappa-th nearest held (the
-// distance's (1 + epsilon), squared). The walk ends at the first cell of the
-// frontier past that bound. pynndescent's query, by its behaviour (McInnes,
-// BSD-2-Clause); no code of it is used. A query's walk reads nothing another
-// query's writes, so the order they are walked in changes no byte of a
-// query's row; walked in the order of their leaves, queries walked one after
-// another read the same reference rows and lists while they are cached.
-//
-// Position p's row of the outputs is its query's kept cells nearest first
-// (ties to the smaller cell, `before`), as cells (pi), with their squared
-// distances, the first k of `kappa`; the rest empty (-1, infinity). A query
-// in no leaf has an empty row. stamp[c] is the position (plus one) of the
-// last query that met reference position c: it holds no other mark when a
-// unit starts.
-// scratch: stamp i32[m], heapD f32[m], heapI i32[m] (a position enters the
-// frontier at most once), rowD f32[kappa], rowI i32[kappa]. Answers the
-// distances evaluated.
-EXPORT(query_walk)
-double query_walk(const float *x, i32 d, const i32 *pi, const i32 *order, const i32 *leaves, const i32 *lists, i32 cap,
-                  i32 kg, i32 k, i32 kappa, float scale, i32 a, i32 b, i32 q0, i32 *oI, float *oD, i32 *stamp,
-                  float *heapD, i32 *heapI, float *rowD, i32 *rowI) {
-  double evaluations = 0;
-  for (i32 p = a; p < b; p++) {
-    i32 query = order[p];
-    const float *xi = x + (size_t)(q0 + query) * d;
-    i32 lo = leaves[(size_t)2 * query];
-    i32 hi = leaves[(size_t)2 * query + 1];
-    i32 count = 0;
-    if (lo >= 0) {
-      i32 mark = p + 1;
-      i32 size = 0;
-      for (i32 c = lo; c < hi; c++) {
-        stamp[c] = mark;
-        float dd = squared_distance(xi, x + (size_t)c * d, d);
-        evaluations++;
-        count = insert(rowD, rowI, 0, count, kappa, dd, c, 0, pi);
-        heap_push(heapD, heapI, size++, dd, c, pi);
-      }
-      while (size > 0) {
-        float dc = heapD[0];
-        i32 c = heapI[0];
-        heap_pop(heapD, heapI, size--, pi);
-        if (count == kappa && dc > rowD[kappa - 1] * scale) break;
-        const i32 *list = lists + (size_t)c * cap;
-        for (i32 e = 0; e < kg; e++) {
-          i32 j = list[e];
-          if (j < 0) break;
-          if (stamp[j] == mark) continue;
-          stamp[j] = mark;
-          float dd = squared_distance(xi, x + (size_t)j * d, d);
-          evaluations++;
-          if (count == kappa && !(dd < rowD[kappa - 1] * scale)) continue;
-          heap_push(heapD, heapI, size++, dd, j, pi);
-          count = insert(rowD, rowI, 0, count, kappa, dd, j, 0, pi);
-        }
-      }
+// Where the array after one of `bytes` at byte `at` starts: 16-byte aligned.
+static inline size_t warm_next(size_t at, size_t bytes) { return at + ((bytes + 15) & ~(size_t)15); }
+
+// Calls every kernel above as a run calls it, on a problem of its own laid out at `base` (`bytes` of a memory no run
+// uses), WARM_ROUNDS times. An engine that compiles a function again once it has run a while (V8's dynamic tiering)
+// then has each optimised before a run's long calls: a call runs to its end in the code it started in. Answers 1, or 0
+// without a call where `bytes` is too few.
+EXPORT(warm_neighbors)
+i32 warm_neighbors(u8 *base, i32 bytes) {
+  const i32 n = WARM_CELLS, d = WARM_D, cap = WARM_CAP;
+  size_t at = 0;
+  float *x = (float *)(base + at);
+  at = warm_next(at, (size_t)n * d * 4);
+  float *moved = (float *)(base + at);
+  at = warm_next(at, (size_t)n * d * 4);
+  u8 *finite = (u8 *)(base + at);
+  at = warm_next(at, (size_t)n);
+  i32 *pi = (i32 *)(base + at);
+  at = warm_next(at, (size_t)n * 4);
+  i32 *perm = (i32 *)(base + at);
+  at = warm_next(at, (size_t)n * 4);
+  i32 *order = (i32 *)(base + at);
+  at = warm_next(at, (size_t)n * 4);
+  i32 *leafOf = (i32 *)(base + at);
+  at = warm_next(at, (size_t)n * 4);
+  i32 *stack = (i32 *)(base + at);
+  at = warm_next(at, 96 * 4);
+  float *normal = (float *)(base + at);
+  at = warm_next(at, (size_t)d * 4);
+  float *row = (float *)(base + at);
+  at = warm_next(at, (size_t)d * 4);
+  i32 *sI = (i32 *)(base + at);
+  at = warm_next(at, (size_t)n * cap * 4);
+  float *sD = (float *)(base + at);
+  at = warm_next(at, (size_t)n * cap * 4);
+  u8 *sF = (u8 *)(base + at);
+  at = warm_next(at, (size_t)n * cap);
+  i32 *tI = (i32 *)(base + at);
+  at = warm_next(at, (size_t)n * cap * 4);
+  float *tD = (float *)(base + at);
+  at = warm_next(at, (size_t)n * cap * 4);
+  u8 *tF = (u8 *)(base + at);
+  at = warm_next(at, (size_t)n * cap);
+  i32 *rI = (i32 *)(base + at);
+  at = warm_next(at, (size_t)n * cap * 4);
+  u8 *rF = (u8 *)(base + at);
+  at = warm_next(at, (size_t)n * cap);
+  float *rD = (float *)(base + at);
+  at = warm_next(at, (size_t)n * cap * 4);
+  i32 *count = (i32 *)(base + at);
+  at = warm_next(at, (size_t)n * 4);
+  i32 *set = (i32 *)(base + at);
+  at = warm_next(at, (size_t)2 * WARM_SLOTS * 4);
+  float *rowD = (float *)(base + at);
+  at = warm_next(at, (size_t)cap * 4);
+  i32 *rowI = (i32 *)(base + at);
+  at = warm_next(at, (size_t)cap * 4);
+  u8 *rowF = (u8 *)(base + at);
+  at = warm_next(at, (size_t)cap);
+  i32 *general = (i32 *)(base + at);
+  at = warm_next(at, (size_t)2 * cap * 4);
+  u8 *generalF = (u8 *)(base + at);
+  at = warm_next(at, (size_t)2 * cap);
+  double *result = (double *)(base + at);
+  at = warm_next(at, 2 * 8);
+  i32 *oI = (i32 *)(base + at);
+  at = warm_next(at, (size_t)n * cap * 4);
+  float *oD = (float *)(base + at);
+  at = warm_next(at, (size_t)n * cap * 4);
+  i32 *held = (i32 *)(base + at);
+  at = warm_next(at, (size_t)n * 4);
+  float *head = (float *)(base + at);
+  at = warm_next(at, EXACT_BLOCK * 4);
+  if (at > (size_t)bytes) return 0;
+  for (i32 i = 0; i < n * d; i++) x[i] = (float)(fmix32((u32)i) >> 8) * (1.0f / 16777216.0f);
+  for (i32 i = 0; i < n; i++) pi[i] = i;
+  u32 key = 1u;
+  for (i32 round = 0; round < WARM_ROUNDS; round++) {
+    for (i32 again = 0; again < WARM_SMALL; again++) finite_rows(x, d, 0, n, finite);
+    // The forest's tree and its leaves; a split alone, and a permutation of rows by its order.
+    for (i32 again = 0; again < WARM_TINY; again++) tree_identity(perm, 0, n, n);
+    tree_build(x, d, perm, leafOf, 0, n, 0, n, key, WARM_LEAF, normal, stack);
+    for (i32 again = 0; again < WARM_SMALL; again++) {
+      tree_identity(order, 0, n, n);
+      tree_split(x, d, order, 0, n, 0, n, key, normal);
+      permute_rows(moved, n, d, order, row);
     }
-    i32 *outI = oI + (size_t)p * k;
-    float *outD = oD + (size_t)p * k;
-    for (i32 e = 0; e < k; e++) {
-      outI[e] = e < count ? pi[rowI[e]] : -1;
-      outD[e] = e < count ? rowD[e] : __builtin_inff();
-    }
+    for (i32 i = 0; i < WARM_TINY; i++) key = tree_child_key(key, i & 1);
+    // The lists: the forest's, their reverse lists, a round.
+    init_range(x, d, cap, pi, perm, leafOf, n, n, 1, 0, 0, n, sI, sD, sF, set, WARM_SLOTS, rowD, rowI, rowF);
+    for (i32 i = 0; i < n; i++) count[i] = 0;
+    reverse_scan(cap, cap, pi, sI, sD, sF, 0, n, 0, n, rI, rF, count, rD);
+    reverse_end(cap, 0, n, rI, rF, count);
+    // Rows that hold no entry: each call clears every entry, the end's whole loop.
+    for (i32 i = 0; i < n; i++) count[i] = 0;
+    for (i32 again = 0; again < WARM_SMALL; again++) reverse_end(cap, 0, n, rI, rF, count);
+    join_range(x, d, cap, cap, pi, sI, sD, sF, rI, rF, 0, n, tI, tD, tF, set, WARM_SLOTS, rowD, rowI, rowF, general, generalF, result);
+    // The exact search of every cell, and a row's distances to all.
+    for (i32 i = 0; i < n; i++) held[i] = 0;
+    exact_rows(x, d, cap, pi, finite, 0, 0, n, 0, n, 0, oI, oD, 0, held, head);
+    for (i32 again = 0; again < WARM_SMALL; again++) row_distances(x, d, 0, 0, n, rD);
   }
-  return evaluations;
+  return 1;
 }

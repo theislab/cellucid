@@ -1,0 +1,200 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "analysis": {
+        "enum": [
+          "markers",
+          "differential",
+          "enrichment",
+          "compare",
+          "dotplot",
+          "signature",
+          "samples",
+          "composition",
+          "clones",
+          "communication",
+          "genome-heatmap",
+          "correlation"
+        ],
+        "type": "string"
+      },
+      "in": {
+        "default": "panel",
+        "oneOf": [
+          {
+            "const": "panel",
+            "type": "string"
+          },
+          {
+            "minimum": 1,
+            "type": "integer"
+          }
+        ]
+      },
+      "view": {
+        "additionalProperties": false,
+        "properties": {
+          "color": {
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "comparison": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group": {
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "groups": {
+            "items": {
+              "enum": [
+                "groups",
+                "test",
+                "filters",
+                "ranking",
+                "cells",
+                "labels",
+                "donors",
+                "genes",
+                "display",
+                "significant",
+                "plot",
+                "heatmap",
+                "values",
+                "layout",
+                "scoring",
+                "map",
+                "rows",
+                "compare"
+              ],
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "heatmap": {
+            "additionalProperties": false,
+            "properties": {
+              "clusterGenes": {
+                "type": "boolean"
+              },
+              "clusterGroups": {
+                "type": "boolean"
+              },
+              "colorscale": {
+                "enum": [
+                  "auto",
+                  "RdBu",
+                  "Reds",
+                  "Viridis",
+                  "Blues",
+                  "YlOrRd",
+                  "Greens"
+                ],
+                "type": "string"
+              },
+              "distance": {
+                "enum": [
+                  "correlation",
+                  "euclidean",
+                  "cosine"
+                ],
+                "type": "string"
+              },
+              "linkage": {
+                "enum": [
+                  "average",
+                  "complete",
+                  "single"
+                ],
+                "type": "string"
+              },
+              "transform": {
+                "enum": [
+                  "auto",
+                  "zscore",
+                  "log1p",
+                  "none"
+                ],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "more": {
+            "type": "boolean"
+          },
+          "plot": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "option": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "value": {
+                  "items": {
+                    "items": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  },
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean",
+                    "null",
+                    "array"
+                  ]
+                }
+              },
+              "required": [
+                "option",
+                "value"
+              ],
+              "type": "object"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "set": {
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "show": {
+            "enum": [
+              "list",
+              "heatmap",
+              "clustered"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "required": [
+      "analysis",
+      "view"
+    ],
+    "type": "object"
+  },
+  "type": "analysis.view.set",
+  "version": 10
+}

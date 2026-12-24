@@ -13,7 +13,7 @@ import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { virtualTime } from './helpers/virtual-time.mjs';
 import { entryMap } from '../assets/js/formats/zip/archive.js';
 import { crc32 } from '../assets/js/formats/zip/crc32.js';
-import { ZipFormatError, ZipUnsupportedError, openZipArchive } from '../assets/js/formats/zip/index.js';
+import { openZipArchive } from '../assets/js/formats/zip/index.js';
 import { openZarr, zipStore } from '../assets/js/formats/zarr/index.js';
 
 const encoder = new TextEncoder();
@@ -329,7 +329,7 @@ test('names: UTF-8 with or without the flag, code page 437 otherwise, NFC-normal
   ]).bytes);
   assert.deepEqual(archive.entries.map(entry => entry.path), ['café', 'é.t', 'café/a']);
   const marked = buildZip([{ name: 'x', nameBytes: Uint8Array.of(0xff, 0xfe), content: '', flags: 0x0800 }]).bytes;
-  await assert.rejects(open(marked), /marked UTF-8/);
+  await assert.rejects(open(marked), { code: 'zip-entry-name-utf8' });
 });
 
 test('entry maps address a zipped folder by paths inside it, without macOS metadata', async () => {
@@ -351,9 +351,9 @@ test('entry maps address a zipped folder by paths inside it, without macOS metad
 
 test('an archive that holds no Zarr store is refused in plain words', async () => {
   const archive = await open(buildZip([{ name: 'notes/readme.txt', content: 'hello' }]).bytes);
-  assert.throws(() => zipStore(archive), /does not hold a Zarr store/);
+  assert.throws(() => zipStore(archive), { code: 'zarr-not-a-store' });
   const two = await open(buildZip([{ name: 'a.zarr/.zgroup', content: '{}' }, { name: 'b.zarr/.zgroup', content: '{}' }]).bytes);
-  assert.throws(() => zipStore(two), /does not hold a Zarr store/);
+  assert.throws(() => zipStore(two), { code: 'zarr-not-a-store' });
 });
 
 test('a Zarr store opens from an archive', async () => {
@@ -376,54 +376,63 @@ for (const [label, name] of [
   ['control character', 'bad\u0001.zarr/.zgroup'],
 ]) {
   test(`refuses an archive with a ${label}`, async () => {
-    await assert.rejects(open(buildZip([{ name, content: '{}' }]).bytes), /unsafe entry path/);
+    await assert.rejects(open(buildZip([{ name, content: '{}' }]).bytes), { code: 'zip-entry-path-unsafe' });
   });
 }
 
-test('refuses duplicates, overlaps, encryption, other methods, links, several disks and impossible sizes', async () => {
-  const refuse = async (entries, pattern, Type = ZipFormatError, options) => {
-    await assert.rejects(open(buildZip(entries, options).bytes), error => error instanceof Type && pattern.test(error.message));
-  };
-  await refuse([{ name: 'd/.zgroup', content: '{}' }, { name: 'd/.zgroup', content: '{}' }], /two entries named/);
-  await refuse([{ name: 'e', content: '{}', flags: 0x0801 }], /encrypted/, ZipUnsupportedError);
-  await refuse([{ name: 'm', content: '{}', method: 12 }], /compression method 12/, ZipUnsupportedError);
-  await refuse([{ name: 'l', content: 'target', externalAttributes: 0o120777 << 16 }], /symbolic link/, ZipUnsupportedError);
-  await refuse([{ name: 'k', content: '{}' }], /several files/, ZipUnsupportedError, { eocdDisk: 1 });
-  await refuse([{ name: 's', content: '{}', declaredSize: 100 }], /two different sizes/);
-  await refuse([{ name: 'b', content: 'x', method: 8, declaredSize: 100 * 1024 * 1024 }], /more than DEFLATE can produce/);
-  await refuse([{ name: 'big', content: 'x', declaredSize: 10_000, declaredCompressedSize: 10_000 }], /more bytes than the archive holds/);
+test('a name written again is read as the last entry of it, as zarr-python\'s ZipStore writes a node\'s metadata', async () => {
+  const written = ['{"attributes":{}}', '{"attributes":{"encoding-type":"anndata"}}'];
+  const archive = await open(buildZip([
+    { name: 'd/', content: '' }, { name: 'd/zarr.json', content: written[0] }, { name: 'd/c/0', content: 'x' },
+    { name: 'd/', content: '' }, { name: 'd/zarr.json', content: written[1], method: 8 },
+  ]).bytes);
+  assert.deepEqual(archive.entries.map(entry => entry.path), ['d/c/0', 'd/zarr.json']);
+  assert.equal(decoder.decode(await archive.entry('d/zarr.json').read()), written[1]);
+});
+
+test('refuses a file and a folder of one name, overlaps, encryption, other methods, links, several disks and impossible sizes', async () => {
+  const refuse = (entries, expected, options) => assert.rejects(open(buildZip(entries, options).bytes), expected);
+  await refuse([{ name: 'd', content: '{}' }, { name: 'd/', content: '' }], { code: 'zip-entry-name-twice' });
+  await refuse([{ name: 'd/', content: '' }, { name: 'd', content: '{}' }], { code: 'zip-entry-name-twice' });
+  await refuse([{ name: 'e', content: '{}', flags: 0x0801 }], { name: 'ZipUnsupportedError', feature: 'encryption' });
+  await refuse([{ name: 'm', content: '{}', method: 12 }], { name: 'ZipUnsupportedError', feature: 'compression method 12' });
+  await refuse([{ name: 'l', content: 'target', externalAttributes: 0o120777 << 16 }], { name: 'ZipUnsupportedError', feature: 'symbolic link' });
+  await refuse([{ name: 'k', content: '{}' }], { name: 'ZipUnsupportedError', feature: 'multi-disk archive' }, { eocdDisk: 1 });
+  await refuse([{ name: 's', content: '{}', declaredSize: 100 }], { code: 'zip-stored-sizes' });
+  await refuse([{ name: 'b', content: 'x', method: 8, declaredSize: 100 * 1024 * 1024 }], { code: 'zip-deflate-size-impossible' });
+  await refuse([{ name: 'big', content: 'x', declaredSize: 10_000, declaredCompressedSize: 10_000 }], { code: 'zip-entry-beyond-archive' });
 
   // Two central records pointing into the same bytes.
   const { bytes } = buildZip([{ name: 'a', content: 'aaaaaaaaaa' }, { name: 'b', content: 'bbbbbbbbbb' }]);
   const view = new DataView(bytes.buffer);
   const central = bytes.length - 22 - (46 + 1) * 2;
   view.setUint32(central + 46 + 1 + 42, 5, true);
-  await assert.rejects(open(bytes), /overlap/);
+  await assert.rejects(open(bytes), { code: 'zip-entries-overlap' });
 });
 
 test('an entry is checked before its bytes are returned', async () => {
   const mismatch = await open(buildZip([{ name: 'safe', localName: 'evil', content: '{}' }]).bytes);
-  await assert.rejects(mismatch.entry('safe').read(), /local header name/);
+  await assert.rejects(mismatch.entry('safe').read(), { code: 'zip-local-header-name' });
 
   const damaged = buildZip([{ name: 'c', content: '{"zarr_format":2}' }]);
   damaged.bytes[damaged.dataOffsets[0]] ^= 0xff;
-  await assert.rejects((await open(damaged.bytes)).entry('c').read(), /CRC-32/);
+  await assert.rejects((await open(damaged.bytes)).entry('c').read(), { code: 'zip-crc-mismatch' });
   // With checking turned off, the bytes are returned as stored.
   const unchecked = await open(damaged.bytes, { verifyCrc: false });
   assert.equal((await unchecked.entry('c').read()).length, 17);
 
   const sizes = buildZip([{ name: 'z', content: 'abcdef' }]);
   new DataView(sizes.bytes.buffer).setUint32(22, 5, true); // local uncompressed size
-  await assert.rejects((await open(sizes.bytes)).entry('z').read(), /contradicts the central directory/);
+  await assert.rejects((await open(sizes.bytes)).entry('z').read(), { code: 'zip-local-header-contradiction' });
 });
 
 test('a DEFLATE stream that inflates past its declared size is stopped there', async () => {
   const content = new Uint8Array(1_000_000);
   const compressed = new Uint8Array(deflateRawSync(content));
   const archive = await open(buildZip([{ name: 'bomb', content, compressed, method: 8, declaredSize: 1000, crc: crc32(content.subarray(0, 1000)) }]).bytes);
-  await assert.rejects(archive.entry('bomb').read(), error => error instanceof ZipFormatError && /more than the 1,000 bytes/.test(error.message));
+  await assert.rejects(archive.entry('bomb').read(), { code: 'inflate-output-too-long' });
   const short = await open(buildZip([{ name: 'short', content: 'abc', method: 8, declaredSize: 4, crc: 0 }]).bytes);
-  await assert.rejects(short.entry('short').read(), /decompresses to 3 bytes, not the 4/);
+  await assert.rejects(short.entry('short').read(), { code: 'inflate-output-length' });
 });
 
 test('a browser without DecompressionStream gets a plain explanation for deflated entries', async () => {
@@ -431,15 +440,15 @@ test('a browser without DecompressionStream gets a plain explanation for deflate
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'DecompressionStream');
   Object.defineProperty(globalThis, 'DecompressionStream', { value: undefined, configurable: true, writable: true });
   try {
-    await assert.rejects(archive.entry('d').read(), /cannot decompress.*current browser/);
+    await assert.rejects(archive.entry('d').read(), { code: 'inflate-stream-unavailable' });
   } finally {
     Object.defineProperty(globalThis, 'DecompressionStream', descriptor);
   }
 });
 
 test('not a ZIP archive', async () => {
-  await assert.rejects(open(encoder.encode('short')), /too short/);
-  await assert.rejects(open(new Uint8Array(1000)), /not a ZIP archive/);
+  await assert.rejects(open(encoder.encode('short')), { code: 'zip-too-short' });
+  await assert.rejects(open(new Uint8Array(1000)), { code: 'zip-no-end-record' });
 });
 
 test('CRC-32 matches the reference values', () => {

@@ -12,6 +12,7 @@
  * @module tests/helpers/score-pancreas
  */
 import { createGeneIndex, resolveGenes } from '../../assets/js/app/analysis/shared/gene-sets.js';
+import '../../assets/js/app/compute/kernels/index.js';
 import { runInline } from '../../assets/js/numerics/engine/inline.js';
 import { MATRIX_TOTALS } from '../../assets/js/numerics/programs/matrix-totals.js';
 import { openReader, releaseTargets } from './compute-reads.mjs';
@@ -72,21 +73,20 @@ async function entriesOf(read, positions) {
 
 /**
  * A score method's kernel run on Pancreas: `asked` over the method's
- * defaults, its gene lists (by input role) placed on the dataset's names,
- * the values' transform switches and the target the plan reads.
+ * defaults, its gene lists (by input role) placed on the dataset's names
+ * and the target the plan reads.
  *
  * @param {Object} method - `score-genes` or `score-genes-cell-cycle`
  * @param {Object} asked
  * @param {Awaited<ReturnType<typeof pancreas>>} read
- * @param {{transform?: {normalize: boolean, log1p: boolean}}} [how]
  */
-export async function scoreOnPancreas(method, asked, read, { transform = { normalize: true, log1p: true } } = {}) {
+export async function scoreOnPancreas(method, asked, read) {
   const params = { ...method.options.defaults(), ...asked };
   // A list left to Automatic is the set its option reads then (`automatic`), as the plan places it.
   const listOf = input => params[input.option] ?? method.options.entry(input.option).automatic;
   const placed = Object.fromEntries(method.inputs.filter(input => input.kind === 'geneList').map(input => [input.role, placeList(read.names, listOf(input).genes)]));
   const shape = {
-    cells: read.cells, target_sum: 1e4, totals: { source: 'summed' }, transform,
+    cells: read.cells, target_sum: 1e4, totals: { source: 'summed' },
     expression: { genes: read.names.length, selected: read.names.length, entries: read.entries, orientation: read.every.majors.orientation, holdsCounts: true, varAxis: 'var' },
     geneLists: Object.fromEntries(await Promise.all(Object.entries(placed).map(async ([role, list]) => [role, { genes: list.genes, missing: list.missing, entries: await entriesOf(read, list.positions) }]))),
   };

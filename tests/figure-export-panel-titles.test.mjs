@@ -16,7 +16,7 @@ import test from 'node:test';
 
 import { computeGridFigureLayout } from '../assets/js/app/ui/modules/figure-export/utils/layout.js';
 import { panelTitle } from '../assets/js/app/ui/modules/figure-export/utils/panel-label.js';
-import { estimateTextWidth } from '../assets/js/app/ui/modules/figure-export/utils/text-measure.js';
+import { estimateTextWidth } from '../assets/js/utils/text-measure.js';
 
 const NAMES = ['Cell type', 'Sox9 (ductal)', 'Neurog3 (endocrine progenitor)', 'Ins2 (beta)', 'Gcg (alpha)', 'Arx (alpha TF)', 'Pdx1 (beta TF)'];
 
@@ -52,7 +52,7 @@ function s1Layout({ names = NAMES, width = 1600, height = 1200, aspect = 2.3, fo
 test('every panel title fits inside its panel; the figure still keeps to the box', () => {
   const { views, layout } = s1Layout();
   layout.panes.forEach((pane, index) => {
-    const title = panelTitle(views[index], index);
+    const title = panelTitle(views[index], index, views);
     const right = pane.labelX + estimateTextWidth(title, 24);
     assert.ok(
       right <= pane.panelRect.x + pane.panelRect.width,
@@ -72,13 +72,13 @@ test('a title wider than its plot widens only its own column', () => {
   const widthOf = (layout, index) => layout.panes[index].panelRect.width;
   assert.equal(widthOf(after, 0), widthOf(before, 0), 'first column unchanged');
   assert.ok(widthOf(after, 2) > widthOf(before, 2), 'the long title widened its column');
-  const title = panelTitle({ name: long[2] }, 2);
+  const title = panelTitle({ name: long[2] }, 2, []);
   assert.ok(after.panes[2].labelX + estimateTextWidth(title, 12) <= after.panes[2].panelRect.x + after.panes[2].panelRect.width);
 });
 
 test('a panel title is its letter and its view\'s name, else its label, else its id', () => {
-  assert.equal(panelTitle({ id: 'v1', name: 'Cell type', label: 'View 2' }, 0), 'A. Cell type');
-  assert.equal(panelTitle({ id: 'v1', name: null, label: 'cell_type · UMAP' }, 1), 'B. cell_type · UMAP');
-  assert.equal(panelTitle({ id: 'v9' }, 26), 'AA. v9');
-  assert.equal(panelTitle(null, 2), 'C. live');
+  assert.equal(panelTitle({ id: 'v1', name: 'Cell type', label: 'View 2' }, 0, []), 'A. Cell type');
+  assert.equal(panelTitle({ id: 'v1', name: null, label: 'cell_type · UMAP' }, 1, []), 'B. cell_type · UMAP');
+  assert.equal(panelTitle({ id: 'v9' }, 26, []), 'AA. v9');
+  assert.equal(panelTitle(null, 2, []), 'C. live');
 });

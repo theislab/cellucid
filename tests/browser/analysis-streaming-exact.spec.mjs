@@ -13,7 +13,7 @@ import { expect, test } from './helpers/test.mjs';
 import { serveSyntheticCatalog } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
-import { waitForDatasetReady } from './helpers/dataset-ready.mjs';
+import { waitForDatasetReady, whenStartupCodeLoaded } from './helpers/dataset-ready.mjs';
 
 const DATASET = 'streaming-exact';
 const ROOT = appUrl('/tests/browser/fixtures/generated-streaming-exact/');
@@ -21,13 +21,13 @@ const CELLS = 72;
 const GENES = Object.freeze(Array.from({ length: 8 }, (_, gene) => `GENE${gene + 1}`));
 const CATEGORIES = Object.freeze(['alpha', 'beta', 'gamma']);
 
-/** Dense expression, cells x genes: ties, zeros and a gene with one value. */
+/** Dense expression, cells x genes, on a log scale (values that are no counts, which the page would normalize): ties, zeros and a gene with one value. */
 const X = Float32Array.from({ length: CELLS * GENES.length }, (_, index) => {
   const cell = Math.floor(index / GENES.length);
   const gene = index % GENES.length;
-  if (gene === GENES.length - 1) return 1.5;
+  if (gene === GENES.length - 1) return Math.log1p(1.5);
   const value = ((cell * 31 + gene * 17) % 23) / 7 + (cell % 3 === gene % 3 ? gene : 0);
-  return value < 0.5 ? 0 : value;
+  return value < 0.5 ? 0 : Math.log1p(value);
 });
 
 test('streamed DE and marker statistics equal on-page references exactly', async ({
@@ -65,10 +65,11 @@ test('streamed DE and marker statistics equal on-page references exactly', async
   await dismissWelcome(page);
   // Its genes are named below through the data layer: once they are read.
   await waitForDatasetReady(page, CELLS);
+  await whenStartupCodeLoaded(page);
 
   const proof = await page.evaluate(async ({ genes: geneNames, expression }) => {
     const { computeDifferential } = await import(
-      '/assets/js/app/analysis/operations/operation-handlers.js'
+      '/assets/js/app/analysis/operations/two-group-tests.js'
     );
     const { mannWhitneyU } = await import(
       '/assets/js/app/analysis/operations/math-utils.js'
@@ -77,6 +78,7 @@ test('streamed DE and marker statistics equal on-page references exactly', async
       '/assets/js/app/analysis/genes-panel/genes-panel-controller.js'
     );
     const { MARKER_OPTIONS } = await import('/assets/js/app/analysis/options/marker-options.js');
+    const { holdCells } = await import('/assets/js/app/analysis/shared/held-cells.js');
     const cm = window._comparisonModule;
     const state = cm.state;
     const dataLayer = cm.dataLayer;
@@ -116,8 +118,8 @@ test('streamed DE and marker statistics equal on-page references exactly', async
     let deChecks = 0;
     for (const method of ['wilcox', 'ttest']) {
       const run = await cm.multiVariableAnalysis.differentialExpression({
-        groupA: cm.multiVariableAnalysis.pageGroup(pageA),
-        groupB: cm.multiVariableAnalysis.pageGroup(pageB),
+        groupA: { name: 'A', cells: cellsA },
+        groupB: { name: 'B', cells: cellsB },
         method,
         minCells: 10,
       });
@@ -146,15 +148,16 @@ test('streamed DE and marker statistics equal on-page references exactly', async
     const { codes, categories } = await dataLayer.ensureObsFieldLoaded('cell_type');
     try {
       for (const choice of [{ compareAgainst: 'rest' }, { compareAgainst: 'group', referenceGroup: 'beta' }]) {
+        // R's p-values, the convention of the reference below (`mannWhitneyU`).
         const options = MARKER_OPTIONS.withDefaults(
-          { groupBy: 'cell_type', minCells: 2, ...choice },
+          { groupBy: 'cell_type', cells: 'all', minCells: 2, pConvention: 'exact', ...choice },
           {
             categoricalFields: [{ key: 'cell_type' }],
             groupsFor: () => ['alpha', 'beta', 'gamma'].map(name => ({ id: name, name, count: 24 })),
           },
         );
         controller.clearCache();
-        const { stats } = await controller.runAnalysis({ options });
+        const { stats } = await controller.runAnalysis({ options, cells: holdCells(dataLayer) });
         const codeOf = group => categories.indexOf(group.groupName);
         const reference = stats.groups.find(group => group.reference) ?? null;
         stats.groups.forEach((group, g) => {

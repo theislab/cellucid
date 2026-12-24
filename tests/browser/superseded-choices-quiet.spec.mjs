@@ -15,6 +15,7 @@
  */
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
+import { whenStartupCodeLoaded } from './helpers/dataset-ready.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
 
@@ -28,6 +29,7 @@ test('a superseded field choice, a cancellation nobody handles, and a superseded
   await dismissWelcome(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForHistory(page);
+  await whenStartupCodeLoaded(page);
 
   const outcome = await page.evaluate(async () => {
     const ui = window._cellucidUi;

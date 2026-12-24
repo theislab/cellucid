@@ -10,7 +10,7 @@
  * @module data/sources/api-request
  */
 
-import { DataSourceError, DataSourceErrorCode, hostFaultCause, hostFaultFailure } from '../data-source.js';
+import { DataSourceError, hostFaultCause, hostFaultFailure } from '../data-source.js';
 import {
   BYTE_SOURCE_FAILURES,
   ByteSourceError,
@@ -73,7 +73,7 @@ export async function requestJson(url, { label, headers = {}, signal = null, fet
     if (error instanceof ByteSourceError) {
       throw new DataSourceError(
         `${label} answered HTTP ${error.status}. Try again later.`,
-        DataSourceErrorCode.NETWORK_ERROR,
+        'api-http-error',
         'link',
         Number.isInteger(error.status) ? { status: error.status } : {}
       );

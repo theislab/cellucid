@@ -76,7 +76,7 @@ test('markers from one generation are never served to another under the same dat
 test('the cache lives in this page only and takes no other identity field', () => {
   assert.throws(
     () => new MarkerCache({ identity: { key: 'k', persistent: true } }),
-    /exactly \{ key: non-empty string \}/
+    { code: 'marker-cache-dataset' }
   );
   const cache = new MarkerCache({ identity: { key: 'k' } });
   assert.deepEqual(Object.keys(cache.getStats()).sort(), ['bytes', 'entries']);

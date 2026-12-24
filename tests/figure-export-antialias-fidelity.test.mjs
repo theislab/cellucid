@@ -9,8 +9,8 @@ import {
   buildOverlayFidelityWarnings,
 } from '../assets/js/app/exports/figure/overlay-fidelity.js';
 import {
-  buildRenderModeFidelityWarnings,
-} from '../assets/js/app/exports/figure/render-mode.js';
+  buildVectorFidelityWarnings,
+} from '../assets/js/app/exports/figure/vector-fidelity.js';
 import {
   buildViewerBackgroundFidelityWarnings,
 } from '../assets/js/app/exports/figure/viewer-background.js';
@@ -69,6 +69,7 @@ function renderState({ antialias = true } = {}) {
     cameraDistance: 3,
     // The sprite cap (rendering/point-sprite.js).
     pointSizeMax: 160,
+    pixelRatio: 1,
     cameraPosition: [0, 0, 3],
     far: 100,
     fogColor: Float32Array.from([1, 1, 1]),
@@ -84,11 +85,13 @@ function renderState({ antialias = true } = {}) {
     pointSize: 4,
     projectionMatrix: new Float32Array(IDENTITY),
     shaderQuality: 'full',
+    highlightTint: 0,
     ink: null,
     sizeAttenuation: 1,
     viewMatrix: new Float32Array(IDENTITY),
     viewportHeight: 100,
     viewportWidth: 100,
+    coveredLeft: 0,
   };
 }
 
@@ -215,7 +218,7 @@ test('an export raster with no published antialiasing is a contract error', () =
     const record = [];
     assert.throws(
       () => rasterizeWith(state, recordingOffscreenCanvas(record)),
-      /renderState\.antialias must be an exact boolean/,
+      { code: 'raster-antialias' },
     );
     assert.equal(
       record.length,
@@ -243,7 +246,10 @@ test('an exported view must publish the antialiasing it was drawn with', () => {
       centroidFlags: { labels: false, points: false },
       vectorField: null,
       paga: null,
-      centroidLabelTexts: [],
+      edges: null,
+      smoke: null,
+      tissueImages: null,
+      centroidLabelTexts: [], centroidLabelCells: [],
       centroidPositions: null,
       colors: Uint8Array.from([255, 255, 255, 255]),
       pointCount: 1,
@@ -255,6 +261,7 @@ test('an exported view must publish the antialiasing it was drawn with', () => {
     name: null,
     renderState: renderState(),
     scientificState: {
+      embedding: { name: 'UMAP', components: ['UMAP 1', 'UMAP 2', 'UMAP 3'] },
       datasetGeneration: 7,
       dimensionLevel: 3,
       fieldKey: null,
@@ -262,11 +269,9 @@ test('an exported view must publish the antialiasing it was drawn with', () => {
       filters: [],
       geometryGeneration: 11,
       legendModel: null,
-      lodMembership: null,
       drawOrder: null,
-      lodSizeMultiplier: 1,
-      pointLayers: { readScale: 1, readEveryLevel: true },
-      normTransform: { center: [0, 0, 0], scale: 1 },
+      readScale: 1,
+      normTransform: { center: [0, 0, 0], scale: 1 }, micrometerLength: null,
     },
   };
   const build = () => ({
@@ -284,6 +289,9 @@ test('an exported view must publish the antialiasing it was drawn with', () => {
         name: null,
         vectorField: null,
         paga: null,
+        edges: null,
+        smoke: false,
+        tissueImage: null,
       }],
     },
     options: {
@@ -305,6 +313,7 @@ test('an exported view must publish the antialiasing it was drawn with', () => {
       referenceGrid: null,
       selectionMutedOpacity: 0.15,
       showOrientation: true,
+      sizeOf: 'plot',
       strategy: 'full-vector',
       tickFontSizePx: 12,
       title: '',
@@ -313,7 +322,7 @@ test('an exported view must publish the antialiasing it was drawn with', () => {
       xLabel: 'X',
       yLabel: 'Y',
     },
-    selection: { highlightArray: null, pageName: null, totalCount: 0, visibleCount: 0 },
+    selection: { highlightArray: null, pageName: null, totalCount: 0 },
     title: '',
     views: [structuredClone(view)],
     width: 100,
@@ -324,11 +333,11 @@ test('an exported view must publish the antialiasing it was drawn with', () => {
 
   const missing = build();
   delete missing.views[0].renderState.antialias;
-  assert.throws(() => assertFigureExportPayload(missing), /antialias/);
+  assert.throws(() => assertFigureExportPayload(missing), { code: 'record-keys' });
 
   const wrongType = build();
   wrongType.views[0].renderState.antialias = 'false';
-  assert.throws(() => assertFigureExportPayload(wrongType), /antialias/);
+  assert.throws(() => assertFigureExportPayload(wrongType), { code: 'figure-antialias' });
 });
 
 // ---------------------------------------------------------------------------
@@ -369,22 +378,9 @@ test('every export blocker names a control the shipped page carries', async () =
   // One case per togglable cause, each in the state a user can really reach.
   const cases = [
     {
-      cause: 'connectivity edges drawn in the viewer',
-      label: 'Show connectivity edges',
-      warnings: buildOverlayFidelityWarnings({
-        documentRef: documentWith({
-          'velocity-overlay-enabled': { checked: false },
-          'paga-overlay-enabled': { checked: false },
-        }),
-        connectivityVisible: true,
-      }),
-    },
-    {
-      cause: 'viewer drawing the volumetric smoke cloud',
+      cause: 'the volumetric smoke cloud written as circles',
       label: 'Render mode',
-      warnings: buildRenderModeFidelityWarnings(
-        documentWith({ 'render-mode': { value: 'smoke' } })
-      ),
+      warnings: buildVectorFidelityWarnings({ smoke: true, shaderQuality: 'full', strategy: 'full-vector' }),
     },
   ];
 
@@ -406,15 +402,11 @@ test('every export blocker names a control the shipped page carries', async () =
 test('a blocker that cannot read its control says so instead of advising a toggle', () => {
   const blind = documentWith({});
   const unreadable = [
-    ...buildRenderModeFidelityWarnings(blind),
     ...buildViewerBackgroundFidelityWarnings(blind),
-    ...buildOverlayFidelityWarnings({
-      documentRef: blind,
-      connectivityVisible: false,
-    }),
+    ...buildOverlayFidelityWarnings({ documentRef: blind }),
   ];
-  // The render mode, the background, and the velocity and PAGA switches.
-  assert.equal(unreadable.length, 4);
+  // The background, and the velocity and PAGA switches.
+  assert.equal(unreadable.length, 3);
   for (const warning of unreadable) {
     assert.match(warning.detail, UNREADABLE_CONTROL);
     assert.match(warning.title, /unavailable/);
@@ -460,29 +452,13 @@ test('the raster point diameter is the exact scaled diameter', () => {
   for (const diameter of [0, -1, NaN, Infinity, '1']) {
     assert.throws(
       () => scalePointDiameterToRaster(diameter, 1),
-      /point diameter must be a finite positive number/,
+      { code: 'figure-point-diameter' },
     );
   }
   for (const scale of [0, -1, NaN, Infinity, '1']) {
     assert.throws(
       () => scalePointDiameterToRaster(1, scale),
-      /viewport scale must be a finite positive number/,
+      { code: 'figure-viewport-scale' },
     );
   }
-});
-
-test('an export blocked only by layers a switch turns off names the switch, so the dialog unblocks it in one step', () => {
-  const documentWith = controls => ({ getElementById: id => controls[id] ?? null });
-  const edges = buildOverlayFidelityWarnings({
-    documentRef: documentWith({ 'velocity-overlay-enabled': { checked: true }, 'paga-overlay-enabled': { checked: true } }),
-    connectivityVisible: true,
-  });
-  // The vector field (arrows on a grid) and the PAGA graph are drawn: only the edges block.
-  assert.deepEqual(edges.map(warning => warning.fix), [
-    { label: 'edges', controlId: 'toggle-connectivity' },
-  ]);
-  // A cause no switch turns off (an unreadable control) carries no fix: the dialog offers only Back.
-  const unknown = buildOverlayFidelityWarnings({ documentRef: null, connectivityVisible: false });
-  assert.deepEqual(unknown.map(warning => warning.title), ['Velocity overlay state unavailable', 'PAGA overlay state unavailable']);
-  assert.deepEqual(unknown.map(warning => warning.fix), [undefined, undefined]);
 });

@@ -1,11 +1,11 @@
 /**
  * @fileoverview One definition of the selection step controls.
  *
- * All four selection tools publish the same four controls while a selection is
+ * Every selection tool publishes the same four controls while a selection is
  * in progress — Confirm, Undo, Redo, Cancel. Building them here once keeps
  * their accessible names, their keyboard-shortcut hint, and where focus goes
  * when they are removed identical across the tools instead of drifting apart in
- * four copies of the same markup.
+ * a copy of the same markup per tool.
  *
  * The selection bar over the plot (`#select-bar` in index.html) shows the same
  * controls a second time, for a screen where the panel is out of sight. It is a
@@ -31,7 +31,8 @@ export const STEP_CONTROL_TOOLS = Object.freeze([
   'annotation',
   'knn',
   'proximity',
-  'lasso'
+  'lasso',
+  'box'
 ]);
 
 function stepControlsId(tool) {
@@ -266,8 +267,6 @@ export function showStepControls(options) {
     mirror.selection.textContent = readout.candidateCount === 0
       ? 'No cells selected'
       : cellCountText(readout.candidateCount);
-    // One line (CSS): the whole text is its title too.
-    mirror.selection.title = mirror.selection.textContent;
     mirror.undo.disabled = undoButton.disabled;
     mirror.confirm.disabled = confirmButton.disabled;
     publishSelectBarNotice(mirror, readout.notice);

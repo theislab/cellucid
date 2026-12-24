@@ -23,6 +23,7 @@ function createRenderParams(useAlphaTexture = false) {
     cameraDistance: 3,
     // The sprite cap (rendering/point-sprite.js).
     pointSizeMax: 160,
+    pixelRatio: 1,
     useAlphaTexture,
   };
 }
@@ -84,15 +85,19 @@ test('a kept view\'s colors and visibility go to the GPU by the narrowest write,
     return context.calls.slice(from).map(([name]) => name)
       .filter(name => /^(bufferData|bufferSubData|tex(Storage|Image|SubImage)[23]D)$/.test(name));
   };
-  // Colors alone: one buffer write. Visibility alone: one texture write, and
-  // none when no byte moved. Both: the view's buffer whole.
-  assert.deepEqual(writes({ colors: new Uint8Array(cells * 4).fill(9) }), ['bufferSubData']);
+  // Colors alone: one upload, put in the view's draw order on the GPU, and none
+  // for the array the view holds.
+  // Visibility alone: one texture write, and none when no byte moved. Both:
+  // the view's buffer whole, each of the two uploaded once.
+  const colors = new Uint8Array(cells * 4).fill(9);
+  assert.deepEqual(writes({ colors }), ['texStorage3D', 'texSubImage3D']);
+  assert.deepEqual(writes({ colors }), []);
   const hidden = new Uint8Array(cells).fill(1);
   hidden[3] = 0;
   assert.deepEqual(writes({ transparency: hidden }), ['texSubImage3D']);
   assert.deepEqual(writes({ transparency: Uint8Array.from(hidden) }), []);
   assert.deepEqual(writes({ colors: new Uint8Array(cells * 4).fill(7), transparency: new Uint8Array(cells).fill(1) }).sort(),
-    ['bufferData', 'bufferSubData', 'texStorage3D', 'texSubImage3D'].sort());
+    ['bufferData', 'texStorage3D', 'texStorage3D', 'texSubImage3D', 'texSubImage3D']);
 
   // The caller's array is application state, rewritten in place: the view
   // keeps the bytes it accepted.

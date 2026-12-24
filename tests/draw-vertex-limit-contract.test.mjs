@@ -80,7 +80,7 @@ function listSources(directory) {
 // size. Each entry names the file, the exact count expression and why it is
 // bounded; anything else must use drawPointsInSegments.
 const BOUNDED_POINT_DRAWS = new Map([
-  ['assets/js/rendering/viewer.js', new Set([
+  ['assets/js/rendering/centroid-points.js', new Set([
     'numPoints', // one centroid a category (at most 65,535)
     'snapshot.count', // one centroid a category of a kept view
   ])],

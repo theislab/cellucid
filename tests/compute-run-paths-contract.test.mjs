@@ -10,7 +10,8 @@
  *   one thread's; QC metrics and QC flags, by the gene names, and a gene
  *   selection replaced whole; PCA's refusals;
  * - the keys a run writes: a stored key never replaced, a computed one
- *   replaced or kept as asked; the scope of a modality's matrix;
+ *   replaced or kept as asked, another method's never replaced, mounted or
+ *   still to land; the scope of a modality's matrix;
  * - a ladder of Leiden resolutions handed over (`helpers/compute-ladder.mjs`;
  *   shared in the core run);
  * - a latent row that is not finite left out and counted;
@@ -36,11 +37,13 @@ import test from 'node:test';
 import { ActionRefused } from '../assets/js/app/actions/dispatcher.js';
 import { catalogDocument } from '../assets/js/app/actions/catalog.js';
 import { getActionCatalog } from '../assets/js/app/actions/index.js';
-import { resultDataOf } from '../assets/js/app/agent/bridge/mcp-content.js';
+import { resultValueOf } from '../assets/js/app/agent/bridge/mcp-content.js';
 import { mcpToolOf, toolIndexOf } from '../assets/js/app/agent/bridge/mcp-tools.js';
 import { runToolCall } from '../assets/js/app/agent/bridge/tool-call.js';
 import { computedTotalsOf } from '../assets/js/app/compute/computed-data.js';
 import { indexOf } from '../assets/js/app/compute/computed-value.js';
+import { recipeRows } from '../assets/js/app/compute/describe.js';
+import { referenceStateOf } from '../assets/js/app/compute/reference-source.js';
 import { citesOf, keysAt, referenceName, referenceOf, resolvedParams } from '../assets/js/app/compute/methods/define-method.js';
 import { flavorWords } from '../assets/js/app/compute/methods/highly-variable-genes.js';
 import { createResolver } from '../assets/js/app/compute/resolve.js';
@@ -49,10 +52,12 @@ import { inputsRead } from '../assets/js/app/compute/methods/lines.js';
 import { chainOf } from '../assets/js/app/compute/price.js';
 import { COMPUTE_PART } from '../assets/js/app/worker-pool/kernel-run.js';
 import { streamsFilling } from '../assets/js/data/anndata/reader/matrix-pass.js';
+import { planChain } from '../assets/js/numerics/engine/chain.js';
 import { EXACT_BELOW_CELLS } from '../assets/js/numerics/programs/neighbor-search.js';
 import { KRYLOV_STEPS } from '../assets/js/numerics/programs/pca-krylov.js';
 import { priceChain } from './helpers/chain-price.mjs';
-import { mapping, sparse } from './helpers/anndata-store.mjs';
+import { openGenesOf } from './helpers/cite-state.mjs';
+import { array, dense, mapping, sparse } from './helpers/anndata-store.mjs';
 import { staysPending } from './helpers/settles.mjs';
 import { computeInline } from './helpers/compute-inline.mjs';
 import { getWorkerPool } from '../assets/js/app/worker-pool/worker-pool.js';
@@ -60,9 +65,10 @@ import { memoryReport } from '../assets/js/data/memory-budget.js';
 import { cancelled, isCancellation } from '../assets/js/utils/abort.js';
 import { promiseWithResolvers } from '../assets/js/utils/promise-resolvers.js';
 import { awaitPerson, claimWaitsOnPerson, createPersonWaitClaims } from '../assets/js/utils/person-wait.js';
-import { cellSetDigest } from '../assets/js/data/cell-identity.js';
+import { cellSetDigest, createCellIdentity } from '../assets/js/data/cell-identity.js';
+import { beginCellsChange } from '../assets/js/data/open-cells-work.js';
 import {
-  DATASET_KEY, GROUPS, LATENT, adtMeasured, heard, keptIds, openComputePage, palantirPricedTightest, readElement, stepsOf,
+  DATASET_KEY, GROUPS, LATENT, adtMeasured, heard, keptIds, openComputePage, openFieldsPage, palantirPricedTightest, readElement, referencesOf, stepsOf,
 } from './helpers/compute-page.mjs';
 import {
   PASS_GENES, countsHeld, inlineFromCounts, openCountsPage, openPassPage, plantedCounts, readerParts,
@@ -125,12 +131,60 @@ test('a sign-in a run\'s reads meet is the run\'s wait on the person, not that o
   assert.equal(reader.list().length, 0, 'its claim ends with its reads');
 });
 
+test('cells opened while a run makes what it needs first give no step of it other cells than the others', async t => {
+  for (const cells of ['auto', 'visible', 'visible:page:Kept']) {
+    const page = await openComputePage(t, { cellSubset: { mode: 'subsample', k: 120 } });
+    const { state, client } = page;
+    if (cells !== 'auto') state.categoryTransparency = Uint8Array.from({ length: 120 }, (_, cell) => (cell % 2));
+    const { nOriginal: nObs } = state.cellIdentity;
+    // Every third cell is on the page, and of those every second one is shown.
+    const paged = state.cellIdentity.toOriginal(Uint32Array.from({ length: 40 }, (_, i) => 3 * i));
+    const pagedNow = () => Uint32Array.from(state.cellIdentity.openPositionsOf(paged)).sort();
+    state.switchToPage(state.createHighlightPage('Kept').id);
+    state.addHighlightDirect({ type: 'lasso', label: 'kept', cellIndices: pagedNow() });
+    const n = { auto: 120, visible: 60, 'visible:page:Kept': 20 }[cells];
+    const taken = cellSetDigest(nObs, Uint32Array.from(paged.filter((_, i) => i % 2 === 1)).sort());
+    /** Those open and more, in another order: each cell stands elsewhere now (`app/open-cells-resize.js`). */
+    const first = client.cellSubset.kept;
+    const open = async k => {
+      const others = Uint32Array.from({ length: nObs }, (_, cell) => cell).filter(cell => !first.includes(cell));
+      const kept = Uint32Array.of(...first, ...others.subarray(0, k - first.length)).sort();
+      await client.reopenCells({ cellSubset: { mode: 'kept', kept, spec: { method: 'uniform', nObs, k, seed: 7 } } });
+      state.pointCount = k;
+      state.categoryTransparency = new Uint8Array(k).fill(1);
+      state.setCellIdentity(createCellIdentity(client.cellSubset));
+      state.getHighlightPages().find(({ name }) => name === 'Kept').highlightedGroups[0].cellIndices = pagedNow();
+    };
+    // A step comes once the neighbors are being made.
+    const read = page.adapter.fillObsmRows.bind(page.adapter);
+    let grown = false;
+    page.adapter.fillObsmRows = async (...args) => {
+      if (!grown) {
+        grown = true;
+        await open(200);
+      }
+      return read(...args);
+    };
+    const umap = await page.act('compute.umap', { maxiter: 10, cells });
+    assert.deepEqual([grown, umap.cells], [true, n]);
+    const [neighbors, layout] = page.computed.value().results;
+    assert.deepEqual([neighbors.method, neighbors.recipe.scope], ['neighbors', layout.recipe.scope]);
+    if (cells === 'visible:page:Kept') assert.equal(layout.recipe.scope.cells, taken, 'the cells of the page the view showed, wherever they stand now');
+    // Asked while a step is under way, a run waits for it and takes the cells it opened.
+    const end = beginCellsChange();
+    const asked = page.act('compute.neighbors', { cells: 'all', n_neighbors: 5, key_added: 'five' });
+    await open(220);
+    end();
+    assert.equal((await asked).cells, 220);
+  }
+});
+
 test('a key the file stores is never replaced; a computed key is replaced or kept as asked; a subset of the cells is its own result', async t => {
   const page = await openComputePage(t, { dataset: { graph: true, labels: true } });
   const { compute, n } = page;
   const first = await page.act('compute.leiden', {});
   assert.deepEqual(first.arrays[0], { slot: 'obs', key: 'leiden_2' }, 'the usual name takes the first number the file does not have');
-  await assert.rejects(page.act('compute.leiden', { key_added: 'leiden' }), error => error instanceof ActionRefused && error.code === 'key-taken');
+  await assert.rejects(page.act('compute.leiden', { key_added: 'leiden' }), error => error instanceof ActionRefused && error.code === 'compute-key-taken');
   // Another resolution under the same name replaces; with Keep both it stands beside.
   const replaced = await page.act('compute.leiden', { resolution: 2, key_added: 'leiden_2' });
   assert.deepEqual(compute.results().map(row => row.id), [replaced.result]);
@@ -145,11 +199,64 @@ test('a key the file stores is never replaced; a computed key is replaced or kep
   const recipe = indexOf(page.computed.value()).byId.get(some.result).recipe;
   assert.equal(recipe.scope.n, n / 2);
   assert.equal(typeof recipe.scope.cells, 'string');
+  // Under a name that holds clusters of other cells, a run says what it takes the place of; one of the same cells says nothing.
+  const said = await page.act('compute.leiden', { cells: 'visible', key_added: 'leiden_2' });
+  assert.deepEqual(said.notes.filter(note => note.includes('takes the place')), [`leiden_2 takes the place of the one computed on ${n} cells; this one is of ${n / 2}. Undo brings the earlier one back; under a name of its own both stay.`]);
+  const same = await page.act('compute.leiden', { cells: 'visible', key_added: 'half', resolution: 2 });
+  assert.deepEqual(same.notes.filter(note => note.includes('takes the place')), []);
   await assert.rejects(page.act('compute.leiden', { cells: 'page:no such page' }), error => error instanceof ActionRefused && error.code === 'no-such-page');
   page.state.categoryTransparency = new Uint8Array(n);
-  await assert.rejects(page.act('compute.leiden', { cells: 'visible', key_added: 'none' }), error => error instanceof ActionRefused && error.code === 'no-cells');
-  await assert.rejects(page.act('compute.leiden', { graph: 'no_graph' }), error => error instanceof ActionRefused && error.code === 'no-target' && error.missing.name === 'no_graph');
-  await assert.rejects(page.act('compute.umap', { min_dist: 5 }), error => error instanceof ActionRefused && error.code === 'bad-params');
+  await assert.rejects(page.act('compute.leiden', { cells: 'visible', key_added: 'none' }), error => error instanceof ActionRefused && error.code === 'compute-no-cells');
+  await assert.rejects(page.act('compute.leiden', { graph: 'no_graph' }), error => error instanceof ActionRefused && error.code === 'no-such-graph' && error.missing.name === 'no_graph');
+  for (const min_dist of [5, 2]) {
+    await assert.rejects(page.act('compute.umap', { min_dist }), error => error instanceof ActionRefused && error.code === 'method-option-value');
+  }
+});
+
+test('two methods given one name both stay, the later one numbered, also when the earlier has not landed yet; an array pushed takes neither\'s', async t => {
+  const page = await openComputePage(t, { dataset: { n: 240 } });
+  const { compute, state } = page;
+  const names = () => compute.results().map(row => row.result);
+  const near = await page.act('compute.neighbors', { key_added: 'x' });
+  assert.equal(state.getDataMapping().knn, 'x_connectivities');
+  // Neighbors and Leiden both write uns['x']: the clusters take the next number and say whose the name is, and the graph
+  // they were made on, which the data mapping names, is there.
+  const clusters = await page.act('compute.leiden', { key_added: 'x' });
+  assert.deepEqual([clusters.name, clusters.arrays], ['x_2', [{ slot: 'obs', key: 'x_2' }, { slot: 'uns', key: 'x_2' }]]);
+  assert.ok(clusters.notes.includes("uns['x'] is of neighbors, which stays: this result is named x_2."), clusters.notes.join(' '));
+  assert.deepEqual([names(), state.getDataMapping().knn], [['obsp/x_connectivities', 'obs/x_2'], 'x_connectivities']);
+  // A run left to Automatic reads the mapped graph; the clusters asked again by the same name take their own place.
+  const again = await page.act('compute.leiden', { key_added: 'x', resolution: 0.4 });
+  assert.deepEqual([again.name, compute.results().map(row => row.id)], ['x_2', [near.result, again.result]]);
+
+  // Asked while the run before it is computing (the read of its latent space held open): named beside what that one
+  // will write, as an array pushed meanwhile is; two of one method told to keep both are both kept.
+  const fill = page.adapter.fillObsmRows.bind(page.adapter);
+  const { promise: held, resolve: release } = promiseWithResolvers();
+  const { promise: reading, resolve: reached } = promiseWithResolvers();
+  page.adapter.fillObsmRows = async (...args) => { reached(); await held; return fill(...args); };
+  const graph = page.act('compute.neighbors', { key_added: 'y', n_neighbors: 9 });
+  await reading;
+  const stopped = page.act('compute.leiden', { key_added: 'w', graph: 'x_connectivities' });
+  const later = [
+    page.act('compute.umap', { key_added: 'y', maxiter: 5, graph: 'x_connectivities' }),
+    ...[1, 2].map(resolution => page.act('compute.leiden', { key_added: 'z', resolution, graph: 'x_connectivities', if_exists: 'keep' })),
+  ];
+  await until(() => compute.queue.state().runs.length === 5, 'every run is in the queue');
+  const pushed = key => page.act('embedding.push', { key, n_obs: page.n, cells: null, dimensions: 2, values: new Float32Array(page.n * 2) });
+  await assert.rejects(pushed('y_2'), { code: 'push-key-computed' });
+  // One stopped while it waits lets its name go.
+  await page.act('compute.cancel', { run: 2 });
+  await assert.rejects(stopped, isCancellation);
+  assert.equal((await pushed('w')).name, 'w');
+  release();
+  assert.deepEqual((await Promise.all([graph, ...later])).map(each => each.name), ['y', 'y_2', 'z', 'z_2']);
+  assert.deepEqual(names(), ['obsp/x_connectivities', 'obs/x_2', 'obsm/w', 'obsp/y_connectivities', 'obsm/y_2', 'obs/z', 'obs/z_2']);
+  // A run whose steps take the name first is numbered past them: clusters named as the neighbors they are computed on.
+  await page.act('compute.remove', { result: 'obsp/x_connectivities', with_dependents: true });
+  assert.equal(state.getDataMapping().knn, null, 'removed, it is mapped no more');
+  const chained = await page.act('compute.leiden', { key_added: 'neighbors' });
+  assert.deepEqual([chained.name, names().slice(-2)], ['neighbors_2', ['obsp/connectivities', 'obs/neighbors_2']]);
 });
 
 test('handed: a ladder of resolutions is one step on one place of the queue that lands a result a resolution, each the bytes, recipe and name of a run of that resolution alone', t => assertLadderRunsAlone(t, false));
@@ -187,7 +294,7 @@ test('a scope on a modality\'s matrix is the cells it measured: the reader is to
   // Every cell the view shows is one adt did not measure.
   const unmeasured = new Set(Array.from({ length: n }, (_, cell) => cell).filter(cell => !measured.includes(cell)));
   page.state.categoryTransparency = Uint8Array.from({ length: n }, (_, cell) => (unmeasured.has(cell) ? 1 : 0));
-  const none = error => error instanceof ActionRefused && error.code === 'no-cells';
+  const none = error => error instanceof ActionRefused && error.code === 'compute-modality-no-cells';
   await assert.rejects(resolver.runPlans(method, { ...params, cells: 'visible' }, { pricing: true }), none);
   await assert.rejects(page.compute.priceRun('compute.qc-metrics', { cells: 'visible' }), none);
   await assert.rejects(page.act('compute.qc-metrics', { cells: 'visible' }), none);
@@ -224,6 +331,18 @@ test('a latent row that is not finite is left out by the programs and counted, w
   const half = await page.act('compute.leiden', { cells: 'visible', key_added: 'half' });
   assert.deepEqual((await compute.priceRun('compute.leiden', { cells: 'visible', key_added: 'half' })).steps.map(step => step.reuse), [true]);
   assert.equal(half.cells + half.edgeless, n / 2);
+});
+
+test('a run says the round it is in, one in the method\'s own word, of how many it makes', async t => {
+  const page = await openComputePage(t, { dataset: { n: 240, graph: true } });
+  const said = new Set();
+  page.compute.queue.subscribe(({ run }) => { if (run.round !== null) said.add(run.round); });
+  // More epochs than the test waits for: it is stopped once it has said one.
+  const run = page.act('compute.umap', { maxiter: 1_000_000 });
+  await until(() => said.size > 0, 'the run says its round');
+  assert.match([...said][0], /^epoch [\d,]+ of 1,000,000$/);
+  await page.act('compute.cancel', {});
+  await assert.rejects(run, isCancellation);
 });
 
 test('stopped while it waits, while it computes and while it lands: no step, nothing kept, the chain closed, and the queue moves on', async t => {
@@ -274,6 +393,24 @@ test('stopped while it waits, while it computes and while it lands: no step, not
   assert.equal(done.cells, page.n);
 });
 
+test('a result a landing reads and this browser cannot give back is made inside the run: neither waits for the other', async t => {
+  const page = await openComputePage(t);
+  // Where a landing has the views read what changed, the reader says that the result just kept is not here (its copy damaged).
+  const rebind = page.state.rebindMappedArrays.bind(page.state);
+  let made = 0;
+  page.state.rebindMappedArrays = async which => {
+    await rebind(which);
+    const [{ id }] = page.computed.holders();
+    await page.client._notMadeHandler({ id, slot: 'obsp', key: 'connectivities' });
+    made++;
+  };
+  const done = await page.act('compute.neighbors', {});
+  assert.equal(done.cells, page.n);
+  assert.equal(made, 1);
+  assert.deepEqual(await keptIds(page), [done.result]);
+  assert.equal(page.compute.queue.state().runs.length, 0);
+});
+
 test('the cells a run on a share of the cells told the reader are let go when it ends with no result (refused, stopped while it waits, stopped while it computes), and kept beside the result when it has one', async t => {
   const page = await openComputePage(t, { dataset: { graph: true, labels: true } });
   const { compute, dispatcher, n } = page;
@@ -293,7 +430,7 @@ test('the cells a run on a share of the cells told the reader are let go when it
 
   // Refused once its cells were named: the key is one the file stores.
   share(2);
-  await assert.rejects(page.act('compute.leiden', { cells: 'visible', key_added: 'leiden' }), error => error instanceof ActionRefused && error.code === 'key-taken');
+  await assert.rejects(page.act('compute.leiden', { cells: 'visible', key_added: 'leiden' }), error => error instanceof ActionRefused && error.code === 'compute-key-taken');
   assert.ok(digests.length >= 1, 'its plan told the reader the cells');
   await settled();
   assert.equal(await page.adapter.scopeCells(digests[0]), null, 'nothing knows them any more');
@@ -353,14 +490,14 @@ test('a worker that ends, a read that is superseded, a store that refuses, a dat
     pool.workers[0].onerror({ message: 'the worker ended' });
     return fill(...args);
   };
-  await assert.rejects(page.act('compute.neighbors', {}), error => error instanceof ActionRefused && error.code === 'failed' && error.cause instanceof Error && !isCancellation(error.cause));
+  await assert.rejects(page.act('compute.neighbors', {}), error => error instanceof ActionRefused && error.code === 'run-failed' && error.cause instanceof Error && !isCancellation(error.cause));
   await clean();
 
   // The cells are read again while the run's input is read: the reader's generation moved (its requests end
   // `released`, as `reader.js` `_superseded` ends them), or a pass's store was replaced (`superseded`).
   for (const kind of ['released', 'superseded']) {
     page.adapter.fillObsmRows = async () => { throw cancelled(kind, 'The cells were read again.'); };
-    await assert.rejects(page.act('compute.neighbors', {}), error => error instanceof ActionRefused && error.code === 'superseded' && isCancellation(error.cause), kind);
+    await assert.rejects(page.act('compute.neighbors', {}), error => error instanceof ActionRefused && error.code === 'run-cells-reread' && isCancellation(error.cause), kind);
     await clean();
   }
   page.adapter.fillObsmRows = fill;
@@ -368,7 +505,7 @@ test('a worker that ends, a read that is superseded, a store that refuses, a dat
   // The browser's storage refuses the result.
   const put = page.adapter.computedPut.bind(page.adapter);
   page.adapter.computedPut = async () => { throw new DOMException('The quota has been exceeded.', 'QuotaExceededError'); };
-  await assert.rejects(page.act('compute.neighbors', {}), error => error instanceof ActionRefused && error.code === 'not-stored' && error.cause?.name === 'QuotaExceededError');
+  await assert.rejects(page.act('compute.neighbors', {}), error => error instanceof ActionRefused && error.code === 'result-not-stored' && error.cause?.name === 'QuotaExceededError');
   await clean();
   page.adapter.computedPut = put;
 
@@ -391,6 +528,26 @@ test('a worker that ends, a read that is superseded, a store that refuses, a dat
   if (recorder !== null) dispatcher.setRecorder(recorder);
 });
 
+test('a result the browser has no room for is shown, and its run says that it is held for the visit only', async t => {
+  const page = await openComputePage(t);
+  page.disk.environment.indexedDB.refusePuts(() => new DOMException('', 'QuotaExceededError'));
+  const held = await page.act('compute.neighbors', {});
+  assert.deepEqual(await keptIds(page), []);
+  for (const { slot, key } of held.arrays) assert.ok(await readElement(page, held.result, slot, key), `${slot}['${key}'] is read`);
+  assert.equal(stepsOf(page.history).length, 1);
+  assert.deepEqual([page.told.length, page.toldLines.length], [1, 1], 'said on its card');
+  assert.ok(page.told[0].endsWith(held.notes[0]));
+  const detailsOf = ({ arrays: [{ slot, key }] }) => page.act('compute.result', { result: `${slot}/${key}` });
+  assert.ok((await detailsOf(held)).notes.includes(held.notes[0]), 'and in its details for as long as it is so');
+  // With room again, the next one is kept, and says nothing.
+  page.disk.environment.indexedDB.refusePuts(() => null);
+  const kept = await page.act('compute.neighbors', { n_neighbors: 7 });
+  assert.deepEqual(await keptIds(page), [kept.result]);
+  assert.equal(held.notes.length, kept.notes.length + 1);
+  assert.ok(!(await detailsOf(kept)).notes.includes(held.notes[0]));
+  assert.deepEqual([page.told.length, page.toldLines.length], [1, 1]);
+});
+
 test('the reads and the removal: a result by any element it wrote, what was computed from it named before it goes', async t => {
   const page = await openComputePage(t);
   const { compute } = page;
@@ -403,7 +560,7 @@ test('the reads and the removal: a result by any element it wrote, what was comp
   assert.deepEqual(read.elements.map(element => [element.slot, element.key, element.modality, element.axis, element.final, element.encoding]),
     [['obs', 'leiden', null, 'cells', true, 'categorical'], ['uns', 'leiden', null, null, true, 'dict']]);
   assert.equal(read.genes, null, 'a result that ranks no genes names none');
-  await assert.rejects(page.act('compute.result', { result: 'obs/leiden', component: 1 }), /has no loadings/);
+  await assert.rejects(page.act('compute.result', { result: 'obs/leiden', component: 1 }), { code: 'result-no-loadings' });
   assert.equal(read.elements[0].categories.reduce((sum, category) => sum + category.cells, 0) + (read.elements[0].cells_without_value ?? 0), page.n);
   // The graph it read, made by the run: named by the key it has, left to Automatic in what was asked.
   assert.equal(read.reference, 'scanpy');
@@ -411,7 +568,7 @@ test('the reads and the removal: a result by any element it wrote, what was comp
   assert.equal(read.summary.clusters, read.elements[0].categories.length);
   // Of every cell: the numbers that recipe answers (no refinement's).
   assert.deepEqual(compute.result('obs/leiden').summaryRows.map(row => row.key), methodOf('leiden').summary.filter(entry => entry.when === null || entry.when({})).map(entry => entry.key));
-  await assert.rejects(page.act('compute.result', { result: 'obs/none' }), error => error instanceof ActionRefused && error.code === 'no-target');
+  await assert.rejects(page.act('compute.result', { result: 'obs/none' }), error => error instanceof ActionRefused && error.code === 'no-such-result');
   // A graph of the groups names the groups it is of, and counts no cells of them: no element of it says a category
   // with cells; its numbers are its connectivity table, the strongest pair first.
   await page.act('compute.paga', { groups: 'leiden' });
@@ -424,7 +581,7 @@ test('the reads and the removal: a result by any element it wrote, what was comp
 
   // The graph is what the clusters were computed from.
   assert.deepEqual(compute.results()[0].dependants, ['obs/leiden']);
-  await assert.rejects(page.act('compute.remove', { result: 'obsp/connectivities' }), error => error instanceof ActionRefused && error.code === 'has-dependents' && error.message.includes('obs/leiden'));
+  await assert.rejects(page.act('compute.remove', { result: 'obsp/connectivities' }), { code: 'result-has-dependents' });
   assert.deepEqual(await page.act('compute.remove', { result: 'obs/leiden' }), { removed: 1, results: 'obs/leiden' });
   assert.deepEqual(compute.results().map(row => row.result), ['obsp/connectivities']);
   await page.history.undo();
@@ -437,7 +594,7 @@ test('the reads and the removal: a result by any element it wrote, what was comp
   const called = async (name, args) => {
     const { result } = await runToolCall({ actions: page.dispatcher, tools, name, args, agent: 'Claude', turn: 'turn-options', signal: null, scopeOf: () => ({ summariesOnly: true }) });
     assert.equal(result.isError, false, result.content[0]?.text);
-    return JSON.parse(resultDataOf(result.content[0].text));
+    return resultValueOf(result.content[0].text);
   };
   const listed = await called('compute_options', { method: 'leiden' });
   const hidden = listed.options.find(option => option.key === 'n_iterations');
@@ -478,7 +635,7 @@ for (const [transport, isolated] of [['shared', true], ['handed', false]]) {
 
       // A pass whose store was read again since its cut was made ends the run in one sentence, and leaves nothing.
       page.adapter.streamMatrix = async () => { throw cancelled('superseded', 'The matrix was read again since this pass was planned.'); };
-      await assert.rejects(page.pass.act({ key_added: 'later' }), error => error instanceof ActionRefused && error.code === 'superseded' && isCancellation(error.cause));
+      await assert.rejects(page.pass.act({ key_added: 'later' }), error => error instanceof ActionRefused && error.code === 'run-cells-reread' && isCancellation(error.cause));
       page.adapter.streamMatrix = stream;
       await compute.queue.whenIdle();
       assert.deepEqual(await keptIds(page), [again.result]);
@@ -523,6 +680,12 @@ for (const [transport, isolated] of [['shared', true], ['handed', false]]) {
     assert.deepEqual([...loadings], [...pca.elements[1].array.values]);
     const k = pca.summary.components;
     for (const gene of [3, 6]) assert.deepEqual([...loadings.subarray(gene * k, (gene + 1) * k)], new Array(k).fill(0), `gene ${gene} is not selected`);
+    // A component's genes with their loadings: the sign says which of them rise together.
+    const told = (await page.act('compute.result', { result: 'obsm/X_pca', component: 2, top: 4 })).genes;
+    const second = Array.from({ length: loadings.length / k }, (_, gene) => loadings[gene * k + 1]);
+    const strongest = second.map((_, gene) => gene).sort((a, b) => Math.abs(second[b]) - Math.abs(second[a]) || a - b).slice(0, 4);
+    assert.deepEqual(told, { names: strongest.map(gene => `g${gene}`), loadings: strongest.map(gene => second[gene]), of: second.length });
+    assert.equal(new Set(told.loadings.map(Math.sign)).size, 2, 'genes at both ends');
     const graph = await readElement(page, named.get('obsp/connectivities').result.id, 'obsp', 'connectivities');
     assert.deepEqual([...graph.parts.indices], [...neighbors.elements.find(element => element.key === 'connectivities').sparse.indices]);
   });
@@ -543,9 +706,46 @@ test('neighbors of fewer columns than PCA made, in the run that makes PCA, compa
   assert.deepEqual(indexOf(page.computed.value()).byId.get(outcome.result).recipe.inputs[0].columns, [0, 2]);
 });
 
+test('a column named like the cells\' totals that holds less than their genes divides no value: the genes are summed, and the result says so; one that agrees is read', async t => {
+  const { totals } = plantedCounts(300, 'csr');
+  const guide = array(Float64Array.from(totals, (_, cell) => cell % 3));
+  for (const format of ['csr', 'csc']) {
+    const page = await openCountsPage(t, { format, obs: { 'UMI count': guide } });
+    const { result: id } = await page.act('compute.pca', {});
+    await page.compute.queue.whenIdle();
+    const { recipe } = indexOf(page.computed.value()).byId.get(id);
+    const { source, refused } = recipe.params.totals;
+    assert.deepEqual([source, refused.map(({ key, why }) => [key, why])], ['summed', [['UMI count', 'short']]], format);
+    const [pca] = inlineFromCounts(page.n);
+    assert.deepEqual([...(await readElement(page, id, 'obsm', 'X_pca')).parts.values], [...pca.elements[0].array.values], `${format}: the values of the genes' own sums`);
+    const [{ cells, of }] = refused;
+    assert.equal(recipeRows(recipe).find(row => row.name === 'Cell totals').value, `summed from the matrix; obs['UMI count'] holds less than the genes of ${cells} of the ${of} cells looked at`);
+    assert.ok(cells > of / 2 && of <= page.n);
+  }
+  const page = await openCountsPage(t, { obs: { 'UMI count': guide, ncounts: array(Float64Array.from(totals, total => total * 2)) } });
+  const { result: id } = await page.act('compute.pca', {});
+  await page.compute.queue.whenIdle();
+  const { recipe } = indexOf(page.computed.value()).byId.get(id);
+  assert.deepEqual(recipe.params.totals, { source: 'stored', key: 'ncounts' });
+  assert.equal(recipeRows(recipe).find(row => row.name === 'Cell totals').value, "from obs['ncounts'] (stored)");
+  // The methods text says the column.
+  assert.match(page.history.snapshot().histories[0].steps.at(-1).sentence, / of values normalized to 10,000 by obs\['ncounts'\] · log1p/);
+});
+
+test('the column a reference\'s file names as its cells\' totals is taken at its word, as the page\'s own is', async t => {
+  const text = value => array([value], { dtype: '|O', shape: [], attrs: { 'encoding-type': 'string', 'encoding-version': '0.2.0' } });
+  const references = referencesOf(t, { atlas: { dataset: {
+    n: 40, obs: { depth: array(new Float64Array(40).fill(1000)) },
+    uns: { cellucid: mapping({ totalCounts: mapping({ field: text('depth'), over: text('all genes') }) }) },
+  } } });
+  const lease = await references.acquire({ reference: 'atlas' });
+  assert.deepEqual(referenceStateOf(lease, { getExpressionTransform: () => null }).storedCellTotals(), { field: 'depth', over: 'all genes' });
+  lease.release();
+});
+
 test('PCA refuses a gene column that is not there or marks too few genes; with Only the selected genes off it reads every gene', async t => {
   const page = await openCountsPage(t);
-  await assert.rejects(page.compute.priceRun('compute.pca', { mask_var: 'absent' }), /There is no gene column "absent" in var/);
+  await assert.rejects(page.compute.priceRun('compute.pca', { mask_var: 'absent' }), { code: 'no-such-gene-column' });
   const every = await page.compute.priceRun('compute.pca', { use_mask: false });
   assert.equal(every.passes, 1 + KRYLOV_STEPS + 3);
   const outcome = await page.act('compute.pca', { use_mask: false });
@@ -557,7 +757,7 @@ test('PCA refuses a gene column that is not there or marks too few genes; with O
   assert.equal(outcome.rank, 4, 'the five distinct cells of the counts span four directions');
 });
 
-test('PCA of a matrix that holds a value that is not finite is refused with how many, and nothing lands', async t => {
+test('a matrix that holds a value a run cannot compute from is refused with how many, whatever a later step would say of it, and nothing lands', async t => {
   const n = 120;
   // The planted counts with one value missing.
   const indptr = [0];
@@ -575,9 +775,11 @@ test('PCA of a matrix that holds a value that is not finite is refused with how 
   const page = await openCountsPage(t, { n, X: sparse({ format: 'csr', indptr: Int32Array.from(indptr), indices: Int32Array.from(indices), data: Float32Array.from(values), shape: [n, PASS_GENES.length] }) });
   const steps = stepsOf(page.history).length;
   await assert.rejects(page.act('compute.pca', { values: 'stored' }), error => error instanceof ActionRefused && error.code === 'not-counts');
+  // Its pass ends at the value, so its ranking is handed genes that are all alike.
+  await assert.rejects(page.act('compute.highly-variable-genes', { flavor: 'pearson_residuals', n_top_genes: 2 }), error => error instanceof ActionRefused && error.code === 'not-counts');
   await page.compute.queue.whenIdle();
   assert.equal(stepsOf(page.history).length, steps, 'no step');
-  assert.equal(indexOf(page.computed.value()).byKey.has('obsm/X_pca'), false, 'nothing lands');
+  assert.equal(indexOf(page.computed.value()).byKey.size, 0, 'nothing lands');
 });
 
 /** The genes of the counts QC reads here: two mitochondrial, two ribosomal, one hemoglobin and two others, by name. */
@@ -644,7 +846,7 @@ for (const [transport, isolated] of [['shared', true], ['handed', false]]) {
     assert.deepEqual(state.cellTotalsPlan(), plan, 'a computed total_counts is no source of the cells\' totals the values are normalized by');
     assert.deepEqual(state.libraryTotalCandidates().candidates, candidates);
     // What a median target may be taken over instead: the cells' totals of the mapped matrix, over every cell.
-    assert.deepEqual(computedTotalsOf(page.computed.value()), [{ key: 'total_counts', expression: 'X', modality: null, cells: n }]);
+    assert.deepEqual(computedTotalsOf(page.computed.value()), [{ key: 'total_counts', expression: 'X', modality: null, cells: n, divides: false }]);
 
     // Flags read the newest QC metrics where they are: no QC is computed first.
     const fills = [];
@@ -669,6 +871,13 @@ for (const [transport, isolated] of [['shared', true], ['handed', false]]) {
     assert.deepEqual(record.literals.value.groups, [...GROUPS]);
     assert.deepEqual(record.literals.value.params, { nmads: 5, mt_nmads: 3, groupby: 'cell_type', mt_percent: 8 });
     assert.deepEqual([...record.parts['thresholds/log1p_total_counts/cells']], [75, 75, 75, 75, 0]);
+    // Where no cell is flagged its row offers none to hide; where some are, those of every flag that flagged one.
+    const hidden = id => page.compute.cellActions(page.compute.results().find(row => row.id === id)).map(({ params, before }) => [...before.map(each => each.params), params].map(({ field, categories, visible }) => [field.key, ...categories, visible]));
+    assert.deepEqual([flags.outliers, flags.mt_outliers, hidden(flags.result)], [0, 0, []]);
+    const strict = await page.act('compute.qc-flags', { groupby: 'cell_type', nmads: 1, mt_nmads: 1, mt_percent: 0 });
+    await page.compute.queue.whenIdle();
+    assert.ok(strict.outliers > 0 && strict.mt_outliers > 0);
+    assert.deepEqual(hidden(strict.result), [[['outlier', 'true', false], ['mt_outlier', 'true', false]]]);
   });
 }
 
@@ -767,7 +976,7 @@ test('UMAP of counts with no latent space and no gene selection makes gene selec
   // what it stands for and its lines (titled by its name) as its details and compute.result answer them, and its cite
   // are the recipe's, the cites apart by "; ".
   const snapshot = page.history.snapshot();
-  const recorded = (snapshot.trackers.find(each => each.id === snapshot.activeTracker) ?? snapshot.trackers[0]).steps;
+  const recorded = (snapshot.histories.find(each => each.id === snapshot.activeHistory) ?? snapshot.histories[0]).steps;
   for (const [result, element] of [[selection, 'var/highly_variable'], [pca, 'obsm/X_pca']]) {
     const method = methodOf(result.method);
     const params = resolvedParams(method, result.asked.params, result.recipe.params);
@@ -793,6 +1002,23 @@ test('UMAP of counts with no latent space and no gene selection makes gene selec
   const pcaRead = await page.act('compute.result', { result: 'obsm/X_pca' });
   assert.ok(pcaRead.reference_line.includes(`target_sum=${pca.recipe.params.target_sum}`), pcaRead.reference_line);
   assert.equal(pcaRead.cite.length, 2, 'PCA of log1p values cites its two papers, not Pearson residuals\' paper');
+});
+
+test('the total a file names is no source of the cells\' totals where a cell has none: a run sums the matrix, as the values shown do, and one on cells that each have a total reads it', async t => {
+  const n = 120;
+  const counts = plantedCounts(n, 'csr');
+  const gapped = Float32Array.from(counts.totals, (total, cell) => (cell === 70 ? NaN : total * 3));
+  const text = value => array([value], { dtype: '|O', shape: [], attrs: { 'encoding-type': 'string', 'encoding-version': '0.2.0' } });
+  const named = { cellucid: mapping({ totalCounts: mapping({ field: text('depth'), over: text('all genes') }) }) };
+  const page = await openFieldsPage(t, { dataset: { n, X: counts.X, genes: [...PASS_GENES], obs: { depth: array(gapped) }, uns: named } });
+  await openGenesOf(t, page);
+  const pca = methodOf('pca');
+  const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
+  const totalsOf = async params => (await resolver.runPlans(pca, { ...pca.options.defaults(), values: 'log1p', ...params }, { pricing: true })).at(-1).resolved.params.totals;
+  assert.deepEqual(await totalsOf({}), { source: 'summed' });
+  // Of the cells of one group, each has its total: the column serves them.
+  const cells = { field: 'cell_type', categories: [GROUPS.find((_, group) => group !== 70 % GROUPS.length)] };
+  assert.deepEqual(await totalsOf({ cells }), { source: 'stored', key: 'depth' });
 });
 
 test('PCA left to Automatic reads the gene selection computed last before the one the data mapping names', async t => {
@@ -868,21 +1094,102 @@ test('Automatic reads the counts the completed catalog names, asked before the c
   for (const said of ['X', 'layers[\'counts\']', error.message]) assert.ok(failed.outcome.notes[0].includes(said), `${failed.outcome.notes[0]} names ${said}`);
 });
 
-test('a run asked while the catalog is completed reads the data mapping the completion leaves: a log1p its matrix\'s values refute is not read back', async t => {
+test('a run asked while the catalog is completed waits for the data mapping the completion leaves: values that refute the file\'s log1p give seurat the genes of the same values logged; values nothing is known of, and no log1p gives, refuse it in the method\'s words', async t => {
   const n = 120;
   // Values a log1p cannot have written (undone, past float32) under the file's uns['log1p'], and no counts.
-  const page = await openComputePage(t, { dataset: { n, X: plantedCounts(n, 'csr', 300.5).X, genes: [...PASS_GENES], latent: false, uns: { log1p: mapping({}) } } });
+  const genes = Array.from({ length: 60 }, (_, gene) => `gene-${gene}`);
+  const stored = value => dense(Float32Array.from({ length: n * genes.length }, (_, at) => value(Math.floor(at / genes.length), at % genes.length)), [n, genes.length]);
+  const scaled = (cell, gene) => 300.5 * ((cell * (gene + 1) + gene) % (3 + gene % 7)) * (cell % (gene + 2) === 0 ? 2 + gene % 5 : 1);
+  const page = await openComputePage(t, {
+    dataset: { n, X: stored(scaled), layers: { logged: stored((cell, gene) => Math.log1p(scaled(cell, gene))) }, genes, latent: false, uns: { log1p: mapping({}) } },
+  });
   const { state, adapter } = page;
-  assert.deepEqual(state.getDataMapping().log1p, { X: { base: null } }, 'the opening reads the record as the file states it');
+  assert.deepEqual(state.getDataMapping().log1p, { X: { base: null }, 'layer:logged': { base: null } }, 'the opening reads the record as the file states it');
   const completed = await adapter.completeMappingCandidates();
   const completion = state.beginMappingCompletion();
-  const selection = page.act('compute.highly-variable-genes', { matrix: 'X', flavor: 'seurat', n_top_genes: 3 });
+  const selecting = (matrix, on = page) => on.act('compute.highly-variable-genes', { matrix, flavor: 'seurat', n_top_genes: 5 });
+  const selection = selecting('X');
   assert.ok(await staysPending(selection), 'it waits for the completion under way');
   completion.adopt(completed);
   const outcome = await selection;
-  assert.deepEqual(state.getDataMapping().log1p, {}, 'read as stored once its values refute the record');
-  assert.equal(outcome.resolved.log_base, undefined, 'no log1p undone');
-  assert.ok(outcome.followed.split(' ').includes('log1p'), 'and the run is compared by the mapping\'s log1p');
+  assert.deepEqual(state.getDataMapping().log1p, { 'layer:logged': { base: null } }, 'read as stored once its values refute the record');
+  assert.ok(outcome.followed.split(' ').includes('log1p'), 'the run is compared by the mapping\'s log1p');
+  const selectedBy = async ({ result }) => [...(await readElement(page, result, 'var', 'highly_variable')).parts.values].flatMap((flag, gene) => (flag ? [genes[gene]] : []));
+  const asStored = await selectedBy(outcome);
+  assert.equal(asStored.length, 5);
+  assert.deepEqual(asStored, await selectedBy(await selecting('layer:logged')), 'the genes of the same values logged');
+
+  // Nothing recorded, and values that show nothing: read back as scanpy reads any matrix, which fails on the infinity these give.
+  const unknown = await openComputePage(t, { dataset: { n, X: stored((cell, gene) => 100 + 40 * Math.sin(cell * genes.length + gene)), genes, latent: false } });
+  await assert.rejects(selecting('X', unknown), error => error.code === 'kernel-refused' && error.message.includes('cell_ranger'));
+});
+
+test('a matrix kept by cells is planned by what its selected genes hold once a run has read every gene of it, and by all its rows hold before; the values are the same', async t => {
+  // Sixty genes of three programs, each in few cells, are selected; forty more hold a count in every cell.
+  const n = 1200;
+  const genes = Array.from({ length: 100 }, (_, gene) => `g${gene}`);
+  const [indptr, indices, data] = [[0], [], []];
+  let selected = 0;
+  for (let cell = 0; cell < n; cell++) {
+    for (let gene = 0; gene < genes.length; gene++) {
+      if (gene < 60 && (gene % 3 !== cell % 3 || (7 * cell + 11 * gene) % 5 !== 0)) continue;
+      indices.push(gene);
+      data.push(1 + ((cell + gene) % 4));
+      if (gene < 60) selected++;
+    }
+    indptr.push(indices.length);
+  }
+  const X = sparse({ format: 'csr', indptr: Int32Array.from(indptr), indices: Int32Array.from(indices), data: Float32Array.from(data), shape: [n, genes.length] });
+  const open = () => openComputePage(t, { dataset: { n, X, genes, latent: false, vars: { highly_variable: array(genes.map((_, gene) => gene < 60), { dtype: '|b1' }) } } });
+  const page = await open();
+  const method = methodOf('gene-programs');
+  const asked = { sample_key: false, n_programs: 3, restarts: 3, outlier_cut: 1.4 };
+  const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
+  /** The entries a run would hold room for, and the bytes it would hold. */
+  const planned = async () => {
+    const { steps } = chainOf(await resolver.runPlans(method, { ...method.options.defaults(), ...asked }, { pricing: true }));
+    const plan = planChain(steps, { transport: 'shared', workers: 3 });
+    return { room: plan.steps.find(step => step.program.id === 'cell-rows').specs.value.length, bytes: plan.heldBytes };
+  };
+  const before = await planned();
+  assert.equal(before.room, indices.length);
+  await page.act('compute.qc-metrics', {});
+  const after = await planned();
+  assert.equal(after.room, selected);
+  assert.ok(after.bytes < before.bytes, `${before.bytes} bytes before, ${after.bytes} after`);
+  const scoresOf = async made => (await readElement(made, (await made.act('compute.gene-programs', asked)).result, 'varm', 'cnmf_k3_scores')).parts.values;
+  assert.deepEqual(await scoresOf(page), await scoresOf(await open()));
+});
+
+test('a step that reads genes the run selects first is priced at what such genes hold: the fullest by the deviance, counted or by the share so many hold, and their share by a dispersion', async t => {
+  // Five thousand genes, each in fewer cells than the one before: the 4,000 a selection takes hold nearly every entry.
+  const [n, G] = [60, 5000];
+  const genes = Array.from({ length: G }, (_, gene) => `g${gene}`);
+  const byGene = genes.map((_, gene) => Array.from({ length: n }, (_, cell) => cell).filter(cell => ((37 * cell + 11 * gene) % 101) * (1 + gene / 50) < 101));
+  const matrix = (format, valueOf) => {
+    const lists = format === 'csc' ? byGene : Array.from({ length: n }, () => []);
+    if (format === 'csr') byGene.forEach((cells, gene) => cells.forEach(cell => lists[cell].push(gene)));
+    const indptr = Int32Array.from([0, ...lists.map((sum => list => (sum += list.length))(0))]);
+    const indices = Int32Array.from(lists.flat());
+    return sparse({ format, indptr, indices, data: Float32Array.from(indices, valueOf), shape: [n, G] });
+  };
+  const total = byGene.reduce((sum, cells) => sum + cells.length, 0);
+  const fullest = byGene.map(cells => cells.length).sort((a, b) => b - a).slice(0, 4000).reduce((sum, held) => sum + held, 0);
+  const expected = async page => {
+    const pca = methodOf('pca');
+    const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
+    const plans = await resolver.runPlans(pca, pca.options.defaults(), { pricing: true });
+    assert.deepEqual(plans.map(plan => plan.method.id), ['highly-variable-genes', 'pca']);
+    return plans[1].selection.facts.entries;
+  };
+  const open = (format, valueOf) => openComputePage(t, { dataset: { n, X: matrix(format, valueOf), genes, latent: false } });
+  const count = (_, at) => 1 + (at % 3);
+  assert.equal(await expected(await open('csc', count)), fullest);
+  const byCells = await open('csr', count);
+  assert.equal(await expected(byCells), Math.ceil(total * Math.cbrt(4000 / G)));
+  await byCells.act('compute.qc-metrics', {});
+  assert.equal(await expected(byCells), fullest);
+  assert.equal(await expected(await open('csc', (_, at) => 0.5 + (at % 3))), Math.ceil(total * 0.8), 'values that are no counts: seurat\'s dispersion');
 });
 
 test('a method in two parts is priced with its second part planned as the run opens it: where that holds more than the whole chain, the price says what it may need and keep aside, at most', async t => {

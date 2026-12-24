@@ -52,15 +52,16 @@ function slabRows(array, rowElements) {
  * @param {import('../../formats/store.js').StoreNode & {read: Function, shape: number[]}} array
  * @param {number} rowStart
  * @param {number} rowEnd
- * @param {{columns?: [number, number]|null, signal?: AbortSignal|null, activity?: Object|null}} [options]
+ * @param {{columns?: [number, number]|null, announced?: boolean, signal?: AbortSignal|null, activity?: Object|null}} [options] -
+ *   `announced`: its activity was told already how much is read (one array of several)
  * @returns {AsyncGenerator<{rowStart: number, rowEnd: number, values: any}>}
  */
-export async function* readRowSlabs(array, rowStart, rowEnd, { columns = null, ...readOptions } = {}) {
+export async function* readRowSlabs(array, rowStart, rowEnd, { columns = null, announced = false, ...readOptions } = {}) {
   let width = 1;
   if (columns !== null) width = columns[1] - columns[0];
   else for (const extent of array.shape.slice(1)) width *= extent;
   const step = slabRows(array, width);
-  if (readOptions.activity && rowEnd - rowStart > step && typeof array.storedBytes === 'function') {
+  if (readOptions.activity && !announced && rowEnd - rowStart > step && typeof array.storedBytes === 'function') {
     // Slabs are planned one ahead; the whole read's stored size says up
     // front how much is left.
     const selection = columns === null ? [[rowStart, rowEnd]] : [[rowStart, rowEnd], columns];
@@ -378,7 +379,7 @@ async function* readKeptRowsByRuns(array, rows, width, columns, readOptions) {
     wave = ask();
     const values = await promise;
     if (values === null || values === undefined || values.length !== (to - from) * width) {
-      throw new Error(`${array.path}: ${formatCountOf(to - from, 'kept row')} did not read as many rows`);
+      throw Object.assign(new Error(`${array.path}: ${formatCountOf(to - from, 'kept row')} did not read as many rows`), { code: 'kept-rows-differ' });
     }
     yield { values, runs: { count: 1, starts: [from], offsets: [0, to - from] } };
   }
@@ -456,7 +457,7 @@ export async function* readKeptRows(array, rows, { columns = null, mergeGapBytes
     for (const { from, to, start, end, promise } of current) {
       const values = await promise;
       if (values === null || values === undefined || values.length !== (end - start) * width) {
-        throw new Error(`${array.path}: rows ${start} to ${end} did not read as ${formatCountOf(end - start, 'row')}`);
+        throw Object.assign(new Error(`${array.path}: rows ${start} to ${end} did not read as ${formatCountOf(end - start, 'row')}`), { code: 'read-rows-differ' });
       }
       const kept = to - from;
       // Each kept row to its place among the kept, in order: a row never moves past one not yet moved.
@@ -506,7 +507,7 @@ export function scatterRows(source, width, runs, output, origin) {
 }
 
 function lengthMismatch(label) {
-  return new Error(`${label} payload length does not match its metadata`);
+  return Object.assign(new Error(`${label} payload length does not match its metadata`), { code: 'payload-length' });
 }
 
 /**
@@ -573,7 +574,7 @@ export function writeInt32(values, output, offset, label) {
     for (let i = 0; i < length; i++) {
       const value = valueOfWords(words, i, signed);
       if (!(value >= -2147483648 && value <= 2147483647)) {
-        throw new AnnDataFormatError(`${label} ${values[i]} is outside the Int32 range`);
+        throw new AnnDataFormatError('anndata-int32-range', `${label} ${values[i]} is outside the Int32 range`);
       }
       output[offset + i] = value;
     }
@@ -583,14 +584,14 @@ export function writeInt32(values, output, offset, label) {
     const raw = values[i];
     if (typeof raw === 'bigint') {
       if (raw < -2147483648n || raw > 2147483647n) {
-        throw new AnnDataFormatError(`${label} ${raw} is outside the Int32 range`);
+        throw new AnnDataFormatError('anndata-int32-range', `${label} ${raw} is outside the Int32 range`);
       }
       output[offset + i] = Number(raw);
       continue;
     }
     const value = Number(raw);
     if (!Number.isSafeInteger(value) || value < -2147483648 || value > 2147483647) {
-      throw new AnnDataFormatError(`${label} ${String(raw)} is outside the Int32 range`);
+      throw new AnnDataFormatError('anndata-int32-range', `${label} ${String(raw)} is outside the Int32 range`);
     }
     output[offset + i] = value;
   }
@@ -605,7 +606,7 @@ export function writeInt32(values, output, offset, label) {
  * @returns {(values: ArrayLike<number|bigint>, output: Int32Array, offset: number, label: string) => void}
  */
 export function axisPositionWriter(bound) {
-  const outside = (label, raw) => new Error(`${label} ${String(raw)} is outside axis bounds [0, ${bound})`);
+  const outside = (label, raw) => Object.assign(new Error(`${label} ${String(raw)} is outside axis bounds [0, ${bound})`), { code: 'sparse-index-outside' });
   return (values, output, offset, label) => {
     const length = values.length;
     if (is64BitIntegers(values)) {
@@ -645,7 +646,7 @@ function writeExactNumbers(values, output, offset, label) {
     for (let i = 0; i < length; i++) {
       const value = valueOfWords(words, i, signed);
       if (!Number.isSafeInteger(value)) {
-        throw new AnnDataFormatError(`${label} ${values[i]} is outside the safe integer range`);
+        throw new AnnDataFormatError('anndata-safe-integer-range', `${label} ${values[i]} is outside the safe integer range`);
       }
       output[offset + i] = value;
     }
@@ -654,7 +655,7 @@ function writeExactNumbers(values, output, offset, label) {
   for (let i = 0; i < length; i++) {
     const raw = values[i];
     if (raw > 9007199254740991n || raw < -9007199254740991n) {
-      throw new AnnDataFormatError(`${label} ${raw} is outside the safe integer range`);
+      throw new AnnDataFormatError('anndata-safe-integer-range', `${label} ${raw} is outside the safe integer range`);
     }
     output[offset + i] = Number(raw);
   }

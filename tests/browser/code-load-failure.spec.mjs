@@ -1,6 +1,9 @@
 import { expect, test } from './helpers/test.mjs';
 
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
+import { dismissWelcome } from './helpers/welcome.mjs';
+import { takeSteps, waitForHistory } from './helpers/state-history.mjs';
+import { WORKER_SCRIPTS } from './helpers/worker-scripts.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui`;
@@ -37,18 +40,31 @@ test('a module that fails to download says so instead of starting forever', asyn
   await expect(failure.locator('.welcome-title')).toHaveText('Cellucid could not load');
   await expect(failure.locator('.welcome-details-text')).toContainText('did not download');
   await expect(failure.getByRole('link', { name: 'Try again' })).toBeVisible();
+  await expect(failure).toBeFocused();
   // No module ran, and the head's classic scripts still took the connect code and the sign-in's answer out of the
   // address, each to its own reader: the connect code first, which takes only its own part, then the sign-in's
-  // whole fragment, which the module that adopts it would have put back without its own fields.
+  // whole fragment.
   expect(await page.evaluate(() => ({
     hash: window.location.hash,
     connect: window.cellucidConnectFragment,
-    signIn: window.cellucidGitHubAuthFragment,
+    signIn: window.cellucidGitHubSignIn,
   }))).toEqual({
     hash: '',
     connect: 'ABCD-EFGH',
-    signIn: '#view=2&cellucid_github_auth=1&cellucid_github_token=SECRET',
+    signIn: { answer: 'view=2&cellucid_github_auth=1&cellucid_github_token=SECRET', startedHere: false },
   });
+
+  // In a notebook's cell the screen leaves the keyboard with the page around it.
+  await page.route('**/notebook.html', route => route.fulfill({
+    contentType: 'text/html',
+    body: `<label>Next cell <input></label><iframe src="${DATASET_URL.replaceAll('&', '&amp;')}" width="900" height="600"></iframe>`,
+  }));
+  await page.goto('/notebook.html', { waitUntil: 'commit' });
+  const cell = page.getByLabel('Next cell');
+  await cell.focus();
+  await expect(page.frameLocator('iframe').locator('#cellucid-startup-failure')).toBeVisible();
+  await page.keyboard.type('adata.obs');
+  await expect(cell).toHaveValue('adata.obs');
 });
 
 const ANALYSIS_CODE = '**/assets/js/app/analysis/comparison-module.js?v=*';
@@ -119,6 +135,71 @@ test('analysis tools that do not load say so', async ({ page }) => {
   await analysis.release();
   await expect(page.locator('.notification-center .notification-message', { hasText: ANALYSIS_FAILED })).toHaveCount(1);
   expect(errors.filter(text => text.includes(ANALYSIS_FAILED))).toHaveLength(1);
+});
+
+test('a file reader that ends without a word is noticed: the next read starts a new one, which shows the gene', async ({ page }) => {
+  const errors = consoleErrors(page);
+  await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
+  await dismissWelcome(page);
+  await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+  await waitForHistory(page);
+  const script = WORKER_SCRIPTS.get('annDataReaderWorker').source;
+  const readers = () => page.workers().filter(worker => new URL(worker.url()).pathname === script);
+  await expect.poll(() => readers().length).toBeGreaterThan(0);
+  // Each ends as the browser may end a worker for memory: no event reaches the page.
+  await Promise.all(readers().map(async reader => {
+    const ended = new Promise(resolve => reader.once('close', resolve));
+    await reader.evaluate(() => self.close()).catch(() => {});
+    await ended;
+  }));
+  const steps = () => page.evaluate(() => window._cellucidHistories.current().active.steps.size);
+  const before = await steps();
+  await takeSteps(page, [['color.by', { field: { source: 'var', key: 'CD3E' } }]]);
+  expect(await steps()).toBe(before + 1);
+  expect(readers().length).toBeGreaterThan(0);
+  expect(errors).toEqual([]);
+});
+
+// The same for every other worker, here the pool's (`workers/worker-script.js` `startWorker`): a worker that ends with
+// no event of the browser leaves nothing waiting, and the next run starts the pool again.
+test('a pool worker that ends without a word is noticed: nothing waits on it, and the next run starts the pool again', async ({ page }) => {
+  const pageErrors = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
+  await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+  const run = () => page.evaluate(async () => {
+    const { runKernel } = await import('/assets/js/app/worker-pool/kernel-run.js');
+    const { makeStream } = await import('/assets/js/numerics/rng.js');
+    const program = (await (await import('/assets/js/numerics/programs/index.js')).loadPrograms()).find(each => each.id === 'matrix-totals');
+    const [example] = program.examples;
+    try {
+      const { made } = await runKernel(program, { params: example.params, inputs: example.inputs(makeStream(1)) });
+      return { workers: made.workers };
+    } catch (error) {
+      return { failed: String(error?.message ?? error), code: error?.code ?? null };
+    }
+  });
+  // The pool's workers, started and waiting for work (a run's gang ends its own once it is over).
+  await page.evaluate(async () => {
+    const { getWorkerPool } = await import('/assets/js/app/worker-pool/worker-pool.js');
+    await getWorkerPool().init();
+  });
+  const members = () => page.workers().filter(worker => /\/pool-worker\./.test(new URL(worker.url()).pathname));
+  await expect.poll(() => members().length).toBeGreaterThan(0);
+  await Promise.all(members().map(async member => {
+    const ended = new Promise(resolve => member.once('close', resolve));
+    await member.evaluate(() => self.close()).catch(() => {});
+    await ended;
+  }));
+  // A run asked as the end is heard fails saying so; one asked after it starts a new pool.
+  const next = await run();
+  if (next.failed !== undefined) {
+    expect(next).toEqual({ code: 'worker-failed', failed: expect.stringContaining('stopped without a word') });
+    expect((await run()).workers).toBeGreaterThan(0);
+  } else {
+    expect(next.workers).toBeGreaterThan(0);
+  }
+  expect(pageErrors).toEqual([]);
 });
 
 // The page takes up its analysis code as its start reaches the dataset
@@ -293,11 +374,14 @@ test.describe('the pool of a page asked to leave', () => {
         const { made } = await runKernel(program, { params: example.params, inputs: example.inputs(makeStream(1)) });
         return { workers: made.workers };
       } catch (error) {
-        return { failed: String(error?.message ?? error) };
+        return { failed: String(error?.message ?? error), code: error?.code ?? null };
       }
     });
     const failed = await run();
-    expect(failed.failed, JSON.stringify(failed)).toMatch(/could not be loaded: the server answered 404 for \/assets\/js\/app\/worker-pool\/pool-worker\.js/);
+    expect(failed).toEqual({
+      code: 'worker-failed',
+      failed: expect.stringContaining('could not be loaded: the server answered 404 for /assets/js/app/worker-pool/pool-worker.js'),
+    });
     // A task's turn after the failure, then another: anything left unhandled would be said by now.
     await page.evaluate(() => new Promise(resolve => setTimeout(() => setTimeout(resolve, 0), 0)));
     expect(pageErrors).toEqual([]);

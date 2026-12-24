@@ -88,6 +88,7 @@ test('UI teardown attempts every owner and aggregates exact sync and async failu
   const terminalPromise = destroy();
   await assert.rejects(terminalPromise, error => {
     assert.ok(error instanceof AggregateError);
+    assert.equal(error.code, 'teardown-incomplete');
     assert.equal(error.message, 'UI teardown failed.');
     assert.deepEqual(error.errors, [syncFailure, asyncFailure]);
     return true;

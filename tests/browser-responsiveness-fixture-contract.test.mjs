@@ -9,7 +9,8 @@
  * a body does it). Served over HTTP the same file holds it for none (a
  * fixture written for the spec, or the datasets repository's own host). A routed
  * dataset makes the harness the long task such a spec reports
- * (`helpers/served-fixture.mjs`; measured: 38_decisions_testing_and_hosted_runners.md).
+ * (`helpers/served-fixture.mjs`; measured:
+ * 38_decisions_testing_and_hosted_runners/measurements.md).
  */
 
 import assert from 'node:assert/strict';

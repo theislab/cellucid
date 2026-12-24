@@ -10,6 +10,8 @@
  * only when its action brings the result up to date (`rerun`): a highlight
  * then takes the cells the view shows now, and is no longer stale.
  */
+import { readFile } from 'node:fs/promises';
+
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
@@ -39,7 +41,7 @@ async function open(page) {
   await page.locator('#history-block').scrollIntoViewIfNeeded();
 }
 
-/** The tracker in use as plain facts. */
+/** The history in use as plain facts. */
 function facts(page) {
   return page.evaluate(async () => {
     const history = window._cellucidHistories.current();
@@ -96,7 +98,7 @@ test('steps, undo and redo, a branch made by acting after going back, a group, t
   expect((await facts(page)).steps).toBe(before.steps);
   await page.locator('#history-undo-btn').click();
   const ask = page.locator('dialog.confirm-dialog');
-  await expect(page.locator('.confirm-dialog-title')).toHaveText('Keep your changes first?');
+  await expect(page.locator('.confirm-dialog h2')).toHaveText('Keep your changes first?');
   await ask.getByRole('button', { name: 'Keep and go' }).click();
   await expect.poll(async () => (await facts(page)).steps).toBe(before.steps + 1);
   await page.locator('#history-recording').click();
@@ -206,6 +208,16 @@ test('steps, undo and redo, a branch made by acting after going back, a group, t
     await page.evaluate(() => {
       for (const filling of document.querySelectorAll('.spec-filling')) filling.remove();
     });
+  });
+  await test.step('Save script (.py): the cells hidden on the branch shown are a condition of the file saved', async () => {
+    await page.locator('#history-menu-btn').click();
+    const saving = page.waitForEvent('download');
+    await page.locator('#history-menu [data-history-command="script-file"]').click();
+    const saved = await saving;
+    // WebKit on Linux names a download with underscores in place of its spaces.
+    expect(saved.suggestedFilename()).toMatch(/[ _]Branch[ _]1[ _]script\.py$/);
+    const text = await readFile(await saved.path(), 'utf8');
+    expect(text).toMatch(/^adata = whole\[~whole\.obs\["cell_type"\]\.isin\(\["alpha", "gamma"\]\)\]\.copy\(\)/m);
   });
   expect(errors).toEqual([]);
 });
@@ -360,6 +372,8 @@ test('a stale step: Run again brings a highlight up to date; a keyframe holds th
   await takeSteps(page, [hide(['alpha']), ['camera.set', await turnedCamera(page, 30)]]);
 
   const keyframe = page.locator('#history-graph .hg-row', { has: page.locator('.hg-label', { hasText: /^Saved keyframe/ }) });
+  // A row's tools show under the pointer.
+  await keyframe.hover();
   await keyframe.locator('.hg-details-btn').click();
   // A keyframe holds the camera it captured (`captures: ['camera']`): the
   // camera moving on after it makes it no older.
@@ -367,6 +381,7 @@ test('a stale step: Run again brings a highlight up to date; a keyframe holds th
   await expect(keyframe.locator('.history-detail-warning')).toHaveCount(0);
   await expect(keyframe.getByRole('button', { name: 'Run again' })).toHaveCount(0);
   const highlight = page.locator('#history-graph .hg-row', { has: page.locator('.hg-label', { hasText: /^Highlight: / }) });
+  await highlight.hover();
   await highlight.locator('.hg-details-btn').click();
   // Each reason names its own input and the step that changed it.
   await expect(highlight.locator('.history-detail-warning')).toContainText(/Stale: Filters changed at step \d+ \(“Hid alpha”\)\./);
@@ -399,7 +414,7 @@ test('a stale step: Run again brings a highlight up to date; a keyframe holds th
   expect(errors).toEqual([]);
 });
 
-test('a group says where the step shown is inside it; search by the part changed and the day; the (i) tip opens History settings', async ({ page }) => {
+test('a group says where the step shown is inside it; search by the part changed and the day; the (i) tip opens History settings, each on one line with its (i)', async ({ page }) => {
   const errors = observeProductErrors(page);
   await open(page);
   // The fixture opens colored by cell_type: score first, then back to cell_type, are both steps.
@@ -440,6 +455,32 @@ test('a group says where the step shown is inside it; search by the part changed
   await expect(tip).toBeHidden();
   await expect(page.locator('#history-settings')).toBeVisible();
   await expect(page.locator('#history-settings-btn')).toHaveAttribute('aria-expanded', 'true');
+  // Each setting's label is one line; a switch's detail is behind its (i).
+  const rows = await page.locator('#history-settings [data-history-setting-row]').evaluateAll(lines => lines.map(line => {
+    const label = line.querySelector('.switch-label, label');
+    const range = document.createRange();
+    range.selectNodeContents(label);
+    return {
+      label: label.textContent,
+      lines: new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size,
+      tip: line.querySelector('[role="switch"]') === null || line.querySelector('.info-btn') !== null,
+    };
+  }));
+  expect(rows.length).toBeGreaterThan(4);
+  expect(rows.filter(row => row.lines !== 1 || !row.tip)).toEqual([]);
+
+  // The person's name is kept as its box is left, and taken away when it is emptied.
+  const name = page.locator('#history-setting-personName');
+  const kept = () => page.evaluate(() => JSON.parse(localStorage.getItem('cellucid:history-settings') ?? '{}').personName ?? null);
+  for (const [typed, stored] of [['Ada Lovelace', 'Ada Lovelace'], ['', null]]) {
+    await name.click();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.press('Delete');
+    await page.keyboard.type(typed);
+    await page.keyboard.press('Tab');
+    await expect.poll(kept).toBe(stored);
+    await expect(name).toHaveValue(typed);
+  }
   expect(errors).toEqual([]);
 });
 
@@ -457,6 +498,7 @@ test('Show this step’s view puts the camera back where the step kept it, even 
   await takeSteps(page, [hide(['alpha'])]);
   const steps = (await facts(page)).steps;
   const first = row(page, 'Color: score');
+  await first.hover();
   await first.locator('.hg-details-btn').click();
   await first.getByRole('button', { name: 'Show this step’s view' }).click();
   await expect.poll(() => page.evaluate(() => window._cellucidViewer.getViewCameraState('live').orbit.theta)).toBeCloseTo(kept.orbit.theta, 6);
@@ -485,7 +527,7 @@ test('memory: once the history passes what the device has room for, the status l
   const dialog = page.locator('#history-memory-dialog');
   await expect(dialog).toBeVisible();
   const first = dialog.locator('.history-memory-item').first();
-  await expect(first.locator('.history-memory-part')).toHaveText('Highlights at step 1');
+  await expect(first.locator('.history-memory-part')).toHaveText('Highlights at step 1 (“Highlighted gamma”)');
   await first.getByRole('button', { name: /^Show step 1/ }).click();
   await expect(dialog).toBeHidden();
   await expect(page.locator('#history-graph .hg-details')).toHaveCount(1);

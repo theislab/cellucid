@@ -19,7 +19,7 @@ export function assertExactGitHubLogin(value, label) {
     typeof value !== 'string' ||
     !isCanonicalGitHubAccount(value)
   ) {
-    throw new Error(`${label} must be an exact GitHub account login`);
+    throw Object.assign(new Error(`${label} must be an exact GitHub account login`), { code: 'github-account-login' });
   }
   return value;
 }
@@ -34,7 +34,7 @@ export function assertExactAnnotationUserKey(value, label) {
       value !== `ghid_${Number(value.slice(5))}`
     )
   ) {
-    throw new Error(`${label} must be "local" or an exact ghid identity`);
+    throw Object.assign(new Error(`${label} must be "local" or an exact ghid identity`), { code: 'annotation-repo-user' });
   }
   return value;
 }
@@ -46,9 +46,9 @@ export function requireResolvedAnnotationBranch(sync) {
     !branch ||
     /^\s|\s$/.test(branch)
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       'GitHub did not provide an exact resolved branch for the annotation repository'
-    );
+    ), { code: 'github-branch-unresolved' });
   }
   return branch;
 }
@@ -62,9 +62,9 @@ export function requireAnnotationBranchMode(meta) {
     !Object.hasOwn(meta, 'branchMode') ||
     (meta.branchMode !== 'default' && meta.branchMode !== 'explicit')
   ) {
-    throw new Error(
+    throw Object.assign(new Error(
       'Stored annotation repository metadata must contain exactly branchMode'
-    );
+    ), { code: 'annotation-repo-branch-mode' });
   }
   return meta.branchMode;
 }
@@ -72,9 +72,9 @@ export function requireAnnotationBranchMode(meta) {
 export function requireGitHubRepositoryFullName(repoInfo) {
   const value = repoInfo?.full_name;
   if (!isCanonicalGitHubRepositoryFullName(value)) {
-    throw new Error(
+    throw Object.assign(new Error(
       'GitHub repository metadata must include an exact full_name'
-    );
+    ), { code: 'github-repository-name' });
   }
   return value;
 }

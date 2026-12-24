@@ -4,13 +4,15 @@
  * `ALLOWED_ORIGINS`, a local relay) and this machine (served stores, the
  * address box, kept parts), which adds `0.0.0.0`. Exact tables per host
  * form; the origin allowlist answers by the first (one table, not a second
- * copy that lacks lower-casing or a bare `::1`).
+ * copy that lacks lower-casing or a bare `::1`). And whether it is this
+ * machine or one on its own network, which a page does not read because a
+ * file from elsewhere names it.
  */
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { isLoopbackHostname, isSecureContextLoopbackHost } from '../assets/js/utils/loopback.js';
+import { isLocalNetworkHost, isLoopbackHostname, isSecureContextLoopbackHost } from '../assets/js/utils/loopback.js';
 import { parseOriginAllowlist } from '../assets/js/utils/origin-allowlist.js';
 
 // host -> [trusted over plain HTTP, this machine]
@@ -47,6 +49,19 @@ test('each host form: trusted over plain HTTP, and this machine', () => {
     assert.equal(isSecureContextLoopbackHost(host), trusted, `trusted: ${JSON.stringify(host)}`);
     assert.equal(isLoopbackHostname(host), here, `this machine: ${JSON.stringify(host)}`);
   }
+});
+
+test('this machine or one on its network, however its address is written', () => {
+  const at = address => isLocalNetworkHost(new URL(address).hostname);
+  for (const address of [
+    'http://localhost:8765/', 'http://LOCALHOST./', 'http://127.0.0.1/', 'http://127.1/', 'http://2130706433/', 'http://0x7f.0.0.1/', 'http://0.0.0.0/',
+    'http://[::1]/', 'http://[::]/', 'http://[::ffff:192.168.0.1]/', 'http://[fd00::12]/', 'http://[fe80::1]/',
+    'http://10.0.0.1/', 'http://172.16.0.1/', 'http://172.31.255.1/', 'http://192.168.1.5/', 'http://169.254.169.254/', 'http://printer/', 'http://nas.local/',
+  ]) assert.equal(at(address), true, address);
+  for (const address of [
+    'https://example.org/', 'https://zenodo.org/', 'http://172.15.0.1/', 'http://172.32.0.1/', 'http://11.0.0.1/', 'http://192.169.0.1/', 'http://[2001:db8::1]/',
+    'https://localhost.example.org/', 'https://127.0.0.1.nip.io/',
+  ]) assert.equal(at(address), false, address);
 });
 
 test('an origin allowlist takes plain HTTP only on a trusted loopback host, never 0.0.0.0', () => {

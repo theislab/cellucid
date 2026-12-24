@@ -17,8 +17,8 @@ import { createActionCatalog, defineAction } from '../assets/js/app/actions/cata
 import { createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { createDomainRegistry } from '../assets/js/app/actions/domains.js';
 import { historyActions } from '../assets/js/app/actions/definitions/history.js';
-import { createHistory, renamedIds } from '../assets/js/app/history/history.js';
-import { trackerId } from './history-fake-page.mjs';
+import { createHistoryController, renamedIds } from '../assets/js/app/history/history.js';
+import { historyId } from './history-fake-page.mjs';
 
 const NAME = Object.freeze({ type: 'object', additionalProperties: false, required: ['name'], properties: { name: { type: 'string' } } });
 
@@ -59,10 +59,10 @@ async function page() {
   });
   let t = 0;
   let n = 100;
-  const history = createHistory({
-    dispatcher, domains, dataset: { id: 'd1', name: 'Demo', cellOrder: null }, newTrackerId: () => trackerId(++n), now: () => ++t * 1000,
+  const history = createHistoryController({
+    dispatcher, domains, dataset: { id: 'd1', name: 'Demo', cellOrder: null }, newHistoryId: () => historyId(++n), now: () => ++t * 1000,
   });
-  await history.startTracker();
+  await history.startHistory();
   const act = async (type, params = {}) => (await dispatcher.dispatch(type, params, {})).outcome;
   return { history, act };
 }

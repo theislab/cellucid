@@ -37,6 +37,7 @@
  */
 
 import { crc32 } from './crc32.js';
+import { ContractError } from '../../utils/errors.js';
 
 const LOCAL_SIGNATURE = 0x04034b50;
 const CENTRAL_SIGNATURE = 0x02014b50;
@@ -100,16 +101,16 @@ function zip64Extra(values) {
 function nameBytesOf(path) {
   if (typeof path !== 'string' || path.length === 0 || path.startsWith('/') || path.includes('\\') ||
       /[\u0000-\u001f\u007f]/.test(path) || /^[A-Za-z]:/.test(path)) {
-    throw new TypeError(`'${path}' cannot name a ZIP entry: an entry is named by a relative path.`);
+    throw new ContractError('zip-entry-name-relative', `'${path}' cannot name a ZIP entry: an entry is named by a relative path.`);
   }
   const parts = path.split('/');
   if (parts.some(part => part === '' || part === '.' || part === '..')) {
-    throw new TypeError(`'${path}' cannot name a ZIP entry: no part of its path may be empty, '.' or '..'.`);
+    throw new ContractError('zip-entry-name-parts', `'${path}' cannot name a ZIP entry: no part of its path may be empty, '.' or '..'.`);
   }
   // The name exactly as given: a reader matches it against the names the
   // archive's own documents use (a Zarr store's keys), byte for byte.
   const bytes = encoder.encode(path);
-  if (bytes.length > UINT16_MAX) throw new RangeError(`The ZIP entry name '${path.slice(0, 40)}…' is longer than a ZIP name field holds (65,535 bytes).`);
+  if (bytes.length > UINT16_MAX) throw Object.assign(new RangeError(`The ZIP entry name '${path.slice(0, 40)}…' is longer than a ZIP name field holds (65,535 bytes).`), { code: 'zip-entry-name-length' });
   return bytes;
 }
 
@@ -232,7 +233,7 @@ function endRecords(entries, size, offset) {
  */
 export function createZipWriter(sink) {
   if (sink === null || typeof sink !== 'object' || typeof sink.write !== 'function') {
-    throw new TypeError('A ZIP writer writes to a sink with write(part).');
+    throw new ContractError('zip-writer-sink', 'A ZIP writer writes to a sink with write(part).');
   }
   let offset = 0;
   let count = 0;
@@ -265,10 +266,10 @@ export function createZipWriter(sink) {
   }
 
   function add(path, data, { crc = null } = {}) {
-    if (finished) return Promise.reject(new Error('The ZIP archive is finished: no entry can be added.'));
+    if (finished) return Promise.reject(Object.assign(new Error('The ZIP archive is finished: no entry can be added.'), { code: 'zip-writer-finished' }));
     const isBlob = typeof Blob !== 'undefined' && data instanceof Blob;
-    if (!isBlob && !(data instanceof Uint8Array)) return Promise.reject(new TypeError('A ZIP entry holds a Uint8Array or a Blob.'));
-    if (isBlob && !Number.isInteger(crc)) return Promise.reject(new TypeError('A Blob entry needs its CRC-32 (crc).'));
+    if (!isBlob && !(data instanceof Uint8Array)) return Promise.reject(new ContractError('zip-entry-content', 'A ZIP entry holds a Uint8Array or a Blob.'));
+    if (isBlob && !Number.isInteger(crc)) return Promise.reject(new ContractError('zip-blob-crc', 'A Blob entry needs its CRC-32 (crc).'));
     let nameBytes;
     try {
       nameBytes = nameBytesOf(path);
@@ -279,9 +280,9 @@ export function createZipWriter(sink) {
     // that normalizes (`names.js` `entryPath`, macOS's unzip): refused.
     const key = path.normalize('NFC');
     if (paths.has(key)) {
-      return Promise.reject(new Error(paths.get(key) === path
+      return Promise.reject(Object.assign(new Error(paths.get(key) === path
         ? `The ZIP archive already has an entry '${path}'.`
-        : `The ZIP entry '${path}' is the entry '${paths.get(key)}' written in another Unicode form; readers that normalize names would take them for one.`));
+        : `The ZIP entry '${path}' is the entry '${paths.get(key)}' written in another Unicode form; readers that normalize names would take them for one.`), { code: 'zip-entry-name-twice' }));
     }
     paths.set(key, path);
     const run = queue.then(async () => {
@@ -300,7 +301,7 @@ export function createZipWriter(sink) {
   }
 
   async function finish() {
-    if (finished) throw new Error('The ZIP archive is finished already.');
+    if (finished) throw Object.assign(new Error('The ZIP archive is finished already.'), { code: 'zip-writer-finished' });
     finished = true;
     await queue;
     if (segmentUsed > 0) directory.push(segment.subarray(0, segmentUsed));

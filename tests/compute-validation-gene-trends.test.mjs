@@ -54,7 +54,7 @@ import { makeStream } from '../assets/js/numerics/rng.js';
 import { pythonFloatText } from '../assets/js/utils/format-units.js';
 import { array, categorical, mapping, minimalAnnData, sparse, stringFrame } from './helpers/anndata-store.mjs';
 import { computeInline } from './helpers/compute-inline.mjs';
-import { loadFieldsOf, openComputePage, readElement, stepsOf } from './helpers/compute-page.mjs';
+import { historyOf, loadFieldsOf, openComputePage, openHistory, readElement, stepsOf } from './helpers/compute-page.mjs';
 import { openReader, releaseTargets } from './helpers/compute-reads.mjs';
 import { elementOf } from './helpers/compute-run.mjs';
 import { datasetSource, readCodes, readPass, readRows, skipAbsentDataset } from './helpers/dataset-folder.mjs';
@@ -642,7 +642,7 @@ test('on a page: Automatic follows the dataset\'s pseudotime along the highly va
   await page.act('compute.gene-trends', {});
   await page.compute.queue.whenIdle();
   assert.deepEqual(stepsOf(page.history).map(([label, , type]) => [type, label]), [['compute.gene-trends', 'Fitted gene trends']]);
-  assert.deepEqual(page.loaded, ['Loading field: dpt_pseudotime'], 'the pseudotime is read for the open cells once, as any field');
+  assert.deepEqual(page.loaded, ['Load field: dpt_pseudotime'], 'the pseudotime is read for the open cells once, as any field');
   const held = indexOf(page.computed.value()).byKey.get('varm/gene_trends_all');
   assert.ok(held !== undefined, 'the trends of the one lineage are mounted');
   const { recipe } = held.result;
@@ -666,7 +666,7 @@ test('on a page: along a Palantir pseudotime with two fates each lineage has tre
   const n = 300;
   const page = await openTrendsPage(t, n, { arms: true });
   const field = page.state.obsData.fields.find(each => (each._originalKey ?? each.key) === 'cell_type');
-  Object.assign(field, { categories: ['a', 'b', 'c'], codes: Int8Array.from({ length: n }, (_, cell) => cell % 3), loaded: true });
+  Object.assign(field, { categories: ['a', 'b', 'c'], codes: Uint8Array.from({ length: n }, (_, cell) => cell % 3), loaded: true });
   const palantir = await page.act('compute.palantir', { root: { field: 'cell_type', category: 'a', cell: 0 }, terminal_states: { field: 'cell_type', categories: ['b', 'c'] }, num_waypoints: 60, knn: 15 });
   assert.deepEqual([palantir.terminal_states, palantir.unreached_terminals], [2, 0]);
   const trends = await page.act('compute.gene-trends', { pseudotime: 'palantir_pseudotime' });
@@ -705,14 +705,36 @@ test('on a page: a column of an obsm element is a pseudotime, recorded as its el
   const byField = await readElement(page, second.id, 'varm', trends.key);
   assert.ok(bitsOf(byColumn.parts.values).equals(bitsOf(byField.parts.values)));
   // A column past the element's width names no field.
-  await assert.rejects(page.act('compute.gene-trends', { pseudotime: 'X_diffmap[2]' }), /Pseudotime: there is no obs field "X_diffmap\[2\]"/);
+  await assert.rejects(page.act('compute.gene-trends', { pseudotime: 'X_diffmap[2]' }), { code: 'no-such-numeric-field' });
+});
+
+test('on a page: along a pseudotime another run took the place of, a lineage\'s fates or a component of its map, the trends are made again alike', async t => {
+  const n = 300;
+  const root = { field: 'cell_type', category: 'a', cell: 0 };
+  const terminal_states = { field: 'cell_type', categories: ['b', 'c'] };
+  const sender = await openTrendsPage(t, n, { arms: true });
+  const palantir = cell => sender.act('compute.palantir', { root: { ...root, cell }, terminal_states, num_waypoints: 60, knn: 15 });
+  await palantir(0);
+  const fates = await sender.act('compute.gene-trends', { pseudotime: 'palantir_pseudotime' });
+  await sender.act('compute.dpt', { root });
+  const component = await sender.act('compute.gene-trends', { pseudotime: 'X_diffmap[1]', key_added: 'component' });
+  await palantir(6);
+  await sender.act('compute.diffmap', { n_comps: 7 });
+  await sender.compute.queue.whenIdle();
+  const page = await openTrendsPage(t, n, { arms: true });
+  await openHistory(page, historyOf(sender));
+  for (const { result, arrays } of [fates, component]) {
+    await page.compute.make(result);
+    await page.compute.queue.whenIdle();
+    for (const { slot, key } of arrays) assert.deepEqual((await readElement(page, result, slot, key)).parts, (await readElement(sender, result, slot, key)).parts, key);
+  }
 });
 
 test('on a page: a pseudotime that is no number, holds one value or is missing is refused with the option\'s label; a stored lineage\'s trends move the keys on', async t => {
   const page = await openTrendsPage(t, 120, { trends: true });
-  await assert.rejects(page.act('compute.gene-trends', { pseudotime: 'cell_type' }), /Pseudotime: "cell_type" is not numeric/);
-  await assert.rejects(page.act('compute.gene-trends', { pseudotime: 'batch_size' }), /Pseudotime: "batch_size" holds one value, 3, on the 120 cells/);
-  await assert.rejects(page.act('compute.gene-trends', { pseudotime: 'velocity_pseudotime' }), /Pseudotime: there is no obs field "velocity_pseudotime"/);
+  await assert.rejects(page.act('compute.gene-trends', { pseudotime: 'cell_type' }), { code: 'field-not-numeric' });
+  await assert.rejects(page.act('compute.gene-trends', { pseudotime: 'batch_size' }), { code: 'field-one-value' });
+  await assert.rejects(page.act('compute.gene-trends', { pseudotime: 'velocity_pseudotime' }), { code: 'no-such-numeric-field' });
   // The file stores varm['gene_trends_all']: the run's keys are numbered, every one of the set together.
   await page.act('compute.gene-trends', {});
   await page.compute.queue.whenIdle();

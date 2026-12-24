@@ -40,7 +40,7 @@ import {
   computeDifferentialOfColumns,
   computeDifferentialOfSubset,
   setTwoGroupContext,
-} from '../assets/js/app/analysis/operations/operation-handlers.js';
+} from '../assets/js/app/analysis/operations/two-group-tests.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -97,7 +97,7 @@ function stubDataLayer(columns, pointCount, { subsets = true } = {}) {
     reads,
     resolveExpressionMatrix: () => ({ matrix: 'X', read: null, label: 'Mapped (X)' }),
     // Genes are read for every open cell (no gene sample).
-    geneCellsOf: async () => null,
+    geneCellsOf: async () => null, geneCellsNow: () => null,
     matrixHoldsCounts: () => false,
     expressionTransformOf: () => ({ normalize: false, log1p: false }),
     runValues: async () => ({ transform: { normalize: false, log1p: false }, sizes: null, key: 'raw', record: null }),
@@ -171,7 +171,7 @@ function groupsOf(pointCount, seed) {
   return { a: Uint32Array.from(a), b: Uint32Array.from(b) };
 }
 
-test('a run over some cells reads as many genes as the memory gate holds, never every gene unless they fit', async t => {
+test('a run over some cells reads as many genes as the memory gate holds, never every gene unless they fit, and gives its job no time of whole genes read', async t => {
   const pointCount = 400;
   const geneCount = 60;
   const columns = makeColumns(pointCount, geneCount, 1);
@@ -192,6 +192,8 @@ test('a run over some cells reads as many genes as the memory gate holds, never 
     tuner,
     route: null,
     cells,
+    // A sample of the cells reads fewer of them: no time of whole genes read.
+    job: { id: 'job-1', addReadingTime: () => assert.fail('a read over some cells is no read of whole genes') },
     dispatch: async task => {
       assert.ok(task.block !== null && task.columns === null, 'a task over some cells carries its block');
       return task.genes;

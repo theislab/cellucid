@@ -47,8 +47,8 @@ const MAX_BLOCK_BYTES = 128 * 1024;
  */
 const LITERALS = new Uint8Array(MAX_BLOCK_BYTES);
 
-function corrupt(detail) {
-  return new ZarrFormatError(`Zstandard data is corrupt: ${detail}.`);
+function corrupt(code, detail) {
+  return new ZarrFormatError(code, `Zstandard data is corrupt: ${detail}.`);
 }
 
 function highBit(value) {
@@ -111,7 +111,7 @@ function buildFseTable(counts, symbolCount, accuracyLog) {
       do position = (position + step) & mask; while (position > high);
     }
   }
-  if (position !== 0) throw corrupt('an FSE table does not fill its states');
+  if (position !== 0) throw corrupt('zstd-fse-table-fill-states', 'an FSE table does not fill its states');
   for (let state = 0; state < size; state++) {
     const x = next[symbol[state]]++;
     const n = accuracyLog - highBit(x);
@@ -141,11 +141,11 @@ function peekForward(src, position, count) {
  * Returns the table and the byte after the description.
  */
 function readFseTable(src, start, end, maxSymbol, maxAccuracyLog) {
-  if (start >= end) throw corrupt('an FSE table description is missing');
+  if (start >= end) throw corrupt('zstd-fse-table-description-missing', 'an FSE table description is missing');
   let position = start * 8;
   const accuracyLog = peekForward(src, position, 4) + 5;
   position += 4;
-  if (accuracyLog > maxAccuracyLog) throw corrupt(`an FSE table has accuracy ${accuracyLog}, above ${maxAccuracyLog}`);
+  if (accuracyLog > maxAccuracyLog) throw corrupt('zstd-fse-table-accuracy-above', `an FSE table has accuracy ${accuracyLog}, above ${maxAccuracyLog}`);
   const counts = new Int16Array(maxSymbol + 1);
   let remaining = (1 << accuracyLog) + 1;
   let threshold = 1 << accuracyLog;
@@ -161,7 +161,7 @@ function readFseTable(src, start, end, maxSymbol, maxAccuracyLog) {
         zeros += flag;
         if (flag !== 3) break;
       }
-      if (zeros > maxSymbol) throw corrupt('an FSE table names too many symbols');
+      if (zeros > maxSymbol) throw corrupt('zstd-fse-table-names-too-many', 'an FSE table names too many symbols');
       while (symbol < zeros) counts[symbol++] = 0;
     }
     const max = (2 * threshold - 1) - remaining;
@@ -184,9 +184,9 @@ function readFseTable(src, start, end, maxSymbol, maxAccuracyLog) {
       threshold >>= 1;
     }
   }
-  if (remaining !== 1) throw corrupt('an FSE table does not add up');
+  if (remaining !== 1) throw corrupt('zstd-fse-table-add-up', 'an FSE table does not add up');
   const next = (position + 7) >>> 3;
-  if (next > end) throw corrupt('an FSE table description runs past its block');
+  if (next > end) throw corrupt('zstd-fse-table-description-runs-past', 'an FSE table description runs past its block');
   return { table: buildFseTable(counts, symbol, accuracyLog), next };
 }
 
@@ -197,9 +197,9 @@ function readFseTable(src, start, end, maxSymbol, maxAccuracyLog) {
  */
 class BackwardBits {
   constructor(src, start, end) {
-    if (end <= start) throw corrupt('a bit stream is empty');
+    if (end <= start) throw corrupt('zstd-bit-stream-empty', 'a bit stream is empty');
     const last = src[end - 1];
-    if (last === 0) throw corrupt('a bit stream has no end marker');
+    if (last === 0) throw corrupt('zstd-bit-stream-end-marker', 'a bit stream has no end marker');
     this.src = src;
     this.start = start;
     this.position = (end - 1 - start) * 8 + highBit(last);
@@ -238,7 +238,7 @@ function fseWeights(src, start, end) {
   let state1 = bits.read(table.accuracyLog);
   let state2 = bits.read(table.accuracyLog);
   for (;;) {
-    if (weights.length > 255) throw corrupt('a Huffman table has too many weights');
+    if (weights.length > 255) throw corrupt('zstd-huffman-table-too-many-weights', 'a Huffman table has too many weights');
     weights.push(table.symbol[state1]);
     state1 = table.base[state1] + bits.read(table.bits[state1]);
     if (bits.position < 0) {
@@ -252,7 +252,7 @@ function fseWeights(src, start, end) {
       break;
     }
   }
-  if (weights.length > 255) throw corrupt('a Huffman table has too many weights');
+  if (weights.length > 255) throw corrupt('zstd-huffman-table-too-many-weights', 'a Huffman table has too many weights');
   return weights;
 }
 
@@ -261,18 +261,18 @@ function fseWeights(src, start, end) {
  * (`symbol` and `bits` per `maxBits`-bit prefix) and the byte after it.
  */
 function readHuffmanTable(src, start, end) {
-  if (start >= end) throw corrupt('a Huffman table is missing');
+  if (start >= end) throw corrupt('zstd-huffman-table-missing', 'a Huffman table is missing');
   const header = src[start];
   let weights;
   let next;
   if (header < 128) {
     next = start + 1 + header;
-    if (next > end) throw corrupt('a Huffman table runs past its block');
+    if (next > end) throw corrupt('zstd-huffman-table-runs-past-block', 'a Huffman table runs past its block');
     weights = fseWeights(src, start + 1, next);
   } else {
     const count = header - 127;
     next = start + 1 + ((count + 1) >> 1);
-    if (next > end) throw corrupt('a Huffman table runs past its block');
+    if (next > end) throw corrupt('zstd-huffman-table-runs-past-block', 'a Huffman table runs past its block');
     weights = new Array(count);
     for (let i = 0; i < count; i++) {
       const byte = src[start + 1 + (i >> 1)];
@@ -281,16 +281,16 @@ function readHuffmanTable(src, start, end) {
   }
   let total = 0;
   for (const weight of weights) {
-    if (weight > 11) throw corrupt('a Huffman weight is above 11');
+    if (weight > 11) throw corrupt('zstd-huffman-weight-above-11', 'a Huffman weight is above 11');
     if (weight > 0) total += 1 << (weight - 1);
   }
-  if (total === 0) throw corrupt('a Huffman table is empty');
+  if (total === 0) throw corrupt('zstd-huffman-table-empty', 'a Huffman table is empty');
   const maxBits = highBit(total) + 1;
-  if (maxBits > 11) throw corrupt('a Huffman code is longer than 11 bits');
+  if (maxBits > 11) throw corrupt('zstd-huffman-code-longer-11-bits', 'a Huffman code is longer than 11 bits');
   const rest = (1 << maxBits) - total;
-  if ((rest & (rest - 1)) !== 0) throw corrupt('Huffman weights do not add up');
+  if ((rest & (rest - 1)) !== 0) throw corrupt('zstd-huffman-weights-add-up', 'Huffman weights do not add up');
   weights.push(highBit(rest) + 1);
-  if (weights.length > 256) throw corrupt('a Huffman table has too many symbols');
+  if (weights.length > 256) throw corrupt('zstd-huffman-table-too-many-symbols', 'a Huffman table has too many symbols');
 
   const size = 1 << maxBits;
   const symbol = new Uint8Array(size);
@@ -313,9 +313,9 @@ function readHuffmanTable(src, start, end) {
 /** Decode one Huffman stream `[start, end)` into `out[from, to)`. */
 function huffmanStream(src, start, end, table, out, from, to) {
   const { symbol, bits, maxBits } = table;
-  if (end <= start) throw corrupt('a Huffman stream is empty');
+  if (end <= start) throw corrupt('zstd-huffman-stream-empty', 'a Huffman stream is empty');
   const last = src[end - 1];
-  if (last === 0) throw corrupt('a Huffman stream has no end marker');
+  if (last === 0) throw corrupt('zstd-huffman-stream-end-marker', 'a Huffman stream has no end marker');
   let position = (end - 1 - start) * 8 + highBit(last);
   const mask = (1 << maxBits) - 1;
   let o = from;
@@ -345,14 +345,14 @@ function huffmanStream(src, start, end, table, out, from, to) {
     position -= bits[prefix];
   }
   while (o < to) {
-    if (position <= 0) throw corrupt('a Huffman stream ends early');
+    if (position <= 0) throw corrupt('zstd-huffman-stream-ends-early', 'a Huffman stream ends early');
     const index = start;
     const word = (src[index] | (src[index + 1] << 8) | (src[index + 2] << 16)) & ((1 << position) - 1);
     const prefix = (word << (maxBits - position)) & mask;
     out[o++] = symbol[prefix];
     position -= bits[prefix];
   }
-  if (position !== 0) throw corrupt('a Huffman stream does not end where it should');
+  if (position !== 0) throw corrupt('zstd-huffman-stream-end', 'a Huffman stream does not end where it should');
 }
 
 /** Output of a frame: fixed when the size is known, growing otherwise. */
@@ -366,7 +366,7 @@ class Output {
   reserve(count) {
     const needed = this.length + count;
     if (needed <= this.bytes.length) return;
-    if (this.fixed) throw corrupt(`it decodes to more than the ${formatCountOf(this.bytes.length, 'byte')} expected`);
+    if (this.fixed) throw corrupt('zstd-decoded-size-over', `it decodes to more than the ${formatCountOf(this.bytes.length, 'byte')} expected`);
     const grown = new Uint8Array(Math.max(needed, this.bytes.length * 2));
     grown.set(this.bytes.subarray(0, this.length));
     this.bytes = grown;
@@ -391,12 +391,12 @@ function readLiterals(src, start, end, frame) {
       size = (b0 >> 4) | (src[p + 1] << 4) | (src[p + 2] << 12);
       p += 3;
     }
-    if (size > MAX_BLOCK_BYTES) throw corrupt('a literals section is larger than a block');
+    if (size > MAX_BLOCK_BYTES) throw corrupt('zstd-literals-section-larger-block', 'a literals section is larger than a block');
     if (type === 0) {
-      if (p + size > end) throw corrupt('raw literals run past their block');
+      if (p + size > end) throw corrupt('zstd-raw-literals-run-past-block', 'raw literals run past their block');
       return { literals: src.subarray(p, p + size), next: p + size };
     }
-    if (p >= end) throw corrupt('run-length literals are missing their byte');
+    if (p >= end) throw corrupt('zstd-run-length-literals-missing-byte', 'run-length literals are missing their byte');
     return { literals: frame.literalBuffer.subarray(0, size).fill(src[p]), next: p + 1 };
   }
   let size;
@@ -417,21 +417,21 @@ function readLiterals(src, start, end, frame) {
     compressedSize = (src[p + 2] >> 6) | (src[p + 3] << 2) | (src[p + 4] << 10);
     p += 5;
   }
-  if (size > MAX_BLOCK_BYTES) throw corrupt('a literals section is larger than a block');
+  if (size > MAX_BLOCK_BYTES) throw corrupt('zstd-literals-section-larger-block', 'a literals section is larger than a block');
   const literalsEnd = p + compressedSize;
-  if (literalsEnd > end) throw corrupt('compressed literals run past their block');
+  if (literalsEnd > end) throw corrupt('zstd-compressed-literals-run-past-block', 'compressed literals run past their block');
   if (type === 2) {
     const { table, next } = readHuffmanTable(src, p, literalsEnd);
     frame.huffman = table;
     p = next;
   } else if (frame.huffman === null) {
-    throw corrupt('literals repeat a Huffman table that was never sent');
+    throw corrupt('zstd-literals-repeat-huffman-table-sent', 'literals repeat a Huffman table that was never sent');
   }
   const out = frame.literalBuffer;
   if (streams === 1) {
     huffmanStream(src, p, literalsEnd, frame.huffman, out, 0, size);
   } else {
-    if (p + 6 > literalsEnd) throw corrupt('a four-stream jump table is truncated');
+    if (p + 6 > literalsEnd) throw corrupt('zstd-four-stream-jump-table-truncated', 'a four-stream jump table is truncated');
     const size1 = src[p] | (src[p + 1] << 8);
     const size2 = src[p + 2] | (src[p + 3] << 8);
     const size3 = src[p + 4] | (src[p + 5] << 8);
@@ -439,9 +439,9 @@ function readLiterals(src, start, end, frame) {
     const s2 = s1 + size1;
     const s3 = s2 + size2;
     const s4 = s3 + size3;
-    if (s4 > literalsEnd) throw corrupt('four-stream literals run past their section');
+    if (s4 > literalsEnd) throw corrupt('zstd-four-stream-literals-run-past', 'four-stream literals run past their section');
     const segment = (size + 3) >> 2;
-    if (3 * segment > size) throw corrupt('four-stream literals are too short');
+    if (3 * segment > size) throw corrupt('zstd-four-stream-literals-too-short', 'four-stream literals are too short');
     huffmanStream(src, s1, s2, frame.huffman, out, 0, segment);
     huffmanStream(src, s2, s3, frame.huffman, out, segment, 2 * segment);
     huffmanStream(src, s3, s4, frame.huffman, out, 2 * segment, 3 * segment);
@@ -453,12 +453,12 @@ function readLiterals(src, start, end, frame) {
 function sequenceTable(mode, src, p, end, predefined, maxSymbol, maxAccuracyLog, previous, what) {
   if (mode === 0) return { table: predefined, next: p };
   if (mode === 1) {
-    if (p >= end) throw corrupt(`the ${what} code is missing`);
-    if (src[p] > maxSymbol) throw corrupt(`a ${what} code is out of range`);
+    if (p >= end) throw corrupt('zstd-sequence-code-missing', `the ${what} code is missing`);
+    if (src[p] > maxSymbol) throw corrupt('zstd-sequence-code-range', `a ${what} code is out of range`);
     return { table: rleTable(src[p]), next: p + 1 };
   }
   if (mode === 2) return readFseTable(src, p, end, maxSymbol, maxAccuracyLog);
-  if (previous === null) throw corrupt(`${what} codes repeat a table that was never sent`);
+  if (previous === null) throw corrupt('zstd-sequence-table-not-sent', `${what} codes repeat a table that was never sent`);
   return { table: previous, next: p };
 }
 
@@ -498,28 +498,28 @@ function sequenceCodes(table, bases, extraBits) {
 function compressedBlock(src, start, end, frame, output) {
   const { literals, next } = readLiterals(src, start, end, frame);
   let p = next;
-  if (p >= end) throw corrupt('a block has no sequences section');
+  if (p >= end) throw corrupt('zstd-block-no-sequences', 'a block has no sequences section');
   let sequences = src[p++];
   if (sequences >= 128) {
     if (sequences === 255) {
-      if (p + 2 > end) throw corrupt('a sequence count is truncated');
+      if (p + 2 > end) throw corrupt('zstd-sequence-count-truncated', 'a sequence count is truncated');
       sequences = src[p] + (src[p + 1] << 8) + 0x7f00;
       p += 2;
     } else {
-      if (p >= end) throw corrupt('a sequence count is truncated');
+      if (p >= end) throw corrupt('zstd-sequence-count-truncated', 'a sequence count is truncated');
       sequences = ((sequences - 128) << 8) + src[p++];
     }
   }
   if (sequences === 0) {
-    if (p !== end) throw corrupt('a block has bytes after its literals');
+    if (p !== end) throw corrupt('zstd-block-bytes-after-literals', 'a block has bytes after its literals');
     output.reserve(literals.length);
     copyLiterals(output.bytes, output.length, literals, 0, literals.length);
     output.length += literals.length;
     return;
   }
-  if (p >= end) throw corrupt('the sequence compression modes are missing');
+  if (p >= end) throw corrupt('zstd-sequence-compression-modes-missing', 'the sequence compression modes are missing');
   const modes = src[p++];
-  if ((modes & 3) !== 0) throw corrupt('reserved sequence mode bits are set');
+  if ((modes & 3) !== 0) throw corrupt('zstd-reserved-sequence-mode-bits-set', 'reserved sequence mode bits are set');
   let found = sequenceTable(modes >> 6, src, p, end, LL_PREDEFINED, 35, 9, frame.literalLengths, 'literal length');
   const ll = found.table;
   found = sequenceTable((modes >> 4) & 3, src, found.next, end, OF_PREDEFINED, 31, 8, frame.offsets, 'offset');
@@ -549,9 +549,9 @@ function compressedBlock(src, start, end, frame, output) {
   // stream's start reads garbage that can only decode to bounded values, and
   // leaves the stream's position negative, which is refused below.
   let bitStart = found.next;
-  if (end <= bitStart) throw corrupt('a bit stream is empty');
+  if (end <= bitStart) throw corrupt('zstd-bit-stream-empty', 'a bit stream is empty');
   const lastByte = src[end - 1];
-  if (lastByte === 0) throw corrupt('a bit stream has no end marker');
+  if (lastByte === 0) throw corrupt('zstd-bit-stream-end-marker', 'a bit stream has no end marker');
   let avail = (end - 1 - bitStart) * 8 + highBit(lastByte);
   // Every refill reads four bytes of the stream; a shorter stream is padded.
   let bitSource = src;
@@ -616,7 +616,7 @@ function compressedBlock(src, start, end, frame, output) {
       // it, a floating-point value to JavaScriptCore's optimizer even while
       // this branch never runs, and WebKit then runs this loop in its
       // baseline tier, several times slower.
-      if (ofCode > 31) throw corrupt('an offset code is out of range');
+      if (ofCode > 31) throw corrupt('zstd-offset-code-out-range', 'an offset code is out of range');
       n = ofCode - 16;
       avail -= n;
       const high = (1 << n) | ((cont >>> avail) & ((1 << n) - 1));
@@ -683,7 +683,7 @@ function compressedBlock(src, start, end, frame, output) {
       ofState = (step >> 4) + ((cont >>> avail) & ((1 << n) - 1));
     }
 
-    if (literalPos + literalLength > literalCount) throw corrupt('a sequence uses more literals than the block holds');
+    if (literalPos + literalLength > literalCount) throw corrupt('zstd-sequence-literals-over-block', 'a sequence uses more literals than the block holds');
     if (o + literalLength + matchLength > capacity) {
       output.length = o;
       output.reserve(literalLength + matchLength);
@@ -706,7 +706,7 @@ function compressedBlock(src, start, end, frame, output) {
         for (const literalStop = literalPos + literalLength; literalPos < literalStop;) out[o++] = literals[literalPos++];
       }
     }
-    if (offset < 1 || offset > o - frameStart) throw corrupt('a match reaches before the start of the frame');
+    if (offset < 1 || offset > o - frameStart) throw corrupt('zstd-match-before-frame', 'a match reaches before the start of the frame');
     const stop = o + matchLength;
     if (offset >= 8 && matchLength < BLOCK_COPY_BYTES && stop + 8 <= capacity) {
       // Eight bytes at a time, possibly past the match's end (bytes the
@@ -728,7 +728,7 @@ function compressedBlock(src, start, end, frame, output) {
   repeats[0] = rep0;
   repeats[1] = rep1;
   repeats[2] = rep2;
-  if (8 * at + avail !== 0) throw corrupt('the sequence bit stream does not end where it should');
+  if (8 * at + avail !== 0) throw corrupt('zstd-sequence-bit-stream-end', 'the sequence bit stream does not end where it should');
   const rest = literalCount - literalPos;
   output.reserve(rest);
   copyLiterals(output.bytes, output.length, literals, literalPos, rest);
@@ -742,13 +742,13 @@ function readUint32(src, at) {
 /** Decode one frame starting at `start`; returns the byte after it. */
 function decodeFrame(src, start, output) {
   let p = start + 4;
-  if (p >= src.length) throw corrupt('a frame header is truncated');
+  if (p >= src.length) throw corrupt('zstd-frame-header-truncated', 'a frame header is truncated');
   const descriptor = src[p++];
   const contentSizeFlag = descriptor >> 6;
   const singleSegment = (descriptor >> 5) & 1;
   const hasChecksum = (descriptor >> 2) & 1;
   const dictionaryFlag = descriptor & 3;
-  if ((descriptor & 8) !== 0) throw corrupt('a reserved frame header bit is set');
+  if ((descriptor & 8) !== 0) throw corrupt('zstd-reserved-frame-header-bit-set', 'a reserved frame header bit is set');
   if (!singleSegment) p++;
   const dictionaryBytes = [0, 1, 2, 4][dictionaryFlag];
   let dictionary = 0;
@@ -760,7 +760,7 @@ function decodeFrame(src, start, output) {
   const sizeBytes = [singleSegment ? 1 : 0, 2, 4, 8][contentSizeFlag];
   let contentSize = null;
   if (sizeBytes > 0) {
-    if (p + sizeBytes > src.length) throw corrupt('a frame header is truncated');
+    if (p + sizeBytes > src.length) throw corrupt('zstd-frame-header-truncated', 'a frame header is truncated');
     contentSize = 0;
     for (let i = 0; i < sizeBytes; i++) contentSize += src[p + i] * 2 ** (8 * i);
     if (sizeBytes === 2) contentSize += 256;
@@ -779,36 +779,36 @@ function decodeFrame(src, start, output) {
     literalBuffer: LITERALS,
   };
   for (let last = 0; !last;) {
-    if (p + 3 > src.length) throw corrupt('a block header is truncated');
+    if (p + 3 > src.length) throw corrupt('zstd-block-header-truncated', 'a block header is truncated');
     const header = src[p] | (src[p + 1] << 8) | (src[p + 2] << 16);
     p += 3;
     last = header & 1;
     const type = (header >> 1) & 3;
     const size = header >>> 3;
     if (type === 0) {
-      if (p + size > src.length) throw corrupt('a raw block is truncated');
+      if (p + size > src.length) throw corrupt('zstd-raw-block-truncated', 'a raw block is truncated');
       output.reserve(size);
       output.bytes.set(src.subarray(p, p + size), output.length);
       output.length += size;
       p += size;
     } else if (type === 1) {
-      if (p >= src.length) throw corrupt('a run-length block is truncated');
+      if (p >= src.length) throw corrupt('zstd-run-length-block-truncated', 'a run-length block is truncated');
       output.reserve(size);
       output.bytes.fill(src[p], output.length, output.length + size);
       output.length += size;
       p += 1;
     } else if (type === 2) {
-      if (size > MAX_BLOCK_BYTES || p + size > src.length) throw corrupt('a compressed block is truncated');
+      if (size > MAX_BLOCK_BYTES || p + size > src.length) throw corrupt('zstd-compressed-block-truncated', 'a compressed block is truncated');
       compressedBlock(src, p, p + size, frame, output);
       p += size;
     } else {
-      throw corrupt('a block has the reserved type');
+      throw corrupt('zstd-block-reserved-type', 'a block has the reserved type');
     }
   }
   if (hasChecksum) p += 4;
-  if (p > src.length) throw corrupt('the frame checksum is truncated');
+  if (p > src.length) throw corrupt('zstd-frame-checksum-truncated', 'the frame checksum is truncated');
   if (contentSize !== null && output.length - frame.outputStart !== contentSize) {
-    throw corrupt(`a frame declares ${formatCountOf(contentSize, 'byte')} and holds ${output.length - frame.outputStart}`);
+    throw corrupt('zstd-frame-content-size', `a frame declares ${formatCountOf(contentSize, 'byte')} and holds ${output.length - frame.outputStart}`);
   }
   return p;
 }
@@ -825,20 +825,20 @@ export function zstdDecompress(input, expectedSize = null) {
   const output = new Output(expectedSize);
   let p = 0;
   while (p < input.length) {
-    if (p + 4 > input.length) throw corrupt('trailing bytes follow the last frame');
+    if (p + 4 > input.length) throw corrupt('zstd-trailing-bytes-follow-frame', 'trailing bytes follow the last frame');
     const magic = readUint32(input, p);
     if (magic === FRAME_MAGIC) {
       p = decodeFrame(input, p, output);
     } else if (((magic & SKIPPABLE_MASK) >>> 0) === SKIPPABLE_MAGIC) {
       p += 8 + readUint32(input, p + 4);
     } else {
-      throw corrupt('it does not start with a Zstandard frame');
+      throw corrupt('zstd-not-a-frame', 'it does not start with a Zstandard frame');
     }
   }
-  if (p > input.length) throw corrupt('a skippable frame is truncated');
+  if (p > input.length) throw corrupt('zstd-skippable-frame-truncated', 'a skippable frame is truncated');
   if (expectedSize !== null) {
     if (output.length !== expectedSize) {
-      throw corrupt(`it decodes to ${formatCountOf(output.length, 'byte')}, not the ${expectedSize} expected`);
+      throw corrupt('zstd-decoded-size', `it decodes to ${formatCountOf(output.length, 'byte')}, not the ${expectedSize} expected`);
     }
     return output.bytes;
   }

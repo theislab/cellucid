@@ -7,8 +7,15 @@
  *   `scripts/generate-clustering-fixtures.py`), and the same record computed
  *   and mounted is read the same;
  * - of a field, the dendrogram the person computed of it last, else scanpy's
- *   `dendrogram_<groupby>`; of a field derived from a column (a merge), its
- *   own first, then the column's; of a modality's field, its modality's;
+ *   `dendrogram_<groupby>`; of a field of the person's own, the one computed
+ *   by that field (by its id, whatever it is called), then, where it derives
+ *   from a column (a merge), the column's; of a modality's field, its modality's;
+ * - a result keeps what a field of the person's own said of each cell of the
+ *   file: the same whichever cells are open and whatever its categories are
+ *   called, another once a cell changes group;
+ * - of numbered clusters it is one by the clusters the plot shows, never by
+ *   those of another run under the same key and numbers, and a file's own is
+ *   by the file's column;
  * - it orders the groups while its leaves are the field's categories in
  *   order, a renamed category or field counting as itself; groups a plot
  *   leaves out keep its order and its tree is cut to them; categories merged,
@@ -25,14 +32,18 @@ import { fileURLToPath } from 'node:url';
 
 import { createAnnDataReaderHandler } from '../assets/js/data/anndata-reader-worker.js';
 import { readDendrogram } from '../assets/js/data/anndata/dendrogram-record.js';
-import { dendrogramOrderFact, dendrogramOrderOf, groupingOfField } from '../assets/js/app/analysis/shared/dendrogram-order.js';
+import { dendrogramOrderFact, dendrogramOrderOf, groupingOfField, isGrouping, readGroupingOfField } from '../assets/js/app/analysis/shared/dendrogram-order.js';
 import { DotplotUI, dotplotGroupOrder } from '../assets/js/app/analysis/ui/analysis-types/dotplot-ui.js';
 import { ClusteringEngine } from '../assets/js/app/analysis/genes-panel/clustering-engine.js';
+import { createCellIdentity } from '../assets/js/data/cell-identity.js';
 import { canonicalJson } from '../assets/js/data/anndata/transcode/kept-format.js';
 import { sha256Hex } from '../assets/js/utils/sha256.js';
+import { resultCode } from '../assets/js/data/kept/result-code.js';
 import { categorical, minimalAnnData } from './helpers/anndata-store.mjs';
 import { pickedFolder } from './helpers/mounted-twins.mjs';
 import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
+import { CATEGORY_LISTING } from './helpers/category-listing.mjs';
+import { blockOf } from './helpers/dotplot-blocks.mjs';
 import './helpers/anndata-reader-in-process.mjs';
 
 /** A file scanpy wrote, holding `uns['dendrogram_cell_type']` of four planted types (`scripts/generate-clustering-fixtures.py`). */
@@ -75,10 +86,10 @@ test('a dendrogram scanpy wrote is read as scanpy reads it, and the same record 
   await mounted('open', { source: pickedFolder(minimalAnnData({ nObs: 4, obs: { cell_type: categorical(Int8Array.of(0, 1, 2, 3), ['B', 'T', 'NK', 'Mono']) } }), 'computed.zarr') });
   const recipe = { method: 'dendrogram', params: {}, inputs: [], scope: { cells: null, n: 4 }, seed: 0, keys: {} };
   const id = await sha256Hex(new TextEncoder().encode(canonicalJson(recipe)));
-  const claim = await mounted('computedClaim', id);
+  const claim = await mounted('computedClaim', id, resultCode('dendrogram'));
   const put = await mounted('computedPut', claim.write, { slot: 'uns', key: 'dendrogram_cell_type', modality: null, role: 'final', value });
   await mounted('computedFinish', claim.write, { recipe, method: 'dendrogram' });
-  await mounted('mount', [{ id, scope: { digest: null }, elements: [{ slot: put.slot, key: put.key, modality: put.modality, about: put.about }] }]);
+  await mounted('mount', [{ id, code: resultCode('dendrogram'), scope: { digest: null }, elements: [{ slot: put.slot, key: put.key, modality: put.modality, about: put.about }] }]);
   assert.deepEqual(await readDendrogram(readerOf(mounted), 'dendrogram_cell_type'), record);
 });
 
@@ -114,9 +125,8 @@ const cellType = (extra = {}) => ({ key: 'cell_type', categories: ['B', 'T', 'NK
 
 /** The grouping of a field in a state of one feature space (or of `modalities`). */
 const groupingOf = (field, modalities = null) => groupingOfField({
-  getFields: () => [field],
   getMappingCandidates: () => ({ modalities: modalities === null ? null : modalities.map(name => ({ name })) }),
-}, 0);
+}, field);
 
 /** A computed value holding dendrograms of columns, oldest first: `[key, groups, modality?]`. */
 const computedOf = (...elements) => ({
@@ -150,7 +160,7 @@ test('a renamed category or field counts as itself; merged, added or reordered c
   const renamed = cellType({ key: 'types', _originalKey: 'cell_type', categories: ['B cells', 'T', 'NK', 'Mono'], _originalCategories: ['B', 'T', 'NK', 'Mono'] });
   assert.equal((await dendrogramOrderOf(groupingOf(renamed), [0, 1, 2, 3], source)).problem, null);
   // Two categories merged into a field of their own: its own column has none, the column it was made from is stale.
-  const merged = { key: 'cell_type (merged)', categories: ['B', 'merged T + NK', 'Mono'], _sourceField: { kind: 'categorical-obs', sourceKey: 'cell_type' } };
+  const merged = { key: 'cell_type (merged)', categories: ['B', 'T + NK', 'Mono'], _sourceField: { kind: 'categorical-obs', sourceKey: 'cell_type' } };
   const stale = await dendrogramOrderOf(groupingOf(merged), [0, 1, 2], source);
   const missOf = ({ key, reason, recorded, now }) => ({ key, reason, recorded, now });
   assert.deepEqual(missOf(stale), { key: 'dendrogram_cell_type', reason: 'stale', recorded: 4, now: 3 });
@@ -189,11 +199,81 @@ test('of a column, the dendrogram the person computed last is taken, else scanpy
   const slashed = plantedReader({});
   assert.equal(await dendrogramOrderOf(groupingOf({ key: 'T/NK', categories: ['a', 'b'] }), [0, 1], { readUns: slashed.readUns, computed: null }), null);
   assert.deepEqual(slashed.reads, []);
+  // A field of the person's own: its dendrogram is the one computed by it, never a column's of that name.
+  const mine = cellType({ key: 'cell_type', _isUserDefined: true, _userDefinedId: 'user_1' });
+  assert.equal(await dendrogramOrderOf(groupingOf(mine), [0, 1, 2, 3], { readUns: reader.readUns, computed }), null);
   // scanpy's key holding the dendrogram of another column orders nothing.
   const other = plantedReader({ '': { dendrogram_cell_type: scanpyValue({ groupby: ['leiden'] }) } });
   const another = await dendrogramOrderOf(groupingOf(cellType()), [0, 1, 2, 3], { readUns: other.readUns, computed: null });
   assert.equal(another.reason, 'other-column');
   assert.ok(another.problem.includes('obs[\'leiden\']') && another.problem.includes('obs[\'cell_type\']'), another.problem);
+});
+
+test('a dendrogram computed by a field of the person\'s own orders its groups whatever they are called since, and none once a cell changed group', async () => {
+  const names = ['B', 'T', 'NK', 'Mono'];
+  const reader = plantedReader({ '': { dendrogram_mine: scanpyValue({ groupby: ['mine'] }), dendrogram_cell_type: scanpyValue() } });
+  const result = {
+    recipe: { inputs: [{ role: 'groups', key: 'mine', from: { own: 'd' } }] },
+    own: { groups: { field: 'user_1', values: 'v', categories: names } },
+    elements: [{ slot: 'uns', key: 'dendrogram_mine', modality: null, structure: 'uns.hierarchy', about: { groups: 'mine', categories: names } }],
+  };
+  /** The page's answer: what groups the result now, with its categories as they are called. */
+  const sourceOf = categories => ({
+    readUns: reader.readUns, computed: { results: [result] },
+    ownGroups: async (asked, role) => (asked === result && role === 'groups' && categories !== null ? { field: {}, codes: () => new Int32Array(), categories, ran: names } : null),
+  });
+  const mine = (categories, extra = {}) => groupingOf({ key: 'Types', categories, _isUserDefined: true, _userDefinedId: 'user_1', ...extra });
+  const renamed = ['B cells', 'T', 'NK', 'Mono'];
+  const found = await dendrogramOrderOf(mine(renamed), [0, 1, 2, 3], sourceOf(renamed));
+  assert.deepEqual([found.problem, found.key, Array.from(found.order)], [null, 'dendrogram_mine', [0, 3, 1, 2]]);
+  // A plot made before the category was renamed still holds its groups under the names of the run.
+  assert.equal((await dendrogramOrderOf(mine(names), [0, 1, 2, 3], sourceOf(renamed))).problem, null);
+  // A cell in another group since: none, said by the field as it is called now; the column it derives from is not asked.
+  const changed = await dendrogramOrderOf(mine(['B + T', 'NK', 'Mono'], { _sourceField: { kind: 'categorical-obs', sourceKey: 'cell_type' } }), [0, 1, 2], sourceOf(null));
+  assert.deepEqual([changed.key, changed.reason, changed.recorded, changed.now], ['dendrogram_mine', 'stale', 4, 3]);
+  assert.ok(changed.problem.includes('"Types"'), changed.problem);
+});
+
+test('a dendrogram by numbered clusters orders those clusters alone, not another run\'s under their key; a file\'s own orders the file\'s column', async () => {
+  const numbers = ['0', '1', '2', '3'];
+  const byNumber = extra => scanpyValue({ groupby: ['leiden'], categories: numbers, ...extra });
+  const { readUns } = plantedReader({ '': { dendrogram_leiden: byNumber(), tree: byNumber({ linkage: [1, 2, 0.3, 2, 0, 4, 0.5, 3, 3, 5, 0.9, 4], leaves: [3, 0, 1, 2] }) } });
+  const made = (key, of) => ({
+    recipe: { inputs: [{ role: 'groups', key: 'leiden' }] }, clusters: { groups: { of } },
+    elements: [{ slot: 'uns', key, modality: null, structure: 'uns.hierarchy', about: { groups: 'leiden', categories: numbers } }],
+  });
+  /** What orders a plot of the clusters `of` (none: the file's own column). */
+  const orderOf = async (of, ...results) => {
+    const leiden = { key: 'leiden', categories: numbers, ...(of === undefined ? {} : { _groupsOf: of }) };
+    const state = { getFields: () => [leiden], obsData: { fields: [leiden] }, isComputedArray: () => of !== undefined };
+    const { key, reason = null, problem } = await dendrogramOrderOf(groupingOfField(state, leiden), [0, 1, 2, 3], { readUns, computed: { results } });
+    assert.equal(problem === null, reason === null);
+    return [key, reason];
+  };
+  assert.deepEqual(await orderOf('first', made('dendrogram_leiden', 'first')), ['dendrogram_leiden', null]);
+  assert.deepEqual(await orderOf('second', made('dendrogram_leiden', 'first')), ['dendrogram_leiden', 'stale']);
+  // An older one by the clusters shown comes before a newer one by others.
+  assert.deepEqual(await orderOf('first', made('tree', 'first'), made('dendrogram_leiden', 'second')), ['tree', null]);
+  assert.deepEqual([await orderOf(undefined), await orderOf('first')], [['dendrogram_leiden', null], ['dendrogram_leiden', 'stale']]);
+});
+
+test('the grouping a result keeps says which cells a field of the person\'s own grouped, by the file\'s cells and not by its categories\' names', async () => {
+  const read = (field, identity = createCellIdentity({ nObs: 4 })) => readGroupingOfField({ cellIdentity: identity }, field);
+  const mine = (extra = {}) => ({ key: 'Types', kind: 'category', categories: ['a', 'b'], codes: Uint8Array.of(0, 1, 1, 0), _isUserDefined: true, _userDefinedId: 'user_1', ...extra });
+  const grouping = await read(mine());
+  assert.equal(isGrouping(grouping, [0, 1]), true);
+  const { values, ...column } = grouping.columns[0];
+  assert.deepEqual([column, grouping.categories], [{ key: 'Types', modality: null, user: 'user_1' }, ['a', 'b']]);
+  // What a saved AnnData compares it with: the codes as 32-bit integers, −1 for no category.
+  const digestOf = codes => sha256Hex(new Uint8Array(Int32Array.from(codes).buffer));
+  assert.equal(values, await digestOf([0, 1, 1, 0]));
+  assert.equal((await read(mine({ key: 'Kinds', categories: ['A', 'B'] }))).columns[0].values, values);
+  assert.equal((await read(mine({ codes: Uint8Array.of(0, 1, 0, 0) }))).columns[0].values, await digestOf([0, 1, 0, 0]));
+  // Some of the cells open: a cell that is not open is in no category.
+  const some = createCellIdentity({ nObs: 4, kept: Uint32Array.of(1, 3) });
+  assert.equal((await read(mine({ codes: Uint8Array.of(1, 0) }), some)).columns[0].values, await digestOf([-1, 1, -1, 0]));
+  // A column of the dataset is the dataset's own.
+  assert.deepEqual((await read(cellType())).columns, [{ key: 'cell_type', modality: null }]);
 });
 
 test('a record that cannot be read or drawn orders nothing and says why; a stopped read stops', async () => {
@@ -219,8 +299,9 @@ test('a record that cannot be read or drawn orders nothing and says why; a stopp
   assert.ok(unread.problem.includes('The store is gone.'), 'the store\'s own words are kept');
   const stopped = new AbortController();
   stopped.abort();
-  const cancelled = { readUns: async () => { throw Object.assign(new Error('stopped'), { name: 'AbortError' }); }, computed: null, signal: stopped.signal };
-  await assert.rejects(dendrogramOrderOf(groupingOf(cellType()), [0, 1], cancelled), /stopped/);
+  const stop = Object.assign(new Error('stopped'), { name: 'AbortError' });
+  const cancelled = { readUns: async () => { throw stop; }, computed: null, signal: stopped.signal };
+  await assert.rejects(dendrogramOrderOf(groupingOf(cellType()), [0, 1], cancelled), error => error === stop);
 });
 
 // ---------------------------------------------------------------------------
@@ -233,11 +314,11 @@ function dotSummary() {
   const means = [1, 2, 3, 4, 4, 3, 2, 1];
   const cells = genes.length * groups.length;
   return {
-    groupBy: 'cell_type', matrix: 'mapped', matrixLabel: 'X', counts: false, values: null, bins: 1, cells: 'all', cutoff: 0,
-    genes, geneSets: [{ name: 'Set', start: 0, end: 2 }], groups, sizes: [10, 10, 10, 10],
+    groupBy: 'cell_type', blocks: [blockOf(genes, { counts: false })], bins: 1, cells: 'all', cutoff: 0,
+    genes, geneSets: [{ name: 'Set', start: 0, end: 2 }], groups, split: null, sizes: [10, 10, 10, 10],
     range: new Float64Array(4), histogram: new Uint32Array(cells),
     sum: Float64Array.from(means, mean => mean * 10), expressing: new Uint32Array(cells).fill(10), sumExpressing: Float64Array.from(means, mean => mean * 10),
-    measured: new Uint32Array(cells).fill(10), unmatched: [],
+    measured: new Uint32Array(cells).fill(10), unmatched: [], unreadGroups: [], fields: [], fieldMatrix: null, shared: [],
     grouping: groupingOf(cellType()), groupCategories: [0, 1, 2, 3],
   };
 }
@@ -247,6 +328,8 @@ const DISPLAY = { plot: 'dot', swapAxes: false, scale: 'none', meanOnlyExpressin
 test('the dot plot orders its groups by the dendrogram and says so, or says why not and clusters them as without one', async () => {
   const ui = Object.create(DotplotUI.prototype);
   ui._resultContainer = null;
+  const field = cellType();
+  ui.dataLayer = { ...CATEGORY_LISTING, state: { obsData: { fields: [field] } } };
   const reader = plantedReader({ '': { dendrogram_cell_type: scanpyValue() } });
   ui.comparisonModule = { computedResults: () => ({ readUns: reader.readUns, value: () => null }) };
   const summary = dotSummary();
@@ -254,15 +337,22 @@ test('the dot plot orders its groups by the dendrogram and says so, or says why 
   const ordered = await ui._rebuildForDisplay(DISPLAY);
   assert.deepEqual(ordered.data.groups, ['B', 'Mono', 'T', 'NK']);
   const said = ui._resultSay(ordered);
-  assert.equal(said.tone, 'muted');
   assert.deepEqual(said.facts, [dendrogramOrderFact(ordered.dendrogram, '')], 'the line says the order the groups took');
   assert.equal(ordered.dendrogram.problem, null);
   // As in the field: the dendrogram is not read.
   const reads = reader.reads.length;
   assert.deepEqual((await ui._rebuildForDisplay({ ...DISPLAY, groupOrder: 'field' })).data.groups, ['B', 'T', 'NK', 'Mono']);
   assert.equal(reader.reads.length, reads);
+  // Its field listed in another order since: the groups follow it, drawn and tabled, the groups' own numbers as they were.
+  field._categoryOrder = [3, 2, 1, 0];
+  assert.deepEqual((await ui._rebuildForDisplay({ ...DISPLAY, groupOrder: 'field' })).data.groups, ['Mono', 'NK', 'T', 'B']);
+  assert.deepEqual((await ui._rebuildForDisplay({ ...DISPLAY, groupOrder: 'size' })).data.groups, ['Mono', 'NK', 'T', 'B'], 'groups of as many cells too');
+  ui._requireOptions = () => DISPLAY;
+  assert.deepEqual([...new Set(ui.tableFile().csv.split('\n').slice(1).map(line => line.split(',')[0]))], ['Mono', 'NK', 'T', 'B']);
+  assert.deepEqual((await ui._rebuildForDisplay(DISPLAY)).data.groups, ['B', 'Mono', 'T', 'NK'], 'the dendrogram\'s order is its own');
+  field._categoryOrder = null;
   // Its categories merged since: the groups are clustered by the genes' means, as without one, and the line says why.
-  const clustered = (await dotplotGroupOrder(summary, DISPLAY, null)).map(group => summary.groups[group]);
+  const clustered = (await dotplotGroupOrder(summary, DISPLAY, null, [0, 1, 2, 3])).map(group => summary.groups[group]);
   summary.grouping = groupingOf({ key: 'cell_type (merged)', categories: ['B', 'T + NK', 'Mono'], _sourceField: { sourceKey: 'cell_type' } });
   summary.groupCategories = [0, 1, 1, 2];
   const fallen = await ui._rebuildForDisplay(DISPLAY);
@@ -270,8 +360,7 @@ test('the dot plot orders its groups by the dendrogram and says so, or says why 
   assert.notDeepEqual(clustered, ['B', 'Mono', 'T', 'NK']);
   assert.deepEqual([fallen.dendrogram.reason, fallen.dendrogram.recorded, fallen.dendrogram.now], ['stale', 4, 3]);
   const why = ui._resultSay(fallen);
-  assert.equal(why.tone, 'warning');
-  assert.equal(why.facts.length, 1);
+  assert.deepEqual(why.facts.map(({ tone }) => tone), ['warning']);
   assert.ok(why.facts[0].value.includes(fallen.dendrogram.problem), why.facts[0].value);
 });
 
@@ -281,12 +370,12 @@ test('the heatmap\'s groups take the dendrogram\'s order and tree, and keep thei
   const decided = await dendrogramOrderOf(groupingOf(cellType()), [3, 1, 0], { readUns: reader.readUns, computed: null });
   const matrix = { values: Float32Array.of(1, 2, 3, 3, 1, 2), nRows: 2, nCols: 3 };
   const engine = new ClusteringEngine();
-  const given = await engine.clusterMatrix({ matrix, clusterRows: false, clusterCols: true, colTree: decided, memoryBudgetBytes: 2 ** 20 });
+  const given = await engine.clusterMatrix({ matrix, clusterGenes: false, clusterGroups: true, colTree: decided, memoryBudgetBytes: 2 ** 20 });
   assert.deepEqual(given.colOrder, [2, 0, 1]);
   const root = given.colDendrogram;
   assert.deepEqual([root.height, root.left.height, root.left.left.id, root.left.right.id, root.right.id], [1.5, 0.4, 2, 0, 1]);
   // Groups not clustered: the tree is not taken.
-  assert.deepEqual((await engine.clusterMatrix({ matrix, clusterRows: false, clusterCols: false, colTree: decided, memoryBudgetBytes: 2 ** 20 })).colOrder, [0, 1, 2]);
+  assert.deepEqual((await engine.clusterMatrix({ matrix, clusterGenes: false, clusterGroups: false, colTree: decided, memoryBudgetBytes: 2 ** 20 })).colOrder, [0, 1, 2]);
   // A tree that does not order every column is refused.
-  await assert.rejects(engine.clusterMatrix({ matrix: { values: new Float32Array(8), nRows: 2, nCols: 4 }, clusterRows: false, clusterCols: true, colTree: decided, memoryBudgetBytes: 2 ** 20 }), /colTree/);
+  await assert.rejects(engine.clusterMatrix({ matrix: { values: new Float32Array(8), nRows: 2, nCols: 4 }, clusterGenes: false, clusterGroups: true, colTree: decided, memoryBudgetBytes: 2 ** 20 }), { code: 'clustering-column-tree' });
 });

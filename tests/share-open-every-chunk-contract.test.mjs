@@ -222,7 +222,7 @@ test('pricing a share\'s first gene passes over rows in chunks already counted: 
   for (const row of rows) for (let c = Math.floor(elementOf(row) / chunkElements); c <= Math.floor((elementOf(row + 1) + 1 - 1) / chunkElements); c++) touched.add(c);
   const sorted = [...touched].sort((x, y) => x - y);
   const runs = sorted.filter((c, i) => i === 0 || c !== sorted[i - 1] + 1).length;
-  assert.deepEqual(priced, { chunks: touched.size, runs, kept: 0, gaps: 0 });
+  assert.deepEqual(priced, { chunks: touched.size, runs, kept: 0, keptRuns: 0, gaps: 0 });
   let spans = 0;
   for (let i = 0; i < rows.length; i++) if (i === 0 || rows[i] !== rows[i - 1] + 1) spans++;
   assert.ok(lookups < spans / 2, `${lookups} lookups for ${spans} spans of ${touched.size} chunks`);

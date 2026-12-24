@@ -55,9 +55,10 @@ export const RUN_ISOLATED = isolated;
 
 /**
  * The application server under a name that is not this machine's
- * (`deployed.localhost`, which every engine resolves to it): there the page is
- * a deployed site and starts its workers from their bundles
- * (`assets/js/workers/worker-script.js`).
+ * (`deployed.localhost`, which every engine resolves to it): there it serves
+ * the page as deployed, which runs the page bundle and starts its workers
+ * from their bundles (`servesSources` in `scripts/browser-test-ports.mjs`,
+ * `assets/js/workers/worker-script.js`).
  */
 export const DEPLOYED_APP_ORIGIN = `http://${DEPLOYED_BROWSER_TEST_HOST}:${port}`;
 

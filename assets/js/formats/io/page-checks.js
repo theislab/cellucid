@@ -26,6 +26,7 @@
  */
 
 import { crc32 } from '../zip/crc32.js';
+import { ContractError } from '../../utils/errors.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { isRefusedFileRead } from './refused-reads.js';
 
@@ -97,7 +98,7 @@ export class PieceChecksums {
     let offset = 0;
     while (offset < bytes.length) {
       this._close(this._at);
-      if (this._sums.length >= this._count) throw new Error('More bytes were written than their pieces hold.');
+      if (this._sums.length >= this._count) throw new ContractError('checksum-pieces-exceeded', 'More bytes were written than their pieces hold.');
       const end = Math.min(bytes.length, offset + this._pieceEnd(this._sums.length) - this._at);
       this._crc = crc32(bytes.subarray(offset, end), this._crc);
       this._open = true;
@@ -166,7 +167,7 @@ export function checksumsFit(sums, size, pageBytes = CHECK_PAGE_BYTES) {
  * @returns {(offset: number, length: number, options?: Object) => Promise<Uint8Array>}
  */
 export function checkedRead(read, { size, sums, pageBytes = CHECK_PAGE_BYTES, label, onDamage = null }) {
-  if (!checksumsFit(sums, size, pageBytes)) throw new TypeError(`${label}: its checksums do not cover its ${formatCountOf(size, 'byte')}.`);
+  if (!checksumsFit(sums, size, pageBytes)) throw new ContractError('checksums-cover', `${label}: its checksums do not cover its ${formatCountOf(size, 'byte')}.`);
   return async (offset, length, options) => {
     if (length === 0) return new Uint8Array(0);
     const first = Math.floor(offset / pageBytes);

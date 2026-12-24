@@ -13,9 +13,10 @@
  * position, put back as the registry's inventory with `adoptFields`.
  */
 
+import { MODALITY_FEATURE } from '../utils/field-identity.js';
 import { StateValidator } from '../utils/state-validator.js';
-import { validateFieldKey } from '../../data/field-key.js';
-import { FieldKind, FieldSource, OverlapStrategy, generateId } from '../utils/field-constants.js';
+import { validateFieldKey, validateNewFieldKey } from '../../data/field-key.js';
+import { COMBINE_OPERATION, FieldKind, FieldSource, OverlapStrategy, TABLE_COLUMN_OPERATION, generateId } from '../utils/field-constants.js';
 import {
   categoricalStorageForCodes,
   categoricalStorageForCount,
@@ -32,8 +33,10 @@ import {
   computeCentroidsForDimension
 } from './user-defined-fields/centroids.js';
 import { isCategoricalCodes } from '../../data/categorical-storage-contract.js';
+import { isContinuousValues } from '../../data/continuous-values.js';
 import { fillDistinctColors } from '../../data/distinct-colors.js';
 import { isHexColor, rgb01OfHex } from '../../utils/hex-color.js';
+import { ContractError } from '../../utils/errors.js';
 
 /**
  * The colors a field made from highlight pages opens with (its own palette,
@@ -52,10 +55,10 @@ import { isHexColor, rgb01OfHex } from '../../utils/hex-color.js';
  */
 export function pageFieldPalette(pageColors, categoryCount) {
   if (!Array.isArray(pageColors) || !Number.isSafeInteger(categoryCount) || categoryCount < pageColors.length) {
-    throw new TypeError('A page field palette takes each page\'s color and at least as many categories as pages.');
+    throw new ContractError('user-field-page-colors', 'A page field palette takes each page\'s color and at least as many categories as pages.');
   }
   const pages = pageColors.map((color, index) => {
-    if (!isHexColor(color)) throw new TypeError(`Highlight page ${index + 1}'s color must be a #rrggbb color.`);
+    if (!isHexColor(color)) throw new ContractError('user-field-page-color', `Highlight page ${index + 1}'s color must be a #rrggbb color.`);
     return rgb01OfHex(color);
   });
   return fillDistinctColors([...pages, ...Array(categoryCount - pages.length).fill(null)]);
@@ -67,7 +70,7 @@ function requireNonEmptyTrimmedString(value, context) {
     || value.length === 0
     || value !== value.trim()
   ) {
-    throw new TypeError(`${context} must be a non-empty trimmed string`);
+    throw new ContractError('user-field-text', `${context} must be a non-empty trimmed string`);
   }
   return value;
 }
@@ -80,14 +83,14 @@ function requireNullableRecord(value, context) {
       || Array.isArray(value)
     )
   ) {
-    throw new TypeError(`${context} must be an object or null`);
+    throw new ContractError('user-field-object-or-null', `${context} must be an object or null`);
   }
   return value;
 }
 
 function requireCategoryInventory(categories, context) {
   if (!Array.isArray(categories) || categories.length === 0) {
-    throw new TypeError(`${context} must contain at least one label`);
+    throw new ContractError('user-field-labels-empty', `${context} must contain at least one label`);
   }
   // The ceiling a user-defined field accepts is the ceiling every reader and
   // both writers accept, derived once in `data/categorical-storage-contract.js`.
@@ -99,7 +102,7 @@ function requireCategoryInventory(categories, context) {
     const category = categories[index];
     StateValidator.validateCategoryLabel(category);
     if (categorySet.has(category)) {
-      throw new TypeError(`${context} category label "${category}" is duplicated`);
+      throw new ContractError('user-field-label-twice', `${context} category label "${category}" is duplicated`);
     }
     categorySet.add(category);
   }
@@ -125,12 +128,12 @@ export function requireCategoryCodes(codes, categories, expectedLength, context)
     !isCategoricalCodes(codes)
     || codes.length !== expectedLength
   ) {
-    throw new TypeError(`${context} codes must be an exact typed dataset-length array`);
+    throw new ContractError('user-field-codes-length', `${context} codes must be an exact typed dataset-length array`);
   }
   const { missingValue } = categoricalStorageForCodes(codes, context);
   for (let index = 0; index < codes.length; index++) {
     if (codes[index] >= categories.length && codes[index] !== missingValue) {
-      throw new RangeError(`${context} code ${index} is outside the category inventory`);
+      throw Object.assign(new RangeError(`${context} code ${index} is outside the category inventory`), { code: 'user-field-code-outside' });
     }
   }
   return codes;
@@ -141,11 +144,11 @@ export function requireCategoryCodes(codes, categories, expectedLength, context)
  * cell, NaN where a cell has none.
  */
 function requireStoredValues(values, pointCount, context) {
-  if (!(values instanceof Float32Array)) {
-    throw new TypeError(`${context} values must be a Float32Array`);
+  if (!isContinuousValues(values)) {
+    throw new ContractError('user-field-values-type', `${context} values must be a Float32Array or a Float64Array`);
   }
   if (!Number.isSafeInteger(pointCount) || values.length !== pointCount) {
-    throw new TypeError(`${context} values must hold one value per open cell`);
+    throw new ContractError('user-field-values-length', `${context} values must hold one value per open cell`);
   }
   return values;
 }
@@ -154,6 +157,27 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
   constructor() {
     super();
     this._fields = this._data; // id -> field definition
+    /** The ids the next fields made take, while a step is applied again (`takeIds`). */
+    this._idsToTake = [];
+  }
+
+  /**
+   * Give the next fields made these ids, in this order, each to a field of
+   * its kind, instead of new ones, until the function answered is called: a
+   * step applied again makes the fields it made (`field-overlays`' `remake`).
+   *
+   * @param {string[]} ids
+   * @returns {() => void}
+   */
+  takeIds(ids) {
+    this._idsToTake = [...ids];
+    return () => { this._idsToTake = []; };
+  }
+
+  /** The id of a field about to be made: the next to take of its kind (`takeIds`), else a new one. */
+  _newId(kind) {
+    const at = this._idsToTake.findIndex(id => id.startsWith(`${kind}_`) && !this._fields.has(id));
+    return at === -1 ? generateId(kind) : this._idsToTake.splice(at, 1)[0];
   }
 
   /**
@@ -189,16 +213,17 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
    * @param {(string|number|boolean)[]} options.categories
    * @param {Uint8Array|Uint16Array} options.codes
    * @param {object} [options.meta] - Optional metadata to attach (serialized if possible)
+   * @param {ReadonlyArray<number>|null} [options.order] - The order the categories are listed in (`utils/category-order.js`)
    * @param {object} state - DataState
    * @returns {{id: string, field: object}}
    */
   createFromCategoricalCodes(options, state) {
     if (!options || typeof options !== 'object' || Array.isArray(options)) {
-      throw new TypeError('Categorical field creation options must be an object');
+      throw new ContractError('user-field-options', 'Categorical field creation options must be an object');
     }
-    const { key, categories, codes, meta, source } = options;
+    const { key, categories, codes, meta, source, order = null } = options;
 
-    validateFieldKey(key);
+    validateNewFieldKey(key);
 
     requireCategoryInventory(categories, 'Categorical field');
     if (
@@ -207,28 +232,30 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
       || !Number.isSafeInteger(state.pointCount)
       || state.pointCount < 1
     ) {
-      throw new TypeError('Categorical field creation requires an exact current pointCount');
+      throw new ContractError('user-field-point-count', 'Categorical field creation requires an exact current pointCount');
     }
     requireCategoryCodes(codes, categories, state.pointCount, 'Categorical field');
     if (source !== FieldSource.OBS && source !== FieldSource.VAR) {
-      throw new TypeError('Categorical field source must be exactly "obs" or "var"');
+      throw new ContractError('user-field-source', 'Categorical field source must be exactly "obs" or "var"');
     }
     if (meta !== undefined) {
       if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
-        throw new TypeError('Categorical field metadata must be an object');
+        throw new ContractError('user-field-metadata', 'Categorical field metadata must be an object');
       }
       for (const metadataKey of Object.keys(meta)) {
         if (metadataKey !== '_sourceField' && metadataKey !== '_operation') {
-          throw new TypeError(`Unsupported categorical field metadata key "${metadataKey}"`);
+          throw new ContractError('user-field-metadata-key', `Unsupported categorical field metadata key "${metadataKey}"`);
         }
         const metadataValue = meta[metadataKey];
+        // Made from a field of the person's own that comes from none of the dataset's (`utils/field-identity.js`).
+        if (metadataKey === '_sourceField' && metadataValue === null) continue;
         if (!metadataValue || typeof metadataValue !== 'object' || Array.isArray(metadataValue)) {
-          throw new TypeError(`Categorical field metadata ${metadataKey} must be an object`);
+          throw new ContractError('user-field-metadata-object', `Categorical field metadata ${metadataKey} must be an object`);
         }
       }
     }
 
-    const id = generateId('user_cat');
+    const id = this._newId('user_cat');
     const { centroidsByLayout, normalizedLayouts } =
       computeAllLayoutCentroids(codes, categories, state);
 
@@ -236,6 +263,7 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
       key,
       kind: FieldKind.CATEGORY,
       categories: [...categories],
+      _categoryOrder: order,
       codes,
       centroidsByLayout,
       loaded: true,
@@ -261,11 +289,10 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
   }
 
   /**
-   * Register a user-defined continuous field that is sourced from an existing
-   * obs/var continuous field (e.g. "copy continuous obs" or "copy gene expression").
-   *
-   * We intentionally do NOT persist the raw values array in session bundles.
-   * DataState re-materializes values by copying from the referenced source field.
+   * Register a copy of a numeric column of the file or of a gene, which it
+   * names: neither changes, so a session keeps the name and no values, and
+   * the page reads them from there (`field/loading.js`). A copy of any other
+   * field holds its values (`createStoredContinuous`).
    *
    * @param {object} options
    * @param {string} options.key
@@ -276,34 +303,28 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
    */
   createContinuousAlias(options) {
     if (!options || typeof options !== 'object' || Array.isArray(options)) {
-      throw new TypeError('Continuous field copy options must be an object');
+      throw new ContractError('user-field-copy-options', 'Continuous field copy options must be an object');
     }
     const { key, source, sourceField, meta } = options;
 
-    validateFieldKey(key);
+    validateNewFieldKey(key);
 
     if (source !== FieldSource.OBS && source !== FieldSource.VAR) {
-      throw new TypeError('Continuous field source must be exactly "obs" or "var"');
+      throw new ContractError('user-field-source', 'Continuous field source must be exactly "obs" or "var"');
     }
     if (!sourceField || typeof sourceField !== 'object' || Array.isArray(sourceField)) {
-      throw new TypeError('Continuous field copy requires sourceField metadata');
+      throw new ContractError('user-field-copy-source-field', 'Continuous field copy requires sourceField metadata');
     }
-    if (
-      typeof sourceField.sourceKey !== 'string'
-      || sourceField.sourceKey.length === 0
-      || sourceField.sourceKey !== sourceField.sourceKey.trim()
-    ) {
-      throw new Error('sourceField.sourceKey must be a non-empty trimmed string');
-    }
+    validateFieldKey(sourceField.sourceKey);
     if (
       typeof sourceField.kind !== 'string'
       || sourceField.kind.length === 0
       || sourceField.kind !== sourceField.kind.trim()
     ) {
-      throw new TypeError('sourceField.kind must be a non-empty trimmed string');
+      throw new ContractError('user-field-source-kind', 'sourceField.kind must be a non-empty trimmed string');
     }
     if (!Number.isSafeInteger(sourceField.sourceIndex) || sourceField.sourceIndex < 0) {
-      throw new TypeError('sourceField.sourceIndex must be a non-negative safe integer');
+      throw new ContractError('user-field-source-index', 'sourceField.sourceIndex must be a non-negative safe integer');
     }
     if (meta !== undefined) {
       if (
@@ -312,14 +333,14 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
         || Array.isArray(meta)
         || Object.keys(meta).some((metadataKey) => metadataKey !== '_operation')
       ) {
-        throw new TypeError('Continuous field metadata may contain only _operation');
+        throw new ContractError('user-field-copy-metadata-key', 'Continuous field metadata may contain only _operation');
       }
       if (!meta._operation || typeof meta._operation !== 'object' || Array.isArray(meta._operation)) {
-        throw new TypeError('Continuous field _operation metadata must be an object');
+        throw new ContractError('user-field-copy-operation', 'Continuous field _operation metadata must be an object');
       }
     }
 
-    const id = generateId(source === FieldSource.VAR ? 'user_var_cont' : 'user_obs_cont');
+    const id = this._newId(source === FieldSource.VAR ? 'user_var_cont' : 'user_obs_cont');
     const template = {
       key,
       kind: FieldKind.CONTINUOUS,
@@ -344,27 +365,61 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
   }
 
   /**
+   * Hold a feature of a modality the data mapping does not map
+   * (`state/managers/modality-features.js`) as a field of the genes, once:
+   * its id is its name's. No edit of the person's: neither a session nor the
+   * history holds it (`state/domains/field-overlays.js`).
+   *
+   * @param {{key: string, modality: string, feature: string, index: number}} feature - `key`: the name it is
+   *   shown by; `feature`, `index`: its name and place among its modality's
+   * @returns {{id: string, field: object}}
+   */
+  createModalityFeature({ key, modality, feature, index }) {
+    validateFieldKey(key);
+    const id = `modality_feature_${key}`;
+    if (!this._fields.has(id)) {
+      this._fields.set(id, {
+        key,
+        kind: FieldKind.CONTINUOUS,
+        values: null,
+        loaded: false,
+        _loadingPromise: null,
+
+        _isUserDefined: true,
+        _isDeleted: false,
+        _isPurged: false,
+        _userDefinedId: id,
+        _fieldSource: FieldSource.VAR,
+        _sourceField: { kind: MODALITY_FEATURE, sourceKey: feature, sourceIndex: index, modality },
+        _operation: null,
+        _createdAt: Date.now(),
+      });
+    }
+    return { id, field: { ...this._fields.get(id) } };
+  }
+
+  /**
    * Register a user-defined continuous field that holds its own values: a
-   * column a notebook pushed (the `field.push` action). Unlike a continuous
-   * alias, nothing can derive these values again, so the template keeps them
-   * and a session stores them (`user-defined/values/<id>`).
+   * column a notebook pushed (the `field.push` action), or a copy of one or
+   * of what a computation made. Nothing can derive these values again, so
+   * the template keeps them and a session stores them.
    *
    * @param {object} options
    * @param {string} options.key
-   * @param {Float32Array} options.values - One value per open cell, NaN for none
-   * @param {{type: string}} options.operation - What made it (`notebook-push`)
+   * @param {Float32Array|Float64Array} options.values - One value per open cell, NaN for none
+   * @param {{type: string}} options.operation - What made it (`notebook-push`, `copy-field`)
    * @param {object} state - DataState
    * @returns {{id: string, field: object}}
    */
   createStoredContinuous(options, state) {
     if (!options || typeof options !== 'object' || Array.isArray(options)) {
-      throw new TypeError('Stored continuous field options must be an object');
+      throw new ContractError('user-field-stored-options', 'Stored continuous field options must be an object');
     }
     const { key, values, operation } = options;
-    validateFieldKey(key);
+    validateNewFieldKey(key);
     requireStoredValues(values, state?.pointCount, 'Stored continuous field');
     requireNullableRecord(operation, 'Stored continuous field operation');
-    const id = generateId('user_obs_value');
+    const id = this._newId('user_obs_value');
     const template = {
       key,
       kind: FieldKind.CONTINUOUS,
@@ -396,7 +451,7 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
   replaceStoredValues(id, values, state) {
     const field = this._fields.get(id);
     if (!field || field.kind !== FieldKind.CONTINUOUS || field._sourceField !== null) {
-      throw new Error(`User-defined field "${id}" does not hold its own values`);
+      throw Object.assign(new Error(`User-defined field "${id}" does not hold its own values`), { code: 'user-field-holds-no-values' });
     }
     requireStoredValues(values, state?.pointCount, `Stored continuous field "${id}"`);
     field.values = values;
@@ -439,7 +494,7 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
       || state.pointCount < 1
       || !Array.isArray(state.highlightPages)
     ) {
-      throw new Error('Creating a categorical requires exact current cell and highlight-page state');
+      throw Object.assign(new Error('Creating a categorical requires exact current cell and highlight-page state'), { code: 'user-field-pages-state' });
     }
 
     const pointCount = state.pointCount;
@@ -459,21 +514,21 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
         || page.id !== page.id.trim()
         || !Array.isArray(page.highlightedGroups)
       ) {
-        throw new TypeError(
+        throw new ContractError('user-field-page-malformed',
           `Current highlight page ${pageIndex} is malformed`
         );
       }
       if (pagesById.has(page.id)) {
-        throw new Error(`Current highlight page id "${page.id}" is duplicated`);
+        throw Object.assign(new Error(`Current highlight page id "${page.id}" is duplicated`), { code: 'user-field-page-id-twice' });
       }
       pagesById.set(page.id, page);
     }
     const resolvedPages = pages.map((pageInfo, pageIndex) => {
       const page = pagesById.get(pageInfo.pageId);
       if (page === undefined) {
-        throw new Error(
+        throw Object.assign(new Error(
           `Page ${pageIndex} does not identify a current highlight page: ${pageInfo.pageId}`
-        );
+        ), { code: 'user-field-page-not-current' });
       }
       return {
         pageInfo,
@@ -484,22 +539,22 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
     // Each page's enabled groups, validated as the membership is built.
     const membershipPages = resolvedPages.map(({ page }) => {
       if (!Array.isArray(page.highlightedGroups)) {
-        throw new TypeError(`Highlight page "${page.id}" requires a highlightedGroups array`);
+        throw new ContractError('user-field-page-groups', `Highlight page "${page.id}" requires a highlightedGroups array`);
       }
       const groups = [];
       const groupIndices = [];
       for (let groupIndex = 0; groupIndex < page.highlightedGroups.length; groupIndex++) {
         const group = page.highlightedGroups[groupIndex];
         if (!group || typeof group !== 'object' || Array.isArray(group)) {
-          throw new TypeError(`Highlight page "${page.id}" group ${groupIndex} must be an object`);
+          throw new ContractError('user-field-page-group', `Highlight page "${page.id}" group ${groupIndex} must be an object`);
         }
         if (typeof group.enabled !== 'boolean') {
-          throw new TypeError(
+          throw new ContractError('highlight-group-enabled',
             `Highlight page "${page.id}" group ${groupIndex} requires exact enabled state`
           );
         }
         if (!Array.isArray(group.cellIndices) && !(group.cellIndices instanceof Uint32Array)) {
-          throw new TypeError(
+          throw new ContractError('user-field-page-group-cells',
             `Highlight page "${page.id}" group ${groupIndex} requires exact cell indices`
           );
         }
@@ -515,7 +570,7 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
 
     const pageLabels = pages.map(pageInfo => pageInfo.label);
     if (typeof state.getHighlightPageColor !== 'function') {
-      throw new TypeError('Creating a categorical requires each highlight page\'s color');
+      throw new ContractError('user-field-page-colors-missing', 'Creating a categorical requires each highlight page\'s color');
     }
     const pageColors = pages.map(pageInfo => state.getHighlightPageColor(pageInfo.pageId));
     // Cells on no page take the uncovered label, a category only when such
@@ -524,7 +579,7 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
     const labelsUncovered = uncoveredLabel.length > 0;
     const strategy = overlapStrategy;
     if (rest !== null && rest.codes.length !== pointCount) {
-      throw new RangeError('The field whose categories the cells on no page keep must have one code per open cell');
+      throw Object.assign(new RangeError('The field whose categories the cells on no page keep must have one code per open cell'), { code: 'user-field-kept-categories-codes' });
     }
     /**
      * With `rest`, each cell on no page keeps its category there: those
@@ -580,9 +635,9 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
         providedKeys.length !== expectedKeys.length
         || providedKeys.some(key => !expectedKeySet.has(key))
       ) {
-        throw new Error(
+        throw Object.assign(new Error(
           'Intersection labels must name every combination of pages that holds cells exactly once'
-        );
+        ), { code: 'user-field-intersection-labels' });
       }
 
       intersectionLabelByKey = { ...intersectionLabels };
@@ -646,7 +701,7 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
         strategy !== OverlapStrategy.FIRST
         && strategy !== OverlapStrategy.LAST
       ) {
-        throw new TypeError(
+        throw new ContractError('user-field-overlap-strategy',
           `Overlap strategy "${strategy}" has no implementation`
         );
       }
@@ -691,12 +746,13 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
 
     const { centroidsByLayout, normalizedLayouts } =
       computeAllLayoutCentroids(codes, categories, state);
-    const id = generateId('user_cat');
+    const id = this._newId('user_cat');
 
     const field = {
       key,
       kind: FieldKind.CATEGORY,
       categories: [...categories],
+      _categoryOrder: null,
       // Each page's category in its page's color (`pageFieldPalette`).
       palette: pageFieldPalette(pageColors, categories.length),
       codes,
@@ -740,20 +796,20 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
       || fieldId.length === 0
       || fieldId !== fieldId.trim()
     ) {
-      throw new TypeError('Centroid field id must be a non-empty trimmed string');
+      throw new ContractError('user-field-centroid-id', 'Centroid field id must be a non-empty trimmed string');
     }
     const field = this._fields.get(fieldId);
     if (!field) {
-      throw new Error(`User-defined field "${fieldId}" does not exist`);
+      throw Object.assign(new Error(`User-defined field "${fieldId}" does not exist`), { code: 'user-field-missing' });
     }
     if (
       !(field.centroidsByLayout instanceof Map)
       || !(field._normalizedLayouts instanceof Set)
     ) {
-      throw new TypeError(`User-defined field "${fieldId}" has invalid centroid metadata`);
+      throw new ContractError('user-field-centroid-metadata', `User-defined field "${fieldId}" has invalid centroid metadata`);
     }
     if (typeof layoutKey !== 'string' || layoutKey.length === 0) {
-      throw new TypeError('Centroid layout key must be a non-empty string');
+      throw new ContractError('user-field-centroid-layout', 'Centroid layout key must be a non-empty string');
     }
     const centroids =
       computeCentroidsForDimension(field.codes, field.categories, positions, dim);
@@ -771,14 +827,14 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
 
   getAllFieldsForSource(source) {
     if (source !== FieldSource.OBS && source !== FieldSource.VAR) {
-      throw new TypeError('User-defined field source must be exactly "obs" or "var"');
+      throw new ContractError('user-field-source', 'User-defined field source must be exactly "obs" or "var"');
     }
     return this.getAllFields().filter((field) => {
       if (!field || typeof field !== 'object') {
-        throw new TypeError('User-defined field inventory contains an invalid entry');
+        throw new ContractError('user-field-inventory-entry', 'User-defined field inventory contains an invalid entry');
       }
       if (field._fieldSource !== FieldSource.OBS && field._fieldSource !== FieldSource.VAR) {
-        throw new TypeError(`User-defined field "${field._userDefinedId}" has invalid source`);
+        throw new ContractError('user-field-inventory-source', `User-defined field "${field._userDefinedId}" has invalid source`);
       }
       return field._fieldSource === source;
     });
@@ -807,10 +863,10 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
     requireNonEmptyTrimmedString(id, 'User-defined field id');
     const field = this._fields.get(id);
     if (!field) {
-      throw new Error(`User-defined field "${id}" does not exist`);
+      throw Object.assign(new Error(`User-defined field "${id}" does not exist`), { code: 'user-field-missing' });
     }
     if (field._isDeleted !== true) {
-      throw new Error('Only a soft-deleted user-defined field can be purged');
+      throw Object.assign(new Error('Only a soft-deleted user-defined field can be purged'), { code: 'field-not-deleted' });
     }
     if (field._isPurged === true) return true;
 
@@ -818,11 +874,15 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
     field.codes = null;
     field.values = null;
     field.categories = [];
+    field._categoryOrder = null;
     field.centroidsByLayout = new Map();
     field.loaded = false;
     field._normalizedLayouts = new Set();
     field._sourcePages = [];
     field._intersectionLabels = null;
+    // What a table said of the categories, and the names combined ones stand for, go with the column made of them.
+    if (field._operation?.type === TABLE_COLUMN_OPERATION) field._operation = { ...field._operation, values: null };
+    if (field._operation?.type === COMBINE_OPERATION) field._operation = { ...field._operation, parts: [] };
     if (field.kind === FieldKind.CATEGORY) field.palette = null;
     return true;
   }
@@ -831,10 +891,10 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
     requireNonEmptyTrimmedString(id, 'User-defined field id');
     const field = this._fields.get(id);
     if (!field) {
-      throw new Error(`User-defined field "${id}" does not exist`);
+      throw Object.assign(new Error(`User-defined field "${id}" does not exist`), { code: 'user-field-missing' });
     }
     if (!updates || typeof updates !== 'object' || Array.isArray(updates)) {
-      throw new TypeError('User-defined field updates must be an object');
+      throw new ContractError('user-field-updates', 'User-defined field updates must be an object');
     }
     const updateKeys = Object.keys(updates);
     const supportedKeys = new Set([
@@ -845,19 +905,20 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
       'key',
       'normalizedLayouts',
       'operation',
+      'order',
       'sourceField'
     ]);
     if (updateKeys.length === 0) {
-      throw new TypeError('User-defined field updates must not be empty');
+      throw new ContractError('user-field-updates-empty', 'User-defined field updates must not be empty');
     }
     for (const updateKey of updateKeys) {
       if (!supportedKeys.has(updateKey)) {
-        throw new TypeError(`Unsupported user-defined field update "${updateKey}"`);
+        throw new ContractError('user-field-update-key', `Unsupported user-defined field update "${updateKey}"`);
       }
     }
 
     const nextKey = Object.hasOwn(updates, 'key') ? updates.key : field.key;
-    validateFieldKey(nextKey);
+    validateNewFieldKey(nextKey);
     const nextCategories = Object.hasOwn(updates, 'categories')
       ? updates.categories
       : field.categories;
@@ -873,7 +934,7 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
       const inventoryResized = nextCategories.length !== field.categories.length;
       if (nextCodes !== field.codes || inventoryResized) {
         if (!isCategoricalCodes(field.codes)) {
-          throw new TypeError(`User-defined field "${id}" requires an exact code length`);
+          throw new ContractError('user-field-code-length', `User-defined field "${id}" requires an exact code length`);
         }
         requireCategoryCodes(
           nextCodes,
@@ -888,7 +949,7 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
       || Object.hasOwn(updates, 'centroidsByLayout')
       || Object.hasOwn(updates, 'normalizedLayouts')
     ) {
-      throw new TypeError('Continuous user-defined fields cannot accept categorical updates');
+      throw new ContractError('user-field-continuous-categories', 'Continuous user-defined fields cannot accept categorical updates');
     }
 
     const nextCentroids = Object.hasOwn(updates, 'centroidsByLayout')
@@ -898,7 +959,7 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
       field.kind === FieldKind.CATEGORY
       && !(nextCentroids instanceof Map)
     ) {
-      throw new TypeError(`User-defined field "${id}" requires centroid metadata`);
+      throw new ContractError('user-field-centroid-metadata', `User-defined field "${id}" requires centroid metadata`);
     }
     const nextNormalizedLayouts = Object.hasOwn(updates, 'normalizedLayouts')
       ? updates.normalizedLayouts
@@ -907,7 +968,7 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
       field.kind === FieldKind.CATEGORY
       && !(nextNormalizedLayouts instanceof Set)
     ) {
-      throw new TypeError(`User-defined field "${id}" normalization state must be a Set`);
+      throw new ContractError('user-field-normalization-state', `User-defined field "${id}" normalization state must be a Set`);
     }
     const nextSourceField = Object.hasOwn(updates, 'sourceField')
       ? updates.sourceField
@@ -921,7 +982,7 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
       ? updates.isDeleted
       : field._isDeleted;
     if (typeof nextIsDeleted !== 'boolean') {
-      throw new TypeError(`User-defined field "${id}" deletion state must be boolean`);
+      throw new ContractError('user-field-deletion-state', `User-defined field "${id}" deletion state must be boolean`);
     }
 
     field.key = nextKey;
@@ -930,6 +991,7 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
     field._isDeleted = nextIsDeleted;
     if (field.kind === FieldKind.CATEGORY) {
       field.categories = nextCategories;
+      if (Object.hasOwn(updates, 'order')) field._categoryOrder = updates.order;
       field.codes = nextCodes;
       field.centroidsByLayout = nextCentroids;
       field._normalizedLayouts = nextNormalizedLayouts;
@@ -950,14 +1012,14 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
    * @param {object[]} fields - Templates, each with its `_userDefinedId`
    */
   adoptFields(fields) {
-    if (!Array.isArray(fields)) throw new TypeError('User-defined fields must be a list');
+    if (!Array.isArray(fields)) throw new ContractError('user-field-list', 'User-defined fields must be a list');
     const next = new Map();
     for (const field of fields) {
       if (!field || typeof field !== 'object' || field._isUserDefined !== true) {
-        throw new TypeError('A user-defined field template must be a user-defined field');
+        throw new ContractError('user-field-template', 'A user-defined field template must be a user-defined field');
       }
       const id = requireNonEmptyTrimmedString(field._userDefinedId, 'User-defined field id');
-      if (next.has(id)) throw new TypeError(`User-defined field id "${id}" is duplicated`);
+      if (next.has(id)) throw new ContractError('user-field-id-twice', `User-defined field id "${id}" is duplicated`);
       next.set(id, field);
     }
     this._fields.clear();

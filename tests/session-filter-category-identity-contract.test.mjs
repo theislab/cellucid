@@ -18,6 +18,7 @@ import { createColorsDomain } from '../assets/js/app/state/domains/colors.js';
 import { DataState } from '../assets/js/app/state/core/data-state.js';
 import { createCellIdentity } from '../assets/js/data/cell-identity.js';
 import { growFieldCategories } from '../assets/js/app/state/managers/field/category-growth.js';
+import { categoryPaletteColor } from '../assets/js/data/palettes.js';
 import { drawn, rgbAt } from './helpers/category-state.mjs';
 import { withCategoryColor } from '../assets/js/app/utils/category-state.js';
 
@@ -158,13 +159,7 @@ test('a renamed category is refused by name, not applied by position', async () 
 
   await assert.rejects(
     loading.filters.restore(saved.filters),
-    error => {
-      assert.ok(error instanceof RangeError);
-      assert.match(error.message, /"T cell"/);
-      assert.match(error.message, /"cell_type"/);
-      assert.match(error.message, /no longer has/);
-      return true;
-    },
+    error => error.code === 'named-category-missing' && error.message.includes('"T cell"') && error.message.includes('"cell_type"'),
   );
   assert.equal(loading.cellType._categoryVisible, undefined);
   assert.equal(loading.cellType._categoryColors, undefined);
@@ -176,11 +171,7 @@ test('a recolored category that is gone is refused by name', async () => {
 
   await assert.rejects(
     loading.colors.restore(saved.colors),
-    error => {
-      assert.ok(error instanceof RangeError);
-      assert.match(error.message, /"Monocyte"/);
-      return true;
-    },
+    error => error.code === 'named-category-missing' && error.message.includes('"Monocyte"'),
   );
   assert.equal(loading.cellType._categoryVisible, undefined);
 });
@@ -207,11 +198,7 @@ test('a duplicated category label is refused rather than guessed', async () => {
   // (`color-manager.js` `ensureCategoryMetadata`), before any category is set.
   await assert.rejects(
     loading.filters.restore(saved.filters),
-    error => {
-      assert.ok(error instanceof TypeError);
-      assert.match(error.message, /Category 3 duplicates an existing category label/);
-      return true;
-    },
+    { code: 'category-value-twice' },
   );
   assert.equal(loading.cellType._categoryVisible, undefined);
 });
@@ -289,7 +276,7 @@ test('a saved label a column found on load does not have is refused once it is l
     missing.cellType.codes = Uint8Array.from([0, 0, 0, 0, 0, 0]);
     missing.cellType.loaded = true;
   };
-  await assert.rejects(missing.filters.restore(saved.filters), /no longer has/);
+  await assert.rejects(missing.filters.restore(saved.filters), error => error.code === 'named-category-missing' && error.message.includes('"cell_type"'));
 });
 
 test('hidden cells without a category are a filter of their own, and restored', async () => {
@@ -347,6 +334,17 @@ test('a discovered column restores the saved categories its open cells hold, and
     palette: [[0.5, 0.5, 0.5], [0.6, 0.6, 0.6], [0.8, 0.8, 0.8], [0.7, 0.7, 0.7]],
   }, { source: 'obs', originalKey: 'cell_type', label: 'obs field "cell_type"' });
   assert.deepEqual(rgbAt(loading.cellType, loading.cellType.categories.indexOf('Monocyte')), drawn([0.9, 0.9, 0.9]));
+  // A new category opens in the column's own color for its place…
+  assert.deepEqual(rgbAt(loading.cellType, loading.cellType.categories.indexOf('NK')), drawn([0.8, 0.8, 0.8]));
+  // …or, once a palette colored the column, in that palette's.
+  loading.cellType._colormapId = 'okabe-ito';
+  growFieldCategories(loading.state, loading.cellType, {
+    categories: ['B cell', 'Monocyte', 'NK', 'T cell', 'pDC'],
+    palette: [[0.5, 0.5, 0.5], [0.6, 0.6, 0.6], [0.8, 0.8, 0.8], [0.7, 0.7, 0.7], [0.4, 0.4, 0.4]],
+  }, { source: 'obs', originalKey: 'cell_type', label: 'obs field "cell_type"' });
+  const pdc = loading.cellType.categories.indexOf('pDC');
+  assert.deepEqual(rgbAt(loading.cellType, pdc), drawn(categoryPaletteColor('okabe-ito', pdc)));
+  assert.deepEqual(rgbAt(loading.cellType, loading.cellType.categories.indexOf('NK')), drawn([0.8, 0.8, 0.8]));
 });
 
 test('a stored dictionary that lacks a saved category is another dataset, refused by name', async () => {
@@ -355,6 +353,6 @@ test('a stored dictionary that lacks a saved category is another dataset, refuse
   loading.cellType.discovered = false;
   await assert.rejects(
     loading.colors.restore(saved.colors),
-    /names the category "Monocyte", which "cell_type" no longer has/,
+    error => error.code === 'named-category-missing' && error.message.includes('"Monocyte"'),
   );
 });

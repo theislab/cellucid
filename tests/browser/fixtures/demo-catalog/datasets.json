@@ -4,15 +4,30 @@
   "datasets": [
     {
       "id": "synthetic-cell-types-2d",
-      "path": "synthetic-cell-types-2d.zarr.zip"
+      "name": "Synthetic cell-type islands — 2D",
+      "path": "synthetic-cell-types-2d.zarr.zip",
+      "cells": 72,
+      "dimensions": [
+        2
+      ]
     },
     {
       "id": "synthetic-development-3d",
-      "path": "synthetic-development-3d.zarr.zip"
+      "name": "Synthetic branching development — 3D",
+      "path": "synthetic-development-3d.zarr.zip",
+      "cells": 96,
+      "dimensions": [
+        3
+      ]
     },
     {
       "id": "synthetic-trajectory-1d",
-      "path": "synthetic-trajectory-1d.zarr.zip"
+      "name": "Synthetic trajectory — 1D",
+      "path": "synthetic-trajectory-1d.zarr.zip",
+      "cells": 48,
+      "dimensions": [
+        1
+      ]
     }
   ]
 }

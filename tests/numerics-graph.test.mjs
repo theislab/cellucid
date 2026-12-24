@@ -187,10 +187,13 @@ test('a row cut short is weighed by the neighbours it has, and a cell no list ho
 });
 
 test('the weights of what the approximate search writes, rows that are not finite included', () => {
-  // A query example's lists point into the reference's rows, not its own: QUERY_WEIGHTS holds those (its own test).
-  for (const example of NEIGHBOR_SEARCH.examples.filter((example) => !(example.params.queries > 0))) {
+  for (const example of NEIGHBOR_SEARCH.examples) {
     const lists = runInline(NEIGHBOR_SEARCH, { params: example.params, inputs: example.inputs(makeStream(1)), kernels: twin });
-    if (lists.outputs.knnIndices.length === 0) continue;
+    // Too few cells to join any two: the weights refuse the lists, as the example's cells are refused.
+    if (lists.summary.cells < 2) {
+      assert.throws(() => weightsOf(lists.outputs, example.params.k + 1), { code: 'too-few-placed' }, example.name);
+      continue;
+    }
     const { outputs, summary } = weightsOf(lists.outputs, example.params.k + 1);
     assertSymmetricGraph(outputs, example.name);
     assert.equal(summary.cells, lists.outputs.knnIndices.length / example.params.k);
@@ -355,10 +358,10 @@ test('the weights of query cells: a strength that underflows leaves the graph, a
 
 test('the weights of query cells refuse lists that are not of a reference\'s cells', () => {
   const lists = { knnIndices: Int32Array.of(0, 3), knnDistances: Float32Array.of(1, 4) };
-  assert.throws(() => queryWeightsOf(lists, 2, 3), /name a cell past the reference's 3 cells/);
-  assert.throws(() => queryWeightsOf(lists, 0, 4), /k is 0/);
-  assert.throws(() => queryWeightsOf(lists, 2, -1), /references is -1/);
-  assert.throws(() => queryWeightsOf({ knnIndices: Int32Array.of(0, 1, 2), knnDistances: Float32Array.of(1, 1, 1) }, 2, 4), /not rows of 2/);
+  assert.throws(() => queryWeightsOf(lists, 2, 3), { code: 'query-weights-index-outside' });
+  assert.throws(() => queryWeightsOf(lists, 0, 4), { code: 'query-weights-k' });
+  assert.throws(() => queryWeightsOf(lists, 2, -1), { code: 'query-weights-references' });
+  assert.throws(() => queryWeightsOf({ knnIndices: Int32Array.of(0, 1, 2), knnDistances: Float32Array.of(1, 1, 1) }, 2, 4), { code: 'query-weights-lists-length' });
 });
 
 /** Every entry of a graph of weights or of distances has its mirror with the same bits, columns ascending, no diagonal. */
@@ -446,17 +449,17 @@ test('every kernel\'s graph is symmetric, and a kernel\'s parameters are its own
     }
   }
   const lists = { knnIndices: Int32Array.of(1, 0), knnDistances: Float32Array.of(1, 1) };
-  assert.throws(() => weightsOf(lists, 2, 'gaussian'), /kernel is gaussian, not one of umap, adaptive, distance\./);
-  assert.throws(() => weightsOf(lists, 2, 'adaptive'), /scaleNeighbor is null, not a whole number from 1 to 1/);
-  assert.throws(() => weightsOf(lists, 2, 'adaptive', { scaleNeighbor: 2 }), /scaleNeighbor is 2/);
-  assert.throws(() => weightsOf(lists, 2, 'umap', { scaleNeighbor: 1 }), /the umap kernel takes none/);
-  assert.throws(() => weightsOf(lists, 2, 'umap', { perplexity: 30 }), /perplexity is the perplexity kernel's own; the umap kernel takes none/);
-  assert.throws(() => weightsOf(lists, 2, 'perplexity', { perplexity: 30 }), /reads a graph of distances \(program 'neighbor-graph-weights'\)/);
+  assert.throws(() => weightsOf(lists, 2, 'gaussian'), { code: 'neighbor-weights-kernel' });
+  assert.throws(() => weightsOf(lists, 2, 'adaptive'), { code: 'neighbor-weights-scale-neighbor' });
+  assert.throws(() => weightsOf(lists, 2, 'adaptive', { scaleNeighbor: 2 }), { code: 'neighbor-weights-scale-neighbor' });
+  assert.throws(() => weightsOf(lists, 2, 'umap', { scaleNeighbor: 1 }), { code: 'neighbor-weights-kernel-parameter' });
+  assert.throws(() => weightsOf(lists, 2, 'umap', { perplexity: 30 }), { code: 'neighbor-weights-kernel-parameter' });
+  assert.throws(() => weightsOf(lists, 2, 'perplexity', { perplexity: 30 }), { code: 'neighbor-weights-kernel-form' });
   const graph = { neighborsIndptr: Int32Array.of(0, 1, 2), neighborsIndices: Int32Array.of(1, 0), neighborsDistances: Float32Array.of(1, 1) };
   const graphWeights = params => runInline(NEIGHBOR_GRAPH_WEIGHTS, { params, inputs: graph });
-  assert.throws(() => graphWeights({ kernel: 'umap', nNeighbors: 2 }), /reads the lists \(program 'neighbor-weights'\), not one of perplexity/);
-  assert.throws(() => graphWeights({ kernel: 'perplexity', perplexity: 30, nNeighbors: 2 }), /nNeighbors is the umap, adaptive, distance kernels' own; the perplexity kernel takes none/);
-  for (const perplexity of [0, -1, NaN, Infinity, null]) assert.throws(() => graphWeights({ kernel: 'perplexity', perplexity }), /perplexity is .*, not a number over 0/);
+  assert.throws(() => graphWeights({ kernel: 'umap', nNeighbors: 2 }), { code: 'neighbor-weights-kernel-form' });
+  assert.throws(() => graphWeights({ kernel: 'perplexity', perplexity: 30, nNeighbors: 2 }), { code: 'neighbor-weights-kernel-parameter' });
+  for (const perplexity of [0, -1, NaN, Infinity, null]) assert.throws(() => graphWeights({ kernel: 'perplexity', perplexity }), { code: 'neighbor-weights-perplexity' });
   assert.equal(graphWeights({ kernel: 'perplexity', perplexity: 30 }).outputs.data.length, 2, 'a perplexity over what the rows hold is computed');
 });
 
@@ -652,20 +655,19 @@ test('the LISI refuses what is no graph of distances or no labeling of its cells
   const graph = { neighborsIndptr: Int32Array.of(0, 1, 2), neighborsIndices: Int32Array.of(1, 0), neighborsDistances: Float32Array.of(1, 1) };
   const two = Int32Array.of(0, 1);
   const run = (params, inputs) => runInline(LISI, { params: { perplexity: 2, batchClasses: 2, labelClasses: null, ...params }, inputs: { ...graph, batch: two, labels: new Int32Array(0), ...inputs } });
-  // Each refusal names what it refuses.
-  const refused = (params, inputs, name) => assert.throws(() => run(params, inputs), error => error instanceof RangeError && error.message.includes(name), name);
+  const refused = (params, inputs, code) => assert.throws(() => run(params, inputs), { name: 'RangeError', code });
   assert.deepEqual(run({}, {}).outputs.batchLisi, Float32Array.of(-1, -1), 'a cell of one neighbour: −1');
-  for (const perplexity of [0, -1, NaN, Infinity, null]) refused({ perplexity }, {}, 'perplexity');
-  for (const batchClasses of [1.5, -1, null]) refused({ batchClasses }, {}, 'batchClasses');
-  refused({ labelClasses: 2.5 }, {}, 'labelClasses');
-  refused({ labelClasses: 2 }, {}, 'labels');
-  refused({}, { labels: two }, 'labels');
-  refused({}, { batch: Int32Array.of(0) }, 'batch');
-  refused({}, { batch: Int32Array.of(0, 2) }, 'category');
-  refused({ labelClasses: 1 }, { labels: Int32Array.of(0, 1) }, 'category');
-  refused({}, { neighborsIndices: Int32Array.of(1) }, 'column');
+  for (const perplexity of [0, -1, NaN, Infinity, null]) refused({ perplexity }, {}, 'lisi-perplexity');
+  for (const batchClasses of [1.5, -1, null]) refused({ batchClasses }, {}, 'lisi-batch-classes');
+  refused({ labelClasses: 2.5 }, {}, 'lisi-label-classes');
+  refused({ labelClasses: 2 }, {}, 'lisi-labels-length');
+  refused({}, { labels: two }, 'lisi-labels-length');
+  refused({}, { batch: Int32Array.of(0) }, 'lisi-batch-length');
+  refused({}, { batch: Int32Array.of(0, 2) }, 'lisi-code-outside');
+  refused({ labelClasses: 1 }, { labels: Int32Array.of(0, 1) }, 'lisi-code-outside');
+  refused({}, { neighborsIndices: Int32Array.of(1) }, 'lisi-graph-entries');
   // A row that lists a cell twice (or itself) lists more than the other cells: no graph of distances.
-  refused({}, { neighborsIndptr: Int32Array.of(0, 2, 3), neighborsIndices: Int32Array.of(1, 1, 0), neighborsDistances: Float32Array.of(1, 1, 1) }, 'row');
+  refused({}, { neighborsIndptr: Int32Array.of(0, 2, 3), neighborsIndices: Int32Array.of(1, 1, 0), neighborsDistances: Float32Array.of(1, 1, 1) }, 'lisi-row-too-long');
   // Cells none of whose weighed neighbours has a category: no cell has a LISI of that labeling, which is refused by
   // code, naming the labeling (a median of no cell says nothing).
   const three = { neighborsIndptr: Int32Array.of(0, 2, 4, 6), neighborsIndices: Int32Array.of(1, 2, 0, 2, 0, 1), neighborsDistances: Float32Array.of(1, 2, 1, 3, 2, 3) };

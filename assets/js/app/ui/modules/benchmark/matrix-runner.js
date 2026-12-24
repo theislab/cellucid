@@ -35,6 +35,7 @@ import {
 } from './camera-path.js';
 import { FrameRecorder } from './frame-recorder.js';
 import { formatCountOf } from '../../../../utils/format-units.js';
+import { ContractError } from '../../../../utils/errors.js';
 
 /** The live view's exact identifier. */
 export const LIVE_VIEW_ID = 'live';
@@ -63,11 +64,11 @@ const REQUIRED_VIEWER_METHODS = Object.freeze([
 
 function requireViewer(viewer) {
   if (viewer === null || typeof viewer !== 'object') {
-    throw new TypeError('Benchmark matrix runner requires one viewer.');
+    throw new ContractError('benchmark-viewer', 'Benchmark matrix runner requires one viewer.');
   }
   for (const methodName of REQUIRED_VIEWER_METHODS) {
     if (typeof viewer[methodName] !== 'function') {
-      throw new TypeError(
+      throw new ContractError('benchmark-viewer-method',
         `Benchmark matrix runner requires viewer.${methodName}().`
       );
     }
@@ -77,7 +78,7 @@ function requireViewer(viewer) {
 
 function requirePositiveInteger(value, label) {
   if (!Number.isSafeInteger(value) || value < 1) {
-    throw new TypeError(`${label} must be one positive safe integer.`);
+    throw new ContractError('benchmark-positive-integer', `${label} must be one positive safe integer.`);
   }
   return value;
 }
@@ -85,9 +86,9 @@ function requirePositiveInteger(value, label) {
 function requireElement(root, id, label) {
   const element = root.getElementById(id);
   if (element === null) {
-    throw new Error(
+    throw Object.assign(new Error(
       `Benchmark matrix runner requires the ${label} element #${id}.`
-    );
+    ), { code: 'benchmark-element' });
   }
   return element;
 }
@@ -109,12 +110,12 @@ export function createBenchmarkMatrixRunner(options = {}) {
     typeof options !== 'object' ||
     Array.isArray(options)
   ) {
-    throw new TypeError('Benchmark matrix runner options must be an object.');
+    throw new ContractError('benchmark-options', 'Benchmark matrix runner options must be an object.');
   }
   const viewer = requireViewer(options.viewer);
   const ownerDocument = options.document ?? globalThis.document ?? null;
   if (ownerDocument === null || typeof ownerDocument.getElementById !== 'function') {
-    throw new TypeError('Benchmark matrix runner requires one document.');
+    throw new ContractError('benchmark-document', 'Benchmark matrix runner requires one document.');
   }
   const uploadCounters = options.uploadCounters ?? null;
   if (
@@ -124,7 +125,7 @@ export function createBenchmarkMatrixRunner(options = {}) {
       uploadCounters.frame === null ||
       typeof uploadCounters.frame !== 'object')
   ) {
-    throw new TypeError(
+    throw new ContractError('benchmark-upload-counters',
       'Benchmark upload counters must be a handle from instrumentGlUploads().'
     );
   }
@@ -133,7 +134,7 @@ export function createBenchmarkMatrixRunner(options = {}) {
   const cancelFrame =
     options.cancelFrame ?? globalThis.cancelAnimationFrame?.bind(globalThis);
   if (typeof requestFrame !== 'function' || typeof cancelFrame !== 'function') {
-    throw new TypeError(
+    throw new ContractError('benchmark-animation-frames',
       'Benchmark matrix runner requires animation-frame scheduling.'
     );
   }
@@ -179,10 +180,10 @@ export function createBenchmarkMatrixRunner(options = {}) {
     }
     while (viewer.getSnapshotViews().length < desiredSnapshots) {
       if (keepViewButton.disabled) {
-        throw new Error(
+        throw Object.assign(new Error(
           'The keep-view control is disabled, so the view-count axis cannot ' +
           'be driven; publish a dataset first.'
-        );
+        ), { code: 'benchmark-keep-view-disabled' });
       }
       const before = viewer.getSnapshotViews().length;
       keepViewButton.click();
@@ -205,18 +206,18 @@ export function createBenchmarkMatrixRunner(options = {}) {
 
     const achieved = viewer.getSnapshotViews().length + 1;
     if (achieved !== target) {
-      throw new Error(
+      throw Object.assign(new Error(
         `Benchmark requested ${formatCountOf(target, 'view')} and the viewer published ` +
         `${achieved}.`
-      );
+      ), { code: 'benchmark-view-count' });
     }
     const layout = viewer.getViewLayout();
     if (target > 1 && layout.mode !== 'grid') {
-      throw new Error(
+      throw Object.assign(new Error(
         `Benchmark requested a grid layout for ${formatCountOf(target, 'view')} and the ` +
         `viewer reports "${layout.mode}"; the renderer would take its ` +
         'single-viewport path and the view-count axis would be a fiction.'
-      );
+      ), { code: 'benchmark-grid-layout' });
     }
     return Object.freeze({ viewCount: achieved, layoutMode: layout.mode });
   }
@@ -268,10 +269,10 @@ export function createBenchmarkMatrixRunner(options = {}) {
         remaining--;
         if (remaining <= 0) {
           reject(
-            new Error(
+            Object.assign(new Error(
               `Benchmark waited ${formatCountOf(maxFrames, 'frame')} for ${description} and ` +
               'the viewer never reported it.'
-            )
+            ), { code: 'benchmark-viewer-never-reported' })
           );
           return;
         }
@@ -314,13 +315,13 @@ export function createBenchmarkMatrixRunner(options = {}) {
   function runWindow(windowOptions) {
     const regime = windowOptions.regime;
     if (!CAMERA_REGIMES.includes(regime)) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         `Benchmark camera regime must be one of ${CAMERA_REGIMES.join(', ')}.`
-      );
+      ), { code: 'benchmark-camera-regime' });
     }
     const path = windowOptions.path;
     if (!(path instanceof BenchmarkCameraPath)) {
-      throw new TypeError(
+      throw new ContractError('benchmark-camera-path',
         'Benchmark window requires one BenchmarkCameraPath.'
       );
     }

@@ -1,7 +1,7 @@
 """Write the quality fixture: cells of four planted types in four samples whose file stores a twin of every element the quality checks and graph tools write.
 
 ``tests/browser/fixtures/compute-quality-first-class.h5ad`` (the first-class
-matrix's rows of doublets, layout quality, label purity, label propagation,
+matrix's rows of doublets, ambient RNA, hashtag samples, layout quality, label purity, label propagation,
 labeling agreement, batch mixing and condition enrichment,
 ``tests/browser/helpers/compute-first-class.mjs``): 400 cells of four planted
 types (``obs['cell_type']``: B, T, NK, Mono, 100 each), dealt to four samples
@@ -24,6 +24,23 @@ drawn from one seeded model:
 
   - scanpy's ``sc.pp.scrublet`` by ``sample`` on 10 principal components (``obs['doublet_score']``,
     ``obs['predicted_doublet']``, ``uns['scrublet']``);
+  - the ambient RNA of each cell by ``cell_type`` within ``sample``, by DecontX's
+    expectation and maximisation with the ambient profile told from the
+    sample's other types (``obs['decontX_contamination']``,
+    ``obs['decontX_clusters']``, ``varm['decontX_ratio']``,
+    ``varm['decontX_ambient']``, ``uns['decontX']``), and the counts without
+    it (``layers['decontXcounts']``) with each cell's total of them
+    (``obs['decontXcounts_total']``). As the condition
+    enrichment below, the file's own element of each structure and never a
+    reference of the method's numbers: those are held against decontX;
+  - the cells told apart by one marker of each type, read as the hashtag the
+    type was stained with (``obs['hash.ID']``, ``obs['HTO_classification']``,
+    ``obs['HTO_classification.global']``, ``obs['HTO_margin']``,
+    ``uns['hashtags']``): a marker's cutoff is the 0.99 quantile of the
+    Poisson its counts in the other types' cells have the mean of, a cell
+    above one is of that hashtag, above several a doublet, above none
+    negative. As the ambient RNA, never a reference of the method's numbers:
+    those are held against Seurat's ``HTODemux``;
   - layout quality of ``X_umap`` against its other dimension, ``X_umap_3d``,
     with Split, by the arithmetic Compute's validation holds it to
     (``scripts/generate-graph-tools-reference.py``): each cell's share of its
@@ -64,6 +81,9 @@ drawn from one seeded model:
     file's own element of each structure, never a reference of the method's
     numbers: those are held by Compute's validation against miloR.
 
+It runs only on the references' platform (``scripts/lib/reference_platform.py``
+says which, why, and what to do on another machine).
+
 Runs in the environment of the references (``.environments/compute-references``,
 from ``scripts/compute-references.lock``: scanpy's Scrublet needs
 scikit-image). Offline; nothing at test time imports it. From the repository
@@ -91,6 +111,8 @@ from scipy.optimize import linear_sum_assignment
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.metrics import adjusted_rand_score, normalized_mutual_info_score
 from sklearn.semi_supervised import LabelSpreading
+sys.path.append(str(Path(__file__).resolve().parent / "lib"))
+import reference_platform  # noqa: E402  (the one platform these bytes hold on)
 
 warnings.simplefilter("ignore")
 
@@ -111,6 +133,9 @@ MARKERS = {
     "NK": ("NKG7", "GNLY", "KLRD1", "PRF1"),
     "Mono": ("LYZ", "CD14", "S100A8", "FCN1"),
 }
+#: The markers read as hashtags, one a type, and the quantile of its background a cell is positive above.
+HASHTAGS = tuple(genes[0] for genes in MARKERS.values())
+POSITIVE_QUANTILE = 0.99
 #: Scrublet's principal components: fewer than the genes it selects of the 60 here (its default 30 is more).
 SCRUBLET_COMPONENTS = 10
 #: The neighbors of the stored graph, and those layout quality compares (each cell's n − 1 nearest others).
@@ -130,6 +155,10 @@ PERPLEXITY = 30
 PROP = 0.1
 NHOOD_NEAREST = 30
 ALPHA = 0.1
+#: The rounds of DecontX's estimate, the move of a cell's own share it stops at, and the contamination a cell is counted above.
+SOUP_ROUNDS = 500
+SOUP_MOVE = 1e-3
+SOUP_HIGH = 0.1
 
 
 
@@ -279,6 +308,89 @@ def perplexity_weights(d: np.ndarray) -> np.ndarray:
     return entropy((low + high) / 2)[1]
 
 
+def ambient(adata: ad.AnnData) -> dict:
+    """Each sample's cells as mixtures of their type's own profile and the ambient one of the sample's other types (DecontX)."""
+    counts = adata.X.toarray().astype(np.float64)
+    sample = adata.obs["sample"].cat.codes.to_numpy()
+    kind = adata.obs["cell_type"].cat.codes.to_numpy()
+    contamination = np.full(N_CELLS, np.nan)
+    pair = np.zeros(N_CELLS, dtype=np.int64)
+    ratios, soups, names, sample_of, facts = [], [], [], [], []
+    for at, name in enumerate(SAMPLES):
+        cells = np.flatnonzero(sample == at)
+        x = counts[cells]
+        total = x.sum(axis=1)
+        held = np.unique(kind[cells])
+        of = np.searchsorted(held, kind[cells])
+        pair[cells] = len(names) + of
+        members = np.eye(held.size)[of]
+        own_counts = x
+        theta = np.full(cells.size, 0.5)
+        for rounds in range(1, SOUP_ROUNDS + 1):
+            sums = members.T @ own_counts
+            phi = sums / sums.sum(axis=1, keepdims=True)
+            others = sums.sum(axis=0) - sums
+            eta = others / others.sum(axis=1, keepdims=True)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                ratio = np.where(phi > 0, eta / phi, np.inf)
+            own_counts = np.where(x > 0, x / (1 + ratio[of] * ((1 - theta) / theta)[:, None]), 0)
+            native = own_counts.sum(axis=1)
+            a, b, _, _ = stats.beta.fit(np.clip(native / total, 1e-6, 1 - 1e-6), floc=0, fscale=1)
+            moved, theta = theta, (native + a) / (total + a + b)
+            if np.abs(theta - moved).max() < SOUP_MOVE:
+                break
+        contamination[cells] = 1 - native / total
+        ratios.append(np.where((members.T @ (x > 0)) > 0, ratio, np.nan).T)
+        soup = (x - own_counts).sum(axis=0)
+        soups.append(soup / soup.sum())
+        names += [f"{name}-{TYPES[code]}" for code in held]
+        sample_of += [at] * held.size
+        facts.append((cells.size, total.sum(), soup.sum(), np.median(contamination[cells]), (contamination[cells] > SOUP_HIGH).sum(), a, b, rounds))
+    cells, molecules, taken, median, high, delta_native, delta_ambient, rounds = (np.array(values) for values in zip(*facts))
+    record = {
+        "params": {"batch_key": "sample", "groupby": "cell_type", "max_iter": SOUP_ROUNDS, "convergence": SOUP_MOVE},
+        "samples": np.array(SAMPLES, dtype=object), "clusters": np.array(names, dtype=object), "sample_of_cluster": np.array(sample_of, dtype=np.int32),
+        "told_from": np.array(["clusters"] * len(SAMPLES), dtype=object),
+        "cells": cells.astype(np.int32), "molecules": molecules, "ambient_molecules": taken, "median_contamination": median, "high_cells": high.astype(np.int32),
+        "delta_native": delta_native, "delta_ambient": delta_ambient, "iterations": rounds.astype(np.int32),
+    }
+    share = contamination.astype(np.float32).astype(np.float64)
+    ratio = np.hstack(ratios).astype(np.float32)
+    entries = adata.X.tocoo()
+    corrected = entries.data / (1 + ratio[entries.col, pair[entries.row]].astype(np.float64) * (share / (1 - share))[entries.row])
+    return {
+        "corrected": sparse.csr_matrix((corrected.astype(np.float32), (entries.row, entries.col)), shape=adata.shape),
+        "contamination": contamination.astype(np.float32), "clusters": pd.Categorical.from_codes(pair, categories=names), "record": record,
+        "ratio": pd.DataFrame(ratio, index=adata.var_names, columns=names),
+        "ambient": pd.DataFrame(np.column_stack(soups).astype(np.float32), index=adata.var_names, columns=list(SAMPLES)),
+    }
+
+
+def hashtags(adata: ad.AnnData) -> dict:
+    """Each cell called by the counts of one marker a type, read as hashtags: which it carries, and how far its highest is above its second."""
+    counts = np.asarray(adata[:, list(HASHTAGS)].X.todense()).astype(np.float64)
+    kind = adata.obs["cell_type"].cat.codes.to_numpy()
+    background = np.array([counts[kind != tag, tag].mean() for tag in range(len(HASHTAGS))])
+    cutoff = stats.poisson.ppf(POSITIVE_QUANTILE, background)
+    called = (counts > cutoff).sum(axis=1)
+    values = np.log1p(counts / np.exp(np.log1p(counts).mean(axis=0)))
+    ranked = np.sort(values, axis=1)
+    names = np.array(HASHTAGS, dtype=object)
+    pairs = np.array(["_".join(names[np.sort(np.argsort(-one, kind="stable")[:2])]) for one in values], dtype=object)
+    own = np.where(called == 1, names[values.argmax(axis=1)], np.where(called == 0, "Negative", "Doublet"))
+    held = [name for name in names if (own == name).any()]
+    return {
+        "labels": pd.Categorical(own, categories=[*held, "Doublet", "Negative"]),
+        "classification": pd.Categorical(np.where(called >= 2, pairs, own), categories=[*held, *sorted(set(pairs[called >= 2])), "Negative"]),
+        "calls": pd.Categorical(np.array(["Negative", "Singlet", "Doublet"], dtype=object)[np.minimum(called, 2)], categories=["Singlet", "Doublet", "Negative"]),
+        "margin": (ranked[:, -1] - ranked[:, -2]).astype(np.float32),
+        "record": {
+            "params": {"positive_quantile": POSITIVE_QUANTILE}, "hashtags": names, "cutoff": cutoff, "singlets": np.array([(own == name).sum() for name in names], dtype=np.int32),
+            "background": {"mean": background, "cells": np.array([(kind != tag).sum() for tag in range(len(HASHTAGS))], dtype=np.int32)},
+        },
+    }
+
+
 def enrichment(adata: ad.AnnData) -> dict:
     """Neighborhoods of a tenth of the cells, counted by sample, each one's log2 ratio of the conditions' shares and its test."""
     rng = np.random.default_rng(SEED)
@@ -335,6 +447,20 @@ def quality_anndata(seed: int) -> ad.AnnData:
     # scanpy's Scrublet hands back the fields as text: the file stores them as the categoricals they were.
     for key, categories in fields.items():
         adata.obs[key] = pd.Categorical(adata.obs[key], categories=categories)
+    soup = ambient(adata)
+    adata.obs["decontX_contamination"] = soup["contamination"]
+    adata.obs["decontX_clusters"] = soup["clusters"]
+    adata.varm["decontX_ratio"] = soup["ratio"]
+    adata.varm["decontX_ambient"] = soup["ambient"]
+    adata.uns["decontX"] = soup["record"]
+    adata.layers["decontXcounts"] = soup["corrected"]
+    adata.obs["decontXcounts_total"] = np.asarray(soup["corrected"].sum(axis=1, dtype=np.float64)).ravel().astype(np.float32)
+    hashed = hashtags(adata)
+    adata.obs["hash.ID"] = hashed["labels"]
+    adata.obs["HTO_classification"] = hashed["classification"]
+    adata.obs["HTO_classification.global"] = hashed["calls"]
+    adata.obs["HTO_margin"] = hashed["margin"]
+    adata.uns["hashtags"] = hashed["record"]
     for key, values in layout_quality(adata).items():
         adata.obs[key] = values
     graph = sparse.csr_matrix(adata.obsp["connectivities"])
@@ -360,6 +486,7 @@ def write(seed: int, target: Path) -> None:
 
 
 def main() -> int:
+    reference_platform.hold(__file__)
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--check", action="store_true", help="compare with the committed fixture, write nothing")
     args = parser.parse_args()

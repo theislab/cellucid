@@ -15,6 +15,13 @@
  *    it is laid out for an earlier size: each plot is compared with the size it
  *    was laid out at, not with its host's size when it was shown. A plot
  *    dropped as it is shown is not kept as the shown one.
+ * 4. A person's zoom (a drag, the mode bar, a double click) and a window
+ *    resize made while a plot is being drawn again start once that draw has
+ *    ended (`plots/plot-calls.js`, `scripts/plotly-patches/gui-calls.mjs`),
+ *    and the plot ends as the last of them leaves it.
+ * 5. A plot laid out again at another size is shown as the person left it: the
+ *    axes they zoomed, the marks they switched off in its legend
+ *    (`plots/plot-view.js`), for every plot type.
  *
  * The acceptance is geometric, not a screenshot: the rendered Plotly SVG must
  * match the plot host's layout box, and the sidebar plot must not paint below
@@ -26,6 +33,7 @@ import {
   test,
 } from './helpers/test.mjs';
 import { encodedAppUrl } from './helpers/origins.mjs';
+import { CASES, WIDTH, drawInPanel } from './helpers/plot-drawings.mjs';
 import { openPlotHarness } from './helpers/plot-harness.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 
@@ -435,4 +443,182 @@ test.describe.serial('analysis overlay retirement soak', () => {
       },
     );
   }
+});
+
+for (const { name, type, data, options } of CASES) {
+  test(`a ${name} resized is as the person left it, and whole again when they show it so`, HOST_GPU_TERMINAL, async ({ page }) => {
+    await openPlotHarness(page);
+    await drawInPanel(page, { type, data, options });
+    /** What the plot shows: its axes' ranges, the marks its legend leaves out, and the width it is laid out at. */
+    const shown = () => page.evaluate(() => {
+      const { _fullLayout: full, _fullData } = document.querySelector('#plot-host > :not([aria-hidden])');
+      const axes = Object.keys(full).filter(key => /^[xy]axis\d*$/.test(key));
+      return {
+        view: {
+          ranges: Object.fromEntries(axes.map(axis => [axis, full[axis].range.map(value => Number(value.toPrecision(6)))])),
+          marks: [_fullData.map(({ visible }) => visible), full.hiddenlabels ?? []],
+        },
+        width: full.width,
+      };
+    });
+    const view = async () => (await shown()).view;
+    /** The plot at another width of its host, once every call on it has ended. */
+    const resized = async width => {
+      await page.evaluate(to => { document.getElementById('plot-host').style.width = `${to}px`; }, width);
+      await expect.poll(async () => (await shown()).width).toBe(width);
+      await page.evaluate(async () => {
+        const { onPlot } = await import('/assets/js/app/analysis/plots/plot-calls.js');
+        const frame = () => new Promise(resolve => { requestAnimationFrame(resolve); });
+        for (let turn = 0; turn < 3; turn += 1) {
+          await frame();
+          await onPlot(document.querySelector('#plot-host > :not([aria-hidden])'), () => {});
+        }
+      });
+      return view();
+    };
+    const narrowWhole = await resized(WIDTH * 0.75);
+    const whole = await resized(WIDTH);
+
+    // The pie has no axes, a count of genes a category keeps every name in view, the running score's genes stand at their
+    // ranks over its whole width, and the genome's chromosomes are chosen by their names.
+    const area = page.locator('#plot-host .nsewdrag').first();
+    const zooms = !['pieplot', 'differential-counts', 'running-score', 'genome-heatmap'].includes(type);
+    if (zooms) {
+      const box = await area.boundingBox();
+      const middle = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      await page.mouse.move(middle.x - 60, middle.y - 80);
+      await page.mouse.down();
+      await page.mouse.move(middle.x + 60, middle.y + 80, { steps: 5 });
+      await page.mouse.up();
+      await expect.poll(async () => (await view()).ranges).not.toEqual(whole.ranges);
+    }
+    const entry = page.locator('#plot-host .legendtoggle').first();
+    const switches = await page.evaluate(() => {
+      const { showlegend, legend } = document.querySelector('#plot-host > :not([aria-hidden])')._fullLayout;
+      return showlegend && legend.itemclick === 'toggle';
+    });
+    if (switches) {
+      await entry.click();
+      await expect.poll(async () => (await view()).marks).not.toEqual(whole.marks);
+    }
+    const left = await resized(WIDTH);
+    // What a person left is kept; left alone, a plot is as whole as its width allows.
+    expect(await resized(WIDTH * 0.75), 'narrower').toEqual(zooms || switches ? left : narrowWhole);
+    expect(await resized(WIDTH), 'and back').toEqual(left);
+    await resized(WIDTH * 0.75);
+    if (switches) await entry.click();
+    await expect.poll(async () => (await view()).marks).toEqual(whole.marks);
+    if (zooms) await area.dblclick();
+    await expect.poll(view).toEqual(narrowWhole);
+    expect(await resized(WIDTH), 'and whole at every width from then on').toEqual(whole);
+  });
+}
+
+test('a drag, a press of the mode bar, a double click and a window resize made while a plot is drawn again wait for that draw, and each is done', HOST_GPU_TERMINAL, async ({ page }) => {
+  const errors = observeProductErrors(page);
+  await openPlotHarness(page);
+  const steps = await page.evaluate(async () => {
+    const host = document.getElementById('plot-host');
+    host.style.width = '480px';
+    host.style.height = '320px';
+    const { PlotlyRenderSlot } = await import('/assets/js/app/analysis/shared/plotly-render-slot.js');
+    const { PlotFactory } = await import('/assets/js/app/analysis/plots/plot-factory.js');
+    const { onPlot } = await import('/assets/js/app/analysis/plots/plot-calls.js');
+    const { loadPlotly } = await import('/assets/js/app/analysis/plots/plotly-loader.js');
+    const Plotly = await loadPlotly();
+    // A line over x 0 to 10. `autosize` makes Plotly say when a relayout starts on the plot (`plotly_autosize`).
+    const definition = {
+      id: 'spec-line',
+      name: 'Line',
+      fitTickLabels: () => false,
+      buildTraces: (pageData, { name }) => [{ type: 'scatter', mode: 'lines', x: [0, 10], y: [0, 1], name }],
+      buildLayout: () => ({ autosize: true, showlegend: false, margin: { l: 40, r: 40, t: 40, b: 40 } }),
+    };
+    const slot = new PlotlyRenderSlot({ host, candidateClassName: 'spec-plot' });
+    const plot = await slot.render({
+      render: candidate => PlotFactory.render({ definition, pageData: [], options: { name: 'first' }, container: candidate, layoutEngine: null }),
+    });
+    const events = [];
+    for (const name of ['plotly_autosize', 'plotly_react']) plot.on(name, () => { events.push(name); });
+    // Every step of a draw reads the clock: one that moves a whole slice a read puts each step in a task of its own,
+    // in every engine, as a large plot's draw does.
+    let clock = performance.now();
+    Object.defineProperty(performance, 'now', { configurable: true, value: () => { clock += 20; return clock; } });
+    const react = Plotly.react;
+    let gesture = null;
+    Plotly.react = (...asked) => {
+      const drawn = react(...asked);
+      const made = gesture;
+      gesture = null;
+      if (made !== null) {
+        // The update is under way: its first step is done and the rest wait for later tasks.
+        events.length = 0;
+        made();
+      }
+      return drawn;
+    };
+    /** Draw the plot again, make a gesture while it is drawn, and say what started on it before that draw ended. */
+    const during = async (name, made) => {
+      gesture = made;
+      await PlotFactory.update({ definition, figure: plot, pageData: [], options: { name }, layoutEngine: null });
+      const early = events.slice(0, events.indexOf('plotly_react')).length;
+      await onPlot(plot, () => {});
+      return { early, drew: plot.data[0].name, x: plot._fullLayout.xaxis.range.map(value => Math.round(value * 100) / 100) };
+    };
+    const area = () => plot.querySelector('.nsewdrag');
+    const fire = (target, type, x, y) => target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window, button: 0, buttons: type === 'mouseup' ? 0 : 1, clientX: x, clientY: y }));
+    const at = share => {
+      const box = area().getBoundingClientRect();
+      return [box.left + share * box.width, box.top + box.height / 2];
+    };
+    const click = () => {
+      fire(area(), 'mousedown', ...at(0.5));
+      fire(document, 'mouseup', ...at(0.5));
+    };
+    const press = title => plot.querySelector(`.modebar-btn[data-title="${title}"]`).click();
+
+    const drag = await during('dragged', () => {
+      const [from, to] = [at(0.25), at(0.75)];
+      fire(area(), 'mousedown', ...from);
+      fire(document, 'mousemove', ...to);
+      fire(document, 'mouseup', ...to);
+    });
+    const pressed = await during('pressed', () => {
+      press('Zoom in');
+      press('Zoom in');
+    });
+    // Zoomed by a press at first, then back to its whole by two clicks, all during the draw.
+    const reset = await during('reset', () => {
+      press('Zoom in');
+      click();
+      click();
+    });
+    // A draw that waits for an image (`gd._promises`) while the window and the plot's host are resized.
+    let release = null;
+    const image = new Promise(resolve => { release = resolve; });
+    let waits = true;
+    plot.on('plotly_beforeplot', () => {
+      if (waits) plot._promises.push(image);
+      waits = false;
+    });
+    const resized = await during('resized', () => {
+      host.style.width = '360px';
+      window.dispatchEvent(new Event('resize'));
+      // Plotly's resize lays a plot out 100 ms after it is asked: this timer, set after it, ends after it.
+      setTimeout(release, 100);
+    });
+    return { drag, pressed, reset, resized };
+  });
+  expect(steps).toEqual({
+    drag: { early: 0, drew: 'dragged', x: [2.5, 7.5] },
+    // From the part dragged to, which the draws since have kept.
+    pressed: { early: 0, drew: 'pressed', x: [4.38, 5.63] },
+    reset: { early: 0, drew: 'reset', x: [0, 10] },
+    resized: { early: 0, drew: 'resized', x: [0, 10] },
+  });
+  await expect.poll(() => page.evaluate(() => {
+    const plot = document.querySelector('.spec-plot');
+    return [plot._fullLayout.width, plot._fullLayout.height, plot.data[0].name];
+  }), { message: 'the plot is laid out at its host\'s new size' }).toEqual([360, 320, 'resized']);
+  expect(errors).toEqual([]);
 });

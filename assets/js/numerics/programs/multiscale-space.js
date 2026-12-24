@@ -62,8 +62,8 @@ const unitFirst = u => u * ROWS_A_UNIT;
 const unitEnd = (S, u) => Math.min(S.n, (u + 1) * ROWS_A_UNIT);
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'multiscale-space': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'multiscale-space': ${words}`), { code });
 }
 
 /**
@@ -102,10 +102,10 @@ export const MULTISCALE_SPACE = defineProgram({
   shape(params, lengths) {
     const { nEigs } = params;
     const k = lengths.values;
-    if (!(Number.isSafeInteger(k) && k >= 1)) refuse(`values holds ${formatCountOf(k ?? 0, 'eigenvalue')}: one or more.`);
-    if (lengths.segmentOf !== k) refuse(`segmentOf holds ${formatCountOf(lengths.segmentOf ?? 0, 'value')}: one an eigenvalue (${k}).`);
-    if (lengths.vectors % k !== 0) refuse(`vectors holds ${formatCountOf(lengths.vectors, 'value')}, not whole rows of ${k}.`);
-    if (nEigs !== null && !(Number.isSafeInteger(nEigs) && nEigs >= 2 && nEigs <= k)) refuse(`nEigs is ${String(nEigs)}: null (the eigengap) or a whole number from 2 to the ${k} eigenvalues.`);
+    if (!(Number.isSafeInteger(k) && k >= 1)) refuse('multiscale-space-values-length', `values holds ${formatCountOf(k ?? 0, 'eigenvalue')}: one or more.`);
+    if (lengths.segmentOf !== k) refuse('multiscale-space-segment-of-length', `segmentOf holds ${formatCountOf(lengths.segmentOf ?? 0, 'value')}: one an eigenvalue (${k}).`);
+    if (lengths.vectors % k !== 0) refuse('multiscale-space-vectors-length', `vectors holds ${formatCountOf(lengths.vectors, 'value')}, not whole rows of ${k}.`);
+    if (nEigs !== null && !(Number.isSafeInteger(nEigs) && nEigs >= 2 && nEigs <= k)) refuse('multiscale-space-n-eigs', `nEigs is ${String(nEigs)}: null (the eigengap) or a whole number from 2 to the ${k} eigenvalues.`);
     const n = lengths.vectors / k;
     return { n, k, eigs: nEigs ?? 0, units: Math.ceil(n / ROWS_A_UNIT) };
   },

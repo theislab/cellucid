@@ -1,0 +1,72 @@
+{
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "in": {
+        "default": "panel",
+        "oneOf": [
+          {
+            "const": "panel",
+            "type": "string"
+          },
+          {
+            "minimum": 1,
+            "type": "integer"
+          }
+        ]
+      },
+      "options": {
+        "additionalProperties": false,
+        "properties": {
+          "cellTypes": {
+            "type": "string"
+          },
+          "cells": {
+            "type": "string"
+          },
+          "components": {
+            "minimum": 2,
+            "type": "integer"
+          },
+          "fields": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": [
+              "array",
+              "null"
+            ],
+            "uniqueItems": true
+          },
+          "matrix": {
+            "type": "string"
+          },
+          "minCellsPerSample": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "samples": {
+            "type": "string"
+          },
+          "topGenes": {
+            "minimum": 2,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "show": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "options"
+    ],
+    "type": "object"
+  },
+  "type": "analysis.samples.set",
+  "version": 1
+}

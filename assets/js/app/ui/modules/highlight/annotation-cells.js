@@ -19,13 +19,14 @@ import {
 } from './exact-contract.js';
 import { isCategoricalCodes, missingCategoryCode } from '../../../../data/categorical-storage-contract.js';
 import { formatBound } from '../../../../utils/format-units.js';
-import { geneValueLabel } from '../../../../data/expression-transform.js';
+import { geneValueLabel } from '../../../../data/expression-words.js';
 import { categoryDisplayName } from '../../../actions/targets/names.js';
+import { ContractError } from '../../../../utils/errors.js';
 
 /**
  * Vertical travel, in CSS pixels, above which the renderer reports a drag as a
  * `range` gesture instead of a `click`. Mirrors the threshold applied in
- * `rendering/highlight-renderer.js` when it publishes the completed step, so a
+ * `rendering/highlight-tools.js` when it publishes the completed step, so a
  * preview computed mid-drag predicts the step that release will publish.
  */
 export const ANNOTATION_RANGE_DRAG_THRESHOLD_PX = 10;
@@ -68,7 +69,7 @@ export function annotationFieldForPane(state, viewId) {
   const field = state.getFieldForView(viewId);
   if (field === null || field === undefined) return null;
   if (field.kind !== 'category' && field.kind !== 'continuous') {
-    throw new TypeError(
+    throw new ContractError('annotation-field-kind',
       `Unknown annotation field kind: ${String(field.kind)}.`
     );
   }
@@ -116,22 +117,22 @@ export function computeAnnotationGestureCells(options) {
     viewTransparency
   } = options;
   if (gestureType !== 'click' && gestureType !== 'range') {
-    throw new TypeError(
+    throw new ContractError('annotation-gesture-type',
       'Annotation gesture type must be exactly "click" or "range".'
     );
   }
   requireFiniteNumber(dragDeltaY, 'Annotation gesture dragDeltaY');
   requireSafeInteger(cellIndex, 'Annotation gesture cellIndex', 0);
   if (cellIndex >= state.pointCount) {
-    throw new RangeError(
+    throw Object.assign(new RangeError(
       'Annotation gesture cellIndex is outside the current dataset.'
-    );
+    ), { code: 'annotation-gesture-cell' });
   }
 
   if (field.kind === 'category') {
     const codes = field.codes;
     if (!isCategoricalCodes(codes) || codes.length !== state.pointCount) {
-      throw new TypeError(
+      throw new ContractError('annotation-category-codes',
         'Annotation category codes must be a Uint8Array, Uint16Array or Uint32Array with one code per cell.'
       );
     }
@@ -144,9 +145,9 @@ export function computeAnnotationGestureCells(options) {
       !Array.isArray(field.categories)
       || categoryIndex >= field.categories.length
     ) {
-      throw new RangeError(
+      throw Object.assign(new RangeError(
         'Annotation category index is outside the field\'s categories.'
-      );
+      ), { code: 'annotation-category-index' });
     }
     return {
       cellIndices: state.getCellIndicesForCategory(
@@ -164,14 +165,14 @@ export function computeAnnotationGestureCells(options) {
       (!(values instanceof Float32Array) && !(values instanceof Float64Array))
       || values.length !== state.pointCount
     ) {
-      throw new TypeError(
+      throw new ContractError('annotation-values',
         'Annotation continuous values must be a Float32Array or Float64Array with one value per cell.'
       );
     }
     const clickedValue = values[cellIndex];
     if (Number.isNaN(clickedValue)) return { cellIndices: [], range: null };
     if (!Number.isFinite(clickedValue)) {
-      throw new TypeError(
+      throw new ContractError('annotation-value-infinite',
         'Annotation continuous value must be finite or NaN.'
       );
     }
@@ -208,7 +209,7 @@ export function computeAnnotationGestureCells(options) {
     };
   }
 
-  throw new TypeError(
+  throw new ContractError('annotation-field-kind',
     `Unknown annotation field kind: ${field.kind}.`
   );
 }
@@ -217,7 +218,8 @@ export function computeAnnotationGestureCells(options) {
  * Combine a gesture's cells with the in-progress candidate set.
  *
  * Categorical fields replace on a plain Alt gesture (there is nothing sensible
- * to intersect a single category with); continuous fields intersect. Returning
+ * to intersect a single category with); continuous fields intersect. With no
+ * cell selected, yet or any more, a gesture starts the selection. Returning
  * `null` means the gesture leaves the tool with no candidate set at all, which
  * is how a subtract before any selection behaves.
  *
@@ -232,7 +234,7 @@ export function computeAnnotationGestureCells(options) {
 export function combineAnnotationCandidates(options) {
   const { candidates, cellIndices, mode, fieldKind, cellCount } = options;
   if (candidates !== null && !(candidates instanceof CellSet)) {
-    throw new TypeError(
+    throw new ContractError('annotation-combine-cells',
       'Annotation candidate combine requires a CellSet or null.'
     );
   }
@@ -254,9 +256,9 @@ export function combineAnnotationCandidates(options) {
     return { candidates: candidates.clone().subtract(incoming), effectiveMode: 'subtract' };
   }
 
-  if (candidates === null) {
+  if (candidates === null || candidates.size === 0) {
     return {
-      candidates: mode === 'subtract' ? null : incoming,
+      candidates: mode === 'subtract' ? candidates : incoming,
       effectiveMode: mode
     };
   }

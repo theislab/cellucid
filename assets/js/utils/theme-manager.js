@@ -1,4 +1,4 @@
-import { InternalError } from './errors.js';
+import { ContractError, InternalError } from './errors.js';
 import { webStorage } from './web-storage.js';
 
 /**
@@ -25,7 +25,7 @@ function requireTheme(value) {
   if (typeof value === 'string' && VALID_THEMES.has(value)) {
     return /** @type {ThemeName} */ (value);
   }
-  throw new TypeError('Theme must be exactly "light" or "dark".');
+  throw new ContractError('theme-unknown', 'Theme must be exactly "light" or "dark".');
 }
 
 /**
@@ -33,50 +33,9 @@ function requireTheme(value) {
  */
 function requireDocumentRoot() {
   if (typeof document === 'undefined' || !(document.documentElement instanceof Object)) {
-    throw new InternalError('ThemeManager requires the current document element.');
+    throw new InternalError('theme-document', 'ThemeManager requires the current document element.');
   }
   return document.documentElement;
-}
-
-/**
- * @param {{persist?: unknown, withTransition?: unknown}} [options] - Checked here: any other value is refused
- * @returns {{ persist: boolean; withTransition: boolean }}
- */
-function requireOptions(options) {
-  if (options === undefined) {
-    return { persist: true, withTransition: true };
-  }
-  if (options === null || typeof options !== 'object' || Array.isArray(options)) {
-    throw new TypeError('Theme options must be an object with exact keys.');
-  }
-
-  const allowedKeys = new Set(['persist', 'withTransition']);
-  const keys = Reflect.ownKeys(options);
-  if (keys.some(key => typeof key !== 'string' || !allowedKeys.has(key))) {
-    throw new TypeError('Theme options must contain only the exact keys "persist" and "withTransition".');
-  }
-
-  const persist = options.persist === undefined ? true : options.persist;
-  const withTransition = options.withTransition === undefined ? true : options.withTransition;
-  if (typeof persist !== 'boolean') {
-    throw new TypeError('Theme option "persist" must be a boolean.');
-  }
-  if (typeof withTransition !== 'boolean') {
-    throw new TypeError('Theme option "withTransition" must be a boolean.');
-  }
-  return { persist, withTransition };
-}
-
-/**
- * Adds a temporary class to enable smooth theme transitions without making
- * every interaction animate.
- *
- * @param {HTMLElement} root
- */
-function withThemeTransition(root) {
-  if (root.classList.contains('theme-transition')) return;
-  root.classList.add('theme-transition');
-  window.setTimeout(() => root.classList.remove('theme-transition'), 220);
 }
 
 /**
@@ -117,54 +76,42 @@ export const ThemeManager = {
    */
   getTheme() {
     if (currentTheme === null) {
-      throw new InternalError('ThemeManager is not initialized.');
+      throw new InternalError('theme-uninitialized', 'ThemeManager is not initialized.');
     }
     return currentTheme;
   },
 
   /**
+   * Show `theme` and keep it for the next visit. Every color changes at once:
+   * a transition of every element restyles the whole page again in each of its
+   * frames, which holds the page several times as long as the change itself.
+   *
    * @param {ThemeName} theme
-   * @param {{ persist?: boolean; withTransition?: boolean }} [options]
    */
-  setTheme(theme, options) {
+  setTheme(theme) {
     const nextTheme = requireTheme(theme);
-    const { persist, withTransition: doTransition } = requireOptions(options);
     const root = requireDocumentRoot();
     const prevTheme = this.getTheme();
     const appliedTheme = requireTheme(root.dataset.theme);
-    const alreadyApplied = appliedTheme === nextTheme;
 
-    if (!alreadyApplied && doTransition && (
-      typeof window === 'undefined'
-      || typeof window.setTimeout !== 'function'
-    )) {
-      throw new Error('Theme transitions require the current window timer owner.');
-    }
     if (prevTheme !== nextTheme && (
       typeof window === 'undefined'
       || typeof window.dispatchEvent !== 'function'
       || typeof CustomEvent !== 'function'
     )) {
-      throw new Error('Theme changes require the current browser event owner.');
+      throw Object.assign(new Error('Theme changes require the current browser event owner.'), { code: 'theme-events-missing' });
     }
 
-    if (persist) {
-      // Kept for the next visit where this browser keeps anything for the
-      // site; elsewhere the theme holds for this page (`utils/web-storage.js`).
-      try {
-        webStorage('localStorage')?.setItem(STORAGE_KEY, nextTheme);
-      } catch {
-        // A full or refusing store: this page keeps the theme.
-      }
+    // Kept for the next visit where this browser keeps anything for the
+    // site; elsewhere the theme holds for this page (`utils/web-storage.js`).
+    try {
+      webStorage('localStorage')?.setItem(STORAGE_KEY, nextTheme);
+    } catch {
+      // A full or refusing store: this page keeps the theme.
     }
 
     currentTheme = nextTheme;
-
-    if (!alreadyApplied) {
-      if (doTransition) withThemeTransition(root);
-      applyTheme(root, nextTheme);
-    }
-
+    if (appliedTheme !== nextTheme) applyTheme(root, nextTheme);
     if (prevTheme !== nextTheme) emitThemeChange(nextTheme);
   },
 

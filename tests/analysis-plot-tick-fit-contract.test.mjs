@@ -1,5 +1,5 @@
 /**
- * Categorical tick labels are thinned to the drawn box, and only ever dropped.
+ * Categorical tick labels fit the drawn box: turned, then cut, then dropped.
  *
  * A category axis draws every category it is handed. In the sidebar preview
  * that puts eighteen cell-type names on top of one another: through the real
@@ -9,16 +9,18 @@
  * is known — `PlotFactory.render`, not `buildLayout`.
  *
  * The invariants below are the ones that make thinning safe rather than merely
- * quieter: a dropped label is never a rewritten label, `tickvals` and
+ * quieter: a label that is cut still stands for its category, `tickvals` and
  * `ticktext` are thinned by the same indices so an axis that shortened its own
  * labels keeps them shortened, both ends of the axis stay anchored, and a plot
- * rendered into a container with no measurable box is left exactly as its type
- * built it.
+ * given no box is left exactly as its type built it.
  */
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { after } from 'node:test';
 
 import { PlotFactory } from '../assets/js/app/analysis/plots/plot-factory.js';
+import { useTextCanvas } from './helpers/text-canvas.mjs';
+
+useTextCanvas({ after });
 
 const CATEGORIES = [
   'Erythroid progenitor', 'Megakaryocyte', 'Pro-B cell', 'Pre-B cell',
@@ -44,8 +46,8 @@ function barTraces() {
   }];
 }
 
-const SIDEBAR = { clientWidth: 224, clientHeight: 180 };
-const EXPANDED = { clientWidth: 720, clientHeight: 380 };
+const SIDEBAR = { width: 224, height: 180 };
+const EXPANDED = { width: 720, height: 380 };
 
 test('a narrow box keeps fewer category labels, and only real ones', () => {
   const layout = barLayout();
@@ -60,8 +62,8 @@ test('a narrow box keeps fewer category labels, and only real ones', () => {
   for (const value of layout.xaxis.tickvals) {
     assert.ok(
       CATEGORIES.includes(value),
-      `tick ${JSON.stringify(value)} is not one of the categories; labels may `
-        + 'be dropped but never rewritten',
+      `tick ${JSON.stringify(value)} is not one of the categories: a tick is `
+        + 'placed by its category, whatever is drawn at it',
     );
   }
   assert.equal(layout.xaxis.tickvals[0], CATEGORIES[0]);
@@ -70,11 +72,55 @@ test('a narrow box keeps fewer category labels, and only real ones', () => {
     CATEGORIES.at(-1),
     'both ends of the axis stay anchored',
   );
-  assert.deepEqual(
-    layout.xaxis.tickvals,
-    layout.xaxis.ticktext,
-    'an axis that never shortened its labels draws them as they are',
-  );
+  // Turned upright, and none longer than its share of a box this low.
+  assert.equal(layout.xaxis.tickangle, -90);
+  for (const [at, text] of layout.xaxis.ticktext.entries()) {
+    const whole = layout.xaxis.tickvals[at];
+    if (text === whole) continue;
+    assert.ok(text.endsWith('…') && whole.startsWith(text.slice(0, -1)), `${text} is ${whole}, cut`);
+  }
+  assert.ok(layout.xaxis.ticktext.includes('NK cell'), 'a short name is drawn whole');
+});
+
+test('a file says how many of an axis\'s names it has, and nothing where it has them all', () => {
+  const noteOf = (box, onPaper) => {
+    const layout = barLayout();
+    PlotFactory.fitCategoricalTickLabels(layout, barTraces(), { ...box, onPaper });
+    return [layout.meta?.cellucidNote, layout.xaxis.tickvals?.length ?? CATEGORIES.length];
+  };
+  const [note, named] = noteOf(SIDEBAR, true);
+  assert.ok(named < CATEGORIES.length);
+  assert.equal(note, `${named} of ${CATEGORIES.length} names fit below the plot`);
+  assert.deepEqual(noteOf(EXPANDED, true), [undefined, CATEGORIES.length]);
+  // Counted of every category, where the plot type named only some of them itself.
+  const chosen = barLayout();
+  Object.assign(chosen.xaxis, { tickmode: 'array', tickvals: CATEGORIES.slice(0, 5), ticktext: CATEGORIES.slice(0, 5) });
+  PlotFactory.fitCategoricalTickLabels(chosen, barTraces(), { ...EXPANDED, onPaper: true });
+  assert.equal(chosen.meta.cellucidNote, `5 of ${CATEGORIES.length} names fit below the plot`);
+  assert.equal(noteOf(SIDEBAR, false)[0], undefined, 'on the page the pointer names the rest');
+});
+
+test('names are turned as far as they need, cut only past their share of the box, and told apart when cut', () => {
+  const fitted = (names, box, angle) => {
+    const layout = { margin: { l: 55, r: 20, t: 40, b: 55 }, xaxis: { type: 'category', tickangle: angle, tickfont: { size: 10 } } };
+    PlotFactory.fitCategoricalTickLabels(layout, [{ type: 'bar', x: names }], box);
+    return layout.xaxis;
+  };
+  const types = CATEGORIES.slice(0, 8);
+  // Room for each upright, half turned, fully turned.
+  assert.deepEqual([1100, 400, 200].map(width => fitted(types, { width, height: 900 }, 0).tickangle), [0, -45, -90]);
+  assert.deepEqual(fitted(types, { width: 240, height: 900 }, 0).ticktext, types, 'turned, every name is drawn, whole');
+  // Two that begin alike keep what differs; markup is measured and cut as it reads.
+  const long = ['CD4-positive, alpha-beta T cell', 'CD4-positive, alpha-beta memory', 'A &amp; B', 'B'];
+  const cut = fitted(long, { width: 140, height: 260 }, 0);
+  assert.deepEqual(cut.tickvals, long);
+  assert.equal(new Set(cut.ticktext).size, 4, cut.ticktext.join(' | '));
+  assert.deepEqual(cut.ticktext.slice(2), ['A &amp; B', 'B']);
+  assert.deepEqual(cut.ticktext.slice(0, 2), ['CD4-positive… T cell', 'CD4-positive… memory']);
+  // Beside the plot they take no more than their share of its width.
+  const beside = { margin: { l: 100, r: 20, t: 30, b: 50 }, yaxis: { type: 'category', tickfont: { size: 10 } } };
+  PlotFactory.fitCategoricalTickLabels(beside, [{ type: 'bar', y: long }], { width: 200, height: 300 });
+  assert.ok(beside.yaxis.ticktext.every(text => text.length <= 16), beside.yaxis.ticktext.join(' | '));
 });
 
 test('a box with room is left alone', () => {
@@ -180,11 +226,11 @@ test('repeated categories are counted once', () => {
   );
 });
 
-test('a container with no measurable box changes nothing', () => {
-  for (const container of [{}, null, undefined, { clientWidth: 0, clientHeight: 0 }]) {
+test('a box of no size changes nothing', () => {
+  for (const box of [{ width: 0, height: 0 }, { width: 0, height: 180 }]) {
     const layout = barLayout();
     const before = structuredClone(layout);
-    PlotFactory.fitCategoricalTickLabels(layout, barTraces(), container);
+    PlotFactory.fitCategoricalTickLabels(layout, barTraces(), box);
     assert.deepEqual(
       layout,
       before,

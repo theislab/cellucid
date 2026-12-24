@@ -92,7 +92,7 @@ test('a Uint16 source field folds to the width its own derived inventory needs',
 });
 
 test('a code outside the categories is refused', () => {
-  assert.throws(() => consensusColumnOf({ outcomes: [agreed('A')], codes: [0, 3] }), /cell 1 is outside/);
+  assert.throws(() => consensusColumnOf({ outcomes: [agreed('A')], codes: [0, 3] }), { code: 'consensus-code-outside' });
 });
 
 // ---------------------------------------------------------------- building it
@@ -175,7 +175,7 @@ test('the controls that are not the page\'s own build no column, and say so', as
   });
   await apply(() => ({ sourceFieldKey: SOURCE_KEY, columnKey: TARGET_KEY, minAnnotators: 1, threshold: 0.5 }));
   assert.equal(notices.length, 1);
-  assert.throws(() => createConsensusColumnApplier({ state: {}, session: {}, notifications: {}, actions: {} }), /action dispatcher/);
+  assert.throws(() => createConsensusColumnApplier({ state: {}, session: {}, notifications: {}, actions: {} }), { code: 'consensus-column-owners' });
 });
 
 test('the defaults are the column\'s repository rule and community_<column>', () => {

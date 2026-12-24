@@ -54,6 +54,6 @@ test('differential expression refuses groups that share cells, saying how many',
       groupA: { name: 'A', cells: Uint32Array.of(1, 2, 3) },
       groupB: { name: 'B', cells: Uint32Array.of(3, 4) },
     }),
-    /must be disjoint; they share 1 cell/
+    { code: 'de-groups-share-cells' }
   );
 });

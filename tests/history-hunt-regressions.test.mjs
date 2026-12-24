@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { createActionCatalog, defineAction } from '../assets/js/app/actions/catalog.js';
 import { createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { createDomainRegistry } from '../assets/js/app/actions/domains.js';
-import { createHistory } from '../assets/js/app/history/history.js';
+import { createHistoryController } from '../assets/js/app/history/history.js';
 import { redoTarget } from '../assets/js/app/history/tree.js';
 
 function fakePage() {
@@ -51,11 +51,11 @@ async function setup() {
   dispatcher.provide('color.set', ({ color }) => { page.state.color = color; });
   dispatcher.provide('camera.set', ({ at }) => { page.state.camera = at; });
   let n = 0;
-  const history = createHistory({
+  const history = createHistoryController({
     dispatcher, domains: page.domains, dataset: { id: 'd1', name: 'Demo', cellOrder: null },
-    newTrackerId: () => `t-00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`, now: (() => { let t = 0; return () => ++t; })(),
+    newHistoryId: () => `t-00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`, now: (() => { let t = 0; return () => ++t; })(),
   });
-  await history.startTracker();
+  await history.startHistory();
   const act = async (type, params) => (await dispatcher.dispatch(type, params)).step.id;
   return { page, dispatcher, history, act };
 }

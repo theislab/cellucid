@@ -28,6 +28,8 @@
  * Everything in this file is pure: no WebGL, no DOM, no viewer state.
  */
 
+import { srgbToLinear } from '../shade-math.js';
+
 /** Seconds a look takes to fade in once its bake has landed. */
 export const BACKDROP_LOOK_FADE_SECONDS = 0.35;
 /** Ambient motion (twinkle, mote drift) is capped at this frame rate. */
@@ -144,11 +146,6 @@ export function backdropLookSurface01(id) {
 // ---------------------------------------------------------------------------
 // Color helpers
 // ---------------------------------------------------------------------------
-
-/** sRGB channel (0..1) to linear. */
-function srgbToLinear(c) {
-  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-}
 
 /** Relative luminance of a linear RGB triple. */
 export function linearLuminance(rgb) {

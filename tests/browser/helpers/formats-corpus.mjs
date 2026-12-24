@@ -2,8 +2,8 @@
  * The formats corpus (`tests/fixtures/<folder>/<writer>.zip`, made by
  * `scripts/formats-corpus/`) for a page: one of its files or folders
  * written to a temporary directory, as a person would have it on disk to
- * pick or drop. The specs that open a Loom, a 10x Cell Ranger file or a
- * MuData read their fixtures through it.
+ * pick or drop. The specs that open a Loom, a 10x Cell Ranger file, a
+ * MuData or a SpatialData store read their fixtures through it.
  */
 
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -15,9 +15,8 @@ import { inflateRawSync } from 'node:zlib';
 
 const CORPUS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'fixtures');
 
-/** Every entry of one corpus archive (stored or deflated), by its path, read from its central directory. */
-function unzip(file) {
-  const bytes = readFileSync(file);
+/** Every entry of a ZIP archive (stored or deflated), by its path, read from its central directory. */
+function unzip(bytes) {
   const entries = new Map();
   let end = bytes.length - 22;
   while (bytes.readUInt32LE(end) !== 0x06054b50) end--;
@@ -40,10 +39,12 @@ function unzip(file) {
 
 /**
  * One corpus file or folder (`inside` the archive `<folder>/<writer>.zip`)
- * written to a new temporary directory: its path there. The directory is
- * added to `made`, for the caller to remove (`removeUnpacked`).
+ * written to a new temporary directory: its path there. A Zarr store, which
+ * the archive holds as a ZIP, is asked for by either name: `cells.zarr.zip`
+ * the ZIP, `cells.zarr` the folder it was. The directory is added to `made`,
+ * for the caller to remove (`removeUnpacked`).
  *
- * @param {string} folder - `loom`, `tenx`, `mudata`, …
+ * @param {string} folder - `loom`, `tenx`, `mudata`, `spatialdata`, …
  * @param {string} writer - The archive's name: the writer and its version (`mudata-0.4.1`)
  * @param {string} inside - The file or folder in it
  * @param {string[]} made
@@ -52,7 +53,10 @@ function unzip(file) {
 export async function unpackedCorpus(folder, writer, inside, made) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'cellucid-corpus-'));
   made.push(directory);
-  for (const [name, data] of unzip(path.join(CORPUS, folder, `${writer}.zip`))) {
+  const archive = unzip(readFileSync(path.join(CORPUS, folder, `${writer}.zip`)));
+  const packed = archive.get(`${inside}.zip`);
+  const entries = packed === undefined ? archive : new Map([...unzip(packed)].map(([name, data]) => [`${inside}/${name}`, data]));
+  for (const [name, data] of entries) {
     if (name !== inside && !name.startsWith(`${inside}/`)) continue;
     const target = path.join(directory, name);
     await mkdir(path.dirname(target), { recursive: true });

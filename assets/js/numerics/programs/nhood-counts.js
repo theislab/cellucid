@@ -31,13 +31,15 @@ import { exampleGraph, patternBuffers, patternShapeOf } from './graph-input.js';
 const NHOODS_A_UNIT = 1024;
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'nhood-counts': ${words}`);
+function refuse(code, words) {
+  throw Object.assign(new RangeError(`Program 'nhood-counts': ${words}`), { code });
 }
 
 /** The first neighbourhood of unit `u`, and past its last of `count`. */
 const unitFirst = u => u * NHOODS_A_UNIT;
 const unitEnd = (u, count) => Math.min(count, (u + 1) * NHOODS_A_UNIT);
+/** The neighbourhoods unit `u` counts of the call's `a[0]`: the units are `index`'s, so past the call's there are none. */
+const unitNhoods = (S, a, u) => Math.max(0, unitEnd(u, a[0] | 0) - unitFirst(u));
 
 /** The neighbourhoods `nhoods[0]` says, within the `m` `index` holds. */
 const nhoodsOf = (nhoods, m) => Math.max(0, Math.min(m, nhoods[0] | 0));
@@ -58,10 +60,10 @@ export const NHOOD_COUNTS = defineProgram({
 
   shape(params, lengths) {
     const { groups } = params;
-    if (!Number.isSafeInteger(groups) || groups < 1) refuse(`groups is ${String(groups)}, not a whole number of 1 or more.`);
+    if (!Number.isSafeInteger(groups) || groups < 1) refuse('nhood-counts-groups', `groups is ${String(groups)}, not a whole number of 1 or more.`);
     const { n, entriesMost } = patternShapeOf('nhood-counts', lengths);
-    if (lengths.groupOf !== n) refuse(`groupOf holds ${formatCountOf(lengths.groupOf ?? 0, 'code')}, not one for each of the graph's ${formatCountOf(n, 'cell')}.`);
-    if (lengths.nhoods !== 1) refuse(`nhoods holds ${formatCountOf(lengths.nhoods ?? 0, 'number')}, not the one count of the neighbourhoods.`);
+    if (lengths.groupOf !== n) refuse('nhood-counts-group-of-length', `groupOf holds ${formatCountOf(lengths.groupOf ?? 0, 'code')}, not one for each of the graph's ${formatCountOf(n, 'cell')}.`);
+    if (lengths.nhoods !== 1) refuse('nhood-counts-nhoods-length', `nhoods holds ${formatCountOf(lengths.nhoods ?? 0, 'number')}, not the one count of the neighbourhoods.`);
     const m = lengths.index;
     return { n, entriesMost, groups, m, units: Math.ceil(m / NHOODS_A_UNIT) };
   },
@@ -80,10 +82,11 @@ export const NHOOD_COUNTS = defineProgram({
   }),
 
   phases: {
-    // A range of neighbourhoods: each one's cells by group and in all. Answers the neighbourhoods counted and their
-    // cells.
+    // A range of the `a[0]` neighbourhoods: each one's cells by group and in all. Answers the neighbourhoods counted
+    // and their cells.
     count: {
       units: S => S.units,
+      weight: unitNhoods,
       scratch: [],
       sends: (S, b) => b.table + b.size,
       partial: 2,
@@ -91,11 +94,11 @@ export const NHOOD_COUNTS = defineProgram({
         into.write('table', unitFirst(u) * S.groups, unitEnd(u, S.m) * S.groups);
         into.write('size', unitFirst(u), unitEnd(u, S.m));
       },
-      run(c, u) {
-        const { indptr, indices, index, nhoods, groupOf, table, size } = c.v;
-        const { groups, m } = c.S;
+      run(c, u, a) {
+        const { indptr, indices, index, groupOf, table, size } = c.v;
+        const { groups } = c.S;
         let members = 0;
-        const end = unitEnd(u, nhoodsOf(nhoods, m));
+        const end = unitEnd(u, a[0] | 0);
         for (let h = unitFirst(u); h < end; h++) {
           const cell = index[h];
           const row = h * groups;
@@ -109,21 +112,22 @@ export const NHOOD_COUNTS = defineProgram({
           size[h] = cells;
           members += cells;
         }
-        c.part[0] = Math.max(0, end - unitFirst(u));
+        c.part[0] = unitNhoods(c.S, a, u);
         c.part[1] = members;
       },
     },
 
-    // The scope's cells of each group. One unit: a scan of the codes. Answers the cells of a group.
+    // The scope's cells of each group. One unit: a scan of the codes. Answers the cells of a group, and how many
+    // neighbourhoods there are: the count's argument, which its units are dealt by (a weight reads no buffer).
     totals: {
       units: () => 1,
       scratch: [],
       sends: (S, b) => b.groupCells,
-      partial: 1,
+      partial: 2,
       writes: (S, a, u, P, into) => into.write('groupCells', 0, S.groups),
       run(c) {
-        const { groupOf, groupCells } = c.v;
-        const { n, groups } = c.S;
+        const { groupOf, groupCells, nhoods } = c.v;
+        const { n, m, groups } = c.S;
         let grouped = 0;
         for (let cell = 0; cell < n; cell++) {
           const code = groupOf[cell];
@@ -133,13 +137,14 @@ export const NHOOD_COUNTS = defineProgram({
           }
         }
         c.part[0] = grouped;
+        c.part[1] = nhoodsOf(nhoods, m);
       },
     },
   },
 
   *plan(S) {
-    const [nhoods, members] = yield ['count'];
-    const [grouped] = yield ['totals'];
+    const [grouped, nhoodsMade] = yield ['totals'];
+    const [nhoods, members] = yield ['count', nhoodsMade];
     return { summary: { cells: S.n, nhoods, members, grouped }, lengths: { counts: nhoods * S.groups, size: nhoods } };
   },
 

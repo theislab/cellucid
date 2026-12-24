@@ -77,14 +77,6 @@ export function toCacheScopeKey({ datasetId, repoRef, userId } = {}) {
   return `${enc(did)}|${enc(repo.ownerRepo)}|${enc(repo.branch)}|${enc(uid)}`;
 }
 
-export function describeCacheScope({ datasetId, repoRef, userId } = {}) {
-  const did = normalizeDatasetIdOrNull(datasetId);
-  const repo = parseRepoRefStrictOrNull(repoRef);
-  const uid = normalizeGitHubUserIdOrNull(userId);
-  if (!did || !repo || !uid) return null;
-  return { datasetId: did, repo: repo.ownerRepo, branch: repo.branch, userId: uid };
-}
-
 export function toSessionStorageKey(scope) {
   const key = toCacheScopeKey(scope);
   if (!key) return null;
@@ -92,7 +84,8 @@ export function toSessionStorageKey(scope) {
 }
 
 /**
- * Where this browser keeps the person's own file as last published or pulled
+ * Where this browser keeps the person's own file, and the repository's
+ * settings and merges, as last published or pulled
  * (`ui/modules/community-annotation/published-baseline.js`).
  */
 export function toPublishedViewKey(scope) {

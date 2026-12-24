@@ -17,6 +17,7 @@ import { createAnnDataReaderHandler } from '../../assets/js/data/anndata-reader-
 import { AnnDataReader } from '../../assets/js/data/anndata/reader.js';
 import { openDatasetStore } from '../../assets/js/data/anndata/open.js';
 import { handoffType, placePiece, receiveArray } from '../../assets/js/numerics/engine/handoff.js';
+import { fromWire } from '../../assets/js/utils/error-wire.js';
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'graph-csr');
 
@@ -57,7 +58,7 @@ export async function openFixture(t, file, cellSubset = null, { post = () => {},
   const request = (method, ...args) => {
     const id = next++;
     const answered = handle({ id, method, args }).then(({ reply }) => {
-      if (reply.error) throw Object.assign(new Error(reply.error.message), { name: reply.error.name ?? 'Error', code: reply.error.code });
+      if (reply.error) throw fromWire(reply.error);
       return reply.result;
     });
     return { id, answered };

@@ -54,7 +54,7 @@ test('the smoke stops drifting under reduced motion: its time holds and it asks 
     _disposeStarted: false,
     textureInfo: {},
     animationSpeed: 1,
-    noiseTextures: null,
+    noiseTextures: {},
   });
   media.matches = false;
   assert.equal(renderer.needsContinuousFrames(), true);
